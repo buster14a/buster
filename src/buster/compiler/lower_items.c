@@ -9,7 +9,7 @@
 // type comes from a table whatever kind of type it is, and its stars are a count. A lane with anything else in it, such as an array, a function
 // or a second declarator, ends the batch, and the caller reads that item in its own way.
 //
-// wf_items_read is the reader, for wf_parse_fn_params_cold and wf_plain_members_warm.
+// wf_items_read is the reader, for wf_plain_members_warm and, by wf_params_take, for the lists of functions' parameters.
 
 #define BUSTER_WF_ITEMS 8u
 
@@ -23,7 +23,8 @@ struct WfItems
     WfLanes name;   // wf_param_pack's words: the name, 0 if the item has none, and its type's code
     WfLanes before; // the codes of the types in front of the stars
     uint32_t count; // how many lanes hold an item: those up to the first that isn't plain
-    uint32_t next;  // the token behind the last one's separator
+    uint32_t next;  // how many tokens they are, with the last one's separator
+    bool more;      // no lane was refused: what follows may be more of them
 };
 
 // The words of the types that one keyword names, by the keyword: the third bytes and behind them the first ones. The keywords' kinds are 64 to 127.
@@ -69,13 +70,15 @@ static inline __attribute__((always_inline)) uint32_t wf_items_among(__m256i kin
     return (uint32_t)_mm256_cmplt_epu8_mask(_mm256_sub_epi8(kinds, _mm256_set1_epi8((char)first)), _mm256_set1_epi8((char)count));
 }
 
-// Reads up to eight plain items at p, each behind the one before it and with sep, or stop for the last, behind it. The tile has 64 readable
-// tokens behind its last one, whose kinds are 0.
+// No token's kind, for the lists that no separator of their own ends.
+#define BUSTER_WF_NO_STOP 0xffu
+
+// Reads up to eight plain items from the token kinds and datas have, each behind the one before it and with sep behind it. The list ends at the
+// first stop, and with the first len tokens, behind which closed says that a stop stands: a kept list has no `)`. Items with a `;` are
+// declarations and need a name. Of the kinds and datas 32 have to be readable, whatever they hold.
 BUSTER_WF_WARM_FE
-static void wf_items_read(const WfEngine* eng, uint32_t p, uint8_t sep, uint8_t stop, WfItems* out)
+static void wf_items_read(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t len, bool closed, uint8_t sep, uint8_t stop, WfItems* out)
 {
-    const uint8_t* const kinds = eng->tile->kind + p;
-    const uint32_t* const datas = eng->tile->data + p;
     const __m256i k = _mm256_loadu_si256((const __m256i*)(const void*)kinds);
     const uint32_t names = wf_items_is(k, WF_TOK_IDENT);
     const uint32_t stars = wf_items_is(k, WF_TOK_STAR);
@@ -85,15 +88,18 @@ static void wf_items_read(const WfEngine* eng, uint32_t p, uint8_t sep, uint8_t 
     const uint32_t unsigneds = wf_items_is(k, WF_TOK_KW_UNSIGNED);
     const uint32_t sizes = wf_items_among(k, WF_TOK_KW_CHAR, BUSTER_WF_LAST_PLAIN_KW);
     const uint32_t words = sizes | unsigneds | wf_items_is(k, WF_TOK_KW_VOID) | wf_items_among(k, WF_TOK_KW_BOOL, 3u);
-    const uint32_t stops = wf_items_is(k, stop);
-    const uint32_t seps = (wf_items_is(k, sep) | stops) & (stops ^ (stops - 1u));
+    const uint32_t end = len < 32u ? len : 32u;
+    const uint64_t in = _bzhi_u64(~UINT64_C(0), end + (closed ? 1u : 0u));
+    const uint32_t stops = wf_items_is(k, stop) | (uint32_t)((uint64_t)closed << end);
+    const uint32_t seps = (wf_items_is(k, sep) | stops) & (stops ^ (stops - 1u)) & (uint32_t)in;
 
     // What each token is, if its item is a plain one. An item's type is its first token behind the leading `const`s.
     const uint32_t starts = (seps << 1) | 1u;
     const uint32_t lead = wf_items_run(starts & consts, consts);
     const uint32_t bases = ((starts & ~consts) | (((starts & consts) + consts) & ~consts)) & (names | words | tags);
     const uint32_t typedefs = bases & names;
-    const uint32_t tag_names = (bases & tags) << 1;
+    const uint32_t tag_names = ((bases & tags) << 1) & names;
+    const uint32_t untagged = bases & tags & ~(names >> 1);
     const uint32_t sized = ((bases & unsigneds) << 1) & sizes;
     const uint32_t quals = consts | restricts;
     const uint32_t behind = (stars << 1) & quals;
@@ -102,7 +108,7 @@ static void wf_items_read(const WfEngine* eng, uint32_t p, uint8_t sep, uint8_t 
     const uint32_t declared = names & (seps >> 1) & ~(typedefs | tag_names);
     const uint32_t known = bases | sized | tag_names | quals | stars | declared | seps;
     // A qualified pointer behind another star, `*const *`, is one of the odd ones.
-    const uint32_t odd = ~known | ((behind + quals) & ~quals & stars) | (middle & restricts) | (tag_names & ~names);
+    const uint32_t odd = ~known | ((behind + quals) & ~quals & stars) | (middle & restricts) | untagged;
 
     // Each item's tokens as a range of bits: those in front of its separator and behind the one before it.
     const __m512i places = _mm512_maskz_compress_epi8((__mmask64)seps, _mm512_load_si512(wf_item_places));
@@ -118,7 +124,7 @@ static void wf_items_read(const WfEngine* eng, uint32_t p, uint8_t sep, uint8_t 
     const WfLanes is_const = (WfLanes)((item & (lead | middle)) != 0u);
     const WfLanes is_sized = (WfLanes)((item & sized) != 0u);
     const WfLanes is_named = (WfLanes)((item & declared) != 0u);
-    WfLanes bad = (item & odd) | (WfLanes)(base_bit == 0u);
+    WfLanes bad = (item & odd) | (WfLanes)(base_bit == 0u) | (~is_named & (sep == WF_TOK_SEMI ? UINT32_MAX : 0u));
 
     const __m512i d0 = _mm512_loadu_si512((const void*)datas);
     const __m512i d1 = _mm512_loadu_si512((const void*)(datas + 16u));
@@ -183,13 +189,15 @@ static void wf_items_read(const WfEngine* eng, uint32_t p, uint8_t sep, uint8_t 
     // An array becomes a pointer as a parameter, a function does as well, and void is no object's type.
     bad |= (word & BUSTER_WF_TY_ARRAY) | (WfLanes)((type & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID);
 
-    const uint32_t good = (uint32_t)_mm256_testn_epi32_mask((__m256i)bad, (__m256i)bad) & _bzhi_u32((1u << BUSTER_WF_ITEMS) - 1u, (uint32_t)_mm_popcnt_u32(seps));
+    const uint32_t lanes = _bzhi_u32((1u << BUSTER_WF_ITEMS) - 1u, (uint32_t)_mm_popcnt_u32(seps));
+    const uint32_t good = (uint32_t)_mm256_testn_epi32_mask((__m256i)bad, (__m256i)bad) & lanes;
     const uint32_t count = _tzcnt_u32(~good);
     out->type = type;
     out->name = name | (type_code << BUSTER_WF_PARAM_CODE_SHIFT);
     out->before = code;
     out->count = count;
-    out->next = p + 32u - _lzcnt_u32(_pdep_u32((1u << count) >> 1, seps));
+    out->more = good == lanes && lanes != 0u;
+    out->next = 32u - _lzcnt_u32(_pdep_u32((1u << count) >> 1, seps));
 }
 
 // wf_ty_may_hold_half_float for eight types.
@@ -198,4 +206,56 @@ static inline __attribute__((always_inline)) WfLanes wf_items_may_hold_half_floa
     const WfLanes is_struct = (WfLanes)((type & BUSTER_WF_TY_STRUCT) != 0u);
     const WfLanes number = (type & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
     return (type & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) | (~is_struct & type & BUSTER_WF_TY_HALF_FLOAT) | (is_struct & (WfLanes)(number - 1u < eng->half_float_structs));
+}
+
+typedef struct WfFnParamRes WfFnParamRes;
+struct WfFnParamRes
+{
+    uint32_t* dst_pids; // wf_param_pack's words, room for BUSTER_WF_MAX_PARAMS
+    uint32_t* dst_ptys;
+    uint32_t nparams;
+    uint32_t p64_mask;
+    bool is_variadic;
+    bool has_special;
+    bool record_sig;
+    bool may_be_names; // set by the caller: the list may be an old-style definition's, `(a, b)`
+    bool has_names;    // and it is one
+};
+
+// Whether a function that returns ty needs a signature for its result alone.
+static inline bool wf_result_is_special(const WfEngine* eng, uint32_t ty)
+{
+    return wf_ty_is_float(ty) || wf_ty_is_bool(ty) || wf_ty_is_i128(ty) || wf_ty_is_ldouble(ty) ||
+           ((ty & BUSTER_WF_TY_STRUCT) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u) ||
+           (BUSTER_UNLIKELY(eng->has_half_float_typedef) && wf_ty_hf_kind(eng, ty) != 0u);
+}
+
+// Adds the items' parameters to the list, which has room for BUSTER_WF_ITEMS more: the lanes behind the last item are written too, and the next
+// batch or nothing reads them.
+static inline __attribute__((always_inline)) void wf_params_take(const WfEngine* eng, const WfItems* items, WfFnParamRes* list)
+{
+    const uint32_t before = list->nparams;
+    const WfLanes type = items->type;
+    _mm256_storeu_si256((__m256i*)(void*)(list->dst_pids + before), (__m256i)items->name);
+    _mm256_storeu_si256((__m256i*)(void*)(list->dst_ptys + before), (__m256i)type);
+    const uint32_t read = _bzhi_u32((1u << BUSTER_WF_ITEMS) - 1u, items->count);
+    const WfLanes no_pointer = (WfLanes)((type & BUSTER_WF_TY_PTR_MASK) == 0u);
+    const WfLanes wide = (WfLanes)((type & 3u) == 3u);
+    const WfLanes special = no_pointer & (wide | (type & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)));
+    const WfLanes recorded = no_pointer & (type ^ 2u);
+    list->has_special = list->has_special | (((uint32_t)_mm256_test_epi32_mask((__m256i)special, (__m256i)special) & read) != 0u);
+    list->record_sig = list->record_sig | (((uint32_t)_mm256_test_epi32_mask((__m256i)recorded, (__m256i)recorded) & read) != 0u);
+    // The mask is of the six that registers can pass.
+    list->p64_mask |= _bzhi_u32(((uint32_t)_mm256_movepi32_mask((__m256i)wide) & read) << (before < 6u ? before : 6u), 6u);
+    if (BUSTER_UNLIKELY(eng->has_half_float_typedef))
+    {
+        const WfLanes maybe = wf_items_may_hold_half_float(eng, type);
+        for (uint32_t left = (uint32_t)_mm256_test_epi32_mask((__m256i)maybe, (__m256i)maybe) & read; BUSTER_UNLIKELY(left != 0u); left &= left - 1u)
+        {
+            const bool half = wf_ty_hf_kind(eng, list->dst_ptys[before + _tzcnt_u32(left)]) != 0u;
+            list->record_sig = list->record_sig || half;
+            list->has_special = list->has_special || half;
+        }
+    }
+    list->nparams = before + items->count;
 }

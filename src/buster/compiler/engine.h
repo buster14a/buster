@@ -3914,6 +3914,7 @@ struct WfEngine
     bool inl_has_nonstatic;
     bool inl_has_c99;
     bool has_half_float_typedef;
+    bool fn_has_typedefs;        // a block of the function being lowered has bound a typedef
     uint32_t half_float_structs; // no structure with a higher number holds a half-precision type
     struct WfLazyStruct* lazy_structs;
     struct WfLazyProto* lazy_protos;
