@@ -13,7 +13,8 @@ Status, on December 28, 2026:
 - **Built:** **C1**, constant values, their facts and the arithmetic, in `compiler/constant.c` and
   `compiler/integer.c`.
 - **Built:** **C2**, one reader of constant expressions, in `compiler/lower_constant.c`: every static initializer's value
-  comes from it. C3 gives the other contexts to the same reader.
+  comes from it.
+- **Built:** **C3**, the contexts, which `wf_const_int_cold` has as a table, with the same reader.
 - **Built:** the file-scope half of **T4**, one rule for a name that is declared again, in `compiler/lower_entity.c`.
 - **Proposed:** the other C interfaces here.
 - **Checked:** what this document says about clang 23.1.8 and gcc 13.3, what it says the engine does today (at
@@ -655,7 +656,8 @@ C17 decides against clang weren't compared.
 
 ### Contexts
 
-Each caller names its context. One table says which fact it needs and what happens without it:
+Each caller names its context (`WfConstContext`), and `wf_const_int_cold` reads the expression up to the token that ends
+it. One table says which fact a context needs and what happens without it:
 
 | Context | Needs | Without it |
 | --- | --- | --- |
@@ -673,6 +675,13 @@ Each caller names its context. One table says which fact it needs and what happe
 - **That second evaluation is stricter.** It stops at an overflow, and at a `__builtin_constant_p` that is 0 because
   its operand isn't constant, unless the operand has a side effect. So both compilers refuse
   `static char a[(!__builtin_constant_p(x) ? 5 : x) + 100];`.
+- **Two readers, one arithmetic.** The evaluator of integers (`wf_eval_const_expr_named_cold`) reads first, since nearly
+  all constants are numbers and enumerators, which it reads in a fraction of the time. What it doesn't take whole, the reader
+  of `lower_constant.c` reads. Both compute with `constant.c`. If the second one has no value either, the first one's message
+  stands.
+- **An error stays an error.** What the first reader refuses is taken back for the second, but not what is wrong in the body
+  of a struct or enum, or in a prototype, that was read on the way: those aren't read again (`fail_stays`).
+- **A comma that is evaluated** folds, as in clang: `enum { A = (1, 2) };` is 2, though C17 doesn't allow it (6.6p3).
 - **A fold that isn't ISO is marked** as an extension, with its reason, for `-pedantic` to report one day. gcc refuses
   most of them.
 - **The table also has each context's range:** a width from 0 to the type's, a power of two for an alignment, a whole
@@ -930,14 +939,13 @@ column adds holds.
 | **T5** | **built.** 127 parameters (and so more than 64 bits in the three `kr_promoted_mask` fields), nested definitions, 16 dimensions on the readers that #6647 gave one limit | | #5607's pointers, parameters and definitions | 12 levels in any mix |
 | **C1** | Constant values with their designated subobject, the three facts, the arithmetic, on `WfReal` for floating values | the four copies of a cast, `wf_float_val_*` with `wf_f80_*` and `wf_f128_*`, the arithmetic of `#if` | #6112, #6152, #6216, #6218, #6226, #6263, #6266, most of #6155 | **built.** operator × type × type agrees with clang, and so does the record's table of forms: `wf_opt_test --const`, with its inputs in `src/samples/compiler/constants` |
 | **C2** | Static initializers, those with a null pointer constant included; objects with a value | `wf_ac_*`, `wf_float_init_*`, their dispatch | #5983, #6011, #5876, #6084, #6097, #6110, #6163, #6164, item 4 of #5948 | **built.** Random initializers that read random `const` objects agree with clang |
-| **C3** | The context table, and the proofs that typing asks for | `wf_eval_const_expr_typed_cold` | #5564's constants group; #6123 at `-O0`; the rest of #6155; #6158; #6161; #6162; #6195; #5573's arguments | `(void *)(2 - 2)` is right through the old typer |
+| **C3** | The context table, and the proofs that typing asks for | the callers' own rules; `wf_eval_const_expr_named_cold` stays as the fast path | #5564's constants group; #6123 at `-O0`; the rest of #6155; #6158; #6161; #6162; #6195; #5573's arguments | **built.** `(void *)(2 - 2)` is right through the old typer |
 | **C4** | The typer merged into the walk | `wf_infer_expr_type_cold` | #6159 | the typer's fuzz finds 0 wrong |
 | **C5** | One initializer walk at `-O0`, 64 levels | the automatic and counting walks | #5607's braces at `-O0`; what is left of #6113, #6114, #6115, #6120, #5760 and #6205 | their tests and `wf_gen`'s initializers are right |
 | **O1** | buster-opt's types on the shared table | `WfOptType`'s table, the capture's and B1's five dimension loops | #6078 at `-O2` | the IR is unchanged or explained |
 | **O2** | buster-opt's constants and initializer walk | `wf_opt_eval_const_leaf`; B1's `sizeof`, `_Alignof`, `offsetof`, `__builtin_constant_p`, selection and brace walk | #5958; #6168; #6196; the rest of #5948; #6123 and #6115 at `-O2` | B1's fixtures are right |
 
-**Order.** T1, C1 and C2 are built. T2 to T5 and C3 to C5 follow side by side. C3 needs C2, whose reader it gives the
-other contexts and in which `const` objects have a value, and C4 needs C3. O1 and O2 are last. **Until a slice lands,** a fix in its area goes into the reader or evaluator that the
+**Order.** T1 and C1 to C3 are built. T2 to T5, C4 and C5 follow side by side. O1 and O2 are last. **Until a slice lands,** a fix in its area goes into the reader or evaluator that the
 slice keeps, not into a new copy. #6113, #6114, #6115, #6120, #5760 and #6205 are being fixed that way now, in today's
 initializer walks.
 
@@ -983,8 +991,7 @@ The rows count the types of expressions too, whether or not the engine would ask
 are enums and 95 pointers to one of the others. Of its 12,744 declarations at file scope, 466 have a type with a row
 and 113 of those are "the type of the first name", so at most 353 would miss the phrase memo.
 
-**Cells known to be wrong,** by the slice that owns them, at `1889e56db`. T1, C1 and C2 since made theirs right, and C1 71 of
-C3's wrong values too:
+**Cells known to be wrong,** by the slice that owns them, at `1889e56db`. T1, C1, C2 and C3 since made theirs right:
 
 | Slice | Wrong value | Missing refusal | False refusal | Abnormal end |
 | --- | ---: | ---: | ---: | ---: |

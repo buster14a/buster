@@ -3218,6 +3218,489 @@ static bool b1_run_span_sort_unit(void)
     return ok;
 }
 
+// Local constant aggregate initializers materialize contiguous runs into .rodata + memcpy and drop redundant clears (#6600).
+static bool b1_run_const_table_init(void)
+{
+    bool ok = true;
+    char* const src = (char*)malloc(262144u);
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena scratch;
+    memset(&mod, 0, sizeof(mod));
+    memset(&ssa, 0, sizeof(ssa));
+    memset(&scratch, 0, sizeof(scratch));
+    if (src == NULL || !wf_opt_mod_init(&mod, UINT64_C(32) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(16) << 20) ||
+        !wf_opt_ir_arena_init(&scratch, UINT64_C(16) << 20))
+    {
+        fprintf(stderr, "FAIL [const_table_init]: arena init failed\n");
+        ok = false;
+    }
+    else
+    {
+        size_t u = 0u;
+        u += (size_t)snprintf(src + u, 262144u - u,
+                              "enum { F_A = 1, F_B = 2, F_C = 0x3020, E_SHADOW = 99 };\n"
+                              "static int g_hits = 0;\n"
+                              "static int bump(void) { g_hits += 1; return 77; }\n"
+                              "unsigned pick_2048(unsigned k) {\n"
+                              "  unsigned char a[2048] = {");
+        for (uint32_t i = 0u; i < 2048u; i += 1u)
+        {
+            const uint32_t c = 65u + ((i * 37u + (i % 17u)) % 26u);
+            u += (size_t)snprintf(src + u, 262144u - u, "'%c'%s", (int)c, i + 1u < 2048u ? "," : "");
+        }
+        u += (size_t)snprintf(src + u, 262144u - u,
+                              "};\n  return a[k & 2047u];\n}\n"
+                              "int pick_cfg(unsigned k) {\n"
+                              "  int cfg[19] = { F_C, F_A | F_B, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, -1 };\n"
+                              "  return cfg[k];\n}\n"
+                              "unsigned pick_partial(unsigned k) {\n"
+                              "  unsigned char p[256] = {");
+        for (uint32_t i = 0u; i < 64u; i += 1u)
+        {
+            u += (size_t)snprintf(src + u, 262144u - u, "%u%s", (i * 3u + 1u) & 255u, i + 1u < 64u ? "," : "");
+        }
+        u += (size_t)snprintf(src + u, 262144u - u, "%s",
+                              "};\n  return p[k & 255u];\n}\n"
+                              "unsigned pick_edge(unsigned k, int E_SHADOW, int rt) {\n"
+                              "  int mix[24] = { rt, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, E_SHADOW, rt + 1 };\n"
+                              "  int rep[20] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, [0] = 42, [19] = 99 };\n"
+                              "  int side[20] = { [0] = bump(), [1] = 1, [2] = 2, [3] = 3, [4] = 4, [5] = 5, [6] = 6, [7] = 7, [0] = 55 };\n"
+                              "  int selfr[20] = { 10, 20, 30, 40, 50, 60, 70, 80, [8] = selfr[0] + selfr[1], 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 };\n"
+                              "  _Bool flags[20] = { 0, 1, 2, -5, 0, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0 };\n"
+                              "  unsigned char rng[32] = { [0 ... 15] = 'X', [16 ... 31] = 'Y' };\n"
+                              "  return (unsigned)(mix[k] + rep[k % 20u] + side[k % 20u] + selfr[k % 20u] + flags[k % 20u] + rng[k % 32u]);\n}\n"
+                              "unsigned pick_vol(unsigned k) {\n"
+                              "  volatile unsigned char v[24] = { 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24 };\n"
+                              "  return v[k % 24u];\n}\n"
+                              "unsigned pick_vol_elided(unsigned k) {\n"
+                              "  struct { volatile unsigned char a[24]; } s = { 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24 };\n"
+                              "  return s.a[k % 24u];\n}\n"
+                              "int pick_struct_pad(unsigned k) {\n"
+                              "  struct { char c; int v; } s[8] = { {'A',1},{'B',2},{'C',3},{'D',4},{'E',5},{'F',6},{'G',7},{'H',8} };\n"
+                              "  return s[k & 7u].c + s[k & 7u].v;\n}\n"
+                              "int check_byte_boundaries(unsigned char rt) {\n"
+                              "  unsigned char l5[2][8] = { 11, 22, 33, 44, 55 };\n"
+                              "  unsigned char l6[2][8] = { 11, 22, 33, 44, 55, 66 };\n"
+                              "  unsigned char l7[2][8] = { 11, 22, 33, 44, 55, 66, 77 };\n"
+                              "  unsigned char l8[2][8] = { 11, 22, 33, 44, 55, 66, 77, 88 };\n"
+                              "  unsigned char l9[2][8] = { 11, 22, 33, 44, 55, 66, 77, 88, 99 };\n"
+                              "  unsigned char l7_big[64] = { 3, 5, 7, 11, 13, 17, 19 };\n"
+                              "  unsigned char m5[16] = { 1, 2, 3, 4, 5, rt };\n"
+                              "  unsigned char m6[16] = { 1, 2, 3, 4, 5, 6, rt };\n"
+                              "  unsigned char m7[16] = { 1, 2, 3, 4, 5, 6, 7, rt };\n"
+                              "  unsigned char m8[16] = { 1, 2, 3, 4, 5, 6, 7, 8, rt };\n"
+                              "  unsigned char m9[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, rt };\n"
+                              "  unsigned char r5[16] = { [0 ... 4] = 0x51 };\n"
+                              "  unsigned char r6[16] = { [0 ... 5] = 0x52 };\n"
+                              "  unsigned char r7[16] = { [0 ... 6] = 0x53 };\n"
+                              "  unsigned char r8[16] = { [0 ... 7] = 0x54 };\n"
+                              "  unsigned char r9[16] = { [0 ... 8] = 0x55 };\n"
+                              "  unsigned char r7_off[16] = { [1 ... 7] = 0x5a, [8] = rt };\n"
+                              "  _Bool b7[16] = { 2, -5, 1, 0, 7, 9, 3 };\n"
+                              "  _Bool br7[16] = { [1 ... 7] = 4 };\n"
+                              "  for (unsigned i = 0u; i < 16u; i += 1u) {\n"
+                              "    unsigned char v = (unsigned char)((i + 1u) * 11u);\n"
+                              "    if (l5[i >> 3][i & 7u] != (i < 5u ? v : 0u)) return 101;\n"
+                              "    if (l6[i >> 3][i & 7u] != (i < 6u ? v : 0u)) return 102;\n"
+                              "    if (l7[i >> 3][i & 7u] != (i < 7u ? v : 0u)) return 103;\n"
+                              "    if (l8[i >> 3][i & 7u] != (i < 8u ? v : 0u)) return 104;\n"
+                              "    if (l9[i >> 3][i & 7u] != (i < 9u ? v : 0u)) return 105;\n"
+                              "    if (m5[i] != (i < 5u ? i + 1u : i == 5u ? rt : 0u)) return 106;\n"
+                              "    if (m6[i] != (i < 6u ? i + 1u : i == 6u ? rt : 0u)) return 107;\n"
+                              "    if (m7[i] != (i < 7u ? i + 1u : i == 7u ? rt : 0u)) return 108;\n"
+                              "    if (m8[i] != (i < 8u ? i + 1u : i == 8u ? rt : 0u)) return 109;\n"
+                              "    if (m9[i] != (i < 9u ? i + 1u : i == 9u ? rt : 0u)) return 110;\n"
+                              "    if (r5[i] != (i < 5u ? 0x51u : 0u)) return 111;\n"
+                              "    if (r6[i] != (i < 6u ? 0x52u : 0u)) return 112;\n"
+                              "    if (r7[i] != (i < 7u ? 0x53u : 0u)) return 113;\n"
+                              "    if (r8[i] != (i < 8u ? 0x54u : 0u)) return 114;\n"
+                              "    if (r9[i] != (i < 9u ? 0x55u : 0u)) return 115;\n"
+                              "    if (r7_off[i] != (i >= 1u && i <= 7u ? 0x5au : i == 8u ? rt : 0u)) return 116;\n"
+                              "    if (b7[i] != (i < 7u && i != 3u)) return 117;\n"
+                              "    if (br7[i] != (i >= 1u && i <= 7u)) return 118;\n"
+                              "  }\n"
+                              "  static const unsigned char want7[7] = { 3, 5, 7, 11, 13, 17, 19 };\n"
+                              "  for (unsigned i = 0u; i < 64u; i += 1u) {\n"
+                              "    if (l7_big[i] != (i < 7u ? want7[i] : 0u)) return 119;\n"
+                              "  }\n"
+                              "  return 0;\n}\n"
+                              "typedef int v2 __attribute__((vector_size(8)));\n"
+                              "int check_vec_casts(void) {\n"
+                              "  v2 o[2] = { (v2)0x200000001LL, (v2)0x400000003LL };\n"
+                              "  v2 op[2] = { ((v2)0x200000001LL), ((v2)0x400000003LL) };\n"
+                              "  v2 vb[2] = { { 11, 22 }, { 33, 44 } };\n"
+                              "  v2 ve[2] = { 51, 52, 53, 54 };\n"
+                              "  struct { int a; v2 v; int b; } s = { 1, (v2)0x400000003LL, 8 };\n"
+                              "  struct { int a; v2 v; int b; } sp = { 1, ((v2)0x400000003LL), 8 };\n"
+                              "  struct { int a; v2 v; int b; } sb = { 1, { 3, 4 }, 8 };\n"
+                              "  struct { int a; v2 v; int b; } se = { 1, 3, 4, 8 };\n"
+                              "  struct { v2 v; int k; } sn[2] = { (v2)0x200000001LL, 9, ((v2)0x400000003LL), 10 };\n"
+                              "  if (o[0][0] != 1 || o[0][1] != 2 || o[1][0] != 3 || o[1][1] != 4) return 120;\n"
+                              "  if (op[0][0] != 1 || op[0][1] != 2 || op[1][0] != 3 || op[1][1] != 4) return 121;\n"
+                              "  if (vb[0][0] != 11 || vb[0][1] != 22 || vb[1][0] != 33 || vb[1][1] != 44) return 122;\n"
+                              "  if (ve[0][0] != 51 || ve[0][1] != 52 || ve[1][0] != 53 || ve[1][1] != 54) return 123;\n"
+                              "  if (s.a != 1 || s.v[0] != 3 || s.v[1] != 4 || s.b != 8) return 124;\n"
+                              "  if (sp.a != 1 || sp.v[0] != 3 || sp.v[1] != 4 || sp.b != 8) return 125;\n"
+                              "  if (sb.a != 1 || sb.v[0] != 3 || sb.v[1] != 4 || sb.b != 8) return 126;\n"
+                              "  if (se.a != 1 || se.v[0] != 3 || se.v[1] != 4 || se.b != 8) return 127;\n"
+                              "  if (sn[0].v[0] != 1 || sn[0].v[1] != 2 || sn[0].k != 9 || sn[1].v[0] != 3 || sn[1].v[1] != 4 || sn[1].k != 10) return 128;\n"
+                              "  return 0;\n}\n"
+                              "int main(void) {\n"
+                              "  for (unsigned i = 0; i < 2048u; i += 1u) {\n"
+                              "    if (pick_2048(i) != 65u + ((i * 37u + (i % 17u)) % 26u)) return 1;\n"
+                              "  }\n"
+                              "  if (pick_cfg(0) != 0x3020 || pick_cfg(1) != 3 || pick_cfg(18) != -1) return 2;\n"
+                              "  for (unsigned i = 0; i < 256u; i += 1u) {\n"
+                              "    unsigned want = i < 64u ? ((i * 3u + 1u) & 255u) : 0u;\n"
+                              "    if (pick_partial(i) != want) return 3;\n"
+                              "  }\n"
+                              "  if (pick_edge(0, 7, 100) != (unsigned)(100 + 42 + 55 + 10 + 0 + 'X')) return 4;\n"
+                              "  if (pick_edge(22, 7, 100) != (unsigned)(7 + 3 + 2 + 30 + 1 + 'Y')) return 5;\n"
+                              "  if (pick_edge(8, 7, 100) != (unsigned)(8 + 9 + 0 + 30 + 0 + 'X')) return 6;\n"
+                              "  if (pick_edge(3, 7, 100) != (unsigned)(3 + 4 + 3 + 40 + 1 + 'X')) return 7;\n"
+                              "  if (g_hits != 4) return 8;\n"
+                              "  if (pick_vol(0) != 1 || pick_vol(23) != 24) return 9;\n"
+                              "  if (pick_vol_elided(0) != 1 || pick_vol_elided(23) != 24) return 10;\n"
+                              "  if (pick_struct_pad(0) != 'A' + 1 || pick_struct_pad(7) != 'H' + 8) return 11;\n"
+                              "  int brc = check_byte_boundaries(0x7du);\n"
+                              "  if (brc != 0) return brc;\n"
+                              "  int vrc = check_vec_casts();\n"
+                              "  if (vrc != 0) return vrc;\n"
+                              "  return 0;\n}\n");
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        if (!b1_compile_and_build_mem("const_table_init", src, &mod, &ssa, &st) || st.refused_fns != 0u ||
+            !wf_opt_verify_module(&scratch, &mod).ok)
+        {
+            fprintf(stderr, "FAIL [const_table_init]: build/verify failed\n");
+            ok = false;
+        }
+        else
+        {
+            // Check IR shapes: pick_2048, pick_cfg, pick_struct_pad must use one memcpy with no memset or scalar stores;
+            // pick_partial must use one memcpy and one tail memset with no scalar stores;
+            // pick_vol and pick_vol_elided must keep scalar stores and emit no memcpy.
+            const char* const names[6] = { "pick_2048", "pick_cfg", "pick_struct_pad", "pick_partial", "pick_vol", "pick_vol_elided" };
+            uint32_t found = 0u;
+            for (uint32_t fi = 0u; fi < mod.func_count; fi += 1u)
+            {
+                const WfOptFunc* const fn = &mod.funcs[fi];
+                const char* const nm = fn->sym_id < mod.sym_count ? mod.str_pool + mod.syms[fn->sym_id].name_off : "";
+                for (uint32_t t = 0u; t < 6u; t += 1u)
+                {
+                    if (strcmp(nm, names[t]) != 0)
+                    {
+                        continue;
+                    }
+                    found |= 1u << t;
+                    uint32_t mcp = 0u;
+                    uint32_t mset = 0u;
+                    uint32_t stores = 0u;
+                    for (uint32_t k = 0u; k < fn->inst_count; k += 1u)
+                    {
+                        const uint8_t op = fn->insts[k].op;
+                        mcp += op == WF_IR_OP_MEMCPY ? 1u : 0u;
+                        mset += op == WF_IR_OP_MEMSET ? 1u : 0u;
+                        stores += op == WF_IR_OP_STORE ? 1u : 0u;
+                    }
+                    const bool shape_ok = t < 3u    ? (mcp == 1u && mset == 0u && stores == 0u)
+                                          : t == 3u ? (mcp == 1u && mset == 1u && stores == 0u)
+                                                    : (mcp == 0u && stores == 24u);
+                    if (!shape_ok)
+                    {
+                        fprintf(stderr, "FAIL [const_table_init]: %s got memcpy=%u memset=%u stores=%u\n",
+                                nm, mcp, mset, stores);
+                        ok = false;
+                    }
+                }
+            }
+            if (found != 63u)
+            {
+                fprintf(stderr, "FAIL [const_table_init]: missing expected functions (mask=0x%x)\n", found);
+                ok = false;
+            }
+            WfOptInterpResult r;
+            memset(&r, 0, sizeof(r));
+            if (ok && (!b1_run_interp_main(&mod, "const_table_init", &r) || r.exit_code != 0))
+            {
+                fprintf(stderr, "FAIL [const_table_init]: interp exit=%d (want 0)\n", r.exit_code);
+                ok = false;
+            }
+            wf_opt_interp_result_destroy(&r);
+            // A list of GNU union casts must not be mistaken for scalar integer constants: B1 refuses it cleanly to -O0.
+            if (ok)
+            {
+                static const char* const union_src =
+                    "union U { long l; int p[2]; };\n"
+                    "long check_union_list(void) {\n"
+                    "  union U ua[4] = { (union U)5L, (union U)6L, ((union U)7L), (union U)0x200000008L };\n"
+                    "  return ua[0].l + ua[1].l + ua[2].l + ua[3].p[0] + ua[3].p[1];\n"
+                    "}\n";
+                WfB1Stats ust;
+                memset(&ust, 0, sizeof(ust));
+                wf_opt_mod_reset(&mod);
+                if (!b1_compile_and_build_mem("const_table_union_cast", union_src, &mod, &ssa, &ust) || ust.refused_fns != 1u)
+                {
+                    fprintf(stderr, "FAIL [const_table_init]: union cast list must refuse cleanly (refused=%u)\n", ust.refused_fns);
+                    ok = false;
+                }
+            }
+        }
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    free(src);
+    if (ok)
+    {
+        printf("[const_table_init] PASS: local constant tables materialize to .rodata + memcpy and preserve edge semantics\n");
+    }
+    return ok;
+}
+
+// Unsigned 64-bit FP<->int conversions must select a safe subtrahend/addend before FSUB/FADD so small exact
+// inputs do not execute out-of-range arithmetic and spuriously raise FE_INEXACT under FENV_ACCESS ON (#6579).
+static bool b1_run_fp_int_fenv(void)
+{
+    static const char* const src =
+        "#pragma STDC FENV_ACCESS ON\n"
+        "unsigned long d_to_u64(double x) { return (unsigned long)x; }\n"
+        "unsigned long f_to_u64(float x) { return (unsigned long)x; }\n"
+        "unsigned long ld_to_u64(long double x) { return (unsigned long)x; }\n"
+        "long double u64_to_ld(unsigned long x) { return (long double)x; }\n"
+        "int main(void) {\n"
+        "  if (d_to_u64(0.0) != 0ul || d_to_u64(-0.0) != 0ul || d_to_u64(1.0) != 1ul) return 1;\n"
+        "  if (d_to_u64(1.5) != 1ul || d_to_u64(0x1p63) != (1ul << 63)) return 2;\n"
+        "  if (d_to_u64(0x1p63 + 2048.0) != (1ul << 63) + 2048ul) return 3;\n"
+        "  if (f_to_u64(1.0f) != 1ul || f_to_u64(0x1p63f) != (1ul << 63)) return 4;\n"
+        "  if (ld_to_u64(1.0L) != 1ul || ld_to_u64(0x1p63L) != (1ul << 63)) return 5;\n"
+        "  if (ld_to_u64(0x1p64L - 1.0L) != ~0ul) return 6;\n"
+        "  if (u64_to_ld(0ul) != 0.0L || u64_to_ld(1ul) != 1.0L) return 7;\n"
+        "  if (u64_to_ld(1ul << 63) != 0x1p63L || u64_to_ld(~0ul) != 0x1p64L - 1.0L) return 8;\n"
+        "  return 0;\n"
+        "}\n";
+    bool ok = true;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena scratch;
+    memset(&mod, 0, sizeof(mod));
+    memset(&ssa, 0, sizeof(ssa));
+    memset(&scratch, 0, sizeof(scratch));
+    if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) ||
+        !wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [fp_int_fenv]: arena init failed\n");
+        ok = false;
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        if (!b1_compile_and_build_mem("fp_int_fenv", src, &mod, &ssa, &st) || st.refused_fns != 0u ||
+            !wf_opt_verify_module(&scratch, &mod).ok)
+        {
+            fprintf(stderr, "FAIL [fp_int_fenv]: build/verify failed\n");
+            ok = false;
+        }
+        else
+        {
+            static const char* const names[4] = { "d_to_u64", "f_to_u64", "ld_to_u64", "u64_to_ld" };
+            uint32_t found = 0u;
+            for (uint32_t fi = 0u; fi < mod.func_count; fi += 1u)
+            {
+                const WfOptFunc* const fn = &mod.funcs[fi];
+                const char* const nm = fn->sym_id < mod.sym_count ? mod.str_pool + mod.syms[fn->sym_id].name_off : "";
+                for (uint32_t t = 0u; t < 4u; t += 1u)
+                {
+                    if (strcmp(nm, names[t]) != 0)
+                    {
+                        continue;
+                    }
+                    found |= 1u << t;
+                    const uint8_t want_op = t < 3u ? WF_IR_OP_FSUB : WF_IR_OP_FADD;
+                    bool saw_selected_rhs = false;
+                    for (uint32_t k = 0u; k < fn->inst_count; k += 1u)
+                    {
+                        const WfOptInst ins = fn->insts[k];
+                        if (ins.op == want_op && ins.op1 < fn->inst_count &&
+                            fn->insts[ins.op1].op == WF_IR_OP_SELECT)
+                        {
+                            saw_selected_rhs = true;
+                        }
+                    }
+                    if (!saw_selected_rhs)
+                    {
+                        fprintf(stderr, "FAIL [fp_int_fenv]: %s must select subtrahend/addend before FSUB/FADD\n", nm);
+                        ok = false;
+                    }
+                }
+            }
+            if (found != 15u)
+            {
+                fprintf(stderr, "FAIL [fp_int_fenv]: missing expected functions (mask=0x%x)\n", found);
+                ok = false;
+            }
+            WfOptInterpResult r;
+            memset(&r, 0, sizeof(r));
+            if (ok && (!b1_run_interp_main(&mod, "fp_int_fenv", &r) || r.exit_code != 0))
+            {
+                fprintf(stderr, "FAIL [fp_int_fenv]: interp exit=%d (want 0)\n", r.exit_code);
+                ok = false;
+            }
+            wf_opt_interp_result_destroy(&r);
+        }
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    if (ok)
+    {
+        printf("[fp_int_fenv] PASS: fp<->u64 selects safe subtrahend/addend before FSUB/FADD (#6579)\n");
+    }
+    return ok;
+}
+
+// Streaming/codegen modules (all == false) leave file-scope globals in WfEngine's output object instead of copying
+// their bytes and relocations into the IR module, while standalone IR builds (all == true) still copy everything (#6596).
+static bool b1_run_in_place_globals(void)
+{
+    static const char* const src =
+        "static unsigned char big[65536] = { 1, 2, 3 };\n"
+        "int* anon_p = &(int){ 9 };\n"
+        "static const char* const ro_ptr = \"hello world\";\n"
+        "static const char ro[] = \"world\";\n"
+        "static const int rtab[4] = { 10, 20, 30, 40 };\n"
+        "static int zero_arr[128];\n"
+        "static int regular_x = 13;\n"
+        "static _Thread_local int tls_x = 42;\n"
+        "static _Thread_local int* tls_p = &regular_x;\n"
+        "int f(int i) {\n"
+        "    static const void* const refs[3] = { ro, big + 1, zero_arr + 2 };\n"
+        "    const unsigned char* const bp = (const unsigned char*)refs[1];\n"
+        "    const char* const rp = (const char*)refs[0];\n"
+        "    const int* const zp = (const int*)refs[2];\n"
+        "    return (int)big[i] + *anon_p + (int)rp[0] + (int)ro_ptr[0] + rtab[i & 3] + *bp + *zp + tls_x + *tls_p;\n"
+        "}\n"
+        "int main(void) {\n"
+        "    zero_arr[2] = 7;\n"
+        "    const int v = f(0);\n"
+        "    return v == (1 + 9 + 'w' + 'h' + 10 + 2 + 7 + 42 + 13) ? 0 : 1;\n"
+        "}\n";
+    bool ok = true;
+    WfOptModule full_mod;
+    WfOptModule in_place_mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena scratch;
+    memset(&full_mod, 0, sizeof(full_mod));
+    memset(&in_place_mod, 0, sizeof(in_place_mod));
+    memset(&ssa, 0, sizeof(ssa));
+    memset(&scratch, 0, sizeof(scratch));
+    if (!wf_opt_mod_init(&full_mod, UINT64_C(16) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(8) << 20) ||
+        !wf_opt_ir_arena_init(&scratch, UINT64_C(8) << 20))
+    {
+        fprintf(stderr, "FAIL [in_place_globals]: arena init failed\n");
+        ok = false;
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        if (!b1_compile_and_build_mem("in_place_globals", src, &full_mod, &ssa, &st) || st.refused_fns != 0u ||
+            !wf_opt_verify_module(&scratch, &full_mod).ok)
+        {
+            fprintf(stderr, "FAIL [in_place_globals]: standalone build/verify failed\n");
+            ok = false;
+        }
+        else
+        {
+            WfOptInterpResult r;
+            memset(&r, 0, sizeof(r));
+            if (full_mod.data_used < 65536u || full_mod.reloc_count == 0u ||
+                !b1_run_interp_main(&full_mod, "in_place_globals", &r) || r.exit_code != 0)
+            {
+                fprintf(stderr, "FAIL [in_place_globals]: standalone IR data=%u relocs=%u exit=%d\n",
+                        full_mod.data_used, full_mod.reloc_count, r.exit_code);
+                ok = false;
+            }
+            wf_opt_interp_result_destroy(&r);
+        }
+
+        if (ok)
+        {
+            WfB1ModuleCtx mc;
+            memset(&mc, 0, sizeof(mc));
+            if (!wf_opt_mod_init_for_engine(&in_place_mod, &b1_eng, UINT64_C(16) << 20, false) ||
+                !wf_b1_mod_ctx_init(&mc, &b1_eng, &in_place_mod, &ssa) || !wf_b1_import_unit_globals(&mc))
+            {
+                fprintf(stderr, "FAIL [in_place_globals]: in-place import failed\n");
+                ok = false;
+            }
+            else
+            {
+                if (in_place_mod.data_used != 0u || in_place_mod.reloc_count != 0u ||
+                    mc.sym_data_anon != BUSTER_WF_IR_SYM_NONE || mc.sym_bss_anon != BUSTER_WF_IR_SYM_NONE)
+                {
+                    fprintf(stderr, "FAIL [in_place_globals]: copied globals into IR (data_used=%u relocs=%u data_anon=%u bss_anon=%u)\n",
+                            in_place_mod.data_used, in_place_mod.reloc_count, mc.sym_data_anon, mc.sym_bss_anon);
+                    ok = false;
+                }
+                if (mc.sym_rodata == BUSTER_WF_IR_SYM_NONE || in_place_mod.syms[mc.sym_rodata].data_off != UINT32_MAX ||
+                    mc.data_spans.count == 0u || mc.bss_spans.count == 0u)
+                {
+                    fprintf(stderr, "FAIL [in_place_globals]: missing rodata/span metadata (sym_rodata=%u data_spans=%u bss_spans=%u)\n",
+                            mc.sym_rodata, mc.data_spans.count, mc.bss_spans.count);
+                    ok = false;
+                }
+                for (uint32_t si = 0u; si < in_place_mod.sym_count && ok; si += 1u)
+                {
+                    const WfOptSymbol* const s = &in_place_mod.syms[si];
+                    if (s->data_off != UINT32_MAX || s->reloc_count != 0u)
+                    {
+                        fprintf(stderr, "FAIL [in_place_globals]: imported sym %u has data_off=%u reloc_count=%u\n",
+                                si, s->data_off, s->reloc_count);
+                        ok = false;
+                    }
+                }
+                if (ok && wf_inl_begin(&mc) && mc.inl.fns != NULL)
+                {
+                    for (uint32_t fi = 0u; fi < b1_eng.opt->store.fn_count; fi += 1u)
+                    {
+                        wf_b1_enqueue_fn_desc(&mc, fi);
+                    }
+                    while (mc.fn_work_head < mc.fn_work_tail)
+                    {
+                        const uint32_t fi = mc.fn_worklist[mc.fn_work_head++];
+                        wf_inl_prepare(&mc, fi, wf_inl_read_only, &mc);
+                    }
+                    if (mc.stats.refused_fns != 0u || !wf_opt_verify_module(&scratch, &in_place_mod).ok ||
+                        in_place_mod.data_used == 0u || in_place_mod.data_used >= 1024u || in_place_mod.reloc_count != 3u)
+                    {
+                        fprintf(stderr, "FAIL [in_place_globals]: lowered in-place module refused=%u data=%u relocs=%u\n",
+                                mc.stats.refused_fns, in_place_mod.data_used, in_place_mod.reloc_count);
+                        ok = false;
+                    }
+                }
+                else if (ok)
+                {
+                    fprintf(stderr, "FAIL [in_place_globals]: wf_inl_begin failed\n");
+                    ok = false;
+                }
+                wf_b1_mod_ctx_destroy(&mc);
+            }
+            wf_opt_mod_destroy(&in_place_mod);
+        }
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&full_mod);
+    }
+    if (ok)
+    {
+        printf("[in_place_globals] PASS: streaming mode skips global/reloc copies while static locals still resolve (#6596)\n");
+    }
+    return ok;
+}
+
 static bool b1_run_span_sort(void)
 {
     bool ok = b1_run_span_sort_unit();
@@ -3417,6 +3900,140 @@ static bool b1_run_scan_effects(void)
     if (room)
     {
         wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+static bool b1_run_scope_addr_scan(void)
+{
+    const size_t tile_sz = (sizeof(WfTile) + 63u) & ~(size_t)63u;
+    const size_t eng_sz = (sizeof(WfEngine) + 63u) & ~(size_t)63u;
+    WfTile* const tile = (WfTile*)aligned_alloc(64u, tile_sz);
+    bool ok = tile != NULL;
+    if (ok)
+    {
+        memset(tile, 0, sizeof(WfTile));
+        tile->kind = tile->kind_buf0;
+        tile->data = tile->data_buf0;
+        WfEngine* const eng = (WfEngine*)aligned_alloc(64u, eng_sz);
+        ok = eng != NULL;
+        if (ok)
+        {
+            memset(eng, 0, sizeof(WfEngine));
+            eng->tile = tile;
+            WfOptFnDesc fd;
+            memset(&fd, 0, sizeof(fd));
+            WfB1FnCtx fc;
+            memset(&fc, 0, sizeof(fc));
+            fc.eng = eng;
+            fc.fn_desc = &fd;
+            const uint32_t target_id = 42u;
+
+            // 1. Clean nested scope (d=2, ends at tok 30), &x only outside at tok 40 -> false.
+            fd.tok_count = 64u;
+            memset(tile->brace_depth, 1, 64u);
+            memset(tile->brace_depth + 4u, 2, 26u);
+            memset(tile->kind, WF_TOK_SEMI, 64u);
+            memset(tile->data, 0, 64u * sizeof(uint32_t));
+            memset(tile->amp_mask, 0, 4u * sizeof(uint64_t));
+            tile->kind[40] = WF_TOK_AMP;
+            tile->kind[41] = WF_TOK_IDENT;
+            tile->data[41] = target_id;
+            tile->amp_mask[0] = UINT64_C(1) << 40;
+            const bool c1 = !wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 64u);
+
+            // 2. Outer local (d=2) addressed inside a deeper nested block (bd=3) -> true.
+            memset(tile->brace_depth + 12u, 3, 10u);
+            tile->kind[16] = WF_TOK_AMP;
+            tile->kind[17] = WF_TOK_IDENT;
+            tile->data[17] = target_id;
+            tile->amp_mask[0] = (UINT64_C(1) << 16) | (UINT64_C(1) << 40);
+            const bool c2 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 64u);
+
+            // 3. Bounded scan overflow (!found_end past max_scan=1024): &x at tok 1100 -> true.
+            fd.tok_count = 1200u;
+            memset(tile->brace_depth, 2, 1200u);
+            tile->brace_depth[1150] = 1u;
+            memset(tile->kind, WF_TOK_SEMI, 1200u);
+            memset(tile->data, 0, 1200u * sizeof(uint32_t));
+            memset(tile->amp_mask, 0, 20u * sizeof(uint64_t));
+            tile->kind[1100] = WF_TOK_AMP;
+            tile->kind[1101] = WF_TOK_IDENT;
+            tile->data[1101] = target_id;
+            tile->amp_mask[1100u >> 6] = UINT64_C(1) << (1100u & 63u);
+            const bool c3 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 1200u);
+
+            // 4. Brace-depth wraparound hazard (bd hits 250 then wraps to 0 < d before &x) -> true.
+            fd.tok_count = 128u;
+            memset(tile->brace_depth, 2, 128u);
+            tile->brace_depth[20] = 250u;
+            tile->brace_depth[21] = 0u;
+            memset(tile->kind, WF_TOK_SEMI, 128u);
+            memset(tile->data, 0, 128u * sizeof(uint32_t));
+            memset(tile->amp_mask, 0, 4u * sizeof(uint64_t));
+            tile->kind[30] = WF_TOK_AMP;
+            tile->kind[31] = WF_TOK_IDENT;
+            tile->data[31] = target_id;
+            tile->amp_mask[0] = UINT64_C(1) << 30;
+            const bool c4 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 128u);
+
+            // 5. Declaration itself at brace_depth >= 250 -> true.
+            tile->brace_depth[5] = 250u;
+            tile->brace_depth[20] = 250u;
+            tile->amp_mask[0] = 0u;
+            const bool c5 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 128u);
+
+            // 6. Big function (tok_count=3000 > 2048, max_scan=256): deeper &x inside 256 -> true,
+            //    scope ending past 256 (!found_end) -> true, short clean scope ending at 80 -> false.
+            fd.tok_count = 3000u;
+            memset(tile->brace_depth, 2, 400u);
+            tile->brace_depth[320] = 1u;
+            memset(tile->brace_depth + 100u, 3, 120u);
+            memset(tile->kind, WF_TOK_SEMI, 400u);
+            memset(tile->data, 0, 400u * sizeof(uint32_t));
+            memset(tile->amp_mask, 0, 8u * sizeof(uint64_t));
+            tile->kind[200] = WF_TOK_AMP;
+            tile->kind[201] = WF_TOK_IDENT;
+            tile->data[201] = target_id;
+            tile->amp_mask[200u >> 6] = UINT64_C(1) << (200u & 63u);
+            const bool c6a = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 400u);
+            tile->amp_mask[200u >> 6] = 0u;
+            const bool c6b = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 400u);
+            tile->brace_depth[80] = 1u;
+            const bool c6c = !wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 400u);
+
+            // 7. &__extension__ x and &_Generic(0, int: x) inside nested scope -> true.
+            fd.tok_count = 64u;
+            memset(tile->brace_depth, 1, 64u);
+            memset(tile->brace_depth + 4u, 2, 26u);
+            memset(tile->kind, WF_TOK_SEMI, 64u);
+            memset(tile->data, 0, 64u * sizeof(uint32_t));
+            memset(tile->amp_mask, 0, 4u * sizeof(uint64_t));
+            tile->kind[10] = WF_TOK_AMP;
+            tile->kind[11] = WF_TOK_KW_EXTENSION;
+            tile->kind[12] = WF_TOK_IDENT;
+            tile->data[12] = target_id;
+            tile->amp_mask[0] = UINT64_C(1) << 10;
+            const bool c7 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 64u);
+
+            tile->kind[11] = WF_TOK_KW_GENERIC;
+            tile->kind[12] = WF_TOK_LPAREN;
+            tile->data[12] = 0u;
+            const bool c8 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 64u);
+
+            ok = c1 && c2 && c3 && c4 && c5 && c6a && c6b && c6c && c7 && c8;
+            if (ok)
+            {
+                printf("[scope_addr_scan] PASS (10/10 nested, bounded-scan, wraparound, big-fn, __extension__ and _Generic controls)\n");
+            }
+            else
+            {
+                fprintf(stderr, "FAIL [scope_addr_scan]: c1=%d c2=%d c3=%d c4=%d c5=%d c6a=%d c6b=%d c6c=%d c7=%d c8=%d\n",
+                        c1, c2, c3, c4, c5, c6a, c6b, c6c, c7, c8);
+            }
+            free(eng);
+        }
+        free(tile);
     }
     return ok;
 }
@@ -4535,7 +5152,23 @@ int main(int argc, char** argv)
         {
             all_ok = false;
         }
+        if (!b1_run_scope_addr_scan())
+        {
+            all_ok = false;
+        }
         if (!b1_run_span_sort())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_const_table_init())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_fp_int_fenv())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_in_place_globals())
         {
             all_ok = false;
         }

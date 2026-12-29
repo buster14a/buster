@@ -3153,6 +3153,326 @@ static bool b2_run_write_blocks(bool quiet)
     return right;
 }
 
+static bool b2_agg_memcpy_overlapped;
+
+static void* b2_agg_copy_helper(void* dst, const void* src, size_t n)
+{
+    const uintptr_t da = (uintptr_t)dst;
+    const uintptr_t sa = (uintptr_t)src;
+    if (n != 0u && da < sa + n && sa < da + n)
+    {
+        b2_agg_memcpy_overlapped = true;
+    }
+    return memmove(dst, src, n);
+}
+
+// Indirect calls into freshly mmap'd JIT code pages bypass Clang UBSan's -fsanitize=function preamble check at [fn - 8].
+static __attribute__((no_sanitize("function"))) void b2_call_agg_copy_jit(const void* code, uint8_t* buf)
+{
+    typedef void (*B2AggCopyFn)(uint8_t*);
+    B2AggCopyFn fn_ptr = NULL;
+    memcpy(&fn_ptr, &code, sizeof(fn_ptr));
+    fn_ptr(buf);
+}
+
+// IR-interpreter vs native x86-64 differential for AGG_LOAD + AGG_STORE overlap, disjoint, cross-root dynamic-offset, and 16-byte single-piece controls.
+static bool b2_run_agg_overlap_diff(bool quiet)
+{
+    static const struct
+    {
+        const char* name;
+        const char* custom_body;
+        uint32_t src_off;
+        uint32_t dst_off;
+        uint32_t size;
+        uint32_t piece;
+        uint32_t want_mops;
+        uint8_t want_op;
+    } cases[14] = {
+        { "fwd16_p0", NULL, 0u, 8u, 16u, 0u, 2u, WF_MOP2_COPY },
+        { "bwd16_p0", NULL, 8u, 0u, 16u, 0u, 2u, WF_MOP2_COPY },
+        { "fwd24_p0", NULL, 0u, 8u, 24u, 0u, 2u, WF_MOP2_COPY },
+        { "bwd24_p0", NULL, 8u, 0u, 24u, 0u, 2u, WF_MOP2_COPY },
+        { "disj16_p0", NULL, 0u, 16u, 16u, 0u, 1u, WF_MOP2_COPY },
+        { "fwd16_p16", NULL, 0u, 8u, 16u, 16u, 1u, WF_MOP2_COPY },
+        { "bwd16_p16", NULL, 8u, 0u, 16u, 16u, 1u, WF_MOP2_COPY },
+        { "fwd80_p0", NULL, 0u, 8u, 80u, 0u, 2u, WF_MOP2_MEMCPY },
+        { "bwd80_p0", NULL, 8u, 0u, 80u, 0u, 2u, WF_MOP2_MEMCPY },
+        { "self80_p0", NULL, 0u, 0u, 80u, 0u, 2u, WF_MOP2_MEMCPY },
+        { "disj80_p0", NULL, 0u, 80u, 80u, 0u, 1u, WF_MOP2_MEMCPY },
+        {
+            "xalloca_dyn_fwd16",
+            "  %0:ptr = param 0\n"
+            "  %1:ptr = alloca size 16 align 8\n"
+            "  %2:ptr = alloca size 24 align 8\n"
+            "  %3:i64 = iconst 8\n"
+            "  %4:i64 = iconst 16\n"
+            "  %5:i64 = load %0 align 1 alias 0\n"
+            "  store %2, %5 align 1 alias 0\n"
+            "  %6:ptr = ptradd %0, %3\n"
+            "  %7:ptr = ptradd %2, %3\n"
+            "  %8:i64 = load %6 align 1 alias 0\n"
+            "  store %7, %8 align 1 alias 0\n"
+            "  %9:ptr = ptradd %0, %4\n"
+            "  %10:ptr = ptradd %2, %4\n"
+            "  %11:i64 = load %9 align 1 alias 0\n"
+            "  store %10, %11 align 1 alias 0\n"
+            "  %12:i64 = ptrtoint %1\n"
+            "  %13:i64 = ptrtoint %2\n"
+            "  %14:i64 = sub %13, %12\n"
+            "  %15:i64 = add %14, %3\n"
+            "  %16:ptr = ptradd %1, %15\n"
+            "  %17:agg = agg.load %2 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %16, %17 size 16 piece 0 align 1 alias 0\n"
+            "  %18:i64 = load %2 align 1 alias 0\n"
+            "  store %0, %18 align 1 alias 0\n"
+            "  %19:i64 = load %7 align 1 alias 0\n"
+            "  store %6, %19 align 1 alias 0\n"
+            "  %20:i64 = load %10 align 1 alias 0\n"
+            "  store %9, %20 align 1 alias 0\n"
+            "  ret\n",
+            0u, 0u, 16u, 0u, 2u, WF_MOP2_COPY,
+        },
+        {
+            "param_dyn_to_alloca16",
+            "  %0:ptr = param 0\n"
+            "  %1:ptr = alloca size 24 align 8\n"
+            "  %2:i64 = iconst 8\n"
+            "  %3:i64 = iconst 16\n"
+            "  %4:i64 = load %0 align 1 alias 0\n"
+            "  store %1, %4 align 1 alias 0\n"
+            "  %5:ptr = ptradd %0, %2\n"
+            "  %6:ptr = ptradd %1, %2\n"
+            "  %7:i64 = load %5 align 1 alias 0\n"
+            "  store %6, %7 align 1 alias 0\n"
+            "  %8:ptr = ptradd %0, %3\n"
+            "  %9:ptr = ptradd %1, %3\n"
+            "  %10:i64 = load %8 align 1 alias 0\n"
+            "  store %9, %10 align 1 alias 0\n"
+            "  %11:i64 = ptrtoint %0\n"
+            "  %12:i64 = ptrtoint %1\n"
+            "  %13:i64 = sub %12, %11\n"
+            "  %14:i64 = add %13, %2\n"
+            "  %15:ptr = ptradd %0, %14\n"
+            "  %16:agg = agg.load %1 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %15, %16 size 16 piece 0 align 1 alias 0\n"
+            "  %17:i64 = load %1 align 1 alias 0\n"
+            "  store %0, %17 align 1 alias 0\n"
+            "  %18:i64 = load %6 align 1 alias 0\n"
+            "  store %5, %18 align 1 alias 0\n"
+            "  %19:i64 = load %9 align 1 alias 0\n"
+            "  store %8, %19 align 1 alias 0\n"
+            "  ret\n",
+            0u, 0u, 16u, 0u, 2u, WF_MOP2_COPY,
+        },
+        {
+            "xalloca_inbounds_disj16",
+            "  %0:ptr = param 0\n"
+            "  %1:ptr = alloca size 32 align 8\n"
+            "  %2:ptr = alloca size 32 align 8\n"
+            "  %3:i64 = iconst 0\n"
+            "  %4:i64 = iconst 8\n"
+            "  %5:i64 = iconst 16\n"
+            "  %6:i64 = iconst 24\n"
+            "  %7:i64 = load %0 align 1 alias 0\n"
+            "  store %2, %7 align 1 alias 0\n"
+            "  %8:ptr = ptradd %0, %4\n"
+            "  %9:ptr = ptradd %2, %4\n"
+            "  %10:i64 = load %8 align 1 alias 0\n"
+            "  store %9, %10 align 1 alias 0\n"
+            "  %11:ptr = ptradd %0, %5\n"
+            "  %12:ptr = ptradd %2, %5\n"
+            "  %13:i64 = load %11 align 1 alias 0\n"
+            "  store %12, %13 align 1 alias 0\n"
+            "  %14:ptr = ptradd %0, %6\n"
+            "  %15:ptr = ptradd %2, %6\n"
+            "  %16:i64 = load %14 align 1 alias 0\n"
+            "  store %15, %16 align 1 alias 0\n"
+            "  store %1, %3 align 1 alias 0\n"
+            "  %17:ptr = ptradd %1, %4\n"
+            "  store %17, %3 align 1 alias 0\n"
+            "  %18:ptr = ptradd %1, %5\n"
+            "  store %18, %3 align 1 alias 0\n"
+            "  %19:ptr = ptradd %1, %6\n"
+            "  store %19, %3 align 1 alias 0\n"
+            "  %20:agg = agg.load %9 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %17, %20 size 16 piece 0 align 1 alias 0\n"
+            "  %21:i64 = load %1 align 1 alias 0\n"
+            "  store %0, %21 align 1 alias 0\n"
+            "  %22:i64 = load %17 align 1 alias 0\n"
+            "  store %8, %22 align 1 alias 0\n"
+            "  %23:i64 = load %18 align 1 alias 0\n"
+            "  store %11, %23 align 1 alias 0\n"
+            "  %24:i64 = load %19 align 1 alias 0\n"
+            "  store %14, %24 align 1 alias 0\n"
+            "  ret\n",
+            0u, 0u, 16u, 0u, 1u, WF_MOP2_COPY,
+        },
+    };
+    uint8_t init_buf[160];
+    char hex_buf[321];
+    for (uint32_t k = 0u; k < 160u; k += 1u)
+    {
+        init_buf[k] = (uint8_t)((k * 13u + 7u) & 0xFFu);
+        snprintf(hex_buf + k * 2u, 3u, "%02x", (unsigned)init_buf[k]);
+    }
+    bool ok = true;
+    uint8_t* const page = (uint8_t*)mmap(NULL, 4096u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    WfOptIrArena enc_arena;
+    WfOptEncWork enc;
+    memset(&enc_arena, 0, sizeof(enc_arena));
+    memset(&enc, 0, sizeof(enc));
+    const bool page_ok = page != MAP_FAILED && wf_opt_ir_arena_init(&enc_arena, UINT64_C(2) << 20) &&
+                         wf_opt_enc_work_init(&enc, &enc_arena, 4096u);
+    ok = page_ok;
+    for (uint32_t ci = 0u; ci < 14u && ok; ci += 1u)
+    {
+        char ir[3072];
+        char why[256] = "";
+        int nlen = 0;
+        if (cases[ci].custom_body != NULL)
+        {
+            nlen = snprintf(ir, sizeof(ir),
+                            "global @buf data align 16 size 160 = hex \"%s\"\n"
+                            "fn @copy(ptr) -> void [auto] {\nbb0:\n%s}\n",
+                            hex_buf, cases[ci].custom_body);
+        }
+        else
+        {
+            nlen = snprintf(
+                ir, sizeof(ir),
+                "global @buf data align 16 size 160 = hex \"%s\"\n"
+                "fn @copy(ptr) -> void [auto] {\n"
+                "bb0:\n"
+                "  %%0:ptr = param 0\n"
+                "  %%1:i64 = iconst %u\n"
+                "  %%2:ptr = ptradd %%0, %%1\n"
+                "  %%3:i64 = iconst %u\n"
+                "  %%4:ptr = ptradd %%0, %%3\n"
+                "  %%5:agg = agg.load %%2 size %u piece %u align 1 alias 0\n"
+                "  agg.store %%4, %%5 size %u piece %u align 1 alias 0\n"
+                "  ret\n"
+                "}\n",
+                hex_buf, cases[ci].src_off, cases[ci].dst_off, cases[ci].size, cases[ci].piece, cases[ci].size, cases[ci].piece);
+        }
+        B2xSuite s;
+        WfOptIrArena v_arena;
+        WfOptEmitOut emit;
+        memset(&s, 0, sizeof(s));
+        memset(&v_arena, 0, sizeof(v_arena));
+        memset(&emit, 0, sizeof(emit));
+        const bool built = nlen > 0 && (size_t)nlen < sizeof(ir) && wf_opt_ir_arena_init(&v_arena, UINT64_C(2) << 20) &&
+                           wf_opt_mod_init(&s.mod, UINT64_C(8) << 20) &&
+                           wf_opt_parse_ir(ir, (size_t)nlen, &s.mod, why, sizeof(why)) &&
+                           wf_opt_verify_module(&v_arena, &s.mod).ok && b2x_compile(&s.code, &s.mod);
+        if (!built)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [agg_overlap] %s: IR build/verify/B2 failed (%s)\n", cases[ci].name,
+                    why[0] != '\0' ? why : "init/verify/compile");
+            ok = false;
+        }
+        else
+        {
+            // 1. Run IR interpreter on @buf via param 0.
+            WfInterpState ist;
+            WfOptInterpResult ires;
+            wf_interp_open(&ist, &s.mod, BUSTER_WF_INTERP_VA_OBJ_BASE, 0u, &ires);
+            const uint32_t copy_sym = wf_opt_mod_find_sym(&s.mod, "copy", 4u);
+            uint8_t ir_buf[160];
+            bool ir_ok = ires.ok && copy_sym != UINT32_MAX && ist.objs != NULL && ist.obj_count >= 1u &&
+                         ist.objs[0].size == 160u && ist.objs[0].data != NULL;
+            if (ir_ok)
+            {
+                const WfInterpVal arg = { .ty = WF_IR_TY_PTR, .v.u64 = ist.objs[0].base };
+                wf_interp_call(&ist, copy_sym, &arg, 1u);
+                const size_t ioff = (size_t)(ist.objs[0].base - ist.objs[0].page_base);
+                ir_ok = ires.ok && ist.objs[0].size == 160u && ist.objs[0].data != NULL;
+                if (ir_ok)
+                {
+                    memcpy(ir_buf, ist.objs[0].data + ioff, 160u);
+                }
+            }
+            wf_interp_close(&ist);
+            wf_opt_interp_result_destroy(&ires);
+
+            // 2. Check emitted B2 MOP counts.
+            uint32_t mops_seen = 0u;
+            const WfOptB2FuncOut* const fout = &s.code.outs[0];
+            for (uint32_t k = 0u; k < fout->pmop_count; k += 1u)
+            {
+                mops_seen += fout->pmops[k].op == cases[ci].want_op ? 1u : 0u;
+            }
+
+            // 3. Emit + encode real x86-64 machine code and execute natively on native_buf.
+            const bool emitted = wf_opt_emit_func(&s.code.work.arena, &s.mod, &s.mod.funcs[0], fout, s.code.work.isa, false, &emit);
+            uint32_t* const label_off = emitted ? (uint32_t*)wf_opt_ir_arena_alloc(&s.code.work.arena, (size_t)emit.label_count * sizeof(uint32_t), 4u) : NULL;
+            WfOptEncReloc* const relocs = emitted ? (WfOptEncReloc*)wf_opt_ir_arena_alloc(&s.code.work.arena, ((size_t)emit.op_count + 1u) * sizeof(WfOptEncReloc), 8u) : NULL;
+            const bool prot_rw = mprotect(page, 4096u, PROT_READ | PROT_WRITE) == 0;
+            const WfOptEncJob job = {
+                .ops = emit.ops,
+                .op_count = emit.op_count,
+                .label_count = emit.label_count,
+                .label_op = emit.label_op,
+                .label_off = label_off,
+                .out = page,
+                .out_cap = 3584u,
+                .text_base = 0u,
+                .relocs = relocs,
+                .reloc_cap = emit.op_count + 1u,
+                .isa = s.mod.funcs[0].isa,
+            };
+            const WfOptEncResult er = (emitted && prot_rw && label_off != NULL && relocs != NULL)
+                                          ? wf_opt_enc_job(&job, &enc)
+                                          : (WfOptEncResult){ .status = WF_ENC_ERR_OUT_CAP };
+            bool reloc_ok = er.status == WF_ENC_OK;
+            if (reloc_ok && er.reloc_count != 0u)
+            {
+                const uint32_t thunk_off = (er.bytes + 15u) & ~15u;
+                const uint64_t helper_addr = (uint64_t)(uintptr_t)&b2_agg_copy_helper;
+                page[thunk_off + 0u] = 0x48u;
+                page[thunk_off + 1u] = 0xB8u;
+                memcpy(page + thunk_off + 2u, &helper_addr, 8u);
+                page[thunk_off + 10u] = 0xFFu;
+                page[thunk_off + 11u] = 0xE0u;
+                for (uint32_t rk = 0u; rk < er.reloc_count; rk += 1u)
+                {
+                    const int32_t disp = (int32_t)((int64_t)thunk_off + relocs[rk].addend - (int64_t)relocs[rk].offset);
+                    memcpy(page + relocs[rk].offset, &disp, sizeof(disp));
+                }
+            }
+            uint8_t native_buf[160];
+            memcpy(native_buf, init_buf, 160u);
+            b2_agg_memcpy_overlapped = false;
+            const bool prot_rx = reloc_ok && mprotect(page, 4096u, PROT_READ | PROT_EXEC) == 0;
+            if (prot_rx)
+            {
+                b2_call_agg_copy_jit(page, native_buf);
+            }
+            const bool bytes_match = ir_ok && prot_rx && !b2_agg_memcpy_overlapped && memcmp(native_buf, ir_buf, 160u) == 0;
+            const bool mops_ok = mops_seen == cases[ci].want_mops;
+            if (!bytes_match || !mops_ok)
+            {
+                fprintf(stderr, "SELF-TEST FAIL [agg_overlap] %s: ir_ok=%d prot_rx=%d memcpy_overlap=%d bytes_match=%d mops=%u (want %u)\n",
+                        cases[ci].name, (int)ir_ok, (int)prot_rx, (int)b2_agg_memcpy_overlapped, (int)bytes_match, mops_seen, cases[ci].want_mops);
+                ok = false;
+            }
+        }
+        b2x_free(&s.code);
+        wf_opt_mod_destroy(&s.mod);
+        wf_opt_ir_arena_destroy(&v_arena);
+    }
+    if (page != MAP_FAILED)
+    {
+        (void)munmap(page, 4096u);
+    }
+    wf_opt_ir_arena_destroy(&enc_arena);
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: 14 AGG_LOAD+AGG_STORE overlap/disjoint/cross-root/16B-piece/80B-memcpy IR-vs-native cases match\n");
+    }
+    return ok;
+}
+
 // Vector shifts by constants (fconst and vec.un from.int of iconst) fold to SSE2 immediate shifts without wrapping counts above 255 (#6150).
 static bool b2_run_vec_shift_imm(bool quiet)
 {
@@ -3281,9 +3601,494 @@ static bool b2_run_vec_shift_imm(bool quiet)
     return ok;
 }
 
+// Independent B2 verifier test for AGG_STORE absorption: rejects planted one-copy folds on every overlapping / unknown-offset /
+// out-of-bounds / cross-root-unproven / large-self-copy case, and accepts the real two-copy snapshots as well as legal single-piece,
+// multi-hop disjoint, in-bounds distinct-alloca, and bare external-root folds.
+static bool b2_run_agg_overlap_checker(bool quiet)
+{
+    static const struct
+    {
+        const char* name;
+        const char* ir;
+        bool plant_reject;
+        uint32_t size;
+        uint8_t copy_op;
+    } cases[22] = {
+        {
+            "fwd16_p0",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = iconst 8\n  %2:ptr = ptradd %0, %1\n"
+            "  %3:agg = agg.load %0 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %2, %3 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 16u, WF_MOP2_COPY,
+        },
+        {
+            "bwd16_p0",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = iconst 8\n  %2:ptr = ptradd %0, %1\n"
+            "  %3:agg = agg.load %2 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %0, %3 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 16u, WF_MOP2_COPY,
+        },
+        {
+            "fwd24_p0",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = iconst 8\n  %2:ptr = ptradd %0, %1\n"
+            "  %3:agg = agg.load %0 size 24 piece 0 align 1 alias 0\n"
+            "  agg.store %2, %3 size 24 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 24u, WF_MOP2_COPY,
+        },
+        {
+            "fwd80_p0",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = iconst 8\n  %2:ptr = ptradd %0, %1\n"
+            "  %3:agg = agg.load %0 size 80 piece 0 align 1 alias 0\n"
+            "  agg.store %2, %3 size 80 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 80u, WF_MOP2_MEMCPY,
+        },
+        {
+            "self80_p0",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n"
+            "  %1:agg = agg.load %0 size 80 piece 0 align 1 alias 0\n"
+            "  agg.store %0, %1 size 80 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 80u, WF_MOP2_MEMCPY,
+        },
+        {
+            "hops_ovl16",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = iconst 4\n  %2:ptr = ptradd %0, %1\n  %3:ptr = ptradd %2, %1\n"
+            "  %4:agg = agg.load %0 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %3, %4 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 16u, WF_MOP2_COPY,
+        },
+        {
+            "dyn_param16",
+            "fn @f(ptr, i64) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = param 1\n  %2:ptr = ptradd %0, %1\n"
+            "  %3:agg = agg.load %0 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %2, %3 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 16u, WF_MOP2_COPY,
+        },
+        {
+            "xalloca_dyn_fwd16",
+            "fn @f() -> void [auto] {\nbb0:\n"
+            "  %0:ptr = alloca size 16 align 8\n  %1:ptr = alloca size 24 align 8\n"
+            "  %2:i64 = ptrtoint %0\n  %3:i64 = ptrtoint %1\n  %4:i64 = sub %3, %2\n"
+            "  %5:i64 = iconst 8\n  %6:i64 = add %4, %5\n  %7:ptr = ptradd %0, %6\n"
+            "  %8:agg = agg.load %1 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %7, %8 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 16u, WF_MOP2_COPY,
+        },
+        {
+            "xalloca_oob_const16",
+            "fn @f() -> void [auto] {\nbb0:\n"
+            "  %0:ptr = alloca size 24 align 8\n  %1:ptr = alloca size 24 align 8\n"
+            "  %2:i64 = iconst 16\n  %3:ptr = ptradd %0, %2\n"
+            "  %4:agg = agg.load %1 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %3, %4 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 16u, WF_MOP2_COPY,
+        },
+        {
+            "xalloca_neg_const16",
+            "fn @f() -> void [auto] {\nbb0:\n"
+            "  %0:ptr = alloca size 24 align 8\n  %1:ptr = alloca size 24 align 8\n"
+            "  %2:i64 = iconst -8\n  %3:ptr = ptradd %0, %2\n"
+            "  %4:agg = agg.load %1 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %3, %4 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 16u, WF_MOP2_COPY,
+        },
+        {
+            "param_dyn_to_alloca16",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:ptr = alloca size 24 align 8\n"
+            "  %2:i64 = ptrtoint %0\n  %3:i64 = ptrtoint %1\n  %4:i64 = sub %3, %2\n"
+            "  %5:i64 = iconst 8\n  %6:i64 = add %4, %5\n  %7:ptr = ptradd %0, %6\n"
+            "  %8:agg = agg.load %1 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %7, %8 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 16u, WF_MOP2_COPY,
+        },
+        {
+            "param_const_to_alloca16",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:ptr = alloca size 24 align 8\n"
+            "  %2:i64 = iconst 8192\n  %3:ptr = ptradd %0, %2\n"
+            "  %4:agg = agg.load %1 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %3, %4 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 16u, WF_MOP2_COPY,
+        },
+        {
+            "sym_const_to_alloca16",
+            "global @g bss align 8 size 24\n"
+            "fn @f() -> void [auto] {\nbb0:\n"
+            "  %0:ptr = symaddr @g\n  %1:ptr = alloca size 24 align 8\n"
+            "  %2:i64 = iconst 8192\n  %3:ptr = ptradd %0, %2\n"
+            "  %4:agg = agg.load %1 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %3, %4 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            true, 16u, WF_MOP2_COPY,
+        },
+        {
+            "disj16_p0",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = iconst 16\n  %2:ptr = ptradd %0, %1\n"
+            "  %3:agg = agg.load %0 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %2, %3 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            false, 16u, WF_MOP2_COPY,
+        },
+        {
+            "fwd16_p16",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = iconst 8\n  %2:ptr = ptradd %0, %1\n"
+            "  %3:agg = agg.load %0 size 16 piece 16 align 1 alias 0\n"
+            "  agg.store %2, %3 size 16 piece 16 align 1 alias 0\n  ret\n}\n",
+            false, 16u, WF_MOP2_COPY,
+        },
+        {
+            "bwd16_p16",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = iconst 8\n  %2:ptr = ptradd %0, %1\n"
+            "  %3:agg = agg.load %2 size 16 piece 16 align 1 alias 0\n"
+            "  agg.store %0, %3 size 16 piece 16 align 1 alias 0\n  ret\n}\n",
+            false, 16u, WF_MOP2_COPY,
+        },
+        {
+            "disj80_p0",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = iconst 80\n  %2:ptr = ptradd %0, %1\n"
+            "  %3:agg = agg.load %0 size 80 piece 0 align 1 alias 0\n"
+            "  agg.store %2, %3 size 80 piece 0 align 1 alias 0\n  ret\n}\n",
+            false, 80u, WF_MOP2_MEMCPY,
+        },
+        {
+            "hops_disj16",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:i64 = iconst 8\n  %2:ptr = ptradd %0, %1\n  %3:ptr = ptradd %2, %1\n"
+            "  %4:agg = agg.load %0 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %3, %4 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            false, 16u, WF_MOP2_COPY,
+        },
+        {
+            "two_allocas24",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:ptr = alloca size 24 align 8\n  %2:ptr = alloca size 24 align 8\n"
+            "  %3:agg = agg.load %0 size 24 piece 0 align 1 alias 0\n"
+            "  agg.store %1, %3 size 24 piece 0 align 1 alias 0\n"
+            "  %4:agg = agg.load %1 size 24 piece 0 align 1 alias 0\n"
+            "  agg.store %2, %4 size 24 piece 0 align 1 alias 0\n"
+            "  %5:agg = agg.load %2 size 24 piece 0 align 1 alias 0\n"
+            "  agg.store %0, %5 size 24 piece 0 align 1 alias 0\n  ret\n}\n",
+            false, 24u, WF_MOP2_COPY,
+        },
+        {
+            "param_to_alloca24",
+            "fn @f(ptr) -> void [auto] {\nbb0:\n"
+            "  %0:ptr = param 0\n  %1:ptr = alloca size 24 align 8\n"
+            "  %2:agg = agg.load %0 size 24 piece 0 align 1 alias 0\n"
+            "  agg.store %1, %2 size 24 piece 0 align 1 alias 0\n"
+            "  %3:i64 = load %1 align 8 alias 0\n  store %0, %3 align 8 alias 0\n  ret\n}\n",
+            false, 24u, WF_MOP2_COPY,
+        },
+        {
+            "xalloca_inbounds_off16",
+            "fn @f() -> void [auto] {\nbb0:\n"
+            "  %0:ptr = alloca size 32 align 8\n  %1:ptr = alloca size 32 align 8\n"
+            "  %2:i64 = iconst 8\n  %3:ptr = ptradd %0, %2\n  %4:ptr = ptradd %1, %2\n"
+            "  %5:agg = agg.load %4 size 16 piece 0 align 1 alias 0\n"
+            "  agg.store %3, %5 size 16 piece 0 align 1 alias 0\n  ret\n}\n",
+            false, 16u, WF_MOP2_COPY,
+        },
+        {
+            "sym_bare_to_alloca24",
+            "global @g bss align 8 size 24\n"
+            "fn @f() -> void [auto] {\nbb0:\n"
+            "  %0:ptr = symaddr @g\n  %1:ptr = alloca size 24 align 8\n"
+            "  %2:agg = agg.load %0 size 24 piece 0 align 1 alias 0\n"
+            "  agg.store %1, %2 size 24 piece 0 align 1 alias 0\n  ret\n}\n",
+            false, 24u, WF_MOP2_COPY,
+        },
+    };
+    bool ok = true;
+    for (uint32_t ci = 0u; ci < 22u && ok; ci += 1u)
+    {
+        char why[256] = "";
+        B2xSuite s;
+        WfOptIrArena v_arena;
+        memset(&s, 0, sizeof(s));
+        memset(&v_arena, 0, sizeof(v_arena));
+        const bool built = wf_opt_ir_arena_init(&v_arena, UINT64_C(2) << 20) &&
+                           wf_opt_mod_init(&s.mod, UINT64_C(8) << 20) &&
+                           wf_opt_parse_ir(cases[ci].ir, strlen(cases[ci].ir), &s.mod, why, sizeof(why)) &&
+                           wf_opt_verify_module(&v_arena, &s.mod).ok && b2x_compile(&s.code, &s.mod);
+        if (!built)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [agg_overlap_checker] %s: build/B2 failed (%s)\n", cases[ci].name,
+                    why[0] != '\0' ? why : "init/verify/compile");
+            ok = false;
+        }
+        else
+        {
+            const WfOptFunc* const fn = &s.mod.funcs[0];
+            const WfOptB2FuncOut* const real_out = &s.code.outs[0];
+            WfOptB2VerifyErr real_err;
+            memset(&real_err, 0, sizeof(real_err));
+            real_err.ok = true;
+            const bool real_ok = wf_b2_verify_match(&v_arena, fn, 0u, real_out, &real_err) && real_err.ok;
+            uint32_t load_row = UINT32_MAX;
+            uint32_t store_row = UINT32_MAX;
+            for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+            {
+                if (fn->insts[i].op == WF_IR_OP_AGG_LOAD && load_row == UINT32_MAX)
+                {
+                    load_row = i;
+                }
+                else if (fn->insts[i].op == WF_IR_OP_AGG_STORE && fn->insts[i].op1 == load_row && store_row == UINT32_MAX)
+                {
+                    store_row = i;
+                }
+            }
+            if (!real_ok || load_row == UINT32_MAX || store_row == UINT32_MAX)
+            {
+                fprintf(stderr, "SELF-TEST FAIL [agg_overlap_checker] %s: real verify failed (%s)\n",
+                        cases[ci].name, real_err.msg[0] != '\0' ? real_err.msg : "missing load/store");
+                ok = false;
+            }
+            else if (cases[ci].plant_reject)
+            {
+                // Real lowering must keep the two-copy snapshot (not folded).
+                const bool kept_load = real_out->folded_away[load_row] == 0u;
+                WfOptMop load_copy;
+                memset(&load_copy, 0, sizeof(load_copy));
+                bool have_load_copy = false;
+                for (uint32_t k = 0u; k < real_out->vmop_count; k += 1u)
+                {
+                    if (real_out->vmops[k].ir_id == load_row && real_out->vmops[k].op == cases[ci].copy_op)
+                    {
+                        load_copy = real_out->vmops[k];
+                        have_load_copy = true;
+                        break;
+                    }
+                }
+                WfOptMop vmops_buf[64];
+                uint8_t folded_buf[64];
+                uint32_t blk_off[4] = { 0u, 0u, 0u, 0u };
+                uint32_t blk_cnt[4] = { 0u, 0u, 0u, 0u };
+                uint32_t w = 0u;
+                bool mutated = false;
+                for (uint32_t k = 0u; k < real_out->vmop_count && w < 64u; k += 1u)
+                {
+                    WfOptMop m = real_out->vmops[k];
+                    if (m.ir_id == load_row)
+                    {
+                        continue;
+                    }
+                    if (m.ir_id == store_row && m.op == cases[ci].copy_op && have_load_copy)
+                    {
+                        m.v_src1 = load_copy.v_src1;
+                        m.flags = (uint8_t)((m.flags & ~BUSTER_WF_VMOP_F_HAS_MEM) | (load_copy.flags & BUSTER_WF_VMOP_F_HAS_MEM));
+                        m.cc_scale = load_copy.cc_scale;
+                        m.aux = load_copy.aux;
+                        mutated = true;
+                    }
+                    vmops_buf[w++] = m;
+                }
+                memcpy(folded_buf, real_out->folded_away, fn->inst_count);
+                folded_buf[load_row] = 1u;
+                blk_cnt[0] = w;
+                WfOptB2FuncOut planted = *real_out;
+                planted.vmops = vmops_buf;
+                planted.vmop_count = w;
+                planted.bb_vmop_off = blk_off;
+                planted.bb_vmop_cnt = blk_cnt;
+                planted.folded_away = folded_buf;
+                WfOptB2VerifyErr perr;
+                memset(&perr, 0, sizeof(perr));
+                perr.ok = true;
+                wf_opt_ir_arena_reset(&v_arena);
+                const bool planted_accepted = wf_b2_verify_match(&v_arena, fn, 0u, &planted, &perr) && perr.ok;
+                if (!kept_load || !mutated || planted_accepted || perr.item_idx != store_row)
+                {
+                    fprintf(stderr, "SELF-TEST FAIL [agg_overlap_checker] %s: kept=%d mut=%d accepted=%d err_item=%u (want store %u)\n",
+                            cases[ci].name, (int)kept_load, (int)mutated, (int)planted_accepted, perr.item_idx, store_row);
+                    ok = false;
+                }
+            }
+            else
+            {
+                // Legal one-copy fold: every AGG_LOAD must be folded away and accepted by wf_b2_verify_match above.
+                bool all_folded = true;
+                for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+                {
+                    if (fn->insts[i].op == WF_IR_OP_AGG_LOAD && real_out->folded_away[i] == 0u)
+                    {
+                        all_folded = false;
+                    }
+                }
+                if (!all_folded)
+                {
+                    fprintf(stderr, "SELF-TEST FAIL [agg_overlap_checker] %s: legal fold did not absorb AGG_LOAD\n", cases[ci].name);
+                    ok = false;
+                }
+            }
+        }
+        b2x_free(&s.code);
+        wf_opt_mod_destroy(&s.mod);
+        wf_opt_ir_arena_destroy(&v_arena);
+    }
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: independent checker rejects 13 planted unsafe folds and accepts 9 legal folds\n");
+    }
+    return ok;
+}
+
 // Rotate selection (#6246): constant rotates at every width (|, ^, +, both directions, C-promoted 8/16-bit trunc,
 // BMI2 rorx vs baseline rol/ror, operand with other uses), variable rotates (masked and unmasked), and non-rotates
 // that must stay shifts.
+// Floating-point operations marked .fenv under #pragma STDC FENV_ACCESS ON are live roots and barriers in B2 even when
+// their results are discarded, emit SIDE_EFFECT vmops, are not folded into cond_br, and are enforced by b2_verify (#6581).
+static bool b2_run_fenv_roots(bool quiet)
+{
+    static const char ir[] =
+        "fn @dead_fdiv_fenv(f64, f64) -> i32 [auto] {\nbb0:\n"
+        "  %0:f64 = param 0\n  %1:f64 = param 1\n  %2:f64 = fdiv.fenv %0, %1\n  %3:i32 = iconst 0\n  ret %3\n}\n"
+        "fn @dead_fdiv_keep_src(f64, f64) -> f64 [auto] {\nbb0:\n"
+        "  %0:f64 = param 0\n  %1:f64 = param 1\n  %2:f64 = fdiv.fenv %0, %1\n  ret %0\n}\n"
+        "fn @dead_fdiv_pure(f64, f64) -> i32 [auto] {\nbb0:\n"
+        "  %0:f64 = param 0\n  %1:f64 = param 1\n  %2:f64 = fdiv %0, %1\n  %3:i32 = iconst 0\n  ret %3\n}\n"
+        "fn @dead_fp_all_fenv(f64, f32, i64) -> i32 [auto] {\nbb0:\n"
+        "  %0:f64 = param 0\n  %1:f32 = param 1\n  %2:i64 = param 2\n"
+        "  %3:f64 = fadd.fenv %0, %0\n"
+        "  %4:f64 = fsub.fenv %0, %0\n"
+        "  %5:f64 = fmul.fenv %0, %0\n"
+        "  %6:f64 = fdiv.fenv %0, %0\n"
+        "  %7:f64 = fma.fenv %0, %0, %0\n"
+        "  %8:f64 = fneg.fenv %0\n"
+        "  %9:f32 = fptrunc.fenv %0\n"
+        "  %10:f64 = fpext.fenv %1\n"
+        "  %11:f64 = sitofp.fenv %2\n"
+        "  %12:i64 = fptosi.fenv %0\n"
+        "  %13:i1 = fcmp.fenv olt %0, %0\n"
+        "  %14:f80 = fpext.fenv %0\n"
+        "  %15:f80 = fdiv.fenv %14, %14\n"
+        "  %16:i32 = iconst 1\n"
+        "  ret %16\n}\n"
+        "fn @cond_br_fcmp_fenv(f64, f64) -> i32 [auto] {\nbb0:\n"
+        "  %0:f64 = param 0\n  %1:f64 = param 1\n  %2:i1 = fcmp.fenv olt %0, %1\n  cond_br %2, bb1, bb2\n"
+        "bb1:\n  %3:i32 = iconst 1\n  ret %3\n"
+        "bb2:\n  %4:i32 = iconst 2\n  ret %4\n}\n"
+        "fn @bar_load_fenv(ptr, ptr) -> f64 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:ptr = param 1\n"
+        "  %2:f64 = load %0 align 8 alias 0\n"
+        "  %3:f64 = fdiv.fenv %2, %2\n"
+        "  %4:f64 = load %1 align 8 alias 0\n"
+        "  %5:f64 = fadd.fenv %2, %4\n"
+        "  ret %5\n}\n";
+    char why[256] = "out of memory";
+    WfOptModule mod;
+    WfOptSoAModule soa;
+    WfOptIrArena scratch;
+    WfOptB2Work work;
+    memset(&mod, 0, sizeof(mod));
+    memset(&soa, 0, sizeof(soa));
+    memset(&scratch, 0, sizeof(scratch));
+    memset(&work, 0, sizeof(work));
+    bool ok = wf_opt_mod_init(&mod, UINT64_C(8) << 20) && wf_opt_ir_arena_init(&scratch, UINT64_C(16) << 20) &&
+              wf_b2_work_init(&work, UINT64_C(16) << 20) &&
+              wf_opt_parse_ir(ir, sizeof(ir) - 1u, &mod, why, sizeof(why)) &&
+              wf_opt_verify_module(&scratch, &mod).ok &&
+              wf_b2_soa_build_from_mod(&mod, &soa, UINT64_C(8) << 20) && mod.func_count == 6u;
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [fenv_roots]: setup failed: %s\n", why);
+    }
+    for (uint32_t fi = 0u; fi < 6u && ok; fi += 1u)
+    {
+        WfOptB2FuncOut out;
+        WfOptB2VerifyErr err;
+        memset(&out, 0, sizeof(out));
+        memset(&err, 0, sizeof(err));
+        err.ok = true;
+        work.syms = mod.syms;
+        ok = wf_b2_soa_run_func(&work, &soa.funcs[fi], fi, WF_B2_K_ALL, true, &out) &&
+             wf_b2_verify_live_dce(&scratch, &mod.funcs[fi], fi, &out, &err) &&
+             wf_b2_verify_match(&scratch, &mod.funcs[fi], fi, &out, &err) &&
+             wf_b2_verify_ra(&scratch, &mod.funcs[fi], fi, &out, &err) && err.ok;
+        if (!ok)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [fenv_roots]: fn %u verify failed: %s\n", fi, err.ok ? "b2" : err.msg);
+        }
+        else if (fi == 0u || fi == 1u)
+        {
+            const bool live = wf_b2_bit_get(out.live_bits, 2u);
+            bool saw_div = false;
+            for (uint32_t m = 0u; m < out.vmop_count; m += 1u)
+            {
+                if (out.vmops[m].ir_id == 2u && out.vmops[m].op == WF_MOP2_FDIV_RR &&
+                    (out.vmops[m].flags & BUSTER_WF_VMOP_F_SIDE_EFFECT) != 0u)
+                {
+                    saw_div = true;
+                }
+            }
+            if (!live || !saw_div)
+            {
+                fprintf(stderr, "SELF-TEST FAIL [fenv_roots]: fn %u dropped fdiv.fenv (live=%u saw_div=%u)\n",
+                        fi, (unsigned)live, (unsigned)saw_div);
+                ok = false;
+            }
+            if (ok && fi == 0u)
+            {
+                // Negative check: verifier must reject dropping a .fenv root from live_bits.
+                out.live_bits[0] &= ~(UINT64_C(1) << 2u);
+                WfOptB2VerifyErr nerr;
+                memset(&nerr, 0, sizeof(nerr));
+                nerr.ok = true;
+                if (wf_b2_verify_live_dce(&scratch, &mod.funcs[fi], fi, &out, &nerr) && nerr.ok)
+                {
+                    fprintf(stderr, "SELF-TEST FAIL [fenv_roots]: verifier failed to reject dropped fdiv.fenv\n");
+                    ok = false;
+                }
+                out.live_bits[0] |= (UINT64_C(1) << 2u);
+            }
+        }
+        else if (fi == 2u)
+        {
+            if (wf_b2_bit_get(out.live_bits, 2u))
+            {
+                fprintf(stderr, "SELF-TEST FAIL [fenv_roots]: dead pure fdiv without .fenv stayed live\n");
+                ok = false;
+            }
+        }
+        else if (fi == 3u)
+        {
+            for (uint32_t r = 3u; r <= 15u && ok; r += 1u)
+            {
+                if (!wf_b2_bit_get(out.live_bits, r))
+                {
+                    fprintf(stderr, "SELF-TEST FAIL [fenv_roots]: dead_fp_all_fenv dropped row %u\n", r);
+                    ok = false;
+                }
+            }
+        }
+        else if (fi == 4u)
+        {
+            if (out.folded_away[2] != 0u || !wf_b2_bit_get(out.live_bits, 2u))
+            {
+                fprintf(stderr, "SELF-TEST FAIL [fenv_roots]: cond_br illegally folded fcmp.fenv\n");
+                ok = false;
+            }
+        }
+    }
+    wf_b2_work_destroy(&work);
+    wf_b2_soa_destroy(&soa);
+    wf_opt_ir_arena_destroy(&scratch);
+    wf_opt_mod_destroy(&mod);
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: .fenv FP roots stay live, ordered, side-effecting and verified (#6581)\n");
+    }
+    return ok;
+}
+
 static bool b2_run_rotates(bool quiet)
 {
     static const char ir[] =
@@ -3650,7 +4455,9 @@ int main(int argc, char** argv)
               b2_run_register_numbers(quiet) && b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) &&
               b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_far_places(quiet) && b2_run_frame_placement(quiet) && b2_run_operand_symbols(quiet) &&
               b2_run_emit_needs(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
-              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_vec_shift_imm(quiet) && b2_run_rotates(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet)) ? 0 : 1;
+              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_vec_shift_imm(quiet) &&
+              b2_run_fenv_roots(quiet) && b2_run_rotates(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet) &&
+              b2_run_agg_overlap_diff(quiet) && b2_run_agg_overlap_checker(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {
