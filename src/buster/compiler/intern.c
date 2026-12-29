@@ -5078,190 +5078,140 @@ static bool wf_intern_decimal_block(const uint8_t* src, uint32_t* data, const ui
     return ok;
 }
 
-static inline __attribute__((always_inline)) void wf_intern_chunk64(
-    WfEngine* eng, WfTile* tile,
-    uint8_t* kinds, const uint8_t* lens,
-    uint32_t i, uint32_t blk_end, uint32_t count,
-    __mmask64 k_valid, bool is_full, __m512i vk, uint64_t ki,
-    bool saw_char, bool* saw_float_hole,
-    __m512i vident, __m512i vint, __m512i vchar, __m512i vdot, __m512i v3, __m512i v8,
-    __m512i v24, __m512i vi64,
-    uint32_t* n_id8,
-    uint32_t* n_id24, uint32_t* nxlong,
-    uint32_t* nint1, uint32_t* nint2, uint32_t* nint3, uint32_t* nint4p)
+// Joins the numbers and dots that belong together (`1.5`, `.5`, `1.`): bit b of PARTS says that token at + b is one and the next one the other.
+BUSTER_WF_PRESERVE_FE_COLD
+static bool wf_intern_join_floats_cold(WfEngine* eng, uint32_t at, uint32_t count, uint64_t parts)
 {
-    const __m512i vl = _mm512_load_si512((const void*)(lens + i));
-    const uint64_t kd = (uint64_t)_mm512_mask_cmpeq_epi8_mask(k_valid, vk, vdot);
-    uint64_t fl_m = (ki & (kd >> 1)) | (kd & (ki >> 1));
-    if (is_full)
+    bool hole = false;
+    while (parts != 0u)
     {
-        if (BUSTER_UNLIKELY((int64_t)(kd | ki) < 0))
+        const uint32_t token = at + (uint32_t)_tzcnt_u64(parts);
+        parts &= parts - 1u;
+        if (token + 1u < count && wf_fixup_float_at_cold(eng, eng->tile, token))
         {
-            const uint8_t nk = (i + 64u < count) ? kinds[i + 64u] : 0u;
-            if (((ki >> 63) != 0u && nk == WF_TOK_DOT) || ((kd >> 63) != 0u && nk == WF_TOK_INT))
-            {
-                fl_m |= UINT64_C(1) << 63;
-            }
+            hole = true;
         }
     }
-    else
-    {
-        const uint32_t last_idx = (i + 64u <= blk_end) ? (i + 63u) : (blk_end - 1u);
-        const uint32_t lb = last_idx - i;
-        if ((((kd | ki) >> lb) & 1u) != 0u && last_idx + 1u < count)
-        {
-            const uint8_t nk = kinds[last_idx + 1u];
-            if ((((ki >> lb) & 1u) != 0u && nk == WF_TOK_DOT) || (((kd >> lb) & 1u) != 0u && nk == WF_TOK_INT))
-            {
-                fl_m |= UINT64_C(1) << lb;
-            }
-        }
-    }
-    if (BUSTER_UNLIKELY(fl_m != 0u))
-    {
-        while (fl_m != 0u)
-        {
-            const uint32_t b = (uint32_t)__builtin_ctzll(fl_m);
-            fl_m &= fl_m - 1u;
-            if (wf_fixup_float_at_cold(eng, tile, i + b))
-            {
-                *saw_float_hole = true;
-            }
-        }
-        vk = _mm512_load_si512((const void*)(kinds + i));
-        ki = (uint64_t)_mm512_mask_cmpeq_epi8_mask(k_valid, vk, vint);
-    }
-
-    const __mmask64 k_id = _mm512_mask_cmpeq_epi8_mask(k_valid, vk, vident);
-    const __mmask64 k_int = (__mmask64)ki;
-    if (BUSTER_UNLIKELY(saw_char))
-    {
-        const __mmask64 k_ch = _mm512_mask_cmpeq_epi8_mask(k_valid, vk, vchar);
-        if (BUSTER_UNLIKELY(k_ch != 0u))
-        {
-            _mm512_store_si512((void*)(kinds + i), _mm512_mask_mov_epi8(vk, k_ch, vint));
-        }
-    }
-    const __m512i vbase = _mm512_set1_epi16((short)i);
-
-    const __mmask64 k_le8 = _mm512_mask_cmple_epu8_mask(k_id, vl, v8);
-    const __mmask64 k_gt8 = _kandn_mask64(k_le8, k_id);
-    const __mmask64 k_xl = _mm512_mask_cmpgt_epu8_mask(k_gt8, vl, v24);
-    const __mmask64 k_id24 = _kandn_mask64(k_xl, k_gt8);
-    const uint32_t b8 = *n_id8;
-    const uint32_t b24 = *n_id24;
-    _mm512_storeu_si512((void*)(tile->work->intern_id8_lens + b8), _mm512_maskz_compress_epi8(k_le8, vl));
-    _mm512_storeu_si512((void*)(tile->work->intern_id24_lens + b24), _mm512_maskz_compress_epi8(k_id24, vl));
-    const uint32_t e8 = wf_emit_idx_zmm(tile->work->intern_id8_idxs, b8, k_le8, vi64, vbase);
-    const uint32_t e24 = wf_emit_idx_zmm(tile->work->intern_id24_idxs, b24, k_id24, vi64, vbase);
-    *n_id8 = e8;
-    *n_id24 = e24;
-    if (BUSTER_UNLIKELY(k_xl != 0u))
-    {
-        *nxlong = wf_emit_idx_zmm(tile->work->intern_xlong_idxs, *nxlong, k_xl, vi64, vbase);
-    }
-
-    const __mmask64 k_i1 = _mm512_mask_cmpeq_epi8_mask(k_int, vl, vident);
-    const __mmask64 k_r1 = _kandn_mask64(k_i1, k_int);
-    *nint1 = wf_emit_idx_zmm(tile->work->intern_int1_idxs, *nint1, k_i1, vi64, vbase);
-    if (BUSTER_UNLIKELY(k_r1 != 0u))
-    {
-        const __mmask64 k_i2 = _mm512_mask_cmpeq_epi8_mask(k_r1, vl, vint);
-        const __mmask64 k_r2 = _kandn_mask64(k_i2, k_r1);
-        *nint2 = wf_emit_idx_zmm(tile->work->intern_int2_idxs, *nint2, k_i2, vi64, vbase);
-        const __mmask64 k_i3 = _mm512_mask_cmpeq_epi8_mask(k_r2, vl, v3);
-        const __mmask64 k_i4 = _kandn_mask64(k_i3, k_r2);
-        *nint3 = wf_emit_idx_zmm(tile->work->intern_int3_idxs, *nint3, k_i3, vi64, vbase);
-        *nint4p = wf_emit_idx_zmm(tile->work->intern_int4p_idxs, *nint4p, k_i4, vi64, vbase);
-    }
+    return hole;
 }
 
-// L1D-resident single-pass sub-block scan (dot-float + char->int + int-parse); returns n_id8 | (n_id24 << 16).
-BUSTER_WF_HOT_FE
-static uint32_t wf_intern_block_scan(WfEngine* eng, uint32_t seg_base, uint32_t blk_start, uint32_t blk_end,
-                                     uint32_t count, bool saw_char, bool* saw_float_hole, uint32_t* io_nxlong)
+// The classes of what is rarer than a short name and a digit: the lengths of numbers, and names of more than 24 bytes.
+#define BUSTER_WF_REST_LONG_NUMBER 4u // 4 bytes and more
+#define BUSTER_WF_REST_LONG_NAME 5u
+
+// Sorts the COUNT tokens of a block that wf_intern_block_scan has left in one queue by their classes. Returns how many long names there are
+// now, behind the NXLONG of the blocks before.
+BUSTER_WF_WARM_FE
+static uint32_t wf_intern_sort_rest(WfEngine* eng, uint32_t seg_base, uint32_t count, uint32_t nint1, uint32_t nxlong)
 {
-    WfTile* const tile = eng->tile;
-    uint8_t* const kinds = tile->kind;
-    const uint8_t* const lens = tile->tok_len;
-    uint32_t* const datas = tile->data;
-    uint32_t nxlong = *io_nxlong;
-    uint32_t n_id8 = 0u;
-    uint32_t n_id24 = 0u;
-    uint32_t nint1 = 0u;
-    uint32_t nint2 = 0u;
-    uint32_t nint3 = 0u;
-    uint32_t nint4p = 0u;
-    const __m512i vident = _mm512_set1_epi8(WF_TOK_IDENT); // == 1
-    const __m512i vint = _mm512_set1_epi8(WF_TOK_INT);     // == 2
-    const __m512i vchar = _mm512_set1_epi8(WF_TOK_CHAR);
+    WfTileWork* const restrict work = eng->tile->work;
+    uint32_t n2 = 0u;
+    uint32_t n3 = 0u;
+    uint32_t n4 = 0u;
+    for (uint32_t i = 0u; i < count; i += 32u)
+    {
+        const uint32_t left = count - i;
+        const __mmask32 live = _bzhi_u32(UINT32_MAX, left < 32u ? left : 32u);
+        const __m512i idxs = _mm512_loadu_si512((const void*)(work->intern_rest_idxs + i));
+        const __m256i classes = _mm256_loadu_si256((const __m256i*)(work->intern_rest_class + i));
+        const __mmask32 two = _mm256_mask_cmpeq_epi8_mask(live, classes, _mm256_set1_epi8(2));
+        const __mmask32 three = _mm256_mask_cmpeq_epi8_mask(live, classes, _mm256_set1_epi8(3));
+        const __mmask32 more = _mm256_mask_cmpeq_epi8_mask(live, classes, _mm256_set1_epi8((char)BUSTER_WF_REST_LONG_NUMBER));
+        const __mmask32 names = _mm256_mask_cmpeq_epi8_mask(live, classes, _mm256_set1_epi8((char)BUSTER_WF_REST_LONG_NAME));
+        _mm512_storeu_si512((void*)(work->intern_int2_idxs + n2), _mm512_maskz_compress_epi16(two, idxs));
+        _mm512_storeu_si512((void*)(work->intern_int3_idxs + n3), _mm512_maskz_compress_epi16(three, idxs));
+        _mm512_storeu_si512((void*)(work->intern_int4p_idxs + n4), _mm512_maskz_compress_epi16(more, idxs));
+        _mm512_storeu_si512((void*)(work->intern_xlong_idxs + nxlong), _mm512_maskz_compress_epi16(names, idxs));
+        n2 += _mm_popcnt_u32(_cvtmask32_u32(two));
+        n3 += _mm_popcnt_u32(_cvtmask32_u32(three));
+        n4 += _mm_popcnt_u32(_cvtmask32_u32(more));
+        nxlong += _mm_popcnt_u32(_cvtmask32_u32(names));
+    }
+    if ((nint1 | n2 | n3 | n4) != 0u)
+    {
+        wf_parse_ints_batch(eng, seg_base, nint1, n2, n3, n4);
+    }
+    return nxlong;
+}
+
+// Queues the names and numbers of the tokens from blk_start to blk_end by their lengths, 64 tokens at a time, joins the parts of floating
+// constants and reads the numbers. Only what is rare in most programs has a branch: a group of 64 has a number of two digits or a name of
+// more than 24 bytes too often to skip it and too seldom to expect it, so those go to one queue, which is sorted once for the block.
+// Returns the number of names of at most 8 bytes, and that of those of at most 24 times 65,536.
+BUSTER_WF_HOT_FE
+static uint32_t wf_intern_block_scan(WfEngine* eng, uint32_t seg_base, uint32_t blk_start, uint32_t blk_end, uint32_t count, bool saw_char, bool* saw_float_hole, uint32_t* io_nxlong)
+{
+    WfTile* const restrict tile = eng->tile;
+    WfTileWork* const restrict work = tile->work;
+    uint8_t* const restrict kinds = tile->kind;
+    const uint8_t* const restrict lens = tile->tok_len;
+    const __m512i v1 = _mm512_set1_epi8(1);
+    const __m512i vident = v1;
+    const __m512i vint = _mm512_set1_epi8(WF_TOK_INT);
     const __m512i vdot = _mm512_set1_epi8(WF_TOK_DOT);
-    const __m512i v3 = _mm512_set1_epi8(3);
     const __m512i v8 = _mm512_set1_epi8(8);
     const __m512i v24 = _mm512_set1_epi8(24);
-    const __m512i vi64 = _mm512_load_si512((const void*)wf_iota64);
-    uint32_t i = blk_start & ~63u;
-    if (BUSTER_UNLIKELY(i < blk_start))
+    const __m512i iota = _mm512_load_si512((const void*)wf_iota64);
+    _Static_assert(WF_TOK_IDENT == 1 && WF_TOK_CHAR != 0, "the kinds that are compared here");
+    uint32_t n8 = 0u;
+    uint32_t n24 = 0u;
+    uint32_t n1 = 0u;
+    uint32_t nrest = 0u;
+    uint64_t live = UINT64_MAX << (blk_start & 63u);
+#pragma clang loop vectorize(disable) unroll(disable)
+    for (uint32_t i = blk_start & ~63u; i < blk_end; i += 64u)
     {
-        uint64_t vm = ~((UINT64_C(1) << (blk_start - i)) - 1u);
-        if (i + 64u > blk_end)
-        {
-            vm &= (UINT64_C(1) << (blk_end - i)) - 1u;
-        }
-        const __m512i vk0 = _mm512_load_si512((const void*)(kinds + i));
-        const uint64_t ki0 = (uint64_t)_mm512_mask_cmpeq_epi8_mask((__mmask64)vm, vk0, vint);
-        wf_intern_chunk64(eng, tile, kinds, lens, i, blk_end, count, (__mmask64)vm, false, vk0, ki0,
-                          saw_char, saw_float_hole,
-                          vident, vint, vchar, vdot, v3, v8,
-                          v24, vi64,
-                          &n_id8,
-                          &n_id24, &nxlong, &nint1, &nint2, &nint3, &nint4p);
-        i += 64u;
-    }
-    const uint32_t full_end = blk_end & ~63u;
-    for (; i < full_end; i += 64u)
-    {
-        const __m512i group = _mm512_load_si512((const void*)(kinds + i));
-        const uint64_t nums = (uint64_t)_mm512_cmpeq_epi8_mask(group, vint);
-        if (BUSTER_UNLIKELY(__builtin_popcountll(nums) >= 20))
+        const uint32_t left = blk_end - i;
+        live = _bzhi_u64(live, left < 64u ? left : 64u);
+        __m512i group = _mm512_load_si512((const void*)(kinds + i));
+        __mmask64 numbers = _mm512_mask_cmpeq_epi8_mask(live, group, vint);
+        if (BUSTER_UNLIKELY(_mm_popcnt_u64(_cvtmask64_u64(numbers)) >= 20))
         {
             _Static_assert(WF_TOK_RBRACE == WF_TOK_LBRACE + 1, "consecutive brace tokens");
-            const __m512i delta = _mm512_sub_epi8(group, _mm512_set1_epi8(WF_TOK_LBRACE));
-            const uint64_t braces = _mm512_cmple_epu8_mask(delta, _mm512_set1_epi8(1));
+            const uint64_t braces = _mm512_cmple_epu8_mask(_mm512_sub_epi8(group, _mm512_set1_epi8(WF_TOK_LBRACE)), v1);
             const uint64_t commas = _mm512_cmpeq_epi8_mask(group, _mm512_set1_epi8(WF_TOK_COMMA));
-            if ((nums | braces | commas) == UINT64_MAX && (i + 64u >= count || kinds[i + 64u] != WF_TOK_DOT) &&
-                wf_intern_decimal_block(eng->src, datas + i, lens + i, nums))
+            if ((_cvtmask64_u64(numbers) | ((braces | commas) & live)) == UINT64_MAX && (i + 64u >= count || kinds[i + 64u] != WF_TOK_DOT) &&
+                wf_intern_decimal_block(eng->src, tile->data + i, lens + i, _cvtmask64_u64(numbers)))
             {
                 continue;
             }
         }
-        wf_intern_chunk64(eng, tile, kinds, lens, i, blk_end, count, (__mmask64)~UINT64_C(0), true, group, nums,
-                          saw_char, saw_float_hole,
-                          vident, vint, vchar, vdot, v3, v8,
-                          v24, vi64,
-                          &n_id8,
-                          &n_id24, &nxlong, &nint1, &nint2, &nint3, &nint4p);
+        const __m512i after = _mm512_loadu_si512((const void*)(kinds + i + 1u));
+        const __mmask64 before_dot = _mm512_mask_cmpeq_epi8_mask(numbers, after, vdot);
+        const __mmask64 before_number = _mm512_mask_cmpeq_epi8_mask(_mm512_mask_cmpeq_epi8_mask(live, group, vdot), after, vint);
+        if (BUSTER_UNLIKELY(_kortestz_mask64_u8(before_dot, before_number) == 0u))
+        {
+            *saw_float_hole |= wf_intern_join_floats_cold(eng, i, count, _cvtmask64_u64(_kor_mask64(before_dot, before_number)));
+            group = _mm512_load_si512((const void*)(kinds + i));
+            numbers = _mm512_mask_cmpeq_epi8_mask(live, group, vint);
+        }
+        if (BUSTER_UNLIKELY(saw_char))
+        {
+            _mm512_store_si512((void*)(kinds + i), _mm512_mask_mov_epi8(group, _mm512_mask_cmpeq_epi8_mask(live, group, _mm512_set1_epi8(WF_TOK_CHAR)), vint));
+        }
+        const __m512i lengths = _mm512_load_si512((const void*)(lens + i));
+        const __mmask64 names = _mm512_mask_cmpeq_epi8_mask(live, group, vident);
+        const __mmask64 shorts = _mm512_mask_cmple_epu8_mask(names, lengths, v8);
+        const __mmask64 to_24 = _mm512_mask_cmple_epu8_mask(names, lengths, v24);
+        const __mmask64 mediums = _kandn_mask64(shorts, to_24);
+        const __mmask64 digits = _mm512_mask_cmpeq_epi8_mask(numbers, lengths, v1);
+        const __mmask64 rest = _kandn_mask64(_kor_mask64(to_24, digits), _kor_mask64(names, numbers));
+        const __m512i base = _mm512_set1_epi16((short)i);
+        const __m512i classes = _mm512_mask_mov_epi8(_mm512_min_epu8(lengths, _mm512_set1_epi8((char)BUSTER_WF_REST_LONG_NUMBER)), names, _mm512_set1_epi8((char)BUSTER_WF_REST_LONG_NAME));
+        _mm512_storeu_si512((void*)(work->intern_id8_lens + n8), _mm512_maskz_compress_epi8(shorts, lengths));
+        _mm512_storeu_si512((void*)(work->intern_id24_lens + n24), _mm512_maskz_compress_epi8(mediums, lengths));
+        _mm512_storeu_si512((void*)(work->intern_rest_class + nrest), _mm512_maskz_compress_epi8(rest, classes));
+        n8 = wf_emit_idx_zmm(work->intern_id8_idxs, n8, shorts, iota, base);
+        n24 = wf_emit_idx_zmm(work->intern_id24_idxs, n24, mediums, iota, base);
+        n1 = wf_emit_idx_zmm(work->intern_int1_idxs, n1, digits, iota, base);
+        nrest = wf_emit_idx_zmm(work->intern_rest_idxs, nrest, rest, iota, base);
+        live = UINT64_MAX;
     }
-    if (BUSTER_UNLIKELY(i < blk_end))
+    if ((n1 | nrest) != 0u)
     {
-        const uint64_t vm = (UINT64_C(1) << (blk_end - i)) - 1u;
-        const __m512i vkt = _mm512_load_si512((const void*)(kinds + i));
-        const uint64_t kit = (uint64_t)_mm512_mask_cmpeq_epi8_mask((__mmask64)vm, vkt, vint);
-        wf_intern_chunk64(eng, tile, kinds, lens, i, blk_end, count, (__mmask64)vm, false, vkt, kit,
-                          saw_char, saw_float_hole,
-                          vident, vint, vchar, vdot, v3, v8,
-                          v24, vi64,
-                          &n_id8,
-                          &n_id24, &nxlong, &nint1, &nint2, &nint3, &nint4p);
+        *io_nxlong = wf_intern_sort_rest(eng, seg_base, nrest, n1, *io_nxlong);
     }
-
-    if ((nint1 | nint2 | nint3 | nint4p) != 0u)
-    {
-        wf_parse_ints_batch(eng, seg_base, nint1, nint2, nint3, nint4p);
-    }
-
-    *io_nxlong = nxlong;
-    return n_id8 | (n_id24 << 16);
+    return n8 | (n24 << 16);
 }
 
 BUSTER_WF_WARM_FE
