@@ -26137,7 +26137,13 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
         const uint32_t half = eng->pp_work_cap / 2u;
         const uint32_t seg_cap = half / 2u;
         WfPpTok* const seg_in = eng->pp_work_in + half;
+        // The last place whose line was asked for. That can be one in an #if further down, which is evaluated before the tokens in front of it are
+        // expanded: no token here may be taken for one behind that.
         uint32_t last_soff = eng->inc_stack[eng->inc_depth].line_off;
+        if (eng->lex_run_count != 0u && last_soff > eng->lex_runs[0].place)
+        {
+            last_soff = eng->lex_runs[0].place;
+        }
         if (last_soff < eng->cur_src_start || last_soff > eng->cur_src_end)
         {
             last_soff = eng->cur_src_start;
