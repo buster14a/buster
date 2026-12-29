@@ -196,9 +196,12 @@ static uint32_t layout_count_blocks(const char* from, const char* to)
     }
     uint32_t blocks = 0u;
     bool open = false;
-    for (char* line = text.data; *line != '\0';)
+    // By its length: the assembly's comments can have zero bytes.
+    const char* const last = text.data + text.size;
+    for (const char* line = text.data; line < last;)
     {
-        char* const end = strchrnul(line, '\n');
+        const char* const newline = memchr(line, '\n', (size_t)(last - line));
+        const char* const end = newline != NULL ? newline : last;
         const size_t length = (size_t)(end - line);
         const bool block = layout_begins(line, "# %bb.") || layout_begins(line, ".LBB");
         if (open && (block || layout_begins(line, ".Lfunc_end")))
@@ -221,7 +224,7 @@ static uint32_t layout_count_blocks(const char* from, const char* to)
             blocks += 1u;
             open = true;
         }
-        line = *end == '\0' ? end : end + 1;
+        line = end + 1;
     }
     fputs("\t.section\tbuster_layout_table,\"a\",@progbits\n\t.p2align\t3\n\t.globl\t" BUSTER_LAYOUT_BLOCKS "\n" BUSTER_LAYOUT_BLOCKS ":\n", out);
     for (uint32_t i = 0u; i < blocks; i += 1u)
@@ -488,7 +491,7 @@ static LayoutPlaces layout_places(const char* symbolized, const uint32_t* owners
             }
         }
     }
-    if (address != count)
+    if (address != count || places.count == 0u)
     {
         layout_die("llvm-symbolizer named %zu of %zu addresses", address, count);
     }

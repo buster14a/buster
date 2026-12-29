@@ -12,10 +12,14 @@
 # DRIVER link FLAG...     the link's, which follow the source or object
 #
 # Each is one line, its flags separated by one space. buster-opt drops the four #5819 options and -enable-ipra (#5965).
+# buster-cc's options from -gline-tables-only on give clang's block placement the count of each block, from cc.layout, once
+# the code itself is made: they change the order of the blocks and nothing else, and -g0 behind them turns it off. That
+# path is from the root of the tree, where every build runs. src/buster/tools/dev/layout.c makes the file again
+# (docs/commands/wavefront-timing.md, "Code layout"); an old one costs speed and never a build.
 # The -mllvm options are hidden LLVM options: re-time them when the pinned clang changes (docs/commands/wavefront.md).
 buster-wf compile -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie
 buster-wf link -no-pie -lm
-buster-cc compile -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -gline-tables-only -fdebug-info-for-profiling -mllvm -enable-fs-discriminator -mllvm -profile-isfs -mllvm -disable-ra-fsprofile-loader -mllvm -fs-profile-file=src/buster/app/cc.layout
+buster-cc compile -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -gline-tables-only -fdebug-info-for-profiling -mllvm -enable-npm-pgo-inline-deferral=false -mllvm -enable-fs-discriminator -mllvm -profile-isfs -mllvm -disable-ra-fsprofile-loader -mllvm -fs-profile-file=src/buster/app/cc.layout
 buster-cc link -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Wl,--strip-debug
 buster-opt compile -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -fno-pie
 buster-opt link -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start

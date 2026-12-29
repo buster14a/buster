@@ -353,6 +353,31 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   and require the sign to hold at every pad; a difference smaller than an arm's own placement spread is decided on
   `--perf-stages` cycles and instructions, with an untouched stage as the control.
 
+## Code layout (`wf_layout`)
+
+`src/buster/app/cc.layout` says how often each block of `buster-cc` runs. clang reads it just before it places a function's
+blocks, when inlining, instruction selection and register allocation are done, so the instructions are those of a build
+without it: only the order of the blocks and the branches between them differ. It is a text sample profile of LLVM's: a
+function, a line counted from the function's first, a discriminator, which tells blocks on one line apart, and a count.
+
+```sh
+clang -O2 -Wall -Wextra -Werror src/buster/tools/dev/layout.c -o build/wf_layout
+build/fetch-pinned wavefront build/wavefront-inputs   # once; src/buster/tools/ci/fetch-pinned.c
+build/wf_layout                                       # writes src/buster/app/cc.layout, in half a minute
+```
+
+- It needs the pinned toolchain on `PATH` (or `--clang DIR`) and a CPU that runs `buster-cc`; no Pin, no counters of the
+  CPU. It counts with code of its own in front of each block, and reads the counts out of the process as it exits.
+- It trains on c-testsuite, musl, Lua and SQLite's two files. The RAD Debugger's programs are left out, to show what the
+  layout is worth on other code. Two runs on one tree write the same file.
+- **An old file loses its worth, and does no harm.** Lines that have moved within their function find no count or a
+  neighbour's. On `main` at the end of 2026 half of the gain was left after 14 hours and a third or more after three days. Make it
+  again when the engine's hot code has changed much, and before a release.
+- A comparison of two trees with one file can charge the head up to 0.4% for lines that it moved. If a result hangs on that,
+  make each side's own file, or build both with `-g0 -Wno-backend-plugin` behind the flags, which leaves the layout out.
+- Without `-disable-ra-fsprofile-loader`, register allocation reads the counts too. A new file is then worth a little more,
+  and one of three days adds 1% to the instructions.
+
 ## Data movement by stage and buffer (`wf_memtrace`, #5687)
 
 `wf_memtrace` answers how many bytes one `buster-cc` compile loads and stores for each byte of source, which stage
