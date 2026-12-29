@@ -136,7 +136,8 @@ where it is called, and one count of arguments.
 - **`__builtin_constant_p`, `__builtin_types_compatible_p` and `__builtin_choose_expr`** are read by the reader of constants
   (`compiler/lower_constant.c`), in code too ([#6123](https://github.com/buster14a/buster/issues/6123)). The first is 1 for what
   that reader finds constant, as clang's is without its optimizer, and its operand is never evaluated. The last is the operand
-  that it takes, an lvalue too, and the other one isn't read. B1 leaves functions with the last two to `-O0`'s code.
+  that it takes, an lvalue too, and the other one isn't read. B1 folds the first two and leaves functions with
+  `__builtin_choose_expr` to `-O0`'s code.
 - **`va_start`, `va_arg`, `va_end` and `va_copy`** take a `va_list`, or the pointer that a parameter of that type is. Any other operand is an
   error, and so is a second operand of `va_arg` that isn't a type name alone (`wf_check_va_list_cold`, [#5637](https://github.com/buster14a/buster/issues/5637)).
 - **Refused:** too many or too few arguments, an operand that can't convert, a vector of another size, two different vectors in a

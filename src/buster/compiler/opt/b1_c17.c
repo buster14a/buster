@@ -729,6 +729,14 @@ static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, 
             runtime = next != after || wf_const_is_missing(&picked);
             t = after - 1u;
         }
+        else if (k == WF_TOK_IDENT && t + 1u < e && kinds[t + 1u] == WF_TOK_LPAREN &&
+                 wf_is_named_builtin(fc->eng, t, WF_BUILTIN_TYPES_COMPATIBLE_P))
+        {
+            const uint32_t after = wf_group_end(kinds, t + 1u, e);
+            const WfConst folded = wf_const_expr_cold(fc->eng, t, after);
+            runtime = !wf_const_is_integer(&folded);
+            t = after - 1u;
+        }
         else if (k == WF_TOK_IDENT)
         {
             const uint32_t id = datas[t];

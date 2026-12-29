@@ -1813,6 +1813,114 @@ static bool b1_run_op_families(bool dump_ir)
             "751449 61443\n"
             "751449 81444\n",
         },
+        {
+            // __builtin_types_compatible_p folds in B1 without evaluating operands or emitting external calls (#6871).
+            "types_compatible_p",
+            "#include <stdio.h>\n"
+            "int identity(int value) { return value; }\n"
+            "static inline int twice(int value) { return value + value; }\n"
+            "int unproto();\n"
+            "int proto_var(int, ...);\n"
+            "static int side_hits;\n"
+            "static int bump(void) { side_hits += 1; return 7; }\n"
+            "typedef int Intended(int);\n"
+            "typedef long Wrong(int);\n"
+            "typedef int (*Pointer)(int);\n"
+            "typedef int Pair(int, int);\n"
+            "typedef int Op(int);\n"
+            "typedef int (*OtherPointer)(unsigned);\n"
+            "typedef int (*Pointer2)(int);\n"
+            "typedef int Arr3[3];\n"
+            "typedef struct S S;\n"
+            "struct S { int x; };\n"
+            "struct T { int x; };\n"
+            "enum E1 { E1_A = 0 };\n"
+            "enum E2 { E2_A = 0 };\n"
+            "_Static_assert(__builtin_types_compatible_p(__typeof__(identity), int (int)), \"fn\");\n"
+            "_Static_assert(!__builtin_types_compatible_p(Intended, Wrong), \"fn mismatch\");\n"
+            "static int file_init = __builtin_types_compatible_p(int[], const int[3]) * 10 + __builtin_types_compatible_p(long, long long);\n"
+            "static int leaf_checks(const int *cp, int a[3], int g(int), const int cv)\n"
+            "{\n"
+            "    typedef int LocalInt;\n"
+            "    int side = 0;\n"
+            "    int r = 0;\n"
+            "    r += __builtin_types_compatible_p(__typeof__(identity), int (int));\n"
+            "    r += __builtin_types_compatible_p(__typeof__(&identity), int (*)(int)) << 1;\n"
+            "    r += __builtin_types_compatible_p(__typeof__(identity), Intended) << 2;\n"
+            "    r += __builtin_types_compatible_p(__typeof__(&identity), Pointer) << 3;\n"
+            "    r += __builtin_types_compatible_p(__typeof__(twice), Intended) << 4;\n"
+            "    r += __builtin_types_compatible_p(Intended, Op) << 5;\n"
+            "    r += __builtin_types_compatible_p(Pointer, Pointer2) << 6;\n"
+            "    r += __builtin_types_compatible_p(int (int), int (int)) << 7;\n"
+            "    r += (!__builtin_types_compatible_p(__typeof__(identity), Wrong)) << 8;\n"
+            "    r += (!__builtin_types_compatible_p(__typeof__(&identity), OtherPointer)) << 9;\n"
+            "    r += (!__builtin_types_compatible_p(Intended, Wrong)) << 10;\n"
+            "    r += (!__builtin_types_compatible_p(Intended, Pair)) << 11;\n"
+            "    r += (!__builtin_types_compatible_p(Pointer, OtherPointer)) << 12;\n"
+            "    r += (!__builtin_types_compatible_p(int (int), long (int))) << 13;\n"
+            "    r += __builtin_types_compatible_p(__typeof__(cp), const int *) << 14;\n"
+            "    r += __builtin_types_compatible_p(__typeof__(a), int *) << 15;\n"
+            "    r += __builtin_types_compatible_p(__typeof__(g), int (*)(int)) << 16;\n"
+            "    r += __builtin_types_compatible_p(__typeof__(cv), LocalInt) << 17;\n"
+            "    r += __builtin_types_compatible_p(__typeof__(bump()), int) << 18;\n"
+            "    r += __builtin_types_compatible_p(__typeof__(side++), int) << 19;\n"
+            "    r += (!__builtin_types_compatible_p(int *, const int *)) << 20;\n"
+            "    r += __builtin_types_compatible_p(int *, int * const) << 21;\n"
+            "    r += __builtin_types_compatible_p(Arr3, const int[3]) << 22;\n"
+            "    r += (!__builtin_types_compatible_p(int[3], int *)) << 23;\n"
+            "    r += __builtin_types_compatible_p(int (), int (int)) << 24;\n"
+            "    r += (!__builtin_types_compatible_p(int (), int (short))) << 25;\n"
+            "    r += __builtin_types_compatible_p(__typeof__(proto_var), int (int, ...)) << 26;\n"
+            "    r += __builtin_types_compatible_p(struct S, S) << 27;\n"
+            "    r += (!__builtin_types_compatible_p(struct S, struct T)) << 28;\n"
+            "    r += (__builtin_types_compatible_p(enum E1, unsigned int) && !__builtin_types_compatible_p(enum E1, enum E2)) << 29;\n"
+            "    if (__builtin_types_compatible_p(int, long))\n"
+            "    {\n"
+            "        side += 100;\n"
+            "    }\n"
+            "    return r + side;\n"
+            "}\n"
+            "static int scope_and_const(int *p)\n"
+            "{\n"
+            "    typedef int Alias;\n"
+            "    static int s_init = __builtin_types_compatible_p(int (int[3]), int (int *));\n"
+            "    int local_init[2] = { __builtin_types_compatible_p(int[__builtin_types_compatible_p(int, const int) + 2], int[3]),\n"
+            "                          __builtin_types_compatible_p(int (int[static 3]), int (int *)) };\n"
+            "    int sized_arr[__builtin_types_compatible_p(__typeof__(p), int *) + 2] = { 10, 20, 30 };\n"
+            "    enum { K = __builtin_types_compatible_p(int (int (int)), int (int (*)(int))) };\n"
+            "    _Static_assert(__builtin_types_compatible_p(int[K + 2], int[3]), \"nested\");\n"
+            "    struct S outer;\n"
+            "    int shadow_diff = 0;\n"
+            "    {\n"
+            "        struct S { double y; };\n"
+            "        typedef long Alias;\n"
+            "        shadow_diff = !__builtin_types_compatible_p(__typeof__(outer), struct S) &&\n"
+            "                      __builtin_types_compatible_p(Alias, long);\n"
+            "    }\n"
+            "    shadow_diff = shadow_diff && __builtin_types_compatible_p(Alias, int) && local_init[0] && local_init[1] &&\n"
+            "                  sizeof(sized_arr) == 3u * sizeof(int) && sized_arr[2] == 30;\n"
+            "    int sw = 0;\n"
+            "    switch (s_init)\n"
+            "    {\n"
+            "        case __builtin_types_compatible_p(const void, void): sw = 1; break;\n"
+            "        default: sw = 0; break;\n"
+            "    }\n"
+            "    int gen = _Generic(1 ? p : (void *)__builtin_types_compatible_p(int, long), int *: 1, void *: 2);\n"
+            "    int sz = (int)sizeof(__builtin_types_compatible_p(int, const int));\n"
+            "    int at = !__builtin_types_compatible_p(_Atomic int, int) && __builtin_types_compatible_p(_Atomic int, _Atomic(int));\n"
+            "    return s_init + K * 10 + shadow_diff * 100 + sw * 1000 + gen * 10000 + sz * 100000 + at * 1000000;\n"
+            "}\n"
+            "int main(void)\n"
+            "{\n"
+            "    int arr[3] = { 1, 2, 3 };\n"
+            "    int m = leaf_checks(arr, arr, identity, 5);\n"
+            "    int c = scope_and_const(arr);\n"
+            "    printf(\"%d %d %d %d\\n\", m, c, file_init, side_hits);\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "1073741823 1411111 10 0\n",
+        },
     };
 
     bool ok = true;
@@ -1914,6 +2022,13 @@ static bool b1_run_op_families(bool dump_ir)
                 if (strncmp(fnm, "nonleaf_", 8u) == 0 && (mod.funcs[fi].flags & BUSTER_WF_IR_FN_LEAF) != 0u)
                 {
                     fake_leaf = fnm;
+                }
+                if (strcmp(tc->name, "types_compatible_p") == 0 &&
+                    (strcmp(fnm, "leaf_checks") == 0 || strcmp(fnm, "scope_and_const") == 0) &&
+                    (mod.funcs[fi].flags & BUSTER_WF_IR_FN_LEAF) == 0u)
+                {
+                    fprintf(stderr, "FAIL [op_families/types_compatible_p]: %s is not LEAF (unexpected call)\n", fnm);
+                    ok = false;
                 }
             }
             if (fake_leaf != NULL)
@@ -2098,16 +2213,18 @@ static bool b1_run_refusals(void)
         "int r_null_by_builtin(int c, int x, int *p) { return *(c ? p : (void *)__builtin_constant_p(x)); }\n"
         "void *k_null_by_builtin(int c, int x, void *p) { return c ? p : (void *)__builtin_constant_p(x); }\n"
         "int k_struct_cast(struct P p) { return ((struct P)p).k->a; }\n"
+        "int k_types_compat(void) { return __builtin_types_compatible_p(__typeof__(k_near), int (struct K *)); }\n"
+        "int r_types_compat_vla(int n) { return __builtin_types_compatible_p(int[n], int[3]); }\n"
         "int r_quad_and(Q a, Q b) { return a && b; }\n"
         "Q r_quad_pass(Q a) { return a; }\n";
     static const char* const refused[] = { "r_atomic_mul", "r_atomic_shift", "r_atomic_double", "r_mode",       "r_cleanup",
                                            "r_atomic_bool_add", "r_atomic_bool_and", "r_atomic_bool_decrement",
                                            "r_auto_type",  "r_asm",          "r_register",   "r_vla_inner",
                                            "r_vla_extents", "r_vla_rows", "r_vla_block", "r_vla_goto", "r_vla_computed", "r_vla_clause", "r_vla_do", "r_vla_while", "r_vla_else", "r_vla_address", "r_vla_typeof", "r_vla_parameter", "r_vla_entry",
-                                           "r_vla_sizeof", "r_vla_pointer",  "r_quad_and",   "r_quad_pass", "r_vector_designated", "r_builtin",
+                                           "r_vla_sizeof", "r_vla_pointer",  "r_types_compat_vla", "r_quad_and",   "r_quad_pass", "r_vector_designated", "r_builtin",
                                            "r_union_cast", "r_null_by_builtin" };
     static const char* const built[] = { "k_near",      "k_straddles", "k_straddling_store", "k_atomic", "k_atomic_bool", "k_attribute", "k_aligned", "k_alignas",
-                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_vla_goto", "k_vla_block", "k_proto", "k_proto_later", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast", "k_null_by_builtin" };
+                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_vla_goto", "k_vla_block", "k_proto", "k_proto_later", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast", "k_types_compat", "k_null_by_builtin" };
     const uint32_t refused_count = (uint32_t)(sizeof(refused) / sizeof(refused[0]));
     const uint32_t built_count = (uint32_t)(sizeof(built) / sizeof(built[0]));
     bool ok = true;

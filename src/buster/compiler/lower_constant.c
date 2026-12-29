@@ -2116,17 +2116,139 @@ static WfConst wf_ce_nan_cold(WfEngine* eng, WfType type, uint32_t p, uint32_t l
     return valid ? r : wf_const_lose(r, type, WF_REASON_OPERANDS);
 }
 
+// Whether the leading specifier-qualifier tokens of [p, end) form a valid type-name start: at least one type-specifier,
+// and no storage-class specifier, function specifier or __auto_type.
+BUSTER_WF_COLD
+static bool wf_ce_type_specs_valid_cold(const WfEngine* eng, uint32_t p, uint32_t end)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    bool valid = p < end;
+    bool has_spec = false;
+    bool more = valid;
+    while (p < end && more)
+    {
+        const uint8_t k = kinds[p];
+        const bool is_atomic = wf_tok_is_atomic_kw(k, datas[p])
+#if BUSTER_WF_OPT
+                               || wf_opt_is_atomic_tok(eng, k, datas[p])
+#endif
+            ;
+        if (is_atomic)
+        {
+            if (p + 1u < end && kinds[p + 1u] == WF_TOK_LPAREN)
+            {
+                has_spec = true;
+                p = wf_group_end(kinds, p + 1u, end);
+            }
+            else
+            {
+                p += 1u;
+            }
+        }
+        else if (k == WF_TOK_KW_STATIC || k == WF_TOK_KW_EXTERN || k == WF_TOK_KW_TYPEDEF || k == WF_TOK_KW_AUTO ||
+                 k == WF_TOK_KW_REGISTER || k == WF_TOK_KW_INLINE || k == WF_TOK_KW_THREAD_LOCAL || k == WF_TOK_KW_NORETURN)
+        {
+            valid = false;
+            more = false;
+        }
+        else if (k == WF_TOK_KW_CONST || k == WF_TOK_KW_VOLATILE || k == WF_TOK_KW_RESTRICT || k == WF_TOK_KW_EXTENSION)
+        {
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_ALIGNAS)
+        {
+            p += 1u;
+            if (p < end && kinds[p] == WF_TOK_LPAREN)
+            {
+                p = wf_group_end(kinds, p, end);
+            }
+        }
+        else if (k == WF_TOK_KW_TYPEOF)
+        {
+            has_spec = true;
+            p += 1u;
+            if (p < end && kinds[p] == WF_TOK_LPAREN)
+            {
+                p = wf_group_end(kinds, p, end);
+            }
+        }
+        else if (k == WF_TOK_KW_STRUCT || k == WF_TOK_KW_UNION || k == WF_TOK_KW_ENUM)
+        {
+            has_spec = true;
+            p += 1u;
+            while (p < end && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_EXTENSION))
+            {
+                p += 1u;
+                if (kinds[p - 1u] == WF_TOK_KW_ATTRIBUTE && p < end && kinds[p] == WF_TOK_LPAREN)
+                {
+                    p = wf_group_end(kinds, p, end);
+                }
+            }
+            if (p < end && kinds[p] == WF_TOK_IDENT)
+            {
+                p += 1u;
+            }
+            if (p < end && kinds[p] == WF_TOK_LBRACE)
+            {
+                p = wf_group_end(kinds, p, end);
+            }
+        }
+        else if (k == WF_TOK_KW_VOID || k == WF_TOK_KW_BOOL || k == WF_TOK_KW_CHAR || k == WF_TOK_KW_SHORT ||
+                 k == WF_TOK_KW_INT || k == WF_TOK_KW_LONG || k == WF_TOK_KW_SIGNED || k == WF_TOK_KW_UNSIGNED ||
+                 k == WF_TOK_KW_FLOAT || k == WF_TOK_KW_DOUBLE || k == WF_TOK_KW_INT128 || k == WF_TOK_KW_FLOAT128 ||
+                 k == WF_TOK_KW_COMPLEX)
+        {
+            has_spec = true;
+            p += 1u;
+        }
+        else if (k == WF_TOK_IDENT && !has_spec && datas[p] != 0u && datas[p] <= eng->ident_count &&
+                 wf_bind_sym_kind(eng->binds[datas[p]]) == WF_SYM_TYPEDEF)
+        {
+            if (datas[p] == BUSTER_WF_AUTO_TYPE_KW_ID)
+            {
+                valid = false;
+                more = false;
+            }
+            else
+            {
+                has_spec = true;
+                p += 1u;
+            }
+        }
+        else
+        {
+            more = false;
+        }
+    }
+    return valid && has_spec;
+}
+
 // The type name [p, end); false if something else stands there.
 BUSTER_WF_COLD
 static bool wf_ce_type_name_cold(WfEngine* eng, uint32_t p, uint32_t end, WfType* out)
 {
-    uint32_t word = 0u;
-    eng->last_type_code = 0u;
-    const bool read = wf_parse_type(eng, &p, end, &word, NULL, NULL, NULL);
-    *out = wf_type_make(word, eng->last_type_code);
+    bool read = wf_ce_type_specs_valid_cold(eng, p, end);
     if (read)
     {
-        wf_parse_abstract_declarator_cold(eng, &p, end, out);
+        uint32_t word = 0u;
+        eng->last_type_code = 0u;
+        eng->decl_req_align = 0u;
+        eng->decl_attr_align = 0u;
+        eng->decl_cleanup_fn = 0u;
+        eng->decl_link_attrs = 0u;
+        eng->decl_attr_mode = 0u;
+        eng->decl_is_tls = false;
+        eng->decl_is_inline = false;
+        eng->decl_is_packed = false;
+        eng->decl_vec_size = 0u;
+        read = wf_parse_type(eng, &p, end, &word, NULL, NULL, NULL);
+        *out = wf_type_make(word, eng->last_type_code);
+        if (read)
+        {
+            wf_parse_abstract_declarator_cold(eng, &p, end, out);
+            wf_check_half_float(eng, out->word);
+        }
     }
     return read && p == end;
 }
@@ -2138,17 +2260,39 @@ static WfConst wf_ce_types_cold(WfEngine* eng, uint32_t p, uint32_t end)
     const uint32_t comma = wf_find_comma(eng->tile->kind, p, end);
     const WfTypeCode saved_code = eng->last_type_code;
     const bool saved_eval = eng->vm_eval;
+    const uint32_t saved_req = eng->decl_req_align;
+    const uint32_t saved_attr_align = eng->decl_attr_align;
+    const uint32_t saved_cleanup = eng->decl_cleanup_fn;
+    const uint8_t saved_link = eng->decl_link_attrs;
+    const uint8_t saved_mode = eng->decl_attr_mode;
+    const bool saved_tls = eng->decl_is_tls;
+    const bool saved_inline = eng->decl_is_inline;
+    const bool saved_packed = eng->decl_is_packed;
+    const uint32_t saved_vec = eng->decl_vec_size;
     WfType a = wf_type_int(WF_RANK_INT, false);
     WfType b = a;
     eng->vm_eval = false;
     const bool read = comma < end && wf_ce_type_name_cold(eng, p, comma, &a) && wf_ce_type_name_cold(eng, comma + 1u, end, &b);
     eng->vm_eval = saved_eval;
     eng->last_type_code = saved_code;
+    eng->decl_req_align = saved_req;
+    eng->decl_attr_align = saved_attr_align;
+    eng->decl_cleanup_fn = saved_cleanup;
+    eng->decl_link_attrs = saved_link;
+    eng->decl_attr_mode = saved_mode;
+    eng->decl_is_tls = saved_tls;
+    eng->decl_is_inline = saved_inline;
+    eng->decl_is_packed = saved_packed;
+    eng->decl_vec_size = saved_vec;
     const WfType type = wf_type_int(WF_RANK_INT, false);
     WfConst r = wf_const_unknown(type, WF_REASON_OPERANDS);
     if (read)
     {
         r = wf_const_integer(wf_type_compatible(eng, wf_type_plain(eng, a), wf_type_plain(eng, b)) ? 1 : 0, type);
+    }
+    else if (!eng->failed)
+    {
+        wf_fail_cold(eng, "__builtin_types_compatible_p requires two type names");
     }
     return r;
 }

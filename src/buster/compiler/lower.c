@@ -20530,6 +20530,10 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
             {
                 x = wf_expr_value(x.type);
                 post_start = wf_group_end(kinds, cur_s + 1u, cur_e);
+                if (wf_is_named_builtin(eng, cur_s, WF_BUILTIN_TYPES_COMPATIBLE_P))
+                {
+                    (void)wf_const_expr_cold(eng, cur_s, post_start);
+                }
             }
             else if (BUSTER_UNLIKELY(sig != NULL))
             {

@@ -1881,6 +1881,43 @@ static const WfVlRow wf_vl_contexts[] = {
     { "int f(int x) { return __builtin_choose_expr(1, x, 2) + __builtin_constant_p(x) + __builtin_types_compatible_p(int, long); }", NULL, true },
 };
 
+// __builtin_types_compatible_p type-name constraints in expressions, sizeof and constant contexts (#6871).
+static const WfVlRow wf_vl_types_compatible[] = {
+    { "int f(void) { return __builtin_types_compatible_p(); }", "too few arguments", false },
+    { "int f(void) { return __builtin_types_compatible_p(int); }", "too few arguments", false },
+    { "int f(void) { return __builtin_types_compatible_p(int, int, int); }", "too many arguments", false },
+    { "int f(void) { return __builtin_types_compatible_p(, int); }", "unexpected ',' after '('", false },
+    { "int f(void) { return __builtin_types_compatible_p(int, ); }", "unexpected ')' after ','", false },
+    { "int f(void) { return __builtin_types_compatible_p(1, int); }", "requires two type names", false },
+    { "int f(int x) { return __builtin_types_compatible_p(x, int); }", "requires two type names", false },
+    { "typedef int T;\nint f(void) { int T = 1; return __builtin_types_compatible_p(T, int); }", "requires two type names", false },
+    { "int f(void) { return __builtin_types_compatible_p(int x, int); }", "requires two type names", false },
+    { "int f(void) { return __builtin_types_compatible_p(struct { int a; } x, int); }", "requires two type names", false },
+    { "int f(void) { return __builtin_types_compatible_p(int (*p)(int), int (*)(int)); }", "requires two type names", false },
+    { "int f(void) { return __builtin_types_compatible_p(static int, int); }", "requires two type names", false },
+    { "int f(void) { return __builtin_types_compatible_p(int static, int); }", "requires two type names", false },
+    { "int f(void) { return __builtin_types_compatible_p(int *, int * static); }", "requires two type names", false },
+    { "int f(void) { return __builtin_types_compatible_p(extern int, int); }", "requires two type names", false },
+    { "int f(void) { return __builtin_types_compatible_p(typedef int, int); }", "requires two type names", false },
+    { "int f(void) { return __builtin_types_compatible_p(register int, int); }", "requires two type names", false },
+    { "int f(void) { return __builtin_types_compatible_p(auto int, int); }", "requires two type names", false },
+    { "int f(void) { return __builtin_types_compatible_p(inline int, int); }", "requires two type names", false },
+    { "int f(void) { return __builtin_types_compatible_p(_Thread_local int, int); }", "requires two type names", false },
+    { "int f(void) { return __builtin_types_compatible_p(_Noreturn void (void), void (void)); }", "requires two type names", false },
+    { "int f(void) { return __builtin_types_compatible_p(const, int); }", "requires two type names", false },
+    { "int f(void) { return __builtin_types_compatible_p(volatile *, int *); }", "requires two type names", false },
+    { "int f(void) { return __builtin_types_compatible_p(_Atomic, int); }", "requires two type names", false },
+    { "int f(void) { return __builtin_types_compatible_p(__auto_type, int); }", "requires two type names", false },
+    { "int f(void) { return __builtin_types_compatible_p(int[3](int), int); }", "requires two type names", false },
+    { "int f(void) { return __builtin_types_compatible_p(int (int)[3], int); }", "requires two type names", false },
+    { "int f(void) { return __builtin_types_compatible_p(int (int)(int), int); }", "requires two type names", false },
+    { "int f(void) { return __builtin_types_compatible_p(__typeof__(nope), int); }", "undeclared identifier 'nope'", false },
+    { "int f(void) { return (int)sizeof(__builtin_types_compatible_p(1, int)); }", "requires two type names", false },
+    { "int f(void) { return (int)sizeof(__builtin_types_compatible_p(int)); }", "too few arguments", false },
+    { "int g = __builtin_types_compatible_p(static int, int);", "requires two type names", false },
+    { "int identity(int v) { return v; }\nint f(void) { return __builtin_types_compatible_p(__typeof__(identity), int (int)) + (int)sizeof(__builtin_types_compatible_p(int (int[static 3]), int (int *))); }", NULL, true },
+};
+
 static const WfVlRow wf_vl_auto_type[] = {
     { "int f(void) { __auto_type x; return 0; }", NULL, false },
     { "__auto_type g;", NULL, false },
@@ -3352,6 +3389,7 @@ static const WfVlGroup wf_vl_groups[] = {
       .pattern = "not a compile-time constant|statement expression not allowed at file scope|a weak declaration behind a constant|invalid operand|is not an lvalue|a const object cannot be changed|cannot be converted|cannot be used as a value|complex",
       .prefix = "static int arr[4];\nstatic int brr[4];\n" },
     { "constant contexts", BUSTER_WF_VL_ROWS(wf_vl_contexts), .prefix = "int n;\n", .defines = "n:B" },
+    { "types_compatible", BUSTER_WF_VL_ROWS(wf_vl_types_compatible) },
     // GNU __auto_type (#5576): forms it cannot deduce from.
     { "__auto_type", BUSTER_WF_VL_ROWS(wf_vl_auto_type), .clang = WF_VL_CLANG_UNASKED, .pattern = "__auto_type" },
     // GNU label differences (#5857), described at label_diff.c.

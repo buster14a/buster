@@ -442,7 +442,7 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
     uint32_t n_stored = 0u;
     const uint32_t lparen = *p_io;
     uint32_t p = lparen;
-    bool more = true;
+    bool more = which != WF_BUILTIN_TYPES_COMPATIBLE_P;
     WfB1LiveFrame* const saved_head = sink->live_head;
     WfB1LiveFrame lf_args = { saved_head, args, &n_stored, 0u, NULL };
     sink->live_head = &lf_args;
@@ -490,7 +490,7 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
         wf_overflow_check_object_at_cold(eng, last, p);
     }
     const uint32_t behind = wf_b1d_skip_balanced(kinds, *p_io, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
-    fc->unread = fc->unread || (n == 0u ? p + 2u : p + 1u) != behind;
+    fc->unread = fc->unread || (which != WF_BUILTIN_TYPES_COMPATIBLE_P && (n == 0u ? p + 2u : p + 1u) != behind);
     *p_io = behind;
     wf_builtin_check_count_cold(eng, &row->sig, n);
 
@@ -553,13 +553,13 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             break;
             case WF_BUILTIN_ASSUME: break;
             case WF_BUILTIN_CONSTANT_P:
+            case WF_BUILTIN_TYPES_COMPATIBLE_P:
             {
                 const WfConst c = wf_const_expr_cold(eng, lparen - 1u, behind);
                 *out = wf_b1_make_imm_i(wf_const_is_integer(&c) ? (int64_t)c.integer : 0, wf_ty_scalar(2u, false));
             }
             break;
-            case WF_BUILTIN_TYPES_COMPATIBLE_P:
-            case WF_BUILTIN_CHOOSE_EXPR: break; // B1 leaves them to -O0's code
+            case WF_BUILTIN_CHOOSE_EXPR: break; // B1 leaves it to -O0's code
             case WF_BUILTIN_FABS:
             case WF_BUILTIN_FABSF:
             {
@@ -703,7 +703,7 @@ static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id
     else if (nl >= 10u && memcmp(nm, "__builtin_", 10u) == 0)
     {
         const WfNamedBuiltinRow* const row = is_call_site && p < limit && kinds[p] == WF_TOK_LPAREN ? wf_named_builtin_find_cold(eng, id) : NULL;
-        const bool left = row == &wf_named_builtins[WF_BUILTIN_TYPES_COMPATIBLE_P] || row == &wf_named_builtins[WF_BUILTIN_CHOOSE_EXPR];
+        const bool left = row == &wf_named_builtins[WF_BUILTIN_CHOOSE_EXPR];
         if (row != NULL && !left)
         {
             wf_sink_named_builtin(sink, row, &p, &iv);
