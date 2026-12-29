@@ -16,7 +16,7 @@ refusal	base	414	#6265	a complex value
 refusal	base	247	#6265	a _Complex type
 refusal	base	196	#6265	a binary128 value
 refusal	base	53	#6352	an aggregate result aligned to more than 16 bytes
-refusal	base	2	#6352	arguments that trade general and vector registers
+refusal	base	1	#6352	arguments that trade general and vector registers
 refusal	base	61	#6098	a local aligned above 16 bytes in a variadic function is not supported
 refusal	base	14	#6098	a local aligned above 16 bytes in a function with over 96 bytes of stack arguments is not supported
 refusal	v3	91	#6265	a complex value
