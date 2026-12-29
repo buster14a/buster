@@ -238,44 +238,73 @@ static uint32_t wf_star_group_cold(const WfEngine* eng, uint32_t p, WfStars* sta
     return p;
 }
 
-// Temporarily restores file-scope bindings and tags while parsing a deferred file-scope declaration from inside a
-// function body; saved_locals has one WfBind per active bind undo entry, and tag slots after those.
-BUSTER_WF_PRESERVE_COLD
-static void wf_undo_suspend_scopes(WfEngine* eng, uint32_t saved_undo, uint32_t saved_tag_undo, WfBind* saved_locals)
+// Whether the hidden rows have room for a function's saved_undo names and saved_tag_undo tags behind the first names and tags.
+static inline bool wf_hidden_rows_fit(uint32_t names, uint32_t saved_undo, uint32_t tags, uint32_t saved_tag_undo)
 {
-    for (int t = (int)saved_tag_undo - 1; t >= 0; t -= 1)
+    return names + saved_undo <= BUSTER_WF_MAX_HIDDEN && tags + saved_tag_undo <= BUSTER_WF_MAX_HIDDEN;
+}
+
+// Restores the file's bindings and tags for a declaration of the file that is read from inside of a function, or of another such declaration.
+// The logs are empty then, since a parameter list in it declares names, too, and so the rows go aside.
+BUSTER_WF_PRESERVE_COLD
+static void wf_undo_suspend_scopes(WfEngine* eng, uint32_t saved_undo, uint32_t saved_tag_undo)
+{
+    const uint32_t names = eng->hidden_name_count;
+    const uint32_t tags = eng->hidden_tag_count;
+    const bool fits = wf_hidden_rows_fit(names, saved_undo, tags, saved_tag_undo);
+    if (!fits)
     {
-        const uint32_t tid = eng->tag_undo[t].ident_id;
-        saved_locals[BUSTER_WF_MAX_UNDO + (uint32_t)t] = (WfBind)eng->tag_struct_id[tid];
-        eng->tag_struct_id[tid] = eng->tag_undo[t].prev;
+        wf_fail_cold(eng, "too many names of functions are hidden by declarations that need each other");
     }
-    for (int u = (int)saved_undo - 1; u >= 0; u -= 1)
+    for (uint32_t t = fits ? saved_tag_undo : 0u; t > 0u; t -= 1u)
     {
-        const uint32_t uid = eng->undo[u].ident_id;
-        saved_locals[u] = eng->binds[uid];
-        eng->binds[uid] = eng->undo[u].prev;
-        wf_undo_swap_ex(eng, &eng->undo[u]);
+        WfTagUndo row = eng->tag_undo[t - 1u];
+        const uint32_t outer = row.prev;
+        row.prev = eng->tag_struct_id[row.ident_id];
+        eng->tag_struct_id[row.ident_id] = outer;
+        eng->hidden_tags[tags + t - 1u] = row;
     }
+    for (uint32_t u = fits ? saved_undo : 0u; u > 0u; u -= 1u)
+    {
+        WfUndo row = eng->undo[u - 1u];
+        const WfBind outer = row.prev;
+        row.prev = eng->binds[row.ident_id];
+        eng->binds[row.ident_id] = outer;
+        wf_undo_swap_ex(eng, &row);
+        eng->hidden_names[names + u - 1u] = row;
+    }
+    eng->hidden_name_count = names + saved_undo;
+    eng->hidden_tag_count = tags + saved_tag_undo;
     eng->undo_count = 0u;
     eng->tag_undo_count = 0u;
 }
 
+// Takes wf_undo_suspend_scopes back.
 BUSTER_WF_PRESERVE_COLD
-static void wf_undo_resume_scopes(WfEngine* eng, uint32_t saved_undo, uint32_t saved_tag_undo, const WfBind* saved_locals)
+static void wf_undo_resume_scopes(WfEngine* eng, uint32_t saved_undo, uint32_t saved_tag_undo)
 {
-    for (uint32_t t = 0u; t < saved_tag_undo; t += 1u)
+    const uint32_t names = eng->hidden_name_count - saved_undo;
+    const uint32_t tags = eng->hidden_tag_count - saved_tag_undo;
+    const bool fits = wf_hidden_rows_fit(names, saved_undo, tags, saved_tag_undo);
+    for (uint32_t t = 0u; fits && t < saved_tag_undo; t += 1u)
     {
-        const uint32_t tid = eng->tag_undo[t].ident_id;
-        eng->tag_undo[t].prev = eng->tag_struct_id[tid];
-        eng->tag_struct_id[tid] = (uint32_t)saved_locals[BUSTER_WF_MAX_UNDO + t];
+        WfTagUndo row = eng->hidden_tags[tags + t];
+        const uint32_t here = row.prev;
+        row.prev = eng->tag_struct_id[row.ident_id];
+        eng->tag_struct_id[row.ident_id] = here;
+        eng->tag_undo[t] = row;
     }
-    for (uint32_t u = 0u; u < saved_undo; u += 1u)
+    for (uint32_t u = 0u; fits && u < saved_undo; u += 1u)
     {
-        const uint32_t uid = eng->undo[u].ident_id;
-        eng->undo[u].prev = eng->binds[uid];
-        eng->binds[uid] = saved_locals[u];
-        wf_undo_swap_ex(eng, &eng->undo[u]);
+        WfUndo row = eng->hidden_names[names + u];
+        const WfBind here = row.prev;
+        row.prev = eng->binds[row.ident_id];
+        eng->binds[row.ident_id] = here;
+        wf_undo_swap_ex(eng, &row);
+        eng->undo[u] = row;
     }
+    eng->hidden_name_count = names;
+    eng->hidden_tag_count = tags;
     eng->undo_count = saved_undo;
     eng->tag_undo_count = (uint16_t)saved_tag_undo;
 }
@@ -6428,10 +6457,9 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
         // If materialized from inside a function body, temporarily expose file-scope typedefs and tags.
         const uint32_t saved_undo = eng->undo_count;
         const uint32_t saved_tag_undo = eng->tag_undo_count;
-        WfBind* const saved_locals = eng->lazy_saved_locals;
         if (BUSTER_UNLIKELY(saved_undo > 0u || saved_tag_undo > 0u))
         {
-            wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
+            wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo);
         }
         const uint16_t prev_local_scope = eng->local_scope_depth;
         WfTile* const prev_tile = eng->tile;
@@ -6468,7 +6496,7 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
         eng->local_scope_depth = prev_local_scope;
         if (BUSTER_UNLIKELY(saved_undo > 0u || saved_tag_undo > 0u))
         {
-            wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
+            wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo);
         }
     }
 }
@@ -36340,10 +36368,9 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
 
         const uint32_t saved_undo = eng->undo_count;
         const uint32_t saved_tag_undo = eng->tag_undo_count;
-        WfBind* const saved_locals = eng->lazy_saved_locals;
         if (BUSTER_UNLIKELY(saved_undo > 0u || saved_tag_undo > 0u))
         {
-            wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
+            wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo);
         }
         const uint16_t prev_local_scope = eng->local_scope_depth;
         eng->local_scope_depth = 0u;
@@ -36391,7 +36418,7 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
 
         if (BUSTER_UNLIKELY(saved_undo > 0u || saved_tag_undo > 0u))
         {
-            wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
+            wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo);
         }
 
         wf_bind_fn_proto_params_cold(eng, name_id, lp.ret_type, &pr);

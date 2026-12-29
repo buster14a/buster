@@ -2085,9 +2085,9 @@ static uint32_t wf_opt_names_in_body(WfEngine* eng, uint32_t fi)
 {
     const uint32_t saved_undo = eng->undo_count;
     const uint32_t saved_tag_undo = eng->tag_undo_count;
-    wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
+    wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo);
     const uint32_t was = wf_opt_names_for(eng, fi);
-    wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
+    wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo);
     return was;
 }
 
@@ -4880,7 +4880,7 @@ static void wf_opt_flush_pending_decls_cold(WfEngine* eng)
         const uint32_t saved_tag_undo = eng->tag_undo_count;
         if (saved_undo != 0u || saved_tag_undo != 0u)
         {
-            wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
+            wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo);
         }
         const uint32_t saved_name_fn = wf_opt_names_for(eng, BUSTER_WF_OPT_NAMES_END);
         uint8_t* const saved_kind = eng->tile->kind;
@@ -4894,7 +4894,7 @@ static void wf_opt_flush_pending_decls_cold(WfEngine* eng)
         (void)wf_opt_names_for(eng, saved_name_fn);
         if (saved_undo != 0u || saved_tag_undo != 0u)
         {
-            wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
+            wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo);
         }
     }
 }
@@ -4921,7 +4921,7 @@ static void wf_opt_materialize_ident_cold(WfEngine* eng, uint32_t id)
         const uint32_t saved_tag_undo = eng->tag_undo_count;
         if (saved_undo != 0u || saved_tag_undo != 0u)
         {
-            wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
+            wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo);
         }
         const uint32_t saved_name_fn = wf_opt_names_for(eng, BUSTER_WF_OPT_NAMES_END);
         uint8_t* const saved_kind = eng->tile->kind;
@@ -5081,7 +5081,7 @@ static void wf_opt_materialize_ident_cold(WfEngine* eng, uint32_t id)
         (void)wf_opt_names_for(eng, saved_name_fn);
         if (saved_undo != 0u || saved_tag_undo != 0u)
         {
-            wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
+            wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo);
         }
     }
 }

@@ -527,10 +527,9 @@ static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bo
             const uint32_t saved_undo = eng->undo_count;
             const uint32_t saved_tag_undo = eng->tag_undo_count;
             const uint16_t saved_scope = eng->local_scope_depth;
-            WfBind* const saved_locals = eng->lazy_saved_locals;
             if (saved_undo != 0u || saved_tag_undo != 0u)
             {
-                wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
+                wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo);
             }
             eng->local_scope_depth = 0u;
 #if BUSTER_WF_OPT
@@ -547,7 +546,7 @@ static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bo
             eng->local_scope_depth = saved_scope;
             if (saved_undo != 0u || saved_tag_undo != 0u)
             {
-                wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
+                wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo);
             }
         }
     }
