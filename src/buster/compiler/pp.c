@@ -16034,14 +16034,15 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_stacks(WfEngi
             }
             if (osp < cap)
             {
-                ops[osp++] = (uint16_t)((2u << 8) | WF_TOK_QUESTION);
+                // Push `?` at precedence 0, like `(`, so `,` (prec 1) in its middle arm cannot pop it (#6636).
+                ops[osp++] = (uint16_t)WF_TOK_QUESTION;
             }
             want_val = true;
             continue;
         }
         if (k == WF_TOK_COLON)
         {
-            while (osp > 0u && ((ops[osp - 1u] >> 8) > 2u || (ops[osp - 1u] & 0xffu) == WF_TOK_COLON))
+            while (osp > 0u && (ops[osp - 1u] & 0xffu) != WF_TOK_QUESTION && ops[osp - 1u] != 0u)
             {
                 wf_pp_eval_apply_cold(vs, &vsp, (uint8_t)(ops[--osp] & 0xffu));
             }
