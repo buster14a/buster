@@ -1152,7 +1152,7 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
             }
             else if (BUSTER_LIKELY(eng->f64_count < BUSTER_WF_MAX_F64_POOL))
             {
-                const uint32_t fid = eng->f64_count++;
+                const uint32_t fid = wf_literal_slot(eng, &eng->f64_count);
                 eng->f64_pool[fid] = bits;
                 eng->f64_kind[fid] = kind;
                 eng->f64_ld_hi[fid] = hi;
@@ -1275,7 +1275,7 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
 
                     if (BUSTER_LIKELY(eng->i64_count < BUSTER_WF_MAX_I64_POOL))
                     {
-                        const uint32_t iid = eng->i64_count++;
+                        const uint32_t iid = wf_literal_slot(eng, &eng->i64_count);
                         eng->i64_pool[iid] = val;
                         eng->i64_type[iid] = ty;
                         eng->i64_is_ll[iid] = (l_cnt >= 2u) ? 1u : 0u;
@@ -6297,7 +6297,7 @@ static uint32_t wf_char_const_tok_src_cold(WfEngine* eng, WfCharConst cc, uint8_
         *out_kind = plain;
         if (BUSTER_LIKELY(eng->i64_count < BUSTER_WF_MAX_I64_POOL))
         {
-            data = eng->i64_count++;
+            data = wf_literal_slot(eng, &eng->i64_count);
             eng->i64_pool[data] = cc.ty != 0u ? (uint64_t)cc.value : (uint64_t)(int64_t)(int32_t)cc.value;
             eng->i64_type[data] = cc.ty != 0u ? cc.ty : wf_ty_scalar(2u, false);
             eng->i64_is_ll[data] = 0u;

@@ -2385,28 +2385,6 @@ struct WfTile
     uint8_t exp_hole;
     bool body_pragmas; // a pragma stands inside braces: set by wf_lower_tile (#6139)
     uint32_t dyn_line_count;
-#ifndef BUSTER_WF_INTERN_BLK
-#define BUSTER_WF_INTERN_BLK 2048u
-#endif
-#define BUSTER_WF_INTERN_ACC (BUSTER_WF_INTERN_BLK * 2u)
-    uint16_t intern_id8_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint16_t intern_id24_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint16_t intern_xlong_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
-    uint16_t intern_int1_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint16_t intern_int4p_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    __m256i intern_m_key[128] __attribute__((aligned(64)));
-    uint32_t intern_batch_off[128] __attribute__((aligned(64)));
-    uint32_t intern_l2_hash[128] __attribute__((aligned(64)));
-    uint8_t intern_l2_j[128] __attribute__((aligned(64)));
-    uint64_t semi_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-    uint64_t rbrace_b0_mask[BUSTER_WF_TILE_WORDS + 8u] __attribute__((aligned(64)));
-    uint64_t top_end_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-    uint64_t amp_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-    uint64_t comma_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-    uint64_t rparen_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
-    uint64_t rparen_p0_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
     uint8_t* kind;
     uint8_t* tok_len;
     uint32_t* data;
@@ -2414,10 +2392,65 @@ struct WfTile
     uint32_t* alt_data;
     uint8_t* buf1_kind;
     uint32_t* buf1_data;
-    uint8_t brace_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+
+    // What two stages need at different times shares its place, so that a tile takes fewer pages: a small unit touches each of these
+    // arrays only at its start. wf_intern_tile has emptied its queues before the tokens are expanded, and wf_structure_tile writes
+    // every word of the masks that it uses, with the one behind them. That scan also ends the token lengths' time, which only the
+    // lexer, wf_intern_tile and the expansion read: the depths of braces take their place, and those of parentheses the place of the
+    // raw kinds that the expansion read (buf1_kind).
+#ifndef BUSTER_WF_INTERN_BLK
+#define BUSTER_WF_INTERN_BLK 2048u
+#endif
+#define BUSTER_WF_INTERN_ACC (BUSTER_WF_INTERN_BLK * 2u)
+    union
+    {
+        uint64_t semi_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+        uint16_t intern_id8_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    };
+    union
+    {
+        uint64_t rbrace_b0_mask[BUSTER_WF_TILE_WORDS + 8u] __attribute__((aligned(64)));
+        uint16_t intern_id24_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    };
+    union
+    {
+        uint64_t top_end_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+        uint16_t intern_int1_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    };
+    union
+    {
+        uint64_t amp_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+        uint16_t intern_xlong_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
+    };
+    union
+    {
+        uint64_t comma_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+        uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    };
+    union
+    {
+        uint64_t rparen_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+        uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    };
+    union
+    {
+        uint64_t rparen_p0_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+        uint16_t intern_int4p_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+        struct
+        {
+            __m256i intern_m_key[128] __attribute__((aligned(64)));
+            uint32_t intern_batch_off[128] __attribute__((aligned(64)));
+            uint32_t intern_l2_hash[128] __attribute__((aligned(64)));
+            uint8_t intern_l2_j[128] __attribute__((aligned(64)));
+        };
+    };
+    union
+    {
+        uint8_t tok_len_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+        uint8_t brace_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    };
     uint8_t paren_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint8_t kind_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
-    uint8_t tok_len_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint32_t data_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     // The tokens whose line is needed, in order, and where they stand in the source. Last: a page of these that no line needs is never touched.
     uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE] __attribute__((aligned(64)));
@@ -4075,6 +4108,7 @@ struct WfEngine
     uint32_t vfs_base;
     bool static_front;
     WfJumpFacts jumps;
+    struct WfLiteralPrefix* literal_prefix; // the first entries of the number pools while they stay together (unit.c), or NULL
     // Headers on demand in a batch (demand.c). wf_compile_unit sets dm_items and dm_full.
     bool demand_off; // their declarations always come in full (--no-demand)
     bool dm_items;   // the index has their declarations, for this unit or a later one

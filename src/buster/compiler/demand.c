@@ -2039,7 +2039,7 @@ static void wf_hdr_copy_lits_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t
         for (uint32_t i = 0u; i < v->i64_count; i += 1u)
         {
             const WfHdrI64Lit lit = pool->i64s[v->i64_start + i];
-            const uint32_t dst = eng->i64_count++;
+            const uint32_t dst = wf_literal_slot(eng, &eng->i64_count);
             eng->i64_pool[dst] = lit.val;
             eng->i64_type[dst] = lit.ty;
             eng->i64_is_ll[dst] = lit.is_ll;
@@ -2048,7 +2048,7 @@ static void wf_hdr_copy_lits_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t
         for (uint32_t i = 0u; i < v->f64_count; i += 1u)
         {
             const WfHdrF64Lit flt = pool->f64s[v->f64_start + i];
-            const uint32_t dst = eng->f64_count++;
+            const uint32_t dst = wf_literal_slot(eng, &eng->f64_count);
             eng->f64_pool[dst] = flt.bits;
             eng->f64_kind[dst] = flt.kind;
             eng->f64_ld_hi[dst] = flt.ld_hi;
