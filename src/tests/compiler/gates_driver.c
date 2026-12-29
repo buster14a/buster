@@ -1384,7 +1384,10 @@ static void wf_dr_c23_digit_separators(WfFx* fx, const char* opt_driver)
         "digits/bad_splice_dot.c", "digits/bad_1l_char.c",
         "digits/bad_def_hash.c", "digits/bad_def_paste.c", "digits/bad_def_exp_hash.c",
         "digits/bad_def_spl_hash.c", "digits/bad_def_vaargs.c",
-        "digits/bad_redef_diff.c", "digits/bad_redef_sep.c",
+    };
+    static const char* const bad_c23_strict_cases[] = {
+        "digits/bad_redef_diff.c",
+        "digits/bad_redef_sep.c",
     };
     static const char* const pre_c23_modes[] = {
         "-ansi", "-std=c90", "-std=gnu90", "-std=iso9899:199409",
@@ -1445,6 +1448,17 @@ static void wf_dr_c23_digit_separators(WfFx* fx, const char* opt_driver)
                              driver_flags[d], c23_modes[m], bad_c23_cases[c]);
                 wf_dr_need_absent(fx, "refused C23 digit separator", "run/digits_bad.o");
             }
+        }
+    }
+    // Incompatible macro redefinition with C23 digit separators is refused in strict ISO mode (-std=c23).
+    for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(bad_c23_strict_cases); c += 1u)
+    {
+        for (uint32_t d = 0u; d < 4u; d += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "run/digits_bad.o"));
+            wf_dr_refuse(fx, "macro redefined", drivers[d], "", "%s -std=c23 -c %s -o run/digits_bad.o",
+                         driver_flags[d], bad_c23_strict_cases[c]);
+            wf_dr_need_absent(fx, "refused C23 macro redefinition", "run/digits_bad.o");
         }
     }
 
