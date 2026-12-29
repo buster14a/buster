@@ -4505,9 +4505,10 @@ static void wf_note_late_object_cold(WfEngine* eng, uint32_t name_id, uint32_t a
 }
 
 // The strongest alignment that a declaration of object NAME_ID has asked for up to this one, which asks for REQUEST. In GNU C any of them can
-// ask, before or after the one that places the object. C17 6.7.5p7 wants the same alignment in each.
+// ask, before or after the one that places the object. C17 6.7.5p7 wants the same alignment in each. Only objects that are already placed
+// (and may need end-of-unit relocation) or forward declarations whose alignment is not recorded in ident_link use a late_objects slot.
 BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_noted_align_cold(WfEngine* eng, uint32_t name_id, uint32_t request, uint32_t ty)
+static uint32_t wf_noted_align_cold(WfEngine* eng, uint32_t name_id, uint32_t request, uint32_t ty, bool is_extern)
 {
     const uint32_t at = wf_find_late_object(eng, name_id);
     uint32_t align = request;
@@ -4516,10 +4517,24 @@ static uint32_t wf_noted_align_cold(WfEngine* eng, uint32_t name_id, uint32_t re
         align = eng->late_objects[at].align > request ? eng->late_objects[at].align : request;
         eng->late_objects[at].align = align;
     }
-    else if (request > wf_obj_align(eng, ty, 0u) && at < BUSTER_WF_MAX_LATE_OBJECTS / 2u) // the other half is for objects that need theirs
+    else if (request > wf_obj_align(eng, ty, 0u))
     {
-        eng->late_objects[at] = (WfLateObject){ .name_id = name_id, .align = request };
-        eng->late_object_count += 1u;
+        const uint32_t si = eng->ident_sym_idx[name_id];
+        const bool placed = si != 0u && eng->syms[si].shndx != SHN_UNDEF;
+        const uint32_t recorded_code = wf_object_align_code(eng, name_id);
+        const uint32_t recorded = recorded_code != 0u ? (1u << (recorded_code - 1u)) : 0u;
+        if (placed || (is_extern && request > recorded))
+        {
+            if (at < BUSTER_WF_MAX_LATE_OBJECTS)
+            {
+                eng->late_objects[at] = (WfLateObject){ .name_id = name_id, .align = request };
+                eng->late_object_count += 1u;
+            }
+            else
+            {
+                wf_fail_cold(eng, "too many objects require late alignment");
+            }
+        }
     }
     return align;
 }
@@ -33543,9 +33558,18 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             wf_note_object_align_cold(eng, cur_name);
         }
         uint32_t obj_req = wf_decl_req_align(eng, declared);
+        const uint32_t prior_code = wf_object_align_code(eng, cur_name);
+        if (BUSTER_UNLIKELY(prior_code != 0u))
+        {
+            const uint32_t prior_al = 1u << (prior_code - 1u);
+            if (prior_al > obj_req)
+            {
+                obj_req = prior_al;
+            }
+        }
         if (BUSTER_UNLIKELY(obj_req > 1u || eng->late_object_count != 0u))
         {
-            obj_req = wf_noted_align_cold(eng, cur_name, obj_req, gty);
+            obj_req = wf_noted_align_cold(eng, cur_name, obj_req, gty, is_extern);
         }
 
         if (alias_is_fn)
@@ -35773,9 +35797,18 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                             wf_note_object_align_cold(eng, cur_name);
                         }
                         uint32_t obj_req = wf_decl_req_align(eng, declared);
+                        const uint32_t prior_code = wf_object_align_code(eng, cur_name);
+                        if (BUSTER_UNLIKELY(prior_code != 0u))
+                        {
+                            const uint32_t prior_al = 1u << (prior_code - 1u);
+                            if (prior_al > obj_req)
+                            {
+                                obj_req = prior_al;
+                            }
+                        }
                         if (BUSTER_UNLIKELY(obj_req > 1u || eng->late_object_count != 0u))
                         {
-                            obj_req = wf_noted_align_cold(eng, cur_name, obj_req, gty);
+                            obj_req = wf_noted_align_cold(eng, cur_name, obj_req, gty, false);
                         }
                         const uint32_t doff = wf_obj_offset(eng, eng->data_used, gty, obj_req, &eng->data_align);
                         if (doff + min_sz <= eng->data_cap)

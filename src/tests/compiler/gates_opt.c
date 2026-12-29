@@ -4886,6 +4886,56 @@ static bool wf_opt_global_align(const WfGateCfg* cfg)
     }
     free(prog);
 
+    // 3b. Many (>512) single-declaration _Alignas(8) objects must not crowd out prior or late aligned(64) declarations.
+    if (ok)
+    {
+        static const char* const many_align_prog =
+            "#include <stdio.h>\n"
+            "#include <stdint.h>\n"
+            "#define D1(p) _Alignas(8) static char d_##p = 1;\n"
+            "#define D4(p) D1(p##0) D1(p##1) D1(p##2) D1(p##3)\n"
+            "#define D16(p) D4(p##0) D4(p##1) D4(p##2) D4(p##3)\n"
+            "#define D64(p) D16(p##0) D16(p##1) D16(p##2) D16(p##3)\n"
+            "#define D256(p) D64(p##0) D64(p##1) D64(p##2) D64(p##3)\n"
+            "D256(a) D256(b) D64(c)\n"
+            "char pd = 1; extern int td __attribute__((aligned(64))); int td = 11;\n"
+            "char pb; extern int tb __attribute__((aligned(64))); int tb;\n"
+            "_Thread_local char ptd = 1; extern _Thread_local int ttd __attribute__((aligned(64))); _Thread_local int ttd = 22;\n"
+            "_Thread_local char ptb; extern _Thread_local int ttb __attribute__((aligned(64))); _Thread_local int ttb;\n"
+            "char ld_pad = 1; int ld_late = 33; extern int ld_late __attribute__((aligned(64)));\n"
+            "int main(void)\n"
+            "{\n"
+            "    int bad = ((uintptr_t)&td & 63u) || ((uintptr_t)&tb & 63u) ||\n"
+            "              ((uintptr_t)&ttd & 63u) || ((uintptr_t)&ttb & 63u) ||\n"
+            "              ((uintptr_t)&ld_late & 63u) || ((uintptr_t)&d_a0000 & 7u);\n"
+            "    printf(\"%d %d %d %d\\n\", bad, td, ttd, ld_late);\n"
+            "    return bad ? 1 : 0;\n"
+            "}\n";
+        ok = wf_write_text(src, many_align_prog);
+        for (uint32_t drv = 0u; drv < 2u && ok; drv += 1u)
+        {
+            char* cc_wf[] = { (char*)(drv == 0u ? cfg->wf_cc_bin : cfg->wf_opt_cc_bin), "-std=gnu17",
+                              drv == 0u ? "-O0" : "-O2", "-c", src, "-o", obj, NULL };
+            char* ld[] = { obj, "-o", exe, NULL };
+            (void)unlink(obj);
+            ok = wf_run_proc(cc_wf, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
+                 wf_align_check_obj(cfg, obj, log);
+            const WfAlignElfInfo info = ok ? wf_align_elf_inspect(obj) : (WfAlignElfInfo){ 0 };
+            ok = ok && info.ok && info.data_align == 64u && info.bss_align == 64u &&
+                 info.tdata_align == 64u && info.tbss_align == 64u &&
+                 wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) &&
+                 wf_opt_run_to(exe, cfg->tmp_dir, out) == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: #6595 >512 _Alignas(8) + aligned(64) (%s): da=%llu ba=%llu tda=%llu tba=%llu\n",
+                        drv == 0u ? "buster-cc" : "buster-opt -O2", (unsigned long long)info.data_align,
+                        (unsigned long long)info.bss_align, (unsigned long long)info.tdata_align,
+                        (unsigned long long)info.tbss_align);
+                wf_print_file_tail(log, 2048u);
+            }
+        }
+    }
+
     if (ok)
     {
         printf("  [self] global and TLS natural/ABI/late alignment (16,385 TLS bytes, 96 KiB pthread stack, mixed shapes, 32 random units; #6595) PASS\n");
