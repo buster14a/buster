@@ -10392,27 +10392,31 @@ static uint32_t wf_pp_detect_guard_prefix_cold(const uint8_t* src, uint32_t star
             const uint32_t glen = p - gs;
             if (glen > 0u)
             {
-                p = wf_guard_skip_line(src, p, end);
-                p = wf_guard_skip_ws_cmt(src, p, end);
-                if (p < end && src[p] == '#')
+                const uint32_t line_end = wf_guard_skip_line(src, p, end);
+                const uint32_t body_end = line_end > p && src[line_end - 1u] == '\n' ? line_end - 1u : line_end;
+                if (wf_pp_tail_is_ws_or_comment(src, p, body_end))
                 {
-                    p += 1u;
-                    while (p < end && (src[p] == ' ' || src[p] == '\t'))
+                    p = wf_guard_skip_ws_cmt(src, line_end, end);
+                    if (p < end && src[p] == '#')
                     {
                         p += 1u;
-                    }
-                    if (p + 6u <= end && memcmp(src + p, "define", 6u) == 0 && (p + 6u == end || !wf_pp_is_ident_cont(src[p + 6u])))
-                    {
-                        p += 6u;
                         while (p < end && (src[p] == ' ' || src[p] == '\t'))
                         {
                             p += 1u;
                         }
-                        if (p + glen <= end && memcmp(src + p, src + gs, glen) == 0 && (p + glen == end || !wf_pp_is_ident_cont(src[p + glen])))
+                        if (p + 6u <= end && memcmp(src + p, "define", 6u) == 0 && (p + 6u == end || !wf_pp_is_ident_cont(src[p + 6u])))
                         {
-                            *out_off = gs;
-                            *out_after = wf_guard_skip_line(src, p + glen, end);
-                            result = glen;
+                            p += 6u;
+                            while (p < end && (src[p] == ' ' || src[p] == '\t'))
+                            {
+                                p += 1u;
+                            }
+                            if (p + glen <= end && memcmp(src + p, src + gs, glen) == 0 && (p + glen == end || !wf_pp_is_ident_cont(src[p + glen])))
+                            {
+                                *out_off = gs;
+                                *out_after = wf_guard_skip_line(src, p + glen, end);
+                                result = glen;
+                            }
                         }
                     }
                 }
@@ -11175,10 +11179,32 @@ static void wf_cond_hdr_build_cold(
                                 }
                                 else
                                 {
-                                    in_wrap = true;
-                                    in_wrap_inner = false;
-                                    wrap_start = (uint32_t)(ls - src);
-                                    wrap_g_count = 0u;
+                                    // Do not wrap #ifdef/#ifndef lines with malformed or trailing tokens (#6761).
+                                    bool wrap_ok = kw_len == 2u;
+                                    if (!wrap_ok)
+                                    {
+                                        const uint8_t* tp = wf_cond_skip_hws(q, le);
+                                        if (tp < le && wf_pp_is_ident_start(*tp))
+                                        {
+                                            while (tp < le && wf_pp_is_ident_cont(*tp))
+                                            {
+                                                tp += 1u;
+                                            }
+                                            const uint64_t body_end = (uint64_t)(le - src) - (le > tp && le[-1] == '\n' ? 1u : 0u);
+                                            wrap_ok = wf_pp_tail_is_ws_or_comment(src, (uint64_t)(tp - src), body_end);
+                                        }
+                                    }
+                                    if (wrap_ok)
+                                    {
+                                        in_wrap = true;
+                                        in_wrap_inner = false;
+                                        wrap_start = (uint32_t)(ls - src);
+                                        wrap_g_count = 0u;
+                                    }
+                                    else
+                                    {
+                                        ok = false;
+                                    }
                                 }
                             }
                             else if (in_cond)
