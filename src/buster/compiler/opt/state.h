@@ -150,7 +150,7 @@ struct WfOptType
     uint8_t kind;
     uint8_t quals;
     uint8_t flags;
-    uint8_t meta_flags; // bit 0: volatile/atomic/func anywhere in pointer/array chain
+    uint8_t meta_flags; // bit 0: volatile/atomic/func anywhere in pointer/array chain; bit 1: B1 split-struct sentinel
     uint32_t target;
     uint32_t aux;
     uint32_t tbaa_class;
