@@ -4342,6 +4342,7 @@ struct WfEngine
     WfSwitchKnown switch_known[16]; // by switch_stack's index
     uint8_t ctrl_leaves[BUSTER_WF_MAX_CONTROL]; // by control frame: BUSTER_WF_LEAVES_* of the jumps in its statement
     WfHdrCont inc_cont[BUSTER_WF_MAX_INC_DEPTH];
+    uint32_t inc_cont_top; // the unit used none behind this one
     uint64_t inc_dir_bloom[BUSTER_WF_MAX_INC_DIRS][16];
     WfAttrMemo attr_memos[BUSTER_WF_ATTR_MEMOS];
     WfAttrMemo tail_memos[BUSTER_WF_TAIL_MEMOS]; // the same for all the lists behind a function's parameters

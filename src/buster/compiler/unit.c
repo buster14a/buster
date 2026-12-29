@@ -1331,7 +1331,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->fn_sig_ext_used = 0u;
     eng->pp_if_depth = 0u;
     // No continuation frame survives a unit, even one that failed part way through a compositional replay.
-    memset(eng->inc_cont, 0, sizeof(eng->inc_cont));
+    memset(eng->inc_cont, 0, (size_t)(eng->inc_cont_top + 1u) * sizeof(eng->inc_cont[0]));
+    eng->inc_cont_top = 0u;
     eng->mop_count = 0u;
     eng->flush_gen = 0u;
     eng->expr_stk_top = 0u;

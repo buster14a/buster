@@ -3542,6 +3542,7 @@ static uint32_t wf_hdr_cont_start_cold(WfEngine* eng, const WfHdrVariant* v, uin
         eng->cur_src_start = 0u;
         eng->cur_src_end = 0u;
         eng->lex_pos = 0u;
+        eng->inc_cont_top = d > eng->inc_cont_top ? d : eng->inc_cont_top;
         eng->inc_cont[d] = (WfHdrCont){
             .var_plus1 = (uint32_t)(v - eng->hdr_pool->vars) + 1u,
             .next_ip = 0u,
@@ -11594,6 +11595,7 @@ static bool wf_cond_hdr_try_cold(
             nf->hdr_idx = -1;
             eng->cur_src_start = 0u;
             eng->cur_src_end = 0u;
+            eng->inc_cont_top = d > eng->inc_cont_top ? d : eng->inc_cont_top;
             eng->inc_cont[d] = (WfHdrCont){ .var_plus1 = BUSTER_WF_CONT_COND, .hdr_idx = (int32_t)cidx, .if_base = eng->pp_if_depth };
             for (uint32_t w = 0u; w < 4u; w += 1u)
             {
@@ -12844,6 +12846,7 @@ static uint32_t wf_dm_hand_over_cold(WfEngine* eng, const WfDmLevel* st, uint32_
             // A level that waits for its include point's header goes on with the segment after it, and so does the last one
             // when a conditional header is cut short.
             const bool waits = i + 1u < n || step == WF_DM_PART;
+            eng->inc_cont_top = d > eng->inc_cont_top ? d : eng->inc_cont_top;
             eng->inc_cont[d] = (WfHdrCont){
                 .var_plus1 = (uint32_t)(l->v - eng->hdr_pool->vars) + 1u,
                 .next_ip = waits ? l->next + 1u : l->next,
@@ -12872,6 +12875,7 @@ static uint32_t wf_dm_hand_over_cold(WfEngine* eng, const WfDmLevel* st, uint32_
         nf->virt_file_len = ve->path_len;
         nf->if_depth_base = eng->pp_if_depth;
         nf->hdr_idx = -1;
+        eng->inc_cont_top = d > eng->inc_cont_top ? d : eng->inc_cont_top;
         eng->inc_cont[d] = (WfHdrCont){ .var_plus1 = BUSTER_WF_CONT_COND, .hdr_idx = (int32_t)(eng->dm->cond - 1u), .if_base = eng->pp_if_depth };
         memcpy(eng->dm->cond_live[d], eng->dm->cond_left, sizeof(eng->dm->cond_left));
         eng->cond_active_cidx = (uint8_t)(eng->dm->cond - 1u);
