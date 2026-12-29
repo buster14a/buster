@@ -281,6 +281,17 @@ FN void sb_run_single(void)
     sb_test_bool_and_conversions();
     sb_test_pointers();
     sb_test_trailing_and_live();
+    // Unevaluated sizeof / __typeof__ / _Generic must resolve result types without evaluating operands.
+    int uval = 7;
+    int side = 0;
+    uint64_t sz_fa = (uint64_t)sizeof(__sync_fetch_and_add((side += 1, &uval), (side += 10, 1)));
+    uint64_t sz_bc = (uint64_t)sizeof(__sync_bool_compare_and_swap((side += 100, &uval), 7, 8));
+    uint64_t sz_lr = (uint64_t)sizeof(__sync_lock_release((side += 1000, &uval)));
+    __typeof__(__sync_val_compare_and_swap((side += 10000, &uval), 7, 8)) t_vc = 42;
+    int g_bc = _Generic(__sync_bool_compare_and_swap((side += 100000, &uval), 7, 8), _Bool: 1, default: 0);
+    int g_fa = _Generic(__sync_fetch_and_add((side += 1000000, &uval), 1), int: 2, default: 0);
+    sb_report("uneval", sz_fa | (sz_bc << 8) | (sz_lr << 16) | ((uint64_t)(uint32_t)t_vc << 24) | ((uint64_t)g_bc << 32) | ((uint64_t)g_fa << 40),
+              (uint64_t)(uint32_t)side | ((uint64_t)(uint32_t)uval << 32));
 }
 
 FN void sb_race_worker_ops(uint64_t* sum, int64_t* diff, uint64_t* xored, uint32_t* cas_cnt,

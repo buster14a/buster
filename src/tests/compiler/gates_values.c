@@ -1398,6 +1398,13 @@ static const WfVlRow wf_vl_atomic_operands[] = {
     { "void f(void) { __sync_lock_release(); }", "too few arguments to function call", false },
     { "__int128 f(__int128 *p) { return __sync_fetch_and_add(p, 1); }", "__sync builtin on 16-byte operand requires cmpxchg16b", false },
     { "void f(__int128 *p) { __sync_lock_release(p); }", "__sync builtin on 16-byte operand requires cmpxchg16b", false },
+    { "int f(int x) { return (int)sizeof(__sync_bool_compare_and_swap(x, 1, 2)); }", "atomic builtin requires a pointer to an object", false },
+    { "int f(void *p) { return (int)sizeof(__sync_lock_release(p)); }", "atomic builtin operand type is not supported", false },
+    { "int f(float *p) { return (int)sizeof(__sync_fetch_and_add(p, 1.0f)); }", "atomic builtin operand type is not supported", false },
+    { "int f(int **p) { return (int)sizeof(__sync_fetch_and_or(p, 1)); }", "atomic builtin operand type is not supported", false },
+    { "struct S { int x; }; int f(int *p, struct S s) { return (int)sizeof(__sync_bool_compare_and_swap(p, s, 1)); }", "cannot be converted to a scalar type", false },
+    { "int f(int *p) { return (int)sizeof(__sync_fetch_and_add(p)); }", "too few arguments to function call", false },
+    { "int f(int *p) { __typeof__(__sync_bool_compare_and_swap(p, 1, 2)) b = 1; return (int)sizeof(__sync_val_compare_and_swap(p, 1, 2)) + _Generic(__sync_bool_compare_and_swap(p, 1, 2), _Bool: 10, default: 0) + (int)b; }", NULL, true },
     { "int f(int *p) { return __sync_fetch_and_add(p, 1) + __sync_nand_and_fetch(p, 3); }", NULL, true },
 };
 
@@ -3294,7 +3301,7 @@ static const WfVlGroup wf_vl_groups[] = {
     { "unknown_atomic", BUSTER_WF_VL_ROWS(wf_vl_atomic_builtins), .clang = WF_VL_CLANG_UNASKED, .pattern = "unknown builtin" },
     { "unknown_atomic, beside the engine's", BUSTER_WF_VL_ROWS(wf_vl_atomic_functions), .clang = WF_VL_CLANG_UNASKED, .pattern = "unknown builtin", .unoptimized = true },
     { "atomic_builtin_operands", BUSTER_WF_VL_ROWS(wf_vl_atomic_operands), .clang = WF_VL_CLANG_UNASKED,
-      .pattern = "atomic builtin (operand type is not supported|requires a pointer to an object)|__sync builtin on 16-byte operand requires cmpxchg16b|too few arguments to function call|unknown builtin" },
+      .pattern = "atomic builtin (operand type is not supported|requires a pointer to an object)|__sync builtin on 16-byte operand requires cmpxchg16b|too few arguments to function call|cannot be converted to a scalar type|unknown builtin" },
     // Unsupported vector element types for `/`, `%`, `/=` and `%=`, and wider-lane (`__int128`, long double, `__float128`)
     // shifts and comparisons (including comparison result type inference in `sizeof`). clang accepts the __int128 cases, long
     // double divisions and long double/__float128 comparisons; it rejects floating-point `%` and long double/__float128

@@ -8176,6 +8176,7 @@ static uint32_t wf_sizeof_type_cold(WfEngine* eng, WfType t, uint32_t sz, bool i
 
 BUSTER_WF_PRESERVE_COLD static bool wf_atomic_builtin_check_cold(WfEngine* eng, uint8_t kw, uint32_t raw_pty, uint32_t* out_val_ty);
 BUSTER_WF_PRESERVE_COLD static bool wf_sync_builtin_check_cold(WfEngine* eng, WfSyncBuiltinKind kind, uint32_t raw_pty, uint32_t* out_val_ty);
+BUSTER_WF_PRESERVE_COLD static void wf_sync_check_uneval_cold(WfEngine* eng, const WfSyncBuiltin* sb, uint32_t args_s, uint32_t args_e);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_eval_atomic_builtin_16_cold(WfEngine* eng, uint8_t kw, int32_t pslot, uint32_t val_ty,
                                                                     const uint32_t* args_s, const uint32_t* args_e, uint32_t nargs);
 BUSTER_WF_PRESERVE_COLD static bool wf_arg_needs_eval_cold(const WfEngine* eng, uint32_t start, uint32_t end);
@@ -20512,10 +20513,10 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
             {
                 const WfSyncBuiltin* const sb = wf_sync_builtin_of(eng, datas[cur_s]);
                 const uint32_t close = wf_group_end(kinds, cur_s + 1u, cur_e);
-                const uint32_t nargs = wf_count_args_cold(kinds, cur_s + 2u, close - 1u);
-                if (nargs < (uint32_t)sb->least)
+                const uint32_t nargs = close > cur_s + 1u ? wf_count_args_cold(kinds, cur_s + 2u, close - 1u) : 0u;
+                if (wf_checks_on(eng) && !eng->failed && close > cur_s + 1u)
                 {
-                    wf_fail_cold(eng, "too few arguments to function call");
+                    wf_sync_check_uneval_cold(eng, sb, cur_s + 2u, close - 1u);
                 }
                 if (sb->ret == WF_SYNC_RET_OBJECT && nargs > 0u)
                 {

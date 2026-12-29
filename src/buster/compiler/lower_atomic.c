@@ -771,6 +771,57 @@ static bool wf_sync_builtin_check_cold(WfEngine* eng, WfSyncBuiltinKind kind, ui
     return ok;
 }
 
+// Validates argument count and operand types of a legacy __sync_* builtin in an unevaluated context (sizeof/typeof/_Generic) (#5565).
+BUSTER_WF_PRESERVE_COLD
+static void wf_sync_check_uneval_cold(WfEngine* eng, const WfSyncBuiltin* sb, uint32_t args_s, uint32_t args_e)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const WfSyncBuiltinKind kind = (WfSyncBuiltinKind)sb->kind;
+    const uint32_t total = wf_count_args_cold(kinds, args_s, args_e);
+    if (total < (uint32_t)sb->least)
+    {
+        wf_fail_cold(eng, "too few arguments to function call");
+    }
+    else
+    {
+        uint32_t as[8];
+        uint32_t ae[8];
+        uint32_t nargs = 0u;
+        for (uint32_t p = args_s; p < args_e && nargs < 8u; nargs += 1u)
+        {
+            as[nargs] = p;
+            ae[nargs] = wf_find_comma(kinds, p, args_e);
+            p = ae[nargs] + 1u;
+        }
+        const bool saved_eval = eng->vm_eval;
+        eng->vm_eval = false;
+        const WfExprInfo pi = wf_infer_expr_type_cold(eng, as[0], ae[0], NULL);
+        uint32_t val_ty = 0u;
+        if (!eng->failed && wf_sync_builtin_check_cold(eng, kind, wf_ty_strip_bitfield(pi.type.word), &val_ty))
+        {
+            const bool is_ptr_val = ((val_ty & BUSTER_WF_TY_PTR_MASK) != 0u && (val_ty & BUSTER_WF_TY_ARRAY) == 0u) ||
+                                    wf_atomic_is_deep_ptr(eng, val_ty);
+            const uint32_t op_ty = (is_ptr_val && kind != WF_SYNC_LOCK_TEST_AND_SET &&
+                                    kind != WF_SYNC_BOOL_CAS && kind != WF_SYNC_VAL_CAS)
+                                       ? wf_ty_scalar(3u, false)
+                                       : val_ty;
+            for (uint32_t k = 1u; k < (uint32_t)sb->least && k < nargs && !eng->failed; k += 1u)
+            {
+                const WfExprInfo ai = wf_infer_expr_type_cold(eng, as[k], ae[k], NULL);
+                if (!eng->failed)
+                {
+                    (void)wf_cast_invalid_cold(eng, wf_ty_unatomic(eng, wf_ty_strip_bitfield(ai.type.word)), op_ty);
+                }
+            }
+            for (uint32_t k = (uint32_t)sb->least; k < nargs && !eng->failed; k += 1u)
+            {
+                (void)wf_infer_expr_type_cold(eng, as[k], ae[k], NULL);
+            }
+        }
+        eng->vm_eval = saved_eval;
+    }
+}
+
 // Lowers a 16-byte __int128 / unsigned __int128 __sync_* builtin via lock cmpxchg16b when cx16 is enabled (#5565).
 BUSTER_WF_PRESERVE_COLD
 static WfVal wf_eval_sync_builtin_16_cold(WfEngine* eng, const WfSyncBuiltin* sb, int32_t pslot, uint32_t val_ty,
