@@ -2638,7 +2638,8 @@ typedef enum WfBuiltinType : uint8_t
     WF_BT_FLOAT,
     WF_BT_DOUBLE,
     WF_BT_POINTER, // to void
-    WF_BT_V16QI,   // the vectors: how many lanes, of char, int or long long
+    WF_BT_V16QI,   // the vectors: how many lanes, of char, short, int or long long
+    WF_BT_V8HI,
     WF_BT_V4SI,
     WF_BT_V2DI,
     WF_BT_V32QI,
@@ -2728,6 +2729,14 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_VPERMI2VARQI512,
     WF_BUILTIN_SELECTB_512,
     WF_BUILTIN_LOADDQUQI512_MASK,
+    WF_BUILTIN_PSLLW128,
+    WF_BUILTIN_PSRLW128,
+    WF_BUILTIN_PSRAW128,
+    WF_BUILTIN_PSLLD128,
+    WF_BUILTIN_PSRLD128,
+    WF_BUILTIN_PSRAD128,
+    WF_BUILTIN_PSLLQ128,
+    WF_BUILTIN_PSRLQ128,
     WF_BUILTIN_COUNT,
 } WfNamedBuiltin;
 
@@ -2804,6 +2813,14 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     [WF_BUILTIN_VPERMI2VARQI512] = { "ia32_vpermi2varqi512", { WF_BT_V64QI, 3u, 3u, { WF_BT_V64QI, WF_BT_V64QI, WF_BT_V64QI } }, 0u },
     [WF_BUILTIN_SELECTB_512] = { "ia32_selectb_512", { WF_BT_V64QI, 3u, 3u, { WF_BT_ULLONG, WF_BT_V64QI, WF_BT_V64QI } }, 0u },
     [WF_BUILTIN_LOADDQUQI512_MASK] = { "ia32_loaddquqi512_mask", { WF_BT_V64QI, 3u, 3u, { WF_BT_POINTER, WF_BT_V64QI, WF_BT_ULLONG } }, 0u },
+    [WF_BUILTIN_PSLLW128] = { "ia32_psllw128", { WF_BT_V8HI, 2u, 2u, { WF_BT_V8HI, WF_BT_V8HI } }, 0u },
+    [WF_BUILTIN_PSRLW128] = { "ia32_psrlw128", { WF_BT_V8HI, 2u, 2u, { WF_BT_V8HI, WF_BT_V8HI } }, 0u },
+    [WF_BUILTIN_PSRAW128] = { "ia32_psraw128", { WF_BT_V8HI, 2u, 2u, { WF_BT_V8HI, WF_BT_V8HI } }, 0u },
+    [WF_BUILTIN_PSLLD128] = { "ia32_pslld128", { WF_BT_V4SI, 2u, 2u, { WF_BT_V4SI, WF_BT_V4SI } }, 0u },
+    [WF_BUILTIN_PSRLD128] = { "ia32_psrld128", { WF_BT_V4SI, 2u, 2u, { WF_BT_V4SI, WF_BT_V4SI } }, 0u },
+    [WF_BUILTIN_PSRAD128] = { "ia32_psrad128", { WF_BT_V4SI, 2u, 2u, { WF_BT_V4SI, WF_BT_V4SI } }, 0u },
+    [WF_BUILTIN_PSLLQ128] = { "ia32_psllq128", { WF_BT_V2DI, 2u, 2u, { WF_BT_V2DI, WF_BT_V2DI } }, 0u },
+    [WF_BUILTIN_PSRLQ128] = { "ia32_psrlq128", { WF_BT_V2DI, 2u, 2u, { WF_BT_V2DI, WF_BT_V2DI } }, 0u },
 };
 
 // The ones that have a keyword. __builtin_va_arg names its result's type, and the atomic ones without a row take theirs from an object.
@@ -2869,6 +2886,11 @@ static inline bool wf_sig_is_sse_shift(const WfBuiltinSig* sig)
     return sig == &wf_named_builtins[WF_BUILTIN_PSLLDI128].sig || sig == &wf_named_builtins[WF_BUILTIN_PSRLDI128].sig ||
            sig == &wf_named_builtins[WF_BUILTIN_PSRADI128].sig || sig == &wf_named_builtins[WF_BUILTIN_PSLLQI128].sig ||
            sig == &wf_named_builtins[WF_BUILTIN_PSRLQI128].sig;
+}
+
+static inline bool wf_builtin_is_sse_vec_shift(WfNamedBuiltin which)
+{
+    return which >= WF_BUILTIN_PSLLW128 && which <= WF_BUILTIN_PSRLQ128;
 }
 
 // Whether identifier ID is a supported non-keyword compiler builtin (#6723).
@@ -2983,7 +3005,7 @@ static WfType wf_builtin_type_cold(WfEngine* eng, uint8_t type)
     if (wf_builtin_type_is_vector(type))
     {
         const uint32_t size = type <= WF_BT_V2DI ? 16u : type <= WF_BT_V4DI ? 32u : 64u;
-        const WfType lane = wf_type_int(type == WF_BT_V4SI ? WF_RANK_INT : type == WF_BT_V2DI || type == WF_BT_V4DI ? WF_RANK_LONG_LONG : WF_RANK_CHAR, false);
+        const WfType lane = wf_type_int(type == WF_BT_V8HI ? WF_RANK_SHORT : type == WF_BT_V4SI ? WF_RANK_INT : type == WF_BT_V2DI || type == WF_BT_V4DI ? WF_RANK_LONG_LONG : WF_RANK_CHAR, false);
         result = wf_type_make(wf_make_vector_type_cold(eng, lane.word, size, size), lane.code);
     }
     else
@@ -3587,7 +3609,7 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
             {
                 const uint32_t id = datas[p++];
                 const WfNamedBuiltinRow* const row = eng->binds[id] == 0u ? wf_named_builtin_find_cold(eng, id) : NULL;
-                const bool sse_shift = row != NULL && wf_builtin_is_sse_shift((WfNamedBuiltin)(row - wf_named_builtins));
+                const bool sse_shift = row != NULL && (wf_builtin_is_sse_shift((WfNamedBuiltin)(row - wf_named_builtins)) || wf_builtin_is_sse_vec_shift((WfNamedBuiltin)(row - wf_named_builtins)));
                 if (!sse_shift)
                 {
                     wf_check_unknown_builtin_cold(eng, id);

@@ -1862,6 +1862,14 @@ typedef enum WfCeBuiltin : uint8_t
     WF_CE_BUILTIN_PSRADI128,
     WF_CE_BUILTIN_PSLLQI128,
     WF_CE_BUILTIN_PSRLQI128,
+    WF_CE_BUILTIN_PSLLW128,
+    WF_CE_BUILTIN_PSRLW128,
+    WF_CE_BUILTIN_PSRAW128,
+    WF_CE_BUILTIN_PSLLD128,
+    WF_CE_BUILTIN_PSRLD128,
+    WF_CE_BUILTIN_PSRAD128,
+    WF_CE_BUILTIN_PSLLQ128,
+    WF_CE_BUILTIN_PSRLQ128,
 } WfCeBuiltin;
 
 typedef struct WfCeBuiltinRow WfCeBuiltinRow;
@@ -1921,6 +1929,14 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "ia32_psradi128", WF_CE_BUILTIN_PSRADI128, WF_BT_V4SI, WF_BT_V4SI, 2u },
     { "ia32_psllqi128", WF_CE_BUILTIN_PSLLQI128, WF_BT_V2DI, WF_BT_V2DI, 2u },
     { "ia32_psrlqi128", WF_CE_BUILTIN_PSRLQI128, WF_BT_V2DI, WF_BT_V2DI, 2u },
+    { "ia32_psllw128", WF_CE_BUILTIN_PSLLW128, WF_BT_V8HI, WF_BT_V8HI, 2u },
+    { "ia32_psrlw128", WF_CE_BUILTIN_PSRLW128, WF_BT_V8HI, WF_BT_V8HI, 2u },
+    { "ia32_psraw128", WF_CE_BUILTIN_PSRAW128, WF_BT_V8HI, WF_BT_V8HI, 2u },
+    { "ia32_pslld128", WF_CE_BUILTIN_PSLLD128, WF_BT_V4SI, WF_BT_V4SI, 2u },
+    { "ia32_psrld128", WF_CE_BUILTIN_PSRLD128, WF_BT_V4SI, WF_BT_V4SI, 2u },
+    { "ia32_psrad128", WF_CE_BUILTIN_PSRAD128, WF_BT_V4SI, WF_BT_V4SI, 2u },
+    { "ia32_psllq128", WF_CE_BUILTIN_PSLLQ128, WF_BT_V2DI, WF_BT_V2DI, 2u },
+    { "ia32_psrlq128", WF_CE_BUILTIN_PSRLQ128, WF_BT_V2DI, WF_BT_V2DI, 2u },
 };
 
 // The same for those that have a keyword.
@@ -2119,6 +2135,137 @@ static WfConst wf_ce_sse_shift_cold(WfEngine* eng, uint8_t builtin, const WfCons
     return r;
 }
 
+static inline bool wf_ce_builtin_is_sse_vec_shift(uint8_t builtin)
+{
+    return builtin >= WF_CE_BUILTIN_PSLLW128 && builtin <= WF_CE_BUILTIN_PSRLQ128;
+}
+
+// Shared SSE2 packed lane shift for constant vector initializers (#6847): validates all lanes of A through
+// wf_ce_lane_cold before allocating output lanes, then shifts 16-, 32-, or 64-bit lanes by unsigned 64-bit CNT
+// (dir: 0=sll, 1=srl, 2=sra). Shareable with scalar-count SSE2 shifts during integration.
+BUSTER_WF_COLD
+static WfConst wf_ce_sse_shift_lanes_cold(WfEngine* eng, uint32_t lane_log2, uint32_t dir, const WfConst* a, uint64_t cnt, WfType type)
+{
+    const uint32_t nlanes = 16u >> lane_log2;
+    const uint32_t lane_ty = wf_ty_scalar(lane_log2, false);
+    uint64_t vals[8] = { 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
+    WfConst r = wf_const_lose(*a, type, WF_REASON_OPERANDS);
+    bool ok = true;
+    for (uint32_t i = 0u; i < nlanes && ok; i += 1u)
+    {
+        const WfConst lane = wf_ce_lane_cold(eng, a, lane_ty, i);
+        if (wf_const_is_integer(&lane))
+        {
+            vals[i] = lane_log2 == 3u ? (uint64_t)(int64_t)lane.integer
+                    : lane_log2 == 2u ? (uint32_t)(int32_t)lane.integer
+                                      : (uint16_t)(int16_t)lane.integer;
+        }
+        else
+        {
+            const WfConstReason reason = lane.kind == WF_CONST_ADDRESS          ? WF_REASON_ADDRESS_OPERATION
+                                       : lane.kind == WF_CONST_LABEL_DIFFERENCE ? WF_REASON_LABEL_OPERATION
+                                                                                : WF_REASON_OPERANDS;
+            r = wf_const_lose(lane, type, reason);
+            ok = false;
+        }
+    }
+    if (ok)
+    {
+        uint8_t* lanes = NULL;
+        const WfConst out = wf_ce_lanes_cold(eng, type.word, &lanes);
+        if (lanes != NULL)
+        {
+            for (uint32_t i = 0u; i < nlanes; i += 1u)
+            {
+                uint64_t shifted = 0u;
+                if (lane_log2 == 3u)
+                {
+                    const uint64_t u = vals[i];
+                    shifted = cnt < 64u ? (dir == 0u ? u << cnt : u >> cnt) : UINT64_C(0);
+                }
+                else if (lane_log2 == 2u)
+                {
+                    const uint32_t u = (uint32_t)vals[i];
+                    if (dir == 0u)
+                    {
+                        shifted = cnt < 32u ? u << cnt : 0u;
+                    }
+                    else if (dir == 1u)
+                    {
+                        shifted = cnt < 32u ? u >> cnt : 0u;
+                    }
+                    else
+                    {
+                        const uint32_t sign = (u & UINT32_C(0x80000000)) != 0u ? UINT32_MAX : 0u;
+                        shifted = cnt == 0u ? u : cnt < 32u ? (u >> cnt) | (sign << (32u - cnt)) : sign;
+                    }
+                }
+                else
+                {
+                    const uint16_t u = (uint16_t)vals[i];
+                    if (dir == 0u)
+                    {
+                        shifted = cnt < 16u ? (uint16_t)((uint32_t)u << cnt) : 0u;
+                    }
+                    else if (dir == 1u)
+                    {
+                        shifted = cnt < 16u ? (uint16_t)((uint32_t)u >> cnt) : 0u;
+                    }
+                    else
+                    {
+                        const uint16_t sign = (u & 0x8000u) != 0u ? UINT16_MAX : 0u;
+                        shifted = cnt == 0u ? u : cnt < 16u ? (uint16_t)(((uint32_t)u >> cnt) | ((uint32_t)sign << (16u - cnt))) : sign;
+                    }
+                }
+                const WfConst v = wf_const_integer((__int128)shifted, wf_type_of_word(lane_ty));
+                wf_ce_put_lane(eng, lanes, lane_ty, i, &v);
+            }
+        }
+        r = out;
+    }
+    return r;
+}
+
+// SSE2 vector-count packed 16/32/64-bit shifts in static initializers (#6847): validates both 64-bit halves of B
+// before allocating output lanes (matching Clang, which rejects non-constant/relocated high halves even though SSE2
+// ignores bits [127:64]), then shifts all lanes of A by the unsigned low 64-bit count.
+BUSTER_WF_COLD
+static WfConst wf_ce_sse_vec_shift_cold(WfEngine* eng, uint8_t builtin, const WfConst* a, const WfConst* b, WfType type)
+{
+    WfConst r = wf_const_lose(wf_const_known(a) ? *b : *a, type, WF_REASON_OPERANDS);
+    if (wf_const_known(a) && a->kind == WF_CONST_BYTES && wf_const_known(b) && b->kind == WF_CONST_BYTES)
+    {
+        const uint32_t qword_ty = wf_ty_scalar(3u, false);
+        uint64_t cnt = 0u;
+        bool ok = true;
+        for (uint32_t i = 0u; i < 2u && ok; i += 1u)
+        {
+            const WfConst half = wf_ce_lane_cold(eng, b, qword_ty, i);
+            if (wf_const_is_integer(&half))
+            {
+                cnt = i == 0u ? (uint64_t)(int64_t)half.integer : cnt;
+            }
+            else
+            {
+                const WfConstReason reason = half.kind == WF_CONST_ADDRESS          ? WF_REASON_ADDRESS_OPERATION
+                                           : half.kind == WF_CONST_LABEL_DIFFERENCE ? WF_REASON_LABEL_OPERATION
+                                                                                    : WF_REASON_OPERANDS;
+                r = wf_const_lose(half, type, reason);
+                ok = false;
+            }
+        }
+        if (ok)
+        {
+            const uint32_t lane_log2 = builtin <= WF_CE_BUILTIN_PSRAW128 ? 1u : builtin <= WF_CE_BUILTIN_PSRAD128 ? 2u : 3u;
+            const uint32_t dir = (builtin == WF_CE_BUILTIN_PSLLW128 || builtin == WF_CE_BUILTIN_PSLLD128 || builtin == WF_CE_BUILTIN_PSLLQ128) ? 0u
+                               : (builtin == WF_CE_BUILTIN_PSRLW128 || builtin == WF_CE_BUILTIN_PSRLD128 || builtin == WF_CE_BUILTIN_PSRLQ128) ? 1u
+                                                                                                                                                : 2u;
+            r = wf_ce_sse_shift_lanes_cold(eng, lane_log2, dir, a, cnt, type);
+        }
+    }
+    return r;
+}
+
 // The value of a builtin for the operands a and b, which have their parameters' types; b is a again where there is one.
 BUSTER_WF_COLD
 static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfConst a, WfConst b)
@@ -2137,6 +2284,10 @@ static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfCons
     else if (wf_ce_builtin_is_sse_shift(row->builtin))
     {
         r = wf_ce_sse_shift_cold(eng, row->builtin, &a, &b, type);
+    }
+    else if (wf_ce_builtin_is_sse_vec_shift(row->builtin))
+    {
+        r = wf_ce_sse_vec_shift_cold(eng, row->builtin, &a, &b, type);
     }
     else if (row->builtin == WF_CE_BUILTIN_SIGNBIT)
     {
@@ -2452,6 +2603,18 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
             else
             {
                 x = wf_ce_cast_cold(eng, x, wf_ty_scalar(2u, false));
+            }
+        }
+        else if (wf_ce_builtin_is_sse_vec_shift(row->builtin))
+        {
+            if (!wf_builtin_is_vector_cold(eng, row->param, x.c.type.word))
+            {
+                wf_builtin_check_vector_cold(eng, row->param, x.c.type.word);
+                x = wf_ce_value(wf_const_lose(x.c, wf_ce_builtin_type(eng, row->param), WF_REASON_OPERANDS));
+            }
+            else
+            {
+                x = wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
             }
         }
         else if (row->builtin != WF_CE_BUILTIN_STRLEN && row->builtin != WF_CE_BUILTIN_COMPLEX)

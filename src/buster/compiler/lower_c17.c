@@ -8061,6 +8061,27 @@ static bool wf_eval_named_builtin_cold(
             BUSTER_WF_CODE(0x62u, 0xF1u, 0x7Fu, 0x49u, 0x6Fu, 0x00u);
         }
         break;
+        case WF_BUILTIN_PSLLW128:
+        case WF_BUILTIN_PSRLW128:
+        case WF_BUILTIN_PSRAW128:
+        case WF_BUILTIN_PSLLD128:
+        case WF_BUILTIN_PSRLD128:
+        case WF_BUILTIN_PSRAD128:
+        case WF_BUILTIN_PSLLQ128:
+        case WF_BUILTIN_PSRLQ128:
+        {
+            // Vector-count SSE2 shifts (#6847): xmm0 is the value, xmm1[63:0] is the unsigned count, xmm1[127:64] is ignored.
+            const uint8_t op = which == WF_BUILTIN_PSLLW128 ? 0xF1u
+                             : which == WF_BUILTIN_PSRLW128 ? 0xD1u
+                             : which == WF_BUILTIN_PSRAW128 ? 0xE1u
+                             : which == WF_BUILTIN_PSLLD128 ? 0xF2u
+                             : which == WF_BUILTIN_PSRLD128 ? 0xD2u
+                             : which == WF_BUILTIN_PSRAD128 ? 0xE2u
+                             : which == WF_BUILTIN_PSLLQ128 ? 0xF3u
+                                                            : 0xD3u;
+            BUSTER_WF_CODE(0x66u, 0x0Fu, op, 0xC1u);
+        }
+        break;
         case WF_BUILTIN_COUNT: known = false; break;
     }
 #undef BUSTER_WF_CODE

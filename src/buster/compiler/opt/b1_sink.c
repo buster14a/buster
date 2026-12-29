@@ -503,7 +503,7 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
         {
             if (!wf_builtin_is_vector_cold(eng, params[k], arg_ty))
             {
-                if (wf_builtin_is_sse_shift(which))
+                if (wf_builtin_is_sse_shift(which) || wf_builtin_is_sse_vec_shift(which))
                 {
                     wf_b1_invalid(eng, "a builtin's argument is no vector of its parameter's size");
                 }
@@ -668,6 +668,14 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             case WF_BUILTIN_VPERMI2VARQI512: what = WF_B1_VB_PERMUTE; break;
             case WF_BUILTIN_SELECTB_512: what = WF_B1_VB_BLEND; break;
             case WF_BUILTIN_LOADDQUQI512_MASK: what = WF_B1_VB_LOAD; break;
+            case WF_BUILTIN_PSLLW128: insn = WF_VEC_PSLLW; break;
+            case WF_BUILTIN_PSRLW128: insn = WF_VEC_PSRLW; break;
+            case WF_BUILTIN_PSRAW128: insn = WF_VEC_PSRAW; break;
+            case WF_BUILTIN_PSLLD128: insn = WF_VEC_PSLLD; break;
+            case WF_BUILTIN_PSRLD128: insn = WF_VEC_PSRLD; break;
+            case WF_BUILTIN_PSRAD128: insn = WF_VEC_PSRAD; break;
+            case WF_BUILTIN_PSLLQ128: insn = WF_VEC_PSLLQ; break;
+            case WF_BUILTIN_PSRLQ128: insn = WF_VEC_PSRLQ; break;
             case WF_BUILTIN_COUNT: break;
         }
     }
