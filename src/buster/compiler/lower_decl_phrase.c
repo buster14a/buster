@@ -635,15 +635,52 @@ static uint32_t wf_fs_extern_object(WfEngine* eng, const WfPhraseMemo* f, uint32
     return next;
 }
 
-// Stores a deferred `static inline` function body and binds its name. `(void)` inlines consume no lazy_protos slot;
-// all others store their parameter tokens lazily. When eng->in_tile_lazy is set, tokens stay zero-copy in main_tile
-// (#6506). Returns 1 if a lazy_protos slot was consumed.
+// A short definition owns one span from the first parameter through the closing brace. Its saved
+// kinds precede 16-bit values for every parameter name, keyword and literal
+// and the body's usual packed payloads. Reject a wide value before committing either part. The
+// largest store ends within 16 + 32 words of the start, inside wf_inl_store_fits' 64-word pad.
+static inline bool wf_fs_store_span(WfEngine* eng, uint32_t ps, uint32_t span, uint32_t np, uint32_t* tok_off, uint32_t* data_off)
+{
+    const uint8_t* const k = eng->tile->kind + ps;
+    const uint32_t* const d = eng->tile->data + ps;
+    const __m512i vk = _mm512_loadu_si512(k);
+    const uint64_t payload = _bzhi_u64(wf_inl_payload_mask(vk), span) | wf_inl_list_mask(vk, np);
+    const __m512i v0 = _mm512_maskz_compress_epi32((__mmask16)payload, _mm512_loadu_si512(d));
+    const __m512i v1 = _mm512_maskz_compress_epi32((__mmask16)(payload >> 16), _mm512_loadu_si512(d + 16u));
+    const __m512i v2 = _mm512_maskz_compress_epi32((__mmask16)(payload >> 32), _mm512_loadu_si512(d + 32u));
+    const __m512i v3 = _mm512_maskz_compress_epi32((__mmask16)(payload >> 48), _mm512_loadu_si512(d + 48u));
+    const __m512i bits = _mm512_or_si512(_mm512_or_si512(v0, v1), _mm512_or_si512(v2, v3));
+    const bool fits = _mm512_test_epi32_mask(bits, _mm512_set1_epi32(-65536)) == 0u;
+    if (fits)
+    {
+        const uint32_t start = eng->inl_data_used;
+        const uint32_t at = start + ((span + 3u) >> 2);
+        const uint32_t n1 = (uint32_t)__builtin_popcount((uint16_t)payload);
+        const uint32_t n2 = (uint32_t)__builtin_popcount((uint32_t)payload);
+        const uint32_t n3 = (uint32_t)__builtin_popcountll(payload & UINT64_C(0xffffffffffff));
+        uint8_t* const values = (uint8_t*)(eng->inl_data + at);
+        _mm512_storeu_si512(eng->inl_data + start, vk);
+        _mm256_storeu_si256((void*)values, _mm512_cvtepi32_epi16(v0));
+        _mm256_storeu_si256((void*)(values + 2u * n1), _mm512_cvtepi32_epi16(v1));
+        _mm256_storeu_si256((void*)(values + 2u * n2), _mm512_cvtepi32_epi16(v2));
+        _mm256_storeu_si256((void*)(values + 2u * n3), _mm512_cvtepi32_epi16(v3));
+        *tok_off = start * 4u + np + 1u;
+        *data_off = at;
+        eng->inl_data_used = at + (((uint32_t)__builtin_popcountll(payload) + 1u) >> 1);
+    }
+    return fits;
+}
+
+// Stores a deferred `static inline` function body and binds its name. `(void)` inlines consume no lazy_protos slot.
+// The others leave a reference to the parameter list in the tile, the definition or lazy_tok (#6506).
+// Returns 1 if a lazy_protos slot was consumed.
 static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
     WfEngine* eng, const WfTile* tile, const uint8_t* kinds, const uint32_t* datas, uint32_t id, uint32_t ty,
     uint16_t code, uint64_t bind0, uint64_t bind1, uint16_t kept1, uint32_t ps, uint32_t np, uint32_t tail,
     uint32_t body, bool made_inline)
 {
     const bool is_void = np == 1u && kinds[ps] == WF_TOK_KW_VOID;
+    bool share = false;
     uint32_t data_off = 0u;
     uint32_t tok_off;
     uint8_t base_inl = made_inline ? BUSTER_WF_INL_ALWAYS : 0u;
@@ -656,7 +693,12 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
     }
     else
     {
-        tok_off = wf_inl_store_body(eng, tile, tail, body, &data_off);
+        share = eng->lazy_static_fns && !is_void && np + 1u + body <= 64u &&
+                wf_fs_store_span(eng, ps, np + 1u + body, np, &tok_off, &data_off);
+        if (!share)
+        {
+            tok_off = wf_inl_store_body(eng, tile, tail, body, &data_off);
+        }
         base_inl |= eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u;
     }
     WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
@@ -694,6 +736,10 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
         if (eng->in_tile_lazy)
         {
             off = ps | BUSTER_WF_LAZY_IN_TILE_BIT;
+        }
+        else if (share)
+        {
+            off = eng->inl_def_count | BUSTER_WF_LAZY_IN_DEF_BIT;
         }
         else
         {

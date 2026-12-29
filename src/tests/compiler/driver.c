@@ -2035,8 +2035,15 @@ static bool wf_test_names_take(const char* first, const char* second, uint32_t t
             const WfLazyProto kept = eng.lazy_protos[proto];
             const bool in_tile = (kept.tok_off & BUSTER_WF_LAZY_IN_TILE_BIT) != 0u;
             const uint32_t raw_off = kept.tok_off & BUSTER_WF_LAZY_OFF_MASK;
-            const uint8_t* const tk = in_tile ? eng.main_tile->kind_buf0 + raw_off : eng.lazy_tok_k + raw_off;
-            const uint32_t* const td = in_tile ? eng.main_tile->data_buf0 + raw_off : eng.lazy_tok_d + raw_off;
+            const bool packed = (kept.tok_off & BUSTER_WF_LAZY_IN_DEF_BIT) != 0u;
+            uint8_t keys[32];
+            uint32_t values[32];
+            if (packed)
+            {
+                wf_read_lazy_list(&eng, kept.tok_off, kept.tok_len, keys, values);
+            }
+            const uint8_t* const tk = packed ? keys : in_tile ? eng.main_tile->kind_buf0 + raw_off : eng.lazy_tok_k + raw_off;
+            const uint32_t* const td = packed ? values : in_tile ? eng.main_tile->data_buf0 + raw_off : eng.lazy_tok_d + raw_off;
             uint64_t sum = ((uint64_t)kept.ret_type << 32) | (kept.tok_len + 1u);
             for (uint32_t i = 0u; i < kept.tok_len; i += 1u)
             {

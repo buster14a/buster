@@ -211,8 +211,7 @@ static uint32_t wf_ai_place_body(WfEngine* eng, const WfDeferredInline* d)
     }
     else if ((d->inl_flags & BUSTER_WF_INL_DATA_PACKED) != 0u)
     {
-        wf_inl_expand_data_cold((const uint8_t*)eng->inl_data + d->tok_off, eng->inl_data + d->data_off, lt->kind + base,
-                                lt->data + base, d->tok_count);
+        wf_read_inline_body(eng, d, lt->kind + base, lt->data + base);
     }
     else
     {

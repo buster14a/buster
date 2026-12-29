@@ -6229,7 +6229,8 @@ static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, b
 #define BUSTER_WF_INL_ALWAYS 0x20u   // `always_inline` (#5830)
 #define BUSTER_WF_INL_IN_TILE 0x40u  // body and parameter tokens stay zero-copy in eng->main_tile->kind_buf0/data_buf0 (#6506)
 #define BUSTER_WF_LAZY_IN_TILE_BIT UINT32_C(0x80000000)
-#define BUSTER_WF_LAZY_OFF_MASK UINT32_C(0x7fffffff)
+#define BUSTER_WF_LAZY_IN_DEF_BIT UINT32_C(0x40000000) // param_off / lazy prototype tok_off index the owning deferred definition
+#define BUSTER_WF_LAZY_OFF_MASK UINT32_C(0x3fffffff)
 
 typedef struct WfDeferredInline WfDeferredInline;
 struct WfDeferredInline

@@ -5166,6 +5166,71 @@ static inline __attribute__((always_inline)) void wf_lazy_structure_slice(WfTile
     lt->rbrace_b0_mask[w1] = ~UINT64_C(0);
 }
 
+// The packed body store and both readers must agree on which token kinds carry values.
+static inline uint64_t wf_inl_payload_mask(__m512i kinds)
+{
+    return _mm512_cmpge_epu8_mask(_mm512_sub_epi8(kinds, _mm512_set1_epi8(16)), _mm512_set1_epi8(126));
+}
+
+// Only punctuation can lose its spelling in a parameter list. In particular _Atomic and auto
+// have the same kind and different values.
+static inline uint64_t wf_inl_list_mask(__m512i kinds, uint32_t n)
+{
+    const __m512i rel = _mm512_sub_epi8(kinds, _mm512_set1_epi8(WF_TOK_LPAREN));
+    return _bzhi_u64(_mm512_cmpge_epu8_mask(rel, _mm512_set1_epi8(WF_TOK_KW_BASE - WF_TOK_LPAREN)), n);
+}
+
+// The short span of wf_fs_store_span. A prototype lookup takes just the parameter list. A
+// reference to the definition can take just the body, even if a prior call consumed the prototype.
+BUSTER_WF_COLD
+static void wf_read_inline_span(const WfEngine* eng, const WfDeferredInline* d, bool params, uint8_t* k, uint32_t* data)
+{
+    const uint32_t n = params ? d->nparams : d->tok_count;
+    const uint8_t* const body = (const uint8_t*)eng->inl_data + d->tok_off;
+    const __m512i list = _mm512_loadu_si512(body - d->nparams - 1u);
+    const uint64_t names = wf_inl_list_mask(list, d->nparams);
+    const uint32_t rank = params ? 0u : (uint32_t)__builtin_popcountll(names);
+    const uint8_t* src = (const uint8_t*)(eng->inl_data + d->data_off) + 2u * rank;
+    const __m512i kinds = params ? list : _mm512_loadu_si512(body);
+    const uint64_t live = _bzhi_u64(~UINT64_C(0), n);
+    uint64_t mask = params ? names : wf_inl_payload_mask(kinds) & live;
+    _mm512_mask_storeu_epi8(k, live, kinds);
+    for (uint32_t t = 0u; t < n; t += 16u)
+    {
+        const __m512i values = _mm512_cvtepu16_epi32(_mm256_loadu_si256((const void*)src));
+        const __m512i expanded = _mm512_maskz_expand_epi32((__mmask16)mask, values);
+        _mm512_mask_storeu_epi32(data + t, (__mmask16)(live >> t), expanded);
+        src += 2u * (uint32_t)__builtin_popcount((uint16_t)mask);
+        mask >>= 16;
+    }
+}
+
+static inline void wf_read_inline_body(const WfEngine* eng, const WfDeferredInline* d, uint8_t* k, uint32_t* data)
+{
+    if ((d->param_off & BUSTER_WF_LAZY_IN_DEF_BIT) != 0u)
+    {
+        wf_read_inline_span(eng, d, false, k, data);
+    }
+    else
+    {
+        wf_inl_expand_data_cold((const uint8_t*)eng->inl_data + d->tok_off, eng->inl_data + d->data_off, k, data, d->tok_count);
+    }
+}
+
+static inline void wf_read_lazy_list(const WfEngine* eng, uint32_t off, uint32_t len, uint8_t* k, uint32_t* data)
+{
+    if ((off & BUSTER_WF_LAZY_IN_DEF_BIT) != 0u)
+    {
+        const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
+        wf_read_inline_span(eng, &defs[off & BUSTER_WF_LAZY_OFF_MASK], true, k, data);
+    }
+    else
+    {
+        memcpy(k, eng->lazy_tok_k + off, len);
+        memcpy(data, eng->lazy_tok_d + off, (size_t)len * sizeof(uint32_t));
+    }
+}
+
 BUSTER_WF_PRESERVE_MOST
 static uint32_t wf_lazy_prepare_tile_slice_cold(WfEngine* eng, uint32_t tok_off, uint32_t tok_len)
 {
@@ -5192,8 +5257,7 @@ static uint32_t wf_lazy_prepare_tile_slice_cold(WfEngine* eng, uint32_t tok_off,
             }
             else
             {
-                memcpy(dk, eng->lazy_tok_k + tok_off, tok_len);
-                memcpy(dd, eng->lazy_tok_d + tok_off, (size_t)tok_len * sizeof(uint32_t));
+                wf_read_lazy_list(eng, tok_off, tok_len, dk, dd);
             }
         }
         wf_lazy_structure_slice(lt, base, tok_len);
@@ -32040,14 +32104,12 @@ BUSTER_WF_COLD
 static void wf_inl_expand_data_cold(
     const uint8_t* src_k, const uint32_t* src_d, uint8_t* dst_k, uint32_t* dst_d, uint32_t tc)
 {
-    const __m512i v16 = _mm512_set1_epi8(16);
-    const __m512i v126 = _mm512_set1_epi8(126);
     uint32_t i = 0u;
     for (; i + 64u <= tc; i += 64u)
     {
         const __m512i vk = _mm512_loadu_si512((const void*)(src_k + i));
         _mm512_storeu_si512((void*)(dst_k + i), vk);
-        const uint64_t km64 = (uint64_t)_mm512_cmpge_epu8_mask(_mm512_sub_epi8(vk, v16), v126);
+        const uint64_t km64 = wf_inl_payload_mask(vk);
         const uint32_t m0 = (uint32_t)(km64 & 0xffffu);
         const uint32_t m1 = (uint32_t)((km64 >> 16) & 0xffffu);
         const uint32_t m2 = (uint32_t)((km64 >> 32) & 0xffffu);
@@ -32073,7 +32135,7 @@ static void wf_inl_expand_data_cold(
         const __mmask64 tail_m = (UINT64_C(1) << rem) - 1u;
         const __m512i vk = _mm512_maskz_loadu_epi8(tail_m, src_k + i);
         _mm512_storeu_si512((void*)(dst_k + i), vk);
-        const uint64_t km64 = (uint64_t)_mm512_cmpge_epu8_mask(_mm512_sub_epi8(vk, v16), v126) & (uint64_t)tail_m;
+        const uint64_t km64 = wf_inl_payload_mask(vk) & (uint64_t)tail_m;
         const uint32_t m0 = (uint32_t)(km64 & 0xffffu);
         const uint32_t m1 = (uint32_t)((km64 >> 16) & 0xffffu);
         const uint32_t m2 = (uint32_t)((km64 >> 32) & 0xffffu);
@@ -32108,15 +32170,13 @@ static uint32_t wf_inl_store_body_packed_cold(
     uint32_t* dst_d = eng->inl_data + doff;
     const uint8_t* const src_k = tile->kind + body_start;
     const uint32_t* const src_d = tile->data + body_start;
-    const __m512i v16 = _mm512_set1_epi8(16);
-    const __m512i v126 = _mm512_set1_epi8(126);
 
     uint32_t i = 0u;
     for (; i + 64u <= tok_count; i += 64u)
     {
         const __m512i vk = _mm512_loadu_si512((const void*)(src_k + i));
         _mm512_storeu_si512((void*)(dst_k + i), vk);
-        const uint64_t km64 = (uint64_t)_mm512_cmpge_epu8_mask(_mm512_sub_epi8(vk, v16), v126);
+        const uint64_t km64 = wf_inl_payload_mask(vk);
         const uint32_t m0 = (uint32_t)(km64 & 0xffffu);
         const uint32_t m1 = (uint32_t)((km64 >> 16) & 0xffffu);
         const uint32_t m2 = (uint32_t)((km64 >> 32) & 0xffffu);
@@ -32142,7 +32202,7 @@ static uint32_t wf_inl_store_body_packed_cold(
         const __mmask64 tail_m = (UINT64_C(1) << rem) - 1u;
         const __m512i vk = _mm512_loadu_si512((const void*)(src_k + i));
         _mm512_mask_storeu_epi8((void*)(dst_k + i), tail_m, vk);
-        const uint64_t km64 = (uint64_t)_mm512_cmpge_epu8_mask(_mm512_sub_epi8(vk, v16), v126) & (uint64_t)tail_m;
+        const uint64_t km64 = wf_inl_payload_mask(vk) & (uint64_t)tail_m;
         const uint32_t m0 = (uint32_t)(km64 & 0xffffu);
         const uint32_t m1 = (uint32_t)((km64 >> 16) & 0xffffu);
         const uint32_t m2 = (uint32_t)((km64 >> 32) & 0xffffu);
@@ -36431,8 +36491,7 @@ static void wf_emit_one_deferred_inline_cold(
             {
                 own_kind[0] = WF_TOK_LPAREN;
                 own_data[0] = 0u;
-                memcpy(own_kind + 1u, eng->lazy_tok_k + d->param_off, plen);
-                memcpy(own_data + 1u, eng->lazy_tok_d + d->param_off, (size_t)plen * sizeof(uint32_t));
+                wf_read_lazy_list(eng, d->param_off, plen, own_kind + 1u, own_data + 1u);
                 own_kind[1u + plen] = WF_TOK_RPAREN;
                 own_data[1u + plen] = 0u;
             }
@@ -36440,8 +36499,7 @@ static void wf_emit_one_deferred_inline_cold(
             {
                 if (BUSTER_UNLIKELY(data_packed))
                 {
-                    wf_inl_expand_data_cold((const uint8_t*)eng->inl_data + d->tok_off, eng->inl_data + d->data_off,
-                                            own_kind + bpos, own_data + bpos, d->tok_count);
+                    wf_read_inline_body(eng, d, own_kind + bpos, own_data + bpos);
                 }
                 else
                 {
@@ -36511,8 +36569,7 @@ static void wf_emit_one_deferred_inline_cold(
             {
                 // Expand unified packed body (`kind` + payload-only `data` in `eng->inl_data`) into L1/L2-hot
                 // `own_kind`/`own_data` so `wf_structure_tile` gets 64B-aligned kinds and lowering stays cache-hot.
-                wf_inl_expand_data_cold((const uint8_t*)eng->inl_data + d->tok_off, eng->inl_data + d->data_off,
-                                        own_kind, own_data, d->tok_count);
+                wf_read_inline_body(eng, d, own_kind, own_data);
                 memset(own_kind + d->tok_count, 0, BUSTER_WF_TILE_PAD);
                 tile->kind = own_kind;
                 tile->data = own_data;
