@@ -15,11 +15,13 @@ uint32_t iw_replaced(uint64_t* out, int32_t v);
 uint32_t iw_whole(uint64_t* out, int32_t v);
 uint32_t iw_ranged_calls(uint64_t* out);
 uint32_t iw_ranged_text(uint64_t* out);
+uint32_t iw_alike(uint64_t* out);
 
 int main(void)
 {
     uint8_t bytes[512];
     uint64_t sizes[16];
+    uint64_t alike_values[52];
     for (uint32_t i = 0u; i < iw_count(); i += 1u)
     {
         const uint32_t size = iw_bytes(i, bytes);
@@ -68,6 +70,11 @@ int main(void)
     for (uint32_t i = 0u; i < texts; i += 1u)
     {
         printf("ranged text %u: %llu\n", i, (unsigned long long)sizes[i]);
+    }
+    const uint32_t alike = iw_alike(alike_values);
+    for (uint32_t i = 0u; i < alike; i += 1u)
+    {
+        printf("alike %u: %llu\n", i, (unsigned long long)alike_values[i]);
     }
     return 0;
 }

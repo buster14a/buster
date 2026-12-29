@@ -823,7 +823,6 @@ wf_pp_flat_active_disjoint
 wf_offsetof_walk_cold
 wf_lower_offsetof_cold
 wf_asm_undef_set_init_cold
-wf_asm_undef_set_waits_cold
 wf_name_asm_referenced_inlines_cold
 wf_asm_any_plain_undef_match_cold
 wf_known_if_cold
@@ -1215,16 +1214,16 @@ wf_dm_activate_cold
 wf_pp_tok_on_one_line
 wf_vfs_arena_copy_literal_cold
 wf_lookup_ident_ro_len_hash
+wf_init_takes_whole
 wf_func_name_lookup_cold
 wf_pp_plans_share_macro
-wf_init_takes_whole
 wf_pp_dynamic_is_plain
 wf_dm_group_end
 wf_dm_attr_class_cold
-wf_init_read_word
 wf_dm_own_cold
 wf_unescape_wide_cold
 wf_tile_record_dyn_line_cold
+wf_init_read_word
 wf_spill_vtop_cold
 wf_pp_count_on
 wf_hdr_pool_ensure_cold
@@ -1274,8 +1273,8 @@ wf_lower_stmt_attribute
 wf_pp_after_punct
 wf_enum_refresh_names_cold
 wf_pp_paste_text_cold
-wf_label_data_add_cold
 wf_hdr_cont_start_cold
+wf_label_data_add_cold
 wf_dm_scan
 wf_emit_call_ret_narrow_cold
 wf_cond_hdr_build_cold
@@ -1321,8 +1320,8 @@ wf_param_word_of_row_cold
 wf_pp_copy_spliced_cold
 wf_array_literal_init_cold
 wf_splice_join_tokens_cold
-wf_init_take_anon_cold
 wf_jump_labels_cold
+wf_init_take_anon_cold
 wf_pp_on_one_line
 wf_lower_stmt_other_cold.jmp_rax
 wf_pp_phase2_grow_cold
@@ -1336,8 +1335,8 @@ wf_const_end_cold
 wf_declare_vla_cold
 wf_struct_cast_invalid_cold
 wf_slice_switch_cold
-wf_literal_type_cold
 wf_note_linked_cold
+wf_literal_type_cold
 wf_pp_skip_call_commas
 wf_asm_plain_undef_matches_cold
 wf_dm_share_cold
@@ -1402,8 +1401,8 @@ wf_emit_cleanup_top_cold
 wf_library_builtin_of
 wf_local_fn_def_check_cold
 wf_note_local_fn
-wf_ce_target_cold
 wf_attr_aligned_cold
+wf_ce_target_cold
 wf_ai_fn
 wf_eval_always_inline_call_cold
 wf_unescape_wide_cold.simple
