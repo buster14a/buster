@@ -41,8 +41,8 @@
 #define BUSTER_QP_FRESH 900 // seconds after which an observation is too old to act on
 #define BUSTER_QP_AGING 14400 // seconds of being ready that lift a pull request by one class, up to QP_FIRST
 #define BUSTER_QP_LIMIT 1010000u // the gate of a 9700X comparison, in millionths
-#define BUSTER_QP_LIMIT_NOISY 1020000u // that of a row in qp_noisy, and of nothing else
-#define BUSTER_QP_TOGETHER 8u // so many noisy rows have a result together, which is needed then
+#define BUSTER_QP_LIMIT_NOISY 1020000u // that of a row in qp_noisy where their mean is in the same comparison, and of nothing else
+#define BUSTER_QP_APP "15368" // GitHub Actions, which the ruleset names for both checks
 
 typedef enum QpStatus QpStatus;
 enum QpStatus
@@ -61,9 +61,11 @@ enum QpFact
     QP_PR,
     QP_CHECK,
     QP_REVIEW,
+    QP_RESOLVED,
+    QP_CHANGED,
     QP_MEASURE,
-    QP_UNMEASURED,
-    QP_RECEIPT,
+    QP_COMPARISON,
+    QP_RESULT,
     QP_SAME,
     QP_MERGE,
     QP_PAIR,
@@ -76,10 +78,12 @@ enum QpFact
     QP_RETRY,
     QP_LANDED,
     QP_TASK,
+    QP_END,
     QP_FACTS,
 };
 
-// What each field has to be: `number`, `sha`, `hash`, `time`, `ratio`, `text`, or one of the words between the bars.
+// What each field has to be: `number`, `count` (0 too), `@sha`, `hash` (64 digits), `id` (16 to 64), `@run` (RUN.ATTEMPT), `share` (DONE/ALL), `time`,
+// `ratio`, `text`, or one of the words between the bars.
 typedef struct QpShape QpShape;
 struct QpShape
 {
@@ -94,25 +98,28 @@ struct QpShape
 #define BUSTER_QP_REASONS "MANUAL|MERGE|ALREADY_MERGED|CI_FAILURE|CI_TIMEOUT|MERGE_CONFLICT|QUEUE_CLEARED|ROLL_BACK|BRANCH_PROTECTIONS|GIT_TREE_INVALID|INVALID_MERGE_COMMIT|UNKNOWN_REMOVAL_REASON"
 
 static const QpShape qp_facts[QP_FACTS] = {
-    [QP_OBSERVED] = { "observed", { "1", "time", BUSTER_QP_REPOSITORY, "sha", "complete|partial" } }, // main
-    [QP_PR] = { "pr", { "number", "sha", "sha", "text", "open|draft|closed", "map|-", "text" } }, // head, merge base, target, state, whether it changes restructure.map, author
-    [QP_CHECK] = { "check", { "number", "sha", BUSTER_QP_CONTEXTS, "text", BUSTER_QP_CONCLUSIONS, "time", "number" } }, // workflow, conclusion, end, run
-    [QP_REVIEW] = { "review", { "number", "sha", "CLEAR|BLOCKED|INCOMPLETE", "time", "text", "text" } }, // reviewer, comment
-    [QP_MEASURE] = { "measure", { "number", "sha", BUSTER_QP_PROGRAMS, "text" } }, // the rows that this program needs, with commas
-    [QP_UNMEASURED] = { "unmeasured", { "number", "sha", "paths|same-code", "text" } }, // why no program needs a comparison
-    [QP_RECEIPT] = { "receipt", { "number", "sha", "sha", BUSTER_QP_PROGRAMS, "text", "within|over|undecided|fault", "ratio", "time", "text" } }, // head, merge base, program, row, the report's verdict and ratio, end, the comparison
-    [QP_SAME] = { "same", { "number", "sha", BUSTER_QP_PROGRAMS, "sha", "hash", "hash", "hash", "hash" } }, // the measured head; base and head now, base and head then
-    [QP_MERGE] = { "merge", { "number", "sha", "sha", "clean|conflict" } }, // with this main
-    [QP_PAIR] = { "pair", { "number", "sha", "number", "sha", "clean|conflict" } },
+    [QP_OBSERVED] = { "observed", { "1", "time", BUSTER_QP_REPOSITORY, "@sha", "complete|partial" } }, // main
+    [QP_PR] = { "pr", { "number", "@sha", "@sha", "text", "open|draft|closed", "map|-", "text", "count" } }, // head, merge base, target, state, whether it changes restructure.map, author, how often it left the queue
+    [QP_CHECK] = { "check", { "number", "@sha", BUSTER_QP_CONTEXTS, "text", "number", BUSTER_QP_CONCLUSIONS, "time", "@run", "number", "@sha", "@sha" } }, // workflow, app, conclusion, end, run, check, and both parents of the merge that it tested
+    [QP_REVIEW] = { "review", { "number", "@sha", "CLEAR|BLOCKED|INCOMPLETE", "time", "text", "text" } }, // reviewer, comment
+    [QP_RESOLVED] = { "resolved", { "number", "text", "text", "time", "text" } }, // the BLOCKED comment, who has seen it resolved, when, where
+    [QP_CHANGED] = { "changed", { "number", "@sha", "text", "paths|same-code", "text" } }, // the timed programs whose code this head changes, with commas, or `-`; how that is known, and what shows it
+    [QP_MEASURE] = { "measure", { "number", "@sha", BUSTER_QP_PROGRAMS, "text", "text" } }, // the profile, and why a narrow one is enough, or `-`
+    [QP_COMPARISON] = { "comparison", { "id", BUSTER_QP_PROGRAMS, "@sha", "@sha", "finished|unfinished|void", "number", "number", "share", "text", "time", "text" } }, // head, base, state, placements, copies, retests, rows, end, where it's published
+    [QP_RESULT] = { "result", { "id", "text", "within|over|undecided|fault", "ratio" } }, // a row of a comparison
+    [QP_SAME] = { "same", { "number", "@sha", BUSTER_QP_PROGRAMS, "id", "hash", "hash", "hash", "hash" } }, // the comparison; base and head now, and those that it timed
+    [QP_MERGE] = { "merge", { "number", "@sha", "@sha", "clean|conflict" } }, // with this main
+    [QP_PAIR] = { "pair", { "number", "@sha", "number", "@sha", "clean|conflict" } },
     [QP_DEPENDS] = { "depends", { "number", "number", BUSTER_QP_SOURCES } },
     [QP_ALTERNATIVE] = { "alternative", { "number", "number", BUSTER_QP_SOURCES } },
-    [QP_CONTAINS] = { "contains", { "number", "sha", "sha" } }, // the head has this commit
-    [QP_MEASURED] = { "measured", { "number", "sha", "sha", "sha", "sha" } }, // Measured-Base, Measured-Tree, and the tree that merging into main gives
-    [QP_QUEUED] = { "queued", { "number", "number", "sha", "text", "time", "waiting|running|passed|failed" } }, // place, pull request, head, candidate
-    [QP_REMOVED] = { "removed", { "number", "sha|-", BUSTER_QP_REASONS, "text", "time", "text" } }, // the head, actor, event
-    [QP_RETRY] = { "retry", { "number", "sha", "number", "transient|elsewhere", "time", "text" } }, // the failed run, what it was, who says so where
-    [QP_LANDED] = { "landed", { "number", "sha", "time" } },
+    [QP_CONTAINS] = { "contains", { "number", "@sha", "@sha" } }, // the head has this commit
+    [QP_MEASURED] = { "measured", { "number", "@sha", "@sha", "@sha", "@sha" } }, // Measured-Base, Measured-Tree, and the tree that merging into main gives
+    [QP_QUEUED] = { "queued", { "number", "number", "@sha", "text", "time", "waiting|running|passed|failed" } }, // place, pull request, head, candidate
+    [QP_REMOVED] = { "removed", { "number", "@sha|-", BUSTER_QP_REASONS, "text", "time", "text", "@sha|-", "@run|-" } }, // the head, actor, event, candidate, its run
+    [QP_RETRY] = { "retry", { "number", "@sha", "text", "@run", "transient|elsewhere", "text", "time", "text" } }, // the event and the run that failed, what it was, its cause, who says so where
+    [QP_LANDED] = { "landed", { "number", "@sha", "time" } },
     [QP_TASK] = { "task", { "number", "breakage|correctness|performance|compatibility", BUSTER_QP_SOURCES, "text" } }, // the run, issue, record or review that shows it
+    [QP_END] = { "end", { "number" } }, // how many other facts there are, each counted once
 };
 
 typedef struct QpLine QpLine;
@@ -204,6 +211,7 @@ struct QpPull
     const char* state;
     const char* author;
     unsigned long id;
+    uint32_t exits;
     bool map;
     bool queued;
     bool admitted;
@@ -253,6 +261,38 @@ static const char* const qp_noisy[] = {
     "shared-synthcpp_g",
     "grown-synth_o",
     "grown-synthcpp_g",
+};
+
+// What a program's comparison has to consist of: its rows, and for how many placements and copies of each build. The guides name these: a change
+// that needs all of a program's rows has `full`, and a narrower profile is only for a change that its name fits, which has to be said.
+#define BUSTER_QP_SMALL "sqlite3,shell"
+#define BUSTER_QP_FIVE BUSTER_QP_SMALL ",lua33,musl1336,ctest220"
+#define BUSTER_QP_EIGHT BUSTER_QP_FIVE ",raddbg,radbin,lnk"
+#define BUSTER_QP_LINKS "hello_pie-default,hello_pie-one,hello_static-default,hello_static-one,sqlite_o-default,sqlite_o-one,sqlite_g-default,sqlite_g-one,synth_o-default,synth_o-one,synth_g-default,synth_g-one," \
+                        "synthcpp_o-default,synthcpp_o-one,synthcpp_g-default,synthcpp_g-one,raddbg-default,raddbg-one,buster_self-default,buster_self-one"
+#define BUSTER_QP_RELINKS "text-synth_o,text-buster_self,text-synthcpp_g,fde-synth_o,fde-buster_self,letter-synth_o,letter-buster_self,letter-synthcpp_g,shared-synth_o," \
+                          "shared-buster_self,shared-synthcpp_g,constant-buster_self,grown-synth_o,grown-buster_self,grown-synthcpp_g"
+
+typedef struct QpProfile QpProfile;
+struct QpProfile
+{
+    const char* program;
+    const char* name;
+    const char* rows;
+    unsigned long placements;
+    unsigned long copies;
+};
+
+static const QpProfile qp_profiles[] = {
+    { "buster-cc", "default", BUSTER_QP_SMALL, 8, 4 },
+    { "buster-cc", "text", BUSTER_QP_FIVE, 8, 4 }, // the lexer, the preprocessor, or a large change
+    { "buster-cc", "full", BUSTER_QP_EIGHT, 8, 4 },
+    { "buster-opt", "default", BUSTER_QP_SMALL, 8, 4 },
+    { "buster-opt", "text", BUSTER_QP_FIVE, 8, 4 },
+    { "buster-opt", "full", BUSTER_QP_EIGHT, 8, 4 },
+    { "buster-cxx", "full", "headers", 8, 4 },
+    { "buster-ld", "links", BUSTER_QP_LINKS, 4, 2 }, // one that can't touch the relinks
+    { "buster-ld", "full", BUSTER_QP_LINKS "," BUSTER_QP_RELINKS ",together", 4, 2 },
 };
 
 static void qp_die(const char* what) __attribute__((noreturn));
@@ -354,7 +394,17 @@ static bool qp_hex(const char* text, size_t length)
     return strlen(text) == length && strspn(text, "0123456789abcdef") == length;
 }
 
-// Whether the text is one of the words between the bars. `sha` among them stands for any commit.
+// Two numbers with this between them: `52573453202.1`, `2/2`. The second one of a run isn't 0.
+static bool qp_two(const char* text, char between, bool counts)
+{
+    const size_t first = strspn(text, "0123456789");
+    const char* const second = text[first] == between ? text + first + 1u : "";
+    const size_t length = strspn(second, "0123456789");
+    const bool right = first >= 1u && first <= 15u && length >= 1u && length <= 6u && second[length] == 0;
+    return right && (counts || (text[0] != '0' && second[0] != '0'));
+}
+
+// Whether the text is one of the words between the bars. `@sha` and `@run` among them stand for any commit and any run.
 static bool qp_word(const char* text, const char* words)
 {
     bool found = false;
@@ -363,7 +413,14 @@ static bool qp_word(const char* text, const char* words)
     while (!found && at != NULL)
     {
         const size_t size = strcspn(at, "|");
-        found = (size == length && memcmp(at, text, size) == 0) || (size == 3u && memcmp(at, "sha", 3u) == 0 && qp_hex(text, 40u));
+        if (at[0] == '@')
+        {
+            found = at[1] == 's' ? qp_hex(text, 40u) : qp_two(text, '.', false);
+        }
+        else
+        {
+            found = size == length && memcmp(at, text, size) == 0;
+        }
         at = at[size] == '|' ? at + size + 1u : NULL;
     }
     return found;
@@ -376,9 +433,21 @@ static bool qp_field(const char* text, const char* shape)
     {
         right = qp_number(text);
     }
+    else if (qp_is(shape, "count"))
+    {
+        right = qp_number(text) || qp_is(text, "0");
+    }
     else if (qp_is(shape, "hash"))
     {
         right = qp_hex(text, 64u);
+    }
+    else if (qp_is(shape, "id"))
+    {
+        right = strlen(text) >= 16u && strlen(text) <= 64u && qp_hex(text, strlen(text));
+    }
+    else if (qp_is(shape, "share"))
+    {
+        right = qp_two(text, '/', true);
     }
     else if (qp_is(shape, "time"))
     {
@@ -463,9 +532,23 @@ static void qp_digest(QpLines* lines)
     perf_sha256_finish(&hash, lines->digest);
 }
 
+// The next fact of this kind behind the index, which starts at 0, about this pull request and head. NULL for any.
+static const QpLine* qp_next(const QpPlan* plan, uint32_t* at, QpFact kind, const char* number, const char* head)
+{
+    const QpLine* found = NULL;
+    while (found == NULL && *at < plan->facts.count)
+    {
+        const QpLine* const line = &plan->facts.items[*at];
+        const bool right = line->kind == kind && (number == NULL || qp_is(line->fields[1], number)) && (head == NULL || qp_is(line->fields[2], head));
+        found = right ? line : NULL;
+        *at += 1u;
+    }
+    return found;
+}
+
 // Reads the facts: sorted, and each once. An event that was delivered twice is one fact, and the order in which they were collected changes
 // nothing. A line that isn't one of the known kinds in its exact form voids all of it: a directive in here has no meaning, and what
-// can't be read could have been a reason to wait.
+// can't be read could have been a reason to wait. So could one that is missing: the facts end with their count.
 static void qp_read_facts(QpPlan* plan, const char* bytes, size_t length)
 {
     QpLines lines = qp_split(plan, "FACTS", bytes, length);
@@ -504,20 +587,12 @@ static void qp_read_facts(QpPlan* plan, const char* bytes, size_t length)
     }
     qp_digest(&lines);
     plan->facts = lines;
-}
-
-// The next fact of this kind behind the index, which starts at 0, about this pull request and head. NULL for any.
-static const QpLine* qp_next(const QpPlan* plan, uint32_t* at, QpFact kind, const char* number, const char* head)
-{
-    const QpLine* found = NULL;
-    while (found == NULL && *at < plan->facts.count)
+    uint32_t at = 0u;
+    const QpLine* const end = qp_next(plan, &at, QP_END, NULL, NULL);
+    if (end == NULL || qp_next(plan, &at, QP_END, NULL, NULL) != NULL || strtoul(end->fields[1], NULL, 10) != kept - 1u)
     {
-        const QpLine* const line = &plan->facts.items[*at];
-        const bool right = line->kind == kind && (number == NULL || qp_is(line->fields[1], number)) && (head == NULL || qp_is(line->fields[2], head));
-        found = right ? line : NULL;
-        *at += 1u;
+        qp_fault(plan, qp_text("FACTS has %u facts and no end that counts them: some may be missing", kept));
     }
-    return found;
 }
 
 static const QpLine* qp_first(const QpPlan* plan, QpFact kind, const char* number, const char* head)
@@ -528,13 +603,13 @@ static const QpLine* qp_first(const QpPlan* plan, QpFact kind, const char* numbe
 
 // --- The owner's record ---
 
-// The argument of each action: `-`, `number`, `head` (a commit or `all`), `id` or `row` (HEAD,PROGRAM,ROW).
+// The argument of each action: `-`, a number, a head or `all`, or for an exception COMPARISON,ROW,VERDICT,RATIO.
 static bool qp_argument(QpAction action, const char* argument)
 {
     bool right = false;
     if (action == QP_HOLD)
     {
-        right = qp_word(argument, "all|sha");
+        right = qp_word(argument, "all|@sha");
     }
     else if (action == QP_AFTER || action == QP_WITHDRAW)
     {
@@ -543,9 +618,10 @@ static bool qp_argument(QpAction action, const char* argument)
     else if (action == QP_EXCEPTION)
     {
         char* rest = qp_text("%s", argument);
-        const char* const head = strsep(&rest, ",");
-        const char* const program = rest != NULL ? strsep(&rest, ",") : "";
-        right = qp_hex(head, 40u) && qp_word(program, BUSTER_QP_PROGRAMS) && rest != NULL && rest[0] != 0 && strchr(rest, ',') == NULL;
+        const char* const id = strsep(&rest, ",");
+        const char* const row = rest != NULL ? strsep(&rest, ",") : "";
+        const char* const verdict = rest != NULL ? strsep(&rest, ",") : "";
+        right = qp_field(id, "id") && row[0] != 0 && qp_word(verdict, "over|undecided") && rest != NULL && qp_ratio(rest) != 0u;
     }
     else
     {
@@ -709,16 +785,21 @@ static bool qp_later(const QpLine* a, const QpLine* b, uint32_t time_field, uint
     return difference > 0 || (difference == 0 && qp_is(b->fields[verdict_field], pass));
 }
 
-// Whether check A is newer than B: of a later run, or the same run's later end. A run that began later counts also while an older one ends.
+// Whether check A is newer than B: of a later run, a later attempt of one run, or the later end of one attempt. A run that began later counts also
+// while an older one still ends.
 static bool qp_newer(const QpLine* a, const QpLine* b)
 {
-    const uint64_t run = strtoull(a->fields[7], NULL, 10);
-    const uint64_t other = b != NULL ? strtoull(b->fields[7], NULL, 10) : 0u;
-    return run > other || (run == other && qp_later(a, b, 6u, 5u, "success"));
+    char* attempt = NULL;
+    char* other_attempt = NULL;
+    const uint64_t run = strtoull(a->fields[8], &attempt, 10);
+    const uint64_t other = b != NULL ? strtoull(b->fields[8], &other_attempt, 10) : 0u;
+    const uint64_t tried = strtoull(attempt + 1, NULL, 10);
+    const uint64_t other_tried = b != NULL ? strtoull(other_attempt + 1, NULL, 10) : 0u;
+    return run > other || (run == other && (tried > other_tried || (tried == other_tried && qp_later(a, b, 7u, 6u, "success"))));
 }
 
-// Both required contexts, from the workflow that runs the tests. `hotfix.yml` reports one of them without a test, so that a person can queue
-// at once; that is no evidence, and a plan doesn't take that way.
+// Both required checks as the ruleset names them: by GitHub Actions, of the workflow that runs the tests, for a merge of this very head.
+// `hotfix.yml` reports one of them without a test, so that a person can queue at once; that is no evidence, and a plan doesn't take that way.
 static void qp_ci(const QpPlan* plan, QpPull* pull)
 {
     static const char* const contexts[] = { "Integration qualification", "Measurement storage policy" };
@@ -729,31 +810,54 @@ static void qp_ci(const QpPlan* plan, QpPull* pull)
         uint32_t at = 0u;
         for (const QpLine* line = qp_next(plan, &at, QP_CHECK, pull->number, NULL); line != NULL; line = qp_next(plan, &at, QP_CHECK, pull->number, NULL))
         {
-            const bool counts = qp_is(line->fields[2], pull->head) && qp_is(line->fields[4], BUSTER_QP_WORKFLOW);
-            others += qp_is(line->fields[3], contexts[c]) && !counts ? 1u : 0u;
-            last = counts && qp_is(line->fields[3], contexts[c]) && qp_newer(line, last) ? line : last;
+            const bool about = qp_is(line->fields[3], contexts[c]);
+            const bool counts = qp_is(line->fields[2], pull->head) && qp_is(line->fields[11], pull->head) && qp_is(line->fields[4], BUSTER_QP_WORKFLOW) && qp_is(line->fields[5], BUSTER_QP_APP);
+            others += about && !counts ? 1u : 0u;
+            last = about && counts && qp_newer(line, last) ? line : last;
         }
         if (last == NULL)
         {
-            qp_because(pull, QP_REFUSED, "ci", qp_text("%s: no run of the tests for this head (%u of other heads or workflows)", contexts[c], others));
+            qp_because(pull, QP_REFUSED, "ci", qp_text("%s: no run of the tests for this head (%u of other heads, workflows or apps)", contexts[c], others));
         }
-        else if (!qp_is(last->fields[5], "success"))
+        else if (!qp_is(last->fields[6], "success"))
         {
-            qp_because(pull, QP_REFUSED, "ci", qp_text("%s: %s in run %s", contexts[c], last->fields[5], last->fields[7]));
+            qp_because(pull, QP_REFUSED, "ci", qp_text("%s: %s in run %s", contexts[c], last->fields[6], last->fields[8]));
         }
         else
         {
-            qp_shown(pull, qp_time(last->fields[6]), qp_text("%s=%s", c == 0u ? "ci" : "policy", last->fields[7]));
+            qp_shown(pull, qp_time(last->fields[7]), qp_text("%s=%s/%s@%.10s", c == 0u ? "ci" : "policy", last->fields[8], last->fields[9], last->fields[10]));
         }
     }
 }
 
-// The last verdict on this head is CLEAR, somebody else than the author gave it, and no reviewer's last word on it is BLOCKED.
+// Whether a BLOCKED has been taken back: its own reviewer has cleared the pull request since, or somebody else than the author has seen its findings
+// resolved. A new head doesn't do that, and neither does another word of that reviewer or another reviewer's CLEAR. Gives when that was, or 0.
+static int64_t qp_taken_back(const QpPlan* plan, const QpPull* pull, const QpLine* blocked)
+{
+    const int64_t when = qp_time(blocked->fields[4]);
+    int64_t back = 0;
+    uint32_t at = 0u;
+    for (const QpLine* line = qp_next(plan, &at, QP_REVIEW, pull->number, NULL); line != NULL; line = qp_next(plan, &at, QP_REVIEW, pull->number, NULL))
+    {
+        const int64_t then = qp_time(line->fields[4]);
+        back = qp_is(line->fields[3], "CLEAR") && qp_is(line->fields[5], blocked->fields[5]) && then > when && (back == 0 || then < back) ? then : back;
+    }
+    at = 0u;
+    for (const QpLine* line = qp_next(plan, &at, QP_RESOLVED, pull->number, NULL); line != NULL; line = qp_next(plan, &at, QP_RESOLVED, pull->number, NULL))
+    {
+        const int64_t then = qp_time(line->fields[4]);
+        back = qp_is(line->fields[2], blocked->fields[6]) && !qp_is(line->fields[3], pull->author) && then > when && (back == 0 || then < back) ? then : back;
+    }
+    return back;
+}
+
+// The last verdict on this head is CLEAR and somebody else's than the author's, and no BLOCKED on any head of it is open.
 static void qp_review(const QpPlan* plan, QpPull* pull)
 {
     const QpLine* last = NULL;
     const QpLine* blocked = NULL;
     const QpLine* since = NULL; // the first CLEAR behind the last other verdict
+    int64_t settled = 0; // when the last BLOCKED was taken back
     uint32_t others = 0u;
     uint32_t at = 0u;
     for (const QpLine* line = qp_next(plan, &at, QP_REVIEW, pull->number, NULL); line != NULL; line = qp_next(plan, &at, QP_REVIEW, pull->number, NULL))
@@ -761,13 +865,12 @@ static void qp_review(const QpPlan* plan, QpPull* pull)
         const bool counts = qp_is(line->fields[2], pull->head) && !qp_is(line->fields[5], pull->author);
         others += counts ? 0u : 1u;
         last = counts && qp_later(line, last, 4u, 3u, "CLEAR") ? line : last;
-        bool final = counts && qp_is(line->fields[3], "BLOCKED");
-        uint32_t next = 0u;
-        for (const QpLine* other = qp_next(plan, &next, QP_REVIEW, pull->number, pull->head); final && other != NULL; other = qp_next(plan, &next, QP_REVIEW, pull->number, pull->head))
+        if (qp_is(line->fields[3], "BLOCKED"))
         {
-            final = !qp_is(other->fields[5], line->fields[5]) || qp_time(other->fields[4]) <= qp_time(line->fields[4]);
+            const int64_t back = qp_taken_back(plan, pull, line);
+            blocked = back == 0 ? line : blocked;
+            settled = back > settled ? back : settled;
         }
-        blocked = final ? line : blocked;
     }
     if (last == NULL)
     {
@@ -779,7 +882,7 @@ static void qp_review(const QpPlan* plan, QpPull* pull)
     }
     else if (blocked != NULL)
     {
-        qp_because(pull, QP_REFUSED, "review", qp_text("still BLOCKED by %s in %s", blocked->fields[5], blocked->fields[6]));
+        qp_because(pull, QP_REFUSED, "review", qp_text("%s has blocked it in %s, and hasn't cleared it since: that finding is open", blocked->fields[5], blocked->fields[6]));
     }
     else
     {
@@ -794,47 +897,14 @@ static void qp_review(const QpPlan* plan, QpPull* pull)
             }
             since = stands && (since == NULL || qp_time(line->fields[4]) < qp_time(since->fields[4])) ? line : since;
         }
-        qp_shown(pull, qp_time((since != NULL ? since : last)->fields[4]), qp_text("review=%s", last->fields[6]));
+        const int64_t cleared = qp_time((since != NULL ? since : last)->fields[4]);
+        qp_shown(pull, cleared > settled ? cleared : settled, qp_text("review=%s", last->fields[6]));
     }
 }
 
-// Whether a comparison counts for the head as it is: it timed this head against this merge base, or the very same two programs.
-static bool qp_timed_this(const QpPlan* plan, const QpPull* pull, const QpLine* receipt)
+static bool qp_listed(const char* list, const char* item)
 {
-    bool counts = qp_is(receipt->fields[2], pull->head) && qp_is(receipt->fields[3], pull->base);
-    uint32_t at = 0u;
-    for (const QpLine* same = qp_next(plan, &at, QP_SAME, pull->number, pull->head); !counts && same != NULL; same = qp_next(plan, &at, QP_SAME, pull->number, pull->head))
-    {
-        counts = qp_is(same->fields[3], receipt->fields[4]) && qp_is(same->fields[4], receipt->fields[2]) && qp_is(same->fields[5], same->fields[7]) && qp_is(same->fields[6], same->fields[8]);
-    }
-    return counts;
-}
-
-// One comparison has one head, one base and one result. If it's said to have another, it shows neither.
-static bool qp_claimed_twice(const QpPlan* plan, const QpLine* receipt)
-{
-    bool twice = false;
-    uint32_t at = 0u;
-    for (const QpLine* other = qp_next(plan, &at, QP_RECEIPT, NULL, NULL); !twice && other != NULL; other = qp_next(plan, &at, QP_RECEIPT, NULL, NULL))
-    {
-        const bool same_run = qp_is(other->fields[9], receipt->fields[9]);
-        const bool same_pair = qp_is(other->fields[1], receipt->fields[1]) && qp_is(other->fields[2], receipt->fields[2]) && qp_is(other->fields[3], receipt->fields[3]);
-        const bool same_row = qp_is(other->fields[4], receipt->fields[4]) && qp_is(other->fields[5], receipt->fields[5]);
-        twice = other != receipt && same_run && (!same_pair || same_row);
-    }
-    return twice;
-}
-
-static const QpDirective* qp_excepted(const QpPlan* plan, const QpPull* pull, const QpLine* receipt)
-{
-    const QpDirective* found = NULL;
-    const char* const argument = qp_text("%s,%s,%s", pull->head, receipt->fields[4], receipt->fields[5]);
-    for (uint32_t i = 0; found == NULL && i < plan->directive_count; i += 1)
-    {
-        const QpDirective* const directive = &plan->directives[i];
-        found = directive->action == QP_EXCEPTION && directive->over == NULL && qp_is(directive->number, pull->number) && qp_is(directive->argument, argument) ? directive : NULL;
-    }
-    return found;
+    return strstr(qp_text(",%s,", list), qp_text(",%s,", item)) != NULL;
 }
 
 static bool qp_is_noisy(const char* program, const char* row)
@@ -847,95 +917,198 @@ static bool qp_is_noisy(const char* program, const char* row)
     return noisy;
 }
 
-// One row of a comparison that the head needs. Each receipt that counts was within the gate, by its report and by its ratio, or the owner has
-// accepted this row of this head.
-static void qp_row(const QpPlan* plan, QpPull* pull, const char* program, const char* row)
+// Whether a comparison is about the head as it is: it timed this head against this merge base, or the very same two programs.
+static bool qp_timed_this(const QpPlan* plan, const QpPull* pull, const QpLine* comparison)
 {
-    uint32_t good = 0u;
-    uint32_t others = 0u;
-    char* wrong = NULL;
-    int64_t when = 0;
-    const char* run = "";
-    const uint32_t limit = qp_is_noisy(program, row) ? BUSTER_QP_LIMIT_NOISY : BUSTER_QP_LIMIT;
+    bool counts = qp_is(comparison->fields[3], pull->head) && qp_is(comparison->fields[4], pull->base);
     uint32_t at = 0u;
-    for (const QpLine* line = qp_next(plan, &at, QP_RECEIPT, pull->number, NULL); line != NULL; line = qp_next(plan, &at, QP_RECEIPT, pull->number, NULL))
+    for (const QpLine* same = qp_next(plan, &at, QP_SAME, pull->number, pull->head); !counts && same != NULL; same = qp_next(plan, &at, QP_SAME, pull->number, pull->head))
     {
-        const bool about = qp_is(line->fields[4], program) && qp_is(line->fields[5], row);
-        const bool within = qp_is(line->fields[6], "within") && qp_ratio(line->fields[7]) <= limit;
-        const QpDirective* const exception = about && !within ? qp_excepted(plan, pull, line) : NULL;
-        if (about && !qp_timed_this(plan, pull, line))
+        counts = qp_is(same->fields[3], comparison->fields[2]) && qp_is(same->fields[4], comparison->fields[1]) && qp_is(same->fields[5], same->fields[7]) && qp_is(same->fields[6], same->fields[8]);
+    }
+    return counts;
+}
+
+// What a comparison lacks to be the profile's, or NULL. It is one run with one manifest: finished, at all placements, with all copies, each cell that
+// was over timed again, and one result for each of its rows and for nothing else. So rows of two unfinished ones never make a whole one.
+static char* qp_lacks(const QpPlan* plan, const QpLine* comparison, const QpProfile* profile)
+{
+    char* const* const f = comparison->fields;
+    char* lacks = NULL;
+    uint32_t at = 0u;
+    for (const QpLine* other = qp_next(plan, &at, QP_COMPARISON, NULL, NULL); other != NULL; other = qp_next(plan, &at, QP_COMPARISON, NULL, NULL))
+    {
+        lacks = other != comparison && qp_is(other->fields[1], f[1]) ? qp_text("is claimed for two heads, bases or states") : lacks;
+    }
+    const char* const retests = strchr(f[8], '/') + 1;
+    if (lacks == NULL && !qp_is(f[5], "finished"))
+    {
+        lacks = qp_text("is %s", f[5]);
+    }
+    else if (lacks == NULL && (strtoul(f[6], NULL, 10) != profile->placements || strtoul(f[7], NULL, 10) != profile->copies))
+    {
+        lacks = qp_text("has %s placements and %s copies, not %lu and %lu", f[6], f[7], profile->placements, profile->copies);
+    }
+    else if (lacks == NULL && strtoul(f[8], NULL, 10) != strtoul(retests, NULL, 10))
+    {
+        lacks = qp_text("has only %s of its retests", f[8]);
+    }
+    uint32_t rows = 0u;
+    char* rest = qp_text("%s", f[9]);
+    while (rest != NULL)
+    {
+        const char* const row = strsep(&rest, ",");
+        uint32_t results = 0u;
+        at = 0u;
+        for (const QpLine* result = qp_next(plan, &at, QP_RESULT, f[1], row); result != NULL; result = qp_next(plan, &at, QP_RESULT, f[1], row))
         {
-            others += 1u;
+            results += 1u;
         }
-        else if (about && qp_claimed_twice(plan, line))
+        lacks = lacks == NULL && results != 1u ? qp_text("has %u results for its row %s", results, row) : lacks;
+        rows += 1u;
+    }
+    at = 0u;
+    for (const QpLine* result = qp_next(plan, &at, QP_RESULT, f[1], NULL); result != NULL; result = qp_next(plan, &at, QP_RESULT, f[1], NULL))
+    {
+        rows -= 1u;
+    }
+    lacks = lacks == NULL && rows != 0u ? qp_text("has results for other rows than its own") : lacks;
+    rest = qp_text("%s", profile->rows);
+    while (rest != NULL)
+    {
+        const char* const row = strsep(&rest, ",");
+        lacks = lacks == NULL && !qp_listed(f[9], row) ? qp_text("lacks %s", row) : lacks;
+    }
+    return lacks;
+}
+
+// The owner's exception is for one result as it is: of this comparison, in this row, with this verdict and ratio. A later comparison needs its own.
+static const QpDirective* qp_excepted(const QpPlan* plan, const QpPull* pull, const QpLine* result)
+{
+    const QpDirective* found = NULL;
+    const char* const argument = qp_text("%s,%s,%s,%s", result->fields[1], result->fields[2], result->fields[3], result->fields[4]);
+    for (uint32_t i = 0; found == NULL && i < plan->directive_count; i += 1)
+    {
+        const QpDirective* const directive = &plan->directives[i];
+        found = directive->action == QP_EXCEPTION && directive->over == NULL && qp_is(directive->number, pull->number) && qp_is(directive->argument, argument) ? directive : NULL;
+    }
+    return found;
+}
+
+// What a program that this head changes has to show: one whole comparison of its profile, and in none that is about this head a result over the gate that
+// the owner hasn't accepted. So a second comparison doesn't hide a first one.
+static void qp_profile(const QpPlan* plan, QpPull* pull, const QpLine* measure)
+{
+    const char* const program = measure->fields[3];
+    const QpProfile* profile = NULL;
+    for (uint32_t i = 0; i < BUSTER_QP_COUNT(qp_profiles); i += 1)
+    {
+        profile = qp_is(qp_profiles[i].program, program) && qp_is(qp_profiles[i].name, measure->fields[4]) ? &qp_profiles[i] : profile;
+    }
+    const QpLine* whole = NULL;
+    char* lacks = NULL;
+    char* over = NULL;
+    char* accepted = qp_text("%s", "");
+    uint32_t others = 0u;
+    uint32_t at = 0u;
+    for (const QpLine* line = qp_next(plan, &at, QP_COMPARISON, NULL, NULL); profile != NULL && line != NULL; line = qp_next(plan, &at, QP_COMPARISON, NULL, NULL))
+    {
+        const bool about = qp_is(line->fields[2], program) && qp_timed_this(plan, pull, line);
+        others += qp_is(line->fields[2], program) && !about ? 1u : 0u;
+        uint32_t next = 0u;
+        for (const QpLine* result = qp_next(plan, &next, QP_RESULT, line->fields[1], NULL); about && result != NULL; result = qp_next(plan, &next, QP_RESULT, line->fields[1], NULL))
         {
-            wrong = qp_text("comparison %s is claimed for two heads, bases or results", line->fields[9]);
+            char* const* const f = result->fields;
+            const uint32_t limit = qp_is_noisy(program, f[2]) && qp_listed(line->fields[9], "together") ? BUSTER_QP_LIMIT_NOISY : BUSTER_QP_LIMIT;
+            const bool within = qp_is(f[3], "within") && qp_ratio(f[4]) <= limit;
+            const bool open = qp_is(f[3], "undecided") && !qp_is(line->fields[5], "finished");
+            const QpDirective* const exception = within || open ? NULL : qp_excepted(plan, pull, result);
+            if (exception != NULL)
+            {
+                accepted = qp_text("%s(%s %s with %s, accepted by the owner in directive %lu)", accepted, f[2], f[3], f[4], exception->id);
+            }
+            else if (!within && !open)
+            {
+                over = qp_text("%s %s is %s with %s in %s, and the limit is %u%%", program, f[2], f[3], f[4], f[1], (limit - 1000000u) / 10000u);
+            }
         }
-        else if (about && !within && exception == NULL)
+        if (about)
         {
-            wrong = qp_text("%s with %s in %s, and the limit is %u%%", line->fields[6], line->fields[7], line->fields[9], (limit - 1000000u) / 10000u);
-        }
-        else if (about)
-        {
-            good += 1u;
-            when = qp_time(line->fields[8]) > when ? qp_time(line->fields[8]) : when;
-            run = exception != NULL ? qp_text("%s(%s with %s, accepted by the owner in directive %lu)", line->fields[9], line->fields[6], line->fields[7], exception->id) : line->fields[9];
+            char* const missing = qp_lacks(plan, line, profile);
+            whole = missing == NULL ? line : whole;
+            lacks = missing != NULL ? qp_text("%s %s", line->fields[1], missing) : lacks;
         }
     }
-    if (wrong != NULL)
+    if (profile == NULL)
     {
-        qp_because(pull, QP_REFUSED, "9700x", qp_text("%s %s: %s", program, row, wrong));
+        qp_because(pull, QP_REFUSED, "9700x", qp_text("%s has no profile %s", program, measure->fields[4]));
     }
-    else if (good == 0u)
+    else if (!qp_is(profile->name, "full") && qp_is(measure->fields[5], "-"))
     {
-        qp_because(pull, QP_REFUSED, "9700x", qp_text("%s %s: no comparison of this head and base, or of the same programs (%u of others)", program, row, others));
+        qp_because(pull, QP_REFUSED, "9700x", qp_text("%s: nobody has said why the narrow profile %s is enough", program, profile->name));
+    }
+    else if (over != NULL)
+    {
+        qp_because(pull, QP_REFUSED, "9700x", over);
+    }
+    else if (whole == NULL)
+    {
+        qp_because(pull, QP_REFUSED, "9700x", qp_text("%s %s: no whole comparison of this head and base, or of the same programs (%s)", program, profile->name, lacks != NULL ? lacks : qp_text("%u of others", others)));
     }
     else
     {
-        qp_shown(pull, when, qp_text("%s/%s=%s", program, row, run));
+        qp_shown(pull, qp_time(whole->fields[10]), qp_text("%s/%s=%s%s", program, profile->name, whole->fields[1], accepted));
     }
 }
 
-// The comparisons on the 9700X. That none is needed has to be said, too.
+// The comparisons on the 9700X: one for each program whose code this head changes. That it changes none has to be said, too.
 static void qp_measurements(const QpPlan* plan, QpPull* pull)
 {
-    const QpLine* const none = qp_first(plan, QP_UNMEASURED, pull->number, pull->head);
-    uint32_t programs = 0u;
     uint32_t at = 0u;
-    for (const QpLine* line = qp_next(plan, &at, QP_MEASURE, pull->number, pull->head); line != NULL; line = qp_next(plan, &at, QP_MEASURE, pull->number, pull->head))
+    const QpLine* const changed = qp_next(plan, &at, QP_CHANGED, pull->number, pull->head);
+    const bool twice = qp_next(plan, &at, QP_CHANGED, pull->number, pull->head) != NULL;
+    if (changed == NULL || twice)
     {
-        const char* const program = line->fields[3];
-        const char* const list = qp_text(",%s,", line->fields[4]);
-        const bool driver = qp_is(program, "buster-cc") || qp_is(program, "buster-opt");
-        programs += 1u;
-        if (driver && (strstr(list, ",sqlite3,") == NULL || strstr(list, ",shell,") == NULL))
-        {
-            qp_because(pull, QP_REFUSED, "9700x", qp_text("%s: every sweep of it has sqlite3 and shell, and only %s is asked for", program, line->fields[4]));
-        }
-        char* rest = qp_text("%s", line->fields[4]);
-        uint32_t noisy = 0u;
+        qp_because(pull, QP_REFUSED, "9700x", changed == NULL ? qp_text("nobody has said which timed programs this head changes") : qp_text("it's said in two ways which timed programs this head changes"));
+    }
+    else
+    {
+        const char* const programs = changed->fields[3];
+        const bool none = qp_is(programs, "-");
+        char* rest = none ? NULL : qp_text("%s", programs);
         while (rest != NULL)
         {
-            const char* const row = strsep(&rest, ",");
-            noisy += qp_is_noisy(program, row) ? 1u : 0u;
-            qp_row(plan, pull, program, row);
+            const char* const program = strsep(&rest, ",");
+            const QpLine* measure = NULL;
+            uint32_t profiles = 0u;
+            at = 0u;
+            for (const QpLine* line = qp_next(plan, &at, QP_MEASURE, pull->number, pull->head); line != NULL; line = qp_next(plan, &at, QP_MEASURE, pull->number, pull->head))
+            {
+                const bool this_one = qp_is(line->fields[3], program);
+                measure = this_one ? line : measure;
+                profiles += this_one ? 1u : 0u;
+            }
+            if (profiles == 1u)
+            {
+                qp_profile(plan, pull, measure);
+            }
+            else
+            {
+                qp_because(pull, QP_REFUSED, "9700x", qp_text("%s changes, and %u profiles are named for its comparison", program, profiles));
+            }
         }
-        if (noisy >= BUSTER_QP_TOGETHER && strstr(list, ",together,") == NULL)
+        at = 0u;
+        for (const QpLine* line = qp_next(plan, &at, QP_MEASURE, pull->number, pull->head); line != NULL; line = qp_next(plan, &at, QP_MEASURE, pull->number, pull->head))
         {
-            qp_because(pull, QP_REFUSED, "9700x", qp_text("%s: %u noisy rows, and their result together isn't asked for", program, noisy));
+            if (none || !qp_listed(programs, line->fields[3]))
+            {
+                qp_because(pull, QP_REFUSED, "9700x", qp_text("%s has a profile and isn't said to change", line->fields[3]));
+            }
         }
-    }
-    if (none != NULL && programs != 0u)
-    {
-        qp_because(pull, QP_REFUSED, "9700x", qp_text("said to need a comparison and to need none"));
-    }
-    else if (none != NULL)
-    {
-        qp_shown(pull, 0, qp_text("9700x=none(%s: %s)", none->fields[3], none->fields[4]));
-    }
-    else if (programs == 0u)
-    {
-        qp_because(pull, QP_REFUSED, "9700x", qp_text("nobody has said for this head whether it needs a comparison"));
+        if (none)
+        {
+            qp_shown(pull, 0, qp_text("9700x=none(%s: %s)", changed->fields[4], changed->fields[5]));
+        }
     }
 }
 
@@ -1045,18 +1218,53 @@ static void qp_done_already(const QpPlan* plan, QpPull* pull)
     }
 }
 
-// How this head left the queue the last time. An older head's exit binds nothing: the new one has to show everything itself. One that
-// doesn't say which head it was could be this one.
+// What a failed candidate of this head needs before the next one: a diagnosis of that very event and run, from after it. Every failure of the head needs
+// its own, so what was retried stays known for as long as GitHub knows the events. Two failures that are called transient have different causes, or it's a loop.
+static void qp_failed(const QpPlan* plan, QpPull* pull, const QpLine* failure)
+{
+    const QpLine* diagnosis = NULL;
+    bool again = false;
+    uint32_t at = 0u;
+    for (const QpLine* line = qp_next(plan, &at, QP_RETRY, pull->number, pull->head); line != NULL; line = qp_next(plan, &at, QP_RETRY, pull->number, pull->head))
+    {
+        const bool of_this = qp_is(line->fields[3], failure->fields[6]) && qp_is(line->fields[4], failure->fields[8]) && qp_time(line->fields[7]) >= qp_time(failure->fields[5]);
+        diagnosis = of_this ? line : diagnosis;
+    }
+    at = 0u;
+    for (const QpLine* line = qp_next(plan, &at, QP_RETRY, pull->number, pull->head); diagnosis != NULL && line != NULL; line = qp_next(plan, &at, QP_RETRY, pull->number, pull->head))
+    {
+        again = again || (!qp_is(line->fields[3], failure->fields[6]) && qp_is(line->fields[5], "transient") && qp_is(diagnosis->fields[5], "transient") && qp_is(line->fields[6], diagnosis->fields[6]));
+    }
+    if (diagnosis == NULL)
+    {
+        qp_because(pull, QP_REFUSED, "candidate", qp_text("its candidate %s failed at %s (%s in run %s, event %s), and nobody has shown what that run failed over", failure->fields[7], failure->fields[5], failure->fields[3], failure->fields[8], failure->fields[6]));
+    }
+    else if (again)
+    {
+        qp_because(pull, QP_REFUSED, "candidate", qp_text("%s made two of its candidates fail: once more is a loop, so find out why", diagnosis->fields[6]));
+    }
+    else
+    {
+        qp_shown(pull, qp_time(diagnosis->fields[7]), qp_text("retry=%s(%s: %s)", diagnosis->fields[8], diagnosis->fields[5], diagnosis->fields[6]));
+    }
+}
+
+// How this head left the queue. An older head's exit binds nothing: the new one has to show everything itself. One that doesn't say which head it
+// was could be this one. All of its exits have to be here, by GitHub's own count.
 static void qp_exits(const QpPlan* plan, QpPull* pull)
 {
     const QpLine* last = NULL;
-    uint32_t failures = 0u;
+    uint32_t exits = 0u;
     uint32_t at = 0u;
     for (const QpLine* line = qp_next(plan, &at, QP_REMOVED, pull->number, NULL); line != NULL; line = qp_next(plan, &at, QP_REMOVED, pull->number, NULL))
     {
         const bool this_head = qp_is(line->fields[2], pull->head) || qp_is(line->fields[2], "-");
-        failures += this_head && qp_word(line->fields[3], "CI_FAILURE|CI_TIMEOUT") ? 1u : 0u;
+        exits += 1u;
         last = this_head && (last == NULL || qp_time(line->fields[5]) >= qp_time(last->fields[5])) ? line : last;
+        if (this_head && qp_word(line->fields[3], "CI_FAILURE|CI_TIMEOUT"))
+        {
+            qp_failed(plan, pull, line);
+        }
     }
     const int64_t left = last != NULL ? qp_time(last->fields[5]) : 0;
     int64_t resumed = 0;
@@ -1065,34 +1273,15 @@ static void qp_exits(const QpPlan* plan, QpPull* pull)
         const QpDirective* const directive = &plan->directives[i];
         resumed = directive->action == QP_RESUME && qp_is(directive->number, pull->number) ? directive->given : resumed;
     }
-    const QpLine* retry = NULL;
-    uint32_t transient = 0u;
-    at = 0u;
-    for (const QpLine* line = qp_next(plan, &at, QP_RETRY, pull->number, pull->head); line != NULL; line = qp_next(plan, &at, QP_RETRY, pull->number, pull->head))
+    if (exits != pull->exits)
     {
-        transient += qp_is(line->fields[4], "transient") ? 1u : 0u;
-        retry = qp_time(line->fields[5]) >= left ? line : retry;
+        qp_because(pull, QP_REFUSED, "candidate", qp_text("it left the queue %u times, and the facts have %u of them", pull->exits, exits));
     }
     if (last != NULL && qp_word(last->fields[3], "MERGE|ALREADY_MERGED"))
     {
         qp_because(pull, QP_REFUSED, "landed", qp_text("left the queue by landing, at %s", last->fields[5]));
     }
-    else if (last != NULL && qp_word(last->fields[3], "CI_FAILURE|CI_TIMEOUT"))
-    {
-        if (retry == NULL)
-        {
-            qp_because(pull, QP_REFUSED, "candidate", qp_text("this head's candidate failed at %s (%s), and nobody has shown since that it was something else", last->fields[5], last->fields[3]));
-        }
-        else if (transient > 1u)
-        {
-            qp_because(pull, QP_REFUSED, "candidate", qp_text("this head's candidates failed %u times, and more than one is called transient: find the cause", failures));
-        }
-        else
-        {
-            qp_shown(pull, qp_time(retry->fields[5]), qp_text("retry=%s(%s)", retry->fields[6], retry->fields[4]));
-        }
-    }
-    else if (last != NULL && !qp_is(last->fields[3], "MERGE_CONFLICT") && resumed < left)
+    else if (last != NULL && !qp_word(last->fields[3], "MERGE_CONFLICT|CI_FAILURE|CI_TIMEOUT") && resumed < left)
     {
         const bool manual = qp_is(last->fields[3], "MANUAL");
         qp_because(pull, QP_HELD, "taken-out", qp_text("%s by %s at %s: only the owner's `resume` or a new head puts it back", manual ? "taken out on purpose" : last->fields[3], last->fields[4], last->fields[5]));
@@ -1334,6 +1523,7 @@ static void qp_gather(QpPlan* plan)
                 .state = f[5],
                 .author = f[7],
                 .id = strtoul(f[1], NULL, 10),
+                .exits = (uint32_t)strtoul(f[8], NULL, 10),
                 .map = qp_is(f[6], "map"),
             };
             plan->pulls = qp_grow(plan->pulls, plan->pull_count, sizeof(QpPull));
@@ -1343,6 +1533,13 @@ static void qp_gather(QpPlan* plan)
         else if (line->kind == QP_QUEUED)
         {
             plan->queue_count += 1u;
+        }
+        for (uint32_t k = i + 1u; line->kind == QP_REMOVED && k < plan->facts.count; k += 1)
+        {
+            if (plan->facts.items[k].kind == QP_REMOVED && qp_is(plan->facts.items[k].fields[6], f[6]))
+            {
+                qp_fault(plan, qp_text("the event %s is told in two ways", f[6]));
+            }
         }
     }
     if (observed != 1u)

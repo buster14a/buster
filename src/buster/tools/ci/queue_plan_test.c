@@ -42,11 +42,17 @@ static char* qt_observed(void)
     return qp_text("observed\t1\t%s\t" BUSTER_QP_REPOSITORY "\t%s\tcomplete\n", qt_ago(1), qt_commit(0, 1));
 }
 
-static char* qt_ci(uint32_t number, uint32_t head, int64_t minutes, const char* conclusion)
+// One required check of a head, as it stands after run RUN's attempt.
+static char* qt_one(uint32_t number, uint32_t head, const char* name, int64_t minutes, const char* conclusion, const char* run)
 {
     const char* const commit = qt_commit(number, head);
-    char* const first = qp_text("check\t%u\t%s\tIntegration qualification\t" BUSTER_QP_WORKFLOW "\t%s\t%s\t%u01\n", number, commit, conclusion, qt_ago(minutes), number + head);
-    return qp_text("%scheck\t%u\t%s\tMeasurement storage policy\t" BUSTER_QP_WORKFLOW "\tsuccess\t%s\t%u01\n", first, number, commit, qt_ago(minutes), number + head);
+    return qp_text("check\t%u\t%s\t%s\t" BUSTER_QP_WORKFLOW "\t" BUSTER_QP_APP "\t%s\t%s\t%s\t77\t%s\t%s\n", number, commit, name, conclusion, qt_ago(minutes), run, qt_commit(0, 1), commit);
+}
+
+static char* qt_ci(uint32_t number, uint32_t head, int64_t minutes, const char* conclusion)
+{
+    const char* const run = qp_text("%u01.1", number + head);
+    return qt_join(qt_one(number, head, "Integration qualification", minutes, conclusion, run), qt_one(number, head, "Measurement storage policy", minutes, "success", run));
 }
 
 static char* qt_verdict(uint32_t number, uint32_t head, int64_t minutes, const char* verdict, const char* reviewer)
@@ -56,7 +62,7 @@ static char* qt_verdict(uint32_t number, uint32_t head, int64_t minutes, const c
 
 static char* qt_pr(uint32_t number, uint32_t head)
 {
-    return qp_text("pr\t%u\t%s\t%s\tmain\topen\t-\tauthor-%u\n", number, qt_commit(number, head), qt_commit(0, 1), number);
+    return qp_text("pr\t%u\t%s\t%s\tmain\topen\t-\tauthor-%u\t?\n", number, qt_commit(number, head), qt_commit(0, 1), number);
 }
 
 static char* qt_merged(uint32_t number, uint32_t head, const char* how)
@@ -64,25 +70,61 @@ static char* qt_merged(uint32_t number, uint32_t head, const char* how)
     return qp_text("merge\t%u\t%s\t%s\t%s\n", number, qt_commit(number, head), qt_commit(0, 1), how);
 }
 
+// It changes the code of no program that is timed.
+static char* qt_untimed(uint32_t number, uint32_t head)
+{
+    return qp_text("changed\t%u\t%s\t-\tpaths\tdocs\n", number, qt_commit(number, head));
+}
+
 // A pull request with this head that shows all it has to, the last of it so many minutes ago. It touches no program that is timed.
 static char* qt_ready(uint32_t number, uint32_t head, int64_t minutes)
 {
-    char* const none = qp_text("unmeasured\t%u\t%s\tpaths\tdocs\n", number, qt_commit(number, head));
-    return qp_text("%s%s%s%s%s", qt_pr(number, head), qt_ci(number, head, minutes + 3, "success"), qt_verdict(number, head, minutes, "CLEAR", "dot"), none, qt_merged(number, head, "clean"));
+    return qp_text("%s%s%s%s%s", qt_pr(number, head), qt_ci(number, head, minutes + 3, "success"), qt_verdict(number, head, minutes, "CLEAR", "dot"), qt_untimed(number, head), qt_merged(number, head, "clean"));
 }
 
-static char* qt_receipt(uint32_t number, uint32_t head, const char* program, const char* row, const char* verdict, const char* ratio, const char* run)
+// Comparison ID of a program, which timed this head against main, and its results: `ROW VERDICT RATIO` for each row, with commas.
+static char* qt_compared(uint32_t id, const char* program, const char* pair, const char* shape, const char* results)
 {
-    return qp_text("receipt\t%u\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", number, qt_commit(number, head), qt_commit(0, 1), program, row, verdict, ratio, qt_ago(5), run);
+    char* rows = qp_text("%s", "");
+    char* lines = qp_text("%s", "");
+    char* rest = qp_text("%s", results);
+    while (rest != NULL)
+    {
+        char* one = strsep(&rest, ",");
+        const char* const row = strsep(&one, " ");
+        const char* const verdict = strsep(&one, " ");
+        rows = qp_text("%s%s%s", rows, rows[0] != 0 ? "," : "", row);
+        lines = qp_text("%sresult\t%016x\t%s\t%s\t%s\n", lines, id, row, verdict, one);
+    }
+    return qp_text("comparison\t%016x\t%s\t%s\t%s\t%s\t%s\trecord-%u\n%s", id, program, pair, shape, rows, qt_ago(5), id, lines);
 }
 
-// The same for one that changes the compiler: a sweep of two corpora instead of the reason for none.
+#define BUSTER_QT_WHOLE "finished\t8\t4\t0/0"
+
+static char* qt_heads(uint32_t number, uint32_t head)
+{
+    return qp_text("%s\t%s", qt_commit(number, head), qt_commit(0, 1));
+}
+
+static char* qt_needs(uint32_t number, uint32_t head, const char* programs, const char* profiles)
+{
+    char* text = qp_text("changed\t%u\t%s\t%s\tpaths\tsource\n", number, qt_commit(number, head), programs);
+    char* rest = qp_text("%s", profiles);
+    while (rest != NULL)
+    {
+        char* one = strsep(&rest, ",");
+        const char* const program = strsep(&one, " ");
+        text = qp_text("%smeasure\t%u\t%s\t%s\t%s\t%s\n", text, number, qt_commit(number, head), program, one, qp_is(one, "full") ? "-" : "a small change");
+    }
+    return text;
+}
+
+// The same for one that changes the compiler: a sweep of two corpora instead of the word that none is needed.
 static char* qt_timed(uint32_t number, uint32_t head, int64_t minutes, const char* sqlite, const char* shell)
 {
-    const char* const run = qp_text("sweep-%u-%u", number, head);
-    char* const need = qp_text("measure\t%u\t%s\tbuster-cc\tsqlite3,shell\n", number, qt_commit(number, head));
-    char* const receipts = qt_join(qt_receipt(number, head, "buster-cc", "sqlite3", "within", sqlite, run), qt_receipt(number, head, "buster-cc", "shell", "within", shell, run));
-    return qp_text("%s%s%s%s%s%s", qt_pr(number, head), qt_ci(number, head, minutes + 3, "success"), qt_verdict(number, head, minutes, "CLEAR", "dot"), need, receipts, qt_merged(number, head, "clean"));
+    char* const need = qt_needs(number, head, "buster-cc", "buster-cc default");
+    char* const sweep = qt_compared(number * 16u + head, "buster-cc", qt_heads(number, head), BUSTER_QT_WHOLE, qp_text("sqlite3 within %s,shell within %s", sqlite, shell));
+    return qp_text("%s%s%s%s%s%s", qt_pr(number, head), qt_ci(number, head, minutes + 3, "success"), qt_verdict(number, head, minutes, "CLEAR", "dot"), need, sweep, qt_merged(number, head, "clean"));
 }
 
 static char* qt_pair(uint32_t a, uint32_t a_head, uint32_t b, uint32_t b_head, const char* how)
@@ -109,14 +151,21 @@ static char* qt_queued(uint32_t place, uint32_t number, uint32_t head, const cha
     return qp_text("queued\t%u\t%u\t%s\tcandidate-%u\t%s\t%s\n", place, number, qt_commit(number, head), number, qt_ago(20), state);
 }
 
-static char* qt_removed(uint32_t number, const char* head, const char* reason, int64_t minutes, const char* event)
+// This head left the queue: its candidate and run have the event's number.
+static char* qt_removed(uint32_t number, const char* head, const char* reason, int64_t minutes, uint32_t event)
 {
-    return qp_text("removed\t%u\t%s\t%s\tsomebody\t%s\t%s\n", number, head, reason, qt_ago(minutes), event);
+    return qp_text("removed\t%u\t%s\t%s\tsomebody\t%s\tevent-%u-%u\t%s\t%u.1\n", number, head, reason, qt_ago(minutes), number, event, qt_commit(number, 100 + event), 500 + event);
+}
+
+// What run RUN of event EVENT failed over.
+static char* qt_diagnosed(uint32_t number, uint32_t head, uint32_t event, uint32_t run, const char* kind, const char* cause, int64_t minutes)
+{
+    return qp_text("retry\t%u\t%s\tevent-%u-%u\t%u.1\t%s\t%s\t%s\tcomment\n", number, qt_commit(number, head), number, event, run, kind, cause, qt_ago(minutes));
 }
 
 static char* qt_landed(uint32_t number, uint32_t head, int64_t minutes)
 {
-    char* const closed = qp_text("pr\t%u\t%s\t%s\tmain\tclosed\t-\tauthor-%u\n", number, qt_commit(number, head), qt_commit(0, 1), number);
+    char* const closed = qp_text("pr\t%u\t%s\t%s\tmain\tclosed\t-\tauthor-%u\t0\n", number, qt_commit(number, head), qt_commit(0, 1), number);
     return qp_text("%slanded\t%u\t%s\t%s\n", closed, number, qt_commit(number, head), qt_ago(minutes));
 }
 
@@ -143,8 +192,37 @@ static char* qt_record(const QtDirective* directives, uint32_t count)
 
 // --- Running one ---
 
-static char* qt_run(const char* facts, const char* record, QpStatus* status)
+// The facts with their end, unless they have one, and with GitHub's own count of a pull request's exits where a `?` stands for it.
+static char* qt_ended(const char* facts)
 {
+    QpPlan plan = { .now = qt_now };
+    const size_t length = strlen(facts);
+    char* text = qp_text("%s", facts);
+    if (length != 0u && facts[length - 1u] == '\n')
+    {
+        qp_read_facts(&plan, facts, length);
+        text = qp_text("%s", "");
+        char* rest = qp_text("%.*s", (int)length - 1, facts);
+        while (rest != NULL)
+        {
+            char* const line = strsep(&rest, "\n");
+            char* const count = strstr(line, "\t?");
+            uint32_t exits = 0u;
+            for (uint32_t i = 0; count != NULL && i < plan.facts.count; i += 1)
+            {
+                const QpLine* const other = &plan.facts.items[i];
+                exits += other->kind == QP_REMOVED && strncmp(line + 3, qp_text("%s\t", other->fields[1]), strlen(other->fields[1]) + 1u) == 0 ? 1u : 0u;
+            }
+            text = count != NULL ? qp_text("%s%.*s\t%u\n", text, (int)(count - line), line, exits) : qp_text("%s%s\n", text, line);
+        }
+        text = qp_first(&plan, QP_END, NULL, NULL) == NULL ? qp_text("%send\t%u\n", text, plan.facts.count) : text;
+    }
+    return text;
+}
+
+static char* qt_run(const char* given, const char* record, QpStatus* status)
+{
+    const char* const facts = qt_ended(given);
     char* output = NULL;
     size_t length = 0u;
     FILE* const stream = open_memstream(&output, &length);
@@ -282,10 +360,27 @@ static void qt_aging(void)
     char* const twice = qp_text("%s%s%s%s", start, qt_ready(10, 1, step), qt_verdict(10, 1, 5, "CLEAR", "dot"), qt_ready(12, 1, 30));
     qt_case("cleared once more", twice, none, "admit 11 first; admit 10 next; admit 12 ordinary");
     char* const back = qp_text("%s%s%s%s%s", start, qt_ready(10, 1, step), qt_verdict(10, 1, 9, "BLOCKED", "dot"), qt_verdict(10, 1, 5, "CLEAR", "dot"), qt_ready(12, 1, 30));
+    // A BLOCKED of the head before that is resolved later than this one was cleared: only then is it ready.
+    char* const settled = qp_text("%s%s%s%sresolved\t10\tcomment-10-other-900\tdot\t%s\tc\n", start, qt_ready(10, 1, step), qt_verdict(10, 2, 900, "BLOCKED", "other"), qt_ready(12, 1, 30), qt_ago(5));
+    qt_case("a finding that was resolved last", settled, none, "admit 11 first; admit 12 ordinary; admit 10 ordinary");
     qt_case("cleared again after a refusal", back, none, "admit 11 first; admit 12 ordinary; admit 10 ordinary");
 }
 
-// Takes each line of a qualifying pull request away, then gives it to another head: it's never admitted, and always says why.
+// Makes a line of a pull request's facts one about its head before, and a result, which names no head, one of another comparison.
+static void qt_misplace(char* line, uint32_t number)
+{
+    char* const head = strstr(line, qt_commit(number, 1));
+    if (strncmp(line, "result\t", 7u) == 0)
+    {
+        line[7] = 'f';
+    }
+    else if (head != NULL)
+    {
+        memcpy(head, qt_commit(number, 2), 40u);
+    }
+}
+
+// Takes each line of a qualifying pull request away, then gives it to another head or comparison: it's never admitted, and always says why.
 static void qt_missing(void)
 {
     const char* const none = qt_record(NULL, 0);
@@ -307,11 +402,10 @@ static void qt_missing(void)
             for (uint32_t i = 0; i < line_count; i += 1)
             {
                 char* const line = strsep(&rest, "\n");
-                char* const head = strstr(line, qt_commit(10, 1));
                 taken = i == skip ? qp_text("%s", line) : taken;
-                if (i == skip && mode == 1u && head != NULL)
+                if (i == skip && mode == 1u)
                 {
-                    memcpy(head, qt_commit(10, 2), 40u);
+                    qt_misplace(line, 10);
                 }
                 changed = i == skip && mode == 0u ? changed : qp_text("%s%s\n", changed, line);
             }
@@ -320,7 +414,7 @@ static void qt_missing(void)
                 QpStatus status = QP_USAGE;
                 const char* const output = qt_run(changed, k == 0u ? none : qt_record(urgent, 1), &status);
                 const bool gone = skip == 1u && mode == 0u;
-                qt_check(status == QP_PLANNED && strstr(output, "\nadmit\t") == NULL && (gone || strstr(output, "\nrefused\t10\t") != NULL), qp_text("%s: %.70s", mode == 0u ? "without" : "of another head", taken), output);
+                qt_check(status == QP_PLANNED && strstr(output, "\nadmit\t") == NULL && (gone || strstr(output, "\nrefused\t10\t") != NULL), qp_text("%s: %.70s", mode == 0u ? "without" : "of another head or comparison", taken), output);
             }
         }
     }
@@ -331,23 +425,34 @@ static void qt_evidence(void)
     const char* const none = qt_record(NULL, 0);
     char* const start = qt_observed();
     char* const pr = qt_pr(10, 1);
-    char* const rest = qp_text("%sunmeasured\t10\t%s\tpaths\tdocs\n", qt_merged(10, 1, "clean"), qt_commit(10, 1));
+    char* const rest = qt_join(qt_merged(10, 1, "clean"), qt_untimed(10, 1));
     char* const clear = qt_verdict(10, 1, 30, "CLEAR", "dot");
     char* const green = qt_ci(10, 1, 40, "success");
     char* const base = qp_text("%s%s%s", start, pr, rest);
+    const char* const name = "Integration qualification";
     static const char* const conclusions[] = { "failure", "cancelled", "skipped", "timed_out", "neutral", "action_required", "stale", "startup_failure", "pending" };
     for (uint32_t i = 0; i < BUSTER_QP_COUNT(conclusions); i += 1)
     {
-        qt_case(qp_text("a check that ended as %s", conclusions[i]), qp_text("%s%s%s", base, clear, qt_ci(10, 1, 40, conclusions[i])), none, "refused 10 ci");
-        qt_case(qp_text("a green check, and later %s", conclusions[i]), qp_text("%s%s%s%s", base, clear, green, qt_ci(10, 1, 35, conclusions[i])), none, "refused 10 ci");
-        qt_case(qp_text("a green check and %s at once", conclusions[i]), qp_text("%s%s%scheck\t10\t%s\tIntegration qualification\t" BUSTER_QP_WORKFLOW "\t%s\t%s\t1101\n", base, clear, green, qt_commit(10, 1), conclusions[i], qt_ago(40)), none, "refused 10 ci");
-        qt_case(qp_text("a later run, %s before the green one ended", conclusions[i]), qp_text("%s%s%scheck\t10\t%s\tIntegration qualification\t" BUSTER_QP_WORKFLOW "\t%s\t%s\t1102\n", base, clear, green, qt_commit(10, 1), conclusions[i], qt_ago(50)), none, "refused 10 ci");
-        qt_case(qp_text("an older run that ends as %s after it", conclusions[i]), qp_text("%s%s%scheck\t10\t%s\tIntegration qualification\t" BUSTER_QP_WORKFLOW "\t%s\t%s\t1100\n", base, clear, green, qt_commit(10, 1), conclusions[i], qt_ago(5)), none, "admit 10 ordinary");
-        qt_case(qp_text("%s, and later green", conclusions[i]), qp_text("%s%s%s%s", base, clear, qt_ci(10, 1, 45, conclusions[i]), green), none, "admit 10 ordinary");
+        const char* const how = conclusions[i];
+        qt_case(qp_text("a check that ended as %s", how), qp_text("%s%s%s", base, clear, qt_ci(10, 1, 40, how)), none, "refused 10 ci");
+        qt_case(qp_text("a green check, and later %s", how), qp_text("%s%s%s%s", base, clear, green, qt_ci(10, 1, 35, how)), none, "refused 10 ci");
+        qt_case(qp_text("a green check and %s at once", how), qp_text("%s%s%s%s", base, clear, green, qt_one(10, 1, name, 40, how, "1101.1")), none, "refused 10 ci");
+        qt_case(qp_text("another attempt of the green run, %s", how), qp_text("%s%s%s%s", base, clear, green, qt_one(10, 1, name, 50, how, "1101.2")), none, "refused 10 ci");
+        qt_case(qp_text("the green attempt after one that was %s", how), qp_text("%s%s%s%s", base, clear, qt_ci(10, 1, 20, how), qt_one(10, 1, name, 30, "success", "1101.2")), none, "admit 10 ordinary");
+        qt_case(qp_text("a later run, %s before the green one ended", how), qp_text("%s%s%s%s", base, clear, green, qt_one(10, 1, name, 50, how, "1102.1")), none, "refused 10 ci");
+        qt_case(qp_text("an older run that ends as %s after it", how), qp_text("%s%s%s%s", base, clear, green, qt_one(10, 1, name, 5, how, "1100.3")), none, "admit 10 ordinary");
     }
-    char* const hotfix = qp_text("check\t10\t%s\tIntegration qualification\t.github/workflows/hotfix.yml\tsuccess\t%s\t9999\n", qt_commit(10, 1), qt_ago(2));
-    qt_case("the hotfix label's report is no test", qp_text("%s%s%s%s", base, clear, qt_ci(10, 1, 40, "failure"), hotfix), none, "refused 10 ci");
-    qt_case("and doesn't hide a real one", qp_text("%s%s%s%s", base, clear, green, hotfix), none, "admit 10 ordinary");
+    const char* const head = qt_commit(10, 1);
+    char* const hotfix = qp_text("check\t10\t%s\t%s\t.github/workflows/hotfix.yml\t" BUSTER_QP_APP "\tsuccess\t%s\t9999.1\t7\t%s\t%s\n", head, name, qt_ago(2), qt_commit(0, 1), head);
+    char* const app = qp_text("check\t10\t%s\t%s\t" BUSTER_QP_WORKFLOW "\t4711\tsuccess\t%s\t9999.1\t7\t%s\t%s\n", head, name, qt_ago(2), qt_commit(0, 1), head);
+    char* const merge = qp_text("check\t10\t%s\t%s\t" BUSTER_QP_WORKFLOW "\t" BUSTER_QP_APP "\tsuccess\t%s\t9999.1\t7\t%s\t%s\n", head, name, qt_ago(2), qt_commit(0, 1), qt_commit(10, 2));
+    char* const others[] = { hotfix, app, merge };
+    static const char* const what[] = { "the hotfix label's report", "another app's report of that name", "a run that tested the merge of another head" };
+    for (uint32_t i = 0; i < BUSTER_QP_COUNT(others); i += 1)
+    {
+        qt_case(qp_text("%s is no test", what[i]), qp_text("%s%s%s%s", base, clear, qt_ci(10, 1, 40, "failure"), others[i]), none, "refused 10 ci");
+        qt_case(qp_text("%s doesn't hide a real one", what[i]), qp_text("%s%s%s%s", base, clear, green, others[i]), none, "admit 10 ordinary");
+    }
     char* const checked = qt_join(base, green);
     qt_case("a green check of the head before", qp_text("%s%s%s", base, clear, qt_ci(10, 2, 40, "success")), none, "refused 10 ci; refused 10 ci");
     qt_case("its own author's verdict", qt_join(checked, qt_verdict(10, 1, 30, "CLEAR", "author-10")), none, "refused 10 review");
@@ -355,78 +460,144 @@ static void qt_evidence(void)
     qt_case("a verdict on the head before", qt_join(checked, qt_verdict(10, 2, 30, "CLEAR", "dot")), none, "refused 10 review");
     qt_case("CLEAR and then INCOMPLETE", qp_text("%s%s%s", checked, clear, qt_verdict(10, 1, 20, "INCOMPLETE", "dot")), none, "refused 10 review");
     qt_case("CLEAR and BLOCKED at once", qp_text("%s%s%s", checked, clear, qt_verdict(10, 1, 30, "BLOCKED", "dot")), none, "refused 10 review");
-    qt_case("BLOCKED by one and then CLEAR by another", qp_text("%s%s%s", checked, qt_verdict(10, 1, 40, "BLOCKED", "other"), clear), none, "refused 10 review");
-    qt_case("BLOCKED and then CLEAR by the same", qp_text("%s%s%s", checked, qt_verdict(10, 1, 40, "BLOCKED", "dot"), clear), none, "admit 10 ordinary");
     qt_case("INCOMPLETE by one and then CLEAR by another", qp_text("%s%s%s", checked, qt_verdict(10, 1, 40, "INCOMPLETE", "other"), clear), none, "admit 10 ordinary");
-    char* const qualified = qt_join(start, qp_text("%s%s%s", green, clear, qt_merged(10, 1, "clean")));
-    qt_case("a draft", qp_text("%spr\t10\t%s\t%s\tmain\tdraft\t-\ta\nunmeasured\t10\t%s\tpaths\tdocs\n", qualified, qt_commit(10, 1), qt_commit(0, 1), qt_commit(10, 1)), none, "refused 10 state");
-    qt_case("into another branch", qp_text("%spr\t10\t%s\t%s\tother\topen\t-\ta\nunmeasured\t10\t%s\tpaths\tdocs\n", qualified, qt_commit(10, 1), qt_commit(0, 1), qt_commit(10, 1)), none, "refused 10 state");
-    qt_case("a conflict with main", qp_text("%s%s", qt_join(start, qt_ready(10, 1, 30)), qt_merged(10, 1, "conflict")), none, "refused 10 main");
-    qt_case("merged with an older main", qp_text("%s%s%s%sunmeasured\t10\t%s\tpaths\tdocs\nmerge\t10\t%s\t%s\tclean\n", start, pr, green, clear, qt_commit(10, 1), qt_commit(10, 1), qt_commit(0, 9)), none, "refused 10 main");
+    // A BLOCKED stands until its own reviewer clears the pull request or somebody else has seen it resolved.
+    char* const block = qt_verdict(10, 1, 50, "BLOCKED", "other");
+    char* const before = qt_verdict(10, 2, 50, "BLOCKED", "other");
+    qt_case("BLOCKED by one and then CLEAR by another", qp_text("%s%s%s", checked, block, clear), none, "refused 10 review");
+    qt_case("with INCOMPLETE by the first one between", qp_text("%s%s%s%s", checked, block, qt_verdict(10, 1, 40, "INCOMPLETE", "other"), clear), none, "refused 10 review");
+    qt_case("BLOCKED on the head before", qp_text("%s%s%s", checked, before, clear), none, "refused 10 review");
+    qt_case("and INCOMPLETE by that reviewer on this one", qp_text("%s%s%s%s", checked, before, qt_verdict(10, 1, 40, "INCOMPLETE", "other"), clear), none, "refused 10 review");
+    qt_case("cleared by the first one before it blocked", qp_text("%s%s%s%s", checked, qt_verdict(10, 1, 60, "CLEAR", "other"), block, clear), none, "refused 10 review");
+    qt_case("BLOCKED and then CLEAR by the same", qp_text("%s%s%s", checked, qt_verdict(10, 1, 40, "BLOCKED", "dot"), clear), none, "admit 10 ordinary");
+    qt_case("BLOCKED on the head before, and CLEAR by the same", qp_text("%s%s%s", checked, qt_verdict(10, 2, 50, "BLOCKED", "dot"), clear), none, "admit 10 ordinary");
+    qt_case("cleared by the first one too", qp_text("%s%s%s%s", checked, before, qt_verdict(10, 1, 40, "CLEAR", "other"), clear), none, "admit 10 ordinary");
+    qt_case("somebody has seen the finding resolved", qp_text("%s%s%sresolved\t10\tcomment-10-other-50\tdot\t%s\tc\n", checked, before, clear, qt_ago(20)), none, "admit 10 ordinary");
+    qt_case("its author has", qp_text("%s%s%sresolved\t10\tcomment-10-other-50\tauthor-10\t%s\tc\n", checked, before, clear, qt_ago(20)), none, "refused 10 review");
+    qt_case("before it was found", qp_text("%s%s%sresolved\t10\tcomment-10-other-50\tdot\t%s\tc\n", checked, before, clear, qt_ago(60)), none, "refused 10 review");
+    qt_case("another finding was", qp_text("%s%s%sresolved\t10\tcomment-10-other-49\tdot\t%s\tc\n", checked, before, clear, qt_ago(20)), none, "refused 10 review");
+    char* const qualified = qp_text("%s%s%s%s%s", start, green, clear, qt_merged(10, 1, "clean"), qt_untimed(10, 1));
+    qt_case("a draft", qp_text("%spr\t10\t%s\t%s\tmain\tdraft\t-\ta\t0\n", qualified, head, qt_commit(0, 1)), none, "refused 10 state");
+    qt_case("into another branch", qp_text("%spr\t10\t%s\t%s\tother\topen\t-\ta\t0\n", qualified, head, qt_commit(0, 1)), none, "refused 10 state");
+    qt_case("a conflict with main", qp_text("%s%s%s", start, qt_ready(10, 1, 30), qt_merged(10, 1, "conflict")), none, "refused 10 main");
+    qt_case("merged with an older main", qp_text("%s%s%s%s%smerge\t10\t%s\t%s\tclean\n", start, pr, green, clear, qt_untimed(10, 1), head, qt_commit(0, 9)), none, "refused 10 main");
 }
 
-static void qt_receipts(void)
+#define BUSTER_QT_EIGHT(verdict) "sqlite3 " verdict ",shell within 1.0,lua33 within 1.0,musl1336 within 1.0,ctest220 within 1.0,raddbg within 1.0,radbin within 1.0,lnk within 1.0"
+
+static void qt_comparisons(void)
 {
     const char* const none = qt_record(NULL, 0);
-    char* const start = qt_observed();
-    char* const need = qp_text("measure\t10\t%s\tbuster-cc\tsqlite3,shell\n", qt_commit(10, 1));
-    char* const others = qp_text("%s%s%s%s%s%s", start, qt_pr(10, 1), qt_ci(10, 1, 40, "success"), qt_verdict(10, 1, 30, "CLEAR", "dot"), qt_merged(10, 1, "clean"), need);
-    char* const shell = qt_receipt(10, 1, "buster-cc", "shell", "within", "1.0000", "s");
-    char* const good = qt_receipt(10, 1, "buster-cc", "sqlite3", "within", "1.0100", "s");
-    char* const over = qt_receipt(10, 1, "buster-cc", "sqlite3", "within", "1.0101", "s");
-    qt_case("exactly 1% is within the gate", qp_text("%s%s%s", others, shell, good), none, "admit 10 ordinary");
-    qt_case("a ten-thousandth over it isn't", qp_text("%s%s%s", others, shell, over), none, "refused 10 9700x");
+    char* const bare = qp_text("%s%s%s%s%s", qt_observed(), qt_pr(10, 1), qt_ci(10, 1, 40, "success"), qt_verdict(10, 1, 30, "CLEAR", "dot"), qt_merged(10, 1, "clean"));
+    char* const small = qt_join(bare, qt_needs(10, 1, "buster-cc", "buster-cc default"));
+    const char* const heads = qt_heads(10, 1);
+    const char* const cc = "buster-cc";
+    qt_case("exactly 1% is within the gate", qt_join(small, qt_compared(1, cc, heads, BUSTER_QT_WHOLE, "sqlite3 within 1.0100,shell within 0.9")), none, "admit 10 ordinary");
+    qt_case("a ten-thousandth over it isn't", qt_join(small, qt_compared(1, cc, heads, BUSTER_QT_WHOLE, "sqlite3 within 1.0101,shell within 1.0")), none, "refused 10 9700x");
     static const char* const verdicts[] = { "over", "undecided", "fault" };
     for (uint32_t i = 0; i < BUSTER_QP_COUNT(verdicts); i += 1)
     {
-        qt_case(qp_text("a report that says %s, whatever the ratio", verdicts[i]), qp_text("%s%s%s", others, shell, qt_receipt(10, 1, "buster-cc", "sqlite3", verdicts[i], "1.0000", "s")), none, "refused 10 9700x");
+        qt_case(qp_text("a report that says %s, whatever the ratio", verdicts[i]), qt_join(small, qt_compared(1, cc, heads, BUSTER_QT_WHOLE, qp_text("sqlite3 %s 1.0,shell within 1.0", verdicts[i]))), none, "refused 10 9700x");
     }
-    qt_case("a second sweep doesn't hide the first one", qp_text("%s%s%s%s", others, shell, over, qt_receipt(10, 1, "buster-cc", "sqlite3", "within", "1.0010", "s2")), none, "refused 10 9700x");
-    qt_case("one comparison with two results", qp_text("%s%s%s%s", others, shell, good, qt_receipt(10, 1, "buster-cc", "sqlite3", "within", "1.0010", "s")), none, "refused 10 9700x");
-    char* const copied = qp_text("receipt\t11\t%s\t%s\tbuster-cc\tsqlite3\twithin\t1.0100\t%s\ts\n", qt_commit(11, 1), qt_commit(0, 1), qt_ago(5));
-    qt_case("one comparison for two heads", qp_text("%s%s%s%s", others, shell, good, copied), none, "refused 10 9700x; refused 10 9700x");
-    char* const old_base = qp_text("receipt\t10\t%s\t%s\tbuster-cc\tsqlite3\twithin\t1.0000\t%s\ts\n", qt_commit(10, 1), qt_commit(0, 7), qt_ago(5));
-    qt_case("a comparison with another base", qp_text("%s%s%s", others, qt_receipt(10, 1, "buster-cc", "shell", "within", "1.0000", "t"), old_base), none, "refused 10 9700x");
-    qt_case("too few corpora", qp_text("%s%s%s%s%smeasure\t10\t%s\tbuster-opt\tlua33\n%s", start, qt_pr(10, 1), qt_ci(10, 1, 40, "success"), qt_verdict(10, 1, 30, "CLEAR", "dot"), qt_merged(10, 1, "clean"), qt_commit(10, 1), qt_receipt(10, 1, "buster-opt", "lua33", "within", "1.0000", "s")), none, "refused 10 9700x");
-    qt_case("said to need one and none", qp_text("%s%s%sunmeasured\t10\t%s\tpaths\tdocs\n", others, shell, good, qt_commit(10, 1)), none, "refused 10 9700x");
-    // The head has moved, and the two programs are byte for byte those that were timed. Or one of them isn't.
-    char* const hash = qp_text("%064x", 1);
-    char* const other_hash = qp_text("%064x", 2);
-    char* const before = qt_join(qt_receipt(10, 2, "buster-cc", "shell", "within", "1.0000", "s"), qt_receipt(10, 2, "buster-cc", "sqlite3", "within", "1.0000", "s"));
-    qt_case("timed at the head before", qt_join(others, before), none, "refused 10 9700x; refused 10 9700x");
-    qt_case("the same two programs", qp_text("%s%ssame\t10\t%s\tbuster-cc\t%s\t%s\t%s\t%s\t%s\n", others, before, qt_commit(10, 1), qt_commit(10, 2), hash, other_hash, hash, other_hash), none, "admit 10 ordinary");
-    qt_case("another program than the timed one", qp_text("%s%ssame\t10\t%s\tbuster-cc\t%s\t%s\t%s\t%s\t%s\n", others, before, qt_commit(10, 1), qt_commit(10, 2), hash, other_hash, hash, hash), none, "refused 10 9700x; refused 10 9700x");
-    qt_case("the same optimizer says nothing of the compiler", qp_text("%s%ssame\t10\t%s\tbuster-opt\t%s\t%s\t%s\t%s\t%s\n", others, before, qt_commit(10, 1), qt_commit(10, 2), hash, hash, hash, hash), none, "refused 10 9700x; refused 10 9700x");
-    // The owner's exceptions: one row of one program of one head.
-    const char* const scope = qp_text("%s,buster-cc,sqlite3", qt_commit(10, 1));
-    const QtDirective accepted[] = { { 4, "exception", "10", scope, 0 } };
-    qt_case("a row that the owner has accepted", qp_text("%s%s%s", others, shell, over), qt_record(accepted, 1), "admit 10 ordinary");
-    qt_case("not another row", qp_text("%s%s%s", others, good, qt_receipt(10, 1, "buster-cc", "shell", "within", "1.0101", "s")), qt_record(accepted, 1), "refused 10 9700x");
-    qt_case("nor one that nobody has timed", qt_join(others, shell), qt_record(accepted, 1), "refused 10 9700x");
-    const QtDirective elsewhere[] = { { 4, "exception", "10", qp_text("%s,buster-cc,sqlite3", qt_commit(10, 2)), 0 }, { 4, "exception", "11", scope, 0 } };
-    qt_case("nor another head or pull request", qp_text("%s%s%s", others, shell, over), qt_record(elsewhere, 2), "refused 10 9700x");
-    const QtDirective taken_back[] = { { 4, "exception", "10", scope, 0 }, { 3, "withdraw", "-", "1", 0 } };
-    qt_case("nor after it was withdrawn", qp_text("%s%s%s", others, shell, over), qt_record(taken_back, 2), "refused 10 9700x");
-    // The linker's noisy rows have 2% each, and together 1%. A row has the limit that the planner knows for it, and no other.
-    char* const linker = qp_text("%s%s%s%s%s", start, qt_pr(10, 1), qt_ci(10, 1, 40, "success"), qt_verdict(10, 1, 30, "CLEAR", "dot"), qt_merged(10, 1, "clean"));
-    char* const two = qp_text("%smeasure\t10\t%s\tbuster-ld\thello_pie-one,letter-synth_o\n", linker, qt_commit(10, 1));
-    char* const quiet = qt_receipt(10, 1, "buster-ld", "hello_pie-one", "within", "1.0100", "l");
-    qt_case("a noisy row of the linker", qp_text("%s%s%s", two, quiet, qt_receipt(10, 1, "buster-ld", "letter-synth_o", "within", "1.0200", "l")), none, "admit 10 ordinary");
-    qt_case("one over 2%", qp_text("%s%s%s", two, quiet, qt_receipt(10, 1, "buster-ld", "letter-synth_o", "within", "1.0201", "l")), none, "refused 10 9700x");
-    qt_case("an undecided one", qp_text("%s%s%s", two, quiet, qt_receipt(10, 1, "buster-ld", "letter-synth_o", "undecided", "1.0000", "l")), none, "refused 10 9700x");
-    qt_case("another row at 2%", qp_text("%s%s%s", two, qt_receipt(10, 1, "buster-ld", "hello_pie-one", "within", "1.0200", "l"), qt_receipt(10, 1, "buster-ld", "letter-synth_o", "within", "1.0000", "l")), none, "refused 10 9700x");
-    char* all = qp_text("%s", "");
-    char* rows = qp_text("%s", "");
-    for (uint32_t i = 0; i < BUSTER_QP_COUNT(qp_noisy); i += 1)
+    char* const good = qt_compared(1, cc, heads, BUSTER_QT_WHOLE, "sqlite3 within 1.0,shell within 1.0");
+    // Both drivers with all eight corpora: nothing less stands for it.
+    char* const large = qt_join(bare, qt_needs(10, 1, "buster-cc,buster-opt", "buster-cc full,buster-opt full"));
+    char* const cc_all = qt_compared(2, cc, heads, BUSTER_QT_WHOLE, BUSTER_QT_EIGHT("within 1.0"));
+    char* const opt_all = qt_compared(3, "buster-opt", heads, BUSTER_QT_WHOLE, BUSTER_QT_EIGHT("within 1.0"));
+    qt_case("both drivers in full", qp_text("%s%s%s", large, cc_all, opt_all), none, "admit 10 ordinary");
+    qt_case("without the optimizer's", qt_join(large, cc_all), none, "refused 10 9700x");
+    qt_case("with two corpora for the compiler", qp_text("%s%s%s", large, good, opt_all), none, "refused 10 9700x");
+    char* const three = qt_compared(4, cc, heads, BUSTER_QT_WHOLE, "sqlite3 within 1.0,shell within 1.0,lua33 within 1.0,musl1336 within 1.0");
+    char* const four = qt_compared(5, cc, heads, BUSTER_QT_WHOLE, "ctest220 within 1.0,raddbg within 1.0,radbin within 1.0,lnk within 1.0");
+    qt_case("put together from two halves", qp_text("%s%s%s%s", large, three, four, opt_all), none, "refused 10 9700x");
+    qt_case("a profile for one of the two programs that change", qp_text("%schanged\t10\t%s\tbuster-cc,buster-opt\tpaths\tx\nmeasure\t10\t%s\tbuster-cc\tfull\t-\n%s%s", bare, qt_commit(10, 1), qt_commit(10, 1), cc_all, opt_all), none, "refused 10 9700x");
+    qt_case("a profile for one that doesn't change", qp_text("%s%s%s", bare, qt_needs(10, 1, "buster-cc", "buster-cc full,buster-opt full"), cc_all), none, "refused 10 9700x");
+    qt_case("two profiles for one program", qp_text("%s%s%s", bare, qt_needs(10, 1, "buster-cc", "buster-cc full,buster-cc default"), cc_all), none, "refused 10 9700x");
+    qt_case("a profile that nobody knows", qp_text("%s%s%s", bare, qt_needs(10, 1, "buster-cc", "buster-cc quick"), cc_all), none, "refused 10 9700x");
+    qt_case("a program that nobody knows", qp_text("%schanged\t10\t%s\tbuster-new\tpaths\tx\n", bare, qt_commit(10, 1)), none, "refused 10 9700x");
+    qt_case("a narrow profile without its reason", qp_text("%schanged\t10\t%s\tbuster-cc\tpaths\tx\nmeasure\t10\t%s\tbuster-cc\tdefault\t-\n%s", bare, qt_commit(10, 1), qt_commit(10, 1), good), none, "refused 10 9700x");
+    qt_case("a larger comparison than the profile's", qt_join(small, cc_all), none, "admit 10 ordinary");
+    qt_case("and what is over there counts", qt_join(small, qt_compared(2, cc, heads, BUSTER_QT_WHOLE, "sqlite3 within 1.0,shell within 1.0,lnk over 1.02")), none, "refused 10 9700x");
+    qt_case("said to change something and nothing", qp_text("%s%s%s", small, qt_untimed(10, 1), good), none, "refused 10 9700x");
+    qt_case("said to change one program and two", qp_text("%s%schanged\t10\t%s\tbuster-cc,buster-opt\tpaths\tsource\n", small, good, qt_commit(10, 1)), none, "refused 10 9700x");
+    // One run with one manifest, whole.
+    static const char* const parts[] = { "unfinished\t8\t4\t0/0", "void\t8\t4\t0/0", "finished\t7\t4\t0/0", "finished\t8\t2\t0/0", "finished\t8\t4\t1/2" };
+    for (uint32_t i = 0; i < BUSTER_QP_COUNT(parts); i += 1)
     {
-        rows = qp_text("%s%s%s", rows, i != 0u ? "," : "", qp_noisy[i]);
-        all = qt_join(all, qt_receipt(10, 1, "buster-ld", qp_noisy[i], "within", "1.0150", "l"));
+        qt_case(qp_text("a comparison that is %s", parts[i]), qt_join(small, qt_compared(1, cc, heads, parts[i], "sqlite3 within 1.0,shell within 1.0")), none, "refused 10 9700x");
     }
-    qt_case("all noisy rows without their mean", qp_text("%s%smeasure\t10\t%s\tbuster-ld\t%s\n", linker, all, qt_commit(10, 1), rows), none, "refused 10 9700x");
-    char* const whole = qp_text("%s%smeasure\t10\t%s\tbuster-ld\t%s,together\n", linker, all, qt_commit(10, 1), rows);
-    qt_case("asked for, and not there", whole, none, "refused 10 9700x");
-    qt_case("over 1% together", qt_join(whole, qt_receipt(10, 1, "buster-ld", "together", "within", "1.0101", "l")), none, "refused 10 9700x");
-    qt_case("within it", qt_join(whole, qt_receipt(10, 1, "buster-ld", "together", "within", "1.0100", "l")), none, "admit 10 ordinary");
+    qt_case("one with its retests", qt_join(small, qt_compared(1, cc, heads, "finished\t8\t4\t2/2", "sqlite3 within 1.0,shell within 1.0")), none, "admit 10 ordinary");
+    qt_case("a result too many", qp_text("%s%sresult\t%016x\tlua33\twithin\t1.0\n", small, good, 1), none, "refused 10 9700x");
+    qt_case("a row with two results", qp_text("%s%sresult\t%016x\tshell\twithin\t1.001\n", small, good, 1), none, "refused 10 9700x");
+    qt_case("a row without one", qp_text("%scomparison\t%016x\tbuster-cc\t%s\t" BUSTER_QT_WHOLE "\tsqlite3,shell\t%s\tr\nresult\t%016x\tshell\twithin\t1.0\n", small, 1, heads, qt_ago(5), 1), none, "refused 10 9700x");
+    qt_case("a row with two results and one without", qp_text("%scomparison\t%016x\tbuster-cc\t%s\t" BUSTER_QT_WHOLE "\tsqlite3,shell\t%s\tr\nresult\t%016x\tshell\twithin\t1.0\nresult\t%016x\tshell\twithin\t1.001\n", small, 1, heads, qt_ago(5), 1, 1), none, "refused 10 9700x");
+    qt_case("an unfinished one that is over already", qp_text("%s%s%s", small, good, qt_compared(2, cc, heads, "unfinished\t8\t4\t0/0", "sqlite3 over 1.02,shell undecided 1.0")), none, "refused 10 9700x");
+    qt_case("an unfinished one beside a whole one", qp_text("%s%s%s", small, good, qt_compared(2, cc, heads, "unfinished\t8\t4\t0/0", "sqlite3 undecided 1.0,shell undecided 1.0")), none, "admit 10 ordinary");
+    qt_case("a second sweep doesn't hide the first one", qp_text("%s%s%s", small, good, qt_compared(2, cc, heads, BUSTER_QT_WHOLE, "sqlite3 over 1.0101,shell within 1.0")), none, "refused 10 9700x");
+    qt_case("one comparison for two heads", qp_text("%s%scomparison\t%016x\tbuster-cc\t%s\t" BUSTER_QT_WHOLE "\tsqlite3,shell\t%s\tr\n", small, good, 1, qt_heads(11, 1), qt_ago(5)), none, "refused 10 9700x");
+    qt_case("another base", qt_join(small, qt_compared(1, cc, qp_text("%s\t%s", qt_commit(10, 1), qt_commit(0, 7)), BUSTER_QT_WHOLE, "sqlite3 within 1.0,shell within 1.0")), none, "refused 10 9700x");
+    // The head has moved, and the two programs are byte for byte those that were timed. Or one of them isn't.
+    const char* const hash = qp_text("%064x", 1);
+    const char* const other = qp_text("%064x", 2);
+    char* const old = qt_join(small, qt_compared(1, cc, qt_heads(10, 2), BUSTER_QT_WHOLE, "sqlite3 within 1.0,shell within 1.0"));
+    const char* const same = qp_text("%ssame\t10\t%s", old, qt_commit(10, 1));
+    qt_case("timed at the head before", old, none, "refused 10 9700x");
+    qt_case("the same two programs", qp_text("%s\tbuster-cc\t%016x\t%s\t%s\t%s\t%s\n", same, 1, hash, other, hash, other), none, "admit 10 ordinary");
+    qt_case("another program than the timed one", qp_text("%s\tbuster-cc\t%016x\t%s\t%s\t%s\t%s\n", same, 1, hash, other, hash, hash), none, "refused 10 9700x");
+    qt_case("another base program", qp_text("%s\tbuster-cc\t%016x\t%s\t%s\t%s\t%s\n", same, 1, hash, other, other, other), none, "refused 10 9700x");
+    qt_case("the same optimizer says nothing of the compiler", qp_text("%s\tbuster-opt\t%016x\t%s\t%s\t%s\t%s\n", same, 1, hash, hash, hash, hash), none, "refused 10 9700x");
+    qt_case("nor does another comparison", qp_text("%s\tbuster-cc\t%016x\t%s\t%s\t%s\t%s\n", same, 2, hash, other, hash, other), none, "refused 10 9700x");
+    // The owner's exception: one result of one comparison, as it is.
+    char* const over = qt_join(small, qt_compared(1, cc, heads, BUSTER_QT_WHOLE, "sqlite3 over 1.0130,shell within 1.0"));
+    const QtDirective accepted[] = { { 4, "exception", "10", qp_text("%016x,sqlite3,over,1.0130", 1), 0 } };
+    const char* const record = qt_record(accepted, 1);
+    qt_case("a result that the owner has accepted", over, record, "admit 10 ordinary");
+    qt_case("another ratio", qt_join(small, qt_compared(1, cc, heads, BUSTER_QT_WHOLE, "sqlite3 over 1.0131,shell within 1.0")), record, "refused 10 9700x");
+    qt_case("another verdict", qt_join(small, qt_compared(1, cc, heads, BUSTER_QT_WHOLE, "sqlite3 undecided 1.0130,shell within 1.0")), record, "refused 10 9700x");
+    qt_case("a fault", qt_join(small, qt_compared(1, cc, heads, BUSTER_QT_WHOLE, "sqlite3 fault 1.0130,shell within 1.0")), record, "refused 10 9700x");
+    qt_case("another row", qt_join(small, qt_compared(1, cc, heads, BUSTER_QT_WHOLE, "sqlite3 over 1.0130,shell over 1.0130")), record, "refused 10 9700x");
+    qt_case("a later comparison", qp_text("%s%s", over, qt_compared(2, cc, heads, BUSTER_QT_WHOLE, "sqlite3 over 1.0130,shell within 1.0")), record, "refused 10 9700x");
+    qt_case("of the next head", qp_text("%s%s%s%s%s%s%s", qt_observed(), qt_pr(10, 2), qt_ci(10, 2, 40, "success"), qt_verdict(10, 2, 30, "CLEAR", "dot"), qt_merged(10, 2, "clean"), qt_needs(10, 2, "buster-cc", "buster-cc default"), qt_compared(1, cc, heads, BUSTER_QT_WHOLE, "sqlite3 over 1.0130,shell within 1.0")), record, "refused 10 9700x");
+    qt_case("an unfinished comparison", qt_join(small, qt_compared(1, cc, heads, "unfinished\t8\t4\t0/1", "sqlite3 over 1.0130,shell within 1.0")), record, "refused 10 9700x");
+    qt_case("no comparison", small, record, "refused 10 9700x");
+    const QtDirective wrong_one[] = { { 4, "exception", "11", accepted[0].argument, 0 } };
+    qt_case("another pull request's exception", over, qt_record(wrong_one, 1), "refused 10 9700x");
+    const QtDirective taken_back[] = { accepted[0], { 3, "withdraw", "-", "1", 0 } };
+    qt_case("a withdrawn one", over, qt_record(taken_back, 2), "refused 10 9700x");
+    const QtDirective urgent[] = { { 4, "prioritize", "10", "-", 0 }, { 3, "resume", "10", "-", 0 } };
+    qt_case("a priority and a resume are no exception", over, qt_record(urgent, 2), "refused 10 9700x");
+    // The linker's noisy rows have 2% each, and together 1%. A row has the limit that the planner knows for it, and no other.
+    char* full = qp_text("%s", "");
+    char* links = qp_text("%s", "");
+    char* rest = qp_text("%s", qp_profiles[BUSTER_QP_COUNT(qp_profiles) - 1u].rows);
+    while (rest != NULL)
+    {
+        const char* const row = strsep(&rest, ",");
+        const char* const one = qp_text("%s%s within %s", full[0] != 0 ? "," : "", row, qp_is_noisy("buster-ld", row) ? "1.0200" : "1.0100");
+        links = qp_listed(BUSTER_QP_LINKS, row) ? qp_text("%s%s%s within 1.0100", links, links[0] != 0 ? "," : "", row) : links;
+        full = qt_join(full, one);
+    }
+    const char* const ld = "finished\t4\t2\t0/0";
+    char* const linker = qt_join(bare, qt_needs(10, 1, "buster-ld", "buster-ld full"));
+    char* const no_relinks = qt_join(bare, qt_needs(10, 1, "buster-ld", "buster-ld links"));
+    qt_case("the linker's rows at their limits", qt_join(linker, qt_compared(1, "buster-ld", heads, ld, full)), none, "admit 10 ordinary");
+    qt_case("its links alone, for one that needs no more", qt_join(no_relinks, qt_compared(1, "buster-ld", heads, ld, links)), none, "admit 10 ordinary");
+    // Without the mean of all 18 a noisy row has the limit of any other.
+    char* const loose = qp_text("%s", links);
+    memcpy(strstr(loose, "synth_o-default within ") + strlen("synth_o-default within "), "1.0101", 6u);
+    qt_case("a noisy link without the mean, over 1%", qt_join(no_relinks, qt_compared(1, "buster-ld", heads, ld, loose)), none, "refused 10 9700x");
+    qt_case("its links alone, for one that needs all", qt_join(linker, qt_compared(1, "buster-ld", heads, ld, links)), none, "refused 10 9700x");
+    char* const mean = strstr(full, ",together");
+    qt_case("no mean of the noisy rows", qt_join(linker, qt_compared(1, "buster-ld", heads, ld, qp_text("%.*s", (int)(mean - full), full))), none, "refused 10 9700x");
+    qt_case("their mean over 1%", qt_join(linker, qt_compared(1, "buster-ld", heads, ld, qp_text("%.*s,together within 1.0101", (int)(mean - full), full))), none, "refused 10 9700x");
+    qt_case("a sweep's placements", qt_join(linker, qt_compared(1, "buster-ld", heads, BUSTER_QT_WHOLE, full)), none, "refused 10 9700x");
+    for (uint32_t i = 0; i < 2u; i += 1)
+    {
+        const char* const row = i == 0u ? "letter-synth_o within 1.0200" : "hello_pie-one within 1.0100";
+        char* const worse = qp_text("%s", full);
+        memcpy(strstr(worse, row) + strlen(row) - 6u, i == 0u ? "1.0201" : "1.0101", 6u);
+        qt_case(qp_text("a ten-thousandth more than %s", row), qt_join(linker, qt_compared(1, "buster-ld", heads, ld, worse)), none, "refused 10 9700x");
+    }
 }
 
 static void qt_stacks(void)
@@ -436,7 +607,7 @@ static void qt_stacks(void)
     char* const start = qt_join(qt_observed(), qt_apart(all, BUSTER_QP_COUNT(all)));
     char* const two = qp_text("%s%s", qt_ready(10, 1, 30), qt_ready(11, 1, 60));
     // A pull request that is more urgent and doesn't qualify keeps nobody.
-    char* const red = qp_text("%s%s%s%sunmeasured\t12\t%s\tpaths\tdocs\ntask\t12\tbreakage\trun\t100\n", qt_pr(12, 1), qt_ci(12, 1, 9, "failure"), qt_verdict(12, 1, 9, "CLEAR", "dot"), qt_merged(12, 1, "clean"), qt_commit(12, 1));
+    char* const red = qp_text("%s%s%s%s%stask\t12\tbreakage\trun\t100\n", qt_pr(12, 1), qt_ci(12, 1, 9, "failure"), qt_verdict(12, 1, 9, "CLEAR", "dot"), qt_merged(12, 1, "clean"), qt_untimed(12, 1));
     const QtDirective urgent[] = { { 5, "prioritize", "12", "-", 0 } };
     qt_case("an urgent one that doesn't qualify", qp_text("%s%s%s", start, two, red), none, "admit 11 ordinary; admit 10 ordinary; refused 12 ci");
     qt_case("also with the owner's priority", qp_text("%s%s%s", start, two, red), qt_record(urgent, 1), "admit 11 ordinary; admit 10 ordinary; refused 12 ci");
@@ -463,7 +634,7 @@ static void qt_stacks(void)
     qt_case("the head has an older head of it", qp_text("%scontains\t10\t%s\t%s\n", upper, qt_commit(10, 1), qt_commit(11, 2)), none, "wait 10 after");
     qt_case("the head has what landed", qp_text("%scontains\t10\t%s\t%s\n", upper, qt_commit(10, 1), qt_commit(11, 1)), none, "admit 10 ordinary");
     qt_case("an older head had it", qp_text("%scontains\t10\t%s\t%s\n", upper, qt_commit(10, 2), qt_commit(11, 1)), none, "wait 10 after");
-    char* const closed = qp_text("pr\t11\t%s\t%s\tmain\tclosed\t-\ta\n", qt_commit(11, 1), qt_commit(0, 1));
+    char* const closed = qp_text("pr\t11\t%s\t%s\tmain\tclosed\t-\ta\t0\n", qt_commit(11, 1), qt_commit(0, 1));
     qt_case("its lower half was closed", qp_text("%s%s%s%s", start, qt_ready(10, 1, 30), stack, closed), none, "wait 10 after; refused 11 state; refused 11 ci; refused 11 ci; refused 11 review; refused 11 9700x; refused 11 main");
     const QtDirective after[] = { { 9, "after", "10", "11", 0 } };
     qt_case("the owner's order of two", qp_text("%s%s", start, two), qt_record(after, 1), "admit 11 ordinary; wait 10 after");
@@ -471,7 +642,7 @@ static void qt_stacks(void)
     const QtDirective no_more[] = { { 9, "after", "10", "11", 0 }, { 8, "withdraw", "-", "1", 0 } };
     qt_case("until the owner withdraws it", qp_text("%s%s", start, two), qt_record(no_more, 2), "admit 11 ordinary; admit 10 ordinary");
     // A change of the restructuring's map: its evidence is for one main and one tree, so its candidate starts from exactly that main.
-    char* const moved = qp_text("pr\t10\t%s\t%s\tmain\topen\tmap\ta\n%s%s%sunmeasured\t10\t%s\tsame-code\treceipt\n", qt_commit(10, 1), qt_commit(0, 1), qt_ci(10, 1, 70, "success"), qt_verdict(10, 1, 70, "CLEAR", "dot"), qt_merged(10, 1, "clean"), qt_commit(10, 1));
+    char* const moved = qp_text("pr\t10\t%s\t%s\tmain\topen\tmap\ta\t0\n%s%s%schanged\t10\t%s\t-\tsame-code\treceipt\n", qt_commit(10, 1), qt_commit(0, 1), qt_ci(10, 1, 70, "success"), qt_verdict(10, 1, 70, "CLEAR", "dot"), qt_merged(10, 1, "clean"), qt_commit(10, 1));
     char* const shown = qp_text("%smeasured\t10\t%s\t%s\t%s\t%s\n", moved, qt_commit(10, 1), qt_commit(0, 1), qt_commit(9, 9), qt_commit(9, 9));
     qt_case("no measured base", qt_join(start, moved), none, "refused 10 measured-base");
     qt_case("a measured base, alone", qt_join(start, shown), none, "admit 10 ordinary");
@@ -514,7 +685,7 @@ static void qt_holds(void)
     const QtDirective priority[] = { { 90, "prioritize", "11", "-", 0 } };
     const char* const pair = qp_text("%s%s", first, qt_ready(11, 1, 10));
     qt_case("a priority is for one admission", pair, qt_record(priority, 1), "admit 11 owner; admit 10 ordinary");
-    qt_case("and used once it was in the queue", qp_text("%s%s", pair, qt_removed(11, qt_commit(11, 2), "CI_FAILURE", 40, "e1")), qt_record(priority, 1), "admit 10 ordinary; admit 11 ordinary");
+    qt_case("and used once it was in the queue", qp_text("%s%s", pair, qt_removed(11, qt_commit(11, 2), "CI_FAILURE", 40, 1)), qt_record(priority, 1), "admit 10 ordinary; admit 11 ordinary");
     const QtDirective expired[] = { { 90, "prioritize", "11", "-", 5 } };
     qt_case("or expired", pair, qt_record(expired, 1), "admit 10 ordinary; admit 11 ordinary");
     char* const inside = qp_text("%s%s%s%s", start, qt_pr(10, 1), qt_queued(1, 10, 1, "running"), qt_ready(11, 1, 10));
@@ -527,35 +698,47 @@ static void qt_exits(void)
     const char* const none = qt_record(NULL, 0);
     char* const start = qt_join(qt_observed(), qt_apart(all, BUSTER_QP_COUNT(all)));
     char* const ready = qp_text("%s%s", start, qt_ready(10, 1, 90));
-    char* const failed = qt_join(ready, qt_removed(10, qt_commit(10, 1), "CI_FAILURE", 40, "e1"));
+    char* const failed = qt_join(ready, qt_removed(10, qt_commit(10, 1), "CI_FAILURE", 40, 1));
     qt_case("a failed candidate", failed, none, "refused 10 candidate");
     const QtDirective urgent[] = { { 5, "prioritize", "10", "-", 0 }, { 4, "resume", "10", "-", 0 } };
     qt_case("neither a priority nor a resume says why it failed", failed, qt_record(urgent, 2), "refused 10 candidate");
-    char* const shown = qp_text("retry\t10\t%s\t500\ttransient\t%s\tcomment\n", qt_commit(10, 1), qt_ago(20));
+    char* const shown = qt_diagnosed(10, 1, 1, 501, "transient", "checkout", 20);
     qt_case("a transient failure that somebody has confirmed", qt_join(failed, shown), none, "admit 10 ordinary");
-    qt_case("a confirmation from before the failure", qp_text("%sretry\t10\t%s\t500\ttransient\t%s\tcomment\n", failed, qt_commit(10, 1), qt_ago(50)), none, "refused 10 candidate");
-    qt_case("one of another head", qp_text("%sretry\t10\t%s\t500\ttransient\t%s\tcomment\n", failed, qt_commit(10, 2), qt_ago(20)), none, "refused 10 candidate");
-    char* const twice = qp_text("%s%s%s", failed, shown, qt_removed(10, qt_commit(10, 1), "CI_TIMEOUT", 10, "e2"));
-    qt_case("it fails again", twice, none, "refused 10 candidate");
-    qt_case("a second transient failure is a loop", qp_text("%sretry\t10\t%s\t501\ttransient\t%s\tcomment\n", twice, qt_commit(10, 1), qt_ago(5)), none, "refused 10 candidate");
-    qt_case("the entry before it was at fault", qp_text("%sretry\t10\t%s\t501\telsewhere\t%s\tcomment\n", twice, qt_commit(10, 1), qt_ago(5)), none, "admit 10 ordinary");
-    qt_case("an older head's failure", qt_join(ready, qt_removed(10, qt_commit(10, 2), "CI_FAILURE", 40, "e1")), none, "admit 10 ordinary");
-    qt_case("a failure of nobody knows which head", qt_join(ready, qt_removed(10, "-", "CI_FAILURE", 40, "e1")), none, "refused 10 candidate");
-    char* const taken = qt_join(ready, qt_removed(10, qt_commit(10, 1), "MANUAL", 40, "e1"));
+    qt_case("a diagnosis from before the failure", qt_join(failed, qt_diagnosed(10, 1, 1, 501, "transient", "checkout", 50)), none, "refused 10 candidate");
+    qt_case("one of another head", qt_join(failed, qt_diagnosed(10, 2, 1, 501, "transient", "checkout", 20)), none, "refused 10 candidate");
+    qt_case("one of another run", qt_join(failed, qt_diagnosed(10, 1, 1, 777, "elsewhere", "pr-9", 20)), none, "refused 10 candidate");
+    qt_case("one of another event", qt_join(failed, qt_diagnosed(10, 1, 2, 501, "elsewhere", "pr-9", 20)), none, "refused 10 candidate");
+    char* const twice = qt_join(failed, qt_removed(10, qt_commit(10, 1), "CI_TIMEOUT", 10, 2));
+    char* const second = qt_diagnosed(10, 1, 2, 502, "transient", "checkout", 5);
+    qt_case("it fails again, and only the first time is explained", qt_join(twice, shown), none, "refused 10 candidate");
+    qt_case("only the second time is", qt_join(twice, second), none, "refused 10 candidate");
+    qt_case("the same transient cause twice is a loop", qp_text("%s%s%s", twice, shown, second), none, "refused 10 candidate; refused 10 candidate");
+    qt_case("two causes", qp_text("%s%s%s", twice, shown, qt_diagnosed(10, 1, 2, 502, "transient", "runner", 5)), none, "admit 10 ordinary");
+    qt_case("the entry before it was at fault", qp_text("%s%s%s", twice, shown, qt_diagnosed(10, 1, 2, 502, "elsewhere", "pr-9", 5)), none, "admit 10 ordinary");
+    qt_case("an older head's failure", qt_join(ready, qt_removed(10, qt_commit(10, 2), "CI_FAILURE", 40, 1)), none, "admit 10 ordinary");
+    qt_case("a failure of nobody knows which head", qt_join(ready, qt_removed(10, "-", "CI_FAILURE", 40, 1)), none, "refused 10 candidate");
+    char* const unknown = qp_text("%sremoved\t10\t%s\tCI_FAILURE\ta\t%s\tevent-10-1\t-\t-\n", ready, qt_commit(10, 1), qt_ago(40));
+    qt_case("a failure whose run isn't known", qt_join(unknown, qt_diagnosed(10, 1, 1, 501, "transient", "checkout", 20)), none, "refused 10 candidate");
+    // GitHub's own count of the exits, against those that are here.
+    char* const counted = qp_text("%s%s%s%s%spr\t10\t%s\t%s\tmain\topen\t-\ta\t1\n", start, qt_ci(10, 1, 93, "success"), qt_verdict(10, 1, 90, "CLEAR", "dot"), qt_untimed(10, 1), qt_merged(10, 1, "clean"), qt_commit(10, 1), qt_commit(0, 1));
+    qt_case("an exit that the facts don't have", counted, none, "refused 10 candidate");
+    qt_case("they have it", qt_join(counted, qt_removed(10, qt_commit(10, 2), "MANUAL", 40, 1)), none, "admit 10 ordinary");
+    qt_case("one event that is told in two ways", qp_text("%s%s%s", ready, qt_removed(10, qt_commit(10, 1), "CI_FAILURE", 40, 1), qt_removed(10, qt_commit(10, 1), "MANUAL", 40, 1)), none, "void");
+    char* const taken = qt_join(ready, qt_removed(10, qt_commit(10, 1), "MANUAL", 40, 1));
     qt_case("taken out on purpose", taken, none, "held 10 taken-out");
     qt_case("a priority doesn't put it back", taken, qt_record(urgent, 1), "held 10 taken-out");
     qt_case("the owner's resume does", taken, qt_record(urgent, 2), "admit 10 owner");
     const QtDirective before[] = { { 50, "resume", "10", "-", 0 } };
     qt_case("not one from before", taken, qt_record(before, 1), "held 10 taken-out");
-    qt_case("a new head after that", qt_join(ready, qt_removed(10, qt_commit(10, 2), "MANUAL", 40, "e1")), none, "admit 10 ordinary");
+    qt_case("a new head after that", qt_join(ready, qt_removed(10, qt_commit(10, 2), "MANUAL", 40, 1)), none, "admit 10 ordinary");
     static const char* const unexplained[] = { "QUEUE_CLEARED", "ROLL_BACK", "BRANCH_PROTECTIONS", "GIT_TREE_INVALID", "INVALID_MERGE_COMMIT", "UNKNOWN_REMOVAL_REASON" };
     for (uint32_t i = 0; i < BUSTER_QP_COUNT(unexplained); i += 1)
     {
-        qt_case(unexplained[i], qt_join(ready, qt_removed(10, qt_commit(10, 1), unexplained[i], 40, "e1")), none, "held 10 taken-out");
+        qt_case(unexplained[i], qt_join(ready, qt_removed(10, qt_commit(10, 1), unexplained[i], 40, 1)), none, "held 10 taken-out");
     }
-    qt_case("a conflict in the queue, and it merges now", qt_join(ready, qt_removed(10, qt_commit(10, 1), "MERGE_CONFLICT", 40, "e1")), none, "admit 10 ordinary");
-    qt_case("it has landed, and the pull request reads open", qt_join(ready, qt_removed(10, qt_commit(10, 1), "MERGE", 40, "e1")), none, "refused 10 landed");
-    qt_case("one event delivered twice", qp_text("%s%s%s", failed, qt_removed(10, qt_commit(10, 1), "CI_FAILURE", 40, "e1"), shown), none, "admit 10 ordinary");
+    qt_case("a conflict in the queue, and it merges now", qt_join(ready, qt_removed(10, qt_commit(10, 1), "MERGE_CONFLICT", 40, 1)), none, "admit 10 ordinary");
+    qt_case("it has landed, and the pull request reads open", qt_join(ready, qt_removed(10, qt_commit(10, 1), "MERGE", 40, 1)), none, "refused 10 landed");
+    qt_case("one event delivered twice", qp_text("%s%s%s", failed, qt_removed(10, qt_commit(10, 1), "CI_FAILURE", 40, 1), shown), none, "admit 10 ordinary");
     // The states of the queue's own entries. None of them asks for anything to be done to it.
     char* const queue = qp_text("%s%s%s%s", qt_queued(1, 20, 1, "passed"), qt_queued(2, 21, 1, "failed"), qt_queued(3, 22, 1, "waiting"), qt_queued(4, 23, 1, "running"));
     qt_case("the queue keeps its order and its entries", qp_text("%s%s%s", qt_observed(), queue, qt_pr(22, 2)), none, "keep 20 healthy; keep 21 failed; keep 22 superseded; keep 23 healthy");
@@ -585,6 +768,22 @@ static void qt_places(void)
     qt_check(strstr(output, "number 1 of those that qualify") != NULL && strstr(output, "note\t11\ta jump isn't planned: it would throw away every build of the queue (8)") != NULL, "what a jump would cost", output);
 }
 
+// Facts that lack one line, wherever it stood, or were cut after any of them.
+static void qt_incomplete(void)
+{
+    const char* const none = qt_record(NULL, 0);
+    const char* const facts = qt_ended(qp_text("%s%s%s", qt_observed(), qt_timed(10, 1, 30, "1.0", "1.0"), qt_removed(10, qt_commit(10, 1), "CI_FAILURE", 5, 1)));
+    qt_case("facts with their end", facts, none, "refused 10 candidate");
+    for (const char* at = facts; *at != 0; at = strchr(at, '\n') + 1)
+    {
+        const char* const next = strchr(at, '\n') + 1;
+        qt_case(qp_text("without %.40s", at), qp_text("%.*s%s%s", (int)(at - facts), facts, next, *next != 0 ? "" : "end\t99\n"), none, "void");
+        // Up to here, with an end that is too high as the whole's was.
+        qt_case(qp_text("cut before %.40s", at), qp_text("%.*send\t99\n", (int)(at - facts), facts), none, "void");
+    }
+    qt_case("two ends", qt_join(facts, "end\t1\n"), none, "void");
+}
+
 // What can't be relied on gives no plan at all.
 static void qt_voids(void)
 {
@@ -604,7 +803,7 @@ static void qt_voids(void)
     {
         qt_case("a directive among the facts", qt_join(ready, directives[i]), none, "void");
     }
-    static const char* const wrong[] = { "pr\t010\t", "contains\t10\tabc\tdef\n", "depends\t10\t11\n", "depends\t10\t11\tstack\tmore\n", "depends\t10\t0\tstack\n", "landed\t11\t0123456789012345678901234567890123456789\t2026-13-01T00:00:00Z\n", "landed\t11\t0123456789012345678901234567890123456789\t2026-12-30T00:00:00Z\n" };
+    static const char* const wrong[] = { "task\t10\tbreakage\t5.1\tx\n", "removed\t10\t@sha\tMANUAL\ta\t2026-12-29T10:00:00Z\te\t-\t-\n", "removed\t10\t-\tMANUAL\ta\t2026-12-29T10:00:00Z\te\t-\t@run\n", "depends\t10\t11\t5.1\n", "pr\t010\t", "contains\t10\tabc\tdef\n", "depends\t10\t11\n", "depends\t10\t11\tstack\tmore\n", "depends\t10\t0\tstack\n", "landed\t11\t0123456789012345678901234567890123456789\t2026-13-01T00:00:00Z\n", "landed\t11\t0123456789012345678901234567890123456789\t2026-12-30T00:00:00Z\n" };
     for (uint32_t i = 0; i < BUSTER_QP_COUNT(wrong); i += 1)
     {
         qt_case(qp_text("not a fact: %.30s", wrong[i]), qt_join(ready, wrong[i][strlen(wrong[i]) - 1u] == '\n' ? wrong[i] : qp_text("%s\n", wrong[i])), none, "void");
@@ -613,8 +812,8 @@ static void qt_voids(void)
     qt_case("a gap in the queue", qp_text("%s%s%s", ready, qt_queued(1, 20, 1, "running"), qt_queued(3, 21, 1, "running")), none, "void");
     qt_case("one place twice", qp_text("%s%s%s", ready, qt_queued(1, 20, 1, "running"), qt_queued(1, 21, 1, "running")), none, "void");
     qt_case("in the queue twice", qp_text("%s%s%s", ready, qt_queued(1, 10, 1, "running"), qt_queued(2, 10, 1, "waiting")), none, "void");
-    qt_case("in the queue, and it has left since", qp_text("%s%s%s", ready, qt_queued(1, 10, 1, "running"), qt_removed(10, qt_commit(10, 1), "MANUAL", 10, "e1")), none, "void");
-    qt_case("in the queue again after it had left", qp_text("%s%s%s", ready, qt_queued(1, 10, 1, "running"), qt_removed(10, qt_commit(10, 1), "MANUAL", 30, "e1")), none, "keep 10 healthy");
+    qt_case("in the queue, and it has left since", qp_text("%s%s%s", ready, qt_queued(1, 10, 1, "running"), qt_removed(10, qt_commit(10, 1), "MANUAL", 10, 1)), none, "void");
+    qt_case("in the queue again after it had left", qp_text("%s%s%s", ready, qt_queued(1, 10, 1, "running"), qt_removed(10, qt_commit(10, 1), "MANUAL", 30, 1)), none, "keep 10 healthy");
     qt_case("in the queue, and landed", qp_text("%s%s%s", start, qt_queued(1, 10, 1, "running"), qt_landed(10, 1, 5)), none, "void");
     qt_case("landed and open", qp_text("%slanded\t10\t%s\t%s\n", ready, qt_commit(10, 1), qt_ago(5)), none, "void");
 }
@@ -644,9 +843,11 @@ static void qt_records(void)
         { "a hold of nobody", "1", 5, BUSTER_QP_OWNER, "operator:s", "hold\t-\tall\t-\tr" },
         { "a hold of a part of a head", "1", 5, BUSTER_QP_OWNER, "operator:s", "hold\t10\tabc\t-\tr" },
         { "a hold of every head that expires", "1", 5, BUSTER_QP_OWNER, "operator:s", "hold\t10\tall\t2026-12-30T00:00:00Z\tr" },
-        { "an exception for every head", "1", 5, BUSTER_QP_OWNER, "operator:s", "exception\t10\tall,buster-cc,shell\t-\tr" },
-        { "an exception for a whole head", "1", 5, BUSTER_QP_OWNER, "operator:s", "exception\t10\t0123456789012345678901234567890123456789\t-\tr" },
-        { "an exception from the review", "1", 5, BUSTER_QP_OWNER, "operator:s", "exception\t10\t0123456789012345678901234567890123456789,review,clear\t-\tr" },
+        { "an exception for every comparison", "1", 5, BUSTER_QP_OWNER, "operator:s", "exception\t10\tall,shell,over,1.02\t-\tr" },
+        { "an exception for a whole comparison", "1", 5, BUSTER_QP_OWNER, "operator:s", "exception\t10\t0123456789abcdef\t-\tr" },
+        { "an exception for a row without its result", "1", 5, BUSTER_QP_OWNER, "operator:s", "exception\t10\t0123456789abcdef,shell\t-\tr" },
+        { "an exception for a fault", "1", 5, BUSTER_QP_OWNER, "operator:s", "exception\t10\t0123456789abcdef,shell,fault,1.02\t-\tr" },
+        { "an exception that expires", "1", 5, BUSTER_QP_OWNER, "operator:s", "exception\t10\t0123456789abcdef,shell,over,1.02\t2026-12-30T00:00:00Z\tr" },
         { "after itself", "1", 5, BUSTER_QP_OWNER, "operator:s", "after\t10\t10\t-\tr" },
         { "no reason", "1", 5, BUSTER_QP_OWNER, "operator:s", "hold\t10\tall\t-\t" },
         { "one field too many", "1", 5, BUSTER_QP_OWNER, "operator:s", "hold\t10\tall\t-\tr\tmore" },
@@ -692,16 +893,15 @@ static void qt_drawn(void)
             if (flaw >= 2u && flaw <= 6u)
             {
                 // One of its other lines goes, or is about the head before.
-                const uint32_t line = 1u + qt_random(&state) % 7u;
+                const uint32_t line = 1u + qt_random(&state) % 9u;
                 char* rest = text;
                 char* changed = qp_text("%s", "");
                 for (uint32_t k = 0; rest != NULL && *rest != 0; k += 1)
                 {
                     char* const one = strsep(&rest, "\n");
-                    char* const head = strstr(one, qt_commit(number, 1));
-                    if (k == line && flaw % 2u == 0u && head != NULL)
+                    if (k == line && flaw % 2u == 0u)
                     {
-                        memcpy(head, qt_commit(number, 2), 40u);
+                        qt_misplace(one, number);
                     }
                     changed = k == line && flaw % 2u == 1u ? changed : qp_text("%s%s\n", changed, one);
                 }
@@ -717,7 +917,7 @@ static void qt_drawn(void)
             }
             if (flaw == 8u)
             {
-                facts = qt_join(facts, qt_removed(number, qt_commit(number, 1), "CI_FAILURE", 5, "e"));
+                facts = qt_join(facts, qt_removed(number, qt_commit(number, 1), "CI_FAILURE", 5, 1));
                 whole[i] = false;
             }
             for (uint32_t k = 0; k < i; k += 1)
@@ -765,7 +965,7 @@ static void qt_command(void)
     const char* const now = qp_when(qt_now);
     const QtDirective hold[] = { { 9, "hold", "10", "all", 0 } };
     const char* const texts[][2] = {
-        { "facts", qt_join(qt_observed(), qt_ready(10, 1, 30)) },
+        { "facts", qt_ended(qt_join(qt_observed(), qt_ready(10, 1, 30))) },
         { "record", qt_record(hold, 1) },
         { "open", qt_record(NULL, 0) },
     };
@@ -825,7 +1025,12 @@ static char* qt_file(const char* path)
     {
         fclose(file);
     }
-    return length > 0 ? bytes : qp_text("%s", "");
+    if (length <= 0)
+    {
+        free(bytes);
+        bytes = qp_text("%s", "");
+    }
+    return bytes;
 }
 
 // The gates are the timing tools' own, and the guide's example is what the planner says.
@@ -841,7 +1046,27 @@ static void qt_repository(const char* example)
     qt_check(strstr(linker, qt_join(rows, "};\n")) != NULL, "the linker comparison's noisy rows are these", rows);
     qt_check(strstr(linker, "#define BUSTER_LINKER_NOISY_LIMIT 1.02 ") != NULL && BUSTER_QP_LIMIT_NOISY == qp_ratio("1.02"), "their limit", "BUSTER_LINKER_NOISY_LIMIT");
     qt_check(strstr(linker, "#define BUSTER_LINKER_LIMIT 1.01\n") != NULL && strstr(sweep, "#define BUSTER_WFS_LIMIT 1.01\n") != NULL && BUSTER_QP_LIMIT == qp_ratio("1.01"), "the limit of every other row", "BUSTER_LINKER_LIMIT, BUSTER_WFS_LIMIT");
-    qt_check(strstr(linker, qp_text("#define BUSTER_LINKER_TOGETHER %uu ", BUSTER_QP_TOGETHER)) != NULL, "how many have a mean", "BUSTER_LINKER_TOGETHER");
+    // The profiles are the corpora, inputs, placements and copies of the tools that time them.
+    const char* const corpora = qt_file("src/buster/tools/dev/corpora.h");
+    const char* const receipt = qt_file("src/buster/tools/ci/receipt.c");
+    uint32_t labels = 0u;
+    for (const char* at = strstr(corpora, "        .label = \""); at != NULL; at = strstr(at + 1, "        .label = \""))
+    {
+        const char* const label = at + strlen("        .label = \"");
+        labels += 1u;
+        qt_check(qp_listed(BUSTER_QP_EIGHT, qp_text("%.*s", (int)strcspn(label, "\""), label)), "each corpus is in the full profile", qp_text("%.40s", label));
+    }
+    qt_check(labels == 8u, "there are eight corpora", qp_text("%u", labels));
+    qt_check(strstr(sweep, "#define BUSTER_WFS_PADS 8u\n") != NULL && strstr(sweep, "#define BUSTER_WFS_ARMS 4u\n") != NULL && strstr(sweep, "#define BUSTER_WFS_COPIES 2\n") != NULL, "a sweep's eight placements and four copies of a build", "BUSTER_WFS_PADS, BUSTER_WFS_ARMS, BUSTER_WFS_COPIES");
+    qt_check(strstr(linker, "#define BUSTER_LINKER_PLACES 4u\n") != NULL && strstr(linker, "#define BUSTER_LINKER_ARMS 4u ") != NULL, "the linker's four placements and two of a build", "BUSTER_LINKER_PLACES, BUSTER_LINKER_ARMS");
+    char* rest = qp_text("%s", BUSTER_QP_LINKS "," BUSTER_QP_RELINKS);
+    while (rest != NULL)
+    {
+        const char* const row = strsep(&rest, ",");
+        const bool link = qp_listed(BUSTER_QP_LINKS, row);
+        const char* const name = link ? qp_text("\"%.*s\",", (int)(strrchr(row, '-') - row), row) : qp_text("\"%s\",", row);
+        qt_check(strstr(strstr(receipt, link ? "static const char* const linked_inputs[]" : "static const char* const rows_linker[]"), name) != NULL, "a row that the receipt of a move asks for, too", row);
+    }
     const char* const facts = qt_file(qp_text("%s/facts.tsv", example));
     const char* const record = qt_file(qp_text("%s/record.tsv", example));
     const char* const wanted = qt_file(qp_text("%s/plan.tsv", example));
@@ -862,11 +1087,12 @@ static int qp_self_test(const char* example)
     qt_aging();
     qt_missing();
     qt_evidence();
-    qt_receipts();
+    qt_comparisons();
     qt_stacks();
     qt_holds();
     qt_exits();
     qt_places();
+    qt_incomplete();
     qt_voids();
     qt_records();
     qt_drawn();
