@@ -44,7 +44,8 @@ parameter (or an aligned typedef on a parameter) aligns its local home and sets 
 definitions record explicit parameter `aligned` codes in `eng->param_aligns`, `-O0` and `always_inline` relocate parameters aligned
 above 16 into a runtime-aligned slack slot bound through `WF_SYM_LOCAL_ALIGNED` (without realigning `rbp`, so variadic and >96B stack-arg
 functions work too; vectors still pass on the stack at their natural byte size in `wf_sysv_stack_align`), and `buster-opt` aligns parameter allocas through `wf_opt_ssa_decl_local` (including when inlined). `_Alignas` on a
-parameter is refused (C17 6.7.5p2).
+parameter is refused (C17 6.7.5p2). The value fixture `param_align.c` has 16 such values, for alignments of 1 to 64 bytes, old-style
+and variadic definitions, more than 12 stack arguments, `always_inline`, and calls between clang's and buster's code.
 
 An attribute behind a declarator's `*`, in its parentheses or in front of a later declarator belongs to that declarator
 ([#6176](https://github.com/buster14a/buster/issues/6176)); one among the specifiers belongs to each.
