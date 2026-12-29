@@ -2958,6 +2958,7 @@ struct WfFailure
     const char* reason;
     bool failed;
     bool untyped;
+    bool limit;
     uint8_t refused; // B1's
     uint8_t error;
 };
@@ -2968,6 +2969,7 @@ static inline WfFailure wf_failure_now(const WfEngine* eng)
         .reason = eng->fail_reason,
         .failed = eng->failed,
         .untyped = eng->fail_untyped,
+        .limit = eng->fail_limit,
 #if BUSTER_WF_OPT
         .refused = eng->b1_refused != NULL ? *eng->b1_refused : 0u,
         .error = eng->b1_error,
@@ -2983,6 +2985,7 @@ static void wf_failure_take_back(WfEngine* eng, WfFailure was)
     {
         eng->failed = was.failed;
         eng->fail_untyped = was.untyped;
+        eng->fail_limit = was.limit;
         eng->fail_reason = was.reason;
 #if BUSTER_WF_OPT
         if (eng->b1_refused != NULL)
@@ -7331,7 +7334,6 @@ static uint32_t wf_read_body_here_cold(WfEngine* eng, uint32_t sid, uint32_t tid
     if (BUSTER_UNLIKELY(limited))
     {
         eng->fail_stays = stays;
-        eng->fail_limit = false;
         wf_failure_take_back(eng, was);
         wf_names_take_back(eng, names);
         // The cache answers for a member without asking whether the body has been read.
@@ -8752,8 +8754,7 @@ static void wf_fail_undeclared_cold(WfEngine* eng, uint32_t id, const char* what
             memcpy(eng->fail_text + wl + 2u, name, nl);
             eng->fail_text[wl + 2u + nl] = '\'';
             eng->fail_text[wl + 3u + nl] = '\0';
-            wf_note_reserved_name_cold(eng, id);
-            wf_fail_cold(eng, eng->fail_text);
+            wf_fail_name_cold(eng, eng->fail_text, id);
         }
     }
 }
@@ -30878,7 +30879,7 @@ struct WfDeclLevel
 #define BUSTER_WF_DECL_LEVELS 64u // the name's own, and the 63 pairs of parentheses that C17 5.2.4.1 asks for
 #define BUSTER_WF_DECL_DIMS 64u   // of all levels
 
-BUSTER_WF_COLD static uint32_t wf_parse_param_array_extent_cold(WfEngine* eng, uint32_t* pos_io, uint32_t count, WfWalk walk, bool in_list, bool* effect_io);
+BUSTER_WF_COLD static uint32_t wf_parse_param_array_extent_cold(WfEngine* eng, uint32_t* pos_io, uint32_t count, WfWalk walk, bool* effect_io);
 
 // Whether the `(` at p, where a prototype parameter's declarator may start, opens the parameter list of a function
 // without a name, `int (int)` or `int ()`, and not a parenthesized declarator. A typedef name after it is that list's
@@ -30993,7 +30994,7 @@ static uint32_t wf_parse_decl_item_cold(WfEngine* eng, uint32_t p, uint32_t limi
                         // `static` and qualifiers belong to the parameter's own array alone (C17 6.7.6.3p7), not to one it points to.
                         const bool own = !derives && lv[L].ndims == 0u && !lv[L].has_fn;
                         ok = ok && (own || p >= limit || (kinds[p] != WF_TOK_KW_STATIC && wf_type_qual_of(kinds[p]) == 0u));
-                        d = wf_parse_param_array_extent_cold(eng, &p, limit, walk, mode == WF_DECL_MODE_PROTOTYPE_PARAM, &has_effect);
+                        d = wf_parse_param_array_extent_cold(eng, &p, limit, walk, &has_effect);
                     }
                     else
                     {
@@ -33903,66 +33904,8 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
     return result;
 }
 
-// Whether ID is the name of a parameter in front of the token at P, in the list that P is in or in one around it. A list that was kept has
-// no parentheses around it.
 BUSTER_WF_COLD
-static bool wf_is_earlier_param_cold(const WfTile* tile, uint32_t p, uint32_t id)
-{
-    const uint8_t* const kinds = tile->kind;
-    bool found = false;
-    for (uint32_t q = p; q > 0u && kinds[q - 1u] != WF_TOK_SEMI && kinds[q - 1u] != WF_TOK_LBRACE && kinds[q - 1u] != WF_TOK_RBRACE && !found; q -= 1u)
-    {
-        const uint8_t next = kinds[q];
-        found = kinds[q - 1u] == WF_TOK_IDENT && tile->data[q - 1u] == id &&
-                (next == WF_TOK_COMMA || next == WF_TOK_LBRACKET || next == WF_TOK_RPAREN || next == WF_TOK_KW_ATTRIBUTE);
-    }
-    return found;
-}
-
-// Looks at the names in the size of a parameter's array that begins at P. The parameters before it have no binding yet, so `sizeof(n)` can't be
-// asked for: the `]` is returned then, else LIMIT. A name that is no parameter's either is undeclared (C17 6.5.1p2), but for an old-style
-// definition, whose names stand in a list of their own (IN_LIST is false).
-BUSTER_WF_COLD
-static uint32_t wf_bound_names_cold(WfEngine* eng, uint32_t p, uint32_t limit, bool in_list)
-{
-    const uint8_t* const kinds = eng->tile->kind;
-    const uint32_t* const datas = eng->tile->data;
-    uint32_t close = p;
-    for (uint32_t depth = 0u; close < limit && !(depth == 0u && kinds[close] == WF_TOK_RBRACKET); close += 1u)
-    {
-        depth += kinds[close] == WF_TOK_LBRACKET ? 1u : 0u;
-        depth -= kinds[close] == WF_TOK_RBRACKET ? 1u : 0u;
-    }
-    bool asks = false;
-    bool waits = false;
-    bool defines = false; // whether a type's body stands in it, whose names are its own, and whose enumerators the rest of the size can have
-    for (uint32_t q = p; q < close && close < limit; q += 1u)
-    {
-        if (kinds[q] == WF_TOK_LBRACE)
-        {
-            defines = true;
-            q = wf_group_end(kinds, q, close) - 1u;
-            continue;
-        }
-        const uint8_t before = kinds[q - 1u];
-        const bool scoped = before != WF_TOK_DOT && before != WF_TOK_ARROW && before != WF_TOK_KW_STRUCT && before != WF_TOK_KW_UNION && before != WF_TOK_KW_ENUM;
-        asks = asks || kinds[q] == WF_TOK_KW_SIZEOF || kinds[q] == WF_TOK_KW_ALIGNOF;
-        if (kinds[q] == WF_TOK_IDENT && scoped && eng->binds[datas[q]] == 0u)
-        {
-            const bool other = !wf_is_earlier_param_cold(eng->tile, p, datas[q]);
-            waits = waits || (asks && !(defines && other));
-            // A call of a function that nothing declared is another matter.
-            if (in_list && !defines && kinds[q + 1u] != WF_TOK_LPAREN && other && wf_checks_on(eng))
-            {
-                wf_fail_undeclared_cold(eng, datas[q], "use of undeclared identifier");
-            }
-        }
-    }
-    return waits ? close : limit;
-}
-
-BUSTER_WF_COLD
-static uint32_t wf_parse_param_array_extent_cold(WfEngine* eng, uint32_t* pos_io, uint32_t count, WfWalk walk, bool in_list, bool* effect_io)
+static uint32_t wf_parse_param_array_extent_cold(WfEngine* eng, uint32_t* pos_io, uint32_t count, WfWalk walk, bool* effect_io)
 {
     const uint8_t* const kinds = eng->tile->kind;
     uint32_t p = *pos_io;
@@ -33985,17 +33928,7 @@ static uint32_t wf_parse_param_array_extent_cold(WfEngine* eng, uint32_t* pos_io
     else if (p < count && kinds[p] != WF_TOK_RBRACKET && kinds[p] != WF_TOK_RPAREN && kinds[p] != WF_TOK_COMMA)
     {
         const uint32_t s = p;
-        const uint32_t close = walk.mode == WF_WALK_SIZES || (kinds[s] == WF_TOK_INT && kinds[s + 1u] == WF_TOK_RBRACKET) ? count : wf_bound_names_cold(eng, s, count, in_list);
-        if (BUSTER_UNLIKELY(close < count))
-        {
-            // A definition reads the list again at its entry.
-            dim = BUSTER_WF_VLA_UNKNOWN;
-            p = close;
-        }
-        else
-        {
-            dim = wf_count_of_dim(wf_eval_array_bound_cold(eng, s, count, &p, true, walk, false));
-        }
+        dim = wf_count_of_dim(wf_eval_array_bound_cold(eng, s, count, &p, true, walk, false));
         *effect_io = *effect_io || (dim == BUSTER_WF_VLA_UNKNOWN && wf_tokens_have_effect_cold(kinds, s, p));
     }
     bool closed = (p < count && kinds[p] == WF_TOK_RBRACKET);
@@ -34146,7 +34079,7 @@ static uint32_t wf_parse_fn_param_slow_cold(
         fail = list->may_be_names ? NULL : BUSTER_WF_NAMES_ALONE;
         if (fail != NULL)
         {
-            wf_note_reserved_name_cold(eng, pid);
+            wf_fail_name_cold(eng, fail, pid);
         }
     }
     else
@@ -34154,7 +34087,7 @@ static uint32_t wf_parse_fn_param_slow_cold(
         fail = "a function's parameter has no known type";
         if (kinds[p] == WF_TOK_IDENT)
         {
-            wf_note_reserved_name_cold(eng, datas[p]);
+            wf_fail_name_cold(eng, fail, datas[p]);
         }
     }
     // `void` alone, or a typedef of it, is no parameter, and nothing else may have that type (C17 6.7.6.3p10).
@@ -34862,6 +34795,22 @@ static WfBind wf_bind_block_end_cold(WfEngine* eng, uint32_t name_id, WfBind pre
     return result;
 }
 
+// Refuses `[*]` in the parameter list [FIRST, END) of a definition (C17 6.7.6.2p4). A prototype inside it, a parameter's own, may have it.
+BUSTER_WF_COLD
+static void wf_check_star_sizes_cold(WfEngine* eng, uint32_t first, uint32_t end)
+{
+    const WfTile* const tile = eng->tile;
+    bool found = false;
+    for (uint32_t t = first; t + 2u < end && !found; t += 1u)
+    {
+        found = tile->kind[t] == WF_TOK_LBRACKET && tile->kind[t + 1u] == WF_TOK_STAR && tile->kind[t + 2u] == WF_TOK_RBRACKET && tile->paren_depth[t] == tile->paren_depth[first];
+    }
+    if (found && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "'[*]' in a function definition");
+    }
+}
+
 // Whether the parameter list of a prototype, COUNT tokens from P on, is read where it stands: one with an array in the unit's own file, and anywhere one
 // whose array asks for a type that a later declaration can complete.
 BUSTER_WF_COLD
@@ -34891,7 +34840,6 @@ static bool wf_list_is_supported_cold(WfEngine* eng, uint32_t first, uint32_t co
     if (limited)
     {
         eng->fail_stays = stays;
-        eng->fail_limit = false;
         wf_failure_take_back(eng, was);
     }
     return !limited;
@@ -36721,9 +36669,13 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             {
                                 vm_list = wf_vm_list_cold(eng, list_s);
                             }
-                            if (eng->list_declares && kinds[item_end != 0u ? item_end : p] == WF_TOK_LBRACE)
+                            if (kinds[item_end != 0u ? item_end : p] == WF_TOK_LBRACE)
                             {
-                                wf_keep_list_names_cold(eng, name_id);
+                                wf_check_star_sizes_cold(eng, list_s, p);
+                                if (eng->list_declares)
+                                {
+                                    wf_keep_list_names_cold(eng, name_id);
+                                }
                             }
                         }
                         p64_mask = pr.p64_mask;

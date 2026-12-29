@@ -6242,6 +6242,7 @@ static void wf_fail_cold(WfEngine* eng, const char* reason)
     if (counts)
     {
         eng->failed = true;
+        eng->fail_limit = false;
         eng->fail_reason = reason;
 #if BUSTER_WF_OPT
         if (eng->b1_refused != NULL)
@@ -6258,8 +6259,9 @@ static void wf_fail_cold(WfEngine* eng, const char* reason)
 BUSTER_WF_PRESERVE_COLD
 static void wf_fail_limit_cold(WfEngine* eng, const char* reason)
 {
-    eng->fail_limit = !eng->failed || eng->fail_limit;
+    const bool was_failed = eng->failed;
     wf_fail_cold(eng, reason);
+    eng->fail_limit = eng->fail_limit || (eng->failed && !was_failed);
 }
 
 BUSTER_WF_COLD
@@ -6535,14 +6537,21 @@ static inline __attribute__((always_inline)) const uint8_t* wf_ident_ptr(const W
     return base + (off & ~BUSTER_WF_IDENT_SRC_BIT);
 }
 
-// Notes, for a name that nothing declares and that the unit fails for, whether it is one of the implementation's (C17 7.1.3): then `_Float16 x;` isn't
-// supported, and `Float x;` is wrong (wf_fail_limit_cold).
+// Fails for the name ID, which nothing declares. If it is one of the implementation's (C17 7.1.3), the engine lacks something: `_Float16 x;` isn't
+// supported, and `Float x;` is wrong.
 BUSTER_WF_PRESERVE_COLD
-static void wf_note_reserved_name_cold(WfEngine* eng, uint32_t id)
+static void wf_fail_name_cold(WfEngine* eng, const char* reason, uint32_t id)
 {
     const uint8_t* const name = wf_ident_ptr(eng, id);
     const bool reserved = eng->ident_str_len[id] > 1u && name[0] == '_' && (name[1] == '_' || (name[1] >= 'A' && name[1] <= 'Z'));
-    eng->fail_limit = (!eng->failed && reserved) || eng->fail_limit;
+    if (reserved)
+    {
+        wf_fail_limit_cold(eng, reason);
+    }
+    else
+    {
+        wf_fail_cold(eng, reason);
+    }
 }
 
 // wf_fail_named_cold for identifier `id`, whose text has no terminator of its own.
