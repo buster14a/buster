@@ -482,10 +482,9 @@ For a failed C unit, `buster-cc` and `buster-opt` print e.g. `demo.c:5: error: n
 can already supply the line (#6190). Otherwise, after discarding the failed unit's outputs, the driver copies its
 source and reuses the engine to compile prefixes in memory (`compiler/cli_diagnostic.c`). A binary search over line
 ends looks for the shortest prefix that gives the same error. A probe closes open brackets, statements and conditional
-groups so the end of the prefix needn't be the end of a function. It counts one arm of each conditional, and takes a brace
-more or fewer if the compiler says so. A cut falls where a statement ends, if it can. One between a forward jump and its
+groups so the end of the prefix needn't be the end of a function. Cutting a function between a forward jump and its
 label can create an undeclared-label error. For that message the probe also has to match at the function's real
-closing brace. With no match, the message stands without a line. A successful compile never enters this search.
+closing brace. With no match, the original message stands without a line. A successful compile never enters this search.
 
 The first message stays first. A bad token pair can therefore precede a type error earlier in the file. The drivers
 then try to isolate one bad statement at a time in the copy. The scanners recognize digraphs and skip literals,
