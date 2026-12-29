@@ -4007,8 +4007,14 @@ static WfB1Val wf_sink_asm_expr_cold(WfB1SinkCtx* sink, const WfAsmOp* op)
 {
     const uint32_t limit = sink->body_limit;
     sink->body_limit = op->expr_e;
-    const WfB1Val v = wf_sink_eval_expr_val(sink, op->expr_s, 0x40u, NULL);
+    uint32_t end_p = op->expr_s;
+    const WfB1Val v = wf_sink_eval_expr_val(sink, op->expr_s, 0x40u, &end_p);
     sink->body_limit = limit;
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    if (end_p != op->expr_e && wf_b1_ok(fc) && !fc->eng->failed)
+    {
+        wf_expect(fc->eng, false, end_p);
+    }
     return v;
 }
 
