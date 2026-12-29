@@ -346,7 +346,7 @@ owner codegen      WfOptCtx.checking
 owner opt_state    WfOptCtx.cfg
 
 # C++'s state. `cxx_state` itself has the options.
-owner cxx_text     CxxUnit.dialect CxxUnit.first_query CxxUnit.kind_of_word CxxUnit.run* CxxRun.*
+owner cxx_text     CxxUnit.dialect CxxUnit.first_query CxxUnit.kind_of_word
 owner cxx_names    CxxUnit.spans CxxSpan.* CxxUnit.decl* CxxUnit.bucket*
 owner cxx_tape     CxxUnit.tape CxxUnit.open* CxxTape.*
 owner cxx_index    CxxUnit.index_refused* CxxUnit.scope* CxxUnit.use*
