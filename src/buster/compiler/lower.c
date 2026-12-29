@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Wavefront Stages 3 & 4 V6: 64-Wide Structuring (with exact unary_amp_mask), Single-Register 64-bit WfVal,
+// Wavefront Stages 3 & 4 V6: 64-Wide Structuring, Single-Register 64-bit WfVal,
 // Inlined Hot 32-bit ALU Emission, Jump-Table-Free Dispatch, and pdepth-Keyed 1-Pass Operator Stack.
 // (9700X A/B proof vs 32-lane RMQ-NSV: -18.2% cycles, 4.63 vs 3.95 IPC, -12.8% branch misses.)
 #pragma once
@@ -797,7 +797,7 @@ static inline void wf_count_body(WfBodyCounts* body, __m512i k, __mmask64 in, __
 }
 
 BUSTER_WF_COLD
-static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count, __m128i running, uint64_t prev_val, uint64_t pair_before, WfBodyCounts* body)
+static void wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count, __m128i running, uint64_t pair_before, WfBodyCounts* body)
 {
     WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
@@ -805,7 +805,6 @@ static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count
     uint8_t* const pdepth = tile->paren_depth;
     const uint32_t w = i >> 6;
     const uint64_t vmask = (UINT64_C(1) << (count - i)) - 1u;
-    const __m512i v_one = _mm512_set1_epi8(1);
 
     const __m512i vk = _mm512_load_si512((const void*)(kinds + i));
     const __mmask64 mb_l = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_LBRACE));
@@ -813,12 +812,6 @@ static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count
     const __mmask64 mp_l = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_LPAREN));
     const __mmask64 mp_r = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_RPAREN));
     const __mmask64 m_semi = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_SEMI));
-    const __mmask64 m_amp = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_AMP));
-    const __mmask64 m_comma = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_COMMA));
-    const uint64_t m_id = (uint64_t)_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_IDENT));
-    const uint64_t m_word = (uint64_t)_mm512_cmpge_epu8_mask(vk, _mm512_set1_epi8(WF_TOK_KW_BASE));
-    const uint64_t m_val = (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(vk, v_one), _mm512_set1_epi8(3)) |
-                           (uint64_t)_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_RBRACKET));
 
     const WfDepths depths = wf_scan_depths(running, mb_l, mb_r, mp_l, mp_r);
     const __m512i fb = depths.braces;
@@ -837,17 +830,10 @@ static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count
     tile->semi_mask[w] = (uint64_t)m_semi & vmask;
     tile->rbrace_b0_mask[w] = m_rb0;
     tile->top_end_mask[w] = (m_rb0 | ((uint64_t)m_semi & m_b0 & m_p0)) & vmask;
-    const uint64_t names = m_id | m_word | (uint64_t)mp_l;
-    uint64_t amp_w = (uint64_t)m_amp & ~((m_val << 1) | prev_val) & ((names >> 1) | (UINT64_C(1) << 63)) & vmask;
     if (body != NULL)
     {
         wf_count_body(body, vk, vmask, mb_l, m_semi);
-        amp_w = (uint64_t)m_amp & ((names & vmask) >> 1);
     }
-    tile->amp_mask[w] = amp_w;
-    tile->comma_mask[w] = (uint64_t)m_comma & vmask;
-    tile->rparen_mask[w] = (uint64_t)mp_r & vmask;
-    tile->rparen_p0_mask[w] = (uint64_t)mp_r & m_p0 & vmask;
     eng->carry_brace = bdepth[count - 1u];
     eng->carry_paren = pdepth[count - 1u];
     const __m512i vn = _mm512_maskz_loadu_epi8(vmask >> 1, (const void*)(kinds + i + 1u));
@@ -855,7 +841,6 @@ static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count
     {
         wf_pair_fail_cold(eng, count);
     }
-    return amp_w;
 }
 
 // Refuses any stray token (wf_tok_is_stray) that survived macro argument processing into the expanded tile (#5450), with
@@ -889,8 +874,8 @@ static void wf_reject_stray_tile_cold(WfEngine* eng, WfTile* tile, uint32_t coun
     }
 }
 
-// Stage 3A. The two callers specialize this scan at compile time. B1 conservatively keeps
-// every & before a name or parenthesis, including behind a value, just as in its reader.
+// Stage 3A: the 64-wide scan of the depths and of what ends statements. The two callers specialize it at compile time: for B1
+// it counts what its tables need too.
 static inline __attribute__((always_inline)) void wf_structure_core(WfEngine* eng, WfBodyCounts* body)
 {
     WfTile* const tile = eng->tile;
@@ -911,17 +896,8 @@ static inline __attribute__((always_inline)) void wf_structure_core(WfEngine* en
     const __m512i v_rb = _mm512_set1_epi8(WF_TOK_RBRACE);
     const __m512i v_lp = _mm512_set1_epi8(WF_TOK_LPAREN);
     const __m512i v_rp = _mm512_set1_epi8(WF_TOK_RPAREN);
-    const __m512i v_rbr = _mm512_set1_epi8(WF_TOK_RBRACKET);
     const __m512i v_semi = _mm512_set1_epi8(WF_TOK_SEMI);
-    const __m512i v_amp = _mm512_set1_epi8(WF_TOK_AMP);
-    const __m512i v_comma = _mm512_set1_epi8(WF_TOK_COMMA);
-    const __m512i v_id = _mm512_set1_epi8(WF_TOK_IDENT);
-    const __m512i v_word = _mm512_set1_epi8(WF_TOK_KW_BASE);
-    const __m512i v_one = _mm512_set1_epi8(1);
-    const __m512i v_three = _mm512_set1_epi8(3);
     __m128i running = _mm_mask_mov_epi8(_mm_set1_epi8((char)eng->carry_brace), (__mmask16)0xff00u, _mm_set1_epi8((char)eng->carry_paren));
-    uint64_t prev_val = 0u;
-    uint64_t amp_any = 0u;
     __m512i lp_min = _mm512_set1_epi8(-1);
     __m512i lb_max = _mm512_setzero_si512();
     uint64_t rp_underflow = 0u;
@@ -942,12 +918,6 @@ static inline __attribute__((always_inline)) void wf_structure_core(WfEngine* en
         const __mmask64 mp_l = _mm512_cmpeq_epi8_mask(vk, v_lp);
         const __mmask64 mp_r = _mm512_cmpeq_epi8_mask(vk, v_rp);
         const __mmask64 m_semi = _mm512_cmpeq_epi8_mask(vk, v_semi);
-        const __mmask64 m_amp = _mm512_cmpeq_epi8_mask(vk, v_amp);
-        const __mmask64 m_comma = _mm512_cmpeq_epi8_mask(vk, v_comma);
-        const uint64_t m_id = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_id);
-        const uint64_t m_word = (uint64_t)_mm512_cmpge_epu8_mask(vk, v_word);
-        const uint64_t m_val = (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(vk, v_one), v_three) |
-                               (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_rbr);
 
         const WfDepths depths = wf_scan_depths(running, mb_l, mb_r, mp_l, mp_r);
         const __m512i fb = depths.braces;
@@ -970,14 +940,6 @@ static inline __attribute__((always_inline)) void wf_structure_core(WfEngine* en
         {
             wf_count_body(body, vk, UINT64_MAX, mb_l, m_semi);
         }
-        const uint64_t after_value = body == NULL ? (m_val << 1) | prev_val : 0u;
-        const uint64_t amp_w = (uint64_t)m_amp & ~after_value & (((m_id | m_word | (uint64_t)mp_l) >> 1) | (UINT64_C(1) << 63));
-        tile->amp_mask[w] = amp_w;
-        amp_any |= amp_w;
-        tile->comma_mask[w] = (uint64_t)m_comma;
-        tile->rparen_mask[w] = (uint64_t)mp_r;
-        tile->rparen_p0_mask[w] = (uint64_t)mp_r & m_p0;
-        prev_val = m_val >> 63;
         pair_bad |= pair_last;
         pair_last = wf_pair_scan(vk, _mm512_loadu_si512((const void*)(kinds + i + 1u)), &pair_before);
     }
@@ -989,7 +951,7 @@ static inline __attribute__((always_inline)) void wf_structure_core(WfEngine* en
     wf_brace_depth_check(eng, lb_max, rb_underflow, i);
     if (i < count)
     {
-        amp_any |= wf_structure_tail_cold(eng, i, count, running, prev_val, pair_before, body);
+        wf_structure_tail_cold(eng, i, count, running, pair_before, body);
     }
     // After the tail: the check reads the depths at a pair. A pair that the tail has refused emptied the tile.
     if (BUSTER_UNLIKELY(pair_bad != 0u) && tile->count != 0u)
@@ -1000,11 +962,6 @@ static inline __attribute__((always_inline)) void wf_structure_core(WfEngine* en
     tile->semi_mask[w_end] = ~UINT64_C(0);
     tile->rbrace_b0_mask[w_end] = ~UINT64_C(0);
     tile->top_end_mask[w_end] = ~UINT64_C(0);
-    tile->amp_mask[w_end] = ~UINT64_C(0);
-    tile->comma_mask[w_end] = ~UINT64_C(0);
-    tile->rparen_mask[w_end] = ~UINT64_C(0);
-    tile->rparen_p0_mask[w_end] = ~UINT64_C(0);
-    tile->has_amp = (amp_any != 0u);
 }
 
 BUSTER_WF_HOT_FE
@@ -1116,86 +1073,54 @@ static inline __attribute__((always_inline)) uint32_t wf_next_bit_long(const uin
     return result;
 }
 
-BUSTER_WF_PRESERVE_COLD_OZ
-static uint32_t wf_find_rparen_depth_slow(
-    const uint64_t* rparen_mask, const uint8_t* pdepths, uint32_t w, uint32_t end, uint8_t pd)
+// A comma separating arguments or declarators must have the caller's
+// depths in both columns. Filter the entire row before extracting any
+// positions. Bracketed calls still use the ordinary subscript rule.
+static inline __attribute__((always_inline)) uint64_t wf_comma_lanes(
+    const WfTile* tile, const uint32_t pos, __m512i vk, uint8_t pd, uint8_t bd)
 {
-    uint32_t result = end;
-    bool searching = true;
-    while (searching)
-    {
-        uint64_t bits = rparen_mask[w];
-        while (searching && bits != 0u)
-        {
-            const uint32_t idx = (w << 6) + (uint32_t)__builtin_ctzll(bits);
-            if (idx >= end)
-            {
-                searching = false;
-            }
-            else if (pdepths[idx] < pd)
-            {
-                result = idx;
-                searching = false;
-            }
-            else
-            {
-                bits &= bits - 1u;
-            }
-        }
-        w += 1u;
-    }
-    return result;
+    const __mmask64 comma = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_COMMA));
+    const __m512i vp = _mm512_loadu_si512((const void*)(tile->paren_depth + pos));
+    const __m512i vb = _mm512_loadu_si512((const void*)(tile->brace_depth + pos));
+    const __mmask64 here = _mm512_mask_cmpeq_epi8_mask(comma, vp, _mm512_set1_epi8((char)pd));
+    return (uint64_t)_mm512_mask_cmpeq_epi8_mask(here, vb, _mm512_set1_epi8((char)bd));
 }
 
+static inline uint32_t wf_next_comma_at(const WfTile* tile, uint32_t pos, uint32_t end, uint8_t pd, uint8_t bd)
+{
+    while (pos < end)
+    {
+        const __m512i vk = _mm512_loadu_si512((const void*)(tile->kind + pos));
+        const uint64_t match = wf_comma_lanes(tile, pos, vk, pd, bd);
+        pos += (uint32_t)_tzcnt_u64(match);
+        if (match != 0u)
+        {
+            break;
+        }
+    }
+    return pos < end ? pos : end;
+}
+
+// A matching close is exactly a ')' with a smaller inclusive depth.
+// Test both byte columns in registers. A query may start on any lane.
+// Both the main and the saved tile have a padded final vector.
 static inline __attribute__((always_inline)) uint32_t wf_find_rparen_depth(
-    const uint64_t* rparen_mask, const uint8_t* pdepths, uint32_t from, uint32_t end, uint8_t pd)
+    const uint8_t* kinds, const uint8_t* pdepths, uint32_t from, uint32_t end, uint8_t pd)
 {
-    uint32_t result;
-    if (BUSTER_UNLIKELY(from >= end))
+    uint32_t pos = from;
+    while (pos < end)
     {
-        result = end;
-    }
-    else
-    {
-        uint64_t bits;
-        memcpy(&bits, ((const uint8_t*)rparen_mask) + (from >> 3), 8u);
-        bits >>= (from & 7u);
-        // A whole word of nested closes can be filtered in one comparison.
-        const __m512i depth = _mm512_loadu_si512(pdepths + from);
-        const uint64_t match = _mm512_mask_cmplt_epu8_mask(bits, depth, _mm512_set1_epi8((char)pd));
-        if (BUSTER_LIKELY(match != 0u))
+        const __m512i vk = _mm512_loadu_si512((const void*)(kinds + pos));
+        const __m512i vp = _mm512_loadu_si512((const void*)(pdepths + pos));
+        const __mmask64 close = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_RPAREN));
+        const uint64_t match = (uint64_t)_mm512_mask_cmplt_epu8_mask(close, vp, _mm512_set1_epi8((char)pd));
+        pos += (uint32_t)_tzcnt_u64(match);
+        if (match != 0u)
         {
-            const uint32_t idx = from + (uint32_t)__builtin_ctzll(match);
-            result = idx < end ? idx : end;
-        }
-        else
-        {
-            if (end - from <= 57u)
-            {
-                result = end;
-            }
-            else
-            {
-                result = wf_find_rparen_depth_slow(rparen_mask, pdepths, (from >> 6) + 1u, end, pd);
-            }
+            break;
         }
     }
-    return result;
-}
-
-static inline __attribute__((always_inline)) uint32_t wf_find_rparen_p0(
-    const WfTile* tile, uint32_t from, uint32_t end, uint8_t pd)
-{
-    uint32_t result;
-    if (BUSTER_LIKELY(pd == 1u))
-    {
-        result = wf_next_bit(tile->rparen_p0_mask, from, end);
-    }
-    else
-    {
-        result = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, from, end, pd);
-    }
-    return result;
+    return pos < end ? pos : end;
 }
 
 static inline __attribute__((always_inline)) bool wf_can_start_type(const WfEngine* eng, uint8_t k, uint32_t data)
@@ -2387,7 +2312,7 @@ static bool wf_parse_atomic_type_spec_cold(WfEngine* eng, uint32_t* pos_io, uint
     if (p + 1u < limit && kinds[p + 1u] == WF_TOK_LPAREN)
     {
         const uint32_t lparen = p + 1u;
-        const uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, lparen + 1u, limit, tile->paren_depth[lparen]);
+        const uint32_t rp = wf_find_rparen_depth(tile->kind, tile->paren_depth, lparen + 1u, limit, tile->paren_depth[lparen]);
         if (rp < limit && kinds[rp] == WF_TOK_RPAREN)
         {
             uint32_t ty = 0u;
@@ -5100,7 +5025,6 @@ static inline __attribute__((always_inline)) void wf_lazy_structure_slice(WfTile
     const __m512i v_lb = _mm512_set1_epi8((char)WF_TOK_LBRACE);
     const __m512i v_rb = _mm512_set1_epi8((char)WF_TOK_RBRACE);
     const __m512i v_semi = _mm512_set1_epi8((char)WF_TOK_SEMI);
-    const __m512i v_comma = _mm512_set1_epi8((char)WF_TOK_COMMA);
     const __m512i v_zero = _mm512_setzero_si512();
     __m128i running = _mm_setzero_si128();
     for (uint32_t w = w0; w < w1; w += 1u)
@@ -5112,16 +5036,12 @@ static inline __attribute__((always_inline)) void wf_lazy_structure_slice(WfTile
         const __mmask64 mb_l = _mm512_cmpeq_epi8_mask(vk, v_lb);
         const __mmask64 mb_r = _mm512_cmpeq_epi8_mask(vk, v_rb);
         const __mmask64 m_semi = _mm512_cmpeq_epi8_mask(vk, v_semi);
-        const __mmask64 m_comma = _mm512_cmpeq_epi8_mask(vk, v_comma);
         lt->semi_mask[w] = (uint64_t)m_semi;
-        lt->comma_mask[w] = (uint64_t)m_comma;
-        lt->rparen_mask[w] = (uint64_t)mp_r;
         if (BUSTER_LIKELY((mp_l | mp_r | mb_l | mb_r) == 0u && _mm_testz_si128(running, running)))
         {
             _mm512_store_si512((void*)(lt->paren_depth + i0), v_zero);
             _mm512_store_si512((void*)(lt->brace_depth + i0), v_zero);
             lt->rbrace_b0_mask[w] = 0u;
-            lt->rparen_p0_mask[w] = 0u;
         }
         else
         {
@@ -5131,15 +5051,10 @@ static inline __attribute__((always_inline)) void wf_lazy_structure_slice(WfTile
             running = depths.next;
             _mm512_store_si512((void*)(lt->brace_depth + i0), fb);
             _mm512_store_si512((void*)(lt->paren_depth + i0), fp);
-            const uint64_t mp0 = (uint64_t)_mm512_testn_epi8_mask(fp, fp);
             lt->rbrace_b0_mask[w] = (uint64_t)mb_r & (uint64_t)_mm512_testn_epi8_mask(fb, fb);
-            lt->rparen_p0_mask[w] = (uint64_t)mp_r & mp0;
         }
     }
-    lt->rparen_mask[w1] = ~UINT64_C(0);
-    lt->rparen_p0_mask[w1] = ~UINT64_C(0);
     lt->semi_mask[w1] = ~UINT64_C(0);
-    lt->comma_mask[w1] = ~UINT64_C(0);
     lt->rbrace_b0_mask[w1] = ~UINT64_C(0);
 }
 
@@ -5357,7 +5272,7 @@ static bool wf_body_packed_after_cold(const WfEngine* eng, uint32_t p, uint32_t 
         {
             const bool attribute = kinds[q] == WF_TOK_KW_ATTRIBUTE;
             const uint32_t inner = q + 2u;
-            const uint32_t end = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, inner, limit, tile->paren_depth[q + 1u]);
+            const uint32_t end = wf_find_rparen_depth(tile->kind, tile->paren_depth, inner, limit, tile->paren_depth[q + 1u]);
             // The items are at the depth inside the second `(`.
             for (uint32_t i = inner + 1u; attribute && i < end && !packed; i += 1u)
             {
@@ -6614,7 +6529,7 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
                 p += 1u;
                 if (p < limit && kinds[p] == WF_TOK_LPAREN)
                 {
-                    const uint32_t rp = wf_find_rparen_depth(eng->tile->rparen_mask, eng->tile->paren_depth, p + 1u, limit, eng->tile->paren_depth[p]);
+                    const uint32_t rp = wf_find_rparen_depth(eng->tile->kind, eng->tile->paren_depth, p + 1u, limit, eng->tile->paren_depth[p]);
                     ty = wf_opt_parse_atomic_wf_ty_cold(eng, p + 1u, rp);
                     have_base = true;
                     p = rp < limit ? rp + 1u : limit;
@@ -7225,7 +7140,7 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                         p += 1u;
                         if (p < limit && kinds[p] == WF_TOK_LPAREN)
                         {
-                            const uint32_t rp = wf_find_rparen_depth(eng->tile->rparen_mask, eng->tile->paren_depth, p + 1u, limit, eng->tile->paren_depth[p]);
+                            const uint32_t rp = wf_find_rparen_depth(eng->tile->kind, eng->tile->paren_depth, p + 1u, limit, eng->tile->paren_depth[p]);
                             ty = wf_opt_parse_atomic_wf_ty_cold(eng, p + 1u, rp);
                             have_base = true;
                             p = rp < limit ? rp + 1u : limit;
@@ -12787,7 +12702,7 @@ static WfExprOut wf_expr_call_slow_cold(
     if (!done)
     {
         const uint8_t cpd = tile->paren_depth[lparen];
-        const uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, lparen + 1u, end, cpd);
+        const uint32_t rp = wf_find_rparen_depth(tile->kind, tile->paren_depth, lparen + 1u, end, cpd);
         const uint32_t next_p = rp < end ? rp + 1u : end;
         WfVal rv;
         if (bk != WF_SYM_FUNC && bk != WF_SYM_NONE)
@@ -13774,7 +13689,7 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
     {
         pd = pdepths[p];
         arg_s = p + 1u;
-        end_p = wf_find_rparen_depth(tile->rparen_mask, pdepths, arg_s, limit, pd);
+        end_p = wf_find_rparen_depth(tile->kind, pdepths, arg_s, limit, pd);
         *out_next = end_p < limit ? end_p + 1u : limit;
     }
     else
@@ -15098,7 +15013,7 @@ static WfVal wf_expr_postfix_rare_cold(WfEngine* eng, WfVal vtop, uint32_t p, ui
         {
             const WfVal* const vstk = eng->expr_vstk + sb;
             const uint8_t cpd = tile->paren_depth[p];
-            const uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, p + 1u, end, cpd);
+            const uint32_t rp = wf_find_rparen_depth(tile->kind, tile->paren_depth, p + 1u, end, cpd);
             uint32_t call_live = outer_live;
             for (uint32_t i = 0u; i < vsp; i += 1u)
             {
@@ -18689,7 +18604,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
            kinds[fs + 1u] != WF_TOK_LBRACE && tile->paren_depth[fe - 1u] < tile->paren_depth[fs])
     {
         // Only strip outer parens if the opening '(' matches the final ')' (no earlier close at depth < pd).
-        const uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, fs + 1u, fe, tile->paren_depth[fs]);
+        const uint32_t rp = wf_find_rparen_depth(tile->kind, tile->paren_depth, fs + 1u, fe, tile->paren_depth[fs]);
         if (rp != fe - 1u)
         {
             break;
@@ -18722,7 +18637,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
             uint32_t ie = fe;
             while (is + 2u < ie && kinds[is] == WF_TOK_LPAREN && kinds[ie - 1u] == WF_TOK_RPAREN &&
                    kinds[is + 1u] != WF_TOK_LBRACE &&
-                   wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, is + 1u, ie, tile->paren_depth[is]) == ie - 1u)
+                   wf_find_rparen_depth(tile->kind, tile->paren_depth, is + 1u, ie, tile->paren_depth[is]) == ie - 1u)
             {
                 is += 1u;
                 ie -= 1u;
@@ -20663,7 +20578,7 @@ static bool wf_init_is_matching_struct_expr_cold(
             {
                 if (sk == WF_SYM_FUNC && pdepths[cur + 1u] > pdepths[cur])
                 {
-                    const uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, pdepths, cur + 2u, limit, pdepths[cur + 1u]);
+                    const uint32_t rp = wf_find_rparen_depth(tile->kind, pdepths, cur + 2u, limit, pdepths[cur + 1u]);
                     if (rp < limit && bdepths[rp] == bdepths[cur])
                     {
                         cur_ty = wf_val_type(b);
@@ -20681,14 +20596,14 @@ static bool wf_init_is_matching_struct_expr_cold(
         }
         else if (bk == WF_TOK_LPAREN && cur + 1u < limit && kinds[cur + 1u] != WF_TOK_LBRACE && pdepths[cur] > 0u)
         {
-            const uint32_t outer_rp = wf_find_rparen_depth(tile->rparen_mask, pdepths, cur + 1u, limit, pdepths[cur]);
+            const uint32_t outer_rp = wf_find_rparen_depth(tile->kind, pdepths, cur + 1u, limit, pdepths[cur]);
             if (outer_rp < limit && bdepths[outer_rp] == bdepths[cur])
             {
                 uint32_t fs = cur + 1u;
                 uint32_t fe = outer_rp;
                 while (fs + 2u < fe && kinds[fs] == WF_TOK_LPAREN && kinds[fe - 1u] == WF_TOK_RPAREN &&
                        kinds[fs + 1u] != WF_TOK_LBRACE && pdepths[fs] > 0u &&
-                       wf_find_rparen_depth(tile->rparen_mask, pdepths, fs + 1u, fe, pdepths[fs]) == fe - 1u)
+                       wf_find_rparen_depth(tile->kind, pdepths, fs + 1u, fe, pdepths[fs]) == fe - 1u)
                 {
                     fs += 1u;
                     fe -= 1u;
@@ -20726,7 +20641,7 @@ static bool wf_init_is_matching_struct_expr_cold(
                             {
                                 if (sk == WF_SYM_FUNC && pdepths[fs + 1u] > pdepths[fs])
                                 {
-                                    const uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, pdepths, fs + 2u, fe, pdepths[fs + 1u]);
+                                    const uint32_t rp = wf_find_rparen_depth(tile->kind, pdepths, fs + 2u, fe, pdepths[fs + 1u]);
                                     if (rp < fe && bdepths[rp] == bdepths[fs])
                                     {
                                         cur_ty = wf_val_type(b);
@@ -27480,7 +27395,7 @@ static void wf_local_fn_def_check_cold(WfEngine* eng, uint32_t params, uint32_t 
     uint32_t p = after;
     while (p + 1u < limit && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM) && kinds[p + 1u] == WF_TOK_LPAREN)
     {
-        p = wf_find_rparen_depth(tile->rparen_mask, pdepths, p + 2u, limit, pdepths[p + 1u]) + 1u;
+        p = wf_find_rparen_depth(tile->kind, pdepths, p + 2u, limit, pdepths[p + 1u]) + 1u;
     }
     if (p < limit && kinds[p] != WF_TOK_COMMA)
     {
@@ -27619,7 +27534,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
         if (p + 3u < stmt_semi && kinds[p] == WF_TOK_LPAREN && kinds[p + 1u] == WF_TOK_IDENT && kinds[p + 2u] == WF_TOK_RPAREN &&
             kinds[p + 3u] == WF_TOK_LPAREN)
         {
-            const uint32_t close = wf_find_rparen_depth(tile->rparen_mask, pdepths, p + 4u, stmt_semi, pdepths[p + 3u]);
+            const uint32_t close = wf_find_rparen_depth(tile->kind, pdepths, p + 4u, stmt_semi, pdepths[p + 3u]);
             wf_local_fn_def_check_cold(eng, p + 3u, close + 1u, stmt_semi);
         }
         if (p < stmt_semi && kinds[p] == WF_TOK_LPAREN && wf_group_is_plain_cold(tile, p, stmt_semi))
@@ -28170,13 +28085,8 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     else
                     {
                         const uint32_t es = p;
-                        uint32_t cm = wf_next_bit(tile->comma_mask, p, stmt_semi);
                         const uint8_t cur_pd = (uint8_t)(pdepths[p] - (kinds[p] == WF_TOK_LPAREN ? 1u : 0u));
-                        while (cm < stmt_semi && (pdepths[cm] != cur_pd || bdepths[cm] != decl_bd))
-                        {
-                            cm = wf_next_bit(tile->comma_mask, cm + 1u, stmt_semi);
-                        }
-                        p = cm;
+                        p = wf_next_comma_at(tile, p, stmt_semi, cur_pd, decl_bd);
                         if (is_st)
                         {
                             WfVal iv = wf_lower_expr_slice(eng, es, p, WF_REG_RAX);
@@ -28413,8 +28323,31 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
     return result;
 }
 
-BUSTER_WF_WARM_OZ
-static void wf_scan_addr_taken_cold(WfEngine* eng, uint32_t body_start, uint32_t body_end)
+// The ampersands among the 64 tokens at i, up to END, that may take the address of a name: not those with a value in front, which are
+// operators, nor `&p->` and `&p[`, which address what p points to. A `)` in front may end a cast, as in `(void*)&x`, so it doesn't count.
+static inline __attribute__((always_inline)) uint64_t wf_addr_word(const uint8_t* kinds, uint32_t i, uint32_t end)
+{
+    const __m512i vk = _mm512_loadu_si512((const void*)(kinds + i));
+    uint64_t amps = (uint64_t)_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_AMP)) & (end - i < 64u ? (UINT64_C(1) << (end - i)) - 1u : UINT64_MAX);
+    if (amps != 0u)
+    {
+        const __mmask64 values = UINT64_C(1) << WF_TOK_IDENT | UINT64_C(1) << WF_TOK_INT | UINT64_C(1) << WF_TOK_INT64 | UINT64_C(1) << WF_TOK_STR |
+                                 UINT64_C(1) << WF_TOK_RBRACKET | UINT64_C(1) << WF_TOK_INC | UINT64_C(1) << WF_TOK_DEC;
+        const __m512i before = _mm512_loadu_si512((const void*)(kinds + i - 1u));
+        const __m512i first = _mm512_loadu_si512((const void*)(kinds + i + 1u));
+        const __m512i second = _mm512_loadu_si512((const void*)(kinds + i + 2u));
+        const uint64_t value = (uint64_t)_mm512_movepi8_mask(_mm512_permutexvar_epi8(before, _mm512_movm_epi8(values))) &
+                               (uint64_t)_mm512_cmplt_epu8_mask(before, _mm512_set1_epi8(64));
+        const uint64_t through = (uint64_t)_mm512_cmpeq_epi8_mask(second, _mm512_set1_epi8(WF_TOK_ARROW)) |
+                                 (uint64_t)_mm512_cmpeq_epi8_mask(second, _mm512_set1_epi8(WF_TOK_LBRACKET));
+        amps &= ~(value | ((uint64_t)_mm512_cmpeq_epi8_mask(first, _mm512_set1_epi8(WF_TOK_IDENT)) & through));
+    }
+    return amps;
+}
+
+// The names in a body whose address is taken, for the functions that are lowered: up to 64, and beyond that every name counts as one.
+BUSTER_WF_WARM
+static void wf_scan_addr_taken(WfEngine* eng, uint32_t body_start, uint32_t body_end)
 {
     bool done = false;
     const WfTile* const tile = eng->tile;
@@ -28424,120 +28357,88 @@ static void wf_scan_addr_taken_cold(WfEngine* eng, uint32_t body_start, uint32_t
     uint32_t nat = 0u;
     uint64_t bloom = 0u;
     const uint32_t s = body_start + 1u;
-    if (s + 1u >= body_end)
+    const uint32_t stop = body_end == 0u ? 0u : body_end - 1u;
+    for (uint32_t i = s; i < stop && !done; i += 64u)
     {
-        eng->fn_at_bloom = 0u;
-        eng->fn_nat = 0u;
-    }
-    else
-    {
-        const uint32_t end_w = (body_end + 63u) >> 6;
-        uint32_t w = s >> 6;
-        uint64_t bits = tile->amp_mask[w] & (~UINT64_C(0) << (s & 63u));
-        for (; !done;)
+        uint64_t bits = wf_addr_word(kinds, i, stop);
+        while (bits != 0u)
         {
-            while (bits != 0u)
+            const uint32_t ai = i + (uint32_t)__builtin_ctzll(bits);
+            // Direct-pointee address-taken precision (#5278):
+            // After `&` and `lp` opening `(`, an identifier `q` followed by at most `lp` closing `)` and then
+            // `->` or `[` (`&p->f`, `&p->a.b`, `&p[i]`, `&(p->f)`, `&((p)[i])`, `&((p))->f`) addresses the
+            // pointee/element rather than `q` itself and only reads `q` (pointer or integer index).
+            // Invariant: all 4 register-allocation sites (`wf_lower_function`, `wf_bind_params_slow_cold`,
+            // `wf_stmt_local_decl_warm`, `wf_lower_local_decl_loop_cold`) unconditionally stack-allocate local
+            // arrays (`BUSTER_WF_TY_ARRAY`), structs/unions, and GCC vectors (`BUSTER_WF_TY_STRUCT` without
+            // pointer bits) regardless of `addr_taken`, while array parameters decay to pointers
+            // (`wf_ty_decay_array`) and pointer-to-array (`BUSTER_WF_TY_COMPLEX_ARR`) keeps
+            // `BUSTER_WF_TY_PTR_MASK` and lives safely in a non-r12 register.
+            // Closing `)` skips are capped at `lp` so `(&p)[0]`, `(&(p))[0]`, and `(&((p)))[0]` stop at the
+            // outer `)` and still mark `p`. Struct member `.` (`&s.f`, `&(s.f)`, `&((s.f))`) and bare/parens
+            // `&p`, `&(p)`, `&((p))` stay marked; an inner `&p` (e.g. `&p[foo(&p)]`, `&(&p)[0]`) has its own
+            // bit in the word and marks `p` independently. Missing a mark leaves a variable in a register
+            // and is wrong code; an extra one costs a frame slot.
+            // `&__extension__ x` and `&__real__ x` address x too. What `&_Generic(...)` addresses, its type decides: any name may be it.
+            uint32_t aid = 0u;
+            uint32_t q = ai + 1u;
+            uint32_t words = 0u;
+            while (q < body_end && kinds[q] != WF_TOK_IDENT &&
+                   (kinds[q] == WF_TOK_LPAREN || kinds[q] == WF_TOK_KW_EXTENSION || kinds[q] == WF_TOK_KW_REAL || kinds[q] == WF_TOK_KW_IMAG))
             {
-                const uint32_t ai = (w << 6) + (uint32_t)__builtin_ctzll(bits);
-                if (ai + 1u >= body_end)
+                words += kinds[q] != WF_TOK_LPAREN ? 1u : 0u;
+                q += 1u;
+            }
+            if (BUSTER_UNLIKELY(q < body_end && kinds[q] == WF_TOK_KW_GENERIC))
+            {
+                eng->fn_at_bloom = ~UINT64_C(0);
+                eng->fn_nat = 255u;
+                done = true;
+                break;
+            }
+            if (q < body_end && kinds[q] == WF_TOK_IDENT)
+            {
+                const uint32_t lp = q - (ai + 1u) - words;
+                uint32_t r = q + 1u;
+                uint32_t closed = 0u;
+                while (closed < lp && r < body_end && kinds[r] == WF_TOK_RPAREN)
                 {
-                    eng->fn_at_bloom = bloom;
-                    eng->fn_nat = (uint8_t)nat;
-                    done = true;
-                    break;
+                    r += 1u;
+                    closed += 1u;
                 }
-                const uint8_t pk = kinds[ai - 1u];
-                // Never exclude WF_TOK_RPAREN so casts like `(void*)&x` ALWAYS mark `x` address-taken!
-                const bool is_bin_amp = (pk == WF_TOK_IDENT || pk == WF_TOK_INT || pk == WF_TOK_INT64 ||
-                                         pk == WF_TOK_RBRACKET || pk == WF_TOK_INC || pk == WF_TOK_DEC);
-                if (!is_bin_amp)
+                const uint8_t rk = r < body_end ? kinds[r] : WF_TOK_EOF;
+                const bool pointee = (rk == WF_TOK_ARROW || rk == WF_TOK_LBRACKET);
+                if (!pointee && (lp <= 1u || closed == lp || rk == WF_TOK_DOT))
                 {
-                    // Direct-pointee address-taken precision (#5278):
-                    // After `&` and `lp` opening `(`, an identifier `q` followed by at most `lp` closing `)` and then
-                    // `->` or `[` (`&p->f`, `&p->a.b`, `&p[i]`, `&(p->f)`, `&((p)[i])`, `&((p))->f`) addresses the
-                    // pointee/element rather than `q` itself and only reads `q` (pointer or integer index).
-                    // Invariant: all 4 register-allocation sites (`wf_lower_function`, `wf_bind_params_slow_cold`,
-                    // `wf_stmt_local_decl_warm`, `wf_lower_local_decl_loop_cold`) unconditionally stack-allocate local
-                    // arrays (`BUSTER_WF_TY_ARRAY`), structs/unions, and GCC vectors (`BUSTER_WF_TY_STRUCT` without
-                    // pointer bits) regardless of `addr_taken`, while array parameters decay to pointers
-                    // (`wf_ty_decay_array`) and pointer-to-array (`BUSTER_WF_TY_COMPLEX_ARR`) keeps
-                    // `BUSTER_WF_TY_PTR_MASK` and lives safely in a non-r12 register.
-                    // Closing `)` skips are capped at `lp` so `(&p)[0]`, `(&(p))[0]`, and `(&((p)))[0]` stop at the
-                    // outer `)` and still mark `p`. Struct member `.` (`&s.f`, `&(s.f)`, `&((s.f))`) and bare/parens
-                    // `&p`, `&(p)`, `&((p))` stay marked; an inner `&p` (e.g. `&p[foo(&p)]`, `&(&p)[0]`) has its own
-                    // bit in `amp_mask` and marks `p` independently. Missing a mark leaves a variable in a register
-                    // and is wrong code; an extra one costs a frame slot.
-                    // `&__extension__ x` and `&__real__ x` address x too. What `&_Generic(...)` addresses, its type decides: any name may be it.
-                    uint32_t aid = 0u;
-                    uint32_t q = ai + 1u;
-                    uint32_t words = 0u;
-                    while (q < body_end && kinds[q] != WF_TOK_IDENT &&
-                           (kinds[q] == WF_TOK_LPAREN || kinds[q] == WF_TOK_KW_EXTENSION || kinds[q] == WF_TOK_KW_REAL || kinds[q] == WF_TOK_KW_IMAG))
+                    aid = datas[q];
+                }
+            }
+            if (aid != 0u)
+            {
+                const uint64_t bbit = UINT64_C(1) << (aid & 63u);
+                if ((bloom & bbit) == 0u || !wf_is_addr_taken(addr_taken_ids, nat, aid))
+                {
+                    if (nat < 64u)
                     {
-                        words += kinds[q] != WF_TOK_LPAREN ? 1u : 0u;
-                        q += 1u;
+                        addr_taken_ids[nat++] = aid;
+                        bloom |= bbit;
                     }
-                    if (BUSTER_UNLIKELY(q < body_end && kinds[q] == WF_TOK_KW_GENERIC))
+                    else
                     {
                         eng->fn_at_bloom = ~UINT64_C(0);
                         eng->fn_nat = 255u;
                         done = true;
                         break;
                     }
-                    if (q < body_end && kinds[q] == WF_TOK_IDENT)
-                    {
-                        const uint32_t lp = q - (ai + 1u) - words;
-                        uint32_t r = q + 1u;
-                        uint32_t closed = 0u;
-                        while (closed < lp && r < body_end && kinds[r] == WF_TOK_RPAREN)
-                        {
-                            r += 1u;
-                            closed += 1u;
-                        }
-                        const uint8_t rk = r < body_end ? kinds[r] : WF_TOK_EOF;
-                        const bool pointee = (rk == WF_TOK_ARROW || rk == WF_TOK_LBRACKET);
-                        if (!pointee && (lp <= 1u || closed == lp || rk == WF_TOK_DOT))
-                        {
-                            aid = datas[q];
-                        }
-                    }
-                    if (aid != 0u)
-                    {
-                        const uint64_t bbit = UINT64_C(1) << (aid & 63u);
-                        if ((bloom & bbit) == 0u || !wf_is_addr_taken(addr_taken_ids, nat, aid))
-                        {
-                            if (nat < 64u)
-                            {
-                                addr_taken_ids[nat++] = aid;
-                                bloom |= bbit;
-                            }
-                            else
-                            {
-                                eng->fn_at_bloom = ~UINT64_C(0);
-                                eng->fn_nat = 255u;
-                                done = true;
-                                break;
-                            }
-                        }
-                    }
                 }
-                bits &= bits - 1u;
             }
-            if (!done)
-            {
-                w += 1u;
-                if (w >= end_w)
-                {
-                    break;
-                }
-                bits = tile->amp_mask[w];
-            }
+            bits &= bits - 1u;
         }
-        if (!done)
-        {
-            eng->fn_at_bloom = bloom;
-            eng->fn_nat = (uint8_t)nat;
-        }
+    }
+    if (!done)
+    {
+        eng->fn_at_bloom = bloom;
+        eng->fn_nat = (uint8_t)nat;
     }
 }
 
@@ -28607,7 +28508,7 @@ static uint32_t wf_finish_do_while_cold(WfEngine* eng, uint32_t p, uint32_t body
         {
             const uint8_t pd = pdepths[p];
             const uint32_t cs = p + 1u;
-            p = wf_find_rparen_depth(tile->rparen_mask, pdepths, cs, body_end, pd);
+            p = wf_find_rparen_depth(tile->kind, pdepths, cs, body_end, pd);
             const uint32_t ce = p;
             if (p < body_end && kinds[p] == WF_TOK_RPAREN)
             {
@@ -29066,7 +28967,7 @@ static uint32_t wf_lower_stmt_attribute(WfEngine* eng, uint32_t p, uint32_t body
     uint32_t behind = p;
     while (behind + 1u < body_end && kinds[behind] == WF_TOK_KW_ATTRIBUTE && kinds[behind + 1u] == WF_TOK_LPAREN)
     {
-        behind = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, behind + 2u, body_end, tile->paren_depth[behind + 1u]) + 1u;
+        behind = wf_find_rparen_depth(tile->kind, tile->paren_depth, behind + 2u, body_end, tile->paren_depth[behind + 1u]) + 1u;
     }
     if (behind < body_end && kinds[behind] != WF_TOK_KW_ATTRIBUTE && wf_can_start_type(eng, kinds[behind], tile->data[behind]))
     {
@@ -29236,7 +29137,7 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                 {
                     const uint8_t pd = pdepths[p];
                     const uint32_t cs = p + 1u;
-                    p = wf_find_rparen_depth(tile->rparen_mask, pdepths, cs, body_end, pd);
+                    p = wf_find_rparen_depth(tile->kind, pdepths, cs, body_end, pd);
                     const uint32_t ce = p;
                     if (p < body_end && kinds[p] == WF_TOK_RPAREN)
                     {
@@ -30930,37 +30831,6 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
     return (uint64_t)eng->mop_count;
 }
 
-BUSTER_WF_WARM_OZ
-static void wf_scan_addr_taken_check_warm(WfEngine* eng, const WfTile* tile, uint32_t body_start, uint32_t body_end)
-{
-    if (BUSTER_UNLIKELY(tile->has_amp && body_start + 2u < body_end))
-    {
-        const uint32_t s = body_start + 1u;
-        const uint32_t e1 = body_end - 1u;
-        const uint32_t w0 = s >> 6;
-        const uint32_t w1 = e1 >> 6;
-        const uint64_t m0 = ~UINT64_C(0) << (s & 63u);
-        const uint64_t m1 = ~UINT64_C(0) >> (63u - (e1 & 63u));
-        uint64_t any;
-        if (w0 == w1)
-        {
-            any = tile->amp_mask[w0] & m0 & m1;
-        }
-        else
-        {
-            any = (tile->amp_mask[w0] & m0) | (tile->amp_mask[w1] & m1);
-            for (uint32_t w = w0 + 1u; w < w1; w += 1u)
-            {
-                any |= tile->amp_mask[w];
-            }
-        }
-        if (any != 0u)
-        {
-            wf_scan_addr_taken_cold(eng, body_start, body_end);
-        }
-    }
-}
-
 BUSTER_WF_COLD static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t list, uint32_t nparams, uint32_t ret_type);
 
 BUSTER_WF_HOT_BE_HEAD
@@ -31014,9 +30884,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
         eng->fn_pad0 = 0u;
     }
 
-    eng->fn_at_bloom = 0u;
-    eng->fn_nat = 0u;
-    wf_scan_addr_taken_check_warm(eng, tile, body_start, body_end);
+    wf_scan_addr_taken(eng, body_start, body_end);
 
     uint32_t used_callee = body_len > 32u ? BUSTER_WF_MAX_CALLEE : 4u;
     if (BUSTER_UNLIKELY(body_len <= 16u && !has_special_params))
@@ -31271,7 +31139,7 @@ static bool wf_paren_opens_param_list_cold(WfEngine* eng, uint32_t p, uint32_t l
     while (q + 1u < limit && tile->kind[q] == WF_TOK_KW_ATTRIBUTE && tile->kind[q + 1u] == WF_TOK_LPAREN)
     {
         // Only looked past: whoever reads the declarator takes the attribute.
-        q = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, q + 2u, limit, tile->paren_depth[q + 1u]) + 1u;
+        q = wf_find_rparen_depth(tile->kind, tile->paren_depth, q + 2u, limit, tile->paren_depth[q + 1u]) + 1u;
     }
     return q < limit && (tile->kind[q] == WF_TOK_RPAREN || tile->kind[q] == WF_TOK_DOT ||
                          wf_can_start_type(eng, tile->kind[q], tile->data[q]) ||
@@ -31385,7 +31253,7 @@ static uint32_t wf_parse_decl_item_cold(
                 else if (kinds[p] == WF_TOK_LPAREN)
                 {
                     const uint32_t lp = p;
-                    p = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, p + 1u, limit, tile->paren_depth[p]);
+                    p = wf_find_rparen_depth(tile->kind, tile->paren_depth, p + 1u, limit, tile->paren_depth[p]);
                     if (p < limit && kinds[p] == WF_TOK_RPAREN)
                     {
                         p += 1u;
@@ -34319,7 +34187,6 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t list, uint32_t npara
     {
         lt->kind[rp] = old_style ? WF_TOK_LBRACE : WF_TOK_RPAREN;
         lt->paren_depth[rp] = 0u;
-        lt->rparen_mask[rp >> 6] |= old_style ? 0u : UINT64_C(1) << (rp & 63u);
         lt->kind[rp + 1u] = WF_TOK_LBRACE;
         eng->tile = lt;
         eng->tok_kind = lt->kind;
@@ -34388,7 +34255,7 @@ static uint32_t wf_parse_fnptr_type_cold(
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
     const uint8_t pd = tile->paren_depth[lp];
-    const uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, lp + 1u, limit, pd);
+    const uint32_t rp = wf_find_rparen_depth(tile->kind, tile->paren_depth, lp + 1u, limit, pd);
     // The sizes in a prototype are not evaluated (C17 6.7.6.2p5).
     const bool saved_eval = eng->vm_eval;
     eng->vm_eval = false;
@@ -34619,7 +34486,6 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
                 const uint32_t rp_pos = base + lp.tok_len;
                 lt->kind[rp_pos] = WF_TOK_RPAREN;
                 lt->paren_depth[rp_pos] = 0u;
-                lt->rparen_mask[rp_pos >> 6] |= UINT64_C(1) << (rp_pos & 63u);
                 lt->kind[rp_pos + 1u] = WF_TOK_SEMI;
                 eng->tile = lt;
 #if BUSTER_WF_OPT
@@ -34682,7 +34548,7 @@ BUSTER_WF_COLD
 static WfBind wf_bind_block_proto_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_type, uint32_t lp, uint32_t limit)
 {
     const WfTile* const tile = eng->tile;
-    const uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, lp + 1u, limit, tile->paren_depth[lp]);
+    const uint32_t rp = wf_find_rparen_depth(tile->kind, tile->paren_depth, lp + 1u, limit, tile->paren_depth[lp]);
     WfBind result = wf_bind_func(ret_type, 0u, false, 0u);
     if (rp < limit && tile->kind[rp] == WF_TOK_RPAREN)
     {
@@ -35327,7 +35193,7 @@ static uint32_t wf_lower_fn_typedef_decls_cold(
                 peek += 1u;
                 if (peek < count && kinds[peek] == WF_TOK_LPAREN)
                 {
-                    peek = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, peek + 1u, count, tile->paren_depth[peek]);
+                    peek = wf_find_rparen_depth(tile->kind, tile->paren_depth, peek + 1u, count, tile->paren_depth[peek]);
                     if (peek < count && kinds[peek] == WF_TOK_RPAREN)
                     {
                         peek += 1u;
@@ -35489,7 +35355,7 @@ static uint32_t wf_skip_implicit_meta_cold(const WfEngine* eng, uint32_t p, uint
     uint32_t q = p + 1u;
     if (q < count && kinds[q] == WF_TOK_LPAREN)
     {
-        q = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, q + 1u, count, tile->paren_depth[q]);
+        q = wf_find_rparen_depth(tile->kind, tile->paren_depth, q + 1u, count, tile->paren_depth[q]);
         if (q < count && kinds[q] == WF_TOK_RPAREN)
         {
             q += 1u;
@@ -35574,7 +35440,7 @@ static bool wf_implicit_int_fn_def_cold(const WfEngine* eng, uint32_t p, uint32_
         }
         if (p < count && kinds[p] == WF_TOK_LPAREN)
         {
-            uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, p + 1u, count, tile->paren_depth[p]);
+            uint32_t rp = wf_find_rparen_depth(tile->kind, tile->paren_depth, p + 1u, count, tile->paren_depth[p]);
             if (rp < count && kinds[rp] == WF_TOK_RPAREN)
             {
                 p = rp + 1u;
@@ -36336,7 +36202,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     // M2.5b: Keep file-scope prototypes and static inline defs as compact token slices!
                     if (BUSTER_LIKELY(item_end == 0u && eng->undo_count == 0u && tile != eng->lazy_tile))
                     {
-                        rp = wf_find_rparen_p0(tile, p + 1u, count, tile->paren_depth[p]);
+                        rp = wf_find_rparen_depth(tile->kind, tile->paren_depth, p + 1u, count, tile->paren_depth[p]);
                         if (BUSTER_LIKELY(rp < count && kinds[rp] == WF_TOK_RPAREN))
                         {
                             uint32_t peek = rp + 1u;
@@ -36352,7 +36218,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                 peek += 1u;
                                 if (peek < count && kinds[peek] == WF_TOK_LPAREN)
                                 {
-                                    peek = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, peek + 1u, count, tile->paren_depth[peek]);
+                                    peek = wf_find_rparen_depth(tile->kind, tile->paren_depth, peek + 1u, count, tile->paren_depth[peek]);
                                     if (peek < count && kinds[peek] == WF_TOK_RPAREN)
                                     {
                                         peek += 1u;

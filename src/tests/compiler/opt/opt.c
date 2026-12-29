@@ -814,7 +814,7 @@ static bool test_opt1_addr_taken_5278(void)
         }
         else
         {
-            // Replay wf_structure_tile + wf_scan_addr_taken_cold directly on WfOptUnitStore tokens!
+            // Replay wf_structure_tile + wf_scan_addr_taken directly on WfOptUnitStore tokens!
             WfTile* const tile = t_eng.tile;
             uint8_t* const okind = tile->kind;
             uint32_t* const odata = tile->data;
@@ -824,7 +824,7 @@ static bool test_opt1_addr_taken_5278(void)
             t_eng.carry_brace = 0u;
             t_eng.carry_paren = 0u;
             wf_structure_tile(&t_eng);
-            wf_scan_addr_taken_cold(&t_eng, 0u, fn->tok_count - 1u);
+            wf_scan_addr_taken(&t_eng, 0u, fn->tok_count - 1u);
             tile->kind = okind;
             tile->data = odata;
 
