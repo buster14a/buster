@@ -6244,6 +6244,11 @@ static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, b
 #define BUSTER_WF_LAZY_TYPED (BUSTER_WF_LAZY_IN_TILE_BIT | BUSTER_WF_LAZY_IN_DEF_BIT)
 // Parameters in the function queue move to permanent storage at its flush.
 #define BUSTER_WF_LAZY_QUEUE (BUSTER_WF_LAZY_TYPED | UINT32_C(0x20000000))
+// For either typed store, tok_len holds a nonzero parameter count in
+// the low half and the two choices for wf_bind_fn_proto_params_cold
+// above it. The test tok_len != 0 still distinguishes a prototype.
+#define BUSTER_WF_LAZY_P64_SHIFT 16u
+#define BUSTER_WF_LAZY_SIG_BIT (UINT32_C(1) << 24)
 
 typedef struct WfDeferredInline WfDeferredInline;
 struct WfDeferredInline

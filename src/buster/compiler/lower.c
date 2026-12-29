@@ -32654,7 +32654,7 @@ static inline __attribute__((always_inline)) uint32_t wf_read_fn_params_cold(
 }
 
 // A keyword alone that supplies a scalar type, biased by one so that
-// zero leaves a list to the general parser. void is allowed behind a star.
+// zero leaves a list to the general parser. void needs a star or a result lane.
 static const uint8_t wf_param_primitives[64] __attribute__((aligned(64))) = {
     [WF_TOK_KW_VOID - 64u] = 0xffu,
     [WF_TOK_KW_CHAR - 64u] = 1u,
@@ -32760,9 +32760,10 @@ static inline __attribute__((always_inline)) uint32_t wf_named_columns(const WfE
 }
 
 // Read [const] type [*] [name] columns before a new declaration can
-// change any binding. Return zero for the general parser. Only a
-// definition whose body will wait needs a name in every lane here.
-static inline __attribute__((always_inline)) uint32_t wf_param_columns(WfEngine* eng, uint32_t ps, uint32_t n, bool need_names, WfParamColumns* out)
+// change any binding. A definition includes its result and name in
+// lane zero. The first separator is then '(' and every lane must
+// have a name. Return the parameter count, or zero to try the parser.
+static inline __attribute__((always_inline)) uint32_t wf_param_columns(WfEngine* eng, uint32_t ps, uint32_t n, bool header, WfParamColumns* out)
 {
     uint32_t count = 0u;
     if (n >= 1u && n <= 31u)
@@ -32771,19 +32772,21 @@ static inline __attribute__((always_inline)) uint32_t wf_param_columns(WfEngine*
         const uint32_t valid = (1u << n) - 1u;
         const uint32_t ids = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_IDENT)) & valid;
         const uint32_t ptr = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_STAR)) & valid;
-        const uint32_t comma = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_COMMA)) & valid;
+        const uint32_t open = header ? _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_LPAREN)) & valid : 0u;
+        const uint32_t split = open | (_mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_COMMA)) & valid);
         const uint32_t qual = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_KW_CONST)) & valid;
-        // From the commas, predict every type, optional pointer and
+        // From the separators, predict every type, optional pointer and
         // name position. Demand exactly the original separators back,
         // including the closing parenthesis just outside the mask.
-        const uint32_t starts = (comma << 1) | 1u;
+        const uint32_t starts = (split << 1) | 1u;
         const uint32_t types = (starts & ~qual) | (qual << 1);
         const uint32_t after = ((types << 1) & ~ptr) | (ptr << 1);
         const uint32_t names = after & ids;
         const uint32_t seps = (after & ~names) | (names << 1);
         const uint32_t keywords = types & ~ids;
         if ((qual & ~starts) == 0u && (ptr & ~(types << 1)) == 0u && (types & ~valid) == 0u &&
-            seps == (comma | (1u << n)) && (ids & ~(types | names)) == 0u && (!need_names || after == names))
+            seps == (split | (1u << n)) && (ids & ~(types | names)) == 0u &&
+            (!header || (after == names && open != 0u && (split & (0u - split)) == open)))
         {
             const uint32_t np = (uint32_t)__builtin_popcount(types);
             const uint32_t live = (1u << np) - 1u;
@@ -32807,22 +32810,27 @@ static inline __attribute__((always_inline)) uint32_t wf_param_columns(WfEngine*
                 const __m512i tags = _mm512_maskz_compress_epi8(types, _mm512_maskz_mov_epi8(keywords & from_table, table));
                 const __m512i raw = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(tags));
                 voids = _mm512_cmpeq_epi32_mask(raw, _mm512_set1_epi32(255));
-                invalid |= (voids & ~ptrs) | ((live & ~named) & _mm512_cmpeq_epi32_mask(raw, _mm512_setzero_si512()));
+                invalid |= (voids & ~ptrs & ~(uint32_t)header) | ((live & ~named) & _mm512_cmpeq_epi32_mask(raw, _mm512_setzero_si512()));
                 t = _mm512_mask_mov_epi32(t, (__mmask16)(live & ~named), _mm512_sub_epi32(raw, _mm512_set1_epi32(1)));
             }
             if (invalid == 0u)
             {
-                wf_check_param_columns(eng, d, lo, hi, ids, names);
+                if (header)
+                {
+                    t = _mm512_mask_set1_epi32(t, (__mmask16)(voids & 1u), BUSTER_WF_TY_VOID);
+                }
+                // A parameter may hide the function name.
+                wf_check_param_columns(eng, d, lo, hi, ids, names & ~(open >> 1));
                 // A star moves const down one level and preserves rank.
                 const __m512i cq = _mm512_mask_set1_epi32(_mm512_setzero_si512(), (__mmask16)cnst, BUSTER_WF_TYPE_CONST);
                 const __m512i qualified = _mm512_or_si512(codes, _mm512_mask_mov_epi32(cq, (__mmask16)ptrs, _mm512_slli_epi32(cq, 1)));
                 const __m512i words = _mm512_maskz_mov_epi32((__mmask16)_pext_u32(names, after), wf_param_pick(lo, hi, after));
                 out->types = wf_param_pointers(t, ptrs, voids);
                 out->idents = _mm512_or_si512(words, _mm512_slli_epi32(qualified, BUSTER_WF_PARAM_CODE_SHIFT));
-                out->values = live & ~ptrs;
-                out->records = records & ~ptrs;
-                out->live = live;
-                count = np;
+                out->live = live & ~(uint32_t)header;
+                out->values = out->live & ~ptrs;
+                out->records = records & out->values;
+                count = np - (uint32_t)header;
             }
         }
     }
@@ -32830,15 +32838,15 @@ static inline __attribute__((always_inline)) uint32_t wf_param_columns(WfEngine*
 }
 
 // Use the same calling convention for an immediate declaration and a
-// definition waiting in the body queue. Only the former needs p64_mask.
-static inline __attribute__((always_inline)) void wf_classify_columns(const WfParamColumns* c, uint32_t np, uint32_t ret_ty, WfFnParamRes* pr)
+// definition waiting in the body queue. The mask starts at parameter one.
+static inline __attribute__((always_inline)) void wf_classify_columns(const WfParamColumns* c, uint32_t np, uint32_t ret_ty, bool header, WfFnParamRes* pr)
 {
     const __m512i t = c->types;
     const uint32_t large = _mm512_cmpeq_epi32_mask(_mm512_and_si512(t, _mm512_set1_epi32(3)), _mm512_set1_epi32(3));
     const uint32_t special = (large | c->records | _mm512_test_epi32_mask(t, _mm512_set1_epi32(BUSTER_WF_TY_FLOAT))) & c->values;
     const bool ret = wf_ty_is_float(ret_ty) || wf_ty_is_bool(ret_ty) || wf_ty_is_i128(ret_ty) || wf_ty_is_ldouble(ret_ty) ||
                      ((ret_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT);
-    pr->p64_mask = large & 63u & c->live;
+    pr->p64_mask = ((large & c->live) >> (uint32_t)header) & 63u;
     pr->has_special = ret || special != 0u || np > 6u;
     pr->record_sig = ret || (c->values & _mm512_cmpneq_epi32_mask(t, _mm512_set1_epi32(2))) != 0u;
     pr->is_variadic = false;
@@ -32856,7 +32864,7 @@ static uint32_t wf_parse_fn_params_cold(
     uint32_t next;
     if (np != 0u)
     {
-        wf_classify_columns(&c, np, base_ty, io);
+        wf_classify_columns(&c, np, base_ty, false, io);
         _mm512_mask_storeu_epi32(io->dst_pids, (__mmask16)c.live, c.idents);
         _mm512_mask_storeu_epi32(io->dst_ptys, (__mmask16)c.live, c.types);
         next = p + n + 1u;
@@ -33014,7 +33022,7 @@ static uint32_t wf_parse_fnptr_type_cold(
     return result;
 }
 
-// Binds name_id as a function of ret_type with the parameters wf_parse_fn_params_cold read into pr.
+// Bind a prototype from its parsed list or the checked words of its definition.
 BUSTER_WF_COLD
 static void wf_bind_fn_proto_params_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_type, const WfFnParamRes* pr)
 {
@@ -33023,14 +33031,14 @@ static void wf_bind_fn_proto_params_cold(WfEngine* eng, uint32_t name_id, uint32
     const uint64_t kept_linkage = cur_is_fn ? (cur_b & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u;
     if (BUSTER_UNLIKELY(pr->has_special || pr->record_sig || pr->is_variadic))
     {
-        wf_bind_func_sig_cold(eng, name_id, ret_type, eng->param_types_ext, eng->param_ids_ext, pr->nparams, pr->is_variadic, kept_linkage);
+        wf_bind_func_sig_cold(eng, name_id, ret_type, pr->dst_ptys, pr->dst_pids, pr->nparams, pr->is_variadic, kept_linkage);
     }
     else if (pr->nparams != 0u || (cur_is_fn && wf_bind_fn_sig(cur_b) != 0u))
     {
-        if (BUSTER_UNLIKELY(!wf_bind_func_plain_fast_cold(eng, name_id, ret_type, eng->param_types_ext, eng->param_ids_ext, pr->nparams,
+        if (BUSTER_UNLIKELY(!wf_bind_func_plain_fast_cold(eng, name_id, ret_type, pr->dst_ptys, pr->dst_pids, pr->nparams,
                                                           pr->p64_mask, kept_linkage)))
         {
-            wf_bind_func_plain_slow_cold(eng, name_id, ret_type, eng->param_types_ext, eng->param_ids_ext, pr->nparams, pr->p64_mask,
+            wf_bind_func_plain_slow_cold(eng, name_id, ret_type, pr->dst_ptys, pr->dst_pids, pr->nparams, pr->p64_mask,
                                          kept_linkage);
         }
     }
@@ -33049,11 +33057,17 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
         const WfLazyProto lp = eng->lazy_protos[pidx];
         const bool queued = lp.tok_off >= BUSTER_WF_LAZY_QUEUE;
         const uint32_t off = lp.tok_off & ~BUSTER_WF_LAZY_QUEUE;
-        const uint32_t* const types = queued ? eng->qfn_ptys : eng->inl_param_types;
-        const uint32_t* const ids = queued ? eng->qfn_pids : eng->inl_param_ids;
-        const uint64_t linkage = eng->binds[name_id] & BUSTER_WF_FUNC_LINKAGE_MASK;
+        uint32_t* const types = queued ? eng->qfn_ptys : eng->inl_param_types;
+        uint32_t* const ids = queued ? eng->qfn_pids : eng->inl_param_ids;
+        const WfFnParamRes pr = {
+            .dst_ptys = types + off,
+            .dst_pids = ids + off,
+            .nparams = (uint16_t)lp.tok_len,
+            .p64_mask = (uint8_t)(lp.tok_len >> BUSTER_WF_LAZY_P64_SHIFT),
+            .record_sig = (lp.tok_len & BUSTER_WF_LAZY_SIG_BIT) != 0u,
+        };
         wf_set_fn_proto_idx(eng, name_id, 0u);
-        wf_bind_func_sig_cold(eng, name_id, lp.ret_type, types + off, ids + off, lp.tok_len, false, linkage);
+        wf_bind_fn_proto_params_cold(eng, name_id, lp.ret_type, &pr);
     }
     else if (pidx != 0u)
     {
@@ -34570,6 +34584,8 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
             by_phrase = by_phrase && eng->opt == NULL;
             in_tile_lazy = in_tile_lazy && eng->opt == NULL;
 #endif
+            const bool can_queue = eng->lazy_static_fns && by_phrase && !eng->emitting_deferred &&
+                                   !eng->pre_capturing && !eng->pre_building && eng->last_pre_ent == NULL;
             eng->in_tile_lazy = in_tile_lazy;
             uint32_t p = 0u;
             while (p < safe_limit)
@@ -34655,6 +34671,16 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 #endif
                 // tile->kind has BUSTER_WF_TILE_PAD (64) zero bytes after count -> lookahead is always in-bounds!
                 const uint8_t k1 = kinds[p + 1u];
+                // A run has no attributes and can share the cleared declaration state.
+                if (BUSTER_UNLIKELY(can_queue) && k0 == WF_TOK_KW_STATIC && eng->pragma_visibility == 0u)
+                {
+                    const uint32_t next = wf_fs_queue_run(eng, p, safe_limit, count);
+                    if (next != p)
+                    {
+                        p = next;
+                        continue;
+                    }
+                }
                 if (BUSTER_UNLIKELY(k0 == WF_TOK_KW_TYPEDEF && (k1 == WF_TOK_KW_STRUCT || k1 == WF_TOK_KW_UNION) &&
                                      kinds[p + 2u] == WF_TOK_IDENT && kinds[p + 3u] == WF_TOK_IDENT && kinds[p + 4u] == WF_TOK_SEMI))
                 {
@@ -34903,16 +34929,6 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                 !(fn_prev_is_fn && wf_bind_fn_needs_extdef(fn_prev_b));
                             const uint32_t ps = p + 1u;
                             const uint32_t plen = rp - ps;
-                            if (BUSTER_UNLIKELY(eng->lazy_static_fns) && pk_after == WF_TOK_LBRACE && by_phrase && decl_flags == 1u &&
-                                !has_trailing_meta && !eng->emitting_deferred)
-                            {
-                                const uint32_t next = wf_fs_queue_typed(eng, ps, plen, name_id, base_ty, peek, count, fn_linkage_bits);
-                                if (next != 0u)
-                                {
-                                    p = next;
-                                    continue;
-                                }
-                            }
                             const bool is_lazy_inline =
                                 (pk_after == WF_TOK_LBRACE && !eng->emitting_deferred && !has_trailing_asm &&
                                  (decl_flags & 4u) != 0u &&
