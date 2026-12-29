@@ -1,6 +1,6 @@
 # Macros at half the price: what is built, what it is worth, what was rejected
 
-Base B is `18aed4fd`. Counts are the kit's: exact instructions, and its model of cycles (0.17 an instruction, 26 a misprediction, 8 an L1I
+Steps 1 to 14 are on `18aed4fd`, the base of that time; "On main" below has the merged code against `36f4fd39`. Counts are the kit's: exact instructions, and its model of cycles (0.17 an instruction, 26 a misprediction, 8 an L1I
 miss). "all" is a whole compile over B's, "pp" the `wf_pp_` functions over B's.
 
 ## Steps
@@ -176,20 +176,110 @@ All groups of `wf_gates` pass on step 13, and `msan`. So do 9,999 of 10,000 unit
 `check-call-graph` fails, as it does on B, for the cycle of `wf_hdr_cont_advance_cold`, which has two functions of `demand.c` in it now. Step 14 adds
 the recursion of `wf_pp_plan_make` to its list, with its bound.
 
+## On main
+
+### 15. The merge
+
+`97ec4cca`. Batch copies of texts and plans are gone, the redefinition checks of #6618 and #6795 are whole, and the loop has a turn for each place
+of a growing tile. A reader of `pp_plan_dep_used` that came with the merge asked for this unit's plans, but the field counts the whole batch's here, so
+each header of a batch went the slow way (step 16). A field whose meaning changes should get another name.
+
+### 16. What a batch and a small process lost
+
+On the 9700X the merge gained 11.8% on the Lua batch and lost 2.4% on musl's, 1.5% on c-testsuite and 0.8% on musl one file at a time. The causes:
+
+- musl's `syscall()` family has no plan of its own, only one for each number of arguments, and both were found again in each file. They are kept
+  now: that there is no plan needs no check, and a plan for a number of arguments is compared with the names it rests on at its first use in a unit.
+- `wf_dm_apply_macs`, as above.
+- `cc.order` and `cc.layout` named none of the new functions. They lay 850 KB behind the loop, in windows that a small process faulted in for them
+  alone. After `wf_layout`: 38.0 faults for a c-testsuite file and not 42.1, 18.6 for a musl file and not 24.8, 24.9 for a Lua file and not 31.7 (in a
+  container). **Run `wf_layout` before timing code with new functions.**
+
+### 17. Messages as B has them
+
+The plan writer looks at macros that a call may never come to, so a mistake that it meets counts for nothing: it gives up, and the old compiler
+works on the called macro as before and reports what it meets. For a macro in another one's plan it stays silent, too, and leaves no trace.
+
+Of 70,000 random programs, half of them with `-std=c17 -pedantic-errors`, both builds refuse 53,000. 319 had other messages before this step, and 302 have
+them still, since B's tokens are wrong there. Against a B with only those mistakes put right (`hook.py` without its first part), 5 are left: other
+`__LINE__`s in a message's words, or two and more mistakes in one call. The smallest:
+
+```c
+#define F(b) __VA_OPT__
+#define M() F(1V
+M(k)    // B: __VA_OPT__ can only appear in a variadic macro; here and clang: too many arguments
+```
+
+No exit code differs. An expansion that is too big for its buffer and has a wrong argument count, too, ends with "macro expansion capacity exceeded"
+in the stream version of the memory plan, where main names the argument count.
+
+### 18. Two needless runs of the old compiler
+
+A macro that gives its `...` to one without a plan has none either, and the string of a parameter that an empty macro is given for is `""` (glibc's
+`__ASMNAME`, in each process that includes its headers). Modelled cycles: a c-testsuite file 0.9945, a musl file 0.9966, a Lua file 0.9970.
+
+### Counts
+
+The whole tree with the lead's parts, against main at `36f4fd39`, at 0.19 cycles an instruction and 43 a misprediction:
+
+| row | instructions | mispredictions | cycles | `wf_pp_` cycles |
+|---|---|---|---|---|
+| shell | 0.927 | 0.864 | 0.895 | 0.817 |
+| sqlite3 | 0.920 | 0.862 | 0.889 | 0.829 |
+| radbin | 0.876 | 0.836 | 0.860 | 0.726 |
+| lnk | 0.871 | 0.837 | 0.856 | 0.725 |
+| raddbg | 0.903 | 0.868 | 0.891 | 0.785 |
+| Lua batch | 0.790 | 0.771 | 0.780 | 0.555 |
+| c-testsuite batch | 0.925 | 0.896 | 0.911 | 0.912 |
+| musl batch, every 4th file | 0.925 | 0.842 | 0.883 | - |
+| Lua, a process a file | 0.936 | 0.833 | 0.871 | 0.704 |
+| musl, a process a file | 0.866 | 0.817 | 0.836 | 0.899 |
+| c-testsuite, a process a file | 1.011 | 0.934 | 0.958 | 0.889 |
+
+### Checks on `2d35430e`
+
+Objects, messages and exit codes of the eight corpora, in batches, one process a file and in 90 random batches. All groups of `wf_gates` and `msan` (`opt` with
+its test repaired, which called a function that another branch had renamed). 138,000 random programs, half of them strict: no exit code differs, and nowhere is B alone
+right; where one `__LINE__` in a call over several lines differs, clang and gcc do, too. 24,000 programs under ASan with UBSan and under MSan. PCRE2's 31
+units and 495 sizes of the growth sweep. Not timed here.
+
+### 19. A call that a macro's text opens
+
+`#define J K(` and then `J 5 )` is valid C, and main refuses it: what the general expander got of the line ended at the first token that is no macro and
+no parenthesis. It says now when its tokens end inside a call that they open, and gets them up to the `)` that closes it. `values/pp_open_call.c` has
+the cases. `macros/open-call-for-main.patch.xz` is the same commit on main at `0ec2b18b` (`xzcat FILE | git am`). In a program whose call is never
+closed, which clang refuses, the tokens behind it can differ from main's.
+
+### 20. A macro's row moves when its table grows
+
+Reading a text interns its names, and that can take waiting `#define`s into the macro table, which then grows and moves. The reader wrote a macro's row to
+where it had been before, and so did the plans' functions. In lvm.c that happened at the real sizes. The row in use stayed "not read yet", so its text was
+read a second time, and no output was wrong. Each function takes the row's address again now after anything that can read a text.
+
+`macros/growth.py` finds such things: it lets one table at a time start small, sweeps that size entry by entry, and says when a column that a growth has left is
+written to. After the change: 32 tables, 38,000 compiles of 14 files with headers, no write and no other object. The columns that are left are still read,
+which the memory plan allows as long as it never uses that memory again.
+
+### 21. A review of the lead's lexer parts on `d789d96b`
+
+- `wf_dir_word` took a directive's name of 34 to 38 letters in a skipped group for its first letters, since `bzhi` reads eight bits of its index. Reported.
+- 37,165 random conditions agree with clang (`macros/conditions.py`); 14,000 files of directives, comments, line ends and headers without tokens had no other
+  difference (`macros/directives.py`), nor had some 500 cases of waiting `#define`s with odd names, pragmas, computed includes and up to 140,000 macros.
+
 ## Where the output differs from B's on purpose
 
 clang agrees with the new output in small cases of all but the last. No object of the eight corpora differs.
 
+`values/pp_order.c` has all that matter, where clang, gcc and this build agree, and `diag/clauses.txt` has the wrong number of arguments.
+
 - `__LINE__` in an argument, behind an alias, or in a macro's first use has the line where it stands.
-- In a spliced macro, numbers and `%:` keep their spelling, and a `\` that a splice leaves at the end of a line stays a stray one.
-- `#x ## y` keeps its string.
+- `L ## #x` and `#x ## y` keep the string. B made the identifier `Labc` of `L ## #x` in C.
 - `__COUNTER__` in several arguments of a call is counted in the order of the parameters in the text.
-- What a call drops is still expanded, for its mistakes and for a `)` that it brings.
-- A plan of B's that was made at a macro's use outside of another macro is used inside of it, too, where one of its names may not be replaced
-  (`f0` before `A(,)` in seed 7001434 of the generator). clang and gcc agree with the new build.
+- What a call drops is still expanded, for a wrong number of arguments in it and for a `)` that it brings. B took the first and refused the second.
+- A plan of B's that was made at a macro's use outside of another macro is used inside of it, too, where one of its names may not be replaced.
 - An invalid paste with a parenthesis of a call, as in `F(a)##x`, can leave other tokens. clang and gcc refuse such a program; B and the new build
   take it, and neither has clang's tokens.
-- If one call has several mistakes, another one may be reported first. A batch reports a missing `'` that B's batch loses.
+- Messages: see step 17. A batch also has the message of a unit whose wrong tokens B took.
 
 ## Rejected
 
@@ -207,4 +297,5 @@ clang agrees with the new output in small cases of all but the last. No object o
 
 `macros/mfuzz.c` compares two builds on random programs, `macros/hook.py` makes a build that prints each token behind expansion, and
 `macros/judge.py` asks clang about a difference. hook.py puts B's mistakes above right, so that they aren't found again and again.
-Its COUNT is the number of programs of all jobs together. `macros/classify.py` sorts a run's differences, and `macros/red.py` and `macros/redb.py` make a program or a batch small.
+Its COUNT is the number of programs of all jobs together. MFUZZ_FLAGS gives both compilers flags. `macros/messages.py` compares the messages of what it
+kept, and `macros/shuffle.py` compares batches in random orders with B's: it found a valid file of musl that main refused. With NOFIX=1 hook.py only prints. `macros/classify.py` sorts a run's differences, and `macros/red.py` and `macros/redb.py` make a program or a batch small.

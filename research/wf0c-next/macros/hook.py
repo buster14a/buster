@@ -61,7 +61,8 @@ open(p,'w').write(s)
 # `#` and `##` there: spells the wrong text. Both are put right here, so that a comparison doesn't find them again and again.
 old = '        const uint32_t base_off = (uint32_t)(after_name + body_p);'
 s=open(p).read()
-if old in s:
+import os
+if old in s and not os.environ.get("NOFIX"):
     s=s.replace('wf_pp_parse_num_tok_cold(eng, bp + s, p - s, cur_off, fl)','wf_pp_parse_num_tok_cold(eng, bp + s, p - s, work != src + after_name ? UINT32_MAX - 4096u : cur_off, fl)')
     s=s.replace('&ck, bp + p, clen, cur_off)','&ck, bp + p, clen, work != src + after_name ? UINT32_MAX - 4096u : cur_off)')
     s=s.replace('uint64_t punct = (uint64_t)_mm512_mask_cmple_epu8_mask(lanes, _mm512_sub_epi8(kinds, vfirst), vspan);','uint64_t punct = (uint64_t)_mm512_mask_cmple_epu8_mask(lanes, _mm512_sub_epi8(kinds, vfirst), vspan) | (uint64_t)_mm512_mask_cmpeq_epi8_mask(lanes, kinds, _mm512_set1_epi8((char)WF_TOK_PP_STR)) | (uint64_t)_mm512_mask_cmpeq_epi8_mask(lanes, kinds, _mm512_set1_epi8((char)WF_TOK_PP_PASTE));')
