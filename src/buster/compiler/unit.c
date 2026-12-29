@@ -2463,6 +2463,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->multi_tile = false;
     eng->inl_has_nonstatic = false;
     eng->inl_has_c99 = false;
+    eng->has_half_float_typedef = false;
     eng->vec_type_count = 0u;
     eng->pragma_pack = 0u;
     eng->pragma_pack_sp = 0u;
@@ -3951,6 +3952,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
         wf_populate_t1_l2_from_pool_cold(eng, eng->ident_count);
     }
     eng->lex_pos = (uint64_t)eng->cur_src_start;
+    eng->pp_has_unit_time = false;
     eng->pp_pragma_pending = false;
     eng->saw_stray = false;
     eng->lex_hash_pos = 0u;
@@ -4598,6 +4600,8 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->pp_exp_frames = fe->pp_exp_frames; // mapped by the front end's deep expansion (#5378), unmapped by eng
     eng->pp_has_line_macros = fe->pp_has_line_macros;
     eng->pp_has_split_parens = eng->pp_has_split_parens || fe->pp_has_split_parens;
+    eng->pp_unit_time = fe->pp_unit_time;
+    eng->pp_has_unit_time = fe->pp_has_unit_time;
     eng->pp_baked_lazy = fe->pp_baked_lazy;
     eng->inc_depth = fe->inc_depth;
     eng->lex_pos = fe->lex_pos;

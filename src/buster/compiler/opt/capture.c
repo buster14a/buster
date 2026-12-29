@@ -2147,14 +2147,12 @@ static inline uint64_t wf_opt_up_to_closing(uint64_t open, uint64_t close, uint6
     return upto;
 }
 
-// The `)` of the parenthesis that was opened right before P, or LIMIT. The tokens may be read a vector further.
-static uint32_t wf_opt_find_matching_rparen(const uint8_t* kinds, uint32_t p, uint32_t limit)
+// wf_opt_find_matching_rparen from AT on, where DEEPER more are open.
+static __attribute__((noinline, cold)) uint32_t wf_opt_find_far_rparen_cold(const uint8_t* kinds, uint32_t at, uint32_t limit, uint64_t deeper)
 {
     const __m512i opening = _mm512_set1_epi8((char)WF_TOK_LPAREN);
     const __m512i closing = _mm512_set1_epi8((char)WF_TOK_RPAREN);
-    uint32_t found = p < limit ? limit : p;
-    uint32_t at = p;
-    uint64_t deeper = 0u;
+    uint32_t found = limit;
     while (at < limit)
     {
         const __mmask64 live = _bzhi_u64(UINT64_MAX, limit - at < 64u ? limit - at : 64u);
@@ -2165,6 +2163,33 @@ static uint32_t wf_opt_find_matching_rparen(const uint8_t* kinds, uint32_t p, ui
         found = upto != 0u ? at + (uint32_t)_mm_popcnt_u64(upto) - 1u : found;
         deeper += (uint64_t)_mm_popcnt_u64(open) - (uint64_t)_mm_popcnt_u64(close);
         at = upto != 0u ? limit : at + 64u;
+    }
+    return found;
+}
+
+// The `)` of the parenthesis that was opened right before P, or LIMIT. The tokens may be read a vector further.
+static uint32_t wf_opt_find_matching_rparen(const uint8_t* kinds, uint32_t p, uint32_t limit)
+{
+    uint32_t found = p;
+    if (p < limit)
+    {
+        // Nearly every one is among the first 64.
+        const __m512i k = _mm512_loadu_si512((const void*)(kinds + p));
+        const uint64_t live = _bzhi_u64(UINT64_MAX, limit - p < 64u ? limit - p : 64u);
+        const uint64_t open = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_LPAREN)) & live;
+        const uint64_t close = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_RPAREN)) & live;
+        if (BUSTER_LIKELY(close != 0u && (open & _blsmsk_u64(close)) == 0u))
+        {
+            found = p + (uint32_t)_tzcnt_u64(close);
+        }
+        else
+        {
+            const uint64_t upto = wf_opt_up_to_closing(open, close, 0u);
+            found = upto != 0u
+                        ? p + (uint32_t)_mm_popcnt_u64(upto) - 1u
+                        : wf_opt_find_far_rparen_cold(kinds, p + 64u, limit,
+                                                      (uint64_t)_mm_popcnt_u64(open) - (uint64_t)_mm_popcnt_u64(close));
+        }
     }
     return found;
 }

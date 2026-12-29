@@ -27,7 +27,7 @@ clang -std=c17 -O2 -march=x86-64-v3 -maes -Isrc -fno-strict-aliasing -Wall -Wext
 | `order` | Equal, as far as the comparison gets, if calls, or calls and stores, leave alone what is read around them, and `wf_equiv` can't tell that C leaves that open. Where a sequence point decides it, `order` is a bug |
 | `undefined` | Every path of clang's code ends in undefined behaviour |
 | `differs` | There are inputs that show it. The report says what differs |
-| `undecided` | With the reason: too many paths or steps, or something that has no model yet. That is `long double` (#6467), `__float128` (#6468), arrays of variable length (#6470), and `cpuid` and a few more instructions and types (#6471) |
+| `undecided` | With the reason: too many paths or steps, or something that has no model yet. That is `long double` (#6467), arrays of variable length (#6470), and `cpuid` and a few more instructions and types (#6471) |
 | `unreadable` | An object, clang's IR or its report of the frames is missing or broken. Never expected |
 
 ## What it compares
@@ -43,6 +43,9 @@ clang -std=c17 -O2 -march=x86-64-v3 -maes -Isrc -fno-strict-aliasing -Wall -Wext
 - **Loops.** One whose number of turns is fixed runs in full, up to 40 turns that are alike and up to 12 that aren't. Any other
   is cut after 3, and a path after 255 calls or 20,000 instructions. What it does up to its last call is compared, too, so a wrong
   call in a loop that never ends shows.
+- **Constants without a name** (string literals, vectors, tables for `?:`) are one if all their bytes are the same. How many they have says
+  clang's label, which `-Wa,-L` keeps, or an entry's size in a section that the linker folds. A zero ends only what stands among strings. One
+  of ours that is none of clang's is another one, also if both start alike.
 - **Values.** Equal values mostly have one form. Where they don't, their bits are compared as decision diagrams. A product, a
   quotient or a floating-point result is a function of its operands, with a few exact rules.
 - **Floating point.** Results are compared, in the environment that C gives without `#pragma STDC FENV_ACCESS ON`: rounding to
