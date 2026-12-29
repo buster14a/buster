@@ -718,3 +718,54 @@ atomic_signal_fence_missing_operand|expected an expression after '('||void f(voi
 member_dot_non_ident_rparen|unexpected ')' after '.'||struct S { int a; }; void g(void*); void f(struct S s) { g(&s.); }
 member_dot_non_ident_dot|unexpected '.' after '.'||struct S { int a; }; int f(struct S s) { return s..a; }
 member_arrow_non_ident_rparen|unexpected ')' after '->'||struct S { int a; }; void g(void*); void f(struct S* p) { g(&p->); }
+# Quiet NaN, inf and HUGE_VAL builtin argument, call-form, constant-initializer and unevaluated checks (#6782).
+nan_ok_expr|ok||double f(const char* p) { return __builtin_nan("") + __builtin_nan("0x123") + __builtin_nan(p) + __builtin_nan(0) + __builtin_nan((void*)0); }
+nanl_infl_huge_ok|ok||long double f(void) { return __builtin_nanl("0x123") + __builtin_infl() + __builtin_huge_vall() + __builtin_huge_valf(); }
+nan_of_none|too few arguments to function call||double f(void) { return __builtin_nan(); }
+nan_of_two|too many arguments to function call||double f(void) { return __builtin_nan("", ""); }
+nanf_of_none|too few arguments to function call||float f(void) { return __builtin_nanf(); }
+nanf_of_two|too many arguments to function call||float f(void) { return __builtin_nanf("", ""); }
+nanl_of_none|too few arguments to function call||long double f(void) { return __builtin_nanl(); }
+nanl_of_two|too many arguments to function call||long double f(void) { return __builtin_nanl("", ""); }
+inf_of_one|too many arguments to function call||double f(void) { return __builtin_inf(1); }
+inff_of_one|too many arguments to function call||float f(void) { return __builtin_inff(1); }
+infl_of_one|too many arguments to function call||long double f(void) { return __builtin_infl(1); }
+huge_val_of_one|too many arguments to function call||double f(void) { return __builtin_huge_val(1); }
+huge_valf_of_one|too many arguments to function call||float f(void) { return __builtin_huge_valf(1); }
+huge_vall_of_one|too many arguments to function call||long double f(void) { return __builtin_huge_vall(1); }
+nan_without_call|unknown builtin '__builtin_nan' is not supported||double f(void) { return __builtin_nan; }
+inf_without_call|a builtin without its arguments||double f(void) { return __builtin_inf; }
+inff_without_call|a builtin without its arguments||float f(void) { return __builtin_inff; }
+nanf_without_call|a builtin without its arguments||float f(void) { return __builtin_nanf; }
+infl_without_call|unknown builtin '__builtin_infl' is not supported||long double f(void) { return __builtin_infl; }
+huge_valf_without_call|unknown builtin '__builtin_huge_valf' is not supported||float f(void) { return __builtin_huge_valf; }
+huge_vall_without_call|unknown builtin '__builtin_huge_vall' is not supported||long double f(void) { return __builtin_huge_vall; }
+nan_of_int|incompatible integer to pointer conversion passing argument to '__builtin_nan'||double f(int x) { return __builtin_nan(x); }
+nan_of_one|incompatible integer to pointer conversion passing argument to '__builtin_nan'||double f(void) { return __builtin_nan(1); }
+nan_of_double|a floating value and a pointer cannot be converted to each other||double f(double x) { return __builtin_nan(x); }
+nan_of_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; }; double f(struct S s) { return __builtin_nan(s); }
+nan_of_void|a void expression cannot be used as a value||void g(void); double f(void) { return __builtin_nan(g()); }
+nan_of_int_ptr|incompatible pointer type passing argument to '__builtin_nan'||double f(int* p) { return __builtin_nan(p); }
+nan_of_bool_ptr|incompatible pointer type passing argument to '__builtin_nan'||double f(_Bool* p) { return __builtin_nan(p); }
+nan_of_char_pp|incompatible pointer type passing argument to '__builtin_nan'||double f(char** p) { return __builtin_nan(p); }
+nan_of_fn_ptr|incompatible pointer type passing argument to '__builtin_nan'||char* g(void); double f(void) { return __builtin_nan(g); }
+nan_of_wide_L|incompatible pointer type passing argument to '__builtin_nan'||double f(void) { return __builtin_nan(L"123"); }
+nan_of_wide_u|incompatible pointer type passing argument to '__builtin_nan'||double f(void) { return __builtin_nan(u"123"); }
+nan_of_wide_U|incompatible pointer type passing argument to '__builtin_nan'||double f(void) { return __builtin_nan(U"123"); }
+nanf_of_wide_L|incompatible pointer type passing argument to '__builtin_nan'||float f(void) { return __builtin_nanf(L"123"); }
+nanl_of_wide_L|incompatible pointer type passing argument to '__builtin_nan'||long double f(void) { return __builtin_nanl(L"123"); }
+nan_init_bad_tag|initializer element is not a compile-time constant||int f(void) { static double x = __builtin_nan("abc"); return x != x; }
+nan_init_bare_0x|initializer element is not a compile-time constant||int f(void) { static double x = __builtin_nan("0x"); return x != x; }
+nan_init_embedded_nul|initializer element is not a compile-time constant||int f(void) { static double x = __builtin_nan("0x12\0abc"); return x != x; }
+nan_init_null_ptr|initializer element is not a compile-time constant||int f(void) { static double x = __builtin_nan(0); return x != x; }
+nan_init_wide_L|incompatible pointer type passing argument to '__builtin_nan'||int f(void) { static double x = __builtin_nan(L"123"); return x != x; }
+nan_init_int|incompatible integer to pointer conversion passing argument to '__builtin_nan'||int f(void) { static double x = __builtin_nan(123); return x != x; }
+nan_of_none_in_sizeof|too few arguments to function call||int f(void) { return (int)sizeof(__builtin_nan()); }
+nan_of_one_in_sizeof|incompatible integer to pointer conversion passing argument to '__builtin_nan'||int f(void) { return (int)sizeof(__builtin_nan(1)); }
+nan_of_wide_in_sizeof|incompatible pointer type passing argument to '__builtin_nan'||int f(void) { return (int)sizeof(__builtin_nan(L"1")); }
+nan_bare_in_sizeof|unknown builtin '__builtin_nan' is not supported||int f(void) { return (int)sizeof(__builtin_nan); }
+inf_of_one_in_sizeof|too many arguments to function call||int f(void) { return (int)sizeof(__builtin_inf(1)); }
+infl_of_one_in_sizeof|too many arguments to function call||int f(void) { return (int)sizeof(__builtin_infl(1)); }
+huge_valf_of_one_in_sizeof|too many arguments to function call||int f(void) { return (int)sizeof(__builtin_huge_valf(1)); }
+huge_vall_of_one_in_sizeof|too many arguments to function call||int f(void) { return (int)sizeof(__builtin_huge_vall(1)); }
+nan_behind_its_builtin|call of undeclared function 'nan'||double f(const char* p) { return __builtin_nan(p); } double g(const char* p) { return nan(p); }

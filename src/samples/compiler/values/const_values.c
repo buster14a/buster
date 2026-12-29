@@ -160,6 +160,11 @@ struct
 } cv_ce = { 1, { 2, 3 }, 4 };
 double cv_nan = __builtin_nan(""), cv_huge = __builtin_huge_val();
 float cv_payload = __builtin_nanf("0x123");
+double cv_nan_neg = -__builtin_nan("0x123"), cv_nan_paren = __builtin_nan(("0x" "123")), cv_nan_u8 = __builtin_nan(u8"0x123");
+double cv_nan_wrap = __builtin_nan("0x10000000000000001");
+float cv_hugef = __builtin_huge_valf();
+long double cv_nanl = __builtin_nanl("0x123"), cv_infl = __builtin_infl(), cv_hugel = __builtin_huge_vall();
+int cv_nan_cp = __builtin_constant_p(__builtin_nan("0x123")) * 100 + __builtin_constant_p(__builtin_nan("abc")) * 10 + __builtin_constant_p(__builtin_nan("0x"));
 // The type of an operand that isn't evaluated counts, also when another constant is read after it.
 extern unsigned cv_unsigned;
 int cv_typed = ((1 ? -1 : cv_unsigned) > 0) + __builtin_offsetof(struct Outer, in[1]) * 0;
@@ -329,6 +334,15 @@ int const_values_run(void)
     cv_bytes("nan", &cv_nan, sizeof cv_nan);
     cv_bytes("huge", &cv_huge, sizeof cv_huge);
     cv_bytes("payload", &cv_payload, sizeof cv_payload);
+    cv_bytes("nan_neg", &cv_nan_neg, sizeof cv_nan_neg);
+    cv_bytes("nan_paren", &cv_nan_paren, sizeof cv_nan_paren);
+    cv_bytes("nan_u8", &cv_nan_u8, sizeof cv_nan_u8);
+    cv_bytes("nan_wrap", &cv_nan_wrap, sizeof cv_nan_wrap);
+    cv_bytes("hugef", &cv_hugef, sizeof cv_hugef);
+    cv_bytes("nanl", &cv_nanl, 10u);
+    cv_bytes("infl", &cv_infl, 10u);
+    cv_bytes("hugel", &cv_hugel, 10u);
+    printf("nan_cp %d\n", cv_nan_cp);
     printf("%g %d %d\n", cv_magnitude, cv_typed, cv_typed_too);
     printf("%d %d %d %lu %d %d %d %d\n", cv_vj, cv_ba, cv_bb, cv_bc, cv_bd, cv_be, cv_bf, cv_bg);
     printf("%d %d\n", cv_scopes(3), cv_scopes(4));

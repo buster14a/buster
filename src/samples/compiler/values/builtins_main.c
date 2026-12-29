@@ -40,6 +40,10 @@ int bi_signbit_long_double(long double);
 int bi_signbit_direct(double, float, long double);
 int bi_signbit_effects(void);
 int bi_signbit_consts(void);
+unsigned bi_nan_f_bits(int, const char*, void*);
+unsigned long long bi_nan_d_bits(int, const char*, void*);
+void bi_nan_l_bits(int, const char*, void*, unsigned long long*, unsigned short*);
+int bi_nan_meta(void);
 
 int main(void)
 {
@@ -67,5 +71,22 @@ int main(void)
         printf("%.17g %.17g ", bi_floor_of(kind, -70000, 0xfedcba9876543210ul, 2.75f, 5.25L, s), bi_ceil_of(kind, 7, 9, -2.75f, 5.25L, s));
     }
     printf("\n");
+    char tag_buf[] = "0x34";
+    for (int k = 0; k < 38; k++)
+    {
+        printf("%08x%s", bi_nan_f_bits(k, "0x33", tag_buf), k == 37 ? "\n" : " ");
+    }
+    for (int k = 0; k < 48; k++)
+    {
+        printf("%016llx%s", bi_nan_d_bits(k, "0x44", tag_buf), k == 47 ? "\n" : " ");
+    }
+    for (int k = 0; k < 42; k++)
+    {
+        unsigned long long lo = 0ull;
+        unsigned short hi = 0u;
+        bi_nan_l_bits(k, "0x55", tag_buf, &lo, &hi);
+        printf("%04x:%016llx%s", (unsigned)hi, lo, k == 41 ? "\n" : " ");
+    }
+    printf("nan_meta %d\n", bi_nan_meta());
     return 0;
 }
