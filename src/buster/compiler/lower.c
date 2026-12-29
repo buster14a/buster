@@ -20499,6 +20499,118 @@ static inline bool wf_is_named_builtin(const WfEngine* eng, uint32_t p, WfNamedB
     return eng->tile->kind[p] == WF_TOK_IDENT && eng->binds[id] == 0u && wf_named_builtin_find_cold(eng, id) == &wf_named_builtins[which];
 }
 
+// How tightly each binary operator, `?`, assignment and `,` binds, and one more: 1 for the loosest and 0 for a token that is none.
+static const uint8_t wf_split_order[64] __attribute__((aligned(64))) = {
+    [WF_TOK_COMMA] = 1u,
+    [WF_TOK_ASSIGN ... WF_TOK_SHR_ASSIGN] = 2u,
+    [WF_TOK_QUESTION] = 3u,
+    [WF_TOK_LOR] = 4u,
+    [WF_TOK_LAND] = 5u,
+    [WF_TOK_BITOR] = 6u,
+    [WF_TOK_BITXOR] = 7u,
+    [WF_TOK_AMP] = 8u,
+    [WF_TOK_EQ ... WF_TOK_NE] = 9u,
+    [WF_TOK_LT ... WF_TOK_GE] = 10u,
+    [WF_TOK_SHL ... WF_TOK_SHR] = 11u,
+    [WF_TOK_PLUS ... WF_TOK_MINUS] = 12u,
+    [WF_TOK_STAR ... WF_TOK_PERCENT] = 13u,
+};
+
+static inline uint64_t wf_split_is(__m512i kinds, uint8_t kind)
+{
+    return (uint64_t)_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8((char)kind));
+}
+
+// The operator between the operands of the expression [cur_s, cur_e): the loosest one outside all parentheses, brackets and braces and outside
+// what stands between a `?` and its `:`, the last of its kind or, for `?` and assignments, the first. *out_order says how tightly it binds,
+// and is BUSTER_WF_SPLIT_NONE for an expression without one.
+#define BUSTER_WF_SPLIT_NONE 255u
+BUSTER_WF_COLD
+static uint32_t wf_expr_split_cold(WfEngine* eng, uint32_t cur_s, uint32_t cur_e, uint32_t* out_order)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    // An opening one counts itself, and a closing one doesn't.
+    const uint8_t parens = (uint8_t)(tile->paren_depth[cur_s] - (kinds[cur_s] == WF_TOK_LPAREN ? 1u : 0u));
+    const uint8_t braces = (uint8_t)(tile->brace_depth[cur_s] - (kinds[cur_s] == WF_TOK_LBRACE ? 1u : 0u));
+    uint32_t best = 0u;
+    uint32_t best_order = BUSTER_WF_SPLIT_NONE;
+    uint32_t brackets = 0u;
+    uint32_t arms = 0u; // the open `?`s
+    uint64_t behind_value = 0u;
+    for (uint32_t at = cur_s; at < cur_e; at += 64u)
+    {
+        const uint64_t in = _bzhi_u64(~UINT64_C(0), cur_e - at < 64u ? cur_e - at : 64u);
+        const __m512i k = _mm512_loadu_si512((const void*)(kinds + at));
+        const uint64_t outside = in & (uint64_t)_mm512_cmple_epu8_mask(_mm512_loadu_si512((const void*)(tile->paren_depth + at)), _mm512_set1_epi8((char)parens)) &
+                                 (uint64_t)_mm512_cmple_epu8_mask(_mm512_loadu_si512((const void*)(tile->brace_depth + at)), _mm512_set1_epi8((char)braces));
+        // What an operand can end with. `++` ends one only when it follows one: `++*p` is no product.
+        const uint64_t closing = wf_split_is(k, WF_TOK_RPAREN);
+        const uint64_t steps = wf_split_is(k, WF_TOK_INC) | wf_split_is(k, WF_TOK_DEC);
+        const uint64_t ends = closing | wf_split_is(k, WF_TOK_RBRACKET) | wf_split_is(k, WF_TOK_RBRACE) |
+                              (uint64_t)_mm512_cmple_epu8_mask(k, _mm512_set1_epi8((char)WF_TOK_FLOAT));
+        const uint64_t stepped = steps & ~((((ends << 1) | behind_value) & steps) + steps);
+        const uint64_t values = ends | stepped;
+        uint64_t inner = 0u;
+        for (uint64_t left = outside & (wf_split_is(k, WF_TOK_LBRACKET) | wf_split_is(k, WF_TOK_RBRACKET) | wf_split_is(k, WF_TOK_QUESTION) | wf_split_is(k, WF_TOK_COLON)),
+                      from = brackets + arms != 0u ? ~UINT64_C(0) : 0u;
+             BUSTER_UNLIKELY((left | from) != 0u);)
+        {
+            // from has the bits behind the token that opened what is open now.
+            const uint64_t bit = left & (0u - left);
+            const uint8_t mark = left != 0u ? kinds[at + (uint32_t)_tzcnt_u64(left)] : (uint8_t)WF_TOK_EOF;
+            const bool was_open = brackets + arms != 0u;
+            brackets += mark == WF_TOK_LBRACKET ? 1u : 0u;
+            brackets -= mark == WF_TOK_RBRACKET && brackets != 0u ? 1u : 0u;
+            arms += mark == WF_TOK_QUESTION && brackets == 0u ? 1u : 0u;
+            arms -= mark == WF_TOK_COLON && brackets == 0u && arms != 0u ? 1u : 0u;
+            const bool is_open = brackets + arms != 0u;
+            const uint64_t behind = 0u - (bit << 1);
+            from = !was_open && is_open ? behind : from;
+            if (left == 0u || (was_open && !is_open))
+            {
+                inner |= left == 0u ? from : from & ~behind;
+                from = 0u;
+            }
+            left &= left - 1u;
+        }
+        const __m512i order = _mm512_sub_epi8(_mm512_permutexvar_epi8(k, _mm512_load_si512(wf_split_order)), _mm512_set1_epi8(1));
+        const uint64_t is_operator = (uint64_t)_mm512_cmplt_epu8_mask(k, _mm512_set1_epi8(64)) &
+                                     ~wf_split_is(order, BUSTER_WF_SPLIT_NONE);
+        uint64_t operators = outside & ~inner & is_operator & ((values << 1) | behind_value) & (at == cur_s ? ~UINT64_C(1) : ~UINT64_C(0));
+        while (operators != 0u)
+        {
+            const __m512i orders = _mm512_mask_mov_epi8(_mm512_set1_epi8((char)BUSTER_WF_SPLIT_NONE), (__mmask64)operators, order);
+            const __m256i half = _mm256_min_epu8(_mm512_castsi512_si256(orders), _mm512_extracti64x4_epi64(orders, 1));
+            const __m128i quarter = _mm_min_epu8(_mm256_castsi256_si128(half), _mm256_extracti128_si256(half, 1));
+            const uint32_t loosest = (uint32_t)_mm_cvtsi128_si32(_mm_minpos_epu16(_mm_min_epu8(quarter, _mm_srli_epi16(quarter, 8)))) & 0xffu;
+            const uint64_t same = operators & wf_split_is(order, (uint8_t)loosest);
+            const bool to_right = loosest == 1u || loosest == 2u; // assignments and `?`
+            const uint32_t place = at + (uint32_t)(to_right ? _tzcnt_u64(same) : 63u - _lzcnt_u64(same));
+            // Behind a cast an operator is a unary one.
+            uint32_t before = place - 1u;
+            while (before > cur_s && (kinds[before] == WF_TOK_INC || kinds[before] == WF_TOK_DEC))
+            {
+                before -= 1u;
+            }
+            if (BUSTER_UNLIKELY(kinds[before] == WF_TOK_RPAREN && wf_expr_is_cast_close(eng, cur_s, before, kinds)))
+            {
+                operators &= ~(UINT64_C(1) << (place - at));
+            }
+            else
+            {
+                const bool looser = loosest < best_order || (loosest == best_order && !to_right);
+                best = looser ? place : best;
+                best_order = looser ? loosest : best_order;
+                operators = 0u;
+            }
+        }
+        behind_value = values >> 63;
+    }
+    *out_order = best_order;
+    return best;
+}
+
 BUSTER_WF_COLD_OZ
 static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32_t* out_str_bytes)
 {
@@ -20589,177 +20701,20 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 cur_s += 1u;
                 continue;
             }
-            if (cur_s + 1u < cur_e && kinds[cur_s] == WF_TOK_LPAREN && kinds[cur_e - 1u] == WF_TOK_RPAREN &&
-                kinds[cur_s + 1u] != WF_TOK_LBRACE)
+            if (cur_s + 1u < cur_e && kinds[cur_s] == WF_TOK_LPAREN && kinds[cur_e - 1u] == WF_TOK_RPAREN && kinds[cur_s + 1u] != WF_TOK_LBRACE &&
+                wf_find_rparen_depth(kinds, tile->paren_depth, cur_s + 1u, cur_e, tile->paren_depth[cur_s]) + 1u >= cur_e)
             {
-                uint32_t d = 1u;
-                uint32_t q = cur_s + 1u;
-                while (q < cur_e - 1u && d > 0u)
-                {
-                    if (kinds[q] == WF_TOK_LPAREN)
-                    {
-                        d += 1u;
-                    }
-                    else if (kinds[q] == WF_TOK_RPAREN)
-                    {
-                        d -= 1u;
-                    }
-                    q += 1u;
-                }
-                if (d > 0u)
-                {
-                    cur_s += 1u;
-                    cur_e -= 1u;
-                    continue;
-                }
+                cur_s += 1u;
+                cur_e -= 1u;
+                continue;
             }
             break;
         }
 
-        // Scan top-level (depth 0) lowest-precedence binary / ternary / assign / comma operator.
-        uint32_t best_pos = 0u;
-        uint32_t best_prec = 99u;
+        uint32_t best_prec;
+        const uint32_t best_pos = wf_expr_split_cold(eng, cur_s, cur_e, &best_prec);
         uint32_t best_colon = 0u;
-        uint32_t pd = 0u;
-        uint32_t bd = 0u;
-        uint32_t cd = 0u;
-        uint32_t td = 0u; // the open `?`s: what stands before the `:` of one is an expression of its own (C17 6.5.15)
-        for (uint32_t q = cur_s; q < cur_e; q += 1u)
-        {
-            const uint8_t k = kinds[q];
-            if (k == WF_TOK_LPAREN)
-            {
-                pd += 1u;
-                continue;
-            }
-            if (k == WF_TOK_RPAREN)
-            {
-                if (pd > 0u)
-                {
-                    pd -= 1u;
-                }
-                continue;
-            }
-            if (k == WF_TOK_LBRACKET)
-            {
-                bd += 1u;
-                continue;
-            }
-            if (k == WF_TOK_RBRACKET)
-            {
-                if (bd > 0u)
-                {
-                    bd -= 1u;
-                }
-                continue;
-            }
-            if (k == WF_TOK_LBRACE)
-            {
-                cd += 1u;
-                continue;
-            }
-            if (k == WF_TOK_RBRACE)
-            {
-                if (cd > 0u)
-                {
-                    cd -= 1u;
-                }
-                continue;
-            }
-            if (pd != 0u || bd != 0u || cd != 0u)
-            {
-                continue;
-            }
-            if (td != 0u)
-            {
-                td = k == WF_TOK_QUESTION ? td + 1u : k == WF_TOK_COLON ? td - 1u : td;
-                continue;
-            }
-            td = k == WF_TOK_QUESTION ? 1u : 0u;
-            if (q == cur_s)
-            {
-                continue;
-            }
-            // `++` ends an operand only when it follows one: `++*p` is no product.
-            uint32_t pv = q - 1u;
-            while (pv > cur_s && (kinds[pv] == WF_TOK_INC || kinds[pv] == WF_TOK_DEC))
-            {
-                pv -= 1u;
-            }
-            const uint8_t pk = kinds[pv];
-            bool prev_is_val = pk <= WF_TOK_FLOAT || pk == WF_TOK_RPAREN || pk == WF_TOK_RBRACKET || pk == WF_TOK_RBRACE;
-            if (prev_is_val && pk == WF_TOK_RPAREN && wf_expr_is_cast_close(eng, cur_s, pv, kinds))
-            {
-                prev_is_val = false;
-            }
-            if (!prev_is_val)
-            {
-                continue;
-            }
-            uint32_t prec = 99u;
-            bool right_assoc = false;
-            if (k == WF_TOK_COMMA)
-            {
-                prec = 1u;
-            }
-            else if (k >= WF_TOK_ASSIGN && k <= WF_TOK_SHR_ASSIGN)
-            {
-                prec = 2u;
-                right_assoc = true;
-            }
-            else if (k == WF_TOK_QUESTION)
-            {
-                prec = 3u;
-                right_assoc = true;
-            }
-            else if (k == WF_TOK_LOR)
-            {
-                prec = 4u;
-            }
-            else if (k == WF_TOK_LAND)
-            {
-                prec = 5u;
-            }
-            else if (k == WF_TOK_BITOR)
-            {
-                prec = 6u;
-            }
-            else if (k == WF_TOK_BITXOR)
-            {
-                prec = 7u;
-            }
-            else if (k == WF_TOK_AMP)
-            {
-                prec = 8u;
-            }
-            else if (k == WF_TOK_EQ || k == WF_TOK_NE)
-            {
-                prec = 9u;
-            }
-            else if (k >= WF_TOK_LT && k <= WF_TOK_GE)
-            {
-                prec = 10u;
-            }
-            else if (k == WF_TOK_SHL || k == WF_TOK_SHR)
-            {
-                prec = 11u;
-            }
-            else if (k == WF_TOK_PLUS || k == WF_TOK_MINUS)
-            {
-                prec = 12u;
-            }
-            else if (k == WF_TOK_STAR || k == WF_TOK_SLASH || k == WF_TOK_PERCENT)
-            {
-                prec = 13u;
-            }
-            if (prec < best_prec || (prec == best_prec && !right_assoc))
-            {
-                best_prec = prec;
-                best_pos = q;
-            }
-        }
-
-        if (best_prec < 99u && kinds[best_pos] == WF_TOK_COMMA)
+        if (best_prec < BUSTER_WF_SPLIT_NONE && kinds[best_pos] == WF_TOK_COMMA)
         {
             fsp = wf_type_frame_push_cold(eng, fstk, fsp, cur_e, cur_e, &value_pfx);
             cur_s = best_pos + 1u;
@@ -20767,7 +20722,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
         }
         else
         {
-            if (best_prec < 99u)
+            if (best_prec < BUSTER_WF_SPLIT_NONE)
             {
                 const uint8_t bk = kinds[best_pos];
                 if (bk >= WF_TOK_ASSIGN && bk <= WF_TOK_SHR_ASSIGN)
