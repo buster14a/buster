@@ -281,6 +281,8 @@ struct LaneTest
     _Alignas(64) uint32_t advanced;
     // Shared CPUs: whether each lane read its group as one that shares the process's CPUs (LaneGroup.shares_cpus).
     bool shares[BUSTER_LANE_TEST_MAX_LANES];
+    // How many lanes of the shared-CPU check have come to their sync.
+    uint32_t arrived;
 };
 
 // Item i's cost in a pattern, each skewed its own way.
@@ -435,14 +437,23 @@ static uint64_t lane_test_syncs(LaneTest* test)
 }
 
 // The shared-CPU check's lanes: each reads its group's flag, and lane 0 stalls before their sync, so that every other lane
-// waits for it (lane_wait), long enough that a lane of a group that shares CPUs must have slept.
+// waits for it (lane_wait), long enough that a lane of a group that shares CPUs must have slept. On a busy machine the others
+// may start late, so its stall begins once they are at the sync.
 static uint64_t lane_test_shared(LaneTest* test)
 {
     const uint32_t index = lane_index();
     const Lane lane = thread_context.lane;
     test->shares[index] = lane.group != 0 && __atomic_load_n(&lane.group->shares_cpus, __ATOMIC_RELAXED);
-    if (index == 0 && lane.count > 1)
+    if (index != 0)
     {
+        __atomic_add_fetch(&test->arrived, 1, __ATOMIC_RELAXED);
+    }
+    else if (lane.count > 1)
+    {
+        while (__atomic_load_n(&test->arrived, __ATOMIC_RELAXED) != lane.count - 1)
+        {
+            lane_test_stall(BUSTER_LANE_TEST_SHORT_STALL_NANOSECONDS);
+        }
         lane_test_stall(BUSTER_LANE_TEST_SHORT_STALL_NANOSECONDS);
     }
     lane_sync();
