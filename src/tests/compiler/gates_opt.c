@@ -325,6 +325,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "scopes", 5u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, a size of variable length
     { "sizeof_operand", 1u, "", 0u },
     { "stmt_expr_goto", 3u, "", 0u },
+    { "stmt_expr_jump", 8u, "", 0u },
     { "stmt_expr_return", 1u, "", 0u },
     { "stmt_expr_value", 1u, "", 0u },
     { "str_address", 1u, "", 0u }, // __auto_type

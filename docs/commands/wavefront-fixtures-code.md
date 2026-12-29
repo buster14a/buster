@@ -223,8 +223,10 @@ Part of [the wavefront guide](wavefront.md).
   an operand of; `push_bytes` counts them, each statement expression being lowered has its extent and its count in a
   `WfStmtExprScope`, and the jump first pops down to the count at its label (`wf_goto_pop_cold`), a `return` to zero. A
   computed `goto` is refused when its function's labels are under different counts, which `buster-opt` compiles.
-  `wf_next_label_cold` finds the labels, for this and for the cleanups that a `goto` runs. A `break` or `continue` out of
-  a statement expression to a loop or `switch` around it is refused by both drivers ("not in loop").
+  `wf_next_label_cold` finds the labels, for this and for the cleanups that a `goto` runs. `stmt_expr_jump.c`
+  ([#6253](https://github.com/buster14a/buster/issues/6253)) breaks and continues out of statement expressions across
+  loops, switches, cleanups and variable-length arrays, keeping outer frames behind a sentinel and popping to the
+  target frame's pushed depth after any VLA release.
 - `stmt_expr_value.c` ([#6020](https://github.com/buster14a/buster/issues/6020)): a statement expression's value when
   its last statement holds a compound literal. `wf_stmt_end_cold` walks the block forward, for the lowering and for
   the typer: a `}` ends a statement only when its `{` opens a compound statement, which after a `)` takes an `if`,
