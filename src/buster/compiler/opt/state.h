@@ -424,6 +424,7 @@ struct WfOptSpecRes
     WfOptDeclAttr attr;
     uint32_t vec_bytes;
     bool is_typedef;
+    bool has_typeof;
     bool seen;
 };
 

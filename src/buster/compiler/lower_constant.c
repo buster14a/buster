@@ -3266,17 +3266,13 @@ static void wf_ce_drop_literals_cold(WfEngine* eng, uint32_t first, const WfCons
             if (eng->init_notes != NULL && eng->init_note_count > note.notes)
             {
                 const uint32_t nend = eng->init_note_count;
-                const uint32_t nkeep = nend > notes_stored ? nend - notes_stored : 0u;
-                WfInitNote kept_notes[64];
-                const uint32_t save = nkeep < 64u ? nkeep : 64u;
-                for (uint32_t i = 0u; i < save; i += 1u)
-                {
-                    kept_notes[i] = eng->init_notes->at[notes_stored + i];
-                }
+                const uint32_t keep_from = notes_stored >= note.notes ? notes_stored : note.notes;
                 wf_init_note_rewind(eng, note.notes);
-                for (uint32_t i = 0u; i < save; i += 1u)
+                for (uint32_t i = keep_from; i < nend && !eng->failed; i += 1u)
                 {
-                    wf_init_note(eng, kept_notes[i].base, kept_notes[i].sid, kept_notes[i].fi);
+                    // Each goes to a place in front of the one that it is read from, or to that one.
+                    const WfInitNote kept = eng->init_notes->at[i];
+                    wf_init_note(eng, kept.base, kept.sid, kept.fi);
                 }
             }
             eng->data_used = note.data_used;

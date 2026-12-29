@@ -164,9 +164,60 @@ static const SdPair sd_lead = { 9, 10 }, sd_multi_a[][256] = {
     SD_ROW(141),
 }, *sd_tail_ptr = &sd_multi_b[35][255], sd_tail = { 13, 14 };
 
+#define SD_V8(x) (x), (x) + 1, (x) + 2, (x) + 3, (x) + 4, (x) + 5, (x) + 6, (x) + 7
+#define SD_V64(x) SD_V8(x), SD_V8((x) + 8), SD_V8((x) + 16), SD_V8((x) + 24), SD_V8((x) + 32), SD_V8((x) + 40), SD_V8((x) + 48), SD_V8((x) + 56)
+#define SD_V256(x) SD_V64(x), SD_V64((x) + 64), SD_V64((x) + 128), SD_V64((x) + 192)
+
+// Streamed multi-declarator declaration with __typeof__(volatile int) (#6458 + #6940) and conditional commas.
+__typeof__(volatile int) sd_vol_a[] = {
+    SD_V256(0), SD_V256(256), SD_V256(512), SD_V256(768),
+    SD_V256(1024), SD_V256(1280), SD_V256(1536), SD_V256(1792),
+    SD_V256(2048), SD_V256(2304), SD_V256(2560), SD_V256(2816),
+    SD_V256(3072), SD_V256(3328), SD_V256(3584), SD_V256(3840),
+    SD_V256(4096), SD_V256(4352), SD_V256(4608), SD_V256(4864),
+    SD_V256(5120), SD_V256(5376), SD_V256(5632), SD_V256(5888),
+    SD_V256(6144), SD_V256(6400), SD_V256(6656), SD_V256(6912),
+    SD_V256(7168), SD_V256(7424), SD_V256(7680), SD_V256(7936),
+    SD_V256(8192), SD_V256(8448), SD_V256(8704), SD_V256(8960),
+    SD_V256(9216), SD_V256(9472), SD_V256(9728), SD_V256(9984),
+    SD_V256(10240), SD_V256(10496), SD_V256(10752), SD_V256(11008),
+    SD_V256(11264), SD_V256(11520), SD_V256(11776), SD_V256(12032),
+    SD_V256(12288), SD_V256(12544), SD_V256(12800), SD_V256(13056),
+    SD_V256(13312), SD_V256(13568), SD_V256(13824), SD_V256(14080),
+    SD_V256(14336), SD_V256(14592), SD_V256(14848), SD_V256(15104),
+    SD_V256(15360), SD_V256(15616), SD_V256(15872), SD_V256(16128),
+}, sd_vol_b = 7;
+
+static int sd_cond_a = 1 ? 10, 20 : 30, sd_cond_arr[] = {
+    SD_V256(1), SD_V256(257), SD_V256(513), SD_V256(769),
+    SD_V256(1025), SD_V256(1281), SD_V256(1537), SD_V256(1793),
+    SD_V256(2049), SD_V256(2305), SD_V256(2561), SD_V256(2817),
+    SD_V256(3073), SD_V256(3329), SD_V256(3585), SD_V256(3841),
+    SD_V256(4097), SD_V256(4353), SD_V256(4609), SD_V256(4865),
+    SD_V256(5121), SD_V256(5377), SD_V256(5633), SD_V256(5889),
+    SD_V256(6145), SD_V256(6401), SD_V256(6657), SD_V256(6913),
+    SD_V256(7169), SD_V256(7425), SD_V256(7681), SD_V256(7937),
+    SD_V256(8193), SD_V256(8449), SD_V256(8705), SD_V256(8961),
+    SD_V256(9217), SD_V256(9473), SD_V256(9729), SD_V256(9985),
+    SD_V256(10241), SD_V256(10497), SD_V256(10753), SD_V256(11009),
+    SD_V256(11265), SD_V256(11521), SD_V256(11777), SD_V256(12033),
+    SD_V256(12289), SD_V256(12545), SD_V256(12801), SD_V256(13057),
+    SD_V256(13313), SD_V256(13569), SD_V256(13825), SD_V256(14081),
+    SD_V256(14337), SD_V256(14593), SD_V256(14849), SD_V256(15105),
+    SD_V256(15361), SD_V256(15617), SD_V256(15873), SD_V256(16129),
+}, sd_cond_b = 0 ? 40, 50 : 60;
+
+int32_t sd_vol_read(void)
+{
+    int32_t r = sd_vol_a[0] + sd_vol_a[0];
+    r += sd_vol_b + sd_vol_b;
+    return r;
+}
+
 int32_t sd_multi_check(void)
 {
     return sd_lead.a * 100000 + sd_lead.b * 10000 + sd_mid.a * 1000 + sd_mid.b * 100 + sd_tail.a * 10 + sd_tail.b +
            sd_multi_a[0][0].a + sd_multi_a[35][255].a * 7 + sd_multi_a[35][255].b + sd_tail_ptr->a * 11 + sd_tail_ptr->b +
-           (int32_t)(sizeof(sd_multi_a) / sizeof(sd_multi_a[0])) * 13 + (int32_t)(sizeof(sd_multi_b) / sizeof(sd_multi_b[0])) * 17;
+           (int32_t)(sizeof(sd_multi_a) / sizeof(sd_multi_a[0])) * 13 + (int32_t)(sizeof(sd_multi_b) / sizeof(sd_multi_b[0])) * 17 +
+           sd_vol_a[16383] + sd_vol_read() + sd_cond_a + sd_cond_arr[16383] + sd_cond_b;
 }

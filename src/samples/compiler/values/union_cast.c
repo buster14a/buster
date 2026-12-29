@@ -223,6 +223,25 @@ enum
 static int uc_st_arr[((U)4).a] = { 1, 2, 3, 4 };
 _Static_assert(((U)9).a == 9, "active member of union cast in _Static_assert");
 
+// Large aggregate copy (>64 union members) preserving all active-member notes across wf_ce_drop_literals_cold (#6699).
+typedef struct UcMany
+{
+    U u[80];
+} UcMany;
+#define UC_M8(k) (U)((k) + 0), (U)((k) + 1), (U)((k) + 2), (U)((k) + 3), (U)((k) + 4), (U)((k) + 5), (U)((k) + 6), (U)((k) + 7)
+static const UcMany uc_st_many = (const UcMany){ {
+    UC_M8(10), UC_M8(18), UC_M8(26), UC_M8(34), UC_M8(42),
+    UC_M8(50), UC_M8(58), UC_M8(66), UC_M8(74), UC_M8(82),
+} };
+static const int uc_st_many_reads[4] = {
+    uc_st_many.u[0].a,
+    uc_st_many.u[63].a,
+    uc_st_many.u[64].a,
+    uc_st_many.u[79].a,
+};
+static const U uc_st_after_many = (U)123;
+static const int uc_st_after_read = uc_st_after_many.a;
+
 static void uc_static(void)
 {
     static U loc[] = { (U)13, (U)1.25f, (U)"local" };
@@ -235,6 +254,9 @@ static void uc_static(void)
            uc_st_two.f, uc_st_copy.f, uc_st_nested.inner.a, uc_st_wrap.k, uc_st_wrap.u.a, uc_st_wrap.e,
            uc_st_clit->k, uc_st_clit->u.a, uc_st_clit->e, uc_st_tls.a, uc_st_bf.field, uc_st_word.i,
            *uc_st_ptrs[0].cp, *uc_st_ptrs[1].p, UC_ST_ENUM, uc_st_arr[3], loc[1].f, loc[2].p);
+    printf("st3 %d %d %d %d %d %d %d\n",
+           uc_st_many_reads[0], uc_st_many_reads[1], uc_st_many_reads[2], uc_st_many_reads[3],
+           uc_st_many.u[64].a, uc_st_many.u[79].a, uc_st_after_read);
 }
 
 void uc_run(void)

@@ -26,48 +26,48 @@ static const uint8_t wf_char3_mid_lut[256] = {
     [0x28 ... 0x5b] = 1u, [0x5d ... 0x7f] = 1u,
 };
 
-static const uint8_t wf_ascii_lut_lo[64] __attribute__((aligned(64))) = {
-    // Control bytes: NUL (which the source pad is), tab, LF, VT and FF are white space; CR traps once per frame
-    // when !cur_cr_done so lone CRs are normalized on demand without an extra pass (#5914, #6654).
-    0, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
-    BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
-    BUSTER_WF_CLS_RARE, 0, 0, 0,
-    0, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
-    BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
-    BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
-    BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
-    BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
-    0, WF_TOK_LNOT, BUSTER_WF_CLS_STR, BUSTER_WF_CLS_HASH,
-    WF_TOK_IDENT, BUSTER_WF_CLS_RARE, WF_TOK_AMP, BUSTER_WF_CLS_CHAR,
-    WF_TOK_LPAREN, WF_TOK_RPAREN, WF_TOK_STAR, WF_TOK_PLUS | BUSTER_WF_CLS_DUP,
-    WF_TOK_COMMA, WF_TOK_MINUS | BUSTER_WF_CLS_DUP, WF_TOK_DOT, BUSTER_WF_CLS_SLASH,
-    WF_TOK_INT, WF_TOK_INT, WF_TOK_INT, WF_TOK_INT,
-    WF_TOK_INT, WF_TOK_INT, WF_TOK_INT, WF_TOK_INT,
-    WF_TOK_INT, WF_TOK_INT, WF_TOK_COLON, WF_TOK_SEMI,
-    WF_TOK_LT | BUSTER_WF_CLS_DUP, WF_TOK_ASSIGN, WF_TOK_GT | BUSTER_WF_CLS_DUP, WF_TOK_QUESTION,
-};
-
-static const uint8_t wf_ascii_lut_lo_cr[64] __attribute__((aligned(64))) = {
-    // Same as wf_ascii_lut_lo once cur_cr_done holds: '\r' is only CRLF and stays plain white space (#6654).
-    0, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
-    BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
-    BUSTER_WF_CLS_RARE, 0, 0, 0,
-    0, 0, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
-    BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
-    BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
-    BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
-    BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE, BUSTER_WF_CLS_RARE,
-    0, WF_TOK_LNOT, BUSTER_WF_CLS_STR, BUSTER_WF_CLS_HASH,
-    WF_TOK_IDENT, BUSTER_WF_CLS_RARE, WF_TOK_AMP, BUSTER_WF_CLS_CHAR,
-    WF_TOK_LPAREN, WF_TOK_RPAREN, WF_TOK_STAR, WF_TOK_PLUS | BUSTER_WF_CLS_DUP,
-    WF_TOK_COMMA, WF_TOK_MINUS | BUSTER_WF_CLS_DUP, WF_TOK_DOT, BUSTER_WF_CLS_SLASH,
-    WF_TOK_INT, WF_TOK_INT, WF_TOK_INT, WF_TOK_INT,
-    WF_TOK_INT, WF_TOK_INT, WF_TOK_INT, WF_TOK_INT,
-    WF_TOK_INT, WF_TOK_INT, WF_TOK_COLON, WF_TOK_SEMI,
-    WF_TOK_LT | BUSTER_WF_CLS_DUP, WF_TOK_ASSIGN, WF_TOK_GT | BUSTER_WF_CLS_DUP, WF_TOK_QUESTION,
-};
+// Control bytes: NUL (which the source pad is), tab, LF, VT and FF are white space (#5914). A carriage return is an event in a text that may
+// have lone ones, which wf_on_cr_cold then turns into newlines, and white space behind that (#6654).
+#define BUSTER_WF_ASCII_LOW(carriage_return)                                                                                   \
+    {                                                                                                                          \
+        [0] = 0,                                                                                                               \
+        [1 ... 8] = BUSTER_WF_CLS_RARE,                                                                                        \
+        [9 ... 12] = 0,                                                                                                        \
+        [13] = (carriage_return),                                                                                              \
+        [14 ... 31] = BUSTER_WF_CLS_RARE,                                                                                      \
+        [' '] = 0,                                                                                                             \
+        ['!'] = WF_TOK_LNOT,                                                                                                   \
+        ['"'] = BUSTER_WF_CLS_STR,                                                                                             \
+        ['#'] = BUSTER_WF_CLS_HASH,                                                                                            \
+        ['$'] = WF_TOK_IDENT,                                                                                                  \
+        ['%'] = BUSTER_WF_CLS_RARE,                                                                                            \
+        ['&'] = WF_TOK_AMP,                                                                                                    \
+        ['\''] = BUSTER_WF_CLS_CHAR,                                                                                           \
+        ['('] = WF_TOK_LPAREN,                                                                                                 \
+        [')'] = WF_TOK_RPAREN,                                                                                                 \
+        ['*'] = WF_TOK_STAR,                                                                                                   \
+        ['+'] = WF_TOK_PLUS | BUSTER_WF_CLS_DUP,                                                                               \
+        [','] = WF_TOK_COMMA,                                                                                                  \
+        ['-'] = WF_TOK_MINUS | BUSTER_WF_CLS_DUP,                                                                              \
+        ['.'] = WF_TOK_DOT,                                                                                                    \
+        ['/'] = BUSTER_WF_CLS_SLASH,                                                                                           \
+        ['0' ... '9'] = WF_TOK_INT,                                                                                            \
+        [':'] = WF_TOK_COLON,                                                                                                  \
+        [';'] = WF_TOK_SEMI,                                                                                                   \
+        ['<'] = WF_TOK_LT | BUSTER_WF_CLS_DUP,                                                                                 \
+        ['='] = WF_TOK_ASSIGN,                                                                                                 \
+        ['>'] = WF_TOK_GT | BUSTER_WF_CLS_DUP,                                                                                 \
+        ['?'] = WF_TOK_QUESTION,                                                                                               \
+    }
+static const uint8_t wf_ascii_lut_lo[2][64] __attribute__((aligned(64))) = { BUSTER_WF_ASCII_LOW(BUSTER_WF_CLS_RARE), BUSTER_WF_ASCII_LOW(0) };
 
 BUSTER_WF_PRESERVE_COLD static void wf_on_cr_cold(WfEngine* eng, uint64_t at);
+
+// The carriage returns in v that may be lone ones: none in a text that wf_on_cr_cold has been through (#6654).
+static inline __attribute__((always_inline)) uint64_t wf_lone_returns(const WfEngine* eng, __m512i v)
+{
+    return (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r')) & ((uint64_t)eng->cur_cr_done - 1u);
+}
 
 static const uint8_t wf_ascii_lut_hi[64] __attribute__((aligned(64))) = {
     BUSTER_WF_CLS_RARE, WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT,
@@ -1637,8 +1637,9 @@ BUSTER_WF_PRESERVE_END_COLD static void wf_pp_check_redef_raw_cold(WfEngine* eng
 BUSTER_WF_WARM_FE static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end);
 BUSTER_WF_WARM_FE static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, uint32_t len, uint32_t* io_i, uint32_t n, int64_t* out_val);
 BUSTER_WF_END_OZ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t args, const uint8_t* last, uint32_t last_len);
-BUSTER_WF_END_OZ static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_t len, bool argument);
+BUSTER_WF_END_OZ static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_t len);
 BUSTER_WF_END_OZ static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t len);
+BUSTER_WF_END_OZ static bool wf_pp_if_dead_query_ok(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t query);
 BUSTER_WF_WARM_FE static uint64_t wf_pp_handle_include_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_next);
 BUSTER_WF_WARM_FE static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next);
 BUSTER_WF_WARM_FE static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next);
@@ -2470,8 +2471,7 @@ static uint64_t wf_skip_dir_line_end_fast(WfEngine* eng, uint64_t p, uint64_t le
         const __m512i v = _mm512_loadu_si512((const void*)(src + p));
         const uint64_t m_nl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
         const __mmask64 m_bs = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
-        const __mmask64 m_cr = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r'));
-        if (BUSTER_LIKELY(wf_newline_before_backslash(m_nl, (uint64_t)_kor_mask64(m_bs, m_cr))))
+        if (BUSTER_LIKELY(wf_newline_before_backslash(m_nl, (uint64_t)m_bs | wf_lone_returns(eng, v))))
         {
             const uint64_t nl_off = (uint64_t)__builtin_ctzll(m_nl);
             const uint64_t before = (m_nl & (0u - m_nl)) - 1u;
@@ -5070,7 +5070,7 @@ static uint32_t wf_if_dead_query_cold(WfEngine* eng, const uint8_t* s, uint32_t 
     const uint32_t query = wf_if_query_cold(s + i, end - i);
     uint32_t p = wf_if_skip_ws(s, end, n);
     bool ok = query != UINT32_MAX && !(eng->dep_track && query < 2u) && p < n && s[p] == '(' &&
-              !wf_pp_if_name_is_macro(eng, s + i, end - i);
+              wf_pp_if_dead_query_ok(eng, s + i, end - i, query);
     p = ok ? wf_if_skip_ws(s, p + 1u, n) : n;
     const uint32_t operand = p;
     if (ok && query < 2u)
@@ -5095,8 +5095,8 @@ static uint32_t wf_if_dead_query_cold(WfEngine* eng, const uint8_t* s, uint32_t 
 }
 
 // Where a name or a decimal number without a point ends that starts at i, or 0 if it isn't a plain operand: another number, or a
-// macro that isn't an integer. A name that isn't a macro is 0 (C17 6.10.1p4). The argument of a call may be any such name.
-static inline uint32_t wf_if_plain_operand(WfEngine* eng, const uint8_t* s, uint32_t i, uint32_t n, bool argument)
+// macro that isn't an integer. A name that isn't a macro is 0 (C17 6.10.1p4).
+static inline uint32_t wf_if_plain_operand(WfEngine* eng, const uint8_t* s, uint32_t i, uint32_t n)
 {
     const uint32_t end = wf_name_end_padded(s, i, n);
     bool ok = end != i;
@@ -5114,7 +5114,7 @@ static inline uint32_t wf_if_plain_operand(WfEngine* eng, const uint8_t* s, uint
     else if (ok)
     {
         int64_t value = 0;
-        ok = wf_try_get_macro_int_exact(eng, s + i, end - i, &value) || wf_pp_if_name_is_operand(eng, s + i, end - i, argument);
+        ok = wf_try_get_macro_int_exact(eng, s + i, end - i, &value) || wf_pp_if_name_is_operand(eng, s + i, end - i);
     }
     return ok ? end : 0u;
 }
@@ -5154,7 +5154,7 @@ static uint32_t wf_if_dead_call_end(WfEngine* eng, const uint8_t* s, uint32_t i,
     while (more)
     {
         arg = wf_if_skip_ws(s, at + 1u, n);
-        arg_end = arg < n ? wf_if_plain_operand(eng, s, arg, n, true) : 0u;
+        arg_end = arg < n ? wf_if_plain_operand(eng, s, arg, n) : 0u;
         at = arg_end != 0u ? wf_if_skip_ws(s, arg_end, n) : n;
         args += 1u;
         more = at < n && s[at] == ',';
@@ -5209,7 +5209,7 @@ static uint32_t wf_if_dead_end(WfEngine* eng, const uint8_t* s, uint32_t i, uint
             }
             else
             {
-                i = end == i ? 0u : (called ? wf_if_dead_call_end(eng, s, i, end, open, n) : wf_if_plain_operand(eng, s, i, n, false));
+                i = end == i ? 0u : (called ? wf_if_dead_call_end(eng, s, i, end, open, n) : wf_if_plain_operand(eng, s, i, n));
                 ok = i != 0u;
             }
             want_operand = false;
@@ -5694,7 +5694,9 @@ static bool wf_line_has_unclosed_bc_slow(__m512i v, uint64_t m_nl, uint64_t m_sl
         const uint64_t m_lc = (m_sl & (m_sl >> 1)) & before_nl;
         if (m_lc != 0u && (m_lc & (0u - m_lc)) < (m_op & (0u - m_op)))
         {
-            result = false;
+            // A `//` ends the line, unless a string holds it: `#define A "//" /* the comment goes on`.
+            const uint64_t quotes = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('"')) | (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\''));
+            result = (quotes & (_blsi_u64(m_lc) - 1u)) != 0u;
         }
         else
         {
@@ -6063,11 +6065,11 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                                 const __m512i v = _mm512_loadu_si512((const void*)(src + q));
                                 const uint64_t m_nl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
                                 const __mmask64 m_bs = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
-                                const __mmask64 m_cr = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r'));
+                                const uint64_t m_cr = wf_lone_returns(eng, v);
                                 const uint64_t is_id_start = (uint64_t)wf_name_start_mask(v);
                                 const uint64_t stop = ~(uint64_t)wf_name_mask(v);
                                 const uint32_t nlen = (uint32_t)_tzcnt_u64(stop);
-                                if (BUSTER_LIKELY(wf_newline_before_backslash(m_nl, (uint64_t)_kor_mask64(m_bs, m_cr))))
+                                if (BUSTER_LIKELY(wf_newline_before_backslash(m_nl, (uint64_t)m_bs | m_cr)))
                                 {
                                     const uint32_t nl_off = (uint32_t)__builtin_ctzll(m_nl);
                                     if (BUSTER_LIKELY(q + nl_off < len && (is_id_start & 1u) != 0u))
@@ -6209,8 +6211,8 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                             const __m512i v = _mm512_loadu_si512((const void*)(src + q));
                             const uint64_t m_nl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
                             const __mmask64 m_bs = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
-                            const __mmask64 m_cr = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r'));
-                            if (BUSTER_LIKELY(wf_newline_before_backslash(m_nl, (uint64_t)_kor_mask64(m_bs, m_cr))))
+                            const uint64_t m_cr = wf_lone_returns(eng, v);
+                            if (BUSTER_LIKELY(wf_newline_before_backslash(m_nl, (uint64_t)m_bs | m_cr)))
                             {
                                 const uint32_t nl_off = (uint32_t)__builtin_ctzll(m_nl);
                                 if (BUSTER_LIKELY(q + nl_off < len))
@@ -6327,8 +6329,8 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                             const __m512i v = _mm512_loadu_si512((const void*)(src + q));
                             const uint64_t m_nl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
                             const __mmask64 m_bs = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
-                            const __mmask64 m_cr = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r'));
-                            if (BUSTER_LIKELY(wf_newline_before_backslash(m_nl, (uint64_t)_kor_mask64(m_bs, m_cr))))
+                            const uint64_t m_cr = wf_lone_returns(eng, v);
+                            if (BUSTER_LIKELY(wf_newline_before_backslash(m_nl, (uint64_t)m_bs | m_cr)))
                             {
                                 const uint32_t nl_off = (uint32_t)__builtin_ctzll(m_nl);
                                 if (BUSTER_LIKELY(q + nl_off < len))
@@ -8045,9 +8047,15 @@ static WfLexOperators wf_lex_operators_cold(uint64_t m_all, uint64_t m_sh_eq)
     return cut;
 }
 
+// The classes of the bytes below 64 in the text that is being read. A directive or an event can change it.
+static inline __attribute__((always_inline)) __m512i wf_ascii_low(const WfEngine* eng)
+{
+    return _mm512_load_si512((const void*)wf_ascii_lut_lo[eng->cur_cr_done]);
+}
+
 // Emit the complete token prefix of each 64-byte window. Resume at the first event or unfinished word.
-// Specialized on compile-time cr_done_const so lut_lo stays a direct .rodata constant (zero ZMM spill).
-static inline __attribute__((always_inline)) uint32_t wf_lex_tile_core_impl(WfEngine* eng, uint32_t start_count, uint32_t limit, bool* saw_char_io, bool cr_done_const)
+BUSTER_WF_HOT_FE
+static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32_t start_count, uint32_t limit, bool* saw_char_io)
 {
     const uint8_t* const src = eng->src;
     uint64_t len = (uint64_t)eng->cur_src_end;
@@ -8056,7 +8064,7 @@ static inline __attribute__((always_inline)) uint32_t wf_lex_tile_core_impl(WfEn
     uint8_t* const out_len = tile->tok_len;
     uint32_t* const out_data = tile->data;
 
-    const __m512i lut_lo = _mm512_load_si512((const void*)(cr_done_const ? wf_ascii_lut_lo_cr : wf_ascii_lut_lo));
+    __m512i lut_lo = wf_ascii_low(eng);
     const __m512i lut_hi = _mm512_load_si512((const void*)wf_ascii_lut_hi);
     const __m512i v_iota = _mm512_load_si512((const void*)wf_iota64);
     const __m512i v_sh1 = _mm512_load_si512((const void*)wf_shift1_64);
@@ -8278,7 +8286,8 @@ static inline __attribute__((always_inline)) uint32_t wf_lex_tile_core_impl(WfEn
                     pos = wf_handle_directive(eng, pos);
                     count = tile->count;
                     len = (uint64_t)eng->cur_src_end;
-                    if (BUSTER_UNLIKELY(eng->lex_stopped_at_dir || eng->failed || (cr_done_const && !eng->cur_cr_done)))
+                    lut_lo = wf_ascii_low(eng);
+                    if (BUSTER_UNLIKELY(eng->lex_stopped_at_dir || eng->failed))
                     {
                         lex_done = true;
                         break;
@@ -8304,7 +8313,8 @@ static inline __attribute__((always_inline)) uint32_t wf_lex_tile_core_impl(WfEn
             pos = wf_consume_special_rare(eng, pos);
             count = tile->count;
             len = (uint64_t)eng->cur_src_end;
-            if (BUSTER_UNLIKELY(eng->lex_stopped_at_dir || eng->failed || (cr_done_const && !eng->cur_cr_done)))
+            lut_lo = wf_ascii_low(eng);
+            if (BUSTER_UNLIKELY(eng->lex_stopped_at_dir || eng->failed))
             {
                 break;
             }
@@ -8348,18 +8358,6 @@ static inline __attribute__((always_inline)) uint32_t wf_lex_tile_core_impl(WfEn
     tile->count = count;
     *saw_char_io = saw_char;
     return count;
-}
-
-BUSTER_WF_HOT_FE
-static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32_t start_count, uint32_t limit, bool* saw_char_io)
-{
-    return wf_lex_tile_core_impl(eng, start_count, limit, saw_char_io, false);
-}
-
-BUSTER_WF_COLD
-static __attribute__((noinline)) uint32_t wf_lex_tile_core_cr_cold(WfEngine* eng, uint32_t start_count, uint32_t limit, bool* saw_char_io)
-{
-    return wf_lex_tile_core_impl(eng, start_count, limit, saw_char_io, true);
 }
 
 // An #elif met while skipping stopped the last lex at its '#' (#5317). The text before it is expanded now, so evaluate
@@ -8503,16 +8501,10 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
         {
             wf_raw_full_cold(tile, count);
         }
-        const bool cr_was = eng->cur_cr_done;
-        count = BUSTER_UNLIKELY(cr_was) ? wf_lex_tile_core_cr_cold(eng, count, step_lim, &saw_char)
-                                        : wf_lex_tile_core(eng, count, step_lim, &saw_char);
+        count = wf_lex_tile_core(eng, count, step_lim, &saw_char);
         if (eng->lex_stopped_at_dir || eng->failed || eng->lex_pos >= (uint64_t)eng->cur_src_end)
         {
             break;
-        }
-        if (BUSTER_UNLIKELY(eng->cur_cr_done != cr_was && count < limit))
-        {
-            continue;
         }
         if (BUSTER_UNLIKELY(count >= limit || eng->lex_pos == round_pos))
         {

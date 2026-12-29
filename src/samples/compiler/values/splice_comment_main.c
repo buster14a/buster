@@ -26,6 +26,7 @@ extern int sc_arguments;
 extern int sc_names[5];
 extern int sc_empty_defined;
 extern int sc_bodies[3];
+extern int sc_slashes[3];
 extern int sc_undefined;
 extern int sc_condition;
 extern int sc_skipped;
@@ -83,6 +84,7 @@ int main(void)
     {
         printf("sc_bodies %d\n", sc_bodies[i]);
     }
+    printf("sc_slashes %d %d %d\n", sc_slashes[0], sc_slashes[1], sc_slashes[2]);
     printf("sc_undefined %d\n", sc_undefined);
     printf("sc_condition %d\n", sc_condition);
     printf("sc_skipped %d\n", sc_skipped);
