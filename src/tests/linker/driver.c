@@ -11292,6 +11292,367 @@ static void foreign_driver_test_shared_names(ForeignTestTally* tally, const char
     }
 }
 
+// -shared --dynamic-list (#6639): all defined symbols bind locally except STV_DEFAULT exported symbols matching
+// the list, overriding -Bsymbolic* regardless of option order and without emitting DT_SYMBOLIC/DF_SYMBOLIC.
+// --export-dynamic-symbol(-list) alone keeps unlisted symbols preemptible, and with -Bsymbolic* exempts listed
+// symbols. Protected, hidden and version-script-localized definitions always bind locally even when listed.
+static void foreign_driver_test_shared_dynamic_list(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter)
+{
+    static const char library_text[] =
+        "__attribute__((noinline)) int dl_fn_listed(void) { return 0; }\n"
+        "__attribute__((noinline)) int dl_fn_unlisted(void) { return 0; }\n"
+        "__attribute__((noinline, weak)) int dl_fn_weak_listed(void) { return 0; }\n"
+        "__attribute__((noinline, weak)) int dl_fn_weak_unlisted(void) { return 0; }\n"
+        "__attribute__((noinline, visibility(\"protected\"))) int dl_fn_protected(void) { return 0; }\n"
+        "__attribute__((noinline, visibility(\"hidden\"))) int dl_fn_hidden(void) { return 0; }\n"
+        "int dl_data_listed = 0;\n"
+        "int dl_data_unlisted = 0;\n"
+        "__attribute__((visibility(\"protected\"))) int dl_data_protected = 0;\n"
+        "__attribute__((visibility(\"hidden\"))) int dl_data_hidden = 0;\n"
+        "int (*dl_fp_listed)(void) = dl_fn_listed;\n"
+        "int (*dl_fp_unlisted)(void) = dl_fn_unlisted;\n"
+        "int* dl_dp_listed = &dl_data_listed;\n"
+        "int* dl_dp_unlisted = &dl_data_unlisted;\n"
+        "__attribute__((noinline)) int dl_probe(void)\n"
+        "{\n"
+        "    int fn_l = dl_fn_listed();\n"
+        "    int fn_u = dl_fn_unlisted();\n"
+        "    int fn_wl = dl_fn_weak_listed();\n"
+        "    int fn_wu = dl_fn_weak_unlisted();\n"
+        "    int da_l = dl_data_listed;\n"
+        "    int da_u = dl_data_unlisted;\n"
+        "    int prot_hid = dl_fn_protected() | dl_fn_hidden() | dl_data_protected | dl_data_hidden;\n"
+        "    int ptr_bad = (dl_fp_listed() != fn_l) || (dl_fp_unlisted() != fn_u) || (*dl_dp_listed != da_l) || (*dl_dp_unlisted != da_u);\n"
+        "    return (fn_l & 1) | ((fn_u & 1) << 1) | ((fn_wl & 1) << 2) | ((fn_wu & 1) << 3) |\n"
+        "           ((da_l & 1) << 4) | ((da_u & 1) << 5) | ((prot_hid ? 1 : 0) << 6) | ((ptr_bad ? 1 : 0) << 7);\n"
+        "}\n";
+    static const char main_text[] =
+        "int dl_fn_listed(void) { return 1; }\n"
+        "int dl_fn_unlisted(void) { return 1; }\n"
+        "int dl_fn_weak_listed(void) { return 1; }\n"
+        "int dl_fn_weak_unlisted(void) { return 1; }\n"
+        "int dl_fn_protected(void) { return 1; }\n"
+        "int dl_fn_hidden(void) { return 1; }\n"
+        "int dl_data_listed = 1;\n"
+        "int dl_data_unlisted = 1;\n"
+        "int dl_data_protected = 1;\n"
+        "int dl_data_hidden = 1;\n"
+        "extern int dl_probe(void);\n"
+        "void _start(void)\n"
+        "{\n"
+        "    int status = dl_probe();\n"
+        "    __asm__ volatile(\"syscall\" : : \"a\"(231), \"D\"(status) : \"rcx\", \"r11\", \"memory\");\n"
+        "}\n";
+    static const char list_text[] =
+        "{ dl_fn_listed; dl_fn_weak_listed; dl_data_listed; dl_fn_protected; dl_fn_hidden; dl_data_protected; dl_data_hidden; };\n";
+    static const char wild_text[] = "{ dl_*_listed; };\n";
+    static const char part1_text[] = "{ dl_fn_listed; dl_fn_weak_listed; };\n";
+    static const char part2_text[] = "{ dl_data_listed; };\n";
+    static const char version_text[] =
+        "VER_1 { global: dl_probe; dl_fn_weak_listed; dl_fn_unlisted; dl_data_unlisted; local: dl_fn_listed; dl_data_listed; *; };\n";
+    static const char* const flags[] = { "-O2", "-fPIC", "-fno-stack-protector", "-fsemantic-interposition", "-ffunction-sections", "-fdata-sections" };
+    ForeignTestPath lib_source;
+    ForeignTestPath lib_object;
+    ForeignTestPath main_source;
+    ForeignTestPath main_object;
+    ForeignTestPath list_path;
+    ForeignTestPath wild_path;
+    ForeignTestPath part1_path;
+    ForeignTestPath part2_path;
+    ForeignTestPath version_path;
+    snprintf(lib_source, sizeof(lib_source), "%s/fdriver_sdl_lib.c", directory);
+    snprintf(lib_object, sizeof(lib_object), "%s/fdriver_sdl_lib.o", directory);
+    snprintf(main_source, sizeof(main_source), "%s/fdriver_sdl_main.c", directory);
+    snprintf(main_object, sizeof(main_object), "%s/fdriver_sdl_main.o", directory);
+    snprintf(list_path, sizeof(list_path), "%s/fdriver_sdl.list", directory);
+    snprintf(wild_path, sizeof(wild_path), "%s/fdriver_sdl_wild.list", directory);
+    snprintf(part1_path, sizeof(part1_path), "%s/fdriver_sdl_p1.list", directory);
+    snprintf(part2_path, sizeof(part2_path), "%s/fdriver_sdl_p2.list", directory);
+    snprintf(version_path, sizeof(version_path), "%s/fdriver_sdl.map", directory);
+    const bool ready = foreign_driver_test_compile_c(tally, "compile shared dynamic-list library", lib_source, lib_object, library_text, flags, BUSTER_ARRAY_LENGTH(flags)) &&
+                       foreign_driver_test_compile_c(tally, "compile shared dynamic-list program", main_source, main_object, main_text, flags, 3) &&
+                       foreign_test_write(list_path, list_text, strlen(list_text)) &&
+                       foreign_test_write(wild_path, wild_text, strlen(wild_text)) &&
+                       foreign_test_write(part1_path, part1_text, strlen(part1_text)) &&
+                       foreign_test_write(part2_path, part2_text, strlen(part2_text)) &&
+                       foreign_test_write(version_path, version_text, strlen(version_text));
+    if (ready)
+    {
+        typedef struct SharedDynamicListCase SharedDynamicListCase;
+        struct SharedDynamicListCase
+        {
+            const char* name;
+            char* const* extra;
+            uint32_t extra_count;
+            int expected_exit;
+            bool version_localized;
+            bool expect_fn_listed_reloc;
+            bool expect_fn_unlisted_reloc;
+            bool expect_data_listed_reloc;
+            bool expect_data_unlisted_reloc;
+        };
+        char* const args_default[] = { 0 };
+        char* const args_dl[] = { (char*)"--dynamic-list", list_path };
+        char* const args_bsym_dl[] = { (char*)"-Bsymbolic", (char*)"--dynamic-list", list_path };
+        char* const args_dl_bsym[] = { (char*)"--dynamic-list", list_path, (char*)"-Bsymbolic" };
+        char* const args_bsymfn_dl[] = { (char*)"-Bsymbolic-functions", (char*)"--dynamic-list", list_path };
+        char* const args_dl_bsymfn[] = { (char*)"--dynamic-list", list_path, (char*)"-Bsymbolic-functions" };
+        char* const args_bsymnw_dl[] = { (char*)"-Bsymbolic-non-weak-functions", (char*)"--dynamic-list", list_path };
+        char* const args_wild[] = { (char*)"--dynamic-list", wild_path };
+        char* const args_two[] = { (char*)"--dynamic-list", part1_path, (char*)"--dynamic-list", part2_path };
+        char* const args_vs_dl[] = { (char*)"--version-script", version_path, (char*)"--dynamic-list", list_path };
+        char* const args_eds_only[] = { (char*)"--export-dynamic-symbol=dl_fn_listed" };
+        char* const args_edsl_only[] = { (char*)"--export-dynamic-symbol-list", list_path };
+        char* const args_bsym_eds[] = { (char*)"-Bsymbolic", (char*)"--export-dynamic-symbol=dl_fn_listed" };
+        char* const args_bsymfn_eds[] = { (char*)"-Bsymbolic-functions", (char*)"--export-dynamic-symbol=dl_fn_listed" };
+        char* const args_gc_icf[] = { (char*)"--dynamic-list", list_path, (char*)"--gc-sections", (char*)"--icf=all" };
+        const SharedDynamicListCase cases[] = {
+            {
+                .name = "sdl_default",
+                .extra = args_default,
+                .extra_count = 0,
+                .expected_exit = 63,
+                .version_localized = false,
+                .expect_fn_listed_reloc = true,
+                .expect_fn_unlisted_reloc = true,
+                .expect_data_listed_reloc = true,
+                .expect_data_unlisted_reloc = true,
+            },
+            {
+                .name = "sdl_dl",
+                .extra = args_dl,
+                .extra_count = BUSTER_ARRAY_LENGTH(args_dl),
+                .expected_exit = 21,
+                .version_localized = false,
+                .expect_fn_listed_reloc = true,
+                .expect_fn_unlisted_reloc = false,
+                .expect_data_listed_reloc = true,
+                .expect_data_unlisted_reloc = false,
+            },
+            {
+                .name = "sdl_bsym_dl",
+                .extra = args_bsym_dl,
+                .extra_count = BUSTER_ARRAY_LENGTH(args_bsym_dl),
+                .expected_exit = 21,
+                .version_localized = false,
+                .expect_fn_listed_reloc = true,
+                .expect_fn_unlisted_reloc = false,
+                .expect_data_listed_reloc = true,
+                .expect_data_unlisted_reloc = false,
+            },
+            {
+                .name = "sdl_dl_bsym",
+                .extra = args_dl_bsym,
+                .extra_count = BUSTER_ARRAY_LENGTH(args_dl_bsym),
+                .expected_exit = 21,
+                .version_localized = false,
+                .expect_fn_listed_reloc = true,
+                .expect_fn_unlisted_reloc = false,
+                .expect_data_listed_reloc = true,
+                .expect_data_unlisted_reloc = false,
+            },
+            {
+                .name = "sdl_bsymfn_dl",
+                .extra = args_bsymfn_dl,
+                .extra_count = BUSTER_ARRAY_LENGTH(args_bsymfn_dl),
+                .expected_exit = 21,
+                .version_localized = false,
+                .expect_fn_listed_reloc = true,
+                .expect_fn_unlisted_reloc = false,
+                .expect_data_listed_reloc = true,
+                .expect_data_unlisted_reloc = false,
+            },
+            {
+                .name = "sdl_dl_bsymfn",
+                .extra = args_dl_bsymfn,
+                .extra_count = BUSTER_ARRAY_LENGTH(args_dl_bsymfn),
+                .expected_exit = 21,
+                .version_localized = false,
+                .expect_fn_listed_reloc = true,
+                .expect_fn_unlisted_reloc = false,
+                .expect_data_listed_reloc = true,
+                .expect_data_unlisted_reloc = false,
+            },
+            {
+                .name = "sdl_bsymnw_dl",
+                .extra = args_bsymnw_dl,
+                .extra_count = BUSTER_ARRAY_LENGTH(args_bsymnw_dl),
+                .expected_exit = 21,
+                .version_localized = false,
+                .expect_fn_listed_reloc = true,
+                .expect_fn_unlisted_reloc = false,
+                .expect_data_listed_reloc = true,
+                .expect_data_unlisted_reloc = false,
+            },
+            {
+                .name = "sdl_wild",
+                .extra = args_wild,
+                .extra_count = BUSTER_ARRAY_LENGTH(args_wild),
+                .expected_exit = 21,
+                .version_localized = false,
+                .expect_fn_listed_reloc = true,
+                .expect_fn_unlisted_reloc = false,
+                .expect_data_listed_reloc = true,
+                .expect_data_unlisted_reloc = false,
+            },
+            {
+                .name = "sdl_two",
+                .extra = args_two,
+                .extra_count = BUSTER_ARRAY_LENGTH(args_two),
+                .expected_exit = 21,
+                .version_localized = false,
+                .expect_fn_listed_reloc = true,
+                .expect_fn_unlisted_reloc = false,
+                .expect_data_listed_reloc = true,
+                .expect_data_unlisted_reloc = false,
+            },
+            {
+                .name = "sdl_vs_dl",
+                .extra = args_vs_dl,
+                .extra_count = BUSTER_ARRAY_LENGTH(args_vs_dl),
+                .expected_exit = 4,
+                .version_localized = true,
+                .expect_fn_listed_reloc = false,
+                .expect_fn_unlisted_reloc = false,
+                .expect_data_listed_reloc = false,
+                .expect_data_unlisted_reloc = false,
+            },
+            {
+                .name = "sdl_eds_only",
+                .extra = args_eds_only,
+                .extra_count = BUSTER_ARRAY_LENGTH(args_eds_only),
+                .expected_exit = 63,
+                .version_localized = false,
+                .expect_fn_listed_reloc = true,
+                .expect_fn_unlisted_reloc = true,
+                .expect_data_listed_reloc = true,
+                .expect_data_unlisted_reloc = true,
+            },
+            {
+                .name = "sdl_edsl_only",
+                .extra = args_edsl_only,
+                .extra_count = BUSTER_ARRAY_LENGTH(args_edsl_only),
+                .expected_exit = 63,
+                .version_localized = false,
+                .expect_fn_listed_reloc = true,
+                .expect_fn_unlisted_reloc = true,
+                .expect_data_listed_reloc = true,
+                .expect_data_unlisted_reloc = true,
+            },
+            {
+                .name = "sdl_bsym_eds",
+                .extra = args_bsym_eds,
+                .extra_count = BUSTER_ARRAY_LENGTH(args_bsym_eds),
+                .expected_exit = 1,
+                .version_localized = false,
+                .expect_fn_listed_reloc = true,
+                .expect_fn_unlisted_reloc = false,
+                .expect_data_listed_reloc = false,
+                .expect_data_unlisted_reloc = false,
+            },
+            {
+                .name = "sdl_bsymfn_eds",
+                .extra = args_bsymfn_eds,
+                .extra_count = BUSTER_ARRAY_LENGTH(args_bsymfn_eds),
+                .expected_exit = 49,
+                .version_localized = false,
+                .expect_fn_listed_reloc = true,
+                .expect_fn_unlisted_reloc = false,
+                .expect_data_listed_reloc = true,
+                .expect_data_unlisted_reloc = true,
+            },
+            {
+                .name = "sdl_gc_icf",
+                .extra = args_gc_icf,
+                .extra_count = BUSTER_ARRAY_LENGTH(args_gc_icf),
+                .expected_exit = 21,
+                .version_localized = false,
+                .expect_fn_listed_reloc = true,
+                .expect_fn_unlisted_reloc = false,
+                .expect_data_listed_reloc = true,
+                .expect_data_unlisted_reloc = false,
+            },
+        };
+        String8 single_lane_bytes = { 0 };
+        for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+        {
+            const SharedDynamicListCase* entry = &cases[c];
+            ForeignTestPath library;
+            snprintf(library, sizeof(library), "%s/libfdriver_%s.so", directory, entry->name);
+            char* lib_inputs[16];
+            uint32_t count = 0;
+            lib_inputs[count++] = (char*)"--lanes=1";
+            for (uint32_t e = 0; e < entry->extra_count; e += 1)
+            {
+                lib_inputs[count++] = entry->extra[e];
+            }
+            lib_inputs[count++] = lib_object;
+            const bool linked = foreign_driver_test_link_shared(tally, directory, entry->name, library, lib_inputs, count);
+            if (linked)
+            {
+                const String8 bytes = foreign_test_read(arena, library);
+                const DynamicTestImage image = dynamic_test_image(bytes);
+                uint64_t dyn_flags = 0;
+                uint64_t sym_tag = 0;
+                const bool has_df_symbolic = image.valid && dynamic_test_tag(&image, DT_FLAGS, &dyn_flags) && (dyn_flags & DF_SYMBOLIC) != 0;
+                const bool has_dt_symbolic = image.valid && dynamic_test_tag(&image, DT_SYMBOLIC, &sym_tag);
+                foreign_test_expect(tally, image.valid && !has_df_symbolic && !has_dt_symbolic,
+                                    "shared dynamic-list outputs omit DT_SYMBOLIC and DF_SYMBOLIC", entry->name);
+                const bool fn_listed_exp = foreign_driver_test_dynsym_visibility(bytes, "dl_fn_listed") == STV_DEFAULT;
+                const bool fn_unlisted_exp = foreign_driver_test_dynsym_visibility(bytes, "dl_fn_unlisted") == STV_DEFAULT;
+                const bool data_listed_exp = foreign_driver_test_dynsym_visibility(bytes, "dl_data_listed") == STV_DEFAULT;
+                const bool data_unlisted_exp = foreign_driver_test_dynsym_visibility(bytes, "dl_data_unlisted") == STV_DEFAULT;
+                const bool prot_exp = foreign_driver_test_dynsym_visibility(bytes, "dl_fn_protected") == STV_PROTECTED &&
+                                      foreign_driver_test_dynsym_visibility(bytes, "dl_data_protected") == STV_PROTECTED;
+                const bool hid_absent = !foreign_driver_test_dynamic_exported(bytes, "dl_fn_hidden") &&
+                                        !foreign_driver_test_dynamic_exported(bytes, "dl_data_hidden");
+                const bool exports_ok = entry->version_localized
+                                            ? (!foreign_driver_test_dynamic_exported(bytes, "dl_fn_listed") &&
+                                               !foreign_driver_test_dynamic_exported(bytes, "dl_data_listed") &&
+                                               fn_unlisted_exp && data_unlisted_exp && hid_absent)
+                                            : (fn_listed_exp && fn_unlisted_exp && data_listed_exp && data_unlisted_exp && prot_exp && hid_absent);
+                foreign_test_expect(tally, exports_ok, "shared dynamic-list preserves .dynsym exports and visibility", entry->name);
+                const bool relocs_ok =
+                    foreign_dynamic_test_relocation(&image, "dl_fn_listed", R_X86_64_GLOB_DAT) == entry->expect_fn_listed_reloc &&
+                    foreign_dynamic_test_relocation(&image, "dl_fn_listed", R_X86_64_64) == entry->expect_fn_listed_reloc &&
+                    foreign_dynamic_test_relocation(&image, "dl_fn_unlisted", R_X86_64_GLOB_DAT) == entry->expect_fn_unlisted_reloc &&
+                    foreign_dynamic_test_relocation(&image, "dl_fn_unlisted", R_X86_64_64) == entry->expect_fn_unlisted_reloc &&
+                    foreign_dynamic_test_relocation(&image, "dl_data_listed", R_X86_64_GLOB_DAT) == entry->expect_data_listed_reloc &&
+                    foreign_dynamic_test_relocation(&image, "dl_data_listed", R_X86_64_64) == entry->expect_data_listed_reloc &&
+                    foreign_dynamic_test_relocation(&image, "dl_data_unlisted", R_X86_64_GLOB_DAT) == entry->expect_data_unlisted_reloc &&
+                    foreign_dynamic_test_relocation(&image, "dl_data_unlisted", R_X86_64_64) == entry->expect_data_unlisted_reloc &&
+                    !foreign_dynamic_test_relocation(&image, "dl_fn_protected", R_X86_64_GLOB_DAT) &&
+                    !foreign_dynamic_test_relocation(&image, "dl_data_protected", R_X86_64_GLOB_DAT);
+                foreign_test_expect(tally, relocs_ok, "shared dynamic-list emits dynamic relocations only for preemptible symbols", entry->name);
+                char* exe_inputs[] = {
+                    (char*)"-pie",
+                    (char*)"-dynamic-linker",
+                    interpreter.pointer,
+                    (char*)"-E",
+                    main_object,
+                    library,
+                };
+                foreign_driver_test_invoke(tally, directory, entry->name, "-o", exe_inputs, BUSTER_ARRAY_LENGTH(exe_inputs), true, entry->expected_exit, arena);
+                if (c == 1)
+                {
+                    single_lane_bytes = bytes;
+                }
+            }
+        }
+        // Multi-lane byte identity for -shared --dynamic-list.
+        ForeignTestPath multi_library;
+        snprintf(multi_library, sizeof(multi_library), "%s/libfdriver_sdl_dl_lanes3.so", directory);
+        char* multi_inputs[] = { (char*)"--lanes=3", (char*)"--dynamic-list", list_path, lib_object };
+        if (single_lane_bytes.length != 0 && foreign_driver_test_link_shared(tally, directory, "sdl_dl_lanes3", multi_library, multi_inputs, BUSTER_ARRAY_LENGTH(multi_inputs)))
+        {
+            const String8 multi_bytes = foreign_test_read(arena, multi_library);
+            foreign_test_expect(tally, multi_bytes.length == single_lane_bytes.length &&
+                                           memcmp(multi_bytes.pointer, single_lane_bytes.pointer, single_lane_bytes.length) == 0,
+                                "shared --dynamic-list output is byte-identical across lane counts", "sdl_dl_lanes3");
+        }
+    }
+}
+
 // Both dialects of TLS access in one link, to the same symbols and to others: __tls_get_addr's relax in an executable
 // whose descriptor for an import doesn't, a shared library gives a symbol that both reach a pair for each, and its
 // descriptor for a symbol that nothing preempts (hidden, or any with -Bsymbolic) has the symbol's offset. The dialects
@@ -11480,6 +11841,7 @@ static void foreign_driver_test_regressions(ForeignTestTally* tally, const char*
         foreign_driver_test_map_sections(tally, directory, arena, interpreter, start_object);
         foreign_driver_test_refusals(tally, directory, arena, interpreter, start_object);
         foreign_driver_test_shared_names(tally, directory, arena, interpreter);
+        foreign_driver_test_shared_dynamic_list(tally, directory, arena, interpreter);
         foreign_driver_test_tls_dialects(tally, directory, arena, interpreter, start_object, system);
         foreign_driver_test_default_version(tally, directory, arena, interpreter, start_object);
         foreign_driver_test_versions(tally, directory, interpreter, arena);

@@ -3924,6 +3924,8 @@ struct ExecutableShared
     // executable_is_refused take the fields a PIE refuses for the loader's moving them. Then RELR is off too.
     bool pie;
     uint32_t symbolic_mode;
+    const uint64_t* dynamic_list_bits;
+    uint64_t dynamic_list_words;
     bool relr;
     // Whether -z notext was given: text atoms' ABS64 fixups take dynamic relocations (DT_TEXTREL).
     bool notext;
@@ -5176,7 +5178,8 @@ static bool executable_linker_value(const Link* link, const ExecutableLayout* la
 #define BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC 2
 #define BUSTER_EXECUTABLE_RELOCATION_TPOFF 3
 
-static uint8_t executable_relocation_class(const Link* link, SymbolId symbol, uint8_t scope, uint32_t symbolic_mode)
+static uint8_t executable_relocation_class(const Link* link, SymbolId symbol, uint8_t scope, uint32_t symbolic_mode,
+                                           const uint64_t* dynamic_list_bits, uint64_t dynamic_list_words)
 {
     const LinkSymbols* symbols = &link->symbols;
     const uint8_t flags = symbols->flags[symbol];
@@ -5190,10 +5193,14 @@ static uint8_t executable_relocation_class(const Link* link, SymbolId symbol, ui
     const bool shared = source == BUSTER_LINK_SOURCE_RUNTIME_SHARED || source == BUSTER_LINK_SOURCE_FOREIGN_SHARED;
     const bool absolute = source == BUSTER_LINK_SOURCE_ABSOLUTE;
     const bool library = scope == BUSTER_EXECUTABLE_SCOPE_SHARED;
-    // -Bsymbolic binds defined symbols locally (#5171): mode 3 all, 1 functions, 2 non-weak functions. A reference to
-    // nothing stays the loader's to bind in every mode, as in the bitsets (executable_mark_symbols).
+    // -Bsymbolic (#5171) and --dynamic-list (#6639) bind defined symbols locally: mode 1 functions, 2 non-weak
+    // functions, 3 all, 4 all except those marked in `dynamic_list_bits`. Modes 1..2 with `dynamic_list_bits`
+    // keep marked symbols preemptible too. A reference to nothing stays the loader's to bind in every mode, as
+    // in the bitsets (executable_mark_all).
     const bool function = (flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
-    const bool symbolic_bound = symbolic_mode == 3 || (function && (symbolic_mode == 1 || (symbolic_mode == 2 && !weak)));
+    const uint64_t word = symbol / 64;
+    const bool listed = dynamic_list_bits != 0 && word < dynamic_list_words && ((dynamic_list_bits[word] >> (symbol % 64)) & 1) != 0;
+    const bool symbolic_bound = !listed && (symbolic_mode >= 3 || (function && (symbolic_mode == 1 || (symbolic_mode == 2 && !weak))));
     const bool preemptible = library && !local && visible && named && (nowhere || (!symbolic_bound && (symbols->atom[symbol] != 0 || absolute)));
     uint8_t result = BUSTER_EXECUTABLE_RELOCATION_RELATIVE;
     if (scope != BUSTER_EXECUTABLE_SCOPE_STATIC && (shared || preemptible || (nowhere && weak && visible && !tls && named)))
@@ -5239,7 +5246,7 @@ static bool executable_is_absolute_zero(const Link* link, SymbolId symbol, uint8
 {
     const bool weak = (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_WEAK;
     return weak && link->symbols.source[symbol] == BUSTER_LINK_SOURCE_NONE && link->symbols.atom[symbol] == 0 && !executable_is_tls(link, symbol) &&
-           executable_relocation_class(link, symbol, scope, 0) == BUSTER_EXECUTABLE_RELOCATION_NONE;
+           executable_relocation_class(link, symbol, scope, 0, 0, 0) == BUSTER_EXECUTABLE_RELOCATION_NONE;
 }
 
 // Whether the loader writes a class's atoms, so that a dynamic relocation can patch them: those of the RELRO and RW
@@ -5418,6 +5425,7 @@ static void executable_mark_all(Link* link, ExecutableShared* shared, uint32_t l
     }
     const bool library = dynamic && shared->scope == BUSTER_EXECUTABLE_SCOPE_SHARED;
     const __m512i v_ifunc = _mm512_set1_epi8(BUSTER_LINK_SYMBOL_IFUNC);
+    const __m512i v_function = _mm512_set1_epi8(BUSTER_LINK_SYMBOL_FUNCTION);
     const __m512i v_tls = _mm512_set1_epi8(BUSTER_LINK_SYMBOL_TLS);
     const __m512i v_type_mask = _mm512_set1_epi8(BUSTER_LINK_SYMBOL_TYPE);
     const __m512i v_rt_shared = _mm512_set1_epi8(BUSTER_LINK_SOURCE_RUNTIME_SHARED);
@@ -5497,20 +5505,14 @@ static void executable_mark_all(Link* link, ExecutableShared* shared, uint32_t l
             uint64_t dyn = shared->scope != BUSTER_EXECUTABLE_SCOPE_STATIC ? import | (candidates & named) : 0;
             if (shared->symbolic_mode != 0)
             {
-                // -Bsymbolic (#5171): defined symbols of the asked kind leave the dynamic set, as the scalar
-                // class above leaves them preemptible no longer; visibility stays the winner's.
-                for (uint64_t left = dyn; left != 0; left &= left - 1)
-                {
-                    const uint32_t symbol = (uint32_t)(first + (uint64_t)__builtin_ctzll(left));
-                    const uint32_t sflags = symbols->flags[symbol];
-                    const bool defined = symbols->atom[symbol] != 0 || symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE;
-                    const bool function = (sflags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
-                    const bool weak = (sflags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_WEAK;
-                    if (defined && (shared->symbolic_mode == 3 || (function && (shared->symbolic_mode == 1 || (shared->symbolic_mode == 2 && !weak)))))
-                    {
-                        dyn &= ~(UINT64_C(1) << (symbol - first));
-                    }
-                }
+                // -Bsymbolic (#5171) and --dynamic-list (#6639): defined symbols of the asked kind leave the
+                // dynamic set unless exempted by `dynamic_list_bits`, matching executable_relocation_class;
+                // visibility stays the winner's.
+                const uint64_t defined = dyn & ~import & ~nowhere;
+                const uint64_t function = _mm512_cmpeq_epi8_mask(types, v_function);
+                const uint64_t listed = shared->dynamic_list_bits != 0 && word < shared->dynamic_list_words ? shared->dynamic_list_bits[word] : 0;
+                const uint64_t kind_mask = shared->symbolic_mode >= 3 ? ~0ull : shared->symbolic_mode == 1 ? function : function & ~weak;
+                dyn &= ~(defined & kind_mask & ~listed);
             }
             relative = valid & ~import & ~tls & ~nowhere & ~absolute & ~dyn;
             const uint64_t tpoff = library ? valid & tls & ~import & ~nowhere & ~absolute & ~elsewhere & ~dyn : 0;
@@ -7051,7 +7053,7 @@ static bool executable_is_refused(const Link* link, const ExecutableShared* shar
     const uint8_t scope = shared->scope;
     const bool relaxes_tls = shared->relaxes_tls;
     const bool pie = shared->pie;
-    const uint8_t class = executable_relocation_class(link, target, scope, shared->symbolic_mode);
+    const uint8_t class = executable_relocation_class(link, target, scope, shared->symbolic_mode, shared->dynamic_list_bits, shared->dynamic_list_words);
     const uint8_t source = link->symbols.source[target];
     const bool import = source == BUSTER_LINK_SOURCE_RUNTIME_SHARED || source == BUSTER_LINK_SOURCE_FOREIGN_SHARED;
     const bool relocated = pie ? class == BUSTER_EXECUTABLE_RELOCATION_RELATIVE || class == BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC
@@ -9360,6 +9362,8 @@ static ExecutableShared* executable_allocate(Arena* arena, const Link* link, uin
         shared->scope = dynamic == 0 || shared->runtime ? BUSTER_EXECUTABLE_SCOPE_STATIC : dynamic->shared ? BUSTER_EXECUTABLE_SCOPE_SHARED : BUSTER_EXECUTABLE_SCOPE_IMPORTS;
         shared->pie = dynamic != 0 && !dynamic->position_dependent;
         shared->symbolic_mode = dynamic != 0 ? dynamic->symbolic : 0;
+        shared->dynamic_list_bits = dynamic != 0 ? dynamic->dynamic_list_bits : 0;
+        shared->dynamic_list_words = dynamic != 0 ? dynamic->dynamic_list_words : 0;
         // A dynamic PIE relaxes its accesses when its producer names __tls_get_addr (the direct path's dynamic_inputs; a
         // link without the name has no access's call), and refuses them otherwise, as before #515 (link-foreign's).
         const SymbolId tls_get_addr = shared->runtime ? options->runtime->tls_get_addr : shared->scope == BUSTER_EXECUTABLE_SCOPE_IMPORTS ? dynamic->tls_get_addr : 0;
@@ -9567,6 +9571,7 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
         capture->words_per_lane = (uint32_t)shared->words_per_lane;
         capture->relaxed_symbol = shared->relaxed;
         capture->symbolic_mode = shared->symbolic_mode;
+        capture->dynamic_list_words = shared->dynamic_list_bits != 0 ? shared->dynamic_list_words : 0;
         capture->file_size = layout->file_size;
         capture->header_bytes = layout->header_bytes;
         capture->image_base = layout->base;
@@ -9597,6 +9602,7 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
         capture->got_slots = link->symbols.got_slot != 0 && link->symbols.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->symbols.count) : 0;
         capture->references = link->symbols.reference != 0 && link->symbols.count != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->symbols.count) : 0;
         capture->dynamic_bits = shared->dynamic_bits != 0 && shared->words_per_lane != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, shared->words_per_lane) : 0;
+        capture->dynamic_list_bits = shared->dynamic_list_bits != 0 && shared->dynamic_list_words != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, shared->dynamic_list_words) : 0;
         capture->canonical_bits = shared->canonical_bits != 0 && shared->words_per_lane != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, shared->words_per_lane) : 0;
         capture->relaxable_bits = shared->relaxable_bits != 0 && shared->words_per_lane != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, shared->words_per_lane) : 0;
         capture->stub_bits = shared->stub_marks != 0 && shared->words_per_lane != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, shared->words_per_lane) : 0;
@@ -9615,6 +9621,7 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
                         (link->symbols.got_slot == 0 || link->symbols.count == 0 || capture->got_slots != 0) &&
                         (link->symbols.reference == 0 || link->symbols.count == 0 || capture->references != 0) &&
                         (shared->dynamic_bits == 0 || shared->words_per_lane == 0 || capture->dynamic_bits != 0) &&
+                        (shared->dynamic_list_bits == 0 || shared->dynamic_list_words == 0 || capture->dynamic_list_bits != 0) &&
                         (shared->canonical_bits == 0 || shared->words_per_lane == 0 || capture->canonical_bits != 0) &&
                         (shared->stub_marks == 0 || shared->words_per_lane == 0 || capture->stub_bits != 0) &&
                         (shared->relaxable_bits == 0 || shared->words_per_lane == 0 || capture->relaxable_bits != 0) &&
@@ -9703,6 +9710,10 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
             if (capture->dynamic_bits != 0)
             {
                 memcpy(capture->dynamic_bits, shared->dynamic_bits, shared->words_per_lane * sizeof(uint64_t));
+            }
+            if (capture->dynamic_list_bits != 0)
+            {
+                memcpy(capture->dynamic_list_bits, shared->dynamic_list_bits, shared->dynamic_list_words * sizeof(uint64_t));
             }
             if (capture->canonical_bits != 0)
             {

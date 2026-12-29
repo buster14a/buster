@@ -215,10 +215,12 @@ struct ForeignLinkOptions
     String8 entry;
     // The caller's linker script, or null: a static executable's alone (the driver refuses it for other kinds).
     const LinkerScript* script;
-    // --dynamic-list's names: exported where the link defines them visibly (a dynamic executable's and a static
-    // PIE's .dynsym; a shared library exports every global definition already).
+    // --dynamic-list's and --export-dynamic-symbol(-list)'s names: exported where the link defines them visibly
+    // (a dynamic executable's and a static PIE's .dynsym); in a shared library (#6639), `has_dynamic_list` binds
+    // all unlisted definitions locally and keeps listed definitions preemptible.
     String8* dynamic_list;
     uint32_t dynamic_list_count;
+    bool has_dynamic_list;
     // -E/--export-dynamic: every global a regular object defines is exported (a dynamic executable's extension
     // points, as PostgreSQL's backend needs, #4973); a shared library exports them already.
     bool export_dynamic;
@@ -5034,6 +5036,78 @@ static ForeignLinkError foreign_link_static_finish(ForeignLink* output, const Fo
     return result;
 }
 
+// Builds a shared library's per-symbol preemptibility bitset for --dynamic-list (#6639) or -Bsymbolic* with
+// --export-dynamic-symbol(-list). With --dynamic-list (or -Bsymbolic + listed names), symbolic mode becomes 4:
+// every defined symbol binds locally except those marked here, without emitting DT_SYMBOLIC/DF_SYMBOLIC.
+static ForeignLinkError foreign_link_shared_dynamic_list(ForeignLink* output, const Foreign* foreign, Arena* arena, ForeignLinkOptions options)
+{
+    ForeignLinkError error = FOREIGN_LINK_ERROR_NONE;
+    if (options.has_dynamic_list || (output->dynamic.symbolic == 3 && options.dynamic_list_count != 0))
+    {
+        output->symbolic = 4;
+        output->dynamic.symbolic = 4;
+    }
+    if (options.dynamic_list_count != 0)
+    {
+        const uint64_t words = (uint64_t)output->link.symbols.count / 64 + 1;
+        uint64_t* bits = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, words);
+        if (bits == 0)
+        {
+            error = FOREIGN_LINK_ERROR_MEMORY;
+        }
+        else
+        {
+            memset(bits, 0, words * sizeof(uint64_t));
+            bool has_wildcards = false;
+            for (uint32_t p = 0; p < options.dynamic_list_count; p += 1)
+            {
+                const String8 pattern = options.dynamic_list[p];
+                const bool wild = memchr(pattern.pointer, '*', pattern.length) != 0 || memchr(pattern.pointer, '?', pattern.length) != 0 ||
+                                  memchr(pattern.pointer, '[', pattern.length) != 0;
+                if (wild)
+                {
+                    has_wildcards = true;
+                }
+                else
+                {
+                    const uint32_t name = foreign_find_name(foreign, (const uint8_t*)pattern.pointer, (uint32_t)pattern.length,
+                                                            link_hash((const uint8_t*)pattern.pointer, pattern.length));
+                    const SymbolId symbol = name != 0 ? output->names[name - 1] : 0;
+                    if (symbol != 0)
+                    {
+                        bits[symbol / 64] |= 1ull << (symbol % 64);
+                    }
+                }
+            }
+            if (has_wildcards)
+            {
+                for (uint32_t n = 0; n < foreign->names.count; n += 1)
+                {
+                    const SymbolId symbol = output->names[n];
+                    if (symbol != 0 && ((bits[symbol / 64] >> (symbol % 64)) & 1) == 0 &&
+                        foreign_link_pattern_listed(options.dynamic_list, options.dynamic_list_count, foreign->names.bytes[n], foreign->names.length[n]))
+                    {
+                        bits[symbol / 64] |= 1ull << (symbol % 64);
+                    }
+                }
+            }
+            for (uint32_t a = 0; a < output->version_alias_count; a += 1)
+            {
+                const SymbolId alias = output->version_aliases[a];
+                const NameId name_id = alias != 0 ? output->link.symbols.name[alias] : 0;
+                if (name_id != 0 && ((bits[alias / 64] >> (alias % 64)) & 1) == 0 &&
+                    foreign_link_pattern_listed(options.dynamic_list, options.dynamic_list_count, output->link.names.bytes[name_id], output->link.names.length[name_id]))
+                {
+                    bits[alias / 64] |= 1ull << (alias % 64);
+                }
+            }
+            output->dynamic.dynamic_list_bits = bits;
+            output->dynamic.dynamic_list_words = words;
+        }
+    }
+    return error;
+}
+
 // A shared library's ExecutableDynamic, as lld's -shared writes one without a version script: its libraries and
 // versions (foreign_link_libraries's), every global, weak and unique definition of default or protected visibility
 // exported, in an atom or absolute, in name order (the writer orders .dynsym's exports by .gnu.hash's buckets), at the
@@ -5109,6 +5183,11 @@ static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Fo
         output->dynamic.shared = true;
         foreign_link_version_mark_weak(output);
         error = exports != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+    }
+    if (error == FOREIGN_LINK_ERROR_NONE && !options.relink &&
+        (options.has_dynamic_list || (output->dynamic.symbolic != 0 && options.dynamic_list_count != 0)))
+    {
+        error = foreign_link_shared_dynamic_list(output, foreign, arena, options);
     }
     return error;
 }
