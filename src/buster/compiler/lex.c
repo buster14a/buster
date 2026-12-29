@@ -1600,6 +1600,7 @@ static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name
 static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_t name_len);
 static void wf_register_define_lazy(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint32_t tok_start, uint32_t tok_count);
 BUSTER_WF_WARM_FE static uint64_t wf_define_streak_batch(WfEngine* restrict eng, uint64_t pos0, uint64_t hp0);
+BUSTER_WF_WARM_FE static uint64_t wf_late_define(WfEngine* restrict eng, uint64_t pos, uint64_t hp);
 static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t name_len);
 BUSTER_WF_WARM_FE static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t name_len, uint64_t after_name, uint64_t line_end);
 BUSTER_WF_WARM_FE static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end);
@@ -5582,6 +5583,59 @@ static inline __attribute__((always_inline)) bool wf_classify_define_le64(
     return ok;
 }
 
+// Registers a #define of a plain number whose line has more than 64 bytes, as a comment behind the number makes it. v holds the 64
+// bytes from the name on and stop the places in them that no name goes over. Returns whether it did. *next is the place behind the
+// line if it was looked for, and else 0.
+static inline __attribute__((always_inline)) bool wf_define_long_int(
+    WfEngine* eng, uint64_t q, uint32_t nlen, __m512i v, uint64_t stop, uint64_t len, uint64_t* next)
+{
+    const uint8_t* const src = eng->src;
+    bool done = false;
+    if (src[q + nlen] == ' ' || src[q + nlen] == '\t')
+    {
+        const uint64_t m_ws = (uint64_t)(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' ')) |
+                                         _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\t')) |
+                                         _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r')));
+        const uint32_t vp_off = nlen + (uint32_t)_tzcnt_u64((~m_ws) >> nlen);
+        if (vp_off < 62u && (uint8_t)(src[q + vp_off] - '0') <= 9u)
+        {
+            const uint32_t vlen = (uint32_t)_tzcnt_u64(stop >> vp_off);
+            if (vp_off + vlen < 64u)
+            {
+                bool tail_ok = false;
+                *next = wf_warp_directive_line_tail(eng, q + vp_off + vlen, len, &tail_ok);
+                if (tail_ok)
+                {
+                    const uint8_t* const vp = src + q + vp_off;
+                    uint32_t val = 0u;
+                    bool fast_ok = false;
+                    if (vlen == 1u)
+                    {
+                        val = (uint32_t)(vp[0] - '0');
+                        fast_ok = true;
+                    }
+                    else if (vlen == 2u && vp[0] != '0' && (uint8_t)(vp[1] - '0') <= 9u)
+                    {
+                        val = (uint32_t)(vp[0] - '0') * 10u + (uint32_t)(vp[1] - '0');
+                        fast_ok = true;
+                    }
+                    else if (vlen >= 3u)
+                    {
+                        fast_ok = wf_parse_int_3p_fast(vp, vlen, &val);
+                    }
+                    // A leading-zero literal keeps its spelling in the lazy body (#5448).
+                    if (fast_ok && (vlen == 1u || vp[0] != '0'))
+                    {
+                        wf_register_define(eng, src + q, nlen, WF_TOK_INT, val);
+                        done = true;
+                    }
+                }
+            }
+        }
+    }
+    return done;
+}
+
 BUSTER_WF_PRESERVE_WARM_FE
 static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
 {
@@ -5694,8 +5748,15 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                         else
                         {
                             // #5490 M3b: fused 8-wide batched #define streak (fixes #5271 batch_ident_persist bypass).
-                            bool batched = false;
-                            if (BUSTER_UNLIKELY(def_streak >= 3u))
+                            const uint64_t late = eng->late_on ? wf_late_define(eng, pos, hp) : pos;
+                            bool batched = late != pos;
+                            if (batched)
+                            {
+                                pos = late;
+                                stop_lex = eng->failed;
+                                handled = true;
+                            }
+                            else if (BUSTER_UNLIKELY(def_streak >= 3u) && !eng->late_on)
                             {
 #if BUSTER_WF_ENABLE_TRACE
                                 if (eng->census == NULL)
@@ -5774,54 +5835,14 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                                     if (!handled)
                                     {
                                         uint64_t next = 0u;
-                                        bool have_next = false;
-                                        if (src[q + nlen] == ' ' || src[q + nlen] == '\t')
+                                        handled = wf_define_long_int(eng, q, nlen, v, stop, len, &next);
+                                        if (handled)
                                         {
-                                            const uint64_t m_ws = (uint64_t)(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' ')) |
-                                                                             _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\t')) |
-                                                                             _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r')));
-                                            const uint32_t vp_off = nlen + (uint32_t)_tzcnt_u64((~m_ws) >> nlen);
-                                            if (vp_off < 62u && (uint8_t)(src[q + vp_off] - '0') <= 9u)
-                                            {
-                                                const uint32_t vlen = (uint32_t)_tzcnt_u64(stop >> vp_off);
-                                                if (vp_off + vlen < 64u)
-                                                {
-                                                    bool tail_ok = false;
-                                                    next = wf_warp_directive_line_tail(eng, q + vp_off + vlen, len, &tail_ok);
-                                                    have_next = true;
-                                                    if (tail_ok)
-                                                    {
-                                                        const uint8_t* const vp = src + q + vp_off;
-                                                        uint32_t val = 0u;
-                                                        bool fast_ok = false;
-                                                        if (vlen == 1u)
-                                                        {
-                                                            val = (uint32_t)(vp[0] - '0');
-                                                            fast_ok = true;
-                                                        }
-                                                        else if (vlen == 2u && vp[0] != '0' && (uint8_t)(vp[1] - '0') <= 9u)
-                                                        {
-                                                            val = (uint32_t)(vp[0] - '0') * 10u + (uint32_t)(vp[1] - '0');
-                                                            fast_ok = true;
-                                                        }
-                                                        else if (vlen >= 3u)
-                                                        {
-                                                            fast_ok = wf_parse_int_3p_fast(vp, vlen, &val);
-                                                        }
-                                                        // A leading-zero literal keeps its spelling in the lazy body (#5448).
-                                                        if (fast_ok && (vlen == 1u || vp[0] != '0'))
-                                                        {
-                                                            wf_register_define(eng, src + q, nlen, WF_TOK_INT, val);
-                                                            pos = next;
-                                                            handled = true;
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                            pos = next;
                                         }
-                                        if (!handled)
+                                        else
                                         {
-                                            if (!have_next)
+                                            if (next == 0u)
                                             {
                                                 next = wf_warp_directive_line(eng, q + nlen, len);
                                             }

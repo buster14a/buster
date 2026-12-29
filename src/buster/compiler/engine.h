@@ -2282,6 +2282,16 @@ struct WfMacro
     uint8_t cached_pad;
 };
 
+// A #define that waits for its name's first use (wf_late_define). Its number is its place in late_defs, from 1 on.
+typedef struct WfLateDef WfLateDef;
+struct WfLateDef
+{
+    uint32_t hash; // the name's, as in defined_bloom
+    uint32_t name; // where the name stands in src
+    uint32_t end;  // the place behind the line
+    uint32_t len;  // the name's bytes; 0 once the name was used or its macro undefined
+};
+
 #define BUSTER_WF_CF_FLT 1u
 #define BUSTER_WF_CF_DYN 2u
 #define BUSTER_WF_CF_PASTE 4u
@@ -3574,6 +3584,13 @@ struct WfEngine
     bool has_defines;
     bool names_in_src; // an identifier's name stays where src first has it: this process compiles one file
     uint32_t odd_name_hash[16] __attribute__((aligned(64))); // of the names that wf_name_is_plain leaves to a look at the spelling
+    bool late_on; // this unit's #defines wait for their names (wf_late_define)
+    WfLateDef* late_defs;
+    uint32_t* late_rows; // rows of 16 words that find a waiting #define: the upper half of its hash, and its number
+    uint32_t late_row_mask;
+    uint32_t late_count;
+    uint32_t late_cap;
+    uint32_t late_live; // how many still wait
     uint8_t pp_if_stack[64];
     uint32_t pp_if_depth;
 

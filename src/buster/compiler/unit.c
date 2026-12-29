@@ -1502,6 +1502,16 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->macro_ident_id = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)eng->macro_cap * sizeof(uint32_t), 64u);
         eng->macro_pdep = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)eng->macro_cap * sizeof(uint32_t), 64u);
         eng->relocs = (WfObjReloc*)wf_slab_alloc(tab_s, (uint64_t)(eng->reloc_cap + 16u) * sizeof(WfObjReloc), 64u);
+        // The #defines that wait for their names. A small unit has no headers; a batch keeps its headers' macros from unit to unit; and
+        // a large unit uses so many of them that nothing is saved.
+        eng->late_cap = is_medium ? 2048u : 0u;
+        if (eng->late_cap != 0u)
+        {
+            eng->late_defs = (WfLateDef*)wf_slab_alloc(hs, (uint64_t)eng->late_cap * sizeof(WfLateDef), 64u);
+            eng->late_rows = (uint32_t*)wf_slab_alloc(hs, (uint64_t)eng->late_cap * 8u, 64u);
+            eng->late_row_mask = eng->late_cap / 8u - 1u;
+            eng->late_cap = eng->late_defs != NULL && eng->late_rows != NULL ? eng->late_cap : 0u;
+        }
         eng->inl_kind = eng->inl_data != NULL ? ((uint8_t*)eng->inl_data + (size_t)eng->inl_tok_cap * 4u) : NULL;
         // All shared/medium tables are placed: header VFS bytes start after them at vfs_floor.
         hs->persistent_end = hs->used;
@@ -3969,6 +3979,13 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->hdr_rec_active = false;
     eng->hdr_rec = NULL;
     eng->hdr_replay_var = NULL;
+    eng->late_on = eng->late_cap != 0u && !eng->batch_mode && !eng->batch_ident_persist && !eng->pipe_mode;
+    if (eng->late_count != 0u)
+    {
+        memset(eng->late_rows, 0, ((size_t)eng->late_row_mask + 1u) * 64u);
+        eng->late_count = 0u;
+        eng->late_live = 0u;
+    }
     eng->tile->dyn_line_count = 0u;
     eng->names_in_src = !eng->batch_mode && !eng->batch_ident_persist && eng->src_arena_cap <= BUSTER_WF_IDENT_SRC_BIT;
     if (eng->names_in_src)
