@@ -373,7 +373,9 @@ static const WfPhraseMemo* wf_fs_learn_phrase(uint64_t key, WfBind first_bind, u
             const bool is_typedef = ((f.words >> WF_FS_WORD_TYPEDEF) & 1u) != 0u;
             const uint32_t storage = (f.words >> WF_FS_WORD_STORAGE) & 7u;
             *e = wf_fs_refused;
-            if (f.ok && is_call && !is_typedef)
+            // No function returns an array or a function: wf_lower_tile refuses `A f(` with an array typedef.
+            const bool returns = (f.type.word & BUSTER_WF_TY_ARRAY) == 0u && !wf_ty_is_fn_type(f.type.word);
+            if (f.ok && is_call && !is_typedef && returns)
             {
                 // `(void)` binds the finished prototype unless the return type needs a signature. Any other parameters
                 // wait for wf_materialize_fn_proto_cold.
@@ -629,6 +631,7 @@ static uint32_t wf_fs_extern_object(WfEngine* eng, const WfPhraseMemo* f, uint32
             const uint32_t dim = n > 0 ? wf_array_dim(eng, n) : 0u;
             type = wf_type_array_of(eng, type, sized ? wf_count_of_dim(dim) : 0u);
         }
+        wf_check_declarator(eng, q - 1u, end, count, wf_type_make(f->ty, f->code), WF_DECL_MODE_FILE, id, type);
         if ((type.word & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) != 0u)
         {
             // The size is of no use here, but a struct whose body still waits to be read is read for it.
@@ -653,7 +656,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
     const bool is_void = np == 1u && kinds[ps] == WF_TOK_KW_VOID;
     uint32_t data_off = 0u;
     uint32_t tok_off;
-    uint8_t base_inl = (made_inline ? BUSTER_WF_INL_ALWAYS : 0u) | (is_ext ? BUSTER_WF_INL_EXTENSION : 0u);
+    uint8_t base_inl = made_inline ? BUSTER_WF_INL_ALWAYS : 0u;
     if (eng->in_tile_lazy)
     {
         tok_off = tail;
@@ -674,7 +677,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
         defs[eng->inl_def_count] = (WfDeferredInline){
             .name_id = id,
             .ret_ty = ty,
-            .fn_flags = (kept1 != 0u || hf_ret ? 2u : 0u) | 1u,
+            .fn_flags = (kept1 != 0u || hf_ret ? 2u : 0u) | 1u | (is_ext ? BUSTER_WF_FN_EXTENSION_BIT : 0u),
             .nparams = 0u,
             .param_off = 0u,
             .tok_off = tok_off,
@@ -682,8 +685,9 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .tok_count = body,
             .inl_flags = base_inl,
             .emitted = false,
-            .pad = 0u,
+            .fenv_access = eng->pragma_fenv_access,
             .pack = eng->pragma_pack,
+            .tags_known = wf_tags_known(eng),
         };
         eng->inl_def_count += 1u;
         if (kept1 != 0u || hf_ret)
@@ -712,7 +716,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
         defs[eng->inl_def_count] = (WfDeferredInline){
             .name_id = id,
             .ret_ty = ty,
-            .fn_flags = 1u,
+            .fn_flags = 1u | (is_ext ? BUSTER_WF_FN_EXTENSION_BIT : 0u),
             .nparams = np,
             .param_off = off,
             .tok_off = tok_off,
@@ -720,8 +724,9 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .tok_count = body,
             .inl_flags = BUSTER_WF_INL_PARAMS_LAZY | base_inl,
             .emitted = false,
-            .pad = 0u,
+            .fenv_access = eng->pragma_fenv_access,
             .pack = eng->pragma_pack,
+            .tags_known = wf_tags_known(eng),
         };
         eng->inl_def_count += 1u;
         eng->lazy_protos[pidx] = (WfLazyProto){
@@ -779,9 +784,8 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
             const uint32_t stops = lists | _mm_cmplt_epu8_mask(_mm_sub_epi8(k, _mm_set1_epi8((char)WF_TOK_LPAREN)), _mm_set1_epi8(8));
             const uint32_t n = _tzcnt_u32(stops);
             const uint32_t names = _bzhi_u32(_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_IDENT)), n);
-            const uint32_t tags = _bzhi_u32(_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_KW_STRUCT)) |
-                                                _mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_KW_UNION)),
-                                            n);
+            const uint32_t unions = _mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_KW_UNION));
+            const uint32_t tags = _bzhi_u32(_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_KW_STRUCT)) | unions, n);
             more = ((lists >> (n & 31u)) & 1u) != 0u;
             const uint32_t taken = n + (more ? 0u : 1u);
             ok = n < 8u && len + taken <= 8u;
@@ -791,7 +795,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
                 const uint32_t first = datas[q + at];
                 const bool is_tag = ((tags << 1) >> at & 1u) != 0u;
                 // A tag that has no struct yet declares one.
-                const uint32_t sid = is_tag ? eng->tag_struct_id[first] : 0u;
+                const uint32_t sid = is_tag ? wf_tag_record_sid(eng->tag_struct_id[first], ((unions << 1) >> at & 1u) != 0u) : 0u;
                 const uint32_t tag_ty = BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);
                 first_bind = is_tag ? wf_bind_sym(WF_SYM_TYPEDEF, tag_ty) : eng->binds[first];
                 first_ex = is_tag ? (uint16_t)0u : eng->ident_ty_extra[first];

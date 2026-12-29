@@ -143,6 +143,7 @@ static void wf_inl_look(WfB1ModuleCtx* mc, uint32_t fi)
     const WfOptFnDesc* const fn = &opt->store.fns[fi];
     WfInlFn* const f = &mc->inl.fns[fi];
     const WfBind b = mc->eng->binds[fn->name_id];
+    wf_opt_ensure_ident_meta(mc->eng, fn->name_id);
     const uint32_t attrs = fn->attr_flags | (fn->name_id < opt->ident_meta_cap ? opt->ident_meta[fn->name_id].attr_flags : 0u);
     const bool always = (b & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;
     const bool needed = always && (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u && !wf_bind_fn_needs_extdef(b);
