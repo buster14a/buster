@@ -716,9 +716,10 @@ jobs:
 
   # One verified release-input acquisition before any hosted shard starts.
   prepare-hosted-tools:
-    # Prepare the pinned inputs while policy runs. The tests and fuzz jobs each wait for both.
-    needs: [changes, evidence]
-    if: ${{ !cancelled() && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}
+    # It starts with the run, beside the selector and the policy, and waits for neither: the jobs that read its inputs wait for all
+    # three, and it took 20 s longer than the policy when it began after the selector. Of 60 pull requests' runs 58 needed it, and every
+    # candidate's. A run that reads nothing of it, one of documentation or of reused rows, leaves it behind: about a runner minute.
+    if: github.repository_id == '1421805693'
     permissions:
       contents: read
       actions: read

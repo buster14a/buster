@@ -3303,8 +3303,7 @@ static bool changes_main_policy(Text workflow)
         { 7, "    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.policy.result == 'success' && needs.changes.result == 'success' && contains(needs.changes.outputs.auxiliary, ',build,') }}" },
         { 7, "    needs: [changes, policy]" },
         { 7, "      actions: read" },
-        { 4, "    needs: [changes, evidence]" },
-        { 4, "    if: ${{ !cancelled() && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}" },
+        { 4, "    if: github.repository_id == '1421805693'" },
         { 4, "    uses: ./.github/workflows/prepare-hosted-tools.yml" },
         { 1, "    needs: [changes, evidence, policy, prepare-hosted-tools]" },
         { 1, "    uses: " BUSTER_CHANGES_ROW_WORKFLOW_USES },
@@ -3398,6 +3397,8 @@ static bool changes_main_policy(Text workflow)
                 job = text_equal_c(line, "  wavefront:") ? 13 : text_equal_c(line, "  hosts:") ? 14 : job;
             }
             const uint32_t current = section == 2 ? 0 : section == 3 ? job : 3;
+            // The preparation starts with the run: every gate waits for it, so a job in front of it is time that all of them take.
+            valid = valid && !(current == 4 && text_starts_with(line, "    needs:"));
             for (uint32_t i = 0; i < sizeof(required) / sizeof(required[0]); i += 1)
             {
                 seen[i] |= current == required[i].job && text_equal_c(line, required[i].line);
@@ -3617,7 +3618,8 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "concurrency:", "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}", "  cancel-in-progress: true", "main cancellation" },
         { "concurrency:", "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}", "  cancel-in-progress: false", "lost PR cancellation" },
         { "  test:", "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}", "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hardware == 'admit' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}", "native reuse suppresses hosted tests" },
-        { "  prepare-hosted-tools:", "needs.evidence.outputs.hosted == 'run'", "needs.evidence.outputs.hosted == 'reused'", "preparation excludes required hosted work" },
+        { "  prepare-hosted-tools:", "    if: github.repository_id == '1421805693'\n", "    if: github.event_name == 'push'\n", "preparation excludes required hosted work" },
+        { "  prepare-hosted-tools:", "    if: github.repository_id == '1421805693'\n", "    needs: [changes]\n    if: github.repository_id == '1421805693'\n", "every gate waits for the preparation behind the selector" },
         { "  prepare-hosted-tools:", "    uses: ./.github/workflows/prepare-hosted-tools.yml", "    uses: ./.github/workflows/absent.yml", "missing preparation implementation" },
         { "  test:", "needs.prepare-hosted-tools.result == 'success' && ", "", "tests bypass preparation failure" },
         { "  test:", "needs.prepare-hosted-tools.result == 'success'", "needs.prepare-hosted-tools.result != 'failure'", "tests accept skipped preparation" },
