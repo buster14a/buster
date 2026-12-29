@@ -77,6 +77,7 @@ values/asm_atomics	opt	plain_ctz	differs	what bsf and bsr leave of a zero, which
 values/asm_atomics	opt	plain_ctz_int	differs	what bsf and bsr leave of a zero, which is open
 values/asm_atomics	opt	plain_clz	differs	what bsf and bsr leave of a zero, which is open
 values/asm_atomics	opt	plain_log2	differs	what bsf and bsr leave of a zero, which is open
+values/atomic_builtin_args	both	aba_eval_args_1_to_8	differs	a runtime memory-order store uses xchg as seq_cst, while clang branches on the order and uses plain mov for relaxed
 values/atomic_exact	both	-	refused	clang refuses the += of an atomic pointer that ours take
 values/atomic_members	both	again_*320	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition
 values/atomic_objects	both	update_*87	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition

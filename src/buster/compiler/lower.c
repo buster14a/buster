@@ -8117,6 +8117,8 @@ static uint32_t wf_sizeof_type_cold(WfEngine* eng, WfType t, uint32_t sz, bool i
 BUSTER_WF_PRESERVE_COLD static bool wf_atomic_builtin_check_cold(WfEngine* eng, uint8_t kw, uint32_t raw_pty, uint32_t* out_val_ty);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_eval_atomic_builtin_16_cold(WfEngine* eng, uint8_t kw, int32_t pslot, uint32_t val_ty,
                                                                     const uint32_t* args_s, const uint32_t* args_e, uint32_t nargs);
+BUSTER_WF_PRESERVE_COLD static bool wf_arg_needs_eval_cold(const WfEngine* eng, uint32_t start, uint32_t end);
+BUSTER_WF_PRESERVE_COLD static void wf_eval_atomic_arg_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32_t dst_ty, uint8_t dst_reg, uint32_t outer_live);
 
 #include <buster/compiler/lower_c17.c>
 
@@ -13886,9 +13888,11 @@ static bool wf_arg_needs_eval_cold(const WfEngine* eng, uint32_t start, uint32_t
         for (uint64_t m = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_IDENT)); m != 0u && !result; m &= m - 1u)
         {
             const uint32_t q = i + (uint32_t)_tzcnt_u64(m);
-            const uint32_t sym = wf_bind_sym_kind(eng->binds[datas[q]]);
+            const WfBind b = eng->binds[datas[q]];
+            const uint32_t sym = wf_bind_sym_kind(b);
             result = sym == WF_SYM_NONE || (sym >= WF_SYM_GLOBAL_DATA && sym <= WF_SYM_GLOBAL_BSS) || sym == WF_SYM_TLS ||
-                     (eng->ident_ty_extra[datas[q]] & BUSTER_WF_TYPE_VOLATILE) != 0u;
+                     (eng->ident_ty_extra[datas[q]] & BUSTER_WF_TYPE_VOLATILE) != 0u ||
+                     ((sym == WF_SYM_LOCAL_STACK || sym == WF_SYM_LOCAL_REG) && (wf_val_type(b) & (BUSTER_WF_TY_ATOMIC | BUSTER_WF_TY_STRUCT)) != 0u);
             for (uint32_t j = 0u; j < eng->fn_nparams && !result; j += 16u)
             {
                 const uint32_t left = eng->fn_nparams - j;
@@ -13898,6 +13902,19 @@ static bool wf_arg_needs_eval_cold(const WfEngine* eng, uint32_t start, uint32_t
         }
     }
     return result;
+}
+
+// Evaluates a memory-order or weak argument [s, e) of an __atomic_* builtin into DST_REG as DST_TY, preserving calls,
+// side effects, and volatile/atomic reads (#6675).
+BUSTER_WF_PRESERVE_COLD
+static void wf_eval_atomic_arg_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32_t dst_ty, uint8_t dst_reg, uint32_t outer_live)
+{
+    const WfVal av = wf_lower_expr_slice_ex(eng, s, e, dst_reg, outer_live & ~BUSTER_WF_LIVE_PLACE);
+    if (!eng->failed)
+    {
+        const WfVal cv = wf_emit_cast_cold(eng, av, dst_ty, dst_reg);
+        wf_emit_load_lval(eng, cv, dst_reg);
+    }
 }
 
 // The argument [as, ae) of a builtin into REG, as its parameter's TYPE, a WfBuiltinType that is a scalar's (#5996).
@@ -14009,7 +14026,8 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
 
                     if (kw == WF_TOK_KW_ATOMIC_LOAD_N)
                     {
-                        const WfVal pv = wf_lower_expr_slice_ex(eng, arg_s, comma, dst_reg, outer_live);
+                        const uint32_t arg_live = outer_live & ~BUSTER_WF_LIVE_PLACE;
+                        const WfVal pv = wf_lower_expr_slice_ex(eng, arg_s, comma, dst_reg, arg_live);
                         uint32_t val_ty = 0u;
                         if (!eng->failed && wf_atomic_builtin_check_cold(eng, kw, wf_ty_strip_bitfield(wf_val_type(pv)), &val_ty))
                         {
@@ -14025,6 +14043,14 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                             }
                             else
                             {
+                                if (comma < end_p && wf_arg_needs_eval_cold(eng, comma + 1u, end_p))
+                                {
+                                    eng->fn_next_slot -= 8;
+                                    const int32_t pslot = eng->fn_next_slot;
+                                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, dst_reg, WF_REG_RBP, 0u, 0u, pslot));
+                                    wf_eval_atomic_arg_cold(eng, comma + 1u, end_p, wf_ty_scalar(2u, false), dst_reg, arg_live);
+                                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, dst_reg, WF_REG_RBP, 0u, 0u, pslot));
+                                }
                                 uint32_t lsz = 2u;
                                 const uint32_t lop = wf_load_op_for_type(val_ty, &lsz);
                                 wf_emit_mop_fast(eng, wf_mop_pack(lop, lsz, dst_reg, dst_reg, 0u, 0u, 0));
@@ -14040,8 +14066,9 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                     {
                         if (kw == WF_TOK_KW_ATOMIC_STORE_N)
                         {
+                            const uint32_t arg_live = outer_live & ~BUSTER_WF_LIVE_PLACE;
                             const uint32_t comma2 = comma < end_p ? wf_find_comma(kinds, comma + 1u, end_p) : end_p;
-                            const WfVal pv = wf_lower_expr_slice_ex(eng, arg_s, comma, dst_reg, outer_live);
+                            const WfVal pv = wf_lower_expr_slice_ex(eng, arg_s, comma, dst_reg, arg_live);
                             uint32_t val_ty = 0u;
                             if (!eng->failed && wf_atomic_builtin_check_cold(eng, kw, wf_ty_strip_bitfield(wf_val_type(pv)), &val_ty))
                             {
@@ -14058,21 +14085,28 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                                 }
                                 else
                                 {
-                                    WfVal vv = wf_lower_expr_slice_ex(eng, comma < end_p ? comma + 1u : end_p, comma2, dst_reg, outer_live);
-                                    const uint32_t vty = wf_ty_strip_bitfield(wf_val_type(vv));
-                                    if (wf_ty_is_float(val_ty) || wf_ty_is_float(vty) || wf_ty_is_ldouble(vty) || wf_ty_is_i128(vty) ||
-                                        wf_ty_is_bool(val_ty) || (wf_ty_size_log2(val_ty) == 3u && wf_ty_size_log2(vty) < 3u))
+                                    WfVal vv = wf_lower_expr_slice_ex(eng, comma < end_p ? comma + 1u : end_p, comma2, dst_reg, arg_live);
+                                    if (wf_val_type(vv) != val_ty)
                                     {
                                         vv = wf_emit_cast_cold(eng, vv, val_ty, dst_reg);
                                     }
                                     wf_emit_load_lval(eng, vv, dst_reg);
-                                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, pslot));
-                                    uint32_t ssz = 2u;
-                                    const uint32_t sop = wf_store_op_for_type(val_ty, &ssz);
                                     // Every store of x86 is a release. Only for seq_cst must no later load pass it: xchg, as clang and gcc
                                     // write (#6301). An order that isn't known counts as that.
                                     int64_t order = __ATOMIC_SEQ_CST;
-                                    const bool known = comma2 < end_p && wf_try_const_expr_cold(eng, comma2 + 1u, end_p, &order);
+                                    const bool order_eval = comma2 < end_p && wf_arg_needs_eval_cold(eng, comma2 + 1u, end_p);
+                                    if (order_eval)
+                                    {
+                                        eng->fn_next_slot -= 8;
+                                        const int32_t vslot = eng->fn_next_slot;
+                                        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, dst_reg, WF_REG_RBP, 0u, 0u, vslot));
+                                        wf_eval_atomic_arg_cold(eng, comma2 + 1u, end_p, wf_ty_scalar(2u, false), dst_reg, arg_live);
+                                        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, dst_reg, WF_REG_RBP, 0u, 0u, vslot));
+                                    }
+                                    const bool known = !order_eval && comma2 < end_p && wf_try_const_expr_cold(eng, comma2 + 1u, end_p, &order);
+                                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, pslot));
+                                    uint32_t ssz = 2u;
+                                    const uint32_t sop = wf_store_op_for_type(val_ty, &ssz);
                                     if (known && (order == __ATOMIC_RELAXED || order == __ATOMIC_RELEASE))
                                     {
                                         wf_emit_mop_fast(eng, wf_mop_pack(sop, ssz, dst_reg, WF_REG_R11, 0u, 0u, 0));

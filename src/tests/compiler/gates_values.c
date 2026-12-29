@@ -515,6 +515,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "atomic_128", true },
     { "atomic_layout", true },
     { "atomic_members", true },
+    { "atomic_builtin_args", false },
     { "atomic_objects", true },
     { "atomic_paths", false },
     { "atomic_rmw", false },
