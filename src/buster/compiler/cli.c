@@ -732,6 +732,19 @@ BUSTER_WF_COLD static bool wf_cli_check(WfCli* cli)
 // Copies the options into an initialised engine.
 BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
 {
+    if (eng->pp_sys_dirs_inited)
+    {
+        for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
+        {
+            if (eng->inc_dir_fds[d] >= 0)
+            {
+                (void)close(eng->inc_dir_fds[d]);
+                eng->inc_dir_fds[d] = -1;
+            }
+        }
+        eng->pp_sys_dirs_inited = false;
+        eng->inc_sys_start = 0u;
+    }
     eng->in_files = cli->in_files;
     eng->in_file_count = cli->in_count;
     eng->in_doubt = cli->in_count > 1u ? BUSTER_WF_IN_NAMES_UNREAD | BUSTER_WF_IN_LINKS_UNKNOWN : BUSTER_WF_IN_NAMES_UNREAD;
