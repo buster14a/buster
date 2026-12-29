@@ -156,6 +156,9 @@ struct WfVlUnit
 // fn_declarators.c declares objects, members, locals, parameters and functions with a function inside another declarator,
 // `short (*(*p)(int))[5]` (#6041, #5960), and through `__typeof__` of a function (#6042), calls through each and asks for its
 // type; at every tile target too.
+// one_reader.c (#6202) has what one reader of declarators gets right in every place: functions declared through a typedef anywhere in
+// a list (#5784), sizes in type names that are computed once (#6223), `__typeof__` of an expression whose type has a variable size
+// (#6227) and 63 parentheses around a name; at every tile target too.
 // fnptr_result.c calls functions that return a pointer to a function returning void, however they are reached (#5829); at
 // every tile target too.
 // high_fn_arg.c passes a function above 4 GiB to every kind of parameter that is a pointer to a function (#5524); the
@@ -536,6 +539,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "builtins", false },
     { "builtin_convert", true },
     { "overflow", true },
+    { "one_reader", true },
     { "own_align", true },
     { "builtin_types", true },
     { "library_builtins", true },
@@ -673,6 +677,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "redeclare", true },
     { "list_names", true },
     { "read_again", true },
+    { "hidden_scopes", true },
     { "request_align", false },
     { "returns_twice", true },
     { "return_bounds", false },
@@ -1162,6 +1167,13 @@ static const WfVlRow wf_vl_no_parameters[] = {
     { "int f() { return 0; } int g(void) { return f(1) + f(); }", NULL, true },
 };
 
+// A function with 1,792 tags uses a struct whose list has 112 more and needs another such struct, and so on. The names of each are hidden while
+// the next one is read (wf_hide_scopes): the last chain that has room, and one more.
+static const WfVlRow wf_vl_hidden_scopes[] = {
+    { "Z(1, 0) Z(2, 1) Z(3, 2) Z(4, 3) Z(5, 4) Z(6, 5) Z(7, 6) Z(8, 7) Z(9, 8) Z(10, 9) Z(11, 10) Z(12, 11) Z(13, 12) Z(14, 13) Z(15, 14) Z(16, 15) Z(17, 16) Z(18, 17) Z(19, 18) Z(20, 19)\nint f(void) { TAGS return sizeof(struct Z20); }", NULL, true },
+    { "Z(1, 0) Z(2, 1) Z(3, 2) Z(4, 3) Z(5, 4) Z(6, 5) Z(7, 6) Z(8, 7) Z(9, 8) Z(10, 9) Z(11, 10) Z(12, 11) Z(13, 12) Z(14, 13) Z(15, 14) Z(16, 15) Z(17, 16) Z(18, 17) Z(19, 18) Z(20, 19) Z(21, 20)\nint f(void) { TAGS return sizeof(struct Z21); }", NULL, false },
+};
+
 // The most subscripts that vary in one __builtin_offsetof, whose value offsetof_index.c checks, and one more.
 static const WfVlRow wf_vl_offsetof_indexes[] = {
     { "unsigned long f(int n) { return __builtin_offsetof(T, s[n][n][n][n][n][n][n].m[n][1]); }", NULL, true },
@@ -1239,7 +1251,6 @@ static const WfVlRow wf_vl_variable_array[] = {
 // GNU C's and C23's uses of them that the engine leaves out. C17 has none of these.
 static const WfVlRow wf_vl_variable_limit[] = {
     { "void f(int n) { static void* t[] = { &&x }; { int a[n]; a[0] = 1; goto *t[0]; } x:; }", "computed goto that may leave", false },
-    { "void f(int n) { int a[n][n]; __typeof__(a[n++]) b; b[0] = 1; }", "typeof of a variably modified expression", false },
     { "void f(int n) { int a[n] = {}; }", "cannot be initialized", false },
     { "void g(char**); void f(int n) { __attribute__((cleanup(g))) char* p = 0; char a[n]; a[0] = 0; }", NULL, true },
 };
@@ -3089,13 +3100,13 @@ static const WfVlRow wf_vl_prototype[] = {
     { "int f(int k = 3) { return k; }", "malformed parameter declaration", false },
     { "int f(int 3) { return 1; }", "unexpected '3' after 'int'", false },
     { "int f(int k; int j) { return k; }", "malformed parameter declaration", false },
-    { "int f(int (g[3])(int), int k) { return k; }", "malformed parameter declaration", false },
+    { "int f(int (g[3])(int), int k) { return k; }", "an array of functions", false },
     { "int f(int g(int)(int), int k) { return k; }", "malformed parameter declaration", false },
-    { "int f(int g(int)[3], int k) { return k; }", "malformed parameter declaration", false },
-    { "int f(int (g(int))[3], int k) { return k; }", "malformed parameter declaration", false },
-    { "int f(F g[3], int k) { return k; }", "malformed parameter declaration", false },
-    { "int f(F g(int), int k) { return k; }", "malformed parameter declaration", false },
-    { "int f(A g(int), int k) { return k; }", "malformed parameter declaration", false },
+    { "int f(int g(int)[3], int k) { return k; }", "a function that returns an array or a function", false },
+    { "int f(int (g(int))[3], int k) { return k; }", "a function that returns an array or a function", false },
+    { "int f(F g[3], int k) { return k; }", "an array of functions", false },
+    { "int f(F g(int), int k) { return k; }", "a function that returns an array or a function", false },
+    { "int f(A g(int), int k) { return k; }", "a function that returns an array or a function", false },
     { "int f(int g(int (*)(int 3)), int k) { return k; }", "unexpected '3' after 'int'", false },
     { "int f(int g[3, int k) { return k; }", "array parameter has no closing ']'", false },
     { "int f(unknown *p, int k) { return k; }", "parameter has no known type", false },
@@ -3166,8 +3177,7 @@ static const WfVlRow wf_vl_align_invalid[] = {
     { "int g __attribute__((aligned(24))) = 1;", "requested alignment is not a power of 2", false },
 };
 
-// A declarator has sixteen array dimensions in a row, and one that wf_parse_decl_item_cold reads whole up to eight levels of them (#6041).
-// A ninth was dropped, and the type's size with it, by each reader that a declaration has a shorter way through (#6078).
+// A declarator has sixteen array dimensions in a row (#6078), and up to 63 parentheses inside one another (#6202).
 static const WfVlRow wf_vl_declarator[] = {
     { "int (*(*p)(void))[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; _Static_assert(sizeof *p() == 24, \"\");", NULL, true },
     { "int (*(*p)(void))[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3];", "more than sixteen array dimensions", false },
@@ -3212,8 +3222,10 @@ static const WfVlRow wf_vl_declarator[] = {
     { "int f(int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]) { return sizeof *a; }", "more than sixteen array dimensions", false },
     { "int f(int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]); int g(void) { return f(0); }", NULL, true },
     { "int f(int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]); int g(void) { return f(0); }", "more than sixteen array dimensions", false },
-    { "int (*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void);", NULL, true },
-    { "int (*(*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void))(void);", "unexpected '('", false },
+    { "int (*(*(*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void))(void))(void);", NULL, true },
+    // 63 parentheses inside one another (C17 5.2.4.1), and one more.
+    { "#define P7(x) (((((((x)))))))\n#define P63(x) P7(P7(P7(P7(P7(P7(P7(P7(P7(x)))))))))\nint P63(x); int f(int P63(y)) { int P63(z) = y; return z + (int)sizeof(int (*P7(P7([2])))[3]); }", NULL, true },
+    { "#define P7(x) (((((((x)))))))\n#define P63(x) P7(P7(P7(P7(P7(P7(P7(P7(P7(x)))))))))\nint (P63(x));", "more than 63 parentheses", false },
     // Up to sixteen stars in a row have qualifiers (#6077).
     { "struct S { int (*************** const x)[2]; } s; _Static_assert(_Generic(&s.x, int (*************** const *)[2]: 1, default: 0), \"\");", NULL, true },
     { "struct S { int (**************** const x)[2]; } s; _Static_assert(_Generic(&s.x, int (****************)[2]: 0, int (*****************)[2]: 0, default: 1), \"\");", NULL, true },
@@ -3489,6 +3501,9 @@ static const WfVlGroup wf_vl_groups[] = {
     { "not constant", BUSTER_WF_VL_ROWS(wf_vl_not_constant), .prefix = "int n = 3;\n", .defines = "n:D" },
     { "const object", BUSTER_WF_VL_ROWS(wf_vl_const_object), .clang = WF_VL_CLANG_ACCEPTS, .prefix = "const int k = 3;\n", .defines = "k:D" },
     { "no parameters", BUSTER_WF_VL_ROWS(wf_vl_no_parameters), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "'f' is declared again with another type" },
+    { "hidden scopes", BUSTER_WF_VL_ROWS(wf_vl_hidden_scopes), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "too many names are hidden by declarations that need each other", .prefix = "#define P4(x) struct a##x##0 *, struct a##x##1 *, struct a##x##2 *, struct a##x##3 *\n#define P16(x) P4(x##0), P4(x##1), P4(x##2), P4(x##3)\n"
+                 "#define Z(n, m) struct Z##n { int (*f)(P16(a), P16(b), P16(c), P16(d), P16(e), P16(g), P16(h), char (*)[sizeof(struct Z##m)]); int k[n]; };\n#define T4(x) struct t##x##0 { char c; }; struct t##x##1 { char c; }; struct t##x##2 { char c; }; struct t##x##3 { char c; };\n"
+                 "#define T16(x) T4(x##0) T4(x##1) T4(x##2) T4(x##3)\n#define T64(x) T16(x##0) T16(x##1) T16(x##2) T16(x##3)\n#define T256(x) T64(x##0) T64(x##1) T64(x##2) T64(x##3)\n#define TAGS T256(a) T256(b) T256(c) T256(d) T256(e) T256(f) T256(g)\nstruct Z0 { int k; };\n" },
     { "offsetof indexes", BUSTER_WF_VL_ROWS(wf_vl_offsetof_indexes), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "more than eight subscripts", .prefix = "typedef struct { struct { char c; int m[3][3]; } s[2][2][2][2][2][2][2]; } T;\n", .defines = "f:T" },
     // An integer constant with more waiting operands or operators than the evaluator keeps (#6079): the last that fits, and one more.
     { "deep constant", BUSTER_WF_VL_ROWS(wf_vl_deep_constant), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "constant expression nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\n#define NOT_4(x) !!!!x\n#define NOT_16(x) NOT_4(NOT_4(NOT_4(NOT_4(x))))\n#define NOT_64(x) NOT_16(NOT_16(NOT_16(NOT_16(x))))\n"
@@ -6179,7 +6194,7 @@ static const WfVlFeature wf_vl_features[] = {
     { "__PRAGMA_REDEFINE_EXTNAME", "#pragma redefine_extname other puts\nint other(const char *);\nint main(void) { return other(\"renamed\") < 0; }", NULL, false, "#pragma redefine_extname is not supported" },
     { "__GCC_ASM_FLAG_OUTPUTS__", "int main(int c, char **v) { int z; __asm__(\"testl %1, %1\" : \"=@ccz\"(z) : \"r\"(c)); return printf(\"%d\\n\", z) < 0; }", NULL, false, "'testl %1, %1' unsupported inline assembly" },
     { "__GCC_HAVE_DWARF2_CFI_ASM", "int main(void) { __asm__(\".cfi_remember_state\\n.cfi_restore_state\"); return printf(\"cfi\\n\") < 0; }", NULL, false, ".cfi_restore_state' unsupported inline assembly" },
-    { "__SEG_FS", "int main(void) { return printf(\"%d\\n\", *(void *__seg_fs *)0 != 0) < 0; }", NULL, false, "expected an expression after '('" },
+    { "__SEG_FS", "int main(void) { return printf(\"%d\\n\", *(void *__seg_fs *)0 != 0) < 0; }", NULL, false, "unexpected '__seg_fs' after '*'" },
     { "__SEG_GS", "static int get(int __seg_gs *p) { return *p; }\nint main(int c, char **v) { return printf(\"%d\\n\", c > 9 ? get(0) : 1) < 0; }", NULL, false, "malformed parameter declaration" },
     { "__STDC_EMBED_FOUND__", "static const unsigned char a[] = {\n#embed \"macro.c\" limit(1)\n};\nint main(void) { return printf(\"%d\\n\", a[0]) < 0; }", NULL, false, "invalid preprocessing directive '#embed'" },
 };
