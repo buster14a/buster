@@ -20481,6 +20481,8 @@ static inline void wf_init_complex_whole(WfEngine* eng, WfInitFrame* fr, uint32_
     }
 }
 
+#define BUSTER_WF_NO_ELEMENTS "initializer for aggregate with no elements requires explicit braces"
+
 // Brace elision gives a member's values to the frame of the aggregate that holds it. A struct with no named member
 // has nothing to take them: its frame would end at once without taking a token, and the frame that opened it would
 // open it again, without end (#5375). clang refuses the initializer, and so does this.
@@ -20490,7 +20492,7 @@ static bool wf_elided_frame_ok_cold(WfEngine* eng, const WfInitFrame* fr)
     const bool ok = !fr->is_struct || fr->cur_fi != 0u;
     if (!ok)
     {
-        wf_fail_cold(eng, "initializer for aggregate with no elements requires explicit braces");
+        wf_fail_cold(eng, BUSTER_WF_NO_ELEMENTS);
     }
     return ok;
 }
