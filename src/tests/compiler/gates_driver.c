@@ -3301,6 +3301,63 @@ static void wf_dr_lone_cr(WfFx* fx)
     }
 }
 
+// Texts of some length are checked for lone returns a few KiB in front of their readers (#6654). A macro and a string go on over many
+// such parts here, with each kind of splice where a part may end, at several places. A big header is mapped read-only: its splices with
+// blanks (#5980) and its `%:` (#5303) are rewritten in place, too.
+static void wf_dr_long_returns(WfFx* fx)
+{
+    // The first four have no lone return. The last is one newline here and two for clang's __LINE__.
+    static const char* const splices[] = { "\\\r\n", "\\\n", "\\ \t\r\n", "\\   \n", "\\\r", "\\ \r", "\\\n\r" };
+    static const struct
+    {
+        const char* end;
+        uint32_t kinds;
+        uint32_t terms;
+    } texts[] = {
+        { "\r", 1u, 900u }, { "\r\n", 1u, 900u }, { "\n", 7u, 900u }, { "\r", 6u, 900u }, { "\r\n", 7u, 900u }, { "\n", 6u, 900u }, { "\r", 7u, 900u },
+        // The two that are headers, and mapped.
+        { "\r\n", 6u, 3000u }, { "\r\n", 4u, 3000u },
+    };
+    wf_dr_fresh(fx, "crlong");
+    for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(texts); t += 1u)
+    {
+        const bool header = texts[t].terms > 900u;
+        const char* const end = texts[t].end;
+        const uint32_t kinds = texts[t].kinds;
+        const uint32_t terms = texts[t].terms;
+        char path[64];
+        snprintf(path, sizeof(path), "crlong/u%u.%c", t, header ? 'h' : 'c');
+        FILE* const fp = fopen(wf_dr_at(fx, "%s", path), "wb");
+        wf_fx_need(fx, fp != NULL ? 0 : 1, "a text with long lines");
+        if (fp != NULL)
+        {
+            fprintf(fp, "// %*s%s#define LONG (0 %s", (int)(t * 23u), "", end, splices[t % kinds]);
+            for (uint32_t i = 0u; i < terms; i += 1u)
+            {
+                fprintf(fp, "%*s+ %u /* %u */ %s", (int)(i * 7u % 37u), "", i % 5u, i, splices[(i + t) % kinds]);
+            }
+            fprintf(fp, ")%sstatic const char text[] = \"", end);
+            for (uint32_t i = 0u; i < terms; i += 1u)
+            {
+                fprintf(fp, "%c%.*s%s", (int)('a' + i % 26u), (int)(i * 11u % 41u), "........................................", splices[(i + t) % kinds]);
+            }
+            fprintf(fp, "\";%s#define ALL(X) X(3) \\\r\n X(4) \\\r\n%s#define ADD(n) + n%s%%:define LAST 5%s", end, kinds == 4u ? "\n" : "\r", end, end);
+            fprintf(fp, "static int all(void) { return LONG + (int)sizeof(text) * 3 + text[%u] ALL(ADD) + LAST; }%s", terms, end);
+            fprintf(fp, "static int line(void) { return %s; }%s", kinds < BUSTER_WF_FX_COUNT(splices) ? "__LINE__" : "0", end);
+            fprintf(fp, "%s%s", header ? "" : "int get(void) { return all() * 7 + line(); }", end);
+            wf_fx_need(fx, fclose(fp), "a text with long lines");
+        }
+        if (header)
+        {
+            snprintf(path, sizeof(path), "crlong/u%u.c", t);
+            wf_dr_writef(fx, path, "#include \"u%u.h\"\nint get(void) { return all() * 7 + line(); }\n", t);
+        }
+        char args[64];
+        snprintf(args, sizeof(args), "-w -std=gnu17 crlong/u%u.c", t);
+        wf_dr_same_value(fx, args, NULL);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 13. driver: dense memory front compatibility (#5349)
 // ---------------------------------------------------------------------------
@@ -4370,6 +4427,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_short_reads(fx);
         wf_dr_trigraphs(fx);
         wf_dr_lone_cr(fx);
+        wf_dr_long_returns(fx);
         wf_dr_byte_order_marks(fx);
         wf_dr_line_markers(fx);
         wf_dr_include_next(fx);
