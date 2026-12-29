@@ -2176,6 +2176,24 @@ static const char b1_qualifier_objects[] =
     "typedef volatile int VI;\n"
     "typedef int AR[4];\n"
     "typedef int AR2[2][4];\n"
+    "typedef int A64 __attribute__((aligned(64)));\n"
+    "typedef struct { int x; } __attribute__((aligned(64))) A64S;\n"
+    "#define WF_F8(p) int p##0, p##1, p##2, p##3, p##4, p##5, p##6, p##7;\n"
+    "#define WF_F32(p) WF_F8(p##a) WF_F8(p##b) WF_F8(p##c) WF_F8(p##d)\n"
+    "struct WideVol { WF_F32(w0) WF_F32(w1) WF_F32(w2) WF_F32(w3) volatile int tail; };\n"
+    "struct WidePlain { WF_F32(p0) WF_F32(p1) WF_F32(p2) WF_F32(p3) int tail; };\n"
+    "struct Deep0 { volatile int v; };\n"
+    "struct Deep1 { struct Deep0 d; };\n"
+    "struct Deep2 { struct Deep1 d; };\n"
+    "struct Deep3 { struct Deep2 d; };\n"
+    "struct Deep4 { struct Deep3 d; };\n"
+    "struct Deep5 { struct Deep4 d; };\n"
+    "struct Deep6 { struct Deep5 d; };\n"
+    "struct Deep7 { struct Deep6 d; };\n"
+    "struct Deep8 { struct Deep7 d; };\n"
+    "struct Plain0 { int x; };\n"
+    "struct Plain1 { struct Plain0 d; };\n"
+    "struct Plain2 { struct Plain1 d; };\n"
     "extern volatile int vi;\n"
     "extern int pi;\n"
     "extern _Atomic int ai;\n"
@@ -2365,7 +2383,13 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "compound_literal_struct", "int @(int i) { return (volatile struct P){ 1, { 2, 3, 4 } }.a[i]; }", "store i32 volatile, store i32 volatile, store i32 volatile, store i32 volatile, load i32 volatile", NULL },
     { "grouped_cast_array_ptr", "int @(int (*p)[3], int i) { volatile int (*q)[3] = (volatile int (*)[3])p; return q[0][i]; }", "load i32 volatile", NULL },
     { "grouped_local_array", "int @(int i) { volatile int (l)[2] = { 1, 2 }; return l[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", NULL },
+    { "compound_literal_aligned_volatile", "int @(void) { return (volatile A64){ 1 }; }", "store i32 volatile, load i32 volatile", NULL },
+    { "compound_literal_aligned_array_volatile", "int @(int i) { return (volatile A64S[]){ { 1 }, { 2 } }[i].x; }", "store i32 volatile, store i32 volatile, load i32 volatile", NULL },
     { "struct_copy_with_volatile_member", "void @(struct R* p, struct R* q) { *q = *p; }", "memcpy volatile", NULL },
+    { "struct_copy_wide_step_bound", "void @(struct WideVol* p, struct WideVol* q) { *q = *p; }", "memcpy volatile", NULL },
+    { "struct_copy_wide_plain_bound", "void @(struct WidePlain* p, struct WidePlain* q) { *q = *p; }", "memcpy volatile", NULL },
+    { "struct_copy_deep_stack_bound", "void @(struct Deep8* p, struct Deep8* q) { *q = *p; }", "memcpy volatile", NULL },
+    { "struct_copy_nested_plain", "void @(struct Plain2* p, struct Plain2* q) { *q = *p; }", "memcpy", NULL },
     // #6230: an object is read where nobody uses its value. The qualifiers are the engine's own there, also where the rows above lose them.
     { "statement", "void @(void) { vi; }", "load i32 volatile", NULL },
     { "atomic_statement", "void @(void) { ai; }", "atomic.load i32 seq_cst", NULL },

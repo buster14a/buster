@@ -5041,7 +5041,7 @@ static WfB1Val wf_b1_store_agg_split_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rh
     return res;
 }
 
-// Whether struct/union type WTY has any direct or nested volatile member (bounded iterative walk).
+// Whether struct/union type WTY has (or may have, if the bounded walk stops early) any direct or nested volatile member.
 BUSTER_WF_OPT_B1_COLD_OZ
 static bool wf_b1_struct_has_volatile_cold(WfEngine* eng, uint32_t wty)
 {
@@ -5086,15 +5086,24 @@ static bool wf_b1_struct_has_volatile_cold(WfEngine* eng, uint32_t wty)
             {
                 inner = wf_ty_deref_ext(eng, inner);
             }
-            if ((inner & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT && sp < 8u)
+            if ((inner & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
             {
                 const uint32_t sub_sid = (inner & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
                 if (sub_sid != 0u && sub_sid <= eng->struct_count)
                 {
+                    if (sp >= 8u)
+                    {
+                        has = true;
+                        break;
+                    }
                     wf_ensure_struct_parsed(eng, sub_sid);
                     stk_fi[sp++] = eng->structs[sub_sid].first_field;
                 }
             }
+        }
+        if (sp != 0u)
+        {
+            has = true;
         }
     }
     return has;
