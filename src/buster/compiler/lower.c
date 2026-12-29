@@ -29066,6 +29066,14 @@ static void wf_emit_cleanup_top_cold(WfEngine* eng, uint32_t k)
         }
         i -= 1u;
         wf_em_d(eng, WF_MOP_LEA_DISP | (3u << 6), WF_REG_RDI, WF_REG_RBP, c.slot_off);
+        const WfBind fb = eng->binds[c.fn_id];
+        const bool is_fn = wf_bind_sym_kind(fb) == WF_SYM_FUNC;
+        const uint32_t sig_idx = is_fn ? wf_bind_fn_call_sig(fb) : 0u;
+        if (!is_fn || (!wf_bind_fn_has_plain_sig(fb) && !wf_bind_fn_takes_none(fb) &&
+                       (sig_idx == 0u || sig_idx > eng->fn_sig_count || wf_fn_sig_is_variadic(&eng->fn_sigs[sig_idx]))))
+        {
+            wf_em_d(eng, WF_MOP_MOV_RI32 | (2u << 6), WF_REG_RAX, 0u, 0);
+        }
         uint32_t sym_idx = eng->ident_sym_idx[c.fn_id];
         if (sym_idx == 0u)
         {
@@ -29370,21 +29378,19 @@ static void wf_cleanup_computed_goto_cold(WfEngine* eng)
     }
 }
 
-// return with cleanup variables in scope: the value is in rax/rdx and xmm0/xmm1 (or st(0)); every open cleanup runs between
-// saving and reloading it.
+// return with cleanup variables in scope: the value is in rax/rdx and xmm0/xmm1, ymm0/zmm0, st(0), or st(0) and st(1);
+// every open cleanup runs between saving and reloading it.
 BUSTER_WF_COLD
 static void wf_cleanup_return_calls_cold(WfEngine* eng)
 {
     const uint32_t fty = eng->fn_ret_type;
     const bool is_void = (fty & BUSTER_WF_TY_VOID) != 0u && (fty & BUSTER_WF_TY_PTR_MASK) == 0u;
     const bool is_st = (fty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
-    const bool x87 = wf_ty_is_ldouble(fty) || (is_st && wf_sysv_struct_class(eng, fty) == WF_SYSV_X87);
-    const uint32_t wide = BUSTER_WF_OPT && is_st && wf_sysv_is_wide(wf_sysv_struct_class(eng, fty)) ? wf_type_byte_size(eng, fty) : 0u;
-    if (wide == 0u && wf_ty_is_vector(eng, fty) && wf_type_byte_size(eng, fty) > 16u)
-    {
-        wf_fail_cold(eng, "returning a vector wider than 16 bytes from the scope of a cleanup variable is not supported");
-    }
-    if (eng->cleanup_save_slot == 0)
+    const uint32_t cls = is_st ? wf_sysv_struct_class(eng, fty) : 0u;
+    const bool x87 = wf_ty_is_x87(fty) || (is_st && cls == WF_SYSV_X87);
+    const bool x87_pair = is_st && cls == WF_SYSV_X87_PAIR;
+    const uint32_t wide = BUSTER_WF_OPT && is_st && wf_sysv_is_wide(cls) ? wf_type_byte_size(eng, fty) : 0u;
+    if (!is_void && eng->cleanup_save_slot == 0)
     {
         eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
         eng->cleanup_save_slot = wf_frame_sub(eng, wide > 48u ? wide : 48u);
@@ -29394,9 +29400,16 @@ static void wf_cleanup_return_calls_cold(WfEngine* eng)
     {
         wf_emit_x87_mem_cold(eng, 0xDBu, 7u, WF_REG_RBP, s); // fstp tbyte
     }
+    else if (x87_pair)
+    {
+        wf_emit_x87_mem_cold(eng, 0xDBu, 7u, WF_REG_RBP, s);      // fstp tbyte (st(0) = real)
+        wf_emit_x87_mem_cold(eng, 0xDBu, 7u, WF_REG_RBP, s + 16); // fstp tbyte (st(0) = imag)
+    }
     else if (wide != 0u)
     {
         wf_emit_vec_mem_cold(eng, true, wide, 0u, WF_REG_RBP, s);
+        const uint8_t vzeroupper[3] = { 0xC5u, 0xF8u, 0x77u };
+        wf_emit_raw_cold(eng, vzeroupper, 3u);
     }
     else if (!is_void)
     {
@@ -29405,10 +29418,15 @@ static void wf_cleanup_return_calls_cold(WfEngine* eng)
         wf_emit_vec_mem_cold(eng, true, 16u, 0u, WF_REG_RBP, s + 16);
         wf_emit_vec_mem_cold(eng, true, 16u, 1u, WF_REG_RBP, s + 32);
     }
-    wf_emit_cleanup_top_cold(eng, eng->cleanup_count);
+    wf_emit_cleanup_top_cold(eng, eng->cleanup_count - eng->cleanup_base);
     if (x87)
     {
         wf_emit_x87_mem_cold(eng, 0xDBu, 5u, WF_REG_RBP, s); // fld tbyte
+    }
+    else if (x87_pair)
+    {
+        wf_emit_x87_mem_cold(eng, 0xDBu, 5u, WF_REG_RBP, s + 16); // fld tbyte (imag -> st(1))
+        wf_emit_x87_mem_cold(eng, 0xDBu, 5u, WF_REG_RBP, s);      // fld tbyte (real -> st(0))
     }
     else if (wide != 0u)
     {
@@ -39159,55 +39177,66 @@ static void wf_name_deferred_fn_cold(WfEngine* eng, uint32_t tid)
     }
 }
 
-// Reads the prototypes that wait among those that the functions in the log got behind the body where late_clock is CLOCK, so that nothing
-// binds such a function again while its earlier type stands in.
+// Reads the prototypes that wait among those that functions got in the entries [first, last) of the log, before the entries are rewound: nothing is to bind
+// such a function again while its earlier type stands in.
 BUSTER_WF_PRESERVE_COLD
-static void wf_read_late_prototypes_cold(WfEngine* eng, uint32_t clock)
+static void wf_read_late_prototypes_cold(WfEngine* eng, uint32_t first, uint32_t last)
 {
-    for (uint32_t i = 0u; i < eng->redeclared_count; i += 1u)
+    for (uint32_t i = first; i < last; i += 1u)
     {
         const WfRedeclared* const e = &eng->types->redeclared[i];
-        if (e->held_back >= clock && wf_bind_sym_kind(e->before) == WF_SYM_FUNC && eng->fn_proto_idx[e->id] != 0u)
+        if (wf_bind_sym_kind(e->before) == WF_SYM_FUNC && eng->fn_proto_idx[e->id] != 0u)
         {
             wf_materialize_fn_proto_cold(eng, e->id);
         }
     }
 }
 
-// Gives the names whose type a second declaration completed the types that they had where late_clock is CLOCK, the last change first.
+// Moves the bindings of file scope between declaration views: entries [0, *pos_io) are applied (held_back < clock)
+// and [*pos_io, redeclared_count) are rewound (held_back >= clock). redeclared[] is append-only in held_back order (#6584).
 BUSTER_WF_PRESERVE_COLD
-static void wf_names_at_cold(WfEngine* eng, uint32_t clock)
+static void wf_names_move_cold(WfEngine* eng, uint32_t* pos_io, uint32_t clock)
 {
-    wf_read_late_prototypes_cold(eng, clock);
-    for (uint32_t i = eng->redeclared_count; i > 0u; i -= 1u)
+    const uint32_t pos_before = *pos_io;
+    uint32_t pos = pos_before;
+    WfRedeclared* const log = eng->types->redeclared;
+    const uint32_t n = eng->redeclared_count;
+    while (pos > 0u && log[pos - 1u].held_back >= clock)
     {
-        WfRedeclared* const e = &eng->types->redeclared[i - 1u];
-        if (e->held_back >= clock)
-        {
-            e->after = eng->binds[e->id];
-            e->after_code = wf_ident_code(eng, e->id);
-            e->after_align = (uint8_t)wf_object_align_code(eng, e->id);
-            eng->binds[e->id] = wf_bind_linked_as(e->before, e->after);
-            wf_set_ty_extra(eng, e->id, e->before_code);
-            wf_set_object_align_code(eng, e->id, e->before_align);
-        }
+        pos -= 1u;
     }
-}
-
-// Takes wf_names_at_cold back.
-BUSTER_WF_PRESERVE_COLD
-static void wf_names_back_cold(WfEngine* eng, uint32_t clock)
-{
-    for (uint32_t i = 0u; i < eng->redeclared_count; i += 1u)
+    wf_read_late_prototypes_cold(eng, pos, pos_before);
+    for (uint32_t i = pos_before; i > pos; i -= 1u)
     {
-        const WfRedeclared* const e = &eng->types->redeclared[i];
-        if (e->held_back >= clock)
+        WfRedeclared* const e = &log[i - 1u];
+        e->after = eng->binds[e->id];
+        e->after_code = wf_ident_code(eng, e->id);
+        e->after_align = (uint8_t)wf_object_align_code(eng, e->id);
+        eng->binds[e->id] = wf_bind_linked_as(e->before, e->after);
+        wf_set_ty_extra(eng, e->id, e->before_code);
+        wf_set_object_align_code(eng, e->id, e->before_align);
+#if BUSTER_WF_ENABLE_TRACE
+        if (BUSTER_UNLIKELY(eng->census != NULL))
         {
-            eng->binds[e->id] = wf_bind_linked_as(e->after, eng->binds[e->id]);
-            wf_set_ty_extra(eng, e->id, e->after_code);
-            wf_set_object_align_code(eng, e->id, e->after_align);
+            eng->census->redecl_updates += 1u;
         }
+#endif
     }
+    while (pos < n && log[pos].held_back < clock)
+    {
+        const WfRedeclared* const e = &log[pos];
+        eng->binds[e->id] = wf_bind_linked_as(e->after, eng->binds[e->id]);
+        wf_set_ty_extra(eng, e->id, e->after_code);
+        wf_set_object_align_code(eng, e->id, e->after_align);
+#if BUSTER_WF_ENABLE_TRACE
+        if (BUSTER_UNLIKELY(eng->census != NULL))
+        {
+            eng->census->redecl_updates += 1u;
+        }
+#endif
+        pos += 1u;
+    }
+    *pos_io = pos;
 }
 
 // Gives the kept-back functions a symbol that only code that can't run names. False when none is left.
@@ -39253,7 +39282,7 @@ static bool wf_name_dead_fns_cold(WfEngine* eng)
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_one_deferred_inline_cold(
     WfEngine* eng, WfTile* tile, uint8_t* own_kind, uint32_t* own_data,
-    const WfDeferredInline* d, uint32_t di, bool far_store, bool names_change)
+    const WfDeferredInline* d, uint32_t di, bool far_store, uint32_t* names_pos)
 {
     const bool c99_only = (d->inl_flags & BUSTER_WF_INL_C99_ONLY) != 0u;
     const bool params_lazy = (d->inl_flags & BUSTER_WF_INL_PARAMS_LAZY) != 0u;
@@ -39262,9 +39291,9 @@ static void wf_emit_one_deferred_inline_cold(
     const uint32_t plen = params_lazy ? d->nparams : 0u;
     uint32_t bpos = in_tile ? d->tok_off : (params_lazy ? 2u + plen : 0u);
     eng->late_clock = di + 1u;
-    if (BUSTER_UNLIKELY(names_change))
+    if (BUSTER_UNLIKELY(names_pos != NULL))
     {
-        wf_names_at_cold(eng, di + 1u);
+        wf_names_move_cold(eng, names_pos, di + 1u);
     }
     if (!in_tile && (far_store ? (d->tok_count > bpos ? d->tok_count : bpos) : bpos + d->tok_count) > BUSTER_WF_TILE_MAX - 64u)
     {
@@ -39403,10 +39432,6 @@ static void wf_emit_one_deferred_inline_cold(
         eng->pragma_pack = unit_pack;
         eng->fn_is_variadic = false;
     }
-    if (BUSTER_UNLIKELY(names_change))
-    {
-        wf_names_back_cold(eng, di + 1u);
-    }
 }
 
 // Looks up tid in the L1D/L2-resident deferred-inline hash table (stores di + 1, 0 = empty). Returns di, or UINT32_MAX.
@@ -39490,6 +39515,8 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
 #else
         const bool names_change = eng->redeclared_count != 0u;
 #endif
+        uint32_t names_pos = eng->redeclared_count;
+        uint32_t* const names_cur = names_change ? &names_pos : NULL;
         // For large deferred pools (e.g. 5,050+ `<immintrin.h>` + static fns), index unique name_ids into a
         // compact uint16_t hash table inside the dead, pre-populated tile->buf1_data buffer (zero extra page faults,
         // <= 32 KiB L1D-resident on raddbg) and walk only ready bitset words in exact pass order (#6506).
@@ -39612,7 +39639,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                                     }
                                 }
                                 const uint32_t prev_syms = eng->sym_count;
-                                wf_emit_one_deferred_inline_cold(eng, tile, saved_kind, saved_data, d, di, far_store, names_change);
+                                wf_emit_one_deferred_inline_cold(eng, tile, saved_kind, saved_data, d, di, far_store, names_cur);
                                 const uint32_t cur_syms = eng->sym_count;
                                 const WfObjSym* const syms = eng->syms;
                                 for (uint32_t s = prev_syms; s < cur_syms; s += 1u)
@@ -39753,7 +39780,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                         wf_inl_prefetch_body(eng, &defs[ndefs - 1u - ahead]);
                     }
                 }
-                wf_emit_one_deferred_inline_cold(eng, tile, saved_kind, saved_data, d, di, far_store, names_change);
+                wf_emit_one_deferred_inline_cold(eng, tile, saved_kind, saved_data, d, di, far_store, names_cur);
             }
             if (!progress && !eng->failed && eng->dead_name_count != 0u)
             {
@@ -39768,6 +39795,11 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                 }
                 progress = wf_name_dead_fns_cold(eng);
             }
+        }
+        // Always restore the final file-scope bindings before returning, even on error exits (#6584).
+        if (BUSTER_UNLIKELY(names_pos != eng->redeclared_count))
+        {
+            wf_names_move_cold(eng, &names_pos, UINT32_MAX);
         }
         // wf_lower_function flushes when its tables fill: what the last functions left goes out here.
         if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)

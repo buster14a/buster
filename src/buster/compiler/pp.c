@@ -2626,7 +2626,7 @@ static WfHdrIncPoint* wf_hdr_rec_note_include_cold(WfEngine* eng, uint64_t q, ui
             {
                 memcpy(ip->if_snap, eng->pp_if_stack + base, rel);
             }
-            // A new segment: its dependencies and symbols are recorded again, since the child may change them.
+            // A new segment: its dependencies, symbols and local definitions are recorded again, since the child may change them (#6840).
             for (uint32_t i = 0u; i < rec->dep_count; i += 1u)
             {
                 rec->dep_ht[rec->dep_ht_dirty[i]] = 0u;
@@ -2635,6 +2635,13 @@ static WfHdrIncPoint* wf_hdr_rec_note_include_cold(WfEngine* eng, uint64_t q, ui
             {
                 rec->sym_ht[rec->sym_ht_dirty[i]] = 0u;
             }
+            for (uint32_t i = 0u; i < rec->ldef_count; i += 1u)
+            {
+                rec->ldef_ht[rec->ldef_ht_dirty[i]] = 0u;
+            }
+            rec->ldef_count = 0u;
+            rec->ldef_kw_mask[0] = 0u;
+            rec->ldef_kw_mask[1] = 0u;
             rec->suspend_depth = eng->inc_depth + 1u;
             eng->hdr_rec_active = false;
             result = ip;
