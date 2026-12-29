@@ -501,6 +501,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             {
                 // Most of them name a type that is known. `struct T;` declares another one in its own scope (C17 6.7.2.3p7, #6299).
                 sid = wf_tag_struct_sid(eng, datas[p + 1u]);
+                wf_check_tag(eng, datas[p + 1u], eng->tag_struct_id[datas[p + 1u]], k == WF_TOK_KW_UNION ? BUSTER_WF_TAG_UNION_BIT : 0u);
                 p += 2u;
             }
             else
@@ -580,6 +581,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             }
             else if (opt != NULL && tid < opt->ident_meta_cap)
             {
+                wf_opt_ensure_ident_meta(eng, tid);
                 ds.opt_ty = opt->ident_meta[tid].opt_ty;
             }
             has_explicit_ty = true;
@@ -716,6 +718,8 @@ BUSTER_WF_OPT_B1_COLD_OZ
 static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t s, uint32_t e)
 {
     bool runtime = false;
+    const uint32_t mark = fc->eng->undo_count;
+    const uint32_t tag_mark = fc->eng->tag_undo_count;
     for (uint32_t t = s; t < e && !runtime; t += 1u)
     {
         const uint8_t k = kinds[t];
@@ -747,6 +751,11 @@ static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, 
                       (id <= fc->eng->ident_count && !wf_val_is_imm(fc->eng->binds[id]) && !wf_bind_is_enum_const(fc->eng->binds[id]) &&
                        wf_bind_sym_kind(fc->eng->binds[id]) != WF_SYM_TYPEDEF);
         }
+    }
+    if (BUSTER_UNLIKELY(fc->eng->undo_count != mark || fc->eng->tag_undo_count != tag_mark))
+    {
+        // The declarator is read for its types elsewhere, and what a parameter's extent defines is its list's.
+        wf_forget_names_cold(fc->eng, mark, tag_mark);
     }
     return runtime;
 }
@@ -1402,7 +1411,7 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
 {
     WfEngine* const eng = fc->eng;
     const WfB1ModuleCtx* const mc = fc->mc;
-    const uint32_t undo = eng->undo_count;
+    const WfNames names = wf_names_now(eng);
     for (uint32_t p = init_s; p < init_e; p += 1u)
     {
         const uint32_t id = kinds[p] == WF_TOK_IDENT ? datas[p] : 0u;
@@ -1429,6 +1438,7 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
     eng->init_self_ty = wty;
     eng->init_self_off = st->off;
     eng->init_self_local = true;
+    const uint32_t own = eng->undo_count;
     uint32_t p = init_s;
     const uint32_t written = wf_init_global_mem_cold(eng, st->off, wty, &p, init_e);
     wf_expect(eng, p == init_e, p);
@@ -1436,7 +1446,13 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
     // A flexible array member's elements lie past the type's size.
     st->size = written > st->size ? written : st->size;
     eng->data_used = eng->data_used > st->off + st->size + 16u ? eng->data_used : st->off + st->size + 16u;
-    wf_bind_pop_to(eng, undo);
+    // What the initializer declares, the block goes on with. The names from here don't.
+    const bool declares = eng->undo_count != own || eng->tag_undo_count != names.tags;
+    wf_names_take_back(eng, names);
+    if (BUSTER_UNLIKELY(declares))
+    {
+        wf_declare_unread_size_cold(eng, init_s, init_e, wf_walk_type());
+    }
 }
 
 // Whether a string literal, all its adjacent pieces, in parentheses or not (#5940), is the whole value at P of a braced
@@ -1977,6 +1993,7 @@ static WfB1Val wf_b1d_eval_ident_fast(WfB1FnCtx* fc, uint32_t id)
             wf_check_half_float_fn(eng, id);
             const uint32_t f_wty = wf_val_type(bv);
             const uint32_t sym = wf_b1_get_or_add_ident_sym(mc, id, true, wf_b1_ir_ty_from_wfty(eng, f_wty));
+            wf_opt_ensure_ident_meta(eng, id);
             const uint32_t oty = (fc->opt != NULL && id < fc->opt->ident_meta_cap) ? fc->opt->ident_meta[id].opt_ty : 0u;
             out = wf_b1_v_make_fn_sym(sym, id, f_wty, oty);
         }
@@ -1986,6 +2003,7 @@ static WfB1Val wf_b1d_eval_ident_fast(WfB1FnCtx* fc, uint32_t id)
             const uint32_t g_wty = wf_val_type(bv);
             wf_check_half_float(eng, g_wty);
             const uint32_t sym = wf_b1_get_or_add_ident_sym(mc, id, false, WF_IR_TY_PTR);
+            wf_opt_ensure_ident_meta(eng, id);
             const uint32_t oty = (fc->opt != NULL && id < fc->opt->ident_meta_cap) ? fc->opt->ident_meta[id].opt_ty : 0u;
             out = wf_b1_v_make_addr(WF_B1_V_SYM, sym, 0, g_wty, oty, wf_b1_opt_mfl_fast(fc->opt, oty));
         }
