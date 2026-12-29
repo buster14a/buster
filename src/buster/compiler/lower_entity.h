@@ -54,7 +54,7 @@ static inline void wf_linked_end(WfEngine* eng, const WfLinkedReading* reading, 
     }
 }
 BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_later(const WfEngine* eng, uint32_t id, uint32_t val);
-BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_own_cold(WfEngine* eng, uint32_t id);
+BUSTER_WF_PRESERVE_RARE static bool wf_tag_is_own_cold(WfEngine* eng, uint32_t id);
 
 // The number of the struct or union that the tag id means in the text that is read now, or 0 for wf_parse_struct_spec_cold to find out: nothing
 // has declared it, it is another kind of tag, or the file may declare it behind the function or the list that is read late now. The numbers tell
@@ -68,17 +68,17 @@ static inline __attribute__((always_inline)) uint32_t wf_tag_seen_sid(WfEngine* 
     return BUSTER_UNLIKELY(behind) && (sid == 0u || !wf_tag_is_own_cold(eng, id)) ? 0u : sid;
 }
 
-BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_here_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t scope);
-BUSTER_WF_PRESERVE_COLD static uint32_t wf_enter_statement_cold(WfEngine* eng, uint32_t p, uint32_t scope);
-BUSTER_WF_PRESERVE_COLD static void wf_end_statements_cold(WfEngine* eng, uint32_t p);
-BUSTER_WF_PRESERVE_COLD static void wf_hold_statements_cold(WfEngine* eng);
-BUSTER_WF_PRESERVE_COLD static void wf_end_for_names_cold(WfEngine* eng, uint32_t tag_mark, uint32_t p);
+BUSTER_WF_PRESERVE_RARE static bool wf_tag_is_here_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t scope);
+BUSTER_WF_PRESERVE_RARE static uint32_t wf_enter_statement_cold(WfEngine* eng, uint32_t p, uint32_t scope);
+BUSTER_WF_PRESERVE_RARE static void wf_end_statements_cold(WfEngine* eng, uint32_t p);
+BUSTER_WF_PRESERVE_RARE static void wf_hold_statements_cold(WfEngine* eng);
+BUSTER_WF_PRESERVE_RARE static void wf_end_for_names_cold(WfEngine* eng, uint32_t tag_mark, uint32_t p);
 
 // A `for` begins. Its step is lowered behind its body, whose last token can also be that of the statements around it, so those wait until the
-// `for` has ended (wf_end_for_names_cold).
-static inline void wf_hold_statements(WfEngine* eng)
+// `for` has ended (wf_end_for_names_cold). TAGS is tag_undo_count: a statement that waits has a tag.
+static inline void wf_hold_statements(WfEngine* eng, uint32_t tags)
 {
-    if (BUSTER_UNLIKELY(eng->statement_count != eng->statement_base))
+    if (BUSTER_UNLIKELY(tags != 0u))
     {
         wf_hold_statements_cold(eng);
     }

@@ -167,6 +167,8 @@ __asm__(
 #define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize))
 #define BUSTER_WF_COLD_OZ __attribute__((noinline, cold, minsize))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold")))
+// What hardly any unit runs. Among the cold functions that every unit runs a few times, it would only move those.
+#define BUSTER_WF_PRESERVE_RARE __attribute__((noinline, cold, preserve_most, minsize, section(".text.wf_cold")))
 #define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_tail")))
 #define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_end")))
 #define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize, section(".text.wf_cold_end")))
@@ -186,6 +188,7 @@ __asm__(
 #define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold))
 #define BUSTER_WF_COLD_OZ __attribute__((noinline, cold))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, section(".text.wf_cold")))
+#define BUSTER_WF_PRESERVE_RARE __attribute__((noinline, cold, section(".text.wf_cold")))
 #define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold, section(".text.wf_cold_tail")))
 #define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold, section(".text.wf_cold_end")))
 #define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold, section(".text.wf_cold_end")))

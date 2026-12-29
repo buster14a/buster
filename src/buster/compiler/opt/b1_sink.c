@@ -5219,7 +5219,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         const uint32_t loc_mark = fc->loc_undo_count;
         const uint32_t bind_mark = eng->undo_count;
         const uint32_t tag_mark = (uint32_t)eng->tag_undo_count;
-        wf_hold_statements(eng);
+        wf_hold_statements(eng, tag_mark);
         // The header's own `;` stand outside every brace of a statement expression in it.
         uint32_t init_e = wf_next_bit(tile->semi_mask, p, body_end);
         while (init_e < body_end && bdepths[init_e] != for_bd)
