@@ -323,6 +323,10 @@ walk are in `compiler/pp.c`). Of musl's 294,066 header declarations in 1,336 uni
     of 131,072). Then the numbers and all recordings go. A unit that fails behind that mark is compiled again with the table to itself.
   - The tables grow, so a header with 66,000 names, or with 300 `#include` lines, is recorded like any other, and so is one at any depth of
     includes.
+  - A header inside a declaration, behind a `{`, a comma, a `=` or a `(`, is recorded at its second reading, since most of those are the
+    table of one unit. musl's `iconv.c` has 130,000 tokens in such headers, more than half of what all of musl's leave.
+  - The recorder notes names by their words of 64 (`WfHdrSegWord`): it gathers the names of a stretch of tokens, then their words, and only
+    then looks at what the segment noted before. So few branches depend on a name.
   - A header is read as text each time where it uses `#pragma weak`, `push_macro`, `pop_macro`, `#line` or, outside a definition,
     `__COUNTER__`, `__DATE__`, `__TIME__` or `__BASE_FILE__`. The recording of one with `__FILE__` holds for the path that it was found by.
 - **Macros wait in every unit.** A segment's definitions set the bits that say which identifiers are macros, so that is always exact. A
@@ -332,6 +336,8 @@ walk are in `compiler/pp.c`). Of musl's 294,066 header declarations in 1,336 uni
   a tile is lowered, `wf_dm_fill_cold` follows the names among its tokens, those that the items mention in turn, and puts the items where
   the header had them. The lowering sees the same tokens as before without the declarations that nothing names, so the objects are the
   same bytes. A unit that goes on into another tile takes its headers whole.
+  - A segment is split at the `;` and the `}` that stand outside all brackets. `wf_dm_marks_cold` finds the depth of every bracket and the
+    tokens that matter to the split, 64 tokens at a time, so the splitter goes from mark to mark and never through a body.
   - A definition, an assertion, a pragma, or an attribute like `used` or `section` acts without being named: such an item always comes,
     and those around it wait.
   - A segment comes in full where one of its declarations ends outside it, or where an attribute names another declaration by a string
@@ -353,13 +359,17 @@ walk are in `compiler/pp.c`). Of musl's 294,066 header declarations in 1,336 uni
 - **Kept includes.** The state after one of the unit's own `#include` lines depends only on the state before it, which a hash over its
   own macro lines and headers numbers. A second walk from one state in which everything may wait is kept as one merged effect
   (`WfDmEdge`), with the contexts behind it.
+- **In one huge page** stand the recordings, the index and the recorders of a batch (`wf_hdr_pool_ensure_cold`; two for a large one). The row
+  of an identifier (`WfHdrIdent`, 40 bytes) has all that a walk or the index asks about it. Each table starts small. A full
+  one moves into a larger place behind the others (`BUSTER_WF_DM_FITS`, `wf_hr_ensure_arr`), so an address into one may not be kept
+  across anything that can add to it.
 - **In full.** A unit that fails is compiled again with every declaration, so its messages are those of a unit alone. So is one where the
   lowering calls a function that no token names (`memcpy` for a structure's copy) and a header gives it a visibility or an assembler
   name. `buster-opt` above `-O0`, the C++ front end and a unit from a pipe always take every declaration.
 - **Flags** of `buster-cc`, `buster-opt` and `buster-wf`: `--no-demand` takes every declaration, and `--demand-stats` prints counts.
 - **The batch's templates and parsed bodies** (`wf_pp_batch_*`) hold only what later units can read: text in the VFS arena, and constants
   with their offsets there ([#6326](https://github.com/buster14a/buster/issues/6326)). A plan that names the unit's own text is made
-  again.
+  again. Their tokens are packed and unpacked 16 at a time.
 - **`buster-wf --check-batch [--demand-stats] FLAGS -c UNITS`** compiles the units in one process with headers in full and on demand, a
   second time, with every other unit in full, backwards and shuffled, and compares each unit's objects. After a change to recordings, to
   the index or to what a unit resets, run it over the corpora as well.
