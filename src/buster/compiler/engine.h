@@ -569,6 +569,11 @@ static inline const char* wf_stray_reason(uint8_t c)
 // the fast type parsers refuse, so they hand it to the cold ones.
 #define BUSTER_WF_AUTO_TYPE_KW_ID 368u
 #define BUSTER_WF_TY_AUTO_MARK ((UINT32_C(1) << 21) | (UINT32_C(1) << 22))
+// The other words that aren't macros and have a kind of their own (wf_ident_kinds) are the last of the predefined names, from this
+// identifier id on in the order of wf_pp_seed_words_cold. So a name that is in no table is an identifier like any other.
+#define BUSTER_WF_FIRST_WORD_ID 378u
+#define BUSTER_WF_WORD_COUNT 12u
+#define BUSTER_WF_TYPEOF_KW_ID (BUSTER_WF_FIRST_WORD_ID + 8u)
 
 // A type's code: what its type word leaves out (docs/c-types-and-constants.md, "A type in the engine"). A level is a
 // pointer's depth: level 0 is the type itself, level 1 what it points to and so on. An array is on its elements' level, as
@@ -3553,7 +3558,6 @@ struct WfEngine
     uint32_t fn_epilogue_label;
     uint32_t flush_gen;
     uint32_t text_used;
-    uint32_t main_ident_id;
 
     // Per-tile branch/label/function-symbol tables (allocated in demand-paged slab to shrink cold WfEngine footprint!)
     uint32_t* label_off;
@@ -3663,7 +3667,6 @@ struct WfEngine
     bool has_macros;
     bool has_defines;
     bool names_in_src; // an identifier's name stays where src first has it: this process compiles one file
-    uint32_t odd_name_hash[16] __attribute__((aligned(64))); // of the names that wf_name_is_plain leaves to a look at the spelling
     bool late_on; // this unit's #defines wait for their names (wf_late_define)
     WfLateDef* late_defs;
     uint32_t* late_rows; // rows of 16 words that find a waiting #define: the upper half of its hash, and its number
@@ -5407,7 +5410,6 @@ struct WfPredefSnap
     uint32_t i64_count;
     uint32_t f64_count;
     uint32_t pp_macro_gen;
-    uint32_t main_ident_id;
     uint32_t va_list_type;
     uint32_t va_args_ident_id;
     uint32_t defined_ident_id;
@@ -6229,6 +6231,11 @@ static inline __attribute__((always_inline)) const uint8_t* wf_ident_ptr(const W
     const uint32_t off = eng->ident_str_off[id];
     const uint8_t* const base = (off & BUSTER_WF_IDENT_SRC_BIT) != 0u ? eng->src : eng->str_pool;
     return base + (off & ~BUSTER_WF_IDENT_SRC_BIT);
+}
+
+static inline bool wf_ident_is_main(const WfEngine* eng, uint32_t id)
+{
+    return eng->ident_str_len[id] == 4u && memcmp(wf_ident_ptr(eng, id), "main", 4u) == 0;
 }
 
 // wf_fail_named_cold for identifier `id`, whose text has no terminator of its own.

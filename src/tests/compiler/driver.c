@@ -4266,6 +4266,56 @@ static int wf_generate_sqlite_1x_corpus(const char* out_path, uint64_t target_by
     return result;
 }
 
+// The table by which wf_baked_candidate finds a predefined name without a collision. The low seven bits of a name's hash choose a factor,
+// and the top nine bits of the hash times that are its place, which has the identifier and seven more bits of the hash. The factors are
+// even, as only some callers set the hash's highest bit. The bucket with the most names chooses first. Returns whether all found a place.
+static bool wf_hash_baked_names_cold(const WfEngine* e, uint32_t factor[128], uint16_t row[512])
+{
+    static uint32_t hash[512];
+    uint8_t size[128] = { 0 };
+    bool ok = e->ident_count < 512u;
+    memset(factor, 0, 128u * sizeof(*factor));
+    memset(row, 0, 512u * sizeof(*row));
+    for (uint32_t id = 1u; ok && id <= e->ident_count; id += 1u)
+    {
+        const uint8_t* const p = e->str_pool + e->ident_str_off[id];
+        const uint32_t len = (uint32_t)e->ident_str_len[id];
+        hash[id] = len <= 24u ? wf_hash_24_u32(p, len) : wf_hash_long(p, len);
+        size[hash[id] & 127u] += 1u;
+    }
+    for (uint32_t most = 255u; ok && most != 0u; most -= 1u)
+    {
+        for (uint32_t b = 0u; ok && b < 128u; b += 1u)
+        {
+            bool placed = size[b] != most;
+            for (uint32_t t = 1u; !placed && t < 100000u; t += 1u)
+            {
+                const uint32_t f = (t * 0x9e3779b1u) | 1u;
+                uint16_t trial[512];
+                memcpy(trial, row, sizeof(trial));
+                bool fits = true;
+                for (uint32_t id = 1u; fits && id <= e->ident_count; id += 1u)
+                {
+                    if ((hash[id] & 127u) == b)
+                    {
+                        const uint32_t place = (hash[id] * (f * 2u)) >> 23;
+                        fits = trial[place] == 0u;
+                        trial[place] = (uint16_t)(id | (((hash[id] >> 8) & 127u) << 9));
+                    }
+                }
+                if (fits)
+                {
+                    memcpy(row, trial, sizeof(trial));
+                    factor[b] = f * 2u;
+                    placed = true;
+                }
+            }
+            ok = placed;
+        }
+    }
+    return ok;
+}
+
 static int wf_dump_baked_predefs_cold(const char* out_path)
 {
     int result;
@@ -4364,27 +4414,21 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
                     fprintf(fp, "#define BUSTER_WF_BAKED_TIME_ID %uu\n", eng.time_ident_id);
                     fprintf(fp, "#define BUSTER_WF_BAKED_BASE_FILE_ID %uu\n\n", eng.base_file_ident_id);
 
-                    uint16_t id_ht[1024];
-                    memset(id_ht, 0, sizeof(id_ht));
-                    for (uint32_t id = 1u; id <= eng.ident_count; id += 1u)
+                    uint32_t id_factor[128];
+                    uint16_t id_ht[512];
+                    const bool hashed = wf_hash_baked_names_cold(&eng, id_factor, id_ht);
+                    if (!hashed)
                     {
-                        const uint8_t* const p = eng.str_pool + eng.ident_str_off[id];
-                        const uint32_t len = (uint32_t)eng.ident_str_len[id];
-                        const uint32_t hlo = len <= 24u ? wf_hash_24_u32(p, len) : wf_hash_long(p, len);
-                        const uint32_t home = hlo & 1023u;
-                        uint32_t slot = home;
-                        while (id_ht[slot] != 0u)
-                        {
-                            slot = (slot + 1u) & 1023u;
-                        }
-                        id_ht[slot] = (uint16_t)id;
-                        // Each home carries the fingerprint of its first occupant.
-                        // A collision sets all tag bits so the full probe stays live.
-                        const uint32_t tag = slot == home ? ((hlo >> 10) & 127u) : 127u;
-                        id_ht[home] |= (uint16_t)(tag << 9);
+                        fprintf(stderr, "error: no perfect hash was found for the predefined names\n");
                     }
-                    fprintf(fp, "static const uint16_t wf_baked_id_ht[1024] = {");
-                    for (uint32_t i = 0u; i < 1024u; i += 1u)
+                    fprintf(fp, "static const uint32_t wf_baked_id_factor[128] = {");
+                    for (uint32_t i = 0u; i < 128u; i += 1u)
+                    {
+                        fprintf(fp, "%s0x%08xu,", (i & 7u) == 0u ? "\n    " : " ", id_factor[i]);
+                    }
+                    fprintf(fp, "\n};\n");
+                    fprintf(fp, "static const uint16_t wf_baked_id_ht[512] = {");
+                    for (uint32_t i = 0u; i < 512u; i += 1u)
                     {
                         fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", id_ht[i]);
                     }
@@ -4447,7 +4491,34 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
                         fprintf(fp, "%sUINT64_C(0x%016llx),", (i & 3u) == 0u ? "\n    " : " ", (unsigned long long)eng.macro_def_hash[i]);
                     }
                     fprintf(fp, "\n};\n");
-                    fprintf(fp, "static const uint32_t wf_baked_macro_of_ident[%u] = {", nid);
+                    // What wf_pp_sync_mac_fast_raw makes of each macro, by the macro's number and by its identifier's.
+                    memset(eng.mac_fast, 0, (size_t)nmac * sizeof(WfMacFast));
+                    memset(eng.mac_fast_id, 0, (size_t)nid * sizeof(WfMacFast));
+                    for (uint32_t m = 1u; m < nmac; m += 1u)
+                    {
+                        wf_pp_sync_mac_fast_raw(&eng, m, &eng.macros[m]);
+                    }
+                    const WfMacFast* const fast[2] = { eng.mac_fast, eng.mac_fast_id };
+                    static const char* const fast_names[2] = { "wf_baked_mac_fast", "wf_baked_mac_fast_id" };
+                    for (uint32_t t = 0u; t < 2u; t += 1u)
+                    {
+                        const uint32_t n = t == 0u ? nmac : nid;
+                        fprintf(fp, "static const uint64_t %s[%u] = {", fast_names[t], n);
+                        for (uint32_t i = 0u; i < n; i += 1u)
+                        {
+                            uint64_t word;
+                            memcpy(&word, fast[t] + i, sizeof(word));
+                            fprintf(fp, "%sUINT64_C(0x%016llx),", (i & 3u) == 0u ? "\n    " : " ", (unsigned long long)word);
+                        }
+                        fprintf(fp, "\n};\n");
+                    }
+                    fprintf(fp, "static const uint32_t wf_baked_macro_ident_id[%u] = {", nmac);
+                    for (uint32_t i = 0u; i < nmac; i += 1u)
+                    {
+                        fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", i == 0u ? 0u : eng.macros[i].ident_id);
+                    }
+                    fprintf(fp, "\n};\n");
+                    fprintf(fp, "static const uint16_t wf_baked_macro_of_ident[%u] = {", nid);
                     for (uint32_t i = 0u; i < nid; i += 1u)
                     {
                         fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", eng.macro_of_ident[i]);
@@ -4558,7 +4629,7 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
                     printf("dumped baked predefs: idents=%u macros=%u t1=%u l2=%u bloom=%u str=%uB pp_tok=%u i64=%u f64=%u\n",
                            eng.ident_count, eng.macro_count, eng.t1_used, eng.l2_dirty_count, bl_cnt,
                            eng.str_pool_used, eng.pp_tok_used, eng.i64_count, eng.f64_count);
-                    result = 0;
+                    result = hashed ? 0 : 1;
                 }
             }
         }
