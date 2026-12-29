@@ -700,6 +700,13 @@ static EqTerm eq_shift_by_term(Eq* q, uint8_t op, EqTerm x, EqTerm count)
     return result;
 }
 
+// Shifts lane X by COUNT, taking EQ_SHL / EQ_SHR / EQ_SAR from equiv_x86.c.
+static EqTerm eq_shift_lane_by_term(Eq* q, uint8_t op, EqTerm x, EqTerm count)
+{
+    const uint8_t lane_op = op == EQ_SHL ? EQ_L_SHL : op == EQ_SHR ? EQ_L_SHR : EQ_L_SAR;
+    return eq_shift_by_term(q, lane_op, x, count);
+}
+
 // X, a number of twice WIDTH bits with a sign, as the nearest one of WIDTH bits with or without one.
 static EqTerm eq_clamp(Eq* q, EqTerm x, uint32_t width, bool is_signed)
 {

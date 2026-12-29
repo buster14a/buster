@@ -116,6 +116,8 @@ enum B2FaultClass
     B2_FAULT_MATCH_PLACE,
     B2_FAULT_MATCH_FLOAT_ORDER,
     B2_FAULT_MATCH_WIDE,
+    B2_FAULT_MATCH_ROTATE_DIR,
+    B2_FAULT_MATCH_VEC_SHIFT_IMM,
     // K-LiveDCE's output
     B2_FAULT_LIVE_BIT,
     B2_FAULT_ORDER_COUNT,
@@ -237,6 +239,8 @@ static const B2FaultRow b2_fault_rows[B2_FAULT_COUNT] = {
     [B2_FAULT_MATCH_PLACE] = { "K-Match: an aggregate's place in the frame off by 8", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_FLOAT_ORDER] = { "K-Match: floating operands compared the other way round", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_WIDE] = { "K-Match: another __int128 or long double operation", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_ROTATE_DIR] = { "K-Match: rotate in the opposite direction", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_VEC_SHIFT_IMM] = { "K-Match: immediate vector shift count off by 1", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_LIVE_BIT] = { "K-LiveDCE: live row marked dead", WF_B2_K_LIVE, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_ORDER_COUNT] = { "K-LiveDCE: last block missing from the order", WF_B2_K_LIVE, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_ORDER_SWAP] = { "K-LiveDCE: entry and second block swapped in the order", WF_B2_K_LIVE, BUSTER_B2_FAULT_BUDGET },
@@ -1467,6 +1471,16 @@ static void b2_fault_vmop(B2Faults* f, uint32_t b, uint32_t k)
         b2_fault_try(f, B2_FAULT_MATCH_ADD_SUB, b, k, false);
         *m = m0;
     }
+    if ((op == WF_MOP2_SHLX || op == WF_MOP2_SHRX) && (m0.cc_scale & 0x3Fu) != 0u &&
+        b2_fault_take(f, B2_FAULT_MATCH_ROTATE_DIR))
+    {
+        const bool by_imm = (m0.flags & BUSTER_WF_VMOP_F_HAS_IMM) != 0u;
+        const bool half = by_imm && (uint32_t)m0.disp * 2u == 8u * (uint32_t)m0.width;
+        m->op = op == WF_MOP2_SHLX ? WF_MOP2_SHRX : WF_MOP2_SHLX;
+        m->cc_scale = BUSTER_WF_B2_ROT_TW;
+        b2_fault_try(f, B2_FAULT_MATCH_ROTATE_DIR, b, k, half);
+        *m = m0;
+    }
     if (b2_fault_reads_flags(op) && b2_fault_take(f, B2_FAULT_MATCH_CONDITION))
     {
         m->cc_scale ^= 1u;
@@ -1577,6 +1591,13 @@ static void b2_fault_vmop(B2Faults* f, uint32_t b, uint32_t k)
     {
         m->aux ^= 1u;
         b2_fault_try(f, B2_FAULT_MATCH_WIDE, b, k, false);
+        *m = m0;
+    }
+    if (op == WF_MOP2_VEC && (m0.flags & BUSTER_WF_VMOP_F_HAS_IMM) != 0u &&
+        wf_ir_vec_shapes[wf_ir_vec_what(m0.aux)] == WF_VEC_SHAPE_SHIFT && b2_fault_take(f, B2_FAULT_MATCH_VEC_SHIFT_IMM))
+    {
+        m->aux = wf_ir_vec_pack(wf_ir_vec_what(m0.aux), wf_ir_vec_imm(m0.aux) ^ 1u);
+        b2_fault_try(f, B2_FAULT_MATCH_VEC_SHIFT_IMM, b, k, false);
         *m = m0;
     }
     if (op == WF_MOP2_JCC && (uint32_t)m0.disp != m0.aux && b2_fault_take(f, B2_FAULT_MATCH_BRANCH))

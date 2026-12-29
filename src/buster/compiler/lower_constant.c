@@ -409,6 +409,7 @@ static void wf_rodata_rewind(WfEngine* eng, uint32_t to)
     {
         memset(eng->rodata + to, 0, eng->rodata_used - to);
         eng->rodata_used = to;
+        wf_ro_str_rewind_cold(eng, to);
         for (uint32_t i = 0u; i < eng->const_local_count; i += 1u)
         {
             WfConstLocal* const local = &eng->constants->const_locals[i];
@@ -616,8 +617,11 @@ static void wf_ce_evaluate_local_cold(WfEngine* eng, WfConstLocal* local)
         eng->data_reloc_max_off = 0u;
         eng->init_keeps_notes = true;
         eng->const_image_open = true;
+        const uint32_t saved_ro_min = eng->ro_str.min_off;
+        eng->ro_str.min_off = marks.rodata_used;
         (void)wf_init_global_mem_cold(eng, off, local->word, &p, local->init_e);
         ok = !eng->failed && eng->const_wanted_count == 0u && wf_init_value_ends(eng->tile->kind, p, local->init_e) && wf_ce_keep_image_cold(eng, local, off, size, marks.relocs, marks.rodata_used, notes);
+        eng->ro_str.min_off = saved_ro_min;
         eng->const_image_open = false;
     }
     wf_rodata_rewind(eng, marks.rodata_used);
@@ -1439,26 +1443,79 @@ static WfCeVal wf_ce_label_cold(WfEngine* eng, WfCe* c, uint32_t id)
     return r;
 }
 
-// Puts the string literal at the cursor, with those next to it, in .rodata: its elements have WIDTH bytes. Returns where, and in *bytes its
-// length without the zero element behind it.
+// Puts or reuses the string literal at the cursor, with those next to it, in .rodata (#6591). Returns where, and in *bytes its
+// length without the zero element behind it, and in *out_width its element width when non-null.
 BUSTER_WF_COLD
-static uint32_t wf_ce_put_string_cold(WfEngine* eng, WfCe* c, uint32_t width, uint32_t* bytes)
+static uint32_t wf_ce_put_string_cold(WfEngine* eng, WfCe* c, uint32_t* bytes, uint32_t* out_width)
 {
-    const uint32_t off = (eng->rodata_used + width - 1u) & ~(width - 1u);
-    const uint32_t room = eng->rodata_cap > off + width ? eng->rodata_cap - off - width : 0u;
-    c->str_keep = c->str_keep || (c->str_e != 0u && c->str_e != eng->rodata_used);
-    c->str_s = c->str_e != 0u ? c->str_s : eng->rodata_used;
-    *bytes = wf_unescape_adj_str_cold(eng, &c->p, c->limit, eng->rodata + off, room);
-    if (off + *bytes + width <= eng->rodata_cap)
+    WfRoStrPool* const pool = &eng->ro_str;
+    uint32_t off = 0u;
+    bool handled = false;
+    if (BUSTER_LIKELY(!pool->use_ht && pool->count < BUSTER_WF_RO_STR_DEFER && eng->rodata_used < 1024u))
     {
-        memset(eng->rodata + off + *bytes, 0, width);
+        const uint32_t saved_p = c->p;
+        const uint32_t before_ro = eng->rodata_used;
+        const uint32_t width = wf_str_adj_width(eng, saved_p, c->limit);
+        const uint32_t roff = (before_ro + width - 1u) & ~(width - 1u);
+        const uint32_t raw_room = eng->rodata_cap > roff + width ? eng->rodata_cap - roff - width : 0u;
+        const uint32_t room = raw_room & ~(width - 1u);
+        if (room != 0u)
+        {
+            const uint32_t ulen = wf_unescape_adj_str_cold(eng, &c->p, c->limit, eng->rodata + roff, room);
+            if (BUSTER_LIKELY(ulen < room))
+            {
+                const uint32_t total_len = ulen + width;
+                if (!eng->failed)
+                {
+                    memset(eng->rodata + roff + ulen, 0, width);
+                    eng->rodata_used = roff + total_len;
+                    const uint32_t idx = pool->count;
+                    pool->raw_off[idx] = roff;
+                    pool->raw_lw[idx] = wf_ro_str_encode_lw(total_len, width);
+                    pool->count = idx + 1u;
+                    c->str_keep = c->str_keep || (c->str_e != 0u && c->str_e != before_ro);
+                    c->str_s = c->str_e != 0u ? c->str_s : before_ro;
+                    c->str_e = eng->rodata_used;
+                }
+                else if (ulen != 0u)
+                {
+                    memset(eng->rodata + roff, 0, ulen);
+                }
+                off = roff;
+                *bytes = ulen;
+                if (out_width != NULL)
+                {
+                    *out_width = width;
+                }
+                handled = true;
+            }
+            else
+            {
+                if (ulen != 0u)
+                {
+                    memset(eng->rodata + roff, 0, ulen);
+                }
+                c->p = saved_p;
+            }
+        }
     }
-    else
+    if (!handled)
     {
-        wf_fail_cold(eng, "rodata buffer capacity exceeded");
+        const uint32_t before_ro = eng->rodata_used;
+        uint32_t width = 1u;
+        bool fresh = false;
+        off = wf_ro_str_emit_cold(eng, &c->p, c->limit, bytes, &width, &fresh);
+        if (fresh)
+        {
+            c->str_keep = c->str_keep || (c->str_e != 0u && c->str_e != before_ro);
+            c->str_s = c->str_e != 0u ? c->str_s : before_ro;
+            c->str_e = eng->rodata_used;
+        }
+        if (out_width != NULL)
+        {
+            *out_width = width;
+        }
     }
-    eng->rodata_used = off + *bytes + width;
-    c->str_e = eng->rodata_used;
     return off;
 }
 
@@ -1467,16 +1524,19 @@ static uint32_t wf_ce_put_string_cold(WfEngine* eng, WfCe* c, uint32_t width, ui
 BUSTER_WF_COLD
 static WfCeVal wf_ce_string_cold(WfEngine* eng, WfCe* c)
 {
-    const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
-    const uint32_t width = wf_str_adj_width(eng, c->p, c->limit);
-    bool u32 = false;
-    for (uint32_t q = c->p; q < c->limit && kinds[q] == WF_TOK_STR; q += 1u)
-    {
-        u32 = u32 || (width == 4u && eng->src[datas[q] - 1u] == 'U');
-    }
+    const uint32_t saved_p = c->p;
     uint32_t bytes = 0u;
-    const uint32_t off = wf_ce_put_string_cold(eng, c, width, &bytes);
+    uint32_t width = 1u;
+    const uint32_t off = wf_ce_put_string_cold(eng, c, &bytes, &width);
+    bool u32 = false;
+    if (width == 4u)
+    {
+        for (uint32_t q = saved_p; q < c->p; q += 1u)
+        {
+            u32 = u32 || eng->src[datas[q] - 1u] == 'U';
+        }
+    }
     const uint32_t element = width == 4u ? wf_ty_scalar(2u, u32) : (width == 2u ? wf_ty_scalar(1u, true) : wf_ty_scalar(0u, false));
     const WfType array = wf_type_of_word(wf_make_array_type_cold(eng, element, bytes / width + 1u));
     WfCeVal r = wf_ce_value(wf_const_object(BUSTER_WF_CE_SYM_RODATA, WF_BASE_STRING, (int64_t)off, array));
@@ -3048,7 +3108,7 @@ static bool wf_eval_global_scalar_cold(
         // Its address alone, without an array's type for it. A wide literal is an array of its code units, aligned to their width (#5345).
         uint32_t bytes = 0u;
         c.p = string;
-        const uint32_t off = wf_ce_put_string_cold(eng, &c, wf_str_adj_width(eng, string, limit), &bytes);
+        const uint32_t off = wf_ce_put_string_cold(eng, &c, &bytes, NULL);
         r.c = wf_const_object(BUSTER_WF_CE_SYM_RODATA, WF_BASE_STRING, (int64_t)off, wf_type_of_word(target_ty));
         c.p = end;
     }
