@@ -315,7 +315,7 @@ va_arg_without_parentheses|expected an expression after '__builtin_va_arg'||int 
 nondeterministic_undeclared|use of undeclared identifier 'nowhere'||typedef int V __attribute__((vector_size(16))); V f(V w) { return __builtin_nondeterministic_value((nowhere, w)); }
 label_table_undeclared|use of undeclared identifier 'two'||void* f(int i) { static void* const to[3] = { &&one, two, &&one }; one: return to[i]; }
 label_table_with_object|initializer element is not a compile-time constant: it reads an object||int two; void* f(int i) { static void* const to[2] = { &&one, two }; one: return to[i]; }
-static_string_with_operator|unexpected '+' after '"..."'||int f(void) { static char s[] = "e" + 1; return s[0]; }
+static_string_with_operator|an array needs an initializer list, a string literal or a compound literal of its own type as its initializer||int f(void) { static char s[] = "e" + 1; return s[0]; }
 inlined_struct_returns_pointer|a returned value's type is incompatible with the function's structure or vector type||typedef struct { char c[12]; } R; static inline __attribute__((always_inline)) R g(R* p) { return p; } int k(R* p) { return g(p).c[1]; }
 struct_returns_pointer|a returned value's type is incompatible with the function's structure or vector type||typedef struct { char c[12]; } R; R f(R* p) { return p; }
 atomic_type_and_more|this parenthesized declarator of a local variable is not supported||int f(void) { _Atomic(int x) t = 1; return t; }
@@ -344,8 +344,8 @@ extension_for_empty_nested|unexpected ';' after '__extension__'||int f(int i) { 
 extension_for_statement|unexpected 'return' after '__extension__'||int f(int i) { for (__extension__ return 1; i < 3; i++) { } return i; }
 va_end_without_arguments|expected an expression after '__builtin_va_end'||int f(int x) { return x * __builtin_va_end + 1; }
 fetch_add_without_arguments|a builtin without its arguments|cc accepts, #5564|int f(int x) { return x * __atomic_fetch_add + 1; }
-array_string_with_operator|unexpected '+' after '"..."'||int f(void) { char s[4] = "abc" + 1; return s[0]; }
-array_string_incremented|unexpected '++' after '"..."'||int f(void) { char s[] = "abc" ++; return s[0]; }
+array_string_with_operator|an array needs an initializer list, a string literal or a compound literal of its own type as its initializer||int f(void) { char s[4] = "abc" + 1; return s[0]; }
+array_string_incremented|an array needs an initializer list, a string literal or a compound literal of its own type as its initializer||int f(void) { char s[] = "abc" ++; return s[0]; }
 vector_function_name_cast|a vector converts only to and from a vector or an integer of its size||typedef long long M __attribute__((vector_size(16))); M g(int); M f(void) { return (M)g; }
 array_of_void|an array of elements of incomplete type||union U { double v; void e[2]; }; double f(union U* u) { return u->v; }
 declaration_of_known_function_with_value|a function's parameter has no known type||int g(int, int); int f(int x) { long g(x, 8); return 0; }
@@ -708,6 +708,42 @@ switch_i32_dup_from_i128_case|duplicate case value||int f(int v) { switch (v) { 
 asm_output_trailing_token|unexpected 't' after 't'||double f(double x) { double t = x; __asm__ ("pcmpeqd %0, %0" : "=x"(t t)); return t; }
 asm_input_trailing_token|unexpected 'x' after 'x'||double f(double x) { double t = 0.0; __asm__ ("andps %1, %0" : "+x"(t) : "x"(x x)); return t; }
 asm_empty_trailing_token|unexpected 'x' after 'x'||int f(int x) { __asm__ ("" : "+r"(x x)); return x; }
+# Statement expressions without a value and void values (#6785, #5564).
+stmt_expr_block_init|a void expression cannot be used as a value||int f(int v) { int x = ({ v; { } }); return x; }
+stmt_expr_decl_return|a void expression cannot be used as a value||int f(int v) { return ({ v; int k; }); }
+stmt_expr_if_return|a void expression cannot be used as a value||int f(int v) { return ({ if (v) v; }); }
+stmt_expr_if_else_return|a void expression cannot be used as a value||int f(int v) { return ({ if (v) v; else v; }); }
+stmt_expr_empty_return|a void expression cannot be used as a value||int f(int v) { return ({ }); }
+stmt_expr_semi_return|a void expression cannot be used as a value||int f(int v) { return ({ ; }); }
+stmt_expr_for_add|a void expression cannot be used as a value||int f(int v) { return 1 + ({ v; for (;;) break; }); }
+stmt_expr_void_call_return|a void expression cannot be used as a value||void k(void); int f(int v) { return ({ v; k(); }); }
+stmt_expr_nested_void_return|a void expression cannot be used as a value||int f(int v) { return ({ ({ v; }); { } }); }
+stmt_expr_typedef_decl_return|a void expression cannot be used as a value||int f(int v) { return ({ typedef int T; T k = v; }); }
+stmt_expr_label_empty_return|a void expression cannot be used as a value||int f(int v) { return ({ v; L: ; }); }
+stmt_expr_block_semi_return|a void expression cannot be used as a value||int f(int v) { return ({ v; { } ; }); }
+stmt_expr_struct_init|a void expression cannot be used as a value||struct S { int a; long b; }; struct S f(struct S s) { struct S t = ({ s; { } }); return t; }
+stmt_expr_struct_assign|a void expression cannot be used as a value||struct S { int a; long b; }; struct S f(struct S s) { struct S t = s; t = ({ s; int k = 1; }); return t; }
+stmt_expr_struct_return|a returned value's type is incompatible with the function's structure or vector type||struct S { int a; long b; }; struct S f(struct S s) { return ({ s; { } }); }
+stmt_expr_vec16_init|a void expression cannot be used as a value||typedef int V __attribute__((vector_size(16))); V f(V v) { V t = ({ v; { } }); return t; }
+stmt_expr_vec32_init|a void expression cannot be used as a value||typedef int V __attribute__((vector_size(32))); V f(V v) { V t = ({ v; { } }); return t; }
+stmt_expr_vec16_assign|a void expression cannot be used as a value||typedef int V __attribute__((vector_size(16))); V f(V v) { V t = v; t = ({ v; { } }); return t; }
+stmt_expr_ldouble_return|a void expression cannot be used as a value||long double f(long double v) { return ({ v; { } }); }
+stmt_expr_i128_return|a void expression cannot be used as a value||__int128 f(__int128 v) { return ({ v; { } }); }
+stmt_expr_complex_return|a void expression cannot be used as a value||_Complex double f(_Complex double v) { return ({ v; { } }); }
+stmt_expr_assign_int|a void expression cannot be used as a value||int f(int v) { int x = 0; x = ({ v; { } }); return x; }
+stmt_expr_assign_bf|a void expression cannot be used as a value||struct B { int a : 3; }; int f(struct B b) { b.a = ({ b.a; { } }); return b.a; }
+stmt_expr_init_array|a void expression cannot be used as a value||int f(int v) { int a[2] = { ({ v; { } }), 1 }; return a[0]; }
+stmt_expr_init_clit|a void expression cannot be used as a value||int f(int v) { return (int){ ({ v; { } }) }; }
+stmt_expr_call_arg|a void expression cannot be used as a value||int g(int x) { return x + 1; } int f(int v) { return g(({ v; { } })); }
+stmt_expr_call_vararg|a void expression cannot be used as a value||int g(int n, ...); int f(int v) { return g(1, ({ v; { } })); }
+stmt_expr_call_unproto|a void expression cannot be used as a value||int g(); int f(int v) { return g(({ v; { } })); }
+stmt_expr_call_complex|a void expression cannot be used as a value||int g(_Complex double z); int f(int v) { return g(({ v; { } })); }
+stmt_expr_call_callee|called object is not a function or function pointer||int f(int v) { return (({ v; { } }))(); }
+stmt_expr_switch|a void expression cannot be used as a value||int f(int v) { switch (({ v; { } })) { default: break; } return 0; }
+stmt_expr_inline_late|a void expression cannot be used as a value||static inline int h(int v) { return ({ v; { } }); } int f(int v) { return h(v); }
+stmt_expr_void_uses_ok|ok||void k(void); void f(int v) { ({ v; { } }); (void)({ v; int k1 = 1; }); ({ if (v) v; }), (void)0; v ? ({ }) : 1; return ({ v; { } }); }
+stmt_expr_void_types_ok|ok||int f(int v) { __typeof__(({ v; { } }))* p = 0; return (p == 0) + (int)sizeof(({ v; { } })) + _Generic(({ v; { } }), void: 10, default: 0); }
+stmt_expr_shadow_typedef_ok|ok||typedef int T; int f(int v) { return ({ int T = v + 1; T; }); }
 asm_valid_expr_operands|ok||int f(int x, int y) { __asm__ ("" : "+r"(x) : "r"(x + 1), "r"((x, y))); return x; }
 always_inline_arg_trailing_star|expected an expression after '*'||static inline __attribute__((always_inline)) int g(int x) { return x; } int f(int x) { return g(x *); }
 for_step_trailing_star|expected an expression after '*'||int f(int x) { for (;; x *) return 1; return 0; }
@@ -727,12 +763,15 @@ redecl_block_after_def|a parameter list without types is only allowed in a funct
 redecl_block_paren_name|a function's parameter has no known type||int g(int); int f(void) { int (g)(long, * long); return 0; }
 redecl_block_extern_bad|a function's parameter has type void||int g(int); int f(void) { extern int g(int, void); return 0; }
 redecl_block_after_bad_file|a function's parameter has no known type||int g(long, * long); int f(void) { int g(int); return 0; }
-redecl_file_bad_after_block|a function's parameter has type void||int f(int x) { extern int g(int); return x; } int g(int, void);
+redecl_block_typedef_after_bad_file|a function's parameter has no known type||typedef int F(int); int g(long, * long); int f(void) { F g; return 0; }
+redecl_block_vla_proto_ok|ok||int f(int n, int p[n]); int u(void) { extern int f(int, int *); return 1; }
+redecl_block_late_tag_ok|ok||int f(struct NewTag *p); union NewTag { int x; }; int u(void) { extern int f(); return (int)sizeof(union NewTag); }
 redecl_file_open_bad_def|a function's parameter has no known type||long* moved(); long* moved(long, * long); long f(long* p) { return *moved(p, 1); } long* moved(long* p, long n) { return p + n; }
 redecl_file_bad_then_def|a function's parameter has no known type||int g(long, * long); int g(int x) { return x; }
 redecl_file_bad_then_void|a function's parameter has no known type||int g(long, * long); int g(void);
 redecl_file_void_then_bad|a function's parameter has no known type||int g(void); int g(long, * long);
 redecl_file_def_then_bad|a function's parameter has no known type||int g(int x) { return x; } int g(long, * long);
+redecl_file_def_then_ident_param|a parameter list without types is only allowed in a function definition||int g(int (*cb)(int)) { return 0; } int (g)(x, y);
 redecl_file_bad_then_open|a function's parameter has no known type||int g(long, * long); int g();
 redecl_file_bad_then_grouped|a function's parameter has no known type||int g(long, * long); int (g)(int);
 redecl_file_bad_then_typedef_fn|a function's parameter has no known type||typedef int F(int); int g(long, * long); F g;
