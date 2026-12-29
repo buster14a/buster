@@ -2300,7 +2300,8 @@ static uint64_t wf_warp_directive_line(WfEngine* eng, uint64_t pos, uint64_t len
     while (more)
     {
         result = wf_warp_directive_text(eng, pos, len);
-        pos = BUSTER_UNLIKELY(wf_newline_maybe_escaped(eng->src, result)) ? wf_blank_splice_cold(eng, result) : 0u;
+        // A file that is one `#` has no two bytes before its end.
+        pos = BUSTER_UNLIKELY(result >= 2u && wf_newline_maybe_escaped(eng->src, result)) ? wf_blank_splice_cold(eng, result) : 0u;
         more = pos != 0u && pos < len;
     }
     return result;
