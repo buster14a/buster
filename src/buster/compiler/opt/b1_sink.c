@@ -5644,6 +5644,7 @@ static bool wf_sink_try_const_int(WfB1FnCtx* fc, uint32_t p, uint32_t limit, uin
         if (!ok)
         {
             const WfFailure was = wf_failure_now(eng);
+            const WfNames names = wf_names_now(eng);
             uint32_t next = p;
             const WfConst c = wf_eval_const_expr_named_cold(eng, p, item_end, &next);
             if (eng->failed == was.failed && wf_const_is_integer(&c) && next == item_end &&
@@ -5657,6 +5658,10 @@ static bool wf_sink_try_const_int(WfB1FnCtx* fc, uint32_t p, uint32_t limit, uin
                 }
             }
             wf_failure_take_back(eng, was);
+            if (!ok)
+            {
+                wf_names_take_back(eng, names);
+            }
         }
     }
     if (ok)

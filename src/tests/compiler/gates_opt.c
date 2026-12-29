@@ -315,6 +315,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "pointee_addr", 1u, "", 0u }, // `__real__` of a double
     { "pragma_in_body", 1u, "", 0u },
     { "prototypes", 4u, "", 0u },
+    { "read_again", 1u, "", 0u },
     { "return_bounds", 58u, "", 0u },
     { "sizeof_operand", 1u, "", 0u },
     { "stmt_expr_goto", 3u, "", 0u },

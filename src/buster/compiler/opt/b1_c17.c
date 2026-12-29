@@ -1395,7 +1395,7 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
 {
     WfEngine* const eng = fc->eng;
     const WfB1ModuleCtx* const mc = fc->mc;
-    const uint32_t undo = eng->undo_count;
+    const WfNames names = wf_names_now(eng);
     for (uint32_t p = init_s; p < init_e; p += 1u)
     {
         const uint32_t id = kinds[p] == WF_TOK_IDENT ? datas[p] : 0u;
@@ -1422,6 +1422,7 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
     eng->init_self_ty = wty;
     eng->init_self_off = st->off;
     eng->init_self_local = true;
+    const uint32_t own = eng->undo_count;
     uint32_t p = init_s;
     const uint32_t written = wf_init_global_mem_cold(eng, st->off, wty, &p, init_e);
     wf_expect(eng, p == init_e, p);
@@ -1429,7 +1430,13 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
     // A flexible array member's elements lie past the type's size.
     st->size = written > st->size ? written : st->size;
     eng->data_used = eng->data_used > st->off + st->size + 16u ? eng->data_used : st->off + st->size + 16u;
-    wf_bind_pop_to(eng, undo);
+    // What the initializer declares, the block goes on with. The names from here don't.
+    const bool declares = eng->undo_count != own || eng->tag_undo_count != names.tags;
+    wf_names_take_back(eng, names);
+    if (BUSTER_UNLIKELY(declares))
+    {
+        wf_declare_unread_size_cold(eng, init_s, init_e);
+    }
 }
 
 // Whether a string literal, all its adjacent pieces, in parentheses or not (#5940), is the whole value at P of a braced

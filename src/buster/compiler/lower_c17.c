@@ -4940,11 +4940,16 @@ BUSTER_WF_PRESERVE_COLD
 static bool wf_try_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e, int64_t* out_value)
 {
     const WfFailure was = wf_failure_now(eng);
+    const WfNames names = wf_names_now(eng);
     uint32_t next = s;
     bool typed = false;
     const WfConst value = wf_const_by_integers_cold(eng, s, e, &next, &typed);
     const bool result = eng->failed == was.failed && typed && wf_const_is_integer(&value) && next == e;
     wf_failure_take_back(eng, was);
+    if (!result)
+    {
+        wf_names_take_back(eng, names);
+    }
     *out_value = result ? (int64_t)value.integer : 0;
     return result;
 }

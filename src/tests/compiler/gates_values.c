@@ -665,6 +665,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "record_layout", true },
     { "redeclare", true },
     { "list_names", true },
+    { "read_again", true },
     { "request_align", false },
     { "returns_twice", true },
     { "return_bounds", false },

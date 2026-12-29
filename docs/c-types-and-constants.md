@@ -882,8 +882,10 @@ only then:
 - **A list with a size that isn't constant** is read twice, in place and at the function's entry, which computes the size
   (`wf_enter_vm_params_cold`). The body gets the names of the second reading, whose types its parameters have. The first one
   stops computing at `f()` in `f() + sizeof(struct S { ... })`, but `wf_declare_unread_size_cold` still declares what stands
-  behind it, for the parameters that follow. Text that is read once more for another reason forgets its names in between
-  (`wf_forget_names_cold`).
+  behind it, for the parameters that follow.
+- **Text that is read once more** forgets its names in between, in a function as well as in a list (`wf_names_take_back`):
+  `sizeof(struct S) + sizeof(struct S { int a; }) + 1.5` has two different `struct S`. Two readers of constants take turns,
+  and the static initializers of buster-opt are read with other bindings.
 - **A body or list that is read late** can meet a tag that the file gives another kind behind it. That is no error, and one
   in front of it is, as for text that is read in place. `wf_tag_is_later` tells them apart. A function that is queued or held
   back has the number of tags from before it (`tags_known`). For a stored prototype, the tag's value says how many prototypes

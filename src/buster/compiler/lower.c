@@ -2668,6 +2668,32 @@ static void wf_failure_take_back(WfEngine* eng, WfFailure was)
     }
 }
 
+// Where the logs of a function's names end, for one who may read the text behind once more. What the first reading declared would be in scope
+// in front of its declaration then: `sizeof(struct S) + sizeof(struct S { int a; })` has two of them.
+typedef struct WfNames WfNames;
+struct WfNames
+{
+    uint32_t binds;
+    uint32_t tags;
+};
+
+static inline WfNames wf_names_now(const WfEngine* eng)
+{
+    return (WfNames){
+        .binds = eng->undo_count,
+        .tags = eng->tag_undo_count,
+    };
+}
+
+// Forgets the names declared since WAS.
+static inline void wf_names_take_back(WfEngine* eng, WfNames was)
+{
+    if (BUSTER_UNLIKELY(eng->undo_count != was.binds || eng->tag_undo_count != was.tags))
+    {
+        wf_forget_names_cold(eng, was.binds, was.tags);
+    }
+}
+
 // A type in a builtin's signature.
 typedef enum WfBuiltinType : uint8_t
 {
@@ -4011,8 +4037,7 @@ static uint32_t wf_eval_array_bound_cold(WfEngine* eng, uint32_t p, uint32_t lim
 {
     const uint8_t* const kinds = eng->tile->kind;
     const WfFailure was = wf_failure_now(eng);
-    const uint32_t mark = eng->undo_count;
-    const uint32_t tag_mark = eng->tag_undo_count;
+    const WfNames names = wf_names_now(eng);
     uint32_t next = p;
     uint32_t result;
     const WfConst c = wf_const_read_cold(eng, p, limit, &next);
@@ -4045,13 +4070,11 @@ static uint32_t wf_eval_array_bound_cold(WfEngine* eng, uint32_t p, uint32_t lim
             // What isn't a constant is no error here, and the code that computes the size checks it.
             wf_failure_take_back(eng, was);
         }
+        // The size is read again, here or by the code that computes it.
+        wf_names_take_back(eng, names);
         if (!eng->vm_eval)
         {
-            wf_declare_unread_size_cold(eng, next, close);
-        }
-        else if (eng->undo_count != mark || eng->tag_undo_count != tag_mark)
-        {
-            wf_forget_names_cold(eng, mark, tag_mark);
+            wf_declare_unread_size_cold(eng, p, close);
         }
         result = wf_vla_count_cold(eng, p, close);
         next = close;
