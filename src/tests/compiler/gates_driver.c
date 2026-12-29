@@ -643,6 +643,61 @@ static void wf_dr_own_source_batches(WfFx* fx)
     }
 }
 
+// The macros of a header that an earlier file of the batch has read wait for their first use, and the tables keep room for them. A file's own
+// macros used it up once: from some number of them on, others of the header landed behind the tables, and their values were wrong or gone.
+static void wf_dr_waiting_macros(WfFx* fx)
+{
+    const uint32_t waits = 1000u;
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    wf_dr_fresh(fx, "own");
+    wf_dr_write(fx, "own/first.c", "#include \"many.h\"\nint first = W1;\n");
+    FILE* const header = fopen(wf_dr_at(fx, "own/many.h"), "w");
+    wf_fx_need(fx, header != NULL ? 0 : 1, "a header with many macros");
+    if (header != NULL)
+    {
+        fputs("#ifndef MANY\n#define MANY\n", header);
+        for (uint32_t i = 0u; i < waits; i += 1u)
+        {
+            fprintf(header, "#define W%u %u\n#define E%u (W%u + 1)\n", i, i * 3u + 1u, i, i);
+        }
+        fputs("#endif\n", header);
+        fclose(header);
+    }
+    // The room that is left depends on how the tables grew, so the number of own macros goes through a whole range.
+    for (uint32_t k = 0u; k < 3u * 27u; k += 1u)
+    {
+        const char* const driver = drivers[k % 3u];
+        const uint32_t own = 1422u + k / 3u * 14u;
+        FILE* const file = fopen(wf_dr_at(fx, "own/own.c"), "w");
+        wf_fx_need(fx, file != NULL ? 0 : 1, "a file with many macros");
+        if (file != NULL)
+        {
+            fputs("#include \"many.h\"\n", file);
+            for (uint32_t i = 0u; i < own; i += 1u)
+            {
+                fprintf(file, "#define D%u %u\n", i, i * 5u + 2u);
+            }
+            fputs("int w[] = { 0", file);
+            for (uint32_t i = 0u; i < waits; i += 1u)
+            {
+                fprintf(file, ", W%u, E%u", i, i);
+            }
+            fputs(" };\nint d[] = { 0", file);
+            for (uint32_t i = 0u; i < own; i += 1u)
+            {
+                fprintf(file, ", D%u", i);
+            }
+            fputs(" };\n", file);
+            fclose(file);
+            wf_dr_need(fx, "a file with many macros alone", driver, "own", "-c own.c -o alone.o");
+            wf_dr_need(fx, "the same behind another file", driver, "own", "-c first.c own.c");
+            wf_dr_same(fx, driver, "the object of a file with many macros", "own/alone.o", "own/own.o");
+        }
+    }
+}
+
 // A later input that is a link to the output of a unit before it (#6541). Without a link before it and without reading ahead, the
 // drivers ask who their inputs are once a file is there that isn't as long as what they are about to write over it.
 static void wf_dr_own_source_later(WfFx* fx)
@@ -1131,6 +1186,7 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_own_source(fx);
         wf_dr_own_source_mapped(fx);
         wf_dr_own_source_batches(fx);
+        wf_dr_waiting_macros(fx);
         wf_dr_own_source_later(fx);
         wf_dr_own_source_looks(fx);
         wf_dr_own_source_missed(fx);
