@@ -9790,6 +9790,10 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
                     result = wf_pack_or_emit_i64(eng, wf_val_type(b), val, scratch_reg);
                     done = true;
                 }
+                else if (bk == WF_SYM_TYPEDEF)
+                {
+                    wf_fail_no_operand_cold(eng, tok_i); // a type's name is no value
+                }
                 else if (bk == WF_SYM_GLOBAL_DATA || bk == WF_SYM_GLOBAL_RODATA || bk == WF_SYM_GLOBAL_BSS)
                 {
                     const uint32_t bty = wf_val_type(b);
@@ -16512,8 +16516,9 @@ static WfVal wf_expr_rare_atom_io_cold(WfEngine* eng)
         wf_fail_cold(eng, BUSTER_WF_NO_LABEL_NAME);
         res = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
     }
-    else if ((uint32_t)(k - WF_TOK_STR) > WF_TOK_FLOAT - WF_TOK_STR && k < WF_TOK_KW_SIZEOF)
+    else if ((uint32_t)(k - WF_TOK_STR) > WF_TOK_FLOAT - WF_TOK_STR && k < WF_TOK_KW_BUILTIN_VA_START)
     {
+        // The keywords that start an operand are read above.
         wf_fail_no_operand_cold(eng, p);
         np = p;
         res = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
@@ -22484,6 +22489,10 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 else
                 {
                     uint32_t cid = id;
+                    if (BUSTER_UNLIKELY(cur_s != s && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_TYPEDEF))
+                    {
+                        wf_fail_no_operand_cold(eng, cur_s); // a type's name is no value, but see below for the first token
+                    }
                     if (BUSTER_UNLIKELY(eng->has_overloads && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC &&
                                         (wf_bind_fn_is_overload(eng->binds[id]) || wf_ov_is_unavailable_cold(eng, id))))
                     {
@@ -22556,10 +22565,14 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
             }
             else
             {
-                // A type name comes here only when it can't be parsed, as `sizeof(int[p->n])` (#5560).
+                // A type name comes here only when it can't be parsed, as `sizeof(int[p->n])` (#5560), and then it is the first token.
                 if (BUSTER_UNLIKELY(!wf_can_start_type(eng, kinds[cur_s], datas[cur_s])))
                 {
                     wf_fail_untyped_cold(eng, "the type of an expression that is not evaluated is not known");
+                }
+                else if (cur_s != s)
+                {
+                    wf_fail_no_operand_cold(eng, cur_s);
                 }
                 x = wf_expr_value(int_type);
                 post_start = cur_s + 1u;
