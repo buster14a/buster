@@ -1991,7 +1991,9 @@ struct WfTestNames
     WfBind binds[BUSTER_WF_TEST_NAMES];
     uint64_t waiting[BUSTER_WF_TEST_NAMES]; // digest of a stored list, or the signature's arity and variadic bit
     uint64_t tags[BUSTER_WF_TEST_NAMES]; // tag binding, and the length and packing of an unparsed record
-    uint32_t words[BUSTER_WF_TEST_NAMES][BUSTER_WF_MAX_PARAMS];
+    // Store just the materialized words, in name order, for either kind of signature.
+    uint32_t words[BUSTER_WF_TEST_NAMES];
+    uint32_t ends[BUSTER_WF_TEST_NAMES];
     uint32_t syms[BUSTER_WF_TEST_NAMES];
     uint32_t codes[BUSTER_WF_TEST_NAMES]; // ident_ty_extra, and above it what link_log has
     uint32_t count;
@@ -2038,6 +2040,7 @@ static bool wf_test_names_take(const char* first, const char* second, uint32_t t
     {
         out->arrays = (out->arrays * 1099511628211u + eng.arr_info[i].elem_type) * 1099511628211u + eng.arr_info[i].elem_count + 1u;
     }
+    uint32_t used = 0u;
     for (uint32_t id = 1u; id < out->count; id += 1u)
     {
         const uint32_t proto = eng.fn_proto_idx[id];
@@ -2087,18 +2090,32 @@ static bool wf_test_names_take(const char* first, const char* second, uint32_t t
             // A deferred definition can get its call signature after a later
             // function pointer typedef. Compare all its words and binding bits
             // except the signature's slot number.
-            const uint32_t index = wf_bind_fn_call_sig(out->binds[id]);
-            if (index != 0u && index <= eng.fn_sig_count)
+            const WfBind binding = out->binds[id];
+            const bool plain = wf_bind_fn_has_plain_sig(binding);
+            const uint32_t index = plain ? wf_bind_fn_plain_off(binding) : wf_bind_fn_call_sig(binding);
+            if (plain || (index != 0u && index != BUSTER_WF_FUNC_OPEN_SIG))
             {
-                const WfFnSig* const sig = &eng.fn_sigs[index];
-                out->binds[id] ^= (uint64_t)index << 33;
-                out->waiting[id] = 1u + 2u * sig->nparams + wf_fn_sig_is_variadic(sig);
-                for (uint32_t i = 0u; i < sig->nparams; i += 1u)
+                if (!plain && index > eng.fn_sig_count)
                 {
-                    out->words[id][i] = wf_fn_sig_param_word(&eng, sig, i);
+                    wf_fail_cold(&eng, "missing function signature");
+                    break;
+                }
+                const WfFnSig* const sig = plain ? NULL : &eng.fn_sigs[index];
+                const uint32_t n = plain ? wf_bind_fn_plain_nparams(binding) : sig->nparams;
+                if (n > BUSTER_WF_TEST_NAMES - used || (plain && index + n > eng.fn_sig_ext_used))
+                {
+                    wf_fail_cold(&eng, "parameter words out of bounds");
+                    break;
+                }
+                out->binds[id] ^= (uint64_t)index << 33;
+                out->waiting[id] = 1u + 2u * n + (!plain && wf_fn_sig_is_variadic(sig));
+                for (uint32_t i = 0u; i < n; i += 1u)
+                {
+                    out->words[used++] = plain ? eng.fn_sig_ext_words[index + i] : wf_fn_sig_param_word(&eng, sig, i);
                 }
             }
         }
+        out->ends[id] = used;
     }
     eng.census = NULL;
     return ok && !eng.failed;
@@ -2156,6 +2173,7 @@ static bool wf_test_decl_phrase_parity(void)
         "int f12(int a, int b, int c, int d, int e, int f, int g); typedef d6 d11; typedef d4 d12;\n"
         "int f1_again(int); int f1_again(int a) { return a; } int f1_again(int);\n"
         "static d6 g10(d4, d6, ta*); static d6 g10(d4 a, d6 b, ta* c) { return a + b; }\n"
+        "static int g11(int*, int); static int g11(int* p, int a) { return *p + a; } int g12(int a) { return a; }\n"
         "typedef struct link link; struct link { link* next; ta* data; }; typedef union pair alias; union pair { tb* p; ta* q; };\n"
         "typedef struct item { alias value; link list; union { int i; double x; }; } item; struct leaf { int a; };\n"
         "typedef struct rather other; struct different { ta* a; }; struct rather { tb* b; };\n"
@@ -2190,9 +2208,12 @@ static bool wf_test_decl_phrase_parity(void)
                     ok = memcmp(&ordinary, &by_phrase, sizeof(ordinary)) == 0;
                     for (uint32_t id = 1u; !ok && id < ordinary.count; id += 1u)
                     {
+                        const uint32_t first = ordinary.ends[id - 1u];
+                        const size_t size = (ordinary.ends[id] - first) * sizeof(uint32_t);
                         if (ordinary.binds[id] != by_phrase.binds[id] || ordinary.codes[id] != by_phrase.codes[id] ||
                             ordinary.syms[id] != by_phrase.syms[id] || ordinary.waiting[id] != by_phrase.waiting[id] ||
-                            ordinary.tags[id] != by_phrase.tags[id] || memcmp(ordinary.words[id], by_phrase.words[id], sizeof(ordinary.words[id])) != 0)
+                            ordinary.tags[id] != by_phrase.tags[id] || ordinary.ends[id] != by_phrase.ends[id] ||
+                            memcmp(ordinary.words + first, by_phrase.words + first, size) != 0)
                         {
                             fprintf(stderr,
                                     "FAIL: wf_test_decl_phrase_parity: text %u, tile target %u, %.*s: binding %llx and %llx, codes %x and %x, "
@@ -2202,6 +2223,14 @@ static bool wf_test_decl_phrase_parity(void)
                                     by_phrase.codes[id], ordinary.syms[id], by_phrase.syms[id], (unsigned long long)ordinary.waiting[id],
                                     (unsigned long long)by_phrase.waiting[id], (unsigned long long)ordinary.tags[id],
                                     (unsigned long long)by_phrase.tags[id]);
+                            for (uint32_t w = first; w < ordinary.ends[id]; w += 1u)
+                            {
+                                if (ordinary.words[w] != by_phrase.words[w])
+                                {
+                                    fprintf(stderr, "  parameter %u: words %x and %x\n", w - first + 1u, ordinary.words[w], by_phrase.words[w]);
+                                    break;
+                                }
+                            }
                         }
                     }
                     if (!ok)
