@@ -2048,7 +2048,7 @@ static bool wf_test_names_take(const char* first, const char* second, uint32_t t
             for (uint32_t i = 0u; i < kept.tok_len; i += 1u)
             {
                 const uint8_t kind = tk[i];
-                const bool valued = kind >= WF_TOK_IDENT && kind <= WF_TOK_SPELL;
+                const bool valued = (kind >= WF_TOK_IDENT && kind <= WF_TOK_SPELL) || kind >= WF_TOK_KW_BASE;
                 sum = sum * 1099511628211u + kind + (valued ? (uint64_t)td[i] << 8 : 0u);
             }
             out->waiting[id] = sum;
@@ -2072,6 +2072,8 @@ static bool wf_test_decl_phrase_parity(void)
         "typedef struct s { long a[3]; } ta; typedef ta* tb;\n",
         "typedef _Bool ta; typedef double tb; union s;\n",
         "typedef int ta(int); typedef int (*tb)(void); struct s;\n",
+        // The unity heuristic counts these includes. The small tiles then keep short definitions and their lists together.
+        "#if 0\n#include \"a.c\"\n#include \"b.c\"\n#include \"c.c\"\n#endif\ntypedef int ta; typedef double tb; struct s;\n",
     };
     static const char decls[] =
         "extern ta* o1; extern const ta* o2; extern ta* const o3; extern const ta* const volatile o4; extern volatile ta* o5;\n"
@@ -2099,6 +2101,7 @@ static bool wf_test_decl_phrase_parity(void)
         "static inline int g5(int a, int b, int c, int d, int e, int f, int g) { return a + g; }\n"
         "static inline struct s* g6(struct s* a) { return a; } static inline struct s* g6b(struct s* a) { return a; }\n"
         "static inline int g7(int); static inline int g8(int a) { return a; }\n"
+        "static inline int g9(_Atomic(int)* a, int b) { return *a += b; }\n"
         "int f12(int a, int b, int c, int d, int e, int f, int g); typedef d6 d11; typedef d4 d12;\n"
         "int f1_again(int); int f1_again(int a) { return a; } int f1_again(int);\n";
     static const uint32_t targets[] = { 0u, 16u, 37u, 80u };

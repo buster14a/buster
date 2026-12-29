@@ -4357,6 +4357,19 @@ static void wf_vl_deferred_worklist(WfFx* fx)
     wf_dr_write(fx, "du_c.c", "/* unity part c */\n");
     wf_dr_write(fx, "dw_main.c", "#include <stdio.h>\nint dw_run(int seed);\nint dw_ext_lbl(int x) { return x * 17 - 3; }\n"
                                  "int main(void) { printf(\"%d %d\\n\", dw_run(1), dw_run(-4)); return 0; }\n");
+    // Both the short span and the longer packed body must preserve _Atomic, which shares a kind with auto.
+    wf_dr_write(fx, "dw_atomic.c",
+                "#include \"du_a.c\"\n#include \"du_b.c\"\n#include \"du_c.c\"\n"
+                "static inline int short_body(int v) { _Atomic(int) obj = v; return obj += 7; }\n"
+                "#define FOUR + v + v + v + v\n#define MANY FOUR FOUR FOUR FOUR FOUR FOUR FOUR FOUR\n"
+                "static inline int long_body(int v) { _Atomic(int) obj = v MANY MANY MANY MANY; return obj += 3; }\n"
+                "int dw_run(int seed) { return short_body(seed) + long_body(seed); }\n");
+    wf_vl_differential(fx, "deferred _Atomic", wf_dr_at(fx, "dw_atomic.c"), wf_dr_at(fx, "dw_main.c"), "-std=c17", "-no-pie", "140 -510\n");
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->out, fx->log, fx->cc, "-c", "-w", "-std=c17", "--tile-target", "256",
+                                        wf_dr_at(fx, "dw_atomic.c"), "-o", wf_dr_at(fx, "dw_tiled/atomic.o")), "deferred _Atomic multi-tile"))
+    {
+        wf_vl_same_object(fx, "deferred _Atomic multi-tile", wf_dr_at(fx, "d_wf.o"), wf_dr_at(fx, "dw_tiled/atomic.o"));
+    }
     for (uint32_t ci = 0u; ci < 3u; ci += 1u)
     {
         const uint32_t n = counts[ci];

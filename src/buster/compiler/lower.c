@@ -5167,13 +5167,14 @@ static inline __attribute__((always_inline)) void wf_lazy_structure_slice(WfTile
 }
 
 // The packed body store and both readers must agree on which token kinds carry values.
+// _Atomic and auto share a kind. Dropping its data changes the type of a local declaration.
 static inline uint64_t wf_inl_payload_mask(__m512i kinds)
 {
-    return _mm512_cmpge_epu8_mask(_mm512_sub_epi8(kinds, _mm512_set1_epi8(16)), _mm512_set1_epi8(126));
+    return _mm512_cmpge_epu8_mask(_mm512_sub_epi8(kinds, _mm512_set1_epi8(16)), _mm512_set1_epi8(126)) |
+           _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(WF_TOK_KW_AUTO));
 }
 
-// Only punctuation can lose its spelling in a parameter list. In particular _Atomic and auto
-// have the same kind and different values.
+// Only punctuation can lose its spelling in a parameter list.
 static inline uint64_t wf_inl_list_mask(__m512i kinds, uint32_t n)
 {
     const __m512i rel = _mm512_sub_epi8(kinds, _mm512_set1_epi8(WF_TOK_LPAREN));
