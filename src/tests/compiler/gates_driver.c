@@ -1228,6 +1228,36 @@ static void wf_dr_depfiles(WfFx* fx)
     }
 }
 
+// A header names a tag for the first time in a bound or an attribute, which declares it, and a later unit has another kind of tag with that name.
+// It is refused in a batch as it is alone, though it doesn't mention what the header declares.
+static void wf_dr_named_tags(WfFx* fx)
+{
+    static const char* const headers[] = {
+        "extern int x[sizeof(struct S*)];",
+        "extern int x __attribute__((aligned(sizeof(struct S*))));",
+        "__attribute__((aligned(sizeof(struct S*)))) extern int x;",
+        "extern int (*x)[sizeof(struct S*)], y;",
+    };
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[2] = { fx->cc, opt_driver };
+    for (uint32_t r = 0u; r < BUSTER_WF_FX_COUNT(headers); r += 1u)
+    {
+        wf_dr_fresh(fx, "tags");
+        wf_dr_writef(fx, "tags/h.h", "#ifndef H_H\n#define H_H\n%s\n#endif\n", headers[r]);
+        wf_dr_write(fx, "tags/a.c", "#include \"h.h\"\nint a;\n");
+        wf_dr_write(fx, "tags/b.c", "#include \"h.h\"\nunion S { int m; } b;\n");
+        wf_dr_write(fx, "tags/c.c", "#include \"h.h\"\nstruct S { int m; } c;\n");
+        wf_dr_refuse(fx, "", fx->clang, "", "-w -c tags/b.c -o tags/clang-b.o");
+        for (uint32_t d = 0u; d < 2u; d += 1u)
+        {
+            wf_dr_refuse(fx, "is the tag of another kind of type", drivers[d], "tags", "-w -c b.c -o alone.o");
+            wf_dr_refuse(fx, "is the tag of another kind of type", drivers[d], "tags", "-w -c a.c b.c");
+            wf_dr_need(fx, headers[r], drivers[d], "tags", "-w -c a.c c.c");
+        }
+    }
+}
+
 // A header with a condition whose macro call or name doesn't count (#5916), read by two units that define the macro otherwise. The
 // second unit has to take the header by its own definitions, whatever the batch keeps of the first's: refused where clang refuses
 // it, or with the object of a compile alone and clang's files in the depfile, q.h among them if a macro asks for it.
@@ -4357,6 +4387,7 @@ static void wf_dr_driver(WfFx* fx)
     {
         wf_dr_depfiles(fx);
         wf_dr_dead_conditions(fx);
+        wf_dr_named_tags(fx);
         wf_dr_depfile_names(fx);
         wf_dr_depfile_inplace(fx);
         wf_dr_depfile_probes(fx);
