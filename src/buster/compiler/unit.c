@@ -708,6 +708,7 @@ static void wf_engine_destroy(WfEngine* eng)
     {
         (void)munmap(eng->hdr_pool->map_raw, eng->hdr_pool->map_sz);
         eng->hdr_pool = NULL;
+        eng->dm = NULL; // its state lies there
     }
     if (eng->pp_exp_frames != NULL)
     {
@@ -775,6 +776,24 @@ static uint64_t wf_predef_cfg_hash_cold(const WfEngine* eng)
         h = (h ^ UINT64_C(0xfd)) * UINT64_C(0x100000001b3);
     }
     return h;
+}
+
+// The same, which a batch asks for once a unit. While the -D and -U lines are the same strings at the same places, their hash is too.
+static inline uint64_t wf_predef_cfg_hash(WfEngine* eng)
+{
+    uint64_t print = ((uint64_t)eng->cli_define_count << 32) | ((uint64_t)eng->cli_undef_count << 2) | (eng->pp_strict_ansi ? 3u : 1u);
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+    for (uint32_t i = 0u; i < eng->cli_define_count + eng->cli_undef_count; i += 1u)
+    {
+        const char* const line = i < eng->cli_define_count ? eng->cli_defines[i] : eng->cli_undefs[i - eng->cli_define_count];
+        print = (print ^ (uint64_t)(uintptr_t)line) * UINT64_C(0x9e3779b97f4a7c15);
+    }
+    if (BUSTER_WF_OPT || print != eng->predef_cfg_print)
+    {
+        eng->predef_cfg_hash = wf_predef_cfg_hash_cold(eng);
+        eng->predef_cfg_print = print;
+    }
+    return eng->predef_cfg_hash;
 }
 
 BUSTER_WF_COLD
@@ -942,7 +961,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->predef_snap = (WfPredefSnap*)(void*)wf_static_front_of(eng)->reserve.predef_snap;
     }
     const WfPredefSnap* const snap = eng->predef_snap;
-    const bool use_snap = snap != NULL && snap->valid && snap->cfg_hash == wf_predef_cfg_hash_cold(eng);
+    const bool use_snap = snap != NULL && snap->valid && snap->cfg_hash == wf_predef_cfg_hash(eng);
     const bool persist_idents = eng->batch_mode && eng->batch_ident_persist && use_snap && !wf_idents_full(eng);
     if (!persist_idents)
     {
@@ -1288,7 +1307,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->fn_sig_ext_used = 0u;
     eng->pp_if_depth = 0u;
     // No continuation frame survives a unit, even one that failed part way through a compositional replay.
-    memset(eng->inc_cont, 0, sizeof(eng->inc_cont));
+    memset(eng->inc_cont, 0, (size_t)(eng->inc_cont_top + 1u) * sizeof(eng->inc_cont[0]));
+    eng->inc_cont_top = 0u;
     eng->mop_count = 0u;
     eng->flush_gen = 0u;
     eng->expr_stk_top = 0u;
@@ -3835,6 +3855,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             WfTile* const ltile = eng->tile;
             uint32_t raw_end = 0u;
             uint32_t n = fill;
+            eng->dm_fill = fill;
             const uint32_t ps_lex = wf_perf_push(eng, WF_STG_LEX);
             const uint64_t t0 = timed ? wf_now_ns() : 0u;
             if (use_raw)
