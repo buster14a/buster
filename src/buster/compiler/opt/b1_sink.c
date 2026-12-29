@@ -666,7 +666,12 @@ static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id
     const uint32_t nl = (uint32_t)eng->ident_str_len[id];
     uint32_t p = p_io != NULL ? *p_io : 0u;
 
-    if (eng->binds[id] == 0u && wf_library_builtin_bind_cold(eng, id) != 0u)
+    if (id <= eng->ident_count && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_AUTO_SELF)
+    {
+        wf_b1_error(eng, "variable declared with 'auto' cannot appear in its own initializer");
+        iv = wf_b1_make_imm_i(0, wf_ty_scalar(2u, false));
+    }
+    else if (eng->binds[id] == 0u && wf_library_builtin_bind_cold(eng, id) != 0u)
     {
         fc->mc->ident_fn_cache[id < fc->mc->ident_cap ? id : 0u] = 0u; // from when the name had no meaning
         iv = wf_b1d_eval_ident_fast(fc, id);
@@ -6170,10 +6175,19 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
                 wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "local var cap exceeded");
                 break;
             }
-            if (BUSTER_LIKELY(v_id != 0u) && !ds->is_auto_infer)
+            const uint32_t auto_loc_mark = fc->loc_undo_count;
+            const uint32_t auto_eng_mark = eng->undo_count;
+            if (BUSTER_LIKELY(v_id != 0u))
             {
-                wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, d.code, v_oty, 0u);
-                wf_note_own_align(eng, own_code);
+                if (BUSTER_UNLIKELY(ds->is_auto_infer))
+                {
+                    wf_b1_loc_push(fc, v_id, wf_bind_sym(WF_SYM_AUTO_SELF, v_wty), 0u, UINT32_MAX, UINT32_MAX, v_wty, 0u, BUSTER_WF_B1_LOC_AUTO_SELF);
+                }
+                else
+                {
+                    wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, d.code, v_oty, 0u);
+                    wf_note_own_align(eng, own_code);
+                }
             }
             if (BUSTER_UNLIKELY(bound != 0u))
             {
@@ -6197,10 +6211,15 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
                     }
                 }
             }
-            if (BUSTER_UNLIKELY(ds->is_auto_infer && v_id != 0u) && wf_b1_ok(fc))
+            if (BUSTER_UNLIKELY(ds->is_auto_infer && v_id != 0u))
             {
-                wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, d.code, v_oty, 0u);
-                wf_note_own_align(eng, own_code);
+                wf_b1_loc_pop_to(fc, auto_loc_mark);
+                wf_bind_pop_to(eng, auto_eng_mark);
+                if (wf_b1_ok(fc))
+                {
+                    wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, d.code, v_oty, 0u);
+                    wf_note_own_align(eng, own_code);
+                }
             }
         }
 

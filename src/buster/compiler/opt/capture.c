@@ -4702,6 +4702,19 @@ static WfOptTypeId wf_opt_type_from_c23_auto_cold(WfEngine* eng, WfOptCtx* opt, 
         const uint8_t pk = sz == 0u ? WF_OPT_TY_SCHAR : (uns ? WF_OPT_TY_ULLONG : WF_OPT_TY_LLONG);
         fty = wf_opt_make_prim(opt, pk, 0u, 0u, 0u);
     }
+    else if ((t.word & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == BUSTER_WF_TY_STRUCT)
+    {
+        const uint32_t fresh = wf_ty_fresh(eng, t.word);
+        const uint32_t sid = (fresh & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+        if (sid != 0u && sid < opt->struct_meta_cap && opt->struct_meta[sid].opt_ty != 0u)
+        {
+            fty = opt->struct_meta[sid].opt_ty;
+        }
+        else
+        {
+            fty = wf_opt_type_from_wftype(eng, opt, fresh);
+        }
+    }
     else
     {
         fty = wf_opt_type_from_wftype(eng, opt, wf_ty_fresh(eng, t.word));

@@ -994,7 +994,8 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
             depth += 1u;
         }
         uint32_t ret_ty = 0u;
-        const bool returns_void = !item.is_function && wf_ty_fnptr_desc_get(fc->eng, under, &ret_ty) && ret_ty == wf_ty_void();
+        const bool returns_void = !item.is_function && (under & BUSTER_WF_TY_SIZE_MASK) == 3u &&
+                                  wf_ty_fnptr_desc_get(fc->eng, under, &ret_ty) && ret_ty == wf_ty_void();
         d->name_id = item.name_id;
         d->wf_ty = item.ty;
         d->code = item.code;
@@ -1914,6 +1915,10 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                     {
                         wf_fail_undeclared_cold(fc->eng, id, "use of undeclared identifier");
                     }
+                    else if (wf_bind_sym_kind(b) == WF_SYM_AUTO_SELF)
+                    {
+                        wf_b1_error(fc->eng, "variable declared with 'auto' cannot appear in its own initializer");
+                    }
                     wty = wf_val_type(b);
                     // The type word of `int a[]` is that of `int a[0]`.
                     if (BUSTER_UNLIKELY((wty & BUSTER_WF_TY_ARRAY) != 0u && wf_opt_changes_later(fc->eng, id) && wf_type_byte_size(fc->eng, wty) == 0u))
@@ -1947,6 +1952,10 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                     if (b == 0u)
                     {
                         wf_fail_undeclared_cold(fc->eng, id, "use of undeclared identifier");
+                    }
+                    else if (wf_bind_sym_kind(b) == WF_SYM_AUTO_SELF)
+                    {
+                        wf_b1_error(fc->eng, "variable declared with 'auto' cannot appear in its own initializer");
                     }
                     wty = wf_val_type(b);
                 }

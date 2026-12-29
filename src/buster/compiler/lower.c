@@ -20487,37 +20487,166 @@ static bool wf_c23_auto_has_local_td_cold(const uint32_t* ids, uint32_t n, uint3
     return found;
 }
 
-// End token (exclusive) of the statement starting at `st` within `[st, init_e)`, used to bound `for (T x = ...)` scope.
+// Iterative end token (exclusive) of the statement starting at `st` within `[st, init_e)`, used to bound
+// `for (T x = ...)` scope without recursion (#6763).
 BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_c23_auto_stmt_end_cold(const WfTile* tile, uint32_t st, uint32_t init_e)
+static uint32_t wf_c23_auto_stmt_end_cold(const uint8_t* kinds, uint32_t st, uint32_t init_e)
 {
-    const uint8_t* const kinds = tile->kind;
-    const uint8_t* const bdepths = tile->brace_depth;
-    const uint8_t* const pdepths = tile->paren_depth;
-    uint32_t end = init_e;
+    uint32_t q = st;
     if (st < init_e)
     {
-        if (kinds[st] == WF_TOK_LBRACE)
+        // Pending non-tail statement suffixes: 1 = optional `else`, 2 = `do ... while (...);`.
+        uint8_t expect[128];
+        uint32_t sp = 0u;
+        bool done = false;
+        while (!done && q < init_e)
         {
-            end = wf_group_end(kinds, st, init_e);
-        }
-        else
-        {
-            const uint8_t sbd = bdepths[st];
-            const uint8_t spd = pdepths[st];
-            uint32_t fe = st;
-            while (fe < init_e && !(kinds[fe] == WF_TOK_SEMI && bdepths[fe] == sbd && pdepths[fe] == spd))
+            while (q < init_e)
             {
-                fe += 1u;
+                const uint8_t k = kinds[q];
+                if (k == WF_TOK_KW_EXTENSION)
+                {
+                    q += 1u;
+                }
+                else if (k == WF_TOK_KW_ATTRIBUTE && q + 1u < init_e && kinds[q + 1u] == WF_TOK_LPAREN)
+                {
+                    q = wf_group_end(kinds, q + 1u, init_e);
+                }
+                else if ((k == WF_TOK_IDENT || k == WF_TOK_KW_DEFAULT) && q + 1u < init_e && kinds[q + 1u] == WF_TOK_COLON)
+                {
+                    q += 2u;
+                }
+                else if (k == WF_TOK_KW_CASE)
+                {
+                    q += 1u;
+                    uint32_t qm = 0u;
+                    while (q < init_e)
+                    {
+                        const uint8_t ck = kinds[q];
+                        if (ck == WF_TOK_LPAREN || ck == WF_TOK_LBRACKET || ck == WF_TOK_LBRACE)
+                        {
+                            q = wf_group_end(kinds, q, init_e);
+                        }
+                        else if (ck == WF_TOK_RBRACE)
+                        {
+                            break;
+                        }
+                        else if (ck == WF_TOK_QUESTION)
+                        {
+                            qm += 1u;
+                            q += 1u;
+                        }
+                        else if (ck == WF_TOK_COLON)
+                        {
+                            q += 1u;
+                            if (qm == 0u)
+                            {
+                                break;
+                            }
+                            qm -= 1u;
+                        }
+                        else
+                        {
+                            q += 1u;
+                        }
+                    }
+                }
+                else
+                {
+                    break;
+                }
             }
-            end = fe < init_e ? fe + 1u : init_e;
-            if (end < init_e && kinds[end] == WF_TOK_KW_ELSE)
+            if (q >= init_e)
             {
-                end = wf_c23_auto_stmt_end_cold(tile, end + 1u, init_e);
+                break;
             }
+            const uint8_t hk = kinds[q];
+            if ((hk == WF_TOK_KW_WHILE || hk == WF_TOK_KW_FOR || hk == WF_TOK_KW_SWITCH) &&
+                q + 1u < init_e && kinds[q + 1u] == WF_TOK_LPAREN)
+            {
+                q = wf_group_end(kinds, q + 1u, init_e);
+                continue;
+            }
+            if (hk == WF_TOK_KW_IF && q + 1u < init_e && kinds[q + 1u] == WF_TOK_LPAREN)
+            {
+                q = wf_group_end(kinds, q + 1u, init_e);
+                if (sp < (uint32_t)(sizeof(expect) / sizeof(expect[0])))
+                {
+                    expect[sp++] = 1u;
+                    continue;
+                }
+                q = st;
+                done = true;
+                continue;
+            }
+            if (hk == WF_TOK_KW_DO)
+            {
+                q += 1u;
+                if (sp < (uint32_t)(sizeof(expect) / sizeof(expect[0])))
+                {
+                    expect[sp++] = 2u;
+                    continue;
+                }
+                q = st;
+                done = true;
+                continue;
+            }
+            if (hk == WF_TOK_LBRACE)
+            {
+                q = wf_group_end(kinds, q, init_e);
+            }
+            else
+            {
+                while (q < init_e)
+                {
+                    const uint8_t lk = kinds[q];
+                    if (lk == WF_TOK_LPAREN || lk == WF_TOK_LBRACKET || lk == WF_TOK_LBRACE)
+                    {
+                        q = wf_group_end(kinds, q, init_e);
+                    }
+                    else if (lk == WF_TOK_RBRACE)
+                    {
+                        break;
+                    }
+                    else
+                    {
+                        q += 1u;
+                        if (lk == WF_TOK_SEMI)
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+            bool resume = false;
+            while (sp > 0u && !resume)
+            {
+                sp -= 1u;
+                if (expect[sp] == 2u)
+                {
+                    if (q < init_e && kinds[q] == WF_TOK_KW_WHILE)
+                    {
+                        q += 1u;
+                        if (q < init_e && kinds[q] == WF_TOK_LPAREN)
+                        {
+                            q = wf_group_end(kinds, q, init_e);
+                        }
+                        if (q < init_e && kinds[q] == WF_TOK_SEMI)
+                        {
+                            q += 1u;
+                        }
+                    }
+                }
+                else if (q < init_e && kinds[q] == WF_TOK_KW_ELSE)
+                {
+                    q += 1u;
+                    resume = true;
+                }
+            }
+            done = !resume;
         }
     }
-    return end;
+    return q;
 }
 
 // Checks a C23 `auto` initializer `[init_s, init_e)` for:
@@ -20573,10 +20702,12 @@ static void wf_c23_auto_check_init_cold(WfEngine* eng, uint32_t name_id, uint32_
         uint32_t local_td_n = 0u;
         uint32_t shadow_bd = 0u;
         uint32_t shadow_end = UINT32_MAX;
-        uint32_t shadow_at = UINT32_MAX;
-        uint32_t shadow_at_bd = 0u;
-        uint32_t shadow_at_end = UINT32_MAX;
-        uint32_t skip_decl_tok = UINT32_MAX;
+        uint32_t pend_at[32];
+        uint32_t pend_end[32];
+        uint8_t pend_bd[32];
+        uint32_t pend_n = 0u;
+        uint32_t skip_tok[16];
+        uint32_t skip_n = 0u;
         uint32_t offsetof_member = UINT32_MAX;
         for (uint32_t i = init_s; i < init_e && !eng->failed; i += 1u)
         {
@@ -20597,12 +20728,18 @@ static void wf_c23_auto_check_init_cold(WfEngine* eng, uint32_t name_id, uint32_
                 shadow_bd = 0u;
                 shadow_end = UINT32_MAX;
             }
-            if (i == shadow_at)
+            while (pend_n > 0u && i >= pend_at[pend_n - 1u])
             {
-                shadow_bd = shadow_at_bd;
-                shadow_end = shadow_at_end;
-                shadow_at = UINT32_MAX;
-                shadow_at_end = UINT32_MAX;
+                pend_n -= 1u;
+                if (shadow_bd == 0u)
+                {
+                    shadow_bd = pend_bd[pend_n];
+                    shadow_end = pend_end[pend_n];
+                }
+            }
+            while (skip_n > 0u && skip_tok[skip_n - 1u] < i)
+            {
+                skip_n -= 1u;
             }
             if (k == WF_TOK_KW_ATTRIBUTE && i + 1u < init_e && kinds[i + 1u] == WF_TOK_LPAREN)
             {
@@ -20649,7 +20786,8 @@ static void wf_c23_auto_check_init_cold(WfEngine* eng, uint32_t name_id, uint32_
                 }
             }
             // Inner statement-expression / `for`-header declaration: track local typedefs and `name_id` shadowing.
-            const bool after_stmt = i > init_s && (kinds[i - 1u] == WF_TOK_LBRACE || kinds[i - 1u] == WF_TOK_SEMI || kinds[i - 1u] == WF_TOK_COLON);
+            const bool after_stmt = i > init_s && (kinds[i - 1u] == WF_TOK_LBRACE || kinds[i - 1u] == WF_TOK_RBRACE ||
+                                                   kinds[i - 1u] == WF_TOK_SEMI || kinds[i - 1u] == WF_TOK_COLON);
             const bool in_for_hdr = i >= init_s + 2u && kinds[i - 1u] == WF_TOK_LPAREN && kinds[i - 2u] == WF_TOK_KW_FOR;
             const bool starts_decl = wf_can_start_type(eng, k, datas[i]) ||
                                      (k == WF_TOK_IDENT && wf_c23_auto_has_local_td_cold(local_td_id, local_td_n, datas[i]));
@@ -20712,11 +20850,22 @@ static void wf_c23_auto_check_init_cold(WfEngine* eng, uint32_t name_id, uint32_
                 }
                 while (s < init_e && !(kinds[s] == WF_TOK_SEMI && bdepths[s] == sbd && tile->paren_depth[s] == spd))
                 {
-                    while (s < init_e && (kinds[s] == WF_TOK_STAR || kinds[s] == WF_TOK_LPAREN ||
-                                          kinds[s] == WF_TOK_KW_CONST || kinds[s] == WF_TOK_KW_VOLATILE ||
-                                          kinds[s] == WF_TOK_KW_RESTRICT))
+                    while (s < init_e)
                     {
-                        s += 1u;
+                        const uint8_t dk = kinds[s];
+                        if (dk == WF_TOK_STAR || dk == WF_TOK_LPAREN || dk == WF_TOK_KW_CONST ||
+                            dk == WF_TOK_KW_VOLATILE || dk == WF_TOK_KW_RESTRICT || wf_tok_is_atomic_kw(dk, datas[s]))
+                        {
+                            s += 1u;
+                        }
+                        else if (dk == WF_TOK_KW_ATTRIBUTE && s + 1u < init_e && kinds[s + 1u] == WF_TOK_LPAREN)
+                        {
+                            s = wf_group_end(kinds, s + 1u, init_e);
+                        }
+                        else
+                        {
+                            break;
+                        }
                     }
                     if (s < init_e && kinds[s] == WF_TOK_IDENT)
                     {
@@ -20728,7 +20877,8 @@ static void wf_c23_auto_check_init_cold(WfEngine* eng, uint32_t name_id, uint32_
                         }
                         if (datas[s] == name_id && shadow_bd == 0u)
                         {
-                            const uint32_t for_end = in_for_hdr ? wf_c23_auto_stmt_end_cold(tile, wf_group_end(kinds, i - 1u, init_e), init_e) : UINT32_MAX;
+                            const uint32_t for_end = in_for_hdr ? wf_c23_auto_stmt_end_cold(kinds, wf_group_end(kinds, i - 1u, init_e), init_e) : UINT32_MAX;
+                            uint32_t act_at = s;
                             if (inner_auto && !inner_type)
                             {
                                 uint32_t semi = s + 1u;
@@ -20736,16 +20886,33 @@ static void wf_c23_auto_check_init_cold(WfEngine* eng, uint32_t name_id, uint32_
                                 {
                                     semi += 1u;
                                 }
-                                skip_decl_tok = s;
-                                shadow_at = semi;
-                                shadow_at_bd = sbd;
-                                shadow_at_end = for_end;
+                                act_at = semi;
+                                if (skip_n < (uint32_t)(sizeof(skip_tok) / sizeof(skip_tok[0])))
+                                {
+                                    uint32_t ins = skip_n;
+                                    while (ins > 0u && skip_tok[ins - 1u] < s)
+                                    {
+                                        skip_tok[ins] = skip_tok[ins - 1u];
+                                        ins -= 1u;
+                                    }
+                                    skip_tok[ins] = s;
+                                    skip_n += 1u;
+                                }
                             }
-                            else
+                            if (pend_n < (uint32_t)(sizeof(pend_at) / sizeof(pend_at[0])))
                             {
-                                shadow_at = s;
-                                shadow_at_bd = sbd;
-                                shadow_at_end = for_end;
+                                uint32_t ins = pend_n;
+                                while (ins > 0u && pend_at[ins - 1u] < act_at)
+                                {
+                                    pend_at[ins] = pend_at[ins - 1u];
+                                    pend_end[ins] = pend_end[ins - 1u];
+                                    pend_bd[ins] = pend_bd[ins - 1u];
+                                    ins -= 1u;
+                                }
+                                pend_at[ins] = act_at;
+                                pend_end[ins] = for_end;
+                                pend_bd[ins] = sbd;
+                                pend_n += 1u;
                             }
                             if (!inner_typedef)
                             {
@@ -20764,15 +20931,16 @@ static void wf_c23_auto_check_init_cold(WfEngine* eng, uint32_t name_id, uint32_
                     }
                 }
             }
-            if (has_name && shadow_bd == 0u && k == WF_TOK_IDENT && datas[i] == name_id && i != skip_decl_tok)
+            const bool is_skip_decl = skip_n > 0u && skip_tok[skip_n - 1u] == i;
+            if (has_name && shadow_bd == 0u && k == WF_TOK_IDENT && datas[i] == name_id && !is_skip_decl)
             {
                 const bool is_member = i > init_s && (kinds[i - 1u] == WF_TOK_DOT || kinds[i - 1u] == WF_TOK_ARROW);
                 const bool is_tag = i > init_s && (kinds[i - 1u] == WF_TOK_KW_STRUCT || kinds[i - 1u] == WF_TOK_KW_UNION ||
                                                    kinds[i - 1u] == WF_TOK_KW_ENUM);
                 const bool is_label_ref = i > init_s && (kinds[i - 1u] == WF_TOK_KW_GOTO || kinds[i - 1u] == WF_TOK_LAND);
                 const bool is_label_def = bdepths[i] > decl_bd && i + 1u < init_e && kinds[i + 1u] == WF_TOK_COLON &&
-                                          i > init_s && (kinds[i - 1u] == WF_TOK_LBRACE || kinds[i - 1u] == WF_TOK_SEMI ||
-                                                         kinds[i - 1u] == WF_TOK_COLON);
+                                          i > init_s && (kinds[i - 1u] == WF_TOK_LBRACE || kinds[i - 1u] == WF_TOK_RBRACE ||
+                                                         kinds[i - 1u] == WF_TOK_SEMI || kinds[i - 1u] == WF_TOK_COLON);
                 if (!is_member && !is_tag && !is_label_ref && !is_label_def && i != offsetof_member &&
                     !wf_c23_auto_is_param_name_cold(eng, init_s, init_e, i))
                 {
@@ -20951,6 +21119,150 @@ static WfType wf_deduce_c23_auto_cold(
         }
     }
     return type;
+}
+
+// Whether T (unwrapping `_Atomic` pointers and outer pointer/array layers) derives from a variably modified array;
+// with UNKNOWN, one whose runtime extent has not yet been bound to a frame slot (#6763).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_c23_auto_vm_varies_cold(const WfEngine* eng, uint32_t t, bool unknown)
+{
+    bool varies = false;
+    for (uint32_t step = 0u; step < 16u && !varies; step += 1u)
+    {
+        t = wf_ty_unatomic(eng, t);
+        if (wf_ty_varies_cold(eng, t, unknown))
+        {
+            varies = true;
+        }
+        else if ((t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != 0u && !wf_ty_is_fnptr(t) && !wf_ty_is_void_pointer(t))
+        {
+            t = wf_ty_deref_ext(eng, t);
+        }
+        else
+        {
+            break;
+        }
+    }
+    return varies;
+}
+
+// Rebuilds a C23 `auto`-deduced VM pointer type (both `.word` and `.code` rows) using the live runtime VLA slots
+// computed in ITY while preserving outer/inner qualifiers, alignment rows, `_Atomic`, and leaf type rows (#6763).
+BUSTER_WF_PRESERVE_COLD
+static WfType wf_c23_auto_rebind_vm_cold(WfEngine* eng, WfType declared, uint32_t ity)
+{
+    WfType result = declared;
+    const uint32_t live_root = wf_type_value(eng, wf_type_of_word(ity)).word;
+    if (!wf_c23_auto_vm_varies_cold(eng, live_root, true) && wf_c23_auto_vm_varies_cold(eng, live_root, false))
+    {
+        uint8_t kind[16];
+        uint8_t atomic[16];
+        WfTypeCode quals[16];
+        uint32_t align[16];
+        uint32_t live_arr[16];
+        uint32_t depth = 0u;
+        WfType dt = declared;
+        uint32_t lw = live_root;
+        bool ok = true;
+        while (depth < 16u)
+        {
+            const bool is_arr = wf_type_is_array(dt);
+            const WfTypeCode q = is_arr ? 0u : wf_type_own_quals(eng, dt.code);
+            WfType cur = is_arr ? dt : wf_type_plain(eng, dt);
+            uint32_t al = 0u;
+            bool at = false;
+            while (!is_arr && (cur.code & BUSTER_WF_TYPE_ROW) != 0u)
+            {
+                const WfTypeRowKind rk = wf_type_kind(eng, cur);
+                if (rk == WF_ROW_ALIGNED)
+                {
+                    al = wf_type_row_of(eng, cur.code)->number;
+                    cur = wf_type_row_part(eng, wf_type_row_of(eng, cur.code));
+                }
+                else if (rk == WF_ROW_ATOMIC)
+                {
+                    at = true;
+                    cur = wf_type_row_part(eng, wf_type_row_of(eng, cur.code));
+                }
+                else
+                {
+                    break;
+                }
+            }
+            if (!is_arr && wf_ty_is_atomic_pointer(cur.word))
+            {
+                at = true;
+                cur.word = wf_ty_unatomic(eng, cur.word);
+            }
+            const uint32_t lw_un = wf_ty_unatomic(eng, lw);
+            if (!is_arr && wf_type_is_pointer(cur) && !wf_ty_is_fnptr(cur.word) && !wf_ty_is_void_pointer(cur.word))
+            {
+                if ((lw_un & BUSTER_WF_TY_PTR_MASK) == 0u || (lw_un & BUSTER_WF_TY_ARRAY) != 0u)
+                {
+                    ok = false;
+                    break;
+                }
+                kind[depth] = 1u;
+                quals[depth] = q;
+                align[depth] = al;
+                atomic[depth] = at ? 1u : 0u;
+                live_arr[depth] = 0u;
+                depth += 1u;
+                dt = wf_type_target(eng, cur);
+                lw = wf_ty_deref_ext(eng, lw_un);
+            }
+            else if (is_arr)
+            {
+                if ((lw_un & BUSTER_WF_TY_ARRAY) == 0u)
+                {
+                    ok = false;
+                    break;
+                }
+                kind[depth] = 2u;
+                quals[depth] = 0u;
+                align[depth] = 0u;
+                atomic[depth] = 0u;
+                live_arr[depth] = lw_un;
+                depth += 1u;
+                dt = wf_type_element(eng, cur);
+                lw = wf_ty_deref_ext(eng, lw_un);
+            }
+            else
+            {
+                break;
+            }
+        }
+        if (ok && depth > 0u)
+        {
+            WfType rebuilt = dt;
+            for (uint32_t d = depth; d > 0u; d -= 1u)
+            {
+                const uint32_t idx = d - 1u;
+                if (kind[idx] == 2u)
+                {
+                    rebuilt = wf_type_array_with(eng, rebuilt, live_arr[idx]);
+                }
+                else
+                {
+                    rebuilt = wf_type_pointer_to(eng, rebuilt);
+                    if (atomic[idx] != 0u)
+                    {
+                        rebuilt = wf_type_atomic_of(eng, rebuilt);
+                    }
+                    if (align[idx] != 0u)
+                    {
+                        rebuilt = wf_type_aligned_to(eng, rebuilt, align[idx], rebuilt.word);
+                    }
+                    if (quals[idx] != 0u)
+                    {
+                        rebuilt = wf_type_qualify(eng, rebuilt, quals[idx]);
+                    }
+                }
+            }
+            result = rebuilt;
+        }
+    }
+    return result;
 }
 
 // AVX-512 element-end scanner for local initializers: stops at the first `,` at (base_bd, base_pd) or enclosing `}` at base_bd - 1.
@@ -28866,7 +29178,8 @@ static uint32_t wf_lower_local_decl_loop_cold(
                                           ? "the cleanup attribute applies only to automatic local variables"
                                           : "the cleanup attribute in a for-loop initializer or statement expression is not supported");
                 }
-                if (BUSTER_UNLIKELY((var_ty & (BUSTER_WF_TY_COMPLEX_ARR | BUSTER_WF_TY_ARRAY)) != 0u && wf_ty_varies_cold(eng, var_ty, false)))
+                const uint32_t unat_ty = wf_ty_unatomic(eng, var_ty);
+                if (BUSTER_UNLIKELY((unat_ty & (BUSTER_WF_TY_COMPLEX_ARR | BUSTER_WF_TY_ARRAY)) != 0u && wf_ty_varies_cold(eng, unat_ty, false)))
                 {
                     if (is_extern)
                     {
@@ -29209,14 +29522,11 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         {
                             WfVal iv = wf_lower_expr_slice(eng, es, p, preg);
                             const uint32_t ity = wf_val_type(iv);
-                            if (BUSTER_UNLIKELY(is_auto_infer && wf_ty_varies_cold(eng, var_ty, true)))
+                            if (BUSTER_UNLIKELY(is_auto_infer && wf_c23_auto_vm_varies_cold(eng, var_ty, true)))
                             {
-                                const uint32_t live_ty = wf_type_value(eng, wf_type_of_word(ity)).word;
-                                if (!wf_ty_varies_cold(eng, live_ty, true) && wf_ty_varies_cold(eng, live_ty, false))
-                                {
-                                    declared.word = live_ty;
-                                    final_bind = wf_bind_local_reg(preg, live_ty);
-                                }
+                                declared = wf_c23_auto_rebind_vm_cold(eng, declared, ity);
+                                var_ty = declared.word;
+                                final_bind = wf_bind_local_reg(preg, var_ty);
                             }
                             if (wf_ty_is_float(var_ty) || wf_ty_is_float(ity) || wf_ty_is_ldouble(ity) || wf_ty_is_bool(var_ty) || wf_ty_is_i128(ity) ||
                                 (wf_ty_size_log2(var_ty) == 3u && wf_ty_size_log2(ity) < 3u) ||
@@ -29234,14 +29544,11 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         {
                             WfVal iv = wf_lower_expr_slice(eng, es, p, WF_REG_RAX);
                             const uint32_t ity = wf_val_type(iv);
-                            if (BUSTER_UNLIKELY(is_auto_infer && wf_ty_varies_cold(eng, var_ty, true)))
+                            if (BUSTER_UNLIKELY(is_auto_infer && wf_c23_auto_vm_varies_cold(eng, var_ty, true)))
                             {
-                                const uint32_t live_ty = wf_type_value(eng, wf_type_of_word(ity)).word;
-                                if (!wf_ty_varies_cold(eng, live_ty, true) && wf_ty_varies_cold(eng, live_ty, false))
-                                {
-                                    declared.word = live_ty;
-                                    final_bind = wf_bind_local_stack(slot_off, live_ty);
-                                }
+                                declared = wf_c23_auto_rebind_vm_cold(eng, declared, ity);
+                                var_ty = declared.word;
+                                final_bind = wf_bind_local_stack(slot_off, var_ty);
                             }
                             if (wf_ty_is_float(var_ty) || wf_ty_is_float(ity) || wf_ty_is_ldouble(ity) || wf_ty_is_bool(var_ty) || wf_ty_is_i128(ity) ||
                                 (wf_ty_size_log2(var_ty) == 3u && wf_ty_size_log2(ity) < 3u) ||
@@ -29259,6 +29566,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 if (BUSTER_UNLIKELY(is_auto_infer))
                 {
                     eng->binds[vid] = final_bind;
+                    wf_set_ty_extra(eng, vid, declared.code);
                     wf_note_const_local(eng, vid, declared, const_init_s, stmt_semi);
                 }
                 if (BUSTER_UNLIKELY(cleanup_fn != 0u))

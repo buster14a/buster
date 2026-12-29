@@ -1404,6 +1404,8 @@ static void wf_dr_c23_auto(WfFx* fx)
           "}\n"
           "int get(void) { return run_vla(3); }\n" },
         { "auto_vla_eval.c",
+          "typedef int AlignedInt __attribute__((aligned(16)));\n"
+          "enum AutoVmE { AVME0 = 1 };\n"
           "static int t_cast(int n) { int k = 0; auto p = (int (*)[++k + n])0; (void)p; return k; }\n"
           "static int t_land(int n) { int k = 0; auto x = 0 && (int (*)[++k + n])0; (void)x; return k; }\n"
           "static int t_lor(int n) { int k = 0; auto x = 1 || (int (*)[++k + n])0; (void)x; return k; }\n"
@@ -1411,11 +1413,44 @@ static void wf_dr_c23_auto(WfFx* fx)
           "static int t_tern_t(int n) { int k = 0; auto p = 1 ? (int (*)[n])0 : (int (*)[++k + n])0; (void)p; return k; }\n"
           "static int t_extent(int n) { int buf[8]; int k = 0; auto p = (int (*)[++k + n])buf; int sz = (int)sizeof(*p); return k * 100 + sz; }\n"
           "static int t_vla2d(int n) { int a[n][n + 1]; auto p = a; return (int)sizeof(*p); }\n"
+          "static int t_qual_row(int n)\n"
+          "{\n"
+          "    int buf[8] = { 11, 22, 33, 44, 55, 66, 77, 88 };\n"
+          "    int k = 0;\n"
+          "    auto p = (const int (*)[++k + n])buf;\n"
+          "    __typeof__(*p) row;\n"
+          "    int step = (int)((const char *)(p + 1) - (const char *)buf);\n"
+          "    return (k != 1 || (int)sizeof(*p) != 16 || (int)sizeof(__typeof__(*p)) != 16 || (int)sizeof(row) != 16 || step != 16 || (*p)[1] != 22) ? 1 : 0;\n"
+          "}\n"
+          "static int t_aligned_enum_row(int n)\n"
+          "{\n"
+          "    AlignedInt abuf[8];\n"
+          "    enum AutoVmE ebuf[8];\n"
+          "    int k1 = 0;\n"
+          "    int k2 = 0;\n"
+          "    auto pa = (AlignedInt (*)[++k1 + n])abuf;\n"
+          "    auto pe = (const enum AutoVmE (*)[++k2 + n])ebuf;\n"
+          "    int want_a = (n + 1) * (int)sizeof(AlignedInt);\n"
+          "    int want_e = (n + 1) * (int)sizeof(enum AutoVmE);\n"
+          "    return (k1 != 1 || k2 != 1 || (int)sizeof(__typeof__(*pa)) != want_a || (int)sizeof(__typeof__(*pe)) != want_e) ? 1 : 0;\n"
+          "}\n"
+          "static int t_atomic_vm(int n)\n"
+          "{\n"
+          "    int buf[8] = { 77, 88, 99, 100, 101, 102, 103, 104 };\n"
+          "    int k1 = 0;\n"
+          "    int k2 = 0;\n"
+          "    _Atomic auto p = (int (*)[++k1 + n])buf;\n"
+          "    const volatile _Atomic auto q = (const int (*)[++k2 + n])buf;\n"
+          "    int step = (int)((char *)(p + 1) - (char *)buf);\n"
+          "    return (k1 != 1 || k2 != 1 || (int)sizeof(*p) != 16 || (int)sizeof(__typeof__(*p)) != 16 ||\n"
+          "            step != 16 || (*p)[0] != 77 || (int)sizeof(*q) != 16 || (int)sizeof(__typeof__(*q)) != 16) ? 1 : 0;\n"
+          "}\n"
           "int get(void)\n"
           "{\n"
           "    return (t_cast(3) != 1) | ((t_land(3) != 0) << 1) | ((t_lor(3) != 0) << 2) |\n"
           "           ((t_tern_f(3) != 0) << 3) | ((t_tern_t(3) != 0) << 4) |\n"
-          "           ((t_extent(3) != 116) << 5) | ((t_vla2d(3) != 16) << 6);\n"
+          "           ((t_extent(3) != 116) << 5) | ((t_vla2d(3) != 16) << 6) |\n"
+          "           (t_qual_row(3) << 7) | (t_aligned_enum_row(3) << 8) | (t_atomic_vm(3) << 9);\n"
           "}\n" },
         { "auto_vla_tern_extent.c",
           "static int t_tern_extent(int n)\n"
@@ -1466,6 +1501,28 @@ static void wf_dr_c23_auto(WfFx* fx)
           "    fp(p);\n"
           "    afp(p);\n"
           "}\n"
+          "static int g_cb_log = 0;\n"
+          "static void (*volatile g_vfp)(void);\n"
+          "static void cb2(void) { g_cb_log += 20; }\n"
+          "static void cb1(void) { g_cb_log += 3; g_vfp = cb2; }\n"
+          "__attribute__((noinline))\n"
+          "static int test_grouped_vfn_pp(void)\n"
+          "{\n"
+          "    g_cb_log = 0;\n"
+          "    g_vfp = cb1;\n"
+          "    auto (pp) = &g_vfp;\n"
+          "    (*pp)();\n"
+          "    (*pp)();\n"
+          "    return g_cb_log;\n"
+          "}\n"
+          "struct __attribute__((may_alias)) AutoMayAlias { int v; };\n"
+          "__attribute__((noinline))\n"
+          "static int test_may_alias_auto(int x)\n"
+          "{\n"
+          "    auto p = (struct AutoMayAlias *)&x;\n"
+          "    p->v = x + 9;\n"
+          "    return x;\n"
+          "}\n"
           "int get(void)\n"
           "{\n"
           "    int x = 1;\n"
@@ -1480,7 +1537,8 @@ static void wf_dr_c23_auto(WfFx* fx)
           "    auto l_scp = &g_sc;\n"
           "    return (x != 29) | ((g_vp[0][0] + g_vp[1][2] != 7) << 1) | ((**g_pp != 10) << 2) |\n"
           "           ((a0 != 42 || a1 != 55) << 3) | ((*g_llp != 100LL || *l_llp != 100LL) << 4) |\n"
-          "           ((*g_scp != -3 || *l_scp != -3) << 5);\n"
+          "           ((*g_scp != -3 || *l_scp != -3) << 5) | ((test_grouped_vfn_pp() != 23) << 6) |\n"
+          "           ((test_may_alias_auto(5) != 14) << 7);\n"
           "}\n" },
         { "auto_iso.c",
           "int unused_atomic_proto(_Atomic int x);\n"
@@ -1509,10 +1567,18 @@ static void wf_dr_c23_auto(WfFx* fx)
           "    auto fa = ({ for (auto fa = 0L; fa < 3L; fa += 1L) {} 2L; });\n"
           "    auto ft = ({ typedef int LT; LT ft = 3; (long)ft; });\n"
           "    auto ftd = ({ typedef int ftd; (ftd)4L; });\n"
+          "    auto r1 = ({ if (1) { int a = 1; } int r1 = 2; r1; });\n"
+          "    auto r2 = ({ int a = ({ int r2 = 1; r2; }), r2 = 2; r2 + a; });\n"
+          "    auto r3 = ({ for (int r3 = 0; r3 < 1; r3 += 1) if (1) { r3 += 1; } int r3 = 5; r3; });\n"
+          "    auto r4 = ({ if (1) { int a = 1; } typedef int LT2; LT2 r4 = 7; r4; });\n"
+          "    auto r5 = ({ auto a = ({ int r5 = 1; r5; }); auto r5 = ({ int r5 = 9; r5; }); r5 + a; });\n"
+          "    auto r6 = ({ { int a = 1; } r6: 11L; });\n"
           "    return (sizeof(x) != sizeof(long) || x != 7L) | ((sizeof(y) != sizeof(long) || y != 11L) << 1) |\n"
           "           ((sizeof(z) != sizeof(long) || z != 12L) << 2) | ((sizeof(lbl) != sizeof(long) || lbl != 7L) << 3) |\n"
           "           ((sizeof(fx) != sizeof(long) || fx != 1L) << 4) | ((sizeof(fa) != sizeof(long) || fa != 2L) << 5) |\n"
-          "           ((sizeof(ft) != sizeof(long) || ft != 3L) << 6) | ((sizeof(ftd) != sizeof(int) || ftd != 4) << 7);\n"
+          "           ((sizeof(ft) != sizeof(long) || ft != 3L) << 6) | ((sizeof(ftd) != sizeof(int) || ftd != 4) << 7) |\n"
+          "           ((r1 != 2) << 8) | ((r2 != 3) << 9) | ((r3 != 5) << 10) | ((r4 != 7) << 11) |\n"
+          "           ((r5 != 10) << 12) | ((sizeof(r6) != sizeof(long) || r6 != 11L) << 13);\n"
           "}\n" },
         { "auto_gnu_indep.c",
           "int get(void)\n"
@@ -1686,6 +1752,14 @@ static void wf_dr_c23_auto(WfFx* fx)
         { "file_vfn_value", "-std=c23", "void expression cannot be used as a value", "static void vf(int *p) { *p += 1; } auto g = vf; int bad(int *p) { return (int)g(p); }\n" },
         { "stmt_expr_for_trail_self", "-std=gnu23", "cannot appear in its own initializer", "int f(void) { auto x = ({ for (int x = 0; x < 3; x += 1) {} x; }); return (int)x; }\n" },
         { "stmt_expr_for_auto_self", "-std=gnu23", "cannot appear in its own initializer", "int f(void) { auto x = ({ for (auto x = x; x < 3; x += 1) {} 1L; }); return (int)x; }\n" },
+        { "stmt_expr_for_if_generic", "-std=gnu23", "cannot appear in its own initializer", "int f(void) { int x = 10; { auto x = ({ for (int x = 0; x < 1; x += 1) if (1) { x += 1; } _Generic(1, int: 2, double: x); }); return x; } }\n" },
+        { "stmt_expr_for_if_use", "-std=gnu23", "cannot appear in its own initializer", "int f(void) { int x = 10; { auto x = ({ for (int x = 0; x < 1; x += 1) if (1) { x += 1; } int y = x; y; }); return x; } }\n" },
+        { "stmt_expr_for_ifelse_use", "-std=gnu23", "cannot appear in its own initializer", "int f(void) { int x = 10; { auto x = ({ for (int x = 0; x < 1; x += 1) if (1) { x += 1; } else { x += 2; } int y = x; y; }); return x; } }\n" },
+        { "stmt_expr_for_while_use", "-std=gnu23", "cannot appear in its own initializer", "int f(void) { int x = 10; { auto x = ({ for (int x = 0; x < 1; x += 1) while (0) { x += 1; } int y = x; y; }); return x; } }\n" },
+        { "stmt_expr_for_do_use", "-std=gnu23", "cannot appear in its own initializer", "int f(void) { int x = 10; { auto x = ({ for (int x = 0; x < 1; x += 1) do { x += 1; } while (0); int y = x; y; }); return x; } }\n" },
+        { "stmt_expr_for_lbl_use", "-std=gnu23", "cannot appear in its own initializer", "int f(void) { int x = 10; { auto x = ({ for (int x = 0; x < 1; x += 1) lbl: { x += 1; } int y = x; y; }); return x; } }\n" },
+        { "stmt_expr_for_nested_if_use", "-std=gnu23", "cannot appear in its own initializer", "int f(void) { int x = 10; { auto x = ({ for (int x = 0; x < 1; x += 1) if (1) if (1) { x += 1; } else { x += 2; } else { x += 3; } int y = x; y; }); return x; } }\n" },
+        { "stmt_expr_nested_comma_self", "-std=gnu23", "cannot appear in its own initializer", "int f(void) { int x = 10; { auto x = ({ int a = ({ int x = 1; x; }), b = x; b; }); return x; } }\n" },
         { "tls_auto_int", "-std=c23", "multiple storage classes in declaration specifiers", "int f(void) { _Thread_local auto int x = 1; return x; }\n" },
     };
     char opt_driver[BUSTER_WF_FX_PATH];
