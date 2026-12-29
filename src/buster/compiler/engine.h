@@ -3703,10 +3703,14 @@ struct WfEngine
     bool vfs_populate;
     uint64_t vfs_inc_hash;
     uint64_t* macro_def_hash;
+    uint64_t* macro_raw_span; // (after_name | (raw_len << 32)) saved when a lazy macro materializes (#6618)
+    uint32_t macro_raw_span_max;
+    bool pp_allow_redef; // true only while seeding built-in predefs and CLI -D defines (#6618)
     struct WfPredefSnap* predef_snap;
     struct WfHdrReplayPool* hdr_pool;
     struct WfHdrRecorder* hdr_rec;
     const struct WfHdrVariant* hdr_replay_var;
+    uint32_t hdr_replay_dir_idx;
     WfHdrCont inc_cont[BUSTER_WF_MAX_INC_DEPTH];
     uint32_t warm_reset_count;
     uint32_t tile_target;
@@ -4233,7 +4237,6 @@ struct WfEngine
     bool diag_fn_extension;
     bool diag_fail_alloc;
     uint32_t diag_fn_floor; // enclosing function body's '{' + 1, or 0 at file scope
-    uint32_t diag_replay_dir_idx; // caller dir_idx for pending hdr_replay_var (#6493; joins #6795)
     uint32_t diag_replay_path_off; // caller path_off for pending hdr_replay_var (0 = variant VFS entry)
     uint32_t diag_replay_path_len; // caller path_len for pending hdr_replay_var
 #if BUSTER_WF_CXX
@@ -5471,7 +5474,7 @@ struct WfHdrMacEff
     uint32_t batch_id;
     uint16_t name_len;
     uint8_t eff_kind; // 0 = undef, 1 = def empty, 2 = def int(val_b), 3 = def lazy(vfs_off=val_a, len=val_b)
-    uint8_t pad;
+    uint8_t in_sys; // 1 if defined inside a nested system header below the recording's root (#6618)
     uint64_t def_hash;
 };
 
@@ -5538,7 +5541,7 @@ struct WfHdrVariant
     uint32_t f64_count;
     uint16_t next_var; // 0 = end, else (index + 1)
     uint8_t has_float;
-    uint8_t used_inc_next; // BUSTER_WF_HV_INC_NEXT | BUSTER_WF_HV_IN_SYS (#6493; joins #6795)
+    uint8_t used_inc_next; // BUSTER_WF_HV_INC_NEXT | BUSTER_WF_HV_IN_SYS (#6618)
     uint32_t ip_start;
     uint32_t ip_count;
     uint32_t batch_tok_epoch;
@@ -6899,7 +6902,6 @@ static inline void wf_diag_reset(WfEngine* eng)
     eng->diag_fn_extension = false;
     eng->diag_fail_alloc = false;
     eng->diag_fn_floor = 0u;
-    eng->diag_replay_dir_idx = UINT32_MAX;
     eng->diag_replay_path_off = 0u;
     eng->diag_replay_path_len = 0u;
     if (BUSTER_UNLIKELY(eng->diag_buf != NULL || eng->diag_src != NULL))
