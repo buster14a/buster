@@ -15,7 +15,7 @@ BUSTER_WF_PRESERVE_COLD static void wf_eval_builtin_arg_cold(WfEngine* eng, uint
 BUSTER_WF_PRESERVE_TAIL_COLD static uint32_t wf_shuffle_type_cold(WfEngine* eng, uint32_t vty, uint32_t lanes);
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_slice(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg);
 static inline __attribute__((always_inline)) bool wf_convert_arg_invalid(WfEngine* eng, uint32_t dst, WfVal v);
-static inline __attribute__((always_inline)) WfVal wf_val_string_leaf(uint32_t p);
+static inline void wf_convert_string_arg(WfEngine* eng, uint32_t dst, uint32_t p);
 BUSTER_WF_PRESERVE_COLD static void wf_check_open_arg_cold(WfEngine* eng, uint32_t src);
 BUSTER_WF_PRESERVE_COLD_OZ static void wf_call_through_check_cold(WfEngine* eng, uint32_t ty, uint32_t nargs);
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_complex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
@@ -8775,7 +8775,10 @@ static WfVal wf_emit_call_full_cold(
                 }
                 else if (k0 == WF_TOK_STR && n_gp < 6u && pty_plain_gp)
                 {
-                    (void)(has_param_ty && wf_convert_arg_invalid(eng, pty, wf_val_string_leaf(as)));
+                    if (has_param_ty)
+                    {
+                        wf_convert_string_arg(eng, pty, as);
+                    }
                     arg_cls[a] = 6u;
                     arg_loc[a] = n_gp++;
                     continue;

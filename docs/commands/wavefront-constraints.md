@@ -36,9 +36,12 @@ the typer reads it. A vector beside something else in `?:` is [#5573](https://gi
 wherever one does. It takes the *words* of the two types, so it accepts what clang and gcc only warn about: lost qualifiers, and pointers to
 integers that differ in their sign. Two pointers need compatible targets or a `void*`, and a pointer takes no integer but the constant 0.
 
-- Most pairs are plainly valid. `wf_pointer_mix`, without a branch, finds the others on the inlined assignments, and `wf_convert_may_fail`
-  everywhere else.
-- A direct call compares all its arguments at once with the words of its parameters (`wf_call_args_check`).
+- Most pairs are plainly valid. `wf_types_differ`, two instructions without a branch, finds the others where a store or a `return` is inlined, and
+  `wf_convert_may_fail` everywhere else.
+- The reader of a direct call compares nothing. It leaves the call's arguments, its function and their number in `WfEngine.call_log`, and
+  `wf_calls_check_warm` compares the calls of about ten functions at once with the words of their parameters. A check in the reader or at each
+  function's end cost three times as much, since its code had left the cache each time. `wf_calls_settle_cold` checks earlier where a pragma or the
+  tokens change, or the log is full.
 - The initializers of static objects ask it before a constant is stored (`wf_eval_global_scalar_cold`), and so do the shortcuts for numbers and
   strings in tables. The shortcuts for whole rows of integers never write to a pointer.
 - An explicit cast has rules of its own (`wf_cast_invalid_cold`, `wf_struct_cast_invalid_cold`): no struct or union value, no void expression,

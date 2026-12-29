@@ -577,8 +577,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                         eng->expr_io[0] = lv;
                         eng->expr_io[1] = (uint64_t)tok | ((uint64_t)target_reg << 8);
                         eng->expr_io[2] = rv;
-                        eng->expr_io[3] = d_osp;
-                        eng->expr_io[4] = vsp;
+                        eng->expr_io[4] = ((d_osp >> 16) & 7u) + vsp;
                         eng->mop_count = mc;
                         vtop = wf_expr_binop_io_cold(eng);
                         mc = eng->mop_count;

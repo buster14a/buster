@@ -246,8 +246,8 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                     const uint32_t rty = rv_lo >> 8;
                     const uint32_t rsz = (rty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (rty & 3u);
                     const uint32_t rrm = (rty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
-                    const uint32_t mix = wf_pointer_mix(lty, rty, lrm, rrm, (uint32_t)(k2 == WF_TOK_INT) & (uint32_t)((rb >> 32) == 0u));
-                    if (BUSTER_LIKELY((k2 == WF_TOK_INT || wf_bind_is_fast(rb)) && ((rty & rrm) | mix) == 0u &&
+                    const uint32_t differ = wf_types_differ(lty, rty, rb); // all but a `void*` and a pointer go to the walk, which looks at them
+                    if (BUSTER_LIKELY((k2 == WF_TOK_INT || wf_bind_is_fast(rb)) && (rty & rrm) == 0u && (differ == 0u || !wf_convert_may_fail(lty, rty)) &&
                                          (lsz < 3u || rsz == 3u || k2 == WF_TOK_INT)))
                     {
                         const uint8_t dst_r = l_is_reg ? (uint8_t)(lv_lo & 15u)
@@ -455,7 +455,10 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 {
                     wf_fail_return_cold(eng, true);
                 }
-                (void)wf_convert_invalid(eng, fty, rv);
+                if (BUSTER_UNLIKELY(wf_types_differ(fty, rty, rv) != 0u))
+                {
+                    wf_convert_value_cold(eng, fty, rv);
+                }
                 const uint32_t fbad = (fty & BUSTER_WF_TY_PTR_MASK) == 0u &&
                                       ((fty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)) != 0u ||
                                        (fty & (BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == BUSTER_WF_TY_I128);

@@ -1130,7 +1130,10 @@ static WfExprOut wf_eval_always_inline_call_cold(
         // A wrong number of arguments is the call's to report.
         if (rp < end && nargs == st->fns[fi].nparams)
         {
+            // Its calls are checked with its own tokens and pragmas.
+            wf_calls_settle_cold(eng);
             result = (WfExprOut){ .v = wf_ai_expand(eng, st, fi, p, rp, save_mask, call_dst), .next_p = rp + 1u, .cc = 0u };
+            wf_calls_settle_cold(eng);
         }
     }
     if (result.cc != 0u)

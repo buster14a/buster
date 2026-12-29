@@ -2351,7 +2351,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->expr_cast_top = 0u;
     eng->expr_outer_live = 0u;
     eng->expr_ol_top = 0u;
-    eng->call_leaf_top = 0u;
+    eng->call_log.count = 0u;
     eng->expr_cond_false_lbl = 0u;
     eng->qfn_count = 0u;
     eng->qfn_pused = 0u;
@@ -7827,7 +7827,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->expr_cast_top = 0u;
     eng->expr_outer_live = 0u;
     eng->expr_ol_top = 0u;
-    eng->call_leaf_top = 0u;
+    eng->call_log.count = 0u;
     eng->expr_cond_false_lbl = 0u;
     eng->qfn_count = 0u;
     eng->qfn_pused = 0u;
@@ -8438,7 +8438,7 @@ static bool wf_compile_unit_pooled_ex(WfEngine* eng, const char* path, bool time
                         eng->expr_cast_top = 0u;
                         eng->expr_outer_live = 0u;
                         eng->expr_ol_top = 0u;
-                        eng->call_leaf_top = 0u;
+                        eng->call_log.count = 0u;
                         eng->expr_cond_false_lbl = 0u;
                         eng->tile->dyn_line_count = 0u;
                         eng->lex_stopped_at_dir = false;
