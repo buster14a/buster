@@ -791,7 +791,7 @@ static uint32_t wf_b1d_add_dim(WfEngine* eng, uint32_t* dims, uint32_t nd, bool 
     }
     else
     {
-        wf_b1_invalid(eng, "a declarator with more than eight array dimensions in a row is not supported");
+        wf_b1_invalid(eng, "a declarator with more than sixteen array dimensions in a row is not supported");
     }
     return nd;
 }
@@ -946,7 +946,7 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
     {
         uint32_t under = item.ty;
         uint32_t depth = 0u;
-        while ((under & BUSTER_WF_TY_ARRAY) != 0u && depth < 8u)
+        while ((under & BUSTER_WF_TY_ARRAY) != 0u)
         {
             under = wf_ty_deref_ext(fc->eng, under);
             depth += 1u;
@@ -1512,7 +1512,17 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
         {
             const uint32_t aid = wf_ty_arr_id(wty);
             const uint32_t ety = (aid != 0u && aid <= eng->arr_count) ? eng->arr_info[aid].elem_type : wf_ty_scalar(2u, false);
-            wty = wf_make_array_type_cold(eng, ety, wf_b1d_unsized_count(fc, kinds, ety, init_s, init_e));
+            const bool listed = kinds[init_s] == WF_TOK_LBRACE || kinds[wf_init_str_pos(eng, init_s, init_e, ety, true)] == WF_TOK_STR;
+            if (listed)
+            {
+                wty = wf_make_array_type_cold(eng, ety, wf_b1d_unsized_count(fc, kinds, ety, init_s, init_e));
+            }
+            else
+            {
+                WfType declared = wf_type_make(wty, 0u);
+                (void)wf_array_literal_init_cold(eng, init_s, init_e, &declared); // a compound literal's size (#6664)
+                wty = declared.word;
+            }
             *io_wty = wty;
             sz = wf_type_byte_size(eng, wty);
         }
@@ -1538,6 +1548,8 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
         {
             memset(eng->rodata + eng->rodata_used, 0, st.first_ro - eng->rodata_used);
             eng->rodata_used = st.first_ro;
+            const uint32_t saved_ro_min = eng->ro_str.min_off;
+            eng->ro_str.min_off = st.first_ro;
             const uint32_t fixups = eng->label_data_fixup_count;
             const uint32_t fix_end = eng->label_data_end;
             const uint32_t names = eng->goto_label_count;
@@ -1592,9 +1604,9 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             }
             // The engine's sections end where they did, with zeros past that.
             memset(eng->data_sec + data_used, 0, eng->data_used - data_used);
-            memset(eng->rodata + rodata_used, 0, eng->rodata_used - rodata_used);
+            wf_rodata_rewind(eng, rodata_used);
             eng->data_used = data_used;
-            eng->rodata_used = rodata_used;
+            eng->ro_str.min_off = saved_ro_min;
             eng->data_align = data_align;
             eng->rodata_align = rodata_align;
             eng->data_reloc_count = first_reloc;
@@ -1872,6 +1884,7 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                     }
                     wty = wf_val_type(b);
                 }
+                (void)wf_unary_invalid_cold(fc->eng, WF_TOK_STAR, wty);
                 const WfType target = wf_type_target(fc->eng, wf_type_make(wty, wf_ident_code(fc->eng, id)));
                 sz = is_alignof ? wf_type_alignment(fc->eng, target) : wf_type_byte_size(fc->eng, target.word);
                 if (BUSTER_UNLIKELY(wf_ty_may_be_incomplete(target.word, sz)))

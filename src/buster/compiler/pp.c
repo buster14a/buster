@@ -7557,11 +7557,7 @@ struct WfPpExpFrame
     // Parameters whose argument this call has already prescanned, and where that expansion lies in scratch: a
     // parameter used again copies it, since an argument is macro-replaced once (C17 6.10.3.1) and a second
     // expansion would take new __COUNTER__ values (#5332).
-#if BUSTER_WF_CXX
     uint64_t pre_done[BUSTER_WF_PP_MAX_PARAMS / 64u];
-#else
-    uint64_t pre_done;
-#endif
     uint32_t pre_param;
     uint32_t pre_start[BUSTER_WF_PP_MAX_PARAMS];
     uint32_t pre_len[BUSTER_WF_PP_MAX_PARAMS];
@@ -7650,11 +7646,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
         frames[0].cur_body_i = 0u;
         frames[0].arg_count = 0u;
         frames[0].arg_tok_base = 0u;
-#if BUSTER_WF_CXX
         memset(frames[0].pre_done, 0, sizeof(frames[0].pre_done));
-#else
-        frames[0].pre_done = 0u;
-#endif
         frames[0].pre_param = 0u;
         frames[0].va_gap_off = 0u;
         frames[0].va_gap_len = 0u;
@@ -7733,11 +7725,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             bool va_empty = true;
                             if (va_pi != UINT32_MAX && va_al > 0u)
                             {
-#if BUSTER_WF_CXX
                                 const bool va_known = va_pi < BUSTER_WF_PP_MAX_PARAMS && ((fr->pre_done[va_pi >> 6] >> (va_pi & 63u)) & 1u) != 0u;
-#else
-                                const bool va_known = va_pi < 64u && ((fr->pre_done >> va_pi) & 1u) != 0u;
-#endif
                                 if (va_known)
                                 {
                                     va_empty = fr->pre_len[va_pi] == 0u;
@@ -7793,11 +7781,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                             frames[fp].cur_body_i = 0u;
                                             frames[fp].arg_count = 0u;
                                             frames[fp].arg_tok_base = 0u;
-#if BUSTER_WF_CXX
                                             memset(frames[fp].pre_done, 0, sizeof(frames[fp].pre_done));
-#else
-                                            frames[fp].pre_done = 0u;
-#endif
                                             frames[fp].pre_param = 0u;
                                             frames[fp].va_gap_off = 0u;
                                             frames[fp].va_gap_len = 0u;
@@ -7934,11 +7918,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         if (prescan)
                         {
                             // Normal parameter: C17 prescan argument tokens first!
-#if BUSTER_WF_CXX
                             const bool pre_cached = pi < BUSTER_WF_PP_MAX_PARAMS && ((fr->pre_done[pi >> 6] >> (pi & 63u)) & 1u) != 0u;
-#else
-                            const bool pre_cached = pi < 64u && ((fr->pre_done >> pi) & 1u) != 0u;
-#endif
                             if (pre_cached)
                             {
                                 const uint32_t pl = fr->pre_len[pi];
@@ -8021,11 +8001,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                         frames[fp].cur_body_i = 0u;
                                         frames[fp].arg_count = 0u;
                                         frames[fp].arg_tok_base = 0u;
-#if BUSTER_WF_CXX
                                         memset(frames[fp].pre_done, 0, sizeof(frames[fp].pre_done));
-#else
-                                        frames[fp].pre_done = 0u;
-#endif
                                         frames[fp].pre_param = 0u;
                                         frames[fp].va_gap_off = 0u;
                                         frames[fp].va_gap_len = 0u;
@@ -8387,11 +8363,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 const uint32_t pp = parent->pre_param;
                 parent->pre_start[pp & (BUSTER_WF_PP_MAX_PARAMS - 1u)] = fr->out_base;
                 parent->pre_len[pp & (BUSTER_WF_PP_MAX_PARAMS - 1u)] = fr->out_cnt;
-#if BUSTER_WF_CXX
                 parent->pre_done[(pp >> 6) & (BUSTER_WF_PP_MAX_PARAMS / 64u - 1u)] |= pp < BUSTER_WF_PP_MAX_PARAMS ? UINT64_C(1) << (pp & 63u) : UINT64_C(0);
-#else
-                parent->pre_done |= pp < 64u ? UINT64_C(1) << pp : UINT64_C(0);
-#endif
                 fp -= 1u;
                 continue;
             }
@@ -8828,11 +8800,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     wf_pp_hs_intersect_add_fast(eng, tok.hs_off, tok.hs_len, rparen_tok.hs_off, rparen_tok.hs_len, id, &nhs_off, &nhs_len);
 
                     fr->arg_count = (uint16_t)total_args;
-#if BUSTER_WF_CXX
                     memset(fr->pre_done, 0, sizeof(fr->pre_done));
-#else
-                    fr->pre_done = 0u;
-#endif
                     fr->subst_base = scr_used;
                     fr->macro_id = id;
                     fr->hs_off = nhs_off;
@@ -9369,6 +9337,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
         bool is_variadic = false;
         bool gnu_va = false;
         bool has_long_param = false;
+        bool too_many = false;
         int32_t va_param_idx = -1;
         uint64_t param_k8[16];
         uint32_t param_off[BUSTER_WF_PP_MAX_PARAMS];
@@ -9410,6 +9379,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 if (work[p] == '.' && p + 2u < wlen && work[p + 1u] == '.' && work[p + 2u] == '.')
                 {
                     is_variadic = true;
+                    too_many = too_many || param_count == BUSTER_WF_PP_MAX_PARAMS;
                     if (param_count < BUSTER_WF_PP_MAX_PARAMS)
                     {
                         va_param_idx = (int32_t)param_count;
@@ -9443,12 +9413,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                         p += 1u;
                     }
                     const bool is_gnu_va = (p + 2u < wlen && work[p] == '.' && work[p + 1u] == '.' && work[p + 2u] == '.');
-#if BUSTER_WF_CXX
-                    if (BUSTER_UNLIKELY(param_count == BUSTER_WF_PP_MAX_PARAMS))
-                    {
-                        wf_fail_cold(eng, "a macro has more than 256 parameters");
-                    }
-#endif
+                    too_many = too_many || param_count == BUSTER_WF_PP_MAX_PARAMS;
                     if (param_count < BUSTER_WF_PP_MAX_PARAMS)
                     {
                         param_off[param_count] = ps;
@@ -9491,6 +9456,10 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 p += 1u;
             }
             body_p = p;
+        }
+        if (BUSTER_UNLIKELY(too_many))
+        {
+            wf_fail_cold(eng, BUSTER_WF_PP_MAX_PARAMS == 128u ? "a macro has more than 128 parameters" : "a macro has more than 256 parameters");
         }
 
         WfMacro m;
@@ -10839,6 +10808,31 @@ static void wf_pp_clang_include_dir(char* out, uint32_t capacity, uint32_t versi
     (void)wf_str_put(out, capacity, used, "/include", 8u);
 }
 
+// A directory that is given twice is searched once, however it is spelled (#6574), or `#include_next` would find the header that it is in again. As for
+// clang and gcc its place is the first one, or, if a system directory is the same, that one's. The `-iquote` directories are a list of their own.
+// The other places keep their numbers and find nothing.
+BUSTER_WF_COLD
+static void wf_pp_empty_repeated_dirs_cold(WfEngine* eng)
+{
+    struct stat ids[BUSTER_WF_MAX_INC_DIRS];
+    bool unknown[BUSTER_WF_MAX_INC_DIRS];
+    for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
+    {
+        unknown[d] = stat(eng->inc_dirs[d], &ids[d]) != 0;
+        uint32_t same = unknown[d] ? d : d < eng->inc_quote_count ? 0u : eng->inc_quote_count;
+        while (same < d && (unknown[same] || eng->inc_dir_empty[same] || ids[same].st_ino != ids[d].st_ino || ids[same].st_dev != ids[d].st_dev))
+        {
+            same += 1u;
+        }
+        if (same < d)
+        {
+            const uint32_t repeated = d >= eng->inc_sys_start && same < eng->inc_sys_start ? same : d;
+            eng->inc_dir_empty[repeated] = true;
+            eng->inc_dir_fds[repeated] = -1;
+        }
+    }
+}
+
 static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
 {
     if (!eng->pp_sys_dirs_inited)
@@ -10852,6 +10846,7 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
         {
             after_dirs[i] = eng->inc_dirs[user_end + i];
         }
+        const uint32_t given = eng->inc_dir_count;
         eng->inc_dir_count = user_end;
         eng->inc_sys_start = eng->inc_isystem_count <= user_end ? user_end - eng->inc_isystem_count : 0u;
 
@@ -10922,6 +10917,10 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
             eng->inc_dir_misses[d] = 0u;
             eng->inc_dir_has_bloom[d] = false;
             eng->inc_dir_empty[d] = false;
+        }
+        if (given != 0u)
+        {
+            wf_pp_empty_repeated_dirs_cold(eng);
         }
     }
 }

@@ -85,15 +85,15 @@ real operand's conversion or a library call uses, which save and restore them). 
   `BUSTER_WF_ROLE_UNARY` so expressions parse them like unary `-`. On a complex value they yield the addressed part
   as an lvalue of the element type (`__real__ z = x`, `&__imag__ z`, `__imag__ p->d`, `__real__ arr[i]`); on an
   arithmetic value `__imag__` yields a +0 of its type and `__real__` the value itself. `wf_emit_cx_part_cold` emits
-  those, constant initializers fold them in `wf_float_init_cast_term_cold` and `wf_float_init_group_cold`, integer
-  constant expressions in `wf_eval_const_expr_typed_cold`, and their addresses in `wf_eval_global_addr_cold`;
+  those, constant initializers fold them and their addresses in `compiler/lower_constant.c`, integer
+  constant expressions in `wf_eval_const_expr_typed_cold`;
   pointers and other aggregates fail with a diagnostic.
 - **Conversions:** to a complex type takes a real value and +0, or the parts converted through one correctly rounded
   x87 store. A complex value converted to a real type gives its real part, to `_Bool` whether either part is nonzero.
   Assignments, initializers, arguments, returns and conditional-operator arms convert this way.
 - **Constants:** an imaginary constant (`1.0i`, `2.5iF`, `1.0fi`, `0x1p-3j`, `1e3iL`) is a complex value with a +0
   real part, float with an `f` suffix and long double with `l`. Static initializers fold complex constant
-  expressions in `wf_float_init_group_cold` (`WfConst`'s imaginary part); braces around a complex initializer give
+  expressions (`WfConst`'s imaginary part); braces around a complex initializer give
   its real and imaginary parts, as clang's extension does. `__builtin_complex(re, im)` (glibc's and musl's `CMPLX`)
   makes a value from two real floating operands of one type.
 
@@ -400,11 +400,25 @@ the compile stops with exit 1, a `fatal error: wavefront compile failed` message
 | An array dimension | below 2^31 | `array dimension reaches 2^31` |
 | A function's frame below `%rbp` | below 2^31 - 16 bytes | `local frame reaches 2^31 bytes` |
 | `.bss`, `.tbss` | at most 2^32 - 16 bytes each | `.bss or .tbss passes 2^32 - 16 bytes` |
-| Array dimensions in a row, in one declarator | 8 | `a declarator with more than eight array dimensions in a row is not supported` |
+| Array dimensions in a row, in one declarator | 16 | `a declarator with more than sixteen array dimensions in a row is not supported` |
 
-Every reader of a declarator adds a dimension with `wf_dim_add`, which refuses the ninth
+Every reader of a declarator adds a dimension with `wf_dim_add`, which refuses the seventeenth
 ([#6078](https://github.com/buster14a/buster/issues/6078)). buster-opt's capture of signatures drops it: `-O0`'s reader refuses the
 prototype when something names it.
+
+**C17 5.2.4.1's counts** ([#5607](https://github.com/buster14a/buster/issues/5607)). `limits.c` has each at C17's number, and the rows
+`wf_vl_limits` the last that is taken and the first that isn't:
+
+| What | C17 | Accepted | Message |
+| --- | ---: | ---: | --- |
+| Pointers, arrays and functions in a declarator | 12 | any number of pointers, 16 dimensions in a row | as above |
+| Parameters of a function | 127 | 128 | `function parameter count exceeds BUSTER_WF_MAX_PARAMS` |
+| Arguments of a call | 127 | 128 | `call argument count exceeds BUSTER_WF_MAX_PARAMS` |
+| Parameters of a macro, `...` included | 127 | 128, in C++ 256 | `a macro has more than 128 parameters`, where it is first used |
+| Struct and union definitions inside another | 63 | 63 | `struct nesting depth exceeded` |
+
+An array for each parameter has `BUSTER_WF_MAX_PARAMS` entries, or `BUSTER_WF_IR_MAX_ARGS` where only the IR is known, never a number of its own: `buster-opt`'s calls had 64, 72 and 80, and
+one of them would have been written past its end.
 
 C17 requires 65,535 bytes in an object. Before the checks, structs from 512 MiB and arrays from 2 GiB compiled with
 exit 0 to wrong sizes and offsets. The checks are `wf_checked_size`, `wf_array_dim`, `wf_frame_sub` and

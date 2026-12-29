@@ -264,7 +264,10 @@ enum WfCorpusEncForm
     X(SHA1MSG2, RM, "sha1msg2", 'x', 'x')           \
     X(SHA1RNDS4, RM_IMM, "sha1rnds4", 'x', 'x')     \
     X(SHA256MSG1, RM, "sha256msg1", 'x', 'x')       \
-    X(SHA256MSG2, RM, "sha256msg2", 'x', 'x')
+    X(SHA256MSG2, RM, "sha256msg2", 'x', 'x')       \
+    X(ROL, RM, "rol%w", '1', 'g')                   \
+    X(ROR, RM, "ror%w", '1', 'g')                   \
+    X(RORX, RM_IMM, "rorx%x", 'g', 'g')
 
 enum WfCorpusEncOp
 {
