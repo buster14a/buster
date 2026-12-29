@@ -978,6 +978,7 @@ static uint8_t wf_b2v_int_cc(uint32_t pred, bool swapped)
 
 static uint8_t wf_b2v_float_cc(uint32_t pred, bool swapped)
 {
+    pred &= BUSTER_WF_IR_FCMP_PRED_MASK;
     static const uint8_t cc[WF_IR_FCMP_COUNT][2] = {
         [WF_IR_FCMP_OEQ] = { BUSTER_WF_B2_CC_OEQ, BUSTER_WF_B2_CC_OEQ },
         [WF_IR_FCMP_UNE] = { BUSTER_WF_B2_CC_UNE, BUSTER_WF_B2_CC_UNE },
@@ -1676,7 +1677,9 @@ static bool wf_b2v_sets_flags(const WfB2vCtx* c, uint32_t b, uint32_t i, const W
             int32_t imm = 0;
             if (m->op == (real ? WF_MOP2_UCOMIS_RR : WF_MOP2_CMP_RR))
             {
-                ok = wf_b2v_same(c, m, wf_b2v_want(m->op, w, none, x, y, none));
+                WfOptMop want = wf_b2v_want(m->op, w, none, x, y, none);
+                want.cc_scale = real && (pred & BUSTER_WF_IR_FCMP_SIGNAL) != 0u ? 1u : 0u;
+                ok = wf_b2v_same(c, m, want);
             }
             else if (!real && m->op == WF_MOP2_CMP_RM)
             {

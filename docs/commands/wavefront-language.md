@@ -15,7 +15,7 @@ words to tell whether two types match.
   behind four pointers or behind a pointer to an array or function, has a row in `eng->types`, and its code is the row's number. `[0]`
   and `[]` have array numbers of their own.
 - **Where they are:** in `ident_ty_extra` for a name, `WfStructField.bf_meta` for a member and the top of a parameter's identifier
-  word (`wf_param_pack`), and in `last_type_code` for the type just parsed. `wf_ident_code` reads a name's. A new way to declare
+  word (`wf_param_pack`). A reader returns a whole `WfType`. `wf_ident_code` reads a name's. A new way to declare
   something has to set the code. A local's belongs to its scope: `wf_bind_push` takes it with the binding, and `WfUndo.prev_ex` puts
   the outer name's back.
 - **Functions:** a signature keeps a word for each parameter (`wf_param_word`, in `WfFnSig.param_words` and `fn_sig_ext_words`), its
@@ -142,7 +142,7 @@ where it is called, and one count of arguments.
 - **Refused:** too many or too few arguments, an operand that can't convert, a vector of another size, two different vectors in a
   shuffle, and a lane that neither has. A pointer for an integer parameter is accepted, as in any call.
 
-**`typeof` and `typeof_unqual`** (#6765): `typeof` is recognized in all GNU modes (the default) and ISO C23/GNU23, while staying an ordinary identifier in strict ISO modes prior to C23; `typeof_unqual` is recognized in ISO C23 and GNU23 and stays an ordinary identifier in all earlier ISO and GNU modes; the reserved spellings `__typeof`, `__typeof__`, `__typeof_unqual` and `__typeof_unqual__` are recognized in every mode (`wf_kw_kind_for_eng`). Both honor expression and type-name operands (`wf_parse_typeof_cold`), refuse bit-fields and invalid specifier combinations, and preserve non-evaluation for non-VM operands and unevaluated VM contexts. `typeof_unqual` strips top-level `const`/`volatile`/`restrict` (recursively from array element types) and top-level `_Atomic` on non-array types while retaining nested qualifiers and alignment attributes (`wf_type_unqual_cold`, matching Clang 23). Evaluated variably modified expression operands with side effects remain refused by name pending #6227.
+**`typeof` and `typeof_unqual`** (#6765): `typeof` is recognized in all GNU modes (the default) and ISO C23/GNU23, while staying an ordinary identifier in strict ISO modes prior to C23; `typeof_unqual` is recognized in ISO C23 and GNU23 and stays an ordinary identifier in all earlier ISO and GNU modes; the reserved spellings `__typeof`, `__typeof__`, `__typeof_unqual` and `__typeof_unqual__` are recognized in every mode (`wf_kw_kind_for_eng`). Both honor expression and type-name operands (`wf_parse_typeof_cold`), refuse bit-fields and invalid specifier combinations, and preserve non-evaluation for non-VM operands and unevaluated VM contexts. `typeof_unqual` strips top-level `const`/`volatile`/`restrict` (recursively from array element types) and top-level `_Atomic` on non-array types while retaining nested qualifiers and alignment attributes (`wf_type_unqual_cold`, matching Clang 23). Evaluated variably modified operands (type-name and expression forms) compute sizes and side effects through T2's `WfWalk` evaluation (#6227).
 
 ## GNU `__auto_type` (#5576)
 
@@ -404,9 +404,12 @@ the compile stops with exit 1, a `fatal error: wavefront compile failed` message
 | `.bss`, `.tbss` | at most 2^32 - 16 bytes each | `.bss or .tbss passes 2^32 - 16 bytes` |
 | Array dimensions in a row, in one declarator | 16 | `a declarator with more than sixteen array dimensions in a row is not supported` |
 
-Every reader of a declarator adds a dimension with `wf_dim_add`, which refuses the seventeenth
-([#6078](https://github.com/buster14a/buster/issues/6078)). buster-opt's capture of signatures drops it: `-O0`'s reader refuses the
+`wf_parse_decl_item_cold` reads every declarator (#6202) and refuses the seventeenth dimension in a row, a 65th in all, and more than the
+63 parentheses inside one another that C17 5.2.4.1 asks for ([#6078](https://github.com/buster14a/buster/issues/6078)). buster-opt's capture of signatures drops it: `-O0`'s reader refuses the
 prototype when something names it.
+
+**Common declarators are read without it.** `wf_check_declarator`'s comment lists their shapes. The sanitizers' drivers, and any built
+with `-DBUSTER_WF_CHECK_DECLARATORS=1`, ask the reader about each of them too and end if the two differ.
 
 **C17 5.2.4.1's counts** ([#5607](https://github.com/buster14a/buster/issues/5607)). `limits.c` has each at C17's number, and the rows
 `wf_vl_limits` the last that is taken and the first that isn't:
