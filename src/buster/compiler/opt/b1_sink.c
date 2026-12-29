@@ -6489,7 +6489,11 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
     }
     else if (ds->is_extern || d->is_fn_proto)
     {
-        if (v_id != 0u && !d->is_fn_proto)
+        if (d->is_fn_proto && v_id != 0u && v_id <= eng->ident_count)
+        {
+            wf_b1_materialize_proto(eng, v_id);
+        }
+        else if (v_id != 0u && !d->is_fn_proto)
         {
             const uint32_t sym = wf_b1_get_or_add_ident_sym(fc->mc, v_id, false, WF_IR_TY_PTR);
             if (ds->is_thread_local && sym != BUSTER_WF_IR_SYM_NONE)
