@@ -1306,7 +1306,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->lazy_tok_k = (uint8_t*)wf_slab_alloc(tab_s, (uint64_t)(eng->lazy_tok_cap + 64u) * sizeof(uint8_t), 64u);
         eng->lazy_tok_d = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)(eng->lazy_tok_cap + 64u) * sizeof(uint32_t), 64u);
         eng->lazy_tile = (WfTile*)wf_slab_alloc(s, sizeof(WfTile), 64u);
-        eng->lazy_saved_locals = (WfBind*)wf_slab_alloc(s, (uint64_t)(BUSTER_WF_MAX_UNDO + BUSTER_WF_MAX_TAG_UNDO) * sizeof(WfBind), 64u);
+        eng->hidden_names = (WfUndo*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_HIDDEN * sizeof(WfUndo), 64u);
+        eng->hidden_tags = (WfTagUndo*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_HIDDEN * sizeof(WfTagUndo), 64u);
         eng->sym_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_unused_s, 2048u * sizeof(uint32_t), 64u);
         eng->tag_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_unused_s, 1024u * sizeof(uint32_t), 64u);
         // wf_fs_note_dirty writes the slot of a full list's count too, 4,096 or 4,097.
@@ -1438,7 +1439,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
              eng->raw_bytes != NULL && eng->raw_byte_buf != NULL &&
              eng->lazy_structs != NULL && eng->lazy_protos != NULL && eng->fn_proto_idx != NULL &&
              eng->lazy_tok_k != NULL && eng->lazy_tok_d != NULL && eng->lazy_tile != NULL &&
-             eng->lazy_saved_locals != NULL && eng->arr_ht != NULL && eng->arr_ht_slots != NULL &&
+             eng->hidden_names != NULL && eng->hidden_tags != NULL && eng->arr_ht != NULL && eng->arr_ht_slots != NULL &&
              eng->sym_dirty_ids != NULL && eng->tag_dirty_ids != NULL &&
              eng->bind_dirty_ids != NULL && eng->ty_extra_dirty_ids != NULL && eng->asm_dirty_ids != NULL &&
              eng->syms != NULL && eng->sym_remap != NULL && eng->relocs != NULL && eng->data_relocs != NULL &&
@@ -2423,6 +2424,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->pragma_fenv_access = 0u;
     eng->undo_count = 0u;
     eng->tag_undo_count = 0u;
+    eng->hidden_name_count = 0u;
+    eng->hidden_tag_count = 0u;
     eng->list_names_kept = 0u;
     eng->list_scope = 0u;
     eng->list_name_count = 0u;
@@ -7910,6 +7913,8 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->auto_infer_depth = 0u;
     eng->undo_count = 0u;
     eng->tag_undo_count = 0u;
+    eng->hidden_name_count = 0u;
+    eng->hidden_tag_count = 0u;
     eng->list_names_kept = 0u;
     eng->list_scope = 0u;
     eng->list_name_count = 0u;

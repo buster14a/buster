@@ -328,6 +328,8 @@ Part of [the wavefront guide](wavefront.md).
   declares under names that the file has too, for functions that are read at once, held back or expanded, and for lists without
   a body. Behind each the file's names mean what they did. In 15 functions the list has a size that the entry computes, with
   names on both sides of a call.
+- `hidden_scopes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 9 values of a function's own tags, enumerators and
+  variables behind the first use of a file-scope declaration whose lists name undeclared tags, or that needs another one.
 - `read_again.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 17 values of constants that declare a tag or an
   enumerator behind a use of an outer one with the same name, and that one reader leaves to another one half-way. In sizes,
   labels, widths, designators and initializers, and what the name means in the rest of the block.
