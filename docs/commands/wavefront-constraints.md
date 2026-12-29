@@ -38,10 +38,8 @@ integers that differ in their sign. Two pointers need compatible targets or a `v
 
 - Most pairs are plainly valid. `wf_types_differ`, two instructions without a branch, finds the others where a store or a `return` is inlined, and
   `wf_convert_may_fail` everywhere else.
-- The reader of a direct call compares nothing. It leaves the call's arguments, its function and their number in `WfEngine.call_log`, and
-  `wf_calls_check_warm` compares the calls of about ten functions at once with the words of their parameters. A check in the reader or at each
-  function's end cost three times as much, since its code had left the cache each time. `wf_calls_settle_cold` checks earlier where a pragma or the
-  tokens change, or the log is full.
+- **Not yet for the arguments of a direct call,** neither in `-O0` nor in B1: only their number is checked. Comparing their types costs 0.6% to 0.7% of a
+  compile, so it comes by itself (#6492). Calls through pointers, and calls in operands that aren't evaluated, are checked.
 - The initializers of static objects ask it before a constant is stored (`wf_eval_global_scalar_cold`), and so do the shortcuts for numbers and
   strings in tables. The shortcuts for whole rows of integers never write to a pointer.
 - An explicit cast has rules of its own (`wf_cast_invalid_cold`, `wf_struct_cast_invalid_cold`): no struct or union value, no void expression,

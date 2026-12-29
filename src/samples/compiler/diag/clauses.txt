@@ -66,7 +66,7 @@
 6.5.2.2p1|call_of_addr_int|called object is not a function or function pointer|int f(void){int x=0; return (&x)();}|int f(void){int x=0; return *(&x);}
 6.5.2.2p1|call_of_nested_member|called object is not a function or function pointer|struct T{int a;}; struct S{struct T t;}; int f(void){struct S s={{1}}; return s.t();}|struct T{int a;}; struct S{struct T t;}; int f(void){struct S s={{1}}; return s.t.a;}
 6.5.2.2p2|call_too_many|too many arguments to function call|int g(int); int f(void) { return g(1, 2); }|int g(int, ...); int f(void) { return g(1, 2); }
-6.5.2.2p2|call_int_for_struct|a struct or union takes only a value of its own type|struct s { int a; }; int g(struct s); int f(int v) { return g(v); }|struct s { int a; }; int g(struct s); int f(int v) { return g((struct s){ v }); }
+6.5.2.2p2|call_int_for_struct|an argument's type is incompatible with its structure, union or vector parameter|struct s { int a; }; int g(struct s); int f(int v) { return g(v); }|struct s { int a; }; int g(struct s); int f(int v) { return g((struct s){ v }); }
 6.5.2.2p2|call_count_paren_few|too few arguments to function call|int g(int a){return a;} int f(void){return (g)();}|int g(int a){return a;} int f(void){return (g)(1);}
 6.5.2.2p2|call_count_paren_many|too many arguments to function call|int g(int a){return a;} int f(void){return (g)(1,2);}|int g(int a){return a;} int f(void){return (g)(1);}
 6.5.2.2p2|call_count_deref_fp_few|too few arguments to function call|int g(int a){return a;} int f(void){int (*fp)(int)=g; return (*fp)();}|int g(int a){return a;} int f(void){int (*fp)(int)=g; return (*fp)(1);}
@@ -94,11 +94,6 @@
 6.5.2.2p2|call_count_sizeof_few|too few arguments to function call|int g(int a){return a;} int f(void){return (int)sizeof(g());}|int g(int a){return a;} int f(void){return (int)sizeof(g(1));}
 6.5.2.2p2|call_count_sizeof_many|too many arguments to function call|int g(void){return 0;} int f(void){return (int)sizeof(g(1));}|int g(void){return 0;} int f(void){return (int)sizeof(g());}
 6.5.2.2p2|convert_void_arg|a void expression cannot be used as a value|void g(void){} void h(int x){} void f(void){h(g());}|int g(void){return 0;} void h(int x){} void f(void){h(g());}
-6.5.2.2p2|convert_struct_arg|a struct or union value cannot be converted to a scalar type|struct S{int a;}; void h(int x){} void f(void){struct S s={1}; h(s);}|struct S{int a;}; void h(int x){} void f(void){struct S s={1}; h(s.a);}
-6.5.2.2p2|convert_other_struct_arg|a struct or union takes only a value of its own type|struct A{int a;}; struct B{int a;}; void h(struct A x){} void f(void){struct B b={0}; h(b);}|struct A{int a;}; struct B{int a;}; void h(struct A x){} void f(void){struct B b={0}; h((struct A){b.a});}
-6.5.2.2p2|convert_double_to_ptr_arg|a floating value and a pointer cannot be converted to each other|void h(double *p){} int f(void){double d=1.0; h(d); return 0;}|void h(double *p){} int f(void){double d=1.0; h(&d); return 0;}
-6.5.2.2p2|convert_ptr_to_int_arg|a pointer converts to a number only with a cast|void h(int y){} int f(void){int x=1; int *p=&x; h(p); return 0;}|void h(int y){} int f(void){int x=1; int *p=&x; h(*p); return 0;}
-6.5.2.2p2|convert_int_to_ptr_arg|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast|void h(int *p){} int f(void){int x=1; h(x); return 0;}|void h(int *p){} int f(void){int x=1; h(&x); return 0;}
 6.5.2.3p1|member_unknown|no member named 'c'|struct s { int b; }; int f(struct s a) { return a.c; }|struct s { int b, c; }; int f(struct s a) { return a.c; }
 6.5.2.3p1|member_pointer|a member of what is no struct or union|struct s { int n; }; int f(struct s *v) { return v.n; }|struct s { int n; }; int f(struct s *v) { return (*v).n; }
 6.5.2.3p1|member_int|a member of what is no struct or union|int f(int v) { return v.n; }|struct s { int n; }; int f(struct s v) { return v.n; }

@@ -7728,7 +7728,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     const uint32_t pty = wf_sig != NULL ? wf_fn_sig_param_type(fc->eng, wf_sig, i)
                                                         : wf_param_word_type(fc->eng, plain_words[i]);
                     const bool scalar = (pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != BUSTER_WF_TY_STRUCT;
-                    (void)wf_b1_convert_arg_invalid(fc, av, pty);
+                    (void)(!is_direct && wf_b1_convert_arg_invalid(fc, av, pty)); // -O0 doesn't look at a direct call's either (#6492)
                     if (BUSTER_UNLIKELY(!scalar && wf_ty_is_complex(fc->eng, pty) && wf_b1_is_void(aty)))
                     {
                         (void)wf_cast_invalid_cold(fc->eng, aty, wf_ty_scalar(2u, false));

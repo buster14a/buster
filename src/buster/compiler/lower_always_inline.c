@@ -646,7 +646,6 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
         const bool from_call = is_struct && kinds[s + 1u] == WF_TOK_LPAREN && wf_bind_sym_kind(b) == WF_SYM_FUNC &&
                                wf_find_rparen_depth(tile->kind, tile->paren_depth, s + 2u, e, tile->paren_depth[s + 1u]) == e - 1u;
         WfVal v = wf_lower_expr_slice(eng, s, e, WF_REG_RAX);
-        (void)wf_convert_arg_invalid(eng, pty, v);
         const uint32_t vty = wf_val_type(v);
         // A called function's result has a slot of its own. An expanded one's may be the caller's object.
         if (from_call && keeps && wf_val_is_stack(v) && wf_val_is_lval(v) && vty == pty &&
@@ -1165,10 +1164,7 @@ static WfExprOut wf_eval_always_inline_call_cold(
         // A wrong number of arguments is the call's to report.
         if (rp < end && nargs == st->fns[fi].nparams)
         {
-            // Its calls are checked with its own tokens and pragmas.
-            wf_calls_settle_cold(eng);
             result = (WfExprOut){ .v = wf_ai_expand(eng, st, fi, p, rp, save_mask, call_dst), .next_p = rp + 1u, .cc = 0u };
-            wf_calls_settle_cold(eng);
         }
     }
     if (result.cc != 0u)
