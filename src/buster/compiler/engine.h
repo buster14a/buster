@@ -166,7 +166,8 @@ __asm__(
 #define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize BUSTER_WF_PLACED(".text.wf_cold_end")))
 #define BUSTER_WF_HOT_BE_PM __attribute__((noinline, minsize, aligned(64) BUSTER_WF_PLACED(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, minsize, aligned(64) BUSTER_WF_PLACED(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
-#define BUSTER_WF_WARM_OZ __attribute__((noinline, minsize BUSTER_WF_PLACED(".text.wf_warm_be")))
+// Without `minsize` too, whatever the name says: its 35 functions had 0.1% to 0.2% more instructions with it, and as many or more L1I misses.
+#define BUSTER_WF_WARM_OZ __attribute__((noinline BUSTER_WF_PLACED(".text.wf_warm_be")))
 #define BUSTER_WF_UNLIKELY_OZ __attribute__((noinline, minsize BUSTER_WF_PLACED(".text.unlikely.")))
 #define BUSTER_WF_PRESERVE_UNLIKELY __attribute__((noinline, preserve_most BUSTER_WF_PLACED(".text.unlikely.")))
 #else
@@ -4324,7 +4325,7 @@ struct WfEngine
     WfRoStrPool ro_str;
     // Then arrays that a small unit writes to only at the start, a page or less for each start. call_leaf_vals puts three starts into one page.
     WfIncFrame inc_stack[BUSTER_WF_MAX_INC_DEPTH];
-    WfVal call_leaf_vals[128];
+    WfVal call_leaf_vals[128 + 4]; // wf_call_plain_values writes four at a time
     WfStreamInit stream_init;
     uint32_t expr_ostk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
     uint64_t is_macro_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));

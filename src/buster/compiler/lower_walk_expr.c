@@ -644,7 +644,8 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                 if (BUSTER_UNLIKELY(((BUSTER_WF_PUSH_MOVE_REGS >> ((uint32_t)vtop & 0x2fu)) & 1u) != 0u && slot < 5u))
                 {
                     const uint8_t nr = wf_sreg[slot];
-                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, nr, wf_val_reg(vtop), 0u, 0u, 0));
+                    // Not by wf_mop_pack: at -O0 that is a call with an argument on the stack, which clang 23.1.4 refuses here with -enable-ipra.
+                    wf_em_rr(eng, WF_MOP_MOV_RR | (3u << 6), nr, wf_val_reg(vtop));
                     vtop = (vtop & ~UINT64_C(15)) | (uint64_t)nr;
                 }
                 if (BUSTER_UNLIKELY(slot >= 5u))
