@@ -2073,6 +2073,8 @@ static bool b1_run_refusals(void)
         "int r_builtin(double v) { return __builtin_signbit(v); }\n"
         "int r_register(int v) { register int x __asm__(\"r12\") = v; return x; }\n"
         "int k_builtin(unsigned v) { __builtin_prefetch(&v); return __builtin_popcount(v); }\n"
+        "int k_fp_rel(float a, double b, long double c) { return __builtin_islessgreater(a, b) + __builtin_isunordered(b, c); }\n"
+        "int r_quad_fp_rel(Q a, double b) { return __builtin_islessgreater(a, b); }\n"
         "int k_vla(int n) { int a[n]; a[0] = n; return a[0]; }\n"
         "int k_vla_goto(int n) { int a[n]; a[0] = 0; more: a[0]++; if (a[0] < n) goto more; return a[0]; }\n"
         "int k_vla_block(int n) { int s = 1; if (n > 3) { s++; { int a[n]; a[0] = s; s += a[0]; } } while (n--) { s++; } return s; }\n"
@@ -2104,10 +2106,10 @@ static bool b1_run_refusals(void)
                                            "r_atomic_bool_add", "r_atomic_bool_and", "r_atomic_bool_decrement",
                                            "r_auto_type",  "r_asm",          "r_register",   "r_vla_inner",
                                            "r_vla_extents", "r_vla_rows", "r_vla_block", "r_vla_goto", "r_vla_computed", "r_vla_clause", "r_vla_do", "r_vla_while", "r_vla_else", "r_vla_address", "r_vla_typeof", "r_vla_parameter", "r_vla_entry",
-                                           "r_vla_sizeof", "r_vla_pointer",  "r_quad_and",   "r_quad_pass", "r_vector_designated", "r_builtin",
+                                           "r_vla_sizeof", "r_vla_pointer",  "r_quad_and",   "r_quad_pass", "r_quad_fp_rel", "r_vector_designated", "r_builtin",
                                            "r_union_cast", "r_null_by_builtin" };
     static const char* const built[] = { "k_near",      "k_straddles", "k_straddling_store", "k_atomic", "k_atomic_bool", "k_attribute", "k_aligned", "k_alignas",
-                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_vla_goto", "k_vla_block", "k_proto", "k_proto_later", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast", "k_null_by_builtin" };
+                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_fp_rel", "k_vla", "k_vla_goto", "k_vla_block", "k_proto", "k_proto_later", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast", "k_null_by_builtin" };
     const uint32_t refused_count = (uint32_t)(sizeof(refused) / sizeof(refused[0]));
     const uint32_t built_count = (uint32_t)(sizeof(built) / sizeof(built[0]));
     bool ok = true;

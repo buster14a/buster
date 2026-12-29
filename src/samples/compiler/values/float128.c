@@ -275,3 +275,27 @@ Q f128_callers(int k)
     r += fp(r, 7);
     return r;
 }
+
+static Q f128_rel_step(int* cnt, Q v)
+{
+    *cnt += 1;
+    return v;
+}
+
+int f128_rel(Q a, Q b)
+{
+    return __builtin_isgreater(a, b) | (__builtin_isgreaterequal(a, b) << 1) | (__builtin_isless(a, b) << 2) |
+           (__builtin_islessequal(a, b) << 3) | (__builtin_islessgreater(a, b) << 4) | (__builtin_isunordered(a, b) << 5);
+}
+
+int f128_rel_mix(Q a, double d, long double ld, int i, F128S128 s128, int* ca, int* cb)
+{
+    int r = 0;
+    r |= __builtin_isgreater(f128_rel_step(ca, a), d);
+    r |= __builtin_isless(d, f128_rel_step(cb, a)) << 1;
+    r |= __builtin_islessgreater(f128_rel_step(ca, a), ld) << 2;
+    r |= __builtin_isgreaterequal(f128_rel_step(ca, a), i) << 3;
+    r |= __builtin_islessequal(s128, f128_rel_step(cb, a)) << 4;
+    r |= __builtin_isunordered(f128_rel_step(ca, a), f128_rel_step(cb, a)) << 5;
+    return r;
+}

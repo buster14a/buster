@@ -5,6 +5,7 @@
 // (pasted and stringized), and conversions between __float128 and the complex types, through their real part.
 // The values suite builds this program with wavefront and with gcc and compares their output.
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -27,6 +28,8 @@ _Float128 f128_gnu_b = 1.0F128 / 3;
 F128T f128_gnu_c = 0x1.8p-2f128;
 struct F128Gnu f128_gnu_s = { 'x', 2.5f128, 1e-4000F128 };
 const char* f128_gnu_spelled = F128_XSTR(F128_HALF) " " F128_STR(0.1f128) " " F128_STR(_Float128);
+const int f128_gnu_rel_c = isgreater(0.2f128, 0.1f128) | (islessgreater(0.1f128, 0.2f128) << 1) |
+                           (islessgreater(NAN, 1.0f128) << 2) | (isunordered(NAN, 1.0f128) << 3);
 
 static void f128_gnu_print(const char* name, _Float128 v)
 {
@@ -60,5 +63,9 @@ int main(void)
     printf("%g %g\n", zp[0], zp[1]);
     f128_gnu_print("from complex", (_Float128)z);
     f128_gnu_print("from complex long double", (_Float128)w);
+    const _Float128 qnan = 0.0f128 / 0.0f128;
+    printf("rel %d %d %d %d %d %d %d\n", f128_gnu_rel_c, isgreater(f128_gnu_b, f128_gnu_a),
+           isgreaterequal(-0.0f128, 0.0f128), isless(f128_gnu_a, f128_gnu_b), islessequal(qnan, f128_gnu_a),
+           islessgreater(f128_gnu_a, f128_gnu_b) + 2 * islessgreater(qnan, f128_gnu_a), isunordered(qnan, f128_gnu_b));
     return 0;
 }

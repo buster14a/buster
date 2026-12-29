@@ -264,7 +264,9 @@ struct WfVlUnit
 // overflow.c has __builtin_add_overflow and its like for each pair of integer types and each type of the result (#5638).
 // builtins.c checks the supported ordinary builtins still compile and run, including <math.h> signbit and its
 // __builtin_signbit* expansion, while unknown __builtin_* calls are refused with a diagnostic naming the builtin
-// and no object (#5565).
+// and no object (#5565). math_rel.c checks the six C17 unordered-aware floating-point comparison builtins
+// (__builtin_isgreater..__builtin_isunordered), <math.h> macros, __has_builtin queries, usual real conversions,
+// single evaluation, FE_INVALID == 0 on quiet NaNs, unevaluated contexts and constant initializers (#6742).
 // case_range.c checks GNU case ranges over signed, unsigned, promoted and 64-bit switch types (#5569).
 // switch_table.c checks jump-table dispatch (#5744) at each edge of its rule (48 cases, a span of 10 times the values
 // covered, 4096 entries), with holes, ranges, fall through, nesting and every selector width; also at every tile target.
@@ -624,6 +626,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "long_string", false },
     { "long_tokens", true },
     { "macro_nest", true },
+    { "math_rel", true },
     { "memb_sat", false },
     { "nan_fold", true },
     { "narrow_cast", true },

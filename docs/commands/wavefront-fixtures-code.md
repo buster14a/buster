@@ -540,3 +540,10 @@ Part of [the wavefront guide](wavefront.md).
   signed/unsigned 32- and 64-bit enumerators, fallthrough, missing default, nested mixed-width switches, loops with
   mutation and side effects, constant selectors, 52 cases, pointers and globals. Verified against clang, at every
   tile target from 16 to 80, and under ASan+UBSan in `san`.
+- `math_rel.c` ([#6742](https://github.com/buster14a/buster/issues/6742), [#5565](https://github.com/buster14a/buster/issues/5565)):
+  `__builtin_isgreater`, `isgreaterequal`, `isless`, `islessequal`, `islessgreater` and `isunordered`, `<math.h>`
+  macros and scoped `__has_builtin` queries in both `buster-cc` and `buster-opt -O2` (zero fallbacks): usual real
+  conversions (`float`/`double`/`long double`, integers, bit-fields, `__int128`, `_Atomic`), single evaluation,
+  `FE_INVALID == 0` on quiet NaNs, unevaluated contexts and constant initializers; `__float128` coverage joins
+  `float128.c`/`float128_gnu.c` and invalid controls join `diag/errors.txt`. Verified against clang and across tile
+  targets 16 to 80.

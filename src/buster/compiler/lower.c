@@ -2632,6 +2632,12 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_FABS,
     WF_BUILTIN_FABSF,
     WF_BUILTIN_COMPLEX,
+    WF_BUILTIN_ISGREATER,
+    WF_BUILTIN_ISGREATEREQUAL,
+    WF_BUILTIN_ISLESS,
+    WF_BUILTIN_ISLESSEQUAL,
+    WF_BUILTIN_ISLESSGREATER,
+    WF_BUILTIN_ISUNORDERED,
     WF_BUILTIN_ROTATELEFT32,
     WF_BUILTIN_ROTATELEFT64,
     WF_BUILTIN_ROTATERIGHT32,
@@ -2705,6 +2711,13 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     [WF_BUILTIN_FABS] = { "fabs", { WF_BT_DOUBLE, 1u, 1u, { WF_BT_DOUBLE } }, 0u },
     [WF_BUILTIN_FABSF] = { "fabsf", { WF_BT_FLOAT, 1u, 1u, { WF_BT_FLOAT } }, 0u },
     [WF_BUILTIN_COMPLEX] = { "complex", { WF_BT_COMPLEX, 2u, 2u, { WF_BT_ANY, WF_BT_ANY } }, 0u },
+    // C17 <math.h> unordered-aware comparisons (#6742): real operands with at least one real floating type; wf_fp_rel_invalid_cold checks them.
+    [WF_BUILTIN_ISGREATER] = { "isgreater", { WF_BT_INT, 2u, 2u, { WF_BT_ANY, WF_BT_ANY } }, 0u },
+    [WF_BUILTIN_ISGREATEREQUAL] = { "isgreaterequal", { WF_BT_INT, 2u, 2u, { WF_BT_ANY, WF_BT_ANY } }, 0u },
+    [WF_BUILTIN_ISLESS] = { "isless", { WF_BT_INT, 2u, 2u, { WF_BT_ANY, WF_BT_ANY } }, 0u },
+    [WF_BUILTIN_ISLESSEQUAL] = { "islessequal", { WF_BT_INT, 2u, 2u, { WF_BT_ANY, WF_BT_ANY } }, 0u },
+    [WF_BUILTIN_ISLESSGREATER] = { "islessgreater", { WF_BT_INT, 2u, 2u, { WF_BT_ANY, WF_BT_ANY } }, 0u },
+    [WF_BUILTIN_ISUNORDERED] = { "isunordered", { WF_BT_INT, 2u, 2u, { WF_BT_ANY, WF_BT_ANY } }, 0u },
     [WF_BUILTIN_ROTATELEFT32] = { "rotateleft32", { WF_BT_UINT, 2u, 2u, { WF_BT_UINT, WF_BT_UINT } }, 0u },
     [WF_BUILTIN_ROTATELEFT64] = { "rotateleft64", { WF_BT_ULONG, 2u, 2u, { WF_BT_ULONG, WF_BT_ULONG } }, 0u },
     [WF_BUILTIN_ROTATERIGHT32] = { "rotateright32", { WF_BT_UINT, 2u, 2u, { WF_BT_UINT, WF_BT_UINT } }, 0u },
@@ -7860,7 +7873,40 @@ static inline uint32_t wf_vec_elem_ty(const WfEngine* eng, uint32_t ty)
 
 #define BUSTER_WF_SHUFFLE_ERROR "__builtin_shufflevector takes two vectors of the same type"
 #define BUSTER_WF_COMPLEX_ERROR "__builtin_complex takes two real floating arguments of the same type"
+#define BUSTER_WF_FP_REL_ERROR "floating point comparison requires real operands with at least one floating point type"
 #define BUSTER_WF_VEC_CAST_ERROR "a vector converts only to and from a vector or an integer of its size"
+
+static inline bool wf_builtin_sig_is_fp_rel(const WfBuiltinSig* sig)
+{
+    return sig->result == WF_BT_INT && sig->least == 2u && sig->most == 2u && sig->params[0] == WF_BT_ANY && sig->params[1] == WF_BT_ANY;
+}
+
+static inline bool wf_ty_is_real_float(uint32_t t)
+{
+    const uint32_t plain = wf_ty_strip_atomic(wf_ty_strip_bitfield(t));
+    return (plain & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == 0u && (wf_ty_is_float(plain) || wf_ty_is_ldouble(plain));
+}
+
+static inline bool wf_ty_is_real_scalar(uint32_t t)
+{
+    const uint32_t plain = wf_ty_strip_atomic(wf_ty_strip_bitfield(t));
+    const bool is_int = (plain & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == 0u;
+    return is_int || wf_ty_is_real_float(plain);
+}
+
+// Refuses operands of __builtin_isgreater..__builtin_isunordered that aren't real types or lack a real floating operand (#6742).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_fp_rel_invalid_cold(WfEngine* eng, uint32_t lty, uint32_t rty)
+{
+    const bool valid = wf_ty_is_real_scalar(lty) && wf_ty_is_real_scalar(rty) &&
+                       (wf_ty_is_real_float(lty) || wf_ty_is_real_float(rty));
+    const bool invalid = !valid && wf_checks_on(eng);
+    if (invalid)
+    {
+        wf_fail_cold(eng, BUSTER_WF_FP_REL_ERROR);
+    }
+    return invalid;
+}
 
 // An integer type that a cast between it and a vector of its size can have: any but _Bool.
 static inline bool wf_ty_is_vec_cast_int(uint32_t ty)
@@ -18464,6 +18510,13 @@ static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, ui
     else if (sig->result == WF_BT_COMPLEX && k != 0u && ty != first && wf_checks_on(eng))
     {
         wf_fail_cold(eng, BUSTER_WF_COMPLEX_ERROR);
+    }
+    else if (wf_builtin_sig_is_fp_rel(sig) && wf_checks_on(eng))
+    {
+        if (!wf_ty_is_real_scalar(ty) || (k == 1u && !wf_ty_is_real_float(first) && !wf_ty_is_real_float(ty)))
+        {
+            wf_fail_cold(eng, BUSTER_WF_FP_REL_ERROR);
+        }
     }
 }
 
