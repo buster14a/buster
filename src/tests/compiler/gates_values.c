@@ -4376,6 +4376,46 @@ static void wf_vl_deferred_worklist(WfFx* fx)
     wf_vl_refuse(fx, "incomplete deferred result", wf_dr_at(fx, "dw_result.c"), "-std=c17", NULL, "incomplete type", NULL, 0u);
     wf_dr_write(fx, "dw_main.c", "#include <stdio.h>\nint dw_run(int seed);\nint dw_ext_lbl(int x) { return x * 17 - 3; }\n"
                                  "int main(void) { printf(\"%d %d\\n\", dw_run(1), dw_run(-4)); return 0; }\n");
+    // Both a queued body and an initializer can be first to use a signature. A
+    // caller's locals must not change the types the definition saw (#6506).
+    wf_dr_write(fx, "dw_typed.c",
+                "#include \"du_a.c\"\n"
+                "#include \"du_b.c\"\n"
+                "#include \"du_c.c\"\n"
+                "typedef signed char Small;\n"
+                "typedef unsigned long long Word;\n"
+                "typedef double Real;\n"
+                "typedef struct { int x, y; } Pair;\n"
+                "static Pair dw_make(Small, Word);\n"
+                "static Real dw_sum(Pair, Real*);\n"
+                "static Word dw_rec(Word);\n"
+                "static int dw_dead(Small, Pair);\n"
+                "static int dw_narrow(Small);\n"
+                "extern int dw_missing(int);\n"
+                "static Pair dw_make(Small a, Word b) { return (Pair){ a, (int)b }; }\n"
+                "static Real dw_sum(Pair p, Real* q) { return *q * p.y + p.x; }\n"
+                "static Word dw_rec(Word x) { return x < 2 ? x : x + dw_rec(x - 1); }\n"
+                "static int dw_narrow(Small x) { return x + 3; }\n"
+                "static int dw_dead(Small a, Pair p) { return a + dw_missing(p.x); }\n"
+                "static int dw_narrow(Small);\n"
+                "static Pair (*volatile dw_pick)(Small, Word) = dw_make;\n"
+                "static Word dw_next(Word x) { return dw_rec(x + 1); }\n"
+                "int dw_run(int seed)\n"
+                "{\n"
+                "    Pair p = dw_pick((Small)(seed + 255), dw_next(4));\n"
+                "    Real r = 2.5;\n"
+                "    Real (*volatile f)(Pair, Real*) = dw_sum;\n"
+                "    int Word = 31, Small = 5, Pair = 4;\n"
+                "    return (int)(f(p, &r) + dw_sum(p, &r)) + dw_narrow(255) + Word + Small + Pair;\n"
+                "}\n");
+    wf_vl_differential(fx, "deferred signature", wf_dr_at(fx, "dw_typed.c"), wf_dr_at(fx, "dw_main.c"), "-std=c17", "-no-pie", "117 107\n");
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->out, fx->log, fx->cc, "-c", "-w", "-std=c17", "--tile-target", "256",
+                                        wf_dr_at(fx, "dw_typed.c"), "-o", wf_dr_at(fx, "dw_tiled/typed.o")), "deferred signature multi-tile"))
+    {
+        wf_vl_same_object(fx, "deferred signature multi-tile", wf_dr_at(fx, "d_wf.o"), wf_dr_at(fx, "dw_tiled/typed.o"));
+        wf_vl_need_symbols(fx, "deferred signature", wf_dr_at(fx, "dw_tiled/typed.o"),
+                           "dw_make:t dw_sum:t dw_rec:t dw_narrow:t dw_dead:- dw_missing:-");
+    }
     // Both the short span and the longer packed body must preserve _Atomic, which shares a kind with auto.
     wf_dr_write(fx, "dw_atomic.c",
                 "#include \"du_a.c\"\n#include \"du_b.c\"\n#include \"du_c.c\"\n"

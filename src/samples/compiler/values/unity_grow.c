@@ -17,7 +17,9 @@ int un_never_defined(int x);
 #include "unity_b.c"
 #include "unity_c.c"
 
+// Start with a declaration, so the pending signatures also cross the growth (#6506).
 #define UG_FN1(id)                                                               \
+    static uint64_t ug_fn_##id(uint64_t);                                        \
     static uint64_t ug_fn_##id(uint64_t x)                                       \
     {                                                                            \
         const uint64_t k0 = UINT64_C(0x100000000) + (uint64_t)(id) * 17u + 3u;   \
