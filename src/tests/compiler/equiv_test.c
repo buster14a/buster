@@ -522,6 +522,10 @@ struct EqPair
 
 #define BUSTER_EQ_ASM(name, body) "__asm__(\".text\\n.globl " name "\\n.type " name ",@function\\n" name ":\\n" body "\\n.size " name ", . - " name "\\n\");"
 
+// Points p to the byte FIRST, before SECOND, in a section whose entries of one byte the linker may fold.
+#define BUSTER_EQ_ONE_BYTE(label, first, second) \
+    "__asm__(\".pushsection .rodata.cst1,\\\"aM\\\",@progbits,1\\n.L" label ": .byte " first ", " second "\\n.popsection\\n leaq .L" label "(%%rip), %0\" : \"=r\"(p));"
+
 // The object NAME with SIZE bytes, and what comes after it.
 #define BUSTER_EQ_DATA(name, size, body) "__asm__(\".data\\n.p2align 3\\n.globl " name "\\n.type " name ",@object\\n.size " name ", " size "\\n" name ":\\n" body "\\n.text\\n\");"
 
@@ -800,6 +804,29 @@ static const EqPair eq_pairs[] = {
       "int static_sections(int x) { int r; { static int n __attribute__((section(\"eq_one\"))) = 5; n += x; r = n; } { static int n __attribute__((section(\"eq_two\"))) = 5; n ^= x; r += n * 3; } return r; }" },
     { "static_tables", '=', "void static_tables(int x) { { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } }", BUSTER_EQ_ASM("static_tables", BUSTER_EQ_TWO_TABLES("3, 7")) },
     { "static_tables_bad", '!', "void static_tables_bad(int x) { { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } }", BUSTER_EQ_ASM("static_tables_bad", BUSTER_EQ_TWO_TABLES("3, 8")) },
+    // Constants of clang's without a name that start with the same bytes and a zero: its tables for ?: beside a vector, whose sum the checker
+    // leaves open, and wide strings.
+    { "choices", 'n', "typedef float V4f __attribute__((vector_size(16))); V4f choices(V4f v, int a, int b) { v += a ? 1.0f : 2.0f; v += b ? 3.0f : 4.0f; return v; }",
+      BUSTER_EQ_ASM("choices", "movl $0x3f800000, %eax\\n movl $0x40000000, %ecx\\n testl %edi, %edi\\n cmovel %ecx, %eax\\n movd %eax, %xmm1\\n shufps $0, %xmm1, %xmm1\\n addps %xmm1, %xmm0\\n"
+                               " movl $0x40400000, %eax\\n movl $0x40800000, %ecx\\n testl %esi, %esi\\n cmovel %ecx, %eax\\n movd %eax, %xmm1\\n shufps $0, %xmm1, %xmm1\\n addps %xmm1, %xmm0\\n retq") },
+    { "wide_texts", '=', "void wide_texts(void) { ext_p((int*)L\"ab\"); ext_p((int*)L\"ac\"); }", "void wide_texts(void) { int* p = (int*)L\"ac\"; ext_p((int*)L\"ab\"); ext_p(p); }" },
+    { "wide_texts_bad", '!', "void wide_texts_bad(void) { ext_p((int*)L\"ab\"); ext_p((int*)L\"ac\"); }", "void wide_texts_bad(void) { ext_p((int*)L\"ac\"); ext_p((int*)L\"ab\"); }" },
+    // Zeros inside, in sections that the linker folds by entries of 4 and 16 bytes and in one that it doesn't fold. The last start with one.
+    { "split_texts", '=', "void split_texts(void) { ext_s(\"a\\0b\"); ext_s(\"a\\0c\"); ext_s(\"a\\0bcd\"); ext_s(\"a\\0bce\"); }", "void split_texts(void) { const char* p = \"a\\0bce\"; ext_s(\"a\\0b\"); ext_s(\"a\\0c\"); ext_s(\"a\\0bcd\"); ext_s(p); }" },
+    { "split_text_4_bad", '!', "void split_text_4_bad(void) { ext_s(\"a\\0b\"); ext_s(\"a\\0c\"); }", "void split_text_4_bad(void) { ext_s(\"a\\0c\"); ext_s(\"a\\0b\"); }" },
+    { "split_text_6_bad", '!', "void split_text_6_bad(void) { ext_s(\"a\\0bcd\"); ext_s(\"a\\0bce\"); }", "void split_text_6_bad(void) { ext_s(\"a\\0bce\"); ext_s(\"a\\0bcd\"); }" },
+    { "split_text_one_bad", '!', "void split_text_one_bad(void) { ext_s(\"\\0abcd\"); }", "void split_text_one_bad(void) { ext_s(\"\\0abce\"); }" },
+    { "split_text_end_bad", '!', "void split_text_end_bad(void) { ext_s(\"xy\\0bcd\" + 1); }", "void split_text_end_bad(void) { ext_s(\"xy\\0bce\" + 1); }" },
+    { "split_wide_bad", '!', "void split_wide_bad(void) { ext_p((int*)L\"a\\0bcd\"); }", "void split_wide_bad(void) { ext_p((int*)L\"a\\0bce\"); }" },
+    // Ours points into a string of its own, whose end isn't known.
+    { "text_rest", '=', "void text_rest(void) { ext_s(\"XY\" + 1); ext_s(\"rs\\0tuvw\" + 1); }", "void text_rest(void) { ext_s(\"Y\"); ext_s(\"qrs\\0tuvw\" + 2); }" },
+    { "text_rest_bad", '!', "void text_rest_bad(void) { ext_s(\"rs\\0tuvw\" + 1); }", "void text_rest_bad(void) { ext_s(\"qrs\\0tuvx\" + 2); }" },
+    // Ours are entries of their own, which the linker may put apart: together they have the bytes of clang's one constant.
+    { "text_apart_bad", '!', "void text_apart_bad(void) { ext_s(\"ab\\0xy\"); }", BUSTER_EQ_ASM("text_apart_bad", "pushq %rax\\n leaq 1f(%rip), %rdi\\n callq ext_s@PLT\\n popq %rax\\n retq\\n .pushsection .rodata.str1.1, \\\"aMS\\\", @progbits, 1\\n 1: .asciz \\\"ab\\\"\\n .asciz \\\"xy\\\"\\n .popsection") },
+    { "text_together", '=', "void text_together(void) { ext_s(\"ab\\0xy\"); }", BUSTER_EQ_ASM("text_together", "pushq %rax\\n leaq 1f(%rip), %rdi\\n callq ext_s@PLT\\n popq %rax\\n retq\\n .pushsection .rodata, \\\"a\\\", @progbits\\n 1: .ascii \\\"ab\\\\0xy\\\\0\\\"\\n .popsection") },
+    // Entries of one byte have neither a zero nor what comes next.
+    { "one_byte", '=', "void one_byte(void) { const char* p; " BUSTER_EQ_ONE_BYTE("one_byte_a", "5", "7") " ext_s(p); }", "void one_byte(void) { const char* p; " BUSTER_EQ_ONE_BYTE("one_byte_a", "5", "9") " ext_s(p); }" },
+    { "one_byte_bad", '!', "void one_byte_bad(void) { const char* p; " BUSTER_EQ_ONE_BYTE("one_byte_b", "0", "7") " ext_s(p); }", "void one_byte_bad(void) { const char* p; " BUSTER_EQ_ONE_BYTE("one_byte_b", "6", "7") " ext_s(p); }" },
     // Our compiler may have a literal that clang -O1 would take from an object with a name.
     { "shared_text_used", '=', "void shared_text_used(void) { ext_s(shared_text); ext_s(\"pair\"); }", BUSTER_EQ_ASM("shared_text_used", BUSTER_EQ_TWO_TEXTS) },
     { "shared_text_bad", '!', "void shared_text_bad(void) { ext_s(shared_text); ext_s(shared_text); }", BUSTER_EQ_ASM("shared_text_bad", BUSTER_EQ_TWO_TEXTS) },
@@ -917,6 +944,9 @@ static const EqPair eq_pairs[] = {
     { "data_literal", '=', "int* data_literal = (int[]){ 1, 2, 3 };", "int* data_literal = (int[]){ 1, 2, 3 };" },
     { "data_literal_bad", '!', "int* data_literal_bad = (int[]){ 1, 2, 3 };", "int* data_literal_bad = (int[]){ 1, 2, 4 };" },
     { "data_string_bad", '!', "const char* data_string_bad[2] = { \"one\", \"two\" };", "const char* data_string_bad[2] = { \"one\", \"twO\" };" },
+    // As text_apart_bad: the linker may move what is behind the first of ours.
+    { "data_text_apart_bad", '!', "const char* data_text_apart_bad[1] = { \"ab\\0xy\" };", BUSTER_EQ_DATA("data_text_apart_bad", "8", ".quad 1f\\n .pushsection .rodata.str1.1, \\\"aMS\\\", @progbits, 1\\n 1: .asciz \\\"ab\\\"\\n .asciz \\\"xy\\\"\\n .popsection") },
+    { "data_text_together", '=', "const char* data_text_together[1] = { \"ab\\0xy\" };", BUSTER_EQ_DATA("data_text_together", "8", ".quad 1f\\n .pushsection .rodata, \\\"a\\\", @progbits\\n 1: .ascii \\\"ab\\\\0xy\\\\0\\\"\\n .popsection") },
     { "data_list", '=', "struct L1 { int v; struct L1* next; } data_list = { 1, &(struct L1){ 2, &(struct L1){ 3, &data_list } } };", "struct L1 { int v; struct L1* next; } data_list = { 1, &(struct L1){ 2, &(struct L1){ 3, &data_list } } };" },
     { "data_list_bad", '!', "struct L2 { int v; struct L2* next; } data_list_bad = { 1, &(struct L2){ 2, &(struct L2){ 3, 0 } } };", "struct L2 { int v; struct L2* next; } data_list_bad = { 1, &(struct L2){ 2, &(struct L2){ 4, 0 } } };" },
     { "data_function_bad", '!', "static int df1(int x) { return x; } static int df2(int x) { return -x; } int (*data_function_bad[2])(int) = { df1, df2 };", "static int df1(int x) { return x; } static int df2(int x) { return -x; } int (*data_function_bad[2])(int) = { df2, df1 };" },
@@ -924,6 +954,60 @@ static const EqPair eq_pairs[] = {
     { "data_end", '=', "static int de[2] = { 1, 2 }; int* data_end[2] = { de, de + 2 };", "static int de[2] = { 1, 2 }; int* data_end[2] = { de, de + 2 };" },
     { "data_end_bad", '!', "static int db[2] = { 1, 2 }; int* data_end_bad[2] = { db, db + 2 };", "static int db[2] = { 1, 2 }; int* data_end_bad[2] = { db, db + 1 };" },
     { "data_shared", '!', "int* data_shared[2] = { (int[]){ 1, 2 }, (int[]){ 2, 3 } };", BUSTER_EQ_DATA("data_shared", "16", ".quad 1f, 1f + 4\\n 1: .long 1, 2, 3") },
+    // Variable-count rotations, double shifts and SSE vector shifts (#6469).
+    { "rotl32_var", '=', "unsigned rotl32_var(unsigned x, unsigned n) { return __builtin_rotateleft32(x, n); }", "unsigned rotl32_var(unsigned x, unsigned n) { return (x << (n & 31u)) | (x >> ((0u - n) & 31u)); }" },
+    { "rotl32_var_bad_dir", '!', "unsigned rotl32_var_bad_dir(unsigned x, unsigned n) { return __builtin_rotateleft32(x, n); }", "unsigned rotl32_var_bad_dir(unsigned x, unsigned n) { return __builtin_rotateright32(x, n); }" },
+    { "rotl32_var_bad_cnt", '!', "unsigned rotl32_var_bad_cnt(unsigned x, unsigned n) { return __builtin_rotateleft32(x, n); }", "unsigned rotl32_var_bad_cnt(unsigned x, unsigned n) { return __builtin_rotateleft32(x, n + 1u); }" },
+    { "rotr64_var", '=', "unsigned long rotr64_var(unsigned long x, unsigned n) { return __builtin_rotateright64(x, n); }", "unsigned long rotr64_var(unsigned long x, unsigned n) { return (x >> (n & 63u)) | (x << ((0u - n) & 63u)); }" },
+    { "rotr64_var_bad_mask", '!', "unsigned long rotr64_var_bad_mask(unsigned long x, unsigned n) { return __builtin_rotateright64(x, n); }", "unsigned long rotr64_var_bad_mask(unsigned long x, unsigned n) { return (x >> (n & 31u)) | (x << ((0u - n) & 31u)); }" },
+    { "rotl16_var", '=', "unsigned short rotl16_var(unsigned short x, unsigned n) { return __builtin_rotateleft16(x, n); }", "unsigned short rotl16_var(unsigned short x, unsigned n) { return (unsigned short)((x << (n & 15u)) | (x >> ((0u - n) & 15u))); }" },
+    { "rotl16_var_bad_width", '!', "unsigned short rotl16_var_bad_width(unsigned short x, unsigned n) { return __builtin_rotateleft16(x, n); }", "unsigned short rotl16_var_bad_width(unsigned short x, unsigned n) { return (unsigned short)((x << (n & 7u)) | (x >> ((0u - n) & 7u))); }" },
+    { "rotr8_var", '=', "unsigned char rotr8_var(unsigned char x, unsigned n) { return __builtin_rotateright8(x, n); }", "unsigned char rotr8_var(unsigned char x, unsigned n) { return (unsigned char)((x >> (n & 7u)) | (x << ((0u - n) & 7u))); }" },
+    { "rotr8_var_bad_dir", '!', "unsigned char rotr8_var_bad_dir(unsigned char x, unsigned n) { return __builtin_rotateright8(x, n); }", "unsigned char rotr8_var_bad_dir(unsigned char x, unsigned n) { return __builtin_rotateleft8(x, n); }" },
+    { "shld32_var", '=', "unsigned shld32_var(unsigned x, unsigned y, unsigned n) { unsigned k = n & 31u; return k ? (x << k) | (y >> (32u - k)) : x; }", BUSTER_EQ_ASM("shld32_var", "movl %edx, %ecx\\n movl %edi, %eax\\n shldl %cl, %esi, %eax\\n retq") },
+    { "shld32_var_bad_zero", '!', "unsigned shld32_var_bad_zero(unsigned x, unsigned y, unsigned n) { return (x << (n & 31u)) | (y >> ((0u - n) & 31u)); }", BUSTER_EQ_ASM("shld32_var_bad_zero", "movl %edx, %ecx\\n movl %edi, %eax\\n shldl %cl, %esi, %eax\\n retq") },
+    { "shld32_var_bad_swap", '!', "unsigned shld32_var_bad_swap(unsigned x, unsigned y, unsigned n) { unsigned k = n & 31u; return k ? (x << k) | (y >> (32u - k)) : x; }", BUSTER_EQ_ASM("shld32_var_bad_swap", "movl %edx, %ecx\\n movl %esi, %eax\\n shldl %cl, %edi, %eax\\n retq") },
+    { "shrd64_var", '=', "unsigned long shrd64_var(unsigned long x, unsigned long y, unsigned n) { unsigned k = n & 63u; return k ? (x >> k) | (y << (64u - k)) : x; }", BUSTER_EQ_ASM("shrd64_var", "movl %edx, %ecx\\n movq %rdi, %rax\\n shrdq %cl, %rsi, %rax\\n retq") },
+    { "shrd64_var_bad_dir", '!', "unsigned long shrd64_var_bad_dir(unsigned long x, unsigned long y, unsigned n) { unsigned k = n & 63u; return k ? (x >> k) | (y << (64u - k)) : x; }", BUSTER_EQ_ASM("shrd64_var_bad_dir", "movl %edx, %ecx\\n movq %rdi, %rax\\n shldq %cl, %rsi, %rax\\n retq") },
+    { "sse_psllq_var", '=', "void sse_psllq_var(unsigned long* p, unsigned long n) { p[0] = n < 64u ? p[0] << n : 0u; p[1] = n < 64u ? p[1] << n : 0u; }", BUSTER_EQ_ASM("sse_psllq_var", "movdqu (%rdi), %xmm0\\n movq %rsi, %xmm1\\n psllq %xmm1, %xmm0\\n movdqu %xmm0, (%rdi)\\n retq") },
+    { "sse_psllq_var_bad_cnt", '!', "void sse_psllq_var_bad_cnt(unsigned long* p, unsigned long n) { p[0] = n < 64u ? p[0] << n : 0u; p[1] = n < 64u ? p[1] << n : 0u; }", BUSTER_EQ_ASM("sse_psllq_var_bad_cnt", "movdqu (%rdi), %xmm0\\n addq $1, %rsi\\n movq %rsi, %xmm1\\n psllq %xmm1, %xmm0\\n movdqu %xmm0, (%rdi)\\n retq") },
+    { "sse_psrlw_var", '=', "typedef unsigned short Us8 __attribute__((vector_size(16))); Us8 sse_psrlw_var(Us8 v, unsigned long n) { return n < 16u ? (v >> (unsigned short)n) : (Us8){ 0 }; }", BUSTER_EQ_ASM("sse_psrlw_var", "movq %rdi, %xmm1\\n psrlw %xmm1, %xmm0\\n retq") },
+    { "sse_psrlw_var_bad_width", '!', "typedef unsigned short Us8 __attribute__((vector_size(16))); Us8 sse_psrlw_var_bad_width(Us8 v, unsigned long n) { return n < 16u ? (v >> (unsigned short)n) : (Us8){ 0 }; }", BUSTER_EQ_ASM("sse_psrlw_var_bad_width", "movq %rdi, %xmm1\\n psrld %xmm1, %xmm0\\n retq") },
+    { "sse_psrad_var", '=', "typedef int I4s __attribute__((vector_size(16))); I4s sse_psrad_var(I4s v, unsigned long n) { return n < 32u ? (I4s){ v[0] >> n, v[1] >> n, v[2] >> n, v[3] >> n } : (I4s){ v[0] >> 31, v[1] >> 31, v[2] >> 31, v[3] >> 31 }; }", BUSTER_EQ_ASM("sse_psrad_var", "movq %rdi, %xmm1\\n psrad %xmm1, %xmm0\\n retq") },
+    { "sse_psrad_var_bad_sign", '!', "typedef int I4s __attribute__((vector_size(16))); I4s sse_psrad_var_bad_sign(I4s v, unsigned long n) { return n < 32u ? (I4s){ v[0] >> n, v[1] >> n, v[2] >> n, v[3] >> n } : (I4s){ v[0] >> 31, v[1] >> 31, v[2] >> 31, v[3] >> 31 }; }", BUSTER_EQ_ASM("sse_psrad_var_bad_sign", "movq %rdi, %xmm1\\n psrld %xmm1, %xmm0\\n retq") },
+    // __float128 places, runtime calls and comparison rules (#6468).
+    { "f128_add", '=', "__float128 f128_add(__float128 a, __float128 b) { return a + b; }", "__float128 f128_add(__float128 a, __float128 b) { return b + a; }" },
+    { "f128_add_bad", '!', "__float128 f128_add_bad(__float128 a, __float128 b) { return a + b; }", "__float128 f128_add_bad(__float128 a, __float128 b) { return a - b; }" },
+    { "f128_sub_neg", '=', "__float128 f128_sub_neg(__float128 a, __float128 b) { return a - b; }", "__float128 f128_sub_neg(__float128 a, __float128 b) { return a + (-b); }" },
+    { "f128_sub_bad_swap", '!', "__float128 f128_sub_bad_swap(__float128 a, __float128 b) { return a - b; }", "__float128 f128_sub_bad_swap(__float128 a, __float128 b) { return b - a; }" },
+    { "f128_mul_two", '=', "__float128 f128_mul_two(__float128 a) { return a * 2.0q; }", "__float128 f128_mul_two(__float128 a) { return a + a; }" },
+    { "f128_div_two", '=', "__float128 f128_div_two(__float128 a) { return a / 2.0q; }", "__float128 f128_div_two(__float128 a) { return a * 0.5q; }" },
+    { "f128_div_bad_swap", '!', "__float128 f128_div_bad_swap(__float128 a, __float128 b) { return a / b; }", "__float128 f128_div_bad_swap(__float128 a, __float128 b) { return b / a; }" },
+    { "f128_neg_call", '=', "__float128 f128_neg_call(__float128 a) { return -a; }", BUSTER_EQ_ASM("f128_neg_call", "subq $8, %rsp\\n callq __negtf2\\n addq $8, %rsp\\n retq") },
+    { "f128_neg_bad", '!', "__float128 f128_neg_bad(__float128 a) { return -a; }", "__float128 f128_neg_bad(__float128 a) { return a; }" },
+    { "f128_stack", '=', "__float128 f128_stack(__float128 a0, __float128 a1, __float128 a2, __float128 a3, __float128 a4, __float128 a5, __float128 a6, __float128 a7, __float128 a8, __float128 a9) { return a0 + a8 + a9; }", "__float128 f128_stack(__float128 a0, __float128 a1, __float128 a2, __float128 a3, __float128 a4, __float128 a5, __float128 a6, __float128 a7, __float128 a8, __float128 a9) { return (a8 + a0) + a9; }" },
+    { "f128_stack_bad", '!', "__float128 f128_stack_bad(__float128 a0, __float128 a1, __float128 a2, __float128 a3, __float128 a4, __float128 a5, __float128 a6, __float128 a7, __float128 a8, __float128 a9) { return a0 + a8 + a9; }", "__float128 f128_stack_bad(__float128 a0, __float128 a1, __float128 a2, __float128 a3, __float128 a4, __float128 a5, __float128 a6, __float128 a7, __float128 a8, __float128 a9) { return a0 + a8 + a8; }" },
+    { "f128_eq_via_ne", '=', "int f128_eq_via_ne(__float128 a, __float128 b) { return a == b; }", BUSTER_EQ_ASM("f128_eq_via_ne", "subq $8, %rsp\\n callq __netf2\\n testl %eax, %eax\\n sete %al\\n movzbl %al, %eax\\n addq $8, %rsp\\n retq") },
+    { "f128_eq_swap", '=', "int f128_eq_swap(__float128 a, __float128 b) { return a == b; }", "int f128_eq_swap(__float128 a, __float128 b) { return b == a; }" },
+    { "f128_eq_bad_ne", '!', "int f128_eq_bad_ne(__float128 a, __float128 b) { return a == b; }", "int f128_eq_bad_ne(__float128 a, __float128 b) { return a != b; }" },
+    { "f128_eq_bad_raw", '!', "extern int __eqtf2(__float128, __float128); int f128_eq_bad_raw(__float128 a, __float128 b) { return __eqtf2(a, b); }", BUSTER_EQ_ASM("f128_eq_bad_raw", "subq $8, %rsp\\n callq __netf2\\n addq $8, %rsp\\n retq") },
+    { "f128_eq_bad_sign", '!', "extern int __eqtf2(__float128, __float128); int f128_eq_bad_sign(__float128 a, __float128 b) { return __eqtf2(a, b) < 0; }", BUSTER_EQ_ASM("f128_eq_bad_sign", "subq $8, %rsp\\n callq __netf2\\n testl %eax, %eax\\n sets %al\\n movzbl %al, %eax\\n addq $8, %rsp\\n retq") },
+    { "f128_lt", '=', "int f128_lt(__float128 a, __float128 b) { return a < b; }", BUSTER_EQ_ASM("f128_lt", "subq $8, %rsp\\n callq __lttf2\\n testl %eax, %eax\\n setl %al\\n movzbl %al, %eax\\n addq $8, %rsp\\n retq") },
+    { "f128_lt_bad_swap", '!', "int f128_lt_bad_swap(__float128 a, __float128 b) { return a < b; }", "int f128_lt_bad_swap(__float128 a, __float128 b) { return b < a; }" },
+    { "f128_lt_bad_nan", '!', "int f128_lt_bad_nan(__float128 a, __float128 b) { return a < b; }", "int f128_lt_bad_nan(__float128 a, __float128 b) { return !(a >= b); }" },
+    { "f128_le_bad_lt", '!', "int f128_le_bad_lt(int x) { __float128 a = x; return a <= 1.0q; }", "int f128_le_bad_lt(int x) { __float128 a = x; return a < 1.0q; }" },
+    { "f128_from_bool", '=', "__float128 f128_from_bool(_Bool x) { return x; }", BUSTER_EQ_ASM("f128_from_bool", "subq $8, %rsp\\n movzbl %dil, %edi\\n callq __floatsitf\\n addq $8, %rsp\\n retq") },
+    { "f128_from_i32_bad_sign", '!', "__float128 f128_from_i32_bad_sign(int x) { return x; }", "__float128 f128_from_i32_bad_sign(int x) { return (unsigned)x; }" },
+    { "f128_from_i64_bad_sign", '!', "__float128 f128_from_i64_bad_sign(long x) { return x; }", "__float128 f128_from_i64_bad_sign(long x) { return (unsigned long)x; }" },
+    { "f128_from_i128_bad_sign", '!', "__float128 f128_from_i128_bad_sign(__int128 x) { return x; }", "__float128 f128_from_i128_bad_sign(__int128 x) { return (unsigned __int128)x; }" },
+    { "f128_to_i32", '=', "int f128_to_i32(__float128 x) { return (int)x; }", BUSTER_EQ_ASM("f128_to_i32", "subq $8, %rsp\\n callq __fixtfsi\\n addq $8, %rsp\\n retq") },
+    { "f128_to_i32_bad_sign", '!', "int f128_to_i32_bad_sign(__float128 x) { return (int)x; }", BUSTER_EQ_ASM("f128_to_i32_bad_sign", "subq $8, %rsp\\n callq __fixunstfsi\\n addq $8, %rsp\\n retq") },
+    { "f128_to_i64", '=', "long f128_to_i64(__float128 x) { return (long)x; }", BUSTER_EQ_ASM("f128_to_i64", "subq $8, %rsp\\n callq __fixtfdi\\n addq $8, %rsp\\n retq") },
+    { "f128_to_i64_bad_width", '!', "long f128_to_i64_bad_width(__float128 x) { return (long)x; }", BUSTER_EQ_ASM("f128_to_i64_bad_width", "subq $8, %rsp\\n callq __fixtfsi\\n cltq\\n addq $8, %rsp\\n retq") },
+    { "f128_to_u128", '=', "unsigned __int128 f128_to_u128(__float128 x) { return (unsigned __int128)x; }", BUSTER_EQ_ASM("f128_to_u128", "subq $8, %rsp\\n callq __fixunstfti\\n addq $8, %rsp\\n retq") },
+    { "f128_to_u128_bad_sign", '!', "__int128 f128_to_u128_bad_sign(__float128 x) { return (__int128)x; }", BUSTER_EQ_ASM("f128_to_u128_bad_sign", "subq $8, %rsp\\n callq __fixunstfti\\n addq $8, %rsp\\n retq") },
+    { "f128_to_d", '=', "double f128_to_d(__float128 x) { return (double)x; }", BUSTER_EQ_ASM("f128_to_d", "subq $8, %rsp\\n callq __trunctfdf2\\n addq $8, %rsp\\n retq") },
+    { "f128_to_d_bad_width", '!', "double f128_to_d_bad_width(__float128 x) { return (double)x; }", "double f128_to_d_bad_width(__float128 x) { return (double)(float)x; }" },
 };
 
 #define BUSTER_EQ_PAIRS ((uint32_t)(sizeof(eq_pairs) / sizeof(eq_pairs[0])))
@@ -1027,6 +1111,19 @@ static const EqPair eq_versions[] = {
       "int compare_signals(const D* a, const D* b) { return __builtin_ia32_movmskpd(__builtin_ia32_cmpsd(*a, *b, 16)) & 1; }" },
     { "compare_signals_bad", '!', "int compare_signals_bad(const D* a, const D* b) { return __builtin_ia32_movmskpd(__builtin_ia32_cmpsd(*a, *b, 0)) & 1; }",
       "int compare_signals_bad(const D* a, const D* b) { return __builtin_ia32_movmskpd(__builtin_ia32_cmpsd(*a, *b, 8)) & 1; }" },
+    // Where a function reads FP exception flags (fetestexcept or stmxcsr), signalling comis* and quiet ucomis* differ on NaN (#6796).
+    { "fenv_compare_same", '=',
+      "int fetestexcept(int); int fenv_compare_same(double a, double b) { unsigned char c = 0; __asm__ volatile(\"comisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return fetestexcept(1) + c; }",
+      "int fetestexcept(int); int fenv_compare_same(double a, double b) { unsigned char c = 0; __asm__ volatile(\"comisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return fetestexcept(1) + c; }" },
+    { "fenv_compare_bad", '!',
+      "int fetestexcept(int); int fenv_compare_bad(double a, double b) { unsigned char c = 0; __asm__ volatile(\"comisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return fetestexcept(1) + c; }",
+      "int fetestexcept(int); int fenv_compare_bad(double a, double b) { unsigned char c = 0; __asm__ volatile(\"ucomisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return fetestexcept(1) + c; }" },
+    { "fenv_mxcsr_bad", '!',
+      "unsigned fenv_mxcsr_bad(double a, double b) { unsigned m = 0u; __asm__ volatile(\"comisd %2, %1; stmxcsr %0\" : \"=m\"(m) : \"x\"(b), \"x\"(a)); return m & 1u; }",
+      "unsigned fenv_mxcsr_bad(double a, double b) { unsigned m = 0u; __asm__ volatile(\"ucomisd %2, %1; stmxcsr %0\" : \"=m\"(m) : \"x\"(b), \"x\"(a)); return m & 1u; }" },
+    { "fenv_vcomis_bad", '!',
+      "unsigned fenv_vcomis_bad(double a, double b) { unsigned m = 0u; __asm__ volatile(\"vcomisd %2, %1; vstmxcsr %0\" : \"=m\"(m) : \"x\"(b), \"x\"(a)); return m & 1u; }",
+      "unsigned fenv_vcomis_bad(double a, double b) { unsigned m = 0u; __asm__ volatile(\"vucomisd %2, %1; vstmxcsr %0\" : \"=m\"(m) : \"x\"(b), \"x\"(a)); return m & 1u; }" },
     // clang aligns both arrays of the first version to 16, and says in its debug information which one asks for that.
     { "array_kernel", '=', "void ext_p(int*); void array_kernel(void) { char a[16]; a[0] = 1; ext_p((int*)a); }",
       "void ext_p(int*); void array_kernel(void) { struct { _Alignas(16) char x[8]; char a[16]; } s; s.a[0] = 1; ext_p((int*)s.a); }" },
@@ -1399,54 +1496,104 @@ struct EqPairCounts
     uint32_t unsettled; // open with too few steps
 };
 
-// Judges the COUNT PAIRS, whose objects are in L. Returns how many verdicts are the expected ones, with all steps and with fewer.
-static uint32_t eq_judge_pairs(EqRun* run, EqLoaded* l, const EqPair* pairs, uint32_t count, EqPairCounts* counts)
+// What judging a pair found.
+typedef struct EqPairFound EqPairFound;
+struct EqPairFound
+{
+    uint32_t unsettled;
+    bool fine; // as expected, with all steps and with fewer
+    bool refused;
+    bool done; // a process got to the end of it
+};
+
+// The pairs whose objects are in LOADED, with what was found for each.
+typedef struct EqPairWork EqPairWork;
+struct EqPairWork
+{
+    EqRun* run;
+    EqLoaded* loaded;
+    const EqPair* pairs;
+    EqPairFound* found;
+};
+
+static void eq_work_pair(void* of, uint32_t number)
+{
+    static const enum EqVerdict verdicts[128] = { ['='] = EQ_PROVED, ['3'] = EQ_PROVED_TURNS, ['p'] = EQ_PROVED_PART, ['!'] = EQ_DIFFERS, ['o'] = EQ_ORDER, ['w'] = EQ_WIDE, ['u'] = EQ_UNDEFINED, ['n'] = EQ_UNDECIDED };
+    const EqPairWork* const w = (const EqPairWork*)of;
+    EqLoaded* const l = w->loaded;
+    const EqPair* const p = &w->pairs[number];
+    EqPairFound* const found = &w->found[number];
+    uint32_t a = eq_function_by_name(&l->clang, p->name);
+    for (uint32_t k = 0u; k < l->clang.data_count && a == UINT32_MAX; k += 1u)
+    {
+        a = strcmp(eq_symbol_name(&l->clang, l->clang.data[k]), p->name) == 0 ? l->clang.function_count + k : a;
+    }
+    EqResult r = { 0 };
+    eq_judge_one(w->run, l, a, NULL, &r);
+    const enum EqVerdict v = (enum EqVerdict)r.verdict;
+    const bool proved = v == EQ_PROVED || v == EQ_PROVED_TURNS;
+    uint32_t data = 0u;
+    for (uint32_t k = 0u; k < l->clang.data_count; k += 1u)
+    {
+        const char* const name = eq_symbol_name(&l->clang, l->clang.data[k]);
+        const size_t length = strlen(p->name);
+        EqResult d = { 0 };
+        if (strncmp(name, p->name, length) == 0 && name[length] == '.')
+        {
+            eq_judge_one(w->run, l, l->clang.function_count + k, NULL, &d);
+            data += d.verdict == EQ_DIFFERS ? 1u : 0u;
+        }
+    }
+    const char e = p->expected;
+    const bool right = e == 'd' ? proved && data == 1u : data != 0u ? false : e == '?' ? !eq_is_proof(v) : e == 'c' ? proved && r.reordered : e == 'W' ? v == EQ_WIDE && r.reordered : v == verdicts[(uint8_t)e] && !r.reordered;
+    const bool equal = (e == '=' || e == '3') && a < l->clang.function_count;
+    const bool few = !equal || eq_judge_with_few_steps(w->run, l, a, p->name, &found->unsettled);
+    found->refused = e != '=' && e != '3' && e != 'p' && e != 'c' && e != 'W' && right;
+    if (!right)
+    {
+        printf("wf_equiv: the pair %s is '%s', %s\n", p->name, eq_verdict_names[v], r.why);
+    }
+    found->fine = right && few;
+    found->done = true;
+}
+
+// Adds up what was found for COUNT PAIRS. Returns how many verdicts are the expected ones, which takes that a process got to the end of the pair.
+static uint32_t eq_count_pairs(const EqPairFound* found, const EqPair* pairs, uint32_t count, EqPairCounts* counts, bool quiet)
 {
     uint32_t fine = 0u;
     for (uint32_t i = 0u; i < count; i += 1u)
     {
-        const EqPair* const p = &pairs[i];
-        uint32_t a = eq_function_by_name(&l->clang, p->name);
-        for (uint32_t k = 0u; k < l->clang.data_count && a == UINT32_MAX; k += 1u)
+        fine += found[i].done && found[i].fine ? 1u : 0u;
+        counts->refused += found[i].done && found[i].refused ? 1u : 0u;
+        counts->unsettled += found[i].unsettled;
+        if (!found[i].done && !quiet)
         {
-            a = strcmp(eq_symbol_name(&l->clang, l->clang.data[k]), p->name) == 0 ? l->clang.function_count + k : a;
-        }
-        EqResult r = { 0 };
-        eq_judge_one(run, l, a, NULL, &r);
-        const enum EqVerdict v = (enum EqVerdict)r.verdict;
-        const bool proved = v == EQ_PROVED || v == EQ_PROVED_TURNS;
-        uint32_t data = 0u;
-        for (uint32_t k = 0u; k < l->clang.data_count; k += 1u)
-        {
-            const char* const name = eq_symbol_name(&l->clang, l->clang.data[k]);
-            const size_t length = strlen(p->name);
-            EqResult d = { 0 };
-            if (strncmp(name, p->name, length) == 0 && name[length] == '.')
-            {
-                eq_judge_one(run, l, l->clang.function_count + k, NULL, &d);
-                data += d.verdict == EQ_DIFFERS ? 1u : 0u;
-            }
-        }
-        static const enum EqVerdict verdicts[128] = { ['='] = EQ_PROVED, ['3'] = EQ_PROVED_TURNS, ['p'] = EQ_PROVED_PART, ['!'] = EQ_DIFFERS, ['o'] = EQ_ORDER, ['w'] = EQ_WIDE, ['u'] = EQ_UNDEFINED, ['n'] = EQ_UNDECIDED };
-        const char e = p->expected;
-        const bool right = e == 'd' ? proved && data == 1u : data != 0u ? false : e == '?' ? !eq_is_proof(v) : e == 'c' ? proved && r.reordered : e == 'W' ? v == EQ_WIDE && r.reordered : v == verdicts[(uint8_t)e] && !r.reordered;
-        const bool equal = (e == '=' || e == '3') && a < l->clang.function_count;
-        const bool few = !equal || eq_judge_with_few_steps(run, l, a, p->name, &counts->unsettled);
-        counts->refused += e != '=' && e != '3' && e != 'p' && e != 'c' && e != 'W' && right ? 1u : 0u;
-        fine += right && few ? 1u : 0u;
-        if (!right)
-        {
-            printf("wf_equiv: the pair %s is '%s', %s\n", p->name, eq_verdict_names[v], r.why);
+            printf("wf_equiv: no process got to the end of the pair %s\n", pairs[i].name);
         }
     }
     return fine;
+}
+
+// Judges the COUNT PAIRS, whose objects are in L, in JOBS processes. Returns how many verdicts are the expected ones, with all steps and with
+// fewer.
+static uint32_t eq_judge_pairs(uint32_t jobs, EqRun* run, EqLoaded* l, const EqPair* pairs, uint32_t count, EqPairCounts* counts)
+{
+    EqShared* const shared = (EqShared*)eq_share(sizeof(EqShared));
+    EqPairWork w = { .run = run, .loaded = l, .pairs = pairs, .found = (EqPairFound*)eq_share(count * sizeof(EqPairFound)) };
+    const bool ran = eq_in_processes(jobs, count, shared, eq_work_pair, &w);
+    const uint32_t fine = eq_count_pairs(w.found, pairs, count, counts, false);
+    if (!ran)
+    {
+        printf("wf_equiv: a process that judges the pairs failed\n");
+    }
+    return ran ? fine : 0u;
 }
 
 static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
 {
     static EqRun run;
     EqUnit u = { .name = "pairs" };
-    char why[2][160];
+    EqUnitState s = { 0 };
     char ours[PATH_MAX];
     char object[PATH_MAX];
     eq_unit_path(opt, 0u, "c", u.source);
@@ -1460,17 +1607,17 @@ static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
               eq_run_tool(argv, NULL, NULL);
     if (ok)
     {
-        (void)eq_compile(&alone, 0u, &u, why);
+        eq_compile(&alone, 0u, &u, &s);
         eq_list_units(opt, 0u, 1u);
     }
-    const char* const wrong = !ok ? "the pairs don't compile" : why[0][0] != '\0' ? why[0] : eq_load_unit(opt, l, 0u, 0u);
+    const char* const wrong = !ok ? "the pairs don't compile" : s.why[0][0] != '\0' ? s.why[0] : eq_load_unit(opt, l, 0u, 0u);
     if (wrong != NULL)
     {
         printf("wf_equiv: %s\n", wrong);
     }
     eq_open_run(&run);
     EqPairCounts counts = { 0 };
-    ok = wrong == NULL && eq_judge_pairs(&run, l, eq_pairs, BUSTER_EQ_PAIRS, &counts) == BUSTER_EQ_PAIRS;
+    ok = wrong == NULL && eq_judge_pairs(opt->jobs, &run, l, eq_pairs, BUSTER_EQ_PAIRS, &counts) == BUSTER_EQ_PAIRS;
     printf("  pairs      %u pairs of functions or objects, %u of them refused, %u verdicts left open with too few steps\n", BUSTER_EQ_PAIRS, counts.refused, counts.unsettled);
     return ok;
 }
@@ -1506,7 +1653,7 @@ static bool eq_test_versions(const EqOptions* opt)
     eq_open_run(&run);
     run.pair = true;
     EqPairCounts counts = { 0 };
-    bool ok = wrong == NULL && eq_judge_pairs(&run, &l, eq_versions, BUSTER_EQ_VERSIONS, &counts) == BUSTER_EQ_VERSIONS;
+    bool ok = wrong == NULL && eq_judge_pairs(opt->jobs, &run, &l, eq_versions, BUSTER_EQ_VERSIONS, &counts) == BUSTER_EQ_VERSIONS;
     if (wrong == NULL)
     {
         // With steps for one turn of its loop and not for three, a proof has to say so.
@@ -1945,13 +2092,13 @@ static bool eq_test_processor(const EqOptions* opt, const EqLoaded* pairs, const
     char name[64];
     eq_open_run(&run);
     run.explain = opt->all;
-    eq_open_cpu_test(&t, &run);
+    eq_open_cpu_test(&t, &run, opt->jobs);
     eq_cpu_test_object(&t, &pairs->clang);
     eq_cpu_test_object(&t, &pairs->ours);
     for (uint32_t u = 0u; u < unit_count; u += 1u)
     {
-        char why[2][160];
-        (void)eq_compile(opt, u + 1u, &units[u], why);
+        EqUnitState s = { 0 };
+        eq_compile(opt, u + 1u, &units[u], &s);
         eq_list_units(opt, u + 1u, 1u);
         for (uint32_t k = 0u; k < 3u; k += 1u)
         {
@@ -2067,7 +2214,103 @@ static bool eq_is_fine(const EqOptions* opt, const EqUnit* units, const EqResult
     return pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
-// Whether each fault fails the run: one in the results, or a file of a unit that can't be read.
+// Another build's compiler that is a script, behind a line that names clang as $CC, or null for none, and this build's, or null for clang itself. The object
+// is the last argument. EXPECTED is whether the run may pass with the list.
+typedef struct EqOtherCase EqOtherCase;
+struct EqOtherCase
+{
+    const char* what;
+    const char* ours;
+    const char* other;
+    const char* list;
+    bool expected;
+};
+
+#define BUSTER_EQ_OTHER_MAKES "\"$CC\" \"$@\" || exit 1\nfor o; do :; done\n"
+#define BUSTER_EQ_OTHER_REFUSES "echo 'x.c:1: error: a planted refusal' >&2\nexit 1\n"
+#define BUSTER_EQ_OTHER_FAILS "echo 'out of memory' >&2\nexit 1\n" // which is no refusal
+#define BUSTER_EQ_OTHER_CRASHES "echo 'x.c:1: error: a planted refusal' >&2\nkill -SEGV $$\n"
+#define BUSTER_EQ_OTHER_LISTED "g/u\tcc\t-\trefused\tplanted\n"
+static const EqOtherCase eq_other_cases[] = {
+    { "with the same object", NULL, BUSTER_EQ_OTHER_MAKES, "# none\n", true },
+    { "with a changed byte", NULL, BUSTER_EQ_OTHER_MAKES "printf x | dd of=\"$o\" bs=1 seek=8 conv=notrunc 2>/dev/null\n", "# none\n", false },
+    { "with a byte more", NULL, BUSTER_EQ_OTHER_MAKES "printf x >> \"$o\"\n", "# none\n", false },
+    { "with a byte less", NULL, BUSTER_EQ_OTHER_MAKES "truncate -s -1 \"$o\"\n", "# none\n", false },
+    { "that refuses the unit", NULL, BUSTER_EQ_OTHER_REFUSES, "# none\n", false },
+    { "that leaves no object", NULL, "exit 0\n", "# none\n", false },
+    { "that crashes", NULL, BUSTER_EQ_OTHER_CRASHES, "# none\n", false },
+    { "that takes what this one refuses", BUSTER_EQ_OTHER_REFUSES, BUSTER_EQ_OTHER_MAKES, BUSTER_EQ_OTHER_LISTED, false },
+    { "that refuses it, too, as is known", BUSTER_EQ_OTHER_REFUSES, BUSTER_EQ_OTHER_REFUSES, BUSTER_EQ_OTHER_LISTED, true },
+    { "that refuses it, too, which isn't known", BUSTER_EQ_OTHER_REFUSES, BUSTER_EQ_OTHER_REFUSES, "# none\n", false },
+    { "that refuses it with another message", BUSTER_EQ_OTHER_REFUSES, "echo 'x.c:1: error: another' >&2\nexit 1\n", BUSTER_EQ_OTHER_LISTED, false },
+    { "that crashes as this one does", BUSTER_EQ_OTHER_CRASHES, BUSTER_EQ_OTHER_CRASHES, BUSTER_EQ_OTHER_LISTED, false },
+    { "that fails without an error", NULL, BUSTER_EQ_OTHER_FAILS, "# none\n", false },
+    { "that fails without an error, as this one does", BUSTER_EQ_OTHER_FAILS, BUSTER_EQ_OTHER_FAILS, BUSTER_EQ_OTHER_LISTED, false },
+    { "that isn't there, while this one fails without an error", BUSTER_EQ_OTHER_FAILS, NULL, BUSTER_EQ_OTHER_LISTED, false },
+    { "that isn't there, while this one crashes", BUSTER_EQ_OTHER_CRASHES, NULL, BUSTER_EQ_OTHER_LISTED, false },
+    { "that isn't there, while this one refuses it, as is known", BUSTER_EQ_OTHER_REFUSES, NULL, BUSTER_EQ_OTHER_LISTED, true },
+    { "that leaves no object, as this one", "exit 0\n", "exit 0\n", BUSTER_EQ_OTHER_LISTED, false },
+};
+
+static bool eq_write_script(const char* path, const char* clang, const char* body)
+{
+    char text[2048];
+    snprintf(text, sizeof(text), "#!/bin/sh\nCC='%s'\n%s", clang, body);
+    return eq_write_file(path, text) && chmod(path, 0700) == 0;
+}
+
+// Whether a run with another build's compiler passes where it may, and only there. Counts the faults and those that fail the run.
+static bool eq_test_others(const EqOptions* opt, const EqUnit* unit, uint32_t* planted, uint32_t* caught)
+{
+    char list[PATH_MAX];
+    char script[2][PATH_MAX];
+    bool ok = true;
+    snprintf(list, sizeof(list), "%s/known", opt->dir);
+    snprintf(script[0], sizeof(script[0]), "%s/ours", opt->dir);
+    snprintf(script[1], sizeof(script[1]), "%s/other", opt->dir);
+    for (uint32_t i = 0u; i < sizeof(eq_other_cases) / sizeof(eq_other_cases[0]); i += 1u)
+    {
+        const EqOtherCase* const c = &eq_other_cases[i];
+        EqOptions o = { .clang = opt->clang, .ours = { c->ours != NULL ? script[0] : opt->clang, NULL }, .others = { c->other != NULL ? script[1] : NULL, NULL }, .objdump = opt->objdump, .jobs = 1u, .known = list };
+        snprintf(o.dir, sizeof(o.dir), "%s", opt->dir);
+        const bool written = eq_write_file(list, c->list) && (c->ours == NULL || eq_write_script(script[0], opt->clang, c->ours)) && (c->other == NULL || eq_write_script(script[1], opt->clang, c->other));
+        const bool right = written && eq_is_fine(&o, unit, NULL, 0u) == c->expected;
+        ok = ok && right;
+        *planted += c->expected ? 0u : 1u;
+        *caught += right && !c->expected ? 1u : 0u;
+        if (!right)
+        {
+            printf("wf_equiv: a run %s with another build %s\n", c->expected ? "fails" : "passes", c->what);
+        }
+    }
+    return ok;
+}
+
+// Whether only what a process got to the end of counts, of the pairs and of the processor's test. Each case but the first two is a fault.
+static bool eq_test_counting(uint32_t* planted, uint32_t* caught)
+{
+    static const EqPair pair = { .name = "counted" };
+    static const EqPairFound pairs[4] = { { .fine = true, .done = true }, { .refused = true, .fine = true, .done = true }, { .fine = true, .refused = true }, { .done = true } };
+    static const uint8_t forms[6] = { BUSTER_EQ_CPU_TESTED, BUSTER_EQ_CPU_SKIPPED, 0u, BUSTER_EQ_CPU_WRONG, BUSTER_EQ_CPU_TESTED | BUSTER_EQ_CPU_WRONG, BUSTER_EQ_CPU_SKIPPED | BUSTER_EQ_CPU_UNLISTED };
+    bool ok = true;
+    for (uint32_t i = 0u; i < 10u; i += 1u)
+    {
+        const bool fault = i < 4u ? i > 1u : i > 5u;
+        EqPairCounts counts = { 0 };
+        const bool passes = i < 4u ? eq_count_pairs(&pairs[i], &pair, 1u, &counts, true) == 1u : !eq_cpu_is_wrong(forms[i - 4u]);
+        const bool right = passes == !fault && (i != 2u || counts.refused == 0u);
+        ok = ok && right;
+        *planted += fault ? 1u : 0u;
+        *caught += fault && right ? 1u : 0u;
+        if (!right)
+        {
+            printf("wf_equiv: the result %u of a pair or a form is counted wrongly\n", i);
+        }
+    }
+    return ok;
+}
+
+// Whether each fault fails the run: one in the results, a file of a unit that can't be read, or another build's compiler that does something else.
 static bool eq_test_reports(const EqOptions* opt)
 {
     static const char* const names[5] = { "a_1", "a_2", "b", "c", "d" };
@@ -2116,6 +2359,8 @@ static bool eq_test_reports(const EqOptions* opt)
             printf("wf_equiv: a run %s%s\n", spoils[i] != NULL ? "passes without the file " : "fails with all its files", spoils[i] != NULL ? spoils[i] : "");
         }
     }
+    ok = eq_test_others(opt, &unit, &planted, &caught) && ok;
+    ok = eq_test_counting(&planted, &caught) && ok;
     printf("  reports    %u of %u planted faults fail the run\n", caught, planted);
     return ok;
 }
@@ -2389,10 +2634,10 @@ static bool eq_test_written_layer(const EqOptions* opt)
 }
 
 // Whether eq_immediates has just the immediates that clang accepts: the last one of each operation and none after it. Of the gathers' it takes 1, 2, 4
-// and 8 alone. A ternary operation's immediate is cut to 8 bits in clang's header, so there 256 is 0 again.
+// and 8 alone. The immediate of a ternary operation and of an affine one is cut to 8 bits in clang's header, so there 256 is 0 again.
 static bool eq_test_immediates(const EqOptions* opt)
 {
-    static const char* const arguments[] = { "a, a, a", "a, a, a", "a, a", "a, a", "a, a", "a", "a", "a, b", "a", "a", "a, p", "a, 1, a, p", "a, 1, b, p", "d, d" };
+    static const char* const arguments[] = { "a, a, a", "a, a, a", "a, a", "a, a", "a, a", "a", "a", "a, b", "a", "a", "a, p", "a, 1, a, p", "a, 1, b, p", "b, p", "c, c", "d, d" };
     const uint32_t count = sizeof(eq_immediates) / sizeof(eq_immediates[0]);
     char calls[4u * sizeof(eq_immediates) / sizeof(eq_immediates[0])][96];
     bool refused[4u * sizeof(eq_immediates) / sizeof(eq_immediates[0])];
@@ -2409,12 +2654,12 @@ static bool eq_test_immediates(const EqOptions* opt)
     {
         const EqImmediate* const of = &eq_immediates[i];
         const uint32_t values[4] = { of->powers ? 1u << (of->count - 1u) : of->count - 1u, of->powers ? 1u << of->count : of->count, 0u, 3u };
-        const bool cut = strstr(of->name, "_ternarylogic_") != NULL && of->count == 256u;
+        const bool cut = (strstr(of->name, "_ternarylogic_") != NULL || strstr(of->name, "_gf2p8affine_") != NULL) && of->count == 256u;
         for (uint32_t v = 0u; v < (of->powers ? 4u : 2u) && ok; v += 1u)
         {
             snprintf(calls[call_count], sizeof(calls[0]), "%s(%s, %u)", of->name, arguments[i], values[v]);
             refused[call_count] = v != 0u && !cut;
-            ok = fprintf(out, "void f%u(__m512i a, __m256i b, __m128d d, const void* p) { (void)%s; }\n", call_count, calls[call_count]) > 0;
+            ok = fprintf(out, "void f%u(__m512i a, __m256i b, __m128i c, __m128d d, const void* p) { (void)%s; }\n", call_count, calls[call_count]) > 0;
             call_count += 1u;
         }
     }

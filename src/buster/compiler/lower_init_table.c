@@ -648,10 +648,6 @@ static uint32_t wf_init_record_array(
         // A size limit on a matrix must not rule out the same type in a flat array.
         if (inner == 1u && si->complete != 0u)
         {
-            if (sid <= eng->pre_hwm_struct)
-            {
-                wf_pre_undo_struct_cold(eng, sid);
-            }
             si->complete |= 4u;
         }
     }

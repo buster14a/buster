@@ -34,11 +34,12 @@ static uint32_t wf_b1_int_to_fp(WfB1FnCtx* fc, uint32_t val, uint8_t from, uint8
         const uint32_t high = wf_b1_emit_icmp(fc, WF_IR_ICMP_SLT, val, zero);
         if (to == WF_IR_TY_F80)
         {
-            // Exact: the signed reading, plus 2^64 where it was negative.
+            // Exact: select 2^64 vs 0.0 before FADD so small inputs do not raise FE_INEXACT (#6579).
             const uint32_t f = wf_b1_emit_checked(fc, WF_IR_OP_SITOFP, to, fl, val, none, none, 0u, 0u, 0u);
             const uint32_t two64 = wf_b1_emit_pow2_cold(fc, to, 64u);
-            const uint32_t sum = wf_b1_emit_checked(fc, WF_IR_OP_FADD, to, fl, f, two64, none, 0u, 0u, 0u);
-            out = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, to, 0u, high, sum, f, 0u, 0u, 0u);
+            const uint32_t fzero = wf_b1_emit_fconst(fc, to, 0u);
+            const uint32_t add = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, to, 0u, high, two64, fzero, 0u, 0u, 0u);
+            out = wf_b1_emit_checked(fc, WF_IR_OP_FADD, to, fl, f, add, none, 0u, 0u, 0u);
         }
         else
         {
@@ -77,11 +78,12 @@ static uint32_t wf_b1_fp_to_int(WfB1FnCtx* fc, uint32_t val, uint8_t from, uint8
     else if (is_unsigned && bits == 64u)
     {
         const uint32_t limit = wf_b1_emit_pow2_cold(fc, from, 63u);
+        const uint32_t fzero = wf_b1_emit_fconst(fc, from, 0u);
         const uint32_t top = wf_b1_emit_iconst(fc, WF_IR_TY_I64, UINT64_C(1) << 63);
         const uint32_t zero = wf_b1_emit_iconst(fc, WF_IR_TY_I64, 0u);
         const uint32_t high = wf_b1_emit_checked(fc, WF_IR_OP_FCMP, WF_IR_TY_I1, fl, val, limit, none, WF_IR_FCMP_OGE, 0u, 0u);
-        const uint32_t less = wf_b1_emit_checked(fc, WF_IR_OP_FSUB, from, fl, val, limit, none, 0u, 0u, 0u);
-        const uint32_t in = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, from, 0u, high, less, val, 0u, 0u, 0u);
+        const uint32_t sub = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, from, 0u, high, limit, fzero, 0u, 0u, 0u);
+        const uint32_t in = wf_b1_emit_checked(fc, WF_IR_OP_FSUB, from, fl, val, sub, none, 0u, 0u, 0u);
         const uint32_t i = wf_b1_emit_checked(fc, WF_IR_OP_FPTOSI, WF_IR_TY_I64, fl, in, none, none, 0u, 0u, 0u);
         const uint32_t flip = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, WF_IR_TY_I64, 0u, high, top, zero, 0u, 0u, 0u);
         out = wf_b1_emit_op2(fc, WF_IR_OP_XOR, WF_IR_TY_I64, i, flip);
@@ -200,7 +202,10 @@ static uint32_t wf_op_binary_cold(WfB1FnCtx* fc, uint8_t tok, WfOpKind kind, uin
     uint32_t out = none;
     if (fp && wf_op_compares(tok))
     {
-        out = wf_b1_emit_checked(fc, WF_IR_OP_FCMP, WF_IR_TY_I1, fc->fp_flags, l, r, none, op, 0u, 0u);
+        const uint32_t sig = (fc->fp_flags & BUSTER_WF_IR_F_FP_FENV) != 0u && tok >= WF_TOK_LT && tok <= WF_TOK_GE
+                                 ? BUSTER_WF_IR_FCMP_SIGNAL
+                                 : 0u;
+        out = wf_b1_emit_checked(fc, WF_IR_OP_FCMP, WF_IR_TY_I1, fc->fp_flags, l, r, none, (uint32_t)op | sig, 0u, 0u);
     }
     else if (fp)
     {

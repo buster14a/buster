@@ -155,7 +155,7 @@ static uint32_t wf_enum_sum(const WfEngine* eng, uint32_t p, uint32_t limit, uin
     const uint8_t* const k = t->kind;
     const uint32_t s = p + 1u;
     const uint32_t cap = limit - s > 63u ? s + 63u : limit;
-    const uint32_t q = wf_find_rparen_depth(t->rparen_mask, t->paren_depth, s + 1u, cap, t->paren_depth[s]);
+    const uint32_t q = wf_find_rparen_depth(t->kind, t->paren_depth, s + 1u, cap, t->paren_depth[s]);
     const uint32_t width = q + 1u - s;
     const uint32_t step = width + 1u;
     uint32_t next = 0u;

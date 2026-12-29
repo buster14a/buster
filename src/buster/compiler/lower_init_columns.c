@@ -171,7 +171,7 @@ static bool wf_table_projection(const WfEngine* eng, WfTablePart* part, uint32_t
         const uint32_t word = wf_val_type(rec);
         const uint32_t sid = (word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
         ok = wf_bind_sym_kind(rec) == WF_SYM_TYPEDEF && (word & ~BUSTER_WF_TY_SID_MASK) == BUSTER_WF_TY_STRUCT &&
-             wf_type_record_complete(eng, word) && !eng->structs[sid].has_lazy;
+             wf_type_record_complete(eng, word) && !wf_si_is_lazy(&eng->structs[sid]);
         part->sid = sid;
         part->member = at + 4u;
     }
@@ -191,7 +191,7 @@ static bool wf_table_projection(const WfEngine* eng, WfTablePart* part, uint32_t
             ok = wf_bind_sym_kind(b) == WF_SYM_TYPEDEF &&
                  ((t & ~(BUSTER_WF_TY_SIZE_MASK | BUSTER_WF_TY_UNSIGNED)) == 0u ||
                   ((t & ~BUSTER_WF_TY_SID_MASK) == BUSTER_WF_TY_STRUCT && wf_type_record_complete(eng, t) &&
-                   !eng->structs[(t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].has_lazy));
+                   !wf_si_is_lazy(&eng->structs[(t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT])));
             n += 5u;
         }
         else
@@ -252,7 +252,7 @@ static bool wf_table_template(WfEngine* eng, const WfInitFrame* fr, uint32_t p, 
             {
                 overlap = sid;
             }
-            if (si->has_lazy || si->is_vector || (overlap == 0u && (si->overlap_flags & ~BUSTER_WF_STRUCT_MEMBERS_INDEXED) != 0u) ||
+            if (wf_si_is_lazy(si) || si->is_vector || (overlap == 0u && (si->overlap_flags & ~BUSTER_WF_STRUCT_MEMBERS_INDEXED) != 0u) ||
                 (overlap != 0u && depth != 0u) || si->first_field == 0u ||
                 at > fr->stride || si->size == 0u || si->size > fr->stride - at)
             {
@@ -376,23 +376,22 @@ static bool wf_table_template(WfEngine* eng, const WfInitFrame* fr, uint32_t p, 
     return ok;
 }
 
-// Preserve source order and distinct .rodata offsets, including embedded nulls and repeated
-// literals. An escape or a longer string goes through the same reader as a constant expression.
+// Preserve the pool's source order and use the exact offset it returns, including
+// for repeated literals. Escapes and longer strings use the constant reader.
 static inline uint32_t wf_table_put_string(WfEngine* eng, uint32_t arg, uint32_t target)
 {
-    const uint32_t off = eng->rodata_used;
-    const __m512i v = _mm512_loadu_si512(eng->src + eng->tile->data[arg] + 1u);
+    uint32_t off;
+    const uint32_t src_off = eng->tile->data[arg];
+    const __m512i v = _mm512_loadu_si512(eng->src + src_off + 1u);
     uint32_t bytes = wf_init_raw_string(v);
-    if (BUSTER_LIKELY(bytes < 64u && off + 64u <= eng->rodata_cap))
+    if (BUSTER_LIKELY(bytes < 64u && eng->rodata_used + 64u <= eng->rodata_cap))
     {
-        _mm512_storeu_si512(eng->rodata + off, v);
-        eng->rodata[off + bytes] = 0u;
-        eng->rodata_used = off + bytes + 1u;
+        off = wf_ro_str_emit_narrow_fast(eng, src_off, v, bytes);
     }
     else
     {
         WfCe c = { .p = arg, .limit = arg + 1u };
-        (void)wf_ce_put_string_cold(eng, &c, 1u, &bytes);
+        off = wf_ce_put_string_cold(eng, &c, &bytes, NULL);
     }
     (void)wf_add_data_reloc_cold(eng, target, BUSTER_WF_CE_SYM_RODATA, (int32_t)off, R_X86_64_64);
     return bytes;
@@ -542,8 +541,10 @@ static uint32_t wf_init_columns(WfEngine* eng, WfInitFrame* fr, uint32_t data_of
             next = wf_table_int_column(eng, fr, data_off, root_unbounded, written, p, stop, room);
         }
     }
+    // The ordinary pointer and struct readers switch from appending to pooling at
+    // different byte thresholds. Let them choose that boundary before batching.
     else if (base >= data_off && fr->idx < room && room - fr->idx >= 2u && wf_table_template(eng, fr, p, stop, &plan) &&
-             2u * plan.step <= stop - p)
+             2u * plan.step <= stop - p && (plan.strings == 0u || eng->ro_str.use_ht))
     {
         const uint32_t from = base + fr->idx * stride;
         const bool fresh = (eng->data_reloc_count == 0u || from > eng->data_reloc_max_off) && from - data_off >= *written;
