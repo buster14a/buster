@@ -730,11 +730,9 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->pp_exp_frames, (size_t)BUSTER_WF_PP_EXP_FRAMES_CAP * sizeof(struct WfPpExpFrame));
         eng->pp_exp_frames = NULL;
     }
-    free(eng->eh_events);
     eng->eh_events = NULL;
     eng->eh_event_count = 0u;
     eng->eh_event_cap = 0u;
-    free(eng->eh_pending);
     eng->eh_pending = NULL;
     eng->eh_pending_count = 0u;
     eng->eh_pending_cap = 0u;
