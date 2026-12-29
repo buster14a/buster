@@ -170,6 +170,13 @@ __asm__(
 #define BUSTER_WF_UNLIKELY_OZ __attribute__((noinline, section(".text.unlikely.")))
 #define BUSTER_WF_PRESERVE_UNLIKELY __attribute__((noinline, section(".text.unlikely.")))
 #endif
+// A PRESERVE function saves each register that it uses for its caller, which is free where the function nearly never runs and keeps the caller from
+// saving any. One that runs is better without: its caller knows what it changes (-enable-ipra) and has little to keep. The lowering's 160 functions
+// that ran most had 0.6% of sqlite3.c's instructions in such saves and 1.4% of the RAD units'. These are for them, by section.
+#define BUSTER_WF_NOINLINE __attribute__((noinline))
+#define BUSTER_WF_TAIL_COLD __attribute__((noinline, cold, section(".text.wf_cold_tail")))
+#define BUSTER_WF_COLD_END_OZ __attribute__((noinline, cold, minsize, section(".text.wf_cold_end")))
+#define BUSTER_WF_UNLIKELY __attribute__((noinline, section(".text.unlikely.")))
 // For speed: `minsize` cost the walk over an expression 1.8% of the lowering's instructions on sqlite3.c, to save 140 bytes of 3,000.
 #define BUSTER_WF_HOT_BE_FAST __attribute__((noinline, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_WARM __attribute__((noinline, section(".text.wf_warm_be")))
