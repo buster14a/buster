@@ -820,8 +820,11 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                         cls = map[(eb[0] << 2) | eb[1]];
                     }
                 }
-                WfStructInfo* const si_out = &eng->structs[sid];
-                si_out->complete = (uint8_t)((si_out->complete & 7u) | (cls << 3));
+                if (BUSTER_LIKELY(!eng->failed)) // without memory for the walk it has no class
+                {
+                    WfStructInfo* const si_out = &eng->structs[sid];
+                    si_out->complete = (uint8_t)((si_out->complete & 7u) | (cls << 3));
+                }
                 result = cls;
             }
         }
