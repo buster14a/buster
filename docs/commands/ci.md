@@ -526,7 +526,7 @@ there at a time, so everything takes one lock:
   its link (its claude.ai page, or else the PR or issue it works on): whoever
   waits sees them in `/var/lib/buster-9700x/owner`.
 - The runner's job hooks take the same lock for every CI job. Sessions and CI
-  jobs wait for it alike: neither goes first. A CI job's owner lines give its
+  jobs wait for it alike, but [`wf_bench`'s comparisons](wavefront-timing.md#line) let a waiting job go first. A CI job's owner lines give its
   workflow, job, PR number and title (or a push's first line), the run's link
   and the PR's.
 - Hold the lock per run, never around a series of runs: a CI job waits for it
