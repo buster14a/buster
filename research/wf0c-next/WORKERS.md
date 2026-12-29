@@ -3,7 +3,7 @@
 You work for the session that leads this (`claude/ecstatic-newton-c7koz0`). Your brief names your job, the files you own and the pass condition.
 
 **The goal.** `buster-cc` compiles C on one thread, in a cold fresh process, to a standalone object. It should get as fast as it can: no daemon, no
-cache or snapshot between invocations, no shortcut for one corpus, the same generated code. Base **B** is `b376142cdb7bb70342ae96e25be132e55cfb1c48`: main at `816ee566` (which has #6826) and one fix, the head of `claude/ecstatic-newton-c7koz0-fixes`. Your branch starts at the commit that your brief names,
+cache or snapshot between invocations, no shortcut for one corpus, the same generated code. Base **B** is main at `36f4fd39d25137bcdb05459087b3b0caf0d1c090`, which the lead's branch has in it since `dd1b7332`. Your branch starts at the commit that your brief names,
 which holds B and what is merged so far. `STATUS.md` beside this file has the state of the whole work, where the time goes, and what was rejected.
 
 **Fixed rules**
