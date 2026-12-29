@@ -3,6 +3,7 @@
 # two builds. With mut it changes a few tokens of the files instead. A difference is kept in OUT (/dev/shm/declfuzz/diff) and named.
 # BATCH=N compiles N programs in one process.
 # BASE - asks a sanitizer build NEW alone whether it reports anything or ends in another way than 0 and 1
+import sys; sys.dont_write_bytecode=True
 import random,re,shutil,subprocess,sys,os,concurrent.futures as cf,collections
 D='/dev/shm/declfuzz'; OUT=D+'/diff'; os.makedirs(OUT,exist_ok=True)
 BASIC=['int','unsigned','unsigned int','char','signed char','unsigned char','short','unsigned short','long','unsigned long','long long','unsigned long long','float','double','_Bool','long double','__int128','unsigned __int128','long long int','int long unsigned','short int','const int','int const','volatile int','const char','_Float16','__fp16x','_Complex double','_Atomic int','_Atomic(long)','void']

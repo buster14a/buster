@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # declshrink.py BASE NEW FILE [STEP...]: the smallest program of FILE's tokens on which two builds still differ in the same way, and the first of the STEPs that differs
+import sys; sys.dont_write_bytecode=True
 import sys,os,declfuzz as F
 b,n,f=sys.argv[1:4]; P=lambda x:'/root/wf0c/bin/%s/buster-cc'%x if '/' not in x else x; b,n=P(b),P(n)
 D='/dev/shm/declfuzz/s%d'%os.getpid()
