@@ -65,10 +65,12 @@ offset. Its register and stack flag are clear. A single addition puts the base r
 those free bits and sums the two 32-bit displacements. Only `.` keeps the base offset. For `->` the base
 is the pointer register, after the load if one was needed.
 
-For a binary operation the low seven bits of each type index `wf_operand_class`. Its 128 rows supply
-the load type, the promoted type and the bits still to test in a comparison. The check of the full
-operand keeps arrays and other special types on the general path. A pointer compares as an unsigned
-long and loads as a long.
+For a binary operation the type of each operand, with whether it is in a register, in memory or a constant, indexes
+`wf_operand_form`. Its rows supply the load, the promoted type, the width of an assignment, and two bytes in which
+each bit is a combination that the fast path can't take: another width on either side, two constants, a narrow value
+in memory, a pointer, a narrow assignment. The bytes of both operands and those of the operator (`wf_binop_op64`) are
+and-ed, so that one test covers all combinations. The check of the full operand keeps arrays and other special types on
+the general path. A pointer compares as an unsigned long and loads as a long.
 
 [Instruction counts and cold compiles](https://github.com/buster14a/buster-performance/tree/79fe69651681305810c01b9e8002a1d3f7a90e37/docs/measurements/wavefront-packed-operands-2026-12-26)
 showed 5.1–6.5% fewer instructions in the evaluator on eight projects. Whole-compile throughput rose

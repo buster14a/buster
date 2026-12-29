@@ -3316,47 +3316,50 @@ static bool changes_main_policy(Text workflow)
         { 7, "    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.policy.result == 'success' && needs.changes.result == 'success' && contains(needs.changes.outputs.auxiliary, ',build,') }}" },
         { 7, "    needs: [changes, policy]" },
         { 7, "      actions: read" },
+        { 15, "    name: prepare-hosted-tools # the inventory's and the rerun's name for it" },
+        { 15, "    if: github.repository_id == '1421805693' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')" },
+        { 15, "    uses: ./.github/workflows/prepare-hosted-tools.yml" },
         { 4, "    needs: [changes, evidence]" },
-        { 4, "    if: ${{ !cancelled() && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}" },
+        { 4, "    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'merge_group' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}" },
         { 4, "    uses: ./.github/workflows/prepare-hosted-tools.yml" },
-        { 1, "    needs: [changes, evidence, policy, prepare-hosted-tools]" },
+        { 1, "    needs: [changes, evidence, policy, prepare-early, prepare-hosted-tools]" },
         { 1, "    uses: " BUSTER_CHANGES_ROW_WORKFLOW_USES },
-        { 1, "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}" },
-        { 1, "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}" },
+        { 1, "      hosted-tools: ${{ needs.prepare-early.outputs.artifact-name || needs.prepare-hosted-tools.outputs.artifact-name }}" },
+        { 1, "    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}" },
         { 1, "      fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}" },
         { 1, BUSTER_CHANGES_HOST_ARCHES },
         { 1, BUSTER_CHANGES_VECTOR_ROWS },
         { 1, "        optimization: [3]" },
         // The fuzz items draw AVX-512 runners (#2924): drawn.yml's `fuzz` row, whose two items fl1 and fw1 run the
         // linker and Wavefront fuzzers (changes_drawn_policy keeps them, and their fail-fast, in that file; #4616, #5468).
-        { 2, "    needs: [changes, evidence, policy, prepare-hosted-tools]" },
-        { 2, "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}" },
+        { 2, "    needs: [changes, evidence, policy, prepare-early, prepare-hosted-tools]" },
+        { 2, "      hosted-tools: ${{ needs.prepare-early.outputs.artifact-name || needs.prepare-hosted-tools.outputs.artifact-name }}" },
         { 2, "    uses: ./.github/workflows/drawn.yml" },
         { 2, "      row: fuzz" },
         { 2, "      actions: read" },
 
-        { 2, "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && (github.event_name != 'merge_group' || needs.policy.result == 'success') && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && needs.evidence.outputs.scope == 'full' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}" },
+        { 2, "    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && (github.event_name != 'merge_group' || needs.policy.result == 'success') && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && needs.evidence.outputs.scope == 'full' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}" },
         // The wavefront gates draw an AVX-512 runner too (#5466): drawn.yml's `wavefront` row, wherever the hosted rows
         // run (the test job's condition), with the preparation's wavefront bundle, which it asks for.
         { 13, "    name: Wavefront gates" },
-        { 13, "    needs: [changes, evidence, policy, prepare-hosted-tools]" },
-        { 13, "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}" },
+        { 13, "    needs: [changes, evidence, policy, prepare-early, prepare-hosted-tools]" },
+        { 13, "    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}" },
         { 13, "    uses: ./.github/workflows/drawn.yml" },
         { 13, "      row: wavefront" },
         { 13, "      actions: read" },
-        { 13, "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}" },
-        { 13, "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}" },
+        { 13, "      hosted-tools: ${{ needs.prepare-early.outputs.artifact-name || needs.prepare-hosted-tools.outputs.artifact-name }}" },
+        { 13, "      wavefront-inputs: ${{ needs.prepare-early.outputs.wavefront-artifact-name || needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}" },
         // Its MSan and TSan items (#5467) wherever the test job runs the sanitizer configurations: the same condition.
         { 13, "      configurations: ${{ (github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && 'wavefront' || 'wavefront memory thread' }}" },
         // Other hosts (#6270, #5672): hosts.yml runs the AVX2 (v3) wavefront gates on any ubuntu-26.04 runner without
         // drawing an AVX-512 machine, wherever the hosted rows and wavefront gates run but on pull requests: the merge
         // queue's candidate is the first to run them.
         { 14, "    name: Other hosts" },
-        { 14, "    needs: [changes, evidence, policy, prepare-hosted-tools]" },
-        { 14, "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && (github.event_name != 'merge_group' || needs.policy.result == 'success') }}" },
+        { 14, "    needs: [changes, evidence, policy, prepare-early, prepare-hosted-tools]" },
+        { 14, "    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && (github.event_name != 'merge_group' || needs.policy.result == 'success') }}" },
         { 14, "    uses: ./.github/workflows/hosts.yml" },
-        { 14, "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}" },
-        { 14, "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}" },
+        { 14, "      hosted-tools: ${{ needs.prepare-early.outputs.artifact-name || needs.prepare-hosted-tools.outputs.artifact-name }}" },
+        { 14, "      wavefront-inputs: ${{ needs.prepare-early.outputs.wavefront-artifact-name || needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}" },
         // The gates of m1 and t1 and the campaign of fw1 for AVX2, under the wavefront job's condition for m1 and t1.
         { 14, "      items: ${{ needs.evidence.outputs.scope == 'plain' && '[\"v3-1\", \"v3-2\", \"v3-6\"]' || '[\"v3-1\", \"v3-2\", \"v3-3\", \"v3-4\", \"v3-5\", \"v3-6\"]' }}" },
         { 4, "      wavefront: true" },
@@ -3408,9 +3411,12 @@ static bool changes_main_policy(Text workflow)
             else if (section == 3 && indent == 2)
             {
                 job = text_equal_c(line, "  test:") ? 1 : text_equal_c(line, "  fuzz:") ? 2 : text_equal_c(line, "  prepare-hosted-tools:") ? 4 : text_equal_c(line, "  changes:") ? 5 : text_equal_c(line, "  qualification:") ? 6 : text_equal_c(line, "  auxiliary-build:") ? 7 : text_equal_c(line, "  analyze:") ? 11 : text_equal_c(line, "  performance:") ? 12 : 3;
-                job = text_equal_c(line, "  wavefront:") ? 13 : text_equal_c(line, "  hosts:") ? 14 : job;
+                job = text_equal_c(line, "  wavefront:") ? 13 : text_equal_c(line, "  hosts:") ? 14 : text_equal_c(line, "  prepare-early:") ? 15 : job;
             }
             const uint32_t current = section == 2 ? 0 : section == 3 ? job : 3;
+            // A pull request's and a candidate's preparation starts with the run: every gate waits for it, so a job in front of it is time
+            // that all of them take. The others' waits until the evidence job says that anything is needed.
+            valid = valid && !(current == 15 && text_starts_with(line, "    needs:"));
             for (uint32_t i = 0; i < sizeof(required) / sizeof(required[0]); i += 1)
             {
                 seen[i] |= current == required[i].job && text_equal_c(line, required[i].line);
@@ -3629,12 +3635,17 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "  qualification:", "      actions: read\n", "", "the coverage step can't read the run's jobs" },
         { "concurrency:", "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}", "  cancel-in-progress: true", "main cancellation" },
         { "concurrency:", "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}", "  cancel-in-progress: false", "lost PR cancellation" },
-        { "  test:", "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}", "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hardware == 'admit' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}", "native reuse suppresses hosted tests" },
+        { "  test:", "    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}", "    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hardware == 'admit' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}", "native reuse suppresses hosted tests" },
         { "  prepare-hosted-tools:", "needs.evidence.outputs.hosted == 'run'", "needs.evidence.outputs.hosted == 'reused'", "preparation excludes required hosted work" },
+        { "  prepare-hosted-tools:", " && needs.evidence.outputs.hosted == 'run'", "", "a run that reuses its rows prepares, and its native bundle waits for that" },
+        { "  prepare-early:", "    if: github.repository_id == '1421805693' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')", "    if: github.repository_id == '1421805693'", "an early preparation on every run" },
+        { "  prepare-early:", "(github.event_name == 'pull_request' || github.event_name == 'merge_group')", "github.event_name == 'pull_request'", "a candidate without its preparation" },
+        { "  prepare-early:", "    if: github.repository_id", "    needs: [changes]\n    if: github.repository_id", "every gate waits for the preparation behind the selector" },
+        { "  prepare-early:", "    name: prepare-hosted-tools #", "    name: prepare-early #", "the preparation under a name that the inventory doesn't know" },
         { "  prepare-hosted-tools:", "    uses: ./.github/workflows/prepare-hosted-tools.yml", "    uses: ./.github/workflows/absent.yml", "missing preparation implementation" },
-        { "  test:", "needs.prepare-hosted-tools.result == 'success' && ", "", "tests bypass preparation failure" },
-        { "  test:", "needs.prepare-hosted-tools.result == 'success'", "needs.prepare-hosted-tools.result != 'failure'", "tests accept skipped preparation" },
-        { "  test:", "    needs: [changes, evidence, policy, prepare-hosted-tools]", "    needs: [changes, evidence, policy]", "tests omit preparation dependency" },
+        { "  test:", "(needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && ", "", "tests bypass preparation failure" },
+        { "  test:", "(needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success')", "needs.prepare-hosted-tools.result != 'failure'", "tests accept skipped preparation" },
+        { "  test:", "    needs: [changes, evidence, policy, prepare-early, prepare-hosted-tools]", "    needs: [changes, evidence, policy]", "tests omit preparation dependency" },
         { "  test:", "      fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}", "      fail-fast: true", "main matrix fail-fast" },
         { "  test:", " || github.event_name == 'merge_group' }}", " }}", "a candidate's rows don't fail fast" },
         { "  test:", "((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success')", "(github.event_name != 'pull_request' || needs.policy.result == 'success')", "a candidate's tests don't wait for the policy job" },
@@ -3649,34 +3660,34 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "  test:", "fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]'", "fromJSON((github.event_name != 'schedule' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]'", "push gets plain matrix" },
         { "  test:", "        optimization: [3]", "        optimization: [1]", "missing O3 optimization" },
         { "  test:", "    uses: " BUSTER_CHANGES_ROW_WORKFLOW_USES, "    uses: ./.github/workflows/absent.yml", "missing hosted row workflow" },
-        { "  test:", "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}", "      hosted-tools: ''", "rows without the verified preparation" },
-        { "  fuzz:", "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && (github.event_name != 'merge_group' || needs.policy.result == 'success') && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && needs.evidence.outputs.scope == 'full' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}", "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && (github.event_name != 'merge_group' || needs.policy.result == 'success') && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && needs.evidence.outputs.hardware == 'admit' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}", "native reuse suppresses fuzzing" },
-        { "  fuzz:", "needs.prepare-hosted-tools.result == 'success' && ", "", "fuzzing bypasses preparation failure" },
-        { "  fuzz:", "needs.prepare-hosted-tools.result == 'success'", "needs.prepare-hosted-tools.result != 'failure'", "fuzzing accepts skipped preparation" },
-        { "  fuzz:", "    needs: [changes, evidence, policy, prepare-hosted-tools]", "    needs: [changes, evidence, policy]", "fuzzing omits preparation dependency" },
+        { "  test:", "      hosted-tools: ${{ needs.prepare-early.outputs.artifact-name || needs.prepare-hosted-tools.outputs.artifact-name }}", "      hosted-tools: ''", "rows without the verified preparation" },
+        { "  fuzz:", "    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && (github.event_name != 'merge_group' || needs.policy.result == 'success') && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && needs.evidence.outputs.scope == 'full' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}", "    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && (github.event_name != 'merge_group' || needs.policy.result == 'success') && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && needs.evidence.outputs.hardware == 'admit' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}", "native reuse suppresses fuzzing" },
+        { "  fuzz:", "(needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && ", "", "fuzzing bypasses preparation failure" },
+        { "  fuzz:", "(needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success')", "needs.prepare-hosted-tools.result != 'failure'", "fuzzing accepts skipped preparation" },
+        { "  fuzz:", "    needs: [changes, evidence, policy, prepare-early, prepare-hosted-tools]", "    needs: [changes, evidence, policy]", "fuzzing omits preparation dependency" },
         { "  fuzz:", "      row: fuzz", "      row: regressions", "the fuzz campaigns replaced by another drawn job" },
         { "  fuzz:", "    uses: ./.github/workflows/drawn.yml", "    uses: ./.github/workflows/absent.yml", "missing fuzz workflow" },
-        { "  fuzz:", "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}", "      hosted-tools: ''", "fuzzing without the verified preparation" },
+        { "  fuzz:", "      hosted-tools: ${{ needs.prepare-early.outputs.artifact-name || needs.prepare-hosted-tools.outputs.artifact-name }}", "      hosted-tools: ''", "fuzzing without the verified preparation" },
         { "  fuzz:", "      actions: read\n", "", "fuzz draws that can't read the run's jobs" },
         { "  auxiliary-build:", "      actions: read\n", "", "the build's regressions' draws that can't read the run's jobs" },
         { "\n  wavefront:\n", "      row: wavefront", "      row: fuzz", "the wavefront gates replaced by another drawn job" },
         { "\n  wavefront:\n", "    uses: ./.github/workflows/drawn.yml", "    uses: ./.github/workflows/absent.yml", "missing wavefront workflow" },
-        { "\n  wavefront:\n", "needs.prepare-hosted-tools.result == 'success' && ", "", "the wavefront gates bypass preparation failure" },
-        { "\n  wavefront:\n", "    needs: [changes, evidence, policy, prepare-hosted-tools]", "    needs: [changes, evidence, policy]", "the wavefront gates omit the preparation dependency" },
+        { "\n  wavefront:\n", "(needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && ", "", "the wavefront gates bypass preparation failure" },
+        { "\n  wavefront:\n", "    needs: [changes, evidence, policy, prepare-early, prepare-hosted-tools]", "    needs: [changes, evidence, policy]", "the wavefront gates omit the preparation dependency" },
         { "\n  wavefront:\n", " && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}", " && github.event_name != 'pull_request' }}", "a pull request skips the wavefront gates" },
-        { "\n  wavefront:\n", "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}", "      wavefront-inputs: ''", "the wavefront gates without their bundle" },
+        { "\n  wavefront:\n", "      wavefront-inputs: ${{ needs.prepare-early.outputs.wavefront-artifact-name || needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}", "      wavefront-inputs: ''", "the wavefront gates without their bundle" },
         { "\n  wavefront:\n", "      actions: read\n", "", "wavefront draws that can't read the run's jobs" },
         { "\n  wavefront:\n", "&& 'wavefront' || 'wavefront memory thread' }}", "&& 'wavefront' || 'wavefront' }}", "a merge-queue candidate without the wavefront sanitizer items" },
         { "  prepare-hosted-tools:", "      wavefront: true", "      wavefront: false", "the preparation without the wavefront bundle" },
         { "  qualification:", "test, wavefront, hosts, fuzz", "test, hosts, fuzz", "the aggregate does not await the wavefront gates" },
         { "  qualification:", "          WAVEFRONT_RESULT: ${{ needs.wavefront.result }}\n", "", "the aggregate ignores the wavefront gates" },
         { "\n  hosts:\n", "    uses: ./.github/workflows/hosts.yml", "    uses: ./.github/workflows/absent.yml", "missing other hosts workflow" },
-        { "\n  hosts:\n", "needs.prepare-hosted-tools.result == 'success' && ", "", "other hosts bypass preparation failure" },
-        { "\n  hosts:\n", "    needs: [changes, evidence, policy, prepare-hosted-tools]", "    needs: [changes, evidence, policy]", "other hosts omit the preparation dependency" },
+        { "\n  hosts:\n", "(needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && ", "", "other hosts bypass preparation failure" },
+        { "\n  hosts:\n", "    needs: [changes, evidence, policy, prepare-early, prepare-hosted-tools]", "    needs: [changes, evidence, policy]", "other hosts omit the preparation dependency" },
         { "\n  hosts:\n", " && github.event_name != 'pull_request' && ", " && ", "a pull request waits for other hosts" },
         { "\n  hosts:\n", " && github.event_name != 'pull_request' && ", " && github.event_name != 'merge_group' && ", "a merge-queue candidate skips other hosts" },
         { "\n  hosts:\n", " && (github.event_name != 'merge_group' || needs.policy.result == 'success') }}", " }}", "a merge-queue candidate's other hosts bypass the policy" },
-        { "\n  hosts:\n", "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}", "      wavefront-inputs: ''", "other hosts without their bundle" },
+        { "\n  hosts:\n", "      wavefront-inputs: ${{ needs.prepare-early.outputs.wavefront-artifact-name || needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}", "      wavefront-inputs: ''", "other hosts without their bundle" },
         { "\n  hosts:\n", ", \"v3-3\", \"v3-4\", \"v3-5\", \"v3-6\"]' }}", ", \"v3-6\"]' }}", "a merge-queue candidate without the AVX2 sanitizer items" },
         { "\n  hosts:\n", ", \"v3-5\", \"v3-6\"]' }}", ", \"v3-6\"]' }}", "a merge-queue candidate without the AVX2 fuzzer" },
         { "\n  hosts:\n", "needs.evidence.outputs.scope == 'plain' && '[\"v3-1\"", "true && '[\"v3-1\"", "the AVX2 sanitizer items never run" },
@@ -4534,13 +4545,14 @@ static bool changes_drawn_policy(Text drawn, Text script)
     };
     static const char* const wavefront_host_diff[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront' && env.BUSTER_VECTOR_ITEM == 'w1' && github.event_name != 'pull_request'\n",
-        "\n          \"$RUNNER_TEMP/wf_gates\" --only build --arch v3 --linker clang --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
-        "\n          \"$RUNNER_TEMP/wf_host_diff\" --zen5-dir /dev/shm/wf_gates --v3-dir /dev/shm/wf_gates_v3 --inputs \"$RUNNER_TEMP/wavefront-inputs\" --repo .\n",
+        "\n          \"$RUNNER_TEMP/wf_gates\" --only build,versions --arch v3 --linker clang --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n"
+        "            --parent-cc /dev/shm/wf_gates/buster-cc --parent-opt /dev/shm/wf_gates/buster-opt \\\n",
+        "\n            --tmp /dev/shm/wf_gates_v3 --keep-tmp --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates_v3.log\"\n",
         NULL,
     };
     // The sanitizer items (#5467): a sanitizer item's settings name its sanitizer; the fatal policy and its detector's
     // proof, then its gate, MSan's with the comparison with clang's machine code beside it (#6249) or TSan's on the pipeline
-    // with Csmith's programs (#5524) and the integer code for floating constants (#6274) beside it, and the audit of every
+    // with Csmith's programs (#5524), the integer code for floating constants (#6274) and the checker's own tests beside it, and the audit of every
     // report; a failed run keeps them.
     static const char* const wavefront_policy[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION != 'wavefront'\n",
@@ -4550,12 +4562,12 @@ static bool changes_drawn_policy(Text drawn, Text script)
     };
     static const char* const wavefront_msan[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'memory'\n",
-        "\n          \"$RUNNER_TEMP/wf_gates\" --only msan,equiv --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
+        "\n          \"$RUNNER_TEMP/wf_gates\" --only msan,equiv --arch vector --other-arch v3 --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
         NULL,
     };
     static const char* const wavefront_tsan[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'thread'\n",
-        "\n          \"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
+        "\n          \"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen,kernels --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
         NULL,
     };
     static const char* const wavefront_audit[] = {
@@ -4746,10 +4758,12 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "if [ \"$BUSTER_DRAW_CONFIGURATION\" != wavefront ]; then settings+=(\"BUSTER_SANITIZER=$BUSTER_DRAW_CONFIGURATION\"); fi", "true", "a wavefront sanitizer item without its sanitizer's settings" },
         { 0, "\"$RUNNER_TEMP/wf_gates\" --only msan,equiv --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only equiv --arch vector", "the MemorySanitizer item running no MSan gate" },
         { 0, "\"$RUNNER_TEMP/wf_gates\" --only msan,equiv --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only msan --arch vector", "the drivers' machine code compared with clang's by no item" },
-        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only msan,csmith,number,gen --arch vector", "the ThreadSanitizer item running no TSan gate" },
-        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,number,gen --arch vector", "Csmith's programs run by no item" },
-        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,gen --arch vector", "the integer code for floating constants run by no item" },
-        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number --arch vector", "wf_gen's programs run by no item" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen,kernels --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only msan,csmith,number,gen,kernels --arch vector", "the ThreadSanitizer item running no TSan gate" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen,kernels --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,number,gen,kernels --arch vector", "Csmith's programs run by no item" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen,kernels --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,gen,kernels --arch vector", "the integer code for floating constants run by no item" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen,kernels --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,kernels --arch vector", "wf_gen's programs run by no item" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen,kernels --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen --arch vector", "the checker of the machine code, the kernels and the vector layer tested by no item" },
+        { 0, "            --parent-cc /dev/shm/wf_gates/buster-cc --parent-opt /dev/shm/wf_gates/buster-opt \\\n", "            --parent-cc /dev/shm/wf_gates_v3/buster-cc --parent-opt /dev/shm/wf_gates_v3/buster-opt \\\n", "the AVX2 drivers compared with themselves" },
         { 0, "env.BUSTER_DRAW_CONFIGURATION == 'thread'\n", "env.BUSTER_DRAW_CONFIGURATION == 'memory'\n", "the TSan gate on the MSan item" },
         { 0, "          \"$RUNNER_TEMP/sanitizers\" audit \"$RUNNER_TEMP/sanitizer-reports\"\n\n      # A failed run keeps", "          true\n\n      # A failed run keeps", "the wavefront sanitizer items without their reports' audit" },
         { 0, "          \"$RUNNER_TEMP/sanitizers\" probe \"$RUNNER_TEMP/sanitizer-probes\"\n\n      # MemorySanitizer", "\n      # MemorySanitizer", "the wavefront sanitizer items without their detectors' proofs" },
@@ -4768,7 +4782,8 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n", "            --tmp /dev/shm/wf_gates 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n", "the hosted wavefront gates skip a missing QEMU's start check" },
         { 0, "          \"$RUNNER_TEMP/wf_host_isa_test\" --repo . --require-avx512\n", "          \"$RUNNER_TEMP/wf_host_isa_test\" --repo .\n", "the drawn AVX-512 vector-layer test without --require-avx512" },
         { 0, "      - name: Check the AVX2 vector layer against AVX-512 instructions\n", "      - name: Check nothing\n", "the AVX2 vector-layer comparison dropped" },
-        { 0, "          \"$RUNNER_TEMP/wf_host_diff\" --zen5-dir /dev/shm/wf_gates --v3-dir /dev/shm/wf_gates_v3 --inputs \"$RUNNER_TEMP/wavefront-inputs\" --repo .\n", "          true\n", "the Zen 5 vs AVX2 output comparison dropped" },
+        { 0, "--only build,versions --arch v3", "--only build --arch v3", "the Zen 5 vs AVX2 output comparison dropped" },
+        { 0, "--arch vector --other-arch v3", "--arch vector", "the AVX2 drivers' machine code judged by no item" },
         { 0, "      - name: Read the wavefront corpora from the offline bundle\n", "      - name: Read nothing\n", "the wavefront gates without their corpora" },
         { 0, "          wavefront-inputs: ${{ inputs.row == 'wavefront' && inputs.wavefront-inputs || '' }}\n", "", "the wavefront row without its offline bundle" },
         { 0, "            /dev/shm/wf_gates\n", "", "a failed wavefront run's reproducers dropped" },
@@ -4830,8 +4845,9 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
 // Other hosts (.github/workflows/hosts.yml, #6270, #5672): Linux x86-64 AVX2 (v3) wavefront gates on any ubuntu-26.04
 // runner without drawing an AVX-512 machine. Three items (v3-1, v3-2 and v3-6) split wf_gates' fifteen gates between them,
 // linked with clang until Host 2 brings buster-ld to v3, and v3-1 also runs wf_host_isa_test's audit, guard pages and
-// AES agreement without requiring AVX-512. The caller adds v3-3 and v3-4, the gates of drawn.yml's m1 and t1, and v3-5,
-// the campaign of its fw1, on merge-queue candidates and the full scope; they run under the same sanitizer policy, probe and audit.
+// AES agreement without requiring AVX-512. The caller adds v3-3 (msan and calls), v3-4 (tsan, csmith, number and gen) and v3-5,
+// the campaign of drawn.yml's fw1, on merge-queue candidates and the full scope, and where it doesn't, v3-6 has calls; they run under the same sanitizer policy, probe and
+// audit. equiv is drawn.yml's m1's, for both versions' drivers (#6507).
 #define BUSTER_CHANGES_HOSTS_WORKFLOW ".github/workflows/hosts.yml"
 static bool changes_hosts_policy(Text hosts)
 {
@@ -4858,9 +4874,10 @@ static bool changes_hosts_policy(Text hosts)
     };
     static const char* const run_step[] = {
         "\n        if: matrix.item != 'v3-5'\n",
+        "\n          BUSTER_ITEMS: ${{ inputs.items }}\n",
         "\n              v3-1) gates=(--except self,san,calls) ;;\n              v3-2) gates=(--only build,san) ;;\n"
-        "              v3-3) gates=(--only msan,equiv) ;;\n              v3-4) gates=(--only tsan,csmith,number,gen) ;;\n"
-        "              v3-6) gates=(--only build,self,calls) ;;\n              *) ",
+        "              v3-3) gates=(--only msan,calls) ;;\n              v3-4) gates=(--only tsan,csmith,number,gen) ;;\n"
+        "              v3-6)\n                  gates=(--only build,self)\n                  if [[ $BUSTER_ITEMS != *v3-3* ]]; then gates=(--only build,self,calls); fi\n                  ;;\n              *) ",
         "\n          \"$RUNNER_TEMP/wf_gates\" \"${gates[@]}\" --arch v3 --linker clang --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
         "\n            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n",
         NULL,
@@ -4963,7 +4980,7 @@ static void changes_test_hosts_policy(ChangesTest* test, Text hosts)
         { "            ${{ runner.temp }}/fuzz-wavefront\n", "", "the AVX2 campaign's evidence without its corpus and logs" },
         { "planted() { env BUSTER_WF_FUZZ_PROBE=1 ", "planted() { env ", "the AVX2 fuzzer without its planted crash" },
         { "matrix.item == 'v3-3' && 'memory' || ", "", "the AVX2 MemorySanitizer item without its detector" },
-        { "v3-3) gates=(--only msan,equiv) ;;", "v3-3) gates=(--only equiv) ;;", "the AVX2 MemorySanitizer gate dropped" },
+        { "v3-3) gates=(--only msan,calls) ;;", "v3-3) gates=(--only calls) ;;", "the AVX2 MemorySanitizer gate dropped" },
         { "v3-4) gates=(--only tsan,csmith,number,gen) ;;", "v3-4) gates=(--only csmith,number,gen) ;;", "the AVX2 ThreadSanitizer gate dropped" },
         { "          \"$RUNNER_TEMP/sanitizers\" probe \"$RUNNER_TEMP/sanitizer-probes\"\n", "", "the AVX2 sanitizer items without their detector's proof" },
         { "          \"$RUNNER_TEMP/sanitizers\" audit \"$RUNNER_TEMP/sanitizer-reports\"\n", "", "the AVX2 sanitizer items without their audit" },
@@ -4972,7 +4989,10 @@ static void changes_test_hosts_policy(ChangesTest* test, Text hosts)
         { "v3-1) gates=(--except self,san,calls) ;;", "v3-1) gates=(--except self,opt,san,calls) ;;", "the AVX2 optimizer gates dropped" },
         { "v3-2) gates=(--only build,san) ;;", "v3-2) gates=(--only build,san,cxx) ;;", "two AVX2 items run the C++ gate" },
         { "v3-1) gates=(--except self,san,calls) ;;", "v3-1) gates=(--except self,san,calls,cxx) ;;", "no AVX2 item runs the C++ gate" },
-        { "v3-6) gates=(--only build,self,calls) ;;", "v3-6) gates=(--only build,self) ;;", "the AVX2 calls dropped" },
+        { "v3-3) gates=(--only msan,calls) ;;", "v3-3) gates=(--only msan) ;;", "the AVX2 calls dropped" },
+        { "                  gates=(--only build,self)\n", "                  gates=(--only build)\n", "the AVX2 drivers' own fixtures dropped" },
+        { "if [[ $BUSTER_ITEMS != *v3-3* ]]; then", "if false; then", "no AVX2 calls in the plain scope" },
+        { "          BUSTER_ITEMS: ${{ inputs.items }}\n", "          BUSTER_ITEMS: v3-3\n", "the AVX2 calls blind to the scope" },
         { "--arch v3 --linker clang --inputs", "--arch vector --linker clang --inputs", "hosts.yml running vector instead of v3" },
         { "--tmp /dev/shm/wf_gates --require-qemu", "--tmp /dev/shm/wf_gates", "hosts.yml skipping missing QEMU" },
         { "\"$RUNNER_TEMP/wf_host_isa_test\" --repo .\n", "\"$RUNNER_TEMP/wf_host_isa_test\" --repo . --require-avx512\n", "hosts.yml requiring AVX-512 on an arbitrary runner" },

@@ -58,15 +58,6 @@ static void wf_type_rows_drop(WfEngine* eng, uint32_t keep)
     eng->type_row_count = keep < eng->type_row_count ? keep : eng->type_row_count;
 }
 
-// Fills the hash again from the rows of a restored preamble.
-static void wf_type_rows_index(WfEngine* eng)
-{
-    for (uint32_t n = 1u; n <= eng->type_row_count; n += 1u)
-    {
-        wf_type_row_link(eng, n);
-    }
-}
-
 // Appends a row and returns its number, or 0 with the unit failed.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_type_row_add_cold(WfEngine* eng, const WfTypeRow* row)
@@ -356,11 +347,6 @@ static WfType wf_enum_complete_cold(WfEngine* eng, uint32_t number, uint32_t wor
 {
     WfEnumInfo* const info = &eng->types->slots[number].info;
     const uint32_t sid = info->struct_id;
-    if (BUSTER_UNLIKELY(number <= eng->pre_hwm_type_row))
-    {
-        // The preamble's enum, which the next unit has to find without a body: that unit restores the whole preamble.
-        eng->pre_mut_mask |= BUSTER_WF_PMUT_ENUMS | BUSTER_WF_PMUT_STRUCTS | BUSTER_WF_PMUT_LAZY_PROTOS;
-    }
     if (BUSTER_UNLIKELY(sid != 0u))
     {
         // The queued bodies stand before this one. One that is held back or read by the optimizer finds out by the clock.
@@ -531,6 +517,8 @@ static WfType wf_type_target(WfEngine* eng, WfType t)
 // What a function of type t returns, without its own qualifiers (C17 6.7.6.3p5).
 static WfType wf_type_result(const WfEngine* eng, WfType t)
 {
+    // `typedef int F(int) __attribute__((aligned(64)));` is a variant of the function's type.
+    t = BUSTER_UNLIKELY(wf_type_kind(eng, t) == WF_ROW_ALIGNED) ? wf_type_row_part(eng, wf_type_row_of(eng, t.code)) : t;
     const uint32_t id = (t.word & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
     return wf_type_kind(eng, t) == WF_ROW_FUNCTION ? wf_type_row_part(eng, wf_type_row_of(eng, t.code))
                                                    : wf_type_make(id <= eng->arr_count ? wf_ty_fresh(eng, eng->arr_info[id].elem_type) : 2u, t.code);
