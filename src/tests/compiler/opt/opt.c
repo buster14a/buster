@@ -15,6 +15,7 @@
 #include <buster/compiler/opt/cli.c>
 #include "ir.c"
 #include <tests/compiler/constant.c>
+#include <tests/compiler/specs.c>
 
 static WfEngine t_eng;
 static WfOptCtx t_opt;
@@ -1973,9 +1974,15 @@ static bool wf_opt1_test_run(void)
     return ok;
 }
 
+static WfEngine* wf_opt_specs_start(void)
+{
+    return wf_ct_start() ? &ct_eng : NULL;
+}
+
 int main(int argc, char** argv)
 {
     int rc = wf_const_test_main(argc, argv);
+    rc = rc >= 0 ? rc : wf_specs_main(argc, argv, wf_opt_specs_start);
     const bool opt1 = argc == 1 || (argc == 2 && strcmp(argv[1], "--opt1") == 0);
     const bool ir = argc == 1 || (argc == 2 && strcmp(argv[1], "--ir") == 0);
     if (rc >= 0)
@@ -1983,7 +1990,7 @@ int main(int argc, char** argv)
     }
     else if (!opt1 && !ir)
     {
-        fprintf(stderr, "usage: wf_opt_test [--opt1 | --ir | --const DIR | --const-random CLANG COUNT SEED | --const-refresh CLANG DIR | --const-row CLANG OP LEFT RIGHT]\n");
+        fprintf(stderr, "usage: wf_opt_test [--opt1 | --ir | --const DIR | --const-random CLANG COUNT SEED | --const-refresh CLANG DIR | --const-row CLANG OP LEFT RIGHT | --specs FILE | --specs-refresh CLANG FILE | --specs-unit PLACE LETTERS]\n");
         rc = 2;
     }
     else

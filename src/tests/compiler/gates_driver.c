@@ -1257,6 +1257,11 @@ static void wf_dr_dead_conditions(WfFx* fx)
         // The header that a macro names (#6208), which each unit's own definition gives.
         { "#if __has_include(F)", "#define F \"none.h\"", "#define F \"q.h\"", NULL },
         { "#if __has_include(F)", "#define T \"none.h\"\n#define F T", "#define T \"q.h\"\n#define F T", NULL },
+        // Macro-produced `defined` beside __has_include (#6197): header replay tracks the queried name.
+        { "#if HAVE && __has_include(\"q.h\")\nint pick(void) { return 1; }\n#else\nint pick(void) { return 2; }",
+          "#define X 1\n#define HAVE defined(X)", "#define HAVE defined(X)", NULL },
+        { "#if HAVE && __has_include(\"q.h\")\nint pick(void) { return 1; }\n#else\nint pick(void) { return 2; }",
+          "#define X Y\n#define HAVE defined(X)", "#define HAVE defined(X)", NULL },
     };
     char opt_driver[BUSTER_WF_FX_PATH];
     snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);

@@ -1639,8 +1639,9 @@ BUSTER_WF_WARM_FE static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, u
 BUSTER_WF_WARM_FE static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, uint32_t len, uint32_t* io_i, uint32_t n, int64_t* out_val);
 BUSTER_WF_WARM_FE static bool wf_pp_if_call(WfEngine* eng, const uint8_t* s, uint32_t at, uint32_t len, uint32_t open, uint32_t n, bool counts, uint32_t* end, int64_t* out);
 BUSTER_WF_END_OZ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t args, const uint8_t* last, uint32_t last_len);
-BUSTER_WF_END_OZ static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_t len, bool argument);
+BUSTER_WF_END_OZ static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_t len);
 BUSTER_WF_END_OZ static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t len);
+BUSTER_WF_END_OZ static bool wf_pp_if_dead_query_ok(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t query);
 BUSTER_WF_WARM_FE static uint64_t wf_pp_handle_include_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_next);
 BUSTER_WF_WARM_FE static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next);
 BUSTER_WF_WARM_FE static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next);
@@ -2302,7 +2303,8 @@ static uint64_t wf_warp_directive_line(WfEngine* eng, uint64_t pos, uint64_t len
     while (more)
     {
         result = wf_warp_directive_text(eng, pos, len);
-        pos = BUSTER_UNLIKELY(wf_newline_maybe_escaped(eng->src, result)) ? wf_blank_splice_cold(eng, result) : 0u;
+        // A file that is one `#` has no two bytes before its end.
+        pos = BUSTER_UNLIKELY(result >= 2u && wf_newline_maybe_escaped(eng->src, result)) ? wf_blank_splice_cold(eng, result) : 0u;
         more = pos != 0u && pos < len;
     }
     return result;
@@ -5065,12 +5067,12 @@ static uint32_t wf_if_dead_query_cold(WfEngine* eng, const uint8_t* s, uint32_t 
 {
     const uint32_t end = wf_name_end_padded(s, i, n);
     const uint32_t query = wf_if_query(s + i, end - i);
-    return query != UINT32_MAX && !wf_pp_if_name_is_macro(eng, s + i, end - i) ? wf_if_query_end(eng, s, end, n, query) : 0u;
+    return query != UINT32_MAX && wf_pp_if_dead_query_ok(eng, s + i, end - i, query) ? wf_if_query_end(eng, s, end, n, query) : 0u;
 }
 
 // Where a name or a decimal number without a point ends that starts at i, or 0 if it isn't a plain operand: another number, or a
-// macro that isn't an integer. A name that isn't a macro is 0 (C17 6.10.1p4). The argument of a call may be any such name.
-static inline uint32_t wf_if_plain_operand(WfEngine* eng, const uint8_t* s, uint32_t i, uint32_t n, bool argument)
+// macro that isn't an integer. A name that isn't a macro is 0 (C17 6.10.1p4).
+static inline uint32_t wf_if_plain_operand(WfEngine* eng, const uint8_t* s, uint32_t i, uint32_t n)
 {
     const uint32_t end = wf_name_end_padded(s, i, n);
     bool ok = end != i;
@@ -5088,7 +5090,7 @@ static inline uint32_t wf_if_plain_operand(WfEngine* eng, const uint8_t* s, uint
     else if (ok)
     {
         int64_t value = 0;
-        ok = wf_try_get_macro_int_exact(eng, s + i, end - i, &value) || wf_pp_if_name_is_operand(eng, s + i, end - i, argument);
+        ok = wf_try_get_macro_int_exact(eng, s + i, end - i, &value) || wf_pp_if_name_is_operand(eng, s + i, end - i);
     }
     return ok ? end : 0u;
 }
@@ -5108,7 +5110,7 @@ static uint32_t wf_if_dead_call_end(WfEngine* eng, const uint8_t* s, uint32_t i,
     while (more)
     {
         arg = wf_if_skip_ws(s, at + 1u, n);
-        arg_end = arg < n ? wf_if_plain_operand(eng, s, arg, n, true) : 0u;
+        arg_end = arg < n ? wf_if_plain_operand(eng, s, arg, n) : 0u;
         at = arg_end != 0u ? wf_if_skip_ws(s, arg_end, n) : n;
         args += 1u;
         more = at < n && s[at] == ',';
@@ -5236,7 +5238,7 @@ static inline __attribute__((always_inline)) bool wf_if_pack(const uint8_t* s, u
 }
 
 // The value of the operand that starts at text[*io_p], a word: a number, a name or a call. COUNTS is whether the value matters. For
-// another only its form is looked at, which is what wf_if_dead_end asks for.
+// another only its form is looked at.
 static inline __attribute__((always_inline)) bool wf_if_operand(WfEngine* eng, const uint8_t* s, uint32_t n, const WfIfWords* w, uint32_t* io_p, bool counts, int64_t* out)
 {
     uint32_t p = *io_p;

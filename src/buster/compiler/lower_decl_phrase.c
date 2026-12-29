@@ -160,88 +160,12 @@ static inline __attribute__((always_inline)) const WfAttrMemo* wf_attr_memo(WfEn
     return e;
 }
 
-// The type keywords in a declaration, one bit each and two for `long`: the index of wf_fs_type_of.
-enum WfFsTypeWord
-{
-    WF_FS_TV = 1u,
-    WF_FS_TC = 2u,
-    WF_FS_TS = 4u,
-    WF_FS_TI = 8u,
-    WF_FS_TL = 16u,
-    WF_FS_TU = 64u,
-    WF_FS_TG = 128u,
-    WF_FS_TF = 256u,
-    WF_FS_TD = 512u,
-    WF_FS_TB = 1024u,
-};
-
-// The type each valid mix of type keywords names, in any order, as an index of wf_fs_type; 0 for no such mix.
-static const uint8_t wf_fs_type_of[2048] = {
-    [WF_FS_TV] = 1u,
-    [WF_FS_TC] = 2u,
-    [WF_FS_TG | WF_FS_TC] = 3u,
-    [WF_FS_TU | WF_FS_TC] = 4u,
-    [WF_FS_TS] = 5u,
-    [WF_FS_TS | WF_FS_TI] = 5u,
-    [WF_FS_TG | WF_FS_TS] = 6u,
-    [WF_FS_TG | WF_FS_TS | WF_FS_TI] = 6u,
-    [WF_FS_TU | WF_FS_TS] = 7u,
-    [WF_FS_TU | WF_FS_TS | WF_FS_TI] = 7u,
-    [WF_FS_TI] = 8u,
-    [WF_FS_TG] = 9u,
-    [WF_FS_TG | WF_FS_TI] = 9u,
-    [WF_FS_TU] = 10u,
-    [WF_FS_TU | WF_FS_TI] = 10u,
-    [WF_FS_TL] = 11u,
-    [WF_FS_TL | WF_FS_TI] = 11u,
-    [WF_FS_TG | WF_FS_TL] = 12u,
-    [WF_FS_TG | WF_FS_TL | WF_FS_TI] = 12u,
-    [WF_FS_TU | WF_FS_TL] = 13u,
-    [WF_FS_TU | WF_FS_TL | WF_FS_TI] = 13u,
-    [2u * WF_FS_TL] = 14u,
-    [2u * WF_FS_TL | WF_FS_TI] = 14u,
-    [WF_FS_TG | 2u * WF_FS_TL] = 15u,
-    [WF_FS_TG | 2u * WF_FS_TL | WF_FS_TI] = 15u,
-    [WF_FS_TU | 2u * WF_FS_TL] = 16u,
-    [WF_FS_TU | 2u * WF_FS_TL | WF_FS_TI] = 16u,
-    [WF_FS_TF] = 17u,
-    [WF_FS_TD] = 18u,
-    [WF_FS_TL | WF_FS_TD] = 19u,
-    [WF_FS_TB] = 20u,
-};
-
-// The types, with a bit above the type word for BUSTER_WF_TYPE_MARK, `signed char`'s and `long long`'s. 0 is no type.
-#define BUSTER_WF_FS_MARK (UINT32_C(1) << 24)
-#define BUSTER_WF_FS_LONG (BUSTER_WF_LONG_IS_MARKED ? 2u | BUSTER_WF_FS_MARK : 3u)
-#define BUSTER_WF_FS_LONG_LONG (BUSTER_WF_LONG_IS_MARKED ? 3u : 3u | BUSTER_WF_FS_MARK)
-static const uint32_t wf_fs_type[21] = {
-    [1] = BUSTER_WF_TY_VOID,
-    [2] = 0u,
-    [3] = 0u | BUSTER_WF_FS_MARK,
-    [4] = 0u | BUSTER_WF_TY_UNSIGNED,
-    [5] = 1u,
-    [6] = 1u,
-    [7] = 1u | BUSTER_WF_TY_UNSIGNED,
-    [8] = 2u,
-    [9] = 2u,
-    [10] = 2u | BUSTER_WF_TY_UNSIGNED,
-    [11] = BUSTER_WF_FS_LONG,
-    [12] = BUSTER_WF_FS_LONG,
-    [13] = BUSTER_WF_FS_LONG | BUSTER_WF_TY_UNSIGNED,
-    [14] = BUSTER_WF_FS_LONG_LONG,
-    [15] = BUSTER_WF_FS_LONG_LONG,
-    [16] = BUSTER_WF_FS_LONG_LONG | BUSTER_WF_TY_UNSIGNED,
-    [17] = 2u | BUSTER_WF_TY_FLOAT,
-    [18] = 3u | BUSTER_WF_TY_FLOAT,
-    [19] = BUSTER_WF_TARGET_LONG_DOUBLE_BYTES == 8u ? 3u | BUSTER_WF_TY_FLOAT | BUSTER_WF_FS_MARK : 1u | BUSTER_WF_TY_FLOAT,
-    [20] = BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_PUNSIGNED,
-};
-
-// The storage keywords in a declaration: the index of wf_fs_linkage.
+// The storage keywords in a declaration: the index of wf_fs_linkage, whose bits are WF_SPEC_EXTERN's, WF_SPEC_STATIC's and
+// WF_SPEC_INLINE's.
 enum WfFsStorageWord
 {
-    WF_FS_SS = 1u,
-    WF_FS_SE = 2u,
+    WF_FS_SE = 1u,
+    WF_FS_SS = 2u,
     WF_FS_SI = 4u,
 };
 
@@ -251,40 +175,7 @@ static const uint64_t wf_fs_linkage[8] = {
     [WF_FS_SE] = BUSTER_WF_FUNC_EXTDEF_BIT,
     [WF_FS_SE | WF_FS_SI] = BUSTER_WF_FUNC_EXTDEF_BIT,
     [WF_FS_SS] = BUSTER_WF_FUNC_STATIC_BIT,
-    [WF_FS_SS | WF_FS_SE] = BUSTER_WF_FUNC_STATIC_BIT,
     [WF_FS_SS | WF_FS_SI] = BUSTER_WF_FUNC_STATIC_BIT | BUSTER_WF_FUNC_INLINE_BIT,
-    [WF_FS_SS | WF_FS_SE | WF_FS_SI] = BUSTER_WF_FUNC_STATIC_BIT | BUSTER_WF_FUNC_INLINE_BIT,
-};
-
-// Where wf_fs_word_bit's bits stand. The ones from WF_FS_WORD_TYPE on are wf_fs_type_of's index, where a second `long`
-// carries into WF_FS_WORD_LONG2, and the ones from WF_FS_WORD_STORAGE on are wf_fs_linkage's.
-enum WfFsWord
-{
-    WF_FS_WORD_TYPE = 1u,
-    WF_FS_WORD_LONG2 = 6u,
-    WF_FS_WORD_STORAGE = 12u,
-    WF_FS_WORD_TYPEDEF = 15u,
-    WF_FS_WORD_NORETURN = 17u,
-};
-
-// One bit for each keyword in front of a name but the qualifiers, and bit 0 for a token that is none of them.
-static const uint8_t wf_fs_word_bit[64] __attribute__((aligned(64))) = {
-    [WF_TOK_KW_VOID - 64u] = 1u,
-    [WF_TOK_KW_CHAR - 64u] = 2u,
-    [WF_TOK_KW_SHORT - 64u] = 3u,
-    [WF_TOK_KW_INT - 64u] = 4u,
-    [WF_TOK_KW_LONG - 64u] = 5u,
-    [WF_TOK_KW_UNSIGNED - 64u] = 7u,
-    [WF_TOK_KW_SIGNED - 64u] = 8u,
-    [WF_TOK_KW_FLOAT - 64u] = 9u,
-    [WF_TOK_KW_DOUBLE - 64u] = 10u,
-    [WF_TOK_KW_BOOL - 64u] = 11u,
-    [WF_TOK_KW_STATIC - 64u] = 12u,
-    [WF_TOK_KW_EXTERN - 64u] = 13u,
-    [WF_TOK_KW_INLINE - 64u] = 14u,
-    [WF_TOK_KW_TYPEDEF - 64u] = 15u,
-    [WF_TOK_KW_EXTENSION - 64u] = 16u,
-    [WF_TOK_KW_NORETURN - 64u] = 17u,
 };
 
 // What the tokens in front of a name say.
@@ -292,7 +183,7 @@ typedef struct WfFsPhrase WfFsPhrase;
 struct WfFsPhrase
 {
     WfType type;
-    uint32_t words; // wf_fs_word_bit's bits
+    uint32_t words; // WfSpecWord's
     bool typed;     // there is a type
     bool named;     // and it is a typedef's name or a tag
     bool ok;        // nothing here needs the general reading
@@ -321,22 +212,21 @@ static inline WfFsPhrase wf_fs_read_phrase(uint64_t key, uint32_t n, WfBind name
     const uint32_t volatiles = _mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_KW_VOLATILE));
     const uint32_t tags = _mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_FS_TAG));
     const uint32_t keywords = in & ~(names | stars | consts | restricts | volatiles | tags);
-    // The table has the kinds from 64 to 127 alone.
-    const uint32_t tabled = _mm_cmpeq_epi8_mask(_mm_and_si128(k, _mm_set1_epi8((char)0xc0)), _mm_set1_epi8(0x40));
-    const __m512i bit = _mm512_permutexvar_epi8(_mm512_castsi128_si512(k), _mm512_load_si512(wf_fs_word_bit));
-    const __m512i each = _mm512_maskz_sllv_epi64((__mmask8)keywords, _mm512_set1_epi64(1), _mm512_cvtepu8_epi64(_mm512_castsi512_si128(bit)));
+    const __m128i bit = wf_spec_bits(k);
     WfFsPhrase r;
-    r.words = (uint32_t)_mm512_reduce_add_epi64(each);
+    r.words = wf_spec_words(bit, keywords);
+    // Two `long`s are one more word; any other that stands twice leaves fewer words than tokens.
+    const uint32_t longs = keywords & (uint32_t)_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_KW_LONG));
+    r.words |= (longs & (longs - 1u)) != 0u ? WF_SPEC_LONG2 : 0u;
     // The type: a mix of keywords, or one typedef.
-    const uint32_t mix = (r.words >> WF_FS_WORD_TYPE) & 0x7ffu;
-    const uint32_t kind = wf_fs_type_of[mix];
+    const uint32_t mix = r.words & WF_SPEC_MIX;
+    const WfSpecType* const entry = wf_spec_type_entry(mix);
     const uint32_t named_ty = wf_val_type(named_bind);
     r.named = names != 0u;
     r.typed = r.named || mix != 0u;
     const bool plain_name = wf_bind_sym_kind(named_bind) == WF_SYM_TYPEDEF && !wf_bind_typedef_is_aligned(named_bind) && !wf_ty_is_fn_type(named_ty) &&
                             named_ty != BUSTER_WF_TY_AUTO_MARK;
-    const uint32_t mark = (wf_fs_type[kind] & BUSTER_WF_FS_MARK) != 0u ? BUSTER_WF_TYPE_MARK : 0u;
-    WfType type = wf_type_make(r.named ? named_ty : wf_fs_type[kind] & BUSTER_WF_TY_MASK, r.named ? named_ex & BUSTER_WF_TYPE_CODE_MASK : mark);
+    WfType type = r.named ? wf_type_make(named_ty, named_ex & BUSTER_WF_TYPE_CODE_MASK) : wf_spec_type_of(entry);
     bool in_place = true;
     // Behind the first star only stars and qualifiers may follow. Each star makes a pointer, and a qualifier belongs to
     // what stands in front of it.
@@ -350,11 +240,12 @@ static inline WfFsPhrase wf_fs_read_phrase(uint64_t key, uint32_t n, WfBind name
         type = star ? wf_type_make(wf_ty_ptr(type.word, 0u), wf_type_code_pointer(type.code)) : wf_type_make(type.word, type.code | qual);
     }
     r.type = type;
-    // Each keyword once, `long` apart. `inline inline` is C, and rare enough for the general reading.
-    const uint32_t once = (uint32_t)__builtin_popcount(r.words) + ((r.words >> WF_FS_WORD_LONG2) & 1u);
-    r.ok = (keywords & ~tabled) == 0u && (r.words & 1u) == 0u && once == (uint32_t)__builtin_popcount(keywords) && (declarator & (keywords | names)) == 0u &&
-           in_place && (restricts & ~declarator) == 0u && (tags == 0u || tags << 1 == names) &&
-           (r.named ? plain_name && mix == 0u && (names & (names - 1u)) == 0u : kind != 0u);
+    // Words that the general reading has to look at: `inline inline` is C, and rare enough for it.
+    const uint32_t taken = WF_SPEC_MIX | WF_SPEC_TYPEDEF | WF_SPEC_EXTERN | WF_SPEC_STATIC | WF_SPEC_FUNCTION | WF_SPEC_EXTENSION;
+    r.ok = (keywords & ~(uint32_t)_mm_test_epi8_mask(bit, bit)) == 0u && (r.words & ~taken) == 0u &&
+           __builtin_popcount(r.words) == __builtin_popcount(keywords) && wf_spec_storage_ok(r.words, WF_SPEC_IN_FILE) &&
+           (declarator & (keywords | names)) == 0u && in_place && (restricts & ~declarator) == 0u && (tags == 0u || tags << 1 == names) &&
+           (r.named ? plain_name && mix == 0u && (names & (names - 1u)) == 0u : entry->mix == mix);
     return r;
 }
 
@@ -391,8 +282,8 @@ static const WfPhraseMemo* wf_fs_learn_phrase(uint64_t key, WfBind first_bind, u
         }
         if (is_free || f.named)
         {
-            const bool is_typedef = ((f.words >> WF_FS_WORD_TYPEDEF) & 1u) != 0u;
-            const uint32_t storage = (f.words >> WF_FS_WORD_STORAGE) & 7u;
+            const bool is_typedef = (f.words & WF_SPEC_TYPEDEF) != 0u;
+            const uint32_t storage = _pext_u32(f.words, WF_SPEC_EXTERN | WF_SPEC_STATIC | WF_SPEC_INLINE);
             *e = wf_fs_refused;
             // No function returns an array or a function: wf_lower_tile refuses `A f(` with an array typedef.
             const bool returns = (f.type.word & BUSTER_WF_TY_ARRAY) == 0u && !wf_ty_is_fn_type(f.type.word);
@@ -403,7 +294,7 @@ static const WfPhraseMemo* wf_fs_learn_phrase(uint64_t key, WfBind first_bind, u
                 const bool special = wf_ty_is_float(f.type.word) || wf_ty_is_bool(f.type.word) || wf_ty_is_i128(f.type.word) || wf_ty_is_ldouble(f.type.word) ||
                                      wf_ty_is_half_float(f.type.word) || wf_ty_is_half_float_pointee_ptr(f.type.word) ||
                                      ((f.type.word & BUSTER_WF_TY_STRUCT) != 0u && (f.type.word & BUSTER_WF_TY_PTR_MASK) == 0u);
-                const uint64_t link = wf_fs_linkage[storage] | (((f.words >> WF_FS_WORD_NORETURN) & 1u) != 0u ? BUSTER_WF_FUNC_NORETURN_BIT : 0u);
+                const uint64_t link = wf_fs_linkage[storage] | ((f.words & WF_SPEC_NORETURN) != 0u ? BUSTER_WF_FUNC_NORETURN_BIT : 0u);
                 e->bind[0] = wf_bind_func(f.type.word, 0u, true, 0u) | link;
                 e->bind[1] = special ? e->bind[0] : (wf_bind_func(f.type.word, 0u, false, 0u) | link);
                 e->kept[0] = UINT16_MAX;
@@ -426,7 +317,7 @@ static const WfPhraseMemo* wf_fs_learn_phrase(uint64_t key, WfBind first_bind, u
                 e->use = WF_PHRASE_TYPEDEF;
             }
             else if (f.ok && before && (last == WF_TOK_SEMI || last == WF_TOK_LBRACKET) && storage == WF_FS_SE &&
-                     (f.words >> WF_FS_WORD_TYPEDEF) == 0u && f.type.word != BUSTER_WF_TY_VOID && (f.type.word & BUSTER_WF_TY_ARRAY) == 0u && !wf_ty_is_fn_type(f.type.word))
+                     (f.words & (WF_SPEC_TYPEDEF | WF_SPEC_NORETURN | WF_SPEC_EXTENSION)) == 0u && f.type.word != BUSTER_WF_TY_VOID && (f.type.word & BUSTER_WF_TY_ARRAY) == 0u && !wf_ty_is_fn_type(f.type.word))
             {
                 // wf_fs_phrase_run refuses it for wf_fs_listed_decl.
                 e->name_at = UINT32_MAX;
@@ -544,7 +435,7 @@ static inline __attribute__((always_inline)) void wf_fs_bind_new(WfEngine* eng, 
         }
         eng->link_log[eng->link_log_count] = id | (vis << BUSTER_WF_LINK_LOG_VIS_SHIFT);
         eng->link_log_count += 1u;
-        eng->ident_link[id] = (uint8_t)vis;
+        eng->ident_link[id] = (uint16_t)vis;
     }
     wf_fs_note_dirty(eng->bind_dirty_ids, &eng->bind_dirty_count, id, 1u);
     wf_fs_note_dirty(eng->ty_extra_dirty_ids, &eng->ty_extra_dirty_count, id, extra != 0u ? 1u : 0u);

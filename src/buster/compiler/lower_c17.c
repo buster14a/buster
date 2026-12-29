@@ -15,7 +15,6 @@ BUSTER_WF_PRESERVE_COLD static void wf_eval_builtin_arg_cold(WfEngine* eng, uint
 BUSTER_WF_PRESERVE_TAIL_COLD static uint32_t wf_shuffle_type_cold(WfEngine* eng, uint32_t vty, uint32_t lanes);
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_slice(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg);
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_complex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
-static bool wf_parse_type_spec(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfType* out, bool* out_static, bool* out_extern, bool* out_typedef, WfWalk walk);
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
 BUSTER_WF_COLD_OZ static bool wf_arg_needs_eval_cold(const WfEngine* eng, uint32_t start, uint32_t end);
 BUSTER_WF_COLD_OZ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs, uint8_t dst_reg);
@@ -90,11 +89,13 @@ static inline WfVal wf_pack_or_emit_i64(WfEngine* eng, uint32_t ty, uint64_t val
     {
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, dst_reg, 0u, 0u, 0u, (int32_t)(uint32_t)val));
         result = wf_val_pack(dst_reg, 0u, ty, 0);
+        wf_const_val_record_i64_cold(eng, result, ty, val);
     }
     else
     {
         wf_emit_movabs_i64_cold(eng, dst_reg, val);
         result = wf_val_pack(dst_reg, 0u, ty, 0);
+        wf_const_val_record_i64_cold(eng, result, ty, val);
     }
     return result;
 }
@@ -483,7 +484,7 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                                     const uint32_t bw = (sf.bf_meta >> 8) & 0xffu;
                                     if (bw > 0u)
                                     {
-                                        const uint64_t b0 = (uint64_t)foff * 8u + (uint64_t)(sf.bf_meta & 0xffu);
+                                        const uint64_t b0 = (uint64_t)foff * 8u + (uint64_t)wf_field_bit_off(&sf);
                                         const uint64_t b1 = b0 + (uint64_t)bw - 1u;
                                         const uint32_t e0 = (uint32_t)(b0 >> 6);
                                         const uint32_t e1 = (uint32_t)(b1 >> 6);
@@ -3175,6 +3176,8 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
 {
     WfVal result;
     const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(src));
+    WfConst src_c;
+    const bool src_known = wf_const_val_may_track(eng, src) && wf_const_val_lookup_cold(eng, src, &src_c);
     if ((dst_ty & BUSTER_WF_TY_VOID) != 0u && (dst_ty & BUSTER_WF_TY_PTR_MASK) == 0u)
     {
         result = wf_val_pack(dst_reg, 0u, wf_ty_void(), 0);
@@ -3228,6 +3231,11 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
                 }
             }
         }
+    }
+    if (BUSTER_UNLIKELY(!eng->failed && !wf_val_is_imm(result) && (src_known || wf_val_is_imm(src))) &&
+        (src_known || wf_const_val_lookup_cold(eng, src, &src_c)))
+    {
+        wf_const_val_record_cast_cold(eng, result, dst_ty, src_c);
     }
     return result;
 }
@@ -4051,14 +4059,8 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
     while (p < limit)
     {
         const uint8_t k = kinds[p];
-        if (k == WF_TOK_KW_EXTENSION || k == WF_TOK_KW_NORETURN || k == WF_TOK_KW_THREAD_LOCAL)
+        if (k == WF_TOK_KW_EXTENSION)
         {
-            if (k == WF_TOK_KW_NORETURN)
-            {
-                wf_note_noreturn(eng, p, 0u);
-            }
-            // The storage class may follow an attribute: `__attribute__((weak)) _Thread_local int x`.
-            eng->decl_is_tls = eng->decl_is_tls || k == WF_TOK_KW_THREAD_LOCAL;
             p += 1u;
             continue;
         }
@@ -4113,6 +4115,7 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                     uint32_t want = 0u;
                     if (wf_read_type_name_cold(eng, &ap, p, wf_walk_type(), &named))
                     {
+                        wf_expect(eng, ap == p, ap);
                         want = wf_type_alignment(eng, named);
                     }
                     else
@@ -4838,7 +4841,7 @@ static bool wf_read_type_name_cold(WfEngine* eng, uint32_t* pos_io, uint32_t end
     const uint8_t* const kinds = eng->tile->kind;
     uint32_t p = *pos_io;
     WfType type;
-    const bool result = wf_parse_type_spec(eng, &p, end, &type, NULL, NULL, NULL, walk);
+    const bool result = wf_read_specs(eng, &p, end, WF_SPEC_IN_TYPE_NAME, walk, &type) != 0u;
     if (result)
     {
         if (p < end && kinds[p] != WF_TOK_RPAREN)
@@ -5484,6 +5487,7 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
             WfType association;
             if (wf_read_type_name_cold(eng, &tp, te, wf_walk_type(), &association))
             {
+                wf_expect(eng, tp == te, tp);
                 wf_check_half_float(eng, association.word);
                 bool twice = false;
                 for (uint32_t i = 0u; i < named_count && !twice; i += 1u)
@@ -7701,6 +7705,9 @@ static WfVal wf_emit_cx_imag_const_cold(WfEngine* eng, uint32_t id)
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, slot + esz + 8));
         }
         result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, cty, slot);
+        WfConst c = wf_const_real(wf_real_zero(), wf_type_of_word(cty), false);
+        c.real.im = value;
+        wf_const_val_record_cold(eng, result, true, c);
     }
     return result;
 }
@@ -8192,6 +8199,10 @@ static bool wf_eval_named_builtin_cold(
         case WF_BUILTIN_TYPES_COMPATIBLE_P:
         {
             const WfConst c = wf_const_expr_cold(eng, lparen - 1u, rparen + 1u);
+            if (BUSTER_UNLIKELY(which == WF_BUILTIN_TYPES_COMPATIBLE_P && !wf_const_is_integer(&c)) && wf_checks_on(eng))
+            {
+                wf_fail_cold(eng, "__builtin_types_compatible_p takes two type names");
+            }
             *out_val = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), wf_const_is_integer(&c) ? (int32_t)c.integer : 0);
         }
         break;
@@ -9291,10 +9302,6 @@ static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t lim
                 {
                     result = wf_str_array_type_cold(eng, result, str_bytes);
                 }
-            }
-            if (BUSTER_UNLIKELY(eng->local_scope_depth == 0u && !walk.in_list && wf_ty_varies_cold(eng, result.word, true)))
-            {
-                wf_fail_cold(eng, "a variably modified type at file scope");
             }
         }
     }

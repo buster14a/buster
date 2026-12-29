@@ -280,6 +280,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "attr_place", 1u, "", 0u },
     { "auto_type", 3u, "", 0u },
     { "bitfield_promote", 1u, "", 0u },
+    { "block_linkage", 3u, "", 0u },
     { "builtin_args", 1u, "", 0u },
     { "builtin_convert", 93u, "bzhi 131", 113u },
     { "builtin_types", 2u, "", 0u },
@@ -307,6 +308,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "hidden_scopes", 2u, "", 0u }, // a function that a block declares where its name is a variable or a parameter
     { "index_first", 1u, "", 0u },
     { "init_outer", 2u, "", 0u },
+    { "init_places", 24u, "", 0u }, // B1's walk refuses 25 levels, complex parts, a union that changes its member and a range over values
     { "init_str_reuse", 1u, "", 0u }, // sr_check_c2_images_and_rollbacks reads const local objects
     { "init_walk", 61u, "", 0u },
     { "kr_call", 2u, "", 0u },
