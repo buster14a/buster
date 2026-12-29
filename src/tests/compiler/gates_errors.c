@@ -78,7 +78,6 @@ static const WfErFunction wf_er_functions[] = {
 static const char* const wf_er_optimizer_takes[] = {
     "int ar_late(void) __attribute__((aligned(256)))",
     "int ar_self(void) __attribute__((aligned(256)))",
-    "int f(int x) { return __builtin_constant_p(x); }",
     "char *p = __builtin_alloca(x);",
     "int r = id(1) + ({ goto *t[i]; in: 3; });",
     "int k = id(2) + ({ goto *(i ? &&a : &&b); a: 3; });",

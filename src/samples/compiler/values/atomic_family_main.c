@@ -29,6 +29,7 @@ extern void af_mt_spin_inc(unsigned char* lock, uint64_t* counter, int iters);
 extern void af_mt_bits(uint64_t* or_word, uint64_t* xor_word, uint64_t bit, int iters);
 extern void af_mt_s24_cas_inc(AfS24* target, int iters);
 extern uint64_t af_underaligned_all(void);
+extern uint64_t af_bool_and_const_reads(void);
 
 typedef struct
 {
@@ -83,6 +84,7 @@ int main(void)
     printf("ff: %d\n", af_fences_and_flags());
     printf("lf: %d\n", af_lock_free_queries());
     printf("ua: %016llx\n", (unsigned long long)af_underaligned_all());
+    printf("bc: %016llx\n", (unsigned long long)af_bool_and_const_reads());
 
     pthread_barrier_t bar;
     pthread_barrier_init(&bar, NULL, 4);

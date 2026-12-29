@@ -550,6 +550,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "const_fold", true },
     { "const_ptr", true },
     { "const_ptr_addr", true },
+    { "const_contexts", true },
     { "const_values", true },
     { "char_const", true },
     { "char_const_crlf", true },
@@ -590,6 +591,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "fn_designator", true },
     { "fn_typedef", true },
     { "fnptr_result", true },
+    { "half_float_fn_type", false },
     { "fn_typedef_decl", true },
     { "fold64", true },
     { "fold_reloc", true },
@@ -1085,7 +1087,7 @@ static const WfVlRow wf_vl_not_constant[] = {
     { "extern int a[n];", "'n'", false },
     { "typedef int T[n];", "'n'", false },
     { "int (*p)[n];", "'n'", false },
-    { "int v = sizeof(int[n]);", "'n'", false },
+    { "int v = sizeof(int[n]);", "the size of a variably modified type is not a constant expression", false },
     // An error in a body that is read for the initializer, whose first reading is taken back.
     { "struct B { _Alignas(n) char c; }; int v = sizeof(struct B) + 1;", "'n'", false },
     { "int v = 2 + sizeof(enum { A = 4 / n });", "'n'", false },
@@ -1099,7 +1101,7 @@ static const WfVlRow wf_vl_not_constant[] = {
     { "_Static_assert(n == 0, \"\");", "'n'", false },
     { "_Alignas(n + 8) int v;", "'n'", false },
     { "int v __attribute__((aligned(n + 8)));", "'n'", false },
-    { "_Alignas(*&n) int v;", "alignment is not an integer constant", false },
+    { "_Alignas(*&n) int v;", "'n'", false },
     { "int f(int i) { switch (i) { case n: return 1; } return 0; }", "'n'", false },
     { "int f(int i) { switch (i) { case 1 ... n: return 1; } return 0; }", "'n'", false },
     { "int f(int i) { enum { V = i }; return V; }", "'i'", false },
@@ -1123,12 +1125,12 @@ static const WfVlRow wf_vl_not_constant[] = {
     { "int f(int n, int a[n], int b[static 2], int c[*]); int g(int m, int a[m]) { return a[0]; }", NULL, true },
 };
 
-// Constants for clang, which reads an object that is const; gcc refuses them, and so does the engine.
+// An object that is const has a value for clang, and for the engine (#6202); gcc refuses these.
 static const WfVlRow wf_vl_const_object[] = {
-    { "enum { V = k };", "'k'", false },
-    { "int a[k];", "'k'", false },
-    { "struct S { int a[k]; } s;", "'k'", false },
-    { "int f(int i) { switch (i) { case k: return 1; } return 0; }", "'k'", false },
+    { "enum { V = k };", NULL, true },
+    { "int a[k];", NULL, true },
+    { "struct S { int a[k]; } s;", NULL, true },
+    { "int f(int i) { switch (i) { case k: return 1; } return 0; }", NULL, true },
 };
 
 // The most subscripts that vary in one __builtin_offsetof, whose value offsetof_index.c checks, and one more.
@@ -1139,13 +1141,14 @@ static const WfVlRow wf_vl_offsetof_indexes[] = {
 
 static const WfVlRow wf_vl_deep_constant[] = {
     { "enum { V = OR_64(OR_64(5)) };", NULL, true },
-    { "enum { V = 0 ?: OR_64(OR_64(5)) };", NULL, false },
-    { "enum { V = 1 + (OR_64(OR_64(5))) };", NULL, false },
-    { "enum { V = OR_64(0 ? 1 : OR_64(5)) };", NULL, false },
-    { "enum { V = NOT_64(NOT_64(NOT_64(NOT_64(5)))) };", NULL, true },
-    { "enum { V = !NOT_64(NOT_64(NOT_64(NOT_64(5)))) };", NULL, false },
-    { "enum { V = (int)NOT_64(NOT_64(NOT_64(NOT_64(5)))) };", NULL, false },
-    { "int f(int i) { switch (i) { case 0 ?: OR_64(OR_64(5)): return 1; } return 0; }", NULL, false },
+    { "enum { V = 0 ?: OR_64(OR_64(5)) };", NULL, true },
+    { "enum { V = 1 + (OR_64(OR_64(5))) };", NULL, true },
+    { "enum { V = OR_256(OR_256(5)) };", NULL, false },
+    { "enum { V = OR_256(0 ? 1 : OR_256(5)) };", NULL, false },
+    { "enum { V = !NOT_64(NOT_64(NOT_64(NOT_64(5)))) };", NULL, true },
+    { "enum { V = !NOT_256(NOT_256(NOT_256(NOT_256(5)))) };", NULL, false },
+    { "enum { V = (int)NOT_256(NOT_256(NOT_256(NOT_256(5)))) };", NULL, false },
+    { "int f(int i) { switch (i) { case 0 ?: OR_256(OR_256(5)): return 1; } return 0; }", NULL, false },
 };
 
 static const WfVlRow wf_vl_deep_initializer[] = {
@@ -1297,11 +1300,7 @@ static const WfVlRow wf_vl_paren_str[] = {
 };
 
 static const WfVlRow wf_vl_builtins[] = {
-    { "int f(int x) { return __builtin_constant_p(x); }", "'__builtin_constant_p'", false },
-    { "int f(void) { return sizeof(__builtin_constant_p(1)); }", "'__builtin_constant_p'", false },
     { "int f(int x) { char *p = __builtin_alloca(x); return p != 0; }", "'__builtin_alloca'", false },
-    { "int f(void) { return __builtin_types_compatible_p(int, long); }", "'__builtin_types_compatible_p'", false },
-    { "int f(int x) { return __builtin_choose_expr(1, x, 0); }", "'__builtin_choose_expr'", false },
     { "int f(int x) { int r; return __builtin_sadd_overflow(x, 1, &r); }", "'__builtin_sadd_overflow'", false },
     { "int f(long x) { return __builtin_clrsbl(x); }", "'__builtin_clrsbl'", false },
     { "int f(double x) { return __builtin_isfinite(x); }", "'__builtin_isfinite'", false },
@@ -1394,6 +1393,30 @@ static const WfVlRow wf_vl_atomic_operands[] = {
     { "int f(int **p) { return (int)sizeof(__atomic_and_fetch(p, 1, 5)); }", "atomic builtin operand type is not supported", false },
     { "int f(int n) { return (int)sizeof(__atomic_always_lock_free(n, 0)); }", "constant size", false },
     { "int f(int *p, int *q) { return (int)sizeof(__atomic_compare_exchange(p, q, p, 0, 5, 5)) + (int)sizeof(__atomic_and_fetch(p, 1, 5)); }", NULL, true },
+    { "struct S { int x; }; int f(struct S s) { return __atomic_is_lock_free(4, s); }", "pointer operand", false },
+    { "int f(int x) { return __atomic_is_lock_free(4, x); }", "pointer operand", false },
+    { "int f(void) { return __atomic_is_lock_free(4, 1); }", "pointer operand", false },
+    { "struct S { int x; }; int f(unsigned long n, struct S s) { return __atomic_is_lock_free(n, s); }", "pointer operand", false },
+    { "int f(unsigned long n, int x) { return __atomic_is_lock_free(n, x); }", "pointer operand", false },
+    { "int f(int x) { return (int)sizeof(__atomic_is_lock_free(4, x)); }", "pointer operand", false },
+    { "void f(const int *p) { __atomic_store_n(p, 1, 5); }", "const-qualified", false },
+    { "int f(const int *p) { return __atomic_fetch_add(p, 1, 5); }", "const-qualified", false },
+    { "_Bool f(int *p, const int *e) { return __atomic_compare_exchange_n(p, e, 1, 0, 5, 5); }", "const-qualified", false },
+    { "void f(const int *p, int *v) { __atomic_store(p, v, 5); }", "const-qualified", false },
+    { "int f(const int *p) { return __atomic_and_fetch(p, 1, 5); }", "const-qualified", false },
+    { "int f(const char *p) { return __atomic_test_and_set(p, 5); }", "const-qualified", false },
+    { "void f(const char *p) { __atomic_clear(p, 5); }", "const-qualified", false },
+    { "void f(int *p, const int *r) { __atomic_load(p, r, 5); }", "const-qualified", false },
+    { "void f(int *p, int *v, const int *r) { __atomic_exchange(p, v, r, 5); }", "const-qualified", false },
+    { "_Bool f(int *p, const int *e, int *d) { return __atomic_compare_exchange(p, e, d, 0, 5, 5); }", "const-qualified", false },
+    { "int f(const int *p) { return (int)sizeof(__atomic_and_fetch(p, 1, 5)); }", "const-qualified", false },
+    { "int f(int *p, const int *e, int *d) { return (int)sizeof(__atomic_compare_exchange(p, e, d, 0, 5, 5)); }", "const-qualified", false },
+    { "void f(int *p, float *r) { __atomic_load(p, r, 5); }", "incompatible pointee types", false },
+    { "struct S { int x; }; struct T { int x; }; void f(struct S *p, struct T *v) { __atomic_store(p, v, 5); }", "incompatible pointee types", false },
+    { "void f(unsigned char *p, _Bool *v, unsigned char *r) { __atomic_exchange(p, v, r, 5); }", "incompatible pointee types", false },
+    { "_Bool f(int **p, unsigned long *e, int **d) { return __atomic_compare_exchange(p, e, d, 0, 5, 5); }", "incompatible pointee types", false },
+    { "int f(int *p, float *e, int *d) { return (int)sizeof(__atomic_compare_exchange(p, e, d, 0, 5, 5)); }", "incompatible pointee types", false },
+    { "int f(const int *p, int *const q) { int r; __atomic_load(p, &r, 5); __atomic_store(q, p, 5); return __atomic_load_n(p, 5) + r; }", NULL, true },
 };
 
 static const WfVlRow wf_vl_vector[] = {
@@ -1648,11 +1671,11 @@ static const WfVlRow wf_vl_i128_bit_field[] = {
 static const WfVlRow wf_vl_generic_const[] = {
     { "_Static_assert(_Generic(x, int: 0, default: 1), \"m\");", "static assertion failed: m", false },
     { "_Static_assert(_Generic(x, long: 1), \"m\");", "not an integer constant expression", false },
-    { "_Static_assert(_Generic(x, int: y, default: 1), \"m\");", "not an integer constant expression", false },
+    { "_Static_assert(_Generic(x, int: y, default: 1), \"m\");", "not a constant in an integer constant expression: 'y'", false },
     { "_Static_assert(_Generic(x, int: 1 5, default: 1), \"m\");", NULL, false },
-    { "enum { A = _Generic(x, int: y, default: 1) };", "enumerator value is not an integer constant expression", false },
-    { "enum { A = 1 + _Generic(x, int: _Generic(y, long: y, default: 1), default: 1) };", "enumerator value is not an integer constant expression", false },
-    { "enum { A = _Generic(x, long: 1) };", "enumerator value is not an integer constant expression", false },
+    { "enum { A = _Generic(x, int: y, default: 1) };", "not a constant in an integer constant expression: 'y'", false },
+    { "enum { A = 1 + _Generic(x, int: _Generic(y, long: y, default: 1), default: 1) };", "not a constant in an integer constant expression: 'y'", false },
+    { "enum { A = _Generic(x, long: 1) };", "not an integer constant expression: unsupported generic selection", false },
     { "int a[_Generic(x, int: y, default: 1)];", NULL, false },
     { "int a[_Generic(x, long: 5)];", NULL, false },
     { "int r = _Generic(x, int: y, default: 1);", "not a compile-time constant", false },
@@ -1851,6 +1874,41 @@ static const WfVlRow wf_vl_address[] = {
     { "_Thread_local int t; _Thread_local int* p = &t;", NULL, false },
     { "_Thread_local int t[2]; _Thread_local int* p = t;", NULL, false },
     { "_Thread_local int t[2]; int* p = t + 1;", NULL, false },
+};
+
+// What an integer constant expression may be in each place (#6202, slice C3): a value is enough for some, others want a constant expression.
+static const WfVlRow wf_vl_contexts[] = {
+    { "struct S { int a : 0; } s;", "a bit-field with a name has a width of 0", false },
+    { "struct S { int a : 1 - 2; } s;", "a bit-field has a negative width", false },
+    { "struct S { int a, : -1; } s;", "a bit-field has a negative width", false },
+    { "enum { A = 1 ? n : 2 };", "not a constant in an integer constant expression: 'n'", false },
+    { "enum { A = 1.5 };", "not an integer constant expression", false },
+    { "enum { A = 1 ? 0 : nope };", "use of undeclared identifier 'nope'", false },
+    { "enum { A = 1 ? 2, 3 };", "not an integer constant expression", false }, // the `,` is the operand's, whose `:` is missing
+    { "enum { A = 1 ? n = 1, 3 : 2 };", "not an integer constant expression: it changes an object", false },
+    { "enum { A = 0 ? nope, 3 : 2 };", "use of undeclared identifier 'nope'", false },
+    { "struct S { int a : 0 ? 1, 2 : 0; } s;", "a bit-field with a name has a width of 0", false },
+    { "_Alignas(1 ? 8 : n) int a;", "not an integer constant expression", false },
+    { "_Alignas((int)(8.5 + 0.1)) int a;", "not an integer constant expression", false },
+    { "int a[(!__builtin_constant_p(n) ? 5 : n) + 100];", "not an integer constant expression", false },
+    { "int f(int x) { const int a = __builtin_constant_p(x); static int s = a; return s; }", "it reads an object 'a'", false },
+    { "__typeof__(int (*)[n]) a;", "a variably modified type at file scope", false },
+    { "int* p = (int[n]){ 1 };", "a compound literal of variable length", false },
+    { "int a = __builtin_choose_expr(n, 1, 2);", "the first operand of __builtin_choose_expr is not an integer constant expression", false },
+    { "int f(int x) { return __builtin_choose_expr(x, 1, 2); }", "the first operand of __builtin_choose_expr is not an integer constant expression", false },
+    { "int a[1 - 2];", "an array has a negative size", false },
+    { "int f(void) { char a[-1]; return sizeof a; }", "an array has a negative size", false },
+    { "struct S { int a[-1]; } s;", "an array has a negative size", false },
+    { "char a[-sizeof(int)];", "array dimension reaches 2^31", false },
+    { "int a[] = { [-1] = 1 };", "an array designator is negative", false },
+    { "int f(void) { int a[4] = { [1 ... -2] = 1 }; return a[0]; }", "an array designator is negative", false },
+    { "_Alignas(-8) int a;", "requested alignment is not a power of 2", false },
+    // What is wrong in a body that is only read for the constant stays an error when the constant is read again.
+    { "struct B { _Alignas(((n) & 8) + 8) char c; }; enum { A = sizeof(struct B) };", "not a constant in an integer constant expression: 'n'", false },
+    { "enum { A = sizeof(struct Q { int a[n]; }) };", "not a constant in an integer constant expression: 'n'", false },
+    { "enum { A = _Generic(1 ? (int*)0 : (void*)2.0, default: 1) };", "a floating value and a pointer cannot be converted to each other", false },
+    { "struct S { int a : 3, : 0, b : (int){ 4 }; int c[0]; };", NULL, true },
+    { "int f(int x) { return __builtin_choose_expr(1, x, 2) + __builtin_constant_p(x) + __builtin_types_compatible_p(int, long); }", NULL, true },
 };
 
 static const WfVlRow wf_vl_auto_type[] = {
@@ -3174,7 +3232,7 @@ static const WfVlRow wf_vl_limits[] = {
 
 // What clang takes in a function and the engine doesn't.
 static const WfVlRow wf_vl_in_function[] = {
-    { "int f(int i) { switch (i) { case \"abc\"[\"\\1\"[0]]: return 1; } return 0; }", "a string literal inside the subscript of a string literal", false },
+    { "int f(int i) { switch (i) { case \"abc\"[\"\\1\"[0]]: return 1; } return 0; }", NULL, true },
     { "int f(void) { enum { A = 0xffffffffffffffffUL, B }; return 1; }", "enumerator value is outside the 64-bit range", false },
     { "int f(void) { enum { A = -1, B = 0xffffffffffffffffUL }; return A; }", "enumeration mixes negative and above-LONG_MAX enumerator values", false },
     { "int f(void) { extern void t(void) __attribute__((constructor(-1))); t(); return 1; }", "a constructor or destructor attribute's priority is negative", false },
@@ -3289,7 +3347,7 @@ static const WfVlGroup wf_vl_groups[] = {
     { "unknown_atomic", BUSTER_WF_VL_ROWS(wf_vl_atomic_builtins), .clang = WF_VL_CLANG_UNASKED, .pattern = "unknown builtin" },
     { "unknown_atomic, beside the engine's", BUSTER_WF_VL_ROWS(wf_vl_atomic_functions), .clang = WF_VL_CLANG_UNASKED, .pattern = "unknown builtin", .unoptimized = true },
     { "atomic_builtin_operands", BUSTER_WF_VL_ROWS(wf_vl_atomic_operands), .clang = WF_VL_CLANG_UNASKED,
-      .pattern = "atomic builtin (operand type is not supported|operand sizes do not match|requires a pointer to an object)|constant size|pointer operand|unknown builtin" },
+      .pattern = "atomic builtin (operand type is not supported|operand sizes do not match|requires a pointer to an object|pointer operands have incompatible pointee types)|const-qualified|constant size|pointer operand|unknown builtin" },
     // Unsupported vector element types for `/`, `%`, `/=` and `%=`, and wider-lane (`__int128`, long double, `__float128`)
     // shifts and comparisons (including comparison result type inference in `sizeof`). clang accepts the __int128 cases, long
     // double divisions and long double/__float128 comparisons; it rejects floating-point `%` and long double/__float128
@@ -3323,6 +3381,7 @@ static const WfVlGroup wf_vl_groups[] = {
     { "address", BUSTER_WF_VL_ROWS(wf_vl_address), .clang = WF_VL_CLANG_UNASKED,
       .pattern = "not a compile-time constant|statement expression not allowed at file scope|a weak declaration behind a constant|invalid operand|is not an lvalue|a const object cannot be changed|cannot be converted|cannot be used as a value|complex",
       .prefix = "static int arr[4];\nstatic int brr[4];\n" },
+    { "constant contexts", BUSTER_WF_VL_ROWS(wf_vl_contexts), .prefix = "int n;\n", .defines = "n:B" },
     // GNU __auto_type (#5576): forms it cannot deduce from.
     { "__auto_type", BUSTER_WF_VL_ROWS(wf_vl_auto_type), .clang = WF_VL_CLANG_UNASKED, .pattern = "__auto_type" },
     // GNU label differences (#5857), described at label_diff.c.
@@ -3384,10 +3443,11 @@ static const WfVlGroup wf_vl_groups[] = {
     { "complex", BUSTER_WF_VL_ROWS(wf_vl_complex), .clang = WF_VL_CLANG_UNASKED },
     // A name that is not a constant where C asks for one (#6109), which was read as 0.
     { "not constant", BUSTER_WF_VL_ROWS(wf_vl_not_constant), .prefix = "int n = 3;\n", .defines = "n:D" },
-    { "const object", BUSTER_WF_VL_ROWS(wf_vl_const_object), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "not a constant in an integer constant expression", .prefix = "const int k = 3;\n" },
+    { "const object", BUSTER_WF_VL_ROWS(wf_vl_const_object), .clang = WF_VL_CLANG_ACCEPTS, .prefix = "const int k = 3;\n", .defines = "k:D" },
     { "offsetof indexes", BUSTER_WF_VL_ROWS(wf_vl_offsetof_indexes), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "more than eight subscripts", .prefix = "typedef struct { struct { char c; int m[3][3]; } s[2][2][2][2][2][2][2]; } T;\n", .defines = "f:T" },
     // An integer constant with more waiting operands or operators than the evaluator keeps (#6079): the last that fits, and one more.
-    { "deep constant", BUSTER_WF_VL_ROWS(wf_vl_deep_constant), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "constant expression nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\n#define NOT_4(x) !!!!x\n#define NOT_16(x) NOT_4(NOT_4(NOT_4(NOT_4(x))))\n#define NOT_64(x) NOT_16(NOT_16(NOT_16(NOT_16(x))))\nint f(int);\n" },
+    { "deep constant", BUSTER_WF_VL_ROWS(wf_vl_deep_constant), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "constant expression nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\n#define NOT_4(x) !!!!x\n#define NOT_16(x) NOT_4(NOT_4(NOT_4(NOT_4(x))))\n#define NOT_64(x) NOT_16(NOT_16(NOT_16(NOT_16(x))))\n"
+                "#define OR_256(x) OR_64(OR_64(OR_64(OR_64(x))))\n#define NOT_256(x) NOT_64(NOT_64(NOT_64(NOT_64(x))))\nint f(int);\n" },
     // An initializer with more waiting operands than the reader keeps (#6101): the last that fits, and more. The address was a null
     // pointer.
     { "deep initializer", BUSTER_WF_VL_ROWS(wf_vl_deep_initializer), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "initializer element nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\n#define OR_256(x) OR_64(OR_64(OR_64(OR_64(x))))\nint a[2] = {1, 2};\n", .defines = "a:D p:D" },

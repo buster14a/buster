@@ -151,7 +151,7 @@ module capture     src/buster/compiler/opt/capture.c
 module b1          src/buster/compiler/opt/b1.h src/buster/compiler/opt/b1.c \
                    src/buster/compiler/opt/b1_vec.c src/buster/compiler/opt/b1_c17.c \
                    src/buster/compiler/opt/b1_sink.c src/buster/compiler/opt/b1_inline.c \
-                   src/buster/compiler/opt/b1_tail.c src/buster/compiler/opt/ops.c
+                   src/buster/compiler/opt/b1_tail.c src/buster/compiler/opt/promote.c src/buster/compiler/opt/ops.c
 module b2          src/buster/compiler/opt/b2.h src/buster/compiler/opt/b2_order.c \
                    src/buster/compiler/opt/b2_score.c src/buster/compiler/opt/b2_edge.c \
                    src/buster/compiler/opt/b2_soa.c
