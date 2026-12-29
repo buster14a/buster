@@ -2545,7 +2545,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->inc_stack[0].include_level = 0u;
     eng->inc_stack[0].marker_depth = 0u;
     eng->sde_state = BUSTER_WF_SDE_UNCHECKED;
-    eng->time_now_set = false;
+    eng->pp_has_unit_time = false;
     {
         const uint32_t base_keep = eng->src_mapped_len != 0u ? (uint32_t)(eng->src_mapped_len + 4096u) : 4096u;
         const uint32_t path_keep = eng->inc_stack[0].file_path_off + eng->inc_stack[0].file_path_len + 16u;
@@ -3934,8 +3934,8 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->pre_skip = 0u;
     eng->eof_unconsumed = 0u;
     eng->pp_dyn_unit_bound = false;
+    eng->pp_has_unit_time = false;
     eng->sde_state = BUSTER_WF_SDE_UNCHECKED;
-    eng->time_now_set = false;
     eng->pp_pragma_pending = false;
     eng->saw_stray = false;
     eng->lex_hash_pos = 0u;
@@ -4587,6 +4587,10 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->pp_has_line_macros = fe->pp_has_line_macros;
     eng->pp_has_split_parens = eng->pp_has_split_parens || fe->pp_has_split_parens;
     eng->pp_dyn_unit_bound = fe->pp_dyn_unit_bound;
+    eng->pp_unit_time = fe->pp_unit_time;
+    eng->pp_has_unit_time = fe->pp_has_unit_time;
+    eng->sde_epoch = fe->sde_epoch;
+    eng->sde_state = fe->sde_state;
     eng->pp_baked_lazy = fe->pp_baked_lazy;
     eng->inc_depth = fe->inc_depth;
     eng->lex_pos = fe->lex_pos;
@@ -7916,7 +7920,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->inc_stack[0].include_level = 0u;
     eng->inc_stack[0].marker_depth = 0u;
     eng->sde_state = BUSTER_WF_SDE_UNCHECKED;
-    eng->time_now_set = false;
+    eng->pp_has_unit_time = false;
     eng->src = eng->src_arena;
     eng->src_arena_used = keep_src_hwm;
     memset(&eng->stats, 0, sizeof(eng->stats));

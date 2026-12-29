@@ -3816,9 +3816,7 @@ struct WfEngine
 
     char* const* envp;
     uint64_t sde_epoch;
-    int64_t time_now;
     uint8_t sde_state;
-    bool time_now_set;
 
     // #4961 M2.6c: batch preamble pool. A restored unit's lexing starts pre_skip bytes in; eof_unconsumed counts
     // tokens a unit's end dropped; pp_dyn_unit_bound is set when a unit-bound dynamic macro was expanded.
@@ -3826,6 +3824,8 @@ struct WfEngine
     uint32_t pre_skip;
     uint32_t eof_unconsumed;
     bool pp_dyn_unit_bound;
+    time_t pp_unit_time;
+    bool pp_has_unit_time;
     // A _Pragma expanded (#5303): its WF_TOK_PRAGMA_OP ( string ) waits in the tile for wf_pp_pragma_ops_cold.
     bool pp_pragma_pending;
     bool pre_pool_off;

@@ -6305,7 +6305,20 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
         const uint8_t k = t->kind;
         if (k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT || k == WF_TOK_PP_NUMBER || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST))
         {
-            const uint32_t id = t->data;
+            uint32_t id = t->data;
+#if !BUSTER_WF_CXX
+            if (id == 0u && k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST)
+            {
+                for (uint32_t j = 1u; j <= BUSTER_WF_KW_COUNT; j += 1u)
+                {
+                    if (wf_kw_tok_kind[j] == k)
+                    {
+                        id = j;
+                        break;
+                    }
+                }
+            }
+#endif
             if (id != 0u && id < BUSTER_WF_MAX_IDENTS)
             {
                 const uint32_t sl = (uint32_t)eng->ident_str_len[id];
@@ -7639,8 +7652,8 @@ static uint32_t wf_pp_get_timestamp_cold(WfEngine* eng, WfIncFrame* fr, uint8_t*
     return fr->ts_off;
 }
 
-// Resolves the calendar time for __DATE__ and __TIME__: SOURCE_DATE_EPOCH in UTC if set, else one per-unit time(NULL)
-// snapshot in local time.
+// Resolves the calendar time for __DATE__ and __TIME__: SOURCE_DATE_EPOCH in UTC if set, else the unit's single
+// cached translation clock (#6637) in local time.
 BUSTER_WF_COLD
 static void wf_pp_current_tm_cold(WfEngine* eng, struct tm* out)
 {
@@ -7655,12 +7668,12 @@ static void wf_pp_current_tm_cold(WfEngine* eng, struct tm* out)
     }
     else
     {
-        if (!eng->time_now_set)
+        if (!eng->pp_has_unit_time)
         {
-            eng->time_now = (int64_t)time(NULL);
-            eng->time_now_set = true;
+            eng->pp_unit_time = time(NULL);
+            eng->pp_has_unit_time = true;
         }
-        const time_t now = (time_t)eng->time_now;
+        const time_t now = eng->pp_unit_time;
         if (localtime_r(&now, out) == NULL)
         {
             wf_pp_utc_from_epoch_cold(0u, out);

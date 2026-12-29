@@ -4246,15 +4246,37 @@ static void wf_dr_fi_caches(WfFx* fx, const char* opt_driver)
           "    return a[i] == b[i];\n"
           "}\n"
           "#endif\n" },
+        { "fi6798/pre_batch/depth_probe.h",
+          "__INCLUDE_LEVEL__\n" },
+        { "fi6798/pre_batch/depth_wrap.h",
+          "#include \"depth_probe.h\"\n" },
         { "fi6798/pre_batch/u1.c",
           "#include \"common.h\"\n"
-          "int main(void) { return !(eq(PRE_FN, \"u1.c\") && eq(__BASE_FILE__, \"u1.c\") && PRE_LVL == 0 && eq(PRE_TS, \"Tue Nov 14 22:13:20 2023\")); }\n" },
+          "static const int d1 = \n#include \"depth_probe.h\"\n;\n"
+          "static const int d2 = \n#include \"depth_wrap.h\"\n;\n"
+          "int main(void) { return !(d1 == 1 && d2 == 2 && eq(PRE_FN, \"u1.c\") && eq(__BASE_FILE__, \"u1.c\") && PRE_LVL == 0 && eq(PRE_TS, \"Tue Nov 14 22:13:20 2023\")); }\n"
+          "# 10 \"leaked.h\" 1\n"
+          "#line 99 \"leaked_name.c\"\n" },
         { "fi6798/pre_batch/u2.c",
           "#include \"common.h\"\n"
-          "int main(void) { return !(eq(PRE_FN, \"u2.c\") && eq(__BASE_FILE__, \"u2.c\") && PRE_LVL == 0 && eq(PRE_TS, \"Tue Nov 14 22:15:00 2023\")); }\n" },
+          "static const int d1 = \n#include \"depth_probe.h\"\n;\n"
+          "static const int d2 = \n#include \"depth_wrap.h\"\n;\n"
+          "int main(void) { return !(d1 == 1 && d2 == 2 && eq(PRE_FN, \"u2.c\") && eq(__BASE_FILE__, \"u2.c\") && PRE_LVL == 0 && eq(PRE_TS, \"Tue Nov 14 22:15:00 2023\")); }\n"
+          "# 20 \"leaked2.h\" 1\n" },
         { "fi6798/pre_batch/u3.c",
           "#include \"common.h\"\n"
-          "int main(void) { return !(eq(PRE_FN, \"u3.c\") && eq(__BASE_FILE__, \"u3.c\") && PRE_LVL == 0 && eq(PRE_TS, \"Tue Nov 14 22:16:40 2023\")); }\n" },
+          "static const int d1 = \n#include \"depth_probe.h\"\n;\n"
+          "static const int d2 = \n#include \"depth_wrap.h\"\n;\n"
+          "int main(void) { return !(d1 == 1 && d2 == 2 && eq(PRE_FN, \"u3.c\") && eq(__BASE_FILE__, \"u3.c\") && PRE_LVL == 0 && eq(PRE_TS, \"Tue Nov 14 22:16:40 2023\")); }\n" },
+        { "fi6798/pre_batch/sde1.c",
+          "#include \"common.h\"\n"
+          "int main(void) { return !(eq(PRE_FN, \"sde1.c\") && PRE_LVL == 0 && eq(PRE_TS, \"Tue Nov 14 22:21:40 2023\") && eq(__DATE__, \"Nov 14 2023\") && eq(__TIME__, \"22:21:40\")); }\n" },
+        { "fi6798/pre_batch/sde2.c",
+          "#include \"common.h\"\n"
+          "int main(void) { return !(eq(PRE_FN, \"sde2.c\") && PRE_LVL == 0 && eq(PRE_TS, \"Tue Nov 14 22:21:40 2023\") && eq(__DATE__, \"Nov 14 2023\") && eq(__TIME__, \"22:21:40\")); }\n" },
+        { "fi6798/pre_batch/sde3.c",
+          "#include \"common.h\"\n"
+          "int main(void) { return !(eq(PRE_FN, \"sde3.c\") && PRE_LVL == 0 && eq(PRE_TS, \"Tue Nov 14 22:21:40 2023\") && eq(__DATE__, \"Nov 14 2023\") && eq(__TIME__, \"22:21:40\")); }\n" },
         { "fi6798/dyn_batch/dyn.h",
           "static const int dyn_lvl = __INCLUDE_LEVEL__;\n"
           "static const char dyn_fn[] = __FILE_NAME__;\n"
@@ -4318,8 +4340,12 @@ static void wf_dr_fi_caches(WfFx* fx, const char* opt_driver)
     wf_dr_set_mtime(fx, "fi6798/pre_batch/u1.c", 1700000000);
     wf_dr_set_mtime(fx, "fi6798/pre_batch/u2.c", 1700000100);
     wf_dr_set_mtime(fx, "fi6798/pre_batch/u3.c", 1700000200);
+    wf_dr_set_mtime(fx, "fi6798/pre_batch/sde1.c", 1700000000);
+    wf_dr_set_mtime(fx, "fi6798/pre_batch/sde2.c", 1700000100);
+    wf_dr_set_mtime(fx, "fi6798/pre_batch/sde3.c", 1700000200);
     wf_dr_set_mtime(fx, "fi6798/dyn_batch/dyn.h", 1700000100);
     wf_dr_set_mtime(fx, "fi6798/same2/dup.c", 1700000100);
+    static const char* const env_sde[2] = { "SOURCE_DATE_EPOCH=1700000500", "TZ=UTC-9" };
     for (uint32_t d = 0u; d < 3u; d += 1u)
     {
         if (wf_dr_need_env(fx, "fi6798 preamble batch", progs[d], "fi6798/pre_batch", env_utc, 2u,
@@ -4335,6 +4361,21 @@ static void wf_dr_fi_caches(WfFx* fx, const char* opt_driver)
                 snprintf(obj, sizeof(obj), "fi6798/pre_batch/u%u.o", u);
                 snprintf(bin, sizeof(bin), "fi6798/pre_batch/u%u_%s", u, tags[d]);
                 wf_dr_fi_check_run(fx, "fi6798 preamble unit", obj, bin);
+            }
+        }
+        if (wf_dr_need_env(fx, "fi6798 preamble sde batch", progs[d], "fi6798/pre_batch", env_sde, 2u,
+                           "%s -c --preamble-stats sde1.c sde2.c sde3.c", pflags[d]))
+        {
+            if (d != 1u)
+            {
+                wf_dr_need_restored(fx, progs[d], "fi6798 preamble sde batch");
+            }
+            for (uint32_t u = 1u; u <= 3u; u += 1u)
+            {
+                char obj[64], bin[64];
+                snprintf(obj, sizeof(obj), "fi6798/pre_batch/sde%u.o", u);
+                snprintf(bin, sizeof(bin), "fi6798/pre_batch/sde%u_%s", u, tags[d]);
+                wf_dr_fi_check_run(fx, "fi6798 preamble sde unit", obj, bin);
             }
         }
         if (wf_dr_need_env(fx, "fi6798 dyn header batch", progs[d], "fi6798/dyn_batch", env_utc, 2u,
@@ -4487,6 +4528,137 @@ static void wf_dr_file_info_macros(WfFx* fx)
     wf_dr_fi_invalid(fx, opt_driver);
 }
 
+// __TIME__ and __DATE__ stay constant within one translation unit across a delayed #include (#6637), and reset between
+// units in a batch compile.
+static void wf_dr_unit_time_consistent(WfFx* fx)
+{
+    static const char unit_src[] =
+        "extern int strcmp(const char*, const char*);\n"
+        "const char* t_before = __TIME__;\n"
+        "const char* d_before = __DATE__;\n"
+        "#include \"wait.h\"\n"
+        "const char* t_after = __TIME__;\n"
+        "const char* d_after = __DATE__;\n"
+        "int main(void)\n"
+        "{\n"
+        "    return (strcmp(t_before, t_after) != 0 || strcmp(d_before, d_after) != 0) ? 1 : 0;\n"
+        "}\n";
+    static const char u1_src[] =
+        "const char* u1_time(void) { return __TIME__; }\n";
+    static const char u2_src[] =
+        "extern int strcmp(const char*, const char*);\n"
+        "extern const char* u1_time(void);\n"
+        "#include \"wait.h\"\n"
+        "const char* u2_t1 = __TIME__;\n"
+        "const char* u2_t2 = __TIME__;\n"
+        "int main(void)\n"
+        "{\n"
+        "    return (strcmp(u2_t1, u2_t2) != 0 || strcmp(u1_time(), u2_t1) == 0) ? 1 : 0;\n"
+        "}\n";
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const mode_tag[3] = { "buster-cc", "buster-opt -O0", "buster-opt -O2 --opt-strict" };
+    for (uint32_t m = 0u; m < 3u; m += 1u)
+    {
+        wf_dr_fresh(fx, "clock");
+        wf_dr_write(fx, "clock/clock.c", unit_src);
+        const char* const fifo = wf_dr_at(fx, "clock/wait.h");
+        if (wf_fx_need(fx, mkfifo(fifo, 0600), "clock wait.h fifo"))
+        {
+            const pid_t writer = fork();
+            if (writer == 0)
+            {
+                const int fd = open(fifo, O_WRONLY);
+                if (fd >= 0)
+                {
+                    sleep(2u);
+                    const ssize_t w = write(fd, "\n", 1u);
+                    (void)close(fd);
+                    _exit(w == 1 ? 0 : 1);
+                }
+                _exit(1);
+            }
+            const char* argv[8];
+            uint32_t k = 0u;
+            argv[k++] = m == 0u ? fx->cc : opt_driver;
+            if (m == 1u)
+            {
+                argv[k++] = "-O0";
+            }
+            else if (m == 2u)
+            {
+                argv[k++] = "-O2";
+                argv[k++] = "--opt-strict";
+            }
+            argv[k++] = "-std=c17";
+            argv[k++] = "-c";
+            argv[k++] = "clock.c";
+            argv[k++] = "-o";
+            argv[k++] = "clock.o";
+            argv[k] = NULL;
+            const int rc = wf_run_proc((char* const*)argv, wf_dr_at(fx, "clock"), NULL, fx->log, fx->log, NULL, 0u, 20u);
+            if (writer > 0)
+            {
+                kill(writer, SIGKILL);
+                waitpid(writer, NULL, 0);
+            }
+            if (writer < 0 || rc != 0)
+            {
+                wf_fx_fail(fx, "clock (%s): compile failed (exit %d)", mode_tag[m], rc);
+            }
+            else if (wf_dr_need(fx, "clock link", fx->clang, "clock", "-no-pie clock.o -o clock"))
+            {
+                char empty[1] = "";
+                const int run_rc = wf_dr_exec(fx, wf_dr_at(fx, "clock/clock"), "", NULL, NULL, empty);
+                if (run_rc != 0)
+                {
+                    wf_fx_fail(fx, "clock (%s): __TIME__ or __DATE__ changed within one translation unit (exit %d)", mode_tag[m], run_rc);
+                }
+            }
+        }
+    }
+    wf_dr_fresh(fx, "clock_batch");
+    wf_dr_write(fx, "clock_batch/u1.c", u1_src);
+    wf_dr_write(fx, "clock_batch/u2.c", u2_src);
+    const char* const bfifo = wf_dr_at(fx, "clock_batch/wait.h");
+    if (wf_fx_need(fx, mkfifo(bfifo, 0600), "clock_batch wait.h fifo"))
+    {
+        const pid_t writer = fork();
+        if (writer == 0)
+        {
+            const int fd = open(bfifo, O_WRONLY);
+            if (fd >= 0)
+            {
+                sleep(2u);
+                const ssize_t w = write(fd, "\n", 1u);
+                (void)close(fd);
+                _exit(w == 1 ? 0 : 1);
+            }
+            _exit(1);
+        }
+        const char* const argv[] = { fx->cc, "-std=c17", "-c", "u1.c", "u2.c", NULL };
+        const int rc = wf_run_proc((char* const*)argv, wf_dr_at(fx, "clock_batch"), NULL, fx->log, fx->log, NULL, 0u, 20u);
+        if (writer > 0)
+        {
+            kill(writer, SIGKILL);
+            waitpid(writer, NULL, 0);
+        }
+        if (writer < 0 || rc != 0)
+        {
+            wf_fx_fail(fx, "clock_batch (buster-cc): compile failed (exit %d)", rc);
+        }
+        else if (wf_dr_need(fx, "clock_batch link", fx->clang, "clock_batch", "-no-pie u1.o u2.o -o clock_batch"))
+        {
+            char empty[1] = "";
+            const int run_rc = wf_dr_exec(fx, wf_dr_at(fx, "clock_batch/clock_batch"), "", NULL, NULL, empty);
+            if (run_rc != 0)
+            {
+                wf_fx_fail(fx, "clock_batch (buster-cc): batch units did not reset per-unit __TIME__ (exit %d)", run_rc);
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 14. driver: the suite
 // ---------------------------------------------------------------------------
@@ -4522,6 +4694,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_make(fx);
         wf_dr_dense_front_compat(fx);
         wf_dr_static_str_reuse(fx);
+        wf_dr_unit_time_consistent(fx);
         wf_dr_file_info_macros(fx);
     }
     printf("driver fixtures: %u failures\n", fx->bad);

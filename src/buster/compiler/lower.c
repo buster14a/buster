@@ -1520,6 +1520,7 @@ static inline __attribute__((always_inline)) void wf_expect_item(WfEngine* eng, 
 }
 
 BUSTER_WF_PRESERVE_COLD static void wf_check_unknown_builtin_cold(WfEngine* eng, uint32_t id);
+BUSTER_WF_PRESERVE_COLD static bool wf_is_known_ident_builtin_cold(const WfEngine* eng, uint32_t id);
 
 // No operand starts at p, where an expression needs one.
 BUSTER_WF_PRESERVE_COLD
@@ -1530,7 +1531,11 @@ static void wf_fail_no_operand_cold(WfEngine* eng, uint32_t p)
         // An unknown builtin may take a type, `__builtin_types_compatible_p(int, long)`: the builtin is what is wrong.
         if (p > 1u && eng->tile->kind[p - 1u] == WF_TOK_LPAREN && eng->tile->kind[p - 2u] == WF_TOK_IDENT)
         {
-            wf_check_unknown_builtin_cold(eng, eng->tile->data[p - 2u]);
+            const uint32_t bid = eng->tile->data[p - 2u];
+            if (!wf_is_known_ident_builtin_cold(eng, bid))
+            {
+                wf_check_unknown_builtin_cold(eng, bid);
+            }
         }
         wf_fail_after_cold(eng, p, "expected an expression");
     }
@@ -1557,25 +1562,62 @@ static inline bool wf_unbound_has_sym(const WfEngine* eng, uint32_t id)
 #endif
 }
 
+// Whether FID in wf_fail_no_member_cold came from a non-identifier token after '.' or '->' (whose data slot holds its
+// source offset rather than an identifier ID, #6731). Scans the current function or tile only on this cold error path.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_fail_non_ident_member_cold(WfEngine* eng, uint32_t fid)
+{
+    bool found = false;
+    const WfTile* const tile = eng->tile;
+    if (tile != NULL && tile->count > 1u)
+    {
+        const uint8_t* const kinds = tile->kind;
+        const uint32_t* const datas = tile->data;
+        const bool in_fn = eng->cur_fn_body_start < eng->fn_body_end && eng->fn_body_end <= tile->count;
+        const uint32_t lo = in_fn ? eng->cur_fn_body_start : 0u;
+        const uint32_t hi = in_fn ? eng->fn_body_end : tile->count;
+        for (uint32_t q = lo; q + 1u < hi && !found; q += 1u)
+        {
+            const uint8_t k = kinds[q];
+            if ((k == WF_TOK_DOT || k == WF_TOK_ARROW) && kinds[q + 1u] != WF_TOK_IDENT && (datas[q + 1u] & 0x7ffffu) == fid)
+            {
+                const bool ellipsis = k == WF_TOK_DOT &&
+                                      ((q >= 2u && kinds[q - 2u] == WF_TOK_DOT && kinds[q - 1u] == WF_TOK_DOT) ||
+                                       (q >= 1u && q + 1u < hi && kinds[q - 1u] == WF_TOK_DOT && kinds[q + 1u] == WF_TOK_DOT) ||
+                                       (q + 2u < hi && kinds[q + 1u] == WF_TOK_DOT && kinds[q + 2u] == WF_TOK_DOT));
+                if (!ellipsis)
+                {
+                    wf_fail_unexpected_cold(eng, q + 1u);
+                    found = true;
+                }
+            }
+        }
+    }
+    return found;
+}
+
 // A member name a complete struct or union does not have (C17 6.5.2.3p1, #5564). Field keys keep 19 bits of the
 // member's identifier, so the name is given only while every identifier fits them.
 BUSTER_WF_PRESERVE_COLD
 static void wf_fail_no_member_cold(WfEngine* eng, const WfStructInfo* si, uint32_t fid)
 {
-    if ((si->complete & 1u) != 0u && !wf_struct_is_late(eng, (uint32_t)(si - eng->structs)) && !eng->failed && wf_checks_on(eng))
+    if (!eng->failed && wf_checks_on(eng) && !wf_fail_non_ident_member_cold(eng, fid))
     {
-        if (eng->ident_count <= 0x7ffffu)
+        if ((si->complete & 1u) != 0u && !wf_struct_is_late(eng, (uint32_t)(si - eng->structs)))
         {
-            wf_fail_undeclared_cold(eng, fid, "no member named");
+            if (eng->ident_count <= 0x7ffffu)
+            {
+                wf_fail_undeclared_cold(eng, fid, "no member named");
+            }
+            else
+            {
+                wf_fail_cold(eng, "no member of that name in the struct or union");
+            }
         }
         else
         {
-            wf_fail_cold(eng, "no member of that name in the struct or union");
+            wf_fail_cold(eng, "a member of an incomplete struct or union");
         }
-    }
-    else if (!eng->failed && wf_checks_on(eng))
-    {
-        wf_fail_cold(eng, "a member of an incomplete struct or union");
     }
 }
 
@@ -2809,6 +2851,20 @@ static const WfNamedBuiltinRow* wf_named_builtin_find_cold(const WfEngine* eng, 
         }
     }
     return result;
+}
+
+// Whether identifier ID is a supported non-keyword compiler builtin (#6723).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_is_known_ident_builtin_cold(const WfEngine* eng, uint32_t id)
+{
+    bool known = wf_named_builtin_find_cold(eng, id) != NULL;
+    if (!known && id != 0u && id <= eng->ident_count)
+    {
+        const uint32_t len = (uint32_t)eng->ident_str_len[id];
+        const uint8_t* const name = wf_ident_ptr(eng, id);
+        known = len == 21u && (memcmp(name, "__atomic_thread_fence", 21u) == 0 || memcmp(name, "__atomic_signal_fence", 21u) == 0);
+    }
+    return known;
 }
 
 BUSTER_WF_COLD
@@ -11833,7 +11889,8 @@ static WfVal wf_lower_expr_slice_ex(
         eng->tok_data = tile->data;
         const uint8_t saved_k = tile->kind[end];
         const uint32_t saved_end = eng->expr_end;
-        tile->kind[end] = WF_TOK_EOF;
+        // Stop at end with WF_TOK_SEMI (not WF_TOK_EOF) so a missing trailing operand like `x *` reaches wf_fail_no_operand_cold.
+        tile->kind[end] = WF_TOK_SEMI;
         eng->expr_end = end;
         uint32_t d_osp = ((uint32_t)dst_reg << 8) | BUSTER_WF_EXPR_UNUSED;
         const uint32_t saved_ol = eng->expr_outer_live;
@@ -15277,6 +15334,12 @@ static WfVal wf_expr_postfix_rare_cold(WfEngine* eng, WfVal vtop, uint32_t p, ui
             eng->expr_io[1] = (uint64_t)(p + 2u);
             result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
         }
+        else if (p + 1u < end && tile->kind[p + 1u] != WF_TOK_IDENT)
+        {
+            wf_fail_unexpected_cold(eng, p + 1u);
+            eng->expr_io[1] = (uint64_t)(p + 1u);
+            result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+        }
         else if (p + 1u < end)
         {
             // A constant pointer has no register until it is loaded (#5590).
@@ -16896,7 +16959,8 @@ static uint32_t wf_emit_branch_if_false(
         eng->tok_data = tile->data;
         const uint8_t saved_k = tile->kind[end];
         const uint32_t saved_end = eng->expr_end;
-        tile->kind[end] = WF_TOK_EOF;
+        // Stop at end with WF_TOK_SEMI (not WF_TOK_EOF) so a missing trailing operand like `x *` reaches wf_fail_no_operand_cold.
+        tile->kind[end] = WF_TOK_SEMI;
         eng->expr_end = end;
         const uint64_t cond = wf_emit_cond(eng, start, false_label);
         const uint32_t next_p = (uint32_t)cond;
