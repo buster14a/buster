@@ -1530,20 +1530,11 @@ static uint32_t wf_ce_put_string_cold(WfEngine* eng, WfCe* c, uint32_t* bytes, u
 BUSTER_WF_COLD
 static WfCeVal wf_ce_string_cold(WfEngine* eng, WfCe* c)
 {
-    const uint32_t* const datas = eng->tile->data;
     const uint32_t saved_p = c->p;
     uint32_t bytes = 0u;
     uint32_t width = 1u;
     const uint32_t off = wf_ce_put_string_cold(eng, c, &bytes, &width);
-    bool u32 = false;
-    if (width == 4u)
-    {
-        for (uint32_t q = saved_p; q < c->p; q += 1u)
-        {
-            u32 = u32 || eng->src[datas[q] - 1u] == 'U';
-        }
-    }
-    const uint32_t element = width == 4u ? wf_ty_scalar(2u, u32) : (width == 2u ? wf_ty_scalar(1u, true) : wf_ty_scalar(0u, false));
+    const uint32_t element = wf_str_adj_element(eng, saved_p, c->p, width);
     const WfType array = wf_type_of_word(wf_make_array_type_cold(eng, element, bytes / width + 1u));
     WfCeVal r = wf_ce_value(wf_const_object(BUSTER_WF_CE_SYM_RODATA, WF_BASE_STRING, (int64_t)off, array));
     r.lvalue = true;

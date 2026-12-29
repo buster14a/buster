@@ -1632,6 +1632,58 @@ static bool wf_test_atomic_members(void)
     return ok;
 }
 
+// Leave one section just big enough for a literal, then fill the room for its terminator too.
+// A full object must keep all its elements, unlike a character array whose bound can cut it short.
+static bool wf_test_rodata_strings(void)
+{
+    static const uint8_t zeros[16] = { 0 };
+    static const char* const cases[][2] = {
+        { "char* p = \"abc\\n\" \"defghijklmn\";", "char* p = \"abc\\n\" \"defghijklmno\";" },
+        { "char* p = &\"abcdefghijklmno\"[1];", "char* p = &\"abcdefghijklmnop\"[1];" },
+        { "char* p = \"abcdefghijklmn\", *q = \"\";", "char* p = \"abcdefghijklmno\", *q = \"\";" },
+        { "unsigned short* p = u\"abcdefg\";", "unsigned short* p = u\"abcdefgh\";" },
+        { "char* p = \"ab\"; int* q = L\"ab\";", "char* p = \"ab\"; int* q = L\"abc\";" },
+        { "int* f(void) { return L\"abc\"; }", "int* f(void) { return L\"abcd\"; }" },
+        { "unsigned short* f(void) { return u\"abcde\" \"\\U0001F600\"; }", "unsigned short* f(void) { return u\"abcdef\" \"\\U0001F600\"; }" },
+        { "unsigned* f(void) { return \"a\" U\"bc\"; }", "unsigned* f(void) { return \"a\" U\"bcd\"; }" },
+        { "char* f(void) { return \"abcdefghijklmn\\n\"; }", "char* f(void) { return \"abcdefghijklmno\\n\"; }" },
+        { "char* f(void) { return \"abcdefghijklm\" \"\\n\\n\"; }", "char* f(void) { return \"abcdefghijklmn\" \"\\n\\n\"; }" },
+    };
+    bool ok = true;
+    for (uint32_t i = 0u; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1u)
+    {
+        for (uint32_t longer = 0u; ok && longer < 2u; longer += 1u)
+        {
+            ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+            if (ok)
+            {
+                const char* const src = cases[i][longer];
+                const size_t n = strlen(src);
+                memcpy(eng.src_arena, src, n);
+                memset(eng.src_arena + n, 0, BUSTER_WF_SRC_PAD);
+                eng.src = eng.src_arena;
+                eng.src_len = n;
+                eng.src_arena_used = (uint32_t)(((n + 4095u) & ~(size_t)4095u) + 4096u);
+                wf_init_src_frame_0(&eng, "<rodata_strings>", n);
+                eng.rodata_cap = 16u;
+                eng.rodata[16] = 0x5au;
+                const bool compiled = wf_compile_memory(&eng, false);
+                const char* const why = eng.fail_reason != NULL ? eng.fail_reason : "none";
+                const bool full = compiled && eng.rodata_used == 16u && eng.rodata[15] == 0u;
+                const bool refused = !compiled && strcmp(why, "rodata buffer capacity exceeded") == 0 && eng.rodata_used <= 16u &&
+                                     memcmp(eng.rodata + eng.rodata_used, zeros, 16u - eng.rodata_used) == 0;
+                ok = eng.rodata[16] == 0x5au && (longer == 0u ? full : refused);
+                if (!ok)
+                {
+                    fprintf(stderr, "FAIL: %s compiled=%d rodata=%u reason=%s\n", src, (int)compiled, eng.rodata_used, why);
+                }
+                wf_engine_destroy(&eng);
+            }
+        }
+    }
+    return ok;
+}
+
 // #6114: the notes of an initializer inside another one go when it ends, and the outer one's are all found again: under
 // the same list as the inner ones, when an inner one was about the same object, and at two depths.
 static bool wf_test_init_notes(void)
@@ -3735,7 +3787,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_init_notes() || !wf_test_bit_field_words())
+                                            if (!wf_test_init_notes() || !wf_test_rodata_strings() || !wf_test_bit_field_words())
                                             {
                                                 result = 1;
                                                 done = true;
