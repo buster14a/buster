@@ -1081,7 +1081,45 @@ static void wf_read_stored_proto_cold(WfEngine* eng, uint32_t waits)
     }
 }
 
-// Reads those of the prototypes stored since the last call whose lists may have one name twice, which refuses them (C17 6.7p3). Once a tile:
+// Reads the parameters of the prototype WAITS of eng->lazy_protos for what is wrong with their types. One that isn't supported stays as it was, until
+// something uses the function.
+BUSTER_WF_PRESERVE_COLD
+static void wf_read_typeless_proto_cold(WfEngine* eng, uint32_t waits)
+{
+    const uint32_t id = eng->lazy_protos[waits].name_id;
+    const WfFailure was = wf_failure_now(eng);
+    const bool stays = eng->fail_stays;
+    const uint16_t index = eng->fn_proto_idx[id];
+    const WfBind bind = eng->binds[id];
+    const WfTypeCode code = wf_ident_code(eng, id);
+    wf_read_stored_proto_cold(eng, waits);
+    if (eng->failed && !was.failed && eng->fail_limit)
+    {
+        eng->fail_stays = stays;
+        wf_failure_take_back(eng, was);
+        wf_set_bind(eng, id, bind);
+        wf_set_ty_extra(eng, id, code);
+        wf_set_fn_proto_idx(eng, id, index);
+    }
+}
+
+// Whether a parameter in the list of COUNT tokens, 32 at most, begins with a name that is no typedef's: `int f(sise_t n);`. A `void n` is only found where
+// the function is used.
+static inline __attribute__((always_inline)) bool wf_proto_lacks_type(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count)
+{
+    const __m256i k = _mm256_loadu_si256((const __m256i*)(const void*)kinds);
+    // Behind a comma or a parenthesis: the list of a function that is a parameter counts, too, and `T (x)` is read for nothing.
+    const uint32_t fronts = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8((char)WF_TOK_COMMA)) | _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8((char)WF_TOK_LPAREN));
+    bool lacks = false;
+    for (uint32_t rest = _bzhi_u32(_mm256_mask_cmpeq_epi8_mask(fronts << 1 | 1u, k, _mm256_set1_epi8((char)WF_TOK_IDENT)), count); rest != 0u; rest &= rest - 1u)
+    {
+        lacks |= wf_bind_sym_kind(eng->binds[datas[__builtin_ctz(rest)]]) != WF_SYM_TYPEDEF;
+    }
+    return lacks;
+}
+
+// Reads those of the prototypes stored since the last call whose lists may have one name twice, which refuses them (C17 6.7p3), or a parameter without
+// a type. Once a tile:
 // the readers that store them are the hottest that a file's declarations have.
 BUSTER_WF_WARM_FE
 static void wf_check_stored_protos(WfEngine* eng)
@@ -1097,6 +1135,10 @@ static void wf_check_stored_protos(WfEngine* eng)
         if (BUSTER_UNLIKELY(wf_proto_names_repeat(kinds, datas, proto.tok_len)))
         {
             wf_read_stored_proto_cold(eng, i);
+        }
+        else if (BUSTER_UNLIKELY(wf_proto_lacks_type(eng, kinds, datas, proto.tok_len)))
+        {
+            wf_read_typeless_proto_cold(eng, i);
         }
     }
     eng->protos_checked = count;

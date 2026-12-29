@@ -149,8 +149,10 @@ never are. What C refuses in them has to be found all the same ([#6494](https://
 (`wf_is_own_text_cold`; `WfOwnText` has which tokens of a tile those are):
 
 - **Bodies** (C17 6.7.2.1p3 to p5, 6.7p3), all of them (`wf_read_body_here_cold`).
-- **Prototypes** (6.7.6.2p1) with an array (`wf_list_is_read_here_cold`). `sqlite3.c` has 45 among 3,605. An unknown type name in another one is
-  still found only where something uses it.
+- **Prototypes** (6.7.6.2p1) with an array (`wf_list_is_read_here_cold`). `sqlite3.c` has 45 among 3,605.
+
+Any other prototype, in a header too, is read at the end of its tile if a parameter begins with a name that is no typedef's (`wf_proto_lacks_type`).
+A parameter `void x` is found only where something uses the function.
 
 What a header has and nothing uses isn't looked at: a wrong body there compiles until something needs it. Looking at each cost 3.2% of the
 instructions on musl's 1,336 files. But a body or an array there with `_Generic` or `__typeof__` is read, too: a later declaration could complete
