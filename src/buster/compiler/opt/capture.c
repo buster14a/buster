@@ -794,7 +794,6 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
     opt->str_cap = BUSTER_WF_OPT_MAX_STR_POOL;
     opt->ident_meta_cap = BUSTER_WF_MAX_IDENTS;
     opt->pending_decl_cap = BUSTER_WF_OPT_MAX_PENDING_DECLS;
-    opt->decl_tok_cap = BUSTER_WF_OPT_MAX_DECL_TOKS;
     opt->struct_meta_cap = BUSTER_WF_MAX_STRUCTS;
     opt->field_meta_cap = 262144u;
     opt->sym_seen_cap = BUSTER_WF_MAX_SYMS;
@@ -836,10 +835,6 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
     off = wf_opt_align_up(off + (size_t)opt->ident_meta_cap * sizeof(uint32_t), 4096u);
     const size_t off_pdecls = off;
     off = wf_opt_align_up(off + (size_t)opt->pending_decl_cap * sizeof(WfOptPendingDecl), 4096u);
-    const size_t off_dtk = off;
-    off = wf_opt_align_up(off + (size_t)(opt->decl_tok_cap + BUSTER_WF_TILE_PAD), 4096u);
-    const size_t off_dtd = off;
-    off = wf_opt_align_up(off + (size_t)(opt->decl_tok_cap + BUSTER_WF_TILE_PAD) * sizeof(uint32_t), 4096u);
     const size_t off_smeta = off;
     off = wf_opt_align_up(off + (size_t)opt->struct_meta_cap * sizeof(WfOptStructMeta), 4096u);
     const size_t off_fmeta = off;
@@ -892,8 +887,6 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
         opt->ident_meta = (WfOptIdentMeta*)(base + off_imeta);
         opt->pending_decl_head = (uint32_t*)(base + off_phead);
         opt->pending_decls = (WfOptPendingDecl*)(base + off_pdecls);
-        opt->decl_tok_kind = base + off_dtk;
-        opt->decl_tok_data = (uint32_t*)(base + off_dtd);
         opt->pending_decl_count = 1u;
         opt->struct_meta = (WfOptStructMeta*)(base + off_smeta);
         opt->struct_from = (uint32_t*)(base + off_sfrom);
@@ -1015,7 +1008,6 @@ static void wf_opt_reset_unit_cold(WfEngine* eng)
             }
         }
         opt->pending_decl_count = 1u;
-        opt->decl_tok_used = 0u;
         opt->in_tile_decls = false;
         opt->cur_decl_name = 0u;
         opt->cur_decl_no_comma = false;
@@ -4812,8 +4804,8 @@ static void wf_opt_materialize_ident_cold(WfEngine* eng, uint32_t id)
                     const WfOptPendingDecl pd = opt->pending_decls[d];
                     const bool in_tile = (pd.tok_off & BUSTER_WF_OPT_DECL_IN_TILE) != 0u;
                     const uint32_t off = pd.tok_off & ~BUSTER_WF_OPT_DECL_IN_TILE;
-                    const uint8_t* const dk = (in_tile ? eng->main_tile->kind_buf0 : opt->decl_tok_kind) + off;
-                    const uint32_t* const dd = (in_tile ? eng->main_tile->data_buf0 : opt->decl_tok_data) + off;
+                    const uint8_t* const dk = (in_tile ? eng->main_tile->kind_buf0 : opt->store.tok_kind) + off;
+                    const uint32_t* const dd = (in_tile ? eng->main_tile->data_buf0 : opt->store.tok_data) + off;
                     for (uint32_t i = 0u; i < pd.tok_len; i += 1u)
                     {
                         if (dk[i] == WF_TOK_IDENT)
@@ -4865,8 +4857,8 @@ static void wf_opt_materialize_ident_cold(WfEngine* eng, uint32_t id)
                     const WfOptPendingDecl pd = opt->pending_decls[rev];
                     const bool in_tile = (pd.tok_off & BUSTER_WF_OPT_DECL_IN_TILE) != 0u;
                     const uint32_t off = pd.tok_off & ~BUSTER_WF_OPT_DECL_IN_TILE;
-                    eng->tile->kind = in_tile ? eng->main_tile->kind_buf0 : opt->decl_tok_kind;
-                    eng->tile->data = in_tile ? eng->main_tile->data_buf0 : opt->decl_tok_data;
+                    eng->tile->kind = in_tile ? eng->main_tile->kind_buf0 : opt->store.tok_kind;
+                    eng->tile->data = in_tile ? eng->main_tile->data_buf0 : opt->store.tok_data;
                     wf_opt_parse_file_decl_tokens_cold(eng, off, off + pd.tok_len);
                     rev = pd.prev;
                 }
@@ -4953,6 +4945,9 @@ static inline bool wf_opt_can_defer_decl(const uint8_t* kinds, uint32_t decl_sta
     return ok;
 }
 
+BUSTER_WF_COLD
+static bool wf_opt_grow_tok_store_cold(WfOptUnitStore* s, uint64_t need_toks);
+
 // Record a file-scope declaration in [decl_start..decl_end): defer parsing until first use when a single declarator
 // name is known and no side effects require immediate parsing (#6546), else parse immediately.
 static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end)
@@ -4984,23 +4979,33 @@ static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uin
                 opt->pending_decl_head[name_id] = idx;
                 deferred = true;
             }
-            else if (opt->decl_tok_used + tok_len + 4u <= opt->decl_tok_cap)
+            else
             {
-                const uint32_t dst = opt->decl_tok_used;
-                memcpy(opt->decl_tok_kind + dst, kinds + decl_start, tok_len);
-                memcpy(opt->decl_tok_data + dst, datas + decl_start, (size_t)tok_len * sizeof(uint32_t));
-                memset(opt->decl_tok_kind + dst + tok_len, 0, 4u);
-                memset(opt->decl_tok_data + dst + tok_len, 0, 16u);
-                opt->decl_tok_used = dst + tok_len + 4u;
-                wf_opt_touch_ident(opt, name_id);
-                const uint32_t idx = opt->pending_decl_count++;
-                opt->pending_decls[idx] = (WfOptPendingDecl){
-                    .tok_off = dst,
-                    .tok_len = tok_len,
-                    .prev = opt->pending_decl_head[name_id],
-                };
-                opt->pending_decl_head[name_id] = idx;
-                deferred = true;
+                WfOptUnitStore* const s = &opt->store;
+                const uint32_t dst = s->tok_kind_used >= s->tok_data_used ? s->tok_kind_used : s->tok_data_used;
+                const uint64_t need = (uint64_t)dst + (uint64_t)tok_len + BUSTER_WF_TILE_PAD;
+                if (BUSTER_UNLIKELY(need > s->tok_cap))
+                {
+                    (void)wf_opt_grow_tok_store_cold(s, need);
+                }
+                if (need <= s->tok_cap)
+                {
+                    memcpy(s->tok_kind + dst, kinds + decl_start, tok_len);
+                    memcpy(s->tok_data + dst, datas + decl_start, (size_t)tok_len * sizeof(uint32_t));
+                    memset(s->tok_kind + dst + tok_len, 0, 4u);
+                    memset(s->tok_data + dst + tok_len, 0, 16u);
+                    s->tok_kind_used = dst + tok_len + 4u;
+                    s->tok_data_used = dst + tok_len + 4u;
+                    wf_opt_touch_ident(opt, name_id);
+                    const uint32_t idx = opt->pending_decl_count++;
+                    opt->pending_decls[idx] = (WfOptPendingDecl){
+                        .tok_off = dst,
+                        .tok_len = tok_len,
+                        .prev = opt->pending_decl_head[name_id],
+                    };
+                    opt->pending_decl_head[name_id] = idx;
+                    deferred = true;
+                }
             }
         }
         if (!deferred)
