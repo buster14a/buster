@@ -149,6 +149,14 @@ __attribute__((section(".text.fs_alias"), noinline)) int fs_alias_target(int x)
 
 int fs_alias(int x) __attribute__((alias("fs_alias_target")));
 
+// An alias that asks for more than its target: the section takes it. clang and gcc differ, so only our objects are checked.
+__attribute__((section(".text.fs_far"), noinline)) int fs_far_target(int x)
+{
+    return x + 23;
+}
+
+int fs_far(int x) __attribute__((aligned(4096), alias("fs_far_target")));
+
 __attribute__((section(".text.fs_dead"))) int fs_dead_gc(int x)
 {
     return x + 999;

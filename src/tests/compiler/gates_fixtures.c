@@ -1658,6 +1658,7 @@ static void wf_fx_fn_section(WfFx* fx)
                     {
                         wf_fx_fail(fx, "fn_section.c linked with %s%s: exit %d, or other values than clang's", linker, gc != 0u ? " --gc-sections" : "", rc);
                     }
+                    wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, got, exe, "aligned"), "fn_section.c's fs_far at a multiple of 4096");
                     wf_fx_check_frames(fx, exe, linker);
                     if (gc != 0u)
                     {

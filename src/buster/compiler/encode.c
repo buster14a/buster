@@ -4583,10 +4583,10 @@ static uint32_t wf_object_alias_target_cold(WfEngine* eng, const WfSymAlias* al)
 }
 
 // The section alignment that the unit's `aligned` functions need, and the check that each of them which has an address
-// in .text got what it asked for (#5861). One that did not fails the unit: an alias of a function with a smaller
+// got what it asked for (#5861); in a section of its own, that section's alignment (#5792). One that did not fails the unit: an alias of a function with a smaller
 // alignment, or a function whose declaration with the attribute came after its definition was lowered.
 BUSTER_WF_COLD
-static void wf_check_fn_aligns_cold(WfEngine* eng)
+static void wf_check_fn_aligns_cold(WfEngine* eng, WfExtraLayout* xl)
 {
     for (uint32_t i = 0u; i < eng->fn_align_count && !eng->failed; i += 1u)
     {
@@ -4606,6 +4606,12 @@ static void wf_check_fn_aligns_cold(WfEngine* eng)
                 if (sh == BUSTER_WF_SH_TEXT)
                 {
                     eng->text_align = align > eng->text_align ? align : eng->text_align;
+                }
+                else if (xl != NULL)
+                {
+                    // An alias may ask for more than the function it names. wf_extra_finalize_layout_cold comes later.
+                    WfExtraSec* const sec = &xl->secs[sh & ~BUSTER_WF_SH_EXTRA];
+                    sec->align = align > sec->align ? align : sec->align;
                 }
             }
         }
@@ -5331,7 +5337,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         }
         if (BUSTER_UNLIKELY(eng->fn_align_count != 0u))
         {
-            wf_check_fn_aligns_cold(eng);
+            wf_check_fn_aligns_cold(eng, xl);
         }
         if (BUSTER_UNLIKELY(eng->null_tests != 0u))
         {
