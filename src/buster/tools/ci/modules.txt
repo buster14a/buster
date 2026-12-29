@@ -484,8 +484,9 @@ hook   lower      capture    field      WfOptUnitStore.param_ids buster-opt wf_o
 hook   lower      capture    field      WfOptUnitStore.param_wf_tys buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptUnitStore.tok_data buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptUnitStore.tok_kind buster-opt wf_opt_b1_test
+because B1 must still perform required reads when the shared statement walk discards an expression value
+hook   lower      b1         inline     wf_sink_discard buster-opt wf_opt_b1_test
 because the walk over expressions and statements is one text, and in buster-opt it also makes B1's functions
-hook   lower      b1         inline     wf_sink_stmt_value buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_b1_emit_member buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_b1_store_to_lval buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_sink_close_brace buster-opt wf_opt_b1_test
@@ -527,8 +528,6 @@ hook   lower      b1         field      WfB1SinkCtx.loc_fast buster-opt wf_opt_b
 hook   lower      b1         field      WfB1SinkCtx.pre_vtop buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.refused_ptr buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.stmt_ctrl_base buster-opt wf_opt_b1_test
-hook   lower      b1         field      WfB1SinkCtx.stmt_depth buster-opt wf_opt_b1_test
-hook   lower      b1         field      WfB1SinkCtx.stmt_last_val buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.vstk buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.vstk_sb buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.vstk_vsp buster-opt wf_opt_b1_test
