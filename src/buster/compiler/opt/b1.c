@@ -853,12 +853,12 @@ static inline __attribute__((always_inline)) bool wf_b1_same_ir_wty(uint32_t a, 
 
 // Returns true only when opt_ty carries semantic metadata needed beyond wf_ty (TBAA, volatile/atomic anywhere in a
 // pointer/array chain, or a function type / pointer to function type). When false, storing 0u in loc_opt_ty is exact.
-static inline __attribute__((always_inline)) bool wf_b1_opt_ty_needs_meta(const WfOptCtx* opt, uint32_t opt_ty)
+static inline __attribute__((always_inline)) bool wf_b1_opt_ty_needs_meta(const WfOptCtx* opt, uint32_t opt_ty, bool tbaa)
 {
     bool need = false;
     if (BUSTER_UNLIKELY(opt_ty != 0u && opt != NULL && opt_ty < opt->type_count))
     {
-        if (BUSTER_UNLIKELY(opt->cfg.strict_aliasing))
+        if (BUSTER_UNLIKELY(tbaa && opt->cfg.strict_aliasing))
         {
             need = true;
         }
@@ -926,18 +926,6 @@ static void wf_b1_error(WfEngine* eng, const char* what)
 static inline bool wf_b1_is_void(uint32_t wty)
 {
     return (wty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID;
-}
-
-// The parameters of function ID, whose prototype may still be stored as tokens. A bound in it such as `a[n]` doesn't make this
-// function's own types variable.
-static inline void wf_b1_materialize_proto(WfEngine* eng, uint32_t id)
-{
-    if (BUSTER_UNLIKELY(eng->fn_proto_idx[id] != 0u && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC))
-    {
-        const bool saved_vm = eng->vm_types;
-        wf_materialize_fn_proto_cold(eng, id);
-        eng->vm_types = saved_vm;
-    }
 }
 
 // Whether WTY is an _Atomic integer, float, double or pointer. A bit-field's type has its width where the mark is, and
@@ -1105,7 +1093,7 @@ static void wf_opt_mod_set_caps_for_engine(WfOptModule* mod, const WfEngine* eng
 {
     const uint32_t fn_cnt = eng->opt != NULL ? eng->opt->store.fn_count : 0u;
     const uint32_t tok_tot = eng->opt != NULL ? eng->opt->store.tok_kind_used : 0u;
-    const uint32_t param_tot = eng->opt != NULL ? (eng->opt->store.param_used + eng->opt->fn_sig_param_used) : 0u;
+    const uint32_t param_tot = eng->opt != NULL ? eng->opt->store.param_used : 0u;
     // The inliner and the code generator clear a table with a place for each symbol in every unit, so a small one gets less room (#6460).
     const uint32_t few = 256u + (tok_tot >> 2);
     const uint32_t data_cap = mod->globals_in_object
@@ -1686,14 +1674,13 @@ static bool wf_b1_ident_is_thread_local(const WfEngine* eng, uint32_t ident_id)
 
 // Whether calls of the identifier's function can return twice: one of its declarations says so, or it has one of the names that clang
 // takes for it.
-static bool wf_b1_ident_returns_twice(WfEngine* eng, uint32_t ident_id)
+static bool wf_b1_ident_returns_twice(const WfEngine* eng, uint32_t ident_id)
 {
     static const char names[7][12] = { "setjmp", "_setjmp", "sigsetjmp", "__sigsetjmp", "savectx", "vfork", "getcontext" };
-    wf_opt_ensure_ident_meta(eng, ident_id);
     const WfOptCtx* const opt = eng->opt;
     const uint32_t len = eng->ident_str_len[ident_id];
     const char* const name = (const char*)wf_ident_ptr(eng, ident_id);
-    bool result = opt != NULL && ident_id < opt->ident_meta_cap && (opt->ident_meta[ident_id].attr_flags & BUSTER_WF_OPT_ATTR_RETURNS_TWICE) != 0u;
+    bool result = opt != NULL && ident_id < opt->ident_meta_cap && (opt->ident_meta[ident_id].attr_flags & BUSTER_WF_DECL_RETURNS_TWICE) != 0u;
     for (uint32_t k = 0u; k < 7u && !result && len >= 5u && len <= 11u; k += 1u)
     {
         result = len == strlen(names[k]) && memcmp(name, names[k], len) == 0;
@@ -1828,6 +1815,15 @@ static uint32_t wf_b1_library_sym(WfB1ModuleCtx* mc, const char* name, uint8_t r
         }
     }
     return sym;
+}
+
+// An atomic record has its own size and alignment, but shares its members with the original record.
+static inline const WfOptStructMeta* wf_b1_record_meta(const WfEngine* eng, uint32_t sid)
+{
+    const WfStructInfo* const si = &eng->structs[sid];
+    const bool atomic = wf_has_atomic_objects(eng) && wf_si_is_atomic(si);
+    const uint32_t source = BUSTER_UNLIKELY(atomic) ? (si->vec_elem_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT : sid;
+    return &eng->opt->struct_meta[source];
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -2157,7 +2153,8 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
         rel_ar->used = mark;
     }
 
-    // Precompute O(1) per-struct flag for whether any field carries volatile/atomic/TBAA opt_ty metadata!
+    // Keep the module's entry-time member fast paths. The frontend notes sensitive fields
+    // as it assigns their numbers, so collecting these marks never visits a field list.
     if (ok && eng->opt != NULL && eng->opt->field_meta != NULL && eng->struct_count != 0u)
     {
         const uint32_t sm_cap = eng->struct_count + 1u;
@@ -2170,25 +2167,11 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
             for (uint32_t sid = 1u; sid <= eng->struct_count; sid += 1u)
             {
                 mc->struct_has_opt_meta[sid] = eng->opt->struct_from[sid] != 0u ? WF_B1_STRUCT_LATE : 0u;
-                if (want_tbaa)
+                const WfOptStructMeta* const meta = wf_b1_record_meta(eng, sid);
+                if ((want_tbaa && (meta->fields_captured || wf_si_is_lazy(&eng->structs[sid]))) ||
+                    (meta->fields_captured && meta->qualified_fields))
                 {
                     mc->struct_has_opt_meta[sid] |= WF_B1_STRUCT_OPT_TYPES;
-                }
-                else
-                {
-                    for (uint32_t fi = eng->structs[sid].first_field; fi != 0u; fi = eng->struct_fields[fi].next_field)
-                    {
-                        if (fi < eng->opt->field_meta_cap)
-                        {
-                            const uint32_t oty = eng->opt->field_meta[fi].opt_ty;
-                            if (oty != 0u && oty < eng->opt->type_count &&
-                                (eng->opt->types[oty].quals & (BUSTER_WF_OPT_Q_VOLATILE | BUSTER_WF_OPT_Q_ATOMIC)) != 0u)
-                            {
-                                mc->struct_has_opt_meta[sid] |= WF_B1_STRUCT_OPT_TYPES;
-                                break;
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -3945,17 +3928,11 @@ static const WfB1StructSplit* wf_b1_get_struct_split(WfB1FnCtx* fc, uint32_t wty
                         stk_fi[sp_top - 1u] = sf->next_field;
                         const uint32_t fty = sf->field_type;
                         const uint32_t foff = base_off + sf->byte_off;
-                        bool field_vol_atom = false;
-                        if (fc->opt != NULL && fc->opt->field_meta != NULL && fi < fc->opt->field_meta_cap)
-                        {
-                            const uint32_t oty = fc->opt->field_meta[fi].opt_ty;
-                            if (oty != 0u && oty < fc->opt->type_count &&
-                                (fc->opt->types[oty].quals & (BUSTER_WF_OPT_Q_VOLATILE | BUSTER_WF_OPT_Q_ATOMIC)) != 0u)
-                            {
-                                field_vol_atom = true;
-                            }
-                        }
-                        if (field_vol_atom || sf->field_id == 0u || ((sf->bf_meta >> 8) & 0xffu) != 0u ||
+                        // Splitting can be the first use of the field. The frontend
+                        // knows its qualifiers even when no optimizer type exists.
+                        const WfTypeCode code = sf->bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT;
+                        const bool vol = (wf_type_own_quals(eng, code) & BUSTER_WF_TYPE_VOLATILE) != 0u;
+                        if (vol || sf->field_id == 0u || ((sf->bf_meta >> 8) & 0xffu) != 0u ||
                             wf_ty_is_bitfield(fty) || (fty & BUSTER_WF_TY_ARRAY) != 0u || wf_b1_is_atomic(fty) ||
                             wf_ty_is_complex(eng, fty) || wf_ty_is_vector(eng, fty))
                         {
@@ -6294,12 +6271,11 @@ static uint32_t wf_b1_address_opt_type(WfB1FnCtx* fc, WfB1Val v)
     }
     else if (name != 0u)
     {
-        wf_opt_ensure_ident_meta(fc->eng, name);
-        type = name < opt->ident_meta_cap ? wf_b1_fn_ptr_opt_type(opt, opt->ident_meta[name].opt_ty) : 0u;
+        type = name < opt->ident_meta_cap ? wf_b1_fn_ptr_opt_type(opt, wf_opt_ident_type(fc->eng, name)) : 0u;
     }
     else if (own < opt->type_count && (is_volatile || (opt->types[own].meta_flags & 1u) != 0u))
     {
-        const uint32_t target = own != 0u ? own : wf_opt_type_from_wftype(fc->eng, opt, wf_ty_strip_bitfield(v.wf_ty));
+        const uint32_t target = own != 0u ? own : wf_opt_project(fc->eng, wf_type_make(v.wf_ty, 0u));
         type = wf_opt_make_ptr(opt, wf_opt_add_quals(opt, target, is_volatile ? BUSTER_WF_OPT_Q_VOLATILE : 0u, BUSTER_WF_OPT_TF_MAY_ALIAS, 0u), 0u, 0u, 0u);
     }
     return type;
@@ -6497,7 +6473,7 @@ static uint32_t wf_b1_member_field_opt_ty_cold(WfB1FnCtx* fc, uint32_t sid, uint
         {
             if (fi < fc->opt->field_meta_cap)
             {
-                f_opt_ty = fc->opt->field_meta[fi].opt_ty;
+                f_opt_ty = wf_opt_field_type(fc->eng, fi);
             }
             break;
         }
@@ -6674,8 +6650,11 @@ static WfB1Val wf_b1_emit_member_slow_cold(WfB1FnCtx* fc, WfB1Val base, bool is_
         if ((marks & WF_B1_STRUCT_OPT_TYPES) != 0u)
         {
             // The lookup has written the field's number there.
-            f_opt_ty = BUSTER_LIKELY(mc1->full_key == fkey) ? wf_b1_field_opt_ty(fc->opt, mc1->field_idx) : 0u;
-            if (BUSTER_UNLIKELY(f_opt_ty == 0u))
+            if (BUSTER_LIKELY(mc1->full_key == fkey && mc1->field_idx != 0u))
+            {
+                f_opt_ty = wf_opt_field_type(fc->eng, mc1->field_idx);
+            }
+            else
             {
                 f_opt_ty = wf_b1_member_field_opt_ty_cold(fc, sid, field_id);
             }
@@ -6930,71 +6909,6 @@ static uint32_t wf_b1_decode_str_to_rodata(WfB1FnCtx* fc, const uint8_t* kinds, 
 // 10. Call, Atomic & Builtin IR Lowering
 // ---------------------------------------------------------------------------
 
-// The WfType a fixed argument converts to when a direct call knows its callee only by the canonical opt signature: a
-// function binding that the front end made without a WfFnSig, such as one whose prototype was `static inline` before
-// a plain definition (memfun.h's MemFind in RAD's raddbg_main.c, #5711). Every scalar parameter kind converts, the
-// narrow ones included, so the call's argument types match the callee's parameters. UINT32_MAX leaves the argument as
-// it is (an enum, whose width the opt type does not record, an aggregate or anything else); plain char's WfType is 0.
-static uint32_t wf_b1_opt_param_wfty(uint8_t kind)
-{
-    uint32_t result = UINT32_MAX;
-    switch (kind)
-    {
-        case WF_OPT_TY_BOOL:
-            result = wf_ty_bool();
-            break;
-        case WF_OPT_TY_CHAR:
-        case WF_OPT_TY_SCHAR:
-            result = wf_ty_scalar(0u, false);
-            break;
-        case WF_OPT_TY_UCHAR:
-            result = wf_ty_scalar(0u, true);
-            break;
-        case WF_OPT_TY_SHORT:
-            result = wf_ty_scalar(1u, false);
-            break;
-        case WF_OPT_TY_USHORT:
-            result = wf_ty_scalar(1u, true);
-            break;
-        case WF_OPT_TY_INT:
-            result = wf_ty_scalar(2u, false);
-            break;
-        case WF_OPT_TY_UINT:
-            result = wf_ty_scalar(2u, true);
-            break;
-        case WF_OPT_TY_LONG:
-        case WF_OPT_TY_LLONG:
-            result = wf_ty_scalar(3u, false);
-            break;
-        case WF_OPT_TY_ULONG:
-        case WF_OPT_TY_ULLONG:
-            result = wf_ty_scalar(3u, true);
-            break;
-        case WF_OPT_TY_INT128:
-            result = wf_ty_i128(false);
-            break;
-        case WF_OPT_TY_UINT128:
-            result = wf_ty_i128(true);
-            break;
-        case WF_OPT_TY_FLOAT:
-            result = wf_ty_float(false);
-            break;
-        case WF_OPT_TY_DOUBLE:
-            result = wf_ty_float(true);
-            break;
-        case WF_OPT_TY_LDOUBLE:
-            result = wf_ty_ldouble();
-            break;
-        case WF_OPT_TY_POINTER:
-            result = wf_ty_ptr(wf_ty_scalar(0u, false), 0u);
-            break;
-        default:
-            result = UINT32_MAX;
-            break;
-    }
-    return result;
-}
-
 // Where an aggregate is passed: some have another class for each (#5849, #6048).
 enum WfB1AbiPlace
 {
@@ -7157,34 +7071,10 @@ static WfB1IndSig wf_b1_call_ind_sig_cold(WfB1FnCtx* fc, WfB1Val callee)
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
-static uint32_t wf_b1_call_arg_other_cold(WfB1FnCtx* fc, uint32_t aid, uint32_t aty, uint32_t i, uint32_t fixed_params,
-                                          const WfOptFnSig* opt_sig, uint32_t* io_passed_ty)
+static uint32_t wf_b1_default_arg_cold(WfB1FnCtx* fc, uint32_t aid, uint32_t aty)
 {
-    if (i >= fixed_params)
-    {
-        const uint32_t pty = wf_b1_default_arg_wty(aty);
-        if (pty != aty)
-        {
-            aid = wf_b1_convert_id(fc, aid, aty, pty);
-        }
-    }
-    else if (opt_sig != NULL && i < opt_sig->nparams)
-    {
-        const uint32_t poty = fc->opt->fn_sig_params[opt_sig->param_off + i];
-        const uint32_t pwty =
-            (poty != 0u && poty < fc->opt->type_count) ? wf_b1_opt_param_wfty(fc->opt->types[poty].kind) : UINT32_MAX;
-        const WfOptType* const vector = wf_ty_is_vector(fc->eng, aty) && poty != 0u && poty < fc->opt->type_count &&
-                                                fc->opt->types[poty].kind == WF_OPT_TY_VECTOR
-                                            ? &fc->opt->types[poty]
-                                            : NULL;
-        if (pwty != UINT32_MAX)
-        {
-            aid = wf_b1_convert_id(fc, aid, aty, pwty);
-            *io_passed_ty = pwty;
-        }
-        *io_passed_ty = vector != NULL ? wf_make_vector_type_cold(fc->eng, wf_vec_elem_ty(fc->eng, aty), vector->aux, vector->align) : *io_passed_ty;
-    }
-    return aid;
+    const uint32_t pty = wf_b1_default_arg_wty(aty);
+    return pty != aty ? wf_b1_convert_id(fc, aid, aty, pty) : aid;
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -7281,6 +7171,17 @@ static WfB1Val wf_b1_transparent_union_cold(WfB1FnCtx* fc, WfB1Val av, uint32_t 
     return result;
 }
 
+// A definition with an identifier list can retain an earlier prototype. Use its
+// types for conversion and keep the definition's conservative call convention.
+// When the first prototype follows the definition, the visible binding alone
+// decides whether the call uses default argument promotions.
+static inline bool wf_b1_kr_kept_prototype(const WfB1FnCtx* fc, uint32_t id)
+{
+    const WfB1ModuleCtx* const mc = fc->mc;
+    const uint32_t fi = id < mc->ident_cap ? mc->ident_to_fn_desc[id] - 1u : UINT32_MAX;
+    return fi != UINT32_MAX && fi <= wf_opt_reading_function(fc->eng) && fc->opt->store.fns[fi].kr_prototype;
+}
+
 BUSTER_WF_OPT_B1_WARM
 static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* args, uint32_t nargs)
 {
@@ -7335,8 +7236,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                 }
                 if (fc->opt != NULL && fid < fc->opt->ident_meta_cap)
                 {
-                    wf_opt_ensure_ident_meta(fc->eng, fid);
-                    const uint32_t f_oty = fc->opt->ident_meta[fid].opt_ty;
+                    const uint32_t f_oty = wf_opt_ident_type(fc->eng, fid);
                     if (f_oty != 0u && f_oty < fc->opt->type_count && fc->opt->types[f_oty].kind == WF_OPT_TY_FUNC)
                     {
                         const uint32_t osidx = fc->opt->types[f_oty].target;
@@ -7389,7 +7289,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
             uint32_t narrow = 0u;
             bool any_agg = false;
             const uint32_t cur_bb = ssa->cur_bb;
-            const bool has_sig_types = (wf_sig != NULL || plain_words != NULL);
+            const bool has_sig_types = wf_sig != NULL || plain_words != NULL || opt_sig != NULL;
             for (uint32_t i = 0u; i < nargs && BUSTER_LIKELY(wf_b1_ok(fc)); i += 1u)
             {
                 WfB1Val av = wf_b1_promote_field(fc, args[i]);
@@ -7404,7 +7304,8 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                 if (BUSTER_LIKELY(i < fixed_params && has_sig_types))
                 {
                     const uint32_t pty = wf_sig != NULL ? wf_fn_sig_param_type(fc->eng, wf_sig, i)
-                                                        : wf_param_word_type(fc->eng, plain_words[i]);
+                                         : plain_words != NULL ? wf_param_word_type(fc->eng, plain_words[i])
+                                                               : wf_opt_sig_param(fc->eng, opt_sig, i).word;
                     const bool scalar = (pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != BUSTER_WF_TY_STRUCT;
                     if (BUSTER_UNLIKELY(!scalar && wf_arg_is_member(fc->eng, pty, aty)))
                     {
@@ -7425,7 +7326,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                 else
                 {
                     aid = wf_b1_materialize_rval(fc, av);
-                    aid = wf_b1_call_arg_other_cold(fc, aid, aty, i, fixed_params, opt_sig, &passed_ty);
+                    aid = wf_b1_default_arg_cold(fc, aid, aty);
                 }
                 dst_args[i] = aid;
                 passed[i] = passed_ty;
@@ -7466,7 +7367,8 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
             {
                 ssa->call_arg_count = arg_off + nargs;
                 const uint8_t ret_irty = wf_b1_ir_ty_from_wfty(fc->eng, ret_wty);
-                const bool prototyped = (has_sig_types || opt_sig != NULL) && !(opt_sig != NULL && opt_sig->is_kr != 0u);
+                const bool prototyped = has_sig_types && (opt_sig == NULL || opt_sig->is_kr == 0u) &&
+                                        !(is_direct && wf_b1_kr_kept_prototype(fc, wf_b1_v_fn_ident(callee)));
                 const uint32_t described = BUSTER_UNLIKELY(ret_irty == WF_IR_TY_AGG || any_agg)
                                                ? wf_b1_call_abi_describe_cold(fc, ret_irty, ret_wty, passed, dst_args, nargs,
                                                                               is_variadic, fixed_params)

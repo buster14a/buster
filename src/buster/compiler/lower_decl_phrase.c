@@ -986,6 +986,14 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
         memcpy(&ends, (const uint8_t*)tile->top_end_mask + (p >> 3), sizeof(ends));
         ends >>= p & 7u;
         const uint32_t end = p + (uint32_t)_tzcnt_u64(ends);
+#if BUSTER_WF_OPT
+        // A simple declaration has no extra facts for capture. Leave definitions,
+        // attributes and declarations that inherit a typedef's notes for wf_lower_tile.
+        if (wf_opt_should_capture(eng) && (ends == 0u || kinds[end] != WF_TOK_SEMI || kinds[p] == WF_TOK_KW_ATTRIBUTE))
+        {
+            break;
+        }
+#endif
         uint32_t b = p;
         uint32_t vis = file_vis;
         if (BUSTER_UNLIKELY(kinds[p] == WF_TOK_KW_ATTRIBUTE))
@@ -1008,6 +1016,13 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
             {
                 const uint64_t key = (uint64_t)_mm_cvtsi128_si64(k);
                 const uint32_t first = datas[b + (uint32_t)_tzcnt_u32(names)];
+#if BUSTER_WF_OPT
+                if (wf_opt_should_capture(eng) &&
+                    (eng->binds[first] != 0u || (_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_KW_NORETURN)) & _bzhi_u32(255u, open)) != 0u))
+                {
+                    break;
+                }
+#endif
                 const WfPhraseMemo* const f = wf_fs_phrase(eng, _bzhi_u64(key, 8u * open + 8u), eng->binds[first], eng->ident_ty_extra[first]);
                 const uint32_t at = b + open;
                 uint32_t around;
@@ -1022,6 +1037,12 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
                         const uint32_t close = wf_fs_param_tokens(tile, kinds, ps);
                         const uint32_t tail = ps + close + 1u;
                         const uint32_t tail_len = end - tail;
+#if BUSTER_WF_OPT
+                        if (wf_opt_should_capture(eng) && tail_len != 0u)
+                        {
+                            break;
+                        }
+#endif
                         // `noreturn` in a list behind it goes the longer way, too.
                         if (BUSTER_LIKELY((close | tail_len) < 32u && eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u &&
                                           (tail_len == 0u || wf_fs_tail_effect(eng, kinds, datas, tail, end, count) == 0u)))
@@ -1040,6 +1061,12 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
         }
         if (BUSTER_UNLIKELY(next == 0u))
         {
+#if BUSTER_WF_OPT
+            if (wf_opt_should_capture(eng))
+            {
+                break;
+            }
+#endif
             // Only an object, an inline function, a function returning a struct or a list in front of the name is worth
             // the longer way. A struct's own declaration is not.
             const __m128i k8 = _mm_loadl_epi64((const __m128i*)(const void*)(kinds + p));

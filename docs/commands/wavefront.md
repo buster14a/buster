@@ -52,7 +52,7 @@ Read the one for what you change; this file has what every change needs: the too
 | Guide | What it covers |
 | --- | --- |
 | [Timing](wavefront-timing.md) | `wf_bench`, code placements, the counters by stage, the census, `wf_memtrace` |
-| [Compile speed](wavefront-throughput.md) | start-up, tiles, unity units, header records, the batch pool |
+| [Compile speed](wavefront-throughput.md) | start-up, tiles, unity units, header declarations, optimizer capture, the batch pool |
 | [Preprocessor](wavefront-preprocessor.md) | splices, directives, digraphs, predefined macros, headers, tokens in macros |
 | [Language](wavefront-language.md) | qualifiers, complex, binary128, attributes, pragmas, size limits |
 | [Constraints](wavefront-constraints.md) | what C forbids in an expression, and which function refuses it |

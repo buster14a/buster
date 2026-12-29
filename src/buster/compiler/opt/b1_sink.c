@@ -918,7 +918,7 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
     if (id != 0u && id < mc->ident_cap)
     {
         // Once the cache has an answer for ID, wf_b1d_eval_ident_fast doesn't do these two again.
-        wf_b1_materialize_proto(eng, id);
+        wf_opt_materialize_proto(eng, id);
         const bool is_function = id <= eng->ident_count && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC;
         if (is_function)
         {
@@ -933,13 +933,11 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
             const uint32_t sym = wf_b1_get_or_add_ident_sym(mc, id, true, WF_IR_TY_I32);
             if (sym != BUSTER_WF_IR_SYM_NONE)
             {
-                uint32_t ret_wty = wf_val_type(fb);
+                const uint32_t ret_wty = wf_val_type(fb);
                 const WfFnSig* wf_sig = NULL;
                 const uint32_t* plain_words = NULL;
-                const WfOptFnSig* opt_sig = NULL;
                 uint32_t fixed_params = 0u;
                 bool is_variadic = false;
-                uint32_t ret_opt_ty = 0u;
                 const uint32_t sidx = wf_bind_fn_sig(fb);
                 if (sidx != 0u && sidx <= eng->fn_sig_count)
                 {
@@ -952,34 +950,13 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
                     plain_words = eng->fn_sig_ext_words + wf_bind_fn_plain_off(fb);
                     fixed_params = wf_bind_fn_plain_nparams(fb);
                 }
-                if (fc->opt != NULL && id < fc->opt->ident_meta_cap)
-                {
-                    if (BUSTER_UNLIKELY(fc->opt->pending_decl_active != 0u))
-                    {
-                        wf_opt_materialize_ident_cold(eng, id);
-                    }
-                    const uint32_t f_oty = fc->opt->ident_meta[id].opt_ty;
-                    if (f_oty != 0u && f_oty < fc->opt->type_count && fc->opt->types[f_oty].kind == WF_OPT_TY_FUNC)
-                    {
-                        const uint32_t osidx = fc->opt->types[f_oty].target;
-                        if (osidx != 0u && osidx < fc->opt->fn_sig_count)
-                        {
-                            opt_sig = &fc->opt->fn_sigs[osidx];
-                            ret_opt_ty = opt_sig->ret_ty;
-                        }
-                    }
-                }
-                if (fc->opt != NULL && (ret_wty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT)) == 0u &&
-                    opt_sig != NULL && ret_opt_ty != 0u && ret_opt_ty < fc->opt->type_count &&
-                    fc->opt->types[ret_opt_ty].kind == WF_OPT_TY_VOID)
-                {
-                    ret_wty = wf_ty_void();
-                }
                 const uint8_t ret_ir_ty = wf_b1_ir_ty_from_wfty(eng, ret_wty);
                 const bool ret_ok = !wf_ty_is_float128(ret_wty) && !wf_ty_is_complex(eng, ret_wty) &&
                                     ret_ir_ty != WF_IR_TY_AGG && !wf_ir_type_is_vec(ret_ir_ty);
+                // The fast path already has the complete prototype. An open one has no signature
+                // or uses the variadic sentinel. A direct call needs only its result's metadata.
                 const bool sig_ok = (wf_sig != NULL || plain_words != NULL) && !is_variadic && fixed_params <= 8u &&
-                                    !(opt_sig != NULL && opt_sig->is_kr != 0u);
+                                    !wf_b1_kr_kept_prototype(fc, id);
                 if (ret_ok && sig_ok)
                 {
                     const uint32_t idx = mc->fn_cache_count;
@@ -1010,7 +987,7 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
                     {
                         df->callee_sym = sym;
                         df->ret_wty = ret_wty;
-                        df->ret_opt_ty = ret_opt_ty;
+                        df->ret_opt_ty = fc->opt != NULL ? wf_opt_binding_type(eng, id, ret_wty) : 0u;
                         df->call_meta_base = signed_args << BUSTER_WF_IR_CALL_SIGNED_SHIFT;
                         df->fixed_params = (uint16_t)fixed_params;
                         df->ret_ir_ty = ret_ir_ty;
@@ -5312,7 +5289,7 @@ static uint32_t wf_sink_init_current(const WfB1FnCtx* fc, const WfB1InitLevel* l
     {
         const WfStructField* const f = &fc->eng->struct_fields[lv->next];
         wty = f->field_type;
-        *oty = fc->opt != NULL && lv->next < fc->opt->field_meta_cap ? fc->opt->field_meta[lv->next].opt_ty : 0u;
+        *oty = fc->opt != NULL && wf_b1_record_meta(fc->eng, lv->sid)->fields_captured ? wf_opt_field_type(fc->eng, lv->next) : 0u;
         *off = lv->off + f->byte_off;
     }
     return wty;
@@ -7261,13 +7238,9 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                 }
                 else if (fc->opt != NULL && tid < fc->opt->ident_meta_cap)
                 {
-                    if (BUSTER_UNLIKELY(fc->opt->pending_decl_active != 0u))
-                    {
-                        wf_opt_materialize_ident_cold(eng, tid);
-                    }
-                    base_oty = fc->opt->ident_meta[tid].opt_ty;
+                    base_oty = wf_opt_ident_type(eng, tid);
                 }
-                if (base_oty != 0u && !wf_b1_opt_ty_needs_meta(fc->opt, base_oty))
+                if (base_oty != 0u && !wf_b1_opt_ty_needs_meta(fc->opt, base_oty, true))
                 {
                     base_oty = 0u;
                 }
@@ -7411,46 +7384,6 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
 // 6. Arm 2 Top-Level Function & Unit Entry Points
 // ---------------------------------------------------------------------------
 
-BUSTER_WF_OPT_B1_COLD_OZ
-static void wf_b1_sink_resolve_lazy_params_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t* saved_k, uint32_t* saved_d,
-                                                const uint32_t** out_pids, const uint32_t** out_pwtys,
-                                                const WfOptTypeId** out_potys, uint32_t* out_nparams, bool* out_variadic, bool* out_vm)
-{
-    WfTile* const tile = eng->tile;
-    const uint32_t plen = fn->nparams;
-    const uint32_t bpos = 2u + plen;
-    const bool use_buf1 = eng->opt != NULL && eng->opt->pending_decl_active != 0u &&
-                          saved_k == eng->main_tile->kind_buf0 && tile->buf1_kind != NULL && tile->buf1_data != NULL;
-    uint8_t* const scratch_k = use_buf1 ? tile->buf1_kind : saved_k;
-    uint32_t* const scratch_d = use_buf1 ? tile->buf1_data : saved_d;
-    tile->kind = scratch_k;
-    tile->data = scratch_d;
-    scratch_k[0] = WF_TOK_LPAREN;
-    scratch_d[0] = 0u;
-    memcpy(scratch_k + 1u, eng->lazy_tok_k + fn->param_off, plen);
-    memcpy(scratch_d + 1u, eng->lazy_tok_d + fn->param_off, (size_t)plen * sizeof(uint32_t));
-    scratch_k[1u + plen] = WF_TOK_RPAREN;
-    scratch_d[1u + plen] = 0u;
-    memset(scratch_k + bpos, 0, BUSTER_WF_TILE_PAD);
-    tile->count = bpos;
-    eng->carry_brace = 0u;
-    eng->carry_paren = 0u;
-    wf_structure_tile(eng);
-    WfFnParamRes pr = {
-        .dst_pids = eng->param_ids_ext,
-        .dst_ptys = eng->param_types_ext,
-        .may_be_names = true,
-    };
-    wf_read_kept_list_cold(eng, fn->name_id, 1u, bpos, fn->wf_ret_ty, &pr);
-    *out_pids = eng->param_ids_ext;
-    *out_pwtys = eng->param_types_ext;
-    *out_potys = NULL;
-    *out_nparams = pr.nparams;
-    *out_variadic = pr.is_variadic;
-    *out_vm = eng->vm_params;
-    eng->vm_params = false;
-}
-
 static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx);
 
 #include <buster/compiler/opt/b1_inline.c>
@@ -7476,7 +7409,7 @@ static void wf_b1_sink_record_refusal_cold(WfB1ModuleCtx* mc, const WfB1FnCtx* f
 }
 
 BUSTER_WF_OPT_B1_RARE_OZ
-static void wf_b1_bind_params_with_agg_cold(WfB1FnCtx* fc, const uint32_t* pids, const WfOptTypeId* potys,
+static void wf_b1_bind_params_with_agg_cold(WfB1FnCtx* fc, const uint32_t* pids,
                                             const uint32_t* p_wtys, const uint32_t* p_abi_wtys,
                                             const uint32_t* p_abi_vs, const uint8_t* p_val_irtys, uint32_t np)
 {
@@ -7500,10 +7433,10 @@ static void wf_b1_bind_params_with_agg_cold(WfB1FnCtx* fc, const uint32_t* pids,
             const uint8_t ir_ty = p_val_irtys[pi];
             if (ir_ty == WF_IR_TY_AGG && pid != 0u && abi_wty == pwty && !wf_is_addr_taken_fast(eng, pid))
             {
-                uint32_t poty = potys != NULL ? potys[pi] : 0u;
+                uint32_t poty = wf_opt_param_type(eng, fc->fn_desc, pi);
                 uint16_t mfl = 0u;
                 uint32_t alias = 0u;
-                if (poty != 0u && wf_b1_opt_ty_needs_meta(fc->opt, poty))
+                if (poty != 0u && wf_b1_opt_ty_needs_meta(fc->opt, poty, fc->fn_desc->lazy_proto == 0u))
                 {
                     wf_b1_extract_opt_mem_meta(fc->opt, poty, &mfl, &alias);
                 }
@@ -7539,7 +7472,7 @@ static void wf_b1_bind_params_with_agg_cold(WfB1FnCtx* fc, const uint32_t* pids,
         const uint32_t abi_wty = p_abi_wtys[pi];
         const uint32_t abi_v = p_abi_vs[pi];
         const uint8_t ir_ty = p_val_irtys[pi];
-        uint32_t poty = potys != NULL ? potys[pi] : 0u;
+        uint32_t poty = wf_opt_param_type(eng, fc->fn_desc, pi);
         const uint32_t pv = abi_wty != pwty ? wf_b1_convert_id(fc, abi_v, abi_wty, pwty) : abi_v;
         if (pid != 0u && wf_b1_ok(fc))
         {
@@ -7547,7 +7480,7 @@ static void wf_b1_bind_params_with_agg_cold(WfB1FnCtx* fc, const uint32_t* pids,
             uint32_t alias = 0u;
             if (poty != 0u)
             {
-                if (!wf_b1_opt_ty_needs_meta(fc->opt, poty))
+                if (!wf_b1_opt_ty_needs_meta(fc->opt, poty, fc->fn_desc->lazy_proto == 0u))
                 {
                     poty = 0u;
                 }
@@ -7669,17 +7602,12 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
     const uint32_t saved_cnt = tile->count;
     wf_inl_start(mc, fn_desc_idx);
 
-    // Resolve lazy parameters if this was a deferred static/inline function.
-    const uint32_t* pids = s->param_ids + fn->param_off;
-    const uint32_t* pwtys = s->param_wf_tys + fn->param_off;
-    const WfOptTypeId* potys = s->param_opt_tys + fn->param_off;
-    uint32_t nparams = fn->nparams;
-    bool is_variadic = (fn->flags & BUSTER_WF_OPT_FN_VARIADIC) != 0u;
-    bool vm_params = fn->wf_fn_flags >> BUSTER_WF_FN_VM_LIST_SHIFT != 0u;
-    if (BUSTER_UNLIKELY((fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u))
-    {
-        wf_b1_sink_resolve_lazy_params_cold(eng, fn, saved_k, saved_d, &pids, &pwtys, &potys, &nparams, &is_variadic, &vm_params);
-    }
+    wf_opt_require_params(eng, fn_desc_idx);
+    const uint32_t* const pids = s->param_ids + fn->param_off;
+    const uint32_t* const pwtys = s->param_wf_tys + fn->param_off;
+    const uint32_t nparams = fn->nparams;
+    const bool is_variadic = (fn->flags & BUSTER_WF_OPT_FN_VARIADIC) != 0u;
+    const bool vm_params = fn->wf_fn_flags >> BUSTER_WF_FN_VM_LIST_SHIFT != 0u;
 
     // Zero-copy point tile directly at WfOptUnitStore's 64B-aligned packed body tokens!
     const uint8_t* const kinds = s->tok_kind + fn->tok_off;
@@ -7814,7 +7742,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         }
         if (BUSTER_UNLIKELY(any_agg_param))
         {
-            wf_b1_bind_params_with_agg_cold(&fc, pids, potys, p_wtys, p_abi_wtys, p_abi_vs, p_val_irtys, np);
+            wf_b1_bind_params_with_agg_cold(&fc, pids, p_wtys, p_abi_wtys, p_abi_vs, p_val_irtys, np);
         }
         else
         {
@@ -7825,15 +7753,15 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
                 const uint32_t abi_wty = p_abi_wtys[pi];
                 const uint32_t abi_v = p_abi_vs[pi];
                 const uint8_t ir_ty = p_val_irtys[pi];
-                uint32_t poty = potys != NULL ? potys[pi] : 0u;
                 const uint32_t pv = BUSTER_UNLIKELY(abi_wty != pwty) ? wf_b1_convert_id(&fc, abi_v, abi_wty, pwty) : abi_v;
                 if (BUSTER_LIKELY(pid != 0u && wf_b1_ok(&fc)))
                 {
+                    uint32_t poty = wf_opt_param_type(eng, fn, pi);
                     uint16_t mfl = 0u;
                     uint32_t alias = 0u;
                     if (poty != 0u)
                     {
-                        if (!wf_b1_opt_ty_needs_meta(fc.opt, poty))
+                        if (!wf_b1_opt_ty_needs_meta(fc.opt, poty, fn->lazy_proto == 0u))
                         {
                             poty = 0u;
                         }

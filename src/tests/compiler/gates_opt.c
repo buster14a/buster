@@ -3778,7 +3778,7 @@ static bool wf_opt_lazy_compare_one(const WfGateCfg* cfg, const char* tag, const
     return ok;
 }
 
-// Lazy file-scope declaration deferral (#6546) must produce byte-for-byte identical -O2 objects to --opt-eager-decls
+// Constructing types at first use (#6546) must produce byte-for-byte identical -O2 objects to --opt-eager-decls
 // on regression shapes (held-back static inline with lazy params, deep typedef chains, shared sibling typedefs,
 // typeof expressions, multi-tile units) and a deterministic generator of random declaration/use units.
 static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
@@ -3790,11 +3790,11 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
     snprintf(log, sizeof(log), "%s/lazy_decls.log", cfg->tmp_dir);
 
     bool ok = true;
-    const char* const fixed_names[6] = {
+    const char* const fixed_names[] = {
         "inline_proto_multi", "inline_noreturn_struct", "diamond_typeof",
-        "inline_plain_proto", "typeof_redecl_cycle", "typeof_before_refine",
+        "inline_plain_proto", "typeof_redecl_cycle", "typeof_before_refine", "split_volatile",
     };
-    const char* const fixed_srcs[6] = {
+    const char* const fixed_srcs[] = {
         "extern int f4(void);\n"
         "extern int a1, w17;\n"
         "static inline int u(int x) { return f4() + x; }\n"
@@ -3841,8 +3841,15 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
         "extern int y[5];\n"
         "int f1(void) { return (int)sizeof(y) + y[0]; }\n"
         "int f2(void) { return x[0]; }\n",
+
+        "struct V { volatile int x; int y; };\n"
+        "_Static_assert(sizeof(struct V) == 8, \"size\");\n"
+        "int drop(struct V v) { int x = v.x; return 1; }\n"
+        "int pair(struct V v) { return v.x - v.x; }\n",
     };
-    for (uint32_t i = 0u; i < 6u && ok; i += 1u)
+    _Static_assert(sizeof(fixed_names) == sizeof(fixed_srcs), "each source has a name");
+    const uint32_t fixed = (uint32_t)(sizeof(fixed_srcs) / sizeof(fixed_srcs[0]));
+    for (uint32_t i = 0u; i < fixed && ok; i += 1u)
     {
         ok = wf_opt_lazy_compare_one(cfg, fixed_names[i], fixed_srcs[i], src_path, obj_lazy, obj_eager, log);
     }
@@ -4018,7 +4025,7 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
 
     if (ok)
     {
-        printf("  [self] lazy file-scope decls (#6546): 7 regression shapes + %u generated units match --opt-eager-decls byte for byte PASS\n", ngen);
+        printf("  [self] declaration types (#6546): %u regressions + %u generated units match --opt-eager-decls byte for byte PASS\n", fixed + 1u, ngen);
     }
     return ok;
 }

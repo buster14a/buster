@@ -131,9 +131,9 @@ static const WfInlRule* wf_inl_rule_of(const WfB1ModuleCtx* mc, uint32_t fi)
         weak = eng->pragma_weak_ids[i] == fn->name_id;
     }
     const bool hinted = !cfg->inline_hinted || (fn->flags & BUSTER_WF_OPT_FN_INLINE) != 0u;
-    const bool stays = weak || !hinted || (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u || (fn->attr_flags & BUSTER_WF_OPT_ATTR_TARGET) != 0u ||
+    const bool stays = weak || !hinted || (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u || (fn->attr_flags & BUSTER_WF_DECL_TARGET) != 0u ||
                        (eng->binds[fn->name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;
-    return stays || mc->inl.rule == NULL ? NULL : (fn->attr_flags & BUSTER_WF_OPT_ATTR_COLD) != 0u ? &wf_inl_even : mc->inl.rule;
+    return stays || mc->inl.rule == NULL ? NULL : (fn->attr_flags & BUSTER_WF_DECL_COLD) != 0u ? &wf_inl_even : mc->inl.rule;
 }
 
 // Finds out what the declarations of function FI say about its calls.
@@ -143,7 +143,6 @@ static void wf_inl_look(WfB1ModuleCtx* mc, uint32_t fi)
     const WfOptFnDesc* const fn = &opt->store.fns[fi];
     WfInlFn* const f = &mc->inl.fns[fi];
     const WfBind b = mc->eng->binds[fn->name_id];
-    wf_opt_ensure_ident_meta(mc->eng, fn->name_id);
     const uint32_t attrs = fn->attr_flags | (fn->name_id < opt->ident_meta_cap ? opt->ident_meta[fn->name_id].attr_flags : 0u);
     const bool always = (b & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;
     const bool needed = always && (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u && !wf_bind_fn_needs_extdef(b);
@@ -151,7 +150,7 @@ static void wf_inl_look(WfB1ModuleCtx* mc, uint32_t fi)
     const WfInlRule* const rule = wf_inl_rule_of(mc, fi);
     const bool ordinary = rule != NULL && fn->tok_count <= 3u * rule->few + 64u;
     const bool may = (always || ordinary) && (fn->flags & (BUSTER_WF_OPT_FN_VARIADIC | BUSTER_WF_OPT_FN_WEAK)) == 0u && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u &&
-                     (attrs & (BUSTER_WF_OPT_ATTR_NOINLINE | BUSTER_WF_OPT_ATTR_RETURNS_TWICE)) == 0u;
+                     (attrs & (BUSTER_WF_DECL_NOINLINE | BUSTER_WF_DECL_RETURNS_TWICE)) == 0u;
     f->func = UINT32_MAX;
     f->flags = (uint16_t)((may ? WF_INL_MAY : 0u) | (needed ? WF_INL_NEEDED : 0u) | (always ? WF_INL_ALWAYS : 0u));
 }

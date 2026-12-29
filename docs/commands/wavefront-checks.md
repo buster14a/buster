@@ -50,14 +50,13 @@ The first failure is an object's verdict. In the order they are checked:
   counted with the reason (`fallbacks`). Functions in other sections than `.text` are too. Unreadable `.eh_frame` rows
   or expressions never fall back; they fail `unwind-row`.
 
-**The gate.** `wf_gates --only objcheck` compiles [the eight corpora](#the-corpora), Lua's `luac.c` and the value fixtures
-with `buster-cc` and with `buster-opt -O2`, and Lua and c-testsuite with clang `-O0`: 1,816 objects a path. The
-inventory is exact (`wf_oc_reconcile`): the corpora's units, and every C file of `src/samples/compiler/values` but the
-harnesses and `unity.c`'s three parts, each fixture that the `values` suite lists among them.
-The gate also checks that a missing or doubled unit is rejected. What doesn't pass must be `src/samples/compiler/objcheck/expected.tsv`'s lines, each with its
-rule, function and reason: another failure fails the gate, and so does a line that no longer happens. It took 13 s in a
-4-CPU
-container, 5 s of them in the checker ([record](https://github.com/buster14a/buster-performance/tree/29d2c0bbff/docs/measurements/wavefront-objcheck-5837-2026-12-22)).
+**The gate.** `wf_gates --only objcheck` compiles [the eight corpora](#the-corpora), Lua's `luac.c`, the value
+fixtures and `objcheck/shapes.c` with `buster-cc` and `buster-opt -O2`, plus Lua and c-testsuite with clang `-O0`.
+`wf_oc_reconcile` requires each unit once, including all of `src/samples/compiler/values` except the harnesses
+and the parts of `unity.c` and `limits_held.c`. The gate tests rejection of missing and duplicate units.
+Failures must match `src/samples/compiler/objcheck/expected.tsv` exactly by rule, function and reason.
+It took 13 s on 4 CPUs, 5 in the checker ([record](https://github.com/buster14a/buster-performance/tree/29d2c0bbff/docs/measurements/wavefront-objcheck-5837-2026-12-22)).
+The gate also [compares generated declarations](wavefront-throughput.md#optimizer-capture-uses-the-frontends-declarations-6546).
 
 **Two revisions.** `--parent-cc PATH --parent-opt PATH` name another revision's `buster-cc` and `buster-opt`, for a
 change that must leave every object alone (#6269). They compile the same units with the same options, and each unit must
@@ -343,8 +342,8 @@ such as `cc accepts, opt accepts, #5564`. The suite fails when that changes, so 
 Such a unit isn't qualified: the suite prints what each run did, and the `self` gate repeats it. It still fails if a driver
 refuses one or runs out of time. The judge (`wf_er_verdict`) has a test of its own, which every run does first.
 
-**Qualifiers** are in `wf_opt_b1_test`'s `[qualifiers]` suite: 149 accesses to `volatile` and `_Atomic` objects, by the width,
-`volatile` and memory order that B1 gives them. 17 rows say what it makes instead today (#6229).
+The **qualifiers** suite in `wf_opt_b1_test` checks the width, volatility and memory order of accesses to `volatile` and
+`_Atomic` objects in 153 functions. It tracks 13 remaining discrepancies (#6229).
 
 ### Token-mutation fuzzer (`wf_tokfuzz`, #6325)
 

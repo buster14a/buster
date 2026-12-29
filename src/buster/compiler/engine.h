@@ -3400,6 +3400,63 @@ struct WfOutput
 
 #define BUSTER_WF_ATOMIC_FNS 11u // of libatomic, that the compiler's own code calls (compiler/lower_atomic.c)
 
+#if BUSTER_WF_OPT
+// Facts of this declaration that are absent from its C type. Only the optimizing
+// driver needs them. Strings have the same lifetime and numbering as identifiers.
+#define BUSTER_WF_DECL_STATIC (UINT32_C(1) << 0)
+#define BUSTER_WF_DECL_EXTERN (UINT32_C(1) << 1)
+#define BUSTER_WF_DECL_INLINE (UINT32_C(1) << 2)
+#define BUSTER_WF_DECL_GNU_INLINE (UINT32_C(1) << 3)
+#define BUSTER_WF_DECL_ALWAYS_INLINE (UINT32_C(1) << 4)
+#define BUSTER_WF_DECL_NOINLINE (UINT32_C(1) << 5)
+#define BUSTER_WF_DECL_NORETURN (UINT32_C(1) << 6)
+#define BUSTER_WF_DECL_RETURNS_TWICE (UINT32_C(1) << 7)
+#define BUSTER_WF_DECL_PURE (UINT32_C(1) << 8)
+#define BUSTER_WF_DECL_CONST (UINT32_C(1) << 9)
+#define BUSTER_WF_DECL_COLD (UINT32_C(1) << 10)
+#define BUSTER_WF_DECL_HOT (UINT32_C(1) << 11)
+#define BUSTER_WF_DECL_MAY_ALIAS (UINT32_C(1) << 12)
+#define BUSTER_WF_DECL_PACKED (UINT32_C(1) << 13)
+#define BUSTER_WF_DECL_USED (UINT32_C(1) << 14)
+#define BUSTER_WF_DECL_WEAK (UINT32_C(1) << 15)
+#define BUSTER_WF_DECL_CONSTRUCTOR (UINT32_C(1) << 16)
+#define BUSTER_WF_DECL_DESTRUCTOR (UINT32_C(1) << 17)
+#define BUSTER_WF_DECL_ALIGNED (UINT32_C(1) << 18)
+#define BUSTER_WF_DECL_SECTION (UINT32_C(1) << 19)
+#define BUSTER_WF_DECL_TARGET (UINT32_C(1) << 20)
+#define BUSTER_WF_DECL_TLS (UINT32_C(1) << 21)
+#define BUSTER_WF_DECL_PROMOTED (UINT32_C(1) << 22)
+
+typedef struct WfDeclAttr WfDeclAttr;
+struct WfDeclAttr
+{
+    uint32_t flags;
+    uint32_t align;
+    uint32_t section_id;
+    uint32_t target_id;
+    uint32_t param_quals;
+    uint32_t alias_word; // one plus the type word of a may_alias typedef, even behind a pointer
+};
+
+// The parts of a parameter lost on adjustment. Ordinary parameters need no entry.
+typedef struct WfParamNote WfParamNote;
+struct WfParamNote
+{
+    uint32_t extent;
+    uint32_t param_quals;
+    uint32_t alias_word; // one plus the type word of a may_alias typedef, even behind a pointer
+    bool array;
+    bool may_alias;
+};
+
+typedef struct WfParamNotes WfParamNotes;
+struct WfParamNotes
+{
+    WfParamMask mask;
+    WfParamNote items[BUSTER_WF_MAX_PARAMS];
+};
+#endif
+
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
 struct WfEngine
@@ -4042,8 +4099,13 @@ struct WfEngine
 #if BUSTER_WF_OPT
     // Opt-only context pointer (strictly absent from -O0 WfEngine -> +0 B in -O0 structs, #5522 Opt-1.3).
     WfOptCtx* opt;
+    WfDeclAttr decl_attr;
+    WfDeclAttr decl_spec_attr;
+    WfDeclAttr* decl_attrs;
+    WfParamNote* decl_param_notes;
     uint8_t* b1_refused; // while B1 reads a function: whether it refused something, which ends its walks; else NULL
     uint8_t b1_error; // whose words the error that it found has (WfB1Error)
+    uint32_t tile_ident_count; // before lowering interns strings from attributes
 #endif
     // Local struct/union/enum tag bindings and their lexical scopes (at the tail so no hot field moves).
     WfTagUndo tag_undo[BUSTER_WF_MAX_TAG_UNDO];
@@ -4399,17 +4461,28 @@ BUSTER_WF_COLD static void wf_opt_seed_predefs_cold(WfEngine* eng);
 BUSTER_WF_COLD static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_array);
 BUSTER_WF_COLD static uint32_t wf_opt_pragma_stdc_code_cold(const WfEngine* eng, uint64_t p, uint64_t next);
 BUSTER_WF_COLD static void wf_opt_apply_pragma_stdc_cold(WfEngine* eng, uint32_t code);
-static uint32_t wf_opt_parse_atomic_wf_ty_cold(const WfEngine* eng, uint32_t start, uint32_t end);
-static void wf_opt_record_typedef_struct_cold(WfEngine* eng, uint32_t tag_id, uint32_t typedef_id, uint32_t sid, bool is_union);
-static void wf_opt_record_struct_fields_cold(
-    WfEngine* eng, uint32_t sid, bool is_union, bool is_packed, uint32_t attr_align,
-    uint32_t body_start, uint32_t body_end);
-static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end, uint32_t name_id, bool no_comma);
+// A member or a parameter has a declaration of its own.
+static inline WfDeclAttr wf_decl_push_attr(WfEngine* eng)
+{
+    const WfDeclAttr saved = eng->decl_attr;
+    eng->decl_attr = (WfDeclAttr){ 0 };
+    return saved;
+}
+
+static inline void wf_opt_note_file(WfEngine* eng, uint32_t id);
+static inline void wf_opt_note_field(WfEngine* eng, uint32_t sid, uint32_t fi);
+static inline void wf_opt_use_typedef(const WfEngine* eng, uint32_t id, WfDeclAttr* attr);
+static void wf_opt_note_record(WfEngine* eng, uint32_t sid, uint32_t tag, bool is_union, bool packed, uint32_t align, bool outer_body);
+static void wf_opt_note_param_quals(WfEngine* eng, uint32_t fnptr, const uint8_t* quals, uint32_t count);
+static void wf_opt_note_result_quals(WfEngine* eng, uint32_t fnptr, WfTypeCode code);
+struct WfFnParamRes;
+static inline void wf_opt_require_params(WfEngine* eng, uint32_t fi);
+static void wf_opt_note_lazy_params(WfEngine* eng, uint32_t definition, const struct WfFnParamRes* pr, uint32_t vm_list);
 static bool wf_opt_capture_fn_cold(
-    WfEngine* eng, uint32_t decl_start, uint32_t name_id, uint32_t wf_ret_ty, uint32_t wf_fn_flags,
+    WfEngine* eng, const WfParamNotes* extras, uint32_t name_id, uint32_t wf_ret_ty, uint32_t wf_fn_flags,
     const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
     bool is_weak, uint32_t decl_flags, bool keep_fn, uint32_t body_start, uint32_t body_end,
-    bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len,
+    bool is_deferred_inline, uint16_t lazy_proto,
     bool c99_inline_only, bool kr_definition, WfParamMask kr_promoted_mask);
 #endif
 
@@ -5071,6 +5144,12 @@ static inline void wf_note_noreturn(WfEngine* eng, uint32_t p, uint8_t depth)
 {
     const WfTile* const tile = eng->tile;
     eng->decl_link_attrs |= tile->paren_depth[p] == depth && tile->brace_depth[p] == 0u ? BUSTER_WF_LINK_NORETURN : 0u;
+#if BUSTER_WF_OPT
+    if (wf_opt_should_capture(eng) && (eng->decl_link_attrs & BUSTER_WF_LINK_NORETURN) != 0u)
+    {
+        eng->decl_attr.flags |= BUSTER_WF_DECL_NORETURN;
+    }
+#endif
 }
 
 // Clears the per-declaration attribute fields of #5572 (see decl_link_attrs).
@@ -5169,6 +5248,9 @@ struct WfLazyProto
     uint32_t tok_len;
     uint32_t ret_type;
     uint32_t name_id;
+#if BUSTER_WF_OPT
+    uint32_t definition; // 1 + the captured definition whose parameters these are, or 0
+#endif
 };
 
 typedef struct WfRawBytes WfRawBytes;

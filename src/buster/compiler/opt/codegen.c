@@ -61,8 +61,6 @@ struct WfOptCodegen
     uint32_t refused;
     const char* why;
     char msg[128];
-    uint8_t* own_kind;      // the tile's own tokens, which the checks of a stored parameter list use
-    uint32_t* own_data;
     bool ready;
     bool no_memory;         // the unit's state couldn't be made, and isn't tried again for each function (#6396)
     bool lacks_memory;      // why the last function was refused
@@ -129,8 +127,6 @@ static void wf_opt_codegen_end(WfOptCodegen* cg)
     cg->refused = 0u;
     cg->why = NULL;
     cg->msg[0] = '\0';
-    cg->own_kind = NULL;
-    cg->own_data = NULL;
     cg->ready = false;
     cg->no_memory = false;
     cg->lacks_memory = false;
@@ -258,7 +254,7 @@ static void wf_opt_note_reference_cold(uint32_t id)
 }
 
 // Lowers FN as -O0 does, for the checks alone. The engine has failed, with a message, when the function is not valid.
-static void wf_opt_codegen_check(WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data)
+static void wf_opt_codegen_check(WfEngine* eng, const WfOptFnDesc* fn)
 {
     const WfOptMark mark = wf_opt_codegen_mark(eng, fn->name_id);
     const WfBind always = eng->binds[fn->name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT;
@@ -269,7 +265,7 @@ static void wf_opt_codegen_check(WfEngine* eng, const WfOptFnDesc* fn, uint8_t* 
     else
     {
         eng->opt->checking = true;
-        wf_opt_lower_base_cold(eng, fn, own_kind, own_data);
+        wf_opt_lower_base_cold(eng, fn);
         eng->opt->checking = false;
         eng->opt->b1_lacks = 0u;
     }
@@ -291,10 +287,10 @@ static bool wf_opt_codegen_is_left(const WfOptCodegen* cg, const WfOptFnDesc* fn
     return cg->ready && fn->name_id < cg->referred_cap && cg->referred[fn->name_id] == WF_OPT_REFERRED_TO;
 }
 
-static void wf_opt_codegen_check_left(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data)
+static void wf_opt_codegen_check_left(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn)
 {
     cg->referred[fn->name_id] = WF_OPT_REFERRED_CHECKED;
-    wf_opt_codegen_check(eng, fn, own_kind, own_data);
+    wf_opt_codegen_check(eng, fn);
 }
 
 // The meaning of function ID's name changes, which the optimizer's front end keeps with what a call needs.
@@ -672,8 +668,7 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
     }
     else
     {
-        const bool lazy = (fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u;
-        const bool is_static = lazy ? (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) == 0u : (fn->wf_fn_flags & 1u) != 0u;
+        const bool is_static = (fn->wf_fn_flags & 1u) != 0u;
         eng->text_used = start + bytes;
         eng->undo_count = 0u;
         eng->decl_is_weak = (fn->flags & BUSTER_WF_OPT_FN_WEAK) != 0u;
@@ -753,8 +748,6 @@ struct WfOptReader
 {
     WfOptCodegen* cg;
     WfEngine* eng;
-    uint8_t* own_kind;
-    uint32_t* own_data;
 };
 
 // B1 found an error in function FNS[AT], which goes into its caller FNS[AT - 1] and so on. -O0's copy of the reader reads it again and words
@@ -777,7 +770,7 @@ static void wf_opt_codegen_word_error(const WfOptReader* c, const uint32_t* fns,
         if (k < at || who != WF_B1_ERROR_STANDS)
         {
             (void)wf_opt_names_for(eng, fns[k]);
-            wf_opt_codegen_check(eng, &store[fns[k]], c->own_kind, c->own_data);
+            wf_opt_codegen_check(eng, &store[fns[k]]);
         }
     }
     if (!eng->failed && who != WF_B1_ERROR_ASKS)
@@ -803,9 +796,6 @@ static void wf_opt_codegen_read(void* data, const uint32_t* fns, uint32_t at)
     const uint32_t fi = fns[at];
     const WfOptFnDesc* const fn = &eng->opt->store.fns[fi];
     (void)wf_opt_names_for(eng, fi);
-    // B1 writes parameters into the tile, which may still be a body in the store.
-    eng->tile->kind = c->own_kind;
-    eng->tile->data = c->own_data;
     const WfOptMark mark = wf_opt_codegen_mark(eng, fn->name_id);
     const uint32_t funcs = cg->mod.func_count;
     if (mc->inl.fns != NULL && mc->inl.fns[fi].state == WF_INL_OPEN)
@@ -835,7 +825,7 @@ static void wf_opt_codegen_read(void* data, const uint32_t* fns, uint32_t at)
     {
         // B1 stopped where it can't go on, or stepped over tokens. Compiling the function with -O0's copy isn't enough: that expands calls of
         // always_inline functions, whose arguments it doesn't check, and leaves out a function that has no code but in its callers.
-        wf_opt_codegen_check(eng, fn, c->own_kind, c->own_data);
+        wf_opt_codegen_check(eng, fn);
         invalid = eng->failed;
         eng->b1_error = WF_B1_ERROR_STANDS; // that copy has found it, and only the callers are left to ask
     }
@@ -843,8 +833,6 @@ static void wf_opt_codegen_read(void* data, const uint32_t* fns, uint32_t at)
     {
         wf_opt_codegen_word_error(c, fns, at);
     }
-    eng->tile->kind = c->own_kind;
-    eng->tile->data = c->own_data;
     // An early read for the inliner found the function's own static label
     // table. Its body cannot go into a caller (WF_INL_OWN_DATA). Read it in
     // order so even a failure in K-Enc can give back the last module entries.
@@ -879,7 +867,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
     uint32_t built = lowered ? cg->mc.inl.fns[fi].func : UINT32_MAX;
     if (!lowered)
     {
-        WfOptReader reader = { cg, eng, cg->own_kind, cg->own_data };
+        WfOptReader reader = { cg, eng };
         wf_opt_codegen_read(&reader, &fi, 0u);
         built = !eng->failed && cg->mod.func_count == funcs + 1u ? funcs : UINT32_MAX;
     }
@@ -1020,7 +1008,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
 
 // Checks FN, which the capture store holds, and with the inliner lowers it, behind the functions that may go into it. The unit's state is made
 // on first use. *WHY is the reason of a refusal, and stays NULL for -O0 itself.
-static bool wf_opt_codegen_prepare(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data, const char** why)
+static bool wf_opt_codegen_prepare(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, const char** why)
 {
     bool ok = eng->opt->cfg.opt_level != WF_OPT_O0;
     if (ok && !cg->ready && !cg->no_memory && !wf_opt_codegen_begin(cg, eng))
@@ -1037,11 +1025,9 @@ static bool wf_opt_codegen_prepare(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc*
     if (ok)
     {
         const uint32_t fi = (uint32_t)(fn - eng->opt->store.fns);
-        cg->own_kind = own_kind;
-        cg->own_data = own_data;
         if (cg->mc.inl.fns != NULL)
         {
-            WfOptReader reader = { cg, eng, own_kind, own_data };
+            WfOptReader reader = { cg, eng };
             wf_inl_prepare(&cg->mc, fi, wf_opt_codegen_read, &reader);
         }
         ok = !eng->failed;
@@ -1050,16 +1036,16 @@ static bool wf_opt_codegen_prepare(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc*
 }
 
 // Compiles FN. *WHY as above.
-static bool wf_opt_codegen_try(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data, const char** why)
+static bool wf_opt_codegen_try(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, const char** why)
 {
-    bool ok = wf_opt_codegen_prepare(cg, eng, fn, own_kind, own_data, why);
+    bool ok = wf_opt_codegen_prepare(cg, eng, fn, why);
     if (ok)
     {
         ok = wf_opt_codegen_fn(cg, eng, (uint32_t)(fn - eng->opt->store.fns));
         if (BUSTER_UNLIKELY(!ok && !eng->failed && eng->opt->cfg.opt_strict))
         {
             // -O0's copy has an error for some limits that stop the code generation, such as a frame's size.
-            wf_opt_codegen_check(eng, fn, own_kind, own_data);
+            wf_opt_codegen_check(eng, fn);
         }
         *why = eng->failed ? NULL : cg->why;
     }
@@ -1074,11 +1060,11 @@ static bool wf_opt_codegen_lacked_memory(const WfOptCodegen* cg)
 
 // Whether the code of FN, a static function that nothing in the object refers to yet, can wait until something does, because its calls take its
 // body. It has been checked by then, here in its place in the file.
-static bool wf_opt_codegen_waits(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data)
+static bool wf_opt_codegen_waits(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn)
 {
     const WfOptCfg* const cfg = &eng->opt->cfg;
     const char* why = NULL;
     bool waits = (!cfg->no_inline || eng->opt->store.always_inline) && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u && wf_opt_check_fallback_compat(cfg, &why) &&
-                 wf_opt_codegen_prepare(cg, eng, fn, own_kind, own_data, &why) && cg->mc.inl.fns != NULL;
+                 wf_opt_codegen_prepare(cg, eng, fn, &why) && cg->mc.inl.fns != NULL;
     return waits && cg->mc.inl.fns[fn - eng->opt->store.fns].state == WF_INL_TAKEN;
 }

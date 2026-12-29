@@ -3451,6 +3451,13 @@ static uint32_t wf_attr_aligned_cold(WfEngine* eng, uint32_t q, uint32_t limit, 
     }
     if (want != 0u)
     {
+#if BUSTER_WF_OPT
+        if (wf_opt_should_capture(eng) && want > eng->decl_attr.align)
+        {
+            eng->decl_attr.align = want;
+            eng->decl_attr.flags |= BUSTER_WF_DECL_ALIGNED;
+        }
+#endif
         if (want > eng->decl_req_align)
         {
             eng->decl_req_align = want;
@@ -3646,6 +3653,77 @@ static inline uint32_t wf_attr_kind(const uint8_t* name, uint32_t len)
     }
     return kind;
 }
+
+#if BUSTER_WF_OPT
+// Attributes with no effect on the base emitter. The frontend calls this at the
+// attribute list's own depth, never for a name inside another item's arguments.
+static void wf_decl_advisory_cold(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t next, uint32_t limit)
+{
+    WfDeclAttr* const attr = &eng->decl_attr;
+    if (len >= 4u && name[0] == '_' && name[1] == '_' && name[len - 2u] == '_' && name[len - 1u] == '_')
+    {
+        name += 2u;
+        len -= 4u;
+    }
+    if (wf_attr_is(name, len, "pure"))
+    {
+        attr->flags |= BUSTER_WF_DECL_PURE;
+    }
+    else if (wf_attr_is(name, len, "cold"))
+    {
+        attr->flags |= BUSTER_WF_DECL_COLD;
+    }
+    else if (wf_attr_is(name, len, "hot"))
+    {
+        attr->flags |= BUSTER_WF_DECL_HOT;
+    }
+    else if (wf_attr_is(name, len, "const"))
+    {
+        attr->flags |= BUSTER_WF_DECL_CONST;
+    }
+    else if (wf_attr_is(name, len, "noinline") || wf_attr_is(name, len, "noipa") || wf_attr_is(name, len, "optnone"))
+    {
+        attr->flags |= BUSTER_WF_DECL_NOINLINE;
+    }
+    else if (wf_attr_is(name, len, "may_alias"))
+    {
+        attr->flags |= BUSTER_WF_DECL_MAY_ALIAS;
+    }
+    else if (wf_attr_is(name, len, "returns_twice"))
+    {
+        attr->flags |= BUSTER_WF_DECL_RETURNS_TWICE;
+    }
+    else if (wf_attr_is(name, len, "target"))
+    {
+        attr->flags |= BUSTER_WF_DECL_TARGET;
+        if (next + 1u < limit && eng->tile->kind[next] == WF_TOK_LPAREN && eng->tile->kind[next + 1u] == WF_TOK_STR)
+        {
+            attr->target_id = wf_attr_str_arg_cold(eng, next + 1u, limit);
+        }
+    }
+}
+
+static void wf_decl_applied_attr(WfEngine* eng, uint32_t kind)
+{
+    static const uint32_t flags[WF_ATTR_WEAKREF + 1u] = {
+        [WF_ATTR_ALIGNED] = BUSTER_WF_DECL_ALIGNED,
+        [WF_ATTR_ALWAYS_INLINE] = BUSTER_WF_DECL_ALWAYS_INLINE | BUSTER_WF_DECL_INLINE,
+        [WF_ATTR_CONSTRUCTOR] = BUSTER_WF_DECL_CONSTRUCTOR | BUSTER_WF_DECL_USED,
+        [WF_ATTR_DESTRUCTOR] = BUSTER_WF_DECL_DESTRUCTOR | BUSTER_WF_DECL_USED,
+        [WF_ATTR_GNU_INLINE] = BUSTER_WF_DECL_GNU_INLINE,
+        [WF_ATTR_PACKED] = BUSTER_WF_DECL_PACKED,
+        [WF_ATTR_SECTION] = BUSTER_WF_DECL_SECTION,
+        [WF_ATTR_USED] = BUSTER_WF_DECL_USED,
+        [WF_ATTR_WEAK] = BUSTER_WF_DECL_WEAK,
+    };
+    WfDeclAttr* const attr = &eng->decl_attr;
+    attr->flags |= flags[kind];
+    if (kind == WF_ATTR_SECTION && eng->decl_section_id != 0u)
+    {
+        attr->section_id = eng->decl_section_id;
+    }
+}
+#endif
 
 // Whether the identifier `id` is the attribute name `packed` or `__packed__`.
 BUSTER_WF_PRESERVE_COLD
@@ -3906,8 +3984,27 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                                     args_end = wf_find_rparen_depth(tile->rparen_mask, pdepths, args, p, pdepths[q + 1u]);
                                 }
                                 wf_apply_attr_item_cold(eng, kind, name, len, args, args_end, out_align);
+#if BUSTER_WF_OPT
+                                if (wf_opt_should_capture(eng))
+                                {
+                                    wf_decl_applied_attr(eng, kind);
+                                }
+#endif
                             }
+#if BUSTER_WF_OPT
+                            else if (pdepths[q] == item_pd && wf_opt_should_capture(eng))
+                            {
+                                wf_decl_advisory_cold(eng, name, len, q + 1u, p);
+                            }
+#endif
                         }
+#if BUSTER_WF_OPT
+                        else if ((kinds[q] == WF_TOK_KW_CONST || kinds[q] == WF_TOK_KW_NORETURN) &&
+                                 pdepths[q] == item_pd && wf_opt_should_capture(eng))
+                        {
+                            eng->decl_attr.flags |= kinds[q] == WF_TOK_KW_CONST ? BUSTER_WF_DECL_CONST : BUSTER_WF_DECL_NORETURN;
+                        }
+#endif
                     }
                 }
                 if (k == WF_TOK_KW_ALIGNAS && inner_s < p)
@@ -3927,6 +4024,13 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                         want = wf_req_align_expr_cold(eng, inner_s, p, &ap);
                     }
                     eng->last_type_code = saved_code;
+#if BUSTER_WF_OPT
+                    if (wf_opt_should_capture(eng) && want > eng->decl_attr.align)
+                    {
+                        eng->decl_attr.align = want;
+                        eng->decl_attr.flags |= BUSTER_WF_DECL_ALIGNED;
+                    }
+#endif
                     if (want > eng->decl_req_align)
                     {
                         eng->decl_req_align = want;

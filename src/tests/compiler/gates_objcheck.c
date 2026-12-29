@@ -968,6 +968,134 @@ static bool wf_oc_same(const WfOptPool* pool)
     return ok;
 }
 
+// Compare uses of an early prototype in a held-back body, and the same underlying
+// volatile type through both branches of a typedef chain. A fixed depth of 64
+// for looking up declarations would lose the qualifier in the longer chains.
+static bool wf_oc_declaration_unit(const char* path, uint32_t i, uint32_t depth)
+{
+    FILE* const file = fopen(path, "w");
+    bool ok = file != NULL;
+    if (ok)
+    {
+        if (depth == 0u)
+        {
+            static const char* const attrs[] = {
+                "",
+                " __attribute__((const))",
+                " __attribute__((returns_twice))",
+                " __attribute__((noreturn))",
+            };
+            const uint32_t attr = i / 3u;
+            const char* const ret = attr == 3u ? "void" : "int";
+            fprintf(file, "extern %s f4(void)%s;\n", ret, attrs[attr]);
+            if (i % 3u == 2u)
+            {
+                fprintf(file, "extern %s f4(void);\n", ret);
+            }
+            else
+            {
+                fputs(i % 3u == 0u ? "extern int a1, w17;\n" : "struct Q { int a; };\n", file);
+            }
+            fprintf(file, "static inline int u(int x) { %s }\nint (*k)(int) = u;\n", attr == 3u ? "f4();" : "return f4();");
+        }
+        else
+        {
+            fputs("typedef volatile int T0;\n", file);
+            for (uint32_t j = 0u; j < depth; j += 1u)
+            {
+                fprintf(file, "typedef T%u T%u;\n", j, j + 1u);
+            }
+            fprintf(file, "int g(T%u* p) { (void)*p; return *p - *p; }\n", depth);
+            fprintf(file, "typedef T%u *Ptr;\ntypedef int (*Read)(Ptr, T%u *);\n", depth, depth);
+            fputs("extern int read_pair(Ptr, T0 *);\nRead callback = read_pair;\n"
+                  "int use(Ptr p) { return callback(p, p) + *p; }\n", file);
+        }
+        ok = !ferror(file);
+        ok = fclose(file) == 0 && ok;
+    }
+    return ok;
+}
+
+// Keep these comparisons separate from the corpora. Each batch has the same units in
+// the same order. Only the tile target or the driver changes.
+static bool wf_oc_declaration_control(const WfOptPool* pool, bool parent)
+{
+    static const uint32_t depths[] = {
+        1u,
+        63u,
+        64u,
+        65u,
+        85u,
+        300u,
+    };
+    static const char* const redeclarations[] = {
+        "extern double a;\nextern __typeof__(a) b;\nextern __typeof__(b) a;\n"
+        "static inline double diff(void) { return b - a; }\ndouble (*fn)(void) = diff;\n",
+        "extern volatile int *a;\nextern __typeof__(a) b;\nextern __typeof__(b) a;\n"
+        "int f(void) { (void)*a; (void)*b; return *b - *b; }\n",
+        "extern volatile int *b;\nextern __typeof__(b) a;\nextern __typeof__(a) b;\n"
+        "int f(void) { (void)*a; (void)*b; return *a - *a; }\n",
+    };
+    enum
+    {
+        prototypes = 12,
+        redeclaration = prototypes + sizeof(depths) / sizeof(depths[0]),
+        units = redeclaration + sizeof(redeclarations) / sizeof(redeclarations[0]),
+    };
+    char* av[units + 7u] = {
+        (char*)pool->cfg->wf_opt_cc_bin,
+        "-w",
+        "-c",
+        "-O2",
+        "--tile-target",
+        "0",
+    };
+    bool ok = true;
+    for (uint32_t i = 0u; i < units; i += 1u)
+    {
+        av[6u + i] = wf_corpora_text("%s/decl%u.c", pool->dir, i);
+        if (i >= redeclaration)
+        {
+            ok = ok && wf_oc_write(av[6u + i], redeclarations[i - redeclaration]);
+        }
+        else
+        {
+            ok = ok && wf_oc_declaration_unit(av[6u + i], i, i < prototypes ? 0u : depths[i - prototypes]);
+        }
+    }
+    for (uint32_t run = 0u; ok && run < (parent ? 3u : 2u); run += 1u)
+    {
+        char dir[PATH_MAX + 32], log[PATH_MAX + 64];
+        snprintf(dir, sizeof(dir), "%s/decl%u", pool->dir, run);
+        snprintf(log, sizeof(log), "%s/compile.log", dir);
+        av[0] = (char*)(run == 2u ? pool->cfg->parent_opt_bin : pool->cfg->wf_opt_cc_bin);
+        av[5] = run == 1u ? "64" : "0";
+        ok = wf_mkdir_p(dir) && wf_run_proc(av, dir, NULL, log, log, NULL, 0u, 60u) == 0;
+        if (!ok)
+        {
+            wf_print_file_tail(log, 1024u);
+        }
+        for (uint32_t i = 0u; ok && run != 0u && i < units; i += 1u)
+        {
+            char first[PATH_MAX + 64], next[PATH_MAX + 64];
+            snprintf(first, sizeof(first), "%s/decl0/decl%u.o", pool->dir, i);
+            snprintf(next, sizeof(next), "%s/decl%u.o", dir, i);
+            ok = wf_files_equal(first, next);
+            if (!ok)
+            {
+                fprintf(stderr, "[objcheck] FAIL: %s and %s differ\n", first, next);
+            }
+        }
+    }
+    for (uint32_t i = 0u; i < units; i += 1u)
+    {
+        free(av[6u + i]);
+    }
+    printf("  [objcheck] declarations at -O2, %u units, default and 64-token tiles%s %s\n", (unsigned)units,
+           parent ? " and the other revision" : "", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
 static bool wf_gate_objcheck(const WfGateCfg* cfg)
 {
     WfOptPool pool;
@@ -993,7 +1121,7 @@ static bool wf_gate_objcheck(const WfGateCfg* cfg)
     pool.count = ok ? wf_oc_split(parent) : 0u;
     ok = ok && wf_opt_pool_run(&pool, wf_oc_compile);
     // The checks below read each side's records beside its objects, so the comparison comes first and leaves all as it was.
-    ok = ok && (!parent || wf_oc_same(&pool));
+    ok = ok && wf_oc_declaration_control(&pool, parent) && (!parent || wf_oc_same(&pool));
     if (ok)
     {
         const char* const producers[BUSTER_WF_OC_MODES] = { cfg->wf_cc_bin, cfg->wf_opt_cc_bin, clang };

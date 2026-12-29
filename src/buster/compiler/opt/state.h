@@ -3,7 +3,7 @@
 // Wavefront optimizing path seam (#5520, #5522 Opt-1):
 //   - Zero -O0 overhead: compiled ONLY when BUSTER_WF_OPT == 1 (buster-opt / wf_opt_test).
 //   - WfOptUnitStore: #5304-generalized persistent packed function body & binding capture across tile reuse.
-//   - WfOptType / WfOptFnSig / WfOptDeclAttr / WfOptStructMeta / WfOptFieldMeta: opt-only C17 semantic side tables.
+//   - WfOptType / WfOptFnSig / WfOptStructMeta / WfOptFieldMeta: opt-only C17 semantic side tables.
 //   - WfOptCfg & Fallback Compatibility Contract: CLI flags, Clang 23.1.4 predefines, strict/incompatible refusal.
 #pragma once
 
@@ -68,7 +68,7 @@ struct WfOptCfg
     bool capture_stats;
     bool force_capture;
     bool capture_only;
-    bool eager_decls; // --opt-eager-decls: disable lazy file-scope declaration deferral (parity testing)
+    bool eager_decls; // --opt-eager-decls asks for resolved types before the first use
     uint32_t bisect_lo;
     uint32_t bisect_hi;
     uint64_t isa_on;
@@ -146,6 +146,16 @@ enum WfOptTypeKind
 
 typedef uint32_t WfOptTypeId;
 
+typedef struct WfOptTypeStep WfOptTypeStep;
+struct WfOptTypeStep
+{
+    uint32_t number;
+    uint32_t align;
+    uint8_t kind;
+    uint8_t quals;
+    uint8_t flags;
+};
+
 typedef struct WfOptType WfOptType;
 struct WfOptType
 {
@@ -166,45 +176,24 @@ typedef struct WfOptFnSig WfOptFnSig;
 struct WfOptFnSig
 {
     WfOptTypeId ret_ty;
-    uint32_t param_off;
+    uint32_t source; // wf_bind_fn_sig, or a callback descriptor's signature. Its words stay in the frontend.
     uint16_t nparams;
     uint8_t is_variadic;
     uint8_t is_kr;
-    uint32_t pad0;
+    uint32_t param_quals; // 1 + index of the last qualified parameter or result of this spelling, if any
 };
 
-#define BUSTER_WF_OPT_ATTR_STATIC (UINT32_C(1) << 0)
-#define BUSTER_WF_OPT_ATTR_EXTERN (UINT32_C(1) << 1)
-#define BUSTER_WF_OPT_ATTR_INLINE (UINT32_C(1) << 2)
-#define BUSTER_WF_OPT_ATTR_GNU_INLINE (UINT32_C(1) << 3)
-#define BUSTER_WF_OPT_ATTR_ALWAYS_INLINE (UINT32_C(1) << 4)
-#define BUSTER_WF_OPT_ATTR_NOINLINE (UINT32_C(1) << 5)
-#define BUSTER_WF_OPT_ATTR_NORETURN (UINT32_C(1) << 6)
-#define BUSTER_WF_OPT_ATTR_RETURNS_TWICE (UINT32_C(1) << 7)
-#define BUSTER_WF_OPT_ATTR_PURE (UINT32_C(1) << 8)
-#define BUSTER_WF_OPT_ATTR_CONST (UINT32_C(1) << 9)
-#define BUSTER_WF_OPT_ATTR_COLD (UINT32_C(1) << 10)
-#define BUSTER_WF_OPT_ATTR_HOT (UINT32_C(1) << 11)
-#define BUSTER_WF_OPT_ATTR_MAY_ALIAS (UINT32_C(1) << 12)
-#define BUSTER_WF_OPT_ATTR_PACKED (UINT32_C(1) << 13)
-#define BUSTER_WF_OPT_ATTR_USED (UINT32_C(1) << 14)
-#define BUSTER_WF_OPT_ATTR_WEAK (UINT32_C(1) << 15)
-#define BUSTER_WF_OPT_ATTR_CONSTRUCTOR (UINT32_C(1) << 16)
-#define BUSTER_WF_OPT_ATTR_DESTRUCTOR (UINT32_C(1) << 17)
-#define BUSTER_WF_OPT_ATTR_ALIGNED (UINT32_C(1) << 18)
-#define BUSTER_WF_OPT_ATTR_SECTION (UINT32_C(1) << 19)
-#define BUSTER_WF_OPT_ATTR_TARGET (UINT32_C(1) << 20)
-#define BUSTER_WF_OPT_ATTR_TLS (UINT32_C(1) << 21)
-
-typedef struct WfOptDeclAttr WfOptDeclAttr;
-struct WfOptDeclAttr
+// A callback's top-level parameter and result qualifiers are absent from its C signature.
+// The descriptor distinguishes a callback from another one it returns.
+#define BUSTER_WF_OPT_RESULT_QUAL UINT8_MAX
+_Static_assert(BUSTER_WF_MAX_PARAMS <= BUSTER_WF_OPT_RESULT_QUAL, "a result has its own qualifier slot");
+typedef struct WfOptParamQual WfOptParamQual;
+struct WfOptParamQual
 {
-    uint32_t flags;
-    uint32_t align;
-    uint32_t section_off;
-    uint32_t target_off;
-    uint16_t section_len;
-    uint16_t target_len;
+    uint32_t previous;
+    uint16_t descriptor;
+    uint8_t parameter;
+    uint8_t quals;
 };
 
 typedef struct WfOptFieldMeta WfOptFieldMeta;
@@ -213,7 +202,8 @@ struct WfOptFieldMeta
     WfOptTypeId opt_ty;
     uint32_t attr_flags;
     uint32_t align;
-    uint32_t pad0;
+    uint32_t param_quals;
+    uint32_t alias_word;
 };
 
 typedef struct WfOptStructMeta WfOptStructMeta;
@@ -223,11 +213,11 @@ struct WfOptStructMeta
     uint32_t tbaa_class;
     WfOptTypeId opt_ty;
     uint32_t attr_flags;
-    uint16_t align;
+    uint32_t align;
     uint8_t is_union;
     uint8_t is_packed;
     uint8_t fields_captured;
-    uint8_t pad0[3];
+    bool qualified_fields;
 };
 
 typedef struct WfOptIdentMeta WfOptIdentMeta;
@@ -237,19 +227,6 @@ struct WfOptIdentMeta
     uint32_t attr_idx;
     uint32_t attr_flags;
     uint32_t latest_name_log; // 1 + the last entry of WfOptUnitStore.name_log for it, or 0
-};
-
-#define BUSTER_WF_OPT_DECL_IN_TILE UINT32_C(0x80000000)
-#define BUSTER_WF_OPT_MAX_PENDING_DECLS 131072u
-
-// Deferred file-scope declaration for the optimizer (#6546): parsed only if its name is used.
-typedef struct WfOptPendingDecl WfOptPendingDecl;
-struct WfOptPendingDecl
-{
-    uint32_t tok_off; // bit 31 (BUSTER_WF_OPT_DECL_IN_TILE): offset in main_tile->kind_buf0/data_buf0; else store.tok_kind/data
-    uint32_t tok_len;
-    uint32_t prev; // 1-based earlier pending decl for the same ident_id, or 0
-    uint32_t ident_id;
 };
 
 // ---------------------------------------------------------------------------
@@ -267,6 +244,8 @@ struct WfOptNameLog
     uint32_t tag;
     uint16_t ex;
     uint16_t proto;
+    uint32_t attr_idx;   // the declarator's callback qualifiers, alias layer and alignment
+    uint32_t attr_flags; // the type attributes alone change with the binding
     uint32_t before; // 1 + the name's entry before this one, or 0
     uint32_t under;  // in the list of WfOptUnitStore.name_own, 1 + the next one or BUSTER_WF_OPT_NAMES_END. Else 0
 };
@@ -313,10 +292,9 @@ struct WfOptFnDesc
     uint32_t line_span_off;
     uint32_t line_span_count;
     uint32_t param_off;
+    uint32_t param_notes; // 1 + the first WfParamNote, if any parameters need one
     uint32_t nparams;
     uint32_t wf_ret_ty;
-    WfOptTypeId opt_ret_ty;
-    WfOptTypeId fn_opt_ty;
     uint32_t wf_fn_flags;
     uint32_t attr_flags;
     uint32_t attr_idx;
@@ -327,7 +305,8 @@ struct WfOptFnDesc
     uint8_t pragma_pack;
     uint8_t fp_contract;
     uint8_t fenv_access;
-    uint8_t pad0[3];
+    bool kr_prototype; // this identifier-list definition kept a prototype already in scope
+    uint16_t lazy_proto; // frontend list, 0 for parameters known at capture
     WfParamMask kr_promoted_mask; // WfFnJob's (#5882)
 };
 
@@ -359,7 +338,6 @@ struct WfOptCaptureStats
 #define BUSTER_WF_OPT_MAX_FN_SIGS 32768u
 #define BUSTER_WF_OPT_MAX_SIG_PARAMS 131072u
 #define BUSTER_WF_OPT_MAX_ATTRS 65536u
-#define BUSTER_WF_OPT_MAX_STR_POOL (UINT32_C(1) << 20)
 #define BUSTER_WF_OPT_TOK_CAP_DEFAULT 4194304u
 #define BUSTER_WF_OPT_TYPE_HASH_INIT 4096u
 #define BUSTER_WF_OPT_TYPE_HASH_CAP 262144u
@@ -392,7 +370,7 @@ struct WfOptUnitStore
 
     uint32_t* param_ids;
     uint32_t* param_wf_tys;
-    WfOptTypeId* param_opt_tys;
+    uint32_t param_notes_used;
     uint32_t param_used;
     uint32_t param_cap;
 
@@ -438,6 +416,7 @@ struct WfOptCtx
 
     // Canonical deduplicated C17 type interner + side tables (Opt-1.3)
     WfOptType* types;
+    WfOptTypeStep* type_steps; // scratch for projecting one chain of derived types
     uint32_t type_count;
     uint32_t type_cap;
     uint32_t* type_hash;
@@ -447,28 +426,14 @@ struct WfOptCtx
     WfOptFnSig* fn_sigs;
     uint32_t fn_sig_count;
     uint32_t fn_sig_cap;
-    WfOptTypeId* fn_sig_params;
-    uint32_t fn_sig_param_used;
-    uint32_t fn_sig_param_cap;
+    WfOptParamQual* param_quals;
+    uint32_t param_quals_used;
 
-    WfOptDeclAttr* attrs;
     uint32_t attr_count;
     uint32_t attr_cap;
 
-    char* str_pool;
-    uint32_t str_used;
-    uint32_t str_cap;
-
     WfOptIdentMeta* ident_meta;
     uint32_t ident_meta_cap;
-
-    // Lazy file-scope declaration index (#6546): 1-based newest pending decl per ident_id, or 0.
-    // Only active on single-tile units (zero-copy in main_tile); pending_decl_active gates all lookups.
-    uint32_t* pending_decl_head;
-    WfOptPendingDecl* pending_decls;
-    uint32_t pending_decl_count;
-    uint32_t pending_decl_active;
-    uint32_t pending_decl_cap;
 
     WfOptStructMeta* struct_meta;
     uint32_t* struct_from; // of a struct that a stored function may know without its body: the first function behind the body. Else 0
@@ -495,12 +460,8 @@ struct WfOptCtx
 
     // Cached identifier ID for C17 `_Atomic` (not in -O0 wf_keywords[] -> zero -O0 impact).
     uint32_t id_atomic;
-    uint32_t cur_decl_start;
-    uint32_t next_enum_id;
-    uint32_t next_tbaa_record;
     uint8_t cur_fp_contract;
     uint8_t cur_fenv_access;
-    bool materializing_decl;
     bool initialized;
     bool capture_active;
     bool unit_finished;

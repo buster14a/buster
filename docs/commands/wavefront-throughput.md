@@ -255,8 +255,8 @@ most of what they declare is never used. But they spell few phrases: musl's 1,33
 - **What it reads:** the first declaration of a name when it is a prototype, a `typedef` of a type name or keywords with
   pointers, an `extern` object or one-dimensional array, or a `static inline` function with parameters, whose body is
   kept back. `wf_lower_tile` reads everything else, from the declaration's first token: definitions, struct bodies, a
-  second declaration of a name, lists of declarators, `__asm__` names. It also reads everything under the trace census
-  and for the optimizing path, which note each declaration there.
+  second declaration of a name, lists of declarators, `__asm__` names. It also reads every declaration under the
+  trace census. The optimizer uses the subset [described below](#optimizer-capture-uses-the-frontends-declarations-6546).
 - **The phrase** (`WfPhraseMemo`, `wf_fs_phrase`) is the kinds of the up to eight tokens to the first `(` or the `;`,
   `extern const char * f (`, and what is bound to the first name from there on. That is the type's name, or behind
   keywords the declared name itself, which is then new. The memo's result depends on nothing else, so it holds in
@@ -286,6 +286,50 @@ most of what they declare is never used. But they spell few phrases: musl's 1,33
   ways, since the trace census sends every declaration to `wf_lower_tile`, and compares each name's binding, type
   extras, symbol and waiting parameters; `wf_test_attr_memo_renumbered` has a warm reset that gives a remembered list's
   identifiers to other names. A new form of declaration belongs in the first one's text.
+
+## Optimizer capture uses the frontend's declarations (#6546)
+
+At `-O1` and above, the frontend owns the declaration grammar. A header can declare thousands of functions whose
+only use in the translation unit is type checking. Capture keeps the frontend's binding, signature number or field
+number. It stores a definition's body, parameter words and type codes across tile reuse. It keeps no second copy
+of a header for the optimizer to parse.
+
+- Before the first body, `wf_fs_phrase_run` can bind a plain first prototype. It leaves declarations with attributes,
+  a result spelled with a typedef, `_Noreturn` and definitions to `wf_lower_tile`. After a body, the name journal
+  must see later declarations. A deferred prototype uses the frontend's persistent storage because B1 reuses the tile.
+- When a function uses a global, `wf_opt_ident_type` looks up the binding visible at that definition. If the
+  frontend deferred a prototype, it resolves that prototype once. The cache travels with the binding through
+  `wf_opt_swap_name_cold`. Zero means that this version has no optimizer type yet. A direct call through the fast
+  cache can use the frontend's signature and request only its result.
+- `wf_opt_project_decl` maps an unqualified scalar by rank and signedness. For other types it follows one chain of
+  targets, array elements or function results, retaining qualifiers at their own level. It stops at a record's
+  identity. Reading a pointer to an incomplete record leaves the body deferred. `wf_opt_field_type` uses the
+  physical member index on first use. Splitting a record passed by value reads the frontend's field qualifiers
+  even if no member has been requested yet. A record with atomic layout uses the same members as the original.
+  Members projected from anonymous aggregates keep the universal alias class and their volatile qualifiers.
+  Call conversion can read a single parameter from the frontend's signature.
+- The frontend records the few facts the adjusted type omits. These include the bound of a `static` array
+  parameter, the top-level qualifiers of callback results and parameters and the type a `may_alias` typedef
+  names. The declarator owns these facts, since two spellings can share a C signature.
+  The qualifiers in array brackets go onto the adjusted pointer. Each comma starts again with the common
+  specifiers. Function attributes from earlier declarations accumulate.
+- For a deferred inline, the first reader of the parameter list can be a caller, the body builder or the
+  fallback. The frontend stores its result in the captured definition for all three. An earlier complete
+  prototype can already supply the call signature. In that case the body still needs its own parameter names
+  and qualifiers. B1 keeps its conservative aliasing for deferred parameters.
+- `wf_opt_test --opt1` checks the number of signatures before and after the first request, untouched neighbours,
+  declarations on either side of a definition, long shared typedef chains across tiles, and callback and array
+  adjustment up to 128 parameters. Independent checks follow 300 levels of pointers, arrays and function
+  results. Projection uses room in the optimizer's existing mapping, bounded by the type table. It touches
+  pages as needed. The optimizer hooks and additional state are compiled out of `buster-cc`.
+- The test switch `buster-opt --opt-eager-decls` requests every resolved name and field at the end of capture.
+  The frontend's deferred prototype lists retain their usual first reader. The self check compares `-O2`
+  objects with and without the switch on eight regressions and 64 generated units.
+- `wf_gates --only objcheck` compares the `-O2` objects of 21 generated units with default and 64-token tiles.
+  An intervening declaration separates a prototype from its use in a held-back inline function. Two parameter
+  types share a chain of up to 300 typedefs. Three units declare `b` with the type of `a` and redeclare `a`
+  with the type of `b`, or vice versa, including volatile accesses. The frontend resolves them in order.
+  With `--parent-opt` these objects also have to match the other revision's.
 
 ## Batch preamble pool (#4961 M2.6c)
 

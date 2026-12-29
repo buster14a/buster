@@ -105,7 +105,6 @@ static WfDeferredInline wf_ai_captured_def(const WfEngine* eng, uint32_t i)
     const bool kept = (flags & (BUSTER_WF_OPT_FN_DEFERRED_INLINE | BUSTER_WF_OPT_FN_OLD_STYLE | BUSTER_WF_OPT_FN_WEAK)) == BUSTER_WF_OPT_FN_DEFERRED_INLINE;
     uint8_t inl = kept && (b & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u ? BUSTER_WF_INL_ALWAYS : 0u;
     inl |= (flags & BUSTER_WF_OPT_FN_VARIADIC) != 0u ? BUSTER_WF_INL_VARIADIC : 0u;
-    inl |= (flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u ? BUSTER_WF_INL_PARAMS_LAZY : 0u;
     inl |= (flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u && !wf_bind_fn_needs_extdef(b) ? BUSTER_WF_INL_C99_ONLY : 0u;
     return (WfDeferredInline){
         .name_id = fn->name_id,
@@ -430,6 +429,12 @@ static void wf_ai_read_names(WfEngine* eng, WfAlwaysInline* st, WfAlwaysInlineFn
 BUSTER_WF_AI_TEXT
 static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_idx)
 {
+#if BUSTER_WF_OPT
+    if (wf_opt_should_capture(eng))
+    {
+        wf_opt_require_params(eng, def_idx);
+    }
+#endif
     WfDeferredInline room;
     const WfDeferredInline* const d = wf_ai_def(eng, (const WfDeferredInline*)eng->inl_defs, def_idx, &room);
     const uint32_t index = st->fn_count++;
@@ -1169,6 +1174,10 @@ static WfExprOut wf_eval_always_inline_call_cold(
     }
     if (result.cc != 0u)
     {
+#if BUSTER_WF_OPT
+        // Reading the definition can have resolved the prototype even when expansion was refused.
+        bv = eng->binds[id];
+#endif
         if (ok && (st->fns[fi].flags & WF_AI_REFUSE) != 0u)
         {
             // Its other calls needn't come here.

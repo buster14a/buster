@@ -196,7 +196,7 @@ Today's files begin with `c_wavefront_opt_`, but for `compiler/opt/capture.c`.
 | `verify`, `interp` | Check the IR, and run it | `verify.c`, `interp.c` | `verify.{h,c}`, `interp.{h,c}` |
 | `recognize` | Finds loops for T1 and T3, and reports them | `t1.c`, `t3.c` | `recognize.h`, `recognize_t1.c`, `recognize_t3.c` |
 | `b2_verify`, `b2_interp` | Check what B2 made, and run it | `b2_verify.c`, `b2_interp.c` | `b2_verify.{h,c}`, `x86_64/b2_interp.{h,c}` |
-| `capture` | Keeps each function's tokens and names for B1 | `compiler/opt/capture.c` | `capture.{h,c}` |
+| `capture` | Keeps function bodies and names for B1 and maps the frontend's types on demand | `compiler/opt/capture.c` | `capture.{h,c}` |
 | `b1` | C to IR, and inlining | `b1_sink_hdr.h`, `b1_common.c`, `b1_vec.c`, `b1_c17.c`, `b1_sink.c`, `inline.c`, `ops.c` | `b1.{h,c}`, `b1_vec.c`, `b1_c17.c`, `b1_sink.c`, `b1_inline.c`, `b1_ops.c` |
 | `b2` | IR to machine operations in registers | `b2.h`, `b2_order.c`, `b2_score.c`, `b2_edge.c`, `b2_soa.c` | the same |
 | `enc` | Machine operations to bytes, 64 at a time | `enc.{h,c}` | the same, in `x86_64/` |
@@ -325,16 +325,17 @@ The other shared structures:
 | The optimizer begins and ends with the unit | `unit` | `capture`, `opt` | 5 |
 | The optimizer defines macros of its own, and a `#pragma STDC` goes into the captured tokens | `pp` | `capture` | 2 |
 | The optimizer reads a function after what follows it, and a structure whose body comes there isn't complete in it | `type` | `capture` | 1 |
-| A name can get another meaning after a function that uses it has been captured | `intern`, `lower` | `capture` | 6 |
-| `lower` captures each function's tokens, names and types as it reads them | `lower` | `opt_state`, `capture` | 47 |
-| The walk over expressions and statements is one text, and in `buster-opt` it also makes B1's functions | `lower` | `b1` | 55 |
+| A name can get another meaning after a function that uses it has been captured | `intern`, `lower` | `capture` | 8 |
+| `lower` retains resolved parameters and facts known before adjustment and during record layout | `lower` | `capture` | 8 |
+| `lower` captures each function's tokens, names and types as it reads them | `lower` | `opt_state`, `capture` | 41 |
+| The walk over expressions and statements is one text, and in `buster-opt` it also makes B1's functions | `lower` | `b1` | 54 |
 | The walk has a binary operator with both of its operands, and in `buster-opt` B1 makes the operation | `lower` | `b1` | 2 |
 | `-O0`'s lowering also runs for its checks alone, and B1 knows builtins that it doesn't | `lower` | `codegen` | 1 |
 | A call that doesn't return ends B1's block, and only the walk knows where its statement ends | `lower` | `b1` | 1 |
 | Code that can't run still names functions that are held back, whose errors count | `lower` | `codegen` | 1 |
 | C's and C++'s tokens are numbered in one list | `engine`, `pp` | `cxx_token` | 3 |
 | C++ has suffixes of literals, a prefix and a digraph that C doesn't have | `scan`, `pp`, `lex` | `cxx_token`, `cxx_text` | 6 |
-| C++'s keywords have the first numbers of all names, and long names have a table of their own | `intern`, `unit` | `cxx_words`, `cxx_text` | 6 |
+| C++'s keywords have the first numbers of all names, and long names have a table of their own | `intern`, `unit` | `cxx_words`, `cxx_text` | 3 |
 | The tape takes a tile's tokens in runs, each with its place in the text | `intern`, `pp`, `lex` | `cxx_state`, `cxx_text` | 14 |
 | Raw strings and digit separators are rewritten in the text, before C's stages read it | `pp`, `unit` | `cxx_text` | 5 |
 | C++'s conditions have words, numbers and queries of their own, and its macros and directories are clang's and libstdc++'s | `pp`, `unit` | `cxx_state`, `cxx_text` | 17 |
@@ -347,11 +348,11 @@ The other shared structures:
 | `engine` | opt_state 1 | | cxx_token 1, cxx_state 1 | |
 | `scan` | | | cxx_token 1 | cxx_text 2 |
 | `type` | | capture 1 | | |
-| `intern` | | capture 3 | cxx_words 1, cxx_state 1 | cxx_text 6 |
+| `intern` | | capture 3 | cxx_words 1, cxx_state 1 | cxx_text 4 |
 | `pp` | opt_state 2 | capture 2 | cxx_token 2, cxx_state 5 | cxx_text 21 |
 | `lex` | | | cxx_state 2 | cxx_text 5 |
-| `lower` | opt_isa 2, opt_state 12 | capture 40, b1 58, codegen 2 | | |
-| `unit` | opt_state 6 | capture 3, opt 2 | | cxx_text 4, cxx_tape 2 |
+| `lower` | opt_isa 2, opt_state 11 | capture 45, b1 57, codegen 2 | | |
+| `unit` | opt_state 6 | capture 3, opt 2 | | cxx_text 3, cxx_tape 2 |
 | `preamble` | opt_state 5 | | | |
 
 ## Mod 3: the base
