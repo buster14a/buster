@@ -2608,8 +2608,9 @@ static uint64_t wf_define_streak_batch(WfEngine* restrict eng, uint64_t pos0, ui
             }
             const __m512i v = _mm512_loadu_si512((const void*)(src + q));
             const uint64_t m_nl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
-            const uint64_t m_bs = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
-            if (BUSTER_UNLIKELY(!wf_newline_before_backslash(m_nl, m_bs)))
+            const __mmask64 m_bs = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
+            const __mmask64 m_cr = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r'));
+            if (BUSTER_UNLIKELY(!wf_newline_before_backslash(m_nl, (uint64_t)_kor_mask64(m_bs, m_cr))))
             {
                 streak_alive = false;
                 break;
