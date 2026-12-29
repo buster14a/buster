@@ -82,7 +82,7 @@ add that to `layer.tsv` in the pull request that adds the operation.
   10 moves of one lane with a mask, and 9 `vpermilps` with a vector of indices. The last one is AVX10.2's `vmovd` between vector registers.
   `eq_wide_gaps` has the list. The self-test counts them among all forms every time, and fails for any other that it can't test.
 
-The `equiv` gate runs all of this.
+`wf_gates --only kernels` runs all of this. The result is the same whichever version `wf_gates` builds, so the queue runs it once, on the item `t1`.
 
 ## How it works
 

@@ -2484,6 +2484,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->pragma_pack_sp = 0u;
     eng->pragma_visibility = STV_DEFAULT;
     eng->pragma_visibility_sp = 0u;
+    eng->pragma_fenv_access = 0u;
     eng->undo_count = 0u;
     eng->tag_undo_count = 0u;
     eng->list_names_kept = 0u;

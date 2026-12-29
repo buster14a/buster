@@ -2752,7 +2752,10 @@ static bool b2_run_float_conditions(bool quiet)
             };
             bool swap = false;
             const uint8_t cc = wf_b2_fcmp_to_x86_cc(p, &swap);
-            bool right = b2_cc_after_ucomisd(cc, swap ? b : a, swap ? a : b) == want[p] && wf_b2v_float_cc(p, swap) == cc;
+            bool swap_sig = false;
+            const uint8_t cc_sig = wf_b2_fcmp_to_x86_cc(p | BUSTER_WF_IR_FCMP_SIGNAL, &swap_sig);
+            bool right = b2_cc_after_ucomisd(cc, swap ? b : a, swap ? a : b) == want[p] && wf_b2v_float_cc(p, swap) == cc &&
+                         cc_sig == cc && swap_sig == swap && wf_b2v_float_cc(p | BUSTER_WF_IR_FCMP_SIGNAL, swap) == cc;
             for (uint32_t s = 0u; s < 2u; s += 1u)
             {
                 const uint8_t accepted = wf_b2v_float_cc(p, s != 0u);
@@ -2771,6 +2774,195 @@ static bool b2_run_float_conditions(bool quiet)
         printf("[SELF-TEST B2-SoA] PASS: %u floating-point predicates over %zu operand pairs, against ucomisd's flags\n",
                (uint32_t)WF_IR_FCMP_COUNT, sizeof(pairs) / sizeof(pairs[0]));
     }
+    return ok;
+}
+
+// Controls for FCMP -> COND_BR folding (#6796, #6581):
+// 0) quiet non-.fenv fcmp across a store folds into cond_br (ucomisd) and passes wf_b2_verify_match,
+// 1) .fenv signalling fcmp with no barrier stays unfolded (comisd, SIDE_EFFECT) and passes wf_b2_verify_match,
+// 2) .fenv signalling fcmp across a store stays unfolded (comisd) and passes, while a planted fold is rejected,
+// 3) .fenv quiet fcmp across a store stays unfolded (ucomisd) and passes wf_b2_verify_match.
+static bool b2_run_fcmp_barrier_controls(bool quiet)
+{
+    static const char ir[] =
+        "fn @quiet_bar(f64, f64, ptr) -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:f64 = param 0\n"
+        "  %1:f64 = param 1\n"
+        "  %2:ptr = param 2\n"
+        "  %3:i1 = fcmp olt %0, %1\n"
+        "  %4:i64 = iconst 7\n"
+        "  store %2, %4 align 8 alias 0\n"
+        "  cond_br %3, bb1, bb2\n"
+        "bb1:\n"
+        "  %5:i64 = iconst 1\n"
+        "  ret %5\n"
+        "bb2:\n"
+        "  %6:i64 = iconst 2\n"
+        "  ret %6\n"
+        "}\n"
+        "fn @sig_nobar(f64, f64) -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:f64 = param 0\n"
+        "  %1:f64 = param 1\n"
+        "  %2:i1 = fcmp.fenv solt %0, %1\n"
+        "  cond_br %2, bb1, bb2\n"
+        "bb1:\n"
+        "  %3:i64 = iconst 1\n"
+        "  ret %3\n"
+        "bb2:\n"
+        "  %4:i64 = iconst 2\n"
+        "  ret %4\n"
+        "}\n"
+        "fn @sig_bar(f64, f64, ptr) -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:f64 = param 0\n"
+        "  %1:f64 = param 1\n"
+        "  %2:ptr = param 2\n"
+        "  %3:i1 = fcmp.fenv solt %0, %1\n"
+        "  %4:i64 = iconst 7\n"
+        "  store %2, %4 align 8 alias 0\n"
+        "  cond_br %3, bb1, bb2\n"
+        "bb1:\n"
+        "  %5:i64 = iconst 1\n"
+        "  ret %5\n"
+        "bb2:\n"
+        "  %6:i64 = iconst 2\n"
+        "  ret %6\n"
+        "}\n"
+        "fn @fenv_quiet_bar(f64, f64, ptr) -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:f64 = param 0\n"
+        "  %1:f64 = param 1\n"
+        "  %2:ptr = param 2\n"
+        "  %3:i1 = fcmp.fenv oeq %0, %1\n"
+        "  %4:i64 = iconst 7\n"
+        "  store %2, %4 align 8 alias 0\n"
+        "  cond_br %3, bb1, bb2\n"
+        "bb1:\n"
+        "  %5:i64 = iconst 1\n"
+        "  ret %5\n"
+        "bb2:\n"
+        "  %6:i64 = iconst 2\n"
+        "  ret %6\n"
+        "}\n";
+    char why[256] = "out of memory";
+    WfOptModule mod;
+    WfOptSoAModule soa;
+    WfOptIrArena scratch;
+    WfOptB2Work work;
+    memset(&mod, 0, sizeof(mod));
+    memset(&soa, 0, sizeof(soa));
+    memset(&scratch, 0, sizeof(scratch));
+    memset(&work, 0, sizeof(work));
+    WfOptVerifyResult vr = { 0 };
+    vr.ok = true;
+    bool ok = wf_opt_mod_init(&mod, UINT64_C(4) << 20) && wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20) &&
+              wf_b2_work_init(&work, UINT64_C(4) << 20) &&
+              wf_opt_parse_ir(ir, sizeof(ir) - 1u, &mod, why, sizeof(why)) && mod.func_count == 4u;
+    if (ok)
+    {
+        vr = wf_opt_verify_module(&scratch, &mod);
+        ok = vr.ok && wf_b2_soa_build_from_mod(&mod, &soa, UINT64_C(4) << 20);
+    }
+    const char* bad = ok ? NULL : (!vr.ok ? vr.msg : why);
+    WfOptB2FuncOut quiet_out;
+    memset(&quiet_out, 0, sizeof(quiet_out));
+    WfOptMop saved_mops[64];
+    uint8_t saved_folded[32];
+    uint64_t saved_live[4];
+    uint32_t saved_moff[4];
+    uint32_t saved_mcnt[4];
+    for (uint32_t fi = 0u; ok && fi < 4u; fi += 1u)
+    {
+        WfOptB2FuncOut out;
+        memset(&out, 0, sizeof(out));
+        WfOptB2VerifyErr err;
+        memset(&err, 0, sizeof(err));
+        err.ok = true;
+        ok = wf_b2_soa_run_func(&work, &soa.funcs[fi], fi, WF_B2_K_ALL, true, &out) &&
+             wf_b2_verify_live_dce(&scratch, &mod.funcs[fi], fi, &out, &err) &&
+             wf_b2_verify_match(&scratch, &mod.funcs[fi], fi, &out, &err) &&
+             wf_b2_verify_ra(&scratch, &mod.funcs[fi], fi, &out, &err);
+        if (!ok)
+        {
+            bad = err.ok ? "B2 failed on fcmp barrier control" : err.msg;
+            break;
+        }
+        const uint32_t fcmp_row = fi == 1u ? 2u : 3u;
+        const bool want_folded = fi == 0u;
+        if ((out.folded_away[fcmp_row] != 0u) != want_folded)
+        {
+            ok = false;
+            bad = want_folded ? "expected quiet non-.fenv fcmp to fold into cond_br" : "fenv fcmp folded into cond_br";
+            break;
+        }
+        uint32_t ucomis_cnt = 0u;
+        uint8_t ucomis_sig = 0u;
+        for (uint32_t k = 0u; k < out.vmop_count; k += 1u)
+        {
+            if (out.vmops[k].op == WF_MOP2_UCOMIS_RR)
+            {
+                ucomis_cnt += 1u;
+                ucomis_sig = out.vmops[k].cc_scale;
+            }
+        }
+        const uint8_t want_sig = (fi == 1u || fi == 2u) ? 1u : 0u;
+        if (ucomis_cnt != 1u || ucomis_sig != want_sig)
+        {
+            ok = false;
+            bad = "wrong ucomis*/comis* signalling flag";
+            break;
+        }
+        if (fi == 0u && out.vmop_count <= 64u && mod.funcs[0].inst_count <= 32u && mod.funcs[0].block_count <= 4u)
+        {
+            quiet_out = out;
+            memcpy(saved_mops, out.vmops, (size_t)out.vmop_count * sizeof(WfOptMop));
+            memcpy(saved_folded, out.folded_away, mod.funcs[0].inst_count);
+            memcpy(saved_live, out.live_bits, sizeof(saved_live));
+            memcpy(saved_moff, out.bb_vmop_off, (size_t)mod.funcs[0].block_count * sizeof(uint32_t));
+            memcpy(saved_mcnt, out.bb_vmop_cnt, (size_t)mod.funcs[0].block_count * sizeof(uint32_t));
+            quiet_out.vmops = saved_mops;
+            quiet_out.folded_away = saved_folded;
+            quiet_out.live_bits = saved_live;
+            quiet_out.bb_vmop_off = saved_moff;
+            quiet_out.bb_vmop_cnt = saved_mcnt;
+        }
+    }
+    if (ok)
+    {
+        // Planted fault: apply the folded-across-store MOP stream (switched to comisd) to @sig_bar; verifier must reject it.
+        for (uint32_t k = 0u; k < quiet_out.vmop_count; k += 1u)
+        {
+            if (quiet_out.vmops[k].op == WF_MOP2_UCOMIS_RR)
+            {
+                quiet_out.vmops[k].cc_scale = 1u;
+                quiet_out.vmops[k].flags |= BUSTER_WF_VMOP_F_SIDE_EFFECT;
+            }
+        }
+        WfOptB2VerifyErr perr;
+        memset(&perr, 0, sizeof(perr));
+        perr.ok = true;
+        wf_opt_ir_arena_reset(&scratch);
+        const bool accepted = wf_b2_verify_match(&scratch, &mod.funcs[2], 2u, &quiet_out, &perr) && perr.ok;
+        if (accepted || strstr(perr.msg, "illegally folded away") == NULL)
+        {
+            ok = false;
+            bad = "verifier did not reject folded signalling fcmp";
+        }
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [fcmp barrier controls]: %s\n", bad != NULL ? bad : "unknown");
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: fcmp barrier controls (quiet fold across store, .fenv sig/quiet stay unfolded + planted reject)\n");
+    }
+    wf_b2_work_destroy(&work);
+    wf_opt_ir_arena_destroy(&scratch);
+    wf_b2_soa_destroy(&soa);
+    wf_opt_mod_destroy(&mod);
     return ok;
 }
 
@@ -4451,7 +4643,7 @@ int main(int argc, char** argv)
     if (arg_ok && do_self_test)
     {
         rc = (b2_run_columns(quiet) && b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_static_labels(quiet) &&
-              b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) &&
+              b2_run_float_conditions(quiet) && b2_run_fcmp_barrier_controls(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) &&
               b2_run_register_numbers(quiet) && b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) &&
               b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_far_places(quiet) && b2_run_frame_placement(quiet) && b2_run_operand_symbols(quiet) &&
               b2_run_emit_needs(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&

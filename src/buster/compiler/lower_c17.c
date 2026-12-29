@@ -883,6 +883,7 @@ static void wf_emit_fp_cmp_cold(WfEngine* eng, uint8_t tok_op, bool is_f64, uint
     wf_emit_xmm_mov_gp_cold(eng, true, is_f64, 0u, lhs_gp);
     wf_emit_xmm_mov_gp_cold(eng, true, is_f64, 1u, rhs_gp);
     const bool swap = (tok_op == WF_TOK_LT || tok_op == WF_TOK_LE);
+    const bool sig = eng->pragma_fenv_access != 0u && tok_op >= WF_TOK_LT && tok_op <= WF_TOK_GE;
     uint8_t b[32];
     uint32_t n = 0u;
     if (is_f64)
@@ -890,8 +891,8 @@ static void wf_emit_fp_cmp_cold(WfEngine* eng, uint8_t tok_op, bool is_f64, uint
         b[n++] = 0x66u;
     }
     b[n++] = 0x0Fu;
-    b[n++] = 0x2Eu;
-    b[n++] = swap ? 0xC8u : 0xC1u; // ucomisd/ss xmm1,xmm0 or xmm0,xmm1
+    b[n++] = sig ? 0x2Fu : 0x2Eu;
+    b[n++] = swap ? 0xC8u : 0xC1u; // (u)comisd/ss xmm1,xmm0 or xmm0,xmm1
     const uint8_t rex_d = (uint8_t)(0x40u | ((dst_gp >> 3) & 1u));
     const uint8_t rm_d = (uint8_t)(0xC0u | (dst_gp & 7u));
     if (tok_op == WF_TOK_GT || tok_op == WF_TOK_LT)
@@ -2945,9 +2946,10 @@ static WfVal wf_emit_x87_binop_cold(WfEngine* eng, uint8_t tok_op, WfVal lhs, Wf
     if (tok_op == WF_TOK_EQ || tok_op == WF_TOK_NE || tok_op == WF_TOK_LT || tok_op == WF_TOK_LE || tok_op == WF_TOK_GT || tok_op == WF_TOK_GE)
     {
         const bool swap = (tok_op == WF_TOK_LT || tok_op == WF_TOK_LE);
+        const bool sig = eng->pragma_fenv_access != 0u && tok_op >= WF_TOK_LT && tok_op <= WF_TOK_GE;
         wf_emit_x87_mem_cold(eng, 0xDBu, 5u, swap ? lbase : rbase, swap ? wf_val_disp(lhs) : wf_val_disp(rhs));
         wf_emit_x87_mem_cold(eng, 0xDBu, 5u, swap ? rbase : lbase, swap ? wf_val_disp(rhs) : wf_val_disp(lhs));
-        static const uint8_t cmp_pop[4] = { 0xDFu, 0xE9u, 0xDDu, 0xD8u }; // fucomip st(0), st(1); fstp st(0)
+        const uint8_t cmp_pop[4] = { 0xDFu, sig ? 0xF1u : 0xE9u, 0xDDu, 0xD8u }; // (u)fcomip st(0), st(1); fstp st(0)
         wf_emit_raw_cold(eng, cmp_pop, 4u);
         uint8_t b[16];
         uint32_t n = 0u;
@@ -3874,6 +3876,8 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
             {
                 wf_note_noreturn(eng, p, 0u);
             }
+            // The storage class may follow an attribute: `__attribute__((weak)) _Thread_local int x`.
+            eng->decl_is_tls = eng->decl_is_tls || k == WF_TOK_KW_THREAD_LOCAL;
             p += 1u;
             continue;
         }
@@ -8358,7 +8362,7 @@ static inline void wf_emit_str_lit_warm(WfEngine* eng, uint32_t tok_p, uint8_t d
 BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_flush_mops_cold(WfEngine* eng);
 
-// The arguments between ASTART and the `)` of a call, one of which has brackets: a comma in them is an operator.
+// The arguments between ASTART and the `)` of a call, one of which has brackets or a `?`: a comma in them, or in front of its `:`, is an operator.
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint32_t wf_call_scan_args_brackets_cold(WfEngine* eng, uint32_t astart, uint32_t rparen_pos, uint32_t* arg_e)
 {
@@ -8382,7 +8386,7 @@ static uint32_t wf_call_scan_args_brackets_cold(WfEngine* eng, uint32_t astart, 
 
 // One array of delimiters serves both directions of argument traversal.
 // A comma ends one argument and starts the next. Do not report overflow
-// until the entire range is known to have no bracket subexpression.
+// until the entire range is known to have no comma that is an operator.
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint32_t wf_call_cuts(WfEngine* eng, uint32_t lp, uint32_t rp, uint32_t* cuts)
 {
@@ -8391,14 +8395,15 @@ static uint32_t wf_call_cuts(WfEngine* eng, uint32_t lp, uint32_t rp, uint32_t* 
     const uint8_t bd = tile->brace_depth[lp];
     const __m512i ramp = _mm512_load_si512((const void*)wf_iota64);
     uint32_t n = 0u;
-    bool brackets = false;
+    bool operators = false;
     for (uint32_t pos = lp + 1u; pos < rp; pos += 64u)
     {
         const uint64_t live = _bzhi_u64(UINT64_MAX, rp - pos < 64u ? rp - pos : 64u);
         const __m512i vk = _mm512_loadu_si512((const void*)(tile->kind + pos));
-        if ((_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_LBRACKET)) & live) != 0u)
+        // As in wf_may_have_comma_operator.
+        if (((_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_LBRACKET)) | _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_QUESTION))) & live) != 0u)
         {
-            brackets = true;
+            operators = true;
             break;
         }
         uint64_t take = live & wf_comma_lanes(tile, pos, vk, pd, bd);
@@ -8415,7 +8420,7 @@ static uint32_t wf_call_cuts(WfEngine* eng, uint32_t lp, uint32_t rp, uint32_t* 
             take = count <= 16u ? 0u : (take & ~_pdep_u64(UINT64_C(0xffff), take));
         }
     }
-    if (brackets)
+    if (operators)
     {
         n = wf_call_scan_args_brackets_cold(eng, lp + 1u, rp, cuts + 1u);
     }
