@@ -167,6 +167,11 @@ struct WfVlUnit
 // later stringize, GNU named variadic parameters, #if and compile-time expressions, and a discarded `__COUNTER__`
 // taking no value; it is checked at every tile target too. Its malformed forms (missing '(' or ')', nesting, '##' at
 // either end, '#' before a non-parameter) are refused with clang's diagnostics.
+// gnu_va_comma.c checks GNU `, ## __VA_ARGS__` and named GNU variadic `, ## tail` comma elision and retained-comma
+// whitespace (#6799): omitted vs explicitly empty vs expands-to-empty arguments, both spacing directions across
+// definition and invocation, standard variadic controls, zero-fixed-parameter variadics, raw substitution and recursion
+// hide sets, duplicate uses, `__VA_OPT__` and `__COUNTER__` interactions, digraph `%:%:`, and `#if` counts; checked at
+// every tile target too.
 // const_fold.c does integer arithmetic on constants beside the same on values read from memory, at the edges of every width
 // and sign, and operations that a constant leaves without effect (#5829); at every tile target too.
 // local_sizeof.c takes sizeof and _Alignof of locals in constant expressions: array bounds, enumerators, case labels,
@@ -601,6 +606,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "generic_const", true },
     { "gnu_field_designator", false },
     { "gnu_asm", true },
+    { "gnu_va_comma", true },
     { "homes_start", false },
     { "hide_chain", true },
     { "high_fn_arg", false },
@@ -2117,6 +2123,10 @@ static const WfVlRow wf_vl_macro_arguments[] = {
     { "#define USE TWO(1)\nint a = USE;", "too few arguments", false },
     { "#if TWO(1)\n#endif", "too few arguments", false },
     { "int a = TWO(\n1\n);", "too few arguments", false },
+    { "#define G(a, b, ...) a, b, ##__VA_ARGS__\nint a = G(1);", "too few arguments", false },
+    { "#define G(a, b, ...) a, b, ##__VA_ARGS__\nint a = G();", "too few arguments", false },
+    { "#define GN(a, b, tail...) a, b, ##tail\nint a = GN(1);", "too few arguments", false },
+    { "#define GN(a, b, tail...) a, b, ##tail\nint a = GN();", "too few arguments", false },
     { "int a = ZERO() + ZERO( ) + ZERO(/* */) + ZERO(\n);", NULL, true },
     { "int a = 1 ONE() ONE( );", NULL, true },
     { "int a = 1 TWO(,) TWO(,+ 1);", NULL, true },
@@ -2129,6 +2139,10 @@ static const WfVlRow wf_vl_macro_arguments[] = {
     { "#define USE(x) ZERO(x)\nint a = USE() + USE(NOTHING);", NULL, true },
     { "#define USE(x) UNUSED_TWO(x)\nint a = USE(PAIR);", NULL, true },
     { "#define USE(x, ...) ZERO(__VA_ARGS__)\nint a = USE(1);", NULL, true },
+    { "#define G(a, b, ...) (a, b, ##__VA_ARGS__)\nint a = G(1, 2) + G(1, 2, 3);", NULL, true },
+    { "#define GN(a, b, tail...) (a, b, ##tail)\nint a = GN(1, 2) + GN(1, 2, 3);", NULL, true },
+    { "#define S1(...) #__VA_ARGS__\n#define S(...) S1(__VA_ARGS__)\n#define G(a, b, ...) a, b, ##__VA_ARGS__\nconst char a[] = S(G(1, 2)) S(G(1, 2,)) S(G(1, 2, 3));", NULL, true },
+    { "#define S1(...) #__VA_ARGS__\n#define S(...) S1(__VA_ARGS__)\n#define GN(a, b, tail...) a, b, ##tail\nconst char a[] = S(GN(1, 2)) S(GN(1, 2,)) S(GN(1, 2, 3));", NULL, true },
     { "int a = UNUSED(ONE(1, 2)); char b[] = SPELL(TWO(1));", NULL, true },
     { "#define USE ONE(1, 2)\nint a;", NULL, true },
     { "#if 0\nONE(1, 2)\n#elif 1\n#elif TWO(1)\n#endif\n#pragma whatever ONE(1, 2)\nint a;", NULL, true },

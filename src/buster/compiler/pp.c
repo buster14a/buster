@@ -7567,6 +7567,7 @@ struct WfPpExpFrame
     bool is_prescan;
     bool pending_space;
     bool is_va_pred;
+    bool va_omitted; // variadic argument was omitted (not explicitly empty) at invocation (#6799)
 };
 
 // The Prosser expander, instantiated twice (#5378): wf_pp_expand_stream_local runs it on
@@ -7654,6 +7655,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
         frames[0].is_prescan = false;
         frames[0].pending_space = false;
         frames[0].is_va_pred = false;
+        frames[0].va_omitted = false;
 
         uint32_t scr_used = 0u;
         uint64_t work = 0u;
@@ -7789,6 +7791,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                             frames[fp].is_prescan = true;
                                             frames[fp].pending_space = false;
                                             frames[fp].is_va_pred = true;
+                                            frames[fp].va_omitted = false;
                                             fr->pre_param = va_pi;
                                             fr->va_pred_bi = bi;
                                             paused_for_prescan = true;
@@ -7870,16 +7873,23 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         else if ((tfl & BUSTER_WF_PP_PARAM_RAW) != 0u)
                         {
                             const bool is_gnu_va_comma = (m->flags & BUSTER_WF_MAC_VARIADIC) != 0u &&
+                                                         m->param_count > 0u &&
                                                          pi == (uint32_t)m->param_count - 1u &&
+                                                         bi >= 2u &&
+                                                         bks[bi - 1u] == WF_TOK_PP_PASTE &&
+                                                         bks[bi - 2u] == WF_TOK_COMMA &&
                                                          su >= fr->subst_base + 2u &&
                                                          scratch[su - 1u].kind == WF_TOK_PP_PASTE &&
                                                          scratch[su - 2u].kind == WF_TOK_COMMA;
                             if (al == 0u)
                             {
-                                // GNU `, ## __VA_ARGS__` comma elision:
-                                if (is_gnu_va_comma)
+                                // GNU `, ## __VA_ARGS__` (and named `tail...`) comma elision (#6799):
+                                // delete `, ##` only when the variadic argument was omitted (and not
+                                // followed by another `##`, which remains a standard token paste); an
+                                // explicitly empty variadic argument keeps `,` and discards only `##`.
+                                if (is_gnu_va_comma && !(cur_bi < bcount && bks[cur_bi] == WF_TOK_PP_PASTE))
                                 {
-                                    su -= 2u;
+                                    su -= fr->va_omitted ? 2u : 1u;
                                 }
                                 else if (su < scr_cap)
                                 {
@@ -7894,16 +7904,18 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             }
                             if (is_gnu_va_comma)
                             {
-                                // Non-empty GNU `, ## __VA_ARGS__`: discard `##`, keep `,`, and prescan unless followed by `##`!
+                                // Non-empty GNU `, ## __VA_ARGS__`: discard `##`, keep `,`, and substitute the raw
+                                // variadic tokens with their invocation whitespace (no prescan, as in GCC and Clang).
                                 su -= 1u;
-                                const bool followed_by_paste = (cur_bi < bcount && bks[cur_bi] == WF_TOK_PP_PASTE);
-                                prescan = !followed_by_paste;
                             }
                             const uint32_t cp = (su + al <= scr_cap) ? al : (scr_cap - su);
-                            if (!prescan && cp > 0u)
+                            if (cp > 0u)
                             {
                                 wf_copy_pp_toks_small(scratch + su, scratch + as, cp);
-                                scratch[su].flags = (uint8_t)((scratch[su].flags & ~BUSTER_WF_PP_SPACE) | (tfl & BUSTER_WF_PP_SPACE));
+                                if (!is_gnu_va_comma)
+                                {
+                                    scratch[su].flags = (uint8_t)((scratch[su].flags & ~BUSTER_WF_PP_SPACE) | (tfl & BUSTER_WF_PP_SPACE));
+                                }
                                 su += cp;
                                 if (BUSTER_UNLIKELY(fr->pending_space))
                                 {
@@ -8009,6 +8021,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                         frames[fp].is_prescan = true;
                                         frames[fp].pending_space = false;
                                         frames[fp].is_va_pred = false;
+                                        frames[fp].va_omitted = false;
                                         fr->pre_param = pi;
                                         paused_for_prescan = true;
                                         break;
@@ -8549,6 +8562,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         fr->cur_body_i = 0u;
                         fr->va_gap_len = 0u;
                         fr->pending_space = false;
+                        fr->va_omitted = false;
                     }
                     continue;
                 }
@@ -8814,6 +8828,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     fr->cur_body_i = 0u;
                     fr->va_gap_len = 0u;
                     fr->pending_space = false;
+                    fr->va_omitted = is_var && raw_args < nparams && (fixed_params != 0u || !eng->pp_strict_ansi);
                     continue;
                 }
             }
