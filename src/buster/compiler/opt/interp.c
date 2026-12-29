@@ -2941,6 +2941,7 @@ static __m128i wf_interp_vec(uint32_t word, uint32_t from, __m128i a, __m128i b,
         case WF_VEC_PMULLD: r = _mm_mullo_epi32(a, b); break;
         case WF_VEC_PMULLQ: r = _mm_mullo_epi64(a, b); break;
         case WF_VEC_PMULUDQ: r = _mm_mul_epu32(a, b); break;
+        case WF_VEC_PSADBW: r = _mm_sad_epu8(a, b); break;
         case WF_VEC_PCMPEQB: r = _mm_cmpeq_epi8(a, b); break;
         case WF_VEC_PCMPEQW: r = _mm_cmpeq_epi16(a, b); break;
         case WF_VEC_PCMPEQD: r = _mm_cmpeq_epi32(a, b); break;
@@ -3454,7 +3455,7 @@ static void wf_interp_vec_bytes(uint32_t word, uint32_t from, uint32_t width, ui
         memcpy(out[0], in[0] + at, bytes);
         memcpy(out[1], in[1] + at, bytes);
     }
-    else if (what >= WF_VEC_SHLW)
+    else if (what >= WF_VEC_SHLW && wf_ir_vec_sse[what] == 0u)
     {
         wf_interp_vec_by_lane(word, from, width, in, out);
     }

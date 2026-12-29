@@ -1868,6 +1868,7 @@ typedef enum WfCeBuiltin : uint8_t
     WF_CE_BUILTIN_FABS,
     WF_CE_BUILTIN_COPYSIGN,
     WF_CE_BUILTIN_COMPLEX, // of two values of one floating type, whatever that is
+    WF_CE_BUILTIN_PSADBW128,
 } WfCeBuiltin;
 
 typedef struct WfCeBuiltinRow WfCeBuiltinRow;
@@ -1922,6 +1923,7 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "rotateright32", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_UINT, WF_BT_UINT, 2u },
     { "rotateright64", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_ULONG, WF_BT_ULONG, 2u },
     { "strlen", WF_CE_BUILTIN_STRLEN, WF_BT_NONE, WF_BT_ULONG, 1u },
+    { "ia32_psadbw128", WF_CE_BUILTIN_PSADBW128, WF_BT_V16QI, WF_BT_V2DI, 2u },
 };
 
 // The same for those that have a keyword.
@@ -2036,6 +2038,54 @@ static WfConst wf_ce_complex_cold(WfEngine* eng, const WfConst* re, const WfCons
     return r;
 }
 
+// Reads 16 bytes of a constant vector with no relocations or label fixups into OUT.
+BUSTER_WF_COLD
+static bool wf_ce_read_vec16_cold(WfEngine* eng, const WfConst* c, uint8_t out[16])
+{
+    WfCePlace at = { 0 };
+    bool ok = wf_const_known(c) && c->kind == WF_CONST_BYTES && wf_type_byte_size(eng, c->type.word) == 16u && wf_ce_find_value_cold(eng, &c->address, &at);
+    if (ok)
+    {
+        const uint32_t off = at.base + (uint32_t)c->address.offset;
+        bool other = false;
+        const WfObjReloc* const reloc = wf_ce_find_reloc_cold(eng, &at, off, 16u, &other);
+        ok = reloc == NULL && !other;
+        if (ok)
+        {
+            if (at.bytes != NULL)
+            {
+                memcpy(out, at.bytes + off, 16u);
+            }
+            else
+            {
+                memset(out, 0, 16u);
+            }
+        }
+    }
+    return ok;
+}
+
+// __builtin_ia32_psadbw128(a, b): unsigned byte absolute differences summed per 64-bit half.
+BUSTER_WF_COLD
+static WfConst wf_ce_psadbw128_cold(WfEngine* eng, WfType type, const WfConst* a, const WfConst* b)
+{
+    WfConst r = wf_const_lose(wf_const_known(a) ? *b : *a, type, WF_REASON_OPERANDS);
+    uint8_t lhs[16];
+    uint8_t rhs[16];
+    if (wf_ce_read_vec16_cold(eng, a, lhs) && wf_ce_read_vec16_cold(eng, b, rhs))
+    {
+        uint8_t* lanes = NULL;
+        const WfConst value = wf_ce_lanes_cold(eng, type.word, &lanes);
+        if (lanes != NULL)
+        {
+            const __m128i res = _mm_sad_epu8(_mm_loadu_si128((const __m128i*)lhs), _mm_loadu_si128((const __m128i*)rhs));
+            _mm_storeu_si128((__m128i*)lanes, res);
+            r = value;
+        }
+    }
+    return r;
+}
+
 // The value of a builtin for the operands a and b, which have their parameters' types; b is a again where there is one.
 BUSTER_WF_COLD
 static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfConst a, WfConst b)
@@ -2050,6 +2100,10 @@ static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfCons
     else if (row->builtin == WF_CE_BUILTIN_COMPLEX)
     {
         r = wf_ce_complex_cold(eng, &a, &b);
+    }
+    else if (row->builtin == WF_CE_BUILTIN_PSADBW128)
+    {
+        r = wf_ce_psadbw128_cold(eng, type, &a, &b);
     }
     else if (row->builtin == WF_CE_BUILTIN_SIGNBIT)
     {
@@ -2376,7 +2430,12 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
         {
             wf_fail_cold(eng, "floating point classification requires argument of floating point type");
         }
-        x = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        else if (row->builtin == WF_CE_BUILTIN_PSADBW128)
+        {
+            wf_builtin_check_vector_cold(eng, row->param, wf_ty_strip_bitfield(x.c.type.word));
+        }
+        const bool keep = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX || row->builtin == WF_CE_BUILTIN_PSADBW128;
+        x = keep ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
         frame.args += 1u;
         if (frame.args < row->args)
         {

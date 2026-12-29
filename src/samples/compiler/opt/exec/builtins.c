@@ -234,6 +234,9 @@ static __attribute__((noinline)) void baseline(const void* p, const void* q, int
     KEEP(I16, __builtin_ia32_pshufd(a, (3 << 6) | (1 << 4) | 2));
     KEEP(I16, __builtin_ia32_pshufd(a, 255));
     KEEP(Q16, __builtin_ia32_pmuludq128(a, b));
+    KEEP(Q16, __builtin_ia32_psadbw128((B16)a, (B16)b));
+    KEEP(Q16, __builtin_ia32_psadbw128((B16)b, (B16)a));
+    KEEP(Q16, __builtin_ia32_psadbw128((B16)a, (B16)a));
     KEEP(Q16, __builtin_ia32_psllqi128((Q16)a, count));
     KEEP(Q16, __builtin_ia32_psrlqi128((Q16)a, count));
     KEEP(Q16, __builtin_ia32_psrlqi128((Q16)b, 13));

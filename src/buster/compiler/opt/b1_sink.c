@@ -620,6 +620,7 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             case WF_BUILTIN_PALIGNR128: insn = WF_VEC_PALIGNR; break;
             case WF_BUILTIN_PSHUFB128: insn = WF_VEC_PSHUFB; break;
             case WF_BUILTIN_PMULUDQ128: insn = WF_VEC_PMULUDQ; break;
+            case WF_BUILTIN_PSADBW128: insn = WF_VEC_PSADBW; break;
             case WF_BUILTIN_PSLLQI128:
             case WF_BUILTIN_PSRLQI128:
             {

@@ -268,6 +268,15 @@ shuffle_past_the_end|a lane of __builtin_shufflevector is beyond both vectors||t
 shuffle_before_the_start|a lane of __builtin_shufflevector is beyond both vectors||typedef int V4 __attribute__((vector_size(16))); V4 f(V4 a) { return __builtin_shufflevector(a, a, 0, 1, 2, -2); }
 pmovmskb_of_int|a builtin's argument is no vector of its parameter's size||int f(int a) { return __builtin_ia32_pmovmskb128(a); }
 pshufb_of_half|a builtin's argument is no vector of its parameter's size||typedef char B16 __attribute__((vector_size(16))); typedef char B8 __attribute__((vector_size(8))); B16 f(B16 a, B8 b) { return __builtin_ia32_pshufb128(a, b); }
+psadbw_too_few|too few arguments to function call||typedef unsigned char B16 __attribute__((vector_size(16))); typedef long long L2 __attribute__((vector_size(16))); L2 f(B16 a) { return __builtin_ia32_psadbw128(a); }
+psadbw_too_many|too many arguments to function call||typedef unsigned char B16 __attribute__((vector_size(16))); typedef long long L2 __attribute__((vector_size(16))); L2 f(B16 a) { return __builtin_ia32_psadbw128(a, a, a); }
+psadbw_of_int|a builtin's argument is no vector of its parameter's size||typedef unsigned char B16 __attribute__((vector_size(16))); typedef long long L2 __attribute__((vector_size(16))); L2 f(int a, B16 b) { return __builtin_ia32_psadbw128(a, b); }
+psadbw_of_i128|a builtin's argument is no vector of its parameter's size||typedef long long L2 __attribute__((vector_size(16))); L2 f(unsigned __int128 a, unsigned __int128 b) { return __builtin_ia32_psadbw128(a, b); }
+psadbw_of_half|a builtin's argument is no vector of its parameter's size||typedef unsigned char B16 __attribute__((vector_size(16))); typedef unsigned char B8 __attribute__((vector_size(8))); typedef long long L2 __attribute__((vector_size(16))); L2 f(B16 a, B8 b) { return __builtin_ia32_psadbw128(a, b); }
+psadbw_of_wide|a builtin's argument is no vector of its parameter's size||typedef unsigned char B32 __attribute__((vector_size(32))); typedef long long L2 __attribute__((vector_size(16))); L2 f(B32 a, B32 b) { return __builtin_ia32_psadbw128(a, b); }
+psadbw_of_int_static|a builtin's argument is no vector of its parameter's size||typedef long long L2 __attribute__((vector_size(16))); const L2 g = __builtin_ia32_psadbw128(1, 2);
+psadbw_of_i128_static|a builtin's argument is no vector of its parameter's size||typedef long long L2 __attribute__((vector_size(16))); const L2 g = __builtin_ia32_psadbw128((unsigned __int128)0, (unsigned __int128)0);
+psadbw_of_int_in_sizeof|a builtin's argument is no vector of its parameter's size||int f(int a) { return (int)sizeof(__builtin_ia32_psadbw128(a, a)); }
 signbit_of_int|floating point classification requires argument of floating point type||int f(int i) { return __builtin_signbit(i); }
 signbit_of_int_static|floating point classification requires argument of floating point type||int f(void) { static double x = __builtin_signbit(1); return x; }
 builtin_with_two_closers|unmatched closing ')'||int f(int* p) { return __atomic_load_n(p, 5, )); }
