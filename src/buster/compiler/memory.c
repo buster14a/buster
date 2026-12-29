@@ -361,6 +361,32 @@ static void* wf_grow_alloc_cold(WfEngine* eng, uint64_t bytes)
     return result;
 }
 
+// A table that few units have, with room for NEED entries of SIZE bytes: TABLE, or twice as much as *CAP says or FIRST with its entries. The engine's own
+// memory: an allocator would start glibc for it (os.h). NULL without room.
+BUSTER_WF_COLD
+static void* wf_grow_rare_cold(WfEngine* eng, void* table, uint32_t* cap, uint32_t need, uint32_t first, uint32_t size)
+{
+    void* result = table;
+    if (need > *cap)
+    {
+        uint64_t room = *cap != 0u ? *cap : first;
+        while (room < need)
+        {
+            room *= 2u;
+        }
+        result = room <= UINT32_MAX ? wf_grow_alloc_cold(eng, room * size) : NULL;
+        if (result != NULL)
+        {
+            if (table != NULL)
+            {
+                memcpy(result, table, (size_t)*cap * size);
+            }
+            *cap = (uint32_t)room;
+        }
+    }
+    return result;
+}
+
 // Places COLUMNS, a bit each, one behind the other from TO on with room for CAP entries, and moves their first LIVE entries there.
 // Returns the end. Without a place it only counts.
 static inline uint64_t wf_place_columns(WfEngine* eng, __uint128_t columns, uint64_t cap, uint8_t* to, uint64_t live)

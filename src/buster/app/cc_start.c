@@ -156,6 +156,7 @@ __attribute__((noreturn, noinline, used)) static void wf_cc_start_engine(uintptr
 #endif
     wf_cc_entry_sp = entry_sp;
     wf_libc_late = true;
+    wf_libc_late_environment = (char**)(entry_sp + 1u + entry_sp[0] + 1u);
     wf_libc_late_init = wf_cc_start_glibc;
     const int code = wf_cc_main((int)entry_sp[0], (char**)(entry_sp + 1));
     if (wf_libc_late)
