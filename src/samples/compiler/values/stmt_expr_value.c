@@ -200,6 +200,33 @@ void sv_extension(int i)
     sv_report("no value", i, sizeof(({ if (i) { i = 9; } })), i);
 }
 
+// Empty statements behind the last one: gcc gives the expression that one's value, and clang none. -O0 gave 0 for a number, and
+// for a structure what the registers held.
+#ifdef __clang__
+#define EMPTY
+#else
+#define EMPTY ; ;
+#endif
+void sv_empty(int k, S s, VF v, long double l)
+{
+    int i = 1;
+    R(({ k; EMPTY }));
+    R(({ k + i; EMPTY }));
+    R(({ s; EMPTY }).d);
+    R(({ (S){{1}, 2.5}; EMPTY }).d);
+    R(({ v + v; EMPTY })[2]);
+    R(({ l * 2; EMPTY }));
+    R(({ { k += 1; } k; EMPTY }));
+    R(({ for (;;) { break; } EMPTY; k; EMPTY }));
+    S t;
+    t = ({ s; EMPTY });
+    __typeof__(({ s; EMPTY })) u = ({ t; EMPTY });
+    sv_report("empty", u.d, sizeof(({ s; EMPTY })), _Generic(({ l; EMPTY }), long double: 1, default: 2));
+    ({ EMPTY });
+    ({ i += 1; if (i) { i += 1; } EMPTY });
+    sv_report("empty, no value", i, i, i);
+}
+
 void sv_run(void)
 {
     sv_first();
@@ -209,4 +236,5 @@ void sv_run(void)
     sv_places(3);
     sv_types(1, 2);
     sv_extension(1);
+    sv_empty(6, (S){{1}, 4.5}, (VF){1, 2, 3, 4}, 1.25L);
 }

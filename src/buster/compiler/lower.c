@@ -3940,7 +3940,6 @@ static inline bool wf_checks_on(const WfEngine* eng)
 }
 
 #define BUSTER_WF_NO_LABEL_NAME "expected a label's name after '&&'"
-#define BUSTER_WF_WRONG_SWITCH "the controlling expression of a 'switch' is not an integer"
 #define BUSTER_WF_WRONG_VALUE "a value's type is incompatible with the structure or vector type of the object that it is for"
 #define BUSTER_WF_WRONG_RETURN "a returned value's type is incompatible with the function's structure or vector type"
 #define BUSTER_WF_WRONG_RECORD "a struct or union takes only a value of its own type"
@@ -14723,6 +14722,16 @@ BUSTER_WF_HOT_BE
 #endif
 static void wf_lower_function_body_fast(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end);
 
+// The end of the block [s, end) of a statement expression without the empty statements behind its last one: `({ x; ; })` has x's value, as in gcc.
+static inline uint32_t wf_stmt_expr_value_end(const uint8_t* kinds, uint32_t s, uint32_t end)
+{
+    while (end > s + 1u && kinds[end - 1u] == WF_TOK_SEMI && kinds[end - 2u] == WF_TOK_SEMI)
+    {
+        end -= 1u;
+    }
+    return end;
+}
+
 // The register of an immediate `void *` that is 0 but no null pointer constant, as `(const void *)0` is. Any other's is 0.
 #define BUSTER_WF_NOT_NULL_CONSTANT WF_REG_RSP
 
@@ -14793,10 +14802,11 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
     eng->jumps.expr = (WfJumpExpr){ .end = blk_end };
 
     // Check if the final statement before `}` is a value-producing expression statement.
-    uint32_t last_semi = blk_end;
-    if (blk_end > blk_s && kinds[blk_end - 1u] == WF_TOK_SEMI)
+    const uint32_t value_end = wf_stmt_expr_value_end(kinds, blk_s, blk_end);
+    uint32_t last_semi = value_end;
+    if (value_end > blk_s && kinds[value_end - 1u] == WF_TOK_SEMI)
     {
-        last_semi = blk_end - 1u;
+        last_semi = value_end - 1u;
     }
     // A `;` at the block's depth ends a statement. A `}` there may be a compound statement's or a compound literal's, so
     // the statements between the last such `;` and the end are walked forward if there is one.
@@ -14807,15 +14817,15 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
         last_s -= 1u;
         braces = braces || kinds[last_s] == WF_TOK_RBRACE;
     }
-    uint32_t next_s = braces ? wf_stmt_end_cold(kinds, last_s, blk_end) : blk_end;
-    while (next_s < blk_end)
+    uint32_t next_s = braces ? wf_stmt_end_cold(kinds, last_s, value_end) : value_end;
+    while (next_s < value_end)
     {
         last_s = next_s;
-        next_s = wf_stmt_end_cold(kinds, last_s, blk_end);
+        next_s = wf_stmt_end_cold(kinds, last_s, value_end);
     }
 
     bool has_val_expr = false;
-    if (last_semi < blk_end && last_s < last_semi)
+    if (last_semi < value_end && last_s < last_semi)
     {
         // Skip any leading label `lbl:` on the final expression statement (emit it in prefix!).
         while (last_s + 1u < last_semi && kinds[last_s] == WF_TOK_IDENT && kinds[last_s + 1u] == WF_TOK_COLON)
@@ -19036,6 +19046,7 @@ BUSTER_WF_PRESERVE_TAIL_COLD
 static uint32_t wf_stmt_expr_open_cold(WfEngine* eng, uint32_t p, uint32_t end, uint32_t* out_end)
 {
     const uint8_t* const kinds = eng->tile->kind;
+    end = wf_stmt_expr_value_end(kinds, p, end);
     uint32_t last_s = end;
     uint32_t last_e = end;
     while (p < end)
@@ -29778,6 +29789,8 @@ static void wf_fail_return_cold(WfEngine* eng, bool has_value)
     }
 }
 
+#define BUSTER_WF_SWITCH_KEY_ERROR "a switch on a value that is no integer"
+
 // A `break` outside every loop and switch, or a `continue` outside every loop (C17 6.8.6.2p1, 6.8.6.3p1, #5564).
 BUSTER_WF_PRESERVE_COLD
 static void wf_fail_break_cont_cold(WfEngine* eng, bool is_break)
@@ -30014,10 +30027,7 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                     }
                     const WfVal sv = wf_lower_expr_slice(eng, cs, ce, WF_REG_RAX);
                     const uint32_t cty = wf_val_type(sv);
-                    if (BUSTER_UNLIKELY(!wf_type_is_int(wf_type_make(wf_ty_strip_bitfield(cty), 0u))) && wf_checks_on(eng))
-                    {
-                        wf_fail_cold(eng, BUSTER_WF_WRONG_SWITCH);
-                    }
+                    (void)wf_operand_invalid_cold(eng, wf_ty_strip_bitfield(cty), WF_OPERAND_INTEGER, BUSTER_WF_SWITCH_KEY_ERROR);
                     bool nonzero = false;
                     const bool is_i128 = wf_ty_is_i128(cty);
                     const bool known = !is_i128 && wf_val_known(sv, &nonzero) && (cty & BUSTER_WF_TY_PTR_MASK) == 0u && !eng->dead;
