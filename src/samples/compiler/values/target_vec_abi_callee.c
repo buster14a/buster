@@ -57,11 +57,6 @@ __attribute__((target("no-avx,avx2"))) TvaI64_4 tva_re_enable_avx(long a, long b
     return (TvaI64_4){ a + 10, b + 20, a + 30, b + 40 };
 }
 
-__attribute__((target("fma,arch=x86-64"))) TvaI64_4 tva_fma_then_base_arch(long a, long b)
-{
-    return (TvaI64_4){ a + 11, b + 21, a + 31, b + 41 };
-}
-
 __attribute__((target("arch=core-avx2"))) TvaI64_4 tva_core_avx2_i64(long a, long b)
 {
     return (TvaI64_4){ a + 12, b + 22, a + 32, b + 42 };
@@ -167,11 +162,6 @@ __attribute__((target("arch=x86-64-v4"))) TvaI64_8 tva_v4_i64(long a, long b)
     return (TvaI64_8){ a + 10, b + 20, a + 30, b + 40, a + 50, b + 60, a + 70, b + 80 };
 }
 
-__attribute__((target("avx512f,avx2,arch=haswell"))) TvaI64_8 tva_512_then_haswell(long a, long b)
-{
-    return (TvaI64_8){ a + 11, b + 21, a + 31, b + 41, a + 51, b + 61, a + 71, b + 81 };
-}
-
 TvaI64_8 tva_trailing_512f(long a, long b)
 {
     return (TvaI64_8){ b, a, b + 1, a + 2, b + 3, a + 4, b + a, b - a };
@@ -262,6 +252,16 @@ __attribute__((target("avx512f"))) TvaWrap8 tva_wrap8_wide(TvaI64_8 a, long k)
     TvaWrap8 w;
     w.v = a + (TvaI64_8){ k, k + 1, k + 2, k + 3, k + 4, k + 5, k + 6, k + 7 };
     return w;
+}
+
+__attribute__((target("fma,arch=x86-64"))) TvaI64_4 tva_fma_then_base_arch(long a, long b)
+{
+    return (TvaI64_4){ a + 11, b + 21, a + 31, b + 41 };
+}
+
+__attribute__((target("avx512f,avx2,arch=haswell"))) TvaI64_8 tva_512_then_haswell(long a, long b)
+{
+    return (TvaI64_8){ a + 11, b + 21, a + 31, b + 41, a + 51, b + 61, a + 71, b + 81 };
 }
 
 __attribute__((target("avx512f"))) __attribute__((target("no-avx"))) TvaI64_8 tva_two_first_wins(long a, long b)
