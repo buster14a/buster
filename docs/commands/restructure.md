@@ -7,7 +7,7 @@ over it, and refuses what comes to an old place.
 | Move | List | State |
 | --- | --- | --- |
 | Files, directories and programs got new places and names (Mod 2) | `restructure.map` | In force since December 27, 2026 |
-| Definitions go from the base's files to [modules](../modules.md#mod-3-the-base) (Mod 3) | `restructure.names` | Staged: nothing has moved yet |
+| Definitions go from the base's files to [modules](../modules.md#mod-3-the-base) (Mod 3) | `restructure.names` | In force since December 28, 2026 |
 
 Run commands from the repository root. Follow the [shared agent rules](../../AGENTS.md). [Command index](README.md).
 
@@ -28,6 +28,8 @@ build/restructure merge origin/main
 - **It makes the moves that `main` has and your branch doesn't,** one or both. If there is none, it says so.
 - **It moves your branch and the commit that it started from,** each by itself, and merges with these two. So only what you
   changed meets what `main` changed.
+- **If your branch has merged another one that `main` has too,** the two have started from more than one commit. The tool
+  merges those first, as `git merge` does.
 - **A conflict that is left is a real one.** Resolve it, `git add` the file, and `git commit`. `git merge --abort` takes the
   whole merge back.
 - **It prints what the map can't decide:** a new file of yours without a place, and each mention that your branch brings of
@@ -68,14 +70,16 @@ The first lines of `restructure.c` have its format too. For each old file it say
 declares them, what an `#include` of the old file becomes, and which conditions the move decides. It also has the first
 lines of each new file.
 
-- **`staged` in its first line** keeps it out of force. `check` and `merge` pass over it then. `apply --staged` moves the
-  definitions and takes that line away.
+- **`staged` in its first line** keeps a list out of force, as this one was in Mod 3a. `check` and `merge` pass over it then.
+  `apply --staged` moves the definitions and takes that line away.
 - **`restructure cut FILE`** prints the pieces that the tool sees in a file, each with its lines, what it gives and its name.
   Below `src/buster/` it can't name assembly at the top level, and `compiler/lower_walk_expr.c` is no file of definitions.
 - **`apply` prints what it drops:** old first lines, `#include` lines, decided conditions, and what the list calls `gone`.
-- **Once the list is in force, `check` finds** a definition in a file that it has left, and says where it belongs.
+- **`check` finds** a definition in a file that it has left, and says where it belongs.
 
 ### Try a move
+
+A new list for a later step begins with `staged`. Until it is in force, this tries it:
 
 ```sh
 git worktree add --detach build/trial HEAD
@@ -92,6 +96,10 @@ build/modules --builds $builds raw > build/old.txt
 build/modules --builds $builds --root build/trial raw > build/new.txt
 build/restructure account . build/old.txt build/trial build/new.txt
 ```
+
+A definition that was changed by hand needs a line `hand` with the reason. If a program has given up some definitions on
+purpose, lines `without` name each of them. The program must have had them before, and none after. The last line says how
+many these were.
 
 **Every open branch that changes one of the old files** gets a trial too before the move merges: `restructure merge` onto
 the trial has to give the same files as merging the branch first and moving afterwards.
