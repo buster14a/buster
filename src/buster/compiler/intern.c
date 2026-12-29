@@ -3795,6 +3795,10 @@ static void wf_intern_t1s_miss_mac(WfEngine* restrict eng, uint32_t seg_base, ui
     wf_intern_short_misses(eng, seg_base, count, false, false, tag);
 }
 
+// How many names get their hashes before the first of them is looked up. A set that no cache has takes as long as some hundred
+// instructions, and a loop that only looks up asks for more sets in that time.
+#define BUSTER_WF_GROUP_NAMES 64u
+
 // The names of 1 to 8 bytes at the COUNT tokens in IDXS, whose lengths are in LENS, eight at a time. A name whose home set has it gets its
 // identifier and kind; with TAG the kind of a macro if it is one now. Any other keeps its place in src and gets kind 0, by which
 // wf_intern_missed finds it. No branch and no list depends on a name. Behind the last one its group is filled with it again, which changes
@@ -3807,38 +3811,47 @@ static inline __attribute__((always_inline)) void wf_intern_t1s_batch(WfEngine* 
     const uint8_t* const restrict src = eng->src;
     const uint8_t* const restrict sets = (const uint8_t*)eng->t1s_sets;
     const uint64_t* const restrict mac_bits = eng->is_macro_bits;
-    uint64_t* const restrict keys = tile->work->group;
-    uint64_t* const restrict places = keys + 8u;
+    uint64_t* const restrict keys = (uint64_t*)tile->work->intern_m_key;
+    uint64_t* const restrict places = keys + BUSTER_WF_GROUP_NAMES;
     const __m128i shift = _mm_cvtsi32_si128((int)(58u - eng->t1s_shift)); // the set's number times 64, with bits below it
     const __m512i whole_sets = _mm512_set1_epi64(~63ll);
     _mm_storeu_si128((__m128i*)(idxs + count), _mm_set1_epi16((short)idxs[count - 1u]));
     _mm_storel_epi64((__m128i*)(lens + count), _mm_set1_epi8((char)lens[count - 1u]));
-#pragma clang loop vectorize(disable) unroll(disable)
-    for (uint32_t j = 0u; j < count; j += 8u)
+    for (uint32_t base = 0u; base < count; base += BUSTER_WF_GROUP_NAMES)
     {
-        const uint16_t* const restrict at = idxs + j;
-        _mm512_store_si512((void*)places, _mm512_and_si512(_mm512_srl_epi64(wf_short_keys(src, datas, at, lens + j, keys), shift), whole_sets));
-#pragma clang loop unroll(full)
-        for (uint32_t q = 0u; q < 8u; q += 1u)
+        const uint32_t n = count - base < BUSTER_WF_GROUP_NAMES ? count - base : BUSTER_WF_GROUP_NAMES;
+        const uint16_t* const restrict at = idxs + base;
+#pragma clang loop vectorize(disable) unroll(disable)
+        for (uint32_t j = 0u; j < n; j += 8u)
         {
-            const uint32_t idx = at[q];
-            const WfT1Set8* const set = (const WfT1Set8*)(sets + places[q]);
-            const __mmask8 held = _mm256_cmpeq_epi64_mask(_mm256_load_si256((const __m256i*)set->k), _mm256_set1_epi64x((long long)keys[q]));
-            const __m256i found = _mm256_load_si256((const __m256i*)set->dk);
-            if (tag)
+            const __m512i hash = wf_short_keys(src, datas, at + j, lens + base + j, keys + j);
+            _mm512_store_si512((void*)(places + j), _mm512_and_si512(_mm512_srl_epi64(hash, shift), whole_sets));
+        }
+#pragma clang loop vectorize(disable) unroll(disable)
+        for (uint32_t j = 0u; j < n; j += 8u)
+        {
+#pragma clang loop unroll(full)
+            for (uint32_t q = j; q < j + 8u; q += 1u)
             {
-                const __m128i entry = _mm256_castsi256_si128(_mm256_maskz_compress_epi64(held, found));
-                const uint32_t id = (uint32_t)_mm_cvtsi128_si32(entry); // 0, which is no macro, if it isn't there
-                const uint32_t off = datas[idx];
-                datas[idx] = __builtin_unpredictable(id != 0u) ? id : off;
-                kinds[idx] = wf_batch_tag_macro_kind(mac_bits, id, (uint8_t)_mm_extract_epi8(entry, 4));
-            }
-            else
-            {
-                const __m256i none = _mm256_zextsi128_si256(_mm_cvtsi32_si128((int)datas[idx]));
-                const __m128i entry = _mm256_castsi256_si128(_mm256_mask_compress_epi64(none, held, found));
-                datas[idx] = (uint32_t)_mm_cvtsi128_si32(entry);
-                kinds[idx] = (uint8_t)_mm_extract_epi8(entry, 4);
+                const uint32_t idx = at[q];
+                const WfT1Set8* const set = (const WfT1Set8*)(sets + places[q]);
+                const __mmask8 held = _mm256_cmpeq_epi64_mask(_mm256_load_si256((const __m256i*)set->k), _mm256_set1_epi64x((long long)keys[q]));
+                const __m256i found = _mm256_load_si256((const __m256i*)set->dk);
+                if (tag)
+                {
+                    const __m128i entry = _mm256_castsi256_si128(_mm256_maskz_compress_epi64(held, found));
+                    const uint32_t id = (uint32_t)_mm_cvtsi128_si32(entry); // 0, which is no macro, if it isn't there
+                    const uint32_t off = datas[idx];
+                    datas[idx] = __builtin_unpredictable(id != 0u) ? id : off;
+                    kinds[idx] = wf_batch_tag_macro_kind(mac_bits, id, (uint8_t)_mm_extract_epi8(entry, 4));
+                }
+                else
+                {
+                    const __m256i none = _mm256_zextsi128_si256(_mm_cvtsi32_si128((int)datas[idx]));
+                    const __m128i entry = _mm256_castsi256_si128(_mm256_mask_compress_epi64(none, held, found));
+                    datas[idx] = (uint32_t)_mm_cvtsi128_si32(entry);
+                    kinds[idx] = (uint8_t)_mm_extract_epi8(entry, 4);
+                }
             }
         }
     }
@@ -4304,43 +4317,51 @@ static inline __attribute__((always_inline)) void wf_intern_t1m_batch(WfEngine* 
     const uint8_t* const restrict src = eng->src;
     const uint8_t* const restrict sets = (const uint8_t*)eng->t1_sets;
     const uint64_t* const restrict mac_bits = eng->is_macro_bits;
-    __m512i* const restrict keys = (__m512i*)tile->work->group;
-    uint32_t* const restrict places = (uint32_t*)(keys + 2);
+    __m256i* const restrict keys = tile->work->intern_m_key;
+    uint32_t* const restrict places = tile->work->intern_batch_off;
     const __m128i set_mask = _mm_set1_epi32((int)eng->t1_mask);
     const __m512i gen = _mm512_broadcast_i64x4(_mm256_setr_epi64x(0, 0, 0, (long long)((uint64_t)eng->t1_gen << 48)));
     const __m512i key_gen = _mm512_broadcast_i64x4(_mm256_setr_epi64x(-1, -1, -1, (long long)UINT64_C(0xffff000000000000)));
     _mm_storel_epi64((__m128i*)(idxs + count), _mm_set1_epi16((short)idxs[count - 1u]));
     _mm_storeu_si32(lens + count, _mm_set1_epi8((char)lens[count - 1u]));
-#pragma clang loop vectorize(disable) unroll(disable)
-    for (uint32_t j = 0u; j < count; j += 4u)
+    for (uint32_t base = 0u; base < count; base += BUSTER_WF_GROUP_NAMES)
     {
-        const uint16_t* const restrict at = idxs + j;
-        const __m128i hashes = wf_medium_keys(src, datas, at, lens + j, keys);
-        _mm_store_si128((__m128i*)places, _mm_slli_epi32(_mm_and_si128(hashes, set_mask), 6));
-#pragma clang loop unroll(full)
-        for (uint32_t q = 0u; q < 4u; q += 1u)
+        const uint32_t n = count - base < BUSTER_WF_GROUP_NAMES ? count - base : BUSTER_WF_GROUP_NAMES;
+        const uint16_t* const restrict at = idxs + base;
+#pragma clang loop vectorize(disable) unroll(disable)
+        for (uint32_t j = 0u; j < n; j += 4u)
         {
-            const uint32_t idx = at[q];
-            const __m512i set = _mm512_load_si512((const void*)(sets + places[q]));
-            const __m512i key = _mm512_broadcast_i64x4(_mm256_load_si256((const __m256i*)keys + q));
-            // Of each entry four bits, all of them set if it is the name's. The addition carries the first three into the last, which is that of
-            // the part that has the identifier.
-            const __mmask8 same = _mm512_testn_epi64_mask(_mm512_ternarylogic_epi64(set, key, gen, 0x96), key_gen);
-            const __mmask8 held = _kand_mask8(_kand_mask8(_kadd_mask8(_kand_mask8(same, 0x77), 0x11), same), 0x88);
-            if (tag)
+            const __m128i hashes = wf_medium_keys(src, datas, at + j, lens + base + j, (__m512i*)(keys + j));
+            _mm_store_si128((__m128i*)(places + j), _mm_slli_epi32(_mm_and_si128(hashes, set_mask), 6));
+        }
+#pragma clang loop vectorize(disable) unroll(disable)
+        for (uint32_t j = 0u; j < n; j += 4u)
+        {
+#pragma clang loop unroll(full)
+            for (uint32_t q = j; q < j + 4u; q += 1u)
             {
-                const __m128i entry = _mm512_castsi512_si128(_mm512_maskz_compress_epi64(held, set));
-                const uint32_t id = (uint32_t)_mm_cvtsi128_si32(entry); // 0, which is no macro, if it isn't there
-                const uint32_t off = datas[idx];
-                datas[idx] = __builtin_unpredictable(id != 0u) ? id : off;
-                kinds[idx] = wf_batch_tag_macro_kind(mac_bits, id, (uint8_t)_mm_extract_epi8(entry, 4));
-            }
-            else
-            {
-                const __m512i none = _mm512_zextsi128_si512(_mm_cvtsi32_si128((int)datas[idx]));
-                const __m128i entry = _mm512_castsi512_si128(_mm512_mask_compress_epi64(none, held, set));
-                datas[idx] = (uint32_t)_mm_cvtsi128_si32(entry);
-                kinds[idx] = (uint8_t)_mm_extract_epi8(entry, 4);
+                const uint32_t idx = at[q];
+                const __m512i set = _mm512_load_si512((const void*)(sets + places[q]));
+                const __m512i key = _mm512_broadcast_i64x4(_mm256_load_si256(keys + q));
+                // Of each entry four bits, all of them set if it is the name's. The addition carries the first three into the last, which is that of
+                // the part that has the identifier.
+                const __mmask8 same = _mm512_testn_epi64_mask(_mm512_ternarylogic_epi64(set, key, gen, 0x96), key_gen);
+                const __mmask8 held = _kand_mask8(_kand_mask8(_kadd_mask8(_kand_mask8(same, 0x77), 0x11), same), 0x88);
+                if (tag)
+                {
+                    const __m128i entry = _mm512_castsi512_si128(_mm512_maskz_compress_epi64(held, set));
+                    const uint32_t id = (uint32_t)_mm_cvtsi128_si32(entry); // 0, which is no macro, if it isn't there
+                    const uint32_t off = datas[idx];
+                    datas[idx] = __builtin_unpredictable(id != 0u) ? id : off;
+                    kinds[idx] = wf_batch_tag_macro_kind(mac_bits, id, (uint8_t)_mm_extract_epi8(entry, 4));
+                }
+                else
+                {
+                    const __m512i none = _mm512_zextsi128_si512(_mm_cvtsi32_si128((int)datas[idx]));
+                    const __m128i entry = _mm512_castsi512_si128(_mm512_mask_compress_epi64(none, held, set));
+                    datas[idx] = (uint32_t)_mm_cvtsi128_si32(entry);
+                    kinds[idx] = (uint8_t)_mm_extract_epi8(entry, 4);
+                }
             }
         }
     }
@@ -4386,23 +4407,31 @@ static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t
     const __m512i key_gen = _mm512_setr_epi64(-1, -1, -1, -1, -1, -1, -1, (long long)UINT64_C(0xffff000000000000));
     uint32_t* const restrict hashes = tile->work->intern_l2_hash;
     uint8_t* const restrict missed = tile->work->intern_l2_j;
+    __m512i* const restrict keys = (__m512i*)tile->work->intern_m_key;
     uint32_t misses = 0u;
 #pragma clang loop vectorize(disable) unroll(disable)
     for (uint32_t j = 0u; j < nm; j += 1u)
     {
         const uint32_t idx = idxs[j];
         const uint32_t len = lens[idx];
-        const uint32_t src_off = datas[idx];
         const uint64_t bytes = _bzhi_u64(UINT64_MAX, len);
-        const __m512i key = _mm512_maskz_loadu_epi8(_cvtu64_mask64(len <= 56u ? bytes : 0u), src + src_off); // no name has none
+        const __m512i key = _mm512_maskz_loadu_epi8(_cvtu64_mask64(len <= 56u ? bytes : 0u), src + datas[idx]); // no name has none
         const uint32_t hash = wf_t1l_hash_zmm(key);
-        const WfT1LongEntry* const entry = t1l + (hash & t1l_mask);
-        const __mmask8 differ = _mm512_test_epi64_mask(_mm512_ternarylogic_epi64(_mm512_load_si512((const void*)entry), key, in_use, 0x96), key_gen);
+        __builtin_prefetch(t1l + (hash & t1l_mask), 0, 3);
+        _mm512_store_si512((void*)(keys + j), key);
+        hashes[j] = hash;
+    }
+#pragma clang loop vectorize(disable) unroll(disable)
+    for (uint32_t j = 0u; j < nm; j += 1u)
+    {
+        const uint32_t idx = idxs[j];
+        const uint32_t src_off = datas[idx];
+        const WfT1LongEntry* const entry = t1l + (hashes[j] & t1l_mask);
+        const __mmask8 differ = _mm512_test_epi64_mask(_mm512_ternarylogic_epi64(_mm512_load_si512((const void*)entry), _mm512_load_si512((const void*)(keys + j)), in_use, 0x96), key_gen);
         const bool miss = _cvtmask8_u32(differ) != 0u;
         const uint32_t data = wf_loaded(entry->data);
         datas[idx] = __builtin_unpredictable(miss) ? src_off : data;
         kinds[idx] = entry->kind;
-        hashes[j] = hash;
         missed[misses] = (uint8_t)j;
         misses += miss;
     }
