@@ -326,3 +326,54 @@ int vp_registers(int i)
     extern int vp_hidden VP16;
     return r + vp_hidden[i];
 }
+
+// Declarations whose initializers are longer than a tile of the lexer, so that each declarator is read on its own (#6458): the
+// vector of the specifiers belongs to all of them, the one of a declarator to that one alone, also when its own list is the long one.
+#define VP_ROW(x) { (x), (x) + 1, (x) - 2, -(x) }
+#define VP_ROW8(x) VP_ROW(x), VP_ROW((x) + 1), VP_ROW((x) + 2), VP_ROW((x) + 3), VP_ROW((x) + 4), VP_ROW((x) + 5), VP_ROW((x) + 6), VP_ROW((x) + 7)
+#define VP_ROW64(x) VP_ROW8(x), VP_ROW8((x) + 8), VP_ROW8((x) + 16), VP_ROW8((x) + 24), VP_ROW8((x) + 32), VP_ROW8((x) + 40), VP_ROW8((x) + 48), VP_ROW8((x) + 56)
+#define VP_BYTE(x) (((x) * 7 & 127) - 60)
+#define VP_BYTE8(x) VP_BYTE(x), VP_BYTE((x) + 1), VP_BYTE((x) + 2), VP_BYTE((x) + 3), VP_BYTE((x) + 4), VP_BYTE((x) + 5), VP_BYTE((x) + 6), VP_BYTE((x) + 7)
+#define VP_BYTE64(x) VP_BYTE8(x), VP_BYTE8((x) + 8), VP_BYTE8((x) + 16), VP_BYTE8((x) + 24), VP_BYTE8((x) + 32), VP_BYTE8((x) + 40), VP_BYTE8((x) + 48), VP_BYTE8((x) + 56)
+#define VP_BYTE256(x) VP_BYTE64(x), VP_BYTE64((x) + 64), VP_BYTE64((x) + 128), VP_BYTE64((x) + 192)
+int VP16 vp_long_rows[] = {
+    VP_ROW64(0), VP_ROW64(64), VP_ROW64(128), VP_ROW64(192),
+    VP_ROW64(256), VP_ROW64(320), VP_ROW64(384), VP_ROW64(448),
+    VP_ROW64(512), VP_ROW64(576), VP_ROW64(640), VP_ROW64(704),
+    VP_ROW64(768), VP_ROW64(832), VP_ROW64(896), VP_ROW64(960),
+    VP_ROW64(1024), VP_ROW64(1088), VP_ROW64(1152), VP_ROW64(1216),
+    VP_ROW64(1280), VP_ROW64(1344), VP_ROW64(1408), VP_ROW64(1472),
+    VP_ROW64(1536), VP_ROW64(1600), VP_ROW64(1664), VP_ROW64(1728),
+    VP_ROW64(1792), VP_ROW64(1856), VP_ROW64(1920), VP_ROW64(1984),
+}, vp_long_row = { 1, 2, 3, 4 }, *vp_long_at = &vp_long_rows[2047], vp_long_again[] = {
+    VP_ROW64(7), VP_ROW64(71), VP_ROW64(135), VP_ROW64(199),
+    VP_ROW64(263), VP_ROW64(327), VP_ROW64(391), VP_ROW64(455),
+    VP_ROW64(519), VP_ROW64(583), VP_ROW64(647), VP_ROW64(711),
+    VP_ROW64(775), VP_ROW64(839), VP_ROW64(903), VP_ROW64(967),
+    VP_ROW64(1031), VP_ROW64(1095), VP_ROW64(1159), VP_ROW64(1223),
+    VP_ROW64(1287), VP_ROW64(1351), VP_ROW64(1415), VP_ROW64(1479),
+    VP_ROW64(1543), VP_ROW64(1607), VP_ROW64(1671), VP_ROW64(1735),
+    VP_ROW64(1799), VP_ROW64(1863), VP_ROW64(1927), VP_ROW64(1991),
+};
+signed char vp_long_byte = 5, vp_long_bytes[] = {
+    VP_BYTE256(0), VP_BYTE256(256), VP_BYTE256(512), VP_BYTE256(768),
+    VP_BYTE256(1024), VP_BYTE256(1280), VP_BYTE256(1536), VP_BYTE256(1792),
+    VP_BYTE256(2048), VP_BYTE256(2304), VP_BYTE256(2560), VP_BYTE256(2816),
+    VP_BYTE256(3072), VP_BYTE256(3328), VP_BYTE256(3584), VP_BYTE256(3840),
+}, vp_long_wide __attribute__((vector_size(4096))) = {
+    VP_BYTE256(0), VP_BYTE256(256), VP_BYTE256(512), VP_BYTE256(768),
+    VP_BYTE256(1024), VP_BYTE256(1280), VP_BYTE256(1536), VP_BYTE256(1792),
+    VP_BYTE256(2048), VP_BYTE256(2304), VP_BYTE256(2560), VP_BYTE256(2816),
+    VP_BYTE256(3072), VP_BYTE256(3328), VP_BYTE256(3584), VP_BYTE256(3840),
+}, VP16 vp_long_front = { 1, -2, 3 }, vp_long_back VP16 = { 4, -5, 6 }, vp_long_last = 7;
+
+long vp_streamed(int i)
+{
+    long r = (long)(sizeof(vp_long_rows) + sizeof(vp_long_row) * 3 + sizeof(vp_long_again) * 5 + sizeof(vp_long_wide) * 7 + sizeof(vp_long_bytes) * 11 + sizeof(vp_long_front) * 13);
+    r += (long)(sizeof(vp_long_back) * 17 + sizeof(vp_long_last) * 19 + __alignof__(vp_long_rows) * 23 + __alignof__(vp_long_wide) * 29 + __alignof__(vp_long_bytes) * 31);
+    for (int k = i; k < 4096; k += 1)
+    {
+        r = (r & 0xFFFFFFFFFF) * 31 + vp_long_rows[k & 2047][i] + vp_long_again[k & 2047][3 - i] * 3 + vp_long_wide[k] * 5 + vp_long_bytes[k] * 7;
+    }
+    return r + vp_long_row[i] + (*vp_long_at)[i] + vp_long_byte + vp_long_front[i] + vp_long_back[i] + vp_long_last;
+}

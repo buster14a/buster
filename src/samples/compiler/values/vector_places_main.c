@@ -25,6 +25,7 @@ void vp_scalars(const float*, float*, int*, signed char*);
 int vp_scalar_shift(int, int);
 int vp_deduced(int);
 int vp_registers(int);
+long vp_streamed(int);
 
 int main(void)
 {
@@ -37,6 +38,7 @@ int main(void)
         printf("%d: named %d old %d abstract %d result %d calls %d locals %d names %d\n", i, vp_named_parameter(a, 7, a + 1, a * 3, &a, b, i), vp_old_style(a, i, b[1]), vp_abstract(a, i, b),
                vp_result_prefix(i)[3], vp_calls(i), vp_locals(i), vp_type_names(i));
         printf("%d: shift %d variable %d deduced %d registers %d\n", i, vp_scalar_shift(i, 3), vp_variable(i), vp_deduced(i), vp_registers(i));
+        printf("%d: streamed %ld\n", i, vp_streamed(i));
     }
     printf("layout %ld variadic %d %d\n", vp_layout(), vp_variadic(2, (VpV){ 1, 2, 3, 4 }, (VpV){ 5, 6, 7, 8 }), vp_pass_variadic());
     static const float in[2][4] = { { 1.0f, -2.5f, 0.375f, 100.0f }, { 3.0f, 0.5f, -7.25f, 1e6f } };

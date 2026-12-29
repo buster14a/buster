@@ -438,8 +438,8 @@ or in front of a later one of a list, it belongs to that declarator alone and ap
 **The value fixtures.** Each prints sizes, alignments or a hash of the lanes against clang; the groups `vector_places` in `gates_values.c`
 have the refusals.
 
-- `vector_places.c`: `vector_size` in every place of a declaration and of a type name, at file scope and in blocks, and the scalars that
-  may stand beside a vector.
+- `vector_places.c`: `vector_size` in every place of a declaration and of a type name, at file scope, in blocks and in
+  declarations whose initializers are longer than a tile (#6458), and the scalars that may stand beside a vector.
 - `vector_large.c`: vectors of 128, 256 and 4,096 bytes in every operator, in calls, and as aligned objects and members.
 - `complex_to_scalar.c`: complex values where 14 real types stand without a cast, in initializers, assignments and arguments.
 
