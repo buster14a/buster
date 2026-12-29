@@ -373,7 +373,7 @@ static const WfPhraseMemo* wf_fs_learn_phrase(uint64_t key, WfBind first_bind, u
             const bool is_typedef = ((f.words >> WF_FS_WORD_TYPEDEF) & 1u) != 0u;
             const uint32_t storage = (f.words >> WF_FS_WORD_STORAGE) & 7u;
             *e = wf_fs_refused;
-            if (f.ok && is_call && !is_typedef)
+            if (f.ok && is_call && !is_typedef && !wf_type_is_array(f.type))
             {
                 // `(void)` binds the finished prototype unless the return type needs a signature. Any other parameters
                 // wait for wf_materialize_fn_proto_cold.

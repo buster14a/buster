@@ -3978,6 +3978,16 @@ static inline __attribute__((always_inline)) WfType wf_composite_array(WfEngine*
 #define BUSTER_WF_INCOMPLETE_PARAM "a function's definition has a parameter of incomplete type"
 #define BUSTER_WF_INCOMPLETE_RESULT "a function's definition returns an incomplete type"
 
+// A typedef can put an array or function in the return type even without
+// a second suffix on the declarator (C17 6.7.6.3p1).
+static inline void wf_check_result_type(WfEngine* eng, uint32_t ty)
+{
+    if (BUSTER_UNLIKELY((ty & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_fn_type(ty)) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "a function cannot return an array or a function");
+    }
+}
+
 // A definition's adjusted parameter types must be complete (C17 6.7.6.3p4).
 static inline void wf_check_definition_params(WfEngine* eng, const uint32_t* types, uint32_t nparams)
 {
@@ -32955,6 +32965,7 @@ BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_parse_fnptr_type_cold(
     WfEngine* eng, uint32_t ret_ty, uint32_t lp, uint32_t limit, uint32_t* out_next)
 {
+    wf_check_result_type(eng, ret_ty);
     uint32_t result;
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
@@ -34773,6 +34784,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 
                 if (BUSTER_LIKELY(kinds[p] == WF_TOK_LPAREN))
                 {
+                    wf_check_result_type(eng, base_ty);
                     const WfBind fn_prev_b = eng->binds[name_id];
                     const bool fn_prev_is_fn = (wf_bind_sym_kind(fn_prev_b) == WF_SYM_FUNC);
                     if (BUSTER_UNLIKELY(fn_prev_is_fn && wf_bind_fn_is_static(fn_prev_b)))

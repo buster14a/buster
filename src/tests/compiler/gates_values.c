@@ -2814,6 +2814,17 @@ static const WfVlRow wf_vl_old_style[] = {
 };
 
 static const WfVlRow wf_vl_prototype[] = {
+    // The result cannot be an array, even if a typedef hides the brackets.
+    { "typedef T Row[2]; Row f(int);", "cannot return an array", false },
+    { "typedef T Row[2]; Row (f)(void);", "cannot return an array", false },
+    { "typedef T Row[2]; static inline Row f(void) { return 0; }", "cannot return an array", false },
+    { "typedef T Row[2]; typedef Row (*FP)(int);", "cannot return an array", false },
+    { "typedef T Row[2]; typedef Row Fn(int);", "cannot return an array", false },
+    { "typedef T Row[2]; Row (*fp)(int);", "cannot return an array", false },
+    { "typedef T Row[2]; Row *f(int x) { static Row a; return &a; }", NULL, true },
+    { "typedef T Row[2]; Row *(*fp)(int); int f(void) { return fp == 0; }", NULL, true },
+    { "typedef T Row[2]; int f(Row x) { return x[0]; }", NULL, true },
+    { "typedef int Fn(int); Fn *f(int x) { return 0; }", NULL, true },
     // Queuing the body must not let a later tag definition complete a parameter.
     { "typedef struct R R; int f(R); int f(R x) { return 7; } struct R { int n; };", "parameter of incomplete type", false },
     { "typedef union U U; int f(int n, U x) { return n; } union U { double n; };", "parameter of incomplete type", false },
