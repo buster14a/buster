@@ -5510,6 +5510,11 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
             wf_expect(eng, p + 1u == end || kinds[p] == WF_TOK_COMMA, p);
             fc->unread = fc->unread || p + 2u < end;
         }
+        else if (depth != 0u)
+        {
+            // The element may have had a value (#6388).
+            wf_sink_init_store(fc, base_ptr, base_wty, base_oty, wf_b1_make_imm_i(0, wf_ty_strip_bitfield(base_wty)));
+        }
     }
     else if (wf_braced_str_elems_cold(eng, elem_ty, p, end, &str_count) && wf_sink_try_str_arr_init(fc, kinds, datas, &str, limit, base_ptr, base_wty))
     {
