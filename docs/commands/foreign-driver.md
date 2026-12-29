@@ -16,7 +16,7 @@ requirements. [Command index](README.md).
   `--no-eh-frame-hdr` suppresses the `.eh_frame_hdr` it otherwise emits (#5034),
   and `-z relro`/`noexecstack`/`text` it takes as what its output is
   already, whose `-z execstack`/`noexecstack` (last of them) set `PT_GNU_STACK`'s
-  `PF_X` and govern executable-stack inputs (#5031), whose `-z notext` takes ABS64 text relocations as `DT_TEXTREL` dynamic relocations (#5034),
+  `PF_X` and govern executable-stack inputs (#5031), whose `-z notext` takes the ABS64 relocations of every section that isn't written as `DT_TEXTREL` dynamic relocations (#5034), and so makes no copy for them,
   whose `--build-id` styles it honors (`sha1` 20 bytes, `md5`/`uuid`
   16, `0xHEX` exactly those bytes; an unrecognized style warns and keeps its
   own hash, #5044; bare `--build-id` keeps its own hash over the chunks),

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Regression and soundness fixture for #5278: direct-pointee `&p->f` / `&p[i]` / `&(p->f)` / `&((p)[i])`
-// precision in wf_scan_addr_taken_cold. Covers register-eligible pointee forms, true address-of-variable
+// precision in wf_scan_addr_taken. Covers register-eligible pointee forms, true address-of-variable
 // forms (bare, parenthesized, outer-subscripted `(&(p))[0]` / `(&((p)))[0]`, later `&p`, inner `&p` inside
 // subscript, casts including `__typeof__`), struct `&s.f` / `&(s.f)` / `&((s.f))`, inner-block shadowing,
 // local 1D/2D/typedef arrays, GCC vector locals, pointer-to-array `&pa[i][j]` (incl. 5th callee-saved slot),
@@ -400,4 +400,37 @@ int pa_overflow_65_plus_q(PaNode* p, PaNode* q, PaNode* alt)
     pa_rebind_nodep(&q, alt);
     return p->b + q->a + v64 + PA_SUM8(0) + PA_SUM8(8) + PA_SUM8(16) + PA_SUM8(24) +
            PA_SUM8(32) + PA_SUM8(40) + PA_SUM8(48) + PA_SUM8(56);
+}
+
+// --- `&` in front of a word that passes its operand's object on: `__extension__`, `__real__` and `_Generic` ---
+
+int pa_word_extension(int x)
+{
+    int* p = &__extension__ x;
+    int* q = &__extension__ __extension__(x);
+    pa_add_int(p, 3);
+    pa_add_int(q, 40);
+    pa_add_int(&(__extension__(x)), 500);
+    return x;
+}
+
+int pa_word_generic(int x, int y)
+{
+    pa_add_int(&_Generic(x, long: y, int: x), 3);
+    pa_add_int(&(_Generic(0L, long: (y), default: x)), 40);
+    return x * 1000 + y;
+}
+
+double pa_word_real(double d)
+{
+    double* p = &__real__ d;
+    *p += 2.5;
+    return d;
+}
+
+int pa_word_pointer(int* p, int* alt)
+{
+    const int first = *&__extension__ p[1];
+    pa_rebind_intp(&__extension__ p, alt);
+    return first * 100 + p[1];
 }

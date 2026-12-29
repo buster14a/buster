@@ -10,7 +10,9 @@ and says of each definition that is to move where it goes. So the design is held
 [Mod 3](#mod-3-the-base) is on its way: the tool for it is built (3a), and no definition has moved yet.
 
 **Numbers** are from `main` at `465eeffff` (December 25, 2026). The check ran with the pinned clang 23.1.4, and the
-trial's builds are clang 23.1.8's. [The record](#evidence) has every name behind the numbers.
+trial's builds are clang 23.1.8's. [The record](#evidence) has every name behind the numbers. They count the module
+`preamble`, which has gone since: the units of a batch share recordings of their headers now, and those are `pp`'s
+([#4961](https://github.com/buster14a/buster/issues/4961)).
 
 ## In brief
 
@@ -177,12 +179,11 @@ Today's files begin with `c_wavefront_`, but for `compiler/unit.c`.
 | `intern` | An identifier's number, and what it is bound to | `intern.c`, parts of `base.h` and others | `intern.{h,c}` |
 | `object` | The ELF object: sections, symbols, relocations, unwind tables | parts of `encode.c` and `base.h` | `object.{h,c}` |
 | `encode` | Micro-operations to machine code | `encode.c`, part of `base.h` | `encode.{h,c}` |
-| `pp` | The preprocessor | `pp.c`, parts of `intern.c` and `base.h` | `pp.{h,c}` |
+| `pp` | The preprocessor, and what a batch keeps of its headers | `pp.c`, `demand.c`, parts of `intern.c` and `base.h` | `pp.{h,c}`, `demand.c` |
 | `lex` | Source bytes to tokens | `lex.c` | `lex.{h,c}` |
 | `constant` | Constant values, what is known of them, and the operations on them | `constant.c` | `constant.{h,c}` |
-| `lower` | Tokens to micro-operations | `lower.c`, `c17_cold.c`, `always_inline.c`, `decl_phrase.c`, `token_pairs.c`, `walk_expr.c`, `walk_body.c`, part of `base.h` | `lower.{h,c}`, `lower_c17.c`, and the others with `lower_` in front |
+| `lower` | Tokens to micro-operations | `lower.c`, `c17_cold.c`, `always_inline.c`, `decl_phrase.c`, `token_pairs.c`, `walk_expr.c`, `walk_body.c`, `lower_entity.{h,c}`, part of `base.h` | `lower.{h,c}`, `lower_c17.c`, and the others with `lower_` in front |
 | `unit` | Compiles one file, stage by stage | `compiler/unit.c` | `unit.{h,c}` |
-| `preamble` | Compiles many files, and keeps what their beginnings share | part of `compiler/unit.c` | `preamble.{h,c}` |
 | `trace` | The tracing of `buster-wf` | parts of `compiler/unit.c` and `base.h` | `trace.{h,c}`, until `buster-wf` goes |
 
 ### Optimizer
@@ -237,6 +238,7 @@ Today's files are in `tools/wavefront/`, the linker's two in `src/buster/compile
 | The other hosts' vectors | in `isa` | [#6407](https://github.com/buster14a/buster/pull/6407) |
 | C++'s and Rust's meaning of programs | an area of its own after the compiler's | [#6135](https://github.com/buster14a/buster/issues/6135) |
 | `gdb_index` | after `debug` | [the linker suite](linker-suite.md#later-steps) |
+| A reader of `build.ninja` with its logs, scheduler and archiver, and `service`, the only way from there to an engine | an area of its own after the linker's and the compiler's | [one-process builds](one-process-builds.md#where-the-code-goes) ([#6702](https://github.com/buster14a/buster/issues/6702)) |
 
 The target's constants, `target.h`, go with `type`, since they name its functions. [Target 2](targets.md) gives the
 target's description a place of its own.
@@ -279,8 +281,7 @@ some module uses:
   restores many.
 - **"Writes" includes handing out an address or a pointer** through which the receiver can write.
   `modules state WfEngine` prints writers and readers of each field.
-- **What `WfEngine` holds by value** stands in `engine.h` in front of it, and so do five records that the preamble
-  pool's notes copy. Their fields belong to their owners all the same.
+- **What `WfEngine` holds by value** stands in `engine.h` in front of it. Its fields belong to their owners all the same.
 
 The other shared structures:
 
@@ -320,7 +321,7 @@ The other shared structures:
 | Reason | From | To | Hooks |
 | --- | --- | --- | ---: |
 | The engine holds the unit's state of the optimizer and of C++ | `engine` | `opt_state`, `cxx_state` | 2 |
-| The optimizer's options also decide what the preprocessor defines, how `-O0`'s code uses the CPU, and which units may share a preamble | `pp`, `lower`, `unit`, `preamble` | `opt_isa`, `opt_state` | 17 |
+| The optimizer's options also decide what the preprocessor defines, how `-O0`'s code uses the CPU, and once which units could share a preamble | `pp`, `lower`, `unit`, `preamble` | `opt_isa`, `opt_state` | 17 |
 | The optimizer begins and ends with the unit | `unit` | `capture`, `opt` | 5 |
 | The optimizer defines macros of its own, and a `#pragma STDC` goes into the captured tokens | `pp` | `capture` | 2 |
 | The optimizer reads a function after what follows it, and a structure whose body comes there isn't complete in it | `type` | `capture` | 1 |

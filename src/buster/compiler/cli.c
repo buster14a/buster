@@ -6,11 +6,12 @@
 // wf_cli_take reads one argument, and the operand of an option that has one. Each option is supported, ignored or
 // rejected:
 //  - supported: -c, -o, -I, -D, -U, -include, -iquote, -isystem, -idirafter (joined and separate), -nostdinc,
-//    -pthread (_REENTRANT), -std= (C99, C11 and C17 values), -ffreestanding, -x c, the depfile options
-//    -MD, -MMD, -MF, -MT, -MQ and -MP (wf_cli_write_depfile), and the batch manifest @FILE, --manifest FILE,
-//    --manifest-report FILE (compiler/cli_manifest.c);
+//    -pthread (_REENTRANT), -std= (C99, C11 and C17 values), -ffreestanding, -mcx16, -mno-cx16,
+//    -march=x86-64/x86-64-v2/v3/v4/znver5/native (for 16-byte __sync_* and __GCC_HAVE_SYNC_COMPARE_AND_SWAP_16),
+//    -x c, the depfile options -MD, -MMD, -MF, -MT, -MQ and -MP (wf_cli_write_depfile), and the batch manifest
+//    @FILE, --manifest FILE, --manifest-report FILE (compiler/cli_manifest.c);
 //  - ignored, because this compiler's object does not depend on them: wf_cli_ignored_exact and
-//    wf_cli_ignored_prefix (-O0..3/s/z/g, -g*, -W*, -march=, -mtune=, and the -f flags listed there);
+//    wf_cli_ignored_prefix (-O0..3/s/z/g, -g*, -W*, -mtune=, and the -f flags listed there);
 //  - rejected with a diagnostic naming the option: every other one, -E, -S, -M, -m32 and -funsigned-char among them.
 //    An option with an operand consumes it whether it is supported or rejected (wf_cli_operand_rejected), so the
 //    operand is never taken for an input file.
@@ -20,6 +21,8 @@
 // compiler/cli_manifest.c parses a length-delimited binary manifest or the GNU Make text manifest and runs the jobs.
 //
 // These run once per process over argv or once per unit over its header list: scalar code, off the compile path.
+
+#include <cpuid.h>
 
 #define BUSTER_WF_CLI_MAX_UNDEFS 64u
 #define BUSTER_WF_CLI_MAX_INCLUDES 16u
@@ -63,8 +66,11 @@ struct WfCli
     bool no_rtti;
 #endif
     bool strict_ansi;
+    bool inhibit_warnings;
     bool freestanding;
     bool pthread;
+    bool arch_cx16;
+    int8_t cx16_override;
     bool dep_write;
     bool dep_user_only;
     bool dep_phony;
@@ -78,8 +84,8 @@ struct WfCli
 };
 
 // Options that leave this compiler's object byte-identical: optimization levels, debug information (the engine
-// writes none), warnings, ISA selections the engine's code does not depend on (-m64, -mcx16, -march=, -mtune=; RAD's
-// gates pass -mcx16), and code-generation flags that ask for what the engine already emits (signed char, no
+// writes none), warnings, ISA selections the engine's code does not depend on (-m64, -mtune=), and code-generation
+// flags that ask for what the engine already emits (signed char, no
 // common symbols, no stack protector, objects that link into non-PIC and PIE executables: PC32, PLT32, 64, TPOFF32
 // and GOTTPOFF relocations only) or that only an optimizer would act on.
 static const char* const wf_cli_ignored_exact[] = {
@@ -98,7 +104,6 @@ static const char* const wf_cli_ignored_exact[] = {
     "-Oz",
     "-Og",
     "-m64",
-    "-mcx16",
     "-fno-strict-aliasing",
     "-fstrict-aliasing",
     "-fwrapv",
@@ -162,7 +167,6 @@ static const char* const wf_cli_ignored_exact[] = {
 
 static const char* const wf_cli_ignored_prefix[] = {
     "-g",
-    "-march=",
     "-mtune=",
     "-fdiagnostics-",
     "-fmessage-length=",
@@ -230,6 +234,20 @@ static const WfCliStd wf_cli_stds[] = {
     { "gnu9x", "__STDC_VERSION__=199901L", false },
 };
 #endif
+
+BUSTER_WF_COLD static bool wf_cli_host_has_cx16_cold(void)
+{
+    unsigned int eax = 0u;
+    unsigned int ebx = 0u;
+    unsigned int ecx = 0u;
+    unsigned int edx = 0u;
+    const bool has_leaf1 = __get_cpuid_max(0u, NULL) >= 1u;
+    if (has_leaf1)
+    {
+        __cpuid(1u, eax, ebx, ecx, edx);
+    }
+    return has_leaf1 && (ecx & (1u << 13)) != 0u;
+}
 
 BUSTER_WF_COLD static void wf_cli_error(WfCli* cli, const char* what, const char* option)
 {
@@ -560,6 +578,35 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
         cli->no_rtti = a[2] == 'n';
     }
 #endif
+    else if (strcmp(a, "-mcx16") == 0)
+    {
+        cli->cx16_override = 1;
+    }
+    else if (strcmp(a, "-mno-cx16") == 0)
+    {
+        cli->cx16_override = -1;
+    }
+    else if (wf_cli_starts_with(a, "-march="))
+    {
+        const char* const v = a + 7;
+        if (strcmp(v, "x86-64-v2") == 0 || strcmp(v, "x86-64-v3") == 0 ||
+            strcmp(v, "x86-64-v4") == 0 || strcmp(v, "znver5") == 0)
+        {
+            cli->arch_cx16 = true;
+        }
+        else if (strcmp(v, "native") == 0)
+        {
+            cli->arch_cx16 = wf_cli_host_has_cx16_cold();
+        }
+        else
+        {
+            cli->arch_cx16 = false;
+        }
+    }
+    else if (strcmp(a, "-w") == 0)
+    {
+        cli->inhibit_warnings = true;
+    }
     else if (wf_cli_in_list(a, wf_cli_ignored_exact, (uint32_t)(sizeof(wf_cli_ignored_exact) / sizeof(wf_cli_ignored_exact[0])), false))
     {
         // Ignored: the object does not depend on it.
@@ -708,10 +755,17 @@ BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
 {
     eng->in_files = cli->in_files;
     eng->in_file_count = cli->in_count;
-    eng->in_doubt = BUSTER_WF_IN_NAMES_UNREAD;
+    eng->in_doubt = cli->in_count > 1u ? BUSTER_WF_IN_NAMES_UNREAD | BUSTER_WF_IN_LINKS_UNKNOWN : BUSTER_WF_IN_NAMES_UNREAD;
     eng->pp_nostdinc = cli->nostdinc;
     eng->pp_strict_ansi = cli->strict_ansi;
+    eng->pp_inhibit_warnings = cli->inhibit_warnings;
     eng->dep_track = cli->dep_write;
+#if BUSTER_WF_OPT
+    if (eng->opt == NULL || !eng->opt->cfg.opt_active)
+#endif
+    {
+        eng->target_cx16 = cli->cx16_override != 0 ? (cli->cx16_override > 0) : cli->arch_cx16;
+    }
 #if BUSTER_WF_CXX
     eng->cxx.no_library_dirs = cli->no_library_dirs;
     eng->cxx.no_exceptions = cli->no_exceptions;
@@ -909,7 +963,8 @@ BUSTER_WF_COLD_END static void wf_cli_dep_open_if_needed(WfCliDepWriter* w)
         else if (!w->is_fresh)
         {
             struct stat before;
-            w->ok = wf_may_write_over(w->eng, w->fd, is_link != 0u, &before, "the depfile is an input file", "cannot tell whether the depfile is an input file");
+            const WfOutput output = { .path = w->path, .size = w->used };
+            w->ok = wf_may_write_over(w->eng, w->fd, is_link != 0u, &before, &output, "the depfile is an input file", "cannot tell whether the depfile is an input file");
             w->before_size = w->ok && S_ISREG(before.st_mode) ? (uint64_t)before.st_size : 0u;
         }
     }
@@ -1329,8 +1384,8 @@ BUSTER_WF_COLD static void wf_cli_remove_failed_input(const WfCli* cli, const ch
 // object), then the main file, each file the unit entered (-include files among them, in hdr_cache order) and each it
 // lists unentered (dep_extra: __has_include hits, guard-skipped headers), once each. -MMD leaves out system headers
 // (dep_sys: found in a system directory or entered from a system header). -MP adds a phony rule for each header.
-// hdr_cache and dep_extra hold every such file, including those the preamble pool restored and those a replayed
-// variant stands for (its guard effects and its kept files, #5368).
+// hdr_cache and dep_extra hold every such file, including those that a replayed variant stands for (its guard effects and
+// its kept files, #5368).
 //
 // In-place contract (#5826): the rule is written directly into path without O_TRUNC and cut with ftruncate only if an
 // existing regular depfile was longer (matching wf_write_elf_file). Opening path in place matches clang 23's link

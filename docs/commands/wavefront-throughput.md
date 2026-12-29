@@ -52,6 +52,13 @@ the first header page holds the identifier cache, predefined macro snapshot and 
 the ELF buffer. Header allocation skips that buffer, and the mapping grows to preserve
 header capacity. These layouts work with ordinary pages when huge pages are unavailable.
 
+A unit that a process compiles alone touches fewer pages where two stages use one place at different times (#4961). The depths of
+braces and parentheses stand where the lengths and the raw kinds of the tokens were, and the structure's masks where the interner had
+its queues (`WfTile`, `WfTileBacking`). A small unit keeps its raw tokens behind the text of its headers (`WfRawWindow`) and goes on in the
+tile's own arrays when those are full (`wf_raw_full_cold`). A function body that was held back is read in the lazy tile's first page
+if it has up to 512 tokens. With the last two, 56 of musl's files, each in a process of its own, take 2.6% fewer cycles on the 9700X,
+ten of c-testsuite's 0.7% fewer and five of Lua's as many as before.
+
 On the 9700X, cold paired `wf_bench --pair` after-itself ratios for head against base read
 0.986 on `<stdio.h>` + `main`, 0.970 on a 16.5 KiB included unit and 0.964 on a 49.5 KiB
 one; the seven full corpora read 0.994 to 1.002. `wf_driver --test`'s
@@ -221,8 +228,8 @@ compiled them all.
   `raddbg_main.c` takes six passes that way and ten upward. The next named body's packed bytes are prefetched one
   body ahead (`wf_inl_prefetch_body`). On the 9700X this shrinks unity deferred-store RSS by 6 MiB on `raddbg_main.c`
   (5 to 2 huge pages) and 4 MiB on `lnk.c` and `radbin_main.c` (3 to 1 huge page).
-- **Other units** keep their packed store and the copy into the tile: musl's batch restores those tables with
-  each preamble record, and aligned bodies cost it 0.6%.
+- **Other units** keep their packed store and the copy into the tile. Aligned bodies cost musl's batch 0.6% when
+  they were measured, while its units still copied those tables from a pool.
 - **Measured** on the 9700X against `b4465d4d`, cold `buster-cc`, user plus kernel cycles, mean of three code
   placements with 21 runs each ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-4961-lazy-static-2026-12-16)):
 
@@ -287,125 +294,98 @@ most of what they declare is never used. But they spell few phrases: musl's 1,33
   extras, symbol and waiting parameters; `wf_test_attr_memo_renumbered` has a warm reset that gives a remembered list's
   identifiers to other names. A new form of declaration belongs in the first one's text.
 
-## Batch preamble pool (#4961 M2.6c)
+## Headers on demand (#4961)
 
-In a multi-input run, a unit's leading block of `#include` lines is compiled once and its state is
-written back for later units with the same block (`wf_compile_unit_pooled` in `compiler/unit.c`).
+In a batch (several inputs, or a manifest) a header's text is read in full once, with everything that the compiler checks and says
+about it. After that a unit only switches the header on, and takes from it what it names (`compiler/demand.c`; the recordings and the
+walk are in `compiler/pp.c`). Of musl's 294,066 header declarations in 1,336 units, the units name 11,078. The units keep their order.
 
-- **The key** is the block's canonical form: its `#include` lines in order, with comments and spacing
-  ignored, plus the unit's directory when any include is quoted, and the configuration (`-D`, `-U`,
-  `-I`, `-std`, `-nostdinc`). A key is seen once, then captured on its second sight: the block alone
-  is compiled under the unit's path, its state is stored as records, and that unit and every later
-  one with the key restores them and lexes from its own block's end.
-- **Records** hold what differs from the state reset leaves: dense table prefixes, engine fields,
-  member sets, source-arena bytes, and sparse identifier-indexed entries. Tables are resolved when a
-  record is written back. Records and signatures are numbered from 1, so their prefixes include the
-  last entry.
-  - Reset restores the predefined macros and the predefine snapshot's part of the token, parameter
-    and literal pools. Those tables are recorded past the snapshot's part, plus the 8-byte words of
-    that part that differ from the snapshot. A predefined macro's entry changes when its plan is
-    cached or it is redefined; the pools only grow within a unit, so their words never differ.
-  - The `#define` bloom is diffed against the snapshot's. The array dedup table is rebuilt from the
-    arrays' slots, since reset leaves only array 1 in it. A conditional header's state is recorded
-    only for the rows `cond_ran_mask` sets.
-  - A 64-bit or floating constant's spelling is an offset in the VFS arena or the source arena, tagged with the unit
-    that may read it (`i64_src`, `f64_src`). Both are recorded, and a restore and a sticky reset tag the kept entries
-    for the next unit, eight at a time ([#6326](https://github.com/buster14a/buster/issues/6326)).
-  - A sparse list that would not be smaller than its table is written dense.
-  - musl's most used entry fell from 85,968 bytes to 58,400 with these, and `syn_headers_200`'s from
-    207,776 to 182,272. On the 9700X musl's batch ran 0.25% to 1.0% faster than with the old records and
-    `syn_headers_200` 2.2% to 3.5%. User cycles stayed flat; the kernel zeroed fewer store pages
-    ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-4961-records-2026-12-13)).
-- **What a sticky reset keeps** of a preamble's macros is what the last units parsed (bodies) and expanded (plans) of
-  them. `wf_pre_keep_macro_text_cold` reserves the text that those wrote to the source arena, such as the string a `#`
-  made; code that caches anything else for a preamble's macro has to call it too, or the next unit writes over that
-  text (#6326). A restored unit's own text starts at `BUSTER_WF_PRE_SRC_BASE` or later, so that it can be kept.
-- **The batch's templates and parsed bodies** (`wf_pp_batch_*`, without the pool as well) hold only what later units can
-  read: text in the VFS arena, and constants with their offsets there. A plan that names the unit's own text is made again.
-- **Refused**, and compiled as before:
-  - a block that emits bytes, relocations or aliases;
-  - one that leaves function or preprocessor state, or ends inside an item;
-  - one that defines a macro using `__LINE__` outright, or expands `__DATE__`, `__TIME__` or
-    `__BASE_FILE__`;
-  - any block under `-include`.
+- **Recordings.** The first reading leaves a header's *segments*: the stretches of its own text between its `#include` lines. A segment
+  has the tokens that it left, the macros that it defined and undefined, and what it needs of the state before it: macros that are
+  defined, that aren't, or that have one definition, and names that are no macros.
+  - An included header can change every macro, so each segment notes what it needs anew, even of a macro that its own header defined
+    further up. Where a need doesn't hold, the header goes on as text from that line on and is recorded again, up to 16 times.
+  - Recordings name identifiers by number. A batch's identifiers keep their numbers until they fill three quarters of the table (98,304
+    of 131,072). Then the numbers and all recordings go. A unit that fails behind that mark is compiled again with the table to itself.
+  - The tables grow, so a header with 66,000 names, or with 300 `#include` lines, is recorded like any other, and so is one at any depth of
+    includes.
+  - A header is read as text each time where it uses `#pragma weak`, `push_macro`, `pop_macro`, `#line` or, outside a definition,
+    `__COUNTER__`, `__DATE__`, `__TIME__` or `__BASE_FILE__`. The recording of one with `__FILE__` holds for the path that it was found by.
+- **Macros wait in every unit.** A segment's definitions set the bits that say which identifiers are macros, so that is always exact. A
+  definition is filled in when something first asks for it. Every reader of `macro_of_ident` goes through `wf_mid_of` or
+  `wf_mac_hash_of`. Behind a macro with `__LINE__` in the unit's own text they come at once, since the lexer must know each one like it.
+- **Declarations wait** as *items*, one declaration or definition at file scope each, in an index by the names that they declare. Before
+  a tile is lowered, `wf_dm_fill_cold` follows the names among its tokens, those that the items mention in turn, and puts the items where
+  the header had them. The lowering sees the same tokens as before without the declarations that nothing names, so the objects are the
+  same bytes. A unit that goes on into another tile takes its headers whole.
+  - A definition, an assertion, a pragma, or an attribute like `used` or `section` acts without being named: such an item always comes,
+    and those around it wait.
+  - A segment comes in full where one of its declarations ends outside it, or where an attribute names another declaration by a string
+    (`alias`, `ifunc`, `weakref`).
+- **Contexts.** A declaration that was right in one unit can be wrong in the next one, although the header's text is the same:
+  `extern int a[N];` without `N`, `extern T b[2];` where `T` is a struct that nothing completes. So items wait only where each name that
+  they use, wherever they use it, means what it meant when they were compiled.
+  - The index knows which segments declare a name that a segment mentions. In a unit a segment's context is a hash of the segment and of
+    the contexts of those that it uses among the active ones before it. A later segment that declares a name which an earlier one mentions
+    (it completes a struct, say) changes the context of that one and of all that use it, for the segments that follow.
+  - The first unit that has a segment in a new context compiles all its items. If that unit compiles, they may wait there from then on.
+    The header's first reading as text counts, too.
+  - The unit's own text before a header is split into items as well. A segment that uses a name which it declares, or that uses such a
+    segment, always comes whole in that unit. Where the splitter can't tell what the text declares, all that follow do.
+  - The relations are a matrix of bits and the active segments a set, so a context is an AND of a few 64-byte rows.
+- **The walk** runs a header's recording like a small program: test a segment's needs, set its macros' bits, mark it active, go into an
+  `#include` or skip one whose guard is defined. A conditional header (musl's `alltypes.h`) is one mask operation. A step that can't be
+  taken hands over to the ordinary include code at that line. With `-MD` the ordinary code does each step, for the files' list.
+- **Kept includes.** The state after one of the unit's own `#include` lines depends only on the state before it, which a hash over its
+  own macro lines and headers numbers. A second walk from one state in which everything may wait is kept as one merged effect
+  (`WfDmEdge`), with the contexts behind it.
+- **In full.** A unit that fails is compiled again with every declaration, so its messages are those of a unit alone. So is one where the
+  lowering calls a function that no token names (`memcpy` for a structure's copy) and a header gives it a visibility or an assembler
+  name. `buster-opt` above `-O0`, the C++ front end and a unit from a pipe always take every declaration.
+- **Flags** of `buster-cc`, `buster-opt` and `buster-wf`: `--no-demand` takes every declaration, and `--demand-stats` prints counts.
+- **The batch's templates and parsed bodies** (`wf_pp_batch_*`) hold only what later units can read: text in the VFS arena, and constants
+  with their offsets there ([#6326](https://github.com/buster14a/buster/issues/6326)). A plan that names the unit's own text is made
+  again.
+- **`buster-wf --check-batch [--demand-stats] FLAGS -c UNITS`** compiles the units in one process with headers in full and on demand, a
+  second time, with every other unit in full, backwards and shuffled, and compares each unit's objects. After a change to recordings, to
+  the index or to what a unit resets, run it over the corpora as well.
+- **Fixtures:** `src/samples/compiler/batch`, run by `wf_gates --fixture batch BUSTER_WF_CC CLANG BUSTER_WF` in the `self` gate, and in
+  `san` and `msan` with their driver as both. Every group's units are compiled alone and as one batch, whose objects (and depfiles, where
+  the group asks for them) must be the same, and by `--check-batch`:
+  - `groups`: records and signatures, an asm rename, `#pragma pack`, `__COUNTER__`, `__FILE__`, `__LINE__` and assert-like macros, a
+    declaration that ends in the unit, emitted bytes, a predefined macro that a header redefines, and a unit past 64 KB;
+  - `prefixes`: include blocks that begin alike, and a header that another directory has too;
+  - `waiting`: what each kind of declaration is asked for by: a macro's body, `##`, an alias's string, a builtin's library function, a
+    test with `#ifdef`; and the same header inside a structure, in a function and under another macro;
+  - `refused`: a unit that must be refused behind valid ones, in the words that it is refused with alone;
+  - `contexts`: declarations that are right in the units before and wrong in the last one, which doesn't name them;
+  - `huge`: headers beyond the first size of each of a recording's tables, and `nested`: 40 headers, each inside the one before;
+  - `full`: a unit that leaves no room in its tile for what it names of its header, between small ones;
+  - `large`: 260 units, for which the tables start larger, from two directories with a header of one name. The later of two objects with
+    one name stays, a unit that isn't there ends the batch at its place, and a manifest gives the same objects;
+  - `spell` (#6326): `#` and `##` on every kind of constant, in units whose own strings differ in length, so that one written over a kept
+    plan's text shows; one value in five spellings, and empty arguments. Each unit must spell its string as clang does. `ldstr` keeps
+    `1.2500L` as it is written;
+  - `paste` ([#6207](https://github.com/buster14a/buster/issues/6207)): macros' plans with a paste in a call's argument, taken over from
+    the units before, whose names other units define otherwise;
+  - `quals` ([#6008](https://github.com/buster14a/buster/issues/6008)): two headers in turn give the same names different qualifiers
+    behind more than three pointers, and each unit adds its own, so the numbers that a remembered phrase keeps must still name the right
+    types;
+  - `rows` ([#6202](https://github.com/buster14a/buster/issues/6202)): the same with every kind of type that has a row, with an enum that
+    each unit completes in its own way or not at all, and with `weak` and hidden names. Each unit's string says in the object which of its
+    types is wrong. `aligns` ([#6063](https://github.com/buster14a/buster/issues/6063)) does so for what objects ask for with `aligned`;
+  - `bodies`: an enum that a header only declares loses the body that a unit gave it, also for the header's prototypes, and a unit behind
+    it that needs the enum's size is refused;
+  - `neighbours`, `siblings` and `links`, written at run time, whose units couldn't share one table: 9,000 enums each, 8,000 deeply
+    qualified types ([#6194](https://github.com/buster14a/buster/issues/6194)), and 2,000 weak and hidden names in each of 72;
+  - `dense` ([#5349](https://github.com/buster14a/buster/issues/5349)): 44 headers and 12 units, whose linked program prints what clang's
+    does;
+  - `behind`: an `#include` right behind a comment, whose header has only directives in front of one that is taken by its conditions;
+  - `mac`, `hdr`, `stk`, `dead`, `used` and `stray`: what a unit does to macros, headers, types, symbols and `used` marks is gone in the
+    next one.
 
-  The census and the recorder turn the pool off.
-- **Flags** for `buster-cc` and the `-c` form of `buster-wf`:
-  - `--no-preamble-pool`;
-  - `--preamble-stats`, which prints restores, captures, refusals by reason and first sights;
-  - `--preamble-trace` (`buster-cc` only), one line a unit.
-- **First-seen preamble bucketing** (`buster-cc` and `buster-wf -c`, unordered CLI batches with `>= 256` inputs, `#6333`):
-  - When the pool is active without `-include`, `-o`, `@manifest`, special inputs or duplicate `.o` basenames, `wf_batch_preread_cold` reads the batch once in original directory order (matching `wf_read_source_into_slab`'s `#5247` 64 KiB read-without-`fstat` fast path) into a bounded `8 MiB` source buffer inside the pool's THP mapping, scans each unit's preamble while hot in L1D, caches `#define`-free scans, and groups units in `O(N)` first-seen exact-key order so identical preambles compile consecutively and hit sticky warm resets (`wf_engine_reset_sticky_cold`).
-  - Passing `--no-preamble-pool`, hitting the `8 MiB` cap, duplicate `.o` basenames (checked by path spelling; distinct `.o` basenames in the working directory are assumed not to alias through pre-existing symlinks or hardlinks), or a read failure preserves CLI order (reusing already-buffered sources). Once all inputs read cleanly, a compile error stops in first-seen bucket order (so earlier-bucket peers may emit `.o`/`.d` before stopping, and multiple errors report the first failing bucket member); `@manifest` or `--no-preamble-pool` keeps strict input order when error-stop order or aliased outputs matter.
-- **Header replay variants** (`compiler/pp.c`, batches only):
-  - A header records at most 4 replay variants.
-  - Recordings are compositional. A recording keeps each `#include` in its header's own text as an include point:
-    the directive, the line after it and the `#if` levels open there. The child's tokens, definitions and
-    dependencies stay out of the variant, and its segments' dependencies are recorded again after each point.
-  - A replay applies the first segment, then pushes a continuation frame: an empty range with the header's path
-    and directory.
-  - When the frame comes back to the top of the include stack, it runs the next `#include` again through the usual
-    handler (guard, replay, conditional header or full processing). Then it checks the following segment's
-    dependencies against the state the child left, and replays it.
-  - When a segment does not hold, the frame becomes the header's own frame again at the line after the include, with
-    its `#if` levels restored, and the lexer goes on with the header's text.
-  - On musl's 1,336-unit batch this is 20% faster in the given order and 15% shuffled, and Lua's and c-testsuite's
-    batches are 3% faster. `--no-hdr-compose` (`buster-cc`) records flat variants as before.
-  - Variants live in one process. `--hdr-cache`, which saved them to disk for later processes, is gone: it replayed
-    changed headers and was slower on real projects (#5825). #5254 is its replacement.
-- **`--bench-restore ROUNDS [--reps N] [flags] -- units...`** (`buster-wf`) checks and times the pool:
-  - plain and pooled batches in given, reverse and shuffled order against a plain reference, with
-    the plain batches showing what order dependence the engine has without the pool;
-  - a diff of the engine struct after a block's compile against reset plus restore;
-  - the most used entry's reset plus restore, and its record bytes by table;
-  - both batches end to end.
-- **Fixtures**: `src/samples/compiler/preamble`, run by `wf_gates --fixture preamble BUSTER_WF_CC CLANG BUSTER_WF` in the `self` gate,
-  and in
-  `msan` with its driver as both. It
-  asserts the pool's counts after the first pooled batch (`--expect 12,5,5`), compares pooled and
-  plain batches in three orders, and compares each unit alone with the production driver's pooled
-  batch.
-  - **Refusals reached:**
-    - `__BASE_FILE__` (`b_*`, unit names of different lengths);
-    - an item that ends in the unit (`s_*`);
-    - emitted bytes (`t_*`);
-    - a `__LINE__` macro defined while the block's header is parsed fresh (`r_*`, whose header the
-      replay recorder gives up on);
-    - a `__LINE__` macro the header expands at file scope (`e_*`).
-  - **Restored:**
-    - `a_*` and `big_1.c`: laid-out records, signatures, an asm rename, `#pragma pack`, `__COUNTER__`
-      and `__FILE__`, and a unit past 64 KB;
-    - `l_*`: a `__LINE__` macro the header replay defines lazily, used twice on different lines, with
-      a plain unit (`m_mid.c`) defining its own `__LINE__` macro in between;
-    - `f_*`: an assert-shaped macro with `__FILE__` and `__LINE__`;
-    - `d_*`: a predefined macro redefined in the block, whose changed words the restore must write
-      back (dropping them from the record makes `d_2.c` and `d_3.c` differ);
-    - `c_*`: a block that ends inside a conditional header's run, so `cond_ran_mask` is set at the
-      capture. This only exercises the path: a header's rows read the same in every run of a batch,
-      so a missed row changes no object;
-    - the `ldstr` check: a header macro written as `1.2500L` keeps that spelling when stringized in a
-      fresh, restored or sticky preamble unit, matching the unit compiled alone;
-    - `spell` (#6326), by both drivers: `#` and `##` on every kind of constant, from a header that is replayed and one that
-      isn't, in units whose own strings differ in length, so that one written over a kept plan's text shows; one value in
-      five spellings, and empty arguments. Batches run with and without the pool, in both orders, and each unit alone must
-      spell its string as clang does. The 260 units of the grouped batch (#6333) spell a constant too;
-    - `quals` ([#6008](https://github.com/buster14a/buster/issues/6008)): two headers in turn give the same names
-      different qualifiers behind more than three pointers, and each unit adds its own, so the numbers that a
-      restored preamble and a remembered phrase keep must still name the right types;
-    - `rows` ([#6202](https://github.com/buster14a/buster/issues/6202)): the same with every kind of type that has a row, with
-      an enum that each unit completes in its own way or not at all, and with `weak` and hidden names. Each unit's string says
-      in the object which of its types is wrong;
-    - `bodies`: an enum that the preamble only declares loses the body that a unit gave it, also for the preamble's prototypes,
-      and a unit behind it that needs the enum's size is refused;
-    - `neighbours`, `siblings` and `links`, written at run time, whose units couldn't share one table: 9,000 enums each, 8,000
-      deeply qualified types ([#6194](https://github.com/buster14a/buster/issues/6194)), and 2,000 weak and hidden names in each
-      of 72. The siblings also have a preamble in common, and no room for a second row of each of its types.
-    - `dead` ([#6319](https://github.com/buster14a/buster/issues/6319)): code that can't run names symbols which are
-      taken back. The objects are right either way, so the group counts `sticky=4`: putting a name's symbol number back
-      through `wf_set_ident_sym_idx` made it 0, and cost musl's batch 99 restores and 0.4% of its instructions.
-  - **Not reached by a fixture:** relocations and aliases, left function or preprocessor state, and
-    a full store. `-include` turns the pool off.
+  The [value fixtures](wavefront-fixtures-code.md) are compiled as one batch, too, and must give the objects that they give alone.
 
   ```sh
-  ./build/wf_gates --fixture preamble build/buster-cc clang build/buster-wf
+  ./build/wf_gates --fixture batch build/buster-cc clang build/buster-wf
   ```

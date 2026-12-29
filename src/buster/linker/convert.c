@@ -152,8 +152,9 @@ struct ForeignLink
     uint32_t exclude_lib_count;
     // --no-undefined's (ForeignLinkOptions.no_undefined): foreign_link_decide_name reads it (#5043).
     bool no_undefined;
-    // -z nocopyreloc (ForeignLinkOptions', mirrored at build start).
+    // -z nocopyreloc and -z notext (ForeignLinkOptions', mirrored at build start).
     bool no_copy_reloc;
+    bool notext;
     // Compiled once in the conversion's scratch. Visibility, versions and exports share each name's decision.
     ForeignScript* version_script;
     // The selected objects' debug sections, as parts of the inputs' bytes with their relocations (linker/debug.c).
@@ -265,6 +266,8 @@ struct ForeignLinkOptions
     bool relink;
     // -z nocopyreloc: a reference needing a copy relocation is refused instead of satisfied by one.
     bool no_copy_reloc;
+    // -z notext: the loader relocates the words of sections that aren't written too, so that none needs a copy.
+    bool notext;
 };
 
 // `interpreter` is a dynamic PIE's alone. A shared library's soname is its caller's to set in the result's
@@ -2003,6 +2006,33 @@ static ForeignLinkError foreign_link_libraries(ForeignLink* output, const Foreig
 // position-dependent executable the writer makes one (#4950), elsewhere the function is refused, naming the
 // symbol, as is a definition of no size, which can't be copied.
 //
+// An address in a word (ABS64) is the loader's to fill in where the program's data is written, and needs no copy. In a
+// section that isn't, such as the .rodata where clang's -fno-pie C++ keeps its type information, a position-dependent
+// executable's words are link-time constants: they ask for a copy as well (#6147), unless -z notext lets the loader
+// write there. The writer refuses such a word (executable_is_refused) in every other kind of output, with
+// -z nocopyreloc, and where the variable can't be copied.
+
+// The atoms' classes, by which a check marks the read-only words' copies (ImportFixupCheck.word_classes): 0 in a link
+// that has none. `copied` is the link's marks, or 0 if nothing can be copied.
+static const uint8_t* foreign_link_word_classes(const ForeignLink* output, RuntimeKind kind, const uint32_t* copied)
+{
+    return copied != 0 && kind == RUNTIME_KIND_NO_PIE && !output->notext && !output->no_copy_reloc ? output->link.atoms.class : 0;
+}
+
+// Marks the libraries' variables that the words of the atoms from `begin` to `end` that nothing writes hold the
+// addresses of, where the import of the relocations didn't (import_fixup_mark_words).
+static void foreign_link_mark_word_copies(const Link* link, uint32_t* copied, AtomId begin, AtomId end, bool atomic_set)
+{
+    for (AtomId atom = begin; atom < end; atom += 1)
+    {
+        if (link->atoms.fixup_count[atom] != 0 && !link_class_is_written(link->atoms.class[atom]))
+        {
+            const FixupId first = link->atoms.fixup_begin[atom];
+            import_mark_word_copies(link->fixups.kind + first, link->fixups.target + first, link->atoms.fixup_count[atom], link->symbols.source, link->symbols.flags, copied, atomic_set);
+        }
+    }
+}
+
 // Classify 64 relocation kinds at a time, including the final partial block. A call
 // to an imported function uses its PLT entry. Other direct uses of imports need copies.
 // The returned count is the population of the output bitmap, which is used only when nonzero.
@@ -2041,19 +2071,7 @@ static void foreign_link_mark_copies_range(const Link* link, uint32_t* copied, u
                                            (sym_flags[target] & BUSTER_LINK_SYMBOL_TYPE) != BUSTER_LINK_SYMBOL_FUNCTION;
                     if (need_copy)
                     {
-                        const uint32_t word = target / 32;
-                        const uint32_t bit = UINT32_C(1) << (target % 32);
-                        if (atomic_set)
-                        {
-                            if ((__atomic_load_n(&copied[word], __ATOMIC_RELAXED) & bit) == 0)
-                            {
-                                __atomic_fetch_or(&copied[word], bit, __ATOMIC_RELAXED);
-                            }
-                        }
-                        else
-                        {
-                            copied[word] |= bit;
-                        }
+                        import_mark_copy(copied, target, atomic_set);
                     }
                 }
             }
@@ -2074,14 +2092,18 @@ static uint64_t foreign_link_mark_copies_count(const Link* link, const uint32_t*
     return total;
 }
 
-static uint64_t foreign_link_mark_copies(const Link* link, uint32_t* copied)
+// The marks of a whole link, the read-only words' among them with `words`, and how many.
+static uint64_t foreign_link_mark_copies(const Link* link, uint32_t* copied, bool words)
 {
     uint64_t total = 0;
     if (link->fixups.count > 1)
     {
-        const uint64_t words = 2 * (((uint64_t)link->symbols.count + 63) / 64);
-        memset(copied, 0, words * sizeof(*copied));
+        memset(copied, 0, 2 * (((uint64_t)link->symbols.count + 63) / 64) * sizeof(*copied));
         foreign_link_mark_copies_range(link, copied, 1, link->fixups.count, false);
+        if (words)
+        {
+            foreign_link_mark_word_copies(link, copied, 1, link->atoms.count, false);
+        }
         total = foreign_link_mark_copies_count(link, copied);
     }
     return total;
@@ -2272,17 +2294,37 @@ static bool foreign_link_define_copy(Link* link, SymbolId symbol, AtomId atom, u
     return result;
 }
 
+// Whether something but a read-only word refers to a marked symbol directly (foreign_link_mark_copies_range), by
+// `direct`, those marks alone, which the first call makes. False with `failed` if the arena has no room for them.
+static bool foreign_link_marked_directly(const Link* link, SymbolId symbol, uint32_t** direct, Arena* arena, bool* failed)
+{
+    if (*direct == 0)
+    {
+        const uint64_t words = 2 * (((uint64_t)link->symbols.count + 63) / 64);
+        *direct = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, words);
+        if (*direct != 0)
+        {
+            memset(*direct, 0, words * sizeof(**direct));
+            foreign_link_mark_copies_range(link, *direct, 1, link->fixups.count, false);
+        }
+    }
+    *failed = *direct == 0;
+    return *direct != 0 && ((*direct)[symbol / 32] >> (symbol % 32) & 1) != 0;
+}
+
 static ForeignLinkResult foreign_link_copies_marked(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* scratch_arena, const uint32_t* copied, uint64_t marked, bool position_dependent)
 {
     ForeignLinkResult result = { 0 };
     if (output->no_copy_reloc && marked != 0)
     {
-        // -z nocopyreloc: the first marked symbol is refused by name instead of satisfied by a copy.
-        result.error = FOREIGN_LINK_ERROR_UNSUPPORTED;
-        for (SymbolId symbol = 1; result.name == 0 && symbol < output->link.symbols.count; symbol += 1)
+        // -z nocopyreloc: the first marked symbol is refused by name instead of satisfied by a copy. A function that takes
+        // a canonical PLT entry (below) needs none.
+        for (SymbolId symbol = 1; result.error == FOREIGN_LINK_ERROR_NONE && symbol < output->link.symbols.count; symbol += 1)
         {
-            if ((copied[symbol / 32] >> (symbol % 32) & 1) != 0)
+            const bool canonical = position_dependent && (output->link.symbols.flags[symbol] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
+            if ((copied[symbol / 32] >> (symbol % 32) & 1) != 0 && !canonical)
             {
+                result.error = FOREIGN_LINK_ERROR_UNSUPPORTED;
                 const uint32_t copy_name = output->link.symbols.name[symbol];
                 result.name = foreign_find_named(foreign, output->link.names.bytes[copy_name], output->link.names.length[copy_name], output->link.names.hash[copy_name]);
                 for (AtomId atom = 1; result.object == 0 && atom < output->link.atoms.count; atom += 1)
@@ -2326,6 +2368,7 @@ static ForeignLinkResult foreign_link_copies_marked(ForeignLink* output, const F
         }
     }
     uint32_t copy_count = 0;
+    uint32_t* direct = 0;
     // The copied imports in canonical input order, 16 names' symbols at a time against the bitset: each one's copy,
     // by library and address. Their first occurrence sets both the copy atom order and its representative symbol.
     const ForeignNames* names = &foreign->names;
@@ -2357,8 +2400,15 @@ static ForeignLinkResult foreign_link_copies_marked(ForeignLink* output, const F
                                    (exports->flags[e] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
             if (!copyable && !canonical)
             {
-                result.error = protected_copy ? FOREIGN_LINK_ERROR_COPY_PROTECTED : FOREIGN_LINK_ERROR_UNSUPPORTED;
-                result.name = name + 1;
+                // One that only read-only words name stays an import: the writer refuses such a word (a text relocation) if
+                // it is still there, which section GC decides after this.
+                bool failed = false;
+                if (foreign_link_marked_directly(link, symbol, &direct, scratch_arena, &failed))
+                {
+                    result.error = protected_copy ? FOREIGN_LINK_ERROR_COPY_PROTECTED : FOREIGN_LINK_ERROR_UNSUPPORTED;
+                    result.name = name + 1;
+                }
+                result.error = failed ? FOREIGN_LINK_ERROR_MEMORY : result.error;
                 continue;
             }
             if (canonical)
@@ -2469,7 +2519,7 @@ static ForeignLinkResult foreign_link_copies_marked(ForeignLink* output, const F
     return result;
 }
 
-static ForeignLinkResult foreign_link_copies(ForeignLink* output, const Foreign* foreign, Arena* arena, bool has_shared_names, bool position_dependent)
+static ForeignLinkResult foreign_link_copies(ForeignLink* output, const Foreign* foreign, Arena* arena, bool has_shared_names, RuntimeKind kind)
 {
     ForeignLinkResult result = { 0 };
     Link* link = &output->link;
@@ -2483,12 +2533,12 @@ static ForeignLinkResult foreign_link_copies(ForeignLink* output, const Foreign*
         result.error = copied != NULL ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
         if (result.error == FOREIGN_LINK_ERROR_NONE)
         {
-            marked = foreign_link_mark_copies(link, copied);
+            marked = foreign_link_mark_copies(link, copied, foreign_link_word_classes(output, kind, copied) != 0);
         }
     }
     if (result.error == FOREIGN_LINK_ERROR_NONE)
     {
-        result = foreign_link_copies_marked(output, foreign, arena, scratch.arena, copied, marked, position_dependent);
+        result = foreign_link_copies_marked(output, foreign, arena, scratch.arena, copied, marked, kind == RUNTIME_KIND_NO_PIE);
     }
     scratch_end(scratch);
     return result;
@@ -3141,7 +3191,9 @@ static uint64_t foreign_link_bound_relocation_entries(const ForeignLink* output,
     return total;
 }
 
-static bool foreign_link_check_bound_fixups(const Link* link, const ForeignLinkBounds* bounds, FixupId pre_bounds_fixups, uint32_t* copied)
+// Whether the bounds' fixups, all those after `pre_bounds_fixups`, keep the link's rules. Marks their copies in `copied`,
+// if it isn't 0, the read-only words' among them with `words`.
+static bool foreign_link_check_bound_fixups(const Link* link, const ForeignLinkBounds* bounds, FixupId pre_bounds_fixups, uint32_t* copied, bool words)
 {
     bool valid = bounds->group_count != 0 && link->fixups.count >= pre_bounds_fixups;
     const uint64_t total_added = valid ? link->fixups.count - pre_bounds_fixups : 0;
@@ -3168,6 +3220,11 @@ static bool foreign_link_check_bound_fixups(const Link* link, const ForeignLinkB
     if (valid && copied != 0 && total_added != 0)
     {
         foreign_link_mark_copies_range(link, copied, pre_bounds_fixups, link->fixups.count, false);
+        for (uint32_t g = 0; words && g < bounds->group_count; g += 1)
+        {
+            const AtomId atom = bounds->group_atoms[g];
+            foreign_link_mark_word_copies(link, copied, atom, atom + (atom != 0 ? 1 : 0), false);
+        }
     }
     return valid;
 }
@@ -4071,32 +4128,13 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
         uint64_t* canonical = 0;
         if (position_dependent)
         {
-            // Canonical PLT entries (#4950): an imported function a PC32, PC64, ABS32, ABS32S or ABS64 fixup reaches
-            // is exported at its stub, so however the library or the executable refers to it, it binds there too.
+            // Canonical PLT entries (link_mark_canonical) are exported at their stubs, so however the library or the
+            // executable refers to such a function, it binds there too.
             const uint64_t canonical_words = (output->link.symbols.count + 63) / 64;
             canonical = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, canonical_words);
             if (canonical != 0)
             {
-                memset(canonical, 0, canonical_words * sizeof(uint64_t));
-                const Link* link = &output->link;
-                for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
-                {
-                    const bool written = link_class_is_written(link->atoms.class[atom]);
-                    const FixupId begin = link->atoms.fixup_begin[atom];
-                    for (FixupId f = begin; f < begin + link->atoms.fixup_count[atom]; f += 1)
-                    {
-                        const uint8_t kind = link->fixups.kind[f] & BUSTER_LINK_FIXUP_KIND;
-                        const SymbolId target = link->fixups.target[f];
-                        if ((kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || kind == BUSTER_LINK_FIXUP_ABS32 ||
-                             kind == BUSTER_LINK_FIXUP_ABS32S || (kind == BUSTER_LINK_FIXUP_ABS64 && !written)) &&
-                            (link->symbols.source[target] == BUSTER_LINK_SOURCE_RUNTIME_SHARED ||
-                             link->symbols.source[target] == BUSTER_LINK_SOURCE_FOREIGN_SHARED) &&
-                            (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION)
-                        {
-                            canonical[target / 64] |= 1ull << (target % 64);
-                        }
-                    }
-                }
+                link_mark_canonical(&output->link, canonical);
                 for (uint32_t n = 0; n < foreign->names.count; n += 1)
                 {
                     const SymbolId symbol = output->names[n];
@@ -4195,6 +4233,7 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     output->exclude_lib_count = build->options.exclude_lib_count;
     output->no_undefined = build->options.no_undefined;
     output->no_copy_reloc = build->options.no_copy_reloc;
+    output->notext = build->options.notext;
     ForeignLinkResult result = { 0 };
     LinkCapacity capacity = { 0 };
     const bool executable = runtime_kind_is_dynamic_executable(kind);
@@ -5765,6 +5804,7 @@ static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Fore
             .sym_flags = output->link.symbols.flags,
             .sym_source = output->link.symbols.source,
             .copied = copied,
+            .word_classes = foreign_link_word_classes(output, kind, copied),
             .min_special_sym = min_special_sym,
             .max_special_sym = max_special_sym,
             .min_local_special = min_local_special,
@@ -5820,7 +5860,8 @@ static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Fore
         foreign_link_build_end_before_copies(&build);
         all_checked = all_checked &&
                       (build.result.error != FOREIGN_LINK_ERROR_NONE || output->link.fixups.count == pre_bounds_fixups ||
-                       foreign_link_check_bound_fixups(&output->link, &build.bounds, pre_bounds_fixups, copied));
+                       foreign_link_check_bound_fixups(&output->link, &build.bounds, pre_bounds_fixups, copied,
+                                                       foreign_link_word_classes(output, kind, copied) != 0));
         if (build.result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(kind))
         {
             if (all_checked)
@@ -5830,7 +5871,7 @@ static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Fore
             }
             else
             {
-                build.result = foreign_link_copies(output, foreign, arena, build.has_shared_names, kind == RUNTIME_KIND_NO_PIE);
+                build.result = foreign_link_copies(output, foreign, arena, build.has_shared_names, kind);
             }
         }
         foreign_link_build_end_after_copies(&build);

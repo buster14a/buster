@@ -1605,7 +1605,10 @@ cost of the feature, not a throughput improvement. Raw logs remain at
   library's `GLOB_DAT`) bind to the stub. Its non-writable `ABS64` fields hold
   the stub's address, with no relocation; a writable `ABS64` field takes
   `R_X86_64_64` against the symbol, and a writable `ABS64` alone needs no
-  canonical entry.
+  canonical entry. Section GC drops an entry with the last reference that
+  needs it: still exported, the function would be at address 0 for the program
+  and its libraries, or have a stub that binds to itself
+  (`foreign_gc_link_exports`).
 - **Stubs.** A `CALL` to a dynamic symbol (GCC 13's `crtbeginS.o` calls
   `__cxa_finalize` so, where GCC 16's reads the slot itself) goes to a stub
   in `.plt.got`, `jmp [rip + slot]` and a two-byte nop, GNU ld's form for a
@@ -3649,6 +3652,13 @@ steps.
   lane waits for another more than in a link without pooling, unless an input
   has a symbol for its `.eh_frame` section (an older GNU `as` gives every
   section one): one more pass over the fixups then finds the atoms they reach.
+  Each lane then writes its share's counts, which no other lane reads before the
+  next sync. The GOT's reduction runs beside it and asks whether the image may
+  pass the 32-bit references' reach, so it takes the frames' bytes with every
+  CIE, which the shares had at the last sync. Until
+  [#6628](https://github.com/buster14a/buster/issues/6628) it read the counts
+  being written, and a link within `.eh_frame`'s size of that limit could give
+  different bytes from run to run.
 - **An atom keeps its CIEs** when a symbol names a place in it, or a fixup
   reaches it through its section's symbol, since its offsets then have to stay
   the atom's (the C runtime's `__EH_FRAME_BEGIN__`); in a position-independent
@@ -4121,8 +4131,13 @@ it. It writes every kind the direct path writes: static executables (with
   library needed (lld's rule); copy relocations for a library's data that
   `-fPIE` code reads by `PC32`, with the library's other names at its address
   and lld's alignment — a read-only source's copy in `.data.rel.ro` under
-  `PT_GNU_RELRO` (#5040), a writable one's in `.bss`; `__start_` and `__stop_` over the sections of a
-  C-identifier name; `STB_GNU_UNIQUE` kept; the linker's names with lld's
+  `PT_GNU_RELRO` (#5040), a writable one's in `.bss`. In a position-dependent
+  executable a word that nothing writes asks for a copy too (#6147): clang's and
+  g++'s `-fno-pie` C++ has the addresses of vtables and type information in
+  `.rodata`, and `-O0` code has them in `movabs`. Where the variable can't be
+  copied (protected, or of no size), or with `-z nocopyreloc`, such a word is
+  refused as a text relocation, unless section GC drops it. Also
+  `__start_` and `__stop_` over the sections of a C-identifier name; `STB_GNU_UNIQUE` kept; the linker's names with lld's
   visibilities; and lld's regular symbol table. A dynamic PIE's own IFUNCs get
   stubs beside its imports' and `IRELATIVE` relocations, last in `.rela.dyn`,
   as lld's `.iplt` entries have them.

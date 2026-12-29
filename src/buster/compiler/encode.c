@@ -884,17 +884,16 @@ static void wf_encode_flush(WfEngine* eng)
                 const __m128i raw_len16 = _mm512_cvtepi32_epi8(_mm512_and_si512(_mm512_srli_epi32(v_lo, 16), _mm512_set1_epi32(7)));
                 __m128i len_b16 = _mm_mask_mov_epi8(_mm_and_si128(lwfmt_b16, _mm_set1_epi8(0x0f)), km_raw, raw_len16);
 
-                // Direct target-bit-position extraction (dlo is already at bits [10:8] -> zero shift for PUSHPOP!).
-                const __m512i v_dlo_sh8 = _mm512_and_si512(v_lo, _mm512_set1_epi32(7 << 8));
-                const __m512i v_dlo_sh16 = _mm512_slli_epi32(v_dlo_sh8, 8);
-                const __m512i v_dlo_sh19 = _mm512_slli_epi32(v_dlo_sh8, 11);
-                const __m512i v_slo_sh16 = _mm512_and_si512(_mm512_slli_epi32(v_lo, 4), _mm512_set1_epi32(7 << 16));
-                const __m512i v_slo_sh19 = _mm512_slli_epi32(v_slo_sh16, 3);
-                const __m512i v_dhi = _mm512_and_si512(_mm512_srli_epi32(v_lo, 11), _mm512_set1_epi32(1));
-                const __m512i v_shi = _mm512_and_si512(_mm512_srli_epi32(v_lo, 15), _mm512_set1_epi32(1));
-                const __m512i v_dhi_sh2 = _mm512_slli_epi32(v_dhi, 2);
-                const __m512i v_shi_sh2 = _mm512_slli_epi32(v_shi, 2);
-
+                // A register contributes to both the REX and ModRM bytes. Choose
+                // operand roles first, then place all four pieces with two permutes.
+                const __m512i rm_slots = _mm512_setr_epi32(
+                    0x00000, 0x10000, 0x20000, 0x30000, 0x40000, 0x50000, 0x60000, 0x70000,
+                    0x00001, 0x10001, 0x20001, 0x30001, 0x40001, 0x50001, 0x60001, 0x70001);
+                const __m512i reg_slots = _mm512_setr_epi32(
+                    0x000000, 0x080000, 0x100000, 0x180000, 0x200000, 0x280000, 0x300000, 0x380000,
+                    0x000004, 0x080004, 0x100004, 0x180004, 0x200004, 0x280004, 0x300004, 0x380004);
+                const __m512i d_idx = _mm512_srli_epi32(v_lo, 8);
+                const __m512i s_idx = _mm512_srli_epi32(v_lo, 12);
                 // Every REX.W=1 op has sz=3 (bit 6 = 1); every REX.W=0 op using v_rex_w has sz=2 (bit 6 = 0).
                 const __m512i v_rex_w = _mm512_ternarylogic_epi32(v_rex_base, _mm512_srli_epi32(v_lo, 3), _mm512_set1_epi32(8), 0xF8);
 
@@ -929,53 +928,34 @@ static void wf_encode_flush(WfEngine* eng)
                 const __m512i v_op0_sh8 = _mm512_slli_epi32(v_op0, 8);
                 const __m512i v_op1_sh16 = _mm512_slli_epi32(v_op1, 16);
 
-                const __m512i v_rex_sd = _mm512_ternarylogic_epi32(v_rex_w, v_shi_sh2, v_dhi, 0xFE);
-                const __m512i v_rex_ds = _mm512_ternarylogic_epi32(v_rex_w, v_dhi_sh2, v_shi, 0xFE);
-
-                // Every non-rare opcode with len >= 5 uses v_imm >> 8 (CTRL rel32 ops have km_zero_imm=1 -> v_imm=0!).
+                const __mmask16 km_mem = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8(WF_FMT_MEM_DS << 4));
+                const __mmask16 km_ext = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8(WF_FMT_0F_DS << 4));
+                const __mmask16 km_imm = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8(WF_FMT_IMM32 << 4));
+                const __mmask16 km_dup = _kor_mask16(_mm_movepi8_mask(flags_b16), km_mov0);
+                const __mmask16 biased = _mm_movepi8_mask(lwfmt_b16);
+                const __mmask16 reverse = km_mem | km_ext | biased;
+                const __m512i rm = _mm512_mask_blend_epi32(reverse, d_idx, s_idx);
+                const __m512i r = _mm512_maskz_mov_epi32((__mmask16)~km_imm | km_dup,
+                                                        _mm512_mask_blend_epi32(reverse | km_dup, s_idx, d_idx));
+                const __m512i rm_bits = _mm512_permutexvar_epi32(rm, rm_slots);
+                const __m512i reg_bits = _mm512_permutexvar_epi32(r, reg_slots);
+                const __m512i prefix = _mm512_mask_mov_epi32(v_rex_w, km_mov0, v_rex_base);
+                const __m512i rr = _mm512_ternarylogic_epi32(prefix, rm_bits, reg_bits, 0xfe);
+                const __m512i form = _mm512_ternarylogic_epi32(rr, v_op0_sh8, v_op1_sh16, 0xfe);
+                __m512i out_lo = _mm512_or_si512(form, v_imm_sh24);
                 __m512i out_hi = _mm512_srli_epi32(v_imm, 8);
+                const __m512i mod = _mm512_and_si512(form, _mm512_set1_epi32(0xffff00));
+                const __m512i head = _mm512_ternarylogic_epi32(_mm512_set1_epi32(0x0f00), rr, _mm512_set1_epi32(255), 0xf8);
+                out_lo = _mm512_mask_or_epi32(out_lo, km_ext, head, _mm512_slli_epi32(mod, 8));
+                out_hi = _mm512_mask_mov_epi32(out_hi, km_ext, v_imm);
 
-                // Format 0: RR_SD (len 3; wf_enc_op1[RR_SD] = 0xC0 -> zero v_c0_sh16!) + NOP/LABEL (len 0)
-                const __m512i modrm_sd_sh16 = _mm512_ternarylogic_epi32(v_op1_sh16, v_slo_sh19, v_dlo_sh16, 0xFE);
-                __m512i out_lo = _mm512_ternarylogic_epi32(v_rex_sd, v_op0_sh8, modrm_sd_sh16, 0xFE);
-
-                // Format 1: IMM32 + UNARY + IMUL_RI + compact MOV_RI32 0 -> XOR (masked-OR blend, zero vmovdqa32!)
-                {
-                    const __m512i v_rex_d = _mm512_or_si512(_mm512_mask_mov_epi32(v_rex_w, km_mov0, v_rex_base), v_dhi);
-                    const __mmask16 km_f1 = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8((char)(WF_FMT_IMM32 << 4)));
-                    const __m512i f1_a = _mm512_ternarylogic_epi32(v_rex_d, v_op0_sh8, v_op1_sh16, 0xFE);
-                    const __m512i f1_b = _mm512_or_si512(v_dlo_sh16, v_imm_sh24);
-                    out_lo = _mm512_mask_or_epi32(out_lo, km_f1, f1_a, f1_b);
-                    const __mmask16 km_dup_d = _kor_mask16(_mm_movepi8_mask(flags_b16), km_mov0);
-                    out_lo = _mm512_mask_or_epi32(out_lo, km_dup_d, out_lo, _mm512_or_si512(v_dhi_sh2, v_dlo_sh19));
-                }
-
-                // Format 2: MEM_DS (len 7->3/4 via narrowed v_op1_sh16) + MOVSXD_RR (len 3) -> masked-OR blend!
-                const __mmask16 km_f3 = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8((char)(WF_FMT_MEM_DS << 4)));
-                const __m512i modrm_ds_sh16 = _mm512_ternarylogic_epi32(v_op1_sh16, v_dlo_sh19, v_slo_sh16, 0xFE);
-                const __m512i f3_a = _mm512_ternarylogic_epi32(v_rex_ds, v_op0_sh8, modrm_ds_sh16, 0xFE);
-                out_lo = _mm512_mask_or_epi32(out_lo, km_f3, f3_a, v_imm_sh24);
-
-                // Format 3: Branch-free CTRL (RET, LEAVE_RET, JMP_REL32, CALL_REL32, JCC_REL32) -> fused v_aux via VPTERNLOGD!
-                const __mmask16 km_ctrl = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8((char)(WF_FMT_CTRL << 4)));
-                const __m512i f_ctrl_hi = _mm512_slli_epi32(
-                    _mm512_ternarylogic_epi32(v_op1, _mm512_srli_epi32(v_lo, 16), _mm512_set1_epi32(15), 0xF8), 8);
-                out_lo = _mm512_mask_or_epi32(out_lo, km_ctrl, v_op0, f_ctrl_hi);
-
-                // Format 4: Branch-free PUSH_R / POP_R (kept 2B so flushed-prologue patch_off = fn_start+8+2*ep_used_callee holds!)
-                const __mmask16 km_pp = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8((char)(WF_FMT_PUSHPOP << 4)));
-                const __m512i pp_a = _mm512_ternarylogic_epi32(v_rex_base, v_dhi, v_dlo_sh8, 0xFE);
-                out_lo = _mm512_mask_or_epi32(out_lo, km_pp, v_op0_sh8, pp_a);
-
-                // Format 5: Branch-free 0F_DS (LOAD_DISP8/16, IMUL_RR, MOVZX/MOVSX) -> eliminates #1 rare_bits branch mispredict!
-                const __mmask16 km_f4 = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8((char)(WF_FMT_0F_DS << 4)));
-                const __m512i f4_lo = _mm512_ternarylogic_epi32(
-                    _mm512_or_si512(v_rex_ds, _mm512_set1_epi32(0x0F << 8)),
-                    _mm512_slli_epi32(v_op0, 16),
-                    _mm512_slli_epi32(modrm_ds_sh16, 8),
-                    0xFE);
-                out_lo = _mm512_mask_mov_epi32(out_lo, km_f4, f4_lo);
-                out_hi = _mm512_mask_mov_epi32(out_hi, km_f4, v_imm);
+                const __mmask16 km_ctrl = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8(WF_FMT_CTRL << 4));
+                const __m512i ctrl = _mm512_ternarylogic_epi32(v_op1, _mm512_srli_epi32(v_lo, 16), _mm512_set1_epi32(15), 0xf8);
+                out_lo = _mm512_mask_or_epi32(out_lo, km_ctrl, v_op0, _mm512_slli_epi32(ctrl, 8));
+                const __mmask16 km_pp = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8(WF_FMT_PUSHPOP << 4));
+                const __m512i push = _mm512_setr_epi32(0x40, 0x140, 0x240, 0x340, 0x440, 0x540, 0x640, 0x740,
+                                                        0x41, 0x141, 0x241, 0x341, 0x441, 0x541, 0x641, 0x741);
+                out_lo = _mm512_mask_or_epi32(out_lo, km_pp, v_op0_sh8, _mm512_permutexvar_epi32(d_idx, push));
 
                 // Single-bit VPMOVMSKB guard for rare formats + single-vptestmb bare REX 0x40 omission off byte 0 of out_lo!
                 // keep_mask_b16 aligns bit 5 (NO_DROP_REX), bit 2 (STORE_DISP8 dst 4..7), and bit 6 (MOVZX8/SX8 src 4..7).
@@ -991,88 +971,77 @@ static void wf_encode_flush(WfEngine* eng)
                 const uint64_t km0 = (uint64_t)_mm_cvtsi128_si64(mask16);
                 const uint64_t km1 = (uint64_t)_mm_extract_epi64(mask16, 1);
 
-                if (BUSTER_UNLIKELY(rare_bits != 0u))
+                // The index byte and both copies of a SETcc destination are permutations
+                // of 16 register numbers. Materialize their byte positions in one lookup.
+                const __m128i op_b16 = _mm_and_si128(raw_b16, _mm_set1_epi8(0x3f));
+                const __mmask16 km_lea = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_LEA_SIB));
+                const __mmask16 km_setcc = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_SETCC));
+                const __m512i lea_table = _mm512_setr_epi32(
+                    (int)0x00448d48u, (int)0x08448d48u, (int)0x10448d48u, (int)0x18448d48u,
+                    (int)0x20448d48u, (int)0x28448d48u, (int)0x30448d48u, (int)0x38448d48u,
+                    (int)0x00448d4au, (int)0x08448d4au, (int)0x10448d4au, (int)0x18448d4au,
+                    (int)0x20448d4au, (int)0x28448d4au, (int)0x30448d4au, (int)0x38448d4au);
+                const __m512i set_table = _mm512_setr_epi32(
+                    (int)0xc0b60f40u, (int)0xc9b60f40u, (int)0xd2b60f40u, (int)0xdbb60f40u,
+                    (int)0xe4b60f40u, (int)0xedb60f40u, (int)0xf6b60f40u, (int)0xffb60f40u,
+                    (int)0xc0b60f45u, (int)0xc9b60f45u, (int)0xd2b60f45u, (int)0xdbb60f45u,
+                    (int)0xe4b60f45u, (int)0xedb60f45u, (int)0xf6b60f45u, (int)0xffb60f45u);
+                const __m512i index = _mm512_permutexvar_epi32(_mm512_srli_epi32(v_lo, 16), lea_table);
+                const __m512i base = _mm512_ternarylogic_epi32(reg_bits, rm_bits, _mm512_set1_epi32(1), 0xf8);
+                const __m512i scale = _mm512_and_si512(_mm512_slli_epi32(v_lo, 24), _mm512_set1_epi32((int)0xc0000000u));
+                const __m512i addressing = _mm512_ternarylogic_epi32(base, scale, _mm512_slli_epi32(_mm512_and_si512(rm_bits, _mm512_set1_epi32(0x70000)), 8), 0xfe);
+                out_lo = _mm512_mask_or_epi32(out_lo, km_lea, index, addressing);
+                out_hi = _mm512_mask_mov_epi32(out_hi, km_lea, _mm512_setzero_si512());
+                const __m512i cc = _mm512_and_si512(v_lo, _mm512_set1_epi32(15 << 16));
+                const __m512i dd = _mm512_permutexvar_epi32(_mm512_srli_epi32(v_lo, 8), set_table);
+                const __m512i setmod = _mm512_permutexvar_epi32(d_idx, _mm512_setr_epi32(
+                    0x00000000, 0x01000000, 0x02000000, 0x03000000, 0x04000000, 0x05000000, 0x06000000, 0x07000000,
+                    0x00000001, 0x01000001, 0x02000001, 0x03000001, 0x04000001, 0x05000001, 0x06000001, 0x07000001));
+                const __m512i cc_rex = _mm512_or_si512(cc, setmod);
+                out_lo = _mm512_mask_or_epi32(out_lo, km_setcc, cc_rex, _mm512_set1_epi32((int)0xc0900f40u));
+                out_hi = _mm512_mask_mov_epi32(out_hi, km_setcc, dd);
+                const __mmask16 km_rare = (__mmask16)rare_bits & ~(km_lea | km_setcc);
+                if (BUSTER_UNLIKELY(km_rare != 0u))
                 {
-                    const __m128i op_b16 = _mm_and_si128(_mm512_cvtepi32_epi8(v_lo), _mm_set1_epi8(0x3f));
-                    const __m512i v_slo = _mm512_srli_epi32(v_slo_sh16, 16);
+                    const __m512i v_slo = _mm512_and_si512(s_idx, _mm512_set1_epi32(7));
+                    const __m512i v_shi = _mm512_and_si512(rm_bits, _mm512_set1_epi32(1));
                     const __m512i v_aux = _mm512_and_si512(_mm512_srli_epi32(v_lo, 16), _mm512_set1_epi32(15));
-                    const __mmask16 km_lea = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_LEA_SIB));
+                    const __mmask16 km_s16 = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_STORE_DISP16));
+                    out_lo = _mm512_mask_or_epi32(out_lo, km_s16, _mm512_slli_epi32(form, 8), _mm512_set1_epi32(0x66));
+                    out_hi = _mm512_mask_mov_epi32(out_hi, km_s16, v_imm);
+
+                    const __mmask16 km_ami8 = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_ADD_MI8));
+                    const __m512i a_rex = _mm512_or_si512(v_rex_w, v_shi);
+                    const __m512i a_mrm = _mm512_or_si512(_mm512_set1_epi32(0x80), v_slo);
+                    const __m512i a_imm8 = _mm512_and_si512(
+                        _mm512_sub_epi32(_mm512_xor_si512(v_aux, _mm512_set1_epi32(8)), _mm512_set1_epi32(8)),
+                        _mm512_set1_epi32(0xff));
+                    const __m512i a_lo = _mm512_ternarylogic_epi32(
+                        _mm512_or_si512(a_rex, _mm512_set1_epi32(0x83 << 8)),
+                        _mm512_slli_epi32(a_mrm, 16), v_imm_sh24, 0xFE);
+                    const __m512i a_hi = _mm512_or_si512(out_hi, _mm512_slli_epi32(a_imm8, 24));
+                    out_lo = _mm512_mask_mov_epi32(out_lo, km_ami8, a_lo);
+                    out_hi = _mm512_mask_mov_epi32(out_hi, km_ami8, a_hi);
+
+                    const __mmask16 km_div = km_rare & ~(km_s16 | km_ami8);
+                    if (BUSTER_UNLIKELY(km_div != 0))
                     {
-                        const __m512i v_sz_sh6 = _mm512_and_si512(v_lo, _mm512_set1_epi32(0xc0));
-                        const __m512i v_ilo = _mm512_and_si512(v_aux, _mm512_set1_epi32(7));
-                        const __m512i v_ihi = _mm512_srli_epi32(v_aux, 3);
-                        const __m512i l_rex = _mm512_or_si512(
-                            _mm512_set1_epi32(0x48),
-                            _mm512_ternarylogic_epi32(v_dhi_sh2, _mm512_slli_epi32(v_ihi, 1), v_shi, 0xFE));
-                        const __m512i l_mrm_sh16 = _mm512_or_si512(_mm512_set1_epi32(0x44 << 16), v_dlo_sh19);
-                        const __m512i l_sib = _mm512_ternarylogic_epi32(v_sz_sh6, _mm512_slli_epi32(v_ilo, 3), v_slo, 0xFE);
-                        const __m512i l_lo = _mm512_ternarylogic_epi32(
-                            _mm512_or_si512(l_rex, _mm512_set1_epi32(0x8D << 8)), l_mrm_sh16, _mm512_slli_epi32(l_sib, 24), 0xFE);
-                        out_lo = _mm512_mask_mov_epi32(out_lo, km_lea, l_lo);
-                        out_hi = _mm512_mask_mov_epi32(out_hi, km_lea, _mm512_setzero_si512());
-                    }
+                        const __mmask16 km_idiv = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_CDQ_IDIV));
+                        const __m512i d_lo = _mm512_or_si512(
+                            v_rex_w,
+                            _mm512_or_si512(_mm512_set1_epi32(0x99 << 8),
+                                            _mm512_or_si512(_mm512_slli_epi32(_mm512_or_si512(v_rex_w, v_shi), 16), _mm512_set1_epi32((int)(0xF7u << 24)))));
+                        const __m512i d_hi = _mm512_or_si512(_mm512_set1_epi32(0xF8), v_slo);
+                        out_lo = _mm512_mask_mov_epi32(out_lo, km_idiv, d_lo);
+                        out_hi = _mm512_mask_mov_epi32(out_hi, km_idiv, d_hi);
 
-                    const __mmask16 km_rare = (__mmask16)rare_bits & ~km_lea;
-                    if (BUSTER_UNLIKELY(km_rare != 0))
-                    {
-                        const __mmask16 km_s16 = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_STORE_DISP16));
-                        const __m512i f5_lo = _mm512_ternarylogic_epi32(
-                            _mm512_set1_epi32(0x66 | (0x89 << 16)),
-                            _mm512_slli_epi32(v_rex_ds, 8),
-                            _mm512_slli_epi32(modrm_ds_sh16, 8),
-                            0xFE);
-                        out_lo = _mm512_mask_mov_epi32(out_lo, km_s16, f5_lo);
-                        out_hi = _mm512_mask_mov_epi32(out_hi, km_s16, v_imm);
-
-                        const __mmask16 km_ami8 = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_ADD_MI8));
-                        const __m512i a_rex = _mm512_or_si512(v_rex_w, v_shi);
-                        const __m512i a_mrm = _mm512_or_si512(_mm512_set1_epi32(0x80), v_slo);
-                        const __m512i a_imm8 = _mm512_and_si512(
-                            _mm512_sub_epi32(_mm512_xor_si512(v_aux, _mm512_set1_epi32(8)), _mm512_set1_epi32(8)),
-                            _mm512_set1_epi32(0xff));
-                        const __m512i a_lo = _mm512_ternarylogic_epi32(
-                            _mm512_or_si512(a_rex, _mm512_set1_epi32(0x83 << 8)),
-                            _mm512_slli_epi32(a_mrm, 16), v_imm_sh24, 0xFE);
-                        const __m512i a_hi = _mm512_or_si512(out_hi, _mm512_slli_epi32(a_imm8, 24));
-                        out_lo = _mm512_mask_mov_epi32(out_lo, km_ami8, a_lo);
-                        out_hi = _mm512_mask_mov_epi32(out_hi, km_ami8, a_hi);
-
-                        const __mmask16 km_setcc = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_SETCC));
-                        const __m512i v_dlo = _mm512_srli_epi32(v_dlo_sh8, 8);
-                        const __m512i v_0f = _mm512_set1_epi32(0x0F << 8);
-                        const __m512i s_lo = _mm512_ternarylogic_epi32(
-                            _mm512_ternarylogic_epi32(v_rex_base, v_dhi, v_0f, 0xFE),
-                            _mm512_slli_epi32(_mm512_or_si512(_mm512_set1_epi32(0x90), v_aux), 16),
-                            _mm512_slli_epi32(_mm512_or_si512(_mm512_set1_epi32(0xC0), v_dlo), 24),
-                            0xFE);
-                        const __m512i rex_dd = _mm512_ternarylogic_epi32(v_rex_base, v_dhi_sh2, v_dhi, 0xFE);
-                        const __m512i mrm_dd_sh24 = _mm512_slli_epi32(_mm512_ternarylogic_epi32(_mm512_set1_epi32(0xC0 << 16), v_dlo_sh19, v_dlo_sh16, 0xFE), 8);
-                        const __m512i s_hi = _mm512_or_si512(
-                            _mm512_or_si512(rex_dd, _mm512_set1_epi32((0x0F << 8) | (0xB6 << 16))),
-                            mrm_dd_sh24);
-                        out_lo = _mm512_mask_mov_epi32(out_lo, km_setcc, s_lo);
-                        out_hi = _mm512_mask_mov_epi32(out_hi, km_setcc, s_hi);
-
-                        const __mmask16 km_div = km_rare & ~(km_s16 | km_ami8 | km_setcc);
-                        if (BUSTER_UNLIKELY(km_div != 0))
-                        {
-                            const __mmask16 km_idiv = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_CDQ_IDIV));
-                            const __m512i d_lo = _mm512_or_si512(
-                                v_rex_w,
-                                _mm512_or_si512(_mm512_set1_epi32(0x99 << 8),
-                                                _mm512_or_si512(_mm512_slli_epi32(_mm512_or_si512(v_rex_w, v_shi), 16), _mm512_set1_epi32((int)(0xF7u << 24)))));
-                            const __m512i d_hi = _mm512_or_si512(_mm512_set1_epi32(0xF8), v_slo);
-                            out_lo = _mm512_mask_mov_epi32(out_lo, km_idiv, d_lo);
-                            out_hi = _mm512_mask_mov_epi32(out_hi, km_idiv, d_hi);
-
-                            const __mmask16 km_udiv = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_XOR_DIV));
-                            const __m512i u_lo = _mm512_or_si512(
-                                _mm512_set1_epi32(0xD231),
-                                _mm512_or_si512(_mm512_slli_epi32(_mm512_or_si512(v_rex_w, v_shi), 16), _mm512_set1_epi32((int)(0xF7u << 24))));
-                            const __m512i u_hi = _mm512_or_si512(_mm512_set1_epi32(0xF0), v_slo);
-                            out_lo = _mm512_mask_mov_epi32(out_lo, km_udiv, u_lo);
-                            out_hi = _mm512_mask_mov_epi32(out_hi, km_udiv, u_hi);
-                        }
+                        const __mmask16 km_udiv = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_XOR_DIV));
+                        const __m512i u_lo = _mm512_or_si512(
+                            _mm512_set1_epi32(0xD231),
+                            _mm512_or_si512(_mm512_slli_epi32(_mm512_or_si512(v_rex_w, v_shi), 16), _mm512_set1_epi32((int)(0xF7u << 24))));
+                        const __m512i u_hi = _mm512_or_si512(_mm512_set1_epi32(0xF0), v_slo);
+                        out_lo = _mm512_mask_mov_epi32(out_lo, km_udiv, u_lo);
+                        out_hi = _mm512_mask_mov_epi32(out_hi, km_udiv, u_hi);
                     }
                 }
 
@@ -1100,7 +1069,7 @@ static void wf_encode_flush(WfEngine* eng)
                 _mm512_storeu_si512((void*)dst, p0);
                 _mm512_storeu_si512((void*)(dst + n0), p1);
 
-                // 100% branch-free AVX-512 side-record recording (labels, branch patches, relocs) via 4-step XMM byte prefix sum!
+                // Calculate all byte positions once for labels, branch patches and relocations.
                 const __m128i ps1 = _mm_add_epi8(len_b16, _mm_slli_si128(len_b16, 1));
                 const __m128i ps2 = _mm_add_epi8(ps1, _mm_slli_si128(ps1, 2));
                 const __m128i ps3 = _mm_add_epi8(ps2, _mm_slli_si128(ps2, 4));
@@ -1108,35 +1077,35 @@ static void wf_encode_flush(WfEngine* eng)
                 const __m128i exc_b16 = _mm_slli_si128(inc_b16, 1);
                 const __m512i v_off = _mm512_add_epi32(_mm512_set1_epi32((int)text_pos), _mm512_cvtepu8_epi32(exc_b16));
 
-                // 1. Labels: branch-free 0..4-label VPCOMPRESSD + dummy trash slot at label_off[label_off_cap]!
+                // 1. Label offsets, four without a branch: a lane without a label writes the slot behind the last one.
                 const __mmask16 km_lbl_raw = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_LABEL << 20));
                 const __mmask16 km_lbl = _mm512_mask_cmplt_epu32_mask(km_lbl_raw, v_imm_raw, v_dummy_lbl);
                 if (BUSTER_UNLIKELY(km_lbl != km_lbl_raw))
                 {
                     wf_fail_cold(eng, "label capacity exceeded");
                 }
-                const __m512i c_lid = _mm512_mask_compress_epi32(v_dummy_lbl, km_lbl, v_imm_raw);
-                const __m512i c_loff = _mm512_maskz_compress_epi32(km_lbl, v_off);
-                const __m128i lid_x = _mm512_castsi512_si128(c_lid);
-                const __m128i loff_x = _mm512_castsi512_si128(c_loff);
-                const uint64_t lid01 = (uint64_t)_mm_cvtsi128_si64(lid_x);
-                const uint64_t loff01 = (uint64_t)_mm_cvtsi128_si64(loff_x);
-                const uint64_t lid23 = (uint64_t)_mm_extract_epi64(lid_x, 1);
-                const uint64_t loff23 = (uint64_t)_mm_extract_epi64(loff_x, 1);
+                const __m512i lids = _mm512_mask_compress_epi32(v_dummy_lbl, km_lbl, v_imm_raw);
+                const __m512i loffs = _mm512_maskz_compress_epi32(km_lbl, v_off);
+                const __m128i lid4 = _mm512_castsi512_si128(lids);
+                const __m128i loff4 = _mm512_castsi512_si128(loffs);
+                const uint64_t lid01 = (uint64_t)_mm_cvtsi128_si64(lid4);
+                const uint64_t lid23 = (uint64_t)_mm_extract_epi64(lid4, 1);
+                const uint64_t loff01 = (uint64_t)_mm_cvtsi128_si64(loff4);
+                const uint64_t loff23 = (uint64_t)_mm_extract_epi64(loff4, 1);
                 label_off[(uint32_t)lid01] = (uint32_t)loff01;
-                label_off[(uint32_t)(lid01 >> 32)] = (uint32_t)(loff01 >> 32);
+                label_off[lid01 >> 32] = (uint32_t)(loff01 >> 32);
                 label_off[(uint32_t)lid23] = (uint32_t)loff23;
-                label_off[(uint32_t)(lid23 >> 32)] = (uint32_t)(loff23 >> 32);
+                label_off[lid23 >> 32] = (uint32_t)(loff23 >> 32);
                 const uint32_t n_lbl = (uint32_t)__builtin_popcount((uint32_t)km_lbl);
                 if (BUSTER_UNLIKELY(n_lbl > 4u))
                 {
-                    uint32_t lids[16] __attribute__((aligned(64)));
-                    uint32_t loffs[16] __attribute__((aligned(64)));
-                    _mm512_store_si512((void*)lids, c_lid);
-                    _mm512_store_si512((void*)loffs, c_loff);
+                    uint32_t ids[16];
+                    uint32_t offs[16];
+                    _mm512_storeu_si512((void*)ids, lids);
+                    _mm512_storeu_si512((void*)offs, loffs);
                     for (uint32_t li = 4u; li < n_lbl; li += 1u)
                     {
-                        label_off[lids[li]] = loffs[li];
+                        label_off[ids[li]] = offs[li];
                     }
                 }
 
@@ -1165,47 +1134,39 @@ static void wf_encode_flush(WfEngine* eng)
                     }
                 }
 
-                // 3. Relocs: branch-free 0/1 reloc fast path using inc_b16 - 4 (tracks variable lengths across REX drop!).
-                uint32_t sp_rel = (uint32_t)_mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_RELOC << 20));
+                // 3. Transpose the active relocation lanes into records in source order.
+                // Both the original and the grown allocation have 16 spare records.
                 {
-                    const uint32_t lane0 = (uint32_t)__builtin_ctz(sp_rel | (1u << 16)) & 15u;
-                    const uint64_t mop0 = eng->mops[b + lane0];
-                    const uint32_t lo0 = (uint32_t)mop0;
-                    const uint32_t imm0 = (uint32_t)(mop0 >> 32);
-                    const uint32_t op0 = lo0 & 0x3fu;
-                    const uint32_t end0 = text_pos + (uint32_t)(uint8_t)_mm_cvtsi128_si32(_mm_shuffle_epi8(inc_b16, _mm_cvtsi32_si128((int)lane0)));
-                    const bool c0 = (op0 == WF_MOP_CALL_REL32);
-                    const bool r0 = (op0 == WF_MOP_LEA_RIP && ((lo0 >> 16) & 15u) != 0u);
-                    relocs[rc] = (WfObjReloc){
-                        .offset = end0 - 4u,
-                        .sym_idx = r0 ? (UINT32_C(0x80000000) | BUSTER_WF_SH_RODATA) : imm0,
-                        .addend = r0 ? ((int32_t)imm0 - 4) : -4,
-                        .type = c0 ? R_X86_64_PLT32 : R_X86_64_PC32,
-                    };
-                    rc += (uint32_t)(sp_rel != 0u);
-                    uint32_t sp1 = sp_rel & (sp_rel - 1u);
-                    if (BUSTER_UNLIKELY(sp1 != 0u))
+                    _Static_assert(sizeof(WfObjReloc) == 16u, "four words per relocation");
+                    const __mmask16 rel = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_RELOC << 20));
+                    const uint32_t count = (uint32_t)__builtin_popcount((uint32_t)rel);
+                    const __m512i off = _mm512_maskz_compress_epi32(rel, v_br_off);
+                    const __m512i info = _mm512_maskz_compress_epi32(rel, v_lo);
+                    const __m512i data = _mm512_maskz_compress_epi32(rel, v_imm_raw);
+                    const __m512i op = _mm512_and_si512(info, _mm512_set1_epi32(63));
+                    const __mmask16 call = _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(WF_MOP_CALL_REL32));
+                    const __mmask16 aux = _mm512_test_epi32_mask(info, _mm512_set1_epi32(15 << 16));
+                    const __mmask16 ro = _mm512_mask_cmpeq_epi32_mask(aux, op, _mm512_set1_epi32(WF_MOP_LEA_RIP));
+                    const __m512i sym = _mm512_mask_set1_epi32(data, ro, (int)(UINT32_C(0x80000000) | BUSTER_WF_SH_RODATA));
+                    const __m512i add = _mm512_sub_epi32(_mm512_maskz_mov_epi32(ro, data), _mm512_set1_epi32(4));
+                    const __m512i type = _mm512_mask_set1_epi32(_mm512_set1_epi32(R_X86_64_PC32), call, R_X86_64_PLT32);
+                    const __m512i index0 = _mm512_setr_epi64(0, 8, 1, 9, 2, 10, 3, 11);
+                    const __m512i index1 = _mm512_setr_epi64(4, 12, 5, 13, 6, 14, 7, 15);
+                    const __m512i a = _mm512_permutex2var_epi32(off, v_ilo, sym);
+                    const __m512i b0 = _mm512_permutex2var_epi32(add, v_ilo, type);
+                    _mm512_storeu_si512(relocs + rc, _mm512_permutex2var_epi64(a, index0, b0));
+                    if (BUSTER_UNLIKELY(count > 4u))
                     {
-                        while (sp1 != 0u)
+                        _mm512_storeu_si512(relocs + rc + 4u, _mm512_permutex2var_epi64(a, index1, b0));
+                        if (BUSTER_UNLIKELY(count > 8u))
                         {
-                            const uint32_t l2 = (uint32_t)__builtin_ctz(sp1);
-                            sp1 &= sp1 - 1u;
-                            const uint64_t mop2 = eng->mops[b + l2];
-                            const uint32_t lo2 = (uint32_t)mop2;
-                            const uint32_t imm2 = (uint32_t)(mop2 >> 32);
-                            const uint32_t op2 = lo2 & 0x3fu;
-                            const uint32_t end2 = text_pos + (uint32_t)(uint8_t)_mm_cvtsi128_si32(_mm_shuffle_epi8(inc_b16, _mm_cvtsi32_si128((int)l2)));
-                            const bool c2 = (op2 == WF_MOP_CALL_REL32);
-                            const bool r2 = (op2 == WF_MOP_LEA_RIP && ((lo2 >> 16) & 15u) != 0u);
-                            relocs[rc] = (WfObjReloc){
-                                .offset = end2 - 4u,
-                                .sym_idx = r2 ? (UINT32_C(0x80000000) | BUSTER_WF_SH_RODATA) : imm2,
-                                .addend = r2 ? ((int32_t)imm2 - 4) : -4,
-                                .type = c2 ? R_X86_64_PLT32 : R_X86_64_PC32,
-                            };
-                            rc += 1u;
+                            const __m512i c = _mm512_permutex2var_epi32(off, v_ihi, sym);
+                            const __m512i d = _mm512_permutex2var_epi32(add, v_ihi, type);
+                            _mm512_storeu_si512(relocs + rc + 8u, _mm512_permutex2var_epi64(c, index0, d));
+                            _mm512_storeu_si512(relocs + rc + 12u, _mm512_permutex2var_epi64(c, index1, d));
                         }
                     }
+                    rc += count;
                     if (BUSTER_UNLIKELY(rc >= reloc_cap))
                     {
                         eng->reloc_count = rc;
@@ -2784,7 +2745,7 @@ static inline __attribute__((always_inline)) void wf_mark_named_syms(const WfObj
 // Finds the undefined functions and objects that no relocation names, which the object leaves out, as clang's and gcc's do: a linker
 // takes a member out of a static library for each name that is open. An `extern` object gets its symbol where it is declared (#6318), and
 // a function where it is mentioned, which may need no address, as in `!f` or `_Bool b = f` (#6423). Sets a bit in LEFT_OUT for each such
-// symbol, and returns how many there are. The symbols themselves stay as they are, since those of a preamble serve the next unit as well.
+// symbol, and returns how many there are. The symbols themselves stay as they are.
 // sym_remap is free here. This runs once for a unit, so it is in .text.wf_cold_end, where it moves no hot code.
 BUSTER_WF_COLD_END
 static uint32_t wf_find_unnamed_symbols(WfEngine* eng, uint64_t left_out[BUSTER_WF_MAX_SYMS / 64u])
@@ -2822,6 +2783,17 @@ static uint32_t wf_find_unnamed_symbols(WfEngine* eng, uint64_t left_out[BUSTER_
         wf_mark_named_syms(eng->relocs, eng->reloc_count, first, last, marks);
         wf_mark_named_syms(eng->data_relocs, eng->data_reloc_count, first, last, marks);
         wf_mark_named_syms(eng->init_other.relocs, eng->init_other.reloc_count, first, last, marks);
+        if (BUSTER_UNLIKELY(eng->init_fn_count != 0u))
+        {
+            for (uint32_t i = 0u; i < eng->init_fn_count; i += 1u)
+            {
+                const uint32_t si = eng->ident_sym_idx[eng->init_fns[i].name_id];
+                if (si >= first && si <= last)
+                {
+                    marks[si] = 1u;
+                }
+            }
+        }
         for (uint32_t w = first / 64u; w <= last / 64u; w += 1u)
         {
             // The marks before FIRST and after LAST are old ones, but no symbol there is open.
@@ -3316,18 +3288,36 @@ struct WfExtraObj
     uint16_t sec;
 };
 
+typedef struct WfExtraHole WfExtraHole;
+struct WfExtraHole
+{
+    uint32_t start;
+    uint32_t end;
+    uint32_t cut;
+    uint32_t cum_shift;
+};
+
 typedef struct WfExtraLayout WfExtraLayout;
 struct WfExtraLayout
 {
     uint32_t sec_count;
     uint32_t obj_count;
+    uint32_t data_obj_count;
+    uint32_t data_min_off;
+    uint32_t data_max_end;
     uint32_t moved_drel;
     uint32_t names_size;
     uint32_t region_size;
     uint32_t sh_count;
     uint32_t max_align;
+    uint32_t old_used[3]; // 0 = .rodata, 1 = .data, 2 = .bss
+    uint32_t new_used[3];
+    uint32_t hole_off[3];
+    uint32_t hole_cnt[3];
     WfExtraSec secs[BUSTER_WF_MAX_EXTRA_SECS];
     WfExtraObj objs[BUSTER_WF_MAX_SEC_OBJS];
+    uint16_t data_order[BUSTER_WF_MAX_SEC_OBJS];
+    WfExtraHole holes[BUSTER_WF_MAX_SEC_OBJS];
 };
 
 static inline bool wf_name_has_prefix(const uint8_t* name, uint32_t len, const char* prefix)
@@ -3336,17 +3326,292 @@ static inline bool wf_name_has_prefix(const uint8_t* name, uint32_t len, const c
     return (size_t)len >= pl && memcmp(name, prefix, pl) == 0 && ((size_t)len == pl || name[pl] == '.');
 }
 
-// The moved object holding .data offset `off`, or obj_count.
+// Insertion sort of moved object indices by src_off (count <= BUSTER_WF_MAX_SEC_OBJS, usually already sorted).
+BUSTER_WF_COLD
+static void wf_extra_sort_objs(const WfExtraObj* objs, uint16_t* order, uint32_t count)
+{
+    for (uint32_t i = 1u; i < count; i += 1u)
+    {
+        const uint16_t key = order[i];
+        const uint32_t key_off = objs[key].src_off;
+        uint32_t j = i;
+        while (j > 0u && objs[order[j - 1u]].src_off > key_off)
+        {
+            order[j] = order[j - 1u];
+            j -= 1u;
+        }
+        order[j] = key;
+    }
+}
+
+// The moved .data object holding offset `off` via binary search over sorted .data objects, or obj_count.
 BUSTER_WF_COLD
 static uint32_t wf_extra_obj_at(const WfExtraLayout* xl, uint32_t off)
 {
     uint32_t result = xl->obj_count;
+    if (xl->data_obj_count != 0u && off >= xl->data_min_off && off < xl->data_max_end)
+    {
+        uint32_t lo = 0u;
+        uint32_t len = xl->data_obj_count;
+        while (len > 1u)
+        {
+            const uint32_t half = len >> 1u;
+            const uint32_t mid = lo + half;
+            lo = xl->objs[xl->data_order[mid]].src_off <= off ? mid : lo;
+            len -= half;
+        }
+        const uint32_t cand = xl->data_order[lo];
+        const WfExtraObj* const o = &xl->objs[cand];
+        if (off >= o->src_off && off - o->src_off < o->size)
+        {
+            result = cand;
+        }
+    }
+    return result;
+}
+
+// Cumulative compaction shift for an offset `off` in a section whose removed holes are sorted by `end`.
+BUSTER_WF_COLD
+static uint32_t wf_extra_shift_at(const WfExtraHole* holes, uint32_t count, uint32_t off)
+{
+    uint32_t shift = 0u;
+    if (count != 0u && off >= holes[0].end)
+    {
+        uint32_t lo = 0u;
+        uint32_t len = count;
+        while (len > 1u)
+        {
+            const uint32_t half = len >> 1u;
+            const uint32_t mid = lo + half;
+            lo = holes[mid].end <= off ? mid : lo;
+            len -= half;
+        }
+        shift = holes[lo].cum_shift;
+    }
+    return shift;
+}
+
+// Adjusts section-symbol relocations (0x80000000 | SH_RODATA/SH_DATA/SH_BSS) after standard-section compaction.
+BUSTER_WF_COLD
+static void wf_extra_shift_sec_relocs_cold(const WfExtraLayout* xl, WfObjReloc* relocs, uint32_t count, bool pc32_bias)
+{
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        WfObjReloc* const r = &relocs[i];
+        if ((r->sym_idx & UINT32_C(0x80000000)) != 0u)
+        {
+            const uint32_t sh = r->sym_idx & UINT32_C(0x7fffffff);
+            if (sh >= BUSTER_WF_SH_RODATA && sh <= BUSTER_WF_SH_BSS)
+            {
+                const uint32_t si = sh - BUSTER_WF_SH_RODATA;
+                const uint32_t hcnt = xl->hole_cnt[si];
+                if (hcnt != 0u)
+                {
+                    const int64_t bias = (pc32_bias && (r->type & 0xffffu) == R_X86_64_PC32) ? 4 : 0;
+                    const int64_t off = (int64_t)r->addend + bias;
+                    if (off > 0)
+                    {
+                        const uint32_t s = wf_extra_shift_at(xl->holes + xl->hole_off[si], hcnt, (uint32_t)off);
+                        r->addend -= (int32_t)s;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Reclaims moved object ranges from .rodata, .data and .bss so named sections do not duplicate payload (#6590).
+BUSTER_WF_COLD
+static void wf_extra_plan_compact_cold(WfEngine* eng, WfExtraLayout* xl, const uint16_t* sec_order,
+                                       const uint32_t sec_off[3], const uint32_t sec_cnt[3])
+{
+    const uint32_t old_used[3] = { eng->rodata_used, eng->data_used, eng->bss_used };
+    const uint32_t sec_align[3] = { wf_sec_align(eng->rodata_align), wf_sec_align(eng->data_align), wf_sec_align(eng->bss_align) };
+    uint32_t max_ref[3] = { 0u, 0u, 0u };
+    bool any_ref[3] = { false, false, false };
+    const bool need_scan = (sec_cnt[0] != 0u && old_used[0] != 0u) || (sec_cnt[1] != 0u && old_used[1] != 0u) ||
+                           (sec_cnt[2] != 0u && old_used[2] != 0u);
+    if (need_scan)
+    {
+        for (uint32_t i = 1u; i < eng->sym_count; i += 1u)
+        {
+            const uint16_t sh = eng->syms[i].shndx;
+            if (sh >= BUSTER_WF_SH_RODATA && sh <= BUSTER_WF_SH_BSS)
+            {
+                const uint32_t si = sh - BUSTER_WF_SH_RODATA;
+                any_ref[si] = true;
+                const uint32_t end = eng->syms[i].value + eng->syms[i].size;
+                max_ref[si] = end > max_ref[si] ? end : max_ref[si];
+            }
+        }
+        const WfObjReloc* const rtabs[3] = { eng->relocs, eng->data_relocs, eng->init_other.relocs };
+        const uint32_t rcnts[3] = { eng->reloc_count, eng->data_reloc_count, eng->init_other.reloc_count };
+        for (uint32_t ti = 0u; ti < 3u; ti += 1u)
+        {
+            const WfObjReloc* const rtab = rtabs[ti];
+            const uint32_t rcnt = rcnts[ti];
+            for (uint32_t i = 0u; i < rcnt; i += 1u)
+            {
+                const WfObjReloc* const r = &rtab[i];
+                if (ti == 1u && (r->type >> 16u) == 0u)
+                {
+                    any_ref[1] = true;
+                    const uint32_t rend = r->offset + 8u;
+                    max_ref[1] = rend > max_ref[1] ? rend : max_ref[1];
+                }
+                if ((r->sym_idx & UINT32_C(0x80000000)) != 0u)
+                {
+                    const uint32_t sh = r->sym_idx & UINT32_C(0x7fffffff);
+                    if (sh >= BUSTER_WF_SH_RODATA && sh <= BUSTER_WF_SH_BSS)
+                    {
+                        const uint32_t si = sh - BUSTER_WF_SH_RODATA;
+                        any_ref[si] = true;
+                        const int64_t bias = (ti == 0u && (r->type & 0xffffu) == R_X86_64_PC32) ? 4 : 0;
+                        const int64_t off = (int64_t)r->addend + bias;
+                        if (off >= 0 && (uint64_t)off + 1u > (uint64_t)max_ref[si])
+                        {
+                            max_ref[si] = (uint32_t)off + 1u;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    uint32_t hwrite = 0u;
+    bool any_shifted = false;
+    for (uint32_t si = 0u; si < 3u; si += 1u)
+    {
+        xl->old_used[si] = old_used[si];
+        xl->new_used[si] = old_used[si];
+        xl->hole_off[si] = hwrite;
+        xl->hole_cnt[si] = 0u;
+        if (sec_cnt[si] == 0u || old_used[si] == 0u)
+        {
+            continue;
+        }
+        if (!any_ref[si])
+        {
+            xl->new_used[si] = 0u;
+            continue;
+        }
+        const uint32_t align = sec_align[si];
+        uint32_t cum = 0u;
+        uint32_t prev_end = 0u;
+        const uint32_t cnt = sec_cnt[si];
+        for (uint32_t j = 0u; j < cnt; j += 1u)
+        {
+            const WfExtraObj* const o = &xl->objs[sec_order[sec_off[si] + j]];
+            const uint32_t start = o->src_off;
+            const uint32_t end = start + o->size;
+            if (o->size == 0u || start < prev_end || end > old_used[si])
+            {
+                continue;
+            }
+            prev_end = end;
+            const bool tail = (j + 1u == cnt && end == old_used[si] && max_ref[si] <= start);
+            const uint32_t shift = tail ? o->size : (o->size & ~(align - 1u));
+            if (shift != 0u)
+            {
+                cum += shift;
+                xl->holes[hwrite++] = (WfExtraHole){
+                    .start = start,
+                    .end = end,
+                    .cut = start + shift,
+                    .cum_shift = cum,
+                };
+            }
+        }
+        xl->hole_cnt[si] = hwrite - xl->hole_off[si];
+        xl->new_used[si] = old_used[si] - cum;
+        any_shifted = any_shifted || xl->hole_cnt[si] != 0u;
+    }
+
+    eng->rodata_used = xl->new_used[0];
+    eng->data_used = xl->new_used[1];
+    eng->bss_used = xl->new_used[2];
+
+    if (any_shifted)
+    {
+        for (uint32_t i = 1u; i < eng->sym_count; i += 1u)
+        {
+            const uint16_t sh = eng->syms[i].shndx;
+            if (sh >= BUSTER_WF_SH_RODATA && sh <= BUSTER_WF_SH_BSS)
+            {
+                const uint32_t si = sh - BUSTER_WF_SH_RODATA;
+                const uint32_t hcnt = xl->hole_cnt[si];
+                if (hcnt != 0u)
+                {
+                    eng->syms[i].value -= wf_extra_shift_at(xl->holes + xl->hole_off[si], hcnt, eng->syms[i].value);
+                }
+            }
+        }
+        if (xl->hole_cnt[1] != 0u)
+        {
+            const WfExtraHole* const dholes = xl->holes + xl->hole_off[1];
+            const uint32_t dhcnt = xl->hole_cnt[1];
+            for (uint32_t i = 0u; i < eng->data_reloc_count; i += 1u)
+            {
+                if ((eng->data_relocs[i].type >> 16u) == 0u)
+                {
+                    eng->data_relocs[i].offset -= wf_extra_shift_at(dholes, dhcnt, eng->data_relocs[i].offset);
+                }
+            }
+        }
+        wf_extra_shift_sec_relocs_cold(xl, eng->relocs, eng->reloc_count, true);
+        wf_extra_shift_sec_relocs_cold(xl, eng->data_relocs, eng->data_reloc_count, false);
+        wf_extra_shift_sec_relocs_cold(xl, eng->init_other.relocs, eng->init_other.reloc_count, false);
+    }
+}
+
+// Compacts one standard section buffer in place using its planned holes and zeroes the reclaimed tail for batch reuse.
+BUSTER_WF_COLD
+static void wf_extra_compact_buf_cold(uint8_t* buf, const WfExtraHole* holes, uint32_t hcnt, uint32_t old_used, uint32_t new_used)
+{
+    if (new_used < old_used)
+    {
+        if (new_used != 0u && hcnt != 0u)
+        {
+            uint32_t src = holes[0].cut;
+            uint32_t dst = holes[0].start;
+            for (uint32_t i = 1u; i < hcnt; i += 1u)
+            {
+                const uint32_t span = holes[i].start - src;
+                if (span != 0u)
+                {
+                    memmove(buf + dst, buf + src, span);
+                    dst += span;
+                }
+                src = holes[i].cut;
+            }
+            if (old_used > src)
+            {
+                memmove(buf + dst, buf + src, old_used - src);
+            }
+        }
+        memset(buf + new_used, 0, old_used - new_used);
+    }
+}
+
+// Copies moved objects into `out + region_off` BEFORE compacting eng->rodata and eng->data_sec in place (#6590).
+BUSTER_WF_COLD
+static void wf_extra_stage_and_compact_cold(WfEngine* eng, const WfExtraLayout* xl, uint8_t* out, uint32_t region_off)
+{
+    uint8_t* const region = out + region_off;
+    memset(region, 0, xl->region_size);
     for (uint32_t i = 0u; i < xl->obj_count; i += 1u)
     {
         const WfExtraObj* const o = &xl->objs[i];
-        result = (o->src_sh == BUSTER_WF_SH_DATA && off >= o->src_off && off - o->src_off < o->size) ? i : result;
+        const WfExtraSec* const s = &xl->secs[o->sec];
+        if (s->kind == BUSTER_WF_EXTRA_NAMED && o->src_sh != BUSTER_WF_SH_BSS)
+        {
+            uint8_t* const src = o->src_sh == BUSTER_WF_SH_DATA ? eng->data_sec : eng->rodata;
+            memcpy(region + s->off + o->dst_off, src + o->src_off, o->size);
+            memset(src + o->src_off, 0, o->size);
+        }
     }
-    return result;
+    wf_extra_compact_buf_cold(eng->rodata, xl->holes + xl->hole_off[0], xl->hole_cnt[0], xl->old_used[0], xl->new_used[0]);
+    wf_extra_compact_buf_cold(eng->data_sec, xl->holes + xl->hole_off[1], xl->hole_cnt[1], xl->old_used[1], xl->new_used[1]);
 }
 
 BUSTER_WF_COLD
@@ -3390,10 +3655,20 @@ static bool wf_extra_layout_cold(WfEngine* eng, WfExtraLayout* xl)
 {
     xl->sec_count = 0u;
     xl->obj_count = 0u;
+    xl->data_obj_count = 0u;
+    xl->data_min_off = UINT32_MAX;
+    xl->data_max_end = 0u;
     xl->moved_drel = 0u;
     xl->names_size = 0u;
     xl->region_size = 0u;
     xl->sh_count = 0u;
+    for (uint32_t si = 0u; si < 3u; si += 1u)
+    {
+        xl->old_used[si] = 0u;
+        xl->new_used[si] = 0u;
+        xl->hole_off[si] = 0u;
+        xl->hole_cnt[si] = 0u;
+    }
     for (uint32_t i = 0u; i < eng->sec_obj_count && !eng->failed; i += 1u)
     {
         const WfSecObj so = eng->sec_objs[i];
@@ -3454,20 +3729,60 @@ static bool wf_extra_layout_cold(WfEngine* eng, WfExtraLayout* xl)
         s->size += 8u;
         s->nrel += 1u;
     }
-    // .rela.data entries inside moved objects go to their section's relocations.
-    if (xl->obj_count != 0u)
+    // Sort moved objects by source section and source offset, then assign .data relocations in a single O(log M) pass
+    // (skipping the scan completely when no .data object moved) and compact reclaimed ranges (#6590).
+    if (xl->obj_count != 0u && !eng->failed)
     {
-        for (uint32_t i = 0u; i < eng->data_reloc_count; i += 1u)
+        uint32_t sec_cnt[3] = { 0u, 0u, 0u };
+        for (uint32_t i = 0u; i < xl->obj_count; i += 1u)
         {
-            const uint32_t oi = wf_extra_obj_at(xl, eng->data_relocs[i].offset);
-            if (oi < xl->obj_count)
+            const uint16_t sh = xl->objs[i].src_sh;
+            sec_cnt[sh - BUSTER_WF_SH_RODATA] += 1u;
+        }
+        const uint32_t sec_off[3] = { 0u, sec_cnt[0], sec_cnt[0] + sec_cnt[1] };
+        uint32_t sec_w[3] = { sec_off[0], sec_off[1], sec_off[2] };
+        uint16_t sec_order[BUSTER_WF_MAX_SEC_OBJS];
+        for (uint32_t i = 0u; i < xl->obj_count; i += 1u)
+        {
+            const uint32_t si = xl->objs[i].src_sh - BUSTER_WF_SH_RODATA;
+            sec_order[sec_w[si]++] = (uint16_t)i;
+        }
+        for (uint32_t si = 0u; si < 3u; si += 1u)
+        {
+            if (sec_cnt[si] > 1u)
             {
-                WfExtraSec* const s = &xl->secs[xl->objs[oi].sec];
-                s->nrel += 1u;
-                s->write = 1u;
-                xl->moved_drel += 1u;
+                wf_extra_sort_objs(xl->objs, sec_order + sec_off[si], sec_cnt[si]);
             }
         }
+        xl->data_obj_count = sec_cnt[1];
+        if (sec_cnt[1] != 0u)
+        {
+            memcpy(xl->data_order, sec_order + sec_off[1], (size_t)sec_cnt[1] * sizeof(uint16_t));
+            xl->data_min_off = xl->objs[xl->data_order[0]].src_off;
+            uint32_t max_end = 0u;
+            for (uint32_t i = 0u; i < sec_cnt[1]; i += 1u)
+            {
+                const WfExtraObj* const o = &xl->objs[xl->data_order[i]];
+                const uint32_t end = o->src_off + o->size;
+                max_end = end > max_end ? end : max_end;
+            }
+            xl->data_max_end = max_end;
+            for (uint32_t i = 0u; i < eng->data_reloc_count; i += 1u)
+            {
+                const uint32_t oi = wf_extra_obj_at(xl, eng->data_relocs[i].offset);
+                if (oi < xl->obj_count)
+                {
+                    const WfExtraObj* const o = &xl->objs[oi];
+                    WfExtraSec* const s = &xl->secs[o->sec];
+                    s->nrel += 1u;
+                    s->write = 1u;
+                    xl->moved_drel += 1u;
+                    eng->data_relocs[i].offset = o->dst_off + (eng->data_relocs[i].offset - o->src_off);
+                    eng->data_relocs[i].type |= (uint32_t)(o->sec + 1u) << 16u;
+                }
+            }
+        }
+        wf_extra_plan_compact_cold(eng, xl, sec_order, sec_off, sec_cnt);
     }
     uint32_t region = 0u;
     uint32_t names = 0u;
@@ -3553,17 +3868,6 @@ static void wf_extra_write_cold(WfEngine* eng, WfExtraLayout* xl, uint8_t* out, 
         }
     }
     uint8_t* const region = out + region_off;
-    memset(region, 0, xl->region_size);
-    for (uint32_t i = 0u; i < xl->obj_count; i += 1u)
-    {
-        const WfExtraObj* const o = &xl->objs[i];
-        const WfExtraSec* const s = &xl->secs[o->sec];
-        if (s->kind == BUSTER_WF_EXTRA_NAMED && o->src_sh != BUSTER_WF_SH_BSS)
-        {
-            const uint8_t* const src = o->src_sh == BUSTER_WF_SH_DATA ? eng->data_sec : eng->rodata;
-            memcpy(region + s->off + o->dst_off, src + o->src_off, o->size);
-        }
-    }
     // Init and fini sections hold no moved objects, so their entries and wf_extra_write_drel_cold's never share a
     // section; size counts the entries written again here.
     for (uint32_t i = 0u; i < xl->sec_count; i += 1u)
@@ -3627,22 +3931,21 @@ static void wf_extra_write_cold(WfEngine* eng, WfExtraLayout* xl, uint8_t* out, 
     }
 }
 
-// .rela.data when objects moved: entries inside a moved object go to its section's relocations (after the init/fini
-// entries wf_extra_write_cold wrote), the rest to .rela.data.
+// .rela.data when objects moved: reuses the section tag stored in r->type >> 16 by wf_extra_layout_cold (#6590).
 BUSTER_WF_COLD
 static void wf_extra_write_drel_cold(WfEngine* eng, WfExtraLayout* xl, uint8_t* out, uint32_t region_off, Elf64_Rela* drelas)
 {
     uint32_t w = 0u;
     for (uint32_t i = 0u; i < eng->data_reloc_count; i += 1u)
     {
-        const WfObjReloc* const r = &eng->data_relocs[i];
-        const uint32_t oi = wf_extra_obj_at(xl, r->offset);
-        if (oi < xl->obj_count)
+        WfObjReloc* const r = &eng->data_relocs[i];
+        const uint32_t tag = r->type >> 16u;
+        r->type &= 0xffffu;
+        if (tag != 0u)
         {
-            const WfExtraObj* const o = &xl->objs[oi];
-            WfExtraSec* const s = &xl->secs[o->sec];
+            WfExtraSec* const s = &xl->secs[tag - 1u];
             Elf64_Rela* const rel = (Elf64_Rela*)(out + region_off + s->rel_off) + s->rel_w;
-            *rel = wf_extra_rela(eng, r, o->dst_off + (r->offset - o->src_off));
+            *rel = wf_extra_rela(eng, r, r->offset);
             s->rel_w += 1u;
         }
         else
@@ -3652,14 +3955,31 @@ static void wf_extra_write_drel_cold(WfEngine* eng, WfExtraLayout* xl, uint8_t* 
     }
 }
 
-// .rela.tdata: the address constants of thread-local objects (#5850).
-BUSTER_WF_COLD
-static void wf_write_tdata_relas_cold(const WfEngine* eng, Elf64_Rela* relas)
+// Writes relocations as the object has them, four at a time: the offset, the type and the symbol's number, and the addend.
+// A symbol with the top bit is a section's and has its number there; one of the unit has it in sym_remap.
+static void wf_write_relas(const WfEngine* eng, const WfObjReloc* relocs, uint32_t count, Elf64_Rela* out)
 {
-    for (uint32_t i = 0u; i < eng->init_other.reloc_count; i += 1u)
+    // The 24 words of four entries, from the words of four records and from their signs (16 and up). An offset has none.
+    const __m512i symbols = _mm512_setr_epi32(1, 5, 9, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    const __m512i records = _mm512_setr_epi32(0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3);
+    const __m512i first = _mm512_setr_epi32(0, 16, 3, 1, 2, 18, 4, 20, 7, 5, 6, 22, 8, 24, 11, 9);
+    const __m512i last = _mm512_setr_epi32(10, 26, 12, 28, 15, 13, 14, 30, 0, 0, 0, 0, 0, 0, 0, 0);
+    const __m128i sym_count = _mm_set1_epi32((int)eng->sym_count);
+    for (uint32_t i = 0u; i < count; i += 4u)
     {
-        const WfObjReloc* const r = &eng->init_other.relocs[i];
-        relas[i] = wf_extra_rela(eng, r, r->offset);
+        const uint32_t n = count - i < 4u ? count - i : 4u;
+        const __m512i r = _mm512_maskz_loadu_epi32((__mmask16)_bzhi_u32(UINT32_MAX, 4u * n), (const void*)(relocs + i));
+        const __m128i sym = _mm512_castsi512_si128(_mm512_permutexvar_epi32(symbols, r));
+        const __m128i top = _mm_srai_epi32(sym, 31);
+        const __m128i section = _mm_and_si128(top, _mm_and_si128(sym, _mm_set1_epi32(INT32_MAX)));
+        const __m128i unit = _mm_andnot_si128(top, _mm_cmpgt_epi32(sym_count, sym));
+        const __m128i number = _mm_mask_i32gather_epi32(section, (const int*)eng->sym_remap, sym, unit, 4);
+        const __m512i named = _mm512_mask_permutexvar_epi32(r, 0x2222, records, _mm512_castsi128_si512(number));
+        const __m512i signs = _mm512_srai_epi32(r, 31);
+        const uint32_t words = _bzhi_u32(UINT32_MAX, 6u * n);
+        uint32_t* const to = (uint32_t*)(void*)(out + i);
+        _mm512_mask_storeu_epi32(to, (__mmask16)words, _mm512_permutex2var_epi32(named, first, signs));
+        _mm512_mask_storeu_epi32(to + 16u, (__mmask16)(words >> 16u), _mm512_permutex2var_epi32(named, last, signs));
     }
 }
 
@@ -3690,6 +4010,97 @@ static void wf_apply_attr_weak_cold(WfEngine* eng)
     wf_bind_weak_labels(eng);
 }
 
+// The name of symbol SI and its length, or NULL for one without.
+BUSTER_WF_COLD_END
+static const char* wf_sym_name_cold(const WfEngine* eng, uint32_t si, uint32_t* out_len)
+{
+    const uint32_t off = eng->syms[si].name_off;
+    const uint32_t id = off & ~BUSTER_WF_IDENT_SRC_BIT;
+    const bool is_ident = (off & BUSTER_WF_IDENT_SRC_BIT) != 0u;
+    const char* const name = off == 0u ? NULL : is_ident ? (const char*)wf_ident_ptr(eng, id) : (const char*)eng->str_pool + off;
+    *out_len = name == NULL ? 0u : is_ident ? (uint32_t)eng->ident_str_len[id] : (uint32_t)strlen(name);
+    return name;
+}
+
+// The ELF linker name of identifier ID (its asm label if renamed, else its source spelling).
+BUSTER_WF_COLD_END
+static const char* wf_ident_elf_name_cold(const WfEngine* eng, uint32_t id, uint32_t* out_len)
+{
+    const uint32_t aoff = id != 0u && id < BUSTER_WF_MAX_IDENTS ? eng->ident_asm_off[id] : 0u;
+    const char* const name = id == 0u || id >= BUSTER_WF_MAX_IDENTS ? NULL
+                             : aoff != 0u                           ? (const char*)eng->str_pool + aoff
+                                                                    : (const char*)wf_ident_ptr(eng, id);
+    *out_len = name == NULL ? 0u : aoff != 0u ? (uint32_t)strlen(name) : (uint32_t)eng->ident_str_len[id];
+    return name;
+}
+
+// Whether local defined symbol SI has unit-visible linker name (a file-scope static or an explicit __asm__ label),
+// as opposed to an unlabelled block-scope static local that only shares a C identifier spelling.
+BUSTER_WF_COLD_END
+static bool wf_sym_is_named_local_cold(const WfEngine* eng, uint32_t si)
+{
+    const uint32_t noff = eng->syms[si].name_off;
+    const uint32_t id = noff & ~BUSTER_WF_IDENT_SRC_BIT;
+    return (noff & BUSTER_WF_IDENT_SRC_BIT) == 0u || (id < BUSTER_WF_MAX_IDENTS && eng->ident_sym_idx[id] == si);
+}
+
+// Whether defined symbol S is a tentative file-scope object definition (as opposed to a zero-initialized object,
+// which carries BUSTER_WF_SYM_HAS_VALUE after #6827, or a function/alias/placed object).
+static inline bool wf_sym_is_tentative(const WfObjSym* s)
+{
+    const uint8_t stype = wf_sym_type(s);
+    return (s->shndx == BUSTER_WF_SH_BSS || s->shndx == BUSTER_WF_SH_TBSS) &&
+           (stype == STT_OBJECT || stype == STT_TLS) && (s->type & BUSTER_WF_SYM_HAS_VALUE) == 0u;
+}
+
+// The defined symbol in eng->syms whose ELF linker name matches the spelling of TARGET_ID, or 0 if none (#6659).
+// Prefers a completed definition over a tentative one when both share the name.
+BUSTER_WF_COLD
+static uint32_t wf_find_alias_target_sym_cold(const WfEngine* eng, uint32_t target_id)
+{
+    uint32_t found = 0u;
+    if (target_id != 0u && target_id < BUSTER_WF_MAX_IDENTS)
+    {
+        const uint32_t tlen = (uint32_t)eng->ident_str_len[target_id];
+        const char* const tname = (const char*)wf_ident_ptr(eng, target_id);
+        const uint32_t si = eng->ident_sym_idx[target_id];
+        if (si != 0u && si < eng->sym_count && eng->syms[si].shndx != SHN_UNDEF)
+        {
+            uint32_t slen = 0u;
+            const char* const sname = wf_sym_name_cold(eng, si, &slen);
+            if (sname != NULL && slen == tlen && memcmp(sname, tname, tlen) == 0)
+            {
+                found = si;
+            }
+        }
+        if ((found == 0u || wf_sym_is_tentative(&eng->syms[found])) && eng->has_asm_renames && tlen != 0u)
+        {
+            for (uint32_t i = 1u; i < eng->sym_count; i += 1u)
+            {
+                const WfObjSym* const s = &eng->syms[i];
+                if (i != found && s->shndx != SHN_UNDEF && (s->name_off & BUSTER_WF_IDENT_SRC_BIT) == 0u &&
+                    (s->bind != STB_LOCAL || wf_sym_is_named_local_cold(eng, i)))
+                {
+                    uint32_t slen = 0u;
+                    const char* const sname = wf_sym_name_cold(eng, i, &slen);
+                    if (sname != NULL && slen == tlen && memcmp(sname, tname, tlen) == 0)
+                    {
+                        if (found == 0u || !wf_sym_is_tentative(s))
+                        {
+                            found = i;
+                            if (!wf_sym_is_tentative(s))
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return found;
+}
+
 // The symbol an `alias` object names (#5855), through other aliases if its target is one. 0, with the compile failed,
 // where clang refuses the alias or an access through it would address the wrong thing: a target this unit does not
 // define, a cycle, a function, a thread-local target of an ordinary object or the reverse, a target renamed by an asm
@@ -3700,28 +4111,24 @@ static uint32_t wf_object_alias_target_cold(WfEngine* eng, const WfSymAlias* al)
     const uint32_t asym = eng->ident_sym_idx[al->alias_id];
     uint32_t target_id = al->target_id;
     uint32_t tsym = 0u;
-    bool renamed = false;
     // Each step follows one alias, so a chain longer than the table is a cycle.
     for (uint32_t step = 0u; step <= eng->sym_alias_count && tsym == 0u && target_id != 0u; step += 1u)
     {
-        const uint32_t aoff = eng->ident_asm_off[target_id];
-        if (aoff != 0u)
+        tsym = wf_find_alias_target_sym_cold(eng, target_id);
+        if (tsym == 0u)
         {
-            const char* const label = (const char*)eng->str_pool + aoff;
-            const uint32_t len = eng->ident_str_len[target_id];
-            renamed = renamed || strlen(label) != len || memcmp(label, wf_ident_ptr(eng, target_id), len) != 0;
-        }
-        const uint32_t si = eng->ident_sym_idx[target_id];
-        if (si != 0u && si < eng->sym_count && eng->syms[si].shndx != SHN_UNDEF)
-        {
-            tsym = si;
-        }
-        else
-        {
+            const uint32_t tlen = (uint32_t)eng->ident_str_len[target_id];
+            const char* const tname = (const char*)wf_ident_ptr(eng, target_id);
             uint32_t next_id = 0u;
             for (uint32_t i = 0u; i < eng->sym_alias_count; i += 1u)
             {
-                next_id = eng->sym_aliases[i].alias_id == target_id ? eng->sym_aliases[i].target_id : next_id;
+                const uint32_t aid = eng->sym_aliases[i].alias_id;
+                uint32_t alen = 0u;
+                const char* const aname = wf_ident_elf_name_cold(eng, aid, &alen);
+                if (aname != NULL && alen == tlen && memcmp(aname, tname, tlen) == 0)
+                {
+                    next_id = eng->sym_aliases[i].target_id;
+                }
             }
             target_id = next_id;
         }
@@ -3732,7 +4139,7 @@ static uint32_t wf_object_alias_target_cold(WfEngine* eng, const WfSymAlias* al)
     {
         why = " has the alias attribute and a definition";
     }
-    else if (tsym == 0u || renamed)
+    else if (tsym == 0u)
     {
         why = " has the alias attribute, whose target is not defined in this unit under that name";
     }
@@ -3774,20 +4181,15 @@ static void wf_check_fn_aligns_cold(WfEngine* eng)
     }
 }
 
-// The name of symbol SI and its length, or NULL for one without.
-BUSTER_WF_COLD_END
-static const char* wf_sym_name_cold(const WfEngine* eng, uint32_t si, uint32_t* out_len)
+// ELF visibility combination (gABI Table 4-8): STV_DEFAULT yields to any non-default, and smaller non-zero wins
+// (STV_INTERNAL=1 < STV_HIDDEN=2 < STV_PROTECTED=3).
+static inline uint8_t wf_merge_vis(uint8_t a, uint8_t b)
 {
-    const uint32_t off = eng->syms[si].name_off;
-    const uint32_t id = off & ~BUSTER_WF_IDENT_SRC_BIT;
-    const bool is_ident = (off & BUSTER_WF_IDENT_SRC_BIT) != 0u;
-    const char* const name = off == 0u ? NULL : is_ident ? (const char*)wf_ident_ptr(eng, id) : (const char*)eng->str_pool + off;
-    *out_len = name == NULL ? 0u : is_ident ? (uint32_t)eng->ident_str_len[id] : (uint32_t)strlen(name);
-    return name;
+    return a == STV_DEFAULT ? b : b == STV_DEFAULT ? a : a < b ? a : b;
 }
 
 // Whether S is an object, which no call of a function with its name may lead to. A static one keeps its name to itself. One with external linkage
-// and the function's identifier redeclares it, which fails the unit. One that only a label names stays a symbol beside the function's (#6659).
+// and the function's identifier redeclares it, which fails the unit. One that only a label names is joined in wf_join_asm_symbols_cold (#6659).
 BUSTER_WF_COLD_END
 static bool wf_sym_is_object_cold(WfEngine* eng, const WfObjSym* s)
 {
@@ -3820,48 +4222,583 @@ static void wf_move_relocs_cold(const WfEngine* eng, WfObjReloc* relocs, uint32_
     }
 }
 
-// A unit can name a library function as itself and as its builtin (#6555), which have a symbol each: the lowering can't tell what the rest of
-// the unit declares, and with a front end on another thread can't look a name up. Here the builtin's gives its uses to the function's own, or to
-// a declaration's that a label gives the name, and wf_find_unnamed_symbols then leaves it out. No other symbol is replaced, so nothing that the
-// source says of one is lost. A static function of the name is the one that is called, as in clang's and gcc's assembly.
+// Hash of a symbol name for wf_join_asm_symbols_cold's open-addressed table.
 BUSTER_WF_COLD_END
-static void wf_join_library_symbols_cold(WfEngine* eng)
+static uint32_t wf_sym_name_hash_cold(const char* name, uint32_t len)
 {
-    bool joined = false;
-    for (uint32_t si = 1u; si < eng->sym_count; si += 1u)
+    uint32_t h = 2166136261u;
+    for (uint32_t i = 0u; i < len; i += 1u)
     {
-        if (wf_sym_is_builtin_use_cold(eng, &eng->syms[si]))
+        h = (h ^ (uint8_t)name[i]) * 16777619u;
+    }
+    return h;
+}
+
+// Marks symbols referenced by COUNT relocations in REF_BITS, and PLT32 targets in CALL_BITS when non-NULL.
+BUSTER_WF_COLD_END
+static void wf_mark_sym_refs_cold(const WfObjReloc* relocs, uint32_t count, uint32_t sym_count, uint64_t* ref_bits, uint64_t* call_bits)
+{
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        const uint32_t si = relocs[i].sym_idx;
+        if (si > 0u && si < sym_count)
         {
-            uint32_t len = 0u;
-            const char* const name = wf_sym_name_cold(eng, si, &len);
-            uint32_t own = 0u;
-            bool plain = false;
-            for (uint32_t i = 1u; i < eng->sym_count && !plain; i += 1u)
+            ref_bits[si >> 6] |= UINT64_C(1) << (si & 63u);
+            if (call_bits != NULL && relocs[i].type == R_X86_64_PLT32)
             {
-                uint32_t own_len = 0u;
-                const char* const own_name = i != si ? wf_sym_name_cold(eng, i, &own_len) : NULL;
-                if (own_name != NULL && own_len == len && memcmp(own_name, name, len) == 0 && !wf_sym_is_object_cold(eng, &eng->syms[i]))
-                {
-                    plain = (eng->syms[i].name_off & BUSTER_WF_IDENT_SRC_BIT) != 0u;
-                    own = own == 0u || plain ? i : own;
-                }
-            }
-            if (own != 0u)
-            {
-                for (uint32_t i = 0u; i < eng->sym_count && !joined; i += 1u)
-                {
-                    eng->sym_remap[i] = i;
-                }
-                joined = true;
-                eng->sym_remap[si] = own;
+                call_bits[si >> 6] |= UINT64_C(1) << (si & 63u);
             }
         }
     }
-    if (joined)
+}
+
+// Fails with a NUL-terminated copy of NAME[0..len) and SUFFIX.
+BUSTER_WF_COLD_END
+static void wf_fail_sym_name_cold(WfEngine* eng, const char* name, uint32_t len, const char* suffix)
+{
+    char buf[97];
+    const uint32_t n = len < 96u ? len : 96u;
+    memcpy(buf, name, n);
+    buf[n] = '\0';
+    wf_fail_named_cold(eng, buf, suffix);
+}
+
+// Remaps symbol FROM to TO in eng->sym_remap, initializing the identity map on the first remap, and clears FROM
+// so wf_find_unnamed_symbols omits it (adjusting local_sym_count if FROM was a local tentative definition).
+BUSTER_WF_COLD_END
+static void wf_remap_sym_cold(WfEngine* eng, bool* joined, uint32_t from, uint32_t to)
+{
+    if (!*joined)
     {
-        wf_move_relocs_cold(eng, eng->relocs, eng->reloc_count);
-        wf_move_relocs_cold(eng, eng->data_relocs, eng->data_reloc_count);
-        wf_move_relocs_cold(eng, eng->init_other.relocs, eng->init_other.reloc_count);
+        for (uint32_t i = 0u; i < eng->sym_count; i += 1u)
+        {
+            eng->sym_remap[i] = i;
+        }
+        *joined = true;
+    }
+    eng->sym_remap[from] = to;
+    WfObjSym* const s = &eng->syms[from];
+    if (s->bind == STB_LOCAL)
+    {
+        eng->local_sym_count -= 1u;
+        s->bind = STB_GLOBAL;
+    }
+    if (s->shndx == BUSTER_WF_SH_BSS || s->shndx == BUSTER_WF_SH_TBSS)
+    {
+        eng->bss_has_gaps = true;
+    }
+    s->shndx = SHN_UNDEF;
+    s->value = 0u;
+    s->size = 0u;
+    wf_sym_set_type(s, STT_NOTYPE);
+}
+
+// Whether symbol S is thread-local.
+static inline bool wf_sym_is_tls(const WfObjSym* s)
+{
+    return wf_sym_type(s) == STT_TLS || s->shndx == BUSTER_WF_SH_TDATA || s->shndx == BUSTER_WF_SH_TBSS;
+}
+
+// Joins tentative definitions in BUCKET onto canonical defined symbol DEF (same linkage, same TLS, size <= DEF),
+// failing on incompatible kinds, TLS mismatch, or oversized tentative definitions (#6659, #6827).
+BUSTER_WF_COLD_END
+static void wf_join_tentatives_to_def_cold(WfEngine* eng, const uint32_t* next, uint32_t head, uint32_t def,
+                                           bool want_local, const char* name, uint32_t len, bool* joined)
+{
+    const WfObjSym* const d = &eng->syms[def];
+    const uint8_t dtype = wf_sym_type(d);
+    const bool d_obj = dtype == STT_OBJECT || dtype == STT_TLS;
+    const bool d_tls = wf_sym_is_tls(d);
+    const uint32_t d_size = d->size;
+    for (uint32_t si = head; si != 0u && !eng->failed; si = next[si])
+    {
+        const WfObjSym* const s = &eng->syms[si];
+        const bool match_bind = want_local ? (s->bind == STB_LOCAL && wf_sym_is_named_local_cold(eng, si)) : (s->bind != STB_LOCAL);
+        if (si != def && s->shndx != SHN_UNDEF && match_bind && wf_sym_is_tentative(s))
+        {
+            if (!d_obj || s->size > d_size)
+            {
+                wf_fail_sym_name_cold(eng, name, len, ": two definitions share this assembler name");
+            }
+            else if (d_tls != wf_sym_is_tls(s))
+            {
+                wf_fail_sym_name_cold(eng, name, len, ": declared both thread-local and not thread-local");
+            }
+            else
+            {
+                wf_remap_sym_cold(eng, joined, si, def);
+            }
+        }
+    }
+}
+
+// Resolves one bucket of active symbols that all share the ELF linker name NAME[0..len) (#6555, #6659, #6827).
+BUSTER_WF_COLD_END
+static void wf_join_sym_bucket_cold(WfEngine* eng, const uint32_t* next, uint32_t head, const char* name, uint32_t len,
+                                    const uint64_t* call_bits, bool* joined)
+{
+    uint32_t gval_count = 0u;
+    uint32_t gval = 0u;
+    uint32_t gtent_count = 0u;
+    uint32_t gtent = 0u;
+    uint32_t lval_count = 0u;
+    uint32_t lval = 0u;
+    uint32_t ltent_count = 0u;
+    uint32_t ltent = 0u;
+    uint32_t gundef_count = 0u;
+    uint32_t regular_undef_count = 0u;
+    for (uint32_t si = head; si != 0u; si = next[si])
+    {
+        const WfObjSym* const s = &eng->syms[si];
+        if (s->shndx != SHN_UNDEF)
+        {
+            const bool tent = wf_sym_is_tentative(s);
+            if (s->bind != STB_LOCAL)
+            {
+                if (tent)
+                {
+                    gtent_count += 1u;
+                    if (gtent == 0u || s->size > eng->syms[gtent].size)
+                    {
+                        gtent = si;
+                    }
+                }
+                else
+                {
+                    gval_count += 1u;
+                    gval = gval == 0u ? si : gval;
+                }
+            }
+            else if (wf_sym_is_named_local_cold(eng, si))
+            {
+                if (tent)
+                {
+                    ltent_count += 1u;
+                    if (ltent == 0u || s->size > eng->syms[ltent].size)
+                    {
+                        ltent = si;
+                    }
+                }
+                else
+                {
+                    lval_count += 1u;
+                    lval = lval == 0u ? si : lval;
+                }
+            }
+        }
+        else if (s->bind != STB_LOCAL)
+        {
+            gundef_count += 1u;
+            regular_undef_count += wf_sym_is_builtin_use_cold(eng, s) ? 0u : 1u;
+        }
+    }
+
+    const bool has_gdef = (gval_count | gtent_count) != 0u;
+    const bool has_ldef = (lval_count | ltent_count) != 0u;
+    if (gval_count + lval_count >= 2u || (has_gdef && has_ldef))
+    {
+        wf_fail_sym_name_cold(eng, name, len, ": two definitions share this assembler name");
+    }
+    else
+    {
+        const uint32_t gdef = gval != 0u ? gval : gtent;
+        const uint32_t ldef = lval != 0u ? lval : ltent;
+        if (has_gdef && (gtent_count >= 2u || (gval_count == 1u && gtent_count != 0u)))
+        {
+            wf_join_tentatives_to_def_cold(eng, next, head, gdef, false, name, len, joined);
+            if (!eng->failed && gval_count == 0u)
+            {
+                // Among pure tentative globals, keep GLOBAL over WEAK and combine visibility symmetrically.
+                WfObjSym* const d = &eng->syms[gdef];
+                for (uint32_t si = head; si != 0u; si = next[si])
+                {
+                    if (si != gdef && eng->sym_remap[si] == gdef)
+                    {
+                        if (d->bind == STB_WEAK && eng->syms[si].bind == STB_GLOBAL)
+                        {
+                            d->bind = STB_GLOBAL;
+                        }
+                        wf_sym_set_vis(d, wf_merge_vis(wf_sym_vis(d), wf_sym_vis(&eng->syms[si])));
+                    }
+                }
+            }
+        }
+        else if (has_ldef && (ltent_count >= 2u || (lval_count == 1u && ltent_count != 0u)))
+        {
+            wf_join_tentatives_to_def_cold(eng, next, head, ldef, true, name, len, joined);
+        }
+
+        if (!eng->failed && has_gdef && gundef_count != 0u)
+        {
+            WfObjSym* const d = &eng->syms[gdef];
+            const uint8_t dtype = wf_sym_type(d);
+            const bool d_obj = dtype == STT_OBJECT || dtype == STT_TLS;
+            const bool d_tls = wf_sym_is_tls(d);
+            for (uint32_t si = head; si != 0u && !eng->failed; si = next[si])
+            {
+                const WfObjSym* const u = &eng->syms[si];
+                if (u->shndx == SHN_UNDEF && u->bind != STB_LOCAL && (!*joined || eng->sym_remap[si] == si))
+                {
+                    const bool is_builtin = wf_sym_is_builtin_use_cold(eng, u);
+                    const bool is_called = ((call_bits[si >> 6] >> (si & 63u)) & 1u) != 0u;
+                    if (is_builtin && d_obj)
+                    {
+                        wf_fail_cold(eng, "an object has the name of a library function that the unit calls by its builtin");
+                    }
+                    else if (d_tls != wf_sym_is_tls(u))
+                    {
+                        wf_fail_sym_name_cold(eng, name, len, ": declared both thread-local and not thread-local");
+                    }
+                    else if (d_obj && is_called)
+                    {
+                        wf_fail_sym_name_cold(eng, name, len, ": a call names an object in this unit");
+                    }
+                    else
+                    {
+                        // A defined global keeps its own binding and visibility, as in Clang, regardless of declaration order.
+                        wf_remap_sym_cold(eng, joined, si, gdef);
+                    }
+                }
+            }
+        }
+        else if (!eng->failed && !has_gdef && gundef_count != 0u)
+        {
+            bool join_regular_to_local = false;
+            bool join_builtin_to_local = false;
+            if (has_ldef)
+            {
+                const uint8_t ltype = wf_sym_type(&eng->syms[ldef]);
+                const bool l_obj = ltype == STT_OBJECT || ltype == STT_TLS;
+                join_regular_to_local = regular_undef_count != 0u;
+                join_builtin_to_local = !l_obj;
+            }
+            if (!eng->failed && (join_regular_to_local || join_builtin_to_local))
+            {
+                const WfObjSym* const l = &eng->syms[ldef];
+                const uint8_t ltype = wf_sym_type(l);
+                const bool l_obj = ltype == STT_OBJECT || ltype == STT_TLS;
+                const bool l_tls = wf_sym_is_tls(l);
+                for (uint32_t si = head; si != 0u && !eng->failed; si = next[si])
+                {
+                    const WfObjSym* const u = &eng->syms[si];
+                    const bool is_builtin = wf_sym_is_builtin_use_cold(eng, u);
+                    const bool take = u->shndx == SHN_UNDEF && u->bind != STB_LOCAL && (!*joined || eng->sym_remap[si] == si) &&
+                                      (is_builtin ? join_builtin_to_local : join_regular_to_local);
+                    if (take)
+                    {
+                        const bool is_called = ((call_bits[si >> 6] >> (si & 63u)) & 1u) != 0u;
+                        if (l_tls != wf_sym_is_tls(u))
+                        {
+                            wf_fail_sym_name_cold(eng, name, len, ": declared both thread-local and not thread-local");
+                        }
+                        else if (l_obj && is_called)
+                        {
+                            wf_fail_sym_name_cold(eng, name, len, ": a call names an object in this unit");
+                        }
+                        else
+                        {
+                            wf_remap_sym_cold(eng, joined, si, ldef);
+                        }
+                    }
+                }
+            }
+            uint32_t canon = 0u;
+            uint32_t remain = 0u;
+            for (uint32_t si = head; si != 0u && !eng->failed; si = next[si])
+            {
+                const WfObjSym* const u = &eng->syms[si];
+                const bool is_builtin = wf_sym_is_builtin_use_cold(eng, u);
+                const bool moved = is_builtin ? join_builtin_to_local : join_regular_to_local;
+                if (u->shndx == SHN_UNDEF && u->bind != STB_LOCAL && !moved && (!*joined || eng->sym_remap[si] == si))
+                {
+                    remain += 1u;
+                    if (canon == 0u || (!is_builtin && wf_sym_is_builtin_use_cold(eng, &eng->syms[canon])))
+                    {
+                        canon = si;
+                    }
+                }
+            }
+            if (!eng->failed && remain >= 2u)
+            {
+                bool has_tls = false;
+                bool has_nontls = false;
+                bool has_non_obj = false;
+                uint8_t merged_bind = STB_GLOBAL;
+                uint8_t merged_vis = STV_DEFAULT;
+                for (uint32_t si = head; si != 0u; si = next[si])
+                {
+                    const WfObjSym* const u = &eng->syms[si];
+                    const bool is_builtin = wf_sym_is_builtin_use_cold(eng, u);
+                    const bool moved = is_builtin ? join_builtin_to_local : join_regular_to_local;
+                    if (u->shndx == SHN_UNDEF && u->bind != STB_LOCAL && !moved && (!*joined || eng->sym_remap[si] == si))
+                    {
+                        const uint8_t utype = wf_sym_type(u);
+                        const bool is_called = ((call_bits[si >> 6] >> (si & 63u)) & 1u) != 0u;
+                        has_tls = has_tls || utype == STT_TLS;
+                        has_nontls = has_nontls || utype != STT_TLS;
+                        has_non_obj = has_non_obj || utype != STT_OBJECT || is_called;
+                        merged_bind = u->bind == STB_WEAK ? STB_WEAK : merged_bind;
+                        merged_vis = wf_merge_vis(merged_vis, wf_sym_vis(u));
+                    }
+                }
+                if (has_tls && has_nontls)
+                {
+                    wf_fail_sym_name_cold(eng, name, len, ": declared both thread-local and not thread-local");
+                }
+                else
+                {
+                    const uint8_t merged_type = has_tls ? STT_TLS : (has_non_obj ? STT_NOTYPE : STT_OBJECT);
+                    WfObjSym* const c = &eng->syms[canon];
+                    if (merged_bind == STB_WEAK || merged_type == STT_NOTYPE)
+                    {
+                        eng->outside_fns += 1u;
+                    }
+                    c->bind = merged_bind;
+                    c->type = wf_sym_type_vis(merged_type, merged_vis);
+                    for (uint32_t si = head; si != 0u; si = next[si])
+                    {
+                        const WfObjSym* const u = &eng->syms[si];
+                        const bool is_builtin = wf_sym_is_builtin_use_cold(eng, u);
+                        const bool moved = is_builtin ? join_builtin_to_local : join_regular_to_local;
+                        if (si != canon && u->shndx == SHN_UNDEF && u->bind != STB_LOCAL && !moved && (!*joined || eng->sym_remap[si] == si))
+                        {
+                            wf_remap_sym_cold(eng, joined, si, canon);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Joins symbols that share an ELF linker name (#6555, #6659) — from __asm__ labels, library builtins, or aliases —
+// into one symbol per global name, keeping a definition's binding and visibility while merging weak binding and
+// visibility across undefined externs, rejecting conflicting definitions or TLS mismatches, and redirecting all
+// relocations and .init_array/.fini_array entries. Runs only when eng->has_asm_renames is true.
+BUSTER_WF_COLD_END
+static void wf_join_asm_symbols_cold(WfEngine* eng)
+{
+    const uint32_t sym_count = eng->sym_count;
+    bool need_full = false;
+    if (sym_count > 1u)
+    {
+        const WfObjSym* const syms = eng->syms;
+        const char* asm_names[64];
+        uint32_t asm_lens[64];
+        uint32_t asm_count = 0u;
+        uint64_t len_mask = 0u;
+        uint64_t b0_mask = 0u;
+        for (uint32_t si = 1u; si < sym_count && !need_full; si += 1u)
+        {
+            const uint32_t noff = syms[si].name_off;
+            if (noff != 0u && (noff & BUSTER_WF_IDENT_SRC_BIT) == 0u)
+            {
+                uint32_t alen = 0u;
+                const char* const aname = wf_sym_name_cold(eng, si, &alen);
+                if (aname != NULL && alen != 0u)
+                {
+                    for (uint32_t j = 0u; j < asm_count && !need_full; j += 1u)
+                    {
+                        need_full = asm_lens[j] == alen && memcmp(asm_names[j], aname, alen) == 0;
+                    }
+                    if (!need_full)
+                    {
+                        if (asm_count < 64u)
+                        {
+                            asm_names[asm_count] = aname;
+                            asm_lens[asm_count] = alen;
+                            asm_count += 1u;
+                            len_mask |= UINT64_C(1) << (alen & 63u);
+                            b0_mask |= UINT64_C(1) << ((uint8_t)aname[0] & 63u);
+                        }
+                        else
+                        {
+                            need_full = true;
+                        }
+                    }
+                }
+            }
+        }
+        if (!need_full && asm_count != 0u)
+        {
+            for (uint32_t si = 1u; si < sym_count && !need_full; si += 1u)
+            {
+                const uint32_t noff = syms[si].name_off;
+                if ((noff & BUSTER_WF_IDENT_SRC_BIT) != 0u)
+                {
+                    const uint32_t id = noff & ~BUSTER_WF_IDENT_SRC_BIT;
+                    const uint32_t slen = (uint32_t)eng->ident_str_len[id];
+                    if (slen != 0u && ((len_mask >> (slen & 63u)) & 1u) != 0u)
+                    {
+                        const char* const sname = (const char*)wf_ident_ptr(eng, id);
+                        if (((b0_mask >> ((uint8_t)sname[0] & 63u)) & 1u) != 0u)
+                        {
+                            for (uint32_t j = 0u; j < asm_count && !need_full; j += 1u)
+                            {
+                                need_full = asm_lens[j] == slen && memcmp(asm_names[j], sname, slen) == 0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (need_full)
+    {
+        uint64_t ref_bits[BUSTER_WF_MAX_SYMS / 64u];
+        uint64_t call_bits[BUSTER_WF_MAX_SYMS / 64u];
+        const uint32_t nwords = (sym_count + 63u) >> 6;
+        memset(ref_bits, 0, (size_t)nwords * sizeof(uint64_t));
+        memset(call_bits, 0, (size_t)nwords * sizeof(uint64_t));
+        wf_mark_sym_refs_cold(eng->relocs, eng->reloc_count, sym_count, ref_bits, call_bits);
+        wf_mark_sym_refs_cold(eng->data_relocs, eng->data_reloc_count, sym_count, ref_bits, NULL);
+        wf_mark_sym_refs_cold(eng->tls_relocs, eng->tls_reloc_count, sym_count, ref_bits, NULL);
+        wf_mark_sym_refs_cold(eng->init_other.relocs, eng->init_other.reloc_count, sym_count, ref_bits, NULL);
+        for (uint32_t i = 0u; i < eng->init_fn_count; i += 1u)
+        {
+            const uint32_t si = eng->ident_sym_idx[eng->init_fns[i].name_id];
+            if (si > 0u && si < sym_count)
+            {
+                ref_bits[si >> 6] |= UINT64_C(1) << (si & 63u);
+            }
+        }
+
+        uint32_t ht_cap = 64u;
+        while (ht_cap < sym_count * 2u && ht_cap < (BUSTER_WF_MAX_SYMS * 2u))
+        {
+            ht_cap <<= 1;
+        }
+        uint32_t ht_stack[4096];
+        uint32_t next_stack[2048];
+        uint32_t* ht = ht_stack;
+        uint32_t* next = next_stack;
+        void* mapped = NULL;
+        size_t map_bytes = 0u;
+        bool mem_ok = true;
+        if (sym_count > 2048u || ht_cap > 4096u)
+        {
+            map_bytes = ((size_t)ht_cap + (size_t)sym_count) * sizeof(uint32_t);
+            mapped = mmap(NULL, map_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            mem_ok = mapped != MAP_FAILED;
+            if (mem_ok)
+            {
+                ht = (uint32_t*)mapped;
+                next = ht + ht_cap;
+            }
+            else
+            {
+                mapped = NULL;
+                wf_fail_cold(eng, "out of memory while joining symbols");
+            }
+        }
+        else
+        {
+            memset(ht, 0, (size_t)ht_cap * sizeof(uint32_t));
+            memset(next, 0, (size_t)sym_count * sizeof(uint32_t));
+        }
+
+        if (mem_ok)
+        {
+            const uint32_t ht_mask = ht_cap - 1u;
+            uint32_t dup_slots[256];
+            uint32_t dup_count = 0u;
+            bool overflow_dups = false;
+            for (uint32_t si = 1u; si < sym_count; si += 1u)
+            {
+                const bool active = eng->syms[si].shndx != SHN_UNDEF || ((ref_bits[si >> 6] >> (si & 63u)) & 1u) != 0u;
+                uint32_t len = 0u;
+                const char* const name = active ? wf_sym_name_cold(eng, si, &len) : NULL;
+                if (name != NULL && len != 0u)
+                {
+                    uint32_t slot = wf_sym_name_hash_cold(name, len) & ht_mask;
+                    while (ht[slot] != 0u)
+                    {
+                        uint32_t hlen = 0u;
+                        const char* const hname = wf_sym_name_cold(eng, ht[slot], &hlen);
+                        if (hname != NULL && hlen == len && memcmp(hname, name, len) == 0)
+                        {
+                            break;
+                        }
+                        slot = (slot + 1u) & ht_mask;
+                    }
+                    if (ht[slot] == 0u)
+                    {
+                        ht[slot] = si;
+                    }
+                    else
+                    {
+                        if (next[ht[slot]] == 0u)
+                        {
+                            if (dup_count < 256u)
+                            {
+                                dup_slots[dup_count++] = slot;
+                            }
+                            else
+                            {
+                                overflow_dups = true;
+                            }
+                        }
+                        next[si] = next[ht[slot]];
+                        next[ht[slot]] = si;
+                    }
+                }
+            }
+
+            bool joined = false;
+            if (!overflow_dups)
+            {
+                for (uint32_t di = 0u; di < dup_count && !eng->failed; di += 1u)
+                {
+                    const uint32_t head = ht[dup_slots[di]];
+                    uint32_t len = 0u;
+                    const char* const name = wf_sym_name_cold(eng, head, &len);
+                    wf_join_sym_bucket_cold(eng, next, head, name, len, call_bits, &joined);
+                }
+            }
+            else
+            {
+                for (uint32_t slot = 0u; slot < ht_cap && !eng->failed; slot += 1u)
+                {
+                    const uint32_t head = ht[slot];
+                    if (head != 0u && next[head] != 0u)
+                    {
+                        uint32_t len = 0u;
+                        const char* const name = wf_sym_name_cold(eng, head, &len);
+                        wf_join_sym_bucket_cold(eng, next, head, name, len, call_bits, &joined);
+                    }
+                }
+            }
+
+            if (joined && !eng->failed)
+            {
+                wf_move_relocs_cold(eng, eng->relocs, eng->reloc_count);
+                wf_move_relocs_cold(eng, eng->data_relocs, eng->data_reloc_count);
+                wf_move_relocs_cold(eng, eng->tls_relocs, eng->tls_reloc_count);
+                wf_move_relocs_cold(eng, eng->init_other.relocs, eng->init_other.reloc_count);
+                for (uint32_t i = 0u; i < eng->init_fn_count; i += 1u)
+                {
+                    const uint32_t id = eng->init_fns[i].name_id;
+                    const uint32_t si = eng->ident_sym_idx[id];
+                    if (si != 0u && si < sym_count && eng->sym_remap[si] != si)
+                    {
+                        wf_set_ident_sym_idx(eng, id, eng->sym_remap[si]);
+                    }
+                }
+                for (uint32_t i = 0u; i < eng->fn_align_count; i += 1u)
+                {
+                    const uint32_t id = eng->fn_align_ids[i];
+                    const uint32_t si = eng->ident_sym_idx[id];
+                    if (si != 0u && si < sym_count && eng->sym_remap[si] != si)
+                    {
+                        wf_set_ident_sym_idx(eng, id, eng->sym_remap[si]);
+                    }
+                }
+            }
+        }
+        if (mapped != NULL)
+        {
+            munmap(mapped, map_bytes);
+        }
     }
 }
 
@@ -3899,12 +4836,17 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             const WfSymAlias al = eng->sym_aliases[ai];
             osabi = al.is_ifunc != 0u ? (uint8_t)ELFOSABI_GNU : osabi;
             const uint32_t tsym = al.kind != BUSTER_WF_ALIAS_FUNC ? wf_object_alias_target_cold(eng, &al)
-                                                                : eng->ident_sym_idx[al.target_id];
+                                                                  : wf_find_alias_target_sym_cold(eng, al.target_id);
             if (tsym == 0u || tsym >= eng->sym_count || eng->syms[tsym].shndx == SHN_UNDEF)
             {
                 if (BUSTER_UNLIKELY(al.is_ifunc != 0u))
                 {
                     wf_fail_named_cold(eng, (const char*)wf_ident_ptr(eng, al.target_id), " (an ifunc resolver) is not defined in this unit");
+                }
+                else if (al.kind == BUSTER_WF_ALIAS_FUNC && eng->has_asm_renames &&
+                         eng->ident_sym_idx[al.target_id] != 0u && eng->ident_asm_off[al.target_id] != 0u)
+                {
+                    wf_fail_ident_cold(eng, al.alias_id, " has the alias attribute, whose target is not defined in this unit under that name");
                 }
                 continue;
             }
@@ -3930,6 +4872,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                 eng->syms[asym].size = ts.size;
                 eng->syms[asym].bind = al.bind;
                 wf_sym_set_type(&eng->syms[asym], al.is_ifunc != 0u ? STT_GNU_IFUNC : wf_sym_type(&ts));
+                eng->syms[asym].type |= BUSTER_WF_SYM_HAS_VALUE;
                 if (wf_sym_vis(&eng->syms[asym]) == STV_DEFAULT && al.vis != STV_DEFAULT)
                 {
                     wf_sym_set_vis(&eng->syms[asym], al.vis);
@@ -3939,6 +4882,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             {
                 asym = wf_add_sym_id(eng, al.alias_id, ts.shndx, ts.value, ts.size, al.bind,
                                      al.is_ifunc != 0u ? STT_GNU_IFUNC : wf_sym_type(&ts));
+                eng->syms[asym].type |= BUSTER_WF_SYM_HAS_VALUE;
                 if (al.vis != STV_DEFAULT && wf_sym_vis(&eng->syms[asym]) == STV_DEFAULT)
                 {
                     wf_sym_set_vis(&eng->syms[asym], al.vis);
@@ -3946,14 +4890,13 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                 wf_set_ident_sym_idx(eng, al.alias_id, asym);
             }
         }
-        if (BUSTER_UNLIKELY(eng->has_asm_renames))
-        {
-            wf_join_library_symbols_cold(eng); // behind the aliases, one of which may define the function
-        }
-
         if (BUSTER_UNLIKELY(eng->attr_weak_count != 0u))
         {
             wf_apply_attr_weak_cold(eng);
+        }
+        if (BUSTER_UNLIKELY(eng->has_asm_renames) && !eng->failed)
+        {
+            wf_join_asm_symbols_cold(eng); // behind aliases and weak marks so all bindings and definitions are final
         }
         if (BUSTER_UNLIKELY(eng->fn_align_count != 0u))
         {
@@ -4080,6 +5023,10 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             eh->e_shnum = (uint16_t)sh_count;
             eh->e_shstrndx = BUSTER_WF_SH_SHSTRTAB;
 
+            if (BUSTER_UNLIKELY(xl != NULL))
+            {
+                wf_extra_stage_and_compact_cold(eng, xl, out, extra_off);
+            }
             if (eng->text_used != 0u && eng->text != out + text_off)
             {
                 memcpy(out + text_off, eng->text, eng->text_used);
@@ -4240,43 +5187,14 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                 {
                     eh->e_shoff = shdr_off;
 
-                    // Serialize .rela.text using populated remap[] (bit 31 set => direct ELF section symbol!)
-                    Elf64_Rela* const relas = (Elf64_Rela*)(out + rela_off);
-                    const uint32_t nrel = eng->reloc_count;
-                    for (uint32_t i = 0u; i < nrel; i += 1u)
+                    wf_write_relas(eng, eng->relocs, eng->reloc_count, (Elf64_Rela*)(out + rela_off));
+                    if (has_drel && (xl == NULL || xl->moved_drel == 0u))
                     {
-                        const WfObjReloc* const r = eng->relocs + i;
-                        const uint32_t esym = (r->sym_idx & UINT32_C(0x80000000)) != 0u
-                                                  ? (r->sym_idx & UINT32_C(0x7fffffff))
-                                                  : (r->sym_idx < sym_end ? remap[r->sym_idx] : 0u);
-                        relas[i] = (Elf64_Rela){
-                            .r_offset = r->offset,
-                            .r_info = ELF64_R_INFO(esym, r->type),
-                            .r_addend = r->addend,
-                        };
+                        wf_write_relas(eng, eng->data_relocs, eng->data_reloc_count, (Elf64_Rela*)(out + data_rela_off));
                     }
-
-                    if (has_drel && xl == NULL)
-                    {
-                        Elf64_Rela* const drelas = (Elf64_Rela*)(out + data_rela_off);
-                        const uint32_t ndrel = eng->data_reloc_count;
-                        for (uint32_t i = 0u; i < ndrel; i += 1u)
-                        {
-                            const WfObjReloc* const r = eng->data_relocs + i;
-                            const uint32_t esym = (r->sym_idx & UINT32_C(0x80000000)) != 0u
-                                                      ? (r->sym_idx & UINT32_C(0x7fffffff))
-                                                      : (r->sym_idx < sym_end ? remap[r->sym_idx] : 0u);
-                            drelas[i] = (Elf64_Rela){
-                                .r_offset = r->offset,
-                                .r_info = ELF64_R_INFO(esym, r->type),
-                                .r_addend = r->addend,
-                            };
-                        }
-                    }
-
                     if (BUSTER_UNLIKELY(has_trel))
                     {
-                        wf_write_tdata_relas_cold(eng, (Elf64_Rela*)(out + tdata_rela_off));
+                        wf_write_relas(eng, eng->init_other.relocs, ntrel, (Elf64_Rela*)(out + tdata_rela_off));
                         memcpy(out + shstrtab_off + shstrtab_base_size, tdata_rela_name, sizeof(tdata_rela_name));
                     }
 
@@ -4339,7 +5257,10 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                         }
                         wf_extra_write_cold(eng, xl, out, extra_off, out + shstrtab_off + shstrtab_std_size, shstrtab_std_size, sh, sh_extra,
                                             (Elf64_Sym*)(out + symtab_off));
-                        wf_extra_write_drel_cold(eng, xl, out, extra_off, (Elf64_Rela*)(out + data_rela_off));
+                        if (xl->moved_drel != 0u)
+                        {
+                            wf_extra_write_drel_cold(eng, xl, out, extra_off, (Elf64_Rela*)(out + data_rela_off));
+                        }
                     }
 
                     eng->elf_out_size = total_size;

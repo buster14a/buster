@@ -311,15 +311,61 @@ static void wf_opt_forget_function_cold(uint32_t id)
 // Symbols and data
 // ---------------------------------------------------------------------------
 
-static uint32_t wf_opt_codegen_named(WfEngine* eng, const char* name, uint32_t len)
+// Whether eng->syms already holds an asm-labeled object whose ELF linker name matches NAME[0..len) (#6659).
+BUSTER_WF_COLD
+static bool wf_has_asm_named_object_cold(const WfEngine* eng, const char* name, uint32_t len)
 {
-    const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)name, len);
-    uint32_t sym = eng->ident_sym_idx[id];
-    if (BUSTER_UNLIKELY(sym != 0u && wf_library_function_find_cold(name, len) != NULL && wf_sym_is_object_cold(eng, &eng->syms[sym])))
+    bool found = false;
+    for (uint32_t si = 1u; !found && si < eng->sym_count; si += 1u)
     {
-        sym = wf_add_sym_id(eng, id, SHN_UNDEF, 0u, 0u, STB_GLOBAL, STT_NOTYPE); // the library's, beside a static object (#6555)
+        const WfObjSym* const s = &eng->syms[si];
+        const uint8_t stype = wf_sym_type(s);
+        if ((stype == STT_OBJECT || stype == STT_TLS) && s->name_off != 0u && (s->name_off & BUSTER_WF_IDENT_SRC_BIT) == 0u)
+        {
+            uint32_t slen = 0u;
+            const char* const sname = wf_sym_name_cold(eng, si, &slen);
+            found = sname != NULL && slen == len && memcmp(sname, name, len) == 0;
+        }
     }
-    return sym != 0u ? sym : wf_intern_undef_sym_cold(eng, id);
+    return found;
+}
+
+static uint32_t wf_opt_codegen_named(WfEngine* eng, const char* name, uint32_t len, bool is_library)
+{
+    uint32_t sym = is_library ? wf_atomic_symbol_named_cold(eng, name, len) : 0u;
+    if (sym == 0u)
+    {
+        const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)name, len);
+        sym = eng->ident_sym_idx[id];
+        const bool renamed = is_library && eng->ident_asm_off[id] != 0u &&
+                             (strlen((const char*)eng->str_pool + eng->ident_asm_off[id]) != len ||
+                              memcmp(eng->str_pool + eng->ident_asm_off[id], name, len) != 0);
+        const bool beside_obj = sym != 0u && wf_sym_is_object_cold(eng, &eng->syms[sym]) && wf_library_function_find_cold(name, len) != NULL;
+        const bool asm_shared_lib = is_library && sym == 0u && eng->has_asm_renames &&
+                                    wf_library_function_find_cold(name, len) != NULL && wf_has_asm_named_object_cold(eng, name, len);
+        if (BUSTER_UNLIKELY(renamed || beside_obj || asm_shared_lib))
+        {
+            // The library's own symbol, beside a static object (#6555) or an asm-renamed declaration (#6659).
+            sym = wf_add_sym_id(eng, id, SHN_UNDEF, 0u, 0u, STB_GLOBAL, STT_NOTYPE);
+            if (sym != 0u)
+            {
+                eng->syms[sym].type = wf_sym_type_vis(STT_NOTYPE, STV_DEFAULT);
+            }
+            uint8_t bname[48];
+            if (sym != 0u && len + 10u <= sizeof(bname))
+            {
+                memcpy(bname, "__builtin_", 10u);
+                memcpy(bname + 10u, name, len);
+                const uint32_t label = wf_pool_label_cold(eng, bname, len + 10u);
+                if (label != 0u)
+                {
+                    eng->syms[sym].name_off = label + 10u;
+                }
+            }
+        }
+        sym = sym != 0u ? sym : wf_intern_undef_sym_cold(eng, id);
+    }
+    return sym;
 }
 
 // A section of the object that globals go to: its bytes, or NULL where it has only a size, and how far it goes.
@@ -416,7 +462,7 @@ static WfOptHome wf_opt_codegen_home(WfOptCodegen* cg, WfEngine* eng, uint32_t i
             WfOptHome home = { 0 };
             if (s->kind == WF_IR_SYM_FUNC_DEF || s->kind == WF_IR_SYM_FUNC_EXTERN || s->kind == WF_IR_SYM_GLOBAL_EXTERN)
             {
-                home.sym = wf_opt_codegen_named(eng, name, s->name_len);
+                home.sym = wf_opt_codegen_named(eng, name, s->name_len, (s->flags & BUSTER_WF_IR_SYM_LIBRARY) != 0u);
                 if (by_thread)
                 {
                     wf_sym_set_type(&eng->syms[home.sym], STT_TLS);
@@ -519,7 +565,7 @@ static WfOptHome wf_opt_codegen_operand(WfOptCodegen* cg, WfEngine* eng, uint32_
         const uint32_t k = sym - BUSTER_WF_EMIT_SYM_HELPER;
         if (cg->helpers[k] == 0u)
         {
-            cg->helpers[k] = wf_opt_codegen_named(eng, names[k], (uint32_t)strlen(names[k]));
+            cg->helpers[k] = wf_opt_codegen_named(eng, names[k], (uint32_t)strlen(names[k]), true);
         }
         home.sym = cg->helpers[k];
     }

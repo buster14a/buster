@@ -333,7 +333,7 @@ wait. For the reserve, select a distinct build, ABI or language demand with a ch
 | [Q06] C17 | Six clause-specific diagnostic IDs and six valid controls. Check the required diagnostic separately from promised refusal and cleanup. | A targeted diagnostic is missing or a control fails. Never execute invalid units. |
 | [Q07] GCC torture | Freeze the first eight eligible compile and eight execute cases in bytewise path order. Require upstream directives and observed outcomes through E for execute cases. | An unsupported directive becomes success, a run is missing or a failing path was replaced. |
 | [Q08] Generated C | Fix Csmith seeds 1001–1016, source bytes and runtime. Compare the full defined output of default W with Clang and GCC at `-O0` and `-O2` through E. | No cases qualify, generation drifts or references disagree. Resolve against the C rule before assigning fault. |
-| [Q09] State reuse | Under ASan/UBSan/LSan compare `A,B,A` and `B,A,B` with fresh preamble units `a_1.c` and `a_2.c`. Require six request, object, diagnostic and depfile checks, actual restore evidence and clean child audits. | A result is swapped, stale or missing, or reuse is unproved. |
+| [Q09] State reuse | Under ASan/UBSan/LSan compare `A,B,A` and `B,A,B` with fresh units `a_1.c` and `a_2.c` that share their headers. Require six request, object, diagnostic and depfile checks, evidence that recorded headers served them (`--demand-stats`) and clean child audits. | A result is swapped, stale or missing, or reuse is unproved. |
 | [Q10] Wall time | Exercise pass, regression, inconclusive and incomplete verdicts offline for the proposed 1% rule. Native calibration and enforcement require separate decisions. | Layouts fail to move, samples are missing, A/A is noisy or orders disagree. Timing cannot qualify correctness. |
 
 **Hold only the affected scope.** Preserve the first command, diagnostic and artifacts. Reproduce on the unchanged
@@ -343,7 +343,7 @@ date for unresolved failures. Keep raw receipts in [buster-performance][receipts
 
 **Start advisory.** Measure added and total PR time on eligible hosted vector runners against the two-minute
 budget. Move excess work to scheduled runs. Preserve [PR and merge-queue coverage](commands/ci.md#the-merge-queue),
-including `w1`, `w2`, `m1`, `t1` and independent `fw1` and `fl1` fuzz budgets (10,000 inputs each per merge candidate,
+including `w1` to `w3`, `m1`, `t1` and independent `fw1` and `fl1` fuzz budgets (10,000 inputs each per merge candidate,
 100,000 each scheduled or manual) and replay proofs. Keep qualification out of production. Preserve the static
 driver's glibc allowlist and `WfEngine`'s 64-byte hot header.
 

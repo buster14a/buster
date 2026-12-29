@@ -4698,6 +4698,7 @@ static int wfb_self_test_pair_m0(void)
 }
 
 #include "bench_corpora.c"
+#include "bench_line.c"
 #include "bench_sweep.c"
 #include "bench_linker.c"
 #include "bench_builds.c"
@@ -4768,6 +4769,12 @@ int main(int argc, char** argv)
             {
                 result = wfb_self_test_times();
             }
+            done = true;
+            break;
+        }
+        else if (strcmp(argv[i], "--line") == 0 && i == 1)
+        {
+            result = wfl_main(argc - 2, argv + 2);
             done = true;
             break;
         }

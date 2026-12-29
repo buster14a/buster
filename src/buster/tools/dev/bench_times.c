@@ -41,6 +41,7 @@
 #define BUSTER_TIMES_SLOTS 4u
 #define BUSTER_TIMES_LIMIT 1.01
 #define BUSTER_TIMES_HOLD_NS UINT64_C(100000000000)
+#define BUSTER_TIMES_CELL_SECONDS 25.0 // about, for its place in the line
 #define BUSTER_TIMES_LINE "build slot=%u head=%u wall=%.3f cpu=%.3f"
 
 typedef struct TimesScenario TimesScenario;
@@ -604,23 +605,46 @@ static int times_hold(const char* directory)
     return status;
 }
 
+// About how many seconds of the machine the comparison still takes, and 0 if nothing is left. A cell is two or four builds.
+static double times_left(const char* directory, const TimesSettings* settings)
+{
+    double left = 0.0;
+    for (uint32_t scenario = 0u; scenario < BUSTER_TIMES_SCENARIOS; scenario += 1u)
+    {
+        const uint32_t rounds = times_wanted(settings, scenario) ? times_rounds(directory, settings, scenario) : 0u;
+        for (uint32_t round = 0u; round < rounds; round += 1u)
+        {
+            for (uint32_t part = 0u; part < times_parts(scenario); part += 1u)
+            {
+                TimesSample samples[BUSTER_TIMES_SLOTS];
+                const TimesCell cell = { .scenario = scenario, .round = round, .part = part, .left = true };
+                left += times_read_cell(directory, settings, cell, samples) ? 0.0 : BUSTER_TIMES_CELL_SECONDS;
+            }
+        }
+    }
+    return left;
+}
+
 static int times_run(const char* directory, const char* self)
 {
     TimesSettings settings = times_settings(wfs_plain(directory));
     wfs_prepare_run(directory);
     const unsigned pause = (unsigned)atoi(wfb_corpora_setting("BUSTER_SWEEP_PAUSE", "30"));
+    WflLine line = wfs_join_line(directory, self);
     int failures = 0;
-    while (failures < 3 && times_next(directory, &settings).left)
+    double left = times_left(directory, &settings);
+    while (failures < 3 && left > 0.0)
     {
-        const int status = wfs_take_hold(directory, self, "--build-times");
+        const int status = wfs_turn(&line, "--build-times", left);
         failures = status == 0 ? 0 : failures + 1;
         times_take_tools(&settings, directory);
-        if (times_next(directory, &settings).left)
+        left = times_left(directory, &settings);
+        if (status != 0 && failures < 3 && left > 0.0)
         {
-            // Others wait for the lock too.
             sleep(pause);
         }
     }
+    wfl_leave(&line);
     printf("build times: %s\n", failures < 3 ? "finished" : "stopped after three holds that failed");
     return failures < 3 ? 0 : 1;
 }
@@ -781,9 +805,9 @@ static bool times_test_verdict(const char* work, const TimesSettings* settings, 
     for (uint32_t there = 0u; good && there < rounds; there += BUSTER_TIMES_ROUNDS)
     {
         const TimesCell next = times_next(work, settings);
-        good = next.left && next.scenario == scenario && next.round == there && times_test_samples(work, settings, scenario, there, BUSTER_TIMES_ROUNDS, test);
+        good = next.left && times_left(work, settings) > 0.0 && next.scenario == scenario && next.round == there && times_test_samples(work, settings, scenario, there, BUSTER_TIMES_ROUNDS, test);
     }
-    good = good && !times_next(work, settings).left && times_judge(work, settings, scenario, rounds) == verdict;
+    good = good && !times_next(work, settings).left && times_left(work, settings) == 0.0 && times_judge(work, settings, scenario, rounds) == verdict;
     if (!good)
     {
         fprintf(stderr, "wf_bench --self-test: --build-times FAIL, a head that is %.1f%% slower, with rounds that scatter by %.1f%% and a first build that is %.1f%% faster\n", test.head, test.scatter,
