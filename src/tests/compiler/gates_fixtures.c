@@ -221,6 +221,7 @@ enum WfFxView
     WF_FX_DEFINED,    // every defined STT_FUNC symbol: name
     WF_FX_IMPORTS,    // every undefined symbol of the dynamic symbol table: name, without its version
     WF_FX_TEXT_ADDR,  // every defined STT_FUNC symbol: zero-padded hex st_value and name, sorted by offset
+    WF_FX_FUNC_SECS,  // every defined non-local STT_FUNC symbol: binding, visibility, section name/type/flags, name
 };
 
 typedef struct WfFxLines WfFxLines;
@@ -487,7 +488,31 @@ static void wf_fx_view_file(WfFxLines* lines, WfFxView view, const uint8_t* file
                 }
                 else if (name[0] != '\0')
                 {
-                    wf_fx_view_symbol(lines, view, &sym, name, sections, header.e_shnum);
+                    if (view == WF_FX_FUNC_SECS)
+                    {
+                        const uint32_t bind = ELF64_ST_BIND(sym.st_info);
+                        const uint32_t type = ELF64_ST_TYPE(sym.st_info);
+                        const uint32_t visibility = ELF64_ST_VISIBILITY(sym.st_other);
+                        static const char* const binds[3] = { "LOCAL", "GLOBAL", "WEAK" };
+                        static const char* const visibilities[4] = { "DEFAULT", "INTERNAL", "HIDDEN", "PROTECTED" };
+                        if (bind != STB_LOCAL && type == STT_FUNC && sym.st_shndx != SHN_UNDEF && sym.st_shndx < header.e_shnum)
+                        {
+                            const Elf64_Shdr* const sec = &sections[sym.st_shndx];
+                            const char* const sec_name = wf_fx_string(file, size, &sections[header.e_shstrndx], sec->sh_name);
+                            if (sec_name == NULL)
+                            {
+                                lines->ok = false;
+                            }
+                            else
+                            {
+                                wf_fx_add(lines, "%s %s %s type %#x flags %#" PRIx64 " %s", bind < 3u ? binds[bind] : "OTHER", visibilities[visibility], sec_name, sec->sh_type, (uint64_t)sec->sh_flags, name);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        wf_fx_view_symbol(lines, view, &sym, name, sections, header.e_shnum);
+                    }
                 }
             }
         }
@@ -1727,14 +1752,57 @@ static void wf_fx_fn_section(WfFx* fx)
     }
 }
 
+// Attributes immediately before the first parameter declaration of an old-style function definition belong to the
+// function, matching clang (#6624): weak, aligned(256), visibility("hidden") and section("sx"). LEVEL is "" or the optimizer's.
+static void wf_fx_kr_attrs(WfFx* fx, const char* level)
+{
+    char src[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH];
+    wf_fx_in(fx, src, "attributes/kr_attrs.c");
+    wf_fx_out(fx, clang_o, "kr_attrs_clang.o");
+    wf_fx_out(fx, wf_o, "kr_attrs.o");
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-w", "-c", src, "-o", clang_o), "clang's kr_attrs.c") &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", "-w", src, "-o", wf_o, level[0] != '\0' ? level : NULL), "kr_attrs.c"))
+    {
+        wf_fx_same_view(fx, "kr_attrs.c", clang_o, wf_o, WF_FX_FUNC_SECS, "function symbols and sections");
+        const uint64_t want_align = wf_fx_text_align(clang_o);
+        const uint64_t got_align = wf_fx_text_align(wf_o);
+        if (want_align < 256u || got_align != want_align)
+        {
+            wf_fx_fail(fx, "kr_attrs.c: .text is aligned to %" PRIu64 ", clang's to %" PRIu64, got_align, want_align);
+        }
+        for (uint32_t side = 0u; side < 2u; side += 1u)
+        {
+            WfFxLines addrs = wf_fx_view(side == 0u ? clang_o : wf_o, WF_FX_TEXT_ADDR);
+            bool found = false;
+            uint64_t addr = 0u;
+            for (uint32_t i = 0u; i < addrs.count && !found; i += 1u)
+            {
+                char* end = NULL;
+                const uint64_t v = strtoull(addrs.line[i], &end, 16);
+                if (end != NULL && end[0] == ' ' && strcmp(end + 1, "a2") == 0)
+                {
+                    addr = v;
+                    found = true;
+                }
+            }
+            if (!addrs.ok || !found || (addr & 255u) != 0u)
+            {
+                wf_fx_fail(fx, "kr_attrs.c (%s): a2 is not at a multiple of 256 (found=%u, addr=%#" PRIx64 ")", side == 0u ? "clang" : "wavefront", (unsigned)found, addr);
+            }
+            wf_fx_free(&addrs);
+        }
+    }
+}
+
 // linkage.c, and sections.c adds clang's sections (name, type and flags of each .init_array/.fini_array[.N], named section
-// and its .rela). EXTRA is buster-ld, or a level of the optimizer, for linkage.c alone.
+// and its .rela). EXTRA is buster-ld, or a level of the optimizer, for linkage.c, kr_attrs.c and overloadable.c alone.
 static void wf_fx_attributes(WfFx* fx)
 {
     char src[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH];
     wf_fx_out(fx, clang_o, "clang.o");
     wf_fx_out(fx, wf_o, "wf.o");
     wf_fx_linkage(fx, "");
+    wf_fx_kr_attrs(fx, "");
     wf_fx_in(fx, src, "attributes/sections.c");
     if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-c", src, "-o", clang_o), "clang's sections.c") &&
         wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", src, "-o", wf_o), "sections.c"))
@@ -4276,7 +4344,8 @@ static int wf_fx_main(int argc, char** argv)
                 {
                     wf_fx_linkage(&fx, fx.extra);
                     wf_fx_overloadable(&fx, fx.extra);
-                    printf("attribute fixtures: %u failures (linkage.c and overloadable.c against clang)\n", fx.bad);
+                    wf_fx_kr_attrs(&fx, fx.extra);
+                    printf("attribute fixtures: %u failures (linkage.c, overloadable.c and kr_attrs.c against clang)\n", fx.bad);
                 }
                 else
                 {

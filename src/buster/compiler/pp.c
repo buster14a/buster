@@ -5931,10 +5931,10 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
         // __DATE__ (4) or __TIME__, the same in a whole unit.
         if (!eng->pp_has_unit_time)
         {
-            eng->pp_unit_time = wf_os_now();
+            eng->pp_unit_time = wf_pp_local_time_cold(wf_os_now());
             eng->pp_has_unit_time = true;
         }
-        const WfLocalTime now = wf_pp_local_time_cold(eng->pp_unit_time);
+        const WfLocalTime now = eng->pp_unit_time;
         uint8_t text[16];
         uint32_t len = 0u;
         text[len++] = '"';

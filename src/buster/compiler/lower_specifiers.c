@@ -497,6 +497,10 @@ static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
         }
         else if (k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_ALIGNAS)
         {
+            if (BUSTER_UNLIKELY(k == WF_TOK_KW_ALIGNAS && place == WF_SPEC_IN_PARAMETER) && wf_checks_on(eng))
+            {
+                wf_fail_cold(eng, "_Alignas cannot be applied to a function parameter");
+            }
             attributes = true;
             wf_skip_attr_cold(eng, &p, limit, NULL);
         }

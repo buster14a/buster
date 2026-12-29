@@ -1773,7 +1773,7 @@ enum WfSymKind
     WF_SYM_ENUM_CONST = 8,
     WF_SYM_TLS = 9,
     WF_SYM_VLA = 10, // an array of variable length (#5560): bits [32:63]=the frame slot that holds its address
-    WF_SYM_LOCAL_ALIGNED = 11, // over-aligned local in a 16-aligned frame (#6098): [32:59]=top>>4, [60:63]=log2(align)
+    WF_SYM_LOCAL_ALIGNED = 11, // over-aligned local or parameter in a 16-aligned frame (#6098, #6624): [32:59]=top>>4, [60:63]=log2(align)
 };
 
 typedef uint64_t WfBind;
@@ -4190,6 +4190,8 @@ struct WfEngine
     uint8_t const_val_count; // of const_vals
     bool has_overloads;
     uint8_t sizeof_depth; // of those that wf_check_inner_sizeof_cold is reading
+    bool ov_named; // wf_ov_is_named's answer as long as there are ov_named_at names
+    uint32_t ov_named_at;
     uint32_t ov_visible_limit;
     uint32_t ginit_top;
     uint32_t init_frame_top;
@@ -4342,7 +4344,7 @@ struct WfEngine
     uint16_t cond_ran_du_def_mask[BUSTER_WF_CH_MAX];
 
     // The time that __DATE__ and __TIME__ have in this unit, once one of them was expanded.
-    time_t pp_unit_time;
+    WfLocalTime pp_unit_time;
     bool pp_has_unit_time;
     // A _Pragma expanded (#5303): its WF_TOK_PRAGMA_OP ( string ) waits in the tile for wf_pp_pragma_ops_cold.
     bool pp_pragma_pending;
@@ -4496,6 +4498,10 @@ struct WfEngine
     uint32_t tls_reloc_cap;
     WfParamMask cur_param_kr_promoted_mask;
     uint32_t late_object_count;
+    // Per-parameter explicit `aligned(...)` codes recorded on function definitions (#6624). Empty for ordinary units.
+    struct WfParamAlign* param_aligns;
+    uint32_t param_align_count;
+    uint32_t param_align_cap;
 #if BUSTER_WF_OPT
     // Opt-only context pointer (strictly absent from -O0 WfEngine -> +0 B in -O0 structs, #5522 Opt-1.3).
     WfOptCtx* opt;

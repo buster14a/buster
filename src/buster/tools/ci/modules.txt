@@ -250,13 +250,13 @@ moves engine       src/buster/compiler/engine.h WfType BUSTER_WF_LINK_LOG_CAP BU
 moves numeral      src/buster/compiler/lex.c wf_parse_int_* wf_parse_short_double wf_parse_float_* wf_imaginary_suffix wf_pp_number_is_imaginary \
                    wf_f128_lit_put_cold wf_float_suffix_is_f128 wf_num_* WfNum* wf_diagnose_numeric_cold wf_hex_lut BUSTER_WF_FLOAT_SPELLING_MAX
 moves scan         src/buster/compiler/lex.c wf_char3_mid_lut wf_iota64 wf_ident_char_lut wf_nl_tail_lut wf_newline_maybe_escaped \
-                   wf_newline_escaped wf_after_splices wf_lex_to_hash_cold wf_skip_hash_after_splice_cold wf_skip_hash_class wf_skip_hash_line_start \
+                   wf_newline_escaped wf_src_make_writable_cold wf_test_no_text_memory wf_after_splices wf_lex_to_hash_cold wf_skip_hash_after_splice_cold wf_skip_hash_class wf_skip_hash_line_start \
                    wf_spl_cls wf_spl_len wf_spl_has_blank wf_spl_skip wf_spl_skip_back wf_spl_literal wf_star_or_newline wf_comment_spliced_star_cold \
                    wf_escaped_mask_fast wf_pp_skip_ws wf_skip_events wf_pp_tail_is_ws_or_comment wf_if_ws_run_end wf_name_end_padded \
                    wf_pp_line_ends wf_pp_name_starts_cold wf_skip_hash_gap_cold \
                    wf_line_has_unclosed_bc* wf_tile_word_end wf_is_word_byte wf_tail_mask_* wf_skip_htab_simd16 \
                    wf_name_bound wf_name_mask wf_name_start_mask wf_newline_before_backslash wf_lone_returns \
-                   wf_lone_returns_256 wf_cr_* wf_bytes_here wf_src_make_writable_cold wf_test_no_text_memory BUSTER_WF_CR_AHEAD \
+                   wf_lone_returns_256 wf_cr_* wf_bytes_here BUSTER_WF_CR_AHEAD \
                    wf_ascii_lut_* BUSTER_WF_ASCII_LOW BUSTER_WF_CLS_* wf_op_first wf_op_second wf_op_merge_* BUSTER_WF_M_LO BUSTER_WF_M_HI wf_shift1_64 WfLexOperators \
                    wf_lex_operators_cold cxx_lex_lt_colon_cold wf_splice_joins wf_if_skip_ws wf_if_skip_cmt_cold wf_if_splice_skip_cold \
                    wf_num_is_lazy_non_int_slow wf_num_end wf_num_covers_cold wf_num_head_cold wf_classify_define_le64 \

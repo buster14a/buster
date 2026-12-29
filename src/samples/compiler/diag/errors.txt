@@ -993,6 +993,10 @@ break_stmt_expr_after_switch|'break' statement not in loop or switch statement||
 break_stmt_expr_in_while_cond|'break' statement not in loop or switch statement||int f(void) { while (({ break; 1; })) {} return 0; }
 break_stmt_expr_in_for_step|'break' statement not in loop or switch statement||int f(void) { for (int i = 0; i < 1; ({ break; i++; })) {} return 0; }
 break_stmt_expr_in_ai|'break' statement not in loop or switch statement||static inline __attribute__((always_inline)) int g(void) { return ({ break; 1; }); } int f(void) { int s = 0; for (int i = 0; i < 2; i++) s += g(); return s; }
+# _Alignas on a function parameter (C17 6.7.5p2; #6624).
+alignas_param_def|_Alignas cannot be applied to a function parameter||int f(_Alignas(64) int p) { return p; }
+alignas_param_proto|_Alignas cannot be applied to a function parameter||int f(_Alignas(64) int p); int g(void) { return f(1); }
+alignas_param_kr|_Alignas cannot be applied to a function parameter||int f(p) _Alignas(64) int p; { return p; }
 
 # The operand of a sizeof or _Alignof in an operand that isn't evaluated either (#6499, #5564).
 sizeof_inside_1|a member of what is no struct or union||struct S { int x; }; int f(struct S** ps) { return sizeof(**ps.x); }
@@ -1225,3 +1229,5 @@ designator_right_7|ok||void f(void) { struct S { int n; int a[2]; } s[] = { [2].
 designator_right_8|ok||char a[4] = { [1] = 1, [3] = 2 };
 designator_right_9|ok||char* a[] = { [2] = "ab", [0] = "c" };
 designator_right_10|ok||enum { N = 3 }; int a[N] = { [N - 1] = 1 };
+huge_object_open|a '{' is never closed||int f(void) { static char g[0x7fffff00] = { ; } int h(void) { return 1; }
+huge_thread_local_open|a '{' is never closed||int f(void) { static _Thread_local char g[0x7fffff00] = { ; } int h(void) { return 1; }

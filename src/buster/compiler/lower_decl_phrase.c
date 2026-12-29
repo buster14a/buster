@@ -980,6 +980,10 @@ static uint32_t wf_fs_define(WfEngine* eng, const WfPhraseMemo* f, uint32_t id, 
                 wf_keep_no_params_cold(eng, id);
             }
             const uint32_t end = wf_next_close_top(tile, body + 1u, count);
+            if (BUSTER_UNLIKELY(eng->param_align_count != 0u))
+            {
+                wf_record_param_aligns_cold(eng, id, NULL, 0u); // those of an earlier definition
+            }
             eng->fn_defined_again = eng->fn_defined_again || (known && wf_may_be_kept_back(eng, prev));
             if (BUSTER_UNLIKELY(at != po))
             {
