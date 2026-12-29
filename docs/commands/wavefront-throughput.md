@@ -50,12 +50,26 @@ A process that `buster-cc` starts for one file of the first two plans maps nothi
 `WfStaticFront` hold all that such a unit writes to, side by side: the compile's stack, the main file's text, the tables, then the headers'
 text and what has outgrown its first place, in the order in which they are needed, and the engine. With headers they are one huge page:
 
-| Small pages a process, with an empty environment | before | now |
+| Small pages a process, with an empty environment | `26917b5f` | now |
 |---|---:|---:|
-| c-testsuite, 157 files without an `#include` | 74.3 | 30.2 |
-| c-testsuite, 63 files with headers | 35.8 | 5.0 |
-| musl, 1,336 files | 34.6 | 5.1 |
-| Lua, 33 files | 114.1 | 9.1 |
+| c-testsuite, 157 files without an `#include` | 69.0 | 30.2 |
+| c-testsuite, 63 files with headers | 34.9 | 5.0 |
+| musl, 1,336 files | 35.7 | 5.0 |
+| Lua, 33 files | 113.0 | 8.7 |
+
+| Huge and small pages of a larger compile | `26917b5f` | now |
+|---|---:|---:|
+| `sqlite3.c` | 5 + 167 | 3 + 89 |
+| `shell.c` | 4 + 146 | 3 + 52 |
+| `radbin_main.c` | 9 + 312 | 9 + 145 |
+| `lnk.c` | 10 + 380 | 9 + 211 |
+| `raddbg_main.c` | 17 + 569 | 17 + 390 |
+| batch of c-testsuite, 220 files | 6 + 240 | 4 + 166 |
+| batch of Lua, 33 files | 6 + 297 | 5 + 237 |
+| batch of musl, 1,336 files | 6 + 1,031 | 8 + 541 |
+
+These are what `/proc/PID/smaps` says when a process that has compiled everything exits. Check that it has: a compile that stops with an
+error touches less.
 
 What keeps it that way:
 
@@ -67,6 +81,8 @@ What keeps it that way:
   the interner's queues and `wf_build_elf`'s lists that of the micro-ops, a finished object that of the tile, `.rodata` the page into which
   the first page of the file was read.
 - **What is rarely large starts small on the stack,** as the macro expander's buffers, and starts again where there is room for everything.
+- **The object stays where it starts** while its text surely fits. A micro-op may take nine bytes and mostly takes four, so the encoder goes
+  as far as there is room for nine each, and then looks again (`wf_encode_go_on_cold`).
 - **What doesn't fit goes on behind the engine,** and after 160 KiB there in huge pages (`wf_front_past_cold`).
 
 The same engine compiles the text again to find the place of an error (`wf_diag_compile`), so nothing here may assume that a process
