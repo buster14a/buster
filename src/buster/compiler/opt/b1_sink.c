@@ -172,7 +172,6 @@ static uint32_t wf_sink_try_fast_assign(WfB1SinkCtx* sink, uint32_t p, uint32_t 
         const uint8_t k1 = kinds[p + 1u];
         const uint32_t lvar = lf.var_id;
         const uint32_t lwty = lf.wf_ty;
-        const uint32_t loty = lf.aux >> 8;
         if (k1 == WF_TOK_ASSIGN)
         {
             if (BUSTER_LIKELY((lf.aux & 3u) == 0u && !wf_ty_is_bool(lwty)))
@@ -207,7 +206,6 @@ static uint32_t wf_sink_try_fast_assign(WfB1SinkCtx* sink, uint32_t p, uint32_t 
                     }
                     if (rval_id != BUSTER_WF_IR_VAL_NONE && wf_opt_ssa_write_var(ssa, lvar, rval_id, 0u, 0u))
                     {
-                        sink->stmt_last_val = wf_b1_make_rval(rval_id, lwty, loty);
                         next_p = p + 4u;
                         handled = true;
                     }
@@ -240,15 +238,14 @@ static uint32_t wf_sink_try_fast_assign(WfB1SinkCtx* sink, uint32_t p, uint32_t 
                         }
                         (void)wf_b1_refuse_type(fc, wf_ty_strip_bitfield(cv.wf_ty));
                         const uint32_t rval_id = wf_b1_materialize_as(fc, cv, lwty);
-                        if (BUSTER_LIKELY(wf_b1_ok(fc) && rval_id != BUSTER_WF_IR_VAL_NONE &&
-                                          wf_opt_ssa_write_var(ssa, lvar, rval_id, 0u, 0u)))
+                        if (BUSTER_LIKELY(wf_b1_ok(fc) && rval_id != BUSTER_WF_IR_VAL_NONE))
                         {
-                            sink->stmt_last_val = wf_b1_make_rval(rval_id, lwty, loty);
+                            (void)wf_opt_ssa_write_var(ssa, lvar, rval_id, 0u, 0u);
                         }
                         if (BUSTER_UNLIKELY(q < body_end && kinds[q] == WF_TOK_COMMA && wf_b1_ok(fc)))
                         {
                             const WfB1Val v = wf_sink_eval_expr_val(sink, q + 1u, 0x40u, &q);
-                            wf_sink_stmt_value(sink, kinds, v, p, q, body_end);
+                            wf_sink_discard(sink, v, p, q);
                         }
                     }
                     next_p = wf_sink_semi(sink, q);
@@ -291,11 +288,11 @@ static uint32_t wf_sink_try_fast_assign(WfB1SinkCtx* sink, uint32_t p, uint32_t 
                 {
                     const WfB1Val mv =
                         wf_b1_emit_member(fc, (WfB1Val){ (uint64_t)lvar, lwty, lf.meta_fast }, true, datas[p + 2u]);
-                    sink->stmt_last_val = wf_b1_store_to_lval(fc, mv, rv);
+                    (void)wf_b1_store_to_lval(fc, mv, rv);
                     if (BUSTER_UNLIKELY(q < body_end && kinds[q] == WF_TOK_COMMA && wf_b1_ok(fc)))
                     {
                         const WfB1Val v = wf_sink_eval_expr_val(sink, q + 1u, 0x40u, &q);
-                        wf_sink_stmt_value(sink, kinds, v, p, q, body_end);
+                        wf_sink_discard(sink, v, p, q);
                     }
                 }
                 next_p = wf_sink_semi(sink, q);
@@ -310,9 +307,9 @@ static uint32_t wf_sink_try_fast_assign(WfB1SinkCtx* sink, uint32_t p, uint32_t 
             const uint32_t nxt = BUSTER_LIKELY(fc->int_flags == 0u)
                                      ? wf_b1_emit_op2(fc, iop, lir, cur, one)
                                      : wf_b1_emit_int(fc, iop, lir, fc->int_flags, cur, one);
-            if (BUSTER_LIKELY(wf_b1_ok(fc) && nxt != BUSTER_WF_IR_VAL_NONE && wf_opt_ssa_write_var(ssa, lvar, nxt, 0u, 0u)))
+            if (BUSTER_LIKELY(wf_b1_ok(fc) && nxt != BUSTER_WF_IR_VAL_NONE))
             {
-                sink->stmt_last_val = wf_b1_make_rval(cur, lwty, loty);
+                (void)wf_opt_ssa_write_var(ssa, lvar, nxt, 0u, 0u);
             }
             next_p = p + 3u;
         }
@@ -1797,14 +1794,55 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
                 sink->live_depth = sink->expr_depth;
                 const uint32_t saved_ct = sink->cast_top;
                 sink->cast_top = saved_ct + ((*d_osp_io >> 20) & 15u);
-                sink->stmt_last_val = wf_b1_make_imm_i(0, wf_ty_void());
                 const WfJumpExpr saved_jumps = eng->jumps.expr;
                 eng->jumps.expr = (WfJumpExpr){ .end = inner_end };
-                wf_lower_function_body_fast(eng, eng->tile, p + 2u, inner_end);
+                WfB1Val res = wf_b1_make_imm_i(0, wf_ty_void());
+                const uint32_t blk_s = p + 2u;
+                const uint8_t blk_bd = eng->tile->brace_depth[p + 1u];
+                const uint8_t blk_pd = eng->tile->paren_depth[p + 1u];
+                uint32_t last_semi = inner_end;
+                const uint32_t last_s = wf_stmt_expr_last_stmt_cold(eng->tile, blk_s, inner_end, blk_bd, blk_pd, &last_semi);
+                if (last_s < last_semi)
+                {
+                    if (last_s > blk_s)
+                    {
+                        wf_lower_function_body_fast(eng, eng->tile, blk_s, last_s);
+                    }
+                    if (wf_b1_ok(fc))
+                    {
+                        if (wf_stmt_kind_cold(eng, last_s, last_semi) == WF_STMT_EXPRESSION)
+                        {
+                            wf_b1_ensure_open_bb(fc);
+                            uint32_t ep = last_s;
+                            while (ep < last_semi && kinds[ep] == WF_TOK_KW_EXTENSION)
+                            {
+                                ep += 1u;
+                            }
+                            res = wf_sink_eval_expr_val(sink, ep, 0x40u, &ep);
+                            wf_sink_end_no_return(sink);
+                            (void)wf_sink_token(sink, ep, WF_TOK_SEMI);
+                            for (uint32_t tp = last_semi + 1u; tp < inner_end; tp += 1u)
+                            {
+                                if (kinds[tp] == WF_TOK_PRAGMA_PACK)
+                                {
+                                    eng->pragma_pack = (uint8_t)(datas[tp] & 0xffu);
+                                }
+                            }
+                        }
+                        else
+                        {
+                            wf_lower_function_body_fast(eng, eng->tile, last_s, inner_end);
+                        }
+                    }
+                }
+                else if (inner_end > blk_s)
+                {
+                    wf_lower_function_body_fast(eng, eng->tile, blk_s, inner_end);
+                }
                 eng->jumps.expr = saved_jumps;
                 sink->cast_top = saved_ct;
                 sink->live_depth = saved_ld;
-                *out_val = sink->stmt_last_val;
+                *out_val = res;
             }
             wf_b1_loc_pop_to(fc, saved_loc);
             // Only the top binding can be finishing its initializer and setting DECLARED
@@ -4870,6 +4908,10 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         if (wf_b1_ok(fc))
         {
             uint32_t sw_wty = wf_ty_strip_bitfield(sv.wf_ty);
+            if (BUSTER_UNLIKELY(wf_b1_is_void(sw_wty)))
+            {
+                (void)wf_cast_invalid_cold(eng, sw_wty, wf_ty_scalar(2u, false));
+            }
             if ((sw_wty & BUSTER_WF_TY_PTR_MASK) == 0u && wf_ty_size_log2(sw_wty) < 2u)
             {
                 sw_wty = wf_ty_scalar(2u, false);
@@ -5085,7 +5127,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         wf_b1_ensure_open_bb(fc);
         const uint32_t p0 = p;
         const WfB1Val ev = wf_sink_eval_expr_val(sink, p, 0x40u, &p);
-        wf_sink_stmt_value(sink, kinds, ev, p0, p, body_end);
+        wf_sink_discard(sink, ev, p0, p);
         wf_sink_end_no_return(sink);
         p = wf_sink_semi(sink, p);
         if (p == p0)
