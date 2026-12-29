@@ -110,7 +110,11 @@ static void call(const Macro* in, int depth, int level)
         for (int i = 0; i < args; i += 1)
         {
             put(i != 0 ? (one_in(3) ? "," : ", ") : "");
-            if (!one_in(6))
+            if (one_in(5))
+            {
+                put("%s", macros[level > 0 && !one_in(9) ? rnd((uint32_t)level) : rnd(MACROS)].name);
+            }
+            else if (!one_in(6))
             {
                 tokens(in, depth + 1, 1 + (int)rnd(depth > 2 ? 2 : 5), level);
             }
@@ -125,7 +129,19 @@ static void tokens(const Macro* in, int depth, int count, int level)
     for (int i = 0; i < count; i += 1)
     {
         const uint32_t kind = rnd(100);
-        if (in != NULL && in->params > 0 && kind < 30)
+        if (in != NULL && in->params > 0 && kind < 5 && depth < 3)
+        {
+            // A call, if the argument names a function-like macro.
+            const int args = one_in(5) ? (int)rnd(4) : 2;
+            put("%s%s(", in->param[rnd((uint32_t)in->params)], one_in(6) ? " " : "");
+            for (int k = 0; k < args; k += 1)
+            {
+                put(k != 0 ? ", " : "");
+                tokens(in, depth + 1, 1 + (int)rnd(2), level);
+            }
+            put(")");
+        }
+        else if (in != NULL && in->params > 0 && kind < 30)
         {
             const char* p = in->param[rnd((uint32_t)in->params)];
             put("%s", in->kind == 1 && one_in(3) ? "__VA_ARGS__" : p);
@@ -139,7 +155,15 @@ static void tokens(const Macro* in, int depth, int count, int level)
             put(one_in(9) ? "%%:" : "#");
             put("%s%s%s", one_in(3) ? " " : "", in->param[rnd((uint32_t)in->params)], one_in(60) ? "" : " ");
         }
-        else if (in != NULL && depth == 0 && kind < 50 && i + 1 < count && i != 0)
+        else if (in != NULL && depth == 0 && kind < 50 && i + 1 < count && i != 0 && !wild)
+        {
+            // Two operands that make a token, or so: what is left of an invalid paste depends on the way it was expanded.
+            put("%s%s", in->params > 0 && !one_in(3) ? in->param[rnd((uint32_t)in->params)] : PICK(words), one_in(3) ? " " : "");
+            put(one_in(9) ? "%%:%%:" : "##");
+            blank();
+            put("%s ", in->params > 0 && !one_in(3) ? in->param[rnd((uint32_t)in->params)] : one_in(3) ? PICK(numbers) : PICK(words));
+        }
+        else if (wild && in != NULL && depth == 0 && kind < 50 && i + 1 < count && i != 0)
         {
             put(one_in(9) ? "%%:%%:" : "##");
             blank();
@@ -184,7 +208,7 @@ static void tokens(const Macro* in, int depth, int count, int level)
         }
         else if (kind < 97 && wild)
         {
-            static const char* const odd[] = { "@", "`", "\\", "\xc3\xa9", "\"open", "'", "(", ")", "#", "##", "\x01", "__VA_OPT__", "\\ \n", "\r" };
+            static const char* const odd[] = { "@", "`", "\\", "\xc3\xa9", "\"open", "'", "#", "##", "\x01", "__VA_OPT__", "\\ \n", "\r" };
             const char* const o = PICK(odd);
             put("%s", whole && *o == '\'' ? "@" : o); // in a batch, B loses the message about an open constant in a header's macro
         }
@@ -255,8 +279,8 @@ static void shapes(int from, int to)
     {
         Macro* const d = &macros[m];
         snprintf(d->name, sizeof(d->name), names[(unsigned)(m * 5 + 1) % (sizeof(names) / sizeof(names[0]))], m);
-        d->params = one_in(3) ? -1 : (int)rnd(5);
-        d->kind = d->params >= 0 && one_in(4) ? 1 + (int)rnd(4) / 3 : 0;
+        d->params = one_in(3) ? -1 : (one_in(2) ? 2 : (int)rnd(5));
+        d->kind = d->params >= 0 && one_in(5) ? 1 + (int)rnd(4) / 3 : 0;
         d->kind = d->kind == 2 && d->params == 0 ? 1 : d->kind;
         d->params -= d->kind == 2 ? 1 : 0;
     }
@@ -351,6 +375,20 @@ static size_t messages(char* from, size_t n)
             w += size - (size_t)(at - from - (ptrdiff_t)i);
         }
         i += size;
+    }
+    return w;
+}
+
+// Leaves out the tokens' places. What is left of an invalid `##` has the call's place or none.
+static size_t no_places(char* from, size_t n)
+{
+    size_t w = 0;
+    bool place = false;
+    for (size_t i = 0; i < n; i += 1)
+    {
+        place = (place && from[i] >= '0' && from[i] <= '9') || from[i] == '@';
+        from[w] = from[i];
+        w += place ? 0 : 1;
     }
     return w;
 }
@@ -460,6 +498,8 @@ int main(int argc, char** argv)
                 la = messages(a, la);
                 lb = messages(b, lb);
             }
+            la = wild ? no_places(a, la) : la;
+            lb = wild ? no_places(b, lb) : lb;
             refused += sa != 0;
             bytes += la;
             // A program that grows until a pool is full may just fit in one run and not in the next.

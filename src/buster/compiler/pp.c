@@ -17199,6 +17199,15 @@ static inline uint32_t wf_pp_resolve_inv_soff(
             found = true;
         }
     }
+    // Or the last token before it that has a place: among those that were read, or that were written.
+    for (uint32_t bi = in_i; bi != 0u && in_i - bi < 64u && !found; bi -= 1u)
+    {
+        const uint8_t pk = src_k[bi - 1u];
+        const uint32_t pd = src_d[bi - 1u];
+        found = (pk == WF_TOK_STR || (pk >= WF_TOK_LPAREN && pk <= WF_TOK_INC)) && pd >= eng->cur_src_start && pd < eng->cur_src_end;
+        res = found ? (pd > *last_soff ? pd : *last_soff) : res;
+        *last_soff = res;
+    }
     if (!found && out_n > start_count)
     {
         const uint32_t lb = (out_n > start_count + 16u) ? (out_n - 16u) : start_count;
@@ -17741,14 +17750,12 @@ static __attribute__((noinline)) bool wf_pp_fold_paste_flat(
                     ok = false;
                     break;
                 }
-#if BUSTER_WF_CXX
-                // `#x ## _suffix` and `L ## #x` make one string: the general expander does.
+                // `#x ## _suffix` and `L ## #x` make one string: the general expander does. A paste in a plan takes no strings.
                 if (cur.kind == WF_TOK_PP_PARAM && (cur.flags & (BUSTER_WF_PP_PARAM_STR | BUSTER_WF_PP_PARAM_STR_EXP)) != 0u)
                 {
                     ok = false;
                     break;
                 }
-#endif
                 if (an == 0u)
                 {
                     acc[an++] = cur;
@@ -21806,11 +21813,22 @@ static inline uint32_t wf_pp_exec_mac_soa_to(
     ctx->out_n = *io_out_n;
     ctx->out_cap = out_cap;
     ctx->need_defer = false;
+    // A macro in an argument of the tile's call has a line of its own, for a __LINE__. The places are read with a cursor that only
+    // goes on, but the call's own may be asked for behind this one.
+    const bool own_line = !BUSTER_WF_CXX && src_k == ctx->p2->src_k;
+    const uint32_t sv_top = ctx->top_in_i;
+    const uint32_t sv_soff = ctx->inv_soff;
+    const uint32_t sv_cursor = ctx->p2->dl_cursor;
+    ctx->top_in_i = own_line ? in_i : sv_top;
+    ctx->inv_soff = own_line ? UINT32_MAX : sv_soff;
     const uint32_t next_i = wf_pp_exec_mac_soa(ctx, mid, src_k, src_d, in_i, src_end | (src_is_body ? UINT32_C(0x80000000) : 0u));
     if (next_i != UINT32_MAX)
     {
         *io_out_n = ctx->out_n;
     }
+    ctx->top_in_i = sv_top;
+    ctx->inv_soff = own_line ? sv_soff : ctx->inv_soff;
+    ctx->p2->dl_cursor = own_line ? sv_cursor : ctx->p2->dl_cursor;
     ctx->out_k = sv_k;
     ctx->out_d = sv_d;
     ctx->out_n = sv_n;
@@ -23100,6 +23118,98 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
 
 // Outlined slow bytecode / prescan / paste / stringify template executor (holds the 512B WfSoaArgs frame
 // so wf_pp_exec_mac_soa stays ~160B with 6 register args and zero stack arguments).
+// Whether the plan that name `id` or a name in F's plan is part of has the same macro in it. What F makes in the place of a parameter
+// would then be hidden there, as a plan can't know.
+BUSTER_WF_WARM_FE
+static __attribute__((noinline)) bool wf_pp_plans_share_macro(const WfEngine* eng, uint32_t mid, uint32_t fid, uint32_t fmid)
+{
+    const uint32_t plan = eng->macro_pdep[mid];
+    const uint32_t other = eng->macro_pdep[fmid];
+    bool share = plan == UINT32_MAX || other == UINT32_MAX;
+    const WfPlanDep* const deps = eng->pp_plan_deps + (plan >> 8);
+    const WfPlanDep* const names = eng->pp_plan_deps + (other >> 8);
+    const uint32_t count = share ? 0u : plan & 0xffu;
+    const uint32_t others = share ? 0u : other & 0xffu;
+    for (uint32_t i = 0u; i <= others && !share && count != 0u; i += 1u)
+    {
+        const uint32_t id = i == others ? fid : names[i].id;
+        if (wf_pp_id_is_macro_bit(eng, id))
+        {
+            for (uint32_t k = 0u; k < count; k += 8u)
+            {
+                const __mmask16 ids = (__mmask16)(0x5555u & _bzhi_u32(0xffffu, count - k < 8u ? 2u * (count - k) : 16u));
+                share |= _mm512_mask_cmpeq_epi32_mask(ids, _mm512_loadu_si512((const void*)(deps + k)), _mm512_set1_epi32((int)id)) != 0u;
+            }
+        }
+    }
+    return share;
+}
+
+// Parameter p of the plan stands in front of what bc[pc] writes, and its argument ends with the name of a function-like macro. Is
+// that a call, as in op_arith(L, l_addi, luai_numadd) with `iop(L, i1, i2)` in it? 0 if not, 1 if it is one that wf_pp_plan_run_calls can
+// expand in the plan's output, and 2 if the general expander has to do it.
+//
+// The plan has written out the macros around the call, so F must not name one of them. And its arguments have had their macros replaced,
+// so F has to take them like that: not as they are written, and without counting how often.
+BUSTER_WF_WARM_FE
+static __attribute__((noinline)) uint32_t wf_pp_plan_calls_argument(
+    WfSoaCtx* ctx, uint32_t mid, const WfPpTmpl* tmpl, const WfSoaArgs* sa, const uint32_t* bc, uint32_t pc, uint32_t p,
+    const uint8_t* src_k, const uint32_t* src_d, bool src_is_body, uint32_t next_i, uint32_t src_end)
+{
+    WfEngine* const eng = ctx->eng;
+    uint32_t result = 0u;
+    if (wf_pp_plan_may_open(sa, eng->pp_tok_kind + tmpl->lit_off, bc, tmpl->bc_len, pc, src_k, next_i, src_end))
+    {
+        const uint32_t at = sa->arg_s[p];
+        const bool written = pc < tmpl->bc_len && bc[pc] >> BUSTER_WF_BC_OP_SHIFT == BUSTER_WF_BC_LIT &&
+                             (eng->pp_tok_flags[tmpl->lit_off + (bc[pc] & 0x3fffu)] & BUSTER_WF_PP_APART) == 0u;
+        const bool alone = sa->arg_e[p] - at == 1u && (src_is_body || src_k[at] == WF_TOK_MACRO_IDENT);
+        const uint32_t fid = src_d[at];
+        const uint32_t fmid = written && alone ? wf_mid_of(eng, fid) : 0u;
+        result = 2u;
+        if (fmid != 0u && ctx->scr_depth < 16u && eng->hdr_rec_active == 0u && eng->pp_dep_capture_on == 0u)
+        {
+            WfMacro* const f = &eng->macros[fmid];
+            if (!wf_pp_plan_valid(eng, fmid, f, eng->pp_macro_gen))
+            {
+                wf_pp_compile_tmpl_cold(eng, fmid, f, eng->pp_macro_gen);
+            }
+            const WfPpTmpl* const ft = &eng->pp_tmpls[f->param_start];
+            const bool plain = f->cached_mode == 5u || (f->cached_mode == 7u && (ft->flags & (BUSTER_WF_TMPL_DYN | BUSTER_WF_TMPL_PASTE | BUSTER_WF_TMPL_STR | BUSTER_WF_TMPL_CALL_OBJ)) == 0u);
+            if (plain && (f->flags & (BUSTER_WF_MAC_VARIADIC | BUSTER_WF_MAC_HAS_PASTE | BUSTER_WF_MAC_HAS_LINE)) == 0u &&
+                (f->cached_has_flt & BUSTER_WF_CF_BLUE_PAINT) == 0u && !wf_pp_plans_share_macro(eng, mid, fid, fmid))
+            {
+                // In the argument of a call that the plan has written out, F mustn't leave a comma or half a pair of parentheses.
+                const uint32_t lits = f->cached_mode == 5u ? f->param_start : ft->lit_off;
+                const uint32_t count = f->cached_mode == 5u ? f->cached_need : ft->lit_len;
+                const bool divides = (tmpl->flags & BUSTER_WF_TMPL_NESTED_PARAM) != 0u && wf_pp_toks_divide_args(eng->pp_tok_kind + lits, count, eng->pp_has_split_parens);
+                result = divides ? 2u : 1u;
+            }
+        }
+    }
+    return result;
+}
+
+// Expands the calls whose names are marked among the tokens [from, *io_on) that a plan has just written.
+BUSTER_WF_WARM_FE
+static __attribute__((noinline)) bool wf_pp_plan_run_calls(WfSoaCtx* ctx, uint8_t* out_k, uint32_t* out_d, uint32_t from, uint32_t* io_on, uint32_t out_cap)
+{
+    const uint32_t count = *io_on - from;
+    bool ok = count <= 16320u && ctx->scr_depth < 16u;
+    if (ok)
+    {
+        uint8_t* const kinds = ctx->scr_base + ctx->scr_depth * 81920u;
+        uint32_t* const datas = (uint32_t*)(kinds + 16384u);
+        ctx->scr_depth += 1u;
+        wf_soa_copy_warm(kinds, datas, out_k + from, out_d + from, count);
+        uint32_t on = from;
+        ok = wf_pp_expand_range_soa(ctx, kinds, datas, 0u, count, false, out_k, out_d, &on, out_cap);
+        *io_on = on;
+        ctx->scr_depth -= 1u;
+    }
+    return ok;
+}
+
 BUSTER_WF_WARM_FE
 static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
     WfSoaCtx* ctx, uint32_t mid, const WfMacro* mac, const WfPpTmpl* tmpl,
@@ -23193,6 +23303,7 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
         const uint32_t* const bc = eng->pp_bc + tmpl->bc_off;
         const uint32_t bc_len = tmpl->bc_len;
         bool exec_ok = true;
+        bool has_calls = false; // names of parameters' macros are marked in the output
         uint32_t pc = 0u;
 
         if (BUSTER_LIKELY((tmpl->flags & (BUSTER_WF_TMPL_DYN | BUSTER_WF_TMPL_PASTE | BUSTER_WF_TMPL_STR | BUSTER_WF_TMPL_CALL_OBJ | BUSTER_WF_TMPL_PARAM_CALL)) == 0u))
@@ -23316,7 +23427,10 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
                             if (BUSTER_UNLIKELY((tmpl->flags & BUSTER_WF_TMPL_PARAM_CALL) != 0u &&
                                                  wf_pp_tok_is_active_func(eng, out_k[on - 1u], out_d[on - 1u])))
                             {
-                                exec_ok = false;
+                                const uint32_t called = wf_pp_plan_calls_argument(ctx, mid, tmpl, &sa, bc, pc, pay, src_k, src_d, src_is_body, next_i, src_end);
+                                exec_ok = called != 2u;
+                                has_calls |= called == 1u;
+                                out_k[on - 1u] = called == 1u ? (uint8_t)WF_TOK_MACRO_IDENT : out_k[on - 1u];
                                 break;
                             }
                         }
@@ -23423,6 +23537,10 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
             }
         }
 
+        if (BUSTER_UNLIKELY(has_calls) && exec_ok)
+        {
+            exec_ok = wf_pp_plan_run_calls(ctx, out_k, out_d, on0, &on, out_cap);
+        }
         ctx->active_cnt -= 1u;
         ctx->active_bloom = prev_bloom;
         ctx->scr_depth = saved_depth;
@@ -23875,7 +23993,8 @@ static uint32_t wf_pp_exec_mac_soa(
     {
         if (in_i + 1u >= src_end)
         {
-            if (ctx->active_cnt == 0u && !ctx->p2->is_eof)
+            // The next text may have the `(` of a tile's last name, but not of an argument's.
+            if (ctx->active_cnt == 0u && !ctx->p2->is_eof && src_k == ctx->p2->src_k && src_end == ctx->p2->count)
             {
                 ctx->need_defer = true;
             }
@@ -24271,6 +24390,7 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
     WfEngine* eng, uint32_t mid, uint32_t in_i, uint32_t out_n)
 {
     WfPhase2State* const st = &eng->pp_p2_state;
+    st->out_n = out_n; // where wf_pp_resolve_inv_soff looks for the last token with a place
     if (BUSTER_UNLIKELY(!st->inited))
     {
         const uint32_t half = eng->pp_work_cap / 2u;

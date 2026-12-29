@@ -42,9 +42,14 @@ static void wf_ppdump(WfEngine* eng, const WfTile* t, uint32_t n)
         tok.data = d;
         const uint32_t w = wf_pp_spell_tok_cold(eng, &tok, b, sizeof(b) - 1u);
         b[w] = 0u;
-        const bool punct = k >= WF_TOK_LPAREN && k <= WF_TOK_INC;
+        // A bracket by its kind, not as a digraph: what is left of an invalid paste has no place to look that up. And a comma of a variadic
+        // macro's plan has no place either.
+        if (k >= WF_TOK_LBRACE && k <= WF_TOK_RBRACKET) { b[0] = (uint8_t)"{}[]"[k - WF_TOK_LBRACE]; b[1] = 0u; }
+        // Its place, if it is spelled there: what `##` made of two tokens that make none has the call's place, or none in a plan.
+        const uint8_t at = d < eng->src_arena_cap ? eng->src[d] : 0u;
+        const bool punct = k >= WF_TOK_LPAREN && k <= WF_TOK_INC && k != WF_TOK_COMMA && (at == b[0] || at == '<' || at == ':' || at == '%');
         if (punct && d >= eng->cur_src_start && d < eng->cur_src_end) printf("%s@%u ", b, d - eng->cur_src_start);
-        else if (punct) printf("%s ", b);
+        else if (k >= WF_TOK_LPAREN && k <= WF_TOK_INC) printf("%s ", b);
         else printf("%u:%s ", k, b);
         if (k == WF_TOK_SEMI) printf("\\n");
     }
@@ -62,6 +67,55 @@ if old in s:
     s=s.replace('uint64_t punct = (uint64_t)_mm512_mask_cmple_epu8_mask(lanes, _mm512_sub_epi8(kinds, vfirst), vspan);','uint64_t punct = (uint64_t)_mm512_mask_cmple_epu8_mask(lanes, _mm512_sub_epi8(kinds, vfirst), vspan) | (uint64_t)_mm512_mask_cmpeq_epi8_mask(lanes, kinds, _mm512_set1_epi8((char)WF_TOK_PP_STR)) | (uint64_t)_mm512_mask_cmpeq_epi8_mask(lanes, kinds, _mm512_set1_epi8((char)WF_TOK_PP_PASTE));')
     # and a `\\` that a splice leaves at the end of a line is no other splice.
     s=s.replace("c == '\\\\' && (q >= body_bytes || bp[q] == '\\n' || bp[q] == '\\r')","c == '\\\\' && q >= body_bytes")
+    # Its plans give each __LINE__ in the arguments of a call the call's line, take a string for a name in `#x ## y`, and are given up for a
+    # function-like macro's name at the end of an argument unless the file ends in this tile.
+    def rep(a, b):
+        global s
+        assert s.count(a) == 1, a
+        s = s.replace(a, b)
+    rep("""#if BUSTER_WF_CXX
+                // `#x ## _suffix` and `L ## #x` make one string: the general expander does.
+""", "#if 1\n")
+    rep("""    ctx->need_defer = false;
+    const uint32_t next_i = wf_pp_exec_mac_soa(ctx, mid, src_k,""", """    ctx->need_defer = false;
+    const bool own_line = src_k == ctx->p2->src_k;
+    const uint32_t sv_top = ctx->top_in_i;
+    const uint32_t sv_soff = ctx->inv_soff;
+    const uint32_t sv_cursor = ctx->p2->dl_cursor;
+    ctx->top_in_i = own_line ? in_i : sv_top;
+    ctx->inv_soff = own_line ? UINT32_MAX : sv_soff;
+    const uint32_t next_i = wf_pp_exec_mac_soa(ctx, mid, src_k,""")
+    rep("""    ctx->out_k = sv_k;
+    ctx->out_d = sv_d;
+    ctx->out_n = sv_n;""", """    ctx->top_in_i = sv_top;
+    ctx->inv_soff = own_line ? sv_soff : ctx->inv_soff;
+    ctx->p2->dl_cursor = own_line ? sv_cursor : ctx->p2->dl_cursor;
+    ctx->out_k = sv_k;
+    ctx->out_d = sv_d;
+    ctx->out_n = sv_n;""")
+    rep("if (ctx->active_cnt == 0u && !ctx->p2->is_eof)\n            {\n                ctx->need_defer = true;\n            }\n            else if (ctx->out_n < out_cap)",
+        "if (ctx->active_cnt == 0u && !ctx->p2->is_eof && src_k == ctx->p2->src_k && src_end == ctx->p2->count)\n            {\n                ctx->need_defer = true;\n            }\n            else if (ctx->out_n < out_cap)")
+    # A line that no token near a macro shows is a line before it, not the file's first.
+    rep("""    if (!found && out_n > start_count)
+    {
+        const uint32_t lb =""", """    // Or the last token before it that has a place: among those that were read, or that were written.
+    for (uint32_t bi = in_i; bi != 0u && in_i - bi < 64u && !found; bi -= 1u)
+    {
+        const uint8_t pk = src_k[bi - 1u];
+        const uint32_t pd = src_d[bi - 1u];
+        found = (pk == WF_TOK_STR || (pk >= WF_TOK_LPAREN && pk <= WF_TOK_INC)) && pd >= eng->cur_src_start && pd < eng->cur_src_end;
+        res = found ? (pd > *last_soff ? pd : *last_soff) : res;
+        *last_soff = res;
+    }
+    if (!found && out_n > start_count)
+    {
+        const uint32_t lb =""")
+    rep("""    WfPhase2State* const st = &eng->pp_p2_state;
+    if (BUSTER_UNLIKELY(!st->inited))
+""", """    WfPhase2State* const st = &eng->pp_p2_state;
+    st->out_n = out_n; // where wf_pp_resolve_inv_soff looks for the last token with a place
+    if (BUSTER_UNLIKELY(!st->inited))
+""")
     open(p,'w').write(s)
 p=t+'/src/buster/app/drivers.flags'; s=open(p).read().split('\n')
 s=[l.replace(' -Wl,-e,wf_cc_start','') if l.startswith('buster-cc link') else l for l in s]
