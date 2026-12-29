@@ -5955,7 +5955,7 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
                 {
                     asm_checked_syms = eng->sym_count;
                     WfAsmUndefSet asm_set;
-                    if (wf_asm_undef_set_init_cold(eng, &asm_set))
+                    if (wf_asm_undef_set_init_cold(eng, &asm_set) || wf_asm_any_plain_undef_match_cold(eng))
                     {
                         for (uint32_t fi = 0u; fi < s->fn_count && !eng->failed; fi += 1u)
                         {
