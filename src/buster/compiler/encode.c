@@ -4588,8 +4588,8 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             Elf64_Sym* const esyms = (Elf64_Sym*)(out + symtab_off);
             uint8_t* const strtab_dst = out + strtab_off;
             const uint32_t strtab_max = eng->elf_out_cap - strtab_off - tail_reserve;
-            _mm512_storeu_si512((void*)esyms, _mm512_cvtepu8_epi16(_mm256_load_si256((const __m256i*)(const void*)wf_elf_parts.first_syms[0])));
-            _mm512_storeu_si512((void*)((uint8_t*)esyms + 64u), _mm512_cvtepu8_epi16(_mm256_load_si256((const __m256i*)(const void*)wf_elf_parts.first_syms[1])));
+            _mm512_storeu_si512((void*)esyms, _mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i*)(const void*)wf_elf_parts.first_syms[0])));
+            _mm512_storeu_si512((void*)((uint8_t*)esyms + 64u), _mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i*)(const void*)wf_elf_parts.first_syms[1])));
             strtab_dst[0] = 0;
             uint32_t strtab_w = 1u;
             remap[0] = 0u;
