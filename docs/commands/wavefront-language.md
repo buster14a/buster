@@ -393,11 +393,12 @@ or in front of a later one of a list, it belongs to that declarator alone and ap
 `int *p __attribute__((vector_size(16)))` asks for a vector of pointers and is refused, where gcc takes the pointer to a vector.
 
 - **Reading it.** `wf_read_attr_cold` gives the bytes that a list asks for to who passes a `WfAttrOut`, and that reader of a type gives them
-  to `wf_type_vector_cold`: the two readers of specifiers, each reader of declarators and B1's own (`wf_b1d_decl_attrs`). Everyone else
-  calls `wf_skip_attr_cold`, which refuses it. So a new place for attributes can't lose one, as all but a typedef at file scope did.
-- **What it costs a type without one.** The loops over specifiers run for every type of every header and have no register to spare, so the
-  size stands above the qualifiers in their `quals` (`wf_read_spec_attr`). A variable of its own there and in the loop over members, and a
-  second function around the reader of attributes, made `buster-opt` execute 0.4% more on Lua and 0.3% more on musl.
+  to `wf_type_vector_cold`: the reader of specifiers (`wf_read_spec_list_cold`), the one of declarators and B1's own
+  (`wf_b1d_decl_attrs`). Everyone else calls `wf_skip_attr_cold`, which refuses it. So a new place for attributes can't lose one, as all but a typedef at file scope did.
+- **What it costs a type without one.** The loop over members runs for every structure of every header and has no register to spare, so the
+  size and the alignment that attributes in front of a member ask for are one word there, with one test. Variables of their own, there and
+  in the readers of specifiers before #6696, and a second function around the reader of attributes made `buster-opt` execute 0.4% more
+  on Lua and 0.3% more on musl.
 - **Sizes:** a positive multiple of the element's with a power of two of elements, as gcc has it, and at most 4,096 bytes, since a
   vector's alignment is its size. The argument has to be an integer constant expression that both compilers take:
   `(8, 16)` and `(int)(8.5 + 7.5)` are refused.
@@ -458,6 +459,9 @@ or in front of a later one of a list, it belongs to that declarator alone and ap
 - **The record**: its own `aligned`, before or after the body, isn't capped by `#pragma pack`.
 - **`packed` after the body** must be known before the first member, so `wf_body_packed_after_cold` finds the closing brace, 64 token
   kinds at a time, and reads the attributes behind it. Bodies that are deferred (M2.5b) have none.
+- **`packed` on an enum**, in front of its tag or behind its body, picks the smallest integer type that holds its constants
+  (`wf_enum_type_for_cold`, #6691). They stay `int` where `int` holds them all. `aligned` in either place is the type's, as in clang,
+  so later uses of the enum have it too; gcc ignores it there.
 - **Attributes of a nested type** stand between `struct` and `{`, after `}`, or in front of the member's declaration; the last are the
   member's, not the type's. clang applies them to an anonymous member too, gcc ignores them there. `struct T { ... };` without a
   declarator declares a type and no member.

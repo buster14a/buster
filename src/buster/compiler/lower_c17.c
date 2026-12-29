@@ -89,11 +89,13 @@ static inline WfVal wf_pack_or_emit_i64(WfEngine* eng, uint32_t ty, uint64_t val
     {
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, dst_reg, 0u, 0u, 0u, (int32_t)(uint32_t)val));
         result = wf_val_pack(dst_reg, 0u, ty, 0);
+        wf_const_val_record_i64_cold(eng, result, ty, val);
     }
     else
     {
         wf_emit_movabs_i64_cold(eng, dst_reg, val);
         result = wf_val_pack(dst_reg, 0u, ty, 0);
+        wf_const_val_record_i64_cold(eng, result, ty, val);
     }
     return result;
 }
@@ -3188,6 +3190,8 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
 {
     WfVal result;
     const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(src));
+    WfConst src_c;
+    const bool src_known = wf_const_val_may_track(eng, src) && wf_const_val_lookup_cold(eng, src, &src_c);
     if ((dst_ty & BUSTER_WF_TY_VOID) != 0u && (dst_ty & BUSTER_WF_TY_PTR_MASK) == 0u)
     {
         result = wf_val_pack(dst_reg, 0u, wf_ty_void(), 0);
@@ -3241,6 +3245,11 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
                 }
             }
         }
+    }
+    if (BUSTER_UNLIKELY(!eng->failed && !wf_val_is_imm(result) && (src_known || wf_val_is_imm(src))) &&
+        (src_known || wf_const_val_lookup_cold(eng, src, &src_c)))
+    {
+        wf_const_val_record_cast_cold(eng, result, dst_ty, src_c);
     }
     return result;
 }
@@ -7793,6 +7802,9 @@ static WfVal wf_emit_cx_imag_const_cold(WfEngine* eng, uint32_t id)
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, slot + esz + 8));
         }
         result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, cty, slot);
+        WfConst c = wf_const_real(wf_real_zero(), wf_type_of_word(cty), false);
+        c.real.im = value;
+        wf_const_val_record_cold(eng, result, true, c);
     }
     return result;
 }
@@ -8551,7 +8563,7 @@ static uint32_t wf_transparent_member_cold(WfEngine* eng, uint32_t pty, uint32_t
 }
 
 // Whether an argument of the type ATY for a parameter of the structure or vector type PTY has to be a member of a transparent union
-// (#6261). Another structure isn't refused for a parameter that is no such union (#6148), but a vector of another size is.
+// (#6261). Another structure isn't refused for a parameter that is no such union (#5564), but a vector of another size is.
 static inline bool wf_arg_is_member(const WfEngine* eng, uint32_t pty, uint32_t aty)
 {
     const bool record = (aty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
