@@ -706,7 +706,7 @@ static void wf_init_enter_cold(WfEngine* eng, WfInitWalk* w, const WfInitItem* i
             wf_init_frame_reopen(fr, wf_type_byte_size(eng, item->ty), true); // its value replaces the earlier one by itself
         }
         wf_init_complex_whole(eng, fr, lbrace, limit);
-        w->open = w->open || (item->whole && w->use == WF_INIT_STATIC && fr->is_array && fr->count == 0u);
+        w->open = w->open || (item->whole && w->use == WF_INIT_STATIC && fr->is_array && !wf_type_array_is_counted(eng, wf_type_make(item->ty, 0u)));
     }
 }
 
@@ -1000,7 +1000,7 @@ static uint32_t wf_count_unsized_elems_cold(WfEngine* eng, uint32_t elem_ty, uin
             (void)wf_init_next(eng, &w, &p, limit, limit, &item);
         }
         wf_init_end(eng, &w);
-        result = w.most != 0u ? w.most : 1u;
+        result = w.most;
     }
     return result;
 }

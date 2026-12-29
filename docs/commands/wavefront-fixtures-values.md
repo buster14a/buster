@@ -241,6 +241,11 @@ Part of [the wavefront guide](wavefront.md).
   braces is one value when the elements are counted.
 - `empty_init.c` ([#6388](https://github.com/buster14a/buster/issues/6388)): `{}` for a scalar inside an object is 0, also when the element
   had a value (`{ 1, 2, 3, [1] = {} }`).
+- `open_array_len.c` ([#6716](https://github.com/buster14a/buster/issues/6716),
+  [#6727](https://github.com/buster14a/buster/issues/6727)): open arrays with `{}` get a known zero count (`[0]`,
+  `BUSTER_WF_COUNT_NONE`) across file scope, block scope, `static`, `_Thread_local`, compound literals, `sizeof`,
+  `typeof`, `_Generic`, macros, and late-read inlines; unsized array compound literals and declarations ignore commas
+  inside `(...)` and `[...]` when counting elements.
 - `literal_init.c` ([#6664](https://github.com/buster14a/buster/issues/6664)): the same for whole static objects of every kind. The literal's own
   type says how its list is read (`wf_init_literal_ty_cold`), for members, too. An open array has the
   literal's size, and a vector the bits of a literal of another vector type. An array literal of another type is the address of its
@@ -475,7 +480,7 @@ Part of [the wavefront guide](wavefront.md).
   literal, with partial final elements, nested braces, designators, 2-D and 3-D scalar arrays and a struct declared
   in the type name. Their element count is a declared unsized array's:
   `wf_expr_compound_lit_cold` (a literal's storage in a function), `wf_eval_global_scalar_cold` (at file scope) and
-  `wf_unsized_lit_bytes_cold` (`sizeof`, from `wf_infer_expr_type_cold`) call `wf_count_unsized_elems_cold`, so
+  `wf_infer_expr_type_cold` (`sizeof`) call `wf_count_unsized_elems_cold`, so
   designators that move the index back and forward size the literal as clang does. Verified at every tile target
   from 16 to 80 and under ASan+UBSan in `san`.
 - `scalar_excess.c` ([#5422](https://github.com/buster14a/buster/issues/5422)): braced scalars holding two and three
