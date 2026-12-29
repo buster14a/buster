@@ -995,7 +995,7 @@ column adds holds.
 | **O1** | buster-opt's types on the shared table | `WfOptType`'s table, the capture's and B1's five dimension loops | #6078 at `-O2` | the IR is unchanged or explained |
 | **O2** | buster-opt's constants and initializer walk | `wf_opt_eval_const_leaf`; B1's `sizeof`, `_Alignof`, `offsetof`, `__builtin_constant_p`, selection and brace walk | #5958; #6168; #6196; the rest of #5948; #6123 and #6115 at `-O2` | B1's fixtures are right |
 
-**Order.** T1, C1 to C3 and C5 are built. T2 to T5 and C4 follow side by side. O1 and O2 are last. **Until a slice lands,** a fix in its area goes into the reader or evaluator that the
+**Order.** T1, T2, T4, T5, C1 to C3 and C5 are built. T3 and C4 follow side by side. O1 and O2 are last. **Until a slice lands,** a fix in its area goes into the reader or evaluator that the
 slice keeps, not into a new copy.
 
 **Before C4,** T2 evaluates the operand of `__typeof__` as `sizeof` does today: `wf_infer_expr_type_cold` finds the
