@@ -765,6 +765,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "switch_i128", true },
     { "switch_table", true },
     { "syscalls", true },
+    { "sysv_packed_abi", true },
     { "t1l_pp", true },
     { "tag_scope", true },
     { "tgmath_ctrl", true },

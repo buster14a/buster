@@ -606,10 +606,12 @@ static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_arr
     typedef struct WfOptWideFrame WfOptWideFrame;
     struct WfOptWideFrame
     {
-        uint32_t field;
+        uint32_t id;
+        uint32_t idx;
         uint32_t off;
+        bool is_arr;
     };
-    WfOptWideFrame stack[32]; // the next member of each open struct, and where the struct is
+    WfOptWideFrame stack[32]; // the next member or element of each open aggregate, and where it sits
     uint32_t depth = 0u;
     const uint32_t size = eng->structs[sid].size;
     const uint64_t isa = eng->opt != NULL ? eng->opt->cfg.isa_mask : 0u;
@@ -623,14 +625,29 @@ static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_arr
         if (!have_item)
         {
             WfOptWideFrame* const top = &stack[depth - 1u];
-            if (top->field == 0u)
+            if (top->is_arr)
+            {
+                const WfArrayInfo ai = eng->arr_info[top->id];
+                if (top->idx >= ai.elem_count)
+                {
+                    depth -= 1u;
+                }
+                else
+                {
+                    item = ai.elem_type;
+                    off = top->off + top->idx * ai.elem_stride;
+                    top->idx += 1u;
+                    have_item = true;
+                }
+            }
+            else if (top->idx == 0u)
             {
                 depth -= 1u;
             }
             else
             {
-                const WfStructField* const sf = &eng->struct_fields[top->field];
-                top->field = sf->next_field;
+                const WfStructField* const sf = &eng->struct_fields[top->idx];
+                top->idx = sf->next_field;
                 item = sf->field_type;
                 off = top->off + sf->byte_off;
                 have_item = !wf_ty_is_bitfield(item);
@@ -644,11 +661,34 @@ static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_arr
             if (fits)
             {
                 const WfArrayInfo ai = eng->arr_info[aid];
-                item = ai.elem_type;
-                have_item = ai.elem_count != 0u && ai.total_bytes != 0u;
-                // More than one element has to be inside the first eightbyte, where all have the first one's class.
-                fits = !have_item || ai.elem_count == 1u || off + ai.total_bytes <= 8u;
-                *in_array = *in_array || (have_item && ai.total_bytes > 16u);
+                if (ai.elem_count == 0u)
+                {
+                    const uint32_t al = wf_type_align(eng, item);
+                    fits = al <= 1u || (off & (al - 1u)) == 0u;
+                    have_item = false;
+                }
+                else if (ai.elem_count == 1u || ai.total_bytes == 0u)
+                {
+                    item = ai.elem_type;
+                    have_item = true;
+                    *in_array = *in_array || ai.total_bytes > 16u;
+                }
+                else
+                {
+                    // More than one element has to be inside the first eightbyte, where each element is checked.
+                    fits = off + ai.total_bytes <= 8u && depth < 32u;
+                    have_item = false;
+                    if (fits)
+                    {
+                        stack[depth] = (WfOptWideFrame){
+                            .id = aid,
+                            .idx = 0u,
+                            .off = off,
+                            .is_arr = true,
+                        };
+                        depth += 1u;
+                    }
+                }
             }
         }
         else if ((item & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
@@ -659,12 +699,22 @@ static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_arr
             if (fits)
             {
                 wf_ensure_struct_parsed(eng, id);
-                const WfStructInfo si = eng->structs[id];
+                WfStructInfo si = eng->structs[id];
+                uint32_t eff_item = item;
+                if (wf_si_is_atomic(&si) && si.first_field == 0u)
+                {
+                    const uint32_t usid = (si.vec_elem_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+                    if (usid != 0u && usid <= eng->struct_count)
+                    {
+                        eff_item = si.vec_elem_ty;
+                        si = eng->structs[usid];
+                    }
+                }
                 if (si.is_vector)
                 {
                     // One of 4 bytes or fewer is INTEGER, one of a single double is MEMORY (#6048), and of __int128 lanes only
                     // 16 bytes go in a register.
-                    const uint32_t lane = wf_vec_elem_ty(eng, item);
+                    const uint32_t lane = wf_vec_elem_ty(eng, eff_item);
                     fits = si.size == 0u || (off == 0u && (si.size == 8u ? !wf_ty_is_f64(lane) : si.size == 16u || (si.size > 16u && !wf_ty_is_i128(lane))));
                     whole = whole || (fits && si.size == size);
                 }
@@ -672,14 +722,16 @@ static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_arr
                 {
                     fits = si.size == 8u && off == 0u; // float _Complex
                 }
-                else if (si.size != 0u && si.first_field != 0u)
+                else if (si.first_field != 0u)
                 {
                     fits = depth < 32u;
                     if (fits)
                     {
                         stack[depth] = (WfOptWideFrame){
-                            .field = si.first_field,
+                            .id = id,
+                            .idx = si.first_field,
                             .off = off,
+                            .is_arr = false,
                         };
                         depth += 1u;
                     }

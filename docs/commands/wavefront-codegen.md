@@ -50,7 +50,9 @@ and variadic definitions, more than 12 stack arguments, `always_inline`, and cal
 An attribute behind a declarator's `*`, in its parentheses or in front of a later declarator belongs to that declarator
 ([#6176](https://github.com/buster14a/buster/issues/6176)); one among the specifiers belongs to each.
 `src/samples/compiler/values/request_align.c` compares layouts and placements with clang, and `unwind.c`'s
-`uw_aligned` throws and walks through a realigned frame.
+`uw_aligned` throws and walks through a realigned frame. `sysv_packed_abi.c` checks SysV ABI classification of
+packed structs with unaligned complex, vector, bit-field, zero-length array, nested struct/union and scalar members
+across bidirectional calls with clang (#6955).
 
 **Arguments aligned above 16** (#6029): a memory argument goes at a multiple of its type's alignment, in the argument
 area and in memory. A call that has one saves `rsp` in a frame slot, takes the area and rounds `rsp` down
