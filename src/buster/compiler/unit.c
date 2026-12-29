@@ -66,6 +66,7 @@ static inline uint32_t wf_intern_one(WfEngine* eng, const uint8_t* p, uint32_t l
 
 #include <buster/compiler/number.c>
 #include <buster/compiler/integer.c>
+#include <buster/compiler/header_index.h>
 #include <buster/compiler/lex.c>
 #include <buster/compiler/demand.c>
 #include <buster/compiler/intern.c>
@@ -78,6 +79,7 @@ static inline uint32_t wf_intern_one(WfEngine* eng, const uint8_t* p, uint32_t l
 #include <buster/compiler/type.c>
 #include <buster/compiler/constant.c>
 #include <buster/compiler/lower.c>
+#include <buster/compiler/header_index.c>
 #if BUSTER_WF_CXX
 #include <buster/compiler/cxx/tape.c>
 #include <buster/compiler/cxx/names.c>
@@ -416,7 +418,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             ASAN_POISON_MEMORY_REGION((uint8_t*)eng->t1_long + t1l_bytes, t1l_bytes);
         }
 #endif
-        eng->late_cap = plan == WF_PLAN_MEDIUM ? caps[WF_TABLE_LATE] : 0u;
+        eng->late_cap = plan != WF_PLAN_SMALL ? caps[WF_TABLE_LATE] : 0u;
+        eng->late_macros = plan == WF_PLAN_MEDIUM;
         eng->late_row_mask = eng->late_cap != 0u ? eng->late_cap / 8u - 1u : 0u;
         wf_note_odd_names_cold(eng);
         eng->pp_tmpl_used = 1u;
@@ -2861,7 +2864,9 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->hdr_rec_active = false;
     eng->hdr_rec = NULL;
     eng->hdr_replay_var = NULL;
-    eng->late_on = eng->late_cap != 0u && !eng->batch_mode && !eng->batch_ident_persist && !eng->pipe_mode;
+    const bool alone = eng->late_cap != 0u && !eng->batch_mode && !eng->batch_ident_persist && !eng->pipe_mode;
+    eng->late_on = alone && eng->late_macros;
+    wf_hx_begin_unit(eng, alone && !eng->hx_off && !eng->in_stream && !BUSTER_WF_CXX && !BUSTER_WF_OPT);
     if (eng->late_count != 0u)
     {
         memset(eng->late_rows, 0, ((size_t)eng->late_row_mask + 1u) * 64u);
@@ -3930,9 +3935,16 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             {
                 const uint32_t room = lex_cap - fill;
                 const uint32_t raw_cap = room < BUSTER_WF_PP_SUBTILE_CAP ? room : BUSTER_WF_PP_SUBTILE_CAP;
+                if (eng->hx_on)
+                {
+                    // A few codes for the declarations that wait may go into the tile while the lexer runs.
+                    wf_tile_need(eng, fill + 64u);
+                    eng->hx_fill = fill;
+                }
                 ltile->kind = ltile->alt_kind;
                 ltile->data = ltile->alt_data;
                 raw_end = wf_lex_tile(eng, 0u, raw_cap);
+                fill = eng->hx_on ? eng->hx_fill : fill;
             }
             else
             {
@@ -4139,6 +4151,25 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             eng->dm->whole = true; // nothing was left out
         }
 
+        // So do those that wait for a name since their header was read (header_index.c).
+        if (eng->hx_on)
+        {
+            const uint32_t to = wf_hx_fill_cold(eng, lower_end, !true_eof || has_defer);
+            const uint32_t added = to - lower_end;
+            for (uint32_t dk = 0u; dk < tile->dyn_line_count; dk += 1u)
+            {
+                tile->dyn_line_idx[dk] += added;
+            }
+            lower_end = to;
+            fill += added;
+            eng->pp_deferred_pos += has_defer ? added : 0u;
+            pending_exp += added;
+            if (eng->failed)
+            {
+                break;
+            }
+        }
+
         const uint32_t ps_st = wf_perf_push(eng, WF_STG_STRUCT);
         const uint64_t t2 = timed ? wf_now_ns() : 0u;
         tile->count = lower_end;
@@ -4155,6 +4186,8 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         wf_perf_pop(eng, ps_st);
         const uint32_t consumed = wf_lower_tile(eng, true_eof && !has_defer);
 #endif
+        eng->hx_seen = 0u;
+        eng->hx_depth = 0;
         const uint64_t t4 = timed ? wf_now_ns() : 0u;
 #if BUSTER_WF_M21_MODE == 2 || BUSTER_WF_M21_MODE == 3
         if (BUSTER_UNLIKELY(eng->unity_pop_stage != 0u))
@@ -4379,6 +4412,7 @@ static bool wf_compile_unit(WfEngine* eng, const char* path, bool timed)
 #endif
     bool ok = false;
     bool again = false;
+    eng->hx_off = false;
     if (eng->dm != NULL)
     {
         eng->dm->pending_n = 0u;
@@ -4392,9 +4426,12 @@ static bool wf_compile_unit(WfEngine* eng, const char* path, bool timed)
         ok = read && wf_compile_memory(eng, timed);
         const bool left_out = !eng->dm_full && (!ok || wf_dm_implicit_cold(eng));
         const bool crowded = !ok && eng->batch_ident_persist && wf_idents_full(eng);
-        again = !again && read && !eng->in_stream && (left_out || crowded);
+        const bool waited = !ok && wf_hx_waited(eng);
+        again = !again && read && !eng->in_stream && (left_out || crowded || waited);
         if (BUSTER_UNLIKELY(again))
         {
+            eng->hx_off = true;
+            eng->hx_on = false;
             wf_engine_reset_warm(eng);
         }
     }

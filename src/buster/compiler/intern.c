@@ -2588,6 +2588,8 @@ static inline __attribute__((always_inline)) void wf_def_commit_macro(
         memcpy(&eng->mac_fast[mid], &mf64, sizeof(mf64));
         memcpy(&eng->mac_fast_id[id], &mf64, sizeof(mf64));
         eng->macro_pdep[mid] = 0u;
+        wf_hx_note_change(eng, id);
+        wf_hx_note_macro(eng, name, name_len);
         if (track_dh)
         {
             uint64_t dh = 0u;
@@ -3065,6 +3067,7 @@ static uint64_t wf_late_define(WfEngine* restrict eng, uint64_t pos, uint64_t hp
             uint32_t hash = 0u;
             if (BUSTER_LIKELY(end != 0u && end <= limit) && wf_name_is_new(eng, src + name, len, &hash) && wf_late_note(eng, name, len, hash, end))
             {
+                wf_hx_note_macro(eng, src + name, len);
                 result = end;
                 const uint64_t next = end + (uint64_t)(src[end] == '\n');
                 uint64_t word = 0u;
@@ -3138,6 +3141,10 @@ static void wf_late_take(WfEngine* eng, uint32_t number)
 BUSTER_WF_WARM_FE
 static bool wf_late_claim_named(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t hash)
 {
+    if (eng->hx_on)
+    {
+        wf_hx_claim_cold(eng, name, len, hash);
+    }
     const uint32_t number = wf_late_find(eng, name, len, hash);
     if (number != 0u)
     {
@@ -3174,6 +3181,7 @@ static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t na
                 if (id >= 1u && id < BUSTER_WF_MAX_IDENTS)
                 {
                     wf_note_snap_id(eng, id);
+                    wf_hx_note_undef(eng, id);
                     const uint64_t bit = UINT64_C(1) << (id & 63u);
                     eng->is_defined_bits[id >> 6] &= ~bit;
                     if (eng->has_macros && ((eng->is_macro_bits[id >> 6] & bit) != 0u))
