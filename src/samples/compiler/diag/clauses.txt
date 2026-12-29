@@ -321,6 +321,7 @@
 6.10.3p4|macro_too_many|too many arguments provided to function-like macro invocation|#define A(x) x\nint a = A(1, 2);|#define A(x) x\nint a = A((1 + 2));
 6.10.3p4|macro_too_many_dropped|too many arguments provided to function-like macro invocation|#define G(x) x\n#define D(x) 7\n#define A(x) D(x)\nint a = A(G(1, 2));|#define G(x) x\n#define D(x) 7\n#define A(x) D(x)\nint a = A(G((1, 2)));
 6.10.3p4|macro_too_few_dropped|too few arguments provided to function-like macro invocation|#define G(x, y) x\n#define D(x) 7\n#define A(x) D(x)\nint a = A(G(1));|#define G(x, y) x\n#define D(x) 7\nint a = D(G(1));
+6.4p2|macro_text_read_ahead|missing terminating ' character|#define Q '\n#define A Q\n#define C A(\n#define B )C\nint a = (1 B 2);|#define Q +\n#define A Q\n#define C A(\n#define B )C\nint a = (1 B 2);
 6.10.3p4|macro_open|a '(' is never closed (expected ')')|#define A(x) x\nint a = A(1;|#define A(x) x\nint a = A(1);
 6.10.3p5|va_args_non_variadic|__VA_ARGS__ can only appear in the expansion of a C99 variadic macro|#define A(x) __VA_ARGS__\nint a;|#define A(...) __VA_ARGS__\nint a;
 6.10.3p5|va_args_object|__VA_ARGS__ can only appear in the expansion of a C99 variadic macro|#define A __VA_ARGS__\nint a;|#define A(x) "__VA_ARGS__"\nint a;
