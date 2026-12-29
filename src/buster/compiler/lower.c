@@ -16271,8 +16271,9 @@ static WfVal wf_expr_rare_atom_io_cold(WfEngine* eng)
         wf_fail_cold(eng, BUSTER_WF_NO_LABEL_NAME);
         res = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
     }
-    else if ((uint32_t)(k - WF_TOK_STR) > WF_TOK_FLOAT - WF_TOK_STR && k < WF_TOK_KW_SIZEOF)
+    else if ((uint32_t)(k - WF_TOK_STR) > WF_TOK_FLOAT - WF_TOK_STR && k < WF_TOK_KW_BUILTIN_VA_START)
     {
+        // The keywords that start an operand are read above.
         wf_fail_no_operand_cold(eng, p);
         np = p;
         res = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
