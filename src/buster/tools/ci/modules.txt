@@ -43,7 +43,8 @@ switch _GNU_SOURCE
 alone linker -fwrapv -funsigned-char -fno-strict-aliasing
 alone engine -fno-strict-aliasing -fsigned-char -ffp-contract=off
 
-outside src/buster/app/cc_start.c src/buster/base_unity.c
+outside src/buster/base_unity.c
+outside src/buster/app/cc_start.c
 outside src/buster/tools/ci/dco.c src/tests/compiler/driver.c src/tests/compiler/mops.c src/tests/compiler/opt/corpus.h src/tests/compiler/opt/b1.c \
         src/tests/compiler/opt/b2.c src/tests/compiler/opt/b2_exec.c src/tests/compiler/opt/b2_exec_cases.c \
         src/tests/compiler/opt/b2_exec_loops.c src/tests/compiler/opt/b2_exec_wide.c src/tests/compiler/opt/b2_exec_vec.c \
