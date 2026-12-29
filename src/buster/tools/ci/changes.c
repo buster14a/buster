@@ -379,7 +379,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .name = "wavefront",
         .sources = "[a-z0-9_]*",
         // C's engine and optimizer without the C++ front end, its drivers, its tests and its tools.
-        .paths = "src/buster/compiler/([a-z0-9_]*|opt/.*)\\.(c|h)|src/buster/os\\.h|src/buster/app/(cc|cc_start|opt|cxx)\\.c|src/buster/app/(cc_glibc\\.allow|drivers\\.flags)|src/tests/compiler/.*\\.(c|h)|src/buster/tools/dev/(bench|driver_flags|hot_functions|memtrace|opt_bench|pad|revisions|t3_trips)[a-z_]*\\.(c|h)",
+        .paths = "src/buster/compiler/([a-z0-9_]*|opt/.*)\\.(c|h)|src/buster/os\\.h|src/buster/app/(cc|cc_start|opt|cxx)\\.c|src/buster/app/(cc\\.ld|cc_glibc\\.allow|drivers\\.flags)|src/tests/compiler/.*\\.(c|h)|src/buster/tools/dev/(bench|driver_flags|hot_functions|memtrace|opt_bench|pad|revisions|t3_trips)[a-z_]*\\.(c|h)",
     },
 };
 
@@ -1784,6 +1784,13 @@ static const ChangesFixture changes_fixtures[] = {
         .files = "src/buster/app/drivers.flags",
         .outputs_true = "code",
         .outputs_false = "glue performance baselines foreign",
+        .measured = "wavefront",
+        .unmeasured = "link lanes",
+    },
+    {
+        .name = "a change to buster-cc's link order selects the Wavefront benchmark",
+        .files = "src/buster/app/cc.ld",
+        .outputs_true = "code",
         .measured = "wavefront",
         .unmeasured = "link lanes",
     },

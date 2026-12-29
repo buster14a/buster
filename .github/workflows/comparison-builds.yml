@@ -18,6 +18,7 @@ on:
       - src/buster/app/drivers.flags
       - src/buster/tools/dev/bench*.c
       - src/buster/app/cc.c
+      - src/buster/app/cc.ld
       - src/buster/tools/dev/hot_functions.h
       - src/buster/app/opt.c
       - src/buster/tools/dev/pad.c

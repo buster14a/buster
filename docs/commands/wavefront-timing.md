@@ -297,6 +297,15 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   ```
 - **Code placement** (`src/buster/tools/dev/pad.c`, `BUSTER_WF_HOT_PAD_BYTES` in
   `src/buster/compiler/engine.h`, #5237).
+  - **`buster-cc` link order (#6775).** The default ELF script collects `.text.unlikely.*` first. On the 9700X,
+    [adding 4,080 bytes that never ran](https://github.com/buster14a/buster-performance/tree/b8a070a67d/docs/measurements/wavefront-constants-c2-c3-2026-12-28)
+    cost Lua 0.40% on average and 0.78% at the slowest pad (`placement-of-c3`). So `src/buster/app/cc.ld`
+    puts the engine's hot sections first, in object order. A fresh page after them starts ordinary text from
+    the objects on the link line, including the sweep pad, then the warm sections. This lets the ordinary pad
+    move both by exactly its size within the page even when the hot pads change the previous section's length.
+    Cold sections (including `.text.wf_cold*`), diagnostics and archive code follow in the linker's usual text.
+    Their growth alone cannot move the preceding code. Changes to inlining, the order or sizes of functions in
+    those groups, and the positions of data and cold callees can still affect a compile. Keep the whole sweep.
   - Linking `wf_pad.o` (`-DWF_PAD_BYTES=N`) before the driver shifts ordinary `.text` and
     non-page-aligned warm sections, but does not vary the low 12 address bits (`addr & 0xfff`) of
     `.text.wf_hot_be`, `.text.wf_hot_enc` or `.text.wf_hot_fe`: the hot back-end and encoder heads
@@ -342,7 +351,7 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     for n in $pads; do
       clang "${zen5[@]}" "${compile[@]}" -DBUSTER_WF_HOT_PAD_BYTES=$n -I$arm/src -c $arm/src/buster/app/cc.c -o build/$arm-p$n.o
       clang -DWF_PAD_BYTES=$n -c $arm/src/buster/tools/dev/pad.c -o build/$arm-pad$n.o
-      clang build/$arm-pad$n.o build/$arm-p$n.o -o build/$arm-cc-p$n "${link[@]}"
+      (cd "$arm" && clang ../build/$arm-pad$n.o ../build/$arm-p$n.o -o ../build/$arm-cc-p$n "${link[@]}")
     done
   done
   build/wf_bench --check-placements $(printf 'build/base-cc-p%s ' $pads) ::: $(printf 'build/head-cc-p%s ' $pads)
