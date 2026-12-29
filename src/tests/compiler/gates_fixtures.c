@@ -1262,6 +1262,20 @@ static const char* const wf_fx_attribute_refused[] = {
     "int ar_p(void) { return 1; }\nint ar_late(void) { return 2; }\nint ar_late(void) __attribute__((aligned(256)));",
     "int ar_p(void) { return 1; }\nint ar_t(void) { return 2; }\nint ar_al(void) __attribute__((alias(\"ar_t\"), aligned(256)));",
     "int ar_p(void) { return 1; }\nint ar_self(void) { int ar_self(void) __attribute__((aligned(256))); return 2; }",
+    "int ar_ov(int) __attribute__((overloadable));\nint ar_ov(double);\nint ar_ov(long);",
+    "int ar_ov(int) __attribute__((overloadable));\nint ar_ov(int) { return 0; }",
+    "int ar_ov(int);\nint ar_ov(int) __attribute__((overloadable)) { return 0; }",
+    "int ar_ov() __attribute__((overloadable));",
+    "int ar_ov_v __attribute__((overloadable));",
+    "typedef int ar_ov_t __attribute__((overloadable));",
+    "int ar_ov(int) __attribute__((overloadable));\ndouble ar_ov(int) __attribute__((overloadable));",
+    "int ar_ov(int x) __attribute__((overloadable)) { return x; }\nint ar_ov(int x) __attribute__((overloadable)) { return x + 1; }",
+    "struct ar_s { int x; };\nint ar_ov(int) __attribute__((overloadable));\nint ar_ov(double) __attribute__((overloadable));\nint ar_call(struct ar_s s) { return ar_ov(s); }",
+    "int ar_ov(int, double) __attribute__((overloadable));\nint ar_ov(double, int) __attribute__((overloadable));\nint ar_call(void) { return ar_ov(1, 2); }",
+    "int ar_ov(int) __attribute__((overloadable));\nint ar_ov(double) __attribute__((overloadable));\nvoid *ar_p = (void *)ar_ov;",
+    "int ar_ov(int) __attribute__((overloadable, unavailable));\nint ar_ov(double) __attribute__((overloadable));\nint ar_call(void) { return ar_ov(1); }",
+    "int ar_ov(int) __attribute__((overloadable, unavailable));\nint ar_call(void) { return sizeof(ar_ov(1)); }",
+    "#include <tgmath.h>\ndouble ar_tg(int *p) { return fabs(p); }",
 };
 
 // alias.c's objects declared with `alias` (#5855) have clang's symbols (and sizes), and the program linked with
@@ -1641,9 +1655,15 @@ static void wf_fx_attributes(WfFx* fx)
     wf_fx_fn_align(fx);
     wf_fx_align_batch(fx);
     wf_fx_priority_batch(fx);
-    static const char* const words[5] = { "attribute", "alias", "ifunc", "weak", "cleanup" };
-    wf_fx_refused(fx, "", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), words, 5u);
-    printf("attribute fixtures: %u failures (linkage.c, sections.c, alias.c and fn_align.c against clang%s, %u refused units)\n", fx->bad,
+    wf_fx_in(fx, src, "attributes/overloadable.c");
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-w", "-c", src, "-o", clang_o), "clang's overloadable.c") &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", "-w", src, "-o", wf_o), "overloadable.c"))
+    {
+        wf_fx_same_view(fx, "overloadable.c", clang_o, wf_o, WF_FX_KINDS, "overloadable symbols");
+    }
+    static const char* const words[9] = { "attribute", "alias", "ifunc", "weak", "cleanup", "overloadable", "overloaded", "matching", "unavailable" };
+    wf_fx_refused(fx, "", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), words, 9u);
+    printf("attribute fixtures: %u failures (linkage.c, sections.c, alias.c, fn_align.c and overloadable.c against clang%s, %u refused units)\n", fx->bad,
            fx->extra[0] != '\0' ? ", with buster-ld too" : "", BUSTER_WF_FX_COUNT(wf_fx_attribute_refused));
 }
 

@@ -1830,6 +1830,10 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->fn_target_bits, BUSTER_WF_MAX_IDENTS);
         eng->fn_target_bits = NULL;
     }
+    if (eng->overloads != NULL)
+    {
+        wf_overload_destroy_cold(eng);
+    }
     if (eng->init_notes != NULL)
     {
         (void)munmap(eng->init_notes, sizeof(*eng->init_notes));
@@ -2486,6 +2490,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->fn_target_max = 0u;
     }
     eng->cur_fn_target_bits = 0u;
+    if (BUSTER_UNLIKELY(eng->has_overloads))
+    {
+        wf_overload_reset_cold(eng);
+    }
     eng->cleanup_count = 0u;
     eng->push_bytes = 0u;
     eng->stmt_expr = NULL;
@@ -6006,7 +6014,7 @@ static void wf_rec_unit_finalize_cold(WfEngine* eng)
             }
             const uint32_t ty = wf_val_type(b);
             const uint32_t sig = wf_bind_fn_call_sig(b);
-            const uint32_t aux = kind == WF_SYM_FUNC ? (sig < BUSTER_WF_FUNC_NO_PARAMS_SIG ? sig : 0u) : eng->ident_sym_idx[id];
+            const uint32_t aux = kind == WF_SYM_FUNC ? (sig < BUSTER_WF_FUNC_OVERLOAD_SIG ? sig : 0u) : eng->ident_sym_idx[id];
             const int64_t val = wf_bind_is_imm(b) ? (int64_t)wf_val_disp(b) : 0;
             rec->syms[rec->sym_count++] = (WfRecSym){
                 .unit_id = uid,

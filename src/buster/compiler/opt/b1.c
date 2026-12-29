@@ -1278,7 +1278,7 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
     mc->sym_data_anon = BUSTER_WF_IR_SYM_NONE;
     mc->sym_bss_anon = BUSTER_WF_IR_SYM_NONE;
 
-    const uint32_t icap = eng->ident_count + 256u;
+    const uint32_t icap = BUSTER_UNLIKELY(eng->ov_synth_top != 0u) ? BUSTER_WF_MAX_IDENTS : eng->ident_count + 256u;
     const uint32_t scap = eng->sym_count + 256u;
     const uint32_t fcap = (eng->opt != NULL ? eng->opt->store.fn_count : 0u) + 64u;
     const uint32_t fccap_raw = fcap + scap + 512u;

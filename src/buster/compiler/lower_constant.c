@@ -1400,6 +1400,15 @@ static WfCeVal wf_ce_name_cold(WfEngine* eng, WfCe* c, uint32_t id)
         const bool object = kind >= WF_SYM_GLOBAL_DATA && kind <= WF_SYM_GLOBAL_BSS;
         if (kind == WF_SYM_FUNC)
         {
+            if (BUSTER_UNLIKELY(eng->has_overloads && (wf_bind_fn_is_overload(b) || wf_ov_is_unavailable_cold(eng, id))))
+            {
+                const uint32_t resolved = wf_ov_resolve_addr_cold(eng, id, wf_ov_addr_target_get_cold(eng));
+                if (resolved != 0u)
+                {
+                    id = resolved;
+                    b = eng->binds[id];
+                }
+            }
             wf_check_half_float_fn(eng, id);
         }
         else if (object)

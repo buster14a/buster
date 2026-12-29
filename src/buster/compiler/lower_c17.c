@@ -3556,6 +3556,7 @@ enum WfAttrKind
     WF_ATTR_TARGET,
     WF_ATTR_TARGET_CLONES,
     WF_ATTR_TRANSPARENT_UNION,
+    WF_ATTR_UNAVAILABLE,
     WF_ATTR_USED,
     WF_ATTR_VECTOR_SIZE,
     WF_ATTR_VECTORCALL,
@@ -3621,6 +3622,7 @@ static inline uint32_t wf_attr_kind(const uint8_t* name, uint32_t len)
             kind = (name[2] == 's' && memcmp(name, "__section__", 11u) == 0) ? (uint32_t)WF_ATTR_SECTION : kind;
             kind = (name[2] == 'w' && memcmp(name, "__weakref__", 11u) == 0) ? (uint32_t)WF_ATTR_WEAKREF : kind;
             kind = (name[0] == 'c' && memcmp(name, "constructor", 11u) == 0) ? (uint32_t)WF_ATTR_CONSTRUCTOR : kind;
+            kind = (name[0] == 'u' && memcmp(name, "unavailable", 11u) == 0) ? (uint32_t)WF_ATTR_UNAVAILABLE : kind;
             kind = (name[0] == 'v' && memcmp(name, "vector_size", 11u) == 0) ? (uint32_t)WF_ATTR_VECTOR_SIZE : kind;
             break;
         case 12u:
@@ -3645,6 +3647,7 @@ static inline uint32_t wf_attr_kind(const uint8_t* name, uint32_t len)
             break;
         case 15u:
             kind = (name[2] == 'c' && memcmp(name, "__constructor__", 15u) == 0) ? (uint32_t)WF_ATTR_CONSTRUCTOR : kind;
+            kind = (name[2] == 'u' && memcmp(name, "__unavailable__", 15u) == 0) ? (uint32_t)WF_ATTR_UNAVAILABLE : kind;
             kind = (name[2] == 'v' && memcmp(name, "__vector_size__", 15u) == 0) ? (uint32_t)WF_ATTR_VECTOR_SIZE : kind;
             kind = (name[0] == 'e' && memcmp(name, "ext_vector_type", 15u) == 0) ? (uint32_t)WF_ATTR_EXT_VECTOR_TYPE : kind;
             break;
@@ -4033,9 +4036,31 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
             }
         }
     }
+    else if (kind == WF_ATTR_OVERLOADABLE)
+    {
+        if (has_args)
+        {
+            wf_fail_cold(eng, "'overloadable' attribute takes no arguments");
+        }
+        else
+        {
+            eng->decl_link_attrs |= BUSTER_WF_LINK_OVERLOADABLE;
+        }
+    }
+    else if (kind == WF_ATTR_UNAVAILABLE)
+    {
+        if (has_args && wf_attr_str_arg_cold(eng, args, args_end) == 0u)
+        {
+            wf_fail_cold(eng, "'unavailable' attribute requires a string");
+        }
+        else
+        {
+            eng->decl_link_attrs |= BUSTER_WF_LINK_UNAVAILABLE;
+        }
+    }
     // regparm, stdcall, fastcall and thiscall do nothing on x86-64, as clang has them.
     else if (kind == WF_ATTR_MS_ABI || kind == WF_ATTR_VECTORCALL || kind == WF_ATTR_NAKED ||
-             kind == WF_ATTR_OVERLOADABLE || kind == WF_ATTR_WEAKREF ||
+             kind == WF_ATTR_WEAKREF ||
              kind == WF_ATTR_INTERRUPT || kind == WF_ATTR_MS_STRUCT ||
              kind == WF_ATTR_TARGET_CLONES || kind == WF_ATTR_NO_CALLER_SAVED_REGISTERS ||
              kind == WF_ATTR_PRESERVE_MOST || kind == WF_ATTR_PRESERVE_ALL ||

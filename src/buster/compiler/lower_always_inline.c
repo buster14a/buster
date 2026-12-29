@@ -119,6 +119,7 @@ static WfDeferredInline wf_ai_captured_def(const WfEngine* eng, uint32_t i)
         .inl_flags = inl,
         .fenv_access = fn->fenv_access,
         .pack = fn->pragma_pack,
+        .ov_limit = fn->ov_limit,
     };
 }
 #endif

@@ -1798,6 +1798,17 @@ static WfB1Val wf_b1d_eval_ident_fast(WfB1FnCtx* fc, uint32_t id)
         }
         else if (bk == WF_SYM_FUNC)
         {
+            if (BUSTER_UNLIKELY(eng->has_overloads && (wf_bind_fn_is_overload(bv) || wf_ov_is_unavailable_cold(eng, id))))
+            {
+                if (wf_bind_fn_is_overload(bv))
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "overloaded function designator");
+                }
+                else
+                {
+                    wf_fail_ident_cold(eng, id, " is unavailable");
+                }
+            }
             if (BUSTER_UNLIKELY(id >= mc->ident_cap || mc->ident_fn_cache[id] == 0u))
             {
                 wf_b1_refer(mc, id);

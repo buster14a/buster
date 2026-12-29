@@ -329,6 +329,7 @@ struct WfOptFnDesc
     uint8_t fenv_access;
     uint8_t pad0[3];
     WfParamMask kr_promoted_mask; // WfFnJob's (#5882)
+    uint32_t ov_limit; // overload candidate count at capture time (#6927)
 };
 
 typedef struct WfOptCaptureStats WfOptCaptureStats;
