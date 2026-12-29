@@ -306,7 +306,8 @@ Part of [the wavefront guide](wavefront.md).
 - `directive_name.c` ([#6340](https://github.com/buster14a/buster/issues/6340)): the valid neighbours of the `directive
   name` refusal rows ([rules](wavefront-preprocessor.md#names-in-directives-6340)): null directives, blanks, comments and
   splices around macro names, each form of a parameter list, a list that ends at byte 63, 64 and 65 of the line's load,
-  line markers, and names that are none in a skipped group.
+  line markers, and names that are none in a skipped group. `directive_lone_hash.h` is a file of one byte, `#`: the
+  fuzzer, which starts from every fixture, found a read of the byte in front of such a file.
 - `directive_text.c` ([#6240](https://github.com/buster14a/buster/issues/6240)): strings in `#line N "file"`, in
   `#include` through a macro, and in `#if` and `#elif` lines with a splice. Their text is copied to a buffer before it
   is lexed, and a string's scan loads 64 bytes at a time, so 64 zero bytes follow the copy. The `msan` gate compiles

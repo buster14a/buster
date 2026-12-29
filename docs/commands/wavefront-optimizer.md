@@ -413,7 +413,7 @@ the `-W` options and ignores them, so they don't change it. `--opt-strict` fails
 **Code that can't run** (#6319) has no block that leads to it, and blocks without a predecessor are dropped when B1 finishes a
 function, so what only they name isn't in the object. For that B1 gives a condition that it knows, or a `switch` on a constant,
 a plain branch (`wf_b1_known_cond`), and ends the block behind a call that doesn't return (`wf_b1_end_no_return`). An `if` that
-guards only `__builtin_unreachable()` is left out with its test. Null pointers and floating-point constants aren't known here.
+guards only `__builtin_unreachable()` is left out with its test. Constant pointers, floats and 128-bit ints fold too (#6454).
 Until B2 drops them the blocks are in the IR, and a loop there may lead into one that runs: `wf_opt_scc_is_irreducible` doesn't take
 that for a second entry, which would cost the function the faster interval builder.
 [`-O0`'s rules](wavefront-codegen.md#code-that-cant-run-leaves-nothing-in-the-object-6319) say what a call that doesn't return is.

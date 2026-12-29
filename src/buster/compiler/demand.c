@@ -2665,9 +2665,11 @@ static uint32_t wf_dm_own_include_cold(WfEngine* eng, uint32_t vidx, bool usable
     {
         const uint32_t id = dm->own[i];
         uint64_t dh = 0u;
-        const bool defined = ((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) != 0u && wf_mac_hash_of(eng, id, &dh);
-        env = wf_dm_mix(env, ((uint64_t)id << 1) + (defined ? 1u : 0u));
-        env = wf_dm_mix(env, defined ? dh : 0u);
+        const bool is_def = ((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) != 0u;
+        const bool is_mac = is_def && ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u && wf_mac_hash_of(eng, id, &dh);
+        const uint64_t state = is_mac ? 2u : (is_def ? 1u : 0u);
+        env = wf_dm_mix(env, ((uint64_t)id << 2) + state);
+        env = wf_dm_mix(env, is_mac ? dh : 0u);
     }
     dm->own_n = 0u;
     dm->building = 0u;
