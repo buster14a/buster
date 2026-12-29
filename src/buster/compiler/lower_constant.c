@@ -2172,7 +2172,7 @@ static WfConst wf_ce_types_cold(WfEngine* eng, uint32_t p, uint32_t end)
     }
     else if (wf_checks_on(eng))
     {
-        wf_fail_cold(eng, "__builtin_types_compatible_p takes the names of two types");
+        wf_fail_cold(eng, "__builtin_types_compatible_p takes two type names");
     }
     return r;
 }

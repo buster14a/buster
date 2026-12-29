@@ -5624,6 +5624,10 @@ static bool wf_sink_try_str_arr_init(WfB1FnCtx* fc, const uint8_t* kinds, const 
     WfInitStr ws;
     if ((arr_wty & BUSTER_WF_TY_ARRAY) != 0u && wf_init_whole_str(fc->eng, *p_io, limit, arr_wty, &ws))
     {
+        if (BUSTER_UNLIKELY(wf_type_byte_size(fc->eng, arr_wty) == 0u))
+        {
+            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a string for an array of no elements"); // dropped or an error (wf_init_open_member_cold)
+        }
         const uint32_t esz = wf_init_str_elem_size(fc->eng, arr_wty);
         uint32_t p = ws.str_s;
         uint32_t slen = 0u;

@@ -19540,6 +19540,11 @@ static WfInitFrame wf_make_init_frame_cold(WfEngine* eng, int32_t base_off, uint
             fr.count = eng->arr_info[aid].elem_count;
             fr.stride = eng->arr_info[aid].elem_stride;
             fr.elem_ty = eng->arr_info[aid].elem_type;
+            if (BUSTER_UNLIKELY(fr.count == 0u) && wf_type_array_has_none(eng, wf_type_make(ty, 0u)))
+            {
+                fr.count = BUSTER_WF_COUNT_NONE; // `[0]` takes no value, and `[]` any number of them
+                fr.idx = BUSTER_WF_COUNT_NONE;
+            }
         }
         else
         {
