@@ -444,8 +444,12 @@ static uint64_t lane_test_shared(LaneTest* test)
     const uint32_t index = lane_index();
     const Lane lane = thread_context.lane;
     test->shares[index] = lane.group != 0 && __atomic_load_n(&lane.group->shares_cpus, __ATOMIC_RELAXED);
+    // What the wait for the lanes' start may have left: a reading of the clock, and that the CPU was short, which makes a lane
+    // sleep at once.
     thread_context.wait_ticks = 0;
     thread_context.wait_origin_nanoseconds = 0;
+    thread_context.wait_starved = 0;
+    thread_context.wait_backoff = 0;
     while (index == 0 && lane.count > 1 && (__atomic_load_n(&lane.group->generation, __ATOMIC_RELAXED) & 1u) == 0)
     {
         lane_test_stall(BUSTER_LANE_TEST_SHORT_STALL_NANOSECONDS);
