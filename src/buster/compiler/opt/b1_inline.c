@@ -131,11 +131,6 @@ static const WfInlRule* wf_inl_rule_of(WfB1ModuleCtx* mc, uint32_t fi)
     {
         weak = eng->pragma_weak_ids[i] == fn->name_id;
     }
-    if (BUSTER_UNLIKELY(!weak && (fn->flags & BUSTER_WF_OPT_FN_STATIC) == 0u && eng->has_asm_renames &&
-                        (eng->attr_weak_count != 0u || eng->pragma_weak_count != 0u)))
-    {
-        weak = wf_b1_asm_ident_may_be_weak_cold(mc, fn->name_id);
-    }
     const bool hinted = !cfg->inline_hinted || (fn->flags & BUSTER_WF_OPT_FN_INLINE) != 0u;
     const bool stays = weak || !hinted || (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u || (fn->attr_flags & BUSTER_WF_OPT_ATTR_TARGET) != 0u ||
                        (eng->binds[fn->name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;

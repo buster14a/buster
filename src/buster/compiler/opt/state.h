@@ -378,6 +378,7 @@ struct WfOptUnitStore
     bool tok_tail_dirty;
     bool always_inline; // a function of the unit is: there is something to inline (compiler/opt/b1_inline.c)
     bool weak_in_body;  // a body may have a declaration that makes its symbol weak, which is read after code that uses it (#6106)
+    bool asm_in_body;   // a body may have a declaration with an asm label, which is read after code that uses the target (#6659)
 
     WfOptFnDesc* fns;
     uint32_t fn_count;

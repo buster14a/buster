@@ -311,6 +311,25 @@ static void wf_opt_forget_function_cold(uint32_t id)
 // Symbols and data
 // ---------------------------------------------------------------------------
 
+// Whether eng->syms already holds an asm-labeled object whose ELF linker name matches NAME[0..len) (#6659).
+BUSTER_WF_COLD
+static bool wf_has_asm_named_object_cold(const WfEngine* eng, const char* name, uint32_t len)
+{
+    bool found = false;
+    for (uint32_t si = 1u; !found && si < eng->sym_count; si += 1u)
+    {
+        const WfObjSym* const s = &eng->syms[si];
+        const uint8_t stype = wf_sym_type(s);
+        if ((stype == STT_OBJECT || stype == STT_TLS) && s->name_off != 0u && (s->name_off & BUSTER_WF_IDENT_SRC_BIT) == 0u)
+        {
+            uint32_t slen = 0u;
+            const char* const sname = wf_sym_name_cold(eng, si, &slen);
+            found = sname != NULL && slen == len && memcmp(sname, name, len) == 0;
+        }
+    }
+    return found;
+}
+
 static uint32_t wf_opt_codegen_named(WfEngine* eng, const char* name, uint32_t len, bool is_library)
 {
     uint32_t sym = is_library ? wf_atomic_symbol_named_cold(eng, name, len) : 0u;
@@ -322,7 +341,8 @@ static uint32_t wf_opt_codegen_named(WfEngine* eng, const char* name, uint32_t l
                              (strlen((const char*)eng->str_pool + eng->ident_asm_off[id]) != len ||
                               memcmp(eng->str_pool + eng->ident_asm_off[id], name, len) != 0);
         const bool beside_obj = sym != 0u && wf_sym_is_object_cold(eng, &eng->syms[sym]) && wf_library_function_find_cold(name, len) != NULL;
-        const bool asm_shared_lib = is_library && sym == 0u && eng->has_asm_renames && wf_library_function_find_cold(name, len) != NULL;
+        const bool asm_shared_lib = is_library && sym == 0u && eng->has_asm_renames &&
+                                    wf_library_function_find_cold(name, len) != NULL && wf_has_asm_named_object_cold(eng, name, len);
         if (BUSTER_UNLIKELY(renamed || beside_obj || asm_shared_lib))
         {
             // The library's own symbol, beside a static object (#6555) or an asm-renamed declaration (#6659).

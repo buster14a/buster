@@ -4032,6 +4032,80 @@ static void wf_apply_attr_weak_cold(WfEngine* eng)
     wf_bind_weak_labels(eng);
 }
 
+// The name of symbol SI and its length, or NULL for one without.
+BUSTER_WF_COLD_END
+static const char* wf_sym_name_cold(const WfEngine* eng, uint32_t si, uint32_t* out_len)
+{
+    const uint32_t off = eng->syms[si].name_off;
+    const uint32_t id = off & ~BUSTER_WF_IDENT_SRC_BIT;
+    const bool is_ident = (off & BUSTER_WF_IDENT_SRC_BIT) != 0u;
+    const char* const name = off == 0u ? NULL : is_ident ? (const char*)wf_ident_ptr(eng, id) : (const char*)eng->str_pool + off;
+    *out_len = name == NULL ? 0u : is_ident ? (uint32_t)eng->ident_str_len[id] : (uint32_t)strlen(name);
+    return name;
+}
+
+// The ELF linker name of identifier ID (its asm label if renamed, else its source spelling).
+BUSTER_WF_COLD_END
+static const char* wf_ident_elf_name_cold(const WfEngine* eng, uint32_t id, uint32_t* out_len)
+{
+    const uint32_t aoff = id != 0u && id < BUSTER_WF_MAX_IDENTS ? eng->ident_asm_off[id] : 0u;
+    const char* const name = id == 0u || id >= BUSTER_WF_MAX_IDENTS ? NULL
+                             : aoff != 0u                           ? (const char*)eng->str_pool + aoff
+                                                                    : (const char*)wf_ident_ptr(eng, id);
+    *out_len = name == NULL ? 0u : aoff != 0u ? (uint32_t)strlen(name) : (uint32_t)eng->ident_str_len[id];
+    return name;
+}
+
+// Whether local defined symbol SI has unit-visible linker name (a file-scope static or an explicit __asm__ label),
+// as opposed to an unlabelled block-scope static local that only shares a C identifier spelling.
+BUSTER_WF_COLD_END
+static bool wf_sym_is_named_local_cold(const WfEngine* eng, uint32_t si)
+{
+    const uint32_t noff = eng->syms[si].name_off;
+    const uint32_t id = noff & ~BUSTER_WF_IDENT_SRC_BIT;
+    return (noff & BUSTER_WF_IDENT_SRC_BIT) == 0u || (id < BUSTER_WF_MAX_IDENTS && eng->ident_sym_idx[id] == si);
+}
+
+// The defined symbol in eng->syms whose ELF linker name matches the spelling of TARGET_ID, or 0 if none (#6659).
+BUSTER_WF_COLD
+static uint32_t wf_find_alias_target_sym_cold(const WfEngine* eng, uint32_t target_id)
+{
+    uint32_t found = 0u;
+    if (target_id != 0u && target_id < BUSTER_WF_MAX_IDENTS)
+    {
+        const uint32_t tlen = (uint32_t)eng->ident_str_len[target_id];
+        const char* const tname = (const char*)wf_ident_ptr(eng, target_id);
+        const uint32_t si = eng->ident_sym_idx[target_id];
+        if (si != 0u && si < eng->sym_count && eng->syms[si].shndx != SHN_UNDEF)
+        {
+            uint32_t slen = 0u;
+            const char* const sname = wf_sym_name_cold(eng, si, &slen);
+            if (sname != NULL && slen == tlen && memcmp(sname, tname, tlen) == 0)
+            {
+                found = si;
+            }
+        }
+        if (found == 0u && eng->has_asm_renames && tlen != 0u)
+        {
+            for (uint32_t i = 1u; i < eng->sym_count && found == 0u; i += 1u)
+            {
+                const WfObjSym* const s = &eng->syms[i];
+                if (s->shndx != SHN_UNDEF && (s->name_off & BUSTER_WF_IDENT_SRC_BIT) == 0u &&
+                    (s->bind != STB_LOCAL || wf_sym_is_named_local_cold(eng, i)))
+                {
+                    uint32_t slen = 0u;
+                    const char* const sname = wf_sym_name_cold(eng, i, &slen);
+                    if (sname != NULL && slen == tlen && memcmp(sname, tname, tlen) == 0)
+                    {
+                        found = i;
+                    }
+                }
+            }
+        }
+    }
+    return found;
+}
+
 // The symbol an `alias` object names (#5855), through other aliases if its target is one. 0, with the compile failed,
 // where clang refuses the alias or an access through it would address the wrong thing: a target this unit does not
 // define, a cycle, a function, a thread-local target of an ordinary object or the reverse, a target renamed by an asm
@@ -4042,28 +4116,24 @@ static uint32_t wf_object_alias_target_cold(WfEngine* eng, const WfSymAlias* al)
     const uint32_t asym = eng->ident_sym_idx[al->alias_id];
     uint32_t target_id = al->target_id;
     uint32_t tsym = 0u;
-    bool renamed = false;
     // Each step follows one alias, so a chain longer than the table is a cycle.
     for (uint32_t step = 0u; step <= eng->sym_alias_count && tsym == 0u && target_id != 0u; step += 1u)
     {
-        const uint32_t aoff = eng->ident_asm_off[target_id];
-        if (aoff != 0u)
+        tsym = wf_find_alias_target_sym_cold(eng, target_id);
+        if (tsym == 0u)
         {
-            const char* const label = (const char*)eng->str_pool + aoff;
-            const uint32_t len = eng->ident_str_len[target_id];
-            renamed = renamed || strlen(label) != len || memcmp(label, wf_ident_ptr(eng, target_id), len) != 0;
-        }
-        const uint32_t si = eng->ident_sym_idx[target_id];
-        if (si != 0u && si < eng->sym_count && eng->syms[si].shndx != SHN_UNDEF)
-        {
-            tsym = si;
-        }
-        else
-        {
+            const uint32_t tlen = (uint32_t)eng->ident_str_len[target_id];
+            const char* const tname = (const char*)wf_ident_ptr(eng, target_id);
             uint32_t next_id = 0u;
             for (uint32_t i = 0u; i < eng->sym_alias_count; i += 1u)
             {
-                next_id = eng->sym_aliases[i].alias_id == target_id ? eng->sym_aliases[i].target_id : next_id;
+                const uint32_t aid = eng->sym_aliases[i].alias_id;
+                uint32_t alen = 0u;
+                const char* const aname = wf_ident_elf_name_cold(eng, aid, &alen);
+                if (aname != NULL && alen == tlen && memcmp(aname, tname, tlen) == 0)
+                {
+                    next_id = eng->sym_aliases[i].target_id;
+                }
             }
             target_id = next_id;
         }
@@ -4074,7 +4144,7 @@ static uint32_t wf_object_alias_target_cold(WfEngine* eng, const WfSymAlias* al)
     {
         why = " has the alias attribute and a definition";
     }
-    else if (tsym == 0u || renamed)
+    else if (tsym == 0u)
     {
         why = " has the alias attribute, whose target is not defined in this unit under that name";
     }
@@ -4114,30 +4184,6 @@ static void wf_check_fn_aligns_cold(WfEngine* eng)
             eng->text_align = align > eng->text_align ? align : eng->text_align;
         }
     }
-}
-
-// The name of symbol SI and its length, or NULL for one without.
-BUSTER_WF_COLD_END
-static const char* wf_sym_name_cold(const WfEngine* eng, uint32_t si, uint32_t* out_len)
-{
-    const uint32_t off = eng->syms[si].name_off;
-    const uint32_t id = off & ~BUSTER_WF_IDENT_SRC_BIT;
-    const bool is_ident = (off & BUSTER_WF_IDENT_SRC_BIT) != 0u;
-    const char* const name = off == 0u ? NULL : is_ident ? (const char*)wf_ident_ptr(eng, id) : (const char*)eng->str_pool + off;
-    *out_len = name == NULL ? 0u : is_ident ? (uint32_t)eng->ident_str_len[id] : (uint32_t)strlen(name);
-    return name;
-}
-
-// The ELF linker name of identifier ID (its asm label if renamed, else its source spelling).
-BUSTER_WF_COLD_END
-static const char* wf_ident_elf_name_cold(const WfEngine* eng, uint32_t id, uint32_t* out_len)
-{
-    const uint32_t aoff = id != 0u && id < BUSTER_WF_MAX_IDENTS ? eng->ident_asm_off[id] : 0u;
-    const char* const name = id == 0u || id >= BUSTER_WF_MAX_IDENTS ? NULL
-                             : aoff != 0u                           ? (const char*)eng->str_pool + aoff
-                                                                    : (const char*)wf_ident_ptr(eng, id);
-    *out_len = name == NULL ? 0u : aoff != 0u ? (uint32_t)strlen(name) : (uint32_t)eng->ident_str_len[id];
-    return name;
 }
 
 // ELF visibility combination (gABI Table 4-8): STV_DEFAULT yields to any non-default, and smaller non-zero wins
@@ -4238,16 +4284,6 @@ static void wf_remap_sym_cold(WfEngine* eng, bool* joined, uint32_t from, uint32
     wf_sym_set_type(&eng->syms[from], STT_NOTYPE);
 }
 
-// Whether local defined symbol SI has unit-visible linker name (a file-scope static or an explicit __asm__ label),
-// as opposed to an unlabelled block-scope static local that only shares a C identifier spelling.
-BUSTER_WF_COLD_END
-static bool wf_sym_is_named_local_cold(const WfEngine* eng, uint32_t si)
-{
-    const uint32_t noff = eng->syms[si].name_off;
-    const uint32_t id = noff & ~BUSTER_WF_IDENT_SRC_BIT;
-    return (noff & BUSTER_WF_IDENT_SRC_BIT) == 0u || (id < BUSTER_WF_MAX_IDENTS && eng->ident_sym_idx[id] == si);
-}
-
 // Whether symbol S is thread-local.
 static inline bool wf_sym_is_tls(const WfObjSym* s)
 {
@@ -4319,11 +4355,7 @@ static void wf_join_sym_bucket_cold(WfEngine* eng, const uint32_t* next, uint32_
                 }
                 else
                 {
-                    if (u->bind == STB_WEAK && d->bind == STB_GLOBAL)
-                    {
-                        d->bind = STB_WEAK;
-                    }
-                    wf_sym_set_vis(d, wf_merge_vis(wf_sym_vis(d), wf_sym_vis(u)));
+                    // A defined global keeps its own binding and visibility, as in Clang, regardless of declaration order.
                     wf_remap_sym_cold(eng, joined, si, gdef);
                 }
             }
@@ -4437,41 +4469,10 @@ static void wf_join_sym_bucket_cold(WfEngine* eng, const uint32_t* next, uint32_
     }
 }
 
-// Marks any surviving global symbol in HT whose ELF name matches weak identifier WID as STB_WEAK (#6659).
-BUSTER_WF_COLD_END
-static void wf_propagate_weak_name_cold(WfEngine* eng, const uint32_t* ht, const uint32_t* next, uint32_t ht_mask, uint32_t wid, bool joined)
-{
-    uint32_t wlen = 0u;
-    const char* const wname = wf_ident_elf_name_cold(eng, wid, &wlen);
-    if (wname != NULL && wlen != 0u)
-    {
-        uint32_t slot = wf_sym_name_hash_cold(wname, wlen) & ht_mask;
-        while (ht[slot] != 0u)
-        {
-            uint32_t slen = 0u;
-            const char* const sname = wf_sym_name_cold(eng, ht[slot], &slen);
-            if (sname != NULL && slen == wlen && memcmp(sname, wname, wlen) == 0)
-            {
-                for (uint32_t si = ht[slot]; si != 0u; si = next[si])
-                {
-                    const bool kept = !joined || eng->sym_remap[si] == si;
-                    if (kept && eng->syms[si].bind == STB_GLOBAL)
-                    {
-                        eng->syms[si].bind = STB_WEAK;
-                        eng->outside_fns += 1u;
-                    }
-                }
-                break;
-            }
-            slot = (slot + 1u) & ht_mask;
-        }
-    }
-}
-
 // Joins symbols that share an ELF linker name (#6555, #6659) — from __asm__ labels, library builtins, or aliases —
-// into one symbol per global name, preserving weak binding and combining visibility from all declarations, rejecting
-// conflicting definitions or TLS mismatches, and redirecting all relocations and .init_array/.fini_array entries.
-// Runs only when eng->has_asm_renames is true.
+// into one symbol per global name, keeping a definition's binding and visibility while merging weak binding and
+// visibility across undefined externs, rejecting conflicting definitions or TLS mismatches, and redirecting all
+// relocations and .init_array/.fini_array entries. Runs only when eng->has_asm_renames is true.
 BUSTER_WF_COLD_END
 static void wf_join_asm_symbols_cold(WfEngine* eng)
 {
@@ -4533,53 +4534,6 @@ static void wf_join_asm_symbols_cold(WfEngine* eng)
                             for (uint32_t j = 0u; j < asm_count && !need_full; j += 1u)
                             {
                                 need_full = asm_lens[j] == slen && memcmp(asm_names[j], sname, slen) == 0;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if (!need_full && (eng->attr_weak_count != 0u || eng->pragma_weak_count != 0u))
-        {
-            for (uint32_t i = 0u; i < eng->pragma_weak_count && !need_full; i += 1u)
-            {
-                const uint32_t wid = eng->pragma_weak_ids[i];
-                need_full = eng->ident_asm_off[wid] != 0u;
-                if (!need_full && asm_count != 0u)
-                {
-                    const uint32_t wlen = (uint32_t)eng->ident_str_len[wid];
-                    if (wlen != 0u && ((len_mask >> (wlen & 63u)) & 1u) != 0u)
-                    {
-                        const char* const wname = (const char*)wf_ident_ptr(eng, wid);
-                        if (((b0_mask >> ((uint8_t)wname[0] & 63u)) & 1u) != 0u)
-                        {
-                            for (uint32_t j = 0u; j < asm_count && !need_full; j += 1u)
-                            {
-                                need_full = asm_lens[j] == wlen && memcmp(asm_names[j], wname, wlen) == 0;
-                            }
-                        }
-                    }
-                }
-            }
-            for (uint32_t i = 0u; i < eng->link_log_count && !need_full; i += 1u)
-            {
-                const uint32_t entry = eng->types->link_log[i];
-                if ((entry & BUSTER_WF_LINK_LOG_WEAK) != 0u)
-                {
-                    const uint32_t wid = entry & BUSTER_WF_LINK_LOG_ID_MASK;
-                    need_full = eng->ident_asm_off[wid] != 0u;
-                    if (!need_full && asm_count != 0u)
-                    {
-                        const uint32_t wlen = (uint32_t)eng->ident_str_len[wid];
-                        if (wlen != 0u && ((len_mask >> (wlen & 63u)) & 1u) != 0u)
-                        {
-                            const char* const wname = (const char*)wf_ident_ptr(eng, wid);
-                            if (((b0_mask >> ((uint8_t)wname[0] & 63u)) & 1u) != 0u)
-                            {
-                                for (uint32_t j = 0u; j < asm_count && !need_full; j += 1u)
-                                {
-                                    need_full = asm_lens[j] == wlen && memcmp(asm_names[j], wname, wlen) == 0;
-                                }
                             }
                         }
                     }
@@ -4713,26 +4667,6 @@ static void wf_join_asm_symbols_cold(WfEngine* eng)
                 }
             }
 
-            if (!eng->failed && (eng->attr_weak_count != 0u || eng->pragma_weak_count != 0u))
-            {
-                for (uint32_t i = 0u; i < eng->pragma_weak_count; i += 1u)
-                {
-                    const uint32_t wid = eng->pragma_weak_ids[i];
-                    if (eng->binds[wid] != 0u || eng->ident_sym_idx[wid] != 0u || eng->ident_asm_off[wid] != 0u)
-                    {
-                        wf_propagate_weak_name_cold(eng, ht, next, ht_mask, wid, joined);
-                    }
-                }
-                for (uint32_t i = 0u; i < eng->link_log_count; i += 1u)
-                {
-                    const uint32_t entry = eng->types->link_log[i];
-                    if ((entry & BUSTER_WF_LINK_LOG_WEAK) != 0u)
-                    {
-                        wf_propagate_weak_name_cold(eng, ht, next, ht_mask, entry & BUSTER_WF_LINK_LOG_ID_MASK, joined);
-                    }
-                }
-            }
-
             if (joined && !eng->failed)
             {
                 wf_move_relocs_cold(eng, eng->relocs, eng->reloc_count);
@@ -4800,12 +4734,17 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             const WfSymAlias al = eng->sym_aliases[ai];
             osabi = al.is_ifunc != 0u ? (uint8_t)ELFOSABI_GNU : osabi;
             const uint32_t tsym = al.kind != BUSTER_WF_ALIAS_FUNC ? wf_object_alias_target_cold(eng, &al)
-                                                                : eng->ident_sym_idx[al.target_id];
+                                                                  : wf_find_alias_target_sym_cold(eng, al.target_id);
             if (tsym == 0u || tsym >= eng->sym_count || eng->syms[tsym].shndx == SHN_UNDEF)
             {
                 if (BUSTER_UNLIKELY(al.is_ifunc != 0u))
                 {
                     wf_fail_named_cold(eng, (const char*)wf_ident_ptr(eng, al.target_id), " (an ifunc resolver) is not defined in this unit");
+                }
+                else if (al.kind == BUSTER_WF_ALIAS_FUNC && eng->has_asm_renames &&
+                         eng->ident_sym_idx[al.target_id] != 0u && eng->ident_asm_off[al.target_id] != 0u)
+                {
+                    wf_fail_ident_cold(eng, al.alias_id, " has the alias attribute, whose target is not defined in this unit under that name");
                 }
                 continue;
             }

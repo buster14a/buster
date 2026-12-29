@@ -4089,6 +4089,10 @@ static uint32_t wf_read_asm_label_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
                     {
                         wf_fail_cold(eng, "cannot use an empty string literal in 'asm'");
                     }
+                    else if (memchr(abuf, 0, total) != NULL)
+                    {
+                        wf_fail_cold(eng, "asm label cannot contain a NUL character");
+                    }
                     else
                     {
                         result = wf_pool_label_cold(eng, abuf, total);
@@ -4109,12 +4113,23 @@ static uint32_t wf_read_asm_label_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
     return result;
 }
 
-// Whether IDENT_ID already has a definition in this unit (in syms, deferred inlines, or captured opt functions).
+// Whether IDENT_ID already has a completed definition in this unit (as opposed to a tentative object definition,
+// which still accepts a later asm label in Clang and GCC) (#6659).
 BUSTER_WF_PRESERVE_COLD
 static bool wf_ident_has_def_cold(const WfEngine* eng, uint32_t ident_id)
 {
     const uint32_t si = eng->ident_sym_idx[ident_id];
-    bool defined = si != 0u && eng->syms[si].shndx != SHN_UNDEF;
+    bool defined = false;
+    if (si != 0u)
+    {
+        const uint16_t sh = eng->syms[si].shndx;
+        defined = sh == BUSTER_WF_SH_TEXT || sh == BUSTER_WF_SH_DATA || sh == BUSTER_WF_SH_RODATA ||
+                  sh == BUSTER_WF_SH_TDATA || (sh != SHN_UNDEF && (eng->syms[si].type & BUSTER_WF_SYM_HAS_VALUE) != 0u);
+    }
+    for (uint32_t ai = 0u; !defined && ai < eng->sym_alias_count; ai += 1u)
+    {
+        defined = eng->sym_aliases[ai].alias_id == ident_id;
+    }
     const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
     for (uint32_t di = 0u; !defined && defs != NULL && di < eng->inl_def_count; di += 1u)
     {

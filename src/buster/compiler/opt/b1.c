@@ -518,12 +518,12 @@ struct WfB1ModuleCtx
     uint32_t split_pool_cap;
     uint32_t split_slot_count;
     uint32_t split_opt_ty;
-    uint32_t asm_scan_top;
+    uint32_t asm_scan_gen;
     uint32_t asm_target_count;
     uint64_t asm_len_mask;
     uint64_t asm_b0_mask;
     uint32_t asm_weak_gen;
-    uint32_t asm_weak_top;
+    uint32_t asm_weak_asm_gen;
     uint32_t asm_weak_count;
     uint64_t asm_weak_len_mask;
     uint64_t asm_weak_b0_mask;
@@ -1709,13 +1709,13 @@ static bool wf_b1_ident_returns_twice(WfEngine* eng, uint32_t ident_id)
     return result;
 }
 
-// Caches the weak declarations of the current unit on MC (invalidated if link_log/pragma_weak/asm_str_top changes) (#6659).
+// Caches the weak declarations of the current unit on MC (invalidated if link_log/pragma_weak/attr_weak/asm_rename_gen changes) (#6659).
 BUSTER_WF_OPT_B1_COLD_OZ
 static void wf_b1_asm_weak_refresh_cold(WfB1ModuleCtx* mc)
 {
     const WfEngine* const eng = mc->eng;
-    mc->asm_weak_gen = eng->link_log_count + eng->pragma_weak_count + 1u;
-    mc->asm_weak_top = eng->asm_str_top;
+    mc->asm_weak_gen = eng->link_log_count + eng->pragma_weak_count + eng->attr_weak_count + 1u;
+    mc->asm_weak_asm_gen = eng->asm_rename_gen + 1u;
     mc->asm_weak_count = 0u;
     mc->asm_weak_len_mask = 0u;
     mc->asm_weak_b0_mask = 0u;
@@ -1771,8 +1771,9 @@ BUSTER_WF_OPT_B1_COLD_OZ
 static bool wf_b1_asm_ident_may_be_weak_cold(WfB1ModuleCtx* mc, uint32_t ident_id)
 {
     const WfEngine* const eng = mc->eng;
-    const uint32_t gen = eng->link_log_count + eng->pragma_weak_count + 1u;
-    if (mc->asm_weak_gen != gen || mc->asm_weak_top != eng->asm_str_top)
+    const uint32_t gen = eng->link_log_count + eng->pragma_weak_count + eng->attr_weak_count + 1u;
+    const uint32_t agen = eng->asm_rename_gen + 1u;
+    if (mc->asm_weak_gen != gen || mc->asm_weak_asm_gen != agen)
     {
         wf_b1_asm_weak_refresh_cold(mc);
     }
@@ -1836,12 +1837,12 @@ static bool wf_b1_ident_may_be_weak(WfB1ModuleCtx* mc, uint32_t ident_id)
     return weak;
 }
 
-// Caches the non-zero ident_asm_off offsets of the current unit on MC (invalidated if asm_str_top changes) (#6659).
+// Caches the non-zero ident_asm_off offsets of the current unit on MC (invalidated if asm_rename_gen changes) (#6659).
 BUSTER_WF_OPT_B1_COLD_OZ
 static void wf_b1_asm_targets_refresh_cold(WfB1ModuleCtx* mc)
 {
     const WfEngine* const eng = mc->eng;
-    mc->asm_scan_top = eng->asm_str_top;
+    mc->asm_scan_gen = eng->asm_rename_gen + 1u;
     mc->asm_target_count = 0u;
     mc->asm_len_mask = 0u;
     mc->asm_b0_mask = 0u;
@@ -1914,10 +1915,10 @@ BUSTER_WF_OPT_B1_COLD_OZ
 static bool wf_b1_asm_ident_needs_addr_cold(WfB1ModuleCtx* mc, uint32_t ident_id)
 {
     const WfEngine* const eng = mc->eng;
-    bool needs = eng->ident_asm_off[ident_id] != 0u;
+    bool needs = eng->ident_asm_off[ident_id] != 0u || eng->opt->store.asm_in_body;
     if (!needs)
     {
-        if (mc->asm_scan_top != eng->asm_str_top)
+        if (mc->asm_scan_gen != eng->asm_rename_gen + 1u)
         {
             wf_b1_asm_targets_refresh_cold(mc);
         }
@@ -1966,7 +1967,8 @@ static void wf_b1_name_sym(WfB1ModuleCtx* mc, uint32_t ident_id, uint32_t sym)
     {
         mc->mod->syms[sym].flags |= BUSTER_WF_IR_SYM_WEAK | (mc->mod->syms[sym].kind == WF_IR_SYM_GLOBAL_EXTERN ? BUSTER_WF_IR_SYM_ADDRESS_FIRST : 0u);
     }
-    else if (BUSTER_UNLIKELY(mc->eng->has_asm_renames && mc->mod->syms[sym].kind == WF_IR_SYM_GLOBAL_EXTERN &&
+    else if (BUSTER_UNLIKELY((mc->eng->has_asm_renames || mc->eng->opt->store.asm_in_body) &&
+                             mc->mod->syms[sym].kind == WF_IR_SYM_GLOBAL_EXTERN &&
                              wf_b1_asm_ident_needs_addr_cold(mc, ident_id)))
     {
         // An extern object may join with a function of the same assembler name (#6659), whose address comes from the GOT in PIE.
