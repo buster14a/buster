@@ -936,6 +936,7 @@ static uint32_t wf_ce_place_strings_cold(WfEngine* eng, uint32_t number)
         const uint32_t at = (eng->rodata_used + 3u) & ~3u;
         if ((uint64_t)at + local->strings_size <= eng->rodata_cap)
         {
+            memset(eng->rodata + eng->rodata_used, 0, at - eng->rodata_used);
             memcpy(eng->rodata + at, eng->constants->const_images + local->strings, local->strings_size);
             eng->rodata_used = at + local->strings_size;
         }
@@ -1473,7 +1474,7 @@ static uint32_t wf_ce_put_string_cold(WfEngine* eng, WfCe* c, uint32_t* bytes, u
         const uint32_t saved_p = c->p;
         const uint32_t before_ro = eng->rodata_used;
         const uint32_t width = wf_str_adj_width(eng, saved_p, c->limit);
-        const uint32_t roff = (before_ro + width - 1u) & ~(width - 1u);
+        const uint32_t roff = wf_rodata_align(eng, width);
         const uint32_t raw_room = eng->rodata_cap > roff + width ? eng->rodata_cap - roff - width : 0u;
         const uint32_t room = raw_room & ~(width - 1u);
         if (room != 0u)

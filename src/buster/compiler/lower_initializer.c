@@ -343,7 +343,7 @@ static uint32_t wf_init_read_word(WfEngine* eng, uint32_t s, uint32_t limit, uin
     {
         if (kinds[p] == WF_TOK_LPAREN && depth + 1u < BUSTER_WF_INIT_PARENS)
         {
-            const uint32_t close = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, p + 1u, ends[depth], tile->paren_depth[p]);
+            const uint32_t close = wf_find_rparen_depth(kinds, tile->paren_depth, p + 1u, ends[depth], tile->paren_depth[p]);
             ok = close < ends[depth];
             depth += 1u;
             ends[depth] = close;

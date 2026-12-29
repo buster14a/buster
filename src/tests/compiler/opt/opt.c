@@ -822,7 +822,7 @@ static bool test_opt1_addr_taken_5278(void)
         }
         else
         {
-            // Replay wf_structure_tile + wf_scan_addr_taken_cold directly on WfOptUnitStore tokens!
+            // Replay wf_structure_tile + wf_scan_addr_taken directly on WfOptUnitStore tokens!
             WfTile* const tile = t_eng.tile;
             uint8_t* const okind = tile->kind;
             uint32_t* const odata = tile->data;
@@ -832,7 +832,7 @@ static bool test_opt1_addr_taken_5278(void)
             t_eng.carry_brace = 0u;
             t_eng.carry_paren = 0u;
             wf_structure_tile(&t_eng);
-            wf_scan_addr_taken_cold(&t_eng, 0u, fn->tok_count - 1u);
+            wf_scan_addr_taken(&t_eng, 0u, fn->tok_count - 1u);
             tile->kind = okind;
             tile->data = odata;
 
@@ -1601,6 +1601,8 @@ static bool test_opt1_decl_item_end(void)
     bool ok = true;
     uint32_t runs = 0u;
     tile.kind = kinds;
+    tile.semi_mask = tile.backing.semis;
+    tile.top_end_mask = tile.backing.ends;
     for (uint32_t c = 0u; c < sizeof(cases) / sizeof(cases[0]); c += 1u)
     {
         const uint32_t n = (uint32_t)strlen(cases[c].tokens);
@@ -1611,7 +1613,8 @@ static bool test_opt1_decl_item_end(void)
                 uint32_t depth = 0u;
                 // `,` in front and behind: neither is part of it.
                 memset(kinds, WF_TOK_COMMA, sizeof(kinds));
-                memset(tile.rbrace_b0_mask, 0, (SIZE + 63u) / 64u * sizeof(uint64_t));
+                memset(tile.top_end_mask, 0, (SIZE + 63u) / 64u * sizeof(uint64_t));
+                tile.top_end_mask[(SIZE + 63u) / 64u] = ~UINT64_C(0); // which ends every search, as in a real tile
                 for (uint32_t i = 0u; i < n + names; i += 1u)
                 {
                     const bool put_in = i >= place && i < place + names;
@@ -1622,7 +1625,7 @@ static bool test_opt1_decl_item_end(void)
                                           : t == '=' ? WF_TOK_ASSIGN : WF_TOK_IDENT);
                     depth += t == '{' ? 1u : 0u;
                     depth -= t == '}' ? 1u : 0u;
-                    tile.rbrace_b0_mask[at / 64u] |= (uint64_t)(t == '}' && depth == 0u) << (at % 64u);
+                    tile.top_end_mask[at / 64u] |= (uint64_t)(t == '}' && depth == 0u) << (at % 64u);
                 }
                 const uint32_t want_header = cases[c].header_end + (cases[c].header_end >= place ? names : 0u);
                 const uint32_t want_end = cases[c].item_end + (cases[c].item_end >= place ? names : 0u);
