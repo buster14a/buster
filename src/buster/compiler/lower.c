@@ -24930,94 +24930,45 @@ static bool wf_init_anon_frame_global_cold(
     return pushed;
 }
 
+#include <buster/compiler/lower_init_columns.c>
+
 // Fast 1-ZMM path for `sizeof("...")` and `sizeof("...") +/- INT` in static initializers (str8_lit_comp, etc.).
 static inline bool wf_try_parse_init_sizeof_str(
     const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit,
     int64_t* out_val, uint32_t* out_next)
 {
     bool matched = false;
-    if (p + 4u < limit && kinds[p] == WF_TOK_KW_SIZEOF && kinds[p + 1u] == WF_TOK_LPAREN &&
-        kinds[p + 2u] == WF_TOK_STR && kinds[p + 3u] == WF_TOK_RPAREN)
+    const uint32_t np = wf_init_size_expr(kinds, p, limit);
+    if (np != 0u)
     {
-        const uint8_t k4 = kinds[p + 4u];
-        int64_t delta = 0;
-        uint32_t np = 0u;
-        if (k4 == WF_TOK_COMMA || k4 == WF_TOK_RBRACE)
+        const int64_t rhs = np == p + 6u ? (int64_t)(int32_t)datas[p + 5u] : 0;
+        const int64_t delta = (kinds[p + 4u] == WF_TOK_MINUS) ? -rhs : rhs;
+        const uint32_t sd = datas[p + 2u];
+        const uint8_t pc = sd > 0u ? eng->src[sd - 1u] : 0u;
+        if (BUSTER_LIKELY(pc != 'L' && pc != 'U' && pc != 'u'))
         {
-            np = p + 4u;
-        }
-        else if ((k4 == WF_TOK_MINUS || k4 == WF_TOK_PLUS) && p + 6u < limit &&
-                 kinds[p + 5u] == WF_TOK_INT && (kinds[p + 6u] == WF_TOK_COMMA || kinds[p + 6u] == WF_TOK_RBRACE))
-        {
-            const int64_t rhs = (int64_t)(int32_t)datas[p + 5u];
-            delta = (k4 == WF_TOK_MINUS) ? -rhs : rhs;
-            np = p + 6u;
-        }
-        if (np != 0u)
-        {
-            const uint32_t sd = datas[p + 2u];
-            const uint8_t pc = sd > 0u ? eng->src[sd - 1u] : 0u;
-            if (BUSTER_LIKELY(pc != 'L' && pc != 'U' && pc != 'u'))
+            const __m512i v = _mm512_loadu_si512((const void*)(eng->src + sd + 1u));
+            const uint32_t bytes = wf_init_raw_string(v);
+            if (BUSTER_LIKELY(bytes < 64u))
             {
-                const __m512i v = _mm512_loadu_si512((const void*)(eng->src + sd + 1u));
-                const uint64_t qm = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('"'));
-                const uint64_t bm = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
-                if (BUSTER_LIKELY(qm != 0u && (bm == 0u || (qm & (0u - qm)) < (bm & (0u - bm)))))
-                {
-                    const uint64_t sz = (uint64_t)__builtin_ctzll(qm) + 1u;
-                    *out_val = (int64_t)(sz + (uint64_t)delta);
-                    *out_next = np;
-                    matched = true;
-                }
+                const uint64_t sz = bytes + 1u;
+                *out_val = (int64_t)(sz + (uint64_t)delta);
+                *out_next = np;
+                matched = true;
             }
         }
     }
     return matched;
 }
 
-// Match narrow unescaped `<= 63 B` string literal pointer: `"..."`, `("...")`, `(TYPEDEF*)"..."`, or `(TYPEDEF*)("...")`.
-// Pure matcher (no side effects on eng) so multi-field sub-structs validate atomically before emitting to .rodata.
+// The ordinary initializer needs a single unescaped literal that fits in one vector.
 static inline bool wf_try_match_narrow_str_ptr(
     const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit,
     __m512i* out_vec, uint32_t* out_slen, uint32_t* out_next)
 {
     bool matched = false;
-    uint32_t sp_tok = 0u;
-    uint32_t np = 0u;
-    const uint8_t pk = kinds[p];
-    if (pk == WF_TOK_STR && p + 1u < limit &&
-        (kinds[p + 1u] == WF_TOK_COMMA || kinds[p + 1u] == WF_TOK_RBRACE))
-    {
-        sp_tok = p;
-        np = p + 1u;
-    }
-    else if (pk == WF_TOK_LPAREN)
-    {
-        if (p + 3u < limit && kinds[p + 1u] == WF_TOK_STR && kinds[p + 2u] == WF_TOK_RPAREN &&
-            (kinds[p + 3u] == WF_TOK_COMMA || kinds[p + 3u] == WF_TOK_RBRACE))
-        {
-            sp_tok = p + 1u;
-            np = p + 3u;
-        }
-        else if (p + 5u < limit && kinds[p + 1u] == WF_TOK_IDENT && kinds[p + 2u] == WF_TOK_STAR &&
-                 kinds[p + 3u] == WF_TOK_RPAREN &&
-                 wf_bind_sym_kind(eng->binds[datas[p + 1u]]) == WF_SYM_TYPEDEF)
-        {
-            if (kinds[p + 4u] == WF_TOK_STR &&
-                (kinds[p + 5u] == WF_TOK_COMMA || kinds[p + 5u] == WF_TOK_RBRACE))
-            {
-                sp_tok = p + 4u;
-                np = p + 5u;
-            }
-            else if (p + 7u < limit && kinds[p + 4u] == WF_TOK_LPAREN &&
-                     kinds[p + 5u] == WF_TOK_STR && kinds[p + 6u] == WF_TOK_RPAREN &&
-                     (kinds[p + 7u] == WF_TOK_COMMA || kinds[p + 7u] == WF_TOK_RBRACE))
-            {
-                sp_tok = p + 5u;
-                np = p + 7u;
-            }
-        }
-    }
+    uint32_t sp_tok;
+    const uint32_t np = wf_init_pointer_expr(eng, kinds, datas, p, limit, &sp_tok);
     if (np != 0u)
     {
         const uint32_t sd = datas[sp_tok];
@@ -25025,12 +24976,11 @@ static inline bool wf_try_match_narrow_str_ptr(
         if (BUSTER_LIKELY(pc != 'L' && pc != 'U' && pc != 'u' && pc != '8'))
         {
             const __m512i v = _mm512_loadu_si512((const void*)(eng->src + sd + 1u));
-            const uint64_t qm = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('"'));
-            const uint64_t bm = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
-            if (BUSTER_LIKELY(qm != 0u && (bm == 0u || (qm & (0u - qm)) < (bm & (0u - bm)))))
+            const uint32_t bytes = wf_init_raw_string(v);
+            if (BUSTER_LIKELY(bytes < 64u))
             {
                 *out_vec = v;
-                *out_slen = (uint32_t)__builtin_ctzll(qm);
+                *out_slen = bytes;
                 *out_next = np;
                 matched = true;
             }
@@ -25841,6 +25791,16 @@ static uint32_t wf_init_global_step_cold(
             // The bursts below write without looking for elements that wait for their labels, or for earlier values.
             const bool burst_ok = !wf_label_data_ahead(eng, (uint32_t)fr->base_off + fr->idx * fr->stride) &&
                                   (BUSTER_LIKELY(fr->seen_hi == 0u) || fr->idx * fr->stride >= fr->seen_hi);
+            if (burst_ok && fr->rep == 0u && fr->seen_hi == 0u && p + 3u < stop_at &&
+                wf_table_may_have_strings(fr, kinds + p))
+            {
+                const uint32_t next = wf_table_strings(eng, fr, data_off, root_unbounded, &written, p, stop_at);
+                if (next != p)
+                {
+                    p = next;
+                    continue;
+                }
+            }
             if (burst_ok && kinds[p] == WF_TOK_INT && p + 1u < stop_at && kinds[p + 1u] == WF_TOK_COMMA)
             {
                 const uint32_t np = wf_init_flat_int_array_avx512(eng, fr, data_off, root_unbounded, &written, p, stop_at);
