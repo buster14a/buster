@@ -16599,13 +16599,15 @@ static WfVal wf_expr_sc_reduce_io_cold(WfEngine* eng)
             const uint32_t flbl = eng->expr_cond_false_lbl;
             if (sc == 1u)
             {
+                // Eight micro-ops at a time, as few conditions have more behind their first jump. Those from mop_count on are nobody's yet.
                 const uint32_t mc = eng->mop_count;
-                for (uint32_t k = (uint32_t)(saved >> 32) & 0xffffu; k < mc; k += 1u)
+                const __m512i jump = _mm512_set1_epi64((int64_t)(((uint64_t)lbl_sc << 32) | WF_MOP_JCC_REL32));
+                const __m512i to = _mm512_set1_epi64((int64_t)((uint64_t)flbl << 32));
+                for (uint32_t k = (uint32_t)(saved >> 32) & 0xffffu; k < mc; k += 8u)
                 {
-                    if ((eng->mops[k] & 0x3fu) == WF_MOP_JCC_REL32 && (uint32_t)(eng->mops[k] >> 32) == lbl_sc)
-                    {
-                        eng->mops[k] = (eng->mops[k] & UINT64_C(0xffffffff)) | ((uint64_t)flbl << 32);
-                    }
+                    const __m512i mops = _mm512_loadu_si512((const void*)(eng->mops + k));
+                    const __mmask8 found = _mm512_cmpeq_epi64_mask(_mm512_and_si512(mops, _mm512_set1_epi64((int64_t)UINT64_C(0xffffffff0000003f))), jump);
+                    _mm512_storeu_si512((void*)(eng->mops + k), _mm512_mask_mov_epi32(mops, (__mmask16)(_pdep_u32(found, 0x5555u) << 1), to));
                 }
             }
             if (vtop_cc == 0u && wf_val_is_imm(vtop))
