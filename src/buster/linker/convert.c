@@ -5608,6 +5608,61 @@ static __attribute__((noinline)) void foreign_link_script_names(ForeignLink* out
 
 #include <buster/linker/convert_lanes.c>
 
+// Match a linker-script-defined symbol name against --version-script options directly (used for script-only
+// symbols created after conversion, independent of the conversion-time version-script cache).
+static void foreign_link_script_weigh_options(const String8* patterns, uint32_t count, bool global, uint32_t node, const uint8_t* name, uint32_t length,
+                                              bool* matched, bool* out_global, uint32_t* out_node, uint32_t* best)
+{
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        if (foreign_link_pattern_match(name, length, &patterns[i]))
+        {
+            const String8 pattern = patterns[i];
+            uint32_t specificity = 2;
+            for (uint64_t at = 0; at < pattern.length; at += 1)
+            {
+                const char byte = pattern.pointer[at];
+                const bool escaped = byte == '[' && at + 2 < pattern.length && pattern.pointer[at + 2] == ']' &&
+                                     (pattern.pointer[at + 1] == '*' || pattern.pointer[at + 1] == '?' || pattern.pointer[at + 1] == '[');
+                specificity = !escaped && (byte == '*' || byte == '?' || byte == '[') ? 1 : specificity;
+                at += escaped ? 2 : 0;
+            }
+            specificity = pattern.length == 1 && pattern.pointer[0] == '*' ? 0 : specificity;
+            const uint32_t rank = specificity == 2 ? 5 : specificity == 1 ? (global ? 4 : 3) : 1;
+            const bool beside = rank == 1 && !global && *out_global && *out_node == node;
+            if (rank > *best || (rank == *best && rank != 5 && !beside))
+            {
+                *best = rank;
+                *matched = true;
+                *out_global = global;
+                *out_node = node;
+            }
+        }
+    }
+}
+
+static bool foreign_link_script_decide_options(const ForeignLinkOptions* options, const uint8_t* name, uint32_t length, bool* out_global, uint32_t* out_node)
+{
+    bool matched = false;
+    *out_global = false;
+    *out_node = UINT32_MAX;
+    uint32_t best = 0;
+    for (uint32_t node = 0; node < options->version_node_count; node += 1)
+    {
+        const ForeignVersionNode* version_node = &options->version_nodes[node];
+        foreign_link_script_weigh_options(version_node->globals, version_node->global_count, true, node, name, length, &matched, out_global, out_node, &best);
+        foreign_link_script_weigh_options(version_node->locals, version_node->local_count, false, node, name, length, &matched, out_global, out_node, &best);
+    }
+    if (best == 0)
+    {
+        foreign_link_script_weigh_options(options->version_globals, options->version_global_count, true, UINT32_MAX, name, length, &matched, out_global, out_node,
+                                          &best);
+        foreign_link_script_weigh_options(options->version_locals, options->version_local_count, false, UINT32_MAX, name, length, &matched, out_global, out_node,
+                                          &best);
+    }
+    return matched;
+}
+
 // One conversion. With *orphans it prunes the frames that hold an orphan too; without, it fails and sets *orphans when
 // it finds one, for the caller to convert again.
 static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Foreign* foreign, Arena* arena, Arena* name_arena, RuntimeKind kind, String8 interpreter, bool defer_undefined,
@@ -5876,30 +5931,129 @@ static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Fore
         }
         // Script-only assignment names (in no input): absolute placeholders the layout values, as GNU ld emits
         // every script-defined name in the output symbol table. PROVIDED names unreferenced stay absent, as
-        // GNU ld leaves an unreferenced PROVIDE undefined and unevaluated.
+        // GNU ld leaves an unreferenced PROVIDE undefined and unevaluated. Deduplicate and check existing
+        // atom-less symbols in one O(script_names + symbols) pass via a small hash table in scratch.
         const uint32_t script_names = output->script->defined_count;
-        for (uint32_t i = 0; i < script_names; i += 1)
+        Scratch script_scratch = scratch_begin(arena);
+        SymbolId* const script_added = kind == RUNTIME_KIND_SHARED && !options.relink && script_names != 0
+                                           ? BUSTER_ARENA_PUSH_ARRAY(script_scratch.arena, SymbolId, script_names)
+                                           : 0;
+        uint32_t script_added_count = 0;
+        if (kind == RUNTIME_KIND_SHARED && !options.relink && script_names != 0 && script_added == 0)
         {
-            const String8 name = output->script->defined[i];
-            bool seen = false;
-            for (uint32_t prev = 0; !seen && prev < i; prev += 1)
+            build.result.error = FOREIGN_LINK_ERROR_MEMORY;
+        }
+        if (build.result.error == FOREIGN_LINK_ERROR_NONE && script_names != 0)
+        {
+            uint64_t table_cap = 16;
+            while (table_cap < (uint64_t)script_names * 2 && table_cap < (1ull << 30))
             {
-                const String8 prior = output->script->defined[prev];
-                seen = prior.length == name.length && (name.length == 0 || memcmp(prior.pointer, name.pointer, name.length) == 0);
+                table_cap *= 2;
             }
-            if (!seen && foreign_link_name_id(foreign, name) == 0)
+            typedef struct ForeignScriptUnique ForeignScriptUnique;
+            struct ForeignScriptUnique
             {
-                const NameId named = link_add_name_hashed(&output->link, (const uint8_t*)name.pointer, (uint32_t)name.length,
-                                                          link_hash((const uint8_t*)name.pointer, name.length));
-                if (named != 0)
+                String8 name;
+                uint64_t hash;
+                bool exists;
+            };
+            ForeignScriptUnique* const unique = BUSTER_ARENA_PUSH_ARRAY(script_scratch.arena, ForeignScriptUnique, script_names);
+            uint32_t* const slots = BUSTER_ARENA_PUSH_ARRAY(script_scratch.arena, uint32_t, table_cap);
+            if (unique == 0 || slots == 0)
+            {
+                build.result.error = FOREIGN_LINK_ERROR_MEMORY;
+            }
+            else
+            {
+                memset(slots, 0, table_cap * sizeof(uint32_t));
+                const uint64_t mask = table_cap - 1;
+                uint32_t unique_count = 0;
+                for (uint32_t i = 0; i < script_names; i += 1)
                 {
-                    (void)link_add_symbol(&output->link, named, 0, 0, 0, BUSTER_LINK_SYMBOL_GLOBAL, BUSTER_LINK_SOURCE_ABSOLUTE);
+                    const String8 name = output->script->defined[i];
+                    if (name.length == 0 || foreign_link_name_id(foreign, name) != 0)
+                    {
+                        continue;
+                    }
+                    const uint64_t hash = link_hash((const uint8_t*)name.pointer, name.length);
+                    uint64_t slot = hash & mask;
+                    bool dup = false;
+                    while (slots[slot] != 0)
+                    {
+                        const uint32_t idx = slots[slot] - 1;
+                        if (unique[idx].hash == hash && unique[idx].name.length == name.length &&
+                            memcmp(unique[idx].name.pointer, name.pointer, name.length) == 0)
+                        {
+                            dup = true;
+                            break;
+                        }
+                        slot = (slot + 1) & mask;
+                    }
+                    if (!dup)
+                    {
+                        unique[unique_count].name = name;
+                        unique[unique_count].hash = hash;
+                        unique[unique_count].exists = false;
+                        slots[slot] = unique_count + 1;
+                        unique_count += 1;
+                    }
+                }
+                if (unique_count != 0)
+                {
+                    for (SymbolId s = 1; s < output->link.symbols.count; s += 1)
+                    {
+                        if (output->link.symbols.atom[s] != 0 ||
+                            (output->link.symbols.flags[s] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL)
+                        {
+                            continue;
+                        }
+                        const NameId sym_name = output->link.symbols.name[s];
+                        if (sym_name == 0)
+                        {
+                            continue;
+                        }
+                        const uint64_t hash = output->link.names.hash[sym_name];
+                        const uint32_t len = output->link.names.length[sym_name];
+                        const uint8_t* const bytes = output->link.names.bytes[sym_name];
+                        uint64_t slot = hash & mask;
+                        while (slots[slot] != 0)
+                        {
+                            const uint32_t idx = slots[slot] - 1;
+                            if (unique[idx].hash == hash && unique[idx].name.length == len &&
+                                memcmp(unique[idx].name.pointer, bytes, len) == 0)
+                            {
+                                unique[idx].exists = true;
+                                break;
+                            }
+                            slot = (slot + 1) & mask;
+                        }
+                    }
+                    for (uint32_t u = 0; build.result.error == FOREIGN_LINK_ERROR_NONE && u < unique_count; u += 1)
+                    {
+                        if (unique[u].exists)
+                        {
+                            continue;
+                        }
+                        const NameId named = link_add_name_hashed(&output->link, (const uint8_t*)unique[u].name.pointer,
+                                                                  (uint32_t)unique[u].name.length, unique[u].hash);
+                        const SymbolId added = named != 0 ? link_add_symbol(&output->link, named, 0, 0, 0, BUSTER_LINK_SYMBOL_GLOBAL,
+                                                                            BUSTER_LINK_SOURCE_ABSOLUTE)
+                                                          : 0;
+                        if (added == 0)
+                        {
+                            build.result.error = FOREIGN_LINK_ERROR_LINK;
+                        }
+                        else if (script_added != 0)
+                        {
+                            script_added[script_added_count++] = added;
+                        }
+                    }
                 }
             }
         }
         // HIDDEN and PROVIDE_HIDDEN names (#5053) take hidden visibility on their symbols: local binding with it,
         // as GNU ld writes hidden symbols among the locals.
-        for (uint32_t i = 0; i < output->script->hidden_count; i += 1)
+        for (uint32_t i = 0; build.result.error == FOREIGN_LINK_ERROR_NONE && i < output->script->hidden_count; i += 1)
         {
             const String8 name = output->script->hidden[i];
             for (SymbolId s = 1; s < output->link.symbols.count; s += 1)
@@ -5914,6 +6068,106 @@ static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Fore
                 }
             }
         }
+        // In -shared -T (#6947), script-defined global symbols are exported into .dynsym unless hidden by
+        // HIDDEN/PROVIDE_HIDDEN or localized by a version script, and any previously collected export that
+        // HIDDEN/PROVIDE_HIDDEN localized leaves .dynsym.
+        const bool version_scripted = options.version_global_count != 0 || options.version_local_count != 0 || options.version_node_count != 0;
+        if (build.result.error == FOREIGN_LINK_ERROR_NONE && kind == RUNTIME_KIND_SHARED && !options.relink)
+        {
+            uint32_t kept_script = 0;
+            for (uint32_t i = 0; i < script_added_count; i += 1)
+            {
+                const SymbolId sym = script_added[i];
+                const uint8_t flags = output->link.symbols.flags[sym];
+                const bool visible = (flags & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL &&
+                                     (flags & BUSTER_LINK_SYMBOL_VISIBILITY) != BUSTER_LINK_SYMBOL_HIDDEN;
+                if (!visible)
+                {
+                    continue;
+                }
+                if (version_scripted)
+                {
+                    const NameId named = output->link.symbols.name[sym];
+                    const uint8_t* const bytes = output->link.names.bytes[named];
+                    const uint32_t length = output->link.names.length[named];
+                    bool is_global = false;
+                    uint32_t node = UINT32_MAX;
+                    const bool matched = foreign_link_script_decide_options(&options, bytes, length, &is_global, &node);
+                    if (matched && !is_global)
+                    {
+                        output->link.symbols.flags[sym] =
+                            (uint8_t)((flags & ~(BUSTER_LINK_SYMBOL_VISIBILITY | BUSTER_LINK_SYMBOL_BINDING)) | BUSTER_LINK_SYMBOL_LOCAL |
+                                      BUSTER_LINK_SYMBOL_HIDDEN);
+                        continue;
+                    }
+                    if (matched && is_global && node != UINT32_MAX)
+                    {
+                        output->link.symbols.version[sym] = (uint16_t)(node + 2);
+                    }
+                }
+                script_added[kept_script++] = sym;
+            }
+            uint32_t kept_existing = 0;
+            for (uint32_t e = 0; e < output->dynamic.export_count; e += 1)
+            {
+                const SymbolId sym = output->dynamic.exports[e];
+                const uint8_t flags = output->link.symbols.flags[sym];
+                const bool visible = (flags & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL &&
+                                     (flags & BUSTER_LINK_SYMBOL_VISIBILITY) != BUSTER_LINK_SYMBOL_HIDDEN;
+                if (visible)
+                {
+                    kept_existing += 1;
+                }
+            }
+            if (kept_script != 0 || kept_existing != output->dynamic.export_count)
+            {
+                const uint32_t total_exports = kept_existing + kept_script;
+                SymbolId* const new_exports = total_exports != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, total_exports) : 0;
+                uint16_t* const new_versions = output->dynamic.version_defs != 0 && total_exports != 0
+                                                   ? BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t, total_exports)
+                                                   : 0;
+                if ((total_exports != 0 && new_exports == 0) || (output->dynamic.version_defs != 0 && total_exports != 0 && new_versions == 0))
+                {
+                    build.result.error = FOREIGN_LINK_ERROR_MEMORY;
+                }
+                else
+                {
+                    uint32_t out_at = 0;
+                    for (uint32_t e = 0; e < output->dynamic.export_count; e += 1)
+                    {
+                        const SymbolId sym = output->dynamic.exports[e];
+                        const uint8_t flags = output->link.symbols.flags[sym];
+                        const bool visible = (flags & BUSTER_LINK_SYMBOL_BINDING) != BUSTER_LINK_SYMBOL_LOCAL &&
+                                             (flags & BUSTER_LINK_SYMBOL_VISIBILITY) != BUSTER_LINK_SYMBOL_HIDDEN;
+                        if (visible)
+                        {
+                            new_exports[out_at] = sym;
+                            if (new_versions != 0)
+                            {
+                                new_versions[out_at] = output->dynamic.export_versions != 0 ? output->dynamic.export_versions[e]
+                                                                                            : output->link.symbols.version[sym];
+                            }
+                            out_at += 1;
+                        }
+                    }
+                    for (uint32_t i = 0; i < kept_script; i += 1)
+                    {
+                        const SymbolId sym = script_added[i];
+                        new_exports[out_at] = sym;
+                        if (new_versions != 0)
+                        {
+                            new_versions[out_at] = output->link.symbols.version[sym];
+                        }
+                        out_at += 1;
+                    }
+                    output->dynamic.exports = new_exports;
+                    output->dynamic.export_count = out_at;
+                    output->dynamic.export_versions = new_versions;
+                    foreign_link_version_mark_weak(output);
+                }
+            }
+        }
+        scratch_end(script_scratch);
     }
     uint64_t previous = build.start;
     for (uint32_t phase = 0; phase < FOREIGN_LINK_PHASES; phase += 1)
