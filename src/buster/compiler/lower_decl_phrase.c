@@ -597,8 +597,8 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_room(const WfEngine*
     return protos < lists ? protos : lists;
 }
 
-// The number of a function's parameter tokens from ps on, up to its `)`. 32 or more if there are too many to keep, if a
-// string or a brace is among them, which wf_materialize_fn_proto_cold cannot read, or if two of them may have one name.
+// The number of a function's parameter tokens from ps on, up to its `)`. 32 or more if there are too many to keep, or a
+// string or a brace among them, which wf_materialize_fn_proto_cold cannot read.
 static inline __attribute__((always_inline)) uint32_t wf_fs_param_tokens(const WfTile* tile, const uint8_t* kinds, uint32_t ps)
 {
     const __m256i params = _mm256_loadu_si256((const __m256i*)(const void*)(kinds + ps));
@@ -607,9 +607,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_param_tokens(const W
     const uint32_t np = (uint32_t)_tzcnt_u32((uint32_t)_mm256_mask_cmpeq_epi8_mask(close, depths, _mm256_setzero_si256()));
     const uint32_t odd = (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_LBRACE)) |
                          (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_STR));
-    // A list that may have one name twice has to be read for it.
-    const bool repeats = wf_proto_names_repeat(kinds + ps, tile->data + ps, np);
-    return _bzhi_u32(odd, np) == 0u && !repeats ? np : 64u;
+    return _bzhi_u32(odd, np) == 0u ? np : 64u;
 }
 
 // Binds id, whose phrase f ends at q, to an `extern` object of f's type or an array of it. Returns the token after the

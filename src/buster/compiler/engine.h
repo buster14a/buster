@@ -3935,6 +3935,7 @@ struct WfEngine
     uint16_t* arr_ht;
     uint16_t* arr_ht_slots; // by an array's number: its place in arr_ht, and BUSTER_WF_ARRAY_NONE
     uint32_t lazy_proto_count;
+    uint32_t protos_checked; // up to this one of lazy_protos, wf_check_stored_protos has looked for names that a list has twice
     uint32_t lazy_tok_used;
     uint32_t lazy_tok_cap;
     uint32_t lazy_tile_used;

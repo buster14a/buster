@@ -38101,10 +38101,6 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                         const uint32_t np = wf_try_defer_inline_lazy_cold(eng, name_id, base_ty, ps, plen, rp + 1u, peek, has_trailing_meta, fn_linkage_bits, c99_inline_only, again);
                                         if (np != 0u)
                                         {
-                                            if (BUSTER_UNLIKELY(wf_proto_names_repeat(kinds + ps, datas + ps, plen)))
-                                            {
-                                                wf_materialize_fn_proto_cold(eng, name_id);
-                                            }
                                             eng->fn_defined_again = eng->fn_defined_again || fn_prev_is_fn;
                                             p = np;
                                             continue;
@@ -38209,10 +38205,6 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                                     eng->lazy_protos[pidx] = (WfLazyProto){ .tok_off = off, .tok_len = plen, .ret_type = base_ty, .name_id = name_id };
                                                     wf_set_fn_proto_idx(eng, name_id, (uint16_t)pidx);
                                                     wf_set_bind_inline(eng, name_id, wf_bind_func(base_ty, 0u, true, 0u) | keep_hi);
-                                                    if (BUSTER_UNLIKELY(wf_proto_names_repeat(kinds + ps, datas + ps, plen)))
-                                                    {
-                                                        wf_materialize_fn_proto_cold(eng, name_id);
-                                                    }
                                                     deferred_ok = true;
                                                 }
                                             }
@@ -38651,6 +38643,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 wf_flush_and_patch_tile(eng);
             }
             eng->decl_keep_fn = false;
+            wf_check_stored_protos(eng);
             eng->in_tile_lazy = false;
 
             wf_perf_pop(eng, prev_stg);

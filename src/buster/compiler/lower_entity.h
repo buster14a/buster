@@ -123,6 +123,7 @@ static inline __attribute__((always_inline)) void wf_check_param_names(WfEngine*
     }
 }
 
+BUSTER_WF_WARM_FE static void wf_check_stored_protos(WfEngine* eng);
 static bool wf_proto_names_repeat_warm(const uint8_t* kinds, const uint32_t* datas, uint32_t count);
 
 // Whether two parameters of a prototype that would stay unread may have one name, by the count tokens of its list: true for more than 32.

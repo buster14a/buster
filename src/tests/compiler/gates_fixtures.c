@@ -1883,6 +1883,12 @@ static const WfFxUnit wf_fx_diagnostics[] = {
     { "again_param_types_ok", NULL, "typedef int A, B, C, D, E, F, G, H, I, J;\nint f(A a, B b, C c, D d, E e, F g, G h, H i, I j, J k);" },
     { "again_param_unused", "'a' is the name of two parameters", "static inline int f(int a, const int a) { return 0; }" },
     { "again_param_pointer", "'a' is the name of two parameters", "int f(int a, void (*a)(int b));" },
+    { "again_param_behind", "'a' is the name of two parameters", "int f(int a, int b);\nint f(int a, int a);" },
+    { "again_param_behind_types", "'a' is the name of two parameters", "int f(int, int);\nint f(int a, int a);" },
+    { "again_param_behind_inline", "'a' is the name of two parameters", "static int f(int, int);\nstatic inline int f(int a, int a) { return 0; }" },
+    { "again_param_before", "'a' is the name of two parameters", "int f(int a, int a);\nint f(int a, int b) { return a - b; }" },
+    { "again_param_before_a_use", "'a' is the name of two parameters", "int f(int a, int a);\nint g(void) { return f(1, 2); }" },
+    { "again_param_types_ok", NULL, "typedef int T;\nint f(T, T a, const T, T b, int (*c)(T a, T b), char (*d)[sizeof(a)]);\nint f(T b, T a, T, const T, int (*)(T, T), char (*a1)[4]);\nint f(T a, T b, T c, T d, int (*e)(T, T), char (*g)[4]) { return a + b + c + d + e(1, 2) + (int)sizeof *g; }" },
     { "again_param_list", "'a' is the name of two parameters", "int f(a, a) int a; { return 0; }" },
 };
 

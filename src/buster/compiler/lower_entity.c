@@ -768,6 +768,14 @@ static WfFnAgain wf_declare_fn_by_types_cold(WfEngine* eng, uint32_t id, uint32_
     return again;
 }
 
+// The same for a declaration that is like the one before. Nothing reads its list, so it is read if two parameters may have one name.
+BUSTER_WF_PRESERVE_COLD
+static WfFnAgain wf_declare_fn_alike_cold(WfEngine* eng, uint32_t id, uint32_t result, uint32_t p, uint32_t flags, uint32_t count)
+{
+    const bool repeats = wf_proto_names_repeat(eng->tile->kind + p + 1u, eng->tile->data + p + 1u, count);
+    return repeats ? wf_declare_fn_by_types_cold(eng, id, result, p, flags) : WF_FN_SAME;
+}
+
 // Declares id, whose name has a meaning already, as a function with this result, whose `(` is at token p of the tile. flags are
 // wf_lower_tile's. Most of these are definitions behind their prototypes, spelled alike, which this is written for.
 BUSTER_WF_WARM_FE
@@ -799,6 +807,10 @@ static WfFnAgain wf_declare_fn_by_tokens(WfEngine* eng, uint32_t id, uint32_t re
         const bool same = alike == WF_ALIKE_TAGS ? !wf_params_declare_tag(eng, eng->tile->kind + list, eng->tile->data + list, count)
                                                  : (waits | differs) == 0u && count == 1u && eng->tile->kind[list] == WF_TOK_KW_VOID && wf_bind_fn_takes_none(known);
         again = same ? WF_FN_SAME : wf_declare_fn_by_types_cold(eng, id, result, p, flags);
+    }
+    if (BUSTER_UNLIKELY(eng->tile->kind[list + count + 1u] != WF_TOK_LBRACE || (flags & 4u) != 0u) && again == WF_FN_SAME && count > 3u)
+    {
+        again = wf_declare_fn_alike_cold(eng, id, result, p, flags, count);
     }
     return again;
 }
@@ -1037,6 +1049,45 @@ static bool wf_proto_names_repeat_warm(const uint8_t* kinds, const uint32_t* dat
     const uint32_t first = (starts + quals) & ~quals;
     const uint32_t ends = ((commas | closes) >> 1) | (UINT32_C(1) << ((count - 1u) & 31u));
     return wf_names_repeated(wf_pack_values(datas, idents & ends & ~first & ~(tags << 1)), 16u) != 0u;
+}
+
+// Reads the parameters of the prototype WAITS of eng->lazy_protos, whose name can have been declared again since it was stored.
+BUSTER_WF_PRESERVE_COLD
+static void wf_read_stored_proto_cold(WfEngine* eng, uint32_t waits)
+{
+    const uint32_t id = eng->lazy_protos[waits].name_id;
+    const uint16_t later = eng->fn_proto_idx[id];
+    const WfBind bind = eng->binds[id];
+    const WfTypeCode code = wf_ident_code(eng, id);
+    wf_set_fn_proto_idx(eng, id, (uint16_t)waits);
+    wf_materialize_fn_proto_cold(eng, id);
+    if (later != waits)
+    {
+        wf_set_bind(eng, id, bind);
+        wf_set_ty_extra(eng, id, code);
+        wf_set_fn_proto_idx(eng, id, later);
+    }
+}
+
+// Reads those of the prototypes stored since the last call whose lists may have one name twice, which refuses them (C17 6.7p3). Once a tile:
+// the readers that store them are the hottest that a file's declarations have.
+BUSTER_WF_WARM_FE
+static void wf_check_stored_protos(WfEngine* eng)
+{
+    const uint32_t count = eng->lazy_proto_count;
+    for (uint32_t i = eng->protos_checked + 1u; i <= count; i += 1u)
+    {
+        const WfLazyProto proto = eng->lazy_protos[i];
+        const bool in_tile = (proto.tok_off & BUSTER_WF_LAZY_IN_TILE_BIT) != 0u;
+        const uint32_t off = proto.tok_off & ~BUSTER_WF_LAZY_IN_TILE_BIT;
+        const uint8_t* const kinds = in_tile ? eng->main_tile->kind_buf0 + off : eng->lazy_tok_k + off;
+        const uint32_t* const datas = in_tile ? eng->main_tile->base_data + off : eng->lazy_tok_d + off;
+        if (BUSTER_UNLIKELY(wf_proto_names_repeat(kinds, datas, proto.tok_len)))
+        {
+            wf_read_stored_proto_cold(eng, i);
+        }
+    }
+    eng->protos_checked = count;
 }
 
 // Refuses the first of the count parameters with these identifier words that has the name of one before it (C17 6.7p3).
