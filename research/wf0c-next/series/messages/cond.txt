@@ -29,7 +29,7 @@ cycles, 1.6% off musl's and 0.9% off shell.c's. The first form, for names and
 integers alone, was worth 1.0075 in a tuning run on the 9700X (shell.c 1.021,
 musl with a process a file 1.029).
 
-220,000 random conditions gave main's results but for the `!` that an earlier
-commit put right. Fixture: values/condition_groups.c, with operators of every
-level, groups, characters, queries behind a macro, and lines of more than 512
-bytes.
+220,000 random conditions gave main's results with the first walk alone, and
+6,000 with both, but for the `!` that an earlier commit put right. Fixture:
+values/condition_groups.c, with operators of every level, groups, characters,
+queries behind a macro, and lines of more than 512 bytes.
