@@ -2863,6 +2863,7 @@ static inline uint32_t wf_ov_cand_count(const WfEngine* eng);
 BUSTER_WF_COLD static bool wf_ov_is_unavailable_cold(const WfEngine* eng, uint32_t id);
 BUSTER_WF_COLD static void wf_note_unavailable_cold(WfEngine* eng, uint32_t id);
 BUSTER_WF_COLD static uint32_t wf_ov_resolve_direct_call_cold(WfEngine* eng, uint32_t base_id, uint32_t lparen, uint32_t limit);
+BUSTER_WF_COLD static bool wf_ov_call_is_picked_cold(const WfEngine* eng, uint32_t lparen);
 BUSTER_WF_COLD static uint32_t wf_ov_resolve_addr_ex_cold(WfEngine* eng, uint32_t base_id, WfType target_ty, bool is_cast);
 BUSTER_WF_COLD static uint32_t wf_ov_resolve_addr_cold(WfEngine* eng, uint32_t base_id, WfType target_ty);
 BUSTER_WF_COLD static uint32_t wf_ov_paren_call_lparen_cold(const WfEngine* eng, uint32_t tok_i, uint32_t limit);
@@ -21217,8 +21218,10 @@ static bool wf_type_call_open_cold(WfEngine* eng, WfTypeFrame* frames, uint32_t 
         callee.sig = &eng->fn_sigs[sig];
         callee.count = callee.sig->nparams;
     }
-    // Calls that lie deep in one another aren't typed inside, which only their checks need.
-    const bool opens = args != 0u && callee.count != 0u && top + 1u < BUSTER_WF_TYPE_FRAMES / 2u && !eng->failed;
+    // Calls that lie deep in one another aren't typed inside, which only their checks need, and neither are those of an overloaded function, whose
+    // arguments picked it.
+    const bool picked = BUSTER_UNLIKELY(eng->has_overloads) && wf_ov_call_is_picked_cold(eng, first - 1u);
+    const bool opens = args != 0u && callee.count != 0u && top + 1u < BUSTER_WF_TYPE_FRAMES / 2u && !eng->failed && !picked;
     if (opens)
     {
         frames[top + 1u] = (WfTypeFrame){

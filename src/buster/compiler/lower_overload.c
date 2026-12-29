@@ -81,6 +81,8 @@ struct WfOverloadTable
     uint32_t anon_sid_count;
     uint32_t call_cache_gen;
     WfOvCallCacheEntry call_cache[BUSTER_WF_OV_CACHE_SIZE];
+    const uint8_t* picked_kinds; // the last call that has a function: its tokens,
+    uint32_t picked_lparen;      // and its `(` (wf_ov_call_is_picked)
 };
 
 typedef struct WfOvMangleBuf WfOvMangleBuf;
@@ -1314,6 +1316,15 @@ static bool wf_ov_arg_is_zero_ice_cold(WfEngine* eng, uint32_t as, uint32_t ae)
     return is_zero;
 }
 
+// Whether the call whose `(` is at LPAREN is the last one that was resolved. Then its arguments have been typed and convert to the parameters of the
+// function that was picked, and nobody types them once more: that would double the work with each call around it.
+BUSTER_WF_COLD
+static bool wf_ov_call_is_picked_cold(const WfEngine* eng, uint32_t lparen)
+{
+    const WfOverloadTable* const t = eng->overloads;
+    return t != NULL && t->picked_lparen == lparen && t->picked_kinds == eng->tile->kind && !eng->failed;
+}
+
 // Resolve a call `base_id(...)` whose `(` is at lparen inside eng->tile up to limit.
 BUSTER_WF_COLD
 static uint32_t wf_ov_resolve_direct_call_cold(WfEngine* eng, uint32_t base_id, uint32_t lparen, uint32_t limit)
@@ -1393,6 +1404,8 @@ static uint32_t wf_ov_resolve_direct_call_cold(WfEngine* eng, uint32_t base_id, 
                 }
             }
         }
+        t->picked_kinds = winner != 0u ? tile->kind : NULL;
+        t->picked_lparen = lparen;
     }
     return winner;
 }
