@@ -508,9 +508,10 @@ static bool wf_static_front_map_spill_cold(WfEngine* eng, uint64_t tail)
             eng->src_arena_cap = ((uint64_t)(4u + hole_mb) << 20) + spill_len;
             eng->src_map_limit = (uint32_t)eng->src_arena_cap;
             eng->vfs_hole_start = (uint32_t)BUSTER_WF_HUGE_PAGE;
-            eng->vfs_hole_end = (uint32_t)((2u + hole_mb) << 20);
+            // Nothing is mapped in front of the reservation, and readers of a token look at the bytes before it: a header can start with a string literal.
+            eng->vfs_hole_end = (uint32_t)((2u + hole_mb) << 20) + BUSTER_WF_SRC_PAD;
             eng->vfs_populate = true;
-            eng->vfs_populated = eng->vfs_hole_end;
+            eng->vfs_populated = (uint32_t)((2u + hole_mb) << 20);
             mapped = true;
         }
         else if (sp != MAP_FAILED)
