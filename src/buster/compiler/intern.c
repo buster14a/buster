@@ -3549,7 +3549,9 @@ static inline __attribute__((always_inline)) void wf_intern_short_misses(WfEngin
     WfTileWork* const restrict work = tile->work;
     uint32_t* const restrict datas = tile->data + seg_base;
     uint8_t* const restrict kinds = tile->kind + seg_base;
-    uint64_t* const restrict keys = (uint64_t*)work->intern_m_key;
+    const uint16_t* const restrict list = wf_queue(eng, work, WF_QUEUE_SHORT);
+    const uint8_t* const restrict lens = wf_queue_lens(eng, work, false);
+    uint64_t* const restrict keys = work->group;
     uint64_t* const restrict hashes = keys + 8u;
     uint64_t* const restrict filters = keys + 16u;
     uint64_t* const restrict rows = keys + 24u;
@@ -3563,7 +3565,7 @@ static inline __attribute__((always_inline)) void wf_intern_short_misses(WfEngin
         const uint64_t q = j & 7u;
         if (q == 0u)
         {
-            const __m512i hash = wf_short_keys(eng->src, datas, work->intern_id8_idxs + j, work->intern_id8_lens + j, keys);
+            const __m512i hash = wf_short_keys(eng->src, datas, list + j, lens + j, keys);
             _mm512_store_si512((void*)hashes, hash);
             if (waits)
             {
@@ -3571,7 +3573,7 @@ static inline __attribute__((always_inline)) void wf_intern_short_misses(WfEngin
                 _mm512_store_si512((void*)rows, wf_baked_short_places(_mm512_load_si512((const void*)keys)));
             }
         }
-        const uint32_t idx = work->intern_id8_idxs[j];
+        const uint32_t idx = list[j];
         const uint32_t src_off = datas[idx];
         const uint64_t place_bits = hashes[q] >> shift;
         WfT1Set8* const set = (WfT1Set8*)(sets + (place_bits & ~UINT64_C(63)));
@@ -3601,7 +3603,7 @@ static inline __attribute__((always_inline)) void wf_intern_short_misses(WfEngin
         {
             const uint64_t k = keys[q];
             const uint64_t old = wf_loaded(set->dk[place & 3u]);
-            uint64_t fresh = wf_new_idents_put(&to, _mm256_zextsi128_si256(_mm_cvtsi64_si128((long long)k)), work->intern_id8_lens[j], src_off, is_new & (baked == 0u), in_src);
+            uint64_t fresh = wf_new_idents_put(&to, _mm256_zextsi128_si256(_mm_cvtsi64_si128((long long)k)), lens[j], src_off, is_new & (baked == 0u), in_src);
             if (waits)
             {
                 known += is_new & (baked != 0u);
@@ -3659,7 +3661,7 @@ static inline __attribute__((always_inline)) void wf_intern_t1s_batch(WfEngine* 
     const uint8_t* const restrict src = eng->src;
     const uint8_t* const restrict sets = (const uint8_t*)eng->t1s_sets;
     const uint64_t* const restrict mac_bits = eng->is_macro_bits;
-    uint64_t* const restrict keys = (uint64_t*)tile->work->intern_m_key;
+    uint64_t* const restrict keys = tile->work->group;
     uint64_t* const restrict places = keys + 8u;
     const __m128i shift = _mm_cvtsi32_si128((int)(58u - eng->t1s_shift)); // the set's number times 64, with bits below it
     const __m512i whole_sets = _mm512_set1_epi64(~63ll);
@@ -3871,9 +3873,12 @@ static inline __attribute__((always_inline)) void wf_intern_medium_misses(WfEngi
     WfTileWork* const restrict work = tile->work;
     uint32_t* const restrict datas = tile->data + seg_base;
     uint8_t* const restrict kinds = tile->kind + seg_base;
-    uint32_t* const restrict hashes = (uint32_t*)(work->intern_m_key + 4);
+    const uint16_t* const restrict list = wf_queue(eng, work, WF_QUEUE_MEDIUM);
+    const uint8_t* const restrict lens = wf_queue_lens(eng, work, true);
+    __m256i* const restrict keys = (__m256i*)work->group;
+    uint64_t* const restrict filters = (uint64_t*)(keys + 4);
+    uint32_t* const restrict hashes = (uint32_t*)(keys + 5);
     uint32_t* const restrict rows = hashes + 4u;
-    uint64_t* const restrict filters = (uint64_t*)(work->intern_m_key + 5);
     const uint64_t gen = (uint64_t)eng->t1_gen << 48;
     const __m512i in_use = _mm512_broadcast_i64x4(_mm256_setr_epi64x(0, 0, 0, (long long)gen));
     const __m512i key_gen = _mm512_broadcast_i64x4(_mm256_setr_epi64x(-1, -1, -1, (long long)UINT64_C(0x7fff000000000000)));
@@ -3887,7 +3892,7 @@ static inline __attribute__((always_inline)) void wf_intern_medium_misses(WfEngi
         const uint64_t q = j & 3u;
         if (q == 0u)
         {
-            const __m128i hash = wf_medium_keys(eng->src, datas, work->intern_id24_idxs + j, work->intern_id24_lens + j, (__m512i*)work->intern_m_key);
+            const __m128i hash = wf_medium_keys(eng->src, datas, list + j, lens + j, (__m512i*)keys);
             _mm_store_si128((__m128i*)hashes, hash);
             if (waits)
             {
@@ -3895,10 +3900,10 @@ static inline __attribute__((always_inline)) void wf_intern_medium_misses(WfEngi
                 _mm_store_si128((__m128i*)rows, wf_baked_medium_places(hash));
             }
         }
-        const uint32_t idx = work->intern_id24_idxs[j];
+        const uint32_t idx = list[j];
         const uint32_t src_off = datas[idx];
         const uint32_t hash = hashes[q];
-        const __m256i key = _mm256_load_si256(work->intern_m_key + q);
+        const __m256i key = _mm256_load_si256(keys + q);
         WfT1Set* const set = sets + (hash & mask);
         // Of each entry four bits: three parts of the name and that it is in use. An entry has the name if they are all set, for which the
         // addition carries the first three into the last, and it is free if the last is not. The first of these bits, 3 or 7, is the place.
@@ -3935,7 +3940,7 @@ static inline __attribute__((always_inline)) void wf_intern_medium_misses(WfEngi
             uint64_t old;
             memcpy(&old, (const uint8_t*)slot + 24u, sizeof(old));
             old = wf_loaded(old);
-            uint64_t fresh = wf_new_idents_put(&to, key, work->intern_id24_lens[j], src_off, is_new & (baked == 0u), in_src);
+            uint64_t fresh = wf_new_idents_put(&to, key, lens[j], src_off, is_new & (baked == 0u), in_src);
             if (waits)
             {
                 known += is_new & (baked != 0u);
@@ -4027,10 +4032,10 @@ static __attribute__((noinline)) void wf_intern_missed(WfEngine* restrict eng, u
     WfTile* const tile = eng->tile;
     const uint8_t* const restrict kinds = tile->kind;
     const uint8_t* const restrict lens = tile->tok_len;
-    uint16_t* const restrict shorts = tile->work->intern_id8_idxs;
-    uint16_t* const restrict mediums = tile->work->intern_id24_idxs;
-    uint8_t* const restrict short_lens = tile->work->intern_id8_lens;
-    uint8_t* const restrict medium_lens = tile->work->intern_id24_lens;
+    uint16_t* const restrict shorts = wf_queue(eng, tile->work, WF_QUEUE_SHORT);
+    uint16_t* const restrict mediums = wf_queue(eng, tile->work, WF_QUEUE_MEDIUM);
+    uint8_t* const restrict short_lens = wf_queue_lens(eng, tile->work, false);
+    uint8_t* const restrict medium_lens = wf_queue_lens(eng, tile->work, true);
     const __m512i iota = _mm512_load_si512((const void*)wf_iota64);
     uint64_t live = UINT64_MAX << (start & 63u);
     uint32_t n8 = 0u;
@@ -4109,7 +4114,7 @@ static inline __attribute__((always_inline)) void wf_intern_t1m_batch(WfEngine* 
     const uint8_t* const restrict src = eng->src;
     const uint8_t* const restrict sets = (const uint8_t*)eng->t1_sets;
     const uint64_t* const restrict mac_bits = eng->is_macro_bits;
-    __m512i* const restrict keys = (__m512i*)tile->work->intern_m_key;
+    __m512i* const restrict keys = (__m512i*)tile->work->group;
     uint32_t* const restrict places = (uint32_t*)(keys + 2);
     const __m128i set_mask = _mm_set1_epi32((int)eng->t1_mask);
     const __m512i gen = _mm512_broadcast_i64x4(_mm256_setr_epi64x(0, 0, 0, (long long)((uint64_t)eng->t1_gen << 48)));
@@ -4341,10 +4346,10 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t seg_base, uint32_t nint1
     const uint8_t* const restrict src = eng->src;
     const uint8_t* const restrict lens = tile->tok_len + seg_base;
     uint32_t* const restrict datas = tile->data + seg_base;
-    const uint16_t* const restrict int1_idxs = tile->work->intern_int1_idxs;
-    const uint16_t* const restrict int2_idxs = tile->work->intern_int2_idxs;
-    const uint16_t* const restrict int3_idxs = tile->work->intern_int3_idxs;
-    const uint16_t* const restrict int4p_idxs = tile->work->intern_int4p_idxs;
+    const uint16_t* const restrict int1_idxs = wf_queue(eng, tile->work, WF_QUEUE_DIGIT);
+    const uint16_t* const restrict int2_idxs = wf_queue(eng, tile->work, WF_QUEUE_INT2);
+    const uint16_t* const restrict int3_idxs = wf_queue(eng, tile->work, WF_QUEUE_INT3);
+    const uint16_t* const restrict int4p_idxs = wf_queue(eng, tile->work, WF_QUEUE_INT4P);
 
     uint32_t k1 = 0u;
 #pragma clang loop vectorize(disable) unroll(disable)
@@ -5104,7 +5109,13 @@ static bool wf_intern_join_floats_cold(WfEngine* eng, uint32_t at, uint32_t coun
 BUSTER_WF_WARM_FE
 static uint32_t wf_intern_sort_rest(WfEngine* eng, uint32_t seg_base, uint32_t count, uint32_t nint1, uint32_t nxlong)
 {
-    WfTileWork* const restrict work = eng->tile->work;
+    WfTileWork* const work = eng->tile->work;
+    const uint16_t* const restrict rest = wf_queue(eng, work, WF_QUEUE_REST);
+    const uint8_t* const restrict rest_class = (const uint8_t*)wf_queue(eng, work, WF_QUEUE_CLASS);
+    uint16_t* const restrict int2 = wf_queue(eng, work, WF_QUEUE_INT2);
+    uint16_t* const restrict int3 = wf_queue(eng, work, WF_QUEUE_INT3);
+    uint16_t* const restrict int4p = wf_queue(eng, work, WF_QUEUE_INT4P);
+    uint16_t* const restrict long_names = wf_queue(eng, work, WF_QUEUE_LONG);
     uint32_t n2 = 0u;
     uint32_t n3 = 0u;
     uint32_t n4 = 0u;
@@ -5112,16 +5123,16 @@ static uint32_t wf_intern_sort_rest(WfEngine* eng, uint32_t seg_base, uint32_t c
     {
         const uint32_t left = count - i;
         const __mmask32 live = _bzhi_u32(UINT32_MAX, left < 32u ? left : 32u);
-        const __m512i idxs = _mm512_loadu_si512((const void*)(work->intern_rest_idxs + i));
-        const __m256i classes = _mm256_loadu_si256((const __m256i*)(work->intern_rest_class + i));
+        const __m512i idxs = _mm512_loadu_si512((const void*)(rest + i));
+        const __m256i classes = _mm256_loadu_si256((const __m256i*)(rest_class + i));
         const __mmask32 two = _mm256_mask_cmpeq_epi8_mask(live, classes, _mm256_set1_epi8(2));
         const __mmask32 three = _mm256_mask_cmpeq_epi8_mask(live, classes, _mm256_set1_epi8(3));
         const __mmask32 more = _mm256_mask_cmpeq_epi8_mask(live, classes, _mm256_set1_epi8((char)BUSTER_WF_REST_LONG_NUMBER));
         const __mmask32 names = _mm256_mask_cmpeq_epi8_mask(live, classes, _mm256_set1_epi8((char)BUSTER_WF_REST_LONG_NAME));
-        _mm512_storeu_si512((void*)(work->intern_int2_idxs + n2), _mm512_maskz_compress_epi16(two, idxs));
-        _mm512_storeu_si512((void*)(work->intern_int3_idxs + n3), _mm512_maskz_compress_epi16(three, idxs));
-        _mm512_storeu_si512((void*)(work->intern_int4p_idxs + n4), _mm512_maskz_compress_epi16(more, idxs));
-        _mm512_storeu_si512((void*)(work->intern_xlong_idxs + nxlong), _mm512_maskz_compress_epi16(names, idxs));
+        _mm512_storeu_si512((void*)(int2 + n2), _mm512_maskz_compress_epi16(two, idxs));
+        _mm512_storeu_si512((void*)(int3 + n3), _mm512_maskz_compress_epi16(three, idxs));
+        _mm512_storeu_si512((void*)(int4p + n4), _mm512_maskz_compress_epi16(more, idxs));
+        _mm512_storeu_si512((void*)(long_names + nxlong), _mm512_maskz_compress_epi16(names, idxs));
         n2 += _mm_popcnt_u32(_cvtmask32_u32(two));
         n3 += _mm_popcnt_u32(_cvtmask32_u32(three));
         n4 += _mm_popcnt_u32(_cvtmask32_u32(more));
@@ -5142,7 +5153,13 @@ BUSTER_WF_HOT_FE
 static uint32_t wf_intern_block_scan(WfEngine* eng, uint32_t seg_base, uint32_t blk_start, uint32_t blk_end, uint32_t count, bool saw_char, bool* saw_float_hole, uint32_t* io_nxlong)
 {
     WfTile* const restrict tile = eng->tile;
-    WfTileWork* const restrict work = tile->work;
+    uint16_t* const restrict queue_short = wf_queue(eng, tile->work, WF_QUEUE_SHORT);
+    uint16_t* const restrict queue_medium = wf_queue(eng, tile->work, WF_QUEUE_MEDIUM);
+    uint16_t* const restrict queue_digit = wf_queue(eng, tile->work, WF_QUEUE_DIGIT);
+    uint16_t* const restrict queue_rest = wf_queue(eng, tile->work, WF_QUEUE_REST);
+    uint8_t* const restrict queue_class = (uint8_t*)wf_queue(eng, tile->work, WF_QUEUE_CLASS);
+    uint8_t* const restrict short_lens = wf_queue_lens(eng, tile->work, false);
+    uint8_t* const restrict medium_lens = wf_queue_lens(eng, tile->work, true);
     uint8_t* const restrict kinds = tile->kind;
     const uint8_t* const restrict lens = tile->tok_len;
     const __m512i v1 = _mm512_set1_epi8(1);
@@ -5198,13 +5215,13 @@ static uint32_t wf_intern_block_scan(WfEngine* eng, uint32_t seg_base, uint32_t 
         const __mmask64 rest = _kandn_mask64(_kor_mask64(to_24, digits), _kor_mask64(names, numbers));
         const __m512i base = _mm512_set1_epi16((short)i);
         const __m512i classes = _mm512_mask_mov_epi8(_mm512_min_epu8(lengths, _mm512_set1_epi8((char)BUSTER_WF_REST_LONG_NUMBER)), names, _mm512_set1_epi8((char)BUSTER_WF_REST_LONG_NAME));
-        _mm512_storeu_si512((void*)(work->intern_id8_lens + n8), _mm512_maskz_compress_epi8(shorts, lengths));
-        _mm512_storeu_si512((void*)(work->intern_id24_lens + n24), _mm512_maskz_compress_epi8(mediums, lengths));
-        _mm512_storeu_si512((void*)(work->intern_rest_class + nrest), _mm512_maskz_compress_epi8(rest, classes));
-        n8 = wf_emit_idx_zmm(work->intern_id8_idxs, n8, shorts, iota, base);
-        n24 = wf_emit_idx_zmm(work->intern_id24_idxs, n24, mediums, iota, base);
-        n1 = wf_emit_idx_zmm(work->intern_int1_idxs, n1, digits, iota, base);
-        nrest = wf_emit_idx_zmm(work->intern_rest_idxs, nrest, rest, iota, base);
+        _mm512_storeu_si512((void*)(short_lens + n8), _mm512_maskz_compress_epi8(shorts, lengths));
+        _mm512_storeu_si512((void*)(medium_lens + n24), _mm512_maskz_compress_epi8(mediums, lengths));
+        _mm512_storeu_si512((void*)(queue_class + nrest), _mm512_maskz_compress_epi8(rest, classes));
+        n8 = wf_emit_idx_zmm(queue_short, n8, shorts, iota, base);
+        n24 = wf_emit_idx_zmm(queue_medium, n24, mediums, iota, base);
+        n1 = wf_emit_idx_zmm(queue_digit, n1, digits, iota, base);
+        nrest = wf_emit_idx_zmm(queue_rest, nrest, rest, iota, base);
         live = UINT64_MAX;
     }
     if ((n1 | nrest) != 0u)
@@ -5223,7 +5240,7 @@ static void wf_intern_drain_t1l_mac_cold(WfEngine* eng, uint32_t long_seg, uint3
     for (uint32_t b = 0u; b < nxlong; b += 64u)
     {
         const uint32_t bcnt = (b + 64u < nxlong) ? 64u : (nxlong - b);
-        const uint16_t* const restrict xidxs = tile->work->intern_xlong_idxs + b;
+        const uint16_t* const restrict xidxs = wf_queue(eng, tile->work, WF_QUEUE_LONG) + b;
         wf_intern_batch_t1l(eng, long_seg, xidxs, bcnt);
         if (BUSTER_LIKELY(!eng->failed))
         {
@@ -5253,7 +5270,7 @@ static __attribute__((noinline)) void wf_intern_tile_batch_mac_cold(WfEngine* en
     {
         const uint32_t seg_base = blk_start & ~0xffffu;
         const uint32_t seg_end = seg_base + 65536u;
-        const uint32_t aligned_end = (blk_start & ~63u) + BUSTER_WF_INTERN_BLK;
+        const uint32_t aligned_end = (blk_start & ~63u) + eng->intern_block;
         uint32_t blk_end = aligned_end < count ? aligned_end : count;
         if (BUSTER_UNLIKELY(blk_end > seg_end))
         {
@@ -5266,19 +5283,19 @@ static __attribute__((noinline)) void wf_intern_tile_batch_mac_cold(WfEngine* en
         if (BUSTER_LIKELY(n_id8 != 0u))
         {
             eng->stats.total_idents += n_id8;
-            wf_intern_batch_t1s_4w_mac(eng, seg_base, tile->work->intern_id8_idxs, tile->work->intern_id8_lens, n_id8);
+            wf_intern_batch_t1s_4w_mac(eng, seg_base, wf_queue(eng, tile->work, WF_QUEUE_SHORT), wf_queue_lens(eng, tile->work, false), n_id8);
         }
         if (n_id24 != 0u)
         {
             eng->stats.total_idents += n_id24;
-            wf_intern_batch_t1_2w_mac(eng, seg_base, tile->work->intern_id24_idxs, tile->work->intern_id24_lens, n_id24);
+            wf_intern_batch_t1_2w_mac(eng, seg_base, wf_queue(eng, tile->work, WF_QUEUE_MEDIUM), wf_queue_lens(eng, tile->work, true), n_id24);
         }
         if (BUSTER_LIKELY((n_id8 | n_id24) != 0u))
         {
             eng->stats.l1_hits += n_id8 + n_id24;
             wf_intern_missed(eng, seg_base, blk_start, blk_end, true);
         }
-        if (BUSTER_UNLIKELY(nxlong >= BUSTER_WF_INTERN_BLK || (blk_end == seg_end && nxlong != 0u)))
+        if (BUSTER_UNLIKELY(nxlong >= eng->intern_block || (blk_end == seg_end && nxlong != 0u)))
         {
             wf_intern_drain_t1l_mac_cold(eng, long_seg, nxlong);
             nxlong = 0u;
@@ -5324,7 +5341,7 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
         {
             const uint32_t seg_base = blk_start & ~0xffffu;
             const uint32_t seg_end = seg_base + 65536u;
-            const uint32_t aligned_end = (blk_start & ~63u) + BUSTER_WF_INTERN_BLK;
+            const uint32_t aligned_end = (blk_start & ~63u) + eng->intern_block;
             uint32_t blk_end = aligned_end < count ? aligned_end : count;
             if (BUSTER_UNLIKELY(blk_end > seg_end))
             {
@@ -5337,25 +5354,25 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
             if (BUSTER_LIKELY(n_id8 != 0u))
             {
                 eng->stats.total_idents += n_id8;
-                wf_intern_batch_t1s_4w(eng, seg_base, tile->work->intern_id8_idxs, tile->work->intern_id8_lens, n_id8);
+                wf_intern_batch_t1s_4w(eng, seg_base, wf_queue(eng, tile->work, WF_QUEUE_SHORT), wf_queue_lens(eng, tile->work, false), n_id8);
             }
             if (n_id24 != 0u)
             {
                 eng->stats.total_idents += n_id24;
-                wf_intern_batch_t1_2w(eng, seg_base, tile->work->intern_id24_idxs, tile->work->intern_id24_lens, n_id24);
+                wf_intern_batch_t1_2w(eng, seg_base, wf_queue(eng, tile->work, WF_QUEUE_MEDIUM), wf_queue_lens(eng, tile->work, true), n_id24);
             }
             if (BUSTER_LIKELY((n_id8 | n_id24) != 0u))
             {
                 eng->stats.l1_hits += n_id8 + n_id24;
                 wf_intern_missed(eng, seg_base, blk_start, blk_end, false);
             }
-            if (BUSTER_UNLIKELY(nxlong >= BUSTER_WF_INTERN_BLK || (blk_end == seg_end && nxlong != 0u)))
+            if (BUSTER_UNLIKELY(nxlong >= eng->intern_block || (blk_end == seg_end && nxlong != 0u)))
             {
                 eng->stats.total_idents += nxlong;
                 for (uint32_t b = 0u; b < nxlong; b += 64u)
                 {
                     const uint32_t bcnt = (b + 64u < nxlong) ? 64u : (nxlong - b);
-                    wf_intern_batch_t1l(eng, long_seg, tile->work->intern_xlong_idxs + b, bcnt);
+                    wf_intern_batch_t1l(eng, long_seg, wf_queue(eng, tile->work, WF_QUEUE_LONG) + b, bcnt);
                 }
                 nxlong = 0u;
             }
@@ -5367,7 +5384,7 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
             for (uint32_t b = 0u; b < nxlong; b += 64u)
             {
                 const uint32_t bcnt = (b + 64u < nxlong) ? 64u : (nxlong - b);
-                wf_intern_batch_t1l(eng, long_seg, tile->work->intern_xlong_idxs + b, bcnt);
+                wf_intern_batch_t1l(eng, long_seg, wf_queue(eng, tile->work, WF_QUEUE_LONG) + b, bcnt);
             }
         }
         if (BUSTER_UNLIKELY(saw_float_hole || tile->exp_hole != 0u))

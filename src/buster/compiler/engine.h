@@ -2464,23 +2464,33 @@ struct WfMacroSaved
 #ifndef BUSTER_WF_INTERN_BLK
 #define BUSTER_WF_INTERN_BLK 2048u
 #endif
-#define BUSTER_WF_INTERN_ACC (BUSTER_WF_INTERN_BLK * 2u)
-// wf_intern_tile's queues: the places of a block's tokens by their kind and length, and what a batch of long names keeps. First those
-// that it writes to for every block.
+// wf_intern_tile's queues: the places of a block's tokens by their kind and length. A block has at most eng->intern_block tokens, fewer in a
+// unit whose pages are of 4 KiB, and each queue begins behind the room that such a block needs in the one before it (wf_queue). So what
+// a small unit writes is in three pages. The first queues are those that it writes to for every block.
+typedef enum WfQueue
+{
+    WF_QUEUE_SHORT,  // names of at most 8 bytes
+    WF_QUEUE_LENS,   // the lengths of those, a byte each, and in its second half those of the names in WF_QUEUE_MEDIUM
+    WF_QUEUE_MEDIUM, // names of 9 to 24 bytes
+    WF_QUEUE_DIGIT,  // numbers of one digit
+    WF_QUEUE_REST,   // the other names and numbers, before they are sorted
+    WF_QUEUE_CLASS,  // the classes of those, a byte each
+    WF_QUEUE_INT2,
+    WF_QUEUE_INT3,
+    WF_QUEUE_INT4P,
+    WF_QUEUE_LONG, // names of more than 24 bytes, of two blocks
+    WF_QUEUE_LONG_ROOM,
+    WF_QUEUE_COUNT,
+} WfQueue;
+#define BUSTER_WF_INTERN_SMALL_BLK 512u
+#define BUSTER_WF_INTERN_SLACK 128u // what a vector writes behind the last entry
 typedef struct WfTileWork WfTileWork;
 struct WfTileWork
 {
-    uint16_t intern_id8_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint8_t intern_id8_lens[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint8_t intern_id24_lens[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint16_t intern_int1_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint16_t intern_id24_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint16_t intern_rest_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint8_t intern_rest_class[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint16_t intern_xlong_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
-    uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint16_t intern_int4p_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    // The names of a group, their hashes and what else is made for a group at once.
+    uint64_t group[64] __attribute__((aligned(64)));
+    uint8_t queues[WF_QUEUE_COUNT * 2u * (BUSTER_WF_INTERN_BLK + BUSTER_WF_INTERN_SLACK)] __attribute__((aligned(64)));
+    // What a batch of long names keeps.
     __m256i intern_m_key[128] __attribute__((aligned(64)));
     uint32_t intern_batch_off[128] __attribute__((aligned(64)));
     uint32_t intern_l2_hash[128] __attribute__((aligned(64)));
@@ -3676,6 +3686,7 @@ struct WfEngine
     uint32_t late_count;
     uint32_t late_cap;
     uint32_t late_live; // how many still wait
+    uint32_t intern_block; // how many tokens the interner takes at a time
     uint8_t pp_if_stack[64];
     uint32_t pp_if_depth;
 
@@ -6238,6 +6249,17 @@ static inline __attribute__((always_inline)) const uint8_t* wf_ident_ptr(const W
 static inline bool wf_ident_is_main(const WfEngine* eng, uint32_t id)
 {
     return eng->ident_str_len[id] == 4u && memcmp(wf_ident_ptr(eng, id), "main", 4u) == 0;
+}
+
+static inline __attribute__((always_inline)) uint16_t* wf_queue(const WfEngine* eng, WfTileWork* work, WfQueue queue)
+{
+    return (uint16_t*)(void*)(work->queues + (size_t)queue * 2u * (eng->intern_block + BUSTER_WF_INTERN_SLACK));
+}
+
+// The lengths that go with WF_QUEUE_SHORT, or with WF_QUEUE_MEDIUM.
+static inline __attribute__((always_inline)) uint8_t* wf_queue_lens(const WfEngine* eng, WfTileWork* work, bool medium)
+{
+    return (uint8_t*)wf_queue(eng, work, WF_QUEUE_LENS) + (medium ? eng->intern_block + BUSTER_WF_INTERN_SLACK : 0u);
 }
 
 // wf_fail_named_cold for identifier `id`, whose text has no terminator of its own.
