@@ -50,6 +50,28 @@ this baseline **requires** rejection of `-std=c23`. A diagnostic on a valid
 program leaves the row open. A diagnostic on an invalid program proves only
 that particular constraint, and only with a passing valid control.
 
+### What ran at the baseline
+
+The [run record](https://github.com/buster14a/buster-performance/tree/8d8670f1a8/docs/measurements/c-compat-6739-2026-12-29)
+includes the compiler and input hashes, commands and logs. See the
+[live scoreboard](https://github.com/buster14a/buster/issues/6739#issuecomment-8169079930)
+for later revisions. These runs permit optimizer fallback.
+
+| Observation | `buster-cc` | `buster-opt -O2` | Follow-up |
+| --- | ---: | ---: | --- |
+| GNU17 wrong values | 25 | 24 | Check the result type and lowering for each expression. |
+| Unexpected semantic refusals | 888 | 887 | Separate language gaps from support limits. |
+| Missing semantic refusals | 5,687 | 5,662 | 5,152 in T4 in each driver. Check the declaration visible at each use. |
+| Abnormal ends | 3 | 0 | Separate from ordinary diagnostics. |
+| C17 pairs passing | 272 | 272 | Six record locations and output files. The [other 266](../src/samples/compiler/diag/clauses.txt) check a message, the absence of an object and a valid control. |
+| Preprocessing failures | 46 | 46 | Resolve separately from the 263 vendor splits. |
+
+Neither driver added a failure to the frozen lists over 23,176 semantic
+cases and 10,170 preprocessing cases. The diagnostic suite also checks
+90 errors with 30 controls and 315 misplaced tokens with 114 neighbours.
+Keep those outside the C17 pair count. For example, a GNU case range
+can be a valid neighbour without being a valid strict C17 program.
+
 ### Shared work and reference disagreements
 
 | Area | Work to integrate before crediting a fix |
