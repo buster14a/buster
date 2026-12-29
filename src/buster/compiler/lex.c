@@ -5238,7 +5238,7 @@ static inline __attribute__((always_inline)) bool wf_if_pack(const uint8_t* s, u
 }
 
 // The value of the operand that starts at text[*io_p], a word: a number, a name or a call. COUNTS is whether the value matters. For
-// another only its form is looked at, which is what wf_if_dead_end asks for.
+// another only its form is looked at.
 static inline __attribute__((always_inline)) bool wf_if_operand(WfEngine* eng, const uint8_t* s, uint32_t n, const WfIfWords* w, uint32_t* io_p, bool counts, int64_t* out)
 {
     uint32_t p = *io_p;
