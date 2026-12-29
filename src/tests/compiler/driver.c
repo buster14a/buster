@@ -307,6 +307,44 @@ static bool wf_test_baked_names(void)
     return ok;
 }
 
+// The list of the short names' sets in use has them all, or says that it is full (2049), whichever way the names come: the reset of a batch
+// clears no other sets, and a name that stays in one would come back in a later file as another. SLOW is how many of eight names go the slow way.
+static bool wf_test_noted_name_sets(void)
+{
+    bool ok = true;
+    for (uint32_t slow = 0u; slow <= 8u && ok; slow += 1u)
+    {
+        ok = wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH);
+        if (ok)
+        {
+            for (uint32_t i = 0u; i < 9000u && ok; i += 1u)
+            {
+                char name[16];
+                const uint32_t len = (uint32_t)snprintf(name, sizeof(name), "s%u", i);
+                const uint64_t key = wf_load_key8_src((const uint8_t*)name, len);
+                const uint32_t hash = wf_t1s_hash8(key);
+                (void)((i & 7u) < slow ? wf_t1s_intern_8_slow_cold(&eng, len, key, hash) : wf_t1s_intern_8_cold(&eng, len, key, hash));
+                if (eng.t1s_dirty_count <= 2048u)
+                {
+                    const uint32_t set = (hash >> (32u - eng.t1s_shift)) & eng.t1s_mask;
+                    bool noted = false;
+                    for (uint32_t at = 0u; at < eng.t1s_dirty_count && !noted; at += 1u)
+                    {
+                        noted = eng.t1s_dirty_sets[at] == set;
+                    }
+                    ok = noted;
+                }
+            }
+            if (!ok)
+            {
+                printf("wf_test_noted_name_sets: a set in use isn't among the %u in the list, with %u of 8 names the slow way\n", eng.t1s_dirty_count, slow);
+            }
+            wf_engine_destroy(&eng);
+        }
+    }
+    return ok;
+}
+
 // A look-up of a known name in the pipe's second thread leaves the place behind the last identifier alone: that thread has an older number of
 // identifiers, and the first one may have written more of them there.
 static bool wf_test_known_names_in_pipe(void)
@@ -3612,7 +3650,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_name_masks() || !wf_test_baked_names() || !wf_test_known_names_in_pipe() || !wf_test_pool_label() || !wf_test_line_cache_order())
+                                            if (!wf_test_name_masks() || !wf_test_baked_names() || !wf_test_known_names_in_pipe() || !wf_test_noted_name_sets() || !wf_test_pool_label() || !wf_test_line_cache_order())
                                             {
                                                 result = 1;
                                                 done = true;
