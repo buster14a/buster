@@ -261,3 +261,9 @@ By kind, with today's code (`kinds.py`, `kline.py`; a mark costs 73 cycles a lin
 | raddbg | 31,158 | 0 | 2,704 (1.9 M) | 337 |
 
 At musl's price shell.c would take 10% less time, sqlite3.c and radbin 6 to 7%, lnk 5.6%, raddbg 4%. A worker for this starts when the memory worker is done.
+
+## Notes of 21:00 UTC
+
+- **`codex/6506-typed-tables`, timed** (`h49`, `637764a6` against its base `dcd5860e`, three placements): raddbg 1.024, radbin 1.003, lnk 0.995, sqlite3 1.002. So it isn't 3% either, and part of it overlaps with what is here.
+- **musl's batch** reads 249 headers for 1,336 files (242 of them once), makes 7 system calls a file, and spends 59 K user and 15 K kernel cycles a file. To get from 1.47 to 1.5 it would need 1,400 cycles a file less. Not found.
+- **AVX2 version**: vector operations that aren't in `isa.h` are only seen by a build with `BUSTER_HOST_ARCH=v3`; the prover of the layer (`wf_gates --only kernels`) needs an operation with an immediate in its table (`equiv_layer.c`).
