@@ -625,6 +625,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "index_first", true },
     { "init_addr", true },
     { "empty_init", true },
+    { "open_array_len", true },
     { "init_again", true },
     { "init_arith", true },
     { "init_outer", true },

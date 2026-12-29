@@ -3086,6 +3086,7 @@ struct WfInitFrame
     int32_t base_off;
     uint32_t cur_fi;
     uint32_t idx;
+    uint32_t max_idx;
     uint32_t count;
     uint32_t stride;
     uint32_t elem_ty;
@@ -3750,6 +3751,7 @@ struct WfEngine
     uint32_t has_include_next_id;
     bool pp_strict_ansi;
     bool target_cx16;
+    bool pp_inhibit_warnings;
     bool pp_nostdinc;
     bool pp_sys_dirs_inited;
     bool pp_base_seeded;
