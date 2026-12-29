@@ -137,7 +137,9 @@ can also be a symbolic link to the output of a unit before it (#6541). To ask al
 9700X, 2.4% of c-testsuite's 220 files and nothing measurable on Lua's 33
 ([measured](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/jolt-comparison-2026-12-26/outputs-6532)).
 So such a run asks them once, when a file is there that isn't as long as what will be written over it and is no ELF file, which no
-source is. It looks into at most 32 files before it asks all the same. A rebuild of the same sources does neither. A depfile of
+source is. It looks into at most 32 files before it asks all the same. A rebuild of the same sources does neither. Once two objects
+in a row were there, a run opens those that follow in that directory without `O_CREAT`, which is cheaper, and makes one that is
+missing. In a sticky directory it doesn't: there Linux may refuse another user's file to `O_CREAT` alone. A depfile of
 another length always asks.
 **One case is left,** and #6541 open for it: a source that is exactly as long as the output that replaces it
 is lost. The `options` suite runs it as a known failure.
@@ -145,8 +147,8 @@ None is opened before its turn to find out, since it may be a pipe whose writer 
 hide a source that is bind-mounted, as a single file, over a name of its own.
 
 **An input or header may be a pipe,** whose text ends when its writers close it, not at the first short read (#6517). An input is
-read with `pread`, which a pipe refuses, until a call gives nothing: a short one doesn't end a file either, in a file system that
-answers in pieces. That is one call more for a small file, about 0.7% of the time of musl's 1,336 files on the 9700X. A batch that reads its inputs ahead leaves a pipe open for its
+read with `pread`, which a pipe refuses, until the file's size (`lseek`) or a call that gives nothing says that it ends: a short one
+doesn't, in a file system that answers in pieces. A batch that reads its inputs ahead leaves a pipe open for its
 turn, since its writer may wait for an earlier object.
 
 **Trigraphs** (#6535) are replaced under `-std=c99`, `c11` and `c17`, and not in the GNU modes, as in clang and gcc.
