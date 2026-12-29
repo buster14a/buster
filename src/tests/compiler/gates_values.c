@@ -364,6 +364,7 @@ struct WfVlUnit
 // index, pointer and element; at every tile target too.
 // assign_operand.c uses assignments, compound assignments, ++ and -- on double, float, _Bool and narrow objects as operands
 // (#5751), with every arithmetic right side and up to three operands waiting to their left; at every tile target too.
+// loop_return.c returns from loops without braces that end their function (#6715); at every tile target too.
 // comma_inside.c has commas and colons in the braces and brackets of a _Generic's associations and of arguments; at every tile target too.
 // init_again.c runs initializer lists again with a goto, which read what their objects have from the last time (#6323); at every tile target too.
 // transparent_union.c passes pointers and numbers for parameters of a transparent union, as bind and accept have (#6261); at every tile target too.
@@ -415,8 +416,8 @@ struct WfVlUnit
 // which clang refuses in C.
 // vector_init.c has lists whose first value is a vector, for a vector object, and vectors among the values of other lists.
 // union_cast.c covers GNU C's casts to a union (#6241): every kind of member, wherever such a cast can stand. array_literal.c
-// covers arrays in functions that a compound literal of their type initializes (#6192), which is GNU C too. What clang refuses
-// of both is refused below.
+// covers arrays in functions that a compound literal of their type initializes (#6192), which is GNU C too, and literal_init.c
+// static objects of every kind (#6664). What clang refuses of these is refused below.
 // vector_mul.c covers ordinary integer GCC/clang vector multiplication (#5573): signed and unsigned byte, short,
 // int, long and long long lanes at 8, 16, 32 and 64 bytes, vector by vector, vector by scalar on both sides,
 // compound assignment and nested expressions.
@@ -609,10 +610,12 @@ static const WfVlUnit wf_vl_units[] = {
     { "lazy_member", true },
     { "line", true },
     { "line_marker", true },
+    { "literal_init", true },
     { "lit_prefix", true },
     { "literals", false },
     { "local_init", true },
     { "local_sizeof", true },
+    { "loop_return", true },
     { "long_double", true },
     { "long_double_conv", true },
     { "long_string", false },
@@ -3008,7 +3011,48 @@ static const WfVlRow wf_vl_array_literal[] = {
     { "int al_ok(int n) { int x[] = ((int[]){ n, 2 }); return x[0]; }", NULL, true },
 };
 
+// Literals of another type than the static object that they are the whole value of (#6664), beside literals of its type.
+#define BUSTER_WF_VL_RECORDS "struct A { int a, b; };\nstruct B { int c, d; };\nstruct C { long x[4]; };\nunion U { int a, b; };\n"
+#define BUSTER_WF_VL_OWN_TYPE "a struct or union takes only a value of its own type"
+#define BUSTER_WF_VL_OWN_ARRAY "a compound literal of its own type"
+static const WfVlRow wf_vl_literal_init[] = {
+    { BUSTER_WF_VL_RECORDS "struct B li_bad = (struct A){ 1, 2 };", BUSTER_WF_VL_OWN_TYPE, false },
+    { BUSTER_WF_VL_RECORDS "static struct C li_bad = (struct A){ 1, 2 };\nlong f(void) { return li_bad.x[3]; }", BUSTER_WF_VL_OWN_TYPE, false },
+    { BUSTER_WF_VL_RECORDS "union U li_bad = (struct A){ 1 };", BUSTER_WF_VL_OWN_TYPE, false },
+    { BUSTER_WF_VL_RECORDS "struct A li_bad = ((union U){ 1 });", BUSTER_WF_VL_OWN_TYPE, false },
+    { BUSTER_WF_VL_RECORDS "struct A li_bad = (int[2]){ 1, 2 };", BUSTER_WF_VL_OWN_TYPE, false },
+    { BUSTER_WF_VL_RECORDS "struct A li_bad = (int){ 1 };", BUSTER_WF_VL_OWN_TYPE, false },
+    { BUSTER_WF_VL_RECORDS "_Thread_local struct A li_bad = (struct B){ 1 };", BUSTER_WF_VL_OWN_TYPE, false },
+    { BUSTER_WF_VL_RECORDS "int f(void) { static struct A li_bad = (struct B){ 1 }; return li_bad.a; }", BUSTER_WF_VL_OWN_TYPE, false },
+    { BUSTER_WF_VL_RECORDS "static inline int f(void) { static struct A li_bad = (struct B){ 1 }; return li_bad.a; }\nint g(void) { return f(); }", BUSTER_WF_VL_OWN_TYPE, false },
+    { "typedef int I4 __attribute__((vector_size(16)));\ntypedef int I8 __attribute__((vector_size(32)));\nI4 li_bad = (I8){ 1 };", BUSTER_WF_VL_OWN_TYPE, false },
+    { BUSTER_WF_VL_RECORDS "typedef int I4 __attribute__((vector_size(16)));\nI4 li_bad = (struct A){ 1 };", BUSTER_WF_VL_OWN_TYPE, false },
+    { BUSTER_WF_VL_RECORDS "_Complex double li_bad = (struct A){ 1, 2 };", "an incompatible structure type", false },
+    { "int li_bad[2] = (int[3]){ 1 };", BUSTER_WF_VL_OWN_ARRAY, false },
+    { "int li_bad[3] = (int[]){ 1, 2 };", BUSTER_WF_VL_OWN_ARRAY, false },
+    { "int li_bad[2] = (long[2]){ 1 };", BUSTER_WF_VL_OWN_ARRAY, false },
+    { "int li_bad[] = (unsigned[]){ 1 };", BUSTER_WF_VL_OWN_ARRAY, false },
+    { "int li_bad[][2] = (int[][3]){ { 1 } };", BUSTER_WF_VL_OWN_ARRAY, false },
+    { "int li_bad[] = (int){ 1 };", BUSTER_WF_VL_OWN_ARRAY, false },
+    { "int li_bad[] = 5;", BUSTER_WF_VL_OWN_ARRAY, false },
+    { "int li_bad[2] = 5;", BUSTER_WF_VL_OWN_ARRAY, false },
+    { "int x[2];\nint li_bad[2] = x;", BUSTER_WF_VL_OWN_ARRAY, false },
+    { "int f(void) { static long li_bad[1] = 5; return (int)li_bad[0]; }", BUSTER_WF_VL_OWN_ARRAY, false },
+    { "int li_bad[2] = __extension__ (long[2]){ 1 };", BUSTER_WF_VL_OWN_ARRAY, false },
+    { "int li_bad[1] = (int[]){};", BUSTER_WF_VL_OWN_ARRAY, false },
+    { "extern int li_bad[4];\nint li_bad[] = (int[3]){ 1 };", BUSTER_WF_VL_OWN_ARRAY, false },
+    { "extern int li_bad[3];\nint li_bad[] = (int[]){ 1 };", BUSTER_WF_VL_OWN_ARRAY, false },
+    { BUSTER_WF_VL_RECORDS "struct A li_bad[] = (struct B[]){ { 1 } };", BUSTER_WF_VL_OWN_ARRAY, false },
+    { "int f(void) { static int li_bad[] = (long[]){ 1 }; return li_bad[0]; }", BUSTER_WF_VL_OWN_ARRAY, false },
+    { "_Thread_local int li_bad[] = (long[]){ 1 };", BUSTER_WF_VL_OWN_ARRAY, false },
+    { BUSTER_WF_VL_RECORDS "typedef struct A T;\nT li_ok = (struct A){ 1, 2 };\nconst struct A li_ok2 = (volatile T){ 3 };\nunion U li_ok3 = (union U){ .b = 4 };", NULL, true },
+    { BUSTER_WF_VL_RECORDS "struct { struct A m; int k; } li_ok = { (struct A){ 1, 2 }, 3 };\nstruct { struct { struct A m; } n; int k; } li_ok2 = { (struct A){ 1, 2 }, 3 };", NULL, true },
+    { "_Complex double li_ok = (int){ 1 }, li_ok2 = ((float){ 2 }), li_ok3 = (_Complex float){ 3 };", NULL, true },
+    { "int li_ok[2] = (int[]){ 1, 2 }, li_ok2[] = ((int[2]){ 1 }), li_ok3 = 4;\n_Static_assert(sizeof(li_ok2) == 8, \"\");", NULL, true },
+};
+
 static const WfVlGroup wf_vl_groups[] = {
+    { "literal_init", BUSTER_WF_VL_ROWS(wf_vl_literal_init), .clang = WF_VL_CLANG_AGREES, .pattern = "of its own type|incompatible structure type" },
     { "union_cast", BUSTER_WF_VL_ROWS(wf_vl_union_cast), .clang = WF_VL_CLANG_AGREES, .pattern = "a cast to a union that has no member of the operand's type|incomplete" },
     { "array_literal", BUSTER_WF_VL_ROWS(wf_vl_array_literal), .clang = WF_VL_CLANG_AGREES,
       .pattern = "an array needs an initializer list, a string literal or a compound literal of its own type" },
