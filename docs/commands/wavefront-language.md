@@ -406,6 +406,9 @@ the compile stops with exit 1, a `fatal error: wavefront compile failed` message
 63 parentheses inside one another that C17 5.2.4.1 asks for ([#6078](https://github.com/buster14a/buster/issues/6078)). buster-opt's capture of signatures drops it: `-O0`'s reader refuses the
 prototype when something names it.
 
+**Common declarators are read without it.** `wf_check_declarator`'s comment lists their shapes. The sanitizers' drivers, and any built
+with `-DBUSTER_WF_CHECK_DECLARATORS=1`, ask the reader about each of them too and end if the two differ.
+
 C17 requires 65,535 bytes in an object. Before the checks, structs from 512 MiB and arrays from 2 GiB compiled with
 exit 0 to wrong sizes and offsets. The checks are `wf_checked_size`, `wf_array_dim`, `wf_frame_sub` and
 `wf_section_end` in `compiler/engine.h`; struct layout keeps its running bit offset in 64 bits. `.data`, `.tdata`
