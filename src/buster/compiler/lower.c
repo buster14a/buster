@@ -38918,6 +38918,22 @@ static inline __attribute__((always_inline)) uint32_t wf_inl_ht_find(
     return found;
 }
 
+// wf_name_dead_fns_cold, with the object as it is before the first of them in KEPT.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_name_dead_fns_marked_cold(WfEngine* eng, bool* checks, WfObjMark* kept)
+{
+    if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)
+    {
+        wf_flush_and_patch_tile(eng);
+    }
+    if (!*checks)
+    {
+        *kept = wf_obj_mark(eng);
+        *checks = true;
+    }
+    return wf_name_dead_fns_cold(eng);
+}
+
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_referenced_inlines_cold(WfEngine* eng)
 {
@@ -38989,6 +39005,8 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                                       : ((size_t)eng->pp_work_cap * sizeof(WfPpTok));
         bool use_ht = ndefs >= 64u && ndefs < 65535u && !eng->inl_has_c99 && ht_buf != NULL;
         bool need_scalar = !use_ht;
+        bool checks = false; // the functions that only code that can't run names: read for their errors, then taken back
+        WfObjMark kept;
         if (use_ht)
         {
             uint32_t ht_cap = 128u;
@@ -39055,6 +39073,8 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                 }
                 else
                 {
+                    // Without a function to start from, too: only code that can't run may name one.
+                    has_ready = has_ready || eng->dead_name_count != 0u;
                     while (has_ready && !eng->failed)
                     {
                         bool has_next = false;
@@ -39168,18 +39188,29 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                         {
                             has_ready = false;
                         }
-                    }
-                    if (!need_scalar && eng->dead_name_count != 0u)
-                    {
-                        need_scalar = true;
+                        if (!has_ready && !eng->failed && eng->dead_name_count != 0u)
+                        {
+                            // Each new name has a new symbol, which says which function to read.
+                            const uint32_t before = eng->sym_count;
+                            has_ready = wf_name_dead_fns_marked_cold(eng, &checks, &kept);
+                            for (uint32_t sym = before; sym < eng->sym_count; sym += 1u)
+                            {
+                                const uint32_t name = eng->syms[sym].name_off;
+                                const uint32_t di = (name & BUSTER_WF_IDENT_SRC_BIT) != 0u ? wf_inl_ht_find(ht, ht_mask, defs, name & ~BUSTER_WF_IDENT_SRC_BIT) : UINT32_MAX;
+                                need_scalar = need_scalar || di == UINT32_MAX; // it has an assembler name of its own
+                                if (di != UINT32_MAX)
+                                {
+                                    ready[di >> 6] |= UINT64_C(1) << (di & 63u);
+                                }
+                            }
+                            has_ready = has_ready && !need_scalar; // else the walk below reads all of them, in its order
+                        }
                     }
                 }
             }
         }
 
         bool progress = need_scalar;
-        bool checks = false; // the functions that only code that can't run names: read for their errors, then taken back
-        WfObjMark kept;
         while (progress && !eng->failed)
         {
             progress = false;
@@ -39239,16 +39270,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
             }
             if (!progress && !eng->failed && eng->dead_name_count != 0u)
             {
-                if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)
-                {
-                    wf_flush_and_patch_tile(eng);
-                }
-                if (!checks)
-                {
-                    kept = wf_obj_mark(eng);
-                    checks = true;
-                }
-                progress = wf_name_dead_fns_cold(eng);
+                progress = wf_name_dead_fns_marked_cold(eng, &checks, &kept);
             }
         }
         // wf_lower_function flushes when its tables fill: what the last functions left goes out here.
