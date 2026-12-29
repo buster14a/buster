@@ -129,6 +129,50 @@ static const BtCell bt_grid[][3] = {
     { { BT_C, 7 }, { BT_B }, { BT_A, 9 } }, { { BT_C, 2 }, { BT_B }, { BT_A, 5 } }, BT_LINES
 };
 
+// The three wide stores cross bits 64, 128 and 192. Two short spans end in the middle of a group.
+typedef struct __attribute__((packed))
+{
+    unsigned char tag;
+    unsigned long long first;
+    unsigned long long second;
+    unsigned long long third;
+} BtCross;
+
+#define BT_CROSS(x, y) { x, 0x8000000000000001ULL, y, 0xfedcba9876543210ULL, }
+#define BT_CROSSES BT_CROSS(1, BT_NEG), BT_CROSS(2, BT_C), BT_CROSS(3, BT_B), BT_CROSS(4, BT_A)
+
+static const BtCross bt_cross[] = {
+    BT_CROSSES, BT_CROSSES, BT_CROSS(5, BT_NEG), BT_CROSS(6, BT_A), BT_CROSS(7, BT_C),
+    BT_CROSS(8, -9), BT_CROSS(9, -10), BT_CROSS(10, -11), BT_CROSS(11, -12), BT_CROSS('X', 0xffffffffu)
+};
+
+// The second token mask includes the last 16 fields and another OR term for the last field.
+typedef struct __attribute__((packed))
+{
+    BT_BITS(a);
+    BT_BITS(b);
+    BT_BITS(c);
+    BT_BITS(d);
+    BT_BITS(e);
+    BT_BITS(f);
+} BtLong;
+
+#define BT_LONG(x) { BT_OCTET(x), BT_OCTET(1), BT_OCTET(2), BT_OCTET(x), BT_OCTET(4), BT_OCTET(x) | BT_A }
+#define BT_LONGS BT_LONG(1), BT_LONG(2), BT_LONG(3), BT_LONG(4), BT_LONG(5), BT_LONG(6), BT_LONG(7)
+static const BtLong bt_long[] = { BT_LONGS, BT_LONGS, BT_LONG(8), BT_LONG(9), BT_LONG(10) };
+
+// Keep the positions of omitted fields and trailing commas at both brace depths.
+#define BT_SHORT(x) { { BT_A, }, { BT_B | x, 7, }, { x }, { BT_C, -5 }, }
+#define BT_SHORTS BT_SHORT(1), BT_SHORT(2), BT_SHORT(3), BT_SHORT(4), BT_SHORT(5)
+static const BtCell bt_short[][5] = { BT_SHORTS, BT_SHORTS, { { 1, 2 }, { 3 }, { 4, 5 } }, BT_SHORTS };
+
+// Each matrix row is too wide to pack as one record.
+#define BT_CELLS(x) { x, 1 }, { x, 2 }, { x, 3 }, { x, 4 }, { x, 5 }, { x, 6 }, { x, 7 }, { x, 8 }
+#define BT_LARGE(x) { BT_CELLS(x), BT_CELLS(3) }
+static const BtCell bt_large[][16] = {
+    BT_LARGE(1), BT_LARGE(2), BT_LARGE(3), { BT_CELLS(4) }, BT_LARGE(5), BT_LARGE(6)
+};
+
 // The first explicit union member changes how the initializer tracks later implicit members.
 typedef struct
 {
@@ -219,6 +263,34 @@ unsigned long long bt_check(void)
         {
             BT_ADD(bt_grid[i][j].flags);
             BT_ADD(bt_grid[i][j].key);
+        }
+    }
+    for (unsigned i = 0u; i < BT_COUNT(bt_cross); i += 1u)
+    {
+        BT_ADD(bt_cross[i].tag);
+        BT_ADD(bt_cross[i].first);
+        BT_ADD(bt_cross[i].second);
+        BT_ADD(bt_cross[i].third);
+    }
+    for (unsigned i = 0u; i < BT_COUNT(bt_long); i += 1u)
+    {
+        const BtLong* p = &bt_long[i];
+        BT_ADD(p->a0 + 2 * p->c7 + 4 * p->d7 + 8 * p->e0 + 16 * p->f7);
+    }
+    for (unsigned i = 0u; i < BT_COUNT(bt_short); i += 1u)
+    {
+        for (unsigned j = 0u; j < BT_COUNT(bt_short[i]); j += 1u)
+        {
+            BT_ADD(bt_short[i][j].flags);
+            BT_ADD(bt_short[i][j].key);
+        }
+    }
+    for (unsigned i = 0u; i < BT_COUNT(bt_large); i += 1u)
+    {
+        for (unsigned j = 0u; j < BT_COUNT(bt_large[i]); j += 1u)
+        {
+            BT_ADD(bt_large[i][j].flags);
+            BT_ADD(bt_large[i][j].key);
         }
     }
     for (unsigned i = 0u; i < BT_COUNT(bt_choices); i += 1u)
