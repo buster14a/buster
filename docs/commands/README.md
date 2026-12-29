@@ -59,7 +59,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `ab, time-runs, start-order, start-trace, test-profile` | `profile.c` | [profiling](profiling.md) |
 | `buster-wf, buster-cc, wf_gates, wf_bench, wf_memtrace` | `compiler/unit.c`, `tests/compiler/gates.c`, `tools/dev/` | [wavefront](wavefront.md), which lists its guides by subject |
 | register allocation in `buster-opt` (a design) | `compiler/opt/b2_soa.c` | [registers](../wavefront-registers.md) |
-| the most used locals next to `rbp` in `buster-opt` (a design, not built) | `compiler/opt/b2_soa.c` | [frame distance](../wavefront-frame-distance.md) |
+| the most used locals next to `rbp` in `buster-opt` | `compiler/opt/b2_soa.c` | [frame distance](../wavefront-frame-distance.md) |
 | `buster-cxx, wf_cxx_check` (C++) | `compiler/cxx/`, `tests/compiler/cxx/check.c` | [cxx](cxx.md) |
 
 ## Detailed sections

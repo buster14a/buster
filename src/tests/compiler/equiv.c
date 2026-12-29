@@ -111,6 +111,13 @@ static int eq_by_place(const void* a, const void* b)
     return x->st_shndx != y->st_shndx ? (x->st_shndx < y->st_shndx ? -1 : 1) : (x->st_value > y->st_value) - (x->st_value < y->st_value);
 }
 
+static int eq_by_extent(const void* a, const void* b)
+{
+    const EqExtent* const x = (const EqExtent*)a;
+    const EqExtent* const y = (const EqExtent*)b;
+    return x->section != y->section ? (x->section < y->section ? -1 : 1) : x->start != y->start ? (x->start < y->start ? -1 : 1) : (x->end > y->end) - (x->end < y->end);
+}
+
 static int eq_by_short_name(const void* a, const void* b)
 {
     uint32_t la = 0u;
@@ -171,7 +178,8 @@ static void eq_read_symbols(EqObject* ob)
     ob->by_name = (uint32_t*)calloc((size_t)o->sym_count + 1u, sizeof(uint32_t));
     ob->data = (uint32_t*)calloc((size_t)o->sym_count + 1u, sizeof(uint32_t));
     ob->by_short = (uint32_t*)calloc((size_t)o->sym_count + 1u, sizeof(uint32_t));
-    if (ob->functions == NULL || ob->by_name == NULL || ob->data == NULL || ob->by_short == NULL)
+    ob->extents = (EqExtent*)calloc((size_t)o->sym_count + 1u, sizeof(EqExtent));
+    if (ob->functions == NULL || ob->by_name == NULL || ob->data == NULL || ob->by_short == NULL || ob->extents == NULL)
     {
         wf_obj_fail(o, "out of memory");
     }
@@ -181,6 +189,12 @@ static void eq_read_symbols(EqObject* ob)
         const uint32_t type = ELF64_ST_TYPE(y->st_info);
         const bool here = y->st_shndx != SHN_UNDEF && y->st_shndx < o->section_count;
         const char* const name = eq_symbol_name(ob, i);
+        const bool own = strncmp(name, ".L", 2u) == 0; // a label of the compiler's
+        if (here && type != STT_SECTION && type != STT_FILE && (own || y->st_size != 0u) && (o->sections[y->st_shndx].sh_flags & SHF_EXECINSTR) == 0u)
+        {
+            ob->extents[ob->extent_count] = (EqExtent){ .start = y->st_value, .end = y->st_value + y->st_size, .section = y->st_shndx, .sized = y->st_size != 0u };
+            ob->extent_count += 1u;
+        }
         if (here && (type == STT_FUNC || type == STT_GNU_IFUNC))
         {
             const bool text = y->st_shndx == o->text_section && y->st_size != 0u && y->st_value + y->st_size <= o->sections[o->text_section].sh_size;
@@ -188,7 +202,7 @@ static void eq_read_symbols(EqObject* ob)
             ob->function_count += text ? 1u : 0u;
             ob->outside += text ? 0u : 1u;
         }
-        else if (here && type != STT_SECTION && type != STT_FILE && name[0] != '\0' && strncmp(name, ".L", 2u) != 0 && (o->sections[y->st_shndx].sh_flags & SHF_EXECINSTR) == 0u)
+        else if (here && type != STT_SECTION && type != STT_FILE && name[0] != '\0' && !own && (o->sections[y->st_shndx].sh_flags & SHF_EXECINSTR) == 0u)
         {
             ob->data[ob->data_count] = i;
             ob->data_count += 1u;
@@ -206,6 +220,15 @@ static void eq_read_symbols(EqObject* ob)
         memcpy(ob->by_short, ob->data, ob->data_count * sizeof(uint32_t));
         qsort(ob->data, ob->data_count, sizeof(uint32_t), eq_by_place);
         qsort(ob->by_short, ob->data_count, sizeof(uint32_t), eq_by_short_name);
+        qsort(ob->extents, ob->extent_count, sizeof(EqExtent), eq_by_extent);
+        for (uint32_t i = ob->extent_count; i-- != 0u;)
+        {
+            // Several may start at one place, and the last of them has the end that is known.
+            EqExtent* const e = &ob->extents[i];
+            const EqExtent* const next = i + 1u < ob->extent_count && e[1].section == e->section ? e + 1 : NULL;
+            const uint64_t behind = next == NULL ? o->sections[e->section].sh_size : next->start != e->start ? next->start : next->end;
+            e->end = e->sized ? e->end : behind;
+        }
     }
 }
 
@@ -404,6 +427,7 @@ static void eq_close_object(EqObject* ob)
     free(ob->by_name);
     free(ob->data);
     free(ob->by_short);
+    free(ob->extents);
     free(ob->settled);
     free(ob->labels);
     free(ob->signatures);
@@ -783,6 +807,7 @@ static const char* const eq_clang_flags[] = {
     "-ffp-contract=off",
     "-Xclang",
     "-fno-elide-constructors",
+    "-Wa,-L", // keeps the labels of constants without a name, whose sizes eq_literal_length asks for
     // Not alignment, null or pointer-overflow, which would leave out code that programs rely on. A shift out of a signed
     // number (shift-base) is defined for our compilers.
     "-fsanitize=signed-integer-overflow,shift-exponent,integer-divide-by-zero,bool,array-bounds,vla-bound,float-cast-overflow,builtin",

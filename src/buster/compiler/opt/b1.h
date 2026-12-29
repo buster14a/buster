@@ -7,6 +7,8 @@
 #include <buster/compiler/engine.h>
 #include <buster/compiler/opt/ir.h>
 
+_Static_assert(BUSTER_WF_IR_MAX_ARGS == BUSTER_WF_MAX_PARAMS, "the IR takes every call and function that the engine does");
+
 #ifndef BUSTER_WF_B1_LOC_HAS_MFL
 #define BUSTER_WF_B1_LOC_VLA 1u
 #define BUSTER_WF_B1_LOC_STATIC 2u
@@ -218,7 +220,6 @@ struct WfB1SinkCtx
     WfB1LiveFrame* live_head;
 
     WfB1Val pre_vtop;
-    WfB1Val stmt_last_val;
     WfB1Val vstk[BUSTER_WF_EXPR_STACK_CAP];
     uint16_t vstk_sb[128];
     uint16_t vstk_vsp[128];
@@ -275,22 +276,5 @@ static inline __attribute__((always_inline)) void wf_sink_discard(WfB1SinkCtx* s
     if (BUSTER_UNLIKELY((v.meta & 0x0Fu) - WF_B1_V_VAR <= WF_B1_V_BF_VAR - WF_B1_V_VAR))
     {
         wf_sink_discard_cold(sink, v, s, e);
-    }
-}
-
-// The value V of the expression statement [s, semi) in a body that ends at BODY_END. The last one of a statement expression's block has that one's
-// value, unless it is the body of an `if` or a loop.
-static inline __attribute__((always_inline)) void wf_sink_stmt_value(WfB1SinkCtx* sink, const uint8_t* kinds, WfB1Val v, uint32_t s, uint32_t semi, uint32_t body_end)
-{
-    bool last = false;
-    if (BUSTER_UNLIKELY(sink->stmt_depth != 0u))
-    {
-        const uint8_t before = kinds[s - 1u];
-        sink->stmt_last_val = v;
-        last = semi + 1u == body_end && before != WF_TOK_RPAREN && before != WF_TOK_KW_ELSE && before != WF_TOK_KW_DO;
-    }
-    if (!last)
-    {
-        wf_sink_discard(sink, v, s, semi);
     }
 }
