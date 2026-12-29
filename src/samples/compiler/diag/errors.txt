@@ -1002,6 +1002,11 @@ tag_behind_a_statement_expression|an object of incomplete type||int f(int x) { x
 waiting_const_behind_an_error|not an integer constant expression: unsupported expression||int f(void) { enum { A = (struct T { char m[3]; }) }; const int k = 3; { int y; } enum { B = 3 }; return 0; }
 chosen_tag_twice|'T' is defined twice||enum { A = 1.5 > 1 && __builtin_choose_expr(3, sizeof(struct T { char m[3]; }), sizeof(struct T { char m[3]; })) };
 
+# _Alignas on a function parameter (C17 6.7.5p2; #6624).
+alignas_param_def|_Alignas cannot be applied to a function parameter||int f(_Alignas(64) int p) { return p; }
+alignas_param_proto|_Alignas cannot be applied to a function parameter||int f(_Alignas(64) int p); int g(void) { return f(1); }
+alignas_param_kr|_Alignas cannot be applied to a function parameter||int f(p) _Alignas(64) int p; { return p; }
+
 # The operand of a sizeof or _Alignof in an operand that isn't evaluated either (#6499, #5564).
 sizeof_inside_1|a member of what is no struct or union||struct S { int x; }; int f(struct S** ps) { return sizeof(**ps.x); }
 sizeof_inside_2|a member of what is no struct or union||struct S { int x; }; int f(struct S** ps) { return sizeof **ps.x; }
