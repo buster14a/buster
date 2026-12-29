@@ -196,7 +196,7 @@ Part of [the wavefront guide](wavefront.md).
   and operators without blanks as code, at every tile target from 16 to 80.
 - `splice_comment.c` ([#5968](https://github.com/buster14a/buster/issues/5968),
   [#5969](https://github.com/buster14a/buster/issues/5969), [#5970](https://github.com/buster14a/buster/issues/5970)): splices in
-  comment ends and openers, before a `#define`'s name and in pragmas, also as CRLF, both at every tile target from 16 to
+  comment ends and openers, before a `#define`'s name and in pragmas, and comments that go on over a `#define`'s line behind a `//` in a string, also as CRLF, both at every tile target from 16 to
   80. The suite's sweep puts each behind 0 to 139 bytes, over the edges of a 64-byte block.
 - `splice_digraph.c` ([#5937](https://github.com/buster14a/buster/issues/5937)): splices in digraphs, as brackets, as a directive's
   `#` in active and skipped groups, and in macro bodies and `#` operands.
