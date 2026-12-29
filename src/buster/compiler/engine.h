@@ -6542,24 +6542,6 @@ static inline bool wf_c23_typeof_enabled(const WfEngine* eng)
 }
 
 #if !BUSTER_WF_CXX
-// Whether the WF_TOK_KW_TYPEOF token with identifier id is a typeof_unqual spelling (#6765).
-static inline bool wf_tok_is_typeof_unqual(const WfEngine* eng, uint32_t id)
-{
-    bool result = false;
-    if (id > BUSTER_WF_KW_COUNT && id <= eng->ident_count)
-    {
-        const uint32_t len = eng->ident_str_len[id];
-        if (len == 13u || len == 15u || len == 17u)
-        {
-            const uint8_t* const name = wf_ident_ptr(eng, id);
-            result = (len == 13u && memcmp(name, "typeof_unqual", 13u) == 0) ||
-                     (len == 15u && memcmp(name, "__typeof_unqual", 15u) == 0) ||
-                     (len == 17u && memcmp(name, "__typeof_unqual__", 17u) == 0);
-        }
-    }
-    return result;
-}
-
 // Records a non-baked typeof-family keyword id when defined as a macro so macro-body rescanning expands it (#6765).
 BUSTER_WF_PRESERVE_COLD
 static void wf_note_typeof_mac_id_cold(WfEngine* eng, uint32_t id)
@@ -6593,13 +6575,6 @@ static inline bool wf_pp_typeof_kw_is_macro(const WfEngine* eng, const uint64_t*
         }
     }
     return result;
-}
-#else
-static inline bool wf_tok_is_typeof_unqual(const WfEngine* eng, uint32_t id)
-{
-    BUSTER_UNUSED(eng);
-    BUSTER_UNUSED(id);
-    return false;
 }
 #endif
 

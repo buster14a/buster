@@ -6263,11 +6263,11 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->decl_is_gnu_inline = eng->decl_is_gnu_inline;
     out->decl_is_tls = eng->decl_is_tls;
     out->decl_is_packed = eng->decl_is_packed;
-    out->inl_has_nonstatic = eng->inl_has_nonstatic;
-    out->inl_has_c99 = eng->inl_has_c99;
 #if !BUSTER_WF_CXX
     memcpy(out->typeof_mac_ids, eng->typeof_mac_ids, sizeof(eng->typeof_mac_ids));
 #endif
+    out->inl_has_nonstatic = eng->inl_has_nonstatic;
+    out->inl_has_c99 = eng->inl_has_c99;
     const uint32_t hcc = eng->hdr_cache_count;
     const WfHdrCacheEntry* const hc = eng->hdr_cache;
     for (uint32_t ci = 0u; ci < hcc; ci += 1u)
@@ -6358,11 +6358,11 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     eng->decl_is_gnu_inline = sc->decl_is_gnu_inline;
     eng->decl_is_tls = sc->decl_is_tls;
     eng->decl_is_packed = sc->decl_is_packed;
-    eng->inl_has_nonstatic = sc->inl_has_nonstatic;
-    eng->inl_has_c99 = sc->inl_has_c99;
 #if !BUSTER_WF_CXX
     memcpy(eng->typeof_mac_ids, sc->typeof_mac_ids, sizeof(eng->typeof_mac_ids));
 #endif
+    eng->inl_has_nonstatic = sc->inl_has_nonstatic;
+    eng->inl_has_c99 = sc->inl_has_c99;
     eng->in_tile_lazy = false;
     eng->has_in_tile_lazy = false;
     eng->multi_tile = false;
