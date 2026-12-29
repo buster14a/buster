@@ -107,18 +107,16 @@ static void wf_init_close_cold(WfEngine* eng, const WfInitWalk* w)
     if (BUSTER_UNLIKELY(fr->rep != 0u))
     {
         const WfInitRep rep = wf_init_rep_take(eng, fr->rep);
-        const uint32_t size = fr->each ? 0u : wf_type_byte_size(eng, fr->ty);
-        if (!fr->each && w->use == WF_INIT_STATIC)
+        const uint32_t size = wf_type_byte_size(eng, fr->ty);
+        if (w->use == WF_INIT_STATIC && !fr->each)
         {
             eng->data_reloc_from = fr[-1].relocs; // the other elements may be older than this one
             wf_init_global_rep_cold(eng, (uint32_t)fr->base_off, size, &rep);
+            wf_init_note_rep_cold(eng, fr->base_off, size, &rep);
         }
-        else if (!fr->each && w->use == WF_INIT_AUTO)
+        else if (w->use == WF_INIT_AUTO && !fr->each)
         {
             wf_emit_init_rep_cold(eng, fr->base_off, size, &rep);
-        }
-        if (!fr->each)
-        {
             wf_init_note_rep_cold(eng, fr->base_off, size, &rep);
         }
     }
@@ -157,7 +155,7 @@ static inline void wf_init_note_run(const WfEngine* eng, WfInitFrame* fr)
     }
 }
 
-// Field FI of the struct frame FR, whose fields overlap, is about to get a value, in each element of the ranges REP: a union that changes its
+// Field FI of the struct frame FR, which is in a union, is about to get a value, in each element of the ranges REP: a union that changes its
 // member for it is taken back. Each element goes by its own history. *SOME and *ALL say whether one was, and whether every one was.
 BUSTER_WF_COLD
 static void wf_init_union_member_cold(WfEngine* eng, const WfInitWalk* w, const WfInitFrame* fr, uint32_t fi, const WfInitRep* rep, bool* some, bool* all)
@@ -415,7 +413,7 @@ static uint32_t wf_init_takes_whole(WfEngine* eng, uint32_t s, uint32_t limit, u
     const WfTile* const tile = eng->tile;
     const uint8_t k = s < limit ? tile->kind[s] : (uint8_t)WF_TOK_EOF;
     const bool vector = wf_ty_is_vector(eng, target_ty);
-    const bool lone = wf_init_value_ends(tile->kind, s + 1u, limit);
+    const bool lone = wf_init_value_ends(tile->kind, s + 1u, limit); // of one token
     const bool name = k == WF_TOK_IDENT || k == WF_TOK_LPAREN || k == WF_TOK_STAR;
     uint32_t word = 0u;
     uint32_t end = name ? wf_init_read_word(eng, s, limit, &word) : 0u;
@@ -723,7 +721,7 @@ static bool wf_init_read_list_cold(WfEngine* eng, WfInitWalk* w, uint32_t* p_io,
     const bool counts = w->use == WF_INIT_COUNT;
     const bool array = (item->ty & BUSTER_WF_TY_ARRAY) != 0u;
     uint32_t p = *p_io;
-    uint8_t parens = item->whole ? w->trailing_rparen : 0u;
+    uint8_t parens = 0u; // around a literal
     bool braced = kinds[p] == WF_TOK_LBRACE;
     bool foreign = false; // a literal of another type
     if (!braced && wf_init_may_be_literal(eng, p))
@@ -744,7 +742,7 @@ static bool wf_init_read_list_cold(WfEngine* eng, WfInitWalk* w, uint32_t* p_io,
             braced = !foreign;
             item->ty = foreign ? item->ty : list_ty;
             p = foreign ? p : lbrace;
-            parens = foreign ? parens : outer;
+            parens = foreign ? 0u : outer;
         }
     }
     WfInitStr text = { .ok = false };

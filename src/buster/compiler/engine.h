@@ -3068,9 +3068,8 @@ struct WfInitWalk
     uint32_t raw_left;
     uint32_t relocs; // data_reloc_from for a static object's value, while a compound literal in it is initialized
     uint8_t use; // WfInitUse
-    uint8_t trailing_rparen; // of a compound literal that is the object's initializer
     bool fresh; // nothing has been read: the next value is the object's own
-    bool open; // an array in a section without a size: what a value is the first to reach has to be cleared
+    bool open; // the object is a static array without a size, whose bytes are cleared when a value first reaches them
 };
 
 // What wf_init_next has found.
