@@ -572,7 +572,6 @@ static bool wf_compile_memory_pipe_cold(
 
         pipe->fe_eng = *eng;
         pipe->fe_eng.tile = fe_tile;
-        pipe->fe_eng.ident_cap = init_fe_lim;
         pipe->fe_eng.pipe_ident_bounds = &pipe->ident_bounds;
         eng->pipe_ident_bounds = &pipe->ident_bounds;
         if (defer_n > 0u && eng->tile->dyn_line_count > 0u)
@@ -1809,6 +1808,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->null_tests = 0u;
     eng->raw_reloc_count = 0u;
     eng->late_object_count = 0u;
+    eng->param_align_count = 0u;
     eng->bss_has_gaps = false;
     eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;

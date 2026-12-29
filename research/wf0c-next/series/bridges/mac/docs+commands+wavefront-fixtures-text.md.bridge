@@ -49,6 +49,8 @@ Part of [the wavefront guide](wavefront.md).
   is used first, a `__COUNTER__` in several arguments, strings beside `##` (`L ## #x`), a `)` in an argument that an inner call drops,
   a macro that a call's own text names where its plan was made outside of that call, and macros that are the name of another one, used for the
   first time and again.
+- `pp_replaced.c`: the name at the end of a pasted argument that came out of its own macro, which nothing replaces again, and `__LINE__` through an
+  argument's macro in front of an `#if` that asks for its own line first.
 - `pp_runs.c` ([#5717](https://github.com/buster14a/buster/issues/5717)) checks function-like names before directives,
   at the end of a header and across ordinary whitespace, including aliases, calls and pasted names. It also checks
   nested lookups across define, undef and pop, and a pasted `__COUNTER__` that selects another expansion before

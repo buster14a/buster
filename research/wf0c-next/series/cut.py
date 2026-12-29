@@ -393,6 +393,8 @@ def main():
                         print('NO PART in wip.txt FOR', x[:8], path, key)
                         fail += 1
                         continue
+                    if part == '-':
+                        continue
                     ent, at = s.map.setdefault((path, key), {}), s.ids.index(part)
                     if 'hunks' in ent.values():
                         print('by hunks.tsv, look at hunks.py:', path, key)
