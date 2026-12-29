@@ -3701,10 +3701,14 @@ struct WfEngine
     bool vfs_populate;
     uint64_t vfs_inc_hash;
     uint64_t* macro_def_hash;
+    uint64_t* macro_raw_span; // (after_name | (raw_len << 32)) saved when a lazy macro materializes (#6618)
+    uint32_t macro_raw_span_max;
+    bool pp_allow_redef; // true only while seeding built-in predefs and CLI -D defines (#6618)
     struct WfPredefSnap* predef_snap;
     struct WfHdrReplayPool* hdr_pool;
     struct WfHdrRecorder* hdr_rec;
     const struct WfHdrVariant* hdr_replay_var;
+    uint32_t hdr_replay_dir_idx;
     WfHdrCont inc_cont[BUSTER_WF_MAX_INC_DEPTH];
     uint32_t warm_reset_count;
     uint32_t tile_target;
@@ -4128,6 +4132,8 @@ struct WfEngine
     uint32_t const_wanted[16]; // const_locals that the initializer being evaluated needs, from 0 on
     uint32_t const_wanted_count;
     bool const_resolving;      // an initializer is being evaluated for a constant expression
+    bool const_undecided;      // a __builtin_constant_p that counts was 0, which an optimizer could still find to be 1
+    uint8_t const_asking;      // the calls of __builtin_constant_p around the operand that is being read apart (wf_ce_asks_apart_cold)
     bool const_locals_wait;    // one of const_locals may still have to be
     bool const_unsure;         // the evaluator of integers met what it doesn't check the type of (wf_const_by_integers_cold)
     bool const_image_open;     // a `const` object of a function is evaluated, whose bytes no section keeps
@@ -5454,7 +5460,7 @@ struct WfHdrMacEff
     uint32_t batch_id;
     uint16_t name_len;
     uint8_t eff_kind; // 0 = undef, 1 = def empty, 2 = def int(val_b), 3 = def lazy(vfs_off=val_a, len=val_b)
-    uint8_t pad;
+    uint8_t in_sys; // 1 if defined inside a nested system header below the recording's root (#6618)
     uint64_t def_hash;
 };
 
@@ -5494,6 +5500,9 @@ struct WfHdrF64Lit
 };
 _Static_assert(sizeof(WfHdrF64Lit) == 16u, "WfHdrF64Lit stays 16 bytes for the header cache format");
 
+#define BUSTER_WF_HV_INC_NEXT 1u
+#define BUSTER_WF_HV_IN_SYS 2u
+
 typedef struct WfHdrVariant WfHdrVariant;
 struct WfHdrVariant
 {
@@ -5518,7 +5527,7 @@ struct WfHdrVariant
     uint32_t f64_count;
     uint16_t next_var; // 0 = end, else (index + 1)
     uint8_t has_float;
-    uint8_t used_inc_next;
+    uint8_t used_inc_next; // BUSTER_WF_HV_INC_NEXT | BUSTER_WF_HV_IN_SYS (#6618)
     uint32_t ip_start;
     uint32_t ip_count;
     uint32_t batch_tok_epoch;
@@ -5583,6 +5592,7 @@ struct WfHdrRecorder
     bool aborted;
     bool has_float;
     bool used_inc_next;
+    bool in_sys;
     uint64_t dev;
     uint64_t ino;
     uint32_t dir_idx;

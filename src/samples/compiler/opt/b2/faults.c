@@ -190,10 +190,12 @@ v4si vec_shifts(v4si a, v2du b)
     return l + r + (v4si)q;
 }
 
-// Ranked frame with >= 6 live static locals (> 80 bytes) and a frame-to-frame copy (#6314).
+// Ranked frame with multiple live static locals (> 80 bytes), keeping two dynamically indexed
+// arrays in the frame alongside promoted aggregates (#6314, #6315).
 long ranked_frame(long x, long y)
 {
     char cold[160];
+    long hot[4];
     struct pair a = { (double)x, y };
     struct pair b = { (double)y, x };
     long h0 = x + 1;
@@ -201,8 +203,10 @@ long ranked_frame(long x, long y)
     long h2 = x ^ y;
     long h3 = x - y;
     cold[x & 127] = (char)y;
+    hot[x & 3] = h0 + h1;
+    hot[(x + 1) & 3] = h2 ^ h3;
     b = a;
     int* const p = pick((int)x);
-    *p = (int)(h0 + h1 + h2 + h3 + b.high + cold[y & 127]);
-    return h0 + h1 + h2 + h3 + a.high + b.high + (long)cold[0] + (long)cold[159];
+    *p = (int)(h0 + h1 + h2 + h3 + b.high + cold[y & 127] + hot[y & 3]);
+    return h0 + h1 + h2 + h3 + a.high + b.high + (long)cold[0] + (long)cold[159] + hot[0] + hot[3];
 }
