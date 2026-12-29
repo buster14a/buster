@@ -58,7 +58,12 @@ long hft_choice(int i, float f, const char* s)
 
 long hft_comma(int i, float f, const char* s)
 {
-    return (i++, hft_long_comma)(i) + (long)((f++, hft_float_comma)(f) * 4) + ({ hft_mixed_comma; })(s, i, f);
+    // Each call in a statement of its own, and what the designators change is no argument: C leaves open which of the two is evaluated first.
+    int steps = 0;
+    const long whole = (steps += 1, hft_long_comma)(i);
+    const float real = (steps += 2, hft_float_comma)(f);
+    const int mixed = ({ steps += 4; hft_mixed_comma; })(s, i, f);
+    return whole + (long)(real * 4) + mixed + steps;
 }
 
 long hft_group(int i, float f, const char* s)
