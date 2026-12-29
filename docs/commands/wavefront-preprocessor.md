@@ -446,7 +446,11 @@ have cost as much as reading the directory would, which names it has (`inc_dir_b
 A `#if` or `#elif` that is evaluated has to be an integer constant expression (C17 6.10.1p1), an operand that doesn't count
 (`0 && ...`) included. Its macros are expanded first, so what one puts there counts too.
 
-- **`wf_try_eval_if_flat`** reads the text of a plain line, and refuses a line that it can't read to its end. It reports nothing.
+- **`wf_if_short`** evaluates nearly every condition. `wf_if_pack` makes one string of the line first, with a letter for each word, the
+  operators as they are and each one's place in the source, without blanks, closed comments and splices. The walk over that string knows
+  operands with `!` before them, comparisons of two or of a sum of two with a third, `&&` and `||`, groups and one `?:`. An operand is
+  `defined`, a name, a number or a call.
+- **`wf_if_flat`** reads the text of what is left, and refuses a line that it can't read to its end. Neither reports anything.
 - **A call such as glibc's `__GNUC_PREREQ (4, 3)`** is worked out in the macro's own body (`wf_ifx_scalar_call`), while each argument is
   a number and each name in the body stands for one, so nothing is expanded. `wf_ifx_order` finds the order of up to eight operators at
   once: it compares each one's precedence with all later ones, and a bit transpose (GFNI) puts the results in order. On the 9700X a
