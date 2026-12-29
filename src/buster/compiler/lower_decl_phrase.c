@@ -683,8 +683,9 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .tok_count = body,
             .inl_flags = base_inl,
             .emitted = false,
-            .pad = 0u,
+            .fenv_access = eng->pragma_fenv_access,
             .pack = eng->pragma_pack,
+            .tags_known = wf_tags_known(eng),
         };
         eng->inl_def_count += 1u;
         if (kept1 != 0u || hf_ret)
@@ -721,8 +722,9 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .tok_count = body,
             .inl_flags = BUSTER_WF_INL_PARAMS_LAZY | base_inl,
             .emitted = false,
-            .pad = 0u,
+            .fenv_access = eng->pragma_fenv_access,
             .pack = eng->pragma_pack,
+            .tags_known = wf_tags_known(eng),
         };
         eng->inl_def_count += 1u;
         eng->lazy_protos[pidx] = (WfLazyProto){
@@ -780,9 +782,8 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
             const uint32_t stops = lists | _mm_cmplt_epu8_mask(_mm_sub_epi8(k, _mm_set1_epi8((char)WF_TOK_LPAREN)), _mm_set1_epi8(8));
             const uint32_t n = _tzcnt_u32(stops);
             const uint32_t names = _bzhi_u32(_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_IDENT)), n);
-            const uint32_t tags = _bzhi_u32(_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_KW_STRUCT)) |
-                                                _mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_KW_UNION)),
-                                            n);
+            const uint32_t unions = _mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_KW_UNION));
+            const uint32_t tags = _bzhi_u32(_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_KW_STRUCT)) | unions, n);
             more = ((lists >> (n & 31u)) & 1u) != 0u;
             const uint32_t taken = n + (more ? 0u : 1u);
             ok = n < 8u && len + taken <= 8u;
@@ -792,7 +793,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
                 const uint32_t first = datas[q + at];
                 const bool is_tag = ((tags << 1) >> at & 1u) != 0u;
                 // A tag that has no struct yet declares one.
-                const uint32_t sid = is_tag ? eng->tag_struct_id[first] : 0u;
+                const uint32_t sid = is_tag ? wf_tag_record_sid(eng->tag_struct_id[first], ((unions << 1) >> at & 1u) != 0u) : 0u;
                 const uint32_t tag_ty = BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);
                 first_bind = is_tag ? wf_bind_sym(WF_SYM_TYPEDEF, tag_ty) : eng->binds[first];
                 first_ex = is_tag ? (uint16_t)0u : eng->ident_ty_extra[first];

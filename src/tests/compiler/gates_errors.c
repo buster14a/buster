@@ -38,7 +38,7 @@ struct WfErUnit
     const char* clang_level; // what clang compiles a program with, or NULL for -O0
 };
 
-#define BUSTER_WF_ER_UNITS 4096u
+#define BUSTER_WF_ER_UNITS 8192u
 static WfErUnit wf_er_units[BUSTER_WF_ER_UNITS];
 static uint32_t wf_er_count;
 
