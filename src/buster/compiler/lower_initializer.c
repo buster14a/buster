@@ -291,29 +291,34 @@ static void wf_init_designators_cold(WfEngine* eng, const WfInitWalk* w, uint32_
     *p_io = p;
 }
 
-// The end of the value at P, which a `,` or `}` of its list ends, or a `;` if it is the object's own. A count may read a list that the tile
-// has no depths for.
-static inline uint32_t wf_init_value_end(const WfEngine* eng, const WfInitWalk* w, uint32_t p, uint32_t limit, bool whole)
+// The end of the value at P, which a `,` or `}` of its list ends, or a `;` if it is the object's own.
+static inline uint32_t wf_init_value_end(const WfTile* tile, uint32_t p, uint32_t limit, bool whole)
 {
-    const WfTile* const tile = eng->tile;
     uint32_t end = p;
     if (BUSTER_LIKELY(!wf_init_value_ends(tile->kind, p, limit)))
     {
         end = p + 1u;
         if (!wf_init_value_ends(tile->kind, end, limit))
         {
-            end = whole || w->use == WF_INIT_COUNT ? wf_list_value_end_cold(tile->kind, p, limit)
-                                                   : wf_init_find_elem_end_cold(tile->kind, tile->brace_depth, tile->paren_depth, p, limit);
+            end = whole ? wf_list_value_end_cold(tile->kind, p, limit) : wf_init_find_elem_end_cold(tile->kind, tile->brace_depth, tile->paren_depth, p, limit);
         }
     }
     return end;
 }
 
-// The type of the expression [s, e) if it has only names, calls, members, elements, `*` and `&`, in parentheses or not, as most values of
-// structures do: their declarations say it, in a fraction of the typer's time. False for any other expression.
+// Where the walk goes on behind the value at S that ends at END: past a `,`, unless the value is the object's own.
+static inline uint32_t wf_init_behind_value(WfEngine* eng, uint32_t s, uint32_t end, uint32_t limit, bool whole)
+{
+    wf_expect(eng, end > s, s);
+    const uint32_t p = end > s ? end : s + 1u;
+    return !whole && p < limit && eng->tile->kind[p] == WF_TOK_COMMA ? p + 1u : p;
+}
+
+// The type of the value at S if it has only names, calls, members, elements, `*` and `&`, in parentheses or not, as most values of
+// structures do: their declarations say it, in a fraction of the typer's time. Returns the value's end then, and 0 for any other value.
 #define BUSTER_WF_INIT_PARENS 8u
 BUSTER_WF_END
-static bool wf_init_read_word_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32_t* word)
+static uint32_t wf_init_read_word(WfEngine* eng, uint32_t s, uint32_t limit, uint32_t* word)
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
@@ -323,10 +328,10 @@ static bool wf_init_read_word_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32
     uint32_t p = s;
     uint32_t ty = 0u;
     bool address = false; // the value is the address of a TY
-    bool ok = p < e;
-    ends[0] = e;
+    bool ok = p < limit;
+    ends[0] = limit;
     ops[0] = 0u;
-    while (ok && p < e && kinds[p] != WF_TOK_IDENT)
+    while (ok && p < limit && kinds[p] != WF_TOK_IDENT)
     {
         if (kinds[p] == WF_TOK_LPAREN && depth + 1u < BUSTER_WF_INIT_PARENS)
         {
@@ -343,7 +348,7 @@ static bool wf_init_read_word_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32
         }
         p += 1u;
     }
-    ok = ok && p < e;
+    ok = ok && p < limit;
     if (ok)
     {
         const WfBind b = eng->binds[tile->data[p]];
@@ -355,17 +360,11 @@ static bool wf_init_read_word_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32
     }
     for (bool more = ok; more;)
     {
-        while (ok && p < ends[depth])
+        while (ok && p < ends[depth] && !(depth == 0u && wf_init_value_ends(kinds, p, limit)))
         {
             const uint8_t k = kinds[p];
             const bool pointer = (ty & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_PTR_MASK)) != 0u;
-            if (k == WF_TOK_LBRACKET && (address || pointer))
-            {
-                ty = address ? ty : wf_ty_deref_ext(eng, ty);
-                address = false;
-                p = wf_group_end(kinds, p, ends[depth]);
-            }
-            else if ((k == WF_TOK_ARROW ? address || pointer : k == WF_TOK_DOT && !address) && p + 1u < ends[depth] && kinds[p + 1u] == WF_TOK_IDENT)
+            if ((k == WF_TOK_ARROW ? address || pointer : k == WF_TOK_DOT && !address) && p + 1u < ends[depth] && kinds[p + 1u] == WF_TOK_IDENT)
             {
                 ty = k == WF_TOK_ARROW && !address ? wf_ty_deref_ext(eng, ty) : ty;
                 address = false;
@@ -377,6 +376,12 @@ static bool wf_init_read_word_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32
                     ok = ty != 0u; // or the typer says what is wrong
                 }
                 p += 2u;
+            }
+            else if (k == WF_TOK_LBRACKET && (address || pointer))
+            {
+                ty = address ? ty : wf_ty_deref_ext(eng, ty);
+                address = false;
+                p = wf_group_end(kinds, p, ends[depth]);
             }
             else
             {
@@ -395,46 +400,50 @@ static bool wf_init_read_word_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32
             address = false;
         }
         more = ok && depth != 0u;
-        p = ends[depth] + 1u;
+        p = more ? ends[depth] + 1u : p;
         depth -= more ? 1u : 0u;
     }
     *word = address ? 0u : ty; // an address is no structure
-    return ok;
+    return ok ? p : 0u;
 }
 
-// Whether the expression [s, e), without braces, is the value of the whole structure or vector TARGET_TY, a member or an element (C17
-// 6.7.9p13): one of that type, or for a vector any one. Any other expression is the value of its first member, whose braces were left out.
+// Whether the value at S, without braces, is that of the whole structure or vector TARGET_TY, a member or an element (C17 6.7.9p13): one of
+// that type, or for a vector any one. Returns its end then, or else 0: it is the value of its first member, whose braces were left out.
 BUSTER_WF_END
-static bool wf_init_takes_whole_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32_t target_ty)
+static uint32_t wf_init_takes_whole(WfEngine* eng, uint32_t s, uint32_t limit, uint32_t target_ty)
 {
-    const uint8_t* const kinds = eng->tile->kind;
-    const uint8_t k = kinds[s];
+    const WfTile* const tile = eng->tile;
+    const uint8_t k = s < limit ? tile->kind[s] : (uint8_t)WF_TOK_EOF;
     const bool vector = wf_ty_is_vector(eng, target_ty);
-    // Most values are numbers, addresses and strings. What starts with one can only be a structure as a condition: `1 ? a : b`. With a
-    // vector `2 * x` is one, too.
-    const bool may = k == WF_TOK_IDENT || k == WF_TOK_LPAREN || k == WF_TOK_STAR || k == WF_TOK_KW_GENERIC || k == WF_TOK_KW_EXTENSION ||
-                     (e > s + 1u && (vector || wf_has_kind(kinds, s, e, WF_TOK_QUESTION)));
+    const bool lone = wf_init_value_ends(tile->kind, s + 1u, limit);
+    const bool name = k == WF_TOK_IDENT || k == WF_TOK_LPAREN || k == WF_TOK_STAR;
     uint32_t word = 0u;
-    if (may && !wf_init_read_word_cold(eng, s, e, &word) && (vector || wf_expr_names_record_cold(eng, s, e)))
+    uint32_t end = name ? wf_init_read_word(eng, s, limit, &word) : 0u;
+    if (end == 0u && (name || !lone))
     {
-        const WfExprInfo x = wf_infer_expr_type_cold(eng, s, e, NULL);
-        word = x.category != WF_CAT_FUNCTION ? x.type.word : 0u; // a function's word has other bits there
+        // Most other values are numbers, addresses and strings. What starts with one can only be a structure as a condition: `1 ? a : b`.
+        // With a vector `2 * x` is one, too.
+        end = wf_init_value_end(tile, s, limit, false);
+        const bool may = name || vector || k == WF_TOK_KW_GENERIC || k == WF_TOK_KW_EXTENSION || wf_has_kind(tile->kind, s, end, WF_TOK_QUESTION);
+        if (may && end > s && (vector || wf_expr_names_record_cold(eng, s, end)))
+        {
+            const WfExprInfo x = wf_infer_expr_type_cold(eng, s, end, NULL);
+            word = x.category != WF_CAT_FUNCTION ? x.type.word : 0u; // a function's word has other bits there
+        }
     }
-    bool result = false;
+    bool whole = false;
     if ((word & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT)
     {
         const uint32_t value = wf_ty_unatomic(eng, word); // the expression's value has no qualifiers
-        result = vector ? wf_ty_is_vector(eng, value) : ((value ^ target_ty) & BUSTER_WF_TY_SID_MASK) == 0u;
+        whole = vector ? wf_ty_is_vector(eng, value) : ((value ^ target_ty) & BUSTER_WF_TY_SID_MASK) == 0u;
     }
-    return result;
+    return whole ? end : 0u;
 }
 
-// Gives ITEM the next element or member of the frame FR, which has one, for the value at P or for one of a run of packed bytes.
-static inline void wf_init_next_place_cold(WfEngine* eng, const WfInitWalk* w, WfInitFrame* fr, uint32_t p, uint32_t limit, WfInitItem* item)
+// Gives ITEM the next element or member of the frame FR, which has one.
+static inline void wf_init_next_place(WfEngine* eng, const WfInitWalk* w, WfInitFrame* fr, WfInitItem* item)
 {
-    const bool raw = w->raw_left != 0u;
     bool renewed = false; // a union gave up its member for this one, and with it all that it had
-    item->count = 1u;
     if (BUSTER_UNLIKELY(fr->each))
     {
         item->rep = eng->init_reps[fr->rep - 1u];
@@ -442,10 +451,10 @@ static inline void wf_init_next_place_cold(WfEngine* eng, const WfInitWalk* w, W
     }
     if (fr->is_struct)
     {
-        const WfStructField f = eng->struct_fields[fr->cur_fi];
-        item->off = fr->base_off + (int32_t)f.byte_off;
-        item->ty = f.field_type;
-        if (BUSTER_UNLIKELY(w->use != WF_INIT_COUNT && fr->seen_hi != 0u && wf_field_in_union(&f)))
+        const WfStructField* const f = &eng->struct_fields[fr->cur_fi];
+        item->off = fr->base_off + (int32_t)f->byte_off;
+        item->ty = f->field_type;
+        if (BUSTER_UNLIKELY(fr->seen_hi != 0u && wf_field_in_union(f)) && w->use != WF_INIT_COUNT)
         {
             bool some = false;
             wf_init_union_member_cold(eng, w, fr, fr->cur_fi, &item->rep, &some, &renewed);
@@ -453,44 +462,110 @@ static inline void wf_init_next_place_cold(WfEngine* eng, const WfInitWalk* w, W
         fr->last_fi = fr->cur_fi;
         fr->cur_fi = wf_init_field_after(eng, wf_init_frame_sid(fr), fr->cur_fi);
     }
-    else if (BUSTER_UNLIKELY(fr->idx == 0u && fr->has_brace && !raw && wf_ty_is_vector(eng, fr->ty)) && eng->tile->kind[p] != WF_TOK_LBRACE &&
-             wf_init_takes_whole_cold(eng, p, wf_init_value_end(eng, w, p, limit, false), fr->ty))
+    else
     {
-        // `(V){ x }` for a vector x is x, as in clang. gcc refuses it.
-        item->off = fr->base_off;
-        item->ty = fr->ty;
-        fr->idx = fr->count;
+        item->off = fr->base_off + (int32_t)(fr->idx * fr->stride);
+        item->ty = fr->elem_ty;
+        fr->idx += 1u;
+    }
+    if (BUSTER_UNLIKELY(fr->seen_hi != 0u) && !renewed)
+    {
+        const uint32_t rel = (uint32_t)(item->off - fr->base_off);
+        item->stale = wf_init_seen(fr, rel, rel + wf_type_byte_size(eng, item->ty));
+    }
+}
+
+// Opens the aggregate of ITEM, whose braces were left out: its own members take the next value and the ones after it.
+BUSTER_WF_COLD
+static void wf_init_elide_cold(WfEngine* eng, const WfInitItem* item)
+{
+    WfInitFrame* const fr = wf_init_open_cold(eng, item->off, item->ty, false);
+    wf_init_frame_reopen(fr, wf_type_byte_size(eng, item->ty), item->stale);
+    fr->rep = wf_init_rep_keep(eng, &item->rep, fr->relocs, fr->notes);
+    fr->each = fr->rep != 0u && fr->seen_hi != 0u;
+    (void)wf_elided_frame_ok_cold(eng, fr);
+}
+
+// Gives the next places of W values from the run of packed bytes: true when ITEM has some, for scalars side by side.
+BUSTER_WF_COLD
+static bool wf_init_take_bytes_cold(WfEngine* eng, WfInitWalk* w, WfInitItem* item)
+{
+    WfInitFrame* const fr = &eng->init_stack->frames[eng->init_frame_top - 1u];
+    bool found = false;
+    if (wf_init_is_full(fr) && fr->has_brace)
+    {
+        w->raw_left = 0u; // in excess
+    }
+    else if (wf_init_is_full(fr))
+    {
+        wf_init_close_cold(eng, w);
     }
     else
     {
-        const bool scalars = raw && (fr->elem_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == 0u;
-        const uint32_t left = fr->count != 0u ? fr->count - fr->idx : UINT32_MAX;
-        item->off = fr->base_off + (int32_t)(fr->idx * fr->stride);
-        item->ty = fr->elem_ty;
-        item->count = !scalars ? 1u : w->raw_left < left ? w->raw_left : left;
-        fr->idx += item->count;
+        wf_init_next_place(eng, w, fr, item);
+        item->ty = wf_ty_unatomic(eng, item->ty);
+        const bool aggregate = (item->ty & BUSTER_WF_TY_ARRAY) != 0u || ((item->ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT && !wf_ty_is_complex(eng, item->ty));
+        if (!aggregate)
+        {
+            const uint32_t left = !fr->is_array ? 0u : fr->count != 0u ? fr->count - fr->idx : UINT32_MAX;
+            const uint32_t more = w->raw_left - 1u < left ? w->raw_left - 1u : left;
+            fr->idx += more;
+            item->count = 1u + more;
+            item->kind = WF_INIT_BYTES;
+            item->bytes = eng->raw_byte_buf + w->raw_at;
+            w->raw_at += item->count;
+            w->raw_left -= item->count;
+            found = w->use != WF_INIT_COUNT;
+        }
+        if (w->use == WF_INIT_STATIC)
+        {
+            wf_init_reach(eng, w, item->off, wf_type_byte_size(eng, item->ty) * item->count);
+        }
+        if (aggregate)
+        {
+            wf_init_elide_cold(eng, item);
+        }
     }
-    const uint32_t rel = (uint32_t)(item->off - fr->base_off);
-    item->stale = BUSTER_UNLIKELY(fr->seen_hi != 0u) && !renewed && wf_init_seen(fr, rel, rel + wf_type_byte_size(eng, item->ty) * item->count);
+    return found;
 }
 
 // Finds the place of the next value of W, for the token at *P_IO: true when ITEM has it. Otherwise an aggregate has ended, a run of packed
 // bytes has begun or a value was in excess, and the walk looks again.
-static inline bool wf_init_find_place_cold(WfEngine* eng, WfInitWalk* w, uint32_t* p_io, uint32_t limit, WfInitItem* item)
+static inline bool wf_init_find_place(WfEngine* eng, WfInitWalk* w, uint32_t* p_io, uint32_t limit, WfInitItem* item)
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
     WfInitFrame* const fr = &eng->init_stack->frames[eng->init_frame_top - 1u];
-    const bool raw = w->raw_left != 0u;
     uint32_t p = *p_io;
-    const uint8_t k = raw ? (uint8_t)WF_TOK_RAW_BYTES : kinds[p];
+    const uint8_t k = kinds[p];
     bool found = false;
-    if (w->use == WF_INIT_STATIC)
+    if (k == WF_TOK_DOT && fr->is_struct && fr->has_brace && p + 2u < limit && kinds[p + 1u] == WF_TOK_IDENT && kinds[p + 2u] == WF_TOK_ASSIGN)
     {
-        w->relocs = fr->relocs;
-        eng->data_reloc_from = fr->relocs;
+        // `.name =`: most values of automatic objects come so.
+        wf_expect_init_item(eng, p);
+        uint32_t fi = 0u;
+        const WfVal member = wf_member_lookup_fi(eng, wf_init_frame_sid(fr), tile->data[p + 1u], &fi);
+        const uint32_t lo = (uint32_t)wf_val_disp(member);
+        item->ty = wf_val_type(member);
+        item->off = fr->base_off + (int32_t)lo;
+        item->named = true;
+        const uint32_t size = wf_ty_is_bitfield(item->ty) ? (wf_ty_bf_off(item->ty) + wf_ty_bf_width(item->ty) + 7u) / 8u : wf_type_byte_size_fast(eng, item->ty);
+        bool some = false;
+        bool renewed = false; // a union gave up its member for this one, and with it all that it had
+        wf_init_note_run(eng, fr);
+        if (BUSTER_UNLIKELY(wf_field_in_union(&eng->struct_fields[fi])) && w->use != WF_INIT_COUNT)
+        {
+            wf_init_union_member_cold(eng, w, fr, fi, &item->rep, &some, &renewed);
+        }
+        item->stale = !renewed && wf_init_seen(fr, lo, lo + size);
+        fr->run_lo = lo;
+        fr->run_hi = lo + size;
+        fr->last_fi = fi;
+        fr->cur_fi = BUSTER_WF_INIT_BEHIND;
+        p += 3u;
+        found = !eng->failed;
     }
-    if (k == WF_TOK_RBRACE)
+    else if (k == WF_TOK_RBRACE)
     {
         const uint32_t parens = fr->has_brace ? fr->trailing_rparen : 0u;
         p += fr->has_brace ? 1u : 0u;
@@ -505,7 +580,7 @@ static inline bool wf_init_find_place_cold(WfEngine* eng, WfInitWalk* w, uint32_
     {
         wf_init_close_cold(eng, w);
     }
-    else if (!raw && k == WF_TOK_RAW_BYTES)
+    else if (k == WF_TOK_RAW_BYTES)
     {
         // A compact run includes the comma after its last element.
         const WfRawBytes run = eng->raw_bytes[tile->data[p]];
@@ -513,33 +588,7 @@ static inline bool wf_init_find_place_cold(WfEngine* eng, WfInitWalk* w, uint32_
         w->raw_left = run.length;
         p += 1u;
     }
-    else if (k == WF_TOK_DOT && fr->is_struct && fr->has_brace && p + 2u < limit && kinds[p + 1u] == WF_TOK_IDENT && kinds[p + 2u] == WF_TOK_ASSIGN)
-    {
-        // `.name =`: most values of automatic objects come so.
-        wf_expect_init_item(eng, p);
-        uint32_t fi = 0u;
-        const WfVal member = wf_member_lookup_fi(eng, wf_init_frame_sid(fr), tile->data[p + 1u], &fi);
-        const uint32_t lo = (uint32_t)wf_val_disp(member);
-        item->ty = wf_val_type(member);
-        item->off = fr->base_off + (int32_t)lo;
-        item->named = true;
-        const uint32_t size = wf_ty_is_bitfield(item->ty) ? (wf_ty_bf_off(item->ty) + wf_ty_bf_width(item->ty) + 7u) / 8u : wf_type_byte_size_fast(eng, item->ty);
-        bool some = false;
-        bool renewed = false; // a union gave up its member for this one, and with it all that it had
-        wf_init_note_run(eng, fr);
-        if (BUSTER_UNLIKELY(w->use != WF_INIT_COUNT && wf_field_in_union(&eng->struct_fields[fi])))
-        {
-            wf_init_union_member_cold(eng, w, fr, fi, &item->rep, &some, &renewed);
-        }
-        item->stale = !renewed && wf_init_seen(fr, lo, lo + size);
-        fr->run_lo = lo;
-        fr->run_hi = lo + size;
-        fr->last_fi = fi;
-        fr->cur_fi = BUSTER_WF_INIT_BEHIND;
-        p += 3u;
-        found = !eng->failed;
-    }
-    else if (k == WF_TOK_DOT || k == WF_TOK_LBRACKET || (!raw && wf_init_old_designator(kinds, p, limit)))
+    else if (k == WF_TOK_DOT || k == WF_TOK_LBRACKET || wf_init_old_designator(kinds, p, limit))
     {
         if (fr->has_brace)
         {
@@ -557,26 +606,27 @@ static inline bool wf_init_find_place_cold(WfEngine* eng, WfInitWalk* w, uint32_
     }
     else
     {
-        if (!raw)
-        {
-            wf_expect_init_item(eng, p);
-        }
+        wf_expect_init_item(eng, p);
         if (fr->is_struct && fr->cur_fi == BUSTER_WF_INIT_BEHIND)
         {
             fr->cur_fi = wf_init_field_after(eng, wf_init_frame_sid(fr), fr->last_fi);
         }
-        found = !wf_init_is_full(fr);
-        if (found)
+        if (wf_init_is_full(fr))
         {
-            wf_init_next_place_cold(eng, w, fr, p, limit, item);
+            p = wf_init_skip_excess(eng, p, limit);
         }
-        else if (raw)
+        else if (BUSTER_UNLIKELY(fr->idx == 0u && fr->is_array && fr->has_brace && wf_ty_is_vector(eng, fr->ty)) && k != WF_TOK_LBRACE && wf_init_takes_whole(eng, p, limit, fr->ty) != 0u)
         {
-            w->raw_left = 0u; // in excess
+            // `(V){ x }` for a vector x is x, as in clang. gcc refuses it.
+            item->off = fr->base_off;
+            item->ty = fr->ty;
+            fr->idx = fr->count;
+            found = true;
         }
         else
         {
-            p = wf_init_skip_excess(eng, p, limit);
+            wf_init_next_place(eng, w, fr, item);
+            found = true;
         }
     }
     *p_io = p;
@@ -664,32 +714,19 @@ static inline bool wf_init_may_be_literal(const WfEngine* eng, uint32_t p)
     return q != p && wf_can_start_type(eng, kinds[q], eng->tile->data[q]);
 }
 
-// Reads the value at *P_IO for the place in ITEM. Braces and an aggregate whose braces were left out open a frame, and the walk goes on
-// inside it. Otherwise ITEM gets the value, and this returns true.
-static inline bool wf_init_read_value_cold(WfEngine* eng, WfInitWalk* w, uint32_t* p_io, uint32_t limit, WfInitItem* item)
+// Reads the value at *P_IO, one in braces or for the aggregate in ITEM. A list opens a frame, and so does an aggregate whose braces were
+// left out: the walk goes on inside it. Otherwise this returns true, and ITEM has a string, whose end is *P_IO then, or a structure's value.
+BUSTER_WF_COLD
+static bool wf_init_read_list_cold(WfEngine* eng, WfInitWalk* w, uint32_t* p_io, uint32_t limit, WfInitItem* item)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const bool counts = w->use == WF_INIT_COUNT;
-    const bool raw = w->raw_left != 0u;
+    const bool array = (item->ty & BUSTER_WF_TY_ARRAY) != 0u;
     uint32_t p = *p_io;
     uint8_t parens = item->whole ? w->trailing_rparen : 0u;
-    bool braced = !raw && kinds[p] == WF_TOK_LBRACE;
-    bool found = false;
-    WfInitFrame* const parent = &eng->init_stack->frames[eng->init_frame_top - (item->whole ? 0u : 1u)];
-    if (braced && !item->named && !item->whole && parent->is_struct && (parent->elem_ty & BUSTER_WF_STRUCT_HAS_ANON) != 0u)
-    {
-        wf_init_take_anon_cold(eng, w, parent, item);
-    }
-    item->ty = wf_ty_unatomic(eng, item->ty); // an atomic object's initializer is its value's (C17 7.17.2.1p2)
-    const bool array = (item->ty & BUSTER_WF_TY_ARRAY) != 0u;
-    // A complex object is a scalar unless braces give its parts (#5562).
-    const bool record = !array && (item->ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT && (braced || !wf_ty_is_complex(eng, item->ty));
-    if (w->use == WF_INIT_STATIC && !item->whole)
-    {
-        wf_init_reach(eng, w, item->off, wf_type_byte_size(eng, item->ty) * (array || record ? 1u : item->count));
-    }
+    bool braced = kinds[p] == WF_TOK_LBRACE;
     bool foreign = false; // a literal of another type
-    if ((array || record) && !braced && !raw && wf_init_may_be_literal(eng, p))
+    if (!braced && wf_init_may_be_literal(eng, p))
     {
         uint32_t lbrace = 0u;
         uint32_t word = 0u;
@@ -714,19 +751,20 @@ static inline bool wf_init_read_value_cold(WfEngine* eng, WfInitWalk* w, uint32_
         }
     }
     WfInitStr text = { .ok = false };
-    if (BUSTER_UNLIKELY(array && !raw) && wf_init_str_may_start(eng, p + (braced ? 1u : 0u), limit))
+    if (array && wf_init_str_may_start(eng, p + (braced ? 1u : 0u), limit))
     {
         (void)wf_init_str_cold(eng, p + (braced ? 1u : 0u), limit, wf_ty_deref_ext(eng, item->ty), item->whole && !braced, &text);
     }
+    bool found = text.ok;
     if (braced && (text.ok || (counts && !item->whole)))
     {
         // A string in braces is alone in them (C17 6.7.9p14), and for the count all that is inside belongs to this one place.
-        found = true;
         p = wf_group_end(kinds, p, limit);
         for (uint32_t i = 0u; i < parens && p < limit && kinds[p] == WF_TOK_RPAREN; i += 1u)
         {
             p += 1u;
         }
+        p += !item->whole && p < limit && kinds[p] == WF_TOK_COMMA ? 1u : 0u;
     }
     else if (braced)
     {
@@ -735,56 +773,39 @@ static inline bool wf_init_read_value_cold(WfEngine* eng, WfInitWalk* w, uint32_
     }
     else if (text.ok)
     {
-        found = true;
-        p = text.end;
+        p = wf_init_behind_value(eng, p, text.end, limit, item->whole);
     }
-    else if (raw && !array && !record)
+    else if (item->whole && (array || foreign))
     {
-        found = true;
-        item->kind = WF_INIT_BYTES;
-        item->s = 0u;
-        item->e = item->count;
-        item->bytes = eng->raw_byte_buf + w->raw_at;
-        w->raw_at += item->count;
-        w->raw_left -= item->count;
+        // No expression is an array's value, and an address is no element's.
+        if (wf_checks_on(eng))
+        {
+            wf_fail_cold(eng, array ? BUSTER_WF_WRONG_ARRAY_INIT : BUSTER_WF_WRONG_RECORD);
+        }
+        p = wf_list_value_end_cold(kinds, p, limit);
     }
     else
     {
-        const uint32_t e = (array && !item->whole) || raw ? p : wf_init_value_end(eng, w, p, limit, item->whole);
-        if (item->whole && (array || foreign))
+        const uint32_t end = array ? 0u : item->whole ? wf_list_value_end_cold(kinds, p, limit) : wf_init_takes_whole(eng, p, limit, item->ty);
+        if (end == 0u)
         {
-            // No expression is an array's value, and an address is no element's.
-            if (wf_checks_on(eng))
-            {
-                wf_fail_cold(eng, array ? BUSTER_WF_WRONG_ARRAY_INIT : BUSTER_WF_WRONG_RECORD);
-            }
-            p = e;
+            wf_init_elide_cold(eng, item);
         }
-        else if (!array && !raw && (!record || item->whole || wf_init_takes_whole_cold(eng, p, e, item->ty)))
+        else if (counts)
         {
-            found = true;
-            wf_expect(eng, e > p, p);
-            item->s = p;
-            item->e = e;
-            p = e > p ? e : p + 1u;
-            if (record)
-            {
-                if (item->stale && w->use == WF_INIT_STATIC)
-                {
-                    wf_init_take_back_cold(eng, w->use, item->off, item->ty);
-                }
-                wf_init_forget(eng, w, item);
-            }
+            p = wf_init_behind_value(eng, p, end, limit, item->whole);
         }
         else
         {
-            // Brace elision: the member's own members take this value and the ones after it.
-            WfInitFrame* const fr = wf_init_open_cold(eng, item->off, item->ty, false);
-            wf_init_frame_reopen(fr, wf_type_byte_size(eng, item->ty), item->stale);
-            fr->rep = wf_init_rep_keep(eng, &item->rep, fr->relocs, fr->notes);
-            fr->each = fr->rep != 0u && fr->seen_hi != 0u;
-            (void)wf_elided_frame_ok_cold(eng, fr);
+            found = true;
+            item->s = p;
+            item->e = end;
+            if (item->stale && w->use == WF_INIT_STATIC)
+            {
+                wf_init_take_back_cold(eng, w->use, item->off, item->ty);
             }
+            wf_init_forget(eng, w, item);
+        }
     }
     if (text.ok)
     {
@@ -796,85 +817,116 @@ static inline bool wf_init_read_value_cold(WfEngine* eng, WfInitWalk* w, uint32_
             wf_init_take_back_cold(eng, w->use, item->off, item->ty);
         }
     }
-    if (found && !raw && !item->whole && p < limit && kinds[p] == WF_TOK_COMMA)
-    {
-        p += 1u;
-    }
     *p_io = p;
-    return found && !counts && item->e > item->s;
+    return found && !counts;
+}
+
+// Reads the value at *P_IO for the place in ITEM: true when ITEM has it. Its user finds a scalar's end and goes on behind it.
+static inline bool wf_init_read_value(WfEngine* eng, WfInitWalk* w, uint32_t* p_io, uint32_t limit, WfInitItem* item)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t p = *p_io;
+    const bool braced = kinds[p] == WF_TOK_LBRACE;
+    bool found = false;
+    if (BUSTER_UNLIKELY(braced) && !item->named && !item->whole)
+    {
+        WfInitFrame* const parent = &eng->init_stack->frames[eng->init_frame_top - 1u];
+        if (parent->is_struct && (parent->elem_ty & BUSTER_WF_STRUCT_HAS_ANON) != 0u)
+        {
+            wf_init_take_anon_cold(eng, w, parent, item);
+        }
+    }
+    item->ty = wf_ty_unatomic(eng, item->ty); // an atomic object's initializer is its value's (C17 7.17.2.1p2)
+    if (w->use == WF_INIT_STATIC && !item->whole)
+    {
+        wf_init_reach(eng, w, item->off, wf_type_byte_size_fast(eng, item->ty));
+    }
+    // A complex object is a scalar unless braces give its parts (#5562).
+    const bool aggregate = (item->ty & BUSTER_WF_TY_ARRAY) != 0u || ((item->ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT && !wf_ty_is_complex(eng, item->ty));
+    if (braced || aggregate)
+    {
+        found = wf_init_read_list_cold(eng, w, p_io, limit, item);
+    }
+    else if (w->use != WF_INIT_COUNT)
+    {
+        found = true;
+        item->s = p;
+        item->e = 0u;
+    }
+    else
+    {
+        *p_io = wf_init_behind_value(eng, p, wf_list_value_end_cold(kinds, p, limit), limit, false);
+    }
+    return found;
 }
 
 // Reads the values at P that the lanes for tables take: integers, and structures and rows of them. Returns where the next one starts.
 BUSTER_WF_END
-static uint32_t wf_init_lanes_cold(WfEngine* eng, WfInitWalk* w, uint32_t p, uint32_t stop_at, uint32_t limit)
+static uint32_t wf_init_lanes(WfEngine* eng, WfInitWalk* w, uint32_t p, uint32_t stop_at, uint32_t limit)
 {
     const uint8_t* const kinds = eng->tile->kind;
-    bool more = w->raw_left == 0u && !w->fresh;
-    while (more && p < stop_at && eng->init_frame_top != w->first && !eng->failed)
+    WfInitFrame* const fr = &eng->init_stack->frames[eng->init_frame_top - 1u];
+    const uint32_t base = (uint32_t)w->base;
+    const uint8_t k = kinds[p];
+    const uint8_t next = p + 1u < limit ? kinds[p + 1u] : (uint8_t)WF_TOK_EOF;
+    bool ok = !wf_init_is_full(fr) && !fr->each && !(k == WF_TOK_IDENT && next == WF_TOK_COLON);
+    if (ok)
     {
-        WfInitFrame* const fr = &eng->init_stack->frames[eng->init_frame_top - 1u];
-        const uint32_t start = p;
-        const uint32_t base = (uint32_t)w->base;
-        const uint8_t k = kinds[p];
-        const uint8_t next = p + 1u < limit ? kinds[p + 1u] : (uint8_t)WF_TOK_EOF;
-        bool ok = k != WF_TOK_RBRACE && k != WF_TOK_DOT && k != WF_TOK_LBRACKET && k != WF_TOK_RAW_BYTES && !(k == WF_TOK_IDENT && next == WF_TOK_COLON);
-        if (ok)
+        if (fr->is_struct && fr->cur_fi == BUSTER_WF_INIT_BEHIND)
         {
-            if (fr->is_struct && fr->cur_fi == BUSTER_WF_INIT_BEHIND)
-            {
-                fr->cur_fi = wf_init_field_after(eng, wf_init_frame_sid(fr), fr->last_fi);
-            }
-            const uint32_t at = fr->is_array ? fr->idx * fr->stride : fr->cur_fi != 0u ? eng->struct_fields[fr->cur_fi].byte_off : 0u;
-            // The lanes write without looking for elements that wait for their labels, or for earlier values.
-            ok = !wf_init_is_full(fr) && !fr->each && (BUSTER_LIKELY(fr->seen_hi == 0u) || at >= fr->seen_hi) && !wf_label_data_ahead(eng, (uint32_t)fr->base_off + at);
-            eng->data_reloc_from = fr->relocs;
-            wf_expect_init_item(eng, p);
+            fr->cur_fi = wf_init_field_after(eng, wf_init_frame_sid(fr), fr->last_fi);
         }
-        if (ok && fr->is_array)
+        const uint32_t at = fr->is_array ? fr->idx * fr->stride : fr->cur_fi != 0u ? eng->struct_fields[fr->cur_fi].byte_off : 0u;
+        // The lanes write without looking for elements that wait for their labels, or for earlier values.
+        ok = (BUSTER_LIKELY(fr->seen_hi == 0u) || at >= fr->seen_hi) && !wf_label_data_ahead(eng, (uint32_t)fr->base_off + at);
+        wf_expect_init_item(eng, p);
+    }
+    if (ok && fr->is_array)
+    {
+        const bool several = fr->count == 0u || fr->idx + 3u < fr->count;
+        if (k == WF_TOK_INT && next == WF_TOK_COMMA && p + 1u < stop_at)
         {
-            const bool several = fr->count == 0u || fr->idx + 3u < fr->count;
-            if (k == WF_TOK_INT && next == WF_TOK_COMMA && p + 1u < stop_at)
+            p = wf_init_flat_int_array_avx512(eng, fr, base, w->open, &w->end, p, stop_at);
+        }
+        else if (k == WF_TOK_LBRACE && several && p + 3u <= limit && (fr->elem_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
+        {
+            const uint32_t sid = (fr->elem_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+            if (sid != 0u && sid <= eng->struct_count && (eng->structs[sid].complete & 4u) == 0u &&
+                (next == WF_TOK_IDENT || next == WF_TOK_INT || next == WF_TOK_INT64 || next == WF_TOK_CHAR || next == WF_TOK_MINUS))
             {
-                p = wf_init_flat_int_array_avx512(eng, fr, base, w->open, &w->end, p, stop_at);
-            }
-            else if (k == WF_TOK_LBRACE && several && p + 3u <= limit && (fr->elem_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
-            {
-                const uint32_t sid = (fr->elem_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-                if (sid != 0u && sid <= eng->struct_count && (eng->structs[sid].complete & 4u) == 0u &&
-                    (next == WF_TOK_IDENT || next == WF_TOK_INT || next == WF_TOK_INT64 || next == WF_TOK_CHAR || next == WF_TOK_MINUS))
-                {
-                    p = wf_init_flat_struct_array_avx512(eng, fr, base, w->open, &w->end, p, stop_at, limit);
-                }
-            }
-            else if (k == WF_TOK_LBRACE && several && next == WF_TOK_LBRACE && p + 4u <= limit && (fr->elem_ty & BUSTER_WF_TY_ARRAY) != 0u)
-            {
-                p = wf_init_flat_2d_struct_array_cold(eng, fr, base, w->open, &w->end, p, stop_at, limit);
+                p = wf_init_flat_struct_array_avx512(eng, fr, base, w->open, &w->end, p, stop_at, limit);
             }
         }
-        else if (ok && fr->is_struct && fr->cur_fi != 0u && k != WF_TOK_AMP)
+        else if (k == WF_TOK_LBRACE && several && next == WF_TOK_LBRACE && p + 4u <= limit && (fr->elem_ty & BUSTER_WF_TY_ARRAY) != 0u)
         {
-            const bool inside = eng->init_frame_top - w->first >= 2u;
-            const bool rows = inside && fr->has_brace && fr->trailing_rparen == 0u && fr[-1].is_array && fr[-1].elem_ty == fr->ty && fr[-1].stride == fr->stride && fr->stride > 0u;
-            const bool zeroed = !w->open || (inside && ((uint32_t)fr->base_off - base) + fr->stride <= w->end);
-            if (zeroed && (rows || eng->struct_fields[fr->cur_fi].next_field != 0u))
-            {
-                p = wf_init_global_struct_burst_cold(eng, fr, rows ? &fr[-1] : NULL, w->open, base, &w->end, p, stop_at, limit);
-            }
+            p = wf_init_flat_2d_struct_array_cold(eng, fr, base, w->open, &w->end, p, stop_at, limit);
         }
-        more = p != start;
+    }
+    else if (ok && fr->is_struct && fr->cur_fi != 0u)
+    {
+        const bool inside = eng->init_frame_top - w->first >= 2u;
+        const bool rows = inside && fr->has_brace && fr->trailing_rparen == 0u && fr[-1].is_array && fr[-1].elem_ty == fr->ty && fr[-1].stride == fr->stride && fr->stride > 0u;
+        const bool zeroed = !w->open || (inside && ((uint32_t)fr->base_off - base) + fr->stride <= w->end);
+        if (zeroed && (rows || eng->struct_fields[fr->cur_fi].next_field != 0u))
+        {
+            p = wf_init_global_struct_burst_cold(eng, fr, rows ? &fr[-1] : NULL, w->open, base, &w->end, p, stop_at, limit);
+        }
     }
     return p;
 }
 
-// Reads on from the token *P_IO to the next value of W: true when ITEM has it, and *P_IO is behind it then. False at the object's end, after
-// a failure and at STOP_AT, where no value has begun; there the walk can go on later. The lanes store a static table's values on the way.
+// Reads on from the token *P_IO to the next value of W: true when ITEM has it. *P_IO is behind it then, unless it is an expression, whose end
+// its user finds (wf_init_behind_value). False at the object's end, after a failure and at STOP_AT, where no value has begun; there the walk
+// can go on later. The lanes store a static table's values on the way.
 BUSTER_WF_END
 static bool wf_init_next(WfEngine* eng, WfInitWalk* w, uint32_t* p_io, uint32_t stop_at, uint32_t limit, WfInitItem* item)
 {
+    const uint8_t* const kinds = eng->tile->kind;
+    uint32_t p = *p_io;
     bool found = false;
-    *p_io = w->use == WF_INIT_STATIC ? wf_init_lanes_cold(eng, w, *p_io, stop_at, limit) : *p_io;
-    while (!found && (*p_io < stop_at || w->raw_left != 0u) && !eng->failed && (w->fresh || eng->init_frame_top != w->first))
+    while (!found && !eng->failed && (p < stop_at || w->raw_left != 0u) && (w->fresh || eng->init_frame_top != w->first))
     {
+        uint32_t after = p; // the lanes' values
         item->rep.n = 0u;
         item->rep.stale = false;
         item->kind = WF_INIT_VALUE;
@@ -882,12 +934,36 @@ static bool wf_init_next(WfEngine* eng, WfInitWalk* w, uint32_t* p_io, uint32_t 
         item->named = false;
         item->whole = w->fresh;
         item->count = 1u;
-        item->off = w->base;
-        item->ty = w->ty;
-        w->fresh = false;
-        found = (item->whole || wf_init_find_place_cold(eng, w, p_io, limit, item)) && wf_init_read_value_cold(eng, w, p_io, limit, item);
-        *p_io = w->use == WF_INIT_STATIC && !found ? wf_init_lanes_cold(eng, w, *p_io, stop_at, limit) : *p_io;
+        if (w->use == WF_INIT_STATIC && !w->fresh)
+        {
+            const WfInitFrame* const fr = &eng->init_stack->frames[eng->init_frame_top - 1u];
+            const uint8_t k = kinds[p];
+            const bool table = w->raw_left == 0u && (k == WF_TOK_LBRACE || k == WF_TOK_INT || (fr->is_struct && k != WF_TOK_RBRACE && k != WF_TOK_DOT && k != WF_TOK_AMP && k != WF_TOK_LBRACKET && k != WF_TOK_RAW_BYTES));
+            w->relocs = fr->relocs;
+            eng->data_reloc_from = fr->relocs;
+            after = table ? wf_init_lanes(eng, w, p, stop_at, limit) : p;
+        }
+        if (after != p)
+        {
+            p = after;
+        }
+        else if (BUSTER_UNLIKELY(w->raw_left != 0u))
+        {
+            found = wf_init_take_bytes_cold(eng, w, item);
+        }
+        else if (BUSTER_UNLIKELY(w->fresh))
+        {
+            w->fresh = false;
+            item->off = w->base;
+            item->ty = w->ty;
+            found = wf_init_read_value(eng, w, &p, limit, item);
+        }
+        else
+        {
+            found = wf_init_find_place(eng, w, &p, limit, item) && wf_init_read_value(eng, w, &p, limit, item);
+        }
     }
+    *p_io = p;
     return found;
 }
 
@@ -933,7 +1009,7 @@ static uint32_t wf_count_unsized_elems_cold(WfEngine* eng, uint32_t elem_ty, uin
 
 // Stores IV, the value of ITEM or of one of its bytes, at rbp + OFF, and in the other elements of its range.
 BUSTER_WF_END
-static void wf_init_store_local_cold(WfEngine* eng, const WfInitItem* item, int32_t off, WfVal iv)
+static void wf_init_store_local(WfEngine* eng, const WfInitItem* item, int32_t off, WfVal iv)
 {
     const uint32_t ty = item->ty;
     const uint32_t from = wf_val_type(iv);
@@ -1034,7 +1110,12 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
             wf_maybe_flush_mops(eng);
             if (item.kind == WF_INIT_VALUE)
             {
-                wf_init_store_local_cold(eng, &item, item.off, wf_lower_expr_slice(eng, item.s, item.e, WF_REG_RAX));
+                const uint32_t end = item.e != 0u ? item.e : wf_init_value_end(eng->tile, item.s, limit, item.whole);
+                if (end > item.s)
+                {
+                    wf_init_store_local(eng, &item, item.off, wf_lower_expr_slice(eng, item.s, end, WF_REG_RAX));
+                }
+                p = wf_init_behind_value(eng, item.s, end, limit, item.whole);
             }
             else if (item.kind == WF_INIT_TEXT)
             {
@@ -1053,7 +1134,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                 for (uint32_t i = 0u; i < item.count; i += 1u)
                 {
                     wf_maybe_flush_mops(eng);
-                    wf_init_store_local_cold(eng, &item, item.off + (int32_t)(i * size), wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), (int32_t)item.bytes[i]));
+                    wf_init_store_local(eng, &item, item.off + (int32_t)(i * size), wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), (int32_t)item.bytes[i]));
                 }
             }
         }
@@ -1102,12 +1183,12 @@ static bool wf_init_store_value_cold(WfEngine* eng, WfGInitLevel* lv, uint32_t* 
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t off = (uint32_t)item->off;
     const uint32_t ty = item->ty;
-    const uint32_t size = wf_type_byte_size(eng, ty);
     const bool number = item->rep.n == 0u && (ty & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128)) == 0u && !wf_ty_is_ldouble(ty) &&
                         (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_STRUCT;
     uint32_t p = item->s;
     int64_t value = 0;
     bool pending = false;
+    wf_expect(eng, !wf_init_value_ends(kinds, p, limit), p);
     if (number && (wf_try_parse_init_int_or_chain(eng, kinds, eng->tile->data, p, limit, &value, &p) ||
                    (kinds[p] == WF_TOK_KW_SIZEOF && wf_try_parse_init_sizeof_str(eng, kinds, eng->tile->data, p, limit, &value, &p))))
     {
@@ -1119,7 +1200,7 @@ static bool wf_init_store_value_cold(WfEngine* eng, WfGInitLevel* lv, uint32_t* 
     }
     if (!pending && item->rep.n != 0u && !wf_ty_is_bitfield(ty))
     {
-        wf_init_global_rep_cold(eng, off, size, &item->rep);
+        wf_init_global_rep_cold(eng, off, wf_type_byte_size(eng, ty), &item->rep);
     }
     else if (!pending && item->rep.n != 0u && !eng->failed)
     {
@@ -1131,11 +1212,7 @@ static bool wf_init_store_value_cold(WfEngine* eng, WfGInitLevel* lv, uint32_t* 
             wf_store_global_int_inline(eng, off - wf_init_rep_back(&item->rep, k), ty, field);
         }
     }
-    if (!pending)
-    {
-        wf_expect(eng, p == item->e, p);
-    }
-    *p_io = pending ? p : lv->p;
+    *p_io = pending ? p : wf_init_behind_value(eng, item->s, p, limit, item->whole);
     return pending;
 }
 
@@ -1194,17 +1271,15 @@ static uint32_t wf_init_level_cold(WfEngine* eng, WfGInitLevel* lv, uint32_t p, 
         if (more)
         {
             WfInitItem* const item = &lv->item;
-            const uint32_t size = wf_type_byte_size(eng, item->ty) * item->count;
             if (BUSTER_UNLIKELY(wf_label_data_ahead(eng, (uint32_t)item->off)))
             {
-                wf_label_data_drop_cold(eng, (uint32_t)item->off, size); // what this value replaces no longer waits for its labels
+                wf_label_data_drop_cold(eng, (uint32_t)item->off, wf_type_byte_size(eng, item->ty) * item->count); // what this value replaces no longer waits for its labels
             }
             if (item->kind == WF_INIT_VALUE)
             {
-                w->end = item->whole ? size : w->end;
+                w->end = item->whole ? wf_type_byte_size(eng, item->ty) : w->end;
                 item->rep.relocs = item->stale ? w->relocs : eng->data_reloc_count;
                 lv->lits = eng->const_lit_count;
-                lv->p = p;
                 pending = wf_init_store_value_cold(eng, lv, &p, limit, lit);
             }
             else if (item->kind == WF_INIT_TEXT)
@@ -1229,7 +1304,11 @@ static WfGInitLevel* wf_ginit_push_cold(WfEngine* eng, uint32_t off, uint32_t ty
     if (wf_init_stack_cold(eng) && eng->ginit_top < BUSTER_WF_GINIT_MAX_LEVELS)
     {
         result = &eng->init_stack->levels[eng->ginit_top];
-        *result = (WfGInitLevel){ .walk = wf_init_begin_cold(eng, WF_INIT_STATIC, (int32_t)off, ty) };
+        result->walk = wf_init_begin_cold(eng, WF_INIT_STATIC, (int32_t)off, ty); // the rest is set when it is needed
+        result->state = WF_GINIT_START;
+        result->started = false;
+        result->restarted = false;
+        result->overlaid = false;
         eng->ginit_top += 1u;
     }
     else

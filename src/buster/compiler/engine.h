@@ -2858,17 +2858,26 @@ struct WfStructField
     uint32_t byte_off;
     uint32_t field_type;
     uint32_t next_field;
-    // Bits [0:7]=bit_off, [8:15]=bit_width, [16:30]=the code of the field's type, [31]=BUSTER_WF_FIELD_IN_UNION. A field that
-    // isn't a bit-field has the other BUSTER_WF_FIELD_* in the first eight.
+    // Bits [0:5]=bit_off, [6]=BUSTER_WF_FIELD_ENDS_MEMBER, [7]=BUSTER_WF_FIELD_IN_TWO_UNIONS, [8:15]=bit_width, [16:30]=the code of the
+    // field's type, [31]=BUSTER_WF_FIELD_IN_UNION. A field that isn't a bit-field has the other BUSTER_WF_FIELD_* in the first six.
     uint32_t bf_meta;
 };
 // It is a member of a union, or in an anonymous record that is one, at any depth: a union holds one value.
 #define BUSTER_WF_FIELD_IN_UNION UINT32_C(0x80000000)
+// That union is inside another one.
+#define BUSTER_WF_FIELD_IN_TWO_UNIONS 0x80u
+// The next field starts another member of a union that it is in.
+#define BUSTER_WF_FIELD_ENDS_MEMBER 0x40u
 
 // The code of the field's type.
 static inline uint32_t wf_field_code(const WfStructField* f)
 {
     return f->bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT & 0x7fffu;
+}
+
+static inline uint32_t wf_field_bit_off(const WfStructField* f)
+{
+    return f->bf_meta & 0x3fu;
 }
 
 static inline bool wf_field_in_union(const WfStructField* f)
@@ -3067,7 +3076,7 @@ struct WfInitWalk
 // What wf_init_next has found.
 typedef enum WfInitKind
 {
-    WF_INIT_VALUE, // the expression [s, e), for a scalar or for a structure or vector as a whole
+    WF_INIT_VALUE, // the expression at s, for a scalar or for a structure or vector as a whole; e is its end or 0
     WF_INIT_TEXT, // the pieces [s, e) of a string literal, for an array of characters
     WF_INIT_BYTES, // `count` integers of a run of packed bytes, for scalars side by side
 } WfInitKind;
@@ -3133,7 +3142,6 @@ struct WfGInitLevel
     WfInitWalk walk;
     WfInitItem item;
     WfGlobalLit lit;
-    uint32_t p; // where the walk goes on
     uint32_t lits; // the first of const_lits that belongs to `item`
     // Where the level started, so that wf_ginit_restart_cold can read it again: its first token and what the sections
     // and tables held. reserved_end is where the bytes set aside for the object end, and the literals it names start.
