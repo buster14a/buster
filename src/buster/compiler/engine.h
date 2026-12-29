@@ -4039,6 +4039,8 @@ struct WfEngine
     uint32_t tile_target;
     bool pipe_mode;
     bool pipe_active;
+    struct WfEngine* pipe_front; // in the pipe's lowering thread, the front end's engine, which alone has the tables of names (wf_lower_name_cold)
+    pthread_mutex_t* pipe_lock; // the front end holds it while it makes a tile
     uint32_t cur_fn_body_start;
     struct WfCensus* census;
     struct WfRecorder* rec;

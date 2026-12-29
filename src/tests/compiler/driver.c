@@ -345,42 +345,6 @@ static bool wf_test_noted_name_sets(void)
     return ok;
 }
 
-// A look-up of a known name in the pipe's second thread leaves the place behind the last identifier alone: that thread has an older number of
-// identifiers, and the first one may have written more of them there.
-static bool wf_test_known_names_in_pipe(void)
-{
-    static const char* const names[] = { "a", "short", "lengthof8", "a_name_of_16_byt", "a_name_of_twenty_four_ch", "a_name_that_has_more_than_twenty_four_characters" };
-    static const uint32_t count = sizeof(names) / sizeof(names[0]);
-    bool ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
-    if (ok)
-    {
-        uint32_t ids[sizeof(names) / sizeof(names[0])];
-        for (uint32_t i = 0u; i < count; i += 1u)
-        {
-            ids[i] = wf_intern_one(&eng, (const uint8_t*)names[i], (uint32_t)strlen(names[i]), NULL);
-        }
-        const uint32_t next = eng.ident_count + 1u;
-        uint8_t pool[64];
-        memset(eng.str_pool + eng.str_pool_used, 0x5a, sizeof(pool));
-        memcpy(pool, eng.str_pool + eng.str_pool_used, sizeof(pool));
-        eng.ident_str_off[next] = 0x12345678u;
-        eng.ident_str_len[next] = 0x1234u;
-        eng.pipe_active = true;
-        for (uint32_t i = 0u; i < count && ok; i += 1u)
-        {
-            ok = wf_intern_one(&eng, (const uint8_t*)names[i], (uint32_t)strlen(names[i]), NULL) == ids[i] && eng.ident_count + 1u == next &&
-                 eng.ident_str_off[next] == 0x12345678u && eng.ident_str_len[next] == 0x1234u && memcmp(pool, eng.str_pool + eng.str_pool_used, sizeof(pool)) == 0;
-            if (!ok)
-            {
-                printf("wf_test_known_names_in_pipe: the look-up of '%s' writes to the next identifier's place\n", names[i]);
-            }
-        }
-        eng.pipe_active = false;
-        wf_engine_destroy(&eng);
-    }
-    return ok;
-}
-
 // Verify that the #line cache keeps its logical line wide and unclamped, so forward saturation followed by a
 // backward lookup gives the same answer as a fresh lookup, and that saved include-point state restores the wide
 // anchor (#5527).
@@ -3650,7 +3614,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_name_masks() || !wf_test_baked_names() || !wf_test_known_names_in_pipe() || !wf_test_noted_name_sets() || !wf_test_pool_label() || !wf_test_line_cache_order())
+                                            if (!wf_test_name_masks() || !wf_test_baked_names() || !wf_test_noted_name_sets() || !wf_test_pool_label() || !wf_test_line_cache_order())
                                             {
                                                 result = 1;
                                                 done = true;
