@@ -228,6 +228,7 @@ struct WfVlUnit
 // exit status and global symbols with clang's and gcc's, LF and CRLF.
 // lazy_member.c exercises lazy per-struct eng->members population, <=4-field small-struct bypass, forced 4,096-slot
 // member_l1 evictions, designated initializers, anonymous flattening, and __attribute__((packed)) updates (#5487).
+// nested_room.c has a record inside another whose members fill their table up to four entries, before the outer one's others are added.
 // gnu_asm.c checks the GNU `asm` keyword and empty inline-asm barriers keep operand values and renames (#5588);
 // asm_ident.c is compiled as strict C17 to check that `asm` stays an ordinary identifier while __asm__ works (#5588).
 // Unsupported ordinary inline-asm templates and file-scope asm are refused with a diagnostic naming the template
@@ -739,6 +740,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "hash_line_crlf", true },
     { "hash_line_blank", true },
     { "members", true },
+    { "nested_room", true },
     { "specifiers", true },
     { "splice_token", true },
     { "splice_token_crlf", true },

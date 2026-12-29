@@ -995,7 +995,6 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
 
     const uint32_t saved_undo = eng->undo_count;
     const uint32_t saved_tag_undo = eng->tag_undo_count;
-    const uint64_t saved_bloom = eng->fn_at_bloom;
     const uint8_t saved_nat = (uint8_t)eng->fn_nat;
     const uint32_t saved_used = eng->lazy_tile_used;
     const uint32_t saved_end = eng->expr_end;
@@ -1074,7 +1073,6 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->stmt_expr = NULL;
     eng->ctrl_floor = eng->ctrl_sp;
     // Its variables stay in the frame: the caller's registers were given out by the caller's own text.
-    eng->fn_at_bloom = ~UINT64_C(0);
     eng->fn_nat = 65u;
 
     // Every register that isn't pushed may be scratch, but r11 is the lowering's own.
@@ -1130,7 +1128,6 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->late_clock = saved_clock;
     eng->tags_known = saved_known;
     eng->protos_known = saved_protos;
-    eng->fn_at_bloom = saved_bloom;
     eng->fn_nat = saved_nat;
     wf_slice_cursor(eng, saved_used);
     eng->expr_end = saved_end;
