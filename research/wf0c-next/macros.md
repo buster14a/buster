@@ -16,10 +16,11 @@ miss). "all" is a whole compile over B's, "pp" the `wf_pp_` functions over B's.
 | 7 | the own name is found while the text is read | 0.867 / 0.541 | 0.940 / 0.737 | 0.956 / 0.742 | 0.967 / 0.771 | 0.979 / 0.819 | 0.982 / 0.853 | 0.981 / 0.905 |
 | 8, 9 | three more faults put right, one of them serious | 0.869 / 0.544 | 0.942 / 0.740 | 0.958 / 0.745 | 0.970 / 0.774 | 0.979 / 0.822 | 0.984 / 0.856 | 0.983 / 0.904 |
 | 10 | the loop ends when the table of names grows | 0.869 / 0.542 | 0.943 / 0.742 | 0.958 / 0.748 | 0.971 / 0.778 | 0.980 / 0.828 | 0.983 / 0.855 | 0.982 / 0.904 |
-| 11, 12 | three more faults of steps 2 and 4 | 0.871 / 0.549 | 0.944 / 0.747 | 0.959 / 0.752 | 0.972 / 0.782 | 0.980 / 0.834 | 0.984 / 0.863 | 0.982 / 0.905 |
+| 11, 12 | three more faults of steps 2 and 4 | 0.872 / 0.551 | 0.944 / 0.748 | 0.960 / 0.754 | 0.972 / 0.783 | 0.980 / 0.836 | 0.985 / 0.863 | 0.983 / 0.907 |
+| 13 | a crash of step 3, and three looks behind a plan's end | 0.870 / 0.551 | 0.942 / 0.746 | - | 0.970 / 0.780 | 0.978 / 0.833 | - | - |
 
 musl, 24 files with a process each: 0.994 / 0.916 after step 11. Its batch is too long for Pin's command line. Steps 8 and 9 add no instructions
-that these counts show, and steps 10 to 12 add 0.1%.
+that these counts show, and steps 10 to 13 add 0.1%.
 
 **The aim is not reached.** It was 0.5 for `wf_pp_` on the Lua batch, radbin, lnk and raddbg, and 0.667 on sqlite3, shell, c-testsuite and
 musl. The Lua batch is close, the others are not. No corpus is slower by the model; c-testsuite executes 0.02% more instructions. Nothing here has been timed on the 9700X.
@@ -150,6 +151,16 @@ Since step 4 the plan of a macro is made when another one's plan needs it, which
 `@ ## b`. Here `D`'s plan was made while `m`'s was, and its paste of a stray `@` was reported, though the argument is dropped wherever `m` is
 used. The old compiler leaves such a plan now without a word, as it did for C++ already, and the general expander reports the
 paste if it is ever made. One in 100,000 programs showed it, by its exit code.
+
+### 13. What the sanitizers find
+
+Since step 3 a macro whose text begins with `##` could crash the compiler. A lone carriage return in front hides the `##` from the check at the `#define`, and B
+takes the program. The old compiler's mask of all special tokens was taken for the one of the parameters.
+
+One of 200,000 programs crashed. `macros/sanitize.sh` finds such things every time: it runs the generator on drivers with AddressSanitizer and
+MemorySanitizer, and both find the known faults of steps 3 and 4 at once. MemorySanitizer showed three places where a vector's look at the token behind
+the next one went past the plan's end. What stood there could refuse a plan or send it a slower way, never with other tokens. Then
+58,000 programs were clean with the one and 49,000 with the other.
 
 mfuzz keeps every program that differs now, and three of four batches have only files that B takes (one bad file made a batch fail, and then
 only messages were compared: 95% of them). `classify.py` asks clang about the first token that differs, and `redc.py` makes a batch small

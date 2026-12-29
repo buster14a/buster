@@ -19940,8 +19940,11 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                                                      (cur->kind[n - 1u] == WF_TOK_IDENT ||
                                                       (cur->kind[n - 1u] >= WF_TOK_KW_FIRST && cur->kind[n - 1u] <= WF_TOK_KW_LAST)) &&
                                                      wf_pp_id_is_macro_bit(eng, cur->data[n - 1u]));
-                        // Nothing but tokens and parameters: wf_pp_call_plain runs it.
-                        const bool plain = va_out == NULL && !last_is_bp_mac && is_func && eff_np != 0u && eff_np <= 16u && n < 64u &&
+                        // Nothing but tokens and parameters: wf_pp_call_plain runs it. A `##` can be left at the start of the text, if a byte in
+                        // front of it hid it from the definition's check.
+                        const uint64_t params = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(eng->pp_tok_kind + lit_off)), _mm512_set1_epi8((char)WF_TOK_PP_PARAM)) &
+                                                _bzhi_u64(UINT64_MAX, n < 64u ? n : 64u);
+                        const bool plain = va_out == NULL && !last_is_bp_mac && is_func && eff_np != 0u && eff_np <= 16u && n < 64u && (n == 0u || spec_mask[0] == params) &&
                                            (tflags & ~(BUSTER_WF_TMPL_FLT | BUSTER_WF_TMPL_NESTED_PARAM | BUSTER_WF_TMPL_VARIADIC)) == 0u;
 
                         const uint32_t tmpl_idx = eng->pp_tmpl_used++;
@@ -19953,7 +19956,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                             .exp_pmask = exp_pmask,
                             .param_count = (uint8_t)eff_np,
                             .flags = tflags,
-                            .params = plain && n != 0u ? spec_mask[0] : 0u,
+                            .params = plain ? params : 0u,
                             .dep_bloom = pdep_bloom[0] | pdep_bloom[1] | pdep_bloom[2] | pdep_bloom[3],
                         };
 
@@ -20637,6 +20640,13 @@ static void wf_pp_plan_range(WfPpPlan* p, uint32_t from, uint32_t to)
     }
 }
 
+// Of the next 64 of n tokens, the ones that have another one `ahead` places behind them. What is behind the last token is anything.
+static inline uint64_t wf_pp_tokens_before(uint32_t n, uint32_t ahead)
+{
+    const uint32_t left = n > ahead ? n - ahead : 0u;
+    return _bzhi_u64(UINT64_MAX, left < 64u ? left : 64u);
+}
+
 // Whether the tokens written have a function-like macro's name that a `(` may follow now or behind them. The macro's own name isn't
 // replaced again, but where its `(` is only wf_pp_compile_tmpl_complex_cold knows.
 static bool wf_pp_plan_leaves_call(const WfPpPlan* p)
@@ -20651,10 +20661,10 @@ static bool wf_pp_plan_leaves_call(const WfPpPlan* p)
         const __m512i next = _mm512_loadu_si512((const void*)(p->kind + block + 1u));
         const uint64_t pastes = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_PP_PASTE));
         const uint64_t behind = pastes << 1 | (block != 0u && p->kind[block - 1u] == WF_TOK_PP_PASTE ? 1u : 0u); // a chain's tokens but the first
+        const uint64_t pasted = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(p->kind + block + 2u)), _mm512_set1_epi8((char)WF_TOK_PP_PASTE)) & wf_pp_tokens_before(n, 2u);
         const uint64_t opens = (uint64_t)_mm512_cmpeq_epi8_mask(next, _mm512_set1_epi8((char)WF_TOK_LPAREN)) |
                                (uint64_t)_mm512_cmpeq_epi8_mask(next, _mm512_set1_epi8((char)WF_TOK_PP_PARAM)) |
-                               (uint64_t)_mm512_cmpeq_epi8_mask(next, _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT)) |
-                               (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(p->kind + block + 2u)), _mm512_set1_epi8((char)WF_TOK_PP_PASTE)) |
+                               (uint64_t)_mm512_cmpeq_epi8_mask(next, _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT)) | pasted |
                                (n <= 64u ? UINT64_C(1) << (n - 1u) : 0u);
         for (uint64_t left = wf_pp_names_64(v) & opens & ~behind & _bzhi_u64(UINT64_MAX, n < 64u ? n : 64u); left != 0u && !found; left = _blsr_u64(left))
         {
@@ -20770,8 +20780,8 @@ static __attribute__((noinline)) void wf_pp_plan_install(WfEngine* eng, uint32_t
             const uint64_t opens = (uint64_t)_mm512_cmpeq_epi8_mask(next, _mm512_set1_epi8((char)WF_TOK_LPAREN)) |
                                    (uint64_t)_mm512_cmpeq_epi8_mask(next, _mm512_set1_epi8((char)WF_TOK_PP_PARAM)) |
                                    (uint64_t)_mm512_cmpeq_epi8_mask(next, _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT)) |
-                                   (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + block + 2u)), _mm512_set1_epi8((char)WF_TOK_PP_PASTE));
-            const uint64_t inner = limit >> (n - block <= 64u ? 1u : 0u); // tokens that aren't the last
+                                   ((uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + block + 2u)), _mm512_set1_epi8((char)WF_TOK_PP_PASTE)) & wf_pp_tokens_before(n - block, 2u));
+            const uint64_t inner = wf_pp_tokens_before(n - block, 1u);
             const uint64_t joins = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_PP_PASTE)) & limit;
             const uint64_t joined = (uint64_t)_mm512_cmpeq_epi8_mask(next, _mm512_set1_epi8((char)WF_TOK_PP_PASTE)) & inner; // in front of a `##`
             const uint64_t behind = joins << 1 | (block != 0u && kinds[block - 1u] == WF_TOK_PP_PASTE ? 1u : 0u);

@@ -678,7 +678,7 @@ int main(int argc, char** argv)
                 differ += 1;
                 char keep[160];
                 snprintf(keep, sizeof(keep), "cp -r . %s/bad%llu", root, (unsigned long long)seed);
-                if (differ <= 200 && system(keep) == 0) // all of them, so that each can be looked at
+                if (differ <= 5000 && system(keep) == 0) // all of them, so that each can be looked at
                 {
                     printf("DIFFER seed %llu: %s/bad%llu (exit %d and %d)\n", (unsigned long long)seed, root, (unsigned long long)seed, sa, sb);
                 }
