@@ -4521,13 +4521,14 @@ static bool changes_drawn_policy(Text drawn, Text script)
     };
     static const char* const wavefront_host_diff[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront' && env.BUSTER_VECTOR_ITEM == 'w1' && github.event_name != 'pull_request'\n",
-        "\n          \"$RUNNER_TEMP/wf_gates\" --only build --arch v3 --linker clang --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
+        "\n          \"$RUNNER_TEMP/wf_gates\" --only build,versions --arch v3 --linker clang --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n"
+        "            --parent-cc /dev/shm/wf_gates/buster-cc --parent-opt /dev/shm/wf_gates/buster-opt \\\n",
         "\n          \"$RUNNER_TEMP/wf_host_diff\" --zen5-dir /dev/shm/wf_gates --v3-dir /dev/shm/wf_gates_v3 --inputs \"$RUNNER_TEMP/wavefront-inputs\" --repo .\n",
         NULL,
     };
     // The sanitizer items (#5467): a sanitizer item's settings name its sanitizer; the fatal policy and its detector's
     // proof, then its gate, MSan's with the comparison with clang's machine code beside it (#6249) or TSan's on the pipeline
-    // with Csmith's programs (#5524) and the integer code for floating constants (#6274) beside it, and the audit of every
+    // with Csmith's programs (#5524), the integer code for floating constants (#6274) and the checker's own tests beside it, and the audit of every
     // report; a failed run keeps them.
     static const char* const wavefront_policy[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION != 'wavefront'\n",
@@ -4542,7 +4543,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
     };
     static const char* const wavefront_tsan[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'thread'\n",
-        "\n          \"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
+        "\n          \"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen,kernels --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
         NULL,
     };
     static const char* const wavefront_audit[] = {
@@ -4733,10 +4734,13 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "if [ \"$BUSTER_DRAW_CONFIGURATION\" != wavefront ]; then settings+=(\"BUSTER_SANITIZER=$BUSTER_DRAW_CONFIGURATION\"); fi", "true", "a wavefront sanitizer item without its sanitizer's settings" },
         { 0, "\"$RUNNER_TEMP/wf_gates\" --only msan,equiv --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only equiv --arch vector", "the MemorySanitizer item running no MSan gate" },
         { 0, "\"$RUNNER_TEMP/wf_gates\" --only msan,equiv --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only msan --arch vector", "the drivers' machine code compared with clang's by no item" },
-        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only msan,csmith,number,gen --arch vector", "the ThreadSanitizer item running no TSan gate" },
-        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,number,gen --arch vector", "Csmith's programs run by no item" },
-        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,gen --arch vector", "the integer code for floating constants run by no item" },
-        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number --arch vector", "wf_gen's programs run by no item" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen,kernels --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only msan,csmith,number,gen,kernels --arch vector", "the ThreadSanitizer item running no TSan gate" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen,kernels --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,number,gen,kernels --arch vector", "Csmith's programs run by no item" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen,kernels --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,gen,kernels --arch vector", "the integer code for floating constants run by no item" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen,kernels --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,kernels --arch vector", "wf_gen's programs run by no item" },
+        { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen,kernels --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen --arch vector", "the checker of the machine code, the kernels and the vector layer tested by no item" },
+        { 0, "--only build,versions --arch v3", "--only build --arch v3", "the AVX2 objects that equiv's proofs are about compared by no item" },
+        { 0, "            --parent-cc /dev/shm/wf_gates/buster-cc --parent-opt /dev/shm/wf_gates/buster-opt \\\n", "            --parent-cc /dev/shm/wf_gates_v3/buster-cc --parent-opt /dev/shm/wf_gates_v3/buster-opt \\\n", "the AVX2 drivers compared with themselves" },
         { 0, "env.BUSTER_DRAW_CONFIGURATION == 'thread'\n", "env.BUSTER_DRAW_CONFIGURATION == 'memory'\n", "the TSan gate on the MSan item" },
         { 0, "          \"$RUNNER_TEMP/sanitizers\" audit \"$RUNNER_TEMP/sanitizer-reports\"\n\n      # A failed run keeps", "          true\n\n      # A failed run keeps", "the wavefront sanitizer items without their reports' audit" },
         { 0, "          \"$RUNNER_TEMP/sanitizers\" probe \"$RUNNER_TEMP/sanitizer-probes\"\n\n      # MemorySanitizer", "\n      # MemorySanitizer", "the wavefront sanitizer items without their detectors' proofs" },
@@ -4817,8 +4821,9 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
 // Other hosts (.github/workflows/hosts.yml, #6270, #5672): Linux x86-64 AVX2 (v3) wavefront gates on any ubuntu-26.04
 // runner without drawing an AVX-512 machine. Three items (v3-1, v3-2 and v3-6) split wf_gates' fifteen gates between them,
 // linked with clang until Host 2 brings buster-ld to v3, and v3-1 also runs wf_host_isa_test's audit, guard pages and
-// AES agreement without requiring AVX-512. The caller adds v3-3 and v3-4, the gates of drawn.yml's m1 and t1, and v3-5,
-// the campaign of its fw1, on merge-queue candidates and the full scope; they run under the same sanitizer policy, probe and audit.
+// AES agreement without requiring AVX-512. The caller adds v3-3 (msan and calls), v3-4 (tsan, csmith, number and gen) and v3-5,
+// the campaign of drawn.yml's fw1, on merge-queue candidates and the full scope, and where it doesn't, v3-6 has calls; they run under the same sanitizer policy, probe and
+// audit. For equiv, drawn.yml's w1 compares the two versions' objects (#6507).
 #define BUSTER_CHANGES_HOSTS_WORKFLOW ".github/workflows/hosts.yml"
 static bool changes_hosts_policy(Text hosts)
 {
@@ -4845,9 +4850,10 @@ static bool changes_hosts_policy(Text hosts)
     };
     static const char* const run_step[] = {
         "\n        if: matrix.item != 'v3-5'\n",
+        "\n          BUSTER_ITEMS: ${{ inputs.items }}\n",
         "\n              v3-1) gates=(--except self,san,calls) ;;\n              v3-2) gates=(--only build,san) ;;\n"
-        "              v3-3) gates=(--only msan,equiv) ;;\n              v3-4) gates=(--only tsan,csmith,number,gen) ;;\n"
-        "              v3-6) gates=(--only build,self,calls) ;;\n              *) ",
+        "              v3-3) gates=(--only msan,calls) ;;\n              v3-4) gates=(--only tsan,csmith,number,gen) ;;\n"
+        "              v3-6)\n                  gates=(--only build,self)\n                  if [[ $BUSTER_ITEMS != *v3-3* ]]; then gates=(--only build,self,calls); fi\n                  ;;\n              *) ",
         "\n          \"$RUNNER_TEMP/wf_gates\" \"${gates[@]}\" --arch v3 --linker clang --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
         "\n            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n",
         NULL,
@@ -4950,7 +4956,7 @@ static void changes_test_hosts_policy(ChangesTest* test, Text hosts)
         { "            ${{ runner.temp }}/fuzz-wavefront\n", "", "the AVX2 campaign's evidence without its corpus and logs" },
         { "planted() { env BUSTER_WF_FUZZ_PROBE=1 ", "planted() { env ", "the AVX2 fuzzer without its planted crash" },
         { "matrix.item == 'v3-3' && 'memory' || ", "", "the AVX2 MemorySanitizer item without its detector" },
-        { "v3-3) gates=(--only msan,equiv) ;;", "v3-3) gates=(--only equiv) ;;", "the AVX2 MemorySanitizer gate dropped" },
+        { "v3-3) gates=(--only msan,calls) ;;", "v3-3) gates=(--only calls) ;;", "the AVX2 MemorySanitizer gate dropped" },
         { "v3-4) gates=(--only tsan,csmith,number,gen) ;;", "v3-4) gates=(--only csmith,number,gen) ;;", "the AVX2 ThreadSanitizer gate dropped" },
         { "          \"$RUNNER_TEMP/sanitizers\" probe \"$RUNNER_TEMP/sanitizer-probes\"\n", "", "the AVX2 sanitizer items without their detector's proof" },
         { "          \"$RUNNER_TEMP/sanitizers\" audit \"$RUNNER_TEMP/sanitizer-reports\"\n", "", "the AVX2 sanitizer items without their audit" },
@@ -4959,7 +4965,10 @@ static void changes_test_hosts_policy(ChangesTest* test, Text hosts)
         { "v3-1) gates=(--except self,san,calls) ;;", "v3-1) gates=(--except self,opt,san,calls) ;;", "the AVX2 optimizer gates dropped" },
         { "v3-2) gates=(--only build,san) ;;", "v3-2) gates=(--only build,san,cxx) ;;", "two AVX2 items run the C++ gate" },
         { "v3-1) gates=(--except self,san,calls) ;;", "v3-1) gates=(--except self,san,calls,cxx) ;;", "no AVX2 item runs the C++ gate" },
-        { "v3-6) gates=(--only build,self,calls) ;;", "v3-6) gates=(--only build,self) ;;", "the AVX2 calls dropped" },
+        { "v3-3) gates=(--only msan,calls) ;;", "v3-3) gates=(--only msan) ;;", "the AVX2 calls dropped" },
+        { "                  gates=(--only build,self)\n", "                  gates=(--only build)\n", "the AVX2 drivers' own fixtures dropped" },
+        { "if [[ $BUSTER_ITEMS != *v3-3* ]]; then", "if false; then", "no AVX2 calls in the plain scope" },
+        { "          BUSTER_ITEMS: ${{ inputs.items }}\n", "          BUSTER_ITEMS: v3-3\n", "the AVX2 calls blind to the scope" },
         { "--arch v3 --linker clang --inputs", "--arch vector --linker clang --inputs", "hosts.yml running vector instead of v3" },
         { "--tmp /dev/shm/wf_gates --require-qemu", "--tmp /dev/shm/wf_gates", "hosts.yml skipping missing QEMU" },
         { "\"$RUNNER_TEMP/wf_host_isa_test\" --repo .\n", "\"$RUNNER_TEMP/wf_host_isa_test\" --repo . --require-avx512\n", "hosts.yml requiring AVX-512 on an arbitrary runner" },

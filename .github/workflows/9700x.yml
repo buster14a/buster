@@ -827,8 +827,9 @@ jobs:
   # Other hosts (docs/hosts.md, #6270, #5672): Linux x86-64 AVX2 (v3) wavefront gates on any ubuntu-26.04 runner,
   # without drawing an AVX-512 machine. Not on pull requests, whose runs waited for it: the merge queue runs it on every
   # candidate, and qualification requires it there, and requires that a pull request skipped it. Its items v3-1, v3-2
-  # and v3-6 share the fifteen gates; where the wavefront job has m1 and t1, v3-3 and v3-4 run the same gates for AVX2, and v3-5
-  # the fuzz job's Wavefront campaign (fw1).
+  # and v3-6 share the fifteen gates; where the wavefront job has m1 and t1, v3-3 runs msan and v3-6's calls, v3-4 runs tsan and the gates
+  # of t1 beside it, and v3-5 the fuzz job's Wavefront campaign (fw1). The equiv gate runs in m1 alone: w1 shows that the AVX2 drivers
+  # write the same objects (#6507).
   hosts:
     name: Other hosts
     needs: [changes, evidence, policy, prepare-hosted-tools]

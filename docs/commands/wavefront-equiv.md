@@ -111,7 +111,7 @@ clang's that can't be read (`unreadable`). When it fails:
   shows why (RAD's paths start in its `build/`):
 
   ```sh
-  grep -P '^lua/lcode\t' TMP/equiv.1.tsv > one.tsv
+  grep -P '^lua/lcode\t' TMP/equiv.tsv > one.tsv
   TMP/wf_equiv --cc TMP/buster-cc --list one.tsv --function stringK
   ```
 
@@ -123,6 +123,11 @@ clang's that can't be read (`unreadable`). When it fails:
   with the one before the change. Lower the number only with a reason in the pull request.
 
 A budget of steps, not of time, ends a function (`--steps`), so every machine gives the same verdicts.
+
+**The AVX2 version** of the drivers isn't judged again ([#6507](https://github.com/buster14a/buster/issues/6507)). `wf_gates --only build,versions --arch v3 --linker clang
+--parent-cc ZEN5/buster-cc --parent-opt ZEN5/buster-opt`, with the Zen 5 drivers of an earlier run's `--tmp` directory, checks that both versions' drivers write the
+same objects for all of the gate's units, in about 20 s. It runs `wf_equiv same`, which takes its text and flags as the comparison with clang does. CI's `w1` runs it in the
+queue. A unit that differs is a fault of one version: compile it with both, and look at the first function whose code differs.
 
 ## The self-test
 

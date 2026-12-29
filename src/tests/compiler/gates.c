@@ -65,7 +65,7 @@ struct WfGateCfg
     char wf_objcheck_bin[PATH_MAX];
     char wf_equiv_bin[PATH_MAX];
     // --parent-cc and --parent-opt: another revision's buster-cc and buster-opt, whose objects the objcheck gate compares
-    // with this tree's (#6269). Empty without them.
+    // with this tree's (#6269), or this revision's for the other host version, for the versions gate (#6507). Empty without them.
     char parent_cc_bin[PATH_MAX];
     char parent_opt_bin[PATH_MAX];
     // For the number gate (#6274): its test as the host computes and in integer code, and buster-cc and buster-opt
@@ -1102,12 +1102,13 @@ static bool wf_list_holds(const char* list, const char* name)
 }
 
 // Whether the gate runs: --only absent, `all`, or a list that holds it, and --except's list doesn't. The msan and tsan
-// gates (#5467), the csmith gate (#5524), the equiv gate (#6249), the number gate (#6274) and the gen gate (#5638) run only where the
-// list names them: `all` is the sixteen gates every pull request runs, msan and tsan are the merge queue's items, equiv runs beside
-// msan, and csmith, which needs Csmith, number, and gen, which needs gcc, beside tsan.
+// gates (#5467), the csmith gate (#5524), the equiv, kernels and versions gates (#6249, #6507), the number gate (#6274) and the gen gate
+// (#5638) run only where the list names them: `all` is the sixteen gates every pull request runs, msan and tsan are the merge queue's
+// items, equiv runs beside msan, and csmith, which needs Csmith, number, gen, which needs gcc, and kernels beside tsan. versions needs
+// the other host version's drivers.
 static bool wf_gate_selected(const WfGateCfg* cfg, const char* name)
 {
-    const bool explicit_only = strcmp(name, "msan") == 0 || strcmp(name, "tsan") == 0 || strcmp(name, "csmith") == 0 || strcmp(name, "equiv") == 0 || strcmp(name, "number") == 0 || strcmp(name, "gen") == 0;
+    const bool explicit_only = wf_list_holds("msan,tsan,csmith,equiv,kernels,versions,number,gen", name);
     const bool every = cfg->only == NULL || strcmp(cfg->only, "all") == 0;
     return ((every && !explicit_only) || wf_list_holds(cfg->only, name)) && !wf_list_holds(cfg->except, name);
 }
@@ -1610,12 +1611,12 @@ static const char* const wf_build_logs[BUSTER_WF_BUILD_COUNT] = {
 #define BUSTER_WF_PROGRAM_GATES "self,tile,ctest,sqlite,lua,musl,rad,skip"
 static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     BUSTER_WF_PROGRAM_GATES,
-    BUSTER_WF_PROGRAM_GATES ",libraries,objcheck,tokfuzz,calls,tsan,csmith,equiv,number,gen",
+    BUSTER_WF_PROGRAM_GATES ",libraries,objcheck,tokfuzz,calls,tsan,csmith,equiv,kernels,versions,number,gen",
     "san",
     "self,ctest,sqlite,lua,musl,rad,libraries",
     "msan",
     "tsan",
-    "self,ctest,sqlite,lua,musl,rad,libraries,objcheck,tokfuzz,calls,csmith,equiv,number,gen",
+    "self,ctest,sqlite,lua,musl,rad,libraries,objcheck,tokfuzz,calls,csmith,equiv,kernels,versions,number,gen",
     "opt",
     "san",
     "opt",
@@ -1627,10 +1628,10 @@ static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     "opt,sqlite",
     "san",
     "objcheck,csmith",
+    "cxx,versions", // for wf_host_diff, which runs behind the versions gate
     "cxx",
     "cxx",
-    "cxx",
-    "equiv",
+    "equiv,kernels,versions",
     "san",
     "number",
     "number",
@@ -1638,7 +1639,7 @@ static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     "number",
 };
 static const char* const wf_gate_names[] = {
-    "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "libraries", "skip", "tokfuzz", "objcheck", "opt", "san", "cxx", "calls", "msan", "tsan", "csmith", "equiv", "number", "gen",
+    "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "libraries", "skip", "tokfuzz", "objcheck", "opt", "san", "cxx", "calls", "msan", "tsan", "csmith", "equiv", "kernels", "versions", "number", "gen",
 };
 #define BUSTER_WF_GATE_NAMES (sizeof(wf_gate_names) / sizeof(wf_gate_names[0]))
 
@@ -7022,7 +7023,7 @@ static bool wf_inputs_present(WfGateCfg* cfg, bool rad_system)
     const bool tsan = wf_gate_selected(cfg, "tsan");
     const bool skip = wf_gate_selected(cfg, "skip");
     const bool opt = wf_gate_selected(cfg, "opt");
-    const bool objects = wf_gate_selected(cfg, "objcheck") || wf_gate_selected(cfg, "equiv") || wf_gate_selected(cfg, "number") || wf_gate_selected(cfg, "tokfuzz");
+    const bool objects = wf_gate_selected(cfg, "objcheck") || wf_gate_selected(cfg, "equiv") || wf_gate_selected(cfg, "kernels") || wf_gate_selected(cfg, "versions") || wf_gate_selected(cfg, "number") || wf_gate_selected(cfg, "tokfuzz");
     const bool rad = wf_gate_selected(cfg, "rad") || tile || opt || san || tsan || objects;
     char path[PATH_MAX + 64];
     static const char* const scripts[5] = { "arithmetic", "calls", "closures", "strings", "tables" };
@@ -7363,9 +7364,14 @@ static int wf_gates_main(int argc, char** argv)
         fprintf(stderr, "fatal: --parent-cc and --parent-opt go together\n");
         usage = true;
     }
-    if (!usage && cfg.parent_cc_bin[0] != '\0' && !wf_gate_selected(&cfg, "objcheck"))
+    if (!usage && cfg.parent_cc_bin[0] != '\0' && !wf_gate_selected(&cfg, "objcheck") && !wf_gate_selected(&cfg, "versions"))
     {
-        fprintf(stderr, "fatal: --parent-cc and --parent-opt are for the objcheck gate, which --only or --except leaves out\n");
+        fprintf(stderr, "fatal: --parent-cc and --parent-opt are for the gates objcheck and versions, which --only or --except leaves out\n");
+        usage = true;
+    }
+    if (!usage && cfg.parent_cc_bin[0] == '\0' && wf_gate_selected(&cfg, "versions"))
+    {
+        fprintf(stderr, "fatal: the versions gate needs --parent-cc and --parent-opt, the drivers of the other host version\n");
         usage = true;
     }
     if (cfg.lua_scripts[0] == '\0')
@@ -7489,6 +7495,8 @@ static int wf_gates_main(int argc, char** argv)
             { "tsan", wf_gate_tsan, false },
             { "csmith", wf_gate_csmith, false },
             { "equiv", wf_gate_equiv, false },
+            { "kernels", wf_gate_kernels, false },
+            { "versions", wf_gate_versions, false },
             { "number", wf_gate_number, false },
             { "gen", wf_gate_gen, false },
         };
