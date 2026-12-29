@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # oddone.py BASE NEW SEED COUNT [CHECKED]: lists of plain members, parameters, prototypes, enumerators and objects with one or two odd ones at any place: a
 # repeated name, a type that is none, an attribute, a bit-field, a qualifier in an unusual place, a typedef's name with another meaning. Two builds have to
-# agree in object, exit code and messages, and clang's verdict and the sizes that the file computes are asked too. WF0C is the kit's directory.
+# agree in object, exit code and messages, and clang's verdict and the sizes that the file computes are asked too. WF0C is the kit's directory. With
+# ODD_TILE=N two buster-wf at that tile target. With ODD_BATCH=1 NEW compiles four files whose typedefs have the same names and other meanings alone and
+# in one process.
 import collections, concurrent.futures as cf, os, random, subprocess, sys
 W=os.environ['WF0C']+'/bin/'; BUILDS=[sys.argv[1],sys.argv[2]]+sys.argv[5:6]; T='/dev/shm/oddone.%d'%os.getpid(); os.makedirs(T); FLAGS=os.environ.get('ODD_FLAGS','').split()
 HEAD='''typedef int I; typedef unsigned char u8; typedef struct S0 { int a; } S0; typedef S0* P0; typedef const int CI; typedef int A3[3]; typedef int F(int); typedef void V; typedef _Bool B; typedef float V4 __attribute__((vector_size(16)));
@@ -64,9 +66,26 @@ class Gen:
 def program(s):
     R=random.Random(s); g=Gen(R); g.k=0; return HEAD+''.join(g.decl(i) for i in range(R.choice([1,1,2,3,6])))
 def run(b,d,o):
-    p=subprocess.run([W+b+'/buster-cc','-w']+FLAGS+['-c','f.c','-o',o],cwd=d,capture_output=True)
+    p=subprocess.run(([W+b+'/buster-wf','--tile-target',os.environ['ODD_TILE'],'-w'] if 'ODD_TILE' in os.environ else [W+b+'/buster-cc','-w'])+FLAGS+['-c','f.c','-o',o],cwd=d,capture_output=True)
     return p.returncode,(open(d+'/'+o,'rb').read() if p.returncode==0 else p.stderr)
+def other_head(R):
+    # The typedefs' names go round among their types.
+    N=['I','u8','CI','B','AI','al16','unal','LD','I128','STR','PP','IPC','HF','VI','P0']; t=['int','unsigned char','const int','_Bool','_Atomic int','long','short','long double','__int128','const char*','char**','int* const','_Float16','volatile int','struct S0*','double','struct S0','unsigned long']
+    return '#include "h.h"\n'+''.join('typedef %s %s;\n'%(R.choice(t),n) for n in N)+'typedef struct S0 S0; typedef int A3[%d]; typedef %s F(int); typedef void V; typedef float V4 __attribute__((vector_size(16)));\n'%(R.randrange(1,9),R.choice(['int','long','char*']))
+COMMON='struct S0 { int a; }; struct S1 { char c; long l; }; union U1 { int i; double d; }; enum E1 { E1A, E1B = 7 }; struct open; struct bits { int f : 3; };\nextern struct S0* common(int a, const struct S1* b, char* c); static inline int inl(struct S0* p, int n) { return p->a + n; }\n'
+def batch(s):
+    d='%s/%d'%(T,s); os.makedirs(d); open(d+'/h.h','w').write(COMMON); F=[]; R=random.Random(s)
+    for i in range(12):
+        f='f%d.c'%i; open(d+'/'+f,'w').write(other_head(R)+program(s*100+i)[len(HEAD):]); p=subprocess.run([W+BUILDS[1]+'/buster-cc','-w']+FLAGS+['-c',f,'-o','a%d.o'%i],cwd=d,capture_output=True)
+        if p.returncode==0: F.append(i)
+    p=subprocess.run([W+BUILDS[1]+'/buster-cc','-w']+FLAGS+['-c']+['f%d.c'%i for i in F],cwd=d,capture_output=True) if F else None
+    bad=[i for i in F if not os.path.exists(d+'/f%d.o'%i) or open(d+'/f%d.o'%i,'rb').read()!=open(d+'/a%d.o'%i,'rb').read()]
+    if not bad:
+        for f in os.listdir(d): os.remove(d+'/'+f)
+        os.rmdir(d)
+    return s,'agree, files %d'%len(F) if not bad else 'DIFFERENT IN A BATCH',bad,p.stderr[:200] if p else ''
 def job(s):
+    if 'ODD_BATCH' in os.environ: return batch(s)
     d='%s/%d'%(T,s); os.makedirs(d); open(d+'/f.c','w').write(program(s)); r=[run(b,d,'o%d.o'%i) for i,b in enumerate(BUILDS)]
     c=subprocess.run(['clang','-w']+FLAGS+['-fsyntax-only','f.c'],cwd=d,capture_output=True).returncode
     k='agree' if all(x==r[0] for x in r) else 'OTHER MESSAGE' if all(x[0]==1 for x in r) else 'DIFFERENT'
