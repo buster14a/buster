@@ -84,7 +84,7 @@ static void wf_init_take_back_cold(WfEngine* eng, uint8_t use, int32_t off, uint
     else if (use == WF_INIT_AUTO)
     {
         wf_maybe_flush_mops(eng);
-        wf_emit_load_lval(eng, wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0), WF_REG_RAX);
+        wf_emit_load_warm(eng, wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0), WF_REG_RAX);
         wf_emit_bitfield_store_cold(eng, wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, ty, off), WF_REG_RAX);
     }
 }
@@ -1036,7 +1036,7 @@ static void wf_init_store_local(WfEngine* eng, const WfInitItem* item, int32_t o
         {
             iv = wf_emit_cast_cold(eng, iv, to, WF_REG_RAX);
         }
-        wf_emit_load_lval(eng, iv, WF_REG_RAX);
+        wf_emit_load_warm(eng, iv, WF_REG_RAX);
         whole = false;
         if (wf_ty_is_bitfield(ty))
         {
