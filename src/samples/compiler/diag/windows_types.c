@@ -136,4 +136,8 @@ IS(__builtin_modfl(0.5L, &ld), 9);
 _Static_assert(SAME(__typeof__(__builtin_modff), float(float, float*)) && !SAME(__typeof__(__builtin_modff), float(float, double*)), "modff");
 _Static_assert(SAME(__typeof__(__builtin_modf), double(double, double*)) && !SAME(__typeof__(__builtin_modf), double(double, long double*)), "modf");
 _Static_assert(SAME(__typeof__(__builtin_modfl), long double(long double, long double*)) && !SAME(__typeof__(__builtin_modfl), double(double, double*)) && !SAME(__typeof__(__builtin_modfl), long double(long double, double*)), "modfl");
+// Windows x64 UCRT does not export GNU sincos/sincosf/sincosl, so the target build does not expose them (#6878).
+#if __has_builtin(__builtin_sincos) || __has_builtin(__builtin_sincosf) || __has_builtin(__builtin_sincosl)
+_Static_assert(0, "no libm sincos on Windows x64");
+#endif
 #endif

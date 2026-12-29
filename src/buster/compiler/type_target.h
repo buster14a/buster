@@ -14,6 +14,8 @@
 #define BUSTER_WF_TARGET_INTMAX_T wf_type_int(WF_RANK_LONG_LONG, false)
 #define BUSTER_WF_TARGET_WCHAR_T wf_type_int(WF_RANK_SHORT, true)
 #define BUSTER_WF_TARGET_LONG_DOUBLE WF_REAL_F64
+// Windows x64 UCRT does not export GNU libm sincos/sincosf/sincosl (#6878).
+#define BUSTER_WF_TARGET_HAS_LIBM_SINCOS 0u
 #else
 #define BUSTER_WF_TARGET_LONG_BYTES 8u
 #define BUSTER_WF_TARGET_LONG_DOUBLE_BYTES 16u
@@ -25,6 +27,8 @@
 #define BUSTER_WF_TARGET_WCHAR_T wf_type_int(WF_RANK_INT, false)
 // The format of `long double`, a WfRealFormat.
 #define BUSTER_WF_TARGET_LONG_DOUBLE WF_REAL_F80
+// Linux x86-64 libm (glibc and musl) provides GNU sincos, sincosf and sincosl (#6878).
+#define BUSTER_WF_TARGET_HAS_LIBM_SINCOS 1u
 #endif
 #define BUSTER_WF_TARGET_POINTER_BYTES 8u
 #define BUSTER_WF_TARGET_CHAR_UNSIGNED 0u

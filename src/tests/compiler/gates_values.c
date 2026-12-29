@@ -678,6 +678,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "return_bounds", false },
     { "return_expressions", false },
     { "scalar_excess", true },
+    { "sincos_builtins", true },
     { "sizeof_operand", true },
     { "spell_batch", true },
     { "splice_skip", true },

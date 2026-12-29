@@ -266,6 +266,25 @@ object_named_modff|an object has the name of a library function||int modff = 5; 
 object_named_modfl|an object has the name of a library function||int modfl = 5; long double f(long double x, long double* p) { return __builtin_modfl(x, p); }
 modff_in_static_init|initializer element is not a compile-time constant: it calls a function||float g; float f(void) { static float x = __builtin_modff(1.5f, &g); return x; }
 modfl_in_static_init|initializer element is not a compile-time constant: it calls a function||long double g; long double f(void) { static long double x = __builtin_modfl(1.5L, &g); return x; }
+sincos_of_two|too few arguments to function call||void f(double x, double* s) { __builtin_sincos(x, s); }
+sincos_of_four|too many arguments to function call||void f(double x, double* s, double* c) { __builtin_sincos(x, s, c, 0); }
+sincosf_of_two|too few arguments to function call||void f(float x, float* s) { __builtin_sincosf(x, s); }
+sincosf_of_four|too many arguments to function call||void f(float x, float* s, float* c) { __builtin_sincosf(x, s, c, 0); }
+sincosl_of_two|too few arguments to function call||void f(long double x, long double* s) { __builtin_sincosl(x, s); }
+sincosl_of_four|too many arguments to function call||void f(long double x, long double* s, long double* c) { __builtin_sincosl(x, s, c, 0); }
+sincos_void_init|a void expression cannot be used as a value||void f(double x, double* s, double* c) { int n = __builtin_sincos(x, s, c); (void)n; }
+sincosf_void_cast|a void expression cannot be used as a value||int f(float x, float* s, float* c) { return (int)__builtin_sincosf(x, s, c); }
+sincosl_void_return|a void expression cannot be used as a value||int f(long double x, long double* s, long double* c) { return __builtin_sincosl(x, s, c); }
+sincos_ptr_as_x|a floating value and a pointer cannot be converted to each other||void f(double* s, double* c) { __builtin_sincos(s, s, c); }
+sincosf_float_as_out|a floating value and a pointer cannot be converted to each other||void f(float x, float* c) { __builtin_sincosf(x, 1.0f, c); }
+sincosl_ldouble_as_out|a floating value and a pointer cannot be converted to each other||void f(long double x, long double* s) { __builtin_sincosl(x, s, 1.0L); }
+sincos_behind_its_builtin|call of undeclared function 'sincos'||void f(double* s, double* c) { __builtin_sincos(0.0, s, c); } void g(double* s, double* c) { sincos(0.0, s, c); }
+object_named_sincos|an object has the name of a library function||int sincos = 5; void f(double x, double* s, double* c) { __builtin_sincos(x, s, c); }
+object_named_sincosf|an object has the name of a library function||int sincosf = 5; void f(float x, float* s, float* c) { __builtin_sincosf(x, s, c); }
+object_named_sincosl|an object has the name of a library function||int sincosl = 5; void f(long double x, long double* s, long double* c) { __builtin_sincosl(x, s, c); }
+sincos_in_static_init|initializer element is not a compile-time constant: it calls a function||double s, c; int f(void) { static int x = (__builtin_sincos(0.0, &s, &c), 1); return x; }
+sincosf_in_static_init|initializer element is not a compile-time constant: it calls a function||float s, c; int f(void) { static int x = (__builtin_sincosf(0.0f, &s, &c), 1); return x; }
+sincosl_in_static_init|initializer element is not a compile-time constant: it calls a function||long double s, c; int f(void) { static int x = (__builtin_sincosl(0.0L, &s, &c), 1); return x; }
 undeclared_in_sizeof_call|use of undeclared identifier 'nowhere'|cc accepts, opt accepts, #5564|int g(int); int f(void) { return sizeof(g(nowhere)); }
 undeclared_in_assume|use of undeclared identifier 'nowhere'|cc accepts, opt accepts, #5564|int f(int a) { __builtin_assume(nowhere); return a; }
 unknown_builtin_in_sizeof|unknown builtin '__builtin_nonesuch' is not supported||int f(int a) { return sizeof(__builtin_nonesuch(a)); }

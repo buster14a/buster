@@ -5321,6 +5321,11 @@ static const WfLibraryBuiltin wf_library_builtins[] __attribute__((aligned(64)))
     { "llround", "Ld" },
     { "llroundf", "Lf" },
     { "llroundl", "LD" },
+#if BUSTER_WF_TARGET_HAS_LIBM_SINCOS
+    { "sincos", "vdEE" },
+    { "sincosf", "vfFF" },
+    { "sincosl", "vDGG" },
+#endif
 };
 
 // The row of the library function that the LEN bytes at NAME name, or NULL.
