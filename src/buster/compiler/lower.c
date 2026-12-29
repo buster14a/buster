@@ -2956,19 +2956,6 @@ static void wf_fail_untyped_cold(WfEngine* eng, const char* reason)
     wf_fail_cold(eng, reason);
 }
 
-#include <buster/compiler/lower_type_answers.c>
-
-// Whether the unit has failed, for one who reads an expression that another reader may take.
-typedef struct WfFailure WfFailure;
-struct WfFailure
-{
-    const char* reason;
-    bool failed;
-    bool untyped;
-    uint8_t refused; // B1's
-    uint8_t error;
-};
-
 static inline WfFailure wf_failure_now(const WfEngine* eng)
 {
     return (WfFailure){
@@ -2982,24 +2969,33 @@ static inline WfFailure wf_failure_now(const WfEngine* eng)
     };
 }
 
+// Whether and how the unit has failed is as WAS says, all of it.
+BUSTER_WF_COLD
+static void wf_failure_put(WfEngine* eng, WfFailure was)
+{
+    eng->failed = was.failed;
+    eng->fail_untyped = was.untyped;
+    eng->fail_reason = was.reason;
+#if BUSTER_WF_OPT
+    if (eng->b1_refused != NULL)
+    {
+        *eng->b1_refused = was.refused;
+    }
+    eng->b1_error = was.error;
+#endif
+}
+
 // Takes back what was found wrong since WAS, but for an error that no second reading would find.
 BUSTER_WF_COLD
 static void wf_failure_take_back(WfEngine* eng, WfFailure was)
 {
     if (!eng->fail_stays)
     {
-        eng->failed = was.failed;
-        eng->fail_untyped = was.untyped;
-        eng->fail_reason = was.reason;
-#if BUSTER_WF_OPT
-        if (eng->b1_refused != NULL)
-        {
-            *eng->b1_refused = was.refused;
-        }
-        eng->b1_error = was.error;
-#endif
+        wf_failure_put(eng, was);
     }
 }
+
+#include <buster/compiler/lower_type_answers.c>
 
 // Where the logs of a function's names end, for one who may read the text behind once more. What the first reading declared would be in scope
 // in front of its declaration then: `sizeof(struct S) + sizeof(struct S { int a; })` has two of them.

@@ -112,24 +112,18 @@ static const WfTypeAnswer* wf_type_find_answer_cold(WfEngine* eng, uint32_t at, 
     return found;
 }
 
-// Fails as the reading that gave ANSWER did. A message that names something goes back to the buffer where that one had it.
+// Fails as the reading that gave ANSWER did, which is all that a WfFailure has. A message that names something goes back to the buffer where that
+// one had it.
 BUSTER_WF_PRESERVE_COLD
 static void wf_type_fail_again_cold(WfEngine* eng, const WfTypeAnswer* answer)
 {
-    const char* reason = answer->reason;
-    if ((uintptr_t)reason - (uintptr_t)eng->type_log.reasons < eng->type_log.reason_cap)
+    WfFailure failure = answer->failure;
+    if ((uintptr_t)failure.reason - (uintptr_t)eng->type_log.reasons < eng->type_log.reason_cap)
     {
-        memcpy(eng->fail_text, reason, strlen(reason) + 1u);
-        reason = eng->fail_text;
+        memcpy(eng->fail_text, failure.reason, strlen(failure.reason) + 1u);
+        failure.reason = eng->fail_text;
     }
-    if ((answer->to & BUSTER_WF_TYPE_UNTYPED) != 0u)
-    {
-        wf_fail_untyped_cold(eng, reason);
-    }
-    else
-    {
-        wf_fail_cold(eng, reason);
-    }
+    wf_failure_put(eng, failure);
 }
 
 // The answer that the question HOW about the tokens from AT on, up to LIMIT, has had, or NULL.
@@ -139,7 +133,7 @@ static inline const WfTypeAnswer* wf_type_asked(WfEngine* eng, uint32_t at, uint
     if (BUSTER_UNLIKELY(answer != NULL))
     {
         eng->const_undecided = (answer->to & BUSTER_WF_TYPE_UNDECIDED) != 0u;
-        if (BUSTER_UNLIKELY(answer->reason != NULL))
+        if (BUSTER_UNLIKELY(answer->failure.failed))
         {
             wf_type_fail_again_cold(eng, answer);
         }
@@ -208,10 +202,10 @@ static bool wf_type_log_grow_cold(WfEngine* eng)
         {
             WfTypeAnswer answer = small.answers[i];
             const uint32_t bucket = wf_type_bucket(&eng->type_log, answer.at);
-            const uintptr_t offset = (uintptr_t)answer.reason - (uintptr_t)small.reasons;
+            const uintptr_t offset = (uintptr_t)answer.failure.reason - (uintptr_t)small.reasons;
             eng->type_answer_count = i; // those that are in the new place
             answer.before = wf_type_last_answer(eng, bucket);
-            answer.reason = offset < small.reason_cap ? pages->reasons + offset : answer.reason;
+            answer.failure.reason = offset < small.reason_cap ? pages->reasons + offset : answer.failure.reason;
             pages->answers[i] = answer;
             pages->last[bucket] = i;
         }
@@ -251,16 +245,26 @@ static const char* wf_type_keep_reason_cold(WfEngine* eng, const char* reason)
 BUSTER_WF_PRESERVE_COLD
 static void wf_type_keep_answer_cold(WfEngine* eng, const WfTypeQuestion* q, uint32_t next, const void* record, size_t size)
 {
-    const bool fails = eng->failed && (q->from & BUSTER_WF_TYPE_FAILED) == 0u;
-    const uint8_t to = (uint8_t)(wf_type_state(eng) | (fails && eng->fail_untyped ? BUSTER_WF_TYPE_UNTYPED : 0u));
-    const char* const reason = fails ? wf_type_keep_reason_cold(eng, eng->fail_reason) : NULL;
-    const bool room = (!fails || reason != NULL) && (eng->type_answer_count < eng->type_log.answer_cap || wf_type_log_grow_cold(eng));
+    WfFailure failure = { 0 };
+    bool room = true;
+    if (eng->failed && (q->from & BUSTER_WF_TYPE_FAILED) == 0u)
+    {
+        failure = wf_failure_now(eng);
+        failure.reason = wf_type_keep_reason_cold(eng, failure.reason);
+        room = failure.reason != NULL;
+    }
+    if (room && eng->type_answer_count >= eng->type_log.answer_cap)
+    {
+        const uintptr_t offset = (uintptr_t)failure.reason - (uintptr_t)eng->type_log.reasons;
+        const bool moves = offset < eng->type_log.reason_cap;
+        room = wf_type_log_grow_cold(eng);
+        failure.reason = room && moves ? eng->type_log.reasons + offset : failure.reason;
+    }
     if (room)
     {
         const uint32_t bucket = wf_type_bucket(&eng->type_log, q->at);
         const uint32_t tags = eng->tag_undo_count;
         const uint32_t names = eng->undo_count;
-        const bool moved = fails && (uintptr_t)reason - (uintptr_t)eng->constants->type_reasons < BUSTER_WF_TYPE_REASON_BYTES && eng->type_log_pages != NULL;
         WfTypeAnswer* const answer = &eng->type_log.answers[eng->type_answer_count];
         *answer = (WfTypeAnswer){
             .at = q->at,
@@ -273,9 +277,9 @@ static void wf_type_keep_answer_cold(WfEngine* eng, const WfTypeQuestion* q, uin
             .name = names > q->names ? names : 0u,
             .name_at = names > q->names ? eng->undo_at[names - 1u] : 0u,
             .before = wf_type_last_answer(eng, bucket),
-            .reason = moved ? eng->type_log.reasons + (reason - eng->constants->type_reasons) : reason,
+            .failure = failure,
             .from = q->from,
-            .to = to,
+            .to = wf_type_state(eng),
         };
         memcpy(answer->record, record, size);
         eng->type_log.last[bucket] = eng->type_answer_count;

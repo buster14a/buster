@@ -2177,7 +2177,17 @@ struct WfInitNote
     uint32_t prev; // the number from 1 on of the one before it in the list, or 0
 };
 
-// What constant expressions read: one allocation, of which most units use no page.
+// Whether and how the unit has failed, for one who reads an expression that another reader may take (wf_failure_now).
+typedef struct WfFailure WfFailure;
+struct WfFailure
+{
+    const char* reason;
+    bool failed;
+    bool untyped;
+    uint8_t refused; // B1's
+    uint8_t error;
+};
+
 // What a question about the tokens from AT on answered (compiler/lower_type_answers.c). HOW says what kind it is.
 #define BUSTER_WF_TYPE_ANSWERS 2048u
 #define BUSTER_WF_TYPE_BUCKET_BITS 9u
@@ -2197,7 +2207,7 @@ struct WfTypeAnswer
     uint32_t name_at;
     uint32_t record[4]; // a WfExprInfo, or a type name's WfType
     uint32_t before;    // the answer before it with the same hash
-    const char* reason; // what failed while it was read, or NULL
+    WfFailure failure;  // what failed while it was read
     uint8_t from;       // BUSTER_WF_TYPE_*: how it was when it was asked
     uint8_t to;         // and behind it
 };
@@ -2215,8 +2225,8 @@ struct WfTypeLog
 };
 #define BUSTER_WF_TYPE_UNDECIDED 0x01u // const_undecided
 #define BUSTER_WF_TYPE_FAILED 0x02u
-#define BUSTER_WF_TYPE_UNTYPED 0x04u // the failure is only that the typer doesn't know something (wf_fail_untyped_cold)
 
+// What constant expressions read: one allocation, of which most units use no page.
 typedef struct WfConstTables WfConstTables;
 struct WfConstTables
 {

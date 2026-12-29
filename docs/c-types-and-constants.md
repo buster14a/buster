@@ -568,8 +568,8 @@ once for each emitter:
   ([#6967](https://github.com/buster14a/buster/issues/6967)). So inside a question the answers are kept in a log until the outermost one is
   answered (`wf_type_asked`): those of questions that asked others themselves, type names included. Any other one costs its own tokens again.
 - **An answer counts** for the same tokens in the same buffer, asked for in the same way, if no limit ends the question elsewhere this time and
-  what its tokens declare is still declared. A failed one counts as well, and fails again with its message, since a trial that fails is
-  followed by another one. All are forgotten when a `const` object gets its value.
+  what its tokens declare is still declared. A failed one counts as well, since a trial that fails is followed by another one. It fails again
+  with its whole `WfFailure`, so a kind of failure that is added there is kept. All are forgotten when a `const` object gets its value.
 - **Being full forgets none.** 2,048 answers and 4 KB of messages lie with the constant reader's tables. The next one moves them to a mapping
   with room for 1,048,576 answers, four for each token of the largest buffer, and 1 MB of messages, whose pages cost nothing until they are
   used. Past that the unit is refused by name. A log that dropped its 8,192 answers there had 810,611 questions for 12 levels of
