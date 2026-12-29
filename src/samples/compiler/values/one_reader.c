@@ -180,7 +180,7 @@ static int atomic_size(void)
     int array[3] = { 0 };
     int (*_Atomic p)[(int){ 3 }]; // with an initializer the size would be constant
     p = &array;                   // sizeof evaluates *p
-    return (int)sizeof *p;
+    return (int)sizeof *p + (&p == 0); // whose address keeps it in memory
 }
 
 static long *sizes_within(long *out, int n, int *q)
