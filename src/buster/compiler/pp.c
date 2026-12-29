@@ -22454,17 +22454,47 @@ static inline uint32_t wf_pp_ctx_inv_soff(WfSoaCtx* ctx)
     return ctx->inv_soff;
 }
 
-#if BUSTER_WF_CXX
-// Whether the fast path knows the value of a dynamic macro: all but a __LINE__ in a macro call over several lines. There
-// one that stands in the call has its own line, and one out of the macro's body the line of the call's `)`, as clang has
-// them. Only the stream path keeps a place for each token.
+#if !BUSTER_WF_CXX
+// Whether token `last` of the tile has a source place on the same line as `start`, at or after `start`.
 BUSTER_WF_COLD
-static bool cxx_dynamic_is_plain(WfSoaCtx* ctx, uint32_t dyn_kind)
+static bool wf_pp_tok_on_one_line(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t last, uint32_t start)
 {
-    const WfPhase2State* const p2 = ctx->p2;
-    return dyn_kind != 1u || cxx_call_on_one_line(ctx->eng, p2->src_k, p2->src_d, ctx->top_in_i, p2->count, wf_pp_ctx_inv_soff(ctx));
+    const uint8_t kind = kinds[last];
+    const uint32_t off = datas[last];
+    const bool has_place = (kind == WF_TOK_STR || (kind >= WF_TOK_LPAREN && kind <= WF_TOK_INC)) &&
+                           off >= eng->cur_src_start && off < eng->cur_src_end;
+    return has_place && start >= eng->cur_src_start && off >= start &&
+           wf_pp_count_newlines_avx512(eng->src + start, off - start) == 0u;
+}
+
+// Whether the macro call whose name is token i of the tile's n, at `start` in the source, ends on the line on which it
+// starts (#6237). An object-like macro does, and one whose value takes the parentheses behind it ends with them.
+BUSTER_WF_COLD
+static bool wf_pp_call_on_one_line(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t i, uint32_t n, uint32_t start)
+{
+    uint32_t behind = i + 1u;
+    while (behind < n && kinds[behind] == WF_TOK_LPAREN)
+    {
+        const uint32_t next = wf_pp_skip_balanced_parens(kinds, behind, n);
+        behind = next == UINT32_MAX ? n : next;
+        behind += next == UINT32_MAX ? 1u : 0u;
+    }
+    return behind == i + 1u || (behind <= n && wf_pp_tok_on_one_line(eng, kinds, datas, behind - 1u, start));
 }
 #endif
+
+// Whether the fast path knows the value of a dynamic macro: all but a __LINE__ in a macro call over several lines (#6237).
+// There one that stands in the call has its own line (and in C++, one out of the macro's body has the line of the call's `)`).
+// Only the stream path keeps a place for each token; calls on one line stay on the fast path.
+static inline bool wf_pp_dynamic_is_plain(WfSoaCtx* ctx, uint32_t dyn_kind)
+{
+    const WfPhase2State* const p2 = ctx->p2;
+#if BUSTER_WF_CXX
+    return dyn_kind != 1u || cxx_call_on_one_line(ctx->eng, p2->src_k, p2->src_d, ctx->top_in_i, p2->count, wf_pp_ctx_inv_soff(ctx));
+#else
+    return dyn_kind != 1u || wf_pp_call_on_one_line(ctx->eng, p2->src_k, p2->src_d, ctx->top_in_i, p2->count, wf_pp_ctx_inv_soff(ctx));
+#endif
+}
 
 static inline bool wf_pp_is_active_id(const WfSoaCtx* ctx, uint32_t id)
 {
@@ -23006,9 +23036,7 @@ static __attribute__((noinline)) WfPasted wf_pp_paste_marked(
         }
         else
         {
-#if BUSTER_WF_CXX
-            refused |= (uint32_t)!cxx_dynamic_is_plain(ctx, operand);
-#endif
+            refused |= (uint32_t)!wf_pp_dynamic_is_plain(ctx, operand);
             wf_pp_emit_dyn_soa(eng, (uint8_t)operand, wf_pp_ctx_inv_soff(ctx), toks.kind, toks.data, n);
             toks.len[n] = 0u;
             n += 1u;
@@ -23192,13 +23220,11 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
             uint32_t rd = 0u;
             if (pkind == BUSTER_WF_BC_DYN)
             {
-#if BUSTER_WF_CXX
-                if (!cxx_dynamic_is_plain(ctx, ppay))
+                if (!wf_pp_dynamic_is_plain(ctx, ppay))
                 {
                     ok = false;
                     break;
                 }
-#endif
                 wf_pp_emit_dyn_soa(eng, (uint8_t)ppay, wf_pp_ctx_inv_soff(ctx), &rk, &rd, 0u);
             }
             else
@@ -24233,13 +24259,11 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
                             exec_ok = false;
                             break;
                         }
-#if BUSTER_WF_CXX
-                        if (!cxx_dynamic_is_plain(ctx, pay))
+                        if (!wf_pp_dynamic_is_plain(ctx, pay))
                         {
                             exec_ok = false;
                             break;
                         }
-#endif
                         wf_pp_emit_dyn_soa(eng, (uint8_t)pay, wf_pp_ctx_inv_soff(ctx), out_k, out_d, on);
                         on += 1u;
                         break;
@@ -24708,11 +24732,7 @@ static uint32_t wf_pp_exec_mac_soa(
     if (!done && mac->mac_kind == WF_MAC_DYNAMIC)
     {
         const uint32_t on = ctx->out_n;
-#if BUSTER_WF_CXX
-        const bool plain = cxx_dynamic_is_plain(ctx, mac->dyn_kind);
-#else
-        const bool plain = true;
-#endif
+        const bool plain = wf_pp_dynamic_is_plain(ctx, mac->dyn_kind);
         if (!(mac->dyn_kind == 3u && ctx->active_cnt != 0u) && plain && on < out_cap)
         {
             wf_pp_emit_dyn_soa(eng, mac->dyn_kind, wf_pp_ctx_inv_soff(ctx), out_k, out_d, on);
