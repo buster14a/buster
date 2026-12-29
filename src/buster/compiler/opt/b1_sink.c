@@ -915,6 +915,7 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
         }
         // An always_inline function may have to be expanded, which is asked at each call.
         if (is_function && mc->fn_cache_count < mc->fn_cache_cap &&
+            !wf_is_bound_math_inline_builtin(eng, id, eng->binds[id]) &&
             (eng->binds[id] & (BUSTER_WF_FUNC_ALWAYS_INLINE_BIT | BUSTER_WF_FUNC_STATIC_BIT | BUSTER_WF_FUNC_EXTDEF_BIT)) != BUSTER_WF_FUNC_ALWAYS_INLINE_BIT)
         {
             const WfBind fb = eng->binds[id];
@@ -1020,27 +1021,38 @@ BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_sink_eval_direct_call_slow_cold(WfB1SinkCtx* sink, uint32_t id, uint32_t* p_io)
 {
     WfB1FnCtx* const fc = wf_sink_fc(sink);
+    WfEngine* const eng = fc->eng;
     uint32_t p = *p_io + 1u; // points at '('
-    WfB1Val callee = wf_b1d_eval_ident_fast(fc, id);
     WfB1Val res = wf_b1_v_none();
-    if (BUSTER_LIKELY(wf_b1_v_kind(callee) != WF_B1_V_NONE))
+    if (BUSTER_UNLIKELY(id != 0u && id <= eng->ident_count && !wf_b1d_is_local_ident(fc->mc, id) &&
+                        wf_is_bound_math_inline_builtin(eng, id, eng->binds[id]) &&
+                        p < sink->body_limit && eng->tok_kind[p] == WF_TOK_LPAREN))
     {
-        res = wf_sink_eval_call_args_and_emit(sink, callee, &p);
+        const uint8_t mk = wf_math_inline_builtin_kind(eng, id);
+        wf_sink_named_builtin(sink, &wf_named_builtins[mk == 1u ? WF_BUILTIN_FABS : WF_BUILTIN_FABSF], &p, &res);
     }
     else
     {
-        const uint32_t p_before = p;
-        callee = wf_sink_eval_undeclared_ident_cold(sink, id, &p, true);
-        if (p != p_before || !wf_b1_ok(fc))
-        {
-            res = callee;
-        }
-        else
+        WfB1Val callee = wf_b1d_eval_ident_fast(fc, id);
+        if (BUSTER_LIKELY(wf_b1_v_kind(callee) != WF_B1_V_NONE))
         {
             res = wf_sink_eval_call_args_and_emit(sink, callee, &p);
         }
+        else
+        {
+            const uint32_t p_before = p;
+            callee = wf_sink_eval_undeclared_ident_cold(sink, id, &p, true);
+            if (p != p_before || !wf_b1_ok(fc))
+            {
+                res = callee;
+            }
+            else
+            {
+                res = wf_sink_eval_call_args_and_emit(sink, callee, &p);
+            }
+        }
     }
-    const WfBind b = fc->eng->binds[id];
+    const WfBind b = eng->binds[id];
     if (wf_bind_sym_kind(b) == WF_SYM_FUNC && (b & BUSTER_WF_FUNC_NORETURN_BIT) != 0u)
     {
         fc->no_return_at = fc->ssa->draft_count;
@@ -6453,6 +6465,34 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
                            d->is_fn_proto ? 0u : v_oty, BUSTER_WF_B1_LOC_TYPEDEF);
         }
     }
+    else if ((d->is_fn_proto || wf_ty_is_fn_type(v_wty)) && !ds->is_static && BUSTER_UNLIKELY(eng->ident_has_math_builtin) &&
+             v_id != 0u && v_id <= eng->ident_count && wf_is_reserved_math_builtin_cold(eng, v_id))
+    {
+        const bool local_shadow = wf_b1d_is_local_ident(fc->mc, v_id);
+        const WfType ret = wf_ty_is_fn_type(v_wty) ? wf_type_result(eng, wf_type_make(v_wty, d->code))
+                                                   : wf_type_make(v_wty, d->code);
+        const bool failed = eng->failed;
+        const bool is_math = wf_check_block_math_builtin_cold(
+            eng, v_id, ret, d->is_fn_proto ? d->params : 0u, body_end,
+            wf_ty_is_fn_type(v_wty) ? v_wty : 0u, local_shadow);
+        wf_b1_error_holds(eng, failed);
+        if (!eng->failed && wf_b1_ok(fc))
+        {
+            if (local_shadow || (eng->binds[v_id] != 0u && wf_bind_sym_kind(eng->binds[v_id]) != WF_SYM_FUNC))
+            {
+                wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a local declaration of a function with no earlier one");
+            }
+            else if (is_math && eng->binds[v_id] == 0u)
+            {
+                (void)(wf_math_inline_builtin_kind(eng, v_id) != 0u ? wf_math_inline_builtin_bind_cold(eng, v_id)
+                                                                    : wf_library_builtin_bind_cold(eng, v_id));
+                if (v_id < fc->mc->ident_cap)
+                {
+                    fc->mc->ident_fn_cache[v_id] = 0u;
+                }
+            }
+        }
+    }
     else if (wf_ty_is_fn_type(v_wty))
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a local function declaration through a typedef");
@@ -6477,21 +6517,30 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
     {
         if (v_id != 0u && !d->is_fn_proto)
         {
-            const uint32_t sym = wf_b1_get_or_add_ident_sym(fc->mc, v_id, false, WF_IR_TY_PTR);
-            if (ds->is_thread_local && sym != BUSTER_WF_IR_SYM_NONE)
+            if (BUSTER_UNLIKELY(eng->ident_has_math_builtin) && v_id <= eng->ident_count)
             {
-                wf_b1_mark_thread_local(fc->mc, sym);
+                const bool failed = eng->failed;
+                wf_check_block_math_object_cold(eng, v_id, wf_b1d_is_local_ident(fc->mc, v_id));
+                wf_b1_error_holds(eng, failed);
             }
-            // A block around this one may have declared it, too, and with a size.
-            const WfB1LocFast outer = fc->mc->loc_fast[v_id];
-            const WfType asked = wf_type_make(v_wty, d->code);
-            const bool outer_static = wf_b1d_is_local_ident(fc->mc, v_id) && (outer.aux & BUSTER_WF_B1_LOC_STATIC) != 0u;
-            const bool again = outer_static && (v_wty & BUSTER_WF_TY_ARRAY) != 0u &&
-                               wf_type_byte_size(eng, v_wty) == 0u;
-            const WfType whole = again ? wf_composite_array_cold(eng, wf_type_make(outer.wf_ty, wf_ident_code(eng, v_id)), asked) : wf_composite_array(eng, v_id, asked);
-            const uint32_t earlier = outer_static ? wf_own_align_code_cold(eng, v_id) : wf_object_align_code(eng, v_id);
-            wf_b1_loc_bind(fc, v_id, UINT32_MAX, sym, whole.word, whole.code, v_oty, 2u);
-            wf_note_own_align(eng, own_align > earlier ? own_align : earlier);
+            if (!eng->failed)
+            {
+                const uint32_t sym = wf_b1_get_or_add_ident_sym(fc->mc, v_id, false, WF_IR_TY_PTR);
+                if (ds->is_thread_local && sym != BUSTER_WF_IR_SYM_NONE)
+                {
+                    wf_b1_mark_thread_local(fc->mc, sym);
+                }
+                // A block around this one may have declared it, too, and with a size.
+                const WfB1LocFast outer = fc->mc->loc_fast[v_id];
+                const WfType asked = wf_type_make(v_wty, d->code);
+                const bool outer_static = wf_b1d_is_local_ident(fc->mc, v_id) && (outer.aux & BUSTER_WF_B1_LOC_STATIC) != 0u;
+                const bool again = outer_static && (v_wty & BUSTER_WF_TY_ARRAY) != 0u &&
+                                   wf_type_byte_size(eng, v_wty) == 0u;
+                const WfType whole = again ? wf_composite_array_cold(eng, wf_type_make(outer.wf_ty, wf_ident_code(eng, v_id)), asked) : wf_composite_array(eng, v_id, asked);
+                const uint32_t earlier = outer_static ? wf_own_align_code_cold(eng, v_id) : wf_object_align_code(eng, v_id);
+                wf_b1_loc_bind(fc, v_id, UINT32_MAX, sym, whole.word, whole.code, v_oty, 2u);
+                wf_note_own_align(eng, own_align > earlier ? own_align : earlier);
+            }
         }
     }
     else if (ds->is_static)

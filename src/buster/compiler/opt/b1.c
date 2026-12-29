@@ -1760,9 +1760,15 @@ static uint32_t wf_b1_get_or_add_ident_sym_slow_cold(WfB1ModuleCtx* mc, uint32_t
                 const uint32_t nlen = (uint32_t)mc->eng->ident_str_len[ident_id];
                 const uint8_t sk = is_func ? WF_IR_SYM_FUNC_EXTERN : WF_IR_SYM_GLOBAL_EXTERN;
                 // A builtin's name for a library function is no symbol's. The function may have one already, by its own name.
-                const WfLibraryBuiltin* const library = is_func ? wf_library_builtin_of(mc->eng, ident_id) : NULL;
-                sym = library != NULL ? wf_b1_add_library_fn(mc->mod, library->name, ret_ty)
-                                      : wf_opt_mod_add_sym_unique(mc->mod, nm, nlen, sk, is_func ? ret_ty : WF_IR_TY_PTR);
+                const WfBind b = ident_id <= mc->eng->ident_count ? mc->eng->binds[ident_id] : 0u;
+                const bool is_static_fn = is_func && wf_bind_sym_kind(b) == WF_SYM_FUNC && wf_bind_fn_is_static(b);
+                const WfLibraryBuiltin* const library = is_func && !is_static_fn ? wf_library_builtin_of(mc->eng, ident_id) : NULL;
+                const uint8_t math_inl = is_func && !is_static_fn && library == NULL ? wf_math_inline_builtin_kind(mc->eng, ident_id) : 0u;
+                const char* const lib_name = library != NULL ? library->name : (math_inl == 1u ? "fabs" : math_inl == 2u ? "fabsf" : NULL);
+                const uint32_t aoff = mc->eng->ident_asm_off[ident_id];
+                const bool use_lib = lib_name != NULL && (aoff == 0u || strcmp((const char*)(mc->eng->str_pool + aoff), lib_name) == 0);
+                sym = use_lib ? wf_b1_add_library_fn(mc->mod, lib_name, ret_ty)
+                              : wf_opt_mod_add_sym_unique(mc->mod, nm, nlen, sk, is_func ? ret_ty : WF_IR_TY_PTR);
                 if (sym != BUSTER_WF_IR_SYM_NONE)
                 {
                     if (wf_b1_ident_is_thread_local(mc->eng, ident_id))

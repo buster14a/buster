@@ -3060,7 +3060,8 @@ static WfBind wf_library_builtin_bind_cold(WfEngine* eng, uint32_t id)
             letter += 1u;
         }
         const WfType ret = wf_library_type_cold(eng, row->type[0]);
-        const uint64_t linkage = *letter == '!' ? BUSTER_WF_FUNC_NORETURN_BIT : 0u;
+        const uint64_t linkage = (*letter == '!' ? BUSTER_WF_FUNC_NORETURN_BIT : 0u) |
+                                 (wf_library_builtin_is_math(row) ? BUSTER_WF_FUNC_EXTDEF_BIT : 0u);
 #if BUSTER_WF_OPT
         // The name means this in every function, also in those that the optimizer has stored, so it isn't a change that it has to undo.
         void* const opt = eng->opt;
@@ -3074,21 +3075,94 @@ static WfBind wf_library_builtin_bind_cold(WfEngine* eng, uint32_t id)
         {
             wf_set_bind(eng, id, wf_bind_func(ret.word, 0u, false, 0u) | linkage);
         }
-        wf_set_ty_extra_full(eng, id, (uint16_t)ret.code);
+        wf_set_ty_extra(eng, id, ret.code);
 #if BUSTER_WF_OPT
         eng->opt = opt;
 #endif
         // The label is the end of the builtin's name, by which the object writer knows whose symbol it is.
-        uint8_t name[10u + sizeof(row->name)];
-        const uint32_t len = eng->ident_str_len[id];
-        memcpy(name, wf_ident_ptr(eng, id), len);
-        const uint32_t label = wf_pool_label_cold(eng, name, len);
-        if (label != 0u)
+        if (eng->ident_asm_off[id] == 0u)
         {
-            wf_set_asm_off(eng, id, label + 10u);
+            uint8_t name[10u + sizeof(row->name)];
+            const uint32_t len = eng->ident_str_len[id];
+            memcpy(name, wf_ident_ptr(eng, id), len);
+            const uint32_t label = wf_pool_label_cold(eng, name, len);
+            if (label != 0u)
+            {
+                wf_set_asm_off(eng, id, label + 10u);
+            }
         }
     }
     return eng->binds[id];
+}
+
+// Declares __builtin_fabs or __builtin_fabsf with its builtin prototype, keeping inline lowering for direct calls (#6889).
+BUSTER_WF_COLD
+static WfBind wf_math_inline_builtin_bind_cold(WfEngine* eng, uint32_t id)
+{
+    const uint8_t kind = eng->binds[id] == 0u ? wf_math_inline_builtin_kind(eng, id) : 0u;
+    if (kind != 0u)
+    {
+        const WfType ty = wf_type_make(wf_ty_float(kind == 1u), 0u);
+        const uint32_t types[1] = { ty.word };
+        const uint32_t idents[1] = { wf_param_pack(0u, ty.code) };
+#if BUSTER_WF_OPT
+        void* const opt = eng->opt;
+        eng->opt = NULL;
+#endif
+        wf_bind_func_sig_cold(eng, id, ty.word, types, idents, 1u, false, BUSTER_WF_FUNC_EXTDEF_BIT);
+        wf_set_ty_extra(eng, id, ty.code);
+#if BUSTER_WF_OPT
+        eng->opt = opt;
+#endif
+        if (eng->ident_asm_off[id] == 0u)
+        {
+            uint8_t name[16];
+            const uint32_t len = eng->ident_str_len[id];
+            memcpy(name, wf_ident_ptr(eng, id), len);
+            const uint32_t label = wf_pool_label_cold(eng, name, len);
+            if (label != 0u)
+            {
+                wf_set_asm_off(eng, id, label + 10u);
+            }
+        }
+    }
+    return eng->binds[id];
+}
+
+// Whether bound function ID (with binding B) is an external-linkage __builtin_fabs or __builtin_fabsf without a
+// conflicting asm rename, so direct calls keep inline lowering (#6889).
+static inline bool wf_is_bound_math_inline_builtin(const WfEngine* eng, uint32_t id, WfBind b)
+{
+    bool inline_builtin = false;
+    if (BUSTER_UNLIKELY(eng->ident_has_math_builtin) && wf_bind_sym_kind(b) == WF_SYM_FUNC && !wf_bind_fn_is_static(b))
+    {
+        const uint8_t kind = wf_math_inline_builtin_kind(eng, id);
+        if (kind != 0u)
+        {
+            const uint32_t aoff = eng->ident_asm_off[id];
+            inline_builtin = aoff == 0u || strcmp((const char*)(eng->str_pool + aoff), kind == 1u ? "fabs" : "fabsf") == 0;
+        }
+    }
+    return inline_builtin;
+}
+
+// If unbound identifier ID names a reserved __builtin_ math function, binds its builtin prototype while preserving
+// the incoming declaration's type code in ident_ty_extra and placing the builtin's return-type code in eng->code_before
+// so the normal redeclaration checks diagnose any conflict (#6889).
+BUSTER_WF_COLD
+static void wf_bind_math_builtin_decl_cold(WfEngine* eng, uint32_t id)
+{
+    if (eng->binds[id] == 0u && wf_is_reserved_math_builtin_cold(eng, id))
+    {
+        const WfTypeCode incoming = wf_ident_code(eng, id);
+        const WfBind bound = wf_math_inline_builtin_kind(eng, id) != 0u ? wf_math_inline_builtin_bind_cold(eng, id)
+                                                                        : wf_library_builtin_bind_cold(eng, id);
+        if (bound != 0u)
+        {
+            eng->code_before = wf_ident_code(eng, id);
+            wf_set_ty_extra(eng, id, incoming);
+        }
+    }
 }
 
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_make_vector_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_t vec_bytes, uint32_t vec_align);
@@ -13232,7 +13306,7 @@ static WfExprOut wf_expr_call_slow_cold(
         fb0 = eng->binds[fid];
     }
 
-    if (bk == WF_SYM_FUNC && eng->fn_proto_idx[fid] == 0u
+    if (bk == WF_SYM_FUNC && eng->fn_proto_idx[fid] == 0u && !wf_is_bound_math_inline_builtin(eng, fid, fb0)
 #if BUSTER_WF_ENABLE_TRACE
         && eng->trace_on == 0u
 #endif
@@ -20141,7 +20215,7 @@ static inline const WfBuiltinSig* wf_builtin_sig_at(const WfEngine* eng, uint32_
     {
         sig = wf_keyword_builtin(k)->least != 0u ? wf_keyword_builtin(k) : NULL;
     }
-    else if (k == WF_TOK_IDENT && BUSTER_UNLIKELY(eng->binds[id] == 0u))
+    else if (k == WF_TOK_IDENT && BUSTER_UNLIKELY(eng->binds[id] == 0u || wf_is_bound_math_inline_builtin(eng, id, eng->binds[id])))
     {
         const WfNamedBuiltinRow* const row = wf_named_builtin_find_cold(eng, id);
         sig = row != NULL && row->sig.result != WF_BT_NONE ? &row->sig : NULL;
@@ -29081,6 +29155,18 @@ static uint32_t wf_array_literal_init_cold(WfEngine* eng, uint32_t p, uint32_t l
     return lbrace;
 }
 
+// Whether identifier ID currently has an active block-scope binding in eng->undo (#6889).
+BUSTER_WF_PRESERVE_COLD_OZ
+static bool wf_ident_has_local_binding_cold(const WfEngine* eng, uint32_t id)
+{
+    bool local = wf_bind_is_fast(eng->binds[id]);
+    for (uint32_t u = eng->undo_count; !local && u > 0u; u -= 1u)
+    {
+        local = eng->undo[u - 1u].ident_id == id;
+    }
+    return local;
+}
+
 // Declares the function that a declaration in a block has read into ITEM, `int f(char *);`, `F f;` (#5740) or `__typeof__(f) g;`
 // (#6042), and reads what stands behind it at P. A binding that makes it a function with a prototype stays, with its linkage; any
 // other is shadowed for the block.
@@ -29100,7 +29186,41 @@ static uint32_t wf_lower_block_fn_cold(WfEngine* eng, uint32_t p, uint32_t end, 
     {
         wf_fail_cold(eng, BUSTER_WF_BLOCK_STATIC_FN); // C17 6.7.1p7
     }
-    if (wf_bind_sym_kind(before) != WF_SYM_FUNC || !wf_fn_has_prototype_cold(eng, id))
+    bool math_handled = false;
+    if (!is_static && BUSTER_UNLIKELY(eng->ident_has_math_builtin) && id != 0u && id <= eng->ident_count &&
+        wf_is_reserved_math_builtin_cold(eng, id))
+    {
+        const bool local_shadow = wf_ident_has_local_binding_cold(eng, id);
+        const WfType ret = item->is_function ? item->type : wf_type_result(eng, item->type);
+        const bool is_math = wf_check_block_math_builtin_cold(
+            eng, id, ret, item->is_function ? item->fn_lparen : 0u, end,
+            item->is_function ? 0u : item->type.word, local_shadow);
+        if (is_math)
+        {
+            math_handled = true;
+            if (!eng->failed)
+            {
+                if (before == 0u)
+                {
+                    (void)(wf_math_inline_builtin_kind(eng, id) != 0u ? wf_math_inline_builtin_bind_cold(eng, id)
+                                                                      : wf_library_builtin_bind_cold(eng, id));
+                }
+                else if (local_shadow || wf_bind_sym_kind(before) != WF_SYM_FUNC || !wf_fn_has_prototype_cold(eng, id))
+                {
+                    const WfTypeCode prev_code = wf_ident_code(eng, id);
+                    wf_set_bind(eng, id, 0u);
+                    const WfBind bind = wf_math_inline_builtin_kind(eng, id) != 0u
+                                            ? wf_math_inline_builtin_bind_cold(eng, id)
+                                            : wf_library_builtin_bind_cold(eng, id);
+                    const WfTypeCode code = wf_ident_code(eng, id);
+                    wf_set_bind(eng, id, before);
+                    wf_set_ty_extra(eng, id, prev_code);
+                    wf_bind_push(eng, id, bind, code);
+                }
+            }
+        }
+    }
+    if (!math_handled && (wf_bind_sym_kind(before) != WF_SYM_FUNC || !wf_fn_has_prototype_cold(eng, id)))
     {
         const WfBind bind = item->is_function ? wf_bind_block_proto_cold(eng, id, item->type.word, item->fn_lparen, end)
                                               : wf_bind_block_fn_type_cold(eng, id, item->type.word);
@@ -29256,6 +29376,10 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 }
                 if (is_extern)
                 {
+                    if (BUSTER_UNLIKELY(eng->ident_has_math_builtin) && vid <= eng->ident_count)
+                    {
+                        wf_check_block_math_object_cold(eng, vid, wf_ident_has_local_binding_cold(eng, vid));
+                    }
                     declared = wf_composite_array(eng, vid, declared);
                     var_ty = declared.word;
                     dex = declared.code;
@@ -33113,6 +33237,10 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
         {
             wf_set_ty_extra(eng, cur_name, declared.code);
         }
+        if (BUSTER_UNLIKELY(eng->ident_has_math_builtin && !is_static && eng->binds[cur_name] == 0u))
+        {
+            wf_bind_math_builtin_decl_cold(eng, cur_name);
+        }
         const bool known = eng->binds[cur_name] != 0u;
         if (BUSTER_UNLIKELY(known))
         {
@@ -33466,7 +33594,8 @@ static uint32_t wf_lower_global_decl(WfEngine* eng, uint32_t p, uint32_t count, 
     if (BUSTER_LIKELY((flags & 16u) == 0u && (base_ty & ~7u) == 0u && (base_ty & 3u) <= 2u &&
                          eng->ident_sym_idx[name_id] == 0u && eng->binds[name_id] == 0u && eng->decl_alias_target_id == 0u &&
                          wf_decl_req_align(eng, wf_type_make(base_ty, wf_ident_code(eng, name_id))) == 0u &&
-                         eng->ident_asm_off[name_id] == 0u && p + 4u < count && kinds[p] == WF_TOK_LBRACKET))
+                         eng->ident_asm_off[name_id] == 0u && p + 4u < count && kinds[p] == WF_TOK_LBRACKET &&
+                         !(BUSTER_UNLIKELY(eng->ident_has_math_builtin) && (flags & 1u) == 0u && wf_is_reserved_math_builtin_cold(eng, name_id))))
     {
         const uint32_t start_p = p;
         uint32_t arr_n = 0u;
@@ -35112,6 +35241,10 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                         const bool unsized_brace = wf_type_is_array(declared) && !wf_type_array_is_counted(eng, declared);
                         const WfType element = unsized_brace ? wf_type_element(eng, declared) : declared;
                         wf_declare_ty_extra(eng, cur_name, declared.code);
+                        if (BUSTER_UNLIKELY(eng->ident_has_math_builtin && !pt_st && eng->binds[cur_name] == 0u))
+                        {
+                            wf_bind_math_builtin_decl_cold(eng, cur_name);
+                        }
                         const bool known = eng->binds[cur_name] != 0u;
                         if (BUSTER_UNLIKELY(known))
                         {
@@ -36473,6 +36606,10 @@ static uint32_t wf_lower_global_fn_proto_cold(WfEngine* eng, uint32_t p, uint32_
     {
         wf_flush_queued_fns(eng);
     }
+    if (BUSTER_UNLIKELY(eng->ident_has_math_builtin && (flags & 1u) == 0u && eng->binds[name] == 0u))
+    {
+        wf_bind_math_builtin_decl_cold(eng, name);
+    }
     WfFnAgain again = WF_FN_OWN;
     if (BUSTER_UNLIKELY(eng->binds[name] != 0u))
     {
@@ -36569,6 +36706,10 @@ static void wf_bind_fn_typedef_decl_cold(WfEngine* eng, uint32_t name_id, uint32
         }
         wf_note_ident_vis(eng, name_id, wf_decl_vis(eng));
         wf_declare_ty_extra(eng, name_id, decl_ex);
+        if (BUSTER_UNLIKELY(eng->ident_has_math_builtin && (decl_flags & 1u) == 0u && eng->binds[name_id] == 0u))
+        {
+            wf_bind_math_builtin_decl_cold(eng, name_id);
+        }
         WfFnAgain again = WF_FN_OWN;
         if (BUSTER_UNLIKELY(eng->binds[name_id] != 0u))
         {
@@ -37500,6 +37641,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     {
                         wf_fail_cold(eng, BUSTER_WF_BAD_RESULT); // through a typedef
                     }
+                    if (BUSTER_UNLIKELY(eng->ident_has_math_builtin && (decl_flags & 1u) == 0u && eng->binds[name_id] == 0u))
+                    {
+                        wf_bind_math_builtin_decl_cold(eng, name_id);
+                    }
                     // WF_FN_LATER for a definition alone, which isn't inline.
                     WfFnAgain again = BUSTER_UNLIKELY(eng->binds[name_id] != 0u) ? wf_declare_fn_by_tokens(eng, name_id, base_ty, p, decl_flags) : WF_FN_OWN;
                     const WfBind fn_prev_b = eng->binds[name_id];
@@ -37595,6 +37740,11 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                 {
                                     if (!is_proto_semi)
                                     {
+                                        if (BUSTER_UNLIKELY(eng->ident_has_math_builtin && (decl_flags & 1u) == 0u &&
+                                                            wf_is_reserved_math_builtin_cold(eng, name_id)))
+                                        {
+                                            wf_refuse_again_cold(eng, name_id, BUSTER_WF_BUILTIN_DEF);
+                                        }
                                         const uint32_t np = wf_try_defer_inline_lazy_cold(eng, name_id, base_ty, ps, plen, rp + 1u, peek, has_trailing_meta, fn_linkage_bits, c99_inline_only, again);
                                         if (np != 0u)
                                         {
@@ -37936,6 +38086,11 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     }
                     if (BUSTER_LIKELY(kinds[p] == WF_TOK_LBRACE))
                     {
+                        if (BUSTER_UNLIKELY(eng->ident_has_math_builtin && (decl_flags & 1u) == 0u &&
+                                            wf_is_reserved_math_builtin_cold(eng, name_id)))
+                        {
+                            wf_refuse_again_cold(eng, name_id, BUSTER_WF_BUILTIN_DEF);
+                        }
 #if BUSTER_WF_ENABLE_TRACE
                         if (BUSTER_UNLIKELY(eng->census != NULL))
                         {

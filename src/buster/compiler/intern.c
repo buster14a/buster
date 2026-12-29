@@ -720,6 +720,17 @@ static void wf_t1_grow_cold(WfEngine* eng)
     }
 }
 
+BUSTER_WF_PRESERVE_COLD static bool wf_is_reserved_math_builtin_name_cold(const char* name, uint32_t len);
+
+// Marks that the unit has interned a reserved __builtin_ math name, off the hot intern hit path (#6889).
+static inline void wf_note_math_builtin_ident(WfEngine* eng, const uint8_t* name, uint32_t len)
+{
+    if (BUSTER_UNLIKELY(len > 10u && !eng->ident_has_math_builtin && name[0] == '_' && name[1] == '_'))
+    {
+        eng->ident_has_math_builtin = wf_is_reserved_math_builtin_name_cold((const char*)name, len);
+    }
+}
+
 // Single authoritative open-addressed 2-way T1 probe/insert for 1..24B identifiers (zero tombstones!).
 // Invariant: w[0] is always filled before w[1]; first empty slot terminates search immediately!
 BUSTER_WF_PRESERVE_WARM_FE
@@ -817,6 +828,7 @@ static WfT1Entry* wf_t1_intern_24_entry_cold(WfEngine* restrict eng, uint32_t le
                         eng->ident_count = new_id;
                         eng->ident_str_off[new_id] = soff;
                         eng->ident_str_len[new_id] = (uint16_t)len;
+                        wf_note_math_builtin_ident(eng, pool + soff, len);
                         if (BUSTER_UNLIKELY(len == 4u && (uint32_t)_mm_cvtsi128_si32(_mm256_castsi256_si128(vk)) == 0x6e69616du))
                         {
                             eng->main_ident_id = new_id;
@@ -1463,6 +1475,7 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
                         }
                         eng->ident_count = new_id;
                         eng->ident_str_len[new_id] = (uint16_t)len;
+                        wf_note_math_builtin_ident(eng, p, len);
                         set->hash[w] = hash;
                         eng->l2_used += 1u;
                         if (w == 0u)
@@ -2371,6 +2384,7 @@ static inline __attribute__((always_inline)) uint32_t wf_define_intern_impl(
                 }
                 eng->ident_count = new_id;
                 eng->ident_str_len[new_id] = (uint16_t)nlen;
+                wf_note_math_builtin_ident(eng, name, nlen);
                 WfT1Entry* const dst = &setp->w[ins_w];
                 const uint64_t tk = tag_now ? (uint64_t)WF_TOK_MACRO_IDENT : (uint64_t)WF_TOK_IDENT;
                 const uint64_t dk = (uint64_t)new_id | (tk << 32) | ((uint64_t)nlen << 40) | gen_hi;
@@ -3394,6 +3408,7 @@ static void wf_intern_resolve_t1_mask_cold(
                 }
                 eng->ident_count = new_id;
                 eng->ident_str_len[new_id] = (uint16_t)l;
+                wf_note_math_builtin_ident(eng, src + src_off, l);
                 id = new_id;
                 k = wf_kw_kind_for_eng(eng, id);
             }
@@ -5350,4 +5365,67 @@ static inline const WfLibraryBuiltin* wf_library_builtin_of(const WfEngine* eng,
 {
     const uint32_t len = id != 0u && id <= eng->ident_count ? (uint32_t)eng->ident_str_len[id] : 0u;
     return len != 0u ? wf_library_builtin_find_cold((const char*)wf_ident_ptr(eng, id), len) : NULL;
+}
+
+// Whether a row of wf_library_builtins names a floating-point math builtin (#6889).
+static inline bool wf_library_builtin_is_math(const WfLibraryBuiltin* row)
+{
+    bool math = false;
+    for (const char* p = row != NULL ? row->type : ""; *p != '\0' && !math; p += 1)
+    {
+        math = *p == 'f' || *p == 'd' || *p == 'D' || *p == 'E';
+    }
+    return math;
+}
+
+// Which inline math builtin the LEN bytes at NAME name: 1 for __builtin_fabs, 2 for __builtin_fabsf, 0 otherwise (#6889).
+static inline uint8_t wf_math_inline_builtin_name(const char* name, uint32_t len)
+{
+    uint8_t kind = 0u;
+    if (len == 14u && memcmp(name, "__builtin_fabs", 14u) == 0)
+    {
+        kind = 1u;
+    }
+    else if (len == 15u && memcmp(name, "__builtin_fabsf", 15u) == 0)
+    {
+        kind = 2u;
+    }
+    return kind;
+}
+
+// The same for identifier ID.
+static inline uint8_t wf_math_inline_builtin_kind(const WfEngine* eng, uint32_t id)
+{
+    const uint32_t len = id != 0u && id <= eng->ident_count ? (uint32_t)eng->ident_str_len[id] : 0u;
+    return len >= 14u && len <= 15u ? wf_math_inline_builtin_name((const char*)wf_ident_ptr(eng, id), len) : 0u;
+}
+
+// The row of the reserved math library builtin that the LEN bytes at NAME name, or NULL (#6889).
+BUSTER_WF_PRESERVE_COLD
+static const WfLibraryBuiltin* wf_math_library_builtin_find_cold(const char* name, uint32_t len)
+{
+    const WfLibraryBuiltin* const row = wf_library_builtin_find_cold(name, len);
+    return wf_library_builtin_is_math(row) ? row : NULL;
+}
+
+// The same for identifier ID.
+static inline const WfLibraryBuiltin* wf_math_library_builtin_of(const WfEngine* eng, uint32_t id)
+{
+    const WfLibraryBuiltin* const row = wf_library_builtin_of(eng, id);
+    return wf_library_builtin_is_math(row) ? row : NULL;
+}
+
+// Whether the LEN bytes at NAME name a reserved __builtin_ math function (#6889).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_is_reserved_math_builtin_name_cold(const char* name, uint32_t len)
+{
+    return wf_math_inline_builtin_name(name, len) != 0u || wf_math_library_builtin_find_cold(name, len) != NULL;
+}
+
+// Whether identifier ID names a reserved __builtin_ math function (#6889).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_is_reserved_math_builtin_cold(const WfEngine* eng, uint32_t id)
+{
+    const uint32_t len = id != 0u && id <= eng->ident_count ? (uint32_t)eng->ident_str_len[id] : 0u;
+    return len > 10u && wf_is_reserved_math_builtin_name_cold((const char*)wf_ident_ptr(eng, id), len);
 }

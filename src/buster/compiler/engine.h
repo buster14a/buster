@@ -4191,6 +4191,7 @@ struct WfEngine
     int32_t cleanup_save_slot;
     bool cleanup_fn_active;
     bool list_declares; // the last names in list_names are those that a parameter list declared
+    bool ident_has_math_builtin; // at least one reserved __builtin_ math name has been interned (#6889)
     uint32_t fn_again_at; // the `(` of the definition that wf_declare_fn_by_tokens left to wf_declare_read_fn_cold
     WfListName* list_names; // mapped by the first list that has one
     uint32_t list_names_kept; // those of definitions
@@ -5428,6 +5429,7 @@ struct WfPredefSnap
     bool valid;
     bool has_macros;
     bool has_defines;
+    bool ident_has_math_builtin;
     uint64_t cfg_hash;
     uint32_t ident_count;
     uint32_t str_pool_used;
@@ -6094,6 +6096,7 @@ struct WfPreScalars
     bool inl_has_c99;
     bool fn_defined_again; // a function's definition stood behind another declaration of it
     bool has_half_float_typedef;
+    bool ident_has_math_builtin;
     uint64_t hdr_vfs_seen[16];
     uint64_t hdr_vfs_po[16];
 };

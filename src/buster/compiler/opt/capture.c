@@ -2109,7 +2109,18 @@ static inline void wf_opt_set_ident_meta(WfEngine* eng, uint32_t ident_id, WfOpt
         {
             wf_opt_log_name_raw_cold(eng, ident_id);
         }
-        m->opt_ty = opt_ty;
+        bool keep_proto_ty = false;
+        if (opt_ty != 0u && opt_ty < opt->type_count && opt->types[opt_ty].kind == WF_OPT_TY_FUNC)
+        {
+            const uint32_t osidx = opt->types[opt_ty].target;
+            const WfBind fb = ident_id <= eng->ident_count ? eng->binds[ident_id] : 0u;
+            keep_proto_ty = osidx != 0u && osidx < opt->fn_sig_count && opt->fn_sigs[osidx].is_kr != 0u &&
+                            wf_bind_sym_kind(fb) == WF_SYM_FUNC && !wf_bind_fn_is_open(eng, fb);
+        }
+        if (!keep_proto_ty)
+        {
+            m->opt_ty = opt_ty;
+        }
         m->attr_flags |= attr_flags;
         m->attr_idx = attr_idx != 0u ? attr_idx : m->attr_idx;
     }

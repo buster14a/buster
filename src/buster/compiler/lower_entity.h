@@ -13,6 +13,7 @@
 #define BUSTER_WF_AGAIN_NOT_STATIC " was declared static before and is not here"
 #define BUSTER_WF_AGAIN_THREAD " is thread-local in one declaration and not in another"
 #define BUSTER_WF_AGAIN_TAG " is the tag of another kind of type"
+#define BUSTER_WF_BUILTIN_DEF " is a reserved math builtin and cannot be defined with external linkage"
 
 BUSTER_WF_PRESERVE_COLD static void wf_refuse_again_cold(WfEngine* eng, uint32_t id, const char* why);
 BUSTER_WF_PRESERVE_COLD static void wf_leave_list_cold(WfEngine* eng, uint32_t mark, uint32_t tag_mark);
@@ -138,3 +139,6 @@ static bool wf_params_declare_tag(const WfEngine* eng, const uint8_t* kinds, con
 BUSTER_WF_PRESERVE_COLD static void wf_keep_no_params_cold(WfEngine* eng, uint32_t id);
 BUSTER_WF_PRESERVE_COLD static void wf_keep_old_style_cold(WfEngine* eng, uint32_t id, const uint32_t* types, const uint32_t* idents, uint32_t count);
 BUSTER_WF_PRESERVE_COLD static void wf_check_defined_once_cold(WfEngine* eng);
+BUSTER_WF_PRESERVE_COLD static bool wf_check_block_math_builtin_cold(
+    WfEngine* eng, uint32_t id, WfType result, uint32_t lparen, uint32_t limit, uint32_t fn_ty, bool local_shadow);
+BUSTER_WF_PRESERVE_COLD static void wf_check_block_math_object_cold(WfEngine* eng, uint32_t id, bool local_shadow);

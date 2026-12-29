@@ -821,3 +821,144 @@ static void wf_check_defined_once_cold(WfEngine* eng)
         seen[id / 64u] |= (uint64_t)!gnu_inline << (id % 64u);
     }
 }
+
+BUSTER_WF_PRESERVE_COLD static bool wf_fn_typedef_sig_cold(WfEngine* eng, uint32_t fn_ty, uint32_t* out_ret, uint32_t* ptys,
+                                                           uint32_t* idents, uint32_t* out_n, bool* out_var);
+
+// Reads the canonical signature (return type and parameters) of reserved math builtin ID into *OUT_RET and *OUT_PARAMS.
+// Returns false if ID is not a reserved math builtin (#6889).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_math_builtin_sig_cold(WfEngine* eng, uint32_t id, WfType* out_ret, WfFnParams* out_params)
+{
+    bool found = false;
+    const uint8_t inl = wf_math_inline_builtin_kind(eng, id);
+    if (inl != 0u)
+    {
+        const WfType ty = wf_type_make(wf_ty_float(inl == 1u), 0u);
+        *out_ret = ty;
+        out_params->words[0] = wf_param_word(eng, ty);
+        out_params->count = 1u;
+        out_params->variadic = false;
+        out_params->open = false;
+        out_params->listed = false;
+        found = true;
+    }
+    else
+    {
+        const WfLibraryBuiltin* const row = wf_math_library_builtin_of(eng, id);
+        if (row != NULL)
+        {
+            uint32_t n = 0u;
+            const char* letter = row->type + 1;
+            while (*letter != '\0' && *letter != '.' && *letter != '!')
+            {
+                out_params->words[n] = wf_param_word(eng, wf_library_type_cold(eng, *letter));
+                n += 1u;
+                letter += 1u;
+            }
+            *out_ret = wf_library_type_cold(eng, row->type[0]);
+            out_params->count = n;
+            out_params->variadic = *letter == '.';
+            out_params->open = false;
+            out_params->listed = false;
+            found = true;
+        }
+    }
+    return found;
+}
+
+// Checks a block-scope non-static function declaration of reserved math builtin ID, with return type RESULT
+// (from either a declarator's `(` at LPAREN up to LIMIT, or a function typedef FN_TY when LPAREN == 0).
+// LOCAL_SHADOW is true if a block-scope binding hides file-scope bindings of ID.
+// Returns true when ID designates the reserved math builtin (not a visible file-scope static function).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_check_block_math_builtin_cold(
+    WfEngine* eng, uint32_t id, WfType result, uint32_t lparen, uint32_t limit, uint32_t fn_ty, bool local_shadow)
+{
+    WfType expected_ret = { 0 };
+    WfFnParams expected_params;
+    bool is_math = wf_math_builtin_sig_cold(eng, id, &expected_ret, &expected_params);
+    bool check_sig = is_math;
+    if (is_math && !local_shadow && eng->binds[id] != 0u)
+    {
+        const WfBind known = eng->binds[id];
+        if (wf_is_known_object(eng, id))
+        {
+            wf_refuse_again_cold(eng, id, BUSTER_WF_AGAIN_KIND);
+            check_sig = false;
+        }
+        else if (wf_bind_sym_kind(known) == WF_SYM_FUNC && wf_bind_fn_is_static(known))
+        {
+            wf_materialize_fn_proto_cold(eng, id);
+            expected_ret = wf_type_plain(eng, wf_type_make(wf_val_type(eng->binds[id]), wf_ident_code(eng, id)));
+            wf_fn_params_of_bind_cold(eng, eng->binds[id], &expected_params);
+            is_math = false;
+        }
+    }
+    if (check_sig)
+    {
+        uint32_t ptys[BUSTER_WF_MAX_PARAMS];
+        uint32_t pids[BUSTER_WF_MAX_PARAMS];
+        WfFnParams actual;
+        memset(&actual, 0, sizeof(actual));
+        WfType actual_ret = wf_type_plain(eng, result);
+        bool own_tag = false;
+        bool parsed = false;
+        if (lparen != 0u)
+        {
+            const WfTile* const tile = eng->tile;
+            const uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, lparen + 1u, limit, tile->paren_depth[lparen]);
+            if (rp < limit && tile->kind[rp] == WF_TOK_RPAREN)
+            {
+                const uint32_t pcount = rp - lparen - 1u;
+                own_tag = wf_params_declare_tag(eng, tile->kind + lparen + 1u, tile->data + lparen + 1u, pcount);
+                WfFnParamRes pr = {
+                    .dst_pids = pids,
+                    .dst_ptys = ptys,
+                };
+                (void)wf_parse_fn_params_cold(eng, lparen + 1u, rp + 1u, result.word, &pr);
+                actual.count = pr.nparams;
+                actual.open = pcount == 0u;
+                actual.variadic = pr.is_variadic && !actual.open;
+                wf_param_words(eng, actual.words, pr.dst_ptys, pr.dst_pids, actual.count);
+                parsed = true;
+            }
+        }
+        else if (fn_ty != 0u)
+        {
+            uint32_t ret_word = 0u;
+            uint32_t nparams = 0u;
+            bool is_variadic = false;
+            if (wf_fn_typedef_sig_cold(eng, fn_ty, &ret_word, ptys, pids, &nparams, &is_variadic))
+            {
+                actual_ret = wf_type_plain(eng, wf_type_make(ret_word, result.code));
+                actual.count = nparams;
+                actual.open = nparams == 0u && is_variadic;
+                actual.variadic = is_variadic && !actual.open;
+                wf_param_words(eng, actual.words, ptys, pids, actual.count);
+                parsed = true;
+            }
+        }
+        if (parsed && !eng->failed)
+        {
+            WfFnParams both;
+            const bool ret_ok = wf_type_is_one(expected_ret, actual_ret) || wf_type_compatible(eng, expected_ret, actual_ret);
+            if ((own_tag && !expected_params.open) || !ret_ok || !wf_fn_params_match_cold(eng, &expected_params, &actual, false, &both))
+            {
+                wf_refuse_again_cold(eng, id, BUSTER_WF_AGAIN_TYPE);
+            }
+        }
+    }
+    return is_math;
+}
+
+// Checks a block-scope `extern` object declaration of ID: if ID is a reserved math builtin and no visible file-scope
+// object is bound, rejects it as a conflicting symbol kind (#6889).
+BUSTER_WF_PRESERVE_COLD
+static void wf_check_block_math_object_cold(WfEngine* eng, uint32_t id, bool local_shadow)
+{
+    if (wf_is_reserved_math_builtin_cold(eng, id) && (local_shadow || !wf_is_known_object(eng, id)))
+    {
+        wf_refuse_again_cold(eng, id, BUSTER_WF_AGAIN_KIND);
+    }
+}

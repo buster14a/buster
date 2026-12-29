@@ -816,7 +816,8 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
         const uint32_t id = kinds[name] == WF_TOK_IDENT ? datas[name] : 0u;
         uint32_t around;
         memcpy(&around, kinds + q, sizeof(around));
-        const bool is_new = id != 0u && eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u;
+        const bool is_new = id != 0u && eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u &&
+                            !(BUSTER_UNLIKELY(eng->ident_has_math_builtin) && wf_is_reserved_math_builtin_cold(eng, id));
         // The attribute is the keyword, which only a definition that has the keyword too can do without.
         const bool made_inline = (effect & WF_AMEMO_INLINE) != 0u;
         uint32_t link = effect & WF_AMEMO_NORETURN;
@@ -976,6 +977,7 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
     const uint8_t* const kinds = tile->kind;
     const uint32_t* const datas = tile->data;
     const uint32_t file_vis = eng->pragma_visibility;
+    const bool has_math_builtin = eng->ident_has_math_builtin;
     uint32_t room = wf_fs_room(eng);
     uint32_t inl_gen = 0u;
     uint32_t next = p;
@@ -1027,13 +1029,15 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
                         const uint32_t tail_len = end - tail;
                         // `noreturn` in a list behind it goes the longer way, too.
                         if (BUSTER_LIKELY((close | tail_len) < 32u && eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u &&
+                                          !(BUSTER_UNLIKELY(has_math_builtin) && wf_is_reserved_math_builtin_cold(eng, id)) &&
                                           (tail_len == 0u || wf_fs_tail_effect(eng, kinds, datas, tail, end, count) == 0u)))
                         {
                             room -= wf_fs_bind_params(eng, f, id, kinds, datas, ps, close, vis, 0u);
                             next = end + 1u;
                         }
                     }
-                    else if (BUSTER_LIKELY(eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u))
+                    else if (BUSTER_LIKELY(eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u &&
+                                           !(BUSTER_UNLIKELY(has_math_builtin) && wf_is_reserved_math_builtin_cold(eng, id))))
                     {
                         wf_fs_bind_new(eng, id, f->bind[0], f->code, 0u);
                         next = end + 1u;

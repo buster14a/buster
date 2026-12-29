@@ -783,3 +783,40 @@ sizes_in_parameter_specifiers|ok||int k; int (*g)(__typeof__(int (*)[k]) a); typ
 undeclared_size_in_parameter_specifiers|use of undeclared identifier 'nope'||int f(__typeof__(int (*)[nope]) a) { return 0; }
 undeclared_size_in_old_style_specifiers|use of undeclared identifier 'nope'||int f(a) __typeof__(int (*)[nope]) a; { return 0; }
 variable_size_in_file_scope_specifiers|a variably modified type at file scope||int k; __typeof__(int (*)[k]) a; int f(void) { return 0; }
+# Conflicting explicit declarations of reserved __builtin_ math names (#6889; Clang-compatible rejection in C17 and GNU17).
+math_builtin_redecl_scalbn|'__builtin_scalbn' is declared again with another type||extern int __builtin_scalbn(int);
+math_builtin_redecl_sqrt|'__builtin_sqrt' is declared again with another type||extern int __builtin_sqrt(int);
+math_builtin_redecl_frexp|'__builtin_frexp' is declared again with another type||extern int __builtin_frexp(int);
+math_builtin_redecl_fabs|'__builtin_fabs' is declared again with another type||extern int __builtin_fabs(int);
+math_builtin_redecl_fabsf|'__builtin_fabsf' is declared again with another type||extern double __builtin_fabsf(double);
+math_builtin_redecl_llround_ret|'__builtin_llround' is declared again with another type||extern long __builtin_llround(double);
+math_builtin_redecl_atomic_ret|'__builtin_sqrt' is declared again with another type||extern _Atomic double __builtin_sqrt(double);
+math_builtin_redecl_pointee_const|'__builtin_frexp' is declared again with another type||extern double __builtin_frexp(double, const int *);
+math_builtin_redecl_atomic_param|'__builtin_scalbn' is declared again with another type||extern double __builtin_scalbn(double, _Atomic int);
+math_builtin_redecl_variadic|'__builtin_sqrt' is declared again with another type||extern double __builtin_sqrt(double, ...);
+math_builtin_redecl_oldstyle_float|'__builtin_sqrtf' is declared again with another type||extern float __builtin_sqrtf();
+math_builtin_redecl_oldstyle_fabsf|'__builtin_fabsf' is declared again with another type||extern float __builtin_fabsf();
+math_builtin_redecl_paren|'__builtin_scalbn' is declared again with another type||extern int (__builtin_scalbn)(int);
+math_builtin_redecl_comma_list|'__builtin_scalbn' is declared again with another type||extern double __builtin_sqrt(double), __builtin_scalbn(int);
+math_builtin_redecl_fn_typedef|'__builtin_scalbn' is declared again with another type||typedef int F(int); extern F __builtin_scalbn;
+math_builtin_redecl_object|'__builtin_scalbn' is declared again as another kind of symbol||extern int __builtin_scalbn;
+math_builtin_redecl_array_object|'__builtin_scalbn' is declared again as another kind of symbol||int __builtin_scalbn[4] = { 1, 2, 3, 4 };
+math_builtin_redecl_extern_def|'__builtin_sqrt' is a reserved math builtin and cannot be defined with external linkage||double __builtin_sqrt(double x) { return x; }
+math_builtin_redecl_extern_inline_def|'__builtin_sqrt' is a reserved math builtin and cannot be defined with external linkage||extern inline double __builtin_sqrt(double x) { return x; }
+math_builtin_redecl_use_then_incompat|'__builtin_scalbn' is declared again with another type||double f(double x, int n) { return __builtin_scalbn(x, n); } extern int __builtin_scalbn(int);
+math_builtin_redecl_ext_then_static|'__builtin_scalbn' is static here and was declared without static before||extern double __builtin_scalbn(double, int); static double __builtin_scalbn(double, int);
+math_builtin_redecl_block_direct|'__builtin_scalbn' is declared again with another type||void f(void) { extern int __builtin_scalbn(int); }
+math_builtin_redecl_block_typedef|'__builtin_scalbn' is declared again with another type||typedef int F(int); void f(void) { extern F __builtin_scalbn; }
+math_builtin_redecl_block_oldstyle_float|'__builtin_sqrtf' is declared again with another type||void f(void) { extern float __builtin_sqrtf(); }
+math_builtin_redecl_block_after_file|'__builtin_scalbn' is declared again with another type||extern double __builtin_scalbn(double, int); void f(void) { extern int __builtin_scalbn(int); }
+math_builtin_redecl_block_after_local|'__builtin_scalbn' is declared again with another type||void f(void) { int __builtin_scalbn = 1; (void)__builtin_scalbn; { extern int __builtin_scalbn(int); } }
+math_builtin_redecl_block_object|'__builtin_scalbn' is declared again as another kind of symbol||void f(void) { extern int __builtin_scalbn; }
+math_builtin_redecl_block_static_mismatch|'__builtin_scalbn' is declared again with another type||static int __builtin_scalbn(int); void f(void) { extern double __builtin_scalbn(double, int); }
+math_builtin_redecl_compat_quals_ok|ok||extern double __builtin_scalbn(const volatile double, const int); extern double __builtin_frexp(register double, int *restrict); double f(double x, int n, int *e) { return __builtin_scalbn(x, n) + __builtin_frexp(x, e); }
+math_builtin_redecl_compat_arrays_ok|ok||extern double __builtin_frexp(double, int []); extern double __builtin_frexp(double, int [const static 1]); extern double __builtin_modf(double, double [restrict 2]); double f(double x, int *e, double *ip) { return __builtin_frexp(x, e) + __builtin_modf(x, ip); }
+math_builtin_redecl_compat_forms_ok|ok||typedef double D; enum E { E_NEG = -1, E_POS = 1 }; typedef double F(D, enum E); extern F __builtin_scalbn; extern double (__builtin_sqrt)(D); extern double h(double), __builtin_ldexp(double, int); double f(double x, int n) { return __builtin_scalbn(x, n) + __builtin_sqrt(x) + __builtin_ldexp(x, n); }
+math_builtin_redecl_compat_oldstyle_ok|ok||extern double __builtin_sqrt(); extern double __builtin_scalbn(); extern double __builtin_frexp(); extern long double __builtin_sqrtl(); extern double __builtin_fabs(); double f(double x, int n, int *e) { return __builtin_sqrt(x) + __builtin_scalbn(x, n) + __builtin_frexp(x, e) + __builtin_fabs(x) + (double)__builtin_sqrtl(x); }
+math_builtin_redecl_compat_block_inline_ok|ok||extern double __builtin_fabs(double); extern float __builtin_fabsf(float); double f(double x, int n) { extern double __builtin_scalbn(double, int); extern double __builtin_sqrt(); return __builtin_scalbn(x, n) + __builtin_sqrt(x) + __builtin_fabs(x) + (double)__builtin_fabsf((float)x); }
+math_builtin_redecl_compat_local_shadow_ok|ok||double f(double x) { int __builtin_scalbn = 1; (void)__builtin_scalbn; { extern double __builtin_scalbn(double, int); return __builtin_scalbn(x, 2); } }
+math_builtin_redecl_static_nolink_ok|ok||static int __builtin_scalbn(int x) { return x + 1; } static inline double __builtin_sqrt(double x) { return x + 2.0; } typedef int __builtin_frexp; enum { __builtin_ldexp = 3 }; struct S { int __builtin_fabs; }; int f(int x) { extern int __builtin_scalbn(int); __builtin_frexp v = __builtin_scalbn(x) + __builtin_ldexp; struct S s = { v }; return s.__builtin_fabs + (int)__builtin_sqrt((double)x); }
+math_builtin_redecl_ordinary_unprefixed_ok|ok||extern int scalbn(int); extern int sqrt(int); extern int frexp(int); int f(int x) { return scalbn(x) + sqrt(x) + frexp(x); }

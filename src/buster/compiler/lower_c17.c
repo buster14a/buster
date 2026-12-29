@@ -8554,7 +8554,8 @@ static WfVal wf_emit_call_full_cold(
     const uint8_t arg_bd = bdepths[lparen_pos];
     uint32_t astart = lparen_pos + 1u;
     WfBind fb = !is_indirect ? eng->binds[fn_id] : 0u;
-    if (BUSTER_UNLIKELY(!is_indirect && fn_id != 0u && wf_bind_sym_kind(fb) == WF_SYM_NONE))
+    if (BUSTER_UNLIKELY(!is_indirect && fn_id != 0u &&
+                        (wf_bind_sym_kind(fb) == WF_SYM_NONE || wf_is_bound_math_inline_builtin(eng, fn_id, fb))))
     {
         const WfNamedBuiltinRow* const row = wf_named_builtin_find_cold(eng, fn_id);
         done = row != NULL && wf_eval_named_builtin_cold(eng, row, lparen_pos, rparen_pos, dst_reg, outer_live, &result);

@@ -1958,7 +1958,8 @@ static const WfCeBuiltinRow* wf_ce_builtin_at_cold(const WfEngine* eng, uint32_t
     {
         row = wf_ce_keyword_builtin(k);
     }
-    else if (k == WF_TOK_IDENT && id != 0u && id <= eng->ident_count && (eng->binds[id] == 0u || wf_library_builtin_of(eng, id) != NULL))
+    else if (k == WF_TOK_IDENT && id != 0u && id <= eng->ident_count &&
+             (eng->binds[id] == 0u || wf_library_builtin_of(eng, id) != NULL || wf_is_bound_math_inline_builtin(eng, id, eng->binds[id])))
     {
         const uint32_t len = eng->ident_str_len[id];
         const char* const name = (const char*)wf_ident_ptr(eng, id);
@@ -3359,7 +3360,10 @@ static WfConst wf_const_read_long_cold(WfEngine* eng, uint32_t p, uint32_t limit
         memcpy(text, eng->fail_text, sizeof(text)); // the first one's, which the other reader's can take the place of
         const uint32_t name = !wf_const_known(&c) && c.reason == WF_REASON_NAME ? c.name : 0u;
         // It takes the builtins that only the other reader knows for names.
-        const bool builtin = name != 0u && (eng->binds[name] == 0u ? wf_named_builtin_find_cold(eng, name) != NULL : wf_library_builtin_of(eng, name) != NULL);
+        const bool builtin = name != 0u &&
+                             (eng->binds[name] == 0u ? wf_named_builtin_find_cold(eng, name) != NULL
+                                                     : (wf_library_builtin_of(eng, name) != NULL ||
+                                                        wf_is_bound_math_inline_builtin(eng, name, eng->binds[name])));
         const bool named = name != 0u && !builtin;
         wf_failure_take_back(eng, was);
         wf_names_take_back(eng, names);

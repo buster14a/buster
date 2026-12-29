@@ -813,6 +813,7 @@ static void wf_restore_baked_scalars(WfEngine* eng)
     eng->base_file_ident_id = BUSTER_WF_BAKED_BASE_FILE_ID;
     eng->has_macros = true;
     eng->has_defines = true;
+    eng->ident_has_math_builtin = false;
     eng->struct_count = 1u;
     eng->arr_count = 1u;
     eng->pp_base_seeded = true;
@@ -1865,6 +1866,7 @@ static void wf_predef_snap_capture_cold(WfEngine* eng, uint64_t cfg_hash)
                 snap->base_file_ident_id = eng->base_file_ident_id;
                 snap->has_macros = eng->has_macros;
                 snap->has_defines = eng->has_defines;
+                snap->ident_has_math_builtin = eng->ident_has_math_builtin;
 
                 memset(snap->id_ht, 0, sizeof(snap->id_ht));
                 for (uint32_t id = 1u; id <= eng->ident_count; id += 1u)
@@ -2670,6 +2672,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         if (!persist_idents)
         {
             eng->main_ident_id = snap->main_ident_id;
+            eng->ident_has_math_builtin = snap->ident_has_math_builtin;
         }
         eng->va_list_type = snap->va_list_type;
         eng->va_args_ident_id = snap->va_args_ident_id;
@@ -2714,6 +2717,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->str_pool[0] = 0;
         eng->str_pool_used = 1u;
         eng->main_ident_id = 0u;
+        eng->ident_has_math_builtin = false;
         eng->pp_tok_used = 0u;
         eng->pp_param_used = 0u;
         eng->pp_macro_gen = 1u;
@@ -4164,6 +4168,7 @@ struct WfPipeSlot
     bool has_amp;
     bool failed;
     bool last;
+    bool ident_has_math_builtin;
     const char* fail_reason;
 };
 
@@ -4530,6 +4535,7 @@ static void* wf_pipe_fe_thread(void* arg)
         s->f64_count = fe->f64_count;
         s->main_ident_id = fe->main_ident_id;
         s->ident_count = fe->ident_count;
+        s->ident_has_math_builtin = fe->ident_has_math_builtin;
         s->failed = fe->failed;
         s->fail_reason = fe->fail_reason;
         s->last = is_last;
@@ -4567,6 +4573,7 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->ident_count = fe->ident_count;
     eng->str_pool_used = fe->str_pool_used;
     eng->main_ident_id = fe->main_ident_id;
+    eng->ident_has_math_builtin = eng->ident_has_math_builtin || fe->ident_has_math_builtin;
     eng->macro_count = fe->macro_count;
     eng->has_macros = fe->has_macros;
     eng->has_defines = fe->has_defines;
@@ -4695,6 +4702,7 @@ static bool wf_compile_memory_pipe_cold(
                     eng->f64_count = s->f64_count;
                     eng->main_ident_id = s->main_ident_id;
                     eng->ident_count = s->ident_count;
+                    eng->ident_has_math_builtin = eng->ident_has_math_builtin || s->ident_has_math_builtin;
                     if (s->failed)
                     {
                         eng->failed = true;
@@ -4792,6 +4800,7 @@ static bool wf_compile_memory_pipe_cold(
                     eng->f64_count = s->f64_count;
                     eng->main_ident_id = s->main_ident_id;
                     eng->ident_count = s->ident_count;
+                    eng->ident_has_math_builtin = eng->ident_has_math_builtin || s->ident_has_math_builtin;
                     if (s->failed)
                     {
                         eng->failed = true;
@@ -6291,6 +6300,7 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->inl_has_c99 = eng->inl_has_c99;
     out->fn_defined_again = eng->fn_defined_again;
     out->has_half_float_typedef = eng->has_half_float_typedef;
+    out->ident_has_math_builtin = eng->ident_has_math_builtin;
     const uint32_t hcc = eng->hdr_cache_count;
     const WfHdrCacheEntry* const hc = eng->hdr_cache;
     for (uint32_t ci = 0u; ci < hcc; ci += 1u)
@@ -6385,6 +6395,7 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     eng->inl_has_c99 = sc->inl_has_c99;
     eng->fn_defined_again = sc->fn_defined_again;
     eng->has_half_float_typedef = sc->has_half_float_typedef;
+    eng->ident_has_math_builtin = eng->ident_has_math_builtin || sc->ident_has_math_builtin;
     eng->in_tile_lazy = false;
     eng->has_in_tile_lazy = false;
     eng->multi_tile = false;
