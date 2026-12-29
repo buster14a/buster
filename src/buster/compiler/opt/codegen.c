@@ -690,7 +690,7 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
         const WfObjReloc r_out = wf_opt_codegen_reloc(cg, eng, &relocs[i], consts);
         if (eng->reloc_count >= eng->reloc_cap)
         {
-            (void)wf_grow_relocs_cold(eng);
+            (void)wf_grow_cold(eng, WF_TABLE_RELOC, eng->reloc_count + 1u);
         }
         if (eng->reloc_count >= eng->reloc_cap)
         {
@@ -722,7 +722,7 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
         eng->decl_is_weak = false;
         // The labels it was given are -O0's; the function's place is known here.
         eng->fn_fixup_count -= 1u;
-        WfObjSym* const s = &eng->syms[eng->fn_fixups[eng->fn_fixup_count].sym_idx];
+        WfObjSym* const s = &eng->syms[wf_fn_fixup(eng, eng->fn_fixup_count)->sym_idx];
         s->value = start;
         s->size = bytes;
         if (BUSTER_UNLIKELY(emit->no_end_ret || emit->eh_event_count != 0u))

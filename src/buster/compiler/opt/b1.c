@@ -1743,7 +1743,7 @@ static void wf_b1_asm_weak_refresh_cold(WfB1ModuleCtx* mc)
     }
     for (uint32_t i = 0u; i < eng->link_log_count && mc->asm_weak_count <= 64u; i += 1u)
     {
-        const uint32_t entry = eng->types->link_log[i];
+        const uint32_t entry = eng->link_log[i];
         if ((entry & BUSTER_WF_LINK_LOG_WEAK) != 0u)
         {
             const uint32_t wid = entry & BUSTER_WF_LINK_LOG_ID_MASK;
@@ -1808,7 +1808,7 @@ static bool wf_b1_asm_ident_may_be_weak_cold(WfB1ModuleCtx* mc, uint32_t ident_i
             }
             for (uint32_t i = 0u; i < eng->link_log_count && !weak; i += 1u)
             {
-                const uint32_t entry = eng->types->link_log[i];
+                const uint32_t entry = eng->link_log[i];
                 if ((entry & BUSTER_WF_LINK_LOG_WEAK) != 0u)
                 {
                     uint32_t wlen = 0u;
@@ -6935,7 +6935,7 @@ static WfB1Val wf_b1_emit_member_slow_cold(WfB1FnCtx* fc, WfB1Val base, bool is_
     {
         const uint32_t fkey = ((sid & 0x1fffu) << 19) | (field_id & 0x7ffffu);
         const WfMemberCache* const mc1 =
-            fc->eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
+            fc->eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> fc->eng->member_l1_shift);
         const uint8_t marks = fc->mc->struct_has_opt_meta != NULL && sid < fc->mc->struct_meta_cap ? fc->mc->struct_has_opt_meta[sid] : 0u;
         const bool late = (marks & WF_B1_STRUCT_LATE) != 0u && wf_opt_struct_is_late(fc->eng, sid);
         const WfVal mf = BUSTER_UNLIKELY(late)                    ? wf_member_of_late_cold(fc->eng, fkey)
@@ -7037,7 +7037,7 @@ static WfB1Val wf_b1_emit_member(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uin
     {
         const uint32_t fkey = ((sid & 0x1fffu) << 19) | (field_id & 0x7ffffu);
         const WfMemberCache* const mc1 =
-            eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
+            eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> eng->member_l1_shift);
         const WfB1ModuleCtx* const mc = fc->mc;
         const WfOptCtx* const opt = fc->opt;
         const uint8_t marks = BUSTER_LIKELY(sid < mc->struct_meta_cap) ? mc->struct_has_opt_meta[sid] : 0u;

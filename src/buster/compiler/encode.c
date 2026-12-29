@@ -331,12 +331,61 @@ static bool wf_elf_map_ensure_cold(WfEngine* eng, uint32_t need_bytes, uint32_t 
     return ok;
 }
 
+// Where a unit's object starts: that of one that is compiled alone in the memory that it has anyway.
+static void wf_elf_start(WfEngine* eng)
+{
+    const bool window = eng->elf_window_cap != 0u;
+    eng->elf_out = window ? eng->elf_window : eng->elf_slab_out;
+    eng->elf_out_cap = window ? eng->elf_window_cap : BUSTER_WF_ELF_OUT_BYTES;
+    eng->text = eng->elf_out + 64u;
+    eng->text_cap = window ? eng->elf_window_cap - 64u : BUSTER_WF_TEXT_MOST;
+}
+
+static inline bool wf_elf_is_small(const WfEngine* eng)
+{
+    return eng->elf_out_cap < BUSTER_WF_ELF_OUT_BYTES;
+}
+
+// Gives the object NEED bytes: the tile's place, if the unit is LOWERED and that is enough, or half as much again, or, for a large one,
+// all that there are.
+BUSTER_WF_PRESERVE_COLD
+static void wf_elf_grow_cold(WfEngine* eng, uint64_t need, bool lowered)
+{
+    uint64_t most = 0u;
+    uint8_t* some = lowered ? wf_tile_dead_block(eng, &most) : NULL;
+    if (most < need)
+    {
+        most = need + need / 2u;
+        some = most <= BUSTER_WF_ELF_SOME_BYTES ? (uint8_t*)wf_grow_alloc_cold(eng, most) : NULL;
+    }
+    uint8_t* const to = some != NULL ? some : eng->elf_slab_out;
+    memcpy(to, eng->elf_out, 64u + (size_t)eng->text_used);
+    if (!lowered && some != NULL)
+    {
+        // Another look at the text starts there, and takes no more memory.
+        eng->elf_window = some;
+        eng->elf_window_cap = (uint32_t)most;
+    }
+    eng->elf_out = to;
+    eng->elf_out_cap = some != NULL ? (uint32_t)most : BUSTER_WF_ELF_OUT_BYTES;
+    eng->text = eng->elf_out + 64u;
+    eng->text_cap = some != NULL ? eng->elf_out_cap - 64u : BUSTER_WF_TEXT_MOST;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static bool wf_elf_map_grow_text_cold(WfEngine* eng, uint64_t need_text)
 {
     bool ok = false;
-    const uint64_t max_text = UINT64_C(24) << 20;
-    if (eng->elf_map != NULL && need_text <= max_text)
+    const uint64_t max_text = BUSTER_WF_TEXT_MOST;
+    if (wf_elf_is_small(eng))
+    {
+        ok = need_text <= max_text;
+        if (ok)
+        {
+            wf_elf_grow_cold(eng, need_text + 64u, false);
+        }
+    }
+    else if (eng->elf_map != NULL && need_text <= max_text)
     {
         const uint32_t need_file = (uint32_t)(need_text + 64u);
         if (wf_elf_map_ensure_cold(eng, need_file, BUSTER_WF_MMAP_POP_CHUNK))
@@ -383,9 +432,7 @@ static void wf_elf_map_abort_cold(WfEngine* eng, bool unlink_file)
     eng->elf_map_oversized = false;
     if (eng->elf_slab_out != NULL)
     {
-        eng->elf_out = eng->elf_slab_out;
-        eng->text = eng->elf_slab_out + 64u;
-        eng->text_cap = 24u << 20;
+        wf_elf_start(eng);
     }
 }
 
@@ -526,6 +573,22 @@ static bool wf_elf_map_begin_cold(
     return ok;
 }
 
+// Room for NEED labels.
+static inline __attribute__((always_inline)) bool wf_grow_label_off_cold(WfEngine* eng, uint32_t need)
+{
+#if BUSTER_WF_CHECK_LABELS
+    const uint32_t old_cap = eng->label_off_cap;
+#endif
+    const bool ok = wf_grow_cold(eng, WF_TABLE_LABEL_OFF, need);
+#if BUSTER_WF_CHECK_LABELS
+    if (ok)
+    {
+        memset(eng->label_off + old_cap, 0xff, (size_t)(eng->label_off_cap + 1u - old_cap) * sizeof(uint32_t));
+    }
+#endif
+    return ok;
+}
+
 // 16-wide branch-free AVX-512 x86-64 encoder draining AoS 8B mops[] straight into eng->text via 2x VPCOMPRESSB + 2 ZMM stores!
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_encode_flush_sib_cold(
@@ -584,7 +647,7 @@ static uint32_t wf_encode_flush_sib_cold(
             if ((fl & BUSTER_WF_MOP_FLAG_LABEL) != 0u)
             {
                 if (BUSTER_UNLIKELY(imm >= eng->label_off_cap &&
-                                    (imm >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_label_off_cold(eng))))
+                                    (imm >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_label_off_cold(eng, BUSTER_WF_LABEL_OFF_CAP))))
                 {
                     wf_fail_cold(eng, "label capacity exceeded");
                 }
@@ -716,7 +779,7 @@ static void wf_append_tls_relocs_cold(WfEngine* eng)
         bool cap_ok = true;
         while (cap_ok && eng->reloc_count + n > eng->reloc_cap)
         {
-            cap_ok = wf_grow_relocs_cold(eng);
+            cap_ok = wf_grow_cold(eng, WF_TABLE_RELOC, eng->reloc_count + 1u);
         }
         if (cap_ok)
         {
@@ -781,6 +844,33 @@ static void wf_mark_null_tests(WfEngine* eng)
     }
 }
 
+// How far the encoder can go on from micro-op AT of COUNT, each of which may take nine bytes, with TEXT_POS bytes written: to STOP. Most take
+// half of that, so a small object first gets as many as surely fit where it is, and then has room again for others. Otherwise it gets a
+// larger place, TEXT. False at the end, or if there is no more room.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_encode_go_on_cold(WfEngine* eng, uint32_t at, uint32_t count, uint32_t text_pos, uint32_t* stop, uint8_t** text)
+{
+    bool ok = at < count;
+    if (ok)
+    {
+        const uint32_t left = count - at;
+        const uint32_t room = eng->text_cap > text_pos + 64u ? ((eng->text_cap - text_pos - 64u) / 9u) & ~15u : 0u;
+        const bool part = wf_elf_is_small(eng) && room >= 256u;
+        if (room < left && !part)
+        {
+            eng->text_used = text_pos;
+            ok = wf_elf_map_grow_text_cold(eng, (uint64_t)text_pos + (uint64_t)left * 9u + 64u);
+            if (!ok)
+            {
+                wf_fail_cold(eng, "text section overflow");
+            }
+        }
+        *stop = room < left && part ? at + room : count;
+        *text = eng->text;
+    }
+    return ok;
+}
+
 BUSTER_WF_HOT_ENC
 static void wf_encode_flush(WfEngine* eng)
 {
@@ -833,7 +923,6 @@ static void wf_encode_flush(WfEngine* eng)
         const __m128i lut_lmask = _mm_load_si128((const __m128i*)wf_enc_len_mask16);
         const __m512i v_rex_base = _mm512_set1_epi32(0x40);
 
-        uint8_t* const text_base = eng->text;
         uint32_t text_pos = eng->text_used;
         WfBranchPatch* patches = eng->patches;
         WfObjReloc* relocs = eng->relocs;
@@ -842,7 +931,7 @@ static void wf_encode_flush(WfEngine* eng)
         uint32_t pc = eng->patch_count;
         uint32_t rc = eng->reloc_count;
         if (BUSTER_UNLIKELY(eng->label_count > eng->label_off_cap &&
-                            (eng->label_off_cap >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_label_off_cold(eng))))
+                            (eng->label_off_cap >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_label_off_cold(eng, eng->label_count))))
         {
             wf_fail_cold(eng, "label capacity exceeded");
             eng->mop_count = 0u;
@@ -850,21 +939,14 @@ static void wf_encode_flush(WfEngine* eng)
             done = true;
         }
 
-        if (!done && BUSTER_UNLIKELY((uint64_t)text_pos + (uint64_t)padded * 9u + 64u > (uint64_t)eng->text_cap))
-        {
-            if (!wf_elf_map_grow_text_cold(eng, (uint64_t)text_pos + (uint64_t)padded * 9u + 64u))
-            {
-                wf_fail_cold(eng, "text section overflow");
-                eng->mop_count = 0u;
-                wf_perf_pop(eng, prev_stg);
-                done = true;
-            }
-        }
         if (!done)
         {
+            uint8_t* text_base = eng->text;
+            // Where the loop stops first: nowhere, or at once, to find out how far there is room.
+            uint32_t stop = (uint64_t)text_pos + (uint64_t)padded * 9u + 64u <= (uint64_t)eng->text_cap ? padded : 0u;
             uint32_t* const restrict label_off = eng->label_off;
             const __m512i v_dummy_lbl = _mm512_set1_epi32((int)eng->label_off_cap);
-            for (uint32_t b = 0u; b < padded; b += 16u)
+            for (uint32_t b = 0u; b < stop || wf_encode_go_on_cold(eng, b, padded, text_pos, &stop, &text_base); b += 16u)
             {
                 const __m512i m0 = _mm512_load_si512((const void*)(eng->mops + b));
                 const __m512i m1 = _mm512_load_si512((const void*)(eng->mops + b + 8u));
@@ -1122,7 +1204,7 @@ static void wf_encode_flush(WfEngine* eng)
                 if (BUSTER_UNLIKELY(pc >= patch_cap))
                 {
                     eng->patch_count = pc;
-                    if (wf_grow_patches_cold(eng))
+                    if (wf_grow_cold(eng, WF_TABLE_PATCH, eng->patch_count + 1u))
                     {
                         patches = eng->patches;
                         patch_cap = eng->patch_cap;
@@ -1170,7 +1252,7 @@ static void wf_encode_flush(WfEngine* eng)
                     if (BUSTER_UNLIKELY(rc >= reloc_cap))
                     {
                         eng->reloc_count = rc;
-                        if (wf_grow_relocs_cold(eng))
+                        if (wf_grow_cold(eng, WF_TABLE_RELOC, eng->reloc_count + 1u))
                         {
                             relocs = eng->relocs;
                             reloc_cap = eng->reloc_cap;
@@ -1330,7 +1412,7 @@ static void wf_emit_raw_reloc_cold(WfEngine* eng, const uint8_t* bytes, uint32_t
         {
             wf_encode_flush(eng);
         }
-        if (BUSTER_UNLIKELY(eng->label_off_cap < BUSTER_WF_LABEL_OFF_CAP && !wf_grow_label_off_cold(eng)))
+        if (BUSTER_UNLIKELY(eng->label_off_cap < BUSTER_WF_LABEL_OFF_CAP && !wf_grow_label_off_cold(eng, BUSTER_WF_LABEL_OFF_CAP)))
         {
             wf_fail_cold(eng, "label capacity exceeded");
         }
@@ -1385,7 +1467,7 @@ static void wf_emit_raw_reloc_cold(WfEngine* eng, const uint8_t* bytes, uint32_t
         }
         if (BUSTER_UNLIKELY(eng->reloc_count >= eng->reloc_cap))
         {
-            (void)wf_grow_relocs_cold(eng);
+            (void)wf_grow_cold(eng, WF_TABLE_RELOC, eng->reloc_count + 1u);
         }
         if (BUSTER_LIKELY((uint64_t)eng->text_used + (uint64_t)n + 64u <= (uint64_t)eng->text_cap && eng->reloc_count < eng->reloc_cap))
         {
@@ -1420,11 +1502,12 @@ static void wf_check_label_fail_cold(WfEngine* eng, uint32_t off)
     uint32_t fst = 0u;
     for (uint32_t k = 0u; k < eng->fn_fixup_count; k += 1u)
     {
-        const uint32_t st = labels[eng->fn_fixups[k].start_lbl];
-        const uint32_t en = labels[eng->fn_fixups[k].end_lbl];
+        const WfFnSymFixup* const f = wf_fn_fixup(eng, k);
+        const uint32_t st = labels[f->start_lbl];
+        const uint32_t en = labels[f->end_lbl];
         if (st != UINT32_MAX && en != UINT32_MAX && off >= st && off < en)
         {
-            const uint32_t noff = eng->syms[eng->fn_fixups[k].sym_idx].name_off;
+            const uint32_t noff = eng->syms[f->sym_idx].name_off;
             if ((noff & BUSTER_WF_IDENT_SRC_BIT) != 0u)
             {
                 const uint32_t fid = noff & ~BUSTER_WF_IDENT_SRC_BIT;
@@ -1618,7 +1701,7 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
     wf_encode_flush(eng);
     if (BUSTER_UNLIKELY(eng->label_count > BUSTER_WF_MAX_LABELS ||
                         (eng->label_count > eng->label_off_cap &&
-                         (eng->label_off_cap >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_label_off_cold(eng)))))
+                         (eng->label_off_cap >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_label_off_cold(eng, eng->label_count)))))
     {
         wf_fail_cold(eng, "label capacity exceeded");
     }
@@ -1667,7 +1750,7 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
             const uint32_t nf = eng->fn_fixup_count;
             for (uint32_t i = 0u; i < nf; i += 1u)
             {
-                const WfFnSymFixup f = eng->fn_fixups[i];
+                const WfFnSymFixup f = *wf_fn_fixup(eng, i);
                 const uint32_t st = labels[f.start_lbl];
                 const uint32_t en = labels[f.end_lbl];
                 eng->syms[f.sym_idx].value = st;
@@ -1752,7 +1835,7 @@ static inline __attribute__((always_inline)) uint32_t wf_add_sym_id(WfEngine* en
     uint32_t idx = 0u;
     if (BUSTER_UNLIKELY(eng->sym_count >= eng->sym_cap))
     {
-        (void)wf_grow_syms_cold(eng);
+        (void)wf_grow_cold(eng, WF_TABLE_SYM, eng->sym_count + 1u);
     }
     if (BUSTER_LIKELY(eng->sym_count < eng->sym_cap))
     {
@@ -1927,7 +2010,7 @@ static uint32_t wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_
     {
         if (BUSTER_UNLIKELY(eng->data_reloc_count >= eng->data_reloc_cap))
         {
-            (void)wf_grow_data_relocs_cold(eng);
+            (void)wf_grow_cold(eng, WF_TABLE_DATA_RELOC, eng->data_reloc_count + 1u);
         }
         if (BUSTER_LIKELY(eng->data_reloc_count < eng->data_reloc_cap))
         {
@@ -2401,7 +2484,7 @@ static void wf_bind_weak_labels(WfEngine* eng)
     }
     for (uint32_t i = 0u; i < eng->link_log_count; i += 1u)
     {
-        const uint32_t entry = eng->types->link_log[i];
+        const uint32_t entry = eng->link_log[i];
         if ((entry & BUSTER_WF_LINK_LOG_WEAK) != 0u)
         {
             wf_bind_weak_label(eng, entry & BUSTER_WF_LINK_LOG_ID_MASK);
@@ -4802,6 +4885,27 @@ static void wf_join_asm_symbols_cold(WfEngine* eng)
     }
 }
 
+// How long .strtab can get, for an object that has little room.
+static uint64_t wf_symbol_names_bytes(const WfEngine* eng)
+{
+    uint64_t bytes = 0u;
+    for (uint32_t i = 1u; i < eng->sym_count; i += 1u)
+    {
+        const uint32_t name = eng->syms[i].name_off;
+        const bool ident = (name & BUSTER_WF_IDENT_SRC_BIT) != 0u;
+        bytes += 1u + (ident ? eng->ident_str_len[name & ~BUSTER_WF_IDENT_SRC_BIT] : strlen((const char*)eng->str_pool + name));
+    }
+    return bytes;
+}
+
+// What wf_build_elf needs for few objects: the symbols that the object doesn't have, and the sections that attributes add.
+typedef struct WfElfScratch WfElfScratch;
+struct WfElfScratch
+{
+    uint64_t left_out[BUSTER_WF_MAX_SYMS / 64u];
+    WfExtraLayout extra;
+};
+
 // Out of line, as it was before wf_apply_pragma_weak_cold's test made it small enough to inline into its callers.
 static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
 {
@@ -4811,11 +4915,12 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         wf_apply_pragma_weak_cold(eng);
     }
     // Sections that attributes add (#5572): laid out first, so that aliases of a placed object take its new place.
+    // These have the place of the micro-ops, which are all encoded by now. On the stack they reached a page that nothing else does.
+    WfElfScratch* const scratch = (WfElfScratch*)eng->elf_scratch;
     WfExtraLayout* xl = NULL;
-    WfExtraLayout xl_store;
     if (BUSTER_UNLIKELY((eng->sec_obj_count | eng->init_fn_count) != 0u) && !eng->failed)
     {
-        xl = wf_extra_layout_cold(eng, &xl_store) ? &xl_store : NULL;
+        xl = wf_extra_layout_cold(eng, &scratch->extra) ? &scratch->extra : NULL;
     }
     bool ok = !eng->failed;
     if (ok)
@@ -4918,7 +5023,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         {
             wf_append_tls_relocs_cold(eng);
         }
-        uint64_t left_out[BUSTER_WF_MAX_SYMS / 64u]; // the symbols that the object doesn't have, if there are any
+        uint64_t* const left_out = scratch->left_out;
         const uint32_t left_out_count = wf_find_unnamed_symbols(eng, left_out);
         if (BUSTER_UNLIKELY(eng->sym_alias_count != 0u))
         {
@@ -4994,6 +5099,14 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         const uint32_t comment_size = (uint32_t)sizeof(comment);
         const uint32_t tail_reserve = shstrtab_size + comment_size + 8u + sh_count * (uint32_t)sizeof(Elf64_Shdr);
 
+        if (wf_elf_is_small(eng))
+        {
+            const uint64_t need = (uint64_t)strtab_off + 1u + tail_reserve + wf_symbol_names_bytes(eng);
+            if (need > eng->elf_out_cap)
+            {
+                wf_elf_grow_cold(eng, need, true);
+            }
+        }
         ok = ok && strtab_off + 1u + tail_reserve <= eng->elf_out_cap;
         const bool mapped = eng->elf_map != NULL;
         const bool direct_rodata = wf_elf_section_direct(eng, mapped, eng->rodata_used);

@@ -4411,6 +4411,13 @@ static uint32_t wf_vla_total_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem
     return result;
 }
 
+// Whether arr_info has room for one more type of an array or a function. Its number has 11 bits.
+static inline bool wf_array_has_room(WfEngine* eng)
+{
+    return BUSTER_LIKELY(eng->arr_count + 1u < 2047u) &&
+           (BUSTER_LIKELY(eng->arr_count + 1u < eng->arr_cap) || wf_grow_cold(eng, WF_TABLE_ARRAY, eng->arr_count + 2u));
+}
+
 // The word of an array of elem_count elements of elem_sz bytes, `[0]` if NONE says so. An array of variable size has its count
 // from wf_vla_total_cold: no code is made here.
 BUSTER_WF_PRESERVE_COLD
@@ -4441,7 +4448,7 @@ static uint32_t wf_array_word_cold(WfEngine* eng, uint32_t elem_ty, uint32_t ele
     }
     if (aid == 0u)
     {
-        if (BUSTER_LIKELY(eng->arr_count + 1u < 2047u))
+        if (BUSTER_LIKELY(wf_array_has_room(eng)))
         {
             aid = ++eng->arr_count;
             eng->arr_info[aid] = (WfArrayInfo){
@@ -4706,7 +4713,7 @@ static uint32_t wf_register_fn_sig_cold(WfEngine* eng, const uint32_t* param_typ
         {
             if (BUSTER_UNLIKELY(eng->fn_sig_count + 1u >= eng->fn_sig_cap))
             {
-                (void)wf_grow_fn_sigs_cold(eng);
+                (void)wf_grow_cold(eng, WF_TABLE_FN_SIG, eng->fn_sig_count + 1u);
             }
             if (BUSTER_UNLIKELY(eng->fn_sig_count + 1u >= eng->fn_sig_cap))
             {
@@ -4843,7 +4850,7 @@ static uint32_t wf_ty_fnptr_from_params_cold(
             }
             slot = (slot + 1u) & 4095u;
         }
-        if (!done && BUSTER_UNLIKELY(eng->arr_count + 1u >= 2047u))
+        if (!done && BUSTER_UNLIKELY(!wf_array_has_room(eng)))
         {
             wf_fail_cold(eng, "function type table capacity exceeded");
             done = true;
@@ -4855,7 +4862,7 @@ static uint32_t wf_ty_fnptr_from_params_cold(
             {
                 if (BUSTER_UNLIKELY(eng->fn_sig_count + 1u >= eng->fn_sig_cap))
                 {
-                    (void)wf_grow_fn_sigs_cold(eng);
+                    (void)wf_grow_cold(eng, WF_TABLE_FN_SIG, eng->fn_sig_count + 1u);
                 }
                 if (BUSTER_UNLIKELY(eng->fn_sig_count + 1u >= eng->fn_sig_cap))
                 {
@@ -4950,7 +4957,7 @@ static uint32_t wf_ty_fnptr_sig_cold(WfEngine* eng, uint32_t ret_ty, uint32_t si
             }
             slot = (slot + 1u) & 4095u;
         }
-        if (!done && BUSTER_UNLIKELY(eng->arr_count + 1u >= 2047u))
+        if (!done && BUSTER_UNLIKELY(!wf_array_has_room(eng)))
         {
             wf_fail_cold(eng, "function type table capacity exceeded");
             done = true;

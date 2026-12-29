@@ -3906,15 +3906,16 @@ static bool b1_run_scan_effects(void)
 
 static bool b1_run_scope_addr_scan(void)
 {
-    const size_t tile_sz = (sizeof(WfTile) + 63u) & ~(size_t)63u;
+    const size_t tile_sz = (sizeof(WfTileMemory) + 63u) & ~(size_t)63u;
     const size_t eng_sz = (sizeof(WfEngine) + 63u) & ~(size_t)63u;
-    WfTile* const tile = (WfTile*)aligned_alloc(64u, tile_sz);
-    bool ok = tile != NULL;
+    WfTileMemory* const memory = (WfTileMemory*)aligned_alloc(64u, tile_sz);
+    bool ok = memory != NULL;
     if (ok)
     {
-        memset(tile, 0, sizeof(WfTile));
+        memset(memory, 0, sizeof(WfTileMemory));
+        WfTile* const tile = wf_tile_of(memory);
         tile->kind = tile->kind_buf0;
-        tile->data = tile->own_data;
+        tile->data = tile->base_data;
         tile->brace_depth = tile->tok_len_buf0;
         WfEngine* const eng = (WfEngine*)aligned_alloc(64u, eng_sz);
         ok = eng != NULL;
@@ -4023,7 +4024,7 @@ static bool b1_run_scope_addr_scan(void)
             }
             free(eng);
         }
-        free(tile);
+        free(memory);
     }
     return ok;
 }
