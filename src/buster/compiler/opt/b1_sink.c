@@ -508,7 +508,26 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
         }
         else if (!vectors && params[k] >= WF_BT_BOOL && params[k] <= WF_BT_POINTER)
         {
-            words[k] = wf_b1_materialize_as(fc, args[k], wf_builtin_type_cold(eng, params[k]).word);
+            if (which == WF_BUILTIN_BSWAP128)
+            {
+                if (!eng->failed)
+                {
+                    const uint32_t chk_ty = wf_b1_v_kind(args[k]) == WF_B1_V_FN_SYM ? wf_b1_fn_ptr_type(fc, args[k]) : arg_ty;
+                    const uint32_t cls = wf_operand_class_cold(eng, chk_ty);
+                    if (cls == WF_OPERAND_VECTOR || cls == WF_OPERAND_POINTER)
+                    {
+                        wf_b1_invalid(eng, cls == WF_OPERAND_VECTOR ? BUSTER_WF_VEC_CAST_ERROR : "__builtin_bswap128 requires an arithmetic argument");
+                    }
+                    else
+                    {
+                        words[k] = wf_b1_materialize_as(fc, args[k], wf_builtin_type_cold(eng, params[k]).word);
+                    }
+                }
+            }
+            else
+            {
+                words[k] = wf_b1_materialize_as(fc, args[k], wf_builtin_type_cold(eng, params[k]).word);
+            }
         }
     }
     const bool is64 = params[0] == WF_BT_ULONG || params[0] == WF_BT_ULLONG;
@@ -563,6 +582,7 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
                 *out = wf_b1_make_rval(wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, wide ? WF_IR_TY_F64 : WF_IR_TY_F32, v), rty, 0u);
             }
             break;
+            case WF_BUILTIN_BSWAP128: *out = wf_b1_emit_bswap128(fc, words[0], rty); break;
             case WF_BUILTIN_ALLOCA:
             {
                 const uint32_t none = BUSTER_WF_IR_VAL_NONE;

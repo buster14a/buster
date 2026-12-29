@@ -1902,6 +1902,7 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "fabs", WF_CE_BUILTIN_FABS, WF_BT_DOUBLE, WF_BT_DOUBLE, 1u },
     { "fabsf", WF_CE_BUILTIN_FABS, WF_BT_FLOAT, WF_BT_FLOAT, 1u },
     { "fabsl", WF_CE_BUILTIN_FABS, WF_BT_NONE, WF_BT_NONE, 1u },
+    { "bswap128", WF_CE_BUILTIN_BSWAP, WF_BT_UINT128, WF_BT_UINT128, 1u },
     { "copysign", WF_CE_BUILTIN_COPYSIGN, WF_BT_DOUBLE, WF_BT_DOUBLE, 2u },
     { "copysignf", WF_CE_BUILTIN_COPYSIGN, WF_BT_FLOAT, WF_BT_FLOAT, 2u },
     { "copysignl", WF_CE_BUILTIN_COPYSIGN, WF_BT_NONE, WF_BT_NONE, 2u },
@@ -2057,7 +2058,7 @@ static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfCons
     else if (wf_const_is_integer(&a) && wf_const_is_integer(&b))
     {
         const uint32_t bits = wf_type_int_bits(a.type);
-        const uint64_t mask = _bzhi_u64(UINT64_MAX, bits);
+        const uint64_t mask = bits < 64u ? _bzhi_u64(UINT64_MAX, bits) : UINT64_MAX;
         const uint64_t x = (uint64_t)a.integer & mask;
         const uint32_t count = (uint32_t)((uint64_t)b.integer & (bits - 1u));
         const uint64_t same = (uint64_t)(a.integer < 0 ? ~a.integer : a.integer); // a sign's copies are zeros
@@ -2074,7 +2075,14 @@ static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfCons
             case WF_CE_BUILTIN_FFS: value = x != 0u ? (__int128)_tzcnt_u64(x) + 1 : 0; break;
             case WF_CE_BUILTIN_CLRSB: value = (__int128)(_lzcnt_u64(same) - (64u - bits)) - 1; break;
             case WF_CE_BUILTIN_ABS: value = a.integer < 0 ? -a.integer : a.integer; break;
-            case WF_CE_BUILTIN_BSWAP: value = (__int128)(__builtin_bswap64(x) >> (64u - bits)); break;
+            case WF_CE_BUILTIN_BSWAP:
+            {
+                const unsigned __int128 u = (unsigned __int128)a.integer;
+                value = bits == 128u ? (__int128)(((unsigned __int128)__builtin_bswap64((uint64_t)u) << 64) |
+                                                  (unsigned __int128)__builtin_bswap64((uint64_t)(u >> 64)))
+                                     : (__int128)(__builtin_bswap64(x) >> (64u - bits));
+            }
+            break;
             case WF_CE_BUILTIN_ROTATE_LEFT: value = (__int128)(x << count | (count != 0u ? x >> (bits - count) : 0u)); break;
             case WF_CE_BUILTIN_ROTATE_RIGHT: value = (__int128)(x >> count | (count != 0u ? x << (bits - count) : 0u)); break;
             case WF_CE_BUILTIN_EXPECT: value = a.integer; break;
@@ -2333,7 +2341,26 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
         {
             wf_fail_cold(eng, "floating point classification requires argument of floating point type");
         }
-        x = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        if (row->builtin == WF_CE_BUILTIN_BSWAP && row->param == WF_BT_UINT128)
+        {
+            const uint32_t cls = wf_operand_class_cold(eng, x.c.type.word);
+            if (cls == WF_OPERAND_VECTOR || cls == WF_OPERAND_POINTER)
+            {
+                if (wf_checks_on(eng))
+                {
+                    wf_fail_cold(eng, cls == WF_OPERAND_VECTOR ? BUSTER_WF_VEC_CAST_ERROR : "__builtin_bswap128 requires an arithmetic argument");
+                }
+                x = wf_ce_value(wf_const_lose(x.c, wf_ce_builtin_type(eng, row->param), WF_REASON_OPERANDS));
+            }
+            else
+            {
+                x = wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+            }
+        }
+        else if (row->builtin != WF_CE_BUILTIN_STRLEN && row->builtin != WF_CE_BUILTIN_COMPLEX)
+        {
+            x = wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        }
         frame.args += 1u;
         if (frame.args < row->args)
         {

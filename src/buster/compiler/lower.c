@@ -2635,6 +2635,7 @@ typedef enum WfBuiltinType : uint8_t
     WF_BT_LONG,
     WF_BT_ULONG,
     WF_BT_ULLONG,
+    WF_BT_UINT128,
     WF_BT_FLOAT,
     WF_BT_DOUBLE,
     WF_BT_POINTER, // to void
@@ -2687,6 +2688,7 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_ALLOCA,
     WF_BUILTIN_FABS,
     WF_BUILTIN_FABSF,
+    WF_BUILTIN_BSWAP128,
     WF_BUILTIN_COMPLEX,
     WF_BUILTIN_ROTATELEFT32,
     WF_BUILTIN_ROTATELEFT64,
@@ -2760,6 +2762,7 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     // Without a call, as clang and gcc have them: glibc's are in libm, which a program that only takes a magnitude may not link.
     [WF_BUILTIN_FABS] = { "fabs", { WF_BT_DOUBLE, 1u, 1u, { WF_BT_DOUBLE } }, 0u },
     [WF_BUILTIN_FABSF] = { "fabsf", { WF_BT_FLOAT, 1u, 1u, { WF_BT_FLOAT } }, 0u },
+    [WF_BUILTIN_BSWAP128] = { "bswap128", { WF_BT_UINT128, 1u, 1u, { WF_BT_UINT128 } }, 0u },
     [WF_BUILTIN_COMPLEX] = { "complex", { WF_BT_COMPLEX, 2u, 2u, { WF_BT_ANY, WF_BT_ANY } }, 0u },
     [WF_BUILTIN_ROTATELEFT32] = { "rotateleft32", { WF_BT_UINT, 2u, 2u, { WF_BT_UINT, WF_BT_UINT } }, 0u },
     [WF_BUILTIN_ROTATELEFT64] = { "rotateleft64", { WF_BT_ULONG, 2u, 2u, { WF_BT_ULONG, WF_BT_ULONG } }, 0u },
@@ -2981,6 +2984,7 @@ static WfType wf_builtin_type_cold(WfEngine* eng, uint8_t type)
             // Each `unsigned long` of the table is a size or 64 bits, which is `unsigned long long` where `long` has 32.
             case WF_BT_ULONG: result = BUSTER_WF_TARGET_SIZE_T; break;
             case WF_BT_ULLONG: result = wf_type_int(WF_RANK_LONG_LONG, true); break;
+            case WF_BT_UINT128: result = wf_type_int(WF_RANK_INT128, true); break;
             case WF_BT_FLOAT: result = wf_type_make(wf_ty_float(false), 0u); break;
             case WF_BT_DOUBLE: result = wf_type_make(wf_ty_float(true), 0u); break;
             case WF_BT_POINTER: result = wf_type_make(wf_ty_ptr(wf_ty_void(), 0u), 0u); break;
@@ -13982,6 +13986,42 @@ static void wf_eval_builtin_arg_cold(WfEngine* eng, uint8_t type, uint32_t as, u
     wf_emit_load_lval(eng, wf_emit_cast_cold(eng, v, wf_builtin_type_cold(eng, type).word, reg), reg);
 }
 
+// Evaluates and converts __builtin_bswap128's single arithmetic argument [as, ae) once to unsigned __int128 (RTY),
+// rejecting vectors and pointers consistently with GCC before emitting the 16-byte reversal.
+BUSTER_WF_PRESERVE_COLD
+static WfVal wf_eval_bswap128_arg_cold(WfEngine* eng, uint32_t as, uint32_t ae, uint32_t rty, uint8_t dst_reg, uint32_t outer_live)
+{
+    WfVal result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, rty, 0);
+    if (!eng->failed)
+    {
+        const WfVal v = wf_lower_expr_slice_ex(eng, as, ae, dst_reg, outer_live & ~(BUSTER_WF_LIVE_UNUSED | BUSTER_WF_LIVE_PLACE));
+        if (!eng->failed)
+        {
+            const uint32_t vty = wf_ty_strip_bitfield(wf_val_type(v));
+            const uint32_t cls = wf_operand_class_cold(eng, vty);
+            if (cls == WF_OPERAND_VECTOR)
+            {
+                if (wf_checks_on(eng))
+                {
+                    wf_fail_cold(eng, BUSTER_WF_VEC_CAST_ERROR);
+                }
+            }
+            else if (cls == WF_OPERAND_POINTER)
+            {
+                if (wf_checks_on(eng))
+                {
+                    wf_fail_cold(eng, "__builtin_bswap128 requires an arithmetic argument");
+                }
+            }
+            else
+            {
+                result = wf_emit_cast_cold(eng, v, rty, dst_reg);
+            }
+        }
+    }
+    return result;
+}
+
 BUSTER_WF_PRESERVE_TAIL_COLD static WfType wf_builtin_result_type_cold(WfEngine* eng, uint32_t p, uint32_t end);
 
 // Refuses the first operand of `va_start`, `va_arg`, `va_end` or `va_copy`, or its second, whose type TY isn't va_list's (C17 7.16.1).
@@ -19431,6 +19471,15 @@ static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, ui
     else if (param >= WF_BT_BOOL && param <= WF_BT_POINTER && wf_ty_is_vector(eng, ty))
     {
         wf_fail_cold(eng, BUSTER_WF_VEC_CAST_ERROR);
+    }
+    else if (param == WF_BT_UINT128 &&
+             (wf_operand_class_cold(eng, ty) == WF_OPERAND_VECTOR || wf_operand_class_cold(eng, ty) == WF_OPERAND_POINTER))
+    {
+        if (wf_checks_on(eng))
+        {
+            const uint32_t cls = wf_operand_class_cold(eng, ty);
+            wf_fail_cold(eng, cls == WF_OPERAND_VECTOR ? BUSTER_WF_VEC_CAST_ERROR : "__builtin_bswap128 requires an arithmetic argument");
+        }
     }
     else if (param >= WF_BT_BOOL && param <= WF_BT_POINTER && !wf_ty_is_complex(eng, ty))
     {

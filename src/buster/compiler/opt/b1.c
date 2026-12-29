@@ -6264,6 +6264,35 @@ static WfB1Val wf_b1_int_of(WfB1FnCtx* fc, uint32_t v, bool is64)
     return wf_b1_make_rval(is64 ? wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, WF_IR_TY_I32, v) : v, wf_ty_scalar(2u, false), 0u);
 }
 
+// Reverses all 16 bytes of an unsigned __int128 SSA value X (already converted to RTY) by swapping and byte-reversing
+// its two 64-bit halves with baseline 64-bit bswap, folding constant i128.make pairs directly.
+BUSTER_WF_OPT_B1_COLD_OZ
+static WfB1Val wf_b1_emit_bswap128(WfB1FnCtx* fc, uint32_t x, uint32_t rty)
+{
+    WfB1Val res = wf_b1_v_none();
+    if (wf_b1_ok(fc))
+    {
+        const WfOptSsaBuilder* const ssa = fc->ssa;
+        uint64_t lo = 0u;
+        uint64_t hi = 0u;
+        if (x < ssa->draft_count && ssa->draft_inst[x].op == WF_IR_OP_I128_MAKE &&
+            wf_b1_const_int(ssa, ssa->draft_inst[x].op0, &lo) && wf_b1_const_int(ssa, ssa->draft_inst[x].op1, &hi))
+        {
+            const uint32_t folded = wf_b1_emit_iconst128_pair_cold(fc, __builtin_bswap64(hi), __builtin_bswap64(lo));
+            res = wf_b1_make_rval(folded, rty, 0u);
+        }
+        else
+        {
+            const uint32_t in_lo = wf_b1_emit_op1(fc, WF_IR_OP_I128_LO, WF_IR_TY_I64, x);
+            const uint32_t in_hi = wf_b1_emit_op1(fc, WF_IR_OP_I128_HI, WF_IR_TY_I64, x);
+            const uint32_t out_lo = wf_b1_emit_x86(fc, WF_X86_BSWAP, in_hi, BUSTER_WF_IR_VAL_NONE);
+            const uint32_t out_hi = wf_b1_emit_x86(fc, WF_X86_BSWAP, in_lo, BUSTER_WF_IR_VAL_NONE);
+            res = wf_b1_make_rval(wf_b1_emit_op2(fc, WF_IR_OP_I128_MAKE, WF_IR_TY_I128, out_lo, out_hi), rty, 0u);
+        }
+    }
+    return res;
+}
+
 BUSTER_WF_COLD
 static WfB1Val wf_b1_emit_bswap(WfB1FnCtx* fc, uint8_t kw, WfB1Val arg)
 {

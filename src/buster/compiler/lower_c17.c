@@ -12,6 +12,7 @@
 
 // Forward declarations from compiler/lower.c (included after this file's declarations or via lower.c):
 BUSTER_WF_PRESERVE_COLD static void wf_eval_builtin_arg_cold(WfEngine* eng, uint8_t type, uint32_t as, uint32_t ae, uint8_t reg, uint32_t outer_live);
+BUSTER_WF_PRESERVE_COLD static WfVal wf_eval_bswap128_arg_cold(WfEngine* eng, uint32_t as, uint32_t ae, uint32_t rty, uint8_t dst_reg, uint32_t outer_live);
 BUSTER_WF_PRESERVE_TAIL_COLD static uint32_t wf_shuffle_type_cold(WfEngine* eng, uint32_t vty, uint32_t lanes);
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_slice(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg);
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_complex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
@@ -2125,6 +2126,35 @@ static WfVal wf_emit_i128_unary_cold(WfEngine* eng, uint8_t kind, WfVal rhs, uin
         }
     }
     return result;
+}
+
+// Reverses all 16 bytes of an unsigned __int128 operand in memory into a fresh 16-byte frame slot using baseline
+// 64-bit bswap on both halves, swapping the low and high 64-bit words while preserving all caller registers.
+BUSTER_WF_PRESERVE_COLD
+static WfVal wf_emit_bswap128_cold(WfEngine* eng, WfVal src, uint32_t dst_ty)
+{
+    const uint8_t sbase = wf_val_is_stack(src) ? WF_REG_RBP : wf_val_reg(src);
+    const int32_t sdisp = wf_val_disp(src);
+    const int32_t out_slot = wf_i128_alloc_temp_cold(eng);
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, WF_REG_RAX, 0u, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, WF_REG_RDX, 0u, 0u, 0u, 0));
+    if (sbase == WF_REG_RAX)
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDX, sbase, 0u, 0u, sdisp + 8));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, sbase, 0u, 0u, sdisp));
+    }
+    else
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, sbase, 0u, 0u, sdisp));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDX, sbase, 0u, 0u, sdisp + 8));
+    }
+    static const uint8_t bswap_pair[6] = { 0x48u, 0x0Fu, 0xC8u, 0x48u, 0x0Fu, 0xCAu };
+    wf_emit_raw_cold(eng, bswap_pair, (uint32_t)sizeof(bswap_pair));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RDX, WF_REG_RBP, 0u, 0u, out_slot));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, out_slot + 8));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, WF_REG_RDX, 0u, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, WF_REG_RAX, 0u, 0u, 0u, 0));
+    return wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, dst_ty, out_slot);
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -7904,6 +7934,12 @@ static bool wf_eval_named_builtin_cold(
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, size, dst_reg, 0u, 0u, 0u, 1));
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, size, dst_reg, 0u, 0u, 0u, 1));
             *out_val = wf_val_pack(dst_reg, 0u, rty, 0);
+        }
+        break;
+        case WF_BUILTIN_BSWAP128:
+        {
+            const WfVal cv = wf_eval_bswap128_arg_cold(eng, as[0], ae[0], rty, dst_reg, outer_live);
+            *out_val = !eng->failed ? wf_emit_bswap128_cold(eng, cv, rty) : cv;
         }
         break;
         case WF_BUILTIN_COMPLEX: *out_val = wf_eval_builtin_complex_cold(eng, lparen, rparen, dst_reg, outer_live); break;
