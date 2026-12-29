@@ -266,6 +266,25 @@ which the memory plan allows as long as it never uses that memory again.
 - 37,165 random conditions agree with clang (`macros/conditions.py`); 14,000 files of directives, comments, line ends and headers without tokens had no other
   difference (`macros/directives.py`), nor had some 500 cases of waiting `#define`s with odd names, pragmas, computed includes and up to 140,000 macros.
 
+### 22. Calls in the stream take the callee's plan
+
+`00200.c` of the c-testsuite nests `TEST4` in `TEST3` in `TEST2` in `TEST1` in `CHECK` in `PTYPE`. The outer ones have no plan, since they make a string of `(X)`
+and are too long. So the general expander did all of it token by token, 145 instructions for each that came out. Now a call at its top level is written from
+the callee's plan, if nothing that the call leaves is to be looked at again: no argument that is replaced has a macro's name, nor has the plan's
+text, and the plan needs no name that is hidden there. Strings are no obstacle, as the stream knows every blank. If a callee's text has macros and no plan yet,
+the first such call makes it. What the stream leaves goes to the tile 16 tokens at a time. Together: c-testsuite batch 0.924 of the instructions and 0.954 of
+the modelled cycles, others level.
+
+Two mistakes on the way, both found by the fuzzers: `wf_copy_pp_toks_small` writes in front of its target if it gets no tokens, and an argument that an inner
+call drops isn't in the plan's text, but its macros must be looked at.
+
+### 23. A mistake that was lost
+
+Since step 17 a plan that is made ahead takes a mistake back. But behind a text that can't be read the old compiler went on, read the same text again, and in
+the failed state the reader took it as read. `#define Q '` used through two other macros lost its "missing terminating '": some other message came, or none
+from the preprocessor. Behind a mistake no text is read any more. The large generator had not found this in 300,000 programs; `macros/mistakes.py` writes
+six small macros, one of them unreadable, and finds it in 1 of 2,000. 50,000 of its programs have main's exit code and message now.
+
 ## Where the output differs from B's on purpose
 
 clang agrees with the new output in small cases of all but the last. No object of the eight corpora differs.

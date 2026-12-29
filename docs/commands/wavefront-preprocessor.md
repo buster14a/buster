@@ -465,23 +465,28 @@ have cost as much as reading the directory would, which names it has (`inc_dir_b
 A `#if` or `#elif` that is evaluated has to be an integer constant expression (C17 6.10.1p1), an operand that doesn't count
 (`0 && ...`) included. Its macros are expanded first, so what one puts there counts too.
 
-- **`wf_if_short`** evaluates nearly every condition. `wf_if_pack` makes one string of the line first, with a letter for each word, the
-  operators as they are and each one's place in the source, without blanks, closed comments and splices. The walk over that string knows
-  operands with `!` before them, comparisons of two or of a sum of two with a third, `&&` and `||`, groups and one `?:`. An operand is
+- **`wf_if_short`** evaluates nearly every condition. `wf_if_pack` makes one string of a line of up to 512 bytes first, with a letter for
+  each word, the operators as they are and each one's place in the source, without blanks, comments and splices. The walk over that
+  string knows operands with `!` before them, comparisons of two or of a sum of two with a third, `&&` and `||`, groups and one `?:`. An operand is
   `defined`, a name, a number or a call.
-- **`wf_if_flat`** reads the text of what is left, and refuses a line that it can't read to its end. Neither reports anything.
+- **`wf_if_tree`** walks over the same string for what that leaves: operators of every level, a `?:` anywhere, the values of groups and
+  characters such as `'\0'`. An operator waits on a stack for its right side, and the next one of its level or a weaker one
+  has its value worked out first. Neither reports anything: a line that can't be read to its end, or needs unsigned numbers, an overflow or a
+  division by zero, goes to `wf_pp_eval_if_cold`.
+- **A query** whose operand is one name or a header's name is answered there, also where a macro stands for it whose text is the query with its
+  parameter, as glibc's `__glibc_has_attribute (x)` does (`wf_pp_if_query_value_cold`).
 - **A call such as glibc's `__GNUC_PREREQ (4, 3)`** is worked out in the macro's own body (`wf_ifx_scalar_call`), while each argument is
   a number and each name in the body stands for one, so nothing is expanded. `wf_ifx_order` finds the order of up to eight operators at
   once: it compares each one's precedence with all later ones, and a bit transpose (GFNI) puts the results in order. On the 9700X a
   process for one small file with system headers takes 1.4 to 2.0% fewer cycles with it (#4961).
-- **What doesn't count**, behind `0 &&` and `1 ||`, has its form checked and nothing expanded (`wf_if_dead_end`): names, decimal
-  numbers, operators and parentheses. A call has the form of an operand if its macro's body has it with each parameter an operand
+- **What doesn't count**, behind `0 &&` and `1 ||`, has its form checked, and no call in it is evaluated (`wf_if_dead_call_end`). A call has the form
+  of an operand if its macro's body has it with each parameter an operand
   (`wf_pp_if_call_has_form`) and no `||` or `?:` outside its parentheses, which would take in the text before the call: `0 && F(1)`
   is `(0 && 1) ? 2 : 3` if `F(a)` is `a ? 2 : 3`. That covers glibc's `__GNUC_PREREQ (4, 3)`, `__glibc_has_attribute (x)` and `__GLIBC_USE (X)`.
   A query of a header isn't looked up, unless the unit writes a depfile, which lists such a header. Anything else sends the
   line to `wf_pp_eval_if_cold`. The definition of every name that the walk looks at is recorded (`wf_pp_if_note_name_cold`), those
-  in macros' bodies included, so that a batch reads a kept header again where one differs. Evaluating these operands made c-testsuite and Lua 1 to 2% slower on the 9700X.
-- **`wf_pp_eval_if_cold`** takes the lines that the other refuses. `wf_pp_if_form_cold` checks the expanded tokens before the
+  in macros' bodies included, so that a batch reads a kept header again where one differs. Evaluating these calls made c-testsuite and Lua 1 to 2% slower on the 9700X.
+- **`wf_pp_eval_if_cold`** takes the lines that both refuse. `wf_pp_if_form_cold` checks the expanded tokens before the
   arithmetic: operands and operators in turn, closed parentheses, and a `:` for each `?` within the same ones. The comma operator is
   accepted, as gcc does.
 - **`__has_include` and `__has_include_next`** replace the macros of an operand that is neither a string nor starts with `<`, as an

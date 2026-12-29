@@ -43,6 +43,11 @@ on:
       wavefront-artifact-name:
         description: The wavefront gates' offline bundle (its apt closure and corpora), when the wavefront input asked for it; otherwise empty.
         value: ${{ jobs.prepare-wavefront.outputs.artifact-name }}
+env:
+  # A fetch of git's that stalls ends after 10 s, and actions/checkout fetches again (docs/ci.md, "Stalled checkouts").
+  GIT_HTTP_LOW_SPEED_LIMIT: '200000'
+  GIT_HTTP_LOW_SPEED_TIME: '10'
+
 # Inherit the caller's read permissions. The merge queue and pull requests grant actions:read for the optional parent lookup.
 jobs:
   prepare:

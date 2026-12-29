@@ -3279,12 +3279,6 @@ static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t na
     }
 }
 
-BUSTER_WF_COLD
-static uint32_t wf_intern_str_cold(WfEngine* eng, const uint8_t* bytes, uint32_t len)
-{
-    return wf_intern_one(eng, bytes, len, NULL);
-}
-
 // The number of a name that the lowering needs: a library function's, or one in an attribute's string. In the pipe the front end's thread has the
 // tables and gives out the numbers, and between two tiles its engine does both for this thread, too.
 BUSTER_WF_PRESERVE_COLD
@@ -4892,17 +4886,16 @@ static void wf_number_tails_cold(WfEngine* eng, uint32_t start_count)
     tile->dyn_line_count = kept;
 }
 
-#if BUSTER_WF_CXX
 // Takes the tokens that the compaction is about to drop, the later parts of joined ones, out of the runs' numbers.
 BUSTER_WF_PRESERVE_FE_COLD
-static void cxx_move_runs(WfEngine* eng, uint32_t start_count)
+static void wf_move_lex_runs(WfEngine* eng, uint32_t start_count)
 {
     const uint8_t* const kinds = eng->tile->kind;
     uint32_t at = start_count;
     uint32_t dropped = 0u;
-    for (uint32_t i = 0u; i < eng->cxx.run_count; i += 1u)
+    for (uint32_t i = 0u; i < eng->lex_run_count; i += 1u)
     {
-        CxxRun* const run = &eng->cxx.runs[i];
+        WfLexRun* const run = &eng->lex_runs[i];
         while (at < run->token)
         {
             const uint32_t left = run->token - at;
@@ -4913,7 +4906,6 @@ static void cxx_move_runs(WfEngine* eng, uint32_t start_count)
         run->token -= dropped;
     }
 }
-#endif
 
 BUSTER_WF_PRESERVE_FE_COLD
 static void wf_compact_skipped_cold(WfTile* tile, uint32_t start_count)
@@ -5314,9 +5306,7 @@ static inline __attribute__((always_inline)) void wf_intern_blocks(WfEngine* eng
             wf_number_tails_cold(eng, start_count);
         }
         tile->exp_hole = 0u;
-#if BUSTER_WF_CXX
-        cxx_move_runs(eng, start_count);
-#endif
+        wf_move_lex_runs(eng, start_count);
         wf_compact_skipped_cold(tile, start_count);
     }
 }

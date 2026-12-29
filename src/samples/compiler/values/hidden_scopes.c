@@ -22,6 +22,45 @@ struct hs_outer
 };
 
 int hs_nests(struct hs_fifth *a, char (*b)[sizeof(struct hs_outer)]);
+long hs_wide(long a);
+long hs_narrow(short a, char b);
+
+// A block reads the file's prototype of a name that is a variable or a parameter around it, which means the same again behind the block.
+static int hs_variable(int a)
+{
+    int hs_wide = 5;
+    {
+        long hs_wide(long);
+        a += (int)hs_wide(a);
+    }
+    return a + hs_wide;
+}
+
+static int hs_parameter(int hs_narrow, int a)
+{
+    {
+        long hs_narrow(short, char);
+        a += (int)hs_narrow((short)a, (char)a);
+    }
+    return a * 100 + hs_narrow;
+}
+
+// The file's prototype stands behind these, so only the block's own declaration says how they call the function.
+static inline int hs_inline_before(int a)
+{
+    long hs_late(short);
+    return (int)hs_late(a + 65536);
+}
+
+static int hs_queued_before(int a)
+{
+    extern long hs_late(short), (*hs_late_type(void))(short);
+    return (int)hs_late(a + 65536) + (hs_late_type() == hs_late);
+}
+
+typedef short hs_short;
+long hs_late(hs_short a);
+long (*hs_late_type(void))(hs_short);
 
 static inline int hs_inline(struct hs_sixth *a)
 {
@@ -82,6 +121,11 @@ static int hs_members(long *out, int n)
 int hidden_scopes_values(long *out);
 int hidden_scopes_values(long *out)
 {
-    const int n = hs_members(out, 0);
-    return hs_calls(out, n);
+    int n = hs_members(out, 0);
+    n = hs_calls(out, n);
+    PUT(hs_variable(7));
+    PUT(hs_parameter(4, 9));
+    PUT(hs_inline_before(4));
+    PUT(hs_queued_before(5));
+    return n;
 }
