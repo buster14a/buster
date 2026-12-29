@@ -14786,34 +14786,6 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
     return result;
 }
 
-#if !BUSTER_WF_CXX
-// The answer to the query that stands at s[at] in a #if, such as `__has_feature(modules)`, if its operand is one name, and where it ends.
-// Those for headers are left to the general evaluator.
-BUSTER_WF_COLD
-static bool wf_pp_if_query_value_cold(WfEngine* eng, const uint8_t* s, uint32_t at, uint32_t n, uint32_t* end, int64_t* out)
-{
-    const uint32_t ids[BUSTER_WF_IF_QUERIES] = { 0u, 0u, eng->has_feature_id, eng->has_extension_id, eng->has_attribute_id, eng->has_builtin_id };
-    const uint32_t name_end = wf_name_end_padded(s, at, n);
-    const uint32_t query = wf_if_query_cold(s + at, name_end - at);
-    const uint32_t behind = query >= 2u && query != UINT32_MAX ? wf_if_dead_query_cold(eng, s, at, n) : 0u;
-    if (behind != 0u)
-    {
-        *out = 0;
-        *end = behind;
-        if (query < BUSTER_WF_IF_QUERIES)
-        {
-            const uint32_t operand = wf_if_skip_ws(s, wf_if_skip_ws(s, name_end, n) + 1u, n);
-            const WfPpTok token = {
-                .kind = WF_TOK_IDENT,
-                .data = wf_intern_str_cold(eng, s + operand, wf_name_end_padded(s, operand, n) - operand),
-            };
-            *out = wf_pp_eval_has_query_cold(eng, ids[query], &token, 0u, 1u);
-        }
-    }
-    return behind != 0u && !eng->failed;
-}
-#endif
-
 // A query of a #if (`__has_include`, `__has_attribute` and the like) whose operand is missing or malformed (#5916). Returns true, so
 // that the caller reads on.
 BUSTER_WF_COLD_END
@@ -16726,6 +16698,56 @@ static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t 
     const uint32_t id = wf_pp_if_lookup(eng, name, len);
     return id < BUSTER_WF_MAX_IDENTS && ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u;
 }
+
+#if !BUSTER_WF_CXX
+// The query that the call of the len bytes at name asks, or UINT32_MAX: the one of that name, or one that a macro stands for whose text is the query
+// with its parameter, as glibc's `__glibc_has_attribute(attr)` is `__has_attribute (attr)`. An argument in <> could have macros in it.
+BUSTER_WF_COLD
+static uint32_t wf_pp_if_query_of_cold(WfEngine* eng, const uint8_t* name, uint32_t len)
+{
+    uint32_t query = wf_if_query_cold(name, len);
+    const uint32_t id = wf_pp_if_lookup(eng, name, len);
+    if (id < BUSTER_WF_MAX_IDENTS && ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u)
+    {
+        const WfMacro* const m = wf_pp_get_macro(eng, wf_mid_of(eng, id));
+        const uint8_t* const kinds = eng->pp_tok_kind + m->tok_start;
+        const uint32_t named = eng->pp_tok_data[m->tok_start];
+        const bool one = m->mac_kind == WF_MAC_FUNC && (m->flags & BUSTER_WF_MAC_VARIADIC) == 0u && m->param_count == 1u && m->tok_count == 4u;
+        const bool stands = one && kinds[0] == WF_TOK_IDENT && kinds[1] == WF_TOK_LPAREN && kinds[2] == WF_TOK_PP_PARAM && kinds[3] == WF_TOK_RPAREN &&
+                            (eng->pp_tok_flags[m->tok_start + 2u] & (BUSTER_WF_PP_PARAM_STR | BUSTER_WF_PP_PARAM_RAW)) == 0u;
+        const uint8_t* const text = stands ? wf_ident_ptr(eng, named) : name;
+        const uint32_t text_len = stands ? (uint32_t)eng->ident_str_len[named] : 0u;
+        query = stands && !wf_pp_if_name_is_macro(eng, text, text_len) ? wf_if_query_cold(text, text_len) : UINT32_MAX;
+        query = query >= 2u ? query : UINT32_MAX;
+    }
+    return query;
+}
+
+// The answer to the query that stands at s[at] in a #if, such as `__has_feature(modules)`, and where it ends.
+BUSTER_WF_COLD
+static bool wf_pp_if_query_value_cold(WfEngine* eng, const uint8_t* s, uint32_t at, uint32_t n, uint32_t* end, int64_t* out)
+{
+    const uint32_t ids[BUSTER_WF_IF_QUERIES] = {
+        eng->has_include_id, eng->has_include_next_id, eng->has_feature_id, eng->has_extension_id, eng->has_attribute_id, eng->has_builtin_id,
+    };
+    const uint32_t name_end = wf_name_end_padded(s, at, n);
+    const uint32_t query = wf_pp_if_query_of_cold(eng, s + at, name_end - at);
+    const uint32_t behind = query != UINT32_MAX ? wf_if_query_end(eng, s, name_end, n, query) : 0u;
+    if (behind != 0u)
+    {
+        *out = 0;
+        *end = behind;
+        if (query < BUSTER_WF_IF_QUERIES)
+        {
+            const uint32_t open = wf_if_skip_ws(s, name_end, n) + 1u;
+            WfPpTok tokens[64];
+            const uint32_t count = wf_pp_lex_buffer_cold(eng, s + open, behind - 1u - open, (uint32_t)(s + open - eng->src), false, tokens, 64u);
+            *out = wf_pp_eval_has_query_cold(eng, ids[query], tokens, 0u, count);
+        }
+    }
+    return behind != 0u && !eng->failed;
+}
+#endif
 
 // Whether the function-like macro name takes args arguments and its body is operands and operators in turn, its parentheses closed,
 // with every parameter an operand, and no operator outside them that binds weaker than the `&&` or `||` before the call. Such a call
