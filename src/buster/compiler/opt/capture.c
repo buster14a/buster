@@ -1349,7 +1349,7 @@ static inline WfOptTypeId wf_opt_make_ptr(WfOptCtx* opt, WfOptTypeId pointee, ui
 static inline WfOptTypeId wf_opt_make_array(WfOptCtx* opt, WfOptTypeId elem, uint32_t count)
 {
     const uint8_t eq = (elem != 0u && elem < opt->type_count)
-                           ? (uint8_t)(opt->types[elem].quals & (BUSTER_WF_OPT_Q_VOLATILE | BUSTER_WF_OPT_Q_ATOMIC))
+                           ? (uint8_t)(opt->types[elem].quals & BUSTER_WF_OPT_Q_VOLATILE)
                            : 0u;
     const WfOptType t = {
         .kind = WF_OPT_TY_ARRAY,
@@ -1391,7 +1391,7 @@ static WfOptTypeId wf_opt_add_quals_array_cold(WfOptCtx* opt, WfOptTypeId base, 
     {
         WfOptType arr = layers[i - 1u];
         arr.target = cur;
-        arr.quals |= (uint8_t)(quals & (BUSTER_WF_OPT_Q_VOLATILE | BUSTER_WF_OPT_Q_ATOMIC));
+        arr.quals |= (uint8_t)(quals & BUSTER_WF_OPT_Q_VOLATILE);
         if (i == 1u)
         {
             arr.flags |= flags;
