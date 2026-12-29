@@ -2329,7 +2329,7 @@ enum WfMacroKind
 // takes. If nothing replaces it, `##` takes its neighbour.
 #define BUSTER_WF_PP_PARAM_EDGE 0x20u
 // While a plan is made, of a `##`: with its left operand begins, and with its right one ends, a chain that stands in an argument whose
-// macros are replaced (wf_flat_mark_arg_pastes).
+// macros are replaced (wf_pp_plan_mark_pastes).
 #define BUSTER_WF_PP_PASTE_OPENS 0x40u
 #define BUSTER_WF_PP_PASTE_CLOSES 0x80u
 
