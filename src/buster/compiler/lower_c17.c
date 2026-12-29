@@ -7507,6 +7507,25 @@ static void wf_emit_popcount_cold(WfEngine* eng, bool is64, uint8_t reg)
     }
 }
 
+// REG's leading redundant sign bits in place, baseline x86-64 without lzcnt:
+// (x ^ (x >>s (W-1))) shifted left by 1 with bit 0 set is always nonzero (1 for 0 and -1),
+// so bsr is defined for every input and xor with W-1 yields the count.
+BUSTER_WF_PRESERVE_COLD
+static void wf_emit_clrsb_cold(WfEngine* eng, bool is64, uint8_t reg)
+{
+    const uint32_t sz = is64 ? 3u : 2u;
+    const int32_t bits_m1 = is64 ? 63 : 31;
+    const uint8_t tmp = reg == WF_REG_R11 ? WF_REG_RCX : WF_REG_R11;
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, tmp, 0u, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, sz, tmp, reg, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SAR_RI, sz, tmp, 0u, 0u, 0u, bits_m1));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, sz, reg, tmp, 0u, 0u, 0));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, sz, reg, 0u, 0u, 0u, 1));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_OR_RI, sz, reg, 0u, 0u, 0u, 1));
+    wf_emit_clz_ctz_bswap_cold(eng, is64 ? WF_TOK_KW_BUILTIN_CLZLL : WF_TOK_KW_BUILTIN_CLZ, reg, reg);
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, tmp, 0u, 0u, 0u, 0));
+}
+
 // The type of the argument [as, ae), which isn't evaluated (#6088). A name alone has it from its declaration. Any other argument
 // is lowered, since that is what finds the errors in it, and then its code is taken back (compiler/lower_dead_code.c).
 BUSTER_WF_PRESERVE_COLD
@@ -7795,6 +7814,16 @@ static bool wf_eval_named_builtin_cold(
         {
             wf_eval_builtin_arg_cold(eng, params[0], as[0], ae[0], dst_reg, outer_live);
             wf_emit_clz_ctz_bswap_cold(eng, which == WF_BUILTIN_CLZL ? WF_TOK_KW_BUILTIN_CLZLL : WF_TOK_KW_BUILTIN_CTZLL, dst_reg, dst_reg);
+            *out_val = wf_val_pack(dst_reg, 0u, rty, 0);
+        }
+        break;
+        case WF_BUILTIN_CLRSB:
+        case WF_BUILTIN_CLRSBL:
+        case WF_BUILTIN_CLRSBLL:
+        {
+            const bool wide = params[0] == WF_BT_LLONG || (params[0] == WF_BT_LONG && BUSTER_WF_TARGET_LONG_BYTES == 8u);
+            wf_eval_builtin_arg_cold(eng, params[0], as[0], ae[0], dst_reg, outer_live);
+            wf_emit_clrsb_cold(eng, wide, dst_reg);
             *out_val = wf_val_pack(dst_reg, 0u, rty, 0);
         }
         break;

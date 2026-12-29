@@ -2577,6 +2577,7 @@ typedef enum WfBuiltinType : uint8_t
     WF_BT_UINT,
     WF_BT_LONG,
     WF_BT_ULONG,
+    WF_BT_LLONG,
     WF_BT_ULLONG,
     WF_BT_FLOAT,
     WF_BT_DOUBLE,
@@ -2619,6 +2620,9 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_PARITYLL,
     WF_BUILTIN_CLZL,
     WF_BUILTIN_CTZL,
+    WF_BUILTIN_CLRSB,
+    WF_BUILTIN_CLRSBL,
+    WF_BUILTIN_CLRSBLL,
     WF_BUILTIN_ADD_OVERFLOW,
     WF_BUILTIN_SUB_OVERFLOW,
     WF_BUILTIN_MUL_OVERFLOW,
@@ -2689,6 +2693,9 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     [WF_BUILTIN_PARITYLL] = { "parityll", { WF_BT_INT, 1u, 1u, { WF_BT_ULLONG } }, 0u },
     [WF_BUILTIN_CLZL] = { "clzl", { WF_BT_INT, 1u, 1u, { WF_BT_ULONG } }, 0u },
     [WF_BUILTIN_CTZL] = { "ctzl", { WF_BT_INT, 1u, 1u, { WF_BT_ULONG } }, 0u },
+    [WF_BUILTIN_CLRSB] = { "clrsb", { WF_BT_INT, 1u, 1u, { WF_BT_INT } }, 0u },
+    [WF_BUILTIN_CLRSBL] = { "clrsbl", { WF_BT_INT, 1u, 1u, { WF_BT_LONG } }, 0u },
+    [WF_BUILTIN_CLRSBLL] = { "clrsbll", { WF_BT_INT, 1u, 1u, { WF_BT_LLONG } }, 0u },
     // Integers of any type and a pointer to one: wf_overflow_invalid_cold checks them.
     [WF_BUILTIN_ADD_OVERFLOW] = { "add_overflow", { WF_BT_BOOL, 3u, 3u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
     [WF_BUILTIN_SUB_OVERFLOW] = { "sub_overflow", { WF_BT_BOOL, 3u, 3u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
@@ -2909,6 +2916,7 @@ static WfType wf_builtin_type_cold(WfEngine* eng, uint8_t type)
             case WF_BT_LONG: result = wf_type_int(WF_RANK_LONG, false); break;
             // Each `unsigned long` of the table is a size or 64 bits, which is `unsigned long long` where `long` has 32.
             case WF_BT_ULONG: result = BUSTER_WF_TARGET_SIZE_T; break;
+            case WF_BT_LLONG: result = wf_type_int(WF_RANK_LONG_LONG, false); break;
             case WF_BT_ULLONG: result = wf_type_int(WF_RANK_LONG_LONG, true); break;
             case WF_BT_FLOAT: result = wf_type_make(wf_ty_float(false), 0u); break;
             case WF_BT_DOUBLE: result = wf_type_make(wf_ty_float(true), 0u); break;

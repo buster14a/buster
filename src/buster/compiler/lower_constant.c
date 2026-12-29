@@ -1887,7 +1887,7 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "ffsll", WF_CE_BUILTIN_FFS, WF_BT_LONG, WF_BT_INT, 1u },
     { "clrsb", WF_CE_BUILTIN_CLRSB, WF_BT_INT, WF_BT_INT, 1u },
     { "clrsbl", WF_CE_BUILTIN_CLRSB, WF_BT_LONG, WF_BT_INT, 1u },
-    { "clrsbll", WF_CE_BUILTIN_CLRSB, WF_BT_LONG, WF_BT_INT, 1u },
+    { "clrsbll", WF_CE_BUILTIN_CLRSB, WF_BT_LLONG, WF_BT_INT, 1u },
     { "abs", WF_CE_BUILTIN_ABS, WF_BT_INT, WF_BT_INT, 1u },
     { "labs", WF_CE_BUILTIN_ABS, WF_BT_LONG, WF_BT_LONG, 1u },
     { "llabs", WF_CE_BUILTIN_ABS, WF_BT_LONG, WF_BT_LONG, 1u },
