@@ -3666,7 +3666,7 @@ static uint32_t wf_b1_load_atomic_cold(WfB1FnCtx* fc, uint8_t ty, uint16_t fl, u
 }
 
 // Block-scoped refinement (#5759) when a same-name local had its address taken elsewhere in the function.
-// Fuses aligned 64-token AVX-512 brace_depth and amp_mask checks so in-scope &x exits on chunk 0.
+// Checks 64 tokens for their brace depth and for `&` at a time, so in-scope &x exits on chunk 0.
 BUSTER_WF_OPT_B1_WARM_PM
 static bool wf_b1_is_addr_taken_in_scope_cold(const WfB1FnCtx* fc, uint32_t id, uint32_t decl_p, uint32_t body_end)
 {
@@ -3690,6 +3690,7 @@ static bool wf_b1_is_addr_taken_in_scope_cold(const WfB1FnCtx* fc, uint32_t id, 
         bool found_end = (scan_lim == body_end);
         const __m512i v_d = _mm512_set1_epi8((char)d);
         const __m512i v_wrap = _mm512_set1_epi8((char)250u);
+        const __m512i v_amp = _mm512_set1_epi8((char)WF_TOK_AMP);
         for (uint32_t w = first_w; w <= last_w; w += 1u)
         {
             const uint32_t base = w << 6;
@@ -3715,7 +3716,7 @@ static bool wf_b1_is_addr_taken_in_scope_cold(const WfB1FnCtx* fc, uint32_t id, 
                 hit_end = true;
                 found_end = true;
             }
-            uint64_t bits = tile->amp_mask[w] & amp_km;
+            uint64_t bits = (uint64_t)_mm512_mask_cmpeq_epi8_mask((__mmask64)amp_km, _mm512_maskz_loadu_epi8((__mmask64)amp_km, (const void*)(kinds + base)), v_amp);
             while (bits != 0u)
             {
                 const uint32_t ai = base + (uint32_t)__builtin_ctzll(bits);

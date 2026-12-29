@@ -537,7 +537,7 @@ place of the 6.9 and 7.5 ms.
   the lane. A lack of descriptors or memory becomes an error in the header search. The mapping limit (`unit.c`), the stack's room
   (`lower.c`) and size (`lane.c`), the linker's umask, response arguments and messages (`linker/`), and the four programs in
   `app/`.
-- **Reused:** `wf_compile_unit_pooled_ex` and the grouping in `wf_batch_preread_cold`, `wf_cli_take`, `wf_cli_write_depfile_ex`,
+- **Reused:** `wf_compile_unit` and the recorded headers of a batch, `wf_cli_take`, `wf_cli_write_depfile_ex`,
   `foreign_driver_link`, `runtime_discover`, `LaneSession` and `LaneFlow`, `import_archive` to check archives, and the Ninja fixture
   `wf_dr_ninja`.
 

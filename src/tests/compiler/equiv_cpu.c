@@ -148,7 +148,7 @@ static uint64_t eq_cpu_random(uint64_t* state)
 static uint64_t eq_cpu_form(const EqInsn* in)
 {
     uint64_t h = 14695981039346656037u;
-    bool ok = in->op != EQ_X_UNKNOWN && in->op != EQ_X_J && in->op != EQ_X_JMP && in->op != EQ_X_CALL && in->op != EQ_X_RET && in->op != EQ_X_UD1 && in->op != EQ_X_UD2 && in->op != EQ_X_SYSCALL && in->op != EQ_X_HLT && in->op != EQ_X_FENCE && in->op != EQ_X_STMXCSR && in->op != EQ_X_LDMXCSR && in->rel == 0u && !in->lock;
+    bool ok = in->op != EQ_X_UNKNOWN && in->op != EQ_X_J && in->op != EQ_X_JMP && in->op != EQ_X_CALL && in->op != EQ_X_RET && in->op != EQ_X_UD1 && in->op != EQ_X_UD2 && in->op != EQ_X_SYSCALL && in->op != EQ_X_CPUID && in->op != EQ_X_XGETBV && in->op != EQ_X_CMPXCHG16B && in->op != EQ_X_HLT && in->op != EQ_X_FENCE && in->op != EQ_X_STMXCSR && in->op != EQ_X_LDMXCSR && in->rel == 0u && !in->lock;
     for (const char* c = in->name; *c != '\0'; c += 1)
     {
         h = eq_mix(h, (uint8_t)*c);
@@ -240,8 +240,8 @@ static bool eq_cpu_once(EqCpuTest* t, const EqInsn* in, const uint8_t* bytes, ui
     }
     EqWide w = { 0 };
     static EqCpuWide old_wide;
-    const bool wide = in->op == EQ_X_WIDE && eq_read_wide(&w, in);
-    const bool whole = wide && w.name.kind == EQ_V_MOVE && w.name.from != 0u; // of a vector's size
+    const bool wide = (in->op == EQ_X_WIDE && eq_read_wide(&w, in)) || (in->op != EQ_X_WIDE && in->name[0] == 'v');
+    const bool whole = (wide && w.name.kind == EQ_V_MOVE && w.name.from != 0u) || w.sse; // of a vector's size
     for (uint32_t i = 0u; i < 16u; i += 1u)
     {
         before.r[i] = eq_cpu_random(&random);
@@ -406,7 +406,7 @@ static bool eq_cpu_once(EqCpuTest* t, const EqInsn* in, const uint8_t* bytes, ui
         {
             for (uint32_t k = 0u; k < 8u; k += 1u)
             {
-                same = same && eq_cpu_value(&world, s->x[i][k]) == eq_cpu_wide.z[i][k];
+                same = same && eq_cpu_same(in, k < 2u, eq_cpu_value(&world, s->x[i][k]), eq_cpu_wide.z[i][k]);
             }
             same = same && eq_cpu_value(&world, s->k[i & 7u]) == eq_cpu_wide.k[i & 7u];
         }
