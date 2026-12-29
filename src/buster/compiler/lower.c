@@ -13674,14 +13674,71 @@ static WfVal wf_call_ret_struct_warm(WfEngine* eng, uint32_t rty)
     return wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, rty, ret_slot);
 }
 
+// How many arguments from token P on are plain, up to four: a name or a constant with a `,` or the `)` behind it. The one with the `)` is the last. All from
+// one word of token kinds, since how many a call has and which are plain is hard to predict.
+static inline __attribute__((always_inline)) uint32_t wf_call_plain_args(const uint8_t* kinds, uint32_t p)
+{
+    _Static_assert(WF_TOK_IDENT == 1u && WF_TOK_INT == 2u && WF_TOK_STR == 3u && WF_TOK_CHAR == 4u && WF_TOK_RPAREN == 0x11u && WF_TOK_COMMA == 0x17u,
+                   "the bits of these kinds are used below");
+    uint64_t pairs;
+    memcpy(&pairs, kinds + p, sizeof(pairs));
+    // In a plain pair the kind less one is at most 3, and the token behind it is 0 for `)` and 6 for `,` now. What a pair that isn't plain borrows from
+    // the ones behind it doesn't matter: the first one counts.
+    pairs ^= UINT64_C(0x1100110011001100);
+    const uint64_t other = (pairs - UINT64_C(0x0001000100010001)) & UINT64_C(0xf9fcf9fcf9fcf9fc);
+    const uint64_t behind_last = (~pairs & UINT64_C(0x0200020002000200)) << 16;
+    return (uint32_t)_tzcnt_u64(other | behind_last) >> 4;
+}
+
+// The plain ones of a call's NA arguments, which are all but number NL_IDX, or all if that is 0xff.
+static inline __attribute__((always_inline)) uint32_t wf_call_leaf_mask(uint32_t na, uint32_t nl_idx)
+{
+    return _bzhi_u32(0x3fu, na) & ~(UINT32_C(1) << (nl_idx & 31u));
+}
+
+// Writes the values of the COUNT plain arguments from token P on to VALS, of which four are written. Gives COUNT, or how many are in front of the first
+// name whose value one load doesn't have. Not inline: the loop around it would hold its constants over the other arguments' calls.
+BUSTER_WF_WARM
+static uint32_t wf_call_plain_values_warm(const WfEngine* eng, uint32_t p, uint32_t count, WfVal* vals)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    const WfBind* const binds = eng->binds;
+    const __m256i kind = _mm256_and_si256(_mm256_cvtepu16_epi64(_mm_loadl_epi64((const __m128i*)(const void*)(kinds + p))), _mm256_set1_epi64x(0xff));
+    const __mmask8 name = _mm256_cmpeq_epi64_mask(kind, _mm256_set1_epi64x(WF_TOK_IDENT));
+    const __mmask8 string = _mm256_cmpeq_epi64_mask(kind, _mm256_set1_epi64x(WF_TOK_STR));
+    const __m256i data = _mm256_loadu_si256((const __m256i*)(const void*)(datas + p));
+    // A name's value is its binding. They are loaded one by one: a gather costs more for so few.
+    const __m256i id = _mm256_maskz_and_epi64(name, data, _mm256_set1_epi64x(UINT32_MAX));
+    const __m128i id01 = _mm256_castsi256_si128(id);
+    const __m128i id23 = _mm256_extracti128_si256(id, 1);
+    const __m128i b01 = _mm_insert_epi64(_mm_loadl_epi64((const __m128i*)(const void*)(binds + (uint64_t)_mm_cvtsi128_si64(id01))),
+                                         (int64_t)binds[(uint64_t)_mm_extract_epi64(id01, 1)], 1);
+    const __m128i b23 = _mm_insert_epi64(_mm_loadl_epi64((const __m128i*)(const void*)(binds + (uint64_t)_mm_cvtsi128_si64(id23))),
+                                         (int64_t)binds[(uint64_t)_mm_extract_epi64(id23, 1)], 1);
+    const __m256i bind = _mm256_inserti128_si256(_mm256_castsi128_si256(b01), b23, 1);
+    // One load has it if it is an object of this function, and a pointer or an integer.
+    const __mmask8 pointer = _mm256_test_epi64_mask(bind, _mm256_set1_epi64x((int64_t)BUSTER_WF_TY_PTR_MASK << 8));
+    const __m256i refused = _mm256_mask_mov_epi64(_mm256_set1_epi64x((int64_t)(UINT64_C(0xfffff800) | BUSTER_WF_VAL_FAST_LOCAL)), pointer,
+                                                  _mm256_set1_epi64x((int64_t)(((uint64_t)BUSTER_WF_TY_ARRAY << 8) | BUSTER_WF_VAL_FAST_LOCAL)));
+    const uint32_t other = _mm256_mask_test_epi64_mask(name, _mm256_xor_si256(bind, _mm256_set1_epi64x((int64_t)BUSTER_WF_VAL_FAST_LOCAL)), refused);
+    // A string's value is its token's position.
+    const __m256i token = _mm256_add_epi64(_mm256_set1_epi64x((int64_t)((uint64_t)p << 32)),
+                                           _mm256_set_epi64x((INT64_C(6) << 32) | 0x30, (INT64_C(4) << 32) | 0x30, (INT64_C(2) << 32) | 0x30, 0x30));
+    const __m256i number = _mm256_or_si256(_mm256_slli_epi64(data, 32), _mm256_set1_epi64x((int64_t)(BUSTER_WF_VAL_IMM | (2u << 8))));
+    _Static_assert((BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM) == 0x30u, "a string's flags");
+    _mm256_storeu_si256((__m256i*)(void*)vals, _mm256_mask_mov_epi64(_mm256_mask_mov_epi64(number, string, token), name, bind));
+    const uint32_t refused_in_run = _bzhi_u32(other, count);
+    return BUSTER_UNLIKELY(refused_in_run != 0u) ? (uint32_t)__builtin_ctz(refused_in_run) : count;
+}
+
 // The direct call whose arguments are general-purpose registers, after wf_eval_direct_call_hot's set-up: one
 // implementation, instantiated without conversions in wf_eval_direct_call_hot and with them in
 // wf_eval_direct_call_narrow_cold, where narrow converts each char or short argument by the signature and extends a
 // _Bool, char or short result (#5557, #5669, #5747). Single leaf-scan loop handles ALL all-leaf (0..6 args),
 // 1-nonleaf + leaf args, AND GP variadic all-leaf calls!
 static inline __attribute__((always_inline)) WfExprOut wf_direct_call_body(
-    WfEngine* eng, uint32_t id, WfBind bv, const uint8_t* restrict kinds, const uint32_t* restrict datas,
-    const WfBind* restrict binds, uint32_t end, uint32_t p, uint32_t save_mask, uint8_t call_dst, uint32_t lbase,
+    WfEngine* eng, uint32_t id, WfBind bv, const uint8_t* restrict kinds, uint32_t end, uint32_t p, uint32_t save_mask, uint8_t call_dst, uint32_t lbase,
     const bool narrow)
 {
     WfVal ret_v;
@@ -13695,7 +13752,6 @@ static inline __attribute__((always_inline)) WfExprOut wf_direct_call_body(
     eng->call_leaf_top = lbase + 6u;
     WfVal* const lvals = eng->call_leaf_vals + lbase;
     uint32_t na = 0u;
-    uint32_t leaf_mask = 0u;
     uint32_t nl_idx = 0xffu;
     bool multi = false;
     p += 2u;
@@ -13707,59 +13763,44 @@ static inline __attribute__((always_inline)) WfExprOut wf_direct_call_body(
             p += 1u;
             break;
         }
-        if (BUSTER_LIKELY(na < 6u))
+        // Plain arguments, then one that isn't, and again.
+        const uint32_t plain = wf_call_plain_args(kinds, p);
+        uint32_t count = 0u;
+        if (plain != 0u)
         {
-            const uint8_t ak = kinds[p];
-            const uint8_t ak1 = kinds[p + 1u];
-            if (BUSTER_LIKELY(((uint32_t)(ak1 - WF_TOK_RPAREN) * (uint32_t)(ak1 - WF_TOK_COMMA)) == 0u))
+            count = wf_call_plain_values_warm(eng, p, plain, lvals + na);
+            if (BUSTER_UNLIKELY(na + count > 6u || p + 2u * count > end))
             {
-                _Static_assert(WF_TOK_INT == WF_TOK_IDENT + 1u && WF_TOK_STR == WF_TOK_IDENT + 2u && WF_TOK_CHAR == WF_TOK_IDENT + 3u,
-                               "IDENT/INT/STR/CHAR must be contiguous");
-                if (BUSTER_LIKELY((uint32_t)(ak - WF_TOK_IDENT) <= 3u))
-                {
-                    const bool is_id = (ak == WF_TOK_IDENT);
-                    const uint32_t ad = datas[p];
-                    const WfVal bval = binds[is_id ? ad : 0u];
-                    const uint32_t aty = wf_val_type(bval);
-                    const uint32_t rm = (aty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
-                    const bool id_ok = wf_bind_is_fast(bval) && (aty & rm) == 0u;
-                    const WfVal imm_v = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)ad);
-                    const WfVal str_v = ((uint64_t)p << 32) | (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM);
-                    const WfVal lit_v = (ak == WF_TOK_STR) ? str_v : imm_v;
-                    const WfVal lv = is_id ? bval : lit_v;
-                    if (BUSTER_LIKELY(((uint32_t)(!is_id) | (uint32_t)id_ok) != 0u))
-                    {
-                        lvals[na] = lv;
-                        leaf_mask |= UINT32_C(1) << na;
-                        na += 1u;
-                        p += 2u;
-                        if (ak1 == WF_TOK_RPAREN)
-                        {
-                            break;
-                        }
-                        continue;
-                    }
-                }
+                const uint32_t inside = (end - p + 1u) >> 1;
+                count = count > 6u - na ? 6u - na : count;
+                count = count > inside ? inside : count;
             }
-            if (nl_idx == 0xffu)
+            na += count;
+            p += 2u * count;
+            if (kinds[p - 1u] == WF_TOK_RPAREN)
             {
-                nl_idx = na;
-                if (narrow && ((narrow_mask >> na) & 1u) != 0u)
-                {
-                    p = wf_eval_call_1nl_narrow_cold(eng, p, end, sig_p64, na);
-                }
-                else
-                {
-                    p = wf_eval_call_1nl_pm(eng, p, end, sig_p64, na);
-                }
-                na += 1u;
-                continue;
+                break;
             }
         }
-        multi = true;
-        p = wf_eval_call_multi_cold(eng, p, end, id, sig_p64, (narrow_mask << 24) | (leaf_mask << 16) | (nl_idx << 8) | na,
-                                    lbase);
-        break;
+        if (count < 4u && p < end)
+        {
+            if (nl_idx != 0xffu || na >= 6u)
+            {
+                multi = true;
+                p = wf_eval_call_multi_cold(eng, p, end, id, sig_p64, (narrow_mask << 24) | (wf_call_leaf_mask(na, nl_idx) << 16) | (nl_idx << 8) | na, lbase);
+                break;
+            }
+            nl_idx = na;
+            if (narrow && ((narrow_mask >> na) & 1u) != 0u)
+            {
+                p = wf_eval_call_1nl_narrow_cold(eng, p, end, sig_p64, na);
+            }
+            else
+            {
+                p = wf_eval_call_1nl_pm(eng, p, end, sig_p64, na);
+            }
+            na += 1u;
+        }
     }
     if (BUSTER_LIKELY(!multi))
     {
@@ -13767,7 +13808,7 @@ static inline __attribute__((always_inline)) WfExprOut wf_direct_call_body(
         {
             wf_call_count_check_cold(eng, bv, na);
         }
-        wf_call_load_args_warm(eng, lvals, leaf_mask, narrow_mask, sig_p64, false);
+        wf_call_load_args_warm(eng, lvals, wf_call_leaf_mask(na, nl_idx), narrow_mask, sig_p64, false);
         uint32_t sym_idx = eng->ident_sym_idx[id];
         if (BUSTER_UNLIKELY(sym_idx == 0u))
         {
@@ -13812,8 +13853,7 @@ static WfExprOut wf_eval_direct_call_narrow_cold(
     WfEngine* eng, uint32_t id, WfBind bv, uint32_t p, uint32_t save_mask, uint8_t call_dst, uint32_t lbase)
 {
     const WfTile* const tile = eng->tile;
-    return wf_direct_call_body(eng, id, bv, tile->kind, tile->data, eng->binds, eng->expr_end, p, save_mask, call_dst, lbase,
-                               true);
+    return wf_direct_call_body(eng, id, bv, tile->kind, eng->expr_end, p, save_mask, call_dst, lbase, true);
 }
 
 // A lazily materialized prototype can become fast-eligible on its first call; keep the same fast/convert
@@ -13828,8 +13868,7 @@ static WfExprOut wf_eval_direct_call_after_materialize_cold(
     if (wf_bind_sym_kind(bv) == WF_SYM_FUNC && (bv & ((UINT64_C(1) << 32) | BUSTER_WF_FUNC_NARROW_BIT)) == 0u && lbase + 6u <= 128u)
     {
         const WfTile* const tile = eng->tile;
-        result = wf_direct_call_body(eng, id, bv, tile->kind, tile->data, eng->binds, eng->expr_end, p, save_mask, call_dst, lbase,
-                                     false);
+        result = wf_direct_call_body(eng, id, bv, tile->kind, eng->expr_end, p, save_mask, call_dst, lbase, false);
     }
     else if (wf_bind_sym_kind(bv) == WF_SYM_FUNC && ((bv >> 32) & 1u) == 0u && lbase + 6u <= 128u)
     {
@@ -13861,7 +13900,6 @@ static WfExprOut wf_eval_direct_call_hot(WfEngine* eng, uint32_t id, uint32_t p,
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const restrict kinds = tile->kind;
-    const uint32_t* const restrict datas = tile->data;
     const WfBind* const restrict binds = eng->binds;
     const uint32_t end = eng->expr_end;
 
@@ -13886,7 +13924,7 @@ static WfExprOut wf_eval_direct_call_hot(WfEngine* eng, uint32_t id, uint32_t p,
                       (bv & ((UINT64_C(1) << 32) | BUSTER_WF_FUNC_NARROW_BIT | BUSTER_WF_FUNC_ALWAYS_INLINE_BIT)) == 0u &&
                       lbase + 6u <= 128u))
     {
-        const WfExprOut cr = wf_direct_call_body(eng, id, bv, kinds, datas, binds, end, p, save_mask, call_dst, lbase, false);
+        const WfExprOut cr = wf_direct_call_body(eng, id, bv, kinds, end, p, save_mask, call_dst, lbase, false);
         ret_v = cr.v;
         p = cr.next_p;
     }

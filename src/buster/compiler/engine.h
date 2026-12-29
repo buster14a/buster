@@ -3472,7 +3472,7 @@ struct WfEngine
     uint32_t expr_ol_top;
     uint32_t expr_ol_stk[32];
     uint32_t call_leaf_top;
-    WfVal call_leaf_vals[128];
+    WfVal call_leaf_vals[128 + 4]; // wf_call_plain_values writes four at a time
     uint64_t fn_at_bloom;
     uint32_t addr_taken_ids[64];
     const uint32_t* cur_param_ids;
