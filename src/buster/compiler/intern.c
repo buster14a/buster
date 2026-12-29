@@ -2945,8 +2945,7 @@ static bool wf_late_grow_cold(WfEngine* eng)
     return ok;
 }
 
-// Notes the #define of a name that is no identifier. A search takes the last one of a name (wf_late_find), so one that waits already gives
-// way to it. Returns false if there is no room.
+// Notes the #define of a name that is no identifier and that none waits for. Returns false if there is no room.
 static inline __attribute__((always_inline)) bool wf_late_note(WfEngine* restrict eng, uint64_t name, uint32_t len, uint32_t hash, uint64_t end)
 {
     const uint32_t number = eng->late_count + 1u;
@@ -3125,7 +3124,9 @@ static uint64_t wf_late_define(WfEngine* restrict eng, uint64_t pos, uint64_t hp
                 wf_pp_params_check(eng, name + len + 1u, end);
             }
             uint32_t hash = 0u;
-            if (BUSTER_LIKELY(end != 0u && end <= limit) && wf_name_is_new(eng, src + name, len, &hash) && wf_late_note(eng, name, len, hash, end))
+            // A name that waits already goes the ordinary way, which first takes the waiting #define and then compares the two.
+            if (BUSTER_LIKELY(end != 0u && end <= limit) && wf_name_is_new(eng, src + name, len, &hash) &&
+                BUSTER_LIKELY(!wf_bloom_has(eng, hash) || wf_late_find(eng, src + name, len, hash) == 0u) && wf_late_note(eng, name, len, hash, end))
             {
                 result = end;
                 uint64_t word = 0u;
