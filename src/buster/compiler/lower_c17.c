@@ -8360,7 +8360,7 @@ static inline void wf_emit_str_lit_warm(WfEngine* eng, uint32_t tok_p, uint8_t d
 BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_flush_mops_cold(WfEngine* eng);
 
-// The arguments between ASTART and the `)` of a call, one of which has brackets: a comma in them is an operator.
+// The arguments between ASTART and the `)` of a call, one of which has brackets or a `?`: a comma in them, or in front of its `:`, is an operator.
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint32_t wf_call_scan_args_brackets_cold(WfEngine* eng, uint32_t astart, uint32_t rparen_pos, uint32_t* arg_s, uint32_t* arg_e)
 {
@@ -8541,7 +8541,7 @@ static WfVal wf_emit_call_full_cold(
     if (!done && astart < rparen_pos)
     {
         bool parsed_fast = false;
-        if (BUSTER_UNLIKELY(wf_has_kind(tile->kind, astart, rparen_pos, WF_TOK_LBRACKET)))
+        if (BUSTER_UNLIKELY(wf_may_have_comma_operator(tile->kind, astart, rparen_pos)))
         {
             nargs = wf_call_scan_args_brackets_cold(eng, astart, rparen_pos, arg_s, arg_e);
             parsed_fast = true;
