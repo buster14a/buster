@@ -115,7 +115,7 @@ on dispatched runs. Hosted and full native runs read one
 suite inventory, `src/buster/tools/ci/correctness.tests`, with the same counts, seeds and
 external cross-checks. There is no vector emulation.
 Hosted runners are virtual machines, so the compiler runs there with
-transparent huge pages off (#1109, `arena_page_policy` in `lane.c`), and the
+transparent huge pages off (#1109, `arena_page_policy` in `arena.c`), and the
 9700X with them as its system has them.
 Baseline memory boundary tests also run with undefined-behavior checks.
 The hosted matrix additionally builds the entire compiler with each of
@@ -355,6 +355,14 @@ pull request, once the policy checks gate the tests, nothing would remain for it
 to stop; and on the other runs it would cut the coverage above. A merge-queue
 candidate has none of those reasons, and its run is cancelled at its first
 failure (#2703; see "The merge queue").
+
+### Stalled checkouts
+
+Now and then a `git fetch` of a checkout hangs: 21 of 20,578 took over 30 s in 228 runs of December 2026, up to 508 s, where the median is
+1 s. It is that one connection. The same machines read hundreds of megabytes at full speed right after it. So the workflows whose
+jobs a pull request or a candidate waits for set `GIT_HTTP_LOW_SPEED_LIMIT` and `GIT_HTTP_LOW_SPEED_TIME`: git ends a fetch that gets less than
+200 kB/s for 10 s, and `actions/checkout` waits 10 to 20 s and fetches again. It gives up after the third time. A machine that is
+always so slow couldn't load the 400 MB of the toolchain and the corpora either. `changes --self-test` pins both in each of these workflows.
 
 To check CI edits locally, run the selector's self-test and validate the shell
 and workflow syntax; keep Zen 5 performance measurements on

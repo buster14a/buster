@@ -907,3 +907,11 @@ cast_operand_right_21|ok||typedef int V __attribute__((vector_size(16))); int fn
 cast_operand_right_22|ok||typedef int V __attribute__((vector_size(16))); int fn(int); void vf(void); unsigned long g(void) { return sizeof((int (*)(void))vf); }
 cast_operand_right_23|ok||typedef int V __attribute__((vector_size(16))); int fn(int); void vf(void); int g(void) { return _Generic((int*)fn, int*: 1); }
 cast_operand_43|a vector converts only to and from a vector or an integer of its size||typedef int V __attribute__((vector_size(16))); int fn(int); void vf(void); unsigned long g(void) { return sizeof((V)fn); }
+# break and continue inside statement expressions (#6253).
+continue_in_stmt_expr|'continue' statement not in loop statement||int f(int a) { return ({ continue; a; }); }
+continue_in_switch_stmt_expr|'continue' statement not in loop statement||int f(int a) { switch (a) { case 1: a += ({ continue; 1; }); } return a; }
+break_stmt_expr_after_for|'break' statement not in loop or switch statement||int f(int a) { for (int i = 0; i < 2; i++) a += i; return ({ break; a; }); }
+break_stmt_expr_after_switch|'break' statement not in loop or switch statement||int f(int a) { switch (a) { case 1: a++; break; } return ({ break; a; }); }
+break_stmt_expr_in_while_cond|'break' statement not in loop or switch statement||int f(void) { while (({ break; 1; })) {} return 0; }
+break_stmt_expr_in_for_step|'break' statement not in loop or switch statement||int f(void) { for (int i = 0; i < 1; ({ break; i++; })) {} return 0; }
+break_stmt_expr_in_ai|'break' statement not in loop or switch statement||static inline __attribute__((always_inline)) int g(void) { return ({ break; 1; }); } int f(void) { int s = 0; for (int i = 0; i < 2; i++) s += g(); return s; }

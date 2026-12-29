@@ -258,6 +258,7 @@ _mm512_mask_compress_epi32	every input	-
 _mm256_maskz_compress_epi64	every input	-
 _mm512_maskz_compress_epi64	every input	-
 _mm512_maskz_expand_epi32	every input	-
+_mm512_maskz_conflict_epi32	every input	-
 _mm_gf2p8affine_epi64_epi8	every input	0-255
 _mm512_reduce_add_epi32	every input	-
 _mm512_reduce_add_epi64	every input	-
