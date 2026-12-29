@@ -747,6 +747,31 @@ static uint32_t wf_vfs_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, u
     return off;
 }
 
+static uint32_t wf_pp_str_prefix_cold(const WfEngine* eng, uint32_t soff, uint8_t* dst);
+
+// Copies the string literal whose quote is at eng->src[d] to the headers' text. Its token says only where the quote is, so the prefix comes along in front
+// of it, behind a 0 as in wf_src_arena_copy_literal_cold. Returns the place of the copy's quote, or 0.
+BUSTER_WF_WARM_FE
+static uint32_t wf_vfs_arena_copy_literal_cold(WfEngine* eng, uint32_t d)
+{
+    uint32_t result = 0u;
+    uint8_t prefix[2];
+    const uint32_t before = 1u + wf_pp_str_prefix_cold(eng, d, prefix);
+    const uint64_t end = wf_scan_string(eng->src, (uint64_t)d, eng->src_arena_cap);
+    const uint32_t len = end > (uint64_t)d ? (uint32_t)(end - (uint64_t)d) : 0u;
+    const uint32_t at = len > 0u ? wf_vfs_arena_alloc_cold(eng, before + len + 1u, 8u) : 0u;
+    if (at != 0u)
+    {
+        uint8_t* const to = eng->src_arena + at;
+        to[0] = 0u;
+        memcpy(to + 1u, prefix, before - 1u);
+        memcpy(to + before, eng->src + d, len);
+        to[before + len] = 0u;
+        result = at + before;
+    }
+    return result;
+}
+
 // Whether directory dir_idx of the search is a system directory: from the first -isystem one on (#5301).
 static inline bool wf_dep_dir_is_sys(const WfEngine* eng, uint32_t dir_idx)
 {
@@ -2656,13 +2681,7 @@ static bool wf_hdr_rec_literal_cold(WfEngine* eng, WfHdrRecorder* rec, uint8_t k
     else
     {
         // A string's text has to stay with the headers.
-        uint32_t at = d;
-        if (at < BUSTER_WF_VFS_BASE(eng))
-        {
-            const uint64_t end = wf_scan_string(eng->src, (uint64_t)at, eng->src_arena_cap);
-            const uint32_t len = end > (uint64_t)at ? (uint32_t)(end - (uint64_t)at) : 0u;
-            at = len > 0u ? wf_vfs_arena_copy_str_cold(eng, eng->src + at, len) : 0u;
-        }
+        const uint32_t at = d < BUSTER_WF_VFS_BASE(eng) ? wf_vfs_arena_copy_literal_cold(eng, d) : d;
         ok = at >= BUSTER_WF_VFS_BASE(eng);
         *data = at;
     }
