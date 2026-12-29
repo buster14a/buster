@@ -32132,6 +32132,12 @@ static uint32_t wf_lower_global_decl(WfEngine* eng, uint32_t p, uint32_t count, 
                     result = p;
                     done = true;
                 }
+                else
+                {
+                    // What was written stands behind the section's end. A gap of this unit's may have it, but none of the batch's next one.
+                    const uint32_t left = doff + (ne << sl);
+                    eng->data_left = left > eng->data_left ? left : eng->data_left;
+                }
             }
         }
         if (!done)
