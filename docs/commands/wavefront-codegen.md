@@ -31,6 +31,17 @@ same bytes and objects stay the same at every tile target. Its FDE adds `DW_CFA_
 `DW_CFA_def_cfa_expression` `[rbp] + 16` (`wf_eh_mark_realigned`, a pass of its own run only when the unit has such
 a function). A request that is not a power of two or is above 4096 fails, and so does an over-aligned local in a
 variadic function or with over 96 bytes of stack arguments, unless a stack parameter is aligned to as much.
+A local smaller than 16 bytes that asks for 16 has its 8-byte slot moved to a multiple of 16.
+
+`_Alignof` of an object or a member is its own alignment ([#6063](https://github.com/buster14a/buster/issues/6063)), as clang has it:
+the largest that its declarations ask for, larger or smaller than its type's, and for a member no more than its place in the record
+gives it. The typer's record of an expression has it (`WfExprInfo.alignment`). A local's is in its undo entry, in the upper half of
+`prev_next_callee`; a member's request in the first byte of `bf_meta`; and that of a name at file scope in `link_log`. A body that
+is read late sees what was declared before it: `WfRedeclared` and buster-opt's name log have the earlier alignment. An `aligned` on a
+parameter has no effect, so `_Alignof` of the parameter is its type's; clang aligns the parameter, and gcc refuses it.
+
+An attribute behind a declarator's `*`, in its parentheses or in front of a later declarator belongs to that declarator
+([#6176](https://github.com/buster14a/buster/issues/6176)); one among the specifiers belongs to each.
 `src/samples/compiler/values/request_align.c` compares layouts and placements with clang, and `unwind.c`'s
 `uw_aligned` throws and walks through a realigned frame.
 
@@ -47,6 +58,15 @@ a type that asks for more it has room to spare, and `wf_call_align_ret_cold` rou
 frame isn't realigned for it, which a variadic function and one with over 96 bytes of stack arguments refuse. The value of
 such a call is an lvalue through the address that the callee returns in `rax`, as `*p` is, not a frame slot.
 
+**Compound literals aligned above 16** (#6056): an automatic compound literal whose type asks for more than 16 bytes
+(structs, unions, arrays, vectors and over-aligned typedefs) reserves `align - 16` bytes of slack in its frame slot
+(`wf_expr_compound_lit_cold`), builds its initializer in a 16-aligned scratch slot, copies into the rounded-up runtime
+address, and returns an lvalue (or array address) through `sreg_v` without realigning the frame, so variadic functions
+and functions with over 96 bytes of stack arguments keep compiling. File-scope compound literals of over-aligned typedefs
+honour `wf_type_alignment` in `.data` (`wf_begin_global_lit_cold`), and `buster-opt` preserves typedef alignment across
+`wf_b1d_parse_type_name` and aligns wider vector compound literals in `wf_b1_vec_from_lanes`. `aligned_compound.c` covers
+these forms and contexts across eight stack depths.
+
 ## Packed expression operands
 
 In `wf_eval_expr`, the result of a member lookup already holds the lvalue flag, the type and the member
@@ -54,10 +74,12 @@ offset. Its register and stack flag are clear. A single addition puts the base r
 those free bits and sums the two 32-bit displacements. Only `.` keeps the base offset. For `->` the base
 is the pointer register, after the load if one was needed.
 
-For a binary operation the low seven bits of each type index `wf_operand_class`. Its 128 rows supply
-the load type, the promoted type and the bits still to test in a comparison. The check of the full
-operand keeps arrays and other special types on the general path. A pointer compares as an unsigned
-long and loads as a long.
+For a binary operation the type of each operand, with whether it is in a register, in memory or a constant, indexes
+`wf_operand_form`. Its rows supply the load, the promoted type, the width of an assignment, and two bytes in which
+each bit is a combination that the fast path can't take: another width on either side, two constants, a narrow value
+in memory, a pointer, a narrow assignment. The bytes of both operands and those of the operator (`wf_binop_op64`) are
+and-ed, so that one test covers all combinations. The check of the full operand keeps arrays and other special types on
+the general path. A pointer compares as an unsigned long and loads as a long.
 
 [Instruction counts and cold compiles](https://github.com/buster14a/buster-performance/tree/79fe69651681305810c01b9e8002a1d3f7a90e37/docs/measurements/wavefront-packed-operands-2026-12-26)
 showed 5.1–6.5% fewer instructions in the evaluator on eight projects. Whole-compile throughput rose
@@ -127,8 +149,10 @@ without the expansion. `compiler/lower_always_inline.c` has all of it.
 
 - **The mark:** the attribute sets a bit of the function's binding (`BUSTER_WF_FUNC_ALWAYS_INLINE_BIT`) and of its
   kept-back definition. `wf_eval_direct_call_hot` tests the bit in a comparison it made before, so other calls pay
-  nothing. The attribute alone keeps back a `static` function as `inline` does; an external function that has only the
-  attribute keeps its external definition.
+  nothing; parenthesised, dereferenced and address-of forms `(f)(x)`, `(*f)(x)` and `(&f)(x)` are deferred in
+  `wf_leaf_warm` and routed to `wf_eval_always_inline_call_cold` in `wf_expr_postfix_rare_cold` (#6151). The attribute
+  alone keeps back a `static` function as `inline` does; an external function that has only the attribute keeps its
+  external definition.
 - **The expansion** (`wf_ai_expand`) is a statement expression whose block is the kept-back body, lowered from a slice
   of the lazy tile. Each argument is converted into a slot of the caller's frame. Then the names that the body uses and
   the caller hides get their file-scope meaning back, and the parameters are bound. The value of the last statement's
@@ -160,8 +184,8 @@ without the expansion. `compiler/lower_always_inline.c` has all of it.
   lowered, so one behind its caller is expanded too, as clang does. The optimized functions have
   [an inliner of their own](wavefront-inlining.md). The pass that checks each function first
   expands nothing: each called body is checked once, on its own.
-- **Fixtures:** `always_inline.c`, `always_inline_needed.c` and `always_inline_c99.c` in `src/samples/compiler/values` ([the code
-  fixtures](wavefront-fixtures-code.md)).
+- **Fixtures:** `always_inline.c`, `always_inline_needed.c`, `always_inline_c99.c` and `always_inline_paren.c` in
+  `src/samples/compiler/values` ([the code fixtures](wavefront-fixtures-code.md)).
 
 ## Code that can't run leaves nothing in the object (#6319)
 
@@ -185,7 +209,9 @@ offset.
 - **Static objects in a declaration behind a jump stay,** as in gcc: code behind a label in the block may name them.
 - **A held-back function that only such code names** isn't emitted, but its errors are still reported: at the unit's end
   `wf_emit_referenced_inlines_cold` reads it like the others and takes it back (`dead_names`).
-- **Not known at `-O0`:** constants that don't fit in 32 bits (`ULONG_MAX == 0xffffffff`), floating-point ones, and `x * 0`.
+- **Not known at `-O0`:** plain 64-bit integer arithmetic that runs on the register hot path (`0x100000000ULL - 0x100000000ULL`)
+  and algebraic identities with runtime values (`x * 0`). Constant pointers, floating-point, complex and 128-bit integer constants
+  are tracked for constant conditions (#6454).
 - **What it costs other code:** 0.3% to 0.9% of the compile time, by corpus
   ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-dead-code-6319-2026-12-25)). No one
   test stands out: with all of them switched off the time is `main`'s to within 0.3%, and with one group switched off at a time no
@@ -193,6 +219,34 @@ offset.
   function of its own, and new cold code is `preserve_most` (else its warm callers spill around the call). Two forms had cost much
   more: the empty statement behind `fail();;`, which is skipped now, and an interpreter's loop behind `goto *to[*p];`, which was
   read to its end three times although a label that the table names stands first in it.
+
+## `_Atomic` objects (#5754)
+
+Every read, store and update of an `_Atomic` object is one access of all its bytes, sequentially consistent, whatever expression leads
+to it (`compiler/lower_atomic.c`, and `wf_emit_atomic_xadd_cold` and its neighbours in `lower.c` for scalars up to 8 bytes). Initializers are plain stores, as C17 7.17.2.1 has them.
+
+| Object | Read | Store | `++`, `--`, `op=` |
+| --- | --- | --- | --- |
+| integers, `float`, `double` | `mov` | `xchg` | `lock xadd`, or a loop of `lock cmpxchg` |
+| pointers | `mov` | `xchg` | `lock xadd` of the step in bytes |
+| structs, unions, complex numbers and vectors of up to 8 bytes | one `mov` | `xchg` | `lock cmpxchg` loop |
+| `__int128` | `__atomic_load` | `__atomic_store` | `__atomic_fetch_add_16`, `sub`, `and`, `or` and `xor`, else a loop of `__atomic_compare_exchange` |
+| `long double`, `__float128` and what else has over 8 bytes | `__atomic_load` | `__atomic_store` | loop of `__atomic_compare_exchange` |
+
+- **libatomic:** a program with an object of over 8 bytes needs `-latomic`, as with clang and gcc, whose objects can share it:
+  the library alone decides between `cmpxchg16b` and a lock, so none of these is written out here.
+- **Padding:** a store writes 0 to the bytes that the value doesn't have, the 6 of a `long double` and those between a struct's size and its
+  atomic one. The loops compare all bytes of what they read, so they end whatever was there before.
+- **A plain struct behind `*p = s`, an argument or an initializer** gives its own bytes, not the atomic object's larger size.
+- **Optimizer:** `buster-opt` has the pointers in its IR (`wf_b1_step_atomic_pointer`). A function that touches an atomic struct or a type of
+  over 8 bytes takes `-O0`'s code.
+- **clang 23 differs** in four places, where this follows C17: it refuses `p += n`, which 6.5.16.2p1 allows; it updates a complex
+  number by a load and a store, which loses other threads' updates; it converts the `1.5` of `i += 1.5` to `__int128` before it adds;
+  and `x += 1` on a `long double` never ends if the object's padding isn't 0.
+- **Not there:** steps of an atomic pointer to an array of variable length are refused by name. Reading a member of an atomic struct is
+  undefined (6.5.2.3p5) and stays a plain access, as in clang.
+- **Fixtures:** `atomic_objects.c` against clang, with the instructions and calls of its 759 functions, and `atomic_exact.c`
+  ([fixtures](wavefront-fixtures-code.md)).
 
 ## Instructions outside baseline x86-64 (#5981)
 
@@ -221,9 +275,8 @@ A vector is an object in memory in `-O0`'s code, so a cast between a vector and 
 register and a frame slot (`wf_emit_vec_cast_cold`); an operand already in memory, `__int128` included, only changes its type.
 A cast to or from anything else (another size, a pointer, a floating type, `_Bool`, a structure) is refused, as gcc does; clang
 accepts only `_Bool` from a one-byte vector. A static object takes the integer's value in the same way, also where the vector is an array's
-element or a member without braces; values that need more than 64 bits wait for
-[#6011](https://github.com/buster14a/buster/issues/6011). There `wf_vec_static_check_cold` refuses the same casts, and also
-arithmetic on vectors (`-(V)5LL`), which gcc and clang fold and the constant evaluator would carry from lane to lane.
+element or a member without braces, and arithmetic on vectors (`-(V)5LL`) is computed there lane by lane
+([#6084](https://github.com/buster14a/buster/issues/6084)). `wf_ce_vector_cast_cold` refuses the same casts.
 
 `++` and `--` on a vector add or take one in every lane, as gcc does; clang refuses them in C. Lanes of 16 bytes (`__int128`,
 `long double`, `__float128`) have no SSE2 instruction: `+`, `-` and unary `-` run the scalar operation lane by lane

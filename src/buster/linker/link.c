@@ -68,7 +68,7 @@
 // linker.md, "Lanes", rule 3). The adds below are the one-lane path, which the first implementation and the test
 // programs use.
 //
-// main.c includes this file after lane.c, whose Arena it uses; it includes linker/link_x86.h, whose X86Instruction
+// main.c includes this file after the base, whose Arena it uses; it includes linker/link_x86.h, whose X86Instruction
 // and form descriptions link_add_code_fixups reads. Layout, in this order:
 //   - API: the ids, the classes (BUSTER_LINK_CLASS_*), the symbol flags (BUSTER_LINK_SYMBOL_*) and sources
 //     (BUSTER_LINK_SOURCE_*), the fixup kinds (BUSTER_LINK_FIXUP_*), the instruction fields they patch (LinkField) and
@@ -93,9 +93,6 @@
 #include <buster/linker/link_x86.h>
 
 // The helpers the linker's files share (the encoder defined them until #5396 deleted it).
-#ifndef BUSTER_ARRAY_LENGTH
-#define BUSTER_ARRAY_LENGTH(x) (sizeof(x) / sizeof((x)[0]))
-#endif
 #define BUSTER_INLINE static inline __attribute__((always_inline))
 
 // The linkage of the linker's entry points that main.c's units compile in one of them, their home, and call there
@@ -1426,6 +1423,41 @@ static BUSTER_MAYBE_UNUSED bool link_class_is_written(uint8_t class)
 {
     return class == BUSTER_LINK_CLASS_TDATA || class == BUSTER_LINK_CLASS_INIT_ARRAY || class == BUSTER_LINK_CLASS_FINI_ARRAY ||
            class == BUSTER_LINK_CLASS_PREINIT_ARRAY || class == BUSTER_LINK_CLASS_DATA_RELRO || class == BUSTER_LINK_CLASS_DATA;
+}
+
+// The canonical PLT entries of a position-dependent executable (#4950, #5555), as a bitset by symbol: the imported
+// functions whose addresses the link has to know, which PC32, PC64, ABS32 and ABS32S fixups reach, and the ABS64 ones of
+// atoms that nothing writes. Each one's stub stands for the function everywhere, so it is exported there.
+static BUSTER_MAYBE_UNUSED void link_mark_canonical(const Link* link, uint64_t* marks)
+{
+    static const uint8_t direct[16] = {
+        [BUSTER_LINK_FIXUP_PC32] = 0x80, [BUSTER_LINK_FIXUP_PC64] = 0x80, [BUSTER_LINK_FIXUP_ABS32] = 0x80, [BUSTER_LINK_FIXUP_ABS32S] = 0x80, [BUSTER_LINK_FIXUP_ABS64] = 0x40,
+    };
+    const __m512i lookup = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)direct));
+    const uint8_t* kinds = link->fixups.kind;
+    memset(marks, 0, ((uint64_t)link->symbols.count + 63) / 64 * sizeof(*marks));
+    for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
+    {
+        const __m512i wanted = _mm512_set1_epi8((char)(link_class_is_written(link->atoms.class[atom]) ? 0x80 : 0xc0));
+        const FixupId begin = link->atoms.fixup_begin[atom];
+        const uint32_t count = link->atoms.fixup_count[atom];
+        for (uint32_t first = 0; first < count; first += 64)
+        {
+            const __mmask64 lanes = _bzhi_u64(UINT64_MAX, count - first < 64 ? count - first : 64);
+            const __m512i kind = _mm512_and_si512(_mm512_maskz_loadu_epi8(lanes, kinds + begin + first), _mm512_set1_epi8(BUSTER_LINK_FIXUP_KIND));
+            const __mmask64 known = _mm512_mask_cmplt_epu8_mask(lanes, kind, _mm512_set1_epi8(16));
+            for (uint64_t hits = _mm512_mask_test_epi8_mask(known, _mm512_shuffle_epi8(lookup, kind), wanted); hits != 0; hits &= hits - 1)
+            {
+                const SymbolId target = link->fixups.target[begin + first + (uint32_t)__builtin_ctzll(hits)];
+                const uint8_t source = link->symbols.source[target];
+                if ((source == BUSTER_LINK_SOURCE_RUNTIME_SHARED || source == BUSTER_LINK_SOURCE_FOREIGN_SHARED) &&
+                    (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION)
+                {
+                    marks[target / 64] |= 1ull << (target % 64);
+                }
+            }
+        }
+    }
 }
 
 static bool link_class_is_tls(uint8_t class)

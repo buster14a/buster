@@ -281,7 +281,7 @@ Not covered: `_Float16`, which buster doesn't have, types whose `typedef` change
 `wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]`, from the repository's root, runs one suite of
 `src/samples/compiler` alone: `pragma`, `cond`, `attributes` (EXTRA: a `buster-ld`, or a level for `linkage.c` alone), `diag` (EXTRA: the pairs'
 report),
-`required`, `pptok`, `sema` (EXTRA: the driver's level), `values`, `errors`, `names`, `references` or `tables` (EXTRA: a `buster-opt`), `target`, `outside` (EXTRA: the driver's level), or `preamble`, `options` or `driver`
+`required`, `pptok`, `sema` (EXTRA: the driver's level), `values`, `errors`, `names`, `references` or `tables` (EXTRA: a `buster-opt`), `target`, `outside` (EXTRA: the driver's level), or `batch`, `options` or `driver`
 (EXTRA: a `buster-wf`). They are in C, in `src/tests/compiler/gates_fixtures.c`, `tests/compiler/gates_errors.c`, `tests/compiler/gates_tables.c` and `tests/compiler/gates_driver.c` ([#5992](https://github.com/buster14a/buster/issues/5992)); the `self` gate starts
 each as a process of its own. A suite reads symbols and sections from the ELF files itself, takes a crash or a timeout as a
 failure, never as a refusal, and goes on
@@ -296,8 +296,8 @@ after a failed step, so that one run reports every failure. A one-line unit is a
 - **Lines** ([#6105](https://github.com/buster14a/buster/issues/6105)): 1,100 and 12,000 places whose line is needed, in four spellings and in as
   many functions. A tile has room for one at each of its tokens.
 - **`used`** ([#6580](https://github.com/buster14a/buster/issues/6580)): 16 to 5,000 `used` functions that are held back, marked where they are
-  defined or apart from it, beside 1,024 that nothing asks for and that would need a function from elsewhere. `preamble` has such marks
-  in a header that a batch restores.
+  defined or apart from it, beside 1,024 that nothing asks for and that would need a function from elsewhere. `batch` has such marks
+  in a header that a batch records.
 - **Moved objects** ([#6587](https://github.com/buster14a/buster/issues/6587)): objects that get their value or their size in a later declaration
   leave no room behind in `.bss` or `.tbss`. `wf_close_bss_gaps_cold` moves the others down before the optimizer's code refers to
   constants by their place. Forty more units have 60 objects each, of any size and alignment, with aliases, whose declarations
@@ -329,7 +329,7 @@ build/wf_gates --fixture errors build/buster-cc clang build/buster-opt # or name
 - **`names`:** `names/names.txt` has units that need a name, a size or a member that only comes after the function (C17
   6.2.1p7, #6172), and programs that a later or an inner declaration must not change.
 - **`references`:** `references/references.txt` has a held-back function with an error in it, and 26 ways to name it or not to.
-  `references/dead_code.txt` has 133 programs with code that can't run (#6319). They name functions that don't exist there, so they
+  `references/dead_code.txt` has 165 programs with code that can't run (#6319, #6454). They name functions that don't exist there, so they
   link only if the code left no reference, and end with a status that shows what did run: also what a `goto` or a `case` can get
   to. `wf_er_pairs` compares the length of objects with and without such code, which would show data, strings and local symbols.
   `references/named.txt` has 53 programs that name a function or an object without needing its address, as `!f` or `if (f)` do
@@ -345,6 +345,17 @@ refuses one or runs out of time. The judge (`wf_er_verdict`) has a test of its o
 
 **Qualifiers** are in `wf_opt_b1_test`'s `[qualifiers]` suite: 148 accesses to `volatile` and `_Atomic` objects, by the width,
 `volatile` and memory order that B1 gives them. 17 rows say what it makes instead today (#6229).
+
+### Token-mutation fuzzer (`wf_tokfuzz`, #6325)
+
+`src/tests/compiler/tokfuzz.c` mutates 1–2 tokens outside directives and compares `buster-cc` with `buster-opt -O2`.
+Mutants seed from `(seed, unit, case)` and `--select K/M` hashes unit names, so list edits move no other unit.
+`wf_gates`' `tokfuzz` gate runs `self-test`, checks `src/samples/compiler/tokfuzz/known.tsv` (resolved rows fail),
+and runs `--seed 6325 --select 1/6 --per-unit 1`.
+
+Longer: `wf_tokfuzz run --list units.tsv --known src/samples/compiler/tokfuzz/known.tsv --seed 1 --seconds 60 --dir out`.
+Finding: `replay SEED:UNIT:CASE --print-mutant`, reduce, check with `clang` and `buster-opt --opt-strict`,
+search open issues, then fix or file and update `known.tsv`.
 
 ## C17 fuzzer (`src/tests/compiler/fuzz.c`)
 
@@ -390,17 +401,16 @@ did not recognise and treat a lookup that missed as a usable value, so most inva
 object. These now stop the compile with exit 1, a message and no object:
 
 - **Static assertions** (`wf_static_assert_cold`, C17 6.7.10): `_Static_assert` and `<assert.h>`'s `static_assert`
-  at file scope, in a struct or union body and in a block. The condition goes through `wf_eval_const_expr_cold`; a
-  zero condition fails with `static assertion failed: MESSAGE` (the message's pieces joined as spelled, no quotes),
-  and so does a non-constant name, which evaluates to zero. A condition the evaluator does not consume up to the `,`
-  fails as not an integer constant expression; a false condition with a floating operand fails as unsupported. The
+  at file scope, in a struct or union body and in a block. The condition goes through `wf_const_int_cold`; a
+  zero condition fails with `static assertion failed: MESSAGE` (the message's pieces joined as spelled, no quotes).
+  A condition that isn't constant fails as not an integer constant expression. The
   message may be left out, as clang allows. A failing assertion in a `static inline` function that is never emitted
   is not seen, since its body is not lowered.
 - **Undeclared names** (`wf_fail_undeclared_cold`): an identifier or a called function with no binding and no symbol
   (`use of undeclared identifier 'y'`, `call of undeclared function 'foo'`), at every lookup that already fell back to
   `wf_func_name_bind_cold`. An undeclared name of a builtin family (`__builtin_`, `__sync_`, `__atomic_`, `__c11_`) that
   nothing lowers and that isn't a function of the library ([the language guide](wavefront-language.md#builtins)) fails as `unknown builtin 'NAME' is not supported` (`wf_check_unknown_builtin_cold`, #5565, #5611). In a static initializer the object being declared may name itself
-  (`T nil = { &nil };`, `wf_init_ident_bind_cold` finds the name among the declaration's tokens).
+  (`T nil = { &nil };`).
 - **Members**: a member a complete struct or union does not have, in an expression, a designator or `offsetof`
   (`wf_fail_no_member_cold`, on the member table's miss paths).
 - **Statements**: `break` outside a loop or switch and `continue` outside a loop (`wf_fail_break_cont_cold`); a
@@ -428,12 +438,7 @@ otherwise unchanged on SQLite, Lua, musl, the RAD Debugger and c-testsuite (1,78
 0.22% of `sqlite3.c`'s user instructions and 0.18% to 0.35% of five Lua units'; wall time at four `.text`
 placements read 0.999 to 1.003 on SQLite and 0.999 to 1.005 on `lvm.c`.
 
-- **Operands and conversions** (step 4): a struct or union value as a binary operator's operand, and a floating
-  operand of `%`, a shift or a bitwise operator (`wf_binop_operands_invalid_cold`, on the path that already takes
-  float and struct operands); unary `*` of a local variable whose type is no pointer, and a call through a name bound
-  to a non-pointer (both trust only a variable's own type: an element of an array of function pointers is not typed
-  as a pointer); unary `&` of a bit-field; a conversion to a scalar type from a struct or union value, from a void
-  expression, or between a floating value and a pointer (`wf_cast_invalid_cold` in `wf_emit_cast_cold`).
+- **Operands and conversions**: [C's constraints](wavefront-constraints.md) says which function has which rule.
 - **Argument counts** (`wf_call_count_check_cold`): a direct call whose argument count its prototype refuses. A
   compact signature (GP-register parameters, never variadic) carries its count in the binding and is checked on the
   inlined direct-call path and the multi-argument path; a full signature (floating, struct or variadic parameters)
@@ -456,12 +461,13 @@ placements read 0.999 to 1.003 on SQLite and 0.999 to 1.005 on `lvm.c`.
 The `;` check exposed #5794: a cast to a pointer to a function returning a function pointer (SQLite's `unixDlSym`)
 was not parsed, and the assignment stored an uninitialized register (`main`'s compiler segfaulted at `.load`).
 `wf_gates`' SQLite gate now builds its `cli14` shell with loadable extensions on, loads a clang-built extension that
-registers `wf_answer()` and calls it, comparing the output with clang's build. `wf_parse_abstract_declarator_cold` takes
-nested declarators, which `wf_parse_decl_item_cold` reads level by level, without recursion (#6041).
+registers `wf_answer()` and calls it, comparing the output with clang's build. `wf_parse_decl_item_cold` reads nested
+declarators level by level, without recursion (#6041).
 
-Not yet diagnosed: duplicate locals and conflicting file-scope redeclarations, negative array sizes, assignment to a
-`const` object or to an rvalue, `sizeof(void)` and `sizeof` of a bit-field, arithmetic and assignment on void values
-outside initializers, and argument counts of `f()`/`f(void)` declarations.
+Not yet diagnosed: negative array sizes, assignment to a
+`const` object or to an rvalue, `sizeof(void)` and `sizeof` of a bit-field, assignment of void values, and argument counts of
+`f()`/`f(void)` declarations. What clang and gcc only warn about, such as `p == 1`, has no message
+([#6493](https://github.com/buster14a/buster/issues/6493)).
 
 - **Fixtures**: `wf_gates --fixture required BUSTER_WF_CC [CLANG]`, which the diagnostic pairs' suite runs
   after the pairs (`wf_gates`' `self` gate; `--fixture errors` has `buster-opt` say the same): each unit with a message
@@ -661,11 +667,11 @@ control: exit 0 with a fresh object and depfile.
   token that appears only in a file or directory name or before the label, a stale object and a leftover depfile
   after a refusal, a warning without a refusal and a crash, and each must fail. It also checks pairs that reject both halves. Then `true` runs as the
   candidate, and it must miss all six diagnostics and fail all six controls.
-- **Pairs by clause:** `diag/clauses.txt` has 236 more, a line each: `CLAUSE|NAME|MESSAGE|INVALID|VALID`, from 6.4 to 6.10. It is where a new
+- **Pairs by clause:** `diag/clauses.txt` has 334 more, a line each: `CLAUSE|NAME|MESSAGE|INVALID|VALID`, from 6.4 to 6.10. It is where a new
   pair goes. The `diag` suite has Clang (`-std=c17 -pedantic-errors`) and `buster-cc -std=c17` refuse the invalid unit and compile the valid
   one. `buster-cc` must say MESSAGE and leave no object. The `errors` suite asks the same of `buster-opt -O2`. A violation that `main` accepts
   has no pair: the issues under [#5564](https://github.com/buster14a/buster/issues/5564) add theirs.
-- **Count:** the suite prints `diagnostics: 242 C17 pairs`, the six and those by clause, and fails below issue #5636's target of 200. The
+- **Count:** the suite prints `diagnostics: 340 C17 pairs`, the six and those by clause, and fails below issue #5636's target of 200. The
   units of `wf_fx_diagnostics` (`gates_fixtures.c`) and `tokens-bad.txt` are required too, but don't count: some need GNU extensions, such as
   case ranges, and several test one rule.
   GNU-profile checks, optional warnings and invalid programs without a diagnostic obligation stay outside that count.

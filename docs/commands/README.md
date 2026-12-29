@@ -46,7 +46,8 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `--merge-strings` (string literals, constants) | `linker/literals.c` | [foreign-literals](foreign-literals.md) |
 | `foreign-unwind` (COMDAT unwind pruning) | `linker/unwind.c` | [foreign-unwind](foreign-unwind.md) |
 | `test-import, benchmark-import` | `import.c` | [import](import.md) |
-| `test-lanes, benchmark-lanes` | `lane.c` | [lanes](lanes.md) |
+| `test-lanes, benchmark-lanes` | `lane.c`, `arena.c`, `exit_helper.c` | [lanes](lanes.md) |
+| `module-tests` | `src/buster/tools/ci/module-tests.c` | [modules](../modules.md#their-tests) |
 | `test-link` | `link.c` | [link](link.md) |
 | `benchmark-link` | `link_benchmark.c` | [link-benchmark](link-benchmark.md) |
 | `wf_bench --linker` (a linker change against its base) | `src/buster/tools/dev/bench_linker.c` | [linker-comparison](linker-comparison.md) |
@@ -59,7 +60,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `ab, time-runs, start-order, start-trace, test-profile` | `profile.c` | [profiling](profiling.md) |
 | `buster-wf, buster-cc, wf_gates, wf_bench, wf_memtrace` | `compiler/unit.c`, `tests/compiler/gates.c`, `tools/dev/` | [wavefront](wavefront.md), which lists its guides by subject |
 | register allocation in `buster-opt` (a design) | `compiler/opt/b2_soa.c` | [registers](../wavefront-registers.md) |
-| the most used locals next to `rbp` in `buster-opt` (a design, not built) | `compiler/opt/b2_soa.c` | [frame distance](../wavefront-frame-distance.md) |
+| the most used locals next to `rbp` in `buster-opt` | `compiler/opt/b2_soa.c` | [frame distance](../wavefront-frame-distance.md) |
 | `buster-cxx, wf_cxx_check` (C++) | `compiler/cxx/`, `tests/compiler/cxx/check.c` | [cxx](cxx.md) |
 
 ## Detailed sections

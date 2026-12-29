@@ -41,6 +41,10 @@ the build that the linker has, on AVX2, Arm, macOS and Windows, and writing code
 ([#6265](https://github.com/buster14a/buster/issues/6265)). They are designs; the engine runs on Linux x86-64 with AVX-512
 and writes code for x86-64 Linux only.
 
+[Whole builds in one process](../one-process-builds.md): Buster in Ninja's place under CMake, with an engine on each of its
+threads, and what an engine may keep between units ([#6702](https://github.com/buster14a/buster/issues/6702)). It is a
+design; today `buster-cc` compiles a batch on one thread and doesn't link.
+
 ## Guides
 
 Read the one for what you change; this file has what every change needs: the tools, the options, the build and the gates.
@@ -51,6 +55,7 @@ Read the one for what you change; this file has what every change needs: the too
 | [Compile speed](wavefront-throughput.md) | start-up, tiles, unity units, header records, the batch pool |
 | [Preprocessor](wavefront-preprocessor.md) | splices, directives, digraphs, predefined macros, headers, tokens in macros |
 | [Language](wavefront-language.md) | qualifiers, complex, binary128, attributes, pragmas, size limits |
+| [Constraints](wavefront-constraints.md) | what C forbids in an expression, and which function refuses it |
 | [Generated code](wavefront-codegen.md) | `-O0`: unwinding, alignment, `always_inline`, switches, inline assembly, vectors |
 | [Optimizer](wavefront-optimizer.md) | `buster-opt`: its code and encoder, the checks on B1 and B2, whole-program differentials |
 | [Per-function optimization experiment](wavefront-adaptive.md) | Compile time and generated program speed when selecting bodies for optimization and inlining |
@@ -90,6 +95,7 @@ move what a fixture or a function does into its own comment.
 | `wf_pptok` | `src/tests/compiler/pptok.c` | Preprocessing tokens in every place a macro can put them, against clang's and gcc's frozen answers ([the preprocessor guide](wavefront-preprocessor.md#preprocessing-tokens-by-macro-place-5895)); run by `wf_gates`' `self` gate |
 | `wf_sema` | `src/tests/compiler/sema.c`, `tests/compiler/sema_cells.c` | C's types and constant expressions, each form in each place, against clang's and gcc's frozen answers ([the checks guide](wavefront-checks.md#types-and-constant-expressions-wf_sema-4961)); run by `wf_gates`' `self` gate for both drivers |
 | `wf_fuzz` | `src/tests/compiler/fuzz.c` | In-process Wavefront C17 libFuzzer target (one reused engine, ASan+UBSan+fuzzer, label check, no disk I/O; CI's `fw1` item) |
+| `wf_tokfuzz` | `src/tests/compiler/tokfuzz.c` | Token-mutation differential fuzzer comparing `buster-cc` and `buster-opt -O2` verdicts, diagnostics and crashes (#6325, [the checks guide](wavefront-checks.md#token-mutation-fuzzer-wf_tokfuzz-6325)); run by `wf_gates`' `tokfuzz` gate |
 | `wf_bench` | `src/buster/tools/dev/bench.c` | Measurement-hygiene and paired (`--pair`) fresh-process benchmark harness (CPU pinning, SMT-sibling busy check, `perf stat -j` validation); `--sweep` is the whole 1% gate on the 9700X ([timing](wavefront-timing.md#timing-and-code-placement-wf_bench-wf_padc)) |
 | `wf_opt_bench` | `src/buster/tools/dev/opt_bench.c` | Optimizing-path M0 harness (#5521, #5520): builds & checksum-verifies `array_loops`, Track-2 (`T1`–`T5` plain + legality + guard-page probes + AVX-512 ceilings), Lua 5.4.8 (33u x 3 link orders x 5 scripts), and `speedtest1`; runs CPU-pinned paired benchmarks with Wilcoxon signed-rank & bootstrap 95% CI stats and parses `wf_bench --pair --raw` A/A noise controls |
 | `wf_memtrace` | `src/buster/tools/dev/memtrace.c` | Data-movement tracer (#5687): builds the stage-marked driver (`src/buster/tools/dev/memtrace_cc.c`) and the Intel Pin tool (`src/buster/tools/dev/memtrace_pin.cpp`), traces one compile and reports bytes loaded and stored per source byte by stage and by named buffer ([the timing guide](wavefront-timing.md#data-movement-by-stage-and-buffer-wf_memtrace-5687)) |
@@ -101,14 +107,14 @@ Both drivers read their gcc/clang options through `src/buster/compiler/cli.c` (`
 
 | Class | Options | Behaviour |
 | --- | --- | --- |
-| Supported | `-c`, `-o FILE`/`-oFILE`, `-I`, `-D`, `-U`, `-include`, `-iquote`, `-isystem`, `-idirafter` (joined and separate), `-nostdinc`, `-pthread` (`_REENTRANT`), `-std=` C99, C11 and C17 values (`__STDC_VERSION__` and `__STRICT_ANSI__` as clang 23 sets them), `-ffreestanding`/`-fhosted` (`__STDC_HOSTED__`), `-x c`, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP`, `@manifest`/`--manifest FILE`, `--manifest-report FILE` | As clang; manifest entries and reports in [batch manifest](#batch-manifest-5307) |
-| Ignored | `-O`, `-O0`..`-O3`, `-Os`, `-Oz`, `-Og`, `-g*`, `-W*` (but `-Wp,` and `-Wa,`), `-w`, `-pedantic`, `-pipe`, `-m64`, `-mcx16`, `-march=`, `-mtune=`, and the `-f` flags in `wf_cli_ignored_exact`/`wf_cli_ignored_prefix` | The object is byte-identical |
+| Supported | `-c`, `-o FILE`/`-oFILE`, `-I`, `-D`, `-U`, `-include`, `-iquote`, `-isystem`, `-idirafter` (joined and separate), `-nostdinc`, `-pthread` (`_REENTRANT`), `-std=` C99, C11 and C17 values (`__STDC_VERSION__` and `__STRICT_ANSI__` as clang 23 sets them), `-ffreestanding`/`-fhosted` (`__STDC_HOSTED__`), `-mcx16`/`-mno-cx16` and `-march=` (`x86-64`, `x86-64-v2/v3/v4`, `znver5`, `native`, for 16-byte `__sync_*` and `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16`), `-x c`, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP`, `@manifest`/`--manifest FILE`, `--manifest-report FILE` | As clang; manifest entries and reports in [batch manifest](#batch-manifest-5307) |
+| Ignored | `-O`, `-O0`..`-O3`, `-Os`, `-Oz`, `-Og`, `-g*`, `-W*` (but `-Wp,` and `-Wa,`), `-w`, `-pedantic`, `-pipe`, `-m64`, `-mtune=`, and the `-f` flags in `wf_cli_ignored_exact`/`wf_cli_ignored_prefix` | The object is byte-identical |
 | Rejected | everything else: `-E`, `-S`, `-M`, `-MM`, `-m32`, `-mx32`, `-funsigned-char`, `-fshort-enums`, `-fshort-wchar`, `-fpack-struct*`, `-fPIC`/`-fpic`, `-fcommon`, `-Ofast`, `-ansi`, `-std=c89`/`c23`, ... | Exit 1, a diagnostic naming the option, no object or depfile |
 
 An option that takes an operand (`-imacros`, `-isysroot`, `--sysroot`, `-iprefix`, `-iwithprefix`, `-Xclang`,
 `-Xpreprocessor`, `-MJ`, `-target`, `--param`, `-L`, `-l`, ...) consumes it whether it is supported or rejected, so
 the operand is never compiled as an input. Limits (64 include directories, 253 `-D`, 64 `-U`, 16 `-include`, 2,048
-inputs) are errors, not truncation. `-fpie`/`-fPIE`/`-fno-pic` are ignored because the engine's relocations (`PC32`,
+inputs) are errors, not truncation. A definition's text has no limit of its own (#6575): Linux takes arguments up to 128 KiB. `-fpie`/`-fPIE`/`-fno-pic` are ignored because the engine's relocations (`PC32`,
 `PLT32`, `64`, `TPOFF32`, `GOTTPOFF`, `REX_GOTPCRELX`) link into non-PIC and PIE executables, whose linker may be GNU `ld`,
 `lld` or `buster-ld` ([addresses from outside](wavefront-codegen.md#addresses-from-outside-the-unit-6106)); `-fpic`/`-fPIC`
 are rejected, since `PC32` data references and local-exec TLS cannot go into a shared object.
@@ -125,19 +131,36 @@ gcc and clang.
 It costs 40 instructions a file and no system call (`wf_may_write_over`). The writers know the old file's size and link count
 anyway, and every file is opened with `O_NOFOLLOW` first, which says whether its name is a link. Every input is asked who it is
 only where that leaves it open: an input is a link, is called `*.o` or `*.d` or didn't open, or an output is a link or has a
-second name. One case is missed, in a run over several files that hasn't read them all ahead, as `buster-cc` does with 256 or
-more: an input that is a symbolic link to the output of a unit before it, if no input before it is a link (#6541). To ask all
-inputs always closes that and takes 0.27 µs each on the 9700X, 2.4% of c-testsuite's 220 files and nothing measurable on Lua's 33
+second name. In a run over several files that hasn't read them all ahead, as `buster-cc` does with 256 or more, a later input
+can also be a symbolic link to the output of a unit before it (#6541). To ask all inputs always takes 0.27 µs each on the
+9700X, 2.4% of c-testsuite's 220 files and nothing measurable on Lua's 33
 ([measured](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/jolt-comparison-2026-12-26/outputs-6532)).
+So such a run asks them once, when a file is there that isn't as long as what will be written over it and is no ELF file, which no
+source is. It looks into at most 32 files before it asks all the same. A rebuild of the same sources does neither. A depfile of
+another length always asks.
+**One case is left,** and #6541 open for it: a source that is exactly as long as the output that replaces it
+is lost. The `options` suite runs it as a known failure.
 None is opened before its turn to find out, since it may be a pipe whose writer waits for an earlier object. Several files also
 hide a source that is bind-mounted, as a single file, over a name of its own.
+
+**An input or header may be a pipe,** whose text ends when its writers close it, not at the first short read (#6517). An input is
+read with `pread`, which a pipe refuses, until a call gives nothing: a short one doesn't end a file either, in a file system that
+answers in pieces. That is one call more for a small file, about 0.7% of the time of musl's 1,336 files on the 9700X. A batch that reads its inputs ahead leaves a pipe open for its
+turn, since its writer may wait for an earlier object.
+
+**Trigraphs** (#6535) are replaced under `-std=c99`, `c11` and `c17`, and not in the GNU modes, as in clang and gcc.
+`wf_replace_trigraphs_cold` does it once for each file as it is loaded, before anything looks at the text, so recorded headers
+hold replaced text. All units of a process have one mode. A `-D` definition gets the same. The C++ driver doesn't
+replace any yet, not even where C++14 and older do.
 
 **Include search** is gcc's: `#include "..."` searches the including file's directory, then the `-iquote`
 directories; both forms then search every `-I` directory, every `-isystem` directory, the system directories and
 the `-idirafter` directories, each kind in command-line order. The driver passes the directories grouped by kind
 with `inc_quote_count`, `inc_isystem_count` and `inc_after_count`; `wf_pp_init_sys_dirs_cold` puts the system
 directories between `-isystem` and `-idirafter` and sets `inc_sys_start` at the first `-isystem` directory, so
-`-isystem` headers are system headers for `-MMD`. The VFS and preamble-pool keys include the three counts.
+`-isystem` headers are system headers for `-MMD`. The VFS keys include the three counts.
+A directory that is given twice is searched once, by device and inode and not by its spelling (#6574): where it comes
+first, or in its place among the `-isystem`, system and `-idirafter` directories if it is one of those.
 
 **Depfiles** (`wf_cli_write_depfile`): before a unit's object is published, `-MD`/`-MMD` write one make rule to `-MF`'s file or
 to the object's path with `.d` for its suffix. Its targets are the `-MT`/`-MQ` ones or the object (quoted as `-MQ`
@@ -149,7 +172,7 @@ out system headers: `hdr_cache`'s `dep_sys` marks a header found in a system dir
 header (clang's `FileCharacteristic`); a `__has_include` hit counts by its directory alone, as clang's `HasInclude`
 callback does; and a path is listed when any of its entries is a user one, as clang lists a file one user inclusion
 reaches (a system header re-included from a user file is noted, `wf_dep_note_reinclude_cold`).
-The preamble pool captures and restores `dep_extra` with the rest of the unit's state.
+A recorded header keeps the files that it adds, for each unit that takes the header from its recording.
 Every unit of Lua (33), musl (1,336), sqlite3 and RAD's five programs lists clang's files under `-MD` and `-MMD`,
 alone and in a batch (#5301).
 `-MP` adds a phony rule per header. Names are escaped as clang escapes them, and the format is clang 23's, byte
@@ -185,7 +208,7 @@ validated option set applies to every entry; a manifest cannot be combined with 
 directories with the same basename (`d1/a.c` and `d2/a.c`) write their own objects. A nonempty depfile destination or
 target writes that entry's depfile (even without `-MD`); `-MD`/`-MMD` also write a depfile for every entry, using the
 object path with `.d` when its destination is empty, and `-MP` applies globally. Targets are quoted as `-MQ` quotes them.
-The engine uses the #5301 per-unit dependency logic, including preamble-pool hits.
+The engine uses the #5301 per-unit dependency logic, for recorded headers too.
 
 The binary manifest is little-endian and length-delimited: an 8-byte magic `WFMAN001`, `u32 job_count`, `u32 reserved`
 (zero), then one record per job: `u32 record_len`, then five fields each as `u32 length` followed by that many bytes:
@@ -249,7 +272,7 @@ single, multi-input and option behaviour unchanged.
 `-pthread`/`-std=`/`-ffreestanding` against clang, include order against clang, operands spelled `--wf-opt`, `--host-tier`, and that `buster-wf --bench-front`
 prints a report for a good unit and none, with exit 1, for one its front end refuses (#6135). `driver` checks
 depfile file sets against clang's
-`-MD` and `-MMD` for single units and a batch whose later units restore the preamble, `-MT`/`-MQ`/`-MP` byte for byte
+`-MD` and `-MMD` for single units and a batch whose later units take their headers from recordings, `-MT`/`-MQ`/`-MP` byte for byte
 with ` `, `$` and `#` in paths, no depfile after a failed compile, an incremental Ninja build where `ninja` is
 installed, objects unchanged by `-MD`, and, where `/dev/shm` is tmpfs, an advanced mtime after a large object is
 rewritten in place at the same size, plus binary/text/stdin manifests, report framing, alias rejection, bounds,
@@ -351,7 +374,7 @@ the linker and the order apart.
   ./build/wf_gates
   ```
   Optional filters: `--only GATE[,GATE...]` of `build`, `self`, `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`,
-  `libraries`, `skip`, `objcheck`, `opt`, `san`, `cxx`, `calls` (or `all`), `--except GATE[,GATE...]`, `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--libraries`, `--rad`,
+  `libraries`, `skip`, `tokfuzz`, `objcheck`, `opt`, `san`, `cxx`, `calls` (or `all`), `--except GATE[,GATE...]`, `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--libraries`, `--rad`,
   `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--parent-cc PATH` with `--parent-opt PATH`,
   `--require-qemu`, `--tmp`, `--keep-tmp`. An unknown option or gate name fails (#5466).
 
@@ -359,26 +382,29 @@ the linker and the order apart.
   `timeout` ends it. When a gate fails, the logs and the files made since that gate began stay there, and the
   run's last lines name it. `--keep-tmp` keeps everything; a directory given by `--tmp` is removed only after a pass.
 
-  <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1`, `w2`,
+  <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1` to `w3`,
   `m1` and `t1` items, [CI guide](../ci.md#wavefront-gates-on-hosted-runners)):
   ```sh
   clang -O2 src/buster/tools/ci/fetch-pinned.c -o build/fetch-pinned && build/fetch-pinned wavefront /tmp/wf-inputs
   ./build/wf_gates --arch vector --inputs /tmp/wf-inputs
-  ./build/wf_gates --except opt,san,calls --arch vector --inputs /tmp/wf-inputs     # CI's w1
-  ./build/wf_gates --only build,opt,san,calls --arch vector --inputs /tmp/wf-inputs # CI's w2, without calls on a pull request
-  ./build/wf_gates --only msan,equiv --arch vector --inputs /tmp/wf-inputs
-  ./build/wf_gates --only tsan,csmith,number,gen --arch vector --inputs /tmp/wf-inputs
+  ./build/wf_gates --except self,san,calls --arch vector --inputs /tmp/wf-inputs    # CI's w1
+  ./build/wf_gates --only build,san --arch vector --inputs /tmp/wf-inputs           # CI's w2
+  ./build/wf_gates --only build,self,calls --arch vector --inputs /tmp/wf-inputs    # CI's w3, without calls on a pull request
+  ./build/wf_gates --only msan,equiv --arch vector --other-arch v3 --inputs /tmp/wf-inputs
+  ./build/wf_gates --only tsan,csmith,number,gen,kernels --arch vector --inputs /tmp/wf-inputs
   ```
-  CI splits the same default gates differently on AVX2, and runs them [only in the merge queue](../ci.md#queue-only-checks).
-  Run them yourself before you queue a change to `isa.h` or to code that is chosen by the host's CPU. Both items use the
+  CI splits the same default gates alike on AVX2, and runs them [only in the merge queue](../ci.md#queue-only-checks).
+  Run them yourself before you queue a change to `isa.h` or to code that is chosen by the host's CPU. All items use the
   same inputs.
   ```sh
-  ./build/wf_gates --except opt,san,cxx --arch v3 --linker clang --inputs /tmp/wf-inputs     # CI's v3-1
-  ./build/wf_gates --only build,opt,san,cxx --arch v3 --linker clang --inputs /tmp/wf-inputs # CI's v3-2
+  ./build/wf_gates --except self,san,calls --arch v3 --linker clang --inputs /tmp/wf-inputs  # CI's v3-1
+  ./build/wf_gates --only build,san --arch v3 --linker clang --inputs /tmp/wf-inputs         # CI's v3-2
+  ./build/wf_gates --only build,self --arch v3 --linker clang --inputs /tmp/wf-inputs        # CI's v3-6
+  ./build/wf_gates --only msan,calls --arch v3 --linker clang --inputs /tmp/wf-inputs        # CI's v3-3
   ```
-  The default (`all`) runs the fifteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
+  The default (`all`) runs the sixteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
   ([the optimizer guide](wavefront-optimizer.md#differential-runs-wf_opt_diff-5524)), `--only equiv`
-  ([its guide](wavefront-equiv.md)), `--only number`
+  ([its guide](wavefront-equiv.md)), `--only versions` ([w1's comparison](../ci-wavefront-builds.md)), `--only kernels` ([its guide](wavefront-kernels.md)), `--only number`
   ([the checks guide](wavefront-checks.md#floating-constants-wf_number_test-6274)) and `--only gen`
   ([the checks guide](wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638)) run only when named and build only their own drivers (plus `buster-cc`
   for `tsan`'s single-threaded object oracle):
@@ -410,12 +436,12 @@ the linker and the order apart.
     clang's ([guide](cxx.md#checks)).
   - `calls` ([#6284](https://github.com/buster14a/buster/issues/6284)) runs `wf_calls`' self-test and 2,700 generated signatures between
     both drivers, clang and gcc ([the checks guide](wavefront-checks.md#generated-calls-wf_calls-6284)). It needs `gcc`.
-  - `san` runs `wf_gates --fixture preamble` with its ASan+UBSan driver, as `msan` does with its own
+  - `san` runs `wf_gates --fixture batch` with its ASan+UBSan driver, as `msan` does with its own
     ([#5639](https://github.com/buster14a/buster/issues/5639)). It enables LeakSanitizer (`detect_leaks=1`). Because the drivers exit via `SYS_exit_group` past `atexit`,
     `os.h`'s `wf_sys_exit` calls `__lsan_do_leak_check()` under ASan/LSan (respecting `detect_leaks=0`).
   - `msan` builds at `-O1` with `-fsanitize=memory -fsanitize-memory-track-origins=2 -fno-omit-frame-pointer` and
     sweeps `--test`, SQLite, Lua 33u, RAD `raddbg_main.c`, musl 1,336u, c-testsuite 220u, value fixtures and
-    `wf_gates --fixture preamble`.
+    `wf_gates --fixture batch`.
   - `tsan` builds at `-O0` with `-fsanitize=thread -fno-omit-frame-pointer`, requires at least 2 CPUs in affinity so
     the pipeline actually spawns its frontend thread, and runs `--test` plus `--wf-pipe` on SQLite (default and 4,096 /
     24,576 / 49,152 tile targets), Lua 33u alone and RAD `raddbg_main.c`, asserting every object is byte-identical to

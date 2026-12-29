@@ -393,7 +393,7 @@ full section say, has its constants, data, relocations and symbols taken back (`
 
 **What falls back:** complex and binary128 values, aggregates passed at an alignment above 64 bytes or returned at one above
 16 (vectors are not), [two rare shapes of arguments](https://github.com/buster14a/buster/issues/6352), inline assembly but for the forms below, atomic updates that need a
-compare-exchange loop, variably modified types but for the arrays that `wf_b1_lowers_vla` names, tables of label differences
+compare-exchange loop, `_Atomic` structs and types over 8 bytes, variably modified types but for the arrays that `wf_b1_lowers_vla` names, tables of label differences
 and thread-local ones of labels, `__builtin_signbit`, and calls of an `always_inline` function that nothing defines but inline
 and that [can't be inlined](wavefront-inlining.md). The report names the assembly's template and
 the called function. c-testsuite, `sqlite3.c`, `shell.c`, Lua and RAD have none of these (#5994).
@@ -413,7 +413,7 @@ the `-W` options and ignores them, so they don't change it. `--opt-strict` fails
 **Code that can't run** (#6319) has no block that leads to it, and blocks without a predecessor are dropped when B1 finishes a
 function, so what only they name isn't in the object. For that B1 gives a condition that it knows, or a `switch` on a constant,
 a plain branch (`wf_b1_known_cond`), and ends the block behind a call that doesn't return (`wf_b1_end_no_return`). An `if` that
-guards only `__builtin_unreachable()` is left out with its test. Null pointers and floating-point constants aren't known here.
+guards only `__builtin_unreachable()` is left out with its test. Constant pointers, floats and 128-bit ints fold too (#6454).
 Until B2 drops them the blocks are in the IR, and a loop there may lead into one that runs: `wf_opt_scc_is_irreducible` doesn't take
 that for a second entry, which would cost the function the faster interval builder.
 [`-O0`'s rules](wavefront-codegen.md#code-that-cant-run-leaves-nothing-in-the-object-6319) say what a call that doesn't return is.
@@ -574,8 +574,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   the object.
 - A `double` without an initializer in one case of a loop's `switch`: only that case moves it to and from the frame, and a
   `volatile` one has just the program's accesses, read back from the object (`wf_opt_dead_locals`, #6074).
-- The locks and fences of `_Atomic` scalars, which threads miss only by luck, read back from `values/atomic_paths.c`'s object at
-  three settings and from `buster-cc` (`wf_opt_atomic`, #6229). Atomic pointers and wider types are still plain (#5754).
+- The locks and fences of `_Atomic` objects, which threads miss only by luck, read back from three value fixtures' objects at
+  three settings and from `buster-cc` (`wf_opt_atomic`, #6229, #5754).
 - Every error that `buster-cc` finds in the invalid units of the other suites and of `samples/compiler/diag/errors.txt`,
   with
   its message, and what else is held to both drivers

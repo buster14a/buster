@@ -63,8 +63,8 @@ What isn't offered is refused by name, with exit status 1.
 ## The system layer
 
 - **`os.h` is the only way to the system,** but for [four named exceptions](#past-osh). For the compiler it already is,
-  with 26 calls. Its functions get names of their own (`os_open`, `os_read`) in Mod 3b, because every module will include
-  it. The base and the linker follow in Mod 3c.
+  with 26 calls. The base and the linker follow in Mod 3c. For them it gets functions with names of their own (`os_open`,
+  `os_read`), because every module will include it.
 - **Three implementations:** Linux (today's raw calls, inline), macOS (libSystem) and Windows (Win32). Starting
   `buster-opt` from `buster-cc` is part of it. Windows has no `execve`, so there the driver starts a child, waits, and
   returns its status.
@@ -79,8 +79,8 @@ What isn't offered is refused by name, with exit status 1.
 - **Other hosts** start through their normal C runtime, take Linux headers only from `--sysroot`, and refuse
   `-march=native`. On Arm the check at the start needs AES and CRC32, which ARMv8.0 leaves optional. Without them the
   program names what is missing and exits with 1, as x86-64 does today.
-- **Memory and threads for the linker:** `lane.c` is 4,954 lines, mostly tuning for Linux, behind a small interface
-  (`arena_*`, `lane_*`). Mod 3 splits it. Host 12 adds a second, plain implementation, and proves it on Linux x86-64
+- **Memory and threads for the linker:** `arena.c`, `lane.c` and `exit_helper.c` are mostly tuning for Linux, behind a small
+  interface (`arena_*`, `lane_*`). Host 12 adds a second, plain implementation, and proves it on Linux x86-64
   first. The daemon stays on Linux. Until Host 13 and 14, LLVM's `lld` links on those hosts.
 
 ### Results and errors
@@ -160,6 +160,8 @@ reading `/proc/1/stat`, goes through `os.h`.
   moves. Data can shift a little, so one full comparison goes with this change.
 - **It never overwrites anything.** The program is mapped with `MAP_FIXED_NOREPLACE`. If the place is taken, or the
   section is missing, cut short, changed or of another version, it refuses by name.
+- **[One-process builds](one-process-builds.md#one-file-several-names) change the start code too:** there one file is
+  compiler, linker and Ninja by its name. That is one program with one C library, not a second one stored in the file.
 
 **The loader has to give the AVX2 program what the kernel gives a new one:**
 
@@ -167,7 +169,7 @@ reading `/proc/1/stat`, goes through `os.h`.
 | --- | --- |
 | Its segments, mapped from the file with their permissions | The loader maps them from the section, whose place in the file has to fit their alignment |
 | Zeros in `.bss` | The loader clears the rest of the last page and maps the pages behind it |
-| `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_ENTRY` | The loader writes the AVX2 program's. By them glibc finds the thread-local storage, and `lane.c` the segments |
+| `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_ENTRY` | The loader writes the AVX2 program's. By them glibc finds the thread-local storage, and `exit_helper.c` the segments |
 | The other start data, such as `AT_BASE` and `AT_EXECFN` | It stays, because it is the same for any static program from this file |
 | The stack pointer and the registers at the entry | The loader restores them |
 | A program break behind its `.bss` | It stays behind the Zen 5 program's, at a random place up to 1 GiB further on (measured on Linux 6.18). So the AVX2 program is linked above that, and `malloc` has to go on with `mmap` where the break can't grow |
@@ -269,8 +271,9 @@ directory, addresses, padding or uninitialized bytes, hash seeds, or the C rules
 - **The AVX2 job runs `wf_gates --arch v3 --linker clang` at first.** Without that option `wf_gates` builds `buster-ld`
   for the same CPU, and its AVX2 version only comes with Host 2. From then on the job uses the default linker, until the
   runner replaces `wf_gates`.
-- **In the queue the AVX2 version passes every gate that the Zen 5 version does:** the fifteen gates (`v3-1`, `v3-2`),
-  `msan` and `equiv` (`v3-3`), and `tsan`, `csmith`, `number` and `gen` (`v3-4`). On a pull request `w1` checks only the
+- **In the queue the AVX2 version passes every gate that the Zen 5 version does:** the fifteen gates (`v3-1`, `v3-2`, `v3-6`, and
+  `calls` on `v3-3`), `msan` (`v3-3`), and `tsan`, `csmith`, `number` and `gen` (`v3-4`). `equiv` runs once for both versions, on `m1`, whose
+  drivers have to write [the same objects](ci-wavefront-builds.md#why-equiv-runs-once), byte for byte. On a pull request `w1` checks only the
   vector layer and every use of it, which finds an operation without an AVX2 form. `v3-5` is the compiler's fuzzer. The linker's checks and its fuzzer run for Zen 5 only until Host 2.
 - **An independent probe works out what a program should do on a machine:** run the Zen 5 version, run the AVX2 version,
   or refuse. `src/buster/tools/ci/vector-probe.c` does that for Zen 5 code today. The answer depends on the program and

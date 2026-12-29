@@ -53,7 +53,7 @@ struct String8
     uint64_t length;
 };
 
-#include <buster/lane.c>
+#include <buster/base_unity.c>
 #include <buster/linker/link.c>
 #include <buster/linker/import.c>
 #include <buster/linker/runtime.c>
@@ -416,7 +416,7 @@ static void executable_benchmark_program_kernel(Link* link, uint64_t got)
     uint64_t* relaxable = calloc(link->symbols.count / 64 + 1, sizeof(uint64_t));
     for (SymbolId symbol = 1; relaxable != 0 && symbol < link->symbols.count; symbol += 1)
     {
-        const bool image = executable_relocation_class(link, symbol, false, 0) == BUSTER_EXECUTABLE_RELOCATION_RELATIVE && !executable_is_ifunc(link, symbol);
+        const bool image = executable_relocation_class(link, symbol, false, 0, 0, 0) == BUSTER_EXECUTABLE_RELOCATION_RELATIVE && !executable_is_ifunc(link, symbol);
         relaxable[symbol / 64] |= image ? 1ull << (symbol % 64) : 0;
     }
     uint64_t others = 0;

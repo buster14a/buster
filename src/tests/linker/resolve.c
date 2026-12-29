@@ -3621,6 +3621,7 @@ static bool foreign_test_extended(const char* directory, Arena* arena)
 #include <tests/linker/icf.c>
 #include <tests/linker/section_order.c>
 #include <tests/linker/driver_dedup.c>
+#include <tests/linker/relink_frames.c>
 #include <tests/linker/literals.c>
 #include <tests/linker/driver_pipeline.c>
 #include <tests/linker/place.c>
@@ -3822,6 +3823,7 @@ static int run_foreign_tests(int argc, char** argv)
         passed = foreign_test_edges(directory, seed, &arena) && passed;
         passed = foreign_test_extended(directory, &arena) && passed;
         passed = foreign_link_test(directory, &arena, cross_check) && passed;
+        passed = foreign_link_test_scripts(&arena, seed) && passed;
         passed = foreign_dynamic_test(directory, &arena, cross_check, &system) && passed;
         passed = foreign_order_test(directory, &arena) && passed;
         passed = foreign_versions_test(directory, &arena) && passed;
@@ -3840,6 +3842,7 @@ static int run_foreign_tests(int argc, char** argv)
         passed = foreign_link_order_test(directory, &arena, cross_check) && passed;
         passed = foreign_test_versioned_driver(cross_check, directory, &arena) && passed;
         passed = foreign_driver_dedup_test(directory, &arena, &system) && passed;
+        passed = foreign_relink_frames_test(directory, &arena, cross_check, &system) && passed;
         passed = foreign_literals_test(directory, &arena) && passed;
         passed = foreign_driver_pipeline_test(directory, &arena) && passed;
         passed = foreign_place_test(directory, &arena, cross_check) && passed;

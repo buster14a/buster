@@ -111,6 +111,7 @@ _mm512_mullo_epi32	every input	-
 _mm_mullo_epi64	every input	-
 _mm512_mullo_epi64	every input	-
 _mm512_popcnt_epi8	every input	-
+_mm512_popcnt_epi16	every input	-
 _mm512_popcnt_epi64	every input	-
 _mm512_aesenc_epi128	every input	-
 _mm512_slli_epi16	every input	-
@@ -134,6 +135,7 @@ _mm512_rol_epi32	every input	0-255
 _mm512_bslli_epi128	every input	0-255
 _mm512_i32gather_epi32	every input	1,2,4,8
 _mm512_mask_i32gather_epi32	every input	1,2,4,8
+_mm512_i32gather_epi64	every input	1,2,4,8
 _mm512_mask_i32gather_epi64	every input	1,2,4,8
 _mm_cmp_sd_mask	every input	0-31
 _mm512_mask_blend_epi8	every input	-
@@ -221,12 +223,14 @@ _mm256_cvtepi16_epi8	every input	-
 _mm512_cvtepi16_epi8	every input	-
 _mm512_cvtepi32_epi16	every input	-
 _mm512_cvtepi32_epi8	every input	-
+_mm512_cvtepi64_epi8	every input	-
 _mm512_cvtepi64_epi32	every input	-
 _mm512_cvtepu8_epi16	every input	-
 _mm512_cvtepu8_epi32	every input	-
 _mm512_maskz_cvtepu8_epi32	every input	-
 _mm512_cvtepu8_epi64	every input	-
 _mm512_cvtepu16_epi32	every input	-
+_mm512_cvtepu16_epi64	every input	-
 _mm512_cvtepu32_epi64	every input	-
 _mm512_shuffle_epi8	every input	-
 _mm512_mask_shuffle_epi8	every input	-
@@ -242,7 +246,9 @@ _mm512_permutex2var_epi8	every input	-
 _mm512_maskz_permutex2var_epi8	every input	-
 _mm256_maskz_permutex2var_epi8	every input	-
 _mm256_permutexvar_epi16	every input	-
+_mm512_permutexvar_epi16	every input	-
 _mm512_permutexvar_epi32	every input	-
+_mm512_mask_permutexvar_epi32	every input	-
 _mm512_permutex2var_epi32	every input	-
 _mm_permutex2var_epi32	every input	-
 _mm512_permutex2var_epi64	every input	-
@@ -252,6 +258,8 @@ _mm512_mask_compress_epi32	every input	-
 _mm256_maskz_compress_epi64	every input	-
 _mm512_maskz_compress_epi64	every input	-
 _mm512_maskz_expand_epi32	every input	-
+_mm512_maskz_conflict_epi32	every input	-
+_mm_gf2p8affine_epi64_epi8	every input	0-255
 _mm512_reduce_add_epi32	every input	-
 _mm512_reduce_add_epi64	every input	-
 _mm512_reduce_max_epu32	every input	-

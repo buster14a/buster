@@ -4,13 +4,15 @@ This is the design of the modules that [the structure](structure.md) is made of:
 it may use, and who is responsible for the state that they share.
 [#6269](https://github.com/buster14a/buster/issues/6269) tracks the steps that build it.
 
-**Status.** Only [the check](#the-check) and its table,
-[`src/buster/tools/ci/modules.txt`](../src/buster/tools/ci/modules.txt), are built. The table describes today's files,
-and says of each definition that is to move where it goes. So the design is held against the code that there is.
-[Mod 3](#mod-3-the-base) is on its way: the tool for it is built (3a), and no definition has moved yet.
+**Status.** The base is made of modules since [Mod 3b](#mod-3-the-base). For the linker and the compiler
+[`src/buster/tools/ci/modules.txt`](../src/buster/tools/ci/modules.txt), the table that [the check](#the-check) reads,
+describes today's files, and says of each definition that is to move where it goes. So the design is held against the
+code that there is. Next is Mod 3c.
 
 **Numbers** are from `main` at `465eeffff` (December 25, 2026). The check ran with the pinned clang 23.1.4, and the
-trial's builds are clang 23.1.8's. [The record](#evidence) has every name behind the numbers.
+trial's builds are clang 23.1.8's. [The record](#evidence) has every name behind the numbers. They count the module
+`preamble`, which has gone since: the units of a batch share recordings of their headers now, and those are `pp`'s
+([#4961](https://github.com/buster14a/buster/issues/4961)).
 
 ## In brief
 
@@ -69,6 +71,10 @@ table lets hooks lead: [the rules](#uses-against-the-order).
 - **An inline function in a header has no static variable of its own.** clang's pragma for the one-file build can't make
   one internal, and the program wouldn't link. Ten functions have tables in them today. These go into the `.c` file, and
   the header declares them.
+- **`<assert.h>` stands in `base.h` alone** (later `system.h`), and in no other file of a module. It has no include
+  guard, and in some versions of glibc none around its declarations either, the 9700X's among them. Included again
+  inside the pragma, it declares them anew, and clang refuses that. The container's glibc and CI's have a guard there, so
+  neither finds the mistake.
 - **Switches come from the build,** such as `BUSTER_WF_OPT`, since a file that compiles alone doesn't see the entry file
   that defines them today.
 - **A text that is included twice belongs to the module that includes it.** `lower_walk_expr.c` and `lower_walk_body.c`
@@ -100,22 +106,24 @@ them. Mod 2 gives whole files their new names, and Mod 3 to 5 cut out the parts.
 
 ### Base
 
-| Module | Is for | Today | Then, in `src/buster/` |
+| Module | Is for | Before Mod 3b | In `src/buster/` |
 | --- | --- | --- | --- |
 | `base` | Types and attributes that everything needs | `src/buster/base.h` | `base.h` |
-| `string` | Slices of bytes, and buffers | `string.h`, part of `src/buster/tools/dev/performance/core.c` | `string.{h,c}` |
+| `string` | Slices of bytes, and buffers | `string.h`, part of the performance tools' `core.c` | `string.{h,c}` |
 | `sha256` | Hashes | part of `core.c` | `sha256.{h,c}` |
 | `json` | Reads JSON | `src/buster/json.c` | `json.{h,c}` |
 | `isa` | The CPU features that a build needs, and the only way to the vector headers | `isa.h` | `isa.h` |
 | `cpu` | The check at the start: which version this CPU runs | `cpu.h` | `cpu.{h,c}` |
-| `os` | System calls, the clock, and the C library's late start | `os.h` | `os.{h,c}` |
+| `os` | System calls, and the C library's late start. The clock from Mod 3c on | `os.h` | `os.{h,c}` |
 | `file` | Reads a file | part of `core.c` | `file.{h,c}` |
 | `arena` | Reserved and committed memory | part of `lane.c` | `arena.{h,c}`, `arena_internal.h` |
 | `lane` | Threads that run one function together, their barriers and scratch arenas | `lane.c` | `lane.{h,c}`, `lane_internal.h` |
 | `exit_helper` | Lets a program end before its memory is given back | part of `lane.c` | `exit_helper.{h,c}`, `exit_helper_internal.h` |
 
-**Until Mod 3b** `modules.txt` has `file` in front of `os`, and gives `lane.c`'s sanitizer macros to `base`. They go to
-`arena`: `lane.c` is under the MIT license and `base.h` isn't.
+**What came out of `lane.c`** is under the MIT license, and stays in files under it. So its macros about sanitizers stand in
+`arena.h` and not in `base.h`.
+
+**Until Mod 4** `arena` and `lane` have a file more, [`NAME_state.c`](#programs-that-are-still-one-file).
 
 **Three modules of [the layout](structure.md#layout-and-modules) can't be cut out of a file,** so they aren't in the
 table yet. `system.h` and `process` come with Mod 4, which has the build and the test programs that need them, and
@@ -177,12 +185,11 @@ Today's files begin with `c_wavefront_`, but for `compiler/unit.c`.
 | `intern` | An identifier's number, and what it is bound to | `intern.c`, parts of `base.h` and others | `intern.{h,c}` |
 | `object` | The ELF object: sections, symbols, relocations, unwind tables | parts of `encode.c` and `base.h` | `object.{h,c}` |
 | `encode` | Micro-operations to machine code | `encode.c`, part of `base.h` | `encode.{h,c}` |
-| `pp` | The preprocessor | `pp.c`, parts of `intern.c` and `base.h` | `pp.{h,c}` |
+| `pp` | The preprocessor, and what a batch keeps of its headers | `pp.c`, `demand.c`, parts of `intern.c` and `base.h` | `pp.{h,c}`, `demand.c` |
 | `lex` | Source bytes to tokens | `lex.c` | `lex.{h,c}` |
 | `constant` | Constant values, what is known of them, and the operations on them | `constant.c` | `constant.{h,c}` |
-| `lower` | Tokens to micro-operations | `lower.c`, `c17_cold.c`, `always_inline.c`, `decl_phrase.c`, `token_pairs.c`, `walk_expr.c`, `walk_body.c`, part of `base.h` | `lower.{h,c}`, `lower_c17.c`, and the others with `lower_` in front |
+| `lower` | Tokens to micro-operations | `lower.c`, `c17_cold.c`, `always_inline.c`, `decl_phrase.c`, `token_pairs.c`, `walk_expr.c`, `walk_body.c`, `lower_entity.{h,c}`, part of `base.h` | `lower.{h,c}`, `lower_c17.c`, and the others with `lower_` in front |
 | `unit` | Compiles one file, stage by stage | `compiler/unit.c` | `unit.{h,c}` |
-| `preamble` | Compiles many files, and keeps what their beginnings share | part of `compiler/unit.c` | `preamble.{h,c}` |
 | `trace` | The tracing of `buster-wf` | parts of `compiler/unit.c` and `base.h` | `trace.{h,c}`, until `buster-wf` goes |
 
 ### Optimizer
@@ -237,6 +244,7 @@ Today's files are in `tools/wavefront/`, the linker's two in `src/buster/compile
 | The other hosts' vectors | in `isa` | [#6407](https://github.com/buster14a/buster/pull/6407) |
 | C++'s and Rust's meaning of programs | an area of its own after the compiler's | [#6135](https://github.com/buster14a/buster/issues/6135) |
 | `gdb_index` | after `debug` | [the linker suite](linker-suite.md#later-steps) |
+| A reader of `build.ninja` with its logs, scheduler and archiver, and `service`, the only way from there to an engine | an area of its own after the linker's and the compiler's | [one-process builds](one-process-builds.md#where-the-code-goes) ([#6702](https://github.com/buster14a/buster/issues/6702)) |
 
 The target's constants, `target.h`, go with `type`, since they name its functions. [Target 2](targets.md) gives the
 target's description a place of its own.
@@ -279,8 +287,7 @@ some module uses:
   restores many.
 - **"Writes" includes handing out an address or a pointer** through which the receiver can write.
   `modules state WfEngine` prints writers and readers of each field.
-- **What `WfEngine` holds by value** stands in `engine.h` in front of it, and so do five records that the preamble
-  pool's notes copy. Their fields belong to their owners all the same.
+- **What `WfEngine` holds by value** stands in `engine.h` in front of it. Its fields belong to their owners all the same.
 
 The other shared structures:
 
@@ -320,7 +327,7 @@ The other shared structures:
 | Reason | From | To | Hooks |
 | --- | --- | --- | ---: |
 | The engine holds the unit's state of the optimizer and of C++ | `engine` | `opt_state`, `cxx_state` | 2 |
-| The optimizer's options also decide what the preprocessor defines, how `-O0`'s code uses the CPU, and which units may share a preamble | `pp`, `lower`, `unit`, `preamble` | `opt_isa`, `opt_state` | 17 |
+| The optimizer's options also decide what the preprocessor defines, how `-O0`'s code uses the CPU, and once which units could share a preamble | `pp`, `lower`, `unit`, `preamble` | `opt_isa`, `opt_state` | 17 |
 | The optimizer begins and ends with the unit | `unit` | `capture`, `opt` | 5 |
 | The optimizer defines macros of its own, and a `#pragma STDC` goes into the captured tokens | `pp` | `capture` | 2 |
 | The optimizer reads a function after what follows it, and a structure whose body comes there isn't complete in it | `type` | `capture` | 1 |
@@ -366,7 +373,7 @@ are judged apart:
 
 **In 3b and 3c, a program with a hot function that has moved is timed,** also when its *code* is the same: `buster-cc` on
 the eight corpora at `-O0`, `buster-opt` on them at `-O2`, `buster-cxx` on its `headers`, and `buster-ld` and
-`buster-ldc` by the linker's comparison. Each has to stay within 1%. Build times are compared in both.
+`buster-ldc` by the linker's comparison. Each has to stay within 1%, or the limits of [that comparison](commands/linker-comparison.md#reading-the-report). Build times are compared in both.
 
 **Mod 3 needs no hold and no receipt,** unlike Mod 2, 4, 5 and 8, because it touches few files. But others go on changing
 them, such as `os.h` in [#6625](https://github.com/buster14a/buster/pull/6625). So the proofs of a trial don't count for the
@@ -375,25 +382,25 @@ merge of every open branch that changes one of these files.
 
 ### Programs that are still one file
 
-Until Mod 4 brings the build table, `base_unity.c` puts the base into each program that includes `lane.c` today, by
+Until Mod 4 brings the build table, `base_unity.c` puts the base into each program that is one file, by
 [the recipe of the one-file build](structure.md#build). It stands beside the modules, and Mod 4 deletes it.
 
-**`build/compiler` is four units that share state.** Today 33 lines with `BUSTER_UNIT` in `lane.c` see to that. The
-modules have none:
+**`build/compiler` is four units that share state.** The modules don't know of it, and have no line with `BUSTER_UNIT`:
 
 - **One unit defines the shared variables, and the other three declare them.** They stand in `arena_state.c` and
   `lane_state.c`, which `base_unity.c` includes in the unit of `main` alone, and in every program that is one file. A
   weak definition in each unit wouldn't do: thread-local data would take its space once per unit.
-- **There are 17 of them,** and in sanitizer builds also the switch that lets a test limit threads and memory. 3b makes
-  two switches of that one, `arena`'s and `lane`'s, since `arena` may not use `lane`. So there it will be 19.
-- **The three variables of `exit_helper` stay each unit's own,** as today.
-- **The report of the threads,** which runs at the end of the process, goes to the unit of `main`.
+- **There are 17 of them,** and 19 in sanitizer builds, with the two switches that let a test limit threads and memory.
+  `arena` and `lane` have one each, since `arena` may not use `lane`.
+- **The three variables of `exit_helper` are each unit's own.**
+- **The report of the threads,** which runs at the end of the process, stands in the unit of `main`.
 - **Mod 4 puts the variables back** into the `.c` files.
 
-`same-code` doesn't see this program. So 3b compares its thread-local data, its start page, and the functions that run at
-its start and end with today's. `compiler test-lanes` stays until Mod 4, with its check of the start page, which needs
-`arena`, `exit_helper` and the link script together. It gets one new test: a unit writes the shared state, another one
-reads it, and a second thread finds state of its own.
+`same-code` doesn't see this program. So 3b compared its thread-local data, its start page, and the functions that run at
+its start and end. `compiler test-lanes` stays until Mod 4. It also has the tests of this program (`src/tests/app/main.c`):
+the start page, which needs `arena`, `exit_helper` and the link script together, and the shared state. Every unit has to
+find each variable at the same address and read what the unit before it wrote, and a second thread finds thread-local
+state of its own.
 
 ### How definitions move
 
@@ -414,7 +421,7 @@ libclang, so every session can bring its branch over.
   `static` of what a header now declares. If a branch has changed that, the tool stops before it writes anything, and
   names the line.
 - **A new definition of a branch** goes where its name fits. Otherwise it stays in the file with the old name, and the tool
-  names it. `core.c` is gone after 3b, so there the tool stops, with file and line, until the definition gets a place
+  names it. `core.c` is gone since 3b, so there the tool stops, with file and line, until the definition gets a place
   (`--place NAME=FILE`).
 - **`check` finds** a definition in a file that it has left.
 
@@ -442,16 +449,26 @@ sanitizer, the engine as the static analyzer sees it, `build/compiler`'s units, 
 
 ### Their tests
 
-- **`src/tests/test.{h,c}`** come with 3b, in their simplest form: `BUSTER_TEST(name)` registers a test and
+- **`src/tests/test.{h,c}`** are the framework, in its simplest form: `BUSTER_TEST(name)` registers a test and
   `BUSTER_CHECK(condition)` counts and reports. The program takes names, `--list`, `--seed` and `--rounds`. A test without
   a check fails, and so does a name that fits nothing.
 - **`module-tests`,** a tool beside `modules`, reads `modules.txt`, compiles each module alone, links its test with only
-  what it may use, and runs it. Most of these tests are `src/tests/lane.c`'s today.
+  what it may use, and runs it. The table's lines `test` name each module's test, and `alone` the sets of flags. If one
+  module of an area has a test, all with code need one.
 - **They run on a CPU that can run them.** The static analyzer's job may get a runner without AVX-512, so it builds them
   for plain x86-64. The correctness rows build them for their own target and sanitizer, on runners that are checked for
   AVX-512. Both build each module with the linker's flags and with the compiler's.
+- **`os.h` has two forms,** and its test runs in both in ordinary builds. Under a sanitizer it runs in the one that `os.h`
+  picks there, and checks that this is the right one.
 - **`isa.h`** refuses plain x86-64 on purpose. It keeps its own test, `wf_host_isa_test`, whose audit of the sources also
-  gets the new files of the base that the compiler uses.
+  reads the files of the base that the compiler uses.
+
+```sh
+clang -O2 -o build/module-tests src/buster/tools/ci/module-tests.c
+mkdir -p build/modules-out
+build/module-tests build/modules-out -- -march=x86-64                   # all of them, about 6 s
+build/module-tests build/modules-out arena os -- -march=native -fsanitize=address,undefined
+```
 
 ### The last part: `buster-ld` on `os.h`
 
@@ -460,7 +477,7 @@ sanitizer, the engine as the static analyzer sees it, `build/compiler`'s units, 
 - **What it links stays the same.** `wf_bench --linker outputs` links the ten inputs of the full comparison directly,
   through the daemon, and by the client's fallback, and compares the files with the parent's.
 - **Each of the 15 edits** through the daemon is patched or linked in full as before, there and back.
-- **All 35 rows** of the comparison are within 1%.
+- **All 35 rows** of the comparison are within their limits.
 - **The other four programs keep their *code*,** although the engine includes `os.h`.
 
 ### Tried before it was decided
@@ -488,12 +505,11 @@ The changes by hand that clang needs were a script's.
 ## What moves
 
 1,074 of 9,014 definitions with a name: 299 functions, 250 inline functions, 361 macros, 122 types and 42 tables. The
-rest keep their file, under its new name.
+rest keep their file, under its new name. The base's have moved with Mod 3b, and these are left:
 
 | From | To |
 | --- | --- |
 | `compiler/engine.h` | `type` 145, `pp` 126, `lower` 97, `intern` 52, `object` 23, `encode` 16, `preamble` 14, `trace` 11, `unit` 10, `numeral` 7, `scan` 7, `lex` 1 |
-| `lane.c` | `arena` 126, `exit_helper` 50, `base` 1, which goes to `arena` since |
 | `compiler/lex.c` | `scan` 66, `numeral` 28, `pp` 7, `intern` 1 |
 | `compiler/unit.c` | `preamble` 41, `trace` 28, `pp` 6, `type` 4, `object` 3, `lower` 3, `intern` 2, `engine` 1, `encode` 1 |
 | `compiler/encode.c` | `object` 86 |
@@ -503,7 +519,6 @@ rest keep their file, under its new name.
 | `compiler/opt/capture.c` | `codegen` 8, `opt` 6 |
 | `compiler/lower_always_inline.c` | `engine` 11 |
 | `compiler/lower.c` | `scan` 9, `type` 1 |
-| `src/buster/tools/dev/performance/core.c` | `sha256` 7, `file` 1 |
 | `linker/convert.c` | `converted` 7 |
 | `compiler/lower_c17.c` | `type` 2 |
 | `linker/order.c` | `resolve` 1 |
@@ -538,6 +553,9 @@ that it names.
 **It fails** on a use against the order that has no line, on a line that nothing needs any more, on a file that no line
 has, and on one that no program has. A line without a reason isn't read, and neither is a hook where none may lead.
 
+**In an area whose modules have tests** it also looks at the `#include` lines. A file includes headers of its own module and
+of those that this one may use, but no `NAME_internal.h` of another one, no code, and nothing that is no module's.
+
 **With the parent's table it also fails** on a circle that is new or in one more program, on such a hook without a new
 reason, on a hook that has become a circle, on the reverse without a new reason, and on a new direction between areas
 that were there. Programs count by their names. One that the parent's table lacks may have the circles and hooks of
@@ -551,6 +569,7 @@ llvm=PATH                         # with include/clang-c and lib/libclang.so
 clang -std=c17 -O2 -Wall -Wextra -Werror -I$llvm/include src/buster/tools/ci/modules.c -o build/modules -L$llvm/lib -lclang -Wl,-rpath,$llvm/lib
 build/modules check               # about 3 s
 build/modules check --before /tmp/parents-modules.txt
+build/modules check --area base --builds src/buster/tools/ci/modules-builds.txt   # as CI does: one area, in the sanitizer builds too
 build/modules offers buster-cc # what each module offers, by name, with its users and programs
 build/modules state WfEngine      # each field with its owner, writers and readers
 build/modules circles             # the circles and hooks behind their reasons, last those that lack a line
@@ -568,11 +587,11 @@ build/modules --self-test src/tests/tools/ci/modules
   array of it is one, and between areas any pointer is.
 - **A write through a pointer** that a function has kept. The place where it got the pointer counts as a write.
 
-**CI runs it** from Mod 3b on for the base, and from Mod 4 and 5 on for their areas. Then it also looks at the `#include`
-lines, once the headers are there, and at `buster-ld` as a sanitizer build has it, where `arena` uses more. From Mod 3c on
-it refuses [ways past `os.h`](hosts.md#past-osh). For that it has to look at calls before it drops the functions that no
-line of its table names, as it does today. The library is 43 MB compressed and 207 MB on disk, and CI's toolchain leaves
-it out today. The static analyzer's job restores it.
+**CI runs it** for the base, in the static analyzer's job, also over the sanitizer builds, where `arena` uses more. The
+other areas follow with Mod 4 and 5. From Mod 3c on it refuses [ways past `os.h`](hosts.md#past-osh). For that it has to
+look at calls before it drops the functions that no line of its table names, as it does today. The library is 43 MB
+compressed and 207 MB on disk. It comes with [the reduced toolchain](hosted-toolchain.md#reduced-inputs-5967), and only
+this job unpacks it (`BUSTER_HOSTED_LIBCLANG=1`).
 
 ## How it was proven
 
@@ -602,7 +621,7 @@ inside functions, or the program doesn't link. The document has the new form.
 | Forbidden uses, two of each kind for each module in each program | 1,807 planted, all found. No permitted one of 2,208 was refused |
 | One use swapped for another, so that no count changes | 16, all found |
 | The oracle: a name is changed where it is defined, and clang's errors have to be at the uses | 966 names of all kinds in ten programs, no difference unexplained |
-| `--self-test` | 289 cases, among them names made with `##`, nested macros, `offsetof`, a hook in each forbidden direction, one without a reason, a new one under an old reason, a circle that spreads to another program, and commands that would check nothing. Two walks with a planted fault, which both proofs have to notice |
+| `--self-test` | 321 cases, among them names made with `##`, nested macros, `offsetof`, a hook in each forbidden direction, one without a reason, a new one under an old reason, a circle that spreads to another program, and commands that would check nothing. Two walks with a planted fault, which both proofs have to notice |
 | Faults planted in the tool itself | 166. The self-test finds all but one, which changes nothing |
 
 ### Open
@@ -612,7 +631,8 @@ inside functions, or the program doesn't link. The document has the new form.
   file. [Mod 3b and 3c](#mod-3-the-base) do time: every program with a hot function that has moved, and the builds.
 - **The first trial's script** is no tool of this repository. [`restructure`](commands/restructure.md) is, and it
   [converts branches](#how-definitions-move) too.
-- **No module has a test of its own yet.** In the trial each compiles alone, but it is only linked with all others.
+- **The linker's and the compiler's modules have no tests of their own yet.** In the trial each compiles alone, but it is only
+  linked with all others. The base's have them since Mod 3b.
 
 ## Evidence
 

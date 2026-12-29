@@ -381,16 +381,16 @@ index](docs/commands/README.md#detailed-sections).
   [guide](docs/commands/ci.md).
 - `style list, show, lines, check, self-test` (layout rules, allowlist) — `src/buster/tools/ci/style.c` —
   [guide](docs/commands/ci.md).
-- `receipt` (whether a change that only moves code has shown everything) — `src/buster/tools/ci/receipt.c` —
+- `receipt` (whether a change that only moves code has shown everything) — `src/buster/tools/ci/` —
   [guide](docs/commands/receipt.md).
-- `same-code` (whether two revisions have the same machine code) — `src/buster/tools/ci/same-code.c` —
+- `same-code` (whether two revisions have the same machine code) — `src/buster/tools/ci/` —
   [guide](docs/commands/same-code.md).
 - `inventory check` (`src/tests/inventory.txt` names every test and check) — `src/buster/tools/ci/inventory.c` —
   [guide](docs/commands/ci.md#the-inventory).
-- `modules check` (what each module may use of the others) — `src/buster/tools/ci/modules.c` —
-  [guide](docs/modules.md#the-check).
+- `modules check` (what each module may use of the others), `module-tests` (each alone) —
+  `src/buster/tools/ci/` — [guide](docs/modules.md#the-check).
 - `restructure merge COMMIT` (a branch from before a move), `check`, `account` —
-  `src/buster/tools/ci/restructure.c` — [guide](docs/commands/restructure.md).
+  `src/buster/tools/ci/` — [guide](docs/commands/restructure.md).
 - `build/compiler COMMAND`, `buster-ld`'s response files — `main.c` — [guide](docs/commands/driver.md).
 - `test-executable, benchmark-executable` — `linker/write.c` — [guide](docs/commands/executable.md).
 - `benchmark-floors, test-floors-input` — [guide](docs/commands/floors.md).
@@ -403,7 +403,7 @@ index](docs/commands/README.md#detailed-sections).
 - `--merge-strings` (string literals) — `linker/literals.c` — [guide](docs/commands/foreign-literals.md).
 - `foreign-unwind` (COMDAT unwind pruning) — `linker/unwind.c` — [guide](docs/commands/foreign-unwind.md).
 - `test-import, benchmark-import` — `import.c` — [guide](docs/commands/import.md).
-- `test-lanes, benchmark-lanes` — `lane.c` — [guide](docs/commands/lanes.md).
+- `test-lanes, benchmark-lanes` — `lane.c`, `arena.c` — [guide](docs/commands/lanes.md).
 - `test-link` — `link.c` — [guide](docs/commands/link.md).
 - `benchmark-link` — `link_benchmark.c` — [guide](docs/commands/link-benchmark.md).
 - `wf_bench --linker` (a linker change against its base on the 9700X) — `src/buster/tools/dev/bench_linker.c` —
@@ -411,4 +411,4 @@ index](docs/commands/README.md#detailed-sections).
 - `parallel, test-parallel` — `parallel.c` — [guide](docs/commands/parallel.md).
 - `dev.c, ab, time-runs, test-profile, paired` — [guide](docs/commands/profiling.md).
 - `buster-cxx, wf_cxx_check` (C++) — `compiler/cxx/`, `tests/compiler/cxx/` — [guide](docs/commands/cxx.md).
-- `buster-wf, buster-cc, wf_gates, wf_fuzz, wf_gen, wf_calls, wf_opt_diff, wf_pptok, wf_sema, wf_objcheck, wf_equiv, wf_number_test, wf_bench, wf_memtrace, wf_t3_trips` — `compiler/`, `tests/compiler/`, `tools/dev/` — [guide](docs/commands/wavefront.md).
+- `buster-wf, buster-cc, wf_gates, wf_fuzz, wf_tokfuzz, wf_gen, wf_calls, wf_opt_diff, wf_pptok, wf_sema, wf_objcheck, wf_equiv, wf_number_test, wf_bench, wf_memtrace, wf_t3_trips` — `compiler/`, `tests/compiler/`, `tools/dev/` — [guide](docs/commands/wavefront.md).

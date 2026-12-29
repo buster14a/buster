@@ -16,7 +16,7 @@ requirements. [Command index](README.md).
   `--no-eh-frame-hdr` suppresses the `.eh_frame_hdr` it otherwise emits (#5034),
   and `-z relro`/`noexecstack`/`text` it takes as what its output is
   already, whose `-z execstack`/`noexecstack` (last of them) set `PT_GNU_STACK`'s
-  `PF_X` and govern executable-stack inputs (#5031), whose `-z notext` takes ABS64 text relocations as `DT_TEXTREL` dynamic relocations (#5034),
+  `PF_X` and govern executable-stack inputs (#5031), whose `-z notext` takes the ABS64 relocations of every section that isn't written as `DT_TEXTREL` dynamic relocations (#5034), and so makes no copy for them,
   whose `--build-id` styles it honors (`sha1` 20 bytes, `md5`/`uuid`
   16, `0xHEX` exactly those bytes; an unrecognized style warns and keeps its
   own hash, #5044; bare `--build-id` keeps its own hash over the chunks),
@@ -202,6 +202,11 @@ requirements. [Command index](README.md).
   the lanes, the session's start, the first inputs' opening with their
   objects' bytes and the resolution's, the conversion's and the writer's
   phases.
+  With `--version-script`, the conversion compiles the patterns once and each lane records the winning
+  rule for its names (#6372). Visibility, version assignment and export collection share that decision.
+  A `.symver` definition's visibility follows its own version's node instead (#6408), and an executable exports it only if
+  this decision or another option exports its name. The [pattern matcher](../linker-suite.md#version-script-patterns)
+  uses the linker's name table for exact names and scans for required substrings 64 bytes at a time.
   [The command contract](../../docs/foreign-driver.md) has the details. Its tests
   (`tests/linker/driver*.c`, `tests/linker/options.c`, `tests/linker/copy.c`, `tests/linker/bounds.c`)
   run through `test-foreign --cross-check`, and `test-foreign-corpus`

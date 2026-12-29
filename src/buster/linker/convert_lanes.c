@@ -829,6 +829,7 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
             .sym_flags = output->link.symbols.flags,
             .sym_source = output->link.symbols.source,
             .copied = state->copied,
+            .word_classes = foreign_link_word_classes(output, build->kind, state->copied),
             .min_special_sym = state->min_special_sym,
             .max_special_sym = state->max_special_sym,
             .min_local_special = state->min_local_special,
@@ -914,9 +915,13 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
                                                                                output->link.atoms.bytes[atom], object->symbols, input->symbols.count, 0, kinds, slice_check);
                         if (stored.failed == 0 && stored.unordered == 0 && stored.missing == 0 && stored.added <= task->fixup_count && stored.wide <= task->wide_count)
                         {
-                            if (active_check != 0 && (slice_check == 0 || stored.binding_failed != 0))
+                            if (active_check != 0 && (slice_check == 0 || (stored.binding & BUSTER_IMPORT_BINDING_FAILED) != 0))
                             {
                                 lane_checked = false;
+                            }
+                            if ((stored.binding & BUSTER_IMPORT_BINDING_WORD) != 0)
+                            {
+                                import_fixup_mark_words(slice_check, atom, columns.kind, columns.target, stored.added);
                             }
                             task->fixup_actual = stored.added;
                             task->wide_actual = stored.wide;
@@ -1045,6 +1050,7 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
                             .sym_flags = output->link.symbols.flags,
                             .sym_source = output->link.symbols.source,
                             .copied = state->copied,
+                            .word_classes = foreign_link_word_classes(output, build->kind, state->copied),
                             .min_special_sym = state->min_special_sym,
                             .max_special_sym = state->max_special_sym,
                             .min_local_special = state->min_local_special,
@@ -1763,11 +1769,12 @@ static void foreign_link_lane(void* argument)
         if (state->reloc_all_checked && bound_added_fixups)
         {
             state->reloc_all_checked = build->result.error == FOREIGN_LINK_ERROR_NONE &&
-                                       foreign_link_check_bound_fixups(&build->output->link, &build->bounds, pre_bounds_fixups, state->copied);
+                                       foreign_link_check_bound_fixups(&build->output->link, &build->bounds, pre_bounds_fixups, state->copied,
+                                                                       foreign_link_word_classes(build->output, build->kind, state->copied) != 0);
         }
         if (!state->reloc_all_checked)
         {
-            if (build->result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind) &&
+            if (build->result.error == FOREIGN_LINK_ERROR_NONE && !build->defer_copies && runtime_kind_is_dynamic_executable(build->kind) &&
                 build->has_shared_names && build->output->link.fixups.count > 1)
             {
                 const uint64_t words = 2 * (((uint64_t)build->output->link.symbols.count + 63) / 64);
@@ -1803,11 +1810,16 @@ static void foreign_link_lane(void* argument)
         const uint64_t fixup_total = build->output->link.fixups.count > 1 ? build->output->link.fixups.count - 1 : 0;
         const Range64 fr = lane_range(fixup_total);
         foreign_link_mark_copies_range(&build->output->link, state->copied, 1 + fr.begin, 1 + fr.end, true);
+        if (foreign_link_word_classes(build->output, build->kind, state->copied) != 0)
+        {
+            const Range64 ar = lane_range(build->output->link.atoms.count - 1);
+            foreign_link_mark_word_copies(&build->output->link, state->copied, 1 + (AtomId)ar.begin, 1 + (AtomId)ar.end, true);
+        }
         lane_sync();
     }
     if (lane == 0)
     {
-        if (build->result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(build->kind))
+        if (build->result.error == FOREIGN_LINK_ERROR_NONE && !build->defer_copies && runtime_kind_is_dynamic_executable(build->kind))
         {
             const uint64_t marked = state->copied != 0 ? foreign_link_mark_copies_count(&build->output->link, state->copied) : 0;
             build->result = foreign_link_copies_marked(build->output, build->foreign, build->arena, build->scratch.arena, state->copied, marked, build->kind == RUNTIME_KIND_NO_PIE);
@@ -1835,7 +1847,7 @@ static void foreign_link_lane(void* argument)
         state->check_skipped = check_skipped;
         build->ends[FOREIGN_LINK_PHASE_COPIES] = foreign_now();
     }
-    if (foreign_link_lanes_proceed(state) && !state->check_skipped)
+    if (foreign_link_lanes_proceed(state) && !state->check_skipped && !build->defer_copies)
     {
         const LinkError checked = link_check_lanes(&build->output->link);
         if (lane == 0 && checked != LINK_ERROR_NONE)
@@ -1860,11 +1872,12 @@ static void foreign_link_lane(void* argument)
             state->exports = BUSTER_ARENA_PUSH_ARRAY(build->arena, SymbolId, capacity);
             const bool versioned = output->copy_export_count != 0 || output->dynamic.version_defs != 0 || build->kind == RUNTIME_KIND_NO_PIE;
             state->export_versions = versioned ? BUSTER_ARENA_PUSH_ARRAY(build->arena, uint16_t, capacity) : 0;
-            state->canonical_bits = build->kind == RUNTIME_KIND_NO_PIE ?
+            const bool need_canonical = build->kind == RUNTIME_KIND_NO_PIE && !output->defer_copies;
+            state->canonical_bits = need_canonical ?
                                     BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint64_t, (output->link.symbols.count + 63) / 64) :
                                     0;
             if (state->export_marked == 0 || state->exports == 0 || (versioned && state->export_versions == 0) ||
-                (build->kind == RUNTIME_KIND_NO_PIE && state->canonical_bits == 0))
+                (need_canonical && state->canonical_bits == 0))
             {
                 build->result.error = FOREIGN_LINK_ERROR_MEMORY;
                 state->export_marked = 0;
@@ -1892,27 +1905,7 @@ static void foreign_link_lane(void* argument)
         if (lane == 0 && state->canonical_bits != 0)
         {
             // Canonical PLT entries (#4950), as the exact finish marks them: one scan, read by every lane below.
-            const uint64_t words = (output->link.symbols.count + 63) / 64;
-            memset(state->canonical_bits, 0, words * sizeof(uint64_t));
-            const Link* link = &output->link;
-            for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
-            {
-                const bool written = link_class_is_written(link->atoms.class[atom]);
-                const FixupId begin = link->atoms.fixup_begin[atom];
-                for (FixupId f = begin; f < begin + link->atoms.fixup_count[atom]; f += 1)
-                {
-                    const uint8_t kind = link->fixups.kind[f] & BUSTER_LINK_FIXUP_KIND;
-                    const SymbolId target = link->fixups.target[f];
-                    if ((kind == BUSTER_LINK_FIXUP_PC32 || kind == BUSTER_LINK_FIXUP_PC64 || kind == BUSTER_LINK_FIXUP_ABS32 ||
-                         kind == BUSTER_LINK_FIXUP_ABS32S || (kind == BUSTER_LINK_FIXUP_ABS64 && !written)) &&
-                        (link->symbols.source[target] == BUSTER_LINK_SOURCE_RUNTIME_SHARED ||
-                         link->symbols.source[target] == BUSTER_LINK_SOURCE_FOREIGN_SHARED) &&
-                        (link->symbols.flags[target] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION)
-                    {
-                        state->canonical_bits[target / 64] |= 1ull << (target % 64);
-                    }
-                }
-            }
+            link_mark_canonical(&output->link, state->canonical_bits);
         }
         if (state->canonical_bits != 0)
         {
@@ -1971,14 +1964,12 @@ static void foreign_link_lane(void* argument)
                 }
             }
         }
-        if (foreign_link_is_scripted(output))
+        if (output->version_script != 0)
         {
             // --version-script (#4989), as the exact finish applies it: unlisted names keep the marks above.
             for (uint32_t n = (uint32_t)mr.begin; n < mr.end; n += 1)
             {
-                const uint8_t* const bytes = foreign->names.bytes[n];
-                const uint32_t length = foreign->names.length[n];
-                const ForeignScriptDecision decision = foreign_link_script_decide(output, bytes, length);
+                const ForeignScriptDecision decision = output->version_script->decisions[n];
                 state->export_marked[n] = decision.matched ? (uint8_t)decision.global : state->export_marked[n];
                 marked_any = decision.matched && decision.global ? 1 : marked_any;
             }

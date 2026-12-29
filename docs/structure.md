@@ -5,13 +5,13 @@ This is a design. [#6265](https://github.com/buster14a/buster/issues/6265) track
 [the CI guide](ci.md) and [the wavefront guide](commands/wavefront.md) describe what there is today, and each step
 changes the guides about its subject.
 
-**Status.** Two steps are built. Mod 1 brought `same-code` ([guide](commands/same-code.md)), the inventory and its check
+**Status.** Mod 1 and 2 are built, and of Mod 3 two parts. Mod 1 brought `same-code` ([guide](commands/same-code.md)), the inventory and its check
 ([guide](commands/ci.md#the-inventory)), the linker's comparison ([guide](commands/linker-comparison.md)), the check
 that the comparisons can build an old revision ([guide](commands/wavefront-timing.md)), and the comparison of build
 times ([guide](commands/build.md#comparing-build-times)). With Mod 2 the files, directories and programs have
 [their new places and names](commands/restructure.md). [Modules](modules.md) says which modules there will be, and what
-each has and may use. It also has the design of [the next step](modules.md#mod-3-the-base), Mod 3, of which the tool is
-built. [The steps](#the-steps) come one at a time, with one pull request each. Mod 3 has three.
+each has and may use. Those of the base are there since [Mod 3b](modules.md#mod-3-the-base), and 3c is next. [The
+steps](#the-steps) come one at a time, with one pull request each. Mod 3 has three.
 
 **What is measured and what is planned.** Counts of files are from `main` at `a4b4b48f`. Counts of copied helpers and
 all build times are from December 23, 2026, the times on a container with 4 CPUs ([Evidence](#evidence)). What a step
@@ -31,7 +31,7 @@ is to reach is a plan.
 
 - **Editors don't work.** 93 of 145 source files can't be parsed alone, so clangd is blind there.
 - **Shared code is compiled again and again.** `main.c` is compiled 4 times with another `BUSTER_UNIT`, and 7 more
-  units each include `lane.c`, most of them `import.c` and `link.c` too.
+  units each include the base's modules, most of them `import.c` and `link.c` too.
 - **The build knows half of the project.** CMake builds the linker. The compiler is built by `wf_gates` and by
   commands in guides, and CI builds 84 small programs with a command each.
 - **Helpers are copied.** There are 55 versions of "read a file", 61 of "write a file" and 219 of "run a process".
@@ -96,7 +96,7 @@ code to it. The rules for every file:
   it uses and compiles alone. `name_internal.h` exists only where tests or a sibling need more.
 - **A function is `static` or declared in its header.** Modules builds use `-Wmissing-prototypes`.
 - **A header holds no state that changes.** With an object for each `.c`, each object would have a copy of its own.
-  `wf_libc_late` and `wf_libc_late_init` are the only two cases today, and they move to `os.c`.
+  `wf_libc_late` and `wf_libc_late_init` were the only two cases, and stand in `os.c` since Mod 3b.
 - **An inline function in a header has no static variable,** not even a table: [the one-file build](#build) couldn't
   make it internal.
 - **Base modules need no AVX-512,** so tools run on any CPU, and CI compiles each for plain x86-64. Only modules with
@@ -104,10 +104,9 @@ code to it. The rules for every file:
 - **A text that is included more than once,** like the walk that `-O0` and the optimizer are to share
   ([#6089](https://github.com/buster14a/buster/issues/6089)), gets default hooks, so that it also compiles alone.
 - **Reuse, don't rewrite.** `os.h` was `c_wavefront_sys.h`, `cpu.h` was `host_tier.h`, and `isa.h` was `host_isa.h`.
-  Arena, lane and exit helper come out of `lane.c`. Buffers, SHA-256 and the reading of files come from
-  `src/buster/tools/dev/performance/core.c`, and JSON from `src/buster/json.c`.
-- **Licenses.** Files split from `lane.c` keep its MIT header, and `THIRD_PARTY_NOTICES.md` changes its paths in the
-  same pull request.
+  Arena, lane and exit helper came out of `lane.c`, and buffers, SHA-256 and the reading of files out of the
+  performance tools.
+- **Licenses.** The files that came out of `lane.c` keep its MIT header, and `THIRD_PARTY_NOTICES.md` names them.
 - **When size is a problem:** clang needs over 1 s to parse a file on the 9700X (0.4 to 0.9 s here today), or the
   file's compile takes over 40% of a clean Develop build's wall time. Then it is split.
 
@@ -219,7 +218,7 @@ features and a missing program inside that file are entries too:
 
 - **`test.h`** in `src/tests/`: `BUSTER_TEST(name)` registers through a linker section, with a form each for ELF, Mach-O
   and COFF. `BUSTER_CHECK(condition)` replaces more than 20 copied helpers. `BUSTER_EXPECT` is taken: `base.h` has it for
-  [branch hints](coding-style.md). Both come with Mod 3, for the base's modules. Tests share a process, and from Mod 4 on
+  [branch hints](coding-style.md). Both came with Mod 3, for the base's modules. Tests share a process, and from Mod 4 on
   the rest run in a new one after a crash.
 - **The runner replaces** `compiler parallel`, `correctness.tests`, `wf_gates` and the programs in `src/tests/tools/ci`.
   It runs the longest first, filters and shards, prints the command that reproduces a failure, and never compiles a
@@ -285,7 +284,7 @@ Each step changes its guides in the same pull request. Every new check first fai
 | **Mod 1** | This document | `same-code`, with its levels and its list of allowed differences. The complete inventory and its check. Placement checks for the linker too. The linker's full comparison as a command. A test that `wf_bench --sweep` can build an old and a new revision. Baselines of clean and one-edit builds. [What Mod 2's proof needs](#the-move). [The design of the modules](modules.md) with its check | `same-code` finds a changed constant, branch target, relocation and data byte, two swapped functions, a hot function that moved, a changed binding, visibility, size of thread-local storage and section flag, and two start functions in another order. Placements that differ in the page but not in the cache line are found too. A check without an entry or an owner fails CI. The baselines are recorded |
 | **Mod 2** | Mod 1, and the owner's OK to the modules' design | Files, directories and programs move, C++'s sources, driver, checker and fixtures among them. `.clangd`. A `.gitattributes` rule that keeps every sample's bytes | [All of this](#the-move) holds. Workflows, hooks, `changes.c`, `build_regression.c`, guides and notices use the new paths. A check refuses new files in old places |
 | **Mod 3a** | Mod 2 | `restructure` moves definitions, accounts for them, and brings open branches over. The list of names is there, but not in force yet. No shipped code changes | Its tests make each kind of change before the move and after it, and both give the same tree. On a trial of 3b's move [every definition is accounted for](modules.md#every-definition-is-accounted-for) |
-| **Mod 3b** | Mod 3a | [The base's modules](modules.md#mod-3-the-base), from `lane.c`, `os.h`, `cpu.h`, `string.h`, `json.c` and `src/buster/tools/dev/performance/core.c`. `test.h`, and a test for each module that has code. CI checks what the modules use, and that they compile for plain x86-64 | [The three conditions](#modules-that-stand-alone) hold for the base, and every definition is accounted for. `wf_libc_late` and `wf_libc_late_init` exist once. No build is slower |
+| **Mod 3b** | Mod 3a | [The base's modules](modules.md#mod-3-the-base), from `lane.c`, `os.h`, `cpu.h`, `string.h`, `json.c` and the performance tools' `core.c`. `test.h`, and a test for each module that has code. CI checks what the modules use, and that they compile for plain x86-64 | [The three conditions](#modules-that-stand-alone) hold for the base, and every definition is accounted for. `wf_libc_late` and `wf_libc_late_init` exist once. No build is slower |
 | **Mod 3c** | Mod 3b | The base and the linker reach the system through [`os.h`](hosts.md#the-system-layer) | The other four programs have the same *code*. `buster-ld` links [the same files](modules.md#the-last-part-buster-ld-on-osh) and loses nothing in a full comparison. No build is slower |
 | **Mod 4** | Mod 3 | The linker as modules, the build table with both builds, `system.h`, the test programs for base and linker with `process`, the editor's database. CI checks what the linker's modules use. The ownership checks go, and `link-foreign` goes once its callers run `buster-ld` | [The three conditions](#modules-that-stand-alone) hold for the linker. [Every build](#which-builds-are-tested) passes the inventory. A planted crash costs one test while the rest still run |
 | **Mod 5** | Mod 4 | Compiler, optimizer and C++ driver as modules in the same build, with their test programs. CI checks what all modules use. `wf_gates` runs the build's programs instead of building its own | The same as Mod 4 for their modules, with `wf_gates` |
@@ -294,7 +293,7 @@ Each step changes its guides in the same pull request. Every new check first fai
 | **Mod 8** | Mod 7 | Functions and types renamed with the same tool and map, `cmake/BusterLdStartOrder.txt` included | *Code* is the same. No name clashes in any program |
 | **Mod 9** | Mod 5 | Clean and edited builds timed on the 9700X with and without the IR splitters | The owner has the result, and they are kept or deleted |
 | **Mod 10** | Mod 7 | The prune, and the check for dead code with its list. `docs/commands/build.md` rewritten, the module rules in `docs/coding-style.md` | The check fails on a planted function and on a stale entry of the list |
-| **Mod 11** | Mod 5 | Two studies as issues: the engine fully on shared modules, and one `buster` file | Both are filed, each to be closed only with a measured recommendation |
+| **Mod 11** | Mod 5 | A study as an issue: the engine fully on shared modules. The second one, one `buster` file, has become [step 1 of one-process builds](one-process-builds.md#the-steps) ([#6704](https://github.com/buster14a/buster/issues/6704)) by the owner's decision of December 28 | It is filed, to be closed only with a measured recommendation |
 
 - **Every pull request passes the whole inventory before it merges.** `build/compiler` stays from Mod 4 on, built from
   the modules, with the same command names for its callers in CI and the tools.
@@ -446,7 +445,7 @@ own parent,** so that other people's changes don't count.
   hand-written commands beside `build.sh` until Mod 5.
 - **The edits are the same on both sides.** The command has each as a text of today's tree and what replaces it, and Mod
   2's map says where it goes later: a new declaration in `src/buster/base.h`, which compiler and linker share (later in
-  `system.h`, which is precompiled, so nearly everything follows), one beside the arena's in `lane.c` (later `arena.h`),
+  `system.h`, which is precompiled, so nearly everything follows), one beside the arena's in `arena.h` (`lane.c` before Mod 3b),
   and a changed function in `import.c` and in `compiler/lower.c`.
 - **Rounds of base, head, head, base,** and every other one the other way around. A round's ratio is head's two times over
   base's two. A build passes if the 95% interval of the rounds' mean ratio ends at +1% or below, in wall time and in CPU

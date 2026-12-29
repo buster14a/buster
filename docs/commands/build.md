@@ -1060,12 +1060,33 @@ for the shortest edit rather than Release in parts' code:
 - **DWARF 4 line tables** (`-gdwarf-4 -gline-tables-only`, whatever
   `BUSTER_DEBUG_INFO` says), which record no file's checksum, so that an edit
   of a file recompiles only the parts its edit changed.
-- **The heavy files are apart** (`--deal 90`). The hash of a file's path says
-  which part its functions begin in, so a move deals the files anew. After
+- **The heavy files are apart** (`--deal 644689`). The hash of a file's path
+  says which part its functions begin in, so a move deals the files anew. After
   #6269's, by bad luck, an edit of the linker waited 5.2 s instead of 3.9 s for
-  one large part. `--deal` is a number mixed into that hash. After a move, time
-  the edits (`wf_bench --build-times`), and if they are slower, try other
-  numbers: `presplit --report` prints each part's cost.
+  one large part, and when `lane.c` was taken apart, `arena.c` came into parts
+  that an edit of `import.c` rebuilds. `--deal` is a number mixed into that
+  hash. **After a move, look for another one,** first by calculation:
+  - **The cost of a part** is that of its functions by `presplit --report`, but
+    a test's function counts for a sixth, because it stays unoptimized. Without
+    that the calculation is wrong: it said 10% less work for 475512, and an
+    edit of `import.c` then took 7.6% more CPU time.
+  - No unit's largest part may be larger than before the move.
+  - An edit is made in each file of the base and the linker, one after another,
+    and the real `part*.bc` are compared before and after it. What counts is the
+    cost of the parts that changed, over all files, weighted by their lines. An
+    edit that `wf_bench --build-times` times costs at least 3% less than before
+    the move, on this tree and on an earlier one, so that a few merges don't
+    use it up.
+  - The lowest average wins, if the real compiles of its parts agree: their CPU
+    time, in turn with those from before the move. Several numbers that looked
+    good by calculation did not.
+  - Then time the edits once (`wf_bench --build-times`).
+
+  For the base's modules 36 of the first million numbers pass on both trees.
+  The average is 112,898, after 128,899 with the number from before, 90, and
+  for the edit of `import.c` the optimizer needs 16% less CPU time than before
+  the move. The [record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/base-modules-6269-2026-12-28)
+  has the scripts.
 
 **The benchmark units are built on demand**: Develop's executable leaves out
 the 10 `*_benchmark.c` units that `BUSTER_DEVELOP_ON_DEMAND`
@@ -1374,7 +1395,7 @@ once, and the instruction TLB holds it in one entry (#2873).
   that lives long enough for `khugepaged` to reach it, which a compile
   doesn't, or when asked (`MADV_COLLAPSE`, Linux 6.1, of a kernel with
   `CONFIG_READ_ONLY_THP_FOR_FS`). So the exit helper asks (`lane_exit_look`,
-  `lane.c`), after its command has gone, which no compile waits for. The
+  `exit_helper.c`), after its command has gone, which no compile waits for. The
   huge pages stay in the page cache, for every later process, until the
   kernel reclaims them or the file is written: an executable's first runs
   ask, and the later ones find them.
@@ -1471,7 +1492,7 @@ same bytes. What the executable still takes is its data: of `-c sqlite3.c`'s
 ## Compact writable startup state
 
 The small globals a compile reads or writes belong together, away from the
-driver's and tests' large arrays (#2886). `BUSTER_START_DATA` (`lane.c`) puts
+driver's and tests' large arrays (#2886). `BUSTER_START_DATA` (`app/main.c`) puts
 the driver unit's zero-initialized arena policy, reservation and exit-helper
 state and small driver controls in `.bss.buster_start` (and the checker
 unit's, until #5156 deleted it). The static

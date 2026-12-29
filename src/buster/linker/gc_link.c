@@ -86,6 +86,13 @@ static ForeignLinkResult foreign_gc_link_failure(ForeignLinkError error, uint32_
     };
 }
 
+// Whether a symbol is a library's: an export that is one is a function's canonical PLT entry (link_mark_canonical).
+static bool foreign_gc_link_is_import(const Link* link, SymbolId symbol)
+{
+    const uint8_t source = link->symbols.source[symbol];
+    return source == BUSTER_LINK_SOURCE_RUNTIME_SHARED || source == BUSTER_LINK_SOURCE_FOREIGN_SHARED;
+}
+
 static ForeignLinkResult foreign_gc_link_roots(ForeignGcLinkState* state, const Foreign* foreign, const ForeignLink* input, const ForeignGcRoots* roots, Arena* arena)
 {
     const uint32_t forced = foreign->object_count != 0 ? foreign->objects[0].global_count : 0;
@@ -123,8 +130,13 @@ static ForeignLinkResult foreign_gc_link_roots(ForeignGcLinkState* state, const 
         }
         for (uint32_t i = 0; i < input->dynamic.export_count; i += 1)
         {
-            symbols[state->roots.export_count] = input->dynamic.exports[i];
-            state->roots.export_count += 1;
+            // A canonical PLT entry's export is no root: it goes with the references that need it.
+            const SymbolId symbol = input->dynamic.exports[i];
+            if (!foreign_gc_link_is_import(&input->link, symbol))
+            {
+                symbols[state->roots.export_count] = symbol;
+                state->roots.export_count += 1;
+            }
         }
         if (input->dynamic.init != 0)
         {
@@ -777,6 +789,7 @@ static ForeignLinkResult foreign_gc_link_maps(ForeignGcLinkState* state, const F
             }
         }
     }
+    uint64_t surviving_shared = 0;
     for (SymbolId symbol = 1; result.error == FOREIGN_LINK_ERROR_NONE && symbol < link->symbols.count; symbol += 1)
     {
         const AtomId atom = link->symbols.atom[symbol];
@@ -817,8 +830,27 @@ static ForeignLinkResult foreign_gc_link_maps(ForeignGcLinkState* state, const F
                     }
                 }
             }
+            if (input->defer_copies && input->has_shared_names && link->symbols.source[symbol] == BUSTER_LINK_SOURCE_FOREIGN_SHARED)
+            {
+                surviving_shared += 1;
+            }
             state->capacity.symbols += 1;
             state->symbols[symbol] = state->capacity.symbols;
+        }
+    }
+    if (result.error == FOREIGN_LINK_ERROR_NONE && surviving_shared != 0)
+    {
+        const uint64_t copy_aliases = surviving_shared * BUSTER_FOREIGN_LINK_COPY_ALIASES;
+        if (surviving_shared >= UINT32_MAX - state->capacity.atoms || copy_aliases >= UINT32_MAX - state->capacity.names ||
+            copy_aliases >= UINT32_MAX - state->capacity.symbols)
+        {
+            result.error = FOREIGN_LINK_ERROR_CAPACITY;
+        }
+        else
+        {
+            state->capacity.atoms += (uint32_t)surviving_shared;
+            state->capacity.names += (uint32_t)copy_aliases;
+            state->capacity.symbols += (uint32_t)copy_aliases;
         }
     }
     for (uint32_t i = 1; result.error == FOREIGN_LINK_ERROR_NONE && i < link->priorities.count; i += 1)
@@ -939,10 +971,51 @@ static ForeignLinkResult foreign_gc_link_copy(ForeignLink* output, const Foreign
             result.error = FOREIGN_LINK_ERROR_LINK;
         }
     }
-    if (result.error == FOREIGN_LINK_ERROR_NONE && link_check(link) != LINK_ERROR_NONE)
+    if (result.error == FOREIGN_LINK_ERROR_NONE && !input->defer_copies && link_check(link) != LINK_ERROR_NONE)
     {
         result.error = FOREIGN_LINK_ERROR_LINK;
     }
+    return result;
+}
+
+// The exports of the link that stays, `output`'s, and their versions: every one of the input's but the canonical PLT
+// entries that only dropped sections needed. Exported without its stub, such a function would be at address 0, for the
+// libraries too.
+static ForeignLinkError foreign_gc_link_exports(ForeignLink* output, const ForeignGcLinkState* state, const ForeignLink* input, Arena* arena)
+{
+    const uint32_t count = input->dynamic.export_count;
+    const uint16_t* versions = input->dynamic.export_versions;
+    SymbolId* exports = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, count);
+    uint16_t* kept_versions = versions != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t, count) : 0;
+    ForeignLinkError result = exports != 0 && (versions == 0 || kept_versions != 0) ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+    uint64_t* canonical = 0;
+    uint32_t kept = 0;
+    for (uint32_t i = 0; result == FOREIGN_LINK_ERROR_NONE && i < count; i += 1)
+    {
+        const SymbolId symbol = state->symbols[input->dynamic.exports[i]];
+        const bool import = foreign_gc_link_is_import(&input->link, input->dynamic.exports[i]);
+        if (import && canonical == 0)
+        {
+            canonical = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, ((uint64_t)output->link.symbols.count + 63) / 64);
+            result = canonical != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+            if (canonical != 0)
+            {
+                link_mark_canonical(&output->link, canonical);
+            }
+        }
+        if (!import || (canonical != 0 && (canonical[symbol / 64] >> (symbol % 64) & 1) != 0))
+        {
+            exports[kept] = symbol;
+            if (versions != 0)
+            {
+                kept_versions[kept] = versions[i];
+            }
+            kept += 1;
+        }
+    }
+    output->dynamic.exports = exports;
+    output->dynamic.export_versions = kept_versions;
+    output->dynamic.export_count = kept;
     return result;
 }
 
@@ -951,9 +1024,12 @@ static ForeignLinkResult foreign_gc_link_external(ForeignLink* output, const For
     output->names = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, foreign->names.count);
     output->objects = BUSTER_ARENA_PUSH_ARRAY(arena, ImportObject, foreign->object_count);
     output->unwind = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignLinkUnwind*, foreign->object_count);
-    SymbolId* exports = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, input->dynamic.export_count);
     SymbolId* copies = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, input->dynamic.copy_count);
-    ForeignLinkResult result = { .error = output->names != 0 && output->objects != 0 && output->unwind != 0 && exports != 0 && copies != 0 ?
+    const bool has_list_bits = input->dynamic.dynamic_list_bits != 0 && input->dynamic.dynamic_list_words != 0;
+    const uint64_t list_words = has_list_bits ? (uint64_t)output->link.symbols.count / 64 + 1 : 0;
+    uint64_t* list_bits = has_list_bits ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, list_words) : 0;
+    ForeignLinkResult result = { .error = output->names != 0 && output->objects != 0 && output->unwind != 0 && copies != 0 &&
+                                          (!has_list_bits || list_bits != 0) ?
                                         FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY };
     if (result.error == FOREIGN_LINK_ERROR_NONE)
     {
@@ -962,13 +1038,25 @@ static ForeignLinkResult foreign_gc_link_external(ForeignLink* output, const For
         {
             output->names[name] = state->symbols[input->names[name]];
         }
+        output->symbolic = input->symbolic;
         output->dynamic = input->dynamic;
-        output->dynamic.exports = exports;
-        for (uint32_t i = 0; i < input->dynamic.export_count; i += 1)
+        if (has_list_bits)
         {
-            exports[i] = state->symbols[input->dynamic.exports[i]];
+            memset(list_bits, 0, list_words * sizeof(uint64_t));
+            for (SymbolId s = 1; s < input->link.symbols.count; s += 1)
+            {
+                const SymbolId mapped = state->symbols[s];
+                const uint64_t word = s / 64;
+                if (mapped != 0 && word < input->dynamic.dynamic_list_words && ((input->dynamic.dynamic_list_bits[word] >> (s % 64)) & 1) != 0)
+                {
+                    list_bits[mapped / 64] |= 1ull << (mapped % 64);
+                }
+            }
+            output->dynamic.dynamic_list_bits = list_bits;
+            output->dynamic.dynamic_list_words = list_words;
         }
-        // The copies are exports, roots that stay; export_versions keeps the exports' order.
+        result.error = foreign_gc_link_exports(output, state, input, arena);
+        // The copies are exports, roots that stay.
         output->dynamic.copies = copies;
         for (uint32_t i = 0; i < input->dynamic.copy_count; i += 1)
         {
@@ -979,6 +1067,10 @@ static ForeignLinkResult foreign_gc_link_external(ForeignLink* output, const For
         output->dynamic.tls_get_addr = state->symbols[input->dynamic.tls_get_addr];
         output->runtime = input->runtime;
         output->runtime.tls_get_addr = state->symbols[input->runtime.tls_get_addr];
+        output->no_copy_reloc = input->no_copy_reloc;
+        output->notext = input->notext;
+        output->has_shared_names = input->has_shared_names;
+        output->version_node_count = input->version_node_count;
         output->gnu_property = input->gnu_property;
         output->gnu_property_bytes = input->gnu_property_bytes;
         output->library_versions = input->library_versions;
@@ -1067,6 +1159,99 @@ static ForeignLinkResult foreign_gc_link_external(ForeignLink* output, const For
 
 #include <buster/linker/icf.c>
 
+// Resolves deferred copy relocations and -no-pie canonical PLT exports (#6627) against the compacted
+// Link's surviving fixups, appending any resulting exports and copy records to output->dynamic.
+static ForeignLinkResult foreign_gc_link_finish_copies(ForeignLink* output, const Foreign* foreign, Arena* arena)
+{
+    ForeignLinkResult result = foreign_link_copies(output, foreign, arena, output->has_shared_names,
+                                                   output->dynamic.position_dependent ? RUNTIME_KIND_NO_PIE : RUNTIME_KIND_DYNAMIC);
+    Scratch scratch = scratch_begin(arena);
+    SymbolId* canonical_exports = 0;
+    uint32_t canonical_count = 0;
+    if (result.error == FOREIGN_LINK_ERROR_NONE && output->dynamic.position_dependent && foreign->names.count != 0)
+    {
+        const Link* link = &output->link;
+        const uint64_t words = ((uint64_t)link->symbols.count + 63) / 64;
+        uint64_t* const canonical = words != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, words) : 0;
+        uint64_t* const exported = words != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, words) : 0;
+        canonical_exports = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, SymbolId, foreign->names.count);
+        if ((words != 0 && (canonical == 0 || exported == 0)) || canonical_exports == 0)
+        {
+            result.error = FOREIGN_LINK_ERROR_MEMORY;
+        }
+        else if (words != 0)
+        {
+            link_mark_canonical(link, canonical);
+            memset(exported, 0, words * sizeof(uint64_t));
+            for (uint32_t e = 0; e < output->dynamic.export_count; e += 1)
+            {
+                const SymbolId symbol = output->dynamic.exports[e];
+                exported[symbol / 64] |= 1ull << (symbol % 64);
+            }
+            for (uint32_t at = 0; at < foreign->names.count; at += 1)
+            {
+                const uint32_t n = (uint32_t)foreign->names.order[at];
+                const SymbolId symbol = output->names[n];
+                if (symbol != 0 && foreign->names.resolution[n] == FOREIGN_RESOLUTION_SHARED &&
+                    ((canonical[symbol / 64] >> (symbol % 64)) & 1) != 0 && ((exported[symbol / 64] >> (symbol % 64)) & 1) == 0)
+                {
+                    exported[symbol / 64] |= 1ull << (symbol % 64);
+                    canonical_exports[canonical_count++] = symbol;
+                }
+            }
+        }
+    }
+    if (result.error == FOREIGN_LINK_ERROR_NONE && (output->copy_export_count != 0 || canonical_count != 0))
+    {
+        const uint32_t old_count = output->dynamic.export_count;
+        const uint64_t new_count = (uint64_t)old_count + canonical_count + output->copy_export_count;
+        SymbolId* const exports = new_count < UINT32_MAX ? BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, new_count) : 0;
+        uint16_t* const versions = new_count < UINT32_MAX ? BUSTER_ARENA_PUSH_ARRAY(arena, uint16_t, new_count) : 0;
+        if (exports == 0 || versions == 0)
+        {
+            result.error = new_count >= UINT32_MAX ? FOREIGN_LINK_ERROR_CAPACITY : FOREIGN_LINK_ERROR_MEMORY;
+        }
+        else
+        {
+            const LinkSymbols* symbols = &output->link.symbols;
+            uint32_t at = 0;
+            for (uint32_t e = 0; e < old_count; e += 1)
+            {
+                exports[at] = output->dynamic.exports[e];
+                versions[at] = output->dynamic.export_versions != 0 ? output->dynamic.export_versions[e] : symbols->version[exports[at]];
+                at += 1;
+            }
+            for (uint32_t c = 0; c < canonical_count; c += 1)
+            {
+                exports[at] = canonical_exports[c];
+                versions[at] = symbols->version[exports[at]];
+                at += 1;
+            }
+            for (uint32_t c = 0; c < output->copy_export_count; c += 1)
+            {
+                exports[at] = output->copy_exports[c];
+                versions[at] = symbols->version[exports[at]];
+                at += 1;
+            }
+            output->dynamic.exports = exports;
+            output->dynamic.export_count = at;
+            output->dynamic.export_versions = versions;
+        }
+    }
+    if (result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        output->dynamic.copies = output->copies;
+        output->dynamic.copy_count = output->copy_count;
+        foreign_link_version_mark_weak(output);
+        if (link_check(&output->link) != LINK_ERROR_NONE)
+        {
+            result.error = FOREIGN_LINK_ERROR_LINK;
+        }
+    }
+    scratch_end(scratch);
+    return result;
+}
+
 static ForeignLinkResult foreign_gc_link_compact(ForeignLink* output, const Foreign* foreign, const ForeignLink* input,
                                                 const ForeignGcRoots* roots, Arena* arena, Arena* name_arena, ForeignIcfOptions icf)
 {
@@ -1142,6 +1327,10 @@ static ForeignLinkResult foreign_gc_link_compact(ForeignLink* output, const Fore
     if (result.error == FOREIGN_LINK_ERROR_NONE)
     {
         result = foreign_gc_link_external(&built, &state, foreign, input, arena, icf.lanes != 0);
+    }
+    if (result.error == FOREIGN_LINK_ERROR_NONE && input->defer_copies)
+    {
+        result = foreign_gc_link_finish_copies(&built, foreign, arena);
     }
     if (scratch.arena != 0)
     {

@@ -68,28 +68,69 @@ static inline uint64_t wf_inl_names(const WfOptUnitStore* s, const WfOptFnDesc* 
     return left < 64u ? _bzhi_u64(names, left) : names;
 }
 
-// Notes which functions of the unit each one calls by their names, and counts these calls. One in an always_inline function counts as often as
-// that function is called. The unit is gone through backwards for that, since what a function calls is mostly defined before it.
+// Records wrapped always_inline calls `(f)(x)`, `(*f)(x)`, `(&f)(x)` whose closing `)` sits at each set bit of WRAPPED
+// right before the call's `(` (#6151).
+BUSTER_WF_COLD_END
+static uint32_t wf_inl_collect_wrapped_cold(
+    const WfB1ModuleCtx* mc, const uint8_t* kinds, const uint32_t* datas, uint32_t i, uint64_t wrapped, uint32_t* calls, uint32_t found)
+{
+    const WfBind* const binds = mc->eng->binds;
+    while (wrapped != 0u)
+    {
+        uint32_t b = i + (uint32_t)_tzcnt_u64(wrapped);
+        wrapped = _blsr_u64(wrapped);
+        while (b > 0u && kinds[b] == WF_TOK_RPAREN)
+        {
+            b -= 1u;
+        }
+        if (kinds[b] == WF_TOK_IDENT)
+        {
+            const uint32_t id = datas[b];
+            const uint32_t callee = id < mc->ident_cap ? mc->ident_to_fn_desc[id] : 0u;
+            if (callee != 0u && (binds[id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u)
+            {
+                calls[found++] = b;
+            }
+        }
+    }
+    return found;
+}
+
+// Variant of wf_inl_note_calls for units that declare an always_inline function: alongside `IDENT (`, also detects
+// `)(` boundaries preceded by `IDENT` or `)` so wrapped calls `(f)(x)`, `(*f)(x)`, `(&f)(x)` lower their callee first (#6151).
 BUSTER_WF_OPT_B1_WARM
-static void wf_inl_note_calls(WfB1ModuleCtx* mc)
+static void wf_inl_note_calls_ai_cold(WfB1ModuleCtx* mc)
 {
     const WfOptUnitStore* const s = &mc->eng->opt->store;
     WfInline* const inl = &mc->inl;
     WfInlFn* const fns = inl->fns;
+    const __m512i v_lp = _mm512_set1_epi8((char)WF_TOK_LPAREN);
+    const __m512i v_rp = _mm512_set1_epi8((char)WF_TOK_RPAREN);
+    const __m512i v_id = _mm512_set1_epi8((char)WF_TOK_IDENT);
+    const __m512i iota = _mm512_load_si512((const void*)wf_iota64);
     for (uint32_t left = s->fn_count; left != 0u; left -= 1u)
     {
         const WfOptFnDesc* const fn = &s->fns[left - 1u];
+        const uint8_t* const kinds = s->tok_kind + fn->tok_off;
         const uint32_t* const datas = s->tok_data + fn->data_off;
         const bool always = (mc->eng->binds[fn->name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;
         const uint32_t times = always && fns[left - 1u].uses > 1u ? fns[left - 1u].uses : 1u;
-        // First where the names are, then, of these, the ones that name a function of the unit.
         uint32_t* const calls = inl->calls + inl->call_used;
         uint32_t found = 0u;
         for (uint32_t i = 0u; i < fn->tok_count; i += 63u)
         {
-            // Of 64 tokens at most 32 are such names, and hardly ever more than 16.
-            const uint64_t names = wf_inl_names(s, fn, i, true);
-            const __m512i at = _mm512_maskz_compress_epi8(names, _mm512_load_si512((const void*)wf_iota64));
+            const uint32_t rem = fn->tok_count - i;
+            const __m512i k = _mm512_loadu_si512((const void*)(kinds + i));
+            uint64_t before = _mm512_cmpeq_epi8_mask(k, v_lp) >> 1;
+            const uint64_t id = _mm512_cmpeq_epi8_mask(k, v_id);
+            const uint64_t rp = _mm512_cmpeq_epi8_mask(k, v_rp);
+            if (rem < 64u)
+            {
+                before = _bzhi_u64(before, rem);
+            }
+            const uint64_t names = id & before;
+            const uint64_t wrapped = rp & before & (((id | rp) << 1) | 1u);
+            const __m512i at = _mm512_maskz_compress_epi8(names, iota);
             const uint32_t here = (uint32_t)_mm_popcnt_u64(names);
             _mm512_storeu_si512((void*)(calls + found), _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(at)), _mm512_set1_epi32((int)i)));
             if (BUSTER_UNLIKELY(here > 16u))
@@ -97,6 +138,10 @@ static void wf_inl_note_calls(WfB1ModuleCtx* mc)
                 _mm512_storeu_si512((void*)(calls + found + 16u), _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(at, 1)), _mm512_set1_epi32((int)i)));
             }
             found += here;
+            if (BUSTER_UNLIKELY(wrapped != 0u))
+            {
+                found = wf_inl_collect_wrapped_cold(mc, kinds, datas, i, wrapped, calls, found);
+            }
         }
         uint32_t count = 0u;
         for (uint32_t c = 0u; c < found; c += 1u)
@@ -117,21 +162,77 @@ static void wf_inl_note_calls(WfB1ModuleCtx* mc)
     }
 }
 
+// Notes which functions of the unit each one calls by their names, and counts these calls. One in an always_inline function counts as often as
+// that function is called. The unit is gone through backwards for that, since what a function calls is mostly defined before it.
+BUSTER_WF_OPT_B1_WARM
+static void wf_inl_note_calls(WfB1ModuleCtx* mc)
+{
+    const WfOptUnitStore* const s = &mc->eng->opt->store;
+    if (BUSTER_UNLIKELY(s->always_inline))
+    {
+        wf_inl_note_calls_ai_cold(mc);
+    }
+    else
+    {
+        WfInline* const inl = &mc->inl;
+        WfInlFn* const fns = inl->fns;
+        for (uint32_t left = s->fn_count; left != 0u; left -= 1u)
+        {
+            const WfOptFnDesc* const fn = &s->fns[left - 1u];
+            const uint32_t* const datas = s->tok_data + fn->data_off;
+            // First where the names are, then, of these, the ones that name a function of the unit.
+            uint32_t* const calls = inl->calls + inl->call_used;
+            uint32_t found = 0u;
+            for (uint32_t i = 0u; i < fn->tok_count; i += 63u)
+            {
+                // Of 64 tokens at most 32 are such names, and hardly ever more than 16.
+                const uint64_t names = wf_inl_names(s, fn, i, true);
+                const __m512i at = _mm512_maskz_compress_epi8(names, _mm512_load_si512((const void*)wf_iota64));
+                const uint32_t here = (uint32_t)_mm_popcnt_u64(names);
+                _mm512_storeu_si512((void*)(calls + found), _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(at)), _mm512_set1_epi32((int)i)));
+                if (BUSTER_UNLIKELY(here > 16u))
+                {
+                    _mm512_storeu_si512((void*)(calls + found + 16u), _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(at, 1)), _mm512_set1_epi32((int)i)));
+                }
+                found += here;
+            }
+            uint32_t count = 0u;
+            for (uint32_t c = 0u; c < found; c += 1u)
+            {
+                const uint32_t id = datas[calls[c]];
+                const uint32_t callee = id < mc->ident_cap ? mc->ident_to_fn_desc[id] : 0u;
+                calls[count] = callee - 1u;
+                count += callee != 0u ? 1u : 0u;
+            }
+            for (uint32_t c = 0u; c < count; c += 1u)
+            {
+                const uint32_t uses = fns[calls[c]].uses + 1u;
+                fns[calls[c]].uses = uses < UINT16_MAX ? uses : UINT16_MAX;
+            }
+            fns[left - 1u].calls = inl->call_used;
+            fns[left - 1u].call_count = count;
+            inl->call_used += count;
+        }
+    }
+}
+
 // The rule for function FI if it is an ordinary one that may go into its callers, else NULL. A program that has the definition of an `inline`
 // function without `static` may mean the external one with a call, and another definition can take the place of a weak function. Where a
 // function's own `target` differs, so may what its body relies on.
-static const WfInlRule* wf_inl_rule_of(const WfB1ModuleCtx* mc, uint32_t fi)
+static const WfInlRule* wf_inl_rule_of(WfB1ModuleCtx* mc, uint32_t fi)
 {
     const WfEngine* const eng = mc->eng;
     const WfOptCfg* const cfg = &eng->opt->cfg;
     const WfOptFnDesc* const fn = &eng->opt->store.fns[fi];
-    bool weak = false; // by a pragma, which its flags don't have
+    bool weak = (wf_ident_link(eng, fn->name_id) & BUSTER_WF_LINK_LOG_WEAK) != 0u ||
+                (eng->opt->store.weak_in_body && (fn->flags & BUSTER_WF_OPT_FN_STATIC) == 0u);
     for (uint32_t i = 0u; i < eng->pragma_weak_count && !weak; i += 1u)
     {
         weak = eng->pragma_weak_ids[i] == fn->name_id;
     }
     const bool hinted = !cfg->inline_hinted || (fn->flags & BUSTER_WF_OPT_FN_INLINE) != 0u;
-    const bool stays = weak || !hinted || (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u || (fn->attr_flags & BUSTER_WF_OPT_ATTR_TARGET) != 0u ||
+    const bool stays = weak || !hinted || (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u ||
+                       (fn->attr_flags & BUSTER_WF_OPT_ATTR_TARGET) != 0u || wf_fn_target_of(eng, fn->name_id) != 0u ||
                        (eng->binds[fn->name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;
     return stays || mc->inl.rule == NULL ? NULL : (fn->attr_flags & BUSTER_WF_OPT_ATTR_COLD) != 0u ? &wf_inl_even : mc->inl.rule;
 }
@@ -143,6 +244,7 @@ static void wf_inl_look(WfB1ModuleCtx* mc, uint32_t fi)
     const WfOptFnDesc* const fn = &opt->store.fns[fi];
     WfInlFn* const f = &mc->inl.fns[fi];
     const WfBind b = mc->eng->binds[fn->name_id];
+    wf_opt_ensure_ident_meta(mc->eng, fn->name_id);
     const uint32_t attrs = fn->attr_flags | (fn->name_id < opt->ident_meta_cap ? opt->ident_meta[fn->name_id].attr_flags : 0u);
     const bool always = (b & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;
     const bool needed = always && (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u && !wf_bind_fn_needs_extdef(b);
@@ -380,6 +482,7 @@ static const uint8_t wf_inl_ops[128] __attribute__((aligned(64))) = {
     [WF_IR_OP_CALL] = WF_INL_OP_LOOK | WF_INL_OP_MORE,
     [WF_IR_OP_CALL_IND] = WF_INL_OP_LOOK | WF_INL_OP_MORE,
     [WF_IR_OP_SYSCALL] = WF_INL_OP_LOOK | WF_INL_OP_MORE,
+    [WF_IR_OP_AGG_GET] = WF_INL_OP_MORE,
     [WF_IR_OP_INDIRECT_BR] = WF_INL_OP_STAYS,
     [WF_IR_OP_RET] = WF_INL_OP_RET,
 };
@@ -3056,6 +3159,24 @@ static bool wf_inl_fits(const WfB1FnCtx* fc, uint32_t sym, const uint32_t* args,
     return fits;
 }
 
+// Whether devirtualizing an aggregate-returning indirect call to SYM matches the indirect call's return ABI class CLS (#6793).
+static bool wf_inl_agg_ret_fits(const WfB1FnCtx* fc, uint32_t sym, uint8_t cls)
+{
+    const WfOptModule* const mod = fc->mc->mod;
+    const WfOptSymbol* const s = &mod->syms[sym];
+    bool ok = true;
+    if (s->kind == WF_IR_SYM_FUNC_DEF)
+    {
+        const WfOptFunc* const callee = &mod->funcs[s->func_idx];
+        ok = wf_ir_abi_in_memory(cls) == ((callee->flags & BUSTER_WF_IR_FN_RETURNS_IN_MEMORY) != 0u);
+    }
+    else if (s->kind == WF_IR_SYM_FUNC_EXTERN)
+    {
+        ok = fc->eng->fn_target_max == 0u;
+    }
+    return ok;
+}
+
 // Copies the call in row I of B, with its arguments and the descriptors of the aggregates that it passes and returns. A call through a
 // pointer that is one function's address is a call of the function. If that goes into its callers and isn't in one of the DEPTH bodies,
 // *INNER is its index, and the arguments are behind those of the caller's last call.
@@ -3095,7 +3216,11 @@ static inline __attribute__((always_inline)) uint32_t wf_inl_copy_call_core(WfB1
             ssa->call_args[at + a] = v;
             aggregates += wf_opt_ssa_val_ty(ssa, v) == WF_IR_TY_AGG ? 1u : 0u;
         }
-        const bool direct = address && wf_inl_fits(fc, (uint32_t)sym, ssa->call_args + at, count, in.ty, (ax.meta & BUSTER_WF_IR_CALL_MAYBE_VARIADIC) != 0u);
+        const uint32_t described = in.op != WF_IR_OP_SYSCALL ? ax.meta >> BUSTER_WF_IR_CALL_ABI_SHIFT : 0u;
+        const bool direct = address &&
+                            (in.ty != WF_IR_TY_AGG || described == 0u ||
+                             wf_inl_agg_ret_fits(fc, (uint32_t)sym, (uint8_t)g->const_pool[described - 1u].hi)) &&
+                            wf_inl_fits(fc, (uint32_t)sym, ssa->call_args + at, count, in.ty, (ax.meta & BUSTER_WF_IR_CALL_MAYBE_VARIADIC) != 0u);
         const uint32_t fi = direct && aggregates == 0u && sym < inl->sym_cap ? inl->fn_of_sym[sym] - 1u : UINT32_MAX;
         const WfOptFnDesc* const fns = fc->mc->eng->opt->store.fns;
         bool takes = fi != UINT32_MAX && depth < BUSTER_WF_INL_DEPTH && fns[fi].fenv_access == fc->fn_desc->fenv_access && wf_inl_here(fc, fi, false) &&
@@ -3113,10 +3238,21 @@ static inline __attribute__((always_inline)) uint32_t wf_inl_copy_call_core(WfB1
         {
             callee = direct || !one ? callee : wf_inl_value_core(fc, b, in.op0, spec);
             ssa->call_arg_count = at + count;
-            const uint32_t described = in.op != WF_IR_OP_SYSCALL ? ax.meta >> BUSTER_WF_IR_CALL_ABI_SHIFT : 0u;
             if (described != 0u)
             {
                 const uint32_t pool = wf_inl_copy_pool(fc, g, described - 1u, aggregates);
+                if (in.ty == WF_IR_TY_AGG && pool < ssa->const_pool_count)
+                {
+                    const uint8_t rcls = wf_ir_abi_base((uint32_t)ssa->const_pool[pool].hi);
+                    if (rcls == WF_IR_ABI_VEC32)
+                    {
+                        fc->need_isa |= BUSTER_WF_ISA_AVX;
+                    }
+                    else if (rcls == WF_IR_ABI_VEC64)
+                    {
+                        fc->need_isa |= BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_AVX512F;
+                    }
+                }
                 ax.meta = _bzhi_u32(ax.meta, BUSTER_WF_IR_CALL_ABI_SHIFT) | ((pool + 1u) << BUSTER_WF_IR_CALL_ABI_SHIFT);
             }
             id = wf_b1_emit_checked(fc, direct ? WF_IR_OP_CALL : in.op, in.ty, in.flags, direct ? BUSTER_WF_IR_VAL_NONE : callee, BUSTER_WF_IR_VAL_NONE,
@@ -3217,6 +3353,7 @@ static inline __attribute__((always_inline)) uint32_t wf_inl_copy_row_core(WfB1F
         const bool unary = in.op == WF_IR_OP_NEG || in.op == WF_IR_OP_NOT || (in.op >= WF_IR_OP_TRUNC && in.op <= WF_IR_OP_SEXT);
         id = (in.flags & BUSTER_WF_IR_F_IMPLICIT_HELPER) == 0u && (binary || unary) ? wf_b1_emit_int(fc, in.op, in.ty, in.flags, x, y)
              : in.op == WF_IR_OP_ICMP ? wf_b1_emit_icmp(fc, (uint8_t)ax.imm_u64, x, y)
+             : (!spec && BUSTER_UNLIKELY(in.op == WF_IR_OP_AGG_GET)) ? wf_b1_emit_agg_get(fc, in.ty, x, wf_ir_aux_lo(ax.imm_u64))
                                       : wf_b1_emit_checked(fc, in.op, in.ty, in.flags, x, y, z, ax.imm_u64, ax.alias_id, ax.meta);
     }
     if (id == BUSTER_WF_IR_VAL_NONE && *inner == UINT32_MAX && wf_b1_ok(fc))
@@ -3683,6 +3820,9 @@ static void wf_inl_open_spec(WfB1FnCtx* fc, uint32_t depth)
     wf_inl_enter_spec(b, 0u);
 }
 
+BUSTER_WF_OPT_B1_SCAL_OZ
+static void wf_inl_note_small_alloca_arg_cold(WfOptSsaBuilder* ssa, const uint32_t* args, uint32_t nargs);
+
 // Puts function FI with the COUNT arguments ARGS on the stack, which has DEPTH bodies.
 static void wf_inl_open(WfB1FnCtx* fc, uint32_t depth, uint32_t fi, const uint32_t* args, uint32_t count)
 {
@@ -3691,6 +3831,15 @@ static void wf_inl_open(WfB1FnCtx* fc, uint32_t depth, uint32_t fi, const uint32
     const WfInlFn* const f = &inl->fns[fi];
     const WfOptFunc* const g = &fc->mc->mod->funcs[f->func];
     const uint32_t n = g->inst_count;
+    _Static_assert((BUSTER_WF_IR_FN_HAS_AGG_OPS >> 6) == BUSTER_WF_SSA_PF_HAS_AGG_OPS, "agg ops flag bit shift");
+    ssa->promo_flags |= (uint8_t)((g->flags & BUSTER_WF_IR_FN_HAS_AGG_OPS) >> 6);
+    if (BUSTER_UNLIKELY(ssa->addr_taken_small_scalars != 0u))
+    {
+        if ((f->flags & WF_INL_PTR_PARAM) != 0u)
+        {
+            wf_inl_note_small_alloca_arg_cold(ssa, args, count);
+        }
+    }
     WfInlBody* const b = &inl->bodies[depth];
     memset(b, 0, sizeof(*b));
     b->g = g;
@@ -3899,7 +4048,9 @@ static bool wf_inl_judge(WfB1ModuleCtx* mc, uint32_t fi, const WfOptFunc* g)
     const uint32_t n = g->inst_count;
     const bool always = (f->flags & WF_INL_ALWAYS) != 0u;
     const WfInlRule* const rule = always ? NULL : wf_inl_rule_of(mc, fi);
-    bool ok = (always || (rule != NULL && n <= rule->few)) && (f->flags & WF_INL_OWN_DATA) == 0u && g->block_count < BUSTER_WF_INL_BLOCKS && n + g->home_count < BUSTER_WF_INL_ROWS;
+    bool ok = (always || (rule != NULL && n + (uint32_t)g->promo_cost_adj <= rule->few)) &&
+              (f->flags & WF_INL_OWN_DATA) == 0u && g->block_count < BUSTER_WF_INL_BLOCKS &&
+              n + g->home_count < BUSTER_WF_INL_ROWS && g->param_count <= n;
     uint32_t returns = 0u;
     uint64_t bytes = 0u;
     uint32_t calls = 0u;
@@ -3907,7 +4058,7 @@ static bool wf_inl_judge(WfB1ModuleCtx* mc, uint32_t fi, const WfOptFunc* g)
     uint32_t params = 0u;
     for (uint32_t i = 0u; i < g->param_count && ok; i += 1u)
     {
-        ok = i < n && g->insts[i].op == WF_IR_OP_PARAM && wf_ir_aux_lo(g->aux[i].imm_u64) == i;
+        ok = g->insts[i].op == WF_IR_OP_PARAM && wf_ir_aux_lo(g->aux[i].imm_u64) == i;
     }
     for (uint32_t i = 0u; i < n && ok; i += 16u)
     {
@@ -3928,9 +4079,26 @@ static bool wf_inl_judge(WfB1ModuleCtx* mc, uint32_t fi, const WfOptFunc* g)
                  (in->op != WF_IR_OP_PHI2 || (in->op0 - g->param_count < n - g->param_count && in->op1 - g->param_count < n - g->param_count));
         }
     }
-    const uint32_t where = always ? WF_INL_MAY : ok ? wf_inl_worth(mc, rule, fi, n, calls) : 0u;
+    const uint32_t where = always ? WF_INL_MAY : ok ? wf_inl_worth(mc, rule, fi, n + (uint32_t)g->promo_cost_adj, calls) : 0u;
     ok = ok && params == g->param_count && where != 0u;
-    f->flags |= (uint16_t)(where & (WF_INL_FEW | WF_INL_LOOPS));
+    uint16_t extra_flags = (uint16_t)(where & (WF_INL_FEW | WF_INL_LOOPS));
+    if (ok)
+    {
+        for (uint32_t i = 0u; i < g->param_count; i += 1u)
+        {
+            if (g->insts[i].ty == WF_IR_TY_PTR)
+            {
+                extra_flags |= WF_INL_PTR_PARAM;
+                break;
+            }
+        }
+        if ((g->flags & BUSTER_WF_IR_FN_HAS_AGG_OPS) != 0u && g->home_count > 0u &&
+            (f->flags & (WF_INL_ALWAYS | WF_INL_NEEDED)) == 0u)
+        {
+            extra_flags |= WF_INL_AGG_HOMES;
+        }
+    }
+    f->flags |= extra_flags;
     f->bytes = bytes < UINT32_MAX ? (uint32_t)bytes : UINT32_MAX;
     // Each call that waits for another one's end would keep a large object in the frame, too.
     return ok && returns != 0u && (always || bytes <= BUSTER_WF_INL_FRAME) && !wf_inl_returns_twice(mc, g);
@@ -4082,6 +4250,106 @@ static void wf_inl_prepare(WfB1ModuleCtx* mc, uint32_t root, WfInlRead* lower, v
     }
 }
 
+// When a caller passes an addressed <= 16B scalar local alloca (or late_sub) pointer into an inlined callee,
+// re-arm scalar promotion on that exact variable since inlining may remove the address escape (#5759).
+BUSTER_WF_OPT_B1_SCAL_OZ
+static void wf_inl_note_small_alloca_arg_cold(WfOptSsaBuilder* ssa, const uint32_t* args, uint32_t nargs)
+{
+    for (uint32_t i = 0u; i < nargs && ssa->addr_taken_small_scalars != 0u; i += 1u)
+    {
+        uint32_t a = args[i];
+        if ((a & BUSTER_WF_IR_SSA_READ_TAG) != 0u)
+        {
+            const uint32_t r = a & ~BUSTER_WF_IR_SSA_READ_TAG;
+            if (r < ssa->ssa_read_count)
+            {
+                const WfOptSsaVar* const pv = &ssa->vars[ssa->ssa_read_var[r]];
+                if (pv->is_stack_homed == 0u && pv->def_count == 1u)
+                {
+                    a = pv->last_def_val;
+                }
+            }
+        }
+        if (a < ssa->draft_count && ssa->draft_inst[a].ty == WF_IR_TY_PTR)
+        {
+            const uint8_t aop = ssa->draft_inst[a].op;
+            uint32_t aid = BUSTER_WF_IR_VAL_NONE;
+            uint32_t disp = 0u;
+            if (aop == WF_IR_OP_ALLOCA)
+            {
+                const uint32_t asz = wf_ir_aux_lo(ssa->draft_aux[a].imm_u64);
+                if (a == ssa->late_alloca_id || (asz >= 1u && asz <= 16u && (asz & (asz - 1u)) == 0u))
+                {
+                    aid = a;
+                }
+            }
+            else if (aop == WF_IR_OP_PTRADD && ssa->draft_inst[a].op0 == ssa->late_alloca_id)
+            {
+                const uint32_t oi = ssa->draft_inst[a].op1;
+                if (oi < ssa->draft_count && ssa->draft_inst[oi].op == WF_IR_OP_ICONST &&
+                    ssa->draft_aux[oi].imm_u64 <= UINT32_MAX)
+                {
+                    aid = ssa->late_alloca_id;
+                    disp = (uint32_t)ssa->draft_aux[oi].imm_u64;
+                }
+            }
+            if (aid == ssa->late_alloca_id)
+            {
+                const uint32_t v = wf_opt_ssa_find_late_vid(ssa, (uint64_t)disp);
+                if (v < ssa->var_count)
+                {
+                    WfOptSsaVar* const sv = &ssa->vars[v];
+                    if ((sv->read_flags & BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) != 0u)
+                    {
+                        sv->read_flags = (uint8_t)((sv->read_flags & ~BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) |
+                                                   BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL |
+                                                   BUSTER_WF_SSA_VAR_REARMED_SMALL);
+                        ssa->unaddressed_small_scalars += 1u;
+                        ssa->addr_taken_small_scalars -= 1u;
+                    }
+                }
+            }
+            else if (aid != BUSTER_WF_IR_VAL_NONE && ssa->addr_scal_count != 0u)
+            {
+                const bool use_list = ssa->addr_scal_count <= 64u;
+                const uint32_t nscan = use_list ? (uint32_t)ssa->addr_scal_count : ssa->var_count;
+                uint32_t rem = ssa->addr_taken_small_scalars;
+                for (uint32_t k = 0u; k < nscan && rem != 0u; k += 1u)
+                {
+                    const uint32_t v = use_list ? (uint32_t)ssa->addr_scal_vids[k] : k;
+                    WfOptSsaVar* const sv = &ssa->vars[v];
+                    if ((sv->read_flags & BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) != 0u)
+                    {
+                        if (sv->alloca_inst == aid && sv->alloca_off == disp)
+                        {
+                            sv->read_flags = (uint8_t)((sv->read_flags & ~BUSTER_WF_SSA_VAR_ADDR_TAKEN_SMALL) |
+                                                       BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL |
+                                                       BUSTER_WF_SSA_VAR_REARMED_SMALL);
+                            ssa->unaddressed_small_scalars += 1u;
+                            ssa->addr_taken_small_scalars -= 1u;
+                            if (use_list)
+                            {
+                                ssa->addr_scal_count -= 1u;
+                                ssa->addr_scal_vids[k] = ssa->addr_scal_vids[ssa->addr_scal_count];
+                            }
+                            if (ssa->small_scal_count < 128u && v <= UINT16_MAX)
+                            {
+                                ssa->small_scal_vids[ssa->small_scal_count++] = (uint16_t)v;
+                            }
+                            else
+                            {
+                                ssa->small_scal_count = 129u;
+                            }
+                            break;
+                        }
+                        rem -= 1u;
+                    }
+                }
+            }
+        }
+    }
+}
+
 // The function whose body the call of ID with these NARGS arguments, of types WTYS, takes, or UINT32_MAX. RET is the IR type of
 // the call's value.
 static uint32_t wf_inl_body(WfB1FnCtx* fc, uint32_t id, const uint32_t* args, const uint32_t* wtys, uint32_t nargs, uint8_t ret)
@@ -4093,7 +4361,9 @@ static uint32_t wf_inl_body(WfB1FnCtx* fc, uint32_t id, const uint32_t* args, co
     if (fi != UINT32_MAX && mc->inl.fns[fi].state == WF_INL_TAKEN && fns[fi].fenv_access == fc->fn_desc->fenv_access && wf_inl_here(fc, fi, true))
     {
         const WfOptFunc* const g = &mc->mod->funcs[mc->inl.fns[fi].func];
-        bool fits = g->param_count == nargs && g->ret_ty == ret;
+        bool fits = g->param_count == nargs && g->ret_ty == ret &&
+                    (BUSTER_LIKELY((mc->inl.fns[fi].flags & WF_INL_AGG_HOMES) == 0u) ||
+                     fc->fn_desc->tok_count <= 512u);
         for (uint32_t i = 0u; i < nargs && fits; i += 1u)
         {
             const uint8_t ty = mc->mod->param_tys[g->param_off + i];

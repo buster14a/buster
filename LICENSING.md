@@ -15,8 +15,9 @@ from those legal texts.
 portion inventory. Its component terms take precedence for the identified
 material:
 
-- `lane.c`, including local changes, is provided under MIT with the retained
-  RAD Debugger notice.
+- The modules `arena`, `lane` and `exit_helper` (their `.h` and `.c` files in
+  `src/buster/`, until December 2026 all in `lane.c`), including local changes,
+  are provided under MIT with the retained RAD Debugger notice.
 - The identified benchmark helpers retain MIT; the surrounding original
   benchmark code uses the project default.
 - Copied license texts, the DCO and upstream attribution records retain their
