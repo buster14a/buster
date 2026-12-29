@@ -170,6 +170,8 @@ __asm__(
 #define BUSTER_WF_UNLIKELY_OZ __attribute__((noinline, section(".text.unlikely.")))
 #define BUSTER_WF_PRESERVE_UNLIKELY __attribute__((noinline, section(".text.unlikely.")))
 #endif
+// For speed: `minsize` cost the walk over an expression 1.8% of the lowering's instructions on sqlite3.c, to save 140 bytes of 3,000.
+#define BUSTER_WF_HOT_BE_FAST __attribute__((noinline, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_WARM __attribute__((noinline, section(".text.wf_warm_be")))
 #define BUSTER_WF_WARM_FE __attribute__((noinline, section(".text.wf_warm_fe")))
 #define BUSTER_WF_COLD __attribute__((noinline, cold))
@@ -3439,6 +3441,7 @@ struct WfEngine
     uint32_t expr_ostk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
     uint32_t expr_cast_tys[BUSTER_WF_CAST_STACK_CAP] __attribute__((aligned(64)));
     uint64_t expr_io[6];
+    uint32_t expr_os; // the next free entry of expr_ostk, for the helpers of the walk that expr_io speaks to
     uint32_t expr_end;
     uint32_t expr_cond_false_lbl;
     const uint8_t* tok_kind;

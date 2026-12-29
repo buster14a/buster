@@ -700,22 +700,21 @@ static inline __attribute__((always_inline)) bool wf_val_known(WfVal v, bool* ho
            ((ty & BUSTER_WF_TY_PTR_MASK) != 0u || (ty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128 | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) == 0u);
 }
 
+// How many values wait, for wf_expr_sc_push_io_cold's and wf_expr_tern_push_cold's operands: expr_io[1] has the slot of the next one.
+static inline uint32_t wf_push_vsp(const WfEngine* eng)
+{
+    return (uint32_t)eng->expr_io[1] - (((uint32_t)eng->expr_io[2] >> 16) & 7u);
+}
+
 // Pushes an operator whose left operand is known, with META and the value WAITS, which stands for it: the end of
 // wf_expr_sc_push_io_cold and wf_expr_tern_push_cold.
 static void wf_push_known(WfEngine* eng, uint64_t meta, WfVal waits)
 {
-    const uint32_t vsp = (uint32_t)eng->expr_io[1];
-    const uint32_t otop = (uint32_t)eng->expr_io[3];
-    uint32_t d_osp = (uint32_t)eng->expr_io[2];
+    const uint32_t vsp = wf_push_vsp(eng);
     eng->expr_sc_meta[eng->expr_stk_top + vsp] = meta;
     eng->expr_vstk[eng->expr_stk_top + vsp] = waits;
-    if (otop != 0u)
-    {
-        eng->expr_ostk[eng->expr_stk_top + (d_osp & 0x3fu)] = otop;
-        d_osp += 1u;
-    }
-    eng->expr_io[1] = vsp + 1u;
-    eng->expr_io[2] = d_osp;
+    eng->expr_ostk[eng->expr_os++] = (uint32_t)eng->expr_io[3];
+    eng->expr_io[1] += 1u;
     eng->expr_io[3] = (uint32_t)eng->expr_io[5] & ~UINT32_C(0x8000);
 }
 
@@ -732,10 +731,10 @@ static bool wf_sc_push_known_cold(WfEngine* eng)
 {
     bool holds = false;
     const uint32_t push_op = (uint32_t)eng->expr_io[5];
-    const uint32_t vsp = (uint32_t)eng->expr_io[1];
+    const uint32_t vsp = wf_push_vsp(eng);
     const bool known = wf_push_is_known(eng, &holds);
     const bool chain = vsp > 0u && (uint32_t)eng->expr_io[3] == (push_op & ~UINT32_C(0x8000));
-    const bool done = known && (chain || wf_expr_push_room(eng, vsp, (uint32_t)eng->expr_io[2]));
+    const bool done = known && (chain || wf_expr_push_room(eng, vsp));
     if (done)
     {
         uint64_t* const meta = &eng->expr_sc_meta[eng->expr_stk_top + vsp - (chain ? 1u : 0u)];
@@ -894,9 +893,9 @@ static bool wf_cond_push_known_cold(WfEngine* eng)
 {
     bool holds = false;
     const uint32_t p = (uint32_t)eng->expr_io[0];
-    const uint32_t vsp = (uint32_t)eng->expr_io[1];
+    const uint32_t vsp = wf_push_vsp(eng);
     const uint32_t d_osp = (uint32_t)eng->expr_io[2];
-    const bool done = wf_push_is_known(eng, &holds) && wf_expr_push_room(eng, vsp, d_osp);
+    const bool done = wf_push_is_known(eng, &holds) && wf_expr_push_room(eng, vsp);
     if (done && p < eng->expr_end && eng->tile->kind[p] == WF_TOK_COLON)
     {
         const bool alone = (uint32_t)eng->expr_io[3] == 0u && (d_osp & 0xff000000u) == 0u;
