@@ -131,6 +131,13 @@ static WfTagUndo* wf_tag_entry(WfEngine* eng, uint32_t id)
     return found;
 }
 
+// Whether a list or a block of the function being read declares the tag id.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_tag_is_own_cold(WfEngine* eng, uint32_t id)
+{
+    return wf_tag_entry(eng, id) != NULL;
+}
+
 // Notes that the block which declares the tag id has its body behind token p.
 BUSTER_WF_PRESERVE_COLD
 static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p)

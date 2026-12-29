@@ -346,6 +346,8 @@ Part of [the wavefront guide](wavefront.md).
   - `scopes.c`: 27 of blocks, statements, lists, statement expressions, expanded functions and parameters.
   - `block_linkage.c`: 14 of objects and functions that a block declares, and of their types inside the block and behind it.
   - `hidden_scopes.c`: 13 of a function's own names behind the first use of a declaration that is only read then.
+  - `later_tags.c`: 12 of functions that name or complete a tag which the file declares behind them, and of tags that only a struct's unread
+    body had named in front of them.
   - `read_again.c`: 27 of text that is read more than once and declares something: constants, operands, and the statements around them.
 - `half_float_fn_type.c` ([#6028](https://github.com/buster14a/buster/issues/6028)): the type of a function that has only a prototype, taken by
   `__typeof__`, `&`, `*`, `?:`, `,`, `_Generic` and the calls through each, in a unit with a typedef of a half float.

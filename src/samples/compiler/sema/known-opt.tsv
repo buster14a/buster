@@ -11,7 +11,6 @@
 #6172	-	when	typedef int T, then aligned	right	after-a-held-back-one
 #6172	-	when	a new enumerator	right	after	after-a-held-back-one	read-again
 #6172	-	when	a new typedef	right	after	after-a-held-back-one	read-again
-#6172	-	when	a new struct	right	after	after-a-held-back-one	read-again
 #6172	-	when	sizeof(*e), enum E completed	right	after-a-held-back-one
 #6172	-	redecl	int x(void);	block-then-file	right	static int x(void);	static int x(void) { return 1; }
 #6172	-	redecl	int x();	block-then-file	right	static int x(void);	static int x(void) { return 1; }

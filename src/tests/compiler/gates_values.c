@@ -701,6 +701,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "list_names", true },
     { "read_again", true },
     { "hidden_scopes", true },
+    { "later_tags", true },
     { "request_align", false },
     { "returns_twice", true },
     { "return_bounds", false },
@@ -3837,7 +3838,7 @@ static const WfVlGroup wf_vl_groups[] = {
     { "const object", BUSTER_WF_VL_ROWS(wf_vl_const_object), .clang = WF_VL_CLANG_ACCEPTS, .prefix = "const int k = 3;\n", .defines = "k:D" },
     { "no parameters", BUSTER_WF_VL_ROWS(wf_vl_no_parameters), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "'f' is declared again with another type" },
     { "hidden scopes", BUSTER_WF_VL_ROWS(wf_vl_hidden_scopes), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "too many names are hidden by declarations that need each other", .prefix = "#define P4(x) struct a##x##0 *, struct a##x##1 *, struct a##x##2 *, struct a##x##3 *\n#define P16(x) P4(x##0), P4(x##1), P4(x##2), P4(x##3)\n"
-                 "#define Z(n, m) struct Z##n { int (*f)(P16(a), P16(b), P16(c), P16(d), P16(e), P16(g), P16(h), char (*)[sizeof(struct Z##m)]); int k[n]; };\n#define T4(x) struct t##x##0 { char c; }; struct t##x##1 { char c; }; struct t##x##2 { char c; }; struct t##x##3 { char c; };\n"
+                 "#define Z(n, m) int z##n(P16(a), P16(b), P16(c), P16(d), P16(e), P16(g), P16(h), char (*)[sizeof(struct Z##m)]); struct Z##n { __typeof__(&z##n) f; int k[n]; };\n#define T4(x) struct t##x##0 { char c; }; struct t##x##1 { char c; }; struct t##x##2 { char c; }; struct t##x##3 { char c; };\n"
                  "#define T16(x) T4(x##0) T4(x##1) T4(x##2) T4(x##3)\n#define T64(x) T16(x##0) T16(x##1) T16(x##2) T16(x##3)\n#define T256(x) T64(x##0) T64(x##1) T64(x##2) T64(x##3)\n#define TAGS T256(a) T256(b) T256(c) T256(d) T256(e) T256(f) T256(g)\nstruct Z0 { int k; };\n" },
     { "offsetof indexes", BUSTER_WF_VL_ROWS(wf_vl_offsetof_indexes), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "more than eight subscripts", .prefix = "typedef struct { struct { char c; int m[3][3]; } s[2][2][2][2][2][2][2]; } T;\n", .defines = "f:T" },
     // An integer constant with more waiting operands or operators than the evaluator keeps (#6079): the last that fits, and one more.

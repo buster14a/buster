@@ -7198,6 +7198,22 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
     }
 }
 
+// Declares the tag behind the `struct` or `union` at token AT of a body that waits to be read, if the file hasn't (C17 6.7.2.3p8). DEPTH is
+// the body's depth of parentheses. Returns false where the body can't wait: a new tag in parentheses may be a parameter list's.
+static inline bool wf_declare_waiting_tag(WfEngine* eng, uint32_t at, uint8_t depth)
+{
+    const WfTile* const tile = eng->tile;
+    const uint32_t id = tile->data[at + 1u];
+    const bool named = tile->kind[at + 1u] == WF_TOK_IDENT;
+    const bool is_new = named && eng->tag_struct_id[id] == 0u;
+    const bool waits = named && (!is_new || tile->paren_depth[at] == depth);
+    if (is_new && waits)
+    {
+        wf_set_tag_struct_id(eng, id, wf_tag_pack_record(wf_new_struct_sid(eng), tile->kind[at] == WF_TOK_KW_UNION));
+    }
+    return waits;
+}
+
 // Iterative nested/anonymous struct/union body parser (zero recursion, defers eligible file-scope bodies lazily!).
 BUSTER_WF_COLD
 static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, bool top_is_union)
@@ -7252,7 +7268,7 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
     eng->decl_is_transparent = false;
     wf_expect(eng, tid != 0u || has_body, p);
     uint32_t body_tag_scope = 0u;
-    const uint32_t meant = has_body ? 0u : wf_tag_record_sid(eng->tag_struct_id[tid], top_is_union);
+    const uint32_t meant = has_body ? 0u : wf_tag_seen_sid(eng, tid, top_is_union);
     if (BUSTER_LIKELY(meant != 0u) && (p >= limit || kinds[p] != WF_TOK_SEMI))
     {
         // Nearly all of them: `struct S *p` where S is visible.
@@ -7265,9 +7281,9 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
         existing = existing == 0u && eng->tile == eng->lazy_tile && eng->local_scope_depth == 0u ? wf_opt_later_tag_cold(eng, tid) : existing;
 #endif
         const uint32_t tag_kind = top_is_union ? BUSTER_WF_TAG_UNION_BIT : 0u;
-        if (BUSTER_UNLIKELY((existing & BUSTER_WF_TAG_KIND_MASK) != tag_kind) && wf_tag_is_later(eng, tid, existing))
+        if (existing != 0u && wf_tag_is_later(eng, tid, existing))
         {
-            existing = 0u; // what the file declares behind this function by the name is something else
+            existing = 0u; // the file's stands behind this function
         }
         const uint32_t esid = wf_tag_struct_sid_value(existing);
         const bool local = eng->local_scope_depth != 0u;
@@ -7373,6 +7389,8 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                     const __m512i v_str = _mm512_set1_epi8((char)WF_TOK_STR);
                     const __m512i v_complex = _mm512_set1_epi8((char)WF_TOK_KW_COMPLEX);
                     const __m512i v_lb = _mm512_set1_epi8((char)WF_TOK_LBRACE);
+                    const __m512i v_struct = _mm512_set1_epi8((char)WF_TOK_KW_STRUCT);
+                    const __m512i v_union = _mm512_set1_epi8((char)WF_TOK_KW_UNION);
                     uint32_t si = p + 1u;
                     while (si < body_end)
                     {
@@ -7399,6 +7417,14 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                                 defer_ok = false;
                                 break;
                             }
+                        }
+                        // The tags that it mentions are declared here, although it's read later (C17 6.7.2.3p8).
+                        uint64_t tags = (uint64_t)(_mm512_mask_cmpeq_epi8_mask(rm, vk, v_struct) | _mm512_mask_cmpeq_epi8_mask(rm, vk, v_union));
+                        while (defer_ok && tags != 0u)
+                        {
+                            const uint32_t at = si + (uint32_t)__builtin_ctzll(tags);
+                            tags &= tags - 1u;
+                            defer_ok = kinds[at + 1u] == WF_TOK_LBRACE || wf_declare_waiting_tag(eng, at, tile->paren_depth[p]);
                         }
                         if (!defer_ok)
                         {
@@ -7828,7 +7854,7 @@ static uint64_t wf_parse_fast_type_warm(WfEngine* eng, uint32_t q, uint32_t end)
         }
         else if (tk == WF_TOK_KW_STRUCT && q + 1u < end && kinds[q + 1u] == WF_TOK_IDENT)
         {
-            const uint32_t sid = wf_tag_record_sid(eng->tag_struct_id[datas[q + 1u]], false);
+            const uint32_t sid = wf_tag_seen_sid(eng, datas[q + 1u], false);
             if (sid > 0u && sid <= eng->struct_count)
             {
                 type = wf_type_make(BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT), 0u);
@@ -34128,7 +34154,7 @@ static uint32_t wf_parse_fn_params_cold(
         }
         else if ((bk == WF_TOK_KW_STRUCT || bk == WF_TOK_KW_UNION) && kinds[q + 1u] == WF_TOK_IDENT)
         {
-            const uint32_t sid = wf_tag_record_sid(eng->tag_struct_id[datas[q + 1u]], bk == WF_TOK_KW_UNION);
+            const uint32_t sid = wf_tag_seen_sid(eng, datas[q + 1u], bk == WF_TOK_KW_UNION);
             if (sid != 0u)
             {
                 pty = BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);
@@ -34422,7 +34448,7 @@ static uint32_t wf_parse_fnptr_type_cold(
             }
             else if ((bk == WF_TOK_KW_STRUCT || bk == WF_TOK_KW_UNION) && kinds[q + 1u] == WF_TOK_IDENT)
             {
-                const uint32_t sid = wf_tag_record_sid(eng->tag_struct_id[datas[q + 1u]], bk == WF_TOK_KW_UNION);
+                const uint32_t sid = wf_tag_seen_sid(eng, datas[q + 1u], bk == WF_TOK_KW_UNION);
                 if (sid != 0u)
                 {
                     pty = BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);

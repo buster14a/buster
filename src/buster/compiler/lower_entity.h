@@ -54,6 +54,20 @@ static inline void wf_linked_end(WfEngine* eng, const WfLinkedReading* reading, 
     }
 }
 BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_later(const WfEngine* eng, uint32_t id, uint32_t val);
+BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_own_cold(WfEngine* eng, uint32_t id);
+
+// The number of the struct or union that the tag id means in the text that is read now, or 0 for wf_parse_struct_spec_cold to find out: nothing
+// has declared it, it is another kind of tag, or the file may declare it behind the function or the list that is read late now. The numbers tell
+// that, but the function's own tags are newer than those that the file had at its definition, too.
+static inline __attribute__((always_inline)) uint32_t wf_tag_seen_sid(WfEngine* eng, uint32_t id, bool is_union)
+{
+    const uint32_t val = eng->tag_struct_id[id];
+    const uint32_t sid = wf_tag_record_sid(val, is_union);
+    const bool behind = sid - 1u > ((eng->tags_known - 1u) & UINT32_C(0xffff)) ||
+                        (val & BUSTER_WF_TAG_PROTOS_MASK) >> BUSTER_WF_TAG_PROTOS_SHIFT > eng->late_proto - 1u;
+    return BUSTER_UNLIKELY(behind) && (sid == 0u || !wf_tag_is_own_cold(eng, id)) ? 0u : sid;
+}
+
 BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_here_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t scope);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_enter_statement_cold(WfEngine* eng, uint32_t p, uint32_t scope);
 BUSTER_WF_PRESERVE_COLD static void wf_end_statements_cold(WfEngine* eng, uint32_t p);
