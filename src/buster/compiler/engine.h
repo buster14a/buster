@@ -2449,6 +2449,16 @@ struct WfIfCall
     uint8_t kinds[8];
 };
 
+// A #define that waits for its name's first use (wf_late_define). Its number is its place in late_defs, from 1 on.
+typedef struct WfLateDef WfLateDef;
+struct WfLateDef
+{
+    uint32_t hash; // the name's, as in defined_bloom
+    uint32_t name; // where the name stands in src
+    uint32_t end;  // the place behind the line
+    uint32_t len;  // the name's bytes; 0 once the name was used or its macro undefined
+};
+
 #define BUSTER_WF_CF_FLT 1u
 #define BUSTER_WF_CF_DYN 2u
 #define BUSTER_WF_CF_PASTE 4u
@@ -3962,6 +3972,13 @@ struct WfEngine
     bool has_macros;
     bool has_defines;
     bool names_in_src; // an identifier's name stays where src first has it: this process compiles one file
+    bool late_on; // this unit's #defines wait for their names (wf_late_define)
+    WfLateDef* late_defs;
+    uint32_t* late_rows; // rows of 16 words that find a waiting #define: the upper half of its hash, and its number
+    uint32_t late_row_mask;
+    uint32_t late_count;
+    uint32_t late_cap;
+    uint32_t late_live; // how many still wait
     uint32_t intern_block; // how many tokens the interner takes at a time
     uint8_t pp_if_stack[64];
     uint32_t pp_if_depth;
@@ -4692,6 +4709,7 @@ struct WfEngine
     WfCtrlFrame ctrl[BUSTER_WF_MAX_CONTROL];
     WfVal expr_vstk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
     uint64_t defined_bloom[512] __attribute__((aligned(64)));
+    uint64_t named_bloom[512] __attribute__((aligned(64))); // the same of all identifiers and waiting #defines, where they wait (wf_name_is_new)
     uint64_t is_defined_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));
     uint32_t expr_cast_tys[BUSTER_WF_CAST_STACK_CAP] __attribute__((aligned(64)));
     uint32_t param_ids_ext[BUSTER_WF_MAX_PARAMS];
