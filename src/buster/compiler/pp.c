@@ -22849,7 +22849,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(WfEngine* eng, uin
 static inline void wf_pp_stream_literals(const WfEngine* eng, WfPpTok* out, uint32_t text, uint32_t n, uint32_t soff)
 {
     const __m512i step = _mm512_setr_epi32(0, 16, 0, 0, 1, 17, 0, 0, 2, 18, 0, 0, 3, 19, 0, 0);
-    const __m512i place = _mm512_maskz_set1_epi32((__mmask16)0x4444u, (int)soff);
+    const __m512i place = _mm512_maskz_mov_epi32((__mmask16)0x4444u, _mm512_set1_epi32((int)soff));
 #pragma clang loop unroll(disable)
     for (uint32_t i = 0u; i < n; i += 16u)
     {
@@ -22860,7 +22860,7 @@ static inline void wf_pp_stream_literals(const WfEngine* eng, WfPpTok* out, uint
         const __m512i datas = _mm512_loadu_si512((const void*)(eng->pp_tok_data + text + i));
         for (uint32_t k = 0u; k < 4u; k += 1u)
         {
-            const __m512i four = _mm512_maskz_permutex2var_epi32((__mmask16)0x3333u, heads, _mm512_add_epi32(step, _mm512_set1_epi32((int)(4u * k))), datas);
+            const __m512i four = _mm512_maskz_mov_epi32((__mmask16)0x3333u, _mm512_permutex2var_epi32(heads, _mm512_add_epi32(step, _mm512_set1_epi32((int)(4u * k))), datas));
             _mm512_storeu_si512((void*)(out + i + 4u * k), _mm512_or_si512(four, place));
         }
     }
@@ -23122,7 +23122,7 @@ static inline uint32_t wf_pp_stream_to_tile(uint8_t* out_k, uint32_t* out_d, con
         const __mmask16 none = _mm_cmpeq_epi8_mask(kinds, _mm_set1_epi8((char)WF_TOK_OTHER)) | _mm_cmpeq_epi8_mask(kinds, _mm_set1_epi8((char)WF_TOK_PP_EMPTY)) |
                                _mm_cmpeq_epi8_mask(kinds, _mm_set1_epi8((char)WF_TOK_PP_PLACEMARKER));
         const __mmask16 keep = (__mmask16)(_bzhi_u32(UINT32_MAX, count) & ~(uint32_t)none);
-        _mm_storeu_si128((__m128i*)(void*)(out_k + out_n), _mm_maskz_compress_epi8(keep, kinds));
+        _mm_storeu_si128((__m128i*)(void*)(out_k + out_n), _mm512_castsi512_si128(_mm512_maskz_compress_epi8(keep, _mm512_castsi128_si512(kinds))));
         _mm512_storeu_si512((void*)(out_d + out_n), _mm512_maskz_compress_epi32(keep, datas));
         floats |= keep & _mm_cmpeq_epi8_mask(kinds, _mm_set1_epi8((char)WF_TOK_FLOAT));
         out_n += (uint32_t)_mm_popcnt_u32(keep);

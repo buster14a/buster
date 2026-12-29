@@ -909,7 +909,8 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
 }
 
 // Binds the function id, whose phrase f ends at the parameters at ps, and queues its body, as wf_lower_tile does. Returns the token behind the
-// body, or 0 with nothing done for a definition that needs more than that: one with a list that isn't all plain items, or an inline one.
+// body, or 0 with nothing done for a definition that needs more than that: one with a list that isn't all plain items, an inline one, or in a unit
+// with overloaded functions one whose name may have others.
 BUSTER_WF_WARM_FE
 static uint32_t wf_fs_define(WfEngine* eng, const WfPhraseMemo* f, uint32_t id, uint32_t ps, uint32_t count)
 {
@@ -921,7 +922,7 @@ static uint32_t wf_fs_define(WfEngine* eng, const WfPhraseMemo* f, uint32_t id, 
     const bool known = wf_bind_sym_kind(before) == WF_SYM_FUNC;
     const uint32_t po = eng->qfn_pused;
     uint32_t next = 0u;
-    if (BUSTER_LIKELY((len - 1u < 31u) & (before == 0u || known)) && kinds[body] == WF_TOK_LBRACE && !wf_bind_fn_is_static_inline(before) &&
+    if (BUSTER_LIKELY((len - 1u < 31u) & (before == 0u || (known && !eng->has_overloads))) && kinds[body] == WF_TOK_LBRACE && !wf_bind_fn_is_static_inline(before) &&
         eng->qfn_count < eng->qfn_cap && po + BUSTER_WF_MAX_PARAMS <= eng->qfn_param_cap)
     {
         WfItems items;
