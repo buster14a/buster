@@ -186,6 +186,24 @@ void sv_types(int i, char c)
     sv_report("not evaluated", i, lp[0] + lsp->h[1], c);
 }
 
+// Nested statement expressions, shadowed typedefs, and void statement expressions discarded before a value (#6785).
+typedef int SvOuterTypedef;
+void sv_scopes(int i)
+{
+    R(({ int SvOuterTypedef = i + 3; SvOuterTypedef; }));
+    R(({ typedef int SvLocalTypedef; SvLocalTypedef q = i + 4; q; }));
+    R(({ ({ i += 1; { } }); ({ if (i) i += 2; }); i; }));
+    const int pq = ({
+        int q = i;
+#pragma pack()
+        q + 5;
+#pragma pack()
+    });
+    sv_report("void generic", _Generic(({ i; { } }), void: 11, default: 0) + pq,
+              _Generic(({ if (i) i; }), void: 22, default: 0),
+              _Generic(({ i; int k = 1; }), void: 33, default: 0));
+}
+
 // `__extension__` any number of times, and statements without a value at the end.
 void sv_extension(int i)
 {
@@ -235,6 +253,7 @@ void sv_run(void)
     sv_addresses();
     sv_places(3);
     sv_types(1, 2);
+    sv_scopes(2);
     sv_extension(1);
     sv_empty(6, (S){{1}, 4.5}, (VF){1, 2, 3, 4}, 1.25L);
 }
