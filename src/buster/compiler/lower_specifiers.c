@@ -420,9 +420,10 @@ static inline uint32_t wf_enum_tag(const uint8_t* kinds, uint32_t p, uint32_t li
     return result;
 }
 
-// `_Float16` and `__bf16` have no type here, but clang's <emmintrin.h> names vectors of them (`typedef _Float16 __v8hf
-// __attribute__((__vector_size__(16)));`), so every program that includes an SSE2 header would be refused. The typedef
-// makes the name an unsigned integer of the same size.
+// `_Float16` and `__bf16` are not supported here (#6028), but clang's <emmintrin.h> names vectors of them (`typedef _Float16
+// __v8hf __attribute__((__vector_size__(16)));`), so every program that includes an SSE2 header would be refused at the
+// typedef. Bind them with BUSTER_WF_TY_HALF_FLOAT so unused header typedefs and deferred inline bodies parse while any
+// object, parameter, return type or expression the unit itself uses is refused.
 BUSTER_WF_COLD
 static void wf_bind_half_float_cold(WfEngine* eng, uint32_t id)
 {
@@ -431,7 +432,8 @@ static void wf_bind_half_float_cold(WfEngine* eng, uint32_t id)
     const bool half = (len == 8u && memcmp(name, "_Float16", 8u) == 0) || (len == 6u && memcmp(name, "__bf16", 6u) == 0);
     if (half)
     {
-        wf_set_bind(eng, id, wf_bind_sym(WF_SYM_TYPEDEF, wf_ty_scalar(1u, true)));
+        eng->has_half_float_typedef = true;
+        wf_set_bind(eng, id, wf_bind_sym(WF_SYM_TYPEDEF, wf_ty_half_float(len == 6u)));
     }
 }
 

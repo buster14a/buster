@@ -1580,6 +1580,8 @@ static bool test_opt1_decl_item_end(void)
         { "i={(},i", 1u, 5u, 0u }, // but an initializer ends with its brace.
         { "i([i,i)],i", 8u, 8u, 6u }, // each kind is counted by itself,
         { "i)](i,i),i", 8u, 8u, 7u }, // and what wasn't opened isn't closed.
+        { "i(),i", 3u, 3u, 2u },      // empty parens: `)` at offset 0
+        { "i(", 2u, 2u, 0u },         // `(` at end of slice: p == limit
     };
     enum
     {

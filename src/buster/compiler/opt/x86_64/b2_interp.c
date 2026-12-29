@@ -33,7 +33,7 @@
 #include <buster/compiler/opt/interp.c>
 
 #define BUSTER_WF_B2I_TAG_STACK UINT64_C(0x0005000000000000) // an address in the machine's stack
-#define BUSTER_WF_B2I_MAX_ARGS 64u
+#define BUSTER_WF_B2I_MAX_ARGS BUSTER_WF_IR_MAX_ARGS
 #define BUSTER_WF_B2I_OUT_CAP 65536u // bytes of one call's arguments in memory
 #define BUSTER_WF_B2I_SPILL_CAP (UINT32_C(4) << 20)
 #define BUSTER_WF_B2I_ARG_REGS 32u // the general and vector registers
@@ -1768,24 +1768,78 @@ static void wf_b2i_rmw_op(WfB2iMachine* m, const WfOptPhysMop* pm)
 
 static void wf_b2i_shift_op(WfB2iMachine* m, const WfOptPhysMop* pm)
 {
-    const bool by_imm = pm->op >= WF_MOP2_SHL_RI;
-    const uint32_t kind = by_imm ? (uint32_t)(pm->op - WF_MOP2_SHL_RI) : (uint32_t)(pm->op - WF_MOP2_SHLX);
-    const uint32_t bytes = kind == WF_B2I_SHL ? wf_b2i_alu_bytes(pm->width) : pm->width;
-    if (by_imm)
+    const uint8_t rot = pm->cc_scale & 0x3Fu;
+    if (rot != 0u)
     {
-        const WfB2iVal a = wf_b2i_reg(m, pm->dst_reg, bytes);
-        wf_b2i_set_part(m, pm->dst_reg, wf_b2i_shift_by(kind, a, wf_b2i_const((uint32_t)pm->disp), bytes), bytes);
-        wf_b2i_lose_flags(m);
-    }
-    else if (bytes < 4u)
-    {
-        wf_b2i_fail(m, WF_B2I_ERR_REFUSED, "no 8- or 16-bit SHRX or SARX");
+        const bool by_imm = (pm->flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u;
+        const bool left = pm->op == WF_MOP2_SHLX;
+        const uint32_t bytes = pm->width;
+        const bool form_ok = (pm->op == WF_MOP2_SHLX || pm->op == WF_MOP2_SHRX) &&
+                             (bytes == 1u || bytes == 2u || bytes == 4u || bytes == 8u) &&
+                             (rot == BUSTER_WF_B2_ROT_TW ||
+                              (rot == BUSTER_WF_B2_ROT_RORX && !left && by_imm && (bytes == 4u || bytes == 8u)));
+        if (!form_ok || (rot == BUSTER_WF_B2_ROT_TW && pm->dst_reg != pm->src0_reg))
+        {
+            wf_b2i_fail(m, WF_B2I_ERR_REFUSED, "malformed rotate operation");
+        }
+        else
+        {
+            const uint32_t bits = 8u * bytes;
+            const __uint128_t vmask = wf_b2i_mask(bytes);
+            const WfB2iVal a = wf_b2i_reg(m, pm->src0_reg, bytes);
+            const WfB2iVal count = by_imm ? wf_b2i_const((uint32_t)pm->disp) : wf_b2i_reg(m, pm->src1_reg, 1u);
+            const uint32_t cmask = bits - 1u;
+            WfB2iVal r = wf_b2i_undef();
+            if ((count.undef & cmask) == 0u)
+            {
+                const uint32_t c = (uint32_t)(count.v & cmask);
+                if (c == 0u)
+                {
+                    r = a;
+                }
+                else if (left)
+                {
+                    r.v = ((a.v << c) | (a.v >> (bits - c))) & vmask;
+                    r.undef = ((a.undef << c) | (a.undef >> (bits - c))) & vmask;
+                }
+                else
+                {
+                    r.v = ((a.v >> c) | (a.v << (bits - c))) & vmask;
+                    r.undef = ((a.undef >> c) | (a.undef << (bits - c))) & vmask;
+                }
+            }
+            if (rot == BUSTER_WF_B2_ROT_RORX)
+            {
+                wf_b2i_set(m, pm->dst_reg, wf_b2i_low(r, bytes));
+            }
+            else
+            {
+                wf_b2i_set_part(m, pm->dst_reg, r, bytes);
+                wf_b2i_lose_flags(m);
+            }
+        }
     }
     else
     {
-        const WfB2iVal a = wf_b2i_reg(m, pm->src0_reg, bytes);
-        const WfB2iVal count = wf_b2i_reg(m, pm->src1_reg, bytes);
-        wf_b2i_set(m, pm->dst_reg, wf_b2i_low(wf_b2i_shift_by(kind, a, count, bytes), bytes));
+        const bool by_imm = pm->op >= WF_MOP2_SHL_RI;
+        const uint32_t kind = by_imm ? (uint32_t)(pm->op - WF_MOP2_SHL_RI) : (uint32_t)(pm->op - WF_MOP2_SHLX);
+        const uint32_t bytes = kind == WF_B2I_SHL ? wf_b2i_alu_bytes(pm->width) : pm->width;
+        if (by_imm)
+        {
+            const WfB2iVal a = wf_b2i_reg(m, pm->dst_reg, bytes);
+            wf_b2i_set_part(m, pm->dst_reg, wf_b2i_shift_by(kind, a, wf_b2i_const((uint32_t)pm->disp), bytes), bytes);
+            wf_b2i_lose_flags(m);
+        }
+        else if (bytes < 4u)
+        {
+            wf_b2i_fail(m, WF_B2I_ERR_REFUSED, "no 8- or 16-bit SHRX or SARX");
+        }
+        else
+        {
+            const WfB2iVal a = wf_b2i_reg(m, pm->src0_reg, bytes);
+            const WfB2iVal count = wf_b2i_reg(m, pm->src1_reg, bytes);
+            wf_b2i_set(m, pm->dst_reg, wf_b2i_low(wf_b2i_shift_by(kind, a, count, bytes), bytes));
+        }
     }
 }
 
@@ -3042,11 +3096,17 @@ static void wf_b2i_vec_op(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
     else
     {
         // An operation that writes over an operand has that one first. IN has them in the row's order.
+        const bool shift_imm = shape == WF_VEC_SHAPE_SHIFT && (pm->flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u;
         const bool over = wf_ir_vec_overwrites(what);
         const uint32_t first = over && wf_ir_vec_imm(word) < 3u ? wf_ir_vec_imm(word) : 0u;
         const uint8_t sources[3] = { pm->src0_reg, pm->src1_reg, pm->idx_reg };
         wf_b2i_reg_bytes(m, sources[wf_ir_vec_place(first, 0u)], from, in[0], in[1]);
-        if (two)
+        if (shift_imm)
+        {
+            const uint64_t cnt = wf_ir_vec_imm(word);
+            memcpy(in[2], &cnt, sizeof(cnt));
+        }
+        else if (two)
         {
             const uint32_t lanes = shape == WF_VEC_SHAPE_PACK ? from / wf_ir_vec_lanes[what] : 0u;
             wf_b2i_reg_bytes(m, sources[wf_ir_vec_place(first, 1u)], shape != WF_VEC_SHAPE_PACK ? from : lanes < 8u ? 1u : lanes / 8u, in[2], in[3]);
@@ -3298,9 +3358,9 @@ static void wf_b2i_step(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
 // 11. Runs
 // ---------------------------------------------------------------------------
 
-// The frame layout B2 documents (compiler/opt/b2_verify.c): each live static alloca in row order, at least 8 bytes and
-// 8-byte aligned, below the ones before it, then the copies of aggregates, and the spill slots below them all. And where
-// each function's parameters are, from the classes that its PARAM rows have.
+// The frame layout B2 publishes (compiler/opt/b2_verify.c): each live static alloca at its given depth below rbp,
+// logical allocations kept in row order to match the IR interpreter, then the copies of aggregates and spill slots
+// below them all. And where each function's parameters are, from the classes that its PARAM rows have.
 static void wf_b2i_layout(WfB2iMachine* m)
 {
     const WfOptModule* const mod = m->st.mod;
@@ -3309,24 +3369,25 @@ static void wf_b2i_layout(WfB2iMachine* m)
     {
         const WfOptFunc* const fn = &mod->funcs[fi];
         WfB2iFunc* const f = &m->funcs[fi];
-        uint64_t frame = 0u;
+        uint32_t max_off = 0u;
         f->alloca_first = used;
         for (uint32_t i = 0u; i < fn->inst_count && m->outs[fi].pmops != NULL; i += 1u)
         {
             if (fn->insts[i].op == WF_IR_OP_ALLOCA && fn->insts[i].op0 == BUSTER_WF_IR_VAL_NONE)
             {
                 const uint32_t size = wf_ir_aux_lo(fn->aux[i].imm_u64);
-                const uint32_t align = wf_ir_aux_hi(fn->aux[i].imm_u64);
-                const uint64_t a = align < 8u ? 8u : align;
                 const bool live = ((m->outs[fi].live_bits[i >> 6] >> (i & 63u)) & 1u) != 0u;
-                frame = live ? (frame + (size == 0u ? 8u : size) + a - 1u) & ~(a - 1u) : frame;
+                const uint32_t off = live && m->outs[fi].alloca_off != NULL ? m->outs[fi].alloca_off[i] : 0u;
+                max_off = off > max_off ? off : max_off;
                 f->stray_alloca = f->stray_alloca || i >= fn->blocks[0].inst_off + fn->blocks[0].inst_count;
-                m->allocas[used] = (WfB2iAlloca){ .row = i, .off = live ? (uint32_t)frame : 0u, .size = size };
+                m->allocas[used].row = i;
+                m->allocas[used].off = off;
+                m->allocas[used].size = size;
                 used += 1u;
             }
         }
         f->alloca_count = used - f->alloca_first;
-        f->spill_top = (uint32_t)frame;
+        f->spill_top = max_off;
         WfB2iAbi at = { .gprs = (fn->flags & BUSTER_WF_IR_FN_RETURNS_IN_MEMORY) != 0u ? 1u : 0u };
         for (uint32_t k = 0u; k < fn->param_count; k += 1u)
         {
