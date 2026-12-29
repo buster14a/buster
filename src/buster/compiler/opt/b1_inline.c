@@ -132,7 +132,8 @@ static const WfInlRule* wf_inl_rule_of(WfB1ModuleCtx* mc, uint32_t fi)
         weak = eng->pragma_weak_ids[i] == fn->name_id;
     }
     const bool hinted = !cfg->inline_hinted || (fn->flags & BUSTER_WF_OPT_FN_INLINE) != 0u;
-    const bool stays = weak || !hinted || (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u || (fn->attr_flags & BUSTER_WF_OPT_ATTR_TARGET) != 0u ||
+    const bool stays = weak || !hinted || (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u ||
+                       (fn->attr_flags & BUSTER_WF_OPT_ATTR_TARGET) != 0u || wf_fn_target_of(eng, fn->name_id) != 0u ||
                        (eng->binds[fn->name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;
     return stays || mc->inl.rule == NULL ? NULL : (fn->attr_flags & BUSTER_WF_OPT_ATTR_COLD) != 0u ? &wf_inl_even : mc->inl.rule;
 }
@@ -3059,6 +3060,24 @@ static bool wf_inl_fits(const WfB1FnCtx* fc, uint32_t sym, const uint32_t* args,
     return fits;
 }
 
+// Whether devirtualizing an aggregate-returning indirect call to SYM matches the indirect call's return ABI class CLS (#6793).
+static bool wf_inl_agg_ret_fits(const WfB1FnCtx* fc, uint32_t sym, uint8_t cls)
+{
+    const WfOptModule* const mod = fc->mc->mod;
+    const WfOptSymbol* const s = &mod->syms[sym];
+    bool ok = true;
+    if (s->kind == WF_IR_SYM_FUNC_DEF)
+    {
+        const WfOptFunc* const callee = &mod->funcs[s->func_idx];
+        ok = wf_ir_abi_in_memory(cls) == ((callee->flags & BUSTER_WF_IR_FN_RETURNS_IN_MEMORY) != 0u);
+    }
+    else if (s->kind == WF_IR_SYM_FUNC_EXTERN)
+    {
+        ok = fc->eng->fn_target_max == 0u;
+    }
+    return ok;
+}
+
 // Copies the call in row I of B, with its arguments and the descriptors of the aggregates that it passes and returns. A call through a
 // pointer that is one function's address is a call of the function. If that goes into its callers and isn't in one of the DEPTH bodies,
 // *INNER is its index, and the arguments are behind those of the caller's last call.
@@ -3098,7 +3117,11 @@ static inline __attribute__((always_inline)) uint32_t wf_inl_copy_call_core(WfB1
             ssa->call_args[at + a] = v;
             aggregates += wf_opt_ssa_val_ty(ssa, v) == WF_IR_TY_AGG ? 1u : 0u;
         }
-        const bool direct = address && wf_inl_fits(fc, (uint32_t)sym, ssa->call_args + at, count, in.ty, (ax.meta & BUSTER_WF_IR_CALL_MAYBE_VARIADIC) != 0u);
+        const uint32_t described = in.op != WF_IR_OP_SYSCALL ? ax.meta >> BUSTER_WF_IR_CALL_ABI_SHIFT : 0u;
+        const bool direct = address &&
+                            (in.ty != WF_IR_TY_AGG || described == 0u ||
+                             wf_inl_agg_ret_fits(fc, (uint32_t)sym, (uint8_t)g->const_pool[described - 1u].hi)) &&
+                            wf_inl_fits(fc, (uint32_t)sym, ssa->call_args + at, count, in.ty, (ax.meta & BUSTER_WF_IR_CALL_MAYBE_VARIADIC) != 0u);
         const uint32_t fi = direct && aggregates == 0u && sym < inl->sym_cap ? inl->fn_of_sym[sym] - 1u : UINT32_MAX;
         const WfOptFnDesc* const fns = fc->mc->eng->opt->store.fns;
         bool takes = fi != UINT32_MAX && depth < BUSTER_WF_INL_DEPTH && fns[fi].fenv_access == fc->fn_desc->fenv_access && wf_inl_here(fc, fi, false) &&
@@ -3116,10 +3139,21 @@ static inline __attribute__((always_inline)) uint32_t wf_inl_copy_call_core(WfB1
         {
             callee = direct || !one ? callee : wf_inl_value_core(fc, b, in.op0, spec);
             ssa->call_arg_count = at + count;
-            const uint32_t described = in.op != WF_IR_OP_SYSCALL ? ax.meta >> BUSTER_WF_IR_CALL_ABI_SHIFT : 0u;
             if (described != 0u)
             {
                 const uint32_t pool = wf_inl_copy_pool(fc, g, described - 1u, aggregates);
+                if (in.ty == WF_IR_TY_AGG && pool < ssa->const_pool_count)
+                {
+                    const uint8_t rcls = wf_ir_abi_base((uint32_t)ssa->const_pool[pool].hi);
+                    if (rcls == WF_IR_ABI_VEC32)
+                    {
+                        fc->need_isa |= BUSTER_WF_ISA_AVX;
+                    }
+                    else if (rcls == WF_IR_ABI_VEC64)
+                    {
+                        fc->need_isa |= BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_AVX512F;
+                    }
+                }
                 ax.meta = _bzhi_u32(ax.meta, BUSTER_WF_IR_CALL_ABI_SHIFT) | ((pool + 1u) << BUSTER_WF_IR_CALL_ABI_SHIFT);
             }
             id = wf_b1_emit_checked(fc, direct ? WF_IR_OP_CALL : in.op, in.ty, in.flags, direct ? BUSTER_WF_IR_VAL_NONE : callee, BUSTER_WF_IR_VAL_NONE,

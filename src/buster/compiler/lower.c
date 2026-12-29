@@ -5663,6 +5663,38 @@ static inline void wf_apply_pragma_visibility_sym(WfEngine* eng, uint32_t name_i
     }
 }
 
+// Records per-function target(...) AVX / AVX-512F bits for name_id (#6793). Flushes queued functions first so
+// earlier definitions in the same tile keep the target state that was in scope before this declaration.
+BUSTER_WF_COLD
+static void wf_note_fn_target_cold(WfEngine* eng, uint32_t name_id, uint8_t bits)
+{
+    if (name_id != 0u && name_id < BUSTER_WF_MAX_IDENTS)
+    {
+        const uint8_t prev = wf_fn_target_of(eng, name_id);
+        if (bits != prev)
+        {
+            if (eng->fn_target_bits == NULL)
+            {
+                void* const m = mmap(NULL, BUSTER_WF_MAX_IDENTS, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                eng->fn_target_bits = m != MAP_FAILED ? (uint8_t*)m : NULL;
+            }
+            if (eng->fn_target_bits == NULL)
+            {
+                wf_fail_cold(eng, "no memory for target attribute table");
+            }
+            else
+            {
+                if (eng->qfn_count != 0u)
+                {
+                    wf_flush_queued_fns(eng);
+                }
+                eng->fn_target_bits[name_id] = bits;
+                eng->fn_target_max = name_id > eng->fn_target_max ? name_id : eng->fn_target_max;
+            }
+        }
+    }
+}
+
 // A declarator's attributes that outlive its declaration (#5572), once its name and trailing attributes are known:
 // `weak` and `visibility` on any declaration reach every global symbol of the name (link_log, whose `weak`
 // wf_build_elf applies), `constructor` and `destructor` register the function for
@@ -5671,7 +5703,7 @@ static inline void wf_apply_pragma_visibility_sym(WfEngine* eng, uint32_t name_i
 BUSTER_WF_COLD
 static void wf_note_decl_link_cold(WfEngine* eng, uint32_t name_id)
 {
-    const uint8_t la = eng->decl_link_attrs;
+    const uint16_t la = eng->decl_link_attrs;
     if (name_id != 0u && name_id < BUSTER_WF_MAX_IDENTS)
     {
         if ((la & BUSTER_WF_LINK_WEAK) != 0u)
@@ -5761,6 +5793,10 @@ static void wf_note_decl_link_cold(WfEngine* eng, uint32_t name_id)
             {
                 wf_fail_cold(eng, "symbol alias table capacity exceeded");
             }
+        }
+        if ((la & BUSTER_WF_LINK_TARGET) != 0u)
+        {
+            wf_note_fn_target_cold(eng, name_id, eng->decl_target_bits);
         }
     }
 }
@@ -29330,10 +29366,10 @@ static uint32_t wf_cleanup_return_calls_cold(WfEngine* eng)
     const uint32_t fty = eng->fn_ret_type;
     const bool is_void = (fty & BUSTER_WF_TY_VOID) != 0u && (fty & BUSTER_WF_TY_PTR_MASK) == 0u;
     const bool is_st = (fty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
-    const uint32_t cls = is_st ? wf_sysv_struct_class(eng, fty) : 0u;
+    const uint32_t cls = is_st ? wf_sysv_ret_class(eng, fty, eng->cur_fn_target_bits) : 0u;
     const bool x87 = wf_ty_is_x87(fty) || (is_st && cls == WF_SYSV_X87);
     const bool x87_pair = is_st && cls == WF_SYSV_X87_PAIR;
-    const uint32_t wide = BUSTER_WF_OPT && is_st && wf_sysv_is_wide(cls) ? wf_type_byte_size(eng, fty) : 0u;
+    const uint32_t wide = is_st && wf_sysv_is_wide(cls) ? wf_type_byte_size(eng, fty) : 0u;
     if (!is_void && eng->cleanup_save_slot == 0)
     {
         eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
@@ -29679,7 +29715,8 @@ static uint32_t wf_lower_local_decl_loop_cold(
     }
     // `cleanup(fn)` before the declarators applies to each; after one, to that one (#5572). So do the attributes that concern a symbol.
     const uint32_t lead_cleanup = eng->decl_cleanup_fn;
-    const uint8_t lead_link = eng->decl_link_attrs;
+    const uint16_t lead_link = eng->decl_link_attrs;
+    const uint8_t lead_target = eng->decl_target_bits;
     const uint32_t first_p = p;
     while (p < stmt_semi)
     {
@@ -29691,6 +29728,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
         }
         eng->decl_cleanup_fn = lead_cleanup;
         eng->decl_link_attrs = lead_link;
+        eng->decl_target_bits = lead_target;
         eng->decl_req_align = base_req;
         WfDeclItem item;
         WfWalk walk = wf_walk_sizes(0u);
@@ -32263,7 +32301,7 @@ static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
                     wf_fail_cold(eng, BUSTER_WF_WRONG_RETURN);
                 }
                 const uint32_t sz = wf_type_byte_size(eng, fty);
-                const uint32_t cls = wf_sysv_struct_class(eng, fty);
+                const uint32_t cls = wf_sysv_ret_class(eng, fty, eng->cur_fn_target_bits);
                 if (BUSTER_UNLIKELY(sz == 0u || wf_struct_is_late(eng, (fty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT)))
                 {
                     wf_check_complete_cold(eng, fty, BUSTER_WF_INCOMPLETE_VALUE);
@@ -32326,11 +32364,9 @@ static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
                     case WF_SYSV_VEC16:
                         wf_emit_vec_mem_cold(eng, false, 16u, 0u, sbase, sdisp);
                         break;
-#if BUSTER_WF_OPT
                     case WF_SYSV_WIDE:
                         wf_emit_vec_mem_cold(eng, false, sz, 0u, sbase, sdisp);
                         break;
-#endif
                     default:
                         break;
                 }
@@ -32610,7 +32646,7 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
     uint32_t n_stack = 0u;
     uint32_t param_align = 0u;
     const bool ret_is_st = (ret_type & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
-    if (ret_is_st && wf_sysv_struct_class(eng, ret_type) == WF_SYSV_MEMORY)
+    if (ret_is_st && wf_sysv_ret_class(eng, ret_type, eng->cur_fn_target_bits) == WF_SYSV_MEMORY)
     {
         const uint32_t rsz = wf_type_byte_size(eng, ret_type);
         eng->fn_next_slot -= 8;
@@ -32898,6 +32934,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->undo_count = 0u;
     eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
     eng->cur_fn_name_id = fn_id;
+    eng->cur_fn_target_bits = wf_fn_target_of(eng, fn_id);
     eng->fn_nparams = (uint16_t)nparams;
     eng->cur_fn_name_sym = 0u;
     eng->fn_dead_mops = 0u;
@@ -33045,6 +33082,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
         wf_cleanup_fn_end_cold(eng);
     }
     eng->cur_fn_name_id = 0u;
+    eng->cur_fn_target_bits = 0u;
     if (BUSTER_UNLIKELY((eng->fn_pad0 & 2u) != 0u))
     {
         wf_check_goto_labels_cold(eng);
@@ -33603,7 +33641,8 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
         }
         WfType declared = item.type;
         wf_note_ident_vis(eng, cur_name, wf_decl_vis(eng));
-        const uint8_t lead_link = eng->decl_link_attrs;
+        const uint16_t lead_link = eng->decl_link_attrs;
+        const uint8_t lead_target = eng->decl_target_bits;
         while (p < count && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM))
         {
             if (kinds[p] == WF_TOK_KW_ATTRIBUTE)
@@ -33615,8 +33654,9 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                 wf_parse_object_label_cold(eng, &p, count, cur_name, &label_seen);
             }
         }
-        const uint8_t own_link = eng->decl_link_attrs & (uint8_t)~lead_link;
+        const uint16_t own_link = eng->decl_link_attrs & (uint16_t)~lead_link;
         wf_note_decl_link(eng, cur_name);
+        eng->decl_target_bits = lead_target;
         if (BUSTER_UNLIKELY(eng->decl_attr_mode != 0u))
         {
             wf_fail_cold(eng, "the mode attribute is supported only on typedefs");
@@ -35152,6 +35192,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
         {
             wf_note_fn_align_cold(eng, name_id, eng->decl_req_align);
         }
+        wf_note_decl_link(eng, name_id);
     }
     if (c99_only && eng->decl_is_gnu_inline)
     {
@@ -36967,7 +37008,8 @@ static void wf_flush_queued_fns(WfEngine* eng)
         const uint32_t saved_align = eng->decl_attr_align;
         const uint32_t saved_req = eng->decl_req_align;
         // The declaration being lowered keeps its #5572 attributes across the bodies' local declarations.
-        const uint8_t saved_link = eng->decl_link_attrs;
+        const uint16_t saved_link = eng->decl_link_attrs;
+        const uint8_t saved_target = eng->decl_target_bits;
         const uint8_t saved_vis = eng->decl_attr_vis;
         const uint8_t saved_mode = eng->decl_attr_mode;
         const uint32_t saved_section = eng->decl_section_id;
@@ -37026,6 +37068,7 @@ static void wf_flush_queued_fns(WfEngine* eng)
         eng->decl_attr_align = saved_align;
         eng->decl_req_align = saved_req;
         eng->decl_link_attrs = saved_link;
+        eng->decl_target_bits = saved_target;
         eng->decl_attr_vis = saved_vis;
         eng->decl_attr_mode = saved_mode;
         eng->decl_section_id = saved_section;
@@ -37193,7 +37236,8 @@ static uint32_t wf_apply_trailing_meta_cold(WfEngine* eng, uint32_t p, uint32_t 
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t lead_req = eng->decl_req_align;
-    const uint8_t lead_link = eng->decl_link_attrs;
+    const uint16_t lead_link = eng->decl_link_attrs;
+    const uint8_t lead_target = eng->decl_target_bits;
     eng->decl_req_align = 0u;
     while (p < end && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM || kinds[p] == WF_TOK_KW_EXTENSION))
     {
@@ -37223,7 +37267,8 @@ static uint32_t wf_apply_trailing_meta_cold(WfEngine* eng, uint32_t p, uint32_t 
         wf_note_fn_align_cold(eng, name_id, eng->decl_req_align);
     }
     eng->decl_req_align = lead_req;
-    eng->decl_own_link = kinds[p] == WF_TOK_COMMA ? eng->decl_link_attrs & (uint8_t)~lead_link : 0u;
+    eng->decl_target_bits = lead_target;
+    eng->decl_own_link = kinds[p] == WF_TOK_COMMA ? eng->decl_link_attrs & (uint16_t)~lead_link : 0u;
     return p;
 }
 
@@ -37231,7 +37276,7 @@ static uint32_t wf_apply_trailing_meta_cold(WfEngine* eng, uint32_t p, uint32_t 
 BUSTER_WF_COLD_OZ
 static void wf_next_declarator(WfEngine* eng)
 {
-    eng->decl_link_attrs &= (uint8_t)~eng->decl_own_link;
+    eng->decl_link_attrs &= (uint16_t)~eng->decl_own_link;
     eng->decl_req_align = eng->decl_req_align != 0u ? eng->decl_spec_req : 0u;
     eng->decl_is_weak = eng->decl_is_weak && (eng->decl_own_link & BUSTER_WF_LINK_WEAK) == 0u;
     eng->decl_own_link = 0u;

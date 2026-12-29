@@ -2762,6 +2762,13 @@ struct WfSymAlias
 #define BUSTER_WF_LINK_NORETURN 0x40u
 // `always_inline` (#5830). It changes no linkage: wf_decl_inline_flag reads it as `inline` beside `static` alone.
 #define BUSTER_WF_LINK_ALWAYS_INLINE 0x80u
+// `target(...)` (#6793): changes per-function AVX / AVX-512F bare-vector return ABI.
+#define BUSTER_WF_LINK_TARGET 0x100u
+// Per-function target(...) AVX / AVX-512F state bits (#6793).
+#define BUSTER_WF_TGT_AVX_ON 0x01u
+#define BUSTER_WF_TGT_AVX512F_ON 0x02u
+#define BUSTER_WF_TGT_AVX_OFF 0x04u
+#define BUSTER_WF_TGT_AVX512F_OFF 0x08u
 // decl_attr_vis for an explicit visibility("default"); hidden and protected keep their STV_* values.
 #define BUSTER_WF_ATTR_VIS_DEFAULT 4u
 // constructor/destructor without a priority: decl_*_prio and WfInitFn.prio hold the priority plus one.
@@ -3320,6 +3327,7 @@ struct WfAttrMemo
     uint8_t effect; // WF_AMEMO_*
     uint8_t vis;
     uint8_t per_unit; // 1 for a list with a value of this unit alone: which of attr_memo_gen gen is about
+    uint8_t target_bits;
 };
 
 #define BUSTER_WF_PHRASE_MEMOS 256u
@@ -3370,6 +3378,7 @@ struct WfFsInlPrefix
     uint16_t code;
     uint8_t plen;
     uint8_t made_inline;
+    uint8_t target_bits;
 };
 
 // Per-instruction .eh_frame events (#6568, M5 of #6180): populated only for functions that differ from the ordinary
@@ -4230,8 +4239,10 @@ struct WfEngine
     // decl_link_attrs isn't first: clang reads a byte at a multiple of 4 with a load of 4, which is shorter, and that waits for the
     // stores that have just reset each byte (#6319).
     uint8_t decl_attr_mode;
-    uint8_t decl_link_attrs;
     uint8_t decl_attr_vis;
+    uint16_t decl_link_attrs;
+    uint8_t decl_target_bits;
+    uint8_t cur_fn_target_bits;
     bool decl_is_transparent;
     uint32_t decl_section_id;
     uint32_t decl_ctor_prio;
@@ -4347,7 +4358,9 @@ struct WfEngine
     uint32_t stmt_p;         // where the expression statement that is being read starts, else UINT32_MAX or before the last `;`
     uint32_t no_return_p;    // behind its `;`, which wf_end_no_return_cold hid from the statement's reader, or 0
     uint64_t last_mop;       // the last micro-op before the last flush
-    uint8_t decl_own_link;   // decl_link_attrs that only the declarator before the comma has: wf_next_declarator
+    uint16_t decl_own_link;  // decl_link_attrs that only the declarator before the comma has: wf_next_declarator
+    uint8_t* fn_target_bits; // per-ident target(...) AVX/AVX-512F bits, lazily mapped on first use (#6793)
+    uint32_t fn_target_max;
     uint32_t* dead_names;    // functions that code taken back named: wf_note_dead_name_cold
     uint32_t dead_name_count;
     uint32_t dead_name_cap;
@@ -5164,6 +5177,7 @@ static inline void wf_note_noreturn(WfEngine* eng, uint32_t p, uint8_t depth)
 static inline void wf_reset_decl_link_attrs(WfEngine* eng)
 {
     eng->decl_link_attrs = 0u;
+    eng->decl_target_bits = 0u;
     eng->decl_attr_vis = 0u;
     eng->decl_attr_mode = 0u;
     eng->decl_is_transparent = false;
@@ -5172,6 +5186,68 @@ static inline void wf_reset_decl_link_attrs(WfEngine* eng)
     eng->decl_dtor_prio = 0u;
     eng->decl_cleanup_fn = 0u;
     eng->decl_ifunc_id = 0u;
+}
+
+// Combines target(...) AVX / AVX-512F bits in left-to-right order (#6793).
+static inline uint8_t wf_target_bits_merge(uint8_t base, uint8_t add)
+{
+    uint8_t out = base;
+    if ((add & BUSTER_WF_TGT_AVX_ON) != 0u)
+    {
+        out = (uint8_t)((out & ~BUSTER_WF_TGT_AVX_OFF) | BUSTER_WF_TGT_AVX_ON);
+    }
+    else if ((add & BUSTER_WF_TGT_AVX_OFF) != 0u)
+    {
+        out = (uint8_t)((out & ~BUSTER_WF_TGT_AVX_ON) | BUSTER_WF_TGT_AVX_OFF);
+    }
+    if ((add & BUSTER_WF_TGT_AVX512F_ON) != 0u)
+    {
+        out = (uint8_t)((out & ~BUSTER_WF_TGT_AVX512F_OFF) | BUSTER_WF_TGT_AVX512F_ON);
+    }
+    else if ((add & BUSTER_WF_TGT_AVX512F_OFF) != 0u)
+    {
+        out = (uint8_t)((out & ~BUSTER_WF_TGT_AVX512F_ON) | BUSTER_WF_TGT_AVX512F_OFF);
+    }
+    return out;
+}
+
+// Per-function target(...) AVX / AVX-512F bits recorded for identifier id, or 0 (#6793).
+static inline __attribute__((always_inline)) uint8_t wf_fn_target_of(const WfEngine* eng, uint32_t id)
+{
+    return BUSTER_UNLIKELY(eng->fn_target_max != 0u && id <= eng->fn_target_max) ? eng->fn_target_bits[id] : 0u;
+}
+
+// Effective bare-vector return ISA mask (BUSTER_WF_TGT_AVX_ON / BUSTER_WF_TGT_AVX512F_ON) for a function with target_bits (#6793).
+static inline uint8_t wf_fn_vec_ret_mask(const WfEngine* eng, uint8_t target_bits)
+{
+#if BUSTER_WF_OPT
+    const uint64_t isa = eng->opt != NULL ? eng->opt->cfg.isa_mask : 0u;
+    uint8_t mask = ((isa & BUSTER_WF_ISA_AVX) != 0u ? BUSTER_WF_TGT_AVX_ON : 0u) |
+                   ((isa & BUSTER_WF_ISA_AVX512F) != 0u ? BUSTER_WF_TGT_AVX512F_ON : 0u);
+#else
+    (void)eng;
+    uint8_t mask = 0u;
+#endif
+    if (BUSTER_UNLIKELY(target_bits != 0u))
+    {
+        if ((target_bits & BUSTER_WF_TGT_AVX_ON) != 0u)
+        {
+            mask |= BUSTER_WF_TGT_AVX_ON;
+        }
+        else if ((target_bits & BUSTER_WF_TGT_AVX_OFF) != 0u)
+        {
+            mask = 0u;
+        }
+        if ((target_bits & BUSTER_WF_TGT_AVX512F_ON) != 0u)
+        {
+            mask |= BUSTER_WF_TGT_AVX_ON | BUSTER_WF_TGT_AVX512F_ON;
+        }
+        else if ((target_bits & BUSTER_WF_TGT_AVX512F_OFF) != 0u)
+        {
+            mask &= (uint8_t)~BUSTER_WF_TGT_AVX512F_ON;
+        }
+    }
+    return mask;
 }
 
 // Forgets a unit's code that can't run, in which the engine still is if the unit failed there.
