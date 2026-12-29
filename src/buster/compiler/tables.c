@@ -214,7 +214,7 @@ typedef enum WfPlan
     X(HIDDEN_NAME, hidden_at, sizeof(uint32_t), DENSE, 6)                        \
     X(HIDDEN_TAG, hidden_tags, sizeof(WfTagUndo), DENSE, 6)                      \
     X(LINK_LOG, link_log, sizeof(uint32_t), DENSE, 6)                            \
-    X(IDENT, ident_link, sizeof(uint8_t), DENSE, 6)                              \
+    X(IDENT, ident_link, sizeof(uint16_t), DENSE, 6)                             \
     X(CONST_OBJECT, const_syms, sizeof(uint32_t), DENSE, 6)                      \
     X(CONST_OBJECT, const_objects, sizeof(WfConstObject), DENSE, 6)              \
     X(FN_SIG_EXT, fn_sig_ext_words, sizeof(uint32_t), DENSE, 6)                  \

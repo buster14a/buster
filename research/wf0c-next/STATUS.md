@@ -5,30 +5,35 @@ For whoever continues this. It is removed from the branch before the pull reques
 ## Fixed points
 
 - **A** = `d916139e51c3dd01bd04d8f2361096fd06af9065`, main right before #6826 was merged into it (09:47 UTC on 29 December). **B** = `de36fcc4`, #6826's head. Before 12:25 UTC A was `380f326c` and B `26917b5f`, before 06:20 `46d2a75a` and `18aed4fd`.
-- Objects, messages and exit codes are compared with main at `36f4fd39` (build `mn3`), which this branch contains; since then main's `0ec2b18b` is in, which only moves code.
+- Objects, messages and exit codes are compared with main at `cca7475a` (build `mn6`, `w/tools/chkm6.sh`), which this branch contains since 16:55 UTC. Later main commits aren't in yet; #6945 (carriage returns, from this work) went into main at 17:14.
 - This branch holds B, main, the workers' heads that are merged, and the lead's work. Goal: 1.5x over A on 8 of 11 rows, 3 of the 5 single files among them, and 1.25x on every other row.
 - Rows: ctest220, lua33, musl1336, sqlite3, shell, raddbg, radbin, lnk (one process each), and ctest220:1, lua33:1, musl1336:1 (one process a file; `musl1336:4` compiles every fourth).
 
 ## Where we stand (9700X, one placement and file copy an arm: tuning runs)
 
-`h24`, 100 rounds, 14:02 UTC. "now" is `d789d96b` (all workers' branches).
+`h31`, 111 rounds, 17:07 UTC. "main" is `cca7475a`, "now" is `28843bc3` (all of it merged). `h30` had the state before main `3ee23462` and `cca7475a` came in, with the best order of the functions so far.
 
-| row | A ms | main over A | now over A | now over main |
-|---|---:|---:|---:|---:|
-| ctest220 | 2.906 | 1.009 | 1.220 | 1.187 |
-| lua33 | 7.934 | 1.169 | 1.497 | 1.268 |
-| musl1336 | 26.122 | 1.321 | **1.524** | 1.158 |
-| sqlite3 | 9.500 | 1.010 | 1.126 | 1.115 |
-| shell | 3.634 | 1.021 | 1.146 | 1.123 |
-| raddbg | 36.674 | 0.983 | 1.080 | 1.098 |
-| radbin | 10.382 | 0.983 | 1.133 | 1.147 |
-| lnk | 13.530 | 0.989 | 1.142 | 1.155 |
-| ctest220:1 | 31.696 | 1.092 | **1.565** | 1.435 |
-| lua33:1 | 26.396 | 1.031 | 1.351 | 1.309 |
-| musl1336:4 | 81.816 | 1.119 | **1.549** | 1.381 |
-| geometric mean | | 1.062 | 1.290 | 1.213 |
+| row | A ms | main over A | now over A | now over main | before the two merges (`h30`) |
+|---|---:|---:|---:|---:|---:|
+| ctest220 | 2.887 | 0.959 | 1.225 | 1.269 | 1.296 |
+| lua33 | 7.923 | 1.147 | 1.495 | 1.300 | 1.503 |
+| musl1336 | 26.036 | 1.287 | 1.476 | 1.146 | 1.522 |
+| sqlite3 | 9.497 | 1.001 | 1.125 | 1.129 | 1.142 |
+| shell | 3.627 | 1.003 | 1.156 | 1.150 | 1.159 |
+| raddbg | 36.625 | 0.954 | 1.049 | 1.100 | 1.081 |
+| radbin | 10.359 | 0.960 | 1.113 | 1.159 | 1.139 |
+| lnk | 13.460 | 0.966 | 1.116 | 1.156 | 1.150 |
+| ctest220:1 | 31.588 | 1.064 | **1.656** | 1.560 | 1.636 |
+| lua33:1 | 26.437 | 1.020 | 1.398 | 1.370 | 1.399 |
+| musl1336:4 | 81.825 | 1.094 | **1.549** | 1.415 | 1.560 |
+| geometric mean | | 1.037 | 1.290 | 1.243 | 1.312 |
 
-User and kernel M cycles, now: raddbg 164+26, radbin 44+7, lnk 58+8, sqlite3 43+4, shell 15+2, ctest220 9.6+3.6, lua33 27+2.8, musl1336 77+19, ctest220:1 45+68, lua33:1 80+31, musl1336:4 143+157.
+**Main itself gets slower**: from `0ec2b18b` to `cca7475a` it lost 2% on raddbg, radbin, musl's batch and the small processes, and what it added costs this branch as much. The largest part is the new walk over initializers (#6916:
+`wf_init_next` and what it calls, 1.7% of raddbg), then `wf_const_val_lookup_cold` (#6942, 0.4%), `wf_check_stored_protos` and `wf_scope_of_token_cold`.
+
+**Prices for a change** (fitted on 578 timed cells, then corrected): 0.235 cycles an instruction, 29.4 a misprediction. The fit gives an L1I miss of the model 10.5 cycles, but two changes that touch nothing else say 3 to 4: functions on 64 bytes
+(predicted 2%, `h31`: nothing) and an order of the functions found by simulation (predicted 2.5 to 3.4%, `h30`: 0.5 to 1.5%). In processes with one small file the 9700X mispredicts four to five times less than the model, since each runs the
+same headers through a warm predictor: count instructions there.
 
 The holds, each against the build before it (geometric mean over the 11 rows and what stands out):
 
@@ -47,14 +52,16 @@ The holds, each against the build before it (geometric mean over the 11 rows and
 | `h22` | declarations `686018f3` and memory `3a1353c7`, with that loop still in | 1.013 (lua33 1.029, musl1336 1.022, lnk 1.018) |
 | `h23` | the same without the loop and with cheap carriage returns (`dd67790e`) | 1.020 over the start of `h21` (radbin 1.033, lnk 1.033, lua33 1.028, raddbg 1.025) |
 | `h24` | names `6e20d50c` | 1.009 (musl1336:4 1.033, lua33:1 1.023, raddbg 1.013, radbin, lnk, shell 1.010) |
-
-**Main became slower by itself**: raddbg 1.021 to 0.983 over A, radbin and lnk by 2%, between `816ee566` and `36f4fd39`. The cause is #6858 (lone carriage returns): the RAD files end each line with CR LF, so each of them got one more pass, a lexer core of its own that is
-compiled as cold code, a second count of its lines, and the slow way for each directive line. `dd67790e` makes it cheap: one core whose table of classes goes by the text's state, a scan of 256 bytes at a time without branches, one count, the fast ways for directive lines again.
+| `h26` | names, macros, declarations of the early afternoon (`f41addf6`) | 1.285 over A |
+| `h27` | code prefetched at the start, 128 to 512 KB | 0.998 to 1.003: rejected |
+| `h28` | conditions by `wf_if_tree` and packed words (`2c664752`) | 1.0105 over `h26`'s (ctest220:1 1.033, lua33:1 1.033, ctest220 1.027, lua33 1.011) |
+| `h29` | main `3ee23462`, conditions `t9` | 0.991: main's changes cost more than the conditions bring (radbin, lnk 0.983, musl1336 0.975) |
+| `h30` | functions in an order found by simulation (`tools/pin/place.c`) | 1.007 (radbin 1.015, ctest220 1.014, lnk 1.013, sqlite3 1.012, shell 1.011; musl1336:4 0.995) |
+| `h31` | main `cca7475a`; and functions on 64 bytes | the merge costs 1.7%; the alignment 0.998: rejected |
 
 **Where the user cycles stall** (`st1`, counters of the 9700X on `vS1`): in every row 18 to 23% of them pass with nothing retired because the oldest instruction is a load that isn't complete, and 11 to 19%
-because there is no instruction at all. The model has no such cost. `ld1` sampled it by address (`profile-9700x/stalls-by-function.txt`): the waits for loads are spread like the cycles, and few of those loads come from beyond L2. They are the 4
-to 14 cycles that the first loads behind a misprediction take, so there is nothing to prefetch. raddbg is the exception: the model (0.19 cycles an instruction, 43 a misprediction) explains 135 of its 164 M user cycles, 96% of sqlite3.c's and
-88 to 90% of radbin's and lnk's. The rest is spread too: the lexer 3.2 M, the encoder 1.8 M, the interner 3 M, copies and hex tables 2.4 M.
+because there is no instruction at all. `ld1` sampled it by address (`profile-9700x/stalls-by-function.txt`): the waits for loads are spread like the cycles, and few of those loads come from beyond L2. They are the 4
+to 14 cycles that the first loads behind a misprediction take, so there is nothing to prefetch.
 
 User cycles by kind of work (build `m2L` = `5fcffdb5`, priced at 0.19 an instruction and 43 a mispredict, which fits the 9700X; `cats.py`):
 
@@ -81,19 +88,15 @@ User cycles by kind of work (build `m2L` = `5fcffdb5`, priced at 0.19 an instruc
 
 ## Workers
 
-At most four Opus sessions at once. Neon and DeepSeek could not be started: the minipc's address can't be read from here.
+At most four Opus sessions at once. Neon and DeepSeek could not be started: the minipc's address can't be read from here. A session may push to the branch it was started with only.
 
-| worker | session | branch | job | result |
+| worker | session | branch, last merged | done | now |
 |---|---|---|---|---|
-| Opus high | `session_01TiDLnwHe1mfFor2KSFc1xW` | `wf0c-next/opus-layout` `4f68356d` | hot code in blocks by profile, without BOLT | done, merged: 1.02 to 1.10 (see `h8`). The counts are made again after merges and at the very end (`src/buster/tools/dev/layout.c`). |
-| Opus xhigh | `session_01TiDLnvdteV7mU62cNnEV32` | `wf0c-next/opus-lowering` `f2eaab87` | lowering | done, merged: 4.4 to 6.8% of all user cycles of the single files against B. 68% of its remaining mispredictions ask which token comes next. |
-| Opus xhigh | `session_01TiDLnspQqGjSjEtYF7BuB1` | `wf0c-next/opus-memory` `3a1353c7` | memory plan, faults, kernel | done, merged, archived. `buster-cc` has 344 MB of untouched .bss now: accepted by the lead, to be named in the pull request. Two faults of `b3177bdb` (a batch of large files 40 times slower, `--wf-pipe` wrong) are gone since `82dda32c`; don't take a state in between. |
-| Opus xhigh | `session_01TiDLnuj7tQtTnGe3uRHmb2` | `wf0c-next/opus-macros` `2d35430e` | macro costs | merged. Its notes are in `macros.md`. Runs on: a fix for main (`#define J K(`), a review of the lead's lex.c, waiting #defines and growing tables. |
-| Opus xhigh | `session_01TiDLnuu8eR9eM4Kh6RvctA` | `wf0c-next/opus-names` `6e20d50c` | a third off names | merged: 24 to 28% fewer cycles on names in the model. Runs on: fuzzers and the remaining gates on `d789d96b`, `names.md`. |
-| Opus xhigh | `session_01TiDLnuLBznf8EZpW2xyofc` | `wf0c-next/opus-declarations` `efbdd83f` | a third off declarations | merged. Runs on: arguments of direct calls from masks, the smallest version; dropped below 1.003 on sqlite3. |
-| Opus xhigh | `session_01TiDLnsG1BJ7rUZh9je6Tny` | `wf0c-next/opus-batches` `a0fa54af` | batches | done; `bbf41bef` merged. Don't take `b7f89265` without `bbf41bef`. |
-
-Reading of headers and directives is the lead's.
+| macros | `session_01TiDLnuj7tQtTnGe3uRHmb2` | `wf0c-next/opus-macros` `297c3af1` | macro plans, waiting #defines, the merge of main `3ee23462`, a first use without a plan; notes in `macros.md` | headers on demand in batches at half the price (`briefs/demand.md`) |
+| names | `session_01TiDLnuu8eR9eM4Kh6RvctA` | `wf0c-next/opus-names` `a4f3795b` | a quarter off names, the pipe's repair, a shorter interner, the guide section; the first meeting of a name can't get a third cheaper (`names.md`) | the RAD units: main's walk over initializers, text that is read twice, names |
+| declarations | `session_01TiDLnuLBznf8EZpW2xyofc` | `wf0c-next/opus-declarations` `86cd640c`, picked `3b5e9f7a`, `a353222c` | a third off declarations | the lowering's second round (`briefs/lowering-2.md`) |
+| series | `session_01TiDLnspv6gjuGJaPtu8b6n` | `wf0c-next/opus-series` | 17 clean commits, tried on `6416757c`, `72e40db8`, `2c664752` | the order of the functions in `layout.c` (`briefs/order.md`, branch `wf0c-next/opus-order`), then the commit series on the final head |
+| layout, lowering, memory, batches | ended, all merged | `opus-layout` `4f68356d`, `opus-lowering` `f2eaab87`, `opus-memory` `3a1353c7`, `opus-batches` `bbf41bef` | hot blocks by profile 1.02 to 1.10; lowering 4.4 to 6.8% of user cycles; faults and kernel; batches | |
 
 ## Where the time goes (9700X, 57 rounds, one placement each: tuning runs)
 
@@ -129,6 +132,10 @@ A process that only exits takes 18.3 us, about 100,000 cycles.
   (shell 1.021, musl one process a file 1.029); the general form takes 2.4% more of a Lua file's modelled user cycles, 1.6% of musl's, 0.9% of shell.c's.
   220,000 random conditions against B (`iffuzz.py`): the only differences are B's mistakes, see below.
 - **#defines that wait for their names** (`wf_late_define`), in a process that compiles one small file only.
+- **The rest of the conditions** (`wf_if_tree`, `wf_if_one_defined`, `wf_pp_if_call`): what isn't a chain of `defined` goes through one operator-precedence reader over the packed words, and how the call of a macro is evaluated is kept for eight
+  macros (`WfIfCall`: a text of numbers such as `__GNUC_PREREQ (4, 3)`, a query with the parameter as its operand, a name that `##` makes). A file with `<stdio.h>` alone: 1,376 K instructions before, 1,153 K now. Headers that are recorded in a
+  batch use the same ways (`wf_pp_if_notes_names`), which took 3% off c-testsuite's batch. `condfuzz3.py` (random conditions against clang, with queries that are defined or undefined) and `condbatch.py` (the same in batches) check them; both find
+  planted faults.
 
 ## B's mistakes that are gone here (for the pull request)
 
@@ -186,8 +193,23 @@ A process that only exits takes 18.3 us, about 100,000 cycles.
   of readers for one row.
 - **raddbg's copies** (`mmv.py`): 7.8 MB. 3.2 MB are 650,000 tokens carried from one tile to the next (22% of all; 0.2 to 0.35% with their second structure pass), 1.8 MB go into the mapped output, 1.3 MB are decoded hex tables.
 - **The fixed cost of a file in a batch** is 1,000 to 1,800 cycles, 3% of a c-testsuite program.
+- **#defines that wait in every unit**, a second try with their tables in the huge page and growing by themselves (`LATE` caps for the large plans in `tables.c`): shell +2.3% modelled, sqlite3 +3.4%, radbin +3.8%, lnk +3.2%. A note costs as much as the registration it saves, and the
+  interner takes its slower way for each new name.
+- **Code prefetched at the start** (`MADV_POPULATE_READ` on the image and prefetches of the first 128 to 512 KB): 0.998 to 1.003 (`h27`).
+- **The counts of `cc.layout` used by the inliner too** (`-fprofile-sample-use`): 0 to 0.9% fewer instructions, 4 to 10% more L1I misses, +1.1 to 2.1% modelled.
+- **Functions on 64 bytes** (`315faf01`): L1I misses -6 to -10% in the model, 0.998 on the 9700X (RAD units 1.004, small processes 0.983 to 0.993), `h31`.
+- **clang's options for conditional moves, early if-conversion, select optimization, tail duplication, higher folding thresholds, `minsize` by profile, other inline thresholds, -O2**: all within 0.3% or slower in the model.
+- **Unneeded text of headers** (bound only, `unneed.py`: static functions, long macros and declarations of `/usr` that nothing needs taken out by hand): functions radbin -8.0%, lnk -5.9%, raddbg -2.5%; long macros -1.9, -1.2, -0.7%; everything
+  radbin -13.3%. Main reports wrong tokens, unbalanced brackets and wrong macro calls in such text, so it can't be skipped unread; reading it for that is what the header index did, and lost.
+- **Superfluous parentheses** (bound: 1.5% of the tokens in SQLite, 10.9% in Lua, 65 instructions a pair): `g((a), (b))` gets other code than `g(a, b)` in main, so the walk has to see them.
+- **The first meeting of a name** in a small process: 125 to 146 instructions, some 66 of them needed; the best of three versions saves 0.2 to 0.3% of a small process's instructions (`names.md`).
+- **raddbg's tables through a reused buffer** instead of a mapping (bound: at most 3% of raddbg; mapping costs 1,040 cycles a page in and out): names, macros and literals point into the text, so only files that are nothing but rows could go that way.
+- **Fewer system calls**: a musl file alone makes 90 (7 directories, 15 misses, 18 headers, 12 lists). The second `getdents64` of each directory is needed, since file systems may return a list in parts. Nothing there is worth 1%.
 
-## What a directive line costs (measured cycles over the lines that `kc.py` counts)
+## What a directive line costs (measured cycles over the lines that `kc.py` counts, at noon)
+
+By kind, with today's code (`kinds.py`, `kline.py`; a mark costs 73 cycles a line, which is taken off here): SQLite's 11,900 directive lines are 10% of its user cycles, radbin's 16,300 13%. A `#define` costs 320 to 335 cycles, a `#if` with what it skips 1,050,
+`#ifdef` 135 to 260, `#endif` 60, `#include` 1,000 to 1,300. In a small process a waiting `#define` costs 226 instructions, a `defined` alone 454, `__GNUC_PREREQ (4, 3)` 1,620.
 
 | unit | lines handled | #defines that wait | skipped groups (bytes) | cycles a line, all directive functions |
 |---|---:|---:|---:|---:|

@@ -58,6 +58,41 @@ words to tell whether two types match.
   included; `types.c` computes 186 values with types that have rows, and `deep_pointers.c` reads through up to twelve levels; both against clang, at every tile target. The `batch`
   suite's `rows`, `bodies`, `neighbours`, `siblings` and `links` hold the tables' life, and `wf_sema` the rules.
 
+## Specifiers (#6202)
+
+`compiler/lower_specifiers.c` reads what stands in front of a declarator or in a type name: `static const unsigned long int`,
+`T const`, `struct S`. `wf_read_specs` is the one reader for declarations, members, parameters and type names at `-O0`.
+
+- **A list is a set of words,** a bit for each keyword (`WfSpecWord`), in whatever order they stand. `wf_spec_run` turns up to
+  eight tokens into their words without a branch on what they are. A name, a tag, `_Atomic`, `auto` and attributes end a
+  run, and the reader takes them one at a time.
+- **The type** comes from `wf_spec_types`, by a multiplication of the set's type words that puts each of the 36 valid mixes in a slot of its
+  own. The entry has its mix, so any other one finds that it isn't there. Two entries in one slot don't compile. A new type
+  keyword needs a bit, its entries and perhaps another factor.
+- **What else may stand there** is one mask for each place (`wf_spec_refused`, `WfSpecPlace`) and the rules about pairs
+  (`wf_spec_storage_ok`). `wf_spec_rare_cold` words the errors. `inline`, `_Noreturn`, `_Thread_local` and a block function's storage class depend on
+  the declarator: `wf_spec_check_declarator_cold`.
+- **Most lists are one token,** a keyword or a name, and the next token's kind shows it (`wf_spec_ends`). `wf_read_specs` and
+  `wf_parse_fast_type_warm` answer those from `wf_spec_plain_types` or the name's binding, without a set. Always making one cost
+  `sqlite3.c` 0.7% more instructions.
+- **The quick readers** use the same table: `wf_parse_fast_type_warm` for casts and locals, `wf_spec_quick` for parameters and declarations at
+  file scope, the phrase reader, and in buster-opt B1's declarations and the capture's. They leave what they don't
+  take to the general reader, and never refuse.
+- **Types whose size varies** come from `__typeof__` and `_Atomic()`. `wf_read_spec_list_cold` refuses one in front of a declarator at file
+  scope, and the reader of members any of them. A type name and a parameter may have one there, as in `int a = sizeof(__typeof__(int (*)[k]));`.
+  `_Atomic()` of an array, a function or a qualified type is refused (6.7.2.4p3).
+- **C17 against clang:** `unsigned unsigned` and `static static` are refused (6.7.2p2, 6.7.1p2), as gcc has it. clang only warns.
+  `_Complex` alone is GNU C's `_Complex double`.
+- **Attributes** don't take the keywords behind them. When they did, `__attribute__((unused)) _Thread_local int x;` was an
+  ordinary object that all threads shared.
+- **Tests:** `src/tests/compiler/specs.c` takes every set of up to five of the 25 specifier keywords, 142,505 with repeats, in 13 places:
+  1.85 million cells against clang's frozen answers, compiled in one process in 2 s on four CPUs. Those with a `const` are judged as lists of
+  6 to 20 tokens too. Its first comment has the forms and the answers that aren't clang's.
+  - `buster-wf --specs src/samples/compiler/specs/expected.tsv` is for `-O0`, and `wf_opt_test --specs` for the capture. `buster-wf --specs-driver
+    BUSTER_OPT FILE` starts `buster-opt` for sets of up to three in function bodies, since only it has B1.
+  - `buster-wf --specs-refresh CLANG FILE` asks clang again, in half a minute. `--specs-unit PLACE LETTERS` prints a cell.
+  - `values/specifiers.c` and `diag/errors.txt` (`specifiers_*`) have the types and the messages.
+
 ## Complex types (#5562)
 
 The `-O0` engine compiles `float`, `double` and `long double _Complex` and leaves C17 6.10.8.3's
@@ -374,6 +409,9 @@ clang's object or stop the compile with a diagnostic naming them:
 - **The record**: its own `aligned`, before or after the body, isn't capped by `#pragma pack`.
 - **`packed` after the body** must be known before the first member, so `wf_body_packed_after_cold` finds the closing brace, 64 token
   kinds at a time, and reads the attributes behind it. Bodies that are deferred (M2.5b) have none.
+- **`packed` on an enum**, in front of its tag or behind its body, picks the smallest integer type that holds its constants
+  (`wf_enum_type_for_cold`, #6691). They stay `int` where `int` holds them all. `aligned` in either place is the type's, as in clang,
+  so later uses of the enum have it too; gcc ignores it there.
 - **Attributes of a nested type** stand between `struct` and `{`, after `}`, or in front of the member's declaration; the last are the
   member's, not the type's. clang applies them to an anonymous member too, gcc ignores them there. `struct T { ... };` without a
   declarator declares a type and no member.
