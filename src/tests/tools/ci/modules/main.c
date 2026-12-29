@@ -11,6 +11,7 @@
 #include "first.c"
 #include "second.c"
 #include "third.c"
+#include "first_internal.h"
 
 int main(void)
 {

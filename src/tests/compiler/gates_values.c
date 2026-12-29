@@ -254,6 +254,9 @@ struct WfVlUnit
 // member, go behind a union or into anonymous members, or fill GNU ranges (#6113, #6114, #6115, #6120, #6205);
 // init_range_gnu.c, against gcc, has ranges of addresses, labels and values with side effects (#5760).
 // init_outer.c has arrays of 20 or more elements that outer designators come back to in other orders (#6254).
+// init_places.c has what one walk decides for static and automatic objects and for counts (#6202): 40 structures inside one another,
+// braces around anonymous members (#6890), unions that start with unnamed bits, stand in a row or inside another one (#6912), the parts of
+// complex numbers (#6913), and values that replace others; at every tile target too.
 // open_array.c holds arrays of unknown size and flexible array members that name compound literals (#5851): each literal
 // lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
 // open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
@@ -303,6 +306,9 @@ struct WfVlUnit
 // aligned to more than 16 bytes (#6043), wherever such a call can stand in an expression, at eight depths of the stack and in
 // functions whose frame can't be realigned too. Every pairing must print the same values, and each result's address must be a
 // multiple of its alignment.
+// target_vec_abi_callee.c and target_vec_abi_caller.c are the two sides of calls to functions with __attribute__((target(...)))
+// returning 32- and 64-byte vectors (#6793), directly, through function pointers, variadic, with cleanup, and always_inline;
+// -DTVA_WIDE_ARGS also pairs wide vector arguments and struct-wrapped vector returns against clang.
 // bool_conversion.c converts every store, ++/--, compound assignment and initializer to a _Bool object, array element,
 // pointer target or bit-field to 0 or 1 (#5563, #5593).
 // expr_type.c checks ordinary expression typing in _Generic controlling expressions (#5583) and __typeof__ (#5604):
@@ -313,7 +319,8 @@ struct WfVlUnit
 // types.c computes with types that have a row in the unit's table, and by the rules that are written once (#6202): enums that
 // a pointer names before their bodies, typedefs' alignments, vectors, `_Atomic` pointers, `?:` and pointer steps.
 // redeclare.c has names that are declared more than once at file scope (#6202, T4): what their composite type is, seen from another
-// unit too, functions declared through a typedef anywhere in a list, and which of two bodies counts.
+// unit too, functions declared through a typedef anywhere in a list, and which of two bodies counts. scopes.c has names that blocks
+// and parameter lists declare again: which declaration each use means.
 // init_string.c and init_arith.c cover the short string initializer and constant arithmetic slices of #5578:
 // brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic, nested members and rows
 // with trailing commas, and compound literals), the address of a string literal, and mixed floating/integer constant
@@ -352,6 +359,8 @@ struct WfVlUnit
 // label at the first colon, and `c ?: b` in integer constants, which neither compiler read.
 // stmt_expr_goto.c jumps out of statement expressions with values live around them (#6051), in loops, and prints how far the
 // stack pointer has moved; at every tile target too. The computed gotos that the engine cannot tell apart are refused below.
+// stmt_expr_jump.c breaks and continues out of statement expressions (#6253) across loops, switches, nested expressions,
+// cleanups and variable-length arrays, checking values, cleanup order and stack-pointer movement; at every tile target too.
 // stmt_expr_return.c returns from inside statement expressions (#6035), under every kind of statement and with every kind
 // of type, and stmt_expr_live.c while other values are live around them; both check the callee-saved registers, and at
 // every tile target too.
@@ -525,6 +534,8 @@ static const WfVlUnit wf_vl_units[] = {
     { "attr_init", true },
     { "attr_place", true },
     { "atomic_128", true },
+    { "atomic_family", true },
+    { "sync_builtins", true },
     { "atomic_layout", true },
     { "atomic_members", true },
     { "atomic_builtin_args", false },
@@ -532,6 +543,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "atomic_paths", false },
     { "atomic_rmw", false },
     { "compare_exchange", false },
+    { "stdatomic_c11", true },
     { "auto_type", true },
     { "baseline_isa", true },
     { "bitfield_bounds", true },
@@ -627,9 +639,12 @@ static const WfVlUnit wf_vl_units[] = {
     { "index_first", true },
     { "init_addr", true },
     { "empty_init", true },
+    { "open_array_len", true },
     { "init_again", true },
     { "init_arith", true },
     { "init_outer", true },
+    { "init_places", true },
+    { "init_range_struct", true },
     { "init_string", true },
     { "init_str_reuse", true },
     { "init_walk", true },
@@ -687,6 +702,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "return_bounds", false },
     { "return_expressions", false },
     { "scalar_excess", true },
+    { "scopes", true },
     { "sizeof_operand", true },
     { "spell_batch", true },
     { "splice_skip", true },
@@ -717,6 +733,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "hash_line_crlf", true },
     { "hash_line_blank", true },
     { "members", true },
+    { "specifiers", true },
     { "splice_token", true },
     { "splice_token_crlf", true },
     { "splice_token_blank", true },
@@ -724,6 +741,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "static_linkage", true },
     { "static_lit", true },
     { "stmt_expr_goto", true },
+    { "stmt_expr_jump", true },
     { "stmt_expr_live", true },
     { "stmt_expr_return", true },
     { "stmt_expr_value", true },
@@ -769,6 +787,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "x86_builtins", true },
     { "wide", false },
     { "zero_fill", true },
+    { "aligned_compound", true },
     { "vla_align", true },
     { "vla_scope", true },
     { "vla_types", true },
@@ -1422,34 +1441,22 @@ static const WfVlRow wf_vl_builtins[] = {
 
 // Names of the __sync, __atomic and __c11_atomic families that the engine doesn't lower (#5565), and made-up ones.
 static const WfVlRow wf_vl_atomic_builtins[] = {
-    { "int f(int *p) { return __sync_fetch_and_add(p, 1); }", "'__sync_fetch_and_add'", false },
-    { "int f(int *p) { return __sync_lock_test_and_set(p, 1); }", "'__sync_lock_test_and_set'", false },
-    { "void f(int *p) { __sync_lock_release(p); }", "'__sync_lock_release'", false },
-    { "int f(int *p) { return __sync_val_compare_and_swap(p, 1, 2); }", "'__sync_val_compare_and_swap'", false },
     { "int f(int *p) { return __sync_nonsense(p); }", "'__sync_nonsense'", false },
-    { "int f(int *p) { return __atomic_nand_fetch(p, 1, 5); }", "'__atomic_nand_fetch'", false },
-    { "int f(int *p) { int y; __atomic_load(p, &y, 5); return y; }", "'__atomic_load'", false },
-    { "void f(int *p, int *q) { __atomic_store(p, q, 5); }", "'__atomic_store'", false },
-    { "void f(void) { __atomic_thread_fence(5); }", "'__atomic_thread_fence'", false },
-    { "void f(void) { __atomic_signal_fence(5); }", "'__atomic_signal_fence'", false },
-    { "void f(char *p) { __atomic_clear(p, 5); }", "'__atomic_clear'", false },
-    { "int f(void) { return __atomic_always_lock_free(4, 0); }", "'__atomic_always_lock_free'", false },
-    { "int f(_Atomic int *p) { return __c11_atomic_load(p, 5); }", "'__c11_atomic_load'", false },
-    { "void f(_Atomic int *p) { __c11_atomic_init(p, 5); }", "'__c11_atomic_init'", false },
-    { "int g; int f(void) { return sizeof(__sync_fetch_and_add(&g, 1)); }", "'__sync_fetch_and_add'", false },
-    { "int g = __atomic_always_lock_free(4, 0);", "'__atomic_always_lock_free'", false },
-    { "double g = __atomic_always_lock_free(4, 0);", "'__atomic_always_lock_free'", false },
-    { "enum { V = __atomic_always_lock_free(4, 0) };", "'__atomic_always_lock_free'", false },
+    { "int f(int *p) { return __atomic_nonsense(p); }", "'__atomic_nonsense'", false },
+    { "int f(_Atomic int *p) { return __c11_nonsense(p); }", "'__c11_nonsense'", false },
+    { "int g; int f(void) { return sizeof(__sync_nonsense(&g)); }", "'__sync_nonsense'", false },
     { "#if 0\nint g = __sync_nonsense(1);\n#endif\n#define S(x) #x\nconst char *s = S(__sync_nonsense(1));", NULL, true },
     { "int __sync_nonsense(int); int f(int x) { return __sync_nonsense(x); }", NULL, true },
     { "int f(int *p) { __sync_synchronize(); return __atomic_fetch_add(p, 1, 5); }", NULL, true },
+    { "int f(int *p) { int y; __atomic_load(p, &y, 5); return y; }", NULL, true },
+    { "int g = __atomic_always_lock_free(4, 0); double d = __atomic_always_lock_free(4, 0); enum { V = __atomic_always_lock_free(4, 0) };", NULL, true },
 };
 
 // The engine's own calls of libatomic's functions (#5754) declare nothing, in front of the program's or behind it.
 static const WfVlRow wf_vl_atomic_functions[] = {
-    { "__int128 g(_Atomic __int128 *p) { return *p; }\nint f(int *p) { int y; __atomic_load(p, &y, 5); return y; }", "'__atomic_load'", false },
-    { "int f(int *p) { int y; __atomic_load(p, &y, 5); return y; }\n__int128 g(_Atomic __int128 *p) { return *p; }", "'__atomic_load'", false },
-    { "void f(_Atomic __int128 *p, int *q, int *r) { *p = 1; __atomic_store(q, r, 5); }", "'__atomic_store'", false },
+    { "__int128 g(_Atomic __int128 *p) { return *p; }\n__int128 f(__int128 *p) { return __atomic_load_16(p, 5); }", "'__atomic_load_16'", false },
+    { "__int128 f(__int128 *p) { return __atomic_load_16(p, 5); }\n__int128 g(_Atomic __int128 *p) { return *p; }", "'__atomic_load_16'", false },
+    { "void f(_Atomic __int128 *p, __int128 *q) { *p = 1; __atomic_store_16(q, 1, 5); }", "'__atomic_store_16'", false },
     { "void g(_Atomic __int128 *p) { *p += 1; }\n__int128 f(__int128 *p) { return __atomic_fetch_add_16(p, 1, 5); }", "'__atomic_fetch_add_16'", false },
     { "__int128 g(_Atomic __int128 *p) { return *p; }\nvoid __atomic_load(unsigned long, const void *, void *, int);\nvoid f(int *p, int *q) { __atomic_load(4, p, q, 5); }", NULL, true },
     { "void __atomic_load(unsigned long, const void *, void *, int);\nvoid f(int *p, int *q) { __atomic_load(4, p, q, 5); }\n__int128 g(_Atomic __int128 *p) { return *p; }", NULL, true },
@@ -1495,6 +1502,148 @@ static const WfVlRow wf_vl_atomic_operands[] = {
     { "float f(float *p, float v) { __atomic_store_n(p, v, 0); return __atomic_load_n(p, 0); }", NULL, true },
     { "void *f(void **p) { return __atomic_load_n(p, 0); }", NULL, true },
     { "int (*f(int (**pp)(void)))(void) { return __atomic_load_n(pp, 0); }", NULL, true },
+    { "int f(int n) { return __atomic_always_lock_free(n, 0); }", "constant size", false },
+    { "int f(void) { return __atomic_always_lock_free(4, 1); }", "pointer operand", false },
+    { "int *f(int **p) { return __atomic_and_fetch(p, 1, 5); }", "atomic builtin operand type is not supported", false },
+    { "void f(int *p, long *q) { __atomic_load(p, q, 5); }", "incompatible pointee types", false },
+    { "void f(void *p, void *q) { __atomic_load(p, q, 5); }", "atomic builtin operand type is not supported", false },
+    { "struct E {}; void f(struct E *p, struct E *q) { __atomic_load(p, q, 5); }", "atomic builtin operand type is not supported", false },
+    { "int f(int x) { return __atomic_test_and_set(x, 5); }", "atomic builtin requires a pointer to an object", false },
+    { "void f(int x) { __atomic_clear(x, 5); }", "atomic builtin requires a pointer to an object", false },
+    { "int f(int x) { return (int)sizeof(__atomic_test_and_set(x, 5)); }", "atomic builtin requires a pointer to an object", false },
+    { "int f(int *p, long *q) { return (int)sizeof(__atomic_compare_exchange(p, q, p, 0, 5, 5)); }", "incompatible pointee types", false },
+    { "int f(int **p) { return (int)sizeof(__atomic_and_fetch(p, 1, 5)); }", "atomic builtin operand type is not supported", false },
+    { "int f(int n) { return (int)sizeof(__atomic_always_lock_free(n, 0)); }", "constant size", false },
+    { "int f(int *p, int *q) { return (int)sizeof(__atomic_compare_exchange(p, q, p, 0, 5, 5)) + (int)sizeof(__atomic_and_fetch(p, 1, 5)); }", NULL, true },
+    { "struct S { int x; }; int f(struct S s) { return __atomic_is_lock_free(4, s); }", "pointer operand", false },
+    { "int f(int x) { return __atomic_is_lock_free(4, x); }", "pointer operand", false },
+    { "int f(void) { return __atomic_is_lock_free(4, 1); }", "pointer operand", false },
+    { "struct S { int x; }; int f(unsigned long n, struct S s) { return __atomic_is_lock_free(n, s); }", "pointer operand", false },
+    { "int f(unsigned long n, int x) { return __atomic_is_lock_free(n, x); }", "pointer operand", false },
+    { "int f(int x) { return (int)sizeof(__atomic_is_lock_free(4, x)); }", "pointer operand", false },
+    { "int f(int *p) { return __atomic_is_lock_free((void *)4, p); }", "incompatible argument type for atomic builtin", false },
+    { "int f(int *p) { return (int)sizeof(__atomic_is_lock_free((void *)4, p)); }", "incompatible argument type for atomic builtin", false },
+    { "void f(const int *p) { __atomic_store_n(p, 1, 5); }", "const-qualified", false },
+    { "int f(const int *p) { return __atomic_fetch_add(p, 1, 5); }", "const-qualified", false },
+    { "_Bool f(int *p, const int *e) { return __atomic_compare_exchange_n(p, e, 1, 0, 5, 5); }", "incompatible pointee type", false },
+    { "_Bool f(int *p, volatile int *e) { return __atomic_compare_exchange_n(p, e, 1, 0, 5, 5); }", "incompatible pointee type", false },
+    { "_Bool f(int *p, _Atomic int *e) { return __atomic_compare_exchange_n(p, e, 1, 0, 5, 5); }", "incompatible pointee type", false },
+    { "_Bool f(long *p, long long *e) { return __atomic_compare_exchange_n(p, e, 1, 0, 5, 5); }", "incompatible pointee type", false },
+    { "void f(const int *p, int *v) { __atomic_store(p, v, 5); }", "const-qualified", false },
+    { "int f(const int *p) { return __atomic_and_fetch(p, 1, 5); }", "const-qualified", false },
+    { "int f(const char *p) { return __atomic_test_and_set(p, 5); }", "const-qualified", false },
+    { "void f(const char *p) { __atomic_clear(p, 5); }", "const-qualified", false },
+    { "void f(int *p, const int *r) { __atomic_load(p, r, 5); }", "incompatible pointee types", false },
+    { "void f(int *p, const int *v) { __atomic_store(p, v, 5); }", "incompatible pointee types", false },
+    { "void f(int *p, volatile int *r) { __atomic_load(p, r, 5); }", "incompatible pointee types", false },
+    { "void f(int *p, _Atomic int *r) { __atomic_load(p, r, 5); }", "incompatible pointee types", false },
+    { "void f(long *p, long long *r) { __atomic_load(p, r, 5); }", "incompatible pointee types", false },
+    { "void f(int *p, unsigned int *r) { __atomic_load(p, r, 5); }", "incompatible pointee types", false },
+    { "void f(int *p, int *v, const int *r) { __atomic_exchange(p, v, r, 5); }", "incompatible pointee types", false },
+    { "_Bool f(int *p, const int *e, int *d) { return __atomic_compare_exchange(p, e, d, 0, 5, 5); }", "incompatible pointee types", false },
+    { "int f(const int *p) { return (int)sizeof(__atomic_and_fetch(p, 1, 5)); }", "const-qualified", false },
+    { "int f(int *p, const int *e, int *d) { return (int)sizeof(__atomic_compare_exchange(p, e, d, 0, 5, 5)); }", "incompatible pointee types", false },
+    { "void f(int *p, float *r) { __atomic_load(p, r, 5); }", "incompatible pointee types", false },
+    { "struct S { int x; }; struct T { int x; }; void f(struct S *p, struct T *v) { __atomic_store(p, v, 5); }", "incompatible pointee types", false },
+    { "void f(unsigned char *p, _Bool *v, unsigned char *r) { __atomic_exchange(p, v, r, 5); }", "incompatible pointee types", false },
+    { "_Bool f(int **p, unsigned long *e, int **d) { return __atomic_compare_exchange(p, e, d, 0, 5, 5); }", "incompatible pointee types", false },
+    { "int f(int *p, float *e, int *d) { return (int)sizeof(__atomic_compare_exchange(p, e, d, 0, 5, 5)); }", "incompatible pointee types", false },
+    { "int f(_Atomic int *p) { return __atomic_load_n(p, 5); }", "atomic builtin operand type is not supported", false },
+    { "int f(_Atomic int *p) { return __atomic_and_fetch(p, 1, 5); }", "atomic builtin operand type is not supported", false },
+    { "void f(_Atomic int *p, int *r) { __atomic_load(p, r, 5); }", "atomic builtin operand type is not supported", false },
+    { "int f(int *p) { return __atomic_load_n(p, p); }", "incompatible memory order type for atomic builtin", false },
+    { "int f(int *p) { return __atomic_load_n(p, 5, ); }", "unexpected ')' after ','", false },
+    { "int f(const int *p, int *const q, void *vp) { int r; int v = 1; __atomic_load(p, &r, 5); __atomic_load(p, vp, 5); __atomic_store(q, &v, 5); return __atomic_load_n(p, 5) + r; }", NULL, true },
+    { "int f(_Atomic char *p, void (*fp)(void)) { __atomic_clear(p, 5); __atomic_clear(fp, 5); return __atomic_test_and_set(p, 5) + __atomic_test_and_set(fp, 5); }", NULL, true },
+    { "void vfn(void); int f(void) { __atomic_clear(vfn, 0); return __atomic_test_and_set(vfn, 0); }", NULL, true },
+    { "void vfn(void); int f(void) { return __atomic_is_lock_free(4, vfn); }", "pointer operand", false },
+    { "void vfn(void); int f(void) { return __atomic_always_lock_free(4, vfn); }", "pointer operand", false },
+    { "int f(int *p, int *e) { return __atomic_compare_exchange_n(p, e, 1, 0, 0); }", "too few arguments", false },
+    { "int f(int *p, int *e) { return __atomic_compare_exchange_n(p, e, 1, 0, 0, 0, 0); }", "too many arguments", false },
+    { "int f(int *p) { return __atomic_load_n(p); }", "too few arguments", false },
+    { "int f(int *p) { return __atomic_load_n(p, 0, 0); }", "too many arguments", false },
+    { "void f(int *p) { __atomic_store_n(p, 1); }", "too few arguments", false },
+    { "void f(void) { __sync_synchronize(1); }", "too many arguments", false },
+    { "int f(int **p) { return (int)sizeof(__atomic_fetch_or(p, 1, 0)); }", "atomic builtin operand type is not supported", false },
+    { "int f(const int *p) { return (int)sizeof(__atomic_fetch_add(p, 1, 0)); }", "const-qualified", false },
+    { "int f(int *p) { return (int)sizeof(__atomic_load_n(p)); }", "too few arguments", false },
+    { "int f(int *p, int *e) { return (int)sizeof(__atomic_compare_exchange_n(p, e, 1, 0, 0)); }", "too few arguments", false },
+    { "int f(void) { return (int)sizeof(__sync_synchronize(1)); }", "too many arguments", false },
+    { "float f(float *p) { return __sync_fetch_and_add(p, 1.0f); }", "atomic builtin operand type is not supported", false },
+    { "double f(double *p) { return __sync_lock_test_and_set(p, 1.0); }", "atomic builtin operand type is not supported", false },
+    { "struct S4 { int a; }; struct S4 f(struct S4 *p, struct S4 v) { return __sync_lock_test_and_set(p, v); }", "atomic builtin operand type is not supported", false },
+    { "struct S16 { long a, b; }; void f(struct S16 *p) { __sync_lock_release(p); }", "atomic builtin operand type is not supported", false },
+    { "void f(void *p) { __sync_lock_release(p); }", "atomic builtin operand type is not supported", false },
+    { "int *f(int **p) { return __sync_fetch_and_or(p, 1); }", "incompatible value type for atomic builtin", false },
+    { "int *f(int **p) { return __sync_nand_and_fetch(p, 1); }", "incompatible value type for atomic builtin", false },
+    { "int *f(int **p, double *d) { return __sync_val_compare_and_swap(p, *p, d); }", "incompatible value type for atomic builtin", false },
+    { "int f(int *p, int *q) { return __sync_fetch_and_add(p, q); }", "incompatible value type for atomic builtin", false },
+    { "_Bool f(int **p) { return __sync_bool_compare_and_swap(p, 123, 456); }", "incompatible value type for atomic builtin", false },
+    { "int f(const int *p) { return __sync_fetch_and_add(p, 1); }", "const-qualified", false },
+    { "int f(const int *p) { return (int)sizeof(__sync_fetch_and_add(p, 1)); }", "const-qualified", false },
+    { "int f(_Atomic int *p) { return __sync_fetch_and_add(p, 1); }", "atomic builtin operand type is not supported", false },
+    { "int f(_Atomic int *p) { return (int)sizeof(__sync_fetch_and_add(p, 1)); }", "atomic builtin operand type is not supported", false },
+    { "int f(int *p) { return (int)sizeof(__sync_fetch_and_add(p, 1, 0, 0, 0, 0, 0, 0, undef_sym)); }", "undeclared identifier", false },
+    { "int f(int *p) { return (int)sizeof(__sync_fetch_and_add(p, 1, )); }", "unexpected ')' after ','", false },
+    { "int f(int x) { return __sync_fetch_and_add(x, 1); }", "atomic builtin requires a pointer to an object", false },
+    { "int f(int (*fp)(void)) { return __sync_lock_test_and_set(fp, 0); }", "atomic builtin requires a pointer to an object", false },
+    { "int f(int *p) { return __sync_fetch_and_add(p); }", "too few arguments to function call", false },
+    { "_Bool f(int *p) { return __sync_bool_compare_and_swap(p, 1); }", "too few arguments to function call", false },
+    { "void f(void) { __sync_lock_release(); }", "too few arguments to function call", false },
+    { "__int128 f(__int128 *p) { return __sync_fetch_and_add(p, 1); }", "__sync builtin on 16-byte operand requires cmpxchg16b", false },
+    { "void f(__int128 *p) { __sync_lock_release(p); }", "__sync builtin on 16-byte operand requires cmpxchg16b", false },
+    { "int f(int x) { return (int)sizeof(__sync_bool_compare_and_swap(x, 1, 2)); }", "atomic builtin requires a pointer to an object", false },
+    { "int f(void *p) { return (int)sizeof(__sync_lock_release(p)); }", "atomic builtin operand type is not supported", false },
+    { "int f(float *p) { return (int)sizeof(__sync_fetch_and_add(p, 1.0f)); }", "atomic builtin operand type is not supported", false },
+    { "int f(int **p) { return (int)sizeof(__sync_fetch_and_or(p, 1)); }", "incompatible value type for atomic builtin", false },
+    { "struct S { int x; }; int f(int *p, struct S s) { return (int)sizeof(__sync_bool_compare_and_swap(p, s, 1)); }", "cannot be converted to a scalar type", false },
+    { "int f(int *p) { return (int)sizeof(__sync_fetch_and_add(p)); }", "too few arguments to function call", false },
+    { "int f(int *p) { __typeof__(__sync_bool_compare_and_swap(p, 1, 2)) b = 1; return (int)sizeof(__sync_val_compare_and_swap(p, 1, 2)) + _Generic(__sync_bool_compare_and_swap(p, 1, 2), _Bool: 10, default: 0) + (int)b; }", NULL, true },
+    { "int *f(int **p) { return __sync_fetch_and_or(p, (int *)0); }", NULL, true },
+    { "int f(int *p) { return __sync_fetch_and_add(p, 1) + __sync_nand_and_fetch(p, 3); }", NULL, true },
+};
+
+// C11 __c11_atomic_* operand, const-ness, expected-pointer, arity, constant-expr and unevaluated checks (#5565).
+static const WfVlRow wf_vl_c11_atomic_operands[] = {
+    { "int f(int *p) { return __c11_atomic_load(p, 5); }", "atomic builtin requires a pointer to an _Atomic object", false },
+    { "void f(int *p) { __c11_atomic_init(p, 1); }", "atomic builtin requires a pointer to an _Atomic object", false },
+    { "void f(const _Atomic(int) *p) { __c11_atomic_store(p, 1, 5); }", "atomic builtin requires a pointer to a non-const _Atomic object", false },
+    { "void f(const _Atomic(int) *p) { __c11_atomic_init(p, 1); }", "atomic builtin requires a pointer to a non-const _Atomic object", false },
+    { "int f(const _Atomic(int) *p) { return __c11_atomic_exchange(p, 1, 5); }", "atomic builtin requires a pointer to a non-const _Atomic object", false },
+    { "void f(_Atomic(void*) *p) { (void)__c11_atomic_fetch_add(p, 1, 5); }", "atomic builtin operand type is not supported", false },
+    { "struct Open; void f(_Atomic(struct Open*) *p) { (void)__c11_atomic_fetch_add(p, 1, 5); }", "atomic builtin operand type is not supported", false },
+    { "void f(_Atomic(int*) *p) { (void)__c11_atomic_fetch_or(p, 1, 5); }", "atomic builtin operand type is not supported", false },
+    { "void f(_Atomic(int*) *p, int *q) { (void)__c11_atomic_fetch_add(p, q, 5); }", "atomic pointer fetch delta requires an arithmetic type", false },
+    { "void f(_Atomic(float) *p) { (void)__c11_atomic_fetch_add(p, 1.0f, 5); }", "atomic builtin operand type is not supported", false },
+    { "_Bool f(_Atomic(int) *p, int e) { return __c11_atomic_compare_exchange_strong(p, e, 1, 5, 5); }", "incompatible pointee type", false },
+    { "_Bool f(_Atomic(int) *p, double *e) { return __c11_atomic_compare_exchange_strong(p, e, 1, 5, 5); }", "incompatible pointee type", false },
+    { "_Bool f(_Atomic(int) *p, _Atomic(int) *e) { return __c11_atomic_compare_exchange_strong(p, e, 1, 5, 5); }", "incompatible pointee type", false },
+    { "_Bool f(_Atomic(long) *p, long long *e) { return __c11_atomic_compare_exchange_strong(p, e, 1, 5, 5); }", "incompatible pointee type", false },
+    { "_Bool f(_Atomic(int) *p, unsigned int *e) { return __c11_atomic_compare_exchange_strong(p, e, 1, 5, 5); }", "incompatible pointee type", false },
+    { "_Bool f(_Atomic(int) *p, const int *e) { return __c11_atomic_compare_exchange_strong(p, e, 1, 5, 5); }", "incompatible pointee type", false },
+    { "_Bool f(_Atomic(int) *p, volatile int *e) { return __c11_atomic_compare_exchange_strong(p, e, 1, 5, 5); }", "incompatible pointee type", false },
+    { "_Bool f(_Atomic(int*) *p, double **e) { return __c11_atomic_compare_exchange_strong(p, e, 0, 5, 5); }", "incompatible pointee type", false },
+    { "struct S { int x; }; struct T { int x; }; void f(_Atomic(struct S) *p, struct T d) { __c11_atomic_store(p, d, 5); }", "incompatible value type", false },
+    { "int f(_Atomic(int) *p, int *m) { return __c11_atomic_load(p, m); }", "incompatible memory order type for atomic builtin", false },
+    { "int f(void) { return __c11_atomic_is_lock_free((void *)4); }", "incompatible argument type for atomic builtin", false },
+    { "int f(void) { return (int)sizeof(__c11_atomic_is_lock_free((void *)4)); }", "incompatible argument type for atomic builtin", false },
+    { "enum { E = __c11_atomic_is_lock_free((void *)4) };", "not an integer constant expression", false },
+    { "void f(_Atomic(int) *p) { (void)__c11_atomic_load(p); }", "too few arguments", false },
+    { "void f(_Atomic(int) *p) { __c11_atomic_store(p, 1, 5, 0); }", "too many arguments", false },
+    { "int f(_Atomic(int) *p) { return (int)sizeof(__c11_atomic_load(p, 5, )); }", "unexpected ')' after ','", false },
+    { "void f(void) { __c11_atomic_thread_fence(;); }", "expected an expression", false },
+    { "void f(void) { __c11_atomic_signal_fence(;); }", "expected an expression", false },
+    { "int f(int *p) { return (int)sizeof(__c11_atomic_load(p, 5)); }", "atomic builtin requires a pointer to an _Atomic object", false },
+    { "int f(const _Atomic(int) *p) { return (int)sizeof(__c11_atomic_exchange(p, 1, 5)); }", "atomic builtin requires a pointer to a non-const _Atomic object", false },
+    { "int f(_Atomic(int) *p, double *e) { return (int)sizeof(__c11_atomic_compare_exchange_strong(p, e, 1, 5, 5)); }", "incompatible pointee type", false },
+    { "int f(const _Atomic(int) *p) { return __c11_atomic_load(p, 5); }", NULL, true },
+    { "_Bool f(_Atomic(int) *p, void *e) { return __c11_atomic_compare_exchange_strong(p, e, 1, 5, 5) + __c11_atomic_compare_exchange_weak(p, 0, 1, 5, 5); }", NULL, true },
+    { "int *f(_Atomic(int*) *p) { return __c11_atomic_fetch_add(p, 1.5, 5); }", NULL, true },
+    { "int f(_Atomic(int) *p) { return (int)sizeof(__c11_atomic_load(p, 5)) + (int)sizeof(__c11_atomic_is_lock_free(4)); }", NULL, true },
+    { "_Static_assert(__c11_atomic_is_lock_free(16) == 1, \"no\");", "not an integer constant expression", false },
+    { "enum { E = __c11_atomic_is_lock_free(16) };", "not an integer constant expression", false },
+    { "int g = __c11_atomic_is_lock_free(16);", "not a compile-time constant", false },
+    { "enum { E = __c11_atomic_is_lock_free(8) }; int g = __c11_atomic_is_lock_free(4);", NULL, true },
 };
 
 static const WfVlRow wf_vl_vector[] = {
@@ -2693,6 +2842,16 @@ static const WfVlRow wf_vl_condition[] = {
     { "#if 0\n#if \n#endif\n#endif", NULL, true },
     { "#if 1\n#elif defined\n#endif", NULL, true },
     { "#if 0\n#if defined\n#endif\n#endif", NULL, true },
+    // Macro-produced `defined` beside __has_include (#6197): valid forms and malformed operands.
+    { "#define H defined(X)\n#if H && __has_include(<stdio.h>)\n#endif", NULL, true },
+    { "#define D defined\n#if D(X) && __has_include(<stdio.h>)\n#endif", NULL, true },
+    { "#define BAD defined(1)\n#if BAD && __has_include(<stdio.h>)\n#endif", NULL, false },
+    { "#define BAD defined()\n#if BAD && __has_include(<stdio.h>)\n#endif", NULL, false },
+    { "#define BAD defined\n#if __has_include(<stdio.h>) && BAD\n#endif", NULL, false },
+    { "#define D defined(X\n#define E )\n#if D E && __has_include(<stdio.h>)\n#endif", NULL, false },
+    { "#define M defined(X)\n#if f(M) && __has_include(<stdio.h>)\n#endif", NULL, false },
+    { "#define IS(a) defined(a)\n#if IS(X) && __has_include(<stdio.h>)\n#endif", NULL, false },
+    { "#define M defined EMPTY (X)\n#if M && __has_include(<stdio.h>)\n#endif", NULL, false },
     // Broken near the 16th, 32nd, 48th and 64th token (wf_pp_if_is_plain).
     { "#define ID(x) x\n#if ID(1) == 1 && ((!((1 < !0)) & !1) ?\n#endif", NULL, false },
     { "#define ID(x) x\n#if ID(1) == 1 && ((0)) && (() !1)) + (1)\n#endif", NULL, false },
@@ -3287,7 +3446,7 @@ static const WfVlRow wf_vl_static_label[] = {
 
 static const WfVlRow wf_vl_complex[] = {
     { "int _Complex x;", "_Complex", false },
-    { "_Complex x;", "_Complex", false },
+    { "_Complex x;", NULL, true }, // GNU C's _Complex double
     { "__complex__ int x;", "_Complex", false },
     { "__complex int x;", "_Complex", false },
     { "int __complex__ unsigned long long x;", "_Complex", false },
@@ -3632,7 +3791,62 @@ static const WfVlRow wf_vl_literal_init[] = {
     { "int li_ok[2] = (int[]){ 1, 2 }, li_ok2[] = ((int[2]){ 1 }), li_ok3 = 4;\n_Static_assert(sizeof(li_ok2) == 8, \"\");", NULL, true },
 };
 
+#define BUSTER_WF_VL_BEHIND "an array designator behind the array's end, or an empty range of them"
+#define BUSTER_WF_VL_NO_ARRAY "an array designator cannot initialize a type that is not an array"
+// Designators that name nothing in the object, and values that are missing (#6202).
+static const WfVlRow wf_vl_init_places[] = {
+    { "int ip_bad[2] = { [5] = 1 };", BUSTER_WF_VL_BEHIND, false },
+    { "int f(void) { int ip_bad[2] = { [1 ... 2] = 1 }; return ip_bad[0]; }", BUSTER_WF_VL_BEHIND, false },
+    { "int f(void) { return ((int[2][2]){ [1][2] = 1 })[0][0]; }", BUSTER_WF_VL_BEHIND, false },
+    { "int f(void) { static int ip_bad[4] = { [3 ... 1] = 1 }; return ip_bad[0]; }", BUSTER_WF_VL_BEHIND, false },
+    { "int ip_bad[][2] = { 1, 2, { [2] = 3 } };", BUSTER_WF_VL_BEHIND, false },
+    { BUSTER_WF_VL_RECORDS "int f(void) { struct C ip_bad = { .x[4] = 1 }; return (int)ip_bad.x[0]; }", BUSTER_WF_VL_BEHIND, false },
+    { BUSTER_WF_VL_RECORDS "struct A ip_bad = { [0] = 1 };", BUSTER_WF_VL_NO_ARRAY, false },
+    { BUSTER_WF_VL_RECORDS "int f(void) { struct A ip_bad[] = { { [1] = 1 } }; return ip_bad[0].a; }", BUSTER_WF_VL_NO_ARRAY, false },
+    { "typedef int I4 __attribute__((vector_size(16)));\nI4 ip_bad = { [2] = 7 };", BUSTER_WF_VL_NO_ARRAY, false },
+    { "typedef int I4 __attribute__((vector_size(16)));\nint f(void) { I4 ip_bad = { [2] = 7 }; return ip_bad[0]; }", BUSTER_WF_VL_NO_ARRAY, false },
+    { "int ip_bad = { [0] = 1 };", BUSTER_WF_VL_NO_ARRAY, false },
+    { "int ip_bad = { .a = 1 };", "invalid initializer designator", false },
+    { "int ip_bad[2] = { .a = 1 };", "invalid initializer designator", false },
+    { "int ip_bad[] = { , 1 };", "unexpected ',' after '{'", false },
+    { "int f(void) { int ip_bad[2] = { 1,, 2 }; return ip_bad[0]; }", "unexpected ',' after ','", false },
+    { BUSTER_WF_VL_RECORDS "struct A ip_bad = { .a = , 2 };", "unexpected ',' after '='", false },
+    { BUSTER_WF_VL_RECORDS "int f(void) { struct A ip_bad = { .a = }; return ip_bad.a; }", "unexpected '}' after '='", false },
+    { "int ip_bad[2] = { 1 2 };", "unexpected '2' after '1'", false },
+    { "int ip_ok[4] = { [1 ... 1] = 1, [3] = 2 };\nstruct { void* m[2]; int* k; } ip_ok2 = { (void*[2]){ 0 }, (int[2]){ 1 } };\nstruct { _Bool m[2]; } ip_ok3 = { (_Bool[2]){ 0 } };", NULL, true },
+    // Each size is tried as a constant, which stops inside a range. 320 of them once left more ranges open than there is room for.
+    { "struct R { struct { int p, q; } a[4]; int b; };\n"
+      "#define IP_TRY(n) int f##n(int x) { int a[((struct R){ { [0 ... 1] = { x, 2 } }, 3 }).b]; a[0] = 1; return a[0]; }\n"
+      "#define IP_TRY4(n) IP_TRY(n##0) IP_TRY(n##1) IP_TRY(n##2) IP_TRY(n##3)\n"
+      "#define IP_TRY16(n) IP_TRY4(n##0) IP_TRY4(n##1) IP_TRY4(n##2) IP_TRY4(n##3)\n"
+      "#define IP_TRY64(n) IP_TRY16(n##0) IP_TRY16(n##1) IP_TRY16(n##2) IP_TRY16(n##3)\n"
+      "IP_TRY64(0) IP_TRY64(1) IP_TRY64(2) IP_TRY64(3) IP_TRY64(4)", NULL, true },
+};
+
+// 4,096 structures inside one another, IpD33333 the outermost, and initializers that open all of them, or one more.
+#define BUSTER_WF_VL_NEST                                                                                                                           \
+    "#define IP_1(p, q) typedef struct { q in; int end; } p; enum { p##z = sizeof(p) };\n"                                                          \
+    "#define IP_4(p, q) IP_1(p##0, q) IP_1(p##1, p##0) IP_1(p##2, p##1) IP_1(p##3, p##2)\n"                                                         \
+    "#define IP_16(p, q) IP_4(p##0, q) IP_4(p##1, p##03) IP_4(p##2, p##13) IP_4(p##3, p##23)\n"                                                     \
+    "#define IP_64(p, q) IP_16(p##0, q) IP_16(p##1, p##033) IP_16(p##2, p##133) IP_16(p##3, p##233)\n"                                              \
+    "#define IP_256(p, q) IP_64(p##0, q) IP_64(p##1, p##0333) IP_64(p##2, p##1333) IP_64(p##3, p##2333)\n"                                          \
+    "#define IP_1024(p, q) IP_256(p##0, q) IP_256(p##1, p##03333) IP_256(p##2, p##13333) IP_256(p##3, p##23333)\n"                                  \
+    "IP_1024(IpA, int) IP_1024(IpB, IpA33333) IP_1024(IpC, IpB33333) IP_1024(IpD, IpC33333)\n"
+#define BUSTER_WF_VL_OPEN "initializers have more than 4096 aggregates open at once"
+static const WfVlRow wf_vl_init_deep[] = {
+    { "IpD33333 ip_ok = { 1, 2, 3 };", NULL, true },
+    { "int f(void) { IpD33333 ip_ok = { 1, 2, 3 }; return ip_ok.end; }", NULL, true },
+    { "int f(void) { return sizeof((IpD33332[]){ 1, 2 }) / sizeof(IpD33332); }", NULL, true },
+    { "IP_1(IpE, IpD33333) IpE ip_bad = { 1, 2, 3 };", BUSTER_WF_VL_OPEN, false },
+    { "IP_1(IpE, IpD33333) int f(void) { IpE ip_bad = { 1, 2, 3 }; return ip_bad.end; }", BUSTER_WF_VL_OPEN, false },
+    { "int f(void) { return sizeof((IpD33333[]){ 1, 2 }) / sizeof(IpD33333); }", BUSTER_WF_VL_OPEN, false },
+};
+
 static const WfVlGroup wf_vl_groups[] = {
+    { "init_places", BUSTER_WF_VL_ROWS(wf_vl_init_places), .clang = WF_VL_CLANG_AGREES,
+      .pattern = "behind the array's end|a type that is not an array|invalid initializer designator|unexpected" },
+    // clang crashes on them.
+    { "init_places, too deep", BUSTER_WF_VL_ROWS(wf_vl_init_deep), .clang = WF_VL_CLANG_UNASKED, .prefix = BUSTER_WF_VL_NEST },
     { "literal_init", BUSTER_WF_VL_ROWS(wf_vl_literal_init), .clang = WF_VL_CLANG_AGREES, .pattern = "of its own type|incompatible structure type" },
     { "union_cast", BUSTER_WF_VL_ROWS(wf_vl_union_cast), .clang = WF_VL_CLANG_AGREES, .pattern = "a cast to a union that has no member of the operand's type|incomplete" },
     { "array_literal", BUSTER_WF_VL_ROWS(wf_vl_array_literal), .clang = WF_VL_CLANG_AGREES,
@@ -3648,7 +3862,8 @@ static const WfVlGroup wf_vl_groups[] = {
     { "unknown_atomic", BUSTER_WF_VL_ROWS(wf_vl_atomic_builtins), .clang = WF_VL_CLANG_UNASKED, .pattern = "unknown builtin" },
     { "unknown_atomic, beside the engine's", BUSTER_WF_VL_ROWS(wf_vl_atomic_functions), .clang = WF_VL_CLANG_UNASKED, .pattern = "unknown builtin", .unoptimized = true },
     { "atomic_builtin_operands", BUSTER_WF_VL_ROWS(wf_vl_atomic_operands), .clang = WF_VL_CLANG_UNASKED,
-      .pattern = "atomic builtin (operand type is not supported|requires a pointer to an object)|unknown builtin" },
+      .pattern = "atomic builtin (operand type is not supported|operand sizes do not match|requires a pointer to an object|pointer operands have incompatible pointee types)|incompatible (argument|value|memory order) type for atomic builtin|incompatible pointee type|const-qualified|constant size|pointer operand|__sync builtin on 16-byte operand requires cmpxchg16b|too (few|many) arguments to function call|cannot be converted to a scalar type|undeclared identifier|unexpected '\\)' after ','|unknown builtin" },
+    { "c11_atomic_operands", BUSTER_WF_VL_ROWS(wf_vl_c11_atomic_operands), .clang = WF_VL_CLANG_UNASKED },
     // Unsupported vector element types for `/`, `%`, `/=` and `%=`, and wider-lane (`__int128`, long double, `__float128`)
     // shifts and comparisons (including comparison result type inference in `sizeof`). clang accepts the __int128 cases, long
     // double divisions and long double/__float128 comparisons; it rejects floating-point `%` and long double/__float128
@@ -5712,6 +5927,12 @@ static void wf_vl_aligned_results(WfFx* fx)
     wf_vl_pairs(fx, "aligned_results");
 }
 
+static void wf_vl_target_vec_abi(WfFx* fx)
+{
+    wf_vl_pairs(fx, "target_vec_abi");
+    wf_vl_pairs_with(fx, "target_vec_abi", "-DTVA_WIDE_ARGS", false);
+}
+
 static void wf_vl_prototype_declarators(WfFx* fx)
 {
     wf_vl_pairs(fx, "proto_declarator");
@@ -6406,12 +6627,12 @@ struct WfVlFeature
 #define BUSTER_WF_VL_FLOAT16 "int main(void) { _Float16 x = 1.5f; x = x + x; return printf(\"%g\\n\", (double)x) < 0; }"
 
 static const WfVlFeature wf_vl_features[] = {
-    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1", BUSTER_WF_VL_SYNC("char"), NULL, false, "'__sync_bool_compare_and_swap'" },
-    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2", BUSTER_WF_VL_SYNC("short"), NULL, false, "'__sync_bool_compare_and_swap'" },
-    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4", BUSTER_WF_VL_SYNC("int"), NULL, false, "'__sync_bool_compare_and_swap'" },
-    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8", BUSTER_WF_VL_SYNC("long"), NULL, false, "'__sync_bool_compare_and_swap'" },
-    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16", BUSTER_WF_VL_SYNC("__int128"), "-mcx16", false, "'__sync_bool_compare_and_swap'" },
-    { "__GCC_ATOMIC_TEST_AND_SET_TRUEVAL", "int main(void) { unsigned char x = 0; int r = __atomic_test_and_set(&x, 5); return printf(\"%d %d\\n\", r, x) < 0; }", NULL, false, "'__atomic_test_and_set'" },
+    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1", BUSTER_WF_VL_SYNC("char"), NULL, false, NULL },
+    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2", BUSTER_WF_VL_SYNC("short"), NULL, false, NULL },
+    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4", BUSTER_WF_VL_SYNC("int"), NULL, false, NULL },
+    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8", BUSTER_WF_VL_SYNC("long"), NULL, false, NULL },
+    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16", BUSTER_WF_VL_SYNC("__int128"), "-mcx16", false, "__sync builtin on 16-byte operand requires cmpxchg16b" },
+    { "__GCC_ATOMIC_TEST_AND_SET_TRUEVAL", "int main(void) { unsigned char x = 0; int r = __atomic_test_and_set(&x, 5); return printf(\"%d %d\\n\", r, x) < 0; }", NULL, false, NULL },
     { "__GCC_ATOMIC_BOOL_LOCK_FREE", BUSTER_WF_VL_LOCK_FREE("_Bool"), NULL, false, NULL },
     { "__GCC_ATOMIC_CHAR_LOCK_FREE", BUSTER_WF_VL_LOCK_FREE("char"), NULL, false, NULL },
     { "__GCC_ATOMIC_CHAR16_T_LOCK_FREE", BUSTER_WF_VL_LOCK_FREE("unsigned short"), NULL, false, NULL },
@@ -6435,7 +6656,7 @@ static const WfVlFeature wf_vl_features[] = {
     { "__SIZEOF_INT128__", "int main(void) { __int128 x = 1; x <<= 100; return printf(\"%d\\n\", (int)(x >> 99)) < 0; }", NULL, false, NULL },
     { "__SIZEOF_FLOAT128__", "int main(void) { __float128 x = 1.5; x = x * x; return printf(\"%g\\n\", (double)x) < 0; }", NULL, false, NULL },
     { "__SSE2__", "#include <emmintrin.h>\nint main(void) { __m128i x = _mm_set1_epi32(3); return printf(\"%d\\n\", _mm_cvtsi128_si32(_mm_add_epi32(x, x))) < 0; }", NULL, false, NULL },
-    { "__STDC_NO_ATOMICS__", "#include <stdatomic.h>\nint main(void) { atomic_int x = 5; atomic_fetch_add(&x, 2); return printf(\"%d\\n\", atomic_load(&x)) < 0; }", NULL, true, "'__c11_atomic_fetch_add'" },
+    { "__STDC_NO_ATOMICS__", "#include <stdatomic.h>\nint main(void) { atomic_int x = 5; atomic_fetch_add(&x, 2); return printf(\"%d\\n\", atomic_load(&x)) < 0; }", NULL, true, NULL },
     { "__STDC_NO_COMPLEX__", "#include <complex.h>\nint main(void) { double complex z = 1 + 2 * I; z = z * z; return printf(\"%g %g\\n\", creal(z), cimag(z)) < 0; }", NULL, true, NULL },
     { "__STDC_NO_THREADS__", "#include <threads.h>\nstatic int get(void *p) { return *(int *)p; }\nint main(void) { thrd_t t; int a = 7, r = 0; thrd_create(&t, get, &a); thrd_join(t, &r); return printf(\"%d\\n\", r) < 0; }", NULL, true, NULL },
     { "__STDC_NO_VLA__", "int main(int c, char **v) { int a[c + 3]; a[c] = 4; return printf(\"%d %d\\n\", (int)sizeof(a), a[c]) < 0; }", NULL, true, NULL },
@@ -6543,6 +6764,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_aligned_arguments,
     wf_vl_double_vectors,
     wf_vl_aligned_results,
+    wf_vl_target_vec_abi,
     wf_vl_prototype_declarators,
     wf_vl_open_strings,
     wf_vl_spliced,

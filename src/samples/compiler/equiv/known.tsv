@@ -61,6 +61,7 @@ musl/vfscanf	cc	arg_n	differs	reads the last va_arg, whose value isn't used
 musl/vfwscanf	cc	arg_n	differs	reads the last va_arg, whose value isn't used
 ctest/00214	cc	chk	differs	it returns no value, and its caller doesn't use one
 musl/fma	opt	a_clz_64	differs	what bsf and bsr leave of a zero, which is open
+rad/raddbg_main	cc	__get_cpuid_max	differs	__cpuid in <cpuid.h> takes a variable leaf without a "c" constraint, leaving %ecx uninitialized; clang and ours leave different register values in %ecx (#6471)
 rad/raddbg_main	cc	rd_regs_fill_slot_from_string	differs	evaluates an initializer that a later one overrides, which C allows
 rad/raddbg_main	cc	cfg_target_rect_from_panel_node_child	order	the checker takes two locals for each other: their addresses are first used in another order
 rad/raddbg_main	cc	ui_scroll_list_begin	order	params->row_height_px is read before or after fmodf(), operands of one sum; the budget ends before the proof
@@ -68,6 +69,7 @@ rad/raddbg_main	opt	msf_raw_stream_table_from_data	differs	AlignPow2 in inlined 
 rad/raddbg_main	opt	rd_eval_space_write	differs	evaluates an initializer that a later one overrides, which C allows
 rad/raddbg_main	opt	wm_get_events	order	XQueryPointer(lnx_wm_state->display, XDefaultRootWindow()): the first argument is read before or after the call in the second one
 values/aligned_results_caller	both	ar_places	order	nests[ar_32(1).k].in[...].k += ar_32(n).k: the calls of either side come first
+values/aligned_results_caller	both	ar_vector	differs	a 32-byte vector is returned in memory at baseline x86-64, as gcc does and clang does not (#6058)
 values/always_inline	cc	fact	differs	clang writes out one more level of a recursion
 values/always_inline	cc	odd	differs	clang writes out one more level of a recursion
 values/always_inline	cc	ai_borrowed	order	vsame(v) + ai_change(&v): v is read before or after the call
@@ -80,6 +82,8 @@ values/asm_atomics	opt	plain_clz	differs	what bsf and bsr leave of a zero, which
 values/asm_atomics	opt	plain_log2	differs	what bsf and bsr leave of a zero, which is open
 values/atomic_builtin_args	both	aba_eval_args_1_to_8	differs	a runtime memory-order store uses xchg as seq_cst, while clang branches on the order and uses plain mov for relaxed
 values/atomic_exact	both	-	refused	clang refuses the += of an atomic pointer that ours take
+values/atomic_family	opt	af_bitrmw_u8	differs	clang writes an unused atomic bitwise update as a compare and exchange loop, and buster-opt as one locked and/or/xor
+values/atomic_family	opt	af_mt_bits	differs	clang writes an unused atomic bitwise update as a compare and exchange loop, and buster-opt as one locked and/or/xor
 values/atomic_members	both	again_*320	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition
 values/atomic_objects	both	update_*87	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition
 values/atomic_objects	both	race_updates	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition
@@ -95,6 +99,10 @@ values/atomic_objects	both	large_load_*6	order	a local list's values are in the 
 values/atomic_objects	both	large_store_*32	order	the assignment's value is read before or after the library has it, from a copy that nobody else has
 values/atomic_paths	both	calls_post_b_copied	differs	clang writes an exchange for ++ of a _Bool, and ours a compare and exchange that is tried until it works
 values/atomic_paths	both	update_post_b_*11	differs	clang writes an exchange for ++ of a _Bool, and ours a compare and exchange that is tried until it works
+values/attr_cleanup	both	ac_check_v32	differs	a 32-byte vector is returned in memory at baseline x86-64, as gcc does and clang does not (#6058)
+values/attr_cleanup	both	ac_ret_v32	differs	a 32-byte vector is returned in memory at baseline x86-64, as gcc does and clang does not (#6058)
+values/attr_cleanup	both	ac_check_v64	differs	a 64-byte vector is returned in memory at baseline x86-64, as gcc does and clang does not (#6058)
+values/attr_cleanup	both	ac_ret_v64	differs	a 64-byte vector is returned in memory at baseline x86-64, as gcc does and clang does not (#6058)
 values/attr_cleanup	both	ac_freep	differs	the order of a store and a read in one expression
 values/library_builtins	both	lb_shadowed	differs	clang has code of its own for abs, which is a call here (#6555)
 values/library_builtins	both	symbol table	differs	abs, for the same reason
@@ -128,6 +136,7 @@ values/prototypes	both	truth	differs	C converts the int that arrives to _Bool (6
 values/redeclare	both	symbol table	differs	a static function behind a gnu_inline body of its name is static in our object and gcc's, and external in clang's
 values/stmt_expr_goto	both	sg_assigned	differs	the order of two calls in one expression
 values/stringize_escape	both	-	refused	clang refuses a string that ends in a backslash once it is preprocessed
+values/sync_builtins	cc	sb_race_worker_ops	differs	-O0 lowers unused __sync_fetch_and_xor via a lock cmpxchg loop where clang emits lock xor
 values/transparent_union	both	floats_inlined	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
 values/transparent_union	opt	floats	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
 values/union_cast	both	uc_mix	differs	a union has no value behind the member that a cast gives one: ours is 0, and clang writes nothing

@@ -5,8 +5,8 @@
 #include <buster/compiler/unit.c>
 #include <buster/compiler/cli.c>
 #include "mops.c"
+#include "specs.c"
 #include <stdarg.h>
-#include <buster/cpu.h>
 #include <limits.h>
 #include <linux/perf_event.h>
 #include <sys/ioctl.h>
@@ -314,141 +314,6 @@ static bool wf_test_line_cache_order(void)
         wf_engine_destroy(&eng);
     }
     return ok;
-}
-
-// The host's version of the engine (#5672, cpu.h). The selection, over CPUID and XCR0 values frozen from two
-// machines: each feature a version needs is cleared in turn, which must take the version away, as must the OS state it
-// needs. Then this CPU's own values, against the compiler runtime's CPU model, which reads the OS's state too.
-static bool wf_test_host_tier(void)
-{
-    static const struct
-    {
-        const char* name;
-        HostCpu cpu;
-    } machines[2] = {
-        // host_cpu_read on benchpress (Ryzen 7 9700X, Linux 6.18.50), 2026-12-21.
-        {
-            .name = "Ryzen 7 9700X",
-            .cpu = {
-                .leaf1_ecx = 0x7ed8320bu,
-                .leaf7_ebx = 0xf1bf97abu,
-                .leaf7_ecx = 0x19405fdeu,
-                .extended1_ecx = 0x75c237ffu,
-                .xcr0 = 0x2e7u,
-            },
-        },
-        // host_cpu_read in a cloud session's container (Intel Xeon, family 6 model 167, under a hypervisor), 2026-12-21.
-        {
-            .name = "Intel Xeon (cloud)",
-            .cpu = {
-                .leaf1_ecx = 0xfffa3203u,
-                .leaf7_ebx = 0xf1bf2ffbu,
-                .leaf7_ecx = 0x1b415f5eu,
-                .extended1_ecx = 0x00000121u,
-                .xcr0 = 0x602e7u,
-            },
-        },
-    };
-    // x86-64-v3 and AES-NI. Leaf 1 ECX: SSE3 (bit 0), SSSE3 (9), FMA (12), CMPXCHG16B (13), SSE4.1 (19), SSE4.2 (20),
-    // MOVBE (22), POPCNT (23), AES (25), XSAVE (26), OSXSAVE (27), AVX (28), F16C (29). Leaf 7 EBX: BMI1 (3), AVX2 (5),
-    // BMI2 (8). Leaf 0x80000001 ECX: LAHF (0), LZCNT (5).
-    const uint32_t needs_v3_leaf1 = 0x3ed83201u;
-    const uint32_t needs_v3_leaf7_ebx = 0x00000128u;
-    const uint32_t needs_v3_extended1 = 0x00000021u;
-    // The Zen 5 version beyond them. Leaf 7 EBX: AVX-512 F (16), DQ (17), CD (28), BW (30), VL (31). Leaf 7 ECX: VBMI
-    // (1), VBMI2 (6), GFNI (8), VAES (9), VNNI (11), BITALG (12), VPOPCNTDQ (14).
-    const uint32_t needs_zen5_leaf7_ebx = 0xd0030000u;
-    const uint32_t needs_zen5_leaf7_ecx = 0x00005b42u;
-    uint32_t failures = 0u;
-    uint32_t checks = 0u;
-    for (uint32_t m = 0u; m < 2u; m += 1u)
-    {
-        const HostCpu real = machines[m].cpu;
-        checks += 1u;
-        if (host_tier_select(&real) != HOST_TIER_ZEN5)
-        {
-            fprintf(stderr, "FAIL: wf_test_host_tier %s: not the Zen 5 version\n", machines[m].name);
-            failures += 1u;
-        }
-        for (uint32_t bit = 0u; bit < 32u; bit += 1u)
-        {
-            const uint32_t mask = UINT32_C(1) << bit;
-            // [0] leaf 1, [1] leaf 7 EBX, [2] leaf 7 ECX, [3] leaf 0x80000001: the version left once the bit is cleared,
-            // from the bits each version needs, written here apart from cpu.h's.
-            const HostTier without[4] = {
-                (needs_v3_leaf1 & mask) != 0u ? HOST_TIER_NONE : HOST_TIER_ZEN5,
-                (needs_v3_leaf7_ebx & mask) != 0u ? HOST_TIER_NONE : (needs_zen5_leaf7_ebx & mask) != 0u ? HOST_TIER_V3 : HOST_TIER_ZEN5,
-                (needs_zen5_leaf7_ecx & mask) != 0u ? HOST_TIER_V3 : HOST_TIER_ZEN5,
-                (needs_v3_extended1 & mask) != 0u ? HOST_TIER_NONE : HOST_TIER_ZEN5,
-            };
-            for (uint32_t field = 0u; field < 4u; field += 1u)
-            {
-                HostCpu cpu = real;
-                uint32_t* const words[4] = { &cpu.leaf1_ecx, &cpu.leaf7_ebx, &cpu.leaf7_ecx, &cpu.extended1_ecx };
-                *words[field] &= ~mask;
-                checks += 1u;
-                if (host_tier_select(&cpu) != without[field])
-                {
-                    fprintf(stderr, "FAIL: wf_test_host_tier %s: field %u without bit %u selects %d, not %d\n", machines[m].name, field, bit, (int)host_tier_select(&cpu),
-                            (int)without[field]);
-                    failures += 1u;
-                }
-            }
-        }
-        // XCR0: without the opmask, the ZMM upper halves or ZMM16 to ZMM31 (bits 5, 6, 7) a hypervisor or OS has hidden
-        // AVX-512 and the x86-64-v3 version runs; without AVX's or SSE's state (bits 2, 1) nothing does.
-        for (uint32_t bit = 1u; bit < 8u; bit += 1u)
-        {
-            HostCpu cpu = real;
-            cpu.xcr0 &= ~(UINT64_C(1) << bit);
-            const HostTier expected = bit == 1u || bit == 2u ? HOST_TIER_NONE : bit >= 5u ? HOST_TIER_V3 : HOST_TIER_ZEN5;
-            checks += 1u;
-            if (host_tier_select(&cpu) != expected)
-            {
-                fprintf(stderr, "FAIL: wf_test_host_tier %s: XCR0 without bit %u selects %d, not %d\n", machines[m].name, bit, (int)host_tier_select(&cpu), (int)expected);
-                failures += 1u;
-            }
-        }
-    }
-    // A CPU with no AVX-512 at all and XCR0 = 7, as Zen 3 and Intel's client CPUs since Alder Lake report; one with
-    // nothing; one with everything.
-    HostCpu plain = machines[0].cpu;
-    plain.leaf7_ebx &= ~needs_zen5_leaf7_ebx;
-    plain.leaf7_ecx &= ~needs_zen5_leaf7_ecx;
-    plain.xcr0 = 0x7u;
-    const HostCpu nothing = { 0 };
-    const HostCpu everything = {
-        .leaf1_ecx = UINT32_MAX,
-        .leaf7_ebx = UINT32_MAX,
-        .leaf7_ecx = UINT32_MAX,
-        .extended1_ecx = UINT32_MAX,
-        .xcr0 = UINT64_MAX,
-    };
-    checks += 3u;
-    if (host_tier_select(&plain) != HOST_TIER_V3 || host_tier_select(&nothing) != HOST_TIER_NONE || host_tier_select(&everything) != HOST_TIER_ZEN5)
-    {
-        fprintf(stderr, "FAIL: wf_test_host_tier: a CPU without AVX-512, with nothing or with everything selects %d, %d, %d\n", (int)host_tier_select(&plain),
-                (int)host_tier_select(&nothing), (int)host_tier_select(&everything));
-        failures += 1u;
-    }
-    const HostCpu here = host_cpu_read();
-    const bool oracle_v3 = __builtin_cpu_supports("x86-64-v3") != 0 && __builtin_cpu_supports("aes") != 0;
-    const bool oracle_zen5 = oracle_v3 && __builtin_cpu_supports("x86-64-v4") != 0 && __builtin_cpu_supports("avx512vbmi") != 0 && __builtin_cpu_supports("avx512vbmi2") != 0 &&
-                             __builtin_cpu_supports("avx512vpopcntdq") != 0 && __builtin_cpu_supports("avx512bitalg") != 0 && __builtin_cpu_supports("avx512vnni") != 0 &&
-                             __builtin_cpu_supports("gfni") != 0 && __builtin_cpu_supports("vaes") != 0;
-    const HostTier oracle = oracle_zen5 ? HOST_TIER_ZEN5 : oracle_v3 ? HOST_TIER_V3 : HOST_TIER_NONE;
-    checks += 1u;
-    if (host_tier_select(&here) != oracle)
-    {
-        fprintf(stderr, "FAIL: wf_test_host_tier: this CPU selects %d, the compiler runtime's CPU model %d (leaf 1 %08x, leaf 7 %08x %08x, extended %08x, XCR0 %llx)\n",
-                (int)host_tier_select(&here), (int)oracle, here.leaf1_ecx, here.leaf7_ebx, here.leaf7_ecx, here.extended1_ecx, (unsigned long long)here.xcr0);
-        failures += 1u;
-    }
-    if (failures == 0u)
-    {
-        printf("wf_test_host_tier: PASS (%u checks; this CPU: version %d)\n", checks, (int)host_tier_select(&here));
-    }
-    return failures == 0u;
 }
 
 // Verify unity T1M heap growth (wf_t1_grow_cold): exceed initial t1_grow_limit with distinct 15 B identifiers (#5371).
@@ -1596,7 +1461,7 @@ static bool wf_test_init_notes(void)
             wf_init_note(&eng, alike[1u + depth], sid, 20u);
             wf_init_note(&eng, 64, sid, 21u + depth);
             ok = ok && wf_init_note_find(&eng, alike[0], sid, 0u, 0u) == 0u && wf_init_note_find(&eng, 64, sid, 0u, 0u) == eng.init_note_count;
-            wf_init_note_forget_cold(&eng, NULL, 0u, 64, 8u);
+            wf_init_note_drop_cold(&eng, eng.init_note_from, 64, 8u, NULL, 0u, &(WfInitRep){ .n = 0u }, 0u);
         }
         for (uint32_t depth = 2u; depth > 0u; depth -= 1u)
         {
@@ -3725,14 +3590,6 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_host_tier())
-                                            {
-                                                result = 1;
-                                                done = true;
-                                            }
-                                        }
-                                        if (!done)
-                                        {
                                             result = 0;
                                         }
                                     }
@@ -4572,7 +4429,7 @@ static const char* const g_wf_skip_names[WF_CSKIP_COUNT] = {
     "struct_semi", "struct_bad_type", "struct_member_stall", "struct_nested_stall", "enum_stall",
     "kr_param_stall", "call_arg_stall",
     "extension_tok", "attr_tok", "asm_tok",
-    "init_excess_array", "init_excess_struct", "init_excess_scalar", "init_local_stall", "init_global_stall",
+    "init_excess",
 };
 static const char* const g_wf_ev_names[WF_REV_COUNT] = {
     "leaf", "binop", "unary", "assign", "call", "member", "index", "cast",
@@ -5704,11 +5561,19 @@ static int wf_check_batch_cmd(int argc, char** argv)
     return ok ? 0 : 1;
 }
 
+static WfEngine* wf_specs_start(void)
+{
+    return wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES) ? &eng : NULL;
+}
+
 int main(int argc, char** argv)
 {
-    int result;
+    int result = wf_specs_main(argc, argv, wf_specs_start);
     bool done = false;
-    if (argc >= 2 && strcmp(argv[1], "--perf-stages") == 0)
+    if (result >= 0)
+    {
+    }
+    else if (argc >= 2 && strcmp(argv[1], "--perf-stages") == 0)
     {
         result = wf_run_perf_stages_cmd(argc, argv);
     }

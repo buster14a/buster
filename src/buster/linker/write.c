@@ -157,7 +157,7 @@
 // places the prioritized array atoms and copies the ABI note with the C runtime, opens the output for every lane, and
 // writes the build ID and closes it. The output is byte-identical for every lane count.
 //
-// main.c includes this file after lane.c and link.c, and its String8. executable_write takes
+// main.c includes this file after the base and link.c, and its String8. executable_write takes
 // BUSTER_LINKER_ENTRY rather than static: main.c's units emit it in DYNAMIC alone. This file keeps the shared API,
 // hash, unwind reader and debug helpers; linker/write_impl.c keeps the writer's private implementation. DYNAMIC and
 // the EXECUTABLE test owner include those bodies, as do standalone consumers and main.c's complete driver.
@@ -843,7 +843,7 @@ struct ExecutableOptions
     uint32_t orphan_handling;
     // -z norelro (#5034): no PT_GNU_RELRO segment (the loader leaves the RELRO span writable).
     bool no_relro;
-    // -z notext: ABS64 fixups in text atoms take dynamic relocations (DT_TEXTREL) instead of a refusal.
+    // -z notext: ABS64 fixups in sections that aren't written take dynamic relocations (DT_TEXTREL) instead of a refusal.
     bool notext;
     // --no-eh-frame-hdr: no .eh_frame_hdr section (and no PT_GNU_EH_FRAME) however many FDEs there are.
     bool no_eh_frame_hdr;
@@ -2247,7 +2247,7 @@ static const char* const executable_section_names[EXECUTABLE_SECTION_COUNT] = {
 #define BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA8 0x1c
 #define BUSTER_EXECUTABLE_EH_PE_UDATA4 0x03
 #define BUSTER_EXECUTABLE_EH_PE_DATAREL_SDATA4 0x3b
-// The CIEs an atom's walk keeps, among which its FDEs' must be.
+// The CIEs an atom's walk keeps in its vector register (and the most an atom pools); further CIEs spill to the overflow index.
 #define BUSTER_EXECUTABLE_EH_FRAME_CIES 8
 // An FDE's distance back to its CIE, between its length and its pc_begin.
 #define BUSTER_EXECUTABLE_CIE_POINTER_BYTES 4
@@ -2337,7 +2337,7 @@ static uint32_t executable_cie_fde_width(const uint8_t* bytes, uint64_t cie, uin
     return valid && encoded && position <= data_end ? width : 0;
 }
 
-static bool executable_cie_indexable(const uint8_t* bytes, uint64_t cie, uint32_t length)
+static BUSTER_MAYBE_UNUSED bool executable_cie_indexable(const uint8_t* bytes, uint64_t cie, uint32_t length)
 {
     return executable_cie_fde_width(bytes, cie, length) != 0;
 }

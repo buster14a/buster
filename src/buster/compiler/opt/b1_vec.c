@@ -979,7 +979,7 @@ static uint32_t wf_b1_vec_fill(WfB1FnCtx* fc, const WfB1VecTy* t, const uint32_t
 
 // The vector of type WTY whose lanes, COUNT of them, are at LANES; the rest are zero.
 BUSTER_WF_COLD
-static WfB1Val wf_b1_vec_from_lanes(WfB1FnCtx* fc, const WfB1VecTy* t, uint32_t* lanes, uint32_t count)
+static WfB1Val wf_b1_vec_from_lanes(WfB1FnCtx* fc, const WfB1VecTy* t, uint32_t* lanes, uint32_t count, uint16_t align)
 {
     const uint32_t total = t->size / t->lane;
     const uint8_t ty = t->fp ? (uint8_t)(t->lane == 8u ? WF_IR_TY_F64 : WF_IR_TY_F32) : wf_b1_vec_lane_ir(t->lane);
@@ -988,7 +988,19 @@ static WfB1Val wf_b1_vec_from_lanes(WfB1FnCtx* fc, const WfB1VecTy* t, uint32_t*
     {
         lanes[k] = zero;
     }
-    const uint32_t ptr = wf_b1_vec_open(fc, t);
+    uint32_t ptr = BUSTER_WF_IR_VAL_NONE;
+    if (align > 16u && t->size > 16u)
+    {
+        ptr = wf_b1_ok(fc) ? wf_opt_ssa_emit_stack(fc->ssa, t->size, align) : BUSTER_WF_IR_VAL_NONE;
+        if (ptr == BUSTER_WF_IR_VAL_NONE && wf_b1_ok(fc))
+        {
+            wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "no room for a temporary vector");
+        }
+    }
+    else
+    {
+        ptr = wf_b1_vec_open(fc, t);
+    }
     return wf_b1_vec_close(ptr, wf_b1_vec_fill(fc, t, lanes, ptr), t->wty);
 }
 

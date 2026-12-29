@@ -15,6 +15,7 @@
 #include <buster/compiler/opt/cli.c>
 #include "ir.c"
 #include <tests/compiler/constant.c>
+#include <tests/compiler/specs.c>
 
 static WfEngine t_eng;
 static WfOptCtx t_opt;
@@ -1039,7 +1040,13 @@ static bool test_opt1_cli_predefs_and_fallback(void)
         "#else\n"
         "    0,\n"
         "#endif\n"
-        "  M_NOATOMICS = __STDC_NO_ATOMICS__,\n"
+        "  M_NOATOMICS =\n"
+        "#ifdef __STDC_NO_ATOMICS__\n"
+        "    1,\n"
+        "#else\n"
+        "    0,\n"
+        "#endif\n"
+        "  M_CLANG_ATLOCK = __CLANG_ATOMIC_INT_LOCK_FREE,\n"
         "  M_LEAST8W = __INT_LEAST8_WIDTH__,\n"
         "  M_FLT16 =\n"
         "#ifdef __FLT16_MANT_DIG__\n"
@@ -1147,7 +1154,7 @@ static bool test_opt1_cli_predefs_and_fallback(void)
             ok = false;
             continue;
         }
-        const char* const enames[54] = {
+        const char* const enames[55] = {
             "M_OPT", "M_OSZ", "M_NOINL", "M_FASTM", "M_NOERR", "M_FINITE",
             "M_SSE42", "M_AVX2", "M_AVX512F", "M_VBMI", "M_VBMI2", "M_VPCLMUL", "M_PCLMUL", "M_ZNVER5",
             "M_SSE", "M_SSE2", "M_MMX", "M_FXSR", "M_SSEM", "M_SSE2M", "M_K8", "M_K8S", "M_FDEC", "M_DDEC",
@@ -1155,18 +1162,18 @@ static bool test_opt1_cli_predefs_and_fallback(void)
             "M_LDBL_MAX_10_EXP", "M_LDBL_DEC", "M_DEC", "M_LDBL_DENORM", "M_LDBL_INF", "M_LDBL_NAN",
             "M_LDBL_MAXSZ", "M_LDBL_NORMSZ", "M_LDBL_MINSZ", "M_LDBL_EPSSZ", "M_LDBL_DENORMSZ", "M_F128SZ",
             "M_SYNC4", "M_ATLOCK", "M_TESTVAL", "M_LEAST8W", "M_FLT16",
-            "M_REDEF", "M_ASMFLAG", "M_CFIASM", "M_EMBED", "M_SEGFS", "M_SEGGS", "M_SYNC16", "M_NOATOMICS",
+            "M_REDEF", "M_ASMFLAG", "M_CFIASM", "M_EMBED", "M_SEGFS", "M_SEGGS", "M_SYNC16", "M_NOATOMICS", "M_CLANG_ATLOCK",
         };
-        const int wants[54] = {
+        const int wants[55] = {
             tc->want_opt, tc->want_osz, tc->want_noinl, tc->want_fastm, tc->want_noerr, tc->want_finite,
             tc->want_sse42, tc->want_avx2, tc->want_512f, tc->want_vbmi, tc->want_vbmi2, tc->want_vpclmul, tc->want_pclmul, tc->want_znver5,
             1, 1, 1, 1, 1, 1, tc->arch == WF_OPT_ARCH_X86_64, tc->arch == WF_OPT_ARCH_X86_64, 9, 17,
             64, 18, -16381, -4931, 16384, 4932, 21, 21, 1, 1, 1,
             16, 16, 16, 16, 16, 16,
-            0, 2, 0, 8, 0,
-            0, 0, 0, 0, 0, 0, 0, 1,
+            1, 2, 1, 8, 0,
+            0, 0, 0, 0, 0, 0, tc->want_sse42, 0, 2,
         };
-        for (uint32_t k = 0u; k < 54u; k += 1u)
+        for (uint32_t k = 0u; k < 55u; k += 1u)
         {
             const uint32_t eid = wf_opt_test_find_ident(&t_eng, enames[k]);
             const int got = eid != 0u ? wf_val_disp(t_eng.binds[eid]) : -1;
@@ -1966,9 +1973,15 @@ static bool wf_opt1_test_run(void)
     return ok;
 }
 
+static WfEngine* wf_opt_specs_start(void)
+{
+    return wf_ct_start() ? &ct_eng : NULL;
+}
+
 int main(int argc, char** argv)
 {
     int rc = wf_const_test_main(argc, argv);
+    rc = rc >= 0 ? rc : wf_specs_main(argc, argv, wf_opt_specs_start);
     const bool opt1 = argc == 1 || (argc == 2 && strcmp(argv[1], "--opt1") == 0);
     const bool ir = argc == 1 || (argc == 2 && strcmp(argv[1], "--ir") == 0);
     if (rc >= 0)
@@ -1976,7 +1989,7 @@ int main(int argc, char** argv)
     }
     else if (!opt1 && !ir)
     {
-        fprintf(stderr, "usage: wf_opt_test [--opt1 | --ir | --const DIR | --const-random CLANG COUNT SEED | --const-refresh CLANG DIR | --const-row CLANG OP LEFT RIGHT]\n");
+        fprintf(stderr, "usage: wf_opt_test [--opt1 | --ir | --const DIR | --const-random CLANG COUNT SEED | --const-refresh CLANG DIR | --const-row CLANG OP LEFT RIGHT | --specs FILE | --specs-refresh CLANG FILE | --specs-unit PLACE LETTERS]\n");
         rc = 2;
     }
     else

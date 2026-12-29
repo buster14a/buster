@@ -320,10 +320,10 @@ static const char* const changes_fixed_names[CHANGES_FIXED_COUNT] = {
 };
 
 // The paths whose change runs the CI glue fixtures on a pull request (#5464; 9700x.yml's job `glue`): the workflows,
-// the CI tools and their fixtures, the paired reader the job self-tests, the build's description, and the compiler
-// sources the fixtures copy (bench-run.c's profile.c and profile_order.h, bench-request.c's import_benchmark.c), and
-// build-benchmarks.c's reader of the drivers' flags. A merge-queue candidate runs them whatever it changes.
-#define BUSTER_CHANGES_GLUE_PATHS "\\.github/.*|src/buster/tools/ci/.*|src/tests/tools/ci/.*|src/samples/tools/.*|src/buster/tools/dev/performance/paired\\.c|build\\.sh|CMakeLists\\.txt|CMakePresets\\.json|cmake/.*|src/buster/tools/dev/(profile\\.c|profile_order\\.h|import_benchmark\\.c|driver_flags\\.h)"
+// the CI tools and their fixtures, the hooks of Git and the agents, the paired reader the job self-tests, the build's description, and the compiler
+// sources the fixtures copy (bench-run.c's profile.c and profile_order.h, bench-request.c's import_benchmark.c, and the
+// base's modules that the tools include), and build-benchmarks.c's reader of the drivers' flags. A merge-queue candidate runs them whatever it changes.
+#define BUSTER_CHANGES_GLUE_PATHS "\\.github/.*|\\.githooks/.*|\\.claude/hooks/.*|\\.agents/(hooks|skills)/.*|src/buster/tools/ci/.*|src/tests/tools/ci/.*|src/samples/tools/.*|src/buster/tools/dev/performance/paired\\.c|build\\.sh|CMakeLists\\.txt|CMakePresets\\.json|cmake/.*|src/buster/(string|sha256|file)\\.(c|h)|src/buster/tools/dev/(profile\\.c|profile_order\\.h|import_benchmark\\.c|driver_flags\\.h)"
 
 // The workflows a merge-queue candidate calls where they apply (#1430), by file stem: .github/workflows/NAME.yml, which
 // 9700x.yml's job auxiliary-NAME calls. Each runs on its own for a pull request that changes a path its
@@ -379,7 +379,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .name = "wavefront",
         .sources = "[a-z0-9_]*",
         // C's engine and optimizer without the C++ front end, its drivers, its tests and its tools.
-        .paths = "src/buster/compiler/([a-z0-9_]*|opt/.*)\\.(c|h)|src/buster/os\\.h|src/buster/app/(cc|cc_start|opt|cxx)\\.c|src/buster/app/(cc_glibc\\.allow|drivers\\.flags)|src/tests/compiler/.*\\.(c|h)|src/buster/tools/dev/(bench|driver_flags|hot_functions|memtrace|opt_bench|pad|revisions|t3_trips)[a-z_]*\\.(c|h)",
+        .paths = "src/buster/compiler/([a-z0-9_]*|opt/.*)\\.(c|h)|src/buster/(os|cpu)\\.(c|h)|src/buster/app/(cc|cc_start|opt|cxx)\\.c|src/buster/app/(cc_glibc\\.allow|drivers\\.flags)|src/tests/compiler/.*\\.(c|h)|src/buster/tools/dev/(bench|driver_flags|hot_functions|memtrace|opt_bench|pad|revisions|t3_trips)[a-z_]*\\.(c|h)",
     },
 };
 
@@ -978,12 +978,13 @@ static ChangesResult changes_decide(const ChangesInput* input)
         result.fixed[CHANGES_BASELINES] = changes_files_match("src/buster/", "tools/dev/((link|floors)_benchmark|floors_input)\\.c|linker/runtime_paths\\.h", "", files);
         result.fixed[CHANGES_FOREIGN] = changes_files_match(BUSTER_CHANGES_UNITS, "resolve_benchmark", "\\.c", files);
         result.fixed[CHANGES_GLUE] = changes_files_match("", BUSTER_CHANGES_GLUE_PATHS, "", files);
-        // The qualification's inputs: the readers and tools, the schema, and the pages the publisher reads at the
+        // The qualification's inputs: the readers and tools with the base's modules in them, the schema, and the pages the publisher reads at the
         // pull request's commit (src/buster/tools/dev/performance/publish.c); and its steps and harnesses' pin, which
         // are the workflow's `performance` job (#5464): any change to that job runs it.
         Text base_performance = changes_campaign_job(input->base_workflow, "performance");
         Text head_performance = changes_campaign_job(input->head_workflow, "performance");
         result.fixed[CHANGES_PERFORMANCE] = changes_files_match("", "src/buster/tools/dev/performance|docs/performance|web/perf", "/.*", files) ||
+                                            changes_files_match("src/buster/", "string|sha256|file|json", "\\.(c|h)", files) ||
                                             !text_equal(base_performance, head_performance);
         // The steps of the workflow that the merge changes or adds, and the commands they run. A changed step gated on
         // an output runs, so that its own pull request runs what it changed.
@@ -1731,8 +1732,20 @@ static const ChangesFixture changes_fixtures[] = {
     },
     {
         .name = "src/buster/tools/dev/performance",
-        .files = "src/buster/tools/dev/performance/core.c",
+        .files = "src/buster/tools/dev/performance/schema.c",
         .outputs_true = "code performance",
+        .outputs_false = "baselines",
+    },
+    {
+        .name = "the readers' JSON",
+        .files = "src/buster/json.c",
+        .outputs_true = "code performance",
+        .outputs_false = "baselines glue",
+    },
+    {
+        .name = "what the readers and CI's tools include of the base",
+        .files = "src/buster/sha256.h",
+        .outputs_true = "code performance glue",
         .outputs_false = "baselines",
     },
     {
@@ -1746,6 +1759,24 @@ static const ChangesFixture changes_fixtures[] = {
         .name = "CI tools and their fixtures run the glue fixtures",
         .files = "src/buster/tools/ci/nightly.c src/tests/tools/ci/nightly-fixtures.c",
         .outputs_true = "code glue",
+        .outputs_false = "performance baselines foreign",
+    },
+    {
+        .name = "the hook of Git runs the glue fixtures",
+        .files = ".githooks/commit-msg",
+        .outputs_true = "code glue",
+        .outputs_false = "performance baselines foreign",
+    },
+    {
+        .name = "a hook of a session runs the glue fixtures",
+        .files = ".claude/hooks/join-tailnet.sh",
+        .outputs_true = "glue",
+        .outputs_false = "performance baselines foreign",
+    },
+    {
+        .name = "a script of a skill, which the hooks' fixtures read, runs the glue fixtures",
+        .files = ".agents/skills/agy-github-ops/scripts/api-post.sh",
+        .outputs_true = "glue",
         .outputs_false = "performance baselines foreign",
     },
     {
@@ -3095,7 +3126,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     valid = valid && policy_job.length != 0 &&
             strstr(smoke, "      - name: Build the campaign step supervisor for PATH resolution\n") != NULL &&
             strstr(smoke, "          mkdir -p \"$RUNNER_TEMP/campaign-step-bin\"\n") != NULL &&
-            strstr(smoke, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/campaign-step.c -o \"$RUNNER_TEMP/campaign-step-bin/campaign-step\"\n") != NULL &&
+            strstr(smoke, "          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/campaign-step.c -o \"$RUNNER_TEMP/campaign-step-bin/campaign-step\"\n") != NULL &&
             strstr(smoke, "          printf '%s\\n' \"$RUNNER_TEMP/campaign-step-bin\" >> \"$GITHUB_PATH\"\n") != NULL &&
             strstr(smoke, "      - name: Exercise the campaign step supervisor through a workflow shell\n") != NULL &&
             strstr(smoke, "        shell: campaign-step {0}\n") != NULL &&
@@ -3269,7 +3300,8 @@ static bool changes_main_policy(Text workflow)
         { 6, "    name: Integration qualification" },
         { 6, "      actions: read" },
         { 6, "        if: github.event_name == 'merge_group'" },
-        { 6, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o \"$RUNNER_TEMP/nightly-worker\"" },
+        { 6, "          sparse-checkout: ${{ github.event_name != 'merge_group' && '/src/buster/tools/ci/qualification.c' || '' }}" },
+        { 6, "          cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o \"$RUNNER_TEMP/nightly-worker\"" },
         { 6, "          \"$RUNNER_TEMP/nightly-worker\" coverage \"$RUNNER_TEMP/coverage\"" },
         { 6, "          COVERAGE_RESULT: ${{ steps.coverage.outcome }}" },
         { 6, "          AUXILIARY: ${{ needs.changes.outputs.auxiliary }}" },
@@ -3620,6 +3652,7 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "  qualification:", "        if: github.event_name == 'merge_group'\n", "        if: false\n", "a candidate's coverage unchecked" },
         { "  qualification:", "          COVERAGE_RESULT: ${{ steps.coverage.outcome }}\n", "", "the aggregate ignores the candidate's coverage" },
         { "  qualification:", "      actions: read\n", "", "the coverage step can't read the run's jobs" },
+        { "  qualification:", "github.event_name != 'merge_group' && '/src/buster/tools/ci/qualification.c' || ''", "'/src/buster/tools/ci/qualification.c'", "a candidate's checks without the sources that they build" },
         { "concurrency:", "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}", "  cancel-in-progress: true", "main cancellation" },
         { "concurrency:", "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}", "  cancel-in-progress: false", "lost PR cancellation" },
         { "  test:", "    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}", "    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hardware == 'admit' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}", "native reuse suppresses hosted tests" },
@@ -3731,7 +3764,7 @@ static bool changes_row_policy(Text row)
         { 2, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/feedback.c -o \"$RUNNER_TEMP/feedback\"" },
         { 2, "          \"$RUNNER_TEMP/feedback\" build \"$RUNNER_TEMP/feedback-build\"" },
         { 2, "        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'" },
-        { 2, "            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"" },
+        { 2, "            cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"" },
         { 2, "            \"$RUNNER_TEMP/vector-draw-bin\" product \"$BUSTER_SANITIZER\"" },
         { 2, "          name: ${{ steps.product.outputs.name }}" },
         { 2, "          DIGEST: ${{ steps.product.outputs.digest }}" },
@@ -3787,7 +3820,7 @@ static void changes_test_row_policy(ChangesTest* test, Text row)
         { "  draw-1:", "    if: ${{ !cancelled() }}", "    if: ${{ always() }}", "draws after a cancellation" },
         { "  draw-1:", "        if: env.BUSTER_SHARD != '' && (inputs.host_arch == 'native' || env.BUSTER_VECTOR_BUILDER == '1')", "        if: false", "native rows unbuilt" },
         { "  draw-1:", "        if: env.BUSTER_SHARD != '' && (inputs.host_arch == 'native' || env.BUSTER_VECTOR_BUILDER == '1')", "        if: env.BUSTER_SHARD != '' && inputs.host_arch != 'x86-64'", "every vector item builds its own" },
-        { "  draw-1:", "          script: |\n            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"\n            \"$RUNNER_TEMP/vector-draw-bin\" product \"$BUSTER_SANITIZER\"\n", "          script: |\n            true\n", "a vector item that doesn't wait for its product" },
+        { "  draw-1:", "          script: |\n            cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"\n            \"$RUNNER_TEMP/vector-draw-bin\" product \"$BUSTER_SANITIZER\"\n", "          script: |\n            true\n", "a vector item that doesn't wait for its product" },
         { "  draw-1:", "        uses: ./.github/actions/vector-runtime\n        env:\n          GH_TOKEN:", "        uses: ./unrelated-action\n        env:\n          GH_TOKEN:", "a vector product wait without the artifact runtime" },
         { "  draw-1:", "      - name: Download the vector configuration's product\n        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'\n        uses: ./.github/actions/download-artifact-retry\n", "      - name: Download the vector configuration's product\n        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'\n        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n", "an unretried vector product download" },
         { "  draw-1:", "          DIGEST: ${{ steps.product.outputs.digest }}", "          DIGEST: ''", "an unchecked vector digest" },
@@ -4002,7 +4035,7 @@ static bool changes_draw_scaffold(const char* text, const char* anchor, const ch
 {
     static const char* const required[] = {
         "\n      - name: Fetch the vector draw's script from this commit\n        uses: actions/checkout@",
-        "\n      - name: Probe this runner's CPU for the explicit vector target\n        id: probe\n        run: |\n          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/src/buster/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"\n          \"$RUNNER_TEMP/vector-draw-bin\" probe \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\"\n",
+        "\n      - name: Probe this runner's CPU for the explicit vector target\n        id: probe\n        run: |\n          cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/src/buster/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"\n          \"$RUNNER_TEMP/vector-draw-bin\" probe \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\"\n",
         "\n          name: ${{ steps.probe.outputs.prefix }}-probe-${{ env.BUSTER_DRAW_LEVEL }}-${{ env.BUSTER_DRAW_CANDIDATE }}-${{ steps.probe.outputs.verdict == 'qualified' && format('yes{0}', steps.probe.outputs.speed) || 'no' }}\n",
         "\n      - name: Take the vector item the draw assigns, or end as a redraw\n        uses: ./.vector-draw-script/.github/actions/vector-runtime\n",
         "\n            \"$RUNNER_TEMP/vector-draw-bin\" take \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\" \"$VERDICT\" \"$RUNNER_TEMP/vector-draw/record\"\n",
@@ -4015,7 +4048,7 @@ static bool changes_draw_scaffold(const char* text, const char* anchor, const ch
         "\n    steps: &collect-steps\n",
         "\n    needs: [draw-1, collect-1, draw-2, collect-2, draw-3, collect-3, draw-4, collect-4]\n    if: ${{ !cancelled() }}\n",
         "\n      BUSTER_DRAW_NEXT: '0'\n    steps: *collect-steps\n",
-        "\n      - name: Wait until the run's listing names the request ledgers the verdict requires\n        uses: ./.vector-draw-script/.github/actions/vector-runtime\n        with:\n          script: |\n            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/src/buster/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"\n            \"$RUNNER_TEMP/vector-draw-bin\" settle\n",
+        "\n      - name: Wait until the run's listing names the request ledgers the verdict requires\n        uses: ./.vector-draw-script/.github/actions/vector-runtime\n        with:\n          script: |\n            cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/src/buster/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"\n            \"$RUNNER_TEMP/vector-draw-bin\" settle\n",
     };
     bool valid = true;
     for (uint32_t i = 0; i < sizeof(required) / sizeof(required[0]); i += 1)
@@ -4166,7 +4199,7 @@ static bool changes_vector_policy(Text row, Text host_isa, Text settings, Text p
         "\n          case \" $BUSTER_VECTOR_CONFIGURATIONS \" in\n              *\" $BUSTER_SANITIZER \"*) ;;\n",
         "\n          test \"${BUSTER_VECTOR_ITEM:0:1}\" = \"${BUSTER_SANITIZER:0:1}\"\n          test \"${BUSTER_VECTOR_ITEM:1}\" = \"$BUSTER_SHARD\"\n",
         changes_vector_product_wait,
-        "\n          script: |\n            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"\n            \"$RUNNER_TEMP/vector-draw-bin\" product \"$BUSTER_SANITIZER\"\n",
+        "\n          script: |\n            cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"\n            \"$RUNNER_TEMP/vector-draw-bin\" product \"$BUSTER_SANITIZER\"\n",
         "\n      - name: Record that the vector builder has finished publishing\n        if: ${{ always() && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER == '1' && env.BUSTER_VECTOR_SHARDS != '1' }}\n",
         "\n          name: ${{ steps.probe.outputs.prefix }}-builder-${{ env.BUSTER_SANITIZER }}-ended\n          path: ${{ runner.temp }}/vector-draw/record\n          overwrite: false\n",
         "\n          if [ \"$path\" != vector ]; then\n",
@@ -4829,6 +4862,35 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
     }
 }
 
+// The workflows whose jobs a pull request or a candidate waits for. In 19 of 228 runs in December 2026 a checkout took 30 to 508 s, because one
+// connection of git's stalled. With these limits git ends such a fetch, and actions/checkout fetches again, up to three times.
+static const char* const changes_waited_workflows[] = { "9700x", "build", "drawn", "hosted-correctness", "hosts", "prepare-hosted-tools" };
+
+static bool changes_fetch_policy(Text workflow)
+{
+    const char* const text = workflow.data;
+    const char* const start = strstr(text, "\nenv:\n");
+    const char* const jobs = strstr(text, "\njobs:\n");
+    const char* const limit = strstr(text, "\n  GIT_HTTP_LOW_SPEED_LIMIT: '200000'\n  GIT_HTTP_LOW_SPEED_TIME: '10'\n");
+    // Both are there once: a job or step that sets one again would hide it.
+    return start != NULL && jobs != NULL && limit != NULL && start < limit && limit < jobs && changes_count(text, "GIT_HTTP_LOW_SPEED_") == 2;
+}
+
+static void changes_test_fetch_policy(ChangesTest* test, const char* root)
+{
+    for (uint32_t i = 0; i < sizeof(changes_waited_workflows) / sizeof(changes_waited_workflows[0]); i += 1)
+    {
+        char path[128];
+        snprintf(path, sizeof(path), ".github/workflows/%s.yml", changes_waited_workflows[i]);
+        Text workflow;
+        const bool readable = read_file(path_join(root, text_c(path)), &workflow);
+        changes_expect(test, readable && changes_fetch_policy(workflow), "a stalled fetch ends and is repeated", text_c(path));
+        bool found = false;
+        const Text changed = readable ? changes_mutant(workflow, "\nenv:\n", "  GIT_HTTP_LOW_SPEED_TIME: '10'\n", "", &found) : (Text){ 0 };
+        changes_expect(test, found && !changes_fetch_policy(changed), "the fetch policy rejects a workflow whose fetches can hang", text_c(path));
+    }
+}
+
 // Other hosts (.github/workflows/hosts.yml, #6270, #5672): Linux x86-64 AVX2 (v3) wavefront gates on any ubuntu-26.04
 // runner without drawing an AVX-512 machine. Three items (v3-1, v3-2 and v3-6) split wf_gates' fifteen gates between them,
 // linked with clang until Host 2 brings buster-ld to v3, and v3-1 also runs wf_host_isa_test's audit, guard pages and
@@ -5024,6 +5086,7 @@ static int changes_self_test(const char* root)
     {
         changes_test_hosts_policy(&test, hosts);
     }
+    changes_test_fetch_policy(&test, root);
     changes_test_split(&test);
     changes_test_measured(&test);
     if (readable && row_readable)
