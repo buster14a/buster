@@ -18622,8 +18622,21 @@ struct WfPpPlan
     uint32_t before; // the dependencies when that began
     bool calls; // the text calls a parameter: what the macros in it leave mustn't change that call's arguments
     bool spread; // the text gives its `...` to a call whose plan depends on how many arguments it has
+    bool full; // there was no room for all of it, or of one that it needs
     uint64_t macros[BUSTER_WF_PP_PLAN_MAX / 64u]; // the names in the text that are macros now
     uint32_t deps[BUSTER_WF_PP_PLAN_DEPS + 64u]; // the names that the plan depends on
+    uint8_t* kind; // its tokens, in WfPpPlanToks
+    uint8_t* len;
+    uint8_t* flags;
+    uint32_t* data;
+    uint32_t room; // for how many there is room
+};
+
+// The tokens of the plans that are being made. A plan that needs another one stands still until that one is made, whose tokens come behind its own. So the
+// frames of nested plans are small: the stack that buster-cc has ready at the start is as deep as it is for them.
+typedef struct WfPpPlanToks WfPpPlanToks;
+struct WfPpPlanToks
+{
     uint8_t kind[BUSTER_WF_PP_PLAN_MAX + 128u] __attribute__((aligned(64)));
     uint8_t len[BUSTER_WF_PP_PLAN_MAX + 128u] __attribute__((aligned(64)));
     uint8_t flags[BUSTER_WF_PP_PLAN_MAX + 128u] __attribute__((aligned(64)));
@@ -18646,9 +18659,10 @@ static inline __attribute__((always_inline)) void wf_pp_plan_copy(WfPpPlan* p, u
 {
     const WfEngine* const eng = p->eng;
     const uint32_t to = p->count;
-    if (BUSTER_UNLIKELY(to + n > BUSTER_WF_PP_PLAN_MAX))
+    if (BUSTER_UNLIKELY(to + n > p->room))
     {
         p->ok = false;
+        p->full = true;
     }
     else if (n != 0u)
     {
@@ -18676,7 +18690,8 @@ static inline __attribute__((always_inline)) void wf_pp_plan_token(WfPpPlan* p, 
     p->data[to] = data;
     p->apart = false;
     p->count = to + 1u;
-    p->ok &= to < BUSTER_WF_PP_PLAN_MAX;
+    p->ok &= to < p->room;
+    p->full |= to >= p->room;
 }
 
 // Tokens [first, count) replace a token with these flags.
@@ -19071,6 +19086,7 @@ static bool wf_pp_plan_ready(WfPpPlan* p, uint32_t mid)
         if (ok)
         {
             wf_pp_compile_tmpl_cold(eng, mid, mac, eng->pp_macro_gen, p, true);
+            p->full |= eng->macros[mid].cached_gen == 0u;
         }
     }
     p->line |= ok && (eng->macros[mid].flags & BUSTER_WF_MAC_HAS_LINE) != 0u;
@@ -19280,7 +19296,8 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
                 else if (((seen >> param) & 1u) != 0u)
                 {
                     const uint32_t n = (uint32_t)ends[param] - starts[param];
-                    p->ok &= p->count + n <= BUSTER_WF_PP_PLAN_MAX;
+                    p->full |= p->count + n > p->room;
+                    p->ok &= !p->full;
                     for (uint32_t i = 0u; i < n && p->ok; i += 1u)
                     {
                         const uint32_t k = starts[param] + i;
@@ -19761,11 +19778,17 @@ static __attribute__((noinline)) void wf_pp_plan_install(WfEngine* eng, uint32_t
     }
 }
 
-// Makes a macro's plan, or finds that it has none.
+// Makes a macro's plan, or finds that it has none. It is written into TOKS, or behind what `user` has written.
 BUSTER_WF_WARM_FE
-static __attribute__((noinline)) void wf_pp_plan_make(WfEngine* eng, uint32_t mid, WfMacro* mac, WfPpPlan* user)
+static __attribute__((noinline)) void wf_pp_plan_make_in(WfEngine* eng, uint32_t mid, WfMacro* mac, WfPpPlan* user, WfPpPlanToks* toks)
 {
     WfPpPlan p;
+    const uint32_t place = user != NULL ? (user->count + 63u) & ~63u : 0u;
+    p.kind = user != NULL ? user->kind + place : toks->kind;
+    p.len = user != NULL ? user->len + place : toks->len;
+    p.flags = user != NULL ? user->flags + place : toks->flags;
+    p.data = user != NULL ? user->data + place : toks->data;
+    p.room = user == NULL ? BUSTER_WF_PP_PLAN_MAX : place < user->room ? user->room - place : 0u;
     p.eng = eng;
     p.user = user;
     p.mistake = NULL;
@@ -19787,6 +19810,7 @@ static __attribute__((noinline)) void wf_pp_plan_make(WfEngine* eng, uint32_t mi
     p.again = false;
     p.calls = false;
     p.spread = false;
+    p.full = false;
     p.ok = eng->pp_tok_used + BUSTER_WF_PP_PLAN_MAX <= eng->pp_tok_cap || wf_grow_cold(eng, WF_TABLE_PP_TOK, eng->pp_tok_used + BUSTER_WF_PP_PLAN_MAX);
     uint32_t n = mac->tok_count;
     p.text = mac->tok_start;
@@ -19894,13 +19918,34 @@ static __attribute__((noinline)) void wf_pp_plan_make(WfEngine* eng, uint32_t mi
     else if (!eng->failed)
     {
         // Each use is expanded token by token, or by a plan for the number of its arguments (wf_pp_prepare_va_spec_cold). Both are right whatever becomes
-        // of the names in the text, so this depends on none.
-        mac->cached_gen = eng->pp_macro_gen;
-        mac->cached_mode = 3u;
+        // of the names in the text, so this depends on none. Behind another plan's tokens there may just have been no room: then it is tried again.
+        const bool again = p.full && user != NULL;
+        mac->cached_gen = again ? 0u : eng->pp_macro_gen;
+        mac->cached_mode = again ? 0u : 3u;
         mac->cached_need = p.spread ? BUSTER_WF_PP_PLAN_SPREAD : 0u;
         mac->cached_has_flt = 0u;
         mac->param_start = 0u;
         eng->macro_pdep[mid] = 0u;
+    }
+}
+
+// The same with tokens of its own for a plan that no other one waits for.
+BUSTER_WF_WARM_FE
+static __attribute__((noinline)) void wf_pp_plan_make_first(WfEngine* eng, uint32_t mid, WfMacro* mac)
+{
+    WfPpPlanToks toks;
+    wf_pp_plan_make_in(eng, mid, mac, NULL, &toks);
+}
+
+static void wf_pp_plan_make(WfEngine* eng, uint32_t mid, WfMacro* mac, WfPpPlan* user)
+{
+    if (user != NULL)
+    {
+        wf_pp_plan_make_in(eng, mid, mac, user, NULL);
+    }
+    else
+    {
+        wf_pp_plan_make_first(eng, mid, mac);
     }
 }
 
@@ -20025,6 +20070,10 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_here_cold(WfEngine* eng, ui
         if (user != NULL && !failed && eng->failed)
         {
             user->mistake = eng->fail_reason;
+        }
+        if (user != NULL)
+        {
+            user->full |= here.cached_gen == 0u;
         }
         eng->fail_reason = user != NULL || failed ? reason : eng->fail_reason;
         eng->failed = user != NULL || failed ? failed : eng->failed;
