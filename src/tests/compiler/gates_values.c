@@ -669,6 +669,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "redeclare", true },
     { "list_names", true },
     { "read_again", true },
+    { "hidden_scopes", true },
     { "request_align", false },
     { "returns_twice", true },
     { "return_bounds", false },

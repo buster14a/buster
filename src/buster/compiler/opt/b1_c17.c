@@ -570,6 +570,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             }
             else if (opt != NULL && tid < opt->ident_meta_cap)
             {
+                wf_opt_ensure_ident_meta(eng, tid);
                 ds.opt_ty = opt->ident_meta[tid].opt_ty;
             }
             has_explicit_ty = true;
@@ -1978,6 +1979,7 @@ static WfB1Val wf_b1d_eval_ident_fast(WfB1FnCtx* fc, uint32_t id)
             wf_check_half_float_fn(eng, id);
             const uint32_t f_wty = wf_val_type(bv);
             const uint32_t sym = wf_b1_get_or_add_ident_sym(mc, id, true, wf_b1_ir_ty_from_wfty(eng, f_wty));
+            wf_opt_ensure_ident_meta(eng, id);
             const uint32_t oty = (fc->opt != NULL && id < fc->opt->ident_meta_cap) ? fc->opt->ident_meta[id].opt_ty : 0u;
             out = wf_b1_v_make_fn_sym(sym, id, f_wty, oty);
         }
@@ -1987,6 +1989,7 @@ static WfB1Val wf_b1d_eval_ident_fast(WfB1FnCtx* fc, uint32_t id)
             const uint32_t g_wty = wf_val_type(bv);
             wf_check_half_float(eng, g_wty);
             const uint32_t sym = wf_b1_get_or_add_ident_sym(mc, id, false, WF_IR_TY_PTR);
+            wf_opt_ensure_ident_meta(eng, id);
             const uint32_t oty = (fc->opt != NULL && id < fc->opt->ident_meta_cap) ? fc->opt->ident_meta[id].opt_ty : 0u;
             out = wf_b1_v_make_addr(WF_B1_V_SYM, sym, 0, g_wty, oty, wf_b1_opt_mfl_fast(fc->opt, oty));
         }

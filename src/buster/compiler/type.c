@@ -364,7 +364,7 @@ static WfType wf_enum_complete_cold(WfEngine* eng, uint32_t number, uint32_t wor
     if (BUSTER_UNLIKELY(sid != 0u))
     {
         // The queued bodies stand before this one. One that is held back or read by the optimizer finds out by the clock.
-        if (eng->local_scope_depth == 0u && wf_in_no_scope(eng))
+        if (eng->local_scope_depth == 0u && eng->undo_count == 0u)
         {
             wf_flush_queued_fns(eng);
         }

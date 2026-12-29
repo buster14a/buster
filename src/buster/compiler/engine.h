@@ -262,6 +262,7 @@ __asm__(
 #define BUSTER_WF_MAX_LOCALS 512u
 #define BUSTER_WF_MAX_UNDO 2048u
 #define BUSTER_WF_MAX_TAG_UNDO 2048u
+#define BUSTER_WF_MAX_HIDDEN (2u * BUSTER_WF_MAX_UNDO)
 #define BUSTER_WF_MAX_CONTROL 512u
 #define BUSTER_WF_MAX_QFN 512u
 #define BUSTER_WF_MAX_QFN_PARAMS (2048u + BUSTER_WF_MAX_PARAMS)
@@ -1942,14 +1943,6 @@ struct WfListName
 };
 
 #define BUSTER_WF_MAX_LIST_NAMES 65536u
-
-// WfEngine's undo_hidden and undo_base from before wf_undo_suspend_scopes.
-typedef struct WfHiddenScopes WfHiddenScopes;
-struct WfHiddenScopes
-{
-    uint32_t hidden;
-    uint32_t base;
-};
 
 typedef struct WfObjSym WfObjSym;
 struct WfObjSym
@@ -3826,7 +3819,13 @@ struct WfEngine
     uint8_t* lazy_tok_k;
     uint32_t* lazy_tok_d;
     WfTile* lazy_tile;
-    WfBind* lazy_saved_locals;
+    // The undo logs' rows that wf_undo_suspend_scopes hides, with what their names mean there in `prev`. Text that is read without those
+    // scopes can declare names of its own, and need more text that is read so. So these are stacks, with BUSTER_WF_MAX_HIDDEN rows.
+    WfUndo* hidden_names;
+    uint32_t* hidden_at; // undo_at of each name
+    WfTagUndo* hidden_tags;
+    uint32_t hidden_name_count;
+    uint32_t hidden_tag_count;
     uint16_t* arr_ht;
     uint16_t* arr_ht_slots; // by an array's number: its place in arr_ht, and BUSTER_WF_ARRAY_NONE
     uint32_t lazy_proto_count;
@@ -3947,7 +3946,6 @@ struct WfEngine
     WfUndo undo[BUSTER_WF_MAX_UNDO];
     uint32_t undo_at[BUSTER_WF_MAX_UNDO]; // by an entry of undo: one more than the token that declared the name (wf_declare_local), 0 for none
     uint32_t undo_base;                   // the first entry whose token stands in eng->tile: an expanded body has a tile of its own
-    uint32_t undo_hidden;                 // the entries before this one are of scopes that wf_undo_suspend_scopes hides
     uint32_t ctrl_cont_lbl[BUSTER_WF_MAX_CONTROL];
     WfGotoLabel goto_labels[BUSTER_WF_MAX_GOTO_LABELS];
     WfLabelDataFixup label_data_fixups[BUSTER_WF_MAX_LABEL_DATA_FIXUPS];
@@ -4417,7 +4415,7 @@ static void wf_opt_record_typedef_struct_cold(WfEngine* eng, uint32_t tag_id, ui
 static void wf_opt_record_struct_fields_cold(
     WfEngine* eng, uint32_t sid, bool is_union, bool is_packed, uint32_t attr_align,
     uint32_t body_start, uint32_t body_end);
-static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end);
+static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end, uint32_t name_id, bool no_comma);
 static bool wf_opt_capture_fn_cold(
     WfEngine* eng, uint32_t decl_start, uint32_t name_id, uint32_t wf_ret_ty, uint32_t wf_fn_flags,
     const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
@@ -6461,12 +6459,6 @@ struct WfDeferredInline
     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
     uint32_t tags_known; // WfEngine's
 };
-
-// Whether only the file's names are bound: no function's, and no parameters in their list.
-static inline bool wf_in_no_scope(const WfEngine* eng)
-{
-    return eng->undo_count == eng->undo_hidden;
-}
 
 #if BUSTER_WF_OPT
 #define BUSTER_WF_B1_INVALID 255u // *b1_refused where the function has an error

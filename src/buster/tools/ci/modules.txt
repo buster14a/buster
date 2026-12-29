@@ -213,7 +213,7 @@ moves pp           src/buster/compiler/engine.h wf_hdr_* wf_ino_hash wf_vfs_* wf
                    WfHdrRecorder WfHdrReplayPool BUSTER_WF_HR_* WfCondItem WfCondGuard WfCondHeader WfBatchTok WfBatchDep \
                    WfBatchParsedMac WfBatchTmpl WfBaked*
 moves lex          src/buster/compiler/engine.h WfRawBytes
-moves lower        src/buster/compiler/engine.h wf_note_noreturn wf_in_no_scope wf_set_tag_struct_id wf_val_* BUSTER_WF_VAL_* wf_bind_local_* wf_bind_f* wf_bind_is_* wf_bind_sym_kind \
+moves lower        src/buster/compiler/engine.h wf_note_noreturn wf_set_tag_struct_id wf_val_* BUSTER_WF_VAL_* wf_bind_local_* wf_bind_f* wf_bind_is_* wf_bind_sym_kind \
                    wf_bind_enum_* wf_bind_retyped BUSTER_WF_FUNC_* wf_ctrl_* BUSTER_WF_CTRL_* WfStmtExprScope WfOffsetofIndex \
                    BUSTER_WF_OFFSETOF_INDEXES BUSTER_WF_GOTO_LABEL_PLACED WfSwitchCase BUSTER_WF_ATTR_VIS_DEFAULT WfInitNote \
                    WfInitNotes BUSTER_WF_INIT_NOTE_BLOCK WfConstLit WfConstObject WfConstLeaf WfConstLocal* WfConstTables BUSTER_WF_MAX_CONST_* \
@@ -346,7 +346,7 @@ owner lower        WfEngine.constants WfEngine.const_lit_count WfEngine.const_ob
                    WfConstTables.* WfConstLit.* WfConstObject.* WfConstLeaf.* WfConstLocal.*
 owner lower        WfEngine.stream_init* WfEngine.ginit* WfEngine.init_rep* WfEngine.init_note* WfEngine.init_whole_* WfEngine.init_self_* \
                    WfEngine.inl_* WfEngine.always_inline* WfEngine.lazy_proto* WfEngine.lazy_tok_* WfEngine.lazy_tile_used \
-                   WfEngine.lazy_saved_locals
+                   WfEngine.hidden_names WfEngine.hidden_at WfEngine.hidden_tags WfEngine.hidden_name_count WfEngine.hidden_tag_count
 
 # The optimizer's state: the options belong to `opt_state` itself, which the command line sets and everybody reads.
 owner capture      WfOptCtx.* WfOptUnitStore.* WfOptFnDesc.*

@@ -68,6 +68,7 @@ struct WfOptCfg
     bool capture_stats;
     bool force_capture;
     bool capture_only;
+    bool eager_decls; // --opt-eager-decls: disable lazy file-scope declaration deferral (parity testing)
     uint32_t bisect_lo;
     uint32_t bisect_hi;
     uint64_t isa_on;
@@ -236,6 +237,19 @@ struct WfOptIdentMeta
     uint32_t attr_idx;
     uint32_t attr_flags;
     uint32_t latest_name_log; // 1 + the last entry of WfOptUnitStore.name_log for it, or 0
+};
+
+#define BUSTER_WF_OPT_DECL_IN_TILE UINT32_C(0x80000000)
+#define BUSTER_WF_OPT_MAX_PENDING_DECLS 131072u
+
+// Deferred file-scope declaration for the optimizer (#6546): parsed only if its name is used.
+typedef struct WfOptPendingDecl WfOptPendingDecl;
+struct WfOptPendingDecl
+{
+    uint32_t tok_off; // bit 31 (BUSTER_WF_OPT_DECL_IN_TILE): offset in main_tile->kind_buf0/data_buf0; else store.tok_kind/data
+    uint32_t tok_len;
+    uint32_t prev; // 1-based earlier pending decl for the same ident_id, or 0
+    uint32_t ident_id;
 };
 
 // ---------------------------------------------------------------------------
@@ -448,6 +462,14 @@ struct WfOptCtx
     WfOptIdentMeta* ident_meta;
     uint32_t ident_meta_cap;
 
+    // Lazy file-scope declaration index (#6546): 1-based newest pending decl per ident_id, or 0.
+    // Only active on single-tile units (zero-copy in main_tile); pending_decl_active gates all lookups.
+    uint32_t* pending_decl_head;
+    WfOptPendingDecl* pending_decls;
+    uint32_t pending_decl_count;
+    uint32_t pending_decl_active;
+    uint32_t pending_decl_cap;
+
     WfOptStructMeta* struct_meta;
     uint32_t* struct_from; // of a struct that a stored function may know without its body: the first function behind the body. Else 0
     uint32_t struct_meta_cap;
@@ -478,6 +500,7 @@ struct WfOptCtx
     uint32_t next_tbaa_record;
     uint8_t cur_fp_contract;
     uint8_t cur_fenv_access;
+    bool materializing_decl;
     bool initialized;
     bool capture_active;
     bool unit_finished;
