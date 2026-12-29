@@ -17696,7 +17696,7 @@ static uint32_t wf_unescape_wide_cold(WfEngine* eng, const uint8_t* sp, uint32_t
                     v = (v << 4) | (uint32_t)(wf_hex_lut[sp[i]] - 1u);
                     i += 1u;
                 }
-                const char* const refused = wf_ucn_error(v, i == end);
+                const char* const refused = wf_ucn_error(v, i == end, false);
                 err = refused != NULL ? refused : err;
             }
             else if (e == 'x')

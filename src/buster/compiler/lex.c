@@ -6085,7 +6085,7 @@ static uint32_t wf_char_utf8_decode(const uint8_t* src, uint64_t p, uint64_t len
 
 // Why a \u or \U escape of a character constant or a string literal is refused (C17 6.4.3p2, C23 6.4.3p2), or NULL.
 // It names code point cp; whole is whether it has its 4 or 8 digits; allow_basic permits U+0000..U+009F in C23 literals.
-static const char* wf_ucn_error_ex(uint32_t cp, bool whole, bool allow_basic)
+static const char* wf_ucn_error(uint32_t cp, bool whole, bool allow_basic)
 {
     const char* err = NULL;
     if (!whole)
@@ -6101,11 +6101,6 @@ static const char* wf_ucn_error_ex(uint32_t cp, bool whole, bool allow_basic)
         err = "a character below U+00A0 other than $, @ and ` cannot be specified by a universal character name";
     }
     return err;
-}
-
-static const char* wf_ucn_error(uint32_t cp, bool whole)
-{
-    return wf_ucn_error_ex(cp, whole, false);
 }
 
 #define BUSTER_WF_NO_HEX_DIGITS "\\x used with no following hex digits"
@@ -6179,7 +6174,7 @@ static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_
                     got += 1u;
                 }
                 const bool ucn_basic = !BUSTER_WF_CXX && wf_c_std_effective(eng->pp_c_std) >= WF_C_STD_23;
-                const char* const refused = wf_ucn_error_ex(cp, got == need, ucn_basic);
+                const char* const refused = wf_ucn_error(cp, got == need, ucn_basic);
                 if (refused != NULL)
                 {
                     err = refused;
