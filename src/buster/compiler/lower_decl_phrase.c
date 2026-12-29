@@ -346,6 +346,9 @@ static const WfPhraseMemo wf_fs_refused = {
     .around_mask = UINT32_MAX,
 };
 
+// A tile with this many tokens has definitions enough for their phrases to be learned.
+#define BUSTER_WF_LEARNS_DEFINITIONS 8192u
+
 // Reads the kinds in key, a declaration's tokens up to its first `(`, `[` or `;` without the attribute lists among them,
 // and remembers in e what they say of the declared name. That depends on nothing but the key and what is bound to the
 // first name from there on, which is the type's, or the declared name itself behind keywords and then new.
@@ -424,13 +427,13 @@ static const WfPhraseMemo* wf_fs_learn_phrase(uint64_t key, WfBind first_bind, u
 
 // What the declaration whose tokens up to its first `(` or its `;` are key's says of its name. first_bind and first_ex
 // are what is bound to the first name from the declaration's start on.
-static inline __attribute__((always_inline)) const WfPhraseMemo* wf_fs_phrase(WfEngine* eng, uint64_t key, WfBind first_bind, uint16_t first_ex)
+static inline __attribute__((always_inline)) const WfPhraseMemo* wf_fs_phrase(WfEngine* eng, uint64_t key, WfBind first_bind, uint16_t first_ex, bool learns)
 {
     WfPhraseMemo* const slot = &eng->phrase_memos[_mm_crc32_u64(first_bind, key) & (BUSTER_WF_PHRASE_MEMOS - 1u)];
     const WfPhraseMemo* f = slot;
     if (BUSTER_UNLIKELY(f->kinds != key || f->first_bind != first_bind || f->first_ex != first_ex))
     {
-        f = wf_fs_learn_phrase(key, first_bind, first_ex, slot);
+        f = learns ? wf_fs_learn_phrase(key, first_bind, first_ex, slot) : &wf_fs_refused;
     }
     return f;
 }
@@ -816,7 +819,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
     }
     if (ok && (effect & ~(uint32_t)(WF_AMEMO_VIS | WF_AMEMO_INLINE | WF_AMEMO_NORETURN)) == 0u)
     {
-        const WfPhraseMemo* const f = wf_fs_phrase(eng, key, first_bind, first_ex);
+        const WfPhraseMemo* const f = wf_fs_phrase(eng, key, first_bind, first_ex, true);
         // No list may stand behind the name.
         const uint32_t name = q + f->name_at;
         const uint32_t id = kinds[name] == WF_TOK_IDENT ? datas[name] : 0u;
@@ -1028,27 +1031,15 @@ static uint32_t wf_fs_define(WfEngine* eng, const WfPhraseMemo* f, uint32_t id, 
                 }
             }
             const WfBind prev = eng->binds[id];
-            const uint32_t sig = wf_bind_fn_sig(prev);
             const uint64_t linkage = (known ? prev & BUSTER_WF_FUNC_LINKAGE_MASK : 0u) | (is_static != 0u ? BUSTER_WF_FUNC_STATIC_BIT : BUSTER_WF_FUNC_EXTDEF_BIT);
             wf_set_fn_proto_idx(eng, id, 0u);
             if (BUSTER_UNLIKELY(again == WF_FN_KEPT))
             {
                 wf_set_bind_inline(eng, id, prev | linkage);
             }
-            else if (BUSTER_UNLIKELY(list.has_special || list.record_sig))
+            else
             {
-                if (BUSTER_UNLIKELY(!wf_bind_func_few_cold(eng, id, f->ty, list.dst_ptys, list.dst_pids, n, list.p64_mask, linkage)))
-                {
-                    wf_bind_func_sig_cold(eng, id, f->ty, list.dst_ptys, list.dst_pids, n, false, linkage);
-                }
-            }
-            else if (n == 0u && !(known && sig != 0u))
-            {
-                wf_set_bind_inline(eng, id, wf_bind_func(f->ty, 0u, false, 0u) | linkage);
-            }
-            else if (BUSTER_UNLIKELY(!wf_bind_func_plain_fast_cold(eng, id, f->ty, list.dst_ptys, list.dst_pids, n, list.p64_mask, linkage)))
-            {
-                wf_bind_func_plain_slow_cold(eng, id, f->ty, list.dst_ptys, list.dst_pids, n, list.p64_mask, linkage);
+                wf_bind_fn_proto_params_cold(eng, id, f->ty, &list, linkage);
             }
             if (BUSTER_UNLIKELY((n == 0u) & !known) && wf_bind_fn_sig(eng->binds[id]) != 0u)
             {
@@ -1240,7 +1231,7 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
             {
                 const uint64_t key = (uint64_t)_mm_cvtsi128_si64(k);
                 const uint32_t first = datas[b + (uint32_t)_tzcnt_u32(names)];
-                const WfPhraseMemo* const f = wf_fs_phrase(eng, _bzhi_u64(key, 8u * open + 8u), eng->binds[first], eng->ident_ty_extra[first]);
+                const WfPhraseMemo* const f = wf_fs_phrase(eng, _bzhi_u64(key, 8u * open + 8u), eng->binds[first], eng->ident_ty_extra[first], true);
                 const uint32_t at = b + open;
                 uint32_t around;
                 memcpy(&around, kinds + at, sizeof(around));
@@ -1276,7 +1267,9 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
             const uint32_t open = (uint32_t)_tzcnt_u32(lp);
             const uint32_t named = datas[p + (uint32_t)_tzcnt_u32(names)];
             const uint32_t first = wf_bind_sym_kind(eng->binds[named]) == WF_SYM_FUNC ? 0u : named;
-            const WfPhraseMemo* const f = wf_fs_phrase(eng, _bzhi_u64((uint64_t)_mm_cvtsi128_si64(k), 8u * open + 8u), eng->binds[first], eng->ident_ty_extra[first]);
+            // The few definitions of a small file aren't worth the code that learns a phrase: they use those of the prototypes before them.
+            const WfPhraseMemo* const f = wf_fs_phrase(eng, _bzhi_u64((uint64_t)_mm_cvtsi128_si64(k), 8u * open + 8u), eng->binds[first], eng->ident_ty_extra[first],
+                                                       count >= BUSTER_WF_LEARNS_DEFINITIONS);
             uint32_t around;
             memcpy(&around, kinds + p + open, sizeof(around));
             // What `inline` makes of a definition depends on the declarations before it: it may have no external definition, or wait for a use.

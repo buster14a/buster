@@ -36760,13 +36760,14 @@ static void wf_param_state_restore(WfEngine* eng, WfParamParseState saved)
     eng->list_declares = saved.list_declares;
 }
 
-// Binds name_id as a function of ret_type with the parameters wf_parse_fn_params_cold read into pr.
+// Binds name_id as a function of ret_type with the parameters wf_parse_fn_params_cold read into pr. It keeps the linkage that it has and gets
+// that of linkage.
 BUSTER_WF_COLD
-static void wf_bind_fn_proto_params_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_type, const WfFnParamRes* pr)
+static void wf_bind_fn_proto_params_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_type, const WfFnParamRes* pr, uint64_t linkage)
 {
     const WfBind cur_b = eng->binds[name_id];
     const bool cur_is_fn = (wf_bind_sym_kind(cur_b) == WF_SYM_FUNC);
-    const uint64_t kept_linkage = cur_is_fn ? (cur_b & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u;
+    const uint64_t kept_linkage = (cur_is_fn ? (cur_b & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u) | linkage;
     if (BUSTER_UNLIKELY(pr->has_special || pr->record_sig || pr->is_variadic))
     {
         if (BUSTER_UNLIKELY(pr->is_variadic ||
@@ -36797,7 +36798,8 @@ static inline __attribute__((always_inline)) bool wf_materialize_plain_proto_col
 {
     WfItems items;
     items.next = 0u;
-    const uint32_t len = lp->tok_len;
+    uint32_t len = lp->tok_len;
+    bool variadic = false;
     bool plain = len != 0u && len < 32u && (eng->undo_count == 0u || !eng->fn_has_typedefs) && eng->tag_undo_count == 0u;
 #if BUSTER_WF_OPT
     plain = plain && eng->opt == NULL; // it notes the names that a list has
@@ -36808,6 +36810,11 @@ static inline __attribute__((always_inline)) bool wf_materialize_plain_proto_col
         const uint32_t off = lp->tok_off & BUSTER_WF_LAZY_OFF_MASK;
         const uint8_t* const kinds = in_tile ? eng->main_tile->kind_buf0 : eng->lazy_tok_k;
         const uint32_t* const datas = in_tile ? eng->main_tile->base_data : eng->lazy_tok_d;
+        // `, ...` at the end, as `printf` has: the list ends in front of it.
+        uint32_t last = 0u;
+        memcpy(&last, kinds + off + (len >= 4u ? len - 4u : 0u), sizeof(last));
+        variadic = len > 4u && last == (WF_TOK_COMMA | (uint32_t)WF_TOK_DOT << 8 | (uint32_t)WF_TOK_DOT << 16 | (uint32_t)WF_TOK_DOT << 24);
+        len -= variadic ? 4u : 0u;
         wf_items_read(eng, kinds + off, datas + off, len, true, WF_TOK_COMMA, BUSTER_WF_NO_STOP, &items);
         plain = items.next == len + 1u;
     }
@@ -36823,9 +36830,11 @@ static inline __attribute__((always_inline)) bool wf_materialize_plain_proto_col
             .record_sig = special,
         };
         wf_params_take(eng, &items, &list);
-        list.has_special = list.has_special || list.nparams > 6u;
+        list.is_variadic = variadic;
+        list.has_special = list.has_special || variadic || list.nparams > 6u;
+        list.record_sig = list.record_sig || variadic;
         wf_set_fn_proto_idx(eng, name_id, 0u);
-        wf_bind_fn_proto_params_cold(eng, name_id, lp->ret_type, &list);
+        wf_bind_fn_proto_params_cold(eng, name_id, lp->ret_type, &list, 0u);
     }
     return plain;
 }
@@ -36894,7 +36903,7 @@ static void wf_materialize_any_proto_cold(WfEngine* eng, uint32_t name_id, uint3
 
         wf_show_scopes(eng, hidden);
 
-        wf_bind_fn_proto_params_cold(eng, name_id, lp->ret_type, &pr);
+        wf_bind_fn_proto_params_cold(eng, name_id, lp->ret_type, &pr, 0u);
         eng->late_proto = prev_proto;
     }
 }
@@ -36960,7 +36969,7 @@ static WfBind wf_bind_block_proto_cold(WfEngine* eng, uint32_t name_id, uint32_t
         if (!eng->failed)
         {
             const WfBind prev = wf_bind_block_begin_cold(eng, name_id);
-            wf_bind_fn_proto_params_cold(eng, name_id, ret_type, &pr);
+            wf_bind_fn_proto_params_cold(eng, name_id, ret_type, &pr, 0u);
             result = wf_bind_block_end_cold(eng, name_id, prev);
         }
     }
