@@ -6005,6 +6005,81 @@ static uint32_t wf_open_nested_cold(
     return body;
 }
 
+// Puts the members from P on into FR's record as long as each is a plain one, as nearly all are: a typedef, a keyword or a structure's tag, `*`s, a
+// name and `;`. Returns where the first other one starts, or the body's `}`. For a record that isn't packed: a plain member then goes where its type's
+// alignment says.
+BUSTER_WF_WARM
+static uint32_t wf_plain_members_warm(WfEngine* eng, WfStructFrame* fr, uint32_t p, uint32_t limit)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    bool plain = true;
+    while (plain)
+    {
+        const bool constant = kinds[p] == WF_TOK_KW_CONST;
+        uint32_t q = p + (constant ? 1u : 0u);
+        const uint8_t k = kinds[q];
+        WfType t = wf_type_make(0u, BUSTER_WF_TYPE_ROW);
+        if (k == WF_TOK_IDENT)
+        {
+            const WfBind b = eng->binds[datas[q]];
+            const uint32_t word = wf_val_type(b);
+            if (wf_bind_sym_kind(b) == WF_SYM_TYPEDEF && (word & BUSTER_WF_TY_ARRAY) == 0u && !wf_bind_typedef_is_aligned(b) && !wf_ty_is_i128(word) &&
+                !wf_ty_is_ldouble(word) && !wf_ty_is_fnptr(word) && !wf_ty_is_fn_type(word) && !wf_ty_is_half_float(word) && !wf_ty_is_half_float_pointee_ptr(word))
+            {
+                t = wf_type_make(word, wf_ident_code(eng, datas[q]));
+            }
+            q += 1u;
+        }
+        else if (k == WF_TOK_KW_STRUCT && kinds[q + 1u] == WF_TOK_IDENT)
+        {
+            const uint32_t sid = eng->tag_struct_id[datas[q + 1u]];
+            if (sid != 0u && sid <= eng->struct_count)
+            {
+                t = wf_type_make(BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT), 0u);
+            }
+            q += 2u;
+        }
+        else if (k == WF_TOK_KW_UNSIGNED)
+        {
+            // Behind it one of the keywords from `char` on, or it is an int.
+            const uint32_t size = (uint32_t)(kinds[q + 1u] - WF_TOK_KW_CHAR);
+            const bool sized = size < BUSTER_WF_LAST_PLAIN_KW;
+            t = wf_type_make((sized ? size : 2u) | BUSTER_WF_TY_UNSIGNED, 0u);
+            q += sized ? 2u : 1u;
+        }
+        else if ((uint32_t)(k - WF_TOK_KW_VOID) < 36u)
+        {
+            // `long int` and `long long` have a keyword more, which is no name.
+            const uint32_t word = wf_decl_kw_ty[k - WF_TOK_KW_VOID];
+            t = word != 0u ? wf_type_make(word - 1u, 0u) : t;
+            q += 1u;
+        }
+        plain = (t.code & BUSTER_WF_TYPE_ROW) == 0u;
+        if (plain)
+        {
+            t.code |= constant ? BUSTER_WF_TYPE_CONST : 0u;
+            const WfTypeCode base = t.code;
+            while (kinds[q] == WF_TOK_STAR)
+            {
+                t = wf_type_pointer_to(eng, t);
+                q += 1u;
+            }
+            plain = kinds[q] == WF_TOK_IDENT && kinds[q + 1u] == WF_TOK_SEMI && q + 1u < limit && (t.code & BUSTER_WF_TYPE_ROW) == 0u;
+            if (plain)
+            {
+                eng->last_type_code = base;
+                wf_check_object_type(eng, t.word, "a member of incomplete type");
+                wf_check_half_float(eng, t.word);
+                const uint32_t offset = wf_place_member(eng, fr, wf_type_align(eng, t.word), wf_type_byte_size_fast(eng, t.word));
+                wf_member_insert(eng, fr->sid, datas[q], offset, t.word, t.code);
+                p = q + 2u;
+            }
+        }
+    }
+    return p;
+}
+
 BUSTER_WF_COLD
 static void wf_parse_struct_body_cold(
     WfEngine* eng, uint32_t sid, uint32_t* pos_io, uint32_t limit,
@@ -6039,6 +6114,14 @@ static void wf_parse_struct_body_cold(
     while (sp > 0u && p < limit)
     {
         WfStructFrame* const fr = &stk[sp - 1u];
+        if (BUSTER_LIKELY(!fr->packs))
+        {
+            p = wf_plain_members_warm(eng, fr, p, limit);
+            if (p >= limit)
+            {
+                break;
+            }
+        }
         uint32_t lead_align = 0u;
         bool lead_packed = false;
         eng->decl_is_packed = false;
