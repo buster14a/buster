@@ -31843,12 +31843,13 @@ static WfBind wf_stmt_local_struct_alloc_cold(WfEngine* eng, uint32_t ty, uint32
         eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
     }
     (void)wf_frame_sub(eng, total_sz < 8u ? 8u : total_sz);
-    // wf_type_byte_size above has completed the struct, so its alignment is known.
-    wf_local_align_slot(eng, eng->structs[(ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].align);
-    if (BUSTER_UNLIKELY((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT &&
-                        ((eng->structs[(ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].complete & 1u) == 0u ||
-                         wf_struct_is_late(eng, (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT)) &&
-                        !wf_ty_is_vector(eng, ty) && wf_checks_on(eng)))
+    // wf_type_byte_size above has completed the struct, so its alignment is known. A scalar with braces around its value comes here too: its
+    // word has other bits where a struct's number stands, and number 0 is none.
+    const bool is_record = (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
+    const uint32_t sid = is_record ? (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT : 0u;
+    wf_local_align_slot(eng, eng->structs[sid].align);
+    if (BUSTER_UNLIKELY(is_record && ((eng->structs[sid].complete & 1u) == 0u || wf_struct_is_late(eng, sid)) && !wf_ty_is_vector(eng, ty) &&
+                        wf_checks_on(eng)))
     {
         // C17 6.7p7: an object defined in a block has a complete type (#5564).
         wf_fail_cold(eng, "a variable has an incomplete struct or union type");
