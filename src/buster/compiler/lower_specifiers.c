@@ -407,17 +407,10 @@ static uint64_t wf_spec_rare_cold(WfEngine* eng, uint32_t words, uint32_t twice,
 // The reader
 // ---------------------------------------------------------------------------
 
-// Where the tag is that an `enum` in front of p names. Both compilers ignore the attributes of `enum __attribute__((x)) E e;`, so
-// they are passed. In front of a body they count, and p stays at them, which refuses it.
+// Where the tag or the body of the `enum` in front of p is, behind its attributes, which wf_parse_enum_body_cold reads.
 static inline uint32_t wf_enum_tag(const uint8_t* kinds, uint32_t p, uint32_t limit)
 {
-    uint32_t result = p;
-    if (BUSTER_UNLIKELY(p + 1u < limit && kinds[p] == WF_TOK_KW_ATTRIBUTE))
-    {
-        const uint32_t tag = wf_group_end(kinds, p + 1u, limit);
-        result = tag + 1u < limit && kinds[tag] == WF_TOK_IDENT && kinds[tag + 1u] != WF_TOK_LBRACE ? tag : p;
-    }
-    return result;
+    return BUSTER_UNLIKELY(p + 1u < limit && kinds[p] == WF_TOK_KW_ATTRIBUTE) ? wf_group_end(kinds, p + 1u, limit) : p;
 }
 
 // `_Float16` and `__bf16` are not supported here (#6028), but clang's <emmintrin.h> names vectors of them (`typedef _Float16
@@ -437,9 +430,9 @@ static void wf_bind_half_float_cold(WfEngine* eng, uint32_t id)
     }
 }
 
-// wf_read_specs' lists that are more than one token. The type goes to *out_type, packed.
+// wf_read_specs' lists that are more than one token.
 BUSTER_WF_COLD_OZ
-static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint64_t* out_type, WfSpecPlace place)
+static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfSpecPlace place, WfWalk walk, WfType* out)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
@@ -498,7 +491,7 @@ static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
         }
         else if (k == WF_TOK_KW_TYPEOF)
         {
-            type = wf_parse_typeof_cold(eng, &p, limit);
+            type = wf_parse_typeof_cold(eng, &p, limit, walk);
             word = WF_SPEC_NAMED;
             written = true;
         }
@@ -517,7 +510,7 @@ static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
                 {
                     word |= WF_SPEC_NAMED;
                     written = true;
-                    if (!wf_parse_atomic_type_spec_cold(eng, &p, limit, &type) && wf_checks_on(eng))
+                    if (!wf_parse_atomic_type_spec_cold(eng, &p, limit, walk, &type) && wf_checks_on(eng))
                     {
                         wf_fail_cold(eng, "_Atomic() with something else than a type name"); // 6.7.2.4p4
                     }
@@ -576,21 +569,21 @@ static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
         type = wf_type_int(WF_RANK_INT, false);
         words = 0u;
     }
-    *out_type = wf_type_pack(type);
+    *out = type;
     *pos_io = p;
     return words;
 }
 
-// Reads the specifiers from *pos_io on, and with stars the pointers and qualifiers behind them, up to limit. Returns their
-// words: 0 if there are none, in which case it may still have passed an `__extension__`, and WF_SPEC_EXTENSION if there are only
-// attributes. The type goes to *out_type and eng->last_type_code. A typedef's name is a type only where none stands in front of
-// it: any other is what the declaration declares (C17 6.7.8p3), as in `typedef int s; struct A { int s; };`.
+// Reads the specifiers from *pos_io up to limit, as walk says, with their type in *out. Returns their words: 0 if there are none, in
+// which case it may still have passed an `__extension__`, and WF_SPEC_EXTENSION if there are only attributes. A typedef's name is a
+// type only where none stands in front of it: any other is what the declaration declares (C17 6.7.8p3), as in
+// `typedef int s; struct A { int s; };`.
 BUSTER_WF_COLD_OZ
-static uint32_t wf_read_specs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_type, WfSpecPlace place, bool stars)
+static uint32_t wf_read_specs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfSpecPlace place, WfWalk walk, WfType* out)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
-    uint32_t p = *pos_io;
+    const uint32_t p = *pos_io;
     const uint8_t k = kinds[p];
     // Most lists are one token, a keyword or a name, and the next one shows it.
     const uint32_t plain = wf_spec_plain(k);
@@ -605,33 +598,13 @@ static uint32_t wf_read_specs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
     }
     if (words != 0u && p + 1u < limit && wf_spec_ends(kinds[p + 1u]))
     {
-        p += 1u;
+        *pos_io = p + 1u;
+        *out = type;
     }
     else
     {
-        uint64_t packed;
-        words = wf_read_spec_list_cold(eng, &p, limit, &packed, place);
-        type = wf_type_unpack(packed);
+        words = wf_read_spec_list_cold(eng, pos_io, limit, place, walk, out);
     }
-    if (words != 0u)
-    {
-        while (stars && p < limit &&
-               (kinds[p] == WF_TOK_STAR || (wf_role_lut[kinds[p]] & BUSTER_WF_ROLE_QUAL) != 0u || kinds[p] == WF_TOK_KW_ATTRIBUTE || wf_tok_is_atomic_kw(kinds[p], datas[p])))
-        {
-            if (kinds[p] == WF_TOK_KW_ATTRIBUTE)
-            {
-                wf_skip_attr_cold(eng, &p, limit, NULL);
-            }
-            else
-            {
-                type = wf_type_read(eng, type, kinds[p]);
-                p += 1u;
-            }
-        }
-        eng->last_type_code = type.code;
-    }
-    *out_type = type.word;
-    *pos_io = p;
     return words;
 }
 
@@ -669,7 +642,7 @@ static void wf_spec_check_declarator_cold(WfEngine* eng, uint32_t words, uint32_
     {
         fail = (words & WF_SPEC_REGISTER) != 0u && next != WF_TOK_KW_ASM ? "a storage class or function specifier where C allows none" : fail;
     }
-    else if (function && next != WF_TOK_LBRACE && (words & (WF_SPEC_STATIC | WF_SPEC_AUTO | WF_SPEC_REGISTER)) != 0u)
+    else if (function && next != WF_TOK_LBRACE && (words & (WF_SPEC_AUTO | WF_SPEC_REGISTER)) != 0u)
     {
         fail = "a function that a block declares has a storage class other than extern";
     }

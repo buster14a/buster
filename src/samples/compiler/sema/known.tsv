@@ -6,44 +6,6 @@
 // slice owns. A fix removes its lines: wf_sema fails on a listed cell that is right, or wrong in another way. A new wrong
 // cell needs a fix, or an issue and a line here. `wf_sema --list` prints the lines that are missing.
 //
-// T2
-#5564	T2	decl	int ((@))	accepted	cast	compound-literal	va-arg
-#5564	T2	decl	int *(@)	accepted	cast	compound-literal	va-arg
-#5564	T2	decl	int @[3]	accepted	cast
-#5564	T2	decl	int @[2][3]	accepted	cast
-#5564	T2	decl	int *@[3]	accepted	cast
-#5564	T2	decl	const int @[3]	accepted	cast
-#5564	T2	decl	int (*(@))[3]	accepted	cast	compound-literal	va-arg
-#5564	T2	decl	int (*@[2])[3]	accepted	cast
-#5564	T2	decl	int @(void)	accepted	for	compound-literal
-#5564	T2	decl	int @()	accepted	for	compound-literal
-#5564	T2	decl	int @(int, char *)	accepted	for	compound-literal
-#5564	T2	decl	int (@)(int)	accepted	block-static	for	sizeof	alignof	typeof	association
-#5564	T2	decl	int (*@[3])(void)	accepted	cast
-#5564	T2	decl	int (*(*@[2])(int))(char)	accepted	cast
-#5564	T2	decl	int (*@(int))(char)	accepted	block-static	for	compound-literal
-#5564	T2	decl	int (*@(void))[3]	accepted	block-static	for	compound-literal
-#5564	T2	decl	void (*@(int, void (*)(int)))(int)	accepted	block-static	for	compound-literal
-#5564	T2	decl	F @	accepted	member	second-member	for	compound-literal
-#5564	T2	decl	F *@[2]	accepted	cast
-#5564	T2	decl	A @	accepted	returned	cast
-#5564	T2	decl	A @[2]	accepted	cast
-#5564	T2	decl	const A @	accepted	returned	cast
-#5564	T2	decl	_Atomic int @	accepted	va-arg
-#5564	T2	decl	int *_Atomic @	accepted	va-arg
-#5564	T2	decl	int @[1][1][1][1][1][1][1][2]	accepted	cast
-#5564	T2	decl	int @[1][1][1][1][1][1][1][1][2]	accepted	cast
-#5564	T2	decl	int @[1][1][1][1][1][1][1][1][1][1][1][2]	accepted	cast
-#5564	T2	decl	int *(*(*(*(*(*@[2])(void))[2])(void))[2])(void)	accepted	cast
-#6223	T2	evaluates	__auto_type q = (int (*)[f()])p; v = sizeof(*q);	3 6 12	calls
-#6223	T2	evaluates	v = (int (*(*)(void))[f()])0 == 0;	0 0 1	calls
-#6223	T2	evaluates	void h(int k, ...) { __builtin_va_list ap; __builtin_va_start(ap, k); v = sizeof(*__builtin_va_arg(ap, int (*)[f()])); __builtin_va_end(ap); }	refused	calls
-#6227	T2	evaluates	__typeof__(a[g()]) b; v = sizeof(b);	refused	calls
-#6227	T2	evaluates	__typeof__(p + g()) q = p; v = sizeof(*q);	refused	calls
-#6227	T2	evaluates	__typeof__(a[g()]) *q = p; v = sizeof(*q);	refused	calls
-#6227	T2	evaluates	v = sizeof(__typeof__(a[g()]));	refused	calls
-#6227	T2	evaluates	v = sizeof(__typeof__(a[g()]) *);	refused	calls
-#6227	T2	evaluates	__typeof__(*(int (*)[f() + sizeof(enum { K = 2 })])p) b; v = sizeof(b) + K;	refused	calls
 //
 // T4
 #5564	T4	varies	typedef int T[n]; typedef int T[n];	accepted	body
