@@ -2198,6 +2198,192 @@ static bool wf_test_jump_work(void)
     }
     return ok;
 }
+
+static uint32_t wf_test_find_ident_by_name(const WfEngine* e, const char* name)
+{
+    uint32_t found = 0u;
+    const size_t nlen = strlen(name);
+    for (uint32_t id = 1u; id <= e->ident_count; id += 1u)
+    {
+        if (e->ident_str_len[id] == nlen && memcmp(wf_ident_ptr(e, id), name, nlen) == 0)
+        {
+            found = id;
+            break;
+        }
+    }
+    return found;
+}
+
+// #6584: incremental redeclaration cursor across deferred inlines — linear work, C17 6.2.7p4 visibility (#6154),
+// nested always_inline, nonmonotone emission, and final binding restoration on both success and failure exits.
+static bool wf_test_redeclared_work(void)
+{
+    bool ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+    const bool made = ok;
+    for (uint32_t tc = 0u; tc < 5u && ok; tc += 1u)
+    {
+        WfCensus census;
+        memset(&census, 0, sizeof(census));
+        if (tc != 0u)
+        {
+            wf_engine_reset_warm(&eng);
+        }
+        char* const dst = (char*)eng.src_arena;
+        const uint64_t cap = BUSTER_WF_VFS_ARENA_BASE - 8192u;
+        uint64_t pos = 0u;
+        bool want_compile = true;
+        uint64_t max_updates = UINT64_MAX;
+        if (tc == 0u)
+        {
+            // 512 deferred inlines before 512 array completions: all share one declaration view -> 2*N updates, not 2*N^2.
+            const uint32_t n = 512u;
+            for (uint32_t i = 0u; i < n && ok; i += 1u)
+            {
+                ok = wf_test_medium_emit(dst, cap, &pos, "extern int a%u[];\n", i);
+            }
+            for (uint32_t i = 0u; i < n && ok; i += 1u)
+            {
+                ok = wf_test_medium_emit(dst, cap, &pos, "static inline int f%u(void) { return %u; }\n", i, i);
+            }
+            for (uint32_t i = 0u; i < n && ok; i += 1u)
+            {
+                ok = wf_test_medium_emit(dst, cap, &pos, "int a%u[1];\n", i);
+            }
+            ok = ok && wf_test_medium_emit(dst, cap, &pos, "int (*const table[])(void) = {\n");
+            for (uint32_t i = 0u; i < n && ok; i += 1u)
+            {
+                ok = wf_test_medium_emit(dst, cap, &pos, "f%u,\n", i);
+            }
+            ok = ok && wf_test_medium_emit(dst, cap, &pos, "};\nint main(void) { return table[%u]() != %u; }\n", n - 1u, n - 1u);
+            max_updates = 2u * n;
+        }
+        else if (tc == 1u)
+        {
+            // 256 interleaved completions: f_i sees a_{i-1} complete and a_i incomplete.
+            const uint32_t n = 256u;
+            for (uint32_t i = 0u; i < n && ok; i += 1u)
+            {
+                ok = wf_test_medium_emit(dst, cap, &pos, "extern int a%u[];\n", i);
+            }
+            for (uint32_t i = 0u; i < n && ok; i += 1u)
+            {
+                if (i == 0u)
+                {
+                    ok = wf_test_medium_emit(dst, cap, &pos, "static inline int f0(void) { return a0[0] + 1; }\nint a0[1];\n");
+                }
+                else
+                {
+                    ok = wf_test_medium_emit(dst, cap, &pos,
+                                             "static inline int f%u(void) { _Static_assert(sizeof(a%u) == %uu, \"bound\"); return a%u[0] + (int)sizeof(a%u); }\n"
+                                             "int a%u[%u];\n",
+                                             i, i - 1u, i * 4u, i, i - 1u, i, i + 1u);
+                }
+            }
+            ok = ok && wf_test_medium_emit(dst, cap, &pos, "int (*const table[])(void) = {\n");
+            for (uint32_t i = 0u; i < n && ok; i += 1u)
+            {
+                ok = wf_test_medium_emit(dst, cap, &pos, "f%u,\n", i);
+            }
+            ok = ok && wf_test_medium_emit(dst, cap, &pos, "};\nint main(void) { return table[%u]() == 0; }\n", n - 1u);
+            max_updates = 2u * n;
+        }
+        else if (tc == 2u)
+        {
+            // Inline before completion must fail sizeof(a), and final binding of `a` must still be restored after failure.
+            ok = wf_test_medium_emit(dst, cap, &pos,
+                                     "extern int a[];\n"
+                                     "static inline int f_before(void) { return (int)sizeof(a); }\n"
+                                     "int a[7];\n"
+                                     "static inline int f_after(void) { return (int)sizeof(a); }\n"
+                                     "int main(void) { return f_before() + f_after(); }\n");
+            want_compile = false;
+        }
+        else if (tc == 3u)
+        {
+            // Nonmonotone emission, nested always_inline before/after completions, and multiple redeclarations + _Alignas.
+            ok = wf_test_medium_emit(dst, cap, &pos,
+                                     "extern int a[];\n"
+                                     "extern int b[];\n"
+                                     "static inline __attribute__((always_inline)) int ai_before(void) { return a[0]; }\n"
+                                     "static inline int f_before(void) { return a[0] + b[0]; }\n"
+                                     "int a[7] = { 3 };\n"
+                                     "static inline int f_mid(void) { _Static_assert(sizeof(a) == 28, \"a\"); return (int)sizeof(a) + b[0]; }\n"
+                                     "int b[5] = { 4 };\n"
+                                     "extern int b[5] __attribute__((aligned(32)));\n"
+                                     "static inline __attribute__((always_inline)) int ai_after(void) {\n"
+                                     "    _Static_assert(sizeof(a) == 28 && sizeof(b) == 20 && _Alignof(b) == 32, \"ai_after\");\n"
+                                     "    return (int)(sizeof(a) + sizeof(b) + _Alignof(b));\n"
+                                     "}\n"
+                                     "static inline int f_after(void) {\n"
+                                     "    _Static_assert(sizeof(a) == 28 && sizeof(b) == 20 && _Alignof(b) == 32, \"f_after\");\n"
+                                     "    return ai_before() + ai_after() + f_before() + f_mid();\n"
+                                     "}\n"
+                                     "int main(void) { return f_mid() + f_after() + f_before(); }\n");
+        }
+        else
+        {
+            // Nested always_inline before completion must still reject sizeof(a) when called from an inline after completion.
+            ok = wf_test_medium_emit(dst, cap, &pos,
+                                     "extern int a[];\n"
+                                     "static inline __attribute__((always_inline)) int ai_early(void) { return (int)sizeof(a); }\n"
+                                     "int a[7];\n"
+                                     "static inline int f_late(void) { return ai_early() + (int)sizeof(a); }\n"
+                                     "int main(void) { return f_late(); }\n");
+            want_compile = false;
+        }
+        memset(eng.src_arena + pos, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = pos;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
+        eng.census = &census;
+        wf_init_src_frame_0(&eng, "<redeclared_work>", pos);
+        const bool compiled = ok && wf_compile_memory(&eng, false);
+        ok = ok && (compiled == want_compile);
+        if (ok && !want_compile)
+        {
+            const uint32_t id_a = wf_test_find_ident_by_name(&eng, "a");
+            ok = eng.fail_reason != NULL && strstr(eng.fail_reason, "array whose size is not known") != NULL &&
+                 id_a != 0u && wf_type_byte_size(&eng, wf_val_type(eng.binds[id_a])) == 28u;
+        }
+        if (ok && want_compile)
+        {
+            ok = census.redecl_updates <= max_updates;
+            if (tc == 0u)
+            {
+                const uint32_t id_a0 = wf_test_find_ident_by_name(&eng, "a0");
+                ok = ok && id_a0 != 0u && wf_type_byte_size(&eng, wf_val_type(eng.binds[id_a0])) == 4u;
+            }
+            else if (tc == 3u)
+            {
+                const uint32_t id_a = wf_test_find_ident_by_name(&eng, "a");
+                const uint32_t id_b = wf_test_find_ident_by_name(&eng, "b");
+                ok = ok && id_a != 0u && id_b != 0u &&
+                     wf_type_byte_size(&eng, wf_val_type(eng.binds[id_a])) == 28u &&
+                     wf_type_byte_size(&eng, wf_val_type(eng.binds[id_b])) == 20u &&
+                     wf_object_align_code(&eng, id_b) == wf_align_code(32u);
+            }
+        }
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL: redeclared_work case %u (compiled=%d want=%d reason=%s updates=%llu max=%llu)\n",
+                    tc, compiled ? 1 : 0, want_compile ? 1 : 0,
+                    eng.fail_reason != NULL ? eng.fail_reason : "none",
+                    (unsigned long long)census.redecl_updates, (unsigned long long)max_updates);
+        }
+        eng.census = NULL;
+        wf_census_release_cold(&census);
+    }
+    if (made)
+    {
+        wf_engine_destroy(&eng);
+    }
+    if (ok)
+    {
+        printf("wf_test_redeclared_work: PASS (linear updates, 6.2.7p4 visibility, nested always_inline, final bindings restored)\n");
+    }
+    return ok;
+}
 #endif
 
 // #6008, #6202: compiles count declarations whose types all differ, and one more of the last one's type. The unit has to
@@ -2402,7 +2588,7 @@ static bool wf_test_decl_phrase_parity(void)
         "typedef const long long ta; typedef signed char* const tb; struct s { ta a; tb b; };\n",
         "typedef volatile short ta; typedef int tb[3]; struct s;\n",
         "typedef struct s { long a[3]; } ta; typedef ta* tb;\n",
-        "typedef _Bool ta; typedef double tb; union s;\n",
+        "typedef _Bool ta; typedef double tb; union u; struct s;\n",
         "typedef int ta(int); typedef int (*tb)(void); struct s;\n",
     };
     static const char decls[] =
@@ -3558,7 +3744,7 @@ static int wf_run_oracle_test(void)
 #if BUSTER_WF_ENABLE_TRACE
                                         if (!done)
                                         {
-                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values() || !wf_test_reloc_index() || !wf_test_jump_work())
+                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values() || !wf_test_reloc_index() || !wf_test_jump_work() || !wf_test_redeclared_work())
                                             {
                                                 result = 1;
                                                 done = true;
