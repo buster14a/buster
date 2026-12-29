@@ -37,13 +37,13 @@ BUSTER_WF_PRESERVE_COLD static void wf_linked_end_cold(WfEngine* eng, const WfLi
 // A reading of the body of the function fn begins, which isn't the only one.
 static inline WfLinkedReading wf_linked_begin(WfEngine* eng, uint32_t fn)
 {
-    const WfLinkedReading reading = { .fn = fn, .mark = eng->linked_changes, .outer_quiet = eng->linked_quiet };
+    const WfLinkedReading reading = { .fn = fn, .mark = eng->linked_changes, .noted = eng->linked_noted, .outer_quiet = eng->linked_quiet };
     eng->linked_readings += 1u;
     eng->linked_quiet = BUSTER_UNLIKELY(eng->linked != NULL) && (eng->linked_quiet || eng->linked->is_noted[fn] != 0u);
     return reading;
 }
 
-// It ends, and is WHOLE unless it broke off, which takes back what it noted.
+// It ends, and is WHOLE unless it broke off, which takes back what it noted, with what whole readings inside of it did.
 static inline void wf_linked_end(WfEngine* eng, const WfLinkedReading* reading, bool whole)
 {
     eng->linked_readings -= 1u;

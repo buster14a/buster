@@ -1370,6 +1370,11 @@ static void wf_linked_end_cold(WfEngine* eng, const WfLinkedReading* reading, bo
             }
             *row = change.was;
         }
+        while (eng->linked_noted > reading->noted)
+        {
+            eng->linked_noted -= 1u;
+            eng->linked->is_noted[eng->linked->noted[eng->linked_noted]] = 0u;
+        }
     }
 }
 
