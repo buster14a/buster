@@ -650,7 +650,7 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
     }
 }
 
-// Lowers one of the 14 non-rotation __builtin_stdc_* builtins in B1 (#6900).
+// Lowers one of the 16 C __builtin_stdc_* bit and rotation builtins in B1 (#6900, #6901).
 BUSTER_WF_OPT_B1_COLD_OZ
 static void wf_sink_stdc_bit(WfB1SinkCtx* sink, const WfStdcBitBuiltin* stdc, uint32_t* p_io, WfB1Val* out)
 {
@@ -658,31 +658,33 @@ static void wf_sink_stdc_bit(WfB1SinkCtx* sink, const WfStdcBitBuiltin* stdc, ui
     WfEngine* const eng = fc->eng;
     const uint8_t* const kinds = eng->tok_kind;
     const uint32_t limit = sink->body_limit;
-    WfB1Val arg0 = wf_b1_v_none();
-    WfType arg_type = wf_type_int(WF_RANK_INT, false);
-    bool have_type = false;
+    const bool is_rotate = stdc->result == WF_STDC_RES_ROTATE;
+    const uint32_t need = is_rotate ? 2u : 1u;
+    WfB1Val args[2] = { wf_b1_v_none(), wf_b1_v_none() };
+    WfType arg_types[2] = { wf_type_int(WF_RANK_INT, false), wf_type_int(WF_RANK_INT, false) };
+    bool have_types[2] = { false, false };
     uint32_t n = 0u;
     uint32_t n_stored = 0u;
     const uint32_t lparen = *p_io;
     uint32_t p = lparen;
     bool more = true;
     WfB1LiveFrame* const saved_head = sink->live_head;
-    WfB1LiveFrame lf_arg = { saved_head, &arg0, &n_stored, 0u, NULL };
-    sink->live_head = &lf_arg;
+    WfB1LiveFrame lf_args = { saved_head, args, &n_stored, 0u, NULL };
+    sink->live_head = &lf_args;
     sink->live_depth += 1u;
     while (more && p + 1u < limit && (n != 0u || kinds[p + 1u] != WF_TOK_RPAREN) && wf_b1_ok(fc))
     {
         const uint32_t as = p + 1u;
-        if (n == 0u)
+        if (n < need)
         {
             const uint32_t ae = wf_sink_arg_end(kinds, as, limit);
-            have_type = wf_stdc_bit_arg_type_at_cold(eng, as, ae, &arg_type);
+            have_types[n] = wf_stdc_bit_arg_type_at_cold(eng, as, ae, &arg_types[n]);
         }
         const WfB1Val v = wf_sink_eval_expr_val(sink, as, 0u, &p);
-        if (n == 0u)
+        if (n < need)
         {
-            arg0 = v;
-            n_stored = 1u;
+            args[n] = v;
+            n_stored = n + 1u;
         }
         n += 1u;
         more = p < limit && kinds[p] == WF_TOK_COMMA;
@@ -694,16 +696,24 @@ static void wf_sink_stdc_bit(WfB1SinkCtx* sink, const WfStdcBitBuiltin* stdc, ui
     *p_io = behind;
     wf_builtin_check_count_cold(eng, &wf_stdc_bit_sigs[stdc->result], n);
     *out = wf_b1_make_imm_i(0, wf_ty_scalar(2u, true));
-    if (wf_b1_ok(fc) && !eng->failed && n == 1u)
+    if (wf_b1_ok(fc) && !eng->failed && n == need)
     {
-        WfType canon = arg_type;
-        const uint32_t bits = wf_stdc_bit_check_type_cold(eng, have_type ? arg_type : wf_type_of_word(arg0.wf_ty), &canon);
-        if (bits != 0u && wf_b1_ok(fc) && !eng->failed)
+        WfType canon = arg_types[0];
+        const uint32_t bits = wf_stdc_bit_check_type_cold(eng, have_types[0] ? arg_types[0] : wf_type_of_word(args[0].wf_ty), &canon);
+        const bool cnt_ok = !is_rotate || wf_stdc_count_check_type_cold(eng, have_types[1] ? arg_types[1] : wf_type_of_word(args[1].wf_ty));
+        if (bits != 0u && cnt_ok && wf_b1_ok(fc) && !eng->failed)
         {
-            const uint32_t rty = stdc->result == WF_STDC_RES_UINT ? wf_ty_scalar(2u, true)
-                                 : stdc->result == WF_STDC_RES_BOOL ? wf_ty_bool()
-                                                                    : canon.word;
-            *out = wf_b1_emit_stdc_bit(fc, (WfStdcBitOp)stdc->op, arg0, bits, rty);
+            if (is_rotate)
+            {
+                *out = wf_b1_emit_stdc_rotate(fc, stdc->op == WF_STDC_ROTATE_LEFT, args[0], args[1], bits, canon.word);
+            }
+            else
+            {
+                const uint32_t rty = stdc->result == WF_STDC_RES_UINT ? wf_ty_scalar(2u, true)
+                                     : stdc->result == WF_STDC_RES_BOOL ? wf_ty_bool()
+                                                                        : canon.word;
+                *out = wf_b1_emit_stdc_bit(fc, (WfStdcBitOp)stdc->op, args[0], bits, rty);
+            }
         }
     }
 }

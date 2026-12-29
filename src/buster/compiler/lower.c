@@ -2778,6 +2778,7 @@ typedef enum WfBuiltinType : uint8_t
     WF_BT_ANY,      // a parameter without a type: its argument isn't converted
     WF_BT_TYPED,    // a parameter whose argument isn't evaluated
     WF_BT_STDC_UINT, // a parameter: standard or extended unsigned integer, no promotion, no _Bool/enum
+    WF_BT_STDC_INT,  // a parameter: integer rotate count, no promotion
     WF_BT_SAME,     // a result: the first argument's type
     WF_BT_SHUFFLE,  // a result: a lane of the first argument's type for each argument after the second
     WF_BT_COMPLEX,  // a result: the complex type of the first argument's
@@ -3009,10 +3010,11 @@ static bool wf_is_known_ident_builtin_cold(const WfEngine* eng, uint32_t id)
     return known;
 }
 
-static const WfBuiltinSig wf_stdc_bit_sigs[3] = {
+static const WfBuiltinSig wf_stdc_bit_sigs[4] = {
     [WF_STDC_RES_UINT] = { WF_BT_UINT, 1u, 1u, { WF_BT_STDC_UINT } },
     [WF_STDC_RES_BOOL] = { WF_BT_BOOL, 1u, 1u, { WF_BT_STDC_UINT } },
     [WF_STDC_RES_SAME] = { WF_BT_SAME, 1u, 1u, { WF_BT_STDC_UINT } },
+    [WF_STDC_RES_ROTATE] = { WF_BT_SAME, 2u, 2u, { WF_BT_STDC_UINT, WF_BT_STDC_INT } },
 };
 
 // Bit width of a valid __builtin_stdc_* unsigned integer operand (8, 16, 32, 64, or 128), or 0 if invalid or unsupported.
@@ -3046,6 +3048,32 @@ static uint32_t wf_stdc_bit_check_type_cold(WfEngine* eng, WfType type, WfType* 
         wf_fail_cold(eng, "argument to __builtin_stdc_* must be a standard or extended unsigned integer type");
     }
     return bits;
+}
+
+// Whether TYPE is a valid integer rotate count for __builtin_stdc_rotate_{left,right} (#6901).
+// Strips qualifiers, _Atomic, aligned wrappers and bit-field storage markers; accepts standard/extended signed and
+// unsigned integers (including _Bool, char, __int128) and complete enumerated types.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_stdc_count_valid(WfEngine* eng, WfType type)
+{
+    const WfType canon = wf_type_canonical(eng, wf_type_value(eng, type));
+    const uint32_t word = wf_ty_strip_atomic(wf_ty_strip_bitfield(canon.word));
+    const WfTypeRowKind kind = wf_type_kind(eng, canon);
+    const bool int_word = (word & ~(BUSTER_WF_TY_SIZE_MASK | BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_I128)) == 0u &&
+                          (!wf_ty_is_i128(word) || (word & BUSTER_WF_TY_SIZE_MASK) == 3u);
+    const bool bool_word = word == wf_ty_bool();
+    return (kind == WF_ROW_NONE || kind == WF_ROW_ENUM) && (int_word || bool_word);
+}
+
+BUSTER_WF_PRESERVE_COLD
+static bool wf_stdc_count_check_type_cold(WfEngine* eng, WfType type)
+{
+    const bool ok = wf_stdc_count_valid(eng, type);
+    if (!ok && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "rotate count argument to __builtin_stdc_rotate_* must have integer type");
+    }
+    return ok;
 }
 
 BUSTER_WF_COLD
@@ -19697,6 +19725,10 @@ static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, ui
     if (param == WF_BT_STDC_UINT)
     {
         (void)wf_stdc_bit_check_type_cold(eng, type, NULL);
+    }
+    else if (param == WF_BT_STDC_INT)
+    {
+        (void)wf_stdc_count_check_type_cold(eng, type);
     }
     else if (wf_builtin_type_is_vector(param))
     {

@@ -5352,7 +5352,7 @@ static inline const WfLibraryBuiltin* wf_library_builtin_of(const WfEngine* eng,
     return len != 0u ? wf_library_builtin_find_cold((const char*)wf_ident_ptr(eng, id), len) : NULL;
 }
 
-// The 14 C23 non-rotation __builtin_stdc_* bit operations (#6900); rotations stay separate (#6901).
+// The 16 C __builtin_stdc_* bit and rotation operations (#6900, #6901).
 typedef enum WfStdcBitOp : uint8_t
 {
     WF_STDC_LEADING_ZEROS,
@@ -5369,6 +5369,8 @@ typedef enum WfStdcBitOp : uint8_t
     WF_STDC_BIT_WIDTH,
     WF_STDC_BIT_FLOOR,
     WF_STDC_BIT_CEIL,
+    WF_STDC_ROTATE_LEFT,
+    WF_STDC_ROTATE_RIGHT,
     WF_STDC_BIT_COUNT,
 } WfStdcBitOp;
 
@@ -5377,6 +5379,7 @@ typedef enum WfStdcBitResult : uint8_t
     WF_STDC_RES_UINT,
     WF_STDC_RES_BOOL,
     WF_STDC_RES_SAME,
+    WF_STDC_RES_ROTATE,
 } WfStdcBitResult;
 
 typedef struct WfStdcBitBuiltin WfStdcBitBuiltin;
@@ -5404,9 +5407,11 @@ static const WfStdcBitBuiltin wf_stdc_bit_builtins[WF_STDC_BIT_COUNT] __attribut
     [WF_STDC_BIT_WIDTH] = { "bit_width", WF_STDC_BIT_WIDTH, WF_STDC_RES_UINT, { 0u } },
     [WF_STDC_BIT_FLOOR] = { "bit_floor", WF_STDC_BIT_FLOOR, WF_STDC_RES_SAME, { 0u } },
     [WF_STDC_BIT_CEIL] = { "bit_ceil", WF_STDC_BIT_CEIL, WF_STDC_RES_SAME, { 0u } },
+    [WF_STDC_ROTATE_LEFT] = { "rotate_left", WF_STDC_ROTATE_LEFT, WF_STDC_RES_ROTATE, { 0u } },
+    [WF_STDC_ROTATE_RIGHT] = { "rotate_right", WF_STDC_ROTATE_RIGHT, WF_STDC_RES_ROTATE, { 0u } },
 };
 
-// The row of the __builtin_stdc_* non-rotation bit builtin that the LEN bytes at NAME name, or NULL.
+// The row of the __builtin_stdc_* bit or rotation builtin that the LEN bytes at NAME name, or NULL.
 BUSTER_WF_PRESERVE_COLD
 static const WfStdcBitBuiltin* wf_stdc_bit_find_cold(const char* name, uint32_t len)
 {

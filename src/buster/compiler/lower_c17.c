@@ -8459,7 +8459,190 @@ static void wf_emit_stdc_bit_128_core_cold(WfEngine* eng, WfStdcBitOp base, int3
     }
 }
 
-// Lowers one of the 14 non-rotation __builtin_stdc_* builtins at -O0 (#6900).
+// Evaluates a 128-bit rotate of [rbp + arg_slot] by RCX (left or right), writing [rbp + out_slot].
+// Baseline x86-64 (test, cmovne, shld/shrd). Clobbers RAX, RDX, R11; preserves RCX.
+BUSTER_WF_PRESERVE_COLD
+static void wf_emit_stdc_rotate_128_cold(WfEngine* eng, bool right, int32_t arg_slot, int32_t out_slot)
+{
+    static const uint8_t swap_ops[11] = {
+        0xF6u, 0xC1u, 0x40u,        // test cl, 64
+        0x48u, 0x0Fu, 0x45u, 0xC2u, // cmovne rax, rdx
+        0x49u, 0x0Fu, 0x45u, 0xD3u, // cmovne rdx, r11
+    };
+    static const uint8_t shld_ops[8] = {
+        0x48u, 0x0Fu, 0xA5u, 0xD0u, // shld rax, rdx, cl
+        0x4Cu, 0x0Fu, 0xA5u, 0xDAu, // shld rdx, r11, cl
+    };
+    static const uint8_t shrd_ops[8] = {
+        0x48u, 0x0Fu, 0xADu, 0xD0u, // shrd rax, rdx, cl
+        0x4Cu, 0x0Fu, 0xADu, 0xDAu, // shrd rdx, r11, cl
+    };
+    wf_maybe_flush_mops(eng);
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, arg_slot));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RDX, WF_REG_RBP, 0u, 0u, arg_slot + 8));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, WF_REG_R11, WF_REG_RAX, 0u, 0u, 0));
+    wf_emit_raw_cold(eng, swap_ops, (uint32_t)sizeof(swap_ops));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, WF_REG_R11, WF_REG_RAX, 0u, 0u, 0));
+    wf_emit_raw_cold(eng, right ? shrd_ops : shld_ops, (uint32_t)sizeof(shld_ops));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, out_slot));
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RDX, WF_REG_RBP, 0u, 0u, out_slot + 8));
+}
+
+// Lowers __builtin_stdc_rotate_left and __builtin_stdc_rotate_right at -O0 (#6901).
+BUSTER_WF_PRESERVE_COLD
+static void wf_eval_stdc_rotate_cold(
+    WfEngine* eng, bool right, uint32_t lparen, uint32_t rparen, uint8_t dst_reg, uint32_t outer_live, WfVal* out_val)
+{
+    const uint32_t as0 = lparen + 1u;
+    const uint32_t comma = wf_find_comma(eng->tile->kind, as0, rparen);
+    const uint32_t ae0 = comma;
+    const uint32_t as1 = comma + 1u;
+    const uint32_t ae1 = rparen;
+    WfType arg0_type = wf_type_int(WF_RANK_INT, false);
+    WfType arg1_type = arg0_type;
+    WfType canon = arg0_type;
+    const bool have_type0 = wf_stdc_bit_arg_type_at_cold(eng, as0, ae0, &arg0_type);
+    const bool have_type1 = !eng->failed && wf_stdc_bit_arg_type_at_cold(eng, as1, ae1, &arg1_type);
+    uint32_t bits = 0u;
+    if (!eng->failed && have_type0)
+    {
+        bits = wf_stdc_bit_check_type_cold(eng, arg0_type, &canon);
+    }
+    if (!eng->failed && have_type1)
+    {
+        (void)wf_stdc_count_check_type_cold(eng, arg1_type);
+    }
+    if (!eng->failed)
+    {
+        const bool slot_res = bits == 128u;
+        const uint32_t fixed = (UINT32_C(1) << WF_REG_RAX) | (UINT32_C(1) << WF_REG_RCX) |
+                               (UINT32_C(1) << WF_REG_RDX) | (UINT32_C(1) << WF_REG_R11);
+        const uint32_t save_mask = outer_live & fixed & (slot_res ? ~UINT32_C(0) : ~(UINT32_C(1) << dst_reg));
+        if (save_mask != 0u)
+        {
+            wf_call_save_regs_cold(eng, save_mask);
+        }
+        const uint32_t arg_live = outer_live & ~BUSTER_WF_LIVE_PLACE;
+        WfVal v0 = wf_lower_expr_slice_ex(eng, as0, ae0, WF_REG_RAX, arg_live);
+        if (!have_type0 && !eng->failed)
+        {
+            bits = wf_stdc_bit_check_type_cold(eng, wf_type_of_word(wf_val_type(v0)), &canon);
+        }
+        int32_t arg0_slot = 0;
+        if (!eng->failed && bits != 0u)
+        {
+            if (BUSTER_UNLIKELY(wf_has_atomic_objects(eng)))
+            {
+                v0 = wf_emit_atomic_read_cold(eng, v0);
+            }
+            wf_maybe_flush_mops(eng);
+            if (bits == 128u)
+            {
+                arg0_slot = wf_i128_alloc_temp_cold(eng);
+                if (wf_val_is_imm(v0))
+                {
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, WF_REG_RAX, 0u, 0u, 0u, wf_val_disp(v0)));
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, arg0_slot));
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, WF_REG_RAX, 0u, 0u, 0u, 0));
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, arg0_slot + 8));
+                }
+                else
+                {
+                    const uint8_t sbase = wf_val_is_stack(v0) ? WF_REG_RBP : wf_val_reg(v0);
+                    wf_emit_i128_copy_cold(eng, WF_REG_RBP, arg0_slot, sbase, wf_val_disp(v0));
+                }
+            }
+            else
+            {
+                wf_emit_load_lval(eng, v0, WF_REG_RAX);
+                if (bits == 8u)
+                {
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOVZX8_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
+                }
+                else if (bits == 16u)
+                {
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOVZX16_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
+                }
+                else if (bits == 32u)
+                {
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
+                }
+                eng->fn_next_slot -= 8;
+                arg0_slot = eng->fn_next_slot;
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, arg0_slot));
+            }
+        }
+        WfVal v1 = 0u;
+        if (!eng->failed)
+        {
+            v1 = wf_lower_expr_slice_ex(eng, as1, ae1, WF_REG_RCX, arg_live);
+            if (!have_type1 && !eng->failed)
+            {
+                (void)wf_stdc_count_check_type_cold(eng, wf_type_of_word(wf_val_type(v1)));
+            }
+        }
+        if (!eng->failed && bits != 0u)
+        {
+            if (BUSTER_UNLIKELY(wf_has_atomic_objects(eng)))
+            {
+                v1 = wf_emit_atomic_read_cold(eng, v1);
+            }
+            wf_maybe_flush_mops(eng);
+            const uint32_t cty = wf_ty_strip_atomic(wf_ty_strip_bitfield(wf_val_type(v1)));
+            if (wf_ty_is_i128(cty))
+            {
+                if (wf_val_is_imm(v1))
+                {
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, WF_REG_RCX, 0u, 0u, 0u, wf_val_disp(v1)));
+                }
+                else
+                {
+                    const uint8_t sbase = wf_val_is_stack(v1) ? WF_REG_RBP : wf_val_reg(v1);
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RCX, sbase, 0u, 0u, wf_val_disp(v1)));
+                }
+            }
+            else
+            {
+                wf_emit_load_lval(eng, v1, WF_REG_RCX);
+            }
+            if (bits == 128u)
+            {
+                const int32_t out_slot = wf_i128_alloc_temp_cold(eng);
+                wf_emit_stdc_rotate_128_cold(eng, right, arg0_slot, out_slot);
+                *out_val = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, canon.word, out_slot);
+            }
+            else
+            {
+                uint8_t rot[3];
+                uint32_t n = 0u;
+                wf_maybe_flush_mops(eng);
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, arg0_slot));
+                if (bits == 16u)
+                {
+                    rot[n++] = 0x66u;
+                }
+                else if (bits == 64u)
+                {
+                    rot[n++] = 0x48u;
+                }
+                rot[n++] = bits == 8u ? 0xD2u : 0xD3u;
+                rot[n++] = right ? 0xC8u : 0xC0u;
+                wf_emit_raw_cold(eng, rot, n);
+                if (dst_reg != WF_REG_RAX)
+                {
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, dst_reg, WF_REG_RAX, 0u, 0u, 0));
+                }
+                *out_val = wf_val_pack(dst_reg, 0u, canon.word, 0);
+            }
+        }
+        if (save_mask != 0u)
+        {
+            wf_call_restore_regs_cold(eng, save_mask);
+        }
+    }
+}
+
+// Lowers one of the 16 C __builtin_stdc_* bit and rotation builtins at -O0 (#6900, #6901).
 BUSTER_WF_PRESERVE_COLD
 static bool wf_eval_stdc_bit_cold(
     WfEngine* eng, const WfStdcBitBuiltin* stdc, uint32_t lparen, uint32_t rparen, uint8_t dst_reg, uint32_t outer_live, WfVal* out_val)
@@ -8468,7 +8651,11 @@ static bool wf_eval_stdc_bit_cold(
     const uint32_t nargs = wf_count_args_cold(kinds, lparen + 1u, rparen);
     *out_val = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, true), 0);
     wf_builtin_check_count_cold(eng, &wf_stdc_bit_sigs[stdc->result], nargs);
-    if (!eng->failed && nargs == 1u)
+    if (!eng->failed && stdc->result == WF_STDC_RES_ROTATE && nargs == 2u)
+    {
+        wf_eval_stdc_rotate_cold(eng, stdc->op == WF_STDC_ROTATE_RIGHT, lparen, rparen, dst_reg, outer_live, out_val);
+    }
+    else if (!eng->failed && stdc->result != WF_STDC_RES_ROTATE && nargs == 1u)
     {
         const uint32_t as = lparen + 1u;
         const uint32_t ae = rparen;

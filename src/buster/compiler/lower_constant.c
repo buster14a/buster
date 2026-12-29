@@ -1871,8 +1871,10 @@ typedef enum WfCeBuiltin : uint8_t
     WF_CE_BUILTIN_STDC_BIT_WIDTH,
     WF_CE_BUILTIN_STDC_BIT_FLOOR,
     WF_CE_BUILTIN_STDC_BIT_CEIL,
+    WF_CE_BUILTIN_STDC_ROTATE_LEFT,
+    WF_CE_BUILTIN_STDC_ROTATE_RIGHT,
 } WfCeBuiltin;
-_Static_assert(WF_CE_BUILTIN_STDC_BIT_CEIL - WF_CE_BUILTIN_STDC_LEADING_ZEROS + 1u == WF_STDC_BIT_COUNT,
+_Static_assert(WF_CE_BUILTIN_STDC_ROTATE_RIGHT - WF_CE_BUILTIN_STDC_LEADING_ZEROS + 1u == WF_STDC_BIT_COUNT,
                "constant-evaluator stdc bit enum matches WfStdcBitOp order");
 
 typedef struct WfCeBuiltinRow WfCeBuiltinRow;
@@ -1944,6 +1946,8 @@ static const WfCeBuiltinRow wf_ce_stdc_builtins[WF_STDC_BIT_COUNT] = {
     [WF_STDC_BIT_WIDTH] = { "", WF_CE_BUILTIN_STDC_BIT_WIDTH, WF_BT_STDC_UINT, WF_BT_UINT, 1u },
     [WF_STDC_BIT_FLOOR] = { "", WF_CE_BUILTIN_STDC_BIT_FLOOR, WF_BT_STDC_UINT, WF_BT_SAME, 1u },
     [WF_STDC_BIT_CEIL] = { "", WF_CE_BUILTIN_STDC_BIT_CEIL, WF_BT_STDC_UINT, WF_BT_SAME, 1u },
+    [WF_STDC_ROTATE_LEFT] = { "", WF_CE_BUILTIN_STDC_ROTATE_LEFT, WF_BT_STDC_UINT, WF_BT_SAME, 2u },
+    [WF_STDC_ROTATE_RIGHT] = { "", WF_CE_BUILTIN_STDC_ROTATE_RIGHT, WF_BT_STDC_UINT, WF_BT_SAME, 2u },
 };
 
 // The same for those that have a keyword.
@@ -2066,15 +2070,33 @@ static WfConst wf_ce_complex_cold(WfEngine* eng, const WfConst* re, const WfCons
     return r;
 }
 
-// Constant evaluation of the 14 non-rotation __builtin_stdc_* builtins on 8/16/32/64/128-bit unsigned integers (#6900).
+// Constant evaluation of the 16 C __builtin_stdc_* bit and rotation builtins on 8/16/32/64/128-bit unsigned integers (#6900, #6901).
 BUSTER_WF_COLD
-static WfConst wf_ce_apply_stdc_bit_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfConst a)
+static WfConst wf_ce_apply_stdc_bit_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfConst a, WfConst b)
 {
     WfType canon = a.type;
     const uint32_t bits = wf_stdc_bit_width(eng, a.type, &canon);
     const WfType type = row->result == WF_BT_SAME ? canon : wf_ce_builtin_type(eng, row->result);
-    WfConst r = wf_const_lose(a, type, WF_REASON_OPERANDS);
-    if (bits != 0u && wf_const_is_integer(&a))
+    const bool is_rotate = row->builtin == WF_CE_BUILTIN_STDC_ROTATE_LEFT || row->builtin == WF_CE_BUILTIN_STDC_ROTATE_RIGHT;
+    WfConst r = wf_const_lose(is_rotate && wf_const_known(&a) ? b : a, type, WF_REASON_OPERANDS);
+    if (is_rotate)
+    {
+        if (bits != 0u && wf_stdc_count_valid(eng, b.type) && wf_const_is_integer(&a) && wf_const_is_integer(&b))
+        {
+            const unsigned __int128 mask = bits == 128u ? ~(unsigned __int128)0u : (((unsigned __int128)1u << bits) - 1u);
+            const unsigned __int128 u = (unsigned __int128)a.integer & mask;
+            const uint32_t shift = (uint32_t)((unsigned __int128)b.integer & (bits - 1u));
+            unsigned __int128 val = u;
+            if (shift != 0u)
+            {
+                val = row->builtin == WF_CE_BUILTIN_STDC_ROTATE_LEFT
+                          ? (((u << shift) | (u >> (bits - shift))) & mask)
+                          : (((u >> shift) | (u << (bits - shift))) & mask);
+            }
+            r = wf_const_builtin((__int128)val, type, wf_facts_both(a.facts, b.facts));
+        }
+    }
+    else if (bits != 0u && wf_const_is_integer(&a))
     {
         const unsigned __int128 mask = bits == 128u ? ~(unsigned __int128)0u : (((unsigned __int128)1u << bits) - 1u);
         unsigned __int128 u = (unsigned __int128)a.integer & mask;
@@ -2141,7 +2163,7 @@ static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfCons
     WfConst r;
     if (row->param == WF_BT_STDC_UINT)
     {
-        r = wf_ce_apply_stdc_bit_cold(eng, row, a);
+        r = wf_ce_apply_stdc_bit_cold(eng, row, a, b);
     }
     else
     {
@@ -2480,12 +2502,23 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
         WfCeVal x = wf_ce_rvalue_cold(eng, wf_ce_pop_val_cold(c, s));
         if (row->param == WF_BT_STDC_UINT)
         {
+            const uint32_t end = frame.next - 1u;
+            const uint32_t comma = wf_find_comma(kinds, start + 2u, end);
+            const uint32_t arg_s = frame.args == 0u ? start + 2u : comma + 1u;
+            const uint32_t arg_e = frame.args == 0u ? comma : end;
             WfType arg_type = x.c.type;
-            if (wf_stdc_bit_arg_type_at_cold(eng, start + 2u, frame.next - 1u, &arg_type))
+            if (wf_stdc_bit_arg_type_at_cold(eng, arg_s, arg_e, &arg_type))
             {
                 x.c.type = arg_type;
             }
-            (void)wf_stdc_bit_check_type_cold(eng, x.c.type, NULL);
+            if (frame.args == 0u)
+            {
+                (void)wf_stdc_bit_check_type_cold(eng, x.c.type, NULL);
+            }
+            else
+            {
+                (void)wf_stdc_count_check_type_cold(eng, x.c.type);
+            }
         }
         else
         {

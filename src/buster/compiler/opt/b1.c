@@ -8210,6 +8210,92 @@ static WfB1Val wf_b1_emit_stdc_bit(WfB1FnCtx* fc, WfStdcBitOp op, WfB1Val arg, u
     return res;
 }
 
+// Materializes a __builtin_stdc_rotate_* integer count operand as i32 or i64, extracting low 64 bits from i128.
+BUSTER_WF_COLD
+static uint32_t wf_b1_stdc_rotate_count(WfB1FnCtx* fc, WfB1Val arg1, bool is64)
+{
+    const uint32_t cnt_wty = wf_ty_strip_atomic(wf_ty_strip_bitfield(arg1.wf_ty));
+    uint32_t cnt = BUSTER_WF_IR_VAL_NONE;
+    if (wf_ty_is_i128(cnt_wty))
+    {
+        const uint32_t c128 = wf_b1_materialize_as(fc, arg1, wf_ty_i128(true));
+        const uint32_t clo = wf_b1_emit_op1(fc, WF_IR_OP_I128_LO, WF_IR_TY_I64, c128);
+        cnt = is64 ? clo : wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, WF_IR_TY_I32, clo);
+    }
+    else
+    {
+        cnt = wf_b1_materialize_as(fc, arg1, wf_ty_scalar(is64 ? 3u : 2u, true));
+    }
+    return cnt;
+}
+
+// Lowers __builtin_stdc_rotate_left and __builtin_stdc_rotate_right to SSA IR (#6901), reusing B2's rotate-selection
+// patterns for 8/16/32/64-bit operands and defined-count 64-bit arithmetic for 128-bit operands.
+BUSTER_WF_COLD
+static WfB1Val wf_b1_emit_stdc_rotate(WfB1FnCtx* fc, bool left, WfB1Val arg0, WfB1Val arg1, uint32_t width, uint32_t rty)
+{
+    WfB1Val res = wf_b1_v_none();
+    if (wf_b1_ok(fc))
+    {
+        if (width == 128u)
+        {
+            const uint32_t x128 = wf_b1_materialize_as(fc, arg0, wf_ty_i128(true));
+            const uint32_t lo = wf_b1_emit_op1(fc, WF_IR_OP_I128_LO, WF_IR_TY_I64, x128);
+            const uint32_t hi = wf_b1_emit_op1(fc, WF_IR_OP_I128_HI, WF_IR_TY_I64, x128);
+            const uint32_t cnt = wf_b1_stdc_rotate_count(fc, arg1, true);
+            const uint32_t zero64 = wf_b1_emit_iconst(fc, WF_IR_TY_I64, 0u);
+            const uint32_t c64 = wf_b1_emit_iconst(fc, WF_IR_TY_I64, 64u);
+            const uint32_t mask63 = wf_b1_emit_iconst(fc, WF_IR_TY_I64, 63u);
+            const uint32_t swap = wf_b1_emit_icmp(fc, WF_IR_ICMP_NE, wf_b1_emit_op2(fc, WF_IR_OP_AND, WF_IR_TY_I64, cnt, c64), zero64);
+            const uint32_t alo = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, WF_IR_TY_I64, 0u, swap, hi, lo, 0u, 0u, 0u);
+            const uint32_t ahi = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, WF_IR_TY_I64, 0u, swap, lo, hi, 0u, 0u, 0u);
+            const uint32_t k = wf_b1_emit_op2(fc, WF_IR_OP_AND, WF_IR_TY_I64, cnt, mask63);
+            const uint32_t r = wf_b1_emit_op2(fc, WF_IR_OP_AND, WF_IR_TY_I64, wf_b1_emit_op1(fc, WF_IR_OP_NEG, WF_IR_TY_I64, cnt), mask63);
+            const uint32_t k_zero = wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, k, zero64);
+            const uint8_t main_op = left ? WF_IR_OP_SHL : WF_IR_OP_LSHR;
+            const uint8_t cross_op = left ? WF_IR_OP_LSHR : WF_IR_OP_SHL;
+            const uint32_t lo_main = wf_b1_emit_op2(fc, main_op, WF_IR_TY_I64, alo, k);
+            const uint32_t hi_main = wf_b1_emit_op2(fc, main_op, WF_IR_TY_I64, ahi, k);
+            const uint32_t lo_cross = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, WF_IR_TY_I64, 0u, k_zero, zero64,
+                                                         wf_b1_emit_op2(fc, cross_op, WF_IR_TY_I64, ahi, r), 0u, 0u, 0u);
+            const uint32_t hi_cross = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, WF_IR_TY_I64, 0u, k_zero, zero64,
+                                                         wf_b1_emit_op2(fc, cross_op, WF_IR_TY_I64, alo, r), 0u, 0u, 0u);
+            const uint32_t out_lo = wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I64, lo_main, lo_cross);
+            const uint32_t out_hi = wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I64, hi_main, hi_cross);
+            res = wf_b1_make_rval(wf_b1_emit_op2(fc, WF_IR_OP_I128_MAKE, WF_IR_TY_I128, out_lo, out_hi), rty, 0u);
+        }
+        else if (width < 32u)
+        {
+            const uint8_t nty = width == 8u ? WF_IR_TY_I8 : WF_IR_TY_I16;
+            const uint32_t xn = wf_b1_materialize_as(fc, arg0, wf_ty_scalar(width == 8u ? 0u : 1u, true));
+            const uint32_t zx = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I32, xn);
+            const uint32_t cnt = wf_b1_stdc_rotate_count(fc, arg1, false);
+            const uint32_t mask = wf_b1_emit_iconst(fc, WF_IR_TY_I32, (uint64_t)(width - 1u));
+            const uint32_t by = wf_b1_emit_op2(fc, WF_IR_OP_AND, WF_IR_TY_I32, cnt, mask);
+            const uint32_t rest = wf_b1_emit_op2(fc, WF_IR_OP_AND, WF_IR_TY_I32, wf_b1_emit_op1(fc, WF_IR_OP_NEG, WF_IR_TY_I32, cnt), mask);
+            const uint32_t up = wf_b1_emit_op2(fc, WF_IR_OP_SHL, WF_IR_TY_I32, zx, left ? by : rest);
+            const uint32_t dn = wf_b1_emit_op2(fc, WF_IR_OP_LSHR, WF_IR_TY_I32, zx, left ? rest : by);
+            const uint32_t v = up == dn ? xn : wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, nty, wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I32, up, dn));
+            res = wf_b1_make_rval(v, rty, 0u);
+        }
+        else
+        {
+            const bool is64 = width == 64u;
+            const uint8_t ty = is64 ? WF_IR_TY_I64 : WF_IR_TY_I32;
+            const uint32_t x = wf_b1_materialize_as(fc, arg0, wf_ty_scalar(is64 ? 3u : 2u, true));
+            const uint32_t cnt = wf_b1_stdc_rotate_count(fc, arg1, is64);
+            const uint32_t mask = wf_b1_emit_iconst(fc, ty, (uint64_t)(width - 1u));
+            const uint32_t by = wf_b1_emit_op2(fc, WF_IR_OP_AND, ty, cnt, mask);
+            const uint32_t rest = wf_b1_emit_op2(fc, WF_IR_OP_AND, ty, wf_b1_emit_op1(fc, WF_IR_OP_NEG, ty, cnt), mask);
+            const uint32_t up = wf_b1_emit_op2(fc, WF_IR_OP_SHL, ty, x, left ? by : rest);
+            const uint32_t dn = wf_b1_emit_op2(fc, WF_IR_OP_LSHR, ty, x, left ? rest : by);
+            const uint32_t v = up == dn ? up : wf_b1_emit_op2(fc, WF_IR_OP_OR, ty, up, dn);
+            res = wf_b1_make_rval(v, rty, 0u);
+        }
+    }
+    return res;
+}
+
 // __builtin_add_overflow and its like: A TOK B is stored through POINTER as its type, and the result is whether that changed the value.
 // The exact result is computed in a type that holds it: a `long` for operands of up to 32 bits, and else an __int128, except where two
 // numbers of the result's own 64-bit type are added or subtracted. A product of two unsigned numbers can look negative in either,
