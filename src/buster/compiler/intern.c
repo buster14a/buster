@@ -3021,9 +3021,9 @@ static inline __attribute__((always_inline)) bool wf_name_is_new(const WfEngine*
 }
 
 BUSTER_WF_WARM_FE static void wf_pp_params_check(WfEngine* eng, uint64_t p, uint64_t next);
-BUSTER_WF_PRESERVE_END_COLD static void wf_pp_hashes_check(WfEngine* eng, uint64_t p, uint64_t next);
+BUSTER_WF_WARM_FE static bool wf_pp_define_rare(WfEngine* eng, uint64_t p, uint64_t end);
 
-// The place behind a #define's line that is longer than a vector, or has a comment, a splice, a '#' or a '%', after the checks that
+// The place behind a #define's line that is longer than a vector, or has a comment, a splice, a '#', a '%' or a `__V`, after the checks that
 // wf_pp_define_full_cold makes for it. 0 leaves the line to wf_handle_directive.
 BUSTER_WF_WARM_FE __attribute__((noinline))
 static uint64_t wf_late_line(WfEngine* eng, uint64_t name, uint32_t len)
@@ -3055,27 +3055,17 @@ static uint64_t wf_late_line(WfEngine* eng, uint64_t name, uint32_t len)
         {
             wf_pp_params_check(eng, after + 1u, end);
         }
-        uint64_t marks = 0u;
-        for (uint64_t at = after; at < end; at += 64u)
-        {
-            const __m512i text = _mm512_loadu_si512((const void*)(src + at));
-            const uint64_t both = (uint64_t)(_mm512_cmpeq_epi8_mask(text, _mm512_set1_epi8('#')) | _mm512_cmpeq_epi8_mask(text, _mm512_set1_epi8('%')));
-            marks |= _bzhi_u64(both, (uint32_t)(end - at < 64u ? end - at : 64u));
-        }
-        if (BUSTER_UNLIKELY(marks != 0u) && !eng->failed)
-        {
-            wf_pp_hashes_check(eng, after, end);
-        }
+        (void)wf_pp_define_rare(eng, after, end);
     }
     return end;
 }
 
-// What wf_late_define asks of a byte: 1 a blank, 4 in a name, 8 at a name's start, 16 a mark that wf_late_line looks at, 32 a
-// slash and 64 a star.
+// What wf_late_define asks of a byte: 1 a blank, 2 a V, 4 in a name, 8 at a name's start, 16 a mark that wf_late_line looks at, 32 a
+// slash, 64 a star and 128 a `_`.
 static const uint8_t wf_late_class[128] __attribute__((aligned(64))) = {
-    ['\t'] = 1, [' '] = 1, ['#'] = 16, ['%'] = 16, ['\\'] = 16, ['/'] = 32, ['*'] = 64, ['$'] = 12, ['_'] = 12,
+    ['\t'] = 1, [' '] = 1, ['#'] = 16, ['%'] = 16, ['\\'] = 16, ['/'] = 32, ['*'] = 64, ['$'] = 12, ['_'] = 140,
     ['0' ... '9'] = 4,
-    ['A' ... 'Z'] = 12,
+    ['A' ... 'U'] = 12, ['V'] = 14, ['W' ... 'Z'] = 12,
     ['a' ... 'z'] = 12,
 };
 
@@ -3104,7 +3094,10 @@ static uint64_t wf_late_define(WfEngine* restrict eng, uint64_t pos, uint64_t hp
         const uint64_t stars = (uint64_t)_mm512_test_epi8_mask(kinds, _mm512_set1_epi8(64)) & line;
         const uint64_t comment = _blsi_u64(slashes & (stars >> 1));
         const uint64_t behind = _blsr_u64(slashes);
-        const uint64_t marks = ((uint64_t)_mm512_test_epi8_mask(kinds, _mm512_set1_epi8(16)) & line) | (_blsi_u64(slashes) ^ comment) |
+        // A `__V` may be the start of a __VA_ARGS__ that has no place in the text.
+        const uint64_t under = (uint64_t)_mm512_movepi8_mask(kinds);
+        const uint64_t odd = (uint64_t)_mm512_test_epi8_mask(kinds, _mm512_set1_epi8(16)) | ((uint64_t)_mm512_test_epi8_mask(kinds, _mm512_set1_epi8(2)) & (under << 1) & (under << 2));
+        const uint64_t marks = (odd & line) | (_blsi_u64(slashes) ^ comment) |
                                (behind & ~((stars & ~(comment << 1)) << 1)) | _blsr_u64(behind) | (behind != 0u ? 0u : comment);
         const uint32_t skip = (uint32_t)_tzcnt_u64(~(uint64_t)_mm512_test_epi8_mask(kinds, _mm512_set1_epi8(1))) & 63u;
         const uint32_t len = (uint32_t)_tzcnt_u64(~((uint64_t)_mm512_test_epi8_mask(kinds, _mm512_set1_epi8(4)) >> skip));
