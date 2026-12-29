@@ -1247,13 +1247,157 @@ static bool wf_b2v_is_bit_form(const WfB2vCtx* c, uint32_t i, const WfOptMop* m,
     return ok;
 }
 
+// Whether V is AND(x, MASK) in either order; returns x or VAL_NONE.
+static uint32_t wf_b2v_rot_unmask(const WfOptFunc* fn, uint32_t v, uint64_t mask)
+{
+    uint32_t res = BUSTER_WF_IR_VAL_NONE;
+    if (v < fn->inst_count && fn->insts[v].op == WF_IR_OP_AND)
+    {
+        const uint32_t p0 = fn->insts[v].op0;
+        const uint32_t p1 = fn->insts[v].op1;
+        if (p1 < fn->inst_count && fn->insts[p1].op == WF_IR_OP_ICONST && fn->aux[p1].imm_u64 == mask)
+        {
+            res = p0;
+        }
+        else if (p0 < fn->inst_count && fn->insts[p0].op == WF_IR_OP_ICONST && fn->aux[p0].imm_u64 == mask)
+        {
+            res = p1;
+        }
+    }
+    return res;
+}
+
+// Whether V is NEG(N) (when MASKED) or SUB(K, N) with K congruent to 0 mod BITS (or K == BITS when !MASKED).
+static bool wf_b2v_rot_neg_of(const WfOptFunc* fn, uint32_t v, uint32_t n, uint64_t mask, uint32_t bits, bool masked)
+{
+    bool ok = false;
+    if (v < fn->inst_count)
+    {
+        const WfOptInst* const ins = &fn->insts[v];
+        if (masked && ins->op == WF_IR_OP_NEG && ins->op0 == n)
+        {
+            ok = true;
+        }
+        else if (ins->op == WF_IR_OP_SUB && ins->op1 == n && ins->op0 < fn->inst_count &&
+                 fn->insts[ins->op0].op == WF_IR_OP_ICONST)
+        {
+            const uint64_t kv = fn->aux[ins->op0].imm_u64;
+            ok = masked ? (kv & mask) == 0u : kv == (uint64_t)bits;
+        }
+    }
+    return ok;
+}
+
+// Rotate selection (#6246): SHLX (rol) or SHRX (ror / rorx) with cc_scale ROT_TW or ROT_RORX, for full-width
+// (OR/XOR/ADD of SHL+LSHR) or C-promoted 8/16-bit (TRUNC of OR/XOR/ADD of SHL(zext x) + LSHR/ASHR(zext x)).
+static bool wf_b2v_is_rotate(const WfB2vCtx* c, uint32_t i, const WfOptMop* m, uint8_t width, bool narrow)
+{
+    const WfOptFunc* const fn = c->fn;
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    const uint8_t rot = m->cc_scale & 0x3Fu;
+    const bool by_imm = (m->flags & BUSTER_WF_VMOP_F_HAS_IMM) != 0u;
+    const bool left = m->op == WF_MOP2_SHLX;
+    const uint32_t bits = (uint32_t)width * 8u;
+    const uint64_t mask = (uint64_t)bits - 1u;
+    const uint8_t rty = fn->insts[i].ty;
+    const bool ty_ok = narrow ? (rty == WF_IR_TY_I8 || rty == WF_IR_TY_I16) : (rty >= WF_IR_TY_I8 && rty <= WF_IR_TY_I64);
+    const bool form_ok = ty_ok && (m->op == WF_MOP2_SHLX || m->op == WF_MOP2_SHRX) &&
+                         (width == 1u || width == 2u || width == 4u || width == 8u) &&
+                         (rot == BUSTER_WF_B2_ROT_TW ||
+                          (rot == BUSTER_WF_B2_ROT_RORX && !left && by_imm && (width == 4u || width == 8u)));
+    const uint32_t root_id = narrow ? fn->insts[i].op0 : i;
+    bool ok = false;
+    if (form_ok && root_id < fn->inst_count)
+    {
+        const WfOptInst* const root = &fn->insts[root_id];
+        const bool root_ok = root->op == WF_IR_OP_OR || root->op == WF_IR_OP_XOR || root->op == WF_IR_OP_ADD;
+        if (root_ok && root->op0 < fn->inst_count && root->op1 < fn->inst_count)
+        {
+            const uint8_t o0 = fn->insts[root->op0].op;
+            const uint8_t o1 = fn->insts[root->op1].op;
+            const bool r0_ok = o0 == WF_IR_OP_LSHR || (narrow && o0 == WF_IR_OP_ASHR);
+            const bool r1_ok = o1 == WF_IR_OP_LSHR || (narrow && o1 == WF_IR_OP_ASHR);
+            const bool l0 = o0 == WF_IR_OP_SHL && r1_ok;
+            const bool l1 = o1 == WF_IR_OP_SHL && r0_ok;
+            if (l0 || l1)
+            {
+                const WfOptInst* const shl = &fn->insts[l0 ? root->op0 : root->op1];
+                const WfOptInst* const shr = &fn->insts[l0 ? root->op1 : root->op0];
+                uint32_t x = none;
+                if (narrow)
+                {
+                    const uint32_t zl = shl->op0;
+                    const uint32_t zr = shr->op0;
+                    if (zr < fn->inst_count && fn->insts[zr].op == WF_IR_OP_ZEXT &&
+                        wf_b2v_val_ty(c, fn->insts[zr].op0) == fn->insts[i].ty && zl < fn->inst_count &&
+                        fn->insts[zl].op == WF_IR_OP_ZEXT && fn->insts[zl].op0 == fn->insts[zr].op0)
+                    {
+                        x = fn->insts[zr].op0;
+                    }
+                }
+                else if (shl->op0 == shr->op0)
+                {
+                    x = shl->op0;
+                }
+                if (x != none && by_imm)
+                {
+                    if (shl->op1 < fn->inst_count && fn->insts[shl->op1].op == WF_IR_OP_ICONST &&
+                        shr->op1 < fn->inst_count && fn->insts[shr->op1].op == WF_IR_OP_ICONST)
+                    {
+                        const uint64_t c_l = fn->aux[shl->op1].imm_u64;
+                        const uint64_t c_r = fn->aux[shr->op1].imm_u64;
+                        if (c_l > 0u && c_l < bits && c_r > 0u && c_r < bits && c_l + c_r == bits)
+                        {
+                            WfOptMop want = wf_b2v_want(m->op, width, i, x, none, none);
+                            want.cc_scale = rot;
+                            want.flags = BUSTER_WF_VMOP_F_HAS_IMM;
+                            want.disp = (int32_t)(left ? c_l : c_r);
+                            ok = wf_b2v_same(c, m, want);
+                        }
+                    }
+                }
+                else if (x != none)
+                {
+                    const uint32_t pos_v = left ? shl->op1 : shr->op1;
+                    const uint32_t neg_v = left ? shr->op1 : shl->op1;
+                    const uint32_t n = wf_b2v_val(c, m->v_src1);
+                    bool cnt_ok = false;
+                    if (n != none)
+                    {
+                        const uint32_t neg_in =
+                            root->op == WF_IR_OP_OR ? wf_b2v_rot_unmask(fn, neg_v, mask) : none;
+                        if (neg_in != none)
+                        {
+                            const uint32_t pos_in = wf_b2v_rot_unmask(fn, pos_v, mask);
+                            cnt_ok = (pos_in == n || (!narrow && pos_v == n)) &&
+                                     wf_b2v_rot_neg_of(fn, neg_in, n, mask, bits, true);
+                        }
+                        if (!cnt_ok && pos_v == n && wf_b2v_rot_neg_of(fn, neg_v, n, mask, bits, false))
+                        {
+                            cnt_ok = true;
+                        }
+                    }
+                    if (cnt_ok)
+                    {
+                        WfOptMop want = wf_b2v_want(m->op, width, i, x, n, none);
+                        want.cc_scale = rot;
+                        ok = wf_b2v_same(c, m, want);
+                    }
+                }
+            }
+        }
+    }
+    return ok;
+}
+
 static bool wf_b2v_arith_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop* m)
 {
     const WfOptInst* const ins = &c->fn->insts[i];
     const WfB2vArith f = wf_b2v_arith[ins->op];
     const uint8_t w = wf_b2_type_width(ins->ty);
     const uint32_t none = BUSTER_WF_IR_VAL_NONE;
-    bool ok = false;
+    bool ok = (ins->op == WF_IR_OP_OR || ins->op == WF_IR_OP_XOR || ins->op == WF_IR_OP_ADD) &&
+              (m->op == WF_MOP2_SHLX || m->op == WF_MOP2_SHRX) && wf_b2v_is_rotate(c, i, m, w, false);
     for (uint32_t swap = 0u; swap <= f.commutes && !ok; swap += 1u)
     {
         const uint32_t x = swap == 0u ? ins->op0 : ins->op1;
@@ -1911,6 +2055,38 @@ static bool wf_b2v_va_arg_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
     return wf_b2v_same(c, m, want) && (!agg || (cls != WF_IR_ABI_NONE && wf_b2v_frame_object(c, m->disp, 16u)));
 }
 
+// Whether V is a constant vector shift count (fconst or vec.un from.int of iconst), returning its low 64 bits.
+static bool wf_b2v_vec_shift_const(const WfB2vCtx* c, uint32_t v, uint64_t* cnt)
+{
+    const WfOptFunc* const fn = c->fn;
+    bool ok = false;
+    uint64_t val = 0u;
+    if (v < fn->inst_count)
+    {
+        const WfOptInst* const ins = &fn->insts[v];
+        if (ins->op == WF_IR_OP_FCONST)
+        {
+            const uint32_t idx = wf_ir_aux_lo(fn->aux[v].imm_u64);
+            if (idx < fn->const_pool_count)
+            {
+                val = fn->const_pool[idx].lo;
+                ok = true;
+            }
+        }
+        else if (ins->op == WF_IR_OP_VEC_UN && wf_ir_vec_what(wf_ir_aux_lo(fn->aux[v].imm_u64)) == WF_VEC_FROM_INT)
+        {
+            const uint32_t k = ins->op0;
+            if (k < fn->inst_count && fn->insts[k].op == WF_IR_OP_ICONST)
+            {
+                val = fn->insts[k].ty == WF_IR_TY_I32 ? (uint32_t)fn->aux[k].imm_u64 : fn->aux[k].imm_u64;
+                ok = true;
+            }
+        }
+    }
+    *cnt = val;
+    return ok;
+}
+
 // A row whose operands map one to one onto its operation's.
 static bool wf_b2v_direct_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
 {
@@ -1942,6 +2118,17 @@ static bool wf_b2v_direct_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
     if (ins->op == WF_IR_OP_VEC_CMP && wf_b2v_val(c, m->v_src2) == none && wf_b2v_every_lane(c, s2, wf_b2_type_width(from) / wf_ir_vec_lanes[wf_ir_vec_what(want.aux)]))
     {
         want.v_src2 = none;
+    }
+    if (ins->op == WF_IR_OP_VEC_BIN && want.width == 16u && vec < WF_VEC_COUNT &&
+        wf_ir_vec_shapes[vec] == WF_VEC_SHAPE_SHIFT && (m->flags & BUSTER_WF_VMOP_F_HAS_IMM) != 0u)
+    {
+        uint64_t cnt = 0u;
+        if (wf_b2v_vec_shift_const(c, s1, &cnt))
+        {
+            want.v_src1 = none;
+            want.flags |= BUSTER_WF_VMOP_F_HAS_IMM;
+            want.aux = wf_ir_vec_pack(vec, cnt > 255u ? 255u : (uint32_t)cnt);
+        }
     }
     const bool exchanges = wf_ir_store_exchanges(ins->op, ins->flags);
     want.op = exchanges ? WF_MOP2_ATOMIC_RMW : want.op;
@@ -2048,6 +2235,11 @@ static bool wf_b2v_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop
         const uint32_t count = ins->op1;
         ok = count < fn->inst_count && fn->insts[count].op == WF_IR_OP_ICONST &&
              wf_b2v_is_reg_imm(c, m, mop, w, i, ins->op0, (int32_t)(fn->aux[count].imm_u64 & 63u));
+    }
+    else if (op == WF_IR_OP_TRUNC && (ins->ty == WF_IR_TY_I8 || ins->ty == WF_IR_TY_I16) &&
+             (m->op == WF_MOP2_SHLX || m->op == WF_MOP2_SHRX))
+    {
+        ok = wf_b2v_is_rotate(c, i, m, w, true);
     }
     else if (wf_b2v_extend[op][0] != WF_MOP2_NOP)
     {
@@ -2500,7 +2692,9 @@ static bool wf_b2v_two_address(const WfOptMop* m)
 {
     const uint8_t op = m->op;
     return (op >= WF_MOP2_ADD_RR && op <= WF_MOP2_XOR_RM && op != WF_MOP2_MUL_RI) ||
-           (op >= WF_MOP2_SHL_RI && op <= WF_MOP2_SAR_RI) || op == WF_MOP2_NEG || op == WF_MOP2_NOT ||
+           (op >= WF_MOP2_SHL_RI && op <= WF_MOP2_SAR_RI) ||
+           ((op == WF_MOP2_SHLX || op == WF_MOP2_SHRX) && (m->cc_scale & 0x3Fu) == BUSTER_WF_B2_ROT_TW) ||
+           op == WF_MOP2_NEG || op == WF_MOP2_NOT ||
            op == WF_MOP2_CMOVCC || op == WF_MOP2_FNEG || op == WF_MOP2_FMA || op == WF_MOP2_FADD_RR || op == WF_MOP2_FADD_RM ||
            op == WF_MOP2_FSUB_RR || op == WF_MOP2_FSUB_RM || op == WF_MOP2_FMUL_RR || op == WF_MOP2_FMUL_RM ||
            op == WF_MOP2_FDIV_RR || op == WF_MOP2_FDIV_RM || (op == WF_MOP2_VEC && wf_ir_vec_ties(wf_ir_vec_what(m->aux), m->width));
