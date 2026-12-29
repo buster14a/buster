@@ -284,7 +284,7 @@ moves trace        src/buster/compiler/unit.c wf_census_* wf_rec_* wf_cfg_* WfCf
 # Who is responsible for which fields of the engine: the module that makes a table grow, and else the one that a value is
 # about. What no line names belongs to `engine`: the source, the tile, the failure, the driver's options and the counters.
 owner numeral      WfEngine.i64_* WfEngine.f64_* WfEngine.f128_lit_*
-owner intern       WfEngine.t1_* WfEngine.t1s_* WfEngine.t1l_* WfEngine.l2_* WfEngine.id_lazy_mode WfEngine.main_ident_id WfEngine.ident_* \
+owner intern       WfEngine.t1_* WfEngine.t1s_* WfEngine.t1l_* WfEngine.l2_* WfEngine.id_lazy_mode WfEngine.intern_block WfEngine.ident_* \
                    WfEngine.str_pool* WfEngine.asm_str_top
 owner intern       WfEngine.binds WfEngine.macro_of_ident WfEngine.mac_fast_id WfEngine.is_macro_bits WfEngine.has_macros WfEngine.tag_struct_id \
                    WfEngine.fn_proto_idx WfEngine.sym_dirty_* WfEngine.bind_dirty_* WfEngine.tag_dirty_* WfEngine.ty_extra_dirty_* \

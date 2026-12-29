@@ -198,6 +198,8 @@ BUSTER_ISA_DEF_M2(_kor_mask16, __mmask16)
 BUSTER_ISA_DEF_M1(_mm512_knot, __mmask16)
 BUSTER_ISA_DEF_M1(_knot_mask16, __mmask16)
 BUSTER_ISA_DEF_M1(_knot_mask8, __mmask8)
+BUSTER_ISA_DEF_M2(_kand_mask8, __mmask8)
+BUSTER_ISA_DEF_M2(_kadd_mask8, __mmask8)
 BUSTER_ISA_DEF_M2(_kandn_mask64, __mmask64)
 BUSTER_ISA_DEF_M2(_kor_mask64, __mmask64)
 BUSTER_ISA_DEF_M2(_kortestz_mask64_u8, __mmask64)
@@ -1112,7 +1114,13 @@ static void wf_isa_fn__mm256_maskz_compress_epi64(const WfIsaArgs* a, WfIsaOut* 
     wf_isa_st256(o, _mm256_maskz_compress_epi64((__mmask8)a->k[0], wf_isa_ld256(a->v[0])));
 }
 
+static void wf_isa_fn__mm256_mask_compress_epi64(const WfIsaArgs* a, WfIsaOut* o)
+{
+    wf_isa_st256(o, _mm256_mask_compress_epi64(wf_isa_ld256(a->v[0]), (__mmask8)a->k[0], wf_isa_ld256(a->v[1])));
+}
+
 BUSTER_ISA_DEF_KU512(_mm512_maskz_compress_epi64, __mmask8)
+BUSTER_ISA_DEF_VKU512(_mm512_mask_compress_epi64, __mmask8)
 BUSTER_ISA_DEF_KU512(_mm512_maskz_expand_epi32, __mmask16)
 
 // The low half of v0 through the matrices in the next one.
@@ -1227,6 +1235,8 @@ const WfIsaEntry wf_isa_entries_emu[] = {
     BUSTER_ISA_ROW(_mm512_knot, WF_ISA_K_MASK_UNARY, 16, 0, 0, 0),
     BUSTER_ISA_ROW(_knot_mask16, WF_ISA_K_MASK_UNARY, 16, 0, 0, 0),
     BUSTER_ISA_ROW(_knot_mask8, WF_ISA_K_MASK_UNARY, 8, 0, 0, 0),
+    BUSTER_ISA_ROW(_kand_mask8, WF_ISA_K_MASK_BINARY, 8, 0, 0, 0),
+    BUSTER_ISA_ROW(_kadd_mask8, WF_ISA_K_MASK_BINARY, 8, 0, 0, 0),
     BUSTER_ISA_ROW(_kandn_mask64, WF_ISA_K_MASK_BINARY, 64, 0, 0, 0),
     BUSTER_ISA_ROW(_kor_mask64, WF_ISA_K_MASK_BINARY, 64, 0, 0, 0),
     BUSTER_ISA_ROW(_kortestz_mask64_u8, WF_ISA_K_MASK_BINARY, 64, 0, 0, 0),
@@ -1482,6 +1492,8 @@ const WfIsaEntry wf_isa_entries_emu[] = {
     BUSTER_ISA_ROW(_mm256_maskz_compress_epi64, WF_ISA_K_MASK_UNARY_V, 8, 0, 32, 0),
     BUSTER_ISA_ROW(_mm_maskz_compress_epi32, WF_ISA_K_MASK_UNARY_V, 8, 0, 16, 0),
     BUSTER_ISA_ROW(_mm512_maskz_compress_epi64, WF_ISA_K_MASK_UNARY_V, 8, 0, 64, 0),
+    BUSTER_ISA_ROW(_mm256_mask_compress_epi64, WF_ISA_K_VM_UNARY_V, 8, 0, 32, 0),
+    BUSTER_ISA_ROW(_mm512_mask_compress_epi64, WF_ISA_K_VM_UNARY_V, 8, 0, 64, 0),
     BUSTER_ISA_ROW(_mm512_maskz_expand_epi32, WF_ISA_K_MASK_UNARY_V, 16, 0, 64, 0),
     BUSTER_ISA_ROW(_mm_gf2p8affine_epi64_epi8, WF_ISA_K_BSLLI_IMM, 0, 0, 16, 0),
     BUSTER_ISA_ROW(_mm512_reduce_add_epi32, WF_ISA_K_UNARY_S, 0, 0, 0, 0),
@@ -2641,7 +2653,7 @@ static bool wf_isa_needs_v3_layer(const char* tok, size_t len)
             const bool is_mm512 = strncmp(tmp, "_mm512_", 7u) == 0;
             const bool is_k = strncmp(tmp, "_cvtu", 5u) == 0 || strncmp(tmp, "_cvtmask", 8u) == 0 ||
                               strncmp(tmp, "_kand", 5u) == 0 || strncmp(tmp, "_kor", 4u) == 0 ||
-                              strncmp(tmp, "_knot", 5u) == 0 || strncmp(tmp, "_kortest", 8u) == 0;
+                              strncmp(tmp, "_knot", 5u) == 0 || strncmp(tmp, "_kadd", 5u) == 0 || strncmp(tmp, "_kortest", 8u) == 0;
             // AVX2 has the gathers whose mask is a vector itself.
             const bool is_vl = (strncmp(tmp, "_mm_", 4u) == 0 || strncmp(tmp, "_mm256_", 7u) == 0) && strstr(tmp, "_mask_i32gather") == NULL &&
                                (strstr(tmp, "_mask") != NULL || strstr(tmp, "_mmask") != NULL || strstr(tmp, "_gf2p8") != NULL || strstr(tmp, "_permutex") != NULL ||

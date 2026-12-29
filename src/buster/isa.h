@@ -224,6 +224,16 @@ BUSTER_ISA_INLINE __mmask8 buster_isa_knot_mask8(__mmask8 a)
     return (__mmask8)(~(unsigned int)a);
 }
 
+BUSTER_ISA_INLINE __mmask8 buster_isa_kand_mask8(__mmask8 a, __mmask8 b)
+{
+    return (__mmask8)((unsigned int)a & (unsigned int)b);
+}
+
+BUSTER_ISA_INLINE __mmask8 buster_isa_kadd_mask8(__mmask8 a, __mmask8 b)
+{
+    return (__mmask8)((unsigned int)a + (unsigned int)b);
+}
+
 BUSTER_ISA_INLINE __mmask64 buster_isa_kandn_mask64(__mmask64 a, __mmask64 b)
 {
     return (__mmask64)((~(uint64_t)a) & (uint64_t)b);
@@ -2157,6 +2167,20 @@ BUSTER_ISA_INLINE __m512i buster_isa_mm512_maskz_compress_epi64(__mmask8 k, __m5
     return buster_isa_mm512_loadu_si512(out);
 }
 
+BUSTER_ISA_INLINE __m256i buster_isa_mm256_mask_compress_epi64(__m256i src, __mmask8 k, __m256i a)
+{
+    const __m256i compressed = buster_isa_mm256_maskz_compress_epi64(k, a);
+    const __m256i total = _mm256_set1_epi64x((long long)_mm_popcnt_u32((uint32_t)k & 0x0Fu));
+    return _mm256_blendv_epi8(src, compressed, _mm256_cmpgt_epi64(total, _mm256_setr_epi64x(0, 1, 2, 3)));
+}
+
+BUSTER_ISA_INLINE __m512i buster_isa_mm512_mask_compress_epi64(__m512i src, __mmask8 k, __m512i a)
+{
+    const __m512i compressed = buster_isa_mm512_maskz_compress_epi64(k, a);
+    const __mmask8 keep = (__mmask8)_bzhi_u32(0xFFu, (uint32_t)_mm_popcnt_u32((uint32_t)k));
+    return buster_isa_mm512_mask_blend_epi64(keep, src, compressed);
+}
+
 BUSTER_ISA_INLINE __m512i buster_isa_mm512_maskz_expand_epi32(__mmask16 k, __m512i a)
 {
     const BusterIsaV16u32 v = (BusterIsaV16u32)a;
@@ -2346,6 +2370,10 @@ BUSTER_ISA_INLINE __m128i buster_isa_mm_maskz_compress_epi32(__mmask8 k, __m128i
 #define _knot_mask16 buster_isa_mm512_knot
 #undef _knot_mask8
 #define _knot_mask8 buster_isa_knot_mask8
+#undef _kand_mask8
+#define _kand_mask8 buster_isa_kand_mask8
+#undef _kadd_mask8
+#define _kadd_mask8 buster_isa_kadd_mask8
 #undef _kandn_mask64
 #define _kandn_mask64 buster_isa_kandn_mask64
 #undef _kor_mask64
@@ -2869,6 +2897,10 @@ BUSTER_ISA_INLINE __m128i buster_isa_mm_maskz_compress_epi32(__mmask8 k, __m128i
 #define _mm_maskz_compress_epi32 buster_isa_mm_maskz_compress_epi32
 #undef _mm512_maskz_compress_epi64
 #define _mm512_maskz_compress_epi64 buster_isa_mm512_maskz_compress_epi64
+#undef _mm256_mask_compress_epi64
+#define _mm256_mask_compress_epi64 buster_isa_mm256_mask_compress_epi64
+#undef _mm512_mask_compress_epi64
+#define _mm512_mask_compress_epi64 buster_isa_mm512_mask_compress_epi64
 #undef _mm512_maskz_expand_epi32
 #define _mm512_maskz_expand_epi32 buster_isa_mm512_maskz_expand_epi32
 #undef _mm_gf2p8affine_epi64_epi8
