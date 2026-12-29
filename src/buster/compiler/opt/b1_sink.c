@@ -945,7 +945,10 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
                 }
                 if (fc->opt != NULL && id < fc->opt->ident_meta_cap)
                 {
-                    wf_opt_ensure_ident_meta(eng, id);
+                    if (BUSTER_UNLIKELY(fc->opt->pending_decl_active != 0u))
+                    {
+                        wf_opt_materialize_ident_cold(eng, id);
+                    }
                     const uint32_t f_oty = fc->opt->ident_meta[id].opt_ty;
                     if (f_oty != 0u && f_oty < fc->opt->type_count && fc->opt->types[f_oty].kind == WF_OPT_TY_FUNC)
                     {
@@ -6424,7 +6427,10 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                 }
                 else if (fc->opt != NULL && tid < fc->opt->ident_meta_cap)
                 {
-                    wf_opt_ensure_ident_meta(eng, tid);
+                    if (BUSTER_UNLIKELY(fc->opt->pending_decl_active != 0u))
+                    {
+                        wf_opt_materialize_ident_cold(eng, tid);
+                    }
                     base_oty = fc->opt->ident_meta[tid].opt_ty;
                 }
                 if (base_oty != 0u && !wf_b1_opt_ty_needs_meta(fc->opt, base_oty))
@@ -6579,7 +6585,8 @@ static void wf_b1_sink_resolve_lazy_params_cold(WfEngine* eng, const WfOptFnDesc
     WfTile* const tile = eng->tile;
     const uint32_t plen = fn->nparams;
     const uint32_t bpos = 2u + plen;
-    const bool use_buf1 = saved_k == eng->main_tile->kind_buf0 && tile->buf1_kind != NULL && tile->buf1_data != NULL;
+    const bool use_buf1 = eng->opt != NULL && eng->opt->pending_decl_active != 0u &&
+                          saved_k == eng->main_tile->kind_buf0 && tile->buf1_kind != NULL && tile->buf1_data != NULL;
     uint8_t* const scratch_k = use_buf1 ? tile->buf1_kind : saved_k;
     uint32_t* const scratch_d = use_buf1 ? tile->buf1_data : saved_d;
     tile->kind = scratch_k;

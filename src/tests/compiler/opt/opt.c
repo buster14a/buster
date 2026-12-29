@@ -1753,11 +1753,20 @@ static bool test_opt1_lazy_file_decls(void)
             const uint32_t used_f = wf_opt_test_find_ident(&t_eng, "used_fn");
             const uint32_t alias_id = wf_opt_test_find_ident(&t_eng, "alias_t");
             const uint32_t mid_id = wf_opt_test_find_ident(&t_eng, "g_mid");
-            if (t_opt.pending_decl_head[unused_p] == 0u || t_opt.ident_meta[unused_p].opt_ty != 0u ||
-                t_opt.pending_decl_head[unused_t] == 0u || t_opt.ident_meta[unused_t].opt_ty != 0u ||
-                t_opt.pending_decl_head[unused_g] == 0u || t_opt.ident_meta[unused_g].opt_ty != 0u)
+            if (pass == 0u)
             {
-                fprintf(stderr, "FAIL [lazy_file_decls pass=%u]: unused decls were eagerly parsed\n", pass);
+                if (t_opt.pending_decl_head[unused_p] == 0u || t_opt.ident_meta[unused_p].opt_ty != 0u ||
+                    t_opt.pending_decl_head[unused_t] == 0u || t_opt.ident_meta[unused_t].opt_ty != 0u ||
+                    t_opt.pending_decl_head[unused_g] == 0u || t_opt.ident_meta[unused_g].opt_ty != 0u)
+                {
+                    fprintf(stderr, "FAIL [lazy_file_decls pass=%u]: unused decls were eagerly parsed\n", pass);
+                    ok = false;
+                }
+            }
+            else if (t_opt.pending_decl_active != 0u || t_opt.pending_decl_count != 1u)
+            {
+                fprintf(stderr, "FAIL [lazy_file_decls pass=%u]: multi-tile unit unexpectedly deferred %u decls\n",
+                        pass, t_opt.pending_decl_active);
                 ok = false;
             }
             // Materialize redecl_fn (chained attributes + transitive alias_t -> base_t) and used_fn.

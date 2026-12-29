@@ -462,9 +462,11 @@ struct WfOptCtx
     uint32_t ident_meta_cap;
 
     // Lazy file-scope declaration index (#6546): 1-based newest pending decl per ident_id, or 0.
+    // Only active on single-tile units (zero-copy in main_tile); pending_decl_active gates all lookups.
     uint32_t* pending_decl_head;
     WfOptPendingDecl* pending_decls;
     uint32_t pending_decl_count;
+    uint32_t pending_decl_active;
     uint32_t pending_decl_cap;
 
     WfOptStructMeta* struct_meta;
