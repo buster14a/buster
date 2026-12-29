@@ -502,7 +502,8 @@ static const uint8_t wf_param_words_of_kind[128] __attribute__((aligned(64))) = 
 };
 
 // Whether a parameter list has a tag that nothing has declared: it is a type of its own, which ends with the list (C17 6.2.1p4).
-static bool wf_params_declare_tag(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count)
+// Or, if PROTO isn't 0, one that was declared behind the stored prototype with that number, which has the same words: there it was the list's.
+static bool wf_params_declare_tag(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count, uint32_t proto)
 {
     _Static_assert(WF_TOK_KW_UNION == WF_TOK_KW_STRUCT + 1 && WF_TOK_KW_ENUM == WF_TOK_KW_STRUCT + 2, "three kinds in a row");
     bool found = false;
@@ -515,7 +516,8 @@ static bool wf_params_declare_tag(const WfEngine* eng, const uint8_t* kinds, con
         for (uint64_t tags = _cvtmask64_u64(_mm512_mask_cmplt_epu8_mask(in, from_struct, _mm512_set1_epi8(3))); !found && tags != 0u; tags &= tags - 1u)
         {
             const uint32_t at = i + (uint32_t)_tzcnt_u64(tags) + 1u;
-            found = at < count && kinds[at] == WF_TOK_IDENT && eng->tag_struct_id[datas[at]] == 0u;
+            const uint32_t val = at < count && kinds[at] == WF_TOK_IDENT ? eng->tag_struct_id[datas[at]] : 1u;
+            found = val == 0u || (proto != 0u && (val & BUSTER_WF_TAG_PROTOS_MASK) >> BUSTER_WF_TAG_PROTOS_SHIFT >= proto);
         }
     }
     return found;
@@ -647,7 +649,7 @@ BUSTER_WF_PRESERVE_COLD
 static WfFnAgain wf_compare_fn_again_cold(WfEngine* eng, uint32_t id, const WfFnDeclared* d, WfType before, WfType now)
 {
     WfFnAgain again = WF_FN_SAME;
-    const bool own_tag = d->own_tag || (d->read == NULL && wf_params_declare_tag(eng, eng->tile->kind + d->at, eng->tile->data + d->at, d->count));
+    const bool own_tag = d->own_tag || (d->read == NULL && wf_params_declare_tag(eng, eng->tile->kind + d->at, eng->tile->data + d->at, d->count, 0u));
     wf_materialize_fn_proto_cold(eng, id);
     WfFnParams a;
     WfFnParams b;
@@ -823,7 +825,7 @@ static WfFnAgain wf_declare_fn_by_tokens(WfEngine* eng, uint32_t id, uint32_t re
     else if (BUSTER_UNLIKELY(alike != WF_ALIKE))
     {
         // `(void)` twice, or the same words, whose tags have been declared.
-        const bool same = alike == WF_ALIKE_TAGS ? !wf_params_declare_tag(eng, eng->tile->kind + list, eng->tile->data + list, count)
+        const bool same = alike == WF_ALIKE_TAGS ? !wf_params_declare_tag(eng, eng->tile->kind + list, eng->tile->data + list, count, waits)
                                                  : (waits | differs) == 0u && count == 1u && eng->tile->kind[list] == WF_TOK_KW_VOID && wf_bind_fn_takes_none(known);
         again = same ? WF_FN_SAME : wf_declare_fn_by_types_cold(eng, id, result, p, flags);
     }

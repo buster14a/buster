@@ -295,7 +295,7 @@ BUSTER_WF_PRESERVE_COLD static WfFnAgain wf_declare_fn_again_cold(WfEngine* eng,
 static WfFnAgain wf_declare_fn_by_tokens(WfEngine* eng, uint32_t id, uint32_t result, uint32_t p, uint32_t flags);
 BUSTER_WF_PRESERVE_COLD static WfFnAgain wf_declare_read_fn_cold(
     WfEngine* eng, uint32_t id, uint32_t result, uint32_t flags, bool old_style, const WfFnParamRes* read);
-static bool wf_params_declare_tag(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count);
+static bool wf_params_declare_tag(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count, uint32_t proto);
 BUSTER_WF_PRESERVE_COLD static void wf_keep_no_params_cold(WfEngine* eng, uint32_t id);
 BUSTER_WF_PRESERVE_COLD static void wf_keep_old_style_cold(WfEngine* eng, uint32_t id, const uint32_t* types, const uint32_t* idents, uint32_t count);
 BUSTER_WF_PRESERVE_COLD static void wf_check_defined_once_cold(WfEngine* eng);

@@ -4669,9 +4669,11 @@ static void wf_check_unread_size_cold(WfEngine* eng, uint32_t p, uint32_t end)
     {
         defines = kinds[q] >= WF_TOK_KW_STRUCT && kinds[q] <= WF_TOK_KW_ENUM && kinds[q + 1u + (kinds[q + 1u] == WF_TOK_IDENT ? 1u : 0u)] == WF_TOK_LBRACE;
     }
+    const bool stays = eng->fail_stays;
     const WfType type = wf_type_value(eng, wf_infer_expr_type_cold(eng, p, end, NULL).type);
     if (defines && eng->failed)
     {
+        eng->fail_stays = stays; // of `sizeof(enum T { A }) + sizeof(enum T)`, where the file has a struct T
         wf_failure_take_back(eng, was);
     }
     else if (!wf_type_is_int(type))

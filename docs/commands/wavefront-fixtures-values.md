@@ -342,11 +342,11 @@ Part of [the wavefront guide](wavefront.md).
   6.5.1p2, 6.7, 6.7p3, 6.8.4p3, 6.8.5p5 and 6.9, and in `wf_fx_diagnostics` as `again_*`, `linked_*` and `statement_*`.
   - `redeclare.c`: 43 values of names that are declared more than once at file scope. `redeclare_main.c`, which clang builds, reads the
     arrays that a declaration with a size completes to their end.
-  - `list_names.c`: 38 of tags and enumerators that a parameter list declares, in functions that are read at once, held back or expanded.
+  - `list_names.c`: 39 of tags and enumerators that a parameter list declares, in functions that are read at once, held back or expanded.
   - `scopes.c`: 27 of blocks, statements, lists, statement expressions, expanded functions and parameters.
   - `block_linkage.c`: 14 of objects and functions that a block declares, and of their types inside the block and behind it.
   - `hidden_scopes.c`: 13 of a function's own names behind the first use of a declaration that is only read then.
-  - `later_tags.c`: 12 of functions that name or complete a tag which the file declares behind them, and of tags that only a struct's unread
+  - `later_tags.c`: 14 of functions that name or complete a tag which the file declares behind them, and of tags that only a struct's unread
     body had named in front of them.
   - `read_again.c`: 27 of text that is read more than once and declares something: constants, operands, and the statements around them.
 - `half_float_fn_type.c` ([#6028](https://github.com/buster14a/buster/issues/6028)): the type of a function that has only a prototype, taken by

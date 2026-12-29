@@ -119,6 +119,49 @@ static inline int lt_same(struct lt_node *node, struct lt_item *item, union lt_w
     return _Generic(node->first, __typeof__(item): 1, default: 0) + _Generic(node->word, __typeof__(word): 2, default: 0);
 }
 
+// The first member declares struct lt_early for the file. The `struct lt_mixed` of the member that points to a function ends with the list, and the
+// one behind it is the file's again. So the body is read in place, once its reader has seen that far: with a few tokens in front, and with more than 64.
+struct lt_near
+{
+    struct lt_early *first;
+    int (*function)(struct lt_mixed *p, char (*q)[sizeof(struct lt_mixed *)]);
+    struct lt_mixed *second;
+    struct lt_early *third;
+};
+
+struct lt_far
+{
+    struct lt_early *first;
+    int a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, c0, c1, c2, c3, c4, c5, c6, c7, c8, c9;
+    int (*function)(struct lt_outer *p, char (*q)[sizeof(struct lt_outer *)]);
+    struct lt_outer *second;
+    struct lt_early *third;
+};
+
+static inline int lt_mixes(struct lt_near *near, struct lt_far *far)
+{
+    const int lists = __builtin_types_compatible_p(__typeof__(near->function), int (*)(struct lt_mixed *, char (*)[8])) +
+                      __builtin_types_compatible_p(__typeof__(far->function), int (*)(struct lt_outer *, char (*)[8]));
+    const int members = _Generic(near->first, __typeof__(far->third): 1, default: 0) + _Generic(near->second, struct lt_mixed *: 1, default: 0) +
+                        _Generic(far->second, struct lt_outer *: 1, default: 0);
+    return lists * 10 + members;
+}
+
+struct lt_early
+{
+    char bytes[3];
+};
+
+struct lt_mixed
+{
+    char bytes[5];
+};
+
+struct lt_outer
+{
+    char bytes[7];
+};
+
 struct lt_own
 {
     short numbers[2];
@@ -160,5 +203,7 @@ int later_tags_values(long *out)
     PUT(lt_get(&node)->value + node.word->value);
     PUT(lt_same(&node, &item, &word));
     PUT(sizeof(struct lt_own) * 10 + sizeof(union lt_either));
+    PUT(lt_mixes(0, 0));
+    PUT((sizeof *((struct lt_near *)0)->second * 10 + sizeof *((struct lt_far *)0)->second) * 10 + sizeof *((struct lt_far *)0)->third);
     return n;
 }

@@ -491,6 +491,7 @@ static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, 
         if (k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF || k == WF_TOK_KW_BUILTIN_OFFSETOF)
         {
             const uint32_t after = wf_unary_expr_end_cold(fc->eng, t + 1u, e);
+            wf_declare_unread_cold(fc->eng, t + 1u, after, wf_walk_type()); // for the operands behind it
             for (uint32_t u = t + 1u; u < after && !runtime; u += 1u)
             {
                 const bool member = kinds[u - 1u] == WF_TOK_DOT || kinds[u - 1u] == WF_TOK_ARROW;
