@@ -665,3 +665,62 @@ uint64_t af_bool_and_const_reads(void)
          ((uint64_t)(uint32_t)dst << 27) ^ ((uint64_t)cxok << 58) ^ ((uint64_t)lf_c << 59);
     return h;
 }
+
+typedef int (*AfFnCb)(int, const char*);
+
+static int af_cb_one(int x, const char* s)
+{
+    return x * 3 + (int)(unsigned char)s[0];
+}
+
+static int af_cb_two(int x, const char* s)
+{
+    return x * 7 + (int)(unsigned char)s[1];
+}
+
+// Function pointers (including distinct typedef vs inline struct-field spellings, as in sqlite3's xLog)
+// and pointers to arrays across __atomic_*, __sync_*, and __c11_atomic_*.
+uint64_t af_fnptr_and_arrptr(void)
+{
+    struct
+    {
+        int (*cb)(int, const char*);
+    } holder = { af_cb_one };
+    AfFnCb fn = af_cb_two;
+    __atomic_store_n(&holder.cb, fn, __ATOMIC_RELEASE);
+    int r1 = __atomic_load_n(&holder.cb, __ATOMIC_ACQUIRE)(5, "AB");
+    AfFnCb prev = __atomic_exchange_n(&holder.cb, af_cb_one, __ATOMIC_SEQ_CST);
+    int r2 = prev(4, "CD");
+    AfFnCb exp = af_cb_one;
+    _Bool cx = __atomic_compare_exchange_n(&holder.cb, &exp, fn, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+    int r3 = __atomic_load_n(&holder.cb, __ATOMIC_RELAXED)(3, "EF");
+    AfFnCb gl = 0;
+    __atomic_load(&holder.cb, &gl, __ATOMIC_ACQUIRE);
+    AfFnCb gs = af_cb_one;
+    __atomic_store(&holder.cb, &gs, __ATOMIC_RELEASE);
+    int r4 = gl(2, "GH") + holder.cb(2, "IJ");
+
+    AfFnCb sc = __sync_val_compare_and_swap(&holder.cb, af_cb_one, af_cb_two);
+    AfFnCb st = __sync_lock_test_and_set(&holder.cb, af_cb_one);
+    int r5 = sc(1, "KL") + st(1, "MN");
+
+    _Atomic(AfFnCb) acb = 0;
+    __c11_atomic_store(&acb, af_cb_two, __ATOMIC_RELEASE);
+    int r6 = __c11_atomic_load(&acb, __ATOMIC_ACQUIRE)(6, "OP");
+
+    int row0[4] = { 10, 20, 30, 40 };
+    int row1[4] = { 11, 22, 33, 44 };
+    int (*ap)[4] = &row0;
+    __atomic_store_n(&ap, &row1, __ATOMIC_RELEASE);
+    int (*ap_prev)[4] = __atomic_exchange_n(&ap, &row0, __ATOMIC_SEQ_CST);
+    int (*ap_exp)[4] = &row0;
+    _Bool acx = __atomic_compare_exchange_n(&ap, &ap_exp, &row1, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+    int r7 = (*ap_prev)[2] + (*__atomic_load_n(&ap, __ATOMIC_ACQUIRE))[3];
+
+    __atomic_store_n(&holder.cb, (void*)0, __ATOMIC_RELAXED);
+    int is_null = __atomic_load_n(&holder.cb, __ATOMIC_RELAXED) == 0;
+
+    return ((uint64_t)(uint32_t)r1) ^ ((uint64_t)(uint32_t)r2 << 8) ^ ((uint64_t)(uint32_t)r3 << 16) ^
+           ((uint64_t)(uint32_t)r4 << 24) ^ ((uint64_t)(uint32_t)r5 << 32) ^ ((uint64_t)(uint32_t)r6 << 40) ^
+           ((uint64_t)(uint32_t)r7 << 48) ^ ((uint64_t)cx << 60) ^ ((uint64_t)acx << 61) ^ ((uint64_t)is_null << 62);
+}

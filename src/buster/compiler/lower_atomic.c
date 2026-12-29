@@ -1082,12 +1082,12 @@ static bool wf_atomic_assign_compat_cold(WfEngine* eng, WfType src, WfType dst, 
     const bool src_cx = !src_ptr && wf_ty_is_complex(eng, cs.word);
     const bool dst_vec = !dst_ptr && wf_ty_is_vector(eng, cd.word);
     const bool src_vec = !src_ptr && wf_ty_is_vector(eng, cs.word);
-    const bool dst_rec = !dst_ptr && !dst_cx && !dst_vec && (cd.word & BUSTER_WF_TY_STRUCT) != 0u;
-    const bool src_rec = !src_ptr && !src_cx && !src_vec && (cs.word & BUSTER_WF_TY_STRUCT) != 0u;
-    const bool src_void = !src_ptr && (cs.word & BUSTER_WF_TY_VOID) != 0u;
+    const bool dst_rec = !dst_ptr && !dst_cx && !dst_vec && (cd.word & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
+    const bool src_rec = !src_ptr && !src_cx && !src_vec && (cs.word & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
+    const bool src_void = !src_ptr && (cs.word & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == BUSTER_WF_TY_VOID;
     const bool dst_bool = !dst_ptr && wf_ty_is_bool(cd.word);
     const bool dst_arith = !dst_ptr && !dst_rec && !dst_vec && (cd.word & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == 0u;
-    const bool src_arith = !src_ptr && !src_rec && !src_vec && !src_void && (cs.word & BUSTER_WF_TY_ARRAY) == 0u;
+    const bool src_arith = !src_ptr && !src_rec && !src_vec && !src_void && (cs.word & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == 0u;
 
     bool ok = false;
     const char* err = msg;
@@ -1116,10 +1116,12 @@ static bool wf_atomic_assign_compat_cold(WfEngine* eng, WfType src, WfType dst, 
             const WfTypeCode dq = wf_type_own_quals(eng, dt.code);
             const WfTypeCode sq = wf_type_own_quals(eng, st.code);
             const bool quals_ok = (sq & ~dq) == 0u;
-            const bool dt_void = !wf_type_is_pointer(dt) && !wf_atomic_is_deep_ptr(eng, dt.word) && (dt.word & BUSTER_WF_TY_VOID) != 0u;
-            const bool st_void = !wf_type_is_pointer(st) && !wf_atomic_is_deep_ptr(eng, st.word) && (st.word & BUSTER_WF_TY_VOID) != 0u;
             const bool dt_fn = wf_ty_is_fn_type(dt.word);
             const bool st_fn = wf_ty_is_fn_type(st.word);
+            const bool dt_void = !wf_type_is_pointer(dt) && !wf_atomic_is_deep_ptr(eng, dt.word) && !dt_fn &&
+                                 (dt.word & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == BUSTER_WF_TY_VOID;
+            const bool st_void = !wf_type_is_pointer(st) && !wf_atomic_is_deep_ptr(eng, st.word) && !st_fn &&
+                                 (st.word & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == BUSTER_WF_TY_VOID;
             const bool dt_at = wf_type_kind(eng, wf_type_canonical(eng, dt)) == WF_ROW_ATOMIC || wf_atomic_pointee_is_atomic(eng, dt.word);
             const bool st_at = wf_type_kind(eng, wf_type_canonical(eng, st)) == WF_ROW_ATOMIC || wf_atomic_pointee_is_atomic(eng, st.word);
             if (quals_ok)
