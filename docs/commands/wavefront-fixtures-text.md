@@ -40,6 +40,9 @@ Part of [the wavefront guide](wavefront.md).
   lines hung the driver at 17 of those targets before #5312's fix (below).
 - `pp_grow.c` has 24 macros of 58 new names each, so that the first use of one of them fills the table of names while the
   loop that replaces macros reads it.
+- `pp_open_call.c`: a macro's text opens a call that the tokens behind the macro's use close (`#define F G(` and `F 1)`), with nested
+  parentheses, several arguments, `#`, `##` and `__COUNTER__`, and with a call of what the first one leaves. Every tile target from 16 to 80
+  must give the same object, since the call's end can lie in a later tile.
 - `pp_order.c` checks what a macro call reads of its arguments, and when: a `__LINE__` in an argument, behind an alias or where its macro
   is used first, a `__COUNTER__` in several arguments, strings beside `##` (`L ## #x`), a `)` in an argument that an inner call drops,
   and a macro that a call's own text names where its plan was made outside of that call.
@@ -195,13 +198,14 @@ Part of [the wavefront guide](wavefront.md).
 - `dollar_names.c` ([#6198](https://github.com/buster14a/buster/issues/6198)): names with a `$` as macros, parameters, objects
   and guards, in every directive that has a name, from one byte to more than 64, at every tile target from 16 to 80.
 - `condition_groups.c` ([#5916](https://github.com/buster14a/buster/issues/5916)): the group that a `#if` takes with a macro call
-  behind `0 &&` or `1 ||` whose replacement has operators outside parentheses, and with 15 to 66 tokens.
+  behind `0 &&` or `1 ||` whose replacement has operators outside parentheses, and with 15 to 66 tokens. Also `!`, `~` and `-` in front
+  of a comparison or a sum, and names of directives in a skipped group that begin like `#else` and go on for 34 to 38 letters (#4961).
 - `operand_blanks.c` ([#6198](https://github.com/buster14a/buster/issues/6198)): tokens that touch, spelled by `#`: digraphs, numbers
   that start with a dot, dots, operators longer than any token, and the blanks of expansions that leave nothing, with case ranges
   and operators without blanks as code, at every tile target from 16 to 80.
 - `splice_comment.c` ([#5968](https://github.com/buster14a/buster/issues/5968),
   [#5969](https://github.com/buster14a/buster/issues/5969), [#5970](https://github.com/buster14a/buster/issues/5970)): splices in
-  comment ends and openers, before a `#define`'s name and in pragmas, also as CRLF, both at every tile target from 16 to
+  comment ends and openers, before a `#define`'s name and in pragmas, and comments that go on over a `#define`'s line behind a `//` in a string, also as CRLF, both at every tile target from 16 to
   80. The suite's sweep puts each behind 0 to 139 bytes, over the edges of a 64-byte block.
 - `splice_digraph.c` ([#5937](https://github.com/buster14a/buster/issues/5937)): splices in digraphs, as brackets, as a directive's
   `#` in active and skipped groups, and in macro bodies and `#` operands.

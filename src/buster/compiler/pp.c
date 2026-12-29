@@ -1582,12 +1582,15 @@ static void wf_pp_get_macro_slow_cold(WfEngine* eng, uint32_t mid)
     }
 }
 
+// Macro mid, whose text has been read. Its row moves when a table grows: a text that is read can take waiting #defines into it
+// (wf_late_take). So nobody may write to a row that it had before another macro's text was read or a plan was made.
 static inline __attribute__((always_inline)) WfMacro* wf_pp_get_macro(WfEngine* eng, uint32_t mid)
 {
-    WfMacro* const m = &eng->macros[mid];
+    WfMacro* m = &eng->macros[mid];
     if (BUSTER_UNLIKELY(m->mac_kind == WF_MAC_LAZY))
     {
         wf_pp_materialize_macro_cold(eng, mid);
+        m = &eng->macros[mid];
     }
     if (BUSTER_UNLIKELY((uint8_t)eng->hdr_rec_active | eng->pp_dep_capture_on))
     {
@@ -5949,6 +5952,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
         eng->pp_hs_cap = deep ? BUSTER_WF_PP_HS_CAP : 2u * BUSTER_WF_PP_STREAM_FEW;
         wf_pp_hs_reset(eng);
         eng->pp_stream_saw_dynamic = false;
+        eng->pp_stream_open = false;
         eng->pp_stream_saw_paste = false;
 
         uint32_t fp = 0u;
@@ -7063,6 +7067,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             }
                             break;
                         }
+                        eng->pp_stream_open |= fp == 0u;
                         // At EOF: emit macro name literally and restore stack.
                         if (fr->is_prescan)
                         {
@@ -7265,12 +7270,6 @@ static uint32_t wf_pp_expand_stream_cold(
 // ---------------------------------------------------------------------------
 // 6. Full #define / #undef / #pragma / #line Handlers
 // ---------------------------------------------------------------------------
-
-static inline uint32_t wf_batch_mac_hash(uint32_t id, uint64_t dh)
-{
-    uint64_t h = (dh ^ ((uint64_t)id * UINT64_C(0x9e3779b97f4a7c15))) * UINT64_C(0xbf58476d1ce4e5b9);
-    return (uint32_t)(h ^ (h >> 32));
-}
 
 // What this unit's macro of that name is defined as, 0 if it isn't a macro.
 static inline uint64_t wf_pp_def_of(const WfEngine* eng, uint32_t id)
@@ -7551,19 +7550,6 @@ static void wf_pp_body_unsplice_offsets_cold(const uint8_t* src, uint64_t p, uin
     }
 }
 
-// Whether one of the n token kinds at kinds is k. Reads no byte past them.
-static inline bool wf_kinds_have(const uint8_t* kinds, uint32_t n, uint8_t k)
-{
-    const __m512i vk = _mm512_set1_epi8((char)k);
-    uint64_t found = 0u;
-    for (uint32_t i = 0u; i < n; i += 64u)
-    {
-        const __mmask64 m = n - i >= 64u ? ~(__mmask64)0 : ((UINT64_C(1) << (n - i)) - 1u);
-        found |= (uint64_t)_mm512_mask_cmpeq_epi8_mask(m, _mm512_maskz_loadu_epi8(m, (const void*)(kinds + i)), vk);
-    }
-    return found != 0u;
-}
-
 // Whether a parenthesis among tokens [0, n) has its partner elsewhere, or, if by_comma, a comma is outside of all of them.
 BUSTER_WF_WARM_FE
 static __attribute__((noinline)) bool wf_pp_events_divide_args(const uint8_t* kinds, uint32_t n, bool by_comma)
@@ -7667,7 +7653,7 @@ static inline bool wf_pp_body_failed(const WfEngine* eng, const WfPpBody* r)
 // Where a literal of a copy is spelled in the source: nowhere, since an offset in the copy may meet other text there.
 #define BUSTER_WF_PP_NO_PLACE (UINT32_MAX - 4096u)
 
-// No name behind this one is a keyword by its number (wf_kw_kind_for_id). __LINE__ is `reserved` by its underscore.
+// No name behind this one is a keyword by its number (wf_kw_kind_for_eng). __LINE__ is `reserved` by its underscore.
 #if BUSTER_WF_CXX
 #define BUSTER_WF_PP_LAST_WORD_ID UINT32_MAX
 #else
@@ -8524,10 +8510,9 @@ BUSTER_WF_WARM_FE
 static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_work_in)
 {
     BUSTER_UNUSED(allow_work_in);
-    WfMacro* const slot = &eng->macros[mid];
-    const uint32_t id = slot->ident_id;
-    const uint32_t place = slot->tok_start;
-    const uint32_t size = slot->tok_count;
+    const uint32_t id = eng->macros[mid].ident_id;
+    const uint32_t place = eng->macros[mid].tok_start;
+    const uint32_t size = eng->macros[mid].tok_count;
     if (BUSTER_UNLIKELY(eng->pp_strict_ansi) && mid < BUSTER_WF_MAX_MACROS && eng->macro_raw_span != NULL && eng->macro_raw_span[mid] == 0u)
     {
         // Another definition is compared with this text (wf_pp_check_redef_buf_cold).
@@ -8645,11 +8630,11 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 }
             }
             eng->pp_has_split_parens |= split;
-            *slot = m;
-            wf_pp_sync_mac_fast(eng, mid, slot);
+            eng->macros[mid] = m;
+            wf_pp_sync_mac_fast(eng, mid, &m);
             if (eng->batch_ident_persist && place >= BUSTER_WF_VFS_BASE(eng)) // a header's: the unit's own text is gone with it
             {
-                wf_pp_keep_macro(eng, mid, slot, split);
+                wf_pp_keep_macro(eng, mid, &m, split);
             }
         }
     }
@@ -20562,6 +20547,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
         n = wn;
     }
 
+    mac = &eng->macros[mid];
     if (ok && stable && n > 0u)
     {
         const uint8_t lk = cur->kind[n - 1u];
@@ -21627,7 +21613,7 @@ static void wf_pp_plan_range(WfPpPlan* p, uint32_t from, uint32_t to)
         const uint32_t i = next < to ? next : to;
         const uint32_t id = i < to ? eng->pp_tok_data[p->text + i] : 0u;
         const uint32_t mid = wf_mid_of(eng, id);
-        const WfMacro* const mac = mid != 0u ? wf_pp_get_macro(eng, mid) : NULL;
+        const WfMacro* mac = mid != 0u ? wf_pp_get_macro(eng, mid) : NULL;
         const uint8_t kind = mac != NULL ? mac->mac_kind : 0u;
         const uint8_t flags = eng->pp_tok_flags[p->text + i];
         const bool name = kind == WF_MAC_FUNC && !(i + 1u < to && eng->pp_tok_kind[p->text + i + 1u] == WF_TOK_LPAREN);
@@ -21670,7 +21656,9 @@ static void wf_pp_plan_range(WfPpPlan* p, uint32_t from, uint32_t to)
         }
         else
         {
-            p->ok &= wf_pp_plan_ready(p, mid) && mac->cached_need <= 128u;
+            const bool ready = wf_pp_plan_ready(p, mid);
+            mac = &eng->macros[mid];
+            p->ok &= ready && mac->cached_need <= 128u;
             const uint32_t text = mac->cached_mode == 7u ? eng->pp_tmpls[mac->param_start].lit_off : mac->param_start;
             p->ok &= mac->cached_mode == 5u || (mac->cached_mode == 7u && (eng->pp_tmpls[mac->param_start].flags & ~(BUSTER_WF_TMPL_DYN | BUSTER_WF_TMPL_FLT)) == 0u);
             if (p->ok)
@@ -22025,6 +22013,7 @@ static __attribute__((noinline)) bool wf_pp_plan_make(WfEngine* eng, uint32_t mi
         }
     }
     p.ok = p.ok && !eng->failed;
+    mac = &eng->macros[mid];
     if (p.ok)
     {
         wf_pp_plan_install(eng, mid, mac, text, n, &p);
@@ -22076,11 +22065,13 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(WfEngine* eng, uin
             const bool failed = eng->failed;
             const char* const reason = eng->fail_reason;
             const bool made = wf_pp_plan_make(eng, mid, mac, user);
+            mac = &eng->macros[mid];
             if (!made)
             {
                 eng->failed = failed;
                 eng->fail_reason = reason;
                 wf_pp_compile_tmpl_complex_cold(eng, mid, mac, mac_gen, NULL);
+                mac = &eng->macros[mid];
             }
             if (BUSTER_UNLIKELY(!failed && eng->failed) && user != NULL)
             {
@@ -22160,42 +22151,31 @@ static bool wf_pp_phase2_grow_cold(WfEngine* eng, uint32_t need)
     return longer;
 }
 
-// Outlined General Case E (keeps wf_pp_expand_subtile_cold compact in L1I with minimal stack spills!).
+// The end of the tokens that a macro in front of token `end` can take: of the names and the parentheses that follow one another there. It is
+// `count` if a parenthesis isn't closed.
 BUSTER_WF_COLD
-static uint32_t wf_pp_phase2_case_e_cold(
-    WfEngine* eng, WfTile* tile, uint32_t start_count,
-    const uint8_t* kinds, const uint32_t* datas, uint32_t src_base, uint32_t count,
-    uint32_t in_i, bool is_eof, uint32_t half, uint32_t seg_cap, uint32_t saved_cap,
-    WfPpTok* seg_in, WfPpTok* exp_out,
-    uint8_t* out_k, uint32_t* out_d, uint32_t* io_out_n, uint32_t max_tile, bool* io_spilled,
-    uint32_t* io_dl_cursor, uint32_t* io_last_soff, uint32_t* out_defer_stk_cnt)
+static uint32_t wf_pp_segment_end_cold(const uint8_t* kinds, uint32_t end, uint32_t count)
 {
-    uint32_t seg_end = in_i + 1u;
-    for (;;)
+    bool more = end < count;
+    while (more)
     {
-        if (seg_end < count && kinds[seg_end] == WF_TOK_LPAREN)
-        {
-            const uint32_t next_end = wf_pp_skip_balanced_parens(kinds, seg_end, count);
-            if (next_end == UINT32_MAX)
-            {
-                seg_end = count;
-                break;
-            }
-            seg_end = next_end;
-            continue;
-        }
-        if (seg_end < count && kinds[seg_end] == WF_TOK_MACRO_IDENT)
-        {
-            seg_end += 1u;
-            continue;
-        }
-        break;
+        const bool open = kinds[end] == WF_TOK_LPAREN;
+        const uint32_t next = open ? wf_pp_skip_balanced_parens(kinds, end, count) : end + (kinds[end] == WF_TOK_MACRO_IDENT ? 1u : 0u);
+        more = next != end && next < count;
+        end = next < count ? next : count;
     }
-    uint32_t out_n = *io_out_n;
+    return end;
+}
+
+// Expands the tokens [in_i, seg_end), which begin with a macro's name, into exp_out. Returns their number.
+BUSTER_WF_COLD
+static uint32_t wf_pp_segment_expand_cold(
+    WfEngine* eng, const WfTile* tile, const uint8_t* kinds, const uint32_t* datas, uint32_t src_base, uint32_t count,
+    uint32_t in_i, uint32_t seg_end, bool is_eof, uint32_t half, uint32_t seg_cap, uint32_t seg_base_soff,
+    WfPpTok* seg_in, WfPpTok* exp_out, uint32_t* io_dl_cursor, uint32_t* io_last_soff, uint32_t* out_defer, bool* out_truncated)
+{
     uint32_t dl_cursor = *io_dl_cursor;
     uint32_t last_soff = *io_last_soff;
-    const uint32_t seg_base_soff = wf_pp_resolve_inv_soff(eng, tile, start_count, out_k, out_d, out_n,
-                                                          kinds, datas, src_base, in_i, count, &dl_cursor, &last_soff);
     const uint32_t seg_n = seg_end - in_i;
     const uint32_t n_in = seg_n < seg_cap ? seg_n : seg_cap;
 #if BUSTER_WF_CXX
@@ -22260,9 +22240,48 @@ static uint32_t wf_pp_phase2_case_e_cold(
 
     eng->pp_work_cap = half;
     const bool seg_allow_defer = (!is_eof && seg_end == count);
+    const uint32_t n_out = wf_pp_expand_stream_cold(eng, seg_in, n_in, exp_out, seg_cap, seg_allow_defer, out_defer, out_truncated);
+    *io_dl_cursor = dl_cursor;
+    *io_last_soff = last_soff;
+    return n_out;
+}
+
+// Outlined General Case E (keeps wf_pp_expand_subtile_cold compact in L1I with minimal stack spills!).
+BUSTER_WF_COLD
+static uint32_t wf_pp_phase2_case_e_cold(
+    WfEngine* eng, WfTile* tile, uint32_t start_count,
+    const uint8_t* kinds, const uint32_t* datas, uint32_t src_base, uint32_t count,
+    uint32_t in_i, bool is_eof, uint32_t half, uint32_t seg_cap, uint32_t saved_cap,
+    WfPpTok* seg_in, WfPpTok* exp_out,
+    uint8_t* out_k, uint32_t* out_d, uint32_t* io_out_n, uint32_t max_tile, bool* io_spilled,
+    uint32_t* io_dl_cursor, uint32_t* io_last_soff, uint32_t* out_defer_stk_cnt)
+{
+    uint32_t seg_end = wf_pp_segment_end_cold(kinds, in_i + 1u, count);
+    uint32_t out_n = *io_out_n;
+    uint32_t dl_cursor = *io_dl_cursor;
+    uint32_t last_soff = *io_last_soff;
+    const uint32_t seg_base_soff = wf_pp_resolve_inv_soff(eng, tile, start_count, out_k, out_d, out_n,
+                                                          kinds, datas, src_base, in_i, count, &dl_cursor, &last_soff);
+    // A macro's text can open a call that the tokens behind the macro close, as `#define F G(` does in `F 1)`. They are the call's, too.
+    const uint32_t counter = eng->pp_counter;
+    uint32_t n_out = 0u;
     uint32_t seg_defer = 0u;
     bool seg_truncated = false;
-    const uint32_t n_out = wf_pp_expand_stream_cold(eng, seg_in, n_in, exp_out, seg_cap, seg_allow_defer, &seg_defer, &seg_truncated);
+    bool more = true;
+    while (more)
+    {
+        uint32_t cursor = dl_cursor;
+        uint32_t soff = last_soff;
+        eng->pp_counter = counter;
+        n_out = wf_pp_segment_expand_cold(eng, tile, kinds, datas, src_base, count, in_i, seg_end, is_eof, half, seg_cap, seg_base_soff, seg_in, exp_out,
+                                          &cursor, &soff, &seg_defer, &seg_truncated);
+        const bool open = eng->pp_stream_open && !eng->failed && seg_end < count;
+        const uint32_t closed = open ? wf_pp_skip_balanced_parens(kinds, seg_end - 1u, count) : UINT32_MAX;
+        more = open && (closed != UINT32_MAX || !is_eof);
+        seg_end = more ? (closed != UINT32_MAX ? wf_pp_segment_end_cold(kinds, closed, count) : count) : seg_end;
+        dl_cursor = more ? dl_cursor : cursor;
+        last_soff = more ? last_soff : soff;
+    }
     eng->pp_work_cap = saved_cap;
     if (seg_truncated)
     {
@@ -23426,6 +23445,7 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
         if (BUSTER_UNLIKELY(!wf_pp_plan_valid(eng, x_mid, xmac, mac_gen)))
         {
             wf_pp_compile_tmpl_cold(eng, x_mid, xmac, mac_gen, NULL);
+            xmac = &eng->macros[x_mid];
         }
         if (xmac->cached_mode != 7u)
         {
@@ -24018,10 +24038,11 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_calls_argument(
         result = 2u;
         if (fmid != 0u && ctx->scr_depth < 16u && eng->hdr_rec_active == 0u && eng->pp_dep_capture_on == 0u)
         {
-            WfMacro* const f = &eng->macros[fmid];
+            WfMacro* f = &eng->macros[fmid];
             if (!wf_pp_plan_valid(eng, fmid, f, eng->pp_macro_gen))
             {
                 wf_pp_compile_tmpl_cold(eng, fmid, f, eng->pp_macro_gen, NULL);
+                f = &eng->macros[fmid];
             }
             const WfPpTmpl* const ft = &eng->pp_tmpls[f->param_start];
             const bool plain = f->cached_mode == 5u || (f->cached_mode == 7u && (ft->flags & (BUSTER_WF_TMPL_DYN | BUSTER_WF_TMPL_PASTE | BUSTER_WF_TMPL_STR | BUSTER_WF_TMPL_CALL_OBJ)) == 0u);
@@ -24911,6 +24932,7 @@ static uint32_t wf_pp_exec_mac_soa(
         if (BUSTER_UNLIKELY(!wf_pp_plan_valid(eng, mid, mac, mac_gen)))
         {
             wf_pp_compile_tmpl_cold(eng, mid, mac, mac_gen, NULL);
+            mac = &eng->macros[mid];
         }
         cm = mac->cached_mode;
 
