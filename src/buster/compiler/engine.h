@@ -3450,6 +3450,7 @@ struct WfOutput
 #define BUSTER_WF_ATOMIC_FNS 11u // of libatomic, that the compiler's own code calls (compiler/lower_atomic.c)
 
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
+typedef struct WfMemoryMap WfMemoryMap;
 typedef struct WfEngine WfEngine;
 struct WfEngine
 {
@@ -3917,6 +3918,10 @@ struct WfEngine
     uint32_t vfs_floor;
     uint32_t vfs_hole_start;
     uint32_t vfs_hole_end;
+    // In the static front, counted as vfs_used is: where the page behind the engine starts, the third huge page, and what is behind the front.
+    uint32_t front_behind;
+    uint32_t front_huge;
+    uint32_t front_end;
     uint64_t vfs_inc_print;
 
     // Direct ftruncate + mmap(MAP_SHARED) ELF output emission (#5105).
@@ -4246,6 +4251,8 @@ struct WfEngine
     uint32_t label_off_cap;
     void* memb_heap_raw;
     uint64_t memb_heap_sz;
+    const WfMemoryMap* memory_map; // what tables there are (tables.c)
+    void* elf_scratch; // the queued mops' place, for a WfElfScratch: no code waits any more when the object is written
     uint32_t vfs_base;
     uint32_t src_head_end; // where the main file's text and the strings behind it have to end in src
     bool static_front;

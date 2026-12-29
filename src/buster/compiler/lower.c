@@ -34088,6 +34088,30 @@ static inline uint64_t wf_decl_attr_bits(const WfEngine* eng)
     return wf_decl_always_inline_bit(eng) | ((eng->decl_link_attrs & BUSTER_WF_LINK_NORETURN) != 0u ? BUSTER_WF_FUNC_NORETURN_BIT : 0u);
 }
 
+// Room for as many functions that are held back, and for their tokens.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_grow_inl_cold(WfEngine* eng, uint32_t min_defs, uint32_t min_toks)
+{
+    bool ok = min_defs <= eng->inl_def_cap || wf_grow_cold(eng, WF_TABLE_INL_DEF, min_defs);
+    if (ok && min_toks > eng->inl_tok_cap)
+    {
+        ok = wf_grow_cold(eng, WF_TABLE_INL_TOK, min_toks);
+        if (ok && eng->inl_data_used + 16u <= eng->inl_tok_cap)
+        {
+            memset(eng->inl_data + eng->inl_data_used, 0, 16u * sizeof(uint32_t));
+        }
+    }
+    return ok;
+}
+
+// Room in the queue of functions for one more with as many parameters as any has, or false when it is full and has to be emptied.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_grow_qfn_cold(WfEngine* eng)
+{
+    return (eng->qfn_count < eng->qfn_cap || wf_grow_cold(eng, WF_TABLE_QFN, eng->qfn_count + 1u)) &&
+           (eng->qfn_pused + BUSTER_WF_MAX_PARAMS <= eng->qfn_param_cap || wf_grow_cold(eng, WF_TABLE_QFN_PARAM, eng->qfn_pused + BUSTER_WF_MAX_PARAMS));
+}
+
 // Keeps a static inline function's body back until something names it. It flushes no queue: wf_flush_queued_fns
 // calls it from inside its own loop, with the queue already emptied, so the flush goes in wf_defer_static_inline_cold,
 // which the declarations call, and the two never call each other (#5443).

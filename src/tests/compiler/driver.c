@@ -558,7 +558,7 @@ static bool wf_test_medium_emit(char* dst, uint64_t cap, uint64_t* pos, const ch
     return ok;
 }
 
-// The tables of a unit compiled alone start with little room (memory.c). This source needs more of each table in `grows`, whatever
+// The tables of a unit compiled alone start with little room (tables.c). This source needs more of each table in `grows`, whatever
 // they start with, so that all of them move while the unit is compiled (under wf_gates' ASan+UBSan sweep too), and it still compiles to
 // an object (#5349).
 static bool wf_test_medium_compact_growth(void)

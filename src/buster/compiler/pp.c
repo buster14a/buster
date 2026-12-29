@@ -18,48 +18,15 @@ static inline bool cxx_word_is_macro(const uint64_t* macro_bits);
 
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_str_cold(WfEngine* eng, const uint8_t* sp, uint32_t slen, uint8_t* dp);
 BUSTER_WF_COLD static void wf_pp_materialize_all_lazy_cold(WfEngine* eng);
-BUSTER_WF_WARM_FE static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t align);
 
 // ---------------------------------------------------------------------------
 // 1. Contiguous Virtual Source Arena & AVX-512 Incremental Line Counter
 // ---------------------------------------------------------------------------
 
-BUSTER_WF_WARM_FE
-static uint32_t wf_src_arena_alloc_cold(WfEngine* eng, uint32_t bytes)
+// Whether the unit's headers have room for one more, as many as they may be.
+static inline bool wf_hdr_has_room(WfEngine* eng)
 {
-    uint32_t result;
-    uint32_t off = (eng->src_arena_used + 7u) & ~7u;
-    if (eng->static_front && (uint64_t)off + (uint64_t)bytes + 256u > (uint64_t)eng->src_head_end && bytes < UINT32_MAX / 2u)
-    {
-        // The front has room for the main file's text alone. What it needs more goes on farther up, still in one piece at a time and in
-        // ascending order, so that src_arena_used stays the end of all that has text. Each piece has twice the bytes of the one before, and
-        // another look at the same text begins with the last: the hundred that an error can take need hardly more memory than one.
-        uint32_t at = eng->src_spare;
-        uint32_t more = eng->src_spare_bytes;
-        if (eng->src_piece != 0u || bytes + 256u > more)
-        {
-            const uint32_t twice = more != 0u ? 2u * more : BUSTER_WF_FRONT_TEXT_STEP;
-            more = bytes + 256u > twice ? bytes + 256u : twice;
-            at = wf_vfs_arena_alloc_cold(eng, more, 8u);
-            eng->src_spare = at;
-            eng->src_spare_bytes = at != 0u ? more : 0u;
-        }
-        off = at != 0u ? at : off;
-        eng->src_piece = at != 0u ? at : eng->src_piece;
-        eng->src_head_end = at != 0u ? at + more : eng->src_head_end;
-    }
-    if ((uint64_t)off + (uint64_t)bytes + 256u > (uint64_t)eng->src_head_end)
-    {
-        result = 0u;
-        eng->failed = true;
-        eng->fail_reason = "source arena exhausted";
-    }
-    else
-    {
-        eng->src_arena_used = off + bytes;
-        result = off;
-    }
-    return result;
+    return BUSTER_LIKELY(eng->hdr_cache_count < eng->hdr_cap) || wf_grow_cold(eng, WF_TABLE_HDR, eng->hdr_cache_count + 1u);
 }
 
 BUSTER_WF_WARM_FE
@@ -496,119 +463,6 @@ static void wf_restore_spelled_ints(WfEngine* eng)
     {
         wf_restore_spelled_ints_range(eng, 0u, eng->tile->count);
     }
-}
-
-// More headers than the static front has room for: their text goes on behind it, past what else may lie there.
-BUSTER_WF_COLD
-static bool wf_static_front_map_spill_cold(WfEngine* eng)
-{
-    bool mapped = false;
-    const uint64_t spill_len = (UINT64_C(192) << 20) + BUSTER_WF_HUGE_PAGE;
-    WfStaticFront* const front = wf_static_front_of(eng);
-    // The heap starts at some place up to 1 GiB behind the program, and ends soon. Where it is in the way of the first of these, it is not in
-    // the way of the second.
-    const uint32_t holes[] = { (uint32_t)BUSTER_WF_HUGE_PAGE, 256u << 20 };
-    for (uint32_t i = 0u; !mapped && i < 2u; i += 1u)
-    {
-        const uint32_t hole = holes[i];
-        uint8_t* const spill_addr = (uint8_t*)(front + 1) + hole;
-        void* const sp = mmap(spill_addr, spill_len, PROT_READ | PROT_WRITE,
-                              MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | BUSTER_WF_MAP_FIXED_NOREPLACE, -1, 0);
-        if (sp == spill_addr)
-        {
-            (void)madvise(spill_addr, spill_len, MADV_NOHUGEPAGE);
-            eng->src_arena_raw = spill_addr;
-            eng->src_arena_map_sz = spill_len;
-            eng->vfs_hole_start = eng->src_map_limit - eng->vfs_base; // below the headers that are mapped there
-            eng->vfs_hole_end = wf_front_offset(eng, spill_addr);
-            eng->src_arena_cap = (uint64_t)eng->vfs_base + eng->vfs_hole_end + spill_len;
-            eng->src_map_limit = (uint32_t)eng->src_arena_cap;
-            eng->vfs_populate = true;
-            eng->vfs_populated = eng->vfs_hole_end;
-            mapped = true;
-        }
-        else if (sp != MAP_FAILED)
-        {
-            (void)munmap(sp, spill_len);
-        }
-    }
-    return mapped;
-}
-
-// Where the unit goes on that has filled the front up to vfs_hole_start: first behind the engine, in 4 KiB pages, and after
-// BUSTER_WF_FRONT_SMALL_BYTES of them in huge pages.
-BUSTER_WF_COLD
-static uint32_t wf_front_past_cold(WfEngine* eng, uint32_t bytes, uint32_t mask)
-{
-    const WfStaticFront* const front = wf_static_front_of(eng);
-    const uint32_t behind = wf_front_offset(eng, front->rest);
-    const uint32_t huge = wf_front_offset(eng, front->stack + 2u * BUSTER_WF_HUGE_PAGE);
-    uint32_t rel = behind;
-    if (eng->vfs_hole_end == behind && bytes + 256u <= BUSTER_WF_FRONT_SMALL_BYTES)
-    {
-        eng->vfs_hole_start = behind + BUSTER_WF_FRONT_SMALL_BYTES;
-        eng->vfs_hole_end = huge;
-    }
-    else
-    {
-        rel = huge;
-        eng->vfs_hole_start = 0u;
-        eng->vfs_hole_end = 0u;
-        eng->vfs_populate = false;
-        (void)madvise(eng->src_arena + BUSTER_WF_VFS_BASE(eng) + huge, BUSTER_WF_FRONT_BYTES - 2u * BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
-    }
-    return (rel + mask) & ~mask;
-}
-
-BUSTER_WF_WARM_FE
-static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t align)
-{
-    uint32_t result;
-    const uint32_t mask = align - 1u;
-    uint32_t rel = (eng->vfs_used + mask) & ~mask;
-    if (rel < eng->vfs_hole_end && (uint64_t)rel + (uint64_t)bytes + 256u > (uint64_t)eng->vfs_hole_start)
-    {
-        rel = eng->static_front && eng->src_arena_raw == NULL ? wf_front_past_cold(eng, bytes, mask) : (eng->vfs_hole_end + mask) & ~mask;
-    }
-    uint64_t abs_off = (uint64_t)BUSTER_WF_VFS_BASE(eng) + (uint64_t)rel;
-    if (abs_off + (uint64_t)bytes + 256u > (uint64_t)eng->src_map_limit &&
-        eng->static_front && eng->src_arena_raw == NULL &&
-        wf_static_front_map_spill_cold(eng))
-    {
-        if (rel < eng->vfs_hole_end && (uint64_t)rel + (uint64_t)bytes + 256u > (uint64_t)eng->vfs_hole_start)
-        {
-            rel = (eng->vfs_hole_end + mask) & ~mask;
-            abs_off = (uint64_t)BUSTER_WF_VFS_BASE(eng) + (uint64_t)rel;
-        }
-    }
-    if (abs_off + (uint64_t)bytes + 256u > (uint64_t)eng->src_map_limit)
-    {
-        result = 0u;
-    }
-    else
-    {
-        eng->vfs_used = rel + bytes;
-        result = (uint32_t)abs_off;
-        if (eng->vfs_populate && rel + bytes > eng->vfs_populated)
-        {
-            // read() into unmapped 4 KiB pages faults once a page inside the kernel's copy. One call maps the next
-            // stretch for about a quarter of that.
-            const uint32_t step = eng->static_front ? BUSTER_WF_FRONT_POPULATE_STEP : BUSTER_WF_VFS_POPULATE_STEP;
-            uint32_t upto = (rel + bytes + (step - 1u)) & ~(step - 1u);
-            const uint32_t max_rel = eng->src_map_limit > BUSTER_WF_VFS_BASE(eng) ? (eng->src_map_limit - BUSTER_WF_VFS_BASE(eng)) : 0u;
-            if (upto > max_rel)
-            {
-                upto = max_rel;
-            }
-            if (upto > eng->vfs_populated)
-            {
-                (void)madvise(eng->src_arena + BUSTER_WF_VFS_BASE(eng) + eng->vfs_populated, (size_t)(upto - eng->vfs_populated),
-                              BUSTER_WF_MADV_POPULATE_WRITE);
-                eng->vfs_populated = upto;
-            }
-        }
-    }
-    return result;
 }
 
 BUSTER_WF_WARM_FE

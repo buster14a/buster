@@ -3965,7 +3965,7 @@ static uint32_t wf_pool_label_cold(WfEngine* eng, const uint8_t* name, uint32_t 
     {
         if (BUSTER_UNLIKELY(eng->str_pool_used + len + 1u > eng->str_pool_cap))
         {
-            (void)wf_grow_cold(eng, WF_TABLE_STR_POOL, eng->str_pool_used + len + 1u);
+            (void)wf_grow_str_pool_cold(eng, eng->str_pool_used + len + 1u);
         }
         if (BUSTER_LIKELY(eng->str_pool_used + len + 1u <= eng->str_pool_cap))
         {
@@ -4319,6 +4319,13 @@ static uint32_t wf_vla_total_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem
         result = wf_count_of_slot(slot);
     }
     return result;
+}
+
+// Whether arr_info has room for one more type of an array or a function. Its number has 11 bits.
+static inline bool wf_array_has_room(WfEngine* eng)
+{
+    return BUSTER_LIKELY(eng->arr_count + 1u < 2047u) &&
+           (BUSTER_LIKELY(eng->arr_count + 1u < eng->arr_cap) || wf_grow_cold(eng, WF_TABLE_ARRAY, eng->arr_count + 2u));
 }
 
 // The word of an array of elem_count elements of elem_sz bytes, `[0]` if NONE says so. An array of variable size has its count

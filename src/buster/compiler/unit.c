@@ -86,6 +86,7 @@ static inline uint32_t wf_intern_one(WfEngine* eng, const uint8_t* p, uint32_t l
 #if BUSTER_WF_OPT
 #include <buster/compiler/opt/capture.c>
 #endif
+#include <buster/compiler/tables.c>
 
 static inline uint64_t wf_now_ns(void)
 {
@@ -270,6 +271,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     const bool is_unity = plan == WF_PLAN_UNITY;
     const bool is_batch = plan == WF_PLAN_BATCH;
     const uint32_t* const caps = wf_plan_caps[plan];
+    eng->memory_map = &wf_memory_map;
+    _Static_assert(sizeof(WfElfScratch) <= sizeof(eng->mops) && _Alignof(WfElfScratch) <= 64u, "it fits into their place");
+    eng->elf_scratch = eng->mops;
     eng->is_unity = is_unity;
     eng->use_dense_huge = !alone;
     eng->grow_in_front = alone;
@@ -289,11 +293,14 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         // The offsets start with the main file's text, which has room for more behind it, and go on with the tables.
         WfStaticFront* const f = wf_static_front_of(eng);
         const bool own_text = plan != WF_PLAN_SMALL;
-        eng->src_arena = own_text ? f->low : f->stack - sizeof(WfFrontBelow);
+        eng->src_arena = own_text ? f->low : wf_front_below(f);
         eng->vfs_base = (uint32_t)(f->low - eng->src_arena) + (own_text ? BUSTER_WF_FRONT_TEXT_ROOM(eng->src_len) : 0u);
         eng->src_arena_cap = (uint64_t)((uint8_t*)&f->reserve - eng->src_arena);
         eng->vfs_hole_start = wf_front_offset(eng, &f->eng);
         eng->vfs_hole_end = wf_front_offset(eng, f->rest);
+        eng->front_behind = eng->vfs_hole_end;
+        eng->front_huge = wf_front_offset(eng, (const uint8_t*)f + 2u * BUSTER_WF_HUGE_PAGE);
+        eng->front_end = wf_front_offset(eng, f + 1);
         eng->src_map_limit = (uint32_t)eng->src_arena_cap;
         eng->vfs_populate = plan != WF_PLAN_SMALL;
     }
@@ -373,7 +380,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                     .base = f->slab,
                     .size = BUSTER_WF_FRONT_SLAB_BYTES,
                 };
-                eng->rodata = plan == WF_PLAN_SMALL ? eng->rodata : f->stack - sizeof(WfFrontBelow);
+                eng->rodata = plan == WF_PLAN_SMALL ? eng->rodata : wf_front_below(f);
             }
         }
         else
@@ -1961,7 +1968,7 @@ static bool wf_load_source_buf_into_slab(WfEngine* eng, const char* path, const 
             // The file's name comes right behind the text, mostly in its last page.
             eng->src_arena_used = (uint32_t)sz + 2u * BUSTER_WF_SRC_PAD;
             wf_init_src_frame_0(eng, path, sz);
-            if (eng->static_front && eng->src_arena == wf_static_front_of(eng)->stack - sizeof(WfFrontBelow))
+            if (eng->static_front && eng->src_arena == wf_front_below(wf_static_front_of(eng)))
             {
                 // A unit without headers makes its object right behind them.
                 eng->src_head_end = (eng->src_arena_used + 16u + 63u) & ~63u;
@@ -2640,7 +2647,7 @@ static void wf_promote_heavy_unity_cold(WfEngine* eng)
             uint64_t need = 0u;
             for (uint32_t i = 0u; i < 3u; i += 1u)
             {
-                need += wf_place_columns(eng, wf_table_columns(tables[i]), (uint64_t)caps[i] + wf_tables[tables[i]].slack, NULL, 0u);
+                need += wf_place_columns(eng, wf_table_columns(eng, tables[i]), (uint64_t)caps[i] + wf_tables[tables[i]].slack, NULL, 0u);
             }
             const uint64_t b2_off = (uint64_t)(b2_ptr - ds_lo);
             if (b2_off + need <= eng->dense_slab.size)
@@ -2659,7 +2666,7 @@ static void wf_promote_heavy_unity_cold(WfEngine* eng)
                 uint8_t* to = (uint8_t*)b2_ptr;
                 for (uint32_t i = 0u; i < 3u; i += 1u)
                 {
-                    to += wf_place_columns(eng, wf_table_columns(tables[i]), (uint64_t)caps[i] + wf_tables[tables[i]].slack, to, 0u);
+                    to += wf_place_columns(eng, wf_table_columns(eng, tables[i]), (uint64_t)caps[i] + wf_tables[tables[i]].slack, to, 0u);
                     *wf_table_field(eng, wf_tables[tables[i]].cap) = caps[i];
                 }
                 eng->dense_slab.used = b2_off + need;
