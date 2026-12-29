@@ -369,9 +369,11 @@ build/wf_layout                                       # writes src/buster/app/cc
 - It needs the pinned toolchain on `PATH` (or `--clang DIR`) and a CPU that runs `buster-cc`; no Pin, no counters of the
   CPU. It counts with code of its own in front of each block, and reads the counts out of the process as it exits.
 - It trains on c-testsuite, musl, Lua and SQLite's two files. The RAD Debugger's programs are left out, to show what the
-  layout is worth on other code. Two runs on one tree write the same file.
+  layout is worth on other code. Two runs on one tree and one directory of inputs write the
+  same file.
 - **An old file loses its worth, and does no harm.** Lines that have moved within their function find no count or a
-  neighbour's. On `main` at the end of 2026 half of the gain was left after 14 hours and a third or more after three days. Make it
+  neighbour's. On `main` at the end of 2026, in a cloud container, a new file gave 1.6%, one of 5 hours 1.2%, of 14 hours to three days
+  0.6% and of five days 0.3%; no corpus got slower. Make it
   again when the engine's hot code has changed much, and before a release.
 - A comparison of two trees with one file can charge the head up to 0.4% for lines that it moved. If a result hangs on that,
   make each side's own file, or build both with `-g0 -Wno-backend-plugin` behind the flags, which leaves the layout out.

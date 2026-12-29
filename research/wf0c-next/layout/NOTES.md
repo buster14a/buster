@@ -1,6 +1,8 @@
-# Code layout from a text profile (WIP)
+# Code layout for `buster-cc` from counts in a text file
 
-`-mllvm -fs-profile-file=` gives clang's block placement the exact counts of each block, after inlining and register allocation, so code generation
-stays the same. Profile: function, line offset, discriminator, count. `edges.sh` counts, `samples.py` makes the profile, `use.sh` builds with it.
-Container, 331 rounds, four copies each: this 1.0168, BOLT 1.0168. Objects identical on all eight corpora.
-Ageing on main, container: same tree 1.014, 5 h 1.011, 14 h 1.009, 2 days 1.006, 3 days 1.008, 5 days 1.003.
+What it is, how it is made again and how it ages: `docs/commands/wavefront-timing.md`, "Code layout". Here is how it was found. All times are
+wall times in a cloud container (Intel, 64 KiB L1I), ten fresh copies of each build, some 300 rounds, against the build without it.
+
+- `edges.sh`, `samples.py`: counts by Pin, and a profile from them (the first experiments). `variant.sh`, `use.sh`: builds. `eval.sh`: exact and
+  modelled counts, with a branch table that starts at not taken, as Zen 5 does; the lead's starts at taken, which charges a good layout for
+  the branches that a short process sees once. `time.sh`: times. `survive.py`: how much of an old profile still finds its lines.

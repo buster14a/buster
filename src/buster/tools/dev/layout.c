@@ -19,6 +19,7 @@
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/personality.h>
 #include <sys/ptrace.h>
 
 #include "corpora.h"
@@ -147,7 +148,8 @@ static void layout_redirect(const char* path, int flags, int to)
     }
 }
 
-// Starts ARGV in DIRECTORY, or here, with its input and output from and to files, or none. A TRACED one stops at its execve.
+// Starts ARGV in DIRECTORY, or here, with its input and output from and to files, or none. A TRACED one stops at its execve. It has no
+// environment and its stack where the last one had it: strings are read in aligned blocks, so where they lie changes counts.
 static pid_t layout_start(char* const* argv, const char* directory, const char* input, const char* output, bool traced)
 {
     fflush(NULL);
@@ -156,7 +158,7 @@ static pid_t layout_start(char* const* argv, const char* directory, const char* 
     {
         layout_redirect(input != NULL ? input : "/dev/null", O_RDONLY, 0);
         layout_redirect(output != NULL ? output : "/dev/null", O_WRONLY | O_CREAT | O_TRUNC, 1);
-        if ((directory == NULL || chdir(directory) == 0) && (!traced || ptrace(PTRACE_TRACEME, 0, NULL, NULL) == 0))
+        if ((directory == NULL || chdir(directory) == 0) && (!traced || (clearenv() == 0 && personality(ADDR_NO_RANDOMIZE) != -1 && ptrace(PTRACE_TRACEME, 0, NULL, NULL) == 0)))
         {
             execvp(argv[0], argv);
         }
