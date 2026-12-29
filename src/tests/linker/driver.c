@@ -12360,6 +12360,261 @@ static void foreign_driver_test_disjoint_sections(ForeignTestTally* tally, const
             }
         }
     }
+    // 5. --gc-sections + --emit-relocs when .data/.bss end up empty (#6760): folded local relocations targeting an
+    // empty section fall back to the nearest written neighbour section's STT_SECTION symbol with the difference in
+    // r_addend, on 1 and 3 lanes across static, -no-pie, and PIE; an unrepresentable fill reports its own cause.
+    {
+        static const char empty_c[] = "int main(void) { return 0; }\n";
+        static const char named_c[] =
+            "__attribute__((section(\"s0\"), used)) int v0 = 1;\n"
+            "extern int __start_s0[];\n"
+            "int main(void) { return __start_s0[0] & 1; }\n";
+        ForeignTestPath srcs[2];
+        ForeignTestPath objs_nopie[2];
+        ForeignTestPath objs_pie[2];
+        snprintf(srcs[0], sizeof(srcs[0]), "%s/fdriver_6760_gc_empty.c", directory);
+        snprintf(srcs[1], sizeof(srcs[1]), "%s/fdriver_6760_gc_named.c", directory);
+        snprintf(objs_nopie[0], sizeof(objs_nopie[0]), "%s/fdriver_6760_gc_empty_np.o", directory);
+        snprintf(objs_nopie[1], sizeof(objs_nopie[1]), "%s/fdriver_6760_gc_named_np.o", directory);
+        snprintf(objs_pie[0], sizeof(objs_pie[0]), "%s/fdriver_6760_gc_empty_pie.o", directory);
+        snprintf(objs_pie[1], sizeof(objs_pie[1]), "%s/fdriver_6760_gc_named_pie.o", directory);
+        static const char* const np_flags[] = { "-O2", "-fno-pie" };
+        static const char* const pie_flags[] = { "-O2", "-fPIE" };
+        const bool compiled = foreign_driver_test_compile_c(tally, "compile #6760 gc+emit-relocs empty (-no-pie)", srcs[0], objs_nopie[0], empty_c, np_flags, 2) &&
+                              foreign_driver_test_compile_c(tally, "compile #6760 gc+emit-relocs named (-no-pie)", srcs[1], objs_nopie[1], named_c, np_flags, 2) &&
+                              foreign_driver_test_compile_c(tally, "compile #6760 gc+emit-relocs empty (-fPIE)", srcs[0], objs_pie[0], empty_c, pie_flags, 2) &&
+                              foreign_driver_test_compile_c(tally, "compile #6760 gc+emit-relocs named (-fPIE)", srcs[1], objs_pie[1], named_c, pie_flags, 2);
+        Runtime rt_nopie = { 0 };
+        Runtime rt_static = { 0 };
+        const bool have_rts = compiled && system->found &&
+                              runtime_discover(&rt_nopie, RUNTIME_KIND_NO_PIE) == RUNTIME_ERROR_NONE &&
+                              runtime_discover(&rt_static, RUNTIME_KIND_STATIC) == RUNTIME_ERROR_NONE;
+        foreign_test_expect(tally, have_rts, "discover runtimes for #6760 --gc-sections --emit-relocs tests", 0);
+        if (have_rts)
+        {
+            ForeignTestPath np_objs[RUNTIME_OBJECTS];
+            ForeignTestPath st_objs[RUNTIME_OBJECTS];
+            for (uint32_t i = 0; i < RUNTIME_OBJECTS; i += 1)
+            {
+                snprintf(np_objs[i], sizeof(np_objs[i]), "%.*s", (int)rt_nopie.object_paths[i].length, rt_nopie.object_paths[i].pointer);
+                snprintf(st_objs[i], sizeof(st_objs[i]), "%.*s", (int)rt_static.object_paths[i].length, rt_static.object_paths[i].pointer);
+            }
+            for (uint32_t prog = 0; prog < 2; prog += 1)
+            {
+                const int want_exit = prog == 0 ? 0 : 1;
+                for (uint32_t mode = 0; mode < 3; mode += 1)
+                {
+                    // mode 0 = -no-pie dynamic, mode 1 = -pie dynamic, mode 2 = -static
+                    const uint16_t etype = mode == 1 ? ET_DYN : ET_EXEC;
+                    String8 lane_bytes[2] = { 0 };
+                    for (uint32_t l = 0; l < 2; l += 1)
+                    {
+                        char label[64];
+                        snprintf(label, sizeof(label), "gc_emit_%s_%s_l%u", prog == 0 ? "empty" : "named",
+                                 mode == 0 ? "nopie" : mode == 1 ? "pie" : "static", l == 0 ? 1u : 3u);
+                        char* args[40];
+                        uint32_t n = 0;
+                        if (mode == 2)
+                        {
+                            args[n++] = (char*)"-static";
+                        }
+                        else
+                        {
+                            if (mode == 1)
+                            {
+                                args[n++] = (char*)"-pie";
+                            }
+                            args[n++] = (char*)"-dynamic-linker";
+                            args[n++] = (char*)interpreter.pointer;
+                        }
+                        args[n++] = (char*)"--gc-sections";
+                        args[n++] = (char*)"--emit-relocs";
+                        args[n++] = (char*)(l == 0 ? "--lanes=1" : "--lanes=3");
+                        for (uint32_t i = 0; i < RUNTIME_OBJECT_END; i += 1)
+                        {
+                            args[n++] = mode == 0 ? np_objs[i] : mode == 1 ? (char*)system->objects[i] : st_objs[i];
+                        }
+                        args[n++] = mode == 1 ? objs_pie[prog] : objs_nopie[prog];
+                        args[n++] = (char*)system->directories[0];
+                        args[n++] = (char*)system->directories[1];
+                        if (mode == 2)
+                        {
+                            args[n++] = (char*)"--start-group";
+                            args[n++] = (char*)"-lgcc";
+                            args[n++] = (char*)"-lgcc_eh";
+                            args[n++] = (char*)"-lc";
+                            args[n++] = (char*)"--end-group";
+                        }
+                        else
+                        {
+                            args[n++] = (char*)"-lc";
+                        }
+                        for (uint32_t i = RUNTIME_OBJECT_END; i < RUNTIME_OBJECTS; i += 1)
+                        {
+                            args[n++] = mode == 0 ? np_objs[i] : mode == 1 ? (char*)system->objects[i] : st_objs[i];
+                        }
+                        lane_bytes[l] = foreign_driver_test_invoke(tally, directory, label, "-o", args, n, true, want_exit, arena);
+                        const bool ordered = foreign_driver_test_alloc_ordered(lane_bytes[l], etype);
+                        const ExecutableTestImage img = executable_test_image_of(lane_bytes[l], etype);
+                        const Elf64_Shdr* symtab = img.valid ? executable_test_section(&img, ".symtab") : 0;
+                        const Elf64_Shdr* text = img.valid ? executable_test_section(&img, ".text") : 0;
+                        const Elf64_Shdr* rela_text = img.valid ? executable_test_section(&img, ".rela.text") : 0;
+                        bool relas_ok = ordered && symtab != 0 && text != 0 && rela_text != 0 &&
+                                        symtab->sh_entsize == sizeof(Elf64_Sym) && (symtab->sh_size % sizeof(Elf64_Sym)) == 0 &&
+                                        rela_text->sh_size > 0 && (rela_text->sh_size % sizeof(Elf64_Rela)) == 0 &&
+                                        symtab->sh_offset + symtab->sh_size <= lane_bytes[l].length &&
+                                        text->sh_offset + text->sh_size <= lane_bytes[l].length &&
+                                        rela_text->sh_offset + rela_text->sh_size <= lane_bytes[l].length;
+                        const uint32_t sym_count = relas_ok ? (uint32_t)(symtab->sh_size / sizeof(Elf64_Sym)) : 0;
+                        for (uint64_t off = 0; relas_ok && off < rela_text->sh_size; off += sizeof(Elf64_Rela))
+                        {
+                            Elf64_Rela rela = { 0 };
+                            memcpy(&rela, lane_bytes[l].pointer + rela_text->sh_offset + off, sizeof(rela));
+                            const uint32_t rsym = (uint32_t)ELF64_R_SYM(rela.r_info);
+                            const uint32_t rtype = (uint32_t)ELF64_R_TYPE(rela.r_info);
+                            relas_ok = rsym != 0 && rsym < sym_count && rela.r_offset >= text->sh_addr && rela.r_offset < text->sh_addr + text->sh_size;
+                            if (relas_ok)
+                            {
+                                Elf64_Sym sym = { 0 };
+                                memcpy(&sym, lane_bytes[l].pointer + symtab->sh_offset + (uint64_t)rsym * sizeof(Elf64_Sym), sizeof(sym));
+                                if (ELF64_ST_TYPE(sym.st_info) == STT_SECTION)
+                                {
+                                    const uint64_t foff = text->sh_offset + (rela.r_offset - text->sh_addr);
+                                    if (rtype == R_X86_64_PC32 && foff + 4 <= lane_bytes[l].length)
+                                    {
+                                        uint32_t got = 0;
+                                        memcpy(&got, lane_bytes[l].pointer + foff, 4);
+                                        const uint32_t want = (uint32_t)(int32_t)((int64_t)sym.st_value + rela.r_addend - (int64_t)rela.r_offset);
+                                        relas_ok = got == want;
+                                    }
+                                    else if ((rtype == R_X86_64_32 || rtype == R_X86_64_32S) && foff + 4 <= lane_bytes[l].length)
+                                    {
+                                        uint32_t got = 0;
+                                        memcpy(&got, lane_bytes[l].pointer + foff, 4);
+                                        const uint32_t want = (uint32_t)((int64_t)sym.st_value + rela.r_addend);
+                                        relas_ok = got == want;
+                                    }
+                                    else if (rtype == R_X86_64_64 && foff + 8 <= lane_bytes[l].length)
+                                    {
+                                        uint64_t got = 0;
+                                        memcpy(&got, lane_bytes[l].pointer + foff, 8);
+                                        const uint64_t want = (uint64_t)((int64_t)sym.st_value + rela.r_addend);
+                                        relas_ok = got == want;
+                                    }
+                                }
+                            }
+                        }
+                        foreign_test_expect(tally, relas_ok, "--gc-sections --emit-relocs keeps exact folded section-symbol relocations (#6760)", label);
+                    }
+                    const bool same = lane_bytes[0].length != 0 && lane_bytes[0].length == lane_bytes[1].length &&
+                                      memcmp(lane_bytes[0].pointer, lane_bytes[1].pointer, lane_bytes[0].length) == 0;
+                    foreign_test_expect(tally, same, "--gc-sections --emit-relocs output is byte-identical across 1 and 3 lanes (#6760)",
+                                        prog == 0 ? "empty" : "named");
+                }
+            }
+        }
+        runtime_release(&rt_nopie);
+        runtime_release(&rt_static);
+        // Freestanding explicit empty-.bss local target in both -static and -pie (1 and 3 lanes) plus unrepresentable
+        // empty-.tbss fill failure diagnostic check (must report emit-relocs relocation fill, never memory exhaustion).
+        ForeignTestPath ebss_src;
+        ForeignTestPath ebss_obj;
+        ForeignTestPath etbss_src;
+        ForeignTestPath etbss_obj;
+        ForeignTestPath e_err;
+        snprintf(ebss_src, sizeof(ebss_src), "%s/fdriver_6760_empty_bss.s", directory);
+        snprintf(ebss_obj, sizeof(ebss_obj), "%s/fdriver_6760_empty_bss.o", directory);
+        snprintf(etbss_src, sizeof(etbss_src), "%s/fdriver_6760_empty_tbss.s", directory);
+        snprintf(etbss_obj, sizeof(etbss_obj), "%s/fdriver_6760_empty_tbss.o", directory);
+        snprintf(e_err, sizeof(e_err), "%s/fdriver_6760_empty_sec.err", directory);
+        static const char ebss_asm[] =
+            ".text\n"
+            ".globl _start\n"
+            "_start:\n"
+            "lea .Lempty_bss(%rip), %rax\n"
+            "lea _start(%rip), %rcx\n"
+            "cmp %rcx, %rax\n"
+            "setae %dil\n"
+            "movzbl %dil, %edi\n"
+            "mov $60, %eax\n"
+            "syscall\n"
+            ".bss\n"
+            ".Lempty_bss:\n";
+        static const char etbss_asm[] =
+            ".text\n"
+            ".globl _start\n"
+            "_start:\n"
+            "mov $.Lempty_tbss@tpoff, %edi\n"
+            "mov $60, %eax\n"
+            "syscall\n"
+            ".section .tbss,\"awT\",@nobits\n"
+            ".Lempty_tbss:\n";
+        char* asm_ebss[] = { (char*)BUSTER_TEST_CC, (char*)"-c", ebss_src, (char*)"-o", ebss_obj, 0 };
+        char* asm_etbss[] = { (char*)BUSTER_TEST_CC, (char*)"-c", etbss_src, (char*)"-o", etbss_obj, 0 };
+        const bool e_ready = foreign_test_write(ebss_src, ebss_asm, sizeof(ebss_asm) - 1) &&
+                             foreign_test_write(etbss_src, etbss_asm, sizeof(etbss_asm) - 1) &&
+                             test_run(asm_ebss, "/dev/null", e_err) == 0 && test_run(asm_etbss, "/dev/null", e_err) == 0;
+        foreign_test_expect(tally, e_ready, "assemble empty-section --emit-relocs fixtures (#6760)", e_err);
+        if (e_ready)
+        {
+            for (uint32_t pie = 0; pie < 2; pie += 1)
+            {
+                String8 out_b[2] = { 0 };
+                for (uint32_t l = 0; l < 2; l += 1)
+                {
+                    char label[48];
+                    snprintf(label, sizeof(label), "empty_bss_%s_l%u", pie == 0 ? "static" : "pie", l == 0 ? 1u : 3u);
+                    char* args[6];
+                    uint32_t n = 0;
+                    args[n++] = (char*)(pie == 0 ? "-static" : "-pie");
+                    args[n++] = (char*)"--emit-relocs";
+                    args[n++] = (char*)(l == 0 ? "--lanes=1" : "--lanes=3");
+                    args[n++] = ebss_obj;
+                    out_b[l] = foreign_driver_test_invoke(tally, directory, label, "-o", args, n, true, 1, arena);
+                    const ExecutableTestImage img = executable_test_image_of(out_b[l], pie == 0 ? ET_EXEC : ET_DYN);
+                    const Elf64_Shdr* bss = img.valid ? executable_test_section(&img, ".bss") : 0;
+                    const Elf64_Shdr* symtab = img.valid ? executable_test_section(&img, ".symtab") : 0;
+                    const Elf64_Shdr* text = img.valid ? executable_test_section(&img, ".text") : 0;
+                    const Elf64_Shdr* rela_text = img.valid ? executable_test_section(&img, ".rela.text") : 0;
+                    bool exact = img.valid && bss == 0 && symtab != 0 && text != 0 && rela_text != 0 && rela_text->sh_size >= sizeof(Elf64_Rela);
+                    uint32_t saw_sec_pc32 = 0;
+                    const uint32_t sym_count = exact ? (uint32_t)(symtab->sh_size / sizeof(Elf64_Sym)) : 0;
+                    for (uint64_t off = 0; exact && off < rela_text->sh_size; off += sizeof(Elf64_Rela))
+                    {
+                        Elf64_Rela rela = { 0 };
+                        memcpy(&rela, out_b[l].pointer + rela_text->sh_offset + off, sizeof(rela));
+                        const uint32_t rsym = (uint32_t)ELF64_R_SYM(rela.r_info);
+                        const uint32_t rtype = (uint32_t)ELF64_R_TYPE(rela.r_info);
+                        exact = rsym != 0 && rsym < sym_count;
+                        if (exact && rtype == R_X86_64_PC32)
+                        {
+                            Elf64_Sym sym = { 0 };
+                            memcpy(&sym, out_b[l].pointer + symtab->sh_offset + (uint64_t)rsym * sizeof(Elf64_Sym), sizeof(sym));
+                            if (ELF64_ST_TYPE(sym.st_info) == STT_SECTION)
+                            {
+                                const uint64_t foff = text->sh_offset + (rela.r_offset - text->sh_addr);
+                                uint32_t got = 0;
+                                memcpy(&got, out_b[l].pointer + foff, 4);
+                                const uint32_t want = (uint32_t)(int32_t)((int64_t)sym.st_value + rela.r_addend - (int64_t)rela.r_offset);
+                                exact = got == want;
+                                saw_sec_pc32 += 1;
+                            }
+                        }
+                    }
+                    foreign_test_expect(tally, exact && saw_sec_pc32 > 0,
+                                        "empty .bss folded local relocation uses written neighbour section symbol with exact addend (#6760)", label);
+                }
+                const bool same = out_b[0].length != 0 && out_b[0].length == out_b[1].length &&
+                                  memcmp(out_b[0].pointer, out_b[1].pointer, out_b[0].length) == 0;
+                foreign_test_expect(tally, same, "empty .bss --emit-relocs output is byte-identical across 1 and 3 lanes (#6760)",
+                                    pie == 0 ? "static" : "pie");
+            }
+            char* fail_args[] = { (char*)"-static", (char*)"--emit-relocs", etbss_obj };
+            const String8 diag = foreign_driver_test_diagnostic(tally, directory, "empty_tbss_emit_relocs", fail_args, BUSTER_ARRAY_LENGTH(fail_args), arena);
+            foreign_test_expect(tally, foreign_driver_test_contains(diag, "emit-relocs relocation fill") && !foreign_driver_test_contains(diag, "scratch memory exhausted"),
+                                "unrepresentable --emit-relocs fill reports its own cause instead of memory exhaustion (#6760)", diag.pointer);
+        }
+    }
     arena_pop_to(arena, saved);
 }
 

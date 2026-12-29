@@ -10131,13 +10131,60 @@ static bool executable_sort_rela_bytes(Arena* arena, uint8_t* bytes, uint64_t si
     return result;
 }
 
+// Finds the .symtab STT_SECTION symbol of the nearest written allocated section (preferring the nearest preceding
+// section, else the earliest following one, matching executable_boundary_section) for a folded local relocation
+// targeting an empty section that emits no header. Sets `*base_address` to that section's base-relative address.
+static uint32_t executable_rela_neighbour_section(const ExecutableLayout* layout, const uint32_t* section_index_of,
+                                                  const uint32_t* named_section_sym, uint64_t address, bool tls,
+                                                  uint64_t* base_address)
+{
+    uint32_t best_sym = 0;
+    uint64_t best_addr = 0;
+    bool best_before = false;
+    const uint64_t want_flags = tls ? (SHF_ALLOC | SHF_TLS) : SHF_ALLOC;
+    for (uint32_t section = 0; section < EXECUTABLE_SECTION_RELA_RODATA; section += 1)
+    {
+        if (section_index_of[section] != 0 && (executable_section_flags[section] & (SHF_ALLOC | SHF_TLS)) == want_flags)
+        {
+            const uint64_t placed_addr = layout->sections[section].address;
+            const bool precedes = placed_addr <= address;
+            if (best_sym == 0 || (precedes && (!best_before || placed_addr >= best_addr)) ||
+                (!precedes && !best_before && placed_addr < best_addr))
+            {
+                best_sym = section_index_of[section];
+                best_addr = placed_addr;
+                best_before = precedes;
+            }
+        }
+    }
+    const ExecutableSectionGroups* sections = layout->bound_sections;
+    for (uint32_t g = 0; sections != 0 && named_section_sym != 0 && g < sections->count; g += 1)
+    {
+        const ExecutableSectionGroup* group = &sections->groups[g];
+        if (named_section_sym[g] != 0 && !group->nonalloc && link_class_is_tls(group->class) == tls)
+        {
+            const uint64_t run_addr = layout->bucket_address[group->bucket] + group->offset;
+            const bool precedes = run_addr <= address;
+            if (best_sym == 0 || (precedes && (!best_before || run_addr >= best_addr)) ||
+                (!precedes && !best_before && run_addr < best_addr))
+            {
+                best_sym = named_section_sym[g];
+                best_addr = run_addr;
+                best_before = precedes;
+            }
+        }
+    }
+    *base_address = best_addr;
+    return best_sym;
+}
+
 // --emit-relocs' fill (lane 0, in executable_prepare): each fixed .rela.* and per-run .rela<name> section's entries
 // from the imported fixups (and, for the debug kinds, the parts' relocations), resolved as executable_rela_resolve
 // decided and counted in the layout totals, sorted by field offset. A debug relocation whose value is a place or a
 // tombstone names the field's own debug section (its symbol's value is 0 there, so the addend carries the value; the
-// target section is not encoded in its meaning). False on anything the totals did not already refuse.
+// target section is not encoded in its meaning). Records exact memory or emit-relocs fill failure into `error`.
 static bool executable_prepare_relas(Arena* arena, const Link* link, const ExecutableLayout* layout, ExecutableShared* shared,
-                                     const ExecutableSymbols* selected)
+                                     const ExecutableSymbols* selected, ExecutableLaneError* error)
 {
     bool result = true;
     const uint32_t group_count = layout->bound_sections != 0 ? layout->bound_sections->count : 0;
@@ -10151,6 +10198,10 @@ static bool executable_prepare_relas(Arena* arena, const Link* link, const Execu
     const Elf64_Rela* end_entry[EXECUTABLE_SECTION_COUNT] = { 0 };
     result = result && (!layout->emit_relocs || (sym_index != 0 && selected != 0 &&
                                                  (group_count == 0 || (atom_group != 0 && named_section_sym != 0 && named_next != 0 && named_end != 0))));
+    if (!result)
+    {
+        executable_lane_fail_detail(error, EXECUTABLE_ERROR_MEMORY, EXECUTABLE_CAUSE_MEMORY_LAYOUT, 0, 0, 0, 0, 0);
+    }
     if (result && layout->emit_relocs)
     {
         memset(sym_index, 0, sizeof(uint32_t) * link->symbols.count);
@@ -10234,6 +10285,7 @@ static bool executable_prepare_relas(Arena* arena, const Link* link, const Execu
             int64_t addend = resolution.addend;
             if (resolution.unsupported)
             {
+                executable_lane_fail_detail(error, EXECUTABLE_ERROR_UNSUPPORTED, EXECUTABLE_CAUSE_UNSUPPORTED_EMIT_RELOCS_FILL, elf_type, 0, atom, target, fixup);
                 result = false;
             }
             else if (!resolution.drop && resolution.folded)
@@ -10255,10 +10307,17 @@ static bool executable_prepare_relas(Arena* arena, const Link* link, const Execu
                         index = section_index_of[resolution.target_section];
                         addend += (int64_t)(link->atoms.address[target_atom] - layout->sections[resolution.target_section].address);
                     }
-                    else
+                    else if (sym_index[target] != 0)
                     {
                         index = sym_index[target];
                         addend = link_fixup_addend(link, fixup);
+                    }
+                    else
+                    {
+                        uint64_t neighbour_addr = 0;
+                        index = executable_rela_neighbour_section(layout, section_index_of, named_section_sym, link->atoms.address[target_atom],
+                                                                  link_class_is_tls(link->atoms.class[target_atom]), &neighbour_addr);
+                        addend = resolution.addend + (int64_t)(link->atoms.address[target_atom] - neighbour_addr);
                     }
                 }
             }
@@ -10266,12 +10325,13 @@ static bool executable_prepare_relas(Arena* arena, const Link* link, const Execu
             {
                 index = sym_index[target];
             }
-            if (!resolution.drop)
+            if (result && !resolution.drop)
             {
                 Elf64_Rela** const dst = resolution.rela_group != 0 ? &named_next[resolution.rela_group - 1] : &next_entry[resolution.rela_section];
                 const Elf64_Rela* const limit = resolution.rela_group != 0 ? named_end[resolution.rela_group - 1] : end_entry[resolution.rela_section];
                 if (index == 0 || *dst >= limit)
                 {
+                    executable_lane_fail_detail(error, EXECUTABLE_ERROR_UNSUPPORTED, EXECUTABLE_CAUSE_UNSUPPORTED_EMIT_RELOCS_FILL, elf_type, index, atom, target, fixup);
                     result = false;
                 }
                 else
@@ -10350,8 +10410,10 @@ static bool executable_prepare_relas(Arena* arena, const Link* link, const Execu
                     out_index = section_index_of[field_section];
                     addend = (int64_t)executable_debug_tombstone(field_section, debug_kind);
                 }
-                if (out_index == 0 || next_entry[rela_section] >= end_entry[rela_section])
+                if (!result || out_index == 0 || next_entry[rela_section] >= end_entry[rela_section])
                 {
+                    const SymbolId debug_sym = cls == BUSTER_EXECUTABLE_DEBUG_SYMBOL && held < link->symbols.count ? (SymbolId)held : 0;
+                    executable_lane_fail_detail(error, EXECUTABLE_ERROR_UNSUPPORTED, EXECUTABLE_CAUSE_UNSUPPORTED_EMIT_RELOCS_FILL, field_section, out_index, 0, debug_sym, 0);
                     result = false;
                 }
                 else
@@ -10368,11 +10430,19 @@ static bool executable_prepare_relas(Arena* arena, const Link* link, const Execu
     }
     for (uint32_t section = EXECUTABLE_SECTION_RELA_RODATA; result && layout->emit_relocs && section < EXECUTABLE_SECTION_COUNT; section += 1)
     {
-        result = executable_sort_rela_bytes(arena, shared->section_bytes[section], layout->sections[section].size);
+        if (!executable_sort_rela_bytes(arena, shared->section_bytes[section], layout->sections[section].size))
+        {
+            executable_lane_fail_detail(error, EXECUTABLE_ERROR_MEMORY, EXECUTABLE_CAUSE_MEMORY_LAYOUT, 0, 0, 0, 0, 0);
+            result = false;
+        }
     }
     for (uint32_t g = 0; result && layout->emit_relocs && layout->named_relas != 0 && shared->named_rela_bytes != 0 && g < group_count; g += 1)
     {
-        result = executable_sort_rela_bytes(arena, shared->named_rela_bytes[g], layout->named_relas[g].size);
+        if (!executable_sort_rela_bytes(arena, shared->named_rela_bytes[g], layout->named_relas[g].size))
+        {
+            executable_lane_fail_detail(error, EXECUTABLE_ERROR_MEMORY, EXECUTABLE_CAUSE_MEMORY_LAYOUT, 0, 0, 0, 0, 0);
+            result = false;
+        }
     }
     return result;
 }
@@ -13245,9 +13315,10 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
     {
         executable_write_headers(&shared->headers, layout, link, entry_atom != 0 ? link->atoms.address[entry_atom] + link->symbols.value[entry] : 0, (uint32_t)totals.verneed_files,
                              (uint32_t)totals.version_defs);
-        if (layout->emit_relocs && !executable_prepare_relas(scratch.arena, link, layout, shared, &selected))
+        if (layout->emit_relocs)
         {
-            executable_lane_fail(executable_error(shared, EXECUTABLE_PHASE_SYMBOLS, lane, lanes), EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
+            executable_prepare_relas(scratch.arena, link, layout, shared, &selected,
+                                     executable_error(shared, EXECUTABLE_PHASE_SYMBOLS, lane, lanes));
         }
     }
     lane_sync();

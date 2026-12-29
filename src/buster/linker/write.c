@@ -618,6 +618,7 @@ typedef enum ExecutableCause
     EXECUTABLE_CAUSE_UNSUPPORTED_STRING_TABLE,
     EXECUTABLE_CAUSE_UNSUPPORTED_BOUND,
     EXECUTABLE_CAUSE_UNSUPPORTED_EMIT_RELOCS,
+    EXECUTABLE_CAUSE_UNSUPPORTED_EMIT_RELOCS_FILL,
     // EXECUTABLE_ERROR_RELOCATION: a text relocation, a 32-bit absolute value that needs a load address, an
     // unrelocatable use of a dynamic symbol, address 0, an absolute symbol, or a shared library's rule.
     EXECUTABLE_CAUSE_RELOCATION_TEXT,
