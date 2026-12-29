@@ -4597,7 +4597,7 @@ static uint32_t wf_opt_decl_item_end(const WfTile* tile, uint32_t from, uint32_t
             else if (kind == WF_TOK_LBRACE && outside && initialized)
             {
                 // Over the whole `{ ... }` of an initializer.
-                next = wf_next_bit(tile->rbrace_b0_mask, p, end) + 1u;
+                next = wf_next_close_top(tile, p, end) + 1u;
                 rest = 0u;
             }
             else if (kind == WF_TOK_LBRACE)
@@ -4675,7 +4675,7 @@ static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uin
                     if (fq + 1u == end ||
                         (fq + 3u == end && kinds[fq + 1u] == WF_TOK_ASSIGN && kinds[fq + 2u] != WF_TOK_COMMA) ||
                         (fq + 3u < end && kinds[fq + 1u] == WF_TOK_ASSIGN && kinds[fq + 2u] == WF_TOK_LBRACE &&
-                         wf_next_bit(eng->tile->rbrace_b0_mask, fq + 2u, end) + 1u == end))
+                         wf_next_close_top(eng->tile, fq + 2u, end) + 1u == end))
                     {
                         if (name_id != 0u)
                         {

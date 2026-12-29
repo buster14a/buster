@@ -486,7 +486,7 @@ BUSTER_WF_COLD
 static bool wf_static_front_map_spill_cold(WfEngine* eng, uint64_t tail)
 {
     bool mapped = false;
-    const uint64_t spill_len = UINT64_C(192) << 20;
+    const uint64_t spill_len = (UINT64_C(192) << 20) + BUSTER_WF_HUGE_PAGE;
     // A single reservation can supply the header spill and the separate
     // working slab. Both sides are page-aligned and can be unmapped alone.
     const uint64_t reserve = spill_len + tail;
@@ -24450,6 +24450,10 @@ static __attribute__((noinline)) uint32_t wf_pp_detach_tail_cold(
     WfTile* tile, uint32_t pos, uint32_t src_end)
 {
     const uint32_t rem = src_end - pos;
+    if (BUSTER_UNLIKELY(rem > BUSTER_WF_RAW_WINDOW && tile->raw_window != NULL))
+    {
+        wf_raw_full_cold(tile, 0u);
+    }
     if (rem > 0u)
     {
         wf_soa_copy_warm(tile->alt_kind, tile->alt_data, tile->kind + pos, tile->data + pos, rem);
