@@ -674,7 +674,8 @@ static inline uint32_t wf_plan_tile_tokens(WfPlan plan)
     return plan == WF_PLAN_SMALL ? BUSTER_WF_TILE_SMALL : (plan == WF_PLAN_MEDIUM ? BUSTER_WF_TILE_MEDIUM : (plan == WF_PLAN_BATCH ? BUSTER_WF_TILE_BATCH : BUSTER_WF_TILE_LARGE));
 }
 
-// Every table as large as it gets: two threads use them in the pipe, where none may move. Its string pool has the labels at the end.
+// Every table and the tile as large as they get: two threads use them in the pipe, where none may move. Its string pool has the labels at
+// the end.
 BUSTER_WF_COLD
 static bool wf_promote_all_for_pipe_cold(WfEngine* eng)
 {
@@ -687,6 +688,7 @@ static bool wf_promote_all_for_pipe_cold(WfEngine* eng)
     {
         ok = wf_member_grow_cold(eng);
     }
+    wf_tile_grow_cold(eng, BUSTER_WF_TILE_FULL);
     for (uint32_t i = 0u; ok && i < WF_TABLE_KEPT; i += 1u)
     {
         const uint32_t most = wf_tables[i].most;

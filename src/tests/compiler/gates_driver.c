@@ -3996,6 +3996,15 @@ static void wf_dr_large_headers(WfFx* fx)
     static const WfDrFile intrinsics = { "lh/imm.c", "#include <immintrin.h>\nint imm(void) { return (int)sizeof(__m512i); }\n" };
     wf_dr_write_files(fx, &intrinsics, 1u);
     bool ok = wf_mkdir_p(wf_dr_at(fx, "lh/one"));
+    // A function with more tokens than a tile starts with room for.
+    FILE* const longer = fopen(wf_dr_at(fx, "lh/longer.c"), "wb");
+    ok = ok && longer != NULL && fputs("#include <stdio.h>\nint longer(int* p)\n{\n    int v = 0;\n", longer) >= 0;
+    for (uint32_t i = 0u; ok && i < 9000u; i += 1u)
+    {
+        ok = fprintf(longer, "    v += p[%u] * %u;\n", i % 7u, i) > 0;
+    }
+    ok = ok && fputs("    return v;\n}\n", longer) >= 0;
+    ok = (longer == NULL || fclose(longer) == 0) && ok;
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(sizes); i += 1u)
     {
         char header[64], text[512];
@@ -4004,9 +4013,9 @@ static void wf_dr_large_headers(WfFx* fx)
                  "#include \"large%u.h\"\nint use%u(int v) { lh_t2 s = { .a2 = v }; return LH_CALL_1(v, 2) + lh_h0(v) + s.a2 + lh_f1(1, \"a\", 0, 2.5); }\n", i, i);
         ok = ok && wf_dr_write_large_header(fx, header, sizes[i]) && wf_write_text(wf_dr_at(fx, "lh/use%u.c", i), text);
     }
-    if (wf_fx_need(fx, ok ? 0 : 1, "writing lh/") && wf_dr_need(fx, "large headers in a batch", fx->cc, "lh", "-c imm.c use0.c use1.c use2.c"))
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing lh/") && wf_dr_need(fx, "large headers in a batch", fx->cc, "lh", "-c imm.c use0.c use1.c use2.c longer.c"))
     {
-        static const char* const names[] = { "imm", "use0", "use1", "use2" };
+        static const char* const names[] = { "imm", "use0", "use1", "use2", "longer" };
         for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(names); i += 1u)
         {
             char want[64], got[64];
@@ -4015,6 +4024,12 @@ static void wf_dr_large_headers(WfFx* fx)
             if (wf_dr_need(fx, names[i], fx->cc, "lh", "-c %s.c -o one/%s.o", names[i], names[i]))
             {
                 (void)wf_dr_same(fx, fx->cc, "a small file with a large header, alone and in a batch", want, got);
+            }
+            // With --wf-pipe one thread reads headers while another grows what it lowers into.
+            snprintf(got, sizeof(got), "lh/one/%s_pipe.o", names[i]);
+            if (wf_dr_need(fx, names[i], fx->extra, "lh", "--wf-pipe -c %s.c -o one/%s_pipe.o", names[i], names[i]))
+            {
+                (void)wf_dr_same(fx, fx->extra, "a small file with a large header, in two threads", want, got);
             }
         }
     }

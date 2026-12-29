@@ -3475,6 +3475,9 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->t1_heap = fe->t1_heap;
     eng->t1_heap_bytes = fe->t1_heap_bytes;
     eng->t1_gen = fe->t1_gen;
+    eng->l2_idents = fe->l2_idents;
+    eng->l2_mask = fe->l2_mask;
+    eng->l2_used = fe->l2_used;
     eng->l2_dirty_count = 4097u;
     eng->ident_count = fe->ident_count;
     eng->str_pool_used = fe->str_pool_used;
@@ -3487,7 +3490,27 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->raw_bytes_count = fe->raw_bytes_count;
     eng->raw_byte_buf_used = fe->raw_byte_buf_used;
     eng->src_arena_used = fe->src_arena_used;
+    // The headers' text, and what the front end's tables took of its memory.
     eng->src_map_limit = fe->src_map_limit;
+    eng->src_arena_raw = fe->src_arena_raw;
+    eng->src_arena_map_sz = fe->src_arena_map_sz;
+    eng->src_arena_cap = fe->src_arena_cap;
+    eng->src_head_end = fe->src_head_end;
+    eng->src_piece = fe->src_piece;
+    eng->src_spare = fe->src_spare;
+    eng->src_spare_bytes = fe->src_spare_bytes;
+    eng->vfs_used = fe->vfs_used;
+    eng->vfs_populated = fe->vfs_populated;
+    eng->vfs_populate = fe->vfs_populate;
+    eng->vfs_hole_start = fe->vfs_hole_start;
+    eng->vfs_hole_end = fe->vfs_hole_end;
+    eng->vfs_ht = fe->vfs_ht;
+    eng->vfs_ino_ht = fe->vfs_ino_ht;
+    eng->vfs_ht_mask = fe->vfs_ht_mask;
+    eng->cur_dir_blooms = fe->cur_dir_blooms;
+    eng->cur_dir_paths = fe->cur_dir_paths;
+    eng->cur_dir_mask = fe->cur_dir_mask;
+    eng->cur_dir_count = fe->cur_dir_count;
     eng->vfs_count = fe->vfs_count;
     eng->cur_dir_canon_next = fe->cur_dir_canon_next;
     eng->cur_dir_has_dotdot = fe->cur_dir_has_dotdot;
@@ -3589,6 +3612,9 @@ static bool wf_compile_memory_pipe_cold(
         else
         {
             eng->pipe_active = true;
+            // The front end's copy has the memory of the headers' text to itself, until the two are one again.
+            const bool grow_in_front = eng->grow_in_front;
+            eng->grow_in_front = false;
 
             WfTile* const tile = eng->tile;
             uint8_t* const be_k = tile->kind;
@@ -3801,6 +3827,7 @@ static bool wf_compile_memory_pipe_cold(
             }
             (void)pthread_join(fe_tid, NULL);
             eng->pipe_active = false;
+            eng->grow_in_front = grow_in_front;
             wf_pipe_sync_fe_back(eng, &pipe->fe_eng);
             (void)munmap(pipe, pipe_bytes);
             result = true;
