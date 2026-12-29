@@ -3071,10 +3071,10 @@ static uint64_t wf_late_line(WfEngine* eng, uint64_t name, uint32_t len)
     return end;
 }
 
-// What wf_late_define asks of a byte: 1 a blank, 2 a newline, 4 in a name, 8 at a name's start, 16 a mark that wf_late_line looks at, 32 a
+// What wf_late_define asks of a byte: 1 a blank, 4 in a name, 8 at a name's start, 16 a mark that wf_late_line looks at, 32 a
 // slash and 64 a star.
 static const uint8_t wf_late_class[128] __attribute__((aligned(64))) = {
-    ['\t'] = 1, [' '] = 1, ['\n'] = 2, ['#'] = 16, ['%'] = 16, ['\\'] = 16, ['/'] = 32, ['*'] = 64, ['$'] = 12, ['_'] = 12,
+    ['\t'] = 1, [' '] = 1, ['#'] = 16, ['%'] = 16, ['\\'] = 16, ['/'] = 32, ['*'] = 64, ['$'] = 12, ['_'] = 12,
     ['0' ... '9'] = 4,
     ['A' ... 'Z'] = 12,
     ['a' ... 'z'] = 12,
@@ -3097,7 +3097,8 @@ static uint64_t wf_late_define(WfEngine* restrict eng, uint64_t pos, uint64_t hp
         const __m512i v = _mm512_loadu_si512((const void*)(src + at));
         const __m512i kinds = _mm512_maskz_permutex2var_epi8(~_mm512_movepi8_mask(v), _mm512_load_si512((const void*)wf_late_class), v,
                                                              _mm512_load_si512((const void*)(wf_late_class + 64u)));
-        const uint64_t newline = (uint64_t)_mm512_test_epi8_mask(kinds, _mm512_set1_epi8(2));
+        // From the text itself: the next line's place hangs on it, and the table would make that wait.
+        const uint64_t newline = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
         const uint64_t line = _blsmsk_u64(newline);
         // One comment that ends on the line is as good as none: the line's slashes are its first and its last character.
         const uint64_t slashes = (uint64_t)_mm512_test_epi8_mask(kinds, _mm512_set1_epi8(32)) & line;
@@ -3111,11 +3112,13 @@ static uint64_t wf_late_define(WfEngine* restrict eng, uint64_t pos, uint64_t hp
         const uint64_t starts = (uint64_t)_mm512_test_epi8_mask(kinds, _mm512_set1_epi8(8)) >> skip;
         const uint64_t name = at + skip;
         uint64_t end = at + _tzcnt_u64(newline) + 1u;
+        uint64_t next = end + ((newline >> 1u >> (_tzcnt_u64(newline) & 63u)) & 1u); // past one empty line
         if (BUSTER_LIKELY((starts & 1u) != 0u && len <= 56u))
         {
             if (BUSTER_UNLIKELY(marks != 0u || newline == 0u))
             {
                 end = wf_late_line(eng, name, len);
+                next = end + (uint64_t)(src[end] == '\n');
             }
             else if (src[name + len] == '(')
             {
@@ -3125,7 +3128,6 @@ static uint64_t wf_late_define(WfEngine* restrict eng, uint64_t pos, uint64_t hp
             if (BUSTER_LIKELY(end != 0u && end <= limit) && wf_name_is_new(eng, src + name, len, &hash) && wf_late_note(eng, name, len, hash, end))
             {
                 result = end;
-                const uint64_t next = end + (uint64_t)(src[end] == '\n');
                 uint64_t word = 0u;
                 memcpy(&word, src + next, sizeof(word));
                 if (BUSTER_LIKELY(word == UINT64_C(0x20656e6966656423)))
