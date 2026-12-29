@@ -251,6 +251,7 @@ struct WfVlUnit
 // init_range_gnu.c, against gcc, has ranges of addresses, labels and values with side effects (#5760).
 // init_outer.c has arrays of 20 or more elements that outer designators come back to in other orders (#6254).
 // init_table.c changes the integer columns and named union members of packed and nested tables (#6506).
+// init_columns.c changes the literals, sizes and integer expressions of tables with relocations (#6506).
 // open_array.c holds arrays of unknown size and flexible array members that name compound literals (#5851): each literal
 // lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
 // open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
@@ -601,9 +602,10 @@ static const WfVlUnit wf_vl_units[] = {
     { "init_addr", true },
     { "init_again", true },
     { "init_arith", true },
+    { "init_columns", true },
     { "init_outer", true },
-    { "init_table", true },
     { "init_string", true },
+    { "init_table", true },
     { "init_walk", true },
     { "kr_call", true },
     { "label_table", true },
@@ -1741,6 +1743,9 @@ static const WfVlRow wf_vl_address[] = {
     { "int n; enum { e = 1 };\n#define R(x) {1,2,3,4,5,6,7,8,x}\n#define FOUR R(e),R(e),R(e),R(e)\n"
       "struct { unsigned char a,b,c,d,e,f,g,h,i; } t[] = { FOUR,FOUR,FOUR,R(e),R(e),R(n),R(e),FOUR };",
       "it reads an object 'n'", false },
+    // The kinds and operators stay the same but a later operand is not a constant.
+    { "int n; enum { e = 7 };\n#define R(x) {\"a\",(x*2)|(e*4)}\n#define A R(e),R(e),R(e),R(e)\n"
+      "struct { const char* s; unsigned i; } t[] = { A,A,A,R(n),A };", "it reads an object 'n'", false },
     // The ninth row was initialized through the second member of the union.
     { "\n#define R {1,{.y=2},3}\nconst struct {unsigned a; union {unsigned x,y;} b; unsigned c;} tbl[] = "
       "{R,R,R,R,R,R,R,R,R,R,R,R}; unsigned v = tbl[8].b.x;", "it reads an object 'tbl'", false },
