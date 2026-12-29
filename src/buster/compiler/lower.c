@@ -22204,9 +22204,34 @@ static void wf_c23_auto_check_init_cold(WfEngine* eng, uint32_t name_id, uint32_
                             }
                         }
                     }
-                    while (s < init_e && !(bdepths[s] == sbd && tile->paren_depth[s] == spd &&
-                                           (kinds[s] == WF_TOK_COMMA || kinds[s] == WF_TOK_SEMI)))
+                    uint32_t brack = 0u;
+                    uint32_t tern = 0u;
+                    while (s < init_e)
                     {
+                        const uint8_t dk = kinds[s];
+                        if (bdepths[s] == sbd && tile->paren_depth[s] == spd)
+                        {
+                            if (dk == WF_TOK_SEMI || (dk == WF_TOK_COMMA && brack == 0u && tern == 0u))
+                            {
+                                break;
+                            }
+                            if (dk == WF_TOK_LBRACKET)
+                            {
+                                brack += 1u;
+                            }
+                            else if (dk == WF_TOK_RBRACKET && brack > 0u)
+                            {
+                                brack -= 1u;
+                            }
+                            else if (dk == WF_TOK_QUESTION && brack == 0u)
+                            {
+                                tern += 1u;
+                            }
+                            else if (dk == WF_TOK_COLON && brack == 0u && tern > 0u)
+                            {
+                                tern -= 1u;
+                            }
+                        }
                         s += 1u;
                     }
                     if (s < init_e && kinds[s] == WF_TOK_COMMA && bdepths[s] == sbd && tile->paren_depth[s] == spd)
@@ -22330,9 +22355,34 @@ static WfType wf_deduce_c23_auto_cold(
                     const uint8_t decl_pd = (uint8_t)(pdepths[p] - (kinds[p] == WF_TOK_LPAREN ? 1u : 0u));
                     const uint8_t decl_bd = bdepths[p];
                     uint32_t e = init_s;
-                    while (e < limit && !((kinds[e] == WF_TOK_COMMA || kinds[e] == WF_TOK_SEMI) &&
-                                          pdepths[e] == decl_pd && bdepths[e] == decl_bd))
+                    uint32_t brack = 0u;
+                    uint32_t tern = 0u;
+                    while (e < limit)
                     {
+                        const uint8_t ek = kinds[e];
+                        if (pdepths[e] == decl_pd && bdepths[e] == decl_bd)
+                        {
+                            if (ek == WF_TOK_SEMI || (ek == WF_TOK_COMMA && brack == 0u && tern == 0u))
+                            {
+                                break;
+                            }
+                            if (ek == WF_TOK_LBRACKET)
+                            {
+                                brack += 1u;
+                            }
+                            else if (ek == WF_TOK_RBRACKET && brack > 0u)
+                            {
+                                brack -= 1u;
+                            }
+                            else if (ek == WF_TOK_QUESTION && brack == 0u)
+                            {
+                                tern += 1u;
+                            }
+                            else if (ek == WF_TOK_COLON && brack == 0u && tern > 0u)
+                            {
+                                tern -= 1u;
+                            }
+                        }
                         e += 1u;
                     }
                     if (e < limit && kinds[e] == WF_TOK_COMMA)
