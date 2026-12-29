@@ -2809,9 +2809,9 @@ static inline __attribute__((always_inline)) void wf_skip_attr_cold(WfEngine* en
     }
 }
 
-BUSTER_WF_PRESERVE_COLD static WfType wf_read_type_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfType t);
+BUSTER_WF_PRESERVE_END_COLD_OZ static WfType wf_read_type_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfType t);
 
-BUSTER_WF_PRESERVE_COLD static WfType wf_type_vector_cold(WfEngine* eng, WfType t, uint32_t bytes);
+BUSTER_WF_PRESERVE_END_COLD_OZ static WfType wf_type_vector_cold(WfEngine* eng, WfType t, uint32_t bytes);
 BUSTER_WF_PRESERVE_COLD static bool wf_attr_is_packed_cold(const WfEngine* eng, uint32_t id);
 BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_mark_transparent_cold(WfEngine* eng, uint32_t ty);
 BUSTER_WF_PRESERVE_COLD static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfWalk walk);
@@ -7874,7 +7874,7 @@ static inline bool wf_ty_is_vector(const WfEngine* eng, uint32_t ty)
 }
 
 // Whether TY is a structure, a union or a vector, whose value no conversion makes a number or a pointer. A complex type is none of them.
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static bool wf_ty_is_uncastable_record(const WfEngine* eng, uint32_t ty)
 {
     return (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT && !wf_ty_is_complex(eng, ty);
@@ -7883,7 +7883,7 @@ static bool wf_ty_is_uncastable_record(const WfEngine* eng, uint32_t ty)
 // Whether a value of type FROM can't become one of type TY, a structure or a vector, without a cast: as a function's result, an argument,
 // an initializer or in an assignment. A vector becomes any other of its size, as clang has it; two structures aren't told apart (#5564).
 // `_Atomic` makes a type of its own of either, and no difference here (C17 6.5.16.1p1).
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static bool wf_record_value_invalid_cold(const WfEngine* eng, uint32_t from, uint32_t ty)
 {
     from = wf_ty_unatomic(eng, from);
@@ -7905,7 +7905,7 @@ static inline bool wf_arith_void(uint32_t ty)
 
 // Checks a value of type FROM that initializes or is assigned to an object of type TY, a structure or a vector. A complex object takes the
 // value that a conversion made.
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static void wf_check_record_value_cold(WfEngine* eng, uint32_t from, uint32_t ty)
 {
     if (wf_record_value_invalid_cold(eng, from, ty) && !wf_ty_is_complex(eng, wf_ty_unatomic(eng, ty)) && wf_checks_on(eng))
@@ -10907,7 +10907,7 @@ typedef enum WfLaneFit : uint8_t
     WF_LANE_ALWAYS,
 } WfLaneFit;
 
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static WfLaneFit wf_lane_fit_cold(WfEngine* eng, uint32_t scalar, uint32_t lane)
 {
     // The bits of the significand of each real floating type.
@@ -10934,7 +10934,7 @@ static WfLaneFit wf_lane_fit_cold(WfEngine* eng, uint32_t scalar, uint32_t lane)
 }
 
 // Whether a lane of type LANE has the value of C, a known number, as it is.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static bool wf_lane_holds_cold(WfEngine* eng, const WfConst* c, uint32_t lane)
 {
     const WfType to = wf_type_make(lane, 0u);
@@ -10959,7 +10959,7 @@ static bool wf_lane_holds_cold(WfEngine* eng, const WfConst* c, uint32_t lane)
 
 // Whether C has no `a KIND b` for operands of these types, one of which is a vector. That fails the unit. A scalar that has to be a constant
 // is the emitters' to check, who know it.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static bool wf_vector_operands_invalid_cold(WfEngine* eng, uint8_t kind, uint32_t lty, uint32_t rty)
 {
     const bool left = wf_ty_is_vector(eng, lty);
@@ -11003,7 +11003,7 @@ static inline uint32_t wf_tok_level(uint8_t k)
 #define BUSTER_WF_ASSIGN_LEVEL 2u // wf_tok_level of the assignments, or less
 
 // Where the left operand of the binary operator at AT begins.
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static uint32_t wf_left_operand_cold(const uint8_t* kinds, uint32_t at)
 {
     const uint32_t level = wf_tok_level(kinds[at]);
@@ -11029,7 +11029,7 @@ static uint32_t wf_left_operand_cold(const uint8_t* kinds, uint32_t at)
 
 // Where the right operand of the binary operator at AT ends, at LIMIT or before. An assignment's has the whole of a `?:`. A slice of tokens that
 // is lowered by itself ends at WF_TOK_EOF for that time. If that is one arm of such a `?:`, the operand ends behind LIMIT.
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static uint32_t wf_right_operand_cold(const uint8_t* kinds, uint32_t at, uint32_t limit)
 {
     const uint32_t level = wf_tok_level(kinds[at]);
@@ -11054,7 +11054,7 @@ static uint32_t wf_right_operand_cold(const uint8_t* kinds, uint32_t at, uint32_
 
 // Whether an expression [s, e) names an object or a function other than a builtin. One that doesn't has a constant value, whether the
 // evaluator knows it or not, as `__builtin_inf()`.
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static bool wf_names_object_cold(const WfEngine* eng, uint32_t s, uint32_t e)
 {
     const uint8_t* const kinds = eng->tile->kind;
@@ -11081,7 +11081,7 @@ static bool wf_names_object_cold(const WfEngine* eng, uint32_t s, uint32_t e)
 // The other way round, the walk of a `?:`'s arm or of an argument ends inside of an operand of the operators around it. So the marks go only
 // where all operators from the statement's beginning on were read to their ends.
 static bool wf_expr_is_cast_close(WfEngine* eng, uint32_t cur_s, uint32_t rparen, const uint8_t* kinds);
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_check_lanes_cold(WfEngine* eng, uint32_t end)
 {
     const uint8_t* const kinds = eng->tile->kind;
@@ -11136,7 +11136,7 @@ static void wf_check_lanes_cold(WfEngine* eng, uint32_t end)
 
 // `lhs OP rhs` with a vector on one side or both, whose types wf_arith takes. TOK is the operator's token, `+=` for `+` in an
 // assignment.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static WfVal wf_emit_vec_checked_cold(WfEngine* eng, uint8_t tok, uint8_t op, WfVal lhs, WfVal rhs)
 {
     const uint32_t lty = wf_ty_strip_bitfield(wf_val_type(lhs));
@@ -12915,7 +12915,7 @@ static void wf_goto_pop_cold(WfEngine* eng, uint32_t label_id, uint32_t cur_push
 }
 
 // The binding of the function that a direct call names, one of whose arguments starts at token AT.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static WfBind wf_call_bind_of_arg_cold(const WfEngine* eng, uint32_t at)
 {
     const uint8_t* const kinds = eng->tile->kind;
@@ -12934,7 +12934,7 @@ static WfBind wf_call_bind_of_arg_cold(const WfEngine* eng, uint32_t at)
 // The argument AV of a direct call in AREG, where its type isn't a plain integer or pointer. It is number ARG_IDX and starts at token AT.
 // SIG_P64 has the function's signature number and wf_bind_fn_p64_mask. A plain signature's number doesn't tell how many parameters it has,
 // which the binding does: the words behind them are another function's. Without a prototype any type is right.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_emit_call_arg_coerce_cold(WfEngine* eng, WfVal av, uint32_t at, uint32_t arg_idx, uint32_t sig_p64, uint8_t areg)
 {
     const uint32_t aty = wf_ty_strip_bitfield(wf_val_type(av));
@@ -29033,7 +29033,7 @@ static void wf_emit_return_convert_cold(WfEngine* eng, uint32_t fty, uint32_t rt
     }
 }
 
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static uint32_t wf_stmt_local_struct_init_cold(WfEngine* eng, uint32_t q, uint32_t ty, uint32_t st_bsz, int32_t slot_off)
 {
     const WfTile* const tile = eng->tile;

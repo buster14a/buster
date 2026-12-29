@@ -253,7 +253,7 @@ static void wf_b1_vec_store(WfB1FnCtx* fc, uint32_t ptr, uint32_t off, uint32_t 
 // Whether every lane of type LANE_WTY takes the scalar V, of type WTY. One that has to be a constant isn't one if it is read from an object. The
 // value of an expression, as of `-0.5` or of `x + 1`, doesn't say whether it is one: -O0's copy of the reader, which reads the tokens
 // again, checks the function for that.
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static bool wf_b1_vec_takes_scalar(WfB1FnCtx* fc, WfB1Val v, uint32_t wty, uint32_t lane_wty)
 {
     const WfLaneFit fit = wf_lane_fit_cold(fc->eng, wty, lane_wty);

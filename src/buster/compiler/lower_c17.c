@@ -1618,7 +1618,7 @@ static WfVal wf_emit_bitfield_store_imm_cold(WfEngine* eng, WfVal lhs, WfVal rhs
 
 BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
 BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
-BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_explicit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
+BUSTER_WF_PRESERVE_END_COLD_OZ static WfVal wf_emit_explicit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
 BUSTER_WF_PRESERVE_COLD static bool wf_cast_invalid_cold(WfEngine* eng, uint32_t src_ty, uint32_t dst_ty);
 BUSTER_WF_PRESERVE_COLD static int32_t wf_vec_alloc_slot_cold(WfEngine* eng, uint32_t sz);
 BUSTER_WF_PRESERVE_COLD_OZ static void wf_emit_zero_slot_cold(WfEngine* eng, int32_t slot_off, uint32_t zsz, uint32_t live_mask);
@@ -3172,7 +3172,7 @@ static WfVal wf_emit_vec_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, ui
 }
 
 // The conversion of SRC without a cast, where SRC or DST_TY is a vector: only one vector becomes another, of its size.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static WfVal wf_emit_vec_convert_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
 {
     const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(src));
@@ -3255,7 +3255,7 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
 }
 
 // `(DST_TY)SRC` as it is written: a vector may become an integer of its size, and the other way round.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static WfVal wf_emit_explicit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
 {
     const bool to_void = (dst_ty & BUSTER_WF_TY_VOID) != 0u && (dst_ty & BUSTER_WF_TY_PTR_MASK) == 0u;
@@ -4058,7 +4058,7 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
 }
 
 // The one of the sizes a and b that isn't 0, which two vector_size attributes of one type asked for: a vector's lanes are never vectors.
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static uint32_t wf_vector_size_join_cold(WfEngine* eng, uint32_t a, uint32_t b)
 {
     if (a != 0u && b != 0u)
@@ -4070,7 +4070,7 @@ static uint32_t wf_vector_size_join_cold(WfEngine* eng, uint32_t a, uint32_t b)
 
 // The bytes that a vector_size attribute with the arguments [args, args_end) asks for, or 0 with the unit failed. BEFORE is what an
 // earlier one in the same list asked for.
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static uint32_t wf_attr_vector_size_cold(WfEngine* eng, uint32_t args, uint32_t args_end, uint32_t before)
 {
     uint32_t next = args;
@@ -4089,7 +4089,7 @@ static uint32_t wf_attr_vector_size_cold(WfEngine* eng, uint32_t args, uint32_t 
 }
 
 // The same for wf_read_attr_cold: OUT gets the size, unless its caller takes none.
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static void wf_take_vector_size_cold(WfEngine* eng, uint32_t args, uint32_t args_end, WfAttrOut* out)
 {
     if (out == NULL || out->vector == BUSTER_WF_NO_VECTOR)
@@ -4105,7 +4105,7 @@ static void wf_take_vector_size_cold(WfEngine* eng, uint32_t args, uint32_t args
 // The vector of BYTES bytes whose lanes are T, or T with the unit failed (#5573). A lane is an integer other than _Bool or a real floating
 // value; an enumerated type is its integer type, as gcc has it. The number of lanes is a power of two, which gcc asks for too. clang
 // takes any number of them and rounds the size up.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static WfType wf_type_vector_cold(WfEngine* eng, WfType t, uint32_t bytes)
 {
     const bool lane = (wf_type_is_int(t) || wf_type_is_real(t)) && !wf_ty_is_bool(t.word) && !wf_ty_is_atomic(t.word);
@@ -4242,7 +4242,7 @@ static void wf_read_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, W
 }
 
 // Reads the attributes at *pos_io, which stand behind the type T or the declarator that made it, and returns what they make of T.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static WfType wf_read_type_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfType t)
 {
     WfAttrOut out = { 0 };
