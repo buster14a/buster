@@ -14999,7 +14999,7 @@ BUSTER_WF_HOT_BE
 static void wf_lower_function_body_fast(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end);
 
 // The end of the block [s, end) of a statement expression without the empty statements behind its last one: `({ x; ; })` has x's value, as in gcc.
-static inline uint32_t wf_stmt_expr_value_end(const uint8_t* kinds, uint32_t s, uint32_t end)
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_stmt_expr_value_end(const uint8_t* kinds, uint32_t s, uint32_t end)
 {
     while (end > s + 1u && kinds[end - 1u] == WF_TOK_SEMI && kinds[end - 2u] == WF_TOK_SEMI)
     {
@@ -20018,7 +20018,7 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
                     dp = close;
                 }
             }
-            if (BUSTER_UNLIKELY(dp < end && kinds[dp] == WF_TOK_KW_ATTRIBUTE && nd == 0u))
+            if (BUSTER_UNLIKELY(kinds[dp] == WF_TOK_KW_ATTRIBUTE && nd == 0u)) // the declaration's `;` is at END
             {
                 t = wf_read_type_attr_cold(eng, &dp, end, t);
             }
