@@ -562,21 +562,6 @@ because C++'s keywords have the first numbers of all names
 hook   intern     cxx_words  macro      BUSTER_CXX_WORD_COUNT buster-cxx
 hook   intern     cxx_text   field      CxxUnit.kind_of_word buster-cxx
 hook   unit       cxx_text   function   cxx_seed_words buster-cxx
-because the tape takes a tile's tokens in runs, each with its place in the text
-hook   intern     cxx_state  type       CxxRun buster-cxx
-hook   intern     cxx_text   field      CxxRun.token buster-cxx
-hook   intern     cxx_text   field      CxxUnit.run_count buster-cxx
-hook   intern     cxx_text   field      CxxUnit.runs buster-cxx
-hook   pp         cxx_text   field      CxxRun.place buster-cxx
-hook   pp         cxx_text   field      CxxRun.token buster-cxx
-hook   pp         cxx_text   field      CxxUnit.run_count buster-cxx
-hook   pp         cxx_text   field      CxxUnit.runs buster-cxx
-hook   lex        cxx_state  type       CxxRun buster-cxx
-hook   lex        cxx_state  macro      BUSTER_CXX_MAX_RUNS buster-cxx
-hook   lex        cxx_text   field      CxxRun.place buster-cxx
-hook   lex        cxx_text   field      CxxRun.token buster-cxx
-hook   lex        cxx_text   field      CxxUnit.run_count buster-cxx
-hook   lex        cxx_text   field      CxxUnit.runs buster-cxx
 because raw strings and digit separators are rewritten in the text, before C's stages read it
 hook   pp         cxx_text   function   cxx_normalise buster-cxx
 hook   pp         cxx_text   function   cxx_number_restore buster-cxx
