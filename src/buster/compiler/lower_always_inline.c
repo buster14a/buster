@@ -873,15 +873,21 @@ static void wf_ai_statements(WfEngine* eng, uint32_t s, uint32_t e)
     const uint32_t saved_stmt = eng->stmt_p;
     const uint32_t saved_no_return = eng->no_return_p;
     const uint32_t saved_base = eng->walk_base;
+    const uint32_t saved_ctrl_sp = eng->ctrl_sp;
+    const uint32_t saved_ctrl_floor = eng->ctrl_floor;
     eng->fn_body_end = e;
     eng->stmt_p = UINT32_MAX;
     eng->no_return_p = 0u;
     eng->walk_base = 1u;
+    eng->ctrl_sp = 1u;
+    eng->ctrl_floor = 0u;
     wf_lower_function_body_fast(eng, eng->tile, s, e);
     eng->fn_body_end = saved_body_end;
     eng->stmt_p = saved_stmt;
     eng->no_return_p = saved_no_return;
     eng->walk_base = saved_base;
+    eng->ctrl_sp = saved_ctrl_sp;
+    eng->ctrl_floor = saved_ctrl_floor;
     memcpy(eng->ctrl, saved_ctrl, (size_t)frames * sizeof(saved_ctrl[0]));
     memcpy(eng->ctrl_cont_lbl, saved_cont, (size_t)frames * sizeof(saved_cont[0]));
     memcpy(eng->ctrl_leaves, saved_leaves, (size_t)frames * sizeof(saved_leaves[0]));
@@ -983,6 +989,9 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const uint32_t saved_cleanup = eng->decl_cleanup_fn;
     const uint32_t saved_scopes = eng->cleanup_base;
     const uint32_t saved_count = eng->cleanup_count;
+    const uint32_t saved_push_bytes = eng->push_bytes;
+    const WfStmtExprScope* const saved_stmt_expr = eng->stmt_expr;
+    const uint32_t saved_ctrl_floor = eng->ctrl_floor;
     const uint8_t saved_pack = eng->pragma_pack;
     const uint8_t saved_fenv = eng->pragma_fenv_access;
     const uint8_t saved_link = eng->decl_link_attrs;
@@ -1038,6 +1047,9 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->pragma_fenv_access = d->fenv_access;
     eng->decl_cleanup_fn = 0u;
     eng->cleanup_base = eng->cleanup_count;
+    eng->push_bytes = 0u;
+    eng->stmt_expr = NULL;
+    eng->ctrl_floor = eng->ctrl_sp;
     // Its variables stay in the frame: the caller's registers were given out by the caller's own text.
     eng->fn_at_bloom = ~UINT64_C(0);
     eng->fn_nat = 65u;
@@ -1102,6 +1114,9 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->decl_req_align = saved_req;
     eng->decl_cleanup_fn = saved_cleanup;
     eng->cleanup_base = saved_scopes;
+    eng->push_bytes = saved_push_bytes;
+    eng->stmt_expr = saved_stmt_expr;
+    eng->ctrl_floor = saved_ctrl_floor;
     eng->pragma_pack = saved_pack;
     eng->pragma_fenv_access = saved_fenv;
     eng->decl_link_attrs = saved_link;

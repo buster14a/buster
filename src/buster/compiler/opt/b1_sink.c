@@ -2083,17 +2083,20 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
             const uint32_t close_rb = wf_b1d_skip_balanced(kinds, p + 1u, limit, WF_TOK_LBRACE, WF_TOK_RBRACE);
             const uint32_t inner_end = close_rb > 0u ? close_rb - 1u : limit;
             const uint32_t saved_base = sink->stmt_ctrl_base;
+            const uint32_t outer_csp = sink->ctrl_sp;
             const uint32_t saved_loc = fc->loc_undo_count;
             const uint32_t saved_bind = eng->undo_count;
             const uint32_t saved_tag = eng->tag_undo_count;
             sink->stmt_depth += 1u;
-            sink->stmt_ctrl_base = saved_base + 32u;
-            if (sink->stmt_ctrl_base >= BUSTER_WF_MAX_CONTROL - 32u)
+            if (outer_csp + 1u >= BUSTER_WF_MAX_CONTROL)
             {
                 wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "statement expression ctrl stack cap");
             }
             else
             {
+                eng->ctrl[outer_csp] = (WfCtrlFrame){ 0 };
+                sink->stmt_ctrl_base = outer_csp + 1u;
+                sink->ctrl_sp = outer_csp + 1u;
                 const uint32_t cur_vsp = sink->expr_depth != 0u ? sink->vstk_vsp[sink->expr_depth - 1u] : 0u;
                 wf_sink_freeze_all_live(sink, fc->ssa, sb, cur_vsp);
                 const uint32_t saved_ld = sink->live_depth;
@@ -2164,6 +2167,7 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
                 wf_tag_pop_to(eng, saved_tag);
             }
             sink->stmt_ctrl_base = saved_base;
+            sink->ctrl_sp = outer_csp;
             sink->stmt_depth -= 1u;
             p = close_rb;
             if (p < limit && kinds[p] == WF_TOK_RPAREN)
@@ -3963,6 +3967,7 @@ static uint32_t wf_sink_start_if_while(WfB1SinkCtx* sink, uint32_t p, uint32_t b
                         .known = (uint8_t)known,
                     };
                     csp += 1u;
+                    sink->ctrl_sp = csp;
                     ctrl_st = (csp << 8) | (uint32_t)nbd;
                 }
             }
@@ -4280,6 +4285,7 @@ static uint64_t wf_sink_close_brace(WfB1SinkCtx* sink, uint32_t p, uint32_t body
     while (csp > cbase && eng->ctrl[csp - 1u].target_bdepth >= closed_d && wf_b1_ok(fc))
     {
         csp -= 1u;
+        sink->ctrl_sp = csp;
         const uint8_t fkind = eng->ctrl[csp].kind;
         if (closed_d != 255u && closed_d != 0u && !(fkind == 1u && kinds[p] == WF_TOK_KW_ELSE))
         {
@@ -4336,6 +4342,7 @@ static uint64_t wf_sink_close_brace(WfB1SinkCtx* sink, uint32_t p, uint32_t body
                 sink->sctrl[csp].has_else = 1u;
                 sink->sctrl[csp].then_term = then_term ? 1u : 0u;
                 csp += 1u;
+                sink->ctrl_sp = csp;
                 break;
             }
             const uint32_t bb_end = wf_opt_ssa_new_block(ssa);
@@ -5246,6 +5253,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                 .loc_mark = loc_mark,
             };
             csp += 1u;
+            sink->ctrl_sp = csp;
         }
     }
     else if (k == WF_TOK_KW_DO)
@@ -5278,6 +5286,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                 .loc_mark = fc->loc_undo_count,
             };
             csp += 1u;
+            sink->ctrl_sp = csp;
         }
     }
     else if (k == WF_TOK_KW_SWITCH)
@@ -5356,6 +5365,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                         .loc_mark = fc->loc_undo_count,
                     };
                     csp += 1u;
+                    sink->ctrl_sp = csp;
                 }
             }
             else
@@ -5393,6 +5403,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                     .loc_mark = fc->loc_undo_count,
                 };
                 csp += 1u;
+                sink->ctrl_sp = csp;
             }
         }
     }
@@ -8332,6 +8343,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         sink_ctx.ident_cap = mc->ident_cap;
         sink_ctx.body_limit = fn->tok_count >= 1u ? fn->tok_count - 1u : 0u;
         sink_ctx.stmt_ctrl_base = 1u;
+        sink_ctx.ctrl_sp = 1u;
         sink_ctx.expr_depth = 0u;
         sink_ctx.live_depth = 0u;
         sink_ctx.stmt_depth = 0u;
