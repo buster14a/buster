@@ -112,6 +112,8 @@ next quote and the lines between were lost without a message.
   - A check ends right behind a visible character (`wf_cr_border`), since a `\r` can change what stands before it: `\<LF><CR>` becomes `\<CR><LF>`. Behind
     `\<CR><LF>` it is a newline of its own. So a second pass over a text finds nothing.
   - An error's place is searched in the unit's whole text, so `wf_diag_check_returns` checks the rest of it first.
+  - Once a file has asked for a line's number, its lines are counted tile by tile (`wf_pp_count_on`), while the text is still in the cache. Where a `\r` stands that no
+    reader has met, as in a comment, they are counted only when somebody asks: the check can make one line of the two in `\<LF><CR>`.
 - **Text that is rewritten in place** (lone returns, splices, `%:`) may be mapped read-only, a header's as well as the unit's: `wf_src_make_writable_cold`.
 - **Fixtures:** `open_string.c` (LF and CRLF, at every tile target from 16 to 80) holds what must compile, and
   The `values` suite's `open_string` rows compare refusals and acceptances with clang. Its sweep puts the quote and the newline

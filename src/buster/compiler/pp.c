@@ -852,9 +852,9 @@ static uint32_t wf_pp_count_newlines_cr_cold(const uint8_t* p, uint32_t len)
     return cnt;
 }
 
-// How many lines end in the len bytes at p. A text that wf_on_cr_cold has been through (cr_done) has no carriage return without a newline.
+// How many newlines are in the len bytes at p. *returns gets not 0 if there is a carriage return, too.
 BUSTER_WF_WARM_FE
-static uint32_t wf_pp_count_newlines_avx512(const uint8_t* p, uint32_t len, bool cr_done)
+static uint32_t wf_pp_newlines_avx512(const uint8_t* p, uint32_t len, uint64_t* returns)
 {
     const __m512i vnl = _mm512_set1_epi8('\n');
     const __m512i vcr = _mm512_set1_epi8('\r');
@@ -893,11 +893,36 @@ static uint32_t wf_pp_count_newlines_avx512(const uint8_t* p, uint32_t len, bool
         cnt += (uint32_t)__builtin_popcountll((uint64_t)_mm512_mask_cmpeq_epi8_mask(km, v, vnl));
         cr_any = _kor_mask64(cr_any, _mm512_mask_cmpeq_epi8_mask(km, v, vcr));
     }
-    if (BUSTER_UNLIKELY(cr_any != 0u && !cr_done))
-    {
-        cnt = wf_pp_count_newlines_cr_cold(p, len);
-    }
+    *returns = (uint64_t)cr_any;
     return cnt;
+}
+
+// How many lines end in the len bytes at p. A text that wf_on_cr_cold has been through (cr_done) has no carriage return without a newline.
+static inline uint32_t wf_pp_count_newlines_avx512(const uint8_t* p, uint32_t len, bool cr_done)
+{
+    uint64_t returns = 0u;
+    uint32_t count = wf_pp_newlines_avx512(p, len, &returns);
+    if (BUSTER_UNLIKELY(returns != 0u && !cr_done))
+    {
+        count = wf_pp_count_newlines_cr_cold(p, len);
+    }
+    return count;
+}
+
+// A file that has asked for a line's number does so again: counts on up to where the lexer is while the last tile's text is still near. Where
+// a carriage return stands that no reader has met yet, as in a comment, the number of lines isn't settled: wf_on_cr_cold can make one of two.
+BUSTER_WF_WARM_FE
+static void wf_pp_count_on(WfEngine* eng)
+{
+    WfIncFrame* const fr = &eng->inc_stack[eng->inc_depth];
+    const uint32_t to = (uint32_t)eng->lex_pos;
+    uint64_t returns = 0u;
+    const uint32_t count = wf_pp_newlines_avx512(eng->src + fr->line_off, to - fr->line_off, &returns);
+    if (BUSTER_LIKELY(returns == 0u || eng->cur_cr_end >= to))
+    {
+        fr->line_num += (int64_t)count;
+        fr->line_off = to;
+    }
 }
 
 BUSTER_WF_WARM_FE

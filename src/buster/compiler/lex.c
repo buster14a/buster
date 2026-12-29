@@ -63,6 +63,10 @@ static const uint8_t wf_ascii_lut_lo[2][64] __attribute__((aligned(64))) = { BUS
 
 BUSTER_WF_PRESERVE_COLD static void wf_on_cr_cold(WfEngine* eng, uint64_t at);
 
+// The lines behind the last one that was asked for are counted tile by tile (wf_pp_count_on), as long as that is no farther back than some tiles.
+#define BUSTER_WF_COUNT_ON 524288u
+BUSTER_WF_WARM_FE static void wf_pp_count_on(WfEngine* eng);
+
 // A text that has shown a '\r' is read only where it is checked for lone ones (#6654), and what is checked goes on for so many bytes behind
 // the place where it is read: a token, a splice or a short line is in it as a whole, whatever its reader looks at.
 #define BUSTER_WF_CR_AHEAD 4096u
@@ -8838,6 +8842,11 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
         tile->count = start_count;
         eng->lex_pos = wf_lex_resume_elif_cold(eng, eng->lex_pos);
         tile->count = held;
+    }
+    const WfIncFrame* const file = &eng->inc_stack[eng->inc_depth];
+    if (file->line_off != file->src_start && eng->lex_pos - (uint64_t)file->line_off < BUSTER_WF_COUNT_ON)
+    {
+        wf_pp_count_on(eng);
     }
     eng->lex_runs[0] = (WfLexRun){ .token = start_count, .place = (uint32_t)eng->lex_pos };
     eng->lex_run_count = 1u;
