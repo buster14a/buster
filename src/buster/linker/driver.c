@@ -4127,7 +4127,7 @@ static int run_foreign_link(int argc, char** argv)
             lane_restore(group);
         }
         // A failure whose cause was a refused reservation or commit (arena_failure, which the arena sets only when even its
-        // compact shape was refused) names it, after whatever the link printed, as lane.c words it (#5164):
+        // compact shape was refused) names it, after whatever the link printed, as arena.c words it (#5164):
         // src/tests/arena_resources.c runs the command under such refusals.
         if (run.result != 0 && arena_failure.error != 0)
         {

@@ -66,7 +66,7 @@
 // escapes inside them, as GNU ld and lld read it (#4199); quoted, it is a path, never a -l name or AS_NEEDED, as GNU ld
 // takes it. Any other command is an error.
 //
-// main.c includes this file after link.c, whose representation it fills, and lane.c, whose arenas it uses.
+// main.c includes this file after link.c, whose representation it fills, and the base, whose arenas it uses.
 // import_relocation_types names the relocation each fixup kind is (#5396 moved it from the deleted object writer).
 // import_object takes BUSTER_LINKER_ENTRY rather than static: main.c's units compile it in one unit alone (link.c).
 // Layout, in this order:
