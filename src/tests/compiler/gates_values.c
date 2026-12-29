@@ -582,6 +582,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "expr_depth", true },
     { "expr_type", true },
     { "expr_types", true },
+    { "float16", true },
     { "float128", true },
     { "float_init", true },
     { "float_once", true },
@@ -1367,6 +1368,8 @@ static const WfVlRow wf_vl_atomic_operands[] = {
     { "__float128 f(__float128 *p, __float128 v) { return __atomic_exchange_n(p, v, 0); }", "atomic builtin operand type is not supported", false },
     { "_Bool f(__float128 *p, __float128 *e, __float128 d) { return __atomic_compare_exchange_n(p, e, d, 0, 0, 0); }", "atomic builtin operand type is not supported", false },
     { "__float128 f(__float128 *p) { return __atomic_fetch_add(p, 1, 0); }", "atomic builtin operand type is not supported", false },
+    { "_Float16 f(_Float16 *p) { return __atomic_fetch_add(p, 1.0f16, 0); }", "atomic builtin operand type is not supported", false },
+    { "_Bool f(_Float16 *p, _Float16 *e, _Float16 d) { return __atomic_compare_exchange_n(p, e, d, 0, 0, 0); }", "atomic builtin operand type is not supported", false },
     { "typedef int V4 __attribute__((vector_size(16))); V4 f(V4 *p) { return __atomic_load_n(p, 0); }", "atomic builtin operand type is not supported", false },
     { "typedef int V4 __attribute__((vector_size(16))); void f(V4 *p, V4 v) { __atomic_store_n(p, v, 0); }", "atomic builtin operand type is not supported", false },
     { "double _Complex f(double _Complex *p) { return __atomic_load_n(p, 0); }", "atomic builtin operand type is not supported", false },
@@ -1385,6 +1388,7 @@ static const WfVlRow wf_vl_atomic_operands[] = {
     { "void f(unsigned __int128 *p, unsigned __int128 v) { __atomic_store_16(p, v, 0); }\nvoid g(unsigned __int128 *p, unsigned __int128 v) { __atomic_store_n(p, v, 0); }", "'__atomic_store_16'", false },
     { "unsigned __int128 f(unsigned __int128 *p, unsigned __int128 v) { __atomic_store_n(p, v, 0); return __atomic_fetch_add(p, v, 0) + __atomic_load_n(p, 0); }", NULL, true },
     { "float f(float *p, float v) { __atomic_store_n(p, v, 0); return __atomic_load_n(p, 0); }", NULL, true },
+    { "_Float16 f(_Float16 *p, _Float16 v) { __atomic_store_n(p, v, 0); return __atomic_exchange_n(p, v, 0) + __atomic_load_n(p, 0); }", NULL, true },
     { "void *f(void **p) { return __atomic_load_n(p, 0); }", NULL, true },
     { "int (*f(int (**pp)(void)))(void) { return __atomic_load_n(pp, 0); }", NULL, true },
 };
@@ -1907,14 +1911,14 @@ static const WfVlRow wf_vl_complex_binary128[] = {
     { "typedef __float128 Q;\nint f(void) { return sizeof(_Complex Q); }", NULL, false },
 };
 
-// Half-precision floating types (_Float16 and __bf16, #6028): clang's x86 intrinsic headers typedef vectors of them and
-// declare static inline helpers, so unused typedefs, prototypes and inline bodies compile while every object, parameter,
-// result or expression the unit itself uses is refused instead of silently computing as unsigned short.
+// Half-precision floating types (_Float16 and __bf16, #6028, #6814): scalar _Float16 is supported while _Float16
+// vectors (__m128h/__v8hf), _Complex _Float16 and __bf16 remain refused; clang's x86 intrinsic headers declare
+// unused typedefs and static inline helpers using them, which must keep compiling cleanly.
 #define BUSTER_WF_VL_EMM "#include <emmintrin.h>\n"
-#define BUSTER_WF_VL_F16 "'_Float16' is not supported"
+#define BUSTER_WF_VL_F16_UNSUP "'_Float16' vector or complex type is not supported"
 #define BUSTER_WF_VL_BF16 "'__bf16' is not supported"
 static const WfVlRow wf_vl_half_float[] = {
-    // Headers and unused declarations keep compiling.
+    // Headers, unused declarations, and scalar _Float16 compile cleanly.
     { "#include <emmintrin.h>\nint hf_ok(void) { return 0; }", NULL, true },
     { "#include <immintrin.h>\nint hf_ok(void) { return 0; }", NULL, true },
     { "#include <x86intrin.h>\nint hf_ok(void) { return 0; }", NULL, true },
@@ -1924,67 +1928,13 @@ static const WfVlRow wf_vl_half_float[] = {
                        "static inline __bf16 bf_unused(__bf16 x) { return x + x; }\n"
                        "extern _Float16 hf_decl(_Float16);\nextern __bf16 bf_decl(__bf16);\nint hf_ok(void) { return 0; }",
       NULL, true },
-    // _Float16 objects, parameters, return values, derived types and expressions are refused.
-    { BUSTER_WF_VL_EMM "int hf_bad(void) { volatile _Float16 x = 1.5f; return (int)((double)x * 2); }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(void) { _Float16 x = 1.5f; (void)x; return 0; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(void) { static _Float16 x = 1.5f; return (int)x; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(void) { extern _Float16 hf_ext; return (int)hf_ext; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "_Float16 hf_g = 1.5f;", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "static _Float16 hf_g;", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "extern _Float16 hf_g;", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(_Float16 x) { return (int)x; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "_Float16 hf_bad(int x) { return (_Float16)x; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(x) _Float16 x; { return (int)x; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "typedef _Float16 F16;\nint hf_bad(F16 x) { return (int)x; }", BUSTER_WF_VL_F16, false },
-    { "typedef _Float16 F16;\nint hf_bad(void) { F16 x = 1.5f; return (int)x; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "_Float16* hf_p;", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(_Float16* p) { return p != 0; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(void) { _Float16 a[4]; return (int)sizeof(a); }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(int n) { _Float16 a[n]; return (int)sizeof(a); }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(__m128h v) { (void)v; return 0; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(void) { __m128h v = { 0 }; (void)v; return 0; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "__v8hf hf_v;", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "struct S { int a; _Float16 b; };\nint hf_bad(struct S s) { return s.a; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "struct S { int a; _Float16 b; };\nint hf_bad(struct S* p) { return (int)p->b; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "struct S { int a; _Float16 b; };\nint hf_bad(void) { return (int)sizeof(struct S); }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "struct S { int a; _Float16 b; };\nint hf_bad(void) { return (int)__builtin_offsetof(struct S, b); }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "union U { int a; _Float16 b; };\nunion U hf_u;", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(void) { _Atomic(_Float16) x = 1.0f; return (int)x; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(float x) { return (int)(_Float16)x; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "void hf_bad(float x) { (void)(_Float16)x; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(void) { return (int)(_Float16){ 1.5f }; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(float x) { return 0 && (_Float16)x; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(float x) { return 1 ? 0 : (int)(_Float16)x; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(void) { if (0) { _Float16 x = 1.5f; (void)x; } return 0; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(void) { return (int)sizeof(_Float16); }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(void) { return (int)_Alignof(_Float16); }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(void) { return (int)sizeof(__m128h); }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(void) { return _Generic(1.0, _Float16: 1, default: 2); }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); int r = (int)__builtin_va_arg(ap, _Float16); __builtin_va_end(ap); return r; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "_Static_assert(sizeof(_Float16) == 2, \"\");", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_g = (int)(_Float16)1.5f;", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "enum { HF_E = sizeof(_Float16) };", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "extern _Float16 hf_ext(void);\nint hf_bad(void) { return (int)hf_ext(); }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "extern int hf_ext(_Float16);\nint hf_bad(void) { return hf_ext(1.5f); }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "extern _Float16 hf_ext(void);\nvoid* hf_bad(void) { return (void*)&hf_ext; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "static inline _Float16 hf_inl(_Float16 x) { return x; }\nint hf_bad(void) { return (int)hf_inl(1.5f); }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "void (*hf_fp)(_Float16);", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "#define I10 int,int,int,int,int,int,int,int,int,int\n"
-                       "void (*hf_fp61)(I10,I10,I10,I10,I10,I10,_Float16);",
-      BUSTER_WF_VL_F16, false },
+    { BUSTER_WF_VL_EMM "int hf_ok(void) { volatile _Float16 x = 1.5f; return (int)((double)x * 2); }", NULL, true },
+    { BUSTER_WF_VL_EMM "int hf_ok(void) { _Float16 a[4] = { 1.0f16, 2.5f16 }; _Atomic(_Float16) x = a[1]; return (int)sizeof(a) + (int)x; }", NULL, true },
+    { BUSTER_WF_VL_EMM "struct S { int a; _Float16 b; };\nint hf_ok(void) { struct S s = { 1, 2.5f16 }; return s.a + (int)s.b + (int)__builtin_offsetof(struct S, b); }", NULL, true },
+    { BUSTER_WF_VL_EMM "_Static_assert(sizeof(_Float16) == 2 && _Alignof(_Float16) == 2, \"\");\nint hf_ok(void) { return _Generic(1.5f16, _Float16: 1, default: 0); }", NULL, true },
     { BUSTER_WF_VL_EMM "#define I10 int,int,int,int,int,int,int,int,int,int\n"
                        "void (*hf_ok_fp60)(I10,I10,I10,I10,I10,I10);\nint hf_ok(void) { return hf_ok_fp60 != 0; }",
       NULL, true },
-    { BUSTER_WF_VL_EMM "#define I10 int,int,int,int,int,int,int,int,int,int\n"
-                       "#define I39 I10,I10,I10,int,int,int,int,int,int,int,int,int\n"
-                       "typedef int G(I39, _Float16);\ntypedef int F(I39, G*);\nF* hf_p;\nint hf_bad(void) { return hf_p == 0; }",
-      BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "#define I10 int,int,int,int,int,int,int,int,int,int\n"
-                       "#define I50 I10,I10,I10,I10,I10\n"
-                       "typedef int F0(I50, _Float16);\ntypedef int F1(I50, F0*);\ntypedef int F2(I50, F1*);\n"
-                       "typedef int F3(I50, F2*);\ntypedef int F4(I50, F3*);\ntypedef int F5(I50, F4*);\n"
-                       "F5* hf_deep;\nint hf_bad(void) { return hf_deep == 0; }",
-      BUSTER_WF_VL_F16, false },
     { BUSTER_WF_VL_EMM "#define I10 int,int,int,int,int,int,int,int,int,int\n"
                        "#define I50 I10,I10,I10,I10,I10\n"
                        "typedef int F0(I50, int);\ntypedef int F1(I50, F0*);\ntypedef int F2(I50, F1*);\n"
@@ -2002,7 +1952,20 @@ static const WfVlRow wf_vl_half_float[] = {
                        "D5(T50,T51,T52,T53,T54,T55) D5(T55,T56,T57,T58,T59,T60)\n"
                        "T60 hf_ok_dag;\nint hf_ok(void) { return hf_ok_dag != 0; }",
       NULL, true },
-    { BUSTER_WF_VL_EMM "typedef void (*T0)(_Float16);\n"
+    { BUSTER_WF_VL_EMM "struct S1 { int a; };\nstruct S2 { struct S1 s[4]; };\n"
+                       "void (*hf_ok_s)(struct S2*, struct S2*, struct S2*, struct S2*);\n"
+                       "int hf_ok(void) { return hf_ok_s != 0; }",
+      NULL, true },
+    // _Float16 vectors and _Complex _Float16 remain refused.
+    { BUSTER_WF_VL_EMM "int hf_bad(__m128h v) { (void)v; return 0; }", BUSTER_WF_VL_F16_UNSUP, false },
+    { BUSTER_WF_VL_EMM "int hf_bad(void) { __m128h v = { 0 }; (void)v; return 0; }", BUSTER_WF_VL_F16_UNSUP, false },
+    { BUSTER_WF_VL_EMM "__v8hf hf_v;", BUSTER_WF_VL_F16_UNSUP, false },
+    { BUSTER_WF_VL_EMM "int hf_bad(void) { return (int)sizeof(__m128h); }", BUSTER_WF_VL_F16_UNSUP, false },
+    { "typedef _Float16 V8 __attribute__((vector_size(16)));\nV8 hf_vec;", BUSTER_WF_VL_F16_UNSUP, false },
+    { BUSTER_WF_VL_EMM "int hf_bad(_Float16 _Complex z) { (void)z; return 0; }", BUSTER_WF_VL_F16_UNSUP, false },
+    { "int hf_bad(_Complex _Float16 z) { (void)z; return 0; }", BUSTER_WF_VL_F16_UNSUP, false },
+    { "_Float16 x = 1.5f16i;", "_Float16 imaginary constants are not supported", false },
+    { BUSTER_WF_VL_EMM "typedef void (*T0)(__m128h);\n"
                        "#define D1(a,b) typedef void (*a)(b, b);\n"
                        "#define D5(a,b,c,d,e,f) D1(b,a) D1(c,b) D1(d,c) D1(e,d) D1(f,e)\n"
                        "D5(T0,T1,T2,T3,T4,T5) D5(T5,T6,T7,T8,T9,T10)\n"
@@ -2012,16 +1975,7 @@ static const WfVlRow wf_vl_half_float[] = {
                        "D5(T40,T41,T42,T43,T44,T45) D5(T45,T46,T47,T48,T49,T50)\n"
                        "D5(T50,T51,T52,T53,T54,T55) D5(T55,T56,T57,T58,T59,T60)\n"
                        "T60 hf_dag;\nint hf_bad(void) { return hf_dag != 0; }",
-      BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "typedef void (*F)(_Float16);\nextern F hf_ret_fp(void);\nint hf_bad(void) { return hf_ret_fp() != 0; }",
-      BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "_Float16**** hf_deep_ptr;", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "int hf_bad(void) { _Atomic(_Float16*) p = 0; return p != 0; }", BUSTER_WF_VL_F16, false },
-    { BUSTER_WF_VL_EMM "struct S1 { int a; };\nstruct S2 { struct S1 s[4]; };\n"
-                       "void (*hf_ok_s)(struct S2*, struct S2*, struct S2*, struct S2*);\n"
-                       "int hf_ok(void) { return hf_ok_s != 0; }",
-      NULL, true },
-    { BUSTER_WF_VL_EMM "int hf_bad(_Float16 _Complex z) { (void)z; return 0; }", BUSTER_WF_VL_F16, false },
+      BUSTER_WF_VL_F16_UNSUP, false },
     // __bf16 objects, parameters, return values, derived types and expressions are refused.
     { BUSTER_WF_VL_EMM "int bf_bad(void) { volatile __bf16 x = 1.5f; return (int)((double)x * 2); }", BUSTER_WF_VL_BF16, false },
     { BUSTER_WF_VL_EMM "__bf16 bf_g = 1.5f;", BUSTER_WF_VL_BF16, false },
@@ -2033,6 +1987,39 @@ static const WfVlRow wf_vl_half_float[] = {
     { BUSTER_WF_VL_EMM "int bf_bad(void) { return (int)sizeof(__bf16); }", BUSTER_WF_VL_BF16, false },
     { BUSTER_WF_VL_EMM "_Static_assert(sizeof(__bf16) == 2, \"\");", BUSTER_WF_VL_BF16, false },
     { "#include <immintrin.h>\nint bf_bad(__bfloat16 x) { return (int)x; }", BUSTER_WF_VL_BF16, false },
+    { BUSTER_WF_VL_EMM "typedef void (*T0)(__bf16);\n"
+                       "#define D1(a,b) typedef void (*a)(b, b);\n"
+                       "#define D5(a,b,c,d,e,f) D1(b,a) D1(c,b) D1(d,c) D1(e,d) D1(f,e)\n"
+                       "D5(T0,T1,T2,T3,T4,T5) D5(T5,T6,T7,T8,T9,T10)\n"
+                       "D5(T10,T11,T12,T13,T14,T15) D5(T15,T16,T17,T18,T19,T20)\n"
+                       "D5(T20,T21,T22,T23,T24,T25) D5(T25,T26,T27,T28,T29,T30)\n"
+                       "D5(T30,T31,T32,T33,T34,T35) D5(T35,T36,T37,T38,T39,T40)\n"
+                       "D5(T40,T41,T42,T43,T44,T45) D5(T45,T46,T47,T48,T49,T50)\n"
+                       "D5(T50,T51,T52,T53,T54,T55) D5(T55,T56,T57,T58,T59,T60)\n"
+                       "T60 bf_dag;\nint bf_bad(void) { return bf_dag != 0; }",
+      BUSTER_WF_VL_BF16, false },
+};
+
+// Invalid C17 constraints involving scalar _Float16 (#6814): both clang and wavefront must refuse every row.
+static const WfVlRow wf_vl_float16_invalid[] = {
+    { "unsigned _Float16 x;", NULL, false },
+    { "signed _Float16 x;", NULL, false },
+    { "short _Float16 x;", NULL, false },
+    { "long _Float16 x;", NULL, false },
+    { "_Float16 _Float16 x;", NULL, false },
+    { "int _Float16 x;", NULL, false },
+    { "int f(_Float16 h) { return ~h; }", NULL, false },
+    { "int f(_Float16 h) { return h % 2; }", NULL, false },
+    { "int f(_Float16 h) { return h << 1; }", NULL, false },
+    { "int f(_Float16 h) { return h & 1; }", NULL, false },
+    { "int f(int *a, _Float16 h) { return a[h]; }", NULL, false },
+    { "struct S { _Float16 b : 4; }; int f(void) { return sizeof(struct S); }", NULL, false },
+    { "int f(_Float16 h) { switch (h) { default: return 0; } }", NULL, false },
+    { "_Float16 x = 1f16;", NULL, false },
+    { "_Float16 x = 0x1.f16;", NULL, false },
+    { "_Float16 x = 1.5f16f;", NULL, false },
+    { "_Float16 f(void *p) { return (_Float16)p; }", NULL, false },
+    { "void *f(_Float16 h) { return (void *)h; }", NULL, false },
 };
 
 static const WfVlRow wf_vl_character[] = {
@@ -3327,6 +3314,7 @@ static const WfVlGroup wf_vl_groups[] = {
     // folded in a static initializer (separate paths), a binary128 imaginary constant and _Complex __float128.
     { "complex binary128", BUSTER_WF_VL_ROWS(wf_vl_complex_binary128), .clang = WF_VL_CLANG_UNASKED, .pattern = "__float128 operand|binary128 imaginary|_Complex is supported only" },
     { "half_float", BUSTER_WF_VL_ROWS(wf_vl_half_float), .clang = WF_VL_CLANG_ACCEPTS, .defines = "hf_ok:T" },
+    { "float16 invalid", BUSTER_WF_VL_ROWS(wf_vl_float16_invalid), .clang = WF_VL_CLANG_AGREES },
     { "character constant", BUSTER_WF_VL_ROWS(wf_vl_character), .pattern = "escape sequence|character|hex digits" },
     // Constants that clang refuses, in an unused macro body or a skipped group, where they are never decoded.
     { "dormant character constant", BUSTER_WF_VL_ROWS(wf_vl_character_valid) },
@@ -5949,16 +5937,16 @@ static const WfVlFeature wf_vl_features[] = {
     { "__GCC_ATOMIC_LONG_LOCK_FREE", BUSTER_WF_VL_LOCK_FREE("long"), NULL, false, NULL },
     { "__GCC_ATOMIC_LLONG_LOCK_FREE", BUSTER_WF_VL_LOCK_FREE("long long"), NULL, false, NULL },
     { "__GCC_ATOMIC_POINTER_LOCK_FREE", BUSTER_WF_VL_LOCK_FREE("char *"), NULL, false, NULL },
-    { "__FLT16_MANT_DIG__", BUSTER_WF_VL_FLOAT16, NULL, false, "undeclared identifier '_Float16'" },
-    { "__FLT16_DIG__", BUSTER_WF_VL_FLOAT16, NULL, false, "undeclared identifier '_Float16'" },
-    { "__FLT16_MIN_EXP__", BUSTER_WF_VL_FLOAT16, NULL, false, "undeclared identifier '_Float16'" },
-    { "__FLT16_MIN_10_EXP__", BUSTER_WF_VL_FLOAT16, NULL, false, "undeclared identifier '_Float16'" },
-    { "__FLT16_MAX_EXP__", BUSTER_WF_VL_FLOAT16, NULL, false, "undeclared identifier '_Float16'" },
-    { "__FLT16_MAX_10_EXP__", BUSTER_WF_VL_FLOAT16, NULL, false, "undeclared identifier '_Float16'" },
-    { "__FLT16_DECIMAL_DIG__", BUSTER_WF_VL_FLOAT16, NULL, false, "undeclared identifier '_Float16'" },
-    { "__FLT16_HAS_DENORM__", BUSTER_WF_VL_FLOAT16, NULL, false, "undeclared identifier '_Float16'" },
-    { "__FLT16_HAS_INFINITY__", BUSTER_WF_VL_FLOAT16, NULL, false, "undeclared identifier '_Float16'" },
-    { "__FLT16_HAS_QUIET_NAN__", BUSTER_WF_VL_FLOAT16, NULL, false, "undeclared identifier '_Float16'" },
+    { "__FLT16_MANT_DIG__", BUSTER_WF_VL_FLOAT16, NULL, false, NULL },
+    { "__FLT16_DIG__", BUSTER_WF_VL_FLOAT16, NULL, false, NULL },
+    { "__FLT16_MIN_EXP__", BUSTER_WF_VL_FLOAT16, NULL, false, NULL },
+    { "__FLT16_MIN_10_EXP__", BUSTER_WF_VL_FLOAT16, NULL, false, NULL },
+    { "__FLT16_MAX_EXP__", BUSTER_WF_VL_FLOAT16, NULL, false, NULL },
+    { "__FLT16_MAX_10_EXP__", BUSTER_WF_VL_FLOAT16, NULL, false, NULL },
+    { "__FLT16_DECIMAL_DIG__", BUSTER_WF_VL_FLOAT16, NULL, false, NULL },
+    { "__FLT16_HAS_DENORM__", BUSTER_WF_VL_FLOAT16, NULL, false, NULL },
+    { "__FLT16_HAS_INFINITY__", BUSTER_WF_VL_FLOAT16, NULL, false, NULL },
+    { "__FLT16_HAS_QUIET_NAN__", BUSTER_WF_VL_FLOAT16, NULL, false, NULL },
     { "__SIZEOF_INT128__", "int main(void) { __int128 x = 1; x <<= 100; return printf(\"%d\\n\", (int)(x >> 99)) < 0; }", NULL, false, NULL },
     { "__SIZEOF_FLOAT128__", "int main(void) { __float128 x = 1.5; x = x * x; return printf(\"%g\\n\", (double)x) < 0; }", NULL, false, NULL },
     { "__SSE2__", "#include <emmintrin.h>\nint main(void) { __m128i x = _mm_set1_epi32(3); return printf(\"%d\\n\", _mm_cvtsi128_si32(_mm_add_epi32(x, x))) < 0; }", NULL, false, NULL },

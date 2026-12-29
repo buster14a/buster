@@ -2217,19 +2217,23 @@ static inline bool wf_b1_is_atomic_memory(const WfEngine* eng, uint32_t wty)
     return wf_has_atomic_objects(eng) && (wf_ty_is_atomic_wide(wty) || wf_ty_is_atomic_record(eng, wty));
 }
 
-// Refuses a value of a type that the IR doesn't have: binary128 (#5600), a complex number (#5956) or one in such an _Atomic object.
+// Refuses a value of a type that the IR doesn't have: binary128 (#5600), binary16 (#6814), a complex number (#5956) or one in such an _Atomic object.
 // The function takes -O0's code.
 static inline __attribute__((always_inline)) bool wf_b1_refuse_type(WfB1FnCtx* fc, uint32_t wf_ty)
 {
     const bool binary128 = wf_ty_is_float128(wf_ty);
-    const bool complex = !binary128 && wf_ty_is_complex(fc->eng, wf_ty);
+    const bool binary16 = !binary128 && wf_ty_is_float16(wf_ty);
+    const bool complex = !binary128 && !binary16 && wf_ty_is_complex(fc->eng, wf_ty);
     const bool atomic = wf_b1_is_atomic_memory(fc->eng, wf_ty);
-    if (BUSTER_UNLIKELY(binary128 || complex || atomic))
+    if (BUSTER_UNLIKELY(binary128 || binary16 || complex || atomic))
     {
         wf_b1_refuse(fc, complex ? WF_B1_REFUSE_COMPLEX_TYPE : WF_B1_REFUSE_UNSUPPORTED_EXPR,
-                     atomic ? "an _Atomic object of more than 8 bytes or of a struct or union type" : binary128 ? "a binary128 value" : "a complex value");
+                     atomic      ? "an _Atomic object of more than 8 bytes or of a struct or union type"
+                     : binary128 ? "a binary128 value"
+                     : binary16  ? "a binary16 value"
+                                 : "a complex value");
     }
-    return binary128 || complex || atomic;
+    return binary128 || binary16 || complex || atomic;
 }
 
 // Declares a name in the function: a local variable, or a typedef, whose var_id and sym_id are UINT32_MAX and whose flags
@@ -2329,7 +2333,7 @@ static void wf_b1_loc_bind_local(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var_
 #endif
     if (BUSTER_LIKELY(opt_ty == 0u && ident_id != 0u && ident_id < mc->ident_cap && var_id != UINT32_MAX &&
                       (wf_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != BUSTER_WF_TY_STRUCT &&
-                      !wf_ty_is_float128(wf_ty) &&
+                      !wf_ty_is_float128(wf_ty) && !wf_ty_is_float16(wf_ty) &&
                       fc->loc_undo_count < fc->loc_undo_cap && fc->loc_dirty_count < fc->loc_dirty_cap &&
                       eng->undo_count < BUSTER_WF_MAX_UNDO && trace_ok))
     {
@@ -3985,7 +3989,7 @@ static inline bool wf_b1_cast_invalid(WfB1FnCtx* fc, WfB1Val v, uint32_t dst)
     }
     const bool pointer = ((src | dst) & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_B1_TY_FUNCTION_NAME)) != 0u;
     const bool odd = ((src & BUSTER_WF_TY_PTR_MASK) == 0u && (src & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) != 0u) ||
-                     (pointer && ((src | dst) & BUSTER_WF_TY_FLOAT) != 0u);
+                     (pointer && ((src | dst) & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_HALF_FLOAT)) != 0u);
     return BUSTER_UNLIKELY(odd) && wf_b1_ok(fc) && wf_b1_cast_invalid_cold(fc, v, dst);
 }
 
@@ -4240,7 +4244,7 @@ static WfB1Val wf_b1_store_to_lval_slow_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val
         const uint16_t lmfl = wf_b1_v_access(lhs);
         const uint32_t loty = wf_b1_v_opt_ty(lhs);
         const uint32_t lalias = wf_b1_v_alias(fc, lhs);
-        if (BUSTER_UNLIKELY(wf_b1_is_atomic_memory(fc->eng, lty)))
+        if (BUSTER_UNLIKELY(wf_b1_is_atomic_memory(fc->eng, lty) || wf_ty_is_float16(lty)))
         {
             (void)wf_b1_refuse_type(fc, lty);
         }
@@ -4513,7 +4517,8 @@ static WfB1Val wf_b1_emit_binop_warm(WfB1FnCtx* fc, uint8_t tok, WfB1Val lhs, Wf
         lhs = wf_b1_operand_cold(fc, lhs);
         rhs = wf_b1_operand_cold(fc, rhs);
     }
-    const bool refused = (flags & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT)) != 0u && (wf_b1_refuse_type(fc, lhs.wf_ty) || wf_b1_refuse_type(fc, rhs.wf_ty));
+    const bool refused = (flags & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_HALF_FLOAT | BUSTER_WF_TY_STRUCT)) != 0u &&
+                         (wf_b1_refuse_type(fc, lhs.wf_ty) || wf_b1_refuse_type(fc, rhs.wf_ty));
     if (wf_b1_ok(fc) && !refused)
     {
         const uint32_t lty = (lhs.wf_ty & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_decay_array(fc->eng, lhs.wf_ty) : lhs.wf_ty;
@@ -4651,9 +4656,13 @@ static WfB1Val wf_b1_emit_assign(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val lhs, WfB
                 wf_b1_invalid(fc->eng, "a compound assignment of a vector to a scalar");
             }
             const bool pointer = mo != WF_IR_MO_NONE && l_irty == WF_IR_TY_PTR && (bin_op == WF_TOK_PLUS || bin_op == WF_TOK_MINUS);
-            const bool rhs_atomic_integer = wf_b1_v_kind(rhs) != WF_B1_V_FN_SYM && (rhs_wty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT |
+            const bool rhs_atomic_integer = wf_b1_v_kind(rhs) != WF_B1_V_FN_SYM && (rhs_wty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_HALF_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT |
                                                         BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID | BUSTER_WF_TY_I128)) == 0u;
-            if (mo != WF_IR_MO_NONE && !rhs_atomic_integer)
+            if (BUSTER_UNLIKELY(wf_ty_is_float16(stable_lhs.wf_ty) || wf_ty_is_float16(rhs_wty)))
+            {
+                (void)(wf_b1_refuse_type(fc, stable_lhs.wf_ty) || wf_b1_refuse_type(fc, rhs_wty));
+            }
+            else if (mo != WF_IR_MO_NONE && !rhs_atomic_integer)
             {
                 wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR,
                              "atomic compound assignment with a floating-point or wider-than-64-bit operand is not supported");
@@ -5407,6 +5416,9 @@ static uint32_t wf_b1_opt_param_wfty(uint8_t kind)
         case WF_OPT_TY_UINT128:
             result = wf_ty_i128(true);
             break;
+        case WF_OPT_TY_FLOAT16:
+            result = wf_ty_float16();
+            break;
         case WF_OPT_TY_FLOAT:
             result = wf_ty_float(false);
             break;
@@ -6133,6 +6145,10 @@ static WfB1Val wf_b1_emit_atomic_builtin(WfB1FnCtx* fc, uint8_t kw, const WfB1Va
             const uint16_t al = (uint16_t)wf_ir_type_bytes(elem_irty);
             const int64_t raw_mo = (wf_b1_v_kind(args[nargs - 1u]) == WF_B1_V_IMM_I) ? wf_b1_v_imm(args[nargs - 1u]) : 5;
             if (!ok_ty)
+            {
+                res = wf_b1_v_none();
+            }
+            else if (wf_b1_refuse_type(fc, elem_wty))
             {
                 res = wf_b1_v_none();
             }

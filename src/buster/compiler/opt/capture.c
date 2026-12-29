@@ -742,9 +742,9 @@ static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_arr
         }
         else
         {
-            const uint32_t bytes = wf_ty_is_f64(item) ? 8u : 4u;
+            const uint32_t bytes = wf_ty_is_f64(item) ? 8u : (wf_ty_is_float16(item) ? 2u : 4u);
             have_item = false;
-            fits = wf_ty_is_float128(item) ? off == 0u : wf_ty_is_float(item) && !wf_ty_is_ldouble(item) && off + bytes <= 8u && (off & (bytes - 1u)) == 0u;
+            fits = wf_ty_is_float128(item) ? off == 0u : (wf_ty_is_float16(item) || (wf_ty_is_float(item) && !wf_ty_is_ldouble(item))) && off + bytes <= 8u && (off & (bytes - 1u)) == 0u;
         }
     }
     return fits && whole ? WF_SYSV_WIDE : WF_SYSV_MEMORY;
@@ -1117,7 +1117,7 @@ static void wf_opt_begin_unit_cold(WfEngine* eng)
             }
             // Cache `_Atomic` identifier ID once per unit (zero change to -O0 wf_keywords[]).
             opt->id_atomic = wf_intern_str_cold(eng, (const uint8_t*)"_Atomic", 7u);
-            // Pre-intern unqualified primitive types (1..21) once per unit for O(1) lookup without hashing.
+            // Pre-intern unqualified primitive types (1..22) once per unit for O(1) lookup without hashing.
             for (uint32_t k = WF_OPT_TY_VOID; k <= WF_OPT_TY_COMPLEX_LDOUBLE; k += 1u)
             {
                 const WfOptType t = {
@@ -1170,6 +1170,7 @@ static inline uint32_t wf_opt_default_tbaa(uint8_t kind, uint8_t flags, uint32_t
         [WF_OPT_TY_ULLONG] = BUSTER_WF_TBAA_LLONG,
         [WF_OPT_TY_INT128] = BUSTER_WF_TBAA_INT128,
         [WF_OPT_TY_UINT128] = BUSTER_WF_TBAA_INT128,
+        [WF_OPT_TY_FLOAT16] = BUSTER_WF_TBAA_FLOAT16,
         [WF_OPT_TY_FLOAT] = BUSTER_WF_TBAA_FLOAT,
         [WF_OPT_TY_DOUBLE] = BUSTER_WF_TBAA_DOUBLE,
         [WF_OPT_TY_LDOUBLE] = BUSTER_WF_TBAA_LDOUBLE,
@@ -1555,6 +1556,10 @@ static WfOptTypeId wf_opt_type_from_wftype(const WfEngine* eng, WfOptCtx* opt, u
     {
         base = wf_opt_make_prim(opt, WF_OPT_TY_LDOUBLE, 0u, 0u, 0u);
     }
+    else if (wf_ty_is_float16(wf_ty))
+    {
+        base = wf_opt_make_prim(opt, WF_OPT_TY_FLOAT16, 0u, 0u, 0u);
+    }
     else if (wf_ty_is_float(wf_ty))
     {
         base = wf_opt_make_prim(opt, wf_ty_is_f64(wf_ty) ? WF_OPT_TY_DOUBLE : WF_OPT_TY_FLOAT, 0u, 0u, 0u);
@@ -1571,6 +1576,10 @@ static WfOptTypeId wf_opt_type_from_wftype(const WfEngine* eng, WfOptCtx* opt, u
         if (wf_ty_is_bool_pointee(wf_ty))
         {
             k = WF_OPT_TY_BOOL;
+        }
+        else if (wf_ty_is_half_float_pointee_ptr(wf_ty) && !puns)
+        {
+            k = WF_OPT_TY_FLOAT16;
         }
         else if ((wf_ty & BUSTER_WF_TY_FLOAT) != 0u)
         {
@@ -2295,7 +2304,7 @@ static int64_t wf_opt_eval_const_leaf(const WfEngine* eng, uint32_t start, uint3
                 v = 1;
                 has_v = true;
             }
-            else if (tk == WF_TOK_KW_SHORT)
+            else if (tk == WF_TOK_KW_SHORT || tk == WF_TOK_KW_FLOAT16)
             {
                 v = 2;
                 has_v = true;
@@ -2446,6 +2455,12 @@ static uint32_t wf_opt_parse_atomic_wf_ty_cold(const WfEngine* eng, uint32_t sta
         else if (k == WF_TOK_KW_FLOAT128)
         {
             ty = wf_ty_float128();
+            have_base = true;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_FLOAT16)
+        {
+            ty = wf_ty_float16();
             have_base = true;
             p += 1u;
         }
@@ -2747,6 +2762,7 @@ static const uint8_t wf_opt_simple_prim_lut[256] = {
     [WF_TOK_KW_DOUBLE] = WF_OPT_TY_DOUBLE,
     // The side tables have no binary128 kind: it shares long double's size, alignment and alias class (#5600).
     [WF_TOK_KW_FLOAT128] = WF_OPT_TY_LDOUBLE,
+    [WF_TOK_KW_FLOAT16] = WF_OPT_TY_FLOAT16,
     [WF_TOK_KW_FLOAT] = WF_OPT_TY_FLOAT,
     [WF_TOK_KW_BOOL] = WF_OPT_TY_BOOL,
 };
@@ -2911,6 +2927,7 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
     bool is_int = false;
     bool is_signed = false;
     bool is_unsigned = false;
+    bool is_float16 = false;
     bool is_float = false;
     bool is_double = false;
     bool is_i128 = false;
@@ -2989,6 +3006,7 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
                 bool i_short = false;
                 bool i_signed = false;
                 bool i_unsigned = false;
+                bool i_float16 = false;
                 bool i_float = false;
                 bool i_double = false;
                 bool i_i128 = false;
@@ -3064,6 +3082,11 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
                         i_long = 1u;
                         ip += 1u;
                     }
+                    else if (ik == WF_TOK_KW_FLOAT16)
+                    {
+                        i_float16 = true;
+                        ip += 1u;
+                    }
                     else if (ik == WF_TOK_KW_INT128)
                     {
                         i_i128 = true;
@@ -3117,6 +3140,10 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
                     else if (i_float)
                     {
                         pk = WF_OPT_TY_FLOAT;
+                    }
+                    else if (i_float16)
+                    {
+                        pk = WF_OPT_TY_FLOAT16;
                     }
                     else if (i_i128)
                     {
@@ -3253,6 +3280,12 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
             // As long double in the side tables (#5600).
             is_double = true;
             long_cnt = 1u;
+            res.seen = true;
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_FLOAT16)
+        {
+            is_float16 = true;
             res.seen = true;
             p += 1u;
         }
@@ -3404,7 +3437,7 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
             }
         }
         else if (k == WF_TOK_IDENT && !have_base && !is_void && !is_bool && !is_char && !is_short && !is_int &&
-                 !is_signed && !is_unsigned && !is_float && !is_double && !is_i128 && long_cnt == 0u)
+                 !is_signed && !is_unsigned && !is_float16 && !is_float && !is_double && !is_i128 && long_cnt == 0u)
         {
             const uint32_t tdid = datas[p];
             const WfBind b = eng->binds[tdid];
@@ -3472,6 +3505,10 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
             else if (is_float)
             {
                 pk = WF_OPT_TY_FLOAT;
+            }
+            else if (is_float16)
+            {
+                pk = WF_OPT_TY_FLOAT16;
             }
             else if (is_i128)
             {

@@ -6288,6 +6288,51 @@ static uint32_t wf_pp_spell_float_cold(double value, uint8_t* dst, uint32_t cap)
     return len;
 }
 
+// A binary16 constant's spelling where its source is gone (the baked predefines): scientific decimal with F16 and
+// clang's shortest exponent, e.g. 6.5504e+4F16, 6.103515625e-5F16, 9.765625e-4F16, 5.9604644775390625e-8F16.
+BUSTER_WF_COLD
+static uint32_t wf_pp_spell_f16_cold(uint16_t bits, uint8_t* dst, uint32_t cap)
+{
+    char text[40];
+    const double value = wf_real_convert(WF_REAL_F16, WF_REAL_F64, (WfReal){ .f16 = bits }).f64;
+    int n = 0;
+    if ((bits & 0x7fffu) == 0x7c00u)
+    {
+        n = snprintf(text, sizeof(text), "%s1e100F16", (bits & 0x8000u) != 0u ? "-" : "");
+    }
+    else
+    {
+        n = snprintf(text, sizeof(text), "%.16e", value);
+        if (n > 0 && (size_t)n + 4u < sizeof(text))
+        {
+            text[n] = '\0';
+            char* const exp_ptr = strchr(text, 'e');
+            if (exp_ptr != NULL)
+            {
+                char* trim = exp_ptr;
+                while (trim > text + 2 && trim[-1] == '0' && trim[-2] != '.')
+                {
+                    trim -= 1;
+                }
+                const size_t tail = strlen(exp_ptr);
+                memmove(trim, exp_ptr, tail + 1u);
+                n -= (int)(exp_ptr - trim);
+                if (trim[2] == '0')
+                {
+                    memmove(trim + 2, trim + 3, strlen(trim + 3) + 1u);
+                    n -= 1;
+                }
+            }
+            memcpy(text + n, "F16", 4u);
+            n += 3;
+        }
+    }
+    uint32_t len = n > 0 ? (uint32_t)n : 0u;
+    len = len < cap ? len : cap;
+    memcpy(dst, text, len);
+    return len;
+}
+
 // Copies token t's spelling to dst, which holds at least cap + 1 bytes. Returns its length, at most cap.
 BUSTER_WF_WARM_FE
 static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint8_t* dst, uint32_t cap)
@@ -6404,6 +6449,10 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                                 w = snprintf((char*)dst, cap, "%s0x%u.%012llx%016llxp%dq", sign, qexp != 0u ? 1u : 0u, frac_hi,
                                              (unsigned long long)qw[0], qexp != 0u ? (int)qexp - 16383 : -16382);
                             }
+                        }
+                        else if (kind == WF_FLOAT_LIT_FLOAT16)
+                        {
+                            w = (int)wf_pp_spell_f16_cold((uint16_t)eng->f64_pool[t->data], dst, cap);
                         }
                         else if (kind == WF_FLOAT_LIT_FLOAT)
                         {
@@ -27316,19 +27365,27 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
     {
         wf_pp_define_cstr_line_cold(eng, target_predefs[i]);
     }
-    // Macros of features that the engine doesn't have, so they stay undefined (#5611): _Float16, and the __sync and
-    // __atomic builtins that it refuses (#5565). Their names keep identifier ids so that __auto_type's doesn't move.
+    // IEEE binary16 predefines (#6814): defined in place of the former absent_predefs slots so __auto_type keeps its
+    // fixed identifier id (BUSTER_WF_AUTO_TYPE_KW_ID).
+    static const char* const flt16_int_predefs[] = {
+        "__FLT16_MANT_DIG__ 11",
+        "__FLT16_DIG__ 3",
+        "__FLT16_MIN_EXP__ (-13)",
+        "__FLT16_MIN_10_EXP__ (-4)",
+        "__FLT16_MAX_EXP__ 16",
+        "__FLT16_MAX_10_EXP__ 4",
+        "__FLT16_DECIMAL_DIG__ 5",
+        "__FLT16_HAS_DENORM__ 1",
+        "__FLT16_HAS_INFINITY__ 1",
+        "__FLT16_HAS_QUIET_NAN__ 1",
+    };
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(flt16_int_predefs) / sizeof(flt16_int_predefs[0])); i += 1u)
+    {
+        wf_pp_define_cstr_line_cold(eng, flt16_int_predefs[i]);
+    }
+    // Macros of features that the engine doesn't have, so they stay undefined (#5611): the __sync and __atomic
+    // builtins that it refuses (#5565). Their names keep identifier ids so that __auto_type's doesn't move.
     static const char* const absent_predefs[] = {
-        "__FLT16_MANT_DIG__",
-        "__FLT16_DIG__",
-        "__FLT16_MIN_EXP__",
-        "__FLT16_MIN_10_EXP__",
-        "__FLT16_MAX_EXP__",
-        "__FLT16_MAX_10_EXP__",
-        "__FLT16_DECIMAL_DIG__",
-        "__FLT16_HAS_DENORM__",
-        "__FLT16_HAS_INFINITY__",
-        "__FLT16_HAS_QUIET_NAN__",
         "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1",
         "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2",
         "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4",
@@ -27341,6 +27398,18 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
     }
     wf_pp_materialize_all_lazy_cold(eng);
     wf_pp_seed_auto_type_cold(eng);
+    // IEEE binary16 literal predefines (#6814), matching clang 23.1.4; defined after __auto_type's fixed identifier id.
+    static const char* const flt16_lit_predefs[] = {
+        "__FLT16_MAX__ 6.5504e+4F16",
+        "__FLT16_NORM_MAX__ 6.5504e+4F16",
+        "__FLT16_MIN__ 6.103515625e-5F16",
+        "__FLT16_EPSILON__ 9.765625e-4F16",
+        "__FLT16_DENORM_MIN__ 5.9604644775390625e-8F16",
+    };
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(flt16_lit_predefs) / sizeof(flt16_lit_predefs[0])); i += 1u)
+    {
+        wf_pp_define_cstr_line_cold(eng, flt16_lit_predefs[i]);
+    }
     // IEEE binary128 is supported through libgcc's soft-float routines (#5600), as gcc and clang define it; defined
     // after __auto_type's fixed identifier id.
     wf_pp_define_cstr_line_cold(eng, "__SIZEOF_FLOAT128__ 16");

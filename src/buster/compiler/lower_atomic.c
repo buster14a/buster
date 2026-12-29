@@ -558,7 +558,7 @@ static inline bool wf_atomic_is_deep_ptr(const WfEngine* eng, uint32_t t)
 }
 
 // Validates the first argument's type RAW_PTY for an __atomic_* value builtin KW and writes its unatomic pointee type to
-// *out_val_ty. Accepts pointers/arrays to 1, 2, 4, 8 or 16-byte integers and pointers, plus float/double for load_n, store_n
+// *out_val_ty. Accepts pointers/arrays to 1, 2, 4, 8 or 16-byte integers and pointers, plus _Float16/float/double for load_n, store_n
 // and exchange_n; refuses structs, unions, vectors, complex types, long double, __float128, void, arrays, function pointers
 // and non-pointers instead of silently emitting a narrower access (#6679).
 BUSTER_WF_PRESERVE_COLD
@@ -580,9 +580,9 @@ static bool wf_atomic_builtin_check_cold(WfEngine* eng, uint8_t kw, uint32_t raw
         const bool is_ptr_val = ((val_ty & BUSTER_WF_TY_PTR_MASK) != 0u && (val_ty & BUSTER_WF_TY_ARRAY) == 0u) ||
                                 wf_atomic_is_deep_ptr(eng, val_ty);
         const bool is_int_scalar = (val_ty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY |
-                                              BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_I128)) == 0u;
+                                              BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_HALF_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_I128)) == 0u;
         const bool is_i128 = wf_ty_is_i128(val_ty);
-        const bool is_fp = wf_ty_is_float(val_ty) &&
+        const bool is_fp = wf_ty_is_scalar_float(val_ty) &&
                            (kw == WF_TOK_KW_ATOMIC_LOAD_N || kw == WF_TOK_KW_ATOMIC_STORE_N || kw == WF_TOK_KW_ATOMIC_EXCHANGE_N);
         if (!is_void_ptr && (is_int_scalar || is_ptr_val || is_i128 || is_fp))
         {

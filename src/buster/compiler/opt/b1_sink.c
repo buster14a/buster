@@ -963,7 +963,7 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
                     ret_wty = wf_ty_void();
                 }
                 const uint8_t ret_ir_ty = wf_b1_ir_ty_from_wfty(eng, ret_wty);
-                const bool ret_ok = !wf_ty_is_float128(ret_wty) && !wf_ty_is_complex(eng, ret_wty) &&
+                const bool ret_ok = !wf_ty_is_float128(ret_wty) && !wf_ty_is_float16(ret_wty) && !wf_ty_is_complex(eng, ret_wty) &&
                                     ret_ir_ty != WF_IR_TY_AGG && !wf_ir_type_is_vec(ret_ir_ty);
                 const bool sig_ok = (wf_sig != NULL || plain_words != NULL) && !is_variadic && fixed_params <= 8u &&
                                     !(opt_sig != NULL && opt_sig->is_kr != 0u);
@@ -980,7 +980,7 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
                                                             : wf_param_word_type(eng, plain_words[i]);
                         const uint32_t pb = wf_ty_strip_bitfield(pty);
                         if ((pb & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT ||
-                            (pb & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_float128(pb) || wf_ty_is_complex(eng, pb) ||
+                            (pb & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_float128(pb) || wf_ty_is_float16(pb) || wf_ty_is_complex(eng, pb) ||
                             wf_ir_type_is_vec(wf_b1_ir_ty_from_wfty(eng, pb)))
                         {
                             params_ok = false;
@@ -1447,6 +1447,10 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
         if (BUSTER_UNLIKELY(kind == WF_FLOAT_LIT_FLOAT128))
         {
             wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "binary128 literal refused in B1");
+        }
+        else if (BUSTER_UNLIKELY(kind == WF_FLOAT_LIT_FLOAT16))
+        {
+            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "binary16 literal refused in B1");
         }
         else if (kind == WF_FLOAT_LIT_LONG_DOUBLE)
         {
@@ -5991,7 +5995,7 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
         uint32_t vp = d->vla_expr_s;
         const WfB1Val cnt_v = wf_sink_eval_expr_val(sink, vp, 0x40u, &vp);
         wf_expect(eng, vp == d->vla_expr_e, vp);
-        if (BUSTER_UNLIKELY((cnt_v.wf_ty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_FLOAT)) != 0u ||
+        if (BUSTER_UNLIKELY((cnt_v.wf_ty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_HALF_FLOAT)) != 0u ||
                             wf_ty_is_ldouble(cnt_v.wf_ty) || wf_b1_v_kind(cnt_v) == WF_B1_V_FN_SYM))
         {
             wf_b1_invalid(eng, "the size of an array is not an integer");

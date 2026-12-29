@@ -441,7 +441,7 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
     WfTile* const saved_tile = eng->tile;
     const uint32_t list = (d->inl_flags & BUSTER_WF_INL_PARAMS_LAZY) != 0u ? d->nparams : 0u;
     const bool needed = (d->inl_flags & BUSTER_WF_INL_C99_ONLY) != 0u;
-    const bool scalar_or_struct = !wf_ty_is_i128(ret) && !wf_ty_is_ldouble(ret) && !wf_ty_is_float128(ret);
+    const bool scalar_or_struct = !wf_ty_is_i128(ret) && !wf_ty_is_ldouble(ret) && !wf_ty_is_float128(ret) && !wf_ty_is_float16(ret);
     uint32_t flags = WF_AI_REFUSE;
     if (scalar_or_struct && (needed || d->tok_count <= BUSTER_WF_AI_MAX_TOKENS) && (d->inl_flags & (BUSTER_WF_INL_VARIADIC | BUSTER_WF_INL_KR_PROMOTED)) == 0u && !eng->failed &&
         d->fn_flags >> BUSTER_WF_FN_VM_LIST_SHIFT == 0u &&
@@ -615,7 +615,7 @@ BUSTER_WF_AI_TEXT
 static void wf_ai_load_as(WfEngine* eng, WfVal v, uint32_t ty, uint8_t reg)
 {
     const uint32_t vty = wf_val_type(v);
-    if (wf_ty_is_float(ty) || wf_ty_is_float(vty) || wf_ty_is_ldouble(vty) || wf_ty_is_bool(ty) || wf_ty_is_i128(vty) ||
+    if (wf_ty_is_scalar_float(ty) || wf_ty_is_scalar_float(vty) || wf_ty_is_ldouble(vty) || wf_ty_is_bool(ty) || wf_ty_is_i128(vty) ||
         (wf_ty_size_log2(ty) == 3u && wf_ty_size_log2(vty) < 3u) ||
         (vty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
     {
@@ -913,7 +913,7 @@ static WfVal wf_ai_returning_body_cold(WfEngine* eng, uint32_t base, uint32_t en
     {
         result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, ty, slot);
     }
-    else if (is_struct || wf_ty_is_float(ty))
+    else if (is_struct || wf_ty_is_scalar_float(ty))
     {
         result = wf_call_reg_emit_ret_special_cold(eng, ty, is_struct, cls, size, dst);
     }

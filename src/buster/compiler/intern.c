@@ -275,6 +275,10 @@ static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
             {
                 result = WF_TOK_KW_IMAG;
             }
+            else if (len == 8u && memcmp(name, "_Float16", 8u) == 0)
+            {
+                result = WF_TOK_KW_FLOAT16;
+            }
             else if (len == 6u && memcmp(name, "typeof", 6u) == 0 && !eng->pp_strict_ansi)
             {
                 result = WF_TOK_KW_TYPEOF;

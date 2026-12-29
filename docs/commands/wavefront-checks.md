@@ -273,8 +273,7 @@ result is left out, repeated or unexpected stops the run. **The `calls`
 gate** (`wf_gates --only calls`) runs it, then 1,500 cases of `base` and 600 each of `v3` and `v4`, on every
 merge-queue candidate and not [on pull requests](../ci.md#queue-only-checks).
 
-Not covered: `_Float16`, which buster doesn't have, types whose `typedef` changes an alignment, and the hidden result's address in `rax`, which
-`opt/exec/abi.c` checks.
+Not covered: `_Float16` (covered by `float16.c`), typedef-aligned types, and hidden-result `rax`, which `opt/exec/abi.c` checks.
 
 ## Fixture suites (#5992)
 
@@ -538,9 +537,7 @@ also find a line across a macro or directive by the search above.
 Refusing what a reader could not read showed valid programs that had been compiled wrongly. They now compile:
 parenthesized declarators of members, locals and typedefs ([#5835](https://github.com/buster14a/buster/issues/5835):
 musl's `typedef ssize_t (cookie_read_function_t)(void *, char *, size_t);` made `size_t` signed), a typedef of an array of
-function pointers, and `sizeof (int){ 1 }`. `_Float16` and `__bf16`, whose vectors clang's `<emmintrin.h>` names, are
-bound to an unsigned integer of their size by the header's typedefs; the type itself isn't supported
-([#6028](https://github.com/buster14a/buster/issues/6028)).
+function pointers, and `sizeof (int){ 1 }`. Scalar `_Float16` is supported ([#6814](https://github.com/buster14a/buster/issues/6814)), while `_Float16` vectors/complex and `__bf16` stay refused ([#6028](https://github.com/buster14a/buster/issues/6028)).
 
 What is never read is held to the pairs alone: the body of a struct that nothing lays out, the parameter list of a
 `static inline` function that nothing calls, and the expression of an association that `_Generic` doesn't select.

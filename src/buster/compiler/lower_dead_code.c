@@ -697,7 +697,7 @@ static inline __attribute__((always_inline)) bool wf_val_known(WfVal v, bool* ho
     const uint32_t ty = wf_val_type(v);
     *holds = wf_val_disp(v) != 0;
     return (v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_LVAL)) == BUSTER_WF_VAL_IMM &&
-           ((ty & BUSTER_WF_TY_PTR_MASK) != 0u || (ty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128 | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) == 0u);
+           ((ty & BUSTER_WF_TY_PTR_MASK) != 0u || (ty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_HALF_FLOAT | BUSTER_WF_TY_I128 | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) == 0u);
 }
 
 // Pushes an operator whose left operand is known, with META and the value WAITS, which stands for it: the end of
@@ -832,14 +832,15 @@ static WfVal wf_cond_chosen_cold(WfEngine* eng, WfVal v, uint32_t other, bool se
         const uint32_t pt = wf_ty_promote_bitfield(tty);
         const uint32_t pf = wf_ty_promote_bitfield(fty);
         // As in wf_expr_tern_reduce_cold and wf_lower_cond_join_cold.
-        const bool plain = ((tty | fty) & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_FLOAT)) == 0u && (tty == fty || pointers);
+        const bool plain = ((tty | fty) & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_HALF_FLOAT)) == 0u &&
+                           (tty == fty || pointers);
         const bool pointer = ((pt | pf) & BUSTER_WF_TY_PTR_MASK) != 0u;
         const uint32_t rty = plain && tty == fty ? tty
                              : pointer           ? wf_tern_pointer_type_cold(eng, pt, (saved & BUSTER_WF_COND_NULL) != 0u, pf, f_null)
                                                  : wf_ty_common(pt, pf);
         const bool converts = !plain && wf_ty_is_arith(pt) && wf_ty_is_arith(pf) && wf_cond_arm_converts(vty, rty);
         const WfVal cv = converts ? wf_emit_cast_cold(eng, v, rty, treg) : v;
-        if ((cv & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_LVAL)) == BUSTER_WF_VAL_IMM && !wf_ty_is_float(rty))
+        if ((cv & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_LVAL)) == BUSTER_WF_VAL_IMM && !wf_ty_is_scalar_float(rty))
         {
             // A `void *` that `?:` gives is no null pointer constant.
             result = wf_val_pack(wf_ty_is_void_pointer(rty) ? BUSTER_WF_NOT_NULL_CONSTANT : 0u, BUSTER_WF_VAL_IMM, rty, wf_val_disp(cv));

@@ -2029,6 +2029,87 @@ static bool b1_run_float128_refusal(void)
     return ok;
 }
 
+// Suite 1c: binary16 refusal (#6814). The IR has no binary16 type, so B1 must refuse each function that computes with
+// _Float16 (an operation, a comparison, a conversion, a literal, an _Atomic _Float16 object) as an unsupported
+// expression and leave the base lowering to compile it; a plain function beside them that queries sizeof/_Alignof/
+// _Generic on _Float16 still builds and verifies.
+static bool b1_run_float16_refusal(void)
+{
+    static const char* const src =
+        "typedef _Float16 H;\n"
+        "_Atomic _Float16 ah;\n"
+        "int plain(int x)\n"
+        "{\n"
+        "    return x * 3 + (int)sizeof(_Float16) + (int)_Alignof(H) + _Generic((H*)0, _Float16*: 1, default: 0);\n"
+        "}\n"
+        "H h_add(H a, H b) { return a + b; }\n"
+        "int h_cmp(H a, H b) { return a < b; }\n"
+        "H h_from_int(int x) { return (H)x; }\n"
+        "float h_to_float(H x) { return (float)x; }\n"
+        "H h_literal(void) { H x; x = 1.5f16; return x; }\n"
+        "void h_atomic(void) { ah += 1; }\n";
+    static const char* const refused_names[6] = { "h_add", "h_cmp", "h_from_int", "h_to_float", "h_literal", "h_atomic" };
+    bool ok = true;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena vscratch;
+    if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) ||
+        !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) ||
+        !wf_opt_ir_arena_init(&vscratch, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [float16_refusal]: allocation failed\n");
+        ok = false;
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        uint32_t fi = 0u;
+        if (!b1_compile_and_build_mem("float16_refusal", src, &mod, &ssa, &st))
+        {
+            fprintf(stderr, "FAIL [float16_refusal]: compile/build failed (%s)\n",
+                    b1_eng.fail_reason != NULL ? b1_eng.fail_reason : "err");
+            ok = false;
+        }
+        else if (st.total_fns != 7u || st.refused_fns != 6u || st.refusal_counts[WF_B1_REFUSE_UNSUPPORTED_EXPR] != 6u)
+        {
+            fprintf(stderr, "FAIL [float16_refusal]: fns=%u refused=%u unsupported_expr=%u (want 7, 6, 6)\n",
+                    st.total_fns, st.refused_fns, st.refusal_counts[WF_B1_REFUSE_UNSUPPORTED_EXPR]);
+            ok = false;
+        }
+        else if (!b1_find_func_by_name(&mod, "plain", &fi))
+        {
+            fprintf(stderr, "FAIL [float16_refusal]: the plain function is missing from the IR module\n");
+            ok = false;
+        }
+        else
+        {
+            for (uint32_t i = 0u; i < 6u; i += 1u)
+            {
+                if (b1_find_func_by_name(&mod, refused_names[i], &fi))
+                {
+                    fprintf(stderr, "FAIL [float16_refusal]: %s has an IR body\n", refused_names[i]);
+                    ok = false;
+                }
+            }
+            const WfOptVerifyResult vr = wf_opt_verify_module(&vscratch, &mod);
+            if (!vr.ok)
+            {
+                fprintf(stderr, "FAIL [float16_refusal]: verify err=%u (%s)\n", (unsigned)vr.err, vr.msg);
+                ok = false;
+            }
+        }
+        if (ok)
+        {
+            printf("[float16_refusal] PASS (6 of 7 fns refused as unsupported_expr, plain built)\n");
+        }
+        wf_opt_ir_arena_destroy(&vscratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
 // Suite 1d: what B1 can't lower, which it must refuse rather than lower as something else (#5829). Each function whose
 // name starts with r_ holds one such construct; the ones beside them, which hold its nearest relatives, must be built.
 static bool b1_run_refusals(void)
@@ -4582,6 +4663,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_float128_refusal())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_float16_refusal())
         {
             all_ok = false;
         }

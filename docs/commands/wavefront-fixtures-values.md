@@ -22,6 +22,13 @@ Part of [the wavefront guide](wavefront.md).
   compound assignment), `__int128` compound assignment from floating values, floating-to-integer casts in integer
   constant expressions (enums, array bounds, case labels and `_Static_assert`), assignments, arguments, returns
   and conditional arms; checked at every tile target too and compiled under ASan+UBSan in `san`.
+- `float16.c` ([#6814](https://github.com/buster14a/buster/issues/6814)): scalar IEEE binary16 (`_Float16`),
+  [the language guide](wavefront-language.md#ieee-binary16-_float16-6814): `#6814` reproducer, `<emmintrin.h>`/`<float.h>`
+  coexistence, all 15 `__FLT16_*` predefines, `f16`/`F16` decimal and hex literals, real constant folding, `_Generic`
+  distinctions, single-op `+ - * /`, negation, comparisons over 16 encodings (signed zeros, subnormals, normals,
+  infinities, NaN), conversions to and from every scalar type (with round-to-nearest-even ties and double-rounding
+  traps), `_Atomic _Float16`, ten-argument and stack-passed calls, `va_arg`, 2B–18B structs by value, and cross-compiler
+  calls to and from the clang-built harness; checked at every tile target too.
 - `float128.c` ([#5600](https://github.com/buster14a/buster/issues/5600)): IEEE binary128 through libgcc's
   soft-float routines, [the language guide](wavefront-language.md#ieee-binary128-__float128-_float128-5600): `q`/`Q` literals (`0.1q`, `1e4000Q`, a
   subnormal, a 112-bit hexadecimal constant), `+ - * /` over 15 values including signed zeros, infinities and NaN,

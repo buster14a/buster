@@ -45,7 +45,7 @@ static WfB1VecTy wf_b1_vec_ty(WfB1FnCtx* fc, uint32_t wty)
         .is_unsigned = wf_b1_wfty_is_unsigned(lane_wty),
     };
     const bool fits = t.size != 0u && (t.size & (t.size - 1u)) == 0u && t.lane != 0u && t.lane <= 16u && t.lane <= t.size;
-    if (!fits || wf_ty_is_bool(lane_wty) || wf_ty_is_x87(lane_wty) || wf_ty_is_float128(lane_wty) || (t.fp && t.lane != 4u && t.lane != 8u))
+    if (!fits || wf_ty_is_bool(lane_wty) || wf_ty_is_x87(lane_wty) || wf_ty_is_float128(lane_wty) || wf_ty_is_float16(lane_wty) || (t.fp && t.lane != 4u && t.lane != 8u))
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_VECTOR_OP, "a vector of lanes that are no integer, float or double");
     }

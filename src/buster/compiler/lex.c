@@ -471,6 +471,12 @@ static inline bool wf_float_suffix_is_f128(const char* text, uint32_t len)
             last == '8');
 }
 
+// Whether a floating constant's spelling ends in a binary16 suffix: TS 18661-3 `f16`/`F16` (#6814).
+static inline bool wf_num_suffix_is_f16(const char* text, uint32_t len)
+{
+    return len > 3u && (text[len - 3u] == 'f' || text[len - 3u] == 'F') && text[len - 2u] == '1' && text[len - 1u] == '6';
+}
+
 // The first error clang reports for a C17 numeric constant, as its NumericLiteralParser reads one: radix, digits,
 // a period and exponent, then the integer or floating suffix. The check is cold and runs only for a constant whose
 // shape is already being rejected or deferred as WF_TOK_PP_NUMBER; a well-formed constant on a fast path pays nothing.
@@ -704,10 +710,11 @@ static bool wf_num_diagnose_cold(const uint8_t* bytes, uint32_t length, WfNumDia
         uint32_t step = 0u;
         if (lower == 'f' && floating && !size)
         {
-            // f, or the TS 18661-3 binary128 suffix f128 (#5600).
+            // f, or the TS 18661-3 binary128/binary16 suffixes f128 (#5600) and f16 (#6814).
             const bool f128 = scan.at + 3u < length && bytes[scan.at + 1u] == '1' && bytes[scan.at + 2u] == '2' &&
                               bytes[scan.at + 3u] == '8';
-            step = f128 ? 4u : 1u;
+            const bool f16 = !f128 && scan.at + 2u < length && bytes[scan.at + 1u] == '1' && bytes[scan.at + 2u] == '6';
+            step = f128 ? 4u : (f16 ? 3u : 1u);
             size = true;
         }
         else if (lower == 'q' && floating && !size)
@@ -839,6 +846,13 @@ static void wf_parse_float_literal(WfEngine* eng, const char* text, uint32_t len
         // The suffix is part of the constant when the number ends right before it.
         const uint32_t suffix_len = (last == 'q' || last == 'Q') ? 1u : 4u;
         endp = endp == text + len - suffix_len ? text + len : endp;
+    }
+    else if (BUSTER_UNLIKELY(wf_num_suffix_is_f16(text, len)))
+    {
+        bits = (uint64_t)wf_real_parse(WF_REAL_F16, text, &endp).f16;
+        kind = WF_FLOAT_LIT_FLOAT16;
+        // Reject hex spellings where `f16` was consumed as hex digits rather than a suffix (`0x1.f16`).
+        endp = endp == text + len - 3u ? text + len : (endp == text + len ? text : endp);
     }
     else if (is_ld)
     {

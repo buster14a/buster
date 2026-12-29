@@ -267,6 +267,8 @@ enum WfFloatLitKind
     WF_FLOAT_LIT_LONG_DOUBLE = 2u,
     // A binary128 literal (`q`, `Q`, `f128` or `F128` suffix, #5600): its f64_pool entry indexes f128_lit_pool.
     WF_FLOAT_LIT_FLOAT128 = 3u,
+    // A binary16 literal (`f16` or `F16` suffix, #6814): its f64_pool entry holds the 16-bit IEEE binary16 bits.
+    WF_FLOAT_LIT_FLOAT16 = 4u,
 };
 
 // Dense 1-byte token kinds arranged for single-VPSHUFB classification and precedence lookup.
@@ -423,6 +425,9 @@ enum WfTokKind
     WF_TOK_KW_BUILTIN_SIGNBIT = 144,
     WF_TOK_KW_BUILTIN_SIGNBITF = 145,
     WF_TOK_KW_BUILTIN_SIGNBITL = 146,
+    // IEEE binary16 scalar type keyword (#6814). Kept inside WF_TOK_KW_FIRST..WF_TOK_KW_LAST so preprocessing
+    // treats `_Float16` as an identifier, while builtin dispatch caps at WF_TOK_KW_BUILTIN_SIGNBITL.
+    WF_TOK_KW_FLOAT16 = 147,
 #if BUSTER_WF_CXX
     // C++'s keywords have the kinds of compiler/cxx/token.h, from the same first one on; C's names above mean nothing
     // there.
@@ -441,20 +446,20 @@ enum WfTokKind
     WF_TOK_PP_VA_OPT_OPEN,
     WF_TOK_PP_VA_OPT_CLOSE,
 #else
-    WF_TOK_KW_LAST = 146,
-    WF_TOK_MACRO_IDENT = 147,
-    WF_TOK_PP_PARAM = 148,
-    WF_TOK_PP_PASTE = 149,
-    WF_TOK_PP_STR = 150,
-    WF_TOK_PP_PLACEMARKER = 151,
-    WF_TOK_PP_EMPTY = 152,
-    WF_TOK_PP_NUMBER = 153,
-    WF_TOK_PRAGMA_PACK = 154,
-    WF_TOK_RAW_BYTES = 155,
-    WF_TOK_PRAGMA_OP = 156, // the _Pragma operator, a built-in macro's expansion until wf_pp_pragma_ops_cold (#5303)
-    WF_TOK_STRAY = 157, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450), or the quote of a string its line leaves open (#5894)
-    WF_TOK_PP_VA_OPT_OPEN = 158, // __VA_OPT__ opening marker in a stored macro body (#5599)
-    WF_TOK_PP_VA_OPT_CLOSE = 159, // __VA_OPT__ closing marker in a stored macro body (#5599)
+    WF_TOK_KW_LAST = 147,
+    WF_TOK_MACRO_IDENT = 148,
+    WF_TOK_PP_PARAM = 149,
+    WF_TOK_PP_PASTE = 150,
+    WF_TOK_PP_STR = 151,
+    WF_TOK_PP_PLACEMARKER = 152,
+    WF_TOK_PP_EMPTY = 153,
+    WF_TOK_PP_NUMBER = 154,
+    WF_TOK_PRAGMA_PACK = 155,
+    WF_TOK_RAW_BYTES = 156,
+    WF_TOK_PRAGMA_OP = 157, // the _Pragma operator, a built-in macro's expansion until wf_pp_pragma_ops_cold (#5303)
+    WF_TOK_STRAY = 158, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450), or the quote of a string its line leaves open (#5894)
+    WF_TOK_PP_VA_OPT_OPEN = 159, // __VA_OPT__ opening marker in a stored macro body (#5599)
+    WF_TOK_PP_VA_OPT_CLOSE = 160, // __VA_OPT__ closing marker in a stored macro body (#5599)
 #endif
     WF_TOK_NUMBER_HEAD = 253, // a pp-number whose later pieces are still tokens, only inside wf_intern_tile (wf_number_tails_cold)
     WF_TOK_HASH = 254,
@@ -730,7 +735,8 @@ static inline __attribute__((always_inline)) bool wf_ty_is_i128(uint32_t t)
 // caller, as clang and gcc do under the SysV x86-64 ABI (#5557, #5669).
 static inline __attribute__((always_inline)) bool wf_ty_is_narrow_int(uint32_t t)
 {
-    const uint32_t other = BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_I128;
+    const uint32_t other = BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID |
+                           BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_I128 | BUSTER_WF_TY_HALF_FLOAT;
     return (t & other) == 0u && (t & 3u) < 2u;
 }
 
@@ -846,10 +852,33 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_half_float(bool is_b
     return 1u | (is_bf16 ? BUSTER_WF_TY_UNSIGNED : 0u) | BUSTER_WF_TY_HALF_FLOAT;
 }
 
+static inline __attribute__((always_inline)) uint32_t wf_ty_float16(void)
+{
+    return 1u | BUSTER_WF_TY_HALF_FLOAT;
+}
+
 static inline __attribute__((always_inline)) bool wf_ty_is_half_float(uint32_t t)
 {
     return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID |
                  BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_HALF_FLOAT)) == BUSTER_WF_TY_HALF_FLOAT;
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_is_float16(uint32_t t)
+{
+    return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID |
+                 BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_HALF_FLOAT)) == BUSTER_WF_TY_HALF_FLOAT;
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_is_bfloat16(uint32_t t)
+{
+    return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID |
+                 BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_HALF_FLOAT)) ==
+           (BUSTER_WF_TY_HALF_FLOAT | BUSTER_WF_TY_UNSIGNED);
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_is_scalar_float(uint32_t t)
+{
+    return wf_ty_is_float(t) || wf_ty_is_float16(t);
 }
 
 static inline __attribute__((always_inline)) bool wf_ty_is_half_float_pointee_ptr(uint32_t t)
@@ -1145,7 +1174,7 @@ static inline __attribute__((always_inline)) WfType wf_type_int(WfRank rank, boo
 // Whether t's word is an integer type's: `_Bool` and __int128 among them, enums as their integer type, and no bit-field.
 static inline bool wf_type_is_int(WfType t)
 {
-    return (t.word & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID | BUSTER_WF_TY_BITFIELD)) == 0u;
+    return (t.word & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_HALF_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID | BUSTER_WF_TY_BITFIELD)) == 0u;
 }
 
 // The rank of an integer type.
@@ -1328,6 +1357,10 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_common(uint32_t a, u
     {
         const bool is_d = wf_ty_is_f64(a) || wf_ty_is_f64(b);
         out = wf_ty_float(is_d);
+    }
+    else if (wf_ty_is_float16(a) || wf_ty_is_float16(b))
+    {
+        out = wf_ty_float16();
     }
     else if (wf_ty_is_i128(a) || wf_ty_is_i128(b))
     {
@@ -4252,6 +4285,10 @@ static inline uint32_t wf_f64_literal_type(const WfEngine* eng, uint32_t fid)
         {
             result = wf_ty_float128();
         }
+        else if (kind == WF_FLOAT_LIT_FLOAT16)
+        {
+            result = wf_ty_float16();
+        }
     }
     return result;
 }
@@ -4288,6 +4325,10 @@ static inline bool wf_f64_literal_is_zero(const WfEngine* eng, uint32_t fid)
         else if (kind == WF_FLOAT_LIT_FLOAT)
         {
             zero = (uint32_t)eng->f64_pool[fid] == 0u;
+        }
+        else if (kind == WF_FLOAT_LIT_FLOAT16)
+        {
+            zero = (uint16_t)eng->f64_pool[fid] == 0u;
         }
         else
         {
@@ -6556,18 +6597,20 @@ static bool wf_fn_sig_ext_ensure_cold(WfEngine* eng)
     return ok;
 }
 
-// O(1) half-precision containment kind of type word T (#6028): 0 = none, 1 = _Float16, 2 = __bf16.
+// O(1) unsupported half-precision containment kind of type word T (#6028, #6814):
+// 0 = supported (including scalar _Float16 and pointers/arrays/structs of scalar _Float16),
+// 1 = unsupported _Float16 vector or _Complex _Float16, 2 = unsupported __bf16.
 // Propagated at type creation into WfStructInfo.lazy_flags, arr_ht_slots, and WfFnSig.abi_meta so checks never walk types.
 static inline __attribute__((always_inline)) uint32_t wf_ty_hf_kind(const WfEngine* eng, uint32_t t)
 {
     uint32_t kind = 0u;
     if (wf_ty_is_half_float(t))
     {
-        kind = (t & BUSTER_WF_TY_UNSIGNED) != 0u ? 2u : 1u;
+        kind = (t & BUSTER_WF_TY_UNSIGNED) != 0u ? 2u : 0u;
     }
     else if (wf_ty_is_half_float_pointee_ptr(t))
     {
-        kind = (t & BUSTER_WF_TY_PUNSIGNED) != 0u ? 2u : 1u;
+        kind = (t & BUSTER_WF_TY_PUNSIGNED) != 0u ? 2u : 0u;
     }
     else if (wf_ty_is_fnptr(t) || wf_ty_is_fn_type(t) ||
              ((t & BUSTER_WF_TY_STRUCT) == 0u && (t & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) != 0u && (t & BUSTER_WF_TY_PTR_MASK) != 0u))

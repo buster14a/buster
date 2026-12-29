@@ -170,7 +170,7 @@ static bool cxx_print_tokens(WfEngine* unit_engine)
         }
         else if (kind == CXX_TOK_FLOAT)
         {
-            static const char* const types[4] = { "double", "float", "long double", "__float128" };
+            static const char* const types[5] = { "double", "float", "long double", "__float128", "_Float16" };
             const uint8_t type = unit_engine->f64_kind[datum];
             cxx_out_text("float ");
             if (type == WF_FLOAT_LIT_FLOAT128)
@@ -184,7 +184,7 @@ static bool cxx_print_tokens(WfEngine* unit_engine)
                 cxx_out_number(unit_engine->f64_pool[datum], 16u, extended ? 16u : 1u);
             }
             cxx_out_byte(' ');
-            cxx_out_text(types[type & 3u]);
+            cxx_out_text(type < 5u ? types[type] : "double");
         }
         else if (kind == CXX_TOK_CHAR)
         {

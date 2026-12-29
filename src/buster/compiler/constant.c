@@ -243,7 +243,7 @@ static inline bool wf_type_int_unsigned(WfType t)
 
 static inline bool wf_type_is_real(WfType t)
 {
-    return wf_ty_is_float(t.word) || wf_ty_is_ldouble(t.word);
+    return wf_ty_is_float(t.word) || wf_ty_is_ldouble(t.word) || wf_ty_is_float16(t.word);
 }
 
 // The format of a real floating type. It isn't the type: two can share one.
@@ -251,6 +251,7 @@ static WfRealFormat wf_type_real_format(WfType t)
 {
     static const uint8_t formats[] = {
         [WF_FLOAT_RANK_NONE] = WF_REAL_F64,
+        [WF_FLOAT_RANK_FLOAT16] = WF_REAL_F16,
         [WF_FLOAT_RANK_FLOAT] = WF_REAL_F32,
         [WF_FLOAT_RANK_DOUBLE] = WF_REAL_F64,
         [WF_FLOAT_RANK_LONG_DOUBLE] = BUSTER_WF_TARGET_LONG_DOUBLE,

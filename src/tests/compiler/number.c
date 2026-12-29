@@ -1102,6 +1102,159 @@ static void number_test_environment(void)
     }
 }
 
+// Binary16 (WF_REAL_F16, #6814): exhaustive 65,536-value conversion checks, edge arithmetic and comparisons,
+// exact round-to-nearest-even ties (including double-rounding traps) and decimal/hex parsing.
+static void number_test_f16(void)
+{
+    for (uint32_t raw = 0u; raw < 65536u; raw += 1u)
+    {
+        const WfReal h = { .f16 = (uint16_t)raw };
+        const bool nan = (raw & 0x7fffu) > 0x7c00u;
+        const WfReal f32 = wf_real_convert(WF_REAL_F16, WF_REAL_F32, h);
+        const WfReal f64 = wf_real_convert(WF_REAL_F16, WF_REAL_F64, h);
+        const WfReal f80 = wf_real_convert(WF_REAL_F16, WF_REAL_F80, h);
+        const WfReal f128 = wf_real_convert(WF_REAL_F16, WF_REAL_F128, h);
+        const WfReal back32 = wf_real_convert(WF_REAL_F32, WF_REAL_F16, f32);
+        const WfReal back64 = wf_real_convert(WF_REAL_F64, WF_REAL_F16, f64);
+        const WfReal back80 = wf_real_convert(WF_REAL_F80, WF_REAL_F16, f80);
+        const WfReal back128 = wf_real_convert(WF_REAL_F128, WF_REAL_F16, f128);
+        if (!nan)
+        {
+            number_check("f16->f32->f16", "binary16", back32.f16, raw, raw, 0u);
+            number_check("f16->f64->f16", "binary16", back64.f16, raw, raw, 0u);
+            number_check("f16->f80->f16", "binary16", back80.f16, raw, raw, 0u);
+            number_check("f16->f128->f16", "binary16", back128.f16, raw, raw, 0u);
+        }
+        else
+        {
+            number_check("f16 nan roundtrip", "binary16", (back32.f16 & 0x7fffu) > 0x7c00u ? 1u : 0u, 1u, raw, 0u);
+        }
+#if BUSTER_NUMBER_ORACLE
+        _Float16 hv = 0;
+        const uint16_t bits16 = (uint16_t)raw;
+        memcpy(&hv, &bits16, 2u);
+        if (!nan)
+        {
+            const float host_f = (float)hv;
+            const double host_d = (double)hv;
+            number_check("f16->f32 oracle", "binary16", number_of_f32(f32.f32), number_of_f32(host_f), raw, 0u);
+            number_check("f16->f64 oracle", "binary16", number_of_f64(f64.f64), number_of_f64(host_d), raw, 0u);
+        }
+#endif
+    }
+
+    // Double-rounding traps from double (0x1.002p0 is the exact midpoint between 0x3c00 and 0x3c01).
+    static const struct
+    {
+        double input;
+        uint16_t want;
+    } traps[] = {
+        { 0.0, 0x0000u },
+        { -0.0, 0x8000u },
+        { 0x1.0020000000000p0, 0x3c00u },
+        { 0x1.0020000000001p0, 0x3c01u },
+        { 0x1.0060000000000p0, 0x3c02u },
+        { 0x1p-25, 0x0000u },
+        { 0x1.0000000000001p-25, 0x0001u },
+        { 0x1.8p-24, 0x0002u },
+        { 0x1p-14 - 0x1p-25, 0x0400u },
+        { 65519.99999999999, 0x7bffu },
+        { 65520.0, 0x7c00u },
+        { -65520.0, 0xfc00u },
+    };
+    for (uint32_t i = 0u; i < sizeof(traps) / sizeof(traps[0]); i += 1u)
+    {
+        const WfReal got = wf_real_convert(WF_REAL_F64, WF_REAL_F16, (WfReal){ .f64 = traps[i].input });
+        number_check("f64->f16 trap", "binary16", got.f16, traps[i].want, i, 0u);
+    }
+
+    // Integer ties -> binary16.
+    static const struct
+    {
+        int64_t input;
+        uint16_t want;
+    } int_ties[] = {
+        { 0, 0x0000u },
+        { 1, 0x3c00u },
+        { -1, 0xbc00u },
+        { 2048, 0x6800u },
+        { 2049, 0x6800u },
+        { 2050, 0x6801u },
+        { 2051, 0x6802u },
+        { 65504, 0x7bffu },
+        { 65519, 0x7bffu },
+        { 65520, 0x7c00u },
+        { -65519, 0xfbffu },
+        { -65520, 0xfc00u },
+    };
+    for (uint32_t i = 0u; i < sizeof(int_ties) / sizeof(int_ties[0]); i += 1u)
+    {
+        const WfReal got = wf_real_from_int(WF_REAL_F16, (__int128)int_ties[i].input, false);
+        number_check("i64->f16 tie", "binary16", got.f16, int_ties[i].want, (uint64_t)int_ties[i].input, 0u);
+    }
+
+    // Decimal and hexadecimal parsing into binary16.
+    static const struct
+    {
+        const char* text;
+        uint16_t want;
+    } literals[] = {
+        { "0.0", 0x0000u },
+        { "1.5", 0x3e00u },
+        { "0.1", 0x2e66u },
+        { "65504.0", 0x7bffu },
+        { "65519.9999", 0x7bffu },
+        { "65520.0", 0x7c00u },
+        { "6.103515625e-5", 0x0400u },
+        { "9.765625e-4", 0x1400u },
+        { "5.9604644775390625e-8", 0x0001u },
+        { "2.98023223876953125e-8", 0x0000u },
+        { "2.9802322387695313e-8", 0x0001u },
+        { "0x1.8p0", 0x3e00u },
+        { "0x1.ffcp+15", 0x7bffu },
+        { "0x1p-24", 0x0001u },
+        { "0x1p-25", 0x0000u },
+        { "0x1.0001p-25", 0x0001u },
+    };
+    for (uint32_t i = 0u; i < sizeof(literals) / sizeof(literals[0]); i += 1u)
+    {
+        const char* end = NULL;
+        const WfReal got = wf_real_parse(WF_REAL_F16, literals[i].text, &end);
+        number_check("parse f16", "binary16", got.f16, literals[i].want, i, 0u);
+        number_check("parse f16 end", "binary16", (uint64_t)(end - literals[i].text), strlen(literals[i].text), i, 0u);
+    }
+
+    // Edge-pair binary arithmetic and comparisons compared with exact binary64 single-op rounding.
+    for (uint32_t i = 0u; i < BUSTER_NUMBER_EDGES; i += 1u)
+    {
+        const uint16_t a = (uint16_t)number_edge(WF_REAL_F16, i);
+        const WfReal ra = { .f16 = a };
+        const double da = wf_real_convert(WF_REAL_F16, WF_REAL_F64, ra).f64;
+        for (uint32_t j = 0u; j < BUSTER_NUMBER_EDGES; j += 1u)
+        {
+            const uint16_t b = (uint16_t)number_edge(WF_REAL_F16, j);
+            const WfReal rb = { .f16 = b };
+            const double db = wf_real_convert(WF_REAL_F16, WF_REAL_F64, rb).f64;
+            const WfRealOrder want_ord = BUSTER_NUMBER_ORDER(da, db);
+            number_check("f16 cmp", "binary16", (NumberBits)wf_real_compare(WF_REAL_F16, ra, rb), (NumberBits)want_ord, a, b);
+            for (uint32_t op = WF_REAL_ADD; op <= WF_REAL_DIV; op += 1u)
+            {
+                const WfReal got = wf_real_binary(WF_REAL_F16, (WfRealOp)op, ra, rb);
+                const double dv = op == WF_REAL_ADD ? da + db : (op == WF_REAL_SUB ? da - db : (op == WF_REAL_MUL ? da * db : da / db));
+                const WfReal want = wf_real_convert(WF_REAL_F64, WF_REAL_F16, (WfReal){ .f64 = dv });
+                if ((want.f16 & 0x7fffu) > 0x7c00u)
+                {
+                    number_check("f16 bin nan", "binary16", (got.f16 & 0x7fffu) > 0x7c00u ? 1u : 0u, 1u, a, b);
+                }
+                else
+                {
+                    number_check("f16 bin", "binary16", got.f16, want.f16, a, b);
+                }
+            }
+        }
+    }
+}
+
 int main(int argc, char** argv)
 {
     const bool print = argc == 2 && strcmp(argv[1], "--print") == 0;
@@ -1122,6 +1275,7 @@ int main(int argc, char** argv)
         const uint64_t hash = number_test.hash;
         number_test_names();
         number_test_ties();
+        number_test_f16();
         number_test_environment();
         if (print)
         {

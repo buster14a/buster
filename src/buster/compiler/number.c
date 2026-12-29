@@ -55,11 +55,12 @@ struct WfRealLayout
     uint8_t exponent_bits;
 };
 
-static const WfRealLayout wf_real_layouts[4] = {
+static const WfRealLayout wf_real_layouts[5] = {
     [WF_REAL_F32] = { .digits = 24u, .stored = 23u, .exponent_bits = 8u },
     [WF_REAL_F64] = { .digits = 53u, .stored = 52u, .exponent_bits = 11u },
     [WF_REAL_F80] = { .digits = 64u, .stored = 64u, .exponent_bits = 15u },
     [WF_REAL_F128] = { .digits = 113u, .stored = 112u, .exponent_bits = 15u },
+    [WF_REAL_F16] = { .digits = 11u, .stored = 10u, .exponent_bits = 5u },
 };
 
 #define BUSTER_WF_SOFT_TOP ((unsigned __int128)1u << 127)
@@ -445,12 +446,16 @@ static WfRealOrder wf_real_compare(WfRealFormat format, WfReal a, WfReal b)
     return result;
 }
 
-// A as an object of the target has it, the lowest byte first: 4, 8 or 16 bytes. The 6 behind x87's 10 are 0.
+// A as an object of the target has it, the lowest byte first: 2, 4, 8 or 16 bytes. The 6 behind x87's 10 are 0.
 BUSTER_WF_REAL_COLD BUSTER_MAYBE_UNUSED
 static void wf_real_store(WfRealFormat format, WfReal a, uint8_t* bytes)
 {
     const unsigned __int128 bits = wf_real_bits(format, a);
-    if (format == WF_REAL_F32)
+    if (format == WF_REAL_F16)
+    {
+        memcpy(bytes, &bits, 2u);
+    }
+    else if (format == WF_REAL_F32)
     {
         memcpy(bytes, &bits, 4u);
     }

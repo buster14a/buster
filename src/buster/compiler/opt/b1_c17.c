@@ -149,7 +149,7 @@ static inline bool wf_b1d_is_type_kw(uint8_t k)
     return (k >= WF_TOK_KW_VOID && k <= WF_TOK_KW_ENUM) ||
            k == WF_TOK_KW_CONST || k == WF_TOK_KW_VOLATILE || k == WF_TOK_KW_RESTRICT ||
            (k >= WF_TOK_KW_BOOL && k <= WF_TOK_KW_DOUBLE) ||
-           k == WF_TOK_KW_INT128 || k == WF_TOK_KW_COMPLEX || k == WF_TOK_KW_TYPEOF || k == WF_TOK_KW_FLOAT128;
+           k == WF_TOK_KW_INT128 || k == WF_TOK_KW_COMPLEX || k == WF_TOK_KW_TYPEOF || k == WF_TOK_KW_FLOAT128 || k == WF_TOK_KW_FLOAT16;
 }
 
 static inline bool wf_b1d_is_decl_spec_kw(uint8_t k)
@@ -157,7 +157,7 @@ static inline bool wf_b1d_is_decl_spec_kw(uint8_t k)
     return (k >= WF_TOK_KW_VOID && k <= WF_TOK_KW_RESTRICT) ||
            (k >= WF_TOK_KW_BOOL && k <= WF_TOK_KW_REGISTER) ||
            (k >= WF_TOK_KW_INT128 && k <= WF_TOK_KW_TYPEOF) ||
-           k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_FLOAT128;
+           k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_FLOAT128 || k == WF_TOK_KW_FLOAT16;
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -303,6 +303,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
     bool saw_char = false;
     bool saw_short = false;
     bool saw_int = false;
+    bool saw_float16 = false;
     bool saw_float = false;
     bool saw_double = false;
     bool saw_i128 = false;
@@ -461,6 +462,13 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             ds.seen = true;
             p += 1u;
         }
+        else if (k == WF_TOK_KW_FLOAT16)
+        {
+            saw_float16 = true;
+            bases += 1u;
+            ds.seen = true;
+            p += 1u;
+        }
         else if (k == WF_TOK_KW_INT128)
         {
             saw_i128 = true;
@@ -553,7 +561,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             p += 1u;
         }
         else if (k == WF_TOK_IDENT && !has_explicit_ty && !saw_void && !saw_bool && !saw_char && !saw_short &&
-                 !saw_int && !saw_float && !saw_double && !saw_i128 && long_cnt == 0u && !saw_signed && !saw_unsigned &&
+                 !saw_int && !saw_float16 && !saw_float && !saw_double && !saw_i128 && long_cnt == 0u && !saw_signed && !saw_unsigned &&
                  wf_b1d_is_typedef_name(fc, datas[p]))
         {
             const uint32_t tid = datas[p++];
@@ -581,7 +589,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
         }
     }
 
-    const bool basic = saw_void || saw_bool || saw_char || saw_short || saw_int || saw_float || saw_double || saw_i128 || saw_signed ||
+    const bool basic = saw_void || saw_bool || saw_char || saw_short || saw_int || saw_float16 || saw_float || saw_double || saw_i128 || saw_signed ||
                        saw_unsigned || long_cnt != 0u;
     const bool integer = ints + signs + shorts + long_cnt != 0u;
     const bool sized = saw_char || saw_i128 || (saw_double && long_cnt == 1u && ints + signs + shorts == 0u);
@@ -625,6 +633,10 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
         else if (saw_float)
         {
             ds.wf_ty = wf_ty_float(false);
+        }
+        else if (saw_float16)
+        {
+            ds.wf_ty = wf_ty_float16();
         }
         else if (saw_i128)
         {

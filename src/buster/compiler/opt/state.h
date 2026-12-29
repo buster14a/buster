@@ -110,19 +110,20 @@ enum WfOptTypeKind
     WF_OPT_TY_ULLONG = 13,
     WF_OPT_TY_INT128 = 14,
     WF_OPT_TY_UINT128 = 15,
-    WF_OPT_TY_FLOAT = 16,
-    WF_OPT_TY_DOUBLE = 17,
-    WF_OPT_TY_LDOUBLE = 18,
-    WF_OPT_TY_COMPLEX_FLOAT = 19,
-    WF_OPT_TY_COMPLEX_DOUBLE = 20,
-    WF_OPT_TY_COMPLEX_LDOUBLE = 21,
-    WF_OPT_TY_ENUM = 22,
-    WF_OPT_TY_STRUCT = 23,
-    WF_OPT_TY_UNION = 24,
-    WF_OPT_TY_POINTER = 25,
-    WF_OPT_TY_ARRAY = 26,
-    WF_OPT_TY_FUNC = 27,
-    WF_OPT_TY_VECTOR = 28,
+    WF_OPT_TY_FLOAT16 = 16,
+    WF_OPT_TY_FLOAT = 17,
+    WF_OPT_TY_DOUBLE = 18,
+    WF_OPT_TY_LDOUBLE = 19,
+    WF_OPT_TY_COMPLEX_FLOAT = 20,
+    WF_OPT_TY_COMPLEX_DOUBLE = 21,
+    WF_OPT_TY_COMPLEX_LDOUBLE = 22,
+    WF_OPT_TY_ENUM = 23,
+    WF_OPT_TY_STRUCT = 24,
+    WF_OPT_TY_UNION = 25,
+    WF_OPT_TY_POINTER = 26,
+    WF_OPT_TY_ARRAY = 27,
+    WF_OPT_TY_FUNC = 28,
+    WF_OPT_TY_VECTOR = 29,
 };
 
 // Canonical C17 §6.5p7 TBAA alias-class IDs (0 = universal alias: char/schar/uchar/void/may_alias).
@@ -141,6 +142,7 @@ enum WfOptTypeKind
 #define BUSTER_WF_TBAA_COMPLEX_LDOUBLE 12u
 #define BUSTER_WF_TBAA_POINTER 13u
 #define BUSTER_WF_TBAA_VECTOR 14u
+#define BUSTER_WF_TBAA_FLOAT16 15u
 #define BUSTER_WF_TBAA_RECORD_BASE 16u
 
 typedef uint32_t WfOptTypeId;
@@ -454,7 +456,7 @@ struct WfOptCtx
     WfOptFieldMeta* field_meta;
     uint32_t field_meta_cap;
 
-    // Pre-interned unqualified primitive WfOptTypeIds (1..21) for O(1) lookup.
+    // Pre-interned unqualified primitive WfOptTypeIds (1..22) for O(1) lookup.
     WfOptTypeId prim_ty[24];
 
     // Sparse dirty lists for O(touched) batch unit reset (avoids full ident_meta memset on musl1336).

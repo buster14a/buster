@@ -203,6 +203,49 @@ The same work fixed three long double paths binary128 shares: an `int` or `doubl
 wide format and converts back), `++`/`--` on a long double loaded it as a 2-byte integer (`wf_emit_ldouble_incdec_cold`),
 and the value of `a || b` or `a && b` with a long double or `__int128` last operand tested its first bytes.
 
+## IEEE binary16 (`_Float16`, #6814)
+
+Scalar `_Float16` is a distinct keyword (`WF_TOK_KW_FLOAT16`, recognized when an identifier is interned) and distinct
+floating type (`wf_ty_float16`, encoded with `BUSTER_WF_TY_HALF_FLOAT` and size log2 `1`, so `sizeof(_Float16) == 2` and
+`_Alignof(_Float16) == 2`; `__bf16` keeps `BUSTER_WF_TY_UNSIGNED` set and remains refused). In `_Generic`, `_Float16`
+matches only `_Float16` and sits below `float` in the usual arithmetic conversions. All 15 `__FLT16_*` predefines are
+seeded and baked to match Clang 23.1.4's binary16 values and spellings.
+
+- **Operations and baseline x86-64 helpers** (`compiler/lower_c17.c`, `wf_emit_f16_*`). Every `_Float16` value holds
+  its 16 IEEE 754 binary16 (1-5-10) bits in the low 16 bits of a general register between operations, without assuming
+  F16C or AVX512-FP16 instructions. Conversions call the baseline compiler-runtime helpers present in both `libgcc` and
+  `compiler-rt`: `__extendhfsf2`, `__extendhfdf2`, `__extendhfxf2`, `__extendhftf2`, `__truncsfhf2`, `__truncdfhf2`,
+  `__truncxfhf2` and `__trunctfhf2`. Because `libclang_rt.builtins` omits `__fixhfti`/`__floattihf`, `_Float16 <->
+  __int128` routes through `float` (provably free of double rounding for all binary16 values and all 128-bit integers
+  into binary16, so Buster links cleanly with both `libgcc` and `compiler-rt`; note that LLVM 23.1.4's `compiler-rt`
+  `__truncxfhf2` double-rounds `long double -> double -> _Float16` on `1.0L + 0x1p-11L + 0x1p-55L`, matching Clang
+  under `-rtlib=compiler-rt`, whereas `libgcc` rounds directly in 80-bit). Arithmetic (`+`, `-`, `*`, `/`) widens both operands to `float`, executes the single scalar SSE instruction
+  and rounds once to binary16 via `__truncsfhf2`; for all four operations on binary16 inputs this is provably free of
+  double rounding. Negation flips bit 15 (`xor $0x8000`) and truth tests `(bits & 0x7fff) != 0` without helper calls.
+  In mixed `_Float16`/integer binary expressions, the integer operand converts to `_Float16` before widening to `float`
+  so C17 6.3.1.8 overflow semantics (such as `h == 65536` where `65536` converts to `+inf`) are preserved.
+- **Excess precision (GCC 16 vs Clang 23.1.4).** Default Clang 23.1.4 and default GCC 16.2.1 disagree on chained
+  `_Float16` expressions: Clang evaluates chained arithmetic in `float` (rounding at assignment/cast/return) while still
+  converting integer operands in comparisons to `_Float16` (`(+inf == 65536) == 1`), whereas GCC's default
+  `-fexcess-precision=standard` promotes comparisons too (`(+inf == 65536) == 0`) and differs from Clang on constant
+  folding of `(65504.0f16 + 65504.0f16) - 65504.0f16`. Both agree with `-fexcess-precision=16` (`FLT_EVAL_METHOD == 0`,
+  per-operation binary16 rounding). Buster implements exact per-operation binary16 rounding in both runtime lowering and
+  `number.c` constant folding, matching `-fexcess-precision=16` across both compilers.
+- **Constants.** A `f16` or `F16` suffix gives `WF_FLOAT_LIT_FLOAT16` (hex `0x1.f16` stays hex digits without `p`
+  exponent, refused as malformed hex float). `WF_REAL_F16` in `compiler/number.c` folds binary16 literals, arithmetic,
+  comparisons and conversions in integer arithmetic with round-to-nearest-even and no double rounding.
+- **SysV x86-64 ABI.** Scalar `_Float16` arguments and returns pass in the low 16 bits of `xmm0`..`xmm7` (zero-extending
+  from 16 bits on entry/return because callers may leave unspecified upper bits in `xmm`), overflow past `xmm7` into
+  8-byte stack slots, do not promote to `double` in variadic calls (`va_arg(ap, _Float16)` reads the SSE save/overflow
+  area), and classify as `SSE` inside structs and unions (with non-overreading byte/word assembly for 2-, 6-, 10- and
+  14-byte SSE struct returns in `wf_emit_return_special_cold`).
+- **`--wf-opt` and residual scope.** `opt/state.h` and `opt/capture.c` carry `WF_OPT_TY_FLOAT16` and
+  `BUSTER_WF_TBAA_FLOAT16`; B1 refuses functions that evaluate `_Float16` values (`a binary16 value`) and falls back to
+  `-O0` while non-`_Float16` functions in the same unit optimize and verify cleanly (`wf_opt_b1_test`'s
+  `float16_refusal`). Public headers (`<emmintrin.h>`, `<immintrin.h>`, `<x86intrin.h>`) keep compiling; `_Float16`
+  vectors (`__m128h`/`__v8hf`), `_Complex _Float16`, `__bf16`, GNU `__fp16`, native B1/B2 binary16 IR and feature-gated
+  F16C/AVX512-FP16 codegen remain outside this slice and cleanly refused where used.
+
 ## Pragmas that change the object (#5303)
 
 `#pragma` and `_Pragma` either give clang's object or stop the compile with a diagnostic naming the pragma

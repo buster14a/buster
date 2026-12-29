@@ -907,6 +907,7 @@ static WfType wf_param_word_of_row_cold(const WfEngine* eng, uint32_t word)
 typedef enum WfFloatRank
 {
     WF_FLOAT_RANK_NONE,
+    WF_FLOAT_RANK_FLOAT16,
     WF_FLOAT_RANK_FLOAT,
     WF_FLOAT_RANK_DOUBLE,
     WF_FLOAT_RANK_LONG_DOUBLE,
@@ -962,7 +963,12 @@ static uint32_t wf_type_with_lanes_cold(WfEngine* eng, WfStructInfo want)
     else if (sid == 0u)
     {
         sid = ++eng->struct_count;
-        const uint32_t hf = BUSTER_UNLIKELY(eng->has_half_float_typedef) ? wf_ty_hf_kind(eng, want.vec_elem_ty) : 0u;
+        const bool f16_lane = wf_ty_is_float16(want.vec_elem_ty);
+        const uint32_t hf = f16_lane ? 1u : (BUSTER_UNLIKELY(eng->has_half_float_typedef) ? wf_ty_hf_kind(eng, want.vec_elem_ty) : 0u);
+        if (f16_lane)
+        {
+            eng->has_half_float_typedef = true;
+        }
         want.lazy_flags = (uint8_t)(hf << BUSTER_WF_STRUCT_HF_SHIFT);
         eng->structs[sid] = want;
         if (cached < BUSTER_WF_MAX_VEC_TYPES)
@@ -1013,6 +1019,10 @@ static WfFloatRank wf_type_float_rank(WfType t)
         const bool marked = BUSTER_WF_TARGET_LONG_DOUBLE_BYTES == 8u && (t.code & BUSTER_WF_TYPE_MARK) != 0u;
         rank = marked ? WF_FLOAT_RANK_LONG_DOUBLE : (wf_ty_is_f64(t.word) ? WF_FLOAT_RANK_DOUBLE : WF_FLOAT_RANK_FLOAT);
     }
+    else if (wf_ty_is_float16(t.word))
+    {
+        rank = WF_FLOAT_RANK_FLOAT16;
+    }
     return rank;
 }
 
@@ -1020,6 +1030,7 @@ static WfType wf_type_of_float_rank(WfFloatRank rank)
 {
     static const uint32_t words[] = {
         [WF_FLOAT_RANK_NONE] = 0u,
+        [WF_FLOAT_RANK_FLOAT16] = 1u | BUSTER_WF_TY_HALF_FLOAT,
         [WF_FLOAT_RANK_FLOAT] = 2u | BUSTER_WF_TY_FLOAT,
         [WF_FLOAT_RANK_DOUBLE] = 3u | BUSTER_WF_TY_FLOAT,
         [WF_FLOAT_RANK_LONG_DOUBLE] = 1u | BUSTER_WF_TY_FLOAT,

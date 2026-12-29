@@ -26,6 +26,7 @@ typedef enum WfRealFormat
     WF_REAL_F64,
     WF_REAL_F80,  // x87's
     WF_REAL_F128, // IEEE binary128
+    WF_REAL_F16,  // IEEE binary16
 } WfRealFormat;
 
 // Both have 16 bytes, aligned to 16. x87's format fills the first 10: the significand with its integer bit, then the
@@ -49,6 +50,7 @@ _Static_assert(sizeof(WfF80) == 16u && sizeof(WfF128) == 16u, "the formats of 80
 typedef union WfReal WfReal;
 union WfReal
 {
+    uint16_t f16;
     float f32;
     double f64;
     WfF80 f80;
