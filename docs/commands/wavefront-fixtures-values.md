@@ -98,6 +98,12 @@ Part of [the wavefront guide](wavefront.md).
   relocations to it plus the scaled index ([#5860](https://github.com/buster14a/buster/issues/5860)). `"XY"[1]`
   folds to the element's value; a pointer
   initializer that is one literal alone skips the reader.
+- `const_contexts.c` ([#6202](https://github.com/buster14a/buster/issues/6202), slice C3): what an initializer may read, in each
+  [place that wants an integer constant expression](../c-types-and-constants.md#contexts): enumerators, widths, extents,
+  designators, labels, assertions, alignments and null pointer constants, with calls and assignments that aren't evaluated. An
+  array in a function has a variable length where its size only has a value. `__builtin_constant_p`, `_types_compatible_p` and
+  `_choose_expr` are there in code as well, with Linux's `__is_constexpr` and its `max`. The `values` suite has what each place
+  refuses, among them a width of 0 for a member with a name and an error in a body that is read only for the constant.
 - `const_values.c` ([#6202](https://github.com/buster14a/buster/issues/6202), slice C2): static initializers that read objects with a
   value: `const` objects of each kind, at file scope and in functions, elements and members of them, through pointers that are
   `const` themselves, whole structures, and compound literals, `const` or not. Also vectors computed lane by lane
@@ -329,7 +335,7 @@ Part of [the wavefront guide](wavefront.md).
 - `offsetof_index.c` ([#6109](https://github.com/buster14a/buster/issues/6109)): `__builtin_offsetof` with subscripts that
   vary, which `wf_lower_offsetof_cold` and `wf_sink_offsetof_cold` compute. They were 0, as every name was that the
   evaluator of integer constants couldn't fold. `wf_eval_const_expr_named_cold` returns a value that isn't known for the
-  name's sake now, and its callers refuse it, `const` objects included. `wf_eval_array_bound_cold` lets it be in a
+  name's sake now, and its callers refuse it. `wf_eval_array_bound_cold` lets it be in a
   function's arrays and in parameters.
 - `specifiers.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): specifiers in rare orders and around attributes. A second
   thread shows that each `_Thread_local` object is one.

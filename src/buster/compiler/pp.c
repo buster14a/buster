@@ -7520,8 +7520,13 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     else if (m->dyn_kind == 4u)
     {
         eng->pp_dyn_unit_bound = true;
+        if (!eng->pp_has_unit_time)
+        {
+            eng->pp_unit_time = time(NULL);
+            eng->pp_has_unit_time = true;
+        }
         static const char* const mon[12] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
-        const time_t now = time(NULL);
+        const time_t now = eng->pp_unit_time;
         struct tm tmv;
         localtime_r(&now, &tmv);
         char dbuf[32];
@@ -7534,7 +7539,12 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     else
     {
         eng->pp_dyn_unit_bound = true;
-        const time_t now = time(NULL);
+        if (!eng->pp_has_unit_time)
+        {
+            eng->pp_unit_time = time(NULL);
+            eng->pp_has_unit_time = true;
+        }
+        const time_t now = eng->pp_unit_time;
         struct tm tmv;
         localtime_r(&now, &tmv);
         char tbuf[32];

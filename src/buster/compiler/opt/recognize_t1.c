@@ -203,6 +203,8 @@ static bool wf_t1_operands(const WfOptFunc* fn, uint32_t iid, uint32_t* out, uin
         case WF_IR_OP_LOAD:
         case WF_IR_OP_ATOMIC_LOAD:
         case WF_IR_OP_VBROADCAST:
+        case WF_IR_OP_AGG_GET:
+        case WF_IR_OP_AGG_MAKE:
         case WF_IR_OP_COND_BR:
         case WF_IR_OP_BR_TABLE:
         case WF_IR_OP_INDIRECT_BR:
@@ -235,6 +237,7 @@ static bool wf_t1_operands(const WfOptFunc* fn, uint32_t iid, uint32_t* out, uin
         case WF_IR_OP_ATOMIC_STORE:
         case WF_IR_OP_ATOMIC_RMW:
         case WF_IR_OP_VEXTRACT_LANE:
+        case WF_IR_OP_AGG_MAKE2:
             out[n++] = in->op0;
             out[n++] = in->op1;
             break;
