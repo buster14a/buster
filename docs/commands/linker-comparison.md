@@ -13,7 +13,7 @@ Run commands from the repository root. Follow the [shared agent rules](../../AGE
 clang -O2 src/buster/tools/dev/bench.c -o build/wf_bench -lm
 build/wf_bench --linker build build/linker-6269 /tmp/wf-inputs   # inputs: fetch-pinned wavefront /tmp/wf-inputs
 build/wf_bench --linker send build/linker-6269 claude-6269 "Linker: base modules (#6269)" https://github.com/buster14a/buster/issues/6269
-build/wf_bench --linker report build/linker-6269                 # 0 every row within 1%, 1 not, 3 not finished
+build/wf_bench --linker report build/linker-6269                 # 0 all within the limits, 1 not, 3 not finished
 ```
 
 - **`build DIR INPUTS [REV]`** builds `buster-ld` of `REV` (`HEAD`) and of its merge base with `origin/main`, each at
@@ -26,7 +26,7 @@ build/wf_bench --linker report build/linker-6269                 # 0 every row w
   manifest has that one's hash. If it isn't there any more, nothing is reported, and `qualify` judges only what its own
   `wf_bench` has timed.
 - **`qualify equal DIR...`** and **`qualify delayed DIR...`** say what comparisons show whose difference is known, a line for
-  each row. They are for a change to this command itself. Two equal builds have to lie within 1% on *both* sides: one that
+  each row. They are for a change to this command itself. Two equal builds have to lie within the row's limit on *both* sides: one that
   reads 4% faster is as wrong as one that reads 4% slower. A file `equal` in the directory lets their rows go on until they
   do. A delay of more than 1% is found, or not found, or missed, which is the one that fails.
 - **`outputs BUILT DIR`** times nothing: it links the ten inputs with two revisions' programs, as `same-code` has built them,
@@ -83,10 +83,12 @@ its five where it links in full.
 link (`synth_*`, `synthcpp_*` and `buster_self`) has fresh ones in every round. In four rounds of a relink each daemon has
 each of the four sets of files once. What a block shares can favour a build in all of its rounds.
 
-**A row is timed for 5 s in a hold,** and for 15 s if it's one of the 14 that scatter most: six links on the default lanes and
-eight relinks, by the list `linker_long`. It has five holds at least and twenty at most, and stops at the first
-[look](#reading-the-report) that decides it. A whole comparison takes about 40 minutes of timing, in about 30 holds of
+**A row is timed for 5 s in a hold.** It has five holds at least and twenty at most, and stops at the first
+[look](#reading-the-report) that decides it. A whole comparison takes about 22 minutes of timing, in about 14 holds of
 the lock.
+
+**The 18 rows that scatter most have a limit of 2% each, and 1% together:** six links on the default lanes and twelve relinks, by the
+list `linker_noisy`. To show that each of them is within 1% took more than half of the time.
 
 The inputs are those of [the last linker record][record]. Earlier comparisons and earlier versions of this command went
 wrong in thirteen ways, and it is built around them:
@@ -104,7 +106,7 @@ wrong in thirteen ways, and it is built around them:
 | Before a relink the harness slept. The idle cores' clock then made the daemons of one build [scatter by 16%][sampling] | It keeps asking the daemon whether it's there |
 | Each daemon had its own object and output for a whole hold. That favoured one of two equal builds by [up to 4%][sampling], and the interval didn't show it | Each round deals the four sets of files anew, and in four rounds each daemon has each set once |
 | Ten rounds with the same copies counted as ten samples, though they can depend on each other | One interval counts blocks and not rounds |
-| With the same time for every row two equal builds passed all 35 of them in only [one of ten comparisons][sampling]: too many stayed undecided | The rows that scatter most get three times as much |
+| With the same time for every row two equal builds passed all 35 of them in only [one of ten comparisons][sampling]: too many stayed undecided | The rows that scatter most got three times as much, and now have a limit of 2% each and 1% together |
 | One of two equal builds read [1.3% and 1.6% faster][sampling] in two holds, and no number of rounds in a hold shows that | One interval counts holds. The row's spans all three |
 
 **Only whole samples count.** The last line of a cell's samples is its receipt. It names the comparison, what was linked
@@ -131,7 +133,10 @@ behind them.
 
 ## Reading the report
 
-- **A row is within 1%** if the upper end of its interval is at most 1.01, and *over* it if the lower end isn't.
+- **A row is within its limit** if the upper end of its interval is at most that, and *over* it if the lower end isn't. The limit is 1.01, and 1.02
+  for a noisy row. The table has it for each.
+- **The noisy rows together** have one more line. It has the geometric mean of their ratios, which has to be within 1% in the same way. A
+  comparison of fewer than eight of them has none.
   Any other row is *open*, and so is one with fewer than eight blocks.
 - **It's looked at up to six times:** after 5, 8, 11, 14, 17 and 20 holds, until a look decides it. One that is open after
   twenty is *undecided*.
@@ -163,22 +168,35 @@ the last one is the widest, since a row has few holds.
   another chance for a slower build to pass. How often a row passes with all its looks is a number of its own, and the only one
   that says how safe a verdict is.
 
-**What a single row says,** on average over the 35: 4,000 comparisons for each, drawn from the samples of [three real ones][faster] on
-December 28 and 29, 2026. In brackets are the numbers of the earlier rules, from seven comparisons of theirs: 20 and 60 s a hold, a sleep before
-each link, looks after four and eight, and no wider interval. They took 106 minutes and not 41.
+**What a single row says,** on average over the 17 rows with a limit of 1% and over the 18 noisy ones with 2%: 2,500 comparisons for
+each, drawn from the samples of [three real ones][faster] on December 28 and 29, 2026.
 
-| The head is slower by | Within 1%, so it passes | Undecided | Over 1% |
-| ---: | ---: | ---: | ---: |
-| nothing | 99.4% (98.7%) | 0.6% (1.3%) | 0% (0%) |
-| 1% | 1.3% (1.4%) | 97.5% (97.1%) | 1.2% (1.5%) |
-| 1.5% | 0.01% (0.00%) | 18% (22%) | 82% (78%) |
-| 2% | 0% (0%) | 0.7% (1.3%) | 99.3% (98.7%) |
+| The head is slower by | A row with 1%: passes | *over* | A noisy row: passes | *over* |
+| ---: | ---: | ---: | ---: | ---: |
+| nothing | 99.98% | 0% | 99.9% | 0% |
+| 1% | 1.5% | 1% | 87% | 0% |
+| 1.5% | 0% | 97% | 37% | 0% |
+| 2% | 0% | 99.9% | 0.9% | 0.9% |
+| 3% | 0% | 100% | 0% | 87% |
 
-- **The worst row** passes a head that is 1% slower in 4.5% (5.1%). It's `synth_o-one`.
-- **An undecided row is no pass,** but it doesn't say that the head is slower either. So don't rely on a single row to find a
-  slowdown of 1.5%: `synthcpp_o-default` says so in 35% only, and `text-synth_o` in 40%.
-- **Two equal builds pass all 35 rows** in about 81% (63%), if the rows are independent, with a range from 58% to 95%. The one comparison that was
-  made of them did.
+**What the noisy rows say together,** if all of them are slower by the same:
+
+| The head is slower by | Their mean is within 1% | *Over* 1% |
+| ---: | ---: | ---: |
+| nothing | 100% | 0% |
+| 0.5% | 68% | 0% |
+| 0.75% | 6% | 0% |
+| 1% | 0% | 0% |
+| 1.5% | 0% | 67% |
+
+- **What the 2% let through:** a slowdown of 1% to 2% in some of the noisy rows, and in no other. In all of them the mean refuses 1%, and in
+  half of them it lets 1% pass in two of three cases. What also slows a link on one lane is found there as before. The owner chose
+  that on December 29, 2026, for half of the machine's time: with 1% for every row a comparison took 41 minutes in about 27 holds.
+- **The worst row** of the 17 passes a head that is 1% slower in 5%. It's `synth_o-one`.
+- **An undecided row is no pass,** but it doesn't say that the head is slower either.
+- **Two equal builds pass everything** in about 98%, if the rows are independent. The mean of [the one real comparison][faster] of such builds
+  is 0.9986 [0.9966, 1.0005].
+- **The draws take each row's holds by themselves.** So they don't have what a hold does to all rows. The mean's interval does, by its holds.
 - **Most rows had only five holds to draw from.** Tried on made-up samples with known answers, such draws gave the 1% column up to 0.7
   points too low, and the others a bit too pessimistic.
 - **No calculation says how wide the interval has to be.** The fifth was chosen with such draws.

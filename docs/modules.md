@@ -367,7 +367,7 @@ are judged apart:
 
 **In 3b and 3c, a program with a hot function that has moved is timed,** also when its *code* is the same: `buster-cc` on
 the eight corpora at `-O0`, `buster-opt` on them at `-O2`, `buster-cxx` on its `headers`, and `buster-ld` and
-`buster-ldc` by the linker's comparison. Each has to stay within 1%. Build times are compared in both.
+`buster-ldc` by the linker's comparison. Each has to stay within 1%, or the limits of [that comparison](commands/linker-comparison.md#reading-the-report). Build times are compared in both.
 
 **Mod 3 needs no hold and no receipt,** unlike Mod 2, 4, 5 and 8, because it touches few files. But others go on changing
 them, such as `os.h` in [#6625](https://github.com/buster14a/buster/pull/6625). So the proofs of a trial don't count for the
@@ -461,7 +461,7 @@ sanitizer, the engine as the static analyzer sees it, `build/compiler`'s units, 
 - **What it links stays the same.** `wf_bench --linker outputs` links the ten inputs of the full comparison directly,
   through the daemon, and by the client's fallback, and compares the files with the parent's.
 - **Each of the 15 edits** through the daemon is patched or linked in full as before, there and back.
-- **All 35 rows** of the comparison are within 1%.
+- **All 35 rows** of the comparison are within their limits.
 - **The other four programs keep their *code*,** although the engine includes `os.h`.
 
 ### Tried before it was decided
