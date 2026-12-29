@@ -48,6 +48,7 @@
     X(HIDDEN_TAG, hidden_tag_cap, hidden_tag_count, hidden_tag_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_HIDDEN) \
     X(INL_DEF, inl_def_cap, inl_def_count, inl_def_count, 0u, 0u, 2u, 16384u, 65536u) \
     X(INL_TOK, inl_tok_cap, inl_tok_used, inl_data_used, 0u, 0u, 1u, 524288u, 4194304u) \
+    X(INL_KIND, inl_kind_cap, inl_tok_used, inl_tok_used, 0u, 0u, 1u, 524288u, 4194304u) \
     X(INL_PARAM, inl_param_cap, inl_param_used, inl_param_used, 0u, 0u, 0u, 0u, 0u) \
     X(PP_PARAM, pp_param_cap, pp_param_used, pp_param_used, 0u, 0u, 0u, 0u, 0u) \
     X(PP_WORK, pp_work_cap, pp_work_cap, pp_work_cap, 0u, 0u, 0u, 0u, 0u) \
@@ -141,6 +142,7 @@ typedef enum WfPlan
     WF_PLAN_UNITY,
     WF_PLAN_UNITY_LARGE,
     WF_PLAN_BATCH,
+    WF_PLAN_BATCH_LARGE,  // of BUSTER_WF_BATCH_LARGE files or more
     WF_PLAN_COUNT,
 } WfPlan;
 
@@ -230,7 +232,7 @@ typedef enum WfPlan
     X(INL_PARAM, inl_param_ids, sizeof(uint32_t), SLAB, 6)                       \
     X(INL_PARAM, inl_param_types, sizeof(uint32_t), SLAB, 6)                     \
     X(INL_TOK, inl_data, sizeof(uint32_t), DENSE, 6)                             \
-    X(INL_TOK, inl_kind, sizeof(uint8_t), DENSE, 6)                              \
+    X(INL_KIND, inl_kind, sizeof(uint8_t), DENSE, 6)                             \
     X(TILE_BLOCK, tile_block, 64u, DENSE, 6)                                     \
     X(SLICES, lazy_slices, 64u, DENSE, 6)                                        \
     X(IDENT, ident_ty_extra, sizeof(uint16_t), DENSE, 6)                         \
@@ -296,60 +298,61 @@ static const WfMemoryMap wf_memory_map = {
 // How many entries each table starts with: X(table, small, medium, plain, large, large_4m, unity, batch), or the same under
 // every plan. Those of the first two hold what nine in ten such files need: the c-testsuite's, musl's and Lua's.
 #define BUSTER_WF_CAPS(X, EVERY) \
-    X(IDENT, 512u, 2560u, 16384u, 10240u, 16384u, 36864u, 73728u, 16384u) \
-    X(MACRO, 320u, 960u, 5632u, 4608u, 5632u, 9216u, 24576u, 5632u) \
+    X(IDENT, 512u, 2560u, 16384u, 10240u, 16384u, 36864u, 73728u, 4096u, 15360u) \
+    X(MACRO, 320u, 960u, 5632u, 4608u, 5632u, 9216u, 24576u, 1536u, 4928u) \
     /* The #defines that wait for their names (wf_late_define). A small unit has no headers, a batch keeps its headers' macros from file \
        to file, and a large unit uses so many of them that nothing is saved. */ \
-    X(LATE, 4u, 2048u, 0u, 0u, 0u, 0u, 0u, 0u) \
-    X(LATE_ROWS, 16u, 4096u, 0u, 0u, 0u, 0u, 0u, 0u) \
-    X(STR_POOL, 8u << 10, 24u << 10, 196u << 10, 49152u, 49152u, 229376u, 540672u, 196u << 10) \
-    X(RELOC, 48u, 512u, 3072u, 8192u, 16384u, 13824u, 71680u, 3072u) \
-    X(DATA_RELOC, 16u, 128u, 512u, 1024u, 2048u, 1024u, 9216u, 512u) \
-    X(PATCH, 48u, 752u, 4096u, 4096u, 6144u, 4096u, 4096u, 4096u) \
-    X(SYM, 32u, 256u, 1024u, 2048u, 3072u, 2176u, 4096u, 1024u) \
-    X(FN_SIG, 8u, 64u, 512u, 512u, 768u, 2304u, 3840u, 512u) \
-    X(LAZY_PROTO, 16u, 832u, 2048u, 2048u, 3584u, 10240u, 12288u, 2048u) \
-    X(STRUCT, 16u, 128u, 512u, 512u, 512u, 1536u, 2560u, 512u) \
-    X(STRUCT_FIELD, 32u, 384u, 1024u, 1024u, 2560u, 4352u, 9216u, 1024u) \
-    X(PP_TOK, 256u, 5120u, 16384u, 8192u, 14336u, 61440u, 90112u, 16384u) \
-    X(LAZY_TOK, 64u, 1024u, 8192u, 16384u, 36864u, 86016u, 122880u, 8192u) \
-    X(PP_TMPL, 8u, 128u, 256u, 256u, 384u, 640u, 1024u, 256u) \
-    X(PP_BC, 32u, 1024u, 2048u, 2048u, 3072u, 5632u, 9216u, 2048u) \
-    X(PP_PLAN_DEP, 32u, 1024u, 2048u, 2048u, 2560u, 5376u, 8192u, 2048u) \
-    X(LABEL_OFF, 128u, 2048u, BUSTER_WF_LABEL_OFF_CAP, BUSTER_WF_LABEL_OFF_CAP, BUSTER_WF_LABEL_OFF_CAP, BUSTER_WF_LABEL_OFF_CAP, BUSTER_WF_LABEL_OFF_CAP, BUSTER_WF_LABEL_OFF_CAP) \
-    X(INL_DEF, 8u, 64u, 256u, 256u, 256u, 8192u, 9216u, 256u) \
-    X(INL_TOK, 4194304u, 4194304u, 4096u, 4096u, 4096u, 524288u, 1097728u, 4096u) \
-    X(T1S, 64u, 1024u, 1u << 12, 1u << 12, 1u << 12, 1u << 13, 1u << 13, 1u << 12) \
-    X(T1, 64u, 2048u, 1u << 14, 1u << 14, 1u << 14, 1u << 15, 1u << 15, 1u << 14) \
-    X(T1_LONG, 64u, 128u, BUSTER_WF_T1L_SIZE, BUSTER_WF_T1L_SIZE, BUSTER_WF_T1L_SIZE, BUSTER_WF_T1L_UNITY_SIZE, BUSTER_WF_T1L_UNITY_SIZE, BUSTER_WF_T1L_SIZE) \
-    X(L2, 64u, 128u, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS) \
-    X(MEMBERS, 64u, 256u, 1024u, 1024u, 2048u, BUSTER_WF_MEMB_SETS, BUSTER_WF_MEMB_SETS, 1024u) \
-    X(MEMBER_L1, 128u, 1024u, BUSTER_WF_MEMB_L1_SIZE, BUSTER_WF_MEMB_L1_SIZE, BUSTER_WF_MEMB_L1_SIZE, BUSTER_WF_MEMB_L1_SIZE, BUSTER_WF_MEMB_L1_SIZE, BUSTER_WF_MEMB_L1_SIZE) \
-    X(VFS_HT, 64u, 512u, BUSTER_WF_VFS_HT_SIZE, BUSTER_WF_VFS_HT_SIZE, BUSTER_WF_VFS_HT_SIZE, BUSTER_WF_VFS_HT_SIZE, BUSTER_WF_VFS_HT_SIZE, BUSTER_WF_VFS_HT_SIZE) \
-    X(VFS, 16u, 160u, 512u, 256u, 256u, 1024u, 1024u, 512u) \
-    X(HDR, 16u, 160u, 512u, 256u, 256u, BUSTER_WF_MAX_HDR_CACHE, BUSTER_WF_MAX_HDR_CACHE, 512u) \
+    X(LATE, 4u, 2048u, 0u, 0u, 0u, 0u, 0u, 0u, 0u) \
+    X(LATE_ROWS, 16u, 4096u, 0u, 0u, 0u, 0u, 0u, 0u, 0u) \
+    X(STR_POOL, 8u << 10, 24u << 10, 196u << 10, 49152u, 49152u, 229376u, 540672u, 56u << 10, 184u << 10) \
+    X(RELOC, 48u, 512u, 3072u, 8192u, 16384u, 13824u, 71680u, 1024u, 1024u) \
+    X(DATA_RELOC, 16u, 128u, 512u, 1024u, 2048u, 1024u, 9216u, 256u, 256u) \
+    X(PATCH, 48u, 752u, 4096u, 4096u, 6144u, 4096u, 4096u, 1536u, 1536u) \
+    X(SYM, 32u, 256u, 1024u, 2048u, 3072u, 2176u, 4096u, 512u, 512u) \
+    X(FN_SIG, 8u, 64u, 512u, 512u, 768u, 2304u, 3840u, 256u, 256u) \
+    X(LAZY_PROTO, 16u, 832u, 2048u, 2048u, 3584u, 10240u, 12288u, 1024u, 1024u) \
+    X(STRUCT, 16u, 128u, 512u, 512u, 512u, 1536u, 2560u, 256u, 256u) \
+    X(STRUCT_FIELD, 32u, 384u, 1024u, 1024u, 2560u, 4352u, 9216u, 512u, 512u) \
+    X(PP_TOK, 256u, 5120u, 16384u, 8192u, 14336u, 62464u, 90112u, 8192u, 32768u) \
+    X(LAZY_TOK, 64u, 1024u, 8192u, 16384u, 36864u, 86016u, 122880u, 4096u, 5120u) \
+    X(PP_TMPL, 8u, 128u, 256u, 256u, 384u, 768u, 1152u, 256u, 1664u) \
+    X(PP_BC, 32u, 1024u, 2048u, 2304u, 6144u, 19456u, 25600u, 2560u, 7168u) \
+    X(PP_PLAN_DEP, 32u, 1024u, 2048u, 2048u, 3072u, 7936u, 11776u, 1024u, 7936u) \
+    X(LABEL_OFF, 128u, 2048u, BUSTER_WF_LABEL_OFF_CAP, BUSTER_WF_LABEL_OFF_CAP, BUSTER_WF_LABEL_OFF_CAP, BUSTER_WF_LABEL_OFF_CAP, BUSTER_WF_LABEL_OFF_CAP, BUSTER_WF_LABEL_OFF_CAP, BUSTER_WF_LABEL_OFF_CAP) \
+    X(INL_DEF, 8u, 64u, 256u, 256u, 256u, 8192u, 9216u, 64u, 64u) \
+    X(INL_TOK, 4194304u, 4194304u, 4096u, 4096u, 4096u, 524288u, 1097728u, 1280u, 1280u) \
+    X(INL_KIND, 4194304u, 4194304u, 4096u, 4096u, 4096u, 0u, 0u, 1280u, 1280u) \
+    X(T1S, 64u, 1024u, 1u << 12, 1u << 12, 1u << 12, 1u << 13, 1u << 13, 1u << 12, 1u << 12) \
+    X(T1, 64u, 2048u, 1u << 14, 1u << 14, 1u << 14, 1u << 15, 1u << 15, 1u << 13, 1u << 14) \
+    X(T1_LONG, 64u, 128u, BUSTER_WF_T1L_SIZE, BUSTER_WF_T1L_SIZE, BUSTER_WF_T1L_SIZE, BUSTER_WF_T1L_UNITY_SIZE, BUSTER_WF_T1L_UNITY_SIZE, BUSTER_WF_T1L_SIZE, BUSTER_WF_T1L_SIZE) \
+    X(L2, 64u, 128u, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS) \
+    X(MEMBERS, 64u, 256u, 1024u, 1024u, 2048u, BUSTER_WF_MEMB_SETS, BUSTER_WF_MEMB_SETS, 1024u, 1024u) \
+    X(MEMBER_L1, 128u, 1024u, BUSTER_WF_MEMB_L1_SIZE, BUSTER_WF_MEMB_L1_SIZE, BUSTER_WF_MEMB_L1_SIZE, BUSTER_WF_MEMB_L1_SIZE, BUSTER_WF_MEMB_L1_SIZE, BUSTER_WF_MEMB_L1_SIZE, BUSTER_WF_MEMB_L1_SIZE) \
+    X(VFS_HT, 64u, 512u, BUSTER_WF_VFS_HT_SIZE, BUSTER_WF_VFS_HT_SIZE, BUSTER_WF_VFS_HT_SIZE, BUSTER_WF_VFS_HT_SIZE, BUSTER_WF_VFS_HT_SIZE, BUSTER_WF_VFS_HT_SIZE, BUSTER_WF_VFS_HT_SIZE) \
+    X(VFS, 16u, 160u, 512u, 256u, 256u, 704u, 1024u, 160u, 400u) \
+    X(HDR, 16u, 160u, 512u, 256u, 256u, 704u, BUSTER_WF_MAX_HDR_CACHE, 160u, 160u) \
     EVERY(HDR_HT, BUSTER_WF_HDR_HT_SIZE) \
-    X(CUR_DIR, 8u, 32u, BUSTER_WF_CUR_DIR_SLOTS, BUSTER_WF_CUR_DIR_SLOTS, BUSTER_WF_CUR_DIR_SLOTS, BUSTER_WF_CUR_DIR_SLOTS, BUSTER_WF_CUR_DIR_SLOTS, BUSTER_WF_CUR_DIR_SLOTS) \
-    X(SWITCH_CASE, 16u, 128u, 512u, 512u, 512u, 768u, 768u, 512u) \
-    X(ARRAY, 16u, 128u, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS) \
+    X(CUR_DIR, 8u, 32u, BUSTER_WF_CUR_DIR_SLOTS, BUSTER_WF_CUR_DIR_SLOTS, BUSTER_WF_CUR_DIR_SLOTS, BUSTER_WF_CUR_DIR_SLOTS, BUSTER_WF_CUR_DIR_SLOTS, BUSTER_WF_CUR_DIR_SLOTS, BUSTER_WF_CUR_DIR_SLOTS) \
+    X(SWITCH_CASE, 16u, 128u, 512u, 512u, 512u, 768u, 768u, 256u, 256u) \
+    X(ARRAY, 16u, 128u, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, 512u, BUSTER_WF_MAX_ARRAYS, 512u, 512u) \
     EVERY(ARRAY_HT, BUSTER_WF_ARRAY_SLOTS) \
-    X(IDENT_WORD, 8u, 40u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u) /* one for 64 of IDENT's */ \
+    X(IDENT_WORD, 8u, 40u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u) /* one for 64 of IDENT's */ \
     EVERY(TMPL_BUF, 2u) \
     EVERY(TILE, sizeof(WfTileMemory) / 64u) \
     EVERY(TILE_RAW, BUSTER_WF_TILE_RAW_BYTES / 64u) \
-    X(TILE_BLOCK, BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_SMALL), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_MEDIUM), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_LARGE), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_LARGE), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_LARGE), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_UNITY), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_UNITY_LARGE), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_BATCH)) \
-    X(SLICES, sizeof(WfTileSlices) / 64u, sizeof(WfTileSlices) / 64u, sizeof(WfTileSlices) / 64u, sizeof(WfTileSlices) / 64u, sizeof(WfTileSlices) / 64u, sizeof(WfTileSlices) / 64u, sizeof(WfTileSlices) / 64u, sizeof(WfTileSlices) / 64u) \
-    X(ELF_WINDOW, 0u, 40u << 10, 0u, 0u, 0u, 0u, 0u, 0u) \
-    X(QFN, 8u, 128u, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN) \
-    X(QFN_PARAM, 256u, 1024u, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS) \
-    X(I64, 32u, 64u, 1024u, 512u, 512u, 1024u, 1024u, 1024u) \
-    X(F64, 24u, 32u, 256u, 256u, 256u, 512u, 1792u, 1024u) \
-    X(ENUM_CONST, 16u, 64u, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL) \
-    X(HIDDEN_NAME, 16u, 128u, 512u, 512u, 512u, 512u, 512u, 512u) \
-    X(HIDDEN_TAG, 8u, 16u, 64u, 64u, 64u, 64u, 64u, 64u) \
-    X(LINK_LOG, 8u, 192u, 1024u, 512u, 1024u, 4096u, 4096u, 1024u) \
-    X(CONST_OBJECT, 4u, 32u, 256u, 256u, 256u, 512u, 640u, 512u) \
-    X(FN_SIG_EXT, 32u, 320u, 2048u, 2048u, 6144u, 1024u, 2048u, 2048u) \
+    X(TILE_BLOCK, BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_SMALL), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_MEDIUM), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_LARGE), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_LARGE), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_LARGE), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_UNITY), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_UNITY_LARGE), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_BATCH), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_BATCH_LARGE)) \
+    X(SLICES, sizeof(WfTileSlices) / 64u, sizeof(WfTileSlices) / 64u, sizeof(WfTileSlices) / 64u, sizeof(WfTileSlices) / 64u, sizeof(WfTileSlices) / 64u, sizeof(WfTileSlices) / 64u, sizeof(WfTileSlices) / 64u, sizeof(WfTileSlices) / 64u, sizeof(WfTileSlices) / 64u) \
+    X(ELF_WINDOW, 0u, 40u << 10, 0u, 0u, 0u, 0u, 0u, 0u, 0u) \
+    X(QFN, 8u, 128u, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN, 256u, 256u) \
+    X(QFN_PARAM, 256u, 1024u, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS) \
+    X(I64, 32u, 64u, 1024u, 512u, 512u, 1024u, 1024u, 512u, 1024u) \
+    X(F64, 24u, 32u, 256u, 256u, 256u, 512u, 1792u, 128u, 1024u) \
+    X(ENUM_CONST, 16u, 64u, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL) \
+    X(HIDDEN_NAME, 16u, 128u, 512u, 512u, 512u, 512u, 512u, 256u, 256u) \
+    X(HIDDEN_TAG, 8u, 16u, 64u, 64u, 64u, 64u, 64u, 64u, 64u) \
+    X(LINK_LOG, 8u, 192u, 1024u, 512u, 1024u, 1024u, 1024u, 1024u, 1024u) \
+    X(CONST_OBJECT, 4u, 32u, 256u, 256u, 256u, 512u, 640u, 128u, 128u) \
+    X(FN_SIG_EXT, 32u, 320u, 2048u, 2048u, 6144u, 1024u, 2048u, 1024u, 1024u) \
     EVERY(SYM_DIRTY, 2048u) \
     EVERY(TAG_DIRTY, 1024u) \
     EVERY(FS_DIRTY, 4098u) /* wf_fs_note_dirty writes the slot of a full list's count too, 4,096 or 4,097 */ \
@@ -368,20 +371,20 @@ static const WfMemoryMap wf_memory_map = {
     EVERY(RAW_BYTES, 4096u) \
     EVERY(RAW_BYTE_BUF, 8u << 20) \
     /* A batch's lies behind its shared huge page (wf_engine_init_ex). */ \
-    X(ELF_OUT, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, 0u)
+    X(ELF_OUT, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, 0u, 0u)
 
 enum
 {
-#define BUSTER_WF_X(table, small, medium, plain, large, large_4m, unity, unity_large, batch) \
+#define BUSTER_WF_X(table, small, medium, plain, large, large_4m, unity, unity_large, batch, batch_large) \
     WF_CAP_SMALL_##table = (small),                                                           \
     WF_CAP_MEDIUM_##table = (medium),
-#define BUSTER_WF_EVERY(table, n) BUSTER_WF_X(table, n, n, n, n, n, n, n, n)
+#define BUSTER_WF_EVERY(table, n) BUSTER_WF_X(table, n, n, n, n, n, n, n, n, n)
     BUSTER_WF_CAPS(BUSTER_WF_X, BUSTER_WF_EVERY)
 #undef BUSTER_WF_X
 };
 
 static const uint32_t wf_plan_caps[WF_PLAN_COUNT][WF_TABLE_COUNT] = {
-#define BUSTER_WF_X(table, small, medium, plain, large, large_4m, unity, unity_large, batch) \
+#define BUSTER_WF_X(table, small, medium, plain, large, large_4m, unity, unity_large, batch, batch_large) \
     [WF_PLAN_SMALL][WF_TABLE_##table] = (small),                                              \
     [WF_PLAN_MEDIUM][WF_TABLE_##table] = (medium),                                            \
     [WF_PLAN_PLAIN][WF_TABLE_##table] = (plain),                                              \
@@ -389,7 +392,8 @@ static const uint32_t wf_plan_caps[WF_PLAN_COUNT][WF_TABLE_COUNT] = {
     [WF_PLAN_LARGE_4M][WF_TABLE_##table] = (large_4m),                                        \
     [WF_PLAN_UNITY][WF_TABLE_##table] = (unity),                                              \
     [WF_PLAN_UNITY_LARGE][WF_TABLE_##table] = (unity_large),                                  \
-    [WF_PLAN_BATCH][WF_TABLE_##table] = (batch),
+    [WF_PLAN_BATCH][WF_TABLE_##table] = (batch),                                              \
+    [WF_PLAN_BATCH_LARGE][WF_TABLE_##table] = (batch_large),
     BUSTER_WF_CAPS(BUSTER_WF_X, BUSTER_WF_EVERY)
 #undef BUSTER_WF_EVERY
 #undef BUSTER_WF_X
@@ -524,7 +528,7 @@ enum
     X(INL_PARAM, inl_param_ids)      \
     X(INL_PARAM, inl_param_types)    \
     X(INL_TOK, inl_data)             \
-    X(INL_TOK, inl_kind)             \
+    X(INL_KIND, inl_kind)            \
     X(RO_STR, ro_str_memory)
 
 // The two as the first two plans have them, so that the compiler adds up where each column lies.
@@ -639,20 +643,21 @@ static inline uint32_t wf_front_offset(const WfEngine* eng, const void* place)
 
 // Of the plans with memory of their own for the different uses of tables.
 static const WfRegion wf_plan_regions[WF_PLAN_COUNT][WF_CLASS_COUNT] = {
-#define BUSTER_WF_X(class, plain, large, large_4m, unity, batch) \
+#define BUSTER_WF_X(class, plain, large, large_4m, unity, batch, batch_large) \
     [WF_PLAN_PLAIN][WF_CLASS_##class] = WF_REGION_##plain,                                    \
     [WF_PLAN_LARGE][WF_CLASS_##class] = WF_REGION_##large,                                    \
     [WF_PLAN_LARGE_4M][WF_CLASS_##class] = WF_REGION_##large_4m,                              \
     [WF_PLAN_UNITY][WF_CLASS_##class] = WF_REGION_##unity,                                    \
     [WF_PLAN_UNITY_LARGE][WF_CLASS_##class] = WF_REGION_##unity,                              \
-    [WF_PLAN_BATCH][WF_CLASS_##class] = WF_REGION_##batch,
-    // class, plain, large, large_4m, unity, batch
-    BUSTER_WF_X(SLAB, SLAB, SLAB, SLAB, SLAB, SLAB)
-    BUSTER_WF_X(HOT, FIRST, FIRST, FIRST, SHARED, FIRST)
-    BUSTER_WF_X(FIRST, FIRST, FIRST, FIRST, FIRST, FIRST)
-    BUSTER_WF_X(MEMBERS, SHARED, SHARED, SHARED, FIRST, SHARED)
-    BUSTER_WF_X(DENSE, SHARED, SHARED, SHARED, SHARED, SHARED)
-    BUSTER_WF_X(DIRTY, SLAB, SLAB, SLAB, SLAB, SHARED)
+    [WF_PLAN_BATCH][WF_CLASS_##class] = WF_REGION_##batch,                                    \
+    [WF_PLAN_BATCH_LARGE][WF_CLASS_##class] = WF_REGION_##batch_large,
+    // class, plain, large, large_4m, unity, batch, batch_large
+    BUSTER_WF_X(SLAB, SLAB, SLAB, SLAB, SLAB, SLAB, SLAB)
+    BUSTER_WF_X(HOT, FIRST, FIRST, FIRST, SHARED, FIRST, FIRST)
+    BUSTER_WF_X(FIRST, FIRST, FIRST, FIRST, FIRST, FIRST, FIRST)
+    BUSTER_WF_X(MEMBERS, SHARED, SHARED, SHARED, FIRST, FIRST, SHARED)
+    BUSTER_WF_X(DENSE, SHARED, SHARED, SHARED, SHARED, SHARED, SHARED)
+    BUSTER_WF_X(DIRTY, SLAB, SLAB, SLAB, SLAB, SHARED, SHARED)
 #undef BUSTER_WF_X
 };
 
@@ -671,6 +676,7 @@ static inline uint32_t wf_plan_tile_tokens(WfPlan plan)
         [WF_PLAN_UNITY] = BUSTER_WF_TILE_UNITY,
         [WF_PLAN_UNITY_LARGE] = BUSTER_WF_TILE_UNITY_LARGE,
         [WF_PLAN_BATCH] = BUSTER_WF_TILE_BATCH,
+        [WF_PLAN_BATCH_LARGE] = BUSTER_WF_TILE_BATCH_LARGE,
     };
     return tokens[plan];
 }
@@ -727,7 +733,7 @@ static WfPlan wf_plan_of(uint32_t init_flags)
     }
     else if ((init_flags & BUSTER_WF_INIT_BATCH) != 0u)
     {
-        plan = WF_PLAN_BATCH;
+        plan = (init_flags & BUSTER_WF_INIT_BATCH_LARGE) != 0u ? WF_PLAN_BATCH_LARGE : WF_PLAN_BATCH;
     }
     return plan;
 }

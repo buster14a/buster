@@ -3923,6 +3923,7 @@ struct WfEngine
     uint32_t inl_tok_used;
     uint32_t inl_data_used;
     uint32_t inl_tok_cap;
+    uint32_t inl_kind_cap; // as large, but none in a unity unit, whose kinds stand in front of each body's data
     uint32_t vec_type_count;
     uint8_t pragma_pack;
     uint8_t pragma_pack_sp;
@@ -4084,6 +4085,7 @@ struct WfEngine
     // [vfs_hole_start, vfs_hole_end) for the second tile buffer in a large
     // unit or the ELF scratch in a batch (see wf_engine_init_ex).
     uint32_t vfs_floor;
+    uint32_t vfs_dirty; // up to where text of dropped headers may be
     uint32_t vfs_hole_start;
     uint32_t vfs_hole_end;
     // Counted as vfs_used is: from where on the text lies in huge pages again, UINT32_MAX if it doesn't, and in the static front where the page
@@ -5528,6 +5530,7 @@ static inline __attribute__((always_inline)) void wf_pp_bump_macro_ver(WfEngine*
 #define BUSTER_WF_INIT_DIRECT_ELF 32u
 #define BUSTER_WF_INIT_BATCH 64u
 #define BUSTER_WF_INIT_UNITY_LARGE 128u // with BUSTER_WF_INIT_UNITY
+#define BUSTER_WF_INIT_BATCH_LARGE 1024u // with BUSTER_WF_INIT_BATCH
 #define BUSTER_WF_INIT_LARGE_4M 256u
 #define BUSTER_WF_INIT_STATIC_FRONT 512u
 #ifdef MAP_FIXED_NOREPLACE

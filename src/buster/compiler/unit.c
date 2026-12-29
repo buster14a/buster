@@ -248,6 +248,13 @@ static uint32_t wf_unit_unity_flags(const uint8_t* text, uint64_t size)
     return c_incs < 3u ? 0u : (c_incs < 56u ? BUSTER_WF_INIT_UNITY : BUSTER_WF_INIT_UNITY | BUSTER_WF_INIT_UNITY_LARGE);
 }
 
+// How the engine starts for COUNT files.
+BUSTER_MAYBE_UNUSED
+static inline uint32_t wf_batch_init_flags(uint32_t count)
+{
+    return count <= 1u ? 0u : (count < BUSTER_WF_BATCH_LARGE ? BUSTER_WF_INIT_BATCH : BUSTER_WF_INIT_BATCH | BUSTER_WF_INIT_BATCH_LARGE);
+}
+
 static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_flags)
 {
     const WfPlan plan = wf_plan_of(init_flags);
@@ -264,22 +271,23 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     eng->stack_room = BUSTER_WF_STACK_ROOM;
     const bool is_large_single = plan == WF_PLAN_LARGE || plan == WF_PLAN_LARGE_4M;
     const bool is_unity = plan == WF_PLAN_UNITY || plan == WF_PLAN_UNITY_LARGE;
-    const bool is_batch = plan == WF_PLAN_BATCH;
+    const bool is_batch = plan == WF_PLAN_BATCH || plan == WF_PLAN_BATCH_LARGE;
     const uint32_t* const caps = wf_plan_caps[plan];
     eng->memory_map = &wf_memory_map;
     _Static_assert(sizeof(WfElfScratch) <= sizeof(eng->mops) && _Alignof(WfElfScratch) <= 64u, "it fits into their place");
     eng->elf_scratch = eng->mops;
     eng->is_unity = is_unity;
     eng->use_dense_huge = !alone;
-    eng->grow_in_front = !is_batch;
+    eng->grow_in_front = true;
+    eng->batch_large = plan == WF_PLAN_BATCH_LARGE;
     eng->static_front = front;
     // Without a front, what stands in its first huge page has one of its own.
     const uint64_t hot_slab_bytes = alone || first ? 0u : (wf_region_bytes(plan, WF_REGION_FIRST) + 4096u + BUSTER_WF_HUGE_PAGE - 1u) & ~(BUSTER_WF_HUGE_PAGE - 1u);
     // What the raw tokens of a tile take that is read in one piece: a batch's files are small, and those of a unit alone have eng->raw_payload.
-    const uint32_t raw_tokens = is_batch ? 32768u : BUSTER_WF_PP_SUBTILE_CAP + 1024u;
+    const uint32_t raw_tokens = is_batch ? (eng->batch_large ? 32768u : 16384u) : BUSTER_WF_PP_SUBTILE_CAP + 1024u;
     const uint64_t raw_bytes = (raw_tokens + BUSTER_WF_TILE_SLACK) * sizeof(uint32_t);
     // The tables in front of the headers' text, in whole huge pages. In a batch the last one has the start of each object at its end.
-    const uint64_t object_bytes = is_batch ? UINT64_C(128) << 10 : 0u;
+    const uint64_t object_bytes = !is_batch ? 0u : (eng->batch_large ? UINT64_C(160) << 10 : UINT64_C(96) << 10);
     uint64_t shared_bytes = BUSTER_WF_HUGE_PAGE;
     if (!alone)
     {
@@ -2701,7 +2709,13 @@ static void wf_prepare_unit_cold(WfEngine* eng)
                 {
                     eng->vfs_count = 0u;
                     memset(eng->vfs_cr_done, 0, sizeof(eng->vfs_cr_done));
-                    eng->vfs_used = eng->grow_in_front ? eng->vfs_used : eng->vfs_floor; // tables may stand between the headers
+                    // A batch starts again behind its tables, of which some may stand between the headers. What is there is text, not
+                    // zeros. A file alone comes here for a second look (wf_diag_compile), and what the first one made stays.
+                    if (eng->batch_mode)
+                    {
+                        eng->vfs_dirty = eng->vfs_used > eng->vfs_dirty ? eng->vfs_used : eng->vfs_dirty;
+                        eng->vfs_used = eng->vfs_floor;
+                    }
                     memset(eng->vfs_ht, 0, ((size_t)eng->vfs_ht_mask + 1u) * sizeof(uint16_t));
                     memset(eng->vfs_ino_ht, 0, ((size_t)eng->vfs_ht_mask + 1u) * sizeof(uint16_t));
                 }
