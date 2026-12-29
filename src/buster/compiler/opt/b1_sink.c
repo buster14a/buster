@@ -1481,7 +1481,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             before -= 1u;
         }
         const bool address = before > 0u && kinds[before - 1u] == WF_TOK_AMP;
-        const uint32_t str_wty = BUSTER_UNLIKELY(address) ? wf_make_array_type_cold(eng, elem_wty, slen / width) : wf_ty_ptr(elem_wty, 0u) | BUSTER_WF_TY_ARRAY;
+        const uint32_t str_wty = BUSTER_UNLIKELY(address) ? wf_make_array_type_cold(eng, elem_wty, slen / width, wf_walk_type()) : wf_ty_ptr(elem_wty, 0u) | BUSTER_WF_TY_ARRAY;
         out = wf_b1_v_make_addr(WF_B1_V_SYM, sym, 0, str_wty, 0u, 0u);
     }
     else if (k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF)
@@ -1602,6 +1602,11 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             if (p < limit && kinds[p] == WF_TOK_RPAREN)
             {
                 p += 1u;
+            }
+            const bool atomic = wf_ty_is_atomic(vw) || (fc->opt != NULL && vo != 0u && (fc->opt->types[vo].quals & BUSTER_WF_OPT_Q_ATOMIC) != 0u);
+            if (BUSTER_UNLIKELY(wf_ty_is_fn_type(vw) || atomic))
+            {
+                wf_b1_error(eng, BUSTER_WF_VA_ARG_NO_VALUE);
             }
             wf_check_va_list_cold(eng, apv.wf_ty);
             wf_check_object_type(eng, vw, BUSTER_WF_INCOMPLETE_ARGUMENT);
@@ -1875,7 +1880,11 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
                 {
                     const uint32_t ety = wf_ty_deref_ext(eng, tw);
                     const uint32_t cnt = wf_b1d_unsized_count(fc, kinds, ety, q, limit);
-                    tw = wf_make_array_type_cold(eng, ety, cnt == 0u ? 1u : cnt);
+                    tw = wf_make_array_type_cold(eng, ety, cnt == 0u ? 1u : cnt, wf_walk_type());
+                }
+                if (BUSTER_UNLIKELY(wf_ty_is_fn_type(tw)))
+                {
+                    wf_b1_error(eng, BUSTER_WF_FN_LITERAL);
                 }
                 wf_check_object_type(eng, tw, BUSTER_WF_INCOMPLETE_OBJECT);
                 const uint32_t sz = wf_type_byte_size(eng, tw);
@@ -1912,6 +1921,10 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
             else
             {
                 // C cast `(T)expr`
+                if (BUSTER_UNLIKELY((tw & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_fn_type(tw)))
+                {
+                    wf_b1_error(eng, BUSTER_WF_CAST_NO_VALUE);
+                }
                 uint32_t d_osp = *d_osp_io;
                 uint32_t otop = *otop_io;
                 const uint32_t cslot = sink->cast_top + ((d_osp >> 20) & 15u);
@@ -3815,7 +3828,7 @@ static uint32_t wf_sink_close_loop_or_switch_cold(WfB1SinkCtx* sink, uint32_t p,
         wf_b1_switch_bb(fc, sc.bb_step);
         p = wf_sink_token(sink, p, WF_TOK_KW_WHILE);
         p = wf_sink_token(sink, p, WF_TOK_LPAREN);
-        const uint32_t close = wf_find_rparen_depth(eng->tile->rparen_mask, eng->tile->paren_depth, p, body_end, eng->tile->paren_depth[p - 1u]);
+        const uint32_t close = wf_find_rparen_depth(eng->tile->kind, eng->tile->paren_depth, p, body_end, eng->tile->paren_depth[p - 1u]);
         wf_expect(eng, close + 1u < body_end && kinds[close + 1u] == WF_TOK_SEMI, close + 1u);
         wf_expect(eng, p < close, p);
         const WfB1Val cv = wf_sink_eval_expr_val(sink, p, 0x80040u, &p);
@@ -6585,7 +6598,7 @@ static uint32_t wf_sink_local_decl_unsized_cold(WfB1SinkCtx* sink, uint32_t v_wt
     {
         cnt = 1u;
     }
-    return wf_make_array_type_cold(eng, ety, cnt);
+    return wf_make_array_type_cold(eng, ety, cnt, wf_walk_type());
 }
 
 BUSTER_WF_OPT_B1_PROMO_OZ
@@ -7002,6 +7015,15 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
         if (BUSTER_UNLIKELY(ds->is_typedef || ds->is_extern || ds->is_static || d.is_fn_proto || d.is_vla ||
                             wf_ty_is_fn_type(v_wty)))
         {
+            const bool function = d.is_fn_proto || wf_ty_is_fn_type(v_wty);
+            if (BUSTER_UNLIKELY(for_init && !d.is_vla))
+            {
+                wf_b1_error(eng, BUSTER_WF_FOR_NO_OBJECT);
+            }
+            else if (BUSTER_UNLIKELY(function && ds->is_static))
+            {
+                wf_b1_error(eng, BUSTER_WF_BLOCK_STATIC_FN);
+            }
             p = wf_sink_local_decl_special_cold(sink, ds, &d, p, body_end, has_init, req_align, for_init);
         }
         else
@@ -7439,10 +7461,9 @@ static void wf_b1_sink_resolve_lazy_params_cold(WfEngine* eng, const WfOptFnDesc
     WfTile* const tile = eng->tile;
     const uint32_t plen = fn->nparams;
     const uint32_t bpos = 2u + plen;
-    const bool use_buf1 = eng->opt != NULL && eng->opt->pending_decl_active != 0u &&
-                          saved_k == eng->main_tile->kind_buf0 && tile->buf1_kind != NULL && tile->buf1_data != NULL;
-    uint8_t* const scratch_k = use_buf1 ? tile->buf1_kind : saved_k;
-    uint32_t* const scratch_d = use_buf1 ? tile->buf1_data : saved_d;
+    const bool apart = wf_opt_puts_apart(eng, saved_k);
+    uint8_t* const scratch_k = apart ? eng->opt->fn_kinds : saved_k;
+    uint32_t* const scratch_d = apart ? tile->buf1_data : saved_d;
     tile->kind = scratch_k;
     tile->data = scratch_d;
     scratch_k[0] = WF_TOK_LPAREN;
@@ -7467,8 +7488,7 @@ static void wf_b1_sink_resolve_lazy_params_cold(WfEngine* eng, const WfOptFnDesc
     *out_potys = NULL;
     *out_nparams = pr.nparams;
     *out_variadic = pr.is_variadic;
-    *out_vm = eng->vm_params;
-    eng->vm_params = false;
+    *out_vm = pr.computes;
 }
 
 static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx);
@@ -7715,12 +7735,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
     const WfB1SinkPrescan ps = wf_b1_sink_prescan(eng, fn->tok_count);
-    eng->fn_at_bloom = 0u;
-    eng->fn_nat = 0u;
-    if (tile->has_amp && fn->tok_count > 2u)
-    {
-        wf_scan_addr_taken_cold(eng, 0u, fn->tok_count - 1u);
-    }
+    wf_scan_addr_taken(eng, 0u, fn->tok_count - 1u);
 
     mc->statics.owner = 0u;
     mc->last_refusal = NULL;
@@ -7762,7 +7777,6 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         {
             wf_b1_refuse(&fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a variably modified parameter");
         }
-        eng->vm_types = false;
         if (BUSTER_LIKELY(!old_style && ssa->cur_bb_contig && np < ssa->draft_cap))
         {
             uint32_t dc = ssa->draft_count;
@@ -7978,10 +7992,6 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
                 {
                     wf_fail_undeclared_cold(eng, fc.lbl_ident[li], "use of undeclared label");
                 }
-            }
-            if (BUSTER_UNLIKELY(eng->vm_types && wf_b1_ok(&fc)))
-            {
-                wf_b1_refuse(&fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a variably modified type");
             }
         }
         eng->cur_fn_name_id = saved_fn_name_id;

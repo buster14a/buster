@@ -64,7 +64,7 @@ static void wf_attr_memo_learn_cold(WfEngine* eng, uint32_t q, uint32_t count, W
     e->effect = WF_AMEMO_REFUSE;
     if (kinds[q + 1u] == WF_TOK_LPAREN && kinds[q + 2u] == WF_TOK_LPAREN)
     {
-        const uint32_t end = wf_find_rparen_depth(tile->rparen_mask, pdepths, q + 2u, count, pdepths[q + 1u]);
+        const uint32_t end = wf_find_rparen_depth(tile->kind, pdepths, q + 2u, count, pdepths[q + 1u]);
         const uint32_t len = end + 1u - q;
         if (end < count && kinds[end] == WF_TOK_RPAREN && len <= 32u)
         {
@@ -373,7 +373,9 @@ static const WfPhraseMemo* wf_fs_learn_phrase(uint64_t key, WfBind first_bind, u
             const bool is_typedef = ((f.words >> WF_FS_WORD_TYPEDEF) & 1u) != 0u;
             const uint32_t storage = (f.words >> WF_FS_WORD_STORAGE) & 7u;
             *e = wf_fs_refused;
-            if (f.ok && is_call && !is_typedef)
+            // No function returns an array or a function: wf_lower_tile refuses `A f(` with an array typedef.
+            const bool returns = (f.type.word & BUSTER_WF_TY_ARRAY) == 0u && !wf_ty_is_fn_type(f.type.word);
+            if (f.ok && is_call && !is_typedef && returns)
             {
                 // `(void)` binds the finished prototype unless the return type needs a signature. Any other parameters
                 // wait for wf_materialize_fn_proto_cold.
@@ -599,10 +601,10 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_room(const WfEngine*
 // string or a brace among them, which wf_materialize_fn_proto_cold cannot read.
 static inline __attribute__((always_inline)) uint32_t wf_fs_param_tokens(const WfTile* tile, const uint8_t* kinds, uint32_t ps)
 {
-    uint64_t closes;
-    memcpy(&closes, (const uint8_t*)tile->rparen_p0_mask + (ps >> 3), sizeof(closes));
-    const uint32_t np = (uint32_t)_tzcnt_u64(closes >> (ps & 7u));
     const __m256i params = _mm256_loadu_si256((const __m256i*)(const void*)(kinds + ps));
+    const __m256i depths = _mm256_loadu_si256((const __m256i*)(const void*)(tile->paren_depth + ps));
+    const __mmask32 close = _mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8(WF_TOK_RPAREN));
+    const uint32_t np = (uint32_t)_tzcnt_u32((uint32_t)_mm256_mask_cmpeq_epi8_mask(close, depths, _mm256_setzero_si256()));
     const uint32_t odd = (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_LBRACE)) |
                          (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_STR));
     return _bzhi_u32(odd, np) == 0u ? np : 64u;
@@ -629,6 +631,7 @@ static uint32_t wf_fs_extern_object(WfEngine* eng, const WfPhraseMemo* f, uint32
             const uint32_t dim = n > 0 ? wf_array_dim(eng, n) : 0u;
             type = wf_type_array_of(eng, type, sized ? wf_count_of_dim(dim) : 0u);
         }
+        wf_check_declarator(eng, q - 1u, end, count, wf_type_make(f->ty, f->code), WF_DECL_MODE_FILE, id, type);
         if ((type.word & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) != 0u)
         {
             // The size is of no use here, but a struct whose body still waits to be read is read for it.
@@ -926,7 +929,7 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
                     if (BUSTER_LIKELY(id != 0u && eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u && np < 32u &&
                                       kinds[tail] == WF_TOK_LBRACE && room != 0u && eng->inl_def_count < eng->inl_def_cap))
                     {
-                        const uint32_t end = wf_next_bit_inbounds(tile->rbrace_b0_mask, tail + 1u, count);
+                        const uint32_t end = wf_next_close_top(tile, tail + 1u, count);
                         const uint32_t body = end + 1u - tail;
                         const bool is_void = np == 1u && kinds[ps] == WF_TOK_KW_VOID;
                         if (BUSTER_LIKELY(end < count && kinds[end] == WF_TOK_RBRACE && body < 4096u &&

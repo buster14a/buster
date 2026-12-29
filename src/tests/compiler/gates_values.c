@@ -156,6 +156,9 @@ struct WfVlUnit
 // fn_declarators.c declares objects, members, locals, parameters and functions with a function inside another declarator,
 // `short (*(*p)(int))[5]` (#6041, #5960), and through `__typeof__` of a function (#6042), calls through each and asks for its
 // type; at every tile target too.
+// one_reader.c (#6202) has what one reader of declarators gets right in every place: functions declared through a typedef anywhere in
+// a list (#5784), sizes in type names that are computed once (#6223), `__typeof__` of an expression whose type has a variable size
+// (#6227) and 63 parentheses around a name; at every tile target too.
 // fnptr_result.c calls functions that return a pointer to a function returning void, however they are reached (#5829); at
 // every tile target too.
 // high_fn_arg.c passes a function above 4 GiB to every kind of parameter that is a pointer to a function (#5524); the
@@ -479,7 +482,7 @@ struct WfVlUnit
 // inline_linkage_a/b/c/d.c and inline_linkage.h are ordinary C99 multi-TU fixtures (#5605): a pure `inline` definition
 // has no external definition and calls the external one, while `extern inline` and plain file-scope declarations make
 // the definition external. They check bindings against clang, both ordinary and `--wf-opt -O2` cold/batch objects,
-// batch order and preamble-pool isolation, every tile target, cross-linkings, and that linking without an external
+// batch order and headers on demand and in full, every tile target, cross-linkings, and that linking without an external
 // definition fails like clang.
 // always_linkage_a/b.c and always_linkage.h are the same with always_inline (#6080): every direct call has the body of its
 // own unit, an address is the external definition's, a declaration behind the calls makes one, and a function that nobody
@@ -536,6 +539,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "builtins", false },
     { "builtin_convert", true },
     { "overflow", true },
+    { "one_reader", true },
     { "own_align", true },
     { "builtin_types", true },
     { "library_builtins", true },
@@ -672,6 +676,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "redeclare", true },
     { "list_names", true },
     { "read_again", true },
+    { "hidden_scopes", true },
     { "request_align", false },
     { "returns_twice", true },
     { "return_bounds", false },
@@ -866,6 +871,27 @@ static size_t wf_vl_stem(const char* name)
     const bool crlf = n > 5u && strcmp(name + n - 5u, "_crlf") == 0;
     const bool blank = n > 6u && strcmp(name + n - 6u, "_blank") == 0;
     return n - (crlf ? 5u : (blank ? 6u : 0u));
+}
+
+// For the batch suite: all value units that are files, in one process, where each is a neighbour of the others: in this order, backwards
+// and shuffled, with the headers on demand and in full (buster-wf --check-batch).
+static void wf_vl_one_batch(WfFx* fx)
+{
+    static char sources[BUSTER_WF_FX_COUNT(wf_vl_units)][BUSTER_WF_FX_PATH];
+    const char* argv[BUSTER_WF_FX_COUNT(wf_vl_units) + 5u] = { fx->extra, "--check-batch", "-w", "-c" };
+    uint32_t count = 0u;
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_units); i += 1u)
+    {
+        const char* const name = wf_vl_units[i].name;
+        if (wf_vl_stem(name) == strlen(name))
+        {
+            snprintf(sources[count], sizeof(sources[count]), "%s/src/samples/compiler/values/%s.c", fx->repo, name);
+            argv[4u + count] = sources[count];
+            count += 1u;
+        }
+    }
+    const bool ran = wf_fx_need(fx, wf_run_proc((char* const*)argv, NULL, NULL, fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT), "the value units as one batch");
+    printf("batch of all value units: %u failures over %u units\n", ran ? 0u : 1u, count);
 }
 
 // Where the unit's source is: with CR LF line ends, or blanks behind its splices' backslashes, it was written to the shared directory.
@@ -1161,6 +1187,13 @@ static const WfVlRow wf_vl_no_parameters[] = {
     { "int f() { return 0; } int g(void) { return f(1) + f(); }", NULL, true },
 };
 
+// A function with 1,792 tags uses a struct whose list has 112 more and needs another such struct, and so on. The names of each are hidden while
+// the next one is read (wf_hide_scopes): the last chain that has room, and one more.
+static const WfVlRow wf_vl_hidden_scopes[] = {
+    { "Z(1, 0) Z(2, 1) Z(3, 2) Z(4, 3) Z(5, 4) Z(6, 5) Z(7, 6) Z(8, 7) Z(9, 8) Z(10, 9) Z(11, 10) Z(12, 11) Z(13, 12) Z(14, 13) Z(15, 14) Z(16, 15) Z(17, 16) Z(18, 17) Z(19, 18) Z(20, 19)\nint f(void) { TAGS return sizeof(struct Z20); }", NULL, true },
+    { "Z(1, 0) Z(2, 1) Z(3, 2) Z(4, 3) Z(5, 4) Z(6, 5) Z(7, 6) Z(8, 7) Z(9, 8) Z(10, 9) Z(11, 10) Z(12, 11) Z(13, 12) Z(14, 13) Z(15, 14) Z(16, 15) Z(17, 16) Z(18, 17) Z(19, 18) Z(20, 19) Z(21, 20)\nint f(void) { TAGS return sizeof(struct Z21); }", NULL, false },
+};
+
 // The most subscripts that vary in one __builtin_offsetof, whose value offsetof_index.c checks, and one more.
 static const WfVlRow wf_vl_offsetof_indexes[] = {
     { "unsigned long f(int n) { return __builtin_offsetof(T, s[n][n][n][n][n][n][n].m[n][1]); }", NULL, true },
@@ -1238,7 +1271,6 @@ static const WfVlRow wf_vl_variable_array[] = {
 // GNU C's and C23's uses of them that the engine leaves out. C17 has none of these.
 static const WfVlRow wf_vl_variable_limit[] = {
     { "void f(int n) { static void* t[] = { &&x }; { int a[n]; a[0] = 1; goto *t[0]; } x:; }", "computed goto that may leave", false },
-    { "void f(int n) { int a[n][n]; __typeof__(a[n++]) b; b[0] = 1; }", "typeof of a variably modified expression", false },
     { "void f(int n) { int a[n] = {}; }", "cannot be initialized", false },
     { "void g(char**); void f(int n) { __attribute__((cleanup(g))) char* p = 0; char a[n]; a[0] = 0; }", NULL, true },
 };
@@ -3088,13 +3120,13 @@ static const WfVlRow wf_vl_prototype[] = {
     { "int f(int k = 3) { return k; }", "malformed parameter declaration", false },
     { "int f(int 3) { return 1; }", "unexpected '3' after 'int'", false },
     { "int f(int k; int j) { return k; }", "malformed parameter declaration", false },
-    { "int f(int (g[3])(int), int k) { return k; }", "malformed parameter declaration", false },
+    { "int f(int (g[3])(int), int k) { return k; }", "an array of functions", false },
     { "int f(int g(int)(int), int k) { return k; }", "malformed parameter declaration", false },
-    { "int f(int g(int)[3], int k) { return k; }", "malformed parameter declaration", false },
-    { "int f(int (g(int))[3], int k) { return k; }", "malformed parameter declaration", false },
-    { "int f(F g[3], int k) { return k; }", "malformed parameter declaration", false },
-    { "int f(F g(int), int k) { return k; }", "malformed parameter declaration", false },
-    { "int f(A g(int), int k) { return k; }", "malformed parameter declaration", false },
+    { "int f(int g(int)[3], int k) { return k; }", "a function that returns an array or a function", false },
+    { "int f(int (g(int))[3], int k) { return k; }", "a function that returns an array or a function", false },
+    { "int f(F g[3], int k) { return k; }", "an array of functions", false },
+    { "int f(F g(int), int k) { return k; }", "a function that returns an array or a function", false },
+    { "int f(A g(int), int k) { return k; }", "a function that returns an array or a function", false },
     { "int f(int g(int (*)(int 3)), int k) { return k; }", "unexpected '3' after 'int'", false },
     { "int f(int g[3, int k) { return k; }", "array parameter has no closing ']'", false },
     { "int f(unknown *p, int k) { return k; }", "parameter has no known type", false },
@@ -3165,8 +3197,7 @@ static const WfVlRow wf_vl_align_invalid[] = {
     { "int g __attribute__((aligned(24))) = 1;", "requested alignment is not a power of 2", false },
 };
 
-// A declarator has sixteen array dimensions in a row, and one that wf_parse_decl_item_cold reads whole up to eight levels of them (#6041).
-// A ninth was dropped, and the type's size with it, by each reader that a declaration has a shorter way through (#6078).
+// A declarator has sixteen array dimensions in a row (#6078), and up to 63 parentheses inside one another (#6202).
 static const WfVlRow wf_vl_declarator[] = {
     { "int (*(*p)(void))[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; _Static_assert(sizeof *p() == 24, \"\");", NULL, true },
     { "int (*(*p)(void))[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3];", "more than sixteen array dimensions", false },
@@ -3211,8 +3242,10 @@ static const WfVlRow wf_vl_declarator[] = {
     { "int f(int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]) { return sizeof *a; }", "more than sixteen array dimensions", false },
     { "int f(int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]); int g(void) { return f(0); }", NULL, true },
     { "int f(int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]); int g(void) { return f(0); }", "more than sixteen array dimensions", false },
-    { "int (*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void);", NULL, true },
-    { "int (*(*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void))(void);", "unexpected '('", false },
+    { "int (*(*(*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void))(void))(void);", NULL, true },
+    // 63 parentheses inside one another (C17 5.2.4.1), and one more.
+    { "#define P7(x) (((((((x)))))))\n#define P63(x) P7(P7(P7(P7(P7(P7(P7(P7(P7(x)))))))))\nint P63(x); int f(int P63(y)) { int P63(z) = y; return z + (int)sizeof(int (*P7(P7([2])))[3]); }", NULL, true },
+    { "#define P7(x) (((((((x)))))))\n#define P63(x) P7(P7(P7(P7(P7(P7(P7(P7(P7(x)))))))))\nint (P63(x));", "more than 63 parentheses", false },
     // Up to sixteen stars in a row have qualifiers (#6077).
     { "struct S { int (*************** const x)[2]; } s; _Static_assert(_Generic(&s.x, int (*************** const *)[2]: 1, default: 0), \"\");", NULL, true },
     { "struct S { int (**************** const x)[2]; } s; _Static_assert(_Generic(&s.x, int (****************)[2]: 0, int (*****************)[2]: 0, default: 1), \"\");", NULL, true },
@@ -3488,6 +3521,9 @@ static const WfVlGroup wf_vl_groups[] = {
     { "not constant", BUSTER_WF_VL_ROWS(wf_vl_not_constant), .prefix = "int n = 3;\n", .defines = "n:D" },
     { "const object", BUSTER_WF_VL_ROWS(wf_vl_const_object), .clang = WF_VL_CLANG_ACCEPTS, .prefix = "const int k = 3;\n", .defines = "k:D" },
     { "no parameters", BUSTER_WF_VL_ROWS(wf_vl_no_parameters), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "'f' is declared again with another type" },
+    { "hidden scopes", BUSTER_WF_VL_ROWS(wf_vl_hidden_scopes), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "too many names are hidden by declarations that need each other", .prefix = "#define P4(x) struct a##x##0 *, struct a##x##1 *, struct a##x##2 *, struct a##x##3 *\n#define P16(x) P4(x##0), P4(x##1), P4(x##2), P4(x##3)\n"
+                 "#define Z(n, m) struct Z##n { int (*f)(P16(a), P16(b), P16(c), P16(d), P16(e), P16(g), P16(h), char (*)[sizeof(struct Z##m)]); int k[n]; };\n#define T4(x) struct t##x##0 { char c; }; struct t##x##1 { char c; }; struct t##x##2 { char c; }; struct t##x##3 { char c; };\n"
+                 "#define T16(x) T4(x##0) T4(x##1) T4(x##2) T4(x##3)\n#define T64(x) T16(x##0) T16(x##1) T16(x##2) T16(x##3)\n#define T256(x) T64(x##0) T64(x##1) T64(x##2) T64(x##3)\n#define TAGS T256(a) T256(b) T256(c) T256(d) T256(e) T256(f) T256(g)\nstruct Z0 { int k; };\n" },
     { "offsetof indexes", BUSTER_WF_VL_ROWS(wf_vl_offsetof_indexes), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "more than eight subscripts", .prefix = "typedef struct { struct { char c; int m[3][3]; } s[2][2][2][2][2][2][2]; } T;\n", .defines = "f:T" },
     // An integer constant with more waiting operands or operators than the evaluator keeps (#6079): the last that fits, and one more.
     { "deep constant", BUSTER_WF_VL_ROWS(wf_vl_deep_constant), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "constant expression nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\n#define NOT_4(x) !!!!x\n#define NOT_16(x) NOT_4(NOT_4(NOT_4(NOT_4(x))))\n#define NOT_64(x) NOT_16(NOT_16(NOT_16(NOT_16(x))))\n"
@@ -4992,11 +5028,11 @@ static void wf_vl_version(WfFx* fx)
             char what[128];
             snprintf(what, sizeof(what), "__VERSION__ [%s %s]", drivers[d], modes[m].option);
             wf_dr_fresh(fx, "vbatch");
-            bool ok = wf_dr_need(fx, what, fx->cc, "vbatch", "%s %s -c -w --preamble-stats ../v0.c ../v1.c ../v2.c ../v3.c ../v4.c ../v5.c", drivers[d], modes[m].option);
+            bool ok = wf_dr_need(fx, what, fx->cc, "vbatch", "%s %s -c -w --demand-stats ../v0.c ../v1.c ../v2.c ../v3.c ../v4.c ../v5.c", drivers[d], modes[m].option);
             if (ok && d == 0u)
             {
-                // --wf-opt has no pool.
-                wf_dr_need_restored(fx, fx->cc, what);
+                // --wf-opt reads its headers in full.
+                wf_dr_need_waited(fx, fx->cc, what);
             }
             n = 0u;
             for (uint32_t u = 0u; u < 6u && ok; u += 1u)
@@ -5042,7 +5078,7 @@ static void wf_vl_open_array(WfFx* fx)
 static void wf_vl_pp_boundaries(WfFx* fx)
 {
     static const char* const names[] = { "pp_runs", "pp_spill" };
-    if (wf_vl_batch(fx, "macro names at header ends", "batch", "--no-preamble-pool", BUSTER_WF_VL_SOURCE(fx, "."), names, 2u, false))
+    if (wf_vl_batch(fx, "macro names at header ends", "batch", "--no-demand", BUSTER_WF_VL_SOURCE(fx, "."), names, 2u, false))
     {
         for (uint32_t i = 0u; i < 2u; i += 1u)
         {
@@ -5061,14 +5097,14 @@ static void wf_vl_static_linkage(WfFx* fx)
     wf_vl_need_symbols(fx, "static_linkage.c", BUSTER_WF_VL_SHARED("static_linkage-wf.o"), locals);
     wf_vl_need_symbols(fx, "static_linkage.c", BUSTER_WF_VL_SHARED("static_linkage-wf.o"),
                        "sl_obj_ext:d sl_gnu_inl:T sl_plain_global:T sl_check_int:T sl_check_fp:T sl_sinl_dead:- sl_plain_to_inl_dead:-");
-    // Multi-TU link, warm-engine isolation, header-replay and preamble-pool isolation (#5394).
+    // Multi-TU link, and units of a batch that leave each other alone, with headers on demand and in full (#5394).
     static const char* const names[4] = { "sl_iso_1", "sl_iso_2", "sl_iso_3", "sl_iso_4" };
     char where[BUSTER_WF_FX_PATH], include[BUSTER_WF_FX_PATH + 2];
     snprintf(where, sizeof(where), "%s", BUSTER_WF_VL_SOURCE(fx, "extra"));
     snprintf(include, sizeof(include), "-I%s", BUSTER_WF_VL_SOURCE(fx, "."));
     wf_dr_mkdir(fx, "cold");
     wf_dr_mkdir(fx, "clang");
-    bool ok = wf_vl_batch(fx, "sl_iso, a batch", "pool", "", where, names, 4u, false) && wf_vl_batch(fx, "sl_iso, a batch without the pool", "nopool", "--no-preamble-pool", where, names, 4u, false);
+    bool ok = wf_vl_batch(fx, "sl_iso, a batch", "demand", "", where, names, 4u, false) && wf_vl_batch(fx, "sl_iso, a batch with headers in full", "full", "--no-demand", where, names, 4u, false);
     for (uint32_t i = 0u; i < 4u; i += 1u)
     {
         ok = wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", "-w", include, BUSTER_WF_VL_SOURCE(fx, "extra/%s.c", names[i]), "-o", wf_dr_at(fx, "cold/%s.o", names[i])), names[i]) && ok;
@@ -5076,17 +5112,17 @@ static void wf_vl_static_linkage(WfFx* fx)
     }
     if (ok)
     {
-        wf_vl_same_as_cold(fx, "pool", "cold", names, 4u);
-        wf_vl_same_as_cold(fx, "nopool", "cold", names, 4u);
+        wf_vl_same_as_cold(fx, "demand", "cold", names, 4u);
+        wf_vl_same_as_cold(fx, "full", "cold", names, 4u);
         for (uint32_t i = 0u; i < 3u; i += 1u)
         {
-            wf_vl_need_symbols(fx, names[i], wf_dr_at(fx, "pool/%s.o", names[i]), "slh_plain:t slh_extern:t slh_inl_live:t slh_kept:t slh_inl_dead:-");
+            wf_vl_need_symbols(fx, names[i], wf_dr_at(fx, "demand/%s.o", names[i]), "slh_plain:t slh_extern:t slh_inl_live:t slh_kept:t slh_inl_dead:-");
         }
-        wf_vl_need_symbols(fx, names[0], wf_dr_at(fx, "pool/sl_iso_1.o"), "sl_warm_iso:t");
-        wf_vl_need_symbols(fx, names[3], wf_dr_at(fx, "pool/sl_iso_4.o"), "sl_warm_iso:T slh_plain:T");
+        wf_vl_need_symbols(fx, names[0], wf_dr_at(fx, "demand/sl_iso_1.o"), "sl_warm_iso:t");
+        wf_vl_need_symbols(fx, names[3], wf_dr_at(fx, "demand/sl_iso_4.o"), "sl_warm_iso:T slh_plain:T");
         if (wf_dr_need(fx, "sl_iso_main.c", fx->clang, "", "-w -c '%s/sl_iso_main.c' -o main.o", where) &&
             wf_dr_need(fx, "linking clang's sl_iso", fx->clang, "", "main.o clang/sl_iso_1.o clang/sl_iso_2.o clang/sl_iso_3.o clang/sl_iso_4.o -o want") &&
-            wf_dr_need(fx, "linking sl_iso", fx->clang, "", "main.o pool/sl_iso_1.o pool/sl_iso_2.o pool/sl_iso_3.o pool/sl_iso_4.o -o got"))
+            wf_dr_need(fx, "linking sl_iso", fx->clang, "", "main.o demand/sl_iso_1.o demand/sl_iso_2.o demand/sl_iso_3.o demand/sl_iso_4.o -o got"))
         {
             wf_vl_same_programs(fx, "sl_iso", wf_dr_at(fx, "want"), wf_dr_at(fx, "got"), NULL, NULL);
         }
@@ -5104,7 +5140,7 @@ static void wf_vl_long_name(FILE* fp, const char* prefix, uint32_t length, char 
 
 // Names of 65,535 characters, the most that an identifier may have (#5971): two each of objects, static objects and macros that
 // differ in the last one only, written in the source and in a header that every unit includes twice, with a guard as long. A
-// unit alone, in a batch, in one without the preamble pool and in reverse gives one object. clang compiles the harness, so
+// unit alone, in a batch, in one with headers in full and in reverse gives one object. clang compiles the harness, so
 // the program links and prints the right values only if the symbols' names are whole.
 static void wf_vl_long_names(WfFx* fx)
 {
@@ -5182,9 +5218,9 @@ static void wf_vl_long_names(WfFx* fx)
             fclose(fp);
         }
     }
-    ok = ok && wf_vl_batch(fx, "long names, a batch", "pool", "", where, names, 3u, false) &&
+    ok = ok && wf_vl_batch(fx, "long names, a batch", "demand", "", where, names, 3u, false) &&
          wf_vl_batch(fx, "long names, a batch in reverse", "rev", "", where, names, 3u, true) &&
-         wf_vl_batch(fx, "long names, a batch without the pool", "nopool", "--no-preamble-pool", where, names, 3u, false);
+         wf_vl_batch(fx, "long names, a batch with headers in full", "full", "--no-demand", where, names, 3u, false);
     for (uint32_t i = 0u; i < 3u && ok; i += 1u)
     {
         ok = wf_dr_need(fx, names[i], fx->cc, "", "-w -c long/%s.c -o cold/%s.o", names[i], names[i]) &&
@@ -5192,12 +5228,12 @@ static void wf_vl_long_names(WfFx* fx)
     }
     if (ok)
     {
-        wf_vl_same_as_cold(fx, "pool", "cold", names, 3u);
+        wf_vl_same_as_cold(fx, "demand", "cold", names, 3u);
         wf_vl_same_as_cold(fx, "rev", "cold", names, 3u);
-        wf_vl_same_as_cold(fx, "nopool", "cold", names, 3u);
+        wf_vl_same_as_cold(fx, "full", "cold", names, 3u);
         if (wf_dr_need(fx, "long_main.c", fx->clang, "", "-w -c long/long_main.c -o main.o") &&
             wf_dr_need(fx, "linking clang's long names", fx->clang, "", "main.o clang/long_a.o clang/long_b.o clang/long_c.o -o want") &&
-            wf_dr_need(fx, "linking long names", fx->clang, "", "main.o pool/long_a.o pool/long_b.o pool/long_c.o -o got"))
+            wf_dr_need(fx, "linking long names", fx->clang, "", "main.o demand/long_a.o demand/long_b.o demand/long_c.o -o got"))
         {
             wf_vl_same_programs(fx, "long names", wf_dr_at(fx, "want"), wf_dr_at(fx, "got"),
                                 "1 2\n111 222 777 888 555 666 111 222 777 888 555 666 612561256125 ", NULL);
@@ -5292,9 +5328,9 @@ static void wf_vl_inline_linkage(WfFx* fx)
         {
             wf_vl_same_as_cold(fx, "rev", "cold", names, 4u);
         }
-        if (wf_vl_batch(fx, "inline_linkage, a batch without the pool", "nopool", "-std=c99 --no-preamble-pool", where, names, 4u, false))
+        if (wf_vl_batch(fx, "inline_linkage, a batch with headers in full", "full", "-std=c99 --no-demand", where, names, 4u, false))
         {
-            wf_vl_same_as_cold(fx, "nopool", "cold", names, 4u);
+            wf_vl_same_as_cold(fx, "full", "cold", names, 4u);
         }
         if (wf_vl_batch(fx, "inline_linkage, a batch with --wf-opt", "optbatch", "--wf-opt -O2 -std=c99", where, names, 4u, false))
         {
@@ -6178,7 +6214,7 @@ static const WfVlFeature wf_vl_features[] = {
     { "__PRAGMA_REDEFINE_EXTNAME", "#pragma redefine_extname other puts\nint other(const char *);\nint main(void) { return other(\"renamed\") < 0; }", NULL, false, "#pragma redefine_extname is not supported" },
     { "__GCC_ASM_FLAG_OUTPUTS__", "int main(int c, char **v) { int z; __asm__(\"testl %1, %1\" : \"=@ccz\"(z) : \"r\"(c)); return printf(\"%d\\n\", z) < 0; }", NULL, false, "'testl %1, %1' unsupported inline assembly" },
     { "__GCC_HAVE_DWARF2_CFI_ASM", "int main(void) { __asm__(\".cfi_remember_state\\n.cfi_restore_state\"); return printf(\"cfi\\n\") < 0; }", NULL, false, ".cfi_restore_state' unsupported inline assembly" },
-    { "__SEG_FS", "int main(void) { return printf(\"%d\\n\", *(void *__seg_fs *)0 != 0) < 0; }", NULL, false, "expected an expression after '('" },
+    { "__SEG_FS", "int main(void) { return printf(\"%d\\n\", *(void *__seg_fs *)0 != 0) < 0; }", NULL, false, "unexpected '__seg_fs' after '*'" },
     { "__SEG_GS", "static int get(int __seg_gs *p) { return *p; }\nint main(int c, char **v) { return printf(\"%d\\n\", c > 9 ? get(0) : 1) < 0; }", NULL, false, "malformed parameter declaration" },
     { "__STDC_EMBED_FOUND__", "static const unsigned char a[] = {\n#embed \"macro.c\" limit(1)\n};\nint main(void) { return printf(\"%d\\n\", a[0]) < 0; }", NULL, false, "invalid preprocessing directive '#embed'" },
 };

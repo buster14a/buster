@@ -36,8 +36,8 @@ skipped groups are not covered. A splice in a digraph joins it like any other pu
 in one bit, so the comment scans (the lexer's, `wf_warp_directive_line`'s, its tail's and the include guard's) look for a
 slash behind either: one AND more for each vector (`wf_star_or_newline`). A slash behind a newline goes to
 `wf_comment_spliced_close_cold`, which moves the splices behind the `*/` in place if a star stands before them. The lexer
-takes comments that open and close in one 64-byte block without that scan; there a backslash in the comment sends it to
-`wf_comment_block_spliced_cold`. `wf_warp_directive_line` also joins an opener that a splice cuts (`/\⏎*`, `/\⏎/`), since a
+takes the tokens of 64 bytes up to the first comment, literal, `#` or splice, and goes on behind that, so each comment goes
+through this scan. `wf_warp_directive_line` also joins an opener that a splice cuts (`/\⏎*`, `/\⏎/`), since a
 directive's comment may go on past its line.
 
 **`#define` names (#5968) and pragmas (#5970).** A splice between `#define` and the name joins nothing, so no rewrite
@@ -159,8 +159,7 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
 - **Skipped groups.** `wf_warp_inactive_if` finds `%:` with `#` in each 64-byte block and reads the name after the
   `:`; `wf_lex_resume_elif_cold` takes a `%:elif`. Strings and comments stay inert.
 - **Headers.** A `%:` directive makes `wf_pp_detect_guard_cold` and `wf_cond_hdr_build_cold` read the header in full,
-  so it is never taken for a guarded or dispatch header. The preamble scan treats a `%:` in a `#define` value as it
-  treats `#`, and the unity check counts `%:include`.
+  so it is never taken for a guarded or dispatch header. The unity check counts `%:include`.
 - **Macros.** `wf_pp_lex_buffer_cold` and `wf_pp_parse_macro_body_cold` lex the six digraphs with their length. 2 (4
   for `%:%:`) keeps their spelling, which `wf_pp_spell_tok_cold` uses for `#`, as it does a tile token's source bytes:
   `STR(<:)` is `"<:"` and `a %:%: b` pastes.
@@ -419,7 +418,7 @@ the call. That one works step by step and is right in all of these cases.
 - **An empty parameter** at the edge of a longer argument of `##` (`BUSTER_WF_PP_PARAM_EDGE`) ends the plan: the paste takes the token beside it.
 - **In a batch** later units take a plan's bytecode as it is, with the marks and the hidden names, whose numbers last as long as the
   plans do. `pp_has_split_parens` stays set for as long, so it needs no place in the plan.
-- **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, the end of `values/macro_nest.c`, the batches of `preamble/paste`, which the
+- **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, the end of `values/macro_nest.c`, the batches of `batch/paste`, which the
   sanitizer gates run too, and the families of macros in `wf_cxx_check --generate` ([guide](cxx.md#checks)), which compares the tokens
   with clang's.
 
@@ -429,6 +428,10 @@ A `#if` or `#elif` that is evaluated has to be an integer constant expression (C
 (`0 && ...`) included. Its macros are expanded first, so what one puts there counts too.
 
 - **`wf_try_eval_if_flat`** reads the text of a plain line, and refuses a line that it can't read to its end. It reports nothing.
+- **A call such as glibc's `__GNUC_PREREQ (4, 3)`** is worked out in the macro's own body (`wf_ifx_scalar_call`), while each argument is
+  a number and each name in the body stands for one, so nothing is expanded. `wf_ifx_order` finds the order of up to eight operators at
+  once: it compares each one's precedence with all later ones, and a bit transpose (GFNI) puts the results in order. On the 9700X a
+  process for one small file with system headers takes 1.4 to 2.0% fewer cycles with it (#4961).
 - **What doesn't count**, behind `0 &&` and `1 ||`, has its form checked and nothing expanded (`wf_if_dead_end`): names, decimal
   numbers, operators and parentheses. A call has the form of an operand if its macro's body has it with each parameter an operand
   (`wf_pp_if_call_has_form`) and no `||` or `?:` outside its parentheses, which would take in the text before the call: `0 && F(1)`

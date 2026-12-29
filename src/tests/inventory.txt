@@ -185,12 +185,12 @@ compiler/thread-local-labels
   needs    x86-64
   today    wf_gates self: thread-local and label capacity
 
-compiler/preamble
-  proves   A unit gives the same object with the preamble pool, in any order and alone
+compiler/batch
+  proves   A unit gives the same object from a batch, in any order, with its headers on demand or in full, as alone
   owner    runner
-  today    wf_gates --fixture preamble
-  today    wf_gates san: the preamble pool under ASan+UBSan
-  today    wf_gates msan: the preamble pool under MSan
+  today    wf_gates --fixture batch
+  today    wf_gates san: batches under ASan+UBSan
+  today    wf_gates msan: batches under MSan
 
 compiler/values
   proves   Expressions, calls, layouts and initializers have clang's values
@@ -1105,6 +1105,7 @@ speed/generated-programs
 - drawn.yml draw-1: Run the wavefront gates
 - drawn.yml draw-1: Run the wavefront gates under MemorySanitizer
 - drawn.yml draw-1: Run the wavefront gates under ThreadSanitizer on the two-thread pipeline
+- 9700x.yml prepare-early
 - 9700x.yml prepare-hosted-tools
 - 9700x.yml test
 - 9700x.yml fuzz
