@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # declfuzz.py BASE NEW COUNT SEED [mut FILE...]: C programs full of declarations, right and wrong ones, one file each: exit codes, messages and objects of
 # two builds. With mut it changes a few tokens of the files instead. A difference is kept in OUT (/dev/shm/declfuzz/diff) and named.
+# BATCH=N compiles N programs in one process.
 # BASE - asks a sanitizer build NEW alone whether it reports anything or ends in another way than 0 and 1
-import random,re,subprocess,sys,os,concurrent.futures as cf,collections
+import random,re,shutil,subprocess,sys,os,concurrent.futures as cf,collections
 D='/dev/shm/declfuzz'; OUT=D+'/diff'; os.makedirs(OUT,exist_ok=True)
 BASIC=['int','unsigned','unsigned int','char','signed char','unsigned char','short','unsigned short','long','unsigned long','long long','unsigned long long','float','double','_Bool','long double','__int128','unsigned __int128','long long int','int long unsigned','short int','const int','int const','volatile int','const char','_Float16','__fp16x','_Complex double','_Atomic int','_Atomic(long)','void']
 WB=[20,8,3,8,2,6,3,4,6,5,2,3,2,3,2,1,1,.5,1,.3,.6,1,.6,.8,3,.4,.05,.1,.3,.2,1]
@@ -227,6 +228,22 @@ def run(b,c,o):
     except OSError: ob=None
     return rc,er,ob
 EX=[x for x in open(os.environ['FLAGS']).read().split('\0') if x] if os.environ.get('FLAGS') else [] # FLAGS: a file of the options, a NUL behind each, as in args/lua33.flags
+def batch(a):
+    # BATCH programs in one process: what a unit leaves behind is there for the next one
+    i,seed,b,n,files=a; r=random.Random(seed*1000003+i); d='%s/b%d'%(D,os.getpid()); R=[]; k=int(os.environ['BATCH'])
+    shutil.rmtree(d,ignore_errors=True); os.makedirs(d+'/s'); N=[]
+    # A batch ends at the first program that is refused: only the last one may be.
+    for j in range(k):
+        for _ in range(20):
+            c='%s/s/u%d.c'%(d,j); src=G(r).program() if not files else mutate(r,open(r.choice(files),encoding='latin-1').read(),1); open(c,'w',encoding='latin-1').write(src)
+            if j==k-1 or run(b,c,d+'/t.o')[0]==0: break
+        N.append('../s/u%d.c'%j)
+    for m,x in enumerate((b,n)):
+        o='%s/o%d'%(d,m); os.makedirs(o); p=subprocess.run([x,'-c']+N+EX,cwd=o,capture_output=True,timeout=60)
+        R.append((p.returncode,p.stderr+p.stdout,{f:open(o+'/'+f,'rb').read() for f in sorted(os.listdir(o))}))
+    if R[0]!=R[1]:
+        z='%s/%d_%d.batch'%(OUT,seed,i); shutil.rmtree(z,ignore_errors=True); shutil.move(d,z); return i,(R[0][0],R[1][0],'message' if R[0][1]!=R[1][1] else 'objects '+' '.join(sorted(f for f in set(R[0][2])|set(R[1][2]) if R[0][2].get(f)!=R[1][2].get(f))[:4]),z)
+    return i,('ok' if R[0][0]==0 else 'some refused, %d objects'%len(R[0][2]) if len(R[0][2]) else 'refused',)
 def one(a):
     i,seed,b,n,files=a; r=random.Random(seed*1000003+i)
     if files:
@@ -242,7 +259,7 @@ if __name__=='__main__':
     b,n,count,seed=sys.argv[1:5]; files=sys.argv[6:] if len(sys.argv)>5 and sys.argv[5]=='mut' else []; C=collections.Counter(); W=collections.Counter()
     b,n=[('/root/wf0c/bin/%s/buster-cc'%x if '/' not in x and x!='-' else x) for x in (b,n)]
     with cf.ProcessPoolExecutor(int(os.environ.get('JOBS','4'))) as ex:
-        for i,v in ex.map(one,[(i,int(seed),b,n,files) for i in range(int(count))],chunksize=64):
+        for i,v in ex.map(batch if os.environ.get('BATCH') else one,[(i,int(seed),b,n,files) for i in range(int(count))],chunksize=64):
             if len(v)>1:
                 C['DIFFERENT']+=1
                 if C['DIFFERENT']<=12: print(i,v)
