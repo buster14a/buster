@@ -3778,6 +3778,7 @@ struct WfEngine
     uint32_t* macro_pdep;
     uint32_t pp_plan_dep_cap;
     uint32_t pp_plan_dep_used;
+    bool pp_plans_noted; // this unit has plans that depend on names (pp_plan_dep_bits)
     struct WfPpTmpl* pp_tmpls;
     uint32_t pp_tmpl_cap;
     uint32_t pp_tmpl_used;
@@ -5197,10 +5198,10 @@ static inline __attribute__((always_inline)) void wf_pp_sync_mac_fast(WfEngine* 
 
 static inline __attribute__((always_inline)) void wf_pp_bump_macro_ver(WfEngine* eng, uint32_t id)
 {
-    if (BUSTER_LIKELY((eng->pp_plan_dep_used != 0u || eng->hdr_pool == NULL) && id < BUSTER_WF_MAX_IDENTS))
+    if (BUSTER_LIKELY((eng->pp_plans_noted || eng->hdr_pool == NULL) && id < BUSTER_WF_MAX_IDENTS))
     {
         eng->ident_mac_ver[id] += 1u;
-        if (BUSTER_UNLIKELY(eng->pp_plan_dep_used != 0u && ((eng->pp_plan_dep_bits[id >> 6] >> (id & 63u)) & 1u) != 0u))
+        if (BUSTER_UNLIKELY(eng->pp_plans_noted && ((eng->pp_plan_dep_bits[id >> 6] >> (id & 63u)) & 1u) != 0u))
         {
             eng->pp_macro_gen += 1u;
         }
@@ -5321,9 +5322,6 @@ struct WfPredefSnap
 #define BUSTER_WF_HR_REC_MAX_TOKS (1u << 20)
 
 // Batch-persistent parsed macro, compiled template, and pre-baked header macro replay pool capacities.
-#define BUSTER_WF_HR_PMAC_HT 4096u
-#define BUSTER_WF_HR_MAX_PMACS 2048u
-#define BUSTER_WF_HR_MAX_PMAC_TOKS 32768u
 
 // Where a segment of a recording ends in each of its tables, or how much of them the recording has.
 typedef struct WfHdrEnds WfHdrEnds;
@@ -5559,24 +5557,16 @@ struct WfHdrRecorder
     int32_t dep_includer;    // the hdr_cache entry of the header that included the recorded one, -1 for the main file
 };
 
-typedef struct WfBatchTok WfBatchTok;
-struct WfBatchTok
-{
-    uint32_t data;
-    uint8_t kind;
-    uint8_t len;
-    uint8_t flags;
-    uint8_t pad;
-};
-
-typedef struct WfBatchParsedMac WfBatchParsedMac;
-struct WfBatchParsedMac
+// A macro of an earlier unit of the batch, as its text was read and its plan made: both are in the pools still (wf_pp_keep_macro).
+#define BUSTER_WF_PP_KEPT UINT32_C(0xfffffffe) // cached_gen of a plan that isn't known to be right in this unit
+typedef struct WfPpKept WfPpKept;
+struct WfPpKept
 {
     uint64_t def_hash;
-    uint32_t epoch;
-    uint32_t ident_id;
-    uint32_t tok_off;
-    uint32_t tok_count;
+    WfMacFast fast;
+    uint32_t pdep; // the names that the plan depends on (macro_pdep)
+    uint32_t defs; // the place in kept_defs of what they were defined as
+    bool split;    // its text has half a pair of parentheses
     WfMacro mac;
 };
 
@@ -5594,8 +5584,8 @@ struct WfHdrReplayPool
     uint32_t rec_depth;
     uint32_t cond_count;
     uint32_t ip_used;
-    uint32_t pmac_count;
-    uint32_t pmac_tok_used;
+    uint32_t kept_count;
+    uint32_t kept_defs_used;
     uint32_t dep_file_used;
     uint64_t arena_used;
     uint64_t arena_cap;
@@ -5609,8 +5599,8 @@ struct WfHdrReplayPool
     uint32_t i64_cap;
     uint32_t f64_cap;
     uint32_t ip_cap;
-    uint32_t pmac_cap;
-    uint32_t pmac_tok_cap;
+    uint32_t kept_cap;
+    uint32_t kept_defs_cap;
     uint32_t dep_file_cap;
     WfCondHeader* conds;
     WfHdrRecorder* rec_stack;
@@ -5626,14 +5616,14 @@ struct WfHdrReplayPool
     WfHdrI64Lit* i64s;
     WfHdrF64Lit* f64s;
     WfHdrIncPoint* ips;
-    WfBatchParsedMac* pmacs;
-    WfBatchTok* pmac_toks;
+    WfPpKept* kept;
+    uint16_t* kept_of;   // by identifier: the number + 1 of its macro in `kept`
+    uint64_t* kept_defs;
     uint32_t* var_dep_file_start;
     uint32_t* var_dep_file_count;
     WfDepExtra* dep_files;
     WfHdrInoSlot ino_ht[BUSTER_WF_HR_INO_HT];
     WfHdrVariant vars[BUSTER_WF_HR_MAX_VARS];
-    uint16_t pmac_ht[BUSTER_WF_HR_PMAC_HT];
 };
 _Static_assert(sizeof(WfHdrReplayPool) <= BUSTER_WF_HUGE_PAGE, "WfHdrReplayPool fixed prefix must fit in 1 THP");
 

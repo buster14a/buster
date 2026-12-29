@@ -830,7 +830,7 @@ static void wf_dm_apply_macs_cold(WfEngine* eng, const WfDmSeg* sg)
             // A macro that still waits is no more than its bits.
             const uint32_t w = words[i].w;
             const uint64_t waits = wait[w] & words[i].m;
-            const uint64_t dep = eng->pp_plan_dep_used != 0u ? eng->pp_plan_dep_bits[w] & waits : 0u;
+            const uint64_t dep = eng->pp_plans_noted ? eng->pp_plan_dep_bits[w] & waits : 0u;
             imb[w] &= ~waits;
             idb[w] &= ~waits;
             wait[w] &= ~waits;
@@ -874,7 +874,7 @@ static void wf_dm_apply_macs_cold(WfEngine* eng, const WfDmSeg* sg)
             }
         }
     }
-    if (BUSTER_UNLIKELY(eng->pp_plan_dep_used != 0u))
+    if (BUSTER_UNLIKELY(eng->pp_plans_noted))
     {
         uint64_t hit = 0u;
         for (uint32_t i = 0u; i < n; i += 1u)

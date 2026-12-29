@@ -11,6 +11,7 @@ miss). "all" is a whole compile over B's, "pp" the `wf_pp_` functions over B's.
 | 2 | calls through an argument stay in the plan | 0.945 / 0.802 | 0.968 / 0.874 | 0.980 / 0.889 | 0.991 / 0.931 | 0.998 / 0.967 | 0.999 / 0.971 | 0.994 / 0.985 |
 | 3 | short definitions, one path for plain calls | 0.943 / 0.787 | 0.958 / 0.801 | 0.966 / 0.800 | 0.985 / 0.888 | 0.990 / 0.906 | 0.993 / 0.909 | 0.992 / 0.966 |
 | 4 | plans are written once, from left to right; no batch copies of them | 0.892 / 0.614 | 0.946 / 0.765 | 0.960 / 0.765 | 0.978 / 0.859 | 0.983 / 0.857 | 0.986 / 0.877 | 0.979 / 0.926 |
+| 5 | arguments by one vector, `NOTMIN(x)` 64 tokens at a time, a batch keeps texts and plans where they are | 0.872 / 0.560 | 0.941 / 0.747 | 0.957 / 0.750 | 0.967 / 0.776 | 0.980 / 0.847 | 0.983 / 0.864 | 0.986 / 0.909 |
 
 ### 1. The reader of macro texts
 
@@ -67,11 +68,26 @@ read, is the plan's list of dependencies now. The copies of macro *texts* still 
 B took the line of the next token, or line 1, for a macro that leads to a `__LINE__` and was seen for the first time (`#define T fail(__LINE__)`, `T` alone on a
 line). `wf_pp_name_place_cold` looks the name up in the source there.
 
+### 5. Arguments, pairs, and what a batch keeps
+
+`wf_pp_collect_args_soa` takes the arguments of a call of up to 64 tokens from one prefix sum and one compress, 16 bounds at a time
+(`wf_pp_collect_args_long` has the rest). It is called for each row of a list of `X(...)` too.
+
+Zydis writes 60,000 calls of `ZYDIS_NOTMIN(x)` for `, x`, with `ZYAN_FALSE` between them. `wf_pp_call_pairs` replaces all of those among 64 tokens at
+once: 2.7 M instructions in raddbg where the old burst of four calls took 11.4 M.
+
+Identifiers keep their numbers through a batch, so the pools of texts, plans, dependencies and bytecode are now left alone between its units, as long as they are
+small. `WfPpKept` has a header's macro as it was read, by its name and its definition's hash, and its plan with the hashes of all definitions
+that it depends on. A unit that defines them alike takes both; nothing is copied or probed for. It replaces the cache of texts (`pmac`), and
+in the Lua batch 971 of 2,096 texts and 847 of 1,859 plans are taken.
+
 ## Rejected
 
 | what | Lua batch | radbin | sqlite3 | shell | why |
 |---|---|---|---|---|---|
 | up to eight macros for one token replaced at once, with gathers and an expand, instead of one by one | 0.943 | 0.964 | 0.988 | 0.994 | 10,000 mispredictions fewer on sqlite3, but 0.95 M instructions more; one by one gave 0.938, 0.957, 0.989 and 0.992 |
+| blocks of 2,048 tokens whose macros are all looked up first, 16 at a time, and merged into the text with expands; then only the longer ones are visited (four variants) | 0.893 | 0.957 | 0.986 | - | 30% fewer mispredictions in the loop, but about 130 more instructions for each 64 tokens; without it 0.892, 0.946 and 0.983. raddbg gained from the pairs only, which are kept (step 5) |
+| one comparison for a fast entry's kind and version, instead of two branches | 0.893 | 0.946 | 0.983 | - | the mispredictions only move to the next branch |
 
 ## Tools
 
