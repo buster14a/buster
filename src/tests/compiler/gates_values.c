@@ -255,8 +255,8 @@ struct WfVlUnit
 // init_range_gnu.c, against gcc, has ranges of addresses, labels and values with side effects (#5760).
 // init_outer.c has arrays of 20 or more elements that outer designators come back to in other orders (#6254).
 // init_places.c has what one walk decides for static and automatic objects and for counts (#6202): 40 structures inside one another,
-// braces around anonymous members (#6890), unions that start with unnamed bits, stand in a row or inside another one, and values that replace
-// others; at every tile target too.
+// braces around anonymous members (#6890), unions that start with unnamed bits, stand in a row or inside another one (#6912), the parts of
+// complex numbers (#6913), and values that replace others; at every tile target too.
 // open_array.c holds arrays of unknown size and flexible array members that name compound literals (#5851): each literal
 // lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
 // open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
