@@ -2501,7 +2501,7 @@ static bool wf_opt1_test_run(void)
     wf_engine_destroy(&t_eng);
     if (ok)
     {
-        printf("=== Wavefront Opt-1 (#5522): ALL 16 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront Opt-1 (#5522): ALL 17 TEST GROUPS PASS ===\n");
     }
     else
     {
