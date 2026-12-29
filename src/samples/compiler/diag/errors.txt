@@ -526,6 +526,11 @@ late_initializer_string|sizeof or _Alignof of an array whose size is not known||
 late_initializer_struct|sizeof or _Alignof of an array whose size is not known||struct S { int x; char c; }; extern struct S a[]; static inline int f(void) { return sizeof(a); } struct S a[] = { { 1, 2 }, { 3 } }; int g(void) { return f(); }
 late_initializer_thread|sizeof or _Alignof of an array whose size is not known||extern _Thread_local int a[]; static inline int f(void) { return sizeof(a); } _Thread_local int a[] = { 1, 2, 3 }; int g(void) { return f(); }
 late_initializer_inlined|sizeof or _Alignof of an array whose size is not known||extern int a[]; static inline __attribute__((always_inline)) int f(void) { return sizeof(a); } int a[] = { 1, 2, 3 }; int g(void) { return f(); }
+late_initializer_empty|sizeof or _Alignof of an array whose size is not known||extern int a[]; static inline int f(void) { return sizeof(a); } int a[] = {}; int g(void) { return f(); }
+late_initializer_empty_inlined|sizeof or _Alignof of an array whose size is not known||extern int a[]; static inline __attribute__((always_inline)) int f(void) { return sizeof(a); } int a[] = {}; int g(void) { return f(); }
+self_sizeof_static_open|sizeof or _Alignof of an array whose size is not known||int f(void) { static int s[] = { (int)sizeof s }; return s[0]; }
+typedef_unsized_auto|an object of incomplete type||typedef int T[]; void f(void) { T s; (void)s; }
+typedef_unsized_static|an object of incomplete type||typedef int T[]; void f(void) { static T s; (void)s; }
 # The same with an initializer longer than a tile, which another reader takes. A tile ends at a directive, and such a file includes itself.
 late_long_initializer|sizeof or _Alignof of an array whose size is not known||#ifdef A\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\n#else\n#define A(x) x, x, x, x, x, x, x, x\nint b;\nextern int* a[];\nstatic inline int f(void) { return sizeof(a); }\nint* a[] = {\n#include __FILE__\n#include __FILE__\n#include __FILE__\n#include __FILE__\n#include __FILE__\n#include __FILE__\n#include __FILE__\n#include __FILE__\n};\nint g(void) { return f(); }\n#endif
 late_long_initializer_sized|sizeof or _Alignof of an array whose size is not known||#ifdef A\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\n#else\n#define A(x) x, x, x, x, x, x, x, x\nint b;\nextern int* a[];\nstatic inline int f(void) { return sizeof(a); }\nint* a[32768] = {\n#include __FILE__\n#include __FILE__\n#include __FILE__\n#include __FILE__\n#include __FILE__\n#include __FILE__\n#include __FILE__\n#include __FILE__\n};\nint g(void) { return f(); }\n#endif
@@ -1476,3 +1481,29 @@ redecl_file_bad_then_static_inline|a function's parameter has no known type||sta
 redecl_file_proto_then_bad_static_inline|a function's parameter has no known type||static int g(int); static inline int g(long, * long) { return 0; }
 redecl_file_bad_then_kr|a function's parameter has no known type||int g(long, * long); int g(a) int a; { return a; }
 redecl_valid_all|ok||typedef int T; struct S { int v; }; int g(); int g(int n, int a[n]); int g(int n, int *a) { return a[0] + n; } int h(T x); int k(int x) { int T = 1; int h(int); extern int g(int n, int a[*]); return T + x; } int m(int x) { extern int q(int); return x; } typedef int U; int q(U x);
+# Shared and malformed assembler labels (#6659).
+asm_label_empty|cannot use an empty string literal in 'asm'||extern int f(void) __asm__(""); int g(void) { return f(); }
+asm_label_nul|cannot use an empty string literal in 'asm'|clang accepts at syntax-only|extern int f(void) __asm__("\0"); int g(void) { return f(); }
+asm_label_embed_nul|asm label cannot contain a NUL character|clang accepts at syntax-only|extern int f(void) __asm__("foo\0bar"); int g(void) { return f(); }
+asm_label_no_string|expected string literal in 'asm'||extern int f(void) __asm__(); int g(void) { return f(); }
+asm_label_int|expected string literal in 'asm'||extern int f(void) __asm__(123); int g(void) { return f(); }
+asm_label_wide|cannot use wide or unicode string literal in 'asm'||extern int f(void) __asm__(L"foo"); int g(void) { return f(); }
+asm_label_u8|cannot use wide or unicode string literal in 'asm'||extern int f(void) __asm__(u8"foo"); int g(void) { return f(); }
+asm_label_conflict|has a conflicting asm label||extern int f(void) __asm__("a"); extern int f(void) __asm__("b"); int g(void) { return f(); }
+asm_label_conflict_block|has a conflicting asm label||extern int f(void) __asm__("a"); int g(void) { extern int f(void) __asm__("b"); return f(); }
+asm_label_on_fn_def|cannot apply an asm label to a function definition||int f(void) __asm__("g") { return 1; }
+asm_label_two_fn_defs|two definitions share this assembler name|clang checks at codegen|int foo(void) { return 1; }\nint bar(void) __asm__("foo");\nint bar(void) { return 2; }
+asm_label_two_obj_defs|two definitions share this assembler name|clang checks at codegen|int foo = 1;\nint bar __asm__("foo") = 2;
+asm_label_two_zero_defs|two definitions share this assembler name|clang checks at codegen|int foo = 0;\nint bar __asm__("foo") = 0;
+asm_label_zero_and_init_defs|two definitions share this assembler name|clang checks at codegen|int foo = 0;\nint bar __asm__("foo") = 5;
+asm_label_two_static_defs|two definitions share this assembler name|clang checks at codegen|static int a __asm__("x") = 1;\nstatic int b __asm__("x") = 2;\nint f(void) { return a + b; }
+asm_label_glob_tent_stat_def|two definitions share this assembler name|clang checks at codegen|int foo;\nstatic int bar __asm__("foo") = 5;\nint f(void) { return foo + bar; }
+asm_label_oversized_tent|two definitions share this assembler name|clang checks at codegen|long foo;\nint bar __asm__("foo") = 5;
+asm_label_tent_and_fn|two definitions share this assembler name|clang checks at codegen|int foo;\nint bar(void) __asm__("foo");\nint bar(void) { return 1; }
+asm_label_fn_alias_old_name|not defined in this unit under that name|clang checks at codegen|int t(void) __asm__("tx");\nint t(void) { return 7; }\nint a(void) __attribute__((alias("t")));
+asm_label_tls_mismatch|declared both thread-local and not thread-local|clang accepts invalid ELF|extern __thread int a;\nextern int b __asm__("a");\nint f(void) { return a + b; }
+asm_label_call_def_obj|a call names an object in this unit|clang accepts invalid ELF|int a = 1;\nextern int b(void) __asm__("a");\nint f(void) { return a + b(); }
+asm_label_obj_named_strlen|an object has the name of a library function|clang accepts at syntax-only|int d __asm__("strlen") = 5;\nunsigned long f(const char* s) { return __builtin_strlen(s); }
+asm_label_shared_strlen_ok|ok||unsigned long strlen(const char*);\nunsigned long other(const char*) __asm__("strlen");\nunsigned long f(const char* s) { return other(s) + strlen(s); }
+asm_label_shared_strlen_obj_ok|ok||extern unsigned long strlen(const char*);\nextern int d __asm__("strlen");\nint g(void) { return d; }\nunsigned long f(const char* s) { return strlen(s); }
+asm_label_shared_builtin_obj_ok|ok||extern int d __asm__("strlen");\nint g(void) { return d; }\nunsigned long f(const char* s) { return __builtin_strlen(s); }
