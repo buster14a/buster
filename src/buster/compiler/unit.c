@@ -267,22 +267,19 @@ static bool wf_grow_macro_tables_cold(WfEngine* eng, uint32_t min_need)
         WfMacro* const n_macs = (WfMacro*)wf_grow_alloc_cold(eng, (uint64_t)ncap * sizeof(WfMacro));
         WfMacFast* const n_mf = (WfMacFast*)wf_grow_alloc_cold(eng, (uint64_t)ncap * sizeof(WfMacFast));
         uint64_t* const n_dh = (uint64_t*)wf_grow_alloc_cold(eng, (uint64_t)ncap * sizeof(uint64_t));
-        uint32_t* const n_fd = (uint32_t*)wf_grow_alloc_cold(eng, (uint64_t)ncap * sizeof(uint32_t));
         uint32_t* const n_mid = (uint32_t*)wf_grow_alloc_cold(eng, (uint64_t)ncap * sizeof(uint32_t));
         uint32_t* const n_pd = (uint32_t*)wf_grow_alloc_cold(eng, (uint64_t)ncap * sizeof(uint32_t));
-        if (n_macs != NULL && n_mf != NULL && n_dh != NULL && n_fd != NULL && n_mid != NULL && n_pd != NULL)
+        if (n_macs != NULL && n_mf != NULL && n_dh != NULL && n_mid != NULL && n_pd != NULL)
         {
             const uint32_t live = eng->macro_count + 1u;
             memcpy(n_macs, eng->macros, (size_t)live * sizeof(WfMacro));
             memcpy(n_mf, eng->mac_fast, (size_t)live * sizeof(WfMacFast));
             memcpy(n_dh, eng->macro_def_hash, (size_t)live * sizeof(uint64_t));
-            memcpy(n_fd, eng->macro_flat_dep, (size_t)live * sizeof(uint32_t));
             memcpy(n_mid, eng->macro_ident_id, (size_t)live * sizeof(uint32_t));
             memcpy(n_pd, eng->macro_pdep, (size_t)live * sizeof(uint32_t));
             eng->macros = n_macs;
             eng->mac_fast = n_mf;
             eng->macro_def_hash = n_dh;
-            eng->macro_flat_dep = n_fd;
             eng->macro_ident_id = n_mid;
             eng->macro_pdep = n_pd;
             eng->macro_cap = ncap;
@@ -1381,8 +1378,6 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->pp_param_ids = (uint32_t*)wf_slab_alloc(s, (uint64_t)eng->pp_param_cap * sizeof(uint32_t), 64u);
         eng->pp_hs_cap = BUSTER_WF_PP_HS_CAP;
         eng->pp_hs_pool = (uint32_t*)wf_slab_alloc(s, (uint64_t)eng->pp_hs_cap * sizeof(uint32_t), 64u);
-        eng->pp_flat_dep_cap = 65536u;
-        eng->pp_flat_deps = (uint32_t*)wf_slab_alloc(s, (uint64_t)eng->pp_flat_dep_cap * sizeof(uint32_t), 64u);
         eng->pp_plan_deps = (WfPlanDep*)wf_slab_alloc(med_extra_s, (uint64_t)eng->pp_plan_dep_cap * sizeof(WfPlanDep), 64u);
         eng->pp_tmpls = (WfPpTmpl*)wf_slab_alloc(med_extra_s, (uint64_t)eng->pp_tmpl_cap * sizeof(WfPpTmpl), 64u);
         eng->pp_tmpl_used = 1u;
@@ -1497,7 +1492,6 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->macro_def_hash = (uint64_t*)wf_slab_alloc(tab_s, (uint64_t)eng->macro_cap * sizeof(uint64_t), 64u);
         eng->macros = (WfMacro*)wf_slab_alloc(tab_s, (uint64_t)eng->macro_cap * sizeof(WfMacro), 64u);
         eng->mac_fast = (WfMacFast*)wf_slab_alloc(tab_s, (uint64_t)eng->macro_cap * sizeof(WfMacFast), 64u);
-        eng->macro_flat_dep = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)eng->macro_cap * sizeof(uint32_t), 64u);
         eng->macro_ident_id = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)eng->macro_cap * sizeof(uint32_t), 64u);
         eng->macro_pdep = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)eng->macro_cap * sizeof(uint32_t), 64u);
         eng->relocs = (WfObjReloc*)wf_slab_alloc(tab_s, (uint64_t)(eng->reloc_cap + 16u) * sizeof(WfObjReloc), 64u);
@@ -1551,7 +1545,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
              eng->ident_mac_ver != NULL && eng->pp_plan_dep_bits != NULL && eng->pp_plan_deps != NULL && eng->macro_pdep != NULL &&
              eng->pp_tmpls != NULL && eng->pp_bc != NULL &&
              eng->pp_tok_kind != NULL && eng->pp_tok_len != NULL && eng->pp_tok_flags != NULL && eng->pp_tok_data != NULL &&
-             eng->pp_param_ids != NULL && eng->pp_hs_pool != NULL && eng->pp_flat_deps != NULL && eng->macro_flat_dep != NULL &&
+             eng->pp_param_ids != NULL && eng->pp_hs_pool != NULL &&
              eng->macro_ident_id != NULL &&
              eng->pp_work_in != NULL && eng->pp_work_out != NULL &&
              eng->pp_spill != NULL &&
@@ -2783,7 +2777,6 @@ static void wf_engine_reset_warm(WfEngine* eng)
         wf_seed_keywords(eng);
 #endif
     }
-    eng->pp_flat_dep_used = 0u;
     eng->pp_plan_dep_used = 0u;
     eng->pp_tmpl_used = 1u;
     eng->pp_bc_used = 0u;
@@ -3774,7 +3767,6 @@ static void wf_promote_heavy_unity_cold(WfEngine* eng)
                 eng->macro_def_hash = (uint64_t*)wf_slab_alloc(ds, (uint64_t)new_mc * sizeof(uint64_t), 64u);
                 eng->macros = (WfMacro*)wf_slab_alloc(ds, (uint64_t)new_mc * sizeof(WfMacro), 64u);
                 eng->mac_fast = (WfMacFast*)wf_slab_alloc(ds, (uint64_t)new_mc * sizeof(WfMacFast), 64u);
-                eng->macro_flat_dep = (uint32_t*)wf_slab_alloc(ds, (uint64_t)new_mc * sizeof(uint32_t), 64u);
                 eng->macro_ident_id = (uint32_t*)wf_slab_alloc(ds, (uint64_t)new_mc * sizeof(uint32_t), 64u);
                 eng->macro_pdep = (uint32_t*)wf_slab_alloc(ds, (uint64_t)new_mc * sizeof(uint32_t), 64u);
                 eng->relocs = (WfObjReloc*)wf_slab_alloc(ds, (uint64_t)(new_rc + 16u) * sizeof(WfObjReloc), 64u);
@@ -4591,7 +4583,6 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->pp_tok_used = fe->pp_tok_used;
     eng->pp_param_used = fe->pp_param_used;
     eng->pp_hs_used = fe->pp_hs_used;
-    eng->pp_flat_dep_used = fe->pp_flat_dep_used;
     eng->pp_plan_dep_used = fe->pp_plan_dep_used;
     eng->pp_tmpl_used = fe->pp_tmpl_used;
     eng->pp_bc_used = fe->pp_bc_used;

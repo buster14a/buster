@@ -10,6 +10,7 @@ miss). "all" is a whole compile over B's, "pp" the `wf_pp_` functions over B's.
 | 1 | a macro's text is read 64 bytes at a time | 0.983 / 0.938 | 0.984 / 0.927 | 0.991 / 0.941 | 0.995 / 0.957 | 0.996 / 0.957 | 0.998 / 0.958 | 0.994 / 0.983 |
 | 2 | calls through an argument stay in the plan | 0.945 / 0.802 | 0.968 / 0.874 | 0.980 / 0.889 | 0.991 / 0.931 | 0.998 / 0.967 | 0.999 / 0.971 | 0.994 / 0.985 |
 | 3 | short definitions, one path for plain calls | 0.943 / 0.787 | 0.958 / 0.801 | 0.966 / 0.800 | 0.985 / 0.888 | 0.990 / 0.906 | 0.993 / 0.909 | 0.992 / 0.966 |
+| 4 | plans are written once, from left to right; no batch copies of them | 0.892 / 0.614 | 0.946 / 0.765 | 0.960 / 0.765 | 0.978 / 0.859 | 0.983 / 0.857 | 0.986 / 0.877 | 0.979 / 0.926 |
 
 ### 1. The reader of macro texts
 
@@ -48,6 +49,23 @@ Plans also lost things that a call reads before it drops them. `#define H(p) D(p
 mistakes and for a `)` that they bring; B forgets that, and `H(R z )` with `R` as `)` gave `x` for clang's `z) x`. Step 2 had made that
 gap wider: a call `p()` in such an argument, a comma that a macro has left between the arguments of `p(...)`, and a `(` that a macro has left behind `p`. Each
 of these now ends the plan or is noted in it, and step 2 alone is not to be used.
+
+### 4. How plans are made
+
+The old compiler replaced the names of a macro's text in passes over all of its tokens, 4.1 passes on average in Lua, each with a hide
+set for each token: 4,826 instructions and 40 mispredictions a plan. `wf_pp_plan_make` writes the plan's tokens once. Where a name stands it copies the
+finished plan of that macro, which it makes first if there is none, so a plan that several macros use is made once. A call in the text is read
+as one vector of 64 tokens like a call in the tile, and each argument is written, its own macros replaced, right where the callee's plan has the
+parameter. No hide sets are needed: a name that is reached again while its plan is being made ends the attempt. A `##` keeps the list of the macros that its
+text is out of. The old compiler still gets what is rare (about 30 macros a unit instead of 500): calls of a parameter with macros around
+them, macros that use each other, and `...` that a plan has to know the number of.
+
+A batch kept copies of the plans of a unit for the next ones, with their dependencies. Making them is cheaper now: without the copies the Lua batch went
+from 0.899 to 0.887 and c-testsuite from 0.999 to 0.992, and 900 lines are gone. The list of the macros in a plan, which only the recording of headers
+read, is the plan's list of dependencies now. The copies of macro *texts* still pay (0.596 against 0.614 for `wf_pp_` on the Lua batch).
+
+B took the line of the next token, or line 1, for a macro that leads to a `__LINE__` and was seen for the first time (`#define T fail(__LINE__)`, `T` alone on a
+line). `wf_pp_name_place_cold` looks the name up in the source there.
 
 ## Rejected
 

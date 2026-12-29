@@ -2279,7 +2279,7 @@ struct WfMacro
     uint32_t cached_gen;
     uint16_t cached_need;
     uint8_t cached_has_flt;
-    uint8_t cached_pad;
+    uint8_t cached_own; // the plan's text has the macro's own name
 };
 
 #define BUSTER_WF_CF_FLT 1u
@@ -3671,10 +3671,6 @@ struct WfEngine
     uint32_t* pp_hs_pool;
     uint32_t pp_hs_cap;
     uint32_t pp_hs_used;
-    uint32_t* pp_flat_deps;
-    uint32_t pp_flat_dep_cap;
-    uint32_t pp_flat_dep_used;
-    uint32_t* macro_flat_dep;
     uint32_t* macro_ident_id;
     const void* snap_arenas_ptr;
     uint32_t pp_dep_capture_mids[64];
@@ -5328,13 +5324,6 @@ struct WfPredefSnap
 #define BUSTER_WF_HR_PMAC_HT 4096u
 #define BUSTER_WF_HR_MAX_PMACS 2048u
 #define BUSTER_WF_HR_MAX_PMAC_TOKS 32768u
-#define BUSTER_WF_HR_TMPL_HT 8192u
-#define BUSTER_WF_HR_MAX_TMPLS 4096u
-#define BUSTER_WF_HR_MAX_TMPL_TOKS 65536u
-#define BUSTER_WF_HR_MAX_TMPL_BC 16384u
-#define BUSTER_WF_HR_MAX_TMPL_DEPS 24576u
-#define BUSTER_WF_HR_MAX_TMPL_I64S 1024u
-#define BUSTER_WF_HR_MAX_TMPL_F64S 256u
 
 // Where a segment of a recording ends in each of its tables, or how much of them the recording has.
 typedef struct WfHdrEnds WfHdrEnds;
@@ -5591,33 +5580,6 @@ struct WfBatchParsedMac
     WfMacro mac;
 };
 
-typedef struct WfBatchTmpl WfBatchTmpl;
-struct WfBatchTmpl
-{
-    uint64_t def_hash;
-    uint32_t epoch;
-    uint32_t ident_id;
-    uint32_t lit_off;
-    uint32_t lit_len;
-    uint32_t bc_off;
-    uint32_t bc_len;
-    uint32_t dep_off;
-    uint32_t fast_tok_data;
-    uint16_t dep_cnt;
-    uint16_t cached_need;
-    uint16_t i64_off;
-    uint16_t f64_off;
-    uint8_t i64_cnt;
-    uint8_t f64_cnt;
-    uint8_t cached_mode;
-    uint8_t cached_has_flt;
-    uint8_t cached_pad;
-    uint8_t fast_tag;
-    uint8_t fast_tok_kind;
-    uint8_t set_dep_bits;
-    WfPpTmpl tmpl;
-};
-
 #define BUSTER_WF_BATCH_LARGE 256u
 typedef struct WfHdrReplayPool WfHdrReplayPool;
 struct WfHdrReplayPool
@@ -5634,12 +5596,6 @@ struct WfHdrReplayPool
     uint32_t ip_used;
     uint32_t pmac_count;
     uint32_t pmac_tok_used;
-    uint32_t tmpl_count;
-    uint32_t tmpl_tok_used;
-    uint32_t tmpl_bc_used;
-    uint32_t tmpl_dep_used;
-    uint32_t tmpl_i64_used;
-    uint32_t tmpl_f64_used;
     uint32_t dep_file_used;
     uint64_t arena_used;
     uint64_t arena_cap;
@@ -5655,10 +5611,6 @@ struct WfHdrReplayPool
     uint32_t ip_cap;
     uint32_t pmac_cap;
     uint32_t pmac_tok_cap;
-    uint32_t tmpl_cap;
-    uint32_t tmpl_tok_cap;
-    uint32_t tmpl_bc_cap;
-    uint32_t tmpl_dep_cap;
     uint32_t dep_file_cap;
     WfCondHeader* conds;
     WfHdrRecorder* rec_stack;
@@ -5676,22 +5628,12 @@ struct WfHdrReplayPool
     WfHdrIncPoint* ips;
     WfBatchParsedMac* pmacs;
     WfBatchTok* pmac_toks;
-    WfBatchTmpl* tmpls;
-    WfBatchTok* tmpl_toks;
-    uint32_t* tmpl_bc;
-    WfBatchDep* tmpl_deps;
     uint32_t* var_dep_file_start;
     uint32_t* var_dep_file_count;
     WfDepExtra* dep_files;
     WfHdrInoSlot ino_ht[BUSTER_WF_HR_INO_HT];
     WfHdrVariant vars[BUSTER_WF_HR_MAX_VARS];
     uint16_t pmac_ht[BUSTER_WF_HR_PMAC_HT];
-    uint16_t tmpl_ht[BUSTER_WF_HR_TMPL_HT];
-    WfHdrI64Lit tmpl_i64s[BUSTER_WF_HR_MAX_TMPL_I64S];
-    WfHdrF64Lit tmpl_f64s[BUSTER_WF_HR_MAX_TMPL_F64S];
-    // Where those literals are spelled in the VFS arena, for `#` and `##` (#6326); 0 for one without a spelling.
-    uint32_t tmpl_i64_src[BUSTER_WF_HR_MAX_TMPL_I64S];
-    uint32_t tmpl_f64_src[BUSTER_WF_HR_MAX_TMPL_F64S];
 };
 _Static_assert(sizeof(WfHdrReplayPool) <= BUSTER_WF_HUGE_PAGE, "WfHdrReplayPool fixed prefix must fit in 1 THP");
 
