@@ -21294,7 +21294,9 @@ static uint32_t wf_expr_split_cold(WfEngine* eng, uint32_t cur_s, uint32_t cur_e
         const uint64_t values = ends | (steps & ~((((ends << 1) | behind_value) & steps) + steps));
         const uint64_t closes = closing | (steps & ~((((closing << 1) | behind_close) & steps) + steps));
         uint64_t inner = 0u;
-        for (uint64_t left = outside & (wf_split_is(k, WF_TOK_LBRACKET) | wf_split_is(k, WF_TOK_RBRACKET) | wf_split_is(k, WF_TOK_QUESTION) | wf_split_is(k, WF_TOK_COLON)),
+        // Brackets inside of parentheses count, too: behind one that isn't closed no operator is found.
+        const uint64_t squares = wf_split_is(k, WF_TOK_LBRACKET) | wf_split_is(k, WF_TOK_RBRACKET);
+        for (uint64_t left = in & (squares | (outside & (wf_split_is(k, WF_TOK_QUESTION) | wf_split_is(k, WF_TOK_COLON)))),
                       from = brackets + arms != 0u ? ~UINT64_C(0) : 0u;
              BUSTER_UNLIKELY((left | from) != 0u);)
         {
