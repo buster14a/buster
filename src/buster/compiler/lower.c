@@ -35911,7 +35911,7 @@ static uint32_t wf_parse_fnptr_type_cold(
     return result;
 }
 
-// Alignment, VM-type and parameter-list-name state that reading a prototype's parameter list can mutate (#6732).
+// Alignment and parameter-list-name state that reading a prototype's parameter list can mutate (#6732).
 typedef struct WfParamParseState WfParamParseState;
 struct WfParamParseState
 {
@@ -35920,9 +35920,6 @@ struct WfParamParseState
     uint32_t list_name_count;
     bool decl_is_packed;
     bool decl_is_transparent;
-    bool vm_types;
-    bool vm_params;
-    bool vm_effects;
     bool list_declares;
 };
 
@@ -35934,13 +35931,8 @@ static WfParamParseState wf_param_state_save(WfEngine* eng)
         .list_name_count = eng->list_name_count,
         .decl_is_packed = eng->decl_is_packed,
         .decl_is_transparent = eng->decl_is_transparent,
-        .vm_types = eng->vm_types,
-        .vm_params = eng->vm_params,
-        .vm_effects = eng->vm_effects,
         .list_declares = eng->list_declares,
     };
-    eng->vm_params = false;
-    eng->vm_effects = false;
     return saved;
 }
 
@@ -35951,9 +35943,6 @@ static void wf_param_state_restore(WfEngine* eng, WfParamParseState saved)
     eng->list_name_count = saved.list_name_count;
     eng->decl_is_packed = saved.decl_is_packed;
     eng->decl_is_transparent = saved.decl_is_transparent;
-    eng->vm_types = saved.vm_types;
-    eng->vm_params = saved.vm_params;
-    eng->vm_effects = saved.vm_effects;
     eng->list_declares = saved.list_declares;
 }
 
