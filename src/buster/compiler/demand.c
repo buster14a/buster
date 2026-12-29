@@ -365,6 +365,7 @@ struct WfDemand
     uint64_t mac_wait[BUSTER_WF_MAX_IDENTS / 64u]; // the unit's macros whose definitions are still to be filled in
     uint64_t watch[BUSTER_WF_MAX_IDENTS / 64u];    // names of which another declaration changes what some item mentions
     uint64_t cond_names[BUSTER_WF_MAX_IDENTS / 64u];
+    uint64_t texts_of[BUSTER_WF_MAX_IDENTS / 64u]; // macros that segments give different texts
     uint32_t word_no;
     WfHdrWordAt* word_at; // where a set of words that is being made has each word (wf_hdr_add_word): BUSTER_WF_MAX_IDENTS / 64
     WfDmWord* tmp;        // ... the words of the macros that a walk defines and undefines
@@ -483,6 +484,7 @@ static void wf_dm_reset_cold(WfDemand* dm, WfHdrReplayPool* pool)
         memset(dm->watch, 0, sizeof(dm->watch));
         memset(dm->marked, 0, sizeof(dm->marked));
         memset(dm->cond_names, 0, sizeof(dm->cond_names));
+        memset(dm->texts_of, 0, sizeof(dm->texts_of));
         const uint32_t lazy_n = dm->seg_count < dm->lazy_cap ? dm->seg_count : dm->lazy_cap;
         for (uint32_t b = 0u; b <= (lazy_n - 1u) >> 9; b += 1u)
         {
@@ -1076,6 +1078,7 @@ static bool wf_dm_split_cold(WfDemand* dm, uint32_t seg, uint32_t id)
         }
     }
     dm->ids[id].mac_seg |= ok ? 0x80000000u : 0u;
+    dm->texts_of[id >> 6] |= UINT64_C(1) << (id & 63u);
     dm->share_gen += 1u;
     return ok;
 }
@@ -1362,7 +1365,9 @@ static inline bool wf_dm_seg_holds(WfEngine* eng, const WfDmSeg* sg)
 #pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
     for (uint32_t i = 0u; i < sg->word_n; i += 1u)
     {
-        again |= macros[words[i].w] & words[i].m;
+        // A macro that waits has the text that every segment gives it, if there is only one.
+        const uint32_t w = words[i].w;
+        again |= macros[w] & words[i].m & (~dm->mac_wait[w] | dm->texts_of[w]);
     }
     bool ok = bad == 0u;
     // Under the strict -std= options another text for a macro that is there may be an error (wf_hdr_seg_ok).

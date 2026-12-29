@@ -433,6 +433,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             ASAN_POISON_MEMORY_REGION((uint8_t*)eng->t1_long + t1l_bytes, t1l_bytes);
         }
 #endif
+        eng->late_cap = plan == WF_PLAN_MEDIUM ? caps[WF_TABLE_LATE] : 0u;
+        eng->late_row_mask = eng->late_cap != 0u ? eng->late_cap / 8u - 1u : 0u;
         eng->pp_tmpl_used = 1u;
         eng->asm_str_top = BUSTER_WF_STR_POOL_MOST + BUSTER_WF_STR_POOL_LABELS - 64u;
         eng->asm_rename_gen = 0u;
@@ -2804,7 +2806,19 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->hdr_rec_active = false;
     eng->hdr_rec = NULL;
     eng->hdr_replay_var = NULL;
+    eng->late_on = eng->late_cap != 0u && !eng->batch_mode && !eng->batch_ident_persist && !eng->pipe_mode;
+    if (eng->late_count != 0u)
+    {
+        memset(eng->late_rows, 0, ((size_t)eng->late_row_mask + 1u) * 64u);
+        eng->late_count = 0u;
+        eng->late_live = 0u;
+    }
     eng->tile->dyn_line_count = 0u;
+    eng->names_in_src = !eng->batch_mode && !eng->batch_ident_persist && eng->src_arena_cap <= BUSTER_WF_IDENT_SRC_BIT;
+    if (eng->names_in_src)
+    {
+        eng->t1s_dirty_count = 2049u; // no unit follows as a rule: the sets in use need no list
+    }
 #if BUSTER_WF_ENABLE_TRACE
     eng->trace_on = (eng->census != NULL || eng->rec != NULL) ? 1u : 0u;
     if (BUSTER_UNLIKELY(eng->census != NULL))

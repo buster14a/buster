@@ -443,6 +443,25 @@ the call. That one works step by step and is right in all of these cases.
   sanitizer gates run too, and the families of macros in `wf_cxx_check --generate` ([guide](cxx.md#checks)), which compares the tokens
   with clang's.
 
+## #defines that wait for their names (#4961)
+
+A small file uses few of the macros that its headers define, and in a process for one musl file 672 of 1,385 directive lines are #defines of new
+names. In a process that compiles one file of less than 64 KiB with an `#include` (`late_on`) such a line isn't read. `wf_late_define`
+notes the hash of its name, where the name stands and where the line ends (`WfLateDef`, 16 bytes), and goes on with the next line in the same loop.
+
+- **A name takes its #define when it is first met** (`wf_late_claim`): in the interner, which asks for a name that has no identifier yet, and in
+  conditions that need the macro's value. The macro is then put into the tables as `wf_handle_directive` would have done at its line.
+  `#ifdef`, `defined` and `#undef` need no more than the note (`wf_late_find`): `#undef` drops it.
+  `defined_bloom` has the waiting names too, so most names are told apart from them by one word.
+- **Only a #define of a new name can wait.** If the name has an identifier, or another #define of it waits, the line goes the ordinary way, which
+  compares the two (C17 6.10.3p2). `named_bloom` says for most names that they have none.
+- **What is wrong with a line without its being used** is found at the line: its parameters (`wf_pp_params_check`), and a `#` without a
+  parameter or a `__VA_ARGS__` that has no place there (`wf_pp_define_rare`, for lines with a `#`, a `%`, a splice or a `__V`).
+- **Not in larger files, batches or `--wf-pipe`.** A large unit uses too many of its macros: `sqlite3.c` was 2.4% slower with it on the 9700X,
+  `shell.c` 2.3% and `radbin_main.c` 1.9%.
+
+`deffuzz.py` in the record of #4961 compares two builds over random programs of #defines, #undefs, conditions and headers.
+
 ## Which directories are asked for a header
 
 A header is looked for in one directory after another, and an `openat` that finds nothing takes 700 cycles on btrfs and 1,850 on tmpfs. So the engine
