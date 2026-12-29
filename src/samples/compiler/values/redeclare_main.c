@@ -9,6 +9,8 @@ extern int rd_four[4], rd_tentative[5], rd_named[4], rd_two[2], rd_counted[3], r
 extern char rd_text[8];
 extern short rd_rows[3][2];
 extern _Thread_local int rd_thread[4];
+extern _Thread_local int rd_attr_thread, rd_attr_weak;
+int* rd_attr_static_place(void);
 
 int rd_name(int a)
 {
@@ -27,6 +29,9 @@ int main(void)
     {
         printf("outside %d: %d %d %d %d %d %d\n", i, rd_four[i], rd_tentative[i + 1], rd_named[i], rd_thread[i], rd_text[i + 4], rd_rows[i / 2 + 1][i % 2]);
     }
+    // The thread's own objects lie together, far from .data.
+    const long apart = (char*)rd_attr_static_place() - (char*)rd_thread;
+    printf("behind attributes %d %d %d %d\n", rd_attr_thread, rd_attr_weak, *rd_attr_static_place(), apart > -4096 && apart < 4096);
     long sum = 0;
     for (int i = 0; i < 20016; i += 1)
     {
