@@ -3193,21 +3193,6 @@ static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint3
                     {
                         // The parameter's agg.get rows read its registers directly.
                     }
-                    else if (ins->op == WF_IR_OP_FCMP && wf_b2v_is_root(ins) && blk->inst_count > 0u &&
-                             fn->insts[blk->inst_off + blk->inst_count - 1u].op == WF_IR_OP_COND_BR &&
-                             fn->insts[blk->inst_off + blk->inst_count - 1u].op0 == i)
-                    {
-                        // A .fenv FCMP (quiet or signalling) absorbed into the block's COND_BR still runs there
-                        // as ucomis*/comis* (checked in wf_b2v_sets_flags), provided no barrier lies between them.
-                        const uint32_t term = blk->inst_off + blk->inst_count - 1u;
-                        for (uint32_t k = i + 1u; k < term && err->ok; k += 1u)
-                        {
-                            if (wf_b2v_bit(out->live_bits, k) && wf_b2v_is_barrier(&fn->insts[k]))
-                            {
-                                wf_b2v_error(c, b, i, "fenv fcmp folded across barrier");
-                            }
-                        }
-                    }
                     else if (wf_b2v_is_root(ins) || ins->op == WF_IR_OP_PARAM)
                     {
                         wf_b2v_error(c, b, i, "side-effecting or param IR op illegally folded away");

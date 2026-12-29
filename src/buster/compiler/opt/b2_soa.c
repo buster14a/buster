@@ -4559,29 +4559,22 @@ static BUSTER_B2_COLD_PMOST WfOptMop* wf_b2_soa_match_cmp_rm(const WfOptSoAFunc*
 }
 
 static BUSTER_B2_COLD_PMOST WfOptMop* wf_b2_soa_match_cond_br_other(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
-                                                              const uint64_t* restrict live_bar_bits,
                                                               uint8_t* restrict folded, uint64_t* restrict match_bits,
                                                               WfOptMop* cur_m, uint32_t b, uint32_t i, uint32_t cond,
                                                               uint8_t cop, bool block_fold)
 {
     const uint32_t ni = sf->val_count;
-    const uint32_t fpred = cop == WF_IR_OP_FCMP ? wf_ir_aux_lo(sf->imm_u64[cond]) : 0u;
-    const bool fsig = (fpred & BUSTER_WF_IR_FCMP_SIGNAL) != 0u;
-    const bool froot = wf_b2_bit_get(ctx->root_bits, cond);
-    if (!block_fold && cop == WF_IR_OP_FCMP && ctx->use_cnt[cond] == 1u && ctx->inst_bb[cond] == b &&
-        !wf_b2_type_is_wide(sf->ty[sf->op0[cond]]) &&
-        (!froot || cond + 1u >= i || wf_b2_soa_no_bar_between(live_bar_bits, cond + 1u, i)))
+    if (!block_fold && cop == WF_IR_OP_FCMP && !wf_b2_bit_get(ctx->root_bits, cond) && ctx->use_cnt[cond] == 1u &&
+        ctx->inst_bb[cond] == b && !wf_b2_type_is_wide(sf->ty[sf->op0[cond]]))
     {
         wf_b2_soa_fold(folded, match_bits, cond);
         ctx->use_cnt[cond] = 0u;
         bool swap = false;
-        const uint8_t cc = wf_b2_fcmp_to_x86_cc(fpred, &swap);
+        const uint8_t cc = wf_b2_fcmp_to_x86_cc(wf_ir_aux_lo(sf->imm_u64[cond]), &swap);
         cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_JCC, 0u, wf_b2_pack_cc_scale(cc, 0u, false),
                                  BUSTER_WF_VMOP_F_SIDE_EFFECT, i, ni, ni, ni, ni, (int32_t)sf->op1[i], sf->op2[i]);
-        cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_UCOMIS_RR, wf_b2_type_width(sf->ty[sf->op0[cond]]),
-                                 fsig ? 1u : 0u,
-                                 (uint8_t)(BUSTER_WF_VMOP_F_SPILL_FOLD | (froot ? BUSTER_WF_VMOP_F_SIDE_EFFECT : 0u)),
-                                 i, ni, swap ? sf->op1[cond] : sf->op0[cond],
+        cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_UCOMIS_RR, wf_b2_type_width(sf->ty[sf->op0[cond]]), 0u,
+                                 BUSTER_WF_VMOP_F_SPILL_FOLD, i, ni, swap ? sf->op1[cond] : sf->op0[cond],
                                  swap ? sf->op0[cond] : sf->op1[cond], ni, 0, 0u);
     }
     else if (!block_fold && cop == WF_IR_OP_VEC_BIN && ctx->use_cnt[cond] == 1u && ctx->inst_bb[cond] == b)
@@ -5589,7 +5582,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                 }
                                 else
                                 {
-                                    cur_m = wf_b2_soa_match_cond_br_other(sf, ctx, live_bar_bits, folded, match_bits, cur_m, b, i,
+                                    cur_m = wf_b2_soa_match_cond_br_other(sf, ctx, folded, match_bits, cur_m, b, i,
                                                                           cond, cop, block_fold);
                                     mw = match_bits[w_idx];
                                 }

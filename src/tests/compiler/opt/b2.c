@@ -2777,11 +2777,11 @@ static bool b2_run_float_conditions(bool quiet)
     return ok;
 }
 
-// Controls for FCMP -> COND_BR folding across a barrier (#6796):
-// 0) quiet non-.fenv fcmp across a store folds into cond_br and passes wf_b2_verify_match,
-// 1) .fenv signalling fcmp with no barrier folds into comisd + jcc and passes wf_b2_verify_match,
-// 2) .fenv signalling fcmp across a store stays unfolded and passes, while a planted fold across the store is rejected,
-// 3) .fenv quiet fcmp across a store stays unfolded and passes wf_b2_verify_match.
+// Controls for FCMP -> COND_BR folding (#6796, #6581):
+// 0) quiet non-.fenv fcmp across a store folds into cond_br (ucomisd) and passes wf_b2_verify_match,
+// 1) .fenv signalling fcmp with no barrier stays unfolded (comisd, SIDE_EFFECT) and passes wf_b2_verify_match,
+// 2) .fenv signalling fcmp across a store stays unfolded (comisd) and passes, while a planted fold is rejected,
+// 3) .fenv quiet fcmp across a store stays unfolded (ucomisd) and passes wf_b2_verify_match.
 static bool b2_run_fcmp_barrier_controls(bool quiet)
 {
     static const char ir[] =
@@ -2890,11 +2890,11 @@ static bool b2_run_fcmp_barrier_controls(bool quiet)
             break;
         }
         const uint32_t fcmp_row = fi == 1u ? 2u : 3u;
-        const bool want_folded = fi < 2u;
+        const bool want_folded = fi == 0u;
         if ((out.folded_away[fcmp_row] != 0u) != want_folded)
         {
             ok = false;
-            bad = want_folded ? "expected fcmp to fold into cond_br" : "fenv fcmp folded across barrier";
+            bad = want_folded ? "expected quiet non-.fenv fcmp to fold into cond_br" : "fenv fcmp folded into cond_br";
             break;
         }
         uint32_t ucomis_cnt = 0u;
@@ -2945,10 +2945,10 @@ static bool b2_run_fcmp_barrier_controls(bool quiet)
         perr.ok = true;
         wf_opt_ir_arena_reset(&scratch);
         const bool accepted = wf_b2_verify_match(&scratch, &mod.funcs[2], 2u, &quiet_out, &perr) && perr.ok;
-        if (accepted || strstr(perr.msg, "fenv fcmp folded across barrier") == NULL)
+        if (accepted || strstr(perr.msg, "illegally folded away") == NULL)
         {
             ok = false;
-            bad = "verifier did not reject signalling fcmp folded across barrier";
+            bad = "verifier did not reject folded signalling fcmp";
         }
     }
     if (!ok)
@@ -2957,7 +2957,7 @@ static bool b2_run_fcmp_barrier_controls(bool quiet)
     }
     else if (!quiet)
     {
-        printf("[SELF-TEST B2-SoA] PASS: fcmp barrier controls (quiet fold across store, barrier-free sig fold, sig/fenv barrier block + planted reject)\n");
+        printf("[SELF-TEST B2-SoA] PASS: fcmp barrier controls (quiet fold across store, .fenv sig/quiet stay unfolded + planted reject)\n");
     }
     wf_b2_work_destroy(&work);
     wf_opt_ir_arena_destroy(&scratch);
