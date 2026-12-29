@@ -29,8 +29,10 @@ rbp there and jumps back, using only r10 and r11. The epilogue starts with `mov 
 into the text after a flush at the function's end, so a long function whose prologue was already flushed gets the
 same bytes and objects stay the same at every tile target. Its FDE adds `DW_CFA_advance_loc 7` and
 `DW_CFA_def_cfa_expression` `[rbp] + 16` (`wf_eh_mark_realigned`, a pass of its own run only when the unit has such
-a function). A request that is not a power of two or is above 4096 fails, and so does an over-aligned local in a
-variadic function or with over 96 bytes of stack arguments, unless a stack parameter is aligned to as much.
+a function). A request that is not a power of two or is above 4096 fails. In a variadic function or a function with over
+96 bytes of stack arguments (where the frame cannot be realigned, unless a stack parameter is aligned to as much), an
+over-aligned local reserves `align - 16` bytes of slack in the 16-aligned frame (`WF_SYM_LOCAL_ALIGNED`) and computes
+`(rbp + top) & -align` at each use (#6098).
 A local smaller than 16 bytes that asks for 16 has its 8-byte slot moved to a multiple of 16.
 
 `_Alignof` of an object or a member is its own alignment ([#6063](https://github.com/buster14a/buster/issues/6063)), as clang has it:
@@ -149,8 +151,10 @@ without the expansion. `compiler/lower_always_inline.c` has all of it.
 
 - **The mark:** the attribute sets a bit of the function's binding (`BUSTER_WF_FUNC_ALWAYS_INLINE_BIT`) and of its
   kept-back definition. `wf_eval_direct_call_hot` tests the bit in a comparison it made before, so other calls pay
-  nothing. The attribute alone keeps back a `static` function as `inline` does; an external function that has only the
-  attribute keeps its external definition.
+  nothing; parenthesised, dereferenced and address-of forms `(f)(x)`, `(*f)(x)` and `(&f)(x)` are deferred in
+  `wf_leaf_warm` and routed to `wf_eval_always_inline_call_cold` in `wf_expr_postfix_rare_cold` (#6151). The attribute
+  alone keeps back a `static` function as `inline` does; an external function that has only the attribute keeps its
+  external definition.
 - **The expansion** (`wf_ai_expand`) is a statement expression whose block is the kept-back body, lowered from a slice
   of the lazy tile. Each argument is converted into a slot of the caller's frame. Then the names that the body uses and
   the caller hides get their file-scope meaning back, and the parameters are bound. The value of the last statement's
@@ -182,8 +186,8 @@ without the expansion. `compiler/lower_always_inline.c` has all of it.
   lowered, so one behind its caller is expanded too, as clang does. The optimized functions have
   [an inliner of their own](wavefront-inlining.md). The pass that checks each function first
   expands nothing: each called body is checked once, on its own.
-- **Fixtures:** `always_inline.c`, `always_inline_needed.c` and `always_inline_c99.c` in `src/samples/compiler/values` ([the code
-  fixtures](wavefront-fixtures-code.md)).
+- **Fixtures:** `always_inline.c`, `always_inline_needed.c`, `always_inline_c99.c` and `always_inline_paren.c` in
+  `src/samples/compiler/values` ([the code fixtures](wavefront-fixtures-code.md)).
 
 ## Code that can't run leaves nothing in the object (#6319)
 

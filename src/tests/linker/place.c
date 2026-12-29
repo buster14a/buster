@@ -284,6 +284,26 @@ static bool foreign_place_test(const char* directory, Arena* arena, bool cross_c
                                             foreign_place_test_in(linked, "data_one", ".data") && foreign_place_test_in(linked, "place_zero_end", ".placed_bss") &&
                                             foreign_place_test_in(linked, "big", ".bss"),
                                 "each symbol is in its own output section", name);
+            {
+                const ExecutableTestImage placed_image = executable_test_image_of(linked, cases[c].pie ? ET_DYN : ET_EXEC);
+                bool alloc_ordered = placed_image.valid;
+                uint64_t prev_end = 0;
+                bool seen_nonalloc = false;
+                for (uint32_t s = 1; alloc_ordered && s < placed_image.header->e_shnum; s += 1)
+                {
+                    const Elf64_Shdr* hdr = &placed_image.section_headers[s];
+                    if ((hdr->sh_flags & SHF_ALLOC) != 0)
+                    {
+                        alloc_ordered = !seen_nonalloc && (((hdr->sh_flags & SHF_TLS) != 0 && hdr->sh_type == SHT_NOBITS) || hdr->sh_addr >= prev_end);
+                        prev_end = ((hdr->sh_flags & SHF_TLS) != 0 && hdr->sh_type == SHT_NOBITS) ? prev_end : hdr->sh_addr + hdr->sh_size;
+                    }
+                    else
+                    {
+                        seen_nonalloc = true;
+                    }
+                }
+                foreign_test_expect(&tally, alloc_ordered, "inserted sections are disjoint and in address order", name);
+            }
             if (reference == 0 && strstr(cases[c].name, "_lanes") != 0)
             {
                 foreign_test_expect(&tally, foreign_driver_test_same(one_lane, linked), "the placements are the same bytes on three lanes", name);

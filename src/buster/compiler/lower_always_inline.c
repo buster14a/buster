@@ -663,15 +663,13 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
             {
                 eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
             }
-            (void)wf_frame_sub(eng, size == 0u ? 8u : (size + 7u) & ~7u);
-            if (is_struct && (f->flags & WF_AI_ADDRESS) != 0u)
+            const uint32_t pal = is_struct && (f->flags & WF_AI_ADDRESS) != 0u ? wf_type_align(eng, pty) : 0u;
+            if (BUSTER_UNLIKELY(wf_fn_cannot_realign(eng, pal)))
             {
-                wf_local_align_slot(eng, wf_type_align(eng, pty));
-            }
-            const int32_t slot = eng->fn_next_slot;
-            wf_maybe_flush_mops(eng);
-            if (is_struct)
-            {
+                const uint32_t alloc_sz = (size + 15u) & ~15u;
+                const int32_t raw_slot = wf_frame_sub(eng, (alloc_sz > 0u ? alloc_sz : 16u) + (pal - 16u));
+                const int32_t top = raw_slot + (int32_t)(pal - 16u);
+                wf_maybe_flush_mops(eng);
                 if (wf_ty_is_atomic_record(eng, pty))
                 {
                     v = wf_emit_atomic_argument_cold(eng, v, pty);
@@ -684,26 +682,57 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
                 {
                     v = wf_emit_cast_cold(eng, v, pty, WF_REG_RAX);
                 }
-                wf_emit_rep_movsb_cold(eng, WF_REG_RBP, slot, wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v), wf_val_disp(v), size);
-            }
-            else if (wf_ty_is_ldouble(pty))
-            {
-                v = wf_ty_ldouble_same(vty, pty) ? v : wf_emit_cast_cold(eng, v, pty, WF_REG_RAX);
-                wf_emit_ldouble_copy_cold(eng, WF_REG_RBP, slot, wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v), wf_val_disp(v));
-            }
-            else if (wf_ty_is_i128(pty))
-            {
-                v = wf_ty_is_i128(vty) ? v : wf_emit_cast_cold(eng, v, pty, WF_REG_RAX);
-                wf_emit_i128_copy_cold(eng, WF_REG_RBP, slot, wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v), wf_val_disp(v));
+                const uint8_t sbase = wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v);
+                const uint8_t dreg = sbase == WF_REG_RDI ? WF_REG_RCX : WF_REG_RDI;
+                wf_em_d(eng, WF_MOP_LEA_DISP | (3u << 6), dreg, WF_REG_RBP, top);
+                wf_em_d(eng, WF_MOP_AND_RI | (3u << 6), dreg, 0u, -(int32_t)pal);
+                wf_emit_rep_movsb_cold(eng, dreg, 0, sbase, wf_val_disp(v), size);
+                result = wf_bind_local_aligned(top, pal, pty);
             }
             else
             {
-                wf_ai_load_as(eng, v, pty, WF_REG_RAX);
-                uint32_t store_size = 2u;
-                const uint32_t store = wf_store_op_for_type(pty, &store_size);
-                wf_emit_mop_fast(eng, wf_mop_pack(store, store_size, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot));
+                (void)wf_frame_sub(eng, size == 0u ? 8u : (size + 7u) & ~7u);
+                if (pal != 0u)
+                {
+                    wf_local_align_slot(eng, pal);
+                }
+                const int32_t slot = eng->fn_next_slot;
+                wf_maybe_flush_mops(eng);
+                if (is_struct)
+                {
+                    if (wf_ty_is_atomic_record(eng, pty))
+                    {
+                        v = wf_emit_atomic_argument_cold(eng, v, pty);
+                    }
+                    else if (!wf_ty_is_complex(eng, pty) && wf_arg_is_member(eng, pty, vty))
+                    {
+                        v = wf_transparent_union_cold(eng, v, pty);
+                    }
+                    if (wf_ty_is_complex(eng, pty))
+                    {
+                        v = wf_emit_cast_cold(eng, v, pty, WF_REG_RAX);
+                    }
+                    wf_emit_rep_movsb_cold(eng, WF_REG_RBP, slot, wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v), wf_val_disp(v), size);
+                }
+                else if (wf_ty_is_ldouble(pty))
+                {
+                    v = wf_ty_ldouble_same(vty, pty) ? v : wf_emit_cast_cold(eng, v, pty, WF_REG_RAX);
+                    wf_emit_ldouble_copy_cold(eng, WF_REG_RBP, slot, wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v), wf_val_disp(v));
+                }
+                else if (wf_ty_is_i128(pty))
+                {
+                    v = wf_ty_is_i128(vty) ? v : wf_emit_cast_cold(eng, v, pty, WF_REG_RAX);
+                    wf_emit_i128_copy_cold(eng, WF_REG_RBP, slot, wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v), wf_val_disp(v));
+                }
+                else
+                {
+                    wf_ai_load_as(eng, v, pty, WF_REG_RAX);
+                    uint32_t store_size = 2u;
+                    const uint32_t store = wf_store_op_for_type(pty, &store_size);
+                    wf_emit_mop_fast(eng, wf_mop_pack(store, store_size, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot));
+                }
+                result = wf_bind_local_stack(slot, pty);
             }
-            result = wf_bind_local_stack(slot, pty);
         }
     }
     return result;
@@ -1033,6 +1062,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     {
         wf_enter_list_names_cold(eng, d->name_id, UINT32_MAX);
     }
+    const WfLinkedReading reading = wf_linked_begin(eng, d->name_id);
     // The body's own names stand in a tile of their own.
     const uint32_t saved_undo_base = eng->undo_base;
     eng->undo_base = eng->undo_count;
@@ -1104,6 +1134,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         (void)wf_swap_local_ex(eng, u.ident_id, u.prev_code);
     }
     eng->undo_base = saved_undo_base;
+    wf_linked_end(eng, &reading, true);
     if (saved_tag_undo < eng->tag_undo_count)
     {
         wf_tag_pop_to(eng, saved_tag_undo);

@@ -13,9 +13,6 @@
 #6172	-	when	a new typedef	right	after	after-a-held-back-one	read-again
 #6172	-	when	a new struct	right	after	after-a-held-back-one	read-again
 #6172	-	when	sizeof(*e), enum E completed	right	after-a-held-back-one
-#6202	T4	redecl	int x(void);	block-then-file	accepted	*
-#6202	T4	redecl	int x();	block-then-file	accepted	*
-#6202	T4	redecl	int x(int);	block-then-file	accepted	*
-#6202	T4	redecl	int x(float);	block-then-file	accepted	*
-#6202	T4	redecl	long x(void);	block-then-file	accepted	*
-#6202	T4	redecl	const int x(void);	block-then-file	accepted	*
+#6172	-	redecl	int x(void);	block-then-file	right	static int x(void);	static int x(void) { return 1; }
+#6172	-	redecl	int x();	block-then-file	right	static int x(void);	static int x(void) { return 1; }
+#6172	-	redecl	const int x(void);	block-then-file	right	static int x(void);	static int x(void) { return 1; }
