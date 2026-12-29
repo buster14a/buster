@@ -3884,6 +3884,49 @@ static bool names_at(const char* root, const char* commit, const Pairs* places, 
     return there && !names->staged;
 }
 
+// The commit that HEAD and `target` have both started from. If each has merged a third branch, or one of them the other's from before, there are several,
+// none of them in another one. Then it is a merge of them all, as `git merge` makes one for itself: with one of them alone, what both sides have from the
+// others would look like a change of each, and conflict where one of them has gone on from it.
+static char* merge_start(const char* root, const char* target)
+{
+    char* const all = git(root, "merge-base", "--all", "HEAD", (char*)target);
+    char* result = NULL;
+    size_t count = 0u;
+    for (char* next = all; next != NULL && next[0] != 0; count += 1u)
+    {
+        char* const end = strchr(next, '\n');
+        if (end != NULL)
+        {
+            *end = 0;
+        }
+        if (result == NULL)
+        {
+            result = next;
+        }
+        else
+        {
+            // With a conflict among them the tree has git's markers in it, and stays the start all the same.
+            Text tree;
+            const int status = git_status(root, &tree, "merge-tree", "--write-tree", "-z", "--no-messages", result, next);
+            if (status > 1)
+            {
+                die("git merge-tree failed (exit %d)", status);
+            }
+            result = git(root, "commit-tree", slice_text(slice_of(tree.bytes)), "-p", result, "-p", next, "-m", "What two branches have started from");
+        }
+        next = end != NULL ? end + 1 : NULL;
+    }
+    if (result == NULL)
+    {
+        die("this branch and %s have no commit in common", target);
+    }
+    if (count > 1u)
+    {
+        printf("restructure: the branch has started from %zu commits, which are merged for that\n", count);
+    }
+    return result;
+}
+
 // Returns whether the merge has no conflict and is committed. `named` gets the number of mentions that the branch's author has to look at.
 static bool merge(const char* root, const char* target, const Pairs* places, size_t* named)
 {
@@ -3897,7 +3940,7 @@ static bool merge(const char* root, const char* target, const Pairs* places, siz
         die("%s has no %s: nothing has moved there", target, BUSTER_RESTRUCTURE_MAP);
     }
     const Map map = map_read((Slice){ map_text.bytes, map_text.length }, BUSTER_RESTRUCTURE_MAP);
-    char* base = git(root, "merge-base", "HEAD", (char*)target);
+    char* base = merge_start(root, target);
     Names names;
     Names old_names;
     Moves moves = { 0 };
@@ -4957,6 +5000,34 @@ static bool self_test(void)
     test_commit(root, "resolved");
     ok = test_expect(strcmp(git(root, "rev-parse", "HEAD^2"), git(root, "rev-parse", "moved")) == 0, "the resolved merge has another parent") && ok;
 
+    // A branch that has merged another one from before the move, as main did too. So the two have two commits in common, neither of them in the other, and
+    // the branch has gone on from both: whichever of the two alone is the start, a change that both sides have would look like a conflict.
+    git(root, "checkout", "--quiet", "--detach", "topic~1");
+    file_write(formatted("%s/src/buster/compiler/lane.c", root), slice_of("int lane;\nint shared;\n"), 0644);
+    test_commit(root, "shared");
+    git(root, "tag", "shared");
+    git(root, "checkout", "--quiet", "--detach", "topic~1");
+    file_write(formatted("%s/docs/early.md", root), slice_of("Early.\n"), 0644);
+    test_commit(root, "main before the move");
+    git(root, "tag", "early");
+    git(root, "merge", "--quiet", "--no-edit", "shared");
+    (void)apply(root, &map, &(Left){ 0 });
+    file_write(formatted("%s/%s", root, BUSTER_RESTRUCTURE_MAP), slice_of(test_map), 0644);
+    test_commit(root, "the move with a branch in it");
+    git(root, "tag", "crossed");
+    git(root, "checkout", "--quiet", "--detach", "shared");
+    git(root, "merge", "--quiet", "--no-edit", "early");
+    file_write(formatted("%s/src/buster/compiler/lane.c", root), slice_of("int lane;\nint shared = 1;\n"), 0644);
+    file_write(formatted("%s/docs/early.md", root), slice_of("Early, and more.\n"), 0644);
+    test_commit(root, "the branch goes on");
+    const Sample crossed[] = {
+        { "src/buster/lane.c", "int lane;\nint shared = 1;\n" },
+        { "docs/early.md", "Early, and more.\n" },
+    };
+    ok = test_expect(merge(root, "crossed", &(Pairs){ 0 }, &named), "a merge from two starts has a conflict") && ok;
+    ok = test_same(root, crossed, sizeof(crossed) / sizeof(crossed[0])) && ok;
+    ok = test_expect(check(root, &map), "the merge from two starts left something behind") && ok;
+
     // A file that the map has no place for.
     file_write(formatted("%s/tools/wavefront/wf_new.c", root), slice_of("int new;\n"), 0644);
     test_commit(root, "undecided");
@@ -4973,7 +5044,7 @@ static bool self_test(void)
     int status = 0;
     ok = test_expect(wait(&status) > 0 && status == 0, "the test's directory stays") && ok;
     printf("restructure --self-test: %s (exact places, patterns, one without a place; paths, includes, names, words, a text that keeps them, links to commits and to other repositories, samples; wrapping; a second run; a merge without "
-           "a conflict and one with one; definitions: the move, the account with planted faults, branches over it, refusals, stages)\n",
+           "a conflict, one with one, and one from two starts; definitions: the move, the account with planted faults, branches over it, refusals, stages)\n",
            ok ? "PASS" : "FAIL");
     return ok;
 }
