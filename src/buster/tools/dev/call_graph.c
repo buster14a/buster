@@ -88,9 +88,6 @@ static const CallGraphAllowed call_graph_allowed[] = {
     // level, counted in the depth argument and capped at BUSTER_EXECUTABLE_SCRIPT_MAX_DEPTH (1024), past which the
     // expression reads as not pending.
     { .functions = BUSTER_S8_INIT("executable_script_expr_pending") },
-    // executable_script_expr_has_absolute walks the same script expression tree, one call per level, capped at
-    // BUSTER_EXECUTABLE_SCRIPT_MAX_DEPTH (1024), past which the expression reads as holding no ABSOLUTE().
-    { .functions = BUSTER_S8_INIT("executable_script_expr_has_absolute") },
 };
 
 // The recursion the style permits in the wavefront engine (src/buster/compiler/), checked in each driver's unit with

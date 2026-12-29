@@ -3460,7 +3460,7 @@ static uint32_t wf_req_align_check_cold(WfEngine* eng, int64_t av)
     uint32_t result = 0u;
     if (av > 4096)
     {
-        wf_fail_cold(eng, "requested alignment above 4096 is not supported");
+        wf_fail_limit_cold(eng, "requested alignment above 4096 is not supported");
     }
     else if (av != 0)
     {
@@ -4093,7 +4093,9 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
              kind == WF_ATTR_PRESERVE_NONE || kind == WF_ATTR_EXT_VECTOR_TYPE ||
              kind == WF_ATTR_ADDRESS_SPACE)
     {
+        const bool was_failed = eng->failed;
         wf_attr_refuse_cold(eng, name, len, " attribute is not supported");
+        eng->fail_limit = eng->fail_limit || (eng->failed && !was_failed);
     }
 }
 
@@ -4116,16 +4118,20 @@ static uint32_t wf_attr_vector_size_cold(WfEngine* eng, uint32_t args, uint32_t 
     uint32_t next = args;
     const WfConst asked = args < args_end ? wf_const_int_cold(eng, args, args_end, WF_CONTEXT_VECTOR_SIZE, &next) : wf_const_unknown(wf_type_of_word(wf_ty_void()), WF_REASON_NONE);
     const bool constant = wf_const_is_integer(&asked) && next == args_end;
-    const char* const wrong = args == args_end      ? "the vector_size attribute takes one argument, the vector's size in bytes"
-                              : !constant           ? "the vector_size attribute's argument is not an integer constant"
-                              : asked.integer <= 0  ? "the size of a vector is not positive"
-                              : asked.integer > (__int128)BUSTER_WF_MAX_VECTOR ? "a vector of more than 4096 bytes is not supported"
-                                                    : NULL;
+    const char* const wrong = args == args_end     ? "the vector_size attribute takes one argument, the vector's size in bytes"
+                              : !constant          ? "the vector_size attribute's argument is not an integer constant"
+                              : asked.integer <= 0 ? "the size of a vector is not positive"
+                                                   : NULL;
+    const bool large = wrong == NULL && asked.integer > (__int128)BUSTER_WF_MAX_VECTOR;
     if (wrong != NULL)
     {
         wf_fail_cold(eng, wrong);
     }
-    return wf_vector_size_join_cold(eng, before, wrong == NULL ? (uint32_t)asked.integer : 0u);
+    else if (large)
+    {
+        wf_fail_limit_cold(eng, "a vector of more than 4096 bytes is not supported");
+    }
+    return wf_vector_size_join_cold(eng, before, wrong == NULL && !large ? (uint32_t)asked.integer : 0u);
 }
 
 // The same for wf_read_attr_cold: OUT gets the size, unless its caller takes none.
@@ -4134,7 +4140,7 @@ static void wf_take_vector_size_cold(WfEngine* eng, uint32_t args, uint32_t args
 {
     if (out == NULL || out->vector == BUSTER_WF_NO_VECTOR)
     {
-        wf_fail_cold(eng, "the vector_size attribute is not supported here");
+        wf_fail_limit_cold(eng, "the vector_size attribute is not supported here");
     }
     else
     {
@@ -4151,9 +4157,14 @@ static WfType wf_type_vector_cold(WfEngine* eng, WfType t, uint32_t bytes)
     const bool lane = (wf_type_is_int(t) || wf_type_is_real(t)) && !wf_ty_is_bool(t.word) && !wf_ty_is_atomic(t.word);
     const uint32_t size = lane ? wf_type_byte_size(eng, t.word) : bytes;
     WfType result = t;
-    if (!lane)
+    const char* const no_lane = "the vector_size attribute applies only to an integer type other than _Bool and to a real floating type";
+    if (!lane && wf_ty_is_atomic(t.word))
     {
-        wf_fail_cold(eng, "the vector_size attribute applies only to an integer type other than _Bool and to a real floating type");
+        wf_fail_limit_cold(eng, no_lane); // clang has vectors of _Atomic lanes
+    }
+    else if (!lane)
+    {
+        wf_fail_cold(eng, no_lane);
     }
     else if (bytes % size != 0u)
     {
@@ -4161,7 +4172,7 @@ static WfType wf_type_vector_cold(WfEngine* eng, WfType t, uint32_t bytes)
     }
     else if (((bytes / size) & (bytes / size - 1u)) != 0u)
     {
-        wf_fail_cold(eng, "a vector whose number of elements is not a power of 2 is not supported");
+        wf_fail_limit_cold(eng, "a vector whose number of elements is not a power of 2 is not supported");
     }
     else
     {
