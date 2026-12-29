@@ -1744,6 +1744,10 @@ static const WfVlRow wf_vl_address[] = {
     // The ninth row was initialized through the second member of the union.
     { "\n#define R {1,{.y=2},3}\nconst struct {unsigned a; union {unsigned x,y;} b; unsigned c;} tbl[] = "
       "{R,R,R,R,R,R,R,R,R,R,R,R}; unsigned v = tbl[8].b.x;", "it reads an object 'tbl'", false },
+    // Implicit choices before and after the first explicit choice in a table of nested unions.
+    { "\n#define I {0,{1},2}\n#define E {1,{.y=2},3}\n#define S I,I,I,E,E,E\n"
+      "const struct {unsigned a; union {unsigned x,y;} b; unsigned c;} tbl[] = {S,S,S,S,I};"
+      "unsigned v = tbl[12].b.y;", "it reads an object 'tbl'", false },
     { "const volatile int n = 1; int x = n;", "it reads an object 'n'", false },
     { "const int n __attribute__((weak)) = 1; int x = n;", "it reads an object 'n'", false },
     { "extern const int n; int x = n;", "it reads an object 'n'", false },

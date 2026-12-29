@@ -114,6 +114,41 @@ static const BtNested bt_nested[] = {
     BT_SIXTEEN, BT_SIXTEEN, { 3, 0, { 5 }, { .large = 91 }, 7 }
 };
 
+// Partial records and a missing inner element interrupt two runs with identical separators.
+typedef struct __attribute__((packed))
+{
+    unsigned char flags;
+    unsigned short key;
+} BtCell;
+
+#define BT_LINE(x) { { BT_A | x, 1 }, { BT_B | x, 512 }, { BT_C | x, 4096 } }
+#define BT_LINES BT_LINE(1), BT_LINE(2), BT_LINE(3), BT_LINE(4), BT_LINE(5), BT_LINE(6), BT_LINE(7), BT_LINE(8)
+
+static const BtCell bt_grid[][3] = {
+    BT_LINES, BT_LINES, BT_LINES, { { BT_A }, { BT_B, 3 } }, BT_LINES,
+    { { BT_C, 7 }, { BT_B }, { BT_A, 9 } }, { { BT_C, 2 }, { BT_B }, { BT_A, 5 } }, BT_LINES
+};
+
+// The first explicit union member changes how the initializer tracks later implicit members.
+typedef struct
+{
+    unsigned index;
+    union
+    {
+        unsigned x;
+        unsigned y;
+    } value;
+    unsigned end;
+} BtChoice;
+
+#define BT_IMPLICIT(x) { 0, { x }, 8 }
+#define BT_EXPLICIT(x) { 1, { .y = x }, 9 }
+#define BT_CHOICES BT_IMPLICIT(4), BT_IMPLICIT(5), BT_IMPLICIT(6), BT_EXPLICIT(7), BT_EXPLICIT(8), BT_EXPLICIT(9)
+
+static const BtChoice bt_choices[] = {
+    BT_CHOICES, BT_CHOICES, BT_CHOICES, BT_CHOICES, BT_EXPLICIT(17), BT_IMPLICIT(4), BT_EXPLICIT(27)
+};
+
 #define BT_COUNT(a) (sizeof(a) / sizeof((a)[0]))
 #define BT_ADD(x) h = h * 97u + (unsigned long long)(x)
 
@@ -153,6 +188,20 @@ unsigned long long bt_check(void)
         {
             BT_ADD(n >= 11 && n <= 14 ? p->detail.small : p->detail.large);
         }
+    }
+    for (unsigned i = 0u; i < BT_COUNT(bt_grid); i += 1u)
+    {
+        for (unsigned j = 0u; j < BT_COUNT(bt_grid[i]); j += 1u)
+        {
+            BT_ADD(bt_grid[i][j].flags);
+            BT_ADD(bt_grid[i][j].key);
+        }
+    }
+    for (unsigned i = 0u; i < BT_COUNT(bt_choices); i += 1u)
+    {
+        const BtChoice* p = &bt_choices[i];
+        BT_ADD(p->end);
+        BT_ADD(p->index == 0 ? p->value.x : p->value.y);
     }
     return h;
 }
