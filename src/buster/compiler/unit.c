@@ -2556,6 +2556,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->fn_local_align = 0u;
     eng->decl_is_tls = false;
     eng->stream_init.active = false;
+    eng->stream_init.state = WF_STREAM_NONE;
+    eng->stream_init_lead = 0u;
     eng->sym_count = 1u;
     eng->local_sym_count = 0u;
     eng->reloc_count = 0u;
