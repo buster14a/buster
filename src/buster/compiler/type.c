@@ -945,6 +945,19 @@ static inline uint32_t wf_complex_elem_ty(const WfEngine* eng, uint32_t ty)
     return eng->structs[sid].vec_elem_ty;
 }
 
+// A word that two types of lanes, or two complex types, of one kind have both.
+static inline uint32_t wf_lanes_key(const WfStructInfo* si)
+{
+    return (si->vec_elem_ty * UINT32_C(0x9e3779b1) + si->size * 2u + si->is_vector) ^ (si->align << 24);
+}
+
+// Whether the type si has the lanes and the alignment of want.
+static inline bool wf_has_lanes(const WfStructInfo* si, const WfStructInfo* want)
+{
+    return si->is_vector == want->is_vector && si->vec_elem_ty == want->vec_elem_ty && si->size == want->size && si->align == want->align &&
+           si->first_field == 0u && (si->overlap_flags & BUSTER_WF_STRUCT_STANDS_IN) == 0u;
+}
+
 // The vector or complex type that want describes, one struct number for each (#6193). The first 128 of a unit are in
 // vec_type_cache, and the others are found behind the last of those.
 BUSTER_WF_COLD_OZ
@@ -952,14 +965,21 @@ static uint32_t wf_type_with_lanes_cold(WfEngine* eng, WfStructInfo want)
 {
     const uint32_t cached = eng->vec_type_count;
     const uint32_t behind = cached == BUSTER_WF_MAX_VEC_TYPES ? eng->vec_type_cache[cached - 1u] + 1u : UINT32_MAX;
+    const uint32_t key = wf_lanes_key(&want);
     uint32_t sid = 0u;
-    for (uint32_t i = 0u; sid == 0u && (i < cached || (behind <= eng->struct_count && i - cached <= eng->struct_count - behind)); i += 1u)
+    for (uint32_t from = 0u; sid == 0u && from < cached; from += 16u)
     {
-        const uint32_t at = i < cached ? eng->vec_type_cache[i] : behind + (i - cached);
-        const WfStructInfo* const si = &eng->structs[at];
-        const bool one = si->is_vector == want.is_vector && si->vec_elem_ty == want.vec_elem_ty && si->size == want.size &&
-                         si->align == want.align && si->first_field == 0u && (si->overlap_flags & BUSTER_WF_STRUCT_STANDS_IN) == 0u;
-        sid = one ? at : 0u;
+        const __mmask16 some = wf_first_rows(cached - from);
+        const __m512i keys = _mm512_maskz_loadu_epi32(some, eng->vec_type_key + from);
+        for (uint32_t left = _mm512_mask_cmpeq_epi32_mask(some, keys, _mm512_set1_epi32((int)key)); left != 0u && sid == 0u; left &= left - 1u)
+        {
+            const uint32_t at = eng->vec_type_cache[from + (uint32_t)__builtin_ctz(left)];
+            sid = wf_has_lanes(&eng->structs[at], &want) ? at : 0u;
+        }
+    }
+    for (uint32_t at = behind; sid == 0u && at <= eng->struct_count; at += 1u)
+    {
+        sid = wf_has_lanes(&eng->structs[at], &want) ? at : 0u;
     }
     if (sid == 0u && !wf_ensure_struct_cap(eng))
     {
@@ -974,6 +994,7 @@ static uint32_t wf_type_with_lanes_cold(WfEngine* eng, WfStructInfo want)
         if (cached < BUSTER_WF_MAX_VEC_TYPES)
         {
             eng->vec_type_cache[cached] = sid;
+            eng->vec_type_key[cached] = key;
             eng->vec_type_count = cached + 1u;
         }
     }

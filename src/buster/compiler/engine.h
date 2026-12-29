@@ -173,16 +173,19 @@ __asm__(
 #define BUSTER_WF_PRESERVE_WARM_OZ __attribute__((noinline, minsize, section(".text.wf_warm_be")))
 #define BUSTER_WF_PRESERVE_WARM_PM __attribute__((noinline, preserve_most, minsize, section(".text.wf_warm_be")))
 #define BUSTER_WF_PRESERVE_WARM_FE __attribute__((noinline, preserve_most, section(".text.wf_warm_fe")))
-#define BUSTER_WF_PRESERVE_COLD __attribute__((noinline, cold, preserve_most, minsize))
-#define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize))
-#define BUSTER_WF_COLD_OZ __attribute__((noinline, cold, minsize))
+// The three for .text.unlikely. have no `minsize`, whatever their names say: a few hundred of these functions do run, once a declaration or an
+// expression of some kind, and took 0.2% to 0.8% more of the lowering's instructions with it. The file is 18 KB larger without.
+#define BUSTER_WF_PRESERVE_COLD __attribute__((noinline, cold, preserve_most))
+#define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold, preserve_most))
+#define BUSTER_WF_COLD_OZ __attribute__((noinline, cold))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold")))
 #define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_tail")))
 #define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_end")))
 #define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize, section(".text.wf_cold_end")))
 #define BUSTER_WF_HOT_BE_PM __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
-#define BUSTER_WF_WARM_OZ __attribute__((noinline, minsize, section(".text.wf_warm_be")))
+// Without `minsize` too, whatever the name says: its 35 functions had 0.1% to 0.2% more instructions with it, and as many or more L1I misses.
+#define BUSTER_WF_WARM_OZ __attribute__((noinline, section(".text.wf_warm_be")))
 #define BUSTER_WF_UNLIKELY_OZ __attribute__((noinline, minsize, section(".text.unlikely.")))
 #define BUSTER_WF_PRESERVE_UNLIKELY __attribute__((noinline, preserve_most, section(".text.unlikely.")))
 #else
@@ -3364,6 +3367,18 @@ typedef enum WfInitUse
     WF_INIT_AUTO, // stores into a slot of the function's frame, whose bytes are 0
 } WfInitUse;
 
+// How the last value began that is a member's (`r->a`): its tokens up to the last `.` or `->`, what the first name in them means, and the
+// structure of that member. In a list like `{ .a = r->a, .b = r->b }` the next value begins the same way (wf_init_like_last).
+typedef struct WfInitPrefix WfInitPrefix;
+struct WfInitPrefix
+{
+    WfBind bind;
+    uint32_t id;
+    uint32_t s;
+    uint32_t n; // 0: there is none, or it has more than BUSTER_WF_INIT_PREFIX tokens
+    uint32_t sid;
+};
+
 // One initializer being read by wf_init_next. Its frames are eng->init_stack->frames from `first` up to eng->init_frame_top, where a
 // walk that starts inside this one begins.
 typedef struct WfInitWalk WfInitWalk;
@@ -3378,6 +3393,7 @@ struct WfInitWalk
     uint32_t raw_at; // the rest of a run of packed bytes, in eng->raw_byte_buf
     uint32_t raw_left;
     uint32_t relocs; // data_reloc_from for a static object's value, while a compound literal in it is initialized
+    WfInitPrefix like; // of an automatic object's values
     uint8_t use; // WfInitUse
     bool fresh; // nothing has been read: the next value is the object's own
     bool open; // the object is a static array without a size, whose bytes are cleared when a value first reaches them
@@ -3861,7 +3877,6 @@ struct WfEngine
     uint32_t expr_ol_top;
     uint32_t expr_ol_stk[32];
     uint32_t call_leaf_top;
-    WfVal call_leaf_vals[128];
     uint64_t fn_at_bloom;
     uint32_t addr_taken_ids[64];
     const uint32_t* cur_param_ids;
@@ -3999,6 +4014,7 @@ struct WfEngine
     uint32_t rodata_cap;
     uint8_t* data_sec;
     uint32_t data_used;
+    uint32_t data_left; // how far behind data_used something was written that was given up: the next unit of a batch has to find zeros there
     uint32_t data_cap;
     uint32_t bss_used;
     uint8_t* tdata;
@@ -4134,6 +4150,7 @@ struct WfEngine
 
     // Deferred static inline function pool (allocated lazily on first static inline; eliminates lowering unused header inlines!)
     void* inl_defs;
+    uint32_t* inl_names; // whose they are: a scan over all of them looks at nothing else
     uint32_t inl_def_count;
     uint32_t inl_def_cap;
     uint32_t* inl_param_ids;
@@ -4701,6 +4718,7 @@ struct WfEngine
     WfRoStrPool ro_str;
     // Then arrays that a small unit writes to only at the start, a page or less for each start. call_leaf_vals puts three starts into one page.
     WfIncFrame inc_stack[BUSTER_WF_MAX_INC_DEPTH];
+    WfVal call_leaf_vals[128 + 4]; // wf_call_plain_values writes four at a time
     WfStreamInit stream_init;
     uint32_t expr_ostk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
     uint64_t is_macro_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));
@@ -4718,6 +4736,7 @@ struct WfEngine
     const char* cli_undefs[64];
     char sys_inc_buf[8][128];
     uint32_t vec_type_cache[BUSTER_WF_MAX_VEC_TYPES];
+    uint32_t vec_type_key[BUSTER_WF_MAX_VEC_TYPES]; // wf_lanes_key of each
     uint64_t member_l1_dirty[BUSTER_WF_MEMB_L1_SIZE / 64u];
     uint16_t snap_dirty_ids[128];
     // The runs of text without a directive in them that the lexer's last call read (wf_pp_place_of, #6213).

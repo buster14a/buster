@@ -140,20 +140,6 @@ static inline const WfDeferredInline* wf_ai_def(const WfEngine* eng, const WfDef
 #endif
 }
 
-// The place of name_id among the first count of names, or count. names is aligned and has 16 more after its last.
-static inline uint32_t wf_ai_find(const uint32_t* names, uint32_t count, uint32_t name_id)
-{
-    const __m512i want = _mm512_set1_epi32((int)name_id);
-    uint32_t result = count;
-    for (uint32_t i = 0u; i < count && result == count; i += 16u)
-    {
-        const uint32_t same = _mm512_cmpeq_epi32_mask(_mm512_load_si512((const void*)(names + i)), want);
-        const uint32_t at = i + _tzcnt_u32(same);
-        result = same != 0u && at < count ? at : result;
-    }
-    return result;
-}
-
 // Brings def_names up to the definitions kept back so far. False when they are too many.
 BUSTER_WF_UNLIKELY_OZ
 static bool wf_ai_list_defs_cold(WfEngine* eng, WfAlwaysInline* st)
@@ -515,12 +501,12 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
 static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bool* ok)
 {
     const uint32_t count = st->fn_count;
-    uint32_t result = wf_ai_find(st->fn_names, count, name_id);
+    uint32_t result = wf_find_word(st->fn_names, count, name_id);
     *ok = result < count;
     if (!*ok && wf_ai_def_count(eng) != 0u && count < BUSTER_WF_AI_MAX_FNS &&
         (st->listed == wf_ai_def_count(eng) || wf_ai_list_defs_cold(eng, st)))
     {
-        const uint32_t at = wf_ai_find(st->def_names, st->def_count, name_id);
+        const uint32_t at = wf_find_word(st->def_names, st->def_count, name_id);
         const WfHiddenScopes hidden = at < st->def_count ? wf_hide_scopes(eng) : (WfHiddenScopes){ 0 };
         *ok = at < st->def_count && !hidden.no_room;
         if (*ok)
