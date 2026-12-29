@@ -337,32 +337,16 @@ Part of [the wavefront guide](wavefront.md).
   null pointer in each place, taken or not, and calls through a function pointer without a prototype beside one with it ([#6148](https://github.com/buster14a/buster/issues/6148)).
 - `deep_pointers.c` ([#6077](https://github.com/buster14a/buster/issues/6077)): pointers of eight to twelve levels, and of five and
   six to a function, which a type's word can't count: read, written, stepped, passed and compared, and the qualifiers of each level.
-- `redeclare.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 43 values of names that are declared more than
-  once at file scope. An array behind a declaration with a size has that size, whatever its initializer holds, and
-  `redeclare_main.c`, which clang builds, reads such arrays to their end. A function can be declared through a typedef behind
-  another declarator, `F *p, f;`. A pointer to an array that one declaration counts, `gnu_inline` bodies, old-style
-  definitions on both sides of a prototype, and types that a constant defines, are the others. The units that have to be
-  refused are in `diag/clauses.txt` under 6.7 and 6.9, and in `wf_fx_diagnostics` as `again_*`.
-- `list_names.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 38 values of tags and enumerators that a parameter list
-  declares under names that the file has too, for functions that are read at once, held back or expanded, and for lists without
-  a body. Behind each the file's names mean what they did. In 15 functions the list has a size that the entry computes, with
-  names on both sides of a call.
-- `scopes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 27 values that depend on which declaration a name
-  means, where blocks, statements, statement expressions, expanded functions and parameter lists declare it again: where its scope
-  begins and ends, what may stand twice, an enumerator that hides a variable, a parameter that the rest of its list names, and
-  one that hides a prototype which nothing has read yet. The units that have to be refused are in `diag/clauses.txt` under
-  6.7p3, and in `wf_fx_diagnostics` as `again_local_*` and `again_param_*`.
-- `block_linkage.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 14 values about objects and functions that a block
-  declares: which one a name means behind names that hide it, the composite type inside the block and the file's outside, the
-  conversions of a call, and a name that is free again behind the block. The units that have to be refused are in
-  `diag/clauses.txt` under 6.5.1p2 and 6.7, and in `wf_fx_diagnostics` as `linked_*`.
-- `hidden_scopes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 13 values of a function's own tags, enumerators and
-  variables behind the first use of a file-scope declaration whose lists name undeclared tags, or that needs another one, of a variable
-  with the name of a function that a block declares, and of a call by such a declaration in front of the file's prototype.
-- `read_again.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 27 values of constants that declare a tag or an
-  enumerator behind a use of an outer one with the same name, and that one reader leaves to another one half-way. In sizes,
-  labels, widths, designators and initializers, and what the name means in the rest of the block. Also of operands whose type is read
-  on its own: compound literals behind `sizeof`, and those of `_Generic` and `__builtin_choose_expr`.
+- Entities and scopes ([#6202](https://github.com/buster14a/buster/issues/6202), T4). Each value depends on which declaration a name
+  means, and the comment at the top of each file says how. The units that have to be refused are in `diag/clauses.txt` under 6.2.1p4,
+  6.5.1p2, 6.7, 6.7p3, 6.8.4p3, 6.8.5p5 and 6.9, and in `wf_fx_diagnostics` as `again_*`, `linked_*` and `statement_*`.
+  - `redeclare.c`: 43 values of names that are declared more than once at file scope. `redeclare_main.c`, which clang builds, reads the
+    arrays that a declaration with a size completes to their end.
+  - `list_names.c`: 38 of tags and enumerators that a parameter list declares, in functions that are read at once, held back or expanded.
+  - `scopes.c`: 27 of blocks, statements, lists, statement expressions, expanded functions and parameters.
+  - `block_linkage.c`: 14 of objects and functions that a block declares, and of their types inside the block and behind it.
+  - `hidden_scopes.c`: 13 of a function's own names behind the first use of a declaration that is only read then.
+  - `read_again.c`: 27 of text that is read more than once and declares something: constants, operands, and the statements around them.
 - `half_float_fn_type.c` ([#6028](https://github.com/buster14a/buster/issues/6028)): the type of a function that has only a prototype, taken by
   `__typeof__`, `&`, `*`, `?:`, `,`, `_Generic` and the calls through each, in a unit with a typedef of a half float.
 - `prototypes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): functions that are declared more than once, with a
