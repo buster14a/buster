@@ -880,8 +880,10 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
                          vis == STV_DEFAULT && np != 0u && (!(np == 1u && kinds[ps] == WF_TOK_KW_VOID) || f->kept[1] == 0u || f->code == 0u) &&
                          end + 1u - tail < 4096u && !eng->emitting_deferred && !(eng->lazy_static_fns && eng->qfn_count != 0u) &&
                          eng->inl_defs != NULL && eng->inl_def_count < eng->inl_def_cap &&
-                         (eng->in_tile_lazy || wf_inl_store_fits(eng, end + 1u - tail)))
+                         (eng->in_tile_lazy || wf_inl_store_fits(eng, end + 1u - tail)) && wf_inline_list_can_wait(eng, ps, np))
                 {
+                    // All hits on this prefix will have the same result type.
+                    wf_check_definition_result(eng, f->ty);
                     const uint64_t extra_link = (made_inline ? BUSTER_WF_FUNC_ALWAYS_INLINE_BIT : 0u) | link;
                     const uint64_t bind0 = f->bind[0] | extra_link;
                     const uint64_t bind1 = f->bind[1] | extra_link;
@@ -915,6 +917,41 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
     return next;
 }
 
+// The only new bindings inside this loop are the inline names
+// themselves, all fresh. A list of the same kinds and payloads has
+// the same record-completeness and parameter-name checks.
+static inline bool wf_fs_checked_list(const WfEngine* eng, uint32_t* slots, uint32_t ps, uint32_t n)
+{
+    const uint32_t* const d = eng->tile->data + ps;
+    const uint8_t* const k = eng->tile->kind + ps;
+    // Mix the first and last type of a list of named parameters.
+    // Only the two masked comparisons below can prove a match.
+    const uint32_t h = _mm_crc32_u32(_mm_crc32_u32(n, d[0]), d[n > 1u ? n - 2u : 0u]);
+    const uint32_t slot = h & 127u;
+    const uint32_t saved = slots[slot];
+    const uint32_t p = saved >> 5;
+    bool ok = false;
+    if (n <= 16u && (saved & 31u) == n)
+    {
+        const __mmask16 m = (__mmask16)_bzhi_u32(65535u, n);
+        const __m256i prev = _mm256_loadu_si256((const void*)(eng->tile->kind + p));
+        const uint32_t kd = _mm256_mask_cmpneq_epi8_mask(m, _mm256_loadu_si256((const void*)k), prev);
+        const __mmask16 payload = (__mmask16)wf_inl_list_mask(_mm512_loadu_si512(k), n);
+        const uint32_t dd = _mm512_mask_cmpneq_epi32_mask(payload, _mm512_loadu_si512(d), _mm512_loadu_si512(eng->tile->data + p));
+        ok = (kd | dd) == 0u;
+    }
+    if (!ok)
+    {
+        ok = wf_inline_list_can_wait(eng, ps, n);
+        if (n <= 16u && ok)
+        {
+            _Static_assert(BUSTER_WF_TILE_MAX <= (UINT32_MAX >> 5), "a list position and a five-bit length");
+            slots[slot] = (ps << 5) | n;
+        }
+    }
+    return ok;
+}
+
 // Binds a streak of `static inline` definitions from *io_p on up to limit, reusing prefixes stamped with gen in
 // eng->inl_prefixes (#6506). Returns true if *io_p reached limit or a non-`static inline` declaration so
 // wf_fs_phrase_run should continue; false if *io_p stopped on a `static inline` declaration that wf_lower_tile must read.
@@ -934,6 +971,7 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
     else
     {
         uint32_t room = wf_fs_room(eng);
+        uint32_t slots[128] = { 0 };
         while (p < limit && kinds[p] == WF_TOK_KW_STATIC && kinds[p + 1u] == WF_TOK_KW_INLINE)
         {
             const uint8_t k2 = kinds[p + 2u];
@@ -968,7 +1006,7 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
                         const bool is_void = np == 1u && kinds[ps] == WF_TOK_KW_VOID;
                         if (BUSTER_LIKELY(end < count && kinds[end] == WF_TOK_RBRACE && body < 4096u &&
                                           (in_tile || wf_inl_store_fits(eng, body)) &&
-                                          np != 0u && (!is_void || c->kept1 == 0u || c->code == 0u)))
+                                          np != 0u && (!is_void || c->kept1 == 0u || c->code == 0u) && wf_fs_checked_list(eng, slots, ps, np)))
                         {
                             room -= wf_fs_store_inline(eng, tile, kinds, datas, id, c->ty, c->code, c->bind[0], c->bind[1], c->kept1, ps, np, tail,
                                                        body, c->made_inline != 0u);
@@ -1485,6 +1523,7 @@ static uint32_t wf_fs_queue_typed(WfEngine* eng, uint32_t ps, uint32_t n, uint32
                 // Classifying a record can complete a lazy type or issue a diagnostic.
                 if ((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
                 {
+                    wf_check_definition_result(eng, ty);
                     (void)wf_ret_struct_needs_full(eng, ty);
                 }
                 eng->vm_params = false;

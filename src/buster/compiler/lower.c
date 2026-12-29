@@ -3988,6 +3988,16 @@ static inline void wf_check_result_type(WfEngine* eng, uint32_t ty)
     }
 }
 
+// A definition's result must be complete or void (C17 6.9.1p3).
+static inline void wf_check_definition_result(WfEngine* eng, uint32_t ty)
+{
+    const uint32_t mask = BUSTER_WF_TY_VOID | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY;
+    if ((ty & mask) == BUSTER_WF_TY_STRUCT && BUSTER_UNLIKELY(!wf_type_record_complete(eng, ty)) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, BUSTER_WF_INCOMPLETE_RESULT);
+    }
+}
+
 // A definition's adjusted parameter types must be complete (C17 6.7.6.3p4).
 static inline void wf_check_definition_params(WfEngine* eng, const uint32_t* types, uint32_t nparams)
 {
@@ -29304,11 +29314,6 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->tok_data = tile->data;
     const uint32_t body_len = body_end - body_start;
 
-    // Each parameter was checked when its definition's list was read.
-    if (BUSTER_UNLIKELY((ret_type & BUSTER_WF_TY_STRUCT) != 0u))
-    {
-        wf_check_complete_cold(eng, ret_type, BUSTER_WF_INCOMPLETE_RESULT);
-    }
     if (BUSTER_UNLIKELY(body_len > 4096u ||
                          eng->label_count + BUSTER_WF_FN_LABEL_ROOM >= BUSTER_WF_MAX_LABELS ||
                          eng->patch_count + 512u >= BUSTER_WF_MAX_PATCHES ||
@@ -31416,6 +31421,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                          body_end > body_start && body_end < count &&
                          (body_end - body_start) + 1u + plen + 2u <= BUSTER_WF_TILE_MAX - 64u))
     {
+        wf_check_definition_result(eng, base_ty);
         bool deferred = false;
         const WfBind prev_b = eng->binds[name_id];
         const bool prev_is_fn = (wf_bind_sym_kind(prev_b) == WF_SYM_FUNC);
@@ -32682,23 +32688,33 @@ static inline __m512i wf_param_pick(__m512i lo, __m512i hi, uint32_t mask)
     return _mm512_permutex2var_epi32(lo, index, hi);
 }
 
-// Once a parameter is named, any following identifier is either a
-// different parameter or the typedef it uses. Neither can have that
-// name (C17 6.7p3 and 6.2.1p7). Compare all later positions at once.
-static inline __attribute__((always_inline)) void wf_check_param_columns(WfEngine* eng, const uint32_t* data, __m512i lo, __m512i hi, uint32_t ids, uint32_t names)
+static inline __attribute__((always_inline)) uint32_t wf_param_reuse(const uint32_t* data, __m512i lo, __m512i hi, uint32_t ids, uint32_t names)
 {
     const uint32_t last = 31u - _lzcnt_u32(ids | 1u);
+    uint32_t uses = 0u;
     for (uint32_t left = _bzhi_u32(names, last); left != 0u; left &= left - 1u)
     {
         const uint32_t at = (uint32_t)_tzcnt_u32(left);
         const __m512i id = _mm512_set1_epi32((int)data[at]);
         const uint32_t same = _mm512_cmpeq_epi32_mask(lo, id) | ((uint32_t)_mm512_cmpeq_epi32_mask(hi, id) << 16);
-        const uint32_t later = same & ids & (~1u << at);
-        if (BUSTER_UNLIKELY(later != 0u) && wf_checks_on(eng))
+        uses = same & ids & (~1u << at);
+        if (BUSTER_UNLIKELY(uses != 0u))
         {
-            wf_fail_cold(eng, (later & names) != 0u ? BUSTER_WF_REPEATED_PARAM : BUSTER_WF_HIDDEN_PARAM_TYPE);
             break;
         }
+    }
+    return uses;
+}
+
+// Once a parameter is named, any following identifier is either a
+// different parameter or the typedef it uses. Neither can have that
+// name (C17 6.7p3 and 6.2.1p7). Compare all later positions at once.
+static inline __attribute__((always_inline)) void wf_check_param_columns(WfEngine* eng, const uint32_t* data, __m512i lo, __m512i hi, uint32_t ids, uint32_t names)
+{
+    const uint32_t uses = wf_param_reuse(data, lo, hi, ids, names);
+    if (BUSTER_UNLIKELY(uses != 0u) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, (uses & names) != 0u ? BUSTER_WF_REPEATED_PARAM : BUSTER_WF_HIDDEN_PARAM_TYPE);
     }
 }
 
@@ -34439,6 +34455,56 @@ static void wf_fail_unclosed_cold(WfEngine* eng)
     wf_fail_cold(eng, eng->carry_paren != 0u ? "a '(' is never closed (expected ')')" : "a '{' is never closed (expected '}')");
 }
 
+// The aliases that could denote a record parameter by value. Like
+// wf_type_record_complete, a deferred body counts as complete. This
+// is file scope, before replaying functions with an earlier view of
+// the tags. A void alias or an open tag needs the ordinary reader.
+static inline bool wf_inline_aliases_ready(const WfEngine* eng, __m512i lo, __m512i hi, uint32_t possible)
+{
+    const __m512i index = wf_param_pick(lo, hi, possible);
+    const __mmask16 live = (__mmask16)_bzhi_u32(65535u, (uint32_t)__builtin_popcount(possible));
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i bind = _mm512_mask_i32gather_epi32(zero, live, index, eng->binds, 8);
+    // Compare the kind (wf_bind_sym_kind) and the shape of the type word together.
+    const uint32_t mask = BUSTER_WF_TY_VOID | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_PTR_MASK;
+    const __m512i shape = _mm512_and_si512(bind, _mm512_set1_epi32((mask << 8) | 0x8fu));
+    const __mmask16 records = _mm512_cmpeq_epi32_mask(shape, _mm512_set1_epi32((BUSTER_WF_TY_STRUCT << 8) | WF_SYM_TYPEDEF));
+    const __mmask16 voids = _mm512_cmpeq_epi32_mask(shape, _mm512_set1_epi32((BUSTER_WF_TY_VOID << 8) | WF_SYM_TYPEDEF));
+    const __m512i ids = _mm512_srli_epi32(bind, 8u + BUSTER_WF_TY_ID_SHIFT);
+    const __m512i sid = _mm512_and_si512(ids, _mm512_set1_epi32(BUSTER_WF_TY_SID_MASK >> BUSTER_WF_TY_ID_SHIFT));
+    const __m512i last = _mm512_set1_epi32((int)eng->struct_count);
+    const __mmask16 in = _mm512_mask_cmplt_epu32_mask(records, _mm512_sub_epi32(sid, _mm512_set1_epi32(1)), last);
+    const __m512i offsets = _mm512_mullo_epi32(sid, _mm512_set1_epi32(sizeof(WfStructInfo)));
+    _Static_assert(offsetof(WfStructInfo, complete) == 20u && offsetof(WfStructInfo, has_lazy) == 22u, "completion flags");
+    const __m512i flags = _mm512_mask_i32gather_epi32(zero, in, offsets, &eng->structs[0].complete, 1);
+    return voids == 0u && records == _mm512_test_epi32_mask(flags, _mm512_set1_epi32(0x10001u));
+}
+
+// Test an inline definition before a later declaration can complete
+// one of its types. Leave long lists, explicit tags by value and any
+// possible name conflicts to the ordinary parameter reader.
+static inline bool wf_inline_list_can_wait(const WfEngine* eng, uint32_t ps, uint32_t n)
+{
+    const __m256i k = _mm256_loadu_si256((const void*)(eng->tile->kind + ps));
+    const uint32_t ids = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_IDENT));
+    const uint32_t stars = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_STAR));
+    const __m256i tag = _mm256_sub_epi8(k, _mm256_set1_epi8(WF_TOK_KW_STRUCT));
+    const uint32_t tags = _mm256_mask_cmple_epu8_mask(UINT32_MAX, tag, _mm256_set1_epi8(WF_TOK_KW_UNION - WF_TOK_KW_STRUCT));
+    const uint32_t voids = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_KW_VOID));
+    const uint32_t check = (tags & ~(stars >> 2)) | (voids & (ids >> 1));
+    const uint32_t* const d = eng->tile->data + ps;
+    const __m512i lo = _mm512_loadu_si512(d);
+    const __m512i hi = _mm512_loadu_si512(d + 16u);
+    const uint32_t comma = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_COMMA));
+    const uint32_t names = ids & (comma >> 1);
+    // After an identifier, a star or a tag keyword, the next identifier
+    // cannot be a type specifier. Before a star a pointer suffices.
+    // No adjacent bits remain, so at most sixteen names need a lookup.
+    const uint32_t possible = _bzhi_u32(ids & ~((ids | stars | tags) << 1) & ~(stars >> 1), n);
+    return n < 32u && _bzhi_u32(check, n) == 0u && wf_param_reuse(d, lo, hi, _bzhi_u32(ids, n), names) == 0u &&
+           (possible == 0u || wf_inline_aliases_ready(eng, lo, hi, possible));
+}
+
 #include <buster/compiler/lower_decl_phrase.c>
 
 static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
@@ -34853,7 +34919,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                  ((decl_flags & 1u) != 0u || (decl_flags & 8u) != 0u || eng->decl_is_gnu_inline ||
                                   c99_inline_only) &&
                                  !eng->decl_is_weak && eng->decl_alias_target_id == 0u);
-                            if (is_proto_semi || is_lazy_inline)
+                            if (is_proto_semi || (is_lazy_inline && wf_inline_list_can_wait(eng, ps, plen)))
                             {
                                 bool has_brace_or_str = false;
                                 __m512i vk_first = _mm512_setzero_si512();
@@ -35208,7 +35274,8 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         p = body_end < count ? body_end + 1u : count;
                         const uint32_t fn_flags = vm_list | (nparams << 2) | (has_special_param ? 2u : 0u) | (decl_flags & 1u);
                         // Even a short-lived queue can outlast a forward declaration.
-                        // A parameter must be complete here, before a later definition of its tag.
+                        // The result and parameters must already be complete here.
+                        wf_check_definition_result(eng, base_ty);
                         if (has_special_param)
                         {
                             wf_check_definition_params(eng, dst_ptys, nparams);

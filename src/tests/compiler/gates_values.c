@@ -2814,6 +2814,32 @@ static const WfVlRow wf_vl_old_style[] = {
 };
 
 static const WfVlRow wf_vl_prototype[] = {
+    // Check an inline definition even if nothing takes its address or calls it.
+    { "typedef struct R R; static inline R f(int a) { return *(R*)0; } struct R { T n; };", "returns an incomplete type", false },
+    { "typedef struct R R; static inline T f(R a) { return 1; } struct R { T n; };", "parameter of incomplete type", false },
+    { "typedef union U U; static inline int f(union U u) { return 1; } union U { int n; };", "parameter of incomplete type", false },
+    { "typedef union U U; static inline int g(T x) { return x; } static inline int f(U u) { return 1; } union U { int n; };",
+      "parameter of incomplete type", false },
+    { "typedef struct R R; static inline T f(T a, T b, T c, T d, T e, T g, T h, T j, T k, T l, R r) { return 1; } struct R { T n; };",
+      "parameter of incomplete type", false },
+    { "typedef void V; static inline int f(V a) { return 1; }", "parameter has type void", false },
+    { "static inline int f(void x) { return 1; }", "parameter has type void", false },
+    { "static inline int f(T x, T x) { return 1; }", "two parameters", false },
+    { "static inline int f(T T, T x) { return 1; }", "earlier parameter hides", false },
+    { "typedef struct R R; static inline T g(R *r) { return 1; } struct R { T n; }; int f(R *r) { return g(r); }", NULL, true },
+    { "typedef struct R R; static inline int g(int R, struct R *p) { return R; } int f(void) { return g(1, 0); }", NULL, true },
+    { "typedef struct R R; static inline int g(int (*p)(R)) { return 1; } int f(void) { return g(0); }", NULL, true },
+    { "static inline int g(int (*p)(int x), int x) { return p(x); } int f(int x) { return x; }", NULL, true },
+    // A hit on the prefix can also reuse the check of a list. A change
+    // of one token kind, type name or parameter name must miss it.
+    { "static inline int g1(void) { return 1; } static inline int g2(T a, T b) { return 2; } "
+      "static inline int f(T a, T a) { return 3; }", "two parameters", false },
+    { "typedef struct R R; static inline int g1(void) { return 1; } static inline int g2(T a, T b, T c) { return 2; } "
+      "static inline int f(T a, R b, T c) { return 3; } struct R { T n; };", "parameter of incomplete type", false },
+    { "static inline int g1(void) { return 1; } static inline int g2(T a, int b, T c) { return 2; } "
+      "static inline int f(T a, void b, T c) { return 3; }", "parameter has type void", false },
+    { "static inline int g1(void) { return 1; } static inline int g2(T a, int b, T c) { return a + c; } "
+      "static inline int g3(T a, int b, T c) { return a + b; } int f(void) { return g1() + g2(2, 3, 4) + g3(2, 3, 4); }", NULL, true },
     // The result cannot be an array, even if a typedef hides the brackets.
     { "typedef T Row[2]; Row f(int);", "cannot return an array", false },
     { "typedef T Row[2]; Row (f)(void);", "cannot return an array", false },
