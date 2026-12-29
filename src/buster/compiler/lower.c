@@ -35206,7 +35206,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
     }
     const uint32_t prev_stg = wf_perf_push(eng, WF_STG_FILE_SCOPE);
     const bool pragmas = BUSTER_UNLIKELY(wf_has_pragma(eng->tile->kind, eng->tile->count));
-    if (BUSTER_UNLIKELY(pragmas) && wf_place_pragmas_cold(eng))
+    if (BUSTER_UNLIKELY(pragmas) && wf_has_allow_pragma_cold(eng->tile) && wf_place_pragmas_cold(eng))
     {
         eng->carry_brace = 0u;
         eng->carry_paren = 0u;

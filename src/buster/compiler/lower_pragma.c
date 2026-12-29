@@ -143,6 +143,24 @@ static inline bool wf_is_allow_pragma(uint8_t kind, uint32_t code)
     return kind == WF_TOK_PRAGMA_PACK && (code & (BUSTER_WF_PRAGMA_WEAK_BIT | BUSTER_WF_PRAGMA_VIS_BIT)) == 0u && (code & BUSTER_WF_PRAGMA_ALLOW_BIT) != 0u;
 }
 
+// Whether the tile has a token of `#pragma GCC diagnostic`. Most that have a pragma at all have another one, `#pragma pack` or `#pragma STDC`.
+BUSTER_WF_COLD
+static bool wf_has_allow_pragma_cold(const WfTile* tile)
+{
+    const __m512i v_pragma = _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK);
+    bool found = false;
+    for (uint32_t i = 0u; i < tile->count && !found; i += 64u)
+    {
+        const uint64_t in = _bzhi_u64(~UINT64_C(0), tile->count - i < 64u ? tile->count - i : 64u);
+        for (uint64_t rest = _mm512_mask_cmpeq_epi8_mask(in, _mm512_maskz_loadu_epi8(in, tile->kind + i), v_pragma); rest != 0u && !found; rest &= rest - 1u)
+        {
+            const uint32_t p = i + (uint32_t)__builtin_ctzll(rest);
+            found = wf_is_allow_pragma(tile->kind[p], tile->data[p]);
+        }
+    }
+    return found;
+}
+
 // Moves the tokens of `#pragma GCC diagnostic` in the tile, whose tokens keep their count, to where lowering takes them. Returns whether one
 // has moved. The tile starts between two declarations, or in the middle of a long initializer (wf_try_begin_stream_init_cold).
 BUSTER_WF_COLD
