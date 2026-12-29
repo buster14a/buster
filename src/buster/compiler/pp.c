@@ -9624,8 +9624,9 @@ static void wf_pp_note_dir_miss_cold(WfEngine* eng, uint32_t d, const char* name
     {
         const int dfd = eng->inc_dir_fds[d];
         const uint64_t part = wf_pp_path_part(name, comp_len);
-        uint32_t list_at = 2u;
-        if (!eng->batch_mode)
+        // A batch and a large file look for so many headers that a list pays at once.
+        uint32_t list_at = eng->is_unity ? 1u : (eng->batch_mode ? 2u : 4u);
+        if (!eng->is_unity && !eng->batch_mode && eng->src_len < 65536u)
         {
             struct stat st;
             if (eng->inc_dir_list_at[d] == 0u)

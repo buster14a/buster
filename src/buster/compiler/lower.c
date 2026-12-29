@@ -13399,9 +13399,7 @@ BUSTER_WF_WARM
 static void wf_call_load_args_warm(WfEngine* eng, const WfVal* vals, uint32_t mask, uint32_t narrow_mask, uint32_t sig_p64, bool computed)
 {
     static const uint64_t regs[8] __attribute__((aligned(64))) = { WF_REG_RDI, WF_REG_RSI, WF_REG_RDX, WF_REG_RCX, WF_REG_R8, WF_REG_R9 };
-    // Four values were just stored at once. A load gets them from there only when it asks for no more than that store wrote.
-    const __m512i v = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_loadu_si256((const __m256i*)(const void*)vals)),
-                                         _mm256_zextsi128_si256(_mm_loadu_si128((const __m128i*)(const void*)(vals + 4u))), 1);
+    const __m512i v = _mm512_maskz_loadu_epi64(0x3fu, (const void*)vals);
     const __m512i areg = _mm512_load_si512((const void*)regs);
     const __mmask8 in_memory = _mm512_test_epi64_mask(v, _mm512_set1_epi64((int64_t)BUSTER_WF_VAL_LVAL));
     const __mmask8 constant = _mm512_test_epi64_mask(v, _mm512_set1_epi64((int64_t)BUSTER_WF_VAL_IMM));
