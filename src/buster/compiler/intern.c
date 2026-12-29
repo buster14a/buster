@@ -2973,6 +2973,15 @@ static void wf_seed_keywords(WfEngine* eng)
 BUSTER_WF_PRESERVE_COLD
 static void wf_tile_record_dyn_line_cold(WfEngine* eng, uint32_t full_idx, uint32_t src_off)
 {
+    if (BUSTER_UNLIKELY((src_off < eng->cur_src_start || src_off >= eng->cur_src_end) && src_off >= 8u && src_off < eng->src_arena_cap))
+    {
+        uint32_t tag = 0u;
+        memcpy(&tag, eng->src + src_off - 4u, 4u);
+        if (tag == UINT32_C(0x55434e00))
+        {
+            memcpy(&src_off, eng->src + src_off - 8u, 4u);
+        }
+    }
     WfTile* const tile = eng->tile;
     if (tile->dyn_line_count >= BUSTER_WF_MAX_DYN_LINE)
     {
@@ -3827,12 +3836,12 @@ static __attribute__((noinline)) void wf_intern_batch_t1_2w_mac(
     }
 }
 
-// The length of the name at SRC, whose tile length L is a byte: 255 there stands for any length from 255 on (#5971).
-static inline uint32_t wf_tile_name_length(const uint8_t* src, uint32_t l)
+// The length of the name at eng->src[off], whose tile length L is a byte: 255 stands for any length from 255 on (#5971, #5915).
+static inline uint32_t wf_tile_name_length(const WfEngine* eng, uint32_t off, uint32_t l)
 {
-    while (BUSTER_UNLIKELY(l >= 255u) && wf_is_word_byte(src[l]))
+    if (BUSTER_UNLIKELY(l == 255u))
     {
-        l += 1u;
+        l = (uint32_t)(wf_char_utf8_word_end_cold(eng, (uint64_t)off, (uint64_t)off + 255u) - (uint64_t)off);
     }
     return l;
 }
@@ -3875,7 +3884,7 @@ static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t
         }
         else
         {
-            const uint32_t h = wf_hash_long(src + o, wf_tile_name_length(src + o, l));
+            const uint32_t h = wf_hash_long(src + o, wf_tile_name_length(eng, o, l));
             __builtin_prefetch(eng->l2_idents + (h & BUSTER_WF_L2_MASK), 1, 3);
             _mm512_store_si512((void*)(m_key512 + j), vmiss_key);
             m_hash[j] = h;
@@ -3912,7 +3921,7 @@ static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t
             }
             const uint32_t jq = l2_j[q];
             const uint32_t idx = idxs[jq];
-            const uint32_t l = wf_tile_name_length(src + m_off[jq], lens[idx]);
+            const uint32_t l = wf_tile_name_length(eng, m_off[jq], lens[idx]);
             const uint32_t h = m_hash[jq];
             const uint64_t dk = wf_intern_l2(eng, src + m_off[jq], l, h, 1u);
             const uint32_t d = (uint32_t)dk;

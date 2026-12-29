@@ -899,7 +899,7 @@ static void wf_parse_float_spelling_cold(WfEngine* eng, const uint8_t* text, uin
 }
 
 BUSTER_WF_PRESERVE_COLD
-static uint64_t wf_char_utf8_word_end_cold(const WfEngine* eng, uint64_t p);
+static uint64_t wf_char_utf8_word_end_cold(const WfEngine* eng, uint64_t start, uint64_t p);
 
 // The source offset behind tile token I, a run of word characters. Its length is a byte, and 255 stands for any length from
 // there on, as the digits of the least double's exact value have.
@@ -908,7 +908,7 @@ static inline uint32_t wf_tile_word_end(const WfEngine* eng, const WfTile* tile,
     uint32_t end = tile->data[i] + (uint32_t)tile->tok_len[i];
     if (BUSTER_UNLIKELY(tile->tok_len[i] == 255u))
     {
-        end = (uint32_t)wf_char_utf8_word_end_cold(eng, (uint64_t)end);
+        end = (uint32_t)wf_char_utf8_word_end_cold(eng, (uint64_t)tile->data[i], (uint64_t)end);
     }
     return end;
 }
@@ -1602,6 +1602,7 @@ static void wf_register_define_lazy(WfEngine* eng, const uint8_t* name, uint32_t
 BUSTER_WF_WARM_FE static uint64_t wf_define_streak_batch(WfEngine* restrict eng, uint64_t pos0, uint64_t hp0);
 static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t name_len);
 BUSTER_WF_COLD static uint32_t wf_intern_str_cold(WfEngine* eng, const uint8_t* bytes, uint32_t len);
+BUSTER_WF_WARM_FE static uint32_t wf_src_arena_alloc_cold(WfEngine* eng, uint32_t bytes);
 BUSTER_WF_WARM_FE static uint32_t wf_src_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, uint32_t len);
 BUSTER_WF_WARM_FE static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t name_len, uint64_t after_name, uint64_t line_end);
 BUSTER_WF_PRESERVE_END_COLD static void wf_pp_check_redef_fast_cold(WfEngine* eng, uint32_t mid, uint32_t dkind, uint32_t va, uint32_t vb);
@@ -2174,12 +2175,19 @@ static int32_t wf_char_ident_step_cold(const uint8_t* src, uint64_t p, uint64_t 
 }
 
 // Cold word-end scan for >=255-byte identifiers (including raw UTF-8 and null-terminated arena copies).
+// If p landed on a UTF-8 continuation byte at start+255, steps back up to 3 bytes to its lead byte before scanning.
 BUSTER_WF_PRESERVE_COLD
-static uint64_t wf_char_utf8_word_end_cold(const WfEngine* eng, uint64_t p)
+static uint64_t wf_char_utf8_word_end_cold(const WfEngine* eng, uint64_t start, uint64_t p)
 {
     const uint8_t* const src = eng->src;
     const uint64_t lim = eng->src_arena_cap;
     const bool c99 = eng->pp_c99_ident;
+    uint32_t back = 0u;
+    while (back < 3u && p > start && p < lim && (src[p] & 0xc0u) == 0x80u)
+    {
+        p -= 1u;
+        back += 1u;
+    }
     bool more = true;
     while (more && p < lim)
     {
@@ -8043,6 +8051,29 @@ static uint64_t wf_lex_hash_warm(WfEngine* eng, uint64_t pos)
 BUSTER_WF_COLD static bool wf_lex_piece_joins(const uint8_t* src, const uint8_t* kinds, const uint8_t* lens, const uint32_t* datas,
                                               uint32_t start_count, uint32_t t, uint64_t next);
 
+// Copies a canonicalized UCN identifier to src_arena with an 8-byte header [orig_src_off, 0x55434e00] right before
+// the string so wf_tile_record_dyn_line_cold recovers the original file line for __LINE__ macros (#5915).
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_lex_arena_copy_ident_cold(WfEngine* eng, uint64_t orig_pos, const uint8_t* bytes, uint32_t len)
+{
+    uint32_t out_off = 0u;
+    const uint32_t base = wf_src_arena_alloc_cold(eng, len + 9u);
+    if (!eng->failed)
+    {
+        const uint32_t orig32 = (uint32_t)orig_pos;
+        const uint32_t tag = UINT32_C(0x55434e00);
+        memcpy(eng->src_arena + base, &orig32, 4u);
+        memcpy(eng->src_arena + base + 4u, &tag, 4u);
+        if (len > 0u)
+        {
+            memcpy(eng->src_arena + base + 8u, bytes, len);
+        }
+        eng->src_arena[base + 8u + len] = '\0';
+        out_off = base + 8u;
+    }
+    return out_off;
+}
+
 // Scans and canonicalizes an identifier starting at eng->src[start, len) for the lexer tile (#5915).
 // Returns: 1 = token ready (*out_off, *out_len, *out_end), 2 = splice rewritten (caller rewinds to start), 0 = failed.
 BUSTER_WF_PRESERVE_COLD
@@ -8087,7 +8118,7 @@ static uint32_t wf_lex_ident_canon_cold(WfEngine* eng, uint64_t start, uint64_t 
         }
         else if (need <= (uint32_t)sizeof(cbuf))
         {
-            const uint32_t aoff = wf_src_arena_copy_str_cold(eng, cbuf, w);
+            const uint32_t aoff = wf_lex_arena_copy_ident_cold(eng, start, cbuf, w);
             if (!eng->failed)
             {
                 *out_off = aoff;
@@ -8107,7 +8138,7 @@ static uint32_t wf_lex_ident_canon_cold(WfEngine* eng, uint64_t start, uint64_t 
             {
                 uint32_t need2 = 0u;
                 const uint32_t w2 = wf_char_canon_ident_cold(eng, src, start, len, false, dyn, need, &id_end, &had_ucn, &need2);
-                const uint32_t aoff = !eng->failed ? wf_src_arena_copy_str_cold(eng, dyn, w2) : 0u;
+                const uint32_t aoff = !eng->failed ? wf_lex_arena_copy_ident_cold(eng, start, dyn, w2) : 0u;
                 free(dyn);
                 if (!eng->failed)
                 {
