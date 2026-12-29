@@ -3540,6 +3540,89 @@ static inline bool wf_const_is_integer(const WfConst* c)
     return wf_const_known(c) && c->kind == WF_CONST_INT;
 }
 
+#define BUSTER_WF_CONST_INTS 16u
+
+// Reads the expression at p if it is one of `int`s alone: literals and enumerators, parentheses and the operators from `|` to `%`, such as
+// `(1 << 3) | (FLAG << 1)`. Returns the token behind it and its value, or 0 for any other and for one that leaves `int` anywhere, which
+// wf_eval_const_expr_named_cold then reads from its start. What it takes means the same there.
+BUSTER_WF_COLD
+static uint32_t wf_const_ints_cold(const WfEngine* eng, uint32_t p, uint32_t limit, int32_t* out_value)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    int64_t values[BUSTER_WF_CONST_INTS];
+    uint32_t operators[BUSTER_WF_CONST_INTS]; // the open parentheses above bit 20 and wf_op_lut32's word below
+    uint32_t waiting = 0u;
+    uint32_t depth = 0u;
+    int64_t top = 0;
+    bool ints = true;
+    bool more = true;
+    while (more)
+    {
+        while (p < limit && kinds[p] == WF_TOK_LPAREN)
+        {
+            depth += 1u;
+            p += 1u;
+        }
+        const uint8_t k = p < limit ? kinds[p] : (uint8_t)WF_TOK_EOF;
+        const WfBind b = k == WF_TOK_IDENT ? eng->binds[datas[p]] : 0u;
+        const bool named = wf_bind_is_imm(b) && wf_val_type(b) == 2u;
+        ints = k == WF_TOK_INT || named;
+        top = named ? wf_val_disp(b) : (int32_t)datas[p];
+        p += 1u;
+        while (depth != 0u && p < limit && kinds[p] == WF_TOK_RPAREN)
+        {
+            depth -= 1u;
+            p += 1u;
+        }
+        const uint8_t next = p < limit ? kinds[p] : (uint8_t)WF_TOK_EOF;
+        const bool operates = (uint8_t)(next - WF_TOK_BITOR) <= WF_TOK_PERCENT - WF_TOK_BITOR;
+        const uint32_t pushed = operates ? (depth << 20) | wf_op_lut32[next] : 0u;
+        while (ints && waiting != 0u && operators[waiting - 1u] > (pushed & UINT32_C(0xffff8000)))
+        {
+            waiting -= 1u;
+            const uint32_t op = (operators[waiting] >> 9) & 0x3fu;
+            const int64_t left = values[waiting];
+            const uint32_t count = (uint32_t)top & 31u;
+            switch (op)
+            {
+                case WF_TOK_BITOR: top = left | top; break;
+                case WF_TOK_BITXOR: top = left ^ top; break;
+                case WF_TOK_AMP: top = left & top; break;
+                case WF_TOK_PLUS: top = left + top; break;
+                case WF_TOK_MINUS: top = left - top; break;
+                case WF_TOK_STAR: top = left * top; break;
+                case WF_TOK_SHL:
+                    ints = left >= 0 && (uint64_t)top < 32u;
+                    top = (int64_t)((uint64_t)left << count);
+                    break;
+                case WF_TOK_SHR:
+                    ints = (uint64_t)top < 32u;
+                    top = left >> count;
+                    break;
+                case WF_TOK_SLASH:
+                case WF_TOK_PERCENT:
+                    ints = top > 0;
+                    top = ints ? (op == WF_TOK_SLASH ? left / top : left % top) : 0;
+                    break;
+                default: ints = false; break;
+            }
+            ints = ints && top == (int64_t)(int32_t)top;
+        }
+        ints = ints && waiting < BUSTER_WF_CONST_INTS && (operates || (next != WF_TOK_LOR && next != WF_TOK_LAND && next != WF_TOK_QUESTION && next != WF_TOK_LBRACKET && depth == 0u));
+        more = ints && operates;
+        if (more)
+        {
+            values[waiting] = top;
+            operators[waiting] = pushed;
+            waiting += 1u;
+            p += 1u;
+        }
+    }
+    *out_value = (int32_t)top;
+    return ints ? p : 0u;
+}
+
 // Iterative constant integer expression evaluator (enums, case labels, array sizes, global initializers). Its operands may be
 // floating or addresses of numbers, as in `(int)(1.5 * 2)`: wf_const_binary and its like compute each in its own type. A
 // name that isn't declared leaves no value wherever it stands, since C doesn't allow it in an unevaluated operand either
@@ -3569,11 +3652,15 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
     // Most are one number, as in `a[5]` and `case 3:`, which nothing below adds to.
     const uint8_t second = p + 1u < limit ? kinds[p + 1u] : (uint8_t)WF_TOK_EOF;
     const bool lone = p < limit && kinds[p] == WF_TOK_INT && !(second >= WF_TOK_LOR && second <= WF_TOK_PERCENT) && second != WF_TOK_QUESTION && second != WF_TOK_LBRACKET;
-    if (lone)
+    int32_t value = lone ? (int32_t)datas[p] : 0;
+    const uint32_t behind = lone ? p + 1u : wf_const_ints_cold(eng, p, limit, &value);
+    const bool plain = behind != 0u;
+    if (BUSTER_LIKELY(plain))
     {
-        top = wf_const_integer((int32_t)datas[p++], wf_type_int(WF_RANK_INT, false));
+        top = wf_const_integer(value, wf_type_int(WF_RANK_INT, false));
+        p = behind;
     }
-    while (!lone)
+    while (!plain)
     {
         // `2["abc"]` leaves its value for the operators that follow it.
         bool got_atom = have_value;
@@ -10063,25 +10150,21 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
         uint32_t primary_end = 0u; // past a parenthesized operand that is known to be an expression
         if (p < end && kinds[p] == WF_TOK_LPAREN)
         {
-            uint32_t q = p + 1u;
-            uint32_t d = 1u;
-            while (q < end && d > 0u)
-            {
-                if (kinds[q] == WF_TOK_LPAREN)
-                {
-                    d += 1u;
-                }
-                else if (kinds[q] == WF_TOK_RPAREN)
-                {
-                    d -= 1u;
-                }
-                q += 1u;
-            }
+            const uint32_t close = wf_find_rparen_depth(kinds, eng->tile->paren_depth, p + 1u, end, eng->tile->paren_depth[p]);
+            const uint32_t q = close < end ? close + 1u : end;
             const uint32_t rp = q - 1u;
             wf_expect(eng, rp > p + 1u, rp);
             uint32_t ty = 0u;
             uint32_t cn = 0u;
-            if (p + 1u < rp && wf_can_start_type(eng, kinds[p + 1u], datas[p + 1u]))
+            const WfBind only = kinds[p + 1u] == WF_TOK_IDENT && rp == p + 2u ? eng->binds[datas[p + 1u]] : 0u;
+            if (wf_bind_sym_kind(only) == WF_SYM_TYPEDEF && wf_val_type(only) != BUSTER_WF_TY_AUTO_MARK)
+            {
+                // A typedef's name and nothing else, as most have.
+                ty = wf_val_type(only);
+                eng->last_type_code = wf_ident_code(eng, datas[p + 1u]);
+                cn = q;
+            }
+            else if (p + 1u < rp && wf_can_start_type(eng, kinds[p + 1u], datas[p + 1u]))
             {
                 cn = wf_parse_type_name_cold(eng, p + 1u, q, &ty);
             }
