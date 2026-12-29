@@ -14221,7 +14221,7 @@ static uint32_t wf_pp_pragma_pack_code_cold(WfEngine* eng, uint64_t p, uint64_t 
 // Pragmas that change the object (#5303), with the keyword at kw_s (kw_len bytes) and its operands from p to next.
 // `#pragma GCC diagnostic`, or clang's, from its next word at p to next: where it changes which conversions are allowed, the code of the token
 // that says so to lowering, else 0. `pop` goes back to the last `push`, and is nothing without one, as in clang.
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static uint32_t wf_pp_pragma_diagnostic_cold(WfEngine* eng, uint64_t p, uint64_t next)
 {
     const uint8_t* const src = eng->src;

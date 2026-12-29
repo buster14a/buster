@@ -17,7 +17,7 @@ static inline __attribute__((always_inline)) WfVal wf_lower_expr_slice(WfEngine*
 static inline __attribute__((always_inline)) bool wf_convert_arg_invalid(WfEngine* eng, uint32_t dst, WfVal v);
 static inline void wf_convert_string_arg(WfEngine* eng, uint32_t dst, uint32_t p);
 static inline __attribute__((always_inline)) void wf_check_open_arg(WfEngine* eng, uint32_t src);
-BUSTER_WF_PRESERVE_COLD_OZ static void wf_call_through_check_cold(WfEngine* eng, uint32_t ty, uint32_t nargs);
+BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_call_through_check_cold(WfEngine* eng, uint32_t ty, uint32_t nargs);
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_complex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
 BUSTER_WF_PRESERVE_COLD static bool wf_arg_needs_eval_cold(const WfEngine* eng, uint32_t start, uint32_t end);
@@ -5254,7 +5254,7 @@ static bool wf_fn_has_prototype_cold(const WfEngine* eng, uint32_t id)
 // The function ID has no prototype so far, and the declaration that is being read gives it one. The functions that call it and are queued
 // are lowered first. Those that are held back are read later, with the type that it had where they stand:
 // `int h(); static inline int f(void) { return h(1, 2); } int h(int);`.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_note_prototype_cold(WfEngine* eng, uint32_t id)
 {
     if (!wf_fn_has_prototype_cold(eng, id))
@@ -5321,7 +5321,7 @@ static uint32_t wf_ty_fnptr_fn_bind_cold(WfEngine* eng, uint32_t id, WfBind bind
 
 // The type of the function id as a value that goes to the type TO. That is TO itself, without another type being made, for the pointers in
 // most tables of functions.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static uint32_t wf_ty_fnptr_for_cold(WfEngine* eng, uint32_t id, uint32_t to)
 {
     if (eng->fn_proto_idx[id] != 0u)

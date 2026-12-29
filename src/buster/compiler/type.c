@@ -267,7 +267,7 @@ static uint32_t wf_ty_atomic_pointer_cold(WfEngine* eng, uint32_t pointer)
 
 // T, or the word that it has with the body of the enum in it, wherever that stands: what two words of one type that are older and newer than
 // the body have in common.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static uint32_t wf_ty_settled_cold(WfEngine* eng, uint32_t t)
 {
     const uint32_t sid = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;

@@ -3443,7 +3443,7 @@ static uint32_t wf_ce_lone_string_cold(WfEngine* eng, uint32_t p, uint32_t limit
 
 // The type that the string literal of BYTES bytes, without its terminator, at STRING has as the value of the initializer that begins at START:
 // a pointer to its elements of WIDTH bytes, or to all of them behind `&`. 0 if it stands behind a cast, which gives it any other.
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static uint32_t wf_ce_string_type_cold(WfEngine* eng, uint32_t start, uint32_t string, uint32_t limit, uint32_t width, uint32_t bytes)
 {
     const uint8_t* const kinds = eng->tile->kind;
@@ -3461,7 +3461,7 @@ static uint32_t wf_ce_string_type_cold(WfEngine* eng, uint32_t start, uint32_t s
 }
 
 // Refuses that string for an object of the type TARGET if its type doesn't convert to that.
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static void wf_ce_check_string_cold(WfEngine* eng, uint32_t target, uint32_t start, uint32_t string, uint32_t limit, uint32_t width, uint32_t bytes)
 {
     const uint32_t from = wf_ce_string_type_cold(eng, start, string, limit, width, bytes);

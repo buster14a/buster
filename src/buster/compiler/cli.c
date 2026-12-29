@@ -328,7 +328,7 @@ BUSTER_WF_COLD static void wf_cli_add_dep_target(WfCli* cli, const char* target,
 
 // Reads the option A of a warning. There are no warnings here, so it matters only for those that are errors by default: `-Wno-NAME` and
 // `-Wno-error=NAME` let the program compile, and a later `-Werror=NAME` refuses it again, as with clang.
-BUSTER_WF_COLD static void wf_cli_warning(WfCli* cli, const char* a)
+BUSTER_WF_COLD_END static void wf_cli_warning(WfCli* cli, const char* a)
 {
     const bool allow = wf_cli_starts_with(a, "-Wno-");
     const bool refuse = wf_cli_starts_with(a, "-Werror=");
