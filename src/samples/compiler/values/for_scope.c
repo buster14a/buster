@@ -3,6 +3,7 @@
 // Loop body block scope (#5596): a declaration in the body of a `for` or `while` statement with the loop variable's
 // name is a distinct object. The loop variable still drives the condition and step, and is visible again after the
 // body block ends; nested blocks and empty or non-braced bodies keep their own scope.
+// The condition of a `do` stands behind the body and sees none of its names (#6202).
 // for_scope_main.c prints every result; the values suite compares it with clang.
 
 long fs_for_body_shadow(void)
@@ -182,4 +183,98 @@ long fs_extension(void)
                 for (__extension__ n += 5, i++; n < 40; n += pair.b)
                     ;
     return n * 10000 + i * 100 + calls;
+}
+
+enum
+{
+    FS_KIND = 95
+};
+
+struct fs_size
+{
+    char bytes[93];
+};
+
+// A variable of the body, which the condition reads and writes by the outer one's name.
+long fs_do_variable(int n)
+{
+    long sum = 0;
+    int x = 5;
+    int i = 0;
+    do
+    {
+        int x = 9;
+        sum += x;
+    } while (i++ < n && (sum += x));
+    i = 0;
+    do
+    {
+        int i = 40;
+        sum += i;
+    } while (++i < n);
+    return sum * 10 + x;
+}
+
+long fs_do_enumerator_and_tag(int n)
+{
+    long sum = 0;
+    int i = 0;
+    do
+    {
+        enum
+        {
+            FS_KIND = 79
+        };
+        struct fs_size
+        {
+            char bytes[3];
+        };
+        sum += FS_KIND + (long)sizeof(struct fs_size);
+    } while (i++ < n && (sum = sum * 3 + FS_KIND + (long)sizeof(struct fs_size)));
+    return sum;
+}
+
+// `continue` jumps to the condition from inside of the body's scope, and an unbraced body has blocks of its own.
+long fs_do_continue(int n)
+{
+    long sum = 0;
+    int step = 1;
+    int i = 0;
+    do
+    {
+        const int step = 100;
+        if (i == 1)
+        {
+            int i = 7;
+            sum += i;
+            continue;
+        }
+        sum += step;
+    } while ((i += step) < n);
+    do
+        if (i)
+        {
+            int i = 3;
+            sum += i;
+        }
+    while (i-- > 0);
+    return sum * 10 + i;
+}
+
+long fs_do_nested(int n)
+{
+    long sum = 0;
+    int a = 2;
+    int b = 0;
+    do
+    {
+        int b = 0;
+        do
+        {
+            int a = 30;
+            sum += a;
+        } while ((b += a) < 5);
+        sum += b * 1000;
+    } while ((b += a) < n);
+    return sum;
 }
