@@ -365,6 +365,95 @@ static void uses(int from, int count)
     }
 }
 
+// A family of macros that hand each other names that a `##` makes, calls and commas, as tests/compiler/cxx/check.c has them: the macros V and T are
+// only ever named by a paste. All of them take any number of arguments, so nothing here is an error.
+#define FAMILY 4
+static void item(int callees, bool body, int depth)
+{
+    static const char* const plain[] = { "", "5", "a", "( 3 , 4 )", "- 1", "x1 y1" };
+    static const char* const ends[] = { "a", "b", "c", "d" };
+    static const char* const chains[] = { "J(V_ ## s, _1)", "J(W, V_ ## s)", "J(W, J(V, _ ## s))", "E(, s)", "J(# x, )", "S(V_ ## s)", "J(V_ ## s, V_ ## s)" };
+    const uint32_t kind = rnd(depth < 3 ? 16 : 8);
+    const char* const end = body ? "s" : PICK(ends);
+    if (kind < 3)
+    {
+        put("%s", body ? "x" : PICK(plain));
+    }
+    else if (kind < 5)
+    {
+        put("T_%s%s", body ? " ## " : "", end);
+    }
+    else if (kind < 6)
+    {
+        put("%s", PICK(plain));
+    }
+    else if (kind < 7)
+    {
+        put("%s", body ? "# x" : "\"s\"");
+    }
+    else if (kind < 8)
+    {
+        put("%s", one_in(2) ? "P" : "A");
+    }
+    else if (kind < 10 && body)
+    {
+        put("%s", PICK(chains));
+    }
+    else
+    {
+        const int callee = (int)rnd(4 + (uint32_t)callees);
+        put(callee < 4 ? "%.1s(" : "G%.0s%d(%s, ", &"PQAS"[callee < 4 ? callee : 0], callee - 4, end);
+        for (uint32_t n = rnd(2); n < 2; n += 1)
+        {
+            item(callees, body, depth + 1);
+            put("%s%s", one_in(4) ? " C(1) T_a" : "", n == 0 ? ", " : "");
+        }
+        put(")");
+    }
+}
+
+static void family_macros(void)
+{
+    put("#define P(p, ...) p\n#define Q(p, ...) < __VA_ARGS__ >\n#define A Q\n#define R(p, q) [ q p ]\n#define C(p) R\n");
+    put("#define JJ(a, b, ...) a ## b\n#define J(a, b, ...) JJ(a, b)\n#define E(e, s) J(W, e V_ ## s)\n");
+    put("#define SS(x, ...) #x x\n#define S(x, ...) SS(x)\n");
+    for (int i = 0; i < FAMILY; i += 1)
+    {
+        put("#define G%d(s, x, ...)", i);
+        for (uint32_t n = 1 + rnd(3); n != 0; n -= 1)
+        {
+            put(" ");
+            item(i, true, 0);
+        }
+        put("\n");
+    }
+}
+
+static void family_uses(int count)
+{
+    static const char* const targets[] = { ",", "( 1 , 2 )", "", "7", "1 , 2", "P", "Q", "A", "x1 y1", "P ( 8 , 9 )", "G0", "__LINE__" };
+    static const char* const names[] = { "a", "b", "V_c", "" };
+    for (int i = 0; i < count; i += 1)
+    {
+        const char suffix = "abcd"[rnd(4)];
+        if (one_in(2))
+        {
+            const bool name = one_in(3);
+            put("#undef %c_%c\n", name ? 'V' : 'T', suffix);
+            if (!one_in(4))
+            {
+                put("#define %c_%c %s\n", name ? 'V' : 'T', suffix, name ? names[suffix == 'c' ? 0 : rnd(4)] : PICK(targets));
+            }
+        }
+        else
+        {
+            put("G%u(%c, ", rnd(FAMILY), suffix);
+            item(FAMILY, false, 1);
+            put(") ;\n");
+        }
+    }
+}
+
 static void save(const char* path)
 {
     const int f = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -506,7 +595,9 @@ int main(int argc, char** argv)
                 used = 0;
                 put("#ifndef H2\n#define H2\n");
                 definitions(5, 9);
-                put("extern int declared;\n#endif\n");
+                put("extern int declared;\n");
+                family_macros();
+                put("#endif\n");
                 save("h2.h");
             }
             Macro shared[MACROS];
@@ -524,6 +615,15 @@ int main(int argc, char** argv)
                     {
                         put("%s", one_in(3) ? "#include \"h2.h\"\n#include \"h1.h\"\n" : "#include \"h1.h\"\n#include \"h2.h\"\n");
                     }
+                    if (one_in(3))
+                    {
+                        // The table of names moves when it is full: here somewhere in what the macros do.
+                        for (uint32_t left = rnd(1100); left != 0u; left -= 1u)
+                        {
+                            put("n%u%s", left, left % 16u != 0u ? " " : "\n");
+                        }
+                        put(";\n");
+                    }
                     definitions(batch ? 9 : 0, MACROS);
                     if (one_in(2))
                     {
@@ -533,7 +633,20 @@ int main(int argc, char** argv)
                             put("%s%s ;\n", macros[m].name, macros[m].params < 0 ? "" : macros[m].params < 2 ? "(k)" : macros[m].params == 2 ? "(k, 1)" : macros[m].params == 3 ? "(k,1,l)" : "(k,,1,l)");
                         }
                     }
-                    uses(0, 6 + (int)rnd(14));
+                    if (one_in(2))
+                    {
+                        // Only the family: then nothing in the file is an error.
+                        used = batch ? used : 0;
+                        if (!batch)
+                        {
+                            family_macros();
+                        }
+                        family_uses(8 + (int)rnd(20));
+                    }
+                    else
+                    {
+                        uses(0, 6 + (int)rnd(14));
+                    }
                     snprintf(paths[i], sizeof(paths[i]), "p%d.c", i);
                     files[i] = paths[i];
                     save(paths[i]);

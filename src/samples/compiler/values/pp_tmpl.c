@@ -71,7 +71,24 @@ int pp_dyn_paste(void)
 #define PP_SPELLED_BY(a, b, c, d) PP_SPELLED(a, b, c, d)
 #define PP_SPELLED_BY_BOTH(a, b, c, d) PP_SPELLED_BY(a, b, c, d)
 
-const int pp_spelled[] = { PP_SPELLED_BY_BOTH(1 + 2 * 3, 1234, (5 - 6), 78) };
+// An argument's own `##` makes a macro's name, which is replaced before an outer `##` takes it.
+#define PP_JOIN2(a, b) a##b
+#define PP_JOIN(a, b) PP_JOIN2(a, b)
+#define PP_NUMBER(s) PP_JOIN(pp_number_, PP_NAME_##s)
+#define PP_NAME_two three
+// Arguments are counted where the text has them first.
+#define PP_MINUS(a, b) b - a
+
+enum
+{
+    pp_number_three = 3,
+};
+
+const int pp_spelled[] = {
+    PP_SPELLED_BY_BOTH(1 + 2 * 3, 1234, (5 - 6), 78),
+    PP_NUMBER(two),
+    PP_MINUS(__COUNTER__, __COUNTER__),
+};
 const unsigned pp_spelled_count = sizeof(pp_spelled) / sizeof(pp_spelled[0]);
 
 // 4. Tag-8 1-param and 2-param fast patcher: plain args, Tag-2/3 macro args, comma guard, float arg.

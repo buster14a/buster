@@ -20222,7 +20222,9 @@ static __attribute__((noinline)) void wf_pp_plan_paste(WfPpPlan* p, uint32_t fir
             const bool string = (kind == WF_TOK_PP_PARAM && (p->flags[from] & (BUSTER_WF_PP_PARAM_STR | BUSTER_WF_PP_PARAM_STR_EXP)) != 0u) ||
                                 (with == WF_TOK_PP_PARAM && (p->flags[left] & (BUSTER_WF_PP_PARAM_STR | BUSTER_WF_PP_PARAM_STR_EXP)) != 0u);
             p->ok = to != first && from < n && !string && operands < 32u;
-            const bool open = with == WF_TOK_PP_PARAM || with == WF_TOK_MACRO_IDENT || kind == WF_TOK_PP_PARAM || kind == WF_TOK_MACRO_IDENT || operands > 1u;
+            // The operand is the first one of an argument's own paste, which comes before this one: what it makes may be a macro's name.
+            const bool argument = from + 1u < n && p->kind[from + 1u] == WF_TOK_PP_PASTE && (p->flags[from + 1u] & BUSTER_WF_PP_PASTE_OPENS) != 0u;
+            const bool open = with == WF_TOK_PP_PARAM || with == WF_TOK_MACRO_IDENT || kind == WF_TOK_PP_PARAM || kind == WF_TOK_MACRO_IDENT || operands > 1u || argument;
             if (!p->ok)
             {
                 // `#x ## y`, or an operand is missing.
@@ -22993,11 +22995,13 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
                 ctx->scr_depth += 1u;
             }
         }
+        uint32_t counted = 0u; // the arguments with a __COUNTER__
         for (uint32_t left = prescan_mask; left != 0u && prep_ok; left = _blsr_u32(left))
         {
             const uint32_t p = (uint32_t)_tzcnt_u32(left);
             {
                 const uint32_t es = pused;
+                const uint32_t counter = eng->pp_counter;
                 uint32_t ee = es;
                 if (!wf_pp_expand_range_soa(ctx, src_k, src_d, sa.arg_s[p], sa.arg_e[p], src_is_body,
                                             pk_buf, pd_buf, &ee, 16320u))
@@ -23015,6 +23019,9 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
                 sa.exp_d[p] = pd_buf;
                 sa.exp_s[p] = es;
                 sa.exp_e[p] = ee;
+                // Arguments are counted in the order in which the text has their parameters first. The general expander does that.
+                counted += eng->pp_counter != counter ? 1u : 0u;
+                prep_ok = counted <= 1u;
             }
         }
         if (!prep_ok)
