@@ -2213,7 +2213,7 @@ static inline __attribute__((always_inline)) uint32_t wf_obj_offset(WfEngine* en
                                                                     uint32_t* sec_align)
 {
     uint32_t al = req > 16u ? req : 16u;
-    if ((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u)
+    if ((ty & BUSTER_WF_TY_ARRAY) != 0u || ((ty & BUSTER_WF_TY_STRUCT) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u))
     {
         const uint32_t tal = wf_type_align(eng, ty);
         al = tal > al ? tal : al;
