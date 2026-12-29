@@ -5956,6 +5956,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "holes",
                                 "i128_array",
                                 "empty_init",
+                                "open_array_len",
                                 "init_again",
                                 "init_outer",
                                 "init_range_gnu",
