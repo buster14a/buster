@@ -37234,17 +37234,17 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
     return proceed;
 }
 
-// A unity unit: three `#include "x.c"` lines. Each step looks at 63 starts, so that `c"` never straddles two.
-static bool wf_unit_is_unity(const uint8_t* text, uint64_t size)
+// How many `#include "x.c"` lines TEXT has, up to MOST. Each step looks at 63 starts, so that `c"` never straddles two.
+static uint32_t wf_unit_c_includes(const uint8_t* text, uint64_t size, uint32_t most)
 {
     const __m512i vc = _mm512_set1_epi8('c');
     const __m512i vq = _mm512_set1_epi8('"');
     uint32_t c_incs = 0u;
-    for (uint64_t at = 0u; c_incs < 3u && at < size; at += 63u)
+    for (uint64_t at = 0u; c_incs < most && at < size; at += 63u)
     {
         const __m512i v = _mm512_loadu_si512((const void*)(text + at));
         uint64_t m = (uint64_t)_mm512_cmpeq_epi8_mask(v, vc) & ((uint64_t)_mm512_cmpeq_epi8_mask(v, vq) >> 1);
-        while (m != 0u && c_incs < 3u)
+        while (m != 0u && c_incs < most)
         {
             const uint64_t pos = at + (uint32_t)__builtin_ctzll(m);
             m &= m - 1u;
@@ -37275,7 +37275,13 @@ static bool wf_unit_is_unity(const uint8_t* text, uint64_t size)
             }
         }
     }
-    return c_incs >= 3u;
+    return c_incs;
+}
+
+// A unity unit has three.
+static inline bool wf_unit_is_unity(const uint8_t* text, uint64_t size)
+{
+    return wf_unit_c_includes(text, size, 3u) >= 3u;
 }
 
 // Whether the unit is a unity unit, decided once from the unit's own text alone, so that every driver, tile target
@@ -37287,27 +37293,6 @@ static void wf_unit_resolve_unity_cold(WfEngine* eng)
     eng->unity_checked = true;
     eng->attr_memo_gen[1] += 1u;
     eng->lazy_static_fns = wf_unit_is_unity(eng->src + eng->unit_text_start, eng->unit_text_len);
-    if (eng->lazy_static_fns && eng->inl_data != NULL)
-    {
-        // The kept bodies of a unity unit fill megabytes: back the store's whole huge pages with huge pages, and
-        // start payload storage at the first of them, past any 4 KiB head pages. `inl_kind` begins past `inl_data`
-        // (already inside [lo, hi)), so `inl_tok_used` stays independent and un-bumped.
-        const uintptr_t lo = ((uintptr_t)eng->inl_data + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
-        const uintptr_t hi = ((uintptr_t)eng->inl_data + (uintptr_t)eng->inl_tok_cap * 5u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
-        if (hi > lo)
-        {
-            if (!eng->inl_store_huge)
-            {
-                (void)madvise((void*)lo, (size_t)(hi - lo), MADV_HUGEPAGE);
-                eng->inl_store_huge = true;
-            }
-            const uint32_t first_tok = (uint32_t)((lo - (uintptr_t)eng->inl_data + 3u) >> 2);
-            if (eng->inl_data_used < first_tok)
-            {
-                eng->inl_data_used = first_tok;
-            }
-        }
-    }
 }
 
 // The unit's last tile ends inside a parenthesis or a brace that nothing closes (#5564): `return (1 + 2;`.

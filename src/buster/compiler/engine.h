@@ -3529,7 +3529,6 @@ struct WfEngine
     // something names it, as it does a static inline one in every unit (#4961).
     bool lazy_static_fns;
     bool unity_checked;
-    bool inl_store_huge;
     uint32_t unit_text_start;
     uint32_t unit_text_len;
     uint32_t keep_fn_count; // the functions with BUSTER_WF_LINK_LOG_KEEP
@@ -5306,6 +5305,7 @@ static inline __attribute__((always_inline)) void wf_pp_bump_macro_ver(WfEngine*
 #define BUSTER_WF_INIT_UNITY 16u
 #define BUSTER_WF_INIT_DIRECT_ELF 32u
 #define BUSTER_WF_INIT_BATCH 64u
+#define BUSTER_WF_INIT_UNITY_LARGE 128u // with BUSTER_WF_INIT_UNITY
 #define BUSTER_WF_INIT_LARGE_4M 256u
 #define BUSTER_WF_INIT_STATIC_FRONT 512u
 #ifdef MAP_FIXED_NOREPLACE

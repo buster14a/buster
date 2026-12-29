@@ -240,6 +240,14 @@ static bool wf_static_front_open_cold(WfStaticFront* front, WfFrontBelow* below,
     return together;
 }
 
+// How the engine starts for a unit with that text: a unity unit of 56 files or more has twice as much of everything (#5279).
+BUSTER_MAYBE_UNUSED
+static uint32_t wf_unit_unity_flags(const uint8_t* text, uint64_t size)
+{
+    const uint32_t c_incs = wf_unit_c_includes(text, size, 56u);
+    return c_incs < 3u ? 0u : (c_incs < 56u ? BUSTER_WF_INIT_UNITY : BUSTER_WF_INIT_UNITY | BUSTER_WF_INIT_UNITY_LARGE);
+}
+
 static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_flags)
 {
     const WfPlan plan = wf_plan_of(init_flags);
@@ -255,7 +263,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     eng->stack_base = (uintptr_t)__builtin_frame_address(0);
     eng->stack_room = BUSTER_WF_STACK_ROOM;
     const bool is_large_single = plan == WF_PLAN_LARGE || plan == WF_PLAN_LARGE_4M;
-    const bool is_unity = plan == WF_PLAN_UNITY;
+    const bool is_unity = plan == WF_PLAN_UNITY || plan == WF_PLAN_UNITY_LARGE;
     const bool is_batch = plan == WF_PLAN_BATCH;
     const uint32_t* const caps = wf_plan_caps[plan];
     eng->memory_map = &wf_memory_map;
@@ -381,7 +389,6 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                 [WF_REGION_SHARED] = &shared,
                 [WF_REGION_FIRST] = first ? &low : &eng->hot_slab,
             };
-            // The last tables there are those that a unity unit of many files starts again larger (wf_promote_heavy_unity_cold).
             raw = (uint32_t*)wf_slab_alloc(&shared, raw_bytes, 64u);
             work = (WfTileWork*)wf_slab_alloc(&shared, sizeof(WfTileWork), 64u);
             ok = raw != NULL && work != NULL && wf_allocate_columns(eng, plan, regions);
@@ -2547,109 +2554,6 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
     return ok;
 }
 
-#ifndef BUSTER_WF_NO_BAKED_PREDEFS
-BUSTER_WF_COLD
-static void wf_promote_heavy_unity_cold(WfEngine* eng)
-{
-    if (eng->is_unity && eng->warm_reset_count == 0u && !eng->pp_predefs_seeded && eng->vfs_used == eng->vfs_floor &&
-        eng->ident_cap < 73728u && eng->ident_count == BUSTER_WF_BAKED_IDENT_COUNT &&
-        eng->macro_count == BUSTER_WF_BAKED_MACRO_COUNT && eng->reloc_count == 0u &&
-        eng->ident_ty_extra != NULL && eng->src != NULL && eng->cur_src_end > eng->cur_src_start)
-    {
-        const uint8_t* const text = eng->src + eng->cur_src_start;
-        const uint64_t unit_len = (uint64_t)eng->cur_src_end - (uint64_t)eng->cur_src_start;
-        const uint64_t scan_len = unit_len < 65536u ? unit_len : 65536u;
-        const __m512i vc = _mm512_set1_epi8('c');
-        const __m512i vq = _mm512_set1_epi8('"');
-        uint32_t c_incs = 0u;
-        for (uint64_t at = 0u; c_incs < 56u && at < scan_len; at += 63u)
-        {
-            const __m512i v = _mm512_loadu_si512((const void*)(text + at));
-            uint64_t m = (uint64_t)_mm512_cmpeq_epi8_mask(v, vc) & ((uint64_t)_mm512_cmpeq_epi8_mask(v, vq) >> 1);
-            while (m != 0u && c_incs < 56u)
-            {
-                const uint64_t pos = at + (uint32_t)__builtin_ctzll(m);
-                m &= m - 1u;
-                if (pos != 0u && pos < scan_len && text[pos - 1u] == '.')
-                {
-                    uint64_t ls = pos;
-                    while (ls > 0u && text[ls - 1u] != '\n' && pos - ls < 96u)
-                    {
-                        ls -= 1u;
-                    }
-                    while (ls < pos && (text[ls] == ' ' || text[ls] == '\t'))
-                    {
-                        ls += 1u;
-                    }
-                    if (ls < pos && (text[ls] == '#' || (text[ls] == '%' && ls + 1u < pos && text[ls + 1u] == ':')))
-                    {
-                        ls += text[ls] == '#' ? 1u : 2u;
-                        while (ls < pos && (text[ls] == ' ' || text[ls] == '\t'))
-                        {
-                            ls += 1u;
-                        }
-                        if (ls + 7u < pos && memcmp(text + ls, "include", 7u) == 0)
-                        {
-                            c_incs += 1u;
-                        }
-                    }
-                }
-            }
-        }
-        // The three tables are the last in front of the headers' text, relocs with its 16 more entries, so they can start again in the same
-        // place while there is no text.
-        uint8_t* const tables_end = eng->src_arena + eng->vfs_base + eng->vfs_floor;
-        if (c_incs >= 56u && (const uint8_t*)(eng->relocs + eng->reloc_cap + 16u) + 63u >= tables_end)
-        {
-            static const WfTableId tables[3] = { WF_TABLE_IDENT, WF_TABLE_MACRO, WF_TABLE_RELOC };
-            static const uint32_t caps[3] = { 73728u, 24576u, 4096u };
-            uint64_t need = 0u;
-            for (uint32_t i = 0u; i < 3u; i += 1u)
-            {
-                need += wf_place_columns(eng, wf_table_columns(eng, tables[i]), (uint64_t)caps[i] + wf_tables[tables[i]].slack, NULL, 0u);
-            }
-            uint8_t* to = (uint8_t*)eng->ident_ty_extra;
-            const uint64_t first = (uint64_t)(to - (eng->src_arena + eng->vfs_base));
-            if (eng->vfs_base + first + need + 65536u <= eng->src_map_limit)
-            {
-                const size_t nid = (size_t)BUSTER_WF_BAKED_IDENT_COUNT + 1u;
-                const size_t nmac = (size_t)BUSTER_WF_BAKED_MACRO_COUNT + 1u;
-                memset(eng->ident_str_len, 0, nid * sizeof(uint16_t));
-                memset(eng->ident_str_off, 0, nid * sizeof(uint32_t));
-                memset(eng->macro_of_ident, 0, nid * sizeof(uint16_t));
-                memset(eng->binds, 0, nid * sizeof(WfBind));
-                memset(eng->mac_fast_id, 0, nid * sizeof(WfMacFast));
-                memset(eng->macro_def_hash, 0, nmac * sizeof(uint64_t));
-                memset(eng->macros, 0, nmac * sizeof(WfMacro));
-                memset(eng->mac_fast, 0, nmac * sizeof(WfMacFast));
-                memset(eng->macro_ident_id, 0, nmac * sizeof(uint32_t));
-                for (uint32_t i = 0u; i < 3u; i += 1u)
-                {
-                    to += wf_place_columns(eng, wf_table_columns(eng, tables[i]), (uint64_t)caps[i] + wf_tables[tables[i]].slack, to, 0u);
-                    *wf_table_field(eng, wf_tables[tables[i]].cap) = caps[i];
-                }
-                eng->vfs_floor = (uint32_t)(first + need);
-                eng->vfs_used = eng->vfs_floor;
-                memcpy(eng->ident_str_off, wf_baked_ident_str_off, nid * sizeof(uint32_t));
-                memcpy(eng->ident_str_len, wf_baked_ident_str_len, nid * sizeof(uint16_t));
-                memcpy(eng->binds, wf_baked_binds, nid * sizeof(WfBind));
-                memcpy(eng->macros, wf_baked_macros_raw, nmac * sizeof(WfMacro));
-                memcpy(eng->macro_def_hash, wf_baked_macro_def_hash, nmac * sizeof(uint64_t));
-                for (uint32_t i = 0u; i <= BUSTER_WF_BAKED_IDENT_COUNT; i += 1u)
-                {
-                    eng->macro_of_ident[i] = (uint16_t)wf_baked_macro_of_ident[i];
-                }
-                for (uint32_t i = 1u; i <= BUSTER_WF_BAKED_MACRO_COUNT; i += 1u)
-                {
-                    eng->macro_ident_id[i] = eng->macros[i].ident_id;
-                    wf_pp_sync_mac_fast(eng, i, &eng->macros[i]);
-                }
-            }
-        }
-    }
-}
-#endif
-
 // Pushes a `-include` file. As clang and gcc, a relative name is looked for in the working directory and then in the
 // include directories, not beside the unit, and a file that can't be found or opened fails the unit (#6303).
 BUSTER_WF_COLD
@@ -2686,12 +2590,6 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     {
         (void)wf_dep_ensure_cold(eng);
     }
-#ifndef BUSTER_WF_NO_BAKED_PREDEFS
-    if (eng->is_unity && eng->warm_reset_count == 0u)
-    {
-        wf_promote_heavy_unity_cold(eng);
-    }
-#endif
     {
         // wf_unit_resolve_unity_cold reads the unit's own text at its first lowered tile, after lexing has.
         const uint64_t unit_len = (uint64_t)eng->cur_src_end - (uint64_t)eng->cur_src_start;
