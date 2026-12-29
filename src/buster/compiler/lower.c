@@ -33851,6 +33851,9 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
     const uint32_t base_vec_al = eng->decl_attr_align;
     const uint32_t base_req = eng->decl_req_align;
     const uint32_t first_p = p;
+#if BUSTER_WF_OPT
+    uint32_t single_tid = 0u;
+#endif
     while (p < count && kinds[p] != WF_TOK_SEMI)
     {
         const uint32_t old_p = p;
@@ -33976,6 +33979,9 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
             t = wf_type_of_typedef(eng, t, asked);
             wf_set_bind(eng, tid, wf_bind_typedef(eng, t, asked));
             wf_set_ty_extra(eng, tid, t.code);
+#if BUSTER_WF_OPT
+            single_tid = (old_p == first_p) ? tid : 0u;
+#endif
 #if BUSTER_WF_ENABLE_TRACE
             if (BUSTER_UNLIKELY(eng->census != NULL))
             {
@@ -34008,6 +34014,13 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
     {
         p += 1u;
     }
+#if BUSTER_WF_OPT
+    if (eng->opt != NULL && eng->local_scope_depth == 0u)
+    {
+        wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, p, single_tid, false);
+        eng->opt->cur_decl_start = p;
+    }
+#endif
     return p;
 }
 
@@ -35359,7 +35372,7 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                     else
                     {
 #if BUSTER_WF_OPT
-                        wf_opt_record_file_decl_cold(eng, 0u, p);
+                        wf_opt_record_file_decl_cold(eng, 0u, p, 0u, false);
 #endif
                         p += 2u; // consume `=` and `{`
 
@@ -38011,7 +38024,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 #if BUSTER_WF_OPT
                         if (eng->opt != NULL)
                         {
-                            wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, sd.p);
+                            wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, sd.p, 0u, false);
                         }
 #endif
                         p = sd.p;
@@ -38259,7 +38272,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 #if BUSTER_WF_OPT
                                             if (eng->opt != NULL)
                                             {
-                                                wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, peek);
+                                                wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, peek, name_id, false);
                                             }
 #endif
                                             p = peek + 1u;
@@ -38599,7 +38612,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 #if BUSTER_WF_OPT
                             if (eng->opt != NULL)
                             {
-                                wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, p);
+                                wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, p, name_id, false);
                             }
 #endif
                             p += 1u;
@@ -38610,7 +38623,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 #if BUSTER_WF_OPT
                             if (eng->opt != NULL)
                             {
-                                wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, p);
+                                wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, p, 0u, false);
                             }
 #endif
                         }
@@ -38653,7 +38666,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 #if BUSTER_WF_OPT
                 if (eng->opt != NULL)
                 {
-                    wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, p);
+                    wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, p, name_id, true);
                 }
 #endif
             }

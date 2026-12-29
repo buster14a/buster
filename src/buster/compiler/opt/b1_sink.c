@@ -954,6 +954,10 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
                 }
                 if (fc->opt != NULL && id < fc->opt->ident_meta_cap)
                 {
+                    if (BUSTER_UNLIKELY(fc->opt->pending_decl_active != 0u))
+                    {
+                        wf_opt_materialize_ident_cold(eng, id);
+                    }
                     const uint32_t f_oty = fc->opt->ident_meta[id].opt_ty;
                     if (f_oty != 0u && f_oty < fc->opt->type_count && fc->opt->types[f_oty].kind == WF_OPT_TY_FUNC)
                     {
@@ -7257,6 +7261,10 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                 }
                 else if (fc->opt != NULL && tid < fc->opt->ident_meta_cap)
                 {
+                    if (BUSTER_UNLIKELY(fc->opt->pending_decl_active != 0u))
+                    {
+                        wf_opt_materialize_ident_cold(eng, tid);
+                    }
                     base_oty = fc->opt->ident_meta[tid].opt_ty;
                 }
                 if (base_oty != 0u && !wf_b1_opt_ty_needs_meta(fc->opt, base_oty))
@@ -7411,15 +7419,19 @@ static void wf_b1_sink_resolve_lazy_params_cold(WfEngine* eng, const WfOptFnDesc
     WfTile* const tile = eng->tile;
     const uint32_t plen = fn->nparams;
     const uint32_t bpos = 2u + plen;
-    tile->kind = saved_k;
-    tile->data = saved_d;
-    saved_k[0] = WF_TOK_LPAREN;
-    saved_d[0] = 0u;
-    memcpy(saved_k + 1u, eng->lazy_tok_k + fn->param_off, plen);
-    memcpy(saved_d + 1u, eng->lazy_tok_d + fn->param_off, (size_t)plen * sizeof(uint32_t));
-    saved_k[1u + plen] = WF_TOK_RPAREN;
-    saved_d[1u + plen] = 0u;
-    memset(saved_k + bpos, 0, BUSTER_WF_TILE_PAD);
+    const bool use_buf1 = eng->opt != NULL && eng->opt->pending_decl_active != 0u &&
+                          saved_k == eng->main_tile->kind_buf0 && tile->buf1_kind != NULL && tile->buf1_data != NULL;
+    uint8_t* const scratch_k = use_buf1 ? tile->buf1_kind : saved_k;
+    uint32_t* const scratch_d = use_buf1 ? tile->buf1_data : saved_d;
+    tile->kind = scratch_k;
+    tile->data = scratch_d;
+    scratch_k[0] = WF_TOK_LPAREN;
+    scratch_d[0] = 0u;
+    memcpy(scratch_k + 1u, eng->lazy_tok_k + fn->param_off, plen);
+    memcpy(scratch_d + 1u, eng->lazy_tok_d + fn->param_off, (size_t)plen * sizeof(uint32_t));
+    scratch_k[1u + plen] = WF_TOK_RPAREN;
+    scratch_d[1u + plen] = 0u;
+    memset(scratch_k + bpos, 0, BUSTER_WF_TILE_PAD);
     tile->count = bpos;
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
