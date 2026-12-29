@@ -524,6 +524,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "array_param", true },
     { "array_typedef_ptr", false },
     { "asm_atomics", true },
+    { "asm_lea", true },
     { "assign_operand", true },
     { "attr_cleanup", true },
     { "attr_front", true },
@@ -3172,6 +3173,20 @@ static const WfVlRow wf_vl_asm[] = {
     { "int f(int x) { __asm__(\"\" : : \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x)); return x; }", "''", false },
 };
 
+// Malformed or unsupported LEA extended asm forms (#6802) that must stay diagnosed.
+static const WfVlRow wf_vl_asm_lea_invalid[] = {
+    { "unsigned long f(unsigned long b, unsigned long i) { unsigned long r; __asm__(\"leaq (%[b],%[i],3), %[r]\" : [r] \"=r\"(r) : [b] \"r\"(b), [i] \"r\"(i)); return r; }", "leaq (%[b],%[i],3), %[r]", false },
+    { "unsigned long f(unsigned long b, unsigned i) { unsigned long r; __asm__(\"leaq 4(%[b],%[i],2), %[r]\" : [r] \"=r\"(r) : [b] \"r\"(b), [i] \"r\"(i)); return r; }", "leaq 4(%[b],%[i],2), %[r]", false },
+    { "unsigned long f(unsigned long b) { unsigned long r; __asm__(\"leaq 0x80000000(%[b]), %[r]\" : [r] \"=r\"(r) : [b] \"r\"(b)); return r; }", "leaq 0x80000000(%[b]), %[r]", false },
+    { "unsigned long f(unsigned long b) { unsigned long r; __asm__(\"leaq %[b], %[r]\" : [r] \"=r\"(r) : [b] \"r\"(b)); return r; }", "leaq %[b], %[r]", false },
+    { "unsigned long f(unsigned long b) { unsigned long r; __asm__(\"leaq (%[b]), %[r]\" : [r] \"=r\"(r) : [b] \"r\"(b) : \"bogus\"); return r; }", "leaq (%[b]), %[r]", false },
+    { "unsigned long f(unsigned long b) { unsigned long r; __asm__(\"leaq (%[b]), %[r]\" : [r] \"=&a\"(r) : [b] \"r\"(b) : \"rax\"); return r; }", "leaq (%[b]), %[r]", false },
+    { "unsigned long f(unsigned long b) { unsigned long r; __asm__(\"leaq (%[b]), %[b]\" : [b] \"=r\"(r) : [b] \"r\"(b)); return r; }", "leaq (%[b]), %[b]", false },
+    { "unsigned long f(unsigned long b) { unsigned long r; __asm__(\"leab (%[b]), %b[r]\" : [r] \"=q\"(r) : [b] \"r\"(b)); return r; }", "leab (%[b]), %b[r]", false },
+    { "unsigned long f(const unsigned long b) { __asm__(\"leaq 8(%[b]), %[b]\" : [b] \"+r\"(b)); return b; }", "leaq 8(%[b]), %[b]", false },
+    { "unsigned long f(unsigned long b) { unsigned long r; __asm__(\"leaq (%[b]), %[r]\" : [r] \"=m\"(r) : [b] \"r\"(b)); return r; }", "leaq (%[b]), %[r]", false },
+};
+
 // A register that the whole unit gives a variable (#5901), and labels of file-scope objects without `register`.
 static const WfVlRow wf_vl_file_register[] = {
     { "register unsigned long sp __asm__(\"rsp\"); unsigned long f(void) { return sp; }", "'sp'", false },
@@ -3724,6 +3739,7 @@ static const WfVlGroup wf_vl_groups[] = {
     // held to the same rule (#5856): these forms used to compile to nothing. gcc refuses some of them or gives another
     // value for the rest.
     { "asm", BUSTER_WF_VL_ROWS(wf_vl_asm), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "unsupported inline assembly" },
+    { "asm lea invalid", BUSTER_WF_VL_ROWS(wf_vl_asm_lea_invalid), .clang = WF_VL_CLANG_AGREES, .pattern = "unsupported inline assembly" },
     { "file-scope register", BUSTER_WF_VL_ROWS(wf_vl_file_register), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "is a register variable at file scope", .defines = "f:T" },
     { "register variable scope", BUSTER_WF_VL_ROWS(wf_vl_register_scope), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "unsupported inline assembly", .defines = "f:T" },
     { "local label", BUSTER_WF_VL_ROWS(wf_vl_local_label), .clang = WF_VL_CLANG_ACCEPTS, .defines = "f:T x:D" },
