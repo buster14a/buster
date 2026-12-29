@@ -1481,6 +1481,7 @@ struct WfDeclItem
     bool is_function;
     bool ok;
     bool has_effect; // a size of an array parameter that isn't constant has a side effect
+    bool has_star;   // one of its own sizes is `[*]`, not one in a list inside it
 };
 
 // Where a declarator stands. An array has a variable length in a block, in a type name there and in a parameter alone (C17
@@ -4614,6 +4615,32 @@ static bool wf_extent_is_fixed_cold(const uint8_t* kinds, uint32_t p, uint32_t l
     return q < limit && (kinds[q] == WF_TOK_ASSIGN || (kinds[q] == WF_TOK_RPAREN && q + 1u < limit && kinds[q + 1u] == WF_TOK_LBRACE));
 }
 
+// Asks for the type of the size [p, end), which isn't constant and is only read for its type: its names have to be declared all the same, and it is an
+// integer (C17 6.7.6.2p1). A size that defines a struct, a union or an enum may use a name of its own, which the typer doesn't know, so that a failure says
+// nothing then. What the typer declares is declared once more behind this.
+BUSTER_WF_COLD
+static void wf_check_unread_size_cold(WfEngine* eng, uint32_t p, uint32_t end)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const WfFailure was = wf_failure_now(eng);
+    const WfNames names = wf_names_now(eng);
+    bool defines = false;
+    for (uint32_t q = p; q + 1u < end && !defines; q += 1u)
+    {
+        defines = kinds[q] >= WF_TOK_KW_STRUCT && kinds[q] <= WF_TOK_KW_ENUM && kinds[q + 1u + (kinds[q + 1u] == WF_TOK_IDENT ? 1u : 0u)] == WF_TOK_LBRACE;
+    }
+    const WfType type = wf_type_value(eng, wf_infer_expr_type_cold(eng, p, end, NULL).type);
+    if (defines && eng->failed)
+    {
+        wf_failure_take_back(eng, was);
+    }
+    else if (!wf_type_is_int(type))
+    {
+        wf_fail_cold(eng, "the size of an array is not an integer");
+    }
+    wf_names_take_back(eng, names);
+}
+
 // The number of elements in an array declarator's brackets, from p on: 0 for a constant that isn't positive. MAY_VARY where
 // C17 6.7.6.2p2 has arrays of variable length, in a function's block and in a parameter: a size there that isn't a constant
 // expression gives a variable count (#5560), and *out_next is the `]`. An object with static storage or linkage (FIXED), one with
@@ -4658,11 +4685,16 @@ static uint32_t wf_eval_array_bound_cold(WfEngine* eng, uint32_t p, uint32_t lim
         }
         // The size is read again, here or by the code that computes it.
         wf_names_take_back(eng, names);
+        const bool star = kinds[p] == WF_TOK_STAR && p + 1u == close;
         if (walk.mode != WF_WALK_SIZES)
         {
+            if (!star && wf_checks_on(eng))
+            {
+                wf_check_unread_size_cold(eng, p, close);
+            }
             wf_declare_unread_size_cold(eng, p, close, walk);
         }
-        if (kinds[p] == WF_TOK_STAR && p + 1u == close)
+        if (star)
         {
             // C17 6.7.6.2p4. The reader of a prototype's parameters takes it before this.
             wf_fail_cold(eng, "an array with '[*]' outside a prototype");
@@ -30922,6 +30954,7 @@ static uint32_t wf_parse_decl_item_cold(WfEngine* eng, uint32_t p, uint32_t limi
     uint32_t name_id = 0u;
     bool ok = true;
     bool has_effect = false;
+    bool has_star = false;
     bool derives = false; // whether the parentheses that are closed make another type than the name's
     bool need_direct = true;
     while (ok)
@@ -30995,6 +31028,7 @@ static uint32_t wf_parse_decl_item_cold(WfEngine* eng, uint32_t p, uint32_t limi
                         const bool own = !derives && lv[L].ndims == 0u && !lv[L].has_fn;
                         ok = ok && (own || p >= limit || (kinds[p] != WF_TOK_KW_STATIC && wf_type_qual_of(kinds[p]) == 0u));
                         d = wf_parse_param_array_extent_cold(eng, &p, limit, walk, &has_effect);
+                        has_star = has_star || kinds[p - 2u] == WF_TOK_STAR;
                     }
                     else
                     {
@@ -31116,6 +31150,7 @@ static uint32_t wf_parse_decl_item_cold(WfEngine* eng, uint32_t p, uint32_t limi
     out->p = p;
     out->is_function = is_function;
     out->has_effect = has_effect;
+    out->has_star = has_star;
     out->ok = ok;
     return p;
 }
@@ -34033,6 +34068,7 @@ static uint32_t wf_parse_fn_param_slow_cold(
         pty = declared.word;
         pex = declared.code;
         has_effect = item.has_effect || spec_runs;
+        list->has_star = list->has_star || item.has_star;
         if ((pty & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_fn_type(pty))
         {
             const WfType adjusted = wf_type_parameter(eng, wf_type_make(pty, pex));
@@ -34793,22 +34829,6 @@ static WfBind wf_bind_block_end_cold(WfEngine* eng, uint32_t name_id, WfBind pre
     const WfBind result = eng->binds[name_id] | (wf_bind_sym_kind(prev) == WF_SYM_FUNC ? prev & BUSTER_WF_FUNC_LINKAGE_MASK : 0u);
     wf_set_bind(eng, name_id, prev);
     return result;
-}
-
-// Refuses `[*]` in the parameter list [FIRST, END) of a definition (C17 6.7.6.2p4). A prototype inside it, a parameter's own, may have it.
-BUSTER_WF_COLD
-static void wf_check_star_sizes_cold(WfEngine* eng, uint32_t first, uint32_t end)
-{
-    const WfTile* const tile = eng->tile;
-    bool found = false;
-    for (uint32_t t = first; t + 2u < end && !found; t += 1u)
-    {
-        found = tile->kind[t] == WF_TOK_LBRACKET && tile->kind[t + 1u] == WF_TOK_STAR && tile->kind[t + 2u] == WF_TOK_RBRACKET && tile->paren_depth[t] == tile->paren_depth[first];
-    }
-    if (found && wf_checks_on(eng))
-    {
-        wf_fail_cold(eng, "'[*]' in a function definition");
-    }
 }
 
 // Whether the parameter list of a prototype, COUNT tokens from P on, is read where it stands: one with an array in the unit's own file, and anywhere one
@@ -36671,7 +36691,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             }
                             if (kinds[item_end != 0u ? item_end : p] == WF_TOK_LBRACE)
                             {
-                                wf_check_star_sizes_cold(eng, list_s, p);
+                                if (pr.has_star && wf_checks_on(eng))
+                                {
+                                    wf_fail_cold(eng, "'[*]' in a function definition"); // C17 6.7.6.2p4
+                                }
                                 if (eng->list_declares)
                                 {
                                     wf_keep_list_names_cold(eng, name_id);

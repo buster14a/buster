@@ -4610,15 +4610,6 @@ static uint32_t wf_vla_count_cold(WfEngine* eng, uint32_t s, uint32_t e, WfWalk 
         eng->decl_attr_mode = saved_mode;
         eng->decl_is_tls = saved_tls;
     }
-    else if (wf_checks_on(eng) && !wf_has_kind(eng->tile->kind, s, e, WF_TOK_LBRACE))
-    {
-        // Only the type is asked for. The names in the size are declared all the same, and it is an integer (C17 6.7.6.2p1). What it defines in braces
-        // has been declared by now, and isn't read once more.
-        if (!wf_type_is_int(wf_type_value(eng, wf_infer_expr_type_cold(eng, s, e, NULL).type)))
-        {
-            wf_fail_cold(eng, "the size of an array is not an integer");
-        }
-    }
     return result;
 }
 

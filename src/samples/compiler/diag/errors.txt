@@ -1138,9 +1138,19 @@ declared_varying_float|the size of an array is not an integer||int f(int n, int 
 declared_varying_pointer|the size of an array is not an integer||int f(int* n, int a[3][n]);
 declared_varying_operands|*||void f(int a[], int d[const a * 2]);
 declared_varying_block|the size of an array is not an integer||int f(int n, double d) { return sizeof(sizeof(int[n][d])); }
+declared_varying_defines|the size of an array is not an integer||int f(int n, int a[3][n + sizeof(struct S { int x; }) * 1.5]);
+declared_varying_statement|the size of an array is not an integer||int f(int n) { return sizeof(int[({ n; 1.5; })]); }
+declared_varying_literal|the size of an array is not an integer||int f(int n, int (*a)[(double){ 1.5 } + n]);
+declared_varying_right_3|ok||struct S { int a; }; static int g(int a) { return a; } int f(char (*p)[sizeof(struct S) + sizeof(enum S { K = 45 }) + g(1)]) { return K; }
+declared_varying_right_2|ok||int f(int n, int a[3][n + sizeof(struct S { int x; })], struct S* s); int i(int n, int a[3][n + (struct S { int x; }){ 2 }.x], struct S* s); int g(int n) { return sizeof(sizeof(int[({ struct T { int x; } t = { n }; t.x; })])); } int h(int n, int (*a)[(int){ n } + sizeof(enum { K = 4 }) + K]);
 declared_varying_right_1|ok||int f(int n, int a[n][n + 'a'], int b[(int)1.5 * n], int c[n ? 2 : 3], int d[n > 2]); int g(_Bool n, char m, int a[n][m]);
 declared_star_definition|'[*]' in a function definition||int f(int b[*]) { return 0; }
 declared_star_definition_behind|'[*]' in a function definition||int f(int n, int b[n][*]) { return n; }
+declared_star_definition_pointers|'[*]' in a function definition||int f(int (*p[*])[3]) { return 0; }
+declared_star_definition_functions|'[*]' in a function definition||int f(int n, int (*p[*])(int x[3])) { return n; }
+declared_star_definition_target|'[*]' in a function definition||int f(int (*p)[*]) { return 0; }
+declared_star_definition_result|'[*]' in a function definition||int (*f(int b[const *]))(int) { return 0; }
+declared_star_right_2|ok||int f(int (*p[2])[3]) { return 0; } int g(int (*p[2])(int (*x[*])[3])) { return 0; } int h(int p(int x[*]), int n) { return n; } int (*i(int b[2]))(int x[*]) { return 0; }
 declared_star_right_1|ok||int f(int b[*]); int f(int b[2]) { return b[0]; } int g(int (*p)(int x[*]), int (*q)[3]) { return 0; }
 # An unsupported name in a reading that is taken back says nothing of what comes behind.
 unused_limit_behind_1|two members with the same name||char c[__builtin_popcount(7)]; struct S { int a; int a; };
