@@ -21954,6 +21954,10 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
     uint32_t* out_next_i, bool* out_need_defer)
 {
     WfEngine* const eng = ctx->eng;
+    // What the argument expands to can define a macro that waited, which moves the table that mac points into.
+    const uint32_t text = mac->tok_start;
+    const uint32_t bn = mac->tok_count;
+    const uint32_t id = mac->ident_id;
     bool ret = false;
     uint32_t arg_s[16];
     uint32_t arg_e[16];
@@ -22025,10 +22029,9 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
             uint8_t* const pk_buf = wf_soa_buffers(ctx);
             uint32_t* const pd_buf = (uint32_t*)(pk_buf + 16384u);
             ctx->scr_depth += 1u;
-            const uint32_t bn = mac->tok_count;
-            const uint8_t* const bks = eng->pp_tok_kind + mac->tok_start;
-            const uint8_t* const bfls = eng->pp_tok_flags + mac->tok_start;
-            const uint32_t* const bds = eng->pp_tok_data + mac->tok_start;
+            const uint8_t* const bks = eng->pp_tok_kind + text;
+            const uint8_t* const bfls = eng->pp_tok_flags + text;
+            const uint32_t* const bds = eng->pp_tok_data + text;
             const __m512i vpar = _mm512_set1_epi8((char)WF_TOK_PP_PARAM);
             const __m512i vstr = _mm512_set1_epi8((char)BUSTER_WF_PP_PARAM_STR);
             const __m512i vak = _mm512_set1_epi8((char)ak0);
@@ -22072,8 +22075,8 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
                 const uint32_t on0 = *io_out_n;
                 uint32_t on = on0;
                 const uint64_t prev_bloom = ctx->active_bloom;
-                ctx->active_ids[ctx->active_cnt++] = mac->ident_id;
-                ctx->active_bloom = prev_bloom | (UINT64_C(1) << (mac->ident_id & 63u));
+                ctx->active_ids[ctx->active_cnt++] = id;
+                ctx->active_bloom = prev_bloom | (UINT64_C(1) << (id & 63u));
                 bool xok = wf_pp_expand_xlist_soa_cold(ctx, pk_buf, pd_buf, 0u, bn, out_k, out_d, &on, out_cap);
                 ctx->active_cnt -= 1u;
                 ctx->active_bloom = prev_bloom;

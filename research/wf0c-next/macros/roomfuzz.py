@@ -11,32 +11,38 @@ def macros(r,p,n,used):
         k=r.random(); old=o[-40:]+(r.sample(used,min(len(used),12)) if used else []); m=f'{p}{i}'
         def call(d=0):
             if not old or d>2 or r.random()<.25: return str(r.randrange(1,99))
-            q=r.choice(old); return q[0] if q[1]==0 else f'{q[0]}({", ".join(call(d+1) for _ in range(q[1]))})'
+            q=r.choice(old); return q[0] if q[1]==0 else f'{q[0]}({", ".join(call(d+1) for _ in range(abs(q[1])))})'
         if k<.35: o.append((m,0,str(r.randrange(1,99999))))
         elif k<.6: o.append((m,0,f'({call()} + {call()})'))
         elif k<.7: o.append((m,0,call()))
         else:
             a=r.randint(1,4); P=['a','b','c','d'][:a]; t=[r.choice(P) if r.random()<.6 else call() for _ in range(r.randint(1,4))]
-            if r.random()<.15 and a>1: t.append(f'(1{P[0]} ## 0 > 0)' if False else f'(sizeof(#{P[0]}) & 7)')
+            q=r.random()
+            if q<.12: t.append(f'(sizeof(#{r.choice(P)}) & 7)')
+            elif q<.24:
+                plain=[x[0] for x in old if x[1]==0]; z=r.choice(plain) if plain else ''; k=r.randrange(1,len(z)) if z else 0
+                t.append(f'{z[:k]} ## {z[k:]}' if z and z[k:]!='' and r.random()<.7 else f'N_(1 ## {r.randrange(10)}, {P[0]})')
+            elif q<.36 and a>1: P2=P[:-1]; t=[x for x in t if P[-1] not in x.split()]+[f'V_({P2[0]}, __VA_ARGS__)',r.choice(['0 __VA_OPT__(+ 1)','(1, ## __VA_ARGS__)','(__VA_ARGS__)']) ]; o.append((m,-a,'('+' ^ '.join(t)+')')); continue
             o.append((m,a,'('+' ^ '.join(t)+')'))
     return o
-def text(L,late=None): return ''.join(f'#define {m}{"("+", ".join("abcd"[:a])+")" if a else ""} {t}\n' for m,a,t in L)
+def head(m,a): return m+('('+', '.join('abcd'[:a])+')' if a>0 else '('+', '.join(list('abcd'[:-a-1])+['...'])+')' if a<0 else '')
+def text(L): return ''.join(f'#define {head(m,a)} {t}\n' for m,a,t in L)
 def use(r,L):
     q=r.choice(L); 
     def arg(d):
         if d>2 or r.random()<.5: return str(r.randrange(1,50))
-        z=r.choice(L); return z[0] if z[1]==0 else f'{z[0]}({", ".join(arg(d+1) for _ in range(z[1]))})'
-    return q[0] if q[1]==0 else f'{q[0]}({", ".join(arg(0) for _ in range(q[1]))})'
+        z=r.choice(L); return z[0] if z[1]==0 else f'{z[0]}({", ".join(arg(d+1) for _ in range(abs(z[1])))})'
+    return q[0] if q[1]==0 else f'{q[0]}({", ".join(arg(0) for _ in range(abs(q[1])))})'
 def one(i):
     r=random.Random(SEED*1000003+i); d=f'{D}/{os.getpid()}'; os.makedirs(d,exist_ok=True)
     for f in os.listdir(d): os.unlink(d+'/'+f)
     H=macros(r,'W',r.choice([100,300,300,300,600,1000]),[]); r2=H[:]; 
     if r.random()<.3: r.shuffle(r2)
-    open(d+'/h.h','w').write('#ifndef H\n#define H\n'+text(r2)+'#endif\n'); F=['a.c']; open(d+'/a.c','w').write('#include "h.h"\nlong a[] = { '+', '.join(use(r,H) for _ in range(r.randint(1,30)))+' };\n')
+    open(d+'/h.h','w').write('#ifndef H\n#define H\n#define N_(a, b) ((a) + (b))\n#define V_(a, ...) ((a) + (0, __VA_ARGS__))\n'+text(r2)+'#endif\n'); F=['a.c']; open(d+'/a.c','w').write('#include "h.h"\nlong a[] = { '+', '.join(use(r,H) for _ in range(r.randint(1,30)))+' };\n')
     for j in range(r.randint(1,3)):
         O=macros(r,'D',r.choice([r.randrange(1,900),r.randrange(900,1400),r.randrange(900,1400),r.randrange(1400,2600)]),H if r.random()<.7 else []); t='#include "h.h"\n'; k=r.randrange(len(O)+1)
         t+=text(O[:k])+f'long x{j}[] = {{ {", ".join(use(r,H+O[:k]) for _ in range(r.randint(1,60)))} }};\n'
-        if r.random()<.3: q=r.choice(H); t+=f'#undef {q[0]}\n#define {q[0]}{"("+", ".join("abcd"[:q[1]])+")" if q[1] else ""} 5\n'
+        if r.random()<.3: q=r.choice(H); t+=f'#undef {q[0]}\n#define {head(q[0],q[1])} 5\n'
         t+=text(O[k:])+f'long y{j}[] = {{ {", ".join(use(r,H+O) for _ in range(r.randint(20,400)))} }};\n'
         for _ in range(r.randint(0,6)): t+=f'#if {use(r,H+O)} > {r.randrange(99)}\nlong z{j}_{_} = {use(r,H+O)};\n#endif\n'.replace('sizeof','')
         if r.random()<.06: t=t.replace(', ',',, ',1) if r.random()<.5 else t+use(r,H+O)[:-1]+';\n'
