@@ -198,7 +198,9 @@ offset.
 - **Static objects in a declaration behind a jump stay,** as in gcc: code behind a label in the block may name them.
 - **A held-back function that only such code names** isn't emitted, but its errors are still reported: at the unit's end
   `wf_emit_referenced_inlines_cold` reads it like the others and takes it back (`dead_names`).
-- **Not known at `-O0`:** constants that don't fit in 32 bits (`ULONG_MAX == 0xffffffff`), floating-point ones, and `x * 0`.
+- **Not known at `-O0`:** plain 64-bit integer arithmetic that runs on the register hot path (`0x100000000ULL - 0x100000000ULL`)
+  and algebraic identities with runtime values (`x * 0`). Constant pointers, floating-point, complex and 128-bit integer constants
+  are tracked for constant conditions (#6454).
 - **What it costs other code:** 0.3% to 0.9% of the compile time, by corpus
   ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-dead-code-6319-2026-12-25)). No one
   test stands out: with all of them switched off the time is `main`'s to within 0.3%, and with one group switched off at a time no
