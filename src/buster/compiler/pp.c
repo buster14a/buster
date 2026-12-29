@@ -24681,9 +24681,10 @@ static uint32_t wf_pp_expand_raw_rec_cold(
 }
 
 // Reads the text of a macro that is used for the first time, whose name comes in front of a token of kind `next`, and makes its plan.
-// Returns whether the macro has a fast entry then.
+// Returns whether the macro has a fast entry then that the loop takes, whose plans are those of version gen_ok: if it said so of another one,
+// the loop would come back for ever.
 BUSTER_WF_PRESERVE_WARM_FE
-static bool wf_pp_first_use(WfEngine* eng, uint32_t id, uint8_t next)
+static bool wf_pp_first_use(WfEngine* eng, uint32_t id, uint8_t next, uint32_t gen_ok)
 {
     const uint32_t mid = wf_mid_of(eng, id);
     WfMacro* const mac = mid != 0u ? wf_pp_get_macro(eng, mid) : NULL;
@@ -24694,7 +24695,7 @@ static bool wf_pp_first_use(WfEngine* eng, uint32_t id, uint8_t next)
     }
     // An entry with a plan may be an old one, if nothing has made a new one here.
     const WfMacFast entry = eng->mac_fast_id[id];
-    return entry.fast_tag - 1u <= 3u || (called && entry.fast_tag >= 5u && entry.aux == eng->pp_macro_gen);
+    return entry.fast_tag - 1u <= 3u || (called && entry.fast_tag >= 5u && entry.aux == gen_ok);
 }
 
 // Single-pass zero-detach segmented raw -> tile expander (< 3.5 KB hot code, preserve_most callees, zero stack canary).
@@ -24738,7 +24739,7 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
         {
             const uint32_t max_tile = BUSTER_WF_TILE_MAX - 64u;
             uint32_t out_cap_eff = max_tile;
-            const WfMacFast* const restrict mac_fast_id = eng->mac_fast_id;
+            const WfMacFast* mac_fast_id = eng->mac_fast_id; // another one if a macro's text has names that the tables had no room for
             const uint32_t mac_gen = eng->pp_macro_gen;
             const uint32_t fast_gen_ok = (mac_gen < 65535u) ? mac_gen : 65535u;
             const __m512i vmac = _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT);
@@ -24883,13 +24884,15 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
                         }
                     }
 
-                    if (!handled && tag == 0u && wf_pp_first_use(eng, mac_id, src_k[in_i + 1u]))
+                    if (!handled && tag == 0u && wf_pp_first_use(eng, mac_id, src_k[in_i + 1u], fast_gen_ok))
                     {
                         handled = true; // it has a fast entry now, and the loop comes back to it
+                        mac_fast_id = eng->mac_fast_id;
                     }
                     if (!handled)
                     {
                         const uint64_t sr = wf_pp_phase2_slow_stop_cold(eng, eng->macro_of_ident[mac_id], in_i, out_n);
+                        mac_fast_id = eng->mac_fast_id;
                         out_n = (uint32_t)(sr >> 32);
                         const uint32_t next_i = (uint32_t)sr;
                         if (BUSTER_UNLIKELY(eng->pp_p2_state.spilled))

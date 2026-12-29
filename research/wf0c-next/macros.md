@@ -15,6 +15,7 @@ miss). "all" is a whole compile over B's, "pp" the `wf_pp_` functions over B's.
 | 6 | a first use goes back to the loop; two faults put right | 0.868 / 0.544 | 0.940 / 0.740 | - | 0.967 / 0.773 | 0.976 / 0.820 | - | - |
 | 7 | the own name is found while the text is read | 0.867 / 0.541 | 0.940 / 0.737 | 0.956 / 0.742 | 0.967 / 0.771 | 0.979 / 0.819 | 0.982 / 0.853 | 0.981 / 0.905 |
 | 8, 9 | three more faults put right, one of them serious | 0.869 / 0.544 | 0.942 / 0.740 | 0.958 / 0.745 | 0.970 / 0.774 | 0.979 / 0.822 | 0.984 / 0.856 | 0.983 / 0.904 |
+| 10 | the loop ends when the table of names grows | 0.869 / 0.542 | 0.942 / 0.742 | - | 0.971 / 0.777 | 0.980 / 0.828 | - | - |
 
 musl, 24 files with a process each: 0.993 / 0.913 after step 9. Its batch is too long for Pin's command line. Steps 8 and 9 add no instructions
 that these counts show; what they lose is modelled L1I misses, from where the code lies now.
@@ -120,6 +121,14 @@ for its `__LINE__`. `pp_tmpl` has both cases now.
 
 Step 9: `a## ##b`, which clang refuses and gcc and B take, wrote tokens out of memory that nothing had set, since step 4. `wf_pp_plan_make` leaves two
 `##` in a row to the old compiler.
+
+### 10. A loop without an end
+
+**Steps 6 to 9 are not to be used without this one.** The loop of `wf_pp_expand_raw_to_tile` kept a pointer to the table of fast entries, which moves when
+the table of names is full. Until step 6 that only cost time. Since then a macro's first use goes back to the loop, and if the names in its text had filled
+the table, the loop read the old one for ever: 7 of PCRE2's 31 files didn't end, and a file of 300 macros is enough. The loop reads the pointer again
+now, and `wf_pp_first_use` says yes only for an entry that the loop takes. No corpus, no gate of the list and no random program had shown it; the
+gate `libraries` did. `pp_grow` is the fixture, and 495 files of 40 to 14,000 macros give B's objects.
 
 mfuzz keeps every program that differs now, and three of four batches have only files that B takes (one bad file made a batch fail, and then
 only messages were compared: 95% of them). `classify.py` asks clang about the first token that differs, and `redc.py` makes a batch small
