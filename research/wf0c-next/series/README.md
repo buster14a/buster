@@ -15,7 +15,11 @@ This cuts the difference between main (`base` in `series.json`) and the work's h
 **On a newer head**: `cut.py rebase HEAD` takes over what changed in known regions, merges the bridges and prints each region that the map doesn't
 know (`UNKNOWN`) or can't merge (`CONFLICT`). It gives each changed region to the last commit that has it: look at guides and tables with `hunks.py`. `cut.py set ID PATTERN` gives a region to a commit. `cut.py check` has to say `0 unknown, 0 wrong`; then
 `cut.py commit WORKTREE` writes the series, whose last tree is the head's without `research/`.
-**On a newer main**: merge it into the head first, change `base`, and run `check`.
+**On a newer main**: merge it into the head first, then `cut.py rebase HEAD MAIN`, with the MAIN that the head has. Main's changes go into the bridges.
+What the merge itself resolved is in no WIP commit: `lost.py` lists the lines of that kind which a bridge doesn't have.
+
+Two more checks, whose lists should be short and explained: `back.py` finds lines that a commit adds and a later one drops though the head has them,
+and `own.py` lines of a WIP commit that aren't there yet at its own part.
 
 ## The commits
 
