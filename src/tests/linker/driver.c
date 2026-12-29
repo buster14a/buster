@@ -13885,6 +13885,135 @@ static void foreign_driver_test_absolute_symbols(ForeignTestTally* tally, const 
     arena_pop_to(arena, saved);
 }
 
+// #6626: in a -no-pie executable, an imported function whose address is taken directly (canonical PLT) and also
+// loaded/compared/pushed through the GOT must keep a GLOB_DAT slot at the canonical stub address separate from the
+// PLT stub's own JUMP_SLOT, so every pointer source agrees (at -O0/-O2, with/without --gc-sections, across 1/3 lanes).
+static void foreign_driver_test_canonical_got(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, char* start_object)
+{
+    const uint64_t saved = arena->length;
+    static const char lib_text[] =
+        "int fdriver_6626_fn(int x) { return x + 10; }\n"
+        "int (*fdriver_6626_lib_get(void))(int) { return fdriver_6626_fn; }\n";
+    static const char pic_asm_text[] =
+        ".text\n"
+        ".globl fdriver_6626_mov\n"
+        ".type fdriver_6626_mov, @function\n"
+        "fdriver_6626_mov:\n"
+        "  movq fdriver_6626_fn@GOTPCREL(%rip), %rax\n"
+        "  ret\n"
+        ".globl fdriver_6626_cmp\n"
+        ".type fdriver_6626_cmp, @function\n"
+        "fdriver_6626_cmp:\n"
+        "  xorl %eax, %eax\n"
+        "  cmpq fdriver_6626_fn@GOTPCREL(%rip), %rdi\n"
+        "  sete %al\n"
+        "  ret\n"
+        ".globl fdriver_6626_push\n"
+        ".type fdriver_6626_push, @function\n"
+        "fdriver_6626_push:\n"
+        "  pushq fdriver_6626_fn@GOTPCREL(%rip)\n"
+        "  popq %rax\n"
+        "  ret\n"
+        ".globl fdriver_6626_call_got\n"
+        ".type fdriver_6626_call_got, @function\n"
+        "fdriver_6626_call_got:\n"
+        "  jmp *fdriver_6626_fn@GOTPCREL(%rip)\n"
+        ".section .note.GNU-stack,\"\",@progbits\n";
+    static const char pic_c_text[] =
+        "extern int fdriver_6626_fn(int);\n"
+        "int (*fdriver_6626_pic_c(void))(int) { return fdriver_6626_fn; }\n"
+        "int fdriver_6626_pic_cmp(int (*p)(int)) { return p == fdriver_6626_fn; }\n";
+    static const char main_text[] =
+        "extern int fdriver_6626_fn(int);\n"
+        "extern int (*fdriver_6626_lib_get(void))(int);\n"
+        "extern int (*fdriver_6626_mov(void))(int);\n"
+        "extern int fdriver_6626_cmp(int (*p)(int));\n"
+        "extern int (*fdriver_6626_push(void))(int);\n"
+        "extern int fdriver_6626_call_got(int);\n"
+        "extern int (*fdriver_6626_pic_c(void))(int);\n"
+        "extern int fdriver_6626_pic_cmp(int (*p)(int));\n"
+        "int (*fdriver_6626_g)(int) = fdriver_6626_fn;\n"
+        "static int (*fdriver_6626_s)(int) = fdriver_6626_fn;\n"
+        "int (*const fdriver_6626_ro)(int) = fdriver_6626_fn;\n"
+        "int main(void)\n"
+        "{\n"
+        "    int (*volatile v)(int) = fdriver_6626_fn;\n"
+        "    int (*own)(int) = v;\n"
+        "    if (own != fdriver_6626_g || own != fdriver_6626_s || own != fdriver_6626_ro) return 1;\n"
+        "    if (own != fdriver_6626_lib_get()) return 2;\n"
+        "    if (own != fdriver_6626_mov()) return 3;\n"
+        "    if (fdriver_6626_cmp(own) != 1) return 4;\n"
+        "    if (own != fdriver_6626_push()) return 5;\n"
+        "    if (own != fdriver_6626_pic_c() || fdriver_6626_pic_cmp(own) != 1) return 6;\n"
+        "    if (own(5) != 15 || fdriver_6626_fn(5) != 15 || fdriver_6626_call_got(5) != 15) return 7;\n"
+        "    return 42;\n"
+        "}\n";
+    static const char* const pic_flags[] = { "-O2", "-fPIC" };
+    ForeignTestPath lib_src, lib_obj, lib_so, asm_src, asm_obj, pic_src, pic_obj;
+    snprintf(lib_src, sizeof(lib_src), "%s/fdriver_6626_lib.c", directory);
+    snprintf(lib_obj, sizeof(lib_obj), "%s/fdriver_6626_lib.o", directory);
+    snprintf(lib_so, sizeof(lib_so), "%s/libfdriver_6626.so", directory);
+    snprintf(asm_src, sizeof(asm_src), "%s/fdriver_6626_pic.S", directory);
+    snprintf(asm_obj, sizeof(asm_obj), "%s/fdriver_6626_pic.o", directory);
+    snprintf(pic_src, sizeof(pic_src), "%s/fdriver_6626_pic.c", directory);
+    snprintf(pic_obj, sizeof(pic_obj), "%s/fdriver_6626_pic_c.o", directory);
+    const bool lib_made = foreign_driver_test_compile_c(tally, "compile #6626 library", lib_src, lib_obj, lib_text, pic_flags, 2);
+    char* lib_inputs[] = { (char*)"-soname", (char*)"libfdriver_6626.so", lib_obj };
+    const bool ready = lib_made && foreign_driver_test_link_shared(tally, directory, "issue_6626_lib", lib_so, lib_inputs, 3) &&
+                       foreign_driver_test_compile_c(tally, "assemble #6626 PIC asm", asm_src, asm_obj, pic_asm_text, 0, 0) &&
+                       foreign_driver_test_compile_c(tally, "compile #6626 PIC C", pic_src, pic_obj, pic_c_text, pic_flags, 2);
+    for (uint32_t mode = 0; ready && mode < 4; mode += 1)
+    {
+        const bool opt2 = (mode & 1) != 0;
+        const bool gc = (mode & 2) != 0;
+        const char* const main_flags[] = { opt2 ? "-O2" : "-O0", "-fno-pie" };
+        ForeignTestPath main_src, main_obj;
+        snprintf(main_src, sizeof(main_src), "%s/fdriver_6626_main_%u.c", directory, mode);
+        snprintf(main_obj, sizeof(main_obj), "%s/fdriver_6626_main_%u.o", directory, mode);
+        const bool main_made = foreign_driver_test_compile_c(tally, "compile #6626 main", main_src, main_obj, main_text, main_flags, 2);
+        char name_l1[64], name_l3[64];
+        snprintf(name_l1, sizeof(name_l1), "issue_6626_%s%s_l1", opt2 ? "o2" : "o0", gc ? "_gc" : "");
+        snprintf(name_l3, sizeof(name_l3), "issue_6626_%s%s_l3", opt2 ? "o2" : "o0", gc ? "_gc" : "");
+        char* args_l1[24];
+        char* args_l3[24];
+        uint32_t n1 = 0;
+        uint32_t n3 = 0;
+        args_l1[n1++] = (char*)"-no-pie";
+        args_l1[n1++] = (char*)"-dynamic-linker";
+        args_l1[n1++] = interpreter.pointer;
+        args_l1[n1++] = (char*)"-rpath";
+        args_l1[n1++] = (char*)"$ORIGIN";
+        args_l1[n1++] = (char*)"--lanes=1";
+        if (gc)
+        {
+            args_l1[n1++] = (char*)"--gc-sections";
+        }
+        args_l1[n1++] = start_object;
+        args_l1[n1++] = main_obj;
+        args_l1[n1++] = pic_obj;
+        args_l1[n1++] = asm_obj;
+        args_l1[n1++] = (char*)"-L";
+        args_l1[n1++] = (char*)directory;
+        args_l1[n1++] = (char*)"-l";
+        args_l1[n1++] = (char*)"fdriver_6626";
+        for (uint32_t i = 0; i < n1; i += 1)
+        {
+            args_l3[n3++] = i == 5 ? (char*)"--lanes=3" : args_l1[i];
+        }
+        const String8 b1 = main_made ? foreign_driver_test_invoke(tally, directory, name_l1, "-o", args_l1, n1, true, 42, arena) : (String8){ 0 };
+        const String8 b3 = main_made ? foreign_driver_test_invoke(tally, directory, name_l3, "-o", args_l3, n3, true, 42, arena) : (String8){ 0 };
+        ForeignDriverDynsymMatch match = { 0 };
+        const uint32_t matches = foreign_driver_test_dynsym_matches(b1, ET_EXEC, "fdriver_6626_fn", &match, 1);
+        const bool same_lanes = b1.pointer != 0 && b3.pointer != 0 && b1.length == b3.length && memcmp(b1.pointer, b3.pointer, b1.length) == 0;
+        const bool has_both = matches == 1 && match.symbol.st_shndx == SHN_UNDEF && match.symbol.st_value != 0 &&
+                              foreign_driver_test_rela_dyn_has(b1, ET_EXEC, R_X86_64_GLOB_DAT, match.index, true, 0) &&
+                              foreign_driver_test_rela_dyn_has(b1, ET_EXEC, R_X86_64_JUMP_SLOT, match.index, true, 0);
+        foreign_test_expect(tally, same_lanes && has_both,
+                            "-no-pie canonical PLT + GOT read emits separate GLOB_DAT and JUMP_SLOT and matches across lanes (#6626)", name_l1);
+    }
+    arena_pop_to(arena, saved);
+}
+
 #include <tests/linker/driver_words.c>
 
 static void foreign_driver_test_regressions(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, const ForeignTestSystem* system)
@@ -13910,6 +14039,7 @@ static void foreign_driver_test_regressions(ForeignTestTally* tally, const char*
     if (start_made)
     {
         foreign_driver_test_regressions_cases(tally, directory, arena, interpreter, start_object);
+        foreign_driver_test_canonical_got(tally, directory, arena, interpreter, start_object);
         foreign_driver_test_map_members(tally, directory, arena, start_object);
         foreign_driver_test_map_sections(tally, directory, arena, interpreter, start_object);
         foreign_driver_test_refusals(tally, directory, arena, interpreter, start_object);

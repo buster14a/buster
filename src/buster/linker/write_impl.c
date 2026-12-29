@@ -2157,6 +2157,7 @@ struct ExecutableLayout
     // reach read too.
     uint64_t got_slots;
     uint64_t stub_slot;
+    uint64_t canonical_stub_slot;
     uint64_t tlsgd_slot;
     uint64_t tlsld_slot;
     // The pieces of the linker's own: the headers (piece 0), each of its sections with bytes (0 for one without), and
@@ -4139,6 +4140,9 @@ struct ExecutableDynamicCounts
     // among its stubs, which go first in the stubs' section, each with a slot of its own after the GOT kinds'.
     uint64_t ifuncs;
     uint64_t ifunc_stubs;
+    // Canonical PLT entries of a -no-pie executable (#6626): each stub jumps through its own JUMP_SLOT after the
+    // regular GOT slots, so a GOT-reading fixup to the same symbol keeps its own GLOB_DAT slot at the stub's address.
+    uint64_t canonical_stubs;
     // A static executable's and a dynamic PIE's general- and local-dynamic TLS accesses (TLSGD and TLSLD fixups), and
     // the calls that must be theirs: all fixups to an undefined static __tls_get_addr, otherwise only those that
     // follow an access (executable_relaxed_call's rule). A definition may also have ordinary calls and references.
@@ -4181,6 +4185,8 @@ struct ExecutableDynamicTotals
     uint64_t stubs;
     // The IFUNCs' stubs among them, the first ones.
     uint64_t ifunc_stubs;
+    // The -no-pie canonical PLT stubs among them, each with its own JUMP_SLOT.
+    uint64_t canonical_stubs;
     // .dynsym's undefined entries (after the null one) and its exports, and .dynstr's offsets of the exports' names,
     // the library's and the versions'.
     uint64_t undefined;
@@ -7106,6 +7112,7 @@ static void executable_reduce_got(const Link* link, ExecutableShared* shared, ui
     uint64_t count = 0;
     uint64_t stubs = 0;
     uint64_t ifunc_stubs = 0;
+    uint64_t canonical_stubs = 0;
     uint64_t irelatives = 0;
     uint64_t relative = 0;
     uint64_t symbolic = 0;
@@ -7144,7 +7151,10 @@ static void executable_reduce_got(const Link* link, ExecutableShared* shared, ui
         {
             shared->zero_marks[word] = zero;
         }
-        marks |= shared->dynamic_bits != 0 ? stub_marks & shared->dynamic_bits[word] : 0;
+        // Canonical PLT stubs (#6626) take dedicated JUMP_SLOT entries after the regular GOT slots rather than
+        // sharing link->symbols.got_slot, so GOT-reading fixups to the same symbol get their own GLOB_DAT slot.
+        const uint64_t canonical_stubs_word = shared->canonical_bits != 0 && shared->dynamic_bits != 0 ? stub_marks & shared->dynamic_bits[word] & shared->canonical_bits[word] : 0;
+        marks |= shared->dynamic_bits != 0 ? (stub_marks & shared->dynamic_bits[word]) & ~canonical_stubs_word : 0;
         marks |= candidates != 0 ? executable_unrelaxed(link, shared, far_possible, word, candidates) : 0;
         // An IFUNC whose stub only calls reach reads the stub's slot through the GOT, as lld's reads its .got.plt entry:
         // nothing takes the stub for the IFUNC's address, so every load through the GOT may get the IFUNC's code, which
@@ -7178,10 +7188,13 @@ static void executable_reduce_got(const Link* link, ExecutableShared* shared, ui
             shared->stub_marks[word] = stub_marks;
             stubs += (uint64_t)__builtin_popcountll(stub_marks);
             ifunc_stubs += (uint64_t)__builtin_popcountll(stub_marks & ifunc_word);
+            canonical_stubs += (uint64_t)__builtin_popcountll(canonical_stubs_word);
         }
         irelatives += shared->ifuncs ? (uint64_t)__builtin_popcountll(executable_ifunc_slots(link, shared, word, marks)) : 0;
         const uint64_t word_relative = dynamic ? (uint64_t)__builtin_popcountll(executable_slots_of_class(link, shared, word, marks, BUSTER_EXECUTABLE_RELOCATION_RELATIVE)) : 0;
-        symbolic += dynamic ? (uint64_t)__builtin_popcountll(executable_slots_of_class(link, shared, word, marks, BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC)) : 0;
+        symbolic += dynamic ? (uint64_t)__builtin_popcountll(executable_slots_of_class(link, shared, word, marks, BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC)) +
+                                  (uint64_t)__builtin_popcountll(canonical_stubs_word)
+                            : 0;
         tpoff += dynamic ? (uint64_t)__builtin_popcountll(executable_slots_of_class(link, shared, word, marks, BUSTER_EXECUTABLE_RELOCATION_TPOFF)) : 0;
         // With RELR, a word's RELATIVE slots are .relr.dyn's: the slots of a word's marked symbols are consecutive, at
         // most 64, so they take an address entry and at most one bitmap (executable_got_relr).
@@ -7194,6 +7207,7 @@ static void executable_reduce_got(const Link* link, ExecutableShared* shared, ui
     {
         shared->dynamic_counts[lane].stubs = stubs;
         shared->dynamic_counts[lane].ifunc_stubs = ifunc_stubs;
+        shared->dynamic_counts[lane].canonical_stubs = canonical_stubs;
         shared->dynamic_counts[lane].irelatives = irelatives;
     }
     if (dynamic)
@@ -7832,6 +7846,7 @@ static void executable_dynamic_totals(const Link* link, const ExecutableShared* 
         const ExecutableDynamicCounts* counts = &shared->dynamic_counts[lane];
         totals->stubs += counts->stubs;
         totals->ifunc_stubs += counts->ifunc_stubs;
+        totals->canonical_stubs += counts->canonical_stubs;
         totals->undefined += counts->symbols;
         name_bytes += counts->name_bytes;
         totals->got_relative += counts->got_relative;
@@ -8962,10 +8977,12 @@ static void executable_resolve(Link* link, ExecutableShared* shared, const Execu
     shared->absolute_bounds[2 * lane + 1] = absolute_bounds[1];
     uint64_t entry = 1;
     uint64_t name_offset = 1;
+    uint64_t canonical_stub_index = 0;
     for (uint32_t other = 0; dynamic && other < lane; other += 1)
     {
         entry += shared->dynamic_counts[other].symbols;
         name_offset += shared->dynamic_counts[other].name_bytes;
+        canonical_stub_index += shared->dynamic_counts[other].canonical_stubs;
     }
     Elf64_Sym* dynsym = (Elf64_Sym*)shared->section_bytes[EXECUTABLE_SECTION_DYNSYM];
     Elf64_Half* versym = (Elf64_Half*)shared->section_bytes[EXECUTABLE_SECTION_VERSYM];
@@ -8975,9 +8992,25 @@ static void executable_resolve(Link* link, ExecutableShared* shared, const Execu
     {
         const uint64_t first = 64 * word;
         const uint64_t stubbed_word = shared->stub_marks[word] & shared->dynamic_bits[word];
+        const uint64_t canonical_stubs_word = shared->canonical_bits != 0 ? stubbed_word & shared->canonical_bits[word] : 0;
         if (stubbed_word != 0)
         {
-            executable_write_dynamic_stubs(layout, symbols->reference, symbols->got_slot, stub_bytes, first, stubbed_word);
+            if (BUSTER_LIKELY(canonical_stubs_word == 0))
+            {
+                executable_write_dynamic_stubs(layout, symbols->reference, symbols->got_slot, stub_bytes, first, stubbed_word);
+            }
+            else
+            {
+                for (uint64_t left = stubbed_word; left != 0; left &= left - 1)
+                {
+                    const uint64_t bit = (uint64_t)__builtin_ctzll(left);
+                    const SymbolId symbol = (SymbolId)(first + bit);
+                    const bool canonical = ((canonical_stubs_word >> bit) & 1) != 0;
+                    const uint32_t slot = canonical ? (uint32_t)(layout->canonical_stub_slot + canonical_stub_index) : symbols->got_slot[symbol];
+                    executable_write_stub(stub_bytes, layout, symbols->reference[symbol], slot);
+                    canonical_stub_index += canonical ? 1 : 0;
+                }
+            }
         }
         // The undefined ones, neither in an atom nor absolute (executable_is_defined), by masks of the word's symbols: a
         // shared library's preemptible definitions are exports (executable_number_exports).
@@ -9120,6 +9153,7 @@ static void executable_dynamic_relocations(const Link* link, ExecutableShared* s
     uint64_t abs64_symbolic = relative_total + totals->got_symbolic;
     uint64_t got_tpoff = relative_total + totals->got_symbolic + totals->abs64_symbolic;
     uint64_t got_tlsgd = relative_total + totals->got_symbolic + totals->abs64_symbolic + totals->got_tpoff;
+    uint64_t canonical_stub_index = 0;
     for (uint32_t other = 0; other < lane; other += 1)
     {
         got_relative += shared->dynamic_counts[other].got_relative;
@@ -9128,6 +9162,7 @@ static void executable_dynamic_relocations(const Link* link, ExecutableShared* s
         abs64_symbolic += shared->dynamic_counts[other].abs64_symbolic;
         got_tpoff += shared->dynamic_counts[other].got_tpoff;
         got_tlsgd += shared->dynamic_counts[other].tlsgd_relocations;
+        canonical_stub_index += shared->dynamic_counts[other].canonical_stubs;
     }
     const ExecutableSectionLayout* tdata = &layout->sections[EXECUTABLE_SECTION_TDATA];
     const LinkSymbols* symbols = &link->symbols;
@@ -9150,16 +9185,29 @@ static void executable_dynamic_relocations(const Link* link, ExecutableShared* s
         for (uint64_t left = executable_slots_of_class(link, shared, word, marks, BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC); left != 0; left &= left - 1)
         {
             const SymbolId symbol = (SymbolId)(word * 64 + (uint64_t)__builtin_ctzll(left));
-            // A canonical PLT entry's slot is JUMP_SLOT (#5553): its undefined symbol has the stub's address, so
-            // the loader's PLT lookup skips it and fills the slot with the library's definition.
-            const bool canonical = shared->canonical_bits != 0 && executable_bit(shared->canonical_bits, symbol);
-            const uint32_t type = executable_is_tls(link, symbol) ? R_X86_64_TPOFF64 : canonical ? R_X86_64_JUMP_SLOT : R_X86_64_GLOB_DAT;
+            // GOT-reading fixups to a canonical PLT symbol bind to its canonical stub via GLOB_DAT (#6626);
+            // its PLT stub jumps through a separate JUMP_SLOT emitted below.
+            const uint32_t type = executable_is_tls(link, symbol) ? R_X86_64_TPOFF64 : R_X86_64_GLOB_DAT;
             rela[got_symbolic] = (Elf64_Rela){
                 .r_offset = got + 8 * (uint64_t)symbols->got_slot[symbol],
                 .r_info = ELF64_R_INFO(symbols->dynamic_index[symbol], type),
                 .r_addend = 0,
             };
             got_symbolic += 1;
+        }
+        const uint64_t canonical_stubs_word = shared->canonical_bits != 0 ? shared->stub_marks[word] & shared->dynamic_bits[word] & shared->canonical_bits[word] : 0;
+        for (uint64_t left = canonical_stubs_word; left != 0; left &= left - 1)
+        {
+            const SymbolId symbol = (SymbolId)(word * 64 + (uint64_t)__builtin_ctzll(left));
+            // A canonical PLT entry's stub slot is JUMP_SLOT (#5553, #6626): its undefined symbol has the stub's
+            // address, so the loader's PLT lookup skips it and fills the stub's slot with the library's definition.
+            rela[got_symbolic] = (Elf64_Rela){
+                .r_offset = got + 8 * (layout->canonical_stub_slot + canonical_stub_index),
+                .r_info = ELF64_R_INFO(symbols->dynamic_index[symbol], R_X86_64_JUMP_SLOT),
+                .r_addend = 0,
+            };
+            got_symbolic += 1;
+            canonical_stub_index += 1;
         }
         // A shared library's own thread-locals: their offsets in the TLS segment, to which the loader adds the
         // library's TLS block's from the thread pointer.
@@ -13270,7 +13318,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
             if (probe != 0 && (group_count == 0 || (probe_headers != 0 && probe_relas != 0)))
             {
                 memcpy(probe, layout, sizeof(*probe));
-                const bool probed = executable_lay_out(probe, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
+                const bool probed = executable_lay_out(probe, shared->counts, lanes, got_slots + totals.ifunc_stubs + totals.canonical_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
                                                        shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces,
                                                        shared->note_names, shared->inserted_names, options->max_page_size, options->common_page_size, options->noseparate_code, options->no_relro,
                                                        executable_build_id_bytes(options),
@@ -13290,7 +13338,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         }
     }
     const bool laid_out =
-        ok && executable_lay_out(layout, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
+        ok && executable_lay_out(layout, shared->counts, lanes, got_slots + totals.ifunc_stubs + totals.canonical_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
                                  shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names,
                                  shared->inserted_names, options->max_page_size, options->common_page_size, options->noseparate_code, options->no_relro,
                                  executable_build_id_bytes(options),
@@ -13301,9 +13349,10 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         layout->executable_stack = options->executable_stack;
         layout->bound_sections = &shared->bound_sections;
         executable_linker_values(layout);
-        // The IFUNCs' stubs' slots, after the GOT kinds'.
+        // The IFUNCs' stubs' slots, then -no-pie canonical PLT stubs' JUMP_SLOTs, then TLS pairs, after the GOT kinds'.
         layout->stub_slot = shared->ifuncs ? got_slots + 1 : 0;
-        layout->tlsgd_slot = got_slots + 1;
+        layout->canonical_stub_slot = totals.canonical_stubs != 0 ? got_slots + totals.ifunc_stubs + 1 : 0;
+        layout->tlsgd_slot = got_slots + totals.ifunc_stubs + totals.canonical_stubs + 1;
         layout->tlsld_slot = totals.tlsld ? layout->tlsgd_slot + 2 * totals.tlsgd_pairs : 0;
         layout->section_symbol_count = emitted_sections;
         layout->emit_relocs = options->emit_relocs && symbols;

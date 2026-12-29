@@ -1121,6 +1121,94 @@ static void daemon_test_absolutes(DaemonTest* test)
     }
 }
 
+// A -no-pie link with a canonical PLT function and GOT reads (#6626): relinking through the daemon after editing an
+// object that keeps a GOT read, or that adds a GOT read to a direct-only canonical PLT, or that adds a direct address
+// take to a GOT-only link, must match a fresh link byte-for-byte and agree on function pointer identity.
+static void daemon_test_canonical_plt(DaemonTest* test)
+{
+    static const char* const pic_opts[] = { "-O1", "-fPIC", "-c", NULL };
+    static const char* const nopie_opts[] = { "-O1", "-fno-pie", "-c", NULL };
+    char lib_src[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char a_src[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char b_src[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char out_p[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char out_f[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char log[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char ld_path[BUSTER_DAEMON_TEST_PATH_BYTES + 16];
+    char rpath_arg[BUSTER_DAEMON_TEST_PATH_BYTES + 16];
+    char lib_dir[BUSTER_DAEMON_TEST_PATH_BYTES + 8];
+    snprintf(lib_src, sizeof(lib_src), "%s/c6626_lib.c", test->directory);
+    snprintf(a_src, sizeof(a_src), "%s/c6626_a.c", test->directory);
+    snprintf(b_src, sizeof(b_src), "%s/c6626_b.c", test->directory);
+    snprintf(out_p, sizeof(out_p), "%s/c6626-daemon", test->directory);
+    snprintf(out_f, sizeof(out_f), "%s/c6626-fresh", test->directory);
+    snprintf(log, sizeof(log), "%s/c6626.log", test->directory);
+    snprintf(ld_path, sizeof(ld_path), "--ld-path=%s", test->ld);
+    snprintf(rpath_arg, sizeof(rpath_arg), "-Wl,-rpath,%s", test->directory);
+    snprintf(lib_dir, sizeof(lib_dir), "-L%s", test->directory);
+    const struct timespec tick = { .tv_nsec = 20000000 };
+    static const char lib_text[] =
+        "int c6626_fn(int x) { return x + 10; }\n"
+        "int (*c6626_lib_get(void))(int) { return c6626_fn; }\n";
+    static const char a_canon[] =
+        "extern int c6626_fn(int);\n"
+        "extern int (*c6626_lib_get(void))(int);\n"
+        "extern int (*c6626_other(void))(int);\n"
+        "extern int c6626_tag(void);\n"
+        "int main(void)\n"
+        "{\n"
+        "    int (*volatile v)(int) = c6626_fn;\n"
+        "    int (*own)(int) = v;\n"
+        "    int (*got)(int) = c6626_other();\n"
+        "    if (own != c6626_lib_get()) return 1;\n"
+        "    if (got != 0 && own != got) return 2;\n"
+        "    if (own(5) != 15 || c6626_fn(5) != 15) return 3;\n"
+        "    return c6626_tag();\n"
+        "}\n";
+    static const char a_nocanon[] =
+        "extern int c6626_fn(int);\n"
+        "extern int (*c6626_lib_get(void))(int);\n"
+        "extern int (*c6626_other(void))(int);\n"
+        "extern int c6626_tag(void);\n"
+        "int main(void)\n"
+        "{\n"
+        "    if (c6626_other() != c6626_lib_get() || c6626_fn(5) != 15) return 4;\n"
+        "    return c6626_tag();\n"
+        "}\n";
+    static const char* const b_variants[] = {
+        "extern int c6626_fn(int);\nint (*c6626_other(void))(int) { return 0; }\nint c6626_tag(void) { return 41; }\n",
+        "extern int c6626_fn(int);\nint (*c6626_other(void))(int) { return c6626_fn; }\nint c6626_tag(void) { return 42; }\n",
+        "extern int c6626_fn(int);\nint (*c6626_other(void))(int) { return c6626_fn; }\nint c6626_tag(void) { return 43; }\n",
+        "extern int c6626_fn(int);\nint (*c6626_other(void))(int) { return c6626_fn; }\nint c6626_tag(void) { return 44; }\n",
+    };
+    char* build_lib[] = { (char*)test->clang, "-O2", "-fPIC", "-shared", "-Wl,-soname,libc6626.so", "c6626_lib.c", "-o", "libc6626.so", NULL };
+    bool ok = daemon_test_write(lib_src, lib_text, sizeof(lib_text) - 1) &&
+              daemon_test_spawn(test, build_lib, environ, log) == 0;
+    // Step 0: canonical-only (no GOT slot). Step 1: add GOT read (must invalidate and allocate GLOB_DAT).
+    // Step 2: keep GOT read and edit tag (in-place patch). Step 3: switch a.c to non-canonical then back to canonical.
+    for (uint32_t step = 0; ok && step < 4; step += 1)
+    {
+        if (step != 0)
+        {
+            nanosleep(&tick, NULL);
+        }
+        const char* const a_text = step == 3 ? a_nocanon : a_canon;
+        const char* const b_text = b_variants[step];
+        ok = daemon_test_write(a_src, a_text, strlen(a_text)) &&
+             daemon_test_write(b_src, b_text, strlen(b_text)) &&
+             daemon_test_build(test, "c6626_a.c", "c6626_a.o", nopie_opts) &&
+             daemon_test_build(test, "c6626_b.c", "c6626_b.o", pic_opts);
+        char* link_d[] = { (char*)test->clang, "-no-pie", ld_path, "c6626_a.o", "c6626_b.o", lib_dir, "-lc6626", rpath_arg, "-o", "c6626-daemon", NULL };
+        char* link_f[] = { (char*)test->clang, "-no-pie", ld_path, "c6626_a.o", "c6626_b.o", lib_dir, "-lc6626", rpath_arg, "-o", "c6626-fresh", NULL };
+        char* run[] = { out_p, NULL };
+        const bool linked = ok && daemon_test_spawn(test, link_d, test->client_environment, log) == 0 &&
+                            daemon_test_spawn(test, link_f, environ, log) == 0;
+        const int rc = linked ? daemon_test_spawn(test, run, environ, NULL) : -1;
+        daemon_test_expect(test, linked && rc == (int)(41 + step) && daemon_test_same_bytes(out_p, out_f),
+                           "daemon relink matches fresh link for canonical PLT + GOT (#6626)", out_p);
+    }
+}
+
 static void daemon_test_icf(DaemonTest* test)
 {
     static const char* const options[] = { "-c", NULL };
@@ -2748,6 +2836,7 @@ int main(int argc, char** argv)
             daemon_test_unwind(&test);
             daemon_test_icf(&test);
             daemon_test_absolutes(&test);
+            daemon_test_canonical_plt(&test);
         }
         daemon_test_expect(&test, !started || daemon_test_stop(&test), "the daemon of two entries stops with status 0", "after its links");
         const bool version_started = daemon_test_start(&test, NULL);
