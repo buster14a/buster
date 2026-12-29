@@ -23949,6 +23949,11 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                         if (scalar_braced)
                         {
                             p += 1u;
+                            if (BUSTER_UNLIKELY(stale && p < limit && kinds[p] == WF_TOK_LBRACE && !wf_ty_is_bitfield(target_ty)))
+                            {
+                                // The inner braces may be empty, and then nothing is stored over the earlier value (#6388).
+                                wf_emit_zero_member_cold(eng, target_off, wf_type_byte_size(eng, target_ty));
+                            }
                             // Unless the braces open an anonymous struct or union member (#5474).
                             if (BUSTER_UNLIKELY(((fr->is_struct && (fr->elem_ty & BUSTER_WF_STRUCT_HAS_ANON) != 0u) ||
                                                  (p < limit && kinds[p] == WF_TOK_LBRACE)) &&
@@ -23973,10 +23978,12 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                         {
                             p = wf_init_find_elem_end_cold(kinds, bdepths, pdepths, es, limit);
                         }
-                        if (p > es)
+                        // `{}` is 0, which the object's bytes are already unless the element had a value (#6388).
+                        const bool zero = BUSTER_UNLIKELY(scalar_braced && stale && p == es && es < limit && kinds[es] == WF_TOK_RBRACE);
+                        if (p > es || zero)
                         {
                             wf_maybe_flush_mops(eng);
-                            WfVal iv = wf_lower_initializer(eng, es, p, target_ty, WF_REG_RAX);
+                            WfVal iv = zero ? wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0) : wf_lower_initializer(eng, es, p, target_ty, WF_REG_RAX);
                             if (t_is_cx || (BUSTER_UNLIKELY((wf_val_type(iv) & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT) && wf_val_type(iv) != target_ty))
                             {
                                 // Another vector's bits, or an error: neither a struct nor a vector is a scalar's value.
@@ -24521,7 +24528,18 @@ static bool wf_init_global_scalar_run_cold(
         p = rs->val_p;
         rs->lits = rs->started ? rs->lits : eng->const_lit_count;
         rs->started = true;
-        lit_pending = wf_eval_global_scalar_cold(eng, rs->target_off, rs->target_ty, &p, limit, rs->lits, lit_out);
+        if (BUSTER_UNLIKELY(rs->scalar_braced && p < limit && kinds[p] == WF_TOK_RBRACE))
+        {
+            // `{}` is 0 (#6388). The caller has cleared what an earlier value left, but for a bit-field's bits.
+            if (wf_ty_is_bitfield(rs->target_ty))
+            {
+                wf_store_global_int_inline(eng, rs->target_off, rs->target_ty, 0);
+            }
+        }
+        else
+        {
+            lit_pending = wf_eval_global_scalar_cold(eng, rs->target_off, rs->target_ty, &p, limit, rs->lits, lit_out);
+        }
     }
     if (!lit_pending)
     {
@@ -33448,7 +33466,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                 }
                 bool has_reloc = false;
                 written = wf_init_tls_mem_cold(eng, toff, min_sz, gty, &p, count, &has_reloc);
-                if (unsized_brace)
+                if (unsized_brace && min_sz == 0u) // an earlier declaration may have given the size
                 {
                     const uint32_t esz = wf_type_byte_size(eng, elem_ty);
                     const uint32_t final_cnt = esz > 0u ? ((written + esz - 1u) / esz) : 0u;
@@ -33520,7 +33538,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                 eng->init_keeps_notes = wf_type_has_value(eng, declared);
                 written = wf_init_global_mem_cold(eng, doff, gty, &p, count);
                 eng->init_self_id = 0u;
-                if (unsized_brace)
+                if (unsized_brace && min_sz == 0u) // an earlier declaration may have given the size
                 {
                     const uint32_t esz = wf_type_byte_size(eng, elem_ty);
                     const uint32_t final_cnt = esz > 0u ? ((written + esz - 1u) / esz) : 0u;
@@ -35213,7 +35231,7 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
         uint32_t written = si->written;
         uint32_t gty = si->gty;
         uint32_t min_sz = si->min_sz;
-        if (si->unsized_brace)
+        if (si->unsized_brace && min_sz == 0u)
         {
             const uint32_t esz = wf_type_byte_size(eng, si->element.word);
             const uint32_t final_cnt = esz > 0u ? ((written + esz - 1u) / esz) : 0u;

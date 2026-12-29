@@ -420,7 +420,9 @@ struct WfVlUnit
 // vector_init.c has lists whose first value is a vector, for a vector object, and vectors among the values of other lists.
 // union_cast.c covers GNU C's casts to a union (#6241): every kind of member, wherever such a cast can stand. array_literal.c
 // covers arrays in functions that a compound literal of their type initializes (#6192), which is GNU C too, and literal_init.c
-// static objects of every kind (#6664). What clang refuses of these is refused below.
+// static objects of every kind (#6664). What clang refuses of these is refused below. array_static.c has the static arrays that a
+// literal or an earlier declaration sizes, and those of complex numbers; empty_init.c has `{}` for a scalar inside an object, also
+// behind an earlier value (#6388).
 // vector_mul.c covers ordinary integer GCC/clang vector multiplication (#5573): signed and unsigned byte, short,
 // int, long and long long lanes at 8, 16, 32 and 64 bytes, vector by vector, vector by scalar on both sides,
 // compound assignment and nested expressions.
@@ -501,6 +503,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "agg_copy", true },
     { "anon_member", false },
     { "array_literal", true },
+    { "array_static", true },
     { "array_param", true },
     { "array_typedef_ptr", false },
     { "asm_atomics", true },
@@ -605,6 +608,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "if_depth", false },
     { "index_first", true },
     { "init_addr", true },
+    { "empty_init", true },
     { "init_again", true },
     { "init_arith", true },
     { "init_outer", true },
@@ -3075,7 +3079,7 @@ static const WfVlRow wf_vl_union_cast[] = {
     { BUSTER_WF_VL_UNION "int uc_ok(int x, float f) { return ((union uc_u)x).a + (((union uc_u)f).f > 1.0f); }", NULL, true },
 };
 
-// Expressions that have no value for an array in a function (#6192). The literal's type must be the array's.
+// Expressions that have no value for an array (#6192, #6388). The literal's type must be the array's.
 static const WfVlRow wf_vl_array_literal[] = {
     { "int al_bad(void) { int x[2] = (int[]){ 1, 2, 3 }; return x[0]; }", NULL, false },
     { "int al_bad(void) { int x[2] = (long[]){ 1, 2 }; return x[0]; }", NULL, false },
@@ -3088,6 +3092,10 @@ static const WfVlRow wf_vl_array_literal[] = {
     { "int al_bad(void) { int x[2] = 5; return x[0]; }", NULL, false },
     { "int al_bad(void) { char s[] = __func__; return s[0]; }", NULL, false },
     { "int al_ok(int n) { int x[] = ((int[]){ n, 2 }); return x[0]; }", NULL, true },
+    { "int al_bad[2] = 5;", NULL, false },
+    { "int al_y[2];\nint al_bad[] = al_y;", NULL, false },
+    { "int al_bad(void) { static int x[] = 5; return x[0]; }", NULL, false },
+    { "int al_ok[] = (int[]){};\n_Static_assert(sizeof al_ok == 0, \"\");", NULL, true },
 };
 
 // Literals of another type than the static object that they are the whole value of (#6664), beside literals of its type.
