@@ -2779,6 +2779,27 @@ static uint32_t wf_dm_fill_cold(WfEngine* eng, uint32_t end, bool goes_on)
     {
         wf_dm_new_names_cold(eng);
         names = wf_dm_scan(dm, tk, td, end, 0u);
+        if (BUSTER_UNLIKELY(eng->pragma_weak_has_alias))
+        {
+            const uint32_t weak_alias_bits = BUSTER_WF_PRAGMA_WEAK_BIT | BUSTER_WF_PRAGMA_WEAK_ALIAS_BIT;
+            const uint8_t pk[2] = {
+                WF_TOK_IDENT,
+                WF_TOK_IDENT,
+            };
+            for (uint32_t i = 0u; i < end; i += 1u)
+            {
+                if (tk[i] == WF_TOK_PRAGMA_PACK && (td[i] & weak_alias_bits) == weak_alias_bits)
+                {
+                    const uint32_t off = td[i] & ~weak_alias_bits;
+                    if (off + 8u <= eng->str_pool_cap)
+                    {
+                        uint32_t pair[2];
+                        memcpy(pair, eng->str_pool + off, sizeof(pair));
+                        names = wf_dm_scan(dm, pk, pair, 2u, names);
+                    }
+                }
+            }
+        }
         for (uint32_t a = 0u; a < dm->act_count && BUSTER_UNLIKELY(dm->unit_always != 0u); a += 1u)
         {
             const WfDmSeg* const sg = &dm->segs[dm->acts[a].seg];

@@ -321,8 +321,11 @@ static bool wf_is_pragma_weak_cold(const WfEngine* eng, uint32_t id)
 static inline bool wf_sym_is_weak(const WfEngine* eng, uint32_t sym)
 {
     const uint32_t name = eng->syms[sym].name_off;
-    const bool pragma = BUSTER_UNLIKELY(eng->pragma_weak_count != 0u) && (name & BUSTER_WF_IDENT_SRC_BIT) != 0u && wf_is_pragma_weak_cold(eng, name & ~BUSTER_WF_IDENT_SRC_BIT);
-    return eng->syms[sym].bind == STB_WEAK || pragma;
+    const uint32_t id = name & ~BUSTER_WF_IDENT_SRC_BIT;
+    const bool is_ident = (name & BUSTER_WF_IDENT_SRC_BIT) != 0u;
+    const bool pragma = BUSTER_UNLIKELY(eng->pragma_weak_count != 0u) && is_ident && wf_is_pragma_weak_cold(eng, id);
+    const bool linked = is_ident && (wf_ident_link(eng, id) & BUSTER_WF_LINK_LOG_WEAK) != 0u;
+    return eng->syms[sym].bind == STB_WEAK || pragma || linked;
 }
 
 // The object with symbol SYM and type T has just been defined, with an initializer. One that is weak there has no value (#6163), and a

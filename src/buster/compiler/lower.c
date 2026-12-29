@@ -5570,6 +5570,154 @@ static void wf_lower_pragma_weak_cold(WfEngine* eng, uint32_t id)
     }
 }
 
+// `#pragma weak ALIAS = TARGET`, in token order (#6811): records a weak ELF alias of TARGET in sym_aliases and marks
+// ALIAS weak for constant evaluation and B1 without injecting a C declaration into scope. Target resolution, static
+// checks and kind validation run once lowering completes.
+BUSTER_WF_COLD
+static void wf_lower_pragma_weak_alias_cold(WfEngine* eng, uint32_t off)
+{
+    uint32_t pair[2] = {
+        0u,
+        0u,
+    };
+    if (off + sizeof(pair) <= eng->str_pool_cap)
+    {
+        memcpy(pair, eng->str_pool + off, sizeof(pair));
+    }
+    const uint32_t alias_id = pair[0];
+    const uint32_t target_id = pair[1];
+    if (alias_id == 0u || alias_id >= BUSTER_WF_MAX_IDENTS || target_id == 0u || target_id >= BUSTER_WF_MAX_IDENTS)
+    {
+        wf_fail_cold(eng, "#pragma weak alias = target takes two names");
+    }
+    else if (alias_id == target_id)
+    {
+        wf_fail_ident_cold(eng, alias_id, " is named by #pragma weak as an alias of itself");
+    }
+    else
+    {
+        if (BUSTER_UNLIKELY(eng->const_not_null_count != 0u) && wf_const_is_not_null_cold(eng, alias_id))
+        {
+            wf_fail_undeclared_cold(eng, alias_id, "a #pragma weak alias behind a constant that takes its address for one that isn't null:");
+        }
+        bool known = false;
+        bool conflict = false;
+        for (uint32_t i = 0u; i < eng->sym_alias_count; i += 1u)
+        {
+            const WfSymAlias existing = eng->sym_aliases[i];
+            if (existing.alias_id == alias_id)
+            {
+                known = true;
+                conflict = conflict || existing.kind != BUSTER_WF_ALIAS_PRAGMA_WEAK || existing.target_id != target_id;
+            }
+        }
+        if (conflict)
+        {
+            wf_fail_ident_cold(eng, alias_id, " is named by #pragma weak with a conflicting alias");
+        }
+        else if (!known && eng->sym_alias_count >= BUSTER_WF_MAX_SYM_ALIASES)
+        {
+            wf_fail_cold(eng, "symbol alias table capacity exceeded");
+        }
+        else if (!known)
+        {
+            eng->sym_aliases[eng->sym_alias_count++] = (WfSymAlias){
+                .alias_id = alias_id,
+                .target_id = target_id,
+                .bind = STB_WEAK,
+                .vis = STV_DEFAULT,
+                .kind = BUSTER_WF_ALIAS_PRAGMA_WEAK,
+            };
+            if ((wf_ident_link(eng, alias_id) & BUSTER_WF_LINK_LOG_WEAK) == 0u)
+            {
+                wf_note_ident_link(eng, alias_id, BUSTER_WF_LINK_LOG_WEAK);
+            }
+        }
+    }
+}
+
+// Validates every `#pragma weak ALIAS = TARGET` entry once all declarations and deferred functions are lowered (#6811):
+// rejects static aliases, non-entity bindings (typedef/enum), C99 inline-only definitions of the alias name, and
+// mismatches between an explicit declaration's kind (function, object, TLS) and its target symbol's ELF type.
+BUSTER_WF_COLD
+static void wf_check_pragma_weak_aliases_cold(WfEngine* eng)
+{
+    const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
+    for (uint32_t ai = 0u; ai < eng->sym_alias_count && !eng->failed; ai += 1u)
+    {
+        const WfSymAlias al = eng->sym_aliases[ai];
+        if (al.kind != BUSTER_WF_ALIAS_PRAGMA_WEAK)
+        {
+            continue;
+        }
+        const WfBind ab = eng->binds[al.alias_id];
+        const uint32_t ab_kind = wf_bind_sym_kind(ab);
+        bool has_inl_def = false;
+        for (uint32_t di = 0u; di < eng->inl_def_count && !has_inl_def; di += 1u)
+        {
+            has_inl_def = defs[di].name_id == al.alias_id;
+        }
+        if (ab_kind == WF_SYM_FUNC && wf_bind_fn_is_static(ab))
+        {
+            wf_fail_ident_cold(eng, al.alias_id, " is declared static and cannot be a #pragma weak alias");
+        }
+        else if (has_inl_def)
+        {
+            wf_fail_ident_cold(eng, al.alias_id, " is named by #pragma weak as an alias and also defined");
+        }
+        else if (ab_kind == WF_SYM_TYPEDEF || ab_kind == WF_SYM_ENUM_CONST || wf_bind_is_imm(ab))
+        {
+            wf_fail_ident_cold(eng, al.alias_id, " is not a function or object and cannot be a #pragma weak alias");
+        }
+        else if (ab_kind != WF_SYM_NONE)
+        {
+            uint32_t target_id = al.target_id;
+            uint32_t tsym = 0u;
+            bool saw_ifunc = false;
+            for (uint32_t step = 0u; step <= eng->sym_alias_count && tsym == 0u && target_id != 0u; step += 1u)
+            {
+                const uint32_t si = eng->ident_sym_idx[target_id];
+                if (si != 0u && si < eng->sym_count && eng->syms[si].shndx != SHN_UNDEF)
+                {
+                    tsym = si;
+                }
+                else
+                {
+                    uint32_t next_id = 0u;
+                    for (uint32_t i = 0u; i < eng->sym_alias_count; i += 1u)
+                    {
+                        if (eng->sym_aliases[i].alias_id == target_id)
+                        {
+                            next_id = eng->sym_aliases[i].target_id;
+                            saw_ifunc = saw_ifunc || eng->sym_aliases[i].is_ifunc != 0u;
+                        }
+                    }
+                    target_id = next_id;
+                }
+            }
+            if (tsym != 0u)
+            {
+                const uint8_t ttype = saw_ifunc ? (uint8_t)STT_GNU_IFUNC : wf_sym_type(&eng->syms[tsym]);
+                if (ab_kind == WF_SYM_FUNC && ttype != STT_FUNC && ttype != STT_GNU_IFUNC)
+                {
+                    wf_fail_ident_cold(eng, al.alias_id, " is declared as a function but #pragma weak targets an object");
+                }
+                else if ((ab_kind == WF_SYM_GLOBAL_DATA || ab_kind == WF_SYM_GLOBAL_RODATA || ab_kind == WF_SYM_GLOBAL_BSS) &&
+                         ttype != STT_OBJECT)
+                {
+                    wf_fail_ident_cold(eng, al.alias_id,
+                                       ttype == STT_TLS ? " and the target of its #pragma weak alias are not both thread-local"
+                                                        : " is declared as an object but #pragma weak targets a function");
+                }
+                else if (ab_kind == WF_SYM_TLS && ttype != STT_TLS)
+                {
+                    wf_fail_ident_cold(eng, al.alias_id, " and the target of its #pragma weak alias are not both thread-local");
+                }
+            }
+        }
+    }
+}
+
 BUSTER_WF_COLD
 static void wf_apply_pragma_visibility_cold(WfEngine* eng, uint32_t code)
 {
@@ -5688,11 +5836,18 @@ static void wf_note_decl_link_cold(WfEngine* eng, uint32_t name_id)
         if ((la & BUSTER_WF_LINK_IFUNC) != 0u && eng->decl_ifunc_id != 0u)
         {
             bool known = false;
+            bool conflict = false;
             for (uint32_t i = 0u; i < eng->sym_alias_count; i += 1u)
             {
-                known = known || eng->sym_aliases[i].alias_id == name_id;
+                const bool same_name = eng->sym_aliases[i].alias_id == name_id;
+                known = known || same_name;
+                conflict = conflict || (same_name && eng->sym_aliases[i].kind == BUSTER_WF_ALIAS_PRAGMA_WEAK);
             }
-            if (!known && eng->sym_alias_count < BUSTER_WF_MAX_SYM_ALIASES)
+            if (conflict)
+            {
+                wf_fail_ident_cold(eng, name_id, " is named by #pragma weak and also has the ifunc attribute");
+            }
+            else if (!known && eng->sym_alias_count < BUSTER_WF_MAX_SYM_ALIASES)
             {
                 eng->sym_aliases[eng->sym_alias_count++] = (WfSymAlias){
                     .alias_id = name_id,
@@ -5719,15 +5874,21 @@ static void wf_note_object_alias_cold(WfEngine* eng, uint32_t name_id, uint8_t b
     const uint32_t target_id = eng->decl_alias_target_id;
     bool known = false;
     bool other = false;
+    bool pragma_conflict = false;
     for (uint32_t i = 0u; i < eng->sym_alias_count; i += 1u)
     {
         const bool same_name = eng->sym_aliases[i].alias_id == name_id;
         known = known || same_name;
+        pragma_conflict = pragma_conflict || (same_name && eng->sym_aliases[i].kind == BUSTER_WF_ALIAS_PRAGMA_WEAK);
         other = other || (same_name && eng->sym_aliases[i].target_id != target_id);
     }
     if (defines)
     {
         wf_fail_ident_cold(eng, name_id, " has the alias attribute but is a definition (declare an alias object extern or static)");
+    }
+    else if (pragma_conflict)
+    {
+        wf_fail_ident_cold(eng, name_id, " is named by #pragma weak and also has the alias attribute");
     }
     else if (other)
     {
@@ -5923,7 +6084,14 @@ static inline void wf_apply_pragma_pack(WfEngine* eng, uint32_t code)
     }
     else if (BUSTER_UNLIKELY((code & BUSTER_WF_PRAGMA_WEAK_BIT) != 0u))
     {
-        wf_lower_pragma_weak_cold(eng, code & ~BUSTER_WF_PRAGMA_WEAK_BIT);
+        if (BUSTER_UNLIKELY((code & BUSTER_WF_PRAGMA_WEAK_ALIAS_BIT) != 0u))
+        {
+            wf_lower_pragma_weak_alias_cold(eng, code & ~(BUSTER_WF_PRAGMA_WEAK_BIT | BUSTER_WF_PRAGMA_WEAK_ALIAS_BIT));
+        }
+        else
+        {
+            wf_lower_pragma_weak_cold(eng, code & ~BUSTER_WF_PRAGMA_WEAK_BIT);
+        }
     }
     else if (BUSTER_UNLIKELY((code & BUSTER_WF_PRAGMA_OPT_STDC_BIT) != 0u))
     {
@@ -6047,8 +6215,9 @@ static void wf_take_body_pragmas_cold(WfEngine* eng, uint32_t* datas, uint32_t b
             const uint32_t code = datas[i];
             const bool vis = (code & BUSTER_WF_PRAGMA_VIS_BIT) != 0u;
             const bool weak = !vis && (code & BUSTER_WF_PRAGMA_WEAK_BIT) != 0u;
+            const bool weak_alias = weak && (code & BUSTER_WF_PRAGMA_WEAK_ALIAS_BIT) != 0u;
             const bool stdc = !vis && !weak && (code & BUSTER_WF_PRAGMA_OPT_STDC_BIT) != 0u;
-            if (weak && wf_fn_names_before_cold(eng->tile, code & ~BUSTER_WF_PRAGMA_WEAK_BIT, body_start, body_start + i))
+            if (weak && !weak_alias && wf_fn_names_before_cold(eng->tile, code & ~BUSTER_WF_PRAGMA_WEAK_BIT, body_start, body_start + i))
             {
                 wf_fail_cold(eng, "#pragma weak after a declaration of its name is not supported");
             }
@@ -36729,7 +36898,16 @@ static uint32_t wf_find_tile_safe_limit_cold(const WfEngine* eng, const WfTile* 
 BUSTER_WF_COLD_OZ
 static void wf_register_sym_alias_cold(WfEngine* eng, uint32_t name_id, uint32_t decl_flags)
 {
-    if (eng->sym_alias_count < BUSTER_WF_MAX_SYM_ALIASES)
+    bool pragma_conflict = false;
+    for (uint32_t i = 0u; i < eng->sym_alias_count; i += 1u)
+    {
+        pragma_conflict = pragma_conflict || (eng->sym_aliases[i].alias_id == name_id && eng->sym_aliases[i].kind == BUSTER_WF_ALIAS_PRAGMA_WEAK);
+    }
+    if (pragma_conflict)
+    {
+        wf_fail_ident_cold(eng, name_id, " is named by #pragma weak and also has the alias attribute");
+    }
+    else if (eng->sym_alias_count < BUSTER_WF_MAX_SYM_ALIASES)
     {
         const uint8_t abind = (decl_flags & 1u) != 0u ? STB_LOCAL : (eng->decl_is_weak ? STB_WEAK : STB_GLOBAL);
         eng->sym_aliases[eng->sym_alias_count++] = (WfSymAlias){

@@ -3999,17 +3999,19 @@ static void wf_apply_attr_weak_cold(WfEngine* eng)
     wf_bind_weak_labels(eng);
 }
 
-// The symbol an `alias` object names (#5855), through other aliases if its target is one. 0, with the compile failed,
-// where clang refuses the alias or an access through it would address the wrong thing: a target this unit does not
-// define, a cycle, a function, a thread-local target of an ordinary object or the reverse, a target renamed by an asm
-// label (the attribute gives the assembler name), and a name that has a definition of its own.
+// The symbol an `alias` object (#5855) or `#pragma weak ALIAS = TARGET` (#6811) names, through other aliases if its
+// target is one. 0, with the compile failed, where the alias is invalid: a target this unit does not define, a cycle,
+// a target renamed by an asm label, a name that has a definition of its own, a static `#pragma weak` alias, or (for
+// object `alias` attributes) a function target or thread-local mismatch. Sets *out_ifunc when an alias hop is an ifunc.
 BUSTER_WF_COLD
-static uint32_t wf_object_alias_target_cold(WfEngine* eng, const WfSymAlias* al)
+static uint32_t wf_object_alias_target_cold(WfEngine* eng, const WfSymAlias* al, uint8_t* out_ifunc)
 {
     const uint32_t asym = eng->ident_sym_idx[al->alias_id];
+    const bool is_pragma = al->kind == BUSTER_WF_ALIAS_PRAGMA_WEAK;
     uint32_t target_id = al->target_id;
     uint32_t tsym = 0u;
     bool renamed = false;
+    bool saw_ifunc = false;
     // Each step follows one alias, so a chain longer than the table is a cycle.
     for (uint32_t step = 0u; step <= eng->sym_alias_count && tsym == 0u && target_id != 0u; step += 1u)
     {
@@ -4030,20 +4032,36 @@ static uint32_t wf_object_alias_target_cold(WfEngine* eng, const WfSymAlias* al)
             uint32_t next_id = 0u;
             for (uint32_t i = 0u; i < eng->sym_alias_count; i += 1u)
             {
-                next_id = eng->sym_aliases[i].alias_id == target_id ? eng->sym_aliases[i].target_id : next_id;
+                if (eng->sym_aliases[i].alias_id == target_id)
+                {
+                    next_id = eng->sym_aliases[i].target_id;
+                    saw_ifunc = saw_ifunc || eng->sym_aliases[i].is_ifunc != 0u;
+                }
             }
             target_id = next_id;
         }
     }
-    const uint8_t type = tsym != 0u ? wf_sym_type(&eng->syms[tsym]) : (uint8_t)STT_NOTYPE;
+    const uint8_t type = tsym != 0u ? (saw_ifunc ? (uint8_t)STT_GNU_IFUNC : wf_sym_type(&eng->syms[tsym])) : (uint8_t)STT_NOTYPE;
     const char* why = NULL;
     if (asym != 0u && asym < eng->sym_count && eng->syms[asym].shndx != SHN_UNDEF)
     {
-        why = " has the alias attribute and a definition";
+        why = is_pragma ? " is named by #pragma weak as an alias and also defined" : " has the alias attribute and a definition";
+    }
+    else if (is_pragma && asym != 0u && asym < eng->sym_count && eng->syms[asym].bind == STB_LOCAL)
+    {
+        why = " is declared static and cannot be a #pragma weak alias";
     }
     else if (tsym == 0u || renamed)
     {
-        why = " has the alias attribute, whose target is not defined in this unit under that name";
+        why = is_pragma ? " is named by #pragma weak, whose target is not defined in this unit under that name"
+                        : " has the alias attribute, whose target is not defined in this unit under that name";
+    }
+    else if (is_pragma)
+    {
+        if (type != STT_FUNC && type != STT_OBJECT && type != STT_TLS && type != STT_GNU_IFUNC)
+        {
+            why = " is named by #pragma weak, whose target is not a defined function or object";
+        }
     }
     else if (type != STT_OBJECT && type != STT_TLS)
     {
@@ -4058,6 +4076,7 @@ static uint32_t wf_object_alias_target_cold(WfEngine* eng, const WfSymAlias* al)
         wf_fail_ident_cold(eng, al->alias_id, why);
         tsym = 0u;
     }
+    *out_ifunc = saw_ifunc ? 1u : 0u;
     return tsym;
 }
 
@@ -4200,15 +4219,16 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         static const char tdata_rela_name[] = ".rela.tdata";
         static const char comment[] = "buster wavefront";
 
-        // Materialize ELF symbol aliases (`__attribute__((weak, alias("target")))`) against final target symbol values/sizes.
+        // Materialize ELF symbol aliases (`__attribute__((weak, alias("target")))` and `#pragma weak ALIAS = TARGET`) against final target symbol values/sizes.
         // An object with an STT_GNU_IFUNC symbol says ELFOSABI_GNU, as LLVM's does (#5572).
         uint8_t osabi = ELFOSABI_NONE;
         for (uint32_t ai = 0u; ai < eng->sym_alias_count; ai += 1u)
         {
             const WfSymAlias al = eng->sym_aliases[ai];
-            osabi = al.is_ifunc != 0u ? (uint8_t)ELFOSABI_GNU : osabi;
-            const uint32_t tsym = al.kind != BUSTER_WF_ALIAS_FUNC ? wf_object_alias_target_cold(eng, &al)
+            uint8_t target_ifunc = 0u;
+            const uint32_t tsym = al.kind != BUSTER_WF_ALIAS_FUNC ? wf_object_alias_target_cold(eng, &al, &target_ifunc)
                                                                 : eng->ident_sym_idx[al.target_id];
+            osabi = (al.is_ifunc != 0u || target_ifunc != 0u) ? (uint8_t)ELFOSABI_GNU : osabi;
             if (tsym == 0u || tsym >= eng->sym_count || eng->syms[tsym].shndx == SHN_UNDEF)
             {
                 if (BUSTER_UNLIKELY(al.is_ifunc != 0u))
@@ -4218,6 +4238,9 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                 continue;
             }
             const WfObjSym ts = eng->syms[tsym];
+            const bool is_ifunc = al.is_ifunc != 0u || target_ifunc != 0u || wf_sym_type(&ts) == STT_GNU_IFUNC;
+            osabi = is_ifunc ? (uint8_t)ELFOSABI_GNU : osabi;
+            const uint8_t alias_type = is_ifunc ? (uint8_t)STT_GNU_IFUNC : wf_sym_type(&ts);
             uint32_t asym = eng->ident_sym_idx[al.alias_id];
             if (asym != 0u && asym < eng->sym_count)
             {
@@ -4238,7 +4261,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                 eng->syms[asym].value = ts.value;
                 eng->syms[asym].size = ts.size;
                 eng->syms[asym].bind = al.bind;
-                wf_sym_set_type(&eng->syms[asym], al.is_ifunc != 0u ? STT_GNU_IFUNC : wf_sym_type(&ts));
+                wf_sym_set_type(&eng->syms[asym], alias_type);
                 if (wf_sym_vis(&eng->syms[asym]) == STV_DEFAULT && al.vis != STV_DEFAULT)
                 {
                     wf_sym_set_vis(&eng->syms[asym], al.vis);
@@ -4246,8 +4269,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             }
             else
             {
-                asym = wf_add_sym_id(eng, al.alias_id, ts.shndx, ts.value, ts.size, al.bind,
-                                     al.is_ifunc != 0u ? STT_GNU_IFUNC : wf_sym_type(&ts));
+                asym = wf_add_sym_id(eng, al.alias_id, ts.shndx, ts.value, ts.size, al.bind, alias_type);
                 if (al.vis != STV_DEFAULT && wf_sym_vis(&eng->syms[asym]) == STV_DEFAULT)
                 {
                     wf_sym_set_vis(&eng->syms[asym], al.vis);

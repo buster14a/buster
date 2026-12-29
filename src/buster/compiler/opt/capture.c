@@ -5815,8 +5815,19 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
             (void)wf_opt_names_for(eng, BUSTER_WF_OPT_NAMES_END);
             for (uint32_t ai = 0u; ai < eng->sym_alias_count && !eng->failed; ai += 1u)
             {
-                const uint32_t tid = eng->sym_aliases[ai].target_id;
-                if (tid != 0u && eng->ident_sym_idx[tid] == 0u)
+                const WfSymAlias al = eng->sym_aliases[ai];
+                if (al.kind == BUSTER_WF_ALIAS_PRAGMA_WEAK)
+                {
+                    for (uint32_t fi = 0u; fi < s->fn_count && !eng->failed; fi += 1u)
+                    {
+                        if (s->fns[fi].name_id == al.alias_id)
+                        {
+                            wf_fail_ident_cold(eng, al.alias_id, " is named by #pragma weak as an alias and also defined");
+                        }
+                    }
+                }
+                const uint32_t tid = al.target_id;
+                if (!eng->failed && tid != 0u && eng->ident_sym_idx[tid] == 0u)
                 {
                     for (uint32_t fi = 0u; fi < s->fn_count; fi += 1u)
                     {

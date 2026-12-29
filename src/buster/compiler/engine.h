@@ -2730,6 +2730,7 @@ struct WfSymAlias
 #define BUSTER_WF_ALIAS_FUNC 0u
 #define BUSTER_WF_ALIAS_OBJECT 1u
 #define BUSTER_WF_ALIAS_TLS 2u
+#define BUSTER_WF_ALIAS_PRAGMA_WEAK 3u
 
 // Attributes that change linkage, layout or control flow (#5572).
 // decl_link_attrs bits: which per-declaration attribute fields a declaration set.
@@ -4075,6 +4076,8 @@ struct WfEngine
 #define BUSTER_WF_MAX_PRAGMA_WEAK 64u
 // A WF_TOK_PRAGMA_PACK whose code has this bit is a #pragma weak, with NAME's ident id below it.
 #define BUSTER_WF_PRAGMA_WEAK_BIT 0x80000000u
+// Combined with BUSTER_WF_PRAGMA_WEAK_BIT: `#pragma weak ALIAS = TARGET` (#6811), with str_pool offset of {alias_id, target_id} below it.
+#define BUSTER_WF_PRAGMA_WEAK_ALIAS_BIT 0x10000000u
 // A WF_TOK_PRAGMA_PACK whose code has this bit is #pragma GCC visibility push/pop (#5303): op in bits 16-17
 // (1 push, 2 pop), visibility in bits 0-1.
 #define BUSTER_WF_PRAGMA_VIS_BIT 0x40000000u
@@ -4093,6 +4096,7 @@ struct WfEngine
     // Bit d: the switch at depth d has a case value outside int32_t, which cmp's sign-extended imm32 cannot hold
     // (#5495). At the end, so that no other member moves.
     uint16_t switch_wide;
+    bool pragma_weak_has_alias; // `#pragma weak ALIAS = TARGET` seen in this unit (#6811); fills existing padding before i64_src
     // Where each i64/f64 pool entry's literal is spelled in eng->src, for `#` and `##` (#5448): the offset in the low
     // half, and in the high half warm_reset_count + 1 of the unit that wrote it, so an entry written by an earlier unit,
     // a copy or an entry with no spelling (0) is not read. At the struct tail so hot field offsets stay unchanged.

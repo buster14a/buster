@@ -13440,13 +13440,14 @@ static uint32_t wf_pp_pragma_pack_code_cold(WfEngine* eng, uint64_t p, uint64_t 
     return code;
 }
 
-// Pragmas that change the object (#5303), with the keyword at kw_s (kw_len bytes) and its operands from p to next.
-// `weak NAME` returns a WF_TOK_PRAGMA_PACK coded BUSTER_WF_PRAGMA_WEAK_BIT | id; `GCC visibility push(v)` and `pop`
-// return BUSTER_WF_PRAGMA_VIS_BIT | op | v (op 1 push, 2 pop; v STV_DEFAULT, STV_HIDDEN or STV_PROTECTED; clang maps
-// `internal` to STV_HIDDEN). Lowering takes both in token order where it takes a pack. Clang's result for a weak NAME
-// depends on what of NAME was emitted before the pragma, so lowering takes it only before any declaration of NAME and
-// fails the compile otherwise; `weak NAME = ALIAS` fails too. `redefine_extname`, `ms_struct on`, `clang section` and
-// `clang attribute` fail the compile, naming the pragma. Returns 0 for every pragma ignored here.
+// Pragmas that change the object (#5303, #6811), with the keyword at kw_s (kw_len bytes) and its operands from p to next.
+// `weak NAME` returns a WF_TOK_PRAGMA_PACK coded BUSTER_WF_PRAGMA_WEAK_BIT | id; `weak ALIAS = TARGET` stores
+// `{alias_id, target_id}` in str_pool and returns BUSTER_WF_PRAGMA_WEAK_BIT | BUSTER_WF_PRAGMA_WEAK_ALIAS_BIT | off;
+// `GCC visibility push(v)` and `pop` return BUSTER_WF_PRAGMA_VIS_BIT | op | v (op 1 push, 2 pop; v STV_DEFAULT,
+// STV_HIDDEN or STV_PROTECTED; clang maps `internal` to STV_HIDDEN). Lowering takes them in token order where it takes
+// a pack. Clang's result for a weak NAME depends on what of NAME was emitted before the pragma, so lowering takes it
+// only before any declaration of NAME and fails the compile otherwise. `redefine_extname`, `ms_struct on`,
+// `clang section` and `clang attribute` fail the compile, naming the pragma. Returns 0 for every pragma ignored here.
 BUSTER_WF_COLD
 static uint32_t wf_pp_pragma_stdc_code_cold(const WfEngine* eng, uint64_t p, uint64_t next)
 {
@@ -13517,13 +13518,67 @@ static uint32_t wf_pp_pragma_object_cold(WfEngine* eng, uint64_t kw_s, uint32_t 
     const uint64_t after = wf_pp_skip_ws(src, p, next);
     if (kw_len == 4u && memcmp(src + kw_s, "weak", 4u) == 0)
     {
-        if (nlen == 0u)
+        if (nlen == 0u || !wf_pp_is_ident_start(src[ns]))
         {
             wf_fail_cold(eng, "#pragma weak takes a name");
         }
         else if (after < next && src[after] == '=')
         {
-            wf_fail_cold(eng, "#pragma weak NAME = ALIAS is not supported");
+            uint64_t tp = wf_pp_skip_ws(src, after + 1u, next);
+            const uint64_t ts = tp;
+            while (tp < next && wf_pp_is_ident_cont(src[tp]))
+            {
+                tp += 1u;
+            }
+            const uint32_t tlen = (uint32_t)(tp - ts);
+            if (tlen == 0u || !wf_pp_is_ident_start(src[ts]))
+            {
+                wf_fail_cold(eng, "#pragma weak alias = target takes a target name");
+            }
+            else if (wf_pp_skip_ws(src, tp, next) < next)
+            {
+                wf_fail_cold(eng, "#pragma weak alias = target has unexpected trailing tokens");
+            }
+            else
+            {
+                if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+                {
+                    wf_hdr_rec_abort_cold(eng);
+                }
+                const uint32_t alias_id = wf_pp_intern_raw(eng, src + ns, nlen);
+                const uint32_t target_id = wf_pp_intern_raw(eng, src + ts, tlen);
+                if (alias_id == 0u || target_id == 0u)
+                {
+                    wf_fail_cold(eng, "#pragma weak alias = target could not intern names");
+                }
+                else
+                {
+                    if (BUSTER_UNLIKELY(eng->str_pool_used + 8u + 64u > eng->str_pool_cap))
+                    {
+                        (void)wf_grow_str_pool_cold(eng, eng->str_pool_used + 8u + 64u);
+                    }
+                    if (BUSTER_LIKELY(eng->str_pool_used + 8u + 64u <= eng->str_pool_cap))
+                    {
+                        const uint32_t off = eng->str_pool_used;
+                        const uint32_t pair[2] = {
+                            alias_id,
+                            target_id,
+                        };
+                        memcpy(eng->str_pool + off, pair, sizeof(pair));
+                        eng->str_pool_used = off + 8u;
+                        eng->pragma_weak_has_alias = true;
+                        code = BUSTER_WF_PRAGMA_WEAK_BIT | BUSTER_WF_PRAGMA_WEAK_ALIAS_BIT | off;
+                    }
+                    else
+                    {
+                        wf_fail_cold(eng, "string pool capacity exceeded at #pragma weak");
+                    }
+                }
+            }
+        }
+        else if (after < next)
+        {
+            wf_fail_cold(eng, "#pragma weak has unexpected trailing tokens");
         }
         else
         {

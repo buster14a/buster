@@ -2444,6 +2444,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->fn_fixup_count = 0u;
     eng->label_data_fixup_count = 0u;
     eng->sym_alias_count = 0u;
+    eng->pragma_weak_has_alias = false;
     eng->decl_is_weak = false;
     eng->decl_is_inline = false;
     eng->decl_is_gnu_inline = false;
@@ -3976,6 +3977,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->saw_stray = false;
     eng->lex_hash_pos = 0u;
     eng->pragma_weak_count = 0u;
+    eng->pragma_weak_has_alias = false;
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
     eng->pp_if_depth = 0u;
@@ -5423,6 +5425,11 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         {
             eng->stats.lower_ns += wf_now_ns() - ti0;
         }
+    }
+
+    if (!BUSTER_WF_CXX && BUSTER_UNLIKELY(eng->sym_alias_count != 0u) && !eng->failed)
+    {
+        wf_check_pragma_weak_aliases_cold(eng);
     }
 
     const uint64_t te0 = timed ? wf_now_ns() : 0u;
