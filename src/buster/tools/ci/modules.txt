@@ -219,7 +219,7 @@ moves lower        src/buster/compiler/engine.h wf_note_noreturn wf_val_* BUSTER
                    WfDeferredInline wf_decl_vis wf_reset_decl_link_attrs wf_frame_sub BUSTER_WF_PROLOG_TRIM_MAX_MOPS BUSTER_WF_REALIGN_BYTES_MAX \
                    BUSTER_WF_STACK_* BUSTER_WF_MAX_ENUM_POOL BUSTER_WF_MAX_QFN*
 moves unit         src/buster/compiler/engine.h BUSTER_WF_INIT_ALREADY_ZERO BUSTER_WF_INIT_SMALL_UNIT BUSTER_WF_INIT_MEDIUM_UNIT \
-                   BUSTER_WF_INIT_LARGE_* BUSTER_WF_INIT_UNITY BUSTER_WF_INIT_DIRECT_ELF BUSTER_WF_INIT_BATCH BUSTER_WF_INIT_DENSE_TILE \
+                   BUSTER_WF_INIT_LARGE_* BUSTER_WF_INIT_UNITY BUSTER_WF_INIT_DIRECT_ELF BUSTER_WF_INIT_BATCH \
                    wf_fail_adopt_cold
 moves trace        src/buster/compiler/engine.h WfRecFileHeader WfRecSym WfRecStruct WfRecField WfRecFunc WfRecTok WfRecEvent WfCfgEv WfCfgEvKind \
                    BUSTER_WF_REC_*

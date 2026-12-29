@@ -221,45 +221,61 @@ static uint32_t wf_star_group_cold(const WfEngine* eng, uint32_t p, WfStars* sta
 }
 
 // Temporarily restores file-scope bindings and tags while parsing a deferred file-scope declaration from inside a
-// function body; saved_locals has one WfBind per active bind undo entry, and tag slots after those.
+// function body; saved_binds has one WfBind per active bind undo entry, and tag slots after those.
 BUSTER_WF_COLD_OZ
-static void wf_undo_suspend_scopes(WfEngine* eng, uint32_t saved_undo, uint32_t saved_tag_undo, WfBind* saved_locals)
+static void wf_undo_suspend_scopes(WfEngine* eng, uint32_t saved_undo, uint32_t saved_tag_undo)
 {
-    for (int t = (int)saved_tag_undo - 1; t >= 0; t -= 1)
+    const uint32_t count = eng->saved_bind_count + saved_undo + saved_tag_undo;
+    if (count > eng->saved_bind_cap && !wf_grow_cold(eng, WF_TABLE_SAVED_BIND, count))
     {
-        const uint32_t tid = eng->tag_undo[t].ident_id;
-        saved_locals[BUSTER_WF_MAX_UNDO + (uint32_t)t] = (WfBind)eng->tag_struct_id[tid];
-        eng->tag_struct_id[tid] = eng->tag_undo[t].prev;
+        wf_fail_cold(eng, "local binding undo log capacity exceeded");
     }
-    for (int u = (int)saved_undo - 1; u >= 0; u -= 1)
+    else
     {
-        const uint32_t uid = eng->undo[u].ident_id;
-        saved_locals[u] = eng->binds[uid];
-        eng->binds[uid] = eng->undo[u].prev;
-        wf_undo_swap_ex(eng, &eng->undo[u]);
+        WfBind* const saved = eng->saved_binds + eng->saved_bind_count;
+        for (int t = (int)saved_tag_undo - 1; t >= 0; t -= 1)
+        {
+            const uint32_t tid = eng->tag_undo[t].ident_id;
+            saved[saved_undo + (uint32_t)t] = (WfBind)eng->tag_struct_id[tid];
+            eng->tag_struct_id[tid] = eng->tag_undo[t].prev;
+        }
+        for (int u = (int)saved_undo - 1; u >= 0; u -= 1)
+        {
+            const uint32_t uid = eng->undo[u].ident_id;
+            saved[u] = eng->binds[uid];
+            eng->binds[uid] = eng->undo[u].prev;
+            wf_undo_swap_ex(eng, &eng->undo[u]);
+        }
+        eng->saved_bind_count = count;
+        eng->undo_count = 0u;
+        eng->tag_undo_count = 0u;
     }
-    eng->undo_count = 0u;
-    eng->tag_undo_count = 0u;
 }
 
 BUSTER_WF_COLD_OZ
-static void wf_undo_resume_scopes(WfEngine* eng, uint32_t saved_undo, uint32_t saved_tag_undo, const WfBind* saved_locals)
+static void wf_undo_resume_scopes(WfEngine* eng, uint32_t saved_undo, uint32_t saved_tag_undo)
 {
-    for (uint32_t t = 0u; t < saved_tag_undo; t += 1u)
+    const uint32_t count = saved_undo + saved_tag_undo;
+    if (eng->saved_bind_count >= count)
     {
-        const uint32_t tid = eng->tag_undo[t].ident_id;
-        eng->tag_undo[t].prev = eng->tag_struct_id[tid];
-        eng->tag_struct_id[tid] = (uint32_t)saved_locals[BUSTER_WF_MAX_UNDO + t];
+        eng->saved_bind_count -= count;
+        const WfBind* const saved = eng->saved_binds + eng->saved_bind_count;
+        for (uint32_t t = 0u; t < saved_tag_undo; t += 1u)
+        {
+            const uint32_t tid = eng->tag_undo[t].ident_id;
+            eng->tag_undo[t].prev = eng->tag_struct_id[tid];
+            eng->tag_struct_id[tid] = (uint32_t)saved[saved_undo + t];
+        }
+        for (uint32_t u = 0u; u < saved_undo; u += 1u)
+        {
+            const uint32_t uid = eng->undo[u].ident_id;
+            eng->undo[u].prev = eng->binds[uid];
+            eng->binds[uid] = saved[u];
+            wf_undo_swap_ex(eng, &eng->undo[u]);
+        }
+        eng->undo_count = saved_undo;
+        eng->tag_undo_count = (uint16_t)saved_tag_undo;
     }
-    for (uint32_t u = 0u; u < saved_undo; u += 1u)
-    {
-        const uint32_t uid = eng->undo[u].ident_id;
-        eng->undo[u].prev = eng->binds[uid];
-        eng->binds[uid] = saved_locals[u];
-        wf_undo_swap_ex(eng, &eng->undo[u]);
-    }
-    eng->undo_count = saved_undo;
-    eng->tag_undo_count = (uint16_t)saved_tag_undo;
 }
 
 // Creates a fresh empty struct/union id, refusing past the table capacity.
@@ -1230,7 +1246,7 @@ static inline __attribute__((always_inline)) bool wf_can_start_type(const WfEngi
 static inline __attribute__((always_inline)) void wf_member_l1_put(
     WfEngine* eng, uint32_t h, uint32_t fkey, WfVal pv, uint32_t fi)
 {
-    const uint32_t l1_idx = h >> (32u - BUSTER_WF_MEMB_L1_SHIFT);
+    const uint32_t l1_idx = h >> eng->member_l1_shift;
     WfMemberCache* const l1 = eng->member_l1 + l1_idx;
     l1->full_key = fkey;
     l1->field_idx = fi;
@@ -1248,14 +1264,25 @@ static bool wf_member_grow_cold(WfEngine* eng)
     bool ok = false;
     if (eng->memb_mask < BUSTER_WF_MEMB_MASK)
     {
-        const uint64_t map_sz = BUSTER_WF_HUGE_PAGE * 2u;
-        void* const raw = mmap(NULL, map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        // To twice the sets where the unit has a huge page for everything, else to all of them in a huge page of their own.
+        const bool own = !eng->grow_in_front;
+        const uint32_t shift = own ? BUSTER_WF_MEMB_SHIFT : 33u - eng->memb_rshift;
+        const uint32_t mask = (1u << shift) - 1u;
+        const uint64_t map_sz = own ? BUSTER_WF_HUGE_PAGE * 2u : 0u;
+        void* const raw = own ? mmap(NULL, map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0) : MAP_FAILED;
+        WfMemberSet* to = NULL;
         if (raw != MAP_FAILED)
         {
-            const uintptr_t aligned = ((uintptr_t)raw + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
+            to = (WfMemberSet*)(((uintptr_t)raw + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u));
             (void)madvise(raw, map_sz, MADV_NOHUGEPAGE);
-            (void)madvise((void*)aligned, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
-            WfMemberSet* const to = (WfMemberSet*)aligned;
+            (void)madvise(to, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
+        }
+        else if (!own)
+        {
+            to = (WfMemberSet*)wf_grow_alloc_cold(eng, ((uint64_t)mask + 1u) * sizeof(WfMemberSet));
+        }
+        if (to != NULL)
+        {
             const uint32_t old_sets = eng->memb_mask + 1u;
             const WfMemberSet* const old = eng->members;
             bool all_ok = true;
@@ -1269,7 +1296,7 @@ static bool wf_member_grow_cold(WfEngine* eng)
                     {
                         break;
                     }
-                    uint32_t idx = (fk * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_SHIFT);
+                    uint32_t idx = (fk * UINT32_C(0x9e3779b1)) >> (32u - shift);
                     bool placed = false;
                     for (uint32_t p = 0u; !placed && p < BUSTER_WF_MEMB_MAX_PROBES; p += 1u)
                     {
@@ -1288,7 +1315,7 @@ static bool wf_member_grow_cold(WfEngine* eng)
                         }
                         if (!placed)
                         {
-                            idx = (idx + 1u) & BUSTER_WF_MEMB_MASK;
+                            idx = (idx + 1u) & mask;
                         }
                     }
                     if (!placed)
@@ -1301,15 +1328,15 @@ static bool wf_member_grow_cold(WfEngine* eng)
             if (all_ok)
             {
                 eng->members = to;
-                eng->memb_heap_raw = raw;
+                eng->memb_heap_raw = own ? raw : NULL;
                 eng->memb_heap_sz = map_sz;
-                eng->memb_rshift = 32u - BUSTER_WF_MEMB_SHIFT;
-                eng->memb_mask = BUSTER_WF_MEMB_MASK;
-                eng->memb_grow_limit = UINT32_MAX;
+                eng->memb_rshift = 32u - shift;
+                eng->memb_mask = mask;
+                eng->memb_grow_limit = mask < BUSTER_WF_MEMB_MASK ? (mask + 1u) * 3u : UINT32_MAX;
                 eng->memb_dirty_count = 2049u;
                 ok = true;
             }
-            else
+            else if (own)
             {
                 (void)munmap(raw, map_sz);
             }
@@ -1368,6 +1395,17 @@ static bool wf_member_hash_insert_cold(
     return done;
 }
 
+// The same, where the table gets more sets if there is no way free near the member's.
+static inline __attribute__((always_inline)) bool wf_member_index_cold(WfEngine* eng, uint32_t fkey, uint32_t byte_off, uint32_t field_type, uint32_t fi)
+{
+    bool done = wf_member_hash_insert_cold(eng, fkey, byte_off, field_type, fi);
+    while (BUSTER_UNLIKELY(!done) && eng->memb_grow_limit != UINT32_MAX && wf_member_grow_cold(eng))
+    {
+        done = wf_member_hash_insert_cold(eng, fkey, byte_off, field_type, fi);
+    }
+    return done;
+}
+
 // The bit where a field starts in its struct.
 static inline uint64_t wf_field_start_bit(const WfStructField* f)
 {
@@ -1395,11 +1433,7 @@ static inline __attribute__((always_inline)) void wf_member_index(
         {
             (void)wf_member_grow_cold(eng);
         }
-        if (BUSTER_UNLIKELY(!wf_member_hash_insert_cold(eng, fkey, byte_off, field_type, fi)) &&
-            eng->memb_grow_limit != UINT32_MAX && wf_member_grow_cold(eng))
-        {
-            (void)wf_member_hash_insert_cold(eng, fkey, byte_off, field_type, fi);
-        }
+        (void)wf_member_index_cold(eng, fkey, byte_off, field_type, fi);
     }
 }
 
@@ -1730,13 +1764,8 @@ static WfVal wf_member_lookup_unindexed_cold(WfEngine* eng, uint32_t fkey, uint3
                 for (uint32_t bi = 0u; bi < nb; bi += 1u)
                 {
                     const WfStructField* const sf = sfs + batch_fi[bi];
-                    if (BUSTER_UNLIKELY(!wf_member_hash_insert_cold(eng, batch_fk[bi], sf->byte_off, sf->field_type, batch_fi[bi])))
+                    if (BUSTER_UNLIKELY(!wf_member_index_cold(eng, batch_fk[bi], sf->byte_off, sf->field_type, batch_fi[bi])))
                     {
-                        if (eng->memb_grow_limit != UINT32_MAX && wf_member_grow_cold(eng) &&
-                            wf_member_hash_insert_cold(eng, batch_fk[bi], sf->byte_off, sf->field_type, batch_fi[bi]))
-                        {
-                            continue;
-                        }
                         all_ok = false;
                         break;
                     }
@@ -1961,7 +1990,7 @@ static inline __attribute__((always_inline)) WfVal wf_member_lookup(WfEngine* en
 {
     WfVal result;
     const uint32_t fkey = ((struct_id & 0x1fffu) << 19) | (field_id & 0x7ffffu);
-    const WfMemberCache* const c = eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
+    const WfMemberCache* const c = eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> eng->member_l1_shift);
 #if BUSTER_WF_OPT
     if (BUSTER_UNLIKELY(wf_opt_struct_is_late(eng, struct_id & 0x1fffu)))
     {
@@ -1985,7 +2014,7 @@ static inline __attribute__((always_inline)) WfVal wf_member_lookup_fi(
 {
     WfVal result;
     const uint32_t fkey = ((struct_id & 0x1fffu) << 19) | (field_id & 0x7ffffu);
-    const WfMemberCache* const c = eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
+    const WfMemberCache* const c = eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> eng->member_l1_shift);
 #if BUSTER_WF_OPT
     if (BUSTER_UNLIKELY(wf_opt_struct_is_late(eng, struct_id & 0x1fffu)))
     {
@@ -5392,47 +5421,68 @@ static inline __attribute__((always_inline)) void wf_lazy_structure_slice(WfTile
 }
 
 // The cursor always includes 64 read-ahead slots. Keep another two
-// vectors of space in the short window. A nested request can cross
+// vectors of space in the short window and in a block. A nested request can cross
 // its end. Preserve the active prefix for a caller that still needs a
 // previous slice (in particular the inline body preceding its parameters).
 BUSTER_WF_PRESERVE_COLD
-static void wf_slice_switch_cold(WfEngine* eng, bool expand, uint32_t previous)
+static void wf_slice_switch_cold(WfEngine* eng, uint32_t end, uint32_t previous)
 {
     WfTile* const lt = eng->lazy_tile;
     WfTileSlices* const few = lt->slices;
-    if (expand && previous != 0u)
+    const bool expand = end > BUSTER_WF_SLICE_ROOM;
+    WfTile to = *lt;
+    if (!expand)
     {
-        memcpy(lt->kind_buf0, few->kind, previous);
-        memcpy(lt->base_data, few->data, (size_t)previous * sizeof(uint32_t));
-        memcpy(lt->tok_len_buf0, few->brace, previous);
-        memcpy(lt->paren_buf0, few->paren, previous);
-        memcpy(lt->backing->semis, few->semis, sizeof(few->semis));
-        memcpy(lt->backing->ends, few->ends, sizeof(few->ends));
+        to.kind = few->kind;
+        to.data = few->data;
+        to.brace_depth = few->brace;
+        to.paren_depth = few->paren;
+        to.semi_mask = few->semis;
+        to.top_end_mask = few->ends;
     }
-    const bool active_k = eng->tok_kind == lt->kind;
-    const bool active_d = eng->tok_data == lt->data;
-    lt->kind = expand ? lt->kind_buf0 : few->kind;
-    lt->data = expand ? lt->base_data : few->data;
-    lt->brace_depth = expand ? lt->tok_len_buf0 : few->brace;
-    lt->paren_depth = expand ? lt->paren_buf0 : few->paren;
-    lt->semi_mask = expand ? lt->backing->semis : few->semis;
-    lt->top_end_mask = expand ? lt->backing->ends : few->ends;
-    if (active_k)
+    else
     {
-        eng->tok_kind = lt->kind;
+        if (end > lt->cap)
+        {
+            // A unit compiled alone gets the longer columns in a block, as its main tile has them (wf_tile_move).
+            const uint32_t room = (end + end / 2u + 511u) & ~511u;
+            uint8_t* const block = room < BUSTER_WF_TILE_FULL ? (uint8_t*)wf_grow_alloc_cold(eng, wf_tile_block_bytes(room)) : NULL;
+            to.cap = 0u;
+            wf_tile_move(&to, block != NULL ? room : BUSTER_WF_TILE_MAX, block, eng->lazy_tile_memory);
+            to.cap = block != NULL ? room - 128u : BUSTER_WF_TILE_MAX;
+        }
+        else
+        {
+            to.kind = lt->kind_buf0;
+            to.data = lt->base_data;
+            to.brace_depth = lt->tok_len_buf0;
+            to.paren_depth = lt->paren_buf0;
+            to.semi_mask = lt->semi_buf0;
+            to.top_end_mask = lt->end_buf0;
+        }
+        if (previous != 0u)
+        {
+            const size_t masks = ((size_t)previous / 64u + 8u) * sizeof(uint64_t);
+            memcpy(to.kind, lt->kind, previous);
+            memcpy(to.data, lt->data, (size_t)previous * sizeof(uint32_t));
+            memcpy(to.brace_depth, lt->brace_depth, previous);
+            memcpy(to.paren_depth, lt->paren_depth, previous);
+            memcpy(to.semi_mask, lt->semi_mask, masks);
+            memcpy(to.top_end_mask, lt->top_end_mask, masks);
+        }
     }
-    if (active_d)
-    {
-        eng->tok_data = lt->data;
-    }
+    eng->tok_kind = eng->tok_kind == lt->kind ? to.kind : eng->tok_kind;
+    eng->tok_data = eng->tok_data == lt->data ? to.data : eng->tok_data;
+    *lt = to;
 }
 
 static inline void wf_slice_cursor(WfEngine* eng, uint32_t end)
 {
-    const bool full = end > BUSTER_WF_SLICE_WINDOW - 128u;
-    if (BUSTER_UNLIKELY(full != (eng->lazy_tile->kind == eng->lazy_tile->kind_buf0)))
+    const bool full = end > BUSTER_WF_SLICE_ROOM;
+    const bool was = eng->lazy_tile->kind == eng->lazy_tile->kind_buf0;
+    if (BUSTER_UNLIKELY(full != was || (full && end > eng->lazy_tile->cap)))
     {
-        wf_slice_switch_cold(eng, full, eng->lazy_tile_used);
+        wf_slice_switch_cold(eng, end, eng->lazy_tile_used);
     }
     eng->lazy_tile_used = end;
 }
@@ -6374,10 +6424,9 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
         // If materialized from inside a function body, temporarily expose file-scope typedefs and tags.
         const uint32_t saved_undo = eng->undo_count;
         const uint32_t saved_tag_undo = eng->tag_undo_count;
-        WfBind* const saved_locals = eng->lazy_saved_locals;
         if (BUSTER_UNLIKELY(saved_undo > 0u || saved_tag_undo > 0u))
         {
-            wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
+            wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo);
         }
         const uint16_t prev_local_scope = eng->local_scope_depth;
         WfTile* const prev_tile = eng->tile;
@@ -6411,7 +6460,7 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
         eng->local_scope_depth = prev_local_scope;
         if (BUSTER_UNLIKELY(saved_undo > 0u || saved_tag_undo > 0u))
         {
-            wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
+            wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo);
         }
     }
 }
@@ -24734,8 +24783,9 @@ static WfGInitLevel* wf_ginit_push_cold(WfEngine* eng)
     WfGInitLevel* result = NULL;
     if (eng->ginit == NULL)
     {
-        void* const m = mmap(NULL, (size_t)BUSTER_WF_GINIT_MAX_LEVELS * sizeof(WfGInitLevel), PROT_READ | PROT_WRITE,
-                             MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        const size_t bytes = (size_t)BUSTER_WF_GINIT_MAX_LEVELS * sizeof(WfGInitLevel);
+        void* const m = eng->static_front ? wf_slab_alloc(&eng->slab, bytes, 4096u)
+                                          : mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         eng->ginit = m != MAP_FAILED ? (WfGInitLevel*)m : NULL;
         eng->ginit_top = 0u;
     }
@@ -30535,7 +30585,7 @@ static void wf_finish_func_sym_cold(WfEngine* eng, uint32_t fn_id, uint32_t ret_
         sym_idx = wf_add_sym_id(eng, fn_id, BUSTER_WF_SH_TEXT, 0u, 0u, bind, STT_FUNC);
         wf_set_ident_sym_idx(eng, fn_id, sym_idx);
     }
-    eng->fn_fixups[eng->fn_fixup_count++] = (WfFnSymFixup){ .sym_idx = sym_idx, .start_lbl = fn_start_lbl, .end_lbl = fn_end_lbl };
+    *wf_fn_fixup(eng, eng->fn_fixup_count++) = (WfFnSymFixup){ .sym_idx = sym_idx, .start_lbl = fn_start_lbl, .end_lbl = fn_end_lbl };
     const WfBind prev_fb = eng->binds[fn_id];
     const bool prev_is_fn = (wf_bind_sym_kind(prev_fb) == WF_SYM_FUNC);
     const uint64_t sig_hi = prev_is_fn ? (prev_fb & (UINT64_C(0xffffffff00000000) | BUSTER_WF_FUNC_NORETURN_BIT)) : 0u;
@@ -34122,10 +34172,10 @@ static void wf_bind_func_plain_slow_cold(
     const uint64_t kept_linkage =
         (prev_is_fn ? (prev & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u) | (linkage_bits & BUSTER_WF_FUNC_LINKAGE_MASK);
     bool compact = false;
-    if (BUSTER_LIKELY(nparams != 0u && nparams <= BUSTER_WF_PLAIN_SIG_MAX_PARAMS && wf_fn_sig_ext_ensure_cold(eng)))
+    if (BUSTER_LIKELY(nparams != 0u && nparams <= BUSTER_WF_PLAIN_SIG_MAX_PARAMS))
     {
         const uint32_t used = eng->fn_sig_ext_used;
-        if (used < 0x8000u && nparams <= 0x8000u - used)
+        if (used + nparams <= 0x8000u && (used + nparams <= eng->fn_sig_ext_cap || wf_grow_cold(eng, WF_TABLE_FN_SIG_EXT, used + nparams)))
         {
             if (nparams != 0u)
             {
@@ -34227,8 +34277,7 @@ static bool wf_bind_func_plain_fast_cold(
     const bool prev_is_fn = (wf_bind_sym_kind(prev) == WF_SYM_FUNC);
     const uint32_t used = eng->fn_sig_ext_used;
     uint32_t* const ext = eng->fn_sig_ext_words;
-    if (BUSTER_LIKELY(ext != NULL && nparams != 0u && nparams <= BUSTER_WF_PLAIN_SIG_MAX_PARAMS && used < 0x8000u &&
-                      nparams <= 0x8000u - used))
+    if (BUSTER_LIKELY(nparams != 0u && nparams <= BUSTER_WF_PLAIN_SIG_MAX_PARAMS && used + nparams <= 0x8000u && used + nparams <= eng->fn_sig_ext_cap))
     {
         wf_param_words(eng, ext + used, param_types, param_idents, nparams);
         eng->fn_sig_ext_used = used + nparams;
@@ -36288,10 +36337,9 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
 
         const uint32_t saved_undo = eng->undo_count;
         const uint32_t saved_tag_undo = eng->tag_undo_count;
-        WfBind* const saved_locals = eng->lazy_saved_locals;
         if (BUSTER_UNLIKELY(saved_undo > 0u || saved_tag_undo > 0u))
         {
-            wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
+            wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo);
         }
         const uint16_t prev_local_scope = eng->local_scope_depth;
         eng->local_scope_depth = 0u;
@@ -36338,7 +36386,7 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
 
         if (BUSTER_UNLIKELY(saved_undo > 0u || saved_tag_undo > 0u))
         {
-            wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
+            wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo);
         }
 
         wf_bind_fn_proto_params_cold(eng, name_id, lp.ret_type, &pr);

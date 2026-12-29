@@ -768,6 +768,34 @@ static uint32_t wf_lazy_id_lookup_cold(const WfEngine* eng, const uint8_t* p, ui
     return result;
 }
 
+// Zeroed memory for a hash table that has outgrown its place. *OWN says that it is a mapping of its own.
+BUSTER_WF_COLD
+static void* wf_hash_table_alloc_cold(WfEngine* eng, uint64_t bytes, bool* own)
+{
+    void* result = NULL;
+    *own = !eng->grow_in_front || bytes >= BUSTER_WF_HUGE_PAGE;
+    if (!*own)
+    {
+        result = wf_grow_alloc_cold(eng, bytes);
+    }
+    else
+    {
+        void* const raw = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        result = raw != MAP_FAILED ? raw : NULL;
+        if (result != NULL && bytes >= BUSTER_WF_HUGE_PAGE)
+        {
+            (void)madvise(raw, bytes, MADV_HUGEPAGE);
+            volatile uint8_t* const p = (volatile uint8_t*)raw;
+            for (uint64_t off = 0u; off < bytes; off += BUSTER_WF_HUGE_PAGE)
+            {
+                p[off] = 0u;
+            }
+            p[bytes - 1u] = 0u;
+        }
+    }
+    return result;
+}
+
 BUSTER_WF_PRESERVE_FE_COLD
 static void wf_t1_grow_cold(WfEngine* eng)
 {
@@ -783,23 +811,14 @@ static void wf_t1_grow_cold(WfEngine* eng)
         const uint32_t new_nsets = 1u << new_shift;
         const uint32_t new_mask = new_nsets - 1u;
         const uint64_t new_bytes = (uint64_t)new_nsets * sizeof(WfT1Set);
-        void* const raw = mmap(NULL, new_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (raw == MAP_FAILED)
+        bool own = false;
+        void* const raw = wf_hash_table_alloc_cold(eng, new_bytes, &own);
+        if (raw == NULL)
         {
             wf_fail_cold(eng, "T1 ident table grow mmap failed");
         }
         else
         {
-            if (new_bytes >= BUSTER_WF_HUGE_PAGE)
-            {
-                (void)madvise(raw, new_bytes, MADV_HUGEPAGE);
-                volatile uint8_t* const p = (volatile uint8_t*)raw;
-                for (uint64_t off = 0u; off < new_bytes; off += BUSTER_WF_HUGE_PAGE)
-                {
-                    p[off] = 0u;
-                }
-                p[new_bytes - 1u] = 0u;
-            }
             WfT1Set* const new_sets = (WfT1Set*)raw;
             const WfT1Set* const old_sets = eng->t1_sets;
             const uint16_t t1_gen = eng->t1_gen;
@@ -841,7 +860,7 @@ static void wf_t1_grow_cold(WfEngine* eng)
             eng->t1_shift = new_shift;
             eng->t1_mask = new_mask;
             eng->t1_grow_limit = (uint32_t)(((uint64_t)new_nsets * 2u * BUSTER_WF_T1_GROW_PCT) / 100u);
-            eng->t1_heap = true;
+            eng->t1_heap = own;
             eng->t1_heap_bytes = new_bytes;
         }
     }
@@ -928,7 +947,7 @@ static WfT1Entry* wf_t1_intern_24_entry_cold(WfEngine* restrict eng, uint32_t le
                     const uint32_t new_id = eng->ident_count + 1u;
                     if (BUSTER_UNLIKELY(new_id >= eng->ident_cap))
                     {
-                        (void)wf_grow_cold(eng, WF_TABLE_IDENT, eng->ident_count + 1u);
+                        (void)wf_grow_ident_cold(eng, eng->ident_count + 1u);
                     }
                     if (BUSTER_UNLIKELY(eng->str_pool_used + len + 64u > eng->str_pool_cap))
                     {
@@ -1099,23 +1118,14 @@ static void wf_t1s_grow_cold(WfEngine* eng)
         const uint32_t new_mask = new_nsets - 1u;
         const uint32_t rsh = 32u - new_shift;
         const uint64_t new_bytes = (uint64_t)new_nsets * sizeof(WfT1Set8);
-        void* const raw = mmap(NULL, new_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (raw == MAP_FAILED)
+        bool own = false;
+        void* const raw = wf_hash_table_alloc_cold(eng, new_bytes, &own);
+        if (raw == NULL)
         {
             wf_fail_cold(eng, "T1S ident table grow mmap failed");
         }
         else
         {
-            if (new_bytes >= BUSTER_WF_HUGE_PAGE)
-            {
-                (void)madvise(raw, new_bytes, MADV_HUGEPAGE);
-                volatile uint8_t* const p = (volatile uint8_t*)raw;
-                for (uint64_t off = 0u; off < new_bytes; off += BUSTER_WF_HUGE_PAGE)
-                {
-                    p[off] = 0u;
-                }
-                p[new_bytes - 1u] = 0u;
-            }
             WfT1Set8* const old_sets = eng->t1s_sets;
             WfT1Set8* const new_sets = (WfT1Set8*)raw;
             for (uint32_t s = 0u; s < old_nsets; s += 1u)
@@ -1155,7 +1165,7 @@ static void wf_t1s_grow_cold(WfEngine* eng)
             eng->t1s_shift = new_shift;
             eng->t1s_mask = new_mask;
             eng->t1s_grow_limit = (uint32_t)(((uint64_t)new_nsets * 4u * 3u) / 4u);
-            eng->t1s_heap = true;
+            eng->t1s_heap = own;
             eng->t1s_heap_bytes = new_bytes;
             eng->t1s_dirty_count = 2049u;
         }
@@ -1236,7 +1246,7 @@ static uint64_t wf_t1s_intern_8_cold(WfEngine* restrict eng, uint32_t len, uint6
                     const uint32_t new_id = eng->ident_count + 1u;
                     if (BUSTER_UNLIKELY(new_id >= eng->ident_cap))
                     {
-                        (void)wf_grow_cold(eng, WF_TABLE_IDENT, eng->ident_count + 1u);
+                        (void)wf_grow_ident_cold(eng, eng->ident_count + 1u);
                     }
                     if (BUSTER_UNLIKELY(eng->str_pool_used + len + 64u > eng->str_pool_cap))
                     {
@@ -1560,7 +1570,7 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
                                          p_src_off < (uintptr_t)BUSTER_WF_IDENT_SRC_BIT);
                     if (BUSTER_UNLIKELY(new_id >= eng->ident_cap))
                     {
-                        if (wf_grow_cold(eng, WF_TABLE_IDENT, eng->ident_count + 1u))
+                        if (wf_grow_ident_cold(eng, eng->ident_count + 1u))
                         {
                             str_off = eng->ident_str_off;
                         }
@@ -3406,7 +3416,7 @@ static inline __attribute__((always_inline)) void wf_intern_t1s_miss_body(
             const bool zc_src = (!eng->batch_mode && !eng->batch_ident_persist && src_off < BUSTER_WF_IDENT_SRC_BIT);
             if (BUSTER_UNLIKELY(new_id >= eng->ident_cap))
             {
-                (void)wf_grow_cold(eng, WF_TABLE_IDENT, eng->ident_count + 1u);
+                (void)wf_grow_ident_cold(eng, eng->ident_count + 1u);
             }
             if (BUSTER_UNLIKELY(!zc_src && eng->str_pool_used + l + 64u > eng->str_pool_cap))
             {
@@ -3809,7 +3819,7 @@ static void wf_intern_resolve_t1_mask_cold(
                 const bool zc_src = (!eng->batch_mode && !eng->batch_ident_persist && src_off < BUSTER_WF_IDENT_SRC_BIT);
                 if (BUSTER_UNLIKELY(new_id >= eng->ident_cap))
                 {
-                    (void)wf_grow_cold(eng, WF_TABLE_IDENT, eng->ident_count + 1u);
+                    (void)wf_grow_ident_cold(eng, eng->ident_count + 1u);
                 }
                 if (BUSTER_UNLIKELY(!zc_src && eng->str_pool_used + l + 64u > eng->str_pool_cap))
                 {

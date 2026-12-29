@@ -515,9 +515,13 @@ static inline __attribute__((always_inline)) void wf_fs_bind_new(WfEngine* eng, 
     const uint32_t extra = code | (linked * BUSTER_WF_IDENT_LINK_BIT);
     if (BUSTER_UNLIKELY(linked != 0u))
     {
-        eng->types->link_log[eng->link_log_count] = id | (vis << BUSTER_WF_LINK_LOG_VIS_SHIFT);
+        if (BUSTER_UNLIKELY(eng->link_log_count >= eng->link_log_cap))
+        {
+            (void)wf_grow_link_log_cold(eng);
+        }
+        eng->link_log[eng->link_log_count] = id | (vis << BUSTER_WF_LINK_LOG_VIS_SHIFT);
         eng->link_log_count += 1u;
-        eng->types->ident_link[id] = (uint8_t)vis;
+        eng->ident_link[id] = (uint8_t)vis;
     }
     wf_fs_note_dirty(eng->bind_dirty_ids, &eng->bind_dirty_count, id, 1u);
     wf_fs_note_dirty(eng->ty_extra_dirty_ids, &eng->ty_extra_dirty_count, id, extra != 0u ? 1u : 0u);

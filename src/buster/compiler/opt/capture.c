@@ -2026,9 +2026,9 @@ static uint32_t wf_opt_names_in_body(WfEngine* eng, uint32_t fi)
 {
     const uint32_t saved_undo = eng->undo_count;
     const uint32_t saved_tag_undo = eng->tag_undo_count;
-    wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
+    wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo);
     const uint32_t was = wf_opt_names_for(eng, fi);
-    wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
+    wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo);
     return was;
 }
 
