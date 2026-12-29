@@ -928,15 +928,12 @@ static inline bool wf_b1_is_void(uint32_t wty)
     return (wty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID;
 }
 
-// The parameters of function ID, whose prototype may still be stored as tokens. A bound in it such as `a[n]` doesn't make this
-// function's own types variable.
+// The parameters of function ID, whose prototype may still be stored as tokens.
 static inline void wf_b1_materialize_proto(WfEngine* eng, uint32_t id)
 {
     if (BUSTER_UNLIKELY(eng->fn_proto_idx[id] != 0u && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC))
     {
-        const bool saved_vm = eng->vm_types;
         wf_materialize_fn_proto_cold(eng, id);
-        eng->vm_types = saved_vm;
     }
 }
 
@@ -1686,9 +1683,10 @@ static bool wf_b1_ident_is_thread_local(const WfEngine* eng, uint32_t ident_id)
 
 // Whether calls of the identifier's function can return twice: one of its declarations says so, or it has one of the names that clang
 // takes for it.
-static bool wf_b1_ident_returns_twice(const WfEngine* eng, uint32_t ident_id)
+static bool wf_b1_ident_returns_twice(WfEngine* eng, uint32_t ident_id)
 {
     static const char names[7][12] = { "setjmp", "_setjmp", "sigsetjmp", "__sigsetjmp", "savectx", "vfork", "getcontext" };
+    wf_opt_ensure_ident_meta(eng, ident_id);
     const WfOptCtx* const opt = eng->opt;
     const uint32_t len = eng->ident_str_len[ident_id];
     const char* const name = (const char*)wf_ident_ptr(eng, ident_id);
@@ -2939,11 +2937,12 @@ static uint32_t wf_b1_not_bit(WfB1FnCtx* fc, uint32_t bit, uint32_t after)
     // could have to stay live across a call, or a floating operation could be repeated.
     const uint8_t op = bit < after && bit + 1u == after ? ssa->draft_inst[bit].op : WF_IR_OP_COUNT;
     uint32_t id = BUSTER_WF_IR_VAL_NONE;
-    if (op == WF_IR_OP_ICMP || op == WF_IR_OP_FCMP)
+    const bool sig_fcmp = op == WF_IR_OP_FCMP && (wf_ir_aux_lo(ssa->draft_aux[bit].imm_u64) & BUSTER_WF_IR_FCMP_SIGNAL) != 0u;
+    if ((op == WF_IR_OP_ICMP || op == WF_IR_OP_FCMP) && !sig_fcmp)
     {
         const WfOptInst cmp = ssa->draft_inst[bit];
         const uint32_t pred = wf_ir_aux_lo(ssa->draft_aux[bit].imm_u64);
-        const uint8_t inv = op == WF_IR_OP_ICMP ? integer[pred] : real[pred];
+        const uint8_t inv = op == WF_IR_OP_ICMP ? integer[pred] : real[pred & BUSTER_WF_IR_FCMP_PRED_MASK];
         id = wf_b1_emit_checked(fc, op, WF_IR_TY_I1, cmp.flags, cmp.op0, cmp.op1, BUSTER_WF_IR_VAL_NONE, inv, 0u, 0u);
     }
     else
@@ -5120,7 +5119,7 @@ static bool wf_b1_vec_cast_invalid(WfB1FnCtx* fc, uint32_t src, uint32_t dst)
     const bool invalid = !wf_ty_is_vector(fc->eng, other) && !wf_ty_is_vec_cast_int(other);
     if (invalid)
     {
-        wf_b1_invalid(fc->eng, BUSTER_WF_VEC_CAST_ERROR);
+        wf_b1_invalid(fc->eng, wf_b1_is_void(src) ? "a void expression cannot be used as a value" : BUSTER_WF_VEC_CAST_ERROR);
     }
     return invalid;
 }
@@ -5413,7 +5412,11 @@ static WfB1Val wf_b1_store_agg_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs, uin
 {
     WfB1Val res = rhs;
     (void)(wf_b1_refuse_type(fc, lty) || wf_b1_refuse_type(fc, rhs.wf_ty)); // two complex types convert, and the copy wouldn't
-    if (!wf_b1_wfty_is_agg_val(fc->eng, wf_ty_strip_atomic(rhs.wf_ty)))
+    if (BUSTER_UNLIKELY(wf_b1_is_void(rhs.wf_ty)))
+    {
+        (void)wf_cast_invalid_cold(fc->eng, rhs.wf_ty, wf_ty_scalar(2u, false));
+    }
+    else if (!wf_b1_wfty_is_agg_val(fc->eng, wf_ty_strip_atomic(rhs.wf_ty)))
     {
         wf_b1_invalid(fc->eng, "a struct or union assigned from something else");
     }
@@ -6294,6 +6297,7 @@ static uint32_t wf_b1_address_opt_type(WfB1FnCtx* fc, WfB1Val v)
     }
     else if (name != 0u)
     {
+        wf_opt_ensure_ident_meta(fc->eng, name);
         type = name < opt->ident_meta_cap ? wf_b1_fn_ptr_opt_type(opt, opt->ident_meta[name].opt_ty) : 0u;
     }
     else if (own < opt->type_count && (is_volatile || (opt->types[own].meta_flags & 1u) != 0u))
@@ -7334,6 +7338,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                 }
                 if (fc->opt != NULL && fid < fc->opt->ident_meta_cap)
                 {
+                    wf_opt_ensure_ident_meta(fc->eng, fid);
                     const uint32_t f_oty = fc->opt->ident_meta[fid].opt_ty;
                     if (f_oty != 0u && f_oty < fc->opt->type_count && fc->opt->types[f_oty].kind == WF_OPT_TY_FUNC)
                     {
@@ -7404,7 +7409,11 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     const uint32_t pty = wf_sig != NULL ? wf_fn_sig_param_type(fc->eng, wf_sig, i)
                                                         : wf_param_word_type(fc->eng, plain_words[i]);
                     const bool scalar = (pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != BUSTER_WF_TY_STRUCT;
-                    if (BUSTER_UNLIKELY(!scalar && wf_arg_is_member(fc->eng, pty, aty)))
+                    if (BUSTER_UNLIKELY(!scalar && wf_ty_is_complex(fc->eng, pty) && wf_b1_is_void(aty)))
+                    {
+                        (void)wf_cast_invalid_cold(fc->eng, aty, wf_ty_scalar(2u, false));
+                    }
+                    else if (BUSTER_UNLIKELY(!scalar && wf_arg_is_member(fc->eng, pty, aty)))
                     {
                         av = wf_b1_transparent_union_cold(fc, av, aty, pty);
                         passed_ty = av.wf_ty;
@@ -7422,6 +7431,10 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                 }
                 else
                 {
+                    if (BUSTER_UNLIKELY(wf_b1_is_void(aty)))
+                    {
+                        (void)wf_cast_invalid_cold(fc->eng, aty, wf_ty_scalar(2u, false));
+                    }
                     aid = wf_b1_materialize_rval(fc, av);
                     aid = wf_b1_call_arg_other_cold(fc, aid, aty, i, fixed_params, opt_sig, &passed_ty);
                 }

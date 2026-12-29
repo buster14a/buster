@@ -1618,6 +1618,8 @@ BUSTER_WF_WARM_FE static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q
 BUSTER_WF_WARM_FE static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next);
 BUSTER_WF_WARM_FE static bool wf_pp_pop_include_cold(WfEngine* eng);
 BUSTER_WF_PRESERVE_TAIL_COLD static void wf_pp_end_name_cold(WfEngine* eng);
+BUSTER_WF_PRESERVE_END_COLD static bool wf_pp_in_system_header_cold(const WfEngine* eng);
+BUSTER_WF_WARM_FE static void wf_hdr_rec_abort_cold(WfEngine* eng);
 
 // Phase 2 splices that cut a token (#5312, #5308). C17 5.1.1.2 deletes every backslash-newline before
 // the source is cut into tokens, so a splice can fall inside an identifier, a number, a punctuator, a character
@@ -3344,6 +3346,28 @@ static inline uint32_t wf_skip_prefix(const uint8_t* name)
     return pair[name[0]] & ((pair[name[1]] >> 3u) | 4u);
 }
 
+// Whether src[p] ends a conditional directive's name in a skipped group: not an identifier byte, not a UTF-8/UCN
+// continuation, and not a splice that joins an identifier continuation (such as `#ifdef\⏎x`, #6761).
+static inline __attribute__((always_inline)) bool wf_skip_name_ends(const uint8_t* src, uint64_t p)
+{
+    const uint8_t c = src[p];
+    bool ends = !wf_ident_char_lut[c] && c < 0x80u;
+    if (BUSTER_UNLIKELY(ends && c == '\\'))
+    {
+        const uint64_t after = wf_after_splices(src, p);
+        if (after == p)
+        {
+            ends = src[p + 1u] != 'u' && src[p + 1u] != 'U';
+        }
+        else
+        {
+            const uint8_t a = src[after];
+            ends = !wf_ident_char_lut[a] && a < 0x80u && !(a == '\\' && (src[after + 1u] == 'u' || src[after + 1u] == 'U'));
+        }
+    }
+    return ends;
+}
+
 // The directives of a conditional group, each at the number that a product gives its word.
 enum
 {
@@ -3356,8 +3380,8 @@ enum
     WF_DIR_OTHER,
 };
 
-// Which one the word at NAME is.
-static inline __attribute__((always_inline)) uint32_t wf_dir_word(const uint8_t* name)
+// Which one the word at src[p] is.
+static inline __attribute__((always_inline)) uint32_t wf_dir_word(const uint8_t* src, uint64_t p)
 {
     static const uint64_t words[8] __attribute__((aligned(64))) = {
         [WF_DIR_ELSE] = UINT64_C(0x65736c65),
@@ -3368,11 +3392,12 @@ static inline __attribute__((always_inline)) uint32_t wf_dir_word(const uint8_t*
         [WF_DIR_ENDIF] = UINT64_C(0x6669646e65),
     };
     uint64_t word = 0u;
-    memcpy(&word, name, sizeof(word));
-    const uint32_t len = (uint32_t)_tzcnt_u64(~(uint64_t)wf_name_mask(_mm512_loadu_si512((const void*)name)));
+    memcpy(&word, src + p, sizeof(word));
+    const uint32_t len = (uint32_t)_tzcnt_u64(~(uint64_t)wf_name_mask(_mm512_loadu_si512((const void*)(src + p))));
     word = _bzhi_u64(word, len * 8u);
     const uint32_t number = (uint32_t)((word * UINT64_C(0x389c1ccfafef1ac1)) >> 61);
-    return words[number] == word && word != 0u ? number : (uint32_t)WF_DIR_OTHER;
+    const bool ends = BUSTER_LIKELY(src[p + len] < (uint8_t)'\\') || wf_skip_name_ends(src, p + len);
+    return words[number] == word && word != 0u && ends ? number : (uint32_t)WF_DIR_OTHER;
 }
 
 BUSTER_WF_WARM_FE
@@ -3473,7 +3498,7 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
             lex.settled = hpos;
             lex.first = false;
             stars = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('*'));
-            const uint32_t word = wf_dir_word(src + q);
+            const uint32_t word = wf_dir_word(src, q);
             if (word >= WF_DIR_IF && word <= WF_DIR_IFDEF)
             {
                 nest += 1u;
@@ -3673,6 +3698,48 @@ static uint64_t wf_pp_name_over_cold(const uint8_t* src, uint64_t p, uint64_t ne
         p = wf_spl_skip(src, p + 1u, next);
     }
     return p;
+}
+
+// Checks for trailing tokens after an active #ifdef or #ifndef macro name (#6761).
+// Keeps ordinary GNU mode permissive and refuses in strict ANSI mode outside system headers,
+// matching clang -std=c17 -pedantic-errors while accepting legal whitespace, comments and line splices.
+BUSTER_WF_PRESERVE_COLD
+static void wf_pp_cond_tail_cold(WfEngine* eng, uint64_t ns, uint64_t p, uint64_t next, bool is_ndef)
+{
+    const uint8_t* const src = eng->src;
+    const uint64_t name_end = (p < next && (src[p] >= 0x80u || src[p] == '\\')) ? wf_pp_name_over_cold(src, ns, next) : p;
+    bool unclosed = false;
+    const uint64_t t = wf_skip_hash_gap_cold(src, name_end, next, &unclosed);
+    if (unclosed)
+    {
+        wf_fail_cold(eng, "unterminated comment");
+    }
+    else if (t < next)
+    {
+        const uint8_t c = src[t];
+        const bool is_eol = c == '\n' || (c == '\r' && (t + 1u >= next || src[t + 1u] == '\n'));
+        bool is_line_cmt = false;
+        if (c == '/')
+        {
+            const uint64_t s = wf_spl_skip(src, t + 1u, next);
+            is_line_cmt = s < next && src[s] == '/';
+        }
+        if (!is_eol && !is_line_cmt)
+        {
+            if (eng->pp_inhibit_warnings || wf_pp_in_system_header_cold(eng))
+            {
+                // Let through, but do not record the header for another unit or search path (#6761).
+                if (eng->hdr_rec_active)
+                {
+                    wf_hdr_rec_abort_cold(eng);
+                }
+            }
+            else
+            {
+                wf_fail_cold(eng, is_ndef ? "extra tokens at end of #ifndef directive" : "extra tokens at end of #ifdef directive");
+            }
+        }
+    }
 }
 
 // Whether the names at a[p, p_end) and b[q, q_end) are the same without their splices.
@@ -4400,6 +4467,10 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
             {
                 const uint64_t ns = wf_pp_macro_name_cold(eng, q, next);
                 const uint64_t p = wf_scan_ident_end(src, ns, next);
+                if (BUSTER_UNLIKELY(eng->pp_strict_ansi && !eng->failed))
+                {
+                    wf_pp_cond_tail_cold(eng, ns, p, next, kind == DIR_IFNDEF);
+                }
                 if (BUSTER_UNLIKELY(eng->failed))
                 {
                     result = next;

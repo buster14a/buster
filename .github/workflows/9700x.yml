@@ -200,7 +200,7 @@ jobs:
               "$RUNNER_TEMP/changes" --measured "$RUNNER_TEMP/message" --files "$RUNNER_TEMP/files" --base-commit "$(git rev-parse HEAD^1)" --tree "$(git rev-parse 'HEAD^{tree}')" --receipt "$RUNNER_TEMP/record"
               if [ -s "$RUNNER_TEMP/record" ]; then
                   read -r record path < "$RUNNER_TEMP/record"
-                  clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/receipt.c -o "$RUNNER_TEMP/receipt"
+                  cc -std=c17 -O0 -Wall -Wextra -Werror src/buster/tools/ci/receipt.c -o "$RUNNER_TEMP/receipt"
                   git clone --quiet --filter=blob:none --no-checkout --single-branch --branch main https://github.com/buster14a/buster-performance "$RUNNER_TEMP/performance"
                   git -C "$RUNNER_TEMP/performance" merge-base --is-ancestor "$record" origin/main
                   git -C "$RUNNER_TEMP/performance" checkout --quiet "$record" -- "$path"
@@ -329,7 +329,7 @@ jobs:
           EVIDENCE_OVERRIDE: ${{ inputs.override }}
           EVIDENCE_NIGHTLY: ${{ vars.BUSTER_NIGHTLY }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
+          cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
           "$RUNNER_TEMP/nightly-worker" evidence "$RUNNER_TEMP/evidence"
 
   # The CI glue's fixtures, on pull requests and merge-queue candidates: the scripts the evidence job, the record job
@@ -715,21 +715,38 @@ jobs:
           diff -rq build/performance/pages-check-1 build/performance/pages-check-2
 
   # One verified release-input acquisition before any hosted shard starts.
-  prepare-hosted-tools:
-    # Prepare the pinned inputs while policy runs. The tests and fuzz jobs each wait for both.
-    needs: [changes, evidence]
-    if: ${{ !cancelled() && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}
+  # The pinned inputs of the tests, the fuzz items and the gates, which wait for them and for the policy. For a pull request and a
+  # candidate the preparation starts with the run, beside the selector and the policy, whose answers it doesn't need: it took 20 s
+  # longer than the policy when it began after the selector. Of 60 pull requests' runs 58 needed it, and every candidate's. A run of
+  # documentation alone leaves it behind, about a runner minute.
+  prepare-early:
+    name: prepare-hosted-tools # the inventory's and the rerun's name for it
+    if: github.repository_id == '1421805693' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/prepare-hosted-tools.yml
     with:
-      # A pull request's or a candidate's every hosted job waited for these fixtures' 22 s (#2658): the glue job, beside
-      # the rows, runs them instead, and the required aggregate requires it to have passed.
-      fixtures: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
+      # Every hosted job waited for these fixtures' 22 s (#2658): the glue job, beside the rows, runs them instead, and the required
+      # aggregate requires it to have passed.
+      fixtures: false
       # A pull request's plain builder reads the passing queue runs' compiler objects too, and publishes none (#4617).
-      parent-objects: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
+      parent-objects: true
       # The wavefront gates' own bundle (#5466), which the wavefront job reads: it runs wherever this preparation does.
+      wavefront: true
+
+  # The same for every other run, most of which reuse the rows of an earlier one and need nothing prepared (2 of 41 did, December 2026).
+  # So this one waits until the evidence job says so. prepare-zen5 takes its result as before: skipped, it prepares by itself.
+  prepare-hosted-tools:
+    needs: [changes, evidence]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'merge_group' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/prepare-hosted-tools.yml
+    with:
+      fixtures: true
+      parent-objects: false
       wavefront: true
 
   test:
@@ -751,8 +768,8 @@ jobs:
     # is the native coverage. The vector pool's sanitizer configurations replaced the `native` sanitizer rows (#2032, the
     # owner's go-ahead on 2026-11-14): each of their shards built its own instrumented compiler on whatever CPU it drew,
     # 35% of a merged candidate's runner time (#2703), and their MSan or TSan shard finished last in 18 of 43.
-    needs: [changes, evidence, policy, prepare-hosted-tools]
-    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}
+    needs: [changes, evidence, policy, prepare-early, prepare-hosted-tools]
+    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}
     strategy:
       # On a pull request or a merge-queue candidate, the first failing row cancels the others (and each row's own shards
       # and vector draws fail fast). Elsewhere every row runs to its end: these rows are main's sanitizer coverage, and
@@ -780,7 +797,7 @@ jobs:
       host_arch: ${{ matrix.host_arch }}
       sanitizer: ${{ matrix.sanitizer }}
       optimization: ${{ matrix.optimization }}
-      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
+      hosted-tools: ${{ needs.prepare-early.outputs.artifact-name || needs.prepare-hosted-tools.outputs.artifact-name }}
 
   # The fuzz campaigns: libFuzzer with ASan, UBSan and leaks. The drawn `fuzz` row (#2924, #5468) has two items that
   # run in parallel on AVX-512 runners for the explicit vector target: `fl1`, the expanded linker entry with its
@@ -789,16 +806,16 @@ jobs:
   # item fails this call as its job did.
   fuzz:
     name: libFuzzer (ASan + UBSan + leaks)
-    needs: [changes, evidence, policy, prepare-hosted-tools]
+    needs: [changes, evidence, policy, prepare-early, prepare-hosted-tools]
     # Like the sanitizer rows, not on pull requests, nor in the `plain` scope.
-    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && (github.event_name != 'merge_group' || needs.policy.result == 'success') && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && needs.evidence.outputs.scope == 'full' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}
+    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && (github.event_name != 'merge_group' || needs.policy.result == 'success') && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && needs.evidence.outputs.scope == 'full' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/drawn.yml
     with:
       row: fuzz
-      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
+      hosted-tools: ${{ needs.prepare-early.outputs.artifact-name || needs.prepare-hosted-tools.outputs.artifact-name }}
 
   # The wavefront gates (#5466): src/tests/compiler/gates.c's fifteen gates (build, self, tile, ctest, sqlite, lua, musl,
   # rad, skip, objcheck, opt, san, cxx, calls) for the explicit vector target, their executables linked by buster-ld built from this commit, on an
@@ -812,33 +829,33 @@ jobs:
   # two-thread pipeline; a pull request's and the `plain` scope's row is w1 to w3 alone.
   wavefront:
     name: Wavefront gates
-    needs: [changes, evidence, policy, prepare-hosted-tools]
-    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}
+    needs: [changes, evidence, policy, prepare-early, prepare-hosted-tools]
+    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/drawn.yml
     with:
       row: wavefront
-      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
-      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}
+      hosted-tools: ${{ needs.prepare-early.outputs.artifact-name || needs.prepare-hosted-tools.outputs.artifact-name }}
+      wavefront-inputs: ${{ needs.prepare-early.outputs.wavefront-artifact-name || needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}
       configurations: ${{ (github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && 'wavefront' || 'wavefront memory thread' }}
 
   # Other hosts (docs/hosts.md, #6270, #5672): Linux x86-64 AVX2 (v3) wavefront gates on any ubuntu-26.04 runner,
   # without drawing an AVX-512 machine. Not on pull requests, whose runs waited for it: the merge queue runs it on every
   # candidate, and qualification requires it there, and requires that a pull request skipped it. Its items v3-1, v3-2
-  # and v3-6 share the fifteen gates; where the wavefront job has m1 and t1, v3-3 and v3-4 run the same gates for AVX2, and v3-5
-  # the fuzz job's Wavefront campaign (fw1).
+  # and v3-6 share the fifteen gates; where the wavefront job has m1 and t1, v3-3 runs msan and v3-6's calls, v3-4 runs tsan and the gates
+  # of t1 beside it, and v3-5 the fuzz job's Wavefront campaign (fw1). The equiv gate runs in m1 alone, for both versions' drivers (#6507).
   hosts:
     name: Other hosts
-    needs: [changes, evidence, policy, prepare-hosted-tools]
-    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && (github.event_name != 'merge_group' || needs.policy.result == 'success') }}
+    needs: [changes, evidence, policy, prepare-early, prepare-hosted-tools]
+    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && (github.event_name != 'merge_group' || needs.policy.result == 'success') }}
     permissions:
       contents: read
     uses: ./.github/workflows/hosts.yml
     with:
-      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
-      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}
+      hosted-tools: ${{ needs.prepare-early.outputs.artifact-name || needs.prepare-hosted-tools.outputs.artifact-name }}
+      wavefront-inputs: ${{ needs.prepare-early.outputs.wavefront-artifact-name || needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}
       items: ${{ needs.evidence.outputs.scope == 'plain' && '["v3-1", "v3-2", "v3-6"]' || '["v3-1", "v3-2", "v3-3", "v3-4", "v3-5", "v3-6"]' }}
 
   # Produce the immutable bundle on hosted resources before the native job can request Benchpress.
@@ -1735,7 +1752,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
+          cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
           "$RUNNER_TEMP/nightly-worker" stale "$RUNNER_TEMP/stale"
 
   # A merge-queue candidate stops at its first failure (#1430, the owner's choice on 2026-11-12), but GitHub's fail-fast
@@ -1871,12 +1888,18 @@ jobs:
       contents: read
       actions: read
     steps:
+      # Every pull request and candidate waits for this job after its last gate. Its tools run for a moment, so they are built
+      # without optimization, and by cc, whose first start on a new machine takes 3 s less than clang's; their fixtures in
+      # the glue job build them with clang and -O2. Only a candidate's steps read more than the last one's source: receipt.c
+      # includes the compiler's headers, and a list of them here would fail the queue alone when it grows.
       - name: Check out the qualification policy
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           ref: ${{ github.sha }}
           fetch-depth: 2
           persist-credentials: false
+          sparse-checkout: ${{ github.event_name != 'merge_group' && '/src/buster/tools/ci/qualification.c' || '' }}
+          sparse-checkout-cone-mode: false
       # A merge-queue candidate's expected coverage, from this run's own jobs (src/buster/tools/ci/nightly.c's
       # `coverage`): the
       # vector pool's verdict (its plain and sanitizer configurations), each fuzz campaign, the wavefront gates'
@@ -1893,7 +1916,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           AUXILIARY: ${{ needs.changes.outputs.auxiliary }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
+          cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
           "$RUNNER_TEMP/nightly-worker" coverage "$RUNNER_TEMP/coverage"
       # A candidate that changes the restructuring's map has to show each entry of the inventory that belongs to the queue by a step
       # that succeeded: a job that did says nothing of a step that it skipped (src/buster/tools/ci/receipt.c's `queue`). Any
@@ -1904,7 +1927,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/receipt.c -o "$RUNNER_TEMP/receipt"
+          cc -std=c17 -O0 -Wall -Wextra -Werror src/buster/tools/ci/receipt.c -o "$RUNNER_TEMP/receipt"
           git diff --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/files"
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100&filter=latest" --jq '.jobs[] | . as $job | (if (.steps | length) == 0 then [{}] else .steps end)[] | ["step", $job.name, ($job.conclusion // ""), (.name // ""), (.conclusion // "")] | @tsv' > "$RUNNER_TEMP/steps.tsv" || : > "$RUNNER_TEMP/steps.tsv"
           "$RUNNER_TEMP/receipt" queue "$RUNNER_TEMP/steps.tsv" --files "$RUNNER_TEMP/files"
@@ -2002,7 +2025,7 @@ jobs:
           RECORD_MOVES: ${{ needs.benchmarks.outputs.moves }}
           RECORD_PAIRED_BASE: ${{ (inputs.purpose != 'backlog' || inputs.paired_base != '') && needs.evidence.outputs.paired_base || '' }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
+          cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
           "$RUNNER_TEMP/nightly-worker" record "$RUNNER_TEMP/coverage-record"
 
       - name: Keep the coverage record

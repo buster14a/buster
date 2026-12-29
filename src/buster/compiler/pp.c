@@ -2866,7 +2866,14 @@ static uint32_t wf_hdr_replay_seg_full_cold(WfEngine* eng, const WfHdrVariant* v
     WfHdrReplayPool* const pool = eng->hdr_pool;
     WfTile* const tile = eng->tile;
     const WfHdrSeg sg = wf_hdr_seg_bounds(pool, v, seg);
-    WfDmSeg* const dseg = wf_dm_var_seg_cold(eng, (uint32_t)(v - pool->vars), seg);
+    const uint32_t var = (uint32_t)(v - pool->vars);
+    if ((seg == 0u ? v->dm_seg0 : pool->ips[v->ip_start + seg - 1u].dm_seg) == 0u && sg.a.tok != sg.b.tok && eng->dm != NULL)
+    {
+        // The unit before this one may have texts left. Whether they use names of its own shows only while it is the unit, so before this
+        // segment is split.
+        wf_dm_settle(eng, eng->dm, var + 1u);
+    }
+    WfDmSeg* const dseg = wf_dm_var_seg_cold(eng, var, seg);
 
     // 1. The macros, which wait unless a macro with `__LINE__` is there: the lexer then has to know each one like it.
     if (dseg != NULL && dseg->macs_lazy && !eng->pp_has_line_macros)
@@ -2888,7 +2895,7 @@ static uint32_t wf_hdr_replay_seg_full_cold(WfEngine* eng, const WfHdrVariant* v
     }
     if (BUSTER_UNLIKELY(eng->dep_track))
     {
-        wf_dep_note_variant_cold(eng, pool, (uint32_t)(v - pool->vars), seg);
+        wf_dep_note_variant_cold(eng, pool, var, seg);
     }
 
     // 3. The literals.
@@ -10265,27 +10272,31 @@ static uint32_t wf_pp_detect_guard_prefix_cold(const uint8_t* src, uint32_t star
             const uint32_t glen = p - gs;
             if (glen > 0u)
             {
-                p = wf_guard_skip_line(src, p, end);
-                p = wf_guard_skip_ws_cmt(src, p, end);
-                if (p < end && src[p] == '#')
+                const uint32_t line_end = wf_guard_skip_line(src, p, end);
+                const uint32_t body_end = line_end > p && src[line_end - 1u] == '\n' ? line_end - 1u : line_end;
+                if (wf_pp_tail_is_ws_or_comment(src, p, body_end))
                 {
-                    p += 1u;
-                    while (p < end && (src[p] == ' ' || src[p] == '\t'))
+                    p = wf_guard_skip_ws_cmt(src, line_end, end);
+                    if (p < end && src[p] == '#')
                     {
                         p += 1u;
-                    }
-                    if (p + 6u <= end && memcmp(src + p, "define", 6u) == 0 && (p + 6u == end || !wf_pp_is_ident_cont(src[p + 6u])))
-                    {
-                        p += 6u;
                         while (p < end && (src[p] == ' ' || src[p] == '\t'))
                         {
                             p += 1u;
                         }
-                        if (p + glen <= end && memcmp(src + p, src + gs, glen) == 0 && (p + glen == end || !wf_pp_is_ident_cont(src[p + glen])))
+                        if (p + 6u <= end && memcmp(src + p, "define", 6u) == 0 && (p + 6u == end || !wf_pp_is_ident_cont(src[p + 6u])))
                         {
-                            *out_off = gs;
-                            *out_after = wf_guard_skip_line(src, p + glen, end);
-                            result = glen;
+                            p += 6u;
+                            while (p < end && (src[p] == ' ' || src[p] == '\t'))
+                            {
+                                p += 1u;
+                            }
+                            if (p + glen <= end && memcmp(src + p, src + gs, glen) == 0 && (p + glen == end || !wf_pp_is_ident_cont(src[p + glen])))
+                            {
+                                *out_off = gs;
+                                *out_after = wf_guard_skip_line(src, p + glen, end);
+                                result = glen;
+                            }
                         }
                     }
                 }
@@ -11048,10 +11059,32 @@ static void wf_cond_hdr_build_cold(
                                 }
                                 else
                                 {
-                                    in_wrap = true;
-                                    in_wrap_inner = false;
-                                    wrap_start = (uint32_t)(ls - src);
-                                    wrap_g_count = 0u;
+                                    // Do not wrap #ifdef/#ifndef lines with malformed or trailing tokens (#6761).
+                                    bool wrap_ok = kw_len == 2u;
+                                    if (!wrap_ok)
+                                    {
+                                        const uint8_t* tp = wf_cond_skip_hws(q, le);
+                                        if (tp < le && wf_pp_is_ident_start(*tp))
+                                        {
+                                            while (tp < le && wf_pp_is_ident_cont(*tp))
+                                            {
+                                                tp += 1u;
+                                            }
+                                            const uint64_t body_end = (uint64_t)(le - src) - (le > tp && le[-1] == '\n' ? 1u : 0u);
+                                            wrap_ok = wf_pp_tail_is_ws_or_comment(src, (uint64_t)(tp - src), body_end);
+                                        }
+                                    }
+                                    if (wrap_ok)
+                                    {
+                                        in_wrap = true;
+                                        in_wrap_inner = false;
+                                        wrap_start = (uint32_t)(ls - src);
+                                        wrap_g_count = 0u;
+                                    }
+                                    else
+                                    {
+                                        ok = false;
+                                    }
                                 }
                             }
                             else if (in_cond)
@@ -13595,6 +13628,61 @@ static uint32_t wf_pp_pragma_pack_code_cold(WfEngine* eng, uint64_t p, uint64_t 
 // fails the compile otherwise; `weak NAME = ALIAS` fails too. `redefine_extname`, `ms_struct on`, `clang section` and
 // `clang attribute` fail the compile, naming the pragma. Returns 0 for every pragma ignored here.
 BUSTER_WF_COLD
+static uint32_t wf_pp_pragma_stdc_code_cold(const WfEngine* eng, uint64_t p, uint64_t next)
+{
+    uint32_t code = 0u;
+    const uint8_t* const src = eng->src;
+    p = wf_pp_skip_ws(src, p, next);
+    const uint64_t ks = p;
+    while (p < next && wf_pp_is_ident_cont(src[p]))
+    {
+        p += 1u;
+    }
+    const uint32_t klen = (uint32_t)(p - ks);
+    uint32_t which = 0u;
+    if (klen == 11u && memcmp(src + ks, "FP_CONTRACT", 11u) == 0)
+    {
+        which = BUSTER_WF_OPT_STDC_FP_CONTRACT;
+    }
+    else if (klen == 11u && memcmp(src + ks, "FENV_ACCESS", 11u) == 0)
+    {
+        which = BUSTER_WF_OPT_STDC_FENV_ACCESS;
+    }
+    else if (klen == 16u && memcmp(src + ks, "CX_LIMITED_RANGE", 16u) == 0)
+    {
+        which = BUSTER_WF_OPT_STDC_CX_LIMITED;
+    }
+    if (which != 0u)
+    {
+        p = wf_pp_skip_ws(src, p, next);
+        const uint64_t vs = p;
+        while (p < next && wf_pp_is_ident_cont(src[p]))
+        {
+            p += 1u;
+        }
+        const uint32_t vlen = (uint32_t)(p - vs);
+        uint32_t val = UINT32_MAX;
+        if (vlen == 2u && memcmp(src + vs, "ON", 2u) == 0)
+        {
+            val = BUSTER_WF_OPT_STDC_VAL_ON;
+        }
+        else if (vlen == 3u && memcmp(src + vs, "OFF", 3u) == 0)
+        {
+            val = BUSTER_WF_OPT_STDC_VAL_OFF;
+        }
+        else if (vlen == 7u && memcmp(src + vs, "DEFAULT", 7u) == 0)
+        {
+            val = BUSTER_WF_OPT_STDC_VAL_DEFAULT;
+        }
+        if (val != UINT32_MAX)
+        {
+            code = BUSTER_WF_PRAGMA_OPT_STDC_BIT | which | (val << 2);
+        }
+    }
+    return code;
+}
+
+BUSTER_WF_COLD
 static uint32_t wf_pp_pragma_object_cold(WfEngine* eng, uint64_t kw_s, uint32_t kw_len, uint64_t p, uint64_t next)
 {
     const uint8_t* const src = eng->src;
@@ -13754,15 +13842,13 @@ static uint32_t wf_pp_pragma_operand_cold(WfEngine* eng, uint32_t d, uint8_t pre
                 wf_fail_cold(eng, "_Pragma(\"pack\") inside a declaration or expression is not supported");
             }
         }
-#if BUSTER_WF_OPT
         else if (kw_len == 4u && memcmp(src + kw_s, "STDC", 4u) == 0)
         {
-            // As the directive's (#6124). Elsewhere than between declarations and statements it is an error in C, and ignored here.
-            const uint32_t scode = wf_opt_pragma_stdc_code_cold(eng, k, qe);
+            // As the directive's (#6124, #6796). Elsewhere than between declarations and statements it is an error in C, and ignored here.
+            const uint32_t scode = wf_pp_pragma_stdc_code_cold(eng, k, qe);
             const bool placed = prev_kind == WF_TOK_SEMI || prev_kind == WF_TOK_LBRACE || prev_kind == WF_TOK_RBRACE || prev_kind == WF_TOK_PRAGMA_PACK;
             code = scode != 0u && placed ? scode : UINT32_MAX;
         }
-#endif
         else if ((kw_len == 4u && memcmp(src + kw_s, "once", 4u) == 0) ||
                  (kw_len == 10u && memcmp(src + kw_s, "push_macro", 10u) == 0) ||
                  (kw_len == 9u && memcmp(src + kw_s, "pop_macro", 9u) == 0))
@@ -14001,12 +14087,15 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
             }
             else
             {
-#if BUSTER_WF_OPT
                 if (kw_len == 4u && memcmp(src + kw_s, "STDC", 4u) == 0)
                 {
-                    const uint32_t scode = wf_opt_pragma_stdc_code_cold(eng, p, next);
+                    const uint32_t scode = wf_pp_pragma_stdc_code_cold(eng, p, next);
                     if (scode != 0u && eng->tile != NULL)
                     {
+                        if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+                        {
+                            wf_hdr_rec_abort_cold(eng);
+                        }
                         if (BUSTER_LIKELY(eng->tile->count < BUSTER_WF_TILE_MAX))
                         {
                             const uint32_t ti = eng->tile->count++;
@@ -14021,7 +14110,6 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
                     }
                 }
                 else
-#endif
                 {
                     const uint32_t code = wf_pp_pragma_object_cold(eng, kw_s, kw_len, p, next);
                     if (code != 0u)
