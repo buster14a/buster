@@ -259,6 +259,9 @@ Part of [the wavefront guide](wavefront.md).
   - **Designators** are read by `wf_init_designators_cold`. In a GNU range it names the last element. The walk
     initializes that one and goes on there, and the others are copies of it, relocations included, so a value is
     evaluated once (`init_range_gnu.c`, against gcc; [#5760](https://github.com/buster14a/buster/issues/5760)).
+    `init_range_struct.c` ([#6918](https://github.com/buster14a/buster/issues/6918)) crosses GNU range designators
+    followed by trailing braced struct elements with flexible-array, pointer, floating, `__int128`, sub-aggregate,
+    union, `_Bool`, label-address, and streamed elements across static, TLS, automatic, and compound-literal storage.
     When the value has no braces and an element had an earlier one, each member that gets a value is copied, not the
     element (`WfInitFrame.each`, [#6334](https://github.com/buster14a/buster/issues/6334)).
     Nested ranges multiply; more than three that can't be merged are refused.
