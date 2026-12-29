@@ -2421,6 +2421,7 @@ BUSTER_WF_COLD
 static bool wf_ce_block_folds_cold(const WfEngine* eng, uint32_t p, uint32_t end)
 {
     const uint8_t* const kinds = eng->tile->kind;
+    end = wf_stmt_expr_value_end(kinds, p, end);
     bool folds = p < end && kinds[end - 1u] == WF_TOK_SEMI;
     while (p < end && folds)
     {

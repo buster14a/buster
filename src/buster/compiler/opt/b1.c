@@ -5119,7 +5119,7 @@ static bool wf_b1_vec_cast_invalid(WfB1FnCtx* fc, uint32_t src, uint32_t dst)
     const bool invalid = !wf_ty_is_vector(fc->eng, other) && !wf_ty_is_vec_cast_int(other);
     if (invalid)
     {
-        wf_b1_invalid(fc->eng, BUSTER_WF_VEC_CAST_ERROR);
+        wf_b1_invalid(fc->eng, wf_b1_is_void(src) ? "a void expression cannot be used as a value" : BUSTER_WF_VEC_CAST_ERROR);
     }
     return invalid;
 }
@@ -5412,7 +5412,11 @@ static WfB1Val wf_b1_store_agg_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs, uin
 {
     WfB1Val res = rhs;
     (void)(wf_b1_refuse_type(fc, lty) || wf_b1_refuse_type(fc, rhs.wf_ty)); // two complex types convert, and the copy wouldn't
-    if (!wf_b1_wfty_is_agg_val(fc->eng, wf_ty_strip_atomic(rhs.wf_ty)))
+    if (BUSTER_UNLIKELY(wf_b1_is_void(rhs.wf_ty)))
+    {
+        (void)wf_cast_invalid_cold(fc->eng, rhs.wf_ty, wf_ty_scalar(2u, false));
+    }
+    else if (!wf_b1_wfty_is_agg_val(fc->eng, wf_ty_strip_atomic(rhs.wf_ty)))
     {
         wf_b1_invalid(fc->eng, "a struct or union assigned from something else");
     }
@@ -7403,7 +7407,11 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     const uint32_t pty = wf_sig != NULL ? wf_fn_sig_param_type(fc->eng, wf_sig, i)
                                                         : wf_param_word_type(fc->eng, plain_words[i]);
                     const bool scalar = (pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != BUSTER_WF_TY_STRUCT;
-                    if (BUSTER_UNLIKELY(!scalar && wf_arg_is_member(fc->eng, pty, aty)))
+                    if (BUSTER_UNLIKELY(!scalar && wf_ty_is_complex(fc->eng, pty) && wf_b1_is_void(aty)))
+                    {
+                        (void)wf_cast_invalid_cold(fc->eng, aty, wf_ty_scalar(2u, false));
+                    }
+                    else if (BUSTER_UNLIKELY(!scalar && wf_arg_is_member(fc->eng, pty, aty)))
                     {
                         av = wf_b1_transparent_union_cold(fc, av, aty, pty);
                         passed_ty = av.wf_ty;
@@ -7421,6 +7429,10 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                 }
                 else
                 {
+                    if (BUSTER_UNLIKELY(wf_b1_is_void(aty)))
+                    {
+                        (void)wf_cast_invalid_cold(fc->eng, aty, wf_ty_scalar(2u, false));
+                    }
                     aid = wf_b1_materialize_rval(fc, av);
                     aid = wf_b1_call_arg_other_cold(fc, aid, aty, i, fixed_params, opt_sig, &passed_ty);
                 }
