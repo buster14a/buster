@@ -609,6 +609,9 @@ static inline WfB1Val wf_b1_v_make_addr(uint8_t kind, uint32_t id, int32_t disp,
 // A function's name has the type of its result, for a call. With this bit beside it no path for integers takes the name of a function
 // that returns one for such a value. The type words of C end below it.
 #define BUSTER_WF_B1_TY_FUNCTION_NAME UINT32_C(0x80000000)
+// Set in WfB1Val.meta on a WF_B1_V_FN_SYM after unary `&` of an always_inline function (#6151): keeps `(&f)(x)`
+// direct/inlined without emitting a SYMADDR while rejecting `&(&f)` as taking the address of an rvalue.
+#define BUSTER_WF_B1_FN_ADDR_TAKEN UINT32_C(0x80)
 static inline WfB1Val wf_b1_v_make_fn_sym(uint32_t sym_id, uint32_t ident_id, uint32_t wty, uint32_t opt_ty)
 {
     WfB1Val v = { ((uint64_t)ident_id << 32) | (uint64_t)sym_id, wty | BUSTER_WF_B1_TY_FUNCTION_NAME,
@@ -7144,6 +7147,33 @@ static inline bool wf_b1_points_to_function(uint32_t t)
     return wf_ty_is_fnptr(t) && (t & 3u) == 3u && (t & BUSTER_WF_TY_PTR_MASK) == (UINT32_C(1) << BUSTER_WF_TY_PTR_SHIFT);
 }
 
+// Unary `&` or `*` on a function name: keep `(&f)` lazy for always_inline functions so `(&f)(x)` inlines directly
+// without emitting SYMADDR or forcing an out-of-line copy, clear the mark on `*`, and refuse `&(&f)` (#6151).
+BUSTER_WF_COLD_END
+static WfB1Val wf_b1_fn_sym_unary_cold(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
+{
+    WfB1Val res = rhs;
+    if (tok_op == WF_TOK_STAR)
+    {
+        res.meta &= ~BUSTER_WF_B1_FN_ADDR_TAKEN;
+    }
+    else if ((rhs.meta & BUSTER_WF_B1_FN_ADDR_TAKEN) != 0u)
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "cannot take address of non-lvalue");
+        res = wf_b1_v_none();
+    }
+    else if ((fc->eng->binds[wf_b1_v_fn_ident(rhs)] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u)
+    {
+        res.meta |= BUSTER_WF_B1_FN_ADDR_TAKEN;
+    }
+    else
+    {
+        const uint32_t ptr = wf_b1_addr_of(fc, rhs);
+        res = wf_b1_make_rval(ptr, wf_b1_fn_ptr_type(fc, rhs), wf_b1_address_opt_type(fc, rhs));
+    }
+    return res;
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
 {
@@ -7162,36 +7192,33 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
         }
         else if (tok_op == WF_TOK_AMP)
         {
-            if (BUSTER_UNLIKELY(fc->ssa->unaddressed_small_scalars != 0u &&
-                                ((rk == WF_B1_V_VAR && wf_b1_v_id(rhs) < fc->ssa->var_count &&
-                                  (fc->ssa->vars[wf_b1_v_id(rhs)].read_flags & BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL) != 0u) ||
-                                 (rk == WF_B1_V_ADDR &&
-                                  (wf_b1_v_id(rhs) == fc->ssa->late_alloca_id ||
-                                   (fc->ssa->small_scal_count != 0u && wf_b1_v_id(rhs) < fc->ssa->draft_count &&
-                                    fc->ssa->draft_inst[wf_b1_v_id(rhs)].op == WF_IR_OP_ALLOCA &&
-                                    wf_ir_aux_lo(fc->ssa->draft_aux[wf_b1_v_id(rhs)].imm_u64) <= 16u))))))
+            if (BUSTER_UNLIKELY(rk == WF_B1_V_FN_SYM))
             {
-                wf_b1_clear_unaddressed_scalar_cold(fc, rhs);
-            }
-            const uint32_t ptr = wf_b1_addr_of(fc, rhs);
-            uint32_t pty = 0u;
-            if (rk == WF_B1_V_FN_SYM)
-            {
-                pty = wf_b1_fn_ptr_type(fc, rhs);
-            }
-            else if ((rty & BUSTER_WF_TY_ARRAY) != 0u)
-            {
-                pty = (rty & ~BUSTER_WF_TY_ARRAY) | BUSTER_WF_TY_COMPLEX_ARR;
+                res = wf_b1_fn_sym_unary_cold(fc, WF_TOK_AMP, rhs);
             }
             else
             {
-                pty = wf_ty_pointer_to(fc->eng, rty);
+                if (BUSTER_UNLIKELY(fc->ssa->unaddressed_small_scalars != 0u &&
+                                    ((rk == WF_B1_V_VAR && wf_b1_v_id(rhs) < fc->ssa->var_count &&
+                                      (fc->ssa->vars[wf_b1_v_id(rhs)].read_flags & BUSTER_WF_SSA_VAR_UNADDRESSED_SMALL) != 0u) ||
+                                     (rk == WF_B1_V_ADDR &&
+                                      (wf_b1_v_id(rhs) == fc->ssa->late_alloca_id ||
+                                       (fc->ssa->small_scal_count != 0u && wf_b1_v_id(rhs) < fc->ssa->draft_count &&
+                                        fc->ssa->draft_inst[wf_b1_v_id(rhs)].op == WF_IR_OP_ALLOCA &&
+                                        wf_ir_aux_lo(fc->ssa->draft_aux[wf_b1_v_id(rhs)].imm_u64) <= 16u))))))
+                {
+                    wf_b1_clear_unaddressed_scalar_cold(fc, rhs);
+                }
+                const uint32_t ptr = wf_b1_addr_of(fc, rhs);
+                const uint32_t pty = (rty & BUSTER_WF_TY_ARRAY) != 0u
+                                         ? ((rty & ~BUSTER_WF_TY_ARRAY) | BUSTER_WF_TY_COMPLEX_ARR)
+                                         : wf_ty_pointer_to(fc->eng, rty);
+                res = wf_b1_make_rval(ptr, pty, wf_b1_address_opt_type(fc, rhs));
             }
-            res = wf_b1_make_rval(ptr, pty, wf_b1_address_opt_type(fc, rhs));
         }
         else if (tok_op == WF_TOK_STAR && rk == WF_B1_V_FN_SYM)
         {
-            res = rhs;
+            res = wf_b1_fn_sym_unary_cold(fc, WF_TOK_STAR, rhs);
         }
         else if (tok_op == WF_TOK_STAR)
         {
