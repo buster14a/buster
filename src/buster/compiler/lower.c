@@ -2777,6 +2777,7 @@ typedef enum WfBuiltinType : uint8_t
     WF_BT_CONSTANT, // a parameter: an integer constant expression
     WF_BT_ANY,      // a parameter without a type: its argument isn't converted
     WF_BT_TYPED,    // a parameter whose argument isn't evaluated
+    WF_BT_STDC_UINT, // a parameter: standard or extended unsigned integer, no promotion, no _Bool/enum
     WF_BT_SAME,     // a result: the first argument's type
     WF_BT_SHUFFLE,  // a result: a lane of the first argument's type for each argument after the second
     WF_BT_COMPLEX,  // a result: the complex type of the first argument's
@@ -2998,7 +2999,7 @@ static inline bool wf_is_named_builtin(const WfEngine* eng, uint32_t p, WfNamedB
 BUSTER_WF_PRESERVE_COLD
 static bool wf_is_known_ident_builtin_cold(const WfEngine* eng, uint32_t id)
 {
-    bool known = wf_named_builtin_find_cold(eng, id) != NULL;
+    bool known = wf_named_builtin_find_cold(eng, id) != NULL || wf_stdc_bit_of(eng, id) != NULL;
     if (!known && id != 0u && id <= eng->ident_count)
     {
         const uint32_t len = (uint32_t)eng->ident_str_len[id];
@@ -3006,6 +3007,45 @@ static bool wf_is_known_ident_builtin_cold(const WfEngine* eng, uint32_t id)
         known = len == 21u && (memcmp(name, "__atomic_thread_fence", 21u) == 0 || memcmp(name, "__atomic_signal_fence", 21u) == 0);
     }
     return known;
+}
+
+static const WfBuiltinSig wf_stdc_bit_sigs[3] = {
+    [WF_STDC_RES_UINT] = { WF_BT_UINT, 1u, 1u, { WF_BT_STDC_UINT } },
+    [WF_STDC_RES_BOOL] = { WF_BT_BOOL, 1u, 1u, { WF_BT_STDC_UINT } },
+    [WF_STDC_RES_SAME] = { WF_BT_SAME, 1u, 1u, { WF_BT_STDC_UINT } },
+};
+
+// Bit width of a valid __builtin_stdc_* unsigned integer operand (8, 16, 32, 64, or 128), or 0 if invalid or unsupported.
+// Strips qualifiers, _Atomic, aligned wrappers and bit-field storage markers without performing integer promotions; excludes
+// _Bool, signed types (including signed plain char), enum types, and non-integer types (C23 7.18).
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_stdc_bit_width(WfEngine* eng, WfType type, WfType* out_canon)
+{
+    const WfType canon = wf_type_canonical(eng, wf_type_value(eng, type));
+    const uint32_t word = wf_ty_strip_atomic(wf_ty_strip_bitfield(canon.word));
+    const bool valid_word = (word & ~(BUSTER_WF_TY_SIZE_MASK | BUSTER_WF_TY_I128)) == BUSTER_WF_TY_UNSIGNED &&
+                            (!wf_ty_is_i128(word) || (word & BUSTER_WF_TY_SIZE_MASK) == 3u);
+    uint32_t bits = 0u;
+    if (wf_type_kind(eng, canon) == WF_ROW_NONE && valid_word)
+    {
+        bits = wf_ty_is_i128(word) ? 128u : (UINT32_C(8) << (word & BUSTER_WF_TY_SIZE_MASK));
+    }
+    if (out_canon != NULL)
+    {
+        *out_canon = wf_type_make(word, canon.code);
+    }
+    return bits;
+}
+
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_stdc_bit_check_type_cold(WfEngine* eng, WfType type, WfType* out_canon)
+{
+    const uint32_t bits = wf_stdc_bit_width(eng, type, out_canon);
+    if (bits == 0u && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "argument to __builtin_stdc_* must be a standard or extended unsigned integer type");
+    }
+    return bits;
 }
 
 BUSTER_WF_COLD
@@ -3935,7 +3975,10 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
             if (k == WF_TOK_IDENT)
             {
                 const uint32_t id = datas[p++];
-                wf_check_unknown_builtin_cold(eng, id);
+                if (!(p < limit && kinds[p] == WF_TOK_LPAREN && eng->binds[id] == 0u && wf_stdc_bit_of(eng, id) != NULL))
+                {
+                    wf_check_unknown_builtin_cold(eng, id);
+                }
                 const WfBind b = eng->binds[id];
                 if (BUSTER_UNLIKELY(wf_bind_is_enum_const(b)))
                 {
@@ -19633,6 +19676,10 @@ static WfType wf_builtin_call_type_cold(WfEngine* eng, const WfBuiltinSig* sig, 
             wf_fail_cold(eng, BUSTER_WF_COMPLEX_ERROR);
         }
     }
+    else if (sig->result == WF_BT_SAME && sig->params[0] == WF_BT_STDC_UINT)
+    {
+        (void)wf_stdc_bit_width(eng, t, &result);
+    }
     else if (sig->result != WF_BT_SAME)
     {
         result = wf_builtin_type_cold(eng, sig->result);
@@ -19647,7 +19694,11 @@ static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, ui
 {
     const uint32_t ty = type.word;
     const uint8_t param = sig->params[k < 4u ? k : 3u];
-    if (wf_builtin_type_is_vector(param))
+    if (param == WF_BT_STDC_UINT)
+    {
+        (void)wf_stdc_bit_check_type_cold(eng, type, NULL);
+    }
+    else if (wf_builtin_type_is_vector(param))
     {
         wf_builtin_check_vector_cold(eng, param, ty);
     }
@@ -20144,7 +20195,15 @@ static inline const WfBuiltinSig* wf_builtin_sig_at(const WfEngine* eng, uint32_
     else if (k == WF_TOK_IDENT && BUSTER_UNLIKELY(eng->binds[id] == 0u))
     {
         const WfNamedBuiltinRow* const row = wf_named_builtin_find_cold(eng, id);
-        sig = row != NULL && row->sig.result != WF_BT_NONE ? &row->sig : NULL;
+        if (row != NULL)
+        {
+            sig = row->sig.result != WF_BT_NONE ? &row->sig : NULL;
+        }
+        else
+        {
+            const WfStdcBitBuiltin* const stdc = wf_stdc_bit_of(eng, id);
+            sig = stdc != NULL ? &wf_stdc_bit_sigs[stdc->result] : NULL;
+        }
     }
     return sig;
 }

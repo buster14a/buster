@@ -5351,3 +5351,82 @@ static inline const WfLibraryBuiltin* wf_library_builtin_of(const WfEngine* eng,
     const uint32_t len = id != 0u && id <= eng->ident_count ? (uint32_t)eng->ident_str_len[id] : 0u;
     return len != 0u ? wf_library_builtin_find_cold((const char*)wf_ident_ptr(eng, id), len) : NULL;
 }
+
+// The 14 C23 non-rotation __builtin_stdc_* bit operations (#6900); rotations stay separate (#6901).
+typedef enum WfStdcBitOp : uint8_t
+{
+    WF_STDC_LEADING_ZEROS,
+    WF_STDC_LEADING_ONES,
+    WF_STDC_TRAILING_ZEROS,
+    WF_STDC_TRAILING_ONES,
+    WF_STDC_FIRST_LEADING_ZERO,
+    WF_STDC_FIRST_LEADING_ONE,
+    WF_STDC_FIRST_TRAILING_ZERO,
+    WF_STDC_FIRST_TRAILING_ONE,
+    WF_STDC_COUNT_ZEROS,
+    WF_STDC_COUNT_ONES,
+    WF_STDC_HAS_SINGLE_BIT,
+    WF_STDC_BIT_WIDTH,
+    WF_STDC_BIT_FLOOR,
+    WF_STDC_BIT_CEIL,
+    WF_STDC_BIT_COUNT,
+} WfStdcBitOp;
+
+typedef enum WfStdcBitResult : uint8_t
+{
+    WF_STDC_RES_UINT,
+    WF_STDC_RES_BOOL,
+    WF_STDC_RES_SAME,
+} WfStdcBitResult;
+
+typedef struct WfStdcBitBuiltin WfStdcBitBuiltin;
+struct WfStdcBitBuiltin
+{
+    char name[24]; // behind __builtin_stdc_, zeros behind it
+    uint8_t op;    // WfStdcBitOp
+    uint8_t result; // WfStdcBitResult
+    uint8_t pad[6];
+};
+_Static_assert(sizeof(WfStdcBitBuiltin) == 32u, "a row is a vector that wf_stdc_bit_find_cold compares");
+
+static const WfStdcBitBuiltin wf_stdc_bit_builtins[WF_STDC_BIT_COUNT] __attribute__((aligned(64))) = {
+    [WF_STDC_LEADING_ZEROS] = { "leading_zeros", WF_STDC_LEADING_ZEROS, WF_STDC_RES_UINT, { 0u } },
+    [WF_STDC_LEADING_ONES] = { "leading_ones", WF_STDC_LEADING_ONES, WF_STDC_RES_UINT, { 0u } },
+    [WF_STDC_TRAILING_ZEROS] = { "trailing_zeros", WF_STDC_TRAILING_ZEROS, WF_STDC_RES_UINT, { 0u } },
+    [WF_STDC_TRAILING_ONES] = { "trailing_ones", WF_STDC_TRAILING_ONES, WF_STDC_RES_UINT, { 0u } },
+    [WF_STDC_FIRST_LEADING_ZERO] = { "first_leading_zero", WF_STDC_FIRST_LEADING_ZERO, WF_STDC_RES_UINT, { 0u } },
+    [WF_STDC_FIRST_LEADING_ONE] = { "first_leading_one", WF_STDC_FIRST_LEADING_ONE, WF_STDC_RES_UINT, { 0u } },
+    [WF_STDC_FIRST_TRAILING_ZERO] = { "first_trailing_zero", WF_STDC_FIRST_TRAILING_ZERO, WF_STDC_RES_UINT, { 0u } },
+    [WF_STDC_FIRST_TRAILING_ONE] = { "first_trailing_one", WF_STDC_FIRST_TRAILING_ONE, WF_STDC_RES_UINT, { 0u } },
+    [WF_STDC_COUNT_ZEROS] = { "count_zeros", WF_STDC_COUNT_ZEROS, WF_STDC_RES_UINT, { 0u } },
+    [WF_STDC_COUNT_ONES] = { "count_ones", WF_STDC_COUNT_ONES, WF_STDC_RES_UINT, { 0u } },
+    [WF_STDC_HAS_SINGLE_BIT] = { "has_single_bit", WF_STDC_HAS_SINGLE_BIT, WF_STDC_RES_BOOL, { 0u } },
+    [WF_STDC_BIT_WIDTH] = { "bit_width", WF_STDC_BIT_WIDTH, WF_STDC_RES_UINT, { 0u } },
+    [WF_STDC_BIT_FLOOR] = { "bit_floor", WF_STDC_BIT_FLOOR, WF_STDC_RES_SAME, { 0u } },
+    [WF_STDC_BIT_CEIL] = { "bit_ceil", WF_STDC_BIT_CEIL, WF_STDC_RES_SAME, { 0u } },
+};
+
+// The row of the __builtin_stdc_* non-rotation bit builtin that the LEN bytes at NAME name, or NULL.
+BUSTER_WF_PRESERVE_COLD
+static const WfStdcBitBuiltin* wf_stdc_bit_find_cold(const char* name, uint32_t len)
+{
+    const WfStdcBitBuiltin* result = NULL;
+    if (len > 15u && len < 15u + sizeof(result->name) && memcmp(name, "__builtin_stdc_", 15u) == 0)
+    {
+        const __m256i want = _mm256_maskz_loadu_epi8((__mmask32)_bzhi_u32(~0u, len - 15u), name + 15u);
+        for (uint32_t i = 0u; i < WF_STDC_BIT_COUNT && result == NULL; i += 1u)
+        {
+            const __m256i row = _mm256_load_si256((const __m256i*)(const void*)&wf_stdc_bit_builtins[i]);
+            result = _mm256_mask_cmpneq_epi8_mask(0xffffffu, row, want) == 0u ? &wf_stdc_bit_builtins[i] : NULL;
+        }
+    }
+    return result;
+}
+
+// The same for identifier ID.
+BUSTER_WF_PRESERVE_COLD
+static const WfStdcBitBuiltin* wf_stdc_bit_of(const WfEngine* eng, uint32_t id)
+{
+    const uint32_t len = id != 0u && id <= eng->ident_count ? (uint32_t)eng->ident_str_len[id] : 0u;
+    return len != 0u ? wf_stdc_bit_find_cold((const char*)wf_ident_ptr(eng, id), len) : NULL;
+}

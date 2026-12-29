@@ -1857,7 +1857,23 @@ typedef enum WfCeBuiltin : uint8_t
     WF_CE_BUILTIN_FABS,
     WF_CE_BUILTIN_COPYSIGN,
     WF_CE_BUILTIN_COMPLEX, // of two values of one floating type, whatever that is
+    WF_CE_BUILTIN_STDC_LEADING_ZEROS,
+    WF_CE_BUILTIN_STDC_LEADING_ONES,
+    WF_CE_BUILTIN_STDC_TRAILING_ZEROS,
+    WF_CE_BUILTIN_STDC_TRAILING_ONES,
+    WF_CE_BUILTIN_STDC_FIRST_LEADING_ZERO,
+    WF_CE_BUILTIN_STDC_FIRST_LEADING_ONE,
+    WF_CE_BUILTIN_STDC_FIRST_TRAILING_ZERO,
+    WF_CE_BUILTIN_STDC_FIRST_TRAILING_ONE,
+    WF_CE_BUILTIN_STDC_COUNT_ZEROS,
+    WF_CE_BUILTIN_STDC_COUNT_ONES,
+    WF_CE_BUILTIN_STDC_HAS_SINGLE_BIT,
+    WF_CE_BUILTIN_STDC_BIT_WIDTH,
+    WF_CE_BUILTIN_STDC_BIT_FLOOR,
+    WF_CE_BUILTIN_STDC_BIT_CEIL,
 } WfCeBuiltin;
+_Static_assert(WF_CE_BUILTIN_STDC_BIT_CEIL - WF_CE_BUILTIN_STDC_LEADING_ZEROS + 1u == WF_STDC_BIT_COUNT,
+               "constant-evaluator stdc bit enum matches WfStdcBitOp order");
 
 typedef struct WfCeBuiltinRow WfCeBuiltinRow;
 struct WfCeBuiltinRow
@@ -1913,6 +1929,23 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "strlen", WF_CE_BUILTIN_STRLEN, WF_BT_NONE, WF_BT_ULONG, 1u },
 };
 
+static const WfCeBuiltinRow wf_ce_stdc_builtins[WF_STDC_BIT_COUNT] = {
+    [WF_STDC_LEADING_ZEROS] = { "", WF_CE_BUILTIN_STDC_LEADING_ZEROS, WF_BT_STDC_UINT, WF_BT_UINT, 1u },
+    [WF_STDC_LEADING_ONES] = { "", WF_CE_BUILTIN_STDC_LEADING_ONES, WF_BT_STDC_UINT, WF_BT_UINT, 1u },
+    [WF_STDC_TRAILING_ZEROS] = { "", WF_CE_BUILTIN_STDC_TRAILING_ZEROS, WF_BT_STDC_UINT, WF_BT_UINT, 1u },
+    [WF_STDC_TRAILING_ONES] = { "", WF_CE_BUILTIN_STDC_TRAILING_ONES, WF_BT_STDC_UINT, WF_BT_UINT, 1u },
+    [WF_STDC_FIRST_LEADING_ZERO] = { "", WF_CE_BUILTIN_STDC_FIRST_LEADING_ZERO, WF_BT_STDC_UINT, WF_BT_UINT, 1u },
+    [WF_STDC_FIRST_LEADING_ONE] = { "", WF_CE_BUILTIN_STDC_FIRST_LEADING_ONE, WF_BT_STDC_UINT, WF_BT_UINT, 1u },
+    [WF_STDC_FIRST_TRAILING_ZERO] = { "", WF_CE_BUILTIN_STDC_FIRST_TRAILING_ZERO, WF_BT_STDC_UINT, WF_BT_UINT, 1u },
+    [WF_STDC_FIRST_TRAILING_ONE] = { "", WF_CE_BUILTIN_STDC_FIRST_TRAILING_ONE, WF_BT_STDC_UINT, WF_BT_UINT, 1u },
+    [WF_STDC_COUNT_ZEROS] = { "", WF_CE_BUILTIN_STDC_COUNT_ZEROS, WF_BT_STDC_UINT, WF_BT_UINT, 1u },
+    [WF_STDC_COUNT_ONES] = { "", WF_CE_BUILTIN_STDC_COUNT_ONES, WF_BT_STDC_UINT, WF_BT_UINT, 1u },
+    [WF_STDC_HAS_SINGLE_BIT] = { "", WF_CE_BUILTIN_STDC_HAS_SINGLE_BIT, WF_BT_STDC_UINT, WF_BT_BOOL, 1u },
+    [WF_STDC_BIT_WIDTH] = { "", WF_CE_BUILTIN_STDC_BIT_WIDTH, WF_BT_STDC_UINT, WF_BT_UINT, 1u },
+    [WF_STDC_BIT_FLOOR] = { "", WF_CE_BUILTIN_STDC_BIT_FLOOR, WF_BT_STDC_UINT, WF_BT_SAME, 1u },
+    [WF_STDC_BIT_CEIL] = { "", WF_CE_BUILTIN_STDC_BIT_CEIL, WF_BT_STDC_UINT, WF_BT_SAME, 1u },
+};
+
 // The same for those that have a keyword.
 static const WfCeBuiltinRow* wf_ce_keyword_builtin(uint8_t k)
 {
@@ -1960,13 +1993,21 @@ static const WfCeBuiltinRow* wf_ce_builtin_at_cold(const WfEngine* eng, uint32_t
     }
     else if (k == WF_TOK_IDENT && id != 0u && id <= eng->ident_count && (eng->binds[id] == 0u || wf_library_builtin_of(eng, id) != NULL))
     {
-        const uint32_t len = eng->ident_str_len[id];
-        const char* const name = (const char*)wf_ident_ptr(eng, id);
-        const bool named = len > 10u && len - 10u < sizeof(row->name) && memcmp(name, "__builtin_", 10u) == 0;
-        for (uint32_t i = 0u; i < sizeof(wf_ce_builtins) / sizeof(wf_ce_builtins[0]) && row == NULL && named; i += 1u)
+        const WfStdcBitBuiltin* const stdc = eng->binds[id] == 0u ? wf_stdc_bit_of(eng, id) : NULL;
+        if (stdc != NULL)
         {
-            const WfCeBuiltinRow* const each = &wf_ce_builtins[i];
-            row = memcmp(each->name, name + 10u, len - 10u) == 0 && each->name[len - 10u] == '\0' ? each : NULL;
+            row = &wf_ce_stdc_builtins[stdc->op];
+        }
+        else
+        {
+            const uint32_t len = eng->ident_str_len[id];
+            const char* const name = (const char*)wf_ident_ptr(eng, id);
+            const bool named = len > 10u && len - 10u < sizeof(row->name) && memcmp(name, "__builtin_", 10u) == 0;
+            for (uint32_t i = 0u; i < sizeof(wf_ce_builtins) / sizeof(wf_ce_builtins[0]) && row == NULL && named; i += 1u)
+            {
+                const WfCeBuiltinRow* const each = &wf_ce_builtins[i];
+                row = memcmp(each->name, name + 10u, len - 10u) == 0 && each->name[len - 10u] == '\0' ? each : NULL;
+            }
         }
     }
     return row;
@@ -2025,13 +2066,88 @@ static WfConst wf_ce_complex_cold(WfEngine* eng, const WfConst* re, const WfCons
     return r;
 }
 
+// Constant evaluation of the 14 non-rotation __builtin_stdc_* builtins on 8/16/32/64/128-bit unsigned integers (#6900).
+BUSTER_WF_COLD
+static WfConst wf_ce_apply_stdc_bit_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfConst a)
+{
+    WfType canon = a.type;
+    const uint32_t bits = wf_stdc_bit_width(eng, a.type, &canon);
+    const WfType type = row->result == WF_BT_SAME ? canon : wf_ce_builtin_type(eng, row->result);
+    WfConst r = wf_const_lose(a, type, WF_REASON_OPERANDS);
+    if (bits != 0u && wf_const_is_integer(&a))
+    {
+        const unsigned __int128 mask = bits == 128u ? ~(unsigned __int128)0u : (((unsigned __int128)1u << bits) - 1u);
+        unsigned __int128 u = (unsigned __int128)a.integer & mask;
+        bool invert = false;
+        const WfStdcBitOp base = wf_stdc_bit_base_op((WfStdcBitOp)(row->builtin - WF_CE_BUILTIN_STDC_LEADING_ZEROS), &invert);
+        if (invert)
+        {
+            u = (~u) & mask;
+        }
+        const uint64_t lo = (uint64_t)u;
+        const uint64_t hi = (uint64_t)(u >> 64);
+        uint32_t lz = bits;
+        if (u != 0u)
+        {
+            lz = bits == 128u ? (hi != 0u ? (uint32_t)_lzcnt_u64(hi) : 64u + (uint32_t)_lzcnt_u64(lo))
+                              : (uint32_t)_lzcnt_u64(lo) - (64u - bits);
+        }
+        uint32_t tz = bits;
+        if (u != 0u)
+        {
+            tz = bits == 128u ? (lo != 0u ? (uint32_t)_tzcnt_u64(lo) : 64u + (uint32_t)_tzcnt_u64(hi))
+                              : (uint32_t)_tzcnt_u64(lo);
+        }
+        const uint32_t pop = (uint32_t)_mm_popcnt_u64(lo) + (uint32_t)_mm_popcnt_u64(hi);
+        unsigned __int128 val = 0u;
+        switch (base)
+        {
+            case WF_STDC_LEADING_ZEROS: val = lz; break;
+            case WF_STDC_TRAILING_ZEROS: val = tz; break;
+            case WF_STDC_FIRST_LEADING_ONE: val = u == 0u ? 0u : (unsigned __int128)(lz + 1u); break;
+            case WF_STDC_FIRST_TRAILING_ONE: val = u == 0u ? 0u : (unsigned __int128)(tz + 1u); break;
+            case WF_STDC_COUNT_ZEROS: val = bits - pop; break;
+            case WF_STDC_COUNT_ONES: val = pop; break;
+            case WF_STDC_HAS_SINGLE_BIT: val = (u != 0u && (u & (u - 1u)) == 0u) ? 1u : 0u; break;
+            case WF_STDC_BIT_WIDTH: val = bits - lz; break;
+            case WF_STDC_BIT_FLOOR: val = u == 0u ? 0u : ((unsigned __int128)1u << (bits - 1u - lz)); break;
+            case WF_STDC_BIT_CEIL:
+                if (u <= 1u)
+                {
+                    val = 1u;
+                }
+                else
+                {
+                    const unsigned __int128 xm1 = u - 1u;
+                    const uint64_t xlo = (uint64_t)xm1;
+                    const uint64_t xhi = (uint64_t)(xm1 >> 64);
+                    const uint32_t xlz = bits == 128u ? (xhi != 0u ? (uint32_t)_lzcnt_u64(xhi) : 64u + (uint32_t)_lzcnt_u64(xlo))
+                                                      : (uint32_t)_lzcnt_u64(xlo) - (64u - bits);
+                    const uint32_t bw = bits - xlz;
+                    val = bw >= bits ? 0u : ((unsigned __int128)1u << bw);
+                }
+                break;
+            default: break;
+        }
+        r = wf_const_builtin((__int128)val, type, a.facts);
+    }
+    return r;
+}
+
 // The value of a builtin for the operands a and b, which have their parameters' types; b is a again where there is one.
 BUSTER_WF_COLD
 static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfConst a, WfConst b)
 {
+    WfConst r;
+    if (row->param == WF_BT_STDC_UINT)
+    {
+        r = wf_ce_apply_stdc_bit_cold(eng, row, a);
+    }
+    else
+    {
     const WfType type = wf_ce_builtin_type(eng, row->result);
     const uint8_t facts = wf_facts_both(a.facts, b.facts);
-    WfConst r = wf_const_lose(wf_const_known(&a) ? b : a, type, WF_REASON_OPERANDS);
+    r = wf_const_lose(wf_const_known(&a) ? b : a, type, WF_REASON_OPERANDS);
     if (row->builtin == WF_CE_BUILTIN_STRLEN)
     {
         r = wf_ce_strlen_cold(eng, a);
@@ -2081,6 +2197,7 @@ static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfCons
             default: known = false; break;
         }
         r = known ? wf_const_builtin(value, type, facts) : wf_const_lose(a, type, WF_REASON_OPERANDS);
+    }
     }
     return r;
 }
@@ -2361,11 +2478,23 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
     {
         const WfCeBuiltinRow* const row = wf_ce_builtin_at_cold(eng, start);
         WfCeVal x = wf_ce_rvalue_cold(eng, wf_ce_pop_val_cold(c, s));
-        if (row->builtin == WF_CE_BUILTIN_SIGNBIT && !wf_type_is_real(x.c.type))
+        if (row->param == WF_BT_STDC_UINT)
         {
-            wf_fail_cold(eng, "floating point classification requires argument of floating point type");
+            WfType arg_type = x.c.type;
+            if (wf_stdc_bit_arg_type_at_cold(eng, start + 2u, frame.next - 1u, &arg_type))
+            {
+                x.c.type = arg_type;
+            }
+            (void)wf_stdc_bit_check_type_cold(eng, x.c.type, NULL);
         }
-        x = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        else
+        {
+            if (row->builtin == WF_CE_BUILTIN_SIGNBIT && !wf_type_is_real(x.c.type))
+            {
+                wf_fail_cold(eng, "floating point classification requires argument of floating point type");
+            }
+            x = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        }
         frame.args += 1u;
         if (frame.args < row->args)
         {
@@ -3359,7 +3488,7 @@ static WfConst wf_const_read_long_cold(WfEngine* eng, uint32_t p, uint32_t limit
         memcpy(text, eng->fail_text, sizeof(text)); // the first one's, which the other reader's can take the place of
         const uint32_t name = !wf_const_known(&c) && c.reason == WF_REASON_NAME ? c.name : 0u;
         // It takes the builtins that only the other reader knows for names.
-        const bool builtin = name != 0u && (eng->binds[name] == 0u ? wf_named_builtin_find_cold(eng, name) != NULL : wf_library_builtin_of(eng, name) != NULL);
+        const bool builtin = name != 0u && (eng->binds[name] == 0u ? (wf_named_builtin_find_cold(eng, name) != NULL || wf_stdc_bit_of(eng, name) != NULL) : wf_library_builtin_of(eng, name) != NULL);
         const bool named = name != 0u && !builtin;
         wf_failure_take_back(eng, was);
         wf_names_take_back(eng, names);
@@ -3456,7 +3585,7 @@ BUSTER_WF_COLD
 static bool wf_folded_builtin_type_cold(WfEngine* eng, uint32_t p, WfType* out)
 {
     const WfCeBuiltinRow* const row = wf_ce_builtin_at_cold(eng, p);
-    const bool found = row != NULL && row->builtin != WF_CE_BUILTIN_CHOOSE;
+    const bool found = row != NULL && row->builtin != WF_CE_BUILTIN_CHOOSE && row->param != WF_BT_STDC_UINT;
     *out = found ? wf_ce_builtin_type(eng, row->result) : *out;
     return found;
 }

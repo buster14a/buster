@@ -7951,6 +7951,265 @@ static WfB1Val wf_b1_emit_ffs(WfB1FnCtx* fc, uint32_t x, bool is64)
     return res;
 }
 
+// Leading zero count of zero-extended X in WIDTH bits (8, 16, 32 in I32; 64 in I64), defined for zero.
+BUSTER_WF_COLD
+static uint32_t wf_b1_emit_stdc_lz(WfB1FnCtx* fc, uint32_t x, uint8_t ty, uint32_t width)
+{
+    uint32_t n = BUSTER_WF_IR_VAL_NONE;
+    if (BUSTER_WF_TARGET_HAS(fc->eng, BUSTER_WF_ISA_LZCNT))
+    {
+        n = wf_b1_emit_x86(fc, WF_X86_LZCNT, x, BUSTER_WF_IR_VAL_NONE);
+        if (width < 32u)
+        {
+            n = wf_b1_emit_op2(fc, WF_IR_OP_SUB, ty, n, wf_b1_emit_iconst(fc, ty, 32u - width));
+        }
+    }
+    else
+    {
+        const uint32_t safe = wf_b1_emit_op2(fc, WF_IR_OP_OR, ty, x, wf_b1_emit_iconst(fc, ty, 1u));
+        const uint32_t b = wf_b1_emit_x86(fc, WF_X86_BSR, safe, BUSTER_WF_IR_VAL_NONE);
+        const uint32_t nz = wf_b1_emit_op2(fc, WF_IR_OP_SUB, ty, wf_b1_emit_iconst(fc, ty, width - 1u), b);
+        const uint32_t is_zero = wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, x, wf_b1_emit_iconst(fc, ty, 0u));
+        n = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, ty, 0u, is_zero, wf_b1_emit_iconst(fc, ty, width), nz, 0u, 0u, 0u);
+    }
+    return n;
+}
+
+// Trailing zero count of zero-extended X in WIDTH bits (8, 16, 32 in I32; 64 in I64), defined for zero.
+BUSTER_WF_COLD
+static uint32_t wf_b1_emit_stdc_tz(WfB1FnCtx* fc, uint32_t x, uint8_t ty, uint32_t width)
+{
+    uint32_t n = BUSTER_WF_IR_VAL_NONE;
+    const bool has_bmi = BUSTER_WF_TARGET_HAS(fc->eng, BUSTER_WF_ISA_BMI);
+    if (width < 32u)
+    {
+        const uint32_t safe = wf_b1_emit_op2(fc, WF_IR_OP_OR, ty, x, wf_b1_emit_iconst(fc, ty, UINT64_C(1) << width));
+        n = wf_b1_emit_x86(fc, has_bmi ? WF_X86_TZCNT : WF_X86_BSF, safe, BUSTER_WF_IR_VAL_NONE);
+    }
+    else if (has_bmi)
+    {
+        n = wf_b1_emit_x86(fc, WF_X86_TZCNT, x, BUSTER_WF_IR_VAL_NONE);
+    }
+    else
+    {
+        const uint32_t safe = wf_b1_emit_op2(fc, WF_IR_OP_OR, ty, x, wf_b1_emit_iconst(fc, ty, UINT64_C(1) << (width - 1u)));
+        const uint32_t b = wf_b1_emit_x86(fc, WF_X86_BSF, safe, BUSTER_WF_IR_VAL_NONE);
+        const uint32_t is_zero = wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, x, wf_b1_emit_iconst(fc, ty, 0u));
+        n = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, ty, 0u, is_zero, wf_b1_emit_iconst(fc, ty, width), b, 0u, 0u, 0u);
+    }
+    return n;
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_b1_emit_stdc_has_single_bit_i1(WfB1FnCtx* fc, uint32_t x, uint8_t ty)
+{
+    const uint32_t xm1 = wf_b1_emit_op2(fc, WF_IR_OP_SUB, ty, x, wf_b1_emit_iconst(fc, ty, 1u));
+    const uint32_t xored = wf_b1_emit_op2(fc, WF_IR_OP_XOR, ty, x, xm1);
+    return wf_b1_emit_icmp(fc, WF_IR_ICMP_UGT, xored, xm1);
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_b1_emit_stdc_floor_word(WfB1FnCtx* fc, uint32_t x, uint8_t ty)
+{
+    const uint32_t one = wf_b1_emit_iconst(fc, ty, 1u);
+    const uint32_t zero = wf_b1_emit_iconst(fc, ty, 0u);
+    const uint32_t safe = wf_b1_emit_op2(fc, WF_IR_OP_OR, ty, x, one);
+    const uint32_t b = wf_b1_emit_x86(fc, WF_X86_BSR, safe, BUSTER_WF_IR_VAL_NONE);
+    const uint32_t bit = wf_b1_emit_op2(fc, WF_IR_OP_SHL, ty, one, b);
+    const uint32_t is_zero = wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, x, zero);
+    return wf_b1_emit_checked(fc, WF_IR_OP_SELECT, ty, 0u, is_zero, zero, bit, 0u, 0u, 0u);
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_b1_emit_stdc_ceil_word(WfB1FnCtx* fc, uint32_t x, uint8_t ty)
+{
+    const uint32_t one = wf_b1_emit_iconst(fc, ty, 1u);
+    const uint32_t two = wf_b1_emit_iconst(fc, ty, 2u);
+    const uint32_t xm1 = wf_b1_emit_op2(fc, WF_IR_OP_SUB, ty, x, one);
+    const uint32_t safe = wf_b1_emit_op2(fc, WF_IR_OP_OR, ty, xm1, one);
+    const uint32_t b = wf_b1_emit_x86(fc, WF_X86_BSR, safe, BUSTER_WF_IR_VAL_NONE);
+    const uint32_t sh = wf_b1_emit_op2(fc, WF_IR_OP_SHL, ty, two, b);
+    const uint32_t is_small = wf_b1_emit_icmp(fc, WF_IR_ICMP_ULE, x, one);
+    return wf_b1_emit_checked(fc, WF_IR_OP_SELECT, ty, 0u, is_small, one, sh, 0u, 0u, 0u);
+}
+
+// Lowers one of the 14 non-rotation __builtin_stdc_* builtins to SSA IR (#6900), for 8/16/32/64/128-bit unsigned integers.
+BUSTER_WF_COLD
+static WfB1Val wf_b1_emit_stdc_bit(WfB1FnCtx* fc, WfStdcBitOp op, WfB1Val arg, uint32_t width, uint32_t rty)
+{
+    WfB1Val res = wf_b1_v_none();
+    if (wf_b1_ok(fc))
+    {
+        bool invert = false;
+        const WfStdcBitOp base = wf_stdc_bit_base_op(op, &invert);
+        const uint32_t uint_ty = wf_ty_scalar(2u, true);
+        if (width == 128u)
+        {
+            const uint32_t x128 = wf_b1_materialize_as(fc, arg, wf_ty_i128(true));
+            uint32_t lo = wf_b1_emit_op1(fc, WF_IR_OP_I128_LO, WF_IR_TY_I64, x128);
+            uint32_t hi = wf_b1_emit_op1(fc, WF_IR_OP_I128_HI, WF_IR_TY_I64, x128);
+            const uint32_t zero64 = wf_b1_emit_iconst(fc, WF_IR_TY_I64, 0u);
+            const uint32_t one64 = wf_b1_emit_iconst(fc, WF_IR_TY_I64, 1u);
+            if (invert)
+            {
+                const uint32_t all64 = wf_b1_emit_iconst(fc, WF_IR_TY_I64, UINT64_MAX);
+                lo = wf_b1_emit_op2(fc, WF_IR_OP_XOR, WF_IR_TY_I64, lo, all64);
+                hi = wf_b1_emit_op2(fc, WF_IR_OP_XOR, WF_IR_TY_I64, hi, all64);
+            }
+            if (base == WF_STDC_LEADING_ZEROS || base == WF_STDC_FIRST_LEADING_ONE || base == WF_STDC_BIT_WIDTH)
+            {
+                const uint32_t c64 = wf_b1_emit_iconst(fc, WF_IR_TY_I64, 64u);
+                const uint32_t lz_hi = wf_b1_emit_stdc_lz(fc, hi, WF_IR_TY_I64, 64u);
+                const uint32_t lz_lo = wf_b1_emit_op2(fc, WF_IR_OP_ADD, WF_IR_TY_I64, wf_b1_emit_stdc_lz(fc, lo, WF_IR_TY_I64, 64u), c64);
+                const uint32_t hi_zero = wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, hi, zero64);
+                const uint32_t lz64 = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, WF_IR_TY_I64, 0u, hi_zero, lz_lo, lz_hi, 0u, 0u, 0u);
+                uint32_t v = wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, WF_IR_TY_I32, lz64);
+                if (base == WF_STDC_FIRST_LEADING_ONE)
+                {
+                    const uint32_t is_zero = wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, v, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 128u));
+                    const uint32_t plus1 = wf_b1_emit_op2(fc, WF_IR_OP_ADD, WF_IR_TY_I32, v, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 1u));
+                    v = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, WF_IR_TY_I32, 0u, is_zero, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 0u), plus1, 0u, 0u, 0u);
+                }
+                else if (base == WF_STDC_BIT_WIDTH)
+                {
+                    v = wf_b1_emit_op2(fc, WF_IR_OP_SUB, WF_IR_TY_I32, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 128u), v);
+                }
+                res = wf_b1_make_rval(v, uint_ty, 0u);
+            }
+            else if (base == WF_STDC_TRAILING_ZEROS || base == WF_STDC_FIRST_TRAILING_ONE)
+            {
+                const uint32_t c64 = wf_b1_emit_iconst(fc, WF_IR_TY_I64, 64u);
+                const uint32_t tz_lo = wf_b1_emit_stdc_tz(fc, lo, WF_IR_TY_I64, 64u);
+                const uint32_t tz_hi = wf_b1_emit_op2(fc, WF_IR_OP_ADD, WF_IR_TY_I64, wf_b1_emit_stdc_tz(fc, hi, WF_IR_TY_I64, 64u), c64);
+                const uint32_t lo_zero = wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, lo, zero64);
+                const uint32_t tz64 = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, WF_IR_TY_I64, 0u, lo_zero, tz_hi, tz_lo, 0u, 0u, 0u);
+                uint32_t v = wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, WF_IR_TY_I32, tz64);
+                if (base == WF_STDC_FIRST_TRAILING_ONE)
+                {
+                    const uint32_t is_zero = wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, v, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 128u));
+                    const uint32_t plus1 = wf_b1_emit_op2(fc, WF_IR_OP_ADD, WF_IR_TY_I32, v, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 1u));
+                    v = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, WF_IR_TY_I32, 0u, is_zero, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 0u), plus1, 0u, 0u, 0u);
+                }
+                res = wf_b1_make_rval(v, uint_ty, 0u);
+            }
+            else if (base == WF_STDC_COUNT_ONES || base == WF_STDC_COUNT_ZEROS)
+            {
+                const uint32_t p_lo = wf_b1_v_id(wf_b1_emit_popcount(fc, lo, true));
+                const uint32_t p_hi = wf_b1_v_id(wf_b1_emit_popcount(fc, hi, true));
+                uint32_t v = wf_b1_emit_op2(fc, WF_IR_OP_ADD, WF_IR_TY_I32, p_lo, p_hi);
+                if (base == WF_STDC_COUNT_ZEROS)
+                {
+                    v = wf_b1_emit_op2(fc, WF_IR_OP_SUB, WF_IR_TY_I32, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 128u), v);
+                }
+                res = wf_b1_make_rval(v, uint_ty, 0u);
+            }
+            else if (base == WF_STDC_HAS_SINGLE_BIT)
+            {
+                const uint32_t lo_nz = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I32, wf_b1_emit_icmp(fc, WF_IR_ICMP_NE, lo, zero64));
+                const uint32_t hi_nz = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I32, wf_b1_emit_icmp(fc, WF_IR_ICMP_NE, hi, zero64));
+                const uint32_t one_half = wf_b1_emit_op2(fc, WF_IR_OP_XOR, WF_IR_TY_I32, lo_nz, hi_nz);
+                const uint32_t both = wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I64, lo, hi);
+                const uint32_t single = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I32, wf_b1_emit_stdc_has_single_bit_i1(fc, both, WF_IR_TY_I64));
+                const uint32_t v = wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, WF_IR_TY_I8, wf_b1_emit_op2(fc, WF_IR_OP_AND, WF_IR_TY_I32, one_half, single));
+                res = wf_b1_make_rval(v, wf_ty_bool(), 0u);
+            }
+            else if (base == WF_STDC_BIT_FLOOR)
+            {
+                const uint32_t out_hi = wf_b1_emit_stdc_floor_word(fc, hi, WF_IR_TY_I64);
+                const uint32_t fl_lo = wf_b1_emit_stdc_floor_word(fc, lo, WF_IR_TY_I64);
+                const uint32_t hi_nz = wf_b1_emit_icmp(fc, WF_IR_ICMP_NE, hi, zero64);
+                const uint32_t out_lo = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, WF_IR_TY_I64, 0u, hi_nz, zero64, fl_lo, 0u, 0u, 0u);
+                res = wf_b1_make_rval(wf_b1_emit_op2(fc, WF_IR_OP_I128_MAKE, WF_IR_TY_I128, out_lo, out_hi), rty, 0u);
+            }
+            else if (base == WF_STDC_BIT_CEIL)
+            {
+                const uint32_t two64 = wf_b1_emit_iconst(fc, WF_IR_TY_I64, 2u);
+                const uint32_t ylo = wf_b1_emit_op2(fc, WF_IR_OP_SUB, WF_IR_TY_I64, lo, one64);
+                const uint32_t borrow = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I64, wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, lo, zero64));
+                const uint32_t yhi = wf_b1_emit_op2(fc, WF_IR_OP_SUB, WF_IR_TY_I64, hi, borrow);
+                const uint32_t b_lo = wf_b1_emit_x86(fc, WF_X86_BSR, wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I64, ylo, one64), BUSTER_WF_IR_VAL_NONE);
+                const uint32_t b_hi = wf_b1_emit_x86(fc, WF_X86_BSR, wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I64, yhi, one64), BUSTER_WF_IR_VAL_NONE);
+                const uint32_t s_lo = wf_b1_emit_op2(fc, WF_IR_OP_SHL, WF_IR_TY_I64, two64, b_lo);
+                const uint32_t s_hi = wf_b1_emit_op2(fc, WF_IR_OP_SHL, WF_IR_TY_I64, two64, b_hi);
+                const uint32_t yhi_nz = wf_b1_emit_icmp(fc, WF_IR_ICMP_NE, yhi, zero64);
+                const uint32_t s_lo_zero = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I64, wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, s_lo, zero64));
+                const uint32_t mid_lo = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, WF_IR_TY_I64, 0u, yhi_nz, zero64, s_lo, 0u, 0u, 0u);
+                const uint32_t mid_hi = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, WF_IR_TY_I64, 0u, yhi_nz, s_hi, s_lo_zero, 0u, 0u, 0u);
+                const uint32_t lo_small = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I32, wf_b1_emit_icmp(fc, WF_IR_ICMP_ULE, lo, one64));
+                const uint32_t hi_zero = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I32, wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, hi, zero64));
+                const uint32_t is_small = wf_b1_emit_icmp(fc, WF_IR_ICMP_NE,
+                                                          wf_b1_emit_op2(fc, WF_IR_OP_AND, WF_IR_TY_I32, lo_small, hi_zero),
+                                                          wf_b1_emit_iconst(fc, WF_IR_TY_I32, 0u));
+                const uint32_t out_lo = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, WF_IR_TY_I64, 0u, is_small, one64, mid_lo, 0u, 0u, 0u);
+                const uint32_t out_hi = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, WF_IR_TY_I64, 0u, is_small, zero64, mid_hi, 0u, 0u, 0u);
+                res = wf_b1_make_rval(wf_b1_emit_op2(fc, WF_IR_OP_I128_MAKE, WF_IR_TY_I128, out_lo, out_hi), rty, 0u);
+            }
+        }
+        else
+        {
+            const bool is64 = width == 64u;
+            const uint8_t ty = is64 ? WF_IR_TY_I64 : WF_IR_TY_I32;
+            uint32_t x = wf_b1_materialize_as(fc, arg, wf_ty_scalar(is64 ? 3u : 2u, true));
+            if (invert)
+            {
+                const uint64_t mask = is64 ? UINT64_MAX : _bzhi_u64(UINT64_MAX, width);
+                x = wf_b1_emit_op2(fc, WF_IR_OP_XOR, ty, x, wf_b1_emit_iconst(fc, ty, mask));
+            }
+            if (base == WF_STDC_LEADING_ZEROS || base == WF_STDC_FIRST_LEADING_ONE || base == WF_STDC_BIT_WIDTH)
+            {
+                uint32_t v = wf_b1_emit_stdc_lz(fc, x, ty, width);
+                if (base == WF_STDC_FIRST_LEADING_ONE)
+                {
+                    const uint32_t plus1 = wf_b1_emit_op2(fc, WF_IR_OP_ADD, ty, v, wf_b1_emit_iconst(fc, ty, 1u));
+                    const uint32_t is_zero = wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, x, wf_b1_emit_iconst(fc, ty, 0u));
+                    v = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, ty, 0u, is_zero, wf_b1_emit_iconst(fc, ty, 0u), plus1, 0u, 0u, 0u);
+                }
+                else if (base == WF_STDC_BIT_WIDTH)
+                {
+                    v = wf_b1_emit_op2(fc, WF_IR_OP_SUB, ty, wf_b1_emit_iconst(fc, ty, width), v);
+                }
+                res = wf_b1_make_rval(is64 ? wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, WF_IR_TY_I32, v) : v, uint_ty, 0u);
+            }
+            else if (base == WF_STDC_TRAILING_ZEROS || base == WF_STDC_FIRST_TRAILING_ONE)
+            {
+                uint32_t v = wf_b1_emit_stdc_tz(fc, x, ty, width);
+                if (base == WF_STDC_FIRST_TRAILING_ONE)
+                {
+                    const uint32_t plus1 = wf_b1_emit_op2(fc, WF_IR_OP_ADD, ty, v, wf_b1_emit_iconst(fc, ty, 1u));
+                    const uint32_t is_zero = wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, x, wf_b1_emit_iconst(fc, ty, 0u));
+                    v = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, ty, 0u, is_zero, wf_b1_emit_iconst(fc, ty, 0u), plus1, 0u, 0u, 0u);
+                }
+                res = wf_b1_make_rval(is64 ? wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, WF_IR_TY_I32, v) : v, uint_ty, 0u);
+            }
+            else if (base == WF_STDC_COUNT_ONES || base == WF_STDC_COUNT_ZEROS)
+            {
+                uint32_t v = wf_b1_v_id(wf_b1_emit_popcount(fc, x, is64));
+                if (base == WF_STDC_COUNT_ZEROS)
+                {
+                    v = wf_b1_emit_op2(fc, WF_IR_OP_SUB, WF_IR_TY_I32, wf_b1_emit_iconst(fc, WF_IR_TY_I32, width), v);
+                }
+                res = wf_b1_make_rval(v, uint_ty, 0u);
+            }
+            else if (base == WF_STDC_HAS_SINGLE_BIT)
+            {
+                const uint32_t cmp = wf_b1_emit_stdc_has_single_bit_i1(fc, x, ty);
+                res = wf_b1_make_rval(wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I8, cmp), wf_ty_bool(), 0u);
+            }
+            else if (base == WF_STDC_BIT_FLOOR || base == WF_STDC_BIT_CEIL)
+            {
+                uint32_t v = base == WF_STDC_BIT_FLOOR ? wf_b1_emit_stdc_floor_word(fc, x, ty)
+                                                       : wf_b1_emit_stdc_ceil_word(fc, x, ty);
+                if (width < 32u)
+                {
+                    v = wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, width == 8u ? WF_IR_TY_I8 : WF_IR_TY_I16, v);
+                }
+                res = wf_b1_make_rval(v, rty, 0u);
+            }
+        }
+    }
+    return res;
+}
+
 // __builtin_add_overflow and its like: A TOK B is stored through POINTER as its type, and the result is whether that changed the value.
 // The exact result is computed in a type that holds it: a `long` for operands of up to 32 bits, and else an __int128, except where two
 // numbers of the result's own 64-bit type are added or subtracted. A product of two unsigned numbers can look negative in either,

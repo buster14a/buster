@@ -650,6 +650,64 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
     }
 }
 
+// Lowers one of the 14 non-rotation __builtin_stdc_* builtins in B1 (#6900).
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_sink_stdc_bit(WfB1SinkCtx* sink, const WfStdcBitBuiltin* stdc, uint32_t* p_io, WfB1Val* out)
+{
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    WfEngine* const eng = fc->eng;
+    const uint8_t* const kinds = eng->tok_kind;
+    const uint32_t limit = sink->body_limit;
+    WfB1Val arg0 = wf_b1_v_none();
+    WfType arg_type = wf_type_int(WF_RANK_INT, false);
+    bool have_type = false;
+    uint32_t n = 0u;
+    uint32_t n_stored = 0u;
+    const uint32_t lparen = *p_io;
+    uint32_t p = lparen;
+    bool more = true;
+    WfB1LiveFrame* const saved_head = sink->live_head;
+    WfB1LiveFrame lf_arg = { saved_head, &arg0, &n_stored, 0u, NULL };
+    sink->live_head = &lf_arg;
+    sink->live_depth += 1u;
+    while (more && p + 1u < limit && (n != 0u || kinds[p + 1u] != WF_TOK_RPAREN) && wf_b1_ok(fc))
+    {
+        const uint32_t as = p + 1u;
+        if (n == 0u)
+        {
+            const uint32_t ae = wf_sink_arg_end(kinds, as, limit);
+            have_type = wf_stdc_bit_arg_type_at_cold(eng, as, ae, &arg_type);
+        }
+        const WfB1Val v = wf_sink_eval_expr_val(sink, as, 0u, &p);
+        if (n == 0u)
+        {
+            arg0 = v;
+            n_stored = 1u;
+        }
+        n += 1u;
+        more = p < limit && kinds[p] == WF_TOK_COMMA;
+    }
+    sink->live_depth -= 1u;
+    sink->live_head = saved_head;
+    const uint32_t behind = wf_b1d_skip_balanced(kinds, *p_io, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
+    fc->unread = fc->unread || (n == 0u ? p + 2u : p + 1u) != behind;
+    *p_io = behind;
+    wf_builtin_check_count_cold(eng, &wf_stdc_bit_sigs[stdc->result], n);
+    *out = wf_b1_make_imm_i(0, wf_ty_scalar(2u, true));
+    if (wf_b1_ok(fc) && !eng->failed && n == 1u)
+    {
+        WfType canon = arg_type;
+        const uint32_t bits = wf_stdc_bit_check_type_cold(eng, have_type ? arg_type : wf_type_of_word(arg0.wf_ty), &canon);
+        if (bits != 0u && wf_b1_ok(fc) && !eng->failed)
+        {
+            const uint32_t rty = stdc->result == WF_STDC_RES_UINT ? wf_ty_scalar(2u, true)
+                                 : stdc->result == WF_STDC_RES_BOOL ? wf_ty_bool()
+                                                                    : canon.word;
+            *out = wf_b1_emit_stdc_bit(fc, (WfStdcBitOp)stdc->op, arg0, bits, rty);
+        }
+    }
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id, uint32_t* p_io, bool is_call_site)
 {
@@ -690,7 +748,8 @@ static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id
     }
     else if (nl >= 10u && memcmp(nm, "__builtin_", 10u) == 0)
     {
-        const WfNamedBuiltinRow* const row = is_call_site && p < limit && kinds[p] == WF_TOK_LPAREN ? wf_named_builtin_find_cold(eng, id) : NULL;
+        const bool is_call = is_call_site && p < limit && kinds[p] == WF_TOK_LPAREN;
+        const WfNamedBuiltinRow* const row = is_call ? wf_named_builtin_find_cold(eng, id) : NULL;
         const bool left = row == &wf_named_builtins[WF_BUILTIN_TYPES_COMPATIBLE_P] || row == &wf_named_builtins[WF_BUILTIN_CHOOSE_EXPR];
         if (row != NULL && !left)
         {
@@ -698,8 +757,16 @@ static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id
         }
         else
         {
-            wf_b1_refuse_named(fc, WF_B1_REFUSE_UNSUPPORTED_BUILTIN, "a builtin B1 doesn't know,", id);
-            eng->opt->b1_lacks = id;
+            const WfStdcBitBuiltin* const stdc = is_call && row == NULL ? wf_stdc_bit_of(eng, id) : NULL;
+            if (stdc != NULL)
+            {
+                wf_sink_stdc_bit(sink, stdc, &p, &iv);
+            }
+            else
+            {
+                wf_b1_refuse_named(fc, WF_B1_REFUSE_UNSUPPORTED_BUILTIN, "a builtin B1 doesn't know,", id);
+                eng->opt->b1_lacks = id;
+            }
         }
     }
     else if (wf_func_name_is_ident(eng, id))
