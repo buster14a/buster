@@ -2034,6 +2034,10 @@ static inline bool wf_dm_is_before(const WfDemand* dm, uint32_t seg)
 
 // Segment seg, which has this context, stands in the tile as text with n tokens, from own_end on. All its items are compiled there, so it
 // is checked in the context if the unit compiles.
+//
+// That is the context at its entry, whatever a later segment or the unit's text changes: a unit that looks for it asks at the same point.
+// And no check that is put off needs the later state for an item that nothing names. Struct bodies, lists of parameters and inline functions
+// wait for a use, which is a mention; what the end of the unit checks is a definition or has an attribute, and those always come.
 static inline void wf_dm_as_text(WfDemand* dm, uint32_t seg, uint64_t context, uint32_t n)
 {
     if (context != 0u && !wf_dm_was_checked(dm, seg, context) && dm->pending_n < BUSTER_WF_DM_MAX_ACTS)

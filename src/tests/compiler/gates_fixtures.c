@@ -2943,6 +2943,7 @@ static void wf_fx_batch_contexts(WfFx* fx)
         { { "struct k { int a; };\n", "struct k { int b; };\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", false },
         { { "struct k;\nint a_f(struct k*);\n", "union k;\nint b_f(union k*);\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", false },
         { { "int a_f(void);\n", "#include \"a.h\"\nextern __typeof__(ctx) b_v;\n", "" }, "extern int ctx;\n#include \"b.h\"\n", "", "#include \"b.h\"\n", true },
+        { { "typedef struct s T;\n", "struct s { int x; };\n", "struct c { T t; };\nextern struct c c_v[2];\n" }, "#include \"a.h\"\n#include \"b.h\"\n#include \"c.h\"\n", "", "#include \"a.h\"\n#include \"c.h\"\n#include \"b.h\"\n", true },
         { { "typedef T0 T1;\n", "typedef struct s T0;\n", "struct s { int x; };\n#include \"d.h\"\n" }, "#include \"b.h\"\n#include \"a.h\"\n#include \"c.h\"\n", "", "#include \"b.h\"\n#include \"a.h\"\n#include \"d.h\"\n", true },
     };
     char dir[BUSTER_WF_FX_PATH], path[BUSTER_WF_FX_PATH], alone[BUSTER_WF_FX_PATH], object[BUSTER_WF_FX_PATH], object_alone[BUSTER_WF_FX_PATH];
