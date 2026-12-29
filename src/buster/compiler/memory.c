@@ -450,7 +450,7 @@ static void wf_check_zone(const WfEngine* eng, const WfColumn* column, uint64_t 
         if (place[room * column->bytes + i] != BUSTER_WF_TABLE_MARK)
         {
             fprintf(stderr, "table %u: a column of %u bytes was written behind its %llu entries\n", (uint32_t)column->table, (uint32_t)column->bytes, (unsigned long long)room);
-            abort();
+            __builtin_trap(); // abort would be one of glibc's functions, which a static driver does without
         }
     }
 }
@@ -519,7 +519,8 @@ static bool wf_grow_cold(WfEngine* eng, WfTableId table, uint32_t need)
             new_cap *= 2u;
         }
 #if BUSTER_WF_CHECK_TABLES
-        new_cap = ((need > old_cap ? need : old_cap) + old_cap / 16u + 15u + part) & ~(part - 1u); // room for 16 more at least, as without the check
+        // Room for 16 more at least, as without the check. A large table that grew by so little would fill the memory with its old places.
+        new_cap = ((need > old_cap ? need : old_cap) + old_cap / (old_cap < 4096u ? 16u : 4u) + 15u + part) & ~(part - 1u);
 #endif
         new_cap = new_cap < t->most ? new_cap : t->most;
         const uint32_t used = *wf_table_field(eng, t->used);
@@ -604,7 +605,7 @@ static void wf_tile_grow_cold(WfEngine* eng, uint32_t need)
         // What needs more than a batch's first one mostly needs as much as a large batch.
         const uint32_t least = eng->batch_mode && twice < BUSTER_WF_TILE_BATCH_LARGE ? BUSTER_WF_TILE_BATCH_LARGE : twice;
 #if BUSTER_WF_CHECK_TABLES
-        const uint32_t room = (need + need / 16u + 511u) & ~511u;
+        const uint32_t room = (need + need / (need < BUSTER_WF_TILE_MEDIUM ? 16u : 4u) + 511u) & ~511u;
         (void)least;
         uint8_t* const old = (uint8_t*)tile->semi_buf0;
         uint8_t* const old_raw = tile->paren_buf0;
