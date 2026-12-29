@@ -450,6 +450,7 @@ have the refusals.
   declarations whose initializers are longer than a tile (#6458), and the scalars that may stand beside a vector.
 - `vector_large.c`: vectors of 128, 256 and 4,096 bytes in every operator, in calls, and as aligned objects and members.
 - `complex_to_scalar.c`: complex values where 14 real types stand without a cast, in initializers, assignments and arguments.
+- `record_layout.c` also has members with an attribute in front of their declarator or behind its `*`.
 
 ## Record layout (#6117, #6118, #6119)
 
