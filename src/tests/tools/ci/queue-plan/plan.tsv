@@ -1,0 +1,15 @@
+plan	1	2026-12-29T12:00:00Z	1001001001001001001001001001001001001001	facts 60751d5e0c7a6fbcaf15a70f433e50a123c3817bacc2cba05ec11da23f930bbb	record a433d505f5863eec298f560f56c06bd8f0eaaec2591b409e3a3ea057853d224d
+keep	1	101	1011011011011011011011011011011011011011	healthy	its candidate is running
+admit	1	103	1031031031031031031031031031031031031031	breakage	2026-12-29T11:45:00Z	breakage, by run 9100
+evidence	103	1031031031031031031031031031031031031031	ci=9103.1/91031@1001001001 policy=9103.1/91032@1001001001 review=comment-103 programs=none(paths: ci-tools) builds=none merge=1001001001 candidate=still-to-run
+admit	2	102	1021021021021021021021021021021021021021	ordinary	2026-12-29T09:00:00Z	oldest first
+evidence	102	1021021021021021021021021021021021021021	ci=9102.1/91021@1001001001 policy=9102.1/91022@1001001001 review=comment-102 programs=none(paths: documentation) builds=none merge=1001001001 candidate=still-to-run
+held	104	1041041041041041041041041041041041041041	hold	by the owner's directive 1, for every head: wait for the release notes
+refused	105	1051051051051051051051051051051051051051	9700x	buster-cc shell is over with 1.0130 in 5a15a15a15a15a15, and the limit is 1%
+wait	106	1061061061061061061061061061061061061061	conflict	with #103, which goes first
+wait	107	1071071071071071071071071071071071071071	after	#102 hasn't landed (stack)
+refused	108	1081081081081081081081081081081081081081	ci	Integration qualification: no run of the tests for this head (1 of other heads, workflows or apps)
+refused	108	1081081081081081081081081081081081081081	ci	Measurement storage policy: no run of the tests for this head (1 of other heads, workflows or apps)
+note	108	a jump isn't planned: it would throw away every build of the queue (1), and only the owner decides that, knowing this
+refused	109	1091091091091091091091091091091091091091	9700x	builds import-wall is undecided with 1.0137 in 9b19b19b19b19b19, and the limit is 1%
+end	queued 1	admit 2	wait 2	held 1	refused 3

@@ -152,7 +152,9 @@ an admitted snapshot run are in the *plain* scope, as a pull request is: plain
 rows only, and no fuzzing (see "Nightly main measurements"). The hardware job checks out the same `github.sha`, verifies the Ryzen
 7 9700X identity and vector eligibility, and retains the existing host lock,
 CPU placements and benchmark selection. Native tests use eight CPUs under the
-lock, and separate `benchmark-blocks` jobs reuse that tested executable.
+lock, and separate `benchmark-blocks` jobs reuse that tested executable
+(a backlog's block with nothing to measure has a hosted `idle-blocks` job instead,
+[campaigns](ci-campaigns.md#jobs-and-bounds)).
 Each block releases the runner-hook lock when its job ends. A native test
 failure prevents the measurement matrix from starting. The hosted `benchmarks`
 collector requires every declared block's complete evidence. `benchmark-prepare`
@@ -1243,6 +1245,9 @@ on 2026-11-10). It works like this:
   merges that changed a CMake file from 3 November to 8 December, two changed
   comments alone (#4160, #4503). A pull request's own triggers still run
   them: GitHub's path filters can't read comments.
+- **Who is admitted, and in which order,** the queue's manager decides with a planner
+  that only reads ([guide](commands/ci.md#which-pull-request-goes-next)). It
+  asks for the pull request's evidence and changes none of the gates here.
 - **Invalidated candidates.** GitHub never cancels a candidate's run, as the
   drill showed. When it drops a candidate, or rebuilds the entries behind a
   failed one, it deletes the candidate's branch, or points the branch at the

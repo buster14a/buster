@@ -864,6 +864,11 @@ ci/queue-conflicts
   owner    ci
   today    9700x.yml glue fixture: queue-conflicts
 
+ci/queue-plan
+  proves   The merge queue's planner admits only what shows all evidence for its head, in one order, and by the owner's directives alone
+  owner    ci
+  today    9700x.yml glue fixture: queue-plan
+
 ci/timings
   proves   CI's own times are read and summed
   owner    ci
@@ -1178,6 +1183,7 @@ speed/generated-programs
 - 9700x.yml benchmark-blocks: Stage the pinned toolchain from its verified cache
 - 9700x.yml benchmark-blocks: Verify the prepared tree and begin only an incomplete block
 - 9700x.yml benchmark-blocks: Seal the block or retain its incomplete outcome
+- 9700x.yml idle-blocks: Require the block's receipt
 - 9700x.yml benchmarks: Name the measures that moved past their band
 - 9700x.yml policy: Build the campaign step supervisor for PATH resolution
 - 9700x.yml stale: Cancel the runs of candidates GitHub dropped or rebuilt

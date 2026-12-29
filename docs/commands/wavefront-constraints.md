@@ -60,3 +60,13 @@ prototype from behind it ([second declarations](wavefront-language.md)).
 ([#6500](https://github.com/buster14a/buster/issues/6500), 6.8.4.2, 6.8.1p2)
 
 An integer as the key, one `default`, and a switch around each `case` and `default`. `goto *` takes what converts to `void*`.
+
+## Arrays without a size in initializers
+
+([#6495](https://github.com/buster14a/buster/issues/6495), 6.7.2.1p18, 6.7.9p3)
+
+A flexible array member takes a value only as the last member of a static object itself, which grows. The walk over an initializer
+(`wf_init_next`) asks `wf_init_open_member_cold` at the list, string, value or designator that would be the first one in such a member. A
+string may also use the room of a larger member of a union around it, as in gcc. `[0]` is full from the start, so its values are in excess.
+B1 leaves a function with either to `-O0`. More values than there are elements get no message
+([#6493](https://github.com/buster14a/buster/issues/6493)).

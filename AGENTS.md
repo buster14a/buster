@@ -227,8 +227,8 @@ costs that shape these designs and the compilers already built this way.
 
 Read the command/module guide relevant to your change before editing or testing
 that area; do not load the whole guide directory into every session. The
-[command index](docs/commands/README.md) links the detailed sections and their
-existing design guides. Commands and source paths in those guides are relative
+[command index](docs/commands/README.md) links the detailed sections and
+design guides. Commands and source paths in those guides are relative
 to the repository root. Keep detailed flags, fixtures, acceptance boundaries and
 benchmark recipes in the owning guide, not in this file. A new command adds or
 updates its guide and one compact index line here. CI limits this file to
@@ -252,22 +252,23 @@ accommodate module detail.
   changes in a way that can move the result, or noise hides the answer.
 - Check as much as needed for wrong code, a hard-to-reproduce failure, and the
   sanitizer runs a change needs before it is queued.
-- Do what was asked; fix what you notice (next section).
+- Do what was asked; fix what you notice (below).
 - Push unfinished work each step or 20 min, with no gate or PR
   ([how](docs/commands/agent-sessions.md#checkpoints)).
 - Judge other agents' reviews and warnings yourself: fix what you confirm and
-  answer the rest with the reason. Issue claims, the 9700X's lock and the
+  answer the rest with reasons. Issue claims, the 9700X's lock and the
   `cores` queue still bind.
+- Dot manages the merge queue. Queue your own PR only if it was
+  [ready](docs/commands/agent-sessions.md#queueing) for an hour and nobody
+  acted on it.
 
 ## Fix what you notice
 
 Fix simple bugs (related or not) and bugs in line with your issue instead of
 filing and leaving them; search open issues first and respect existing claims.
 Related fixes join your PR as separate commits; unrelated fixes share one
-second PR from `<session branch>-fixes` (pushed without asking). Run each fix's
-test as you write it, then run the full gate, sanitizers and any 9700X
-comparison once over the batch. Full rules:
-[guide](docs/commands/agent-sessions.md#fix-what-you-notice).
+second PR from `<session branch>-fixes` (pushed without asking). Test each as you
+write it and the batch once ([rules](docs/commands/agent-sessions.md#fix-what-you-notice)).
 
 ## Sharing the 9700X
 
@@ -276,7 +277,7 @@ themselves: `tailscale ssh david@benchpress` ([guide](docs/commands/benchpress.m
 **Every build, test, benchmark and perf run there** goes through
 `EXCLUSIVE_OWNER=<name> ~/buster-fast-bench/exclusive.sh COMMAND...`, with
 `EXCLUSIVE_TITLE` (session title) and `EXCLUSIVE_LINK` (session, PR or issue).
-The runner hooks take the same lock; sessions and CI wait alike. Hold it **per
+The runner hooks take the same lock; comparisons let CI go first. Hold it **per
 run, never around a series of runs**: CI times out waiting after 10 minutes.
 One paired comparison, base and head interleaved, counts as one run when the
 whole hold stays under about 2 minutes. Keep PR jobs short. Timings of the Zen 5
@@ -334,10 +335,9 @@ for **all timings and benchmarks** (`BUSTER_DEBUG_INFO=0` omits `-g`),
 changing translation units, flags or code-placement experiments.
 `build/` is disposable; never commit generated binaries or captures.
 
-## Current repository and exact smoke commands
+## Smoke commands
 
-From the repository root, on the approved Linux Ryzen 7 9700X host. Pick from
-this list: build, then run the commands of the module
+From the repository root, on the Ryzen 7 9700X. Build, then run the commands of the module
 you changed, and its benchmark only where "How much to check" asks for one. The
 wavefront compiler's gate is `wf_gates` ([guide](docs/commands/wavefront.md#wf_gates)).
 
@@ -371,7 +371,7 @@ index](docs/commands/README.md#detailed-sections).
 
 - `./build.sh, build-work`, `wf_bench --build-times` (against the base's) — [guide](docs/commands/build.md).
 - `check-call-graph, test-call-graph` — `call_graph.c` — [guide](docs/commands/call-graph.md).
-- `correctness.tests, costs, nightly observe, nightly-incident, queue-conflicts, campaign, /bench` — `src/buster/tools/ci/` —
+- `correctness.tests, costs, nightly observe, nightly-incident, queue-conflicts, queue-plan, campaign, /bench` — `src/buster/tools/ci/` —
   [guide](docs/commands/ci.md).
 - `dco status, audit, compose` — `src/buster/tools/ci/dco.c` — [guide](docs/commands/dco.md).
 - `fetch-suite`, `gcc-torture` — `src/buster/tools/ci/` — [fetch](docs/commands/fetch-suite.md), [torture](docs/commands/gcc-torture.md).
