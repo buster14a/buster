@@ -19720,6 +19720,10 @@ static uint64_t wf_pp_flat_mac_mask_soa(const WfEngine* eng, const WfFlatSoA* cu
 // The plan left out something empty, whose blank or whose place as the first token `#` still shows in the next one (#6198). A plan
 // that would spell such tokens isn't made: wf_pp_expand_stream_run knows where the blank goes.
 #define BUSTER_WF_CF_BLANK 64u
+// Flattened plan has balanced parentheses, no top-level commas, no dynamic macros, no runtime paste,
+// no variadic parameters, no parameter-formed calls and no trailing active function-like macro: safe
+// to skip prescanning when it appears in a dropped argument (#6634).
+#define BUSTER_WF_CF_SAFE_DROP 128u
 
 typedef struct WfPpVaDir WfPpVaDir;
 struct WfPpVaDir
@@ -20949,6 +20953,10 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                 {
                     used_param_in_nested_call = true;
                 }
+                if (!used_param_in_nested_call && wf_flat_range_has_non_str_param(cur, i + 2u, ai))
+                {
+                    used_param_in_nested_call = true;
+                }
                 // The name's hide set and the closing parenthesis' (Prosser): what the name came from doesn't hide behind it.
                 const uint32_t call_hs = t_hs & cur->hs_mask[ai];
                 const uint32_t nhs = call_hs | (1u << slot);
@@ -21542,7 +21550,8 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                 mac->cached_gen = mac_gen;
                 mac->cached_mode = 4u;
                 mac->cached_need = 0u;
-                mac->cached_has_flt = 0u;
+                mac->cached_has_flt = (uint8_t)((has_blue_paint ? BUSTER_WF_CF_BLUE_PAINT : BUSTER_WF_CF_SAFE_DROP) |
+                                                (lost_blank ? BUSTER_WF_CF_BLANK : 0u));
                 mac->cached_pad = 0u;
             }
             else
@@ -21586,21 +21595,25 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
 
                 if (lit_ok)
                 {
-                    if (BUSTER_LIKELY(va_out == NULL) && (param_uses | nested_pmask) == 0u && !has_dyn && !has_call_obj && !actual_rt_paste && !has_str)
+                    const uint16_t init_nonraw_pmask = (is_func && mac->single_kind != 0u) ? (uint16_t)(mac->single_data & 0xffffu) : 0u;
+                    const uint16_t drop_pmask = (uint16_t)(init_nonraw_pmask & ~exp_pmask);
+                    if (BUSTER_LIKELY(va_out == NULL) && (param_uses | nested_pmask | drop_pmask) == 0u && !has_dyn && !has_call_obj && !actual_rt_paste && !has_str)
                     {
+                        const bool last_is_func = (has_blue_paint && n > 0u &&
+                                                   (cur->kind[n - 1u] == WF_TOK_IDENT ||
+                                                    (cur->kind[n - 1u] >= WF_TOK_KW_FIRST && cur->kind[n - 1u] <= WF_TOK_KW_LAST)) &&
+                                                   wf_pp_id_is_macro_bit(eng, cur->data[n - 1u]));
+                        const bool safe_drop = !has_blue_paint && !last_is_func && (n == 0u || !wf_pp_events_divide_args(cur->kind, n, true));
                         const uint8_t cf5 = (uint8_t)((has_flt ? BUSTER_WF_CF_FLT : 0u) |
                                                       (has_blue_paint ? BUSTER_WF_CF_BLUE_PAINT : 0u) |
-                                                      (lost_blank ? BUSTER_WF_CF_BLANK : 0u));
+                                                      (lost_blank ? BUSTER_WF_CF_BLANK : 0u) |
+                                                      (safe_drop ? BUSTER_WF_CF_SAFE_DROP : 0u));
                         mac->param_start = lit_off;
                         mac->cached_gen = mac_gen;
                         mac->cached_mode = 5u;
                         mac->cached_need = (uint16_t)n;
                         mac->cached_has_flt = cf5;
                         mac->cached_pad = 0u;
-                        const bool last_is_func = (has_blue_paint && n > 0u &&
-                                                   (cur->kind[n - 1u] == WF_TOK_IDENT ||
-                                                    (cur->kind[n - 1u] >= WF_TOK_KW_FIRST && cur->kind[n - 1u] <= WF_TOK_KW_LAST)) &&
-                                                   wf_pp_id_is_macro_bit(eng, cur->data[n - 1u]));
                         if (!last_is_func && n <= 127u && mid != 0u && mid < BUSTER_WF_MAX_MACROS && mac_gen < 65535u)
                         {
                             if (!is_func)
@@ -21817,12 +21830,16 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                             .dep_bloom = pdep_bloom[0] | pdep_bloom[1] | pdep_bloom[2] | pdep_bloom[3],
                         };
 
+                        const bool safe_drop = (va_out == NULL) && !has_dyn && !has_call_obj && !actual_rt_paste &&
+                                               !has_blue_paint && !is_var && !has_param_call && !last_is_bp_mac &&
+                                               (n == 0u || !wf_pp_events_divide_args(cur->kind, n, true));
                         const uint8_t cf7 = (uint8_t)((has_flt ? BUSTER_WF_CF_FLT : 0u) |
                                                       (has_dyn ? BUSTER_WF_CF_DYN : 0u) |
                                                       (actual_rt_paste ? BUSTER_WF_CF_PASTE : 0u) |
                                                       (has_str ? BUSTER_WF_CF_STR : 0u) |
                                                       (has_blue_paint ? BUSTER_WF_CF_BLUE_PAINT : 0u) |
-                                                      (lost_blank ? BUSTER_WF_CF_BLANK : 0u));
+                                                      (lost_blank ? BUSTER_WF_CF_BLANK : 0u) |
+                                                      (safe_drop ? BUSTER_WF_CF_SAFE_DROP : 0u));
                         if (BUSTER_UNLIKELY(va_out != NULL))
                         {
                             va_out->tmpl_idx = (uint16_t)tmpl_idx;
@@ -21841,6 +21858,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                             if (!last_is_bp_mac && mid != 0u && mid < BUSTER_WF_MAX_MACROS && mac_gen < 65535u)
                             {
                                 if (is_func && !has_dyn && !has_call_obj && !has_str && !has_flt && !actual_rt_paste && !is_var &&
+                                    !used_param_in_nested_call && drop_pmask == 0u &&
                                     eff_np == 1u && n == 2u && cur->kind[0] != WF_TOK_PP_PARAM && cur->kind[1] == WF_TOK_PP_PARAM && cur->data[1] == 0u)
                                 {
                                     wf_pp_set_mac_fast(eng, mid, mac->ident_id, (WfMacFast){
@@ -22065,7 +22083,7 @@ static bool wf_pp_batch_tmpl_lookup_cold(WfEngine* eng, uint32_t mid, WfMacro* m
                             mac->cached_gen = mac_gen;
                             mac->cached_mode = 4u;
                             mac->cached_need = 0u;
-                            mac->cached_has_flt = 0u;
+                            mac->cached_has_flt = bt->cached_has_flt;
                             mac->cached_pad = 0u;
                         }
                         else if (cm == 5u)
@@ -22999,11 +23017,14 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
                     wf_pp_save_flat_deps_cold(eng, mid, nflat > 0u ? flat_mids : NULL, nflat);
                     if (param_uses == 0u && !has_str)
                     {
+                        const bool safe_drop = (fn == 0u || !wf_pp_events_divide_args(bks, fn, true));
                         mac->param_start = lit_off;
                         mac->cached_gen = mac_gen;
                         mac->cached_mode = 5u;
                         mac->cached_need = (uint16_t)fn;
-                        mac->cached_has_flt = (uint8_t)((has_flt ? BUSTER_WF_CF_FLT : 0u) | (lost_blank ? BUSTER_WF_CF_BLANK : 0u));
+                        mac->cached_has_flt = (uint8_t)((has_flt ? BUSTER_WF_CF_FLT : 0u) |
+                                                        (lost_blank ? BUSTER_WF_CF_BLANK : 0u) |
+                                                        (safe_drop ? BUSTER_WF_CF_SAFE_DROP : 0u));
                         mac->cached_pad = 0u;
                         if (fn <= 127u && mid != 0u && mid < BUSTER_WF_MAX_MACROS && mac_gen < 65535u)
                         {
@@ -23095,11 +23116,15 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
                             .patch_info = patch_info,
                             .dep_bloom = pdep_bloom[0] | pdep_bloom[1] | pdep_bloom[2] | pdep_bloom[3],
                         };
+                        const bool safe_drop = !is_var && !has_param_call && (fn == 0u || !wf_pp_events_divide_args(bks, fn, true));
                         mac->param_start = tmpl_idx;
                         mac->cached_gen = mac_gen;
                         mac->cached_mode = 7u;
                         mac->cached_need = (uint16_t)fn;
-                        mac->cached_has_flt = (uint8_t)((has_flt ? BUSTER_WF_CF_FLT : 0u) | (has_str ? BUSTER_WF_CF_STR : 0u) | (lost_blank ? BUSTER_WF_CF_BLANK : 0u));
+                        mac->cached_has_flt = (uint8_t)((has_flt ? BUSTER_WF_CF_FLT : 0u) |
+                                                        (has_str ? BUSTER_WF_CF_STR : 0u) |
+                                                        (lost_blank ? BUSTER_WF_CF_BLANK : 0u) |
+                                                        (safe_drop ? BUSTER_WF_CF_SAFE_DROP : 0u));
                         mac->cached_pad = (uint8_t)(param_uses < 255u ? param_uses : 255u);
                         if (mid != 0u && mid < BUSTER_WF_MAX_MACROS && mac_gen < 65535u)
                         {
@@ -24284,6 +24309,127 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
 // Hoisted Direct-SoA X-list range expander: when a macro body starts with `X(...)` (repeated X-macro invocations),
 // hoists `X`'s plan validation, active-set check, and compiled bytecode pointer once outside the loop,
 // streaming all `X(...)` rows directly into `out_k/out_d` without per-row wf_pp_exec_mac_soa dispatch.
+// Parameters that appear non-raw and non-stringized in mac's own replacement list, yet left its
+// flattened template (dropped by an inner macro call) (#6634).
+static inline uint16_t wf_pp_tmpl_drop_pmask(const WfMacro* mac, const WfPpTmpl* tmpl)
+{
+    uint16_t nonraw = mac->single_kind != 0u ? (uint16_t)(mac->single_data & 0xffffu) : 0u;
+    if (BUSTER_UNLIKELY((mac->flags & BUSTER_WF_MAC_VARIADIC) != 0u && tmpl->param_count > mac->param_count))
+    {
+        const uint32_t va_pid = (uint32_t)(mac->param_count - 1u);
+        if (((nonraw >> va_pid) & 1u) != 0u)
+        {
+            const uint32_t extra = (uint32_t)tmpl->param_count - va_pid;
+            nonraw |= (uint16_t)(((UINT32_C(1) << extra) - 1u) << va_pid);
+        }
+    }
+    return (uint16_t)(nonraw & ~tmpl->exp_pmask);
+}
+
+// Whether every macro in each dropped argument named by drop_mask is safe to skip prescanning (#6634).
+// Returns false on any dynamic macro (__COUNTER__, _Pragma, etc.), unmatched parentheses, top-level comma,
+// runtime paste, variadic/unplannable macro, active-macro conflict, or header/dependency recording.
+BUSTER_WF_WARM_FE
+static __attribute__((noinline)) bool wf_pp_args_safe_to_drop_cold(
+    WfSoaCtx* ctx, const uint8_t* src_k, const uint32_t* src_d, bool src_is_body,
+    const uint32_t* arg_s, const uint32_t* arg_e, uint32_t param_count, uint16_t drop_mask)
+{
+    WfEngine* const eng = ctx->eng;
+    bool safe = !eng->hdr_rec_active && eng->pp_dep_capture_on == 0u;
+    uint32_t dm = (uint32_t)drop_mask;
+    const uint32_t mac_gen = eng->pp_macro_gen;
+    const bool kw_mac = src_is_body && ctx->kw_mac;
+    const __m512i vsc = _mm512_set1_epi8((char)(src_is_body ? WF_TOK_IDENT : WF_TOK_MACRO_IDENT));
+    const __m512i vkw0 = _mm512_set1_epi8((char)WF_TOK_KW_FIRST);
+    const __m512i vkwr = _mm512_set1_epi8((char)(WF_TOK_KW_LAST - WF_TOK_KW_FIRST));
+    while (dm != 0u && safe)
+    {
+        const uint32_t p = (uint32_t)__builtin_ctz(dm);
+        dm &= dm - 1u;
+        if (p >= param_count)
+        {
+            continue;
+        }
+        const uint32_t lo = arg_s[p];
+        const uint32_t hi = arg_e[p];
+        for (uint32_t i = lo; i < hi && safe; i += 64u)
+        {
+            const uint32_t rem = hi - i;
+            const __mmask64 rm = rem >= 64u ? ~(__mmask64)0 : ((UINT64_C(1) << rem) - 1u);
+            const __m512i vk = _mm512_maskz_loadu_epi8(rm, (const void*)(src_k + i));
+            uint64_t m = (uint64_t)_mm512_mask_cmpeq_epi8_mask(rm, vk, vsc);
+            if (BUSTER_UNLIKELY(kw_mac))
+            {
+                m |= (uint64_t)_mm512_mask_cmple_epu8_mask(rm, _mm512_sub_epi8(vk, vkw0), vkwr);
+            }
+            while (m != 0u && safe)
+            {
+                const uint32_t pos = i + (uint32_t)__builtin_ctzll(m);
+                m &= m - 1u;
+                const uint32_t aid = src_d[pos];
+                if (src_is_body && !wf_pp_id_is_macro_bit(eng, aid))
+                {
+                    continue;
+                }
+                if (BUSTER_UNLIKELY(ctx->active_cnt != 0u && wf_pp_is_active_id(ctx, aid)))
+                {
+                    continue;
+                }
+                const uint32_t amid = aid < BUSTER_WF_MAX_IDENTS ? eng->macro_of_ident[aid] : 0u;
+                if (amid == 0u)
+                {
+                    continue;
+                }
+                WfMacro* const am = wf_pp_get_macro(eng, amid);
+                if (eng->failed)
+                {
+                    safe = false;
+                }
+                else if (am->mac_kind == WF_MAC_NONE || am->mac_kind == WF_MAC_EMPTY ||
+                         (am->mac_kind == WF_MAC_FUNC && am->tok_count == 0u))
+                {
+                    // Expands to nothing or is not a macro.
+                }
+                else if (am->mac_kind == WF_MAC_SINGLE)
+                {
+                    const WfMacro* const term = ctx->active_cnt == 0u ? wf_pp_resolve_single_fast(eng, am)
+                                                                      : (wf_pp_single_is_plain(eng, am) ? am : NULL);
+                    if (eng->failed || term == NULL ||
+                        (term->mac_kind == WF_MAC_SINGLE &&
+                         (term->single_kind == WF_TOK_LPAREN || term->single_kind == WF_TOK_RPAREN || term->single_kind == WF_TOK_COMMA)))
+                    {
+                        safe = false;
+                    }
+                }
+                else if (am->mac_kind == WF_MAC_OBJECT || am->mac_kind == WF_MAC_FUNC)
+                {
+                    if ((am->flags & BUSTER_WF_MAC_VA_OPT) != 0u)
+                    {
+                        safe = false;
+                    }
+                    else
+                    {
+                        if (BUSTER_UNLIKELY(!wf_pp_plan_valid(eng, amid, am, mac_gen)))
+                        {
+                            wf_pp_compile_tmpl_cold(eng, amid, am, mac_gen);
+                        }
+                        if (eng->failed || (am->cached_has_flt & BUSTER_WF_CF_SAFE_DROP) == 0u ||
+                            (ctx->active_cnt != 0u && !wf_pp_plan_active_disjoint(eng, amid, ctx->active_ids, ctx->active_cnt)))
+                        {
+                            safe = false;
+                        }
+                    }
+                }
+                else
+                {
+                    safe = false;
+                }
+            }
+        }
+    }
+    return safe;
+}
+
 BUSTER_WF_WARM_FE
 static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
     WfSoaCtx* ctx, const uint8_t* src_k, const uint32_t* src_d,
@@ -24408,16 +24554,18 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
             }
         }
 
-        const uint8_t* const bks = eng->pp_tok_kind + tmpl->lit_off;
-        const uint8_t* const bls = eng->pp_tok_len + tmpl->lit_off;
-        const uint32_t* const bds = eng->pp_tok_data + tmpl->lit_off;
-        const uint32_t* const bc = eng->pp_bc + tmpl->bc_off;
-        const uint32_t bc_len = tmpl->bc_len;
-        const uint32_t np = (uint32_t)tmpl->param_count;
-        const bool is_var = (tmpl->flags & BUSTER_WF_TMPL_VARIADIC) != 0u;
-        const bool is_simple2 = (tmpl->flags & (BUSTER_WF_TMPL_PASTE | BUSTER_WF_TMPL_STR | BUSTER_WF_TMPL_PARAM_CALL)) == 0u;
-        const uint16_t exp_pmask = tmpl->exp_pmask;
-        const bool check_nested = (tmpl->flags & BUSTER_WF_TMPL_NESTED_PARAM) != 0u;
+        const WfPpTmpl tmpl_val = *tmpl;
+        const uint8_t* const bks = eng->pp_tok_kind + tmpl_val.lit_off;
+        const uint8_t* const bls = eng->pp_tok_len + tmpl_val.lit_off;
+        const uint32_t* const bds = eng->pp_tok_data + tmpl_val.lit_off;
+        const uint32_t* const bc = eng->pp_bc + tmpl_val.bc_off;
+        const uint32_t bc_len = tmpl_val.bc_len;
+        const uint32_t np = (uint32_t)tmpl_val.param_count;
+        const bool is_var = (tmpl_val.flags & BUSTER_WF_TMPL_VARIADIC) != 0u;
+        const bool is_simple2 = (tmpl_val.flags & (BUSTER_WF_TMPL_PASTE | BUSTER_WF_TMPL_STR | BUSTER_WF_TMPL_PARAM_CALL)) == 0u;
+        const uint16_t exp_pmask = tmpl_val.exp_pmask;
+        const uint16_t drop_pmask = wf_pp_tmpl_drop_pmask(xmac, &tmpl_val);
+        const bool check_nested = (tmpl_val.flags & BUSTER_WF_TMPL_NESTED_PARAM) != 0u;
         const uint64_t prev_bloom = ctx->active_bloom;
         const uint64_t x_bloom = prev_bloom | (UINT64_C(1) << (x_id & 63u));
         const bool kw_mac = ctx->kw_mac;
@@ -24441,6 +24589,13 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
                 const uint32_t next_i = rparen_i + 1u;
                 const uint32_t on_row0 = on;
                 const uint16_t prescan_mask = (uint16_t)(exp_pmask & arg_mac_mask);
+                const uint16_t drop_mask = (uint16_t)(drop_pmask & arg_mac_mask);
+                if (BUSTER_UNLIKELY(drop_mask != 0u) &&
+                    !wf_pp_args_safe_to_drop_cold(ctx, src_k, src_d, true, sa.arg_s, sa.arg_e, np, drop_mask))
+                {
+                    ok = false;
+                    break;
+                }
 
                 if (BUSTER_LIKELY(prescan_mask == 0u && is_simple2))
                 {
@@ -24614,7 +24769,7 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
                                             wf_soa_copy_warm(out_k + on, out_d + on, sa.exp_k[pay] + es, sa.exp_d[pay] + es, al);
                                         }
                                         on += al;
-                                        if (BUSTER_UNLIKELY((tmpl->flags & BUSTER_WF_TMPL_PARAM_CALL) != 0u &&
+                                        if (BUSTER_UNLIKELY((tmpl_val.flags & BUSTER_WF_TMPL_PARAM_CALL) != 0u &&
                                                              wf_pp_tok_is_active_func(eng, out_k[on - 1u], out_d[on - 1u])))
                                         {
                                             row_ok = false;
@@ -24737,7 +24892,7 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
 
         if (ok)
         {
-            if ((tmpl->flags & BUSTER_WF_TMPL_FLT) != 0u)
+            if ((tmpl_val.flags & BUSTER_WF_TMPL_FLT) != 0u)
             {
                 ctx->saw_float = true;
             }
@@ -24918,6 +25073,7 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
     uint32_t next_i, const uint32_t* in_arg_s, const uint32_t* in_arg_e, uint16_t arg_mac_mask)
 {
     WfEngine* const eng = ctx->eng;
+    const WfPpTmpl tmpl_val = *tmpl;
     const bool src_is_body = (src_end_flags >> 31) != 0u;
     const uint32_t src_end = src_end_flags & UINT32_C(0x7fffffff);
     uint8_t* const out_k = ctx->out_k;
@@ -24930,18 +25086,24 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
 
     if (mac->mac_kind == WF_MAC_FUNC)
     {
-        const uint32_t pc_cnt = (uint32_t)tmpl->param_count;
+        const uint32_t pc_cnt = (uint32_t)tmpl_val.param_count;
 #pragma clang loop vectorize(disable) unroll(disable)
         for (uint32_t pi = 0u; pi < pc_cnt; pi += 1u)
         {
             sa.arg_s[pi] = in_arg_s[pi];
             sa.arg_e[pi] = in_arg_e[pi];
         }
-        const uint16_t prescan_mask = (uint16_t)(tmpl->exp_pmask & arg_mac_mask);
+        const uint16_t prescan_mask = (uint16_t)(tmpl_val.exp_pmask & arg_mac_mask);
+        const uint16_t drop_mask = (uint16_t)(wf_pp_tmpl_drop_pmask(mac, &tmpl_val) & arg_mac_mask);
+        if (BUSTER_UNLIKELY(drop_mask != 0u) &&
+            !wf_pp_args_safe_to_drop_cold(ctx, src_k, src_d, src_is_body, sa.arg_s, sa.arg_e, pc_cnt, drop_mask))
+        {
+            prep_ok = false;
+        }
         uint8_t* pk_buf = NULL;
         uint32_t* pd_buf = NULL;
         uint32_t pused = 0u;
-        if (prescan_mask != 0u)
+        if (prep_ok && prescan_mask != 0u)
         {
             if (ctx->scr_depth >= 16u)
             {
@@ -24966,7 +25128,7 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
                     prep_ok = false;
                     break;
                 }
-                if ((tmpl->flags & BUSTER_WF_TMPL_NESTED_PARAM) != 0u && wf_pp_toks_divide_args(pk_buf + es, ee - es, eng->pp_has_split_parens))
+                if ((tmpl_val.flags & BUSTER_WF_TMPL_NESTED_PARAM) != 0u && wf_pp_toks_divide_args(pk_buf + es, ee - es, eng->pp_has_split_parens))
                 {
                     prep_ok = false;
                     break;
@@ -24998,15 +25160,15 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
         ctx->active_bloom = prev_bloom | (UINT64_C(1) << (mac->ident_id & 63u));
         const uint32_t on0 = ctx->out_n;
         uint32_t on = on0;
-        const uint8_t* const bks = eng->pp_tok_kind + tmpl->lit_off;
-        const uint8_t* const bls = eng->pp_tok_len + tmpl->lit_off;
-        const uint32_t* const bds = eng->pp_tok_data + tmpl->lit_off;
-        const uint32_t* const bc = eng->pp_bc + tmpl->bc_off;
-        const uint32_t bc_len = tmpl->bc_len;
+        const uint8_t* const bks = eng->pp_tok_kind + tmpl_val.lit_off;
+        const uint8_t* const bls = eng->pp_tok_len + tmpl_val.lit_off;
+        const uint32_t* const bds = eng->pp_tok_data + tmpl_val.lit_off;
+        const uint32_t* const bc = eng->pp_bc + tmpl_val.bc_off;
+        const uint32_t bc_len = tmpl_val.bc_len;
         bool exec_ok = true;
         uint32_t pc = 0u;
 
-        if (BUSTER_LIKELY((tmpl->flags & (BUSTER_WF_TMPL_DYN | BUSTER_WF_TMPL_PASTE | BUSTER_WF_TMPL_STR | BUSTER_WF_TMPL_CALL_OBJ | BUSTER_WF_TMPL_PARAM_CALL)) == 0u))
+        if (BUSTER_LIKELY((tmpl_val.flags & (BUSTER_WF_TMPL_DYN | BUSTER_WF_TMPL_PASTE | BUSTER_WF_TMPL_STR | BUSTER_WF_TMPL_CALL_OBJ | BUSTER_WF_TMPL_PARAM_CALL)) == 0u))
         {
             while (pc < bc_len)
             {
@@ -25124,7 +25286,7 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
                                 wf_soa_copy_warm(out_k + on, out_d + on, sa.exp_k[pay] + es, sa.exp_d[pay] + es, al);
                             }
                             on += al;
-                            if (BUSTER_UNLIKELY((tmpl->flags & BUSTER_WF_TMPL_PARAM_CALL) != 0u &&
+                            if (BUSTER_UNLIKELY((tmpl_val.flags & BUSTER_WF_TMPL_PARAM_CALL) != 0u &&
                                                  wf_pp_tok_is_active_func(eng, out_k[on - 1u], out_d[on - 1u])))
                             {
                                 exec_ok = false;
@@ -25251,15 +25413,15 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
         }
         else
         {
-            if ((tmpl->flags & BUSTER_WF_TMPL_FLT) != 0u)
+            if ((tmpl_val.flags & BUSTER_WF_TMPL_FLT) != 0u)
             {
                 ctx->saw_float = true;
             }
             wf_pp_replay_flat_deps(eng, mid);
             if (ctx->active_cnt == 0u)
             {
-                const uint32_t ck = (tmpl->flags & BUSTER_WF_TMPL_PASTE) != 0u ? WF_CMAC_FUNC_D2_PASTE9
-                                  : ((tmpl->flags & BUSTER_WF_TMPL_NESTED_PARAM) != 0u ? WF_CMAC_FUNC_D2_FLAT8 : WF_CMAC_FUNC_D2_PLAIN);
+                const uint32_t ck = (tmpl_val.flags & BUSTER_WF_TMPL_PASTE) != 0u ? WF_CMAC_FUNC_D2_PASTE9
+                                  : ((tmpl_val.flags & BUSTER_WF_TMPL_NESTED_PARAM) != 0u ? WF_CMAC_FUNC_D2_FLAT8 : WF_CMAC_FUNC_D2_PLAIN);
                 wf_census_mac_stop(eng, ck, on - on0);
             }
             ctx->out_n = on;
@@ -25855,14 +26017,19 @@ static uint32_t wf_pp_exec_mac_soa(
                     ctx->need_defer = true;
                 }
             }
-            else if (arg_mac_mask == 0u)
+            else
             {
-                wf_pp_replay_flat_deps(eng, mid);
-                if (ctx->active_cnt == 0u)
+                const uint16_t drop4 = (uint16_t)((mac->single_kind != 0u ? (mac->single_data & 0xffffu) : 0xffffu) & arg_mac_mask);
+                if (drop4 == 0u ||
+                    wf_pp_args_safe_to_drop_cold(ctx, src_k, src_d, src_is_body, arg_s, arg_e, mac->param_count, drop4))
                 {
-                    wf_census_mac_stop(eng, WF_CMAC_FUNC_WRAP_EMPTY, 0u);
+                    wf_pp_replay_flat_deps(eng, mid);
+                    if (ctx->active_cnt == 0u)
+                    {
+                        wf_census_mac_stop(eng, WF_CMAC_FUNC_WRAP_EMPTY, 0u);
+                    }
+                    res_next = rparen_i + 1u;
                 }
-                res_next = rparen_i + 1u;
             }
         }
         else
@@ -25888,7 +26055,8 @@ static uint32_t wf_pp_exec_mac_soa(
                 else
                 {
                     const uint32_t next_i = rparen_i + 1u;
-                    const uint16_t prescan_mask = (uint16_t)(tmpl->exp_pmask & arg_mac_mask);
+                    const uint16_t check_pmask = (uint16_t)((mac->single_kind != 0u ? (mac->single_data & 0xffffu) : tmpl->exp_pmask) | tmpl->exp_pmask);
+                    const uint16_t prescan_mask = (uint16_t)(check_pmask & arg_mac_mask);
                     if (BUSTER_LIKELY(prescan_mask == 0u &&
                                          (tmpl->flags & (BUSTER_WF_TMPL_DYN | BUSTER_WF_TMPL_PASTE | BUSTER_WF_TMPL_STR | BUSTER_WF_TMPL_CALL_OBJ | BUSTER_WF_TMPL_PARAM_CALL)) == 0u))
                     {
@@ -26023,6 +26191,7 @@ static uint32_t wf_pp_exec_mac_soa(
     // Direct-SoA 1-param streaming for large non-paste WF_MAC_FUNC X-lists (outlined to keep wf_pp_exec_mac_soa compact).
     if (!done && (cm == 3u || cm == 8u) && mac->mac_kind == WF_MAC_FUNC &&
         (mac->flags & (BUSTER_WF_MAC_HAS_PASTE | BUSTER_WF_MAC_VARIADIC)) == 0u &&
+        (mac->flags & BUSTER_WF_MAC_USES_PARAMS) != 0u &&
         mac->param_count == 1u && mac->tok_count > 0u && mac->tok_count <= 16320u && ctx->scr_depth < 16u)
     {
         uint32_t on = ctx->out_n;
