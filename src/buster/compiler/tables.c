@@ -50,7 +50,6 @@
     X(INL_TOK, inl_tok_cap, inl_tok_used, inl_data_used, 0u, 0u, 1u, 524288u, 4194304u) \
     X(INL_PARAM, inl_param_cap, inl_param_used, inl_param_used, 0u, 0u, 0u, 0u, 0u) \
     X(PP_PARAM, pp_param_cap, pp_param_used, pp_param_used, 0u, 0u, 0u, 0u, 0u) \
-    X(PP_FLAT_DEP, pp_flat_dep_cap, pp_flat_dep_used, pp_flat_dep_used, 0u, 0u, 0u, 0u, 0u) \
     X(PP_WORK, pp_work_cap, pp_work_cap, pp_work_cap, 0u, 0u, 0u, 0u, 0u) \
     X(PP_SPILL, pp_spill_cap, pp_spill_tail, pp_spill_tail, 0u, 0u, 0u, 0u, 0u) \
     X(DATA, data_cap, data_used, data_used, 0u, 0u, 0u, 0u, 0u) \
@@ -194,7 +193,6 @@ typedef enum WfPlan
     X(PP_TOK, pp_tok_data, sizeof(uint32_t), DENSE, 6)                           \
     X(PP_PARAM, pp_param_ids, sizeof(uint32_t), SLAB, 6)                         \
     X(PP_HS, pp_hs_memory, sizeof(uint32_t), SLAB, 6)                            \
-    X(PP_FLAT_DEP, pp_flat_deps, sizeof(uint32_t), SLAB, 6)                      \
     X(PP_PLAN_DEP, pp_plan_deps, sizeof(WfPlanDep), DENSE, 6)                    \
     X(PP_TMPL, pp_tmpls, sizeof(WfPpTmpl), DENSE, 6)                             \
     X(PP_BC, pp_bc, sizeof(uint32_t), DENSE, 6)                                  \
@@ -248,7 +246,6 @@ typedef enum WfPlan
     X(MACRO, macro_def_hash, sizeof(uint64_t), DENSE, 6)                         \
     X(MACRO, macros, sizeof(WfMacro), DENSE, 6)                                  \
     X(MACRO, mac_fast, sizeof(WfMacFast), DENSE, 6)                              \
-    X(MACRO, macro_flat_dep, sizeof(uint32_t), DENSE, 6)                         \
     X(MACRO, macro_ident_id, sizeof(uint32_t), DENSE, 6)                         \
     X(MACRO, macro_pdep, sizeof(uint32_t), DENSE, 6)                             \
     X(MACRO, macro_raw_span, sizeof(uint64_t), SLAB, 6)                          \
@@ -361,7 +358,6 @@ static const WfMemoryMap wf_memory_map = {
     EVERY(INL_PARAM, 262144u) \
     EVERY(PP_PARAM, 131072u) \
     EVERY(PP_HS, BUSTER_WF_PP_HS_CAP) \
-    EVERY(PP_FLAT_DEP, 65536u) \
     EVERY(PP_WORK, BUSTER_WF_PP_WORK_CAP) \
     EVERY(PP_SPILL, 262144u) \
     EVERY(DATA, BUSTER_WF_DATA_CAP) \
@@ -451,7 +447,6 @@ enum
     X(MACRO, mac_fast)               \
     X(MACRO, macro_def_hash)         \
     X(MACRO, macro_ident_id)         \
-    X(MACRO, macro_flat_dep)         \
     X(MACRO, macro_pdep)             \
     X(MACRO, macro_raw_span)         \
     X(LATE, late_defs)               \
@@ -506,7 +501,6 @@ enum
     X(PP_WORK, pp_work_in)           \
     X(PP_WORK, pp_work_out)          \
     X(PP_HS, pp_hs_memory)           \
-    X(PP_FLAT_DEP, pp_flat_deps)     \
     X(TYPES, types)                  \
     X(CONSTANTS, constants)          \
     X(TILE, tile_memory)             \

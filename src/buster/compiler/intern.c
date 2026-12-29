@@ -2653,9 +2653,9 @@ static inline __attribute__((always_inline)) void wf_def_commit_macro(
                 wf_hdr_rec_mac_eff_cold(eng, id, name, name_len, eff_k, eff_a, eff_b, dh);
             }
         }
-        if (eng->pp_plan_dep_used != 0u || eng->hdr_pool == NULL)
+        if (eng->pp_plans_noted || eng->hdr_pool == NULL)
         {
-            if (BUSTER_LIKELY(eng->pp_plan_dep_used == 0u))
+            if (BUSTER_LIKELY(!eng->pp_plans_noted))
             {
                 eng->ident_mac_ver[id] += 1u;
             }
