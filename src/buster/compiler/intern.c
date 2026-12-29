@@ -5558,13 +5558,6 @@ typedef enum WfC11AtomicKind
     WF_C11_IS_LOCK_FREE,
 } WfC11AtomicKind;
 
-typedef enum WfC11Ret
-{
-    WF_AB_RET_VOID,
-    WF_AB_RET_BOOL,
-    WF_AB_RET_OBJECT,
-} WfC11Ret;
-
 typedef struct WfC11AtomicBuiltin WfC11AtomicBuiltin;
 struct __attribute__((aligned(32))) WfC11AtomicBuiltin
 {

@@ -2123,6 +2123,8 @@ static bool wf_opt_sync16(const WfGateCfg* cfg)
         "__attribute__((noinline)) U f_vcas(U* p, U o, U n) { return __sync_val_compare_and_swap(p, o, n); }\n"
         "__attribute__((noinline)) U f_tas(U* p, U v) { return __sync_lock_test_and_set(p, v); }\n"
         "__attribute__((noinline)) void f_rel(U* p) { __sync_lock_release(p); }\n"
+        "static volatile int live_sink;\n"
+        "__attribute__((noinline)) static int live_g(int v) { live_sink += v; return v; }\n"
         "int main(void)\n"
         "{\n"
         "    U x = MK(0x1122334455667788ULL, 0xfffffffffffffff0ULL);\n"
@@ -2155,6 +2157,13 @@ static bool wf_opt_sync16(const WfGateCfg* cfg)
         "    S sx = -(S)1;\n"
         "    S sr = __sync_add_and_fetch(&sx, (S)5, 99);\n"
         "    pr(\"signed\", (U)sr);\n"
+        "    // Enclosing live values across calls inside operand 1 and operand 2 of 16-byte __sync_* (#6815).\n"
+        "    S lx = 10;\n"
+        "    int la = live_g(1), lb = live_g(2);\n"
+        "    int lr1 = la + lb + (int)__sync_fetch_and_add(&lx, (S)live_g(3));\n"
+        "    int lr2 = la + lb + (int)__sync_bool_compare_and_swap(&lx, (S)13, (S)live_g(20));\n"
+        "    int lr3 = la + lb + (int)__sync_val_compare_and_swap(&lx, (S)live_g(20), (S)live_g(30));\n"
+        "    printf(\"live %d %d %d %d %d\\n\", lr1, lr2, lr3, (int)lx, (int)live_sink);\n"
         "    return 0;\n"
         "}\n";
     char src[PATH_MAX], obj[PATH_MAX], exe_want[PATH_MAX], exe_got[PATH_MAX], out_want[PATH_MAX], out_got[PATH_MAX], log[PATH_MAX];
@@ -2277,6 +2286,107 @@ static bool wf_opt_c11_atomic_vol_and_align(const WfGateCfg* cfg)
             fprintf(stderr, "[self] FAIL: %s c11 vol/align check failed (vmo=%u/8, load=%u, store=%u, cx=%u):\n",
                     is_opt ? "buster-opt -O2" : "buster-cc", mo_hits, (unsigned)has_load, (unsigned)has_store, (unsigned)has_cx);
             wf_print_file_tail(log, 2048u);
+        }
+    }
+    // Canonical _Bool RMW normalization across __atomic_*, __sync_*, and __c11_atomic_* (both return value and raw memory byte == 0/1).
+    if (ok)
+    {
+        static const char* const bool_src =
+            "#include <string.h>\n"
+            "static int chk(unsigned char got, unsigned char exp) { return got == exp ? 0 : 1; }\n"
+            "int main(void)\n"
+            "{\n"
+            "    int err = 0;\n"
+            "    for (int init = 0; init <= 1; init += 1)\n"
+            "    {\n"
+            "        for (int v = 0; v <= 1; v += 1)\n"
+            "        {\n"
+            "            unsigned char raw = 99u;\n"
+            "            _Bool b = init != 0;\n"
+            "            _Bool r = __atomic_fetch_add(&b, v ? 2 : 0, 5);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)init) + chk(raw, (unsigned char)(init | v));\n"
+            "            b = init != 0;\n"
+            "            r = __atomic_add_fetch(&b, v ? 2 : 0, 5);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)(init | v)) + chk(raw, (unsigned char)(init | v));\n"
+            "            b = init != 0;\n"
+            "            r = __atomic_fetch_sub(&b, v ? 2 : 0, 5);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)init) + chk(raw, (unsigned char)(init ^ v));\n"
+            "            b = init != 0;\n"
+            "            r = __atomic_sub_fetch(&b, v ? 2 : 0, 5);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)(init ^ v)) + chk(raw, (unsigned char)(init ^ v));\n"
+            "            b = init != 0;\n"
+            "            r = __atomic_fetch_nand(&b, v, 5);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)init) + chk(raw, 1u);\n"
+            "            b = init != 0;\n"
+            "            r = __atomic_nand_fetch(&b, v, 5);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, 1u) + chk(raw, 1u);\n"
+            "            b = init != 0;\n"
+            "            r = __sync_fetch_and_add(&b, v ? 2 : 0);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)init) + chk(raw, (unsigned char)(init | v));\n"
+            "            b = init != 0;\n"
+            "            r = __sync_add_and_fetch(&b, v ? 2 : 0);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)(init | v)) + chk(raw, (unsigned char)(init | v));\n"
+            "            b = init != 0;\n"
+            "            r = __sync_fetch_and_sub(&b, v ? 2 : 0);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)init) + chk(raw, (unsigned char)(init ^ v));\n"
+            "            b = init != 0;\n"
+            "            r = __sync_sub_and_fetch(&b, v ? 2 : 0);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)(init ^ v)) + chk(raw, (unsigned char)(init ^ v));\n"
+            "            b = init != 0;\n"
+            "            r = __sync_fetch_and_nand(&b, v);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)init) + chk(raw, 1u);\n"
+            "            b = init != 0;\n"
+            "            r = __sync_nand_and_fetch(&b, v);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, 1u) + chk(raw, 1u);\n"
+            "            _Atomic _Bool ab = init != 0;\n"
+            "            r = __c11_atomic_fetch_add(&ab, v ? 2 : 0, 5);\n"
+            "            memcpy(&raw, &ab, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)init) + chk(raw, (unsigned char)(init | v));\n"
+            "            __c11_atomic_init(&ab, init != 0);\n"
+            "            r = __c11_atomic_fetch_sub(&ab, v ? 2 : 0, 5);\n"
+            "            memcpy(&raw, &ab, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)init) + chk(raw, (unsigned char)(init ^ v));\n"
+            "            __c11_atomic_init(&ab, init != 0);\n"
+            "            r = __c11_atomic_fetch_nand(&ab, v, 5);\n"
+            "            memcpy(&raw, &ab, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)init) + chk(raw, 1u);\n"
+            "        }\n"
+            "    }\n"
+            "    return err;\n"
+            "}\n";
+        char bsrc[PATH_MAX], bobj[PATH_MAX], bexe[PATH_MAX], blog[PATH_MAX];
+        snprintf(bsrc, sizeof(bsrc), "%s/opt_atomic_bool_norm.c", cfg->tmp_dir);
+        snprintf(bobj, sizeof(bobj), "%s/opt_atomic_bool_norm.o", cfg->tmp_dir);
+        snprintf(bexe, sizeof(bexe), "%s/opt_atomic_bool_norm", cfg->tmp_dir);
+        snprintf(blog, sizeof(blog), "%s/opt_atomic_bool_norm.log", cfg->tmp_dir);
+        ok = wf_write_text(bsrc, bool_src);
+        for (uint32_t m = 0u; m < 2u && ok; m += 1u)
+        {
+            char* av_cc[] = { (char*)cfg->wf_cc_bin, "-c", bsrc, "-o", bobj, NULL };
+            char* av_opt[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "--opt-verify", "-c", bsrc, "-o", bobj, NULL };
+            char* av_lk[] = { (char*)cfg->clang_bin, bobj, "-o", bexe, NULL };
+            char* av_run[] = { bexe, NULL };
+            if (wf_run_proc(m == 0u ? av_cc : av_opt, cfg->tmp_dir, NULL, blog, blog, NULL, 0u, 30u) != 0 ||
+                wf_run_proc(av_lk, cfg->tmp_dir, NULL, blog, blog, NULL, 0u, 30u) != 0 ||
+                wf_run_proc(av_run, cfg->tmp_dir, NULL, blog, blog, NULL, 0u, 30u) != 0)
+            {
+                fprintf(stderr, "[self] FAIL: %s canonical _Bool atomic RMW check failed:\n",
+                        m == 0u ? "buster-cc" : "buster-opt -O2");
+                wf_print_file_tail(blog, 2048u);
+                ok = false;
+            }
         }
     }
     return ok;

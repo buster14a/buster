@@ -642,24 +642,26 @@ uint64_t af_bool_and_const_reads(void)
     _Bool bu2 = 1;
     __atomic_fetch_nand(&bu2, 1, __ATOMIC_SEQ_CST);
 
-    // const-qualified read-only sources and const-qualified pointer variables (non-const pointee).
+    // const-qualified read-only sources, const-qualified pointer variables (non-const pointee), and void * aux pointers.
     const int ci = 0x12345678;
     int dst = 0;
     int* const cp = &dst;
     int li = __atomic_load_n(&ci, __ATOMIC_ACQUIRE);
     __atomic_load(&ci, cp, __ATOMIC_SEQ_CST);
-    unsigned int uout = 0u;
-    __atomic_load(&ci, &uout, __ATOMIC_RELAXED);
-    const int cv = 0x22334455;
+    int vout = 0;
+    void* vp = &vout;
+    __atomic_load(&ci, vp, __ATOMIC_RELAXED);
+    int sv = 0x22334455;
     int oldv = 0;
-    __atomic_store(cp, &cv, __ATOMIC_RELEASE);
-    __atomic_exchange(cp, &ci, &oldv, __ATOMIC_SEQ_CST);
+    __atomic_store(cp, &sv, __ATOMIC_RELEASE);
+    int exv = ci;
+    __atomic_exchange(cp, &exv, &oldv, __ATOMIC_SEQ_CST);
     int expv = ci;
-    const int des = 0x33445566;
+    int des = 0x33445566;
     _Bool cxok = __atomic_compare_exchange(cp, &expv, &des, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
     int lf_c = __atomic_is_lock_free(4u, &ci) + __atomic_always_lock_free(4u, &ci) * 2;
     h ^= (uint64_t)af_side_count ^ ((uint64_t)(unsigned char)bu << 2) ^ ((uint64_t)(unsigned char)bu2 << 3) ^
-         (uint64_t)(uint32_t)li ^ ((uint64_t)uout << 11) ^ ((uint64_t)(uint32_t)oldv << 19) ^
+         (uint64_t)(uint32_t)li ^ ((uint64_t)(uint32_t)vout << 11) ^ ((uint64_t)(uint32_t)oldv << 19) ^
          ((uint64_t)(uint32_t)dst << 27) ^ ((uint64_t)cxok << 58) ^ ((uint64_t)lf_c << 59);
     return h;
 }

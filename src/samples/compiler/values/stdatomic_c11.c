@@ -243,7 +243,8 @@ void c11_conv_float_bool_ptr(void)
     const int ai1 = atomic_exchange(&ai, -9.25f);
     const int ai2 = atomic_fetch_add(&ai, 4.9f);
     int aie = atomic_load(&ai);
-    const _Bool aic = atomic_compare_exchange_strong(&ai, &aie, 12.6f);
+    void* aie_vp = &aie;
+    const _Bool aic = __c11_atomic_compare_exchange_strong(&ai, aie_vp, 12.6f, memory_order_seq_cst, memory_order_relaxed);
 
     atomic_bool ab;
     atomic_init(&ab, (unsigned char)2u);
@@ -291,7 +292,7 @@ void c11_conv_float_bool_ptr(void)
     atomic_init(&ap, &iarr[2]);
     atomic_init(&pp, &parr[1]);
     int* const ip0 = atomic_fetch_add(&ap, 5);
-    int* const ip1 = atomic_fetch_sub(&ap, 3);
+    int* const ip1 = atomic_fetch_sub(&ap, 3.9);
     int* const ip2 = atomic_load(&ap);
     C11Pair* const pp0 = atomic_fetch_add(&pp, 3);
     C11Pair* const pp1 = atomic_fetch_sub(&pp, 2);

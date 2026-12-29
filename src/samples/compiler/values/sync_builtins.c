@@ -244,6 +244,19 @@ FN void sb_test_pointers(void)
     __sync_lock_release(&p);
     sb_report("ptr_cas", (uint64_t)ok_f | ((uint64_t)ok_t << 8) | ((uint64_t)(v_old - arr) << 16),
               (uint64_t)(t_old - arr) | ((uint64_t)t_idx << 16) | ((uint64_t)(p == (int*)0) << 32));
+
+    // Bitwise __sync_* operations on pointer targets (unscaled, matching Clang and GCC).
+    char* bp = (char*)(uintptr_t)0x12340000ULL;
+    char* bo1 = __sync_fetch_and_or(&bp, (char*)(uintptr_t)0x00000055ULL);
+    char* bo2 = __sync_or_and_fetch(&bp, (char*)(uintptr_t)0x000000a0ULL);
+    char* ba1 = __sync_fetch_and_and(&bp, (char*)(uintptr_t)0x123400ffULL);
+    char* ba2 = __sync_and_and_fetch(&bp, (char*)(uintptr_t)0x123400f0ULL);
+    char* bx1 = __sync_fetch_and_xor(&bp, (char*)(uintptr_t)0x0000000fULL);
+    char* bx2 = __sync_xor_and_fetch(&bp, (char*)(uintptr_t)0x000000aaULL);
+    char* bn1 = __sync_fetch_and_nand(&bp, (char*)(uintptr_t)0x000000ffULL);
+    char* bn2 = __sync_nand_and_fetch(&bp, (char*)(uintptr_t)0xffffffffffffff00ULL);
+    sb_report("ptr_bit_1", (uintptr_t)bo1 ^ ((uintptr_t)bo2 << 1), (uintptr_t)ba1 ^ ((uintptr_t)ba2 << 1));
+    sb_report("ptr_bit_2", (uintptr_t)bx1 ^ ((uintptr_t)bx2 << 1), (uintptr_t)bn1 ^ ((uintptr_t)bn2 << 1) ^ (uintptr_t)bp);
 }
 
 FN void sb_test_trailing_and_live(void)
@@ -255,15 +268,23 @@ FN void sb_test_trailing_and_live(void)
     int a = 7;
     int b = 13;
     int r1 = a + __sync_fetch_and_add(&x, sb_eval(5), sb_side(1), &y) * b;
-    int r2 = __sync_add_and_fetch(&x, sb_eval(3), sb_side(2));
+    int r2 = __sync_add_and_fetch(&x, sb_eval(3), sb_side(2), sb_side(3), sb_side(4), sb_side(5), sb_side(6), sb_side(7), sb_side(8), sb_side(9), sb_side(10));
     _Bool r3 = __sync_bool_compare_and_swap(&x, sb_eval(18), sb_eval(25), sb_side(3), sb_side(4));
     int r4 = __sync_val_compare_and_swap(&x, sb_eval(25), sb_eval(31), sb_side(5));
     int r5 = __sync_lock_test_and_set(&x, sb_eval(99), sb_side(6), &y);
     __sync_lock_release(&x, sb_side(7), sb_side(8));
     __sync_synchronize();
+    // Under-aligned packed struct member (legacy __sync_* emits inline lock instructions with real alignment).
+    struct __attribute__((packed))
+    {
+        char pad;
+        int v;
+    } pk = { 1, 40 };
+    int pk1 = __sync_fetch_and_add(&pk.v, 7);
+    int pk2 = __sync_val_compare_and_swap(&pk.v, 47, 55);
     sb_report("trailing_1", (uint64_t)(uint32_t)r1 | ((uint64_t)(uint32_t)r2 << 32),
               (uint64_t)r3 | ((uint64_t)(uint32_t)r4 << 8) | ((uint64_t)(uint32_t)r5 << 40));
-    sb_report("trailing_2", (uint64_t)(uint32_t)x,
+    sb_report("trailing_2", (uint64_t)(uint32_t)x ^ ((uint64_t)(uint32_t)pk1 << 16) ^ ((uint64_t)(uint32_t)pk2 << 32) ^ ((uint64_t)(uint32_t)pk.v << 48),
               (uint64_t)(uint32_t)sb_side_count | ((uint64_t)(uint32_t)sb_eval_count << 32));
 }
 
