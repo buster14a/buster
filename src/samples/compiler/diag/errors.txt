@@ -718,3 +718,41 @@ atomic_signal_fence_missing_operand|expected an expression after '('||void f(voi
 member_dot_non_ident_rparen|unexpected ')' after '.'||struct S { int a; }; void g(void*); void f(struct S s) { g(&s.); }
 member_dot_non_ident_dot|unexpected '.' after '.'||struct S { int a; }; int f(struct S s) { return s..a; }
 member_arrow_non_ident_rparen|unexpected ')' after '->'||struct S { int a; }; void g(void*); void f(struct S* p) { g(&p->); }
+# __builtin_bswap128 (#6758): arity, non-arithmetic arguments, unevaluated contexts, and constant-initializer rejections.
+bswap128_of_none|too few arguments to function call||unsigned __int128 f(void) { return __builtin_bswap128(); }
+bswap128_of_two|too many arguments to function call||unsigned __int128 f(unsigned __int128 x) { return __builtin_bswap128(x, x); }
+bswap128_of_void|a void expression cannot be used as a value||void g(void); unsigned __int128 f(void) { return __builtin_bswap128(g()); }
+bswap128_of_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; }; unsigned __int128 f(struct S s) { return __builtin_bswap128(s); }
+bswap128_of_union|a struct or union value cannot be converted to a scalar type||union U { int a; }; unsigned __int128 f(union U u) { return __builtin_bswap128(u); }
+bswap128_of_vec8|a vector converts only to and from a vector or an integer of its size||typedef int V2 __attribute__((vector_size(8))); unsigned __int128 f(V2 v) { return __builtin_bswap128(v); }
+bswap128_of_vec16|a vector converts only to and from a vector or an integer of its size||typedef int V4 __attribute__((vector_size(16))); unsigned __int128 f(V4 v) { return __builtin_bswap128(v); }
+bswap128_of_const_vec16|a vector converts only to and from a vector or an integer of its size||typedef int V4 __attribute__((vector_size(16))); unsigned __int128 f(const V4 v) { return __builtin_bswap128(v); }
+bswap128_of_atomic_vec16|a vector converts only to and from a vector or an integer of its size||typedef int V4 __attribute__((vector_size(16))); unsigned __int128 f(_Atomic V4* p) { return __builtin_bswap128(*p); }
+bswap128_of_ptr|__builtin_bswap128 requires an arithmetic argument||unsigned __int128 f(int* p) { return __builtin_bswap128(p); }
+bswap128_of_void_ptr|__builtin_bswap128 requires an arithmetic argument||unsigned __int128 f(void* p) { return __builtin_bswap128(p); }
+bswap128_of_null_ptr|__builtin_bswap128 requires an arithmetic argument||unsigned __int128 f(void) { return __builtin_bswap128((void*)0); }
+bswap128_of_array|__builtin_bswap128 requires an arithmetic argument||int a[4]; unsigned __int128 f(void) { return __builtin_bswap128(a); }
+bswap128_of_fn|__builtin_bswap128 requires an arithmetic argument||void g(void); unsigned __int128 f(void) { return __builtin_bswap128(g); }
+bswap128_of_fn_ptr|__builtin_bswap128 requires an arithmetic argument||unsigned __int128 f(void (*fp)(void)) { return __builtin_bswap128(fp); }
+bswap128_of_str|__builtin_bswap128 requires an arithmetic argument||unsigned __int128 f(void) { return __builtin_bswap128("abc"); }
+bswap128_of_atomic_ptr|__builtin_bswap128 requires an arithmetic argument||unsigned __int128 f(_Atomic(int*)* p) { return __builtin_bswap128(*p); }
+bswap128_bare_ref|unknown builtin '__builtin_bswap128' is not supported||void f(void) { (void)__builtin_bswap128; }
+bswap128_of_none_in_sizeof|too few arguments to function call||int f(void) { return sizeof(__builtin_bswap128()); }
+bswap128_of_two_in_sizeof|too many arguments to function call||int f(int x) { return sizeof(__builtin_bswap128(x, x)); }
+bswap128_of_struct_in_sizeof|a struct or union value cannot be converted to a scalar type||struct S { int a; } s; int f(void) { return sizeof(__builtin_bswap128(s)); }
+bswap128_of_vec16_in_sizeof|a vector converts only to and from a vector or an integer of its size||typedef int V4 __attribute__((vector_size(16))); int f(V4 v) { return sizeof(__builtin_bswap128(v)); }
+bswap128_of_atomic_vec16_in_sizeof|a vector converts only to and from a vector or an integer of its size||typedef int V4 __attribute__((vector_size(16))); int f(_Atomic V4* p) { return sizeof(__builtin_bswap128(*p)); }
+bswap128_of_ptr_in_sizeof|__builtin_bswap128 requires an arithmetic argument||int f(int* p) { return sizeof(__builtin_bswap128(p)); }
+bswap128_of_fn_in_sizeof|__builtin_bswap128 requires an arithmetic argument||void g(void); int f(void) { return sizeof(__builtin_bswap128(g)); }
+bswap128_undeclared_in_sizeof|use of undeclared identifier 'nowhere'||int f(void) { return sizeof(__builtin_bswap128(nowhere)); }
+bswap128_of_ptr_in_typeof|__builtin_bswap128 requires an arithmetic argument||int f(int* p) { __typeof__(__builtin_bswap128(p)) x = 0; return (int)x; }
+bswap128_of_ptr_in_generic|__builtin_bswap128 requires an arithmetic argument||int f(int* p) { return _Generic(__builtin_bswap128(p), default: 0); }
+bswap128_const_of_none|too few arguments to function call||unsigned __int128 g = __builtin_bswap128();
+bswap128_const_of_two|too many arguments to function call||unsigned __int128 g = __builtin_bswap128(1, 2);
+bswap128_const_nonconst|not a compile-time constant||int x = 1; unsigned __int128 g = __builtin_bswap128(x);
+bswap128_const_of_vec16|a vector converts only to and from a vector or an integer of its size||typedef int V4 __attribute__((vector_size(16))); unsigned __int128 g = __builtin_bswap128((V4){ 1, 2, 3, 4 });
+bswap128_const_dead_vec16|a vector converts only to and from a vector or an integer of its size||typedef int V4 __attribute__((vector_size(16))); unsigned __int128 g = 1 ? 0 : __builtin_bswap128((V4){ 1, 2, 3, 4 });
+bswap128_const_of_ptr|__builtin_bswap128 requires an arithmetic argument||unsigned __int128 g = __builtin_bswap128((int*)0);
+bswap128_const_dead_ptr|__builtin_bswap128 requires an arithmetic argument||unsigned __int128 g = 1 ? 0 : __builtin_bswap128((int*)0);
+bswap128_const_addr_cast|not a compile-time constant||int x; unsigned __int128 g = __builtin_bswap128((unsigned __int128)(unsigned long)&x);
+bswap128_static_local_ptr|__builtin_bswap128 requires an arithmetic argument||unsigned __int128 f(void) { static unsigned __int128 x = __builtin_bswap128((int*)0); return x; }

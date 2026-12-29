@@ -3785,6 +3785,7 @@ static void wf_vl_differentials(WfFx* fx)
     wf_vl_against_gcc(fx, "init_range_gnu", BUSTER_WF_VL_SOURCE(fx, "init_range_gnu.c"));
     wf_vl_against_gcc(fx, "open_array_gnu", BUSTER_WF_VL_SOURCE(fx, "open_array_gnu.c"));
     wf_vl_against_gcc(fx, "vector_incdec", BUSTER_WF_VL_SOURCE(fx, "extra/vector_incdec.c"));
+    wf_vl_against_gcc(fx, "bswap128_gnu", BUSTER_WF_VL_SOURCE(fx, "extra/bswap128_gnu.c"));
 }
 
 // ---------------------------------------------------------------------------

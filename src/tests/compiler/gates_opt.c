@@ -2399,6 +2399,94 @@ static bool wf_opt_old_style(const WfGateCfg* cfg)
     return ok;
 }
 
+// __builtin_bswap128 (#6758): strict optimized lowering (-O1/-O2/-O3 --opt-strict --opt-verify), baseline x86-64 code,
+// and two-way caller/callee pairings across buster-cc, buster-opt -O2 and gcc -O0/-O2 (clang 23 lacks this builtin).
+static bool wf_opt_bswap128(const WfGateCfg* cfg)
+{
+    const struct
+    {
+        const char* name;
+        const char* bin;
+        const char* level;
+        bool is_opt;
+        bool is_gcc;
+    } cc[4] = {
+        { "buster-cc", cfg->wf_cc_bin, "-O0", false, false },
+        { "buster-opt -O2", cfg->wf_opt_cc_bin, "-O2", true, false },
+        { "gcc -O0", "gcc", "-O0", false, true },
+        { "gcc -O2", "gcc", "-O2", false, true },
+    };
+    char log[PATH_MAX], src[PATH_MAX], obj[4][2][PATH_MAX];
+    snprintf(log, sizeof(log), "%s/opt_bswap128.log", cfg->tmp_dir);
+    snprintf(src, sizeof(src), "%s/src/samples/compiler/opt/exec/bswap128.c", cfg->repo);
+    char* gcc_version[] = { "gcc", "--version", NULL };
+    const bool has_gcc = wf_run_proc(gcc_version, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+    const bool use[4] = { true, true, has_gcc, has_gcc };
+    uint64_t checked = 0u;
+    bool ok = true;
+    for (uint32_t i = 0u; i < 8u && ok; i += 1u)
+    {
+        const uint32_t c = i / 2u;
+        const bool caller = (i & 1u) != 0u;
+        snprintf(obj[c][caller], sizeof(obj[c][caller]), "%s/opt_bswap128_%u%u.o", cfg->tmp_dir, c, caller ? 1u : 0u);
+        if (use[c])
+        {
+            char* av_opt[] = { (char*)cc[c].bin, (char*)cc[c].level, "-std=gnu17", "-march=x86-64", "--opt-strict", "--opt-verify", "-w", caller ? "-DCALLER" : "-DCALLEE", "-c", src, "-o", obj[c][caller], NULL };
+            char* av_other[] = { (char*)cc[c].bin, (char*)cc[c].level, "-std=gnu17", "-march=x86-64", "-w", caller ? "-DCALLER" : "-DCALLEE", "-c", src, "-o", obj[c][caller], NULL };
+            ok = wf_run_proc(cc[c].is_opt ? av_opt : av_other, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: opt/exec/bswap128.c: %s can't compile the %s:\n", cc[c].name, caller ? "caller" : "callee");
+                wf_print_file_tail(log, 2048u);
+            }
+            else if (!cc[c].is_gcc)
+            {
+                ok = wf_opt_is_baseline("self", obj[c][caller], cc[c].is_opt ? 0u : UINT32_MAX, NULL, "", &checked);
+            }
+        }
+    }
+    static const char* const extra_levels[2] = { "-O1", "-O3" };
+    for (uint32_t i = 0u; i < 4u && ok; i += 1u)
+    {
+        char o_extra[PATH_MAX];
+        const bool caller = (i & 1u) != 0u;
+        snprintf(o_extra, sizeof(o_extra), "%s/opt_bswap128_lv_%u.o", cfg->tmp_dir, i);
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, (char*)extra_levels[i / 2u], "-std=gnu17", "-march=x86-64", "--opt-strict", "--opt-verify", "-w", caller ? "-DCALLER" : "-DCALLEE", "-c", src, "-o", o_extra, NULL };
+        ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 && wf_opt_is_baseline("self", o_extra, 0u, NULL, "", &checked);
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: opt/exec/bswap128.c: buster-opt %s --opt-strict --opt-verify failed on %s:\n", extra_levels[i / 2u], caller ? "caller" : "callee");
+            wf_print_file_tail(log, 2048u);
+        }
+    }
+    uint32_t pairs = 0u;
+    for (uint32_t i = 0u; i < 16u && ok; i += 1u)
+    {
+        const uint32_t x = i / 4u;
+        const uint32_t y = i % 4u;
+        if (use[x] && use[y])
+        {
+            char exe[PATH_MAX];
+            snprintf(exe, sizeof(exe), "%s/opt_bswap128_%u_%u", cfg->tmp_dir, x, y);
+            char* ld[] = { obj[x][1], obj[y][0], "-o", exe, NULL };
+            const bool agrees = wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, log) == 0;
+            pairs += 1u;
+            if (!agrees)
+            {
+                fprintf(stderr, "[self] FAIL: opt/exec/bswap128.c: caller from %s, callee from %s:\n", cc[x].name, cc[y].name);
+                wf_print_file_tail(log, 2048u);
+            }
+            ok = ok && agrees;
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] __builtin_bswap128 (#6758): opt/exec/bswap128.c strict -O1..-O3 baseline x86-64 and %u pairings of buster-cc, buster-opt -O2%s PASS\n",
+               pairs, has_gcc ? " and gcc -O0/-O2" : " (NOT CHECKED against gcc, which isn't installed)");
+    }
+    return ok;
+}
+
 // The same vectors by value within a unit: opt/exec/wide_local.c prints what clang's code does, from -O0's lowering and beside
 // optimized callers. A CPU without AVX-512 builds the x86-64-v4 programs and doesn't run them.
 static bool wf_opt_wide_local(const WfGateCfg* cfg)
@@ -3457,7 +3545,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool abi = wf_opt_abi(cfg);
     const bool frame_rank = wf_opt_frame_rank(cfg);
     const bool wide_abi = wf_opt_wide_abi(cfg);
-    const bool old_style = wf_opt_old_style(cfg);
+    const bool old_style = wf_opt_old_style(cfg) && wf_opt_bswap128(cfg);
     const bool wide_local = wf_opt_wide_local(cfg);
     const bool weak_objects = wf_opt_thread_local(cfg, true) && wf_opt_weak_units(cfg);
     const bool thread_local_objects = wf_opt_thread_local(cfg, false) && weak_objects;
