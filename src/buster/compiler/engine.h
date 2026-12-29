@@ -3814,7 +3814,6 @@ struct WfEngine
     uint32_t* fn_sig_ext_words; // of parameters, as WfFnSig.param_words
     uint32_t fn_sig_ext_used;
     uint32_t fn_sig_ext_cap;
-    WfSlab work_slab;
     uint8_t* src_arena_raw;
     uint64_t src_arena_map_sz;
     uint32_t* ident_mac_ver;
@@ -3958,7 +3957,6 @@ struct WfEngine
     bool snap_mac_dirty;
     uint8_t snap_dirty_id_cnt;
     uint8_t snap_dirty_mid_cnt;
-    WfSlab dense_slab;
     WfSlab grow_slab;
     uint32_t ident_cap;
     uint32_t macro_cap;

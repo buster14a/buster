@@ -225,25 +225,6 @@ static void wf_materialize_baked_pp_cold(WfEngine* eng)
 #define BUSTER_WF_PP_SUBTILE_CAP 49152u
 #endif
 
-BUSTER_WF_COLD
-// MADV_POPULATE_WRITE over many ranges in one system call. process_madvise takes any advice for the caller's own
-// process since Linux 6.13 and names that process without a descriptor since 6.14; an older kernel gets one madvise
-// a range, and one without the advice stops at the first. On the 9700X 60 scattered pages cost 0.126 M cycles by
-// faults, 0.118 M by 60 madvise calls and 0.105 M by one process_madvise (#4961).
-#define BUSTER_WF_PIDFD_SELF_THREAD_GROUP (-10001)
-BUSTER_WF_COLD
-static void wf_map_ranges_cold(const struct iovec* ranges, uint32_t count)
-{
-    if (syscall(SYS_process_madvise, BUSTER_WF_PIDFD_SELF_THREAD_GROUP, ranges, count, BUSTER_WF_MADV_POPULATE_WRITE, 0) < 0)
-    {
-        bool mapped = true;
-        for (uint32_t i = 0u; mapped && i < count; i += 1u)
-        {
-            mapped = madvise(ranges[i].iov_base, ranges[i].iov_len, BUSTER_WF_MADV_POPULATE_WRITE) == 0;
-        }
-    }
-}
-
 // Gives an engine that is still zero its static front, before anything touches the header page, the stack that the engine is
 // initialized on included: with a 4 KiB page in it, it can't become a huge one. Whether the front stands right behind BELOW.
 BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
@@ -282,17 +263,21 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     eng->elf_scratch = eng->mops;
     eng->is_unity = is_unity;
     eng->use_dense_huge = !alone;
-    eng->grow_in_front = !is_unity && !is_batch;
+    eng->grow_in_front = !is_batch;
     eng->static_front = front;
-    // The hot tables of a large unit in one huge page, those of a unity unit in two.
-    const uint64_t hot_bytes = alone ? 0u : wf_region_bytes(plan, WF_REGION_HOT) + (first ? 0u : wf_region_bytes(plan, WF_REGION_FIRST));
-    const uint64_t hot_slab_bytes = hot_bytes != 0u ? (hot_bytes + 4096u + BUSTER_WF_HUGE_PAGE - 1u) & ~(BUSTER_WF_HUGE_PAGE - 1u) : 0u;
+    // Without a front, what stands in its first huge page has one of its own.
+    const uint64_t hot_slab_bytes = alone || first ? 0u : (wf_region_bytes(plan, WF_REGION_FIRST) + 4096u + BUSTER_WF_HUGE_PAGE - 1u) & ~(BUSTER_WF_HUGE_PAGE - 1u);
     // What the raw tokens of a tile take that is read in one piece: a batch's files are small, and those of a unit alone have eng->raw_payload.
     const uint32_t raw_tokens = is_batch ? 32768u : BUSTER_WF_PP_SUBTILE_CAP + 1024u;
     const uint64_t raw_bytes = (raw_tokens + BUSTER_WF_TILE_SLACK) * sizeof(uint32_t);
     // The tables in front of the headers' text, in whole huge pages. In a batch the last one has the start of each object at its end.
     const uint64_t object_bytes = is_batch ? UINT64_C(128) << 10 : 0u;
-    const uint64_t shared_bytes = is_unity ? 0u : (alone ? BUSTER_WF_HUGE_PAGE : (wf_region_bytes(plan, WF_REGION_SHARED) + 8192u + raw_bytes + sizeof(WfTileWork) + object_bytes + BUSTER_WF_HUGE_PAGE - 1u) & ~(BUSTER_WF_HUGE_PAGE - 1u));
+    uint64_t shared_bytes = BUSTER_WF_HUGE_PAGE;
+    if (!alone)
+    {
+        const uint64_t tables = wf_region_bytes(plan, WF_REGION_SHARED) + 8192u + raw_bytes + sizeof(WfTileWork);
+        shared_bytes = (tables + object_bytes + BUSTER_WF_HUGE_PAGE - 1u) & ~(BUSTER_WF_HUGE_PAGE - 1u);
+    }
     // Whether that is a huge page: a small unit wouldn't fill enough of it.
     const uint64_t shared_huge = plan == WF_PLAN_SMALL ? 0u : shared_bytes;
     eng->vfs_base = BUSTER_WF_VFS_ARENA_BASE;
@@ -331,10 +316,6 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             // A unity or large unit's header text lies in huge pages; any other's is mapped ahead of its reads where it
             // lies in 4 KiB pages (wf_vfs_arena_alloc_cold).
             eng->vfs_populate = !is_unity;
-            if (is_unity)
-            {
-                (void)madvise(eng->src_arena + BUSTER_WF_VFS_BASE(eng), UINT64_C(24) << 20, MADV_HUGEPAGE);
-            }
         }
         else
         {
@@ -344,17 +325,17 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     }
     eng->src = eng->src_arena;
 
-    // All plans but a unity unit's have their tables in front of the headers' text, which goes on behind them in the same huge page. In a
-    // batch its end has the first bytes of each object, and most need no more, so header text skips it. The source arena owns the mapping,
-    // also when huge pages are unavailable.
+    // The tables stand in front of the headers' text, which goes on behind them in the same huge page. In a batch its end has the first bytes
+    // of each object, and most need no more, so header text skips it. The source arena owns the mapping, also when huge pages are
+    // unavailable.
     WfSlab shared = { 0 };
-    if (shared_bytes != 0u && eng->src_arena != NULL)
+    if (eng->src_arena != NULL)
     {
         shared.base = eng->src_arena + BUSTER_WF_VFS_BASE(eng);
         shared.size = shared_bytes - object_bytes;
         if (!front && shared_huge != 0u)
         {
-            (void)madvise(shared.base, is_batch ? BUSTER_WF_ELF_OUT_BYTES : shared_bytes, MADV_HUGEPAGE);
+            (void)madvise(shared.base, is_batch ? BUSTER_WF_ELF_OUT_BYTES : (is_unity ? shared_bytes + (UINT64_C(40) << 20) : shared_bytes), MADV_HUGEPAGE);
         }
     }
     if (is_batch && slab_bytes >= BUSTER_WF_SLAB_BYTES)
@@ -363,18 +344,12 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     }
     bool ok = eng->src_arena != NULL &&
               (hot_slab_bytes == 0u || wf_slab_init_ex(&eng->hot_slab, hot_slab_bytes, true)) &&
-              (front || wf_slab_init_ex(&eng->slab, slab_bytes, false)) &&
-              (!is_unity || wf_slab_init_ex(&eng->work_slab, BUSTER_WF_HUGE_PAGE * 4u, false)) &&
-              (!is_unity || wf_slab_init_ex(&eng->dense_slab, BUSTER_WF_HUGE_PAGE * 5u, true));
+              (front || wf_slab_init_ex(&eng->slab, slab_bytes, false));
+    // A smaller unit's queues of names have the place of the micro-ops, which come later. A larger one has both at a time.
+    uint32_t* raw = eng->raw_payload;
+    WfTileWork* work = &eng->tile_queues;
     if (ok)
     {
-        if (is_unity)
-        {
-            const uintptr_t wraw = (uintptr_t)eng->work_slab.base;
-            const uintptr_t wal = (wraw + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
-            eng->work_slab.used = (uint64_t)(wal - wraw);
-            (void)madvise((void*)wal, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
-        }
         if (alone)
         {
             uint8_t* const reserve = front ? (uint8_t*)&wf_static_front_of(eng)->reserve : (uint8_t*)wf_slab_alloc(&eng->slab, sizeof(WfReserve), 4096u);
@@ -405,11 +380,11 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                 [WF_REGION_SLAB] = &eng->slab,
                 [WF_REGION_SHARED] = &shared,
                 [WF_REGION_FIRST] = first ? &low : &eng->hot_slab,
-                [WF_REGION_HOT] = &eng->hot_slab,
-                [WF_REGION_WORK] = &eng->work_slab,
-                [WF_REGION_DENSE] = &eng->dense_slab,
             };
-            ok = wf_allocate_columns(eng, plan, regions);
+            // The last tables there are those that a unity unit of many files starts again larger (wf_promote_heavy_unity_cold).
+            raw = (uint32_t*)wf_slab_alloc(&shared, raw_bytes, 64u);
+            work = (WfTileWork*)wf_slab_alloc(&shared, sizeof(WfTileWork), 64u);
+            ok = raw != NULL && work != NULL && wf_allocate_columns(eng, plan, regions);
         }
     }
     if (ok)
@@ -447,43 +422,19 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             .sec = eng->tdata,
             .cap = eng->tdata_cap,
         };
-        if (!is_unity && ok)
-        {
-            // Its columns start among the tables, and get longer when they have to. The queues of a smaller unit's names have the place of the
-            // micro-ops, which come later; a larger one has both at a time.
-            uint32_t* const raw = alone ? eng->raw_payload : (uint32_t*)wf_slab_alloc(&shared, raw_bytes, 64u);
-            WfTileWork* const work = alone ? &eng->tile_queues : (WfTileWork*)wf_slab_alloc(&shared, sizeof(WfTileWork), 64u);
-            ok = raw != NULL && work != NULL;
-            eng->tile = &eng->own_tile;
-            wf_tile_point(eng->tile, eng->tile_memory);
-            eng->tile->cap = 0u;
-            eng->tile->buf1_data = raw;
-            wf_tile_move(eng->tile, wf_plan_tile_tokens(plan), eng->tile_block, NULL);
-            eng->tile->raw_cap = alone ? BUSTER_WF_RAW_WINDOW : raw_tokens;
-            eng->tile->work = work;
-            eng->lazy_tile = &eng->own_lazy_tile;
-            wf_tile_point(eng->lazy_tile, eng->lazy_tile_memory);
-            eng->lazy_tile->slices = eng->lazy_slices;
-            eng->lazy_tile->kind_buf0 = NULL; // no columns for long slices yet
-            eng->lazy_tile->cap = 0u;
-        }
-        else
-        {
-            eng->tile = wf_tile_of(eng->tile_memory);
-            eng->tile->buf1_data = (uint32_t*)(void*)(eng->tile_raw + BUSTER_WF_TILE_RAW_SKEW);
-            // Each raw macro window has drained before wf_structure_tile writes
-            // parenthesis depths. The pipe has its own producer and slot buffers.
-            eng->tile->buf1_kind = eng->tile->paren_buf0;
-            eng->tile->work = &eng->tile->backing->queues;
-            eng->tile->semi_mask = eng->tile->backing->semis;
-            eng->tile->top_end_mask = eng->tile->backing->ends;
-            eng->tile->kind = eng->tile->kind_buf0;
-            eng->tile->tok_len = eng->tile->tok_len_buf0;
-            eng->tile->data = eng->tile->base_data;
-            eng->tile->alt_kind = eng->tile->buf1_kind;
-            eng->lazy_tile = wf_tile_of(eng->lazy_tile_memory);
-            eng->lazy_tile->cap = BUSTER_WF_TILE_MAX; // where a slice can end
-        }
+        // The tile's columns stand among the tables, and get longer when they have to. The pipe has a producer and tiles of its own.
+        eng->tile = &eng->own_tile;
+        wf_tile_point(eng->tile, eng->tile_memory);
+        eng->tile->cap = 0u;
+        eng->tile->buf1_data = raw;
+        wf_tile_move(eng->tile, wf_plan_tile_tokens(plan), eng->tile_block, NULL);
+        eng->tile->raw_cap = alone ? BUSTER_WF_RAW_WINDOW : raw_tokens;
+        eng->tile->work = work;
+        eng->lazy_tile = &eng->own_lazy_tile;
+        wf_tile_point(eng->lazy_tile, eng->lazy_tile_memory);
+        eng->lazy_tile->slices = eng->lazy_slices;
+        eng->lazy_tile->kind_buf0 = NULL; // no columns for long slices yet
+        eng->lazy_tile->cap = 0u;
         if (front)
         {
             // Its lists of names to clear stay full, behind which wf_fs_note_dirty writes: no other unit comes, or only the same one
@@ -518,8 +469,6 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
 
         // All tables are placed: the headers' text and what grows start after them.
         eng->hot_slab.persistent_end = eng->hot_slab.used;
-        eng->work_slab.persistent_end = eng->work_slab.used;
-        eng->dense_slab.persistent_end = eng->dense_slab.used;
         eng->slab.persistent_end = eng->slab.used;
         eng->vfs_floor = (uint32_t)shared.used;
         eng->vfs_used = eng->vfs_floor;
@@ -540,7 +489,6 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         }
         if (is_unity)
         {
-            (void)madvise(eng->inl_data, (uint64_t)eng->inl_tok_cap * 5u, MADV_HUGEPAGE);
             (void)madvise(eng->raw_byte_buf, eng->raw_byte_buf_cap, MADV_HUGEPAGE);
             (void)madvise(eng->data_sec + BUSTER_WF_HUGE_PAGE, eng->data_cap - BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
         }
@@ -557,19 +505,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             }
             else if (is_unity)
             {
-                // All dense unity tables live in dense_slab's THPs; populate the sparse rodata and tile detach buffer in one call.
-                const uintptr_t pgm = ~(uintptr_t)4095u;
-                const struct iovec uf[2] = {
-                    {
-                        .iov_base = (void*)((uintptr_t)eng->rodata & pgm),
-                        .iov_len = 53248u,
-                    },
-                    {
-                        .iov_base = (void*)((uintptr_t)eng->tile->buf1_data & pgm),
-                        .iov_len = 212992u,
-                    },
-                };
-                wf_map_ranges_cold(uf, 2u);
+                (void)madvise((void*)((uintptr_t)eng->rodata & ~(uintptr_t)4095u), 53248u, BUSTER_WF_MADV_POPULATE_WRITE);
                 eng->unity_pop_stage = 3u;
             }
 #endif
@@ -771,8 +707,6 @@ static void wf_engine_destroy(WfEngine* eng)
     }
 #endif
     wf_slab_destroy(&eng->grow_slab);
-    wf_slab_destroy(&eng->dense_slab);
-    wf_slab_destroy(&eng->work_slab);
     wf_slab_destroy(&eng->slab);
     wf_slab_destroy(&eng->hot_slab);
 }
@@ -2617,11 +2551,10 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
 BUSTER_WF_COLD
 static void wf_promote_heavy_unity_cold(WfEngine* eng)
 {
-    if (eng->is_unity && eng->use_dense_huge && eng->warm_reset_count == 0u && !eng->pp_predefs_seeded &&
+    if (eng->is_unity && eng->warm_reset_count == 0u && !eng->pp_predefs_seeded && eng->vfs_used == eng->vfs_floor &&
         eng->ident_cap < 73728u && eng->ident_count == BUSTER_WF_BAKED_IDENT_COUNT &&
         eng->macro_count == BUSTER_WF_BAKED_MACRO_COUNT && eng->reloc_count == 0u &&
-        eng->dense_slab.base != NULL && eng->ident_ty_extra != NULL &&
-        eng->src != NULL && eng->cur_src_end > eng->cur_src_start)
+        eng->ident_ty_extra != NULL && eng->src != NULL && eng->cur_src_end > eng->cur_src_start)
     {
         const uint8_t* const text = eng->src + eng->cur_src_start;
         const uint64_t unit_len = (uint64_t)eng->cur_src_end - (uint64_t)eng->cur_src_start;
@@ -2663,21 +2596,21 @@ static void wf_promote_heavy_unity_cold(WfEngine* eng)
                 }
             }
         }
-        const uintptr_t ds_lo = (uintptr_t)eng->dense_slab.base;
-        const uintptr_t b2_ptr = (uintptr_t)eng->ident_ty_extra;
-        const bool last = (uintptr_t)(eng->relocs + eng->reloc_cap + 16u) + 63u >= ds_lo + eng->dense_slab.used; // relocs' slack of 16 included
-        if (c_incs >= 56u && b2_ptr >= ds_lo && last)
+        // The three tables are the last in front of the headers' text, relocs with its 16 more entries, so they can start again in the same
+        // place while there is no text.
+        uint8_t* const tables_end = eng->src_arena + eng->vfs_base + eng->vfs_floor;
+        if (c_incs >= 56u && (const uint8_t*)(eng->relocs + eng->reloc_cap + 16u) + 63u >= tables_end)
         {
-            // The three tables are the last there, so that they start again in the same place.
             static const WfTableId tables[3] = { WF_TABLE_IDENT, WF_TABLE_MACRO, WF_TABLE_RELOC };
-            static const uint32_t caps[3] = { 73728u, 24576u, 98304u };
+            static const uint32_t caps[3] = { 73728u, 24576u, 4096u };
             uint64_t need = 0u;
             for (uint32_t i = 0u; i < 3u; i += 1u)
             {
                 need += wf_place_columns(eng, wf_table_columns(eng, tables[i]), (uint64_t)caps[i] + wf_tables[tables[i]].slack, NULL, 0u);
             }
-            const uint64_t b2_off = (uint64_t)(b2_ptr - ds_lo);
-            if (b2_off + need <= eng->dense_slab.size)
+            uint8_t* to = (uint8_t*)eng->ident_ty_extra;
+            const uint64_t first = (uint64_t)(to - (eng->src_arena + eng->vfs_base));
+            if (eng->vfs_base + first + need + 65536u <= eng->src_map_limit)
             {
                 const size_t nid = (size_t)BUSTER_WF_BAKED_IDENT_COUNT + 1u;
                 const size_t nmac = (size_t)BUSTER_WF_BAKED_MACRO_COUNT + 1u;
@@ -2690,14 +2623,13 @@ static void wf_promote_heavy_unity_cold(WfEngine* eng)
                 memset(eng->macros, 0, nmac * sizeof(WfMacro));
                 memset(eng->mac_fast, 0, nmac * sizeof(WfMacFast));
                 memset(eng->macro_ident_id, 0, nmac * sizeof(uint32_t));
-                uint8_t* to = (uint8_t*)b2_ptr;
                 for (uint32_t i = 0u; i < 3u; i += 1u)
                 {
                     to += wf_place_columns(eng, wf_table_columns(eng, tables[i]), (uint64_t)caps[i] + wf_tables[tables[i]].slack, to, 0u);
                     *wf_table_field(eng, wf_tables[tables[i]].cap) = caps[i];
                 }
-                eng->dense_slab.used = b2_off + need;
-                eng->dense_slab.persistent_end = eng->dense_slab.used;
+                eng->vfs_floor = (uint32_t)(first + need);
+                eng->vfs_used = eng->vfs_floor;
                 memcpy(eng->ident_str_off, wf_baked_ident_str_off, nid * sizeof(uint32_t));
                 memcpy(eng->ident_str_len, wf_baked_ident_str_len, nid * sizeof(uint16_t));
                 memcpy(eng->binds, wf_baked_binds, nid * sizeof(WfBind));

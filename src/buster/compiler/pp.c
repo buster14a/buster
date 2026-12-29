@@ -24847,7 +24847,7 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
                 ret = ((uint64_t)out_n << 32) | (uint64_t)UINT32_MAX;
                 done = true;
             }
-            again = !done && ctx.full && wf_pp_phase2_grow_cold(eng, 2u * st->out_cap);
+            again = !done && ctx.full && wf_pp_phase2_grow_cold(eng, st->out_cap + 1u);
         } while (again);
     }
 

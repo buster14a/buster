@@ -96,6 +96,7 @@ typedef enum WfTableId
 #define BUSTER_WF_TILE_MEDIUM 32768u
 #define BUSTER_WF_TILE_LARGE 53248u // a large file fills its tiles to 49,152 tokens and the end of a declaration
 #define BUSTER_WF_TILE_BATCH 65536u
+#define BUSTER_WF_TILE_UNITY 81920u
 #define BUSTER_WF_TILE_BLOCK(tokens) ((2u * ((tokens) / 8u + 64u) + 7u * ((tokens) + BUSTER_WF_TILE_SLACK)) / 64u)
 
 // Room for the deepest frames that most units have, those of a directive's expression with macros, and for the longest text that has its
@@ -321,7 +322,7 @@ BUSTER_WF_COLD
 static void* wf_grow_alloc_cold(WfEngine* eng, uint64_t bytes)
 {
     void* result = NULL;
-    if (eng->grow_in_front && bytes <= BUSTER_WF_FRONT_BYTES / 4u)
+    if (eng->grow_in_front && bytes <= (eng->static_front ? BUSTER_WF_FRONT_BYTES / 4u : UINT32_C(16) << 20))
     {
         const uint32_t at = wf_vfs_arena_alloc_cold(eng, (uint32_t)bytes, 64u);
         result = at != 0u ? eng->src_arena + at : NULL;
