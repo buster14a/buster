@@ -760,8 +760,12 @@ static WfB1Val wf_sink_eval_call_args_and_emit(WfB1SinkCtx* sink, WfB1Val callee
     const uint32_t limit = sink->body_limit;
     uint32_t p = *p_io;
     WfB1Val args[BUSTER_WF_MAX_PARAMS];
+    uint32_t arg_s[BUSTER_WF_MAX_PARAMS];
+    uint32_t arg_e[BUSTER_WF_MAX_PARAMS];
     uint32_t nargs_mem = 0u;
     uint32_t n = 0u;
+    const bool math_builtin = wf_b1_v_kind(callee) == WF_B1_V_FN_SYM && wf_ident_is_math_builtin_cold(fc->eng, wf_b1_v_fn_ident(callee));
+    bool trailing_comma = false;
     if (BUSTER_LIKELY(p < limit && kinds[p] == WF_TOK_LPAREN))
     {
         p += 1u;
@@ -775,6 +779,7 @@ static WfB1Val wf_sink_eval_call_args_and_emit(WfB1SinkCtx* sink, WfB1Val callee
             bool linked = false;
             while (p < limit && kinds[p] != WF_TOK_RPAREN && BUSTER_LIKELY(wf_b1_ok(fc)))
             {
+                const uint32_t astart = p;
                 WfB1Val av;
                 const uint8_t k0 = kinds[p];
                 const uint8_t k1 = (p + 1u < limit) ? kinds[p + 1u] : WF_TOK_EOF;
@@ -857,6 +862,8 @@ static WfB1Val wf_sink_eval_call_args_and_emit(WfB1SinkCtx* sink, WfB1Val callee
                 if (BUSTER_LIKELY(n < BUSTER_WF_MAX_PARAMS))
                 {
                     args[n] = av;
+                    arg_s[n] = astart;
+                    arg_e[n] = p;
                     n += 1u;
                 }
                 else
@@ -867,6 +874,7 @@ static WfB1Val wf_sink_eval_call_args_and_emit(WfB1SinkCtx* sink, WfB1Val callee
                 if (p < limit && kinds[p] == WF_TOK_COMMA)
                 {
                     p += 1u;
+                    trailing_comma = p < limit && kinds[p] == WF_TOK_RPAREN;
                 }
                 else
                 {
@@ -889,6 +897,10 @@ static WfB1Val wf_sink_eval_call_args_and_emit(WfB1SinkCtx* sink, WfB1Val callee
         else if (wf_b1_v_kind(callee) != WF_B1_V_FN_SYM && !wf_ty_is_fnptr(callee.wf_ty) && !wf_ty_is_fn_type(callee.wf_ty))
         {
             wf_b1_invalid(fc->eng, "called object is a pointer to something else than a function");
+        }
+        else if (BUSTER_UNLIKELY(math_builtin && !trailing_comma && wf_b1_ok(fc)))
+        {
+            wf_math_call_check_args_cold(fc->eng, wf_b1_v_fn_ident(callee), arg_s, arg_e, n);
         }
     }
     *p_io = p;
@@ -913,8 +925,9 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
             wf_b1_refer(mc, id);
             wf_check_half_float_fn(eng, id);
         }
-        // An always_inline function may have to be expanded, which is asked at each call.
-        if (is_function && mc->fn_cache_count < mc->fn_cache_cap &&
+        // An always_inline function may have to be expanded, which is asked at each call. Math library builtins
+        // stay on wf_sink_eval_call_args_and_emit so every call runs wf_math_call_check_args_cold (#6888).
+        if (is_function && !wf_ident_is_math_builtin_cold(eng, id) && mc->fn_cache_count < mc->fn_cache_cap &&
             (eng->binds[id] & (BUSTER_WF_FUNC_ALWAYS_INLINE_BIT | BUSTER_WF_FUNC_STATIC_BIT | BUSTER_WF_FUNC_EXTDEF_BIT)) != BUSTER_WF_FUNC_ALWAYS_INLINE_BIT)
         {
             const WfBind fb = eng->binds[id];

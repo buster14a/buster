@@ -3091,6 +3091,27 @@ static WfBind wf_library_builtin_bind_cold(WfEngine* eng, uint32_t id)
     return eng->binds[id];
 }
 
+// Whether ROW is a scalar floating-point math library builtin (#6888): every such row has 'f', 'd' or 'D' in its
+// signature, and no non-math row does.
+static inline bool wf_library_builtin_is_math(const WfLibraryBuiltin* row)
+{
+    bool math = false;
+    for (uint32_t i = 0u; row != NULL && row->type[i] != '\0' && !math; i += 1u)
+    {
+        const char c = row->type[i];
+        math = c == 'f' || c == 'd' || c == 'D';
+    }
+    return math;
+}
+
+// Whether identifier ID names a scalar floating-point math library builtin (#6888).
+BUSTER_WF_COLD
+static bool wf_ident_is_math_builtin_cold(const WfEngine* eng, uint32_t id)
+{
+    return id != 0u && id <= eng->ident_count && eng->ident_str_len[id] > 10u &&
+           wf_library_builtin_is_math(wf_library_builtin_of(eng, id));
+}
+
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_make_vector_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_t vec_bytes, uint32_t vec_align);
 
 static inline bool wf_builtin_type_is_vector(uint8_t type)
@@ -12691,6 +12712,7 @@ static void wf_call_reg_coerce_gp_slow_cold(WfEngine* eng, WfVal av, uint32_t pt
     }
     else
     {
+        av = wf_emit_cast_cold(eng, av, pty, eval_dst);
         wf_emit_load_warm(eng, av, eval_dst);
     }
 }
@@ -13208,6 +13230,7 @@ static uint32_t wf_take_no_return_cold(WfEngine* eng)
 }
 
 BUSTER_WF_PRESERVE_UNLIKELY static void wf_mark_no_return_cold(WfEngine* eng, uint32_t p);
+BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_math_call_check_span_cold(WfEngine* eng, uint32_t fid, uint32_t lparen, uint32_t end);
 
 // Cold escape (.text.wf_cold_end) for direct <=6 GP / <=16B struct / <=8 SSE calls, variadic GP leaf calls, and cold fallback (#6504).
 // Keep `cold` + `preserve_most` on the entry so callers in .text.wf_hot_be keep identical branch layout (+0 B!).
@@ -13287,6 +13310,10 @@ static WfExprOut wf_expr_call_slow_cold(
             .next_p = next_p,
             .cc = 0u,
         };
+    }
+    if (BUSTER_UNLIKELY(bk == WF_SYM_FUNC && !eng->failed && wf_ident_is_math_builtin_cold(eng, fid)))
+    {
+        wf_math_call_check_span_cold(eng, fid, lparen, end);
     }
     if (BUSTER_UNLIKELY(undeclared && (fb0 & BUSTER_WF_FUNC_NORETURN_BIT) != 0u && bk == WF_SYM_FUNC))
     {
@@ -19473,6 +19500,7 @@ typedef struct
 } WfTypeFrame;
 
 #define BUSTER_WF_TYPE_ARGS WF_TOK_LPAREN // the `bin_op` of a builtin's call
+#define BUSTER_WF_TYPE_MATH_ARGS WF_TOK_RPAREN // the `bin_op` of a math library builtin's call (#6888)
 
 static inline void wf_type_pfx_add(WfEngine* eng, WfTypePfx* pfx, uint8_t op)
 {
@@ -20130,6 +20158,80 @@ static WfExprInfo wf_expr_prefix_cold(WfEngine* eng, uint8_t op, WfExprInfo x, W
 
 // What the expression [s, e) is, which no code is made for. A string literal is a pointer here, with its size in *out_str_bytes.
 
+// Checks C17 6.5.16.1p1 assignment compatibility of argument ARG (at tokens [S, E)) for a scalar or output-pointer
+// parameter PARAM of a math library builtin (#6888).
+BUSTER_WF_PRESERVE_TAIL_COLD
+static void wf_math_arg_check_cold(WfEngine* eng, WfType param, WfExprInfo arg, uint32_t s, uint32_t e)
+{
+    if (!eng->failed && wf_checks_on(eng))
+    {
+        const WfType pt = wf_type_plain(eng, param);
+        const WfExprInfo val = wf_expr_convert(eng, arg);
+        const WfType at = val.type;
+        const bool p_ptr = wf_type_is_pointer(pt);
+        const bool a_ptr = wf_type_is_pointer(at);
+        const bool a_void = !a_ptr && (at.word & BUSTER_WF_TY_VOID) != 0u;
+        const bool a_vec = !a_ptr && wf_ty_is_vector(eng, at.word);
+        const bool a_complex = !a_ptr && wf_ty_is_complex(eng, at.word);
+        const bool a_agg = !a_ptr && !a_vec && !a_complex && (at.word & BUSTER_WF_TY_STRUCT) != 0u;
+        const bool p_fp = !p_ptr && (wf_ty_is_float(pt.word) || wf_ty_is_ldouble(pt.word));
+        const bool a_fp = !a_ptr && (wf_ty_is_float(at.word) || wf_ty_is_ldouble(at.word) || a_complex);
+        if (a_void)
+        {
+            wf_fail_cold(eng, "a void expression cannot be used as a value");
+        }
+        else if (a_vec)
+        {
+            wf_fail_cold(eng, BUSTER_WF_VEC_CAST_ERROR);
+        }
+        else if (a_agg)
+        {
+            wf_fail_cold(eng, "a struct or union value cannot be converted to a scalar type");
+        }
+        else if ((p_fp && a_ptr) || (p_ptr && a_fp))
+        {
+            wf_fail_cold(eng, "a floating value and a pointer cannot be converted to each other");
+        }
+        else if (!p_ptr)
+        {
+            if (a_ptr)
+            {
+                wf_fail_cold(eng, "an argument's type is incompatible with its integer parameter");
+            }
+        }
+        else if (a_ptr)
+        {
+            const WfType dst_to = wf_type_target(eng, pt);
+            const WfType src_to = wf_type_target(eng, at);
+            const WfType dst_plain = wf_type_plain(eng, dst_to);
+            const WfType src_plain = wf_type_plain(eng, src_to);
+            const bool fn_ptr = wf_ty_is_fn_type(src_to.word);
+            const bool src_atomic = wf_ty_is_atomic(src_plain.word) || wf_type_kind(eng, src_plain) == WF_ROW_ATOMIC;
+            const bool dst_atomic = wf_ty_is_atomic(dst_plain.word) || wf_type_kind(eng, dst_plain) == WF_ROW_ATOMIC;
+            const bool void_ptr = !fn_ptr && !src_atomic && src_plain.word == wf_ty_void();
+            const bool compat = !fn_ptr && (void_ptr || (!dst_atomic && !src_atomic && wf_type_compatible(eng, dst_plain, src_plain)));
+            const uint32_t lost = wf_type_own_quals(eng, src_to.code) & ~wf_type_own_quals(eng, dst_to.code);
+            if (!compat)
+            {
+                wf_fail_cold(eng, "an argument's type is incompatible with its pointer parameter");
+            }
+            else if (lost != 0u)
+            {
+                wf_fail_cold(eng, "an argument's pointer discards qualifiers of its target type");
+            }
+        }
+        else
+        {
+            const bool lit_zero = s + 1u == e && eng->tile->kind[s] == WF_TOK_INT && eng->tile->data[s] == 0u;
+            const bool is_null = wf_type_is_int(at) && (lit_zero || wf_const_is_null_cold(eng, s, e));
+            if (!is_null && !eng->failed)
+            {
+                wf_fail_cold(eng, "an argument's type is incompatible with its pointer parameter");
+            }
+        }
+    }
+}
+
 // The row of the builtin that the call at token P is one of, or NULL: also for one whose type or arguments the typer doesn't take from
 // its row.
 static inline const WfBuiltinSig* wf_builtin_sig_at(const WfEngine* eng, uint32_t p)
@@ -20662,6 +20764,49 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 x = wf_expr_value(int_type);
                 post_start = close;
             }
+            else if (prim_call && sig == NULL && prim == WF_TOK_IDENT &&
+                     wf_ident_is_math_builtin_cold(eng, datas[cur_s]) &&
+                     (eng->binds[datas[cur_s]] == 0u || wf_bind_sym_kind(eng->binds[datas[cur_s]]) == WF_SYM_FUNC))
+            {
+                const uint32_t id = datas[cur_s];
+                if (eng->binds[id] == 0u)
+                {
+                    (void)wf_library_builtin_bind_cold(eng, id);
+                }
+                if (eng->fn_proto_idx[id] != 0u)
+                {
+                    wf_materialize_fn_proto_cold(eng, id);
+                }
+                const WfBind fb = eng->binds[id];
+                wf_check_half_float_fn(eng, id);
+                const uint32_t close = wf_group_end(kinds, cur_s + 1u, cur_e);
+                const bool closed = close > cur_s + 1u && kinds[close - 1u] == WF_TOK_RPAREN;
+                const uint32_t args = closed ? wf_count_args_cold(kinds, cur_s + 2u, close - 1u) : 0u;
+                const uint32_t sig_idx = wf_bind_sym_kind(fb) == WF_SYM_FUNC ? wf_bind_fn_sig(fb) : 0u;
+                if (closed)
+                {
+                    wf_call_count_check_cold(eng, fb, args);
+                }
+                if (args != 0u && !eng->failed && sig_idx != 0u && sig_idx <= eng->fn_sig_count && wf_type_frame_room_cold(eng, fsp + 1u))
+                {
+                    fsp = wf_type_frame_push_cold(eng, fstk, fsp, close, cur_e, &pfx);
+                    fstk[fsp].bin_op = BUSTER_WF_TYPE_MATH_ARGS;
+                    fstk[fsp].scoped = false;
+                    fstk[fsp].undo_mark = id;
+                    fstk[fsp].arg = 0u;
+                    fstk[fsp].args = args;
+                    cur_e = wf_find_comma(kinds, cur_s + 2u, close - 1u);
+                    cur_s += 2u;
+                    fstk[fsp].post_s = cur_s;
+                    fstk[fsp].post_e = cur_e;
+                    fstk[fsp].rhs_s = cur_e + 1u;
+                    fstk[fsp].rhs_e = close - 1u;
+                    fsp += 1u;
+                    continue;
+                }
+                post_start = close;
+                x = wf_expr_value(wf_type_plain(eng, wf_type_make(wf_val_type(fb), wf_ident_code(eng, id))));
+            }
             else if (prim_call && sig == NULL && prim == WF_TOK_IDENT && wf_folded_builtin_type_cold(eng, cur_s, &x.type))
             {
                 x = wf_expr_value(x.type);
@@ -20910,6 +21055,32 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 str_bytes = 0u;
                 break;
             }
+            if (fstk[top].bin_op == BUSTER_WF_TYPE_MATH_ARGS)
+            {
+                WfTypeFrame* const call = &fstk[top];
+                const uint32_t fid = call->undo_mark;
+                const WfBind fb = eng->binds[fid];
+                const uint32_t sig_idx = wf_bind_fn_sig(fb);
+                if (sig_idx != 0u && sig_idx <= eng->fn_sig_count && call->arg < eng->fn_sigs[sig_idx].nparams)
+                {
+                    const WfType param = wf_param_word_full(eng, wf_fn_sig_param_word(eng, &eng->fn_sigs[sig_idx], call->arg));
+                    wf_math_arg_check_cold(eng, param, x, call->post_s, call->post_e);
+                }
+                call->arg += 1u;
+                if (call->arg < call->args && !eng->failed)
+                {
+                    cur_s = call->rhs_s;
+                    cur_e = wf_find_comma(kinds, cur_s, call->rhs_e);
+                    call->post_s = cur_s;
+                    call->post_e = cur_e;
+                    call->rhs_s = cur_e + 1u;
+                    break;
+                }
+                x = wf_expr_value(wf_type_plain(eng, wf_type_make(wf_val_type(fb), wf_ident_code(eng, fid))));
+                fsp = top;
+                str_bytes = 0u;
+                continue;
+            }
             if (fstk[top].bin_op == BUSTER_WF_TYPE_ARGS)
             {
                 WfTypeFrame* const call = &fstk[top];
@@ -21088,6 +21259,71 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
         *out_str_bytes = str_bytes;
     }
     return x;
+}
+
+// Checks the NARGS arguments at [ARG_S[i], ARG_E[i]) of a direct call to the math library builtin FID against its
+// signature (#6888). Shared by -O0 and B1 so both drivers enforce C17 6.5.16.1p1 with identical diagnostics.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static void wf_math_call_check_args_cold(
+    WfEngine* eng, uint32_t fid, const uint32_t* arg_s, const uint32_t* arg_e, uint32_t nargs)
+{
+    if (!eng->failed && wf_checks_on(eng) && fid != 0u && fid <= eng->ident_count)
+    {
+        const WfBind fb = eng->binds[fid];
+        if (wf_bind_sym_kind(fb) == WF_SYM_FUNC)
+        {
+            const uint32_t sig_idx = wf_bind_fn_sig(fb);
+            const WfFnSig* const sig = sig_idx != 0u && sig_idx <= eng->fn_sig_count ? &eng->fn_sigs[sig_idx] : NULL;
+            if (sig != NULL)
+            {
+                wf_call_count_check_cold(eng, fb, nargs);
+                const uint32_t limit = nargs < sig->nparams ? nargs : sig->nparams;
+                for (uint32_t i = 0u; i < limit && !eng->failed; i += 1u)
+                {
+                    const WfType param = wf_param_word_full(eng, wf_fn_sig_param_word(eng, sig, i));
+                    const WfExprInfo arg = wf_infer_expr_type_cold(eng, arg_s[i], arg_e[i], NULL);
+                    wf_math_arg_check_cold(eng, param, arg, arg_s[i], arg_e[i]);
+                }
+            }
+        }
+    }
+}
+
+// Scans the argument token spans of a direct call whose '(' is at LPAREN (within END) and checks each argument of the
+// math library builtin FID against its signature (#6888).
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static void wf_math_call_check_span_cold(WfEngine* eng, uint32_t fid, uint32_t lparen, uint32_t end)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, lparen + 1u, end, tile->paren_depth[lparen]);
+    if (!eng->failed && rp < end)
+    {
+        uint32_t arg_s[BUSTER_WF_MAX_PARAMS];
+        uint32_t arg_e[BUSTER_WF_MAX_PARAMS];
+        uint32_t nargs = 0u;
+        uint32_t p = lparen + 1u;
+        bool valid_syntax = true;
+        while (p < rp && valid_syntax)
+        {
+            const uint32_t comma = wf_find_comma(kinds, p, rp);
+            if (comma == p || (comma < rp && comma + 1u == rp) || nargs >= BUSTER_WF_MAX_PARAMS)
+            {
+                valid_syntax = false;
+            }
+            else
+            {
+                arg_s[nargs] = p;
+                arg_e[nargs] = comma;
+                nargs += 1u;
+                p = comma < rp ? comma + 1u : rp;
+            }
+        }
+        if (valid_syntax)
+        {
+            wf_math_call_check_args_cold(eng, fid, arg_s, arg_e, nargs);
+        }
+    }
 }
 
 // An object that an expression names is read even where nobody uses its value: a volatile or _Atomic one's access is a side effect (C17

@@ -783,3 +783,28 @@ sizes_in_parameter_specifiers|ok||int k; int (*g)(__typeof__(int (*)[k]) a); typ
 undeclared_size_in_parameter_specifiers|use of undeclared identifier 'nope'||int f(__typeof__(int (*)[nope]) a) { return 0; }
 undeclared_size_in_old_style_specifiers|use of undeclared identifier 'nope'||int f(a) __typeof__(int (*)[nope]) a; { return 0; }
 variable_size_in_file_scope_specifiers|a variably modified type at file scope||int k; __typeof__(int (*)[k]) a; int f(void) { return 0; }
+math_scalbn_struct|a struct or union value cannot be converted to a scalar type||struct S { int k; }; void f(void) { struct S s = { 0 }; (void)__builtin_scalbn(1.0, s); }
+math_scalbn_pointer|an argument's type is incompatible with its integer parameter||void f(int *p) { (void)__builtin_scalbn(1.0, p); }
+math_scalbn_vector|a vector converts only to and from a vector or an integer of its size||typedef int V4 __attribute__((vector_size(16))); void f(V4 v) { (void)__builtin_scalbn(1.0, v); }
+math_frexp_double_ptr|an argument's type is incompatible with its pointer parameter||void f(void) { double q; (void)__builtin_frexp(1.0, &q); }
+math_frexp_atomic_ptr|an argument's type is incompatible with its pointer parameter||void f(_Atomic int *p) { (void)__builtin_frexp(1.0, p); }
+math_frexp_fn_ptr|an argument's type is incompatible with its pointer parameter||void g(void); void f(void) { (void)__builtin_frexp(1.0, g); }
+math_frexp_non_null_int|an argument's type is incompatible with its pointer parameter||void f(int x) { (void)__builtin_frexp(1.0, x); }
+math_frexp_const_int_zero|an argument's type is incompatible with its pointer parameter||void f(void) { const int z = 0; (void)__builtin_frexp(1.0, z); }
+math_frexp_float_ptr_arg|a floating value and a pointer cannot be converted to each other||void f(void) { (void)__builtin_frexp(1.0, 0.0); }
+math_frexp_second_call|an argument's type is incompatible with its pointer parameter||void f(void) { int e; double q; (void)__builtin_frexp(1.0, &e); (void)__builtin_frexp(1.0, &q); }
+math_modf_float_ptr|an argument's type is incompatible with its pointer parameter||void f(float *p) { (void)__builtin_modf(1.0, p); }
+math_expl_struct|a struct or union value cannot be converted to a scalar type||struct S { int k; }; void f(void) { struct S s = { 0 }; (void)__builtin_expl(s); }
+math_expl_pointer|a floating value and a pointer cannot be converted to each other||void f(int *p) { (void)__builtin_expl(p); }
+math_expl_vector|a vector converts only to and from a vector or an integer of its size||typedef int V4 __attribute__((vector_size(16))); void f(V4 v) { (void)__builtin_expl(v); }
+math_expl_void|a void expression cannot be used as a value||void g(void); void f(void) { (void)__builtin_expl(g()); }
+math_fabsl_struct|a struct or union value cannot be converted to a scalar type||struct S { int k; }; void f(struct S s) { (void)__builtin_fabsl(s); }
+math_sizeof_scalbn_struct|a struct or union value cannot be converted to a scalar type||struct S { int k; }; int f(struct S s) { return sizeof(__builtin_scalbn(1.0, s)); }
+math_sizeof_frexp_double_ptr|an argument's type is incompatible with its pointer parameter||int f(void) { double q; return sizeof(__builtin_frexp(1.0, &q)); }
+math_sizeof_expl_struct|a struct or union value cannot be converted to a scalar type||struct S { int k; }; int f(struct S s) { return sizeof(__builtin_expl(s)); }
+math_sizeof_fabsl_struct|a struct or union value cannot be converted to a scalar type||struct S { int k; }; int f(struct S s) { return sizeof(__builtin_fabsl(s)); }
+math_sizeof_copysign_struct|a struct or union value cannot be converted to a scalar type||struct S { int k; }; int f(struct S s) { return sizeof(__builtin_copysign(1.0, s)); }
+ldouble_call_struct|a struct or union value cannot be converted to a scalar type||struct S { int k; }; long double g(long double); void f(struct S s) { (void)g(s); }
+ldouble_return_pointer|a floating value and a pointer cannot be converted to each other||long double f(int *p) { return p; }
+ldouble_return_vector|a vector converts only to and from a vector or an integer of its size||typedef int V4 __attribute__((vector_size(16))); long double f(V4 v) { return v; }
+math_args_valid_ok|ok||enum { Z = 0 }; double f(short a, int *const pc, void *vp) { int e[2] = { 0 }; double ip = 0.0; return __builtin_scalbn(a, a) + __builtin_frexp(a, pc) + __builtin_frexp(a, vp) + __builtin_frexp(a, e) + __builtin_frexp(a, 0) + __builtin_frexp(a, (void *)0) + __builtin_frexp(a, Z) + __builtin_modf(a, &ip) + (double)__builtin_expl(a) + (double)sizeof(__builtin_frexp(1.0, 0)); }

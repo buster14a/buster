@@ -2840,10 +2840,22 @@ static WfVal wf_emit_ldouble_cast_cold(WfEngine* eng, WfVal src_in, uint32_t dst
     WfVal result;
     const WfVal src = wf_cx_real_src(eng, src_in, dst_ty);
     const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(src));
-    if (BUSTER_UNLIKELY((src_ty & BUSTER_WF_TY_PTR_MASK) == 0u && (src_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) != 0u &&
-                        wf_cast_invalid_cold(eng, src_ty, dst_ty)))
+    const bool dst_in_mem = wf_ty_is_ldouble(dst_ty) || wf_ty_is_i128(dst_ty);
+    if (BUSTER_UNLIKELY(wf_ty_is_vector(eng, src_ty)))
     {
-        result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, dst_ty, wf_i128_alloc_temp_cold(eng));
+        if (wf_checks_on(eng))
+        {
+            wf_fail_cold(eng, BUSTER_WF_VEC_CAST_ERROR);
+        }
+        result = dst_in_mem ? wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, dst_ty, wf_i128_alloc_temp_cold(eng))
+                            : wf_val_pack(dst_reg, 0u, dst_ty, 0);
+    }
+    else if (BUSTER_UNLIKELY((((src_ty & BUSTER_WF_TY_PTR_MASK) == 0u && (src_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) != 0u) ||
+                              ((src_ty | dst_ty) & BUSTER_WF_TY_PTR_MASK) != 0u) &&
+                             wf_cast_invalid_cold(eng, src_ty, dst_ty)))
+    {
+        result = dst_in_mem ? wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, dst_ty, wf_i128_alloc_temp_cold(eng))
+                            : wf_val_pack(dst_reg, 0u, dst_ty, 0);
     }
     else if (wf_ty_is_float128(dst_ty) || wf_ty_is_float128(src_ty))
     {
@@ -3142,7 +3154,9 @@ static WfVal wf_emit_vec_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, ui
                                   ? "a void expression cannot be used as a value"
                                   : BUSTER_WF_VEC_CAST_ERROR);
         }
-        result = wf_val_pack(dst_reg, dst_vec ? BUSTER_WF_VAL_LVAL : 0u, dst_ty, 0);
+        result = wf_ty_is_ldouble(dst_ty) || wf_ty_is_i128(dst_ty)
+                     ? wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, dst_ty, wf_i128_alloc_temp_cold(eng))
+                     : wf_val_pack(dst_reg, dst_vec ? BUSTER_WF_VAL_LVAL : 0u, dst_ty, 0);
     }
     else if (src_in_memory)
     {
@@ -3210,7 +3224,9 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
                                   (((src_ty | dst_ty) & BUSTER_WF_TY_FLOAT) != 0u && ((src_ty | dst_ty) & BUSTER_WF_TY_PTR_MASK) != 0u)) &&
                                  wf_cast_invalid_cold(eng, src_ty, dst_ty)))
         {
-            result = wf_val_pack(dst_reg, 0u, dst_ty, 0);
+            result = wf_ty_is_ldouble(dst_ty) || wf_ty_is_i128(dst_ty)
+                         ? wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, dst_ty, wf_i128_alloc_temp_cold(eng))
+                         : wf_val_pack(dst_reg, 0u, dst_ty, 0);
         }
         else
         {
@@ -8270,6 +8286,12 @@ static WfVal wf_call_full_cast_arg_cold(
             {
                 aty = pty;
             }
+        }
+        else if (BUSTER_UNLIKELY(!p_st && a_st))
+        {
+            // Convert or diagnose struct/union/vector arguments before scalar or x87 long double materialization (#6888).
+            av = wf_emit_cast_cold(eng, av, pty, WF_REG_RAX);
+            aty = pty;
         }
         else if (!p_st && !a_st)
         {

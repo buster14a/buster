@@ -5129,8 +5129,23 @@ BUSTER_WF_COLD
 static bool wf_b1_cast_invalid_cold(WfB1FnCtx* fc, WfB1Val v, uint32_t dst)
 {
     const uint32_t src = wf_b1_v_kind(v) == WF_B1_V_FN_SYM ? wf_b1_fn_ptr_type(fc, v) : v.wf_ty;
-    return !wf_b1_is_void(dst) && !wf_ty_is_complex(fc->eng, src) &&
-           (wf_ty_is_vector(fc->eng, src) || wf_ty_is_vector(fc->eng, dst) ? wf_b1_vec_cast_invalid(fc, src, dst) : wf_cast_invalid_cold(fc->eng, src, dst));
+    bool invalid = false;
+    if (!wf_b1_is_void(dst) && !wf_ty_is_complex(fc->eng, src))
+    {
+        if (wf_ty_is_vector(fc->eng, src) || wf_ty_is_vector(fc->eng, dst))
+        {
+            invalid = !wf_vec_cast_ok_cold(fc->eng, src, dst);
+            if (invalid)
+            {
+                wf_b1_invalid(fc->eng, wf_b1_is_void(src) ? "a void expression cannot be used as a value" : BUSTER_WF_VEC_CAST_ERROR);
+            }
+        }
+        else
+        {
+            invalid = wf_cast_invalid_cold(fc->eng, src, dst);
+        }
+    }
+    return invalid;
 }
 
 // Whether C has no conversion of V to the scalar type DST: from a struct or a void expression, or between a floating value and a

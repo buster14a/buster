@@ -42,6 +42,12 @@
 6.5.2.2p1|call_incomplete|a function takes or returns an incomplete type|struct s; struct s g(void); void f(void) { g(); }|struct s; struct s *g(void); void f(void) { g(); }
 6.5.2.2p2|call_too_many|too many arguments to function call|int g(int); int f(void) { return g(1, 2); }|int g(int, ...); int f(void) { return g(1, 2); }
 6.5.2.2p2|call_int_for_struct|an argument's type is incompatible with its structure, union or vector parameter|struct s { int a; }; int g(struct s); int f(int v) { return g(v); }|struct s { int a; }; int g(struct s); int f(int v) { return g((struct s){ v }); }
+6.5.2.2p2|math_frexp_const_ptr|an argument's pointer discards qualifiers of its target type|void f(const int *p) { (void)__builtin_frexp(1.0, p); }|void f(int *p) { (void)__builtin_frexp(1.0, p); }
+6.5.2.2p2|math_frexp_volatile_ptr|an argument's pointer discards qualifiers of its target type|void f(volatile int *p) { (void)__builtin_frexp(1.0, p); }|void f(int *p) { (void)__builtin_frexp(1.0, p); }
+6.5.2.2p2|math_frexp_const_void_null|an argument's pointer discards qualifiers of its target type|void f(void) { (void)__builtin_frexp(1.0, (const void *)0); }|void f(void) { (void)__builtin_frexp(1.0, (void *)0); }
+6.5.2.2p2|math_frexp_unsigned_ptr|an argument's type is incompatible with its pointer parameter|void f(unsigned int *p) { (void)__builtin_frexp(1.0, p); }|void f(int *p) { (void)__builtin_frexp(1.0, p); }
+6.5.2.2p2|math_modf_const_ptr|an argument's pointer discards qualifiers of its target type|void f(const double *p) { (void)__builtin_modf(1.0, p); }|void f(double *p) { (void)__builtin_modf(1.0, p); }
+6.5.2.2p2|math_sizeof_frexp_const_ptr|an argument's pointer discards qualifiers of its target type|int f(const int *p) { return (int)sizeof(__builtin_frexp(1.0, p)); }|int f(int *p) { return (int)sizeof(__builtin_frexp(1.0, p)); }
 6.5.2.3p1|member_unknown|no member named 'c'|struct s { int b; }; int f(struct s a) { return a.c; }|struct s { int b, c; }; int f(struct s a) { return a.c; }
 6.5.2.3p1|member_pointer|a member of what is no struct or union|struct s { int n; }; int f(struct s *v) { return v.n; }|struct s { int n; }; int f(struct s *v) { return (*v).n; }
 6.5.2.3p1|member_int|a member of what is no struct or union|int f(int v) { return v.n; }|struct s { int n; }; int f(struct s v) { return v.n; }
