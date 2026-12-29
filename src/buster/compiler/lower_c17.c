@@ -4956,7 +4956,7 @@ static int64_t wf_offsetof_walk_cold(
     const uint32_t* const datas = tile->data;
     const uint8_t* const pdepths = tile->paren_depth;
     p += 1u; // skip __builtin_offsetof
-    int64_t total_off = 0;
+    uint64_t total_off = 0u;
     if (p < limit && kinds[p] == WF_TOK_LPAREN)
     {
         const uint8_t pd = pdepths[p];
@@ -4980,7 +4980,7 @@ static int64_t wf_offsetof_walk_cold(
                 wf_expect(eng, kinds[p - 1u] == WF_TOK_COMMA || kinds[p - 1u] == WF_TOK_DOT, p);
                 const uint32_t sid = (cur_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
                 const WfVal mf = wf_member_lookup(eng, sid, datas[p++]);
-                total_off += (int64_t)wf_val_disp(mf);
+                total_off += (uint64_t)(uint32_t)wf_val_disp(mf);
                 cur_ty = wf_val_type(mf);
                 continue;
             }
@@ -5028,7 +5028,7 @@ static int64_t wf_offsetof_walk_cold(
                     }
                 }
                 p = after;
-                total_off += idx * (int64_t)size;
+                total_off += (uint64_t)idx * (uint64_t)size;
                 cur_ty = elem_ty;
                 continue;
             }
@@ -5041,7 +5041,7 @@ static int64_t wf_offsetof_walk_cold(
     {
         *out_next = p;
     }
-    return total_off;
+    return (int64_t)total_off;
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -5066,12 +5066,17 @@ static WfVal wf_lower_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
     uint32_t count = 0u;
     const uint32_t size_ty = wf_ty_scalar(3u, true);
     const int64_t off = wf_offsetof_walk_cold(eng, p, end, out_next, indexes, &count, NULL);
-    WfVal result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, size_ty, (int32_t)off);
-    if (count != 0u)
+    WfVal result;
+    if (count == 0u)
+    {
+        result = wf_pack_or_emit_i64(eng, size_ty, (uint64_t)off, dst);
+    }
+    else
     {
         // The sum is in the frame while the next subscript is evaluated.
         eng->fn_next_slot -= 8;
         const int32_t slot = eng->fn_next_slot;
+        const uint8_t tmp = dst == WF_REG_R11 ? WF_REG_RCX : WF_REG_R11;
         for (uint32_t i = 0u; i < count; i += 1u)
         {
             const WfVal index = wf_lower_expr_slice_ex(eng, indexes[i].s, indexes[i].e, dst, outer_live);
@@ -5079,8 +5084,8 @@ static WfVal wf_lower_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
             wf_em_d(eng, WF_MOP_IMUL_RI | (3u << 6), dst, dst, (int32_t)indexes[i].size);
             if (i != 0u)
             {
-                wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), WF_REG_R11, WF_REG_RBP, slot);
-                wf_em_rr(eng, WF_MOP_ADD_RR | (3u << 6), dst, WF_REG_R11);
+                wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), tmp, WF_REG_RBP, slot);
+                wf_em_rr(eng, WF_MOP_ADD_RR | (3u << 6), dst, tmp);
             }
             if (i + 1u < count)
             {
@@ -5089,7 +5094,15 @@ static WfVal wf_lower_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
         }
         if (off != 0)
         {
-            wf_em_d(eng, WF_MOP_ADD_RI | (3u << 6), dst, 0u, (int32_t)off);
+            if (wf_disp_fits32((uint64_t)off))
+            {
+                wf_em_d(eng, WF_MOP_ADD_RI | (3u << 6), dst, 0u, (int32_t)off);
+            }
+            else
+            {
+                wf_emit_movabs_i64_cold(eng, tmp, (uint64_t)off);
+                wf_em_rr(eng, WF_MOP_ADD_RR | (3u << 6), dst, tmp);
+            }
         }
         result = wf_val_pack(dst, 0u, size_ty, 0);
     }
