@@ -3652,14 +3652,31 @@ static void wf_extra_write_drel_cold(WfEngine* eng, WfExtraLayout* xl, uint8_t* 
     }
 }
 
-// .rela.tdata: the address constants of thread-local objects (#5850).
-BUSTER_WF_COLD
-static void wf_write_tdata_relas_cold(const WfEngine* eng, Elf64_Rela* relas)
+// Writes relocations as the object has them, four at a time: the offset, the type and the symbol's number, and the addend.
+// A symbol with the top bit is a section's and has its number there; one of the unit has it in sym_remap.
+static void wf_write_relas(const WfEngine* eng, const WfObjReloc* relocs, uint32_t count, Elf64_Rela* out)
 {
-    for (uint32_t i = 0u; i < eng->init_other.reloc_count; i += 1u)
+    // The 24 words of four entries, from the words of four records and from their signs (16 and up). An offset has none.
+    const __m512i symbols = _mm512_setr_epi32(1, 5, 9, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    const __m512i records = _mm512_setr_epi32(0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3);
+    const __m512i first = _mm512_setr_epi32(0, 16, 3, 1, 2, 18, 4, 20, 7, 5, 6, 22, 8, 24, 11, 9);
+    const __m512i last = _mm512_setr_epi32(10, 26, 12, 28, 15, 13, 14, 30, 0, 0, 0, 0, 0, 0, 0, 0);
+    const __m128i sym_count = _mm_set1_epi32((int)eng->sym_count);
+    for (uint32_t i = 0u; i < count; i += 4u)
     {
-        const WfObjReloc* const r = &eng->init_other.relocs[i];
-        relas[i] = wf_extra_rela(eng, r, r->offset);
+        const uint32_t n = count - i < 4u ? count - i : 4u;
+        const __m512i r = _mm512_maskz_loadu_epi32((__mmask16)_bzhi_u32(UINT32_MAX, 4u * n), (const void*)(relocs + i));
+        const __m128i sym = _mm512_castsi512_si128(_mm512_permutexvar_epi32(symbols, r));
+        const __m128i top = _mm_srai_epi32(sym, 31);
+        const __m128i section = _mm_and_si128(top, _mm_and_si128(sym, _mm_set1_epi32(INT32_MAX)));
+        const __m128i unit = _mm_andnot_si128(top, _mm_cmpgt_epi32(sym_count, sym));
+        const __m128i number = _mm_mask_i32gather_epi32(section, (const int*)eng->sym_remap, sym, unit, 4);
+        const __m512i named = _mm512_mask_permutexvar_epi32(r, 0x2222, records, _mm512_castsi128_si512(number));
+        const __m512i signs = _mm512_srai_epi32(r, 31);
+        const uint32_t words = _bzhi_u32(UINT32_MAX, 6u * n);
+        uint32_t* const to = (uint32_t*)(void*)(out + i);
+        _mm512_mask_storeu_epi32(to, (__mmask16)words, _mm512_permutex2var_epi32(named, first, signs));
+        _mm512_mask_storeu_epi32(to + 16u, (__mmask16)(words >> 16u), _mm512_permutex2var_epi32(named, last, signs));
     }
 }
 
@@ -4240,43 +4257,14 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                 {
                     eh->e_shoff = shdr_off;
 
-                    // Serialize .rela.text using populated remap[] (bit 31 set => direct ELF section symbol!)
-                    Elf64_Rela* const relas = (Elf64_Rela*)(out + rela_off);
-                    const uint32_t nrel = eng->reloc_count;
-                    for (uint32_t i = 0u; i < nrel; i += 1u)
-                    {
-                        const WfObjReloc* const r = eng->relocs + i;
-                        const uint32_t esym = (r->sym_idx & UINT32_C(0x80000000)) != 0u
-                                                  ? (r->sym_idx & UINT32_C(0x7fffffff))
-                                                  : (r->sym_idx < sym_end ? remap[r->sym_idx] : 0u);
-                        relas[i] = (Elf64_Rela){
-                            .r_offset = r->offset,
-                            .r_info = ELF64_R_INFO(esym, r->type),
-                            .r_addend = r->addend,
-                        };
-                    }
-
+                    wf_write_relas(eng, eng->relocs, eng->reloc_count, (Elf64_Rela*)(out + rela_off));
                     if (has_drel && xl == NULL)
                     {
-                        Elf64_Rela* const drelas = (Elf64_Rela*)(out + data_rela_off);
-                        const uint32_t ndrel = eng->data_reloc_count;
-                        for (uint32_t i = 0u; i < ndrel; i += 1u)
-                        {
-                            const WfObjReloc* const r = eng->data_relocs + i;
-                            const uint32_t esym = (r->sym_idx & UINT32_C(0x80000000)) != 0u
-                                                      ? (r->sym_idx & UINT32_C(0x7fffffff))
-                                                      : (r->sym_idx < sym_end ? remap[r->sym_idx] : 0u);
-                            drelas[i] = (Elf64_Rela){
-                                .r_offset = r->offset,
-                                .r_info = ELF64_R_INFO(esym, r->type),
-                                .r_addend = r->addend,
-                            };
-                        }
+                        wf_write_relas(eng, eng->data_relocs, eng->data_reloc_count, (Elf64_Rela*)(out + data_rela_off));
                     }
-
                     if (BUSTER_UNLIKELY(has_trel))
                     {
-                        wf_write_tdata_relas_cold(eng, (Elf64_Rela*)(out + tdata_rela_off));
+                        wf_write_relas(eng, eng->init_other.relocs, ntrel, (Elf64_Rela*)(out + tdata_rela_off));
                         memcpy(out + shstrtab_off + shstrtab_base_size, tdata_rela_name, sizeof(tdata_rela_name));
                     }
 
