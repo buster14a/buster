@@ -21,6 +21,14 @@ extern int rd_named[4];
 rd_open rd_named = { 9, 8 };
 extern _Thread_local int rd_thread[4];
 _Thread_local int rd_thread[] = { 5 };
+// An attribute may come before the storage class.
+__attribute__((aligned(8))) _Thread_local int rd_attr_thread = 4;
+__attribute__((weak)) __thread int rd_attr_weak = 6;
+static __attribute__((unused)) _Thread_local int rd_attr_static = 7;
+int* rd_attr_static_place(void)
+{
+    return &rd_attr_static;
+}
 extern int rd_two[2];
 int rd_counted[] = { 1, 2, 3 };
 extern int rd_counted[];
