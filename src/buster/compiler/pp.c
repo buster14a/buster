@@ -14952,34 +14952,6 @@ static inline bool wf_pp_if_unsigned(const WfEngine* eng, uint32_t id)
     return (eng->i64_type[id] & BUSTER_WF_TY_UNSIGNED) != 0u && eng->i64_is_ll[id] != BUSTER_WF_I64_BASE_UNSIGNED;
 }
 
-// The precedence of `#if`'s binary operators, 0 for any other token. `?:` is 2, the comma 1 and a prefix operator 13.
-#define BUSTER_WF_PP_PREC_PREFIX 13u
-static const uint8_t wf_pp_prec[WF_TOK_PERCENT + 1] = {
-    [WF_TOK_LOR] = 3u,
-    [WF_TOK_LAND] = 4u,
-    [WF_TOK_BITOR] = 5u,
-    [WF_TOK_BITXOR] = 6u,
-    [WF_TOK_AMP] = 7u,
-    [WF_TOK_EQ] = 8u,
-    [WF_TOK_NE] = 8u,
-    [WF_TOK_LT] = 9u,
-    [WF_TOK_LE] = 9u,
-    [WF_TOK_GT] = 9u,
-    [WF_TOK_GE] = 9u,
-    [WF_TOK_SHL] = 10u,
-    [WF_TOK_SHR] = 10u,
-    [WF_TOK_PLUS] = 11u,
-    [WF_TOK_MINUS] = 11u,
-    [WF_TOK_STAR] = 12u,
-    [WF_TOK_SLASH] = 12u,
-    [WF_TOK_PERCENT] = 12u,
-};
-
-static inline uint32_t wf_pp_binop_prec(uint8_t tok)
-{
-    return tok <= WF_TOK_PERCENT ? wf_pp_prec[tok] : 0u;
-}
-
 // The operator TOK on two values that are evaluated, by the operation that constants use too (wf_int_binary).
 BUSTER_WF_WARM_FE
 static WfPpVal wf_pp_arithmetic(uint8_t tok, WfPpVal a, WfPpVal b)
@@ -14987,18 +14959,21 @@ static WfPpVal wf_pp_arithmetic(uint8_t tok, WfPpVal a, WfPpVal b)
     const uint32_t bits = 8u << (BUSTER_WF_TARGET_UINTMAX_T.word & BUSTER_WF_TY_SIZE_MASK);
     const bool shift = tok == WF_TOK_SHL || tok == WF_TOK_SHR;
     const bool uns = a.uns || (!shift && b.uns);
-    const __int128 x = uns ? (__int128)(uint64_t)a.v : (__int128)a.v;
-    const __int128 y = b.uns || (uns && !shift) ? (__int128)(uint64_t)b.v : (__int128)b.v;
-    // Out of range, clang's preprocessor shifts everything out, by a negative count too, not as its constants do.
-    const bool out = shift && (y < 0 || y >= bits);
-    __int128 value = 0;
-    const WfIntOutcome outcome = wf_int_binary(tok, x, y, bits, uns, true, &value);
-    const bool compares = tok >= WF_TOK_EQ && tok <= WF_TOK_GE;
-    return (WfPpVal){
-        .v = out && tok == WF_TOK_SHL ? 0 : (int64_t)value,
-        .uns = uns && !compares,
-        .by_zero = a.by_zero || b.by_zero || outcome == WF_INT_BY_ZERO,
-    };
+    WfPpVal result = { .uns = false, .by_zero = a.by_zero || b.by_zero };
+    if (BUSTER_UNLIKELY(a.uns || b.uns || !wf_int_signed64(tok, a.v, b.v, &result.v)))
+    {
+        const __int128 x = uns ? (__int128)(uint64_t)a.v : (__int128)a.v;
+        const __int128 y = b.uns || (uns && !shift) ? (__int128)(uint64_t)b.v : (__int128)b.v;
+        // Out of range, clang's preprocessor shifts everything out, by a negative count too, not as its constants do.
+        const bool out = shift && (y < 0 || y >= bits);
+        __int128 value = 0;
+        const WfIntOutcome outcome = wf_int_binary(tok, x, y, bits, uns, true, &value);
+        const bool compares = tok >= WF_TOK_EQ && tok <= WF_TOK_GE;
+        result.v = out && tok == WF_TOK_SHL ? 0 : (int64_t)value;
+        result.uns = uns && !compares;
+        result.by_zero = result.by_zero || outcome == WF_INT_BY_ZERO;
+    }
+    return result;
 }
 
 static inline WfPpVal wf_pp_binary(uint8_t tok, WfPpVal a, WfPpVal b)

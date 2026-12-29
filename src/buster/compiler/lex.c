@@ -5439,86 +5439,103 @@ static bool wf_if_short(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_t
     return ok && depth == 0u && choice != 1u;
 }
 
+// The precedence of `#if`'s binary operators, 0 for any other token. `?:` is 2, the comma 1 and a prefix operator 13.
+#define BUSTER_WF_PP_PREC_PREFIX 13u
+static const uint8_t wf_pp_prec[WF_TOK_PERCENT + 1] = {
+    [WF_TOK_LOR] = 3u,
+    [WF_TOK_LAND] = 4u,
+    [WF_TOK_BITOR] = 5u,
+    [WF_TOK_BITXOR] = 6u,
+    [WF_TOK_AMP] = 7u,
+    [WF_TOK_EQ] = 8u,
+    [WF_TOK_NE] = 8u,
+    [WF_TOK_LT] = 9u,
+    [WF_TOK_LE] = 9u,
+    [WF_TOK_GT] = 9u,
+    [WF_TOK_GE] = 9u,
+    [WF_TOK_SHL] = 10u,
+    [WF_TOK_SHR] = 10u,
+    [WF_TOK_PLUS] = 11u,
+    [WF_TOK_MINUS] = 11u,
+    [WF_TOK_STAR] = 12u,
+    [WF_TOK_SLASH] = 12u,
+    [WF_TOK_PERCENT] = 12u,
+};
+
+static inline uint32_t wf_pp_binop_prec(uint8_t tok)
+{
+    return tok <= WF_TOK_PERCENT ? wf_pp_prec[tok] : 0u;
+}
+
 // An operator of a condition that waits for the operand behind it, or an open parenthesis.
 typedef struct WfIfPending WfIfPending;
 struct WfIfPending
 {
     int64_t left;  // the value in front of it, of a ':' the one between '?' and it
-    uint8_t op;    // its first character, or a letter: L and R for shifts, l and g for <= and >=, e and n for == and !=, m and p for signs
-    uint8_t level; // how strongly it binds: 0 a parenthesis, 1 a '?' without its ':', 2 a ':', 3 to 12 as in C, 13 in front of its operand
+    uint8_t op;    // its token
+    uint8_t level; // how strongly it binds: 0 a parenthesis, 1 a '?' without its ':', 2 a ':', 3 to 12 as in wf_pp_prec, 13 in front of its operand
     bool idle;     // nobody asks for its value
     bool chosen;   // of a '?' and its ':', whether the condition holds
 };
 
-// The operator at text[p] behind an operand, how many characters it has and how strongly it binds. 0 for anything else, such as `+=` or `->`.
-static inline __attribute__((always_inline)) uint8_t wf_if_binary(const WfIfWords* w, uint32_t p, uint32_t* size, uint32_t* level)
+// The binary operator at text[p], and how many characters it has. WF_TOK_EOF for anything else, such as `+=` or `->`.
+static inline __attribute__((always_inline)) uint8_t wf_if_binary(const WfIfWords* w, uint32_t p, uint32_t* size)
 {
     const uint8_t c = w->text[p];
     const uint8_t next = wf_if_at(w, p + 1u) == wf_if_at(w, p) + 1u ? w->text[p + 1u] : (uint8_t)0u;
     const uint8_t third = next != 0u && wf_if_at(w, p + 2u) == wf_if_at(w, p) + 2u ? w->text[p + 2u] : (uint8_t)0u;
-    const bool twice = next == c && (c == '&' || c == '|' || c == '=' || c == '<' || c == '>');
-    const bool equal = next == '=' && (c == '!' || c == '<' || c == '>');
-    uint8_t op = c;
+    const bool twice = next == c;
+    const bool equal = next == '=';
+    uint32_t one = WF_TOK_EOF; // the character alone, twice, and with a '=' behind it
+    uint32_t two = WF_TOK_EOF;
+    uint32_t with = WF_TOK_EOF;
+    switch (c)
+    {
+        case '|': one = WF_TOK_BITOR; two = WF_TOK_LOR; break;
+        case '&': one = WF_TOK_AMP; two = WF_TOK_LAND; break;
+        case '<': one = next != ':' && next != '%' ? WF_TOK_LT : WF_TOK_EOF; two = WF_TOK_SHL; with = WF_TOK_LE; break;
+        case '>': one = WF_TOK_GT; two = WF_TOK_SHR; with = WF_TOK_GE; break;
+        case '=': two = WF_TOK_EQ; with = WF_TOK_EQ; break;
+        case '!': with = WF_TOK_NE; break;
+        case '^': one = WF_TOK_BITXOR; break;
+        case '+': one = WF_TOK_PLUS; break;
+        case '-': one = next != '>' ? WF_TOK_MINUS : WF_TOK_EOF; break;
+        case '*': one = WF_TOK_STAR; break;
+        case '/': one = WF_TOK_SLASH; break;
+        case '%': one = next != ':' && next != '>' ? WF_TOK_PERCENT : WF_TOK_EOF; break;
+        default: break;
+    }
+    const uint32_t token = twice ? two : (equal ? with : one);
     *size = twice || equal ? 2u : 1u;
-    if (twice)
-    {
-        *level = c == '|' ? 3u : (c == '&' ? 4u : (c == '=' ? 8u : 10u));
-        op = c == '|' ? 'o' : (c == '&' ? 'a' : (c == '=' ? 'e' : (c == '<' ? 'L' : 'R')));
-    }
-    else if (equal)
-    {
-        *level = c == '!' ? 8u : 9u;
-        op = c == '!' ? 'n' : (c == '<' ? 'l' : 'g');
-    }
-    else
-    {
-        const uint32_t weak = c == '&' ? 7u : (c == '^' ? 6u : (c == '|' ? 5u : 0u));
-        const uint32_t sum = c == '+' || c == '-' ? 11u : (c == '<' || c == '>' ? 9u : weak);
-        *level = c == '*' || c == '/' || c == '%' ? 12u : sum;
-    }
-    // A longer token than these starts here: `<<=`, `+=`, `++`, `->`, `<:`, `%:` and the like.
-    const bool same = next == c && (c == '+' || c == '-');
-    const bool digraph = (c == '<' || c == '%') && (next == ':' || next == '%' || next == '>');
-    const bool longer = twice ? third == '=' : (equal ? third == '>' : next == '=' || same || digraph || (c == '-' && next == '>'));
-    return *level != 0u && !longer ? op : 0u;
+    return (uint8_t)((twice && third == '=') || (equal && third == '>') ? WF_TOK_EOF : token);
 }
 
-// Gives the value of a pending operator whose right side is *value. False for what the general evaluator has to say something about: a
-// division by zero, an overflow, a shift that C doesn't define.
+// Gives the value of a pending operator whose right side is *value. False for what the general evaluator has to say something about.
 static inline bool wf_if_apply(const WfIfPending* o, int64_t* value)
 {
     const int64_t a = o->left;
     const int64_t b = *value;
     int64_t r = 0;
     bool ok = true;
-    if (!o->idle)
+    if (o->idle)
     {
-        switch (o->op)
-        {
-            case 'o': r = a != 0 || b != 0; break;
-            case 'a': r = a != 0 && b != 0; break;
-            case '|': r = a | b; break;
-            case '^': r = a ^ b; break;
-            case '&': r = a & b; break;
-            case 'e': r = a == b; break;
-            case 'n': r = a != b; break;
-            case '<': r = a < b; break;
-            case '>': r = a > b; break;
-            case 'l': r = a <= b; break;
-            case 'g': r = a >= b; break;
-            case 'L': ok = b >= 0 && b < 63 && a >= 0 && a <= (INT64_MAX >> b); r = ok ? a << b : 0; break;
-            case 'R': ok = b >= 0 && b < 64; r = ok ? a >> b : 0; break;
-            case '+': ok = !__builtin_add_overflow(a, b, &r); break;
-            case '-': ok = !__builtin_sub_overflow(a, b, &r); break;
-            case '*': ok = !__builtin_mul_overflow(a, b, &r); break;
-            case '/': ok = b != 0 && !(b == -1 && a == INT64_MIN); r = ok ? a / b : 0; break;
-            case '%': ok = b != 0 && !(b == -1 && a == INT64_MIN); r = ok ? a % b : 0; break;
-            case '!': r = b == 0; break;
-            case '~': r = ~b; break;
-            case 'm': ok = !__builtin_sub_overflow((int64_t)0, b, &r); break;
-            case 'p': r = b; break;
-            default: r = o->chosen ? a : b; break; // a ':'
-        }
+    }
+    else if (o->level == BUSTER_WF_PP_PREC_PREFIX)
+    {
+        ok = o->op != WF_TOK_MINUS || b != INT64_MIN;
+        r = o->op == WF_TOK_LNOT ? b == 0 : (o->op == WF_TOK_BITNOT ? ~b : (o->op == WF_TOK_MINUS && ok ? -b : b));
+    }
+    else if (o->op == WF_TOK_COLON)
+    {
+        r = o->chosen ? a : b;
+    }
+    else if (o->op == WF_TOK_LOR || o->op == WF_TOK_LAND)
+    {
+        r = o->op == WF_TOK_LOR ? a != 0 || b != 0 : a != 0 && b != 0;
+    }
+    else
+    {
+        ok = wf_int_signed64(o->op, a, b, &r);
     }
     *value = r;
     return ok;
@@ -5542,11 +5559,13 @@ static bool wf_if_tree(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_tr
     while (more)
     {
         const uint8_t c = w.text[p];
-        if (c == '(' || c == '!' || c == '~' || c == '-' || c == '+')
+        const uint32_t prefix = c == '!' ? WF_TOK_LNOT : (c == '~' ? WF_TOK_BITNOT : (c == '-' ? WF_TOK_MINUS : (c == '+' ? WF_TOK_PLUS : WF_TOK_EOF)));
+        if (c == '(' || prefix != WF_TOK_EOF)
         {
-            const bool sign = c == '-' || c == '+';
-            stack[count] = (WfIfPending){ .op = sign ? (c == '-' ? 'm' : 'p') : c, .level = c == '(' ? 0u : 13u, .idle = idle };
-            ok = count + 1u < BUSTER_WF_IF_PENDING && !(sign && w.text[p + 1u] == c && wf_if_at(&w, p + 1u) == wf_if_at(&w, p) + 1u);
+            // `--` and `++` are tokens of their own.
+            const bool twice = (c == '-' || c == '+') && w.text[p + 1u] == c && wf_if_at(&w, p + 1u) == wf_if_at(&w, p) + 1u;
+            stack[count] = (WfIfPending){ .op = (uint8_t)prefix, .level = c == '(' ? 0u : BUSTER_WF_PP_PREC_PREFIX, .idle = idle };
+            ok = count + 1u < BUSTER_WF_IF_PENDING && !twice;
             count += 1u;
             p += 1u;
             more = ok;
@@ -5583,11 +5602,10 @@ static bool wf_if_tree(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_tr
             {
                 const uint8_t next = w.text[p];
                 uint32_t size = 1u;
-                uint32_t level = 0u;
-                const uint8_t op = next == 0u || next == ')' || next == '?' || next == ':' ? next : wf_if_binary(&w, p, &size, &level);
+                const uint8_t op = next == '?' ? WF_TOK_QUESTION : (next == 0u || next == ')' || next == ':' ? WF_TOK_EOF : wf_if_binary(&w, p, &size));
+                const uint32_t level = next == '?' ? 1u : wf_pp_binop_prec(op);
                 const uint32_t floor = next == '?' ? 3u : (level != 0u ? level : 2u);
-                level = next == '?' ? 1u : level;
-                ok = op != 0u || next == 0u;
+                ok = level != 0u || next == 0u || next == ')' || next == ':';
                 while (ok && count != 0u && stack[count - 1u].level >= floor)
                 {
                     count -= 1u;
@@ -5613,7 +5631,7 @@ static bool wf_if_tree(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_tr
                     if (ok)
                     {
                         top->left = value;
-                        top->op = ':';
+                        top->op = WF_TOK_COLON;
                         top->level = 2u;
                         idle = top->idle || top->chosen;
                     }
@@ -5624,7 +5642,7 @@ static bool wf_if_tree(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_tr
                     ok = count + 1u < BUSTER_WF_IF_PENDING;
                     stack[count] = (WfIfPending){ .left = value, .op = op, .level = (uint8_t)level, .idle = idle, .chosen = value != 0 };
                     count += 1u;
-                    idle = idle || (op == 'o' ? value != 0 : ((op == 'a' || op == '?') && value == 0));
+                    idle = idle || (op == WF_TOK_LOR ? value != 0 : ((op == WF_TOK_LAND || op == WF_TOK_QUESTION) && value == 0));
                     wants = true;
                 }
             }

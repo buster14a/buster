@@ -53,6 +53,38 @@ static WfIntOutcome wf_int_shift(bool left, __int128 a, __int128 b, uint32_t bit
     return out_of_range || lost ? WF_INT_OVERFLOWS : WF_INT_FITS;
 }
 
+// The operator OP, a token from `|` to `%`, on two int64_t, as nearly every operator of a #if has them. False for what needs a closer look: an
+// overflow, a division by zero, a shift by less than 0 or more than 62 or of a negative number.
+static inline bool wf_int_signed64(uint8_t op, int64_t a, int64_t b, int64_t* out)
+{
+    int64_t value = 0;
+    bool ok = true;
+    const bool divides = b != 0 && !(b == -1 && a == INT64_MIN);
+    const bool shifts = b >= 0 && b < 63 && a >= 0;
+    switch (op)
+    {
+        case WF_TOK_BITOR: value = a | b; break;
+        case WF_TOK_BITXOR: value = a ^ b; break;
+        case WF_TOK_AMP: value = a & b; break;
+        case WF_TOK_EQ: value = a == b; break;
+        case WF_TOK_NE: value = a != b; break;
+        case WF_TOK_LT: value = a < b; break;
+        case WF_TOK_LE: value = a <= b; break;
+        case WF_TOK_GT: value = a > b; break;
+        case WF_TOK_GE: value = a >= b; break;
+        case WF_TOK_SHL: ok = shifts && a <= (INT64_MAX >> b); value = ok ? a << b : 0; break;
+        case WF_TOK_SHR: ok = shifts; value = ok ? a >> b : 0; break;
+        case WF_TOK_PLUS: ok = !__builtin_add_overflow(a, b, &value); break;
+        case WF_TOK_MINUS: ok = !__builtin_sub_overflow(a, b, &value); break;
+        case WF_TOK_STAR: ok = !__builtin_mul_overflow(a, b, &value); break;
+        case WF_TOK_SLASH: ok = divides; value = ok ? a / b : 0; break;
+        case WF_TOK_PERCENT: ok = divides; value = ok ? a % b : 0; break;
+        default: ok = false; break;
+    }
+    *out = value;
+    return ok;
+}
+
 // The operator OP, a token from `|` to `%`, on two values of one integer type; a shift's count has a type of its own, of which
 // only the sign matters. A comparison gives 0 or 1.
 static WfIntOutcome wf_int_binary(uint8_t op, __int128 a, __int128 b, uint32_t bits, bool is_unsigned, bool b_unsigned, __int128* out)
