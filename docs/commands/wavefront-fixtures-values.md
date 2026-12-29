@@ -279,7 +279,8 @@ Part of [the wavefront guide](wavefront.md).
   - `buster-opt` refuses a function where a designator changes a union's member, or may, so it gets `-O0`'s code.
 - `init_places.c` ([#6202](https://github.com/buster14a/buster/issues/6202), slice C5): where values go, by one walk
   (`wf_init_next` in `compiler/lower_initializer.c`), for static and automatic objects, literals and arrays without a size.
-  Forty structures inside one another, with all their braces or none ([#5607](https://github.com/buster14a/buster/issues/5607)); braces around an anonymous member, which
+  Forty structures inside one another, with all their braces or none ([#5607](https://github.com/buster14a/buster/issues/5607);
+  rows beside it have 4,096 aggregates open at once, and the refusal of one more); braces around an anonymous member, which
   the count took for one value ([#6890](https://github.com/buster14a/buster/issues/6890)); unions whose member starts with unnamed bits, that stand
   in a row or are inside one another ([#6912](https://github.com/buster14a/buster/issues/6912)); a complex number's two parts, which `buster-opt` lost
   ([#6913](https://github.com/buster14a/buster/issues/6913)); a structure without members, whose value `buster-opt` stored over the next member; a vector's first value that is a whole one; `{ { 5 } }` for a bit-field; an array literal inside an

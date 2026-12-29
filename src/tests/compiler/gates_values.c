@@ -3415,9 +3415,30 @@ static const WfVlRow wf_vl_init_places[] = {
     { "int ip_ok[4] = { [1 ... 1] = 1, [3] = 2 };\nstruct { void* m[2]; int* k; } ip_ok2 = { (void*[2]){ 0 }, (int[2]){ 1 } };\nstruct { _Bool m[2]; } ip_ok3 = { (_Bool[2]){ 0 } };", NULL, true },
 };
 
+// 4,096 structures inside one another, IpD33333 the outermost, and initializers that open all of them, or one more.
+#define BUSTER_WF_VL_NEST                                                                                                                           \
+    "#define IP_1(p, q) typedef struct { q in; int end; } p; enum { p##z = sizeof(p) };\n"                                                          \
+    "#define IP_4(p, q) IP_1(p##0, q) IP_1(p##1, p##0) IP_1(p##2, p##1) IP_1(p##3, p##2)\n"                                                         \
+    "#define IP_16(p, q) IP_4(p##0, q) IP_4(p##1, p##03) IP_4(p##2, p##13) IP_4(p##3, p##23)\n"                                                     \
+    "#define IP_64(p, q) IP_16(p##0, q) IP_16(p##1, p##033) IP_16(p##2, p##133) IP_16(p##3, p##233)\n"                                              \
+    "#define IP_256(p, q) IP_64(p##0, q) IP_64(p##1, p##0333) IP_64(p##2, p##1333) IP_64(p##3, p##2333)\n"                                          \
+    "#define IP_1024(p, q) IP_256(p##0, q) IP_256(p##1, p##03333) IP_256(p##2, p##13333) IP_256(p##3, p##23333)\n"                                  \
+    "IP_1024(IpA, int) IP_1024(IpB, IpA33333) IP_1024(IpC, IpB33333) IP_1024(IpD, IpC33333)\n"
+#define BUSTER_WF_VL_OPEN "initializers have more than 4096 aggregates open at once"
+static const WfVlRow wf_vl_init_deep[] = {
+    { "IpD33333 ip_ok = { 1, 2, 3 };", NULL, true },
+    { "int f(void) { IpD33333 ip_ok = { 1, 2, 3 }; return ip_ok.end; }", NULL, true },
+    { "int f(void) { return sizeof((IpD33332[]){ 1, 2 }) / sizeof(IpD33332); }", NULL, true },
+    { "IP_1(IpE, IpD33333) IpE ip_bad = { 1, 2, 3 };", BUSTER_WF_VL_OPEN, false },
+    { "IP_1(IpE, IpD33333) int f(void) { IpE ip_bad = { 1, 2, 3 }; return ip_bad.end; }", BUSTER_WF_VL_OPEN, false },
+    { "int f(void) { return sizeof((IpD33333[]){ 1, 2 }) / sizeof(IpD33333); }", BUSTER_WF_VL_OPEN, false },
+};
+
 static const WfVlGroup wf_vl_groups[] = {
     { "init_places", BUSTER_WF_VL_ROWS(wf_vl_init_places), .clang = WF_VL_CLANG_AGREES,
       .pattern = "behind the array's end|a type that is not an array|invalid initializer designator|unexpected" },
+    // clang crashes on them.
+    { "init_places, too deep", BUSTER_WF_VL_ROWS(wf_vl_init_deep), .clang = WF_VL_CLANG_UNASKED, .prefix = BUSTER_WF_VL_NEST },
     { "literal_init", BUSTER_WF_VL_ROWS(wf_vl_literal_init), .clang = WF_VL_CLANG_AGREES, .pattern = "of its own type|incompatible structure type" },
     { "union_cast", BUSTER_WF_VL_ROWS(wf_vl_union_cast), .clang = WF_VL_CLANG_AGREES, .pattern = "a cast to a union that has no member of the operand's type|incomplete" },
     { "array_literal", BUSTER_WF_VL_ROWS(wf_vl_array_literal), .clang = WF_VL_CLANG_AGREES,
