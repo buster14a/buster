@@ -2,13 +2,20 @@
 # breakfuzz.py NEW BASE CORPUS SEED COUNT [JOBS]: real sources with one or two tokens changed, compiled alone: exit code, messages and object have to be the same.
 # With HDR=1 a header that the file includes with quotes is changed in its place (a copy beside the file). For a unit whose includes have paths, as the RAD
 # Debugger's, that is any file of a directory that it names (a copy of the directory, found first). With BATCH=n the file is one of n in a batch, and with HDR=1
-# too the n files include that header: messages, exit code and all objects have to be the same.
+# too the n files include that header: messages, exit code and all objects have to be the same. PUNCT=1 replaces or adds punctuators only.
 import os,sys,re,random,subprocess,hashlib,shutil,collections,concurrent.futures as cf,importlib.util
 W=os.environ['WF_SCRATCH']; sp=importlib.util.spec_from_file_location('spmu',W+'/tools/spmu.py'); m=importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
 new,base,corpus=sys.argv[1:4]; seed,count=int(sys.argv[4]),int(sys.argv[5]); jobs=int(sys.argv[6]) if len(sys.argv)>6 else 4
 fl,un,cwd=m.args(corpus); fl=[f for f in fl if f!='-w']; D='/dev/shm/bf'; os.makedirs(D+'/bad',exist_ok=True); D+='/%d'%os.getpid(); os.makedirs(D)
 TOK=re.compile(rb'\s+|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|[A-Za-z_]\w*|\.?\d[\w.]*|<<=|>>=|\.\.\.|[-+*/%&|^=<>!]=|->|\+\+|--|<<|>>|&&|\|\||##|.',re.S)
+PUNCT=[b'(',b')',b'{',b'}',b'[',b']',b';',b',',b'*',b'=',b':',b'?',b'.',b'->',b'&',b'++',b'!',b'~',b'-',b'...',b'==',b'+=',b'&&']
+def swap(t,r):
+    T=TOK.findall(t); I=[i for i,x in enumerate(T) if x in PUNCT]; W=PUNCT[:8]*3+PUNCT # brackets and separators are read by vectors
+    if len(I)<4: return t
+    for _ in range(r.choice([1,1,2])): i=r.choice(I); x=r.choice(W); T[i]=x if r.random()<.6 else x+T[i] if r.random()<.6 else T[i]+x
+    return b''.join(T)
 def change(t,r):
+    if os.environ.get('PUNCT'): return swap(t,r)
     T=TOK.findall(t); I=[i for i,x in enumerate(T) if not x.isspace() and not x.startswith((b'//',b'/*'))]
     if len(I)<4: return t
     for _ in range(r.choice([1,1,1,2])):
