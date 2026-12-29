@@ -7678,7 +7678,7 @@ static void wf_emit_load_lval_slow(WfEngine* eng, WfVal v, uint8_t dst_reg)
 }
 
 // Branch-free 24-entry load/mov LUT indexed by ((form << 3) | tcls): covers ALL scalar (i8/u8/i16/u16/i32/u32/i64/u64/f32/f64/bool) & pointer types!
-static const uint32_t wf_load_mop_lut[24] __attribute__((aligned(64))) = {
+static const uint8_t wf_load_mop_lut[64] __attribute__((aligned(64))) = {
     WF_MOP_MOV_RR | (2u << 6), WF_MOP_MOV_RR | (2u << 6), WF_MOP_MOV_RR | (2u << 6), WF_MOP_MOV_RR | (3u << 6),
     WF_MOP_MOV_RR | (2u << 6), WF_MOP_MOV_RR | (2u << 6), WF_MOP_MOV_RR | (2u << 6), WF_MOP_MOV_RR | (3u << 6),
     WF_MOP_LOAD_DISP8S | (2u << 6), WF_MOP_LOAD_DISP16S | (2u << 6), WF_MOP_LOAD_DISP | (2u << 6), WF_MOP_LOAD_DISP | (3u << 6),
@@ -13259,6 +13259,78 @@ static void wf_call_arg_load_narrow_cold(WfEngine* eng, uint32_t sig_idx, uint32
     }
 }
 
+// wf_call_load_args_warm where some argument needs more than one micro-op, or none that the tables have: one after another.
+BUSTER_WF_COLD_END_OZ
+static void wf_call_load_args_cold(WfEngine* eng, const WfVal* vals, uint32_t mask, uint32_t narrow_mask, uint32_t sig_p64, bool computed)
+{
+    for (uint32_t left = mask; left != 0u; left &= left - 1u)
+    {
+        const uint32_t a = (uint32_t)__builtin_ctz(left);
+        const uint8_t areg = wf_arg_regs[a];
+        const WfVal av = vals[a];
+        const bool wide = ((sig_p64 >> a) & 1u) != 0u;
+        if (((narrow_mask >> a) & 1u) != 0u)
+        {
+            wf_call_arg_load_narrow_cold(eng, sig_p64 >> 8, a, av, areg);
+        }
+        else if ((av & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM))
+        {
+            wf_emit_str_lit_warm(eng, (uint32_t)(av >> 32), areg);
+        }
+        else if (wide && wf_val_is_imm(av))
+        {
+            wf_em_d(eng, WF_MOP_MOV_RI32 | (3u << 6), areg, 0u, wf_val_disp(av));
+        }
+        else if (computed)
+        {
+            wf_load_widen_warm(eng, av, areg, wide);
+        }
+        else
+        {
+            wf_emit_load_warm(eng, av, areg);
+            if (wide && (wf_val_type(av) & BUSTER_WF_TY_PTR_MASK) == 0u)
+            {
+                wf_emit_widen32_warm(eng, wf_val_type(av), areg);
+            }
+        }
+    }
+}
+
+// Loads the arguments of a call that MASK names, up to six, from VALS into their registers. SIG_P64 has the signature's number, and in bit a whether
+// parameter a has 64 bits. NARROW_MASK's are converted to a char or a short. COMPUTED tells how an unsigned value goes to 64 bits: it isn't moved over
+// itself if its load has extended it, as the arguments of a call with several computed ones never were.
+// All six at once: how many a call has is hard to predict. Each load is wf_load_mop_lut's, and those that are there already are left out.
+BUSTER_WF_WARM
+static void wf_call_load_args_warm(WfEngine* eng, const WfVal* vals, uint32_t mask, uint32_t narrow_mask, uint32_t sig_p64, bool computed)
+{
+    static const uint64_t regs[8] __attribute__((aligned(64))) = { WF_REG_RDI, WF_REG_RSI, WF_REG_RDX, WF_REG_RCX, WF_REG_R8, WF_REG_R9 };
+    const __m512i v = _mm512_maskz_loadu_epi64(0x3fu, (const void*)vals);
+    const __m512i areg = _mm512_load_si512((const void*)regs);
+    const __mmask8 in_memory = _mm512_test_epi64_mask(v, _mm512_set1_epi64((int64_t)BUSTER_WF_VAL_LVAL));
+    const __mmask8 constant = _mm512_test_epi64_mask(v, _mm512_set1_epi64((int64_t)BUSTER_WF_VAL_IMM));
+    const __mmask8 pointer = _mm512_test_epi64_mask(v, _mm512_set1_epi64((int64_t)BUSTER_WF_TY_PTR_MASK << 8));
+    // The table's index: 0 for a register, 8 for memory and 16 for a constant, and the type's size and sign. A constant for a wide parameter has 64 bits.
+    const __mmask8 wide = (__mmask8)sig_p64;
+    const __m512i type = _mm512_mask_mov_epi64(_mm512_and_si512(_mm512_srli_epi64(v, 8), _mm512_set1_epi64(7)), (__mmask8)(pointer | (wide & constant)), _mm512_set1_epi64(3));
+    const __m512i index = _mm512_or_si512(type, _mm512_and_si512(_mm512_srli_epi64(v, 1), _mm512_set1_epi64(0x18)));
+    const __mmask8 is_short = _mm512_cmpneq_epi64_mask(_mm512_and_si512(type, _mm512_set1_epi64(3)), _mm512_set1_epi64(3));
+    const uint32_t others = mask & (narrow_mask | (uint32_t)(in_memory & constant) | (uint32_t)(wide & is_short));
+    if (BUSTER_LIKELY(others == 0u))
+    {
+        const uint32_t mc = eng->mop_count;
+        const __m512i op = _mm512_maskz_permutexvar_epi8(UINT64_C(0x0101010101010101), index, _mm512_load_si512((const void*)wf_load_mop_lut));
+        const __m512i low = _mm512_or_si512(_mm512_slli_epi64(areg, 8), _mm512_and_si512(_mm512_slli_epi64(v, 12), _mm512_set1_epi64(0xf000)));
+        const __m512i mops = _mm512_or_si512(_mm512_or_si512(op, low), _mm512_and_si512(v, _mm512_set1_epi64((int64_t)UINT64_C(0xffffffff00000000))));
+        const __mmask8 needed = _mm512_mask_cmpneq_epi64_mask((__mmask8)mask, _mm512_and_si512(v, _mm512_set1_epi64(0x3f)), areg);
+        _mm512_storeu_si512((void*)(eng->mops + mc), _mm512_maskz_compress_epi64(needed, mops));
+        eng->mop_count = mc + (uint32_t)__builtin_popcount(needed);
+    }
+    else
+    {
+        wf_call_load_args_cold(eng, vals, mask, narrow_mask, sig_p64, computed);
+    }
+}
+
 // Warm handler when a fast direct call hits a 2nd non-leaf arg or >6 args (right in .text.wf_warm_be!).
 BUSTER_WF_WARM_OZ
 static uint32_t wf_eval_call_multi_cold(
@@ -13272,16 +13344,14 @@ static uint32_t wf_eval_call_multi_cold(
     const uint32_t nl_idx = (na_nl_lmask >> 8) & 0xffu;
     const uint32_t leaf_mask = (na_nl_lmask >> 16) & 0x3fu;
     const uint32_t narrow_mask = (na_nl_lmask >> 24) & 0x3fu;
-    const WfVal* const lvals = eng->call_leaf_vals + lbase;
-
+    // Those that are computed here wait in the frame. That is a `long`'s place, which an argument in a register is then loaded from.
+    WfVal* const vals = eng->call_leaf_vals + lbase;
     int32_t slots[BUSTER_WF_MAX_PARAMS];
-    uint32_t slot_mask = 0u; // of the arguments in registers
     if (nl_idx != 0xffu)
     {
         eng->fn_next_slot -= 8;
-        slots[nl_idx] = eng->fn_next_slot;
-        slot_mask |= UINT32_C(1) << nl_idx;
-        wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), wf_arg_regs[nl_idx], WF_REG_RBP, slots[nl_idx]);
+        vals[nl_idx] = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, 3u, eng->fn_next_slot);
+        wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), wf_arg_regs[nl_idx], WF_REG_RBP, eng->fn_next_slot);
     }
 
     while (p < end && kinds[p] != WF_TOK_RPAREN)
@@ -13314,9 +13384,12 @@ static uint32_t wf_eval_call_multi_cold(
         if (na < BUSTER_WF_MAX_PARAMS)
         {
             eng->fn_next_slot -= 8;
+            if (na < 6u)
+            {
+                vals[na] = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, 3u, eng->fn_next_slot);
+            }
             slots[na] = eng->fn_next_slot;
-            slot_mask |= na < 6u ? UINT32_C(1) << na : 0u;
-            wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), WF_REG_RAX, WF_REG_RBP, slots[na]);
+            wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), WF_REG_RAX, WF_REG_RBP, eng->fn_next_slot);
             na += 1u;
         }
         else
@@ -13346,35 +13419,7 @@ static uint32_t wf_eval_call_multi_cold(
 
     wf_call_count_check_cold(eng, eng->binds[fid], na);
     const uint32_t stack_bytes = BUSTER_UNLIKELY(na > 6u) ? wf_emit_call_stack_args_cold(eng, slots, na) : 0u;
-    const uint32_t nreg = na < 6u ? na : 6u;
-    for (uint32_t a = 0u; a < nreg; a += 1u)
-    {
-        const uint8_t areg = wf_arg_regs[a];
-        if (((slot_mask >> a) & 1u) != 0u)
-        {
-            wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), areg, WF_REG_RBP, slots[a]);
-        }
-        else if (((leaf_mask >> a) & 1u) != 0u)
-        {
-            const WfVal av = lvals[a];
-            if (BUSTER_UNLIKELY(((narrow_mask >> a) & 1u) != 0u))
-            {
-                wf_call_arg_load_narrow_cold(eng, sig_idx, a, av, areg);
-            }
-            else if ((av & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM))
-            {
-                wf_emit_str_lit_warm(eng, (uint32_t)(av >> 32), areg);
-            }
-            else if (wf_val_is_imm(av) && ((p64_mask >> a) & 1u) != 0u)
-            {
-                wf_em_d(eng, WF_MOP_MOV_RI32 | (3u << 6), areg, 0u, wf_val_disp(av));
-            }
-            else
-            {
-                wf_load_widen_warm(eng, av, areg, ((p64_mask >> a) & 1u) != 0u);
-            }
-        }
-    }
+    wf_call_load_args_warm(eng, vals, _bzhi_u32(0x3fu, na), narrow_mask & leaf_mask, sig_p64, true);
     uint32_t sym_idx = eng->ident_sym_idx[fid];
     if (BUSTER_UNLIKELY(sym_idx == 0u))
     {
@@ -13673,53 +13718,13 @@ static inline __attribute__((always_inline)) WfExprOut wf_direct_call_body(
         {
             wf_call_count_check_cold(eng, bv, na);
         }
-        uint32_t mc = eng->mop_count;
-#pragma clang loop vectorize(disable) unroll(disable)
-        for (uint32_t lm = leaf_mask; lm != 0u; lm &= lm - 1u)
-        {
-            const uint32_t a = (uint32_t)__builtin_ctz(lm);
-            const uint8_t areg = wf_arg_regs[a];
-            const WfVal av = lvals[a];
-            const uint32_t ab_lo = (uint32_t)av;
-            if (narrow && ((narrow_mask >> a) & 1u) != 0u)
-            {
-                eng->mop_count = mc;
-                wf_call_arg_load_narrow_cold(eng, sig_p64 >> 8, a, av, areg);
-                mc = eng->mop_count;
-                continue;
-            }
-            if (BUSTER_UNLIKELY((ab_lo & 0x30u) == 0x30u))
-            {
-                eng->mop_count = mc;
-                wf_emit_str_lit_warm(eng, (uint32_t)(av >> 32), areg);
-                mc = eng->mop_count;
-                continue;
-            }
-            const uint32_t aty = ab_lo >> 8;
-            const uint32_t tcls = (aty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (aty & 7u);
-            const uint32_t p64 = (p64_mask >> a) & 1u;
-            const uint32_t lut_op = wf_load_mop_lut[(((ab_lo >> 4) & 3u) << 3) | tcls];
-            const uint32_t ld_op = (p64 != 0u && (ab_lo & BUSTER_WF_VAL_IMM) != 0u)
-                                       ? (WF_MOP_MOV_RI32 | (3u << 6))
-                                       : lut_op;
-            wf_store_mop32(eng, mc, ld_op | ((uint32_t)areg << 8) | ((ab_lo & 15u) << 12), (uint32_t)(av >> 32));
-            mc += (uint32_t)((ab_lo & 0x3fu) != (uint32_t)areg);
-            if (BUSTER_UNLIKELY(p64 != 0u && (ab_lo & BUSTER_WF_VAL_IMM) == 0u && (aty & BUSTER_WF_TY_PTR_MASK) == 0u && (aty & 3u) < 3u))
-            {
-                eng->mop_count = mc;
-                wf_emit_widen32_warm(eng, aty, areg);
-                mc = eng->mop_count;
-            }
-        }
+        wf_call_load_args_warm(eng, lvals, leaf_mask, narrow_mask, sig_p64, false);
         uint32_t sym_idx = eng->ident_sym_idx[id];
         if (BUSTER_UNLIKELY(sym_idx == 0u))
         {
-            eng->mop_count = mc;
             sym_idx = wf_intern_undef_sym_cold(eng, id);
-            mc = eng->mop_count;
         }
-        wf_mop_put(eng, mc++, wf_mop_pack(WF_MOP_CALL_REL32, 3u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)sym_idx));
-        eng->mop_count = mc;
+        wf_em_raw(eng, WF_MOP_CALL_REL32 | (3u << 6) | (BUSTER_WF_MOP_FLAG_RELOC << 20), sym_idx);
         BUSTER_WF_CENSUS_NOTE_CALL(eng, false);
     }
     eng->call_leaf_top = lbase;
