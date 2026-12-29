@@ -3901,6 +3901,11 @@ static void wf_dr_is_identifier(WfFx* fx)
           "int get(void)\n"
           "{\n"
           "    int v = 0;\n"
+          "    const char* s1 = IDQ_S(__is_identifier(int));\n"
+          "    const char* s2 = IDQ_XS(__is_identifier(int));\n"
+          "    int d = __is_identifier\n"
+          "#define IDQ_Z 1\n"
+          "    (plain);\n"
           "    v += __is_identifier(ordinary) * 1;\n"
           "    v += __is_identifier(_Reserved) * 2;\n"
           "    v += __is_identifier(__reserved) * 4;\n"
@@ -3940,7 +3945,10 @@ static void wf_dr_is_identifier(WfFx* fx)
           "    }\n"
           "    if (__is_identifier(1) || __is_identifier(1.5) || __is_identifier('a') || __is_identifier(\"a\") ||\n"
           "        __is_identifier(+) || __is_identifier(;) || __is_identifier([) || __is_identifier(]) ||\n"
-          "        __is_identifier({) || __is_identifier(}) || __is_identifier(...) || __is_identifier(<%) ||\n"
+          "        __is_identifier({) || __is_identifier(}) || __is_identifier(...) ||\n"
+          "#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199409L\n"
+          "        __is_identifier(<%) ||\n"
+          "#endif\n"
           "        __is_identifier(#) || __is_identifier(##) || __is_identifier(@) || __is_identifier(0x1e+1) ||\n"
           "        IDQ_ID(IDQ_W) || IDQ_Q(int) || IDQ_P(in, t) || IDQ_P2(__is_, identifier))\n"
           "    {\n"
@@ -3949,11 +3957,6 @@ static void wf_dr_is_identifier(WfFx* fx)
           "#if !IDQ_DROP(__is_identifier) || !IDQ_DROP(__is_identifier()) || (0 && __is_identifier(foo)) || (0 && __is_identifier(1))\n"
           "    return -3;\n"
           "#endif\n"
-          "    const char* s1 = IDQ_S(__is_identifier(int));\n"
-          "    const char* s2 = IDQ_XS(__is_identifier(int));\n"
-          "    int d = __is_identifier\n"
-          "#define IDQ_Z 1\n"
-          "    (plain);\n"
           "    if (s1[0] != '_' || s2[0] != '0' || s2[1] != '\\0' || d != 1 || IDQ_Z != 1)\n"
           "    {\n"
           "        return -4;\n"
@@ -3994,8 +3997,8 @@ static void wf_dr_is_identifier(WfFx* fx)
           "#endif\n"
           "int get(void) { return __is_identifier(plain) * 10 + __is_identifier(int); }\n" },
         { "idq/unavail.c",
-          "#if defined(__has_c_attribute) || defined(__has_cpp_attribute) || defined(__has_embed) ||\n"
-          "    defined(__has_warning) || defined(__has_declspec_attribute) || defined(__has_constexpr_builtin) ||\n"
+          "#if defined(__has_c_attribute) || defined(__has_cpp_attribute) || defined(__has_embed) || \\\n"
+          "    defined(__has_warning) || defined(__has_declspec_attribute) || defined(__has_constexpr_builtin) || \\\n"
           "    defined(__building_module) || defined(__is_target_arch)\n"
           "#error \"unavailable query reported defined\"\n"
           "#endif\n"
@@ -4139,36 +4142,37 @@ static void wf_dr_is_identifier(WfFx* fx)
     {
         const char* name;
         const char* src;
+        const char* msg;
     } bad_cases[] = {
-        { "idq/bad_bare.c", "#if __is_identifier\n#endif\nint x;\n" },
-        { "idq/bad_dead_bare.c", "#if 0 && __is_identifier\n#endif\nint x;\n" },
-        { "idq/bad_empty.c", "#if __is_identifier()\n#endif\nint x;\n" },
-        { "idq/bad_dead_empty.c", "#if 0 && __is_identifier()\n#endif\nint x;\n" },
-        { "idq/bad_two.c", "#if __is_identifier(a b)\n#endif\nint x;\n" },
-        { "idq/bad_dead_two.c", "#if 0 && __is_identifier(a b)\n#endif\nint x;\n" },
-        { "idq/bad_comma.c", "#if __is_identifier(a, b)\n#endif\nint x;\n" },
-        { "idq/bad_comma_only.c", "#if __is_identifier(,)\n#endif\nint x;\n" },
-        { "idq/bad_paren.c", "#if __is_identifier((int))\n#endif\nint x;\n" },
-        { "idq/bad_colon2.c", "#if __is_identifier(a::b)\n#endif\nint x;\n" },
-        { "idq/bad_unclosed.c", "#if __is_identifier(a\n#endif\nint x;\n" },
-        { "idq/bad_mac_empty.c", "#define E\n#define ID(x) __is_identifier(x)\n#if ID(E)\n#endif\nint x;\n" },
-        { "idq/bad_mac_two.c", "#define T a b\n#define ID(x) __is_identifier(x)\n#if ID(T)\n#endif\nint x;\n" },
-        { "idq/bad_pass_bare.c", "#define CALL(f, x) f(x)\n#if CALL(__is_identifier, int)\n#endif\nint x;\n" },
-        { "idq/bad_undef_call.c", "#undef __is_identifier\n#if __is_identifier(int)\n#endif\nint x;\n" },
-        { "idq/bad_open_str.c", "#if __is_identifier(\"abc)\n#endif\nint x;\n" },
-        { "idq/bad_out_empty.c", "int x = __is_identifier();\n" },
-        { "idq/bad_out_bare.c", "int __is_identifier = 1;\n" },
-        { "idq/bad_def_two.c", "#if __is_identifier(defined int)\n#endif\nint x;\n" },
+        { "idq/bad_bare.c", "#if __is_identifier\n#endif\nint x;\n", "missing '(' after '__is_identifier'" },
+        { "idq/bad_dead_bare.c", "#if 0 && __is_identifier\n#endif\nint x;\n", "missing '(' after '__is_identifier'" },
+        { "idq/bad_empty.c", "#if __is_identifier()\n#endif\nint x;\n", "too few arguments" },
+        { "idq/bad_dead_empty.c", "#if 0 && __is_identifier()\n#endif\nint x;\n", "too few arguments" },
+        { "idq/bad_two.c", "#if __is_identifier(a b)\n#endif\nint x;\n", "missing ')'" },
+        { "idq/bad_dead_two.c", "#if 0 && __is_identifier(a b)\n#endif\nint x;\n", "missing ')'" },
+        { "idq/bad_comma.c", "#if __is_identifier(a, b)\n#endif\nint x;\n", "too many arguments" },
+        { "idq/bad_comma_only.c", "#if __is_identifier(,)\n#endif\nint x;\n", "too many arguments" },
+        { "idq/bad_paren.c", "#if __is_identifier((int))\n#endif\nint x;\n", "nested parentheses not permitted" },
+        { "idq/bad_colon2.c", "#if __is_identifier(a::b)\n#endif\nint x;\n", "missing ')'" },
+        { "idq/bad_unclosed.c", "#if __is_identifier(a\n#endif\nint x;\n", "unterminated function-like macro invocation" },
+        { "idq/bad_mac_empty.c", "#define E\n#define ID(x) __is_identifier(x)\n#if ID(E)\n#endif\nint x;\n", "too few arguments" },
+        { "idq/bad_mac_two.c", "#define T a b\n#define ID(x) __is_identifier(x)\n#if ID(T)\n#endif\nint x;\n", "missing ')'" },
+        { "idq/bad_pass_bare.c", "#define CALL(f, x) f(x)\n#if CALL(__is_identifier, int)\n#endif\nint x;\n", "missing '(' after '__is_identifier'" },
+        { "idq/bad_undef_call.c", "#undef __is_identifier\n#if __is_identifier(int)\n#endif\nint x;\n", "function-like macro is not defined" },
+        { "idq/bad_open_str.c", "#if __is_identifier(\"abc)\n#endif\nint x;\n", "missing terminating" },
+        { "idq/bad_out_empty.c", "int x = __is_identifier();\n", "too few arguments" },
+        { "idq/bad_out_bare.c", "int __is_identifier = 1;\n", "missing '(' after '__is_identifier'" },
+        { "idq/bad_def_two.c", "#if __is_identifier(defined int)\n#endif\nint x;\n", "missing ')'" },
     };
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(bad_cases); i += 1u)
     {
         wf_dr_write(fx, bad_cases[i].name, bad_cases[i].src);
         (void)unlink(wf_dr_at(fx, "run/idq_bad.o"));
-        wf_dr_refuse(fx, NULL, fx->clang, "", "-w -std=gnu17 -c %s -o run/idq_bad.o", bad_cases[i].name);
+        wf_dr_refuse(fx, "error:", fx->clang, "", "-w -std=gnu17 -c %s -o run/idq_bad.o", bad_cases[i].name);
         for (uint32_t d = 0u; d < 4u; d += 1u)
         {
             (void)unlink(wf_dr_at(fx, "run/idq_bad.o"));
-            wf_dr_refuse(fx, NULL, drivers[d], "", "%s -std=gnu17 -c %s -o run/idq_bad.o", driver_flags[d], bad_cases[i].name);
+            wf_dr_refuse(fx, bad_cases[i].msg, drivers[d], "", "%s -std=gnu17 -c %s -o run/idq_bad.o", driver_flags[d], bad_cases[i].name);
             wf_dr_need_absent(fx, bad_cases[i].name, "run/idq_bad.o");
         }
     }

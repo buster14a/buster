@@ -2139,8 +2139,12 @@ static bool test_opt1_is_identifier(void)
             "#define OPT_Q __is_identifier\n"
             "#define OPT_ID(x) __is_identifier(x)\n"
             "#if defined(__is_identifier)\n"
+            "#ifdef OPT_IDQ_REDEF\n"
             "#if __is_identifier == 7\n"
             "enum { OPT_IDQ_CODE = 777 };\n"
+            "#else\n"
+            "enum { OPT_IDQ_CODE = 776 };\n"
+            "#endif\n"
             "#else\n"
             "enum {\n"
             "    OPT_IDQ_CODE = (__is_identifier(inline) << 0) | (__is_identifier(restrict) << 1) |\n"
@@ -2180,21 +2184,22 @@ static bool test_opt1_is_identifier(void)
                     const char* label;
                     uint8_t c_std;
                     bool strict;
-                    const char* def_str;
+                    const char* def0;
+                    const char* def1;
                     const char* undef_str;
                     int want;
                 };
                 static const OptIdqStep steps[] = {
-                    { "opt_c90", WF_C_STD_90, true, NULL, NULL, 95 },
-                    { "opt_gnu90", WF_C_STD_90, false, NULL, NULL, 82 },
-                    { "opt_c95", WF_C_STD_95, true, NULL, NULL, 95 },
-                    { "opt_c99", WF_C_STD_99, true, NULL, NULL, 92 },
-                    { "opt_c17", WF_C_STD_17, true, NULL, NULL, 92 },
-                    { "opt_gnu17", WF_C_STD_17, false, NULL, NULL, 80 },
-                    { "opt_gnu23", WF_C_STD_23, false, NULL, NULL, 80 },
-                    { "opt_undef", WF_C_STD_17, false, NULL, "__is_identifier", 999 },
-                    { "opt_redef", WF_C_STD_17, false, "__is_identifier=7", NULL, 777 },
-                    { "opt_restore_gnu17", WF_C_STD_17, false, NULL, NULL, 80 },
+                    { "opt_c90", WF_C_STD_90, true, NULL, NULL, NULL, 95 },
+                    { "opt_gnu90", WF_C_STD_90, false, NULL, NULL, NULL, 82 },
+                    { "opt_c95", WF_C_STD_95, true, NULL, NULL, NULL, 95 },
+                    { "opt_c99", WF_C_STD_99, true, NULL, NULL, NULL, 92 },
+                    { "opt_c17", WF_C_STD_17, true, NULL, NULL, NULL, 92 },
+                    { "opt_gnu17", WF_C_STD_17, false, NULL, NULL, NULL, 80 },
+                    { "opt_gnu23", WF_C_STD_23, false, NULL, NULL, NULL, 80 },
+                    { "opt_undef", WF_C_STD_17, false, NULL, NULL, "__is_identifier", 999 },
+                    { "opt_redef", WF_C_STD_17, false, "OPT_IDQ_REDEF=1", "__is_identifier=7", NULL, 777 },
+                    { "opt_restore_gnu17", WF_C_STD_17, false, NULL, NULL, NULL, 80 },
                 };
                 ok = true;
                 for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
@@ -2205,8 +2210,15 @@ static bool test_opt1_is_identifier(void)
                     }
                     t_eng.pp_c_std = steps[s].c_std;
                     t_eng.pp_strict_ansi = steps[s].strict;
-                    t_eng.cli_define_count = steps[s].def_str != NULL ? 1u : 0u;
-                    t_eng.cli_defines[0] = steps[s].def_str;
+                    t_eng.cli_define_count = 0u;
+                    if (steps[s].def0 != NULL)
+                    {
+                        t_eng.cli_defines[t_eng.cli_define_count++] = steps[s].def0;
+                    }
+                    if (steps[s].def1 != NULL)
+                    {
+                        t_eng.cli_defines[t_eng.cli_define_count++] = steps[s].def1;
+                    }
                     t_eng.cli_undef_count = steps[s].undef_str != NULL ? 1u : 0u;
                     t_eng.cli_undefs[0] = steps[s].undef_str;
                     const bool built = wf_read_source_into_slab(&t_eng, unit_path) && wf_compile_memory(&t_eng, false);

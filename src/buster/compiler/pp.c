@@ -7593,14 +7593,14 @@ static bool wf_pp_expand_is_identifier_cold(
             }
             else
             {
-                bool ellipsis_incomplete = false;
+                bool multi_incomplete = false;
                 if (arg.kind == WF_TOK_DOT)
                 {
                     if (sp > base && stk[sp - 1u].kind == WF_TOK_DOT && (stk[sp - 1u].flags & BUSTER_WF_PP_SPACE) == 0u)
                     {
                         if (sp - 1u <= base)
                         {
-                            ellipsis_incomplete = can_defer;
+                            multi_incomplete = can_defer;
                         }
                         else if (stk[sp - 2u].kind == WF_TOK_DOT && (stk[sp - 2u].flags & BUSTER_WF_PP_SPACE) == 0u)
                         {
@@ -7608,7 +7608,18 @@ static bool wf_pp_expand_is_identifier_cold(
                         }
                     }
                 }
-                if (ellipsis_incomplete)
+                else if (arg.kind == WF_TOK_STRAY && arg.data < eng->src_arena_cap && eng->src[arg.data] == '#')
+                {
+                    // Outside #if/#define, `##` is lexed as two adjacent '#' WF_TOK_STRAY tokens (#5912).
+                    if (sp > base && stk[sp - 1u].kind == WF_TOK_STRAY &&
+                        (stk[sp - 1u].flags & BUSTER_WF_PP_SPACE) == 0u &&
+                        stk[sp - 1u].data == arg.data + 1u && stk[sp - 1u].data < eng->src_arena_cap &&
+                        eng->src[stk[sp - 1u].data] == '#')
+                    {
+                        sp -= 1u;
+                    }
+                }
+                if (multi_incomplete)
                 {
                     defer = true;
                 }

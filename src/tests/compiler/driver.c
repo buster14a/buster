@@ -2779,8 +2779,12 @@ static bool wf_test_is_identifier(void)
         snprintf(tile_path, sizeof(tile_path), "%s/t.c", dir);
         static const char unit_src[] =
             "#if defined(__is_identifier)\n"
+            "#ifdef IDQ_REDEF\n"
             "#if __is_identifier == 7\n"
             "enum { IDQ_CODE = 777 };\n"
+            "#else\n"
+            "enum { IDQ_CODE = 776 };\n"
+            "#endif\n"
             "#else\n"
             "enum {\n"
             "    IDQ_CODE = (__is_identifier(inline) << 0) | (__is_identifier(restrict) << 1) |\n"
@@ -2825,21 +2829,22 @@ static bool wf_test_is_identifier(void)
                 const char* label;
                 uint8_t c_std;
                 bool strict;
-                const char* def_str;
+                const char* def0;
+                const char* def1;
                 const char* undef_str;
                 int want;
             };
             static const IdqStep steps[] = {
-                { "c90", WF_C_STD_90, true, NULL, NULL, 31 },
-                { "gnu90", WF_C_STD_90, false, NULL, NULL, 18 },
-                { "c95", WF_C_STD_95, true, NULL, NULL, 31 },
-                { "c99", WF_C_STD_99, true, NULL, NULL, 28 },
-                { "gnu17", WF_C_STD_17, false, NULL, NULL, 16 },
-                { "c17", WF_C_STD_17, true, NULL, NULL, 28 },
-                { "gnu23", WF_C_STD_23, false, NULL, NULL, 16 },
-                { "undef_cli", WF_C_STD_17, false, NULL, "__is_identifier", 999 },
-                { "redef_cli", WF_C_STD_17, false, "__is_identifier=7", NULL, 777 },
-                { "restore_gnu17", WF_C_STD_17, false, NULL, NULL, 16 },
+                { "c90", WF_C_STD_90, true, NULL, NULL, NULL, 31 },
+                { "gnu90", WF_C_STD_90, false, NULL, NULL, NULL, 18 },
+                { "c95", WF_C_STD_95, true, NULL, NULL, NULL, 31 },
+                { "c99", WF_C_STD_99, true, NULL, NULL, NULL, 28 },
+                { "gnu17", WF_C_STD_17, false, NULL, NULL, NULL, 16 },
+                { "c17", WF_C_STD_17, true, NULL, NULL, NULL, 28 },
+                { "gnu23", WF_C_STD_23, false, NULL, NULL, NULL, 16 },
+                { "undef_cli", WF_C_STD_17, false, NULL, NULL, "__is_identifier", 999 },
+                { "redef_cli", WF_C_STD_17, false, "IDQ_REDEF=1", "__is_identifier=7", NULL, 777 },
+                { "restore_gnu17", WF_C_STD_17, false, NULL, NULL, NULL, 16 },
             };
             ok = true;
             for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
@@ -2850,8 +2855,15 @@ static bool wf_test_is_identifier(void)
                 }
                 eng.pp_c_std = steps[s].c_std;
                 eng.pp_strict_ansi = steps[s].strict;
-                eng.cli_define_count = steps[s].def_str != NULL ? 1u : 0u;
-                eng.cli_defines[0] = steps[s].def_str;
+                eng.cli_define_count = 0u;
+                if (steps[s].def0 != NULL)
+                {
+                    eng.cli_defines[eng.cli_define_count++] = steps[s].def0;
+                }
+                if (steps[s].def1 != NULL)
+                {
+                    eng.cli_defines[eng.cli_define_count++] = steps[s].def1;
+                }
                 eng.cli_undef_count = steps[s].undef_str != NULL ? 1u : 0u;
                 eng.cli_undefs[0] = steps[s].undef_str;
                 const bool built = wf_read_source_into_slab(&eng, unit_path) && wf_compile_memory(&eng, false);
