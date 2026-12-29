@@ -500,7 +500,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         if (is_unity)
         {
             (void)madvise(eng->raw_byte_buf, eng->raw_byte_buf_cap, MADV_HUGEPAGE);
-            (void)madvise(eng->data_sec + BUSTER_WF_HUGE_PAGE, eng->data_cap - BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
+            // The first 2 MiB of .data too in a unit of many files. Others get them when they have written 64 KiB (wf_pop_unity_data_cold).
+            const uint32_t small_data = plan == WF_PLAN_UNITY_LARGE ? 0u : BUSTER_WF_HUGE_PAGE;
+            (void)madvise(eng->data_sec + small_data, eng->data_cap - small_data, MADV_HUGEPAGE);
         }
         if (ok)
         {
@@ -516,7 +518,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             else if (is_unity)
             {
                 (void)madvise((void*)((uintptr_t)eng->rodata & ~(uintptr_t)4095u), 53248u, BUSTER_WF_MADV_POPULATE_WRITE);
-                eng->unity_pop_stage = 3u;
+                eng->unity_rodata_populated = 53248u;
+                eng->unity_pop_stage = plan == WF_PLAN_UNITY_LARGE ? 1u : 3u;
             }
 #endif
             eng->t1_gen = 1u;
@@ -3737,12 +3740,17 @@ static bool wf_compile_memory_pipe_cold(
 }
 
 #if BUSTER_WF_M21_MODE == 2 || BUSTER_WF_M21_MODE == 3
+// Maps the next stretch of .rodata ahead of what a unity unit fills it with.
+#define BUSTER_WF_UNITY_RODATA_STEP 65536u
 BUSTER_WF_COLD
-static void wf_pop_unity_wave2_cold(WfEngine* eng)
+static void wf_pop_unity_rodata_cold(WfEngine* eng)
 {
-    const uintptr_t pgm = ~(uintptr_t)4095u;
-    eng->unity_pop_stage &= (uint8_t)~1u;
-    (void)madvise((void*)(((uintptr_t)eng->rodata + 53248u) & pgm), 286720u, BUSTER_WF_MADV_POPULATE_WRITE);
+    const uintptr_t start = ((uintptr_t)eng->rodata & ~(uintptr_t)4095u) + eng->unity_rodata_populated;
+    if ((uint64_t)eng->unity_rodata_populated + BUSTER_WF_UNITY_RODATA_STEP <= eng->rodata_cap)
+    {
+        (void)madvise((void*)start, BUSTER_WF_UNITY_RODATA_STEP, BUSTER_WF_MADV_POPULATE_WRITE);
+        eng->unity_rodata_populated += BUSTER_WF_UNITY_RODATA_STEP;
+    }
 }
 
 #ifndef BUSTER_WF_MADV_COLLAPSE
@@ -4084,9 +4092,9 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
 #if BUSTER_WF_M21_MODE == 2 || BUSTER_WF_M21_MODE == 3
         if (BUSTER_UNLIKELY(eng->unity_pop_stage != 0u))
         {
-            if ((eng->unity_pop_stage & 1u) != 0u && eng->ident_count >= 34816u)
+            if ((eng->unity_pop_stage & 1u) != 0u && (uint64_t)eng->rodata_used + 8192u > eng->unity_rodata_populated)
             {
-                wf_pop_unity_wave2_cold(eng);
+                wf_pop_unity_rodata_cold(eng);
             }
             if ((eng->unity_pop_stage & 2u) != 0u && eng->data_used >= 65536u)
             {

@@ -4101,6 +4101,7 @@ struct WfEngine
     bool elf_map_keep_alive;
     bool elf_map_oversized;
     uint8_t unity_pop_stage;
+    uint32_t unity_rodata_populated;
     uint16_t* hdr_ino_ht;
     uint16_t* hdr_ino_slots;
     uint16_t* hdr_ang_ht;

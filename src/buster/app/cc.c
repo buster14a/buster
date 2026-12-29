@@ -13,6 +13,8 @@
 // Before the front, so that the driver's own variables share the last page of the initialized ones: clang writes out a variable that is
 // `used` and has an initializer where it finds it, and any other when it is first named.
 static WfCli wf_cc_cli __attribute__((used)) = { 0 };
+// What every start writes is in the same page: behind the front it would have one of its own.
+static uintptr_t* wf_cc_entry_sp __attribute__((used)) = NULL;
 
 // These two are alone in their section, so that the front stands right behind what has to lie below it (wf_static_front_open_cold
 // looks).

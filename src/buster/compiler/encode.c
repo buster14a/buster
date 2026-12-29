@@ -844,6 +844,33 @@ static void wf_mark_null_tests(WfEngine* eng)
     }
 }
 
+// How far the encoder can go on from micro-op AT of COUNT, each of which may take nine bytes, with TEXT_POS bytes written: to STOP. Most take
+// half of that, so a small object first gets as many as surely fit where it is, and then has room again for others. Otherwise it gets a
+// larger place, TEXT. False at the end, or if there is no more room.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_encode_go_on_cold(WfEngine* eng, uint32_t at, uint32_t count, uint32_t text_pos, uint32_t* stop, uint8_t** text)
+{
+    bool ok = at < count;
+    if (ok)
+    {
+        const uint32_t left = count - at;
+        const uint32_t room = eng->text_cap > text_pos + 64u ? ((eng->text_cap - text_pos - 64u) / 9u) & ~15u : 0u;
+        const bool part = wf_elf_is_small(eng) && room >= 256u;
+        if (room < left && !part)
+        {
+            eng->text_used = text_pos;
+            ok = wf_elf_map_grow_text_cold(eng, (uint64_t)text_pos + (uint64_t)left * 9u + 64u);
+            if (!ok)
+            {
+                wf_fail_cold(eng, "text section overflow");
+            }
+        }
+        *stop = room < left && part ? at + room : count;
+        *text = eng->text;
+    }
+    return ok;
+}
+
 BUSTER_WF_HOT_ENC
 static void wf_encode_flush(WfEngine* eng)
 {
@@ -912,22 +939,14 @@ static void wf_encode_flush(WfEngine* eng)
             done = true;
         }
 
-        if (!done && BUSTER_UNLIKELY((uint64_t)text_pos + (uint64_t)padded * 9u + 64u > (uint64_t)eng->text_cap))
-        {
-            if (!wf_elf_map_grow_text_cold(eng, (uint64_t)text_pos + (uint64_t)padded * 9u + 64u))
-            {
-                wf_fail_cold(eng, "text section overflow");
-                eng->mop_count = 0u;
-                wf_perf_pop(eng, prev_stg);
-                done = true;
-            }
-        }
         if (!done)
         {
-            uint8_t* const text_base = eng->text;
+            uint8_t* text_base = eng->text;
+            // Where the loop stops first: nowhere, or at once, to find out how far there is room.
+            uint32_t stop = (uint64_t)text_pos + (uint64_t)padded * 9u + 64u <= (uint64_t)eng->text_cap ? padded : 0u;
             uint32_t* const restrict label_off = eng->label_off;
             const __m512i v_dummy_lbl = _mm512_set1_epi32((int)eng->label_off_cap);
-            for (uint32_t b = 0u; b < padded; b += 16u)
+            for (uint32_t b = 0u; b < stop || wf_encode_go_on_cold(eng, b, padded, text_pos, &stop, &text_base); b += 16u)
             {
                 const __m512i m0 = _mm512_load_si512((const void*)(eng->mops + b));
                 const __m512i m1 = _mm512_load_si512((const void*)(eng->mops + b + 8u));

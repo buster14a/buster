@@ -52,7 +52,7 @@
 #endif
 
 // True while glibc has not initialised: set and cleared by the driver that owns the entry point.
-static bool wf_libc_late;
+static bool wf_libc_late __attribute__((used)) = false; // defined here, so that buster-cc has it in front of its large arrays
 static void (*wf_libc_late_init)(void);
 
 static inline void wf_libc_need(void)
