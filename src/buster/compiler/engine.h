@@ -29,9 +29,23 @@
 #include <sys/vfs.h>
 #include <time.h>
 #include <unistd.h>
+// The sanitizers' own, which os.h includes too: inside the attribute below their functions would become internal, and the fuzzer declares one as weak.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(leak_sanitizer)
+#include <sanitizer/lsan_interface.h>
+#endif
+#if __has_feature(memory_sanitizer) || __has_feature(thread_sanitizer)
+#include <sanitizer/linux_syscall_hooks.h>
+#endif
+#endif
 
-// After every system header: its macros carry glibc's names.
+// After every system header. What os.h declares stays inside the program, as if it were `static` (docs/modules.md, "Programs that are still one
+// file").
+#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = any(function, variable(is_global)))
 #include <buster/os.h>
+#pragma clang attribute pop
+// Its macros carry glibc's names.
+#include <buster/compiler/os_names.h>
 #include <buster/compiler/parameters.h>
 #include <buster/compiler/type_target.h>
 
@@ -2529,6 +2543,8 @@ typedef enum WfQueue
     WF_QUEUE_DIGIT,  // numbers of one digit
     WF_QUEUE_REST,   // the other names and numbers, before they are sorted
     WF_QUEUE_CLASS,  // the classes of those, a byte each
+    WF_QUEUE_KEYS,   // no queue: 64 names of 9 to 24 bytes, and where their sets are (wf_intern_t1m_batch)
+    WF_QUEUE_KEYS_ROOM,
     WF_QUEUE_INT2,
     WF_QUEUE_INT3,
     WF_QUEUE_INT4P,
@@ -2543,6 +2559,7 @@ struct WfTileWork
 {
     // The names of a group, their hashes and what else is made for a group at once.
     uint64_t group[64] __attribute__((aligned(64)));
+    uint64_t short_keys[128] __attribute__((aligned(64))); // 64 names of at most 8 bytes, and where their sets are (wf_intern_t1s_batch)
     uint8_t queues[WF_QUEUE_COUNT * 2u * (BUSTER_WF_INTERN_BLK + BUSTER_WF_INTERN_SLACK)] __attribute__((aligned(64)));
     // What a batch of long names keeps.
     __m256i intern_m_key[128] __attribute__((aligned(64)));

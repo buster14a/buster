@@ -101,7 +101,10 @@ next quote and the lines between were lost without a message.
   (`wf_pp_string_kind`), so an unused or discarded body compiles, and `#if "abc` fails even in an operand that isn't
   evaluated, as under clang. `#include` and `#line` keep their own messages for an open file name.
 - **`#`** spells an open string to the end of its line and keeps its backslashes, as clang and gcc do.
-- **Not covered:** a lone carriage return, which clang takes for a line's end and this engine takes for a blank everywhere.
+- **A lone carriage return** ends a line, as for clang ([#6654](https://github.com/buster14a/buster/issues/6654)). Whoever meets a `\r` while the text may have
+  lone ones (`cur_cr_done` is false) calls `wf_on_cr_cold`, which turns those of the whole text into newlines, and reads again; a text without
+  a `\r` is never searched. Behind that every `\r` stands in front of a newline and is a blank: the lexer's table of classes goes by that state
+  (`wf_ascii_lut_lo`), so CRLF files run through the same code as others. Entering another text has to set the state.
 - **Fixtures:** `open_string.c` (LF and CRLF, at every tile target from 16 to 80) holds what must compile, and
   The `values` suite's `open_string` rows compare refusals and acceptances with clang. Its sweep puts the quote and the newline
   on both sides of a 64-byte block edge.
@@ -430,12 +433,42 @@ the call. That one works step by step and is right in all of these cases.
   sanitizer gates run too, and the families of macros in `wf_cxx_check --generate` ([guide](cxx.md#checks)), which compares the tokens
   with clang's.
 
+## #defines that wait for their names (#4961)
+
+A small file uses few of the macros that its headers define, and in a process for one musl file 672 of 1,385 directive lines are #defines of new
+names. In a process that compiles one file of less than 64 KiB with an `#include` (`late_on`) such a line isn't read. `wf_late_define`
+notes the hash of its name, where the name stands and where the line ends (`WfLateDef`, 16 bytes), and goes on with the next line in the same loop.
+
+- **A name takes its #define when it is first met** (`wf_late_claim`): in the interner, which asks for a name that has no identifier yet, and in
+  conditions, `#undef` and `#pragma push_macro`. The macro is then put into the tables as `wf_handle_directive` would have done at its line.
+  `defined_bloom` has the waiting names too, so most names are told apart from them by one word.
+- **Only a #define of a new name can wait.** If the name has an identifier, or another #define of it waits, the line goes the ordinary way, which
+  compares the two (C17 6.10.3p2). `named_bloom` says for most names that they have none.
+- **What is wrong with a line without its being used** is found at the line: its parameters (`wf_pp_params_check`), and a `#` without a
+  parameter or a `__VA_ARGS__` that has no place there (`wf_pp_define_rare`, for lines with a `#`, a `%`, a splice or a `__V`).
+- **Not in larger files, batches or `--wf-pipe`.** A large unit uses too many of its macros: `sqlite3.c` was 2.4% slower with it on the 9700X,
+  `shell.c` 2.3% and `radbin_main.c` 1.9%.
+
+`deffuzz.py` in the record of #4961 compares two builds over random programs of #defines, #undefs, conditions and headers.
+
+## Which directories are asked for a header
+
+A header is looked for in one directory after another, and an `openat` that finds nothing takes 700 cycles on btrfs and 1,850 on tmpfs. So the engine
+learns from each miss (`wf_pp_note_dir_miss_cold`): that the directory doesn't have the first part of the header's path (`bits/`), and, once the misses
+have cost as much as reading the directory would, which names it has (`inc_dir_bloom`). The directory's size says when that is
+(`wf_pp_misses_worth_a_list`). A batch and a unity unit read the list after two misses and one. `wf_pp_dir_may_have` is asked before each
+`openat`. A path with `..` leaves the directory, so nothing of this holds for it (#6707).
+
 ## The form of a condition (#5916)
 
 A `#if` or `#elif` that is evaluated has to be an integer constant expression (C17 6.10.1p1), an operand that doesn't count
 (`0 && ...`) included. Its macros are expanded first, so what one puts there counts too.
 
-- **`wf_try_eval_if_flat`** reads the text of a plain line, and refuses a line that it can't read to its end. It reports nothing.
+- **`wf_if_short`** evaluates nearly every condition. `wf_if_pack` makes one string of the line first, with a letter for each word, the
+  operators as they are and each one's place in the source, without blanks, closed comments and splices. The walk over that string knows
+  operands with `!` before them, comparisons of two or of a sum of two with a third, `&&` and `||`, groups and one `?:`. An operand is
+  `defined`, a name, a number or a call.
+- **`wf_if_flat`** reads the text of what is left, and refuses a line that it can't read to its end. Neither reports anything.
 - **A call such as glibc's `__GNUC_PREREQ (4, 3)`** is worked out in the macro's own body (`wf_ifx_scalar_call`), while each argument is
   a number and each name in the body stands for one, so nothing is expanded. `wf_ifx_order` finds the order of up to eight operators at
   once: it compares each one's precedence with all later ones, and a bit transpose (GFNI) puts the results in order. On the 9700X a

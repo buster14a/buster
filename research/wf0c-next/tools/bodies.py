@@ -51,7 +51,7 @@ for a in sys.argv[3:]:
             if os.path.exists(dst): shutil.rmtree(dst)
             for f in F:
                 t=open(f,encoding='latin-1').read(); o=dst+f
-                if mode=='less': t,k,z=blank(t,no); NB+=k; TXT+=z
+                if mode=='less' and re.search(os.environ.get('ONLY',''),f): t,k,z=blank(t,no); NB+=k; TXT+=z
                 os.makedirs(os.path.dirname(o),exist_ok=True); open(o,'w',encoding='latin-1').write(t)
             def mv(p,base=cwd):
                 q=os.path.realpath(os.path.join(base,p)); return dst+q

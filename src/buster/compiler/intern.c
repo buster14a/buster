@@ -1316,13 +1316,16 @@ static inline __attribute__((always_inline)) WfT1sPlace wf_t1s_home_place(const 
 }
 
 // Notes that a unit uses short-name set SET, if FIRST says that it is the first to. The list is for the next unit's reset: 2049 stands for
-// one that is full, as it always is where no unit follows.
+// one that is full, as it always is where no unit follows. Such a process doesn't touch the list's page.
 static inline __attribute__((always_inline)) void wf_note_t1s_set(WfEngine* eng, uint32_t set, bool first)
 {
     const uint32_t noted = eng->t1s_dirty_count;
-    eng->t1s_dirty_sets[noted < 2047u ? noted : 2047u] = (uint16_t)set;
-    const uint32_t now = noted + first;
-    eng->t1s_dirty_count = now <= 2047u ? now : 2049u;
+    if (noted <= 2047u)
+    {
+        eng->t1s_dirty_sets[noted] = (uint16_t)set;
+        const uint32_t now = noted + first;
+        eng->t1s_dirty_count = now <= 2047u ? now : 2049u;
+    }
 }
 
 // Finds a name of at most 8 bytes or makes its identifier, as wf_t1_intern_24_entry_cold does. Returns its entry, with the highest bit set
@@ -3671,7 +3674,9 @@ static inline __attribute__((always_inline)) void wf_intern_short_misses(WfEngin
     uint64_t* const restrict rows = keys + 24u;
     uint8_t* sets = (uint8_t*)eng->t1s_sets;
     uint32_t shift = 58u - eng->t1s_shift; // the set's number times 64, with bits below it
-    const bool notes = waits && eng->late_cap != 0u; // each name of the list is noted, as wf_note_named does
+    // Whether #defines may wait. Then the filter of the macros' names is asked for theirs, and each name of the list is noted (wf_note_named).
+    // Else both filters stay out, whose pages a small process may not have touched.
+    const bool notes = waits && eng->late_cap != 0u;
     WfNewIdents to = wf_new_idents_begin(eng, 0u);
     uint32_t known = 0u; // predefined names that got their place
 #pragma clang loop vectorize(disable) unroll(disable)
@@ -3704,7 +3709,12 @@ static inline __attribute__((always_inline)) void wf_intern_short_misses(WfEngin
         if (waits)
         {
             baked = wf_baked_short(rows[q], keys[q]);
-            special |= ((places & 0x0fu) == 0u) & (((~eng->defined_bloom[(hashes[q] >> 32) & 511u] & filters[q]) == 0u) | ((int64_t)baked < 0));
+            const bool absent = (places & 0x0fu) == 0u;
+            special |= absent & ((int64_t)baked < 0);
+            if (notes)
+            {
+                special |= absent & ((~eng->defined_bloom[(hashes[q] >> 32) & 511u] & filters[q]) == 0u);
+            }
         }
         if (BUSTER_UNLIKELY((places == 0u) | special))
         {
@@ -3777,6 +3787,8 @@ static void wf_intern_t1s_miss_mac(WfEngine* restrict eng, uint32_t seg_base, ui
 // How many names get their hashes before the first of them is looked up. A set that no cache has takes as long as some hundred
 // instructions, and a loop that only looks up asks for more sets in that time.
 #define BUSTER_WF_GROUP_NAMES 64u
+_Static_assert(BUSTER_WF_GROUP_NAMES * (sizeof(__m256i) + sizeof(uint32_t)) <= 2u * 2u * (BUSTER_WF_INTERN_SMALL_BLK + BUSTER_WF_INTERN_SLACK), "WF_QUEUE_KEYS and the room behind it");
+_Static_assert(BUSTER_WF_GROUP_NAMES * 2u * sizeof(uint64_t) == sizeof(((WfTileWork*)NULL)->short_keys), "the names and where their sets are");
 
 // The names of 1 to 8 bytes at the COUNT tokens in IDXS, whose lengths are in LENS, eight at a time. A name whose home set has it gets its
 // identifier and kind; with TAG the kind of a macro if it is one now. Any other keeps its place in src and gets kind 0, by which
@@ -3790,7 +3802,7 @@ static inline __attribute__((always_inline)) void wf_intern_t1s_batch(WfEngine* 
     const uint8_t* const restrict src = eng->src;
     const uint8_t* const restrict sets = (const uint8_t*)eng->t1s_sets;
     const uint64_t* const restrict mac_bits = eng->is_macro_bits;
-    uint64_t* const restrict keys = (uint64_t*)tile->work->intern_m_key;
+    uint64_t* const restrict keys = tile->work->short_keys;
     uint64_t* const restrict places = keys + BUSTER_WF_GROUP_NAMES;
     const __m512i shift = _mm512_set1_epi64((long long)(58u - eng->t1s_shift)); // the set's number times 64, with bits below it
     const __m512i whole_sets = _mm512_set1_epi64(~63ll);
@@ -3906,6 +3918,7 @@ static inline __attribute__((always_inline)) void wf_intern_medium_misses(WfEngi
     WfT1Set* sets = eng->t1_sets;
     uint32_t mask = eng->t1_mask;
     const bool notes = waits && eng->late_cap != 0u;
+    const bool by_table = waits && (eng->pp_baked_lazy || !notes); // the filter doesn't have the predefined macros, or isn't asked
     WfNewIdents to = wf_new_idents_begin(eng, gen);
     uint32_t known = 0u; // predefined names that got their place
 #pragma clang loop vectorize(disable) unroll(disable)
@@ -3941,11 +3954,14 @@ static inline __attribute__((always_inline)) void wf_intern_medium_misses(WfEngi
         if (waits)
         {
             baked = wf_baked_medium(rows[q], key);
-            special = ((held & 0x88u) == 0u) & ((~eng->defined_bloom[hash & 511u] & filters[q]) == 0u);
-            if (BUSTER_UNLIKELY(eng->pp_baked_lazy))
+            const bool absent = (held & 0x88u) == 0u;
+            if (notes)
             {
-                // The filter has no predefined macro yet.
-                special |= ((held & 0x88u) == 0u) & (baked == 0u) & !wf_name_not_baked(eng, hash);
+                special = absent & ((~eng->defined_bloom[hash & 511u] & filters[q]) == 0u);
+            }
+            if (by_table)
+            {
+                special |= absent & (baked == 0u) & !wf_name_not_baked(eng, hash);
             }
         }
         if (BUSTER_UNLIKELY((places == 0u) | special))
@@ -4140,8 +4156,8 @@ static inline __attribute__((always_inline)) void wf_intern_t1m_batch(WfEngine* 
     const uint8_t* const restrict src = eng->src;
     const uint8_t* const restrict sets = (const uint8_t*)eng->t1_sets;
     const uint64_t* const restrict mac_bits = eng->is_macro_bits;
-    __m256i* const restrict keys = tile->work->intern_m_key;
-    uint32_t* const restrict places = tile->work->intern_batch_off;
+    __m256i* const restrict keys = (__m256i*)(void*)wf_queue(eng, tile->work, WF_QUEUE_KEYS);
+    uint32_t* const restrict places = (uint32_t*)(void*)(keys + BUSTER_WF_GROUP_NAMES);
     const __m128i set_mask = _mm_set1_epi32((int)eng->t1_mask);
     const __m512i gen = _mm512_broadcast_i64x4(_mm256_setr_epi64x(0, 0, 0, (long long)((uint64_t)eng->t1_gen << 48)));
     const __m512i key_gen = _mm512_broadcast_i64x4(_mm256_setr_epi64x(-1, -1, -1, (long long)UINT64_C(0xffff000000000000)));
