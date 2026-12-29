@@ -831,9 +831,165 @@ static bool b1_remainder_one(const WfOptModule* mod)
     return ok;
 }
 
+// Chained constant offsets in C fold into a single constant PTRADD in B1 (#6958).
+static bool b1_chained_addr_and_rot2(const WfOptModule* mod)
+{
+    static const struct
+    {
+        const char* name;
+        uint64_t want_disp;
+    } checks[] = {
+        { "member", 280u },
+        { "sum", 280u },
+        { "nested", 288u },
+        { "global_read", 280u },
+        { "add_member", 280u },
+    };
+    bool ok = true;
+    for (uint32_t c = 0u; c < sizeof(checks) / sizeof(checks[0]) && ok; c += 1u)
+    {
+        uint32_t fi = 0u;
+        if (!b1_find_func_by_name(mod, checks[c].name, &fi))
+        {
+            fprintf(stderr, "FAIL [op_families/chained_addr_and_rot2]: missing %s\n", checks[c].name);
+            ok = false;
+        }
+        else
+        {
+            const WfOptFunc* const fn = &mod->funcs[fi];
+            uint32_t ptradds = 0u;
+            bool saw_disp = false;
+            for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+            {
+                const WfOptInst* const in = &fn->insts[i];
+                if (in->op == WF_IR_OP_PTRADD)
+                {
+                    ptradds += 1u;
+                    if (in->op1 < fn->inst_count && fn->insts[in->op1].op == WF_IR_OP_ICONST &&
+                        fn->aux[in->op1].imm_u64 == checks[c].want_disp)
+                    {
+                        saw_disp = true;
+                    }
+                }
+            }
+            if (ptradds != 1u || !saw_disp)
+            {
+                fprintf(stderr,
+                        "FAIL [op_families/chained_addr_and_rot2]: %s had %u ptradds (saw disp %llu = %u)\n",
+                        checks[c].name, ptradds, (unsigned long long)checks[c].want_disp, (unsigned)saw_disp);
+                ok = false;
+            }
+        }
+    }
+    return ok;
+}
+
 static bool b1_run_op_families(bool dump_ir)
 {
     static const B1OpFamCase cases[] = {
+        {
+            // #6958. Chained constant member/element offsets fold in B1 (respecting variable rebinds across and
+            // within blocks), and repeated loads in C rotation idioms preserve exact evaluation and barrier rules.
+            "chained_addr_and_rot2",
+            "struct S { unsigned t1, t2, W[64], A[8]; };\n"
+            "struct N { unsigned pad[2]; struct S s; };\n"
+            "struct S g;\n"
+            "__attribute__((noinline)) unsigned member(struct S *s) { return s->A[4]; }\n"
+            "__attribute__((noinline)) unsigned sum(struct S *s) { return *(s->A + 4); }\n"
+            "__attribute__((noinline)) unsigned nested(struct N *n) { return n->s.A[4]; }\n"
+            "__attribute__((noinline)) unsigned global_read(void) { return g.A[4]; }\n"
+            "__attribute__((noinline)) void add_member(struct S *s, unsigned v) { s->A[4] += v; }\n"
+            "__attribute__((noinline)) void init_s(struct S *s, unsigned seed)\n"
+            "{\n"
+            "    s->t1 = seed + 1u;\n"
+            "    s->t2 = seed + 2u;\n"
+            "    for (unsigned i = 0u; i < 64u; i += 1u) { s->W[i] = seed * 33u + i * 17u + 3u; }\n"
+            "    for (unsigned i = 0u; i < 8u; i += 1u) { s->A[i] = seed * 100u + i * 13u + 7u; }\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned local_read(unsigned seed)\n"
+            "{\n"
+            "    struct S l;\n"
+            "    init_s(&l, seed);\n"
+            "    return l.A[4];\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned cancel_off(struct S *s)\n"
+            "{\n"
+            "    unsigned *p = s->A + 4;\n"
+            "    return p[-4] + ((s->A + 4) - 4)[0];\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rebind_same_bb(struct S *s, struct S *other)\n"
+            "{\n"
+            "    unsigned *p = s->A;\n"
+            "    s = other;\n"
+            "    return s->t1 + p[4];\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rebind_xbb(struct S *s, struct S *other, int c)\n"
+            "{\n"
+            "    unsigned *p = s->A;\n"
+            "    if (c) { s = other; }\n"
+            "    return s->t1 + p[4];\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rot2_mem(struct S *s)\n"
+            "{\n"
+            "    return (s->A[4] >> 6) | (s->A[4] << 26);\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rot2_idx(struct S *s, int i)\n"
+            "{\n"
+            "    return (s->W[(i - 15) & 15] >> 7) | (s->W[(i - 15) & 15] << 25);\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned short rot2_u16(unsigned short *p)\n"
+            "{\n"
+            "    return (unsigned short)((p[2] << 5) | (p[2] >> 11));\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rot2_vol(volatile unsigned *p)\n"
+            "{\n"
+            "    return (p[0] >> 6) | (p[0] << 26);\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rot2_store_mid(unsigned *a, unsigned y)\n"
+            "{\n"
+            "    unsigned hi = a[4] >> 6;\n"
+            "    a[4] = y;\n"
+            "    return hi | (a[4] << 26);\n"
+            "}\n"
+            "int main(void)\n"
+            "{\n"
+            "    struct N n;\n"
+            "    struct S b;\n"
+            "    init_s(&n.s, 10u);\n"
+            "    init_s(&b, 20u);\n"
+            "    init_s(&g, 30u);\n"
+            "    unsigned want_a = 10u * 100u + 4u * 13u + 7u;\n"
+            "    unsigned want_g = 30u * 100u + 4u * 13u + 7u;\n"
+            "    unsigned want_l = 40u * 100u + 4u * 13u + 7u;\n"
+            "    int failed = 0;\n"
+            "    failed |= (member(&n.s) != want_a) << 0;\n"
+            "    failed |= (sum(&n.s) != want_a) << 1;\n"
+            "    failed |= (nested(&n) != want_a) << 2;\n"
+            "    failed |= (global_read() != want_g) << 3;\n"
+            "    failed |= (local_read(40u) != want_l) << 4;\n"
+            "    failed |= (cancel_off(&n.s) != 2u * (10u * 100u + 7u)) << 5;\n"
+            "    failed |= (rebind_same_bb(&n.s, &b) != 21u + want_a) << 6;\n"
+            "    failed |= (rebind_xbb(&n.s, &b, 1) != 21u + want_a) << 7;\n"
+            "    failed |= (rebind_xbb(&n.s, &b, 0) != 11u + want_a) << 8;\n"
+            "    add_member(&n.s, 0x12345600u);\n"
+            "    unsigned cur = want_a + 0x12345600u;\n"
+            "    failed |= (member(&n.s) != cur) << 9;\n"
+            "    failed |= (rot2_mem(&n.s) != ((cur >> 6) | (cur << 26))) << 10;\n"
+            "    unsigned wv = n.s.W[(19 - 15) & 15];\n"
+            "    failed |= (rot2_idx(&n.s, 19) != ((wv >> 7) | (wv << 25))) << 11;\n"
+            "    unsigned short sbuf[4] = { 1u, 2u, 0xA53Cu, 4u };\n"
+            "    unsigned short srot = (unsigned short)((0xA53Cu << 5) | (0xA53Cu >> 11));\n"
+            "    failed |= (rot2_u16(sbuf) != srot) << 12;\n"
+            "    volatile unsigned vx = 0xCAFEBABEu;\n"
+            "    failed |= (rot2_vol(&vx) != ((0xCAFEBABEu >> 6) | (0xCAFEBABEu << 26))) << 13;\n"
+            "    unsigned abuf[8] = { 0u, 0u, 0u, 0u, 0x80000041u, 0u, 0u, 0u };\n"
+            "    unsigned want_mid = (0x80000041u >> 6) | (0x00000015u << 26);\n"
+            "    failed |= (rot2_store_mid(abuf, 0x00000015u) != want_mid) << 14;\n"
+            "    return failed;\n"
+            "}\n",
+            0,
+            "",
+        },
         {
             // #5520. A remainder by one is 0 and its first operand still runs: b1_remainder_one looks for what is left. The low bytes
             // of 257 and 2^32 + 1 are one too.
@@ -1893,6 +2049,11 @@ static bool b1_run_op_families(bool dump_ir)
                 ok = false;
                 continue;
             }
+            if (strcmp(tc->name, "chained_addr_and_rot2") == 0 && !b1_chained_addr_and_rot2(&mod))
+            {
+                ok = false;
+                continue;
+            }
             const char* fake_leaf = NULL;
             for (uint32_t fi = 0u; fi < mod.func_count && fake_leaf == NULL; fi += 1u)
             {
@@ -2488,6 +2649,399 @@ static bool b1_run_qualifiers(void)
         {
             printf("[qualifiers] PASS (%u functions, %u of them known to be wrong)\n", count, known);
         }
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+// Suite 1f-asm: extended GNU asm memory-effect and volatile-template controls (#6802, #6803, #6940).
+// Verifies exact IR memory op flags/count/order, inline_asm/keep presence, B2 live_bits retention vs DCE,
+// and explicit refusal of _Atomic memory operands across volatile and ordinary non-volatile controls.
+typedef struct B1AsmEffectCase B1AsmEffectCase;
+struct B1AsmEffectCase
+{
+    const char* name;
+    const char* function; // @ is its name
+    const char* accesses;
+    uint32_t inline_asm_cnt;
+    uint32_t keep_cnt;
+    uint32_t live_loads;
+    uint32_t live_stores;
+    uint32_t live_subs;
+};
+
+static const B1AsmEffectCase b1_asm_effect_cases[] = {
+    {
+        "vol_read2",
+        "int @(volatile int* vp) { int r; __asm__(\"movl %[m], %[o]; addl %[m], %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(*vp) : \"cc\"); return r; }",
+        "load i32 volatile, load i32 volatile",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "plain_read2",
+        "int @(int* p) { int r; __asm__(\"movl %[m], %[o]; addl %[m], %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(*p) : \"cc\"); return r; }",
+        "load i32, load i32",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "asmvol_read2",
+        "int @(int* p) { int r; __asm__ volatile(\"movl %[m], %[o]; addl %[m], %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(*p) : \"cc\"); return r; }",
+        "load i32 volatile, load i32 volatile",
+        2u,
+        2u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "vol_member_read2",
+        "int @(volatile struct M* p) { int r; __asm__(\"movl %[m], %[o]; addl %[m], %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(p->m) : \"cc\"); return r; }",
+        "load i32 volatile, load i32 volatile",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "plain_member_read2",
+        "int @(struct M* p) { int r; __asm__(\"movl %[m], %[o]; addl %[m], %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(p->m) : \"cc\"); return r; }",
+        "load i32, load i32",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "vol_field_read2",
+        "int @(struct M* p) { int r; __asm__(\"movzbl %[m], %[o]; addb %[m], %b[o]\" : [o] \"=&q\"(r) : [m] \"m\"(p->v) : \"cc\"); return r; }",
+        "load i8 volatile, load i8 volatile",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "vol_elem_read2",
+        "int @(int i) { int r; __asm__(\"movzwl %[m], %[o]; addw %[m], %w[o]\" : [o] \"=&r\"(r) : [m] \"m\"(vs[i]) : \"cc\"); return r; }",
+        "load i16 volatile, load i16 volatile",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "vol_arm_read2",
+        "int @(int c, int* p, volatile int* q) { int r; __asm__(\"movl %[m], %[o]; addl %[m], %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(*(c ? p : q)) : \"cc\"); return r; }",
+        "load i32 volatile, load i32 volatile",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "cast_away_read2",
+        "int @(volatile int* vp) { int r; __asm__(\"movl %[m], %[o]; addl %[m], %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(*(int*)vp) : \"cc\"); return r; }",
+        "load i32, load i32",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "vol_write2",
+        "void @(volatile int* vp, int a, int b) { __asm__(\"movl %[a], %[mo]; movl %[b], %[mo]\" : [mo] \"=m\"(*vp) : [a] \"r\"(a), [b] \"r\"(b)); }",
+        "store i32 volatile, store i32 volatile",
+        0u,
+        0u,
+        0u,
+        2u,
+        0u,
+    },
+    {
+        "asmvol_write2",
+        "void @(int* p, int a, int b) { __asm__ volatile(\"movl %[a], %[mo]; movl %[b], %[mo]\" : [mo] \"=m\"(*p) : [a] \"r\"(a), [b] \"r\"(b)); }",
+        "store i32 volatile, store i32 volatile",
+        2u,
+        1u,
+        0u,
+        2u,
+        0u,
+    },
+    {
+        "plain_write2",
+        "void @(int* p, int a, int b) { __asm__(\"movl %[a], %[mo]; movl %[b], %[mo]\" : [mo] \"=m\"(*p) : [a] \"r\"(a), [b] \"r\"(b)); }",
+        "store i32, store i32",
+        0u,
+        0u,
+        0u,
+        2u,
+        0u,
+    },
+    {
+        "vol_local_write2",
+        "int @(int a, int b) { volatile int x = 0; __asm__(\"movl %[a], %[mo]; movl %[b], %[mo]\" : [mo] \"=m\"(x) : [a] \"r\"(a), [b] \"r\"(b)); return x; }",
+        "store i32 volatile, store i32 volatile, store i32 volatile, load i32 volatile",
+        0u,
+        0u,
+        1u,
+        3u,
+        0u,
+    },
+    {
+        "vol_rmw2",
+        "void @(volatile int* vp, int a, int b) { __asm__(\"addl %[a], %[mo]; subl %[b], %[mo]\" : [mo] \"+m\"(*vp) : [a] \"r\"(a), [b] \"r\"(b) : \"cc\"); }",
+        "load i32 volatile, store i32 volatile, load i32 volatile, store i32 volatile",
+        0u,
+        0u,
+        2u,
+        2u,
+        1u,
+    },
+    {
+        "plain_rmw2",
+        "void @(int* p, int a, int b) { __asm__(\"addl %[a], %[mo]; subl %[b], %[mo]\" : [mo] \"+m\"(*p) : [a] \"r\"(a), [b] \"r\"(b) : \"cc\"); }",
+        "load i32, store i32, load i32, store i32",
+        0u,
+        0u,
+        2u,
+        2u,
+        1u,
+    },
+    {
+        "vol_unused_reg",
+        "void @(int a, int b) { int u; __asm__ volatile(\"movl %[a], %[o]; subl %[b], %[o]\" : [o] \"=&r\"(u) : [a] \"r\"(a), [b] \"r\"(b) : \"cc\"); }",
+        "",
+        2u,
+        1u,
+        0u,
+        0u,
+        1u,
+    },
+    {
+        "plain_unused_reg",
+        "void @(int a, int b) { int u; __asm__(\"movl %[a], %[o]; subl %[b], %[o]\" : [o] \"=&r\"(u) : [a] \"r\"(a), [b] \"r\"(b) : \"cc\"); }",
+        "",
+        0u,
+        0u,
+        0u,
+        0u,
+        0u,
+    },
+    {
+        "vol_unused_reg_plain_mem",
+        "void @(int* p, int b) { int u; __asm__ volatile(\"movl %[m], %[o]; subl %[b], %[o]\" : [o] \"=&r\"(u) : [m] \"m\"(*p), [b] \"r\"(b) : \"cc\"); }",
+        "load i32 volatile",
+        2u,
+        2u,
+        1u,
+        0u,
+        1u,
+    },
+    {
+        "plain_unused_reg_plain_mem",
+        "void @(int* p, int b) { int u; __asm__(\"movl %[m], %[o]; subl %[b], %[o]\" : [o] \"=&r\"(u) : [m] \"m\"(*p), [b] \"r\"(b) : \"cc\"); }",
+        "load i32",
+        0u,
+        0u,
+        0u,
+        0u,
+        0u,
+    },
+    {
+        "plain_unused_reg_vol_mem",
+        "void @(volatile int* vp, int b) { int u; __asm__(\"movl %[m], %[o]; subl %[b], %[o]\" : [o] \"=&r\"(u) : [m] \"m\"(*vp), [b] \"r\"(b) : \"cc\"); }",
+        "load i32 volatile",
+        0u,
+        0u,
+        1u,
+        0u,
+        0u,
+    },
+    {
+        "plain_unused_reg_vol_elem",
+        "void @(volatile int* p) { int a; __asm__(\"movl %1,%0; addl $1,%0\" : \"=&r\"(a) : \"m\"(p[9]) : \"cc\"); }",
+        "load i32 volatile",
+        0u,
+        0u,
+        1u,
+        0u,
+        0u,
+    },
+    {
+        "asmvol_local_write2",
+        "int @(int a, int b) { int x = 0; __asm__ volatile(\"movl %[a], %[mo]; movl %[b], %[mo]\" : [mo] \"=m\"(x) : [a] \"r\"(a), [b] \"r\"(b)); return x; }",
+        "store i32 volatile, store i32 volatile, load i32 volatile",
+        2u,
+        1u,
+        1u,
+        2u,
+        0u,
+    },
+    {
+        "lea_vol_mem",
+        "long @(volatile int* vp) { long r; __asm__(\"leaq %[m], %[o]\" : [o] \"=r\"(r) : [m] \"m\"(*vp)); return r; }",
+        "",
+        0u,
+        0u,
+        0u,
+        0u,
+        0u,
+    },
+    {
+        "atomic_reg_in",
+        "int @(_Atomic int* ap, int b) { int r; __asm__(\"movl %[a], %[o]; subl %[b], %[o]\" : [o] \"=&r\"(r) : [a] \"r\"(*ap), [b] \"r\"(b) : \"cc\"); return r; }",
+        "atomic.load i32 seq_cst",
+        0u,
+        0u,
+        0u,
+        0u,
+        1u,
+    },
+};
+
+static bool b1_run_asm_effects(void)
+{
+    static char src[1u << 16];
+    const uint32_t count = (uint32_t)(sizeof(b1_asm_effect_cases) / sizeof(b1_asm_effect_cases[0]));
+    size_t n = (size_t)snprintf(src, sizeof(src), "%s", b1_qualifier_objects);
+    for (uint32_t i = 0u; i < count && n < sizeof(src); i += 1u)
+    {
+        const B1AsmEffectCase* const c = &b1_asm_effect_cases[i];
+        const char* const at = strchr(c->function, '@');
+        n += (size_t)snprintf(src + n, sizeof(src) - n, "%.*sae_%s%s\n", (int)(at - c->function), c->function, c->name, at + 1);
+    }
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena vscratch;
+    memset(&vscratch, 0, sizeof(vscratch));
+    bool ok = n < sizeof(src) && wf_opt_mod_init(&mod, UINT64_C(8) << 20);
+    if (!ok || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) || !wf_opt_ir_arena_init(&vscratch, UINT64_C(64) << 20))
+    {
+        fprintf(stderr, "FAIL [asm_effects]: no room for the unit\n");
+        ok = false;
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        B2xCode code;
+        memset(&code, 0, sizeof(code));
+        ok = b1_compile_and_build_mem("asm_effects", src, &mod, &ssa, &st) && st.refused_fns == 0u &&
+             wf_opt_verify_module(&vscratch, &mod).ok && wf_b2_soa_build_from_mod(&mod, &code.soa, UINT64_C(64) << 20);
+        code.soa_ok = ok;
+        ok = ok && wf_b2_work_init_ex(&code.work, UINT64_C(64) << 20, false);
+        code.work_ok = ok;
+        if (ok)
+        {
+            code.work.syms = mod.syms;
+        }
+        for (uint32_t i = 0u; ok && i < count; i += 1u)
+        {
+            const B1AsmEffectCase* const c = &b1_asm_effect_cases[i];
+            char name[64];
+            char accesses[512] = "";
+            uint32_t fi = 0u;
+            snprintf(name, sizeof(name), "ae_%s", c->name);
+            const bool built = b1_find_func_by_name(&mod, name, &fi);
+            uint32_t inline_asm_cnt = 0u;
+            uint32_t keep_cnt = 0u;
+            uint32_t live_loads = 0u;
+            uint32_t live_stores = 0u;
+            uint32_t live_subs = 0u;
+            WfOptB2VerifyErr verr;
+            memset(&verr, 0, sizeof(verr));
+            verr.ok = true;
+            bool b2_ok = false;
+            if (built)
+            {
+                const WfOptFunc* const fn = &mod.funcs[fi];
+                WfOptB2FuncOut out;
+                memset(&out, 0, sizeof(out));
+                b1_accesses(fn, accesses, sizeof(accesses));
+                const bool ran = wf_b2_soa_run_func(&code.work, &code.soa.funcs[fi], fi, WF_B2_K_ALL, true, &out);
+                b2_ok = ran && wf_b2_verify_live_dce(&vscratch, fn, fi, &out, &verr) && wf_b2_verify_match(&vscratch, fn, fi, &out, &verr) &&
+                        wf_b2_verify_ra(&vscratch, fn, fi, &out, &verr);
+                for (uint32_t k = 0u; ran && k < fn->inst_count; k += 1u)
+                {
+                    const WfOptInst* const ins = &fn->insts[k];
+                    const bool live = out.live_bits != NULL && wf_b2_bit_get(out.live_bits, k);
+                    if (ins->op == WF_IR_OP_INLINE_ASM)
+                    {
+                        inline_asm_cnt += 1u;
+                    }
+                    else if (ins->op == WF_IR_OP_X86_SYS && wf_ir_vec_what(wf_ir_aux_lo(fn->aux[k].imm_u64)) == WF_X86_KEEP)
+                    {
+                        keep_cnt += 1u;
+                    }
+                    else if (live && ins->op == WF_IR_OP_LOAD)
+                    {
+                        live_loads += 1u;
+                    }
+                    else if (live && ins->op == WF_IR_OP_STORE)
+                    {
+                        live_stores += 1u;
+                    }
+                    else if (live && ins->op == WF_IR_OP_SUB)
+                    {
+                        live_subs += 1u;
+                    }
+                }
+            }
+            if (!built || !b2_ok || strcmp(accesses, c->accesses) != 0 || inline_asm_cnt != c->inline_asm_cnt || keep_cnt != c->keep_cnt ||
+                live_loads != c->live_loads || live_stores != c->live_stores || live_subs != c->live_subs)
+            {
+                fprintf(stderr,
+                        "FAIL [asm_effects]: %s: built=%u b2=%u(%s:%s) accesses=`%s` (want `%s`) iasm=%u/%u keep=%u/%u live=(ld=%u/%u st=%u/%u sub=%u/%u)\n",
+                        c->name, (unsigned)built, (unsigned)b2_ok, verr.stage != NULL ? verr.stage : "-", verr.msg != NULL ? verr.msg : "-",
+                        accesses, c->accesses, inline_asm_cnt, c->inline_asm_cnt, keep_cnt, c->keep_cnt,
+                        live_loads, c->live_loads, live_stores, c->live_stores, live_subs, c->live_subs);
+                ok = false;
+            }
+        }
+        b2x_free(&code);
+        // Also verify _Atomic memory operands are explicitly refused by B1 (never silently stripped of atomic ordering).
+        if (ok)
+        {
+            static const char atomic_mem_src[] =
+                "int ae_atomic_mem_in(_Atomic int* ap) { int r; __asm__(\"movl %[m], %[o]; addl $1, %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(*ap) : \"cc\"); return r; }\n"
+                "void ae_atomic_mem_out(_Atomic int* ap, int a) { __asm__(\"movl %[a], %[mo]; addl $1, %[mo]\" : [mo] \"=m\"(*ap) : [a] \"r\"(a) : \"cc\"); }\n";
+            wf_opt_mod_reset(&mod);
+            WfB1Stats ast;
+            memset(&ast, 0, sizeof(ast));
+            if (b1_compile_and_build_mem("asm_effects_atomic_mem", atomic_mem_src, &mod, &ssa, &ast))
+            {
+                ok = ast.total_fns == 2u && ast.refused_fns == 2u;
+                if (!ok)
+                {
+                    fprintf(stderr, "FAIL [asm_effects]: _Atomic memory operands were not refused (total=%u refused=%u)\n", ast.total_fns, ast.refused_fns);
+                }
+            }
+            else
+            {
+                // Front-end rejected _Atomic memory operands directly (expected when -O0 and B1 share wf_asm_ext_parse_cold).
+                ok = b1_eng.failed;
+            }
+        }
+        if (ok)
+        {
+            printf("[asm_effects] PASS (%u functions + 2 _Atomic memory refusals)\n", count);
+        }
+        wf_opt_ir_arena_destroy(&vscratch);
         wf_opt_ssa_destroy(&ssa);
         wf_opt_mod_destroy(&mod);
     }
@@ -5161,6 +5715,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_qualifiers())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_asm_effects())
         {
             all_ok = false;
         }
