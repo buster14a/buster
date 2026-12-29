@@ -5416,6 +5416,52 @@ static uint32_t wf_enum_type_for_cold(__int128 min, __int128 max, bool packed)
     return wf_ty_scalar(size, !negative);
 }
 
+// Enumerators of a file's enum that are a name alone or with one number, each with a `,` behind it, as nearly all are.
+typedef struct WfEnumRun WfEnumRun;
+struct WfEnumRun
+{
+    int64_t next; // the value of the one behind
+    int64_t least;
+    int64_t most;
+    uint32_t p; // the token behind the last of them
+};
+
+// Declares those from P on, the first with the value NEXT unless it has its own. It stops at any other, and at a name that is declared already.
+static inline WfEnumRun wf_enum_run(WfEngine* eng, uint32_t p, uint32_t limit, int64_t next)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    WfEnumRun run = {
+        .next = next,
+        .least = INT64_MAX,
+        .most = INT64_MIN,
+        .p = p,
+    };
+    const uint32_t alone = WF_TOK_IDENT | WF_TOK_COMMA << 8;
+    const uint32_t valued = WF_TOK_IDENT | WF_TOK_ASSIGN << 8 | WF_TOK_INT << 16 | (uint32_t)WF_TOK_COMMA << 24;
+    bool more = true;
+    while (more)
+    {
+        p = run.p;
+        uint32_t four;
+        memcpy(&four, kinds + p, sizeof(four));
+        const bool given = four == valued;
+        const uint32_t behind = p + (given ? 4u : 2u);
+        const uint32_t id = datas[p];
+        const int64_t value = given ? (int64_t)(int32_t)datas[p + 2u] : run.next;
+        more = (given || (four & 0xffffu) == alone) && behind <= limit && value == (int64_t)(int32_t)value && eng->binds[id] == 0u;
+        if (more)
+        {
+            wf_set_bind(eng, id, wf_val_pack(0u, BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), (int32_t)value));
+            run.least = value < run.least ? value : run.least;
+            run.most = value > run.most ? value : run.most;
+            run.next = value + 1;
+            run.p = behind;
+        }
+    }
+    return run;
+}
+
 // Enumerator constants are int while all fit int, else that enumeration type (wf_enum_type_for_cold). Local enumerators and tags shadow outer ones
 // through the undo log.
 BUSTER_WF_COLD
@@ -5482,6 +5528,19 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
         {
             const uint32_t old_p = p;
             wf_expect_item(eng, enum_start, p);
+            if (!local && !eng->failed && next_val == (int64_t)next_val)
+            {
+                const WfEnumRun run = wf_enum_run(eng, p, limit, (int64_t)next_val);
+                if (run.p != p)
+                {
+                    min_val = !have_any || run.least < min_val ? run.least : min_val;
+                    max_val = !have_any || run.most > max_val ? run.most : max_val;
+                    have_any = true;
+                    next_val = run.next;
+                    p = run.p;
+                    continue;
+                }
+            }
             if (kinds[p] == WF_TOK_IDENT)
             {
                 const uint32_t eid_at = p;
@@ -6169,6 +6228,14 @@ static inline bool wf_has_pragma(const uint8_t* kinds, uint32_t count)
     const __m512i v_pragma = _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK);
     __mmask64 found = 0u;
     uint32_t i = 0u;
+    for (; i + 256u <= count; i += 256u)
+    {
+        const __mmask64 a = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + i)), v_pragma);
+        const __mmask64 b = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + i + 64u)), v_pragma);
+        const __mmask64 c = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + i + 128u)), v_pragma);
+        const __mmask64 d = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + i + 192u)), v_pragma);
+        found |= a | b | c | d;
+    }
     for (; i + 64u <= count; i += 64u)
     {
         found |= _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + i)), v_pragma);
@@ -22457,22 +22524,30 @@ static uint32_t wf_init_anon_member_sid_cold(WfEngine* eng, uint32_t parent_sid,
         rf = eng->struct_fields[rf].next_field;
     }
     const uint32_t first_c = rf != 0u ? parent_sid + 1u : eng->struct_count + 1u;
-    for (uint32_t c = first_c; c <= eng->struct_count && asid == 0u; c += 1u)
+    const __m512i rows = _mm512_mullo_epi32(_mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15), _mm512_set1_epi32((int)sizeof(WfStructInfo)));
+    const __m512i v_last = _mm512_set1_epi32((int)(taken - 1u));
+    for (uint32_t from = first_c; from <= eng->struct_count && asid == 0u; from += 16u)
     {
-        const WfStructInfo* const ci = &eng->structs[c];
-        if (ci->first_field != 0u && ci->last_field + 1u == taken)
+        const __mmask16 some = wf_first_rows(eng->struct_count + 1u - from);
+        const __m512i last = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), some, rows, (const void*)&eng->structs[from].last_field, 1);
+        for (uint32_t left = _mm512_mask_cmpeq_epi32_mask(some, last, v_last); left != 0u && asid == 0u; left &= left - 1u)
         {
-            const uint32_t abase = eng->struct_fields[taken].byte_off - eng->struct_fields[ci->first_field].byte_off;
-            uint32_t pf = taken;
-            uint32_t cf = ci->first_field;
-            while (cf != 0u && pf != 0u && eng->struct_fields[pf].field_id == eng->struct_fields[cf].field_id &&
-                   eng->struct_fields[pf].field_type == eng->struct_fields[cf].field_type &&
-                   eng->struct_fields[pf].byte_off == abase + eng->struct_fields[cf].byte_off)
+            const uint32_t c = from + (uint32_t)__builtin_ctz(left);
+            const WfStructInfo* const ci = &eng->structs[c];
+            if (ci->first_field != 0u)
             {
-                pf = eng->struct_fields[pf].next_field;
-                cf = eng->struct_fields[cf].next_field;
+                const uint32_t abase = eng->struct_fields[taken].byte_off - eng->struct_fields[ci->first_field].byte_off;
+                uint32_t pf = taken;
+                uint32_t cf = ci->first_field;
+                while (cf != 0u && pf != 0u && eng->struct_fields[pf].field_id == eng->struct_fields[cf].field_id &&
+                       eng->struct_fields[pf].field_type == eng->struct_fields[cf].field_type &&
+                       eng->struct_fields[pf].byte_off == abase + eng->struct_fields[cf].byte_off)
+                {
+                    pf = eng->struct_fields[pf].next_field;
+                    cf = eng->struct_fields[cf].next_field;
+                }
+                asid = cf == 0u ? c : 0u;
             }
-            asid = cf == 0u ? c : 0u;
         }
     }
     return asid;
@@ -32519,14 +32594,15 @@ static bool wf_defer_static_inline_store_cold(
             const uint32_t dcap = 65536u;
             const uint32_t pcap = 262144u;
             const uint32_t tcap = 4194304u;
-            void* const dm = mmap(NULL, (size_t)dcap * sizeof(WfDeferredInline), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+            const size_t dbytes = (size_t)dcap * (sizeof(WfDeferredInline) + sizeof(uint32_t));
+            void* const dm = mmap(NULL, dbytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
             void* const pm = mmap(NULL, (size_t)pcap * 2u * sizeof(uint32_t), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
             void* const tm = mmap(NULL, (size_t)tcap * 5u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
             if (dm == MAP_FAILED || pm == MAP_FAILED || tm == MAP_FAILED)
             {
                 if (dm != MAP_FAILED)
                 {
-                    (void)munmap(dm, (size_t)dcap * sizeof(WfDeferredInline));
+                    (void)munmap(dm, dbytes);
                 }
                 if (pm != MAP_FAILED)
                 {
@@ -32541,10 +32617,11 @@ static bool wf_defer_static_inline_store_cold(
             }
             else
             {
-                (void)madvise(dm, (size_t)dcap * sizeof(WfDeferredInline), MADV_NOHUGEPAGE);
+                (void)madvise(dm, dbytes, MADV_NOHUGEPAGE);
                 (void)madvise(pm, (size_t)pcap * 2u * sizeof(uint32_t), MADV_NOHUGEPAGE);
                 (void)madvise(tm, (size_t)tcap * 5u, eng->lazy_static_fns ? MADV_HUGEPAGE : MADV_NOHUGEPAGE);
                 eng->inl_defs = dm;
+                eng->inl_names = (uint32_t*)(void*)((uint8_t*)dm + (size_t)dcap * sizeof(WfDeferredInline));
                 eng->inl_def_cap = dcap;
                 eng->inl_param_ids = (uint32_t*)pm;
                 eng->inl_param_types = eng->inl_param_ids + pcap;
@@ -32602,6 +32679,7 @@ static bool wf_defer_static_inline_store_cold(
                     inl_flags |= eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u;
                 }
                 WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
+                eng->inl_names[eng->inl_def_count] = name_id;
                 defs[eng->inl_def_count++] = (WfDeferredInline){
                     .name_id = name_id,
                     .ret_ty = ret_ty,
@@ -32884,6 +32962,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                         .tags_known = wf_tags_known(eng),
                         .protos_known = wf_protos_known(eng),
                     };
+                    eng->inl_names[di] = name_id;
                     eng->inl_def_count = di + 1u;
                     if (!already_final)
                     {
@@ -36272,13 +36351,19 @@ static bool wf_name_dead_fns_cold(WfEngine* eng)
         uint32_t* const sym = &eng->ident_sym_idx[eng->dead_names[i]];
         *sym = *sym == 0u ? named : *sym;
     }
-    for (uint32_t di = 0u; count != 0u && di < eng->inl_def_count; di += 1u)
+    for (uint32_t from = 0u; count != 0u && from < eng->inl_def_count; from += 16u)
     {
-        const WfDeferredInline* const d = &defs[di];
-        const bool emits = (d->inl_flags & BUSTER_WF_INL_C99_ONLY) == 0u || wf_bind_fn_needs_extdef(eng->binds[d->name_id]);
-        if (eng->ident_sym_idx[d->name_id] == named && !d->emitted && emits)
+        const __mmask16 some = wf_first_rows(eng->inl_def_count - from);
+        const __m512i names = _mm512_maskz_loadu_epi32(some, eng->inl_names + from);
+        const __m512i syms = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), some, names, (const void*)eng->ident_sym_idx, 4);
+        for (uint32_t left = _mm512_cmpeq_epi32_mask(syms, _mm512_set1_epi32((int)named)); left != 0u; left &= left - 1u)
         {
-            eng->ident_sym_idx[d->name_id] = held;
+            const WfDeferredInline* const d = &defs[from + (uint32_t)__builtin_ctz(left)];
+            const bool emits = (d->inl_flags & BUSTER_WF_INL_C99_ONLY) == 0u || wf_bind_fn_needs_extdef(eng->binds[d->name_id]);
+            if (!d->emitted && emits)
+            {
+                eng->ident_sym_idx[d->name_id] = held;
+            }
         }
     }
     for (uint32_t i = 0u; i < count; i += 1u)
@@ -36698,9 +36783,16 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
 {
     WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
     bool any_work = defs != NULL && eng->inl_def_count != 0u;
+    uint64_t names[BUSTER_WF_MAX_IDENTS / 64u]; // those of `defs`, a bit each
+    const uint32_t name_words = (eng->ident_count >> 6) + 1u;
+    uint32_t different = 0u; // how many, or 0: not asked yet
     if (any_work && eng->fn_defined_again)
     {
-        wf_check_defined_once_cold(eng);
+        different = wf_set_of_kept_names(eng, names);
+        if (different != eng->inl_def_count || wf_some_kept_is_defined(eng))
+        {
+            wf_check_defined_once_cold(eng);
+        }
     }
     if (any_work && !eng->inl_has_nonstatic && !eng->has_asm_renames && eng->sym_dirty_count <= 2048u && eng->redeclared_count == 0u &&
         eng->sym_alias_count == 0u && eng->keep_fn_count == 0u && eng->dead_name_count == 0u)
@@ -36797,11 +36889,9 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
         WfObjMark kept;
         if (use_ht)
         {
-            const uint32_t name_words = (eng->ident_count >> 6) + 1u;
             const uint32_t nwords = (ndefs + 63u) >> 6;
-            const size_t names_bytes = (size_t)name_words * (sizeof(uint64_t) + sizeof(uint16_t));
             const size_t bm_bytes = (size_t)nwords * 2u * sizeof(uint64_t);
-            const size_t index_bytes = names_bytes + bm_bytes + (size_t)ndefs * sizeof(uint16_t);
+            const size_t index_bytes = bm_bytes + ((size_t)name_words + ndefs) * sizeof(uint16_t);
             if (use_buf1 && index_bytes > avail)
             {
                 wf_tile_raw_grow_cold(eng, (uint32_t)((index_bytes + sizeof(uint32_t) - 1u) / sizeof(uint32_t)));
@@ -36817,28 +36907,32 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                 uint64_t* ready = (uint64_t*)ht_buf;
                 uint64_t* next_ready = ready + nwords;
                 WfKeptIndex index;
-                index.names = next_ready + nwords;
-                index.before = (uint16_t*)(void*)(index.names + name_words);
+                index.names = names;
+                index.before = (uint16_t*)(void*)(next_ready + nwords);
                 index.functions = index.before + name_words;
                 index.words = name_words;
-                memset(ready, 0, bm_bytes + (size_t)name_words * sizeof(uint64_t));
-                const uint32_t* const sym_idx = eng->ident_sym_idx;
-                const uint32_t* const asm_off = eng->ident_asm_off;
-                const WfObjSym* const init_syms = eng->syms;
+                memset(ready, 0, bm_bytes);
+                different = different != 0u ? different : wf_set_of_kept_names(eng, names);
+                const uint32_t* const kept_names = eng->inl_names;
                 uint64_t any_ready = 0u;
-                bool odd = false; // a name that two functions have, or an assembler name
-                for (uint32_t di = 0u; di < ndefs; di += 1u)
+                bool odd = different != ndefs; // a name that two functions have, or an assembler name
+                // None of them has been written yet.
+                for (uint32_t from = 0u; from < ndefs; from += 16u)
                 {
-                    // One that has been written already is none that can be found.
-                    const bool open = !defs[di].emitted;
-                    const uint32_t id = defs[di].name_id;
-                    const uint64_t bit = (uint64_t)open << (id & 63u);
-                    odd = odd | (open & (asm_off[id] != 0u)) | ((index.names[id >> 6] & bit) != 0u);
-                    index.names[id >> 6] |= bit;
-                    const uint32_t sid = sym_idx[id];
-                    const uint64_t named = (uint64_t)(open & (sid != 0u) & (init_syms[sid].shndx == 0u)) << (di & 63u);
-                    ready[di >> 6] |= named;
-                    any_ready |= named;
+                    const __mmask16 rows = wf_first_rows(ndefs - from);
+                    const __m512i ids = _mm512_maskz_loadu_epi32(rows, kept_names + from);
+                    const __m512i asms = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), rows, ids, (const void*)eng->ident_asm_off, 4);
+                    const __m512i syms = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), rows, ids, (const void*)eng->ident_sym_idx, 4);
+                    odd = odd | (_mm512_test_epi32_mask(asms, asms) != 0u);
+                    uint32_t at[16];
+                    _mm512_storeu_si512((void*)at, syms);
+                    for (uint32_t left = _mm512_test_epi32_mask(syms, syms); left != 0u; left &= left - 1u)
+                    {
+                        const uint32_t lane = (uint32_t)__builtin_ctz(left);
+                        const uint64_t named = (uint64_t)(eng->syms[at[lane]].shndx == 0u) << ((from + lane) & 63u);
+                        ready[from >> 6] |= named;
+                        any_ready |= named;
+                    }
                 }
                 bool has_ready = any_ready != 0u;
                 use_ht = !odd;
@@ -36846,13 +36940,11 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                 for (uint32_t w = 0u; w < name_words; w += 1u)
                 {
                     index.before[w] = (uint16_t)entered;
-                    entered += (uint32_t)_mm_popcnt_u64(index.names[w]);
+                    entered += (uint32_t)_mm_popcnt_u64(names[w]);
                 }
                 for (uint32_t di = 0u; use_ht && di < ndefs; di += 1u)
                 {
-                    // One that has been written takes a place that the next one, or none, has.
-                    const uint32_t at = wf_kept_rank(&index, defs[di].name_id);
-                    index.functions[at] = defs[di].emitted ? index.functions[at] : (uint16_t)di;
+                    index.functions[wf_kept_rank(&index, kept_names[di])] = (uint16_t)di;
                 }
                 if (!use_ht)
                 {

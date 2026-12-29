@@ -4104,6 +4104,7 @@ struct WfEngine
 
     // Deferred static inline function pool (allocated lazily on first static inline; eliminates lowering unused header inlines!)
     void* inl_defs;
+    uint32_t* inl_names; // whose they are: a scan over all of them looks at nothing else
     uint32_t inl_def_count;
     uint32_t inl_def_cap;
     uint32_t* inl_param_ids;
@@ -4693,6 +4694,7 @@ struct WfEngine
     const char* cli_undefs[64];
     char sys_inc_buf[8][128];
     uint32_t vec_type_cache[BUSTER_WF_MAX_VEC_TYPES];
+    uint32_t vec_type_key[BUSTER_WF_MAX_VEC_TYPES]; // wf_lanes_key of each
     uint64_t member_l1_dirty[BUSTER_WF_MEMB_L1_SIZE / 64u];
     uint16_t snap_dirty_ids[128];
     // The runs of text without a directive in them that the lexer's last call read (wf_pp_place_of, #6213).
