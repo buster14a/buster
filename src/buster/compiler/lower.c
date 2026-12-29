@@ -3971,45 +3971,97 @@ static inline __attribute__((always_inline)) WfType wf_composite_array(WfEngine*
 #define BUSTER_WF_INCOMPLETE_PARAM "a function's definition has a parameter of incomplete type"
 #define BUSTER_WF_INCOMPLETE_RESULT "a function's definition returns an incomplete type"
 
-// Finds whether type word TY is or contains `_Float16` (1) or `__bf16` (2), else 0 (#6028).
-// Iterative with a bounded stack and struct visited bitset so self-referential structs never loop.
-BUSTER_WF_COLD
-static uint32_t wf_half_float_kind_cold(const WfEngine* eng, uint32_t ty)
+// Finds whether type word TY is or contains `_Float16` (1), `__bf16` (2), or exceeds traversal capacity (3), else 0 (#6028).
+// Iterative with a struct visited bitset so self-referential structs never loop; any unverified overflow returns 3 so a
+// half-precision type is never silently accepted as absent.
+#define BUSTER_WF_HALF_FLOAT_WORK_CAP 256u
+#define BUSTER_WF_HALF_FLOAT_OVERFLOW 3u
+
+static inline void wf_half_float_enqueue(
+    const WfEngine* eng, uint32_t t, uint32_t* work, uint32_t* sp,
+    uint64_t* visited, bool* visited_cleared, uint32_t* found, bool* overflow)
 {
-    uint32_t found = 0u;
-    uint32_t work[64];
-    uint32_t sp = 0u;
-    uint64_t visited[128];
-    bool visited_cleared = false;
-    work[sp++] = ty;
-    while (sp > 0u && found == 0u)
+    if (*found == 0u)
     {
-        const uint32_t t = work[--sp];
         if (wf_ty_is_half_float(t))
         {
-            found = (t & BUSTER_WF_TY_UNSIGNED) != 0u ? 2u : 1u;
+            *found = (t & BUSTER_WF_TY_UNSIGNED) != 0u ? 2u : 1u;
         }
         else if (wf_ty_is_half_float_pointee_ptr(t))
         {
-            found = (t & BUSTER_WF_TY_PUNSIGNED) != 0u ? 2u : 1u;
+            *found = (t & BUSTER_WF_TY_PUNSIGNED) != 0u ? 2u : 1u;
         }
-        else if (wf_ty_is_fnptr(t) || wf_ty_is_fn_type(t))
+        else if ((t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) != 0u)
+        {
+            bool push = true;
+            if ((t & BUSTER_WF_TY_STRUCT) != 0u && !wf_ty_is_fnptr(t) && !wf_ty_is_fn_type(t))
+            {
+                const uint32_t sid = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+                if (sid == 0u || sid > eng->struct_count)
+                {
+                    push = false;
+                }
+                else
+                {
+                    if (!*visited_cleared)
+                    {
+                        memset(visited, 0, 128u * sizeof(uint64_t));
+                        *visited_cleared = true;
+                    }
+                    const uint64_t bit = UINT64_C(1) << (sid & 63u);
+                    if ((visited[sid >> 6] & bit) != 0u)
+                    {
+                        push = false;
+                    }
+                    else
+                    {
+                        visited[sid >> 6] |= bit;
+                    }
+                }
+            }
+            if (push)
+            {
+                if (*sp < BUSTER_WF_HALF_FLOAT_WORK_CAP)
+                {
+                    work[(*sp)++] = t;
+                }
+                else
+                {
+                    *overflow = true;
+                }
+            }
+        }
+    }
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_half_float_kind_cold(const WfEngine* eng, uint32_t ty)
+{
+    _Static_assert((BUSTER_WF_TY_SID_MASK >> BUSTER_WF_TY_ID_SHIFT) < 8192u, "visited bitset covers every struct id");
+    uint32_t found = 0u;
+    bool overflow = false;
+    uint32_t work[BUSTER_WF_HALF_FLOAT_WORK_CAP];
+    uint32_t sp = 0u;
+    uint64_t visited[128];
+    bool visited_cleared = false;
+    wf_half_float_enqueue(eng, ty, work, &sp, visited, &visited_cleared, &found, &overflow);
+    while (sp > 0u && found == 0u)
+    {
+        const uint32_t t = work[--sp];
+        if (wf_ty_is_fnptr(t) || wf_ty_is_fn_type(t))
         {
             const uint32_t desc_id = (t & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
             if (desc_id != 0u && desc_id <= eng->arr_count && eng->arr_info[desc_id].elem_count == BUSTER_WF_FN_TYPE_MARK)
             {
                 const WfArrayInfo* const ai = &eng->arr_info[desc_id];
-                if (sp < 64u)
-                {
-                    work[sp++] = ai->elem_type;
-                }
+                wf_half_float_enqueue(eng, ai->elem_type, work, &sp, visited, &visited_cleared, &found, &overflow);
                 const uint32_t sidx = ai->elem_stride;
                 if (sidx != 0u && sidx <= eng->fn_sig_count)
                 {
                     const WfFnSig* const sig = &eng->fn_sigs[sidx];
-                    for (uint32_t pi = 0u; pi < sig->nparams && sp < 64u; pi += 1u)
+                    for (uint32_t pi = 0u; pi < sig->nparams && found == 0u; pi += 1u)
                     {
-                        work[sp++] = wf_fn_sig_param_type(eng, sig, pi);
+                        wf_half_float_enqueue(eng, wf_fn_sig_param_type(eng, sig, pi), work, &sp, visited, &visited_cleared, &found, &overflow);
                     }
                 }
             }
@@ -4018,53 +4070,39 @@ static uint32_t wf_half_float_kind_cold(const WfEngine* eng, uint32_t ty)
                  (t & BUSTER_WF_TY_PTR_MASK) != 0u)
         {
             const uint32_t aid = (t & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-            if (aid != 0u && aid <= eng->arr_count && sp < 64u)
+            if (aid != 0u && aid <= eng->arr_count)
             {
-                work[sp++] = eng->arr_info[aid].elem_type;
+                wf_half_float_enqueue(eng, eng->arr_info[aid].elem_type, work, &sp, visited, &visited_cleared, &found, &overflow);
             }
         }
         else if ((t & BUSTER_WF_TY_STRUCT) != 0u)
         {
             const uint32_t sid = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-            if (sid != 0u && sid <= eng->struct_count && sid < 8192u)
+            const WfStructInfo* const si = &eng->structs[sid];
+            const uint32_t stands_in = si->overlap_flags & BUSTER_WF_STRUCT_STANDS_IN;
+            if (si->is_vector || wf_si_is_complex(si) || wf_si_is_atomic(si) ||
+                stands_in == BUSTER_WF_STRUCT_IS_POINTER || stands_in == BUSTER_WF_STRUCT_STANDS_IN)
             {
-                if (!visited_cleared)
+                wf_half_float_enqueue(eng, si->vec_elem_ty, work, &sp, visited, &visited_cleared, &found, &overflow);
+            }
+            else if (eng->has_half_float_struct)
+            {
+                uint32_t fi = si->first_field;
+                uint32_t guard = 0u;
+                for (; fi != 0u && fi <= eng->struct_field_count && guard < eng->struct_field_count && found == 0u; guard += 1u)
                 {
-                    memset(visited, 0, sizeof(visited));
-                    visited_cleared = true;
+                    const WfStructField* const f = &eng->struct_fields[fi];
+                    wf_half_float_enqueue(eng, f->field_type, work, &sp, visited, &visited_cleared, &found, &overflow);
+                    fi = f->next_field;
                 }
-                const uint64_t bit = UINT64_C(1) << (sid & 63u);
-                if ((visited[sid >> 6] & bit) == 0u)
+                if (fi != 0u && found == 0u)
                 {
-                    visited[sid >> 6] |= bit;
-                    const WfStructInfo* const si = &eng->structs[sid];
-                    const uint32_t stands_in = si->overlap_flags & BUSTER_WF_STRUCT_STANDS_IN;
-                    if (si->is_vector || wf_si_is_complex(si) || wf_si_is_atomic(si) ||
-                        stands_in == BUSTER_WF_STRUCT_IS_POINTER || stands_in == BUSTER_WF_STRUCT_STANDS_IN)
-                    {
-                        if (sp < 64u)
-                        {
-                            work[sp++] = si->vec_elem_ty;
-                        }
-                    }
-                    else if (eng->has_half_float_struct)
-                    {
-                        uint32_t fi = si->first_field;
-                        for (uint32_t guard = 0u; fi != 0u && fi <= eng->struct_field_count && guard < 4096u; guard += 1u)
-                        {
-                            const WfStructField* const f = &eng->struct_fields[fi];
-                            if (sp < 64u)
-                            {
-                                work[sp++] = f->field_type;
-                            }
-                            fi = f->next_field;
-                        }
-                    }
+                    overflow = true;
                 }
             }
         }
     }
-    return found;
+    return found != 0u ? found : (overflow ? BUSTER_WF_HALF_FLOAT_OVERFLOW : 0u);
 }
 
 BUSTER_WF_COLD
@@ -4073,7 +4111,10 @@ static void wf_fail_half_float_kind_cold(WfEngine* eng, uint32_t kind)
     if (kind != 0u)
     {
         const bool was_failed = eng->failed;
-        wf_fail_cold(eng, kind == 2u ? "'__bf16' is not supported" : "'_Float16' is not supported");
+        const char* const msg = kind == BUSTER_WF_HALF_FLOAT_OVERFLOW
+                                    ? "type nesting too deep to verify absence of '_Float16' or '__bf16'"
+                                    : (kind == 2u ? "'__bf16' is not supported" : "'_Float16' is not supported");
+        wf_fail_cold(eng, msg);
 #if BUSTER_WF_OPT
         if (eng->failed != was_failed && eng->b1_error == WF_B1_ERROR_ASKS)
         {
