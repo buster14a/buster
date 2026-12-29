@@ -38913,8 +38913,10 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                 }
             }
         }
+        uint32_t asm_checked_syms = 0u;
         if (BUSTER_UNLIKELY(eng->has_asm_renames))
         {
+            asm_checked_syms = eng->sym_count;
             (void)wf_name_asm_referenced_inlines_cold(eng);
         }
 
@@ -39124,7 +39126,9 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                             has_ready = false;
                         }
                     }
-                    if (!need_scalar && (eng->dead_name_count != 0u || (eng->has_asm_renames && wf_name_asm_referenced_inlines_cold(eng))))
+                    if (!need_scalar && (eng->dead_name_count != 0u ||
+                                         (eng->has_asm_renames && eng->sym_count != asm_checked_syms &&
+                                          ((asm_checked_syms = eng->sym_count), wf_name_asm_referenced_inlines_cold(eng)))))
                     {
                         need_scalar = true;
                     }
@@ -39196,9 +39200,13 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                 }
                 wf_emit_one_deferred_inline_cold(eng, tile, saved_kind, saved_data, d, di, far_store, names_change);
             }
-            if (!progress && !eng->failed && eng->has_asm_renames && wf_name_asm_referenced_inlines_cold(eng))
+            if (!progress && !eng->failed && eng->has_asm_renames && eng->sym_count != asm_checked_syms)
             {
-                progress = true;
+                asm_checked_syms = eng->sym_count;
+                if (wf_name_asm_referenced_inlines_cold(eng))
+                {
+                    progress = true;
+                }
             }
             if (!progress && !eng->failed && eng->dead_name_count != 0u)
             {
