@@ -264,6 +264,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         memset(eng, 0, sizeof(*eng));
     }
     eng->walk_base = 1u;
+    eng->ctrl_sp = 1u;
+    eng->ctrl_floor = 0u;
     eng->stack_base = (uintptr_t)__builtin_frame_address(0);
     eng->stack_room = BUSTER_WF_STACK_ROOM;
     const bool is_large_single = plan == WF_PLAN_LARGE || plan == WF_PLAN_LARGE_4M;
@@ -662,6 +664,11 @@ static void wf_engine_destroy(WfEngine* eng)
     {
         (void)munmap(eng->list_names, BUSTER_WF_MAX_LIST_NAMES * sizeof(WfListName));
         eng->list_names = NULL;
+    }
+    if (eng->fn_target_bits != NULL)
+    {
+        (void)munmap(eng->fn_target_bits, BUSTER_WF_MAX_IDENTS);
+        eng->fn_target_bits = NULL;
     }
     if (eng->init_notes != NULL)
     {
@@ -1344,6 +1351,12 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->init_fn_count = 0u;
     eng->sec_obj_count = 0u;
     eng->fn_align_count = 0u;
+    if (BUSTER_UNLIKELY(eng->fn_target_max != 0u))
+    {
+        memset(eng->fn_target_bits, 0, (size_t)eng->fn_target_max + 1u);
+        eng->fn_target_max = 0u;
+    }
+    eng->cur_fn_target_bits = 0u;
     eng->cleanup_count = 0u;
     eng->push_bytes = 0u;
     eng->stmt_expr = NULL;
@@ -1369,6 +1382,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->pragma_visibility_sp = 0u;
     eng->pragma_fenv_access = 0u;
     eng->undo_count = 0u;
+    eng->undo_base = 0u;
     eng->tag_undo_count = 0u;
     eng->hidden_name_count = 0u;
     eng->hidden_tag_count = 0u;
@@ -1455,6 +1469,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
             fpi[lps[i].name_id] = 0u;
         }
         eng->lazy_proto_count = 0u;
+        eng->protos_checked = 0u;
     }
     if (eng->arr_count > 1u)
     {

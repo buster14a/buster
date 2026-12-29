@@ -4862,6 +4862,35 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
     }
 }
 
+// The workflows whose jobs a pull request or a candidate waits for. In 19 of 228 runs in December 2026 a checkout took 30 to 508 s, because one
+// connection of git's stalled. With these limits git ends such a fetch, and actions/checkout fetches again, up to three times.
+static const char* const changes_waited_workflows[] = { "9700x", "build", "drawn", "hosted-correctness", "hosts", "prepare-hosted-tools" };
+
+static bool changes_fetch_policy(Text workflow)
+{
+    const char* const text = workflow.data;
+    const char* const start = strstr(text, "\nenv:\n");
+    const char* const jobs = strstr(text, "\njobs:\n");
+    const char* const limit = strstr(text, "\n  GIT_HTTP_LOW_SPEED_LIMIT: '200000'\n  GIT_HTTP_LOW_SPEED_TIME: '10'\n");
+    // Both are there once: a job or step that sets one again would hide it.
+    return start != NULL && jobs != NULL && limit != NULL && start < limit && limit < jobs && changes_count(text, "GIT_HTTP_LOW_SPEED_") == 2;
+}
+
+static void changes_test_fetch_policy(ChangesTest* test, const char* root)
+{
+    for (uint32_t i = 0; i < sizeof(changes_waited_workflows) / sizeof(changes_waited_workflows[0]); i += 1)
+    {
+        char path[128];
+        snprintf(path, sizeof(path), ".github/workflows/%s.yml", changes_waited_workflows[i]);
+        Text workflow;
+        const bool readable = read_file(path_join(root, text_c(path)), &workflow);
+        changes_expect(test, readable && changes_fetch_policy(workflow), "a stalled fetch ends and is repeated", text_c(path));
+        bool found = false;
+        const Text changed = readable ? changes_mutant(workflow, "\nenv:\n", "  GIT_HTTP_LOW_SPEED_TIME: '10'\n", "", &found) : (Text){ 0 };
+        changes_expect(test, found && !changes_fetch_policy(changed), "the fetch policy rejects a workflow whose fetches can hang", text_c(path));
+    }
+}
+
 // Other hosts (.github/workflows/hosts.yml, #6270, #5672): Linux x86-64 AVX2 (v3) wavefront gates on any ubuntu-26.04
 // runner without drawing an AVX-512 machine. Three items (v3-1, v3-2 and v3-6) split wf_gates' fifteen gates between them,
 // linked with clang until Host 2 brings buster-ld to v3, and v3-1 also runs wf_host_isa_test's audit, guard pages and
@@ -5057,6 +5086,7 @@ static int changes_self_test(const char* root)
     {
         changes_test_hosts_policy(&test, hosts);
     }
+    changes_test_fetch_policy(&test, root);
     changes_test_split(&test);
     changes_test_measured(&test);
     if (readable && row_readable)

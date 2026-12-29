@@ -340,7 +340,10 @@ static uint32_t wf_opt_codegen_named(WfEngine* eng, const char* name, uint32_t l
         const bool renamed = is_library && eng->ident_asm_off[id] != 0u &&
                              (strlen((const char*)eng->str_pool + eng->ident_asm_off[id]) != len ||
                               memcmp(eng->str_pool + eng->ident_asm_off[id], name, len) != 0);
-        const bool beside_obj = sym != 0u && wf_sym_is_object_cold(eng, &eng->syms[sym]) && wf_library_function_find_cold(name, len) != NULL;
+        const uint8_t known = sym != 0u ? wf_sym_type(&eng->syms[sym]) : STT_NOTYPE;
+        // wf_sym_is_object_cold fails the unit for an object with external linkage, so only a library function's name may get to it.
+        const bool beside_obj = (known == STT_OBJECT || known == STT_TLS) && wf_library_function_find_cold(name, len) != NULL &&
+                                wf_sym_is_object_cold(eng, &eng->syms[sym]);
         const bool asm_shared_lib = is_library && sym == 0u && eng->has_asm_renames &&
                                     wf_library_function_find_cold(name, len) != NULL && wf_has_asm_named_object_cold(eng, name, len);
         if (BUSTER_UNLIKELY(renamed || beside_obj || asm_shared_lib))
@@ -1017,7 +1020,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
                 .text_base = start,
                 .relocs = relocs,
                 .reloc_cap = emit.op_count + 1u,
-                .isa = eng->opt->cfg.isa_mask,
+                .isa = cg->mod.funcs[built].isa,
             };
             const WfOptEncResult r = wf_opt_enc_job(&job, &enc);
             if (r.status != WF_ENC_OK)

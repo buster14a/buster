@@ -18,6 +18,7 @@ enum WfAttrMemoEffect
     WF_AMEMO_GNU_INLINE = 2u,
     WF_AMEMO_VIS = 4u,
     WF_AMEMO_REFUSE = 8u,
+    WF_AMEMO_TARGET = 16u,
     WF_AMEMO_NORETURN = 32u, // the bit of a function's binding
 };
 _Static_assert(WF_AMEMO_NORETURN == BUSTER_WF_FUNC_NORETURN_BIT, "the effect goes into a binding as it is");
@@ -72,6 +73,8 @@ static void wf_attr_memo_learn_cold(WfEngine* eng, uint32_t q, uint32_t count, W
             const uint8_t item_pd = pdepths[q + 3u];
             uint32_t effect = 0u;
             uint8_t vis = STV_DEFAULT;
+            uint8_t target_bits = 0u;
+            bool has_target = false;
             for (uint32_t i = q + 3u; i < end; i += 1u)
             {
                 const uint32_t kind = kinds[i] == WF_TOK_IDENT ? wf_attr_kind(wf_ident_ptr(eng, datas[i]), eng->ident_str_len[datas[i]])
@@ -90,6 +93,20 @@ static void wf_attr_memo_learn_cold(WfEngine* eng, uint32_t q, uint32_t count, W
                     {
                         effect |= WF_AMEMO_NORETURN;
                     }
+                    else if (kind == WF_ATTR_TARGET)
+                    {
+                        if (!has_target && kinds[i + 1u] == WF_TOK_LPAREN)
+                        {
+                            const uint32_t arg_end = wf_find_rparen_depth(kinds, pdepths, i + 2u, end, pdepths[i + 1u]);
+                            uint8_t parsed = 0u;
+                            if (wf_attr_target_bits_cold(eng, i + 2u, arg_end, &parsed))
+                            {
+                                has_target = true;
+                                target_bits = parsed;
+                                effect |= WF_AMEMO_TARGET;
+                            }
+                        }
+                    }
                     else if (kind == WF_ATTR_VISIBILITY && kinds[i + 1u] == WF_TOK_LPAREN)
                     {
                         const uint32_t vid = wf_attr_str_arg_cold(eng, i + 2u, end);
@@ -107,6 +124,7 @@ static void wf_attr_memo_learn_cold(WfEngine* eng, uint32_t q, uint32_t count, W
                 }
             }
             e->vis = vis;
+            e->target_bits = target_bits;
             wf_attr_memo_keep(eng, q, len, effect, e);
         }
     }
@@ -764,6 +782,8 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
     const uint32_t* const datas = tile->data;
     uint32_t vis = eng->pragma_visibility;
     uint32_t effect = 0u;
+    uint8_t target_bits = 0u;
+    bool has_target = false;
     WfBind first_bind = 0u;
     uint16_t first_ex = 0u;
     bool has_name = false;
@@ -782,6 +802,11 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
             ok = (m->effect & WF_AMEMO_REFUSE) == 0u;
             effect |= m->effect;
             vis = (m->effect & WF_AMEMO_VIS) != 0u ? m->vis : vis;
+            if (BUSTER_UNLIKELY((m->effect & WF_AMEMO_TARGET) != 0u) && !has_target)
+            {
+                has_target = true;
+                target_bits = m->target_bits;
+            }
             q += m->len;
         }
         else
@@ -817,7 +842,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
             q += n;
         }
     }
-    if (ok && (effect & ~(uint32_t)(WF_AMEMO_VIS | WF_AMEMO_INLINE | WF_AMEMO_NORETURN)) == 0u)
+    if (ok && (effect & ~(uint32_t)(WF_AMEMO_VIS | WF_AMEMO_INLINE | WF_AMEMO_NORETURN | WF_AMEMO_TARGET)) == 0u)
     {
         const WfPhraseMemo* const f = wf_fs_phrase(eng, key, first_bind, first_ex, true);
         // No list may stand behind the name.
@@ -831,7 +856,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
         uint32_t link = effect & WF_AMEMO_NORETURN;
         if (is_new && f->use == WF_PHRASE_OBJECT)
         {
-            next = !made_inline && link == 0u ? wf_fs_extern_object(eng, f, id, q, count, vis) : 0u;
+            next = !made_inline && link == 0u && !has_target ? wf_fs_extern_object(eng, f, id, q, count, vis) : 0u;
         }
         else if (is_new && f->use == WF_PHRASE_FUNCTION && ((around ^ f->around) & f->around_mask) == 0u)
         {
@@ -848,6 +873,10 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
                     if (!made_inline && (link & ~(uint32_t)WF_AMEMO_NORETURN) == 0u)
                     {
                         (void)wf_fs_bind_params(eng, f, id, kinds, datas, ps, np, vis, link);
+                        if (BUSTER_UNLIKELY(target_bits != 0u))
+                        {
+                            wf_note_fn_target_cold(eng, id, target_bits);
+                        }
                         next = end + 1u;
                     }
                 }
@@ -862,6 +891,10 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
                     const uint64_t bind1 = f->bind[1] | extra_link;
                     (void)wf_fs_store_inline(eng, tile, kinds, datas, id, f->ty, f->code, bind0, bind1, f->kept[1], ps, np, tail, end + 1u - tail,
                                              made_inline);
+                    if (BUSTER_UNLIKELY(target_bits != 0u))
+                    {
+                        wf_note_fn_target_cold(eng, id, target_bits);
+                    }
                     if (out_prefix != NULL && f->around_mask == 0u && name > p && name - p <= 32u)
                     {
                         const uint32_t plen = name - p;
@@ -880,6 +913,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
                             .code = f->code,
                             .plen = (uint8_t)plen,
                             .made_inline = made_inline ? 1u : 0u,
+                            .target_bits = target_bits,
                         };
                     }
                     next = end + 1u;
@@ -947,6 +981,10 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
                         {
                             room -= wf_fs_store_inline(eng, tile, kinds, datas, id, c->ty, c->code, c->bind[0], c->bind[1], c->kept1, ps, np, tail,
                                                        body, c->made_inline != 0u);
+                            if (BUSTER_UNLIKELY(c->target_bits != 0u))
+                            {
+                                wf_note_fn_target_cold(eng, id, c->target_bits);
+                            }
                             p = end + 1u;
                             hit = true;
                         }
@@ -1010,6 +1048,7 @@ static uint32_t wf_fs_define(WfEngine* eng, const WfPhraseMemo* f, uint32_t id, 
                 .record_sig = special,
             };
             wf_params_take(eng, &items, &list);
+            wf_check_item_names(eng, &items);
             const uint32_t n = list.nparams;
             list.has_special = list.has_special || n > 6u;
             wf_declare_ty_extra(eng, id, f->code);

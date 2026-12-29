@@ -211,6 +211,7 @@ typedef enum WfPlan
     X(LAZY_TOK, lazy_tok_d, sizeof(uint32_t), DENSE, 6)                          \
     X(TILE, lazy_tile_memory, 64u, SLAB, 12)                                     \
     X(HIDDEN_NAME, hidden_names, sizeof(WfUndo), DENSE, 6)                       \
+    X(HIDDEN_NAME, hidden_at, sizeof(uint32_t), DENSE, 6)                        \
     X(HIDDEN_TAG, hidden_tags, sizeof(WfTagUndo), DENSE, 6)                      \
     X(LINK_LOG, link_log, sizeof(uint32_t), DENSE, 6)                            \
     X(IDENT, ident_link, sizeof(uint8_t), DENSE, 6)                              \
@@ -497,6 +498,7 @@ enum
     X(CONST_OBJECT, const_objects)   \
     X(FN_SIG_EXT, fn_sig_ext_words)  \
     X(HIDDEN_NAME, hidden_names)     \
+    X(HIDDEN_NAME, hidden_at)        \
     X(HIDDEN_TAG, hidden_tags)       \
     X(CUR_DIR, cur_dir_blooms)       \
     X(CUR_DIR, cur_dir_paths)

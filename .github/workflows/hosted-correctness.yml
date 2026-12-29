@@ -36,6 +36,9 @@ permissions:
 # identity (src/buster/tools/ci/hosted-product.c) includes build.sh's record of them, which each shard compares with its
 # own.
 env:
+  # A fetch of git's that stalls ends after 10 s, and actions/checkout fetches again (docs/ci.md, "Stalled checkouts").
+  GIT_HTTP_LOW_SPEED_LIMIT: '200000'
+  GIT_HTTP_LOW_SPEED_TIME: '10'
   BUSTER_HOST_ARCH: ${{ inputs.host_arch }}
   BUSTER_SANITIZER: ${{ inputs.sanitizer }}
   BUSTER_SANITIZER_OPTIMIZATION: ${{ inputs.optimization }}
