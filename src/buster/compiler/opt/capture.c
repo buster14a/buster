@@ -1404,6 +1404,13 @@ static inline WfOptTypeId wf_opt_make_array(WfOptCtx* opt, WfOptTypeId elem, uin
     return wf_opt_intern_type(opt, t);
 }
 
+static inline uint8_t wf_opt_quals(WfTypeCode code)
+{
+    return (uint8_t)(((code & BUSTER_WF_TYPE_CONST) != 0u ? BUSTER_WF_OPT_Q_CONST : 0u) |
+                     ((code & BUSTER_WF_TYPE_VOLATILE) != 0u ? BUSTER_WF_OPT_Q_VOLATILE : 0u) |
+                     ((code & BUSTER_WF_TYPE_RESTRICT) != 0u ? BUSTER_WF_OPT_Q_RESTRICT : 0u));
+}
+
 static inline WfOptTypeId wf_opt_add_quals(WfOptCtx* opt, WfOptTypeId base, uint8_t quals, uint8_t flags, uint32_t align)
 {
     WfOptTypeId result = base;
@@ -5436,6 +5443,14 @@ static bool wf_opt_capture_fn_cold(
                     s->param_opt_tys[poff + pi] = (dp.ok && dp.is_func && pi < dp.params.nparams && dp.params.tys[pi] != 0u)
                                                       ? dp.params.tys[pi]
                                                       : wf_opt_type_from_wftype(eng, opt, s->param_wf_tys[poff + pi]);
+                    // An identifier list gives names only. The declarations between it and the body
+                    // qualify the parameter objects, including the volatile scalar in `volatile int *p, v;`.
+                    if (BUSTER_UNLIKELY(kr_definition))
+                    {
+                        const WfTypeCode code = s->param_ids[poff + pi] >> BUSTER_WF_PARAM_CODE_SHIFT;
+                        const uint8_t quals = wf_opt_quals(wf_type_own_quals(eng, code));
+                        s->param_opt_tys[poff + pi] = wf_opt_add_quals(opt, s->param_opt_tys[poff + pi], quals, 0u, 0u);
+                    }
                 }
                 s->param_used = poff + nparams;
             }

@@ -2230,6 +2230,7 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "statement_expression", "int @(void) { return ({ vi; }); }", "load i32 volatile", NULL },
     { "local", "int @(void) { volatile int l = 1; l++; return l; }", "store i32 volatile, load i32 volatile, store i32 volatile, load i32 volatile", NULL },
     { "parameter", "int @(volatile int l) { return l; }", "store i32 volatile, load i32 volatile", NULL },
+    { "old_style_parameter", "int @(v) volatile int v; { return v; }", "store i32 volatile, load i32 volatile", NULL },
     { "struct_copy_to", "void @(volatile struct P* p, struct P* q) { *p = *q; }", "memcpy volatile", NULL },
     { "struct_copy_plain", "void @(struct P* p, struct P* q) { *p = *q; }", "memcpy", NULL },
     { "atomic_load", "int @(void) { return ai; }", "atomic.load i32 seq_cst", NULL },

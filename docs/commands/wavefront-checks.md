@@ -343,7 +343,7 @@ such as `cc accepts, opt accepts, #5564`. The suite fails when that changes, so 
 Such a unit isn't qualified: the suite prints what each run did, and the `self` gate repeats it. It still fails if a driver
 refuses one or runs out of time. The judge (`wf_er_verdict`) has a test of its own, which every run does first.
 
-**Qualifiers** are in `wf_opt_b1_test`'s `[qualifiers]` suite: 148 accesses to `volatile` and `_Atomic` objects, by the width,
+**Qualifiers** are in `wf_opt_b1_test`'s `[qualifiers]` suite: 149 accesses to `volatile` and `_Atomic` objects, by the width,
 `volatile` and memory order that B1 gives them. 17 rows say what it makes instead today (#6229).
 
 ### Token-mutation fuzzer (`wf_tokfuzz`, #6325)
