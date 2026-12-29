@@ -67,8 +67,8 @@ static bool wf_fuzz_ensure_engine(void)
             // suppressing the unused-function warning, so the same engine source compiles unchanged.
             BUSTER_UNUSED(&wf_write_elf_file);
             BUSTER_UNUSED(&wf_elf_map_begin_cold);
-            BUSTER_UNUSED(&wf_compile_unit_pooled);
-            BUSTER_UNUSED(&wf_pre_pool_report);
+            BUSTER_UNUSED(&wf_compile_unit);
+            BUSTER_UNUSED(&wf_dm_report_cold);
             wf_fuzz_engine.pp_nostdinc = true;
             wf_fuzz_engine.inc_dir_count = 0u;
             wf_fuzz_engine.inc_quote_count = 0u;
@@ -76,7 +76,7 @@ static bool wf_fuzz_ensure_engine(void)
             wf_fuzz_engine.inc_after_count = 0u;
             wf_fuzz_engine.pp_sys_dirs_inited = false;
             wf_fuzz_engine.batch_mode = false;
-            wf_fuzz_engine.pre_pool_off = true;
+            wf_fuzz_engine.demand_off = true;
             wf_fuzz_initialized = true;
             (void)atexit(wf_fuzz_cleanup);
         }
