@@ -1621,6 +1621,7 @@ static bool wf_hr_ensure_dep_files_cold(WfHdrReplayPool* pool, uint32_t need)
 {
     bool ok = true;
     const uint64_t saved_used = pool->arena_used;
+    const uint64_t saved_behind = pool->behind_used;
     const bool had_idx = pool->var_dep_file_start != NULL;
     uint32_t* ns = pool->var_dep_file_start;
     uint32_t* nc = pool->var_dep_file_count;
@@ -1645,6 +1646,7 @@ static bool wf_hr_ensure_dep_files_cold(WfHdrReplayPool* pool, uint32_t need)
     else if (!had_idx)
     {
         pool->arena_used = saved_used;
+        pool->behind_used = saved_behind;
     }
     return ok;
 }
