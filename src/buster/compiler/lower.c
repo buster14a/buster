@@ -10721,6 +10721,29 @@ static bool wf_struct_cast_invalid_cold(WfEngine* eng, uint32_t src, uint32_t ds
     return invalid;
 }
 
+#define BUSTER_WF_FLOATING_POINTER_ERROR "a floating value and a pointer cannot be converted to each other"
+
+// A conversion of a value of type SRC_TY to DST_TY that not even a cast makes (C17 6.5.4p2-4, 6.3.2.2, #5564): from a struct or union value, from a void
+// expression, between a pointer and a floating or complex value, or from a vector to a complex type. A vector's other casts are wf_emit_vec_cast_cold's,
+// and those to a struct wf_struct_cast_invalid_cold's. Fails the unit; the caller stands a value of the destination type in.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_cast_invalid_cold(WfEngine* eng, uint32_t src_ty, uint32_t dst_ty)
+{
+    const uint32_t from = wf_operand_class_cold(eng, src_ty);
+    const uint32_t both = from | wf_operand_class_cold(eng, dst_ty);
+    const bool mixed = (both & WF_OPERAND_POINTER) != 0u && (both & (WF_OPERAND_FLOATING | WF_OPERAND_COMPLEX)) != 0u;
+    const bool lanes = both == (WF_OPERAND_VECTOR | WF_OPERAND_COMPLEX);
+    const bool invalid = (from == WF_OPERAND_RECORD || from == WF_OPERAND_VOID || mixed || lanes) && wf_checks_on(eng);
+    if (invalid)
+    {
+        wf_fail_cold(eng, from == WF_OPERAND_RECORD ? "a struct or union value cannot be converted to a scalar type"
+                          : from == WF_OPERAND_VOID ? "a void expression cannot be used as a value"
+                          : lanes                   ? BUSTER_WF_VEC_CAST_ERROR
+                                                    : BUSTER_WF_FLOATING_POINTER_ERROR);
+    }
+    return invalid;
+}
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t dst_reg)
 {
@@ -20360,19 +20383,15 @@ static WfExprInfo wf_expr_prefix_cold(WfEngine* eng, uint8_t op, WfExprInfo x, W
     else if (op == BUSTER_WF_TYPE_CAST || op == BUSTER_WF_TYPE_NULL)
     {
         result = wf_expr_value(wf_type_plain(eng, cast));
-        const bool to_pointer = wf_type_is_pointer(cast);
-        if (BUSTER_UNLIKELY((to_pointer && wf_type_is_real(x.type)) || (wf_type_is_real(cast) && wf_type_is_pointer(x.type))) && wf_checks_on(eng))
-        {
-            wf_fail_cold(eng, "a floating value and a pointer cannot be converted to each other");
-        }
+        const uint32_t from = wf_expr_convert(eng, x).type.word; // an array and a function are pointers here
         wf_check_cast_type_cold(eng, cast.word);
         if (BUSTER_UNLIKELY(x.type.word == wf_ty_void() && result.category != WF_CAT_VOID))
         {
             wf_fail_void_operand_cold(eng);
         }
-        else if (BUSTER_LIKELY(((cast.word | x.type.word) & BUSTER_WF_TY_STRUCT) == 0u) || result.category == WF_CAT_VOID)
+        else if (BUSTER_LIKELY(((cast.word | from) & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT)) == 0u) || result.category == WF_CAT_VOID)
         {
-            // The usual scalar-to-scalar cast or a cast to void.
+            // Between two integers or pointers, as most are, or to void.
         }
         else if (wf_cast_to_union_cold(eng, cast.word))
         {
@@ -20382,16 +20401,9 @@ static WfExprInfo wf_expr_prefix_cold(WfEngine* eng, uint8_t op, WfExprInfo x, W
         {
             (void)wf_struct_cast_invalid_cold(eng, x.type.word, cast.word);
         }
-        else if (wf_operand_class_cold(eng, x.type.word) == WF_OPERAND_RECORD)
+        else if ((wf_ty_is_vector(eng, cast.word) || wf_ty_is_vector(eng, from)) && wf_operand_class_cold(eng, from) != WF_OPERAND_RECORD)
         {
-            if (wf_checks_on(eng))
-            {
-                wf_fail_cold(eng, "a struct or union value cannot be converted to a scalar type");
-            }
-        }
-        else if (wf_ty_is_vector(eng, cast.word) || wf_ty_is_vector(eng, x.type.word))
-        {
-            const uint32_t src_ty = wf_ty_unatomic(eng, wf_ty_strip_bitfield(x.type.word));
+            const uint32_t src_ty = wf_ty_unatomic(eng, wf_ty_strip_bitfield(from));
             const uint32_t dst_ty = wf_ty_unatomic(eng, cast.word);
             const bool src_vec = wf_ty_is_vector(eng, src_ty);
             const bool dst_vec = wf_ty_is_vector(eng, dst_ty);
@@ -20402,13 +20414,9 @@ static WfExprInfo wf_expr_prefix_cold(WfEngine* eng, uint8_t op, WfExprInfo x, W
                 wf_fail_cold(eng, BUSTER_WF_VEC_CAST_ERROR);
             }
         }
-        else if ((to_pointer && wf_ty_is_complex(eng, x.type.word)) ||
-                 (wf_ty_is_complex(eng, cast.word) && wf_operand_class_cold(eng, x.type.word) == WF_OPERAND_POINTER))
+        else
         {
-            if (wf_checks_on(eng))
-            {
-                wf_fail_cold(eng, "a floating value and a pointer cannot be converted to each other");
-            }
+            (void)wf_cast_invalid_cold(eng, from, cast.word);
         }
         // A null pointer constant is an integer constant 0, or one cast to `void *` (C17 6.3.2.3p3).
         const bool zero = op == BUSTER_WF_TYPE_NULL || ((x.flags & BUSTER_WF_EXPR_NULL_POINTER) != 0u && wf_type_is_int(x.type));
