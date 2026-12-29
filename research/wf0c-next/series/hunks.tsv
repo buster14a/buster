@@ -1,0 +1,22 @@
+# path	region	a line that comes in (regular expression)	commit. The lines behind it go with it until another rule matches. A region's last rule is for hunks without a match.
+docs/commands/wavefront-preprocessor.md	file	lone carriage return	cr
+docs/commands/wavefront-preprocessor.md	file	^## #defines that wait	late
+docs/commands/wavefront-preprocessor.md	file	^- \*\*`wf_if_(short|flat)	cond
+docs/commands/wavefront-preprocessor.md	file	^## Which directories	inc
+docs/commands/wavefront-preprocessor.md	file	.	inc
+src/buster/tools/ci/modules.txt	file	^because a lone carriage|wf_on_cr_cold	cr
+src/buster/tools/ci/modules.txt	file	^because a name that has no identifier|^because the #define that waited|wf_late_|wf_note_named|wf_bloom_has|named_bloom|late_cap|late_live|wf_define_long_int	late
+src/buster/tools/ci/modules.txt	file	WfLateDef|^circle .*defined_bloom	late
+src/buster/tools/ci/modules.txt	file	lower_items|WfEngine.fn_pad0	decl
+src/buster/tools/ci/modules.txt	file	intern_block	name
+src/buster/tools/ci/modules.txt	file	wf_lone_returns|wf_ascii_lut|wf_lex_operators_cold|WfEngine.pp_hs_\*|cxx_lt_stands_alone	mac
+src/buster/tools/ci/modules.txt	file	wf_if_dead_query_cold	mac
+src/buster/tools/ci/modules.txt	file	.	mem
+src/buster/tools/dev/call_graph.c	data:call_graph_wavefront_allowed	wf_pp_plan_run_calls	mac
+src/buster/tools/dev/call_graph.c	data:call_graph_wavefront_allowed	A name whose #define waits	late
+src/buster/tools/dev/call_graph.c	data:call_graph_wavefront_allowed	Making a macro's plan	mac
+src/buster/tools/dev/call_graph.c	data:call_graph_wavefront_allowed	.	mac
+src/buster/tools/dev/call_graph.c	data:call_graph_wavefront_opt_b1_allowed	wf_pp_plan_run_calls	mac
+src/buster/tools/dev/call_graph.c	data:call_graph_wavefront_opt_b1_allowed	wf_late_claim	late
+src/buster/tools/dev/call_graph.c	data:call_graph_wavefront_opt_b1_allowed	wf_pp_plan_make	mac
+src/buster/tools/dev/call_graph.c	data:call_graph_wavefront_opt_b1_allowed	.	mac

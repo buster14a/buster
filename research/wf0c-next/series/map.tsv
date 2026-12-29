@@ -4,7 +4,7 @@ CMakeLists.txt	file	lay=head
 docs/commands/same-code.md	file	lay=head
 docs/commands/wavefront-checks.md	file	mac=head
 docs/commands/wavefront-fixtures-text.md	file	mac=head
-docs/commands/wavefront-preprocessor.md	file	inc=head
+docs/commands/wavefront-preprocessor.md	file	cr=hunks
 docs/commands/wavefront-throughput.md	file	mem=bridge bat=bridge decl=head
 docs/commands/wavefront-timing.md	file	lay=head
 docs/commands/wavefront.md	file	bat=bridge lay=head
@@ -1412,7 +1412,7 @@ src/buster/compiler/pp.c	def:wf_pp_define_name_check	mac=head
 src/buster/compiler/pp.c	def:wf_pp_define_rare	mac=head
 src/buster/compiler/pp.c	def:wf_pp_detach_tail_cold	mem=head
 src/buster/compiler/pp.c	def:wf_pp_dir_may_have	inc=head
-src/buster/compiler/pp.c	def:wf_pp_empty_repeated_dirs_cold	cond=head
+src/buster/compiler/pp.c	def:wf_pp_empty_repeated_dirs_cold	inc=head
 src/buster/compiler/pp.c	def:wf_pp_exec_mac_soa	mem=bridge mac=head
 src/buster/compiler/pp.c	def:wf_pp_exec_mac_soa_to	mac=head
 src/buster/compiler/pp.c	def:wf_pp_exec_paste_bc_cold	mem=head
@@ -1798,13 +1798,13 @@ src/buster/isa.h	undef:_mm_cmple_epu8_mask	isa=head
 src/buster/isa.h	undef:_mm_maskz_compress_epi32	isa=head
 src/buster/os.c	data:wf_libc_late	mem=head
 src/buster/tools/ci/changes.c	data:changes_benchmarks	lay=head
-src/buster/tools/ci/modules.txt	file	mem=bridge name=bridge decl=head
+src/buster/tools/ci/modules.txt	file	cr=hunks
 src/buster/tools/ci/same-code.c	def:same_revisions	lay=head
 src/buster/tools/ci/wavefront-build.c	def:build_wf_layout	lay=head
 src/buster/tools/ci/wavefront-build.c	def:main	lay=head
 src/buster/tools/ci/wavefront-build.c	define:_GNU_SOURCE	lay=head
-src/buster/tools/dev/call_graph.c	data:call_graph_wavefront_allowed	mac=head
-src/buster/tools/dev/call_graph.c	data:call_graph_wavefront_opt_b1_allowed	mac=head
+src/buster/tools/dev/call_graph.c	data:call_graph_wavefront_allowed	mac=hunks
+src/buster/tools/dev/call_graph.c	data:call_graph_wavefront_opt_b1_allowed	mac=hunks
 src/buster/tools/dev/layout.c	data:layout_runs	lay=head
 src/buster/tools/dev/layout.c	def:layout_addresses	lay=head
 src/buster/tools/dev/layout.c	def:layout_begins	lay=head

@@ -3,7 +3,7 @@
 
 A region is a function, a table, a declaration, a preprocessor line or a member of a large structure (chunks.py); any file that isn't C is
 one region. map.tsv says for each region that differs between base and head from which commit on it has which text: `head`, `gone`, `move`
-(the same text at the head's place) or `bridge`, a text of its own in bridges/COMMIT/FILE, for a state that neither base nor head has.
+(the same text at the head's place), `hunks` (its lines are divided by the rules in hunks.tsv) or `bridge`, a text of its own in bridges/COMMIT/FILE, for a state that neither base nor head has.
 
   build ID DIR     write the tree of commit ID to DIR, a worktree of the base (only files that change are touched)
   absorb ID DIR [THEN]  take what was edited in DIR since build into bridges for ID (or `head`, where the text is the head's); THEN is the
@@ -96,6 +96,7 @@ class Series:
         self.cfg = cfg
         self.map = {}
         self.bridge = {}
+        self.rules = [l.rstrip('\n').split('\t') for l in open(f'{HERE}/hunks.tsv', **ENC) if l.strip() and not l.startswith('#')] if os.path.exists(f'{HERE}/hunks.tsv') else []
         if os.path.exists(f'{HERE}/map.tsv'):
             for line in open(f'{HERE}/map.tsv', **ENC):
                 if line.strip() and not line.startswith('#'):
@@ -144,7 +145,31 @@ class Series:
 
     def text(self, path, key, cid, b, h):
         v, c = self.entry(path, key, cid)
+        if v == 'hunks':
+            return self.by_hunks(path, key, cid, b.get(key) or '', h.get(key) or '')
         return b.get(key) if v is None else h[key] if v == 'head' else b[key] if v == 'move' else None if v == 'gone' else self.bridge[c, path, key]
+
+    def by_hunks(self, path, key, cid, old, new):
+        """The region with the hunks of the commits up to cid. A line that comes in goes to the commit of the rule of hunks.tsv
+        that matches it, or stays with the line before it."""
+        rules = [(re.compile(r[2]), r[3]) for r in self.rules if r[0] == path and r[1] == key]
+        rest = rules.pop()[1]
+        i, out = self.ids.index(cid), []
+        a, b = old.splitlines(True), new.splitlines(True)
+        for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+            if op == 'equal':
+                out += a[i1:i2]
+                continue
+            # What is taken out goes with the first piece of what comes in.
+            now = next((r[1] for l in b[j1:j1 + 1] or a[i1:i2] for r in rules if r[0].search(l)), None)
+            first = now or next((r[1] for l in a[i1:i2] + b[j1:j2] for r in rules if r[0].search(l)), rest)
+            now = first
+            if self.ids.index(first) > i:
+                out += a[i1:i2]
+            for l in b[j1:j2]:
+                now = next((r[1] for r in rules if r[0].search(l)), now)
+                out += [l] if self.ids.index(now) <= i else []
+        return ''.join(out)
 
     def order(self, path):
         """[(key, where)]: where is 'both', or 'base' or 'head' for a region that only one of them has there."""
@@ -253,6 +278,8 @@ def tidy(s):
     for (path, key), ent in list(s.map.items()):
         b, h = dict(cuts(s.base, path)), dict(cuts(s.head, path))
         cur = b.get(key)
+        if 'hunks' in ent.values():
+            continue
         for c in sorted(ent, key=s.ids.index):
             t = s.text(path, key, c, b, h)
             if t == cur and ent[c] != 'move' and not (cur == b.get(key) and key in b and key in h and b[key] == h[key]):
