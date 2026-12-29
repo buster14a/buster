@@ -315,6 +315,11 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     link `wf_pad.o` (`-DWF_PAD_BYTES=N`) first as well when you also want to shift `.text` and
     non-page-aligned warm sections.
 
+  Within one section the compiler emits functions in the order of its call graph's cycles, so one new call can turn that
+  around. `wf_lower_function` is page-aligned and has to come first: it once came last, behind a hole of 3.4 KB. So it and
+  the walk have sections of their own, `.text.wf_hot_be_head` and `.text.wf_hot_be_walk`, and `lower.c` lists them all in
+  order. After a change of L1I misses with equal instructions, compare `nm -n` of both drivers first.
+
   The standard sweep has eight pads, `0 528 1056 1584 2112 2640 3168 3696`: steps of 528 bytes visit the four 16-byte
   positions of a 64-byte line twice each and spread over the page. Give both pads the same value, so that the hot
   sections and the ordinary `.text` move together.

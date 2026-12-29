@@ -120,6 +120,8 @@ enum EqX86
     EQ_X_FDIV,
     EQ_X_FSQRT,
     EQ_X_FCMP,
+    EQ_X_STMXCSR,
+    EQ_X_LDMXCSR,
     EQ_X_CVT_INT_F,
     EQ_X_CVT_F_INT,
     EQ_X_CVT_F_UINT,
@@ -246,11 +248,16 @@ static const EqName eq_names[] = {
     { "vsqrtsd", EQ_X_FSQRT, 64u, 0u },
     { "ucomiss", EQ_X_FCMP, 32u, 0u },
     { "ucomisd", EQ_X_FCMP, 64u, 0u },
-    { "comiss", EQ_X_FCMP, 32u, 0u },
-    { "comisd", EQ_X_FCMP, 64u, 0u },
-    // Signalling vcomiss/vcomisd stay separate from quiet vucomiss/vucomisd (#6829 tracks FE_INVALID).
+    { "comiss", EQ_X_FCMP, 32u, 1u },
+    { "comisd", EQ_X_FCMP, 64u, 1u },
     { "vucomiss", EQ_X_FCMP, 32u, 0u },
     { "vucomisd", EQ_X_FCMP, 64u, 0u },
+    { "vcomiss", EQ_X_FCMP, 32u, 1u },
+    { "vcomisd", EQ_X_FCMP, 64u, 1u },
+    { "stmxcsr", EQ_X_STMXCSR, 32u, 0u },
+    { "vstmxcsr", EQ_X_STMXCSR, 32u, 0u },
+    { "ldmxcsr", EQ_X_LDMXCSR, 32u, 0u },
+    { "vldmxcsr", EQ_X_LDMXCSR, 32u, 0u },
     { "cvtsi2ss", EQ_X_CVT_INT_F, 32u, 32u },
     { "cvtsi2sd", EQ_X_CVT_INT_F, 64u, 32u },
     { "cvtsi2ssl", EQ_X_CVT_INT_F, 32u, 32u },
@@ -825,6 +832,7 @@ struct EqState
     EqTerm wrote_rax; // what was last written to it or a part of it, 0 if that was a call
     EqFlags flags;
     EqFlags before; // what a carry that inc and dec keep comes from
+    EqBit fp_invalid; // MXCSR.IE (FE_INVALID), raised by signalling comis* on NaN (#6796)
     EqTerm memory;
     EqTerm touched; // the bytes read and written, a list of terms
     uint32_t version; // the calls made
@@ -2071,6 +2079,12 @@ static void eq_step_packed_float(EqRun* run, EqState* s, const EqInsn* in)
     eq_from_lanes(q, s->x[in->v[1].reg], lanes, in->width);
 }
 
+// Materializes a lazy FE_INVALID sentinel (UINT32_MAX - call_version) into a BDD bit only when observed or updated (#6796).
+static EqBit eq_fenv_bit(Eq* q, EqBit b)
+{
+    return b >= UINT32_MAX - 1024u ? eq_bits(q, eq_word(q, 1u, EQ_W_FENV, UINT32_MAX - b, 0u, 0u))[0] : b;
+}
+
 static void eq_step_float(EqRun* run, EqState* s, const EqInsn* in)
 {
     Eq* const q = eq_of(run);
@@ -2082,7 +2096,12 @@ static void eq_step_float(EqRun* run, EqState* s, const EqInsn* in)
     const EqTerm y = eq_value(run, s, in, &in->v[0], from);
     if (in->op == EQ_X_FCMP)
     {
-        eq_set_flags(s, EQ_FL_FCMP, eq_value(run, s, in, to, width), y, 0u, false);
+        const EqTerm x = eq_value(run, s, in, to, width);
+        eq_set_flags(s, EQ_FL_FCMP, x, y, 0u, false);
+        if (in->from != 0u)
+        {
+            s->fp_invalid = eq_or(q, eq_fenv_bit(q, s->fp_invalid), eq_float_test(q, x, y, 0u));
+        }
     }
     else if (in->op == EQ_X_CVT_F_INT)
     {
@@ -2377,6 +2396,17 @@ static void eq_step(EqRun* run, EqState* s, const EqInsn* in)
         case EQ_X_CVT_F_UINT:
         case EQ_X_RINT_F_INT:
         case EQ_X_CVT_F_F: eq_step_float(run, s, in); break;
+        case EQ_X_STMXCSR:
+        {
+            Eq* const q = eq_of(run);
+            const EqTerm rest = eq_word(q, 31u, EQ_W_FENV, s->version, 1u, 0u);
+            const EqTerm inv = eq_choose(q, eq_fenv_bit(q, s->fp_invalid), eq_const(q, 1u, 1u), eq_const(q, 0u, 1u));
+            eq_put(run, s, in, &in->v[0], eq_cat(q, rest, inv));
+            break;
+        }
+        case EQ_X_LDMXCSR:
+            s->fp_invalid = eq_bits(eq_of(run), eq_value(run, s, in, &in->v[0], 32u))[0];
+            break;
         case EQ_X_MOVXMM:
         case EQ_X_MOVLOW:
         case EQ_X_MOVD:

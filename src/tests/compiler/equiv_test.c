@@ -522,6 +522,10 @@ struct EqPair
 
 #define BUSTER_EQ_ASM(name, body) "__asm__(\".text\\n.globl " name "\\n.type " name ",@function\\n" name ":\\n" body "\\n.size " name ", . - " name "\\n\");"
 
+// Points p to the byte FIRST, before SECOND, in a section whose entries of one byte the linker may fold.
+#define BUSTER_EQ_ONE_BYTE(label, first, second) \
+    "__asm__(\".pushsection .rodata.cst1,\\\"aM\\\",@progbits,1\\n.L" label ": .byte " first ", " second "\\n.popsection\\n leaq .L" label "(%%rip), %0\" : \"=r\"(p));"
+
 // The object NAME with SIZE bytes, and what comes after it.
 #define BUSTER_EQ_DATA(name, size, body) "__asm__(\".data\\n.p2align 3\\n.globl " name "\\n.type " name ",@object\\n.size " name ", " size "\\n" name ":\\n" body "\\n.text\\n\");"
 
@@ -800,6 +804,29 @@ static const EqPair eq_pairs[] = {
       "int static_sections(int x) { int r; { static int n __attribute__((section(\"eq_one\"))) = 5; n += x; r = n; } { static int n __attribute__((section(\"eq_two\"))) = 5; n ^= x; r += n * 3; } return r; }" },
     { "static_tables", '=', "void static_tables(int x) { { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } }", BUSTER_EQ_ASM("static_tables", BUSTER_EQ_TWO_TABLES("3, 7")) },
     { "static_tables_bad", '!', "void static_tables_bad(int x) { { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } }", BUSTER_EQ_ASM("static_tables_bad", BUSTER_EQ_TWO_TABLES("3, 8")) },
+    // Constants of clang's without a name that start with the same bytes and a zero: its tables for ?: beside a vector, whose sum the checker
+    // leaves open, and wide strings.
+    { "choices", 'n', "typedef float V4f __attribute__((vector_size(16))); V4f choices(V4f v, int a, int b) { v += a ? 1.0f : 2.0f; v += b ? 3.0f : 4.0f; return v; }",
+      BUSTER_EQ_ASM("choices", "movl $0x3f800000, %eax\\n movl $0x40000000, %ecx\\n testl %edi, %edi\\n cmovel %ecx, %eax\\n movd %eax, %xmm1\\n shufps $0, %xmm1, %xmm1\\n addps %xmm1, %xmm0\\n"
+                               " movl $0x40400000, %eax\\n movl $0x40800000, %ecx\\n testl %esi, %esi\\n cmovel %ecx, %eax\\n movd %eax, %xmm1\\n shufps $0, %xmm1, %xmm1\\n addps %xmm1, %xmm0\\n retq") },
+    { "wide_texts", '=', "void wide_texts(void) { ext_p((int*)L\"ab\"); ext_p((int*)L\"ac\"); }", "void wide_texts(void) { int* p = (int*)L\"ac\"; ext_p((int*)L\"ab\"); ext_p(p); }" },
+    { "wide_texts_bad", '!', "void wide_texts_bad(void) { ext_p((int*)L\"ab\"); ext_p((int*)L\"ac\"); }", "void wide_texts_bad(void) { ext_p((int*)L\"ac\"); ext_p((int*)L\"ab\"); }" },
+    // Zeros inside, in sections that the linker folds by entries of 4 and 16 bytes and in one that it doesn't fold. The last start with one.
+    { "split_texts", '=', "void split_texts(void) { ext_s(\"a\\0b\"); ext_s(\"a\\0c\"); ext_s(\"a\\0bcd\"); ext_s(\"a\\0bce\"); }", "void split_texts(void) { const char* p = \"a\\0bce\"; ext_s(\"a\\0b\"); ext_s(\"a\\0c\"); ext_s(\"a\\0bcd\"); ext_s(p); }" },
+    { "split_text_4_bad", '!', "void split_text_4_bad(void) { ext_s(\"a\\0b\"); ext_s(\"a\\0c\"); }", "void split_text_4_bad(void) { ext_s(\"a\\0c\"); ext_s(\"a\\0b\"); }" },
+    { "split_text_6_bad", '!', "void split_text_6_bad(void) { ext_s(\"a\\0bcd\"); ext_s(\"a\\0bce\"); }", "void split_text_6_bad(void) { ext_s(\"a\\0bce\"); ext_s(\"a\\0bcd\"); }" },
+    { "split_text_one_bad", '!', "void split_text_one_bad(void) { ext_s(\"\\0abcd\"); }", "void split_text_one_bad(void) { ext_s(\"\\0abce\"); }" },
+    { "split_text_end_bad", '!', "void split_text_end_bad(void) { ext_s(\"xy\\0bcd\" + 1); }", "void split_text_end_bad(void) { ext_s(\"xy\\0bce\" + 1); }" },
+    { "split_wide_bad", '!', "void split_wide_bad(void) { ext_p((int*)L\"a\\0bcd\"); }", "void split_wide_bad(void) { ext_p((int*)L\"a\\0bce\"); }" },
+    // Ours points into a string of its own, whose end isn't known.
+    { "text_rest", '=', "void text_rest(void) { ext_s(\"XY\" + 1); ext_s(\"rs\\0tuvw\" + 1); }", "void text_rest(void) { ext_s(\"Y\"); ext_s(\"qrs\\0tuvw\" + 2); }" },
+    { "text_rest_bad", '!', "void text_rest_bad(void) { ext_s(\"rs\\0tuvw\" + 1); }", "void text_rest_bad(void) { ext_s(\"qrs\\0tuvx\" + 2); }" },
+    // Ours are entries of their own, which the linker may put apart: together they have the bytes of clang's one constant.
+    { "text_apart_bad", '!', "void text_apart_bad(void) { ext_s(\"ab\\0xy\"); }", BUSTER_EQ_ASM("text_apart_bad", "pushq %rax\\n leaq 1f(%rip), %rdi\\n callq ext_s@PLT\\n popq %rax\\n retq\\n .pushsection .rodata.str1.1, \\\"aMS\\\", @progbits, 1\\n 1: .asciz \\\"ab\\\"\\n .asciz \\\"xy\\\"\\n .popsection") },
+    { "text_together", '=', "void text_together(void) { ext_s(\"ab\\0xy\"); }", BUSTER_EQ_ASM("text_together", "pushq %rax\\n leaq 1f(%rip), %rdi\\n callq ext_s@PLT\\n popq %rax\\n retq\\n .pushsection .rodata, \\\"a\\\", @progbits\\n 1: .ascii \\\"ab\\\\0xy\\\\0\\\"\\n .popsection") },
+    // Entries of one byte have neither a zero nor what comes next.
+    { "one_byte", '=', "void one_byte(void) { const char* p; " BUSTER_EQ_ONE_BYTE("one_byte_a", "5", "7") " ext_s(p); }", "void one_byte(void) { const char* p; " BUSTER_EQ_ONE_BYTE("one_byte_a", "5", "9") " ext_s(p); }" },
+    { "one_byte_bad", '!', "void one_byte_bad(void) { const char* p; " BUSTER_EQ_ONE_BYTE("one_byte_b", "0", "7") " ext_s(p); }", "void one_byte_bad(void) { const char* p; " BUSTER_EQ_ONE_BYTE("one_byte_b", "6", "7") " ext_s(p); }" },
     // Our compiler may have a literal that clang -O1 would take from an object with a name.
     { "shared_text_used", '=', "void shared_text_used(void) { ext_s(shared_text); ext_s(\"pair\"); }", BUSTER_EQ_ASM("shared_text_used", BUSTER_EQ_TWO_TEXTS) },
     { "shared_text_bad", '!', "void shared_text_bad(void) { ext_s(shared_text); ext_s(shared_text); }", BUSTER_EQ_ASM("shared_text_bad", BUSTER_EQ_TWO_TEXTS) },
@@ -917,6 +944,9 @@ static const EqPair eq_pairs[] = {
     { "data_literal", '=', "int* data_literal = (int[]){ 1, 2, 3 };", "int* data_literal = (int[]){ 1, 2, 3 };" },
     { "data_literal_bad", '!', "int* data_literal_bad = (int[]){ 1, 2, 3 };", "int* data_literal_bad = (int[]){ 1, 2, 4 };" },
     { "data_string_bad", '!', "const char* data_string_bad[2] = { \"one\", \"two\" };", "const char* data_string_bad[2] = { \"one\", \"twO\" };" },
+    // As text_apart_bad: the linker may move what is behind the first of ours.
+    { "data_text_apart_bad", '!', "const char* data_text_apart_bad[1] = { \"ab\\0xy\" };", BUSTER_EQ_DATA("data_text_apart_bad", "8", ".quad 1f\\n .pushsection .rodata.str1.1, \\\"aMS\\\", @progbits, 1\\n 1: .asciz \\\"ab\\\"\\n .asciz \\\"xy\\\"\\n .popsection") },
+    { "data_text_together", '=', "const char* data_text_together[1] = { \"ab\\0xy\" };", BUSTER_EQ_DATA("data_text_together", "8", ".quad 1f\\n .pushsection .rodata, \\\"a\\\", @progbits\\n 1: .ascii \\\"ab\\\\0xy\\\\0\\\"\\n .popsection") },
     { "data_list", '=', "struct L1 { int v; struct L1* next; } data_list = { 1, &(struct L1){ 2, &(struct L1){ 3, &data_list } } };", "struct L1 { int v; struct L1* next; } data_list = { 1, &(struct L1){ 2, &(struct L1){ 3, &data_list } } };" },
     { "data_list_bad", '!', "struct L2 { int v; struct L2* next; } data_list_bad = { 1, &(struct L2){ 2, &(struct L2){ 3, 0 } } };", "struct L2 { int v; struct L2* next; } data_list_bad = { 1, &(struct L2){ 2, &(struct L2){ 4, 0 } } };" },
     { "data_function_bad", '!', "static int df1(int x) { return x; } static int df2(int x) { return -x; } int (*data_function_bad[2])(int) = { df1, df2 };", "static int df1(int x) { return x; } static int df2(int x) { return -x; } int (*data_function_bad[2])(int) = { df2, df1 };" },
@@ -1054,9 +1084,9 @@ static const EqPair eq_pairs[] = {
     { "syscall_bad_void_no_ax", '?',
       "void syscall_bad_void_no_ax(long a) { __asm__ volatile(\"syscall\" : : \"D\"(a) : \"rax\", \"rcx\", \"r11\", \"memory\"); }",
       "void syscall_bad_void_no_ax(long a) { __asm__ volatile(\"movl $60, %%eax\\n syscall\" : : \"D\"(a) : \"rax\", \"rcx\", \"r11\", \"memory\"); }" },
-    { "vex_vcomisd_vs_vucomisd", '?',
-      "int vex_vcomisd_vs_vucomisd(double a, double b) { unsigned char c = 0; __asm__(\"vucomisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return c; }",
-      "int vex_vcomisd_vs_vucomisd(double a, double b) { unsigned char c = 0; __asm__(\"vcomisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return c; }" },
+    { "vex_vcomisd_vs_vucomisd", '!',
+      "int fetestexcept(int); int vex_vcomisd_vs_vucomisd(double a, double b) { unsigned char c = 0; __asm__ volatile(\"vucomisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return fetestexcept(1) + c; }",
+      "int fetestexcept(int); int vex_vcomisd_vs_vucomisd(double a, double b) { unsigned char c = 0; __asm__ volatile(\"vcomisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return fetestexcept(1) + c; }" },
     { "vex_vucomisd", '=', "int vex_vucomisd(double a, double b) { return a < b; }",
       BUSTER_EQ_ASM("vex_vucomisd", "vucomisd %xmm0, %xmm1\\n seta %al\\n movzbl %al, %eax\\n retq") },
     { "vex_vucomisd_bad_swap", '!', "int vex_vucomisd_bad_swap(double a, double b) { return a < b; }",
@@ -1247,6 +1277,19 @@ static const EqPair eq_versions[] = {
       "int compare_signals(const D* a, const D* b) { return __builtin_ia32_movmskpd(__builtin_ia32_cmpsd(*a, *b, 16)) & 1; }" },
     { "compare_signals_bad", '!', "int compare_signals_bad(const D* a, const D* b) { return __builtin_ia32_movmskpd(__builtin_ia32_cmpsd(*a, *b, 0)) & 1; }",
       "int compare_signals_bad(const D* a, const D* b) { return __builtin_ia32_movmskpd(__builtin_ia32_cmpsd(*a, *b, 8)) & 1; }" },
+    // Where a function reads FP exception flags (fetestexcept or stmxcsr), signalling comis* and quiet ucomis* differ on NaN (#6796).
+    { "fenv_compare_same", '=',
+      "int fetestexcept(int); int fenv_compare_same(double a, double b) { unsigned char c = 0; __asm__ volatile(\"comisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return fetestexcept(1) + c; }",
+      "int fetestexcept(int); int fenv_compare_same(double a, double b) { unsigned char c = 0; __asm__ volatile(\"comisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return fetestexcept(1) + c; }" },
+    { "fenv_compare_bad", '!',
+      "int fetestexcept(int); int fenv_compare_bad(double a, double b) { unsigned char c = 0; __asm__ volatile(\"comisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return fetestexcept(1) + c; }",
+      "int fetestexcept(int); int fenv_compare_bad(double a, double b) { unsigned char c = 0; __asm__ volatile(\"ucomisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return fetestexcept(1) + c; }" },
+    { "fenv_mxcsr_bad", '!',
+      "unsigned fenv_mxcsr_bad(double a, double b) { unsigned m = 0u; __asm__ volatile(\"comisd %2, %1; stmxcsr %0\" : \"=m\"(m) : \"x\"(b), \"x\"(a)); return m & 1u; }",
+      "unsigned fenv_mxcsr_bad(double a, double b) { unsigned m = 0u; __asm__ volatile(\"ucomisd %2, %1; stmxcsr %0\" : \"=m\"(m) : \"x\"(b), \"x\"(a)); return m & 1u; }" },
+    { "fenv_vcomis_bad", '!',
+      "unsigned fenv_vcomis_bad(double a, double b) { unsigned m = 0u; __asm__ volatile(\"vcomisd %2, %1; vstmxcsr %0\" : \"=m\"(m) : \"x\"(b), \"x\"(a)); return m & 1u; }",
+      "unsigned fenv_vcomis_bad(double a, double b) { unsigned m = 0u; __asm__ volatile(\"vucomisd %2, %1; vstmxcsr %0\" : \"=m\"(m) : \"x\"(b), \"x\"(a)); return m & 1u; }" },
     // clang aligns both arrays of the first version to 16, and says in its debug information which one asks for that.
     { "array_kernel", '=', "void ext_p(int*); void array_kernel(void) { char a[16]; a[0] = 1; ext_p((int*)a); }",
       "void ext_p(int*); void array_kernel(void) { struct { _Alignas(16) char x[8]; char a[16]; } s; s.a[0] = 1; ext_p((int*)s.a); }" },
@@ -1666,7 +1709,7 @@ static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
 {
     static EqRun run;
     EqUnit u = { .name = "pairs" };
-    char why[2][160];
+    EqUnitState s = { 0 };
     char ours[PATH_MAX];
     char object[PATH_MAX];
     eq_unit_path(opt, 0u, "c", u.source);
@@ -1680,10 +1723,10 @@ static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
               eq_run_tool(argv, NULL, NULL);
     if (ok)
     {
-        (void)eq_compile(&alone, 0u, &u, why);
+        eq_compile(&alone, 0u, &u, &s);
         eq_list_units(opt, 0u, 1u);
     }
-    const char* const wrong = !ok ? "the pairs don't compile" : why[0][0] != '\0' ? why[0] : eq_load_unit(opt, l, 0u, 0u);
+    const char* const wrong = !ok ? "the pairs don't compile" : s.why[0][0] != '\0' ? s.why[0] : eq_load_unit(opt, l, 0u, 0u);
     if (wrong != NULL)
     {
         printf("wf_equiv: %s\n", wrong);
@@ -2202,8 +2245,8 @@ static bool eq_test_processor(const EqOptions* opt, const EqLoaded* pairs, const
     eq_cpu_test_object(&t, &pairs->ours);
     for (uint32_t u = 0u; u < unit_count; u += 1u)
     {
-        char why[2][160];
-        (void)eq_compile(opt, u + 1u, &units[u], why);
+        EqUnitState s = { 0 };
+        eq_compile(opt, u + 1u, &units[u], &s);
         eq_list_units(opt, u + 1u, 1u);
         for (uint32_t k = 0u; k < 3u; k += 1u)
         {
@@ -2319,7 +2362,79 @@ static bool eq_is_fine(const EqOptions* opt, const EqUnit* units, const EqResult
     return pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
-// Whether each fault fails the run: one in the results, or a file of a unit that can't be read.
+// Another build's compiler that is a script, behind a line that names clang as $CC, or null for none, and this build's, or null for clang itself. The object
+// is the last argument. EXPECTED is whether the run may pass with the list.
+typedef struct EqOtherCase EqOtherCase;
+struct EqOtherCase
+{
+    const char* what;
+    const char* ours;
+    const char* other;
+    const char* list;
+    bool expected;
+};
+
+#define BUSTER_EQ_OTHER_MAKES "\"$CC\" \"$@\" || exit 1\nfor o; do :; done\n"
+#define BUSTER_EQ_OTHER_REFUSES "echo 'x.c:1: error: a planted refusal' >&2\nexit 1\n"
+#define BUSTER_EQ_OTHER_FAILS "echo 'out of memory' >&2\nexit 1\n" // which is no refusal
+#define BUSTER_EQ_OTHER_CRASHES "echo 'x.c:1: error: a planted refusal' >&2\nkill -SEGV $$\n"
+#define BUSTER_EQ_OTHER_LISTED "g/u\tcc\t-\trefused\tplanted\n"
+static const EqOtherCase eq_other_cases[] = {
+    { "with the same object", NULL, BUSTER_EQ_OTHER_MAKES, "# none\n", true },
+    { "with a changed byte", NULL, BUSTER_EQ_OTHER_MAKES "printf x | dd of=\"$o\" bs=1 seek=8 conv=notrunc 2>/dev/null\n", "# none\n", false },
+    { "with a byte more", NULL, BUSTER_EQ_OTHER_MAKES "printf x >> \"$o\"\n", "# none\n", false },
+    { "with a byte less", NULL, BUSTER_EQ_OTHER_MAKES "truncate -s -1 \"$o\"\n", "# none\n", false },
+    { "that refuses the unit", NULL, BUSTER_EQ_OTHER_REFUSES, "# none\n", false },
+    { "that leaves no object", NULL, "exit 0\n", "# none\n", false },
+    { "that crashes", NULL, BUSTER_EQ_OTHER_CRASHES, "# none\n", false },
+    { "that takes what this one refuses", BUSTER_EQ_OTHER_REFUSES, BUSTER_EQ_OTHER_MAKES, BUSTER_EQ_OTHER_LISTED, false },
+    { "that refuses it, too, as is known", BUSTER_EQ_OTHER_REFUSES, BUSTER_EQ_OTHER_REFUSES, BUSTER_EQ_OTHER_LISTED, true },
+    { "that refuses it, too, which isn't known", BUSTER_EQ_OTHER_REFUSES, BUSTER_EQ_OTHER_REFUSES, "# none\n", false },
+    { "that refuses it with another message", BUSTER_EQ_OTHER_REFUSES, "echo 'x.c:1: error: another' >&2\nexit 1\n", BUSTER_EQ_OTHER_LISTED, false },
+    { "that crashes as this one does", BUSTER_EQ_OTHER_CRASHES, BUSTER_EQ_OTHER_CRASHES, BUSTER_EQ_OTHER_LISTED, false },
+    { "that fails without an error", NULL, BUSTER_EQ_OTHER_FAILS, "# none\n", false },
+    { "that fails without an error, as this one does", BUSTER_EQ_OTHER_FAILS, BUSTER_EQ_OTHER_FAILS, BUSTER_EQ_OTHER_LISTED, false },
+    { "that isn't there, while this one fails without an error", BUSTER_EQ_OTHER_FAILS, NULL, BUSTER_EQ_OTHER_LISTED, false },
+    { "that isn't there, while this one crashes", BUSTER_EQ_OTHER_CRASHES, NULL, BUSTER_EQ_OTHER_LISTED, false },
+    { "that isn't there, while this one refuses it, as is known", BUSTER_EQ_OTHER_REFUSES, NULL, BUSTER_EQ_OTHER_LISTED, true },
+    { "that leaves no object, as this one", "exit 0\n", "exit 0\n", BUSTER_EQ_OTHER_LISTED, false },
+};
+
+static bool eq_write_script(const char* path, const char* clang, const char* body)
+{
+    char text[2048];
+    snprintf(text, sizeof(text), "#!/bin/sh\nCC='%s'\n%s", clang, body);
+    return eq_write_file(path, text) && chmod(path, 0700) == 0;
+}
+
+// Whether a run with another build's compiler passes where it may, and only there. Counts the faults and those that fail the run.
+static bool eq_test_others(const EqOptions* opt, const EqUnit* unit, uint32_t* planted, uint32_t* caught)
+{
+    char list[PATH_MAX];
+    char script[2][PATH_MAX];
+    bool ok = true;
+    snprintf(list, sizeof(list), "%s/known", opt->dir);
+    snprintf(script[0], sizeof(script[0]), "%s/ours", opt->dir);
+    snprintf(script[1], sizeof(script[1]), "%s/other", opt->dir);
+    for (uint32_t i = 0u; i < sizeof(eq_other_cases) / sizeof(eq_other_cases[0]); i += 1u)
+    {
+        const EqOtherCase* const c = &eq_other_cases[i];
+        EqOptions o = { .clang = opt->clang, .ours = { c->ours != NULL ? script[0] : opt->clang, NULL }, .others = { c->other != NULL ? script[1] : NULL, NULL }, .objdump = opt->objdump, .jobs = 1u, .known = list };
+        snprintf(o.dir, sizeof(o.dir), "%s", opt->dir);
+        const bool written = eq_write_file(list, c->list) && (c->ours == NULL || eq_write_script(script[0], opt->clang, c->ours)) && (c->other == NULL || eq_write_script(script[1], opt->clang, c->other));
+        const bool right = written && eq_is_fine(&o, unit, NULL, 0u) == c->expected;
+        ok = ok && right;
+        *planted += c->expected ? 0u : 1u;
+        *caught += right && !c->expected ? 1u : 0u;
+        if (!right)
+        {
+            printf("wf_equiv: a run %s with another build %s\n", c->expected ? "fails" : "passes", c->what);
+        }
+    }
+    return ok;
+}
+
+// Whether each fault fails the run: one in the results, a file of a unit that can't be read, or another build's compiler that does something else.
 static bool eq_test_reports(const EqOptions* opt)
 {
     static const char* const names[5] = { "a_1", "a_2", "b", "c", "d" };
@@ -2368,6 +2483,7 @@ static bool eq_test_reports(const EqOptions* opt)
             printf("wf_equiv: a run %s%s\n", spoils[i] != NULL ? "passes without the file " : "fails with all its files", spoils[i] != NULL ? spoils[i] : "");
         }
     }
+    ok = eq_test_others(opt, &unit, &planted, &caught) && ok;
     printf("  reports    %u of %u planted faults fail the run\n", caught, planted);
     return ok;
 }
