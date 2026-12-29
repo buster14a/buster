@@ -13,7 +13,7 @@
 
 // These functions run once an expansion, hundreds of times in a unit that has any, and never in most units: away from the
 // hot text, but optimized for speed, which `cold` isn't.
-#define BUSTER_WF_AI_TEXT __attribute__((noinline, section(".text.unlikely.")))
+#define BUSTER_WF_AI_TEXT __attribute__((noinline BUSTER_WF_PLACED(".text.unlikely.")))
 
 #define BUSTER_WF_AI_MAX_FNS 4095u
 #define BUSTER_WF_AI_MAX_PARAMS 16384u

@@ -12,7 +12,7 @@
 // per open bracket, and one "#endif\n" per conditional.
 #define BUSTER_WF_DIAG_SUFFIX (4u + 2u * BUSTER_WF_DIAG_DEPTH + 7u * sizeof(((WfEngine*)0)->pp_if_stack))
 _Static_assert(BUSTER_WF_DIAG_RETRIES + BUSTER_WF_DIAG_SUFFIX <= BUSTER_WF_FRONT_TEXT_MORE, "the main file's text has room for them");
-#define BUSTER_WF_DIAG_COLD __attribute__((noinline, cold, section(".text.wf_diagnostic")))
+#define BUSTER_WF_DIAG_COLD __attribute__((noinline, cold BUSTER_WF_PLACED(".text.wf_diagnostic")))
 
 // Both token spellings in an unexpected pair must agree with the source on either side of the
 // break. A type keyword cannot end a statement here. The spelling in the message may be abbreviated.
