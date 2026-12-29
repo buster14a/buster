@@ -263,6 +263,7 @@ memchr
 wf_pp_exec_mac_soa
 wf_lookup_ident_ro_hash
 wf_pp_body_operands
+wf_lower_global_decl_slow_ex
 wf_lower_global_decl_slow
 wf_pp_exec_tmpl_slow_cold
 wf_fs_extern_object
@@ -523,6 +524,7 @@ wf_type_row_cold
 wf_type_pointer_row_cold
 wf_enum_complete_cold
 wf_enum_type_for_cold
+wf_cast_to_union_cold
 wf_pp_build_dir_bloom_cold
 wf_init_read_list_cold
 wf_emit_fp_conv_cold
@@ -543,8 +545,8 @@ wf_cli_add_dir
 wf_pp_update_ident_caches
 wf_call_load_args_cold
 wf_eval_global_scalar_cold
-wf_ce_store_cold
 wf_ce_drop_strings_cold
+wf_ce_store_cold
 wf_ce_drop_literals_cold
 wf_pp_compile_tmpl_complex_cold
 wf_flat_copy_pp_lit
@@ -677,7 +679,6 @@ wf_emit_switch_cmp_cold
 wf_emit_switch_cases_cold
 wf_emit_switch_dispatch_cold
 wf_check_cast_type_cold
-wf_cast_to_union_cold
 wf_pp_save_plan_deps_cold
 wf_obj_rewind
 wf_grow_alloc_cold
@@ -1338,8 +1339,8 @@ wf_slice_switch_cold
 wf_note_linked_cold
 wf_literal_type_cold
 wf_pp_skip_call_commas
-wf_asm_plain_undef_matches_cold
 wf_dm_share_cold
+wf_asm_plain_undef_matches_cold
 wf_pp_line_digits_cold
 wf_emit_bitfield_store_cold.scratch_pool
 wf_const_address_binary
