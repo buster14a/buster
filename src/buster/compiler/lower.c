@@ -20642,6 +20642,7 @@ typedef struct
     uint8_t lhs_done;
     uint8_t bin_op;
     bool scoped; // a statement expression's: its declarations go when its value's type is known
+    bool subscript; // the `]` at post_s ends the subscript that was typed last. Any other `]` there has no `[`.
     uint32_t undo_mark;
     uint32_t tag_mark;
     const WfBuiltinSig* sig; // a builtin's call: argument ARG of ARGS is typed next, and [rhs_s, rhs_e) are the ones behind it
@@ -20680,6 +20681,7 @@ static uint32_t wf_type_frame_push_cold(WfEngine* eng, WfTypeFrame* frames, uint
     const uint32_t at = wf_type_frame_room_cold(eng, fsp) ? fsp : BUSTER_WF_TYPE_FRAMES - 1u;
     WfTypeFrame* const frame = &frames[at];
     frame->post_s = post_s;
+    frame->subscript = false;
     frame->post_e = post_e;
     frame->bin_op = 0u;
     frame->scoped = false;
@@ -22391,13 +22393,15 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                         // the `]` with it.
                         fstk[top].lhs = x;
                         fstk[top].post_s = q - 1u;
+                        fstk[top].subscript = true;
                         cur_s = idx_s;
                         cur_e = q - 1u;
                         in_brackets = true;
                     }
                 }
-                else if (k == WF_TOK_RBRACKET && q == fstk[top].post_s)
+                else if (k == WF_TOK_RBRACKET && fstk[top].subscript)
                 {
+                    fstk[top].subscript = false;
                     str_bytes = 0u;
                     x = wf_expr_subscript_cold(eng, fstk[top].lhs, x);
                     q += 1u;
