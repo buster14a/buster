@@ -3160,10 +3160,11 @@ typedef struct WfInitWalk WfInitWalk;
 struct WfInitWalk
 {
     uint32_t first;
+    uint32_t reps; // init_rep_count where it began
     uint32_t ty; // the object's type
     int32_t base; // and where it starts
     uint32_t end; // how far a static object's values reach from there
-    uint32_t most; // the elements that an array's values reached before its last designator
+    uint32_t most; // the elements of an array that its values have reached, up to its last designator and at its end: those can have no bytes
     uint32_t raw_at; // the rest of a run of packed bytes, in eng->raw_byte_buf
     uint32_t raw_left;
     uint32_t relocs; // data_reloc_from for a static object's value, while a compound literal in it is initialized

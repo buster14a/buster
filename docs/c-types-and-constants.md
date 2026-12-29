@@ -859,7 +859,8 @@ own list comes first, and a long one needs it at the end of a tile. `init_places
   member's, and the values behind the union went into it.
 - **The frames are one stack for all walks,** `BUSTER_WF_INIT_FRAMES` of them, in the mapping that has the levels of static
   initializers. A walk that starts inside another one, for a literal or a statement expression, stands on top of it. So any
-  nesting that braces and types allow has room, and more is refused by name.
+  nesting that braces and types allow has room, and more is refused by name. `wf_init_end` ends each walk and puts back what is
+  open in it. A walk can stop in the middle and the unit go on, where an expression is only tried as a constant.
 - **Braces around a scalar** open a frame of one element, as braces around an aggregate do. Values in excess, more braces and
   empty ones need no rules of their own.
 - **An expression's end is found once,** by the reader that needs it. The constant reader finds it as it reads. Code for a value

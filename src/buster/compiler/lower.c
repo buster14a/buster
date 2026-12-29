@@ -22254,6 +22254,14 @@ static inline WfInitRep wf_init_rep_take(WfEngine* eng, uint32_t number)
     return eng->init_reps[number - 1u];
 }
 
+// Ends the walk W. If it has failed, aggregates and ranges are still open in it, and the unit may go on: a reader that tried the expression as
+// a constant takes the failure back (wf_failure_take_back).
+static inline void wf_init_end(WfEngine* eng, const WfInitWalk* w)
+{
+    eng->init_frame_top = w->first;
+    eng->init_rep_count = w->reps;
+}
+
 // The type of the compound literal that wf_match_compound_lit_cold has just found, of type LITERAL with its list at LBRACE. An array without
 // a size has as many elements as the list.
 BUSTER_WF_COLD

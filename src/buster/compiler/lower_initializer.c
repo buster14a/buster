@@ -34,6 +34,7 @@ static WfInitWalk wf_init_begin_cold(WfEngine* eng, WfInitUse use, int32_t base,
     (void)wf_init_stack_cold(eng);
     return (WfInitWalk){
         .first = eng->init_frame_top,
+        .reps = eng->init_rep_count,
         .ty = ty,
         .base = base,
         .use = (uint8_t)use,
@@ -111,9 +112,10 @@ static void wf_init_take_back_cold(WfEngine* eng, uint8_t use, int32_t off, uint
 
 // Ends the innermost aggregate of W. One that stands for a range's elements is copied to the others.
 BUSTER_WF_COLD
-static void wf_init_close_cold(WfEngine* eng, const WfInitWalk* w)
+static void wf_init_close_cold(WfEngine* eng, WfInitWalk* w)
 {
     const WfInitFrame* const fr = &eng->init_stack->frames[eng->init_frame_top - 1u];
+    w->most = eng->init_frame_top == w->first + 1u && fr->idx > w->most ? fr->idx : w->most;
     if (BUSTER_UNLIKELY(fr->rep != 0u))
     {
         const WfInitRep rep = wf_init_rep_take(eng, fr->rep);
@@ -982,7 +984,6 @@ static uint32_t wf_count_unsized_elems_cold(WfEngine* eng, uint32_t elem_ty, uin
     if (!wf_braced_str_elems_cold(eng, elem_ty, lbrace_pos, limit, &result))
     {
         WfInitWalk w = wf_init_begin_cold(eng, WF_INIT_COUNT, 0, elem_ty);
-        const uint32_t root = w.first;
         uint32_t p = lbrace_pos + 1u;
         w.fresh = false;
         if (!eng->failed)
@@ -996,11 +997,9 @@ static uint32_t wf_count_unsized_elems_cold(WfEngine* eng, uint32_t elem_ty, uin
             fr->count = 0u;
             fr->stride = 0u;
             (void)wf_init_next(eng, &w, &p, limit, limit, &item);
-            const uint32_t last = root < BUSTER_WF_INIT_FRAMES ? eng->init_stack->frames[root].idx : 0u;
-            result = last > w.most ? last : w.most;
         }
-        eng->init_frame_top = root;
-        result = result != 0u ? result : 1u;
+        wf_init_end(eng, &w);
+        result = w.most != 0u ? w.most : 1u;
     }
     return result;
 }
@@ -1140,7 +1139,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                 }
             }
         }
-        eng->init_frame_top = w.first;
+        wf_init_end(eng, &w);
         eng->init_note_from = note_from;
         wf_init_note_rewind(eng, note_count);
     }
@@ -1420,7 +1419,7 @@ static uint32_t wf_init_global_run_cold(WfEngine* eng, uint32_t base, uint32_t p
         }
         else
         {
-            eng->init_frame_top = lv->walk.first;
+            wf_init_end(eng, &lv->walk);
             eng->ginit_top -= 1u;
             wf_end_global_lit_cold(eng, &lv->lit, lv->walk.end, p);
         }
@@ -1437,7 +1436,6 @@ static uint32_t wf_init_global_mem_cold(WfEngine* eng, uint32_t data_off, uint32
     const uint32_t note_count = eng->init_note_count;
     const bool keeps_notes = eng->init_keeps_notes && !wf_tls_init_active(eng);
     const uint32_t base = eng->ginit_top;
-    const uint32_t frames = eng->init_frame_top;
     eng->init_note_from = note_count;
     eng->init_keeps_notes = false; // of an initializer inside this one
     WfGInitLevel* const root = wf_ginit_push_cold(eng, data_off, wf_ty_unatomic(eng, ty));
@@ -1446,9 +1444,9 @@ static uint32_t wf_init_global_mem_cold(WfEngine* eng, uint32_t data_off, uint32
     {
         *pos_io = wf_init_global_run_cold(eng, base, *pos_io, limit, limit);
         written = root->walk.end;
+        wf_init_end(eng, &root->walk);
     }
     eng->ginit_top = base;
-    eng->init_frame_top = frames;
     eng->init_note_from = note_from;
     if (!keeps_notes)
     {

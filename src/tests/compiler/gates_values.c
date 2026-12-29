@@ -3434,6 +3434,13 @@ static const WfVlRow wf_vl_init_places[] = {
     { BUSTER_WF_VL_RECORDS "int f(void) { struct A ip_bad = { .a = }; return ip_bad.a; }", "unexpected '}' after '='", false },
     { "int ip_bad[2] = { 1 2 };", "unexpected '2' after '1'", false },
     { "int ip_ok[4] = { [1 ... 1] = 1, [3] = 2 };\nstruct { void* m[2]; int* k; } ip_ok2 = { (void*[2]){ 0 }, (int[2]){ 1 } };\nstruct { _Bool m[2]; } ip_ok3 = { (_Bool[2]){ 0 } };", NULL, true },
+    // Each size is tried as a constant, which stops inside a range. 320 of them once left more ranges open than there is room for.
+    { "struct R { struct { int p, q; } a[4]; int b; };\n"
+      "#define IP_TRY(n) int f##n(int x) { int a[((struct R){ { [0 ... 1] = { x, 2 } }, 3 }).b]; a[0] = 1; return a[0]; }\n"
+      "#define IP_TRY4(n) IP_TRY(n##0) IP_TRY(n##1) IP_TRY(n##2) IP_TRY(n##3)\n"
+      "#define IP_TRY16(n) IP_TRY4(n##0) IP_TRY4(n##1) IP_TRY4(n##2) IP_TRY4(n##3)\n"
+      "#define IP_TRY64(n) IP_TRY16(n##0) IP_TRY16(n##1) IP_TRY16(n##2) IP_TRY16(n##3)\n"
+      "IP_TRY64(0) IP_TRY64(1) IP_TRY64(2) IP_TRY64(3) IP_TRY64(4)", NULL, true },
 };
 
 // 4,096 structures inside one another, IpD33333 the outermost, and initializers that open all of them, or one more.
