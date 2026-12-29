@@ -23956,6 +23956,7 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
     uint32_t pc = *io_pc;
     uint32_t on = *io_on;
     bool have_cur = false;
+    bool replaced = false; // the token is as an argument's replacement has left it: a macro's name there is one that nothing replaces any more
     uint8_t ck = 0u, cl = 0u;
     uint32_t cd = 0u;
     bool ok = !(BUSTER_UNLIKELY((pay & BUSTER_WF_BC_PASTE_FILLED) != 0u) && wf_pp_paste_edge_is_empty_cold(sa, bc + pc, nop));
@@ -23987,7 +23988,9 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
             {
                 continue;
             }
+            const bool done = is_exp_arg && !arg_body;
             uint8_t k0 = ak_p[as];
+            const bool first_done = done && k0 != WF_TOK_MACRO_IDENT;
             uint32_t d0 = ad_p[as];
             if (k0 == WF_TOK_PP_NUMBER)
             {
@@ -24004,6 +24007,7 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                 cl = 0u;
                 cd = d0;
                 have_cur = true;
+                replaced = first_done;
             }
             else
             {
@@ -24028,6 +24032,7 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                     cl = pl;
                     cd = pd;
                 }
+                replaced = false;
             }
             if (ae - as > 1u)
             {
@@ -24065,6 +24070,7 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                     ok = false;
                     break;
                 }
+                replaced = done && kl != WF_TOK_MACRO_IDENT;
                 if (kl == WF_TOK_MACRO_IDENT)
                 {
                     kl = wf_pp_base_kind_for_eng(eng, dl);
@@ -24102,6 +24108,7 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                 cl = rl;
                 cd = rd;
                 have_cur = true;
+                replaced = false;
             }
             else
             {
@@ -24126,6 +24133,7 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                     cl = pl;
                     cd = pd;
                 }
+                replaced = false;
             }
         }
     }
@@ -24152,16 +24160,16 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                 {
                     ck = wf_pp_base_kind_for_eng(eng, cd);
                 }
-                else if (wf_pp_is_active_id(ctx, cd) || ctx->active_cnt + hides >= 16u)
+                else if (!replaced && (wf_pp_is_active_id(ctx, cd) || ctx->active_cnt + hides >= 16u))
                 {
                     ok = false;
                 }
                 else
                 {
                     const WfMacro* const pm = wf_pp_get_macro(eng, pmid);
-                    if (pm->mac_kind == WF_MAC_FUNC)
+                    if (pm->mac_kind == WF_MAC_FUNC || replaced)
                     {
-                        ok = !wf_pp_plan_may_open(sa, bks, bc, bc_len, pc, src_k, next_i, src_end);
+                        ok = pm->mac_kind != WF_MAC_FUNC || !wf_pp_plan_may_open(sa, bks, bc, bc_len, pc, src_k, next_i, src_end);
                         ck = wf_pp_base_kind_for_eng(eng, cd);
                     }
                     else

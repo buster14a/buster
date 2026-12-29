@@ -6,6 +6,7 @@
 extern const int pp_order_lines[], pp_order_counts[], pp_order_dropped[], pp_order_wide[], pp_order_wide_inside[];
 extern const unsigned pp_order_line_count, pp_order_count_count, pp_order_dropped_count, pp_order_long[], pp_order_sizes[5];
 extern const char pp_order_after[], pp_order_before[], pp_order_utf8[], pp_order_name[];
+extern const char pp_order_own[];
 int pp_order_inside(void);
 int pp_order_names(int a, int c);
 
@@ -25,5 +26,6 @@ int main(void)
     printf("\n");
     for (unsigned i = 0u; i < pp_order_dropped_count; i += 1u) printf("%d ", pp_order_dropped[i]);
     printf("%d %d\n", pp_order_inside(), pp_order_names(7, 3));
+    printf("%s\n", pp_order_own);
     return 0;
 }

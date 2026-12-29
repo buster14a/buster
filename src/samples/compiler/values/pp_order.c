@@ -116,3 +116,12 @@ int pp_order_names(int pp_n_a, int pp_n_c)
 #undef pp_n_b
 #undef pp_n_c
 }
+
+// An argument that ends with the name of the macro that it comes from, behind a `##`: nothing replaces that name again.
+#define PP_O_JOIN_(x, y) x##y
+#define PP_O_JOIN(x, y) PP_O_JOIN_(x, y)
+#define PP_O_TEXT_(x) #x
+#define PP_O_TEXT(x) PP_O_TEXT_(x)
+#define pp_o_own one pp_o_own
+#define pp_o_ends(x) x pp_o_ends
+const char pp_order_own[] = PP_O_TEXT(PP_O_JOIN(pp_o_own, pp_o_own) / PP_O_JOIN(to, pp_o_own) / PP_O_JOIN(to, pp_o_ends(2)) (3) / PP_O_JOIN(pp_o_own, ));
