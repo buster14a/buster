@@ -1019,10 +1019,7 @@ static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id
     }
     else if (is_call_site)
     {
-        if (!wf_unbound_has_sym(eng, id))
-        {
-            wf_fail_undeclared_cold(eng, id, "call of undeclared function");
-        }
+        wf_fail_undeclared_cold(eng, id, "call of undeclared function");
         const uint32_t sym = wf_b1_get_or_add_ident_sym(fc->mc, id, true, WF_IR_TY_I32);
         iv = wf_b1_v_make_fn_sym(sym, id, wf_ty_scalar(2u, false), 0u);
     }
@@ -1313,7 +1310,8 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
                 }
             }
         }
-        mc->ident_fn_cache[id] = (uint16_t)out_ci;
+        // What a block declares ends with it (C17 6.2.1p4).
+        mc->ident_fn_cache[id] = wf_undo_of(eng, id) == UINT32_MAX ? (uint16_t)out_ci : 0u;
     }
     return out_ci;
 }
@@ -5624,7 +5622,7 @@ static void wf_sink_drop_fill(WfB1FnCtx* fc, uint32_t ptr, uint32_t size, uint32
 // *P_IO past it. False, with nothing done, when ARR_WTY is another type or the literal is only part of the value.
 BUSTER_WF_OPT_B1_COLD_OZ
 static bool wf_sink_try_str_arr_init(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t* p_io,
-                                     uint32_t limit, uint32_t dst_ptr, uint32_t arr_wty)
+                                     uint32_t limit, uint32_t dst_ptr, uint32_t arr_wty, uint16_t mfl)
 {
     bool handled = false;
     WfInitStr ws;
@@ -5640,7 +5638,7 @@ static bool wf_sink_try_str_arr_init(WfB1FnCtx* fc, const uint8_t* kinds, const 
             const uint32_t cp_sz = (arr_sz != 0u && arr_sz < slen) ? arr_sz : slen;
             const uint32_t sptr = wf_b1_emit_imm(fc, WF_IR_OP_SYMADDR, WF_IR_TY_PTR, wf_ir_aux_pack(sym, 0u));
             const uint32_t csz = wf_b1_emit_iconst(fc, WF_IR_TY_I64, (uint64_t)cp_sz);
-            (void)wf_b1_emit_checked(fc, WF_IR_OP_MEMCPY, WF_IR_TY_VOID, 0u, dst_ptr, sptr, csz, 0u, 0u,
+            (void)wf_b1_emit_checked(fc, WF_IR_OP_MEMCPY, WF_IR_TY_VOID, (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE), dst_ptr, sptr, csz, 0u, 0u,
                                      wf_ir_meta_pack((uint16_t)wf_b1_pow2_align(esz), 0u));
             if (arr_sz > cp_sz)
             {
@@ -5762,7 +5760,16 @@ static uint32_t wf_sink_init_current(const WfB1FnCtx* fc, const WfB1InitLevel* l
     {
         const WfStructField* const f = &fc->eng->struct_fields[lv->next];
         wty = f->field_type;
-        *oty = fc->opt != NULL && lv->next < fc->opt->field_meta_cap ? fc->opt->field_meta[lv->next].opt_ty : 0u;
+        uint32_t foty = fc->opt != NULL && lv->next < fc->opt->field_meta_cap ? fc->opt->field_meta[lv->next].opt_ty : 0u;
+        if (foty == 0u && fc->opt != NULL)
+        {
+            const WfTypeCode fcode = (WfTypeCode)(f->bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT);
+            if (BUSTER_UNLIKELY(fcode != 0u))
+            {
+                foty = wf_opt_volatile_type_cold(fc->eng, fc->opt, wf_type_make(wty, fcode));
+            }
+        }
+        *oty = foty;
         *off = lv->off + f->byte_off;
     }
     return wty;
@@ -5924,7 +5931,7 @@ static void wf_sink_init_object(WfB1FnCtx* fc, uint8_t kind, uint32_t id, uint32
     (void)wf_b1_store_to_lval(fc, wf_b1_v_make_addr(kind, id, 0, plain, oty, (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE)), v);
 }
 
-static void wf_sink_init_store(WfB1FnCtx* fc, uint32_t ptr, uint32_t wty, uint32_t oty, WfB1Val v)
+static void wf_sink_init_store_mfl(WfB1FnCtx* fc, uint32_t ptr, uint32_t wty, uint32_t oty, uint16_t extra_mfl, WfB1Val v)
 {
     const uint8_t lk = wf_ty_is_bitfield(wty) ? WF_B1_V_BF_ADDR : WF_B1_V_ADDR;
     const bool number = !wf_sink_ty_is_aggregate(wty) && (wty & BUSTER_WF_TY_PTR_MASK) == 0u && !wf_ty_is_bool(wty);
@@ -5935,8 +5942,13 @@ static void wf_sink_init_store(WfB1FnCtx* fc, uint32_t ptr, uint32_t wty, uint32
     // Neither a struct nor a vector is a scalar's value: an error.
     else if (wf_sink_ty_is_aggregate(wty) || !wf_b1_cast_invalid(fc, v, wf_ty_strip_bitfield(wty)))
     {
-        wf_sink_init_object(fc, lk, ptr, wty, oty, wf_b1_opt_mfl_fast(fc->opt, oty), v);
+        wf_sink_init_object(fc, lk, ptr, wty, oty, (uint16_t)(wf_b1_opt_mfl_fast(fc->opt, oty) | extra_mfl), v);
     }
+}
+
+static void wf_sink_init_store(WfB1FnCtx* fc, uint32_t ptr, uint32_t wty, uint32_t oty, WfB1Val v)
+{
+    wf_sink_init_store_mfl(fc, ptr, wty, oty, 0u, v);
 }
 
 // The vector of type WTY with the lanes that the initializer list at *P_IO, a `{`, gives it.
@@ -6428,7 +6440,7 @@ static uint32_t wf_sink_lower_brace_init_ex(WfB1SinkCtx* sink, uint32_t base_ptr
     else if (braced_str && (run == NULL || (wf_sink_const_run_flush(fc, run, false), wf_sink_const_run_ensure_fill(fc, run), true)) &&
              wf_sink_try_str_arr_init(fc, kinds, datas, &str, limit,
                                       base_off == 0u ? base_ptr : wf_b1_emit_ptradd_const(fc, base_ptr, (int64_t)base_off),
-                                      base_wty))
+                                      base_wty, wf_b1_opt_mfl_fast(fc->opt, base_oty)))
     {
         // `{ "text" }` or `{ ("text"), }` for an array of characters.
     }
@@ -6509,12 +6521,21 @@ static uint32_t wf_sink_lower_brace_init_ex(WfB1SinkCtx* sink, uint32_t base_ptr
                             // An earlier value for this subobject may have been stored, and none of it stays.
                             wf_sink_zero_mem(fc, ptr, size, 1u);
                         }
-                        p = wf_sink_lower_brace_init_ex(sink, ptr, wty, oty, p, limit, depth + 1u, NULL, 0u);
+                        uint32_t sub_oty = oty;
+                        if (lv[top].is_volatile && fc->opt != NULL)
+                        {
+                            sub_oty = sub_oty != 0u
+                                          ? wf_opt_add_quals(fc->opt, sub_oty, BUSTER_WF_OPT_Q_VOLATILE, 0u, 0u)
+                                          : wf_opt_volatile_type_cold(eng, fc->opt, wf_type_qualify(eng, wf_type_make(wf_ty_strip_bitfield(wty), 0u), BUSTER_WF_TYPE_VOLATILE));
+                        }
+                        p = wf_sink_lower_brace_init_ex(sink, ptr, wty, sub_oty, p, limit, depth + 1u, NULL, 0u);
+                        const uint16_t rep_vfl = (uint16_t)((lv[top].is_volatile ? BUSTER_WF_IR_F_VOLATILE : 0u) |
+                                                            (wf_b1_opt_mfl_fast(fc->opt, sub_oty) & BUSTER_WF_IR_F_VOLATILE));
                         for (uint32_t k = 1u; k < range && wf_b1_ok(fc); k += 1u)
                         {
                             const uint32_t to = wf_b1_emit_ptradd_const(fc, base_ptr, (int64_t)(base_off + off) + (int64_t)k * stride);
                             const uint32_t bytes = wf_b1_emit_iconst(fc, WF_IR_TY_I64, size);
-                            (void)wf_b1_emit_checked(fc, WF_IR_OP_MEMCPY, WF_IR_TY_VOID, 0u, to, ptr, bytes,
+                            (void)wf_b1_emit_checked(fc, WF_IR_OP_MEMCPY, WF_IR_TY_VOID, rep_vfl, to, ptr, bytes,
                                                      wf_ir_aux_pack(0u, wf_ir_aux_hi(wf_b1_copy_size(fc, wty))), 0u,
                                                      wf_ir_meta_pack(1u, 0u));
                         }
@@ -6576,7 +6597,9 @@ static uint32_t wf_sink_lower_brace_init_ex(WfB1SinkCtx* sink, uint32_t base_ptr
                         const bool vectors = evaluated && wf_ty_is_vector(eng, wty) && wf_ty_is_vector(eng, v.wf_ty);
                         const bool same = vectors || (evaluated && wf_b1_wfty_is_agg_val(eng, v.wf_ty) &&
                                                       ((v.wf_ty ^ wty) & (BUSTER_WF_TY_SID_MASK | BUSTER_WF_TY_STRUCT)) == 0u);
-                        if (text && is_arr && range == 1u && wf_sink_try_str_arr_init(fc, kinds, datas, &p, limit, ptr, wty))
+                        const uint16_t item_vfl = lv[top].is_volatile ? BUSTER_WF_IR_F_VOLATILE : 0u;
+                        if (text && is_arr && range == 1u &&
+                            wf_sink_try_str_arr_init(fc, kinds, datas, &p, limit, ptr, wty, (uint16_t)(wf_b1_opt_mfl_fast(fc->opt, oty) | item_vfl)))
                         {
                             stored = true;
                         }
@@ -6609,7 +6632,7 @@ static uint32_t wf_sink_lower_brace_init_ex(WfB1SinkCtx* sink, uint32_t base_ptr
                             }
                             for (uint32_t k = 0u; k < range && wf_b1_ok(fc); k += 1u)
                             {
-                                wf_sink_init_store(fc, wf_b1_emit_ptradd_const(fc, base_ptr, (int64_t)(base_off + off) + (int64_t)k * stride), wty, oty, v);
+                                wf_sink_init_store_mfl(fc, wf_b1_emit_ptradd_const(fc, base_ptr, (int64_t)(base_off + off) + (int64_t)k * stride), wty, oty, item_vfl, v);
                             }
                             if (same)
                             {
@@ -6691,7 +6714,8 @@ static uint32_t wf_sink_lower_list(WfB1SinkCtx* sink, uint32_t ptr, uint32_t wty
     if (made != ptr && wf_b1_ok(fc))
     {
         const uint32_t bytes = wf_b1_emit_iconst(fc, WF_IR_TY_I64, size);
-        (void)wf_b1_emit_checked(fc, WF_IR_OP_MEMCPY, WF_IR_TY_VOID, 0u, ptr, made, bytes, wf_ir_aux_pack(0u, wf_ir_aux_hi(wf_b1_copy_size(fc, wty))), 0u,
+        (void)wf_b1_emit_checked(fc, WF_IR_OP_MEMCPY, WF_IR_TY_VOID, (uint16_t)(wf_b1_opt_mfl_fast(fc->opt, oty) & BUSTER_WF_IR_F_VOLATILE),
+                                 ptr, made, bytes, wf_ir_aux_pack(0u, wf_ir_aux_hi(wf_b1_copy_size(fc, wty))), 0u,
                                  wf_ir_meta_pack(wf_b1_copy_align(fc, wty), 0u));
     }
     return p;
@@ -6706,7 +6730,7 @@ static uint32_t wf_sink_lower_init(WfB1SinkCtx* sink, uint32_t ptr, uint32_t wty
     {
         p = wf_sink_lower_list(sink, ptr, wty, oty, p, limit);
     }
-    else if (!wf_sink_try_str_arr_init(fc, kinds, fc->eng->tok_data, &p, limit, ptr, wty))
+    else if (!wf_sink_try_str_arr_init(fc, kinds, fc->eng->tok_data, &p, limit, ptr, wty, wf_b1_opt_mfl_fast(fc->opt, oty)))
     {
         if (BUSTER_UNLIKELY((wty & BUSTER_WF_TY_ARRAY) != 0u))
         {
@@ -6878,7 +6902,7 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
     }
     else if (d->is_fn_proto && d->params != 0u && v_id != 0u && v_id <= eng->ident_count && !wf_b1d_is_local_ident(fc->mc, v_id) && eng->binds[v_id] == 0u)
     {
-        wf_declare_local(eng, v_id, wf_bind_block_proto_cold(eng, v_id, v_wty, d->params, body_end), d->code, fc->decl_at);
+        wf_declare_block_fn_cold(eng, v_id, wf_bind_block_proto_cold(eng, v_id, v_wty, d->params, body_end), d->code, fc->decl_at);
     }
     else if (d->is_fn_proto && (v_id == 0u || v_id > eng->ident_count || wf_b1d_is_local_ident(fc->mc, v_id) ||
                                 wf_bind_sym_kind(eng->binds[v_id]) != WF_SYM_FUNC))
@@ -6893,8 +6917,8 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
     {
         if (d->is_fn_proto && v_id != 0u && v_id <= eng->ident_count)
         {
-            wf_b1_materialize_proto(eng, v_id);
-            wf_declare_visible_fn(eng, v_id, fc->decl_at);
+            wf_declare_block_fn_cold(eng, v_id, wf_bind_block_proto_cold(eng, v_id, v_wty, d->params, body_end), d->code, fc->decl_at);
+            fc->mc->ident_fn_cache[v_id] = 0u;
         }
         else if (v_id != 0u && !d->is_fn_proto)
         {
@@ -6903,14 +6927,9 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
             {
                 wf_b1_mark_thread_local(fc->mc, sym);
             }
-            // A block around this one may have declared it, too, and with a size.
-            const WfB1LocFast outer = fc->mc->loc_fast[v_id];
-            const WfType asked = wf_type_make(v_wty, d->code);
-            const bool outer_static = wf_b1d_is_local_ident(fc->mc, v_id) && (outer.aux & BUSTER_WF_B1_LOC_STATIC) != 0u;
-            const bool again = outer_static && (v_wty & BUSTER_WF_TY_ARRAY) != 0u &&
-                               wf_type_byte_size(eng, v_wty) == 0u;
-            const WfType whole = again ? wf_composite_array_cold(eng, wf_type_make(outer.wf_ty, wf_ident_code(eng, v_id)), asked) : wf_composite_array(eng, v_id, asked);
+            const bool outer_static = wf_b1d_is_local_ident(fc->mc, v_id) && (fc->mc->loc_fast[v_id].aux & BUSTER_WF_B1_LOC_STATIC) != 0u;
             const uint32_t earlier = outer_static ? wf_own_align_code_cold(eng, v_id) : wf_object_align_code(eng, v_id);
+            const WfType whole = wf_declare_block_object_cold(eng, v_id, wf_type_make(v_wty, d->code), ds->is_thread_local);
             // Only what a block declares with linkage has this binding there (wf_local_is_linked).
             (void)wf_b1_refuse_type(fc, whole.word);
             wf_b1_loc_push(fc, v_id, wf_bind_sym(ds->is_thread_local ? WF_SYM_TLS : WF_SYM_GLOBAL_DATA, whole.word), whole.code, UINT32_MAX, sym, whole.word, v_oty, 2u);
@@ -7878,6 +7897,11 @@ static void wf_b1_bind_params_with_agg_cold(WfB1FnCtx* fc, const uint32_t* pids,
             if (ir_ty == WF_IR_TY_AGG && pid != 0u && abi_wty == pwty && !wf_is_addr_taken_fast(eng, pid))
             {
                 uint32_t poty = potys != NULL ? potys[pi] : 0u;
+                const WfTypeCode pcode = (WfTypeCode)(pids[pi] >> BUSTER_WF_PARAM_CODE_SHIFT);
+                if (BUSTER_UNLIKELY(pcode != 0u && poty == 0u && fc->opt != NULL))
+                {
+                    poty = wf_opt_volatile_type_cold(eng, fc->opt, wf_type_make(pwty, pcode));
+                }
                 uint16_t mfl = 0u;
                 uint32_t alias = 0u;
                 if (poty != 0u && wf_b1_opt_ty_needs_meta(fc->opt, poty))
@@ -7920,6 +7944,11 @@ static void wf_b1_bind_params_with_agg_cold(WfB1FnCtx* fc, const uint32_t* pids,
         const uint32_t pv = abi_wty != pwty ? wf_b1_convert_id(fc, abi_v, abi_wty, pwty) : abi_v;
         if (pid != 0u && wf_b1_ok(fc))
         {
+            const WfTypeCode pcode = (WfTypeCode)(pids[pi] >> BUSTER_WF_PARAM_CODE_SHIFT);
+            if (BUSTER_UNLIKELY(pcode != 0u && poty == 0u && fc->opt != NULL))
+            {
+                poty = wf_opt_volatile_type_cold(eng, fc->opt, wf_type_make(pwty, pcode));
+            }
             uint16_t mfl = 0u;
             uint32_t alias = 0u;
             if (poty != 0u)
@@ -7933,7 +7962,6 @@ static void wf_b1_bind_params_with_agg_cold(WfB1FnCtx* fc, const uint32_t* pids,
                     wf_b1_extract_opt_mem_meta(fc->opt, poty, &mfl, &alias);
                 }
             }
-            const WfTypeCode pcode = (WfTypeCode)(pids[pi] >> BUSTER_WF_PARAM_CODE_SHIFT);
             if (pi < 64u && ((agg_p_mask >> pi) & UINT64_C(1)) != 0u)
             {
                 const uint32_t psid = (pwty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
@@ -8045,6 +8073,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
     uint32_t* const saved_d = tile->data;
     const uint32_t saved_cnt = tile->count;
     wf_inl_start(mc, fn_desc_idx);
+    const WfLinkedReading reading = wf_linked_begin(eng, fn->name_id);
 
     // Resolve lazy parameters if this was a deferred static/inline function.
     const uint32_t* pids = s->param_ids + fn->param_off;
@@ -8200,6 +8229,11 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
                 const uint32_t pv = BUSTER_UNLIKELY(abi_wty != pwty) ? wf_b1_convert_id(&fc, abi_v, abi_wty, pwty) : abi_v;
                 if (BUSTER_LIKELY(pid != 0u && wf_b1_ok(&fc)))
                 {
+                    const WfTypeCode pcode = (WfTypeCode)(pids[pi] >> BUSTER_WF_PARAM_CODE_SHIFT);
+                    if (BUSTER_UNLIKELY(pcode != 0u && poty == 0u && fc.opt != NULL))
+                    {
+                        poty = wf_opt_volatile_type_cold(eng, fc.opt, wf_type_make(pwty, pcode));
+                    }
                     uint16_t mfl = 0u;
                     uint32_t alias = 0u;
                     if (poty != 0u)
@@ -8216,7 +8250,6 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
                     const bool at = wf_is_addr_taken_fast(eng, pid) ||
                                     (BUSTER_UNLIKELY(ir_ty == WF_IR_TY_V128) && wf_b1_vec_ident_is_written(&fc, pid));
                     const bool vol_at = (mfl & (BUSTER_WF_IR_F_VOLATILE | BUSTER_WF_IR_F_MO_MASK)) != 0u || wf_b1_is_atomic(pwty);
-                    const WfTypeCode pcode = (WfTypeCode)(pids[pi] >> BUSTER_WF_PARAM_CODE_SHIFT);
                     if (BUSTER_LIKELY(!at && !vol_at && ir_ty != WF_IR_TY_VOID && pv < ssa->draft_count &&
                                       ssa->var_count < ssa->var_cap && ssa->write_count < ssa->write_cap))
                     {
@@ -8390,6 +8423,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
     tile->count = saved_cnt;
     eng->tok_kind = saved_k;
     eng->tok_data = saved_d;
+    wf_linked_end(eng, &reading, ok);
     return ok;
 }
 

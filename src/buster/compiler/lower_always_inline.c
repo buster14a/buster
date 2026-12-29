@@ -1038,6 +1038,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     {
         wf_enter_list_names_cold(eng, d->name_id, UINT32_MAX);
     }
+    const WfLinkedReading reading = wf_linked_begin(eng, d->name_id);
     // The body's own names stand in a tile of their own.
     const uint32_t saved_undo_base = eng->undo_base;
     eng->undo_base = eng->undo_count;
@@ -1109,6 +1110,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         (void)wf_swap_local_ex(eng, u.ident_id, u.prev_code);
     }
     eng->undo_base = saved_undo_base;
+    wf_linked_end(eng, &reading, true);
     if (saved_tag_undo < eng->tag_undo_count)
     {
         wf_tag_pop_to(eng, saved_tag_undo);

@@ -234,12 +234,12 @@ Part of [the wavefront guide](wavefront.md).
   `while`, `for` or `switch`. It needs no type names, so a typedef declared in the block doesn't matter.
   `wf_stmt_kind_cold` then says, for both, whether the last statement has a value. The fixture asks for the types of
   such expressions as well as their values.
-- `always_inline.c` ([#5830](https://github.com/buster14a/buster/issues/5830)): calls of `always_inline` functions with
-  parameters and results of every kind of type, alone, right of a live value and as an argument; names that the caller
-  and the body share; arguments that the body changes or takes the address of; bodies that stay calls; and callers that
-  are variadic, that realign their frame or that have 20 parameters. The suite also checks that an expanded function
-  leaves no copy in the object. `always_inline_needed.c` is the same text with C17 inline definitions that have no external
-  one, and `always_inline_c99.c` has more, with loops, early returns and pragmas: they link only when every call is expanded.
+- `always_inline.c` (#5830): calls of `always_inline` functions with parameters and results of every type kind,
+  alone, right of a live value or as an argument; names shared by caller and body; arguments the body modifies or
+  takes the address of; bodies that stay calls; and variadic, realigning or 20-parameter callers. The suite checks that
+  expanded functions leave no copy in the object. `always_inline_needed.c` uses C17 inline definitions with no external
+  copy, `always_inline_c99.c` adds loops, early returns and pragmas, and `always_inline_paren.c` (#6151) calls them via `(f)(x)`,
+  `(*f)(x)` and `(&f)(x)`: they link only if every call expands.
 - `assign_operand.c` ([#5751](https://github.com/buster14a/buster/issues/5751)): an assignment, compound assignment,
   `++` or `--` as an operand, `1 + (d += 2)`. When the target's address is in the result's register, the value is made
   in `r11`, so code that runs until the store keeps out of `r11`: a conversion from or to `float` or `double`, the 1.0

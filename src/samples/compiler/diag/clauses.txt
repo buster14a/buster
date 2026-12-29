@@ -28,6 +28,9 @@
 6.5.1p2|undeclared_after_list|use of undeclared identifier 'A'|void f(enum { A = 1 } x); int y = A;|enum { A = 1 }; void f(int x); int y = A;
 6.5.1p2|undeclared_after_inner_list|use of undeclared identifier 'A'|int f(int (*p)(enum { A = 3 })) { return A; }|int f(enum { A = 3 } x) { return A; }
 6.5.1p2|undeclared_after_body|use of undeclared identifier 'A'|int f(enum { A = 1 } x) { return A; } int g(void) { return A; }|enum { A = 1 }; int f(int x) { return A; } int g(void) { return A; }
+6.5.1p2|undeclared_after_extern|use of undeclared identifier 'a'|int f(void) { { extern int a; } return a; }|int f(void) { { extern int a; return a; } }
+6.5.1p2|undeclared_after_function|call of undeclared function 'g'|int f(void) { { int g(void); } return g(); }|int f(void) { { int g(void); return g(); } }
+6.5.1p2|undeclared_in_the_next_function|use of undeclared identifier 'a'|void f(void) { extern int a; a = 1; } int g(void) { return a; }|void f(void) { extern int a; a = 1; } extern int a; int g(void) { return a; }
 6.5.1p2|undeclared_after_for|use of undeclared identifier 'i'|int f(void) { for (int i = 0; i < 3; i++) { } return i; }|int f(void) { int i; for (i = 0; i < 3; i++) { } return i; }
 6.5.2p1|subscript_empty|expected an expression after '['|int f(int *a) { return a[]; }|int f(int *a) { return a[0]; }
 6.5.2p1|call_trailing_comma|unexpected ')' after ','|int g(int); int f(void) { return g(1,); }|int g(int); int f(void) { return g(1); }
@@ -250,6 +253,10 @@
 6.7p4|object_other_qualifier|'x' is declared again with another type|extern int x; extern const int x;|extern const int x; extern int const x;
 6.7p4|array_other_size|'x' is declared again with another type|extern int x[2]; extern int x[3];|extern int x[]; extern int x[3];
 6.7p4|array_other_size_than_all|'x' is declared again with another type|extern int (*x)[3]; extern int (*x)[]; extern int (*x)[4];|extern int (*x)[3]; extern int (*x)[]; extern int (*x)[3];
+6.7p4|block_object_other_type|'x' is declared again with another type|int f(void) { extern int x; extern long x; return 0; }|int f(void) { extern int x; extern int x; return 0; }
+6.7p4|block_array_other_size|'x' is declared again with another type|int f(void) { extern int x[3]; extern int x[4]; return 0; }|int f(void) { extern int x[3]; extern int x[]; return sizeof x; }
+6.7p4|block_function_other_type|'g' is declared again with another type|int f(void) { int g(int); int g(long); return 0; }|int f(void) { int g(int); int g(const int a); return 0; }
+6.7p3|block_function_and_object|'x' is declared again as another kind of symbol|int f(void) { extern int x; int x(void); return 0; }|int f(void) { extern int x; int y(void); return x; }
 6.7p4|function_other_result|'f' is declared again with another type|int f(void); long f(void);|int f(void); int f(void);
 6.7p4|function_other_parameter|'f' is declared again with another type|int f(int a); int f(long a) { return 0; }|int f(int a); int f(const int b) { return b; }
 6.7p4|function_after_a_call|'f' is declared again with another type|int f(int a, char *b); int g(void) { return f(1, 0); } int f(int a, int b) { return a; }|int f(int a, char *b); int g(void) { return f(1, 0); } int f(int c, char *d) { return c; }
@@ -263,6 +270,7 @@
 6.7.6.3p15|old_style_tenth_parameter|'f' is declared again with another type|int f(a, b, c, d, e, g, h, i, j, k) int a, b, c, d, e, g, h, i, j; float k; { return i; } int f(int, int, int, int, int, int, int, int, int, float);|int f(a, b, c, d, e, g, h, i, j, k) int a, b, c, d, e, g, h, i, j; float k; { return i; } int f(int, int, int, int, int, int, int, int, int, double);
 6.7.6.3p15|old_style_ninth_missing|'f' is declared again with another type|int f(a, b, c, d, e, g, h, i, j) int a, b, c, d, e, g, h, i, j; { return j; } int f(int, int, int, int, int, int, int, int);|int f(int, int, int, int, int, int, int, int, int); int f(a, b, c, d, e, g, h, i, j) int a, b, c, d, e, g, h, i, j; { return j; }
 6.7.6.3p15|prototype_then_eighth_parameter|'f' is declared again with another type|int f(int, int, int, int, int, int, int, double); int f(a, b, c, d, e, g, h, i) int a, b, c, d, e, g, h, i; { return i; }|int f(int, int, int, int, int, int, int, double); int f(a, b, c, d, e, g, h, i) int a, b, c, d, e, g, h; double i; { return a; }
+6.7.1p3|thread_local_in_a_block|'x' is thread-local in one declaration and not in another|extern _Thread_local int x; int f(void) { extern int x; return x; }|extern _Thread_local int x; int f(void) { extern _Thread_local int x; return x; }
 6.7.1p3|thread_local_once|'x' is thread-local in one declaration and not in another|extern _Thread_local int x; int x;|extern _Thread_local int x; _Thread_local int x;
 6.7.1p7|static_function_in_a_block|a function declared in a block cannot be static|int f(void) { static int g(void); return 0; }|static int g(void) { return 0; } int f(void) { int g(void); return g(); }
 6.7.2.3p1|struct_twice|'S' is defined twice|struct S { int a; }; struct S { int a; };|struct S; struct S { int a; }; struct S;

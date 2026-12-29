@@ -321,6 +321,7 @@ struct WfVlUnit
 // redeclare.c has names that are declared more than once at file scope (#6202, T4): what their composite type is, seen from another
 // unit too, functions declared through a typedef anywhere in a list, and which of two bodies counts. scopes.c has names that blocks
 // and parameter lists declare again: which declaration each use means.
+// block_linkage.c has objects and functions that blocks declare: which object that is, and its type and its name behind the block.
 // init_string.c and init_arith.c cover the short string initializer and constant arithmetic slices of #5578:
 // brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic, nested members and rows
 // with trailing commas, and compound literals), the address of a string literal, and mixed floating/integer constant
@@ -369,7 +370,8 @@ struct WfVlUnit
 // always_inline.c calls always_inline functions (#5830), whose bodies are expanded where they stand: parameters and
 // results of every kind of type, names the caller shares, and bodies that stay calls. always_inline_needed.c makes them C17
 // inline definitions without an external one, as always_inline_c99.c's are, which have loops and early returns: those
-// programs link only if every call is expanded, as does always_inline_scope.c, whose bodies close blocks in the scope of the
+// programs link only if every call is expanded, as do always_inline_paren.c (parenthesised/dereferenced/address-of
+// calls `(f)(x)`, `(*f)(x)`, `(&f)(x)`, #6151) and always_inline_scope.c, whose bodies close blocks in the scope of the
 // caller's cleanup variables and tags (#6199) and have arrays of variable length (#5560). All at every tile target.
 // dead_code.c has code that can't run (#6319) before and between code that uses the same strings, constants, static objects and
 // tables, and around the ends of such code, which is longer than the buffer of micro-ops; at every tile target too. What it
@@ -516,6 +518,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "always_inline", true },
     { "always_inline_c99", true },
     { "always_inline_needed", true },
+    { "always_inline_paren", true },
     { "always_inline_scope", true },
     { "addr_const", false },
     { "agg_copy", true },
@@ -698,6 +701,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "return_bounds", false },
     { "return_expressions", false },
     { "scalar_excess", true },
+    { "block_linkage", true },
     { "scopes", true },
     { "sizeof_operand", true },
     { "spell_batch", true },
@@ -1205,6 +1209,7 @@ static const WfVlRow wf_vl_no_parameters[] = {
     { "double f() { return 0; } double f(); double f(int);", NULL, true },
     { "int f(); int f() { return 0; } int f(int);", NULL, true },
     { "int f() { return 0; } int g(void) { return f(1) + f(); }", NULL, true },
+    { "int g(void) { int h(); return 1; } int f() { return 0; } int f(int);", NULL, false },
 };
 
 // A function with 1,792 tags uses a struct whose list has 112 more and needs another such struct, and so on. The names of each are hidden while

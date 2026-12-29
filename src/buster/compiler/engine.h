@@ -1132,8 +1132,9 @@ _Static_assert(sizeof(WfTypeSlot) == 32u, "two slots in a cache line");
 #define BUSTER_WF_LINK_LOG_KEEP (UINT32_C(1) << 23) // `used` and the like: a held-back function is emitted though nothing names it
 #define BUSTER_WF_LINK_LOG_ALIGN_SHIFT 24u // the wf_align_code of an object, the largest that its declarations ask for (#6063)
 #define BUSTER_WF_LINK_LOG_ALIGN (UINT32_C(15) << BUSTER_WF_LINK_LOG_ALIGN_SHIFT)
+#define BUSTER_WF_LINK_LOG_COUNTED (UINT32_C(1) << 28) // an array with external linkage that got its size from its initializer
 #define BUSTER_WF_LINK_LOG_ID_MASK 0xfffffu
-#define BUSTER_WF_LINK_LOG_CAP (4u * BUSTER_WF_MAX_IDENTS) // `weak`, `used` and a visibility, once each, and wf_note_object_align_cold's share
+#define BUSTER_WF_LINK_LOG_CAP (5u * BUSTER_WF_MAX_IDENTS) // `weak`, `used`, a visibility and a counted array, once each, and wf_note_object_align_cold's share
 
 #define BUSTER_WF_MAX_REDECLARED 4096u
 
@@ -1159,7 +1160,7 @@ struct WfTypeTables
     uint16_t heads[BUSTER_WF_TYPE_HEADS]; // the last row of a hash; its slot has the one before it
     WfTypeSlot slots[BUSTER_WF_MAX_TYPE_ROWS];
     _Alignas(4096) uint32_t link_log[BUSTER_WF_LINK_LOG_CAP];
-    _Alignas(4096) uint8_t ident_link[BUSTER_WF_MAX_IDENTS]; // of an identifier whose ident_ty_extra says so
+    _Alignas(4096) uint16_t ident_link[BUSTER_WF_MAX_IDENTS]; // of an identifier whose ident_ty_extra says so
     _Alignas(4096) WfRedeclared redeclared[BUSTER_WF_MAX_REDECLARED];
 };
 
@@ -1992,6 +1993,53 @@ struct WfUndo
     uint16_t prev_next_callee;
     uint16_t prev_code; // of the identifier's type, which leaves scope with the binding
     WfBind prev;
+};
+
+// What blocks declare with linkage, an entry for a name (C17 6.2.2p2): an `extern` object or a function, with the type that all of
+// these declarations give it (C17 6.2.7p3). What the file declares isn't here.
+typedef struct WfLinkedName WfLinkedName;
+struct WfLinkedName
+{
+    uint32_t id;
+    uint16_t code;     // of the type, as beside a binding
+    uint16_t flags;    // BUSTER_WF_LINKED_*
+    WfBind bind;
+};
+#define BUSTER_WF_LINKED_EXTERNAL 1u // a block's declaration stood where the file had no static one of the name
+#define BUSTER_WF_LINKED_OPEN 2u     // one was `int f();`
+#define BUSTER_WF_LINKED_EMPTY 4u    // the file has `int f() { ... }` and a prototype behind it with parameters
+#define BUSTER_WF_LINKED_FILES 8u    // one may be the file's own: no name without linkage hid a static function there
+
+// What a declaration in a function changed: a row as it was, or one that is new, whose id was 0.
+typedef struct WfLinkedChange WfLinkedChange;
+struct WfLinkedChange
+{
+    WfLinkedName was;
+    uint32_t row;
+};
+#define BUSTER_WF_MAX_LINKED_CHANGES 262144u
+
+// One row for each name, and where each name's is, plus one. Both are zero behind linked_count.
+typedef struct WfLinkedNames WfLinkedNames;
+struct WfLinkedNames
+{
+    WfLinkedName rows[BUSTER_WF_MAX_IDENTS];
+    uint32_t row_of[BUSTER_WF_MAX_IDENTS];
+    // The functions whose declarations have been noted, by their names, and the same in a list.
+    uint8_t is_noted[BUSTER_WF_MAX_IDENTS];
+    uint32_t noted[BUSTER_WF_MAX_IDENTS];
+    WfLinkedChange changes[BUSTER_WF_MAX_LINKED_CHANGES];
+};
+
+// A function's body can be read more than once: expanded in its callers and then on its own, or by B1 and then by -O0's copy. Its
+// declarations are noted by the first reading that comes to its end (wf_linked_begin, wf_linked_end). Each reading has struct types of its own.
+typedef struct WfLinkedReading WfLinkedReading;
+struct WfLinkedReading
+{
+    uint32_t fn;
+    uint32_t mark;
+    uint32_t noted; // how many functions had been noted
+    bool outer_quiet;
 };
 
 #define BUSTER_WF_UNDO_ASM_REG_SHIFT 8u
@@ -4334,6 +4382,12 @@ struct WfEngine
     // tail so no hot field moves.
     WfInitRep init_reps[BUSTER_WF_INIT_REPS]; // of the frames and scalars being initialized, the innermost last
     uint32_t init_rep_count;
+    WfLinkedNames* linked; // mapped by the first name
+    uint32_t linked_count;
+    uint32_t linked_noted;
+    uint32_t linked_readings; // those that are open
+    uint32_t linked_changes;  // of the open readings
+    bool linked_quiet;        // the innermost one's function has been noted before
     WfInitNotes* init_notes;
     uint32_t init_note_count;
     uint32_t init_note_from; // the first note of the initializer being read
@@ -5274,7 +5328,7 @@ static void wf_note_ident_link(WfEngine* eng, uint32_t id, uint32_t bits)
     {
         eng->types->link_log[eng->link_log_count] = id | all;
         eng->link_log_count += 1u;
-        eng->types->ident_link[id] = (uint8_t)(all >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
+        eng->types->ident_link[id] = (uint16_t)(all >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
         wf_set_ty_extra_full(eng, id, (uint16_t)(eng->ident_ty_extra[id] | BUSTER_WF_IDENT_LINK_BIT));
     }
     else
@@ -5301,7 +5355,7 @@ static inline void wf_set_object_align_code(WfEngine* eng, uint32_t id, uint32_t
     if (BUSTER_UNLIKELY(code != wf_object_align_code(eng, id)))
     {
         const uint32_t link = (wf_ident_link(eng, id) & ~BUSTER_WF_LINK_LOG_ALIGN) | (code << BUSTER_WF_LINK_LOG_ALIGN_SHIFT);
-        eng->types->ident_link[id] = (uint8_t)(link >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
+        eng->types->ident_link[id] = (uint16_t)(link >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
     }
 }
 
