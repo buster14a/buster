@@ -20,7 +20,7 @@
 #include <buster/compiler/engine.h>
 
 BUSTER_WF_COLD static uint32_t wf_whole_stmt_end_cold(WfEngine* eng, uint32_t p, uint32_t end);
-BUSTER_WF_PRESERVE_COLD_OZ static uint64_t wf_close_single_stmt_ctrl_cold(WfEngine* eng, uint32_t p, uint32_t body_end, uint32_t ctrl_sp);
+BUSTER_WF_COLD_OZ static uint64_t wf_close_single_stmt_ctrl_cold(WfEngine* eng, uint32_t p, uint32_t body_end, uint32_t ctrl_sp);
 #if BUSTER_WF_OPT_CODEGEN
 BUSTER_WF_COLD static void wf_opt_note_reference_cold(uint32_t id);
 #endif
@@ -112,7 +112,7 @@ static inline void wf_clear_section(uint8_t* bytes, uint32_t from, uint32_t to)
 }
 
 // Takes the object back to M.
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_COLD_END_OZ
 static void wf_obj_rewind(WfEngine* eng, const WfObjMark* m)
 {
     wf_rodata_rewind(eng, m->rodata_used);
@@ -180,7 +180,7 @@ static void wf_obj_rewind(WfEngine* eng, const WfObjMark* m)
 // ---------------------------------------------------------------------------
 
 // Marks the start of code that can't run. False inside other such code, which takes this back too.
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_COLD_END_OZ
 static bool wf_dead_begin_cold(WfEngine* eng)
 {
     const bool outermost = !eng->dead;
@@ -207,7 +207,7 @@ static bool wf_dead_begin_cold(WfEngine* eng)
 
 // Takes back the code since wf_dead_begin_cold, which returned OUTERMOST, with all it put in the object. With DECLARES the code
 // is a declaration that later code may name something of: then its objects, what they refer to and its frame slots stay.
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_COLD_END_OZ
 static void wf_dead_end_cold(WfEngine* eng, bool outermost, bool declares)
 {
     if (outermost)
@@ -423,7 +423,7 @@ static bool wf_dead_entered_cold(WfEngine* eng, uint32_t s, uint32_t e)
 
 // Reads the statements from p on that control doesn't get to, as nothing jumps into them. They are in a block, behind a
 // statement whose end is unreached. Returns where the first one starts that may run, or where the block ends.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_COLD_OZ
 static uint32_t wf_after_jump_cold(WfEngine* eng, uint32_t p, uint32_t ctrl_sp)
 {
     const WfTile* const tile = eng->tile;
@@ -468,7 +468,7 @@ static inline __attribute__((always_inline)) bool wf_stmt_follows(uint8_t k)
 }
 
 // Where the walk goes on at p, which is behind a jump in a block.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_COLD_OZ
 static uint32_t wf_behind_jump_cold(WfEngine* eng, uint32_t p, uint32_t ctrl_sp)
 {
     return wf_stmt_follows(eng->tile->kind[p]) ? wf_after_jump_cold(eng, p, ctrl_sp) : p;
@@ -481,7 +481,7 @@ static inline __attribute__((always_inline)) uint32_t wf_behind_stmt(WfEngine* e
 }
 
 // The walk's state, (ctrl_sp << 8 | the innermost frame's brace depth) << 32 | p, behind a statement that ends at p.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_COLD_OZ
 static uint64_t wf_stmt_done_cold(WfEngine* eng, uint32_t p, uint32_t ctrl_sp)
 {
     uint64_t result;
@@ -707,6 +707,12 @@ static inline __attribute__((always_inline)) bool wf_val_known(WfVal v, bool* ho
            ((ty & BUSTER_WF_TY_PTR_MASK) != 0u || (ty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128 | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) == 0u);
 }
 
+// How many values wait, for wf_expr_sc_push_io_cold's and wf_expr_tern_push_cold's operands: expr_io[1] has the slot of the next one.
+static inline uint32_t wf_push_vsp(const WfEngine* eng)
+{
+    return (uint32_t)eng->expr_io[1] - (((uint32_t)eng->expr_io[2] >> 16) & 7u);
+}
+
 static inline bool wf_val_known_eng(const WfEngine* eng, WfVal v, bool* holds)
 {
     return wf_val_known(v, holds) || (BUSTER_UNLIKELY(eng->const_val_count != 0u) && wf_val_known_slow_cold(eng, v, holds));
@@ -716,18 +722,11 @@ static inline bool wf_val_known_eng(const WfEngine* eng, WfVal v, bool* holds)
 // wf_expr_sc_push_io_cold and wf_expr_tern_push_cold.
 static void wf_push_known(WfEngine* eng, uint64_t meta, WfVal waits)
 {
-    const uint32_t vsp = (uint32_t)eng->expr_io[1];
-    const uint32_t otop = (uint32_t)eng->expr_io[3];
-    uint32_t d_osp = (uint32_t)eng->expr_io[2];
+    const uint32_t vsp = wf_push_vsp(eng);
     eng->expr_sc_meta[eng->expr_stk_top + vsp] = meta;
     eng->expr_vstk[eng->expr_stk_top + vsp] = waits;
-    if (otop != 0u)
-    {
-        eng->expr_ostk[eng->expr_stk_top + (d_osp & 0x3fu)] = otop;
-        d_osp += 1u;
-    }
-    eng->expr_io[1] = vsp + 1u;
-    eng->expr_io[2] = d_osp;
+    eng->expr_ostk[eng->expr_os++] = (uint32_t)eng->expr_io[3];
+    eng->expr_io[1] += 1u;
     eng->expr_io[3] = (uint32_t)eng->expr_io[5] & ~UINT32_C(0x8000);
 }
 
@@ -739,15 +738,15 @@ static bool wf_push_is_known(const WfEngine* eng, bool* holds)
 
 // wf_expr_sc_push_io_cold for a constant left operand of `&&` (1) or `||` (2): either the right operand can't run, and is taken
 // back, or the left one has no part in the value. Returns false, having done nothing, if it isn't known or there is no room.
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_COLD_END_OZ
 static bool wf_sc_push_known_cold(WfEngine* eng)
 {
     bool holds = false;
     const uint32_t push_op = (uint32_t)eng->expr_io[5];
-    const uint32_t vsp = (uint32_t)eng->expr_io[1];
+    const uint32_t vsp = wf_push_vsp(eng);
     const bool known = wf_push_is_known(eng, &holds);
     const bool chain = vsp > 0u && (uint32_t)eng->expr_io[3] == (push_op & ~UINT32_C(0x8000));
-    const bool done = known && (chain || wf_expr_push_room(eng, vsp, (uint32_t)eng->expr_io[2]));
+    const bool done = known && (chain || wf_expr_push_room(eng, vsp));
     if (done)
     {
         uint64_t* const meta = &eng->expr_sc_meta[eng->expr_stk_top + vsp - (chain ? 1u : 0u)];
@@ -767,7 +766,7 @@ static bool wf_sc_push_known_cold(WfEngine* eng)
 
 // The value of `&&` or `||`, whose entry is SAVED, if it is known: that of a left operand, or that of the last one, V. It goes to
 // expr_io[1]. Returns false, having emitted nothing, if it isn't.
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_COLD_END_OZ
 static bool wf_sc_reduce_known_cold(WfEngine* eng, uint64_t saved, uint32_t sc, WfVal v, uint32_t cc)
 {
     bool holds = false;
@@ -804,7 +803,7 @@ static inline bool wf_ty_is_plain_void(uint32_t ty)
 // V, the operand of `?:` that a constant condition chooses, as the operator's value: converted to the type that it has with the
 // other operand's, OTHER, and in TREG unless it is a constant. The types are in the order of the source when V is the second operand.
 // SAVED has what is known about the operands, and F_NULL says whether the third is a null pointer constant.
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_COLD_END_OZ
 static WfVal wf_cond_chosen_cold(WfEngine* eng, WfVal v, uint32_t other, bool second, uint64_t saved, bool f_null)
 {
     const uint8_t treg = (uint8_t)(saved & 15u);
@@ -879,7 +878,7 @@ static WfVal wf_cond_chosen_cold(WfEngine* eng, WfVal v, uint32_t other, bool se
 
 // At the `:` of a `?:` with a known condition, or behind GNU C's `a ?:`: V is the second operand, WAITS the entry of the value
 // stack that has it while the third is read, and SAVED the operator's entry of expr_sc_meta. Returns the new one.
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_COLD_END_OZ
 static uint64_t wf_cond_colon_known_cold(WfEngine* eng, uint64_t saved, WfVal v, WfVal* waits, uint8_t treg)
 {
     const uint32_t ty = wf_val_type(v);
@@ -913,14 +912,14 @@ static uint64_t wf_cond_colon_known_cold(WfEngine* eng, uint64_t saved, WfVal v,
 }
 
 // wf_expr_tern_push_cold for a constant condition. Returns false, having done nothing, if it isn't known or there is no room.
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_COLD_END_OZ
 static bool wf_cond_push_known_cold(WfEngine* eng)
 {
     bool holds = false;
     const uint32_t p = (uint32_t)eng->expr_io[0];
-    const uint32_t vsp = (uint32_t)eng->expr_io[1];
+    const uint32_t vsp = wf_push_vsp(eng);
     const uint32_t d_osp = (uint32_t)eng->expr_io[2];
-    const bool done = wf_push_is_known(eng, &holds) && wf_expr_push_room(eng, vsp, d_osp);
+    const bool done = wf_push_is_known(eng, &holds) && wf_expr_push_room(eng, vsp);
     if (done && p < eng->expr_end && eng->tile->kind[p] == WF_TOK_COLON)
     {
         const bool alone = (uint32_t)eng->expr_io[3] == 0u && (d_osp & 0xff000000u) == 0u;
@@ -942,7 +941,7 @@ static bool wf_cond_push_known_cold(WfEngine* eng)
 }
 
 // The value of a `?:` with a known condition, whose second operand waited in WAITS and whose third is V.
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_COLD_END_OZ
 static WfVal wf_cond_reduce_known_cold(WfEngine* eng, uint64_t saved, WfVal waits, WfVal v)
 {
     const bool holds = (saved & BUSTER_WF_COND_HOLDS) != 0u;
