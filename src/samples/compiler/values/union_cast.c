@@ -192,9 +192,55 @@ __attribute__((noinline)) static void uc_members(void)
     printf("%ld %ld %ld %d %d\n", ua[0].l, ua[1].l, ua[2].l, ua[3].p[0], ua[3].p[1]);
 }
 
+// Static and constant-expression casts to a union (#6699): file scope, unsized arrays, structs, TLS, static locals,
+// pointers, strings, compound literals, nested/self casts, and active-member reads.
+static int uc_st_target = 42;
+static const int uc_st_ctarget = 99;
+typedef union UcOuter
+{
+    U inner;
+    long raw;
+} UcOuter;
+static U uc_st_one[] = { (U)3, (U)2.5, (U)"hello", (U)uc_next, (U)(S){ 11, 22 }, (U)(V4){ 1, 2, 3, 4 }, (U)(1.5 + 2.5i), (U)((__int128)5 << 64 | 9), (U)3.5L };
+static const U uc_st_two = (U)5.5f;
+static U uc_st_copy = (U)uc_st_two;
+static UcOuter uc_st_nested = (UcOuter)(U)77;
+static struct H uc_st_wrap = { 10, (U)20, 30 };
+static struct H* uc_st_clit = &(struct H){ 5, (U)88, 6 };
+static _Thread_local U uc_st_tls = (U)23;
+static union Bits uc_st_bf = (union Bits)5;
+static union Word uc_st_word = (union Word)61;
+typedef union UcPtr
+{
+    const int* cp;
+    int* p;
+} UcPtr;
+static UcPtr uc_st_ptrs[2] = { (UcPtr)&uc_st_ctarget, (UcPtr)&uc_st_target };
+enum
+{
+    UC_ST_ENUM = ((U)6).a,
+};
+static int uc_st_arr[((U)4).a] = { 1, 2, 3, 4 };
+_Static_assert(((U)9).a == 9, "active member of union cast in _Static_assert");
+
+static void uc_static(void)
+{
+    static U loc[] = { (U)13, (U)1.25f, (U)"local" };
+    const double* const zp = (const double*)&uc_st_one[6].z;
+    printf("st %zu %d %f %s %d %d %d %d %d %f %f %d %d %Lf\n",
+           sizeof(uc_st_one) / sizeof(uc_st_one[0]), uc_st_one[0].a, uc_st_one[1].d, uc_st_one[2].p,
+           uc_st_one[3].fn == uc_next, uc_st_one[4].s.a, uc_st_one[4].s.b, uc_st_one[5].v[0], uc_st_one[5].v[3],
+           zp[0], zp[1], (int)(uc_st_one[7].w >> 64), (int)uc_st_one[7].w, uc_st_one[8].ld);
+    printf("st2 %f %f %d %d %d %d %d %d %d %d %d %d %d %d %d %d %f %s\n",
+           uc_st_two.f, uc_st_copy.f, uc_st_nested.inner.a, uc_st_wrap.k, uc_st_wrap.u.a, uc_st_wrap.e,
+           uc_st_clit->k, uc_st_clit->u.a, uc_st_clit->e, uc_st_tls.a, uc_st_bf.field, uc_st_word.i,
+           *uc_st_ptrs[0].cp, *uc_st_ptrs[1].p, UC_ST_ENUM, uc_st_arr[3], loc[1].f, loc[2].p);
+}
+
 void uc_run(void)
 {
     uc_places(6);
     uc_members();
+    uc_static();
     printf("%ld\n", uc_live(12345, 678, 9, 10));
 }

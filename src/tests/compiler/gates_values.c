@@ -3505,6 +3505,13 @@ static const WfVlRow wf_vl_union_cast[] = {
     { BUSTER_WF_VL_UNION "union uc_t { int a; };\nint uc_bad(union uc_t x) { return sizeof((union uc_u)x); }", NULL, false },
     { BUSTER_WF_VL_UNION "_Static_assert(sizeof((union uc_u)1) == 8 && _Generic((union uc_u)(union uc_u)1.0f, union uc_u: 1, default: 0), \"\");", NULL, true },
     { BUSTER_WF_VL_UNION "int uc_ok(int x, float f) { return ((union uc_u)x).a + (((union uc_u)f).f > 1.0f); }", NULL, true },
+    // Static and constant-expression casts to a union (#6699).
+    { BUSTER_WF_VL_UNION "union uc_u uc_s_bad = (union uc_u)1.0;", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_u uc_s_bad = (union uc_u)0u;", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_u uc_s_bad = (union uc_u)1LL;", NULL, false },
+    { BUSTER_WF_VL_UNION "int uc_g; union uc_u uc_s_bad = (union uc_u)&uc_g;", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_u uc_s_bad = 1 ? (union uc_u)1 : (union uc_u)1.0;", NULL, false },
+    { BUSTER_WF_VL_UNION "union uc_u uc_s_ok[] = { (union uc_u)1, (union uc_u)2.0f, (union uc_u)3L };", NULL, true },
 };
 
 // Expressions that have no value for an array (#6192, #6388). The literal's type must be the array's.

@@ -2038,6 +2038,7 @@ struct WfConstLit
     uint32_t relocs;
     uint32_t reloc_max;
     uint32_t labels;
+    uint32_t notes;
 };
 #define BUSTER_WF_MAX_CONST_LITS 4096u
 
