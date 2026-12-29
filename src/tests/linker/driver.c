@@ -13458,6 +13458,433 @@ static void foreign_driver_test_disjoint_sections(ForeignTestTally* tally, const
     arena_pop_to(arena, saved);
 }
 
+typedef struct ForeignTestAbs64 ForeignTestAbs64;
+struct ForeignTestAbs64
+{
+    const char* name;
+    uint64_t value;
+};
+
+static bool foreign_driver_test_abs64_table(String8 bytes, uint16_t type, const char* table_name, const char* strings_name,
+                                            const ForeignTestAbs64* expected, uint32_t expected_count)
+{
+    const ExecutableTestImage image = executable_test_image_of(bytes, type);
+    const Elf64_Shdr* symtab = image.valid ? executable_test_section(&image, table_name) : 0;
+    const Elf64_Shdr* strtab = image.valid ? executable_test_section(&image, strings_name) : 0;
+    bool ok = symtab != 0 && strtab != 0 && symtab->sh_entsize == sizeof(Elf64_Sym) &&
+              symtab->sh_offset + symtab->sh_size <= bytes.length &&
+              strtab->sh_offset + strtab->sh_size <= bytes.length;
+    const uint64_t count = ok ? symtab->sh_size / sizeof(Elf64_Sym) : 0;
+    const char* strings = ok ? bytes.pointer + strtab->sh_offset : 0;
+    for (uint32_t e = 0; ok && e < expected_count; e += 1)
+    {
+        bool matched = false;
+        for (uint64_t i = 1; !matched && i < count; i += 1)
+        {
+            Elf64_Sym sym = { 0 };
+            memcpy(&sym, bytes.pointer + symtab->sh_offset + i * sizeof(Elf64_Sym), sizeof(sym));
+            if (sym.st_name < strtab->sh_size && strcmp(strings + sym.st_name, expected[e].name) == 0)
+            {
+                matched = sym.st_shndx == SHN_ABS && sym.st_value == expected[e].value;
+            }
+        }
+        ok = matched;
+    }
+    return ok;
+}
+
+static bool foreign_driver_test_abs32_check(String8 bytes, uint16_t type, bool check_dynsym, bool check_data,
+                                            const ForeignTestAbs64* expected, uint32_t expected_count)
+{
+    Elf32_Ehdr header = { 0 };
+    bool ok = bytes.length >= sizeof(header);
+    if (ok)
+    {
+        memcpy(&header, bytes.pointer, sizeof(header));
+        ok = memcmp(header.e_ident, ELFMAG, SELFMAG) == 0 && header.e_ident[EI_CLASS] == ELFCLASS32 &&
+             header.e_type == type && header.e_machine == EM_386 && header.e_shstrndx < header.e_shnum &&
+             (uint64_t)header.e_shoff + (uint64_t)header.e_shnum * sizeof(Elf32_Shdr) <= bytes.length;
+    }
+    Elf32_Shdr shstr = { 0 };
+    if (ok)
+    {
+        memcpy(&shstr, bytes.pointer + header.e_shoff + (uint64_t)header.e_shstrndx * sizeof(Elf32_Shdr), sizeof(shstr));
+        ok = (uint64_t)shstr.sh_offset + (uint64_t)shstr.sh_size <= bytes.length;
+    }
+    const char* shnames = ok ? bytes.pointer + shstr.sh_offset : 0;
+    const uint32_t passes = check_dynsym ? 2u : 1u;
+    for (uint32_t pass = 0; ok && pass < passes; pass += 1)
+    {
+        const char* tname = pass == 0 ? ".symtab" : ".dynsym";
+        const char* sname = pass == 0 ? ".strtab" : ".dynstr";
+        Elf32_Shdr symtab = { 0 };
+        Elf32_Shdr strtab = { 0 };
+        bool found_sym = false;
+        bool found_str = false;
+        for (uint32_t i = 1; i < header.e_shnum; i += 1)
+        {
+            Elf32_Shdr sec = { 0 };
+            memcpy(&sec, bytes.pointer + header.e_shoff + (uint64_t)i * sizeof(Elf32_Shdr), sizeof(sec));
+            if (sec.sh_name < shstr.sh_size)
+            {
+                if (strcmp(shnames + sec.sh_name, tname) == 0)
+                {
+                    symtab = sec;
+                    found_sym = true;
+                }
+                else if (strcmp(shnames + sec.sh_name, sname) == 0)
+                {
+                    strtab = sec;
+                    found_str = true;
+                }
+            }
+        }
+        ok = found_sym && found_str && symtab.sh_entsize == sizeof(Elf32_Sym) &&
+             (uint64_t)symtab.sh_offset + (uint64_t)symtab.sh_size <= bytes.length &&
+             (uint64_t)strtab.sh_offset + (uint64_t)strtab.sh_size <= bytes.length;
+        const uint32_t count = ok ? symtab.sh_size / sizeof(Elf32_Sym) : 0;
+        const char* strings = ok ? bytes.pointer + strtab.sh_offset : 0;
+        for (uint32_t e = 0; ok && e < expected_count; e += 1)
+        {
+            bool matched = false;
+            for (uint32_t i = 1; !matched && i < count; i += 1)
+            {
+                Elf32_Sym sym = { 0 };
+                memcpy(&sym, bytes.pointer + symtab.sh_offset + (uint64_t)i * sizeof(Elf32_Sym), sizeof(sym));
+                if (sym.st_name < strtab.sh_size && strcmp(strings + sym.st_name, expected[e].name) == 0)
+                {
+                    matched = sym.st_shndx == SHN_ABS && sym.st_value == (uint32_t)expected[e].value;
+                }
+            }
+            ok = matched;
+        }
+    }
+    if (ok && check_data)
+    {
+        bool found_data = false;
+        Elf32_Shdr data = { 0 };
+        for (uint32_t i = 1; i < header.e_shnum; i += 1)
+        {
+            Elf32_Shdr sec = { 0 };
+            memcpy(&sec, bytes.pointer + header.e_shoff + (uint64_t)i * sizeof(Elf32_Shdr), sizeof(sec));
+            if (sec.sh_name < shstr.sh_size && strcmp(shnames + sec.sh_name, ".data") == 0)
+            {
+                data = sec;
+                found_data = true;
+            }
+        }
+        ok = found_data && data.sh_size >= expected_count * 4u &&
+             (uint64_t)data.sh_offset + (uint64_t)data.sh_size <= bytes.length;
+        for (uint32_t e = 0; ok && e < expected_count; e += 1)
+        {
+            uint32_t word = 0;
+            memcpy(&word, bytes.pointer + data.sh_offset + (uint64_t)e * 4u, sizeof(word));
+            ok = word == (uint32_t)expected[e].value;
+        }
+    }
+    return ok;
+}
+
+// 64-bit, high, and negative SHN_ABS symbols (#6921) across -shared, -shared -Bsymbolic, -pie, -no-pie, -static,
+// --emit-relocs, -r, scripted -T / -shared -T, and 32-bit -m elf_i386 -T / -shared -T.
+static void foreign_driver_test_absolute_symbols(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter)
+{
+    const uint64_t saved = arena->length;
+    static const ForeignTestAbs64 values64[] = {
+        { .name = "abs6921_zero", .value = 0x0ull },
+        { .name = "abs6921_txt", .value = 0x1004ull },
+        { .name = "abs6921_i32max", .value = 0x7fffffffull },
+        { .name = "abs6921_2g", .value = 0x80000000ull },
+        { .name = "abs6921_u32hi", .value = 0x80001234ull },
+        { .name = "abs6921_u32max", .value = 0xffffffffull },
+        { .name = "abs6921_big", .value = 0x123456789abcull },
+        { .name = "abs6921_msb", .value = 0x8000000000000000ull },
+        { .name = "abs6921_neg4k", .value = 0xfffffffffffff000ull },
+        { .name = "abs6921_neg1", .value = 0xffffffffffffffffull },
+        { .name = "abs6921_i32min", .value = 0xffffffff80000000ull },
+        { .name = "abs6921_hineg", .value = 0xfedcba9876543210ull },
+    };
+    static const char abs64_asm[] =
+        ".globl abs6921_zero, abs6921_txt, abs6921_i32max, abs6921_2g\n"
+        ".globl abs6921_u32hi, abs6921_u32max, abs6921_big, abs6921_msb\n"
+        ".globl abs6921_neg4k, abs6921_neg1, abs6921_i32min, abs6921_hineg\n"
+        ".set abs6921_zero, 0x0\n"
+        ".set abs6921_txt, 0x1004\n"
+        ".set abs6921_i32max, 0x7fffffff\n"
+        ".set abs6921_2g, 0x80000000\n"
+        ".set abs6921_u32hi, 0x80001234\n"
+        ".set abs6921_u32max, 0xffffffff\n"
+        ".set abs6921_big, 0x123456789abc\n"
+        ".set abs6921_msb, 0x8000000000000000\n"
+        ".set abs6921_neg4k, -4096\n"
+        ".set abs6921_neg1, -1\n"
+        ".set abs6921_i32min, -0x80000000\n"
+        ".set abs6921_hineg, 0xfedcba9876543210\n"
+        ".section .note.GNU-stack,\"\",@progbits\n";
+    static const char use64_asm[] =
+        ".data\n"
+        ".Lquads6921:\n"
+        "  .quad abs6921_zero, abs6921_txt, abs6921_i32max, abs6921_2g\n"
+        "  .quad abs6921_u32hi, abs6921_u32max, abs6921_big, abs6921_msb\n"
+        "  .quad abs6921_neg4k, abs6921_neg1, abs6921_i32min, abs6921_hineg\n"
+        ".rodata\n"
+        ".Lwant6921:\n"
+        "  .quad 0x0, 0x1004, 0x7fffffff, 0x80000000\n"
+        "  .quad 0x80001234, 0xffffffff, 0x123456789abc, 0x8000000000000000\n"
+        "  .quad 0xfffffffffffff000, 0xffffffffffffffff, 0xffffffff80000000, 0xfedcba9876543210\n"
+        ".text\n"
+        ".globl check6921\n"
+        ".type check6921, @function\n"
+        "check6921:\n"
+        "  leaq .Lquads6921(%rip), %rsi\n"
+        "  leaq .Lwant6921(%rip), %rdi\n"
+        "  xorl %ecx, %ecx\n"
+        "1:\n"
+        "  movq (%rsi,%rcx,8), %rax\n"
+        "  cmpq (%rdi,%rcx,8), %rax\n"
+        "  jne 2f\n"
+        "  incq %rcx\n"
+        "  cmpq $12, %rcx\n"
+        "  jb 1b\n"
+        "  movq abs6921_zero@GOTPCREL(%rip), %rax\n  cmpq 0(%rdi), %rax\n  jne 2f\n"
+        "  movq abs6921_txt@GOTPCREL(%rip), %rax\n  cmpq 8(%rdi), %rax\n  jne 2f\n"
+        "  movq abs6921_i32max@GOTPCREL(%rip), %rax\n  cmpq 16(%rdi), %rax\n  jne 2f\n"
+        "  movq abs6921_2g@GOTPCREL(%rip), %rax\n  cmpq 24(%rdi), %rax\n  jne 2f\n"
+        "  movq abs6921_u32hi@GOTPCREL(%rip), %rax\n  cmpq 32(%rdi), %rax\n  jne 2f\n"
+        "  movq abs6921_u32max@GOTPCREL(%rip), %rax\n  cmpq 40(%rdi), %rax\n  jne 2f\n"
+        "  movq abs6921_big@GOTPCREL(%rip), %rax\n  cmpq 48(%rdi), %rax\n  jne 2f\n"
+        "  movq abs6921_msb@GOTPCREL(%rip), %rax\n  cmpq 56(%rdi), %rax\n  jne 2f\n"
+        "  movq abs6921_neg4k@GOTPCREL(%rip), %rax\n  cmpq 64(%rdi), %rax\n  jne 2f\n"
+        "  movq abs6921_neg1@GOTPCREL(%rip), %rax\n  cmpq 72(%rdi), %rax\n  jne 2f\n"
+        "  movq abs6921_i32min@GOTPCREL(%rip), %rax\n  cmpq 80(%rdi), %rax\n  jne 2f\n"
+        "  movq abs6921_hineg@GOTPCREL(%rip), %rax\n  cmpq 88(%rdi), %rax\n  jne 2f\n"
+        "  movl $42, %eax\n"
+        "  ret\n"
+        "2:\n"
+        "  movl $1, %eax\n"
+        "  ret\n"
+        ".section .note.GNU-stack,\"\",@progbits\n";
+    static const char runner_asm[] =
+        ".text\n"
+        ".globl _start\n"
+        ".type _start, @function\n"
+        "_start:\n"
+        "  call check6921@PLT\n"
+        "  movl %eax, %edi\n"
+        "  movl $231, %eax\n"
+        "  syscall\n"
+        ".section .note.GNU-stack,\"\",@progbits\n";
+    static const char* const pic_flags[] = { "-fPIC" };
+    ForeignTestPath abs64_src;
+    ForeignTestPath abs64_obj;
+    ForeignTestPath use64_src;
+    ForeignTestPath use64_obj;
+    ForeignTestPath run_src;
+    ForeignTestPath run_obj;
+    snprintf(abs64_src, sizeof(abs64_src), "%s/fdriver_6921_abs.S", directory);
+    snprintf(abs64_obj, sizeof(abs64_obj), "%s/fdriver_6921_abs.o", directory);
+    snprintf(use64_src, sizeof(use64_src), "%s/fdriver_6921_use.S", directory);
+    snprintf(use64_obj, sizeof(use64_obj), "%s/fdriver_6921_use.o", directory);
+    snprintf(run_src, sizeof(run_src), "%s/fdriver_6921_run.S", directory);
+    snprintf(run_obj, sizeof(run_obj), "%s/fdriver_6921_run.o", directory);
+    const bool ready =
+        foreign_driver_test_compile_c(tally, "assemble #6921 abs64", abs64_src, abs64_obj, abs64_asm, pic_flags, 1) &&
+        foreign_driver_test_compile_c(tally, "assemble #6921 use64", use64_src, use64_obj, use64_asm, pic_flags, 1) &&
+        foreign_driver_test_compile_c(tally, "assemble #6921 runner", run_src, run_obj, runner_asm, pic_flags, 1);
+    if (ready)
+    {
+        // 1. -shared, -shared -Bsymbolic, and -shared --emit-relocs: exact .dynsym, .symtab, and runtime reads.
+        static const struct
+        {
+            const char* name;
+            const char* flag;
+        } shared_cases[] = {
+            { .name = "abs6921_shared", .flag = 0 },
+            { .name = "abs6921_shared_bsym", .flag = "-Bsymbolic" },
+            { .name = "abs6921_shared_emit", .flag = "--emit-relocs" },
+        };
+        for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(shared_cases); c += 1)
+        {
+            ForeignTestPath lib_so;
+            snprintf(lib_so, sizeof(lib_so), "%s/lib%s.so", directory, shared_cases[c].name);
+            char* lib_args[4];
+            uint32_t n = 0;
+            if (shared_cases[c].flag != 0)
+            {
+                lib_args[n++] = (char*)shared_cases[c].flag;
+            }
+            lib_args[n++] = abs64_obj;
+            lib_args[n++] = use64_obj;
+            if (foreign_driver_test_link_shared(tally, directory, shared_cases[c].name, lib_so, lib_args, n))
+            {
+                const String8 so_bytes = foreign_test_read(arena, lib_so);
+                foreign_test_expect(tally,
+                                    foreign_driver_test_abs64_table(so_bytes, ET_DYN, ".dynsym", ".dynstr", values64, BUSTER_ARRAY_LENGTH(values64)) &&
+                                    foreign_driver_test_abs64_table(so_bytes, ET_DYN, ".symtab", ".strtab", values64, BUSTER_ARRAY_LENGTH(values64)),
+                                    "shared .dynsym and .symtab keep full 64-bit SHN_ABS values (#6921)", shared_cases[c].name);
+                char exe_name[64];
+                snprintf(exe_name, sizeof(exe_name), "%s_exe", shared_cases[c].name);
+                char* exe_args[] = { (char*)"-pie", (char*)"-dynamic-linker", interpreter.pointer, (char*)"-rpath", (char*)directory, run_obj, lib_so };
+                foreign_driver_test_invoke(tally, directory, exe_name, "-o", exe_args, BUSTER_ARRAY_LENGTH(exe_args), true, 42, arena);
+            }
+        }
+        // 2. -pie --export-dynamic, -no-pie --export-dynamic, and -static (with and without --emit-relocs).
+        static const struct
+        {
+            const char* name;
+            const char* mode;
+            uint16_t type;
+            bool dynamic;
+            bool emit_relocs;
+        } exec_cases[] = {
+            { .name = "abs6921_pie", .mode = "-pie", .type = ET_DYN, .dynamic = true, .emit_relocs = false },
+            { .name = "abs6921_pie_emit", .mode = "-pie", .type = ET_DYN, .dynamic = true, .emit_relocs = true },
+            { .name = "abs6921_nopie", .mode = "-no-pie", .type = ET_EXEC, .dynamic = true, .emit_relocs = false },
+            { .name = "abs6921_nopie_emit", .mode = "-no-pie", .type = ET_EXEC, .dynamic = true, .emit_relocs = true },
+            { .name = "abs6921_static", .mode = "-static", .type = ET_EXEC, .dynamic = false, .emit_relocs = false },
+            { .name = "abs6921_static_emit", .mode = "-static", .type = ET_EXEC, .dynamic = false, .emit_relocs = true },
+        };
+        for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(exec_cases); c += 1)
+        {
+            char* args[10];
+            uint32_t n = 0;
+            args[n++] = (char*)exec_cases[c].mode;
+            if (exec_cases[c].dynamic)
+            {
+                args[n++] = (char*)"-dynamic-linker";
+                args[n++] = interpreter.pointer;
+                args[n++] = (char*)"--export-dynamic";
+            }
+            if (exec_cases[c].emit_relocs)
+            {
+                args[n++] = (char*)"--emit-relocs";
+            }
+            args[n++] = run_obj;
+            args[n++] = abs64_obj;
+            args[n++] = use64_obj;
+            const String8 bytes = foreign_driver_test_invoke(tally, directory, exec_cases[c].name, "-o", args, n, true, 42, arena);
+            const bool dyn_ok = !exec_cases[c].dynamic ||
+                                foreign_driver_test_abs64_table(bytes, exec_cases[c].type, ".dynsym", ".dynstr", values64, BUSTER_ARRAY_LENGTH(values64));
+            const bool sym_ok = foreign_driver_test_abs64_table(bytes, exec_cases[c].type, ".symtab", ".strtab", values64, BUSTER_ARRAY_LENGTH(values64));
+            foreign_test_expect(tally, dyn_ok && sym_ok, "executable keeps full 64-bit SHN_ABS values (#6921)", exec_cases[c].name);
+        }
+        // 3. -r relocatable link -> relink into -shared.
+        ForeignTestPath rel_obj;
+        ForeignTestPath rel_err;
+        ForeignTestPath rel_so;
+        snprintf(rel_obj, sizeof(rel_obj), "%s/fdriver_6921_rel.o", directory);
+        snprintf(rel_err, sizeof(rel_err), "%s/fdriver_6921_rel.err", directory);
+        snprintf(rel_so, sizeof(rel_so), "%s/libabs6921_rel.so", directory);
+        char* rel_cmd[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-r", abs64_obj, use64_obj, (char*)"-o", rel_obj, 0 };
+        const bool rel_linked = test_run(rel_cmd, "/dev/null", rel_err) == 0;
+        const String8 rel_bytes = rel_linked ? foreign_test_read(arena, rel_obj) : (String8){ 0 };
+        foreign_test_expect(tally, rel_linked && foreign_driver_test_abs64_table(rel_bytes, ET_REL, ".symtab", ".strtab", values64, BUSTER_ARRAY_LENGTH(values64)),
+                            "-r preserves full 64-bit SHN_ABS values (#6921)", 0);
+        char* rel_so_args[] = { rel_obj };
+        if (rel_linked && foreign_driver_test_link_shared(tally, directory, "abs6921_from_rel", rel_so, rel_so_args, 1))
+        {
+            const String8 so_bytes = foreign_test_read(arena, rel_so);
+            foreign_test_expect(tally, foreign_driver_test_abs64_table(so_bytes, ET_DYN, ".dynsym", ".dynstr", values64, BUSTER_ARRAY_LENGTH(values64)),
+                                "-r output relinked -shared keeps full 64-bit SHN_ABS values (#6921)", 0);
+            char* exe_args[] = { (char*)"-pie", (char*)"-dynamic-linker", interpreter.pointer, (char*)"-rpath", (char*)directory, run_obj, rel_so };
+            foreign_driver_test_invoke(tally, directory, "abs6921_from_rel_exe", "-o", exe_args, BUSTER_ARRAY_LENGTH(exe_args), true, 42, arena);
+        }
+        // 4. Scripted -shared -T: input SHN_ABS whose value overlaps .text VMA (0x1004 in [0x1000..]) stays SHN_ABS
+        // with its full VMA in both .dynsym and .symtab.
+        ForeignTestPath lds64;
+        ForeignTestPath so64_t;
+        snprintf(lds64, sizeof(lds64), "%s/fdriver_6921_64.lds", directory);
+        snprintf(so64_t, sizeof(so64_t), "%s/libabs6921_script.so", directory);
+        static const char lds64_text[] =
+            "SECTIONS {\n"
+            "  . = 0x1000;\n"
+            "  .text : { *(.text) }\n"
+            "  .dynamic : { *(.dynamic) }\n"
+            "  .dynsym : { *(.dynsym) }\n"
+            "  .dynstr : { *(.dynstr) }\n"
+            "  .gnu.hash : { *(.gnu.hash) }\n"
+            "  .hash : { *(.hash) }\n"
+            "}\n";
+        char* so64_args[] = { (char*)"-T", lds64, abs64_obj };
+        if (foreign_test_write(lds64, lds64_text, sizeof(lds64_text) - 1) &&
+            foreign_driver_test_link_shared(tally, directory, "abs6921_script64", so64_t, so64_args, BUSTER_ARRAY_LENGTH(so64_args)))
+        {
+            const String8 bytes = foreign_test_read(arena, so64_t);
+            foreign_test_expect(tally,
+                                foreign_driver_test_abs64_table(bytes, ET_DYN, ".dynsym", ".dynstr", values64, BUSTER_ARRAY_LENGTH(values64)) &&
+                                foreign_driver_test_abs64_table(bytes, ET_DYN, ".symtab", ".strtab", values64, BUSTER_ARRAY_LENGTH(values64)),
+                                "scripted -shared -T preserves SHN_ABS values even when overlapping .text VMA (#6921)", 0);
+        }
+    }
+    // 5. 32-bit -m elf_i386 -T and -shared -T: unsigned high 32-bit absolutes (0x80001234, 0xffffffff) and negatives.
+    static const ForeignTestAbs64 values32[] = {
+        { .name = "a32_zero", .value = 0x0u },
+        { .name = "a32_txt", .value = 0x1004u },
+        { .name = "a32_hi", .value = 0x80001234u },
+        { .name = "a32_max", .value = 0xffffffffu },
+        { .name = "a32_neg", .value = 0xfffff000u },
+    };
+    static const char abs32_asm[] =
+        ".globl a32_zero, a32_txt, a32_hi, a32_max, a32_neg\n"
+        ".set a32_zero, 0\n"
+        ".set a32_txt, 0x1004\n"
+        ".set a32_hi, 0x80001234\n"
+        ".set a32_max, 0xffffffff\n"
+        ".set a32_neg, -4096\n";
+    static const char use32_asm[] =
+        ".text\n.globl _start\n_start:\n  ret\n"
+        ".data\n  .long a32_zero, a32_txt, a32_hi, a32_max, a32_neg\n";
+    static const char lds32_text[] =
+        "SECTIONS {\n"
+        "  . = 0x1000;\n"
+        "  .text : { *(.text) }\n"
+        "  .data : { *(.data) }\n"
+        "  .dynamic : { *(.dynamic) }\n"
+        "  .dynsym : { *(.dynsym) }\n"
+        "  .dynstr : { *(.dynstr) }\n"
+        "  .gnu.hash : { *(.gnu.hash) }\n"
+        "  .hash : { *(.hash) }\n"
+        "}\n";
+    ForeignTestPath abs32_src;
+    ForeignTestPath abs32_obj;
+    ForeignTestPath use32_src;
+    ForeignTestPath use32_obj;
+    ForeignTestPath lds32;
+    ForeignTestPath err32;
+    ForeignTestPath out32_exec;
+    ForeignTestPath out32_so;
+    snprintf(abs32_src, sizeof(abs32_src), "%s/fdriver_6921_abs32.s", directory);
+    snprintf(abs32_obj, sizeof(abs32_obj), "%s/fdriver_6921_abs32.o", directory);
+    snprintf(use32_src, sizeof(use32_src), "%s/fdriver_6921_use32.s", directory);
+    snprintf(use32_obj, sizeof(use32_obj), "%s/fdriver_6921_use32.o", directory);
+    snprintf(lds32, sizeof(lds32), "%s/fdriver_6921_32.lds", directory);
+    snprintf(err32, sizeof(err32), "%s/fdriver_6921_32.err", directory);
+    snprintf(out32_exec, sizeof(out32_exec), "%s/fdriver_6921_32_exec", directory);
+    snprintf(out32_so, sizeof(out32_so), "%s/libabs6921_32.so", directory);
+    char* asm32_a[] = { (char*)BUSTER_TEST_CC, (char*)"-m32", (char*)"-c", abs32_src, (char*)"-o", abs32_obj, 0 };
+    char* asm32_u[] = { (char*)BUSTER_TEST_CC, (char*)"-m32", (char*)"-c", use32_src, (char*)"-o", use32_obj, 0 };
+    const bool ready32 =
+        foreign_test_write(abs32_src, abs32_asm, sizeof(abs32_asm) - 1) &&
+        foreign_test_write(use32_src, use32_asm, sizeof(use32_asm) - 1) &&
+        foreign_test_write(lds32, lds32_text, sizeof(lds32_text) - 1) &&
+        test_run(asm32_a, "/dev/null", err32) == 0 && test_run(asm32_u, "/dev/null", err32) == 0;
+    foreign_test_expect(tally, ready32, "assemble #6921 32-bit fixtures", err32);
+    if (ready32)
+    {
+        char* link32_exec[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-m", (char*)"elf_i386", (char*)"-T", lds32, abs32_obj, use32_obj, (char*)"-o", out32_exec, 0 };
+        const bool ok_exec = test_run(link32_exec, "/dev/null", err32) == 0;
+        const String8 exec_bytes = ok_exec ? foreign_test_read(arena, out32_exec) : (String8){ 0 };
+        foreign_test_expect(tally, ok_exec && foreign_driver_test_abs32_check(exec_bytes, ET_EXEC, false, true, values32, BUSTER_ARRAY_LENGTH(values32)),
+                            "-m elf_i386 -T accepts unsigned high 32-bit SHN_ABS in .symtab and R_386_32 (#6921)", 0);
+        char* link32_so[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-m", (char*)"elf_i386", (char*)"-shared", (char*)"-T", lds32, abs32_obj, use32_obj, (char*)"-o", out32_so, 0 };
+        const bool ok_so = test_run(link32_so, "/dev/null", err32) == 0;
+        const String8 so_bytes = ok_so ? foreign_test_read(arena, out32_so) : (String8){ 0 };
+        foreign_test_expect(tally, ok_so && foreign_driver_test_abs32_check(so_bytes, ET_DYN, true, true, values32, BUSTER_ARRAY_LENGTH(values32)),
+                            "-m elf_i386 -shared -T accepts unsigned high 32-bit SHN_ABS in .dynsym and .symtab (#6921)", 0);
+    }
+    arena_pop_to(arena, saved);
+}
+
 #include <tests/linker/driver_words.c>
 
 static void foreign_driver_test_regressions(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, const ForeignTestSystem* system)
@@ -13507,6 +13934,7 @@ static void foreign_driver_test_regressions(ForeignTestTally* tally, const char*
     }
     foreign_driver_test_script_bounds(tally, directory, arena);
     foreign_driver_test_disjoint_sections(tally, directory, arena, interpreter, system);
+    foreign_driver_test_absolute_symbols(tally, directory, arena, interpreter);
     arena_pop_to(arena, saved);
 }
 

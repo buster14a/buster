@@ -9470,6 +9470,7 @@ static void executable_write_exports(const Link* link, ExecutableShared* shared,
         uint16_t shndx = SHN_ABS;
         uint64_t address = (uint64_t)(int64_t)(int32_t)symbols->reference[symbol];
         const bool canonical = shared->canonical_bits != 0 && executable_bit(shared->canonical_bits, symbol);
+        const bool absolute = atom == 0 && !canonical && symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE;
         if (atom != 0)
         {
             const uint8_t section = executable_atom_section(layout, link->atoms.class[atom], link->atoms.address[atom], true);
@@ -9505,7 +9506,7 @@ static void executable_write_exports(const Link* link, ExecutableShared* shared,
             .st_info = link_symbol_elf_info(symbols->flags[symbol]),
             .st_other = (uint8_t)(symbols->flags[symbol] >> 6),
             .st_shndx = shndx,
-            .st_value = tls ? address - tdata->address : layout->base + address,
+            .st_value = absolute ? symbols->value[symbol] : tls ? address - tdata->address : layout->base + address,
             .st_size = canonical ? 0 : symbols->size[symbol],
         };
         if (versym != 0)
@@ -9720,8 +9721,16 @@ static bool executable_dynamic_sections(Link* link, ExecutableShared* shared, co
         {
             memcpy(shared->section_bytes[EXECUTABLE_SECTION_ABI_NOTE], dynamic->note.pointer, dynamic->note.length);
         }
-        const uint64_t init = dynamic->init != 0 ? layout->base + (uint64_t)(int64_t)(int32_t)symbols->reference[dynamic->init] : 0;
-        const uint64_t fini = dynamic->fini != 0 ? layout->base + (uint64_t)(int64_t)(int32_t)symbols->reference[dynamic->fini] : 0;
+        const SymbolId init_sym = dynamic->init;
+        const SymbolId fini_sym = dynamic->fini;
+        const uint64_t init = init_sym == 0 ? 0
+                            : symbols->source[init_sym] == BUSTER_LINK_SOURCE_ABSOLUTE ? symbols->value[init_sym]
+                            : symbols->atom[init_sym] != 0 ? layout->base + link->atoms.address[symbols->atom[init_sym]] + symbols->value[init_sym]
+                                                           : layout->base + (uint64_t)(int64_t)(int32_t)symbols->reference[init_sym];
+        const uint64_t fini = fini_sym == 0 ? 0
+                            : symbols->source[fini_sym] == BUSTER_LINK_SOURCE_ABSOLUTE ? symbols->value[fini_sym]
+                            : symbols->atom[fini_sym] != 0 ? layout->base + link->atoms.address[symbols->atom[fini_sym]] + symbols->value[fini_sym]
+                                                           : layout->base + (uint64_t)(int64_t)(int32_t)symbols->reference[fini_sym];
         executable_dynamic_entries(layout, totals, init, fini, (Elf64_Dyn*)shared->section_bytes[EXECUTABLE_SECTION_DYNAMIC]);
     }
     return result;
@@ -10553,7 +10562,7 @@ static bool executable_prepare(Arena* arena, const Link* link, ExecutableShared*
     shared->part_boundaries = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, parts + 1);
     shared->orders = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, parts * lanes);
     bool result = shared->got != 0 && shared->boundaries != 0 && shared->hashes != 0 && shared->part_boundaries != 0 && shared->orders != 0 &&
-                  (layout->image_size < BUSTER_EXECUTABLE_MAX_ADDRESS || shared->far_addresses != 0);
+                  ((layout->image_size < BUSTER_EXECUTABLE_MAX_ADDRESS && !shared->far_absolutes) || shared->far_addresses != 0);
     // The sections of the linker's own that their phases fill, a dynamic PIE's, a static executable's with the C runtime
     // and .eh_frame_hdr: their first entries here.
     for (uint32_t section = 0; result && section < EXECUTABLE_SECTION_COUNT; section += 1)
@@ -13734,7 +13743,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
             succeeded = executable_close(file, layout->file_size, written, result) && written;
             if (succeeded && options->capture != 0)
             {
-                executable_capture_write(link, options, layout, shared, &selected, &totals, lanes, !proven);
+                executable_capture_write(link, options, layout, shared, &selected, &totals, lanes, patch.checked);
             }
         }
         if (ok && options->boundaries != 0)
@@ -16784,6 +16793,62 @@ static bool executable_script_rela_fill(ExecutableScriptLayout* layout)
     return result;
 }
 
+// Whether `expr` calls ABSOLUTE(...) anywhere: such an assignment's symbol stays absolute in GNU ld's
+// symtab however its value falls inside a section (setup_size = ALIGN(ABSOLUTE(.), 4096)).
+static bool executable_script_expr_has_absolute(const LinkerScriptExpr* expr, uint32_t depth)
+{
+    bool result = false;
+    if (expr != NULL && depth <= BUSTER_EXECUTABLE_SCRIPT_MAX_DEPTH)
+    {
+        result = (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_CALL && linker_script_name_is(expr->name, "ABSOLUTE")) ||
+                 executable_script_expr_has_absolute(expr->a, depth + 1) || executable_script_expr_has_absolute(expr->b, depth + 1) ||
+                 executable_script_expr_has_absolute(expr->c, depth + 1);
+    }
+    return result;
+}
+
+// Whether the script assigns `name` through an ABSOLUTE(...) expression, at top level or inside a section.
+static bool executable_script_assignment_absolute(const LinkerScript* script, String8 name)
+{
+    bool result = false;
+    if (script != NULL)
+    {
+        for (uint32_t i = 0; !result && i < script->item_count; i += 1)
+        {
+            const LinkerScriptItem* item = &script->items[i];
+            if (item->kind == BUSTER_LINKER_SCRIPT_ITEM_ASSIGN && item->name.length == name.length &&
+                (name.length == 0 || memcmp(item->name.pointer, name.pointer, name.length) == 0))
+            {
+                result = executable_script_expr_has_absolute(item->expr, 0);
+            }
+            else if (item->kind == BUSTER_LINKER_SCRIPT_ITEM_SECTIONS)
+            {
+                for (uint32_t t = 0; !result && t < item->stmt_count; t += 1)
+                {
+                    const LinkerScriptStmt* stmt = &item->stmts[t];
+                    result = stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSIGN && stmt->name.length == name.length &&
+                             (name.length == 0 || memcmp(stmt->name.pointer, name.pointer, name.length) == 0) &&
+                             executable_script_expr_has_absolute(stmt->expr, 0);
+                    if (!result && stmt->kind == BUSTER_LINKER_SCRIPT_STMT_SECTION)
+                    {
+                        const LinkerScriptSection* section = &stmt->section;
+                        for (uint32_t c = 0; !result && c < section->content_count; c += 1)
+                        {
+                            const LinkerScriptContent* content = &section->contents[c];
+                            result = (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_ASSIGN ||
+                                      content->kind == BUSTER_LINKER_SCRIPT_CONTENT_PROVIDE) &&
+                                     content->name.length == name.length &&
+                                     (name.length == 0 || memcmp(content->name.pointer, name.pointer, name.length) == 0) &&
+                                     executable_script_expr_has_absolute(content->expr, 0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return result;
+}
+
 // A shared scripted image's dynamic sections' fill, after the tables: .dynsym in .gnu.hash bucket order
 // (the exports' order without a GNU hash), its strings, both hash tables, the version tables, and .dynamic.
 // Refuses what the scripted writer cannot express: needed libraries, copy relocations, GOT/PLT/TLS-dynamic
@@ -17020,21 +17085,38 @@ static bool executable_script_dynamic_fill_active(ExecutableScriptLayout* layout
             else if (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE || atom == 0)
             {
                 uint64_t absolute = link->symbols.value[symbol];
-                bool placed = false;
-                if (atom == 0 && link->symbols.source[symbol] != BUSTER_LINK_SOURCE_ABSOLUTE)
+                const uint32_t walked = executable_script_symbol_index(layout, symbol);
+                bool placed = walked != UINT32_MAX;
+                if (placed)
+                {
+                    absolute = layout->values[walked].value;
+                }
+                else if (atom == 0 && link->symbols.source[symbol] != BUSTER_LINK_SOURCE_ABSOLUTE)
                 {
                     placed = executable_script_symbol_value(layout, symbol, &absolute);
                 }
                 if (placed || link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
                 {
                     value = absolute;
-                    for (uint32_t s2 = 0; s2 < layout->section_count && shndx == SHN_UNDEF; s2 += 1)
+                    const uint32_t bound_section = walked != UINT32_MAX ? layout->values[walked].bound_section : 0;
+                    if (bound_section != 0)
                     {
-                        const ExecutableScriptOutSection* section = &layout->sections[s2];
-                        if (section->alloc && header_index[s2] != 0 && absolute >= section->vma && absolute - section->vma <= section->size)
+                        shndx = (uint16_t)header_index[bound_section - 1];
+                    }
+                    else if (link->symbols.source[symbol] != BUSTER_LINK_SOURCE_ABSOLUTE || walked != UINT32_MAX)
+                    {
+                        const NameId named = link->symbols.name[symbol];
+                        const bool is_abs = walked != UINT32_MAX && named != 0 &&
+                                            executable_script_assignment_absolute(layout->options->script,
+                                                                                  (String8){ .pointer = (char*)link->names.bytes[named],
+                                                                                             .length = link->names.length[named] });
+                        for (uint32_t s2 = 0; !is_abs && s2 < layout->section_count && shndx == SHN_UNDEF; s2 += 1)
                         {
-                            shndx = (uint16_t)header_index[s2];
-                            value = absolute - section->vma;
+                            const ExecutableScriptOutSection* section = &layout->sections[s2];
+                            if (section->alloc && header_index[s2] != 0 && absolute >= section->vma && absolute - section->vma <= section->size)
+                            {
+                                shndx = (uint16_t)header_index[s2];
+                            }
                         }
                     }
                     if (shndx == SHN_UNDEF)
@@ -17048,7 +17130,7 @@ static bool executable_script_dynamic_fill_active(ExecutableScriptLayout* layout
                 }
             }
             if (result && layout->options->elf32 &&
-                ((int64_t)(int32_t)value != (int64_t)value || (int64_t)(int32_t)link->symbols.size[symbol] != (int64_t)link->symbols.size[symbol]))
+                ((value > UINT32_MAX && (int64_t)(int32_t)value != (int64_t)value) || link->symbols.size[symbol] > UINT32_MAX))
             {
                 executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, symbol, 0, 0);
                 result = false;
@@ -17990,13 +18072,14 @@ static bool executable_script_patch_atom(ExecutableScriptLayout* layout, AtomId 
         {
             width = 4;
             // A 32-bit image's field is its value truncated (a REL addend of -4096 at base 0, a 0x9b000000
-            // addend at base 0, both link under GNU ld): fits when the value is a sign-extended 32-bit one.
-            fits = layout->options->elf32 ? (int64_t)(int32_t)value == (int64_t)value : value <= 0xffffffffull;
+            // addend at base 0, or an unsigned 32-bit absolute like 0x80001234 all link under GNU ld): fits
+            // when the value fits unsigned or signed 32-bit.
+            fits = layout->options->elf32 ? (value <= 0xffffffffull || (int64_t)(int32_t)value == (int64_t)value) : value <= 0xffffffffull;
         }
         else if (kind == BUSTER_LINK_FIXUP_ABS32S)
         {
             width = 4;
-            fits = layout->options->elf32 ? (int64_t)(int32_t)value == (int64_t)value : value + 0x80000000ull <= 0xffffffffull;
+            fits = layout->options->elf32 ? (value <= 0xffffffffull || (int64_t)(int32_t)value == (int64_t)value) : value + 0x80000000ull <= 0xffffffffull;
         }
         else if (kind == BUSTER_LINK_FIXUP_PC8)
         {
@@ -18013,12 +18096,12 @@ static bool executable_script_patch_atom(ExecutableScriptLayout* layout, AtomId 
         else if (kind == BUSTER_LINK_FIXUP_ABS8)
         {
             width = 1;
-            fits = layout->options->elf32 ? (int64_t)(int8_t)value == (int64_t)value : value <= 0xffull || value + 0x80ull <= 0xffull;
+            fits = value <= 0xffull || value + 0x80ull <= 0xffull;
         }
         else if (kind == BUSTER_LINK_FIXUP_ABS16)
         {
             width = 2;
-            fits = layout->options->elf32 ? (int64_t)(int16_t)value == (int64_t)value : value <= 0xffffull || value + 0x8000ull <= 0xffffull;
+            fits = value <= 0xffffull || value + 0x8000ull <= 0xffffull;
         }
         else if (kind == BUSTER_LINK_FIXUP_GOT32)
         {
@@ -18095,62 +18178,6 @@ static bool executable_script_patch_atom(ExecutableScriptLayout* layout, AtomId 
 // The generated tables' bytes: section symbols for the emitted sections, then the link's locals and globals
 // in id order (the fixed writer's order), with strtab and shstrtab built alongside. `header_index` maps each
 // section slot to its section-header index (0 for the null header and dropped sections).
-// Whether `expr` calls ABSOLUTE(...) anywhere: such an assignment's symbol stays absolute in GNU ld's
-// symtab however its value falls inside a section (setup_size = ALIGN(ABSOLUTE(.), 4096)).
-static bool executable_script_expr_has_absolute(const LinkerScriptExpr* expr, uint32_t depth)
-{
-    bool result = false;
-    if (expr != NULL && depth <= BUSTER_EXECUTABLE_SCRIPT_MAX_DEPTH)
-    {
-        result = (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_CALL && linker_script_name_is(expr->name, "ABSOLUTE")) ||
-                 executable_script_expr_has_absolute(expr->a, depth + 1) || executable_script_expr_has_absolute(expr->b, depth + 1) ||
-                 executable_script_expr_has_absolute(expr->c, depth + 1);
-    }
-    return result;
-}
-
-// Whether the script assigns `name` through an ABSOLUTE(...) expression, at top level or inside a section.
-static bool executable_script_assignment_absolute(const LinkerScript* script, String8 name)
-{
-    bool result = false;
-    if (script != NULL)
-    {
-        for (uint32_t i = 0; !result && i < script->item_count; i += 1)
-        {
-            const LinkerScriptItem* item = &script->items[i];
-            if (item->kind == BUSTER_LINKER_SCRIPT_ITEM_ASSIGN && item->name.length == name.length &&
-                (name.length == 0 || memcmp(item->name.pointer, name.pointer, name.length) == 0))
-            {
-                result = executable_script_expr_has_absolute(item->expr, 0);
-            }
-            else if (item->kind == BUSTER_LINKER_SCRIPT_ITEM_SECTIONS)
-            {
-                for (uint32_t t = 0; !result && t < item->stmt_count; t += 1)
-                {
-                    const LinkerScriptStmt* stmt = &item->stmts[t];
-                    result = stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSIGN && stmt->name.length == name.length &&
-                             (name.length == 0 || memcmp(stmt->name.pointer, name.pointer, name.length) == 0) &&
-                             executable_script_expr_has_absolute(stmt->expr, 0);
-                    if (!result && stmt->kind == BUSTER_LINKER_SCRIPT_STMT_SECTION)
-                    {
-                        const LinkerScriptSection* section = &stmt->section;
-                        for (uint32_t c = 0; !result && c < section->content_count; c += 1)
-                        {
-                            const LinkerScriptContent* content = &section->contents[c];
-                            result = (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_ASSIGN ||
-                                      content->kind == BUSTER_LINKER_SCRIPT_CONTENT_PROVIDE) &&
-                                     content->name.length == name.length &&
-                                     (name.length == 0 || memcmp(content->name.pointer, name.pointer, name.length) == 0) &&
-                                     executable_script_expr_has_absolute(content->expr, 0);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    return result;
-}
-
 // The names' and symbols' tables are sized before they are filled (executable_script_tables): one that comes out at
 // another size is refused, not written past its end.
 static bool executable_script_table_holds(ExecutableScriptLayout* layout, bool holds)
@@ -18185,7 +18212,7 @@ static bool executable_script_put_sym(ExecutableScriptLayout* layout, uint8_t* s
     bool result = true;
     if (layout->options->elf32)
     {
-        if ((int64_t)(int32_t)value != (int64_t)value || (int64_t)(int32_t)size != (int64_t)size)
+        if ((value > UINT32_MAX && (int64_t)(int32_t)value != (int64_t)value) || size > UINT32_MAX)
         {
             executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, symbol, 0, 0);
             result = false;
@@ -18394,8 +18421,10 @@ static bool executable_script_tables_data(ExecutableScriptLayout* layout, uint8_
                                 value = layout->values[walked].value;
                             }
                             // A section's bound is in that section, though another one may end or start at its address.
+                            // An input object's SHN_ABS symbol (not walked from the script) stays SHN_ABS.
                             shndx = bound_section != 0 ? (uint16_t)header_index[bound_section - 1] : shndx;
-                            settled = bound_section != 0 || (walked != UINT32_MAX && executable_script_assignment_absolute(layout->options->script, text));
+                            settled = walked == UINT32_MAX || bound_section != 0 ||
+                                      executable_script_assignment_absolute(layout->options->script, text);
                         }
                         // A script assignment inside a section (an `= .` the conversion left absolute) is that
                         // section's symbol in GNU ld's symtab, not an absolute one: emitted so, consumers that

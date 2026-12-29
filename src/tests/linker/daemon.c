@@ -1048,6 +1048,79 @@ static void daemon_test_unwind(DaemonTest* test)
 }
 
 // One byte can split a pair of folded functions. The report goes to the client even on a repeated request.
+// A link with 64-bit far SHN_ABS symbols (#6921): editing a referencing .data atom in place must preserve checked
+// patching (far_addresses) instead of truncating ABS64 to 32 bits, and changing an SHN_ABS symbol's value must
+// invalidate and update both static and shared outputs to match a fresh link byte-for-byte.
+static void daemon_test_absolutes(DaemonTest* test)
+{
+    static const char* const asm_opts[] = { "-fPIC", "-c", NULL };
+    char abs_src[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char use_src[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char out_static[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char fresh_static[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char out_shared[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char fresh_shared[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char log[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(abs_src, sizeof(abs_src), "%s/abs6921_def.s", test->directory);
+    snprintf(use_src, sizeof(use_src), "%s/abs6921_use.s", test->directory);
+    snprintf(out_static, sizeof(out_static), "%s/abs6921-static", test->directory);
+    snprintf(fresh_static, sizeof(fresh_static), "%s/abs6921-static-fresh", test->directory);
+    snprintf(out_shared, sizeof(out_shared), "%s/abs6921-shared.so", test->directory);
+    snprintf(fresh_shared, sizeof(fresh_shared), "%s/abs6921-shared-fresh.so", test->directory);
+    snprintf(log, sizeof(log), "%s/abs6921.log", test->directory);
+    const struct timespec tick = { .tv_nsec = 20000000 };
+    static const char abs_v1[] = ".globl d_big6921, d_neg6921\n.set d_big6921, 0x123456789abc\n.set d_neg6921, 0xfedcba9876543210\n";
+    static const char abs_v2[] = ".globl d_big6921, d_neg6921\n.set d_big6921, 0x112233445566\n.set d_neg6921, 0xfedcba9876543210\n";
+    bool ok = daemon_test_write(abs_src, abs_v1, sizeof(abs_v1) - 1) &&
+              daemon_test_build(test, "abs6921_def.s", "abs6921_def.o", asm_opts);
+    for (uint32_t step = 0; ok && step < 2; step += 1)
+    {
+        if (step != 0)
+        {
+            nanosleep(&tick, NULL);
+        }
+        char text[512];
+        const int len = snprintf(text, sizeof(text),
+                                 ".data\n.Lq_tag: .quad %u\n.Lq_big: .quad d_big6921\n.Lq_neg: .quad d_neg6921\n"
+                                 ".text\n.globl _start\n_start:\n"
+                                 "  movq .Lq_big(%%rip), %%rax\n  movabsq $0x123456789abc, %%rcx\n  cmpq %%rcx, %%rax\n  jne 1f\n"
+                                 "  movq .Lq_neg(%%rip), %%rax\n  movabsq $0xfedcba9876543210, %%rcx\n  cmpq %%rcx, %%rax\n  jne 1f\n"
+                                 "  movq .Lq_tag(%%rip), %%rdi\n  jmp 2f\n1:\n  movl $99, %%edi\n2:\n  movl $60, %%eax\n  syscall\n",
+                                 step == 0 ? 42u : 43u);
+        ok = daemon_test_write(use_src, text, (uint64_t)len) &&
+             daemon_test_build(test, "abs6921_use.s", "abs6921_use.o", asm_opts);
+        char* link_daemon[] = { (char*)test->ld, "-static", "--incremental", "abs6921_def.o", "abs6921_use.o", "-o", "abs6921-static", NULL };
+        char* link_fresh[] = { (char*)test->ld, "-static", "--incremental", "abs6921_def.o", "abs6921_use.o", "-o", "abs6921-static-fresh", NULL };
+        char* run[] = { out_static, NULL };
+        const bool linked = ok && daemon_test_spawn(test, link_daemon, test->client_environment, log) == 0 &&
+                            daemon_test_spawn(test, link_fresh, environ, log) == 0;
+        const int rc = linked ? daemon_test_spawn(test, run, environ, NULL) : -1;
+        daemon_test_expect(test, linked && rc == (step == 0 ? 42 : 43) && daemon_test_same_bytes(out_static, fresh_static),
+                           step == 0 ? "daemon seeds 64-bit SHN_ABS link (#6921)" : "daemon in-place .data edit keeps 64-bit ABS64 (#6921)", out_static);
+    }
+    if (ok)
+    {
+        char* sh_daemon[] = { (char*)test->ld, "-shared", "--incremental", "abs6921_def.o", "abs6921_use.o", "-o", "abs6921-shared.so", NULL };
+        char* sh_fresh[] = { (char*)test->ld, "-shared", "--incremental", "abs6921_def.o", "abs6921_use.o", "-o", "abs6921-shared-fresh.so", NULL };
+        const bool seeded_sh = daemon_test_spawn(test, sh_daemon, test->client_environment, log) == 0;
+        nanosleep(&tick, NULL);
+        const bool rebuilt = seeded_sh && daemon_test_write(abs_src, abs_v2, sizeof(abs_v2) - 1) &&
+                             daemon_test_build(test, "abs6921_def.s", "abs6921_def.o", asm_opts);
+        char* st_daemon[] = { (char*)test->ld, "-static", "--incremental", "abs6921_def.o", "abs6921_use.o", "-o", "abs6921-static", NULL };
+        char* st_fresh[] = { (char*)test->ld, "-static", "--incremental", "abs6921_def.o", "abs6921_use.o", "-o", "abs6921-static-fresh", NULL };
+        char* run[] = { out_static, NULL };
+        const bool updated_st = rebuilt && daemon_test_spawn(test, st_daemon, test->client_environment, log) == 0 &&
+                                daemon_test_spawn(test, st_fresh, environ, log) == 0 &&
+                                daemon_test_spawn(test, run, environ, NULL) == 99 &&
+                                daemon_test_same_bytes(out_static, fresh_static);
+        daemon_test_expect(test, updated_st, "daemon SHN_ABS value edit invalidates static link (#6921)", out_static);
+        const bool updated_sh = rebuilt && daemon_test_spawn(test, sh_daemon, test->client_environment, log) == 0 &&
+                                daemon_test_spawn(test, sh_fresh, environ, log) == 0 &&
+                                daemon_test_same_bytes(out_shared, fresh_shared);
+        daemon_test_expect(test, updated_sh, "daemon SHN_ABS value edit invalidates shared link (#6921)", out_shared);
+    }
+}
+
 static void daemon_test_icf(DaemonTest* test)
 {
     static const char* const options[] = { "-c", NULL };
@@ -2674,6 +2747,7 @@ int main(int argc, char** argv)
             daemon_test_strings(&test);
             daemon_test_unwind(&test);
             daemon_test_icf(&test);
+            daemon_test_absolutes(&test);
         }
         daemon_test_expect(&test, !started || daemon_test_stop(&test), "the daemon of two entries stops with status 0", "after its links");
         const bool version_started = daemon_test_start(&test, NULL);
