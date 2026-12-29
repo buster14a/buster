@@ -1914,6 +1914,48 @@ static const WfVlRow wf_vl_half_float[] = {
     { BUSTER_WF_VL_EMM "#define I10 int,int,int,int,int,int,int,int,int,int\n"
                        "void (*hf_ok_fp60)(I10,I10,I10,I10,I10,I10);\nint hf_ok(void) { return hf_ok_fp60 != 0; }",
       NULL, true },
+    { BUSTER_WF_VL_EMM "#define I10 int,int,int,int,int,int,int,int,int,int\n"
+                       "#define I39 I10,I10,I10,int,int,int,int,int,int,int,int,int\n"
+                       "typedef int G(I39, _Float16);\ntypedef int F(I39, G*);\nF* hf_p;\nint hf_bad(void) { return hf_p == 0; }",
+      BUSTER_WF_VL_F16, false },
+    { BUSTER_WF_VL_EMM "#define I10 int,int,int,int,int,int,int,int,int,int\n"
+                       "#define I50 I10,I10,I10,I10,I10\n"
+                       "typedef int F0(I50, _Float16);\ntypedef int F1(I50, F0*);\ntypedef int F2(I50, F1*);\n"
+                       "typedef int F3(I50, F2*);\ntypedef int F4(I50, F3*);\ntypedef int F5(I50, F4*);\n"
+                       "F5* hf_deep;\nint hf_bad(void) { return hf_deep == 0; }",
+      BUSTER_WF_VL_F16, false },
+    { BUSTER_WF_VL_EMM "#define I10 int,int,int,int,int,int,int,int,int,int\n"
+                       "#define I50 I10,I10,I10,I10,I10\n"
+                       "typedef int F0(I50, int);\ntypedef int F1(I50, F0*);\ntypedef int F2(I50, F1*);\n"
+                       "typedef int F3(I50, F2*);\ntypedef int F4(I50, F3*);\ntypedef int F5(I50, F4*);\n"
+                       "F5* hf_ok_deep;\nint hf_ok(void) { return hf_ok_deep == 0; }",
+      NULL, true },
+    { BUSTER_WF_VL_EMM "typedef void (*T0)(int);\n"
+                       "#define D1(a,b) typedef void (*a)(b, b);\n"
+                       "#define D5(a,b,c,d,e,f) D1(b,a) D1(c,b) D1(d,c) D1(e,d) D1(f,e)\n"
+                       "D5(T0,T1,T2,T3,T4,T5) D5(T5,T6,T7,T8,T9,T10)\n"
+                       "D5(T10,T11,T12,T13,T14,T15) D5(T15,T16,T17,T18,T19,T20)\n"
+                       "D5(T20,T21,T22,T23,T24,T25) D5(T25,T26,T27,T28,T29,T30)\n"
+                       "D5(T30,T31,T32,T33,T34,T35) D5(T35,T36,T37,T38,T39,T40)\n"
+                       "D5(T40,T41,T42,T43,T44,T45) D5(T45,T46,T47,T48,T49,T50)\n"
+                       "D5(T50,T51,T52,T53,T54,T55) D5(T55,T56,T57,T58,T59,T60)\n"
+                       "T60 hf_ok_dag;\nint hf_ok(void) { return hf_ok_dag != 0; }",
+      NULL, true },
+    { BUSTER_WF_VL_EMM "typedef void (*T0)(_Float16);\n"
+                       "#define D1(a,b) typedef void (*a)(b, b);\n"
+                       "#define D5(a,b,c,d,e,f) D1(b,a) D1(c,b) D1(d,c) D1(e,d) D1(f,e)\n"
+                       "D5(T0,T1,T2,T3,T4,T5) D5(T5,T6,T7,T8,T9,T10)\n"
+                       "D5(T10,T11,T12,T13,T14,T15) D5(T15,T16,T17,T18,T19,T20)\n"
+                       "D5(T20,T21,T22,T23,T24,T25) D5(T25,T26,T27,T28,T29,T30)\n"
+                       "D5(T30,T31,T32,T33,T34,T35) D5(T35,T36,T37,T38,T39,T40)\n"
+                       "D5(T40,T41,T42,T43,T44,T45) D5(T45,T46,T47,T48,T49,T50)\n"
+                       "D5(T50,T51,T52,T53,T54,T55) D5(T55,T56,T57,T58,T59,T60)\n"
+                       "T60 hf_dag;\nint hf_bad(void) { return hf_dag != 0; }",
+      BUSTER_WF_VL_F16, false },
+    { BUSTER_WF_VL_EMM "typedef void (*F)(_Float16);\nextern F hf_ret_fp(void);\nint hf_bad(void) { return hf_ret_fp() != 0; }",
+      BUSTER_WF_VL_F16, false },
+    { BUSTER_WF_VL_EMM "_Float16**** hf_deep_ptr;", BUSTER_WF_VL_F16, false },
+    { BUSTER_WF_VL_EMM "int hf_bad(void) { _Atomic(_Float16*) p = 0; return p != 0; }", BUSTER_WF_VL_F16, false },
     { BUSTER_WF_VL_EMM "struct S1 { int a; };\nstruct S2 { struct S1 s[4]; };\n"
                        "void (*hf_ok_s)(struct S2*, struct S2*, struct S2*, struct S2*);\n"
                        "int hf_ok(void) { return hf_ok_s != 0; }",
