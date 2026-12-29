@@ -25,5 +25,9 @@ which keep their headers' macros, and `--wf-pipe`.
 A comment behind a number and comments between #defines keep a line on its
 short way, for every kind of unit.
 
+Fixture: values/pp_late.c. It catches four planted faults: an `#undef`, a
+condition, a long name and a look-up for the macro itself that don't ask among
+the waiting ones.
+
 `deffuzz.py` in the record compares random programs of #defines, #undefs and
 conditions with main.

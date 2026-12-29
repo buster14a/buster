@@ -41,6 +41,7 @@ and `own.py` lines of a WIP commit that aren't there yet at its own part.
 | 14 | `low` | calls, constants, types, literals | wf_emit_referenced_inlines_cold with main's hash table |
 | 15 | `half` | half precision by number | |
 | 16 | `decl` | declarations | |
-| 17 | `lay` | the layout of the code | |
+| 17 | `line` | the line of an error | |
+| 18 | `lay` | the layout of the code | |
 
 The guides, the module table and the call graph's list go with the commits that change what they say.

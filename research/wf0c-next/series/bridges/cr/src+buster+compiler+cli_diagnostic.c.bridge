@@ -1,0 +1,62 @@
+@@@@ def:wf_cli_write_error
+
+BUSTER_WF_DIAG_COLD BUSTER_MAYBE_UNUSED
+static void wf_cli_write_error(FILE* out, WfEngine* eng, const char* path, const char* reason, const char* request)
+{
+    if (eng->failed && eng->in_file == path && eng->src_len != 0u && reason == eng->fail_reason && wf_diag_source_error(reason))
+    {
+        wf_diag_check_returns(eng);
+        const uint32_t len = (uint32_t)eng->src_len;
+        const uint32_t lines = wf_pp_count_newlines_avx512(eng->src, len, false) + 1u;
+        const size_t capacity = (size_t)len + BUSTER_WF_DIAG_RETRIES + BUSTER_WF_SRC_PAD;
+        const size_t size = (size_t)lines * sizeof(uint32_t) + 3u * capacity + BUSTER_WF_DIAG_SUFFIX;
+        uint32_t* const ends = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        WfDiagSource unit = { .src = eng->src, .view = eng->src, .len = len };
+        if (ends != MAP_FAILED)
+        {
+            unit.ends = ends;
+            unit.removed = (uint8_t*)(ends + lines);
+            unit.view = unit.removed + capacity;
+            unit.src = unit.view + capacity;
+            memcpy(unit.src, eng->src, len);
+            uint32_t p = 0u;
+            while (p < len && unit.count < lines)
+            {
+                p = wf_guard_skip_line(unit.src, p, len);
+                ends[unit.count++] = p;
+            }
+        }
+#if BUSTER_WF_OPT
+        const bool report = eng->opt->cfg.opt_report;
+        void (*const fallback)(const char*, uint32_t, const char*) = eng->opt->fell_back;
+        eng->opt->cfg.opt_report = false;
+        eng->opt->fell_back = NULL;
+#endif
+        // The manifest stores one pointer to the original diagnostic, even for a token pair.
+        char original[sizeof(eng->fail_text)];
+        const bool restore = reason == eng->fail_text;
+        if (restore)
+        {
+            memcpy(original, reason, sizeof(original));
+        }
+        wf_diag_report(out, eng, path, request, &unit);
+#if BUSTER_WF_OPT
+        eng->opt->cfg.opt_report = report;
+        eng->opt->fell_back = fallback;
+#endif
+        eng->failed = true;
+        eng->fail_reason = reason;
+        if (restore)
+        {
+            memcpy(eng->fail_text, original, sizeof(original));
+        }
+        if (ends != MAP_FAILED)
+        {
+            (void)munmap(ends, size);
+        }
+    }
+    else
+    {
+        wf_diag_print(out, path, request, 0u, reason);
+    }
+}

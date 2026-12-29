@@ -97,6 +97,10 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->fn_target_bits, BUSTER_WF_MAX_IDENTS);
         eng->fn_target_bits = NULL;
     }
+    if (eng->overloads != NULL)
+    {
+        wf_overload_destroy_cold(eng);
+    }
     if (eng->init_notes != NULL)
     {
         (void)munmap(eng->init_notes, sizeof(*eng->init_notes));

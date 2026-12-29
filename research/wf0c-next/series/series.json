@@ -1,6 +1,6 @@
 {
- "base": "e0ea14e56801a059f111fd971956f3f043db1573",
- "head": "5d2fbb57811a73af24cb3bd226047e310ed94e4b",
+ "base": "8ecc33ec87ccd438a74cfa457936697583aff1fe",
+ "head": "b98751946155110f4acc7d646e96f53c11f29429",
  "commits": [
   [
    "isa",
@@ -65,6 +65,10 @@
   [
    "decl",
    "declarations, parameters and records"
+  ],
+  [
+   "line",
+   "the line of an error"
   ],
   [
    "lay",

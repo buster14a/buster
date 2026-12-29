@@ -1,0 +1,16 @@
+Wavefront: the line of an error is found by whole statements
+
+To say where an error is, buster-cc compiles the beginning of the unit with its
+open brackets closed and asks whether the message is the same. It counted both
+arms of a conditional, so in sources like sqlite3.c nearly each beginning had
+too many braces, failed for that, and the line that came out was the end of a
+tile. Now one arm counts, a brace more or fewer is tried when the compiler asks
+for it, and cuts fall where a statement ends as long as there is one.
+
+Against clang's first error in sources with one or two tokens broken, the line
+is right in 30 of 36 programs from sqlite3.c (24 before), 37 of 42 from shell.c
+(34), 296 of 379 from Lua (295) and 310 of 363 from musl (308). An error takes
+sqlite3.c half a second instead of one.
+
+Fixture: wf_dr_error_places in the `driver` suite. The token fuzzer's known row
+changes, as buster-opt names a line there now: 77, as clang does.

@@ -22,6 +22,10 @@ caller reads that item in its own way.
 - Values that are stored in parts are no longer loaded whole right behind that,
   which waits until the stores are in the cache: 12 to 20 cycles each.
 
+`restrict` on a pointer to a function is refused in every declarator now, as by
+clang: `void f(int a, F *restrict p)` with a function type F, and
+`int (*restrict p)(int)`, which main takes. Three pairs in diag/clauses.txt.
+
 wf_test_decl_phrase_parity compiles its texts with and without these ways, and
 has definitions, `inline` ones and records with and without a tag now.
 

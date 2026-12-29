@@ -97,6 +97,10 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->fn_target_bits, BUSTER_WF_MAX_IDENTS);
         eng->fn_target_bits = NULL;
     }
+    if (eng->overloads != NULL)
+    {
+        wf_overload_destroy_cold(eng);
+    }
     if (eng->init_notes != NULL)
     {
         (void)munmap(eng->init_notes, sizeof(*eng->init_notes));
@@ -574,6 +578,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->fn_target_max = 0u;
     }
     eng->cur_fn_target_bits = 0u;
+    if (BUSTER_UNLIKELY(eng->has_overloads))
+    {
+        wf_overload_reset_cold(eng);
+    }
     eng->cleanup_count = 0u;
     eng->push_bytes = 0u;
     eng->stmt_expr = NULL;

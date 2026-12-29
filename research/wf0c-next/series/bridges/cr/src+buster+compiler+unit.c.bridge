@@ -1,8 +1,3 @@
-@@@@ data:wf_test_short_read
-// Test hook: --short-read N has no read of an input give more than N bytes.
-static uint32_t wf_test_short_read;
-// Test hook: with --no-text-memory a text with trigraphs, or one whose splices have to move, isn't made writable, so a mapped one stays read-only.
-static bool wf_test_no_text_memory;
 @@@@ def:wf_engine_reset_warm
 
 // Fast warm reset between compilations (zero mmap/munmap, zero page faults!).
@@ -397,6 +392,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->fn_target_max = 0u;
     }
     eng->cur_fn_target_bits = 0u;
+    if (BUSTER_UNLIKELY(eng->has_overloads))
+    {
+        wf_overload_reset_cold(eng);
+    }
     eng->cleanup_count = 0u;
     eng->push_bytes = 0u;
     eng->stmt_expr = NULL;

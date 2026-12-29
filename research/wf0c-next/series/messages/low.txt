@@ -29,9 +29,6 @@ The parts of lowering beside the expression walk:
   in a column that has nothing but their names. Two walks a unit read 44 bytes
   a function, for 7,000 functions of <immintrin.h>. Tuning run `h42` on the
   9700X: raddbg 1.002, lnk 1.003.
-- **Initializers** like `{ .a = r->a, .b = r->b }` read each value's type from
-  its first name on. The walk keeps the last value's beginning and the
-  structure that it is.
 - **Scans over whole tables** look at a column, or at 16 rows at once.
 - Cold and warm functions that do run are no longer compiled for size.
 
