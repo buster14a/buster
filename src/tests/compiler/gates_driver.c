@@ -2309,7 +2309,7 @@ static void wf_dr_pedantic(WfFx* fx)
             { "ped/ext/vm_ext.c",
               "__extension__ int vm_f(int n, int (*a)[n + (int)sizeof(void)]) { return (int)sizeof(*a); }\n" },
         };
-        wf_dr_tree(fx, ext_iso_files, BUSTER_WF_FX_COUNT(ext_iso_files));
+        wf_dr_write_files(fx, ext_iso_files, BUSTER_WF_FX_COUNT(ext_iso_files));
         for (uint32_t di = 0u; di < ndrv; di += 1u)
         {
             if (wf_dr_need(fx, "ped/ext ai_ext_param -pedantic-errors", drivers[di], "ped/ext",
