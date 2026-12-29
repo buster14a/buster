@@ -14,8 +14,8 @@ check = '''        for (uint32_t s = 0u; s < %s; s += 1u) for (uint32_t w = 0u; 
 '''
 T = sys.argv[1] + '/src/buster/compiler/'
 change(T + 'intern.c', [
-    ('(eng->str_pool_used + 96u <= eng->str_pool_cap) & !eng->pipe_active;', '(eng->str_pool_used + 96u <= eng->str_pool_cap) & !eng->pipe_active' + odd + ';'),
-    ('(eng->l2_used < (eng->l2_mask + 1u) * 6u) & !eng->pipe_active;', '(eng->l2_used < (eng->l2_mask + 1u) * 6u) & !eng->pipe_active' + odd + ';'),
+    ('(eng->str_pool_used + 96u <= eng->str_pool_cap);', '(eng->str_pool_used + 96u <= eng->str_pool_cap)' + odd + ';'),
+    ('(eng->l2_used < (eng->l2_mask + 1u) * 6u);', '(eng->l2_used < (eng->l2_mask + 1u) * 6u)' + odd + ';'),
     ('return eng->ident_count + count + 1u < eng->ident_cap &&', 'return ((eng->ident_count * 0x9e3779b1u) >> 29) != 5u && eng->ident_count + count + 1u < eng->ident_cap &&')])
 s = '        eng->t1s_dirty_count = eng->t1s_shift <= 16u'
 change(T + 'unit.c', [
