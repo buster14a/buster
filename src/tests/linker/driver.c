@@ -13458,6 +13458,8 @@ static void foreign_driver_test_disjoint_sections(ForeignTestTally* tally, const
     arena_pop_to(arena, saved);
 }
 
+#include <tests/linker/driver_words.c>
+
 static void foreign_driver_test_regressions(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, const ForeignTestSystem* system)
 {
     const uint64_t saved = arena->length;
@@ -13484,6 +13486,7 @@ static void foreign_driver_test_regressions(ForeignTestTally* tally, const char*
         foreign_driver_test_map_members(tally, directory, arena, start_object);
         foreign_driver_test_map_sections(tally, directory, arena, interpreter, start_object);
         foreign_driver_test_refusals(tally, directory, arena, interpreter, start_object);
+        foreign_driver_test_words(tally, directory, arena, interpreter, start_object, system);
         foreign_driver_test_shared_names(tally, directory, arena, interpreter);
         foreign_driver_test_shared_dynamic_list(tally, directory, arena, interpreter);
         foreign_driver_test_gc_copies(tally, directory, arena, interpreter);

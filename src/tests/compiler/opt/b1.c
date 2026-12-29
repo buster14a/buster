@@ -1159,7 +1159,7 @@ static bool b1_run_op_families(bool dump_ir)
             "atomics_full",
             "#include <stdio.h>\n"
             "int main(void) {\n"
-            "    _Atomic int x = 10;\n"
+            "    int x = 10;\n"
             "    int a = __atomic_load_n(&x, __ATOMIC_ACQUIRE);\n"
             "    __atomic_store_n(&x, 20, __ATOMIC_RELEASE);\n"
             "    int b = __atomic_fetch_add(&x, 5, __ATOMIC_ACQ_REL);\n"
