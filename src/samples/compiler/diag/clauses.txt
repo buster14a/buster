@@ -144,14 +144,14 @@
 6.7p1|declaration_no_semicolon|unexpected 'int' after 'a'|int a int b;|int a; int b;
 6.7p1|declarator_comma|unexpected ';' after ','|int a, ;|int a, b;
 6.7.2.1p1|member_no_semicolon|unexpected 'int' after 'a'|struct s { int a int b; };|struct s { int a; int b; };
-6.7.2p2|long_long_long|unexpected 'long' after 'long'|long long long x;|long long int x;
+6.7.2p2|long_long_long|type specifiers that don't go together|long long long x;|long long int x;
 6.7.2p2|short_long|unexpected 'long' after 'short'|short long x;|short int x;
 6.7.2p2|signed_unsigned|unexpected 'unsigned' after 'signed'|signed unsigned x;|signed int x;
 6.7.2p2|signed_double|unexpected 'double' after 'signed'|signed double x;|long double x;
 6.7.2p2|two_types|unexpected 'char' after 'int'|int char x;|unsigned char x;
 6.7.2p2|void_int|unexpected 'int' after 'void'|void int f(void);|void f(void);
 6.7.2p2|bool_unsigned|unexpected '_Bool' after 'unsigned'|unsigned _Bool x;|_Bool x;
-6.7.2p2|struct_int|unexpected 'x' after 'int'|struct s { int a; } int x;|struct s { int a; } x;
+6.7.2p2|struct_int|type specifiers that don't go together|struct s { int a; } int x;|struct s { int a; } x;
 6.7.2.2p1|enum_empty|unexpected '}' after '{'|enum e { };|enum e { A };
 6.7.2.2p1|enum_number|unexpected '1' after '{'|enum e { 1 };|enum e { A = 1 };
 6.7.2.2p1|enum_no_value|unexpected '}' after '='|enum e { A = };|enum e { A = 1 };

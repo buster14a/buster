@@ -10,6 +10,8 @@ Status, on December 28, 2026:
   `compiler/type.c` has contract 1's rules, and this document says what T1 found that the plan didn't have.
 - **Built:** T2, the one reader of declarators and the modes of a reading. "One reader per grammar", "Evaluated, or only read" and
   "Limits" say what it found that the plan didn't have.
+- **Built:** T3, the one reader of specifiers and its table. "Specifiers (#6202)" in the
+  [language guide](commands/wavefront-language.md) has its rules and its test.
 - **Built:** `WfReal` and its functions, `c_wavefront_number.{h,c}` ([#6274](https://github.com/buster14a/buster/issues/6274)).
   The lexer, today's folding and both interpreters use them, so C1 finds them there.
 - **Built:** **C1**, constant values, their facts and the arithmetic, in `compiler/constant.c` and
@@ -384,9 +386,9 @@ The typer, the evaluator, the lowering and buster-opt call these. For a type in 
 | Same, compatible, composite | 6.2.7, 6.7.2.2p4, 6.7.3p10, 6.7.6 | see below |
 | Step | 6.5.6 | GNU C: 1 for `void` and functions, 0 for an empty struct ([#6177](https://github.com/buster14a/buster/issues/6177)); none for an incomplete type |
 
-**One reader per grammar.** `wf_parse_decl_item_cold` is the only declarator reader. For specifiers, T3
-generalizes the phrase reader's branch-free table (`wf_fs_word_bit`, `wf_fs_type_of`). A reader returns its result and
-leaves nothing in engine fields. T2 deleted `last_type_code`: the specifier readers return a whole type.
+**One reader per grammar.** `wf_parse_decl_item_cold` is the only declarator reader, and `wf_read_specs`
+(`compiler/lower_specifiers.c`) the only reader of specifiers at `-O0`. The phrase reader and buster-opt's two readers share its table.
+A reader returns its result, a whole type, and leaves nothing in engine fields.
 
 **The fast paths** are the list in the comment of `wf_check_declarator`: a name behind stars, a parameter that has no more,
 a cast, and two forms of arrays at file scope. The sanitizers' drivers ask the reader about each of them as well, and stop
@@ -948,7 +950,7 @@ column adds holds.
 | --- | --- | --- | --- | --- |
 | **T1** | The type table and its life, the rule functions, `wf_type_complete`, 15-bit codes, the expression record | `tyex_deep`, `tyex_far`, `wf_generic_types_match_cold`, `wf_fnptr_types_compatible_cold`, the run-time `?:`'s own rule, the clamp in `wf_ty_ptr` | #6077; #6148 at `-O0`; #6153; #6156's `_Generic`; #6157; #6160; #6165; #6169; #6177; #6193; #6194; #6225 | round trips and parity pass. A build with Windows x64's constants agrees with clang for that target on units of `_Static_assert`s: `_Generic`, compatible types, `int` with `long`, `double` with `long double` |
 | **T2** | One declarator reader at `-O0`; the modes of a reading | the dimension loops, the four readers of `(*name)`, `vm_eval`, `vm_params`, `vm_types`, `last_type_code` | the rest of #5784, #5564's declarator group, #6156's two declarators, #6223, #6227 | **built.** Every local, member and file-scope name of the corpora has the type that it had, but for two fixes. Random declarators in 17 places agree with chains of typedefs |
-| **T3** | One specifier table, from the phrase reader's | the second specifier loop | | every keyword set of up to five agrees with clang |
+| **T3** | One specifier table, for the phrase reader and buster-opt too | both specifier loops at `-O0`, those of B1 and the capture | the storage classes of block functions in #5564 | **built.** every set of up to five of 25 keywords agrees with clang in 13 places, but for three differences that C17 decides and `_Complex` integers: `buster-wf --specs` |
 | **T4** | Entities and bindings; new types instead of changed ones; the queue is lowered before a prototype changes a name | | #5564's redeclaration group, #6224 | the cost on prototypes is measured |
 | **T5** | **built.** 127 parameters (and so more than 64 bits in the three `kr_promoted_mask` fields), nested definitions, 16 dimensions on the readers that #6647 gave one limit | | #5607's pointers, parameters and definitions | 12 levels in any mix |
 | **C1** | Constant values with their designated subobject, the three facts, the arithmetic, on `WfReal` for floating values | the four copies of a cast, `wf_float_val_*` with `wf_f80_*` and `wf_f128_*`, the arithmetic of `#if` | #6112, #6152, #6216, #6218, #6226, #6263, #6266, most of #6155 | **built.** operator × type × type agrees with clang, and so does the record's table of forms: `wf_opt_test --const`, with its inputs in `src/samples/compiler/constants` |
