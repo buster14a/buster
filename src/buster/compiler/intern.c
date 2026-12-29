@@ -2693,12 +2693,6 @@ static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_
     wf_register_define_ex(eng, name, name_len, BUSTER_WF_DEF_KIND_EMPTY, 0u, 0u);
 }
 
-BUSTER_WF_WARM_FE
-static void wf_register_define_lazy(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint32_t tok_start, uint32_t tok_count)
-{
-    wf_register_define_ex(eng, name, name_len, BUSTER_WF_DEF_KIND_LAZY, tok_start, tok_count);
-}
-
 // Compact 2-phase fused 8-wide batched #define streak handler (#5490 M3b): replaces wf_prefetch_define_burst_leaf,
 // fixes #5271's batch_ident_persist bypass (86.5% of musl >=4 streaks), uses 160B SoA staging, hashes each name ONCE
 // while overlapping T1M/T1S L1D prefetches in Phase A (including <=64B complex defines via BUSTER_WF_DEF_KIND_FULL so
