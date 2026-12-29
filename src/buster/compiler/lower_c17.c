@@ -273,7 +273,7 @@ enum WfSysvAbiClass
 
 static inline __attribute__((always_inline)) bool wf_sysv_is_wide(uint32_t cls)
 {
-    return BUSTER_WF_OPT && cls == WF_SYSV_WIDE;
+    return cls == WF_SYSV_WIDE;
 }
 
 static const uint8_t wf_sysv_need_gp[16] = {
@@ -311,7 +311,7 @@ static const uint8_t wf_sysv_need_fp[16] = {
     1u,
     0u,
     0u,
-    BUSTER_WF_OPT, // WF_SYSV_WIDE
+    1u, // WF_SYSV_WIDE
 };
 
 static inline uint8_t wf_sysv_merge_eb(uint8_t a, uint8_t b)
@@ -753,6 +753,30 @@ static inline __attribute__((always_inline)) uint32_t wf_sysv_struct_class(WfEng
         }
     }
     return result;
+}
+
+// System V return class of type ty for a function whose target(...) state is target_bits (#6793).
+// Bare 32- and 64-byte non-__int128 vectors return in ymm0 / zmm0 when effective AVX / AVX-512F is active,
+// matching clang's target(...) return ABI while leaving baseline (#6058) and struct/argument ABI untouched.
+static inline __attribute__((always_inline)) uint32_t wf_sysv_ret_class(WfEngine* eng, uint32_t ty, uint8_t target_bits)
+{
+    uint32_t cls = wf_sysv_struct_class(eng, ty);
+    if (BUSTER_UNLIKELY(target_bits != 0u && wf_ty_is_vector(eng, ty)))
+    {
+        const uint32_t sz = wf_type_byte_size(eng, ty);
+        if (sz == 32u || sz == 64u)
+        {
+            const uint32_t ety = wf_vec_elem_ty(eng, ty);
+            if (!wf_ty_is_i128(ety) && !wf_ty_is_float128(ety))
+            {
+                const uint8_t mask = wf_fn_vec_ret_mask(eng, target_bits);
+                const bool wide = (sz == 32u && (mask & BUSTER_WF_TGT_AVX_ON) != 0u) ||
+                                  (sz == 64u && (mask & BUSTER_WF_TGT_AVX512F_ON) != 0u);
+                cls = wide ? (uint32_t)WF_SYSV_WIDE : (uint32_t)WF_SYSV_MEMORY;
+            }
+        }
+    }
+    return cls;
 }
 
 // The alignment of an argument in memory whose type TY has the class SCLS. A vector of one double takes the next eightbyte
@@ -3543,6 +3567,7 @@ enum WfAttrKind
     WF_ATTR_PRESERVE_MOST,
     WF_ATTR_PRESERVE_NONE,
     WF_ATTR_SECTION,
+    WF_ATTR_TARGET,
     WF_ATTR_TARGET_CLONES,
     WF_ATTR_TRANSPARENT_UNION,
     WF_ATTR_USED,
@@ -3574,6 +3599,7 @@ static inline uint32_t wf_attr_kind(const uint8_t* name, uint32_t len)
         case 6u:
             kind = (name[0] == 'm' && memcmp(name, "ms_abi", 6u) == 0) ? (uint32_t)WF_ATTR_MS_ABI : kind;
             kind = (name[0] == 'p' && memcmp(name, "packed", 6u) == 0) ? (uint32_t)WF_ATTR_PACKED : kind;
+            kind = (name[0] == 't' && memcmp(name, "target", 6u) == 0) ? (uint32_t)WF_ATTR_TARGET : kind;
             break;
         case 7u:
             kind = (name[0] == 'a' && memcmp(name, "aligned", 7u) == 0) ? (uint32_t)WF_ATTR_ALIGNED : kind;
@@ -3597,6 +3623,7 @@ static inline uint32_t wf_attr_kind(const uint8_t* name, uint32_t len)
         case 10u:
             kind = (name[2] == 'm' && memcmp(name, "__ms_abi__", 10u) == 0) ? (uint32_t)WF_ATTR_MS_ABI : kind;
             kind = (name[2] == 'p' && memcmp(name, "__packed__", 10u) == 0) ? (uint32_t)WF_ATTR_PACKED : kind;
+            kind = (name[2] == 't' && memcmp(name, "__target__", 10u) == 0) ? (uint32_t)WF_ATTR_TARGET : kind;
             kind = (name[0] == 'd' && memcmp(name, "destructor", 10u) == 0) ? (uint32_t)WF_ATTR_DESTRUCTOR : kind;
             kind = (name[0] == 'g' && memcmp(name, "gnu_inline", 10u) == 0) ? (uint32_t)WF_ATTR_GNU_INLINE : kind;
             kind = (name[0] == 'v' && memcmp(name, "vectorcall", 10u) == 0) ? (uint32_t)WF_ATTR_VECTORCALL : kind;
@@ -3670,6 +3697,135 @@ BUSTER_WF_PRESERVE_COLD
 static bool wf_attr_is_packed_cold(const WfEngine* eng, uint32_t id)
 {
     return wf_attr_kind(wf_ident_ptr(eng, id), eng->ident_str_len[id]) == WF_ATTR_PACKED;
+}
+
+// Whether name[0..len) is in the NULL-terminated list of C strings.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_target_in_list_cold(const uint8_t* name, uint32_t len, const char* const* list, uint32_t count)
+{
+    bool found = false;
+    for (uint32_t i = 0u; i < count && !found; i += 1u)
+    {
+        found = wf_attr_is(name, len, list[i]);
+    }
+    return found;
+}
+
+// Parses a comma-separated x86-64 __attribute__((target(...))) string left-to-right into AVX / AVX-512F bits (#6793).
+BUSTER_WF_PRESERVE_COLD
+static uint8_t wf_parse_target_isa_cold(const uint8_t* s, uint32_t len, uint8_t cur)
+{
+    static const char* const avx_feats[] = {
+        "avx", "avx2", "fma", "fma4", "xop", "f16c",
+        "avxvnni", "avxvnniint8", "avxvnniint16", "avxifma", "avxneconvert",
+        "vaes", "vpclmulqdq",
+    };
+    static const char* const avx512_archs[] = {
+        "x86-64-v4", "znver4", "znver5", "skylake-avx512", "skx",
+        "cascadelake", "cooperlake", "cannonlake", "icelake-client", "icelake-server",
+        "tigerlake", "rocketlake", "sapphirerapids", "emeraldrapids",
+        "graniterapids", "graniterapids-d", "diamondrapids", "knl", "knm",
+    };
+    static const char* const avx_archs[] = {
+        "x86-64-v3", "sandybridge", "ivybridge", "haswell", "broadwell", "skylake",
+        "alderlake", "raptorlake", "meteorlake", "arrowlake", "arrowlake-s", "lunarlake",
+        "sierraforest", "grandridge", "clearwaterforest", "gracemont",
+        "bdver1", "bdver2", "bdver3", "bdver4", "btver2", "znver1", "znver2", "znver3",
+    };
+    static const char* const noavx_archs[] = {
+        "x86-64", "x86-64-v1", "x86-64-v2", "nocona", "core2", "penryn",
+        "nehalem", "westmere", "bonnell", "silvermont", "goldmont", "goldmont-plus", "tremont",
+        "k8", "k8-sse3", "opteron", "opteron-sse3", "athlon64", "athlon64-sse3", "athlon-fx",
+        "amdfam10", "barcelona", "btver1",
+    };
+    static const char* const noavx_feats[] = {
+        "no-avx", "no-sse4.2", "no-sse4.1", "no-ssse3", "no-sse3", "no-sse2", "no-sse",
+    };
+    static const char* const no512_feats[] = {
+        "no-avx512f", "no-avx2", "no-fma", "no-f16c",
+    };
+
+    uint8_t bits = cur;
+    uint32_t i = 0u;
+    while (i < len)
+    {
+        while (i < len && (s[i] == ',' || s[i] == ' ' || s[i] == '\t'))
+        {
+            i += 1u;
+        }
+        const uint32_t start = i;
+        while (i < len && s[i] != ',')
+        {
+            i += 1u;
+        }
+        uint32_t end = i;
+        while (end > start && (s[end - 1u] == ' ' || s[end - 1u] == '\t'))
+        {
+            end -= 1u;
+        }
+        const uint8_t* const tok = s + start;
+        const uint32_t tlen = end - start;
+        if (tlen == 0u)
+        {
+            continue;
+        }
+        if (tlen >= 6u && memcmp(tok, "avx512", 6u) == 0)
+        {
+            bits = wf_target_bits_merge(bits, BUSTER_WF_TGT_AVX_ON | BUSTER_WF_TGT_AVX512F_ON);
+        }
+        else if (wf_attr_is(tok, tlen, "avx10.1") || wf_attr_is(tok, tlen, "avx10.2"))
+        {
+            bits = wf_target_bits_merge(bits, BUSTER_WF_TGT_AVX_ON | BUSTER_WF_TGT_AVX512F_ON);
+        }
+        else if (tlen > 5u && memcmp(tok, "arch=", 5u) == 0)
+        {
+            const uint8_t* const arch = tok + 5u;
+            const uint32_t alen = tlen - 5u;
+            if (wf_target_in_list_cold(arch, alen, avx512_archs, (uint32_t)(sizeof(avx512_archs) / sizeof(avx512_archs[0]))))
+            {
+                bits = wf_target_bits_merge(bits, BUSTER_WF_TGT_AVX_ON | BUSTER_WF_TGT_AVX512F_ON);
+            }
+            else if (wf_target_in_list_cold(arch, alen, avx_archs, (uint32_t)(sizeof(avx_archs) / sizeof(avx_archs[0]))))
+            {
+                bits = wf_target_bits_merge(bits, BUSTER_WF_TGT_AVX_ON | BUSTER_WF_TGT_AVX512F_OFF);
+            }
+            else if (wf_target_in_list_cold(arch, alen, noavx_archs, (uint32_t)(sizeof(noavx_archs) / sizeof(noavx_archs[0]))))
+            {
+                bits = wf_target_bits_merge(bits, BUSTER_WF_TGT_AVX_OFF | BUSTER_WF_TGT_AVX512F_OFF);
+            }
+        }
+        else if (wf_target_in_list_cold(tok, tlen, avx_feats, (uint32_t)(sizeof(avx_feats) / sizeof(avx_feats[0]))))
+        {
+            bits = wf_target_bits_merge(bits, BUSTER_WF_TGT_AVX_ON);
+        }
+        else if (wf_target_in_list_cold(tok, tlen, noavx_feats, (uint32_t)(sizeof(noavx_feats) / sizeof(noavx_feats[0]))))
+        {
+            bits = wf_target_bits_merge(bits, BUSTER_WF_TGT_AVX_OFF | BUSTER_WF_TGT_AVX512F_OFF);
+        }
+        else if (wf_target_in_list_cold(tok, tlen, no512_feats, (uint32_t)(sizeof(no512_feats) / sizeof(no512_feats[0]))))
+        {
+            bits = wf_target_bits_merge(bits, BUSTER_WF_TGT_AVX512F_OFF);
+        }
+    }
+    return bits;
+}
+
+// Reads the string literal argument(s) of a target(...) attribute at [args, args_end) and merges onto cur (#6793).
+BUSTER_WF_PRESERVE_COLD
+static uint8_t wf_attr_target_bits_cold(WfEngine* eng, uint32_t args, uint32_t args_end, uint8_t cur)
+{
+    uint8_t bits = cur;
+    if (args < args_end && eng->tile->kind[args] == WF_TOK_STR)
+    {
+        uint32_t sp = args;
+        uint8_t tbuf[256];
+        const uint32_t tlen = wf_unescape_adj_str_cold(eng, &sp, args_end, tbuf, sizeof(tbuf) - 1u);
+        if (tlen > 0u)
+        {
+            bits = wf_parse_target_isa_cold(tbuf, tlen, bits);
+        }
+    }
+    return bits;
 }
 
 // One item of an attribute list that wf_attr_kind knows: NAME (without the __ __ wrapping) and the tokens of its
@@ -3850,6 +4006,19 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
     else if (kind == WF_ATTR_TRANSPARENT_UNION)
     {
         eng->decl_is_transparent = true;
+    }
+    else if (kind == WF_ATTR_TARGET)
+    {
+        if (has_args)
+        {
+            const uint8_t cur = (eng->decl_link_attrs & BUSTER_WF_LINK_TARGET) != 0u ? eng->decl_target_bits : 0u;
+            const uint8_t bits = wf_attr_target_bits_cold(eng, args, args_end, cur);
+            if (bits != 0u)
+            {
+                eng->decl_target_bits = bits;
+                eng->decl_link_attrs |= BUSTER_WF_LINK_TARGET;
+            }
+        }
     }
     // regparm, stdcall, fastcall and thiscall do nothing on x86-64, as clang has them.
     else if (kind == WF_ATTR_MS_ABI || kind == WF_ATTR_VECTORCALL || kind == WF_ATTR_NAKED ||
@@ -4279,7 +4448,8 @@ static uint32_t wf_vla_count_cold(WfEngine* eng, uint32_t s, uint32_t e, WfWalk 
         // The expression may hold declarations of its own, in a statement expression.
         const uint32_t saved_req = eng->decl_req_align;
         const uint32_t saved_cleanup = eng->decl_cleanup_fn;
-        const uint8_t saved_link = eng->decl_link_attrs;
+        const uint16_t saved_link = eng->decl_link_attrs;
+        const uint8_t saved_target = eng->decl_target_bits;
         const uint32_t saved_mode = eng->decl_attr_mode;
         const bool saved_tls = eng->decl_is_tls;
         WfVal v = wf_lower_expr_slice_ex(eng, s, e, WF_REG_RAX, walk.live);
@@ -4300,6 +4470,7 @@ static uint32_t wf_vla_count_cold(WfEngine* eng, uint32_t s, uint32_t e, WfWalk 
         eng->decl_req_align = saved_req;
         eng->decl_cleanup_fn = saved_cleanup;
         eng->decl_link_attrs = saved_link;
+        eng->decl_target_bits = saved_target;
         eng->decl_attr_mode = saved_mode;
         eng->decl_is_tls = saved_tls;
     }
@@ -5799,11 +5970,13 @@ static void wf_emit_sysv_struct_ret_store_warm(WfEngine* eng, uint32_t ret_cls, 
         case WF_SYSV_VEC16:
             wf_emit_vec_mem_cold(eng, true, 16u, 0u, WF_REG_RBP, ret_slot);
             break;
-#if BUSTER_WF_OPT
         case WF_SYSV_WIDE:
             wf_emit_vec_mem_cold(eng, true, ret_sz, 0u, WF_REG_RBP, ret_slot);
+            {
+                const uint8_t vzeroupper[3] = { 0xC5u, 0xF8u, 0x77u };
+                wf_emit_raw_cold(eng, vzeroupper, 3u);
+            }
             break;
-#endif
         default:
             break;
     }
@@ -8580,14 +8753,16 @@ static WfVal wf_emit_call_full_cold(
         uint32_t ret_st_sz = 0u;
         if (ret_is_struct)
         {
-            if (!is_indirect && sig != NULL && !ret_is_ld && !wf_ty_is_i128(rty) && sig->ret_plan != 0u)
+            const uint8_t call_target_bits = is_indirect ? eng->cur_fn_target_bits : wf_fn_target_of(eng, fn_id);
+            if (call_target_bits == 0u && !is_indirect && sig != NULL && !ret_is_ld && !wf_ty_is_i128(rty) && sig->ret_plan != 0u)
             {
                 ret_cls = (uint32_t)(sig->ret_plan & 15u);
                 ret_st_sz = (uint32_t)(sig->ret_plan >> 4);
             }
             else
             {
-                ret_cls = wf_sysv_struct_info_cold(eng, rty, &ret_st_sz);
+                ret_st_sz = wf_type_byte_size(eng, rty);
+                ret_cls = wf_sysv_ret_class(eng, rty, call_target_bits);
             }
         }
         const bool ret_is_x87 = ret_is_struct && (ret_cls == WF_SYSV_X87 || ret_cls == WF_SYSV_X87_PAIR);

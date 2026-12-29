@@ -898,7 +898,7 @@ static WfVal wf_ai_returning_body_cold(WfEngine* eng, uint32_t base, uint32_t en
     const int32_t saved_sret = eng->fn_sret_slot;
     const bool saved_jumps = eng->fn_return_jumps;
     const bool is_struct = (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT;
-    const uint32_t cls = is_struct ? wf_sysv_struct_class(eng, ty) : 0u;
+    const uint32_t cls = is_struct ? wf_sysv_ret_class(eng, ty, eng->cur_fn_target_bits) : 0u;
     const uint32_t size = is_struct ? wf_type_byte_size(eng, ty) : 0u;
     const uint32_t label = eng->label_count++;
     int32_t slot = 0;
@@ -985,7 +985,9 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const uint32_t saved_count = eng->cleanup_count;
     const uint8_t saved_pack = eng->pragma_pack;
     const uint8_t saved_fenv = eng->pragma_fenv_access;
-    const uint8_t saved_link = eng->decl_link_attrs;
+    const uint16_t saved_link = eng->decl_link_attrs;
+    const uint8_t saved_decl_target = eng->decl_target_bits;
+    const uint8_t saved_fn_target = eng->cur_fn_target_bits;
     const bool saved_packed = eng->decl_is_packed;
     const uint32_t saved_clock = eng->late_clock;
     // Its body has the names of its own definition, before the caller's or after it, and the types that were complete there.
@@ -1036,6 +1038,8 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->jumps.end = 0u;
     eng->pragma_pack = d->pack;
     eng->pragma_fenv_access = d->fenv_access;
+    const uint8_t callee_target = wf_fn_target_of(eng, d->name_id);
+    eng->cur_fn_target_bits = callee_target != 0u ? callee_target : saved_fn_target;
     eng->decl_cleanup_fn = 0u;
     eng->cleanup_base = eng->cleanup_count;
     // Its variables stay in the frame: the caller's registers were given out by the caller's own text.
@@ -1105,6 +1109,8 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->pragma_pack = saved_pack;
     eng->pragma_fenv_access = saved_fenv;
     eng->decl_link_attrs = saved_link;
+    eng->decl_target_bits = saved_decl_target;
+    eng->cur_fn_target_bits = saved_fn_target;
     eng->decl_is_packed = saved_packed;
     eng->tile = caller;
     eng->tok_kind = caller->kind;

@@ -5983,6 +5983,8 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "directive_text",
                                 "double_vector_callee",
                                 "double_vector_caller",
+                                "target_vec_abi_callee",
+                                "target_vec_abi_caller",
                                 "elide",
                                 "float_once",
                                 "fn_declarators",
