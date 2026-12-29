@@ -85,7 +85,7 @@ each of the four sets of files once. What a block shares can favour a build in a
 
 **A row is timed for 5 s in a hold,** and for 15 s if it's one of the 14 that scatter most: six links on the default lanes and
 eight relinks, by the list `linker_long`. It has five holds at least and twenty at most, and stops at the first
-[look](#reading-the-report) that decides it. A whole comparison takes about 50 minutes of timing at most, in about 35 holds of
+[look](#reading-the-report) that decides it. A whole comparison takes about 40 minutes of timing, in about 30 holds of
 the lock.
 
 The inputs are those of [the last linker record][record]. Earlier comparisons and earlier versions of this command went
@@ -163,22 +163,23 @@ the last one is the widest, since a row has few holds.
   another chance for a slower build to pass. How often a row passes with all its looks is a number of its own, and the only one
   that says how safe a verdict is.
 
-**What a single row says,** on average over the 35: 4,000 comparisons for each, [drawn from the samples of seven earlier ones][faster].
-In brackets are the same samples' numbers for the earlier rules, which took twice as long: 20 and 60 s a hold, looks after four
-and eight, and no wider interval.
+**What a single row says,** on average over the 35: 4,000 comparisons for each, drawn from the samples of [three real ones][faster] on
+December 28 and 29, 2026. In brackets are the numbers of the earlier rules, from seven comparisons of theirs: 20 and 60 s a hold, a sleep before
+each link, looks after four and eight, and no wider interval. They took 106 minutes and not 43.
 
 | The head is slower by | Within 1%, so it passes | Undecided | Over 1% |
 | ---: | ---: | ---: | ---: |
-| nothing | 97.2% (99.0%) | 2.8% (1.0%) | 0% (0%) |
-| 1% | 2.2% (2.9%) | 96.1% (95.0%) | 1.7% (2.1%) |
-| 1.5% | 0.02% (0.01%) | 41% (25%) | 58% (75%) |
-| 2% | 0% (0%) | 4% (2%) | 96% (98%) |
+| nothing | 97.9% (98.8%) | 2.1% (1.2%) | 0% (0%) |
+| 1% | 1.1% (1.6%) | 97.5% (97.0%) | 1.4% (1.4%) |
+| 1.5% | 0.01% (0.00%) | 22% (22%) | 78% (78%) |
+| 2% | 0% (0%) | 2% (1%) | 98% (99%) |
 
-- **The worst row** passes a head that is 1% slower in 5.0% (9.8%).
+- **The worst row** passes a head that is 1% slower in 8.2% (5.3%). It's `synth_g-one`.
 - **An undecided row is no pass,** but it doesn't say that the head is slower either. So don't rely on a single row to find a
-  slowdown of 1.5%: `letter-buster_self` says so in 17% only.
-- **Those samples scatter more than today's.** The harness still slept before their links, and their daemons relinked five times.
-- **No calculation says how wide the interval has to be.** The fifth was chosen with these draws.
+  slowdown of 1.5%: `text-synth_o` says so in 25% only, and `synthcpp_o-default` in 26%.
+- **Two equal builds passed all 35 rows** in the one comparison that was made of them. How often they do is known badly: the draws say 46%, with a range from
+  0% to 89%, since most rows had only five holds to draw from.
+- **No calculation says how wide the interval has to be.** The fifth was chosen with such draws.
 - **An interval in the table is one row's.** All rows seldom have the truth at once, so a single row that reads 0.995
   [0.991, 0.999] is no finding. The gate asks each row one question: whether it is at most 1% slower.
 
