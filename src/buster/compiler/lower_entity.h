@@ -175,18 +175,38 @@ static inline __attribute__((always_inline)) bool wf_proto_names_repeat(const ui
     return count > 32u || (BUSTER_UNLIKELY(many || _mm512_test_epi32_mask(before, before) != 0u) && wf_proto_names_repeat_warm(kinds, datas, count));
 }
 
+// One explicit `aligned(...)` attribute recorded on a parameter of a function definition (#6624).
+typedef struct WfParamAlign WfParamAlign;
+struct WfParamAlign
+{
+    uint32_t fn_id;
+    uint16_t param_idx;
+    uint8_t align_code;
+    uint8_t pad;
+};
+
+BUSTER_WF_COLD static void wf_record_param_aligns_cold(WfEngine* eng, uint32_t fn_id, const uint8_t* codes, uint32_t nparams);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_param_own_align_code_cold(const WfEngine* eng, uint32_t fn_id, uint32_t param_idx);
+
+static inline uint32_t wf_param_own_align_code(const WfEngine* eng, uint32_t fn_id, uint32_t param_idx)
+{
+    return BUSTER_UNLIKELY(eng->param_align_count != 0u) ? wf_param_own_align_code_cold(eng, fn_id, param_idx) : 0u;
+}
+
 // The parameters of a function as wf_parse_fn_params_cold reads them.
 typedef struct WfFnParamRes WfFnParamRes;
 struct WfFnParamRes
 {
     uint32_t* dst_pids; // wf_param_pack's words
     uint32_t* dst_ptys;
+    uint8_t* dst_palign; // optional per-parameter wf_align_code (allocated by caller, zeroed lazily when has_palign turns true)
     uint32_t nparams;
     uint32_t p64_mask;
     bool is_variadic;
     bool has_ellipsis; // explicit `...` (distinct from open `()`, #6927)
     bool has_special;
     bool record_sig;
+    bool has_palign;   // true once dst_palign has at least one nonzero entry
     bool may_be_names; // set by the caller: the list may be an old-style definition's, `(a, b)`
     bool has_names;    // and it is one
     bool computes;     // a size in it is computed on the function's entry (wf_vm_list_cold)

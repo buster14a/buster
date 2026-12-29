@@ -784,11 +784,13 @@ static inline __attribute__((always_inline)) uint32_t wf_sysv_ret_class(WfEngine
     return cls;
 }
 
-// The alignment of an argument in memory whose type TY has the class SCLS. A vector of one double takes the next eightbyte
-// even when its typedef asks for more, as clang and gcc place it (#6048).
+// The alignment of an argument in memory whose type TY has the class SCLS. A vector passes on the stack at its natural
+// byte size even when its typedef asks for a different alignment, as clang and gcc place it (#6048, #6624).
 static inline uint32_t wf_sysv_stack_align(WfEngine* eng, uint32_t ty, uint32_t scls)
 {
-    return scls == WF_SYSV_DOUBLE1 ? 8u : wf_type_align(eng, ty);
+    return scls == WF_SYSV_DOUBLE1 ? 8u
+         : wf_ty_is_vector(eng, ty) ? wf_type_byte_size(eng, ty)
+                                    : wf_type_align(eng, ty);
 }
 
 static inline bool wf_sysv_assign_struct_regs(

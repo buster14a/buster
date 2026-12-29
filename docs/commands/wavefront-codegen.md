@@ -40,7 +40,12 @@ the largest that its declarations ask for, larger or smaller than its type's, an
 gives it. The typer's record of an expression has it (`WfExprInfo.alignment`). A local's is in its undo entry, in the upper half of
 `prev_next_callee`; a member's request in the first byte of `bf_meta`; and that of a name at file scope in `link_log`. A body that
 is read late sees what was declared before it: `WfRedeclared` and buster-opt's name log have the earlier alignment. An `aligned` on a
-parameter has no effect, so `_Alignof` of the parameter is its type's; clang aligns the parameter, and gcc refuses it.
+parameter (or an aligned typedef on a parameter) aligns its local home and sets `_Alignof(p)` as clang does ([#6624](https://github.com/buster14a/buster/issues/6624)):
+definitions record explicit parameter `aligned` codes in `eng->param_aligns`, `-O0` and `always_inline` relocate parameters aligned
+above 16 into a runtime-aligned slack slot bound through `WF_SYM_LOCAL_ALIGNED` (without realigning `rbp`, so variadic and >96B stack-arg
+functions work too; vectors still pass on the stack at their natural byte size in `wf_sysv_stack_align`), and `buster-opt` aligns parameter allocas through `wf_opt_ssa_decl_local` (including when inlined). `_Alignas` on a
+parameter is refused (C17 6.7.5p2). The value fixture `param_align.c` has 16 such values, for alignments of 1 to 64 bytes, old-style
+and variadic definitions, more than 12 stack arguments, `always_inline`, and calls between clang's and buster's code.
 
 An attribute behind a declarator's `*`, in its parentheses or in front of a later declarator belongs to that declarator
 ([#6176](https://github.com/buster14a/buster/issues/6176)); one among the specifiers belongs to each.
