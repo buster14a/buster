@@ -25016,7 +25016,7 @@ static __attribute__((noinline)) bool wf_pp_plan_run_calls(WfSoaCtx* ctx, uint8_
 
 BUSTER_WF_WARM_FE
 static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
-    WfSoaCtx* ctx, uint32_t mid, const WfMacro* mac, const WfPpTmpl* tmpl,
+    WfSoaCtx* ctx, uint32_t mid, const WfPpTmpl* tmpl,
     const uint8_t* src_k, const uint32_t* src_d, uint32_t src_end_flags,
     uint32_t next_i, const uint32_t* in_arg_s, const uint32_t* in_arg_e, uint16_t arg_mac_mask)
 {
@@ -25031,7 +25031,7 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
     bool prep_ok = true;
     uint32_t res_next = UINT32_MAX;
 
-    if (mac->mac_kind == WF_MAC_FUNC)
+    if (eng->macros[mid].mac_kind == WF_MAC_FUNC)
     {
         _mm512_storeu_si512((void*)sa.arg_s, _mm512_loadu_si512((const void*)in_arg_s));
         _mm512_storeu_si512((void*)sa.arg_e, _mm512_loadu_si512((const void*)in_arg_e));
@@ -25091,8 +25091,9 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
     if (prep_ok)
     {
         const uint64_t prev_bloom = ctx->active_bloom;
-        ctx->active_ids[ctx->active_cnt++] = mac->ident_id;
-        ctx->active_bloom = prev_bloom | (UINT64_C(1) << (mac->ident_id & 63u));
+        const uint32_t ident_id = eng->macros[mid].ident_id; // an argument that uses a waiting macro can move the rows
+        ctx->active_ids[ctx->active_cnt++] = ident_id;
+        ctx->active_bloom = prev_bloom | (UINT64_C(1) << (ident_id & 63u));
         const uint32_t on0 = ctx->out_n;
         uint32_t on = on0;
         const uint8_t* const bks = eng->pp_tok_kind + tmpl->lit_off;
@@ -25955,7 +25956,7 @@ static uint32_t wf_pp_exec_mac_soa(
             if (mac->mac_kind != WF_MAC_FUNC)
             {
                 res_next = wf_pp_exec_tmpl_slow_cold(
-                    ctx, mid, mac, tmpl, src_k, src_d, src_end_flags, in_i + 1u, NULL, NULL, 0u);
+                    ctx, mid, tmpl, src_k, src_d, src_end_flags, in_i + 1u, NULL, NULL, 0u);
             }
             else
             {
@@ -26064,7 +26065,7 @@ static uint32_t wf_pp_exec_mac_soa(
                     else
                     {
                         res_next = wf_pp_exec_tmpl_slow_cold(
-                            ctx, mid, mac, tmpl, src_k, src_d, src_end_flags, next_i, arg_s, arg_e, arg_mac_mask);
+                            ctx, mid, tmpl, src_k, src_d, src_end_flags, next_i, arg_s, arg_e, arg_mac_mask);
                     }
                 }
             }
@@ -26138,7 +26139,7 @@ static uint32_t wf_pp_exec_mac_soa(
                                        &va_tmpl, va_arg_s, va_arg_e, &va_mac_mask, &va_next_i, &va_pdep_slot))
         {
             res_next = wf_pp_exec_tmpl_slow_cold(
-                ctx, mid, mac, &va_tmpl, src_k, src_d, src_end_flags, va_next_i,
+                ctx, mid, &va_tmpl, src_k, src_d, src_end_flags, va_next_i,
                 va_arg_s, va_arg_e, va_mac_mask);
             if (res_next != UINT32_MAX && BUSTER_UNLIKELY(eng->hdr_rec_active))
             {

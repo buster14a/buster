@@ -1336,6 +1336,9 @@ static bool wf_member_grow_cold(WfEngine* eng)
             }
             if (all_ok)
             {
+#if BUSTER_WF_CHECK_TABLES
+                wf_check_leave(eng->members, (uint64_t)old_sets * sizeof(WfMemberSet));
+#endif
                 eng->members = to;
                 eng->memb_heap_raw = own ? raw : NULL;
                 eng->memb_heap_sz = map_sz;
