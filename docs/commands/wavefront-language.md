@@ -78,6 +78,9 @@ words to tell whether two types match.
 - **The quick readers** use the same table: `wf_parse_fast_type_warm` for casts and locals, `wf_spec_quick` for parameters and declarations at
   file scope, the phrase reader, and in buster-opt B1's declarations and the capture's. They leave what they don't
   take to the general reader, and never refuse.
+- **Types whose size varies** come from `__typeof__` and `_Atomic()`. `wf_read_spec_list_cold` refuses one in front of a declarator at file
+  scope, and the reader of members any of them. A type name and a parameter may have one there, as in `int a = sizeof(__typeof__(int (*)[k]));`.
+  `_Atomic()` of an array, a function or a qualified type is refused (6.7.2.4p3).
 - **C17 against clang:** `unsigned unsigned` and `static static` are refused (6.7.2p2, 6.7.1p2), as gcc has it. clang only warns.
   `_Complex` alone is GNU C's `_Complex double`.
 - **Attributes** don't take the keywords behind them. When they did, `__attribute__((unused)) _Thread_local int x;` was an

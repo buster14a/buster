@@ -2455,6 +2455,11 @@ static bool wf_parse_atomic_type_spec_cold(WfEngine* eng, uint32_t* pos_io, uint
                 *out = wf_type_make(ty, eng->last_type_code);
                 *pos_io = next;
                 result = true;
+                const bool qualified = wf_type_own_quals(eng, out->code) != 0u || (ty & BUSTER_WF_TY_ATOMIC) != 0u;
+                if (BUSTER_UNLIKELY(qualified || wf_type_is_array(*out) || wf_ty_is_fn_type(ty)) && wf_checks_on(eng))
+                {
+                    wf_fail_cold(eng, "_Atomic() of an array, a function or a qualified type"); // C17 6.7.2.4p3
+                }
             }
         }
     }
@@ -2469,6 +2474,7 @@ BUSTER_WF_PRESERVE_COLD static uint32_t wf_count_unsized_elems_cold(WfEngine* en
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem_count);
 static WfType wf_type_array_of(WfEngine* eng, WfType element, uint32_t count);
 static inline bool wf_ty_is_vla(const WfEngine* eng, uint32_t t);
+BUSTER_WF_COLD static bool wf_ty_varies_cold(const WfEngine* eng, uint32_t t, bool unknown);
 BUSTER_WF_COLD static uint32_t wf_vla_count_cold(WfEngine* eng, uint32_t s, uint32_t e);
 BUSTER_WF_COLD static bool wf_tokens_have_effect_cold(const uint8_t* kinds, uint32_t s, uint32_t e);
 BUSTER_WF_COLD static uint32_t wf_first_name_cold(const uint8_t* kinds, const uint32_t* datas, uint32_t s, uint32_t e);
@@ -6115,6 +6121,11 @@ static void wf_parse_struct_body_cold(
             continue;
         }
         const WfTypeCode field_base_code = eng->last_type_code;
+        const bool derived = (ftype & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_COMPLEX_ARR)) != 0u || wf_ty_is_atomic_pointer(ftype);
+        if (BUSTER_UNLIKELY(derived) && wf_ty_varies_cold(eng, wf_ty_unatomic(eng, ftype), false))
+        {
+            wf_fail_cold(eng, "a member of a variably modified type"); // 6.7.2.1p9
+        }
         const bool asks = fr->packs | lead_packed | eng->decl_is_packed | ((lead_align | eng->decl_req_align) != 0u);
         WfMemberAsk asked;
         if (BUSTER_UNLIKELY(asks))

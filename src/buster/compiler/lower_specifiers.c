@@ -445,6 +445,7 @@ static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
     const uint32_t* const datas = eng->tile->data;
     uint32_t p = *pos_io;
     WfSpecSet set = { 0 };
+    bool written = false; // the type is in __typeof__() or _Atomic()
     bool attributes = false;
     WfType type = { 0 };
     bool more = p < limit;
@@ -499,6 +500,7 @@ static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
         {
             type = wf_parse_typeof_cold(eng, &p, limit);
             word = WF_SPEC_NAMED;
+            written = true;
         }
         else if (k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_ALIGNAS)
         {
@@ -514,6 +516,7 @@ static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
                 if (p + 1u < limit && kinds[p + 1u] == WF_TOK_LPAREN)
                 {
                     word |= WF_SPEC_NAMED;
+                    written = true;
                     if (!wf_parse_atomic_type_spec_cold(eng, &p, limit, &type) && wf_checks_on(eng))
                     {
                         wf_fail_cold(eng, "_Atomic() with something else than a type name"); // 6.7.2.4p4
@@ -560,6 +563,10 @@ static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
             {
                 type = wf_type_unpack(wf_spec_rare_cold(eng, words, set.twice, wf_type_pack(type), place));
             }
+        }
+        if (BUSTER_UNLIKELY(written && place == WF_SPEC_IN_FILE && wf_ty_varies_cold(eng, wf_ty_unatomic(eng, type.word), false)))
+        {
+            wf_fail_cold(eng, "a variably modified type at file scope"); // 6.7.6.2p2. A type name there may have one, and a parameter
         }
         type = wf_type_qualify(eng, type, wf_spec_quals(words));
         words |= attributes ? WF_SPEC_EXTENSION : 0u;

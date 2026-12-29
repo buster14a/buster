@@ -9020,10 +9020,6 @@ static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t lim
                     result = wf_str_array_type_cold(eng, result, str_bytes);
                 }
             }
-            if (BUSTER_UNLIKELY(eng->local_scope_depth == 0u && wf_ty_varies_cold(eng, result.word, true)))
-            {
-                wf_fail_cold(eng, "a variably modified type at file scope");
-            }
         }
     }
     *pos_io = p;
