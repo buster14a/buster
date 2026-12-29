@@ -20455,12 +20455,16 @@ BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_check_inner_sizeof_cold(WfEngine* eng, uint32_t p, uint32_t end)
 {
     const uint8_t* const kinds = eng->tile->kind;
-    bool looks = eng->sizeof_depth < BUSTER_WF_SIZEOF_DEPTH && wf_checks_on(eng);
+    bool looks = wf_checks_on(eng);
     for (uint32_t q = p; q < end && looks; q += 1u)
     {
         looks = kinds[q] != WF_TOK_LBRACE;
     }
-    if (looks)
+    if (looks && eng->sizeof_depth == BUSTER_WF_SIZEOF_DEPTH)
+    {
+        wf_fail_cold(eng, "`sizeof` nested 256 or more levels deep");
+    }
+    else if (looks)
     {
         const uint32_t vla = eng->sizeof_vla;
         eng->sizeof_depth += 1u;

@@ -1395,7 +1395,7 @@ typedef uint64_t WfVal;
 #define BUSTER_WF_VAL_STACK UINT64_C(0x40)
 #define BUSTER_WF_VAL_FAST_LOCAL UINT64_C(0x80)
 
-#define BUSTER_WF_SIZEOF_DEPTH 8u // operands of `sizeof` in one another that are looked at where the outer one is typed
+#define BUSTER_WF_SIZEOF_DEPTH 255u // operands of `sizeof` in one another, as for parentheses. `sizeof sizeof x` has none.
 
 static inline __attribute__((always_inline)) WfVal wf_val_pack(uint8_t reg, uint32_t flags, uint32_t type, int32_t disp)
 {

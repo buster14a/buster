@@ -1010,6 +1010,16 @@ sizeof_inside_right_7|ok||extern int a[]; int f(int n) { return sizeof(1 + sizeo
 sizeof_inside_20|sizeof of a bit-field||struct S { int v : 3; }; int f(struct S s) { return sizeof(1 + sizeof(s.v)); }
 sizeof_inside_right_8|ok||struct S { int v : 3; }; int f(struct S s) { return sizeof(1 + sizeof(+s.v)); }
 sizeof_inside_right_9|ok||int g(int); int f(int n) { return sizeof(n ? g(1) : (int)sizeof(g(2))); }
+# Operands in one another are looked at as deep as parentheses may be, and refused beyond that. `sizeof sizeof x` has none.
+sizeof_inside_deep_1|use of undeclared identifier 'x'||int f(int n) { return sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + x)))))))); }
+sizeof_inside_deep_2|use of undeclared identifier 'x'||int f(int n) { return sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + x))))))))); }
+sizeof_inside_deep_3|use of undeclared identifier 'x'||int f(int n) { return sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + x)))))))))); }
+sizeof_inside_deep_4|use of undeclared identifier 'x'||int f(int n) { return sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + x))))))))))))))))))))); }
+sizeof_inside_deep_right_1|ok||int f(int n) { return sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + n)))))))) + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + n))))))))) + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + n)))))))))); }
+sizeof_inside_deep_right_2|ok||int f(int n) { return sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + n))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))); }
+sizeof_inside_deep_right_3|ok||#define N sizeof -\n#define N16 N N N N N N N N N N N N N N N N\n#define N128 N16 N16 N16 N16 N16 N16 N16 N16\nint f(int n) { return sizeof(1 + N128 N16 N16 N16 N16 N16 N16 N16 N N N N N N N N N N N N N N N n); }
+sizeof_inside_deep_5|use of undeclared identifier 'x'||#define N sizeof -\n#define N16 N N N N N N N N N N N N N N N N\n#define N128 N16 N16 N16 N16 N16 N16 N16 N16\nint f(int n) { return sizeof(1 + N128 N16 N16 N16 N16 N16 N16 N16 N N N N N N N N N N N N N N N x); }
+sizeof_inside_deep_6|`sizeof` nested 256 or more levels deep||#define N sizeof -\n#define N16 N N N N N N N N N N N N N N N N\n#define N128 N16 N16 N16 N16 N16 N16 N16 N16\nint f(int n) { return sizeof(1 + N128 N128 N128 x); }
 
 # A size in a parameter list that defines a type: the names in its body are its own (#6494, #6202).
 bound_defines_right_1|ok||int f(int (*p)[sizeof(struct S { int b; })]) { return sizeof *p; }
@@ -1060,6 +1070,23 @@ types_compatible_right_4|ok||int f(int x) { return sizeof(char[__builtin_types_c
 types_compatible_right_5|ok||int f(int x) { return __builtin_choose_expr(__builtin_types_compatible_p(__typeof__(x), long), 1, 2); }
 types_compatible_12|__builtin_types_compatible_p takes two type names||int f(int x) { return 0 && __builtin_types_compatible_p(x, int); }
 types_compatible_13|__builtin_types_compatible_p takes two type names||int f(int x) { return sizeof(__builtin_types_compatible_p(int, x)); }
+# A definition in one of its type names is read once, evaluated or not, and is known behind it.
+types_compatible_right_6|ok||int f(void) { int x = __builtin_types_compatible_p(struct N { int a; }, int); struct N v; v.a = 1; return v.a + x; }
+types_compatible_right_7|ok||int f(int y) { int x = y + __builtin_types_compatible_p(struct N { int a; }, int); struct N v; v.a = 1; return v.a + x; }
+types_compatible_right_8|ok||int g(int); int f(int y) { int x = g(__builtin_types_compatible_p(struct N { int a; }, int) + y); struct N v; v.a = 1; return v.a + x; }
+types_compatible_right_9|ok||int f(int y) { int x = y ? 2 : __builtin_types_compatible_p(struct N { int a; }, int); struct N v; v.a = 1; return v.a + x; }
+types_compatible_right_10|ok||int f(int y) { __typeof__(__builtin_types_compatible_p(struct N { int a; }, int)) x = 0; struct N v; v.a = 1; return v.a + x; }
+types_compatible_right_11|ok||int f(int y) { __typeof__(y + __builtin_types_compatible_p(struct N { int a; }, int)) x = 0; struct N v; v.a = 1; return v.a + x; }
+types_compatible_right_12|ok||int f(int y) { int x = y - __builtin_types_compatible_p(int, enum N { EA, EB }); return x + EB; }
+types_compatible_right_13|ok||int f(int y) { int x = sizeof(__builtin_types_compatible_p(int, enum N { EA, EB })); return x + EB; }
+types_compatible_right_14|ok||int f(int y) { int x = sizeof(y + __builtin_types_compatible_p(int, enum N { EA, EB })); return x + EB; }
+types_compatible_right_15|ok||int f(int y) { int x = _Generic(__builtin_types_compatible_p(int, enum N { EA, EB }), int: 1, default: 2); return x + EB; }
+types_compatible_right_16|ok||int f(int y) { static int x = __builtin_types_compatible_p(int, enum N { EA, EB }); return x + EB; }
+types_compatible_right_17|ok||int f(int y) { int x = sizeof(__builtin_types_compatible_p(struct N { int a; }, struct N)); return x + y; }
+types_compatible_14|'N' is defined twice||int f(int y) { return y + __builtin_types_compatible_p(struct N { int a; }, struct N { int a; }); }
+types_compatible_15|'N' is defined twice||int f(int y) { return sizeof(__builtin_types_compatible_p(struct N { int a; }, struct N { int a; })); }
+types_compatible_16|'N' is defined twice||int f(int y) { return sizeof(y + __builtin_types_compatible_p(struct N { int a; }, struct N { int a; })); }
+types_compatible_17|'N' is defined twice||int f(int y) { __typeof__(__builtin_types_compatible_p(struct N { int a; }, int)) x = 0; struct N { int a; } v = { 1 }; return x + v.a; }
 # Values for a flexible array member that can't grow, and for an array of no elements (C17 6.7.2.1p18, 6.7.9p3).
 open_member_1|a flexible array member has a value that there is no room for||struct S { int n; int d[]; }; void h(void*); void g(void) { struct S s = { 3, { 1, 2 } }; h(&s); }
 open_member_2|a flexible array member has a value that there is no room for||struct S { int n; int d[]; }; void h(void*); void g(void) { struct S s = { 3, 1, 2 }; h(&s); }

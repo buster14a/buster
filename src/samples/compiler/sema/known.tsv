@@ -15,6 +15,7 @@
 #5564	T4	names	struct S { int a; struct { int a; }; };	accepted	file
 //
 // C4
+#5564	C4	expr	__builtin_choose_expr(1, so.u, 0)	accepted	address
 #5564	C4	expr	+x	accepted	address	assigned
 #5564	C4	expr	~x	accepted	address	assigned
 #5564	C4	expr	!x	accepted	address	assigned
@@ -43,6 +44,10 @@
 #5564	C4	expr	fs()	accepted	address	assigned
 #5564	C4	expr	fs().b	accepted	address	assigned
 #5564	C4	expr	(c ? so : so).b	accepted	address	assigned
+#5564	C4	expr	so.u	accepted	address
+#5564	C4	expr	(so.u)	accepted	address
+#5564	C4	expr	__extension__ so.u	accepted	address
+#5564	C4	expr	_Generic(0, int: so.u)	accepted	address
 #5564	C4	expr	(0, so.u)	accepted	address	assigned
 #5564	C4	expr	(so.u = 1)	accepted	address	assigned
 #5564	C4	expr	(so.u += 1)	accepted	address	assigned
@@ -52,6 +57,8 @@
 #5564	C4	expr	(unsigned)so.u	accepted	address	assigned
 #5564	C4	expr	+so.u	accepted	address	assigned
 #5564	C4	expr	({ so.u; })	accepted	address	assigned
+#5564	C4	expr	so.i	accepted	address
+#5564	C4	expr	so.w	accepted	address
 #5564	C4	expr	(0, so.w)	accepted	address	assigned
 #5564	C4	expr	+so.w	accepted	address	assigned
 #5564	C4	expr	&*p	accepted	address	assigned
@@ -174,10 +181,3 @@
 #6172	-	when	a new enumerator	accepted	after	after-a-held-back-one	read-again
 #6172	-	when	a new typedef	accepted	after	after-a-held-back-one	read-again
 #6172	-	when	a new struct	accepted	after	after-a-held-back-one	read-again
-#5564	C4	expr	__builtin_choose_expr(1, so.u, 0)	accepted	address
-#5564	C4	expr	so.u	accepted	address
-#5564	C4	expr	(so.u)	accepted	address
-#5564	C4	expr	__extension__ so.u	accepted	address
-#5564	C4	expr	_Generic(0, int: so.u)	accepted	address
-#5564	C4	expr	so.i	accepted	address
-#5564	C4	expr	so.w	accepted	address
