@@ -6285,10 +6285,12 @@ BUSTER_WF_COLD
 static void wf_take_body_pragmas_cold(WfEngine* eng, uint32_t* datas, uint32_t body_start, uint32_t count, uint8_t* fenv_access)
 {
     const uint8_t* const kinds = eng->tile->kind + body_start;
-    for (uint32_t i = 0u; i < count; i += 1u)
+    for (uint32_t at = 0u; at < count; at += 64u)
     {
-        if (kinds[i] == WF_TOK_PRAGMA_PACK)
+        const uint64_t found = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + at)), _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK));
+        for (uint64_t left = _bzhi_u64(found, count - at < 64u ? count - at : 64u); left != 0u; left &= left - 1u)
         {
+            const uint32_t i = at + (uint32_t)_tzcnt_u64(left);
             const uint32_t code = datas[i];
             const bool vis = (code & BUSTER_WF_PRAGMA_VIS_BIT) != 0u;
             const bool weak = !vis && (code & BUSTER_WF_PRAGMA_WEAK_BIT) != 0u;
@@ -39967,13 +39969,35 @@ static bool wf_asm_undef_set_matches_cold(const WfEngine* eng, const WfAsmUndefS
     return found;
 }
 
+// Whether one of the SET's names may be that of a function that waits: a few look-ups in place of a comparison for each function that waits, of which a
+// unit with <immintrin.h> has thousands. One with an assembler name of its own is asked for all the same.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_asm_undef_set_waits_cold(const WfEngine* eng, const WfAsmUndefSet* set)
+{
+    const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
+    bool waits = set->overflow;
+    for (uint32_t k = 0u; k < set->count && !waits; k += 1u)
+    {
+        const uint8_t* const name = (const uint8_t*)set->names[k];
+        const uint32_t len = set->lens[k];
+        const uint32_t id = wf_lookup_ident_ro_len_hash(eng, name, len, len <= 24u ? wf_hash_24_u32(name, len) : wf_hash_long(name, len));
+        waits = id != 0u && eng->ident_sym_idx[id] == 0u && wf_inl_has_def(eng, id);
+    }
+    uint32_t renamed = 0u;
+    for (uint32_t di = 0u; di < eng->inl_def_count; di += 1u)
+    {
+        renamed |= eng->ident_asm_off[defs[di].name_id];
+    }
+    return waits || renamed != 0u;
+}
+
 // Names deferred static/inline functions whose ELF linker name is referenced via another identifier's __asm__ label (#6659).
 BUSTER_WF_PRESERVE_COLD
 static bool wf_name_asm_referenced_inlines_cold(WfEngine* eng)
 {
     WfAsmUndefSet set;
     bool named = false;
-    if (wf_asm_undef_set_init_cold(eng, &set) || wf_asm_any_plain_undef_match_cold(eng))
+    if ((wf_asm_undef_set_init_cold(eng, &set) || wf_asm_any_plain_undef_match_cold(eng)) && wf_asm_undef_set_waits_cold(eng, &set))
     {
         const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
         for (uint32_t di = 0u; di < eng->inl_def_count; di += 1u)
