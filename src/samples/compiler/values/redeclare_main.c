@@ -2,6 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Prints the values of redeclare.c (#6202, T4), and what its arrays hold up to the size that every other unit knows them by.
 
+#include <pthread.h>
 #include <stdio.h>
 
 int redeclare_values(long *out);
@@ -17,6 +18,14 @@ int rd_name(int a)
     return a * 7;
 }
 
+static void* write_own(void* argument)
+{
+    rd_attr_thread = 40;
+    rd_attr_weak = 60;
+    *rd_attr_static_place() = 70;
+    return argument;
+}
+
 int main(void)
 {
     long values[128];
@@ -29,9 +38,11 @@ int main(void)
     {
         printf("outside %d: %d %d %d %d %d %d\n", i, rd_four[i], rd_tentative[i + 1], rd_named[i], rd_thread[i], rd_text[i + 4], rd_rows[i / 2 + 1][i % 2]);
     }
-    // The thread's own objects lie together, far from .data.
-    const long apart = (char*)rd_attr_static_place() - (char*)rd_thread;
-    printf("behind attributes %d %d %d %d\n", rd_attr_thread, rd_attr_weak, *rd_attr_static_place(), apart > -4096 && apart < 4096);
+    // What another thread writes to its own objects stays there.
+    pthread_t thread;
+    const int started = pthread_create(&thread, NULL, write_own, NULL);
+    const int joined = started == 0 ? pthread_join(thread, NULL) : 1;
+    printf("behind attributes %d %d: %d %d %d\n", started, joined, rd_attr_thread, rd_attr_weak, *rd_attr_static_place());
     long sum = 0;
     for (int i = 0; i < 20016; i += 1)
     {
