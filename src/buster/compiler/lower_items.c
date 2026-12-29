@@ -218,7 +218,6 @@ static void wf_items_read(const WfEngine* eng, const uint8_t* kinds, const uint3
 
 // With BUSTER_WF_CHECK_DECLARATORS the readers of any type and any declarator are asked about each item that begins at token p of the tile.
 #if BUSTER_WF_CHECK_DECLARATORS
-static inline __attribute__((always_inline)) bool wf_parse_type_spec(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfType* out, bool* out_static, bool* out_extern, bool* out_typedef, WfWalk walk);
 BUSTER_WF_COLD
 static void wf_check_items(WfEngine* eng, uint32_t p, uint32_t limit, WfDeclMode mode, const WfItems* items)
 {
@@ -227,7 +226,8 @@ static void wf_check_items(WfEngine* eng, uint32_t p, uint32_t limit, WfDeclMode
     {
         WfType spec = { 0 };
         uint32_t first = p;
-        const bool ok = wf_parse_type_spec(eng, &first, limit, &spec, NULL, NULL, NULL, wf_walk_type());
+        const WfSpecPlace place = mode == WF_DECL_MODE_MEMBER ? WF_SPEC_IN_TYPE_NAME : WF_SPEC_IN_PARAMETER;
+        const bool ok = wf_read_specs(eng, &first, limit, place, wf_walk_type(), &spec) != 0u;
         uint32_t end = first;
         while (kinds[end] == WF_TOK_STAR || wf_type_qual_of(kinds[end]) != 0u)
         {
