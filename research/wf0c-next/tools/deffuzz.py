@@ -125,8 +125,20 @@ def run(b,d,fl,o):
     try: q=subprocess.run([b]+fl+['-c','m.c','-o',o],cwd=d,capture_output=True,timeout=20)
     except subprocess.TimeoutExpired: return ('timeout','','')
     return q.returncode,q.stderr+q.stdout,hashlib.sha256(open(p,'rb').read()).hexdigest() if os.path.exists(p) else ''
+def returns(s,d):
+    # line ends of other kinds: alone, in front of a newline or behind it, in some of the files
+    r=random.Random(s*7+1)
+    if r.random()<float(os.environ.get('CR','.3')):
+        for f in sorted(os.listdir(d)):
+            if f.endswith(('.c','.h')) and r.random()<.8:
+                b=open(d+'/'+f,'rb').read(); k=r.choice([(1,0,0),(0,1,0),(.1,0,0),(.05,.05,.02),(.02,.5,0),(.3,.3,.1)]); o=bytearray()
+                for c in b:
+                    if c==10:
+                        x=r.random(); o+=b'\r' if x<k[0] else b'\r\n' if x<k[0]+k[1] else b'\n\r' if x<sum(k) else b'\n'
+                    else: o.append(c)
+                open(d+'/'+f,'wb').write(bytes(o))
 def one(s):
-    d=f'{D}/{s}'; fl=gen(s,d); a=run(B,d,fl,'b.o'); b=run(N,d,fl,'n.o'); bad=a!=b
+    d=f'{D}/{s}'; fl=gen(s,d); returns(s,d); a=run(B,d,fl,'b.o'); b=run(N,d,fl,'n.o'); bad=a!=b
     if bad: shutil.rmtree(f'{D}/bad/{s}',ignore_errors=True); shutil.move(d,f'{D}/bad/{s}'); open(f'{D}/bad/{s}/flags','w').write(' '.join(fl))
     else: shutil.rmtree(d)
     return s,bad,a[0],a,b

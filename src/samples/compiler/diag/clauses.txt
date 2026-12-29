@@ -25,6 +25,9 @@
 6.5.1p2|undeclared_variable|use of undeclared identifier 'a'|int f(void) { return a; }|int a; int f(void) { return a; }
 6.5.1p2|undeclared_function|call of undeclared function 'g'|int f(void) { return g(); }|int g(void); int f(void) { return g(); }
 6.5.1p2|undeclared_after_block|use of undeclared identifier 'a'|int f(void) { { int a = 1; (void)a; } return a; }|int f(void) { { int a = 1; return a; } }
+6.5.1p2|undeclared_after_list|use of undeclared identifier 'A'|void f(enum { A = 1 } x); int y = A;|enum { A = 1 }; void f(int x); int y = A;
+6.5.1p2|undeclared_after_inner_list|use of undeclared identifier 'A'|int f(int (*p)(enum { A = 3 })) { return A; }|int f(enum { A = 3 } x) { return A; }
+6.5.1p2|undeclared_after_body|use of undeclared identifier 'A'|int f(enum { A = 1 } x) { return A; } int g(void) { return A; }|enum { A = 1 }; int f(int x) { return A; } int g(void) { return A; }
 6.5.1p2|undeclared_after_for|use of undeclared identifier 'i'|int f(void) { for (int i = 0; i < 3; i++) { } return i; }|int f(void) { int i; for (i = 0; i < 3; i++) { } return i; }
 6.5.2p1|subscript_empty|expected an expression after '['|int f(int *a) { return a[]; }|int f(int *a) { return a[0]; }
 6.5.2p1|call_trailing_comma|unexpected ')' after ','|int g(int); int f(void) { return g(1,); }|int g(int); int f(void) { return g(1); }
@@ -155,12 +158,48 @@
 6.7.2.2p2|enum_not_constant|not a constant in an integer constant expression: 'n'|int n; enum { A = n };|enum { n }; enum { A = n };
 6.7.5p3|alignas_not_power|requested alignment is not a power of 2|_Alignas(3) int x;|_Alignas(8) int x;
 6.7.5p3|alignas_not_constant|not a constant in an integer constant expression: 'n'|int n; _Alignas(n) int x;|enum { n = 8 }; _Alignas(n) int x;
+# 6.7 A name that is declared again (#6202, T4)
+6.7p3|typedef_other_type|'T' is declared again with another type|typedef int T; typedef long T;|typedef int T; typedef int T;
+6.7p3|typedef_other_qualifier|'T' is declared again with another type|typedef int T; typedef const int T;|typedef const int T; typedef int const T;
+6.7p3|typedef_compatible_array|'T' is declared again with another type|typedef int T[]; typedef int T[4];|typedef int T[4]; typedef int T[4];
+6.7p3|typedef_compatible_function|'T' is declared again with another type|typedef int T(); typedef int T(int);|typedef int T(int a); typedef int T(int);
+6.7p3|typedef_then_object|'x' is declared again as another kind of symbol|typedef int x; int x;|typedef int x; int y; x z;
+6.7p3|object_then_function|'x' is declared again as another kind of symbol|extern int x; int x(void);|extern int x; int y(void);
+6.7p3|function_then_typedef|'x' is declared again as another kind of symbol|int x(void); typedef int x;|int x(void); typedef int y;
+6.7p3|object_then_enumerator|'x' is declared again as another kind of symbol|int x; enum { x };|int x; enum { y };
+6.7p3|enumerator_twice|'A' is defined twice|enum { A, B, A };|enum { A, B, C };
+6.7p3|enumerator_in_two_enums|'A' is defined twice|enum E { A }; enum F { A };|enum E { A }; enum F { B };
+6.7p4|object_other_type|'x' is declared again with another type|extern int x; long x;|extern int x; int x;
+6.7p4|object_other_qualifier|'x' is declared again with another type|extern int x; extern const int x;|extern const int x; extern int const x;
+6.7p4|array_other_size|'x' is declared again with another type|extern int x[2]; extern int x[3];|extern int x[]; extern int x[3];
+6.7p4|array_other_size_than_all|'x' is declared again with another type|extern int (*x)[3]; extern int (*x)[]; extern int (*x)[4];|extern int (*x)[3]; extern int (*x)[]; extern int (*x)[3];
+6.7p4|function_other_result|'f' is declared again with another type|int f(void); long f(void);|int f(void); int f(void);
+6.7p4|function_other_parameter|'f' is declared again with another type|int f(int a); int f(long a) { return 0; }|int f(int a); int f(const int b) { return b; }
+6.7p4|function_after_a_call|'f' is declared again with another type|int f(int a, char *b); int g(void) { return f(1, 0); } int f(int a, int b) { return a; }|int f(int a, char *b); int g(void) { return f(1, 0); } int f(int c, char *d) { return c; }
+6.7p4|function_other_count|'f' is declared again with another type|int f(int, int); int f(int);|int f(int, int); int f(int, int);
+6.7p4|function_ellipsis|'f' is declared again with another type|int f(int, ...); int f(int);|int f(int, ...); int f(int a, ...);
+6.7p4|function_other_array_than_all|'f' is declared again with another type|int f(int (*)[3]); int f(int (*)[]); int f(int (*)[4]);|int f(int (*)[3]); int f(int (*)[]); int f(int (*)[3]);
+6.7p4|function_tag_of_a_list|'f' is declared again with another type|void f(struct T *); void f(struct T *);|struct T; void f(struct T *); void f(struct T *);
+6.7.6.3p15|old_style_then_prototype|'f' is declared again with another type|int f(a) float a; { return 0; } int f(float);|int f(a) float a; { return 0; } int f(double);
+6.7.6.3p15|old_style_seventh_parameter|'f' is declared again with another type|int f(a, b, c, d, e, g, h) int a, b, c, d, e, g, h; { return h; } int f(int, int, int, int, int, int, double);|int f(a, b, c, d, e, g, h) int a, b, c, d, e, g, h; { return h; } int f(int, int, int, int, int, int, int);
+6.7.6.3p15|old_style_eighth_parameter|'f' is declared again with another type|int f(a, b, c, d, e, g, h, i) int a, b, c, d, e, g, h, i; { return i; } int f(int, int, int, int, int, int, int, double);|int f(a, b, c, d, e, g, h, i) int a, b, c, d, e, g, h, i; { return i; } int f(int, int, int, int, int, int, int, int);
+6.7.6.3p15|old_style_tenth_parameter|'f' is declared again with another type|int f(a, b, c, d, e, g, h, i, j, k) int a, b, c, d, e, g, h, i, j; float k; { return i; } int f(int, int, int, int, int, int, int, int, int, float);|int f(a, b, c, d, e, g, h, i, j, k) int a, b, c, d, e, g, h, i, j; float k; { return i; } int f(int, int, int, int, int, int, int, int, int, double);
+6.7.6.3p15|old_style_ninth_missing|'f' is declared again with another type|int f(a, b, c, d, e, g, h, i, j) int a, b, c, d, e, g, h, i, j; { return j; } int f(int, int, int, int, int, int, int, int);|int f(int, int, int, int, int, int, int, int, int); int f(a, b, c, d, e, g, h, i, j) int a, b, c, d, e, g, h, i, j; { return j; }
+6.7.6.3p15|prototype_then_eighth_parameter|'f' is declared again with another type|int f(int, int, int, int, int, int, int, double); int f(a, b, c, d, e, g, h, i) int a, b, c, d, e, g, h, i; { return i; }|int f(int, int, int, int, int, int, int, double); int f(a, b, c, d, e, g, h, i) int a, b, c, d, e, g, h; double i; { return a; }
+6.7.1p3|thread_local_once|'x' is thread-local in one declaration and not in another|extern _Thread_local int x; int x;|extern _Thread_local int x; _Thread_local int x;
+6.7.2.3p1|struct_twice|'S' is defined twice|struct S { int a; }; struct S { int a; };|struct S; struct S { int a; }; struct S;
+6.7.2.3p1|struct_in_a_struct_twice|'S' is defined twice|struct S { int a; }; struct R { struct S { int a; } s; };|struct S { int a; }; struct R { struct S s; };
+6.7.2.3p1|enum_twice|'E' is defined twice|enum E { A }; enum E { B };|enum E { A }; enum F { B };
+6.7.2.3p3|struct_then_union|'S' is the tag of another kind of type|struct S { int a; }; union S *p;|struct S { int a; }; struct S *p;
+6.7.2.3p3|struct_then_enum|'S' is the tag of another kind of type|struct S; enum S { A };|struct S; enum E { A };
+6.7.2.3p3|struct_of_a_list_then_union|'S' is the tag of another kind of type|int f(struct S { int a; } *p) { union S *q = 0; return q == 0; }|void f(struct S { int a; } *p); union S { int b; }; int g(void) { union S *q = 0; return q == 0; }
+6.7.2.3p3|union_used_as_struct|'U' is the tag of another kind of type|union U { int a; }; int f(void) { struct U *p = 0; return p == 0; }|union U { int a; }; int f(void) { struct U; struct U *p = 0; return p == 0; }
 6.7.6p1|declarator_number|unexpected '3' after 'int'|int 3;|int a;
 6.7.6p1|pointer_no_name|unexpected ';' after '*'|int *;|int *a;
 6.7.6p1|parameter_comma|unexpected ')' after ','|int f(int a, );|int f(int a, int b);
 6.7.6p1|ellipsis_not_last|unexpected ',' after '.'|int f(int a, ..., int b);|int f(int a, int b, ...);
 6.7.6.2p1|array_double|not an integer constant expression|int a[2.0];|int a[2];
-6.7.6.2p1|array_of_functions|unexpected '(' after ']'|int a[2](void);|int (*a[2])(void);
+6.7.6.2p1|array_of_functions|an array of functions|int a[2](void);|int (*a[2])(void);
 6.7.6.2p1|array_of_incomplete|an array of elements of incomplete type|struct s; struct s a[2];|struct s; struct s *a[2];
 6.7.6.2p1|array_of_void|an array of elements of incomplete type|void a[2];|void *a[2];
 6.7.6.2p1|array_static_outside|unexpected 'static' after '['|int a[static 2];|int f(int a[static 2]);
@@ -224,6 +263,10 @@
 6.8.6.4p1|return_value_in_void|void function should not return a value|void f(void) { return 1; }|int f(void) { return 1; }
 6.8.6.4p1|return_nothing|non-void function should return a value|int f(void) { return; }|void f(void) { return; }
 # 6.9 External definitions
+# 6.9 A name that is defined twice (#6202, T4)
+6.9p3|static_function_twice|'f' is defined twice|static int f(void) { return 1; } static int f(void) { return 1; } int g(void) { return f(); }|static int f(void); static int f(void) { return 1; } int g(void) { return f(); }
+6.9p3|static_inline_twice|'f' is defined twice|static inline int f(void) { return 1; } static inline int f(void) { return 1; }|static inline int f(void); static inline int f(void) { return 1; }
+6.9p3|static_object_twice|'x' is defined twice|static int x = 1; static int x = 1; int f(void) { return x; }|static int x; static int x = 1; int f(void) { return x; }
 6.9p1|statement_at_file|unexpected 'x' after ';'|int x; x = 1;|int x; int y = 1;
 6.9p1|expression_at_file|unexpected '1'|1 + 2;|int x = 1 + 2;
 6.9p1|brace_at_file|unexpected '{'|{ int x; }|int x;
@@ -250,6 +293,12 @@
 6.10.1p1|elif_after_else|#elif after #else|#if 1\n#else\n#elif 1\n#endif\nint x;|#if 1\n#elif 1\n#else\n#endif\nint x;
 6.10.1p1|ifdef_no_name|macro name missing|#ifdef\n#endif\nint x;|#ifdef x\n#endif\nint x;
 6.10.1p1|ifdef_number|macro name must be an identifier|#ifdef 3\n#endif\nint x;|#ifndef x\n#endif\nint x;
+6.10.1p1|ifdef_trailing|extra tokens at end of #ifdef directive|#define KEY 1\n#ifdef KEY trailing\n#endif\nint x;|#define KEY 1\n#ifdef KEY /* ok */\n#endif\nint x;
+6.10.1p1|ifdef_undef_trailing|extra tokens at end of #ifdef directive|#ifdef KEY trailing\n#endif\nint x;|#ifdef KEY // ok\n#endif\nint x;
+6.10.1p1|ifndef_trailing|extra tokens at end of #ifndef directive|#ifndef KEY trailing\n#endif\nint x;|#ifndef KEY /* ok */\n#endif\nint x;
+6.10.1p1|ifndef_def_trailing|extra tokens at end of #ifndef directive|#define KEY 1\n#ifndef KEY trailing\n#endif\nint x;|#define KEY 1\n#ifndef KEY // ok\n#endif\nint x;
+6.10.1p1|ifdef_trailing_punct|extra tokens at end of #ifdef directive|#define KEY 1\n#ifdef KEY+1\n#endif\nint x;|#define KEY 1\n#ifdef /*c*/ KEY /*d*/\n#endif\nint x;
+6.10.1p1|ifdef_trailing_splice|extra tokens at end of #ifdef directive|#define KEY 1\n#ifdef KEY \\n trailing\n#endif\nint x;|#define KEY 1\n#ifdef KEY \\n/* ok */\n#endif\nint x;
 6.10.1p1|if_parenthesis|expected ')' in preprocessor expression|#if (1\n#endif\nint x;|#if (1)\n#endif\nint x;
 6.10.1p1|if_no_operand|expected value in expression|#if 1 +\n#endif\nint x;|#if 1 + 1\n#endif\nint x;
 6.10.1p1|if_cond_no_colon|expected ':' in preprocessor expression|#if 1 ? 2\n#endif\nint x;|#if 1 ? 2 : 3\n#endif\nint x;

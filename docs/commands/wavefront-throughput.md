@@ -40,8 +40,8 @@ argument boundaries in one vector for calls with fewer than 64 interior tokens.
 The engine's tables, how large each starts for an input and where it lies are in one place,
 [`compiler/tables.c`](../../src/buster/compiler/tables.c): `BUSTER_WF_TABLES` and `BUSTER_WF_COLUMNS` describe them, and `BUSTER_WF_CAPS`
 has a column for each `WfPlan`. `wf_plan_of` chooses the plan: one for a file without an `#include` and one for a file with headers, both
-for files of less than 64 KiB, two for large files, two for unity units (one for those of 56 files or more), one for a batch, and one for the
-rest. `wf_grow_cold` in
+for files of less than 64 KiB, two for large files, two for unity units (one for those of 56 files or more), two for batches (one for those of 256 files
+or more), and one for the rest. `wf_grow_cold` in
 [`compiler/memory.c`](../../src/buster/compiler/memory.c) makes any table larger, and `wf_tile_grow_cold` the tile, also in the middle of
 an expansion: what a macro makes goes into the spill buffer only once the tile is as long as in every other unit.
 
@@ -50,12 +50,26 @@ A process that `buster-cc` starts for one file of the first two plans maps nothi
 `WfStaticFront` hold all that such a unit writes to, side by side: the compile's stack, the main file's text, the tables, then the headers'
 text and what has outgrown its first place, in the order in which they are needed, and the engine. With headers they are one huge page:
 
-| Small pages a process, with an empty environment | before | now |
+| Small pages a process, with an empty environment | `26917b5f` | now |
 |---|---:|---:|
-| c-testsuite, 157 files without an `#include` | 74.3 | 30.2 |
-| c-testsuite, 63 files with headers | 35.8 | 5.0 |
-| musl, 1,336 files | 34.6 | 5.1 |
-| Lua, 33 files | 114.1 | 9.1 |
+| c-testsuite, 157 files without an `#include` | 69.0 | 30.2 |
+| c-testsuite, 63 files with headers | 34.9 | 5.2 |
+| musl, 1,336 files | 35.7 | 5.0 |
+| Lua, 33 files | 113.0 | 7.8 |
+
+| Huge and small pages of a larger compile | `26917b5f` | now |
+|---|---:|---:|
+| `sqlite3.c` | 5 + 167 | 3 + 102 |
+| `shell.c` | 4 + 146 | 3 + 51 |
+| `radbin_main.c` | 9 + 312 | 8 + 132 |
+| `lnk.c` | 10 + 380 | 8 + 138 |
+| `raddbg_main.c` | 17 + 569 | 16 + 346 |
+| batch of c-testsuite, 220 files | 6 + 240 | 3 + 87 |
+| batch of Lua, 33 files | 6 + 297 | 4 + 60 |
+| batch of musl, 1,336 files | 6 + 1,031 | 6 + 175 |
+
+These are what `/proc/PID/smaps` says when a process that has compiled everything exits. Check that it has: a compile that stops with an
+error touches less.
 
 What keeps it that way:
 
@@ -67,6 +81,8 @@ What keeps it that way:
   the interner's queues and `wf_build_elf`'s lists that of the micro-ops, a finished object that of the tile, `.rodata` the page into which
   the first page of the file was read.
 - **What is rarely large starts small on the stack,** as the macro expander's buffers, and starts again where there is room for everything.
+- **The object stays where it starts** while its text surely fits. A micro-op may take nine bytes and mostly takes four, so the encoder goes
+  as far as there is room for nine each, and then looks again (`wf_encode_go_on_cold`).
 - **What doesn't fit goes on behind the engine,** and after 160 KiB there in huge pages (`wf_front_past_cold`).
 
 The same engine compiles the text again to find the place of an error (`wf_diag_compile`), so nothing here may assume that a process
@@ -74,9 +90,10 @@ compiles one text once. `buster-opt` and the in-memory driver use the first two 
 
 The other plans have the same order in huge pages: the stack, the engine and the hash tables of names in the front's first 2 MiB, then one
 region at the start of the header area with every other table, the tile and the raw tokens, and the headers' text behind it in the same huge
-page. A batch has the first 128 KiB of each object at that page's end, which header text skips. The tables start with a little more than large
-units of that kind use, and grow into the memory of the header text, except in a batch, which keeps what grew for its next files elsewhere. A
-table that grows past 1 MiB gets room for 8 MiB at once: what it doesn't touch costs nothing in huge pages, and each copy takes new ones.
+page. A batch has the first 96 KiB of each object, a large one 160 KiB, at the end of these pages, which header text skips. The tables start with a
+little more than units of that kind use, and grow into the memory of the header text. A table that grows past 1 MiB gets room for 8 MiB at
+once: what it doesn't touch costs nothing in huge pages, and each copy takes new ones. In a batch a table doubles, and the headers' text never
+starts again in front of a table that grew (`vfs_floor`).
 With `--wf-pipe` every table and the tile have their full size before the two threads start, and only the front end's thread takes memory
 there. These layouts work with ordinary pages when huge pages are unavailable.
 
@@ -282,8 +299,10 @@ most of what they declare is never used. But they spell few phrases: musl's 1,33
 
 - **What it reads:** the first declaration of a name when it is a prototype, a `typedef` of a type name or keywords with
   pointers, an `extern` object or one-dimensional array, or a `static inline` function with parameters, whose body is
-  kept back. `wf_lower_tile` reads everything else, from the declaration's first token: definitions, struct bodies, a
-  second declaration of a name, lists of declarators, `__asm__` names. It also reads everything under the trace census
+  kept back. It also reads the definition of a function whose parameters are plain (`wf_fs_define`), and a structure or
+  union without attributes (`wf_fs_record`), whose members are kept. `wf_lower_tile` reads everything else, from the
+  declaration's first token: a definition with `inline`, which means something else behind other declarations, a second
+  prototype of a name, lists of declarators, `__asm__` names. It also reads everything under the trace census
   and for the optimizing path, which note each declaration there.
 - **The phrase** (`WfPhraseMemo`, `wf_fs_phrase`) is the kinds of the up to eight tokens to the first `(` or the `;`,
   `extern const char * f (`, and what is bound to the first name from there on. That is the type's name, or behind
@@ -314,6 +333,21 @@ most of what they declare is never used. But they spell few phrases: musl's 1,33
   ways, since the trace census sends every declaration to `wf_lower_tile`, and compares each name's binding, type
   extras, symbol and waiting parameters; `wf_test_attr_memo_renumbered` has a warm reset that gives a remembered list's
   identifiers to other names. A new form of declaration belongs in the first one's text.
+
+## Parameters and members are read eight at a time
+
+A parameter list and a record's body are both lists of `type *name` with a separator behind each. How long one is, and how each type is spelled, is hard
+to predict. `wf_items_read` (`compiler/lower_items.c`) reads up to 32 tokens and eight such items at once, without a branch on any of them:
+
+- Masks over the tokens' kinds say what each token would be if its item were a plain one: the first behind the leading `const`s is its type, the last
+  its name, the ones between are stars and qualifiers. A token that is none of these spoils its item's lane.
+- Each lane takes its type's word from the typedef's binding, the tag's record or a table of the keywords, and adds the pointer levels.
+- The reader stops in front of the first item it can't read, and says where that is. The caller reads this one by the general way and goes on behind it,
+  so there is no second set of rules: arrays, bit-fields, function pointers, `aligned` types and unknown names all go there.
+
+Parameter lists (`wf_parse_fn_params_cold`), kept prototypes, the parameters of function pointers, plain function definitions and record bodies
+(`wf_plain_members_warm`) use it. `research/wf0c-next/tools/declfuzz.py` compares two builds over generated declarations and over changed tokens of C
+files: exit codes, messages and objects.
 
 ## Headers on demand (#4961)
 
@@ -411,6 +445,7 @@ walk are in `compiler/pp.c`). Of musl's 294,066 header declarations in 1,336 uni
     qualified types ([#6194](https://github.com/buster14a/buster/issues/6194)), and 2,000 weak and hidden names in each of 72;
   - `dense` ([#5349](https://github.com/buster14a/buster/issues/5349)): 44 headers and 12 units, whose linked program prints what clang's
     does;
+  - `behind`: an `#include` right behind a comment, whose header has only directives in front of one that is taken by its conditions;
   - `mac`, `hdr`, `stk`, `dead`, `used` and `stray`: what a unit does to macros, headers, types, symbols and `used` marks is gone in the
     next one.
 
