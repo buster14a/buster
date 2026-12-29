@@ -2204,7 +2204,7 @@ static uint32_t wf_zero_init_max_depth_cold(WfEngine* eng, uint32_t ty)
     bool ok = true;
     while (ok && depth < 16u)
     {
-        if ((ty & BUSTER_WF_TY_ARRAY) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u)
+        if ((ty & BUSTER_WF_TY_ARRAY) != 0u)
         {
             const uint32_t aid = wf_ty_arr_id(ty);
             if (aid == 0u || aid > eng->arr_count || eng->arr_info[aid].elem_count == 0u)
@@ -2310,7 +2310,7 @@ static bool wf_try_zero_static_init_cold(WfEngine* eng, const uint8_t* kinds, co
     const uint32_t p = *p_io;
     if (p < limit && (unsized_brace || min_sz > 0u))
     {
-        const bool is_arr = (ty & BUSTER_WF_TY_ARRAY) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u;
+        const bool is_arr = (ty & BUSTER_WF_TY_ARRAY) != 0u;
         const bool is_agg = is_arr || ((ty & BUSTER_WF_TY_STRUCT) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u);
         const bool is_vec = wf_ty_is_vector(eng, ty);
         if (!unsized_brace && !is_agg && !is_vec && (ty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_VOID)
