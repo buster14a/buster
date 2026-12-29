@@ -301,6 +301,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "init_walk", 61u, "", 0u },
     { "kr_call", 2u, "", 0u },
     { "label_diff", 11u, "", 0u },
+    { "literal_init", 1u, "", 0u }, // li_unoptimized
     { "loop_return", 1u, "", 0u }, // a `const` object's value
     { "one_reader", 13u, "", 0u },
     { "own_align", 3u, "", 0u },
