@@ -176,8 +176,8 @@ comparison comes [once, after the review](wavefront-timing.md#when): say so in
 the body. While it is open, collect the review findings you have, fix them
 together in separate commits, and validate the resulting head once. Push that
 batch once. Keep intermediate checkpoints on `-wip`. When the required
-checks and reviews clear, follow the owner's queue instructions promptly, or
-[the rule below](#queueing) if there are none.
+checks and reviews clear, follow the owner's queue instructions promptly. If
+there are none, [Dot queues it](#queueing).
 Do not wait for hypothetical feedback.
 
 Avoid merging or rebasing solely to refresh a clean PR. If in doubt,
@@ -190,10 +190,15 @@ their inputs change. The queue still checks its exact candidate.
 
 ## Queueing
 
-The owner, or a session put in charge of the queue, decides what is queued and
-in which order. If nobody does, finished work mustn't lie there: **if your own
-PR has been ready for an hour and nobody has acted on it, queue it yourself**
-(the owner's rule of December 29, 2026).
+**Dot manages the merge queue:** an automatic task of the owner's on ChatGPT
+that reviews PRs and queues what qualifies, in the order of
+[the planner](ci.md#which-pull-request-goes-next). Don't queue your PR beside
+it. If yours is urgent or has to wait, tell the owner: only the owner's own word
+to Dot changes the order, and a comment or a label doesn't.
+
+**If Dot is silent, finished work mustn't lie there.** If your own PR has been
+ready for an hour and nobody has acted on it, queue it yourself (the owner's
+rule of December 29, 2026).
 
 - **Ready** means all of this, for the PR's current head:
   - the review is clear (**REVIEW CLEAR** with that SHA) and no finding or
@@ -204,14 +209,18 @@ PR has been ready for an hour and nobody has acted on it, queue it yourself**
   - it doesn't conflict with main, and waits for no other PR.
 - **The hour** begins when the last of these became true. A new head begins it
   again.
-- **Somebody has acted on it** if they queued it, asked something or said to
-  hold it, on the PR or to you. Then it's theirs to decide. What the owner has
-  said about this PR goes before this rule, to hold it or to queue it at once.
+- **Somebody has acted on it** if they queued it, asked something, or said why it
+  waits or is held, on the PR or to you. A reason that Dot has given counts for
+  as long as it's true: a place behind others, a conflict with one of them, a
+  predecessor, or a hold. Then it's theirs to decide. What the owner has said
+  about this PR goes before this rule, to hold it or to queue it at once.
 - **Come back for it.** Don't wait in the session: set a check for the time when
   the hour is over and go on with other work. Read the PR again right before you
   queue it: its head, its comments and whether it still merges.
-- **Never** queue another agent's PR this way, a draft, or one that needs an
-  exception, such as a result over the 1% limit. Ask the owner about those.
+- **Never** queue another agent's PR this way, a draft, one that was taken out
+  of the queue on purpose, or one that needs an exception, such as a result over
+  the 1% limit. Ask the owner about those. A jump to the front is the owner's
+  decision alone.
 
 From December 28 to 29, 2026, half of the 938 hours that 158 merged PRs were
 open went by after they were clear and green, the wait for the 9700X included.

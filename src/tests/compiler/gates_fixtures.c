@@ -221,6 +221,7 @@ enum WfFxView
     WF_FX_DEFINED,    // every defined STT_FUNC symbol: name
     WF_FX_IMPORTS,    // every undefined symbol of the dynamic symbol table: name, without its version
     WF_FX_TEXT_ADDR,  // every defined STT_FUNC symbol: zero-padded hex st_value and name, sorted by offset
+    WF_FX_FUNC_SECS,  // every defined non-local STT_FUNC symbol: binding, visibility, section name/type/flags, name
 };
 
 typedef struct WfFxLines WfFxLines;
@@ -487,7 +488,31 @@ static void wf_fx_view_file(WfFxLines* lines, WfFxView view, const uint8_t* file
                 }
                 else if (name[0] != '\0')
                 {
-                    wf_fx_view_symbol(lines, view, &sym, name, sections, header.e_shnum);
+                    if (view == WF_FX_FUNC_SECS)
+                    {
+                        const uint32_t bind = ELF64_ST_BIND(sym.st_info);
+                        const uint32_t type = ELF64_ST_TYPE(sym.st_info);
+                        const uint32_t visibility = ELF64_ST_VISIBILITY(sym.st_other);
+                        static const char* const binds[3] = { "LOCAL", "GLOBAL", "WEAK" };
+                        static const char* const visibilities[4] = { "DEFAULT", "INTERNAL", "HIDDEN", "PROTECTED" };
+                        if (bind != STB_LOCAL && type == STT_FUNC && sym.st_shndx != SHN_UNDEF && sym.st_shndx < header.e_shnum)
+                        {
+                            const Elf64_Shdr* const sec = &sections[sym.st_shndx];
+                            const char* const sec_name = wf_fx_string(file, size, &sections[header.e_shstrndx], sec->sh_name);
+                            if (sec_name == NULL)
+                            {
+                                lines->ok = false;
+                            }
+                            else
+                            {
+                                wf_fx_add(lines, "%s %s %s type %#x flags %#" PRIx64 " %s", bind < 3u ? binds[bind] : "OTHER", visibilities[visibility], sec_name, sec->sh_type, (uint64_t)sec->sh_flags, name);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        wf_fx_view_symbol(lines, view, &sym, name, sections, header.e_shnum);
+                    }
                 }
             }
         }
@@ -1263,6 +1288,34 @@ static const char* const wf_fx_attribute_refused[] = {
     "int ar_p(void) { return 1; }\nint ar_late(void) { return 2; }\nint ar_late(void) __attribute__((aligned(256)));",
     "int ar_p(void) { return 1; }\nint ar_t(void) { return 2; }\nint ar_al(void) __attribute__((alias(\"ar_t\"), aligned(256)));",
     "int ar_p(void) { return 1; }\nint ar_self(void) { int ar_self(void) __attribute__((aligned(256))); return 2; }",
+    "int ar_ov(int) __attribute__((overloadable));\nint ar_ov(double);\nint ar_ov(long);",
+    "int ar_ov(int) __attribute__((overloadable));\nint ar_ov(int) { return 0; }",
+    "int ar_ov(int);\nint ar_ov(int) __attribute__((overloadable)) { return 0; }",
+    "int ar_ov() __attribute__((overloadable));",
+    "int ar_ov_v __attribute__((overloadable));",
+    "typedef int ar_ov_t __attribute__((overloadable));",
+    "int ar_ov(int) __attribute__((overloadable));\ndouble ar_ov(int) __attribute__((overloadable));",
+    "int ar_ov(int x) __attribute__((overloadable)) { return x; }\nint ar_ov(int x) __attribute__((overloadable)) { return x + 1; }",
+    "struct ar_s { int x; };\nint ar_ov(int) __attribute__((overloadable));\nint ar_ov(double) __attribute__((overloadable));\nint ar_call(struct ar_s s) { return ar_ov(s); }",
+    "int ar_ov(int, double) __attribute__((overloadable));\nint ar_ov(double, int) __attribute__((overloadable));\nint ar_call(void) { return ar_ov(1, 2); }",
+    "int ar_ov(int) __attribute__((overloadable));\nint ar_ov(double) __attribute__((overloadable));\nvoid *ar_p = (void *)ar_ov;",
+    "int ar_ov(int) __attribute__((overloadable));\nint ar_ov(double) __attribute__((overloadable));\nvoid ar_f(int k) { int (*p)(int) = k ? ar_ov : ar_ov; (void)p; }",
+    "int ar_ov(int) __attribute__((overloadable));\nint ar_ov(double) __attribute__((overloadable));\nvoid ar_f(void) { int (*p)(int) = (0, ar_ov); (void)p; }",
+    "int ar_ov(int) __attribute__((overloadable));\nint ar_ov(double) __attribute__((overloadable));\nvoid ar_f(void) { static int (*p)(int) = 1 ? ar_ov : ar_ov; (void)p; }",
+    "int ar_ov(int) __attribute__((overloadable));\nint ar_ov(double) __attribute__((overloadable));\nvoid ar_f(void) { static int (*p)(int) = (0, ar_ov); (void)p; }",
+    "int ar_ov(int) __attribute__((overloadable));\nint ar_ov(double) __attribute__((overloadable));\nint (*ar_gp)(int) = 1 ? ar_ov : ar_ov;",
+    "int ar_ov(int) __attribute__((overloadable));\nint ar_ov(double) __attribute__((overloadable));\nint (*ar_gp)(int) = (0, ar_ov);",
+    "int ar_ov(int) __attribute__((overloadable));\nint ar_ov(double) __attribute__((overloadable));\nint ar_f(void) { return (*ar_ov)(1); }",
+    "int ar_ov(int) __attribute__((overloadable));\nint ar_ov(double) __attribute__((overloadable));\nvoid ar_f(void) { int (*p)(int) = &(&ar_ov); (void)p; }",
+    "int ar_ov(int) __attribute__((overloadable));\nint ar_ov(double) __attribute__((overloadable));\nvoid ar_f(void) { int (*p)(int) = ({ ar_ov; }); (void)p; }",
+    "int ar_ov(int) __attribute__((overloadable));\nint ar_ov(double) __attribute__((overloadable));\nint ar_f(void) { return (int)sizeof(ar_ov); }",
+    "enum ar_e0 { AR_Z0 = 0 };\nstruct ar_q;\nint ar_ov(signed char) __attribute__((overloadable));\nint ar_ov(struct ar_q *) __attribute__((overloadable));\nint ar_ov(float _Complex) __attribute__((overloadable));\nint ar_call(void) { return ar_ov(AR_Z0); }",
+    "#define AR_P10(p) int p##0,int p##1,int p##2,int p##3,int p##4,int p##5,int p##6,int p##7,int p##8,int p##9\n#define AR_A10 0,0,0,0,0,0,0,0,0,0\nint ar_ov(AR_P10(a),AR_P10(b),AR_P10(c),AR_P10(d),int *,int) __attribute__((overloadable));\nint ar_call(long *p) { return ar_ov(AR_A10,AR_A10,AR_A10,AR_A10,p,1); }",
+    "#define AR_P10(p) int p##0,int p##1,int p##2,int p##3,int p##4,int p##5,int p##6,int p##7,int p##8,int p##9\n#define AR_A10 0,0,0,0,0,0,0,0,0,0\nint ar_ov(AR_P10(a),AR_P10(b),AR_P10(c),AR_P10(d),int,double) __attribute__((overloadable));\nint ar_ov(AR_P10(a),AR_P10(b),AR_P10(c),AR_P10(d),double,int) __attribute__((overloadable));\nint ar_call(void) { return ar_ov(AR_A10,AR_A10,AR_A10,AR_A10,1,2); }",
+    "#define AR_M1(n) struct ar_m##n { int x; }; int ar_ov(struct ar_m##n *) __attribute__((overloadable));\n#define AR_M10(t) AR_M1(t##0) AR_M1(t##1) AR_M1(t##2) AR_M1(t##3) AR_M1(t##4) AR_M1(t##5) AR_M1(t##6) AR_M1(t##7) AR_M1(t##8) AR_M1(t##9)\nAR_M10(1) AR_M10(2) AR_M10(3) AR_M10(4) AR_M10(5) AR_M10(6) AR_M10(7)\nint ar_call(void) { return ar_ov(0); }",
+    "int ar_ov(int) __attribute__((overloadable, unavailable));\nint ar_ov(double) __attribute__((overloadable));\nint ar_call(void) { return ar_ov(1); }",
+    "int ar_ov(int) __attribute__((overloadable, unavailable));\nint ar_call(void) { return sizeof(ar_ov(1)); }",
+    "#include <tgmath.h>\ndouble ar_tg(int *p) { return fabs(p); }",
 };
 
 // alias.c's objects declared with `alias` (#5855) have clang's symbols (and sizes), and the program linked with
@@ -1603,6 +1656,27 @@ static void wf_fx_priority_batch(WfFx* fx)
     }
 }
 
+// overloadable.c's mangled symbols and custom sections (#6927, #5792) equal clang's, and the program linked with
+// overloadable_main.c prints clang's values. LEVEL is "" or the optimizer's.
+static void wf_fx_overloadable(WfFx* fx, const char* level)
+{
+    char src[BUSTER_WF_FX_PATH], main_c[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], main_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, clang_o, "ov_clang.o");
+    wf_fx_out(fx, main_o, "ov_main.o");
+    wf_fx_out(fx, wf_o, "ov_wf.o");
+    wf_fx_in(fx, src, "attributes/overloadable.c");
+    wf_fx_in(fx, main_c, "attributes/overloadable_main.c");
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-w", "-c", src, "-o", clang_o), "clang's overloadable.c") &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", "-w", src, "-o", wf_o, level[0] != '\0' ? level : NULL), "overloadable.c") &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-c", main_c, "-o", main_o), "overloadable_main.c"))
+    {
+        const WfFxView view = level[0] != '\0' ? WF_FX_SYMBOLS : WF_FX_KINDS;
+        wf_fx_same_view(fx, "overloadable.c", clang_o, wf_o, view, "overloadable symbols");
+        wf_fx_same_view(fx, "overloadable.c", clang_o, wf_o, WF_FX_SECTIONS, "overloadable sections");
+        wf_fx_same_program(fx, "overloadable.c", main_o, clang_o, wf_o);
+    }
+}
+
 // linkage.c's weak, visibility and ifunc symbols equal clang's, and the program linked -no-pie with linkage_main.c (which
 // overrides the weak definitions) prints clang's values. LEVEL is "" or the optimizer's.
 static void wf_fx_linkage(WfFx* fx, const char* level)
@@ -1678,14 +1752,57 @@ static void wf_fx_fn_section(WfFx* fx)
     }
 }
 
+// Attributes immediately before the first parameter declaration of an old-style function definition belong to the
+// function, matching clang (#6624): weak, aligned(256), visibility("hidden") and section("sx"). LEVEL is "" or the optimizer's.
+static void wf_fx_kr_attrs(WfFx* fx, const char* level)
+{
+    char src[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH];
+    wf_fx_in(fx, src, "attributes/kr_attrs.c");
+    wf_fx_out(fx, clang_o, "kr_attrs_clang.o");
+    wf_fx_out(fx, wf_o, "kr_attrs.o");
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-w", "-c", src, "-o", clang_o), "clang's kr_attrs.c") &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", "-w", src, "-o", wf_o, level[0] != '\0' ? level : NULL), "kr_attrs.c"))
+    {
+        wf_fx_same_view(fx, "kr_attrs.c", clang_o, wf_o, WF_FX_FUNC_SECS, "function symbols and sections");
+        const uint64_t want_align = wf_fx_text_align(clang_o);
+        const uint64_t got_align = wf_fx_text_align(wf_o);
+        if (want_align < 256u || got_align != want_align)
+        {
+            wf_fx_fail(fx, "kr_attrs.c: .text is aligned to %" PRIu64 ", clang's to %" PRIu64, got_align, want_align);
+        }
+        for (uint32_t side = 0u; side < 2u; side += 1u)
+        {
+            WfFxLines addrs = wf_fx_view(side == 0u ? clang_o : wf_o, WF_FX_TEXT_ADDR);
+            bool found = false;
+            uint64_t addr = 0u;
+            for (uint32_t i = 0u; i < addrs.count && !found; i += 1u)
+            {
+                char* end = NULL;
+                const uint64_t v = strtoull(addrs.line[i], &end, 16);
+                if (end != NULL && end[0] == ' ' && strcmp(end + 1, "a2") == 0)
+                {
+                    addr = v;
+                    found = true;
+                }
+            }
+            if (!addrs.ok || !found || (addr & 255u) != 0u)
+            {
+                wf_fx_fail(fx, "kr_attrs.c (%s): a2 is not at a multiple of 256 (found=%u, addr=%#" PRIx64 ")", side == 0u ? "clang" : "wavefront", (unsigned)found, addr);
+            }
+            wf_fx_free(&addrs);
+        }
+    }
+}
+
 // linkage.c, and sections.c adds clang's sections (name, type and flags of each .init_array/.fini_array[.N], named section
-// and its .rela). EXTRA is buster-ld, or a level of the optimizer, for linkage.c alone.
+// and its .rela). EXTRA is buster-ld, or a level of the optimizer, for linkage.c, kr_attrs.c and overloadable.c alone.
 static void wf_fx_attributes(WfFx* fx)
 {
     char src[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH];
     wf_fx_out(fx, clang_o, "clang.o");
     wf_fx_out(fx, wf_o, "wf.o");
     wf_fx_linkage(fx, "");
+    wf_fx_kr_attrs(fx, "");
     wf_fx_in(fx, src, "attributes/sections.c");
     if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-c", src, "-o", clang_o), "clang's sections.c") &&
         wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", src, "-o", wf_o), "sections.c"))
@@ -1698,9 +1815,10 @@ static void wf_fx_attributes(WfFx* fx)
     wf_fx_align_batch(fx);
     wf_fx_fn_section(fx);
     wf_fx_priority_batch(fx);
-    static const char* const words[5] = { "attribute", "alias", "ifunc", "weak", "cleanup" };
-    wf_fx_refused(fx, "", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), words, 5u);
-    printf("attribute fixtures: %u failures (linkage.c, sections.c, alias.c and fn_align.c against clang%s, %u refused units)\n", fx->bad,
+    wf_fx_overloadable(fx, "");
+    static const char* const words[9] = { "attribute", "alias", "ifunc", "weak", "cleanup", "overloadable", "overloaded", "matching", "unavailable" };
+    wf_fx_refused(fx, "", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), words, 9u);
+    printf("attribute fixtures: %u failures (linkage.c, sections.c, alias.c, fn_align.c and overloadable.c against clang%s, %u refused units)\n", fx->bad,
            fx->extra[0] != '\0' ? ", with buster-ld too" : "", BUSTER_WF_FX_COUNT(wf_fx_attribute_refused));
 }
 
@@ -4225,7 +4343,9 @@ static int wf_fx_main(int argc, char** argv)
                 if (fx.extra[0] == '-')
                 {
                     wf_fx_linkage(&fx, fx.extra);
-                    printf("attribute fixtures: %u failures (linkage.c against clang)\n", fx.bad);
+                    wf_fx_overloadable(&fx, fx.extra);
+                    wf_fx_kr_attrs(&fx, fx.extra);
+                    printf("attribute fixtures: %u failures (linkage.c, overloadable.c and kr_attrs.c against clang)\n", fx.bad);
                 }
                 else
                 {

@@ -503,10 +503,15 @@ static bool wf_expr_binop_atomic_cold(WfEngine* eng, WfVal* out)
     const WfVal lv = eng->expr_io[0];
     const uint8_t tok = (uint8_t)eng->expr_io[1];
     const uint8_t dst = (uint8_t)((eng->expr_io[1] >> 8) & 15u);
-    const WfVal rv = wf_emit_atomic_read_cold(eng, eng->expr_io[2]);
+    WfVal rv = wf_emit_atomic_read_cold(eng, eng->expr_io[2]);
     const bool assigns = tok >= WF_TOK_ASSIGN && tok <= WF_TOK_SHR_ASSIGN;
     const bool memory = assigns && wf_val_is_atomic_memory(eng, lv);
     const bool pointer = assigns && wf_val_is_atomic_pointer(lv);
+    if (BUSTER_UNLIKELY((memory || pointer || (assigns && wf_ty_is_atomic_pointer(wf_val_type(lv)))) && wf_val_is_ov(rv)))
+    {
+        const uint8_t rdst = (!wf_val_is_stack(lv) && !wf_val_is_imm(lv) && wf_val_reg(lv) == WF_REG_R11) ? WF_REG_RCX : WF_REG_R11;
+        rv = wf_ov_emit_addr_cold(eng, wf_ov_val_id(rv), (WfType){ 0u, 0u }, rdst);
+    }
     eng->expr_io[2] = rv;
     if (memory)
     {

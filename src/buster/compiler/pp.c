@@ -44,13 +44,6 @@ static uint32_t wf_src_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, u
     return off;
 }
 
-#if !BUSTER_WF_CXX
-#if BUSTER_WF_ENABLE_TRACE
-// Test hook: with --no-trigraph-memory a text with trigraphs isn't made writable, so a mapped one stays read-only.
-static bool wf_test_no_trigraph_memory;
-#endif
-#endif
-
 // Rewrites lone carriage returns ('\r' not followed by '\n') to '\n' in place in the bytes from FIRST to LAST of the N at S
 // (#6654). Where these two are inside the text, a byte that isn't part of a splice stands before them (wf_cr_border).
 // Restores `\<LF><CR>` as `\<CR><LF>` (matching main and clang inside #define); behind `\<CR><LF>` a '\r' is a newline of its
@@ -274,7 +267,7 @@ static uint32_t wf_replace_trigraphs_cold(WfEngine* eng, uint8_t* s, uint32_t n)
         {
             const uintptr_t from = (uintptr_t)(s + i) & ~(uintptr_t)4095u;
 #if BUSTER_WF_ENABLE_TRACE
-            const bool ask = !wf_test_no_trigraph_memory;
+            const bool ask = !wf_test_no_text_memory;
 #else
             const bool ask = true;
 #endif
@@ -5715,10 +5708,10 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
         // __DATE__ (4) or __TIME__, the same in a whole unit.
         if (!eng->pp_has_unit_time)
         {
-            eng->pp_unit_time = wf_os_now();
+            eng->pp_unit_time = wf_pp_local_time_cold(wf_os_now());
             eng->pp_has_unit_time = true;
         }
-        const WfLocalTime now = wf_pp_local_time_cold(eng->pp_unit_time);
+        const WfLocalTime now = eng->pp_unit_time;
         uint8_t text[16];
         uint32_t len = 0u;
         text[len++] = '"';
@@ -19206,6 +19199,8 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
         }
     }
     const WfMacro* const mac = &eng->macros[mid];
+    const uint32_t callee = mac->ident_id; // the rows can move while the arguments are read
+    const bool has_own = mac->cached_own != 0u;
     const uint32_t mode = mac->tok_count == 0u ? 4u : made != 0u ? 7u : mac->cached_mode;
     const WfPpTmpl* const tmpl = &eng->pp_tmpls[mode == 7u && p->ok ? (made != 0u ? made : mac->param_start) : 0u];
     const uint8_t flags = mode == 7u ? tmpl->flags : 0u;
@@ -19254,7 +19249,7 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
                 wf_pp_plan_copy(p, text + from, t - from);
                 if (BUSTER_UNLIKELY(joins) && p->ok)
                 {
-                    wf_pp_plan_hide(p, p->count - (t - from), mac->ident_id);
+                    wf_pp_plan_hide(p, p->count - (t - from), callee);
                 }
                 from = t + 1u;
                 kept |= 1u << param;
@@ -19277,7 +19272,7 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
                     wf_pp_plan_copy(p, p->text + arg, n);
                     if (BUSTER_UNLIKELY(p->loose || (n == 1u && wf_pp_plan_has_macros(p, arg, arg_end))))
                     {
-                        wf_pp_plan_settle(p, first, mac->ident_id, made != 0u ? slot : eng->macro_pdep[mid], true);
+                        wf_pp_plan_settle(p, first, callee, made != 0u ? slot : eng->macro_pdep[mid], true);
                     }
                     wf_pp_plan_operand(p, first, 0u);
                     p->flags[first] = (uint8_t)((p->flags[first] & ~BUSTER_WF_PP_SPACE) | (how & BUSTER_WF_PP_SPACE));
@@ -19319,7 +19314,7 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
                     }
                     if (BUSTER_UNLIKELY(p->loose))
                     {
-                        wf_pp_plan_settle(p, first, mac->ident_id, made != 0u ? slot : eng->macro_pdep[mid], true);
+                        wf_pp_plan_settle(p, first, callee, made != 0u ? slot : eng->macro_pdep[mid], true);
                     }
                     starts[param] = (uint16_t)first;
                     ends[param] = (uint16_t)p->count;
@@ -19335,7 +19330,7 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
         wf_pp_plan_copy(p, text + from, text_n - from);
         if (BUSTER_UNLIKELY(joins) && p->ok)
         {
-            wf_pp_plan_hide(p, p->count - (text_n - from), mac->ident_id);
+            wf_pp_plan_hide(p, p->count - (text_n - from), callee);
             p->pastes = true;
             wf_pp_plan_paste(p, start);
         }
@@ -19346,9 +19341,9 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
             p->ok = !wf_pp_plan_has_macros(p, open + places[param] + 1u, open + places[param + 1u]);
         }
     }
-    if (BUSTER_UNLIKELY(p->loose || mac->cached_own != 0u || (made_flags & BUSTER_WF_CF_BLUE_PAINT) != 0u) && p->ok)
+    if (BUSTER_UNLIKELY(p->loose || has_own || (made_flags & BUSTER_WF_CF_BLUE_PAINT) != 0u) && p->ok)
     {
-        wf_pp_plan_settle(p, result, mac->ident_id, 0u, false);
+        wf_pp_plan_settle(p, result, callee, 0u, false);
     }
     // What a `##` makes in an argument that is dropped would still have to be looked at.
     for (uint32_t param = 0u; param < wants && (pastes & inside) != 0u && p->ok; param += 1u)
@@ -19997,11 +19992,10 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_here_cold(WfEngine* eng, ui
             if (all && ok)
             {
                 // Parameters and commas in turn: no more than 8 and 7.
-                const __mmask16 commas = (__mmask16)0xaaaau;
-                _mm_storeu_si128((__m128i*)(void*)(eng->pp_tok_kind + to), _mm_mask_set1_epi8(_mm_set1_epi8((char)WF_TOK_PP_PARAM), commas, (char)WF_TOK_COMMA));
-                _mm_storeu_si128((__m128i*)(void*)(eng->pp_tok_len + to), _mm_maskz_set1_epi8(commas, 1));
+                _mm_storeu_si128((__m128i*)(void*)(eng->pp_tok_kind + to), _mm_set1_epi16((short)(WF_TOK_PP_PARAM | WF_TOK_COMMA << 8)));
+                _mm_storeu_si128((__m128i*)(void*)(eng->pp_tok_len + to), _mm_set1_epi16(0x0100));
                 _mm_storeu_si128((__m128i*)(void*)(eng->pp_tok_flags + to), _mm_cvtsi32_si128(flags_of));
-                _mm512_storeu_si512((void*)(eng->pp_tok_data + to), _mm512_maskz_add_epi32((__mmask16)~commas, _mm512_set1_epi32((int)rest), _mm512_srli_epi32(_mm512_cvtepu8_epi32(_mm_load_si128((const __m128i*)(const void*)wf_iota64)), 1)));
+                _mm512_storeu_si512((void*)(eng->pp_tok_data + to), _mm512_maskz_mov_epi32((__mmask16)0x5555u, _mm512_add_epi32(_mm512_set1_epi32((int)rest), _mm512_srli_epi32(_mm512_cvtepu8_epi32(_mm_load_si128((const __m128i*)(const void*)wf_iota64)), 1))));
                 to += 2u * va_argc - 1u;
             }
         }
@@ -20043,7 +20037,7 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_here_cold(WfEngine* eng, ui
 static inline void wf_pp_stream_literals(const WfEngine* eng, WfPpTok* out, uint32_t text, uint32_t n, uint32_t soff)
 {
     const __m512i step = _mm512_setr_epi32(0, 16, 0, 0, 1, 17, 0, 0, 2, 18, 0, 0, 3, 19, 0, 0);
-    const __m512i place = _mm512_maskz_set1_epi32((__mmask16)0x4444u, (int)soff);
+    const __m512i place = _mm512_maskz_mov_epi32((__mmask16)0x4444u, _mm512_set1_epi32((int)soff));
 #pragma clang loop unroll(disable)
     for (uint32_t i = 0u; i < n; i += 16u)
     {
@@ -20054,7 +20048,7 @@ static inline void wf_pp_stream_literals(const WfEngine* eng, WfPpTok* out, uint
         const __m512i datas = _mm512_loadu_si512((const void*)(eng->pp_tok_data + text + i));
         for (uint32_t k = 0u; k < 4u; k += 1u)
         {
-            const __m512i four = _mm512_maskz_permutex2var_epi32((__mmask16)0x3333u, heads, _mm512_add_epi32(step, _mm512_set1_epi32((int)(4u * k))), datas);
+            const __m512i four = _mm512_maskz_mov_epi32((__mmask16)0x3333u, _mm512_permutex2var_epi32(heads, _mm512_add_epi32(step, _mm512_set1_epi32((int)(4u * k))), datas));
             _mm512_storeu_si512((void*)(out + i + 4u * k), _mm512_or_si512(four, place));
         }
     }
@@ -20316,7 +20310,7 @@ static inline uint32_t wf_pp_stream_to_tile(uint8_t* out_k, uint32_t* out_d, con
         const __mmask16 none = _mm_cmpeq_epi8_mask(kinds, _mm_set1_epi8((char)WF_TOK_OTHER)) | _mm_cmpeq_epi8_mask(kinds, _mm_set1_epi8((char)WF_TOK_PP_EMPTY)) |
                                _mm_cmpeq_epi8_mask(kinds, _mm_set1_epi8((char)WF_TOK_PP_PLACEMARKER));
         const __mmask16 keep = (__mmask16)(_bzhi_u32(UINT32_MAX, count) & ~(uint32_t)none);
-        _mm_storeu_si128((__m128i*)(void*)(out_k + out_n), _mm_maskz_compress_epi8(keep, kinds));
+        _mm_storeu_si128((__m128i*)(void*)(out_k + out_n), _mm512_castsi512_si128(_mm512_maskz_compress_epi8(keep, _mm512_castsi128_si512(kinds))));
         _mm512_storeu_si512((void*)(out_d + out_n), _mm512_maskz_compress_epi32(keep, datas));
         floats |= keep & _mm_cmpeq_epi8_mask(kinds, _mm_set1_epi8((char)WF_TOK_FLOAT));
         out_n += (uint32_t)_mm_popcnt_u32(keep);
@@ -22172,7 +22166,7 @@ static __attribute__((noinline)) bool wf_pp_plan_run_calls(WfSoaCtx* ctx, uint8_
 
 BUSTER_WF_WARM_FE
 static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
-    WfSoaCtx* ctx, uint32_t mid, const WfMacro* mac, const WfPpTmpl* tmpl,
+    WfSoaCtx* ctx, uint32_t mid, const WfPpTmpl* tmpl,
     const uint8_t* src_k, const uint32_t* src_d, uint32_t src_end_flags,
     uint32_t next_i, const uint32_t* in_arg_s, const uint32_t* in_arg_e, uint16_t arg_mac_mask)
 {
@@ -22187,7 +22181,7 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
     bool prep_ok = true;
     uint32_t res_next = UINT32_MAX;
 
-    if (mac->mac_kind == WF_MAC_FUNC)
+    if (eng->macros[mid].mac_kind == WF_MAC_FUNC)
     {
         _mm512_storeu_si512((void*)sa.arg_s, _mm512_loadu_si512((const void*)in_arg_s));
         _mm512_storeu_si512((void*)sa.arg_e, _mm512_loadu_si512((const void*)in_arg_e));
@@ -22247,8 +22241,9 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
     if (prep_ok)
     {
         const uint64_t prev_bloom = ctx->active_bloom;
-        ctx->active_ids[ctx->active_cnt++] = mac->ident_id;
-        ctx->active_bloom = prev_bloom | (UINT64_C(1) << (mac->ident_id & 63u));
+        const uint32_t ident_id = eng->macros[mid].ident_id; // an argument that uses a waiting macro can move the rows
+        ctx->active_ids[ctx->active_cnt++] = ident_id;
+        ctx->active_bloom = prev_bloom | (UINT64_C(1) << (ident_id & 63u));
         const uint32_t on0 = ctx->out_n;
         uint32_t on = on0;
         const uint8_t* const bks = eng->pp_tok_kind + tmpl->lit_off;
@@ -22890,7 +22885,7 @@ static uint32_t wf_pp_exec_mac_soa(
         if (mac->mac_kind != WF_MAC_FUNC)
         {
             res_next = wf_pp_exec_tmpl_slow_cold(
-                ctx, mid, mac, tmpl, src_k, src_d, src_end_flags, in_i + 1u, NULL, NULL, 0u);
+                ctx, mid, tmpl, src_k, src_d, src_end_flags, in_i + 1u, NULL, NULL, 0u);
         }
         else
         {
@@ -22999,7 +22994,7 @@ static uint32_t wf_pp_exec_mac_soa(
                 else
                 {
                     res_next = wf_pp_exec_tmpl_slow_cold(
-                        ctx, mid, mac, tmpl, src_k, src_d, src_end_flags, next_i, arg_s, arg_e, arg_mac_mask);
+                        ctx, mid, tmpl, src_k, src_d, src_end_flags, next_i, arg_s, arg_e, arg_mac_mask);
                 }
             }
         }
@@ -23072,7 +23067,7 @@ static uint32_t wf_pp_exec_mac_soa(
                                        &va_tmpl, va_arg_s, va_arg_e, &va_mac_mask, &va_next_i, &va_pdep_slot))
         {
             res_next = wf_pp_exec_tmpl_slow_cold(
-                ctx, mid, mac, &va_tmpl, src_k, src_d, src_end_flags, va_next_i,
+                ctx, mid, &va_tmpl, src_k, src_d, src_end_flags, va_next_i,
                 va_arg_s, va_arg_e, va_mac_mask);
             if (res_next != UINT32_MAX && BUSTER_UNLIKELY(eng->hdr_rec_active))
             {

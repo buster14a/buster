@@ -254,6 +254,7 @@ struct WfVlUnit
 // init_walk.c has 108 initializers in static and automatic objects whose values replace earlier ones, change a union's
 // member, go behind a union or into anonymous members, or fill GNU ranges (#6113, #6114, #6115, #6120, #6205);
 // init_range_gnu.c, against gcc, has ranges of addresses, labels and values with side effects (#5760).
+// init_none.c has members `[0]`, whose values are dropped, and flexible ones (#6495).
 // init_outer.c has arrays of 20 or more elements that outer designators come back to in other orders (#6254).
 // init_places.c has what one walk decides for static and automatic objects and for counts (#6202): 40 structures inside one another,
 // braces around anonymous members (#6890), unions that start with unnamed bits, stand in a row or inside another one (#6912), the parts of
@@ -644,6 +645,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "open_array_len", true },
     { "init_again", true },
     { "init_arith", true },
+    { "init_none", true },
     { "init_outer", true },
     { "init_places", true },
     { "init_range_struct", true },
@@ -678,11 +680,13 @@ static const WfVlUnit wf_vl_units[] = {
     { "numeric_literals", true },
     { "offsetof_index", true },
     { "omitted_init", true },
+    { "overloadable", true },
     { "packed_bitfield", false },
     { "paren_depth", true },
     { "paren_str", true },
     { "pointee_addr", true },
     { "pp_grow", true },
+    { "pp_late", true },
     { "pp_made_names", true },
     { "pp_open_call", true },
     { "pp_order", true },
@@ -754,6 +758,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "stmt_expr_live", true },
     { "stmt_expr_return", true },
     { "stmt_expr_value", true },
+    { "param_align", true },
     { "str_address", true },
     { "str_char", false },
     { "str_int", false },
@@ -770,6 +775,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "syscalls", true },
     { "t1l_pp", true },
     { "tag_scope", true },
+    { "tgmath_ctrl", true },
     { "ternary_wide", false },
     { "tiles", true },
     { "tls_addr", true },
@@ -4841,9 +4847,9 @@ static void wf_vl_depths(WfFx* fx)
     wf_dr_write(fx, "hash.c", "#define BAD(x) x # 1\nint f(void) { return BAD(1); }\n");
     wf_vl_clang(fx, "a macro's '#' without a parameter", wf_dr_at(fx, "hash.c"), NULL, false);
     wf_vl_refuse(fx, "a macro's '#' without a parameter", wf_dr_at(fx, "hash.c"), NULL, NULL, "not followed by a macro parameter", NULL, 0u);
-    // Each case of elide_refuse.c, within 10 seconds and with clang's diagnostic (#5375). The last names a type that no header
+    // Each case of elide_refuse.c, within 10 seconds and with clang's diagnostic (#5375). The ninth names a type that no header
     // declares.
-    for (uint32_t i = 1u; i <= 9u; i += 1u)
+    for (uint32_t i = 1u; i <= 13u; i += 1u)
     {
         char option[32];
         snprintf(option, sizeof(option), "-DCASE=%u", i);

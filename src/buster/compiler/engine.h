@@ -59,6 +59,13 @@
 #define BUSTER_WF_CHECK_LABELS 0
 #endif
 
+// Another, off by default (its ASan+UBSan and MSan builds turn it on): every table that can grow and the tile start as small as a small unit's and
+// grow by a sixteenth, from some size on by a quarter, so that they move often. What they leave is overwritten, so that a pointer kept across a move reads garbage, and 64 bytes behind
+// each column may not be written: the process ends with the table's number if they were (wf_check_tables).
+#ifndef BUSTER_WF_CHECK_TABLES
+#define BUSTER_WF_CHECK_TABLES 0
+#endif
+
 // The same for the shapes of declarators that are read without wf_parse_decl_item_cold: each asks the reader too and ends the
 // process if it says something else (wf_check_declarator).
 #ifndef BUSTER_WF_CHECK_DECLARATORS
@@ -1435,6 +1442,8 @@ typedef uint64_t WfVal;
 #define BUSTER_WF_VAL_STACK UINT64_C(0x40)
 #define BUSTER_WF_VAL_FAST_LOCAL UINT64_C(0x80)
 
+#define BUSTER_WF_SIZEOF_DEPTH 255u // operands of `sizeof` in one another, as for parentheses. `sizeof sizeof x` has none.
+
 static inline __attribute__((always_inline)) WfVal wf_val_pack(uint8_t reg, uint32_t flags, uint32_t type, int32_t disp)
 {
     return ((uint64_t)(reg & 15u)) | ((uint64_t)(flags & 0xf0u)) |
@@ -1764,7 +1773,7 @@ enum WfSymKind
     WF_SYM_ENUM_CONST = 8,
     WF_SYM_TLS = 9,
     WF_SYM_VLA = 10, // an array of variable length (#5560): bits [32:63]=the frame slot that holds its address
-    WF_SYM_LOCAL_ALIGNED = 11, // over-aligned local in a 16-aligned frame (#6098): [32:59]=top>>4, [60:63]=log2(align)
+    WF_SYM_LOCAL_ALIGNED = 11, // over-aligned local or parameter in a 16-aligned frame (#6098, #6624): [32:59]=top>>4, [60:63]=log2(align)
 };
 
 typedef uint64_t WfBind;
@@ -1843,6 +1852,14 @@ static inline uint32_t wf_bind_fn_plain_nparams(WfBind b)
 // The same of a function whose first declaration is a definition with an empty list, `int f() { ... }`: a prototype behind it has to take
 // no parameters (C17 6.7.6.3p15), though a call isn't checked (wf_keep_no_params_cold).
 #define BUSTER_WF_FUNC_NO_PARAMS_SIG 0x7ffeu
+// Sentinel signature number for a name that owns an `__attribute__((overloadable))` overload set (#6927):
+// `needs_full` (bit 32) is also set so direct calls escape the hot path with zero cost on other units.
+#define BUSTER_WF_FUNC_OVERLOAD_SIG 0x7ffdu
+
+static inline bool wf_bind_fn_is_overload(WfBind b)
+{
+    return (b & 0x8fu) == WF_SYM_FUNC && wf_bind_fn_sig(b) == BUSTER_WF_FUNC_OVERLOAD_SIG;
+}
 
 static inline WfBind wf_bind_func_open(uint32_t ret_type)
 {
@@ -2957,6 +2974,9 @@ struct WfSymAlias
 #define BUSTER_WF_LINK_ALWAYS_INLINE 0x80u
 // `target(...)` (#6793): changes per-function AVX / AVX-512F bare-vector return ABI.
 #define BUSTER_WF_LINK_TARGET 0x100u
+// `overloadable` and `unavailable` (#6927): Clang C function overloading and availability diagnostics.
+#define BUSTER_WF_LINK_OVERLOADABLE 0x200u
+#define BUSTER_WF_LINK_UNAVAILABLE 0x400u
 // Per-function target(...) AVX / AVX-512F state bits (#6793).
 #define BUSTER_WF_TGT_AVX_ON 0x01u
 #define BUSTER_WF_TGT_AVX512F_ON 0x02u
@@ -4138,8 +4158,15 @@ struct WfEngine
     // Initializers in progress, mapped at the first one: the levels [0, ginit_top) of static ones (wf_init_global_run_cold), and the frames
     // [0, init_frame_top) of all.
     WfInitStack* init_stack;
+    // `__attribute__((overloadable))` and `__attribute__((unavailable))` (compiler/lower_overload.c, #6927), mapped on first use.
+    struct WfOverloadTable* overloads;
     uint32_t const_scope_gen;
     uint8_t const_val_count; // of const_vals
+    bool has_overloads;
+    uint8_t sizeof_depth; // of those that wf_check_inner_sizeof_cold is reading
+    bool ov_named; // wf_ov_is_named's answer as long as there are ov_named_at names
+    uint32_t ov_named_at;
+    uint32_t ov_visible_limit;
     uint32_t ginit_top;
     uint32_t init_frame_top;
 
@@ -4290,7 +4317,7 @@ struct WfEngine
     uint16_t cond_ran_du_def_mask[BUSTER_WF_CH_MAX];
 
     // The time that __DATE__ and __TIME__ have in this unit, once one of them was expanded.
-    time_t pp_unit_time;
+    WfLocalTime pp_unit_time;
     bool pp_has_unit_time;
     // A _Pragma expanded (#5303): its WF_TOK_PRAGMA_OP ( string ) waits in the tile for wf_pp_pragma_ops_cold.
     bool pp_pragma_pending;
@@ -4443,6 +4470,10 @@ struct WfEngine
     uint32_t tls_reloc_cap;
     WfParamMask cur_param_kr_promoted_mask;
     uint32_t late_object_count;
+    // Per-parameter explicit `aligned(...)` codes recorded on function definitions (#6624). Empty for ordinary units.
+    struct WfParamAlign* param_aligns;
+    uint32_t param_align_count;
+    uint32_t param_align_cap;
 #if BUSTER_WF_OPT
     // Opt-only context pointer (strictly absent from -O0 WfEngine -> +0 B in -O0 structs, #5522 Opt-1.3).
     WfOptCtx* opt;
@@ -4896,6 +4927,7 @@ static void wf_opt_record_struct_fields_cold(
     WfEngine* eng, uint32_t sid, bool is_union, bool is_packed, uint32_t attr_align,
     uint32_t body_start, uint32_t body_end);
 static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end, uint32_t name_id, bool no_comma);
+BUSTER_WF_COLD static bool wf_opt_rename_fn_cold(WfEngine* eng, uint32_t old_id, uint32_t new_id);
 static void wf_opt_stream_spec_begin_cold(WfEngine* eng, uint32_t decl_start, uint32_t spec_end);
 static void wf_opt_stream_decls_record_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end);
 static bool wf_opt_capture_fn_cold(
@@ -6327,6 +6359,7 @@ struct WfDeferredInline
     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
     uint32_t tags_known; // WfEngine's
     uint32_t protos_known; // WfEngine's (#6732)
+    uint32_t ov_limit; // overload candidate count at definition time (#6927)
 };
 
 #if BUSTER_WF_OPT

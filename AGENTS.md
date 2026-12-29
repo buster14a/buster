@@ -258,14 +258,15 @@ accommodate module detail.
 - Judge other agents' reviews and warnings yourself: fix what you confirm and
   answer the rest with reasons. Issue claims, the 9700X's lock and the
   `cores` queue still bind.
-- Queue your own PR if it was [ready](docs/commands/agent-sessions.md#queueing)
-  for an hour and nobody acted on it.
+- Dot manages the merge queue. Queue your own PR only if it was
+  [ready](docs/commands/agent-sessions.md#queueing) for an hour and nobody
+  acted on it.
 
 ## Fix what you notice
 
 Fix simple bugs (related or not) and bugs in line with your issue instead of
 filing and leaving them; search open issues first and respect existing claims.
-Related fixes join your PR as own commits; unrelated fixes share one
+Related fixes join your PR as separate commits; unrelated fixes share one
 second PR from `<session branch>-fixes` (pushed without asking). Test each as you
 write it and the batch once ([rules](docs/commands/agent-sessions.md#fix-what-you-notice)).
 
@@ -334,10 +335,9 @@ for **all timings and benchmarks** (`BUSTER_DEBUG_INFO=0` omits `-g`),
 changing translation units, flags or code-placement experiments.
 `build/` is disposable; never commit generated binaries or captures.
 
-## Current repository and exact smoke commands
+## Smoke commands
 
-From the repository root, on the approved Linux Ryzen 7 9700X host. Pick from
-this list: build, then run the commands of the module
+From the repository root, on the Ryzen 7 9700X. Build, then run the commands of the module
 you changed, and its benchmark only where "How much to check" asks for one. The
 wavefront compiler's gate is `wf_gates` ([guide](docs/commands/wavefront.md#wf_gates)).
 
@@ -371,7 +371,7 @@ index](docs/commands/README.md#detailed-sections).
 
 - `./build.sh, build-work`, `wf_bench --build-times` (against the base's) — [guide](docs/commands/build.md).
 - `check-call-graph, test-call-graph` — `call_graph.c` — [guide](docs/commands/call-graph.md).
-- `correctness.tests, costs, nightly observe, nightly-incident, queue-conflicts, campaign, /bench` — `src/buster/tools/ci/` —
+- `correctness.tests, costs, nightly observe, nightly-incident, queue-conflicts, queue-plan, campaign, /bench` — `src/buster/tools/ci/` —
   [guide](docs/commands/ci.md).
 - `dco status, audit, compose` — `src/buster/tools/ci/dco.c` — [guide](docs/commands/dco.md).
 - `fetch-suite`, `gcc-torture` — `src/buster/tools/ci/` — [fetch](docs/commands/fetch-suite.md), [torture](docs/commands/gcc-torture.md).

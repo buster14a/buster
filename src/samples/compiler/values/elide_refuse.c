@@ -3,7 +3,8 @@
 // Values given without braces to a struct with no named member (#5375): clang refuses each form ("initializer for
 // aggregate with no elements requires explicit braces"), and the wavefront must too, at once. Each frame for such a
 // struct used to end without taking a token while the enclosing array opened it again, so the compile never ended.
-// The values suite compiles each CASE from 1 to 9 with -DCASE=N. Case 9 is the reduced form of compiling the unity fragment
+// The elements of cases 10 to 13 have an array `[0]` that takes nothing, and their array has no size at which the values would be in excess.
+// The values suite compiles each CASE from 1 to 13 with -DCASE=N. Case 9 is the reduced form of compiling the unity fragment
 // src/buster/compiler/assembler.c alone: with uint8_t undeclared, its struct has no member.
 
 struct EvEmpty
@@ -28,6 +29,20 @@ struct EvWith
 {
     struct EvEmpty empty[2];
     int z;
+};
+
+struct EvNone
+{
+    struct
+    {
+        int none[0];
+    } inner[2];
+};
+
+struct EvNoneBits
+{
+    int none[0];
+    int : 5;
 };
 
 #if CASE == 1
@@ -65,4 +80,16 @@ typedef struct EvUnknown
     uint8_t kind;
 } EvUnknown;
 EvUnknown ev_unknown[2] = { 1, 2 };
+#elif CASE == 10
+long ev_none[][0] = { 1, 2 };
+#elif CASE == 11
+void ev_local_none(void)
+{
+    struct EvNone a[] = { [1] = 1 };
+    (void)a;
+}
+#elif CASE == 12
+int ev_size = sizeof((struct EvNoneBits[]){ 1, 2 });
+#elif CASE == 13
+struct EvNone ev_none_run[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32 };
 #endif

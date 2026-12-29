@@ -425,10 +425,41 @@ static inline uint32_t wf_find_word(const uint32_t* words, uint32_t count, uint3
     return found;
 }
 
-// Places COLUMNS, a bit each, one behind the other from TO on with room for CAP entries, and moves their first LIVE entries there.
-// Returns the end. Without a place it only counts.
-static inline uint64_t wf_place_columns(WfEngine* eng, __uint128_t columns, uint64_t cap, uint8_t* to, uint64_t live)
+// What nobody may write behind a column (BUSTER_WF_CHECK_TABLES).
+#define BUSTER_WF_TABLE_ZONE (BUSTER_WF_CHECK_TABLES ? 64u : 0u)
+#define BUSTER_WF_TABLE_MARK 0xdb
+
+#if BUSTER_WF_CHECK_TABLES
+// Overwrites the place that something has left.
+static inline void wf_check_leave(void* from, uint64_t bytes)
 {
+    if (from != NULL)
+    {
+        memset(from, BUSTER_WF_TABLE_MARK, (size_t)bytes);
+    }
+}
+
+// Whether nobody wrote behind the ROOM entries of a column.
+static void wf_check_zone(const WfEngine* eng, const WfColumn* column, uint64_t room)
+{
+    const uint8_t* place;
+    memcpy(&place, (const uint8_t*)eng + (size_t)column->at * 8u, sizeof(place));
+    for (uint32_t i = 0u; place != NULL && i < BUSTER_WF_TABLE_ZONE; i += 1u)
+    {
+        if (place[room * column->bytes + i] != BUSTER_WF_TABLE_MARK)
+        {
+            fprintf(stderr, "table %u: a column of %u bytes was written behind its %llu entries\n", (uint32_t)column->table, (uint32_t)column->bytes, (unsigned long long)room);
+            __builtin_trap(); // abort would be one of glibc's functions, which a static driver does without
+        }
+    }
+}
+#endif
+
+// Places COLUMNS, a bit each, one behind the other from TO on with room for CAP entries, and moves their first LIVE entries there from where they have
+// room for OLD. Returns the end. Without a place it only counts.
+static inline uint64_t wf_place_columns(WfEngine* eng, __uint128_t columns, uint64_t cap, uint8_t* to, uint64_t live, uint64_t old)
+{
+    (void)old;
     uint64_t end = 0u;
     for (uint32_t half = 0u; half < 2u; half += 1u)
     {
@@ -445,16 +476,26 @@ static inline uint64_t wf_place_columns(WfEngine* eng, __uint128_t columns, uint
                 {
                     memcpy(at, from, (size_t)(live * c->bytes)); // one that has nothing yet can be nowhere
                 }
+#if BUSTER_WF_CHECK_TABLES
+                wf_check_zone(eng, c, old);
+                // The texts and plans of macros and the signatures of functions never change, so who holds one while others are made reads on in the old place.
+                if (c->table != WF_TABLE_PP_TOK && c->table != WF_TABLE_PP_TMPL && c->table != WF_TABLE_PP_BC && c->table != WF_TABLE_FN_SIG)
+                {
+                    wf_check_leave(from, old * c->bytes);
+                }
+                memset((uint8_t*)at + cap * c->bytes, BUSTER_WF_TABLE_MARK, BUSTER_WF_TABLE_ZONE);
+#endif
                 memcpy(field, &at, sizeof(at));
             }
-            end += (cap * c->bytes + 63u) & ~UINT64_C(63);
+            end += (cap * c->bytes + BUSTER_WF_TABLE_ZONE + 63u) & ~UINT64_C(63);
         }
     }
     return end;
 }
 
 // Gives TABLE room for NEED entries and at least twice what it had. False, with nothing changed, if it can't have that many. Its
-// columns move, so no address into one may be kept across this; an entry's number stays valid.
+// columns move, so no address into one may be kept across this; an entry's number stays valid. Only an entry that never changes may be read on
+// where it was, as that place stays.
 BUSTER_WF_PRESERVE_COLD
 static bool wf_grow_cold(WfEngine* eng, WfTableId table, uint32_t need)
 {
@@ -469,13 +510,17 @@ static bool wf_grow_cold(WfEngine* eng, WfTableId table, uint32_t need)
         const uint32_t least = eng->grow_in_front ? 16u : t->least;
         uint32_t new_cap = eng->grow_in_front ? (old_cap + (eng->batch_mode ? old_cap : old_cap / 2u) + part - 1u) & ~(part - 1u) : old_cap << t->shift;
         // In huge pages what a table doesn't touch costs nothing, and each copy takes new ones.
-        const uint64_t bytes = wf_place_columns(eng, wf_table_columns(eng, table), new_cap, NULL, 0u);
+        const uint64_t bytes = wf_place_columns(eng, wf_table_columns(eng, table), new_cap, NULL, 0u, 0u);
         new_cap *= eng->grow_in_front && eng->use_dense_huge && bytes >= BUSTER_WF_HUGE_PAGE / 2u && bytes <= 4u * BUSTER_WF_HUGE_PAGE ? (uint32_t)(4u * BUSTER_WF_HUGE_PAGE / bytes) : 1u;
         new_cap = new_cap < least ? least : new_cap;
         while (new_cap < need)
         {
             new_cap *= 2u;
         }
+#if BUSTER_WF_CHECK_TABLES
+        // Room for 16 more at least, as without the check. A large table that grew by so little would fill the memory with its old places.
+        new_cap = ((need > old_cap ? need : old_cap) + old_cap / (old_cap < 4096u ? 16u : 4u) + 15u + part) & ~(part - 1u);
+#endif
         new_cap = new_cap < t->most ? new_cap : t->most;
         const uint32_t used = *wf_table_field(eng, t->used);
         const uint32_t also = *wf_table_field(eng, t->also);
@@ -483,11 +528,11 @@ static bool wf_grow_cold(WfEngine* eng, WfTableId table, uint32_t need)
         const bool labels = table == WF_TABLE_STR_POOL && new_cap == BUSTER_WF_STR_POOL_MOST;
         const __uint128_t columns = wf_table_columns(eng, table);
         const uint64_t room = (uint64_t)new_cap + t->slack;
-        uint8_t* const to = (uint8_t*)wf_grow_alloc_cold(eng, wf_place_columns(eng, columns, room, NULL, 0u) + (labels ? BUSTER_WF_STR_POOL_LABELS : 0u));
+        uint8_t* const to = (uint8_t*)wf_grow_alloc_cold(eng, wf_place_columns(eng, columns, room, NULL, 0u, 0u) + (labels ? BUSTER_WF_STR_POOL_LABELS : 0u));
         ok = to != NULL;
         if (ok)
         {
-            (void)wf_place_columns(eng, columns, room, to, live);
+            (void)wf_place_columns(eng, columns, room, to, live, (uint64_t)old_cap + t->slack);
             *cap = new_cap;
         }
     }
@@ -558,9 +603,23 @@ static void wf_tile_grow_cold(WfEngine* eng, uint32_t need)
         const uint32_t twice = tile->cap < BUSTER_WF_TILE_MEDIUM ? tile->cap * 2u : 0u;
         // What needs more than a batch's first one mostly needs as much as a large batch.
         const uint32_t least = eng->batch_mode && twice < BUSTER_WF_TILE_BATCH_LARGE ? BUSTER_WF_TILE_BATCH_LARGE : twice;
+#if BUSTER_WF_CHECK_TABLES
+        const uint32_t room = (need + need / (need < BUSTER_WF_TILE_MEDIUM ? 16u : 4u) + 511u) & ~511u;
+        (void)least;
+        uint8_t* const old = (uint8_t*)tile->semi_buf0;
+        uint8_t* const old_raw = tile->paren_buf0;
+        const uint64_t old_raw_end = (uint64_t)(old_raw - old) + tile->cap + BUSTER_WF_TILE_SLACK;
+        const uint64_t old_bytes = wf_tile_block_bytes(tile->cap & ~511u);
+#else
         const uint32_t room = ((need + need / 4u > least ? need + need / 4u : least) + 511u) & ~511u;
+#endif
         uint8_t* const block = room < BUSTER_WF_TILE_MAX ? (uint8_t*)wf_grow_alloc_cold(eng, wf_tile_block_bytes(room)) : NULL;
         wf_tile_move(tile, block != NULL ? room : BUSTER_WF_TILE_MAX, block, eng->tile_memory);
+#if BUSTER_WF_CHECK_TABLES
+        // The raw tokens' kinds, which phase 2 reads on where they were (wf_pp_phase2_grow_cold), stay.
+        wf_check_leave(old, (uint64_t)(old_raw - old));
+        wf_check_leave(old + old_raw_end, old_bytes - old_raw_end);
+#endif
     }
 }
 

@@ -2390,6 +2390,40 @@ static void wf_dr_token_line(WfFx* fx)
     wf_dr_refuse(fx, "compile failed (tl.h): use of undeclared identifier 'missing'", fx->cc, "", "-x c -include tl/forced.h -c tl.h -o run/v.o");
 }
 
+// The search compiles the beginning of the unit with its open brackets closed. Both arms of a conditional can open the same block, one arm can open
+// it alone, and a cut inside a parameter list has an error of its own: none of them may move a line, or hide the error behind the first one.
+static void wf_dr_error_places(WfFx* fx)
+{
+    static const WfDrFile files[] = {
+        { "pl/arms.c", "int f(int a)\n{\n#ifdef SOME\n    if (a > 2) {\n#endif\n        a += 1;\n#ifdef SOME\n    }\n#endif\n    return a;\n}\n"
+                       "int h(int a)\n{\n    return missing;\n}\n"
+                       "int k(int a)\n{\n#ifndef SOME\n    if (a) {\n#else\n    {\n#endif\n        a = other;\n    }\n    return a;\n}\n" },
+        { "pl/stray.c", "int f(int a)\n{\n#if defined SOME\n    if (a > 2) {\n#else\n    if (a > 1) {\n#endif\n        a += 1;\n    }\n    return a;\n}\n"
+                        "int h(int a)\n{\n    a = 1;\n    return a;\n}\n}\nint k(int a)\n{\n    return a;\n}\n" },
+        { "pl/list.c", "int f(void) { return missing; }\nvoid g(\n    int a,\n    int b,\n    int c,\n    int d);\nint k;\n" },
+    };
+    // All that the compiler may say of each.
+    static const char* const wants[] = {
+        "pl/arms.c:14: error: use of undeclared identifier 'missing'\npl/arms.c:23: error: use of undeclared identifier 'other'\n",
+        "pl/stray.c:17: error: unmatched closing '}'\n",
+        "pl/list.c:1: error: use of undeclared identifier 'missing'\n",
+    };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    for (uint32_t u = 0u; u < BUSTER_WF_FX_COUNT(wants); u += 1u)
+    {
+        char arguments[64];
+        snprintf(arguments, sizeof(arguments), "-c %s -o run/v.o", files[u].path);
+        const int rc = wf_dr_exec(fx, fx->cc, "", NULL, NULL, arguments);
+        const size_t n = strlen(wants[u]);
+        struct stat st;
+        if (!wf_fx_exited_refusing(rc) || stat(fx->log, &st) != 0 || (size_t)st.st_size != n || !wf_file_has(fx->log, wants[u]))
+        {
+            wf_fx_fail(fx, "%s: other messages than\n%s(exit %d):", files[u].path, wants[u], rc);
+            wf_fx_print_file(fx->log);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 10. driver: batch manifests (#5307)
 // ---------------------------------------------------------------------------
@@ -3157,14 +3191,14 @@ static void wf_dr_trigraphs(WfFx* fx)
             wf_dr_same_value(fx, arguments, NULL);
         }
         // Without memory for it the unit is refused, and nothing is written to the text, which is read-only where it is mapped.
-        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-trigraph-memory -std=c17 -c tri/%s.c -o run/v.o", big != 0u ? "mapped" : "read");
+        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-text-memory -std=c17 -c tri/%s.c -o run/v.o", big != 0u ? "mapped" : "read");
         // The same text as the main file.
         wf_fx_need(fx, wf_copy_file(wf_dr_at(fx, "tri/%s.h", big != 0u ? "mapped" : "read"), wf_dr_at(fx, "tri/main_text.c")) ? 0 : 1, "a copy");
         FILE* const more = fopen(wf_dr_at(fx, "tri/main_text.c"), "a");
         wf_fx_need(fx, more != NULL && fputs("int get(void) { return all(); }\n", more) >= 0 && fclose(more) == 0 ? 0 : 1, "a main file");
         wf_dr_same_value(fx, "-w -std=c17 tri/main_text.c", NULL);
         wf_dr_same_value(fx, "-w -std=gnu17 tri/main_text.c", NULL);
-        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-trigraph-memory -std=c17 -c tri/main_text.c -o run/v.o");
+        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-text-memory -std=c17 -c tri/main_text.c -o run/v.o");
     }
     char arguments[256];
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(strict) * BUSTER_WF_FX_COUNT(units); i += 1u)
@@ -4508,6 +4542,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_empty_directory(fx);
         wf_dr_forced_includes(fx);
         wf_dr_token_line(fx);
+        wf_dr_error_places(fx);
         wf_dr_manifest_forms(fx);
         wf_dr_manifest_refusals(fx);
         wf_dr_manifest_failures(fx);

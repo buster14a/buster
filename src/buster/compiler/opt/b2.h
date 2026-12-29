@@ -34,9 +34,7 @@ struct WfOptSoAFunc
     uint32_t* op0;
     uint32_t* op1;
     uint32_t* op2;
-    uint64_t* imm_u64;
-    uint32_t* alias_id;
-    uint32_t* meta;
+    const WfOptInstAux* aux;
     bool has_agg_ops;
 };
 
@@ -368,18 +366,6 @@ static inline __attribute__((always_inline)) void wf_b2_soa_transpose16(WfOptSoA
     _mm512_store_si512(sf->op0 + i, _mm512_permutex2var_epi32(lo0, odd32, lo1));
     _mm512_store_si512(sf->op1 + i, _mm512_permutex2var_epi32(hi0, even32, hi1));
     _mm512_store_si512(sf->op2 + i, _mm512_permutex2var_epi32(hi0, odd32, hi1));
-
-    const WfOptInstAux* const aux = sf->base_fn->aux + i;
-    const __m512i e = wf_b2_soa_load4(aux, 0u, count);
-    const __m512i f = wf_b2_soa_load4(aux, 4u, count);
-    const __m512i g = wf_b2_soa_load4(aux, 8u, count);
-    const __m512i h = wf_b2_soa_load4(aux, 12u, count);
-    const __m512i tags0 = _mm512_permutex2var_epi64(e, odd64, f);
-    const __m512i tags1 = _mm512_permutex2var_epi64(g, odd64, h);
-    _mm512_store_si512(sf->imm_u64 + i, _mm512_permutex2var_epi64(e, even64, f));
-    _mm512_store_si512(sf->imm_u64 + i + 8u, _mm512_permutex2var_epi64(g, even64, h));
-    _mm512_store_si512(sf->alias_id + i, _mm512_permutex2var_epi32(tags0, even32, tags1));
-    _mm512_store_si512(sf->meta + i, _mm512_permutex2var_epi32(tags0, odd32, tags1));
 }
 
 // One function's columns, from its rows.
@@ -406,8 +392,8 @@ static inline bool wf_b2_soa_build_func(WfOptIrArena* arena, const WfOptFunc* fn
     }
     const size_t nval = (size_t)ni + nh + nt;
     const size_t pad = nval == 0u ? 64u : (nval + 63u) & ~(size_t)63u;
-    // The two 16-byte rows become nine columns. Each column spans a multiple of 64 bytes.
-    uint8_t* const data = pad <= UINT32_MAX ? (uint8_t*)wf_opt_ir_arena_alloc(arena, 32u * pad, 64u) : NULL;
+    // Keep the auxiliary rows where B1 put them. Only hot columns need padding.
+    uint8_t* const data = pad <= UINT32_MAX ? (uint8_t*)wf_opt_ir_arena_alloc(arena, 16u * pad, 64u) : NULL;
     if (data != NULL)
     {
         sf->base_fn = fn;
@@ -424,9 +410,7 @@ static inline bool wf_b2_soa_build_func(WfOptIrArena* arena, const WfOptFunc* fn
         sf->op0 = (uint32_t*)(data + 4u * pad);
         sf->op1 = (uint32_t*)(data + 8u * pad);
         sf->op2 = (uint32_t*)(data + 12u * pad);
-        sf->imm_u64 = (uint64_t*)(data + 16u * pad);
-        sf->alias_id = (uint32_t*)(data + 24u * pad);
-        sf->meta = (uint32_t*)(data + 28u * pad);
+        sf->aux = fn->aux;
 
         uint32_t i = 0u;
         for (; ni - i >= 16u; i += 16u)
@@ -451,9 +435,6 @@ static inline bool wf_b2_soa_build_func(WfOptIrArena* arena, const WfOptFunc* fn
         memset(sf->op0 + ni, 0xff, tail * sizeof(*sf->op0));
         memset(sf->op1 + ni, 0xff, tail * sizeof(*sf->op1));
         memset(sf->op2 + ni, 0xff, tail * sizeof(*sf->op2));
-        memset(sf->imm_u64 + ni, 0, tail * sizeof(*sf->imm_u64));
-        memset(sf->alias_id + ni, 0, tail * sizeof(*sf->alias_id));
-        memset(sf->meta + ni, 0, tail * sizeof(*sf->meta));
     }
     return data != NULL;
 }

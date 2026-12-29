@@ -109,7 +109,7 @@ int64_t wf_os_now(void)
     }
     else
     {
-        now.tv_sec = time(NULL);
+        now.tv_sec = (time)(NULL); // not the engine's macro of that name (os_names.h)
     }
     return now.tv_sec;
 }

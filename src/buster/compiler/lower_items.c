@@ -303,7 +303,7 @@ static inline __attribute__((always_inline)) void wf_check_item_names(WfEngine* 
 // Adds the items' parameters to the list, which has room for BUSTER_WF_ITEMS_ROOM more: the lanes behind the last item are written too, and the
 // next batch or nothing reads them. Sixteen are written at once, as wf_param_words loads them: a load of more than one store wrote waits until
 // all of it is in the cache.
-static inline __attribute__((always_inline)) void wf_params_take(const WfEngine* eng, const WfItems* items, WfFnParamRes* list)
+static inline __attribute__((always_inline)) void wf_params_take(WfEngine* eng, const WfItems* items, WfFnParamRes* list)
 {
     const uint32_t before = list->nparams;
     const WfLanes type = items->type;
@@ -327,6 +327,12 @@ static inline __attribute__((always_inline)) void wf_params_take(const WfEngine*
             list->record_sig = list->record_sig || half;
             list->has_special = list->has_special || half;
         }
+    }
+    // A typedef can ask for more than the 8 bytes that a parameter's place has (#6624).
+    for (uint32_t left = wf_lanes_nonzero(items->name & (BUSTER_WF_TYPE_ROW << BUSTER_WF_PARAM_CODE_SHIFT)) & read; BUSTER_UNLIKELY(left != 0u); left &= left - 1u)
+    {
+        const uint32_t at = before + _tzcnt_u32(left);
+        list->has_special = list->has_special || wf_type_alignment(eng, wf_type_make(list->dst_ptys[at], list->dst_pids[at] >> BUSTER_WF_PARAM_CODE_SHIFT)) > 8u;
     }
     list->nparams = before + items->count;
 }
