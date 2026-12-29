@@ -1451,6 +1451,19 @@ static inline bool wf_newline_escaped(const uint8_t* src, uint64_t floor, uint64
     return newline && p > floor && src[p - 1u] == '\\';
 }
 
+// Lets the current file's text be rewritten in place from `at` on. A big file is mapped read-only, a header (wf_pp_load_header_cold) as well as
+// the unit itself, and only the pages written get a copy (MAP_PRIVATE).
+BUSTER_WF_PRESERVE_FE_COLD
+static void wf_src_make_writable_cold(WfEngine* eng, uint64_t at)
+{
+    if (eng->inc_depth == 0u ? eng->src_mapped_len != 0u : eng->cur_src_start >= eng->src_map_limit)
+    {
+        const uintptr_t lo = (uintptr_t)(eng->src + at) & ~(uintptr_t)4095u;
+        const uintptr_t hi = ((uintptr_t)(eng->src + eng->cur_src_end) + 4095u) & ~(uintptr_t)4095u;
+        (void)wf_sys_mprotect((void*)lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE);
+    }
+}
+
 // The first byte at or after p that a splice doesn't remove.
 static inline uint64_t wf_after_splices(const uint8_t* src, uint64_t p)
 {
@@ -1949,12 +1962,7 @@ static void wf_blank_splices_move_cold(WfEngine* eng, uint64_t at)
 {
     uint8_t* const src = eng->src;
     const uint64_t len = (uint64_t)eng->cur_src_end;
-    if (eng->src_mapped_len != 0u && at < eng->src_mapped_len)
-    {
-        const uintptr_t lo = (uintptr_t)(src + at) & ~(uintptr_t)4095u;
-        const uintptr_t hi = ((uintptr_t)(src + len) + 4095u) & ~(uintptr_t)4095u;
-        (void)wf_sys_mprotect((void*)lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE);
-    }
+    wf_src_make_writable_cold(eng, at);
     uint64_t r = at;
     uint64_t w = at;
     while (r < len && src[r] != '\n')
@@ -2521,11 +2529,9 @@ static bool wf_spl_compact(WfEngine* eng, uint64_t ps, uint64_t pe, bool front, 
     }
     if (found != 0u)
     {
-        if (!*io_writable && eng->src_mapped_len != 0u && ps < eng->src_mapped_len)
+        if (!*io_writable)
         {
-            const uintptr_t lo = (uintptr_t)(src + ps) & ~(uintptr_t)4095u;
-            const uintptr_t hi = ((uintptr_t)(src + len) + 4095u) & ~(uintptr_t)4095u;
-            (void)wf_sys_mprotect((void*)lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE);
+            wf_src_make_writable_cold(eng, ps);
         }
         *io_writable = true;
         uint64_t w = ps;
@@ -7361,12 +7367,7 @@ static uint64_t wf_lex_percent_cold(WfEngine* eng, uint64_t pos)
     const uint32_t n = tile->count;
     if (c1 == ':' && wf_hash_starts_line(eng, pos))
     {
-        if (eng->src_mapped_len != 0u && pos < eng->src_mapped_len)
-        {
-            const uintptr_t lo = (uintptr_t)(src + pos) & ~(uintptr_t)4095u;
-            const uintptr_t hi = ((uintptr_t)(src + pos + 2u) + 4095u) & ~(uintptr_t)4095u;
-            (void)wf_sys_mprotect((void*)lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE);
-        }
+        wf_src_make_writable_cold(eng, pos);
         src[pos] = '#';
         src[pos + 1u] = ' ';
         next = wf_handle_directive(eng, pos);
