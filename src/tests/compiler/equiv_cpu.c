@@ -113,6 +113,7 @@ typedef struct EqCpuTest EqCpuTest;
 struct EqCpuTest
 {
     EqRun* run;
+    uint32_t jobs; // processes that share the instructions of an object
     uint8_t* area;
     uint8_t* code;
     uint64_t* forms; // the hashes of those seen, or 0
@@ -455,13 +456,14 @@ static bool eq_cpu_once(EqCpuTest* t, const EqInsn* in, const uint8_t* bytes, ui
     return same;
 }
 
-static void eq_open_cpu_test(EqCpuTest* t, EqRun* run)
+static void eq_open_cpu_test(EqCpuTest* t, EqRun* run, uint32_t jobs)
 {
     static uint8_t stack[65536];
     const stack_t alternate = { .ss_sp = stack, .ss_size = sizeof(stack) };
     struct sigaction action = { .sa_handler = eq_cpu_signal, .sa_flags = SA_ONSTACK | SA_NODEFER };
     memset(t, 0, sizeof(*t));
     t->run = run;
+    t->jobs = jobs;
     t->area = (uint8_t*)mmap((void*)(uintptr_t)BUSTER_EQ_CPU_AREA, BUSTER_EQ_CPU_BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     t->code = (uint8_t*)mmap(NULL, 4096u, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     t->forms = (uint64_t*)calloc(BUSTER_EQ_CPU_FORMS, sizeof(uint64_t));
@@ -531,9 +533,69 @@ static void eq_cpu_count_gaps(EqCpuTest* t, const EqObject* ob)
     }
 }
 
-// Tests each instruction of OB whose form is new.
+// What testing an instruction found.
+#define BUSTER_EQ_CPU_TESTED 1u
+#define BUSTER_EQ_CPU_SKIPPED 2u
+#define BUSTER_EQ_CPU_WRONG 4u    // the tool says something else than the processor
+#define BUSTER_EQ_CPU_UNLISTED 8u // it can't be tested, and eq_wide_gaps doesn't say so
+
+// The instructions of an object that are tested, by their numbers, with what was found for each.
+typedef struct EqCpuWork EqCpuWork;
+struct EqCpuWork
+{
+    EqCpuTest* t;
+    const EqObject* ob;
+    const uint32_t* insns;
+    uint8_t* found;
+};
+
+// Tests an instruction with a number of inputs that depend on its form alone, so it doesn't matter which process does.
+static void eq_work_cpu(void* of, uint32_t number)
+{
+    const EqCpuWork* const w = (const EqCpuWork*)of;
+    EqCpuTest* const t = w->t;
+    const EqObject* const ob = w->ob;
+    const EqInsn* const in = &ob->insns[w->insns[number]];
+    const uint64_t form = eq_cpu_form(in);
+    const uint8_t* const bytes = eq_section_data(ob, ob->o.text_section, in->addr, in->size);
+    uint32_t runs = 0u;
+    bool same = true;
+    for (uint32_t k = 0u; k < (in->op == EQ_X_WIDE ? BUSTER_EQ_CPU_WIDE_RUNS : BUSTER_EQ_CPU_RUNS) && same; k += 1u)
+    {
+        bool skipped = false;
+        t->run->pair = (k & 2u) != 0u; // what kernels need is written in other ways
+        t->run->q.lanes = t->run->pair;
+        same = eq_cpu_once(t, in, bytes, eq_mix(form, k), (k & 1u) != 0u, &skipped);
+        runs += skipped ? 0u : 1u;
+        if (!same)
+        {
+            eq_cpu_print_insn(ob, in);
+            printf(", run %u with %s\n", k, (k & 1u) != 0u ? "unknowns" : "constants");
+        }
+    }
+    t->run->pair = false;
+    t->run->q.lanes = false;
+    EqWide wide;
+    const bool listed = in->op == EQ_X_WIDE && eq_read_wide(&wide, in) && eq_wide_gap(&wide) < EQ_GAPS;
+    const bool unlisted = runs == 0u && t->every != 0u && !listed;
+    if (unlisted || (runs == 0u && t->run->explain))
+    {
+        eq_cpu_print_insn(ob, in);
+        printf(" isn't tested%s\n", unlisted ? ", and eq_wide_gaps doesn't say why" : "");
+    }
+    w->found[number] = (uint8_t)((runs != 0u ? BUSTER_EQ_CPU_TESTED : BUSTER_EQ_CPU_SKIPPED) | (same ? 0u : BUSTER_EQ_CPU_WRONG) | (unlisted ? BUSTER_EQ_CPU_UNLISTED : 0u));
+}
+
+// Tests each instruction of OB whose form is new, in several processes.
 static void eq_cpu_test_object(EqCpuTest* t, const EqObject* ob)
 {
+    uint32_t* const insns = (uint32_t*)malloc(((size_t)ob->insn_count + 1u) * sizeof(uint32_t));
+    uint32_t count = 0u;
+    if (insns == NULL)
+    {
+        fprintf(stderr, "wf_equiv: out of memory\n");
+        exit(2);
+    }
     t->run->object[0] = ob;
     t->run->object[1] = ob;
     for (uint32_t i = 0u; i < ob->insn_count; i += 1u)
@@ -543,42 +605,34 @@ static void eq_cpu_test_object(EqCpuTest* t, const EqObject* ob)
         const uint32_t at = eq_cpu_form_slot(t->forms, form);
         const bool wanted = t->every == 0u || i % t->every == 0u;
         const bool fresh = wanted && form != 0u && t->forms[at] == 0u && t->form_count < BUSTER_EQ_CPU_FORMS / 2u && !eq_is_in_table(ob, in->addr);
-        const uint8_t* const bytes = fresh ? eq_section_data(ob, ob->o.text_section, in->addr, in->size) : NULL;
-        if (bytes != NULL)
+        if (fresh && eq_section_data(ob, ob->o.text_section, in->addr, in->size) != NULL)
         {
-            uint32_t runs = 0u;
-            bool same = true;
             t->forms[at] = form;
             t->form_count += 1u;
-            for (uint32_t k = 0u; k < (in->op == EQ_X_WIDE ? BUSTER_EQ_CPU_WIDE_RUNS : BUSTER_EQ_CPU_RUNS) && same; k += 1u)
-            {
-                bool skipped = false;
-                t->run->pair = (k & 2u) != 0u; // what kernels need is written in other ways
-                t->run->q.lanes = t->run->pair;
-                same = eq_cpu_once(t, in, bytes, eq_mix(form, k), (k & 1u) != 0u, &skipped);
-                runs += skipped ? 0u : 1u;
-                if (!same)
-                {
-                    eq_cpu_print_insn(ob, in);
-                    printf(", run %u with %s\n", k, (k & 1u) != 0u ? "unknowns" : "constants");
-                }
-            }
-            t->run->pair = false;
-            t->run->q.lanes = false;
-            t->tested += runs != 0u ? 1u : 0u;
-            t->skipped += runs == 0u ? 1u : 0u;
-            t->failed += same ? 0u : 1u;
-            EqWide w;
-            const bool listed = in->op == EQ_X_WIDE && eq_read_wide(&w, in) && eq_wide_gap(&w) < EQ_GAPS;
-            const bool unlisted = runs == 0u && t->every != 0u && !listed;
-            t->failed += unlisted ? 1u : 0u;
-            if (unlisted || (runs == 0u && t->run->explain))
-            {
-                eq_cpu_print_insn(ob, in);
-                printf(" isn't tested%s\n", unlisted ? ", and eq_wide_gaps doesn't say why" : "");
-            }
+            insns[count] = i;
+            count += 1u;
         }
     }
+    EqShared* const shared = (EqShared*)eq_share(sizeof(EqShared));
+    EqCpuWork w = { .t = t, .ob = ob, .insns = insns, .found = (uint8_t*)eq_share((size_t)count + 1u) };
+    if (!eq_in_processes(t->jobs, count, shared, eq_work_cpu, &w))
+    {
+        printf("wf_equiv: a process of the processor's test failed\n");
+        t->failed += 1u;
+    }
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        const uint32_t found = w.found[i];
+        t->tested += (found & BUSTER_EQ_CPU_TESTED) != 0u ? 1u : 0u;
+        t->skipped += (found & BUSTER_EQ_CPU_SKIPPED) != 0u ? 1u : 0u;
+        if (found == 0u)
+        {
+            eq_cpu_print_insn(ob, &ob->insns[insns[i]]);
+            printf(": no process got to the end of its test\n");
+        }
+        t->failed += found == 0u || (found & (BUSTER_EQ_CPU_WRONG | BUSTER_EQ_CPU_UNLISTED)) != 0u ? 1u : 0u;
+    }
+    free(insns);
 }
 
 static void eq_cpu_name(char out[64])

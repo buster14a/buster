@@ -1496,47 +1496,90 @@ struct EqPairCounts
     uint32_t unsettled; // open with too few steps
 };
 
-// Judges the COUNT PAIRS, whose objects are in L. Returns how many verdicts are the expected ones, with all steps and with fewer.
-static uint32_t eq_judge_pairs(EqRun* run, EqLoaded* l, const EqPair* pairs, uint32_t count, EqPairCounts* counts)
+// What judging a pair found.
+typedef struct EqPairFound EqPairFound;
+struct EqPairFound
 {
+    uint32_t unsettled;
+    bool fine; // as expected, with all steps and with fewer
+    bool refused;
+    bool done; // a process got to the end of it
+};
+
+// The pairs whose objects are in LOADED, with what was found for each.
+typedef struct EqPairWork EqPairWork;
+struct EqPairWork
+{
+    EqRun* run;
+    EqLoaded* loaded;
+    const EqPair* pairs;
+    EqPairFound* found;
+};
+
+static void eq_work_pair(void* of, uint32_t number)
+{
+    static const enum EqVerdict verdicts[128] = { ['='] = EQ_PROVED, ['3'] = EQ_PROVED_TURNS, ['p'] = EQ_PROVED_PART, ['!'] = EQ_DIFFERS, ['o'] = EQ_ORDER, ['w'] = EQ_WIDE, ['u'] = EQ_UNDEFINED, ['n'] = EQ_UNDECIDED };
+    const EqPairWork* const w = (const EqPairWork*)of;
+    EqLoaded* const l = w->loaded;
+    const EqPair* const p = &w->pairs[number];
+    EqPairFound* const found = &w->found[number];
+    uint32_t a = eq_function_by_name(&l->clang, p->name);
+    for (uint32_t k = 0u; k < l->clang.data_count && a == UINT32_MAX; k += 1u)
+    {
+        a = strcmp(eq_symbol_name(&l->clang, l->clang.data[k]), p->name) == 0 ? l->clang.function_count + k : a;
+    }
+    EqResult r = { 0 };
+    eq_judge_one(w->run, l, a, NULL, &r);
+    const enum EqVerdict v = (enum EqVerdict)r.verdict;
+    const bool proved = v == EQ_PROVED || v == EQ_PROVED_TURNS;
+    uint32_t data = 0u;
+    for (uint32_t k = 0u; k < l->clang.data_count; k += 1u)
+    {
+        const char* const name = eq_symbol_name(&l->clang, l->clang.data[k]);
+        const size_t length = strlen(p->name);
+        EqResult d = { 0 };
+        if (strncmp(name, p->name, length) == 0 && name[length] == '.')
+        {
+            eq_judge_one(w->run, l, l->clang.function_count + k, NULL, &d);
+            data += d.verdict == EQ_DIFFERS ? 1u : 0u;
+        }
+    }
+    const char e = p->expected;
+    const bool right = e == 'd' ? proved && data == 1u : data != 0u ? false : e == '?' ? !eq_is_proof(v) : e == 'c' ? proved && r.reordered : e == 'W' ? v == EQ_WIDE && r.reordered : v == verdicts[(uint8_t)e] && !r.reordered;
+    const bool equal = (e == '=' || e == '3') && a < l->clang.function_count;
+    const bool few = !equal || eq_judge_with_few_steps(w->run, l, a, p->name, &found->unsettled);
+    found->refused = e != '=' && e != '3' && e != 'p' && e != 'c' && e != 'W' && right;
+    if (!right)
+    {
+        printf("wf_equiv: the pair %s is '%s', %s\n", p->name, eq_verdict_names[v], r.why);
+    }
+    found->fine = right && few;
+    found->done = true;
+}
+
+// Judges the COUNT PAIRS, whose objects are in L, in JOBS processes. Returns how many verdicts are the expected ones, with all steps and with
+// fewer.
+static uint32_t eq_judge_pairs(uint32_t jobs, EqRun* run, EqLoaded* l, const EqPair* pairs, uint32_t count, EqPairCounts* counts)
+{
+    EqShared* const shared = (EqShared*)eq_share(sizeof(EqShared));
+    EqPairWork w = { .run = run, .loaded = l, .pairs = pairs, .found = (EqPairFound*)eq_share(count * sizeof(EqPairFound)) };
+    const bool ran = eq_in_processes(jobs, count, shared, eq_work_pair, &w);
     uint32_t fine = 0u;
     for (uint32_t i = 0u; i < count; i += 1u)
     {
-        const EqPair* const p = &pairs[i];
-        uint32_t a = eq_function_by_name(&l->clang, p->name);
-        for (uint32_t k = 0u; k < l->clang.data_count && a == UINT32_MAX; k += 1u)
+        fine += w.found[i].fine ? 1u : 0u;
+        counts->refused += w.found[i].refused ? 1u : 0u;
+        counts->unsettled += w.found[i].unsettled;
+        if (!w.found[i].done)
         {
-            a = strcmp(eq_symbol_name(&l->clang, l->clang.data[k]), p->name) == 0 ? l->clang.function_count + k : a;
-        }
-        EqResult r = { 0 };
-        eq_judge_one(run, l, a, NULL, &r);
-        const enum EqVerdict v = (enum EqVerdict)r.verdict;
-        const bool proved = v == EQ_PROVED || v == EQ_PROVED_TURNS;
-        uint32_t data = 0u;
-        for (uint32_t k = 0u; k < l->clang.data_count; k += 1u)
-        {
-            const char* const name = eq_symbol_name(&l->clang, l->clang.data[k]);
-            const size_t length = strlen(p->name);
-            EqResult d = { 0 };
-            if (strncmp(name, p->name, length) == 0 && name[length] == '.')
-            {
-                eq_judge_one(run, l, l->clang.function_count + k, NULL, &d);
-                data += d.verdict == EQ_DIFFERS ? 1u : 0u;
-            }
-        }
-        static const enum EqVerdict verdicts[128] = { ['='] = EQ_PROVED, ['3'] = EQ_PROVED_TURNS, ['p'] = EQ_PROVED_PART, ['!'] = EQ_DIFFERS, ['o'] = EQ_ORDER, ['w'] = EQ_WIDE, ['u'] = EQ_UNDEFINED, ['n'] = EQ_UNDECIDED };
-        const char e = p->expected;
-        const bool right = e == 'd' ? proved && data == 1u : data != 0u ? false : e == '?' ? !eq_is_proof(v) : e == 'c' ? proved && r.reordered : e == 'W' ? v == EQ_WIDE && r.reordered : v == verdicts[(uint8_t)e] && !r.reordered;
-        const bool equal = (e == '=' || e == '3') && a < l->clang.function_count;
-        const bool few = !equal || eq_judge_with_few_steps(run, l, a, p->name, &counts->unsettled);
-        counts->refused += e != '=' && e != '3' && e != 'p' && e != 'c' && e != 'W' && right ? 1u : 0u;
-        fine += right && few ? 1u : 0u;
-        if (!right)
-        {
-            printf("wf_equiv: the pair %s is '%s', %s\n", p->name, eq_verdict_names[v], r.why);
+            printf("wf_equiv: no process got to the end of the pair %s\n", pairs[i].name);
         }
     }
-    return fine;
+    if (!ran)
+    {
+        printf("wf_equiv: a process that judges the pairs failed\n");
+    }
+    return ran ? fine : 0u;
 }
 
 static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
@@ -1567,7 +1610,7 @@ static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
     }
     eq_open_run(&run);
     EqPairCounts counts = { 0 };
-    ok = wrong == NULL && eq_judge_pairs(&run, l, eq_pairs, BUSTER_EQ_PAIRS, &counts) == BUSTER_EQ_PAIRS;
+    ok = wrong == NULL && eq_judge_pairs(opt->jobs, &run, l, eq_pairs, BUSTER_EQ_PAIRS, &counts) == BUSTER_EQ_PAIRS;
     printf("  pairs      %u pairs of functions or objects, %u of them refused, %u verdicts left open with too few steps\n", BUSTER_EQ_PAIRS, counts.refused, counts.unsettled);
     return ok;
 }
@@ -1603,7 +1646,7 @@ static bool eq_test_versions(const EqOptions* opt)
     eq_open_run(&run);
     run.pair = true;
     EqPairCounts counts = { 0 };
-    bool ok = wrong == NULL && eq_judge_pairs(&run, &l, eq_versions, BUSTER_EQ_VERSIONS, &counts) == BUSTER_EQ_VERSIONS;
+    bool ok = wrong == NULL && eq_judge_pairs(opt->jobs, &run, &l, eq_versions, BUSTER_EQ_VERSIONS, &counts) == BUSTER_EQ_VERSIONS;
     if (wrong == NULL)
     {
         // With steps for one turn of its loop and not for three, a proof has to say so.
@@ -2042,7 +2085,7 @@ static bool eq_test_processor(const EqOptions* opt, const EqLoaded* pairs, const
     char name[64];
     eq_open_run(&run);
     run.explain = opt->all;
-    eq_open_cpu_test(&t, &run);
+    eq_open_cpu_test(&t, &run, opt->jobs);
     eq_cpu_test_object(&t, &pairs->clang);
     eq_cpu_test_object(&t, &pairs->ours);
     for (uint32_t u = 0u; u < unit_count; u += 1u)
