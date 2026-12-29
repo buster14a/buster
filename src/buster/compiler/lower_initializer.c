@@ -59,6 +59,16 @@ static WfInitFrame* wf_init_open_cold(WfEngine* eng, int32_t off, uint32_t ty, b
     return fr;
 }
 
+// Finds the member behind the one that the last designator of the frame FR named, if that hasn't been done: most designators are followed by
+// another one.
+static inline void wf_init_settle(WfEngine* eng, WfInitFrame* fr)
+{
+    if (fr->is_struct && fr->cur_fi == BUSTER_WF_INIT_BEHIND)
+    {
+        fr->cur_fi = wf_init_field_after(eng, wf_init_frame_sid(fr), fr->last_fi);
+    }
+}
+
 // Whether each place in the frame FR has had its value.
 static inline bool wf_init_is_full(const WfInitFrame* fr)
 {
@@ -490,6 +500,7 @@ static bool wf_init_take_bytes_cold(WfEngine* eng, WfInitWalk* w, WfInitItem* it
 {
     WfInitFrame* const fr = &eng->init_stack->frames[eng->init_frame_top - 1u];
     bool found = false;
+    wf_init_settle(eng, fr);
     if (wf_init_is_full(fr) && fr->has_brace)
     {
         w->raw_left = 0u; // in excess
@@ -605,10 +616,7 @@ static inline bool wf_init_find_place(WfEngine* eng, WfInitWalk* w, uint32_t* p_
     else
     {
         wf_expect_init_item(eng, p);
-        if (fr->is_struct && fr->cur_fi == BUSTER_WF_INIT_BEHIND)
-        {
-            fr->cur_fi = wf_init_field_after(eng, wf_init_frame_sid(fr), fr->last_fi);
-        }
+        wf_init_settle(eng, fr);
         if (wf_init_is_full(fr))
         {
             p = wf_init_skip_excess(eng, p, limit);
@@ -866,10 +874,7 @@ static uint32_t wf_init_lanes(WfEngine* eng, WfInitWalk* w, uint32_t p, uint32_t
     bool ok = !wf_init_is_full(fr) && !fr->each && !(k == WF_TOK_IDENT && next == WF_TOK_COLON);
     if (ok)
     {
-        if (fr->is_struct && fr->cur_fi == BUSTER_WF_INIT_BEHIND)
-        {
-            fr->cur_fi = wf_init_field_after(eng, wf_init_frame_sid(fr), fr->last_fi);
-        }
+        wf_init_settle(eng, fr);
         const uint32_t at = fr->is_array ? fr->idx * fr->stride : fr->cur_fi != 0u ? eng->struct_fields[fr->cur_fi].byte_off : 0u;
         // The lanes write without looking for elements that wait for their labels, or for earlier values.
         ok = (BUSTER_LIKELY(fr->seen_hi == 0u) || at >= fr->seen_hi) && !wf_label_data_ahead(eng, (uint32_t)fr->base_off + at);
