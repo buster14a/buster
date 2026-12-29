@@ -254,6 +254,9 @@ struct WfVlUnit
 // member, go behind a union or into anonymous members, or fill GNU ranges (#6113, #6114, #6115, #6120, #6205);
 // init_range_gnu.c, against gcc, has ranges of addresses, labels and values with side effects (#5760).
 // init_outer.c has arrays of 20 or more elements that outer designators come back to in other orders (#6254).
+// init_places.c has what one walk decides for static and automatic objects and for counts (#6202): 40 structures inside one another,
+// braces around anonymous members (#6890), unions that start with unnamed bits, stand in a row or inside another one (#6912), the parts of
+// complex numbers (#6913), and values that replace others; at every tile target too.
 // open_array.c holds arrays of unknown size and flexible array members that name compound literals (#5851): each literal
 // lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
 // open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
@@ -636,6 +639,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "init_again", true },
     { "init_arith", true },
     { "init_outer", true },
+    { "init_places", true },
     { "init_range_struct", true },
     { "init_string", true },
     { "init_str_reuse", true },
@@ -726,6 +730,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "hash_line_crlf", true },
     { "hash_line_blank", true },
     { "members", true },
+    { "specifiers", true },
     { "splice_token", true },
     { "splice_token_crlf", true },
     { "splice_token_blank", true },
@@ -777,6 +782,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "x86_builtins", true },
     { "wide", false },
     { "zero_fill", true },
+    { "aligned_compound", true },
     { "vla_align", true },
     { "vla_scope", true },
     { "vla_types", true },
@@ -2614,6 +2620,16 @@ static const WfVlRow wf_vl_condition[] = {
     { "#if 0\n#if \n#endif\n#endif", NULL, true },
     { "#if 1\n#elif defined\n#endif", NULL, true },
     { "#if 0\n#if defined\n#endif\n#endif", NULL, true },
+    // Macro-produced `defined` beside __has_include (#6197): valid forms and malformed operands.
+    { "#define H defined(X)\n#if H && __has_include(<stdio.h>)\n#endif", NULL, true },
+    { "#define D defined\n#if D(X) && __has_include(<stdio.h>)\n#endif", NULL, true },
+    { "#define BAD defined(1)\n#if BAD && __has_include(<stdio.h>)\n#endif", NULL, false },
+    { "#define BAD defined()\n#if BAD && __has_include(<stdio.h>)\n#endif", NULL, false },
+    { "#define BAD defined\n#if __has_include(<stdio.h>) && BAD\n#endif", NULL, false },
+    { "#define D defined(X\n#define E )\n#if D E && __has_include(<stdio.h>)\n#endif", NULL, false },
+    { "#define M defined(X)\n#if f(M) && __has_include(<stdio.h>)\n#endif", NULL, false },
+    { "#define IS(a) defined(a)\n#if IS(X) && __has_include(<stdio.h>)\n#endif", NULL, false },
+    { "#define M defined EMPTY (X)\n#if M && __has_include(<stdio.h>)\n#endif", NULL, false },
     // Broken near the 16th, 32nd, 48th and 64th token (wf_pp_if_is_plain).
     { "#define ID(x) x\n#if ID(1) == 1 && ((!((1 < !0)) & !1) ?\n#endif", NULL, false },
     { "#define ID(x) x\n#if ID(1) == 1 && ((0)) && (() !1)) + (1)\n#endif", NULL, false },
@@ -3208,7 +3224,7 @@ static const WfVlRow wf_vl_static_label[] = {
 
 static const WfVlRow wf_vl_complex[] = {
     { "int _Complex x;", "_Complex", false },
-    { "_Complex x;", "_Complex", false },
+    { "_Complex x;", NULL, true }, // GNU C's _Complex double
     { "__complex__ int x;", "_Complex", false },
     { "__complex int x;", "_Complex", false },
     { "int __complex__ unsigned long long x;", "_Complex", false },
@@ -3553,7 +3569,62 @@ static const WfVlRow wf_vl_literal_init[] = {
     { "int li_ok[2] = (int[]){ 1, 2 }, li_ok2[] = ((int[2]){ 1 }), li_ok3 = 4;\n_Static_assert(sizeof(li_ok2) == 8, \"\");", NULL, true },
 };
 
+#define BUSTER_WF_VL_BEHIND "an array designator behind the array's end, or an empty range of them"
+#define BUSTER_WF_VL_NO_ARRAY "an array designator cannot initialize a type that is not an array"
+// Designators that name nothing in the object, and values that are missing (#6202).
+static const WfVlRow wf_vl_init_places[] = {
+    { "int ip_bad[2] = { [5] = 1 };", BUSTER_WF_VL_BEHIND, false },
+    { "int f(void) { int ip_bad[2] = { [1 ... 2] = 1 }; return ip_bad[0]; }", BUSTER_WF_VL_BEHIND, false },
+    { "int f(void) { return ((int[2][2]){ [1][2] = 1 })[0][0]; }", BUSTER_WF_VL_BEHIND, false },
+    { "int f(void) { static int ip_bad[4] = { [3 ... 1] = 1 }; return ip_bad[0]; }", BUSTER_WF_VL_BEHIND, false },
+    { "int ip_bad[][2] = { 1, 2, { [2] = 3 } };", BUSTER_WF_VL_BEHIND, false },
+    { BUSTER_WF_VL_RECORDS "int f(void) { struct C ip_bad = { .x[4] = 1 }; return (int)ip_bad.x[0]; }", BUSTER_WF_VL_BEHIND, false },
+    { BUSTER_WF_VL_RECORDS "struct A ip_bad = { [0] = 1 };", BUSTER_WF_VL_NO_ARRAY, false },
+    { BUSTER_WF_VL_RECORDS "int f(void) { struct A ip_bad[] = { { [1] = 1 } }; return ip_bad[0].a; }", BUSTER_WF_VL_NO_ARRAY, false },
+    { "typedef int I4 __attribute__((vector_size(16)));\nI4 ip_bad = { [2] = 7 };", BUSTER_WF_VL_NO_ARRAY, false },
+    { "typedef int I4 __attribute__((vector_size(16)));\nint f(void) { I4 ip_bad = { [2] = 7 }; return ip_bad[0]; }", BUSTER_WF_VL_NO_ARRAY, false },
+    { "int ip_bad = { [0] = 1 };", BUSTER_WF_VL_NO_ARRAY, false },
+    { "int ip_bad = { .a = 1 };", "invalid initializer designator", false },
+    { "int ip_bad[2] = { .a = 1 };", "invalid initializer designator", false },
+    { "int ip_bad[] = { , 1 };", "unexpected ',' after '{'", false },
+    { "int f(void) { int ip_bad[2] = { 1,, 2 }; return ip_bad[0]; }", "unexpected ',' after ','", false },
+    { BUSTER_WF_VL_RECORDS "struct A ip_bad = { .a = , 2 };", "unexpected ',' after '='", false },
+    { BUSTER_WF_VL_RECORDS "int f(void) { struct A ip_bad = { .a = }; return ip_bad.a; }", "unexpected '}' after '='", false },
+    { "int ip_bad[2] = { 1 2 };", "unexpected '2' after '1'", false },
+    { "int ip_ok[4] = { [1 ... 1] = 1, [3] = 2 };\nstruct { void* m[2]; int* k; } ip_ok2 = { (void*[2]){ 0 }, (int[2]){ 1 } };\nstruct { _Bool m[2]; } ip_ok3 = { (_Bool[2]){ 0 } };", NULL, true },
+    // Each size is tried as a constant, which stops inside a range. 320 of them once left more ranges open than there is room for.
+    { "struct R { struct { int p, q; } a[4]; int b; };\n"
+      "#define IP_TRY(n) int f##n(int x) { int a[((struct R){ { [0 ... 1] = { x, 2 } }, 3 }).b]; a[0] = 1; return a[0]; }\n"
+      "#define IP_TRY4(n) IP_TRY(n##0) IP_TRY(n##1) IP_TRY(n##2) IP_TRY(n##3)\n"
+      "#define IP_TRY16(n) IP_TRY4(n##0) IP_TRY4(n##1) IP_TRY4(n##2) IP_TRY4(n##3)\n"
+      "#define IP_TRY64(n) IP_TRY16(n##0) IP_TRY16(n##1) IP_TRY16(n##2) IP_TRY16(n##3)\n"
+      "IP_TRY64(0) IP_TRY64(1) IP_TRY64(2) IP_TRY64(3) IP_TRY64(4)", NULL, true },
+};
+
+// 4,096 structures inside one another, IpD33333 the outermost, and initializers that open all of them, or one more.
+#define BUSTER_WF_VL_NEST                                                                                                                           \
+    "#define IP_1(p, q) typedef struct { q in; int end; } p; enum { p##z = sizeof(p) };\n"                                                          \
+    "#define IP_4(p, q) IP_1(p##0, q) IP_1(p##1, p##0) IP_1(p##2, p##1) IP_1(p##3, p##2)\n"                                                         \
+    "#define IP_16(p, q) IP_4(p##0, q) IP_4(p##1, p##03) IP_4(p##2, p##13) IP_4(p##3, p##23)\n"                                                     \
+    "#define IP_64(p, q) IP_16(p##0, q) IP_16(p##1, p##033) IP_16(p##2, p##133) IP_16(p##3, p##233)\n"                                              \
+    "#define IP_256(p, q) IP_64(p##0, q) IP_64(p##1, p##0333) IP_64(p##2, p##1333) IP_64(p##3, p##2333)\n"                                          \
+    "#define IP_1024(p, q) IP_256(p##0, q) IP_256(p##1, p##03333) IP_256(p##2, p##13333) IP_256(p##3, p##23333)\n"                                  \
+    "IP_1024(IpA, int) IP_1024(IpB, IpA33333) IP_1024(IpC, IpB33333) IP_1024(IpD, IpC33333)\n"
+#define BUSTER_WF_VL_OPEN "initializers have more than 4096 aggregates open at once"
+static const WfVlRow wf_vl_init_deep[] = {
+    { "IpD33333 ip_ok = { 1, 2, 3 };", NULL, true },
+    { "int f(void) { IpD33333 ip_ok = { 1, 2, 3 }; return ip_ok.end; }", NULL, true },
+    { "int f(void) { return sizeof((IpD33332[]){ 1, 2 }) / sizeof(IpD33332); }", NULL, true },
+    { "IP_1(IpE, IpD33333) IpE ip_bad = { 1, 2, 3 };", BUSTER_WF_VL_OPEN, false },
+    { "IP_1(IpE, IpD33333) int f(void) { IpE ip_bad = { 1, 2, 3 }; return ip_bad.end; }", BUSTER_WF_VL_OPEN, false },
+    { "int f(void) { return sizeof((IpD33333[]){ 1, 2 }) / sizeof(IpD33333); }", BUSTER_WF_VL_OPEN, false },
+};
+
 static const WfVlGroup wf_vl_groups[] = {
+    { "init_places", BUSTER_WF_VL_ROWS(wf_vl_init_places), .clang = WF_VL_CLANG_AGREES,
+      .pattern = "behind the array's end|a type that is not an array|invalid initializer designator|unexpected" },
+    // clang crashes on them.
+    { "init_places, too deep", BUSTER_WF_VL_ROWS(wf_vl_init_deep), .clang = WF_VL_CLANG_UNASKED, .prefix = BUSTER_WF_VL_NEST },
     { "literal_init", BUSTER_WF_VL_ROWS(wf_vl_literal_init), .clang = WF_VL_CLANG_AGREES, .pattern = "of its own type|incompatible structure type" },
     { "union_cast", BUSTER_WF_VL_ROWS(wf_vl_union_cast), .clang = WF_VL_CLANG_AGREES, .pattern = "a cast to a union that has no member of the operand's type|incomplete" },
     { "array_literal", BUSTER_WF_VL_ROWS(wf_vl_array_literal), .clang = WF_VL_CLANG_AGREES,

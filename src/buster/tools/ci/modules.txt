@@ -45,7 +45,7 @@ alone engine -fno-strict-aliasing -fsigned-char -ffp-contract=off
 
 outside src/buster/base_unity.c
 outside src/buster/app/cc_start.c
-outside src/buster/tools/ci/dco.c src/tests/compiler/driver.c src/tests/compiler/mops.c src/tests/compiler/opt/corpus.h src/tests/compiler/opt/b1.c \
+outside src/buster/tools/ci/dco.c src/tests/compiler/driver.c src/tests/compiler/mops.c src/tests/compiler/specs.c src/tests/compiler/opt/corpus.h src/tests/compiler/opt/b1.c \
         src/tests/compiler/opt/b2.c src/tests/compiler/opt/b2_exec.c src/tests/compiler/opt/b2_exec_cases.c \
         src/tests/compiler/opt/b2_exec_loops.c src/tests/compiler/opt/b2_exec_wide.c src/tests/compiler/opt/b2_exec_vec.c \
         src/tests/compiler/opt/b2_exec_mask.c src/tests/compiler/opt/b2_exec_mem.c src/tests/compiler/opt/b2_native_as.c src/tests/compiler/opt/b2_exec_homes.c src/tests/compiler/opt/b2_faults.c src/tests/compiler/opt/b2_graphs.c \
@@ -146,9 +146,10 @@ module constant    src/buster/compiler/constant.c
 module lower       src/buster/compiler/lower.c src/buster/compiler/lower_jumps.c src/buster/compiler/lower_c17.c \
                    src/buster/compiler/target_x86.h \
                    src/buster/compiler/lower_constant.c src/buster/compiler/lower_always_inline.c src/buster/compiler/lower_decl_phrase.c \
+                   src/buster/compiler/lower_specifiers.c \
                    src/buster/compiler/lower_token_pairs.c src/buster/compiler/lower_dead_code.c src/buster/compiler/lower_atomic.c \
                    src/buster/compiler/lower_walk_expr.c src/buster/compiler/lower_walk_body.c src/buster/compiler/lower_entity.h \
-                   src/buster/compiler/lower_entity.c
+                   src/buster/compiler/lower_entity.c src/buster/compiler/lower_initializer.c
 module unit        src/buster/compiler/unit.c
 module trace
 
@@ -454,7 +455,6 @@ hook   lower      capture    function   wf_opt_later_tag_cold buster-opt wf_opt_
 hook   lower      capture    function   wf_opt_names_for buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_names_in_body buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_own_names buster-opt wf_opt_b1_test
-hook   lower      capture    function   wf_opt_parse_atomic_wf_ty_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_record_file_decl_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_record_struct_fields_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_record_typedef_struct_cold buster-opt wf_opt_b1_test

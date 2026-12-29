@@ -260,6 +260,7 @@ struct WfOptFallback
 // The always_inline ones call functions that nothing defines but inline (C17 6.7.4p7). The inliner (#6090) takes the bodies that
 // the path compiles, and a caller of another takes -O0's code, which expands the call (#6080).
 static const WfOptFallback wf_opt_fallbacks[] = {
+    { "aligned_compound", 1u, "", 0u },
     { "always_inline", 1u, "", 0u },
     { "always_inline_c99", 1u, "", 0u },
     { "always_inline_needed", 1u, "", 0u },
@@ -307,6 +308,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "hidden_scopes", 2u, "", 0u }, // a function that a block declares where its name is a variable or a parameter
     { "index_first", 1u, "", 0u },
     { "init_outer", 2u, "", 0u },
+    { "init_places", 24u, "", 0u }, // B1's walk refuses 25 levels, complex parts, a union that changes its member and a range over values
     { "init_str_reuse", 1u, "", 0u }, // sr_check_c2_images_and_rollbacks reads const local objects
     { "init_walk", 61u, "", 0u },
     { "kr_call", 2u, "", 0u },

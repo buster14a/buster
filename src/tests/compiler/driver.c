@@ -5,6 +5,7 @@
 #include <buster/compiler/unit.c>
 #include <buster/compiler/cli.c>
 #include "mops.c"
+#include "specs.c"
 #include <stdarg.h>
 #include <limits.h>
 #include <linux/perf_event.h>
@@ -1460,7 +1461,7 @@ static bool wf_test_init_notes(void)
             wf_init_note(&eng, alike[1u + depth], sid, 20u);
             wf_init_note(&eng, 64, sid, 21u + depth);
             ok = ok && wf_init_note_find(&eng, alike[0], sid, 0u, 0u) == 0u && wf_init_note_find(&eng, 64, sid, 0u, 0u) == eng.init_note_count;
-            wf_init_note_forget_cold(&eng, NULL, 0u, 64, 8u);
+            wf_init_note_drop_cold(&eng, eng.init_note_from, 64, 8u, NULL, 0u, &(WfInitRep){ .n = 0u }, 0u);
         }
         for (uint32_t depth = 2u; depth > 0u; depth -= 1u)
         {
@@ -4428,7 +4429,7 @@ static const char* const g_wf_skip_names[WF_CSKIP_COUNT] = {
     "struct_semi", "struct_bad_type", "struct_member_stall", "struct_nested_stall", "enum_stall",
     "kr_param_stall", "call_arg_stall",
     "extension_tok", "attr_tok", "asm_tok",
-    "init_excess_array", "init_excess_struct", "init_excess_scalar", "init_local_stall", "init_global_stall",
+    "init_excess",
 };
 static const char* const g_wf_ev_names[WF_REV_COUNT] = {
     "leaf", "binop", "unary", "assign", "call", "member", "index", "cast",
@@ -5560,11 +5561,19 @@ static int wf_check_batch_cmd(int argc, char** argv)
     return ok ? 0 : 1;
 }
 
+static WfEngine* wf_specs_start(void)
+{
+    return wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES) ? &eng : NULL;
+}
+
 int main(int argc, char** argv)
 {
-    int result;
+    int result = wf_specs_main(argc, argv, wf_specs_start);
     bool done = false;
-    if (argc >= 2 && strcmp(argv[1], "--perf-stages") == 0)
+    if (result >= 0)
+    {
+    }
+    else if (argc >= 2 && strcmp(argv[1], "--perf-stages") == 0)
     {
         result = wf_run_perf_stages_cmd(argc, argv);
     }

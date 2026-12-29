@@ -56,6 +56,7 @@ Part of [the wavefront guide](wavefront.md).
   to a counter that the caller prints last, unless gcc built it: gcc `-O2` itself puts some of these temporaries at a
   multiple of 16 only. Calls that return a 32-byte vector stay in the caller's file: clang uses two registers for it, gcc
   and wavefront memory. The fixture is paired, checked at every tile target and compiled in `san` as `aligned_args` is.
+- `aligned_compound.c` ([#6056](https://github.com/buster14a/buster/issues/6056)): over-aligned compound literals (32–4096 bytes) across forms and contexts.
 - `builtins.c` ([#5565](https://github.com/buster14a/buster/issues/5565)): every supported ordinary builtin (`expect`,
   `clz`/`ctz` and 64-bit forms, `popcount` forms, `bswap16`/`32`/`64`, `rotateleft`/`rotateright`, `floor`/`ceil`,
   `inf`/`huge_val`/`inff`/`nanf`, `offsetof`, `va_list` and the `va_*` family, the supported `__atomic_*` and
