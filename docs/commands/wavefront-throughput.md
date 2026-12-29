@@ -411,6 +411,7 @@ walk are in `compiler/pp.c`). Of musl's 294,066 header declarations in 1,336 uni
     qualified types ([#6194](https://github.com/buster14a/buster/issues/6194)), and 2,000 weak and hidden names in each of 72;
   - `dense` ([#5349](https://github.com/buster14a/buster/issues/5349)): 44 headers and 12 units, whose linked program prints what clang's
     does;
+  - `behind`: an `#include` right behind a comment, whose header has only directives in front of one that is taken by its conditions;
   - `mac`, `hdr`, `stk`, `dead`, `used` and `stray`: what a unit does to macros, headers, types, symbols and `used` marks is gone in the
     next one.
 
