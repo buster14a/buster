@@ -407,9 +407,12 @@ Plans have room for 1,024 tokens now (512 before), and dependencies are listed o
 Faults on the way, all of them found by `cutfuzz.py` and `mfuzz.c` and none by the corpora: a name that is read again had lost what hides it (three kinds), a macro that is run with the plan didn't
 know what is hidden there (only a macro with a plan of its own may be run now), a hidden name at a plan's end was called by the `(` behind it, and mistakes in the text of a macro
 in a call that never ends weren't reported. `values/pp_read_again.c` has the cases, but for the
-second one, which only the token printer shows. In 180,000 programs of mfuzz 31 that a compile refuses in any case name another mistake than before;
-the ones that were made small have a call that never ends and a second mistake. In 12 other programs the tokens differ, and the new ones are clang's: `f(, )##x` with an empty `x` left a
-`##` in main.
+second one, which only the token printer shows. In 340,000 programs of mfuzz 74 that a compile refuses in any case name another mistake than before;
+the ones that were made small have a call that never ends and a second mistake. In 25 other programs the tokens differ, and the new ones are clang's: `f(, )##x` with an empty `x` left a
+`##` in main. Three programs in 60,000 batches with an invalid paste (`)##x`), which clang refuses, are refused or taken otherwise than by main.
+
+Price with layouts of their own (instructions, before to after): shell +0.05%, sqlite3 -0.08%, radbin -0.30%, lnk -0.30%, raddbg -0.05%, Lua's batch -0.29%, ctest220's -0.45%; by file Lua 0.00%,
+ctest220 -0.08%, musl +1.38%. A musl file with a system call takes about 11,000 instructions more for the plans of `__syscall`, which are made for one use.
 
 Rejected:
 
