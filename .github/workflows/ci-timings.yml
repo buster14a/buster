@@ -48,8 +48,10 @@ on:
       # The test classifies the policy job's step names (#5151).
       - '.github/workflows/9700x.yml'
       - 'src/buster/tools/ci/timings*'
-      - 'src/buster/tools/dev/performance/core.c'
-      - 'src/buster/json.c'
+      - 'src/buster/string.*'
+      - 'src/buster/sha256.*'
+      - 'src/buster/file.*'
+      - 'src/buster/json.*'
       - 'src/tests/tools/ci/timings*'
       - 'src/tests/tools/ci/timings/**'
 

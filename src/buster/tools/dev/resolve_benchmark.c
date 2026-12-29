@@ -54,13 +54,9 @@ struct String8
     uint64_t length;
 };
 
-#ifndef BUSTER_ARRAY_LENGTH
-#define BUSTER_ARRAY_LENGTH(x) (sizeof(x) / sizeof((x)[0]))
-#endif
-
 extern char** environ;
 
-#include <buster/lane.c>
+#include <buster/base_unity.c>
 #include <buster/linker/link.c>
 #include <buster/linker/import.c>
 #include <buster/linker/runtime.c>

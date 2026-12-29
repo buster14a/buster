@@ -281,7 +281,7 @@ Not covered: `_Float16`, which buster doesn't have, types whose `typedef` change
 `wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]`, from the repository's root, runs one suite of
 `src/samples/compiler` alone: `pragma`, `cond`, `attributes` (EXTRA: a `buster-ld`, or a level for `linkage.c` alone), `diag` (EXTRA: the pairs'
 report),
-`required`, `pptok`, `sema` (EXTRA: the driver's level), `values`, `errors`, `names`, `references` or `tables` (EXTRA: a `buster-opt`), `target`, `outside` (EXTRA: the driver's level), or `preamble`, `options` or `driver`
+`required`, `pptok`, `sema` (EXTRA: the driver's level), `values`, `errors`, `names`, `references` or `tables` (EXTRA: a `buster-opt`), `target`, `outside` (EXTRA: the driver's level), or `batch`, `options` or `driver`
 (EXTRA: a `buster-wf`). They are in C, in `src/tests/compiler/gates_fixtures.c`, `tests/compiler/gates_errors.c`, `tests/compiler/gates_tables.c` and `tests/compiler/gates_driver.c` ([#5992](https://github.com/buster14a/buster/issues/5992)); the `self` gate starts
 each as a process of its own. A suite reads symbols and sections from the ELF files itself, takes a crash or a timeout as a
 failure, never as a refusal, and goes on
@@ -296,8 +296,8 @@ after a failed step, so that one run reports every failure. A one-line unit is a
 - **Lines** ([#6105](https://github.com/buster14a/buster/issues/6105)): 1,100 and 12,000 places whose line is needed, in four spellings and in as
   many functions. A tile has room for one at each of its tokens.
 - **`used`** ([#6580](https://github.com/buster14a/buster/issues/6580)): 16 to 5,000 `used` functions that are held back, marked where they are
-  defined or apart from it, beside 1,024 that nothing asks for and that would need a function from elsewhere. `preamble` has such marks
-  in a header that a batch restores.
+  defined or apart from it, beside 1,024 that nothing asks for and that would need a function from elsewhere. `batch` has such marks
+  in a header that a batch records.
 - **Moved objects** ([#6587](https://github.com/buster14a/buster/issues/6587)): objects that get their value or their size in a later declaration
   leave no room behind in `.bss` or `.tbss`. `wf_close_bss_gaps_cold` moves the others down before the optimizer's code refers to
   constants by their place. Forty more units have 60 objects each, of any size and alignment, with aliases, whose declarations
@@ -461,10 +461,10 @@ placements read 0.999 to 1.003 on SQLite and 0.999 to 1.005 on `lvm.c`.
 The `;` check exposed #5794: a cast to a pointer to a function returning a function pointer (SQLite's `unixDlSym`)
 was not parsed, and the assignment stored an uninitialized register (`main`'s compiler segfaulted at `.load`).
 `wf_gates`' SQLite gate now builds its `cli14` shell with loadable extensions on, loads a clang-built extension that
-registers `wf_answer()` and calls it, comparing the output with clang's build. `wf_parse_abstract_declarator_cold` takes
-nested declarators, which `wf_parse_decl_item_cold` reads level by level, without recursion (#6041).
+registers `wf_answer()` and calls it, comparing the output with clang's build. `wf_parse_decl_item_cold` reads nested
+declarators level by level, without recursion (#6041).
 
-Not yet diagnosed: duplicate locals and conflicting file-scope redeclarations, negative array sizes, assignment to a
+Not yet diagnosed: negative array sizes, assignment to a
 `const` object or to an rvalue, `sizeof(void)` and `sizeof` of a bit-field, assignment of void values, and argument counts of
 `f()`/`f(void)` declarations. What clang and gcc only warn about, such as `p == 1`, has no message
 ([#6493](https://github.com/buster14a/buster/issues/6493)).
@@ -667,11 +667,11 @@ control: exit 0 with a fresh object and depfile.
   token that appears only in a file or directory name or before the label, a stale object and a leftover depfile
   after a refusal, a warning without a refusal and a crash, and each must fail. It also checks pairs that reject both halves. Then `true` runs as the
   candidate, and it must miss all six diagnostics and fail all six controls.
-- **Pairs by clause:** `diag/clauses.txt` has 262 more, a line each: `CLAUSE|NAME|MESSAGE|INVALID|VALID`, from 6.4 to 6.10. It is where a new
+- **Pairs by clause:** `diag/clauses.txt` has 334 more, a line each: `CLAUSE|NAME|MESSAGE|INVALID|VALID`, from 6.4 to 6.10. It is where a new
   pair goes. The `diag` suite has Clang (`-std=c17 -pedantic-errors`) and `buster-cc -std=c17` refuse the invalid unit and compile the valid
   one. `buster-cc` must say MESSAGE and leave no object. The `errors` suite asks the same of `buster-opt -O2`. A violation that `main` accepts
   has no pair: the issues under [#5564](https://github.com/buster14a/buster/issues/5564) add theirs.
-- **Count:** the suite prints `diagnostics: 268 C17 pairs`, the six and those by clause, and fails below issue #5636's target of 200. The
+- **Count:** the suite prints `diagnostics: 340 C17 pairs`, the six and those by clause, and fails below issue #5636's target of 200. The
   units of `wf_fx_diagnostics` (`gates_fixtures.c`) and `tokens-bad.txt` are required too, but don't count: some need GNU extensions, such as
   case ranges, and several test one rule.
   GNU-profile checks, optional warnings and invalid programs without a diagnostic obligation stay outside that count.

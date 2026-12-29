@@ -13,14 +13,48 @@
 #define BUSTER_WF_AGAIN_NOT_STATIC " was declared static before and is not here"
 #define BUSTER_WF_AGAIN_THREAD " is thread-local in one declaration and not in another"
 #define BUSTER_WF_AGAIN_TAG " is the tag of another kind of type"
+#define BUSTER_WF_AGAIN_SCOPE " is declared twice in one scope"
+#define BUSTER_WF_AGAIN_VARIES " is declared again as a type of variable size"
+#define BUSTER_WF_AGAIN_PARAM " is the name of two parameters"
+#define BUSTER_WF_NO_PARAM " is declared between a function's identifier list and its body, but is not in the list"
+#define BUSTER_WF_BLOCK_VARIES " has linkage and a type of variable size"
+
+// With the token of an enumerator in wf_declare_local: its scope is the one around the enum's braces.
+#define BUSTER_WF_UNDO_AT_ENUMERATOR UINT32_C(0x40000000)
 
 BUSTER_WF_PRESERVE_COLD static void wf_refuse_again_cold(WfEngine* eng, uint32_t id, const char* why);
-BUSTER_WF_PRESERVE_COLD static void wf_leave_list_cold(WfEngine* eng, uint32_t mark, uint32_t tag_mark);
+BUSTER_WF_PRESERVE_COLD static bool wf_leave_list_cold(WfEngine* eng, uint32_t mark, uint32_t tag_mark, const uint32_t* params, uint32_t count);
 BUSTER_WF_PRESERVE_COLD static void wf_keep_list_names_cold(WfEngine* eng, uint32_t fn);
-BUSTER_WF_PRESERVE_COLD static void wf_enter_list_names_cold(WfEngine* eng, uint32_t fn);
+BUSTER_WF_PRESERVE_COLD static void wf_enter_list_names_cold(WfEngine* eng, uint32_t fn, uint32_t brace);
+BUSTER_WF_PRESERVE_COLD static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p);
+BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_later(const WfEngine* eng, uint32_t id, uint32_t val);
+BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_here_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t scope);
+BUSTER_WF_PRESERVE_COLD static void wf_check_block_fn_cold(WfEngine* eng, uint32_t id, uint32_t result);
 BUSTER_WF_PRESERVE_COLD static void wf_hide_list_tags_cold(WfEngine* eng, uint32_t fn);
 BUSTER_WF_PRESERVE_COLD static void wf_forget_names_cold(WfEngine* eng, uint32_t mark, uint32_t tag_mark);
 BUSTER_WF_PRESERVE_COLD static void wf_meet_tag_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t kind, bool is_known, bool defines);
+
+#if BUSTER_WF_OPT && defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
+static void wf_b1_declare_enumerator_cold(WfEngine* eng, uint32_t id);
+#endif
+
+// Whether the tag id was last declared in the scope of token p, whose wf_tag_scope_at is SCOPE.
+static inline bool wf_tag_is_here(WfEngine* eng, uint32_t id, uint32_t p, uint32_t scope)
+{
+    return eng->tag_undo_count != 0u && wf_tag_is_here_cold(eng, id, p, scope);
+}
+
+// Whether the token is a keyword in front of a tag.
+static inline bool wf_tok_is_tag_kw(uint8_t kind)
+{
+    return kind == WF_TOK_KW_STRUCT || kind == WF_TOK_KW_UNION || kind == WF_TOK_KW_ENUM;
+}
+
+// Whether the token begins a selection or iteration statement, or its second part.
+static inline bool wf_tok_controls(uint8_t kind)
+{
+    return kind == WF_TOK_KW_IF || kind == WF_TOK_KW_ELSE || kind == WF_TOK_KW_WHILE || kind == WF_TOK_KW_FOR || kind == WF_TOK_KW_DO || kind == WF_TOK_KW_SWITCH;
+}
 
 // Whether a declaration has bound the name id to a file-scope object.
 static inline bool wf_is_known_object(const WfEngine* eng, uint32_t id)
@@ -49,20 +83,70 @@ static inline void wf_check_tag(WfEngine* eng, uint32_t id, uint32_t val, uint32
 }
 
 // The tag id at token p, of KIND, as wf_check_tag has it. IS_KNOWN says that it means the tag that is visible, and not one that it declares
-// for its own block, and DEFINES that a body for the file follows it: a type has one at most (C17 6.7.2.3p1). Most mentions of a tag need
+// for its own block, and DEFINES that a body follows it: a type has one at most (C17 6.7.2.3p1). Most mentions of a tag need
 // no more than a look at its kind.
 static inline __attribute__((always_inline)) void wf_meet_tag(WfEngine* eng, uint32_t id, uint32_t p, uint32_t kind, bool is_known, bool defines)
 {
     const uint32_t val = eng->tag_struct_id[id];
     if (val == 0u)
     {
-        // wf_defines_first's note of the first one.
-        eng->defs_end = defines && eng->tile != eng->lazy_tile ? p + 1u : eng->defs_end;
+        // wf_defines_first's note of the first one, which is for the file's.
+        eng->defs_end = defines && eng->local_scope_depth == 0u && eng->tile != eng->lazy_tile ? p + 1u : eng->defs_end;
     }
     else if (BUSTER_UNLIKELY(defines || (val & BUSTER_WF_TAG_KIND_MASK) != kind))
     {
         wf_meet_tag_cold(eng, id, p, kind, is_known, defines);
     }
+}
+
+// Which of the first 16 of the count parameters whose identifier words these are, 0 for one without a name, has the name of one before
+// it. A name is the word's low bits (BUSTER_WF_PARAM_ID_MASK).
+static inline __attribute__((always_inline)) uint32_t wf_names_repeated(__m512i words, uint32_t count)
+{
+    const __m512i ids = _mm512_and_si512(words, _mm512_set1_epi32((int)BUSTER_WF_PARAM_ID_MASK));
+    const __mmask16 named = _mm512_mask_test_epi32_mask((__mmask16)_bzhi_u32(0xffffu, count), ids, ids);
+    const __m512i before = _mm512_maskz_conflict_epi32(named, ids);
+    return _mm512_test_epi32_mask(before, before);
+}
+
+BUSTER_WF_PRESERVE_COLD static void wf_declare_param_cold(WfEngine* eng, uint32_t id, WfType type);
+BUSTER_WF_PRESERVE_COLD static void wf_enter_params_cold(
+    WfEngine* eng, uint32_t p, uint32_t limit, const uint32_t* ids, const uint32_t* types, uint32_t count);
+BUSTER_WF_PRESERVE_COLD static void wf_refuse_repeated_param_cold(WfEngine* eng, const uint32_t* words, uint32_t count);
+
+// Refuses two parameters with one name in a list that was read, whose identifier words these are (C17 6.7p3).
+static inline __attribute__((always_inline)) void wf_check_param_names(WfEngine* eng, const uint32_t* words, uint32_t count)
+{
+    if (BUSTER_UNLIKELY(count > 16u || wf_names_repeated(_mm512_maskz_loadu_epi32((__mmask16)_bzhi_u32(0xffffu, count), words), count) != 0u))
+    {
+        wf_refuse_repeated_param_cold(eng, words, count);
+    }
+}
+
+BUSTER_WF_WARM_FE static void wf_check_stored_protos(WfEngine* eng);
+static bool wf_proto_names_repeat_warm(const uint8_t* kinds, const uint32_t* datas, uint32_t count);
+
+// Whether two parameters of a prototype that would stay unread may have one name, by the count tokens of its list: true for more than 32.
+// Every prototype in a header passes here, so what is asked first is whether any identifier stands in the list twice, but for those that a
+// parameter begins with, which are types: `size_t, size_t`.
+static inline __attribute__((always_inline)) bool wf_proto_names_repeat(const uint8_t* kinds, const uint32_t* datas, uint32_t count)
+{
+    const __m256i k = _mm256_loadu_si256((const __m256i*)(const void*)kinds);
+    const uint32_t commas = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8((char)WF_TOK_COMMA));
+    const uint32_t idents = _bzhi_u32(_mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8((char)WF_TOK_IDENT)), count) & ~((commas << 1) | 1u);
+    const __mmask16 low = (__mmask16)idents;
+    __m512i ids = _mm512_maskz_loadu_epi32(low, datas);
+    bool many = false;
+    if (count > 16u)
+    {
+        // Up to 16 of 32 tokens, close together, as in wf_pack_values. With more of them, only the names are few enough.
+        many = _mm_popcnt_u32(idents) > 16;
+        const __mmask16 high = (__mmask16)(idents >> 16);
+        const __m512i from_high = _mm512_maskz_compress_epi32(high, _mm512_maskz_loadu_epi32(high, datas + 16u));
+        ids = _mm512_or_si512(_mm512_maskz_compress_epi32(low, ids), _mm512_maskz_expand_epi32((__mmask16)(0xffffu << (uint32_t)_mm_popcnt_u32(low)), from_high));
+    }
+    const __m512i before = _mm512_maskz_conflict_epi32(_mm512_test_epi32_mask(ids, ids), ids);
+    return count > 32u || (BUSTER_UNLIKELY(many || _mm512_test_epi32_mask(before, before) != 0u) && wf_proto_names_repeat_warm(kinds, datas, count));
 }
 
 // The parameters of a function as wf_parse_fn_params_cold reads them.
@@ -78,6 +162,8 @@ struct WfFnParamRes
     bool record_sig;
     bool may_be_names; // set by the caller: the list may be an old-style definition's, `(a, b)`
     bool has_names;    // and it is one
+    bool computes;     // a size in it is computed on the function's entry (wf_vm_list_cold)
+    WfWalk walk;       // set by the caller: whether this is that entry
     // Whether wf_parse_fn_param_slow_cold read one of its parameters: only that one declares names or finds a size to compute. Then the
     // undo logs' ends in front of the list.
     bool is_slow;
@@ -116,6 +202,7 @@ static inline bool wf_fn_is_settled(WfFnAgain again)
 
 BUSTER_WF_PRESERVE_COLD static bool wf_counted_before_cold(const WfEngine* eng, uint32_t id, uint32_t* count);
 BUSTER_WF_PRESERVE_COLD static WfType wf_declare_object_again_cold(WfEngine* eng, uint32_t id, WfType now, uint32_t flags, bool has_value);
+BUSTER_WF_PRESERVE_COLD static void wf_declare_local_again_cold(WfEngine* eng, uint32_t id, WfBind bind, WfTypeCode code, uint32_t at);
 BUSTER_WF_PRESERVE_COLD static void wf_declare_typedef_again_cold(WfEngine* eng, uint32_t id, WfType now);
 BUSTER_WF_PRESERVE_COLD static void wf_declare_enumerator_again_cold(WfEngine* eng, uint32_t id);
 

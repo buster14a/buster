@@ -195,7 +195,7 @@ static uint32_t wf_ai_place_body(WfEngine* eng, const WfDeferredInline* d)
 {
     WfTile* const lt = eng->lazy_tile;
     const uint32_t base = (eng->lazy_tile_used + 63u) & ~63u;
-    eng->lazy_tile_used = base + d->tok_count + 64u;
+    wf_slice_cursor(eng, base + d->tok_count + 64u);
 #if BUSTER_WF_OPT
     if (wf_opt_should_capture(eng))
     {
@@ -208,7 +208,7 @@ static uint32_t wf_ai_place_body(WfEngine* eng, const WfDeferredInline* d)
     if ((d->inl_flags & BUSTER_WF_INL_IN_TILE) != 0u)
     {
         memcpy(lt->kind + base, eng->main_tile->kind_buf0 + d->tok_off, d->tok_count);
-        memcpy(lt->data + base, eng->main_tile->data_buf0 + d->data_off, (size_t)d->tok_count * sizeof(uint32_t));
+        memcpy(lt->data + base, eng->main_tile->base_data + d->data_off, (size_t)d->tok_count * sizeof(uint32_t));
     }
     else if ((d->inl_flags & BUSTER_WF_INL_DATA_PACKED) != 0u)
     {
@@ -453,13 +453,11 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
         flags |= needed || (flags & (WF_AI_ONE | WF_AI_EARLY | WF_AI_LOOP)) == WF_AI_ONE ? 0u : WF_AI_REFUSE;
         if ((flags & WF_AI_REFUSE) == 0u && (d->inl_flags & BUSTER_WF_INL_PARAMS_LAZY) != 0u)
         {
-            const WfTypeCode saved_code = eng->last_type_code;
             const uint32_t base = wf_lazy_prepare_tile_slice_cold(eng, d->param_off, list);
             WfTile* const lt = eng->lazy_tile;
             const uint32_t rp = base + list;
             lt->kind[rp] = WF_TOK_RPAREN;
             lt->paren_depth[rp] = 0u;
-            lt->rparen_mask[rp >> 6] |= UINT64_C(1) << (rp & 63u);
             lt->kind[rp + 1u] = WF_TOK_LBRACE;
             eng->tile = lt;
             WfFnParamRes pr = {
@@ -468,15 +466,16 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
                 .may_be_names = true,
             };
             const uint32_t saved_known = eng->tags_known;
+            const uint32_t saved_protos = eng->protos_known;
             eng->tags_known = d->tags_known;
+            eng->protos_known = d->protos_known;
             wf_read_kept_list_cold(eng, d->name_id, base, rp + 2u, ret, &pr);
             eng->tags_known = saved_known;
+            eng->protos_known = saved_protos;
             eng->tile = saved_tile;
-            eng->last_type_code = saved_code;
             f->nparams = (uint16_t)pr.nparams;
             // The sizes in its parameter list are computed at a call's entry (#5560).
-            flags |= pr.is_variadic || eng->failed || eng->vm_params ? WF_AI_REFUSE : 0u;
-            eng->vm_params = false;
+            flags |= pr.is_variadic || eng->failed || pr.computes ? WF_AI_REFUSE : 0u;
         }
         else if ((flags & WF_AI_REFUSE) == 0u)
         {
@@ -505,7 +504,7 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
             wf_ai_read_names(eng, st, f, body, d->tok_count);
             flags = f->flags & ~(uint32_t)WF_AI_BUSY;
         }
-        eng->lazy_tile_used = saved_used;
+        wf_slice_cursor(eng, saved_used);
     }
     f->flags = (uint16_t)flags;
     return index;
@@ -522,17 +521,11 @@ static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bo
         (st->listed == wf_ai_def_count(eng) || wf_ai_list_defs_cold(eng, st)))
     {
         const uint32_t at = wf_ai_find(st->def_names, st->def_count, name_id);
-        *ok = at < st->def_count;
+        const WfHiddenScopes hidden = at < st->def_count ? wf_hide_scopes(eng) : (WfHiddenScopes){ 0 };
+        *ok = at < st->def_count && !hidden.no_room;
         if (*ok)
         {
-            const uint32_t saved_undo = eng->undo_count;
-            const uint32_t saved_tag_undo = eng->tag_undo_count;
             const uint16_t saved_scope = eng->local_scope_depth;
-            WfBind* const saved_locals = eng->lazy_saved_locals;
-            if (saved_undo != 0u || saved_tag_undo != 0u)
-            {
-                wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
-            }
             eng->local_scope_depth = 0u;
 #if BUSTER_WF_OPT
             const bool stored = wf_opt_should_capture(eng);
@@ -546,10 +539,7 @@ static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bo
             }
 #endif
             eng->local_scope_depth = saved_scope;
-            if (saved_undo != 0u || saved_tag_undo != 0u)
-            {
-                wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
-            }
+            wf_show_scopes(eng, hidden);
         }
     }
     return result;
@@ -602,15 +592,11 @@ static inline bool wf_ai_body_is_private(const WfAlwaysInline* st)
     return st->depth != 0u && (st->fns[st->active[st->depth - 1u]].flags & WF_AI_ADDRESS) == 0u;
 }
 
-// The end of the argument at s: its `,` at the depth of the call's `(` at lparen, or the call's `)` rp. A comma in brackets is an operator.
+// The end of the argument at s: its `,` at the depth of the call's `(` at lparen, or the call's `)` rp. A comma in brackets, or between a `?` and its `:`, is an operator.
 static uint32_t wf_ai_argument_end(const WfTile* tile, uint32_t s, uint32_t rp, uint32_t lparen)
 {
-    uint32_t e = wf_next_bit(tile->comma_mask, s, rp);
-    while (e < rp && (tile->paren_depth[e] != tile->paren_depth[lparen] || tile->brace_depth[e] != tile->brace_depth[lparen]))
-    {
-        e = wf_next_bit(tile->comma_mask, e + 1u, rp);
-    }
-    return BUSTER_UNLIKELY(wf_has_kind(tile->kind, s, e, WF_TOK_LBRACKET)) ? wf_find_comma(tile->kind, s, rp) : e;
+    const uint32_t e = wf_next_comma_at(tile, s, rp, tile->paren_depth[lparen], tile->brace_depth[lparen]);
+    return BUSTER_UNLIKELY(wf_may_have_comma_operator(tile->kind, s, e)) ? wf_find_comma(tile->kind, s, rp) : e;
 }
 
 // Loads v into reg as a value of the scalar type ty, as the initializer of a variable of that type is.
@@ -656,7 +642,7 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
     {
         wf_maybe_flush_mops(eng);
         const bool from_call = is_struct && kinds[s + 1u] == WF_TOK_LPAREN && wf_bind_sym_kind(b) == WF_SYM_FUNC &&
-                               wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, s + 2u, e, tile->paren_depth[s + 1u]) == e - 1u;
+                               wf_find_rparen_depth(tile->kind, tile->paren_depth, s + 2u, e, tile->paren_depth[s + 1u]) == e - 1u;
         WfVal v = wf_lower_expr_slice(eng, s, e, WF_REG_RAX);
         const uint32_t vty = wf_val_type(v);
         // A called function's result has a slot of its own. An expanded one's may be the caller's object.
@@ -766,13 +752,13 @@ static void wf_ai_hide_caller(WfEngine* eng, const WfAlwaysInlineFn* f)
             }
             if (!seen)
             {
-                wf_tag_bind_local(eng, tid, eng->tag_undo[t].prev, 0u);
+                wf_tag_bind_local(eng, tid, eng->tag_undo[t].prev, 0u, 0u);
             }
         }
     }
     else if (eng->tag_undo_count != 0u)
     {
-        wf_tag_bind_local(eng, 0u, 0u, 0u); // of no name
+        wf_tag_bind_local(eng, 0u, 0u, 0u, 0u); // of no name
     }
 }
 
@@ -887,15 +873,21 @@ static void wf_ai_statements(WfEngine* eng, uint32_t s, uint32_t e)
     const uint32_t saved_stmt = eng->stmt_p;
     const uint32_t saved_no_return = eng->no_return_p;
     const uint32_t saved_base = eng->walk_base;
+    const uint32_t saved_ctrl_sp = eng->ctrl_sp;
+    const uint32_t saved_ctrl_floor = eng->ctrl_floor;
     eng->fn_body_end = e;
     eng->stmt_p = UINT32_MAX;
     eng->no_return_p = 0u;
     eng->walk_base = 1u;
+    eng->ctrl_sp = 1u;
+    eng->ctrl_floor = 0u;
     wf_lower_function_body_fast(eng, eng->tile, s, e);
     eng->fn_body_end = saved_body_end;
     eng->stmt_p = saved_stmt;
     eng->no_return_p = saved_no_return;
     eng->walk_base = saved_base;
+    eng->ctrl_sp = saved_ctrl_sp;
+    eng->ctrl_floor = saved_ctrl_floor;
     memcpy(eng->ctrl, saved_ctrl, (size_t)frames * sizeof(saved_ctrl[0]));
     memcpy(eng->ctrl_cont_lbl, saved_cont, (size_t)frames * sizeof(saved_cont[0]));
     memcpy(eng->ctrl_leaves, saved_leaves, (size_t)frames * sizeof(saved_leaves[0]));
@@ -997,11 +989,13 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const uint32_t saved_cleanup = eng->decl_cleanup_fn;
     const uint32_t saved_scopes = eng->cleanup_base;
     const uint32_t saved_count = eng->cleanup_count;
+    const uint32_t saved_push_bytes = eng->push_bytes;
+    const WfStmtExprScope* const saved_stmt_expr = eng->stmt_expr;
+    const uint32_t saved_ctrl_floor = eng->ctrl_floor;
     const uint8_t saved_pack = eng->pragma_pack;
     const uint8_t saved_fenv = eng->pragma_fenv_access;
     const uint8_t saved_link = eng->decl_link_attrs;
     const bool saved_packed = eng->decl_is_packed;
-    const WfTypeCode saved_code = eng->last_type_code;
     const uint32_t saved_clock = eng->late_clock;
     // Its body has the names of its own definition, before the caller's or after it, and the types that were complete there.
 #if BUSTER_WF_OPT
@@ -1012,7 +1006,9 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
 #endif
     eng->late_clock = kept_back ? f->def + 1u : 0u;
     const uint32_t saved_known = eng->tags_known;
+    const uint32_t saved_protos = eng->protos_known;
     eng->tags_known = d->tags_known;
+    eng->protos_known = d->protos_known;
     wf_ai_hide_caller(eng, f);
     if (BUSTER_UNLIKELY(eng->redeclared_count != 0u) && kept_back)
     {
@@ -1029,8 +1025,11 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     }
     if (BUSTER_UNLIKELY(eng->list_names_kept != 0u))
     {
-        wf_enter_list_names_cold(eng, d->name_id);
+        wf_enter_list_names_cold(eng, d->name_id, UINT32_MAX);
     }
+    // The body's own names stand in a tile of their own.
+    const uint32_t saved_undo_base = eng->undo_base;
+    eng->undo_base = eng->undo_count;
     st->active[st->depth] = fi;
     st->call_tokens = st->depth == 0u ? d->tok_count : st->call_tokens + d->tok_count;
     st->fn_tokens = st->fn_name == eng->cur_fn_name_id ? st->fn_tokens + d->tok_count : d->tok_count;
@@ -1051,6 +1050,9 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->pragma_fenv_access = d->fenv_access;
     eng->decl_cleanup_fn = 0u;
     eng->cleanup_base = eng->cleanup_count;
+    eng->push_bytes = 0u;
+    eng->stmt_expr = NULL;
+    eng->ctrl_floor = eng->ctrl_sp;
     // Its variables stay in the frame: the caller's registers were given out by the caller's own text.
     eng->fn_at_bloom = ~UINT64_C(0);
     eng->fn_nat = 65u;
@@ -1093,6 +1095,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         eng->binds[u.ident_id] = u.prev;
         (void)wf_swap_local_ex(eng, u.ident_id, u.prev_code);
     }
+    eng->undo_base = saved_undo_base;
     if (saved_tag_undo < eng->tag_undo_count)
     {
         wf_tag_pop_to(eng, saved_tag_undo);
@@ -1105,20 +1108,23 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
 #endif
     eng->late_clock = saved_clock;
     eng->tags_known = saved_known;
+    eng->protos_known = saved_protos;
     eng->fn_at_bloom = saved_bloom;
     eng->fn_nat = saved_nat;
-    eng->lazy_tile_used = saved_used;
+    wf_slice_cursor(eng, saved_used);
     eng->expr_end = saved_end;
     eng->fn_body_end = saved_body_end;
     eng->jumps.end = saved_jump_end;
     eng->decl_req_align = saved_req;
     eng->decl_cleanup_fn = saved_cleanup;
     eng->cleanup_base = saved_scopes;
+    eng->push_bytes = saved_push_bytes;
+    eng->stmt_expr = saved_stmt_expr;
+    eng->ctrl_floor = saved_ctrl_floor;
     eng->pragma_pack = saved_pack;
     eng->pragma_fenv_access = saved_fenv;
     eng->decl_link_attrs = saved_link;
     eng->decl_is_packed = saved_packed;
-    eng->last_type_code = saved_code;
     eng->tile = caller;
     eng->tok_kind = caller->kind;
     eng->tok_data = caller->data;
@@ -1158,7 +1164,7 @@ static WfExprOut wf_eval_always_inline_call_cold(
     {
         const WfTile* const tile = eng->tile;
         const uint32_t end = eng->expr_end;
-        const uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, p + 2u, end, tile->paren_depth[p + 1u]);
+        const uint32_t rp = wf_find_rparen_depth(tile->kind, tile->paren_depth, p + 2u, end, tile->paren_depth[p + 1u]);
         uint32_t nargs = rp > p + 2u ? 1u : 0u;
         for (uint32_t s = p + 2u; nargs != 0u && s < rp; nargs += 1u)
         {

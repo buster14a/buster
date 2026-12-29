@@ -586,6 +586,7 @@ BUSTER_ISA_DEF_B512(_mm512_mullo_epi32)
 BUSTER_ISA_DEF_B128(_mm_mullo_epi64)
 BUSTER_ISA_DEF_B512(_mm512_mullo_epi64)
 BUSTER_ISA_DEF_U512(_mm512_popcnt_epi8)
+BUSTER_ISA_DEF_U512(_mm512_popcnt_epi16)
 BUSTER_ISA_DEF_U512(_mm512_popcnt_epi64)
 BUSTER_ISA_DEF_B512(_mm512_aesenc_epi128)
 
@@ -693,6 +694,20 @@ static void wf_isa_fn__mm512_mask_i32gather_epi64(const WfIsaArgs* a, WfIsaOut* 
         case 2u: r = _mm512_mask_i32gather_epi64(src, k, idx, a->src_mem, 2); break;
         case 4u: r = _mm512_mask_i32gather_epi64(src, k, idx, a->src_mem, 4); break;
         default: r = _mm512_mask_i32gather_epi64(src, k, idx, a->src_mem, 8); break;
+    }
+    wf_isa_st512(o, r);
+}
+
+static void wf_isa_fn__mm512_i32gather_epi64(const WfIsaArgs* a, WfIsaOut* o)
+{
+    const __m256i idx = wf_isa_ld256(a->v[0]);
+    __m512i r = _mm512_setzero_si512();
+    switch (a->imm)
+    {
+        case 1u: r = _mm512_i32gather_epi64(idx, a->src_mem, 1); break;
+        case 2u: r = _mm512_i32gather_epi64(idx, a->src_mem, 2); break;
+        case 4u: r = _mm512_i32gather_epi64(idx, a->src_mem, 4); break;
+        default: r = _mm512_i32gather_epi64(idx, a->src_mem, 8); break;
     }
     wf_isa_st512(o, r);
 }
@@ -896,6 +911,11 @@ static void wf_isa_fn__mm512_cvtepi32_epi8(const WfIsaArgs* a, WfIsaOut* o)
     wf_isa_st128(o, _mm512_cvtepi32_epi8(wf_isa_ld512(a->v[0])));
 }
 
+static void wf_isa_fn__mm512_cvtepi64_epi8(const WfIsaArgs* a, WfIsaOut* o)
+{
+    wf_isa_st128(o, _mm512_cvtepi64_epi8(wf_isa_ld512(a->v[0])));
+}
+
 static void wf_isa_fn__mm512_cvtepi64_epi32(const WfIsaArgs* a, WfIsaOut* o)
 {
     wf_isa_st256(o, _mm512_cvtepi64_epi32(wf_isa_ld512(a->v[0])));
@@ -924,6 +944,11 @@ static void wf_isa_fn__mm512_cvtepu8_epi64(const WfIsaArgs* a, WfIsaOut* o)
 static void wf_isa_fn__mm512_cvtepu16_epi32(const WfIsaArgs* a, WfIsaOut* o)
 {
     wf_isa_st512(o, _mm512_cvtepu16_epi32(wf_isa_ld256(a->v[0])));
+}
+
+static void wf_isa_fn__mm512_cvtepu16_epi64(const WfIsaArgs* a, WfIsaOut* o)
+{
+    wf_isa_st512(o, _mm512_cvtepu16_epi64(wf_isa_ld128(a->v[0])));
 }
 
 static void wf_isa_fn__mm512_cvtepu32_epi64(const WfIsaArgs* a, WfIsaOut* o)
@@ -985,6 +1010,8 @@ static void wf_isa_fn__mm512_alignr_epi32(const WfIsaArgs* a, WfIsaOut* o)
 
 BUSTER_ISA_DEF_B512(_mm512_permutexvar_epi8)
 BUSTER_ISA_DEF_VKB512(_mm512_mask_permutexvar_epi8, __mmask64)
+BUSTER_ISA_DEF_VKB512(_mm512_mask_permutexvar_epi32, __mmask16)
+BUSTER_ISA_DEF_B512(_mm512_permutexvar_epi16)
 BUSTER_ISA_DEF_KB512(_mm512_maskz_permutexvar_epi8, __mmask64)
 
 static void wf_isa_fn__mm512_permutex2var_epi8(const WfIsaArgs* a, WfIsaOut* o)
@@ -1035,6 +1062,23 @@ static void wf_isa_fn__mm256_maskz_compress_epi64(const WfIsaArgs* a, WfIsaOut* 
 
 BUSTER_ISA_DEF_KU512(_mm512_maskz_compress_epi64, __mmask8)
 BUSTER_ISA_DEF_KU512(_mm512_maskz_expand_epi32, __mmask16)
+BUSTER_ISA_DEF_KU512(_mm512_maskz_conflict_epi32, __mmask16)
+
+// The low half of v0 through the matrices in the next one.
+static void wf_isa_fn__mm_gf2p8affine_epi64_epi8(const WfIsaArgs* a, WfIsaOut* o)
+{
+    const __m128i x = wf_isa_ld128(a->v[0]);
+    const __m128i matrix = wf_isa_ld128(a->v[0] + 16);
+    __m128i r = _mm_setzero_si128();
+    switch (a->imm)
+    {
+        case 0u: r = _mm_gf2p8affine_epi64_epi8(x, matrix, 0); break;
+        case 1u: r = _mm_gf2p8affine_epi64_epi8(x, matrix, 1); break;
+        case 255u: r = _mm_gf2p8affine_epi64_epi8(x, matrix, 255); break;
+        default: r = _mm_gf2p8affine_epi64_epi8(x, matrix, 0x63); break;
+    }
+    wf_isa_st128(o, r);
+}
 
 static void wf_isa_fn__mm512_reduce_add_epi32(const WfIsaArgs* a, WfIsaOut* o)
 {
@@ -1218,6 +1262,7 @@ const WfIsaEntry wf_isa_entries_emu[] = {
     BUSTER_ISA_ROW(_mm_mullo_epi64, WF_ISA_K_BINARY_V, 0, 0, 16, 0),
     BUSTER_ISA_ROW(_mm512_mullo_epi64, WF_ISA_K_BINARY_V, 0, 0, 64, 0),
     BUSTER_ISA_ROW(_mm512_popcnt_epi8, WF_ISA_K_UNARY_V, 0, 0, 64, 0),
+    BUSTER_ISA_ROW(_mm512_popcnt_epi16, WF_ISA_K_UNARY_V, 0, 0, 64, 0),
     BUSTER_ISA_ROW(_mm512_popcnt_epi64, WF_ISA_K_UNARY_V, 0, 0, 64, 0),
     BUSTER_ISA_ROW(_mm512_aesenc_epi128, WF_ISA_K_BINARY_V, 0, 0, 64, 0),
     // 5. Shifts & rotates (19)
@@ -1244,6 +1289,7 @@ const WfIsaEntry wf_isa_entries_emu[] = {
     BUSTER_ISA_ROW(_mm512_i32gather_epi32, WF_ISA_K_GATHER, 16, 4, 64, 0),
     BUSTER_ISA_ROW(_mm512_mask_i32gather_epi32, WF_ISA_K_MASK_GATHER, 16, 4, 64, 0),
     BUSTER_ISA_ROW(_mm512_mask_i32gather_epi64, WF_ISA_K_MASK_GATHER, 8, 8, 64, 0),
+    BUSTER_ISA_ROW(_mm512_i32gather_epi64, WF_ISA_K_GATHER, 8, 8, 64, 0),
     BUSTER_ISA_ROW(_mm_cmp_sd_mask, WF_ISA_K_CMP_SD_MASK, 0, 8, 0, 0),
     // 7. Blends, masked moves, mask<->vec conversions (15)
     BUSTER_ISA_ROW(_mm512_mask_blend_epi8, WF_ISA_K_MASK_BINARY_V, 64, 0, 64, 0),
@@ -1333,12 +1379,14 @@ const WfIsaEntry wf_isa_entries_emu[] = {
     BUSTER_ISA_ROW(_mm512_cvtepi16_epi8, WF_ISA_K_UNARY_V, 0, 0, 32, 0),
     BUSTER_ISA_ROW(_mm512_cvtepi32_epi16, WF_ISA_K_UNARY_V, 0, 0, 32, 0),
     BUSTER_ISA_ROW(_mm512_cvtepi32_epi8, WF_ISA_K_UNARY_V, 0, 0, 16, 0),
+    BUSTER_ISA_ROW(_mm512_cvtepi64_epi8, WF_ISA_K_UNARY_V, 0, 0, 16, 0),
     BUSTER_ISA_ROW(_mm512_cvtepi64_epi32, WF_ISA_K_UNARY_V, 0, 0, 32, 0),
     BUSTER_ISA_ROW(_mm512_cvtepu8_epi16, WF_ISA_K_UNARY_V, 0, 0, 64, 0),
     BUSTER_ISA_ROW(_mm512_cvtepu8_epi32, WF_ISA_K_UNARY_V, 0, 0, 64, 0),
     BUSTER_ISA_ROW(_mm512_maskz_cvtepu8_epi32, WF_ISA_K_MASK_UNARY_V, 16, 0, 64, 0),
     BUSTER_ISA_ROW(_mm512_cvtepu8_epi64, WF_ISA_K_UNARY_V, 0, 0, 64, 0),
     BUSTER_ISA_ROW(_mm512_cvtepu16_epi32, WF_ISA_K_UNARY_V, 0, 0, 64, 0),
+    BUSTER_ISA_ROW(_mm512_cvtepu16_epi64, WF_ISA_K_UNARY_V, 0, 0, 64, 0),
     BUSTER_ISA_ROW(_mm512_cvtepu32_epi64, WF_ISA_K_UNARY_V, 0, 0, 64, 0),
     // 10. Shuffles, permutes, compress, expand, reductions (29)
     BUSTER_ISA_ROW(_mm512_shuffle_epi8, WF_ISA_K_BINARY_V, 0, 0, 64, 0),
@@ -1350,6 +1398,8 @@ const WfIsaEntry wf_isa_entries_emu[] = {
     BUSTER_ISA_ROW(_mm512_alignr_epi32, WF_ISA_K_ALIGNR_IMM, 0, 0, 64, 0),
     BUSTER_ISA_ROW(_mm512_permutexvar_epi8, WF_ISA_K_BINARY_V, 0, 0, 64, 0),
     BUSTER_ISA_ROW(_mm512_mask_permutexvar_epi8, WF_ISA_K_VM_BINARY_V, 64, 0, 64, 0),
+    BUSTER_ISA_ROW(_mm512_mask_permutexvar_epi32, WF_ISA_K_VM_BINARY_V, 16, 0, 64, 0),
+    BUSTER_ISA_ROW(_mm512_permutexvar_epi16, WF_ISA_K_BINARY_V, 0, 0, 64, 0),
     BUSTER_ISA_ROW(_mm512_maskz_permutexvar_epi8, WF_ISA_K_MASK_BINARY_V, 64, 0, 64, 0),
     BUSTER_ISA_ROW(_mm512_permutex2var_epi8, WF_ISA_K_TERNARY_V, 0, 0, 64, 0),
     BUSTER_ISA_ROW(_mm512_maskz_permutex2var_epi8, WF_ISA_K_MASK_TERNARY_V, 64, 0, 64, 0),
@@ -1365,6 +1415,8 @@ const WfIsaEntry wf_isa_entries_emu[] = {
     BUSTER_ISA_ROW(_mm256_maskz_compress_epi64, WF_ISA_K_MASK_UNARY_V, 8, 0, 32, 0),
     BUSTER_ISA_ROW(_mm512_maskz_compress_epi64, WF_ISA_K_MASK_UNARY_V, 8, 0, 64, 0),
     BUSTER_ISA_ROW(_mm512_maskz_expand_epi32, WF_ISA_K_MASK_UNARY_V, 16, 0, 64, 0),
+    BUSTER_ISA_ROW(_mm512_maskz_conflict_epi32, WF_ISA_K_MASK_UNARY_V, 16, 0, 64, 0),
+    BUSTER_ISA_ROW(_mm_gf2p8affine_epi64_epi8, WF_ISA_K_BSLLI_IMM, 0, 0, 16, 0),
     BUSTER_ISA_ROW(_mm512_reduce_add_epi32, WF_ISA_K_UNARY_S, 0, 0, 0, 0),
     BUSTER_ISA_ROW(_mm512_reduce_add_epi64, WF_ISA_K_UNARY_S, 0, 0, 0, 0),
     BUSTER_ISA_ROW(_mm512_reduce_max_epu32, WF_ISA_K_UNARY_S, 0, 0, 0, 0),
@@ -2522,8 +2574,9 @@ static bool wf_isa_needs_v3_layer(const char* tok, size_t len)
             const bool is_k = strncmp(tmp, "_cvtu", 5u) == 0 || strncmp(tmp, "_cvtmask", 8u) == 0 ||
                               strncmp(tmp, "_kand", 5u) == 0 || strncmp(tmp, "_kor", 4u) == 0 ||
                               strncmp(tmp, "_knot", 5u) == 0 || strncmp(tmp, "_kortest", 8u) == 0;
-            const bool is_vl = (strncmp(tmp, "_mm_", 4u) == 0 || strncmp(tmp, "_mm256_", 7u) == 0) &&
-                               (strstr(tmp, "_mask") != NULL || strstr(tmp, "_permutex") != NULL ||
+            // AVX2 has the gathers whose mask is a vector itself.
+            const bool is_vl = (strncmp(tmp, "_mm_", 4u) == 0 || strncmp(tmp, "_mm256_", 7u) == 0) && strstr(tmp, "_mask_i32gather") == NULL &&
+                               (strstr(tmp, "_mask") != NULL || strstr(tmp, "_mmask") != NULL || strstr(tmp, "_gf2p8") != NULL || strstr(tmp, "_permutex") != NULL ||
                                 strstr(tmp, "_compress") != NULL || strstr(tmp, "_expand") != NULL ||
                                 strcmp(tmp, "_mm_mullo_epi64") == 0 || strcmp(tmp, "_mm_sra_epi64") == 0 ||
                                 strcmp(tmp, "_mm_movepi8_mask") == 0 || strcmp(tmp, "_mm256_cvtepi16_epi8") == 0);
@@ -2728,9 +2781,13 @@ static bool wf_isa_audit_repo(const char* repo, uint32_t* out_header_ops, uint32
         }
     }
 
-    // Scan the drivers and the system layer.
+    // Scan the drivers and the base's modules that the engine is built with. isa.h isn't one of them: it defines the operations.
     static const char* const driver_files[] = {
+        "src/buster/base.h",
         "src/buster/os.h",
+        "src/buster/os.c",
+        "src/buster/cpu.h",
+        "src/buster/cpu.c",
         "src/buster/app/cc.c",
         "src/buster/app/cc_start.c",
         "src/buster/app/opt.c",

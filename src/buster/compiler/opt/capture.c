@@ -441,7 +441,7 @@ static void wf_opt_seed_predefs_cold(WfEngine* eng)
             { BUSTER_WF_ISA_SSE4_1, "__SSE4_1__ 1" },
             { BUSTER_WF_ISA_SSE4_2, "__SSE4_2__ 1" },
             { BUSTER_WF_ISA_POPCNT, "__POPCNT__ 1" },
-            // CX16 has no macro: __GCC_HAVE_SYNC_COMPARE_AND_SWAP_16 promises a __sync builtin that is refused (#5611).
+            { BUSTER_WF_ISA_CX16, "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16 1" },
             { BUSTER_WF_ISA_LAHF_SAHF, "__LAHF_SAHF__ 1" },
             { BUSTER_WF_ISA_CRC32, "__CRC32__ 1" },
             { BUSTER_WF_ISA_AVX, "__AVX__ 1" },
@@ -498,6 +498,7 @@ static void wf_opt_seed_predefs_cold(WfEngine* eng)
             { BUSTER_WF_ISA_ZNVER5_TUNE, "__znver5__ 1" },
         };
         const uint64_t isa = cfg->isa_mask;
+        eng->target_cx16 = (isa & BUSTER_WF_ISA_CX16) != 0u;
         for (uint32_t i = 0u; i < (uint32_t)(sizeof(isa_macros) / sizeof(isa_macros[0])); i += 1u)
         {
             if ((isa & isa_macros[i].bit) != 0u)
@@ -711,6 +712,7 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
     memset(opt, 0, sizeof(*opt));
     opt->cfg = *cfg;
     opt->cfg.isa_mask = wf_opt_resolve_isa_mask_cold(&opt->cfg);
+    eng->target_cx16 = (opt->cfg.isa_mask & BUSTER_WF_ISA_CX16) != 0u;
     if (!opt->cfg.strict_aliasing_explicit)
     {
         opt->cfg.strict_aliasing = (opt->cfg.opt_level == WF_OPT_O2 || opt->cfg.opt_level == WF_OPT_O3 ||
@@ -792,6 +794,8 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
     off = wf_opt_align_up(off + (size_t)opt->ident_meta_cap * sizeof(uint32_t), 4096u);
     const size_t off_pdecls = off;
     off = wf_opt_align_up(off + (size_t)opt->pending_decl_cap * sizeof(WfOptPendingDecl), 4096u);
+    const size_t off_fkinds = off;
+    off = wf_opt_align_up(off + (size_t)BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD, 4096u);
 
     const size_t huge = (size_t)(UINT64_C(2) << 20);
     const size_t raw_sz = off + huge;
@@ -832,6 +836,7 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
         opt->ident_meta = (WfOptIdentMeta*)(base + off_imeta);
         opt->pending_decl_head = (uint32_t*)(base + off_phead);
         opt->pending_decls = (WfOptPendingDecl*)(base + off_pdecls);
+        opt->fn_kinds = (uint8_t*)(base + off_fkinds);
         opt->pending_decl_count = 1u;
         opt->pending_decl_active = 0u;
         opt->struct_meta = (WfOptStructMeta*)(base + off_smeta);
@@ -1024,6 +1029,7 @@ static void wf_opt_reset_unit_cold(WfEngine* eng)
         s->fn_count = 0u;
         s->always_inline = false;
         s->weak_in_body = false;
+        s->asm_in_body = false;
         s->param_used = 0u;
         s->line_span_used = 0u;
         s->name_count = 0u;
@@ -1065,12 +1071,18 @@ static void wf_opt_reset_unit_cold(WfEngine* eng)
 
 static WfOptTypeId wf_opt_intern_type(WfOptCtx* opt, WfOptType t);
 
+// Whether the units' functions are captured, which needs every declaration as it stands.
+static bool wf_opt_captures(const WfOptCtx* opt)
+{
+    return opt != NULL && opt->initialized && opt->cfg.opt_active && (opt->cfg.opt_level != WF_OPT_O0 || opt->cfg.force_capture);
+}
+
 static void wf_opt_begin_unit_cold(WfEngine* eng)
 {
     WfOptCtx* const opt = eng->opt;
     if (opt != NULL && opt->initialized && opt->cfg.opt_active)
     {
-        opt->capture_active = (opt->cfg.opt_level != WF_OPT_O0 || opt->cfg.force_capture);
+        opt->capture_active = wf_opt_captures(opt);
         opt->unit_finished = false;
         opt->emitting_fallback = false;
         opt->fallback_diag[0] = '\0';
@@ -1686,6 +1698,13 @@ static void wf_opt_materialize_ident_cold(WfEngine* eng, uint32_t id);
 static void wf_opt_materialize_deps_in_range(
     WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t lo, uint32_t hi, bool all_idents);
 
+// Whether a function's kept tokens are put together in opt->fn_kinds and the tile's second data buffer, not at KINDS: declarations that wait
+// have theirs there still. The tile's second buffer of kinds has the depths of parentheses by then.
+static inline bool wf_opt_puts_apart(const WfEngine* eng, const uint8_t* kinds)
+{
+    return eng->opt != NULL && eng->opt->pending_decl_active != 0u && kinds == eng->main_tile->kind_buf0 && eng->tile->buf1_data != NULL;
+}
+
 static inline void wf_opt_ensure_ident_meta(WfEngine* eng, uint32_t id)
 {
     WfOptCtx* const opt = eng->opt;
@@ -2028,17 +2047,17 @@ static uint32_t wf_opt_names_for(WfEngine* eng, uint32_t fi)
 BUSTER_WF_COLD
 static uint32_t wf_opt_names_in_body(WfEngine* eng, uint32_t fi)
 {
-    const uint32_t saved_undo = eng->undo_count;
-    const uint32_t saved_tag_undo = eng->tag_undo_count;
-    wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
-    const uint32_t was = wf_opt_names_for(eng, fi);
-    wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
+    const WfHiddenScopes hidden = wf_hide_scopes(eng);
+    // Without room for the scopes' names the tables stay those of the function that they are for.
+    const uint32_t was = wf_opt_names_for(eng, hidden.no_room && eng->opt != NULL ? eng->opt->store.name_fn : fi);
+    wf_show_scopes(eng, hidden);
     return was;
 }
 
 // What a stored body holds that has to be looked at when it is stored.
 #define BUSTER_WF_OPT_BODY_PRAGMA UINT32_C(1)
 #define BUSTER_WF_OPT_BODY_ATTRIBUTE UINT32_C(2)
+#define BUSTER_WF_OPT_BODY_ASM UINT32_C(4)
 
 // Copies the N tokens of a body at KINDS and DATAS into the store at TOFF and DOFF, where BUSTER_WF_TILE_PAD more may be read and written.
 // Says which of BUSTER_WF_OPT_BODY_* are among them, and gives name_top the highest identifier.
@@ -2047,11 +2066,13 @@ static uint32_t wf_opt_store_tokens(WfOptUnitStore* s, uint32_t toff, uint32_t d
     const __m512i ident = _mm512_set1_epi8((char)WF_TOK_IDENT);
     const __m512i pragma = _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK);
     const __m512i attribute = _mm512_set1_epi8((char)WF_TOK_KW_ATTRIBUTE);
+    const __m512i kw_asm = _mm512_set1_epi8((char)WF_TOK_KW_ASM);
     uint8_t* const to_kinds = s->tok_kind + toff;
     uint32_t* const to_datas = s->tok_data + doff;
     __m512i top = _mm512_setzero_si512();
     __mmask64 pragmas = 0u;
     __mmask64 attributes = 0u;
+    __mmask64 asms = 0u;
     for (uint32_t i = 0u; i < n; i += 64u)
     {
         const __mmask64 live = _bzhi_u64(UINT64_MAX, n - i < 64u ? n - i : 64u);
@@ -2059,6 +2080,7 @@ static uint32_t wf_opt_store_tokens(WfOptUnitStore* s, uint32_t toff, uint32_t d
         const uint64_t idents = _mm512_mask_cmpeq_epi8_mask(live, k, ident);
         pragmas |= _mm512_mask_cmpeq_epi8_mask(live, k, pragma);
         attributes |= _mm512_mask_cmpeq_epi8_mask(live, k, attribute);
+        asms |= _mm512_mask_cmpeq_epi8_mask(live, k, kw_asm);
         _mm512_storeu_si512((void*)(to_kinds + i), k);
         for (uint32_t j = 0u; j < 64u; j += 16u)
         {
@@ -2068,7 +2090,8 @@ static uint32_t wf_opt_store_tokens(WfOptUnitStore* s, uint32_t toff, uint32_t d
         }
     }
     s->name_top = _mm512_reduce_max_epu32(top);
-    return (pragmas != 0u ? BUSTER_WF_OPT_BODY_PRAGMA : 0u) | (attributes != 0u ? BUSTER_WF_OPT_BODY_ATTRIBUTE : 0u);
+    return (pragmas != 0u ? BUSTER_WF_OPT_BODY_PRAGMA : 0u) | (attributes != 0u ? BUSTER_WF_OPT_BODY_ATTRIBUTE : 0u) |
+           (asms != 0u ? BUSTER_WF_OPT_BODY_ASM : 0u);
 }
 
 // The highest identifier among the N tokens at KINDS and DATAS, which may be read a vector further.
@@ -4632,7 +4655,7 @@ static uint32_t wf_opt_decl_item_end(const WfTile* tile, uint32_t from, uint32_t
             else if (kind == WF_TOK_LBRACE && outside && initialized)
             {
                 // Over the whole `{ ... }` of an initializer.
-                next = wf_next_bit(tile->rbrace_b0_mask, p, end) + 1u;
+                next = wf_next_close_top(tile, p, end) + 1u;
                 rest = 0u;
             }
             else if (kind == WF_TOK_LBRACE)
@@ -4711,7 +4734,7 @@ static void wf_opt_parse_file_decl_tokens_cold(WfEngine* eng, uint32_t decl_star
                     if (fq + 1u == end ||
                         (fq + 3u == end && kinds[fq + 1u] == WF_TOK_ASSIGN && kinds[fq + 2u] != WF_TOK_COMMA) ||
                         (fq + 3u < end && kinds[fq + 1u] == WF_TOK_ASSIGN && kinds[fq + 2u] == WF_TOK_LBRACE &&
-                         wf_next_bit(eng->tile->rbrace_b0_mask, fq + 2u, end) + 1u == end))
+                         wf_next_close_top(eng->tile, fq + 2u, end) + 1u == end))
                     {
                         if (name_id != 0u)
                         {
@@ -4798,7 +4821,7 @@ static void wf_opt_materialize_all_pending_cold(WfEngine* eng)
             const bool in_tile = (pd.tok_off & BUSTER_WF_OPT_DECL_IN_TILE) != 0u;
             const uint32_t off = pd.tok_off & ~BUSTER_WF_OPT_DECL_IN_TILE;
             eng->tile->kind = in_tile ? eng->main_tile->kind_buf0 : opt->store.tok_kind;
-            eng->tile->data = in_tile ? eng->main_tile->data_buf0 : opt->store.tok_data;
+            eng->tile->data = in_tile ? eng->main_tile->base_data : opt->store.tok_data;
             wf_opt_parse_file_decl_tokens_cold(eng, off, off + pd.tok_len);
         }
     }
@@ -4819,14 +4842,10 @@ BUSTER_WF_COLD
 static void wf_opt_flush_pending_decls_cold(WfEngine* eng)
 {
     WfOptCtx* const opt = eng->opt;
-    if (opt != NULL && opt->pending_decl_active != 0u)
+    const bool pending = opt != NULL && opt->pending_decl_active != 0u;
+    const WfHiddenScopes hidden = pending ? wf_hide_scopes(eng) : (WfHiddenScopes){ 0 };
+    if (pending && !hidden.no_room)
     {
-        const uint32_t saved_undo = eng->undo_count;
-        const uint32_t saved_tag_undo = eng->tag_undo_count;
-        if (saved_undo != 0u || saved_tag_undo != 0u)
-        {
-            wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
-        }
         const uint32_t saved_name_fn = wf_opt_names_for(eng, BUSTER_WF_OPT_NAMES_END);
         uint8_t* const saved_kind = eng->tile->kind;
         uint32_t* const saved_data = eng->tile->data;
@@ -4837,10 +4856,7 @@ static void wf_opt_flush_pending_decls_cold(WfEngine* eng)
         eng->tile->kind = saved_kind;
         eng->tile->data = saved_data;
         (void)wf_opt_names_for(eng, saved_name_fn);
-        if (saved_undo != 0u || saved_tag_undo != 0u)
-        {
-            wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
-        }
+        wf_show_scopes(eng, hidden);
     }
 }
 
@@ -4860,14 +4876,10 @@ BUSTER_WF_COLD
 static void wf_opt_materialize_ident_cold(WfEngine* eng, uint32_t id)
 {
     WfOptCtx* const opt = eng->opt;
-    if (opt != NULL && id < opt->ident_meta_cap && opt->pending_decl_head[id] != 0u)
+    const bool pending = opt != NULL && id < opt->ident_meta_cap && opt->pending_decl_head[id] != 0u;
+    const WfHiddenScopes hidden = pending ? wf_hide_scopes(eng) : (WfHiddenScopes){ 0 };
+    if (pending && !hidden.no_room)
     {
-        const uint32_t saved_undo = eng->undo_count;
-        const uint32_t saved_tag_undo = eng->tag_undo_count;
-        if (saved_undo != 0u || saved_tag_undo != 0u)
-        {
-            wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
-        }
         const uint32_t saved_name_fn = wf_opt_names_for(eng, BUSTER_WF_OPT_NAMES_END);
         uint8_t* const saved_kind = eng->tile->kind;
         uint32_t* const saved_data = eng->tile->data;
@@ -4906,7 +4918,7 @@ static void wf_opt_materialize_ident_cold(WfEngine* eng, uint32_t id)
                     const bool in_tile = (pd.tok_off & BUSTER_WF_OPT_DECL_IN_TILE) != 0u;
                     const uint32_t off = pd.tok_off & ~BUSTER_WF_OPT_DECL_IN_TILE;
                     const uint8_t* const dk = (in_tile ? eng->main_tile->kind_buf0 : opt->store.tok_kind) + off;
-                    const uint32_t* const dd = (in_tile ? eng->main_tile->data_buf0 : opt->store.tok_data) + off;
+                    const uint32_t* const dd = (in_tile ? eng->main_tile->base_data : opt->store.tok_data) + off;
                     while (fr->pos < pd.tok_len)
                     {
                         const uint32_t i = fr->pos++;
@@ -4987,7 +4999,7 @@ static void wf_opt_materialize_ident_cold(WfEngine* eng, uint32_t id)
                         const bool in_tile = (pd.tok_off & BUSTER_WF_OPT_DECL_IN_TILE) != 0u;
                         const uint32_t off = pd.tok_off & ~BUSTER_WF_OPT_DECL_IN_TILE;
                         eng->tile->kind = in_tile ? eng->main_tile->kind_buf0 : opt->store.tok_kind;
-                        eng->tile->data = in_tile ? eng->main_tile->data_buf0 : opt->store.tok_data;
+                        eng->tile->data = in_tile ? eng->main_tile->base_data : opt->store.tok_data;
                         if (opt->pending_decl_active > 0u)
                         {
                             opt->pending_decl_active -= 1u;
@@ -5024,10 +5036,7 @@ static void wf_opt_materialize_ident_cold(WfEngine* eng, uint32_t id)
         eng->tile->kind = saved_kind;
         eng->tile->data = saved_data;
         (void)wf_opt_names_for(eng, saved_name_fn);
-        if (saved_undo != 0u || saved_tag_undo != 0u)
-        {
-            wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
-        }
+        wf_show_scopes(eng, hidden);
     }
 }
 
@@ -5133,10 +5142,8 @@ static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uin
         {
             wf_opt_flush_pending_decls_cold(eng);
         }
-        const bool in_tile_decls = !eng->multi_tile && !eng->pre_capturing && !eng->pre_building && !eng->pipe_active &&
-                                   eng->tile == eng->main_tile && kinds == eng->main_tile->kind_buf0 &&
-                                   datas == eng->main_tile->data_buf0 &&
-                                   eng->main_tile->buf1_kind != NULL && eng->main_tile->buf1_data != NULL;
+        const bool in_tile_decls = !eng->multi_tile && !eng->pipe_active && eng->tile == eng->main_tile && kinds == eng->main_tile->kind_buf0 &&
+                                   datas == eng->main_tile->base_data && eng->main_tile->buf1_data != NULL;
         if (in_tile_decls && !opt->cfg.eager_decls && !redecl_pending_td && name_id != 0u &&
             name_id < opt->ident_meta_cap && !wf_opt_name_is_stored(eng, name_id) &&
             opt->pending_decl_count < opt->pending_decl_cap &&
@@ -5248,6 +5255,42 @@ static bool wf_opt_body_names_weak_cold(const WfEngine* eng, const uint8_t* kind
     return found;
 }
 
+// Whether a body may contain a block-scope declaration with linkage and an asm label (excluding register locals like
+// `register long r10 __asm__("r10")` and inline asm statements) (#6659).
+BUSTER_WF_COLD
+static bool wf_opt_body_has_asm_label_cold(const uint8_t* kinds, uint32_t count)
+{
+    bool found = false;
+    for (uint32_t i = 1u; i < count && !found; i += 1u)
+    {
+        if (kinds[i] == WF_TOK_KW_ASM)
+        {
+            const uint8_t prev = kinds[i - 1u];
+            if (prev == WF_TOK_IDENT || prev == WF_TOK_RPAREN || prev == WF_TOK_RBRACKET)
+            {
+                bool has_extern = false;
+                bool has_register = false;
+                bool has_ctrl = false;
+                uint32_t j = i;
+                while (j > 0u)
+                {
+                    j -= 1u;
+                    const uint8_t k = kinds[j];
+                    if (k == WF_TOK_SEMI || k == WF_TOK_LBRACE || k == WF_TOK_RBRACE)
+                    {
+                        break;
+                    }
+                    has_extern = has_extern || k == WF_TOK_KW_EXTERN;
+                    has_register = has_register || k == WF_TOK_KW_REGISTER;
+                    has_ctrl = has_ctrl || k == WF_TOK_KW_IF || k == WF_TOK_KW_WHILE || k == WF_TOK_KW_FOR || k == WF_TOK_KW_SWITCH;
+                }
+                found = !has_register && !has_ctrl && (has_extern || prev == WF_TOK_RPAREN);
+            }
+        }
+    }
+    return found;
+}
+
 // Capture a defined function persistently into WfOptUnitStore (Opt-1.2 + Opt-1.3).
 // Copies packed 5 B/tok body (64B-aligned with zero tail sentinel for in-place AVX-512 replay),
 // source-line spans, parameter WfOptTypes + symbol IDs, return WfOptType, attributes,
@@ -5329,6 +5372,10 @@ static bool wf_opt_capture_fn_cold(
             if (BUSTER_UNLIKELY((holds & BUSTER_WF_OPT_BODY_ATTRIBUTE) != 0u))
             {
                 s->weak_in_body = s->weak_in_body || wf_opt_body_names_weak_cold(eng, s->tok_kind + toff, s->tok_data + doff, tok_count);
+            }
+            if (BUSTER_UNLIKELY((holds & BUSTER_WF_OPT_BODY_ASM) != 0u))
+            {
+                s->asm_in_body = s->asm_in_body || wf_opt_body_has_asm_label_cold(s->tok_kind + toff, tok_count);
             }
             if (BUSTER_UNLIKELY((holds & BUSTER_WF_OPT_BODY_PRAGMA) != 0u))
             {
@@ -5611,7 +5658,7 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
         }
         fn_flags = (pr.nparams << 2) | (pr.has_special ? 2u : 0u) |
                    ((fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u ? 0u : 1u);
-        fn_flags |= BUSTER_UNLIKELY(eng->vm_params) ? wf_vm_list_cold(eng, 1u) : 0u;
+        fn_flags |= BUSTER_UNLIKELY(pr.computes) ? wf_vm_list_cold(eng, 1u) : 0u;
         eng->cur_param_ids = eng->param_ids_ext;
         eng->cur_param_types = eng->param_types_ext;
         eng->fn_is_variadic = pr.is_variadic;
@@ -5778,12 +5825,10 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
         WfTile* const tile = eng->tile;
         uint8_t* const saved_kind = tile->kind;
         uint32_t* const saved_data = tile->data;
-        // Keep main_tile->kind_buf0/data_buf0 untouched when IN_TILE deferred declarations are pending (#6546):
-        // lazy parameter expansion writes into buf1_kind/buf1_data instead.
-        const bool use_buf1 = opt->pending_decl_active != 0u && tile->buf1_kind != NULL && tile->buf1_data != NULL &&
-                              tile->buf1_kind != saved_kind;
-        uint8_t* const own_kind = use_buf1 ? tile->buf1_kind : saved_kind;
-        uint32_t* const own_data = use_buf1 ? tile->buf1_data : saved_data;
+        // The tokens of declarations that wait stay as they are in the tile (#6546), so functions are put together elsewhere.
+        const bool apart = wf_opt_puts_apart(eng, saved_kind);
+        uint8_t* const own_kind = apart ? opt->fn_kinds : saved_kind;
+        uint32_t* const own_data = apart ? tile->buf1_data : saved_data;
 
         // Pass 1..3: Emit fallback functions unless capture_only is requested by an optimizing IR builder.
         if (!opt->cfg.capture_only)
@@ -5821,13 +5866,23 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
                 const uint32_t tid = eng->sym_aliases[ai].target_id;
                 if (tid != 0u && eng->ident_sym_idx[tid] == 0u)
                 {
+                    const uint32_t tlen = (uint32_t)eng->ident_str_len[tid];
+                    const char* const tname = (const char*)wf_ident_ptr(eng, tid);
                     for (uint32_t fi = 0u; fi < s->fn_count; fi += 1u)
                     {
-                        if (s->fns[fi].name_id == tid && (s->fns[fi].flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) != 0u &&
-                            (((s->fns[fi].flags & BUSTER_WF_OPT_FN_C99_INLINE) == 0u) ||
-                             wf_bind_fn_needs_extdef(eng->binds[tid])))
+                        const uint32_t fid = s->fns[fi].name_id;
+                        bool match = fid == tid;
+                        if (!match && eng->has_asm_renames && eng->ident_asm_off[fid] != 0u && eng->ident_sym_idx[fid] == 0u)
                         {
-                            wf_name_deferred_fn_cold(eng, tid);
+                            uint32_t flen = 0u;
+                            const char* const fname = wf_ident_elf_name_cold(eng, fid, &flen);
+                            match = fname != NULL && flen == tlen && memcmp(fname, tname, tlen) == 0;
+                        }
+                        if (match && (s->fns[fi].flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) != 0u &&
+                            (((s->fns[fi].flags & BUSTER_WF_OPT_FN_C99_INLINE) == 0u) ||
+                             wf_bind_fn_needs_extdef(eng->binds[fid])))
+                        {
+                            wf_name_deferred_fn_cold(eng, fid);
                             break;
                         }
                     }
@@ -5865,6 +5920,7 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
             // a function is read for its callers before its own code, which may be -O0's for the check, is there.
             bool progress = true;
             bool rest = false;
+            uint32_t asm_checked_syms = 0u;
             eng->emitting_deferred = true;
             while ((progress || !rest) && !eng->failed)
             {
@@ -5896,6 +5952,25 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
                         wf_opt_codegen_check_left(&wf_opt_cg, eng, fn, own_kind, own_data);
                     }
 #endif
+                }
+                if (!progress && !eng->failed && eng->has_asm_renames && eng->sym_count != asm_checked_syms)
+                {
+                    asm_checked_syms = eng->sym_count;
+                    WfAsmUndefSet asm_set;
+                    if (wf_asm_undef_set_init_cold(eng, &asm_set) || wf_asm_any_plain_undef_match_cold(eng))
+                    {
+                        for (uint32_t fi = 0u; fi < s->fn_count && !eng->failed; fi += 1u)
+                        {
+                            const WfOptFnDesc* const fn = &s->fns[fi];
+                            if ((fn->flags & (BUSTER_WF_OPT_FN_DEFERRED_INLINE | BUSTER_WF_OPT_FN_EMITTED | BUSTER_WF_OPT_FN_NO_EXTDEF)) ==
+                                    BUSTER_WF_OPT_FN_DEFERRED_INLINE &&
+                                eng->ident_sym_idx[fn->name_id] == 0u && wf_asm_undef_set_matches_cold(eng, &asm_set, fn->name_id))
+                            {
+                                wf_name_deferred_fn_cold(eng, fn->name_id);
+                                progress = true;
+                            }
+                        }
+                    }
                 }
             }
             eng->emitting_deferred = false;

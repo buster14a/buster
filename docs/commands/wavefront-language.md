@@ -15,7 +15,7 @@ words to tell whether two types match.
   behind four pointers or behind a pointer to an array or function, has a row in `eng->types`, and its code is the row's number. `[0]`
   and `[]` have array numbers of their own.
 - **Where they are:** in `ident_ty_extra` for a name, `WfStructField.bf_meta` for a member and the top of a parameter's identifier
-  word (`wf_param_pack`), and in `last_type_code` for the type just parsed. `wf_ident_code` reads a name's. A new way to declare
+  word (`wf_param_pack`). A reader returns a whole `WfType`. `wf_ident_code` reads a name's. A new way to declare
   something has to set the code. A local's belongs to its scope: `wf_bind_push` takes it with the binding, and `WfUndo.prev_ex` puts
   the outer name's back.
 - **Functions:** a signature keeps a word for each parameter (`wf_param_word`, in `WfFnSig.param_words` and `fn_sig_ext_words`), its
@@ -35,7 +35,7 @@ words to tell whether two types match.
   alignment of `_Atomic` (3 bytes become 4). `wf_ty_unatomic` gives the plain word, which every value has. `eng->ptr_assign_cold`
   says that the unit has such a type, so that others don't look. What the accesses compile to is in
   [the code guide](wavefront-codegen.md#_atomic-objects-5754).
-- **A row belongs to its unit** or to the preamble that the unit shares, and 16,383 are the most. `buster-wf --test`
+- **A row belongs to its unit**, and 16,383 are the most. `buster-wf --test`
   (`wf_test_deep_rows`) fills the table and goes one past, which has to fail the compile. So does the function types' table
   (`wf_test_qualified_type_tables`).
 - **Another target's constants** are in `compiler/type_target.h`. The `target` suite builds `buster-cc` with Windows x64's and has
@@ -55,7 +55,7 @@ words to tell whether two types match.
   [#6202](https://github.com/buster14a/buster/issues/6202)).
 - **Fixtures:** `src/samples/compiler/values/type_quals.c` names 286 types from every kind of declaration, call and expression,
   functions
-  included; `types.c` computes 186 values with types that have rows, and `deep_pointers.c` reads through up to twelve levels; both against clang, at every tile target. The preamble
+  included; `types.c` computes 186 values with types that have rows, and `deep_pointers.c` reads through up to twelve levels; both against clang, at every tile target. The `batch`
   suite's `rows`, `bodies`, `neighbours`, `siblings` and `links` hold the tables' life, and `wf_sema` the rules.
 
 ## Complex types (#5562)
@@ -186,7 +186,7 @@ alone, and `wf_ty_ldouble_same` says two wide types need no conversion):
   a binary128 or 16-byte vector slot.
 - **Constants.** A `q`, `Q`, `f128` or `F128` suffix gives a `WF_FLOAT_LIT_FLOAT128` literal, read by
   `wf_real_parse`; its `f64_pool` entry indexes `f128_lit_pool`, which only grows, so every copy of
-  the token (macro expansions, preamble snapshots) keeps a valid index. A stringized literal whose spelling was lost is
+  the token (macro expansions, header recordings) keeps a valid index. A stringized literal whose spelling was lost is
   spelled as an exact hexadecimal constant. A constant holds a binary128 value in its own format (`WfReal`), and
   initializers and integer constant expressions fold it with `compiler/number.c`'s integer code, so `1.0q / 3` and
   `0.1q` are gcc's bits.
@@ -218,7 +218,7 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
   declaration, symbol or asm label yet, or the compile fails. `wf_build_elf` then binds every global symbol of the name
   `STB_WEAK`, defined or undefined (`wf_apply_pragma_weak_cold`, one test per unit when no pragma was seen); a static
   one fails, as in clang. `weak NAME = ALIAS` and a `_Pragma("weak ...")`
-  inside an expression fail with a diagnostic. A header with `#pragma weak` isn't recorded for replay or pooled.
+  inside an expression fail with a diagnostic. A header with `#pragma weak` isn't recorded.
 - <a id="pragmas-in-a-captured-body"></a>**In a function body (#6124, #6139),** a pragma takes effect where it stands in the
   file, as in clang: a `pack`, `visibility` or `weak` holds for the code after the function too, also when the function is
   never emitted. The body itself is lowered later, never or more than once, so `wf_take_body_pragmas_cold` applies its pragmas
@@ -244,8 +244,8 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
   STT_* in bits 0-3 and the symbol's `STV_*` in bits 4-5; global symbols get their identifier's visibility in
   `wf_add_sym_id` and declaration updates, aliases keep their own declaration's visibility, and `wf_build_elf` writes
   `st_other`. A `_Pragma("GCC visibility ...")` inside a declaration or expression fails; a direct `#pragma` inside a
-  function body changes the visibility of the file-scope declarations that follow it, as in clang. Preamble pool
-  snapshots carry the visibility stack in `WfPreScalars`.
+  function body changes the visibility of the file-scope declarations that follow it, as in clang. A recorded header
+  keeps the pragma among its tokens, and each unit reads it there.
 - **Refused:** `redefine_extname`, `ms_struct` (but `off` and `reset`), `clang section` and `clang attribute` fail.
 - **Fixtures:** `wf_gates --fixture pragma BUSTER_WF_CC [CLANG]` ([suites](wavefront-checks.md#fixture-suites-5992)), run by `wf_gates`' `self` gate.
   - `weak.c`: weak definitions, objects and undefined references, through `#pragma` and `_Pragma` (also from a
@@ -405,9 +405,12 @@ the compile stops with exit 1, a `fatal error: wavefront compile failed` message
 | `.bss`, `.tbss` | at most 2^32 - 16 bytes each | `.bss or .tbss passes 2^32 - 16 bytes` |
 | Array dimensions in a row, in one declarator | 16 | `a declarator with more than sixteen array dimensions in a row is not supported` |
 
-Every reader of a declarator adds a dimension with `wf_dim_add`, which refuses the seventeenth
-([#6078](https://github.com/buster14a/buster/issues/6078)). buster-opt's capture of signatures drops it: `-O0`'s reader refuses the
+`wf_parse_decl_item_cold` reads every declarator (#6202) and refuses the seventeenth dimension in a row, a 65th in all, and more than the
+63 parentheses inside one another that C17 5.2.4.1 asks for ([#6078](https://github.com/buster14a/buster/issues/6078)). buster-opt's capture of signatures drops it: `-O0`'s reader refuses the
 prototype when something names it.
+
+**Common declarators are read without it.** `wf_check_declarator`'s comment lists their shapes. The sanitizers' drivers, and any built
+with `-DBUSTER_WF_CHECK_DECLARATORS=1`, ask the reader about each of them too and end if the two differ.
 
 **C17 5.2.4.1's counts** ([#5607](https://github.com/buster14a/buster/issues/5607)). `limits.c` has each at C17's number, and the rows
 `wf_vl_limits` the last that is taken and the first that isn't:

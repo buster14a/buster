@@ -43,18 +43,18 @@ init_struct_in_int|a struct or union value cannot be converted to a scalar type|
 incomplete_local|a variable has an incomplete struct or union type||struct T; int f(void) { struct T t; return 0; }
 # Only wf_discard_access_cold finds these, which asks for the type of a value that nobody uses (#6230). It goes on without one where the typer just
 # doesn't know it, as volatile_unused.c's typer_limit has it, but an error stands.
-discard_no_member|a cast to a struct type||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p) { ((I)p).m; }
-discard_no_member_comma|a cast to a struct type||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p) { ((I)p).m, 1; }
-discard_no_member_cast|a cast to a struct type||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p) { (void)((I)p).m; }
-discard_no_member_for|a cast to a struct type||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p) { for (int i = 0; i < 2; ((I)p).m) { i++; } }
-discard_no_member_nested|a cast to a struct type||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p) { ({ (void)(1, (2, ((I)p).m)); 1; }); }
+discard_no_member|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p) { (*(I*)p).m; }
+discard_no_member_comma|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p) { (*(I*)p).m, 1; }
+discard_no_member_cast|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p) { (void)(*(I*)p).m; }
+discard_no_member_for|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p) { for (int i = 0; i < 2; (*(I*)p).m) { i++; } }
+discard_no_member_nested|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p) { ({ (void)(1, (2, (*(I*)p).m)); 1; }); }
 discard_va_arg|*||void f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); __builtin_va_arg(ap, 3)[1]; }
 discard_va_arg_nested|*||void f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); (void)(n, ({ (__builtin_va_arg(ap, 3)[1], 1), 2; })); }
 # Those that stand beside an assignment or a call, or more than 64 tokens behind one, for which wf_leaves_no_read answers.
-discard_beside_assignment|a cast to a struct type||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p, S a, S b) { a = b, ((I)p).m; }
-discard_beside_call|a cast to a struct type||typedef struct { int a; } I; typedef struct { int m; } S; S g(int); void f(S* p) { (g(1), (((I)p).m)); }
-discard_beside_conditional|a cast to a struct type||typedef struct { int a; } I; typedef struct { int m; } S; typedef struct { S s; } W; void f(W* p, int c, S a, S b) { c ? a = b : ((I)p).s; }
-discard_beside_long|a cast to a struct type||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p, int c) { c = c + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1, ((I)p).m; }
+discard_beside_assignment|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p, S a, S b) { a = b, (*(I*)p).m; }
+discard_beside_call|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; S g(int); void f(S* p) { (g(1), ((*(I*)p).m)); }
+discard_beside_conditional|no member named 's'||typedef struct { int a; } I; typedef struct { int m; } S; typedef struct { S s; } W; void f(W* p, int c, S a, S b) { c ? a = b : (*(I*)p).s; }
+discard_beside_long|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p, int c) { c = c + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1, (*(I*)p).m; }
 void_value|a void expression cannot be used as a value||void g(void); int f(void) { int a = g(); return a; }
 void_value_cast|a void expression cannot be used as a value||void g(void); int f(void) { return (int)g(); }
 vla_init|an array of variable length cannot be initialized||int f(int n) { int a[n] = { 1 }; return a[0]; }
@@ -281,7 +281,7 @@ case_string_without_bracket|a subscript of a string literal has no closing ']'||
 array_size_imaginary|an imaginary constant is not an integer constant expression||int f(void) { static int q[3i]; return q[0]; }
 array_open_by_variable|not a constant in an integer constant expression: 'n'||int f(int n) { int t[] = { [n] = 1 }; return t[0]; }
 array_open_range_to_variable|not a constant in an integer constant expression: 'n'||int f(int n) { int t[] = { [1 ... n] = 1 }; return t[0]; }
-atomic_without_type|this parenthesized declarator of a local variable is not supported||int f(void) { _Atomic() t; return 1; }
+atomic_without_type|unexpected ')' after '('||int f(void) { _Atomic() t; return 1; }
 member_with_two_names|unexpected 'c' after 'b'||int f(void) { struct S { struct { int a; } b c; } s; return 1; }
 bit_field_without_width|unexpected ';' after ':'||int f(void) { struct T { int a : ; }; return 1; }
 offsetof_without_comma|unexpected 'a' after 'S'||struct S { int a; }; int f(void) { return __builtin_offsetof(struct S a); }
@@ -300,7 +300,7 @@ void_returns_function|void function should not return a value||void g(void); voi
 variadic_too_few_after_struct|too few arguments to function call||struct S { int a; }; int v(struct S, int, ...); int f(struct S s) { return v(s); }
 variadic_too_few_after_double|too few arguments to function call||int v(double, int, ...); int f(void) { return v(1); }
 vector_index_by_function|an array subscript that is no integer||typedef double V __attribute__((vector_size(16))); V g(int); double f(V v) { return 100 * v[g]; }
-qualifier_before_star|this parenthesized declarator of a local variable is not supported||double c(float); void f(void) { double (const *t)(float) = c; }
+qualifier_before_star|unexpected 'const' after '('||double c(float); void f(void) { double (const *t)(float) = c; }
 function_name_to_double|a floating value and a pointer cannot be converted to each other||int g(int); int f(void) { return (double)g; }
 function_name_in_vector|a floating value and a pointer cannot be converted to each other||typedef double V __attribute__((vector_size(8))); int g(int); double f(void) { V w = { g }; return w[0]; }
 function_name_negated|invalid operand of a unary operator: a pointer||double g(int); double f(void) { return -g; }
@@ -318,7 +318,7 @@ label_table_with_object|initializer element is not a compile-time constant: it r
 static_string_with_operator|an array needs an initializer list, a string literal or a compound literal of its own type as its initializer||int f(void) { static char s[] = "e" + 1; return s[0]; }
 inlined_struct_returns_pointer|a returned value's type is incompatible with the function's structure or vector type||typedef struct { char c[12]; } R; static inline __attribute__((always_inline)) R g(R* p) { return p; } int k(R* p) { return g(p).c[1]; }
 struct_returns_pointer|a returned value's type is incompatible with the function's structure or vector type||typedef struct { char c[12]; } R; R f(R* p) { return p; }
-atomic_type_and_more|this parenthesized declarator of a local variable is not supported||int f(void) { _Atomic(int x) t = 1; return t; }
+atomic_type_and_more|unexpected 'x' after 'int'||int f(void) { _Atomic(int x) t = 1; return t; }
 vla_extent_and_more|unexpected 'static' after 'n'||int f(int n) { int a[n static]; a[0] = 1; return a[0]; }
 static_array_string_of_another_type|array initialized from a string literal of another element type||int f(void) { static long a[] = "t", b = 1; return a[0]; }
 va_arg_without_comma|unexpected 'T' after 'ap'||typedef long T; long f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap T); }
@@ -326,7 +326,7 @@ vector_function_name_index|subscripted value is not an array, pointer or vector|
 incomplete_assigned_from_int|an incomplete struct or union has no value||struct S; int f(struct S* s) { return *s = 0; }
 late_prototype_without_type|a function takes or returns an incomplete type||int* p(struct Nowhere s); int f(void) { p(); return 0; }
 declaration_names_parameters|a parameter list without types is only allowed in a function definition||int f(int x) { int h(x); return x; }
-declaration_in_parentheses_names_parameters|this parenthesized declarator of a local variable is not supported||int f(int x) { int (h(x)); return x; }
+declaration_in_parentheses_names_parameters|a parameter list without types is only allowed in a function definition||int f(int x) { int (h(x)); return x; }
 struct_without_name_or_members|unexpected '*' after 'struct'||int f(int x) { struct *y = 0; return x; }
 union_without_name_or_members|unexpected ')' after 'union'||int f(int x) { return sizeof(union); }
 enum_without_name_or_members|unexpected '*' after 'enum'||int f(int x) { return sizeof(enum *) + x; }
@@ -348,7 +348,7 @@ array_string_with_operator|an array needs an initializer list, a string literal 
 array_string_incremented|an array needs an initializer list, a string literal or a compound literal of its own type as its initializer||int f(void) { char s[] = "abc" ++; return s[0]; }
 vector_function_name_cast|a vector converts only to and from a vector or an integer of its size||typedef long long M __attribute__((vector_size(16))); M g(int); M f(void) { return (M)g; }
 array_of_void|an array of elements of incomplete type||union U { double v; void e[2]; }; double f(union U* u) { return u->v; }
-declaration_of_known_function_with_value|a function's parameter has no known type|cc accepts, #5564|int g(int, int); int f(int x) { long g(x, 8); return 0; }
+declaration_of_known_function_with_value|a function's parameter has no known type||int g(int, int); int f(int x) { long g(x, 8); return 0; }
 # What needs the members or the size of a struct or union that has no body yet.
 incomplete_member|a member of an incomplete struct or union||struct T; int f(struct T* p) { return p->a; }
 incomplete_member_dot|a member of an incomplete struct or union||struct T; int f(struct T* p) { return (*p).a; }
@@ -524,6 +524,11 @@ late_initializer_string|sizeof or _Alignof of an array whose size is not known||
 late_initializer_struct|sizeof or _Alignof of an array whose size is not known||struct S { int x; char c; }; extern struct S a[]; static inline int f(void) { return sizeof(a); } struct S a[] = { { 1, 2 }, { 3 } }; int g(void) { return f(); }
 late_initializer_thread|sizeof or _Alignof of an array whose size is not known||extern _Thread_local int a[]; static inline int f(void) { return sizeof(a); } _Thread_local int a[] = { 1, 2, 3 }; int g(void) { return f(); }
 late_initializer_inlined|sizeof or _Alignof of an array whose size is not known||extern int a[]; static inline __attribute__((always_inline)) int f(void) { return sizeof(a); } int a[] = { 1, 2, 3 }; int g(void) { return f(); }
+late_initializer_empty|sizeof or _Alignof of an array whose size is not known||extern int a[]; static inline int f(void) { return sizeof(a); } int a[] = {}; int g(void) { return f(); }
+late_initializer_empty_inlined|sizeof or _Alignof of an array whose size is not known||extern int a[]; static inline __attribute__((always_inline)) int f(void) { return sizeof(a); } int a[] = {}; int g(void) { return f(); }
+self_sizeof_static_open|sizeof or _Alignof of an array whose size is not known||int f(void) { static int s[] = { (int)sizeof s }; return s[0]; }
+typedef_unsized_auto|an object of incomplete type||typedef int T[]; void f(void) { T s; (void)s; }
+typedef_unsized_static|an object of incomplete type||typedef int T[]; void f(void) { static T s; (void)s; }
 # The same with an initializer longer than a tile, which another reader takes. A tile ends at a directive, and such a file includes itself.
 late_long_initializer|sizeof or _Alignof of an array whose size is not known||#ifdef A\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\n#else\n#define A(x) x, x, x, x, x, x, x, x\nint b;\nextern int* a[];\nstatic inline int f(void) { return sizeof(a); }\nint* a[] = {\n#include __FILE__\n#include __FILE__\n#include __FILE__\n#include __FILE__\n#include __FILE__\n#include __FILE__\n#include __FILE__\n#include __FILE__\n};\nint g(void) { return f(); }\n#endif
 late_long_initializer_sized|sizeof or _Alignof of an array whose size is not known||#ifdef A\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\nA(A(A(&b))),\n#else\n#define A(x) x, x, x, x, x, x, x, x\nint b;\nextern int* a[];\nstatic inline int f(void) { return sizeof(a); }\nint* a[32768] = {\n#include __FILE__\n#include __FILE__\n#include __FILE__\n#include __FILE__\n#include __FILE__\n#include __FILE__\n#include __FILE__\n#include __FILE__\n};\nint g(void) { return f(); }\n#endif
@@ -583,7 +588,7 @@ empty_list_of_a_definition|ok||double g() { return 1; } double f(void) { return 
 va_arg_unknown_name|expected a type name in va_arg||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, foo); }
 va_arg_of_a_variable|expected a type name in va_arg||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, n); }
 va_arg_of_a_number|expected a type name in va_arg||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, 5); }
-va_arg_with_a_name|expected a type name in va_arg||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, int x); }
+va_arg_with_a_name|unexpected 'x' after 'int'||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, int x); }
 va_arg_with_three_operands|expected a type name in va_arg||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, int, 3); }
 va_arg_without_a_type|expected a type name in va_arg||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap); }
 va_arg_not_closed_in_parentheses|a '(' is never closed||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return (__builtin_va_arg(ap, int); }
@@ -754,3 +759,159 @@ atomic_signal_fence_missing_operand|expected an expression after '('||void f(voi
 member_dot_non_ident_rparen|unexpected ')' after '.'||struct S { int a; }; void g(void*); void f(struct S s) { g(&s.); }
 member_dot_non_ident_dot|unexpected '.' after '.'||struct S { int a; }; int f(struct S s) { return s..a; }
 member_arrow_non_ident_rparen|unexpected ')' after '->'||struct S { int a; }; void g(void*); void f(struct S* p) { g(&p->); }
+cast_to_array|a cast to an array or function type||typedef int A[3]; int f(void *p) { return (A)p != 0; }
+cast_to_array_unevaluated|a cast to an array or function type||int f(int n) { return sizeof((int[2])n); }
+cast_to_function|a cast to an array or function type||int f(void *p) { return ((int(void))p)(); }
+cast_int_to_struct|a cast to a struct type||struct P { int x; }; int f(int n) { return ((struct P)n).x; }
+cast_to_other_struct|a cast to a struct type||struct P { int x; }; struct Q { int x; }; int f(struct Q* q) { return ((struct P)*q).x; }
+cast_to_own_struct|ok||struct P { int x; }; struct P g(void); int f(struct P* p) { return ((struct P)*p).x + ((const struct P)g()).x; }
+literal_of_a_function|a compound literal of a function type||typedef int F(int); int f(void) { (F){ 0 }; return 0; }
+va_arg_function|va_arg of a function or atomic type||typedef int F(int); int f(int n, ...) { __builtin_va_list a; __builtin_va_start(a, n); __builtin_va_arg(a, F); return 0; }
+va_arg_atomic|va_arg of a function or atomic type||int f(int n, ...) { __builtin_va_list a; __builtin_va_start(a, n); return __builtin_va_arg(a, _Atomic int); }
+va_arg_atomic_pointer|va_arg of a function or atomic type||int f(int n, ...) { __builtin_va_list a; __builtin_va_start(a, n); return *__builtin_va_arg(a, int *_Atomic); }
+block_static_function|a function declared in a block cannot be static||int f(void) { static int g(int); return 0; }
+block_static_function_typedef|a function declared in a block cannot be static||typedef int F(int); int f(void) { static F g; return 0; }
+for_registers|ok||int f(void) { for (register int i = 3, *p = &(int){ 0 }; i; i--) { *p += i; } for (auto int j = 0; j;) { } return 0; }
+type_name_and_more|*||int f(void) { return sizeof(int *long); }
+type_name_with_a_name|*||int f(void) { return sizeof(int n); }
+qualifier_before_a_star|*||int f(void) { int (const *p); return 0; }
+qualifier_before_a_name|*||int f(void) { int a = 1, const b = 2; return a; }
+star_extent_in_a_block|*||int f(int n) { int (*a)[*]; return 0; }
+static_extent_of_a_pointed_array|malformed parameter declaration||int f(int (*p)[static 4]) { return 0; }
+static_extents|ok||int f(int *a[static 3], int (b)[static 2], int c[const 2][3], int (*d[static 1])[3], int e(int [static 4])) { return b[1] + c[1][2]; }
+array_of_open_arrays|an array of arrays of unknown size||int f(void) { int a[2][]; return 0; }
+function_typedefs_in_lists|ok||typedef int F(int); F *p, a; int g(F *); int f(void) { F *q = a, b, *c[2] = { b }; return g(a) + g(&b) + a(1) + b(2) + q(3) + c[0](4); }
+function_typedef_with_a_value|*||typedef int F(int); int f(void) { F *p, g = 0; return 0; }
+array_of_function_typedefs|*||typedef int F(int); int f(void) { F *p, g[2]; return 0; }
+enum_attribute_before_the_tag|ok||enum E { A, B }; struct S { enum __attribute__((unused)) E m[3]; }; int f(enum __attribute__((unused)) E x) { enum __attribute__((unused)) F { C = 4 } y = C; for (enum __attribute__((unused)) E *p = &x; !p;) { } return (int)sizeof(enum __attribute__((unused)) E (*)[1]) + (int)sizeof(struct S) + y; }
+sizes_in_parameter_specifiers|ok||int k; int (*g)(__typeof__(int (*)[k]) a); typedef int G(__typeof__(int[k]) a); int f(__typeof__(int (*)[k]) a) { return (int)sizeof *a; } int h(a) __typeof__(int[2][k]) a; { return a[1][0]; }
+undeclared_size_in_parameter_specifiers|use of undeclared identifier 'nope'||int f(__typeof__(int (*)[nope]) a) { return 0; }
+undeclared_size_in_old_style_specifiers|use of undeclared identifier 'nope'||int f(a) __typeof__(int (*)[nope]) a; { return 0; }
+variable_size_in_file_scope_specifiers|a variably modified type at file scope||int k; __typeof__(int (*)[k]) a; int f(void) { return 0; }
+# Redeclaration parameter-list checks (#6732).
+redecl_block_ident_param|a parameter list without types is only allowed in a function definition||int g(int); int f(int x) { int g(x); return 0; }
+redecl_block_paren_type|a function's parameter has no known type||int g(int); int f(void) { int g((int), int); return 0; }
+redecl_block_printf_multi|a function's parameter has no known type||int printf(const char*, ...); int f(void) { int x = 1, printf("%d", x); return 0; }
+redecl_block_void_int|a function's parameter has type void||int g(int); int f(void) { int g(void, int); return 0; }
+redecl_block_after_def|a parameter list without types is only allowed in a function definition||int g(int x) { return x; } int f(int x) { int g(x); return 0; }
+redecl_block_paren_name|a function's parameter has no known type||int g(int); int f(void) { int (g)(long, * long); return 0; }
+redecl_block_extern_bad|a function's parameter has type void||int g(int); int f(void) { extern int g(int, void); return 0; }
+redecl_block_after_bad_file|a function's parameter has no known type||int g(long, * long); int f(void) { int g(int); return 0; }
+redecl_block_typedef_after_bad_file|a function's parameter has no known type||typedef int F(int); int g(long, * long); int f(void) { F g; return 0; }
+redecl_block_vla_proto_ok|ok||int f(int n, int p[n]); int u(void) { extern int f(int, int *); return 1; }
+redecl_block_late_tag_ok|ok||int f(struct NewTag *p); union NewTag { int x; }; int u(void) { extern int f(); return (int)sizeof(union NewTag); }
+redecl_file_open_bad_def|a function's parameter has no known type||long* moved(); long* moved(long, * long); long f(long* p) { return *moved(p, 1); } long* moved(long* p, long n) { return p + n; }
+redecl_file_bad_then_def|a function's parameter has no known type||int g(long, * long); int g(int x) { return x; }
+redecl_file_bad_then_void|a function's parameter has no known type||int g(long, * long); int g(void);
+redecl_file_void_then_bad|a function's parameter has no known type||int g(void); int g(long, * long);
+redecl_file_def_then_bad|a function's parameter has no known type||int g(int x) { return x; } int g(long, * long);
+redecl_file_def_then_ident_param|a parameter list without types is only allowed in a function definition||int g(int (*cb)(int)) { return 0; } int (g)(x, y);
+redecl_file_bad_then_open|a function's parameter has no known type||int g(long, * long); int g();
+redecl_file_bad_then_grouped|a function's parameter has no known type||int g(long, * long); int (g)(int);
+redecl_file_bad_then_typedef_fn|a function's parameter has no known type||typedef int F(int); int g(long, * long); F g;
+redecl_file_bad_then_static_inline|a function's parameter has no known type||static int g(long, * long); static inline int g(int x) { return x; }
+redecl_file_proto_then_bad_static_inline|a function's parameter has no known type||static int g(int); static inline int g(long, * long) { return 0; }
+redecl_file_bad_then_kr|a function's parameter has no known type||int g(long, * long); int g(a) int a; { return a; }
+redecl_valid_all|ok||typedef int T; struct S { int v; }; int g(); int g(int n, int a[n]); int g(int n, int *a) { return a[0] + n; } int h(T x); int k(int x) { int T = 1; int h(int); extern int g(int n, int a[*]); return T + x; } int m(int x) { extern int q(int); return x; } typedef int U; int q(U x);
+# Shared and malformed assembler labels (#6659).
+asm_label_empty|cannot use an empty string literal in 'asm'||extern int f(void) __asm__(""); int g(void) { return f(); }
+asm_label_nul|cannot use an empty string literal in 'asm'|clang accepts at syntax-only|extern int f(void) __asm__("\0"); int g(void) { return f(); }
+asm_label_embed_nul|asm label cannot contain a NUL character|clang accepts at syntax-only|extern int f(void) __asm__("foo\0bar"); int g(void) { return f(); }
+asm_label_no_string|expected string literal in 'asm'||extern int f(void) __asm__(); int g(void) { return f(); }
+asm_label_int|expected string literal in 'asm'||extern int f(void) __asm__(123); int g(void) { return f(); }
+asm_label_wide|cannot use wide or unicode string literal in 'asm'||extern int f(void) __asm__(L"foo"); int g(void) { return f(); }
+asm_label_u8|cannot use wide or unicode string literal in 'asm'||extern int f(void) __asm__(u8"foo"); int g(void) { return f(); }
+asm_label_conflict|has a conflicting asm label||extern int f(void) __asm__("a"); extern int f(void) __asm__("b"); int g(void) { return f(); }
+asm_label_conflict_block|has a conflicting asm label||extern int f(void) __asm__("a"); int g(void) { extern int f(void) __asm__("b"); return f(); }
+asm_label_on_fn_def|cannot apply an asm label to a function definition||int f(void) __asm__("g") { return 1; }
+asm_label_two_fn_defs|two definitions share this assembler name|clang checks at codegen|int foo(void) { return 1; }\nint bar(void) __asm__("foo");\nint bar(void) { return 2; }
+asm_label_two_obj_defs|two definitions share this assembler name|clang checks at codegen|int foo = 1;\nint bar __asm__("foo") = 2;
+asm_label_two_zero_defs|two definitions share this assembler name|clang checks at codegen|int foo = 0;\nint bar __asm__("foo") = 0;
+asm_label_zero_and_init_defs|two definitions share this assembler name|clang checks at codegen|int foo = 0;\nint bar __asm__("foo") = 5;
+asm_label_two_static_defs|two definitions share this assembler name|clang checks at codegen|static int a __asm__("x") = 1;\nstatic int b __asm__("x") = 2;\nint f(void) { return a + b; }
+asm_label_glob_tent_stat_def|two definitions share this assembler name|clang checks at codegen|int foo;\nstatic int bar __asm__("foo") = 5;\nint f(void) { return foo + bar; }
+asm_label_oversized_tent|two definitions share this assembler name|clang checks at codegen|long foo;\nint bar __asm__("foo") = 5;
+asm_label_tent_and_fn|two definitions share this assembler name|clang checks at codegen|int foo;\nint bar(void) __asm__("foo");\nint bar(void) { return 1; }
+asm_label_fn_alias_old_name|not defined in this unit under that name|clang checks at codegen|int t(void) __asm__("tx");\nint t(void) { return 7; }\nint a(void) __attribute__((alias("t")));
+asm_label_tls_mismatch|declared both thread-local and not thread-local|clang accepts invalid ELF|extern __thread int a;\nextern int b __asm__("a");\nint f(void) { return a + b; }
+asm_label_call_def_obj|a call names an object in this unit|clang accepts invalid ELF|int a = 1;\nextern int b(void) __asm__("a");\nint f(void) { return a + b(); }
+asm_label_obj_named_strlen|an object has the name of a library function|clang accepts at syntax-only|int d __asm__("strlen") = 5;\nunsigned long f(const char* s) { return __builtin_strlen(s); }
+asm_label_shared_strlen_ok|ok||unsigned long strlen(const char*);\nunsigned long other(const char*) __asm__("strlen");\nunsigned long f(const char* s) { return other(s) + strlen(s); }
+asm_label_shared_strlen_obj_ok|ok||extern unsigned long strlen(const char*);\nextern int d __asm__("strlen");\nint g(void) { return d; }\nunsigned long f(const char* s) { return strlen(s); }
+asm_label_shared_builtin_obj_ok|ok||extern int d __asm__("strlen");\nint g(void) { return d; }\nunsigned long f(const char* s) { return __builtin_strlen(s); }
+
+# a cast's operand is what it is after its conversion: an array and a function are pointers, which no floating or complex value casts to (#6907)
+cast_operand_1|a floating value and a pointer cannot be converted to each other||extern _Complex double z; void g(void) { (void)((int*)z); }
+cast_operand_2|a floating value and a pointer cannot be converted to each other||extern _Complex double z; unsigned long g(void) { return sizeof((int*)z); }
+cast_operand_3|a floating value and a pointer cannot be converted to each other||extern _Complex double z; int g(void) { return _Generic(((int*)z), default: 1); }
+cast_operand_4|a floating value and a pointer cannot be converted to each other||extern _Complex double z; void g(void) { __typeof__((int*)z)* t = 0; (void)t; }
+cast_operand_5|a floating value and a pointer cannot be converted to each other||extern _Complex double z; int g(void) { return 0 && ((int*)z, 1); }
+cast_operand_6|a floating value and a pointer cannot be converted to each other||extern _Complex double z; void g(void) { (void)((void*)z); }
+cast_operand_7|a floating value and a pointer cannot be converted to each other||extern _Complex double z; unsigned long g(void) { return sizeof((void*)z); }
+cast_operand_8|a floating value and a pointer cannot be converted to each other||extern _Complex double z; int g(void) { return _Generic(((void*)z), default: 1); }
+cast_operand_9|a floating value and a pointer cannot be converted to each other||extern _Complex double z; void g(void) { __typeof__((void*)z)* t = 0; (void)t; }
+cast_operand_10|a floating value and a pointer cannot be converted to each other||extern _Complex double z; int g(void) { return 0 && ((void*)z, 1); }
+cast_operand_11|a floating value and a pointer cannot be converted to each other||extern int* p; void g(void) { (void)((_Complex double)p); }
+cast_operand_12|a floating value and a pointer cannot be converted to each other||extern int* p; unsigned long g(void) { return sizeof((_Complex double)p); }
+cast_operand_13|a floating value and a pointer cannot be converted to each other||extern void* vp; void g(void) { (void)((_Complex float)vp); }
+cast_operand_14|a floating value and a pointer cannot be converted to each other||extern void* vp; unsigned long g(void) { return sizeof((_Complex float)vp); }
+cast_operand_15|a floating value and a pointer cannot be converted to each other||extern int a[3]; void g(void) { (void)((double)a); }
+cast_operand_16|a floating value and a pointer cannot be converted to each other||extern int a[3]; unsigned long g(void) { return sizeof((double)a); }
+cast_operand_17|a floating value and a pointer cannot be converted to each other||extern int a[3]; int g(void) { return _Generic(((double)a), default: 1); }
+cast_operand_18|a floating value and a pointer cannot be converted to each other||extern int a[3]; void g(void) { __typeof__((double)a)* t = 0; (void)t; }
+cast_operand_19|a floating value and a pointer cannot be converted to each other||extern int a[3]; int g(void) { return 0 && ((double)a, 1); }
+cast_operand_20|a floating value and a pointer cannot be converted to each other||extern int a[3]; void g(void) { (void)((_Complex double)a); }
+cast_operand_21|a floating value and a pointer cannot be converted to each other||extern int a[3]; unsigned long g(void) { return sizeof((_Complex double)a); }
+cast_operand_22|a floating value and a pointer cannot be converted to each other||extern int a[3]; int g(void) { return _Generic(((_Complex double)a), default: 1); }
+cast_operand_23|a floating value and a pointer cannot be converted to each other||extern int a[3]; void g(void) { __typeof__((_Complex double)a)* t = 0; (void)t; }
+cast_operand_24|a floating value and a pointer cannot be converted to each other||extern int a[3]; int g(void) { return 0 && ((_Complex double)a, 1); }
+cast_operand_25|a floating value and a pointer cannot be converted to each other||int fn(int); void g(void) { (void)((double)fn); }
+cast_operand_26|a floating value and a pointer cannot be converted to each other||int fn(int); unsigned long g(void) { return sizeof((double)fn); }
+cast_operand_27|a floating value and a pointer cannot be converted to each other||int fn(int); int g(void) { return _Generic(((double)fn), default: 1); }
+cast_operand_28|a floating value and a pointer cannot be converted to each other||int fn(int); void g(void) { __typeof__((double)fn)* t = 0; (void)t; }
+cast_operand_29|a floating value and a pointer cannot be converted to each other||int fn(int); int g(void) { return 0 && ((double)fn, 1); }
+cast_operand_30|a floating value and a pointer cannot be converted to each other||int fn(int); void g(void) { (void)((_Complex float)fn); }
+cast_operand_31|a floating value and a pointer cannot be converted to each other||int fn(int); unsigned long g(void) { return sizeof((_Complex float)fn); }
+cast_operand_32|a floating value and a pointer cannot be converted to each other||int fn(int); int g(void) { return _Generic(((_Complex float)fn), default: 1); }
+cast_operand_33|a floating value and a pointer cannot be converted to each other||int fn(int); void g(void) { __typeof__((_Complex float)fn)* t = 0; (void)t; }
+cast_operand_34|a floating value and a pointer cannot be converted to each other||int fn(int); int g(void) { return 0 && ((_Complex float)fn, 1); }
+cast_operand_35|a floating value and a pointer cannot be converted to each other||extern int (*fp)(int); void g(void) { (void)((long double)fp); }
+cast_operand_36|a floating value and a pointer cannot be converted to each other||extern int (*fp)(int); unsigned long g(void) { return sizeof((long double)fp); }
+cast_operand_37|a vector converts only to and from a vector or an integer of its size||typedef int V __attribute__((vector_size(16))); extern V v; void g(void) { (void)((_Complex double)v); }
+cast_operand_38|a vector converts only to and from a vector or an integer of its size||typedef int V __attribute__((vector_size(16))); extern V v; unsigned long g(void) { return sizeof((_Complex double)v); }
+cast_operand_39|a floating value and a pointer cannot be converted to each other||extern int aa[2][3]; void g(void) { (void)((float)aa); }
+cast_operand_40|a floating value and a pointer cannot be converted to each other||extern int aa[2][3]; unsigned long g(void) { return sizeof((float)aa); }
+cast_operand_41|a floating value and a pointer cannot be converted to each other||extern double d; void g(void) { (void)((int*)d); }
+cast_operand_42|a floating value and a pointer cannot be converted to each other||extern double d; unsigned long g(void) { return sizeof((int*)d); }
+cast_operand_right_1|ok||extern int a[3]; void g(void) { (void)((long)a); }
+cast_operand_right_2|ok||extern int a[3]; unsigned long g(void) { return sizeof((long)a); }
+cast_operand_right_3|ok||extern int a[3]; int g(void) { return _Generic(((long)a), default: 1); }
+cast_operand_right_4|ok||extern int a[3]; void g(void) { __typeof__((long)a)* t = 0; (void)t; }
+cast_operand_right_5|ok||extern int a[3]; int g(void) { return 0 && ((long)a, 1); }
+cast_operand_right_6|ok||extern int a[3]; void g(void) { (void)((void*)a); }
+cast_operand_right_7|ok||extern int a[3]; unsigned long g(void) { return sizeof((void*)a); }
+cast_operand_right_8|ok||extern int a[3]; int g(void) { return _Generic(((void*)a), default: 1); }
+cast_operand_right_9|ok||extern int a[3]; void g(void) { __typeof__((void*)a)* t = 0; (void)t; }
+cast_operand_right_10|ok||extern int a[3]; int g(void) { return 0 && ((void*)a, 1); }
+cast_operand_right_11|ok||extern _Complex double z; void g(void) { (void)((int)z); }
+cast_operand_right_12|ok||extern _Complex double z; unsigned long g(void) { return sizeof((int)z); }
+cast_operand_right_13|ok||extern _Complex double z; int g(void) { return _Generic(((int)z), default: 1); }
+cast_operand_right_14|ok||extern _Complex double z; void g(void) { __typeof__((int)z)* t = 0; (void)t; }
+cast_operand_right_15|ok||extern _Complex double z; int g(void) { return 0 && ((int)z, 1); }
+cast_operand_right_16|ok||extern double d; void g(void) { (void)((_Complex double)d); }
+cast_operand_right_17|ok||extern double d; unsigned long g(void) { return sizeof((_Complex double)d); }
+cast_operand_right_18|ok||typedef int V __attribute__((vector_size(16))); extern V v; void g(void) { (void)((void)v); }
+cast_operand_right_19|ok||typedef int V __attribute__((vector_size(16))); int fn(int); void vf(void); unsigned long g(void) { return sizeof((void*)fn); }
+cast_operand_right_20|ok||typedef int V __attribute__((vector_size(16))); int fn(int); void vf(void); int g(void) { return _Generic((void*)fn, void*: 1, default: 2); }
+cast_operand_right_21|ok||typedef int V __attribute__((vector_size(16))); int fn(int); void vf(void); void g(void) { __typeof__((long)fn) x = 1; (void)x; }
+cast_operand_right_22|ok||typedef int V __attribute__((vector_size(16))); int fn(int); void vf(void); unsigned long g(void) { return sizeof((int (*)(void))vf); }
+cast_operand_right_23|ok||typedef int V __attribute__((vector_size(16))); int fn(int); void vf(void); int g(void) { return _Generic((int*)fn, int*: 1); }
+cast_operand_43|a vector converts only to and from a vector or an integer of its size||typedef int V __attribute__((vector_size(16))); int fn(int); void vf(void); unsigned long g(void) { return sizeof((V)fn); }
+# break and continue inside statement expressions (#6253).
+continue_in_stmt_expr|'continue' statement not in loop statement||int f(int a) { return ({ continue; a; }); }
+continue_in_switch_stmt_expr|'continue' statement not in loop statement||int f(int a) { switch (a) { case 1: a += ({ continue; 1; }); } return a; }
+break_stmt_expr_after_for|'break' statement not in loop or switch statement||int f(int a) { for (int i = 0; i < 2; i++) a += i; return ({ break; a; }); }
+break_stmt_expr_after_switch|'break' statement not in loop or switch statement||int f(int a) { switch (a) { case 1: a++; break; } return ({ break; a; }); }
+break_stmt_expr_in_while_cond|'break' statement not in loop or switch statement||int f(void) { while (({ break; 1; })) {} return 0; }
+break_stmt_expr_in_for_step|'break' statement not in loop or switch statement||int f(void) { for (int i = 0; i < 1; ({ break; i++; })) {} return 0; }
+break_stmt_expr_in_ai|'break' statement not in loop or switch statement||static inline __attribute__((always_inline)) int g(void) { return ({ break; 1; }); } int f(void) { int s = 0; for (int i = 0; i < 2; i++) s += g(); return s; }

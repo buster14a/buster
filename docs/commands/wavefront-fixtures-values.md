@@ -98,6 +98,9 @@ Part of [the wavefront guide](wavefront.md).
   relocations to it plus the scaled index ([#5860](https://github.com/buster14a/buster/issues/5860)). `"XY"[1]`
   folds to the element's value; a pointer
   initializer that is one literal alone skips the reader.
+- `list_commas.c` ([#6717](https://github.com/buster14a/buster/issues/6717), [#6727](https://github.com/buster14a/buster/issues/6727)):
+  commas that belong to an element, an argument or a declarator's initializer: those in parentheses, which array literals without a size counted,
+  and those in a subscript and between a `?` and its `:`.
 - `const_contexts.c` ([#6202](https://github.com/buster14a/buster/issues/6202), slice C3): what an initializer may read, in each
   [place that wants an integer constant expression](../c-types-and-constants.md#contexts): enumerators, widths, extents,
   designators, labels, assertions, alignments and null pointer constants, with calls and assignments that aren't evaluated. An
@@ -238,6 +241,11 @@ Part of [the wavefront guide](wavefront.md).
   braces is one value when the elements are counted.
 - `empty_init.c` ([#6388](https://github.com/buster14a/buster/issues/6388)): `{}` for a scalar inside an object is 0, also when the element
   had a value (`{ 1, 2, 3, [1] = {} }`). For a bit-field, `{{}}` is still refused.
+- `open_array_len.c` ([#6716](https://github.com/buster14a/buster/issues/6716),
+  [#6727](https://github.com/buster14a/buster/issues/6727)): open arrays with `{}` get a known zero count (`[0]`,
+  `BUSTER_WF_COUNT_NONE`) across file scope, block scope, `static`, `_Thread_local`, compound literals, `sizeof`,
+  `typeof`, `_Generic`, macros, and late-read inlines; unsized array compound literals and declarations ignore commas
+  inside `(...)` and `[...]` when counting elements.
 - `literal_init.c` ([#6664](https://github.com/buster14a/buster/issues/6664)): the same for whole static objects of every kind. The literal's own
   type says how its list is read (`wf_init_literal_ty_cold`), in both walks and for members, too. An open array has the
   literal's size, and a vector the bits of a literal of another vector type. An array literal of another type is the address of its
@@ -251,6 +259,9 @@ Part of [the wavefront guide](wavefront.md).
   - **Designators** are read by `wf_init_designators_cold`. In a GNU range it names the last element. The walk
     initializes that one and goes on there, and the others are copies of it, relocations included, so a value is
     evaluated once (`init_range_gnu.c`, against gcc; [#5760](https://github.com/buster14a/buster/issues/5760)).
+    `init_range_struct.c` ([#6918](https://github.com/buster14a/buster/issues/6918)) crosses GNU range designators
+    followed by trailing braced struct elements with flexible-array, pointer, floating, `__int128`, sub-aggregate,
+    union, `_Bool`, label-address, and streamed elements across static, TLS, automatic, and compound-literal storage.
     When the value has no braces and an element had an earlier one, each member that gets a value is copied, not the
     element (`wf_init_frame_each`, [#6334](https://github.com/buster14a/buster/issues/6334)).
     Nested ranges multiply; more than three that can't be merged are refused.
@@ -325,6 +336,13 @@ Part of [the wavefront guide](wavefront.md).
   declares under names that the file has too, for functions that are read at once, held back or expanded, and for lists without
   a body. Behind each the file's names mean what they did. In 15 functions the list has a size that the entry computes, with
   names on both sides of a call.
+- `scopes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 23 values that depend on which declaration a name
+  means, where blocks, `for`, statement expressions, expanded functions and parameter lists declare it again: where its scope
+  begins and ends, what may stand twice, an enumerator that hides a variable, a parameter that the rest of its list names, and
+  one that hides a prototype which nothing has read yet. The units that have to be refused are in `diag/clauses.txt` under
+  6.7p3, and in `wf_fx_diagnostics` as `again_local_*` and `again_param_*`.
+- `hidden_scopes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 9 values of a function's own tags, enumerators and
+  variables behind the first use of a file-scope declaration whose lists name undeclared tags, or that needs another one.
 - `read_again.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 17 values of constants that declare a tag or an
   enumerator behind a use of an outer one with the same name, and that one reader leaves to another one half-way. In sizes,
   labels, widths, designators and initializers, and what the name means in the rest of the block.
@@ -494,3 +512,27 @@ Part of [the wavefront guide](wavefront.md).
   branches, folded constants, mixed file/body/nested `ON`/`OFF`/`DEFAULT` orders (per-function conservative rule:
   `ON` at entry or anywhere in a function keeps `ON` for that function without leaking past it), and deferred
   `static inline` / `always_inline`. Verified against clang and at every tile target from 16 to 80.
+- `atomic_family.c` ([#5565](https://github.com/buster14a/buster/issues/5565)): GNU `__atomic_*` builtins outside the
+  keyword set (`{and,or,xor,nand}_fetch`, `fetch_nand`, generic `load`/`store`/`exchange`/`compare_exchange`,
+  `thread_fence`, `signal_fence`, `test_and_set`, `clear`, `always_lock_free`, `is_lock_free`), `__has_builtin`, and
+  `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL`: widths 1 to 16 bytes signed and unsigned, 3/5/12/24-byte structs, aliasing
+  pointer pairs, operand conversions, side-effecting memory-order/weak/size/pointer arguments, unevaluated
+  `always_lock_free` pointers in constant and runtime contexts, used and unused results, and four-thread contention on
+  spinlocks, bitwise RMWs, and 24-byte compare-exchange, on both drivers against clang and across tile targets 16 to 80.
+- `sync_builtins.c` ([#5565](https://github.com/buster14a/buster/issues/5565)): all 16 legacy GNU `__sync_*`
+  builtins (`fetch_and_{add,sub,or,and,xor,nand}`, `{add,sub,or,and,xor,nand}_and_fetch`,
+  `{bool,val}_compare_and_swap`, `lock_test_and_set`, `lock_release`) plus `__sync_synchronize` across 1, 2, 4
+  and 8-byte signed/unsigned integers, `_Bool` and pointers, operand conversions,
+  unevaluated optional trailing fence-list arguments, used and unused results, live values across calls,
+  `__has_builtin`, `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_{1,2,4,8}`, `sizeof`/`_Generic` typing, and 4-thread
+  barrier-synchronized contention (including a `lock_test_and_set`/`lock_release` spinlock); 16-byte `__int128`
+  `__sync_*` under `-mcx16` (`cmpxchg16b`, no libatomic calls) and baseline refusal are checked in `wf_opt_sync16`
+  and `wf_vl_features`.
+- `stdatomic_c11.c` ([#5565](https://github.com/buster14a/buster/issues/5565)): `#include <stdatomic.h>` and all 15
+  `__c11_atomic_*` builtins (`init`, `load`, `store`, `exchange`, `compare_exchange_{strong,weak}`,
+  `fetch_{add,sub,or,xor,and,nand}`, `thread_fence`, `signal_fence`, `is_lock_free`) across 1 to 16-byte
+  signed/unsigned integers, `float`/`double`, `_Bool`, `_Atomic(T*)` scaled pointer arithmetic, `atomic_flag`,
+  under-aligned packed `_Atomic` objects and under-aligned `expected` pointers via libatomic, exact-once argument
+  evaluation, unevaluated `sizeof`/`_Generic`, `_Atomic` structs/long double, and 4-thread contention;
+  `wf_opt_c11_atomic_vol_and_align` verifies volatile memory-order loads and libatomic calls for packed objects on both
+  drivers.

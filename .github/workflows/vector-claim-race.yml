@@ -138,7 +138,7 @@ jobs:
           CONTROL: ${{ steps.control.outcome }}
         with:
           script: |
-            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/src/buster/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
+            cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/src/buster/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
             GITHUB_ENV="$RUNNER_TEMP/race/env" "$RUNNER_TEMP/vector-draw-bin" take 1 "$RACER" "$VERDICT" "$RUNNER_TEMP/race/record"
             {
                 printf 'control\t%s\n' "$CONTROL"
@@ -197,7 +197,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         with:
           script: |
-            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/src/buster/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
+            cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/src/buster/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
             "$RUNNER_TEMP/vector-draw-bin" assign 1 16 4
             cat "$RUNNER_TEMP/vector-assignment"
 

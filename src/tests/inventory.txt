@@ -39,6 +39,13 @@ base/lanes
   needs    linux
   today    correctness.tests: Test the lanes
 
+base/modules
+  proves   Each module of the base compiles alone, with the linker's flags and the compiler's, and its test passes with nothing linked but what the module may use
+  owner    runner
+  needs    linux
+  today    correctness.tests: Check the base's modules, each alone
+  today    9700x.yml analyze: Check the base's modules and test each by itself
+
 base/inflate
   proves   zlib streams decompress to what gzip compressed
   owner    runner
@@ -185,12 +192,12 @@ compiler/thread-local-labels
   needs    x86-64
   today    wf_gates self: thread-local and label capacity
 
-compiler/preamble
-  proves   A unit gives the same object with the preamble pool, in any order and alone
+compiler/batch
+  proves   A unit gives the same object from a batch, in any order, with its headers on demand or in full, as alone
   owner    runner
-  today    wf_gates --fixture preamble
-  today    wf_gates san: the preamble pool under ASan+UBSan
-  today    wf_gates msan: the preamble pool under MSan
+  today    wf_gates --fixture batch
+  today    wf_gates san: batches under ASan+UBSan
+  today    wf_gates msan: batches under MSan
 
 compiler/values
   proves   Expressions, calls, layouts and initializers have clang's values
@@ -598,15 +605,25 @@ ci/receipt
   needs    github
   today    9700x.yml qualification: Check a merge-queue candidate's steps against the inventory
 
+tools/restructure
+  proves   A moved file's branch can be merged, each change that can't come along is refused, and `account` finds each planted fault
+  owner    runner
+  today    9700x.yml glue fixture: restructure
+
 tools/same-code
   proves   The comparison of two revisions' code finds each planted difference, and accepts renamed and moved code
   owner    runner
   today    9700x.yml glue fixture: same-code
 
 tools/modules
-  proves   The check of what a module may use of the others finds each planted use, and names nothing else (Mod 3 puts it into CI)
+  proves   The check of what a module may use of the others finds each planted use and #include, and names nothing else
   owner    ci
-  today    src/buster/tools/ci/modules.c: --self-test src/tests/tools/ci/modules
+  today    9700x.yml analyze: Check the base's modules and test each by itself
+
+tools/module-tests
+  proves   A module that uses a later one, a test that fails, crashes, hangs or checks nothing, and a module without a test all fail by name
+  owner    runner
+  today    9700x.yml glue fixture: module-tests
 
 tools/comparison-builds
   proves   The comparisons build old and new revisions at distinct places and cold growth leaves buster-cc's placements fixed
@@ -675,19 +692,19 @@ rules/sign-offs
 rules/sign-off-hooks
   proves   The commit hook adds the trailer once, and only where it may
   owner    ci
-  today    9700x.yml policy fixture: git-hooks
+  today    9700x.yml glue fixture: git-hooks
 
 rules/tailnet-hook
   proves   The hook that joins the tailnet does so once and fails safely
   owner    ci
   needs    linux
-  today    9700x.yml policy fixture: tailnet-hook
+  today    9700x.yml glue fixture: tailnet-hook
 
 rules/antigravity-hooks
   proves   Antigravity's .agents/ hooks emit valid JSON from .agents/ cwd, lint unsafe commands with exit 0 deny, leave non-cloud hosts alone, and keep api-push/api-post/score-decisions within their safety bounds
   owner    ci
   needs    linux
-  today    9700x.yml policy fixture: antigravity-hooks
+  today    9700x.yml glue fixture: antigravity-hooks
 
 rules/test-ownership
   proves   Private fixtures stay in one unit
@@ -710,6 +727,11 @@ ci/costs
   proves   Each hosted row has a table of its tests' costs that fits the workflow
   owner    ci
   today    9700x.yml changes: Build the selector and check it against this workflow and the sources
+
+ci/modules
+  proves   A module of the base uses and includes nothing of a later one, in the shipped programs and as the sanitizer builds have it
+  owner    ci
+  today    9700x.yml analyze: Check the base's modules and test each by itself
 
 ci/static-analyzer
   proves   clang's analyzer reports nothing in the shipped sources
@@ -1105,6 +1127,7 @@ speed/generated-programs
 - drawn.yml draw-1: Run the wavefront gates
 - drawn.yml draw-1: Run the wavefront gates under MemorySanitizer
 - drawn.yml draw-1: Run the wavefront gates under ThreadSanitizer on the two-thread pipeline
+- 9700x.yml prepare-early
 - 9700x.yml prepare-hosted-tools
 - 9700x.yml test
 - 9700x.yml fuzz
@@ -1150,7 +1173,6 @@ speed/generated-programs
 - 9700x.yml benchmark-blocks: Seal the block or retain its incomplete outcome
 - 9700x.yml benchmarks: Name the measures that moved past their band
 - 9700x.yml policy: Build the campaign step supervisor for PATH resolution
-- 9700x.yml policy: Exercise Git hooks and tailnet hook fixtures
 - 9700x.yml stale: Cancel the runs of candidates GitHub dropped or rebuilt
 - 9700x.yml stop-tests: Cancel this candidate's run
 - 9700x.yml stop-fuzz: Cancel this candidate's run
