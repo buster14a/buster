@@ -169,10 +169,34 @@ static void foreign_bounds_test_structure(ForeignTestTally* tally, String8 file,
         missing = is_missing ? symbols[i] : missing;
         found += is_start || is_stop || is_missing ? 1 : 0;
     }
-    const bool bounds = found == 3 && start.st_shndx != SHN_UNDEF && stop.st_shndx == start.st_shndx && stop.st_value - start.st_value == 64 && start.st_size == 0 &&
+    const Elf64_Shdr* fb_table = dynamic_test_section(&image, "fb_table");
+    const uint16_t fb_table_ndx = fb_table != 0 ? (uint16_t)(fb_table - image.section_headers) : 0;
+    bool ordered = image.valid && fb_table != 0;
+    uint64_t prev_end = 0;
+    bool seen_nonalloc = false;
+    for (uint32_t i = 1; ordered && i < image.header->e_shnum; i += 1)
+    {
+        const Elf64_Shdr* s = &image.section_headers[i];
+        if ((s->sh_flags & SHF_ALLOC) != 0)
+        {
+            ordered = !seen_nonalloc;
+            if (!((s->sh_flags & SHF_TLS) != 0 && s->sh_type == SHT_NOBITS))
+            {
+                ordered = ordered && s->sh_addr >= prev_end;
+                prev_end = s->sh_addr + s->sh_size;
+            }
+        }
+        else
+        {
+            seen_nonalloc = true;
+        }
+    }
+    const bool bounds = found == 3 && fb_table_ndx != 0 && start.st_shndx == fb_table_ndx && stop.st_shndx == fb_table_ndx &&
+                        stop.st_value - start.st_value == 64 && start.st_size == 0 &&
                         ELF64_ST_BIND(start.st_info) == STB_GLOBAL && ELF64_ST_VISIBILITY(start.st_other) == STV_PROTECTED &&
                         ELF64_ST_BIND(stop.st_info) == STB_GLOBAL && ELF64_ST_VISIBILITY(stop.st_other) == STV_PROTECTED;
-    foreign_test_expect(tally, bounds, "the bounds are global and protected, 64 bytes apart", detail);
+    foreign_test_expect(tally, ordered, "allocated sections are disjoint and in ascending address order", detail);
+    foreign_test_expect(tally, bounds, "the bounds are global and protected, 64 bytes apart, in fb_table", detail);
     foreign_test_expect(tally, found == 3 && missing.st_shndx == SHN_UNDEF && ELF64_ST_BIND(missing.st_info) == STB_WEAK, "a bound of a name no section has stays undefined", detail);
 }
 
