@@ -1731,6 +1731,7 @@ static void wf_fx_attributes(WfFx* fx)
         wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", "-w", src, "-o", wf_o), "overloadable.c"))
     {
         wf_fx_same_view(fx, "overloadable.c", clang_o, wf_o, WF_FX_KINDS, "overloadable symbols");
+        wf_fx_same_view(fx, "overloadable.c", clang_o, wf_o, WF_FX_SECTIONS, "overloadable sections");
     }
     static const char* const words[9] = { "attribute", "alias", "ifunc", "weak", "cleanup", "overloadable", "overloaded", "matching", "unavailable" };
     wf_fx_refused(fx, "", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), words, 9u);

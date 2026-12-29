@@ -4594,6 +4594,7 @@ struct WfEngine
     // `__attribute__((overloadable))` / `__attribute__((unavailable))` table (compiler/lower_overload.c, #6927).
     // Lazily mapped on first use; at the tail so no hot field moves.
     struct WfOverloadTable* overloads;
+    uint64_t* pipe_ident_bounds; // atomic (synth_top<<32)|fe_lim shared in --wf-pipe (#6927)
     uint32_t ov_synth_top;
     uint32_t ov_visible_limit;
     bool has_overloads;

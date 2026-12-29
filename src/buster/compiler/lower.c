@@ -2856,6 +2856,7 @@ static inline bool wf_ov_val_is_addr(WfVal v)
 
 BUSTER_WF_COLD static void wf_overload_reset_cold(WfEngine* eng);
 BUSTER_WF_COLD static void wf_overload_destroy_cold(WfEngine* eng);
+BUSTER_WF_COLD static void wf_ov_invalidate_cache_cold(WfEngine* eng);
 static inline uint32_t wf_ov_set_of(const WfEngine* eng, uint32_t id);
 static inline uint32_t wf_ov_cand_count(const WfEngine* eng);
 BUSTER_WF_COLD static bool wf_ov_is_unavailable_cold(const WfEngine* eng, uint32_t id);
@@ -35372,6 +35373,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
     {
         wf_unit_resolve_unity_cold(eng);
     }
+    if (BUSTER_UNLIKELY(eng->overloads != NULL))
+    {
+        wf_ov_invalidate_cache_cold(eng);
+    }
     if (BUSTER_UNLIKELY(is_eof && (eng->carry_brace | eng->carry_paren) != 0u))
     {
         wf_fail_unclosed_cold(eng);
@@ -35689,9 +35694,25 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     decl_spec_ex = sd.spec.code;
                     name_id = sd.name_id;
                     item_end = sd.item_end;
-                    if (BUSTER_LIKELY(kinds[p] != WF_TOK_LPAREN ||
-                                      ((eng->decl_link_attrs & BUSTER_WF_LINK_OVERLOADABLE) == 0u &&
-                                       (!eng->has_overloads || wf_ov_set_of(eng, name_id) == 0u))))
+                    bool defer_link_for_ov = false;
+                    if (BUSTER_UNLIKELY(kinds[p] == WF_TOK_LPAREN &&
+                                        ((eng->decl_link_attrs & BUSTER_WF_LINK_OVERLOADABLE) != 0u ||
+                                         (eng->has_overloads && wf_ov_set_of(eng, name_id) != 0u))))
+                    {
+                        defer_link_for_ov = true;
+                    }
+                    else if (BUSTER_UNLIKELY(kinds[p] == WF_TOK_LPAREN && (eng->decl_link_attrs != 0u || eng->decl_attr_vis != 0u)))
+                    {
+                        const uint32_t rp_ov = item_end != 0u
+                                                   ? item_end
+                                                   : wf_find_rparen_depth(tile->kind, tile->paren_depth, p + 1u, count, tile->paren_depth[p]) + 1u;
+                        if (rp_ov < count &&
+                            (kinds[rp_ov] == WF_TOK_KW_ATTRIBUTE || kinds[rp_ov] == WF_TOK_KW_ASM || kinds[rp_ov] == WF_TOK_KW_EXTENSION))
+                        {
+                            defer_link_for_ov = wf_trailing_has_ov_cold(eng, rp_ov, count);
+                        }
+                    }
+                    if (BUSTER_LIKELY(!defer_link_for_ov))
                     {
                         wf_note_ident_vis(eng, name_id, wf_decl_vis(eng));
                         wf_note_decl_link(eng, name_id);

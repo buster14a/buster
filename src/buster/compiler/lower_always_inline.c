@@ -189,6 +189,29 @@ static bool wf_ai_list_defs_cold(WfEngine* eng, WfAlwaysInline* st)
     return fits;
 }
 
+BUSTER_WF_COLD
+static void wf_ai_rename_fn_cold(WfEngine* eng, uint32_t old_id, uint32_t new_id)
+{
+    WfAlwaysInline* const st = eng->always_inline;
+    if (st != NULL && st->unit == eng->always_inline_unit)
+    {
+        for (uint32_t i = 0u; i < st->def_count; i += 1u)
+        {
+            if (st->def_names[i] == old_id)
+            {
+                st->def_names[i] = new_id;
+            }
+        }
+        for (uint32_t i = 0u; i < st->fn_count; i += 1u)
+        {
+            if (st->fn_names[i] == old_id)
+            {
+                st->fn_names[i] = new_id;
+            }
+        }
+    }
+}
+
 // Copies definition d's body into the lazy tile with its depths and masks. Returns the position of its `{`. The caller
 // has checked that it fits and gives lazy_tile_used back.
 BUSTER_WF_AI_TEXT
@@ -1043,6 +1066,10 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->tags_known = d->tags_known;
     eng->protos_known = d->protos_known;
     eng->ov_visible_limit = d->ov_limit;
+    if (BUSTER_UNLIKELY(eng->overloads != NULL))
+    {
+        wf_ov_invalidate_cache_cold(eng);
+    }
     wf_ai_hide_caller(eng, f);
     if (BUSTER_UNLIKELY(eng->redeclared_count != 0u) && kept_back)
     {
@@ -1148,6 +1175,10 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->tags_known = saved_known;
     eng->protos_known = saved_protos;
     eng->ov_visible_limit = saved_ov_lim;
+    if (BUSTER_UNLIKELY(eng->overloads != NULL))
+    {
+        wf_ov_invalidate_cache_cold(eng);
+    }
     eng->fn_at_bloom = saved_bloom;
     eng->fn_nat = saved_nat;
     wf_slice_cursor(eng, saved_used);

@@ -10,6 +10,25 @@
 #define BUSTER_WF_MAX_UNAVAIL 1024u
 #define BUSTER_WF_OV_MANGLE_MAX 4096u
 #define BUSTER_WF_OV_SUB_MAX 256u
+#define BUSTER_WF_OV_CACHE_SIZE 2048u
+#define BUSTER_WF_OV_CACHE_MASK (BUSTER_WF_OV_CACHE_SIZE - 1u)
+
+typedef struct WfOvCallCacheEntry WfOvCallCacheEntry;
+struct WfOvCallCacheEntry
+{
+    const uint8_t* tile_kinds;
+    uint32_t tile_count;
+    uint32_t gen;
+    uint32_t base_id;
+    uint32_t lparen;
+    uint32_t ov_limit;
+    uint32_t cand_count;
+    uint32_t undo_count;
+    uint32_t cur_fn_id;
+    uint32_t winner;
+};
+
+BUSTER_WF_COLD static void wf_ai_rename_fn_cold(WfEngine* eng, uint32_t old_id, uint32_t new_id);
 
 typedef struct WfOvSet WfOvSet;
 struct WfOvSet
@@ -60,6 +79,8 @@ struct WfOverloadTable
     uint32_t unavail_ids[BUSTER_WF_MAX_UNAVAIL];
     uint32_t anon_sids[256];
     uint32_t anon_sid_count;
+    uint32_t call_cache_gen;
+    WfOvCallCacheEntry call_cache[BUSTER_WF_OV_CACHE_SIZE];
 };
 
 typedef struct WfOvMangleBuf WfOvMangleBuf;
@@ -108,6 +129,7 @@ static WfOverloadTable* wf_overload_ensure_cold(WfEngine* eng)
         {
             (void)madvise(mem, sizeof(WfOverloadTable), MADV_NOHUGEPAGE);
             t = (WfOverloadTable*)mem;
+            t->call_cache_gen = 1u;
             eng->overloads = t;
             eng->ov_synth_top = BUSTER_WF_MAX_IDENTS;
         }
@@ -121,6 +143,21 @@ static WfOverloadTable* wf_overload_ensure_cold(WfEngine* eng)
         eng->has_overloads = true;
     }
     return t;
+}
+
+BUSTER_WF_COLD
+static void wf_ov_invalidate_cache_cold(WfEngine* eng)
+{
+    WfOverloadTable* const t = eng->overloads;
+    if (t != NULL)
+    {
+        t->call_cache_gen += 1u;
+        if (BUSTER_UNLIKELY(t->call_cache_gen == 0u))
+        {
+            memset(t->call_cache, 0, sizeof(t->call_cache));
+            t->call_cache_gen = 1u;
+        }
+    }
 }
 
 BUSTER_WF_COLD
@@ -140,8 +177,10 @@ static void wf_overload_reset_cold(WfEngine* eng)
         t->dirty_count = 0u;
         t->anon_seq = 0u;
         t->anon_sid_count = 0u;
+        wf_ov_invalidate_cache_cold(eng);
     }
-    eng->ov_synth_top = BUSTER_WF_MAX_IDENTS;
+    eng->pipe_ident_bounds = NULL;
+    eng->ov_synth_top = t != NULL ? BUSTER_WF_MAX_IDENTS : 0u;
     eng->ov_visible_limit = 0u;
     eng->has_overloads = false;
 }
@@ -251,10 +290,36 @@ static uint32_t wf_alloc_synth_ident_cold(WfEngine* eng, uint32_t asm_off)
     {
         if (BUSTER_UNLIKELY(eng->pipe_active))
         {
-            if (eng->ov_synth_top > eng->ident_count + 16u)
+            uint32_t claimed = 0u;
+            if (eng->pipe_ident_bounds != NULL)
+            {
+                uint64_t cur = __atomic_load_n(eng->pipe_ident_bounds, __ATOMIC_ACQUIRE);
+                for (;;)
+                {
+                    const uint32_t fe_lim = (uint32_t)cur;
+                    const uint32_t syn_top = (uint32_t)(cur >> 32);
+                    if (syn_top <= fe_lim)
+                    {
+                        break;
+                    }
+                    const uint32_t next_top = syn_top - 1u;
+                    const uint64_t next = ((uint64_t)next_top << 32) | (uint64_t)fe_lim;
+                    if (__atomic_compare_exchange_n(eng->pipe_ident_bounds, &cur, next, true, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                    {
+                        claimed = next_top;
+                        eng->ov_synth_top = next_top;
+                        break;
+                    }
+                }
+            }
+            else if (eng->ov_synth_top > eng->ident_count + 1u)
             {
                 eng->ov_synth_top -= 1u;
-                id = eng->ov_synth_top;
+                claimed = eng->ov_synth_top;
+            }
+            if (claimed != 0u)
+            {
+                id = claimed;
                 eng->ident_str_off[id] = asm_off;
                 eng->ident_str_len[id] = (uint16_t)strlen((const char*)eng->str_pool + asm_off);
                 eng->binds[id] = 0u;
@@ -1174,6 +1239,81 @@ static uint32_t wf_ov_resolve_with_types_cold(
     return winner;
 }
 
+// Fast pre-filter before calling wf_const_is_null_cold: C17 6.6p6 forbids function calls, assignments,
+// increment/decrement, statement expressions, and non-enumerator identifiers outside unevaluated operands.
+// Avoids re-walking nested calls inside overload arguments (which otherwise makes f(f(...)) exponential).
+BUSTER_WF_COLD
+static bool wf_ov_arg_is_zero_ice_cold(WfEngine* eng, uint32_t as, uint32_t ae)
+{
+    bool is_zero = false;
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t* const datas = tile->data;
+    if (as + 1u == ae)
+    {
+        if (kinds[as] == WF_TOK_IDENT)
+        {
+            const WfBind b = eng->binds[datas[as]];
+            if (wf_bind_is_enum_const(b))
+            {
+                const uint32_t idx = wf_bind_enum_index(b);
+                is_zero = idx < eng->enum_const_count && eng->enum_const_pool[idx] == 0u;
+            }
+            else if (wf_bind_is_imm(b))
+            {
+                is_zero = wf_val_disp(b) == 0;
+            }
+        }
+    }
+    else if (as + 1u < ae)
+    {
+        bool may = true;
+        for (uint32_t q = as; q < ae && may; q += 1u)
+        {
+            const uint8_t k = kinds[q];
+            if (k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF || k == WF_TOK_KW_GENERIC || k == WF_TOK_KW_TYPEOF)
+            {
+                if (q + 1u < ae && kinds[q + 1u] == WF_TOK_LPAREN)
+                {
+                    const uint32_t rp = wf_find_rparen_depth(kinds, tile->paren_depth, q + 2u, ae, tile->paren_depth[q + 1u]);
+                    q = rp < ae ? rp : ae - 1u;
+                }
+            }
+            else if (k == WF_TOK_IDENT)
+            {
+                const uint8_t prev = q > as ? kinds[q - 1u] : (uint8_t)WF_TOK_EOF;
+                const bool tag_or_member = prev == WF_TOK_DOT || prev == WF_TOK_ARROW || prev == WF_TOK_KW_STRUCT ||
+                                           prev == WF_TOK_KW_UNION || prev == WF_TOK_KW_ENUM;
+                if (!tag_or_member)
+                {
+                    const WfBind b = eng->binds[datas[q]];
+                    if (q + 1u < ae && kinds[q + 1u] == WF_TOK_LPAREN)
+                    {
+                        // Any call to a declared function or pointer cannot be an integer constant expression.
+                        if (b != 0u)
+                        {
+                            may = false;
+                        }
+                    }
+                    else if (!wf_bind_is_enum_const(b) && !wf_bind_is_imm(b) && wf_bind_sym_kind(b) != WF_SYM_TYPEDEF)
+                    {
+                        may = false;
+                    }
+                }
+            }
+            else if ((k >= WF_TOK_ASSIGN && k <= WF_TOK_SHR_ASSIGN) || k == WF_TOK_INC || k == WF_TOK_DEC || k == WF_TOK_LBRACE)
+            {
+                may = false;
+            }
+        }
+        if (may)
+        {
+            is_zero = wf_const_is_null_cold(eng, as, ae);
+        }
+    }
+    return is_zero;
+}
+
 // Resolve a call `base_id(...)` whose `(` is at lparen inside eng->tile up to limit.
 BUSTER_WF_COLD
 static uint32_t wf_ov_resolve_direct_call_cold(WfEngine* eng, uint32_t base_id, uint32_t lparen, uint32_t limit)
@@ -1193,37 +1333,65 @@ static uint32_t wf_ov_resolve_direct_call_cold(WfEngine* eng, uint32_t base_id, 
     }
     else
     {
+        WfOverloadTable* const t = eng->overloads;
         const WfTile* const tile = eng->tile;
-        const uint32_t rp = wf_find_rparen_depth(tile->kind, tile->paren_depth, lparen + 1u, limit, tile->paren_depth[lparen]);
-        uint32_t cuts[BUSTER_WF_MAX_PARAMS + 1u];
-        cuts[0] = lparen;
-        uint32_t nargs = 0u;
-        if (lparen + 1u < rp)
+        const uint32_t slot = ((lparen * UINT32_C(2654435761)) ^ (base_id * UINT32_C(40503))) & BUSTER_WF_OV_CACHE_MASK;
+        WfOvCallCacheEntry* const ce = &t->call_cache[slot];
+        if (ce->gen == t->call_cache_gen && ce->tile_kinds == tile->kind && ce->tile_count == tile->count &&
+            ce->base_id == base_id && ce->lparen == lparen && ce->ov_limit == eng->ov_visible_limit &&
+            ce->cand_count == t->cand_count && ce->undo_count == eng->undo_count &&
+            ce->cur_fn_id == eng->cur_fn_name_id && ce->winner != 0u)
         {
-            nargs = wf_call_cuts(eng, lparen, rp, cuts);
+            winner = ce->winner;
         }
-        WfType arg_types[BUSTER_WF_MAX_PARAMS];
-        uint8_t arg_npcs[BUSTER_WF_MAX_PARAMS];
-        for (uint32_t a = 0u; a < nargs && !eng->failed; a += 1u)
+        else
         {
-            const uint32_t as = cuts[a] + 1u;
-            const uint32_t ae = cuts[a + 1u];
-            const WfExprInfo xi = wf_infer_expr_type_cold(eng, as, ae, NULL);
-            arg_types[a] = xi.type;
-            uint8_t npc = 0u;
-            if ((xi.flags & BUSTER_WF_EXPR_NULL_POINTER) != 0u)
+            const uint32_t rp = wf_find_rparen_depth(tile->kind, tile->paren_depth, lparen + 1u, limit, tile->paren_depth[lparen]);
+            uint32_t cuts[BUSTER_WF_MAX_PARAMS + 1u];
+            cuts[0] = lparen;
+            uint32_t nargs = 0u;
+            if (lparen + 1u < rp)
             {
-                npc = wf_type_is_pointer(xi.type) ? 2u : 1u;
+                nargs = wf_call_cuts(eng, lparen, rp, cuts);
             }
-            else if (wf_ov_is_integer_or_enum(eng, xi.type) && wf_const_is_null_cold(eng, as, ae))
+            WfType arg_types[BUSTER_WF_MAX_PARAMS];
+            uint8_t arg_npcs[BUSTER_WF_MAX_PARAMS];
+            for (uint32_t a = 0u; a < nargs && !eng->failed; a += 1u)
             {
-                npc = 1u;
+                const uint32_t as = cuts[a] + 1u;
+                const uint32_t ae = cuts[a + 1u];
+                const WfExprInfo xi = wf_infer_expr_type_cold(eng, as, ae, NULL);
+                arg_types[a] = xi.type;
+                uint8_t npc = 0u;
+                if ((xi.flags & BUSTER_WF_EXPR_NULL_POINTER) != 0u)
+                {
+                    npc = wf_type_is_pointer(xi.type) ? 2u : 1u;
+                }
+                else if (wf_ov_is_integer_or_enum(eng, xi.type) && wf_ov_arg_is_zero_ice_cold(eng, as, ae))
+                {
+                    npc = 1u;
+                }
+                arg_npcs[a] = npc;
             }
-            arg_npcs[a] = npc;
-        }
-        if (!eng->failed)
-        {
-            winner = wf_ov_resolve_with_types_cold(eng, base_id, arg_types, arg_npcs, nargs);
+            if (!eng->failed)
+            {
+                winner = wf_ov_resolve_with_types_cold(eng, base_id, arg_types, arg_npcs, nargs);
+                if (winner != 0u && !eng->failed)
+                {
+                    *ce = (WfOvCallCacheEntry){
+                        .tile_kinds = tile->kind,
+                        .tile_count = tile->count,
+                        .gen = t->call_cache_gen,
+                        .base_id = base_id,
+                        .lparen = lparen,
+                        .ov_limit = eng->ov_visible_limit,
+                        .cand_count = t->cand_count,
+                        .undo_count = eng->undo_count,
+                        .cur_fn_id = eng->cur_fn_name_id,
+                        .winner = winner,
+                    };
+                }
+            }
         }
     }
     return winner;
@@ -1574,6 +1742,27 @@ static void wf_ov_promote_existing_cold(WfEngine* eng, uint32_t base_id, uint32_
                     eng->fn_align_ids[i] = cand0_id;
                 }
             }
+            for (uint32_t i = 0u; i < eng->sec_obj_count; i += 1u)
+            {
+                if (eng->sec_objs[i].by_sym == 0u && eng->sec_objs[i].id == base_id)
+                {
+                    eng->sec_objs[i].id = cand0_id;
+                }
+            }
+            for (uint32_t i = 0u; i < eng->init_fn_count; i += 1u)
+            {
+                if (eng->init_fns[i].name_id == base_id)
+                {
+                    eng->init_fns[i].name_id = cand0_id;
+                }
+            }
+            for (uint32_t i = 0u; i < eng->sym_alias_count; i += 1u)
+            {
+                if (eng->sym_aliases[i].alias_id == base_id)
+                {
+                    eng->sym_aliases[i].alias_id = cand0_id;
+                }
+            }
             WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
             for (uint32_t i = 0u; defs != NULL && i < eng->inl_def_count; i += 1u)
             {
@@ -1582,6 +1771,7 @@ static void wf_ov_promote_existing_cold(WfEngine* eng, uint32_t base_id, uint32_
                     defs[i].name_id = cand0_id;
                 }
             }
+            wf_ai_rename_fn_cold(eng, base_id, cand0_id);
             for (uint32_t i = 0u; i < eng->qfn_count; i += 1u)
             {
                 if (eng->qfn[i].name_id == base_id)
