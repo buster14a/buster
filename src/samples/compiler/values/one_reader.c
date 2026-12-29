@@ -178,7 +178,8 @@ static long *shapes(long *out)
 static int atomic_size(void)
 {
     int array[3] = { 0 };
-    int (*_Atomic p)[(int){ 3 }] = &array; // sizeof evaluates *p
+    int (*_Atomic p)[(int){ 3 }]; // with an initializer the size would be constant
+    p = &array;                   // sizeof evaluates *p
     return (int)sizeof *p;
 }
 
