@@ -267,3 +267,16 @@ At musl's price shell.c would take 10% less time, sqlite3.c and radbin 6 to 7%, 
 - **`codex/6506-typed-tables`, timed** (`h49`, `637764a6` against its base `dcd5860e`, three placements): raddbg 1.024, radbin 1.003, lnk 0.995, sqlite3 1.002. So it isn't 3% either, and part of it overlaps with what is here.
 - **musl's batch** reads 249 headers for 1,336 files (242 of them once), makes 7 system calls a file, and spends 59 K user and 15 K kernel cycles a file. To get from 1.47 to 1.5 it would need 1,400 cycles a file less. Not found.
 - **AVX2 version**: vector operations that aren't in `isa.h` are only seen by a build with `BUSTER_HOST_ARCH=v3`; the prover of the layer (`wf_gates --only kernels`) needs an operation with an immediate in its table (`equiv_layer.c`).
+
+## Notes of 22:10 UTC
+
+- **Head**: `9a4336d3` has main `3204fc70` (`overloadable`, parameters with an alignment of their own), the fixes of #6976 (`41cd6fc2`), names' `45bcba20`, `6829d0c4`, `d868e747` and macros' `f64bc2bf`, `2d4a43e9`.
+  The usual 16 gates passed on `be688090`. #6976 is review clear and waits for the queue.
+- **`h50`** (113 rounds, head `3ea4ecbe` with a layout of its own, over A): c-testsuite one file each 1.657, musl one file each 1.553, Lua's batch 1.490, musl's batch 1.478, Lua one file each 1.398, c-testsuite's batch 1.222,
+  shell 1.155, lnk 1.130, radbin 1.127, sqlite3 1.122, raddbg 1.066; geometric mean 1.294 (main `8ecc33ec`: 1.034).
+- **Faults of this branch that the names session's campaign found** after all corpora and generators had passed: `h(q->m, a]);` compiled (`d868e747`); a batch whose second file defines about 1,000 macros behind a header with 300 that wait
+  gave wrong values (the fix is under way there: `macro_waits`); a pointer into the table of macros kept across an expansion in the `#if` evaluator.
+- **The declarations session's deletions** (`761349f9`): the first plan compiler is gone, 3,000 lines less. Trial merge in `/dev/shm/wtd` (`79e1b6a1`): corpora equal main; lnk, radbin, lua33, c-testsuite 0.2 to 0.4% fewer instructions, musl's
+  batch 0.45% more. Timed next (`h51`: `vz3` against `vd1`), then reviewed by the macros session before it goes in.
+- **Tried and dropped**: one rule for when a directory is listed (large units list the same ones later, after 150 more misses).
+- **Next**: names' fix, the deletions if they are level, then the freeze: series on the final head, all gates, final timing, record, pull request.

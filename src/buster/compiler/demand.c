@@ -286,7 +286,6 @@ struct WfDemand
     bool filled;         // the unit's names were followed once: no new segment may join
     bool whole;          // all that waited came (wf_dm_fill_cold)
     bool segs_full;      // some segment got no record
-    uint32_t waits;      // at most so many macros wait
     uint32_t wait_top;   // the words of mac_wait before it can be set
     uint32_t stat_lazy;
     uint32_t stat_eager;
@@ -666,7 +665,7 @@ static inline void wf_dm_begin_unit(WfEngine* eng)
         dm->whole = false;
         memset(dm->mac_wait, 0, (size_t)dm->wait_top * sizeof(uint64_t));
         dm->wait_top = 0u;
-        dm->waits = 0u;
+        eng->macro_waits = 0u;
         dm->env = 1u;
         dm->own_n = 0u;
         dm->walking = false;
@@ -751,6 +750,7 @@ static uint32_t wf_dm_macro_cold(WfEngine* eng, uint32_t id)
     if (wf_dm_waits(eng, id))
     {
         eng->dm->mac_wait[id >> 6] &= ~(UINT64_C(1) << (id & 63u));
+        eng->macro_waits -= 1u;
         mid = wf_dm_define_cold(eng, id, eng->dm->ids[id].mac_eff);
     }
     return mid;
@@ -1189,11 +1189,11 @@ static void wf_dm_apply_macs_cold(WfEngine* eng, const WfDmSeg* sg)
         dm->cond_known = known;
         dm->cond_quiet = quiet;
     }
-    dm->waits += sg->mac_n;
-    if (BUSTER_UNLIKELY(eng->macro_count + dm->waits + 2u >= eng->macro_cap))
+    eng->macro_waits += sg->mac_n;
+    if (BUSTER_UNLIKELY(eng->macro_count + eng->macro_waits + 2u >= eng->macro_cap))
     {
-        (void)wf_grow_cold(eng, WF_TABLE_MACRO, eng->macro_count + dm->waits + 3u);
-        if (eng->macro_count + dm->waits + 2u >= eng->macro_cap)
+        (void)wf_grow_cold(eng, WF_TABLE_MACRO, eng->macro_count + eng->macro_waits + 3u);
+        if (eng->macro_count + eng->macro_waits + 2u >= eng->macro_cap)
         {
             wf_fail_cold(eng, "macro table capacity exceeded");
         }
@@ -1292,7 +1292,7 @@ static void wf_dm_replace_macs_cold(WfEngine* eng, const WfDmSeg* sg)
 static inline void wf_dm_apply_macs(WfEngine* eng, const WfDmSeg* sg)
 {
     WfDemand* const dm = eng->dm;
-    if (BUSTER_UNLIKELY((sg->undef_n | sg->shared | (uint32_t)eng->pp_plans_noted) != 0u || eng->macro_count + dm->waits + sg->mac_n + 2u >= eng->macro_cap))
+    if (BUSTER_UNLIKELY((sg->undef_n | sg->shared | (uint32_t)eng->pp_plans_noted) != 0u || eng->macro_count + eng->macro_waits + sg->mac_n + 2u >= eng->macro_cap))
     {
         wf_dm_apply_macs_cold(eng, sg);
     }
@@ -1311,7 +1311,7 @@ static inline void wf_dm_apply_macs(WfEngine* eng, const WfDmSeg* sg)
             eng->is_defined_bits[w] |= add;
             dm->mac_wait[w] |= add;
         }
-        dm->waits += sg->mac_n;
+        eng->macro_waits += sg->mac_n;
         dm->wait_top = sg->top > dm->wait_top ? sg->top : dm->wait_top;
         if (sg->condfx != 0u)
         {

@@ -643,6 +643,61 @@ static void wf_dr_own_source_batches(WfFx* fx)
     }
 }
 
+// The macros of a header that an earlier file of the batch has read wait for their first use, and the tables keep room for them. A file's own
+// macros used it up once: from some number of them on, others of the header landed behind the tables, and their values were wrong or gone.
+static void wf_dr_waiting_macros(WfFx* fx)
+{
+    const uint32_t waits = 1000u;
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    wf_dr_fresh(fx, "own");
+    wf_dr_write(fx, "own/first.c", "#include \"many.h\"\nint first = W1;\n");
+    FILE* const header = fopen(wf_dr_at(fx, "own/many.h"), "w");
+    wf_fx_need(fx, header != NULL ? 0 : 1, "a header with many macros");
+    if (header != NULL)
+    {
+        fputs("#ifndef MANY\n#define MANY\n", header);
+        for (uint32_t i = 0u; i < waits; i += 1u)
+        {
+            fprintf(header, "#define W%u %u\n#define E%u (W%u + 1)\n", i, i * 3u + 1u, i, i);
+        }
+        fputs("#endif\n", header);
+        fclose(header);
+    }
+    // The room that is left depends on how the tables grew, so the number of own macros goes through a whole range.
+    for (uint32_t k = 0u; k < 3u * 27u; k += 1u)
+    {
+        const char* const driver = drivers[k % 3u];
+        const uint32_t own = 1422u + k / 3u * 14u;
+        FILE* const file = fopen(wf_dr_at(fx, "own/own.c"), "w");
+        wf_fx_need(fx, file != NULL ? 0 : 1, "a file with many macros");
+        if (file != NULL)
+        {
+            fputs("#include \"many.h\"\n", file);
+            for (uint32_t i = 0u; i < own; i += 1u)
+            {
+                fprintf(file, "#define D%u %u\n", i, i * 5u + 2u);
+            }
+            fputs("int w[] = { 0", file);
+            for (uint32_t i = 0u; i < waits; i += 1u)
+            {
+                fprintf(file, ", W%u, E%u", i, i);
+            }
+            fputs(" };\nint d[] = { 0", file);
+            for (uint32_t i = 0u; i < own; i += 1u)
+            {
+                fprintf(file, ", D%u", i);
+            }
+            fputs(" };\n", file);
+            fclose(file);
+            wf_dr_need(fx, "a file with many macros alone", driver, "own", "-c own.c -o alone.o");
+            wf_dr_need(fx, "the same behind another file", driver, "own", "-c first.c own.c");
+            wf_dr_same(fx, driver, "the object of a file with many macros", "own/alone.o", "own/own.o");
+        }
+    }
+}
+
 // A later input that is a link to the output of a unit before it (#6541). Without a link before it and without reading ahead, the
 // drivers ask who their inputs are once a file is there that isn't as long as what they are about to write over it.
 static void wf_dr_own_source_later(WfFx* fx)
@@ -1131,6 +1186,7 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_own_source(fx);
         wf_dr_own_source_mapped(fx);
         wf_dr_own_source_batches(fx);
+        wf_dr_waiting_macros(fx);
         wf_dr_own_source_later(fx);
         wf_dr_own_source_looks(fx);
         wf_dr_own_source_missed(fx);
@@ -3293,6 +3349,40 @@ static void wf_dr_trigraphs(WfFx* fx)
     }
 }
 
+// A header of 64 KiB or more is mapped read-only. What is rewritten in a text has to be there, too: a splice with blanks in front of its newline (#5980), one
+// inside a token, and `%:` at a line's start (#5303).
+static void wf_dr_mapped_rewrites(WfFx* fx)
+{
+    static const char* const lines[] = {
+        "#define SUM(a) ((a) + 1 \\  \n + 2)",
+        "int lo\\\nng_name = 3;\n#define SUM(a) ((a) * 2 + long_name)",
+        "%:define SUM(a) ((a) - 1)",
+        "%:define SUM(a) ((a) \\ \t\n * 5) // \\  \n - 7",
+    };
+    char filler[4096];
+    memset(filler, 'x', sizeof(filler) - 1u);
+    filler[sizeof(filler) - 1u] = 0;
+    for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(lines); t += 1u)
+    {
+        wf_dr_fresh(fx, "mapped");
+        FILE* const fp = fopen(wf_dr_at(fx, "mapped/big.h"), "wb");
+        wf_fx_need(fx, fp != NULL ? 0 : 1, "a large header");
+        if (fp != NULL)
+        {
+            for (uint32_t i = 0u; i < 20u; i += 1u)
+            {
+                fprintf(fp, "// %s\n", filler);
+            }
+            fprintf(fp, "%s\n", lines[t]);
+            wf_fx_need(fx, fclose(fp), "a large header");
+        }
+        wf_dr_write(fx, "mapped/u.c", "#include \"big.h\"\nint get(void) { return SUM(20); }\n");
+        wf_dr_same_value(fx, "-w -std=gnu17 mapped/u.c", NULL);
+        // Without memory for it the unit is refused, and nothing is written to the text.
+        wf_dr_refuse(fx, "no memory to rewrite the splices in", fx->extra, "", "--no-text-memory -std=gnu17 -c mapped/u.c -o run/v.o");
+    }
+}
+
 // Lone carriage returns (0x0d not followed by 0x0a) end physical lines in comments, directives, splices, __LINE__,
 // headers, batches, -D, and mapped files, while '\r\n' stays a single line break (#6654).
 static void wf_dr_lone_cr(WfFx* fx)
@@ -4535,6 +4625,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_trigraphs(fx);
         wf_dr_lone_cr(fx);
         wf_dr_long_returns(fx);
+        wf_dr_mapped_rewrites(fx);
         wf_dr_byte_order_marks(fx);
         wf_dr_line_markers(fx);
         wf_dr_include_next(fx);

@@ -1364,6 +1364,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     {
         wf_overload_reset_cold(eng);
     }
+    eng->ov_named_at = 0u;
     eng->cleanup_count = 0u;
     eng->push_bytes = 0u;
     eng->stmt_expr = NULL;
@@ -1450,6 +1451,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->null_tests = 0u;
     eng->raw_reloc_count = 0u;
     eng->late_object_count = 0u;
+    eng->param_align_count = 0u;
     eng->bss_has_gaps = false;
     eng->tls_reloc_count = 0u;
     eng->data_reloc_count = 0u;

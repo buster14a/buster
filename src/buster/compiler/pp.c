@@ -1245,11 +1245,11 @@ static inline __attribute__((always_inline)) void wf_pp_install_macro_hashed(
         uint32_t mid = wf_mid_of(eng, id);
         if (mid == 0u)
         {
-            if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
+            if (BUSTER_UNLIKELY(eng->macro_count + eng->macro_waits + 1u >= eng->macro_cap))
             {
-                (void)wf_grow_cold(eng, WF_TABLE_MACRO, eng->macro_count + 2u);
+                (void)wf_grow_cold(eng, WF_TABLE_MACRO, eng->macro_count + eng->macro_waits + 2u);
             }
-            if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
+            if (BUSTER_UNLIKELY(eng->macro_count + eng->macro_waits + 1u >= eng->macro_cap))
             {
                 wf_fail_cold(eng, "macro table capacity exceeded");
                 done = true;
@@ -3129,15 +3129,15 @@ static void wf_dm_define_now_cold(WfEngine* eng, uint32_t eff)
 {
     const WfHdrMacEff* const me = &eng->hdr_pool->macs[eff];
     const uint32_t id = me->id;
-    if (eng->macro_count + eng->dm->waits + 2u >= eng->macro_cap)
+    if (eng->macro_count + eng->macro_waits + 2u >= eng->macro_cap)
     {
-        (void)wf_grow_cold(eng, WF_TABLE_MACRO, eng->macro_count + eng->dm->waits + 3u);
+        (void)wf_grow_cold(eng, WF_TABLE_MACRO, eng->macro_count + eng->macro_waits + 3u);
     }
     if (me->eff_kind == 0u)
     {
         wf_pp_undef_id(eng, id);
     }
-    else if (eng->macro_count + eng->dm->waits + 2u >= eng->macro_cap)
+    else if (eng->macro_count + eng->macro_waits + 2u >= eng->macro_cap)
     {
         wf_fail_cold(eng, "macro table capacity exceeded");
     }
@@ -5931,10 +5931,10 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
         // __DATE__ (4) or __TIME__, the same in a whole unit.
         if (!eng->pp_has_unit_time)
         {
-            eng->pp_unit_time = wf_os_now();
+            eng->pp_unit_time = wf_pp_local_time_cold(wf_os_now());
             eng->pp_has_unit_time = true;
         }
-        const WfLocalTime now = wf_pp_local_time_cold(eng->pp_unit_time);
+        const WfLocalTime now = eng->pp_unit_time;
         uint8_t text[16];
         uint32_t len = 0u;
         text[len++] = '"';
@@ -16725,9 +16725,12 @@ static bool wf_ifx_invoke(WfIfx* x, uint32_t mid, const WfIfxTok* toks, uint32_t
     WfIfxTok* const sub = wf_ifx_take(x, BUSTER_WF_IFX_MAX_TOKS);
     ok = ok && sub != NULL;
     uint32_t ns = 0u;
-    for (uint32_t b = 0u; ok && b < m->tok_count; b += 1u)
+    // An argument can name a macro whose #define waited. It enters the table then, which can move: m isn't read any more.
+    const uint32_t body = m->tok_start;
+    const uint32_t body_count = m->tok_count;
+    for (uint32_t b = 0u; ok && b < body_count; b += 1u)
     {
-        const uint32_t ti = m->tok_start + b;
+        const uint32_t ti = body + b;
         WfIfxTok t;
         ok = wf_ifx_from_pp(eng, eng->pp_tok_kind[ti], eng->pp_tok_flags[ti], eng->pp_tok_data[ti], &t);
         if (ok && t.kind == WF_IFX_PARAM)
@@ -16857,7 +16860,7 @@ static bool wf_ifx_expand(WfIfx* x, const WfIfxTok* toks, uint32_t n, WfIfxTok* 
             i += 1u;
             continue;
         }
-        WfMacro* const m = &eng->macros[mid];
+        const WfMacro* m = &eng->macros[mid];
         if (wf_ifx_hidden(x, mid))
         {
             if (BUSTER_UNLIKELY(eng->hdr_rec_active))
@@ -16875,6 +16878,7 @@ static bool wf_ifx_expand(WfIfx* x, const WfIfxTok* toks, uint32_t n, WfIfxTok* 
         if (!int_val && m->mac_kind == WF_MAC_LAZY)
         {
             wf_pp_materialize_macro_cold(eng, mid);
+            m = &eng->macros[mid];
         }
         if (int_val || m->mac_kind == WF_MAC_SINGLE)
         {
@@ -16915,23 +16919,25 @@ static bool wf_ifx_expand(WfIfx* x, const WfIfxTok* toks, uint32_t n, WfIfxTok* 
             {
                 wf_hdr_rec_use_macro_cold(eng, mid);
             }
-            WfIfxTok* const body = m->tok_count <= BUSTER_WF_IFX_MAX_TOKS ? wf_ifx_take(x, m->tok_count) : NULL;
+            const uint32_t first = m->tok_start;
+            const uint32_t count = m->tok_count; // m isn't read behind the expansion, which can move the table
+            WfIfxTok* const body = count <= BUSTER_WF_IFX_MAX_TOKS ? wf_ifx_take(x, count) : NULL;
             ok = body != NULL && x->nhide < BUSTER_WF_IFX_MAX_DEPTH;
-            for (uint32_t b = 0u; ok && b < m->tok_count; b += 1u)
+            for (uint32_t b = 0u; ok && b < count; b += 1u)
             {
-                const uint32_t ti = m->tok_start + b;
+                const uint32_t ti = first + b;
                 ok = wf_ifx_from_pp(eng, eng->pp_tok_kind[ti], eng->pp_tok_flags[ti], eng->pp_tok_data[ti], &body[b]) &&
                      body[b].kind != WF_IFX_PARAM && body[b].kind != WF_IFX_PASTE;
             }
             if (ok)
             {
                 x->hide[x->nhide++] = mid;
-                ok = wf_ifx_expand(x, body, m->tok_count, out, nout, keep_fn_names, depth + 1u);
+                ok = wf_ifx_expand(x, body, count, out, nout, keep_fn_names, depth + 1u);
                 x->nhide -= 1u;
             }
             if (body != NULL)
             {
-                wf_ifx_give(x, m->tok_count);
+                wf_ifx_give(x, count);
             }
             i += 1u;
             continue;
@@ -17320,7 +17326,7 @@ static bool wf_pp_if_id_is_operand(WfEngine* eng, uint32_t id)
     {
         const bool macro = id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
         const uint32_t mid = macro ? wf_mid_of(eng, id) : 0u;
-        const WfMacro* const m = &eng->macros[mid];
+        const WfMacro* m = &eng->macros[mid];
         if (BUSTER_UNLIKELY(wf_pp_if_notes_names(eng)))
         {
             wf_pp_if_note_name_cold(eng, wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id], id);
@@ -17328,6 +17334,7 @@ static bool wf_pp_if_id_is_operand(WfEngine* eng, uint32_t id)
         if (macro && m->mac_kind == WF_MAC_LAZY && (m->flags & BUSTER_WF_MAC_HAS_INT) == 0u)
         {
             wf_pp_materialize_macro_cold(eng, mid);
+            m = &eng->macros[mid];
         }
         const bool single = m->mac_kind == WF_MAC_SINGLE;
         const bool integer = single ? m->single_kind == WF_TOK_INT || m->single_kind == WF_TOK_INT64
@@ -17383,19 +17390,20 @@ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t 
     const uint32_t id = wf_pp_if_lookup(eng, name, len);
     const bool is_mac = id != 0u && id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
     const uint32_t mid = is_mac ? wf_mid_of(eng, id) : 0u;
-    const WfMacro* const m = &eng->macros[mid];
+    const WfMacro* m = &eng->macros[mid];
     if (mid != 0u && m->mac_kind == WF_MAC_LAZY)
     {
         wf_pp_materialize_macro_cold(eng, mid);
+        m = &eng->macros[mid];
     }
     bool ok = mid != 0u && m->mac_kind == WF_MAC_FUNC && (m->flags & BUSTER_WF_MAC_VARIADIC) == 0u && m->param_count == args;
     uint32_t count = ok ? m->tok_count : 0u;
+    const uint32_t start = m->tok_start; // a name that is asked about can move the macros' table
     uint32_t depth = 0u;
     bool want_operand = true;
     if (ok && (m->flags & BUSTER_WF_MAC_HAS_PASTE) != 0u)
     {
         uint8_t pasted[256 + 64];
-        const uint32_t start = m->tok_start;
         const uint32_t first = eng->pp_tok_data[start];
         const uint32_t first_len = count == 3u && eng->pp_tok_kind[start] == WF_TOK_IDENT ? (uint32_t)eng->ident_str_len[first] : 0u;
         ok = first_len != 0u && first_len + last_len <= 192u && eng->pp_tok_kind[start + 1u] == WF_TOK_PP_PASTE && args == 1u &&
@@ -17412,12 +17420,12 @@ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t 
         count = 0u;
     }
     bool binds = false;
-    if (ok && count - 1u < 64u && wf_pp_if_is_plain(_mm512_loadu_si512((const void*)(eng->pp_tok_kind + m->tok_start)), count, &binds))
+    if (ok && count - 1u < 64u && wf_pp_if_is_plain(_mm512_loadu_si512((const void*)(eng->pp_tok_kind + start)), count, &binds))
     {
         // The usual body: only its names are left to look at, and that no parameter is `#`'s.
         const uint64_t all = _bzhi_u64(~UINT64_C(0), count);
-        const __m512i kinds = _mm512_loadu_si512((const void*)(eng->pp_tok_kind + m->tok_start));
-        const __m512i flags = _mm512_loadu_si512((const void*)(eng->pp_tok_flags + m->tok_start));
+        const __m512i kinds = _mm512_loadu_si512((const void*)(eng->pp_tok_kind + start));
+        const __m512i flags = _mm512_loadu_si512((const void*)(eng->pp_tok_flags + start));
         const __mmask64 keyword = _mm512_cmple_epu8_mask(_mm512_sub_epi8(kinds, _mm512_set1_epi8((char)WF_TOK_KW_FIRST)),
                                                          _mm512_set1_epi8((char)(WF_TOK_KW_LAST - WF_TOK_KW_FIRST)));
         uint64_t names = (uint64_t)(_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8((char)WF_TOK_IDENT)) | keyword) & all;
@@ -17426,19 +17434,19 @@ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t 
         ok = odd == 0u && binds;
         while (names != 0u && ok)
         {
-            ok = wf_pp_if_id_is_operand(eng, eng->pp_tok_data[m->tok_start + (uint32_t)_tzcnt_u64(names)]);
+            ok = wf_pp_if_id_is_operand(eng, eng->pp_tok_data[start + (uint32_t)_tzcnt_u64(names)]);
             names &= names - 1u;
         }
         want_operand = false;
         count = 0u;
     }
-    for (uint32_t i = m->tok_start; i < m->tok_start + count && ok; i += 1u)
+    for (uint32_t i = start; i < start + count && ok; i += 1u)
     {
         const uint8_t k = eng->pp_tok_kind[i];
         const uint32_t d = eng->pp_tok_data[i];
         const uint8_t class = wf_pp_if_class[k];
         const bool name_kind = k == WF_TOK_IDENT || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST);
-        if (name_kind && i + 3u < m->tok_start + count && eng->pp_tok_kind[i + 1u] == WF_TOK_LPAREN)
+        if (name_kind && i + 3u < start + count && eng->pp_tok_kind[i + 1u] == WF_TOK_LPAREN)
         {
             const uint32_t query = d < BUSTER_WF_MAX_IDENTS ? wf_if_query(wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d]) : UINT32_MAX;
             ok = want_operand && args == 1u && query >= 2u && query != UINT32_MAX && eng->pp_tok_kind[i + 2u] == WF_TOK_PP_PARAM &&
@@ -17853,12 +17861,13 @@ static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, ui
         bool direct = false;
         if (ok)
         {
-            WfMacro* const m = &eng->macros[mid];
+            const WfMacro* m = &eng->macros[mid];
             const bool int_val = (m->flags & BUSTER_WF_MAC_HAS_INT) != 0u && m->mac_kind != WF_MAC_FUNC &&
                                  (m->mac_kind != WF_MAC_SINGLE || m->single_kind == WF_TOK_INT);
             if (!int_val && m->mac_kind == WF_MAC_LAZY)
             {
                 wf_pp_materialize_macro_cold(eng, mid);
+                m = &eng->macros[mid];
             }
             if (m->mac_kind == WF_MAC_FUNC)
             {

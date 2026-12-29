@@ -510,20 +510,19 @@ static void wf_init_elide_cold(WfEngine* eng, WfInitWalk* w, const WfInitItem* i
     {
         (void)wf_init_open_member_cold(eng, w, item->ty, eng->init_frame_top == w->first + 1u);
     }
-    const uint32_t size = wf_type_byte_size(eng, item->ty);
     const WfInitFrame* const around = &eng->init_stack->frames[eng->init_frame_top - 1u];
-    if (BUSTER_UNLIKELY(size == 0u) && around->is_array && around->count == 0u)
+    if (around->is_array && around->count == 0u)
     {
-        // As in wf_elided_frame_ok_cold: a member `[0]` takes nothing but a string, and an array without a size has another element behind each. If the
-        // one before has left this value, all of them will.
+        // An array with a size drops what its elements don't take, as those with nothing but members `[0]` and unnamed bit-fields. One without a size would
+        // open one element after the other for the same value: if the one before has left it, all of them will.
         if (w->left_at == at)
         {
-            wf_fail_cold(eng, "initializer for aggregate with no elements requires explicit braces");
+            wf_fail_cold(eng, BUSTER_WF_NO_ELEMENTS);
         }
         w->left_at = at;
     }
     WfInitFrame* const fr = wf_init_open_cold(eng, item->off, item->ty, false);
-    wf_init_frame_reopen(fr, size, item->stale);
+    wf_init_frame_reopen(fr, wf_type_byte_size(eng, item->ty), item->stale);
     fr->rep = wf_init_rep_keep(eng, &item->rep, fr->relocs, fr->notes);
     fr->each = fr->rep != 0u && fr->seen_hi != 0u;
     (void)wf_elided_frame_ok_cold(eng, fr);

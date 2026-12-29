@@ -690,6 +690,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "pp_made_names", true },
     { "pp_open_call", true },
     { "pp_order", true },
+    { "pp_replaced", true },
     { "pp_runs", true },
     { "pp_spill", false },
     { "pp_tmpl", true },
@@ -757,6 +758,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "stmt_expr_live", true },
     { "stmt_expr_return", true },
     { "stmt_expr_value", true },
+    { "param_align", true },
     { "str_address", true },
     { "str_char", false },
     { "str_int", false },
@@ -4845,9 +4847,9 @@ static void wf_vl_depths(WfFx* fx)
     wf_dr_write(fx, "hash.c", "#define BAD(x) x # 1\nint f(void) { return BAD(1); }\n");
     wf_vl_clang(fx, "a macro's '#' without a parameter", wf_dr_at(fx, "hash.c"), NULL, false);
     wf_vl_refuse(fx, "a macro's '#' without a parameter", wf_dr_at(fx, "hash.c"), NULL, NULL, "not followed by a macro parameter", NULL, 0u);
-    // Each case of elide_refuse.c, within 10 seconds and with clang's diagnostic (#5375). The last names a type that no header
+    // Each case of elide_refuse.c, within 10 seconds and with clang's diagnostic (#5375). The ninth names a type that no header
     // declares.
-    for (uint32_t i = 1u; i <= 9u; i += 1u)
+    for (uint32_t i = 1u; i <= 13u; i += 1u)
     {
         char option[32];
         snprintf(option, sizeof(option), "-DCASE=%u", i);
