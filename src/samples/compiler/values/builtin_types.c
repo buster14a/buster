@@ -5,6 +5,7 @@
 #include "builtin_types.h"
 
 #define VECTOR(name, lane, size) typedef lane name __attribute__((vector_size(size)))
+VECTOR(H8, short, 16);
 VECTOR(I4, int, 16);
 VECTOR(L2, long long, 16);
 VECTOR(B16, char, 16);
@@ -28,6 +29,7 @@ static struct
     unsigned a : 3;
     char c;
 } bits;
+static H8 h8;
 static I4 i4;
 static L2 l2;
 static B16 b16;
@@ -81,6 +83,9 @@ const BtTyped bt_typed[] = {
     TYPED(__builtin_ia32_palignr128(b16, b16, 1)),
     TYPED(__builtin_ia32_pshufb128(b16, b16)),
     TYPED(__builtin_ia32_pmuludq128(i4, i4)),
+    TYPED(__builtin_ia32_pmaddwd128(h8, h8)),
+    TYPED(__builtin_ia32_pmaddwd128(i4, i4)),
+    TYPED(__builtin_ia32_pmaddwd128(h8, h8)[0]),
     TYPED(__builtin_ia32_psllqi128(l2, 1)),
     TYPED(__builtin_ia32_psrlqi128(l2, 1)),
     TYPED(__builtin_ia32_sha1msg1(i4, i4)),
@@ -115,7 +120,8 @@ long long bt_deduced(int x, const int* p)
         I4 b;
     } s = { __builtin_rotateright32(x, 4), __builtin_ia32_pshufd(v, 0x1b) };
     const L2 wide = *(const L2*)p;
-    const unsigned long long lanes = (unsigned)v[0] * 3u + (unsigned)v[3] + (unsigned)s.b[1] * 7u + (unsigned)__builtin_ia32_pshufd(wide, 1)[0];
+    __auto_type madd = __builtin_ia32_pmaddwd128((H8)v, (H8)wide);
+    const unsigned long long lanes = (unsigned)v[0] * 3u + (unsigned)v[3] + (unsigned)s.b[1] * 7u + (unsigned)__builtin_ia32_pshufd(wide, 1)[0] + (unsigned)madd[2];
     return (long long)((unsigned long long)n * 1000u + (r >> 3) + (unsigned long long)s.a + lanes);
 }
 

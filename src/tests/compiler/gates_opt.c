@@ -32,7 +32,7 @@ static const char* const wf_opt_baseline[] = {
     "movswl",    "movswq",    "movupd",    "movups",    "movw",      "movzbl",    "movzwl",    "mul",       "mulpd",
     "mulps",     "mulsd",     "mulss",     "neg",       "nop",       "nopl",      "nopw",      "not",       "or",        "orb",
     "orl",       "orps",      "orq",       "orw",       "paddb",     "paddd",     "paddq",     "paddw",     "pand",      "pandn",
-    "pause",     "pcmpeqb",   "pcmpeqd",   "pcmpeqw",   "pcmpgtb",   "pcmpgtd",   "pcmpgtw",   "pmovmskb",  "pmullw",    "pmuludq",
+    "pause",     "pcmpeqb",   "pcmpeqd",   "pcmpeqw",   "pcmpgtb",   "pcmpgtd",   "pcmpgtw",   "pmaddwd",   "pmovmskb",  "pmullw",    "pmuludq",
     "pop",
     "por",       "prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2", "pshufd",    "pslld",     "psllq",     "psllw",     "psrad",     "psraw",     "psrld",     "psrlq",
     "psrlw",     "psubb",     "psubd",     "psubq",     "psubw",     "punpcklbw", "punpckldq", "punpcklqdq", "push",      "pxor",

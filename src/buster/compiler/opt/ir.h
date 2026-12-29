@@ -403,6 +403,7 @@ enum WfOptX86
     X(PSUBQ, "psubq", LANES, 8u, 0x6600FBu, SUB_Q) \
     X(PMULLW, "pmullw", LANES, 2u, 0x6600D5u, MUL_W) \
     X(PMULUDQ, "pmuludq", LANES, 8u, 0x6600F4u, NONE) \
+    X(PMADDWD, "pmaddwd", LANES, 4u, 0x6600F5u, NONE) \
     X(PCMPEQB, "pcmpeqb", LANES, 1u, 0x660074u, NONE) \
     X(PCMPEQW, "pcmpeqw", LANES, 2u, 0x660075u, NONE) \
     X(PCMPEQD, "pcmpeqd", LANES, 4u, 0x660076u, NONE) \

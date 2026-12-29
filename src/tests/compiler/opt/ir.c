@@ -3581,6 +3581,14 @@ static VecTestLane wf_test_vec_lane(const char* name, uint32_t imm, uint32_t lan
     {
         r = (VecTestLane){ (a.v & UINT32_MAX) * (b.v & UINT32_MAX), ((a.undef | b.undef) & UINT32_MAX) != 0u ? mask : 0u };
     }
+    else if (strcmp(name, "pmaddwd") == 0)
+    {
+        const int32_t a0 = (int16_t)(uint16_t)a.v;
+        const int32_t a1 = (int16_t)(uint16_t)(a.v >> 16);
+        const int32_t b0 = (int16_t)(uint16_t)b.v;
+        const int32_t b1 = (int16_t)(uint16_t)(b.v >> 16);
+        r.v = (uint32_t)(a0 * b0) + (uint32_t)(a1 * b1);
+    }
     else if (strncmp(name, "pcmpeq", 6u) == 0)
     {
         r.v = a.v == b.v ? mask : 0u;

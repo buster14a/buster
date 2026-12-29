@@ -1861,6 +1861,7 @@ typedef enum WfCeBuiltin : uint8_t
     WF_CE_BUILTIN_SIGNBIT,
     WF_CE_BUILTIN_FABS,
     WF_CE_BUILTIN_COPYSIGN,
+    WF_CE_BUILTIN_PMADDWD128,
     WF_CE_BUILTIN_COMPLEX, // of two values of one floating type, whatever that is
 } WfCeBuiltin;
 
@@ -1910,6 +1911,7 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "copysign", WF_CE_BUILTIN_COPYSIGN, WF_BT_DOUBLE, WF_BT_DOUBLE, 2u },
     { "copysignf", WF_CE_BUILTIN_COPYSIGN, WF_BT_FLOAT, WF_BT_FLOAT, 2u },
     { "copysignl", WF_CE_BUILTIN_COPYSIGN, WF_BT_NONE, WF_BT_NONE, 2u },
+    { "ia32_pmaddwd128", WF_CE_BUILTIN_PMADDWD128, WF_BT_V8HI, WF_BT_V4SI, 2u },
     { "complex", WF_CE_BUILTIN_COMPLEX, WF_BT_NONE, WF_BT_NONE, 2u },
     { "rotateleft32", WF_CE_BUILTIN_ROTATE_LEFT, WF_BT_UINT, WF_BT_UINT, 2u },
     { "rotateleft64", WF_CE_BUILTIN_ROTATE_LEFT, WF_BT_ULONG, WF_BT_ULONG, 2u },
@@ -2044,6 +2046,32 @@ static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfCons
     else if (row->builtin == WF_CE_BUILTIN_COMPLEX)
     {
         r = wf_ce_complex_cold(eng, &a, &b);
+    }
+    else if (row->builtin == WF_CE_BUILTIN_PMADDWD128)
+    {
+        if (wf_const_known(&a) && wf_const_known(&b) && a.kind == WF_CONST_BYTES && b.kind == WF_CONST_BYTES)
+        {
+            const uint32_t word_ty = wf_ty_scalar(1u, false);
+            uint8_t* lanes = NULL;
+            const WfConst value = wf_ce_lanes_cold(eng, type.word, &lanes);
+            bool ok = lanes != NULL;
+            for (uint32_t i = 0u; i < 4u && ok; i += 1u)
+            {
+                const WfConst a0 = wf_ce_lane_cold(eng, &a, word_ty, 2u * i);
+                const WfConst a1 = wf_ce_lane_cold(eng, &a, word_ty, 2u * i + 1u);
+                const WfConst b0 = wf_ce_lane_cold(eng, &b, word_ty, 2u * i);
+                const WfConst b1 = wf_ce_lane_cold(eng, &b, word_ty, 2u * i + 1u);
+                ok = wf_const_is_integer(&a0) && wf_const_is_integer(&a1) && wf_const_is_integer(&b0) && wf_const_is_integer(&b1);
+                if (ok)
+                {
+                    const uint32_t p0 = (uint32_t)((int32_t)a0.integer * (int32_t)b0.integer);
+                    const uint32_t p1 = (uint32_t)((int32_t)a1.integer * (int32_t)b1.integer);
+                    const uint32_t sum = p0 + p1;
+                    memcpy(lanes + 4u * i, &sum, sizeof(sum));
+                }
+            }
+            r = ok ? value : r;
+        }
     }
     else if (row->builtin == WF_CE_BUILTIN_SIGNBIT)
     {
@@ -2195,7 +2223,10 @@ static WfCeVal wf_ce_primary_cold(WfEngine* eng, WfCe* c)
     }
     else if (k == WF_TOK_IDENT && call)
     {
-        wf_check_unknown_builtin_cold(eng, datas[p]);
+        if (!wf_is_known_ident_builtin_cold(eng, datas[p]))
+        {
+            wf_check_unknown_builtin_cold(eng, datas[p]);
+        }
         c->p = wf_group_end(kinds, p + 1u, c->limit);
         x = wf_ce_opaque_cold(eng, p, c->p, WF_REASON_CALL);
     }
@@ -2388,7 +2419,13 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
         {
             wf_fail_cold(eng, "floating point classification requires argument of floating point type");
         }
-        x = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        else if (wf_builtin_type_is_vector(row->param))
+        {
+            wf_builtin_check_vector_cold(eng, row->param, wf_ty_strip_bitfield(x.c.type.word));
+        }
+        const bool keep_raw = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX ||
+                              (wf_builtin_type_is_vector(row->param) && !wf_builtin_is_vector_cold(eng, row->param, wf_ty_strip_bitfield(x.c.type.word)));
+        x = keep_raw ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
         frame.args += 1u;
         if (frame.args < row->args)
         {

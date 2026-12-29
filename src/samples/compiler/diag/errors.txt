@@ -226,6 +226,9 @@ struct_in_sizeof_popcount|a struct or union value cannot be converted to a scala
 struct_in_sizeof_bswap|a struct or union value cannot be converted to a scalar type||struct S { int a; } s; int f(void) { return sizeof(__builtin_bswap32(s)); }
 vector_in_typeof_popcount|a vector converts only to and from a vector or an integer of its size||typedef int V4 __attribute__((vector_size(16))); int f(V4 v) { __typeof__(__builtin_popcount(v)) x = 1; return x; }
 int_in_sizeof_pmovmskb|a builtin's argument is no vector of its parameter's size||int f(int a) { return sizeof(__builtin_ia32_pmovmskb128(a)); }
+int_in_sizeof_pmaddwd|a builtin's argument is no vector of its parameter's size||int f(int a) { return sizeof(__builtin_ia32_pmaddwd128(a, a)); }
+pmaddwd_one_arg_in_sizeof|too few arguments to function call||typedef short H8 __attribute__((vector_size(16))); int f(H8 a) { return sizeof(__builtin_ia32_pmaddwd128(a)); }
+pmaddwd_three_args_in_sizeof|too many arguments to function call||typedef short H8 __attribute__((vector_size(16))); int f(H8 a) { return sizeof(__builtin_ia32_pmaddwd128(a, a, a)); }
 variable_lane_in_sizeof|not a constant in an integer constant expression: 'n'||typedef int V4 __attribute__((vector_size(16))); int f(V4 v, int n) { return sizeof(__builtin_shufflevector(v, v, 0, n)); }
 lane_past_the_end_in_sizeof|a lane of __builtin_shufflevector is beyond both vectors||typedef int V4 __attribute__((vector_size(16))); int f(V4 v) { return sizeof(__builtin_shufflevector(v, v, 0, 8)); }
 two_types_in_sizeof_shuffle|__builtin_shufflevector takes two vectors of the same type||typedef int V4 __attribute__((vector_size(16))); typedef short V8 __attribute__((vector_size(16))); int f(V4 a, V8 b) { return sizeof(__builtin_shufflevector(a, b, 0)); }
@@ -268,6 +271,18 @@ shuffle_past_the_end|a lane of __builtin_shufflevector is beyond both vectors||t
 shuffle_before_the_start|a lane of __builtin_shufflevector is beyond both vectors||typedef int V4 __attribute__((vector_size(16))); V4 f(V4 a) { return __builtin_shufflevector(a, a, 0, 1, 2, -2); }
 pmovmskb_of_int|a builtin's argument is no vector of its parameter's size||int f(int a) { return __builtin_ia32_pmovmskb128(a); }
 pshufb_of_half|a builtin's argument is no vector of its parameter's size||typedef char B16 __attribute__((vector_size(16))); typedef char B8 __attribute__((vector_size(8))); B16 f(B16 a, B8 b) { return __builtin_ia32_pshufb128(a, b); }
+pmaddwd_of_int|a builtin's argument is no vector of its parameter's size||typedef short H8 __attribute__((vector_size(16))); typedef int I4 __attribute__((vector_size(16))); I4 f(H8 a, int b) { return __builtin_ia32_pmaddwd128(a, b); }
+pmaddwd_of_half|a builtin's argument is no vector of its parameter's size||typedef short H8 __attribute__((vector_size(16))); typedef short H4 __attribute__((vector_size(8))); typedef int I4 __attribute__((vector_size(16))); I4 f(H8 a, H4 b) { return __builtin_ia32_pmaddwd128(a, b); }
+pmaddwd_of_wide|a builtin's argument is no vector of its parameter's size||typedef short H8 __attribute__((vector_size(16))); typedef short H16 __attribute__((vector_size(32))); typedef int I4 __attribute__((vector_size(16))); I4 f(H8 a, H16 b) { return __builtin_ia32_pmaddwd128(a, b); }
+pmaddwd_of_one|too few arguments to function call||typedef short H8 __attribute__((vector_size(16))); typedef int I4 __attribute__((vector_size(16))); I4 f(H8 a) { return __builtin_ia32_pmaddwd128(a); }
+pmaddwd_of_three|too many arguments to function call||typedef short H8 __attribute__((vector_size(16))); typedef int I4 __attribute__((vector_size(16))); I4 f(H8 a) { return __builtin_ia32_pmaddwd128(a, a, a); }
+pmaddwd_static_of_int|a builtin's argument is no vector of its parameter's size||typedef int I4 __attribute__((vector_size(16))); I4 g = __builtin_ia32_pmaddwd128(1, 2);
+pmaddwd_static_of_i128|a builtin's argument is no vector of its parameter's size||typedef int I4 __attribute__((vector_size(16))); I4 g = __builtin_ia32_pmaddwd128((__int128)1, (__int128)2);
+pmaddwd_static_nonconst|initializer element is not a compile-time constant||typedef short H8 __attribute__((vector_size(16))); typedef int I4 __attribute__((vector_size(16))); H8 a; I4 g = __builtin_ia32_pmaddwd128(a, a);
+pmaddwd_ice_lane|initializer element is not a compile-time constant||typedef short H8 __attribute__((vector_size(16))); int g = __builtin_ia32_pmaddwd128((H8){ 1, 2, 3, 4, 5, 6, 7, 8 }, (H8){ 1, 1, 1, 1, 1, 1, 1, 1 })[0];
+pmaddwd_static_assert_lane|not an integer constant expression||typedef short H8 __attribute__((vector_size(16))); _Static_assert(__builtin_ia32_pmaddwd128((H8){ 1, 2, 3, 4, 5, 6, 7, 8 }, (H8){ 1, 1, 1, 1, 1, 1, 1, 1 })[0] == 3, "");
+pmaddwd_enum_of_int|a builtin's argument is no vector of its parameter's size||enum { E = __builtin_ia32_pmaddwd128(1, 2)[0] };
+pmaddwd_enum_of_one|too few arguments to function call||typedef short H8 __attribute__((vector_size(16))); enum { E = __builtin_ia32_pmaddwd128((H8){ 0 })[0] };
 signbit_of_int|floating point classification requires argument of floating point type||int f(int i) { return __builtin_signbit(i); }
 signbit_of_int_static|floating point classification requires argument of floating point type||int f(void) { static double x = __builtin_signbit(1); return x; }
 builtin_with_two_closers|unmatched closing ')'||int f(int* p) { return __atomic_load_n(p, 5, )); }

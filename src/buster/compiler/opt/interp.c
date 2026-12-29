@@ -2941,6 +2941,7 @@ static __m128i wf_interp_vec(uint32_t word, uint32_t from, __m128i a, __m128i b,
         case WF_VEC_PMULLD: r = _mm_mullo_epi32(a, b); break;
         case WF_VEC_PMULLQ: r = _mm_mullo_epi64(a, b); break;
         case WF_VEC_PMULUDQ: r = _mm_mul_epu32(a, b); break;
+        case WF_VEC_PMADDWD: r = _mm_madd_epi16(a, b); break;
         case WF_VEC_PCMPEQB: r = _mm_cmpeq_epi8(a, b); break;
         case WF_VEC_PCMPEQW: r = _mm_cmpeq_epi16(a, b); break;
         case WF_VEC_PCMPEQD: r = _mm_cmpeq_epi32(a, b); break;

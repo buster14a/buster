@@ -224,6 +224,7 @@ enum WfCorpusEncForm
     X(VPSUBQ, VVVV, "vpsubq", 'x', 'x')             \
     X(VPMULLW, VVVV, "vpmullw", 'x', 'x')           \
     X(VPMULUDQ, VVVV, "vpmuludq", 'x', 'x')         \
+    X(VPMADDWD, VVVV, "vpmaddwd", 'x', 'x')         \
     X(VPCMPEQB, VVVV, "vpcmpeqb", 'x', 'x')         \
     X(VPCMPEQW, VVVV, "vpcmpeqw", 'x', 'x')         \
     X(VPCMPEQD, VVVV, "vpcmpeqd", 'x', 'x')         \

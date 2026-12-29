@@ -234,6 +234,10 @@ static __attribute__((noinline)) void baseline(const void* p, const void* q, int
     KEEP(I16, __builtin_ia32_pshufd(a, (3 << 6) | (1 << 4) | 2));
     KEEP(I16, __builtin_ia32_pshufd(a, 255));
     KEEP(Q16, __builtin_ia32_pmuludq128(a, b));
+    KEEP(I16, __builtin_ia32_pmaddwd128((H16)a, (H16)b));
+    KEEP(I16, __builtin_ia32_pmaddwd128((H16)a, (H16)a));
+    const H16 minw = { -32768, -32768, -32768, 32767, 32767, 32767, -1, 1 };
+    KEEP(I16, __builtin_ia32_pmaddwd128(minw, minw));
     KEEP(Q16, __builtin_ia32_psllqi128((Q16)a, count));
     KEEP(Q16, __builtin_ia32_psrlqi128((Q16)a, count));
     KEEP(Q16, __builtin_ia32_psrlqi128((Q16)b, 13));
