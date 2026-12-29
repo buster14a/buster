@@ -291,10 +291,13 @@ skipped where the selector left it out.
 
 A pull request's run stops at its first failure. Its test row and Wavefront
 gates fail fast, and its tests wait for the policy job (`Measurement storage policy`: the
-measurement storage, agent-guide size and DCO/hook checks in one job, #2334), which
-uses a blobless checkout (`filter: blob:none`) on pull requests and runs its Git-hook
-and tailnet-hook fixtures in parallel while scheduled and dispatched runs
-also keep `build-scenarios.c qualify` there, and tests don't start when it fails. A
+measurement storage, agent-guide size, style, inventory and DCO checks in one job, #2334), which
+uses a blobless checkout (`filter: blob:none`) on pull requests, and tests don't start
+when it fails. It only checks the tree. What tests a tool or a hook (the Git hook's,
+the tailnet hook's and the Antigravity hooks' fixtures and `restructure --self-test`)
+is a CI glue fixture, since the tests, the fuzz items and the gates of every run wait for the policy job
+and none for the glue; scheduled and dispatched runs
+keep `build-scenarios.c qualify` in the policy job. A
 merge-queue candidate's run does the same, and its fuzz items fail fast too
 (see "The merge queue"). Pushes
 to main, the daily run and dispatched runs keep `fail-fast: false` and test

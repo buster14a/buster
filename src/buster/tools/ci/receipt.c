@@ -604,7 +604,6 @@ static const WayRule ways[] = {
     { "wf_gates msan", WAY_STEP, { "Wavefront gates" }, "Run the wavefront gates under MemorySanitizer", NULL },
     { "wf_gates ", WAY_STEP, { "Wavefront gates" }, "Run the wavefront gates", NULL },
     { "9700x.yml glue fixture: ", WAY_STEP, { "CI glue fixtures" }, "Test the nightly glue and the 9700X's caches against fixtures", NULL },
-    { "9700x.yml policy fixture: ", WAY_STEP, { "Measurement storage policy" }, "Exercise Git hooks and tailnet hook fixtures", NULL },
     { "9700x.yml policy: Audit the head's commits", WAY_CONDITION, { NULL }, NULL, "the pull request's own run audits its commits before it can enter the queue" },
     { "9700x.yml policy: ", WAY_STEP, { "Measurement storage policy" }, NULL, NULL },
     { "9700x.yml changes: ", WAY_STEP, { "changes" }, NULL, NULL },
