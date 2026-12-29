@@ -36,8 +36,8 @@ skipped groups are not covered. A splice in a digraph joins it like any other pu
 in one bit, so the comment scans (the lexer's, `wf_warp_directive_line`'s, its tail's and the include guard's) look for a
 slash behind either: one AND more for each vector (`wf_star_or_newline`). A slash behind a newline goes to
 `wf_comment_spliced_close_cold`, which moves the splices behind the `*/` in place if a star stands before them. The lexer
-takes comments that open and close in one 64-byte block without that scan; there a backslash in the comment sends it to
-`wf_comment_block_spliced_cold`. `wf_warp_directive_line` also joins an opener that a splice cuts (`/\⏎*`, `/\⏎/`), since a
+takes the tokens of 64 bytes up to the first comment, literal, `#` or splice, and goes on behind that, so each comment goes
+through this scan. `wf_warp_directive_line` also joins an opener that a splice cuts (`/\⏎*`, `/\⏎/`), since a
 directive's comment may go on past its line.
 
 **`#define` names (#5968) and pragmas (#5970).** A splice between `#define` and the name joins nothing, so no rewrite
