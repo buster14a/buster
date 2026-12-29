@@ -2691,6 +2691,21 @@ static const WfVlRow wf_vl_condition[] = {
     { "#define G __has_feature\n#if !G(defined) && !G(__has_feature)\n#endif", NULL, true },
     { "#define F(x) x\n#if F(defined(X))\n#endif", NULL, false },
     { "#define F(x) def##x\n#if 0 && F(ined)\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(__has_include)(\"zz.h\")\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(__has_builtin)(__builtin_memcpy)\n#endif", NULL, false },
+    { "#define ID(x) x\n#if 1 || ID(__has_attribute)(packed)\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(__has_feature)(c_static_assert)\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(__has_feature(c_static_assert))\n#endif", NULL, true },
+    { "#define ID(x) x\n#if ID(__has_include(<stdio.h>))\n#endif", NULL, true },
+    { "#define EAT(x) 1\n#if EAT(__has_builtin) && EAT(__has_include) && EAT(defined)\n#endif", NULL, true },
+    { "#define EAT(x) 1\n#if 1 || EAT(__has_builtin)\n#endif", NULL, true },
+    { "#define P(a,b) a##b\n#define ID(x) x\n#if ID(P(__has_,builtin))(__builtin_expect)\n#endif", NULL, false },
+    { "#define G __has_feature\n#define ID(x) x\n#if ID(G)(c_static_assert)\n#endif", NULL, false },
+    { "#define EAT(x) 1\n#define ID(x) EAT(x)\n#if ID(__has_builtin)\n#endif", NULL, false },
+    { "#define EAT(x) 1\n#define ID(x) x\n#if EAT(ID(__has_builtin))\n#endif", NULL, true },
+    { "#define ID(x) x\n#if ID(defined)(X)\n#endif", NULL, true },
+    { "#define ID(x) x\n#define __has_builtin(y) 1\n#if ID(__has_builtin)(zzz)\n#endif", NULL, true },
+    { "#define V(...) __VA_OPT__(1)\n#if V(__has_builtin)\n#endif", NULL, false },
 };
 
 static const WfVlRow wf_vl_number[] = {

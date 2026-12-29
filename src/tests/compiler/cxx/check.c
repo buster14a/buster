@@ -1207,6 +1207,8 @@ static const char* const cxx_query_redefs[] = {
     "#undef __has_feature\n#if __has_feature(cxx_exceptions)\nyes\n#endif\n",
     "#define D defined\n#if 0 && D\nyes\n#endif\n",
     "#define F(x) 1\n#if F(defined) && F(__has_cpp_attribute)\nyes\n#endif\n",
+    "#define ID(x) x\n#if ID(__has_include)(\"zz.h\")\nyes\n#endif\n",
+    "#define ID(x) x\n#if ID(__has_cpp_attribute)(nodiscard)\nyes\n#endif\n",
 };
 
 static CheckResult check_query_redef(const CheckContext* context, uint32_t item, FILE* report)
