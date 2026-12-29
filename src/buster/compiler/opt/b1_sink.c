@@ -440,7 +440,8 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
     int64_t imm = 0;
     uint32_t n = 0u;
     uint32_t n_stored = 0u;
-    uint32_t p = *p_io;
+    const uint32_t lparen = *p_io;
+    uint32_t p = lparen;
     bool more = true;
     WfB1LiveFrame* const saved_head = sink->live_head;
     WfB1LiveFrame lf_args = { saved_head, args, &n_stored, 0u, NULL };
@@ -461,7 +462,7 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
         {
             const uint32_t end = wf_sink_arg_end(kinds, p + 1u, limit);
             uint32_t next = p + 1u;
-            imm = wf_eval_const_expr_cold(eng, p + 1u, end, &next);
+            imm = wf_const_count_cold(eng, p + 1u, end, WF_CONTEXT_OPERAND, &next);
             fc->unread = fc->unread || next != end;
             if (which == WF_BUILTIN_SHUFFLEVECTOR && n - 2u < cap)
             {
@@ -551,7 +552,14 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             }
             break;
             case WF_BUILTIN_ASSUME: break;
-            case WF_BUILTIN_CONSTANT_P: *out = wf_b1_make_imm_i(0, wf_ty_scalar(2u, false)); break;
+            case WF_BUILTIN_CONSTANT_P:
+            {
+                const WfConst c = wf_const_expr_cold(eng, lparen - 1u, behind);
+                *out = wf_b1_make_imm_i(wf_const_is_integer(&c) ? (int64_t)c.integer : 0, wf_ty_scalar(2u, false));
+            }
+            break;
+            case WF_BUILTIN_TYPES_COMPATIBLE_P:
+            case WF_BUILTIN_CHOOSE_EXPR: break; // B1 leaves them to -O0's code
             case WF_BUILTIN_FABS:
             case WF_BUILTIN_FABSF:
             {
@@ -682,7 +690,7 @@ static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id
             uint32_t ep = p + 1u;
             if (ep < rp - 1u)
             {
-                mo = wf_eval_const_expr_cold(eng, ep, rp - 1u, &ep);
+                mo = wf_const_count_cold(eng, ep, rp - 1u, WF_CONTEXT_OPERAND, &ep);
             }
             fc->unread = fc->unread || ep + 1u != rp;
             p = rp;
@@ -695,7 +703,8 @@ static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id
     else if (nl >= 10u && memcmp(nm, "__builtin_", 10u) == 0)
     {
         const WfNamedBuiltinRow* const row = is_call_site && p < limit && kinds[p] == WF_TOK_LPAREN ? wf_named_builtin_find_cold(eng, id) : NULL;
-        if (row != NULL)
+        const bool left = row == &wf_named_builtins[WF_BUILTIN_TYPES_COMPATIBLE_P] || row == &wf_named_builtins[WF_BUILTIN_CHOOSE_EXPR];
+        if (row != NULL && !left)
         {
             wf_sink_named_builtin(sink, row, &p, &iv);
         }
@@ -4623,7 +4632,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         if (k == WF_TOK_KW_CASE)
         {
             // The value ends at the label's `:`, which only its reader can tell from one of a `?:` in it (#6079).
-            const WfConst cv = wf_eval_const_expr_typed_cold(eng, p, body_end, &p);
+            const WfConst cv = wf_const_int_cold(eng, p, body_end, WF_CONTEXT_CASE, &p);
             cval128 = wf_const_is_integer(&cv) ? cv.integer : 0;
             clast128 = cval128;
             const bool range = kinds[p] == WF_TOK_DOT;
@@ -4631,7 +4640,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
             {
                 // GNU C's `case 1 ... 4:`, one case for each value; an empty range has none.
                 const uint32_t last = p + 3u;
-                const WfConst chv = wf_eval_const_expr_typed_cold(eng, last, body_end, &p);
+                const WfConst chv = wf_const_int_cold(eng, last, body_end, WF_CONTEXT_CASE, &p);
                 clast128 = wf_const_is_integer(&chv) ? chv.integer : 0;
                 if (p == last && wf_checks_on(eng))
                 {
@@ -5434,12 +5443,12 @@ static uint32_t wf_sink_init_designators(WfB1FnCtx* fc, WfB1InitLevel* lv, uint3
         {
             const uint32_t after = wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LBRACKET, WF_TOK_RBRACKET);
             uint32_t q = p + 1u;
-            const int64_t lo = wf_eval_const_expr_cold(eng, q, after - 1u, &q);
+            const int64_t lo = wf_const_count_cold(eng, q, after - 1u, WF_CONTEXT_CASE, &q);
             int64_t hi = lo;
             if (q + 3u < after && kinds[q] == WF_TOK_DOT && kinds[q + 1u] == WF_TOK_DOT && kinds[q + 2u] == WF_TOK_DOT)
             {
                 q += 3u;
-                hi = wf_eval_const_expr_cold(eng, q, after - 1u, &q);
+                hi = wf_const_count_cold(eng, q, after - 1u, WF_CONTEXT_CASE, &q);
             }
             wf_expect(eng, q == after - 1u, q);
             if (!lv[top].is_array || lo < 0 || hi < lo || (uint64_t)hi >= lv[top].count)
