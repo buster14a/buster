@@ -54,10 +54,10 @@
 #define BUSTER_WF_DM_LOOSE 0x80000000u // in mentioned: the segment mentions the name before it declares it, or doesn't declare it
 
 // The index's tables: their entries' type, their name, and how many entries they have in a batch, in a large one and at most. They
-// stand in the pool's arena behind the recordings. One that has run full gets four times the room when the next unit starts, and
-// the index starts again (wf_dm_enlarge_cold). What found no room until then comes in full.
+// stand in the pool's arena behind the recordings. BUSTER_WF_DM_FITS makes room for more, which moves the table: no address into it may
+// be kept across that. Only the segments' records stay where they are while a unit is compiled. When their place is full, the headers that
+// have none come in full, and there is more of it for the next unit (wf_dm_more_segs_cold).
 #define BUSTER_WF_DM_TABLES(X)                                                                                                      \
-    X(WfDmSeg, segs, 512u, 1024u, 65535u)                                                                                           \
     X(WfDmItem, items, 1536u, 5120u, 524288u)                                                                                       \
     X(WfDmMention, mentions_of, 1536u, 5120u, 524288u) /* the declared names that an item's tokens mention, in mentions */          \
     X(uint32_t, always, 1536u, 5120u, 524288u)         /* the items that come unasked, segment by segment */                        \
@@ -72,7 +72,8 @@
     X(WfDmText, texts, 256u, 512u, 16384u)                                                                                          \
     X(WfDmAct, acts, 256u, 512u, 16384u)                                                                                            \
     X(uint32_t, taken, 4096u, 8192u, 262144u)          /* by the unit's order: the item, where need is set */                       \
-    X(WfDmEdge, edges, 256u, 1536u, 8191u)                                                                                          \
+    X(uint64_t, need, 64u, 128u, 4096u)                /* ... the set of those that come; zero between units */                     \
+    X(WfDmEdge, edges, 256u, 1152u, 8192u)                                                                                          \
     X(uint32_t, paths, 1024u, 10240u, 262144u)                                                                                      \
     X(WfDmCondFx, condfx, 64u, 512u, 8192u)            /* condfx[0] is none */                                                      \
     X(WfDmHdr, hdrs, 512u, 1024u, BUSTER_WF_MAX_VFS_HDRS)
@@ -260,7 +261,7 @@ struct WfDemand
     uint32_t mark;       // for the identifiers of one item
     bool filled;         // the unit's names were followed once: no new segment may join
     bool whole;          // all that waited came (wf_dm_fill_cold)
-    bool full;           // some table has no room for what the unit needed
+    bool segs_full;      // some segment got no record
     uint32_t waits;      // at most so many macros wait
     uint32_t wait_top;   // the words of mac_wait before it can be set
     uint32_t stat_lazy;
@@ -269,6 +270,7 @@ struct WfDemand
     uint32_t stat_walks;
     uint32_t stat_handed;
     uint32_t stat_new;
+    WfHdrReplayPool* pool;
     WfHdrIdent* ids;     // the pool's rows
     uint32_t ids_top;    // those before it were used since the index is empty
     uint32_t named;      // identifiers up to it were asked for a meaning of their own (wf_dm_new_names_cold)
@@ -279,12 +281,11 @@ struct WfDemand
 #define BUSTER_WF_X(type, name, few, many, most) uint32_t name##_cap;
     BUSTER_WF_DM_TABLES(BUSTER_WF_X)
 #undef BUSTER_WF_X
-#define BUSTER_WF_X(type, name, few, many, most) bool name##_full;
-    BUSTER_WF_DM_TABLES(BUSTER_WF_X)
-#undef BUSTER_WF_X
     // Which segments declare a name that a segment mentions, and which ones mention a name that it declares: sets of segments, in blocks
     // of 512. A row (wf_dm_row) is a block of one segment's set. The rows of all segments stand block by block, so that a few hundred
     // segments fill a few pages.
+    WfDmSeg* segs;
+    uint32_t segs_cap;
     uint32_t lazy_cap;
     uint64_t (*uses)[8];
     uint64_t (*users)[8];
@@ -309,8 +310,6 @@ struct WfDemand
     uint64_t* brk;
     uint64_t* stops;
     uint32_t brk_toks;                        // the tokens that they have room for
-    uint64_t* need;                           // by the unit's order, need_cap bits; zero between units
-    uint32_t need_cap;
     uint32_t* names;                          // declared names that the unit mentions, each once
     uint32_t names_cap;
     uint64_t cond_live[BUSTER_WF_MAX_INC_DEPTH][4]; // by include depth: a conditional header's items still to come
@@ -350,19 +349,36 @@ struct WfDemand
     uint32_t tmp_words[4096];
 };
 
-// Whether a table with room for CAP entries has room for NEED. If not, it gets more before the next unit.
-static inline bool wf_dm_fits(WfDemand* dm, uint32_t need, uint32_t cap, bool* full)
+#define BUSTER_WF_X(type, name, few, many, most) enum { WF_DM_MOST_##name = (most) };
+BUSTER_WF_DM_TABLES(BUSTER_WF_X)
+#undef BUSTER_WF_X
+enum { WF_DM_MOST_segs = 65535 };
+
+// Moves a table of cap entries to where it has room for need of them, and for twice as many as before. False: it can't have so many.
+BUSTER_WF_COLD
+static bool wf_dm_grow_cold(WfDemand* dm, void** table, uint32_t* cap, uint32_t need, uint32_t most, size_t size)
 {
-    const bool fits = need <= cap;
-    if (BUSTER_UNLIKELY(!fits))
+    uint32_t more = *cap < most / 2u ? *cap * 2u : most;
+    more = more < need ? need : more;
+    void* const place = need <= most ? wf_hr_alloc_cold(dm->pool, ((uint64_t)more + 16u) * size, 64u) : NULL;
+    if (place != NULL)
     {
-        *full = true;
-        dm->full = true;
+        memcpy(place, *table, (size_t)*cap * size);
+        *table = place;
+        *cap = more;
     }
-    return fits;
+    return place != NULL;
 }
 
-#define BUSTER_WF_DM_FITS(dm, table, need) wf_dm_fits((dm), (need), (dm)->table##_cap, &(dm)->table##_full)
+// Whether a table has room for so many entries, or gets it.
+#define BUSTER_WF_DM_FITS(dm, table, entries) \
+    (BUSTER_LIKELY((entries) <= (dm)->table##_cap) || wf_dm_grow_cold((dm), (void**)&(dm)->table, &(dm)->table##_cap, (entries), WF_DM_MOST_##table, sizeof(*(dm)->table)))
+
+// Whether a unit can have so many items that wait.
+static inline bool wf_dm_items_fit(WfDemand* dm, uint32_t items)
+{
+    return BUSTER_WF_DM_FITS(dm, taken, items) && BUSTER_WF_DM_FITS(dm, need, (items + 63u) >> 6);
+}
 
 // Block b of segment seg's row in uses or users.
 static inline uint64_t* wf_dm_row(const WfDemand* dm, uint64_t (*sets)[8], uint32_t b, uint32_t seg)
@@ -466,44 +482,67 @@ static void wf_dm_reset_cold(WfDemand* dm, WfHdrReplayPool* pool)
     dm->rest = false;
 }
 
-// Gives the sets of segments, the bits of the unit's items and the edges' hash table the sizes of the tables that they belong to.
-// False if there is none of them.
-BUSTER_WF_COLD
-static bool wf_dm_place_sets_cold(WfDemand* dm, WfHdrReplayPool* pool)
+static inline uint32_t wf_dm_edge_slot(uint64_t env, uint32_t vidx, uint32_t slots)
 {
-    const uint32_t lazy_cap = dm->segs_cap < BUSTER_WF_DM_LAZY_SEGS ? dm->segs_cap & ~511u : BUSTER_WF_DM_LAZY_SEGS;
-    if (lazy_cap != dm->lazy_cap)
+    return (uint32_t)((env ^ ((uint64_t)vidx * UINT64_C(0xbf58476d1ce4e5b9))) >> 40) & (slots - 1u);
+}
+
+// Gives the edges' hash table so many slots, a power of two, and enters the edges that there are.
+BUSTER_WF_COLD
+static bool wf_dm_place_edges_cold(WfDemand* dm, uint32_t slots)
+{
+    uint16_t* const ht = (uint16_t*)wf_hr_alloc_cold(dm->pool, (uint64_t)slots * sizeof(uint16_t), 64u);
+    for (uint32_t e = 0u; e < dm->edge_count && ht != NULL; e += 1u)
     {
-        const uint64_t rows = (uint64_t)(lazy_cap >> 9) * lazy_cap * sizeof(dm->uses[0]);
-        void* const uses = wf_hr_alloc_cold(pool, rows, 64u);
-        void* const users = wf_hr_alloc_cold(pool, rows, 64u);
-        void* const contexts = wf_hr_alloc_cold(pool, (uint64_t)lazy_cap * sizeof(uint64_t), 64u);
-        if (uses != NULL && users != NULL && contexts != NULL)
+        uint32_t slot = wf_dm_edge_slot(dm->edges[e].env, dm->edges[e].vidx, slots);
+        while (ht[slot] != 0u)
         {
-            dm->lazy_cap = lazy_cap;
-            dm->uses = (uint64_t(*)[8])uses;
-            dm->users = (uint64_t(*)[8])users;
-            dm->contexts = (uint64_t*)contexts;
+            slot = (slot + 1u) & (slots - 1u);
         }
+        ht[slot] = (uint16_t)(e + 1u);
     }
-    if (dm->taken_cap != dm->need_cap)
+    dm->edge_ht = ht != NULL ? ht : dm->edge_ht;
+    dm->edge_slots = ht != NULL ? slots : dm->edge_slots;
+    return ht != NULL;
+}
+
+// Makes room for cap segments' records, with their sets and contexts. False: there is none, and all stays as it is.
+BUSTER_WF_COLD
+static bool wf_dm_more_segs_cold(WfDemand* dm, uint32_t cap)
+{
+    cap = cap < WF_DM_MOST_segs ? cap : WF_DM_MOST_segs;
+    const uint32_t lazy_cap = cap < BUSTER_WF_DM_LAZY_SEGS ? cap & ~511u : BUSTER_WF_DM_LAZY_SEGS;
+    const uint32_t had = dm->seg_count < dm->lazy_cap ? dm->seg_count : dm->lazy_cap;
+    const uint64_t rows = (uint64_t)(lazy_cap >> 9) * lazy_cap * sizeof(dm->uses[0]);
+    WfDmSeg* const segs = (WfDmSeg*)wf_hr_alloc_cold(dm->pool, (uint64_t)cap * sizeof(WfDmSeg), 64u);
+    uint64_t(*const uses)[8] = lazy_cap != dm->lazy_cap ? (uint64_t(*)[8])wf_hr_alloc_cold(dm->pool, rows, 64u) : dm->uses;
+    uint64_t(*const users)[8] = lazy_cap != dm->lazy_cap ? (uint64_t(*)[8])wf_hr_alloc_cold(dm->pool, rows, 64u) : dm->users;
+    uint64_t* const contexts = lazy_cap != dm->lazy_cap ? (uint64_t*)wf_hr_alloc_cold(dm->pool, (uint64_t)lazy_cap * sizeof(uint64_t), 64u) : dm->contexts;
+    const bool ok = segs != NULL && uses != NULL && users != NULL && contexts != NULL;
+    if (ok)
     {
-        uint64_t* const need = (uint64_t*)wf_hr_alloc_cold(pool, ((uint64_t)dm->taken_cap + 63u) / 64u * sizeof(uint64_t), 64u);
-        dm->need = need != NULL ? need : dm->need;
-        dm->need_cap = need != NULL ? dm->taken_cap : dm->need_cap;
+        if (had != 0u && lazy_cap != dm->lazy_cap)
+        {
+            for (uint32_t b = 0u; b <= (had - 1u) >> 9; b += 1u)
+            {
+                memcpy(uses[(size_t)b * lazy_cap], wf_dm_row(dm, dm->uses, b, 0u), (size_t)had * sizeof(uses[0]));
+                memcpy(users[(size_t)b * lazy_cap], wf_dm_row(dm, dm->users, b, 0u), (size_t)had * sizeof(users[0]));
+            }
+            memcpy(contexts, dm->contexts, (size_t)had * sizeof(contexts[0]));
+        }
+        if (dm->seg_count != 0u)
+        {
+            memcpy(segs, dm->segs, (size_t)dm->seg_count * sizeof(segs[0]));
+        }
+        dm->segs = segs;
+        dm->segs_cap = cap;
+        dm->uses = uses;
+        dm->users = users;
+        dm->contexts = contexts;
+        dm->lazy_cap = lazy_cap;
     }
-    uint32_t slots = 512u;
-    while (slots < 2u * dm->edges_cap)
-    {
-        slots *= 2u;
-    }
-    if (slots != dm->edge_slots)
-    {
-        uint16_t* const ht = (uint16_t*)wf_hr_alloc_cold(pool, (uint64_t)slots * sizeof(uint16_t), 64u);
-        dm->edge_ht = ht != NULL ? ht : dm->edge_ht;
-        dm->edge_slots = ht != NULL ? slots : dm->edge_slots;
-    }
-    return dm->lazy_cap != 0u && dm->need_cap != 0u && dm->edge_slots != 0u;
+    dm->segs_full = false;
+    return ok;
 }
 
 // The state is there from the first header on that a unit takes again, so it may come in the middle of a unit.
@@ -516,6 +555,10 @@ static WfDemand* wf_dm_ensure_cold(WfEngine* eng)
     {
         dm = (WfDemand*)wf_hr_alloc_cold(pool, sizeof(WfDemand), 64u);
         bool ok = dm != NULL;
+        if (ok)
+        {
+            dm->pool = pool;
+            dm->ids = pool->idents;
 #define BUSTER_WF_X(type, name, few, many, most)                                                          \
     if (ok)                                                                                               \
     {                                                                                                     \
@@ -523,11 +566,12 @@ static WfDemand* wf_dm_ensure_cold(WfEngine* eng)
         dm->name = (type*)wf_hr_alloc_cold(pool, ((uint64_t)dm->name##_cap + 16u) * sizeof(type), 64u);   \
         ok = dm->name != NULL;                                                                            \
     }
-        BUSTER_WF_DM_TABLES(BUSTER_WF_X)
+            BUSTER_WF_DM_TABLES(BUSTER_WF_X)
 #undef BUSTER_WF_X
-        if (ok && wf_dm_place_sets_cold(dm, pool))
+            ok = ok && wf_dm_more_segs_cold(dm, eng->batch_large ? 1024u : 512u) && wf_dm_place_edges_cold(dm, eng->batch_large ? 4096u : 512u);
+        }
+        if (ok)
         {
-            dm->ids = pool->idents;
             eng->dm = dm;
             dm->unit = 1u;
             wf_dm_reset_cold(dm, pool);
@@ -539,28 +583,6 @@ static WfDemand* wf_dm_ensure_cold(WfEngine* eng)
         }
     }
     return dm;
-}
-
-// Some table had no room for what the last unit needed: it gets four times as much, and the index starts again. A table that has all
-// it can get stays as it is.
-BUSTER_WF_COLD
-static void wf_dm_enlarge_cold(WfEngine* eng, WfDemand* dm)
-{
-    WfHdrReplayPool* const pool = eng->hdr_pool;
-    wf_dm_reset_cold(dm, pool);
-#define BUSTER_WF_X(type, name, few, many, most)                                                          \
-    if (dm->name##_full && dm->name##_cap < (most))                                                       \
-    {                                                                                                     \
-        const uint32_t cap = dm->name##_cap < (most) / 4u ? dm->name##_cap * 4u : (most);                 \
-        type* const place = (type*)wf_hr_alloc_cold(pool, ((uint64_t)cap + 16u) * sizeof(type), 64u);     \
-        dm->name = place != NULL ? place : dm->name;                                                      \
-        dm->name##_cap = place != NULL ? cap : dm->name##_cap;                                            \
-    }                                                                                                     \
-    dm->name##_full = false;
-    BUSTER_WF_DM_TABLES(BUSTER_WF_X)
-#undef BUSTER_WF_X
-    (void)wf_dm_place_sets_cold(dm, pool);
-    dm->full = false;
 }
 
 static inline void wf_dm_clear_contexts(WfDemand* dm)
@@ -585,9 +607,9 @@ static inline void wf_dm_begin_unit(WfEngine* eng)
     if (dm != NULL)
     {
         dm->unit += 1u;
-        if (BUSTER_UNLIKELY(dm->full))
+        if (BUSTER_UNLIKELY(dm->segs_full || dm->seg_count + 32u > dm->segs_cap) && dm->segs_cap < WF_DM_MOST_segs)
         {
-            wf_dm_enlarge_cold(eng, dm);
+            (void)wf_dm_more_segs_cold(dm, dm->segs_cap * 4u);
         }
         if (!dm->rest)
         {
@@ -2037,7 +2059,8 @@ static uint32_t wf_dm_index_seg_cold(WfEngine* eng, WfDemand* dm, uint32_t var, 
 {
     uint32_t result = 0u;
     const bool counts = at->b.need - at->a.need <= UINT16_MAX && at->b.plain - at->a.plain <= UINT16_MAX && at->b.exact - at->a.exact <= UINT16_MAX;
-    if (counts && BUSTER_WF_DM_FITS(dm, segs, dm->seg_count + 1u))
+    dm->segs_full = dm->segs_full || dm->seg_count >= dm->segs_cap;
+    if (counts && dm->seg_count < dm->segs_cap)
     {
         const WfHdrReplayPool* const pool = eng->hdr_pool;
         const uint32_t a = at->a.tok;
@@ -2063,7 +2086,8 @@ static uint32_t wf_dm_index_seg_cold(WfEngine* eng, WfDemand* dm, uint32_t var, 
             bool body = false;
             const bool pragma = k[i] == WF_TOK_PRAGMA_PACK;
             const uint32_t e = pragma ? i + 1u : wf_dm_item_end_cold(k, dm->brk, dm->stops, i, n, &body);
-            lazy = e != 0u && BUSTER_WF_DM_FITS(dm, items, dm->item_count + 1u) && BUSTER_WF_DM_FITS(dm, always, dm->always_count + 1u) && e - i <= UINT16_MAX;
+            lazy = e != 0u && BUSTER_WF_DM_FITS(dm, items, dm->item_count + 1u) && BUSTER_WF_DM_FITS(dm, mentions_of, dm->item_count + 1u) &&
+                   BUSTER_WF_DM_FITS(dm, always, dm->always_count + 1u) && e - i <= UINT16_MAX;
             if (lazy && (pragma || e > i + 1u))
             {
                 const uint32_t it = dm->item_count;
@@ -2491,7 +2515,7 @@ static inline bool wf_dm_activate_open(WfEngine* eng, WfDmSeg* sg, uint32_t fill
 {
     WfDemand* const dm = eng->dm;
     const uint32_t seg = (uint32_t)(sg - dm->segs);
-    bool result = BUSTER_WF_DM_FITS(dm, acts, dm->act_count + 1u) && BUSTER_WF_DM_FITS(dm, taken, dm->unit_items + sg->item_n) && !wf_dm_is_before(dm, seg);
+    bool result = BUSTER_WF_DM_FITS(dm, acts, dm->act_count + 1u) && wf_dm_items_fit(dm, dm->unit_items + sg->item_n) && !wf_dm_is_before(dm, seg);
     if (result)
     {
         wf_dm_contexts_cold(dm, fill);
@@ -2560,14 +2584,18 @@ static uint32_t wf_dm_own_include_cold(WfEngine* eng, uint32_t vidx, bool usable
     dm->building = 0u;
     if (env != 0u && usable)
     {
-        uint32_t slot = (uint32_t)((env ^ ((uint64_t)vidx * UINT64_C(0xbf58476d1ce4e5b9))) >> 40) & (dm->edge_slots - 1u);
+        if (BUSTER_UNLIKELY(2u * (dm->edge_count + 1u) > dm->edge_slots) && dm->edge_slots < 2u * WF_DM_MOST_edges)
+        {
+            (void)wf_dm_place_edges_cold(dm, dm->edge_slots * 4u < 2u * WF_DM_MOST_edges ? dm->edge_slots * 4u : 2u * WF_DM_MOST_edges);
+        }
+        uint32_t slot = wf_dm_edge_slot(env, vidx, dm->edge_slots);
         uint32_t e = dm->edge_ht[slot];
         while (e != 0u && (dm->edges[e - 1u].env != env || dm->edges[e - 1u].vidx != vidx))
         {
             slot = (slot + 1u) & (dm->edge_slots - 1u);
             e = dm->edge_ht[slot];
         }
-        if (e == 0u && BUSTER_WF_DM_FITS(dm, edges, dm->edge_count + 1u))
+        if (e == 0u && 2u * (dm->edge_count + 1u) <= dm->edge_slots && BUSTER_WF_DM_FITS(dm, edges, dm->edge_count + 1u))
         {
             dm->edges[dm->edge_count] = (WfDmEdge){ .env = env, .vidx = vidx, .state = 1u };
             dm->edge_count += 1u;
@@ -2731,7 +2759,7 @@ static bool wf_dm_edge_take_cold(WfEngine* eng, WfDmEdge* e, uint32_t fill)
     const WfDmSeg* const macs = &e->macs;
     const uint32_t* const ops = dm->paths + e->path;
     bool ok = !dm->filled && !eng->pp_deferred_macro && eng->pp_spill_head == eng->pp_spill_tail &&
-              BUSTER_WF_DM_FITS(dm, acts, dm->act_count + e->op_n) && BUSTER_WF_DM_FITS(dm, taken, dm->unit_items + e->item_n) &&
+              BUSTER_WF_DM_FITS(dm, acts, dm->act_count + e->op_n) && wf_dm_items_fit(dm, dm->unit_items + e->item_n) &&
               (e->op_n == 0u || (!eng->dm_full && wf_dm_at_file_scope(eng, dm, fill)));
     const uint32_t unit = dm->unit;
     wf_dm_settle(eng, dm, NULL);
