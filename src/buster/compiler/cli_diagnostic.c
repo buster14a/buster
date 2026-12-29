@@ -37,7 +37,7 @@ static bool wf_diag_split_pair(const uint8_t* src, uint32_t prev, const uint8_t*
             {
                 if (strlen(wf_keywords[i]) == n - 1u && memcmp(wf_keywords[i], left, n - 1u) == 0)
                 {
-                    matches = wf_kw_tok_kind[i + 1u] == WF_TOK_KW_BREAK || wf_kw_tok_kind[i + 1u] == WF_TOK_KW_CONTINUE;
+                    matches = wf_word_kind(i + 1u) == WF_TOK_KW_BREAK || wf_word_kind(i + 1u) == WF_TOK_KW_CONTINUE;
                     break;
                 }
             }

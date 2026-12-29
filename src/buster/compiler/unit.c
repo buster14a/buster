@@ -142,16 +142,12 @@ static void wf_materialize_baked_pp_cold(WfEngine* eng)
             eng->defined_bloom[wf_baked_bloom_idx[i]] = wf_baked_bloom_val[i];
         }
         memcpy(eng->macros, wf_baked_macros_raw, (size_t)(BUSTER_WF_BAKED_MACRO_COUNT + 1u) * sizeof(WfMacro));
-        for (uint32_t i = 1u; i <= BUSTER_WF_BAKED_MACRO_COUNT; i += 1u)
-        {
-            eng->macro_ident_id[i] = eng->macros[i].ident_id;
-            wf_pp_sync_mac_fast(eng, i, &eng->macros[i]);
-        }
+        // No snapshot is there yet that would have to know of them (wf_note_mac_mut).
+        memcpy(eng->macro_ident_id, wf_baked_macro_ident_id, sizeof(wf_baked_macro_ident_id));
+        memcpy(eng->mac_fast, wf_baked_mac_fast, sizeof(wf_baked_mac_fast));
+        memcpy(eng->mac_fast_id, wf_baked_mac_fast_id, sizeof(wf_baked_mac_fast_id));
         memcpy(eng->macro_def_hash, wf_baked_macro_def_hash, (size_t)(BUSTER_WF_BAKED_MACRO_COUNT + 1u) * sizeof(uint64_t));
-        for (uint32_t i = 0u; i <= BUSTER_WF_BAKED_IDENT_COUNT; i += 1u)
-        {
-            eng->macro_of_ident[i] = (uint16_t)wf_baked_macro_of_ident[i];
-        }
+        memcpy(eng->macro_of_ident, wf_baked_macro_of_ident, sizeof(wf_baked_macro_of_ident));
         memcpy(eng->is_defined_bits, wf_baked_is_defined_bits, sizeof(wf_baked_is_defined_bits));
         if (BUSTER_WF_BAKED_PP_TOK_USED > 0u)
         {
@@ -275,6 +271,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     const bool is_batch = plan == WF_PLAN_BATCH || plan == WF_PLAN_BATCH_LARGE;
     const uint32_t* const caps = wf_plan_caps[plan];
     eng->memory_map = &wf_memory_map;
+    eng->intern_block = plan == WF_PLAN_SMALL ? BUSTER_WF_INTERN_SMALL_BLK : BUSTER_WF_INTERN_BLK;
     _Static_assert(sizeof(WfElfScratch) <= sizeof(eng->mops) && _Alignof(WfElfScratch) <= 64u, "it fits into their place");
     _Static_assert(sizeof(WfTileWork) <= sizeof(eng->mops), "and so do the queues");
     eng->elf_scratch = eng->mops;
@@ -812,7 +809,6 @@ static void wf_predef_snap_capture_cold(WfEngine* eng, uint64_t cfg_hash)
                 snap->i64_count = eng->i64_count;
                 snap->f64_count = eng->f64_count;
                 snap->pp_macro_gen = eng->pp_macro_gen;
-                snap->main_ident_id = eng->main_ident_id;
                 snap->va_list_type = eng->va_list_type;
                 snap->va_args_ident_id = eng->va_args_ident_id;
                 snap->defined_ident_id = eng->defined_ident_id;
@@ -1603,7 +1599,6 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->pp_macro_gen = snap->pp_macro_gen;
         if (!persist_idents)
         {
-            eng->main_ident_id = snap->main_ident_id;
         }
         eng->va_list_type = snap->va_list_type;
         eng->va_args_ident_id = snap->va_args_ident_id;
@@ -1647,7 +1642,6 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->has_defines = false;
         eng->str_pool[0] = 0;
         eng->str_pool_used = 1u;
-        eng->main_ident_id = 0u;
         eng->pp_tok_used = 0u;
         eng->pp_param_used = 0u;
         eng->pp_macro_gen = 1u;
@@ -2957,7 +2951,6 @@ struct WfPipeSlot
     uint32_t count;
     uint32_t i64_count;
     uint32_t f64_count;
-    uint32_t main_ident_id;
     uint32_t ident_count;
     bool saw_float;
     bool failed;
@@ -3321,7 +3314,6 @@ static void* wf_pipe_fe_thread(void* arg)
         s->saw_float = tile->saw_float;
         s->i64_count = fe->i64_count;
         s->f64_count = fe->f64_count;
-        s->main_ident_id = fe->main_ident_id;
         s->ident_count = fe->ident_count;
         s->failed = fe->failed;
         s->fail_reason = fe->fail_reason;
@@ -3362,7 +3354,6 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->l2_dirty_count = 4097u;
     eng->ident_count = fe->ident_count;
     eng->str_pool_used = fe->str_pool_used;
-    eng->main_ident_id = fe->main_ident_id;
     eng->macro_count = fe->macro_count;
     eng->has_macros = fe->has_macros;
     eng->has_defines = fe->has_defines;
@@ -3517,7 +3508,6 @@ static bool wf_compile_memory_pipe_cold(
                     WfPipeSlot* const s = &pipe->slots[be_seq & (BUSTER_WF_PIPE_SLOTS - 1u)];
                     eng->i64_count = s->i64_count;
                     eng->f64_count = s->f64_count;
-                    eng->main_ident_id = s->main_ident_id;
                     eng->ident_count = s->ident_count;
                     if (s->failed)
                     {
@@ -3607,7 +3597,6 @@ static bool wf_compile_memory_pipe_cold(
                     WfPipeSlot* const s = &pipe->slots[be_seq & (BUSTER_WF_PIPE_SLOTS - 1u)];
                     eng->i64_count = s->i64_count;
                     eng->f64_count = s->f64_count;
-                    eng->main_ident_id = s->main_ident_id;
                     eng->ident_count = s->ident_count;
                     if (s->failed)
                     {
