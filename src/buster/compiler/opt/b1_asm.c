@@ -67,7 +67,7 @@ static bool wf_sink_asm_has_bound_var_cold(const WfB1FnCtx* fc, const WfAsmOp* o
     return has;
 }
 
-// Extracts width W (2=i32, 3=i64) from 64-bit SSA value VAL64.
+// Extracts width W (0..2 -> zero-extended i32, 3 -> i64) from 64-bit SSA value VAL64.
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_sink_aext_read_w_cold(WfB1FnCtx* fc, uint32_t val64, uint8_t w)
 {
@@ -107,47 +107,234 @@ static uint32_t wf_sink_aext_write_w_cold(WfB1FnCtx* fc, uint32_t old64, uint32_
     return out64;
 }
 
-// Resolves the address of memory operand V[IDX] in B1, spilling a non-stack-homed SSA variable to a temporary slot (shared by vid).
+// Loads a memory operand at width W (0..2 -> zero-extended i32, 3 -> i64).
 BUSTER_WF_OPT_B1_COLD_OZ
-static uint32_t wf_sink_aext_mem_addr_cold(WfB1FnCtx* fc, WfB1Val v, bool init_store, uint32_t* ssa_vids, uint32_t* ssa_slots, uint32_t* ssa_count,
-                                           bool* out_is_temp)
+static uint32_t wf_sink_aext_load_mem_w_cold(WfB1FnCtx* fc, uint32_t addr, uint8_t w)
+{
+    const uint8_t lty = w == 0u ? WF_IR_TY_I8 : (w == 1u ? WF_IR_TY_I16 : (w == 2u ? WF_IR_TY_I32 : WF_IR_TY_I64));
+    uint32_t val = wf_b1_emit_load(fc, lty, 0u, addr, 0u, wf_ir_meta_pack(1u, 0u));
+    if (w < 2u && wf_b1_ok(fc))
+    {
+        val = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I32, val);
+    }
+    return val;
+}
+
+// Stores VAL (i32 for w<=2, i64 for w==3) to memory operand ADDR at width W.
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_sink_aext_store_mem_w_cold(WfB1FnCtx* fc, uint32_t addr, uint32_t val, uint8_t w)
+{
+    uint32_t sv = val;
+    if (w == 0u)
+    {
+        sv = wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, WF_IR_TY_I8, val);
+    }
+    else if (w == 1u)
+    {
+        sv = wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, WF_IR_TY_I16, val);
+    }
+    (void)wf_b1_emit_store(fc, 0u, addr, sv, 0u, wf_ir_meta_pack(1u, 0u));
+}
+
+// Sign-extends low (8<<w) bits of VAL (i32 for w<3, i64 for w==3) to IR type of DST_W (i32 for dst_w<3, i64 for dst_w==3).
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_sink_aext_sext_w_cold(WfB1FnCtx* fc, uint32_t val, uint8_t src_w, uint8_t dst_w)
+{
+    uint32_t res = val;
+    if (src_w == 0u)
+    {
+        res = wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, WF_IR_TY_I8, res);
+    }
+    else if (src_w == 1u)
+    {
+        res = wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, WF_IR_TY_I16, res);
+    }
+    const uint8_t dty = dst_w == 3u ? WF_IR_TY_I64 : WF_IR_TY_I32;
+    if (src_w < 2u || (src_w == 2u && dst_w == 3u))
+    {
+        res = wf_b1_emit_op1(fc, WF_IR_OP_SEXT, dty, res);
+    }
+    return res;
+}
+
+// Masks VAL to low (8<<W) bits in its IR type (i32 for w<=2, i64 for w==3).
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_sink_aext_mask_w_cold(WfB1FnCtx* fc, uint32_t val, uint8_t w)
+{
+    uint32_t res = val;
+    if (w == 0u)
+    {
+        res = wf_b1_emit_op2(fc, WF_IR_OP_AND, WF_IR_TY_I32, res, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 0xFFu));
+    }
+    else if (w == 1u)
+    {
+        res = wf_b1_emit_op2(fc, WF_IR_OP_AND, WF_IR_TY_I32, res, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 0xFFFFu));
+    }
+    return res;
+}
+
+// Evaluates x86-64 condition code CC (0x0..0xF) after OP (ADD/SUB/AND/OR/XOR/NEG) at width W, returning i32 0 or 1.
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_sink_aext_flag_cold(WfB1FnCtx* fc, uint8_t op, uint8_t w, uint32_t lhs, uint32_t rhs, uint32_t res, uint8_t cc)
+{
+    const uint8_t ir_ty = w == 3u ? WF_IR_TY_I64 : WF_IR_TY_I32;
+    const uint64_t sbit = UINT64_C(1) << ((8u << w) - 1u);
+    const uint32_t zero = wf_b1_emit_iconst(fc, ir_ty, 0u);
+    const uint32_t sbit_c = wf_b1_emit_iconst(fc, ir_ty, sbit);
+    const uint32_t lm = wf_sink_aext_mask_w_cold(fc, lhs, w);
+    const uint32_t rm = wf_sink_aext_mask_w_cold(fc, rhs, w);
+    const uint32_t ym = wf_sink_aext_mask_w_cold(fc, res, w);
+    const uint8_t base = cc & 0xEu;
+    const bool is_logic = op == WF_AEXT_OP_AND || op == WF_AEXT_OP_OR || op == WF_AEXT_OP_XOR;
+    uint32_t bit = BUSTER_WF_IR_VAL_NONE;
+
+    if (base == 0x0u || base == 0xCu || base == 0xEu)
+    {
+        uint32_t of = BUSTER_WF_IR_VAL_NONE;
+        if (is_logic)
+        {
+            of = wf_b1_emit_iconst(fc, WF_IR_TY_I1, 0u);
+        }
+        else if (op == WF_AEXT_OP_NEG)
+        {
+            of = wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, lm, sbit_c);
+        }
+        else
+        {
+            const bool is_sub = op == WF_AEXT_OP_SUB;
+            const uint32_t x0 = wf_b1_emit_op2(fc, WF_IR_OP_XOR, ir_ty, is_sub ? lm : ym, is_sub ? rm : lm);
+            const uint32_t x1 = wf_b1_emit_op2(fc, WF_IR_OP_XOR, ir_ty, is_sub ? lm : ym, is_sub ? ym : rm);
+            const uint32_t ov = wf_b1_emit_op2(fc, WF_IR_OP_AND, ir_ty, wf_b1_emit_op2(fc, WF_IR_OP_AND, ir_ty, x0, x1), sbit_c);
+            of = wf_b1_emit_icmp(fc, WF_IR_ICMP_NE, ov, zero);
+        }
+        if (base == 0x0u)
+        {
+            bit = of;
+        }
+        else
+        {
+            const uint32_t sf = wf_b1_emit_icmp(fc, WF_IR_ICMP_NE, wf_b1_emit_op2(fc, WF_IR_OP_AND, ir_ty, ym, sbit_c), zero);
+            bit = wf_b1_emit_op2(fc, WF_IR_OP_XOR, WF_IR_TY_I1, sf, of);
+            if (base == 0xEu)
+            {
+                const uint32_t zf = wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, ym, zero);
+                bit = wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I1, zf, bit);
+            }
+        }
+    }
+    else if (base == 0x2u || base == 0x6u)
+    {
+        uint32_t cf = BUSTER_WF_IR_VAL_NONE;
+        if (is_logic)
+        {
+            cf = wf_b1_emit_iconst(fc, WF_IR_TY_I1, 0u);
+        }
+        else if (op == WF_AEXT_OP_NEG)
+        {
+            cf = wf_b1_emit_icmp(fc, WF_IR_ICMP_NE, lm, zero);
+        }
+        else
+        {
+            cf = op == WF_AEXT_OP_SUB ? wf_b1_emit_icmp(fc, WF_IR_ICMP_ULT, lm, rm) : wf_b1_emit_icmp(fc, WF_IR_ICMP_ULT, ym, lm);
+        }
+        bit = cf;
+        if (base == 0x6u)
+        {
+            const uint32_t zf = wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, ym, zero);
+            bit = wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I1, cf, zf);
+        }
+    }
+    else if (base == 0x4u)
+    {
+        bit = wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, ym, zero);
+    }
+    else if (base == 0x8u)
+    {
+        bit = wf_b1_emit_icmp(fc, WF_IR_ICMP_NE, wf_b1_emit_op2(fc, WF_IR_OP_AND, ir_ty, ym, sbit_c), zero);
+    }
+    else
+    {
+        const uint32_t lo = ir_ty == WF_IR_TY_I64 ? wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, WF_IR_TY_I32, ym) : ym;
+        const uint32_t hi = wf_b1_emit_op2(fc, WF_IR_OP_LSHR, WF_IR_TY_I32, lo, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 4u));
+        const uint32_t nib = wf_b1_emit_op2(fc, WF_IR_OP_AND, WF_IR_TY_I32, wf_b1_emit_op2(fc, WF_IR_OP_XOR, WF_IR_TY_I32, lo, hi),
+                                            wf_b1_emit_iconst(fc, WF_IR_TY_I32, 15u));
+        const uint32_t sh = wf_b1_emit_op2(fc, WF_IR_OP_LSHR, WF_IR_TY_I32, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 0x9669u), nib);
+        const uint32_t par = wf_b1_emit_op2(fc, WF_IR_OP_AND, WF_IR_TY_I32, sh, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 1u));
+        bit = wf_b1_emit_icmp(fc, WF_IR_ICMP_NE, par, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 0u));
+    }
+    if ((cc & 1u) != 0u && wf_b1_ok(fc))
+    {
+        bit = wf_b1_emit_op2(fc, WF_IR_OP_XOR, WF_IR_TY_I1, bit, wf_b1_emit_iconst(fc, WF_IR_TY_I1, 1u));
+    }
+    return wf_b1_ok(fc) ? wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I32, bit) : BUSTER_WF_IR_VAL_NONE;
+}
+
+// Resolves the address of memory operand V in B1, spilling a non-stack-homed SSA variable to a temporary slot (shared by vid).
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_sink_aext_mem_addr_cold(WfB1FnCtx* fc, WfB1Val v, bool init_store, uint32_t* ssa_vids, uint32_t* ssa_slots, bool* ssa_inited,
+                                           uint32_t* ssa_count, bool* out_is_temp)
 {
     uint32_t addr = wf_sink_asm_address_cold(fc, v);
     *out_is_temp = false;
     if (addr == BUSTER_WF_IR_VAL_NONE && wf_b1_v_kind(v) == WF_B1_V_VAR && !wf_ty_is_bitfield(v.wf_ty))
     {
         const uint32_t vid = wf_b1_v_id(v);
-        uint32_t slot = BUSTER_WF_IR_VAL_NONE;
-        bool found = false;
-        for (uint32_t k = 0u; !found && k < *ssa_count; k += 1u)
+        uint32_t idx = *ssa_count;
+        for (uint32_t k = 0u; idx == *ssa_count && k < *ssa_count; k += 1u)
         {
             if (ssa_vids[k] == vid)
             {
-                slot = ssa_slots[k];
-                found = true;
+                idx = k;
             }
         }
-        if (!found)
+        const uint32_t ty = wf_ty_strip_atomic(wf_ty_strip_bitfield(v.wf_ty));
+        if (idx == *ssa_count)
         {
-            const uint32_t ty = wf_ty_strip_atomic(wf_ty_strip_bitfield(v.wf_ty));
             const uint32_t sz = wf_type_byte_size(fc->eng, ty);
-            slot = wf_opt_ssa_emit_stack(fc->ssa, sz < 8u ? 8u : sz, 8u);
-            ssa_vids[*ssa_count] = vid;
-            ssa_slots[*ssa_count] = slot;
+            ssa_vids[idx] = vid;
+            ssa_slots[idx] = wf_opt_ssa_emit_stack(fc->ssa, sz < 8u ? 8u : sz, 8u);
+            ssa_inited[idx] = false;
             *ssa_count += 1u;
-            if (init_store && wf_b1_ok(fc))
-            {
-                const WfB1Val dst = wf_b1_v_make_addr(WF_B1_V_ADDR, slot, 0, ty, 0u, 0u);
-                (void)wf_b1_store_to_lval(fc, dst, v);
-            }
         }
-        addr = slot;
+        if (init_store && !ssa_inited[idx] && wf_b1_ok(fc))
+        {
+            const WfB1Val dst = wf_b1_v_make_addr(WF_B1_V_ADDR, ssa_slots[idx], 0, ty, 0u, 0u);
+            (void)wf_b1_store_to_lval(fc, dst, v);
+            ssa_inited[idx] = true;
+        }
+        addr = ssa_slots[idx];
         *out_is_temp = true;
     }
     return addr;
 }
 
-// Lowers a validated extended asm statement in B1 (#6802 LEA).
+// Reads a source argument ARG at width W into an IR value (i32 for w<=2, i64 for w==3).
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_sink_aext_eval_arg_cold(WfB1FnCtx* fc, const WfAsmExtArg* arg, uint8_t w, const uint32_t* reg_val, const uint32_t* mem_addr)
+{
+    const uint8_t ir_ty = w == 3u ? WF_IR_TY_I64 : WF_IR_TY_I32;
+    uint32_t val = BUSTER_WF_IR_VAL_NONE;
+    if (arg->kind == WF_AEXT_ARG_IMM)
+    {
+        const uint64_t uimm = w == 3u ? (uint64_t)arg->imm : (uint64_t)(uint32_t)(int32_t)arg->imm;
+        val = wf_b1_emit_iconst(fc, ir_ty, uimm);
+    }
+    else if (arg->kind == WF_AEXT_ARG_MEM)
+    {
+        val = wf_sink_aext_load_mem_w_cold(fc, mem_addr[arg->op_idx], w);
+    }
+    else if (arg->kind == WF_AEXT_ARG_CL)
+    {
+        val = wf_sink_aext_read_w_cold(fc, reg_val[arg->op_idx], 0u);
+    }
+    else
+    {
+        val = wf_sink_aext_read_w_cold(fc, reg_val[arg->op_idx], w);
+    }
+    return val;
+}
+
+// Lowers a validated extended asm statement in B1 (#6802 LEA, #6803 multi-instruction integer templates).
 BUSTER_WF_OPT_B1_COLD_OZ
 static bool wf_sink_ext_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t end, const WfAsmOp* ops, uint32_t n_outs, uint32_t n_ops, bool is_volatile)
 {
@@ -169,8 +356,10 @@ static bool wf_sink_ext_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t end, co
         uint32_t reg_val[BUSTER_WF_AEXT_MAX_OPS];
         uint32_t mem_addr[BUSTER_WF_AEXT_MAX_OPS];
         bool mem_temp[BUSTER_WF_AEXT_MAX_OPS];
+        uint32_t flag_val[BUSTER_WF_AEXT_MAX_OPS];
         uint32_t ssa_vids[BUSTER_WF_AEXT_MAX_OPS];
         uint32_t ssa_slots[BUSTER_WF_AEXT_MAX_OPS];
+        bool ssa_inited[BUSTER_WF_AEXT_MAX_OPS];
         uint32_t ssa_count = 0u;
         for (uint32_t i = 0u; i < BUSTER_WF_AEXT_MAX_OPS; i += 1u)
         {
@@ -178,17 +367,26 @@ static bool wf_sink_ext_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t end, co
             reg_val[i] = BUSTER_WF_IR_VAL_NONE;
             mem_addr[i] = BUSTER_WF_IR_VAL_NONE;
             mem_temp[i] = false;
+            flag_val[i] = BUSTER_WF_IR_VAL_NONE;
             ssa_vids[i] = 0u;
             ssa_slots[i] = BUSTER_WF_IR_VAL_NONE;
+            ssa_inited[i] = false;
         }
 
-        // 1. Evaluate outputs' lvalues in order; materialize +r inputs.
+        // 1. Evaluate outputs' lvalues in order; materialize +r inputs and =m/+m addresses.
         for (uint32_t i = 0u; fits && i < n_outs && wf_b1_ok(fc); i += 1u)
         {
             v[i] = wf_sink_asm_expr_cold(sink, &ops[i]);
             const uint8_t vk = wf_b1_v_kind(v[i]);
-            fits = vk == WF_B1_V_VAR || vk == WF_B1_V_ADDR || vk == WF_B1_V_SYM;
-            if (fits && plan.op[i].kind == WF_AEXT_KIND_REG)
+            const bool is_plain = vk == WF_B1_V_VAR || vk == WF_B1_V_ADDR || vk == WF_B1_V_SYM;
+            const bool is_bf = vk == WF_B1_V_BF_ADDR || vk == WF_B1_V_BF_SYM || vk == WF_B1_V_BF_VAR;
+            fits = plan.op[i].is_flag ? (is_plain || is_bf) : is_plain;
+            if (fits && plan.op[i].kind == WF_AEXT_KIND_MEM)
+            {
+                mem_addr[i] = wf_sink_aext_mem_addr_cold(fc, v[i], ops[i].is_rw, ssa_vids, ssa_slots, ssa_inited, &ssa_count, &mem_temp[i]);
+                fits = mem_addr[i] != BUSTER_WF_IR_VAL_NONE;
+            }
+            else if (fits && plan.op[i].kind == WF_AEXT_KIND_REG)
             {
                 if (ops[i].is_rw)
                 {
@@ -211,14 +409,13 @@ static bool wf_sink_ext_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t end, co
             v[j] = wf_sink_asm_expr_cold(sink, &ops[j]);
             if (wf_b1_ok(fc) && plan.op[j].kind == WF_AEXT_KIND_MEM)
             {
-                mem_addr[j] = wf_sink_aext_mem_addr_cold(fc, v[j], true, ssa_vids, ssa_slots, &ssa_count, &mem_temp[j]);
+                mem_addr[j] = wf_sink_aext_mem_addr_cold(fc, v[j], true, ssa_vids, ssa_slots, ssa_inited, &ssa_count, &mem_temp[j]);
                 fits = mem_addr[j] != BUSTER_WF_IR_VAL_NONE;
             }
             else if (wf_b1_ok(fc) && plan.op[j].kind == WF_AEXT_KIND_REG)
             {
                 const uint32_t target = plan.op[j].tied ? plan.op[j].tie : j;
                 reg_val[target] = wf_b1_materialize_rval(fc, wf_sink_asm_moved_cold(fc, v[j], u64_ty));
-                // If an untied input shares a fixed register with a non-early output (e.g. `=a` / `a`), seed the output's prior bits too.
                 if (!plan.op[j].tied && plan.op[j].fixed_reg != BUSTER_WF_AEXT_NO_REG)
                 {
                     for (uint32_t i = 0u; i < n_outs; i += 1u)
@@ -232,11 +429,30 @@ static bool wf_sink_ext_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t end, co
             }
         }
 
-        // 3. Lower instructions in order.
+        // 3. Emit leading barrier when volatile or memory-clobbered with memory operands.
+        if (fits && (is_volatile || (clob_flags & BUSTER_WF_AEXT_CLOB_MEM) != 0u) && wf_b1_ok(fc))
+        {
+            (void)wf_b1_emit_checked(fc, WF_IR_OP_INLINE_ASM, WF_IR_TY_VOID, BUSTER_WF_IR_F_VOLATILE,
+                                     BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+        }
+
+        // 4. Lower every instruction in order.
+        uint32_t last_lhs = BUSTER_WF_IR_VAL_NONE;
+        uint32_t last_rhs = BUSTER_WF_IR_VAL_NONE;
+        uint32_t last_res = BUSTER_WF_IR_VAL_NONE;
+        uint8_t last_op = WF_AEXT_OP_NONE;
+        uint8_t last_w = 0u;
         for (uint32_t k = 0u; fits && k < plan.n_insns && wf_b1_ok(fc); k += 1u)
         {
             const WfAsmExtInsn* const insn = &plan.insn[k];
-            if (insn->op == WF_AEXT_OP_LEA)
+            const uint8_t op = insn->op;
+            const uint8_t w = insn->width;
+            const uint8_t ir_ty = w == 3u ? WF_IR_TY_I64 : WF_IR_TY_I32;
+            const uint8_t dst = insn->dst.op_idx;
+            const bool dst_mem = insn->dst.kind == WF_AEXT_ARG_MEM;
+            uint32_t res = BUSTER_WF_IR_VAL_NONE;
+
+            if (op == WF_AEXT_OP_LEA)
             {
                 uint32_t addr64 = BUSTER_WF_IR_VAL_NONE;
                 if (insn->src.kind == WF_AEXT_ARG_MEM)
@@ -246,7 +462,7 @@ static bool wf_sink_ext_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t end, co
                 else
                 {
                     const uint8_t aw = insn->src.addr_width;
-                    const uint8_t ir_ty = aw == 2u ? WF_IR_TY_I32 : WF_IR_TY_I64;
+                    const uint8_t a_ty = aw == 2u ? WF_IR_TY_I32 : WF_IR_TY_I64;
                     uint32_t sum = BUSTER_WF_IR_VAL_NONE;
                     if (insn->src.has_base)
                     {
@@ -257,25 +473,139 @@ static bool wf_sink_ext_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t end, co
                         uint32_t iv = wf_sink_aext_read_w_cold(fc, reg_val[insn->src.index_op], aw);
                         if (insn->src.scale_log2 != 0u)
                         {
-                            iv = wf_b1_emit_op2(fc, WF_IR_OP_SHL, ir_ty, iv, wf_b1_emit_iconst(fc, ir_ty, insn->src.scale_log2));
+                            iv = wf_b1_emit_op2(fc, WF_IR_OP_SHL, a_ty, iv, wf_b1_emit_iconst(fc, a_ty, insn->src.scale_log2));
                         }
-                        sum = sum != BUSTER_WF_IR_VAL_NONE ? wf_b1_emit_op2(fc, WF_IR_OP_ADD, ir_ty, sum, iv) : iv;
+                        sum = sum != BUSTER_WF_IR_VAL_NONE ? wf_b1_emit_op2(fc, WF_IR_OP_ADD, a_ty, sum, iv) : iv;
                     }
                     if (insn->src.has_disp || sum == BUSTER_WF_IR_VAL_NONE)
                     {
                         const uint64_t udisp = aw == 2u ? (uint64_t)(uint32_t)(int32_t)insn->src.imm : (uint64_t)insn->src.imm;
-                        const uint32_t dv = wf_b1_emit_iconst(fc, ir_ty, udisp);
-                        sum = sum != BUSTER_WF_IR_VAL_NONE ? wf_b1_emit_op2(fc, WF_IR_OP_ADD, ir_ty, sum, dv) : dv;
+                        const uint32_t dv = wf_b1_emit_iconst(fc, a_ty, udisp);
+                        sum = sum != BUSTER_WF_IR_VAL_NONE ? wf_b1_emit_op2(fc, WF_IR_OP_ADD, a_ty, sum, dv) : dv;
                     }
                     addr64 = aw == 2u ? wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I64, sum) : sum;
                 }
-                const uint8_t dst = insn->dst.op_idx;
-                const uint32_t dst_v = insn->width < 3u ? wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, WF_IR_TY_I32, addr64) : addr64;
-                reg_val[dst] = wf_sink_aext_write_w_cold(fc, reg_val[dst], dst_v, insn->width);
+                res = w < 3u ? wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, WF_IR_TY_I32, addr64) : addr64;
+            }
+            else if (op == WF_AEXT_OP_MOV)
+            {
+                res = wf_sink_aext_eval_arg_cold(fc, &insn->src, w, reg_val, mem_addr);
+            }
+            else if (op == WF_AEXT_OP_MOVZX)
+            {
+                const uint32_t sv = wf_sink_aext_eval_arg_cold(fc, &insn->src, insn->src_width, reg_val, mem_addr);
+                res = w == 3u ? wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I64, sv) : sv;
+            }
+            else if (op == WF_AEXT_OP_MOVSX)
+            {
+                const uint32_t sv = wf_sink_aext_eval_arg_cold(fc, &insn->src, insn->src_width, reg_val, mem_addr);
+                res = wf_sink_aext_sext_w_cold(fc, sv, insn->src_width, w);
+            }
+            else if (op == WF_AEXT_OP_ADD || op == WF_AEXT_OP_SUB || op == WF_AEXT_OP_AND || op == WF_AEXT_OP_OR || op == WF_AEXT_OP_XOR)
+            {
+                const uint32_t lhs = dst_mem ? wf_sink_aext_load_mem_w_cold(fc, mem_addr[dst], w) : wf_sink_aext_read_w_cold(fc, reg_val[dst], w);
+                const uint32_t rhs = wf_sink_aext_eval_arg_cold(fc, &insn->src, w, reg_val, mem_addr);
+                const bool self_zero = !dst_mem && insn->src.kind == WF_AEXT_ARG_REG && insn->src.op_idx == dst &&
+                                       (op == WF_AEXT_OP_XOR || op == WF_AEXT_OP_SUB);
+                if (self_zero)
+                {
+                    res = wf_b1_emit_iconst(fc, ir_ty, 0u);
+                    last_lhs = res;
+                    last_rhs = res;
+                }
+                else
+                {
+                    const uint8_t ir_op = op == WF_AEXT_OP_ADD
+                                              ? WF_IR_OP_ADD
+                                              : (op == WF_AEXT_OP_SUB ? WF_IR_OP_SUB
+                                                                      : (op == WF_AEXT_OP_AND ? WF_IR_OP_AND : (op == WF_AEXT_OP_OR ? WF_IR_OP_OR : WF_IR_OP_XOR)));
+                    res = wf_b1_emit_op2(fc, ir_op, ir_ty, lhs, rhs);
+                    last_lhs = lhs;
+                    last_rhs = rhs;
+                }
+                last_res = res;
+                last_op = op;
+                last_w = w;
+            }
+            else if (op == WF_AEXT_OP_NEG || op == WF_AEXT_OP_NOT || op == WF_AEXT_OP_INC || op == WF_AEXT_OP_DEC)
+            {
+                const uint32_t lhs = dst_mem ? wf_sink_aext_load_mem_w_cold(fc, mem_addr[dst], w) : wf_sink_aext_read_w_cold(fc, reg_val[dst], w);
+                if (op == WF_AEXT_OP_NEG)
+                {
+                    res = wf_b1_emit_op1(fc, WF_IR_OP_NEG, ir_ty, lhs);
+                    last_lhs = lhs;
+                    last_rhs = lhs;
+                    last_res = res;
+                    last_op = op;
+                    last_w = w;
+                }
+                else if (op == WF_AEXT_OP_NOT)
+                {
+                    res = wf_b1_emit_op1(fc, WF_IR_OP_NOT, ir_ty, lhs);
+                }
+                else
+                {
+                    const uint32_t one = wf_b1_emit_iconst(fc, ir_ty, 1u);
+                    res = wf_b1_emit_op2(fc, op == WF_AEXT_OP_INC ? WF_IR_OP_ADD : WF_IR_OP_SUB, ir_ty, lhs, one);
+                }
+            }
+            else if (op == WF_AEXT_OP_SHL || op == WF_AEXT_OP_SHR || op == WF_AEXT_OP_SAR)
+            {
+                uint32_t lhs = dst_mem ? wf_sink_aext_load_mem_w_cold(fc, mem_addr[dst], w) : wf_sink_aext_read_w_cold(fc, reg_val[dst], w);
+                uint32_t cnt = insn->src.kind == WF_AEXT_ARG_CL ? wf_sink_aext_read_w_cold(fc, reg_val[insn->src.op_idx], 0u)
+                                                                : wf_b1_emit_iconst(fc, WF_IR_TY_I32, (uint64_t)(uint8_t)insn->src.imm);
+                const uint64_t cmask = w == 3u ? 63u : 31u;
+                if (w == 3u)
+                {
+                    cnt = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I64, cnt);
+                }
+                cnt = wf_b1_emit_op2(fc, WF_IR_OP_AND, ir_ty, cnt, wf_b1_emit_iconst(fc, ir_ty, cmask));
+                if (op == WF_AEXT_OP_SAR && w < 2u)
+                {
+                    lhs = wf_sink_aext_sext_w_cold(fc, lhs, w, 2u);
+                }
+                const uint8_t ir_op = op == WF_AEXT_OP_SHL ? WF_IR_OP_SHL : (op == WF_AEXT_OP_SHR ? WF_IR_OP_LSHR : WF_IR_OP_ASHR);
+                res = wf_b1_emit_op2(fc, ir_op, ir_ty, lhs, cnt);
+            }
+            else if (op == WF_AEXT_OP_IMUL)
+            {
+                if (insn->src.kind == WF_AEXT_ARG_IMM)
+                {
+                    const uint32_t a = wf_sink_aext_eval_arg_cold(fc, &insn->src2, w, reg_val, mem_addr);
+                    const uint32_t b = wf_sink_aext_eval_arg_cold(fc, &insn->src, w, reg_val, mem_addr);
+                    res = wf_b1_emit_op2(fc, WF_IR_OP_MUL, ir_ty, a, b);
+                }
+                else
+                {
+                    const uint32_t a = wf_sink_aext_read_w_cold(fc, reg_val[dst], w);
+                    const uint32_t b = wf_sink_aext_eval_arg_cold(fc, &insn->src, w, reg_val, mem_addr);
+                    res = wf_b1_emit_op2(fc, WF_IR_OP_MUL, ir_ty, a, b);
+                }
+            }
+
+            if (wf_b1_ok(fc))
+            {
+                if (dst_mem)
+                {
+                    wf_sink_aext_store_mem_w_cold(fc, mem_addr[dst], res, w);
+                }
+                else
+                {
+                    reg_val[dst] = wf_sink_aext_write_w_cold(fc, reg_val[dst], res, w);
+                }
             }
         }
 
-        // 4. Emit memory/volatile barrier if requested.
+        // 5. Compute any `=@cc<cond>` flag outputs from the last instruction.
+        for (uint32_t i = 0u; fits && i < n_outs && wf_b1_ok(fc); i += 1u)
+        {
+            if (plan.op[i].is_flag)
+            {
+                flag_val[i] = wf_sink_aext_flag_cold(fc, last_op, last_w, last_lhs, last_rhs, last_res, plan.op[i].flag_cc);
+            }
+        }
+
+        // 6. Emit trailing barrier and keep volatile outputs live.
         if (fits && (is_volatile || (clob_flags & BUSTER_WF_AEXT_CLOB_MEM) != 0u) && wf_b1_ok(fc))
         {
             (void)wf_b1_emit_checked(fc, WF_IR_OP_INLINE_ASM, WF_IR_TY_VOID, BUSTER_WF_IR_F_VOLATILE,
@@ -288,11 +618,15 @@ static bool wf_sink_ext_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t end, co
                     {
                         wf_sink_asm_keep_cold(fc, wf_b1_make_rval(reg_val[i], u64_ty, 0u), false);
                     }
+                    else if (plan.op[i].is_flag)
+                    {
+                        wf_sink_asm_keep_cold(fc, wf_b1_make_rval(flag_val[i], wf_ty_scalar(2u, true), 0u), false);
+                    }
                 }
             }
         }
 
-        // 5. Store outputs in order.
+        // 7. Store outputs in order (including reloading any temporary stack-spilled SSA memory outputs).
         for (uint32_t i = 0u; fits && i < n_outs && wf_b1_ok(fc); i += 1u)
         {
             if (plan.op[i].kind == WF_AEXT_KIND_REG)
@@ -300,6 +634,17 @@ static bool wf_sink_ext_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t end, co
                 const uint32_t dst_ty = wf_ty_strip_atomic(wf_ty_strip_bitfield(v[i].wf_ty));
                 const WfB1Val made = wf_b1_make_rval(reg_val[i], u64_ty, 0u);
                 (void)wf_b1_store_to_lval(fc, v[i], dst_ty == u64_ty ? made : wf_sink_asm_moved_cold(fc, made, dst_ty));
+            }
+            else if (plan.op[i].kind == WF_AEXT_KIND_MEM && mem_temp[i])
+            {
+                const uint32_t dst_ty = wf_ty_strip_atomic(wf_ty_strip_bitfield(v[i].wf_ty));
+                const uint8_t lty = wf_b1_ir_ty_from_wfty(eng, dst_ty);
+                const uint32_t ld = wf_b1_emit_load(fc, lty, 0u, mem_addr[i], 0u, wf_ir_meta_pack(1u, 0u));
+                (void)wf_b1_store_to_lval(fc, v[i], wf_b1_make_rval(ld, dst_ty, 0u));
+            }
+            else if (plan.op[i].is_flag)
+            {
+                (void)wf_b1_store_to_lval(fc, v[i], wf_b1_make_rval(flag_val[i], wf_ty_scalar(2u, true), 0u));
             }
         }
     }
