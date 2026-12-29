@@ -33370,6 +33370,9 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
     const uint32_t base_vec_al = eng->decl_attr_align;
     const uint32_t base_req = eng->decl_req_align;
     const uint32_t first_p = p;
+#if BUSTER_WF_OPT
+    uint32_t single_tid = 0u;
+#endif
     while (p < count && kinds[p] != WF_TOK_SEMI)
     {
         const uint32_t old_p = p;
@@ -33492,10 +33495,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
             wf_set_bind(eng, tid, wf_bind_typedef(eng, t, asked));
             wf_set_ty_extra(eng, tid, t.code);
 #if BUSTER_WF_OPT
-            if (eng->opt != NULL && eng->local_scope_depth == 0u)
-            {
-                eng->opt->cur_decl_name = (old_p == first_p) ? tid : 0u;
-            }
+            single_tid = (old_p == first_p) ? tid : 0u;
 #endif
 #if BUSTER_WF_ENABLE_TRACE
             if (BUSTER_UNLIKELY(eng->census != NULL))
@@ -33529,6 +33529,13 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
     {
         p += 1u;
     }
+#if BUSTER_WF_OPT
+    if (eng->opt != NULL && eng->local_scope_depth == 0u)
+    {
+        wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, p, single_tid, false);
+        eng->opt->cur_decl_start = p;
+    }
+#endif
     return p;
 }
 
@@ -34853,7 +34860,7 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                     else
                     {
 #if BUSTER_WF_OPT
-                        wf_opt_record_file_decl_cold(eng, 0u, p);
+                        wf_opt_record_file_decl_cold(eng, 0u, p, 0u, false);
 #endif
                         p += 2u; // consume `=` and `{`
 
@@ -37138,12 +37145,6 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
             by_phrase = by_phrase && eng->census == NULL;
 #endif
 #if BUSTER_WF_OPT
-            if (eng->opt != NULL)
-            {
-                eng->opt->in_tile_decls = is_eof && !eng->multi_tile && !eng->pre_capturing && !eng->pre_building &&
-                                          !eng->pipe_active && tile == eng->main_tile &&
-                                          tile->kind == tile->kind_buf0 && tile->data == tile->data_buf0;
-            }
             by_phrase = by_phrase && eng->opt == NULL;
             in_tile_lazy = in_tile_lazy && eng->opt == NULL;
 #endif
@@ -37228,8 +37229,6 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 if (eng->opt != NULL)
                 {
                     eng->opt->cur_decl_start = p;
-                    eng->opt->cur_decl_name = 0u;
-                    eng->opt->cur_decl_no_comma = false;
                 }
 #endif
                 // tile->kind has BUSTER_WF_TILE_PAD (64) zero bytes after count -> lookahead is always in-bounds!
@@ -37410,7 +37409,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 #if BUSTER_WF_OPT
                         if (eng->opt != NULL)
                         {
-                            wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, sd.p);
+                            wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, sd.p, 0u, false);
                         }
 #endif
                         p = sd.p;
@@ -37654,8 +37653,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 #if BUSTER_WF_OPT
                                             if (eng->opt != NULL)
                                             {
-                                                eng->opt->cur_decl_name = name_id;
-                                                wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, peek);
+                                                wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, peek, name_id, false);
                                             }
 #endif
                                             p = peek + 1u;
@@ -37959,8 +37957,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 #if BUSTER_WF_OPT
                             if (eng->opt != NULL)
                             {
-                                eng->opt->cur_decl_name = name_id;
-                                wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, p);
+                                wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, p, name_id, false);
                             }
 #endif
                             p += 1u;
@@ -37971,7 +37968,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 #if BUSTER_WF_OPT
                             if (eng->opt != NULL)
                             {
-                                wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, p);
+                                wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, p, 0u, false);
                             }
 #endif
                         }
@@ -38014,9 +38011,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 #if BUSTER_WF_OPT
                 if (eng->opt != NULL)
                 {
-                    eng->opt->cur_decl_name = name_id;
-                    eng->opt->cur_decl_no_comma = true;
-                    wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, p);
+                    wf_opt_record_file_decl_cold(eng, eng->opt->cur_decl_start, p, name_id, true);
                 }
 #endif
             }

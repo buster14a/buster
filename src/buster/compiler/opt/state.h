@@ -491,13 +491,10 @@ struct WfOptCtx
     // Cached identifier ID for C17 `_Atomic` (not in -O0 wf_keywords[] -> zero -O0 impact).
     uint32_t id_atomic;
     uint32_t cur_decl_start;
-    uint32_t cur_decl_name;
     uint32_t next_enum_id;
     uint32_t next_tbaa_record;
     uint8_t cur_fp_contract;
     uint8_t cur_fenv_access;
-    bool cur_decl_no_comma;
-    bool in_tile_decls;
     bool materializing_decl;
     bool initialized;
     bool capture_active;

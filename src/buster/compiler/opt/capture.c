@@ -1008,9 +1008,6 @@ static void wf_opt_reset_unit_cold(WfEngine* eng)
             }
         }
         opt->pending_decl_count = 1u;
-        opt->in_tile_decls = false;
-        opt->cur_decl_name = 0u;
-        opt->cur_decl_no_comma = false;
         opt->materializing_decl = false;
         if (opt->dirty_struct_count < opt->struct_meta_cap)
         {
@@ -4950,15 +4947,11 @@ static bool wf_opt_grow_tok_store_cold(WfOptUnitStore* s, uint64_t need_toks);
 
 // Record a file-scope declaration in [decl_start..decl_end): defer parsing until first use when a single declarator
 // name is known and no side effects require immediate parsing (#6546), else parse immediately.
-static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end)
+static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end, uint32_t name_id, bool no_comma)
 {
     WfOptCtx* const opt = eng->opt;
     if (opt != NULL && opt->capture_active && decl_start < decl_end)
     {
-        const uint32_t name_id = opt->cur_decl_name;
-        const bool no_comma = opt->cur_decl_no_comma;
-        opt->cur_decl_name = 0u;
-        opt->cur_decl_no_comma = false;
         const uint8_t* const kinds = eng->tile->kind;
         const uint32_t* const datas = eng->tile->data;
         const uint32_t tok_len = decl_end - decl_start;
@@ -4967,7 +4960,10 @@ static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uin
             opt->pending_decl_count < opt->pending_decl_cap &&
             wf_opt_can_defer_decl(kinds, decl_start, decl_end, no_comma))
         {
-            if (opt->in_tile_decls && kinds == eng->main_tile->kind_buf0 && datas == eng->main_tile->data_buf0)
+            const bool in_tile_decls = !eng->multi_tile && !eng->pre_capturing && !eng->pre_building && !eng->pipe_active &&
+                                       eng->tile == eng->main_tile && kinds == eng->main_tile->kind_buf0 &&
+                                       datas == eng->main_tile->data_buf0;
+            if (in_tile_decls)
             {
                 wf_opt_touch_ident(opt, name_id);
                 const uint32_t idx = opt->pending_decl_count++;
