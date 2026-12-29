@@ -5113,7 +5113,7 @@ struct WfLibraryBuiltin
 _Static_assert(sizeof(WfLibraryBuiltin) == 32u, "a name is a vector that wf_library_builtin_find_cold compares");
 
 // v void, i int, l long, L long long, z size_t, f float, d double, D long double, p void*, P const void*, c char*, C const char*, I int*,
-// E double*. A FILE* and a va_list are p: nothing declares the first, and the second is an array that becomes a pointer.
+// F float*, E double*, G long double*. A FILE* and a va_list are p: nothing declares the first, and the second is an array that becomes a pointer.
 static const WfLibraryBuiltin wf_library_builtins[] __attribute__((aligned(64))) = {
     { "printf", "iC." },
     { "sprintf", "icC." },
@@ -5304,6 +5304,8 @@ static const WfLibraryBuiltin wf_library_builtins[] __attribute__((aligned(64)))
     { "frexpf", "ffI" },
     { "frexpl", "DDI" },
     { "modf", "ddE" },
+    { "modff", "ffF" },
+    { "modfl", "DDG" },
     { "ilogb", "id" },
     { "ilogbf", "if" },
     { "ilogbl", "iD" },

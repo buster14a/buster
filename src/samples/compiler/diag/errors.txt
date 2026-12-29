@@ -258,6 +258,14 @@ abort_behind_its_builtin|call of undeclared function 'abort'||void f(void) { __b
 object_named_strlen|an object has the name of a library function||int strlen = 5; unsigned long f(const char* s) { return __builtin_strlen(s); }
 memcpy_of_two|too few arguments to function call||void* f(char* p) { return __builtin_memcpy(p, p); }
 memset_of_four|too many arguments to function call||void* f(char* p) { return __builtin_memset(p, 1, 2, 3); }
+modff_of_one|too few arguments to function call||float f(float x) { return __builtin_modff(x); }
+modff_of_three|too many arguments to function call||float f(float x, float* p) { return __builtin_modff(x, p, 0); }
+modfl_of_one|too few arguments to function call||long double f(long double x) { return __builtin_modfl(x); }
+modfl_of_three|too many arguments to function call||long double f(long double x, long double* p) { return __builtin_modfl(x, p, 0); }
+object_named_modff|an object has the name of a library function||int modff = 5; float f(float x, float* p) { return __builtin_modff(x, p); }
+object_named_modfl|an object has the name of a library function||int modfl = 5; long double f(long double x, long double* p) { return __builtin_modfl(x, p); }
+modff_in_static_init|initializer element is not a compile-time constant: it calls a function||float g; float f(void) { static float x = __builtin_modff(1.5f, &g); return x; }
+modfl_in_static_init|initializer element is not a compile-time constant: it calls a function||long double g; long double f(void) { static long double x = __builtin_modfl(1.5L, &g); return x; }
 undeclared_in_sizeof_call|use of undeclared identifier 'nowhere'|cc accepts, opt accepts, #5564|int g(int); int f(void) { return sizeof(g(nowhere)); }
 undeclared_in_assume|use of undeclared identifier 'nowhere'|cc accepts, opt accepts, #5564|int f(int a) { __builtin_assume(nowhere); return a; }
 unknown_builtin_in_sizeof|unknown builtin '__builtin_nonesuch' is not supported||int f(int a) { return sizeof(__builtin_nonesuch(a)); }

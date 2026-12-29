@@ -6009,6 +6009,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "long_double_conv",
                                 "macro_nest",
                                 "memb_sat",
+                                "modf_builtins",
                                 "nan_fold",
                                 "narrow_call_callee",
                                 "narrow_call_caller",

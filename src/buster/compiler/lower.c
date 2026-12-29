@@ -2974,13 +2974,15 @@ static WfType wf_library_type_cold(WfEngine* eng, char letter)
         case 'z': result = BUSTER_WF_TARGET_SIZE_T; break;
         case 'f': result = wf_type_make(wf_ty_float(false), 0u); break;
         case 'd': result = wf_type_make(wf_ty_float(true), 0u); break;
-        case 'D': result = wf_type_make(wf_ty_ldouble(), 0u); break;
+        case 'D': result = wf_type_long_double(); break;
         case 'p': result = wf_type_pointer_to(eng, wf_type_make(wf_ty_void(), 0u)); break;
         case 'P': result = wf_type_pointer_to(eng, wf_type_make(wf_ty_void(), BUSTER_WF_TYPE_CONST)); break;
         case 'c': result = wf_type_pointer_to(eng, wf_type_int(WF_RANK_CHAR, false)); break;
         case 'C': result = wf_type_pointer_to(eng, wf_type_qualify(eng, wf_type_int(WF_RANK_CHAR, false), BUSTER_WF_TYPE_CONST)); break;
         case 'I': result = wf_type_pointer_to(eng, wf_type_int(WF_RANK_INT, false)); break;
+        case 'F': result = wf_type_pointer_to(eng, wf_type_make(wf_ty_float(false), 0u)); break;
         case 'E': result = wf_type_pointer_to(eng, wf_type_make(wf_ty_float(true), 0u)); break;
+        case 'G': result = wf_type_pointer_to(eng, wf_type_long_double()); break;
         default: break; // i
     }
     return result;

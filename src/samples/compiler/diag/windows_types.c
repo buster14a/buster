@@ -126,3 +126,14 @@ int sizes(long n)
     _Static_assert(KIND(a + b) == 4 && KIND(a + 1) == 3 && KIND((unsigned long)a) == 4 && KIND(e + 1) == 9, "values");
     return sizeof(a) + sizeof(b) + sizeof(*c);
 }
+
+// Library builtins with typed floating output pointers keep target long double distinct from double (#6877).
+_Static_assert(sizeof(__builtin_modff(0.5f, &f)) == 4 && sizeof(__builtin_modf(0.5, &d)) == 8 && sizeof(__builtin_modfl(0.5L, &ld)) == 8, "modf sizes");
+IS(__builtin_modff(0.5f, &f), 7);
+IS(__builtin_modf(0.5, &d), 8);
+IS(__builtin_modfl(0.5L, &ld), 9);
+#ifndef __clang__
+_Static_assert(SAME(__typeof__(__builtin_modff), float(float, float*)) && !SAME(__typeof__(__builtin_modff), float(float, double*)), "modff");
+_Static_assert(SAME(__typeof__(__builtin_modf), double(double, double*)) && !SAME(__typeof__(__builtin_modf), double(double, long double*)), "modf");
+_Static_assert(SAME(__typeof__(__builtin_modfl), long double(long double, long double*)) && !SAME(__typeof__(__builtin_modfl), double(double, double*)) && !SAME(__typeof__(__builtin_modfl), long double(long double, double*)), "modfl");
+#endif
