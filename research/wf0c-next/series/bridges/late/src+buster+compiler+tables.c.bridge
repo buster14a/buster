@@ -23,7 +23,6 @@
     X(ARRAY_HT, arr_ht, sizeof(uint16_t), DENSE, 6)                              \
     X(ARRAY, arr_ht_slots, sizeof(uint16_t), DENSE, 6)                           \
     X(IDENT_WORD, pp_plan_dep_bits, sizeof(uint64_t), DENSE, 6)                  \
-    X(TMPL_BUF, pp_tmpl_buf, sizeof(WfFlatSoA), DENSE, 6)                        \
     X(TILE, tile_memory, 64u, SLAB, 6)                                           \
     X(FN_SIG, fn_sigs, sizeof(WfFnSig), DENSE, 6)                                \
     X(QFN, qfn, sizeof(WfFnJob), DENSE, 6)                                       \
@@ -188,7 +187,6 @@
     X(MEMBER_L1, member_l1)          \
     X(ARRAY_HT, arr_ht)              \
     X(IDENT_WORD, pp_plan_dep_bits)  \
-    X(TMPL_BUF, pp_tmpl_buf)         \
     X(VFS, vfs_entries)              \
     X(VFS_HT, vfs_ht)                \
     X(VFS_HT, vfs_ino_ht)            \

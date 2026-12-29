@@ -293,12 +293,7 @@ static bool wf_pp_if_call(WfEngine* eng, const uint8_t* s, uint32_t at, uint32_t
         }
     }
 #endif
-    if (result == 0u && counts)
-    {
-        uint32_t behind = 0u;
-        result = wf_pp_if_name_value(eng, s, at, len, &behind, n, out) && behind > at + len ? behind : 0u;
-    }
-    else if (result == 0u)
+    if (result == 0u && !counts)
     {
         *out = 0;
         result = wf_if_dead_call_end(eng, s, at, at + len, open, n);
@@ -309,12 +304,11 @@ static bool wf_pp_if_call(WfEngine* eng, const uint8_t* s, uint32_t at, uint32_t
 @@@@ def:wf_pp_if_name_value
 
 // The value of the name at s[ns], len bytes, in a #if line s[0..n), for wf_try_eval_if_flat's atoms. An undefined
-// name and a plain integer macro are wf_try_get_macro_int_exact's. Any other macro is expanded alone, with its
-// parenthesized arguments when it is a function-like macro that is called, and must give one atom (a number, or a
-// prefix operator or parenthesized expression over the whole expansion), so C's precedence holds around it. *io_i
-// becomes the index after the name and its call. False to refuse the line (wf_pp_eval_if_cold takes it).
+// name and a plain integer macro are wf_try_get_macro_int_exact's. Any other object-like macro is expanded alone, and
+// must give one atom (a number, or a prefix operator or parenthesized expression over the whole expansion), so C's
+// precedence holds around it. *io_i becomes the index after the name. False to refuse the line (wf_pp_eval_if_cold takes it).
 BUSTER_WF_WARM_FE
-static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, uint32_t len, uint32_t* io_i, uint32_t n, int64_t* out_val)
+static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, uint32_t len, uint32_t* io_i, int64_t* out_val)
 {
     bool ok = wf_try_get_macro_int_exact(eng, s + ns, len, out_val);
     if (!ok && eng->has_defines)
@@ -324,7 +318,6 @@ static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, ui
         const bool is_mac = id != 0u && id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
         const uint32_t mid = is_mac ? wf_mid_of(eng, id) : 0u;
         ok = mid != 0u;
-        uint32_t end = ns + len;
         bool direct = false;
         if (ok)
         {
@@ -336,40 +329,13 @@ static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, ui
                 wf_pp_materialize_macro_cold(eng, mid);
                 m = &eng->macros[mid];
             }
-            if (m->mac_kind == WF_MAC_FUNC)
-            {
-                // Called: the arguments run to the matching ')' (comments, splices and quotes refuse the line).
-                uint32_t j = wf_if_ws_run_end(s, end, n);
-                ok = j < n && s[j] == '(';
-                uint32_t pd = 0u;
-                bool closed = false;
-                while (ok && j < n && !closed)
-                {
-                    const uint8_t c = s[j];
-                    ok = c != '/' && c != '\\' && c != '"' && c != '\'';
-                    if (c == '(')
-                    {
-                        pd += 1u;
-                    }
-                    else if (c == ')')
-                    {
-                        pd -= 1u;
-                        closed = pd == 0u;
-                    }
-                    j += 1u;
-                }
-                ok = ok && closed;
-                end = j;
-            }
+            ok = m->mac_kind != WF_MAC_FUNC; // wf_pp_if_call has asked for its form
 #if !BUSTER_WF_CXX
-            else if (wf_ifx_one(eng, 0u, id, out_val))
-            {
-                *io_i = end;
-                direct = true;
-            }
+            direct = ok && wf_ifx_one(eng, 0u, id, out_val);
 #endif
         }
-        ok = direct || (ok && wf_ifx_read_name(eng, s, ns, end, io_i, out_val));
+        ok = direct || (ok && wf_ifx_read_name(eng, id, out_val));
+        *io_i = ok ? ns + len : *io_i;
     }
     return ok;
 }

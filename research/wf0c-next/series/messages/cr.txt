@@ -1,35 +1,31 @@
-Wavefront: carriage returns cost next to nothing in files that end lines with both
+Wavefront: a text's carriage returns are checked just in front of the lexer
 
-Since #6858 a lone carriage return ends a line, and any file with a `\r` paid
-for it: RAD's files, which end each line with CR LF, got a pass over their
-text, a lexer core of its own that is compiled as cold code, a second count of
-their lines, and the slow way for each directive line.
+A lone carriage return ends a line (#6654), and is made a newline before the
+lexer reads it. For that each file with a `\r` was read as a whole before the
+lexer did: 17 MB in raddbg, 2.1% of its user cycles, nearly all of them spent
+waiting for memory.
 
-- The lexer has one core again. Its table for the bytes below 64 is one of two:
-  in the first a `\r` is an event, which has the text searched, in the second a
-  blank. The core loads the table again where a directive or an event may have
-  changed the text.
-- The text is checked just in front of the lexer, 1 KiB at a time, and
-  `cur_cr_end` says up to where. The check read each file as a whole before the
-  lexer did: 17 MB in raddbg, 2.1% of its user cycles, nearly all of them spent
-  waiting for memory. The loop over skipped groups moves the check along, too.
-- The search for lone returns asks for 256 bytes at once whether one of them is
-  a `\r` without a newline behind it, and only looks closer if there is.
+- The text is checked 1 KiB at a time, and `cur_cr_end` says up to where. The
+  lexer and the loop over skipped groups move that along in front of them, with
+  4 KiB behind their place always done, so the bytes come from memory once. A
+  reader needs a check of its own only where it goes on farther than that.
 - Once a file has asked for a line's number, its lines are counted tile by
   tile, while the text is still in the cache. An assert asks every now and
   then, and each time the count went on from the last place, up to 7.5 MB
   behind.
-- Directive lines take their fast ways again.
 
-In a container raddbg was 1.5 to 1.9% faster by the check in steps, and
-sqlite3.c 0.8% by the count.
+In a container raddbg was 1.5 to 1.9% faster by the first and sqlite3.c 0.8% by
+the second. Tuning run `h43` on the 9700X for the first: raddbg 1.014,
+c-testsuite's batch 1.011, sqlite3 0.995, the others level.
 
 What changes for a program:
 
 - A carriage return behind `\<CR><LF>` is a newline of its own, as for clang.
-- A header of 64 KiB or more is mapped read-only. A splice with blanks before
-  its newline that joins tokens, and a `%:` at a line's start, are rewritten in
-  place, and main crashes on them in such a header. Its text is made writable
-  first now, as the unit's was, and a file is refused if that fails.
+- A header of 64 KiB or more is mapped read-only. Splices with blanks before
+  the newline, splices that join tokens, and a `%:` at a line's start are
+  rewritten in place, and main crashes on them in such a header. Its text is
+  made writable first now, as the unit's was, and a file is refused if that
+  fails.
 
-Fixtures: wf_dr_long_returns and the read-only texts in the `driver` suite.
+Fixtures: wf_dr_long_returns and wf_dr_mapped_rewrites in the `driver` suite.
+main fails both.

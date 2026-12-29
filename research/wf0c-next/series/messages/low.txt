@@ -32,14 +32,18 @@ The parts of lowering beside the expression walk:
 - **Scans over whole tables** look at a column, or at 16 rows at once.
 - Cold and warm functions that do run are no longer compiled for size.
 
-Four mistakes of main end here:
+Mistakes of main that end here:
 
 - `struct R { struct R m; }; void f(void) { struct R v = {0}; }` hung the
   compile behind the error, as the walk to an object's first scalar never
   ended.
 - `long g[][0] = { 1 };` hung it, too: the walk opened one element after the
   other for a value that none of them takes. It is refused now, as by clang.
-  Fixture: values/elide_refuse.c.
+  Fixture: values/elide_refuse.c. The same holds for a structure whose only
+  member is such an array (diag/errors.txt).
+- `sizeof(a])` of a pointer or an array compiled, as did such operands of
+  _Generic, since the reader of an operand's type took any `]` behind its first
+  name for a subscript's (diag/errors.txt).
 - The reader of arrays of plain numbers writes as it reads, and what it had
   written when it gave up could stand in a gap of a batch's next object.
   Fixture: in the `driver` suite.

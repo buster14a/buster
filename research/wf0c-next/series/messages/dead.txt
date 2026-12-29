@@ -1,0 +1,5 @@
+Wavefront: five functions that nobody calls go
+
+wf_if_lim64 (lex.c), wf_hdr_store_u32_ramp, wf_hdr_store_mac_run,
+wf_hdr_bump_imv_run and wf_pp_find_next_macro (pp.c) are `static inline`, so no
+compiler warns of them. The next commits rewrite much of both files.

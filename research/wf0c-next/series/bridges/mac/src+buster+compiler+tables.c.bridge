@@ -38,7 +38,6 @@
     X(ARRAY, 16u, 128u, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, 512u, BUSTER_WF_MAX_ARRAYS, 512u, 512u) \
     EVERY(ARRAY_HT, BUSTER_WF_ARRAY_SLOTS) \
     X(IDENT_WORD, 8u, 40u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u) /* one for 64 of IDENT's */ \
-    EVERY(TMPL_BUF, 2u) \
     EVERY(TILE, sizeof(WfTileMemory) / 64u) \
     EVERY(TILE_RAW, BUSTER_WF_TILE_RAW_BYTES / 64u) \
     X(TILE_BLOCK, BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_SMALL), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_MEDIUM), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_LARGE), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_LARGE), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_LARGE), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_UNITY), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_UNITY_LARGE), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_BATCH), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_BATCH_LARGE)) \
@@ -99,7 +98,6 @@
     X(ARRAY_HT, arr_ht, sizeof(uint16_t), DENSE, 6)                              \
     X(ARRAY, arr_ht_slots, sizeof(uint16_t), DENSE, 6)                           \
     X(IDENT_WORD, pp_plan_dep_bits, sizeof(uint64_t), DENSE, 6)                  \
-    X(TMPL_BUF, pp_tmpl_buf, sizeof(WfFlatSoA), DENSE, 6)                        \
     X(TILE, tile_memory, 64u, SLAB, 6)                                           \
     X(FN_SIG, fn_sigs, sizeof(WfFnSig), DENSE, 6)                                \
     X(QFN, qfn, sizeof(WfFnJob), DENSE, 6)                                       \
@@ -190,6 +188,33 @@
     X(INIT_STACK, init_stack, 4096u, SLAB, 12)                                   \
     X(RO_STR, ro_str_memory, 1u, SLAB, 12)                                       \
     X(ELF_WINDOW, elf_window, 1u, SLAB, 6)
+@@@@ define:BUSTER_WF_FIXED_TABLES
+
+// The capacity of these isn't kept, or is kept in another form.
+#define BUSTER_WF_FIXED_TABLES(X) \
+    X(T1S) \
+    X(T1) \
+    X(T1_LONG) \
+    X(L2) \
+    X(MEMBER_L1) \
+    X(MEMBERS) \
+    X(VFS_HT) \
+    X(PP_HS) \
+    X(HDR_HT) \
+    X(CUR_DIR) \
+    X(ARRAY_HT) \
+    X(TILE) \
+    X(TILE_RAW) \
+    X(TILE_BLOCK) \
+    X(SLICES) \
+    X(SYM_DIRTY) \
+    X(TAG_DIRTY) \
+    X(FS_DIRTY) \
+    X(PREDEF_SNAP) \
+    X(TYPES) \
+    X(CONSTANTS) \
+    X(INIT_STACK) \
+    X(RO_STR)
 @@@@ define:BUSTER_WF_FRONT_COLUMNS
 
 // What a unit that is compiled alone has side by side, in this order: first what each unit writes, then what the first macro asks for,
@@ -260,7 +285,6 @@
     X(MEMBER_L1, member_l1)          \
     X(ARRAY_HT, arr_ht)              \
     X(IDENT_WORD, pp_plan_dep_bits)  \
-    X(TMPL_BUF, pp_tmpl_buf)         \
     X(VFS, vfs_entries)              \
     X(VFS_HT, vfs_ht)                \
     X(VFS_HT, vfs_ino_ht)            \

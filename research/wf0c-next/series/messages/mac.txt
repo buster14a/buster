@@ -1,16 +1,21 @@
 Wavefront: a macro's plan is written once, and plain calls need no thought
 
 A plan is what a macro leaves, with places for its arguments. The compiler of
-plans replaced the names in a macro's text in passes over all of its tokens,
-4.1 passes on average in Lua, with a hide set for each token.
+plans, wf_pp_compile_tmpl_complex_cold and 34 helpers, replaced the names in a
+macro's text in passes over all of its tokens, 4.1 passes on average in Lua,
+with a hide set for each token. It is gone, and wf_pp_plan_make makes all
+plans.
 
 - **wf_pp_plan_make** writes a plan from left to right. Where a macro's name
   stands it copies that macro's finished plan, which it makes first if there is
   none. A call in the text is read as one vector of 64 tokens, and each
-  argument is written right where the callee's plan has the parameter. A name
-  that is reached again while its plan is being made ends the attempt, so no
-  hide sets are needed. The old compiler still gets what is rare, some 30
-  macros a unit.
+  argument is written right where the callee's plan has the parameter.
+- **What a text becomes is read again** if a `##` or an argument brings the
+  name of a macro (wf_pp_plan_again): MD5's rounds in radbin and lnk, musl's
+  `__syscall ## 3`. A name that is hidden by then stays marked.
+- **`...` is one parameter** while a text passes it on whole. A text that gives
+  it to a call which takes it apart has a plan for each number of arguments.
+- **A long object-like macro** in a text is run when the plan runs.
 - **wf_pp_call_plain** runs each plan that has only tokens and parameters. A
   prefix sum over the parentheses of 64 tokens gives the call's end and its
   commas, and a compress the places of the arguments. wf_pp_call_pairs does all
@@ -35,6 +40,7 @@ The expansion differs from main's in these cases, and clang agrees with it:
   parameters in the text.
 - What a call drops is still expanded, for its mistakes and for a `)` that it
   brings.
+- `f(, )##x` with an empty `x` leaves no `##`.
 - A name at the end of a pasted argument isn't replaced again: with
   `#define a one a`, `J(to, a)` gives `toone a`, and gave `toone one a`.
 - An `#if` doesn't move the `__LINE__` of the tokens in front of it.
@@ -45,15 +51,21 @@ The expansion differs from main's in these cases, and clang agrees with it:
 
 If one call has several mistakes, another one may be reported first.
 
-Fixtures: values/pp_order.c for these, values/pp_made_names.c for names that
-`##` makes and that decide what a plan is, values/pp_tmpl.c for plans,
-values/pp_grow.c for a table of names that grows while macros are read, and
-four pairs in diag/clauses.txt. 100,000 random programs of macros were compared
-with main's compiler, clang and gcc: where the results differ and there is a
-right one, this is never the wrong side alone.
+Fixtures: values/pp_order.c and values/pp_replaced.c for these,
+values/pp_read_again.c for texts that are read again, values/pp_made_names.c
+for names that `##` makes and that decide what a plan is, values/pp_tmpl.c for
+plans, values/pp_grow.c for a table of names that grows while macros are read,
+and four pairs in diag/clauses.txt. 100,000 random programs of macros were
+compared with main's compiler, clang and gcc: where the results differ and
+there is a right one, this is never the wrong side alone. 340,000 more were
+compared with a state that still had main's plan compiler beside the new one:
+25 give other tokens, which are clang's, and 74 that are refused in any case
+name another mistake.
 
-Tuning run `h16` on the 9700X, with the commit before: Lua's batch 1.118, a Lua
-file alone 1.046, radbin 1.029, lnk 1.023. musl's batch was 0.976 in it, since
-its units made the plans of variadic macros again and again. A batch keeps
-those now too, and the batch takes 0.9915 of the instructions that it took
-before.
+Tuning run `h16` on the 9700X, with the commit before and when the old plan
+compiler still got what is rare: Lua's batch 1.118, a Lua file alone 1.046,
+radbin 1.029, lnk 1.023. musl's batch was 0.976 in it, since its units made the
+plans of variadic macros again and again. A batch keeps those now too, and the
+batch takes 0.9915 of the instructions that it took before. A musl file with a
+system call takes about 11,000 instructions more now, for the plans of
+`__syscall`, which are made for one use.

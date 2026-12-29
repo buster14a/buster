@@ -42,5 +42,6 @@ with a process a file, raddbg 1.013; `h5`, for the first step (a short path for
 new names): 1.0075.
 
 Tests: each baked word and its kind, the second thread of `--wf-pipe`, which
-must write nothing when it looks a known name up, and the batch fixtures
-`words`, where a file meets words that the one before it defined as macros.
+must write nothing when it looks a known name up, and the batch fixture
+`words`: a file that uses such a word (`__complex__`, `_Float128`) is refused
+by main if the one before it in the batch defined the word as a macro.

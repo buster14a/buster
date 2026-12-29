@@ -1,18 +1,22 @@
 {
  "base": "3204fc704949d3aaa0a97cb3308b725bf3982b03",
- "head": "05d96dbad098fe924959bfedeff7a49398eaf964",
+ "head": "ed805d24d1d826134fcaed7fd894fbb532ea45b4",
  "commits": [
   [
    "isa",
    "operations of the vector layer"
   ],
   [
+   "dead",
+   "five functions that nobody calls"
+  ],
+  [
    "fix",
-   "three mistakes in directives and headers"
+   "two mistakes in conditions and includes"
   ],
   [
    "cr",
-   "carriage returns cost nothing in files that end each line with both"
+   "carriage returns are checked just in front of the lexer"
   ],
   [
    "mem",

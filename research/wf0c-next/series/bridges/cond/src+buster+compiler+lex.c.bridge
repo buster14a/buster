@@ -535,7 +535,7 @@ static inline __attribute__((always_inline)) bool wf_if_operand(WfEngine* eng, c
     }
     else if (ok && w->text[p + 1u] != '(')
     {
-        ok = !(len == 7u && memcmp(s + at, "defined", 7u) == 0) && (wf_try_get_macro_int_exact(eng, s + at, len, out) || wf_pp_if_name_value(eng, s, at, len, &end, n, out));
+        ok = !(len == 7u && memcmp(s + at, "defined", 7u) == 0) && (wf_try_get_macro_int_exact(eng, s + at, len, out) || wf_pp_if_name_value(eng, s, at, len, &end, out));
     }
     else if (ok)
     {
