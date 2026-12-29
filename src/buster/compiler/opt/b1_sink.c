@@ -389,6 +389,13 @@ static uint32_t wf_sink_handle_return(WfB1SinkCtx* sink, uint32_t p, uint32_t bo
 // 3. Expression Sink Callbacks (called by compiler/lower.c's wf_eval_expr)
 // ---------------------------------------------------------------------------
 
+// The end of the argument that starts at P: the comma or the parenthesis after it.
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_sink_arg_end(const uint8_t* kinds, uint32_t p, uint32_t limit)
+{
+    return wf_list_value_end_cold(kinds, p, limit);
+}
+
 // The type of the expression from S to E as a value, which nothing evaluates.
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_sink_unevaluated_type(WfB1SinkCtx* sink, uint32_t s, uint32_t e)
@@ -436,7 +443,7 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
         const uint8_t param = params[n < 4u ? n : 3u];
         if (param == WF_BT_TYPED)
         {
-            const uint32_t end = wf_list_value_end_cold(kinds, p + 1u, limit);
+            const uint32_t end = wf_sink_arg_end(kinds, p + 1u, limit);
             typed = which == WF_BUILTIN_NONDETERMINISTIC ? wf_sink_unevaluated_type(sink, p + 1u, end) : typed;
             // -O0's copy of the reader finds the errors in it, but for a name's, which the typer finds.
             fc->unread = fc->unread || p + 2u != end || which != WF_BUILTIN_NONDETERMINISTIC;
@@ -444,7 +451,7 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
         }
         else if (param == WF_BT_CONSTANT)
         {
-            const uint32_t end = wf_list_value_end_cold(kinds, p + 1u, limit);
+            const uint32_t end = wf_sink_arg_end(kinds, p + 1u, limit);
             uint32_t next = p + 1u;
             imm = wf_const_count_cold(eng, p + 1u, end, WF_CONTEXT_OPERAND, &next);
             fc->unread = fc->unread || next != end;

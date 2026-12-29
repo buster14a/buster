@@ -8532,7 +8532,7 @@ static WfVal wf_emit_call_full_cold(
     if (!done && astart < rparen_pos)
     {
         bool parsed_fast = false;
-        if (BUSTER_UNLIKELY(wf_has_kind(tile->kind, astart, rparen_pos, WF_TOK_LBRACKET) || wf_has_kind(tile->kind, astart, rparen_pos, WF_TOK_QUESTION)))
+        if (BUSTER_UNLIKELY(wf_may_have_comma_operator(tile->kind, astart, rparen_pos)))
         {
             nargs = wf_call_scan_args_brackets_cold(eng, astart, rparen_pos, arg_s, arg_e);
             parsed_fast = true;

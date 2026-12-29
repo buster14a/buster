@@ -607,8 +607,7 @@ static uint32_t wf_ai_argument_end(const WfTile* tile, uint32_t s, uint32_t rp, 
     {
         e = wf_next_bit(tile->comma_mask, e + 1u, rp);
     }
-    const bool operators = wf_has_kind(tile->kind, s, e, WF_TOK_LBRACKET) || wf_has_kind(tile->kind, s, e, WF_TOK_QUESTION);
-    return BUSTER_UNLIKELY(operators) ? wf_find_comma(tile->kind, s, rp) : e;
+    return BUSTER_UNLIKELY(wf_may_have_comma_operator(tile->kind, s, e)) ? wf_find_comma(tile->kind, s, rp) : e;
 }
 
 // Loads v into reg as a value of the scalar type ty, as the initializer of a variable of that type is.

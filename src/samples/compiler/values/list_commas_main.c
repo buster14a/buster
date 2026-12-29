@@ -7,8 +7,10 @@
 struct LcPair { int a, b; };
 extern struct LcPair lc_static[];
 extern int lc_static_size, lc_static_count[2];
+int lc_table[4] = { 3, 20, 30, 40 };
 int lc_count(int), lc_count_offset(void), lc_count_designated(int), lc_literal(int), lc_types(int), lc_array(int), lc_rows(int), lc_pair(int), lc_pairs(int), lc_nested(int);
-int lc_arguments(int), lc_generic(int), lc_expect(int), lc_inlined(int);
+int lc_arguments(int), lc_generic(int), lc_expect(int), lc_inlined(int), lc_subscripts(int), lc_subscript_count(int);
+int lc_subscript_array(int), lc_subscript_pairs(int), lc_subscript_arguments(int), lc_declarators(int), lc_auto_types(int);
 
 int lc_add(int a, int b) { return a + b; }
 
@@ -39,6 +41,7 @@ int main(void)
 {
     static int (*const functions[])(int) = {
         lc_count, lc_count_designated, lc_literal, lc_types, lc_array, lc_rows, lc_pair, lc_pairs, lc_nested, lc_arguments, lc_generic, lc_expect, lc_inlined,
+        lc_subscripts, lc_subscript_count, lc_subscript_array, lc_subscript_pairs, lc_subscript_arguments, lc_declarators, lc_auto_types,
     };
     for (int x = 0; x < 2; x += 1)
     {
