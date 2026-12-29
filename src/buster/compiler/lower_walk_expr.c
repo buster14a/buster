@@ -40,10 +40,10 @@ __attribute__((noinline, section(".text.wf_opt_b1")))
 static WfB1Val wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
 #elif BUSTER_WF_WALK_REST
 BUSTER_WF_COLD_OZ
-static WfExprOut wf_eval_rest_cold(WfEngine* eng, WfVal first, uint32_t p, uint32_t d_osp)
+static WfExprOut wf_eval_rest_cold(WfEngine* eng, WfVal first, uint32_t from, uint32_t d_osp)
 #else
 BUSTER_WF_HOT_BE_PM
-static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
 #endif
 {
     const uint8_t* const restrict kinds = eng->tok_kind;
@@ -69,6 +69,9 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
         sink->vstk_vsp[ed] = 0u;
         sink->expr_depth = ed + 1u;
 #else
+    // The walk's three indexes, p, vsp and mc, have 64 bits. With 32 the compiler keeps some twice, and extends them for most of their uses as an
+    // address: 1% of the instructions that compiling sqlite3.c takes.
+    uint64_t p = from;
     WfExprOut result;
 
     if (BUSTER_UNLIKELY(eng->expr_stk_top >= (BUSTER_WF_EXPR_STACK_CAP - 32u)))
@@ -79,11 +82,13 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
     else
     {
 #endif
-        uint32_t vsp = 0u;
         uint32_t otop = 0u;
-#if !BUSTER_WF_WALK_IR
+#if BUSTER_WF_WALK_IR
+        uint32_t vsp = 0u;
+#else
+        uint64_t vsp = 0u;
         const uint32_t sb = eng->expr_stk_top;
-        uint32_t mc = eng->mop_count;
+        uint64_t mc = eng->mop_count;
 #if BUSTER_WF_WALK_REST
         WfVal vtop = first;
         bool skip_atom = true;
