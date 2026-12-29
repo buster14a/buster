@@ -734,7 +734,7 @@ struct B2GraphRows
     uint8_t op[BUSTER_B2G_ROWS];
     uint32_t op0[BUSTER_B2G_ROWS];
     uint32_t op1[BUSTER_B2G_ROWS];
-    uint64_t imm[BUSTER_B2G_ROWS];              // where a phi of other than two edges has its values
+    WfOptInstAux aux[BUSTER_B2G_ROWS];              // where a phi of other than two edges has its values
     uint32_t phi_args[BUSTER_B2G_PHI_ARGS];
     uint32_t phi_arg_count;
     uint32_t phi_blocks[BUSTER_B2G_BLOCKS];
@@ -797,12 +797,12 @@ static uint32_t b2g_operand(uint64_t* state, const B2GraphRows* r, uint32_t domi
 // The value that phi V takes over its block's edge K.
 static uint32_t b2g_phi_arg(const B2GraphRows* r, uint32_t v, uint32_t k)
 {
-    return r->op[v] != WF_IR_OP_PHI2 ? r->phi_args[wf_ir_aux_lo(r->imm[v]) + k] : k == 0u ? r->op0[v] : r->op1[v];
+    return r->op[v] != WF_IR_OP_PHI2 ? r->phi_args[wf_ir_aux_lo(r->aux[v].imm_u64) + k] : k == 0u ? r->op0[v] : r->op1[v];
 }
 
 static void b2g_set_phi_arg(B2GraphRows* r, uint32_t v, uint32_t k, uint32_t arg)
 {
-    uint32_t* const place = r->op[v] != WF_IR_OP_PHI2 ? &r->phi_args[wf_ir_aux_lo(r->imm[v]) + k] : k == 0u ? &r->op0[v] : &r->op1[v];
+    uint32_t* const place = r->op[v] != WF_IR_OP_PHI2 ? &r->phi_args[wf_ir_aux_lo(r->aux[v].imm_u64) + k] : k == 0u ? &r->op0[v] : &r->op1[v];
     *place = arg;
     r->takes = r->takes || (arg != BUSTER_WF_IR_VAL_NONE && arg >= r->rows);
 }
@@ -819,7 +819,7 @@ static void b2g_add_phis(B2Graph* g, B2GraphRows* r, uint32_t b, uint32_t from, 
     {
         r->at[v] = b;
         r->op[v] = edges == 2u ? WF_IR_OP_PHI2 : WF_IR_OP_PHI;
-        r->imm[v] = wf_ir_aux_pack(r->phi_arg_count, edges);
+        r->aux[v].imm_u64 = wf_ir_aux_pack(r->phi_arg_count, edges);
         r->phi_arg_count += edges != 2u ? edges : 0u;
         for (uint32_t k = 0u; k < edges; k += 1u)
         {
@@ -1106,7 +1106,7 @@ static bool b2g_live_rows(WfOptIrArena* scratch, const B2GraphEdges* edges, uint
             .op = r.op,
             .op0 = r.op0,
             .op1 = r.op1,
-            .imm_u64 = r.imm,
+            .aux = r.aux,
         };
         uint32_t top = 0u;
         for (uint32_t v = 0u; v < r.rows; v += 1u)
@@ -1185,6 +1185,781 @@ static bool b2g_live_rows(WfOptIrArena* scratch, const B2GraphEdges* edges, uint
     return ok;
 }
 
+#define BUSTER_B2GW_WORDS 10u
+#define BUSTER_B2GW_ROWS 48u
+#define BUSTER_B2GW_HOMES_MAX 528u
+#define BUSTER_B2GW_WRITES (BUSTER_B2G_BLOCKS * 4u)
+#define BUSTER_B2GW_RANDOM 500u
+
+typedef struct B2WideSet B2WideSet;
+struct B2WideSet
+{
+    uint64_t w[BUSTER_B2GW_WORDS];
+};
+
+static void b2gw_set(B2WideSet* s, uint32_t bit)
+{
+    s->w[bit >> 6] |= UINT64_C(1) << (bit & 63u);
+}
+
+static bool b2gw_has(const B2WideSet* s, uint32_t bit)
+{
+    return ((s->w[bit >> 6] >> (bit & 63u)) & 1u) != 0u;
+}
+
+static bool b2gw_eq(const B2WideSet* a, const B2WideSet* b)
+{
+    uint64_t diff = 0u;
+    for (uint32_t i = 0u; i < BUSTER_B2GW_WORDS; i += 1u)
+    {
+        diff |= a->w[i] ^ b->w[i];
+    }
+    return diff == 0u;
+}
+
+typedef struct B2WideSpec B2WideSpec;
+struct B2WideSpec
+{
+    uint32_t rows;
+    uint32_t homes;
+    uint32_t writes;
+    uint32_t at[BUSTER_B2GW_ROWS + BUSTER_B2GW_HOMES_MAX];
+    uint8_t op[BUSTER_B2GW_ROWS];
+    uint32_t op0[BUSTER_B2GW_ROWS];
+    uint32_t op1[BUSTER_B2GW_ROWS];
+    WfOptInstAux aux[BUSTER_B2GW_ROWS];
+    uint32_t phi_args[BUSTER_B2G_PHI_ARGS];
+    uint32_t phi_arg_count;
+    uint32_t phi_blocks[BUSTER_B2G_BLOCKS];
+    uint32_t phi_block_count;
+    bool takes;
+    WfOptHomeWrite write[BUSTER_B2GW_WRITES];
+    uint32_t written_in[BUSTER_B2GW_WRITES];
+    B2WideSet roots;
+    B2WideSet alive;
+    B2WideSet in[BUSTER_B2G_BLOCKS];
+    uint64_t kept;
+};
+
+static uint32_t b2gw_phi_arg(const B2WideSpec* s, uint32_t v, uint32_t k)
+{
+    return s->op[v] != WF_IR_OP_PHI2 ? s->phi_args[wf_ir_aux_lo(s->aux[v].imm_u64) + k] : k == 0u ? s->op0[v] : s->op1[v];
+}
+
+static void b2gw_set_phi_arg(B2WideSpec* s, uint32_t v, uint32_t k, uint32_t arg)
+{
+    uint32_t* const place = s->op[v] != WF_IR_OP_PHI2 ? &s->phi_args[wf_ir_aux_lo(s->aux[v].imm_u64) + k] : k == 0u ? &s->op0[v] : &s->op1[v];
+    *place = arg;
+    s->takes = s->takes || (arg != BUSTER_WF_IR_VAL_NONE && arg >= s->rows);
+}
+
+static void b2gw_add_phis(B2Graph* g, B2WideSpec* s, uint32_t b, uint32_t from, uint32_t to)
+{
+    const uint32_t edges = g->blocks[b].pred_count;
+    g->blocks[b].inst_off = from;
+    g->blocks[b].phi_count = to - from;
+    s->phi_blocks[s->phi_block_count] = b;
+    s->phi_block_count += to != from ? 1u : 0u;
+    for (uint32_t v = from; v < to; v += 1u)
+    {
+        s->at[v] = b;
+        s->op[v] = edges == 2u ? WF_IR_OP_PHI2 : WF_IR_OP_PHI;
+        s->aux[v].imm_u64 = wf_ir_aux_pack(s->phi_arg_count, edges);
+        s->phi_arg_count += edges != 2u ? edges : 0u;
+        for (uint32_t k = 0u; k < edges; k += 1u)
+        {
+            b2gw_set_phi_arg(s, v, k, BUSTER_WF_IR_VAL_NONE);
+        }
+    }
+}
+
+static void b2gw_add_row(B2WideSpec* s, uint32_t b, uint32_t op0, uint32_t op1, bool root)
+{
+    const uint32_t v = s->rows;
+    s->at[v] = b;
+    s->op[v] = WF_IR_OP_ADD;
+    s->op0[v] = op0;
+    s->op1[v] = op1;
+    if (root)
+    {
+        b2gw_set(&s->roots, v);
+    }
+    s->rows += 1u;
+}
+
+static void b2gw_add_write(B2Graph* g, B2WideSpec* s, uint32_t b, uint32_t home, uint32_t val)
+{
+    if (g->blocks[b].hw_count == 0u)
+    {
+        g->blocks[b].hw_off = s->writes;
+    }
+    s->write[s->writes] = (WfOptHomeWrite){ .home = home, .val = val };
+    s->written_in[s->writes] = b;
+    s->writes += 1u;
+    g->blocks[b].hw_count += 1u;
+}
+
+static void b2gw_take_rows(B2Graph* g, B2WideSpec* s)
+{
+    g->fn.inst_count = s->rows;
+    g->fn.home_count = s->homes;
+    g->fn.home_writes = s->write;
+    g->fn.home_write_count = s->writes;
+    g->fn.phi_args = s->phi_args;
+    g->fn.phi_arg_count = s->phi_arg_count;
+}
+
+static void b2gw_read(B2WideSpec* s, B2WideSet* reads, uint32_t b, uint32_t v)
+{
+    if (v != BUSTER_WF_IR_VAL_NONE)
+    {
+        b2gw_set(&s->alive, v);
+        if (v >= s->rows || s->at[v] != b)
+        {
+            b2gw_set(&reads[b], v);
+        }
+    }
+}
+
+// Independent multi-word least fixed point for up to 640 values (rows + wide homes).
+static void b2gw_solve(const B2Graph* g, const uint32_t* succs, B2WideSpec* s)
+{
+    const uint32_t nb = g->fn.block_count;
+    const uint32_t reached = b2g_reach(succs, 31u);
+    B2WideSet reads[BUSTER_B2G_BLOCKS];
+    B2WideSet makes[BUSTER_B2G_BLOCKS];
+    memset(reads, 0, sizeof(reads));
+    memset(makes, 0, sizeof(makes));
+    memset(s->in, 0, sizeof(s->in));
+    s->kept = 0u;
+    for (uint32_t v = 0u; v < s->rows; v += 1u)
+    {
+        b2gw_set(&makes[s->at[v]], v);
+    }
+    for (uint32_t k = 0u; k < s->writes; k += 1u)
+    {
+        b2gw_set(&makes[s->written_in[k]], s->rows + s->write[k].home);
+    }
+    s->alive = s->roots;
+    bool changed = true;
+    while (changed)
+    {
+        const B2WideSet prev_alive = s->alive;
+        B2WideSet taken[BUSTER_B2G_BLOCKS];
+        memset(taken, 0, sizeof(taken));
+        for (uint32_t v = 0u; v < s->rows; v += 1u)
+        {
+            if (b2gw_has(&s->alive, v))
+            {
+                const WfOptBlock* const blk = &g->blocks[s->at[v]];
+                const bool phi = s->op[v] != WF_IR_OP_ADD;
+                const uint32_t from = blk->pred_off;
+                for (uint32_t k = 0u; k < (phi ? blk->pred_count : 2u); k += 1u)
+                {
+                    const uint32_t b = phi ? g->preds[from + k] : s->at[v];
+                    const uint32_t arg = phi ? b2gw_phi_arg(s, v, k) : k == 0u ? s->op0[v] : s->op1[v];
+                    if ((reached >> b & 1u) != 0u)
+                    {
+                        b2gw_read(s, reads, b, arg);
+                        if (phi && arg != BUSTER_WF_IR_VAL_NONE)
+                        {
+                            b2gw_set(&taken[b], arg);
+                        }
+                    }
+                }
+            }
+        }
+        for (uint32_t k = 0u; k < s->writes; k += 1u)
+        {
+            const uint32_t wb = s->written_in[k];
+            const uint32_t hv = s->rows + s->write[k].home;
+            bool need = b2gw_has(&taken[wb], hv);
+            for (uint32_t to = succs[wb]; to != 0u && !need; to &= to - 1u)
+            {
+                need = b2gw_has(&s->in[__builtin_ctz(to)], hv);
+            }
+            if (need)
+            {
+                s->kept |= UINT64_C(1) << k;
+                b2gw_read(s, reads, wb, s->write[k].val);
+            }
+        }
+        changed = !b2gw_eq(&s->alive, &prev_alive);
+        for (uint32_t b = 0u; b < nb; b += 1u)
+        {
+            B2WideSet next = reads[b];
+            for (uint32_t to = succs[b]; to != 0u; to &= to - 1u)
+            {
+                const uint32_t sb = (uint32_t)__builtin_ctz(to);
+                for (uint32_t wi = 0u; wi < BUSTER_B2GW_WORDS; wi += 1u)
+                {
+                    next.w[wi] |= s->in[sb].w[wi] & ~makes[b].w[wi];
+                }
+            }
+            changed = changed || !b2gw_eq(&next, &s->in[b]);
+            s->in[b] = next;
+        }
+    }
+}
+
+// Verify wf_b2_soa_dce_homes_fixpoint + wf_b2_soa_live_dataflow against the exact multi-word oracle.
+// When INJECT_OOM is set, tighten the arena before every allocation inside the solver to verify clean failure without mutation.
+static bool b2gw_check(WfOptIrArena* scratch, const char* name, B2Graph* g, B2WideSpec* s, bool inject_oom)
+{
+    const size_t saved = scratch->used;
+    uint32_t succs[BUSTER_B2G_BLOCKS] = { 0u };
+    uint32_t order[BUSTER_B2G_BLOCKS];
+    uint32_t place[BUSTER_B2G_BLOCKS];
+    uint32_t depths[BUSTER_B2G_BLOCKS];
+    uint32_t layout[BUSTER_B2G_BLOCKS];
+    uint64_t live[BUSTER_B2GW_WORDS] = { 0u };
+    uint32_t uses[BUSTER_B2GW_ROWS + BUSTER_B2GW_HOMES_MAX] = { 0u };
+    uint8_t hw_live[BUSTER_B2GW_WRITES] = { 0u };
+    uint64_t pairs[BUSTER_B2GW_ROWS * 2u + BUSTER_B2GW_WRITES + BUSTER_B2G_PHI_ARGS + BUSTER_B2G_BLOCKS * 4u];
+    uint32_t wl[BUSTER_B2GW_ROWS];
+    WfB2SoaXbbAcc xacc = { .up_pairs = pairs };
+    WfOptB2FuncOut out = { .live_bits = live, .rpo_order = order, .rpo_num = place, .layout = order };
+    WfB2SoaCtx ctx = { .inst_bb = s->at, .use_cnt = uses, .hw_live = hw_live };
+    b2gw_take_rows(g, s);
+    bool ok = wf_b2_compute_rpo(scratch, &g->fn, order, place, &out.rpo_count);
+    const bool acyclic = (g->fn.flags & BUSTER_WF_IR_FN_ACYCLIC) != 0u;
+    if (ok && !acyclic)
+    {
+        out.layout = layout;
+        ok = wf_b2_compute_exact_loop_depth(scratch, &g->fn, order, place, out.rpo_count, depths, layout, &ctx.loops);
+    }
+    const char* what = "rpo or loops";
+    if (ok)
+    {
+        for (uint32_t ri = 0u; ri < out.rpo_count; ri += 1u)
+        {
+            const WfOptBlock* const blk = &g->blocks[order[ri]];
+            for (uint32_t si = 0u; si < blk->succ_count; si += 1u)
+            {
+                succs[order[ri]] |= UINT32_C(1) << g->succs[blk->succ_off + si];
+            }
+        }
+        b2gw_solve(g, succs, s);
+        ctx.phi_rpo_blocks = s->phi_blocks;
+        ctx.phi_bb_count = s->phi_block_count;
+        const WfOptSoAFunc sf = {
+            .base_fn = &g->fn,
+            .inst_count = s->rows,
+            .home_count = s->homes,
+            .val_count = s->rows + s->homes,
+            .op = s->op,
+            .op0 = s->op0,
+            .op1 = s->op1,
+            .aux = s->aux,
+        };
+        uint32_t top = 0u;
+        for (uint32_t v = 0u; v < s->rows; v += 1u)
+        {
+            if (b2gw_has(&s->roots, v))
+            {
+                live[v >> 6] |= UINT64_C(1) << (v & 63u);
+                wl[top] = v;
+                top += 1u;
+            }
+        }
+        wf_b2_soa_dce_drain_wl(&sf, &g->fn, live, uses, s->at, place, &xacc, wl, top);
+        if (inject_oom)
+        {
+            const size_t full_cap = scratch->cap;
+            const size_t base_used = scratch->used;
+            const uint32_t base_up = xacc.up_cnt;
+            uint64_t live_copy[BUSTER_B2GW_WORDS];
+            uint32_t uses_copy[BUSTER_B2GW_ROWS + BUSTER_B2GW_HOMES_MAX];
+            memcpy(live_copy, live, sizeof(live_copy));
+            memcpy(uses_copy, uses, sizeof(uses_copy));
+            uint32_t failed = 0u;
+            uint32_t passed = 0u;
+            for (size_t slack = 0u; slack <= 65536u && ok && passed == 0u; slack += 128u)
+            {
+                scratch->used = base_used;
+                scratch->cap = base_used + slack < full_cap ? base_used + slack : full_cap;
+                ctx.home_in = NULL;
+                xacc.up_cnt = base_up;
+                memset(hw_live, 0, sizeof(hw_live));
+                memcpy(live, live_copy, sizeof(live_copy));
+                memcpy(uses, uses_copy, sizeof(uses_copy));
+                if (wf_b2_soa_dce_homes_fixpoint(scratch, &sf, &g->fn, &out, &ctx, &xacc, wl))
+                {
+                    passed += 1u;
+                }
+                else
+                {
+                    failed += 1u;
+                    what = "oom left state mutated";
+                    ok = scratch->used == base_used && ctx.home_in == NULL && xacc.up_cnt == base_up;
+                    for (uint32_t k = 0u; k < s->writes && ok; k += 1u)
+                    {
+                        ok = hw_live[k] == 0u;
+                    }
+                }
+            }
+            scratch->cap = full_cap;
+            scratch->used = base_used;
+            ctx.home_in = NULL;
+            xacc.up_cnt = base_up;
+            memset(hw_live, 0, sizeof(hw_live));
+            memcpy(live, live_copy, sizeof(live_copy));
+            memcpy(uses, uses_copy, sizeof(uses_copy));
+            what = ok ? "oom did not trigger or did not recover" : what;
+            ok = ok && failed > 0u && passed > 0u;
+        }
+        if (ok)
+        {
+            what = "dce_homes_fixpoint failed";
+            ok = wf_b2_soa_dce_homes_fixpoint(scratch, &sf, &g->fn, &out, &ctx, &xacc, wl);
+        }
+        if (ok)
+        {
+            const bool want_home_in = ctx.loops.from != NULL && xacc.up_cnt != 0u && !s->takes;
+            what = "home_in presence mismatch";
+            ok = (ctx.home_in != NULL) == want_home_in;
+        }
+        if (ok && xacc.up_cnt != 0u)
+        {
+            const uint32_t vp = (sf.val_count + 63u) & ~63u;
+            what = "live_dataflow failed";
+            ok = wf_b2_soa_live_dataflow(scratch, &g->fn, &ctx, &out, &xacc, s->rows, sf.val_count, vp, acyclic);
+        }
+        for (uint32_t k = 0u; k < s->writes && ok; k += 1u)
+        {
+            what = "live writes differ";
+            ok = (hw_live[k] != 0u) == ((s->kept >> k & 1u) != 0u);
+        }
+        for (uint32_t v = 0u; v < s->rows && ok; v += 1u)
+        {
+            what = "live rows differ";
+            ok = (((live[v >> 6] >> (v & 63u)) & 1u) != 0u) == b2gw_has(&s->alive, v);
+        }
+        for (uint32_t ri = 0u; ri < out.rpo_count && ok; ri += 1u)
+        {
+            const uint32_t b = order[ri];
+            B2WideSet actual;
+            memset(&actual, 0, sizeof(actual));
+            if (xacc.up_cnt != 0u)
+            {
+                for (uint32_t wi = 0u; wi < out.live_in_stride_u64; wi += 1u)
+                {
+                    for (uint64_t bits = out.live_in_bits[(size_t)b * out.live_in_stride_u64 + wi]; bits != 0u; bits &= bits - 1u)
+                    {
+                        const uint32_t x = wi * 64u + (uint32_t)__builtin_ctzll(bits);
+                        const uint32_t v = out.live_in_xbb_val[x];
+                        what = "xbb_id mismatch";
+                        ok = ok && ctx.xbb_id[v] == x;
+                        b2gw_set(&actual, v);
+                    }
+                }
+            }
+            what = ok ? "live-in set differs" : what;
+            ok = ok && b2gw_eq(&actual, &s->in[b]);
+        }
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [wide homes]: %s (homes=%u): %s\n", name, s->homes, what);
+    }
+    scratch->used = saved;
+    return ok;
+}
+
+static bool b2gw_parse_edges(const char* text, B2GraphEdges* edges)
+{
+    memset(edges, 0, sizeof(*edges));
+    edges->blocks = 1u;
+    for (const char* p = text; *p != '\0'; p += 1)
+    {
+        const uint32_t b = edges->blocks - 1u;
+        if (*p == '/')
+        {
+            edges->blocks += 1u;
+        }
+        else
+        {
+            edges->to[b][edges->count[b]] = (uint8_t)(*p - '0');
+            edges->count[b] = (uint8_t)(edges->count[b] + 1u);
+        }
+    }
+    return edges->blocks <= BUSTER_B2G_BLOCKS;
+}
+
+// Hand-crafted wide-home graph topologies testing transparent routing, late reads, loops, unreachable preds,
+// irreducible cycles, direct home phis, and allocation failure across 64/65/512/513 homes (#5620 W9).
+static bool b2gw_run_case(WfOptIrArena* scratch, uint32_t kind, uint32_t homes)
+{
+    static const char* const names[] = {
+        "transparent fork and join with equal writer",
+        "transparent join with unequal writers",
+        "late reads in bypassed and retained blocks",
+        "direct self-loop with written and invariant homes",
+        "bypassed-tail loop with backedge routed to header",
+        "3-level nested loops with outer/mid/inner writes and invariants",
+        "unreachable predecessor first in pred list",
+        "irreducible cycle with two entries",
+        "direct home phi input fallback",
+        "zero-loop acyclic diamond",
+    };
+    static const char* const cfgs[] = {
+        "12/3/3/4/",
+        "12/3/3/4/",
+        "1/2/3/4/",
+        "1/12/",
+        "1/23/1/",
+        "1/2/35/42/3/16/",
+        "2/23/34/2/",
+        "12/2/13/",
+        "1/23/1/",
+        "12/3/3/",
+    };
+    B2GraphEdges edges;
+    B2Graph g;
+    B2WideSpec s;
+    memset(&s, 0, sizeof(s));
+    s.homes = homes;
+    const uint32_t h_hi = homes - 1u;
+    const uint32_t h_mid = homes > 64u ? 64u : 63u;
+    const uint32_t h_lo = 0u;
+    const uint32_t h_dead = 1u;
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    bool ok = b2gw_parse_edges(cfgs[kind], &edges) && b2g_make(scratch, &g, &edges);
+    if (ok)
+    {
+        if (kind == 0u)
+        {
+            // Equal writer fork/join: bb0 writes h_lo, h_hi, h_dead; bb0 itself reads h_dead (must not wake its own write);
+            // bypassed join bb3 reads h_lo and h_hi (must go to needed[route[0]] and wake bb0's writes).
+            b2gw_add_row(&s, 0u, none, none, false);
+            b2gw_add_row(&s, 0u, s.rows + 1u + h_dead, none, true);
+            b2gw_add_row(&s, 3u, s.rows + h_lo, s.rows + h_hi, true);
+            s.op0[1] = s.rows + h_dead;
+            s.op0[2] = s.rows + h_lo;
+            s.op1[2] = s.rows + h_hi;
+            b2gw_add_write(&g, &s, 0u, h_lo, 0u);
+            b2gw_add_write(&g, &s, 0u, h_hi, 0u);
+            b2gw_add_write(&g, &s, 0u, h_dead, 0u);
+        }
+        else if (kind == 1u)
+        {
+            // Unequal writers at join bb3: bb0 writes h_lo, h_hi; bb1 writes h_lo, h_mid; bb2 writes none.
+            // Reading h_lo in bb3 wakes both bb1's write and bb0's write via bb2.
+            b2gw_add_row(&s, 0u, none, none, false);
+            b2gw_add_row(&s, 1u, none, none, false);
+            b2gw_add_row(&s, 3u, 0u, 0u, true);
+            b2gw_add_row(&s, 3u, 0u, none, true);
+            s.op0[2] = s.rows + h_lo;
+            s.op1[2] = s.rows + h_mid;
+            s.op0[3] = s.rows + h_hi;
+            b2gw_add_write(&g, &s, 0u, h_lo, 0u);
+            b2gw_add_write(&g, &s, 0u, h_hi, 0u);
+            b2gw_add_write(&g, &s, 1u, h_lo, 1u);
+            b2gw_add_write(&g, &s, 1u, h_mid, 1u);
+        }
+        else if (kind == 2u)
+        {
+            // Chain 0 -> 1 -> 2 -> 3 -> 4 where bb2 is bypassed to bb1.
+            // Root in bb4 reads h_lo -> wakes bb3's write -> drains row in bb2 reading h_hi (late read in bypassed block)
+            // -> wakes bb1's write of h_hi -> drains row in bb1 reading h_mid (late read in retained block) -> wakes bb0's write.
+            b2gw_add_row(&s, 0u, none, none, false); // r0: value for bb0 write of h_mid
+            b2gw_add_row(&s, 1u, 0u, none, false);   // r1: reads h_mid in retained bb1
+            b2gw_add_row(&s, 2u, 0u, none, false);   // r2: reads h_hi in bypassed bb2
+            b2gw_add_row(&s, 3u, 2u, none, false);   // r3: value for bb3 write of h_lo
+            b2gw_add_row(&s, 4u, 0u, none, true);    // r4: root reading h_lo
+            b2gw_add_row(&s, 1u, 0u, none, false);   // r5: dead value for bb1 dead write
+            s.op0[1] = s.rows + h_mid;
+            s.op0[2] = s.rows + h_hi;
+            s.op0[4] = s.rows + h_lo;
+            s.op0[5] = s.rows + h_dead;
+            b2gw_add_write(&g, &s, 0u, h_mid, 0u);
+            b2gw_add_write(&g, &s, 1u, h_hi, 1u);
+            b2gw_add_write(&g, &s, 1u, h_dead, 5u);
+            b2gw_add_write(&g, &s, 3u, h_lo, 3u);
+        }
+        else if (kind == 3u)
+        {
+            // Self-loop 0 -> 1, 1 -> 1, 2: h_lo written in 0 and 1, h_hi written only in 0, both read in 1.
+            b2gw_add_row(&s, 0u, none, none, false);
+            b2gw_add_row(&s, 1u, 0u, 0u, true);
+            b2gw_add_row(&s, 1u, none, none, false);
+            s.op0[1] = s.rows + h_lo;
+            s.op1[1] = s.rows + h_hi;
+            b2gw_add_write(&g, &s, 0u, h_lo, 0u);
+            b2gw_add_write(&g, &s, 0u, h_hi, 0u);
+            b2gw_add_write(&g, &s, 1u, h_lo, 2u);
+            b2gw_add_write(&g, &s, 1u, h_dead, 2u);
+        }
+        else if (kind == 4u)
+        {
+            // Bypassed-tail loop 0 -> 1 -> 2 -> 1, 1 -> 3: bb2 has no writes (route[2] == route[1], backedge has dst == rid).
+            b2gw_add_row(&s, 0u, none, none, false);
+            b2gw_add_row(&s, 1u, 0u, 0u, true);
+            b2gw_add_row(&s, 2u, 0u, none, true);
+            s.op0[1] = s.rows + h_lo;
+            s.op1[1] = s.rows + h_hi;
+            s.op0[2] = s.rows + h_mid;
+            b2gw_add_write(&g, &s, 0u, h_lo, 0u);
+            b2gw_add_write(&g, &s, 0u, h_hi, 0u);
+            b2gw_add_write(&g, &s, 0u, h_mid, 0u);
+            b2gw_add_write(&g, &s, 1u, h_lo, 0u);
+            b2gw_add_write(&g, &s, 1u, h_mid, 0u);
+        }
+        else if (kind == 5u)
+        {
+            // 3-level nested loops with header exits: 0 -> 1 -> 2 -> 3 -> 4 -> 3; 3 -> 2; 2 -> 5 -> 1, 6.
+            // Inner latch bb4 exits only via backedge to bb3, so h_outer_inv (bb1) and h_mid_inv (bb2)
+            // reach bb4 strictly through header inheritance while h_outer_killed (written in bb5) is masked out.
+            const uint32_t h_outer_inv = h_hi;
+            const uint32_t h_outer_killed = homes - 2u;
+            const uint32_t h_mid_inv = 63u;
+            const uint32_t h_inner_wr = 0u;
+            b2gw_add_row(&s, 0u, none, none, false);
+            b2gw_add_row(&s, 1u, 0u, 0u, true);
+            b2gw_add_row(&s, 2u, 0u, none, true);
+            b2gw_add_row(&s, 3u, 0u, none, true);
+            s.op0[1] = s.rows + h_outer_inv;
+            s.op1[1] = s.rows + h_outer_killed;
+            s.op0[2] = s.rows + h_mid_inv;
+            s.op0[3] = s.rows + h_inner_wr;
+            b2gw_add_write(&g, &s, 0u, h_outer_inv, 0u);
+            b2gw_add_write(&g, &s, 0u, h_outer_killed, 0u);
+            b2gw_add_write(&g, &s, 0u, h_mid_inv, 0u);
+            b2gw_add_write(&g, &s, 0u, h_inner_wr, 0u);
+            b2gw_add_write(&g, &s, 0u, h_dead, 0u);
+            b2gw_add_write(&g, &s, 1u, h_dead, 0u);
+            b2gw_add_write(&g, &s, 4u, h_inner_wr, 0u);
+            b2gw_add_write(&g, &s, 5u, h_outer_killed, 0u);
+            b2gw_add_write(&g, &s, 5u, h_mid_inv, 0u);
+            b2gw_add_write(&g, &s, 5u, h_dead, 0u);
+        }
+        else if (kind == 6u)
+        {
+            // Unreachable block 1 is the first pred of block 3 (bypassable) and second pred of loop header 2.
+            b2gw_add_row(&s, 0u, none, none, false);
+            b2gw_add_row(&s, 2u, 0u, 0u, true);
+            b2gw_add_row(&s, 3u, 0u, none, true);
+            s.op0[1] = s.rows + h_lo;
+            s.op1[1] = s.rows + h_hi;
+            s.op0[2] = s.rows + h_mid;
+            b2gw_add_write(&g, &s, 0u, h_lo, 0u);
+            b2gw_add_write(&g, &s, 0u, h_hi, 0u);
+            b2gw_add_write(&g, &s, 0u, h_mid, 0u);
+            b2gw_add_write(&g, &s, 1u, h_hi, 0u);
+            b2gw_add_write(&g, &s, 2u, h_lo, 0u);
+        }
+        else if (kind == 7u)
+        {
+            // Irreducible cycle 0 -> 1, 2; 1 -> 2; 2 -> 1, 3.
+            b2gw_add_row(&s, 0u, none, none, false);
+            b2gw_add_row(&s, 1u, 0u, none, true);
+            b2gw_add_row(&s, 2u, 0u, none, true);
+            b2gw_add_row(&s, 3u, 0u, none, true);
+            s.op0[1] = s.rows + h_lo;
+            s.op0[2] = s.rows + h_hi;
+            s.op0[3] = s.rows + h_mid;
+            b2gw_add_write(&g, &s, 0u, h_lo, 0u);
+            b2gw_add_write(&g, &s, 0u, h_hi, 0u);
+            b2gw_add_write(&g, &s, 1u, h_mid, 0u);
+            b2gw_add_write(&g, &s, 2u, h_lo, 0u);
+        }
+        else if (kind == 8u)
+        {
+            // Direct home phi input in loop header 1 (forces fallback to stock solver).
+            b2gw_add_phis(&g, &s, 1u, 0u, 1u);
+            s.rows = 1u;
+            b2gw_add_row(&s, 0u, none, none, false);
+            b2gw_add_row(&s, 3u, 0u, none, true);
+            for (uint32_t k = 0u; k < g.blocks[1].pred_count; k += 1u)
+            {
+                const bool back = g.preds[g.blocks[1].pred_off + k] == 2u;
+                b2gw_set_phi_arg(&s, 0u, k, back ? s.rows + h_hi : 1u);
+            }
+            b2gw_add_write(&g, &s, 2u, h_hi, 1u);
+            b2gw_add_write(&g, &s, 2u, h_dead, 1u);
+        }
+        else
+        {
+            // Zero-loop acyclic diamond 0 -> 1, 2; 1 -> 3; 2 -> 3.
+            b2gw_add_row(&s, 0u, none, none, false);
+            b2gw_add_row(&s, 3u, 0u, 0u, true);
+            s.op0[1] = s.rows + h_lo;
+            s.op1[1] = s.rows + h_hi;
+            b2gw_add_write(&g, &s, 0u, h_lo, 0u);
+            b2gw_add_write(&g, &s, 0u, h_hi, 0u);
+            b2gw_add_write(&g, &s, 1u, h_hi, 0u);
+        }
+        const bool inject_oom = kind == 5u && homes == 513u;
+        ok = b2gw_check(scratch, names[kind], &g, &s, inject_oom);
+    }
+    return ok;
+}
+
+// Random wide-home graph exercising >64 and >512 homes with sparse active indices across all ZMM lanes.
+static bool b2gw_run_random(WfOptIrArena* scratch, uint64_t* state, uint32_t homes)
+{
+    B2GraphEdges edges;
+    B2Graph g;
+    B2WideSpec s;
+    b2g_grow(state, &edges);
+    memset(&s, 0, sizeof(s));
+    s.homes = homes;
+    bool ok = b2g_make(scratch, &g, &edges);
+    if (ok)
+    {
+        const uint32_t nb = g.fn.block_count;
+        uint32_t succs[BUSTER_B2G_BLOCKS] = { 0u };
+        for (uint32_t b = 0u; b < nb; b += 1u)
+        {
+            for (uint32_t k = 0u; k < g.blocks[b].succ_count; k += 1u)
+            {
+                succs[b] |= UINT32_C(1) << g.succs[g.blocks[b].succ_off + k];
+            }
+        }
+        const uint32_t reached = b2g_reach(succs, 31u);
+        uint32_t dom[BUSTER_B2G_BLOCKS] = { 0u };
+        for (uint32_t b = 0u; b < nb; b += 1u)
+        {
+            const uint32_t behind = (reached >> b & 1u) != 0u ? reached & ~b2g_reach(succs, b) : 0u;
+            for (uint32_t todo = behind; todo != 0u; todo &= todo - 1u)
+            {
+                dom[__builtin_ctz(todo)] |= UINT32_C(1) << b;
+            }
+        }
+        // Pick 12 active home indices spanning low, 63/64, and high (511/512) words.
+        uint32_t active[12];
+        active[0] = 0u;
+        active[1] = 1u;
+        active[2] = 63u;
+        active[3] = homes > 64u ? 64u : 62u;
+        active[4] = homes - 1u;
+        active[5] = homes - 2u;
+        for (uint32_t i = 6u; i < 12u; i += 1u)
+        {
+            active[i] = b2g_random(state, homes);
+        }
+        const uint32_t nrows = 16u + b2g_random(state, BUSTER_B2GW_ROWS - 16u);
+        s.rows = nrows;
+        const uint32_t phi_mode = b2g_random(state, 5u);
+        uint32_t first_row = 0u;
+        for (uint32_t b = 1u; b < nb && phi_mode != 0u; b += 1u)
+        {
+            const uint32_t some = (reached >> b & 1u) != 0u && g.blocks[b].pred_count > 0u && first_row + 2u < nrows ? b2g_random(state, 2u) : 0u;
+            if (some != 0u)
+            {
+                b2gw_add_phis(&g, &s, b, first_row, first_row + some);
+                first_row += some;
+            }
+        }
+        for (uint32_t v = first_row; v < nrows; v += 1u)
+        {
+            uint32_t b = b2g_random(state, nb);
+            if ((reached >> b & 1u) == 0u)
+            {
+                b = 0u;
+            }
+            s.at[v] = b;
+            s.op[v] = WF_IR_OP_ADD;
+            uint32_t ops[2] = { BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
+            for (uint32_t j = 0u; j < 2u; j += 1u)
+            {
+                const uint32_t pick = b2g_random(state, 3u);
+                if (pick == 0u)
+                {
+                    ops[j] = nrows + active[b2g_random(state, 12u)];
+                }
+                else if (pick == 1u && v > 0u)
+                {
+                    const uint32_t cand = b2g_random(state, v);
+                    if ((dom[b] >> s.at[cand] & 1u) != 0u)
+                    {
+                        ops[j] = cand;
+                    }
+                }
+            }
+            s.op0[v] = ops[0];
+            s.op1[v] = ops[1];
+            if (b2g_random(state, 5u) == 0u)
+            {
+                b2gw_set(&s.roots, v);
+            }
+        }
+        for (uint32_t v = 0u; v < first_row; v += 1u)
+        {
+            const WfOptBlock* const blk = &g.blocks[s.at[v]];
+            for (uint32_t k = 0u; k < blk->pred_count; k += 1u)
+            {
+                const uint32_t pr = g.preds[blk->pred_off + k];
+                uint32_t arg = BUSTER_WF_IR_VAL_NONE;
+                if (phi_mode == 4u && b2g_random(state, 3u) == 0u)
+                {
+                    arg = nrows + active[b2g_random(state, 12u)];
+                }
+                else
+                {
+                    const uint32_t cand = b2g_random(state, nrows);
+                    if ((dom[pr] >> s.at[cand] & 1u) != 0u)
+                    {
+                        arg = cand;
+                    }
+                }
+                b2gw_set_phi_arg(&s, v, k, arg);
+            }
+        }
+        for (uint32_t b = 0u; b < nb; b += 1u)
+        {
+            // Leave roughly half of blocks write-free so transparent routing runs often.
+            const uint32_t some = b2g_random(state, 2u) == 0u ? 0u : 1u + b2g_random(state, 3u);
+            uint32_t used_mask = 0u;
+            for (uint32_t j = 0u; j < some && s.writes < BUSTER_B2GW_WRITES; j += 1u)
+            {
+                const uint32_t slot = b2g_random(state, 12u);
+                if ((used_mask >> slot & 1u) == 0u)
+                {
+                    used_mask |= UINT32_C(1) << slot;
+                    uint32_t val = nrows + active[b2g_random(state, 12u)];
+                    if (b2g_random(state, 2u) == 0u)
+                    {
+                        const uint32_t cand = b2g_random(state, nrows);
+                        if ((dom[b] >> s.at[cand] & 1u) != 0u)
+                        {
+                            val = cand;
+                        }
+                    }
+                    b2gw_add_write(&g, &s, b, active[slot], val);
+                }
+            }
+        }
+        ok = b2gw_check(scratch, "random wide graph", &g, &s, false);
+    }
+    return ok;
+}
+
+static bool b2g_run_wide_homes(WfOptIrArena* scratch, bool quiet)
+{
+    static const uint32_t boundaries[] = { 64u, 65u, 512u, 513u };
+    static const uint32_t rand_homes[] = { 64u, 65u, 70u, 512u, 513u, 520u };
+    bool ok = true;
+    for (uint32_t kind = 0u; kind < 10u && ok; kind += 1u)
+    {
+        for (uint32_t bi = 0u; bi < sizeof(boundaries) / sizeof(boundaries[0]) && ok; bi += 1u)
+        {
+            ok = b2gw_run_case(scratch, kind, boundaries[bi]);
+        }
+    }
+    uint64_t state = UINT64_C(0x5620000956200009);
+    for (uint32_t k = 0u; k < BUSTER_B2GW_RANDOM && ok; k += 1u)
+    {
+        ok = b2gw_run_random(scratch, &state, rand_homes[k % (sizeof(rand_homes) / sizeof(rand_homes[0]))]);
+    }
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: wide-home solver matches fixed point on 40 boundary cases (64/65/512/513 homes, joins, late reads, nested loops, OOM) and %u random graphs\n",
+               BUSTER_B2GW_RANDOM);
+    }
+    return ok;
+}
+
 static bool b2_run_graphs(bool quiet)
 {
     static const uint32_t nests[] = { 1u, 2u, 3u, 7u, 25u, 26u, 64u, 65u, 200u, 1000u };
@@ -1193,10 +1968,14 @@ static bool b2_run_graphs(bool quiet)
     memset(&scratch, 0, sizeof(scratch));
     memset(&tally, 0, sizeof(tally));
     uint64_t tried = 0u;
-    bool ok = wf_opt_ir_arena_init(&scratch, UINT64_C(1) << 20) && b2g_live_phi(false) && b2g_live_phi(true);
+    bool ok = wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20) && b2g_live_phi(false) && b2g_live_phi(true);
     for (uint32_t k = 0u; k < 8u && ok; k += 1u)
     {
         ok = b2g_live_strips(&scratch, (k & 1u) != 0u, (k & 2u) != 0u ? 514u : 64u, (k & 4u) != 0u);
+    }
+    if (ok)
+    {
+        ok = b2g_run_wide_homes(&scratch, quiet);
     }
     for (uint32_t c = 0u; c < sizeof(b2g_cases) / sizeof(b2g_cases[0]) && ok; c += 1u)
     {
