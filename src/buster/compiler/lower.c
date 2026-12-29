@@ -31007,11 +31007,11 @@ static uint32_t wf_lower_global_fn_item_cold(WfEngine* eng, uint32_t p, uint32_t
     return p;
 }
 
-// Lowers a file-scope declaration of the type spec from the declarator at p on, up to its `;`: functions, tentative definitions,
-// arrays with and without a size, and initializers of every kind. FIRST is the first declarator, if the caller has read it; its name
-// has its type's code then.
+// Lowers a file-scope declaration of the type spec from the declarator at p on, up to its `;` (or `,` when
+// stop_at_comma is set): functions, tentative definitions, arrays with and without a size, and initializers of every
+// kind. FIRST is the first declarator, if the caller has read it; its name has its type's code then.
 BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t count, const WfDeclItem* first, WfType spec, uint32_t flags)
+static uint32_t wf_lower_global_decl_slow_ex(WfEngine* eng, uint32_t p, uint32_t count, const WfDeclItem* first, WfType spec, uint32_t flags, bool stop_at_comma)
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
@@ -31059,6 +31059,10 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             p = wf_lower_global_fn_item_cold(eng, p, count, &item, flags);
             if (p < count && kinds[p] == WF_TOK_COMMA)
             {
+                if (stop_at_comma)
+                {
+                    break;
+                }
                 p += 1u;
                 continue;
             }
@@ -31496,18 +31500,35 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
 
         if (p < count && kinds[p] == WF_TOK_COMMA)
         {
+            if (stop_at_comma)
+            {
+                break;
+            }
             p += 1u;
             eng->decl_own_link = own_link;
             continue;
         }
         break;
     }
-    wf_expect(eng, p < count && kinds[p] == WF_TOK_SEMI, p);
-    if (p < count && kinds[p] == WF_TOK_SEMI)
+    if (!stop_at_comma)
     {
-        p += 1u;
+        wf_expect(eng, p < count && kinds[p] == WF_TOK_SEMI, p);
+        if (p < count && kinds[p] == WF_TOK_SEMI)
+        {
+            p += 1u;
+        }
+    }
+    else
+    {
+        wf_expect(eng, p < count && (kinds[p] == WF_TOK_COMMA || kinds[p] == WF_TOK_SEMI), p);
     }
     return p;
+}
+
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t count, const WfDeclItem* first, WfType spec, uint32_t flags)
+{
+    return wf_lower_global_decl_slow_ex(eng, p, count, first, spec, flags, false);
 }
 
 // Lowers a file-scope declaration whose first declarator's name stands before p, with the type t from its stars, which the name has
@@ -33003,6 +33024,314 @@ static void wf_stream_init_join_cold(WfEngine* eng, uint32_t size)
     }
 }
 
+// Restores the declaration-specifier attributes saved when a streamed declaration began (#6458).
+BUSTER_WF_COLD
+static void wf_stream_restore_specs_cold(WfEngine* eng, const WfStreamInit* si)
+{
+    eng->decl_is_weak = si->spec_is_weak;
+    eng->decl_is_inline = si->spec_is_inline;
+    eng->decl_is_gnu_inline = si->spec_is_gnu_inline;
+    eng->decl_keep_fn = si->spec_keep_fn;
+    eng->decl_is_tls = false;
+    eng->decl_vec_size = si->spec_vec_size;
+    eng->decl_attr_align = si->spec_attr_align;
+    eng->decl_req_align = si->spec_req_align;
+    eng->decl_spec_req = si->spec_req_align;
+    eng->decl_alias_target_id = si->spec_alias;
+    eng->decl_link_attrs = si->spec_link_attrs;
+    eng->decl_attr_vis = si->spec_attr_vis;
+    eng->decl_target_bits = si->spec_target_bits;
+    eng->decl_section_id = si->spec_section_id;
+    eng->decl_ctor_prio = si->spec_ctor_prio;
+    eng->decl_dtor_prio = si->spec_dtor_prio;
+    eng->decl_ifunc_id = si->spec_ifunc_id;
+    eng->decl_own_link = 0u;
+    eng->decl_attr_mode = 0u;
+}
+
+// Scans one declarator starting at p for its terminating `,` or `;`, or for an unclosed `= {` initializer that spans tiles.
+// Balanced `{...}` blocks are skipped via top_end_mask in O(words). Returns WF_TOK_COMMA, WF_TOK_SEMI, WF_TOK_LBRACE, or WF_TOK_EOF.
+BUSTER_WF_COLD
+static uint8_t wf_stream_scan_decl_cold(const WfTile* tile, uint32_t p, uint32_t count, uint32_t* end_pos)
+{
+    const uint8_t* const kinds = tile->kind;
+    uint32_t pd = 0u;
+    uint32_t bd = 0u;
+    uint32_t qd = 0u;
+    uint8_t found = WF_TOK_EOF;
+    uint32_t pos = count;
+    for (uint32_t q = p; q < count && found == WF_TOK_EOF;)
+    {
+        const uint8_t k = kinds[q];
+        if (k == WF_TOK_LPAREN)
+        {
+            pd += 1u;
+            q += 1u;
+        }
+        else if (k == WF_TOK_RPAREN)
+        {
+            pd -= pd > 0u ? 1u : 0u;
+            q += 1u;
+        }
+        else if (k == WF_TOK_LBRACKET)
+        {
+            bd += 1u;
+            q += 1u;
+        }
+        else if (k == WF_TOK_RBRACKET)
+        {
+            bd -= bd > 0u ? 1u : 0u;
+            q += 1u;
+        }
+        else if (pd == 0u && bd == 0u && k == WF_TOK_QUESTION)
+        {
+            qd += 1u;
+            q += 1u;
+        }
+        else if (pd == 0u && bd == 0u && k == WF_TOK_COLON)
+        {
+            qd -= qd > 0u ? 1u : 0u;
+            q += 1u;
+        }
+        else if (pd == 0u && bd == 0u && k == WF_TOK_LBRACE)
+        {
+            const uint32_t close = wf_next_close_top(tile, q + 1u, count);
+            if (close >= count)
+            {
+                if (q > p && kinds[q - 1u] == WF_TOK_ASSIGN)
+                {
+                    found = WF_TOK_LBRACE;
+                    pos = q - 1u;
+                }
+                break;
+            }
+            q = close + 1u;
+        }
+        else if (pd == 0u && bd == 0u && (k == WF_TOK_SEMI || (k == WF_TOK_COMMA && qd == 0u)))
+        {
+            found = k;
+            pos = q;
+        }
+        else
+        {
+            q += 1u;
+        }
+    }
+    *end_pos = pos;
+    return found;
+}
+
+// Begins streaming the object declarator at p whose `= {` initializer does not close in this tile (#6458).
+// On success returns true, sets *out_p to the `{`, and switches si->state to WF_STREAM_INIT.
+BUSTER_WF_COLD
+static bool wf_stream_init_start_obj_cold(WfEngine* eng, uint32_t p, uint32_t count, uint32_t* out_p)
+{
+    WfStreamInit* const si = &eng->stream_init;
+    const uint8_t* const kinds = eng->tile->kind;
+#if BUSTER_WF_OPT
+    const uint32_t decl_start = p;
+#endif
+    bool ok = false;
+    wf_stream_restore_specs_cold(eng, si);
+    WfDeclItem item;
+    p = wf_parse_decl_item_cold(eng, p, count, si->spec, WF_DECL_MODE_FILE, wf_walk_type(), &item);
+    if (item.ok && item.name_id != 0u && !item.is_function && !wf_ty_is_fn_type(item.type.word))
+    {
+        const uint32_t cur_name = item.name_id;
+        wf_note_ident_vis(eng, cur_name, wf_decl_vis(eng));
+        bool label_seen = false;
+        while (p < count && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM))
+        {
+            if (kinds[p] == WF_TOK_KW_ATTRIBUTE)
+            {
+                wf_skip_attr_cold(eng, &p, count, NULL);
+            }
+            else
+            {
+                wf_parse_object_label_cold(eng, &p, count, cur_name, &label_seen);
+            }
+        }
+        wf_note_decl_link(eng, cur_name);
+        if (BUSTER_UNLIKELY(eng->decl_attr_mode != 0u))
+        {
+            wf_fail_cold(eng, "the mode attribute is supported only on typedefs");
+        }
+        else if (p + 1u < count && kinds[p] == WF_TOK_ASSIGN && kinds[p + 1u] == WF_TOK_LBRACE)
+        {
+#if BUSTER_WF_OPT
+            const uint32_t eq_pos = p;
+#endif
+            p += 1u; // consume `=`
+
+            WfType declared = item.type;
+            if (BUSTER_UNLIKELY(eng->binds[cur_name] != 0u))
+            {
+                declared = wf_take_count_before_cold(eng, cur_name, declared);
+            }
+            const bool unsized_brace = wf_type_is_array(declared) && !wf_type_array_is_counted(eng, declared);
+            const WfType element = unsized_brace ? wf_type_element(eng, declared) : declared;
+            wf_declare_ty_extra(eng, cur_name, declared.code);
+            const bool known = eng->binds[cur_name] != 0u;
+            if (BUSTER_UNLIKELY(known))
+            {
+                declared = wf_declare_object_again_cold(eng, cur_name, declared, si->decl_flags, true);
+            }
+            const uint32_t gty = declared.word;
+            const uint32_t min_sz = wf_type_byte_size(eng, gty);
+            wf_check_half_float(eng, gty);
+            if (BUSTER_UNLIKELY(eng->decl_req_align != 0u))
+            {
+                wf_note_object_align_cold(eng, cur_name);
+            }
+            uint32_t obj_req = wf_decl_req_align(eng, declared);
+            const uint32_t prior_code = wf_object_align_code(eng, cur_name);
+            if (BUSTER_UNLIKELY(prior_code != 0u))
+            {
+                const uint32_t prior_al = 1u << (prior_code - 1u);
+                if (prior_al > obj_req)
+                {
+                    obj_req = prior_al;
+                }
+            }
+            if (BUSTER_UNLIKELY(obj_req > 1u || eng->late_object_count != 0u))
+            {
+                obj_req = wf_noted_align_cold(eng, cur_name, obj_req, gty, false);
+            }
+            const uint32_t doff = wf_obj_offset(eng, eng->data_used, gty, obj_req, &eng->data_align);
+            if (doff + min_sz <= eng->data_cap)
+            {
+                if (min_sz > 0u)
+                {
+                    memset(eng->data_sec + doff, 0, min_sz);
+                }
+            }
+            else
+            {
+                wf_fail_cold(eng, "data section capacity exceeded");
+            }
+            if (doff + min_sz > eng->data_used)
+            {
+                eng->data_used = doff + min_sz;
+            }
+
+            const bool is_static = (si->decl_flags & 1u) != 0u;
+            if (unsized_brace && !is_static)
+            {
+                wf_note_ident_link(eng, cur_name, BUSTER_WF_LINK_LOG_COUNTED);
+            }
+            si->state = WF_STREAM_INIT;
+            si->unsized_brace = unsized_brace;
+            si->known = known;
+            si->sbind = is_static ? STB_LOCAL : (eng->decl_is_weak ? STB_WEAK : STB_GLOBAL);
+            si->cur_name = cur_name;
+            si->gty = gty;
+            si->element = element;
+            si->min_sz = min_sz;
+            si->first_reloc = eng->data_reloc_count;
+            eng->init_note_from = eng->init_note_count;
+            si->lit_align = 0u;
+            si->apart = false;
+            si->walk = wf_init_begin_cold(eng, WF_INIT_STATIC, (int32_t)doff, gty);
+            wf_bind_before_init_cold(eng, cur_name, WF_SYM_GLOBAL_DATA, gty);
+#if BUSTER_WF_OPT
+            wf_opt_stream_decls_record_cold(eng, decl_start, eq_pos);
+#endif
+            *out_p = p;
+            ok = !eng->failed;
+        }
+    }
+    if (!ok)
+    {
+        wf_expect(eng, false, p);
+        si->active = false;
+        si->state = WF_STREAM_NONE;
+        *out_p = count;
+    }
+    return ok;
+}
+
+// Finishes the current streamed object once its initializer's closing `}` has been read, and leaves si->state at WF_STREAM_AFTER.
+BUSTER_WF_COLD
+static void wf_stream_init_finish_obj_cold(WfEngine* eng)
+{
+    WfStreamInit* const si = &eng->stream_init;
+    uint32_t written = si->walk.end;
+    uint32_t gty = si->gty;
+    uint32_t min_sz = si->min_sz;
+    wf_init_end(eng, &si->walk);
+    if (si->unsized_brace && !wf_type_array_is_counted(eng, wf_type_make(gty, 0u)))
+    {
+        const uint32_t esz = wf_type_byte_size(eng, si->element.word);
+        const uint32_t final_cnt = esz > 0u ? ((written + esz - 1u) / esz) : si->walk.most;
+        gty = wf_counted_global_cold(eng, si->cur_name, si->element, final_cnt, si->known);
+        min_sz = wf_type_byte_size(eng, gty);
+    }
+    if (min_sz > written)
+    {
+        if ((uint32_t)si->walk.base + min_sz <= eng->data_cap)
+        {
+            memset(eng->data_sec + (uint32_t)si->walk.base + written, 0, min_sz - written);
+            written = min_sz;
+        }
+        else
+        {
+            wf_fail_cold(eng, "data section capacity exceeded");
+        }
+    }
+    if (BUSTER_UNLIKELY(si->apart && !eng->failed))
+    {
+        wf_stream_init_join_cold(eng, written);
+    }
+    const uint32_t off = (uint32_t)si->walk.base;
+    if (off + written > eng->data_used)
+    {
+        eng->data_used = off + written;
+    }
+    uint32_t sym_idx = eng->ident_sym_idx[si->cur_name];
+    if (sym_idx != 0u)
+    {
+        eng->bss_has_gaps = eng->bss_has_gaps || eng->syms[sym_idx].shndx == BUSTER_WF_SH_BSS;
+        const bool was_local = (eng->syms[sym_idx].bind == STB_LOCAL);
+        const bool is_local = (si->sbind == STB_LOCAL);
+        if (was_local != is_local)
+        {
+            if (is_local)
+            {
+                eng->local_sym_count += 1u;
+            }
+            else
+            {
+                eng->local_sym_count -= 1u;
+            }
+        }
+        eng->syms[sym_idx].shndx = BUSTER_WF_SH_DATA;
+        eng->syms[sym_idx].value = off;
+        eng->syms[sym_idx].size = written;
+        eng->syms[sym_idx].bind = si->sbind;
+        wf_sym_set_type(&eng->syms[sym_idx], STT_OBJECT);
+        wf_apply_pragma_visibility_sym(eng, si->cur_name, sym_idx);
+        if (eng->ident_asm_off[si->cur_name] != 0u)
+        {
+            eng->syms[sym_idx].name_off = eng->ident_asm_off[si->cur_name];
+        }
+    }
+    else
+    {
+        sym_idx = wf_add_sym_id(eng, si->cur_name, BUSTER_WF_SH_DATA, off, written, si->sbind, STT_OBJECT);
+        wf_set_ident_sym_idx(eng, si->cur_name, sym_idx);
+    }
+    eng->syms[sym_idx].type |= BUSTER_WF_SYM_HAS_VALUE;
+    wf_set_bind(eng, si->cur_name, wf_bind_sym(WF_SYM_GLOBAL_DATA, gty));
+    const WfType declared = wf_type_make(gty, wf_ident_code(eng, si->cur_name));
+    wf_note_const_object(eng, sym_idx, declared);
+    if (!wf_type_has_value(eng, declared))
+    {
+        wf_init_note_rewind(eng, eng->init_note_from);
+    }
+    si->apart = false;
+    si->state = WF_STREAM_AFTER;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_eof)
 {
@@ -33011,118 +33340,149 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
     const uint32_t count = tile->count;
     const uint8_t* const kinds = tile->kind;
     const uint32_t stop_at = is_eof ? count : (count > 1024u ? count - 1024u : 0u);
-    p += eng->stream_init_lead;
-
-    const bool open_size = si->min_sz == 0u || (si->gty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
-    if (open_size && !si->apart && wf_stream_init_has_lit_cold(kinds, p, count))
+    if (si->state == WF_STREAM_INIT)
     {
-        wf_stream_init_part_cold(eng);
+        p += eng->stream_init_lead;
     }
+    eng->stream_init_lead = 0u;
 
-    // The stream's walk is the bottom level of wf_init_global_run_cold, which initializes the compound literals its
-    // values name (#5443). Its frames stay where they are from tile to tile.
-    const uint32_t base = eng->ginit_top;
-    WfGInitLevel* const lv = wf_ginit_push_cold(eng, 0u, si->gty);
-    if (lv != NULL)
+    bool keep_going = true;
+    while (keep_going && si->active && !eng->failed)
     {
-        lv->walk = si->walk;
-        lv->state = WF_GINIT_ITEMS;
-        // The initializer may name the object, by its symbol: where it lies isn't known yet (#6178).
-        eng->init_self_id = si->cur_name;
-        eng->init_self_ty = si->gty;
-        eng->init_self_off = (uint32_t)si->walk.base;
-        eng->init_self_local = false;
-        p = wf_init_global_run_cold(eng, base, p, stop_at, count);
-        eng->init_self_id = 0u;
-        si->walk = lv->walk;
-    }
-    eng->ginit_top = base;
-
-    if (BUSTER_UNLIKELY(si->apart && eng->data_used > (uint32_t)si->walk.base))
-    {
-        wf_fail_cold(eng, "data section capacity exceeded");
-    }
-    if (lv == NULL || (!si->walk.fresh && eng->init_frame_top == si->walk.first))
-    {
-        if (p < count && kinds[p] == WF_TOK_SEMI)
+        if (si->state == WF_STREAM_INIT)
         {
-            p += 1u;
-        }
-        uint32_t written = si->walk.end;
-        uint32_t gty = si->gty;
-        uint32_t min_sz = si->min_sz;
-        if (si->unsized_brace && !wf_type_array_is_counted(eng, wf_type_make(gty, 0u)))
-        {
-            const uint32_t esz = wf_type_byte_size(eng, si->element.word);
-            const uint32_t final_cnt = esz > 0u ? ((written + esz - 1u) / esz) : si->walk.most;
-            gty = wf_counted_global_cold(eng, si->cur_name, si->element, final_cnt, si->known);
-            min_sz = wf_type_byte_size(eng, gty);
-        }
-        if (min_sz > written)
-        {
-            if ((uint32_t)si->walk.base + min_sz <= eng->data_cap)
+            const bool open_size = si->min_sz == 0u || (si->gty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
+            if (open_size && !si->apart && wf_stream_init_has_lit_cold(kinds, p, count))
             {
-                memset(eng->data_sec + (uint32_t)si->walk.base + written, 0, min_sz - written);
-                written = min_sz;
+                wf_stream_init_part_cold(eng);
             }
-            else
+
+            // The stream's walk is the bottom level of wf_init_global_run_cold, which initializes the compound literals its
+            // values name (#5443). Its frames stay where they are from tile to tile.
+            const uint32_t base = eng->ginit_top;
+            WfGInitLevel* const lv = wf_ginit_push_cold(eng, 0u, si->gty);
+            if (lv != NULL)
+            {
+                lv->walk = si->walk;
+                lv->state = WF_GINIT_ITEMS;
+                // The initializer may name the object, by its symbol: where it lies isn't known yet (#6178).
+                eng->init_self_id = si->cur_name;
+                eng->init_self_ty = si->gty;
+                eng->init_self_off = (uint32_t)si->walk.base;
+                eng->init_self_local = false;
+                p = wf_init_global_run_cold(eng, base, p, stop_at, count);
+                eng->init_self_id = 0u;
+                si->walk = lv->walk;
+            }
+            eng->ginit_top = base;
+
+            if (BUSTER_UNLIKELY(si->apart && eng->data_used > (uint32_t)si->walk.base))
             {
                 wf_fail_cold(eng, "data section capacity exceeded");
             }
-        }
-        if (BUSTER_UNLIKELY(si->apart && !eng->failed))
-        {
-            wf_stream_init_join_cold(eng, written);
-        }
-        const uint32_t off = (uint32_t)si->walk.base;
-        if (off + written > eng->data_used)
-        {
-            eng->data_used = off + written;
-        }
-        uint32_t sym_idx = eng->ident_sym_idx[si->cur_name];
-        if (sym_idx != 0u)
-        {
-            eng->bss_has_gaps = eng->bss_has_gaps || eng->syms[sym_idx].shndx == BUSTER_WF_SH_BSS;
-            const bool was_local = (eng->syms[sym_idx].bind == STB_LOCAL);
-            const bool is_local = (si->sbind == STB_LOCAL);
-            if (was_local != is_local)
+            if (lv == NULL || (!si->walk.fresh && eng->init_frame_top == si->walk.first))
             {
-                if (is_local)
+                wf_stream_init_finish_obj_cold(eng);
+            }
+            else
+            {
+                keep_going = false;
+            }
+        }
+        else if (si->state == WF_STREAM_AFTER)
+        {
+            if (p >= count)
+            {
+                if (is_eof)
                 {
-                    eng->local_sym_count += 1u;
+                    wf_expect(eng, false, p);
+                    si->active = false;
+                    si->state = WF_STREAM_NONE;
                 }
-                else
+                keep_going = false;
+            }
+            else if (kinds[p] == WF_TOK_SEMI)
+            {
+                p += 1u;
+                si->active = false;
+                si->state = WF_STREAM_NONE;
+                keep_going = false;
+            }
+            else if (kinds[p] == WF_TOK_COMMA)
+            {
+                p += 1u;
+                si->state = WF_STREAM_NEXT;
+            }
+            else
+            {
+                wf_expect(eng, false, p);
+                si->active = false;
+                si->state = WF_STREAM_NONE;
+                keep_going = false;
+            }
+        }
+        else if (si->state == WF_STREAM_NEXT)
+        {
+            uint32_t end_pos = count;
+            const uint8_t kind = wf_stream_scan_decl_cold(tile, p, count, &end_pos);
+            if (kind == WF_TOK_COMMA || kind == WF_TOK_SEMI)
+            {
+                const uint32_t before = p;
+                wf_stream_restore_specs_cold(eng, si);
+                p = wf_lower_global_decl_slow_ex(eng, p, count, NULL, si->spec, si->decl_flags, true);
+#if BUSTER_WF_OPT
+                if (!eng->failed)
                 {
-                    eng->local_sym_count -= 1u;
+                    wf_opt_stream_decls_record_cold(eng, before, end_pos);
+                }
+#endif
+                si->state = WF_STREAM_AFTER;
+                if (p == before && !eng->failed)
+                {
+                    wf_expect(eng, false, p);
+                    si->active = false;
+                    si->state = WF_STREAM_NONE;
+                    keep_going = false;
                 }
             }
-            eng->syms[sym_idx].shndx = BUSTER_WF_SH_DATA;
-            eng->syms[sym_idx].value = off;
-            eng->syms[sym_idx].size = written;
-            eng->syms[sym_idx].bind = si->sbind;
-            wf_sym_set_type(&eng->syms[sym_idx], STT_OBJECT);
-            wf_apply_pragma_visibility_sym(eng, si->cur_name, sym_idx);
-            if (eng->ident_asm_off[si->cur_name] != 0u)
+            else if (kind == WF_TOK_LBRACE)
             {
-                eng->syms[sym_idx].name_off = eng->ident_asm_off[si->cur_name];
+                if (!wf_stream_init_start_obj_cold(eng, p, count, &p))
+                {
+                    keep_going = false;
+                }
+            }
+            else if (is_eof)
+            {
+#if BUSTER_WF_OPT
+                const uint32_t before = p;
+#endif
+                wf_stream_restore_specs_cold(eng, si);
+                p = wf_lower_global_decl_slow_ex(eng, p, count, NULL, si->spec, si->decl_flags, false);
+#if BUSTER_WF_OPT
+                if (!eng->failed)
+                {
+                    wf_opt_stream_decls_record_cold(eng, before, count);
+                }
+#endif
+                si->active = false;
+                si->state = WF_STREAM_NONE;
+                keep_going = false;
+            }
+            else
+            {
+                keep_going = false;
             }
         }
         else
         {
-            sym_idx = wf_add_sym_id(eng, si->cur_name, BUSTER_WF_SH_DATA, off, written, si->sbind, STT_OBJECT);
-            wf_set_ident_sym_idx(eng, si->cur_name, sym_idx);
-        }
-        wf_set_bind(eng, si->cur_name, wf_bind_sym(WF_SYM_GLOBAL_DATA, gty));
-        si->active = false;
-        const WfType declared = wf_type_make(gty, wf_ident_code(eng, si->cur_name));
-        wf_note_const_object(eng, sym_idx, declared);
-        if (!wf_type_has_value(eng, declared))
-        {
-            wf_init_note_rewind(eng, eng->init_note_from);
+            si->active = false;
+            keep_going = false;
         }
     }
+
     uint32_t lead = 0u;
-    if (si->active && p > 0u)
+    if (si->active && si->state == WF_STREAM_INIT && p > 0u)
     {
         const uint32_t open_b = tile->brace_depth[p - 1u];
         const uint32_t open_p = tile->paren_depth[p - 1u];
@@ -33132,6 +33492,14 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
             memset(tile->kind + p - lead, WF_TOK_LBRACE, open_b);
             memset(tile->kind + p - open_p, WF_TOK_LPAREN, open_p);
         }
+    }
+    if (!si->active)
+    {
+        eng->decl_is_weak = false;
+        eng->decl_req_align = 0u;
+        eng->decl_spec_req = 0u;
+        eng->decl_alias_target_id = 0u;
+        wf_reset_decl_link_attrs(eng);
     }
     if (BUSTER_UNLIKELY(si->apart && eng->failed))
     {
@@ -33144,202 +33512,145 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
 {
-    uint32_t result;
+    uint32_t result = 0u;
     bool done = false;
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
 
-    // Read-only pre-scan: confirm this top-level item has `= {` within 512 tokens before mutating any state!
-    const uint32_t scan_lim = count < 512u ? count : 512u;
-    uint32_t pd = 0u, bd = 0u, cd = 0u;
+    // Read-only pre-scan: confirm this top-level declaration has a tile-spanning `= {` before mutating any state!
+    uint32_t pd = 0u;
+    uint32_t bd = 0u;
+    uint32_t steps = 0u;
     bool found_assign_brace = false;
-    for (uint32_t q = 0u; q < scan_lim; q += 1u)
+    for (uint32_t q = 0u; q < count && steps < 4096u && !done && !found_assign_brace;)
     {
         const uint8_t k = kinds[q];
         if (k == WF_TOK_LPAREN)
         {
             pd += 1u;
+            q += 1u;
         }
-        else if (k == WF_TOK_RPAREN && pd > 0u)
+        else if (k == WF_TOK_RPAREN)
         {
-            pd -= 1u;
+            pd -= pd > 0u ? 1u : 0u;
+            q += 1u;
         }
         else if (k == WF_TOK_LBRACKET)
         {
             bd += 1u;
+            q += 1u;
         }
-        else if (k == WF_TOK_RBRACKET && bd > 0u)
+        else if (k == WF_TOK_RBRACKET)
         {
-            bd -= 1u;
+            bd -= bd > 0u ? 1u : 0u;
+            q += 1u;
         }
-        else if (k == WF_TOK_LBRACE)
+        else if (pd == 0u && bd == 0u)
         {
-            if (pd == 0u && bd == 0u && cd == 0u && q > 0u && kinds[q - 1u] == WF_TOK_RPAREN)
+            if (k == WF_TOK_SEMI || k == WF_TOK_KW_TYPEDEF || k == WF_TOK_KW_EXTERN || k == WF_TOK_KW_THREAD_LOCAL)
             {
-                result = 0u;
                 done = true;
-                break;
             }
-            cd += 1u;
-        }
-        else if (k == WF_TOK_RBRACE && cd > 0u)
-        {
-            cd -= 1u;
-        }
-        else if (pd == 0u && bd == 0u && cd == 0u)
-        {
-            if (k == WF_TOK_SEMI)
+            else if (k == WF_TOK_LBRACE)
             {
-                result = 0u;
-                done = true;
-                break;
-            }
-            if (k == WF_TOK_ASSIGN && q + 1u < count && kinds[q + 1u] == WF_TOK_LBRACE)
-            {
-                found_assign_brace = true;
-                break;
-            }
-        }
-    }
-    if (!done)
-    {
-        if (!found_assign_brace)
-        {
-            result = 0u;
-        }
-        else
-        {
-            uint32_t p = 0u;
-            while (p < scan_lim && (kinds[p] == WF_TOK_SEMI || kinds[p] == WF_TOK_KW_EXTENSION))
-            {
-                p += 1u;
-            }
-            eng->decl_is_weak = false;
-            eng->decl_is_inline = false;
-            eng->decl_is_gnu_inline = false;
-            eng->decl_keep_fn = false;
-            eng->decl_is_tls = false;
-            eng->decl_vec_size = 0u;
-            eng->decl_attr_align = 0u;
-            eng->decl_req_align = 0u;
-            eng->decl_alias_target_id = 0u;
-            wf_reset_decl_link_attrs(eng);
-            WfType pt_spec;
-            const uint32_t words = wf_read_specs(eng, &p, count, WF_SPEC_IN_FILE, wf_walk_type(), &pt_spec);
-            const bool pt_st = (words & WF_SPEC_STATIC) != 0u;
-            if (words == 0u || (words & (WF_SPEC_TYPEDEF | WF_SPEC_EXTERN | WF_SPEC_THREAD_LOCAL)) != 0u)
-            {
-                result = 0u;
-            }
-            else
-            {
-                WfDeclItem item;
-                p = wf_parse_decl_item_cold(eng, p, count, pt_spec, WF_DECL_MODE_FILE, wf_walk_type(), &item);
-                if (!item.ok || item.name_id == 0u || item.is_function || wf_ty_is_fn_type(item.type.word))
+                if (q > 0u && kinds[q - 1u] == WF_TOK_RPAREN)
                 {
-                    result = 0u;
+                    done = true;
                 }
                 else
                 {
-                    const uint32_t cur_name = item.name_id;
-                    bool label_seen = false;
-                    while (p < count && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM))
+                    const uint32_t close = wf_next_close_top(tile, q + 1u, count);
+                    if (close >= count)
                     {
-                        if (kinds[p] == WF_TOK_KW_ATTRIBUTE)
+                        if (q > 0u && kinds[q - 1u] == WF_TOK_ASSIGN)
                         {
-                            wf_skip_attr_cold(eng, &p, count, NULL);
+                            found_assign_brace = true;
                         }
                         else
                         {
-                            wf_parse_object_label_cold(eng, &p, count, cur_name, &label_seen);
+                            done = true;
                         }
-                    }
-                    wf_note_decl_link(eng, cur_name);
-                    if (p + 1u >= count || kinds[p] != WF_TOK_ASSIGN || kinds[p + 1u] != WF_TOK_LBRACE)
-                    {
-                        result = 0u;
                     }
                     else
                     {
-#if BUSTER_WF_OPT
-                        wf_opt_record_file_decl_cold(eng, 0u, p, 0u, false);
-#endif
-                        p += 1u; // consume `=`
-
-                        WfType declared = item.type;
-                        if (BUSTER_UNLIKELY(eng->binds[cur_name] != 0u))
-                        {
-                            declared = wf_take_count_before_cold(eng, cur_name, declared);
-                        }
-                        const bool unsized_brace = wf_type_is_array(declared) && !wf_type_array_is_counted(eng, declared);
-                        const WfType element = unsized_brace ? wf_type_element(eng, declared) : declared;
-                        wf_declare_ty_extra(eng, cur_name, declared.code);
-                        const bool known = eng->binds[cur_name] != 0u;
-                        if (BUSTER_UNLIKELY(known))
-                        {
-                            declared = wf_declare_object_again_cold(eng, cur_name, declared, pt_st ? 1u : 0u, true);
-                        }
-                        const uint32_t gty = declared.word;
-                        const uint32_t min_sz = wf_type_byte_size(eng, gty);
-                        if (BUSTER_UNLIKELY(eng->decl_req_align != 0u))
-                        {
-                            wf_note_object_align_cold(eng, cur_name);
-                        }
-                        uint32_t obj_req = wf_decl_req_align(eng, declared);
-                        const uint32_t prior_code = wf_object_align_code(eng, cur_name);
-                        if (BUSTER_UNLIKELY(prior_code != 0u))
-                        {
-                            const uint32_t prior_al = 1u << (prior_code - 1u);
-                            if (prior_al > obj_req)
-                            {
-                                obj_req = prior_al;
-                            }
-                        }
-                        if (BUSTER_UNLIKELY(obj_req > 1u || eng->late_object_count != 0u))
-                        {
-                            obj_req = wf_noted_align_cold(eng, cur_name, obj_req, gty, false);
-                        }
-                        const uint32_t doff = wf_obj_offset(eng, eng->data_used, gty, obj_req, &eng->data_align);
-                        if (doff + min_sz <= eng->data_cap)
-                        {
-                            if (min_sz > 0u)
-                            {
-                                memset(eng->data_sec + doff, 0, min_sz);
-                            }
-                        }
-                        else
-                        {
-                            wf_fail_cold(eng, "data section capacity exceeded");
-                        }
-                        if (doff + min_sz > eng->data_used)
-                        {
-                            eng->data_used = doff + min_sz;
-                        }
-
-                        WfStreamInit* const si = &eng->stream_init;
-                        if (unsized_brace && !pt_st)
-                        {
-                            wf_note_ident_link(eng, cur_name, BUSTER_WF_LINK_LOG_COUNTED);
-                        }
-                        si->active = true;
-                        si->unsized_brace = unsized_brace;
-                        si->known = known;
-                        si->sbind = pt_st ? STB_LOCAL : (eng->decl_is_weak ? STB_WEAK : STB_GLOBAL);
-                        si->cur_name = cur_name;
-                        si->gty = gty;
-                        si->element = element;
-                        si->min_sz = min_sz;
-                        si->first_reloc = eng->data_reloc_count;
-                        eng->init_note_from = eng->init_note_count;
-                        si->lit_align = 0u;
-                        si->apart = false;
-                        si->walk = wf_init_begin_cold(eng, WF_INIT_STATIC, (int32_t)doff, gty);
-                        wf_bind_before_init_cold(eng, cur_name, WF_SYM_GLOBAL_DATA, gty);
-                        eng->stream_init_lead = 0u;
-                        result = wf_stream_init_continue_cold(eng, p, false);
+                        q = close + 1u;
                     }
                 }
             }
+            else
+            {
+                q += 1u;
+            }
+        }
+        else
+        {
+            q += 1u;
+        }
+        steps += 1u;
+    }
+    if (!done && found_assign_brace)
+    {
+        uint32_t p = 0u;
+        while (p < count && (kinds[p] == WF_TOK_SEMI || kinds[p] == WF_TOK_KW_EXTENSION))
+        {
+            p += 1u;
+        }
+        eng->decl_is_weak = false;
+        eng->decl_is_inline = false;
+        eng->decl_is_gnu_inline = false;
+        eng->decl_keep_fn = false;
+        eng->decl_is_tls = false;
+        eng->decl_vec_size = 0u;
+        eng->decl_attr_align = 0u;
+        eng->decl_req_align = 0u;
+        eng->decl_spec_req = 0u;
+        eng->decl_alias_target_id = 0u;
+        eng->decl_own_link = 0u;
+        eng->decl_attr_mode = 0u;
+        wf_reset_decl_link_attrs(eng);
+        WfType pt_spec;
+        const uint32_t words = wf_read_specs(eng, &p, count, WF_SPEC_IN_FILE, wf_walk_type(), &pt_spec);
+        if (words != 0u && (words & (WF_SPEC_TYPEDEF | WF_SPEC_EXTERN | WF_SPEC_THREAD_LOCAL)) == 0u)
+        {
+            const bool pt_st = (words & WF_SPEC_STATIC) != 0u;
+            const bool pt_inl = (words & WF_SPEC_INLINE) != 0u;
+            WfStreamInit* const si = &eng->stream_init;
+            si->active = true;
+            si->state = WF_STREAM_NEXT;
+            si->unsized_brace = false;
+            si->known = false;
+            si->sbind = 0u;
+            si->cur_name = 0u;
+            si->gty = 0u;
+            si->element = (WfType){ 0 };
+            si->spec = pt_spec;
+            si->decl_flags = (pt_st ? 1u : 0u) | (pt_inl ? 4u : 0u);
+            si->spec_req_align = eng->decl_req_align;
+            si->spec_attr_align = eng->decl_attr_align;
+            si->spec_alias = eng->decl_alias_target_id;
+            si->spec_vec_size = eng->decl_vec_size;
+            si->spec_section_id = eng->decl_section_id;
+            si->spec_ctor_prio = eng->decl_ctor_prio;
+            si->spec_dtor_prio = eng->decl_dtor_prio;
+            si->spec_ifunc_id = eng->decl_ifunc_id;
+            si->spec_link_attrs = eng->decl_link_attrs;
+            si->spec_attr_vis = eng->decl_attr_vis;
+            si->spec_target_bits = eng->decl_target_bits;
+            si->spec_is_weak = eng->decl_is_weak;
+            si->spec_is_inline = eng->decl_is_inline || pt_inl;
+            si->spec_is_gnu_inline = eng->decl_is_gnu_inline;
+            si->spec_keep_fn = eng->decl_keep_fn;
+            si->min_sz = 0u;
+            si->first_reloc = 0u;
+            si->home = 0u;
+            si->lit_align = 0u;
+            si->apart = false;
+            si->walk = (WfInitWalk){ 0 };
+#if BUSTER_WF_OPT
+            wf_opt_stream_spec_begin_cold(eng, 0u, p);
+#endif
+            eng->stream_init_lead = 0u;
+            result = wf_stream_init_continue_cold(eng, p, false);
         }
     }
     return result;
