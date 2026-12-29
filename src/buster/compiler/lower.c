@@ -197,7 +197,13 @@ static WfType wf_type_behind_stars_cold(WfEngine* eng, WfType t, WfStars stars)
     for (uint32_t i = 0u; i < stars.count && !eng->failed; i += 1u)
     {
         const uint32_t quals = i < BUSTER_WF_QUALIFIED_STARS ? (uint32_t)(stars.quals >> (4u * i)) & 15u : 0u;
-        t = wf_type_qualify(eng, wf_type_pointer_to(eng, t), _pdep_u32(quals, BUSTER_WF_STAR_QUALS));
+        const uint32_t own = _pdep_u32(quals, BUSTER_WF_STAR_QUALS);
+        const WfType pointer = wf_type_pointer_to(eng, t);
+        if (BUSTER_UNLIKELY((own & BUSTER_WF_TYPE_RESTRICT) != 0u) && !wf_type_takes_restrict(eng, pointer))
+        {
+            wf_fail_cold(eng, "restrict on a type that isn't a pointer to an object"); // as wf_type_read says it
+        }
+        t = wf_type_qualify(eng, pointer, own);
     }
     return t;
 }
