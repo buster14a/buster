@@ -2467,19 +2467,76 @@ static char* patched_text(const StringList* declarations, const char* body, cons
     return buffer.data;
 }
 
-static int compare_size(const void* a, const void* b)
+// What a patch puts into the program's text at byte AT: "int " in front of a declarator, or the declaration of the old-style parameter NAME in front
+// of the function's body. ORDER keeps those at one place as clang names them.
+typedef struct Insertion Insertion;
+struct Insertion
 {
-    const size_t left = *(const size_t*)a;
-    const size_t right = *(const size_t*)b;
-    return left < right ? -1 : left > right ? 1 : 0;
+    size_t at;
+    size_t order;
+    const char* name;
+    size_t name_length;
+};
+
+static int compare_insertions(const void* a, const void* b)
+{
+    const Insertion* const left = a;
+    const Insertion* const right = b;
+    const int place = left->at < right->at ? -1 : left->at > right->at ? 1 : 0;
+    return place != 0 ? place : left->order < right->order ? -1 : left->order > right->order ? 1 : 0;
+}
+
+// The byte of BODY that a diagnostic line `file:LINE:COLUMN: ...` names, or SIZE_MAX if it names none.
+static size_t diagnostic_offset(const char* body, const char* line, size_t line_length)
+{
+    size_t result = SIZE_MAX;
+    const char* colon = memchr(line, ':', line_length);
+    if (colon != NULL)
+    {
+        const char* number = colon + 1;
+        char* parsed = NULL;
+        const long line_number = strtol(number, &parsed, 10);
+        if (parsed != number && *parsed == ':')
+        {
+            const char* second = parsed + 1;
+            const long column_number = strtol(second, &parsed, 10);
+            if (parsed != second && *parsed == ':' && line_number >= 1 && column_number >= 1)
+            {
+                size_t line_start = 0;
+                for (long at = 1; at < line_number; at += 1)
+                {
+                    const char* newline = strchr(body + line_start, '\n');
+                    if (newline == NULL)
+                    {
+                        line_start = strlen(body);
+                        break;
+                    }
+                    line_start = (size_t)(newline - body) + 1;
+                }
+                const char* line_end = strchr(body + line_start, '\n');
+                const size_t line_end_offset = line_end != NULL ? (size_t)(line_end - body) : strlen(body);
+                size_t column = (size_t)(column_number - 1);
+                if (line_start + column > line_end_offset)
+                {
+                    column = line_end_offset > line_start ? line_end_offset - line_start : 0;
+                }
+                result = line_start + column;
+            }
+        }
+    }
+    return result;
 }
 
 static char* apply_implicit_int(const char* clang, const char* source, const char* include_dir, const char* body, bool* changed)
 {
+    static const char missing_type[] = "type specifier missing";
+    static const char parameter[] = "parameter '";
+    static const char undeclared[] = "' was not declared, defaults to 'int'";
     char* result = NULL;
-    size_t* offsets = NULL;
-    size_t offset_count = 0;
-    size_t offset_capacity = 0;
+    Insertion* insertions = NULL;
+    size_t count = 0;
+    size_t capacity = 0;
+    ProcessResult query = { 0 };
     *changed = false;
     if (clang != NULL && clang[0] != 0)
     {
@@ -2487,7 +2544,7 @@ static char* apply_implicit_int(const char* clang, const char* source, const cha
             (char*)clang, "-std=gnu17", "-fsyntax-only", "-Wno-everything", "-Wimplicit-int",
             "-Wno-error=implicit-int", "-fno-caret-diagnostics", (char*)source, "-I", (char*)include_dir, NULL
         };
-        ProcessResult query = run_process(arguments, NULL, BUSTER_GCC_TORTURE_COMPILE_TIMEOUT * 1000, true, 0);
+        query = run_process(arguments, NULL, BUSTER_GCC_TORTURE_COMPILE_TIMEOUT * 1000, true, 0);
         if (query.launched && !query.timed_out && query.output != NULL)
         {
             const char* cursor = query.output;
@@ -2495,82 +2552,66 @@ static char* apply_implicit_int(const char* clang, const char* source, const cha
             {
                 const char* end = strchr(cursor, '\n');
                 const size_t line_length = end != NULL ? (size_t)(end - cursor) : strlen(cursor);
-                if (memmem(cursor, line_length, "type specifier missing", strlen("type specifier missing")) != NULL)
+                const char* name = memmem(cursor, line_length, parameter, strlen(parameter));
+                const char* behind = name != NULL ? memmem(name, (size_t)(cursor + line_length - name), undeclared, strlen(undeclared)) : NULL;
+                const bool typeless = memmem(cursor, line_length, missing_type, strlen(missing_type)) != NULL;
+                size_t at = typeless || behind != NULL ? diagnostic_offset(body, cursor, line_length) : SIZE_MAX;
+                if (at != SIZE_MAX && behind != NULL)
                 {
-                    const char* colon = memchr(cursor, ':', line_length);
-                    if (colon != NULL)
+                    const char* brace = strchr(body + at, '{');
+                    at = brace != NULL ? (size_t)(brace - body) : SIZE_MAX;
+                    name += strlen(parameter);
+                }
+                if (at != SIZE_MAX)
+                {
+                    if (count == capacity)
                     {
-                        const char* number = colon + 1;
-                        char* parsed = NULL;
-                        const long line_number = strtol(number, &parsed, 10);
-                        if (parsed != number && *parsed == ':')
-                        {
-                            const char* second = parsed + 1;
-                            const long column_number = strtol(second, &parsed, 10);
-                            if (parsed != second && *parsed == ':' && line_number >= 1 && column_number >= 1)
-                            {
-                                size_t line_start = 0;
-                                for (long line = 1; line < line_number; line += 1)
-                                {
-                                    const char* newline = strchr(body + line_start, '\n');
-                                    if (newline == NULL)
-                                    {
-                                        line_start = strlen(body);
-                                        break;
-                                    }
-                                    line_start = (size_t)(newline - body) + 1;
-                                }
-                                const char* line_end = strchr(body + line_start, '\n');
-                                const size_t line_end_offset = line_end != NULL ? (size_t)(line_end - body) : strlen(body);
-                                size_t column = (size_t)(column_number - 1);
-                                if (line_start + column > line_end_offset)
-                                {
-                                    column = line_end_offset > line_start ? line_end_offset - line_start : 0;
-                                }
-                                if (offset_count == offset_capacity)
-                                {
-                                    offset_capacity = offset_capacity != 0 ? offset_capacity * 2 : 8;
-                                    offsets = xrealloc(offsets, offset_capacity * sizeof(size_t));
-                                }
-                                offsets[offset_count] = line_start + column;
-                                offset_count += 1;
-                            }
-                        }
+                        capacity = capacity != 0 ? capacity * 2 : 8;
+                        insertions = xrealloc(insertions, capacity * sizeof(insertions[0]));
                     }
+                    insertions[count] = (Insertion){
+                        .at = at,
+                        .order = count,
+                        .name = behind != NULL ? name : NULL,
+                        .name_length = behind != NULL ? (size_t)(behind - name) : 0,
+                    };
+                    count += 1;
                 }
                 cursor = end != NULL ? end + 1 : cursor + line_length;
             }
         }
-        process_result_clear(&query);
     }
-    if (offset_count == 0)
+    if (count == 0)
     {
         result = xstrdup(body);
     }
     else
     {
-        qsort(offsets, offset_count, sizeof(size_t), compare_size);
-        size_t unique = 0;
-        for (size_t i = 0; i < offset_count; i += 1)
-        {
-            if (unique == 0 || offsets[i] != offsets[unique - 1])
-            {
-                offsets[unique++] = offsets[i];
-            }
-        }
+        qsort(insertions, count, sizeof(insertions[0]), compare_insertions);
         Buffer buffer = { 0 };
         size_t copied = 0;
-        for (size_t i = 0; i < unique; i += 1)
+        for (size_t i = 0; i < count; i += 1)
         {
-            buffer_append(&buffer, body + copied, offsets[i] - copied);
-            buffer_append(&buffer, "int ", 4);
-            copied = offsets[i];
+            const Insertion* const insertion = &insertions[i];
+            const bool again = i != 0 && insertion->name == NULL && insertions[i - 1].name == NULL && insertions[i - 1].at == insertion->at;
+            if (!again)
+            {
+                buffer_append(&buffer, body + copied, insertion->at - copied);
+                buffer_append(&buffer, "int ", 4);
+                if (insertion->name != NULL)
+                {
+                    buffer_append(&buffer, insertion->name, insertion->name_length);
+                    buffer_append(&buffer, "; ", 2);
+                }
+                copied = insertion->at;
+            }
         }
         buffer_append(&buffer, body + copied, strlen(body) - copied);
         result = buffer.data;
         *changed = true;
     }
-    free(offsets);
+    process_result_clear(&query);
+    free(insertions);
     return result;
 }
 
