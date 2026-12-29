@@ -2830,6 +2830,7 @@ static bool wf_str_adj_is_char32(const WfEngine* eng, uint32_t p, uint32_t end);
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
 static WfConst wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
 BUSTER_WF_COLD static WfConst wf_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e);
+BUSTER_WF_COLD static WfConst wf_ce_types_cold(WfEngine* eng, uint32_t p, uint32_t end);
 BUSTER_WF_COLD static bool wf_const_is_not_null_cold(const WfEngine* eng, uint32_t id);
 BUSTER_WF_COLD static WfConst wf_const_by_integers_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next, bool* typed);
 BUSTER_WF_WARM_FE static uint32_t wf_parse_fn_params_cold(WfEngine* eng, uint32_t p, uint32_t count, uint32_t base_ty, WfFnParamRes* io);
@@ -10215,6 +10216,10 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
         if (p + 1u < end && kinds[p] == WF_TOK_LPAREN && wf_can_start_type(eng, kinds[p + 1u], datas[p + 1u]))
         {
             next = wf_parse_type_name_cold(eng, p + 1u, end, wf_walk_type(), &type);
+            if (BUSTER_UNLIKELY(next == 0u && kinds[p + 1u] != WF_TOK_KW_EXTENSION) && wf_checks_on(eng))
+            {
+                wf_fail_cold(eng, "the operand of sizeof or _Alignof begins with a type and is no type name"); // `sizeof(int, int)`
+            }
         }
         const bool named = next != 0u && !(next < end && kinds[next] == WF_TOK_LBRACE);
         if (!named)
@@ -10223,6 +10228,11 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
             const WfExprInfo x = wf_unary_expr_type_cold(eng, p, end, is_align, &next);
             type = x.type;
             own = x.alignment;
+            if (BUSTER_UNLIKELY((x.flags & BUSTER_WF_EXPR_BIT_FIELD) != 0u) && wf_checks_on(eng))
+            {
+                // C17 6.5.3.4p1
+                wf_fail_cold(eng, is_align ? "_Alignof of a bit-field" : "sizeof of a bit-field");
+            }
         }
         // An object or a member has an alignment of its own, which its declaration can raise above its type's or lower (#6063).
         result = !is_align ? wf_type_byte_size_fast(eng, type.word) : own != BUSTER_WF_ALIGN_TYPE ? 1u << own : wf_type_alignment(eng, type);
@@ -19769,6 +19779,11 @@ static WfInitFrame wf_make_init_frame_cold(WfEngine* eng, int32_t base_off, uint
             fr.count = eng->arr_info[aid].elem_count;
             fr.stride = eng->arr_info[aid].elem_stride;
             fr.elem_ty = eng->arr_info[aid].elem_type;
+            if (BUSTER_UNLIKELY(fr.count == 0u) && wf_type_array_has_none(eng, wf_type_make(ty, 0u)))
+            {
+                fr.count = BUSTER_WF_COUNT_NONE; // `[0]` takes no value, and `[]` any number of them
+                fr.idx = BUSTER_WF_COUNT_NONE;
+            }
         }
         else
         {

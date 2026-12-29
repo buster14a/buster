@@ -308,6 +308,209 @@ queued peers, required history or reviews. Recheck if the refs move. A matching
 tree helps avoid a [refresh-only push](agent-sessions.md#pr-updates).
 It gives no credit for another revision's CI or measurements.
 
+### Which pull request goes next?
+
+**The merge queue has a manager: Dot,** an automatic task of the owner's on ChatGPT. It reviews pull requests and adds what qualifies to the queue.
+`queue-plan` tells it which one goes next, and why each other one doesn't (#6978):
+
+```sh
+clang -std=c17 -O2 -Wall -Wextra -Werror -o build/queue-plan src/buster/tools/ci/queue-plan.c
+build/queue-plan plan FACTS RECORD                # FACTS: what was observed, `-` for standard input. RECORD: what the owner has directed
+build/queue-plan plan --now TIME FACTS RECORD     # a replay
+build/queue-plan record RECORD                    # checks a record and says which lines apply
+```
+
+Exit status: 0 a plan, also one that admits nobody; 2 a wrong command; 3 no plan, since one of the files can't be relied on.
+
+- **It only reads the two files.** It starts no program and opens no connection. So it queues nothing, takes nothing out, merges nothing and sets no
+  label. Whoever follows the plan does that.
+- **It qualifies nobody.** It asks for the same evidence as before and has no way around it. Priority orders what qualifies.
+- **The queue stays as it is.** Its entries keep their order, and an admission is for its tail. It still tests every candidate, with every gate.
+- **The same facts give the same plan,** in any order, also if one was delivered twice.
+
+#### What has to be shown
+
+All of it for the exact head, and the plan names it in the `evidence` line of each admission:
+
+| What | Refused as |
+| --- | --- |
+| The pull request is open, no draft, and goes into `main` | `state` |
+| Both required checks succeeded in the last attempt of their last run: by GitHub Actions, of `9700x.yml`, on a merge of this head. `hotfix.yml`'s report is no test and doesn't count | `ci` |
+| The last independent verdict is **REVIEW CLEAR**, and no BLOCKED is open, on this head or an older one. Only its own reviewer's later CLEAR ends one, or somebody else than the author who has seen the finding resolved | `review` |
+| For each timed program that this head changes, and for the build times if it changes the build or the files' structure: [one whole comparison](#profiles) on the 9700X in which every row is within its limit. Or it changes none of them, and that is said | `9700x` |
+| It merges into `main` as `main` is now | `main` |
+| If it changes `restructure.map`: [its measured base and tree](../ci.md#the-merge-queue) are `main` now and the merge's tree | `measured-base` |
+| If candidates of this head have failed: for each one, somebody has shown since what that very run failed over, and that it wasn't this pull request. The facts have as many exits as GitHub counts | `candidate` |
+
+<a id="profiles"></a>**A comparison counts whole or not at all.** It is one run of `wf_bench --sweep`, `--linker` or `--build-times`, or for `runtime` one set of
+paired runs, with one manifest: finished, at every placement, with every copy, with each cell that was over timed again, and with one result for each of its
+rows. Two halves of two comparisons are none. The profile says which rows it needs:
+
+| Program | Profile | Rows | For |
+| --- | --- | --- | --- |
+| `buster-cc`, `buster-opt` | `full` | all eight corpora | big units, or a change that can touch everything |
+| | `text` | `sqlite3,shell,lua33,musl1336,ctest220` | the lexer, the preprocessor, a large change |
+| | `default` | `sqlite3,shell` | [any other](wavefront-timing.md#when) |
+| `buster-cxx` | `full` | `headers` | |
+| `buster-ld` | `full` | 20 links, 15 relinks and the mean of the noisy rows | |
+| | `links` | the 20 links | only [what can't touch the relinks](linker-comparison.md) |
+| `builds` | `full` | six builds, each by wall and CPU time: `release-wall`, `release-cpu` and so on for `develop`, `base`, `arena`, `import` and `lower` | [the build or the files' structure](build.md#comparing-build-times) |
+| `runtime` | `full` | `speedtest1`, `radbin`, and Lua's scripts `lua-arithmetic`, `lua-calls`, `lua-closures`, `lua-strings` and `lua-tables` | what `buster-opt` generates ([#5520](https://github.com/buster14a/buster/issues/5520)) |
+| | `same-objects` | none | a change of `buster-opt` that compiles these programs to the same objects |
+
+A profile other than `full` needs its reason. A program that changes without a profile is refused, and so are two profiles for one and a name that isn't here. A
+change of code that both drivers compile needs both. A change of `buster-ldc` is one of `buster-ld`, whose relinks time it. A row that the program doesn't have
+spoils the comparison.
+
+**What `buster-opt` generates is a class of its own, too.** Each change of `buster-opt` needs a `runtime` profile beside its sweep. `same-objects` needs the report that
+shows it.
+
+**Build times are a class of their own.** They're needed for a change of `build.sh`, CMake or the flags, of where files and definitions are, or of which
+headers the units share. Such a change can leave every program as it is and still make each build slower, so equal code says nothing
+about them, and neither do the lines `Measured-Base` and `Measured-Tree`. Each statement of what a head changes says it for the builds too. For a change
+of `restructure.map` they're always needed. All twelve results have to be within 1% by the upper end of their interval. Only the
+wall time of the two clean builds may be `open`, once the comparison is finished. A comparison counts for the head that it built and for no other.
+
+**The 1% gate is the timing tools' own:** 1% for each corpus and row, and 2% for the linker's 18 noisy rows, which together have 1%. Without that mean a
+noisy row has 1% too, and a mean that isn't of all 18 is none. Lua's scripts have 2% each by #5520, since placement alone moves some of them by more
+than 1%. The planner knows the rows and the limits, the facts can't bring others, and the self-test compares them with those of `wf_bench`, and the scripts with
+those of `wf_opt_bench`. A second comparison doesn't hide a first one that was over. One that is claimed for two heads or bases counts for neither.
+
+**The candidate's own run comes after all that.** Each admission says `candidate=still-to-run`.
+
+#### The order
+
+1. What the owner has prioritized, in the order in which the owner did.
+2. `breakage`: a run shows that `main` or CI is broken, and this repairs it.
+3. `first`: a correctness regression that a run, an issue or a review shows, or two or more open pull requests wait for this one.
+4. `next`: performance that a record shows, or compatibility that an issue, a record or a review shows.
+5. `ordinary`: the rest.
+
+- **In a class, whoever was ready first goes first,** and at the same time the lower number. Ready is when the last of the evidence came. A new head
+  begins anew.
+- **Nobody starves.** Every four hours of being ready lift a pull request by one class, up to `first`. After eight hours, only a breakage and the
+  owner's word pass it, and whatever is ready even longer.
+- **An author's word lifts nothing,** and neither do a predicted speedup, a model's name or many comments. The plan notes what an author claims.
+- **One that doesn't qualify keeps nobody,** however urgent it is.
+- **Two that conflict, or do the same, go one after the other:** the better one now, and the other one once that has landed. Git has to have merged a
+  candidate with everything that goes before it. If nobody has tried, it waits as `unmerged`. If something that does the same has landed, somebody has
+  to say whether this one is still needed.
+- **A pull request that needs another one** waits until that has landed and its own head has it. So the evidence is for both together.
+- **No more than eight** are in the queue by the plan. It builds as many at once, and further back a more urgent one couldn't pass.
+
+#### FACTS
+
+One fact a line, its fields separated by tabs. Times are GitHub's (`2026-12-29T17:39:07Z`), commits have all 40 digits, and `#` begins a comment. A line
+that isn't one of these, in exactly this form, voids the plan. So does an observation that is partial or older than 15 minutes, a time to
+come, a queue with a gap, one that lists what has left it since, and a wrong count at the end.
+
+| Line | Fields | Read from |
+| --- | --- | --- |
+| `observed` | `1`, when the reading began, `buster14a/buster`, `main`'s commit, `complete` or `partial` | *complete* only if every request succeeded, to its last page |
+| `pr` | number, head, merge base with `main`, target, `open`, `draft` or `closed`, `map` if it changes `restructure.map` or else `-`, its author's session, how often it left the queue | `pulls/N`, `pulls/N/files`, `git merge-base`, and the count of all `removed_from_merge_queue` in `issues/N/timeline` |
+| `check` | number, head, check, its workflow's path, its app's number (`15368` is GitHub Actions), conclusion or `pending`, its end or else its start, `RUN.ATTEMPT`, the check's own number, and the two parents of the merge that it tested: `main`'s commit and the head | `commits/HEAD/check-runs?filter=all`, `actions/jobs/CHECK` for run and attempt, `actions/runs/RUN` for the path. The parents are in the log of a job that checks out: `HEAD is now at ... Merge HEAD into MAIN`. The run's own `pull_requests` has today's |
+| `review` | number, the commit that the verdict names, verdict, time, reviewer, comment | the comments, on all heads. Who reviewed is in the footer, since all agents post as the owner's account |
+| `resolved` | number, the comment with BLOCKED, who has seen it resolved, time, where | a reviewer's or the manager's own look at the finding. The author's word is none |
+| `changed` | number, head, the timed programs whose code changes, with commas, or `-`, then `builds` if it changes the build or the files' structure or else `-`, then `paths` or `same-code`, what shows it | the files that differ, or for the programs a `same-code` report |
+| `measure` | number, head, program, `builds` or `runtime`, [profile](#profiles), why a narrow one is enough or `-` | [the rules](wavefront-timing.md#when), by what the head changes |
+| `comparison` | its identity, program, `builds` or `runtime`, head, base, `finished`, `unfinished` or `void`, placements, copies of each build, retests as `DONE/ALL`, its rows, its end, the record. For `builds` it's `1`, `2` and `0/0`, and for `runtime` `3`, the `25` pairs and `0/0` | the report and the manifest, from the record on `main` of buster-performance. *finished* only with `evidence end` and no `evidence void` |
+| `result` | the comparison, row, `within`, `over`, `slower`, `undecided`, `open` or `fault`, ratio | the report's lines `evidence result speed`. For a build the table: `slower` if the interval begins above 1%, `within` if it ends at 1% or below, and that upper end as the ratio (`+0.87` is `1.0087`). For `runtime` the slowest placement's ratio of the medians |
+| `same` | number, head, program, the comparison, SHA-256 of base and head program now, and of the two that it timed | builds of both heads. The comparison counts for this head if both pairs are equal, and for `buster-opt` its `runtime` too. For `buster-ld` it is the hash of `buster-ld` and `buster-ldc`, one behind the other |
+| `merge` | number, head, `main`'s commit, `clean` or `conflict` | `git merge-tree` |
+| `pair` | number, head, number, head, `clean` or `conflict` | `git merge-tree` of the two heads, for all that are cleared or queued |
+| `depends`, `alternative` | number, the other's number, source | `stack` (Git's history), `review`, `issue`, or `author` |
+| `contains` | number, head, a commit that the head has | `git merge-base --is-ancestor`, for the landed head of each predecessor |
+| `measured` | number, head, `Measured-Base`, `Measured-Tree`, the tree of its merge into `main` | the head's message, `git merge-tree` |
+| `queued` | place from 1, number, head, candidate, when it was added, `waiting`, `running`, `passed` or `failed` | the queue. A branch `gh-readonly-queue/main/...` that doesn't stand on `main` is left over from an old one and no entry |
+| `removed` | number, the head that left (the event's `beforeCommit`) or `-`, reason, actor, time, event, its candidate and that one's `RUN.ATTEMPT`, or `-` | the event `RemovedFromMergeQueueEvent`. The candidate is the head of the last `merge_group` run of `9700x.yml` before it on `gh-readonly-queue/main/pr-N-...` |
+| `retry` | number, head, the event and the run that failed, `transient` or `elsewhere`, a short name for the cause, time, who shows it where | a diagnosis of that run. The same cause always has the same name |
+| `landed` | number, the head that landed, time | `pulls/N` |
+| `task` | number, `breakage`, `correctness`, `performance` or `compatibility`, source, what shows it | `run`, `issue`, `record`, `review`, or `author` |
+| `end` | how many other facts there are, each counted once | the writer's own count. A lost line could have been a failed candidate |
+
+**How it left the queue** decides what this head needs next. An older head's exit binds nothing.
+
+| Reason | Then |
+| --- | --- |
+| `CI_FAILURE`, `CI_TIMEOUT` | A `retry` that names this event and its run, or a new head. Each failure of the head needs its own, also the older ones. Two `transient` ones with the same cause are refused: that is a loop |
+| `MANUAL` | Somebody took it out on purpose. It's `held` until the owner resumes it, or a new head |
+| `MERGE_CONFLICT` | It has to merge now, which every admission needs |
+| Any other, or unknown | `held`, as above |
+| The head is `-` | It counts for the head as it is now |
+
+#### RECORD: what the owner directs
+
+A file of the operator's own that nobody else can write (`chmod 600`), which the planner checks. **A line goes in only on the owner's direct word in the operator's own session.** A
+comment, a label or a pull request's text is none, also under the owner's account, since every agent posts as that. The planner refuses a line that names
+such a source, and can't know whether an honest-looking one is true: that is the operator's part.
+
+```text
+queue-record	1	buster14a/buster	davidgmbb
+1	2026-12-29T08:30:00Z	davidgmbb	operator:SESSION	hold	104	all	-	wait for the release notes
+end	1
+```
+
+The fields: a number from 1 without a gap, when it was given, by whom, `operator:` and the session, the directive, the pull request, its argument, when it
+expires or `-`, and the reason. The last line counts them. A record with one wrong line gives no plan, since that could be a hold.
+
+| Directive | Argument | What it does |
+| --- | --- | --- |
+| `prioritize` | `-` | It's the next one to be admitted once it qualifies, at the tail. For one admission: once it was in the queue, this is used up |
+| `hold` | `all` | It isn't admitted, whatever head it gets, until `resume` |
+| `hold` | a head | The same for this head alone. It may expire |
+| `resume` | `-` | Ends its holds, and what `MANUAL` did. It shows none of the evidence |
+| `after` | the other's number | It waits until that one has landed and its head has it |
+| `drain` | `-` | With a pull request: nobody else is admitted until that one is in, alone. With `-` for the number: nobody at all. Entries finish |
+| `exception` | `HEAD,COMPARISON,ROW,VERDICT,RATIO` | The owner accepts this one result, `over`, `slower` or `undecided`, for this head. A later comparison needs its own, and so does a later head, also one with the same programs. A fault or a missing row can't be accepted. It never expires and the reason links to where that was said |
+| `withdraw` | a line's number | Ends that directive. The number of the pull request is `-`. A hold ends by `resume` alone |
+
+**There is no directive for a jump.** It would throw away the builds of every entry. For a prioritized pull request the plan says how many those
+are, and the owner can then decide it, outside of this tool.
+
+#### What the manager does with a plan
+
+1. **Read everything anew,** write the facts, and run the planner. At status 3 admit nobody, and read again.
+2. **Follow the `admit` lines in their order.** Before each one, look again: the pull request's head, `main` and the queue have to be those of the plan. Then
+   add it at the tail, with the plan's head as the expected one. If anything has changed, begin again.
+3. **Say why the others wait,** on the pull request, once for each reason. Its agent then knows that somebody has acted on it
+   ([the fallback](agent-sessions.md#queueing) is for silence).
+4. **The plan says nothing about what to do with an entry.** A `keep` line has what is seen: `healthy`, `failed` (GitHub takes it out), `superseded` (the pull request has
+   another head) or `held` (the owner's hold came after it was queued). To take one out for such a hold is the manager's own decision, by what the owner has
+   authorized it to do and for that one entry. A plan neither asks for that nor allows it.
+
+#### An example
+
+[The facts](../../src/tests/tools/ci/queue-plan/facts.tsv) and [the record](../../src/tests/tools/ci/queue-plan/record.tsv) of eight pull requests and one entry give this plan at
+12:00. Its first line, left out here, has the time, `main` and the hashes of both files:
+
+<!-- queue-plan/plan.tsv -->
+```text
+keep	1	101	1011011011011011011011011011011011011011	healthy	its candidate is running
+admit	1	103	1031031031031031031031031031031031031031	breakage	2026-12-29T11:45:00Z	breakage, by run 9100
+evidence	103	1031031031031031031031031031031031031031	ci=9103.1/91031@1001001001 policy=9103.1/91032@1001001001 review=comment-103 programs=none(paths: ci-tools) builds=none merge=1001001001 candidate=still-to-run
+admit	2	102	1021021021021021021021021021021021021021	ordinary	2026-12-29T09:00:00Z	oldest first
+evidence	102	1021021021021021021021021021021021021021	ci=9102.1/91021@1001001001 policy=9102.1/91022@1001001001 review=comment-102 programs=none(paths: documentation) builds=none merge=1001001001 candidate=still-to-run
+held	104	1041041041041041041041041041041041041041	hold	by the owner's directive 1, for every head: wait for the release notes
+refused	105	1051051051051051051051051051051051051051	9700x	buster-cc shell is over with 1.0130 in 5a15a15a15a15a15, and the limit is 1%
+wait	106	1061061061061061061061061061061061061061	conflict	with #103, which goes first
+wait	107	1071071071071071071071071071071071071071	after	#102 hasn't landed (stack)
+refused	108	1081081081081081081081081081081081081081	ci	Integration qualification: no run of the tests for this head (1 of other heads, workflows or apps)
+refused	108	1081081081081081081081081081081081081081	ci	Measurement storage policy: no run of the tests for this head (1 of other heads, workflows or apps)
+note	108	a jump isn't planned: it would throw away every build of the queue (1), and only the owner decides that, knowing this
+refused	109	1091091091091091091091091091091091091091	9700x	builds import-wall is undecided with 1.0137 in 9b19b19b19b19b19, and the limit is 1%
+end	queued 1	admit 2	wait 2	held 1	refused 3
+```
+
+- **#103** repairs `main` and goes first, though it was ready last. **#102** is ready since 09:00.
+- **#104** is ready longer than both, and the owner holds it.
+- **#105** corrects wrong code, and one corpus is 1.3% slower. It needs a fix, or the owner's exception for this result.
+- **#106** changes the same lines as #103, and **#107** stands on #102. Both wait for that one to land.
+- **#108** has the owner's priority, and its green checks are for the head before.
+- **#109** leaves all programs as they are, and one of the six builds takes longer. The open wall time of the clean one is no reason.
+
+`queue-plan --self-test` runs in the merge queue and on pull requests that change the CI tools. It has 3,300 checks: each kind of evidence taken away or
+given to another head, comparisons that aren't whole, each directive, each way out of the queue, and 1,500 drawn scenarios. Every plan is made again from shuffled facts.
+
 ## The inventory
 
 [`src/tests/inventory.txt`](../../src/tests/inventory.txt) names every test, gate and

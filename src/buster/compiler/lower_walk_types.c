@@ -220,6 +220,10 @@ static WfExprInfo wf_type_builtin_name_cold(WfEngine* eng, WfTypeWalk* tw, uint3
     }
     else if (folds)
     {
+        if (wf_is_named_builtin(eng, p, WF_BUILTIN_TYPES_COMPATIBLE_P))
+        {
+            (void)wf_ce_types_cold(eng, p + 2u, close - 1u); // for its errors
+        }
         x = wf_expr_value(folded);
         *p_io = close;
     }

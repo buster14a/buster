@@ -32,3 +32,13 @@ the typer reads it. A vector beside something else in `?:` is [#5573](https://gi
 
 `&` of a bit-field is refused, and a conversion to a scalar type from a struct or union value, from a void expression, or between a floating value
 and a pointer (`wf_cast_invalid_cold` in `wf_emit_cast_cold`).
+
+## Arrays without a size in initializers
+
+([#6495](https://github.com/buster14a/buster/issues/6495), 6.7.2.1p18, 6.7.9p3)
+
+A flexible array member takes a value only as the last member of a static object itself, which grows. The walk over an initializer
+(`wf_init_next`) asks `wf_init_open_member_cold` at the list, string, value or designator that would be the first one in such a member. A
+string may also use the room of a larger member of a union around it, as in gcc. `[0]` is full from the start, so its values are in excess.
+B1 leaves a function with either to `-O0`. More values than there are elements get no message
+([#6493](https://github.com/buster14a/buster/issues/6493)).

@@ -2401,6 +2401,10 @@ static WfConst wf_ce_types_cold(WfEngine* eng, uint32_t p, uint32_t end)
     {
         r = wf_const_integer(wf_type_compatible(eng, wf_type_plain(eng, a), wf_type_plain(eng, b)) ? 1 : 0, type);
     }
+    else if (wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "__builtin_types_compatible_p takes two type names");
+    }
     return r;
 }
 
