@@ -945,11 +945,9 @@ static WfAtomicPtrInfo wf_atomic_expr_pointee_info_cold(WfEngine* eng, uint32_t 
         .is_void_ptr = false,
         .is_null = false,
     };
-    const bool saved_eval = eng->vm_eval;
     const uint32_t binds = eng->undo_count;
     const uint32_t tags = eng->tag_undo_count;
     const WfFailure was = wf_failure_now(eng);
-    eng->vm_eval = false;
     if (ptr_s < ptr_e)
     {
         const WfExprInfo pi = wf_infer_expr_type_cold(eng, ptr_s, ptr_e, NULL);
@@ -1019,7 +1017,6 @@ static WfAtomicPtrInfo wf_atomic_expr_pointee_info_cold(WfEngine* eng, uint32_t 
         wf_tag_pop_to(eng, tags);
     }
     wf_failure_take_back(eng, was);
-    eng->vm_eval = saved_eval;
     info.align = info.align != 0u ? info.align : 1u;
     return info;
 }
@@ -1159,10 +1156,8 @@ BUSTER_WF_PRESERVE_COLD
 static bool wf_atomic_expr_assign_compat_cold(WfEngine* eng, uint32_t s, uint32_t e, WfType dst, const char* msg)
 {
     bool ok = false;
-    const bool saved_eval = eng->vm_eval;
     const uint32_t binds = eng->undo_count;
     const uint32_t tags = eng->tag_undo_count;
-    eng->vm_eval = false;
     const WfExprInfo ei = wf_infer_expr_type_cold(eng, s, e, NULL);
     bool is_null = !eng->failed && (ei.flags & BUSTER_WF_EXPR_NULL_POINTER) != 0u;
     if (!eng->failed && !is_null && (wf_type_is_pointer(dst) || wf_atomic_is_deep_ptr(eng, dst.word)))
@@ -1184,7 +1179,6 @@ static bool wf_atomic_expr_assign_compat_cold(WfEngine* eng, uint32_t s, uint32_
     {
         wf_tag_pop_to(eng, tags);
     }
-    eng->vm_eval = saved_eval;
     if (!eng->failed)
     {
         ok = wf_atomic_assign_compat_cold(eng, ei.type, dst, is_null, msg);
@@ -1218,12 +1212,9 @@ BUSTER_WF_PRESERVE_COLD
 static bool wf_atomic_is_lock_free_ptr_valid_cold(WfEngine* eng, uint32_t ptr_s, uint32_t ptr_e)
 {
     bool ok = false;
-    const bool saved_eval = eng->vm_eval;
     const uint32_t binds = eng->undo_count;
     const uint32_t tags = eng->tag_undo_count;
-    eng->vm_eval = false;
     const WfExprInfo pi = wf_infer_expr_type_cold(eng, ptr_s, ptr_e, NULL);
-    eng->vm_eval = saved_eval;
     if (!eng->failed)
     {
         const uint32_t plain_p = wf_ty_unatomic(eng, pi.type.word);
@@ -1258,10 +1249,7 @@ BUSTER_WF_PRESERVE_COLD
 static bool wf_atomic_always_lock_free_ptr_cold(WfEngine* eng, int64_t size, uint32_t ptr_s, uint32_t ptr_e, bool check_ptr)
 {
     bool lock_free = false;
-    const bool saved_eval = eng->vm_eval;
-    eng->vm_eval = false;
     const WfExprInfo pi = wf_infer_expr_type_cold(eng, ptr_s, ptr_e, NULL);
-    eng->vm_eval = saved_eval;
     if (!eng->failed)
     {
         const uint32_t plain_p = wf_ty_unatomic(eng, pi.type.word);
@@ -1373,8 +1361,6 @@ static void wf_atomic_check_uneval_cold(WfEngine* eng, const WfAtomicBuiltin* ab
     }
     else
     {
-        const bool saved_eval = eng->vm_eval;
-        eng->vm_eval = false;
         if (kind == WF_AB_THREAD_FENCE || kind == WF_AB_SIGNAL_FENCE)
         {
             (void)wf_atomic_expr_assign_compat_cold(eng, as[0], ae[0], wf_type_int(WF_RANK_INT, false),
@@ -1444,7 +1430,6 @@ static void wf_atomic_check_uneval_cold(WfEngine* eng, const WfAtomicBuiltin* ab
                 }
             }
         }
-        eng->vm_eval = saved_eval;
     }
 }
 
@@ -2535,8 +2520,6 @@ static void wf_sync_check_uneval_cold(WfEngine* eng, const WfSyncBuiltin* sb, ui
     }
     else
     {
-        const bool saved_eval = eng->vm_eval;
-        eng->vm_eval = false;
         const WfExprInfo pi = wf_infer_expr_type_cold(eng, as[0], ae[0], NULL);
         uint32_t val_ty = 0u;
         if (!eng->failed && wf_sync_builtin_check_cold(eng, kind, wf_ty_strip_bitfield(pi.type.word), &val_ty))
@@ -2577,7 +2560,6 @@ static void wf_sync_check_uneval_cold(WfEngine* eng, const WfSyncBuiltin* sb, ui
                 }
             }
         }
-        eng->vm_eval = saved_eval;
     }
 }
 
@@ -2791,8 +2773,6 @@ static WfVal wf_eval_sync_builtin_cold(WfEngine* eng, const WfSyncBuiltin* sb, u
     {
         if (nargs > (uint32_t)sb->least)
         {
-            const bool saved_eval = eng->vm_eval;
-            eng->vm_eval = false;
             uint32_t idx = 0u;
             uint32_t q = lparen_pos + 1u;
             bool more = q < rparen_pos;
@@ -2815,7 +2795,6 @@ static WfVal wf_eval_sync_builtin_cold(WfEngine* eng, const WfSyncBuiltin* sb, u
                 more = a_e < rparen_pos && kinds[a_e] == WF_TOK_COMMA;
                 q = a_e + 1u;
             }
-            eng->vm_eval = saved_eval;
         }
         const uint32_t clob = (UINT32_C(1) << WF_REG_RAX) | (UINT32_C(1) << WF_REG_RCX) | (UINT32_C(1) << WF_REG_RDX) |
                               (UINT32_C(1) << WF_REG_R10) | (UINT32_C(1) << WF_REG_R11);
