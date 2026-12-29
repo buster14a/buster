@@ -105,7 +105,7 @@
 #5564	T4	names	void f(void) { int a, a; }	accepted	file
 //
 // C4
-#5564	C4	expr	__builtin_choose_expr(1, so.u, 0)	accepted	address	sizeof	alignof	typeof
+#5564	C4	expr	__builtin_choose_expr(1, so.u, 0)	accepted	address	sizeof	alignof
 #5564	C4	expr	+x	accepted	address	assigned
 #5564	C4	expr	~x	accepted	address	assigned
 #5564	C4	expr	!x	accepted	address	assigned
