@@ -1803,6 +1803,14 @@ static inline uint32_t wf_bind_fn_plain_nparams(WfBind b)
 // The same of a function whose first declaration is a definition with an empty list, `int f() { ... }`: a prototype behind it has to take
 // no parameters (C17 6.7.6.3p15), though a call isn't checked (wf_keep_no_params_cold).
 #define BUSTER_WF_FUNC_NO_PARAMS_SIG 0x7ffeu
+// Sentinel signature number for a name that owns an `__attribute__((overloadable))` overload set (#6927):
+// `needs_full` (bit 32) is also set so direct calls escape the hot path with zero cost on other units.
+#define BUSTER_WF_FUNC_OVERLOAD_SIG 0x7ffdu
+
+static inline bool wf_bind_fn_is_overload(WfBind b)
+{
+    return (b & 0x8fu) == WF_SYM_FUNC && wf_bind_fn_sig(b) == BUSTER_WF_FUNC_OVERLOAD_SIG;
+}
 
 static inline WfBind wf_bind_func_open(uint32_t ret_type)
 {
@@ -2829,6 +2837,9 @@ struct WfSymAlias
 #define BUSTER_WF_LINK_ALWAYS_INLINE 0x80u
 // `target(...)` (#6793): changes per-function AVX / AVX-512F bare-vector return ABI.
 #define BUSTER_WF_LINK_TARGET 0x100u
+// `overloadable` and `unavailable` (#6927): Clang C function overloading and availability diagnostics.
+#define BUSTER_WF_LINK_OVERLOADABLE 0x200u
+#define BUSTER_WF_LINK_UNAVAILABLE 0x400u
 // Per-function target(...) AVX / AVX-512F state bits (#6793).
 #define BUSTER_WF_TGT_AVX_ON 0x01u
 #define BUSTER_WF_TGT_AVX512F_ON 0x02u
@@ -4607,6 +4618,13 @@ struct WfEngine
     } const_vals[BUSTER_WF_CONST_VAL_CAP];
     uint32_t const_scope_gen;
     uint8_t const_val_count;
+    // `__attribute__((overloadable))` / `__attribute__((unavailable))` table (compiler/lower_overload.c, #6927).
+    // Lazily mapped on first use; at the tail so no hot field moves.
+    struct WfOverloadTable* overloads;
+    uint64_t* pipe_ident_bounds; // atomic (synth_top<<32)|fe_lim shared in --wf-pipe (#6927)
+    uint32_t ov_synth_top;
+    uint32_t ov_visible_limit;
+    bool has_overloads;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
@@ -4733,6 +4751,7 @@ static void wf_opt_record_struct_fields_cold(
     WfEngine* eng, uint32_t sid, bool is_union, bool is_packed, uint32_t attr_align,
     uint32_t body_start, uint32_t body_end);
 static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end, uint32_t name_id, bool no_comma);
+BUSTER_WF_COLD static bool wf_opt_rename_fn_cold(WfEngine* eng, uint32_t old_id, uint32_t new_id);
 static void wf_opt_stream_spec_begin_cold(WfEngine* eng, uint32_t decl_start, uint32_t spec_end);
 static void wf_opt_stream_decls_record_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end);
 static bool wf_opt_capture_fn_cold(
@@ -6179,6 +6198,7 @@ struct WfDeferredInline
     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
     uint32_t tags_known; // WfEngine's
     uint32_t protos_known; // WfEngine's (#6732)
+    uint32_t ov_limit; // overload candidate count at definition time (#6927)
 };
 
 #if BUSTER_WF_OPT
