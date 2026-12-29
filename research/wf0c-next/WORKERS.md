@@ -3,7 +3,7 @@
 You work for the session that leads this (`claude/ecstatic-newton-c7koz0`). Your brief names your job, the files you own and the pass condition.
 
 **The goal.** `buster-cc` compiles C on one thread, in a cold fresh process, to a standalone object. It should get as fast as it can: no daemon, no
-cache or snapshot between invocations, no shortcut for one corpus, the same generated code. Base **B** is main at `36f4fd39d25137bcdb05459087b3b0caf0d1c090`, which the lead's branch has in it since `dd1b7332`. Your branch starts at the commit that your brief names,
+cache or snapshot between invocations, no shortcut for one corpus, the same generated code. Base **B** is main at `cca7475af`, which the lead's branch has in it since `d1e40d3c`. Your branch starts at the commit that your brief names,
 which holds B and what is merged so far. `STATUS.md` beside this file has the state of the whole work, where the time goes, and what was rejected.
 
 **Fixed rules**
@@ -19,7 +19,7 @@ which holds B and what is merged so far. `STATUS.md` beside this file has the st
 **How to measure.** Take `research/wf0c-next/tools` from the lead's branch (`git fetch origin claude/ecstatic-newton-c7koz0 && git checkout FETCH_HEAD --
 research/wf0c-next/tools`, and don't commit it). `tools/setup.sh DIR` prepares a container in a minute or two. Then `run.sh help`.
 
-- Instruction counts are exact. Mispredictions, cache misses and cycles are a model. On the 9700X 0.19 cycles an instruction and 43 a misprediction fit all rows; `tools/top.py`, `fd.py`, `lsum.py` and `cats.py` use these.
+- Instruction counts are exact. Mispredictions, cache misses and cycles are a model. On the 9700X 0.235 cycles an instruction, 29.4 a misprediction and 3 to 4 an L1I miss of the model fit best; `tools/top.py`, `fd.py`, `lsum.py` and `cats.py` use these.
   The kit's own model has 0.17, 26 and 8 an L1I miss. Zen 5
   loses 41 to 54% of its dispatch slots waiting for instructions, so added code costs more than its instructions say, and fewer instructions are not
   always less time. Wall time in a container only shows effects of 2% and more.

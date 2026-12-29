@@ -156,6 +156,7 @@ __attribute__((noreturn, noinline, used)) static void wf_cc_start_engine(uintptr
 #endif
     wf_cc_entry_sp = entry_sp;
     wf_libc_late = true;
+    wf_libc_late_environment = (char**)(entry_sp + 1u + entry_sp[0] + 1u);
     wf_libc_late_init = wf_cc_start_glibc;
     const int code = wf_cc_main((int)entry_sp[0], (char**)(entry_sp + 1));
     if (wf_libc_late)
@@ -460,6 +461,14 @@ BUSTER_WF_CC_LIBC void* memchr(const void* memory, int value, size_t count)
     {
         uint64_t hits = wf_cc_block_equal(block, needle) >> skew << skew;
         size_t scanned = 64u - skew;
+        bool near = hits != 0u; // it is in the next four blocks: a header's whole text may be searched for what it doesn't have
+        while (!near && scanned < count && count - scanned >= 256u)
+        {
+            const uint64_t first = wf_cc_block_equal(block + 64u, needle) | wf_cc_block_equal(block + 128u, needle);
+            near = (first | wf_cc_block_equal(block + 192u, needle) | wf_cc_block_equal(block + 256u, needle)) != 0u;
+            block += near ? 0u : 256u;
+            scanned += near ? 0u : 256u;
+        }
         while (hits == 0u && scanned < count)
         {
             block += 64u;

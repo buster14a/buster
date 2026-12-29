@@ -365,6 +365,7 @@ struct WfDemand
     uint64_t mac_wait[BUSTER_WF_MAX_IDENTS / 64u]; // the unit's macros whose definitions are still to be filled in
     uint64_t watch[BUSTER_WF_MAX_IDENTS / 64u];    // names of which another declaration changes what some item mentions
     uint64_t cond_names[BUSTER_WF_MAX_IDENTS / 64u];
+    uint64_t texts_of[BUSTER_WF_MAX_IDENTS / 64u]; // macros that segments give different texts
     uint32_t word_no;
     WfHdrWordAt* word_at; // where a set of words that is being made has each word (wf_hdr_add_word): BUSTER_WF_MAX_IDENTS / 64
     WfDmWord* tmp;        // ... the words of the macros that a walk defines and undefines
@@ -483,6 +484,7 @@ static void wf_dm_reset_cold(WfDemand* dm, WfHdrReplayPool* pool)
         memset(dm->watch, 0, sizeof(dm->watch));
         memset(dm->marked, 0, sizeof(dm->marked));
         memset(dm->cond_names, 0, sizeof(dm->cond_names));
+        memset(dm->texts_of, 0, sizeof(dm->texts_of));
         const uint32_t lazy_n = dm->seg_count < dm->lazy_cap ? dm->seg_count : dm->lazy_cap;
         for (uint32_t b = 0u; b <= (lazy_n - 1u) >> 9; b += 1u)
         {
@@ -1076,6 +1078,7 @@ static bool wf_dm_split_cold(WfDemand* dm, uint32_t seg, uint32_t id)
         }
     }
     dm->ids[id].mac_seg |= ok ? 0x80000000u : 0u;
+    dm->texts_of[id >> 6] |= UINT64_C(1) << (id & 63u);
     dm->share_gen += 1u;
     return ok;
 }
@@ -1362,7 +1365,9 @@ static inline bool wf_dm_seg_holds(WfEngine* eng, const WfDmSeg* sg)
 #pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
     for (uint32_t i = 0u; i < sg->word_n; i += 1u)
     {
-        again |= macros[words[i].w] & words[i].m;
+        // A macro that waits has the text that every segment gives it, if there is only one.
+        const uint32_t w = words[i].w;
+        again |= macros[w] & words[i].m & (~dm->mac_wait[w] | dm->texts_of[w]);
     }
     bool ok = bad == 0u;
     // Under the strict -std= options another text for a macro that is there may be an error (wf_hdr_seg_ok).
@@ -1583,8 +1588,20 @@ static uint8_t wf_dm_attr_class_cold(const WfEngine* eng, uint32_t id)
     return n == 10u && memcmp(b, "visibility", 10u) == 0 ? 3u : result;
 }
 
-// An attribute group from p, after its keyword; returns the place after it. An attribute that makes a declaration
-// more than a declaration keeps the item from waiting.
+// The item has id in an attribute. One that makes a declaration more than a declaration keeps the item from waiting.
+static inline void wf_dm_attribute_name(WfDmScan* s, uint32_t id)
+{
+    uint8_t* const cls = &s->dm->ids[id].attr;
+    if (BUSTER_UNLIKELY(*cls == 0u))
+    {
+        *cls = wf_dm_attr_class_cold(s->eng, id);
+    }
+    s->waits = s->waits && *cls != 2u;
+    s->whole = s->whole || *cls == 4u;
+    s->marks = s->marks || *cls == 3u;
+}
+
+// An attribute group from p, after its keyword; returns the place after it.
 BUSTER_WF_COLD
 static uint32_t wf_dm_attribute_cold(WfDmScan* s, uint32_t p, uint32_t e)
 {
@@ -1596,14 +1613,7 @@ static uint32_t wf_dm_attribute_cold(WfDmScan* s, uint32_t p, uint32_t e)
         {
             if (s->k[j] == WF_TOK_IDENT)
             {
-                uint8_t* const cls = &s->dm->ids[s->d[j]].attr;
-                if (*cls == 0u)
-                {
-                    *cls = wf_dm_attr_class_cold(s->eng, s->d[j]);
-                }
-                s->waits = s->waits && *cls != 2u;
-                s->whole = s->whole || *cls == 4u;
-                s->marks = s->marks || *cls == 3u;
+                wf_dm_attribute_name(s, s->d[j]);
             }
         }
     }
@@ -1790,7 +1800,9 @@ static void wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
                 }
                 else if (t == WF_TOK_KW_ATTRIBUTE)
                 {
+                    const uint32_t from = p;
                     p = wf_dm_attribute_cold(s, p + 1u, e);
+                    wf_dm_tags_cold(s, from, p);
                 }
                 else if (t == WF_TOK_IDENT)
                 {
@@ -1833,11 +1845,16 @@ static void wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
                 }
                 else if (t == WF_TOK_LPAREN || t == WF_TOK_LBRACKET)
                 {
+                    // A tag that is named in a bound is declared there, as in `int a[sizeof(struct s*)]`. One in a parameter list is not known behind it.
+                    const uint32_t from = p;
                     p = wf_dm_group_end(k, s->at, p, e);
+                    wf_dm_tags_cold(s, from, t == WF_TOK_LBRACKET ? p : from);
                 }
                 else if (t == WF_TOK_KW_ATTRIBUTE)
                 {
+                    const uint32_t from = p;
                     p = wf_dm_attribute_cold(s, p + 1u, e);
+                    wf_dm_tags_cold(s, from, p);
                 }
                 else if (t == WF_TOK_KW_ASM && p + 1u < e && k[p + 1u] == WF_TOK_LPAREN)
                 {
@@ -1877,6 +1894,94 @@ static void wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
         const uint8_t t = k[k[j - 1u] == WF_TOK_IDENT ? j - 2u : j - 1u];
         s->ok = t != WF_TOK_KW_STRUCT && t != WF_TOK_KW_UNION && t != WF_TOK_KW_ENUM && t != WF_TOK_KW_ATTRIBUTE && t != WF_TOK_RPAREN;
     }
+}
+
+// What a token outside of all brackets can be in an item of a plain shape. 0 for any other.
+enum WfDmPlainClass
+{
+    WF_DM_PLAIN_TYPE = 1,      // a keyword that names a type
+    WF_DM_PLAIN_NAME = 2,
+    WF_DM_PLAIN_STAR = 4,
+    WF_DM_PLAIN_QUALIFIER = 8, // or `extern`, `static`, `inline` or `typedef`
+    WF_DM_PLAIN_ATTRIBUTE = 16,
+    WF_DM_PLAIN_BRACKET = 32,  // or the `;`
+};
+static const uint8_t wf_dm_plain_class[128] __attribute__((aligned(64))) = {
+    [WF_TOK_IDENT] = WF_DM_PLAIN_NAME,
+    [WF_TOK_STAR] = WF_DM_PLAIN_STAR,
+    [WF_TOK_LPAREN] = WF_DM_PLAIN_BRACKET,
+    [WF_TOK_RPAREN] = WF_DM_PLAIN_BRACKET,
+    [WF_TOK_SEMI] = WF_DM_PLAIN_BRACKET,
+    [WF_TOK_KW_FLOAT128... WF_TOK_KW_SIGNED] = WF_DM_PLAIN_TYPE,
+    [WF_TOK_KW_BOOL... WF_TOK_KW_DOUBLE] = WF_DM_PLAIN_TYPE,
+    [WF_TOK_KW_INT128... WF_TOK_KW_COMPLEX] = WF_DM_PLAIN_TYPE,
+    [WF_TOK_KW_TYPEDEF... WF_TOK_KW_RESTRICT] = WF_DM_PLAIN_QUALIFIER,
+    [WF_TOK_KW_EXTENSION] = WF_DM_PLAIN_QUALIFIER,
+    [WF_TOK_KW_NORETURN] = WF_DM_PLAIN_QUALIFIER,
+    [WF_TOK_KW_ATTRIBUTE] = WF_DM_PLAIN_ATTRIBUTE,
+};
+_Static_assert(WF_TOK_KW_FLOAT == WF_TOK_KW_BOOL + 1 && WF_TOK_KW_DOUBLE == WF_TOK_KW_FLOAT + 1 && WF_TOK_KW_COMPLEX == WF_TOK_KW_INT128 + 1, "the types' keywords");
+_Static_assert(WF_TOK_KW_TYPEDEF == 75 && WF_TOK_KW_RESTRICT == 81, "typedef, static, extern, const, volatile, inline and restrict");
+
+// 64 bits of one field of the marks from token i on.
+static inline uint64_t wf_dm_marks_from(const uint64_t* bits, uint32_t i)
+{
+    const uint32_t step = (uint32_t)(sizeof(WfDmMarks) / sizeof(uint64_t));
+    const uint64_t* const at = bits + (size_t)(i >> 6) * step;
+    const uint32_t b = i & 63u;
+    return at[0] >> b | at[step] << 1u << (63u - b);
+}
+
+// Four in five items are a prototype, an `extern` object or a typedef of 64 tokens or less, with one type that is a keyword's or a name's:
+// `extern int (name) (char *s) __attribute__ ((nothrow));`. Masks over all its tokens show where such an item ends, which name it declares and
+// what its attributes are. Returns its end, or 0 for any other item, which wf_dm_item_end_cold and wf_dm_item_cold read. Then *name is the name's
+// token, *waits says whether it may wait but for its attributes, and *attributes has the tokens of those.
+static inline uint32_t wf_dm_plain_item(const uint8_t* k, const WfDmMarks* marks, uint32_t i, uint32_t n, uint32_t* name, bool* waits, uint64_t* attributes)
+{
+    const __mmask64 in = (__mmask64)_bzhi_u64(~UINT64_C(0), n - i < 64u ? n - i : 64u);
+    const __m512i v = _mm512_maskz_loadu_epi8(in, (const void*)(k + i));
+    const __m512i cls = _mm512_maskz_permutex2var_epi8(~_mm512_movepi8_mask(v), _mm512_load_si512((const void*)wf_dm_plain_class), v,
+                                                       _mm512_load_si512((const void*)(wf_dm_plain_class + 64u)));
+    const uint64_t level = wf_dm_marks_from(&marks->level, i) & (uint64_t)in;
+    const uint64_t semi = _blsi_u64((uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_SEMI)) & level);
+    const uint64_t item = _blsmsk_u64(semi);
+    const uint64_t outer = level & item;
+    const uint64_t closes = wf_dm_marks_from(&marks->closes, i) & item;
+    const uint64_t opens = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_LPAREN)) & outer;
+    const uint64_t attribute = (uint64_t)_mm512_test_epi8_mask(cls, _mm512_set1_epi8(WF_DM_PLAIN_ATTRIBUTE)) & outer;
+    const uint64_t first = attribute << 1;
+    const uint64_t odd = ((uint64_t)_mm512_testn_epi8_mask(cls, cls) & outer) | (wf_dm_marks_from(&marks->braces, i) & item) | (first & ~opens);
+    // The groups, from the opening bracket to the closing one, and of those the attributes'.
+    const uint64_t groups = (closes << 1) - opens;
+    const uint64_t behind = _pdep_u64(_pext_u64(first, opens), closes);
+    const uint64_t lists = (behind << 1) - (first & opens);
+    // A tag that an attribute names is declared there: wf_dm_item_cold enters it.
+    const uint64_t tags = (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8((char)WF_TOK_KW_STRUCT)), _mm512_set1_epi8(3)) & lists;
+    const uint64_t others = opens & ~first;
+    const uint64_t second = _blsr_u64(others);
+    const uint64_t left = outer & ~groups & ~attribute & ~semi;
+    // The name is in front of the parameters, alone in parentheses in front of them, or the last of all.
+    const uint64_t names = (uint64_t)_mm512_test_epi8_mask(cls, _mm512_set1_epi8(WF_DM_PLAIN_NAME));
+    const uint64_t lone = _blsi_u64(others) << 1;
+    const uint64_t last = left != 0u ? UINT64_C(1) << (63u - (uint32_t)_lzcnt_u64(left)) : 0u;
+    const uint64_t declared = second != 0u ? lone : last;
+    const uint64_t rest = left & ~declared;
+    const uint64_t types = (uint64_t)_mm512_test_epi8_mask(cls, _mm512_set1_epi8(WF_DM_PLAIN_TYPE)) & rest;
+    const uint64_t typed = names & rest;
+    const uint64_t stars = _blsi_u64((uint64_t)_mm512_test_epi8_mask(cls, _mm512_set1_epi8(WF_DM_PLAIN_STAR)) & rest);
+    const uint64_t storage = (uint64_t)_mm512_cmple_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8((char)WF_TOK_KW_TYPEDEF)), _mm512_set1_epi8(2)) & rest;
+    const uint64_t externs = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_KW_EXTERN)) & storage;
+    const uint64_t typedefs = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_KW_TYPEDEF)) & storage;
+    // The parameters follow the name, or the parentheses around it, and nothing but attributes follows them.
+    const bool shape = others == 0u ? true
+                       : second == 0u ? (declared << 1) == others
+                                      : _blsr_u64(second) == 0u && second == lone << 2 && ((closes >> 1) & lone) != 0u && last < lone;
+    const bool ok = semi != 0u && (odd | tags) == 0u && shape && (declared & names) != 0u && (typed & (typed - 1u)) == 0u && (types != 0u) != (typed != 0u) &&
+                    ((types | typed | storage) & ~(stars - 1u)) == 0u;
+    *name = i + (uint32_t)_tzcnt_u64(declared);
+    *waits = others != 0u || typedefs != 0u || (externs != 0u && storage == externs);
+    *attributes = lists;
+    return ok ? i + (uint32_t)_tzcnt_u64(semi) + 1u : 0u;
 }
 
 // The end of the item that starts at i: after its `;`, or after its body's `}`. 0 when it does not end before n.
@@ -2169,8 +2274,11 @@ static uint32_t wf_dm_index_seg_cold(WfEngine* eng, WfDemand* dm, uint32_t var, 
         while (lazy && i < n)
         {
             bool body = false;
+            uint32_t name = 0u;
+            uint64_t attributes = 0u;
+            const uint32_t plain = wf_dm_plain_item(k, dm->marks, i, n, &name, &s.waits, &attributes);
             const bool pragma = k[i] == WF_TOK_PRAGMA_PACK;
-            const uint32_t e = pragma ? i + 1u : wf_dm_item_end_cold(k, dm->marks, i, n, &body);
+            const uint32_t e = plain != 0u ? plain : pragma ? i + 1u : wf_dm_item_end_cold(k, dm->marks, i, n, &body);
             lazy = e != 0u && BUSTER_WF_DM_FITS(dm, items, dm->item_count + 1u) && BUSTER_WF_DM_FITS(dm, mentions_of, dm->item_count + 1u) &&
                    BUSTER_WF_DM_FITS(dm, always, dm->always_count + 1u) && e - i <= UINT16_MAX;
             if (lazy && (pragma || e > i + 1u))
@@ -2179,11 +2287,26 @@ static uint32_t wf_dm_index_seg_cold(WfEngine* eng, WfDemand* dm, uint32_t var, 
                 const bool asserts = k[i] == WF_TOK_KW_STATIC_ASSERT;
                 s.item = it;
                 s.declared_n = 0u;
-                s.ok = asserts;
-                s.waits = false;
-                if (!pragma && !asserts)
+                if (BUSTER_LIKELY(plain != 0u))
                 {
-                    wf_dm_item_cold(&s, i, e, body);
+                    s.ok = true;
+                    s.marks = false;
+                    for (uint64_t left = attributes & (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_maskz_loadu_epi8((__mmask64)attributes, (const void*)(k + i)), _mm512_set1_epi8((char)WF_TOK_IDENT));
+                         left != 0u; left = _blsr_u64(left))
+                    {
+                        wf_dm_attribute_name(&s, d[i + (uint32_t)_tzcnt_u64(left)]);
+                    }
+                    wf_dm_declare_cold(&s, d[name], false);
+                    dm->marked[d[name] >> 6] |= s.marks ? UINT64_C(1) << (d[name] & 63u) : 0u;
+                }
+                else
+                {
+                    s.ok = asserts;
+                    s.waits = false;
+                    if (!pragma && !asserts)
+                    {
+                        wf_dm_item_cold(&s, i, e, body);
+                    }
                 }
                 const bool packs = pragma || (pragmas && memchr(k + i, WF_TOK_PRAGMA_PACK, e - i) != NULL);
                 // What isn't known to wait well comes with every unit: a definition, an assertion, a pragma or a declaration around one.

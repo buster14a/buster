@@ -346,3 +346,21 @@ clang agrees with the new output in small cases of all but the last. No object o
 `macros/judge.py` asks clang about a difference. hook.py puts B's mistakes above right, so that they aren't found again and again.
 Its COUNT is the number of programs of all jobs together. MFUZZ_FLAGS gives both compilers flags. `macros/messages.py` compares the messages of what it
 kept, and `macros/shuffle.py` compares batches in random orders with B's: it found a valid file of musl that main refused. With NOFIX=1 hook.py only prints. `macros/classify.py` sorts a run's differences, and `macros/red.py` and `macros/redb.py` make a program or a batch small.
+
+### 21. A review of the plans, of the waiting #defines and of the plain items
+
+By another session, on `6c1b8ccf`. Five faults, each with a fixture case:
+
+- `787cf524`, wrong code, only here: a name that `##` makes while a plan is written was no dependency of the plan, so a later `#define` of it changed nothing.
+- `13bca590`, wrong code, only here: a macro's name in the middle of a chain of `##` had the kind that means `__LINE__` and its like in a plan, and became `__FILE__`.
+- `06ad5d6c`, in main, too: the last token of a longer operand of `##`, a macro's name that its own replacement has left, was replaced again.
+- `f1313c6d`, in main, too: an `#if` that asks for `__LINE__` moved that of the tokens in front of it.
+- `30df2ebb`, two of three cases in main, too: a batch took a file that is refused alone, where a header names a tag for the first time in a bound or an attribute.
+
+mfuzz had shown none of them, since its names are rarely what a `##` makes, and never something that changes between two uses. `statefuzz.py` has nine short names that are made of each
+other and changes them between the uses, with `push_macro` and headers: 27,000 programs and 13,000 batches against clang. `replayfuzz.py` has headers whose declarations macros make, which
+each file defines otherwise: 4,400 batches against the files alone and against main. `plaindiff.c` calls both readers of items on random token streams: 5.8 million items that the masks take.
+
+Left, and main's: `, ## __VA_ARGS__` replaces the macros in its argument first, where clang and gcc take it as written (`#define f(a, ...) f(a, 1, ## __VA_ARGS__)`, `f(x, f(y))` gives `f(x, 1, f(y, 1))`
+for `f(x, 1, f(y))`), and drops the comma for `f(a, )`, too, where they keep it. One program in 15,000: the general expander joins the hide sets of the two tokens of a `##` where they
+should be intersected (`#define bab b ab`, `#define a bab`, `#define ab a C(ba, a ba)`, `C` as a paste through a second macro: `ab` keeps a `bab`).

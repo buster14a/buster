@@ -78,6 +78,7 @@ typedef enum WfTableId
     WF_TABLE_PREDEF_SNAP,
     WF_TABLE_TYPES,
     WF_TABLE_CONSTANTS,
+    WF_TABLE_INIT_STACK,
     WF_TABLE_RO_STR,
     WF_TABLE_COUNT,
 } WfTableId;
@@ -259,6 +260,11 @@ static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t 
     }
     else
     {
+        // A string at the start of a text has the byte in front of it for its prefix: what an older text left in the gap doesn't count.
+        if (rel - eng->vfs_used - 1u < mask)
+        {
+            eng->src_arena[abs_off - 1u] = 0u;
+        }
         eng->vfs_used = rel + bytes;
         result = (uint32_t)abs_off;
         if (eng->vfs_populate && rel + bytes > eng->vfs_populated && rel < eng->front_huge)
@@ -329,7 +335,9 @@ static void* wf_grow_alloc_cold(WfEngine* eng, uint64_t bytes)
     void* result = NULL;
     if (eng->grow_in_front && bytes <= (eng->static_front ? BUSTER_WF_FRONT_BYTES / 4u : UINT32_C(16) << 20))
     {
-        const uint32_t at = wf_vfs_arena_alloc_cold(eng, (uint32_t)bytes, 64u);
+        // One byte more, which stays 0: a text that comes behind it may start with a string, whose prefix is read from there.
+        const uint32_t room = (uint32_t)bytes + 1u;
+        const uint32_t at = wf_vfs_arena_alloc_cold(eng, room, 64u);
         result = at != 0u ? eng->src_arena + at : NULL;
         if (at != 0u)
         {
@@ -339,7 +347,7 @@ static void* wf_grow_alloc_cold(WfEngine* eng, uint64_t bytes)
             if (BUSTER_UNLIKELY(rel < eng->vfs_dirty))
             {
                 const uint32_t left = eng->vfs_dirty - rel;
-                memset(result, 0, left < bytes ? left : (size_t)bytes);
+                memset(result, 0, left < room ? left : room);
             }
         }
     }
@@ -359,6 +367,63 @@ static void* wf_grow_alloc_cold(WfEngine* eng, uint64_t bytes)
         result = wf_slab_alloc(&eng->slab, bytes, 64u);
     }
     return result;
+}
+
+// A table that few units have, with room for NEED entries of SIZE bytes: TABLE, or twice as much as *CAP says or FIRST with its entries. The engine's own
+// memory: an allocator would start glibc for it (os.h). NULL without room.
+BUSTER_WF_COLD
+static void* wf_grow_rare_cold(WfEngine* eng, void* table, uint32_t* cap, uint32_t need, uint32_t first, uint32_t size)
+{
+    void* result = table;
+    if (need > *cap)
+    {
+        uint64_t room = *cap != 0u ? *cap : first;
+        while (room < need)
+        {
+            room *= 2u;
+        }
+        result = room <= UINT32_MAX ? wf_grow_alloc_cold(eng, room * size) : NULL;
+        if (result != NULL)
+        {
+            if (table != NULL)
+            {
+                memcpy(result, table, (size_t)*cap * size);
+            }
+            *cap = (uint32_t)room;
+        }
+    }
+    return result;
+}
+
+// The lanes of the first sixteen of COUNT rows. (_bzhi_u32 would take COUNT modulo 256.)
+static inline __mmask16 wf_first_rows(uint32_t count)
+{
+    return (__mmask16)(count < 16u ? (1u << count) - 1u : 0xffffu);
+}
+
+// The place of the first of COUNT words that is WORD, or COUNT.
+static inline uint32_t wf_find_word(const uint32_t* words, uint32_t count, uint32_t word)
+{
+    const __m512i want = _mm512_set1_epi32((int)word);
+    uint32_t at = 0u;
+    bool here = false; // among the 64 words from at on
+    while (!here && count - at >= 64u)
+    {
+        __mmask16 other = _mm512_cmpneq_epi32_mask(_mm512_loadu_si512((const void*)(words + at)), want);
+        other = _mm512_mask_cmpneq_epi32_mask(other, _mm512_loadu_si512((const void*)(words + at + 16u)), want);
+        other = _mm512_mask_cmpneq_epi32_mask(other, _mm512_loadu_si512((const void*)(words + at + 32u)), want);
+        other = _mm512_mask_cmpneq_epi32_mask(other, _mm512_loadu_si512((const void*)(words + at + 48u)), want);
+        here = other != 0xffffu;
+        at += here ? 0u : 64u;
+    }
+    uint32_t found = count;
+    for (; found == count && at < count; at += 16u)
+    {
+        const __mmask16 some = wf_first_rows(count - at);
+        const uint32_t same = _mm512_mask_cmpeq_epi32_mask(some, _mm512_maskz_loadu_epi32(some, words + at), want);
+        found = same != 0u ? at + (uint32_t)__builtin_ctz(same) : count;
+    }
+    return found;
 }
 
 // Places COLUMNS, a bit each, one behind the other from TO on with room for CAP entries, and moves their first LIVE entries there.

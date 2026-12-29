@@ -409,6 +409,7 @@ incomplete_array_element_completed_later|an array of elements of incomplete type
 incomplete_array_typedef|an array of elements of incomplete type||struct S; typedef struct S T[2]; int f(void) { return 0; }
 incomplete_member_type|a member of incomplete type||struct S; struct T { int a; struct S s; int b; }; int f(struct T* t) { return t->b; }
 member_of_own_type|a member of incomplete type||struct T { int a; struct T s; }; int f(struct T* t) { return t->a; }
+first_member_of_own_type|a member of incomplete type||struct T { struct T s; }; void f(void) { struct T t = { 0 }; }
 member_void|a member of incomplete type||struct T { int a; void v; }; int f(struct T* t) { return t->a; }
 object_never_completed|an object of incomplete type||struct S; struct S s; int f(void) { return 0; }
 object_static_never_completed|an object of incomplete type||struct S; static struct S s; int f(void) { return 0; }

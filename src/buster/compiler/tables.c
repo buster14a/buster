@@ -87,6 +87,7 @@
     X(PREDEF_SNAP) \
     X(TYPES) \
     X(CONSTANTS) \
+    X(INIT_STACK) \
     X(RO_STR)
 
 static const WfTable wf_tables[WF_TABLE_KEPT] = {
@@ -230,6 +231,7 @@ typedef enum WfPlan
     X(RODATA, rodata, 1u, SLAB, 6)                                               \
     X(ELF_OUT, elf_slab_out, 1u, SLAB, 12)                                       \
     X(INL_DEF, inl_defs, sizeof(WfDeferredInline), DENSE, 6)                     \
+    X(INL_DEF, inl_names, sizeof(uint32_t), DENSE, 6)                            \
     X(INL_PARAM, inl_param_ids, sizeof(uint32_t), SLAB, 6)                       \
     X(INL_PARAM, inl_param_types, sizeof(uint32_t), SLAB, 6)                     \
     X(INL_TOK, inl_data, sizeof(uint32_t), DENSE, 6)                             \
@@ -259,6 +261,7 @@ typedef enum WfPlan
     X(ENUM_CONST, enum_const_pool, sizeof(uint64_t), SLAB, 6)                    \
     X(TYPES, types, 4096u, SLAB, 12)                                             \
     X(CONSTANTS, constants, 4096u, SLAB, 12)                                     \
+    X(INIT_STACK, init_stack, 4096u, SLAB, 12)                                   \
     X(RO_STR, ro_str_memory, 1u, SLAB, 12)                                       \
     X(ELF_WINDOW, elf_window, 1u, SLAB, 6)
 
@@ -360,6 +363,7 @@ static const WfMemoryMap wf_memory_map = {
     EVERY(PREDEF_SNAP, sizeof(WfPredefSnap) / 64u) \
     EVERY(TYPES, sizeof(WfTypeTables) / 4096u) \
     EVERY(CONSTANTS, sizeof(WfConstTables) / 4096u) \
+    EVERY(INIT_STACK, sizeof(WfInitStack) / 4096u) \
     EVERY(RO_STR, BUSTER_WF_RO_STR_SLAB_BYTES) \
     EVERY(INL_PARAM, 262144u) \
     EVERY(PP_PARAM, 131072u) \
@@ -441,6 +445,7 @@ enum
     X(FN_SIG, fn_sigs)               \
     X(LAZY_PROTO, lazy_protos)       \
     X(INL_DEF, inl_defs)             \
+    X(INL_DEF, inl_names)            \
     X(DATA_RELOC, data_relocs)       \
     X(ENUM_CONST, enum_const_pool)   \
     X(SWITCH_CASE, switch_cases)     \
@@ -512,6 +517,7 @@ enum
     X(PP_HS, pp_hs_memory)           \
     X(TYPES, types)                  \
     X(CONSTANTS, constants)          \
+    X(INIT_STACK, init_stack)        \
     X(TILE, tile_memory)             \
     X(PP_PARAM, pp_param_ids)        \
     X(PP_SPILL, pp_spill)            \
@@ -665,7 +671,7 @@ static const WfRegion wf_plan_regions[WF_PLAN_COUNT][WF_CLASS_COUNT] = {
 
 _Static_assert(BUSTER_WF_FRONT_COLUMN_COUNT + BUSTER_WF_RESERVE_COLUMN_COUNT == BUSTER_WF_COLUMN_COUNT, "each column is in one of the lists");
 _Static_assert(BUSTER_WF_CUR_DIR_PATH_MAX % 64u == 0u && sizeof(WfTileMemory) % 64u == 0u && BUSTER_WF_TILE_RAW_BYTES % 64u == 0u && sizeof(WfPredefSnap) % 64u == 0u &&
-                   sizeof(WfTypeTables) % 4096u == 0u && sizeof(WfConstTables) % 4096u == 0u, "whole elements");
+                   sizeof(WfTypeTables) % 4096u == 0u && sizeof(WfConstTables) % 4096u == 0u && sizeof(WfInitStack) % 4096u == 0u, "whole elements");
 
 static inline uint32_t wf_plan_tile_tokens(WfPlan plan)
 {

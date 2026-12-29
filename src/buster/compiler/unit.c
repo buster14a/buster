@@ -699,22 +699,13 @@ static void wf_engine_destroy(WfEngine* eng)
     eng->ro_str.map_bytes = 0u;
     eng->ro_str.ht_mapped = false;
     eng->ro_str.use_ht = false;
-    if (eng->init_stack != NULL)
-    {
-        if (!eng->static_front)
-        {
-            (void)munmap(eng->init_stack, sizeof(WfInitStack));
-        }
-        eng->init_stack = NULL;
-        eng->ginit_top = 0u;
-        eng->init_frame_top = 0u;
-    }
     if (eng->always_inline != NULL)
     {
         (void)munmap(eng->always_inline, sizeof(WfAlwaysInline));
         eng->always_inline = NULL;
     }
     eng->inl_defs = NULL;
+    eng->inl_names = NULL;
     eng->inl_param_ids = NULL;
     eng->inl_param_types = NULL;
     eng->inl_data = NULL;
@@ -730,11 +721,9 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->pp_exp_frames, (size_t)BUSTER_WF_PP_EXP_FRAMES_CAP * sizeof(struct WfPpExpFrame));
         eng->pp_exp_frames = NULL;
     }
-    free(eng->eh_events);
     eng->eh_events = NULL;
     eng->eh_event_count = 0u;
     eng->eh_event_cap = 0u;
-    free(eng->eh_pending);
     eng->eh_pending = NULL;
     eng->eh_pending_count = 0u;
     eng->eh_pending_cap = 0u;
