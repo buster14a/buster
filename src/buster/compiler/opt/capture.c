@@ -513,6 +513,9 @@ static void wf_opt_seed_predefs_cold(WfEngine* eng)
     }
 }
 
+_Static_assert(((BUSTER_WF_PRAGMA_PACK_OP_MASK << BUSTER_WF_PRAGMA_PACK_OP_SHIFT) & BUSTER_WF_PRAGMA_OPT_STDC_BIT) == 0u,
+               "pragma pack op bits stay below STDC pragma bit");
+
 BUSTER_WF_COLD
 static uint32_t wf_opt_pragma_stdc_code_cold(const WfEngine* eng, uint64_t p, uint64_t next)
 {

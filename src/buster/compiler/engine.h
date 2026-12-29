@@ -3959,10 +3959,6 @@ struct WfEngine
 _Static_assert(BUSTER_WF_MAX_IDENTS <= BUSTER_WF_PRAGMA_PACK_LBL_MASK + 1u, "pragma pack label holds any identifier");
 _Static_assert(((BUSTER_WF_PRAGMA_PACK_OP_MASK << BUSTER_WF_PRAGMA_PACK_OP_SHIFT) & (BUSTER_WF_PRAGMA_WEAK_BIT | BUSTER_WF_PRAGMA_VIS_BIT)) == 0u,
                "pragma pack op bits stay below weak and visibility bits");
-#if BUSTER_WF_OPT
-_Static_assert(((BUSTER_WF_PRAGMA_PACK_OP_MASK << BUSTER_WF_PRAGMA_PACK_OP_SHIFT) & BUSTER_WF_PRAGMA_OPT_STDC_BIT) == 0u,
-               "pragma pack op bits stay below STDC pragma bit");
-#endif
     uint32_t pragma_weak_count;
     uint32_t pragma_weak_ids[BUSTER_WF_MAX_PRAGMA_WEAK];
     // Bit d: the switch at depth d has a case value outside int32_t, which cmp's sign-extended imm32 cannot hold
