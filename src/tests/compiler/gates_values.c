@@ -309,6 +309,8 @@ struct WfVlUnit
 // array returns, pointer-to-array objects and function-returning-function-pointer controls (#5594).
 // types.c computes with types that have a row in the unit's table, and by the rules that are written once (#6202): enums that
 // a pointer names before their bodies, typedefs' alignments, vectors, `_Atomic` pointers, `?:` and pointer steps.
+// redeclare.c has names that are declared more than once at file scope (#6202, T4): what their composite type is, seen from another
+// unit too, functions declared through a typedef anywhere in a list, and which of two bodies counts.
 // init_string.c and init_arith.c cover the short string initializer and constant arithmetic slices of #5578:
 // brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic, nested members and rows
 // with trailing commas, and compound literals), the address of a string literal, and mixed floating/integer constant
@@ -663,6 +665,9 @@ static const WfVlUnit wf_vl_units[] = {
     { "builtin_args", false },
     { "paren_declarators", false },
     { "record_layout", true },
+    { "redeclare", true },
+    { "list_names", true },
+    { "read_again", true },
     { "request_align", false },
     { "returns_twice", true },
     { "return_bounds", false },
@@ -1131,6 +1136,25 @@ static const WfVlRow wf_vl_const_object[] = {
     { "int a[k];", NULL, true },
     { "struct S { int a[k]; } s;", NULL, true },
     { "int f(int i) { switch (i) { case k: return 1; } return 0; }", NULL, true },
+};
+
+// A definition with an empty list, which clang compares with nothing behind it. gcc and C17 6.7.6.3p15 have it take no parameters, but gcc
+// forgets that where `()` declares the function as well.
+static const WfVlRow wf_vl_no_parameters[] = {
+    { "int f() { return 0; } int f(int);", NULL, false },
+    { "int f() { return 0; } int f(double);", NULL, false },
+    { "static int f() { return 0; } static int f(int); int g(void) { return f(1); }", NULL, false },
+    { "static inline int f() { return 0; } static inline int f(int);", NULL, false },
+    { "double f() { return 0; } double f(int);", NULL, false },
+    { "struct S { int a[9]; } f() { return (struct S){ { 0 } }; } struct S f(int);", NULL, false },
+    { "int (*f())(int) { return 0; } int (*f(int))(int);", NULL, false },
+    { "typedef int F(int); int f() { return 0; } F f;", NULL, false },
+    { "int f() { return 0; } int f(void); int f(); int f(void);", NULL, true },
+    { "double f() { return 0; } double f(void); int g(void) { return f(); }", NULL, true },
+    { "int f() { return 0; } int f(); int f(int);", NULL, true },
+    { "double f() { return 0; } double f(); double f(int);", NULL, true },
+    { "int f(); int f() { return 0; } int f(int);", NULL, true },
+    { "int f() { return 0; } int g(void) { return f(1) + f(); }", NULL, true },
 };
 
 // The most subscripts that vary in one __builtin_offsetof, whose value offsetof_index.c checks, and one more.
@@ -3414,6 +3438,7 @@ static const WfVlGroup wf_vl_groups[] = {
     // A name that is not a constant where C asks for one (#6109), which was read as 0.
     { "not constant", BUSTER_WF_VL_ROWS(wf_vl_not_constant), .prefix = "int n = 3;\n", .defines = "n:D" },
     { "const object", BUSTER_WF_VL_ROWS(wf_vl_const_object), .clang = WF_VL_CLANG_ACCEPTS, .prefix = "const int k = 3;\n", .defines = "k:D" },
+    { "no parameters", BUSTER_WF_VL_ROWS(wf_vl_no_parameters), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "'f' is declared again with another type" },
     { "offsetof indexes", BUSTER_WF_VL_ROWS(wf_vl_offsetof_indexes), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "more than eight subscripts", .prefix = "typedef struct { struct { char c; int m[3][3]; } s[2][2][2][2][2][2][2]; } T;\n", .defines = "f:T" },
     // An integer constant with more waiting operands or operators than the evaluator keeps (#6079): the last that fits, and one more.
     { "deep constant", BUSTER_WF_VL_ROWS(wf_vl_deep_constant), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "constant expression nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\n#define NOT_4(x) !!!!x\n#define NOT_16(x) NOT_4(NOT_4(NOT_4(NOT_4(x))))\n#define NOT_64(x) NOT_16(NOT_16(NOT_16(NOT_16(x))))\n"
@@ -4182,6 +4207,53 @@ static void wf_vl_too_deep(WfFx* fx, FILE* fp, const char* label, const char* me
         fclose(fp);
         wf_vl_clang(fx, label, wf_dr_at(fx, "deep.c"), NULL, true);
         wf_vl_refuse(fx, label, wf_dr_at(fx, "deep.c"), NULL, NULL, message, NULL, limit);
+    }
+}
+
+// Old-style definitions with 64 parameters each. 1,000 of them leave room in the table of the longer lists, and 1,024 fill it: one whose types
+// can't be kept fails the unit, since a prototype behind it couldn't be compared.
+static void wf_vl_old_style_room(WfFx* fx)
+{
+    static const struct
+    {
+        const char* last;
+        const char* message;
+        uint32_t count;
+    } cases[3] = { { "int", NULL, 1000u }, { "double", "'f' is declared again with another type", 1000u }, { "double", "function signature overflow allocation failed", 1024u } };
+    for (uint32_t i = 0u; i < 3u; i += 1u)
+    {
+        char label[128];
+        FILE* const fp = wf_vl_open_deep(fx);
+        snprintf(label, sizeof(label), "%u old-style definitions, then one with 8 parameters and a prototype with a last %s", cases[i].count, cases[i].last);
+        for (uint32_t k = 0u; fp != NULL && k < cases[i].count; k += 1u)
+        {
+            fprintf(fp, "int k%u(", k);
+            for (uint32_t a = 0u; a < 64u; a += 1u)
+            {
+                fprintf(fp, "%sa%u", a != 0u ? ", " : "", a);
+            }
+            fputs(") int a0", fp);
+            for (uint32_t a = 1u; a < 64u; a += 1u)
+            {
+                fprintf(fp, ", a%u", a);
+            }
+            fputs("; { return a0; }\n", fp);
+        }
+        if (fp != NULL)
+        {
+            fprintf(fp, "int f(a, b, c, d, e, g, h, i) int a, b, c, d, e, g, h, i; { return i; }\nint f(int, int, int, int, int, int, int, %s);\n", cases[i].last);
+            fclose(fp);
+            wf_vl_clang(fx, label, wf_dr_at(fx, "deep.c"), NULL, cases[i].message == NULL);
+            if (cases[i].message != NULL)
+            {
+                wf_vl_refuse(fx, label, wf_dr_at(fx, "deep.c"), NULL, NULL, cases[i].message, NULL, 0u);
+            }
+            else if (BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-w", "-c", wf_dr_at(fx, "deep.c"), "-o", wf_dr_at(fx, "deep.o")) != 0)
+            {
+                wf_fx_fail(fx, "%s: refused:", label);
+                wf_fx_print_file(fx->log);
+            }
+        }
     }
 }
 
@@ -6119,6 +6191,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_call_edge_48,
     wf_vl_call_edge_64,
     wf_vl_depths,
+    wf_vl_old_style_room,
     wf_vl_braces,
     wf_vl_number_errors,
     wf_vl_modes,

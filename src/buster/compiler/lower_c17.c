@@ -4897,7 +4897,7 @@ static uint32_t wf_ty_fnptr_sig_cold(WfEngine* eng, uint32_t ret_ty, uint32_t si
 static bool wf_bind_fn_is_open(const WfEngine* eng, WfBind b)
 {
     const uint32_t sig = wf_bind_fn_call_sig(b);
-    return sig == BUSTER_WF_FUNC_OPEN_SIG ||
+    return sig >= BUSTER_WF_FUNC_NO_PARAMS_SIG ||
            (sig != 0u && sig <= eng->fn_sig_count && eng->fn_sigs[sig].nparams == 0u && wf_fn_sig_is_variadic(&eng->fn_sigs[sig]));
 }
 
@@ -4947,34 +4947,6 @@ static void wf_note_prototype_cold(WfEngine* eng, uint32_t id)
             wf_log_redeclared_cold(eng, id, before, same, same, wf_object_align_code(eng, id));
         }
     }
-}
-
-// The same where most functions have one by now, or none before.
-static inline void wf_note_prototype(WfEngine* eng, uint32_t id)
-{
-    const WfBind b = eng->binds[id];
-    const uint32_t waits = eng->fn_proto_idx[id];
-    if (wf_bind_sym_kind(b) == WF_SYM_FUNC && (waits != 0u ? eng->lazy_protos[waits].tok_len == 0u : wf_bind_fn_call_sig(b) != 0u))
-    {
-        wf_note_prototype_cold(eng, id);
-    }
-}
-
-// Whether calls of the function id stay as they are behind one more declaration of it, with a prototype if GIVES_ONE.
-BUSTER_WF_PRESERVE_COLD_OZ
-static bool wf_fn_keeps_type_cold(WfEngine* eng, uint32_t id, bool gives_one)
-{
-    bool keeps = !gives_one;
-    if (gives_one && wf_fn_has_prototype_cold(eng, id))
-    {
-        const WfBind b = eng->binds[id];
-        keeps = eng->fn_proto_idx[id] == 0u && (eng->ident_sym_idx[id] != 0u || wf_bind_fn_sig(b) != 0u || wf_bind_fn_p64_mask(b) != 0u);
-    }
-    else if (gives_one)
-    {
-        wf_note_prototype_cold(eng, id);
-    }
-    return keeps;
 }
 
 // The type of a pointer to the function ID with binding BIND. A caller may have read the function's stored prototype since it read BIND, for a check of its
@@ -5028,11 +5000,16 @@ BUSTER_WF_PRESERVE_COLD
 static bool wf_try_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e, int64_t* out_value)
 {
     const WfFailure was = wf_failure_now(eng);
+    const WfNames names = wf_names_now(eng);
     uint32_t next = s;
     bool typed = false;
     const WfConst value = wf_const_by_integers_cold(eng, s, e, &next, &typed);
     const bool result = eng->failed == was.failed && typed && wf_const_is_integer(&value) && next == e;
     wf_failure_take_back(eng, was);
+    if (!result)
+    {
+        wf_names_take_back(eng, names);
+    }
     *out_value = result ? (int64_t)value.integer : 0;
     return result;
 }

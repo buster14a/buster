@@ -3144,6 +3144,7 @@ static bool wf_ce_is_integer_cold(WfEngine* eng, WfCe* c, uint32_t ty, WfConst* 
     if (integer && (number || first == WF_TOK_LPAREN || first == WF_TOK_IDENT))
     {
         const WfFailure was = wf_failure_now(eng);
+        const WfNames names = wf_names_now(eng);
         uint32_t next = c->p;
         bool typed = false;
         const WfConst value = wf_const_by_integers_cold(eng, c->p, c->limit, &next, &typed);
@@ -3156,6 +3157,7 @@ static bool wf_ce_is_integer_cold(WfEngine* eng, WfCe* c, uint32_t ty, WfConst* 
         else
         {
             wf_failure_take_back(eng, was);
+            wf_names_take_back(eng, names);
         }
     }
     return taken;
@@ -3340,12 +3342,14 @@ BUSTER_WF_COLD
 static WfConst wf_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e)
 {
     const WfFailure was = wf_failure_now(eng);
+    const WfNames names = wf_names_now(eng);
     uint32_t next = s;
     bool typed = false;
     WfConst c = wf_const_by_integers_cold(eng, s, e, &next, &typed);
     if (!wf_const_known(&c) || !typed || next != e || eng->failed != was.failed)
     {
         wf_failure_take_back(eng, was);
+        wf_names_take_back(eng, names);
         c = wf_ce_fold_cold(eng, s, e);
     }
     return c;
@@ -3396,6 +3400,7 @@ static WfConst wf_const_read_long_cold(WfEngine* eng, uint32_t p, uint32_t limit
 {
     const uint8_t* const kinds = eng->tile->kind;
     const WfFailure was = wf_failure_now(eng);
+    const WfNames names = wf_names_now(eng);
     uint32_t next = p;
     bool typed = false;
     WfConst c = wf_const_by_integers_cold(eng, p, limit, &next, &typed);
@@ -3413,6 +3418,7 @@ static WfConst wf_const_read_long_cold(WfEngine* eng, uint32_t p, uint32_t limit
         const bool builtin = name != 0u && (eng->binds[name] == 0u ? wf_named_builtin_find_cold(eng, name) != NULL : wf_library_builtin_of(eng, name) != NULL);
         const bool named = name != 0u && !builtin;
         wf_failure_take_back(eng, was);
+        wf_names_take_back(eng, names);
         eng->const_undecided = false;
         const WfConst value = wf_ce_fold_cold(eng, p, end);
         const bool known = wf_const_known(&value) && (!eng->failed || was.failed);
