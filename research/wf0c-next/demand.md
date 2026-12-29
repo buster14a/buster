@@ -60,5 +60,20 @@ random declarations: 7,733 batches give each file's object as it is alone, and w
 
 ## What is left
 
-Recording, 2.8% of Lua's batch, 3.6% of c-testsuite's and 1.5% of musl's, and the rest of the index: relating a segment to those that declare what it mentions, and
-the names that an item mentions, which are gathered twice.
+Recording costs 17 cycles a token in c-testsuite and 23 in Lua, with some 12 instructions a name in `wf_hdr_rec_plain_cold`, so there isn't much to take. Of what is recorded, the
+following part is never taken again:
+
+| | recordings | tokens |
+|---|---|---|
+| Lua | 13 of 188 | 5% |
+| c-testsuite | 23 of 95 | 56% |
+| musl | 56 of 372 | 22% |
+
+Which header comes back isn't known when it is read. Recording it at its second reading only would mean one more reading as text for each that does come back.
+
+The rest of the index costs 32 cycles a token in Lua. A segment's names are gathered to relate it to others, and those of an item once more when it is first taken, but the first list has each
+name once a segment and can't serve for the second. Nothing here has a bound of 1% of a batch any more.
+
+At 4 cycles an L1I miss, as the 9700X suggests, Lua's batch has 22.7 M cycles, and of those splitting and reading the items takes 1.53%, relating them 1.32%, an item's names 0.66% and
+recording 2.32%. The reader at file scope could note the plain items when the header is read for the first time. That would take away their masks and the marks of the brackets, 113 K
+cycles or 0.5% in Lua, before what the noting costs. Entering their names, relating them and reading the odd items stays. Not built.
