@@ -58,12 +58,21 @@ static inline uint32_t wf_find_question_marks(const uint8_t* s, uint32_t n)
     bool found = false;
     while (at < n && !found)
     {
-        const uint64_t m0 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(s + at), v_mark);
-        const uint64_t m1 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(s + at + 64u), v_mark);
-        const uint64_t m2 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(s + at + 128u), v_mark);
-        const uint64_t m3 = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(s + at + 192u), v_mark);
-        // One at the very end counts, whatever follows it.
-        found = ((m0 & (m0 >> 1u | m1 << 63u)) | (m1 & (m1 >> 1u | m2 << 63u)) | (m2 & (m2 >> 1u | m3 << 63u)) | (m3 & (m3 >> 1u | UINT64_C(1) << 63u))) != 0u;
+        // A question mark is a zero here, and few 256 bytes have any.
+        const __m512i v0 = _mm512_xor_si512(_mm512_loadu_si512(s + at), v_mark);
+        const __m512i v1 = _mm512_xor_si512(_mm512_loadu_si512(s + at + 64u), v_mark);
+        const __m512i v2 = _mm512_xor_si512(_mm512_loadu_si512(s + at + 128u), v_mark);
+        const __m512i v3 = _mm512_xor_si512(_mm512_loadu_si512(s + at + 192u), v_mark);
+        const __m512i least = _mm512_min_epu8(_mm512_min_epu8(v0, v1), _mm512_min_epu8(v2, v3));
+        if (_mm512_testn_epi8_mask(least, least) != 0u)
+        {
+            const uint64_t m0 = _mm512_testn_epi8_mask(v0, v0);
+            const uint64_t m1 = _mm512_testn_epi8_mask(v1, v1);
+            const uint64_t m2 = _mm512_testn_epi8_mask(v2, v2);
+            const uint64_t m3 = _mm512_testn_epi8_mask(v3, v3);
+            // One at the very end counts, whatever follows it.
+            found = ((m0 & (m0 >> 1u | m1 << 63u)) | (m1 & (m1 >> 1u | m2 << 63u)) | (m2 & (m2 >> 1u | m3 << 63u)) | (m3 & (m3 >> 1u | UINT64_C(1) << 63u))) != 0u;
+        }
         at += found ? 0u : 256u;
     }
     return at < n ? at : n;
