@@ -752,13 +752,13 @@ static void wf_ai_hide_caller(WfEngine* eng, const WfAlwaysInlineFn* f)
             }
             if (!seen)
             {
-                wf_tag_bind_local(eng, tid, eng->tag_undo[t].prev, 0u);
+                wf_tag_bind_local(eng, tid, eng->tag_undo[t].prev, 0u, 0u);
             }
         }
     }
     else if (eng->tag_undo_count != 0u)
     {
-        wf_tag_bind_local(eng, 0u, 0u, 0u); // of no name
+        wf_tag_bind_local(eng, 0u, 0u, 0u, 0u); // of no name
     }
 }
 
@@ -873,15 +873,21 @@ static void wf_ai_statements(WfEngine* eng, uint32_t s, uint32_t e)
     const uint32_t saved_stmt = eng->stmt_p;
     const uint32_t saved_no_return = eng->no_return_p;
     const uint32_t saved_base = eng->walk_base;
+    const uint32_t saved_ctrl_sp = eng->ctrl_sp;
+    const uint32_t saved_ctrl_floor = eng->ctrl_floor;
     eng->fn_body_end = e;
     eng->stmt_p = UINT32_MAX;
     eng->no_return_p = 0u;
     eng->walk_base = 1u;
+    eng->ctrl_sp = 1u;
+    eng->ctrl_floor = 0u;
     wf_lower_function_body_fast(eng, eng->tile, s, e);
     eng->fn_body_end = saved_body_end;
     eng->stmt_p = saved_stmt;
     eng->no_return_p = saved_no_return;
     eng->walk_base = saved_base;
+    eng->ctrl_sp = saved_ctrl_sp;
+    eng->ctrl_floor = saved_ctrl_floor;
     memcpy(eng->ctrl, saved_ctrl, (size_t)frames * sizeof(saved_ctrl[0]));
     memcpy(eng->ctrl_cont_lbl, saved_cont, (size_t)frames * sizeof(saved_cont[0]));
     memcpy(eng->ctrl_leaves, saved_leaves, (size_t)frames * sizeof(saved_leaves[0]));
@@ -898,7 +904,7 @@ static WfVal wf_ai_returning_body_cold(WfEngine* eng, uint32_t base, uint32_t en
     const int32_t saved_sret = eng->fn_sret_slot;
     const bool saved_jumps = eng->fn_return_jumps;
     const bool is_struct = (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT;
-    const uint32_t cls = is_struct ? wf_sysv_struct_class(eng, ty) : 0u;
+    const uint32_t cls = is_struct ? wf_sysv_ret_class(eng, ty, eng->cur_fn_target_bits) : 0u;
     const uint32_t size = is_struct ? wf_type_byte_size(eng, ty) : 0u;
     const uint32_t label = eng->label_count++;
     int32_t slot = 0;
@@ -983,9 +989,14 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const uint32_t saved_cleanup = eng->decl_cleanup_fn;
     const uint32_t saved_scopes = eng->cleanup_base;
     const uint32_t saved_count = eng->cleanup_count;
+    const uint32_t saved_push_bytes = eng->push_bytes;
+    const WfStmtExprScope* const saved_stmt_expr = eng->stmt_expr;
+    const uint32_t saved_ctrl_floor = eng->ctrl_floor;
     const uint8_t saved_pack = eng->pragma_pack;
     const uint8_t saved_fenv = eng->pragma_fenv_access;
-    const uint8_t saved_link = eng->decl_link_attrs;
+    const uint16_t saved_link = eng->decl_link_attrs;
+    const uint8_t saved_decl_target = eng->decl_target_bits;
+    const uint8_t saved_fn_target = eng->cur_fn_target_bits;
     const bool saved_packed = eng->decl_is_packed;
     const uint32_t saved_clock = eng->late_clock;
     // Its body has the names of its own definition, before the caller's or after it, and the types that were complete there.
@@ -1016,8 +1027,11 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     }
     if (BUSTER_UNLIKELY(eng->list_names_kept != 0u))
     {
-        wf_enter_list_names_cold(eng, d->name_id);
+        wf_enter_list_names_cold(eng, d->name_id, UINT32_MAX);
     }
+    // The body's own names stand in a tile of their own.
+    const uint32_t saved_undo_base = eng->undo_base;
+    eng->undo_base = eng->undo_count;
     st->active[st->depth] = fi;
     st->call_tokens = st->depth == 0u ? d->tok_count : st->call_tokens + d->tok_count;
     st->fn_tokens = st->fn_name == eng->cur_fn_name_id ? st->fn_tokens + d->tok_count : d->tok_count;
@@ -1036,8 +1050,13 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->jumps.end = 0u;
     eng->pragma_pack = d->pack;
     eng->pragma_fenv_access = d->fenv_access;
+    const uint8_t callee_target = wf_fn_target_of(eng, d->name_id);
+    eng->cur_fn_target_bits = callee_target != 0u ? callee_target : saved_fn_target;
     eng->decl_cleanup_fn = 0u;
     eng->cleanup_base = eng->cleanup_count;
+    eng->push_bytes = 0u;
+    eng->stmt_expr = NULL;
+    eng->ctrl_floor = eng->ctrl_sp;
     // Its variables stay in the frame: the caller's registers were given out by the caller's own text.
     eng->fn_at_bloom = ~UINT64_C(0);
     eng->fn_nat = 65u;
@@ -1080,6 +1099,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         eng->binds[u.ident_id] = u.prev;
         (void)wf_swap_local_ex(eng, u.ident_id, u.prev_code);
     }
+    eng->undo_base = saved_undo_base;
     if (saved_tag_undo < eng->tag_undo_count)
     {
         wf_tag_pop_to(eng, saved_tag_undo);
@@ -1102,9 +1122,14 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->decl_req_align = saved_req;
     eng->decl_cleanup_fn = saved_cleanup;
     eng->cleanup_base = saved_scopes;
+    eng->push_bytes = saved_push_bytes;
+    eng->stmt_expr = saved_stmt_expr;
+    eng->ctrl_floor = saved_ctrl_floor;
     eng->pragma_pack = saved_pack;
     eng->pragma_fenv_access = saved_fenv;
     eng->decl_link_attrs = saved_link;
+    eng->decl_target_bits = saved_decl_target;
+    eng->cur_fn_target_bits = saved_fn_target;
     eng->decl_is_packed = saved_packed;
     eng->tile = caller;
     eng->tok_kind = caller->kind;

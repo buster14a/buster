@@ -61,8 +61,6 @@ musl/vfscanf	cc	arg_n	differs	reads the last va_arg, whose value isn't used
 musl/vfwscanf	cc	arg_n	differs	reads the last va_arg, whose value isn't used
 ctest/00214	cc	chk	differs	it returns no value, and its caller doesn't use one
 musl/fma	opt	a_clz_64	differs	what bsf and bsr leave of a zero, which is open
-rad/raddbg_main	both	MemToLower32	differs	a target("avx2") function returns a 32-byte vector in memory at baseline -march (#6793)
-rad/raddbg_main	both	MemToLower64	differs	a target("avx512f") function returns a 64-byte vector in memory at baseline -march (#6793)
 rad/raddbg_main	cc	__get_cpuid_max	differs	__cpuid in <cpuid.h> takes a variable leaf without a "c" constraint, leaving %ecx uninitialized; clang and ours leave different register values in %ecx (#6471)
 rad/raddbg_main	cc	rd_regs_fill_slot_from_string	differs	evaluates an initializer that a later one overrides, which C allows
 rad/raddbg_main	cc	cfg_target_rect_from_panel_node_child	order	the checker takes two locals for each other: their addresses are first used in another order

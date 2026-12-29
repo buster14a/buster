@@ -58,6 +58,15 @@ a type that asks for more it has room to spare, and `wf_call_align_ret_cold` rou
 frame isn't realigned for it, which a variadic function and one with over 96 bytes of stack arguments refuse. The value of
 such a call is an lvalue through the address that the callee returns in `rax`, as `*p` is, not a frame slot.
 
+**Compound literals aligned above 16** (#6056): an automatic compound literal whose type asks for more than 16 bytes
+(structs, unions, arrays, vectors and over-aligned typedefs) reserves `align - 16` bytes of slack in its frame slot
+(`wf_expr_compound_lit_cold`), builds its initializer in a 16-aligned scratch slot, copies into the rounded-up runtime
+address, and returns an lvalue (or array address) through `sreg_v` without realigning the frame, so variadic functions
+and functions with over 96 bytes of stack arguments keep compiling. File-scope compound literals of over-aligned typedefs
+honour `wf_type_alignment` in `.data` (`wf_begin_global_lit_cold`), and `buster-opt` preserves typedef alignment across
+`wf_b1d_parse_type_name` and aligns wider vector compound literals in `wf_b1_vec_from_lanes`. `aligned_compound.c` covers
+these forms and contexts across eight stack depths.
+
 ## Packed expression operands
 
 In `wf_eval_expr`, the result of a member lookup already holds the lvalue flag, the type and the member

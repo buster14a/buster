@@ -2300,7 +2300,8 @@ static uint64_t wf_warp_directive_line(WfEngine* eng, uint64_t pos, uint64_t len
     while (more)
     {
         result = wf_warp_directive_text(eng, pos, len);
-        pos = BUSTER_UNLIKELY(wf_newline_maybe_escaped(eng->src, result)) ? wf_blank_splice_cold(eng, result) : 0u;
+        // A file that is one `#` has no two bytes before its end.
+        pos = BUSTER_UNLIKELY(result >= 2u && wf_newline_maybe_escaped(eng->src, result)) ? wf_blank_splice_cold(eng, result) : 0u;
         more = pos != 0u && pos < len;
     }
     return result;
@@ -6413,13 +6414,15 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
         }
         def_streak = next_def_streak;
     }
-#if BUSTER_WF_CXX
-    if (eng->cxx.run_count < BUSTER_CXX_MAX_RUNS)
+    if (eng->lex_run_count > 0u && eng->lex_runs[eng->lex_run_count - 1u].token == eng->tile->count)
     {
-        eng->cxx.runs[eng->cxx.run_count] = (CxxRun){ .token = eng->tile->count, .place = (uint32_t)pos };
-        eng->cxx.run_count += 1u;
+        eng->lex_runs[eng->lex_run_count - 1u].place = (uint32_t)pos;
     }
-#endif
+    else if (eng->lex_run_count < BUSTER_WF_MAX_LEX_RUNS)
+    {
+        eng->lex_runs[eng->lex_run_count] = (WfLexRun){ .token = eng->tile->count, .place = (uint32_t)pos };
+        eng->lex_run_count += 1u;
+    }
     return pos;
 }
 
@@ -8460,10 +8463,8 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
         eng->lex_pos = wf_lex_resume_elif_cold(eng, eng->lex_pos);
         tile->count = held;
     }
-#if BUSTER_WF_CXX
-    eng->cxx.runs[0] = (CxxRun){ .token = start_count, .place = (uint32_t)eng->lex_pos };
-    eng->cxx.run_count = 1u;
-#endif
+    eng->lex_runs[0] = (WfLexRun){ .token = start_count, .place = (uint32_t)eng->lex_pos };
+    eng->lex_run_count = 1u;
     const uint32_t hard_cap = BUSTER_WF_TILE_MAX - 2048u;
     const uint32_t limit = max_tokens < hard_cap ? max_tokens : hard_cap;
     uint32_t count = start_count;

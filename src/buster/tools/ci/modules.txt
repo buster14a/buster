@@ -45,7 +45,7 @@ alone engine -fno-strict-aliasing -fsigned-char -ffp-contract=off
 
 outside src/buster/base_unity.c
 outside src/buster/app/cc_start.c
-outside src/buster/tools/ci/dco.c src/tests/compiler/driver.c src/tests/compiler/mops.c src/tests/compiler/opt/corpus.h src/tests/compiler/opt/b1.c \
+outside src/buster/tools/ci/dco.c src/tests/compiler/driver.c src/tests/compiler/mops.c src/tests/compiler/specs.c src/tests/compiler/opt/corpus.h src/tests/compiler/opt/b1.c \
         src/tests/compiler/opt/b2.c src/tests/compiler/opt/b2_exec.c src/tests/compiler/opt/b2_exec_cases.c \
         src/tests/compiler/opt/b2_exec_loops.c src/tests/compiler/opt/b2_exec_wide.c src/tests/compiler/opt/b2_exec_vec.c \
         src/tests/compiler/opt/b2_exec_mask.c src/tests/compiler/opt/b2_exec_mem.c src/tests/compiler/opt/b2_native_as.c src/tests/compiler/opt/b2_exec_homes.c src/tests/compiler/opt/b2_faults.c src/tests/compiler/opt/b2_graphs.c \
@@ -144,10 +144,12 @@ module pp          src/buster/compiler/pp.c src/buster/compiler/demand.c
 module lex         src/buster/compiler/lex.c
 module constant    src/buster/compiler/constant.c
 module lower       src/buster/compiler/lower.c src/buster/compiler/lower_jumps.c src/buster/compiler/lower_c17.c \
+                   src/buster/compiler/target_x86.h \
                    src/buster/compiler/lower_constant.c src/buster/compiler/lower_always_inline.c src/buster/compiler/lower_decl_phrase.c \
+                   src/buster/compiler/lower_specifiers.c \
                    src/buster/compiler/lower_token_pairs.c src/buster/compiler/lower_dead_code.c src/buster/compiler/lower_atomic.c \
                    src/buster/compiler/lower_walk_expr.c src/buster/compiler/lower_walk_body.c src/buster/compiler/lower_entity.h \
-                   src/buster/compiler/lower_entity.c
+                   src/buster/compiler/lower_entity.c src/buster/compiler/lower_initializer.c
 module unit        src/buster/compiler/unit.c
 module trace
 
@@ -363,7 +365,7 @@ owner codegen      WfOptCtx.checking
 owner opt_state    WfOptCtx.cfg
 
 # C++'s state. `cxx_state` itself has the options.
-owner cxx_text     CxxUnit.dialect CxxUnit.first_query CxxUnit.kind_of_word CxxUnit.run* CxxRun.*
+owner cxx_text     CxxUnit.dialect CxxUnit.first_query CxxUnit.kind_of_word
 owner cxx_names    CxxUnit.spans CxxSpan.* CxxUnit.decl* CxxUnit.bucket*
 owner cxx_tape     CxxUnit.tape CxxUnit.open* CxxTape.*
 owner cxx_index    CxxUnit.index_refused* CxxUnit.scope* CxxUnit.use*
@@ -453,7 +455,6 @@ hook   lower      capture    function   wf_opt_later_tag_cold buster-opt wf_opt_
 hook   lower      capture    function   wf_opt_names_for buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_names_in_body buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_own_names buster-opt wf_opt_b1_test
-hook   lower      capture    function   wf_opt_parse_atomic_wf_ty_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_record_file_decl_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_record_struct_fields_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_record_typedef_struct_cold buster-opt wf_opt_b1_test
@@ -541,6 +542,8 @@ hook   lower      b1         macro      BUSTER_WF_B1_LOC_TYPEDEF buster-opt wf_o
 because the walk has a binary operator with both of its operands, and in buster-opt B1 makes the operation
 hook   lower      b1         function   wf_b1_emit_assign buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_b1_emit_binop buster-opt wf_opt_b1_test
+because an enumerator that hides a variable leaves the function to -O0, which lower's reader of enums says to B1
+hook   lower      b1         function   wf_b1_declare_enumerator_cold buster-opt wf_opt_b1_test
 because -O0's lowering also runs for its checks alone, and B1 knows builtins that it doesn't
 hook   lower      codegen    field      WfOptCtx.checking buster-opt wf_opt_b1_test
 because a call that doesn't return ends B1's block, and only the walk knows where its statement ends
@@ -562,21 +565,6 @@ because C++'s keywords have the first numbers of all names
 hook   intern     cxx_words  macro      BUSTER_CXX_WORD_COUNT buster-cxx
 hook   intern     cxx_text   field      CxxUnit.kind_of_word buster-cxx
 hook   unit       cxx_text   function   cxx_seed_words buster-cxx
-because the tape takes a tile's tokens in runs, each with its place in the text
-hook   intern     cxx_state  type       CxxRun buster-cxx
-hook   intern     cxx_text   field      CxxRun.token buster-cxx
-hook   intern     cxx_text   field      CxxUnit.run_count buster-cxx
-hook   intern     cxx_text   field      CxxUnit.runs buster-cxx
-hook   pp         cxx_text   field      CxxRun.place buster-cxx
-hook   pp         cxx_text   field      CxxRun.token buster-cxx
-hook   pp         cxx_text   field      CxxUnit.run_count buster-cxx
-hook   pp         cxx_text   field      CxxUnit.runs buster-cxx
-hook   lex        cxx_state  type       CxxRun buster-cxx
-hook   lex        cxx_state  macro      BUSTER_CXX_MAX_RUNS buster-cxx
-hook   lex        cxx_text   field      CxxRun.place buster-cxx
-hook   lex        cxx_text   field      CxxRun.token buster-cxx
-hook   lex        cxx_text   field      CxxUnit.run_count buster-cxx
-hook   lex        cxx_text   field      CxxUnit.runs buster-cxx
 because raw strings and digit separators are rewritten in the text, before C's stages read it
 hook   pp         cxx_text   function   cxx_normalise buster-cxx
 hook   pp         cxx_text   function   cxx_number_restore buster-cxx
