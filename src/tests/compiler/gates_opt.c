@@ -266,6 +266,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "always_inline_scope", 3u, "", 0u },
     { "array_literal", 2u, "", 0u },
     { "asm_atomics", 1u, "", 0u },
+    { "atomic_128", 0u, "cmpxchg16b 1", 1u },
     { "atomic_objects", 590u, "", 0u },
     { "atomic_paths", 72u, "", 0u },
     { "atomic_rmw", 4u, "", 0u },
@@ -298,6 +299,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "gnu_asm", 9u, "", 0u },
     { "index_first", 1u, "", 0u },
     { "init_outer", 2u, "", 0u },
+    { "init_str_reuse", 1u, "", 0u }, // sr_check_c2_images_and_rollbacks reads const local objects
     { "init_walk", 61u, "", 0u },
     { "kr_call", 2u, "", 0u },
     { "label_diff", 11u, "", 0u },
@@ -1396,6 +1398,65 @@ static bool wf_opt_unseen(const WfGateCfg* cfg)
         wf_print_file_tail(log, 2048u);
     }
     return seen == count;
+}
+
+// 16-byte __atomic_* value builtins (other than cmpxchg) must call libatomic's *_16 entry points on both drivers (#6679).
+static bool wf_opt_atomic16_calls(const WfGateCfg* cfg)
+{
+    static const char* const syms[] = {
+        "__atomic_load_16-",
+        "__atomic_store_16-",
+        "__atomic_exchange_16-",
+        "__atomic_fetch_add_16-",
+        "__atomic_fetch_add_16-",
+        "__atomic_fetch_sub_16-",
+        "__atomic_fetch_sub_16-",
+        "__atomic_fetch_or_16-",
+        "__atomic_fetch_and_16-",
+        "__atomic_fetch_xor_16-",
+    };
+    const uint32_t count = sizeof(syms) / sizeof(syms[0]);
+    char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX], cmd[PATH_MAX + 64], line[256];
+    snprintf(src, sizeof(src), "%s/opt_atomic16.c", cfg->tmp_dir);
+    snprintf(obj, sizeof(obj), "%s/opt_atomic16.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_atomic16.log", cfg->tmp_dir);
+    snprintf(cmd, sizeof(cmd), "objdump -dr --no-show-raw-insn '%s'", obj);
+    const bool wrote = wf_write_text(src,
+                                     "typedef unsigned __int128 U;\n"
+                                     "U f0(const U* p) { return __atomic_load_n(p, 5); }\n"
+                                     "void f1(U* p, U v) { __atomic_store_n(p, v, 5); }\n"
+                                     "U f2(U* p, U v) { return __atomic_exchange_n(p, v, 5); }\n"
+                                     "U f3(U* p, U v) { return __atomic_fetch_add(p, v, 5); }\n"
+                                     "U f4(U* p, U v) { return __atomic_add_fetch(p, v, 5); }\n"
+                                     "U f5(U* p, U v) { return __atomic_fetch_sub(p, v, 5); }\n"
+                                     "U f6(U* p, U v) { return __atomic_sub_fetch(p, v, 5); }\n"
+                                     "U f7(U* p, U v) { return __atomic_fetch_or(p, v, 5); }\n"
+                                     "U f8(U* p, U v) { return __atomic_fetch_and(p, v, 5); }\n"
+                                     "U f9(U* p, U v) { return __atomic_fetch_xor(p, v, 5); }\n");
+    bool ok = wrote;
+    for (uint32_t d = 0u; d < 2u && ok; d += 1u)
+    {
+        char* av_cc[] = { (char*)cfg->wf_cc_bin, "-c", src, "-o", obj, NULL };
+        char* av_opt[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "-c", src, "-o", obj, NULL };
+        uint32_t seen = 0u;
+        if (wf_run_proc(d == 0u ? av_cc : av_opt, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0)
+        {
+            FILE* const fp = popen(cmd, "r");
+            while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+            {
+                seen += seen < count && strstr(line, "R_X86_64_") != NULL && strstr(line, syms[seen]) != NULL ? 1u : 0u;
+            }
+            seen = fp != NULL && pclose(fp) == 0 ? seen : 0u;
+        }
+        if (seen != count)
+        {
+            fprintf(stderr, "[self] FAIL: %s must emit libatomic *_16 calls for 16-byte __atomic_* builtins; missing \"%s\":\n",
+                    d == 0u ? "buster-cc" : "buster-opt -O2 --opt-strict", syms[seen]);
+            wf_print_file_tail(log, 2048u);
+            ok = false;
+        }
+    }
+    return ok;
 }
 
 // A local without an initializer holds nothing when a loop comes back to its declaration (#6074): only its own case stores it to the
@@ -3217,7 +3278,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool tail = wf_opt_tail(cfg);
     const bool arena_reuse = wf_opt_arena_reuse(cfg, cfg->wf_opt_cc_bin, "self", NULL, 0u, true);
     const bool isa = wf_opt_isa_control(cfg);
-    const bool unseen = wf_opt_unseen(cfg);
+    const bool unseen = wf_opt_unseen(cfg) && wf_opt_atomic16_calls(cfg);
     const bool dead_locals = wf_opt_dead_locals(cfg);
     const bool atomic = wf_opt_atomic(cfg);
     const bool thread_pointer = wf_opt_thread_pointer(cfg);

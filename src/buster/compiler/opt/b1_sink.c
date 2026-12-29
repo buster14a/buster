@@ -762,7 +762,7 @@ static WfB1Val wf_sink_eval_call_args_and_emit(WfB1SinkCtx* sink, WfB1Val callee
     const uint32_t* const datas = fc->eng->tok_data;
     const uint32_t limit = sink->body_limit;
     uint32_t p = *p_io;
-    WfB1Val args[64];
+    WfB1Val args[BUSTER_WF_MAX_PARAMS];
     uint32_t nargs_mem = 0u;
     uint32_t n = 0u;
     if (BUSTER_LIKELY(p < limit && kinds[p] == WF_TOK_LPAREN))
@@ -857,14 +857,14 @@ static WfB1Val wf_sink_eval_call_args_and_emit(WfB1SinkCtx* sink, WfB1Val callee
                     nargs_mem = n;
                     av = wf_sink_eval_expr_val(sink, p, 0u, &p);
                 }
-                if (BUSTER_LIKELY(n < 64u))
+                if (BUSTER_LIKELY(n < BUSTER_WF_MAX_PARAMS))
                 {
                     args[n] = av;
                     n += 1u;
                 }
                 else
                 {
-                    wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "call argument count > 64");
+                    wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "call argument count exceeds BUSTER_WF_MAX_PARAMS");
                     break;
                 }
                 if (p < limit && kinds[p] == WF_TOK_COMMA)
@@ -1059,7 +1059,7 @@ static WfB1Val wf_sink_take_body(WfB1FnCtx* fc, const WfB1DirectFn* df, uint32_t
     return wf_inl_take(fc, fi, mine, count, df->ret_wty, df->ret_opt_ty);
 }
 
-// Fused 1-cache-line direct call evaluator: avoids 1 KiB WfB1Val args[64], double binds/opt_sig chases, and vk dispatch!
+// Fused 1-cache-line direct call evaluator: avoids 2 KiB of WfB1Val args[], double binds/opt_sig chases, and vk dispatch!
 BUSTER_WF_OPT_B1_HOT
 static WfB1Val wf_sink_eval_direct_call(WfB1SinkCtx* sink, uint32_t id, uint32_t* p_io)
 {
@@ -6687,13 +6687,13 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         const uint32_t bb0 = wf_opt_ssa_new_block(ssa);
         wf_opt_ssa_set_block(ssa, bb0);
 
-        uint8_t p_irtys[64];
-        uint32_t p_aggs[64];
-        uint32_t p_wtys[64];
-        uint32_t p_abi_wtys[64];
-        uint32_t p_abi_vs[64];
-        uint8_t p_val_irtys[64];
-        const uint32_t np = nparams > 64u ? 64u : nparams;
+        uint8_t p_irtys[BUSTER_WF_MAX_PARAMS];
+        uint32_t p_aggs[BUSTER_WF_MAX_PARAMS];
+        uint32_t p_wtys[BUSTER_WF_MAX_PARAMS];
+        uint32_t p_abi_wtys[BUSTER_WF_MAX_PARAMS];
+        uint32_t p_abi_vs[BUSTER_WF_MAX_PARAMS];
+        uint8_t p_val_irtys[BUSTER_WF_MAX_PARAMS];
+        const uint32_t np = nparams > BUSTER_WF_MAX_PARAMS ? BUSTER_WF_MAX_PARAMS : nparams;
         const bool old_style = (fn->flags & BUSTER_WF_OPT_FN_OLD_STYLE) != 0u;
         (void)wf_b1_refuse_type(&fc, fc.ret_wf_ty);
         if (BUSTER_UNLIKELY((fc.ret_wf_ty & BUSTER_WF_TY_STRUCT) != 0u))

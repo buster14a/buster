@@ -306,8 +306,9 @@ function_name_in_vector|a floating value and a pointer cannot be converted to ea
 function_name_negated|invalid operand of a unary operator: a pointer||double g(int); double f(void) { return -g; }
 function_name_plus|invalid operand of a unary operator: a pointer||int g(int); double f(void) { return +g; }
 function_name_index|subscripted value is not an array, pointer or vector||struct S { int a; }; struct S g(void); int f(void) { return g[1]; }
-function_name_atomic|a void expression cannot be used as a value||void g(void); double f(void) { return __atomic_load_n(g, 0); }
 call_of_pointer_to_pointer|called object is not a function or function pointer||double f(int** p) { return p(); }
+
+function_name_atomic|atomic builtin requires a pointer to an object||void g(void); double f(void) { return __atomic_load_n(g, 0); }
 tag_declared_again|sizeof or _Alignof of an incomplete struct or union type||struct t { char a[8]; }; int f(void) { struct t; return sizeof(struct t); }
 attribute_without_parentheses|unexpected 'int' after '__attribute__'||int f(void) { __attribute__ int x = 1; return x; }
 alignas_without_parentheses|unexpected '_Alignas' after 'x'||int f(void) { int x _Alignas = 1; return x; }
