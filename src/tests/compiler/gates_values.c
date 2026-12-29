@@ -3346,9 +3346,9 @@ static const WfVlRow wf_vl_align[] = {
     { "int g __attribute__((aligned(8192))) = 1;", "requested alignment above 4096 is not supported", false },
     { "static _Alignas(8192) char b[4]; char *f(void) { return b; }", "requested alignment above 4096 is not supported", false },
     { "struct S { char c; _Alignas(8192) char d; }; int f(void) { return (int)sizeof(struct S); }", "requested alignment above 4096 is not supported", false },
-    { "int f(int n, ...) { _Alignas(32) char b[4]; b[0] = (char)n; return b[0]; }", "a local aligned above 16 bytes in a variadic function is not supported", false },
-    { "struct __attribute__((aligned(64))) L { int v; }; int f(int n, ...) { struct L l = { n }; return l.v; }", "a local aligned above 16 bytes in a variadic function is not supported", false },
-    { "struct B { long v[13]; }; long f(struct B s) { _Alignas(32) char b[4]; b[0] = 1; return s.v[12] + b[0]; }", "over 96 bytes of stack arguments is not supported", false },
+    { "int f(int n, ...) { _Alignas(32) char b[4]; b[0] = (char)n; return b[0]; }", NULL, true },
+    { "struct __attribute__((aligned(64))) L { int v; }; int f(int n, ...) { struct L l = { n }; return l.v; }", NULL, true },
+    { "struct B { long v[13]; }; long f(struct B s) { _Alignas(32) char b[4]; b[0] = 1; return s.v[12] + b[0]; }", NULL, true },
 };
 
 static const WfVlRow wf_vl_align_invalid[] = {

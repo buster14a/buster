@@ -29,8 +29,10 @@ rbp there and jumps back, using only r10 and r11. The epilogue starts with `mov 
 into the text after a flush at the function's end, so a long function whose prologue was already flushed gets the
 same bytes and objects stay the same at every tile target. Its FDE adds `DW_CFA_advance_loc 7` and
 `DW_CFA_def_cfa_expression` `[rbp] + 16` (`wf_eh_mark_realigned`, a pass of its own run only when the unit has such
-a function). A request that is not a power of two or is above 4096 fails, and so does an over-aligned local in a
-variadic function or with over 96 bytes of stack arguments, unless a stack parameter is aligned to as much.
+a function). A request that is not a power of two or is above 4096 fails. In a variadic function or a function with over
+96 bytes of stack arguments (where the frame cannot be realigned, unless a stack parameter is aligned to as much), an
+over-aligned local reserves `align - 16` bytes of slack in the 16-aligned frame (`WF_SYM_LOCAL_ALIGNED`) and computes
+`(rbp + top) & -align` at each use (#6098).
 A local smaller than 16 bytes that asks for 16 has its 8-byte slot moved to a multiple of 16.
 
 `_Alignof` of an object or a member is its own alignment ([#6063](https://github.com/buster14a/buster/issues/6063)), as clang has it:
