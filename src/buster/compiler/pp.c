@@ -484,19 +484,26 @@ static void wf_restore_spelled_ints(WfEngine* eng)
 }
 
 BUSTER_WF_COLD
-static bool wf_static_front_map_spill_cold(WfEngine* eng)
+static bool wf_static_front_map_spill_cold(WfEngine* eng, uint64_t tail)
 {
     bool mapped = false;
-    const uint64_t spill_len = UINT64_C(192) << 20;
+    const uint64_t spill_len = (UINT64_C(192) << 20) + BUSTER_WF_HUGE_PAGE;
+    // A single reservation can supply the header spill and the separate
+    // working slab. Both sides are page-aligned and can be unmapped alone.
+    const uint64_t reserve = spill_len + tail;
     uint8_t* const front_base = (uint8_t*)eng - BUSTER_WF_HUGE_PAGE;
     for (uint32_t hole_mb = 2u; !mapped && hole_mb <= 8u; hole_mb += 2u)
     {
         uint8_t* const spill_addr = front_base + ((uint64_t)(4u + hole_mb) << 20);
-        void* const sp = mmap(spill_addr, spill_len, PROT_READ | PROT_WRITE,
+        void* const sp = mmap(spill_addr, reserve, PROT_READ | PROT_WRITE,
                               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | BUSTER_WF_MAP_FIXED_NOREPLACE, -1, 0);
         if (sp == spill_addr)
         {
-            (void)madvise(spill_addr, spill_len, MADV_NOHUGEPAGE);
+            (void)madvise(spill_addr, reserve, MADV_NOHUGEPAGE);
+            if (tail != 0u)
+            {
+                eng->slab = (WfSlab){ .base = spill_addr + spill_len, .size = tail };
+            }
             eng->src_arena_raw = spill_addr;
             eng->src_arena_map_sz = spill_len;
             eng->src_arena_cap = ((uint64_t)(4u + hole_mb) << 20) + spill_len;
@@ -509,7 +516,7 @@ static bool wf_static_front_map_spill_cold(WfEngine* eng)
         }
         else if (sp != MAP_FAILED)
         {
-            (void)munmap(sp, spill_len);
+            (void)munmap(sp, reserve);
         }
     }
     return mapped;
@@ -528,7 +535,7 @@ static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t 
     uint64_t abs_off = (uint64_t)BUSTER_WF_VFS_BASE(eng) + (uint64_t)rel;
     if (abs_off + (uint64_t)bytes + 256u > (uint64_t)eng->src_map_limit &&
         eng->static_front && eng->src_arena_raw == NULL &&
-        wf_static_front_map_spill_cold(eng))
+        wf_static_front_map_spill_cold(eng, 0u))
     {
         if (rel < eng->vfs_hole_end && (uint64_t)rel + (uint64_t)bytes + 256u > (uint64_t)eng->vfs_hole_start)
         {
@@ -1070,7 +1077,8 @@ static inline __attribute__((always_inline)) void wf_pp_install_macro_hashed(
     bool done = false;
     if (!(id == 0u || id >= BUSTER_WF_MAX_IDENTS))
     {
-        uint32_t mid = eng->macro_of_ident[id];
+        wf_dm_touch(eng, id);
+        uint32_t mid = wf_mid_of(eng, id);
         if (mid == 0u)
         {
             if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
@@ -1213,19 +1221,12 @@ static void wf_pp_undef_id(WfEngine* eng, uint32_t id)
         }
         wf_note_snap_id(eng, id);
         const uint64_t bit = UINT64_C(1) << (id & 63u);
-        const bool was_def = (eng->is_defined_bits[id >> 6] & bit) != 0u;
         eng->is_defined_bits[id >> 6] &= ~bit;
         if ((eng->is_macro_bits[id >> 6] & bit) != 0u)
         {
+            wf_dm_forget(eng, id);
             const uint32_t old_mid = eng->macro_of_ident[id];
-            if (old_mid != 0u && old_mid <= eng->pre_hwm_macro)
-            {
-                wf_pre_undo_undef_cold(eng, old_mid, id);
-            }
-            else
-            {
-                wf_note_mac_mut(eng, old_mid, id);
-            }
+            wf_note_mac_mut(eng, old_mid, id);
             if (old_mid != 0u && old_mid < BUSTER_WF_MAX_MACROS)
             {
                 eng->mac_fast[old_mid].fast_tag = 0u;
@@ -1235,10 +1236,6 @@ static void wf_pp_undef_id(WfEngine* eng, uint32_t id)
             eng->macro_of_ident[id] = 0u;
             wf_pp_bump_macro_ver(eng, id);
             wf_pp_update_ident_caches(eng, id, wf_pp_base_kind_for_eng(eng, id));
-        }
-        else if (BUSTER_UNLIKELY(was_def))
-        {
-            eng->pre_mac_dirty = true;
         }
     }
 }
@@ -1309,7 +1306,7 @@ static bool wf_pp_save_plan_deps_cold(
     bool ok = false;
     if (mid != 0u && mid < BUSTER_WF_MAX_MACROS)
     {
-        wf_note_mac_cache_mut(eng, mid, 0u);
+        wf_note_mac_mut(eng, mid, 0u);
         if (overflow || dep_cnt > 255u)
         {
             eng->macro_pdep[mid] = UINT32_MAX;
@@ -1327,7 +1324,6 @@ static bool wf_pp_save_plan_deps_cold(
         else
         {
             const uint32_t start = eng->pp_plan_dep_used;
-            const uint32_t* const vers = eng->ident_mac_ver;
             WfPlanDep* const dst = eng->pp_plan_deps + start;
             if (set_dep_bits)
             {
@@ -1335,7 +1331,7 @@ static bool wf_pp_save_plan_deps_cold(
                 for (uint32_t i = 0u; i < dep_cnt; i += 1u)
                 {
                     const uint32_t id = dep_ids[i];
-                    dst[i] = (WfPlanDep){ .id = id, .ver = vers[id] };
+                    dst[i] = (WfPlanDep){ .id = id, .ver = wf_pp_ver_of(eng, id) };
                     dbits[id >> 6] |= UINT64_C(1) << (id & 63u);
                 }
             }
@@ -1344,7 +1340,7 @@ static bool wf_pp_save_plan_deps_cold(
                 for (uint32_t i = 0u; i < dep_cnt; i += 1u)
                 {
                     const uint32_t id = dep_ids[i];
-                    dst[i] = (WfPlanDep){ .id = id, .ver = vers[id] };
+                    dst[i] = (WfPlanDep){ .id = id, .ver = wf_pp_ver_of(eng, id) };
                 }
             }
             eng->pp_plan_dep_used = start + dep_cnt;
@@ -1370,10 +1366,9 @@ static bool wf_pp_plan_revalidate_cold(WfEngine* eng, uint32_t mid, WfMacro* mac
                 const uint32_t s = sl >> 8;
                 const uint32_t n = sl & 0xffu;
                 const WfPlanDep* const deps = eng->pp_plan_deps + s;
-                const uint32_t* const vers = eng->ident_mac_ver;
-                for (uint32_t i = 0u; i < n; i += 1u)
+                    for (uint32_t i = 0u; i < n; i += 1u)
                 {
-                    if (vers[deps[i].id] != deps[i].ver)
+                    if (wf_pp_ver_of(eng, deps[i].id) != deps[i].ver)
                     {
                         match = false;
                         break;
@@ -1502,7 +1497,7 @@ static void wf_pp_save_flat_deps_cold(WfEngine* eng, uint32_t mid, const uint32_
     bool done = false;
     if (eng->batch_mode && mid != 0u && mid < BUSTER_WF_MAX_MACROS)
     {
-        wf_note_mac_cache_mut(eng, mid, 0u);
+        wf_note_mac_mut(eng, mid, 0u);
         if (dep_cnt == 0u)
         {
             eng->macro_flat_dep[mid] = 0u;
@@ -1601,10 +1596,6 @@ static void wf_pp_save_flat_deps_cold(WfEngine* eng, uint32_t mid, const uint32_
                         {
                             const uint32_t dm = merged[i];
                             eng->pp_flat_deps[s + i] = dm;
-                            if (BUSTER_UNLIKELY(mid <= eng->pre_hwm_macro && dm > eng->pre_hwm_macro))
-                            {
-                                eng->pre_mac_dirty = true;
-                            }
                         }
                         eng->pp_flat_dep_used = s + mcnt;
                         eng->macro_flat_dep[mid] = (s << 8) | mcnt;
@@ -1708,101 +1699,19 @@ static bool wf_hr_grow_arr_cold(
     return ok;
 }
 
+// Both arrays of tokens, or neither.
 BUSTER_WF_COLD
 static bool wf_hr_grow_toks_cold(WfHdrReplayPool* pool, uint32_t need)
 {
-    bool ok = false;
-    if (need <= BUSTER_WF_HR_MAX_TOKS)
+    uint8_t* const kinds = pool->tok_kind;
+    const uint64_t arena_used = pool->arena_used;
+    uint32_t cap = pool->tok_cap;
+    const bool ok = wf_hr_grow_arr_cold(pool, (void**)&pool->tok_kind, &cap, pool->used.tok, need, BUSTER_WF_HR_MAX_TOKS, sizeof(uint8_t)) &&
+                    wf_hr_grow_arr_cold(pool, (void**)&pool->tok_data, &pool->tok_cap, pool->used.tok, need, BUSTER_WF_HR_MAX_TOKS, sizeof(uint32_t));
+    if (!ok)
     {
-        if (need <= pool->tok_cap)
-        {
-            ok = true;
-        }
-        else
-        {
-            uint32_t ncap = pool->tok_cap != 0u ? pool->tok_cap * 2u : 32768u;
-            while (ncap < need && ncap < BUSTER_WF_HR_MAX_TOKS)
-            {
-                ncap *= 2u;
-            }
-            if (ncap > BUSTER_WF_HR_MAX_TOKS || ncap < need)
-            {
-                ncap = BUSTER_WF_HR_MAX_TOKS;
-            }
-            const uint64_t saved_used = pool->arena_used;
-            uint8_t* const nk = (uint8_t*)wf_hr_alloc_cold(pool, (uint64_t)ncap * sizeof(uint8_t), 64u);
-            uint32_t* const nd = nk != NULL ? (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)ncap * sizeof(uint32_t), 64u) : NULL;
-            uint32_t* const nb = nd != NULL ? (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)ncap * sizeof(uint32_t), 64u) : NULL;
-            if (nk != NULL && nd != NULL && nb != NULL)
-            {
-                if (pool->tok_used > 0u)
-                {
-                    memcpy(nk, pool->tok_kind, pool->tok_used);
-                    memcpy(nd, pool->tok_data, (size_t)pool->tok_used * sizeof(uint32_t));
-                    memcpy(nb, pool->tok_data_batch, (size_t)pool->tok_used * sizeof(uint32_t));
-                }
-                pool->tok_kind = nk;
-                pool->tok_data = nd;
-                pool->tok_data_batch = nb;
-                pool->tok_cap = ncap;
-                ok = true;
-            }
-            else
-            {
-                pool->arena_used = saved_used;
-            }
-        }
-    }
-    return ok;
-}
-
-BUSTER_WF_COLD
-static bool wf_hr_grow_baked_macs_cold(WfHdrReplayPool* pool, uint32_t need)
-{
-    bool ok = false;
-    if (need <= BUSTER_WF_HR_MAX_BAKED_MACS)
-    {
-        if (need <= pool->baked_mac_cap)
-        {
-            ok = true;
-        }
-        else
-        {
-            uint32_t ncap = pool->baked_mac_cap != 0u ? pool->baked_mac_cap * 2u : 4096u;
-            while (ncap < need && ncap < BUSTER_WF_HR_MAX_BAKED_MACS)
-            {
-                ncap *= 2u;
-            }
-            if (ncap > BUSTER_WF_HR_MAX_BAKED_MACS || ncap < need)
-            {
-                ncap = BUSTER_WF_HR_MAX_BAKED_MACS;
-            }
-            const uint64_t saved_used = pool->arena_used;
-            WfMacro* const nm = (WfMacro*)wf_hr_alloc_cold(pool, (uint64_t)ncap * sizeof(WfMacro), 64u);
-            WfMacFast* const nf = nm != NULL ? (WfMacFast*)wf_hr_alloc_cold(pool, (uint64_t)ncap * sizeof(WfMacFast), 64u) : NULL;
-            uint64_t* const ndh = nf != NULL ? (uint64_t*)wf_hr_alloc_cold(pool, (uint64_t)ncap * sizeof(uint64_t), 64u) : NULL;
-            uint32_t* const nid = ndh != NULL ? (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)ncap * sizeof(uint32_t), 64u) : NULL;
-            if (nm != NULL && nf != NULL && ndh != NULL && nid != NULL)
-            {
-                if (pool->baked_mac_used > 0u)
-                {
-                    memcpy(nm, pool->baked_macs, (size_t)pool->baked_mac_used * sizeof(WfMacro));
-                    memcpy(nf, pool->baked_mf, (size_t)pool->baked_mac_used * sizeof(WfMacFast));
-                    memcpy(ndh, pool->baked_dh, (size_t)pool->baked_mac_used * sizeof(uint64_t));
-                    memcpy(nid, pool->baked_ids, (size_t)pool->baked_mac_used * sizeof(uint32_t));
-                }
-                pool->baked_macs = nm;
-                pool->baked_mf = nf;
-                pool->baked_dh = ndh;
-                pool->baked_ids = nid;
-                pool->baked_mac_cap = ncap;
-                ok = true;
-            }
-            else
-            {
-                pool->arena_used = saved_used;
-            }
-        }
+        pool->tok_kind = kinds;
+        pool->arena_used = arena_used;
     }
     return ok;
 }
@@ -1846,14 +1755,25 @@ static inline bool wf_hr_ensure_arr(
     return BUSTER_LIKELY(need <= *cap_io) || wf_hr_grow_arr_cold(pool, ptr_io, cap_io, used, need, max_cap, elem_sz);
 }
 
-static inline bool wf_hr_ensure_toks(WfHdrReplayPool* pool, uint32_t need)
+BUSTER_WF_COLD
+static bool wf_hdr_rec_grow_toks_cold(WfHdrReplayPool* pool, WfHdrRecorder* rec, uint32_t need)
 {
-    return BUSTER_LIKELY(need <= pool->tok_cap) || wf_hr_grow_toks_cold(pool, need);
+    uint32_t cap = rec->tok_cap;
+    return wf_hr_grow_arr_cold(pool, (void**)&rec->tok_kind, &cap, rec->n.tok, need, BUSTER_WF_HR_REC_MAX_TOKS, sizeof(uint8_t)) &&
+           wf_hr_grow_arr_cold(pool, (void**)&rec->tok_data, &rec->tok_cap, rec->n.tok, need, BUSTER_WF_HR_REC_MAX_TOKS, sizeof(uint32_t));
 }
 
-static inline bool wf_hr_ensure_baked_macs(WfHdrReplayPool* pool, uint32_t need)
+// A recorder's arrays before its first use.
+BUSTER_WF_COLD
+static bool wf_hdr_rec_init_cold(WfHdrReplayPool* pool, WfHdrRecorder* rec)
 {
-    return BUSTER_LIKELY(need <= pool->baked_mac_cap) || wf_hr_grow_baked_macs_cold(pool, need);
+    return wf_hr_grow_arr_cold(pool, (void**)&rec->macs, &rec->mac_cap, 0u, BUSTER_WF_HR_REC_MACS, BUSTER_WF_HR_MAX_MAC_EFFS, sizeof(WfHdrMacEff)) &&
+           wf_hr_grow_arr_cold(pool, (void**)&rec->needs, &rec->need_cap, 0u, BUSTER_WF_HR_REC_NEEDS, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfHdrNeed)) &&
+           wf_hr_grow_arr_cold(pool, (void**)&rec->exact, &rec->exact_cap, 0u, BUSTER_WF_HR_REC_NEEDS, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfBatchDep)) &&
+           wf_hr_grow_arr_cold(pool, (void**)&rec->plain, &rec->plain_cap, 0u, BUSTER_WF_HR_REC_NEEDS, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfBakedBit)) &&
+           wf_hr_grow_arr_cold(pool, (void**)&rec->i64s, &rec->i64_cap, 0u, BUSTER_WF_HR_REC_LITS, BUSTER_WF_HR_MAX_I64, sizeof(WfHdrI64Lit)) &&
+           wf_hr_grow_arr_cold(pool, (void**)&rec->f64s, &rec->f64_cap, 0u, BUSTER_WF_HR_REC_LITS, BUSTER_WF_HR_MAX_F64, sizeof(WfHdrF64Lit)) &&
+           wf_hdr_rec_grow_toks_cold(pool, rec, BUSTER_WF_HR_REC_TOKS);
 }
 
 BUSTER_WF_COLD
@@ -1866,7 +1786,7 @@ static WfHdrReplayPool* wf_hdr_pool_ensure_cold(WfEngine* eng)
     }
     else
     {
-        const uint64_t arena_cap = UINT64_C(192) << 20;
+        const uint64_t arena_cap = UINT64_C(512) << 20;
         const uint64_t map_sz = arena_cap + BUSTER_WF_HUGE_PAGE;
         void* const p = mmap(NULL, map_sz, PROT_READ | PROT_WRITE,
                              MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -1882,21 +1802,19 @@ static WfHdrReplayPool* wf_hdr_pool_ensure_cold(WfEngine* eng)
             WfHdrReplayPool* const pool = (WfHdrReplayPool*)aligned;
             pool->map_raw = p;
             pool->map_sz = map_sz;
-            pool->str_used = 1u;
             pool->arena_used = ((uint64_t)sizeof(WfHdrReplayPool) + 63u) & ~UINT64_C(63);
             pool->arena_cap = arena_cap;
             const bool lg = eng->batch_large;
             pool->cond_cap = 4u;
-            pool->baked_mac_cap = lg ? 5120u : 3072u;
             pool->tok_cap = lg ? 131072u : 32768u;
-            pool->dep_cap = 2048u;
-            pool->sym_cap = lg ? 8192u : 4096u;
             pool->mac_cap = lg ? 10240u : 4096u;
+            pool->need_cap = 4096u;
+            pool->exact_cap = 2048u;
+            pool->plain_cap = 8192u;
             pool->hdr_cap = 512u;
             pool->i64_cap = 512u;
             pool->f64_cap = 256u;
             pool->ip_cap = 512u;
-            pool->str_cap = lg ? (256u << 10) : (128u << 10);
             pool->pmac_cap = 1024u;
             pool->pmac_tok_cap = lg ? 8192u : 16384u;
             pool->tmpl_cap = 1024u;
@@ -1904,21 +1822,16 @@ static WfHdrReplayPool* wf_hdr_pool_ensure_cold(WfEngine* eng)
             pool->tmpl_bc_cap = 4096u;
             pool->tmpl_dep_cap = lg ? 4096u : 8192u;
             pool->conds = (WfCondHeader*)wf_hr_alloc_cold(pool, (uint64_t)pool->cond_cap * sizeof(WfCondHeader), 64u);
-            pool->baked_macs = (WfMacro*)wf_hr_alloc_cold(pool, (uint64_t)pool->baked_mac_cap * sizeof(WfMacro), 64u);
-            pool->baked_mf = (WfMacFast*)wf_hr_alloc_cold(pool, (uint64_t)pool->baked_mac_cap * sizeof(WfMacFast), 64u);
-            pool->baked_dh = (uint64_t*)wf_hr_alloc_cold(pool, (uint64_t)pool->baked_mac_cap * sizeof(uint64_t), 64u);
-            pool->baked_ids = (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)pool->baked_mac_cap * sizeof(uint32_t), 64u);
             pool->tok_kind = (uint8_t*)wf_hr_alloc_cold(pool, (uint64_t)pool->tok_cap * sizeof(uint8_t), 64u);
             pool->tok_data = (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)pool->tok_cap * sizeof(uint32_t), 64u);
-            pool->tok_data_batch = (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)pool->tok_cap * sizeof(uint32_t), 64u);
-            pool->deps = (WfHdrDep*)wf_hr_alloc_cold(pool, (uint64_t)pool->dep_cap * sizeof(WfHdrDep), 64u);
-            pool->syms = (WfHdrSym*)wf_hr_alloc_cold(pool, (uint64_t)pool->sym_cap * sizeof(WfHdrSym), 64u);
             pool->macs = (WfHdrMacEff*)wf_hr_alloc_cold(pool, (uint64_t)pool->mac_cap * sizeof(WfHdrMacEff), 64u);
+            pool->needs = (WfHdrNeed*)wf_hr_alloc_cold(pool, (uint64_t)pool->need_cap * sizeof(WfHdrNeed), 64u);
+            pool->exact = (WfBatchDep*)wf_hr_alloc_cold(pool, (uint64_t)pool->exact_cap * sizeof(WfBatchDep), 64u);
+            pool->plain = (WfBakedBit*)wf_hr_alloc_cold(pool, (uint64_t)pool->plain_cap * sizeof(WfBakedBit), 64u);
             pool->hdrs = (WfHdrGuardEff*)wf_hr_alloc_cold(pool, (uint64_t)pool->hdr_cap * sizeof(WfHdrGuardEff), 64u);
             pool->i64s = (WfHdrI64Lit*)wf_hr_alloc_cold(pool, (uint64_t)pool->i64_cap * sizeof(WfHdrI64Lit), 64u);
             pool->f64s = (WfHdrF64Lit*)wf_hr_alloc_cold(pool, (uint64_t)pool->f64_cap * sizeof(WfHdrF64Lit), 64u);
             pool->ips = (WfHdrIncPoint*)wf_hr_alloc_cold(pool, (uint64_t)pool->ip_cap * sizeof(WfHdrIncPoint), 64u);
-            pool->strs = (uint8_t*)wf_hr_alloc_cold(pool, (uint64_t)pool->str_cap, 64u);
             pool->pmacs = (WfBatchParsedMac*)wf_hr_alloc_cold(pool, (uint64_t)pool->pmac_cap * sizeof(WfBatchParsedMac), 64u);
             pool->pmac_toks = (WfBatchTok*)wf_hr_alloc_cold(pool, (uint64_t)pool->pmac_tok_cap * sizeof(WfBatchTok), 64u);
             pool->tmpls = (WfBatchTmpl*)wf_hr_alloc_cold(pool, (uint64_t)pool->tmpl_cap * sizeof(WfBatchTmpl), 64u);
@@ -1926,6 +1839,7 @@ static WfHdrReplayPool* wf_hdr_pool_ensure_cold(WfEngine* eng)
             pool->tmpl_bc = (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)pool->tmpl_bc_cap * sizeof(uint32_t), 64u);
             pool->tmpl_deps = (WfBatchDep*)wf_hr_alloc_cold(pool, (uint64_t)pool->tmpl_dep_cap * sizeof(WfBatchDep), 64u);
             pool->rec_stack = (WfHdrRecorder*)wf_hr_alloc_cold(pool, (uint64_t)BUSTER_WF_HR_REC_STACK * sizeof(WfHdrRecorder), 64u);
+            pool->notes = (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
             eng->hdr_pool = pool;
             result = pool;
         }
@@ -1933,13 +1847,11 @@ static WfHdrReplayPool* wf_hdr_pool_ensure_cold(WfEngine* eng)
     return result;
 }
 
+// Whether headers are recorded and replayed: identifiers keep their numbers from unit to unit then.
 static inline bool wf_hdr_replay_on(const WfEngine* eng)
 {
-    return eng->batch_mode;
+    return eng->batch_mode && eng->batch_ident_persist;
 }
-
-BUSTER_WF_WARM_FE
-static void wf_hdr_rec_clear_tables_cold(WfHdrRecorder* rec);
 
 BUSTER_WF_COLD
 static void wf_hdr_pool_reset_cold(WfEngine* eng)
@@ -1948,14 +1860,13 @@ static void wf_hdr_pool_reset_cold(WfEngine* eng)
     eng->hdr_rec_active = false;
     eng->hdr_rec = NULL;
     eng->hdr_replay_var = NULL;
-    eng->hdr_replay_dir_idx = UINT32_MAX;
     if (pool != NULL)
     {
-        while (pool->rec_depth > 0u)
+        if (eng->dm != NULL)
         {
-            pool->rec_depth -= 1u;
-            wf_hdr_rec_clear_tables_cold(&pool->rec_stack[pool->rec_depth]);
+            wf_dm_reset_cold(eng->dm, pool);
         }
+        pool->rec_depth = 0u;
         if (pool->var_count > 0u)
         {
             memset(pool->ino_ht, 0, sizeof(pool->ino_ht));
@@ -1970,14 +1881,10 @@ static void wf_hdr_pool_reset_cold(WfEngine* eng)
         }
         pool->var_count = 0u;
         pool->dep_file_used = 0u;
-        pool->tok_used = 0u;
-        pool->dep_used = 0u;
-        pool->sym_used = 0u;
-        pool->mac_used = 0u;
+        pool->used = (WfHdrEnds){ 0 };
         pool->hdr_used = 0u;
         pool->i64_used = 0u;
         pool->f64_used = 0u;
-        pool->str_used = 1u;
         pool->cond_count = 0u;
         pool->ip_used = 0u;
         pool->pmac_count = 0u;
@@ -1988,342 +1895,154 @@ static void wf_hdr_pool_reset_cold(WfEngine* eng)
         pool->tmpl_dep_used = 0u;
         pool->tmpl_i64_used = 0u;
         pool->tmpl_f64_used = 0u;
-        pool->baked_seg_count = 0u;
-        pool->baked_mac_used = 0u;
-        pool->baked_bit_used = 0u;
-        pool->baked_bl_used = 0u;
-        pool->baked_run_used = 0u;
-        pool->baked_val_seg_count = 0u;
-        pool->baked_val_dw_used = 0u;
-        pool->baked_val_k1_used = 0u;
-        pool->baked_val_sw_used = 0u;
     }
-}
-
-BUSTER_WF_WARM_FE
-static void wf_hdr_rec_clear_tables_cold(WfHdrRecorder* rec)
-{
-    for (uint32_t i = 0u; i < rec->dep_count; i += 1u)
-    {
-        rec->dep_ht[rec->dep_ht_dirty[i]] = 0u;
-    }
-    for (uint32_t i = 0u; i < rec->sym_count; i += 1u)
-    {
-        rec->sym_ht[rec->sym_ht_dirty[i]] = 0u;
-    }
-    for (uint32_t i = 0u; i < rec->ldef_count; i += 1u)
-    {
-        rec->ldef_ht[rec->ldef_ht_dirty[i]] = 0u;
-    }
-    rec->tok_count = 0u;
-    rec->dep_count = 0u;
-    rec->sym_count = 0u;
-    rec->mac_count = 0u;
-    rec->ldef_count = 0u;
-    rec->i64_count = 0u;
-    rec->f64_count = 0u;
-    rec->used_kw_mask[0] = 0u;
-    rec->used_kw_mask[1] = 0u;
-    rec->ldef_kw_mask[0] = 0u;
-    rec->ldef_kw_mask[1] = 0u;
-    rec->has_float = false;
-    rec->used_inc_next = false;
 }
 
 BUSTER_WF_WARM_FE
 static void wf_hdr_rec_abort_cold(WfEngine* eng)
 {
-    if (eng->hdr_rec_active && eng->hdr_pool != NULL && eng->hdr_rec != NULL)
+    if (eng->hdr_rec_active && eng->hdr_rec != NULL)
     {
-        WfHdrReplayPool* const pool = eng->hdr_pool;
-        WfHdrRecorder* const rec = eng->hdr_rec;
-        rec->aborted = true;
-        if (pool->var_count == rec->var_count_start)
-        {
-            pool->str_used = rec->str_rec_start;
-        }
-        wf_hdr_rec_clear_tables_cold(rec);
+        eng->hdr_rec->aborted = true;
         eng->hdr_rec_active = false;
     }
 }
 
-static inline uint32_t wf_hdr_pool_add_str(WfHdrReplayPool* pool, const uint8_t* name, uint32_t len)
+// What the recording's segment noted of identifier id.
+static inline uint32_t* wf_hdr_rec_note(WfHdrReplayPool* pool, const WfHdrRecorder* rec, uint32_t id)
 {
-    uint32_t result;
-    const uint32_t need = pool->str_used + len + 1u;
-    if (BUSTER_UNLIKELY(need < pool->str_used || !wf_hr_ensure_arr(pool, (void**)&pool->strs, &pool->str_cap, pool->str_used, need, BUSTER_WF_HR_STR_CAP, 1u)))
-    {
-        result = 0u;
-    }
-    else
-    {
-        const uint32_t off = pool->str_used;
-        if (len > 0u)
-        {
-            memcpy(pool->strs + off, name, len);
-        }
-        pool->strs[off + len] = 0;
-        pool->str_used = off + len + 1u;
-        result = off;
-    }
-    return result;
+    uint32_t* const note = &pool->notes[id];
+    *note = *note >> BUSTER_WF_HDR_NOTE_BITS == rec->seg_no ? *note : rec->seg_no << BUSTER_WF_HDR_NOTE_BITS;
+    return note;
 }
 
-static inline bool wf_hdr_rec_is_local_def(const WfHdrReplayPool* pool, const WfHdrRecorder* rec,
-                                           const uint8_t* name, uint32_t len, uint32_t hash)
-{
-    bool result;
-    bool done = false;
-    uint32_t slot = hash & 8191u;
-    for (uint32_t pr = 0u; pr < 64u; pr += 1u)
-    {
-        const uint16_t e = rec->ldef_ht[slot];
-        if (e == 0u)
-        {
-            result = false;
-            done = true;
-            break;
-        }
-        const uint32_t idx = (uint32_t)e - 1u;
-        if (rec->ldef_hashes[idx] == hash && (uint32_t)rec->ldef_name_len[idx] == len &&
-            memcmp(pool->strs + rec->ldef_name_off[idx], name, len) == 0)
-        {
-            result = true;
-            done = true;
-            break;
-        }
-        slot = (slot + 1u) & 8191u;
-    }
-    if (!done)
-    {
-        result = false;
-    }
-    return result;
-}
-
-BUSTER_WF_WARM_FE
-static void wf_hdr_rec_mark_local_def_cold(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t hash, uint32_t name_off)
-{
-    bool done = false;
-    WfHdrReplayPool* const pool = eng->hdr_pool;
-    WfHdrRecorder* const rec = eng->hdr_rec;
-    if (!(rec == NULL || rec->aborted))
-    {
-        uint32_t slot = hash & 8191u;
-        for (uint32_t pr = 0u; pr < 64u; pr += 1u)
-        {
-            const uint16_t e = rec->ldef_ht[slot];
-            if (e == 0u)
-            {
-                if (rec->ldef_count >= BUSTER_WF_HR_REC_MAX_LDEFS)
-                {
-                    wf_hdr_rec_abort_cold(eng);
-                    done = true;
-                    break;
-                }
-                const uint32_t idx = rec->ldef_count++;
-                rec->ldef_hashes[idx] = hash;
-                rec->ldef_name_off[idx] = name_off;
-                rec->ldef_name_len[idx] = (uint16_t)len;
-                rec->ldef_ht[slot] = (uint16_t)(idx + 1u);
-                rec->ldef_ht_dirty[idx] = (uint16_t)slot;
-                done = true;
-                break;
-            }
-            const uint32_t idx = (uint32_t)e - 1u;
-            if (rec->ldef_hashes[idx] == hash && (uint32_t)rec->ldef_name_len[idx] == len &&
-                memcmp(pool->strs + rec->ldef_name_off[idx], name, len) == 0)
-            {
-                done = true;
-                break;
-            }
-            slot = (slot + 1u) & 8191u;
-        }
-        if (!done)
-        {
-            wf_hdr_rec_abort_cold(eng);
-        }
-    }
-}
-
-BUSTER_WF_WARM_FE
-static void wf_hdr_rec_dep_cold(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint32_t hash, uint8_t kind, uint64_t def_hash)
-{
-    bool done = false;
-    if (!(!eng->hdr_rec_active || eng->hdr_pool == NULL || eng->hdr_rec == NULL))
-    {
-        WfHdrReplayPool* const pool = eng->hdr_pool;
-        WfHdrRecorder* const rec = eng->hdr_rec;
-        if (!(rec->aborted || name_len == 0u || name_len > UINT16_MAX))
-        {
-            if (!wf_hdr_rec_is_local_def(pool, rec, name, name_len, hash))
-            {
-                uint32_t slot = hash & 1023u;
-                for (uint32_t pr = 0u; pr < 64u; pr += 1u)
-                {
-                    const uint16_t e = rec->dep_ht[slot];
-                    if (e == 0u)
-                    {
-                        if (rec->dep_count >= BUSTER_WF_HR_REC_MAX_DEPS)
-                        {
-                            wf_hdr_rec_abort_cold(eng);
-                            done = true;
-                            break;
-                        }
-                        const uint32_t noff = wf_hdr_pool_add_str(pool, name, name_len);
-                        if (noff == 0u)
-                        {
-                            wf_hdr_rec_abort_cold(eng);
-                            done = true;
-                            break;
-                        }
-                        const uint32_t idx = rec->dep_count++;
-                        const uint32_t bid = eng->batch_ident_persist ? wf_intern_len_hash(eng, name, name_len, hash) : 0u;
-                        rec->deps[idx] = (WfHdrDep){
-                            .name_off = noff,
-                            .hash = hash,
-                            .batch_id = bid,
-                            .name_len = (uint16_t)name_len,
-                            .kind = kind,
-                            .pad = 0u,
-                            .def_hash = def_hash,
-                        };
-                        rec->dep_ht[slot] = (uint16_t)(idx + 1u);
-                        rec->dep_ht_dirty[idx] = (uint16_t)slot;
-                        done = true;
-                        break;
-                    }
-                    const uint32_t idx = (uint32_t)e - 1u;
-                    WfHdrDep* const d = &rec->deps[idx];
-                    if (d->hash == hash && (uint32_t)d->name_len == name_len &&
-                        memcmp(pool->strs + d->name_off, name, name_len) == 0)
-                    {
-                        if (d->kind == 2u && kind == 1u)
-                        {
-                            d->kind = 1u;
-                            d->def_hash = def_hash;
-                        }
-                        done = true;
-                        break;
-                    }
-                    slot = (slot + 1u) & 1023u;
-                }
-                if (!done)
-                {
-                    wf_hdr_rec_abort_cold(eng);
-                }
-            }
-        }
-    }
-}
-
+// The recorded text depends on whether identifier id is defined (kind 2) or not (0), or on its definition (1) with this hash.
 BUSTER_WF_WARM_FE
 static void wf_hdr_rec_dep_id_cold(WfEngine* eng, uint32_t id, uint8_t kind, uint64_t def_hash)
 {
-    if (!(!eng->hdr_rec_active || id == 0u || id >= BUSTER_WF_MAX_IDENTS))
+    WfHdrReplayPool* const pool = eng->hdr_pool;
+    WfHdrRecorder* const rec = eng->hdr_rec;
+    if (eng->hdr_rec_active && id != 0u && id < BUSTER_WF_MAX_IDENTS)
     {
-        const uint8_t* const name = wf_ident_ptr(eng, id);
-        const uint32_t len = (uint32_t)eng->ident_str_len[id];
-        if (len != 0u)
+        uint32_t* const note = wf_hdr_rec_note(pool, rec, id);
+        const uint32_t what = kind == 1u ? BUSTER_WF_HDR_NOTE_EXACT : BUSTER_WF_HDR_NOTE_NEED;
+        const bool known = (*note & (what | BUSTER_WF_HDR_NOTE_OWN | BUSTER_WF_HDR_NOTE_EXACT)) != 0u;
+        *note |= what;
+        if (!known && kind == 1u)
         {
-            const uint32_t hash = len <= 24u ? wf_hash_24_u32(name, len) : wf_hash_long(name, len);
-            wf_hdr_rec_dep_cold(eng, name, len, hash, kind, def_hash);
+            if (wf_hr_ensure_arr(pool, (void**)&rec->exact, &rec->exact_cap, rec->n.exact, rec->n.exact + 1u, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfBatchDep)))
+            {
+                rec->exact[rec->n.exact] = (WfBatchDep){ .dh = def_hash, .id = id };
+                rec->n.exact += 1u;
+            }
+            else
+            {
+                wf_hdr_rec_abort_cold(eng);
+            }
         }
-    }
-}
-
-BUSTER_WF_WARM_FE
-static void wf_hdr_rec_use_macro_cold(WfEngine* eng, uint32_t mid)
-{
-    if (!(!eng->hdr_rec_active || eng->hdr_pool == NULL || eng->hdr_rec == NULL || mid == 0u))
-    {
-        WfHdrRecorder* const rec = eng->hdr_rec;
-        if (!rec->aborted)
+        else if (!known)
         {
-            const WfMacro* const m = &eng->macros[mid];
-            if (m->mac_kind == WF_MAC_DYNAMIC)
+            // In the word that has its bit, if that is among the segment's last ones; a word may come twice.
+            const uint32_t first = rec->ip_count != 0u ? rec->ips[rec->ip_count - 1u].end.need : 0u;
+            const uint32_t stop = rec->n.need - first > 16u ? rec->n.need - 16u : first;
+            uint32_t j = rec->n.need;
+            while (j > stop && rec->needs[j - 1u].w != id >> 6)
+            {
+                j -= 1u;
+            }
+            if (j == stop && wf_hr_ensure_arr(pool, (void**)&rec->needs, &rec->need_cap, rec->n.need, rec->n.need + 1u, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfHdrNeed)))
+            {
+                rec->needs[rec->n.need] = (WfHdrNeed){ .w = id >> 6 };
+                rec->n.need += 1u;
+                j = rec->n.need;
+            }
+            if (j == stop)
             {
                 wf_hdr_rec_abort_cold(eng);
             }
             else
             {
-                wf_hdr_rec_dep_id_cold(eng, m->ident_id, 1u, eng->macro_def_hash[mid]);
+                rec->needs[j - 1u].defined |= kind != 0u ? UINT64_C(1) << (id & 63u) : 0u;
+                rec->needs[j - 1u].undefined |= kind == 0u ? UINT64_C(1) << (id & 63u) : 0u;
             }
         }
     }
 }
 
+// The same for a name that may have no number yet.
+BUSTER_WF_WARM_FE
+static void wf_hdr_rec_dep_cold(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint32_t hash, uint8_t kind, uint64_t def_hash)
+{
+    if (eng->hdr_rec_active && name_len != 0u)
+    {
+        wf_hdr_rec_dep_id_cold(eng, wf_intern_len_hash(eng, name, name_len, hash), kind, def_hash);
+    }
+}
+
+// WfMacro.dyn_kind of __VERSION__, a string constant, which the baked tables can't hold. It agrees with __GNUC__.
+#define BUSTER_WF_DYNAMIC_VERSION 0u
+
+// The recorded text expands a macro. What `__LINE__`, `__VERSION__` and _Pragma give is the text's own, and `__FILE__` belongs to the path
+// that the header was found by. `__COUNTER__`, `__DATE__`, `__TIME__` and `__BASE_FILE__` give each unit something else.
+BUSTER_WF_WARM_FE
+static void wf_hdr_rec_use_macro_cold(WfEngine* eng, uint32_t mid)
+{
+    if (eng->hdr_rec_active && mid != 0u)
+    {
+        const WfMacro* const m = &eng->macros[mid];
+        const bool dynamic = m->mac_kind == WF_MAC_DYNAMIC;
+        const uint32_t path = eng->inc_stack[eng->inc_depth].file_path_off;
+        const bool named = dynamic && m->dyn_kind == 2u;
+        const bool own = m->dyn_kind == 1u || m->dyn_kind == 7u || m->dyn_kind == BUSTER_WF_DYNAMIC_VERSION || (named && path >= BUSTER_WF_VFS_BASE(eng));
+        if (dynamic && !own)
+        {
+            wf_hdr_rec_abort_cold(eng);
+        }
+        else
+        {
+            eng->hdr_rec->file_off = named ? path : eng->hdr_rec->file_off;
+            wf_hdr_rec_dep_id_cold(eng, m->ident_id, 1u, eng->macro_def_hash[mid]);
+        }
+    }
+}
+
+// The recorded text defines or undefines a macro (WfHdrMacEff).
 BUSTER_WF_WARM_FE
 static void wf_hdr_rec_mac_eff_cold(WfEngine* eng, uint32_t id, const uint8_t* name, uint32_t name_len,
                                     uint8_t eff_kind, uint32_t val_a, uint32_t val_b, uint64_t def_hash)
 {
-    bool done = false;
-    if (!(!eng->hdr_rec_active || eng->hdr_pool == NULL || eng->hdr_rec == NULL))
+    WfHdrReplayPool* const pool = eng->hdr_pool;
+    WfHdrRecorder* const rec = eng->hdr_rec;
+    if (eng->hdr_rec_active && name_len != 0u)
     {
-        WfHdrReplayPool* const pool = eng->hdr_pool;
-        WfHdrRecorder* const rec = eng->hdr_rec;
-        if (!(rec->aborted || name_len == 0u || name_len > UINT16_MAX))
+        if (id == 0u)
         {
-            if (rec->mac_count >= BUSTER_WF_HR_REC_MAX_MACS)
+            id = wf_intern_len_hash(eng, name, name_len, name_len <= 24u ? wf_hash_24_u32(name, name_len) : wf_hash_long(name, name_len));
+        }
+        bool ok = id != 0u && id < BUSTER_WF_MAX_IDENTS &&
+                  wf_hr_ensure_arr(pool, (void**)&rec->macs, &rec->mac_cap, rec->n.mac, rec->n.mac + 1u, BUSTER_WF_HR_MAX_MAC_EFFS, sizeof(WfHdrMacEff));
+        if (ok && eff_kind == 3u && val_a < BUSTER_WF_VFS_BASE(eng))
+        {
+            // The definition's text has to stay with the headers.
+            const uint32_t at = wf_vfs_arena_alloc_cold(eng, val_b + 2u, 8u);
+            ok = at >= BUSTER_WF_VFS_BASE(eng);
+            if (ok)
             {
-                wf_hdr_rec_abort_cold(eng);
+                memcpy(eng->src_arena + at, eng->src + val_a, val_b);
+                eng->src_arena[at + val_b] = '\n';
+                eng->src_arena[at + val_b + 1u] = '\0';
+                val_a = at;
             }
-            else
-            {
-                if (eff_kind == 3u && val_a < BUSTER_WF_VFS_BASE(eng))
-                {
-                    const uint32_t voff = wf_vfs_arena_alloc_cold(eng, val_b + 2u, 8u);
-                    if (voff < BUSTER_WF_VFS_BASE(eng))
-                    {
-                        wf_hdr_rec_abort_cold(eng);
-                        done = true;
-                    }
-                    else
-                    {
-                        if (val_b > 0u)
-                        {
-                            memcpy(eng->src_arena + voff, eng->src + val_a, val_b);
-                        }
-                        eng->src_arena[voff + val_b] = '\n';
-                        eng->src_arena[voff + val_b + 1u] = '\0';
-                        val_a = voff;
-                    }
-                }
-                if (!done)
-                {
-                    const uint32_t noff = wf_hdr_pool_add_str(pool, name, name_len);
-                    if (noff == 0u)
-                    {
-                        wf_hdr_rec_abort_cold(eng);
-                    }
-                    else
-                    {
-                        const uint32_t hash = name_len <= 24u ? wf_hash_24_u32(name, name_len) : wf_hash_long(name, name_len);
-                        const uint32_t bid = eng->batch_ident_persist ? (id != 0u ? id : wf_intern_len_hash(eng, name, name_len, hash)) : 0u;
-                        bool nested_sys = false;
-                        for (uint32_t d = eng->inc_depth; !nested_sys && d > rec->inc_depth; d -= 1u)
-                        {
-                            nested_sys = wf_dep_dir_is_sys(eng, eng->inc_stack[d].dir_idx);
-                        }
-                        rec->macs[rec->mac_count++] = (WfHdrMacEff){
-                            .name_off = noff,
-                            .hash = hash,
-                            .val_a = val_a,
-                            .val_b = val_b,
-                            .batch_id = bid,
-                            .name_len = (uint16_t)name_len,
-                            .eff_kind = eff_kind,
-                            .in_sys = nested_sys ? 1u : 0u,
-                            .def_hash = def_hash,
-                        };
-                        if (id >= 1u && id < 128u)
-                        {
-                            rec->ldef_kw_mask[id >> 6] |= UINT64_C(1) << (id & 63u);
-                        }
-                        wf_hdr_rec_mark_local_def_cold(eng, name, name_len, hash, noff);
-                    }
-                }
-            }
+        }
+        if (ok)
+        {
+            rec->macs[rec->n.mac] = (WfHdrMacEff){ .id = id, .val_a = val_a, .val_b = val_b, .eff_kind = eff_kind, .def_hash = def_hash };
+            rec->n.mac += 1u;
+            *wf_hdr_rec_note(pool, rec, id) |= BUSTER_WF_HDR_NOTE_OWN;
+        }
+        else
+        {
+            wf_hdr_rec_abort_cold(eng);
         }
     }
 }
@@ -2355,26 +2074,18 @@ static inline bool wf_hdr_rec_rel_sys(const WfEngine* eng, const WfHdrRecorder* 
     return sys;
 }
 
-// Whether a variant keeps hdr_cache entry hi for depfiles (#5368): a replay's guard effects recreate only the entries
-// the recording created ([hc_start, hc_end)) that have a VFS entry. So it keeps one created there without a VFS entry
-// (an #include_next'd header), and one created before the recording that the recording re-entered (glibc's unguarded
-// bits/wordsize.h, included again and again), the recorded header among them (bits/long-double.h). A compositional
-// variant keeps only its header's own entry: its replay performs each include point's #include again, which lists
-// the child itself.
+// Whether a variant keeps hdr_cache entry hi for depfiles (#5368): its header's own, unless a replay's guard effects make it
+// again, as they do one that the recording created (from hc_start on) and that has a VFS entry. An #include_next'd header has
+// none, and an unguarded one is recorded on a later inclusion (wf_pp_push_cached_hdr_cold), after its entry was made. The
+// replay performs each include point's #include again, which lists the child itself.
 static inline bool wf_hdr_rec_keeps_dep_file(const WfEngine* eng, const WfHdrRecorder* rec, uint32_t hi, uint32_t hc_start)
 {
     const WfHdrCacheEntry* const ce = &eng->hdr_cache[hi];
-    const bool created = hi >= hc_start;
-    // The recorded header itself counts as re-entered when its entry predates the recording: an unguarded header
-    // is recorded on a later inclusion (wf_pp_push_cached_hdr_cold), after its entry was made.
-    const bool root = ce->dev == rec->dev && ce->ino == rec->ino;
-    const bool reentered = !created && (root || (eng->dep != NULL && eng->dep->enter_seq[hi] > rec->dep_enter_base));
-    return ce->path_len != 0u && (root || !rec->compose) && ((created && ce->vfs_idx < 0) || reentered);
+    return ce->dev == rec->dev && ce->ino == rec->ino && ce->path_len != 0u && (hi < hc_start || ce->vfs_idx < 0);
 }
 
-// The end in dep_extra of a recording's segment seg: the whole recording for a flat one; for a compositional one,
-// where include point seg's child started (the last segment runs to the end). Segment seg starts where the child of
-// include point seg - 1 was done, so what the children listed stays out (#5368).
+// The end in dep_extra of a recording's segment seg: where include point seg's child started; the last segment runs to the
+// end. Segment seg starts where the child of include point seg - 1 was done, so what the children listed stays out (#5368).
 static inline uint32_t wf_hdr_rec_dx_seg_end(const WfEngine* eng, const WfHdrRecorder* rec, uint32_t seg)
 {
     return seg < rec->ip_count ? rec->ips[seg].dx_start : eng->dep_extra_count;
@@ -2546,83 +2257,68 @@ static void wf_dep_note_variant_cold(WfEngine* eng, const WfHdrReplayPool* pool,
     }
 }
 
+// Starts recording a header, whose frame is on top. It keeps at most 16 recordings, whose state before the header differed: clang's
+// stddef.h alone needs one for each set of `__need_*` macros.
 BUSTER_WF_WARM_FE
 static void wf_hdr_rec_start_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t dir_idx, uint32_t hdr_cache_base)
 {
-    // Under dep_track a recording keeps system flags relative to the header that includes the recorded one
-    // (wf_hdr_rec_rel_sys, #5368). The header's frame is on top here, its includer's below.
-    const int32_t includer = eng->inc_depth >= 1u ? wf_dep_frame_hdr(eng, eng->inc_depth - 1u) : -1;
-    bool done = false;
     WfHdrReplayPool* const pool = wf_hdr_pool_ensure_cold(eng);
-    if (!(pool == NULL || pool->var_count >= BUSTER_WF_HR_MAX_VARS || pool->rec_depth >= BUSTER_WF_HR_REC_STACK))
+    if (pool != NULL && pool->var_count < BUSTER_WF_HR_MAX_VARS && pool->rec_depth < BUSTER_WF_HR_REC_STACK)
     {
-        // Skip pushing a new recorder for multi-inclusion/X-macro headers (e.g. <bits/alltypes.h>) once variant cap is reached,
-        // letting nested includes record directly into their parent recorder instead of aborting the parent on commit!
-        // A header records at most 4 variants. A parent inlines its nested headers, so it depends on their state too: musl's
-        // headers split into a variant per set of `__NEED_*`/`__DEFINED_*` macros already defined. With 32 variants a
-        // header, 71% of musl's recorded variants were never replayed. On musl's 1,336-unit batch, 4 against 32/16 is 9.1%
-        // faster in the given order and 11.6% in a shuffled one (2 reads 4.5%, 8 reads 8.4%), and Lua's batch is 1.5% faster
-        // (#4961, measured on the 9700X).
-        const uint32_t vcap = 4u;
         uint32_t slot = wf_hdr_ino_hash(dev, ino);
-        for (uint32_t pr = 0u; pr < 64u; pr += 1u)
+        uint32_t recordings = 0u;
+        for (uint32_t pr = 0u; pr < 64u && (pool->ino_ht[slot].dev | pool->ino_ht[slot].ino) != 0u && recordings == 0u; pr += 1u)
         {
-            const WfHdrInoSlot* const s = &pool->ino_ht[slot];
-            if (s->dev == 0u && s->ino == 0u)
-            {
-                break;
-            }
-            if (s->dev == dev && s->ino == ino)
-            {
-                if (s->var_count >= vcap)
-                {
-                    done = true;
-                    break;
-                }
-                break;
-            }
+            recordings = pool->ino_ht[slot].dev == dev && pool->ino_ht[slot].ino == ino ? pool->ino_ht[slot].var_count : 0u;
             slot = (slot + 1u) & (BUSTER_WF_HR_INO_HT - 1u);
         }
-        if (!done)
+        WfHdrRecorder* const rec = &pool->rec_stack[pool->rec_depth];
+        if (recordings < 16u && (rec->tok_cap != 0u || wf_hdr_rec_init_cold(pool, rec)))
         {
-            WfHdrRecorder* const rec = &pool->rec_stack[pool->rec_depth++];
-            wf_hdr_rec_clear_tables_cold(rec);
+            pool->rec_depth += 1u;
+            pool->seg_no += 1u;
+            rec->seg_no = pool->seg_no;
+            rec->number = pool->seg_no;
+            rec->n = (WfHdrEnds){ 0 };
+            rec->i64_count = 0u;
+            rec->f64_count = 0u;
+            rec->ip_count = 0u;
+            rec->has_float = false;
+            rec->used_inc_next = false;
             rec->aborted = false;
-            rec->in_sys = eng->pp_strict_ansi && wf_pp_in_system_header_cold(eng);
             rec->dev = dev;
             rec->ino = ino;
             rec->dir_idx = dir_idx;
+            rec->file_off = 0u;
             rec->inc_depth = eng->inc_depth;
             rec->if_depth_base = eng->pp_if_depth;
             rec->hdr_cache_base = hdr_cache_base;
-            rec->var_count_start = pool->var_count;
-            rec->str_rec_start = pool->str_used;
-            rec->compose = eng->hdr_compose;
             rec->suspend_depth = 0u;
-            rec->ip_count = 0u;
+            rec->part = false;
             rec->dep_extra_base = eng->dep_extra_count;
-            rec->dep_enter_base = eng->dep_enter_counter;
-            rec->dep_includer = includer;
+            // Under dep_track a recording keeps system flags relative to the header that includes the recorded one
+            // (wf_hdr_rec_rel_sys, #5368). The header's frame is on top here, its includer's below.
+            rec->dep_includer = eng->inc_depth >= 1u ? wf_dep_frame_hdr(eng, eng->inc_depth - 1u) : -1;
             eng->hdr_rec = rec;
             eng->hdr_rec_active = true;
         }
     }
 }
 
-// A compositional recording reaches an #include in its header's own text: it keeps an include point and stops
-// recording until the child is done, so the child's tokens, definitions and dependencies stay out of its variant.
+// A recording reaches an #include in its header's own text: it keeps an include point and stops recording until the child
+// is done, so the child's tokens, definitions and dependencies stay out of its variant.
 BUSTER_WF_WARM_FE
 static WfHdrIncPoint* wf_hdr_rec_note_include_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_next)
 {
     WfHdrIncPoint* result = NULL;
     WfHdrRecorder* const rec = eng->hdr_rec;
-    if (eng->hdr_rec_active && rec != NULL && rec->compose && !rec->aborted && eng->inc_depth == rec->inc_depth)
+    if (eng->hdr_rec_active && rec != NULL && !rec->aborted && eng->inc_depth == rec->inc_depth)
     {
         const WfIncFrame* const fr = &eng->inc_stack[eng->inc_depth];
         const uint32_t base = rec->if_depth_base;
         const uint32_t rel = eng->pp_if_depth >= base ? eng->pp_if_depth - base : UINT32_MAX;
-        if (rec->ip_count >= BUSTER_WF_HR_REC_MAX_IPS || rel > BUSTER_WF_HR_IP_IF_SNAP || next > UINT32_MAX ||
-            fr->virt_file_off != fr->file_path_off || fr->virt_file_len != fr->file_path_len)
+        if (rel > BUSTER_WF_HR_IP_IF_SNAP || next > UINT32_MAX || fr->virt_file_off != fr->file_path_off || fr->virt_file_len != fr->file_path_len ||
+            !wf_hr_ensure_arr(eng->hdr_pool, (void**)&rec->ips, &rec->ip_cap, rec->ip_count, rec->ip_count + 1u, BUSTER_WF_HR_MAX_IPS, sizeof(WfHdrIncPoint)))
         {
             wf_hdr_rec_abort_cold(eng);
         }
@@ -2634,10 +2330,7 @@ static WfHdrIncPoint* wf_hdr_rec_note_include_cold(WfEngine* eng, uint64_t q, ui
             ip->next = (uint32_t)next;
             ip->line_off = fr->line_off;
             ip->line_num = fr->line_num;
-            ip->tok_end = rec->tok_count;
-            ip->mac_end = rec->mac_count;
-            ip->dep_end = rec->dep_count;
-            ip->sym_end = rec->sym_count;
+            ip->end = rec->n;
             ip->is_next = is_next ? 1u : 0u;
             ip->rel_if_depth = (uint8_t)rel;
             ip->dx_start = eng->dep_extra_count;
@@ -2646,22 +2339,10 @@ static WfHdrIncPoint* wf_hdr_rec_note_include_cold(WfEngine* eng, uint64_t q, ui
             {
                 memcpy(ip->if_snap, eng->pp_if_stack + base, rel);
             }
-            // A new segment: its dependencies, symbols and local definitions are recorded again, since the child may change them (#6840).
-            for (uint32_t i = 0u; i < rec->dep_count; i += 1u)
-            {
-                rec->dep_ht[rec->dep_ht_dirty[i]] = 0u;
-            }
-            for (uint32_t i = 0u; i < rec->sym_count; i += 1u)
-            {
-                rec->sym_ht[rec->sym_ht_dirty[i]] = 0u;
-            }
-            for (uint32_t i = 0u; i < rec->ldef_count; i += 1u)
-            {
-                rec->ldef_ht[rec->ldef_ht_dirty[i]] = 0u;
-            }
-            rec->ldef_count = 0u;
-            rec->ldef_kw_mask[0] = 0u;
-            rec->ldef_kw_mask[1] = 0u;
+            // A new segment: what it needs is noted again, even of a macro that the header defined itself, since the child may
+            // change everything.
+            eng->hdr_pool->seg_no += 1u;
+            rec->seg_no = eng->hdr_pool->seg_no;
             rec->suspend_depth = eng->inc_depth + 1u;
             eng->hdr_rec_active = false;
             result = ip;
@@ -2691,442 +2372,121 @@ static inline void wf_hdr_rec_resume_check(WfEngine* eng)
     }
 }
 
+// A token of the recorded text has the name of identifier id, as a plain name or as a keyword: it must not be a macro then. One that is a
+// macro now was left by an expansion, whose macros are noted.
+BUSTER_WF_WARM_FE
+static bool wf_hdr_rec_plain_cold(WfEngine* eng, WfHdrRecorder* rec, uint32_t id, uint32_t* note)
+{
+    const uint64_t bit = UINT64_C(1) << (id & 63u);
+    bool ok = true;
+    if ((*note & BUSTER_WF_HDR_NOTE_OWN) == 0u && (eng->is_macro_bits[id >> 6] & bit) == 0u)
+    {
+        const uint32_t first = rec->ip_count != 0u ? rec->ips[rec->ip_count - 1u].end.plain : 0u;
+        ok = wf_hr_ensure_arr(eng->hdr_pool, (void**)&rec->plain, &rec->plain_cap, rec->n.plain, rec->n.plain + 1u, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfBakedBit));
+        rec->n.plain = ok ? first + wf_dm_add_word_cold(rec->plain + first, rec->n.plain - first, id) : rec->n.plain;
+    }
+    *note |= BUSTER_WF_HDR_NOTE_PLAIN;
+    return ok;
+}
+
+// Keeps the literal of a token of KIND, whose data becomes its place in the recording. False: there is no room.
+BUSTER_WF_WARM_FE
+static bool wf_hdr_rec_literal_cold(WfEngine* eng, WfHdrRecorder* rec, uint8_t kind, uint32_t* data)
+{
+    WfHdrReplayPool* const pool = eng->hdr_pool;
+    const uint32_t d = *data;
+    bool ok = false;
+    if (kind == WF_TOK_INT64)
+    {
+        ok = d < eng->i64_count && wf_hr_ensure_arr(pool, (void**)&rec->i64s, &rec->i64_cap, rec->i64_count, rec->i64_count + 1u, BUSTER_WF_HR_MAX_I64, sizeof(WfHdrI64Lit));
+        if (ok)
+        {
+            rec->i64s[rec->i64_count] = (WfHdrI64Lit){ .val = eng->i64_pool[d], .ty = eng->i64_type[d], .is_ll = eng->i64_is_ll[d] };
+            *data = rec->i64_count;
+            rec->i64_count += 1u;
+        }
+    }
+    else if (kind == WF_TOK_FLOAT)
+    {
+        ok = d < eng->f64_count && wf_hr_ensure_arr(pool, (void**)&rec->f64s, &rec->f64_cap, rec->f64_count, rec->f64_count + 1u, BUSTER_WF_HR_MAX_F64, sizeof(WfHdrF64Lit));
+        if (ok)
+        {
+            rec->f64s[rec->f64_count] = (WfHdrF64Lit){ .bits = eng->f64_pool[d], .kind = eng->f64_kind[d], .ld_hi = eng->f64_ld_hi[d] };
+            rec->has_float = true;
+            *data = rec->f64_count;
+            rec->f64_count += 1u;
+        }
+    }
+    else
+    {
+        // A string's text has to stay with the headers.
+        uint32_t at = d;
+        if (at < BUSTER_WF_VFS_BASE(eng))
+        {
+            const uint64_t end = wf_scan_string(eng->src, (uint64_t)at, eng->src_arena_cap);
+            const uint32_t len = end > (uint64_t)at ? (uint32_t)(end - (uint64_t)at) : 0u;
+            at = len > 0u ? wf_vfs_arena_copy_str_cold(eng, eng->src + at, len) : 0u;
+        }
+        ok = at >= BUSTER_WF_VFS_BASE(eng);
+        *data = at;
+    }
+    return ok;
+}
+
+// Adds the tile's tokens [start_idx, end_idx) to the recording.
 BUSTER_WF_WARM_FE
 static void wf_hdr_rec_capture_tokens_cold(WfEngine* eng, uint32_t start_idx, uint32_t end_idx)
 {
-    bool done = false;
-    if (!(!eng->hdr_rec_active || eng->hdr_pool == NULL || eng->hdr_rec == NULL || end_idx <= start_idx))
+    WfHdrReplayPool* const pool = eng->hdr_pool;
+    WfHdrRecorder* const rec = eng->hdr_rec;
+    if (eng->hdr_rec_active && end_idx > start_idx)
     {
         wf_restore_spelled_ints_range(eng, start_idx, end_idx);
-        WfHdrReplayPool* const pool = eng->hdr_pool;
-        WfHdrRecorder* const rec = eng->hdr_rec;
-        if (!rec->aborted)
+        const uint32_t n = end_idx - start_idx;
+        bool ok = rec->n.tok + n <= rec->tok_cap || wf_hdr_rec_grow_toks_cold(pool, rec, rec->n.tok + n);
+        if (ok)
         {
-            const uint32_t add_n = end_idx - start_idx;
-            const uint32_t tc = rec->tok_count;
-            if (tc + add_n > BUSTER_WF_HR_REC_MAX_TOKS)
+            const uint8_t* const kind = eng->tile->kind + start_idx;
+            uint32_t* const data = rec->tok_data + rec->n.tok;
+            memcpy(rec->tok_kind + rec->n.tok, kind, n);
+            memcpy(data, eng->tile->data + start_idx, (size_t)n * sizeof(uint32_t));
+            for (uint32_t i = 0u; i < n && ok; i += 64u)
             {
-                wf_hdr_rec_abort_cold(eng);
-            }
-            else
-            {
-                const WfTile* const tile = eng->tile;
-                const uint8_t* const tk = tile->kind + start_idx;
-                const uint32_t* const td = tile->data + start_idx;
-
-                memcpy(rec->tok_kind + tc, tk, add_n);
-                memcpy(rec->tok_data + tc, td, (size_t)add_n * sizeof(uint32_t));
-                uint32_t* const rtd = rec->tok_data + tc;
-
-                const __m512i v_ident = _mm512_set1_epi8((char)WF_TOK_IDENT);
-                const __m512i v_str = _mm512_set1_epi8((char)WF_TOK_STR);
-                const __m512i v_i64 = _mm512_set1_epi8((char)WF_TOK_INT64);
-                const __m512i v_f64 = _mm512_set1_epi8((char)WF_TOK_FLOAT);
-                const __m512i v_kw_lo = _mm512_set1_epi8((char)WF_TOK_KW_FIRST);
-                const __m512i v_kw_hi = _mm512_set1_epi8((char)WF_TOK_KW_LAST);
-                const __m512i v_bad = _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT);
-                const uint64_t kw_skip0 = rec->ldef_kw_mask[0] | eng->is_macro_bits[0];
-                const uint64_t kw_skip1 = rec->ldef_kw_mask[1] | eng->is_macro_bits[1];
-
-                uint32_t rel = 0u;
-                while (!done && rel < add_n)
+                const uint32_t left = n - i;
+                const __mmask64 in = left >= 64u ? ~(__mmask64)0 : (__mmask64)((UINT64_C(1) << left) - 1u);
+                const __m512i k = _mm512_maskz_loadu_epi8(in, (const void*)(kind + i));
+                const uint64_t high = (uint64_t)_mm512_cmpge_epu8_mask(k, _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT));
+                const uint64_t pragmas = (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK));
+                ok = (high & ~pragmas) == 0u;
+                const uint64_t words = (uint64_t)(_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_IDENT)) |
+                                                  (_mm512_cmpge_epu8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_FIRST)) & _mm512_cmple_epu8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_LAST))));
+                for (uint64_t m = words; m != 0u && ok; m &= m - 1u)
                 {
-                    __m512i vk;
-                    if (rel + 64u <= add_n)
+                    const uint32_t id = data[i + (uint32_t)__builtin_ctzll(m)];
+                    ok = id != 0u && id < BUSTER_WF_MAX_IDENTS;
+                    uint32_t* const note = wf_hdr_rec_note(pool, rec, ok ? id : 0u);
+                    if (ok && (*note & BUSTER_WF_HDR_NOTE_PLAIN) == 0u)
                     {
-                        vk = _mm512_loadu_si512((const void*)(tk + rel));
-                    }
-                    else
-                    {
-                        const __mmask64 tail_m = (UINT64_C(1) << (add_n - rel)) - 1u;
-                        vk = _mm512_maskz_loadu_epi8(tail_m, (const void*)(tk + rel));
-                    }
-
-                    if (BUSTER_UNLIKELY(_mm512_cmpge_epu8_mask(vk, v_bad) != 0u))
-                    {
-                        wf_hdr_rec_abort_cold(eng);
-                        done = true;
-                        break;
-                    }
-
-                    uint64_t m_kw = (uint64_t)(_mm512_cmpge_epu8_mask(vk, v_kw_lo) & _mm512_cmple_epu8_mask(vk, v_kw_hi));
-                    while (m_kw != 0u)
-                    {
-                        const uint32_t b = (uint32_t)__builtin_ctzll(m_kw);
-                        m_kw &= m_kw - 1u;
-                        const uint32_t d = td[rel + b];
-                        if (BUSTER_LIKELY(d >= 1u && d < 128u))
-                        {
-                            const uint64_t bit = UINT64_C(1) << (d & 63u);
-                            const uint32_t w = d >> 6;
-                            const uint64_t sk = w == 0u ? kw_skip0 : kw_skip1;
-                            if ((sk & bit) == 0u)
-                            {
-                                rec->used_kw_mask[w] |= bit;
-                            }
-                        }
-                        else
-                        {
-                            wf_hdr_rec_abort_cold(eng);
-                            done = true;
-                            break;
-                        }
-                    }
-                    if (!done)
-                    {
-                        uint64_t m_id = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_ident);
-                        while (!done && m_id != 0u)
-                        {
-                            const uint32_t b = (uint32_t)__builtin_ctzll(m_id);
-                            m_id &= m_id - 1u;
-                            const uint32_t idx = rel + b;
-                            const uint32_t d = td[idx];
-                            if (BUSTER_UNLIKELY(d == 0u || d >= BUSTER_WF_MAX_IDENTS))
-                            {
-                                wf_hdr_rec_abort_cold(eng);
-                                done = true;
-                                break;
-                            }
-                            uint32_t slot = (d * UINT32_C(0x9e3779b1)) >> 20;
-                            uint32_t sidx = UINT32_MAX;
-                            for (uint32_t pr = 0u; pr < 64u; pr += 1u)
-                            {
-                                const uint16_t e = rec->sym_ht[slot];
-                                if (e == 0u)
-                                {
-                                    if (rec->sym_count >= BUSTER_WF_HR_REC_MAX_SYMS)
-                                    {
-                                        wf_hdr_rec_abort_cold(eng);
-                                        done = true;
-                                        break;
-                                    }
-                                    const uint8_t* const nm = wf_ident_ptr(eng, d);
-                                    const uint32_t nl = (uint32_t)eng->ident_str_len[d];
-                                    const uint32_t noff = wf_hdr_pool_add_str(pool, nm, nl);
-                                    if (noff == 0u)
-                                    {
-                                        wf_hdr_rec_abort_cold(eng);
-                                        done = true;
-                                        break;
-                                    }
-                                    const uint32_t h = nl <= 24u ? wf_hash_24_u32(nm, nl) : wf_hash_long(nm, nl);
-                                    const bool in_ldef = wf_hdr_rec_is_local_def(pool, rec, nm, nl, h);
-                                    const bool cur_mac = (((eng->is_macro_bits[d >> 6] >> (d & 63u)) & 1u) != 0u);
-                                    sidx = rec->sym_count++;
-                                    rec->syms[sidx] = (WfHdrSym){
-                                        .name_off = noff,
-                                        .hash = h,
-                                        .batch_id = eng->batch_ident_persist ? d : 0u,
-                                        .name_len = (uint16_t)nl,
-                                        .must_not_be_macro = (uint8_t)((!in_ldef && !cur_mac) ? 1u : 0u),
-                                        .pad = 0u,
-                                    };
-                                    rec->sym_ident_ids[sidx] = d;
-                                    rec->sym_ht[slot] = (uint16_t)(sidx + 1u);
-                                    rec->sym_ht_dirty[sidx] = (uint16_t)slot;
-                                    break;
-                                }
-                                if (rec->sym_ident_ids[(uint32_t)e - 1u] == d)
-                                {
-                                    sidx = (uint32_t)e - 1u;
-                                    break;
-                                }
-                                slot = (slot + 1u) & 4095u;
-                            }
-                            if (!done)
-                            {
-                                if (BUSTER_UNLIKELY(sidx == UINT32_MAX))
-                                {
-                                    wf_hdr_rec_abort_cold(eng);
-                                    done = true;
-                                    break;
-                                }
-                                rtd[idx] = sidx;
-                            }
-                        }
-                        if (!done)
-                        {
-                            uint64_t m_lit = (uint64_t)(_mm512_cmpeq_epi8_mask(vk, v_str) |
-                                                        _mm512_cmpeq_epi8_mask(vk, v_i64) |
-                                                        _mm512_cmpeq_epi8_mask(vk, v_f64));
-                            while (BUSTER_UNLIKELY(m_lit != 0u))
-                            {
-                                const uint32_t b = (uint32_t)__builtin_ctzll(m_lit);
-                                m_lit &= m_lit - 1u;
-                                const uint32_t idx = rel + b;
-                                const uint8_t k = tk[idx];
-                                const uint32_t d = td[idx];
-                                if (k == WF_TOK_INT64)
-                                {
-                                    if (d >= eng->i64_count || rec->i64_count >= BUSTER_WF_HR_REC_MAX_LITS)
-                                    {
-                                        wf_hdr_rec_abort_cold(eng);
-                                        done = true;
-                                        break;
-                                    }
-                                    const uint32_t li = rec->i64_count++;
-                                    rec->i64s[li] = (WfHdrI64Lit){ .val = eng->i64_pool[d], .ty = eng->i64_type[d], .is_ll = eng->i64_is_ll[d] };
-                                    rtd[idx] = li;
-                                }
-                                else if (k == WF_TOK_FLOAT)
-                                {
-                                    if (d >= eng->f64_count || rec->f64_count >= BUSTER_WF_HR_REC_MAX_LITS)
-                                    {
-                                        wf_hdr_rec_abort_cold(eng);
-                                        done = true;
-                                        break;
-                                    }
-                                    const uint32_t fi = rec->f64_count++;
-                                    rec->f64s[fi] = (WfHdrF64Lit){
-                                        .bits = eng->f64_pool[d],
-                                        .kind = eng->f64_kind[d],
-                                        .ld_hi = eng->f64_ld_hi[d],
-                                    };
-                                    rec->has_float = true;
-                                    rtd[idx] = fi;
-                                }
-                                else
-                                {
-                                    uint32_t sd = d;
-                                    if (sd < BUSTER_WF_VFS_BASE(eng))
-                                    {
-                                        const uint64_t send = wf_scan_string(eng->src, (uint64_t)sd, eng->src_arena_cap);
-                                        const uint32_t slen = send > (uint64_t)sd ? (uint32_t)(send - (uint64_t)sd) : 0u;
-                                        sd = slen > 0u ? wf_vfs_arena_copy_str_cold(eng, eng->src + sd, slen) : 0u;
-                                        if (sd < BUSTER_WF_VFS_BASE(eng))
-                                        {
-                                            wf_hdr_rec_abort_cold(eng);
-                                            done = true;
-                                            break;
-                                        }
-                                    }
-                                    rtd[idx] = sd;
-                                }
-                            }
-                            if (!done)
-                            {
-                                rel += 64u;
-                            }
-                        }
+                        ok = wf_hdr_rec_plain_cold(eng, rec, id, note);
                     }
                 }
-                if (!done)
+                const uint64_t literals = (uint64_t)(_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_STR)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_INT64)) |
+                                                     _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_FLOAT)));
+                for (uint64_t m = literals; BUSTER_UNLIKELY(m != 0u) && ok; m &= m - 1u)
                 {
-                    rec->tok_count = tc + add_n;
+                    const uint32_t at = i + (uint32_t)__builtin_ctzll(m);
+                    ok = wf_hdr_rec_literal_cold(eng, rec, kind[at], &data[at]);
                 }
             }
         }
-    }
-}
-
-BUSTER_WF_WARM_FE
-static void wf_hdr_rec_merge_variant_cold(
-    WfEngine* eng, const WfHdrVariant* rv, const uint32_t* sym_ident_ids, const uint64_t child_ldef_kw[2], bool child_in_sys)
-{
-    bool done = false;
-    if (!(!eng->hdr_rec_active || eng->hdr_pool == NULL || eng->hdr_rec == NULL))
-    {
-        WfHdrReplayPool* const pool = eng->hdr_pool;
-        WfHdrRecorder* const rec = eng->hdr_rec;
-        if (!rec->aborted)
+        if (ok)
         {
-            if (rec->tok_count + rv->tok_count > BUSTER_WF_HR_REC_MAX_TOKS ||
-                rec->mac_count + rv->mac_count > BUSTER_WF_HR_REC_MAX_MACS ||
-                rec->i64_count + rv->i64_count > BUSTER_WF_HR_REC_MAX_LITS ||
-                rec->f64_count + rv->f64_count > BUSTER_WF_HR_REC_MAX_LITS)
-            {
-                wf_hdr_rec_abort_cold(eng);
-            }
-            else
-            {
-                // 1. Propagate external keyword & #include_next dependencies (filtered by parent's prior local defs):
-                rec->used_kw_mask[0] |= rv->used_kw_mask[0] & ~rec->ldef_kw_mask[0];
-                rec->used_kw_mask[1] |= rv->used_kw_mask[1] & ~rec->ldef_kw_mask[1];
-                if ((rv->used_inc_next & BUSTER_WF_HV_INC_NEXT) != 0u)
-                {
-                    rec->used_inc_next = true;
-                }
-
-                // 2. Propagate child macro dependencies BEFORE merging child macro definitions into parent ldef:
-                const WfHdrDep* const deps = pool->deps + rv->dep_start;
-                for (uint32_t di = 0u; di < rv->dep_count; di += 1u)
-                {
-                    const WfHdrDep* const d = &deps[di];
-                    wf_hdr_rec_dep_cold(eng, pool->strs + d->name_off, d->name_len, d->hash, d->kind, d->def_hash);
-                    if (rec->aborted)
-                    {
-                        done = true;
-                        break;
-                    }
-                }
-                if (!done)
-                {
-                    // 3. Merge child symbol table into parent rec->syms[] (building child_si -> parent_sidx map):
-                    uint32_t sym_map[BUSTER_WF_HR_REC_MAX_SYMS];
-                    const WfHdrSym* const syms = pool->syms + rv->sym_start;
-                    for (uint32_t si = 0u; !done && si < rv->sym_count; si += 1u)
-                    {
-                        const uint32_t d = sym_ident_ids[si];
-                        if (BUSTER_UNLIKELY(d == 0u || d >= BUSTER_WF_MAX_IDENTS))
-                        {
-                            wf_hdr_rec_abort_cold(eng);
-                            done = true;
-                            break;
-                        }
-                        uint32_t slot = (d * UINT32_C(0x9e3779b1)) >> 20;
-                        uint32_t sidx = UINT32_MAX;
-                        for (uint32_t pr = 0u; pr < 64u; pr += 1u)
-                        {
-                            const uint16_t e = rec->sym_ht[slot];
-                            if (e == 0u)
-                            {
-                                if (rec->sym_count >= BUSTER_WF_HR_REC_MAX_SYMS)
-                                {
-                                    wf_hdr_rec_abort_cold(eng);
-                                    done = true;
-                                    break;
-                                }
-                                const WfHdrSym* const s = &syms[si];
-                                const bool in_ldef = wf_hdr_rec_is_local_def(pool, rec, pool->strs + s->name_off, s->name_len, s->hash);
-                                sidx = rec->sym_count++;
-                                rec->syms[sidx] = (WfHdrSym){
-                                    .name_off = s->name_off,
-                                    .hash = s->hash,
-                                    .batch_id = eng->batch_ident_persist ? d : 0u,
-                                    .name_len = s->name_len,
-                                    .must_not_be_macro = (uint8_t)((s->must_not_be_macro != 0u && !in_ldef) ? 1u : 0u),
-                                    .pad = 0u,
-                                };
-                                rec->sym_ident_ids[sidx] = d;
-                                rec->sym_ht[slot] = (uint16_t)(sidx + 1u);
-                                rec->sym_ht_dirty[sidx] = (uint16_t)slot;
-                                break;
-                            }
-                            if (rec->sym_ident_ids[(uint32_t)e - 1u] == d)
-                            {
-                                sidx = (uint32_t)e - 1u;
-                                break;
-                            }
-                            slot = (slot + 1u) & 4095u;
-                        }
-                        if (!done)
-                        {
-                            if (BUSTER_UNLIKELY(sidx == UINT32_MAX))
-                            {
-                                wf_hdr_rec_abort_cold(eng);
-                                done = true;
-                                break;
-                            }
-                            sym_map[si] = sidx;
-                        }
-                    }
-                    if (!done)
-                    {
-                        // 4. Copy child literals & AVX-512 remap child tokens into parent rec->tok_*[tc..):
-                        const uint32_t i64_base = rec->i64_count;
-                        if (rv->i64_count > 0u)
-                        {
-                            memcpy(rec->i64s + i64_base, pool->i64s + rv->i64_start, (size_t)rv->i64_count * sizeof(WfHdrI64Lit));
-                            rec->i64_count += rv->i64_count;
-                        }
-                        const uint32_t f64_base = rec->f64_count;
-                        if (rv->f64_count > 0u)
-                        {
-                            memcpy(rec->f64s + f64_base, pool->f64s + rv->f64_start, (size_t)rv->f64_count * sizeof(WfHdrF64Lit));
-                            rec->f64_count += rv->f64_count;
-                        }
-                        if (rv->has_float != 0u)
-                        {
-                            rec->has_float = true;
-                        }
-
-                        const uint32_t nt = rv->tok_count;
-                        if (nt > 0u)
-                        {
-                            const uint32_t tc = rec->tok_count;
-                            const uint8_t* const vk = pool->tok_kind + rv->tok_start;
-                            const uint32_t* const vd = pool->tok_data + rv->tok_start;
-                            memcpy(rec->tok_kind + tc, vk, nt);
-                            memcpy(rec->tok_data + tc, vd, (size_t)nt * sizeof(uint32_t));
-                            uint32_t* const rtd = rec->tok_data + tc;
-
-                            const __m512i v_ident = _mm512_set1_epi8((char)WF_TOK_IDENT);
-                            const __m512i v_i64 = _mm512_set1_epi8((char)WF_TOK_INT64);
-                            const __m512i v_f64 = _mm512_set1_epi8((char)WF_TOK_FLOAT);
-                            uint32_t rel = 0u;
-                            while (rel < nt)
-                            {
-                                __m512i vkv;
-                                if (rel + 64u <= nt)
-                                {
-                                    vkv = _mm512_loadu_si512((const void*)(vk + rel));
-                                }
-                                else
-                                {
-                                    const __mmask64 tm = (UINT64_C(1) << (nt - rel)) - 1u;
-                                    vkv = _mm512_maskz_loadu_epi8(tm, (const void*)(vk + rel));
-                                }
-                                uint64_t m_id = (uint64_t)_mm512_cmpeq_epi8_mask(vkv, v_ident);
-                                while (m_id != 0u)
-                                {
-                                    const uint32_t b = (uint32_t)__builtin_ctzll(m_id);
-                                    m_id &= m_id - 1u;
-                                    rtd[rel + b] = sym_map[vd[rel + b]];
-                                }
-                                uint64_t m_i64 = (uint64_t)_mm512_cmpeq_epi8_mask(vkv, v_i64);
-                                while (BUSTER_UNLIKELY(m_i64 != 0u))
-                                {
-                                    const uint32_t b = (uint32_t)__builtin_ctzll(m_i64);
-                                    m_i64 &= m_i64 - 1u;
-                                    rtd[rel + b] = i64_base + vd[rel + b];
-                                }
-                                uint64_t m_f64 = (uint64_t)_mm512_cmpeq_epi8_mask(vkv, v_f64);
-                                while (BUSTER_UNLIKELY(m_f64 != 0u))
-                                {
-                                    const uint32_t b = (uint32_t)__builtin_ctzll(m_f64);
-                                    m_f64 &= m_f64 - 1u;
-                                    rtd[rel + b] = f64_base + vd[rel + b];
-                                }
-                                rel += 64u;
-                            }
-                            rec->tok_count = tc + nt;
-                        }
-
-                        // 5. Merge child macro #define/#undef effects into parent rec->macs[] + rec->ldef:
-                        bool child_sys = child_in_sys;
-                        for (uint32_t d = eng->inc_depth; !child_sys && d > rec->inc_depth; d -= 1u)
-                        {
-                            child_sys = wf_dep_dir_is_sys(eng, eng->inc_stack[d].dir_idx);
-                        }
-                        const WfHdrMacEff* const macs = pool->macs + rv->mac_start;
-                        for (uint32_t mi = 0u; mi < rv->mac_count; mi += 1u)
-                        {
-                            const WfHdrMacEff* const me = &macs[mi];
-                            WfHdrMacEff copy = *me;
-                            if (child_sys)
-                            {
-                                copy.in_sys = 1u;
-                            }
-                            if (eng->batch_ident_persist && (rv->batch_epoch != eng->batch_ident_epoch || copy.batch_id == 0u))
-                            {
-                                copy.batch_id = wf_intern_len_hash(eng, pool->strs + copy.name_off, copy.name_len, copy.hash);
-                            }
-                            rec->macs[rec->mac_count++] = copy;
-                            wf_hdr_rec_mark_local_def_cold(eng, pool->strs + me->name_off, me->name_len, me->hash, me->name_off);
-                            if (rec->aborted)
-                            {
-                                done = true;
-                                break;
-                            }
-                        }
-                        if (!done)
-                        {
-                            rec->ldef_kw_mask[0] |= child_ldef_kw[0];
-                            rec->ldef_kw_mask[1] |= child_ldef_kw[1];
-                        }
-                    }
-                }
-            }
+            rec->n.tok += n;
+            wf_dm_note_text_cold(eng, rec, start_idx, end_idx);
+        }
+        else
+        {
+            wf_hdr_rec_abort_cold(eng);
         }
     }
 }
@@ -3143,20 +2503,20 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
     else
     {
         WfHdrRecorder* const rec = &pool->rec_stack[pool->rec_depth - 1u];
-        const WfHdrVariant* committed = NULL;
         const uint32_t rec_inc_depth = rec->inc_depth;
 
         const bool ok_commit = !rec->aborted && !eng->failed &&
                                eng->pp_if_depth == rec->if_depth_base &&
                                !eng->pp_deferred_macro && eng->pp_spill_head == eng->pp_spill_tail &&
                                pool->var_count < BUSTER_WF_HR_MAX_VARS &&
-                               pool->tok_used + rec->tok_count <= BUSTER_WF_HR_MAX_TOKS &&
-                               pool->dep_used + rec->dep_count <= BUSTER_WF_HR_MAX_DEPS &&
-                               pool->sym_used + rec->sym_count <= BUSTER_WF_HR_MAX_SYMS &&
-                               pool->mac_used + rec->mac_count <= BUSTER_WF_HR_MAX_MAC_EFFS &&
-                               pool->i64_used + rec->i64_count <= BUSTER_WF_HR_MAX_I64 &&
-                               pool->f64_used + rec->f64_count <= BUSTER_WF_HR_MAX_F64 &&
-                               pool->ip_used + rec->ip_count <= BUSTER_WF_HR_MAX_IPS;
+                               (pool->used.tok + rec->n.tok <= pool->tok_cap || wf_hr_grow_toks_cold(pool, pool->used.tok + rec->n.tok)) &&
+                               wf_hr_ensure_arr(pool, (void**)&pool->macs, &pool->mac_cap, pool->used.mac, pool->used.mac + rec->n.mac, BUSTER_WF_HR_MAX_MAC_EFFS, sizeof(WfHdrMacEff)) &&
+                               wf_hr_ensure_arr(pool, (void**)&pool->needs, &pool->need_cap, pool->used.need, pool->used.need + rec->n.need, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfHdrNeed)) &&
+                               wf_hr_ensure_arr(pool, (void**)&pool->exact, &pool->exact_cap, pool->used.exact, pool->used.exact + rec->n.exact, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfBatchDep)) &&
+                               wf_hr_ensure_arr(pool, (void**)&pool->plain, &pool->plain_cap, pool->used.plain, pool->used.plain + rec->n.plain, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfBakedBit)) &&
+                               wf_hr_ensure_arr(pool, (void**)&pool->i64s, &pool->i64_cap, pool->i64_used, pool->i64_used + rec->i64_count, BUSTER_WF_HR_MAX_I64, sizeof(WfHdrI64Lit)) &&
+                               wf_hr_ensure_arr(pool, (void**)&pool->f64s, &pool->f64_cap, pool->f64_used, pool->f64_used + rec->f64_count, BUSTER_WF_HR_MAX_F64, sizeof(WfHdrF64Lit)) &&
+                               wf_hr_ensure_arr(pool, (void**)&pool->ips, &pool->ip_cap, pool->ip_used, pool->ip_used + rec->ip_count, BUSTER_WF_HR_MAX_IPS, sizeof(WfHdrIncPoint));
 
         if (ok_commit)
         {
@@ -3181,7 +2541,7 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
                 bool hdrs_ok = true;
                 for (uint32_t hi = hc_start; hi < hc_end; hi += 1u)
                 {
-                    if (rec->compose && (eng->hdr_cache[hi].dev != rec->dev || eng->hdr_cache[hi].ino != rec->ino))
+                    if (eng->hdr_cache[hi].dev != rec->dev || eng->hdr_cache[hi].ino != rec->ino)
                     {
                         continue;
                     }
@@ -3195,9 +2555,13 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
                         break;
                     }
                 }
-                // A compositional variant with include points needs its header's own entry: its continuation frame takes the
-                // header's path and source from it.
-                if (rec->compose && rec->ip_count > 0u && n_he == 0u)
+                // On demand, a header that the unit included before has its entry from then.
+                const int32_t own = !rec->part && n_he == 0u ? wf_hdr_ino_find(eng, rec->dev, rec->ino) : -1;
+                const bool own_early = own >= 0 && (uint32_t)own < hc_start && eng->hdr_cache[own].vfs_idx >= 0;
+                n_he += own_early ? 1u : 0u;
+                // A variant with include points needs its header's own entry: its continuation frame takes the header's path and
+                // source from it.
+                if (rec->ip_count > 0u && n_he == 0u && !rec->part)
                 {
                     hdrs_ok = false;
                 }
@@ -3210,14 +2574,7 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
                 }
                 if (hdrs_ok && pool->hdr_used + n_he <= BUSTER_WF_HR_MAX_HDR_EFFS)
                 {
-                    hdrs_ok = wf_hr_ensure_toks(pool, pool->tok_used + rec->tok_count) &&
-                              wf_hr_ensure_arr(pool, (void**)&pool->deps, &pool->dep_cap, pool->dep_used, pool->dep_used + rec->dep_count, BUSTER_WF_HR_MAX_DEPS, sizeof(WfHdrDep)) &&
-                              wf_hr_ensure_arr(pool, (void**)&pool->syms, &pool->sym_cap, pool->sym_used, pool->sym_used + rec->sym_count, BUSTER_WF_HR_MAX_SYMS, sizeof(WfHdrSym)) &&
-                              wf_hr_ensure_arr(pool, (void**)&pool->macs, &pool->mac_cap, pool->mac_used, pool->mac_used + rec->mac_count, BUSTER_WF_HR_MAX_MAC_EFFS, sizeof(WfHdrMacEff)) &&
-                              wf_hr_ensure_arr(pool, (void**)&pool->hdrs, &pool->hdr_cap, pool->hdr_used, pool->hdr_used + n_he, BUSTER_WF_HR_MAX_HDR_EFFS, sizeof(WfHdrGuardEff)) &&
-                              wf_hr_ensure_arr(pool, (void**)&pool->i64s, &pool->i64_cap, pool->i64_used, pool->i64_used + rec->i64_count, BUSTER_WF_HR_MAX_I64, sizeof(WfHdrI64Lit)) &&
-                              wf_hr_ensure_arr(pool, (void**)&pool->f64s, &pool->f64_cap, pool->f64_used, pool->f64_used + rec->f64_count, BUSTER_WF_HR_MAX_F64, sizeof(WfHdrF64Lit)) &&
-                              wf_hr_ensure_arr(pool, (void**)&pool->ips, &pool->ip_cap, pool->ip_used, pool->ip_used + rec->ip_count, BUSTER_WF_HR_MAX_IPS, sizeof(WfHdrIncPoint)) &&
+                    hdrs_ok = wf_hr_ensure_arr(pool, (void**)&pool->hdrs, &pool->hdr_cap, pool->hdr_used, pool->hdr_used + n_he, BUSTER_WF_HR_MAX_HDR_EFFS, sizeof(WfHdrGuardEff)) &&
                               (n_df == 0u || wf_hr_ensure_dep_files_cold(pool, pool->dep_file_used + n_df));
                 }
                 if (hdrs_ok && pool->hdr_used + n_he <= BUSTER_WF_HR_MAX_HDR_EFFS)
@@ -3235,52 +2592,49 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
                     }
                     v->dev = rec->dev;
                     v->ino = rec->ino;
-                    v->used_kw_mask[0] = rec->used_kw_mask[0];
-                    v->used_kw_mask[1] = rec->used_kw_mask[1];
                     v->dir_idx = rec->dir_idx;
-                    v->batch_tok_epoch = 0u;
-                    v->baked_seg0 = 0u;
-                    v->val_seg0 = 0u;
-                    v->tok_start = pool->tok_used;
-                    v->tok_count = rec->tok_count;
-                    if (rec->tok_count > 0u)
-                    {
-                        memcpy(pool->tok_kind + v->tok_start, rec->tok_kind, rec->tok_count);
-                        memcpy(pool->tok_data + v->tok_start, rec->tok_data, (size_t)rec->tok_count * sizeof(uint32_t));
-                        pool->tok_used += rec->tok_count;
-                    }
-                    v->dep_start = pool->dep_used;
-                    v->dep_count = rec->dep_count;
-                    if (rec->dep_count > 0u)
-                    {
-                        memcpy(pool->deps + v->dep_start, rec->deps, (size_t)rec->dep_count * sizeof(WfHdrDep));
-                        pool->dep_used += rec->dep_count;
-                    }
-                    v->sym_start = pool->sym_used;
-                    v->sym_count = rec->sym_count;
-                    if (rec->sym_count > 0u)
-                    {
-                        memcpy(pool->syms + v->sym_start, rec->syms, (size_t)rec->sym_count * sizeof(WfHdrSym));
-                        pool->sym_used += rec->sym_count;
-                    }
-                    v->mac_start = pool->mac_used;
-                    v->mac_count = rec->mac_count;
-                    if (rec->mac_count > 0u)
-                    {
-                        memcpy(pool->macs + v->mac_start, rec->macs, (size_t)rec->mac_count * sizeof(WfHdrMacEff));
-                        pool->mac_used += rec->mac_count;
-                    }
+                    v->file_off = rec->file_off;
+                    v->dm_seg0 = 0u;
+                    wf_dm_note_var_cold(eng, rec, vidx);
+                    v->start = pool->used;
+                    v->count = rec->n;
+                    memcpy(pool->tok_kind + v->start.tok, rec->tok_kind, rec->n.tok);
+                    memcpy(pool->tok_data + v->start.tok, rec->tok_data, (size_t)rec->n.tok * sizeof(uint32_t));
+                    memcpy(pool->macs + v->start.mac, rec->macs, (size_t)rec->n.mac * sizeof(WfHdrMacEff));
+                    memcpy(pool->needs + v->start.need, rec->needs, (size_t)rec->n.need * sizeof(WfHdrNeed));
+                    memcpy(pool->exact + v->start.exact, rec->exact, (size_t)rec->n.exact * sizeof(WfBatchDep));
+                    memcpy(pool->plain + v->start.plain, rec->plain, (size_t)rec->n.plain * sizeof(WfBakedBit));
+                    pool->used = (WfHdrEnds){
+                        .tok = v->start.tok + rec->n.tok,
+                        .mac = v->start.mac + rec->n.mac,
+                        .need = v->start.need + rec->n.need,
+                        .exact = v->start.exact + rec->n.exact,
+                        .plain = v->start.plain + rec->n.plain,
+                    };
                     v->hdr_start = pool->hdr_used;
                     v->hdr_count = n_he;
+                    v->once = false;
+                    if (own_early)
+                    {
+                        const WfHdrCacheEntry* const ce = &eng->hdr_cache[own];
+                        pool->hdrs[pool->hdr_used++] = (WfHdrGuardEff){
+                            .dev = ce->dev,
+                            .ino = ce->ino,
+                            .vfs_idx = (uint32_t)ce->vfs_idx,
+                            .pragma_once = ce->pragma_once ? 1u : 0u,
+                            .sys = 0u,
+                        };
+                    }
                     for (uint32_t hi = hc_start; hi < hc_end; hi += 1u)
                     {
                         const WfHdrCacheEntry* const ce = &eng->hdr_cache[hi];
-                        if (rec->compose && (ce->dev != rec->dev || ce->ino != rec->ino))
+                        if (ce->dev != rec->dev || ce->ino != rec->ino)
                         {
                             continue;
                         }
                         if (ce->vfs_idx >= 0)
                         {
+                            v->once = v->once || ce->pragma_once;
                             const bool hloc = eng->dep != NULL && eng->dep->local[hi];
                             const int32_t hpar = eng->dep != NULL ? (int32_t)eng->dep->parent[hi] : -1;
                             pool->hdrs[pool->hdr_used++] = (WfHdrGuardEff){
@@ -3313,813 +2667,133 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
                         memcpy(pool->ips + pool->ip_used, rec->ips, (size_t)rec->ip_count * sizeof(WfHdrIncPoint));
                         pool->ip_used += rec->ip_count;
                     }
-                    v->batch_epoch = eng->batch_ident_persist ? eng->batch_ident_epoch : 0u;
                     v->has_float = rec->has_float ? 1u : 0u;
-                    v->used_inc_next = (uint8_t)((rec->used_inc_next ? BUSTER_WF_HV_INC_NEXT : 0u) |
-                                                 (rec->in_sys ? BUSTER_WF_HV_IN_SYS : 0u));
+                    v->used_inc_next = rec->used_inc_next ? 1u : 0u;
                     v->next_var = target->head_var;
                     target->dev = rec->dev;
                     target->ino = rec->ino;
                     target->head_var = (uint16_t)(vidx + 1u);
                     target->var_count += 1u;
-                    committed = v;
                 }
             }
         }
-        if (committed == NULL && pool->var_count == rec->var_count_start)
-        {
-            pool->str_used = rec->str_rec_start;
-        }
-
-        // Pop this recorder frame and restore/merge into parent frame (if any)!
+        // The recording around it keeps an include point, not the child's content. It resumes when its own child's frame is done;
+        // a header recorded further down (under a replay's continuation frame) leaves it suspended.
         pool->rec_depth -= 1u;
-        if (pool->rec_depth > 0u)
+        WfHdrRecorder* const parent = pool->rec_depth > 0u ? &pool->rec_stack[pool->rec_depth - 1u] : NULL;
+        if (parent != NULL && parent->suspend_depth == rec_inc_depth)
         {
-            WfHdrRecorder* const parent = &pool->rec_stack[pool->rec_depth - 1u];
-            eng->hdr_rec = parent;
-            if (parent->compose)
-            {
-                // A compositional parent keeps an include point, not the child's content: it neither merges nor aborts. It
-                // resumes when its own child's frame is done; a header recorded further down (under a replay's
-                // continuation frame) leaves it suspended.
-                if (parent->suspend_depth == rec_inc_depth)
-                {
-                    parent->suspend_depth = 0u;
-                }
-                eng->hdr_rec_active = parent->suspend_depth == 0u && !parent->aborted;
-            }
-            else
-            {
-                eng->hdr_rec_active = !parent->aborted;
-                if (eng->hdr_rec_active)
-                {
-                    if (committed != NULL)
-                    {
-                        wf_hdr_rec_merge_variant_cold(eng, committed, rec->sym_ident_ids, rec->ldef_kw_mask,
-                                                      wf_dep_dir_is_sys(eng, committed->dir_idx));
-                    }
-                    else
-                    {
-                        wf_hdr_rec_abort_cold(eng);
-                    }
-                }
-            }
+            parent->suspend_depth = 0u;
         }
-        else
-        {
-            eng->hdr_rec = NULL;
-            eng->hdr_rec_active = false;
-        }
-        wf_hdr_rec_clear_tables_cold(rec);
+        eng->hdr_rec = parent;
+        eng->hdr_rec_active = parent != NULL && parent->suspend_depth == 0u && !parent->aborted;
     }
 }
 
-// Lazily bake a header segment's validation dependencies (k0/k2 presence bitmasks + compact k1 value-dep tail)
-// and must_not_be_macro symbol bitmasks into pool->baked_val_* once per batch_ident_epoch (#5273 Ideas 1 & 2).
-BUSTER_WF_COLD
-static uint16_t wf_hdr_bake_val_seg_cold(
-    WfHdrReplayPool* pool, const WfHdrVariant* v,
-    uint32_t dep_a, uint32_t dep_b, uint32_t sym_a, uint32_t sym_b, uint32_t epoch)
-{
-    uint16_t result = 0xffffu;
-    const uint32_t ndep = dep_b > dep_a ? (dep_b - dep_a) : 0u;
-    const uint32_t nsym = sym_b > sym_a ? (sym_b - sym_a) : 0u;
-    if (ndep <= BUSTER_WF_HR_REC_MAX_DEPS && nsym <= BUSTER_WF_HR_REC_MAX_SYMS)
-    {
-        bool ok = true;
-        WfBakedDepWord dw[BUSTER_WF_HR_REC_MAX_DEPS];
-        WfBatchDep k1[BUSTER_WF_HR_REC_MAX_DEPS];
-        WfBakedBit sw[BUSTER_WF_HR_REC_MAX_SYMS];
-        uint32_t ndw = 0u;
-        uint32_t nk1 = 0u;
-        uint32_t nsw = 0u;
-
-        const WfHdrDep* const deps = pool->deps + v->dep_start;
-        for (uint32_t di = dep_a; di < dep_b; di += 1u)
-        {
-            const WfHdrDep* const d = &deps[di];
-            const uint32_t id = d->batch_id;
-            if (d->kind == 0u)
-            {
-                if (id == 0u)
-                {
-                    continue;
-                }
-                if (id >= BUSTER_WF_MAX_IDENTS)
-                {
-                    ok = false;
-                    break;
-                }
-                const uint32_t w = id >> 6;
-                const uint64_t bit = UINT64_C(1) << (id & 63u);
-                bool found = false;
-                for (uint32_t j = ndw; j > 0u; j -= 1u)
-                {
-                    if (dw[j - 1u].w == w)
-                    {
-                        dw[j - 1u].must0 |= bit;
-                        found = true;
-                        break;
-                    }
-                }
-                if (!found)
-                {
-                    dw[ndw++] = (WfBakedDepWord){
-                        .must1 = 0u,
-                        .must0 = bit,
-                        .w = w,
-                        .pad = 0u,
-                    };
-                }
-            }
-            else if (d->kind == 1u)
-            {
-                if (id == 0u || id >= BUSTER_WF_MAX_IDENTS)
-                {
-                    ok = false;
-                    break;
-                }
-                k1[nk1++] = (WfBatchDep){
-                    .dh = d->def_hash,
-                    .id = id,
-                    .pad = 0u,
-                };
-            }
-            else
-            {
-                if (id == 0u || id >= BUSTER_WF_MAX_IDENTS)
-                {
-                    ok = false;
-                    break;
-                }
-                const uint32_t w = id >> 6;
-                const uint64_t bit = UINT64_C(1) << (id & 63u);
-                bool found = false;
-                for (uint32_t j = ndw; j > 0u; j -= 1u)
-                {
-                    if (dw[j - 1u].w == w)
-                    {
-                        dw[j - 1u].must1 |= bit;
-                        found = true;
-                        break;
-                    }
-                }
-                if (!found)
-                {
-                    dw[ndw++] = (WfBakedDepWord){
-                        .must1 = bit,
-                        .must0 = 0u,
-                        .w = w,
-                        .pad = 0u,
-                    };
-                }
-            }
-        }
-
-        if (ok)
-        {
-            const WfHdrSym* const syms = pool->syms + v->sym_start;
-            for (uint32_t si = sym_a; si < sym_b; si += 1u)
-            {
-                if (syms[si].must_not_be_macro != 0u)
-                {
-                    const uint32_t id = syms[si].batch_id;
-                    if (id == 0u)
-                    {
-                        continue;
-                    }
-                    if (id >= BUSTER_WF_MAX_IDENTS)
-                    {
-                        ok = false;
-                        break;
-                    }
-                    const uint32_t w = id >> 6;
-                    const uint64_t bit = UINT64_C(1) << (id & 63u);
-                    bool found = false;
-                    for (uint32_t j = nsw; j > 0u; j -= 1u)
-                    {
-                        if (sw[j - 1u].w == w)
-                        {
-                            sw[j - 1u].m |= bit;
-                            found = true;
-                            break;
-                        }
-                    }
-                    if (!found)
-                    {
-                        sw[nsw++] = (WfBakedBit){
-                            .m = bit,
-                            .w = w,
-                            .pad = 0u,
-                        };
-                    }
-                }
-            }
-        }
-
-        if (ok)
-        {
-            if (ndw == 0u && nk1 == 0u && nsw == 0u)
-            {
-                result = 0xfffeu;
-            }
-            else if (pool->baked_val_seg_count < BUSTER_WF_HR_MAX_VAL_SEGS &&
-                     pool->baked_val_dw_used + ndw <= BUSTER_WF_HR_MAX_VAL_DW &&
-                     pool->baked_val_k1_used + nk1 <= BUSTER_WF_HR_MAX_VAL_K1 &&
-                     pool->baked_val_sw_used + nsw <= BUSTER_WF_HR_MAX_VAL_SW)
-            {
-                const uint32_t sidx = pool->baked_val_seg_count++;
-                const uint32_t dw_off = pool->baked_val_dw_used;
-                const uint32_t k1_off = pool->baked_val_k1_used;
-                const uint32_t sw_off = pool->baked_val_sw_used;
-                pool->baked_val_dw_used = dw_off + ndw;
-                pool->baked_val_k1_used = k1_off + nk1;
-                pool->baked_val_sw_used = sw_off + nsw;
-                if (ndw > 0u)
-                {
-                    memcpy(pool->baked_val_dw + dw_off, dw, (size_t)ndw * sizeof(WfBakedDepWord));
-                }
-                if (nk1 > 0u)
-                {
-                    memcpy(pool->baked_val_k1 + k1_off, k1, (size_t)nk1 * sizeof(WfBatchDep));
-                }
-                if (nsw > 0u)
-                {
-                    memcpy(pool->baked_val_sw + sw_off, sw, (size_t)nsw * sizeof(WfBakedBit));
-                }
-                pool->baked_val_segs[sidx] = (WfBakedValSeg){
-                    .epoch = epoch,
-                    .dw_off = (uint16_t)dw_off,
-                    .dw_cnt = (uint16_t)ndw,
-                    .k1_off = (uint16_t)k1_off,
-                    .k1_cnt = (uint16_t)nk1,
-                    .sw_off = (uint16_t)sw_off,
-                    .sw_cnt = (uint16_t)nsw,
-                };
-                result = (uint16_t)(sidx + 1u);
-            }
-        }
-    }
-    return result;
-}
-
-static inline __attribute__((always_inline)) bool wf_hdr_check_baked_val(
-    const WfEngine* eng, const WfHdrReplayPool* pool, const WfBakedValSeg* vs)
-{
-    bool ok = true;
-    const uint32_t ndw = vs->dw_cnt;
-    if (ndw != 0u)
-    {
-        const WfBakedDepWord* const restrict dw = pool->baked_val_dw + vs->dw_off;
-        const uint64_t* const restrict def_bits = eng->is_defined_bits;
-        uint64_t bad = 0u;
-#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
-        for (uint32_t i = 0u; i < ndw; i += 1u)
-        {
-            const uint64_t w = def_bits[dw[i].w];
-            bad |= (~w & dw[i].must1) | (w & dw[i].must0);
-        }
-        if (bad != 0u)
-        {
-            ok = false;
-        }
-    }
-    if (ok && vs->k1_cnt != 0u)
-    {
-        const WfBatchDep* const restrict k1 = pool->baked_val_k1 + vs->k1_off;
-        const uint32_t nk1 = vs->k1_cnt;
-        const uint64_t* const restrict mac_bits = eng->is_macro_bits;
-        const uint16_t* const restrict mac_of_id = eng->macro_of_ident;
-        const uint64_t* const restrict def_hash_tbl = eng->macro_def_hash;
-        for (uint32_t i = 0u; i < nk1; i += 1u)
-        {
-            const uint32_t id = k1[i].id;
-            const uint32_t mid = (((mac_bits[id >> 6] >> (id & 63u)) & 1u) != 0u) ? mac_of_id[id] : 0u;
-            if (mid == 0u || def_hash_tbl[mid] != k1[i].dh)
-            {
-                ok = false;
-                break;
-            }
-        }
-    }
-    if (ok && vs->sw_cnt != 0u && eng->has_macros)
-    {
-        const WfBakedBit* const restrict sw = pool->baked_val_sw + vs->sw_off;
-        const uint32_t nsw = vs->sw_cnt;
-        const uint64_t* const restrict mac_bits = eng->is_macro_bits;
-        uint64_t bad = 0u;
-#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
-        for (uint32_t i = 0u; i < nsw; i += 1u)
-        {
-            bad |= mac_bits[sw[i].w] & sw[i].m;
-        }
-        if (bad != 0u)
-        {
-            ok = false;
-        }
-    }
-    return ok;
-}
-
-BUSTER_WF_COLD
-static bool wf_hdr_check_fast_id_scalar_cold(
-    const WfEngine* eng, const WfHdrReplayPool* pool, const WfHdrVariant* v,
-    uint32_t dep_a, uint32_t dep_b, uint32_t sym_a, uint32_t sym_b)
-{
-    bool ok = true;
-    const WfHdrDep* const deps = pool->deps + v->dep_start;
-    const uint64_t* const def_bits = eng->is_defined_bits;
-    const uint64_t* const mac_bits = eng->is_macro_bits;
-    for (uint32_t di = dep_a; di < dep_b; di += 1u)
-    {
-        const WfHdrDep* const d = &deps[di];
-        const uint32_t id = d->batch_id;
-        const bool is_def = (id != 0u) && (((def_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
-        if (d->kind == 0u)
-        {
-            if (is_def)
-            {
-                ok = false;
-                break;
-            }
-        }
-        else
-        {
-            if (!is_def)
-            {
-                ok = false;
-                break;
-            }
-            if (d->kind == 1u)
-            {
-                const uint32_t mid = (((mac_bits[id >> 6] >> (id & 63u)) & 1u) != 0u) ? eng->macro_of_ident[id] : 0u;
-                if (mid == 0u || eng->macro_def_hash[mid] != d->def_hash)
-                {
-                    ok = false;
-                    break;
-                }
-            }
-        }
-    }
-    if (ok && eng->has_macros)
-    {
-        const WfHdrSym* const restrict syms = pool->syms + v->sym_start;
-        uint64_t bad = 0u;
-        uint32_t si = sym_a;
-        for (; si + 4u <= sym_b; si += 4u)
-        {
-            const uint32_t i0 = syms[si].must_not_be_macro ? syms[si].batch_id : 0u;
-            const uint32_t i1 = syms[si + 1u].must_not_be_macro ? syms[si + 1u].batch_id : 0u;
-            const uint32_t i2 = syms[si + 2u].must_not_be_macro ? syms[si + 2u].batch_id : 0u;
-            const uint32_t i3 = syms[si + 3u].must_not_be_macro ? syms[si + 3u].batch_id : 0u;
-            bad |= ((mac_bits[i0 >> 6] >> (i0 & 63u)) |
-                    (mac_bits[i1 >> 6] >> (i1 & 63u)) |
-                    (mac_bits[i2 >> 6] >> (i2 & 63u)) |
-                    (mac_bits[i3 >> 6] >> (i3 & 63u))) & 1u;
-        }
-        for (; si < sym_b; si += 1u)
-        {
-            const uint32_t id = syms[si].must_not_be_macro ? syms[si].batch_id : 0u;
-            bad |= (mac_bits[id >> 6] >> (id & 63u)) & 1u;
-        }
-        if (bad != 0u)
-        {
-            ok = false;
-        }
-    }
-    return ok;
-}
-
-BUSTER_WF_COLD __attribute__((noinline))
-static bool wf_hdr_check_slow_val_cold(
-    const WfEngine* eng, const WfHdrReplayPool* pool, const WfHdrVariant* v,
-    uint32_t dep_a, uint32_t dep_b, uint32_t sym_a, uint32_t sym_b)
-{
-    bool ok = true;
-    const WfHdrDep* const deps = pool->deps + v->dep_start;
-    for (uint32_t di = dep_a; di < dep_b; di += 1u)
-    {
-        const WfHdrDep* const d = &deps[di];
-        const uint32_t h = d->hash;
-        const uint64_t bm = wf_bloom_mask(h);
-        const bool bloom_hit = eng->has_defines && ((eng->defined_bloom[wf_bloom_word(h)] & bm) == bm);
-        if (d->kind == 0u)
-        {
-            if (bloom_hit)
-            {
-                const uint32_t id = wf_lookup_ident_ro_len_hash(eng, pool->strs + d->name_off, d->name_len, h);
-                if (id != 0u && (((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) != 0u))
-                {
-                    ok = false;
-                    break;
-                }
-            }
-        }
-        else
-        {
-            if (!bloom_hit)
-            {
-                ok = false;
-                break;
-            }
-            const uint32_t id = wf_lookup_ident_ro_len_hash(eng, pool->strs + d->name_off, d->name_len, h);
-            if (id == 0u || (((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) == 0u))
-            {
-                ok = false;
-                break;
-            }
-            if (d->kind == 1u)
-            {
-                const uint32_t mid = (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u) ? eng->macro_of_ident[id] : 0u;
-                if (mid == 0u || eng->macro_def_hash[mid] != d->def_hash)
-                {
-                    ok = false;
-                    break;
-                }
-            }
-        }
-    }
-    if (ok && eng->has_macros)
-    {
-        const WfHdrSym* const syms = pool->syms + v->sym_start;
-        for (uint32_t si = sym_a; si < sym_b; si += 1u)
-        {
-            const WfHdrSym* const s = &syms[si];
-            if (s->must_not_be_macro != 0u)
-            {
-                const uint32_t h = s->hash;
-                const uint64_t bm = wf_bloom_mask(h);
-                if (BUSTER_UNLIKELY((eng->defined_bloom[wf_bloom_word(h)] & bm) == bm))
-                {
-                    const uint32_t id = wf_lookup_ident_ro_len_hash(eng, pool->strs + s->name_off, s->name_len, h);
-                    if (id != 0u && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u))
-                    {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    return ok;
-}
-
-BUSTER_WF_WARM_FE
-static const WfHdrVariant* wf_hdr_try_match_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t dir_idx)
-{
-    const WfHdrVariant* result;
-    bool done = false;
-    WfHdrReplayPool* const pool = eng->hdr_pool;
-    if (pool == NULL || pool->var_count == 0u)
-    {
-        result = NULL;
-    }
-    else
-    {
-        uint32_t slot = wf_hdr_ino_hash(dev, ino);
-        uint16_t cur = 0u;
-        for (uint32_t pr = 0u; pr < 64u; pr += 1u)
-        {
-            const WfHdrInoSlot* const s = &pool->ino_ht[slot];
-            if (s->dev == 0u && s->ino == 0u)
-            {
-                result = NULL;
-                done = true;
-                break;
-            }
-            if (s->dev == dev && s->ino == ino)
-            {
-                cur = s->head_var;
-                break;
-            }
-            slot = (slot + 1u) & (BUSTER_WF_HR_INO_HT - 1u);
-        }
-        if (!done)
-        {
-            const uint32_t cur_epoch = eng->batch_ident_persist ? eng->batch_ident_epoch : 0u;
-            const uint8_t cur_sys = (eng->pp_strict_ansi && (wf_dep_dir_is_sys(eng, dir_idx) || wf_pp_in_system_header_cold(eng)))
-                                        ? BUSTER_WF_HV_IN_SYS
-                                        : 0u;
-            while (cur != 0u)
-            {
-                const uint32_t vidx = (uint32_t)cur - 1u;
-                const WfHdrVariant* const v = &pool->vars[vidx];
-                cur = v->next_var;
-                if ((v->used_inc_next & BUSTER_WF_HV_INC_NEXT) != 0u && v->dir_idx != dir_idx)
-                {
-                    continue;
-                }
-                if (BUSTER_UNLIKELY(eng->pp_strict_ansi && (v->used_inc_next & BUSTER_WF_HV_IN_SYS) != cur_sys))
-                {
-                    continue;
-                }
-                if (((eng->is_macro_bits[0] & v->used_kw_mask[0]) | (eng->is_macro_bits[1] & v->used_kw_mask[1])) != 0u)
-                {
-                    continue;
-                }
-                if (eng->i64_count + v->i64_count >= BUSTER_WF_MAX_I64_POOL ||
-                    eng->f64_count + v->f64_count >= BUSTER_WF_MAX_F64_POOL)
-                {
-                    continue;
-                }
-
-                // Check pragma_once collision with already-included headers in this TU:
-                bool match = true;
-                const WfHdrGuardEff* const hes = pool->hdrs + v->hdr_start;
-                for (uint32_t hi = 0u; hi < v->hdr_count; hi += 1u)
-                {
-                    if (hes[hi].pragma_once != 0u)
-                    {
-                        const int32_t ci = wf_hdr_ino_find(eng, hes[hi].dev, hes[hi].ino);
-                        if (ci >= 0 && eng->hdr_cache[ci].pragma_once)
-                        {
-                            match = false;
-                            break;
-                        }
-                    }
-                }
-                if (!match)
-                {
-                    continue;
-                }
-
-                const bool fast_id = (cur_epoch != 0u && v->batch_epoch == cur_epoch);
-                if (BUSTER_LIKELY(fast_id))
-                {
-                    // #5273 Ideas 1 & 2: baked presence-dep and must_not_be_macro word bitmasks (1st THP, zero deps/syms/ips loads!).
-                    uint16_t val_idx = pool->vars[vidx].val_seg0;
-                    if (BUSTER_UNLIKELY(val_idx == 0u))
-                    {
-                        const uint32_t dep_n = v->ip_count != 0u ? pool->ips[v->ip_start].dep_end : v->dep_count;
-                        const uint32_t sym_n = v->ip_count != 0u ? pool->ips[v->ip_start].sym_end : v->sym_count;
-                        val_idx = wf_hdr_bake_val_seg_cold(pool, v, 0u, dep_n, 0u, sym_n, cur_epoch);
-                        pool->vars[vidx].val_seg0 = val_idx;
-                    }
-                    if (val_idx == 0xfffeu)
-                    {
-                        match = true;
-                    }
-                    else if (BUSTER_LIKELY(val_idx != 0xffffu))
-                    {
-                        const WfBakedValSeg* const vs = &pool->baked_val_segs[val_idx - 1u];
-                        if (BUSTER_LIKELY(vs->epoch == cur_epoch))
-                        {
-                            match = wf_hdr_check_baked_val(eng, pool, vs);
-                        }
-                        else
-                        {
-                            const uint32_t dep_n = v->ip_count != 0u ? pool->ips[v->ip_start].dep_end : v->dep_count;
-                            const uint32_t sym_n = v->ip_count != 0u ? pool->ips[v->ip_start].sym_end : v->sym_count;
-                            match = wf_hdr_check_fast_id_scalar_cold(eng, pool, v, 0u, dep_n, 0u, sym_n);
-                        }
-                    }
-                    else
-                    {
-                        const uint32_t dep_n = v->ip_count != 0u ? pool->ips[v->ip_start].dep_end : v->dep_count;
-                        const uint32_t sym_n = v->ip_count != 0u ? pool->ips[v->ip_start].sym_end : v->sym_count;
-                        match = wf_hdr_check_fast_id_scalar_cold(eng, pool, v, 0u, dep_n, 0u, sym_n);
-                    }
-                }
-                else
-                {
-                    const uint32_t dep_n = v->ip_count != 0u ? pool->ips[v->ip_start].dep_end : v->dep_count;
-                    const uint32_t sym_n = v->ip_count != 0u ? pool->ips[v->ip_start].sym_end : v->sym_count;
-                    match = wf_hdr_check_slow_val_cold(eng, pool, v, 0u, dep_n, 0u, sym_n);
-                }
-                if (match)
-                {
-                    result = v;
-                    done = true;
-                    break;
-                }
-            }
-            if (!done)
-            {
-                result = NULL;
-            }
-        }
-    }
-    return result;
-}
-
-// A variant's segment: everything for a flat variant; for a compositional one, the part before its first include
-// point (seg 0) or between include points seg and seg + 1.
+// A recording's segment: the part before its first include point (seg 0), between two of them or behind the last.
 typedef struct WfHdrSeg WfHdrSeg;
 struct WfHdrSeg
 {
-    uint32_t tok_a;
-    uint32_t tok_b;
-    uint32_t mac_a;
-    uint32_t mac_b;
-    uint32_t dep_a;
-    uint32_t dep_b;
-    uint32_t sym_a;
-    uint32_t sym_b;
+    WfHdrEnds a; // from there in the pool's tables
+    WfHdrEnds b; // up to there
 };
+
+static inline WfHdrEnds wf_hdr_ends_from(WfHdrEnds start, WfHdrEnds n)
+{
+    return (WfHdrEnds){
+        .tok = start.tok + n.tok,
+        .mac = start.mac + n.mac,
+        .need = start.need + n.need,
+        .exact = start.exact + n.exact,
+        .plain = start.plain + n.plain,
+    };
+}
 
 static inline WfHdrSeg wf_hdr_seg_bounds(const WfHdrReplayPool* pool, const WfHdrVariant* v, uint32_t seg)
 {
     const WfHdrIncPoint* const ips = pool->ips + v->ip_start;
-    const bool first = seg == 0u;
-    const bool last = seg >= v->ip_count;
     return (WfHdrSeg){
-        .tok_a = first ? 0u : ips[seg - 1u].tok_end,
-        .tok_b = last ? v->tok_count : ips[seg].tok_end,
-        .mac_a = first ? 0u : ips[seg - 1u].mac_end,
-        .mac_b = last ? v->mac_count : ips[seg].mac_end,
-        .dep_a = first ? 0u : ips[seg - 1u].dep_end,
-        .dep_b = last ? v->dep_count : ips[seg].dep_end,
-        .sym_a = first ? 0u : ips[seg - 1u].sym_end,
-        .sym_b = last ? v->sym_count : ips[seg].sym_end,
+        .a = seg == 0u ? v->start : wf_hdr_ends_from(v->start, ips[seg - 1u].end),
+        .b = wf_hdr_ends_from(v->start, seg >= v->ip_count ? v->count : ips[seg].end),
     };
 }
 
-static inline uint32_t wf_tok_always_plain(uint8_t vk)
+// The index's record of segment no of a recording, made at the first call.
+BUSTER_WF_WARM_FE
+static WfDmSeg* wf_dm_var_seg_cold(WfEngine* eng, uint32_t var, uint32_t no)
 {
-    return (uint32_t)(vk != WF_TOK_IDENT && !(vk >= WF_TOK_KW_FIRST && vk <= WF_TOK_KW_LAST) &&
-                      vk != WF_TOK_MACRO_IDENT && vk != WF_TOK_OTHER &&
-                      vk != WF_TOK_PP_EMPTY && vk != WF_TOK_PP_PLACEMARKER);
+    WfHdrReplayPool* const pool = eng->hdr_pool;
+    WfHdrVariant* const v = &pool->vars[var];
+    const WfHdrSeg sg = wf_hdr_seg_bounds(pool, v, no);
+    uint16_t* const slot = no == 0u ? &v->dm_seg0 : &pool->ips[v->ip_start + no - 1u].dm_seg;
+    return wf_dm_seg_cold(eng, v, no, slot, sg.a.tok, sg.b.tok, sg.a.mac, sg.b.mac);
 }
 
-// Lazily pre-bake a header segment's macros into contiguous memcpy-ready arrays + deduplicated bitset/bloom masks + contiguous ID runs (#5272).
-BUSTER_WF_COLD
-static uint16_t wf_hdr_bake_mac_seg_cold(
-    WfHdrReplayPool* pool, const WfHdrMacEff* macs, uint32_t mi, uint32_t nmac, uint32_t epoch)
+// Whether segment seg of v holds in the macro state before it: its text would leave the same tokens and definitions again.
+static inline bool wf_hdr_seg_ok(WfEngine* eng, const WfHdrVariant* v, uint32_t seg)
 {
-    uint16_t result = 0xffffu;
-    const uint32_t cnt = nmac - mi;
-    if (cnt >= 2u && cnt <= 4096u && pool->baked_seg_count < BUSTER_WF_HR_MAX_BAKED_SEGS &&
-        wf_hr_ensure_baked_macs(pool, pool->baked_mac_used + cnt))
+    const WfHdrReplayPool* const pool = eng->hdr_pool;
+    const WfHdrSeg sg = wf_hdr_seg_bounds(pool, v, seg);
+    uint64_t bad = 0u;
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+    for (uint32_t i = sg.a.need; i < sg.b.need; i += 1u)
     {
-        bool ok = true;
-        WfBakedBit bb[BUSTER_WF_MAX_IDENTS / 64u];
-        uint32_t nbw = 0u;
-        WfBakedBit bl[512];
-        uint32_t nbl = 0u;
-        uint16_t bl_pos[512];
-        memset(bl_pos, 0, sizeof(bl_pos));
-        uint32_t min_id = UINT32_MAX;
-        for (uint32_t k = 0u; k < cnt; k += 1u)
+        const uint64_t w = eng->is_defined_bits[pool->needs[i].w];
+        bad |= (~w & pool->needs[i].defined) | (w & pool->needs[i].undefined);
+    }
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+    for (uint32_t i = sg.a.plain; i < sg.b.plain; i += 1u)
+    {
+        bad |= eng->is_macro_bits[pool->plain[i].w] & pool->plain[i].m;
+    }
+    bool ok = bad == 0u;
+    for (uint32_t i = sg.a.exact; i < sg.b.exact && ok; i += 1u)
+    {
+        const uint32_t id = pool->exact[i].id;
+        uint64_t hash = 0u;
+        ok = ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u && wf_mac_hash_of(eng, id, &hash) && hash == pool->exact[i].dh;
+    }
+    // Under the strict -std= options another text for a macro that is there may be an error (C17 6.10.3p2), which the header's
+    // text tells: whether a system header has it, and whether the spelling differs (#6618).
+    if (BUSTER_UNLIKELY(eng->pp_strict_ansi) && ok && sg.b.mac != sg.a.mac)
+    {
+        const uint32_t s = seg == 0u ? v->dm_seg0 : pool->ips[v->ip_start + seg - 1u].dm_seg;
+        ok = !wf_dm_redefines_cold(eng, s != 0u ? &eng->dm->segs[s - 1u] : NULL, sg.a.mac, sg.b.mac);
+    }
+    return ok;
+}
+
+// Whether a recording can stand for a header that was found through directory dir_idx at this path: one whose text has an
+// #include_next belongs to the directory, and one with `__FILE__` to the path.
+static inline bool wf_hdr_fits(const WfEngine* eng, const WfHdrVariant* v, uint32_t dir_idx, const char* path)
+{
+    return (v->used_inc_next == 0u || v->dir_idx == dir_idx) && (v->file_off == 0u || strcmp((const char*)(eng->src_arena + v->file_off), path) == 0);
+}
+
+// The recording of a header file, found through directory dir_idx at PATH, whose first segment holds, or NULL.
+BUSTER_WF_WARM_FE
+static const WfHdrVariant* wf_hdr_try_match_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t dir_idx, const char* path)
+{
+    const WfHdrReplayPool* const pool = eng->hdr_pool;
+    const WfHdrVariant* result = NULL;
+    uint32_t next = 0u;
+    if (pool != NULL && pool->var_count != 0u)
+    {
+        uint32_t slot = wf_hdr_ino_hash(dev, ino);
+        for (uint32_t pr = 0u; pr < 64u && (pool->ino_ht[slot].dev | pool->ino_ht[slot].ino) != 0u && next == 0u; pr += 1u)
         {
-            const WfHdrMacEff* const me = &macs[mi + k];
-            const uint32_t id = me->batch_id;
-            if (me->eff_kind == 0u || id == 0u || id >= BUSTER_WF_MAX_IDENTS)
-            {
-                ok = false;
-                break;
-            }
-            if (id < min_id)
-            {
-                min_id = id;
-            }
-            const uint32_t w = id >> 6;
-            const uint64_t bit = UINT64_C(1) << (id & 63u);
-            bool found = false;
-            for (uint32_t j = nbw; j > 0u; j -= 1u)
-            {
-                if (bb[j - 1u].w == w)
-                {
-                    if ((bb[j - 1u].m & bit) != 0u)
-                    {
-                        ok = false;
-                    }
-                    bb[j - 1u].m |= bit;
-                    found = true;
-                    break;
-                }
-            }
-            if (!ok)
-            {
-                break;
-            }
-            if (!found)
-            {
-                bb[nbw++] = (WfBakedBit){
-                    .m = bit,
-                    .w = w,
-                    .pad = 0u,
-                };
-            }
-            const uint32_t h = me->hash;
-            const uint32_t bloom_w = wf_bloom_word(h);
-            const uint64_t bloom_m = wf_bloom_mask(h);
-            if (bl_pos[bloom_w] == 0u)
-            {
-                bl[nbl] = (WfBakedBit){
-                    .m = bloom_m,
-                    .w = bloom_w,
-                    .pad = 0u,
-                };
-                bl_pos[bloom_w] = (uint16_t)(nbl + 1u);
-                nbl += 1u;
-            }
-            else
-            {
-                bl[bl_pos[bloom_w] - 1u].m |= bloom_m;
-            }
+            next = pool->ino_ht[slot].dev == dev && pool->ino_ht[slot].ino == ino ? pool->ino_ht[slot].head_var : 0u;
+            slot = (slot + 1u) & (BUSTER_WF_HR_INO_HT - 1u);
         }
-        if (ok && pool->baked_bit_used + nbw <= BUSTER_WF_HR_MAX_BAKED_WORDS &&
-            pool->baked_bl_used + nbl <= BUSTER_WF_HR_MAX_BAKED_WORDS)
+    }
+    while (next != 0u && result == NULL)
+    {
+        const WfHdrVariant* const v = &pool->vars[next - 1u];
+        next = v->next_var;
+        if (wf_hdr_fits(eng, v, dir_idx, path) && eng->i64_count + v->i64_count < BUSTER_WF_MAX_I64_POOL &&
+            eng->f64_count + v->f64_count < BUSTER_WF_MAX_F64_POOL && wf_hdr_seg_ok(eng, v, 0u))
         {
-            const uint32_t sidx = pool->baked_seg_count++;
-            const uint32_t moff = pool->baked_mac_used;
-            const uint32_t boff = pool->baked_bit_used;
-            const uint32_t loff = pool->baked_bl_used;
-            pool->baked_mac_used = moff + cnt;
-            pool->baked_bit_used = boff + nbw;
-            pool->baked_bl_used = loff + nbl;
-            WfMacro* const d_mac = pool->baked_macs + moff;
-            WfMacFast* const d_mf = pool->baked_mf + moff;
-            uint64_t* const d_dh = pool->baked_dh + moff;
-            uint32_t* const d_id = pool->baked_ids + moff;
-            WfBakedRun runs[4096];
-            uint32_t nruns = 0u;
-            for (uint32_t k = 0u; k < cnt; k += 1u)
-            {
-                const WfHdrMacEff* const me = &macs[mi + k];
-                const uint8_t ek = me->eff_kind;
-                const uint32_t id = me->batch_id;
-                uint64_t mf64 = 0u;
-                if (ek == 2u)
-                {
-                    const uint8_t vk = (uint8_t)me->val_a;
-                    const uint32_t vd = me->val_b;
-                    const uint32_t ap = wf_tok_always_plain(vk);
-                    const uint8_t fl = (uint8_t)((vk == WF_TOK_INT ? BUSTER_WF_MAC_HAS_INT : 0u) | (ap ? BUSTER_WF_MAC_ALWAYS_PLAIN : 0u));
-                    d_mac[k] = (WfMacro){
-                        .ident_id = id,
-                        .mac_kind = WF_MAC_SINGLE,
-                        .single_kind = vk,
-                        .flags = fl,
-                        .single_data = vd,
-                        .single_len = 4u,
-                        .const_int_val = vk == WF_TOK_INT ? (int64_t)(int32_t)vd : 0,
-                    };
-                    mf64 = (uint64_t)(3u - ap) | ((uint64_t)vk << 8) | (UINT64_C(4) << 16) | ((uint64_t)vd << 32);
-                }
-                else if (ek == 1u)
-                {
-                    d_mac[k] = (WfMacro){
-                        .ident_id = id,
-                        .mac_kind = WF_MAC_EMPTY,
-                        .flags = BUSTER_WF_MAC_ALWAYS_PLAIN,
-                    };
-                    mf64 = 1u;
-                }
-                else
-                {
-                    d_mac[k] = (WfMacro){
-                        .ident_id = id,
-                        .mac_kind = WF_MAC_LAZY,
-                        .tok_start = me->val_a,
-                        .tok_count = me->val_b,
-                    };
-                }
-                memcpy(&d_mf[k], &mf64, sizeof(mf64));
-                d_dh[k] = me->def_hash;
-                d_id[k] = id;
-                if (nruns > 0u && id == runs[nruns - 1u].id0 + (uint32_t)runs[nruns - 1u].len)
-                {
-                    runs[nruns - 1u].len += 1u;
-                }
-                else
-                {
-                    runs[nruns++] = (WfBakedRun){
-                        .id0 = id,
-                        .rel_off = (uint16_t)k,
-                        .len = 1u,
-                    };
-                }
-            }
-            uint32_t roff = 0u;
-            uint16_t rcnt = 0u;
-            if (nruns == 1u)
-            {
-                rcnt = 1u;
-            }
-            else if (cnt >= nruns + 3u && pool->baked_run_used + nruns <= BUSTER_WF_HR_MAX_BAKED_RUNS)
-            {
-                roff = pool->baked_run_used;
-                pool->baked_run_used = roff + nruns;
-                memcpy(pool->baked_runs + roff, runs, (size_t)nruns * sizeof(WfBakedRun));
-                rcnt = (uint16_t)nruns;
-            }
-            memcpy(pool->baked_bits + boff, bb, (size_t)nbw * sizeof(WfBakedBit));
-            memcpy(pool->baked_bl + loff, bl, (size_t)nbl * sizeof(WfBakedBit));
-            pool->baked_segs[sidx] = (WfBakedMacSeg){
-                .epoch = epoch,
-                .mac_off = moff,
-                .mac_cnt = cnt,
-                .bit_off = boff,
-                .bit_cnt = nbw,
-                .bl_off = loff,
-                .bl_cnt = nbl,
-                .min_id = min_id,
-                .run_off = roff,
-                .run_cnt = rcnt,
-                .pad = 0u,
-            };
-            result = (uint16_t)(sidx + 1u);
+            result = v;
         }
     }
     return result;
@@ -4214,677 +2888,13 @@ static inline void wf_hdr_bump_imv_run(uint32_t* restrict dst_imv, uint32_t len)
     }
 }
 
-// Checks a colliding macro definition during header-segment replay in strict ISO mode (#6618).
-BUSTER_WF_PRESERVE_END_COLD
-static void wf_pp_check_redef_hdr_eff_cold(WfEngine* eng, uint32_t mid, const WfHdrMacEff* me)
-{
-    if (me->eff_kind == 1u)
-    {
-        wf_pp_check_redef_fast_cold(eng, mid, BUSTER_WF_DEF_KIND_EMPTY, 0u, 0u);
-    }
-    else if (me->eff_kind == 2u && me->val_a == (uint32_t)WF_TOK_INT)
-    {
-        wf_pp_check_redef_fast_cold(eng, mid, BUSTER_WF_DEF_KIND_INT, me->val_b, 0u);
-    }
-    else if (me->eff_kind == 3u)
-    {
-        wf_pp_check_redef_fast_cold(eng, mid, BUSTER_WF_DEF_KIND_LAZY, me->val_a, me->val_b);
-    }
-    else
-    {
-        wf_fail_cold(eng, "macro redefined");
-    }
-}
-
-// Replays one segment of a variant into the tile at fill. Segment 0 also registers the header, merges into a flat
-// parent recording and copies the variant's literals (their bases go out through io_i64_base and io_f64_base, and
-// later segments read them back).
+// Replays a variant's hdr_cache registrations, its guards and #pragma once.
 BUSTER_WF_WARM_FE
-static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t fill, uint32_t seg,
-                                       uint32_t call_dir_idx, uint32_t* io_i64_base, uint32_t* io_f64_base)
+static void wf_hdr_replay_guards_cold(WfEngine* eng, const WfHdrVariant* v)
 {
-    WfHdrReplayPool* const pool = eng->hdr_pool;
-    WfTile* const tile = eng->tile;
-    const bool parent_rec = eng->hdr_rec_active;
-    eng->hdr_rec_active = false;
-    const bool fast_id = eng->batch_ident_persist && v->batch_epoch != 0u && v->batch_epoch == eng->batch_ident_epoch;
-    const WfHdrSeg sg = wf_hdr_seg_bounds(pool, v, seg);
-
-    const WfHdrSym* const syms = pool->syms + v->sym_start;
-    const uint32_t nsym = sg.sym_b;
-    // Lazily bake permanent batch_id token data ONCE per variant epoch -> zero per-token remap scatter on all subsequent replays!
-    if (BUSTER_UNLIKELY(fast_id && v->tok_count > 0u && v->batch_tok_epoch != eng->batch_ident_epoch))
-    {
-        WfHdrVariant* const vm = &pool->vars[(uint32_t)(v - pool->vars)];
-        const uint8_t* const vk_all = pool->tok_kind + v->tok_start;
-        const uint32_t* const vd_all = pool->tok_data + v->tok_start;
-        uint32_t* const vdb_all = pool->tok_data_batch + v->tok_start;
-        const uint32_t vt_cnt = v->tok_count;
-        memcpy(vdb_all, vd_all, (size_t)vt_cnt * sizeof(uint32_t));
-        const __m512i v_id_bake = _mm512_set1_epi8((char)WF_TOK_IDENT);
-        for (uint32_t bi = 0u; bi < vt_cnt; bi += 64u)
-        {
-            __m512i vk_b;
-            if (bi + 64u <= vt_cnt)
-            {
-                vk_b = _mm512_loadu_si512((const void*)(vk_all + bi));
-            }
-            else
-            {
-                vk_b = _mm512_maskz_loadu_epi8((__mmask64)((UINT64_C(1) << (vt_cnt - bi)) - 1u), (const void*)(vk_all + bi));
-            }
-            uint64_t m_id = (uint64_t)_mm512_cmpeq_epi8_mask(vk_b, v_id_bake);
-            while (m_id != 0u)
-            {
-                const uint32_t b = (uint32_t)__builtin_ctzll(m_id);
-                m_id &= m_id - 1u;
-                vdb_all[bi + b] = syms[vd_all[bi + b]].batch_id;
-            }
-        }
-        vm->batch_tok_epoch = eng->batch_ident_epoch;
-    }
-    const bool tok_batch_ok = fast_id && (v->tok_count == 0u || v->batch_tok_epoch == eng->batch_ident_epoch);
-
-    // 1. Intern unique symbols (skipped completely when tok_batch_ok && !parent_rec!).
-    uint32_t* const remap = pool->replay_remap;
-    if (BUSTER_UNLIKELY(!tok_batch_ok || parent_rec))
-    {
-        if (BUSTER_LIKELY(fast_id))
-        {
-            for (uint32_t si = sg.sym_a; si < nsym; si += 1u)
-            {
-                remap[si] = syms[si].batch_id;
-            }
-        }
-        else
-        {
-            for (uint32_t si = sg.sym_a; si < nsym; si += 1u)
-            {
-                if (si + 8u < nsym)
-                {
-                    const WfHdrSym* const ps = &syms[si + 8u];
-                    if (ps->name_len <= 8u)
-                    {
-                        _mm_prefetch((const char*)(eng->t1s_sets + ((ps->hash >> (32u - eng->t1s_shift)) & eng->t1s_mask)), _MM_HINT_T0);
-                    }
-                    else if (ps->name_len <= 24u)
-                    {
-                        _mm_prefetch((const char*)(eng->t1_sets + (ps->hash & eng->t1_mask)), _MM_HINT_T0);
-                    }
-                    else
-                    {
-                        _mm_prefetch((const char*)(eng->l2_idents + (ps->hash & BUSTER_WF_L2_MASK)), _MM_HINT_T0);
-                    }
-                }
-                const WfHdrSym* const s = &syms[si];
-                remap[si] = wf_intern_len_hash(eng, pool->strs + s->name_off, s->name_len, s->hash);
-            }
-        }
-    }
-
-    // 2. Replay macro #define / #undef side effects in exact order (M2.6a fast_id: zero T1S/T1M writes!):
-    uint64_t child_ldef_kw[2] = { 0u, 0u };
-    uint32_t mac_cnt = eng->macro_count;
-    const uint32_t nmac = sg.mac_b;
-    uint32_t mi = sg.mac_a;
-    if (BUSTER_UNLIKELY(nmac > mi && mac_cnt + (nmac - mi) + 1u >= eng->macro_cap))
-    {
-        (void)wf_grow_macro_tables_cold(eng, mac_cnt + (nmac - mi) + 2u);
-    }
-    const WfHdrMacEff* const restrict macs = pool->macs + v->mac_start;
-    WfMacro* const restrict mac_tbl = eng->macros;
-    WfMacFast* const restrict mf_tbl = eng->mac_fast;
-    WfMacFast* restrict mf_id_tbl = eng->mac_fast_id;
-    uint16_t* restrict mac_of_id = eng->macro_of_ident;
-    uint32_t* const restrict mac_id_tbl = eng->macro_ident_id;
-    uint64_t* const restrict def_hash_tbl = eng->macro_def_hash;
-    uint32_t* const restrict pdep_tbl = eng->macro_pdep;
-    uint64_t* const restrict imb = eng->is_macro_bits;
-    uint64_t* const restrict idb = eng->is_defined_bits;
-    uint64_t* const restrict bloom = eng->defined_bloom;
-    const bool has_pdep = (eng->pp_plan_dep_used != 0u);
-    const bool check_redef = eng->pp_strict_ansi && !((seg == 0u && wf_dep_dir_is_sys(eng, call_dir_idx)) || wf_pp_in_system_header_cold(eng));
-    bool has_def = eng->has_defines;
-    bool any_def = false;
-    if (BUSTER_UNLIKELY(eng->pre_capturing && eng->pre_pool != NULL))
-    {
-        for (uint32_t di = sg.dep_a; di < sg.dep_b; di += 1u)
-        {
-            const WfHdrDep* const d = &pool->deps[v->dep_start + di];
-            wf_pre_note_tested_cold(eng, pool->strs + d->name_off, d->name_len, d->hash);
-        }
-        for (uint32_t si = sg.sym_a; si < sg.sym_b; si += 1u)
-        {
-            const WfHdrSym* const sy = &pool->syms[v->sym_start + si];
-            wf_pre_note_tested_cold(eng, pool->strs + sy->name_off, sy->name_len, sy->hash);
-        }
-    }
-    // Pre-baked contiguous AVX-512 memcpy replay when all macros in the segment are fresh (~98% of musl/lua replays!).
-    if (BUSTER_LIKELY(fast_id && !parent_rec && !eng->pp_has_line_macros &&
-                         (nmac > mi) && (mac_cnt + (nmac - mi) < eng->macro_cap)))
-    {
-        if (nmac - mi == 1u && !has_pdep)
-        {
-            const WfHdrMacEff* const me = &macs[mi];
-            const uint32_t id = me->batch_id;
-            if (BUSTER_LIKELY(me->eff_kind == 1u && id != 0u && id < eng->ident_cap))
-            {
-                const uint64_t id_bit = UINT64_C(1) << (id & 63u);
-                if (BUSTER_LIKELY((imb[id >> 6] & id_bit) == 0u))
-                {
-                    const uint32_t mid = ++mac_cnt;
-                    mac_of_id[id] = (uint16_t)mid;
-                    mac_id_tbl[mid] = id;
-                    wf_note_snap_id(eng, id);
-                    mac_tbl[mid] = (WfMacro){
-                        .ident_id = id,
-                        .mac_kind = WF_MAC_EMPTY,
-                        .flags = BUSTER_WF_MAC_ALWAYS_PLAIN,
-                    };
-                    const uint64_t mf64 = 1u;
-                    memcpy(&mf_tbl[mid], &mf64, sizeof(mf64));
-                    memcpy(&mf_id_tbl[id], &mf64, sizeof(mf64));
-                    def_hash_tbl[mid] = me->def_hash;
-                    pdep_tbl[mid] = 0u;
-                    imb[id >> 6] |= id_bit;
-                    idb[id >> 6] |= id_bit;
-                    bloom[wf_bloom_word(me->hash)] |= wf_bloom_mask(me->hash);
-                    has_def = true;
-                    any_def = true;
-                    mi = nmac;
-                }
-            }
-        }
-        uint16_t* const baked_slot = (seg == 0u)
-                                         ? &pool->vars[(uint32_t)(v - pool->vars)].baked_seg0
-                                         : &pool->ips[v->ip_start + seg - 1u].baked_seg;
-        uint16_t bidx = (mi < nmac) ? *baked_slot : 0u;
-        if (BUSTER_UNLIKELY(mi < nmac && bidx == 0u && (nmac - mi) >= 2u))
-        {
-            bidx = wf_hdr_bake_mac_seg_cold(pool, macs, mi, nmac, eng->batch_ident_epoch);
-            *baked_slot = bidx;
-        }
-        if (BUSTER_LIKELY(bidx != 0u && bidx != 0xffffu))
-        {
-            const WfBakedMacSeg* const bs = &pool->baked_segs[bidx - 1u];
-            if (BUSTER_LIKELY(bs->epoch == eng->batch_ident_epoch))
-            {
-                // #5272 Sub-part 1: word-level bitmask-AND overlap check over baked_bits (invariant: mac_of_id[id]!=0 iff is_macro_bits[id]).
-                const WfBakedBit* const restrict bb = pool->baked_bits + bs->bit_off;
-                const uint32_t nbw = bs->bit_cnt;
-                uint64_t any_ov = 0u;
-#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
-                for (uint32_t k = 0u; k < nbw; k += 1u)
-                {
-                    any_ov |= imb[bb[k].w] & bb[k].m;
-                }
-                if (BUSTER_LIKELY(any_ov == 0u))
-                {
-                    if (BUSTER_UNLIKELY(has_pdep))
-                    {
-                        const uint64_t* const restrict dbits = eng->pp_plan_dep_bits;
-                        uint64_t dep_hit = 0u;
-#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
-                        for (uint32_t k = 0u; k < nbw; k += 1u)
-                        {
-                            const uint32_t w = bb[k].w;
-                            const uint64_t m = bb[k].m;
-                            imb[w] |= m;
-                            idb[w] |= m;
-                            dep_hit |= dbits[w] & m;
-                        }
-                        if (dep_hit != 0u)
-                        {
-                            eng->pp_macro_gen += 1u;
-                        }
-                    }
-                    else
-                    {
-#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
-                        for (uint32_t k = 0u; k < nbw; k += 1u)
-                        {
-                            const uint32_t w = bb[k].w;
-                            const uint64_t m = bb[k].m;
-                            imb[w] |= m;
-                            idb[w] |= m;
-                        }
-                    }
-                    const uint32_t cnt = bs->mac_cnt;
-                    const uint32_t sid_hwm = eng->snap_id_hwm;
-                    if (BUSTER_UNLIKELY(bs->min_id <= sid_hwm))
-                    {
-                        const uint32_t* const restrict b_ids_low = pool->baked_ids + bs->mac_off;
-                        for (uint32_t k = 0u; k < cnt; k += 1u)
-                        {
-                            if (b_ids_low[k] <= sid_hwm)
-                            {
-                                wf_note_snap_id(eng, b_ids_low[k]);
-                            }
-                        }
-                    }
-                    const uint32_t base = mac_cnt + 1u;
-                    const WfMacFast* const restrict b_mf = pool->baked_mf + bs->mac_off;
-                    memcpy(mac_tbl + base, pool->baked_macs + bs->mac_off, (size_t)cnt * sizeof(WfMacro));
-                    memcpy(mf_tbl + base, b_mf, (size_t)cnt * sizeof(WfMacFast));
-                    memcpy(def_hash_tbl + base, pool->baked_dh + bs->mac_off, (size_t)cnt * sizeof(uint64_t));
-                    memset(pdep_tbl + base, 0, (size_t)cnt * sizeof(uint32_t));
-                    // #5272 Sub-part 3: dense AVX-512 bulk copy for contiguous ID runs (0 baked_ids loads on full-contig segments).
-                    const uint32_t nruns = bs->run_cnt;
-                    if (BUSTER_LIKELY(nruns == 1u))
-                    {
-                        const uint32_t id0 = bs->min_id;
-                        wf_hdr_store_u32_ramp(mac_id_tbl + base, id0, cnt);
-                        wf_hdr_store_mac_run(mac_of_id + id0, mf_id_tbl + id0, b_mf, base, cnt);
-                        if (BUSTER_UNLIKELY(has_pdep))
-                        {
-                            wf_hdr_bump_imv_run(eng->ident_mac_ver + id0, cnt);
-                        }
-                    }
-                    else if (nruns > 1u)
-                    {
-                        memcpy(mac_id_tbl + base, pool->baked_ids + bs->mac_off, (size_t)cnt * sizeof(uint32_t));
-                        const WfBakedRun* const restrict runs = pool->baked_runs + bs->run_off;
-                        for (uint32_t r = 0u; r < nruns; r += 1u)
-                        {
-                            const uint32_t id0 = runs[r].id0;
-                            const uint32_t rel = runs[r].rel_off;
-                            const uint32_t len = runs[r].len;
-                            if (len == 1u)
-                            {
-                                mac_of_id[id0] = (uint16_t)(base + rel);
-                                mf_id_tbl[id0] = b_mf[rel];
-                            }
-                            else
-                            {
-                                wf_hdr_store_mac_run(mac_of_id + id0, mf_id_tbl + id0, b_mf + rel, base + rel, len);
-                            }
-                        }
-                        if (BUSTER_UNLIKELY(has_pdep))
-                        {
-                            uint32_t* const restrict imv = eng->ident_mac_ver;
-                            for (uint32_t r = 0u; r < nruns; r += 1u)
-                            {
-                                const uint32_t id0 = runs[r].id0;
-                                const uint32_t len = runs[r].len;
-                                if (len == 1u)
-                                {
-                                    imv[id0] += 1u;
-                                }
-                                else
-                                {
-                                    wf_hdr_bump_imv_run(imv + id0, len);
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        const uint32_t* const restrict b_ids = pool->baked_ids + bs->mac_off;
-                        memcpy(mac_id_tbl + base, b_ids, (size_t)cnt * sizeof(uint32_t));
-                        if (BUSTER_UNLIKELY(has_pdep))
-                        {
-                            uint32_t* const restrict imv = eng->ident_mac_ver;
-                            for (uint32_t k = 0u; k < cnt; k += 1u)
-                            {
-                                const uint32_t id = b_ids[k];
-                                mac_of_id[id] = (uint16_t)(base + k);
-                                mf_id_tbl[id] = b_mf[k];
-                                imv[id] += 1u;
-                            }
-                        }
-                        else
-                        {
-                            for (uint32_t k = 0u; k < cnt; k += 1u)
-                            {
-                                const uint32_t id = b_ids[k];
-                                mac_of_id[id] = (uint16_t)(base + k);
-                                mf_id_tbl[id] = b_mf[k];
-                            }
-                        }
-                    }
-                    const WfBakedBit* const restrict bl = pool->baked_bl + bs->bl_off;
-                    const uint32_t nbl = bs->bl_cnt;
-                    for (uint32_t k = 0u; k < nbl; k += 1u)
-                    {
-                        bloom[bl[k].w] |= bl[k].m;
-                    }
-                    mac_cnt += cnt;
-                    has_def = true;
-                    any_def = true;
-                    mi = nmac;
-                }
-            }
-        }
-        if (BUSTER_LIKELY(!has_pdep))
-        {
-            for (; mi < nmac && !eng->failed; mi += 1u)
-        {
-            if (mi + 8u < nmac)
-            {
-                const WfHdrMacEff* const pm = &macs[mi + 8u];
-                const uint32_t pid = pm->batch_id;
-                if (pid < BUSTER_WF_MAX_IDENTS)
-                {
-                    _mm_prefetch((const char*)(mac_of_id + pid), _MM_HINT_T0);
-                }
-                _mm_prefetch((const char*)(bloom + (pm->hash & 511u)), _MM_HINT_T0);
-            }
-            const WfHdrMacEff* const me = &macs[mi];
-            const uint8_t ek = me->eff_kind;
-            const uint32_t id = me->batch_id;
-            if (BUSTER_UNLIKELY(ek == 0u))
-            {
-                if (has_def && id != 0u && (((idb[id >> 6] >> (id & 63u)) & 1u) != 0u))
-                {
-                    eng->macro_count = mac_cnt;
-                    wf_pp_undef_id(eng, id);
-                }
-                continue;
-            }
-            if (BUSTER_UNLIKELY(id == 0u || id >= BUSTER_WF_MAX_IDENTS))
-            {
-                break;
-            }
-            uint32_t mid = mac_of_id[id];
-            if (mid == 0u)
-            {
-                mid = ++mac_cnt;
-                mac_of_id[id] = (uint16_t)mid;
-                mac_id_tbl[mid] = id;
-            }
-            else if (BUSTER_UNLIKELY(check_redef && me->in_sys == 0u && mac_tbl[mid].mac_kind != WF_MAC_NONE))
-            {
-                eng->macro_count = mac_cnt;
-                wf_pp_check_redef_hdr_eff_cold(eng, mid, me);
-                if (eng->failed)
-                {
-                    break;
-                }
-            }
-            wf_note_mac_mut(eng, mid, id);
-            uint64_t mf64 = 0u;
-            if (ek == 2u)
-            {
-                const uint8_t vk = (uint8_t)me->val_a;
-                const uint32_t vd = me->val_b;
-                const uint32_t ap = wf_tok_always_plain(vk);
-                const uint8_t fl = (uint8_t)((vk == WF_TOK_INT ? BUSTER_WF_MAC_HAS_INT : 0u) | (ap ? BUSTER_WF_MAC_ALWAYS_PLAIN : 0u));
-                mac_tbl[mid] = (WfMacro){
-                    .ident_id = id,
-                    .mac_kind = WF_MAC_SINGLE,
-                    .single_kind = vk,
-                    .flags = fl,
-                    .single_data = vd,
-                    .single_len = 4u,
-                    .const_int_val = vk == WF_TOK_INT ? (int64_t)(int32_t)vd : 0,
-                };
-                mf64 = (uint64_t)(3u - ap) | ((uint64_t)vk << 8) | (UINT64_C(4) << 16) | ((uint64_t)vd << 32);
-            }
-            else if (ek == 1u)
-            {
-                mac_tbl[mid] = (WfMacro){
-                    .ident_id = id,
-                    .mac_kind = WF_MAC_EMPTY,
-                    .flags = BUSTER_WF_MAC_ALWAYS_PLAIN,
-                };
-                mf64 = 1u;
-            }
-            else
-            {
-                mac_tbl[mid] = (WfMacro){
-                    .ident_id = id,
-                    .mac_kind = WF_MAC_LAZY,
-                    .tok_start = me->val_a,
-                    .tok_count = me->val_b,
-                };
-            }
-            memcpy(&mf_tbl[mid], &mf64, sizeof(mf64));
-            memcpy(&mf_id_tbl[id], &mf64, sizeof(mf64));
-            const uint32_t h = me->hash;
-            def_hash_tbl[mid] = me->def_hash;
-            pdep_tbl[mid] = 0u;
-            if (BUSTER_UNLIKELY(eng->pp_strict_ansi && mid <= eng->macro_raw_span_max))
-            {
-                eng->macro_raw_span[mid] = 0u;
-            }
-            const uint64_t id_bit = UINT64_C(1) << (id & 63u);
-            imb[id >> 6] |= id_bit;
-            idb[id >> 6] |= id_bit;
-            bloom[wf_bloom_word(h)] |= wf_bloom_mask(h);
-            has_def = true;
-            any_def = true;
-            }
-        }
-    }
-    for (; mi < nmac && !eng->failed; mi += 1u)
-    {
-        if (mi + 4u < nmac)
-        {
-            const WfHdrMacEff* const pm = &macs[mi + 4u];
-            if (BUSTER_LIKELY(fast_id))
-            {
-                const uint32_t pid = pm->batch_id;
-                if (pid < BUSTER_WF_MAX_IDENTS)
-                {
-                    _mm_prefetch((const char*)(mac_of_id + pid), _MM_HINT_T0);
-                    if (has_pdep)
-                    {
-                        _mm_prefetch((const char*)(eng->ident_mac_ver + pid), _MM_HINT_T0);
-                    }
-                }
-            }
-            else if (mi + 8u < nmac)
-            {
-                const WfHdrMacEff* const pm8 = &macs[mi + 8u];
-                if (pm8->name_len <= 8u)
-                {
-                    _mm_prefetch((const char*)(eng->t1s_sets + ((pm8->hash >> (32u - eng->t1s_shift)) & eng->t1s_mask)), _MM_HINT_T0);
-                }
-                else if (pm8->name_len <= 24u)
-                {
-                    _mm_prefetch((const char*)(eng->t1_sets + (pm8->hash & eng->t1_mask)), _MM_HINT_T0);
-                }
-                else
-                {
-                    _mm_prefetch((const char*)(eng->l2_idents + (pm8->hash & BUSTER_WF_L2_MASK)), _MM_HINT_T0);
-                }
-            }
-        }
-        const WfHdrMacEff* const me = &macs[mi];
-        const uint8_t ek = me->eff_kind;
-        const uint32_t h = me->hash;
-        if (BUSTER_UNLIKELY(ek == 0u))
-        {
-            if (has_def)
-            {
-                if (BUSTER_LIKELY(fast_id))
-                {
-                    const uint32_t id = me->batch_id;
-                    if (id >= 1u && id < 128u)
-                    {
-                        child_ldef_kw[id >> 6] |= UINT64_C(1) << (id & 63u);
-                    }
-                    if (id != 0u && (((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) != 0u))
-                    {
-                        eng->macro_count = mac_cnt;
-                        wf_pp_undef_id(eng, id);
-                    }
-                }
-                else
-                {
-                    const uint64_t bm = wf_bloom_mask(h);
-                    if ((eng->defined_bloom[wf_bloom_word(h)] & bm) == bm)
-                    {
-                        const uint32_t id = wf_lookup_ident_ro_len_hash(eng, pool->strs + me->name_off, me->name_len, h);
-                        if (id >= 1u && id < 128u)
-                        {
-                            child_ldef_kw[id >> 6] |= UINT64_C(1) << (id & 63u);
-                        }
-                        if (id != 0u && (((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) != 0u))
-                        {
-                            eng->macro_count = mac_cnt;
-                            wf_pp_undef_id(eng, id);
-                        }
-                    }
-                }
-            }
-            continue;
-        }
-        uint32_t prev_id_cnt = 0u;
-        WfT1Entry* t1e = NULL;
-        uint64_t k8 = 0u;
-        uint32_t id = 0u;
-        if (BUSTER_LIKELY(fast_id && me->batch_id != 0u))
-        {
-            id = me->batch_id;
-        }
-        else
-        {
-            prev_id_cnt = eng->ident_count;
-            const uint8_t* const nm = pool->strs + me->name_off;
-            const uint32_t nl = me->name_len;
-            if (nl >= 1u && nl <= 8u)
-            {
-                k8 = wf_load_key8_safe(nm, nl);
-                id = (uint32_t)wf_t1s_intern_8_cold(eng, nl, k8, h);
-            }
-            else if (nl <= 24u)
-            {
-                const __m256i vk = wf_load_key24_safe(nm, nl);
-                t1e = wf_t1_intern_24_entry_cold(eng, nl, vk, (uint64_t)h);
-                id = t1e != NULL ? t1e->data : 0u;
-            }
-            else
-            {
-                id = (uint32_t)wf_intern_l2(eng, nm, nl, h, 0u);
-            }
-            mac_of_id = eng->macro_of_ident;
-            mf_id_tbl = eng->mac_fast_id;
-        }
-        if (BUSTER_UNLIKELY(id == 0u || id >= BUSTER_WF_MAX_IDENTS))
-        {
-            continue;
-        }
-        if (BUSTER_UNLIKELY(id < 128u))
-        {
-            child_ldef_kw[id >> 6] |= UINT64_C(1) << (id & 63u);
-        }
-        uint32_t mid = mac_of_id[id];
-        if (mid == 0u)
-        {
-            if (BUSTER_UNLIKELY(mac_cnt + 1u >= eng->macro_cap))
-            {
-                wf_fail_cold(eng, "macro table capacity exceeded");
-                continue;
-            }
-            mid = ++mac_cnt;
-            mac_of_id[id] = (uint16_t)mid;
-            mac_id_tbl[mid] = id;
-        }
-        else if (BUSTER_UNLIKELY(check_redef && me->in_sys == 0u && mac_tbl[mid].mac_kind != WF_MAC_NONE))
-        {
-            eng->macro_count = mac_cnt;
-            wf_pp_check_redef_hdr_eff_cold(eng, mid, me);
-            if (eng->failed)
-            {
-                break;
-            }
-        }
-        wf_note_mac_mut(eng, mid, id);
-        uint64_t mf64 = 0u;
-        if (ek == 2u)
-        {
-            const uint8_t vk = (uint8_t)me->val_a;
-            const uint32_t vd = me->val_b;
-            const uint32_t ap = wf_tok_always_plain(vk);
-            const uint8_t fl = (uint8_t)((vk == WF_TOK_INT ? BUSTER_WF_MAC_HAS_INT : 0u) | (ap ? BUSTER_WF_MAC_ALWAYS_PLAIN : 0u));
-            mac_tbl[mid] = (WfMacro){
-                .ident_id = id,
-                .mac_kind = WF_MAC_SINGLE,
-                .single_kind = vk,
-                .flags = fl,
-                .single_data = vd,
-                .single_len = 4u,
-                .const_int_val = vk == WF_TOK_INT ? (int64_t)(int32_t)vd : 0,
-            };
-            mf64 = (uint64_t)(3u - ap) | ((uint64_t)vk << 8) | (UINT64_C(4) << 16) | ((uint64_t)vd << 32);
-        }
-        else if (ek == 1u)
-        {
-            mac_tbl[mid] = (WfMacro){
-                .ident_id = id,
-                .mac_kind = WF_MAC_EMPTY,
-                .flags = BUSTER_WF_MAC_ALWAYS_PLAIN,
-            };
-            mf64 = 1u;
-        }
-        else
-        {
-            mac_tbl[mid] = (WfMacro){
-                .ident_id = id,
-                .mac_kind = WF_MAC_LAZY,
-                .tok_start = me->val_a,
-                .tok_count = me->val_b,
-            };
-        }
-        memcpy(&mf_tbl[mid], &mf64, sizeof(mf64));
-        memcpy(&mf_id_tbl[id], &mf64, sizeof(mf64));
-        def_hash_tbl[mid] = me->def_hash;
-        pdep_tbl[mid] = 0u;
-        if (BUSTER_UNLIKELY(eng->pp_strict_ansi && mid <= eng->macro_raw_span_max))
-        {
-            eng->macro_raw_span[mid] = 0u;
-        }
-        const uint64_t id_bit = UINT64_C(1) << (id & 63u);
-        eng->is_macro_bits[id >> 6] |= id_bit;
-        eng->is_defined_bits[id >> 6] |= id_bit;
-        eng->defined_bloom[wf_bloom_word(h)] |= wf_bloom_mask(h);
-        has_def = true;
-        any_def = true;
-        if (BUSTER_UNLIKELY(!fast_id || me->batch_id == 0u))
-        {
-            const uint8_t* const nm = pool->strs + me->name_off;
-            const uint32_t nl = me->name_len;
-            const bool dyn = wf_id_needs_dyn_line(eng, id, WF_TOK_MACRO_IDENT);
-            if (nl >= 1u && nl <= 8u)
-            {
-                wf_t1s_update_kind(eng, k8, h, nl, id, WF_TOK_MACRO_IDENT, dyn);
-            }
-            else if (t1e != NULL)
-            {
-                t1e->kind = wf_t1_store_kind(eng, id, WF_TOK_MACRO_IDENT);
-                t1e->gen = (uint16_t)(eng->t1_gen | (dyn ? 0x8000u : 0u));
-            }
-            else if (id <= prev_id_cnt)
-            {
-                wf_caches_install_baked(eng, nm, nl, id, WF_TOK_MACRO_IDENT);
-            }
-        }
-        else if (BUSTER_UNLIKELY(eng->pp_has_line_macros && wf_id_needs_dyn_line(eng, id, WF_TOK_MACRO_IDENT)))
-        {
-            eng->batch_has_dyn_line_override = true;
-            const uint8_t rk = wf_kw_kind_for_eng(eng, id);
-            wf_caches_install_baked(eng, pool->strs + me->name_off, me->name_len, id, rk);
-        }
-        if (has_pdep)
-        {
-            eng->ident_mac_ver[id] += 1u;
-        }
-        if (BUSTER_UNLIKELY(has_pdep && (((eng->pp_plan_dep_bits[id >> 6] >> (id & 63u)) & 1u) != 0u)))
-        {
-            eng->pp_macro_gen += 1u;
-        }
-    }
-    eng->macro_count = mac_cnt;
-    if (any_def)
-    {
-        eng->has_macros = true;
-        eng->has_defines = true;
-    }
-
     // 3. Replay nested hdr_cache guard/pragma_once registrations (O(1) VFS bitset fast-skip):
-    const WfHdrGuardEff* const hes = pool->hdrs + v->hdr_start;
-    const uint32_t nhe = seg == 0u ? v->hdr_count : 0u;
+    const WfHdrGuardEff* const hes = eng->hdr_pool->hdrs + v->hdr_start;
+    const uint32_t nhe = v->hdr_count;
     for (uint32_t hi = 0u; hi < nhe; hi += 1u)
     {
         const WfHdrGuardEff* const he = &hes[hi];
@@ -4903,10 +2913,6 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
         {
             if (he->pragma_once != 0u)
             {
-                if ((uint32_t)ci < eng->pre_hwm_hdr)
-                {
-                    eng->pre_mut_mask |= BUSTER_WF_PMUT_HDR_CACHE;
-                }
                 eng->hdr_cache[ci].pragma_once = true;
                 const int16_t cvi = eng->hdr_cache[ci].vfs_idx;
                 if (cvi >= 0 && cvi < 1024)
@@ -4986,250 +2992,233 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
             wf_hdr_ino_put(eng, nidx, he->dev, he->ino);
         }
     }
+}
 
-    // 3a. A unit that writes a depfile lists the files the segment's recording listed beyond these entries (#5368).
+// Does what a segment's definition or #undef says at once, where macros can't wait.
+BUSTER_WF_COLD
+static void wf_dm_define_now_cold(WfEngine* eng, uint32_t eff)
+{
+    const WfHdrMacEff* const me = &eng->hdr_pool->macs[eff];
+    const uint32_t id = me->id;
+    if (eng->macro_count + eng->dm->waits + 2u >= eng->macro_cap)
+    {
+        (void)wf_grow_macro_tables_cold(eng, eng->macro_count + eng->dm->waits + 3u);
+    }
+    if (me->eff_kind == 0u)
+    {
+        wf_pp_undef_id(eng, id);
+    }
+    else if (eng->macro_count + eng->dm->waits + 2u >= eng->macro_cap)
+    {
+        wf_fail_cold(eng, "macro table capacity exceeded");
+    }
+    else
+    {
+        wf_dm_forget(eng, id);
+        (void)wf_dm_define_cold(eng, id, eff);
+        eng->is_macro_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
+        eng->is_defined_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
+        eng->has_macros = true;
+        eng->has_defines = true;
+        if (BUSTER_UNLIKELY(eng->pp_has_line_macros && wf_id_needs_dyn_line(eng, id, WF_TOK_MACRO_IDENT)))
+        {
+            eng->batch_has_dyn_line_override = true;
+            wf_caches_install_baked(eng, wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id], id, wf_kw_kind_for_eng(eng, id));
+        }
+        wf_pp_bump_macro_ver(eng, id);
+    }
+}
+
+// Replays one segment of a variant into the tile at fill. No recording is active then: the one around it waits for its include
+// point's header. Segment 0 also registers the header. The variant's literals come with the first of its segments that has any
+// (their bases go out through io_i64_base and io_f64_base, and later segments read them back).
+BUSTER_WF_WARM_FE
+static uint32_t wf_hdr_replay_seg_full_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t fill, uint32_t seg,
+                                            uint32_t* io_i64_base, uint32_t* io_f64_base)
+{
+    WfHdrReplayPool* const pool = eng->hdr_pool;
+    WfTile* const tile = eng->tile;
+    const WfHdrSeg sg = wf_hdr_seg_bounds(pool, v, seg);
+    const uint32_t var = (uint32_t)(v - pool->vars);
+    if ((seg == 0u ? v->dm_seg0 : pool->ips[v->ip_start + seg - 1u].dm_seg) == 0u && sg.a.tok != sg.b.tok && eng->dm != NULL)
+    {
+        // The unit before this one may have texts left. Whether they use names of its own shows only while it is the unit, so before this
+        // segment is split.
+        wf_dm_settle(eng, eng->dm, var + 1u);
+    }
+    WfDmSeg* const dseg = wf_dm_var_seg_cold(eng, var, seg);
+
+    // 1. The macros, which wait unless a macro with `__LINE__` is there: the lexer then has to know each one like it.
+    if (dseg != NULL && dseg->macs_lazy && !eng->pp_has_line_macros)
+    {
+        wf_dm_apply_macs_cold(eng, dseg);
+    }
+    else
+    {
+        for (uint32_t e = sg.a.mac; e < sg.b.mac && !eng->failed; e += 1u)
+        {
+            wf_dm_define_now_cold(eng, e);
+        }
+    }
+
+    // 2. The header, and for a unit that writes a depfile the files that the segment's recording listed beyond it (#5368).
+    if (seg == 0u)
+    {
+        wf_hdr_replay_guards_cold(eng, v);
+    }
     if (BUSTER_UNLIKELY(eng->dep_track))
     {
-        wf_dep_note_variant_cold(eng, pool, (uint32_t)(v - pool->vars), seg);
+        wf_dep_note_variant_cold(eng, pool, var, seg);
     }
 
-    // 3b. If replayed inside a parent header recording, merge this child's effects into the parent recorder!
-    eng->hdr_rec_active = parent_rec;
-    if (parent_rec && seg == 0u && !eng->failed)
+    // 3. The literals.
+    if (seg == 0u || *io_i64_base == UINT32_MAX)
     {
-        wf_hdr_rec_merge_variant_cold(eng, v, remap, child_ldef_kw, wf_dep_dir_is_sys(eng, call_dir_idx));
+        wf_hdr_copy_lits_cold(eng, v, io_i64_base, io_f64_base);
     }
+    tile->saw_float = tile->saw_float || v->has_float != 0u;
 
-    // 4. Copy i64 & f64 literals (once, with segment 0):
-    const uint32_t i64_base = seg == 0u ? eng->i64_count : *io_i64_base;
-    const uint32_t f64_base = seg == 0u ? eng->f64_count : *io_f64_base;
-    *io_i64_base = i64_base;
-    *io_f64_base = f64_base;
-    const uint32_t ni64 = seg == 0u ? v->i64_count : 0u;
-    const uint32_t nf64 = seg == 0u ? v->f64_count : 0u;
-    for (uint32_t i = 0u; i < ni64; i += 1u)
+    // 4. The tokens, unless they can wait in the pool for a mention (demand.c). What the tile has no room for goes to the spill.
+    uint32_t nt = sg.b.tok - sg.a.tok;
+    if (dseg != NULL && nt > 0u && wf_dm_activate_cold(eng, dseg, fill, *io_i64_base, *io_f64_base))
     {
-        const WfHdrI64Lit lit = pool->i64s[v->i64_start + i];
-        const uint32_t dst = eng->i64_count++;
-        eng->i64_pool[dst] = lit.val;
-        eng->i64_type[dst] = lit.ty;
-        eng->i64_is_ll[dst] = lit.is_ll;
-        eng->i64_src[dst] = 0u;
+        nt = 0u;
     }
-    for (uint32_t i = 0u; i < nf64; i += 1u)
-    {
-        const WfHdrF64Lit flt = pool->f64s[v->f64_start + i];
-        const uint32_t dst = eng->f64_count++;
-        eng->f64_pool[dst] = flt.bits;
-        eng->f64_kind[dst] = flt.kind;
-        eng->f64_ld_hi[dst] = flt.ld_hi;
-        eng->f64_src[dst] = 0u;
-    }
-    if (v->has_float != 0u)
-    {
-        tile->saw_float = true;
-    }
-
-    // 5. Blast post-PP tokens directly into WfTile (pure 2x memcpy when tok_batch_ok && !has_i64 && !has_f64!).
-    const uint32_t nt = sg.tok_b - sg.tok_a;
     const uint32_t max_tile = BUSTER_WF_TILE_MAX - 64u;
     const uint32_t avail = max_tile > fill ? (max_tile - fill) : 0u;
     const uint32_t fit = nt < avail ? nt : avail;
-    if (nt > 0u)
+    const uint8_t* const kinds = pool->tok_kind + sg.a.tok;
+    const uint32_t* const datas = pool->tok_data + sg.a.tok;
+    memcpy(tile->kind + fill, kinds, fit);
+    memcpy(tile->data + fill, datas, (size_t)fit * sizeof(uint32_t));
+    const bool literals = (v->i64_count | v->f64_count) != 0u;
+    for (uint32_t i = 0u; i < fit && BUSTER_UNLIKELY(literals); i += 64u)
     {
-        const uint8_t* const rk = pool->tok_kind + v->tok_start + sg.tok_a;
-        const uint32_t* const rd = (tok_batch_ok ? pool->tok_data_batch : pool->tok_data) + v->tok_start + sg.tok_a;
-        if (fit > 0u)
+        const uint32_t left = fit - i;
+        const __mmask64 in = left >= 64u ? ~(__mmask64)0 : (__mmask64)((UINT64_C(1) << left) - 1u);
+        const __m512i k = _mm512_maskz_loadu_epi8(in, (const void*)(kinds + i));
+        const uint64_t i64s = (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_INT64));
+        const uint64_t f64s = (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_FLOAT));
+        for (uint64_t m = i64s | f64s; m != 0u; m &= m - 1u)
         {
-            uint32_t* const td = tile->data + fill;
-            if (fit <= 64u)
-            {
-                const __mmask64 km = fit == 64u ? ~(__mmask64)0 : ((__mmask64)((UINT64_C(1) << fit) - 1u));
-                _mm512_storeu_si512((void*)(tile->kind + fill), _mm512_maskz_loadu_epi8(km, rk));
-                for (uint32_t ci = 0u; ci < fit; ci += 16u)
-                {
-                    const uint32_t cr = fit - ci;
-                    const __mmask16 dm = cr >= 16u ? ~(__mmask16)0 : (__mmask16)((1u << cr) - 1u);
-                    _mm512_storeu_si512((void*)(td + ci), _mm512_maskz_loadu_epi32(dm, rd + ci));
-                }
-            }
-            else
-            {
-                memcpy(tile->kind + fill, rk, fit);
-                memcpy(td, rd, (size_t)fit * sizeof(uint32_t));
-            }
-            const bool has_i64 = v->i64_count != 0u;
-            const bool has_f64 = v->has_float != 0u;
-            if (BUSTER_UNLIKELY(!tok_batch_ok || has_i64 || has_f64))
-            {
-                const __m512i v_ident = _mm512_set1_epi8((char)WF_TOK_IDENT);
-                const __m512i v_i64 = _mm512_set1_epi8((char)WF_TOK_INT64);
-                const __m512i v_f64 = _mm512_set1_epi8((char)WF_TOK_FLOAT);
-                uint32_t i = 0u;
-                while (i < fit)
-                {
-                    __m512i vk;
-                    if (i + 64u <= fit)
-                    {
-                        vk = _mm512_loadu_si512((const void*)(rk + i));
-                    }
-                    else
-                    {
-                        const __mmask64 tail_m = (UINT64_C(1) << (fit - i)) - 1u;
-                        vk = _mm512_maskz_loadu_epi8(tail_m, (const void*)(rk + i));
-                    }
-                    if (!tok_batch_ok)
-                    {
-                        uint64_t m_id = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_ident);
-                        while (m_id != 0u)
-                        {
-                            const uint32_t b = (uint32_t)__builtin_ctzll(m_id);
-                            m_id &= m_id - 1u;
-                            td[i + b] = remap[rd[i + b]];
-                        }
-                    }
-                    if (BUSTER_UNLIKELY(has_i64))
-                    {
-                        uint64_t m_i64 = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_i64);
-                        while (m_i64 != 0u)
-                        {
-                            const uint32_t b = (uint32_t)__builtin_ctzll(m_i64);
-                            m_i64 &= m_i64 - 1u;
-                            td[i + b] = i64_base + rd[i + b];
-                        }
-                    }
-                    if (BUSTER_UNLIKELY(has_f64))
-                    {
-                        uint64_t m_f64 = (uint64_t)_mm512_cmpeq_epi8_mask(vk, v_f64);
-                        while (m_f64 != 0u)
-                        {
-                            const uint32_t b = (uint32_t)__builtin_ctzll(m_f64);
-                            m_f64 &= m_f64 - 1u;
-                            td[i + b] = f64_base + rd[i + b];
-                        }
-                    }
-                    i += 64u;
-                }
-            }
+            tile->data[fill + i + (uint32_t)__builtin_ctzll(m)] += (i64s & m & (0u - m)) != 0u ? *io_i64_base : *io_f64_base;
         }
-        if (BUSTER_UNLIKELY(nt > fit))
-        {
-            for (uint32_t i = fit; i < nt; i += 1u)
-            {
-                const uint8_t k = rk[i];
-                uint32_t d = rd[i];
-                if (!tok_batch_ok && k == WF_TOK_IDENT)
-                {
-                    d = remap[d];
-                }
-                else if (BUSTER_UNLIKELY(k == WF_TOK_INT64))
-                {
-                    d = i64_base + d;
-                }
-                else if (BUSTER_UNLIKELY(k == WF_TOK_FLOAT))
-                {
-                    d = f64_base + d;
-                }
-                if (eng->pp_spill_tail < eng->pp_spill_cap)
-                {
-                    eng->pp_spill[eng->pp_spill_tail++] = (WfPpTok){
-                        .kind = k,
-                        .len = 0u,
-                        .flags = 0u,
-                        .hs_len = 0u,
-                        .data = d,
-                        .src_off = 0u,
-                        .hs_off = 0u,
-                    };
-                }
-                else
-                {
-                    eng->failed = true;
-                    eng->fail_reason = "hdr replay spill exhausted";
-                    break;
-                }
-            }
-        }
-        eng->stats.total_tokens += nt;
     }
-    const uint32_t nfill = fill + fit;
-    tile->count = nfill;
-    return nfill;
+    for (uint32_t i = fit; i < nt && !eng->failed; i += 1u)
+    {
+        const uint8_t k = kinds[i];
+        if (eng->pp_spill_tail < eng->pp_spill_cap)
+        {
+            eng->pp_spill[eng->pp_spill_tail] = (WfPpTok){ .kind = k, .data = datas[i] + (k == WF_TOK_INT64 ? *io_i64_base : (k == WF_TOK_FLOAT ? *io_f64_base : 0u)) };
+            eng->pp_spill_tail += 1u;
+        }
+        else
+        {
+            wf_fail_cold(eng, "hdr replay spill exhausted");
+        }
+    }
+    eng->stats.total_tokens += nt;
+    tile->count = fill + fit;
+    return fill + fit;
 }
 
-static uint32_t wf_hdr_cont_start_cold(
-    WfEngine* eng, const WfHdrVariant* v, uint32_t fill, uint32_t call_dir_idx, uint32_t i64_base, uint32_t f64_base);
+// The same for a segment whose tokens and definitions can all wait (demand.c): nothing is copied.
+BUSTER_WF_WARM_FE
+static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t fill, uint32_t seg, uint32_t* io_i64_base, uint32_t* io_f64_base)
+{
+    uint32_t result = 0u;
+    bool waits = false;
+    if (eng->dm != NULL && !eng->pp_has_line_macros)
+    {
+        const uint32_t s = seg == 0u ? v->dm_seg0 : eng->hdr_pool->ips[v->ip_start + seg - 1u].dm_seg;
+        WfDmSeg* const sg = &eng->dm->segs[s != 0u ? s - 1u : 0u];
+        if (s != 0u && sg->macs_lazy)
+        {
+            const uint32_t i64_base = seg == 0u ? UINT32_MAX : *io_i64_base;
+            const uint32_t f64_base = seg == 0u ? UINT32_MAX : *io_f64_base;
+            waits = sg->tok_n == 0u || wf_dm_activate_cold(eng, sg, fill, i64_base, f64_base);
+            if (waits)
+            {
+                if (sg->mac_n != 0u || sg->undef_n != 0u)
+                {
+                    wf_dm_apply_macs_cold(eng, sg);
+                }
+                if (seg == 0u && v->hdr_count != 0u)
+                {
+                    wf_hdr_replay_guards_cold(eng, v);
+                }
+                if (BUSTER_UNLIKELY(eng->dep_track))
+                {
+                    wf_dep_note_variant_cold(eng, eng->hdr_pool, (uint32_t)(v - eng->hdr_pool->vars), seg);
+                }
+                *io_i64_base = i64_base;
+                *io_f64_base = f64_base;
+                eng->tile->saw_float = eng->tile->saw_float || v->has_float != 0u;
+                eng->stats.total_tokens += sg->tok_n;
+                eng->tile->count = fill;
+                result = fill;
+            }
+        }
+    }
+    if (!waits)
+    {
+        result = wf_hdr_replay_seg_full_cold(eng, v, fill, seg, io_i64_base, io_f64_base);
+    }
+    return result;
+}
+
+static uint32_t wf_hdr_cont_start_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t fill, uint32_t i64_base, uint32_t f64_base);
+BUSTER_WF_WARM_FE
+static uint32_t wf_dm_walk_cold(WfEngine* eng, const WfHdrVariant* v0, uint32_t path_off, uint32_t fill);
+
+BUSTER_WF_WARM_FE
+static const WfHdrVariant* wf_hdr_try_match_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t dir_idx, const char* path);
 
 // Replays a matched variant: all of a flat one, or a compositional one's first segment, after which a continuation
 // frame performs its include points and replays the segments between them.
 BUSTER_WF_WARM_FE
 static uint32_t wf_hdr_apply_replay_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t fill)
 {
-    const uint32_t call_dir_idx = eng->hdr_replay_dir_idx;
-    eng->hdr_replay_dir_idx = UINT32_MAX;
-    uint32_t i64_base = 0u;
-    uint32_t f64_base = 0u;
-    uint32_t nfill = wf_hdr_replay_seg_cold(eng, v, fill, 0u, call_dir_idx, &i64_base, &f64_base);
-    if (v->ip_count != 0u && !eng->failed)
+    uint32_t nfill = fill;
+    const uint32_t path = eng->dm_path;
+    const uint32_t edge = eng->dm_edge;
+    eng->dm_path = UINT32_MAX;
+    eng->dm_edge = 0u;
+    bool taken = false;
+    if (edge != 0u)
     {
-        nfill = wf_hdr_cont_start_cold(eng, v, nfill, call_dir_idx, i64_base, f64_base);
+        // The unit was in this state before, at this header. If that can't be used, the header is matched as usual.
+        WfDmEdge* const e = &eng->dm->edges[edge - 1u];
+        taken = wf_dm_edge_take_cold(eng, e, fill);
+        if (!taken)
+        {
+            const WfVfsEntry* const ve = &eng->vfs_entries[e->vidx];
+            v = wf_hdr_try_match_cold(eng, ve->dev, ve->ino, ve->dir_idx, (const char*)(eng->src_arena + ve->path_off));
+            if (v == NULL)
+            {
+                wf_fail_cold(eng, "a header's recordings no longer hold");
+            }
+        }
+    }
+    if (taken || eng->failed)
+    {
+        eng->tile->count = fill;
+    }
+    else if (eng->dm != NULL && !eng->pp_has_line_macros && !eng->dep_track && !v->once)
+    {
+        nfill = wf_dm_walk_cold(eng, v, path, fill);
+    }
+    else
+    {
+        uint32_t i64_base = 0u;
+        uint32_t f64_base = 0u;
+        nfill = wf_hdr_replay_seg_cold(eng, v, fill, 0u, &i64_base, &f64_base);
+        if (v->ip_count != 0u && !eng->failed)
+        {
+            nfill = wf_hdr_cont_start_cold(eng, v, nfill, i64_base, f64_base);
+        }
     }
     return nfill;
-}
-
-// Whether segment seg (after include point seg) of a compositional variant holds in the macro state its child left:
-// the segment's dependencies, its plain identifiers that must not be macros, and the keywords the variant uses.
-BUSTER_WF_WARM_FE
-static bool wf_hdr_seg_ok_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t seg)
-{
-    WfHdrReplayPool* const pool = eng->hdr_pool;
-    bool ok = ((eng->is_macro_bits[0] & v->used_kw_mask[0]) | (eng->is_macro_bits[1] & v->used_kw_mask[1])) == 0u;
-    if (BUSTER_LIKELY(ok))
-    {
-        const uint32_t cur_epoch = eng->batch_ident_persist ? eng->batch_ident_epoch : 0u;
-        const bool fast_id = (cur_epoch != 0u && v->batch_epoch == cur_epoch);
-        if (BUSTER_LIKELY(fast_id))
-        {
-            uint16_t* const val_slot = (seg == 0u)
-                                           ? &pool->vars[(uint32_t)(v - pool->vars)].val_seg0
-                                           : &pool->ips[v->ip_start + seg - 1u].val_seg;
-            uint16_t val_idx = *val_slot;
-            if (BUSTER_UNLIKELY(val_idx == 0u))
-            {
-                const WfHdrSeg sg = wf_hdr_seg_bounds(pool, v, seg);
-                val_idx = wf_hdr_bake_val_seg_cold(pool, v, sg.dep_a, sg.dep_b, sg.sym_a, sg.sym_b, cur_epoch);
-                *val_slot = val_idx;
-            }
-            if (val_idx == 0xfffeu)
-            {
-                ok = true;
-            }
-            else if (BUSTER_LIKELY(val_idx != 0xffffu))
-            {
-                const WfBakedValSeg* const vs = &pool->baked_val_segs[val_idx - 1u];
-                if (BUSTER_LIKELY(vs->epoch == cur_epoch))
-                {
-                    ok = wf_hdr_check_baked_val(eng, pool, vs);
-                }
-                else
-                {
-                    const WfHdrSeg sg = wf_hdr_seg_bounds(pool, v, seg);
-                    ok = wf_hdr_check_fast_id_scalar_cold(eng, pool, v, sg.dep_a, sg.dep_b, sg.sym_a, sg.sym_b);
-                }
-            }
-            else
-            {
-                const WfHdrSeg sg = wf_hdr_seg_bounds(pool, v, seg);
-                ok = wf_hdr_check_fast_id_scalar_cold(eng, pool, v, sg.dep_a, sg.dep_b, sg.sym_a, sg.sym_b);
-            }
-        }
-        else
-        {
-            const WfHdrSeg sg = wf_hdr_seg_bounds(pool, v, seg);
-            ok = wf_hdr_check_slow_val_cold(eng, pool, v, sg.dep_a, sg.dep_b, sg.sym_a, sg.sym_b);
-        }
-    }
-    return ok;
 }
 
 // A segment does not hold: the continuation frame becomes the header's own frame again, at the line after include
@@ -5270,6 +3259,106 @@ static void wf_hdr_cont_fallback_cold(WfEngine* eng, const WfHdrVariant* v, uint
 
 BUSTER_WF_WARM_FE static uint64_t wf_pp_handle_include_ip_cold(WfEngine* eng, WfHdrIncPoint* ip);
 
+// A part of a header has recordings of its own under a key that no file has: the text after an include point, when the
+// recording that was replayed up to there does not hold any more, and each item of a conditional header. So a header
+// that branches on what its children or the unit define is still read as text once a branch.
+static inline uint64_t wf_hdr_part_dev(uint64_t dev)
+{
+    return ~dev;
+}
+
+static inline uint64_t wf_hdr_tail_ino(uint64_t ino, uint32_t off)
+{
+    return (ino << 24) ^ (uint64_t)off;
+}
+
+// Starts recording a part of a header, whose frame is on top and whose #if levels count from if_base.
+BUSTER_WF_WARM_FE
+static void wf_hdr_part_rec_start_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t dir_idx, uint32_t if_base)
+{
+    WfHdrReplayPool* const pool = eng->hdr_pool;
+    const uint32_t depth0 = pool->rec_depth;
+    if (eng->inc_depth <= BUSTER_WF_HR_REC_STACK && !eng->pp_deferred_macro)
+    {
+        wf_hdr_rec_start_cold(eng, dev, ino, dir_idx, eng->hdr_cache_count);
+        if (pool->rec_depth > depth0)
+        {
+            WfHdrRecorder* const rec = &pool->rec_stack[pool->rec_depth - 1u];
+            rec->part = true;
+            rec->if_depth_base = if_base;
+        }
+    }
+}
+
+// A conditional header's continuation frame is on top: its next active items are replayed. One without a recording that
+// holds is read as text from a frame of its own, and recorded; the frame's end comes back here.
+BUSTER_WF_WARM_FE
+static uint32_t wf_cond_hdr_advance_cold(WfEngine* eng, uint32_t fill)
+{
+    const uint32_t d = eng->inc_depth;
+    WfHdrCont* const c = &eng->inc_cont[d];
+    const uint32_t cidx = (uint32_t)c->hdr_idx;
+    WfCondHeader* const ch = &eng->hdr_pool->conds[cidx];
+    uint64_t* const live = eng->dm->cond_live[d];
+    const uint64_t dev = wf_hdr_part_dev(cidx);
+    const char* const path = (const char*)(eng->src_arena + eng->inc_stack[d].file_path_off);
+    bool text = false;
+    for (uint32_t w = 0u; w < 4u; w += 1u)
+    {
+        while (live[w] != 0u && !text && !eng->failed)
+        {
+            const uint32_t i = (w << 6) + (uint32_t)__builtin_ctzll(live[w]);
+            live[w] &= live[w] - 1u;
+            const uint32_t last = ch->item_var[i];
+            const WfHdrVariant* v = last != 0u ? &eng->hdr_pool->vars[last - 1u] : NULL;
+            if (v == NULL || !wf_hdr_fits(eng, v, eng->inc_stack[d].dir_idx, path) || !wf_hdr_seg_ok(eng, v, 0u))
+            {
+                v = wf_hdr_try_match_cold(eng, dev, (uint64_t)i + 1u, eng->inc_stack[d].dir_idx, path);
+                ch->item_var[i] = v != NULL ? (uint16_t)(v - eng->hdr_pool->vars + 1) : 0u;
+            }
+            if (v != NULL)
+            {
+                uint32_t i64_base = 0u;
+                uint32_t f64_base = 0u;
+                fill = wf_hdr_replay_seg_cold(eng, v, fill, 0u, &i64_base, &f64_base);
+            }
+            else
+            {
+                const WfCondItem* const it = &ch->items[i];
+                const uint32_t n = it->src_end - it->src_start;
+                const uint32_t s0 = wf_src_arena_alloc_cold(eng, n + 1u + BUSTER_WF_SRC_PAD);
+                if (!eng->failed)
+                {
+                    memcpy(eng->src_arena + s0, eng->src + it->src_start, n);
+                    eng->src_arena[s0 + n] = '\n';
+                    memset(eng->src_arena + s0 + n + 1u, 0, BUSTER_WF_SRC_PAD);
+                    eng->inc_stack[d].saved_pos = 0u;
+                    eng->inc_depth += 1u;
+                    WfIncFrame* const nf = &eng->inc_stack[eng->inc_depth];
+                    *nf = eng->inc_stack[d];
+                    nf->src_start = s0;
+                    nf->src_end = s0 + n + 1u;
+                    nf->saved_pos = s0;
+                    nf->line_off = s0;
+                    nf->line_num = 1;
+                    nf->if_depth_base = eng->pp_if_depth;
+                    eng->cur_src_start = nf->src_start;
+                    eng->cur_src_end = nf->src_end;
+                    eng->lex_pos = s0;
+                    wf_hdr_part_rec_start_cold(eng, dev, (uint64_t)i + 1u, nf->dir_idx, eng->pp_if_depth);
+                    text = true;
+                }
+            }
+        }
+    }
+    if (!text && !eng->failed)
+    {
+        c->var_plus1 = 0u;
+        (void)wf_pp_pop_include_cold(eng);
+    }
+    return fill;
+}
+
 // The continuation frame on top of the include stack goes on: it replays the segment after the include point it last
 // performed, then performs the next include point by running its #include directive again. It returns when a child
 // frame needs the lexer (and resumes when that frame pops), when the header's text takes over, or when the variant is
@@ -5282,22 +3371,48 @@ static uint32_t wf_hdr_cont_advance_cold(WfEngine* eng, uint32_t fill)
     {
         const uint32_t d = eng->inc_depth;
         WfHdrCont* const c = &eng->inc_cont[d];
-        const WfHdrVariant* const v = &eng->hdr_pool->vars[c->var_plus1 - 1u];
-        bool seg_ok = true;
-        if (c->next_ip > 0u)
+        if (c->var_plus1 == BUSTER_WF_CONT_COND)
         {
-            seg_ok = wf_hdr_seg_ok_cold(eng, v, c->next_ip);
-            if (seg_ok)
+            fill = wf_cond_hdr_advance_cold(eng, fill);
+            more = eng->inc_depth != 0u && eng->inc_cont[eng->inc_depth].var_plus1 != 0u && eng->lex_pos >= (uint64_t)eng->cur_src_end;
+            continue;
+        }
+        const WfHdrVariant* v = &eng->hdr_pool->vars[c->var_plus1 - 1u];
+        bool seg_ok = true;
+        if (c->next_ip > 0u && !c->seg_done && !wf_hdr_seg_ok(eng, v, c->next_ip))
+        {
+            // Another recording of the header from here on may hold.
+            const WfHdrCacheEntry* const ce = &eng->hdr_cache[c->hdr_idx];
+            const WfHdrIncPoint* const ip = &eng->hdr_pool->ips[v->ip_start + c->next_ip - 1u];
+            const uint64_t dev = wf_hdr_part_dev(ce->dev);
+            const uint64_t ino = wf_hdr_tail_ino(ce->ino, ip->next - ce->src_start);
+            const uint32_t dir_idx = eng->inc_stack[d].dir_idx;
+            const WfHdrVariant* const tail = wf_hdr_try_match_cold(eng, dev, ino, dir_idx, (const char*)(eng->src_arena + ce->path_off));
+            if (tail != NULL)
             {
-                uint32_t i64_base = c->i64_base;
-                uint32_t f64_base = c->f64_base;
-                fill = wf_hdr_replay_seg_cold(eng, v, fill, c->next_ip, UINT32_MAX, &i64_base, &f64_base);
+                uint32_t i64_base = 0u;
+                uint32_t f64_base = 0u;
+                fill = wf_hdr_replay_seg_cold(eng, tail, fill, 0u, &i64_base, &f64_base);
+                c->var_plus1 = (uint32_t)(tail - eng->hdr_pool->vars) + 1u;
+                c->next_ip = 0u;
+                c->i64_base = i64_base;
+                c->f64_base = f64_base;
+                v = tail;
             }
             else
             {
                 wf_hdr_cont_fallback_cold(eng, v, c->next_ip);
+                if (!eng->failed)
+                {
+                    wf_hdr_part_rec_start_cold(eng, dev, ino, dir_idx, c->if_base);
+                }
+                seg_ok = false;
                 more = false;
             }
+        }
+        else if (c->next_ip > 0u && !c->seg_done)
+        {
+            fill = wf_hdr_replay_seg_cold(eng, v, fill, c->next_ip, &c->i64_base, &c->f64_base);
         }
         if (seg_ok && c->next_ip >= v->ip_count)
         {
@@ -5309,11 +3424,12 @@ static uint32_t wf_hdr_cont_advance_cold(WfEngine* eng, uint32_t fill)
         {
             WfHdrIncPoint* const ip = &eng->hdr_pool->ips[v->ip_start + c->next_ip];
             c->next_ip += 1u;
+            c->seg_done = false;
             const uint64_t np = wf_pp_handle_include_ip_cold(eng, ip);
             if (eng->inc_depth > d)
             {
                 eng->lex_pos = np;
-                more = false;
+                more = eng->inc_cont[eng->inc_depth].var_plus1 != 0u;
             }
             else if (eng->hdr_replay_var != NULL)
             {
@@ -5330,8 +3446,7 @@ static uint32_t wf_hdr_cont_advance_cold(WfEngine* eng, uint32_t fill)
 // Pushes a compositional variant's continuation frame: an empty range with its header's path and directory, so its
 // directives resolve as in the header's own frame.
 BUSTER_WF_WARM_FE
-static uint32_t wf_hdr_cont_start_cold(
-    WfEngine* eng, const WfHdrVariant* v, uint32_t fill, uint32_t call_dir_idx, uint32_t i64_base, uint32_t f64_base)
+static uint32_t wf_hdr_cont_start_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t fill, uint32_t i64_base, uint32_t f64_base)
 {
     const int32_t hidx = wf_hdr_ino_find(eng, v->dev, v->ino);
     uint32_t nfill = fill;
@@ -5349,7 +3464,7 @@ static uint32_t wf_hdr_cont_start_cold(
         memset(nf, 0, sizeof(*nf));
         nf->line_off = ce->src_start;
         nf->line_num = 1;
-        nf->dir_idx = call_dir_idx;
+        nf->dir_idx = ce->dir_idx;
         nf->file_path_off = ce->path_off;
         nf->file_path_len = ce->path_len;
         nf->virt_file_off = ce->path_off;
@@ -5527,7 +3642,7 @@ static uint32_t wf_pp_macro_char_tok_cold(WfEngine* eng, WfCharConst cc, uint8_t
         }
         else if (BUSTER_LIKELY(eng->i64_count < BUSTER_WF_MAX_I64_POOL))
         {
-            result = eng->i64_count++;
+            result = wf_literal_slot(eng, &eng->i64_count);
             eng->i64_pool[result] = (uint64_t)cc.value;
             eng->i64_type[result] = cc.ty;
             eng->i64_is_ll[result] = 0u;
@@ -5627,7 +3742,7 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
             }
             else
             {
-                const uint32_t fid = eng->f64_count++;
+                const uint32_t fid = wf_literal_slot(eng, &eng->f64_count);
                 eng->f64_pool[fid] = bits;
                 eng->f64_kind[fid] = kind;
                 eng->f64_ld_hi[fid] = hi;
@@ -5827,7 +3942,7 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
 
                 if (BUSTER_LIKELY(eng->i64_count < BUSTER_WF_MAX_I64_POOL))
                 {
-                    const uint32_t idx = eng->i64_count++;
+                    const uint32_t idx = wf_literal_slot(eng, &eng->i64_count);
                     eng->i64_pool[idx] = val;
                     eng->i64_type[idx] = ty;
                     eng->i64_is_ll[idx] = mark;
@@ -6503,7 +4618,7 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                         int w = 0;
                         if (kind == WF_FLOAT_LIT_LONG_DOUBLE)
                         {
-                            // Keep the x87 type when the source spelling is absent (baked predefines, preamble snapshots).
+                            // Keep the x87 type when the source spelling is absent (baked predefines, header recordings).
                             char text[BUSTER_WF_REAL_SPELL_F80_MAX];
                             w = (int)wf_real_spell_f80(wf_f64_literal_ldouble(eng, t->data), text);
                             memcpy(dst, text, (uint32_t)w < cap ? (uint32_t)w : cap - 1u);
@@ -7445,7 +5560,7 @@ static __attribute__((noinline)) bool wf_pp_paste_pair_fast(
                 const uint64_t val = (uint64_t)cd;
                 const bool is_l = (l_cnt != 0u);
                 const uint32_t ty = is_l ? wf_ty_scalar(3u, is_u) : wf_ty_scalar(2u, true);
-                const uint32_t idx = eng->i64_count++;
+                const uint32_t idx = wf_literal_slot(eng, &eng->i64_count);
                 eng->i64_pool[idx] = val;
                 eng->i64_type[idx] = ty;
                 eng->i64_is_ll[idx] = (l_cnt >= 2u) ? 1u : 0u;
@@ -7581,9 +5696,6 @@ static inline uint32_t wf_pp_get_quoted_file(WfEngine* eng, uint32_t depth, uint
     return fr->quoted_file_off;
 }
 
-// WfMacro.dyn_kind of __VERSION__, a string constant, which the baked tables can't hold. It agrees with __GNUC__.
-#define BUSTER_WF_DYNAMIC_VERSION 0u
-
 BUSTER_WF_WARM_FE
 static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const WfPpTok* inv)
 {
@@ -7610,7 +5722,6 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     {
         // __FILE__ / __BASE_FILE__ (cached per WfIncFrame — O(1), zero arena bloat!)
         uint8_t flen = 0u;
-        eng->pp_dyn_unit_bound |= m->dyn_kind == 6u;
         const uint32_t soff = wf_pp_get_quoted_file(eng, m->dyn_kind == 6u ? 0u : eng->inc_depth, &flen);
         out.kind = WF_TOK_STR;
         out.data = soff;
@@ -7620,7 +5731,6 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     {
         // _Pragma (#5303): its operand follows in the tile; the end of this PP step takes them.
         eng->pp_pragma_pending = true;
-        eng->pp_dyn_unit_bound = true;
         out.kind = WF_TOK_PRAGMA_OP;
         out.data = inv->src_off;
         out.len = 7u;
@@ -7641,7 +5751,6 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     }
     else if (m->dyn_kind == 4u)
     {
-        eng->pp_dyn_unit_bound = true;
         if (!eng->pp_has_unit_time)
         {
             eng->pp_unit_time = time(NULL);
@@ -7660,7 +5769,6 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     }
     else
     {
-        eng->pp_dyn_unit_bound = true;
         if (!eng->pp_has_unit_time)
         {
             eng->pp_unit_time = time(NULL);
@@ -7827,7 +5935,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
             // If we are in the middle of substituting a function-like macro's body (after returning from a param prescan):
             if (fr->macro_id != 0u)
             {
-                const WfMacro* const m = &eng->macros[eng->macro_of_ident[fr->macro_id]];
+                const WfMacro* const m = &eng->macros[wf_mid_of(eng, fr->macro_id)];
                 const uint32_t bstart = m->tok_start;
                 const uint32_t bcount = m->tok_count;
                 const uint8_t* const bks = eng->pp_tok_kind + bstart;
@@ -8524,7 +6632,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
             {
                 const uint32_t id = tok.data;
                 const uint32_t mid = (id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u))
-                                         ? eng->macro_of_ident[id]
+                                         ? wf_mid_of(eng, id)
                                          : 0u;
                 if (mid == 0u || (tok.flags & BUSTER_WF_PP_NO_EXPAND) != 0u || wf_pp_hs_contains(eng, &tok, id))
                 {
@@ -9118,7 +7226,7 @@ static bool wf_pp_batch_pmac_lookup_cold(WfEngine* eng, uint32_t mid, uint32_t i
                         m.tok_start = dst_off;
                     }
                     eng->macros[mid] = m;
-                    wf_pp_sync_mac_fast_cache(eng, mid, &eng->macros[mid]);
+                    wf_pp_sync_mac_fast(eng, mid, &eng->macros[mid]);
                     hit = true;
                 }
                 break;
@@ -10009,7 +8117,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                         }
                         else if (eng->pp_has_line_macros)
                         {
-                            const uint32_t smid = eng->macro_of_ident[iid];
+                            const uint32_t smid = wf_mid_of(eng, iid);
                             if (smid != 0u && (eng->macros[smid].flags & BUSTER_WF_MAC_HAS_LINE) != 0u)
                             {
                                 body_has_line = true;
@@ -10458,7 +8566,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
             }
 
             *slot = m;
-            wf_pp_sync_mac_fast_cache(eng, mid, slot);
+            wf_pp_sync_mac_fast(eng, mid, slot);
             if (eng->batch_ident_persist && eng->hdr_pool != NULL && def_hash != 0u)
             {
                 wf_pp_batch_pmac_store_cold(eng, slot, def_hash);
@@ -10470,14 +8578,8 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
 BUSTER_WF_WARM_FE
 static void wf_pp_materialize_macro_cold(WfEngine* eng, uint32_t mid)
 {
-    wf_note_mac_cache_mut(eng, mid, 0u);
-    const uint32_t saved_src_used = eng->src_arena_used;
-    const bool saved_has_line = eng->pp_has_line_macros;
+    wf_note_mac_mut(eng, mid, 0u);
     wf_pp_parse_macro_body_cold(eng, mid, false);
-    if (BUSTER_UNLIKELY(mid <= eng->pre_hwm_macro))
-    {
-        wf_pre_keep_macro_text_cold(eng, saved_src_used, saved_has_line);
-    }
 }
 
 // Checks a function-like #define's parameters, which the body parser reads only when the macro is used (#6340). The '('
@@ -10777,43 +8879,48 @@ static bool wf_pp_redef_parsed_same_cold(WfEngine* eng, const WfMacro* old_m, co
 BUSTER_WF_PRESERVE_END_COLD
 static void wf_pp_check_redef_buf_cold(WfEngine* eng, uint32_t mid, const uint8_t* nb, uint32_t nlen)
 {
-    if (!wf_pp_in_system_header_cold(eng))
+    const WfMacro* const old_m = &eng->macros[mid];
+    const uint64_t rspan = (mid < BUSTER_WF_MAX_MACROS && eng->macro_raw_span != NULL) ? eng->macro_raw_span[mid] : 0u;
+    bool same = false;
+    if (old_m->mac_kind == WF_MAC_LAZY || rspan != 0u)
     {
-        const WfMacro* const old_m = &eng->macros[mid];
-        const uint64_t rspan = (mid < BUSTER_WF_MAX_MACROS && eng->macro_raw_span != NULL) ? eng->macro_raw_span[mid] : 0u;
-        bool same = false;
-        if (old_m->mac_kind == WF_MAC_LAZY || rspan != 0u)
+        const uint32_t ooff = old_m->mac_kind == WF_MAC_LAZY ? old_m->tok_start : (uint32_t)rspan;
+        const uint32_t olen = old_m->mac_kind == WF_MAC_LAZY ? old_m->tok_count : (uint32_t)(rspan >> 32);
+        const uint8_t* const ob = eng->src + ooff;
+        if (olen == nlen && (ob == nb || memcmp(ob, nb, olen) == 0))
         {
-            const uint32_t ooff = old_m->mac_kind == WF_MAC_LAZY ? old_m->tok_start : (uint32_t)rspan;
-            const uint32_t olen = old_m->mac_kind == WF_MAC_LAZY ? old_m->tok_count : (uint32_t)(rspan >> 32);
-            const uint8_t* const ob = eng->src + ooff;
-            if (olen == nlen && (ob == nb || memcmp(ob, nb, olen) == 0))
-            {
-                same = true;
-            }
-            else
-            {
-                same = wf_pp_redef_raw_same_cold(ob, olen, nb, nlen);
-            }
+            same = true;
         }
-        else if (old_m->mac_kind == WF_MAC_EMPTY)
+        else
         {
-            same = wf_pp_redef_raw_same_cold((const uint8_t*)"", 0u, nb, nlen);
+            same = wf_pp_redef_raw_same_cold(ob, olen, nb, nlen);
         }
-        else if (old_m->mac_kind == WF_MAC_SINGLE && old_m->single_kind == WF_TOK_INT)
+    }
+    else if (old_m->mac_kind == WF_MAC_EMPTY)
+    {
+        same = wf_pp_redef_raw_same_cold((const uint8_t*)"", 0u, nb, nlen);
+    }
+    else if (old_m->mac_kind == WF_MAC_SINGLE && old_m->single_kind == WF_TOK_INT)
+    {
+        char obuf[16];
+        const int olen = snprintf(obuf, sizeof(obuf), "%u", old_m->single_data);
+        same = olen > 0 && wf_pp_redef_raw_same_cold((const uint8_t*)obuf, (uint32_t)olen, nb, nlen);
+    }
+    else if (old_m->mac_kind != WF_MAC_DYNAMIC)
+    {
+        same = wf_pp_redef_parsed_same_cold(eng, old_m, nb, nlen);
+    }
+    if (!same && wf_pp_in_system_header_cold(eng))
+    {
+        // Let through, but not for a unit that comes to this header in another way: it is read as text each time.
+        if (eng->hdr_rec_active)
         {
-            char obuf[16];
-            const int olen = snprintf(obuf, sizeof(obuf), "%u", old_m->single_data);
-            same = olen > 0 && wf_pp_redef_raw_same_cold((const uint8_t*)obuf, (uint32_t)olen, nb, nlen);
+            wf_hdr_rec_abort_cold(eng);
         }
-        else if (old_m->mac_kind != WF_MAC_DYNAMIC)
-        {
-            same = wf_pp_redef_parsed_same_cold(eng, old_m, nb, nlen);
-        }
-        if (!same)
-        {
-            wf_fail_cold(eng, "macro redefined");
-        }
+    }
+    else if (!same)
+    {
+        wf_fail_cold(eng, "macro redefined");
     }
 }
 
@@ -10894,7 +9001,7 @@ static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t 
             m.ident_id = id;
             if (raw_len == 0u)
             {
-                const uint32_t prev_mid = eng->macro_of_ident[id];
+                const uint32_t prev_mid = wf_mid_of(eng, id);
                 if (BUSTER_UNLIKELY(prev_mid != 0u && eng->pp_strict_ansi && !eng->pp_allow_redef && eng->macros[prev_mid].mac_kind != WF_MAC_NONE))
                 {
                     wf_pp_check_redef_raw_cold(eng, prev_mid, after_name, 0u);
@@ -10909,7 +9016,7 @@ static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t 
                     wf_pp_install_macro_hashed(eng, id, &m, is_new_ident, np, name_len, hash, t1e);
                     if (BUSTER_UNLIKELY(eng->batch_mode))
                     {
-                        const uint32_t mid = eng->macro_of_ident[id];
+                        const uint32_t mid = wf_mid_of(eng, id);
                         const uint64_t dh = UINT64_C(0x1111111111111111);
                         if (mid != 0u)
                         {
@@ -11138,7 +9245,7 @@ static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t 
                         }
                     }
                 }
-                const uint32_t prev_mid = eng->macro_of_ident[id];
+                const uint32_t prev_mid = wf_mid_of(eng, id);
                 if (BUSTER_UNLIKELY(prev_mid != 0u && eng->pp_strict_ansi && !eng->pp_allow_redef && !eng->failed && eng->macros[prev_mid].mac_kind != WF_MAC_NONE))
                 {
                     wf_pp_check_redef_raw_cold(eng, prev_mid, after_name, (uint32_t)raw_len);
@@ -11150,7 +9257,7 @@ static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t 
                         eng->macro_raw_span[prev_mid] = 0u;
                     }
                     wf_pp_install_macro_hashed(eng, id, &m, is_new_ident, np, name_len, hash, t1e);
-                    const uint32_t mid = eng->macro_of_ident[id];
+                    const uint32_t mid = wf_mid_of(eng, id);
                     if (BUSTER_UNLIKELY(eng->batch_mode))
                     {
                         const uint64_t dh = wf_hash_bytes64(src + after_name, (uint32_t)raw_len);
@@ -13143,7 +11250,6 @@ static void wf_cond_hdr_build_cold(
                     const uint32_t cidx = pool->cond_count;
                     WfCondHeader* const ch = &pool->conds[cidx];
                     memset(ch, 0, sizeof(*ch));
-                    ch->batch_epoch = eng->batch_ident_epoch;
                     ch->item_count = (uint16_t)item_count;
                     ch->cond_count = (uint16_t)cond_count;
                     for (uint32_t i = 0u; i < item_count; i += 1u)
@@ -13214,316 +11320,109 @@ static void wf_cond_hdr_build_cold(
     }
 }
 
+// Takes a conditional header by its index at an #include after which the includer goes on at resume_pos: the items whose conditions
+// hold and all that is unconditional are replayed one by one (wf_cond_hdr_advance_cold). False for a header that isn't known as one;
+// allow_build lets it be looked at.
 BUSTER_WF_WARM_FE
 static bool wf_cond_hdr_try_cold(
     WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t src_start, uint32_t src_end,
     uint32_t path_off, uint32_t path_len, uint32_t dir_idx, uint64_t resume_pos,
     bool allow_build, uint64_t* out_pos)
 {
-    bool result;
-    bool done = false;
-    if (!eng->batch_ident_persist || eng->pp_deferred_macro || src_start < BUSTER_WF_VFS_BASE(eng) || eng->hdr_pool == NULL)
+    WfHdrReplayPool* const pool = eng->hdr_pool;
+    WfHdrInoSlot* target = NULL;
+    if (pool != NULL && !eng->hdr_rec_active && !eng->pp_deferred_macro && src_start >= BUSTER_WF_VFS_BASE(eng) && eng->inc_depth + 2u < BUSTER_WF_MAX_INC_DEPTH)
     {
-        result = false;
-    }
-    else
-    {
-        WfHdrReplayPool* const pool = eng->hdr_pool;
-        uint32_t hslot = wf_hdr_ino_hash(dev, ino);
-        WfHdrInoSlot* target = NULL;
-        for (uint32_t pr = 0u; pr < 64u; pr += 1u)
+        uint32_t slot = wf_hdr_ino_hash(dev, ino);
+        for (uint32_t pr = 0u; pr < 64u && (pool->ino_ht[slot].dev | pool->ino_ht[slot].ino) != 0u && target == NULL; pr += 1u)
         {
-            WfHdrInoSlot* const s = &pool->ino_ht[hslot];
-            if (s->dev == 0u && s->ino == 0u)
-            {
-                result = false;
-                done = true;
-                break;
-            }
-            if (s->dev == dev && s->ino == ino)
-            {
-                target = s;
-                break;
-            }
-            hslot = (hslot + 1u) & (BUSTER_WF_HR_INO_HT - 1u);
+            target = pool->ino_ht[slot].dev == dev && pool->ino_ht[slot].ino == ino ? &pool->ino_ht[slot] : NULL;
+            slot = (slot + 1u) & (BUSTER_WF_HR_INO_HT - 1u);
         }
-        if (!done)
+        if (target != NULL && target->cond_state == 0u && target->var_count != 0u && allow_build)
         {
-            if (target == NULL)
-            {
-                result = false;
-            }
-            else
-            {
-                if (target->cond_state == 0u)
-                {
-                    if (!allow_build || target->var_count == 0u)
-                    {
-                        result = false;
-                        done = true;
-                    }
-                    else
-                    {
-                        wf_cond_hdr_build_cold(eng, pool, target, src_start, src_end);
-                    }
-                }
-                if (!done)
-                {
-                    const uint8_t cs = target->cond_state;
-                    if (cs == 0u || cs > BUSTER_WF_CH_MAX)
-                    {
-                        result = false;
-                    }
-                    else
-                    {
-                        const uint32_t cidx = (uint32_t)cs - 1u;
-                        const WfCondHeader* const ch = &pool->conds[cidx];
-                        if (BUSTER_UNLIKELY(ch->batch_epoch != eng->batch_ident_epoch))
-                        {
-                            result = false;
-                        }
-                        else
-                        {
-                            const uint64_t* const def_bits = eng->is_defined_bits;
-                            const uint32_t ccount = ch->cond_count;
-                            uint64_t active_items[4] = { 0u, 0u, 0u, 0u };
-                            bool any_cond = false;
-
-                            if (BUSTER_LIKELY(!eng->hdr_rec_active))
-                            {
-                                // Branchless scalar L1D bitset probe with precomputed (neg_word, neg_shift) (#5490 M4b):
-                                // vectorize(disable) prevents Clang from emitting Zen 5 microcoded vpgatherqq;
-                                // nid == 0 maps to (0, 0) where is_defined_bits[0] bit 0 is invariantly 0 (valid IDs >= 1).
-                                const WfCondGuard* const guards = ch->guards;
-                                for (uint32_t base = 0u; base < ccount; base += 64u)
-                                {
-                                    const uint32_t end = (base + 64u < ccount) ? (base + 64u) : ccount;
-                                    uint64_t hit = 0u;
+            wf_cond_hdr_build_cold(eng, pool, target, src_start, src_end);
+        }
+    }
+    const uint32_t cond = target != NULL ? target->cond_state : 0u;
+    const bool result = cond != 0u && cond <= BUSTER_WF_CH_MAX && wf_dm_ensure_cold(eng) != NULL;
+    if (result)
+    {
+        const uint32_t cidx = cond - 1u;
+        const WfCondHeader* const ch = &pool->conds[cidx];
+        const uint64_t* const def_bits = eng->is_defined_bits;
+        const uint32_t ccount = ch->cond_count;
+        uint64_t active[4] = { 0u, 0u, 0u, 0u };
+        // Branchless scalar L1D bitset probe with precomputed (neg_word, neg_shift) (#5490 M4b):
+        // vectorize(disable) prevents Clang from emitting Zen 5 microcoded vpgatherqq;
+        // nid == 0 maps to (0, 0) where is_defined_bits[0] bit 0 is invariantly 0 (valid IDs >= 1).
+        const WfCondGuard* const guards = ch->guards;
+        for (uint32_t base = 0u; base < ccount; base += 64u)
+        {
+            const uint32_t end = (base + 64u < ccount) ? (base + 64u) : ccount;
+            uint64_t hit = 0u;
 #pragma clang loop vectorize(disable)
-                                    for (uint32_t bi = base; bi < end; bi += 1u)
-                                    {
-                                        const WfCondGuard g = guards[bi];
-                                        const uint64_t ok =
-                                            ((def_bits[g.pos_word] >> g.pos_shift) & ~(def_bits[g.neg_word] >> g.neg_shift)) & 1u;
-                                        hit |= ok << (bi - base);
-                                    }
-                                    if (BUSTER_UNLIKELY(hit != 0u))
-                                    {
-                                        any_cond = true;
-                                        do
-                                        {
-                                            const uint32_t idx = base + (uint32_t)__builtin_ctzll(hit);
-                                            hit &= hit - 1u;
-                                            const uint32_t islot = guards[idx].item_slot;
-                                            active_items[islot >> 6] |= UINT64_C(1) << (islot & 63u);
-                                        }
-                                        while (hit != 0u);
-                                    }
-                                }
-                            }
-                            else
-                            {
-                                // Inside an outer recorded header: record exact macro dependencies for every guard into the parent recorder.
-                                for (uint32_t bi = 0u; bi < ccount; bi += 1u)
-                                {
-                                    const uint32_t pid = ch->pos_id[bi];
-                                    const bool pdef = ((def_bits[pid >> 6] >> (pid & 63u)) & 1u) != 0u;
-                                    wf_hdr_rec_dep_id_cold(eng, pid, pdef ? 2u : 0u, 0u);
-                                    if (pdef)
-                                    {
-                                        const uint32_t nid = ch->neg_id[bi];
-                                        if (nid != 0u)
-                                        {
-                                            const bool ndef = ((def_bits[nid >> 6] >> (nid & 63u)) & 1u) != 0u;
-                                            wf_hdr_rec_dep_id_cold(eng, nid, ndef ? 2u : 0u, 0u);
-                                            if (!ndef)
-                                            {
-                                                const uint32_t islot = ch->guards[bi].item_slot;
-                                                active_items[islot >> 6] |= UINT64_C(1) << (islot & 63u);
-                                                any_cond = true;
-                                            }
-                                        }
-                                        else
-                                        {
-                                            const uint32_t islot = ch->guards[bi].item_slot;
-                                            active_items[islot >> 6] |= UINT64_C(1) << (islot & 63u);
-                                            any_cond = true;
-                                        }
-                                    }
-                                }
-                            }
-                            if (BUSTER_UNLIKELY(eng->pre_capturing && eng->pre_pool != NULL))
-                            {
-                                for (uint32_t bi = 0u; bi < ccount; bi += 1u)
-                                {
-                                    wf_pre_note_id_cold(eng, ch->pos_id[bi], true);
-                                    if (ch->neg_id[bi] != 0u)
-                                    {
-                                        wf_pre_note_id_cold(eng, ch->neg_id[bi], true);
-                                    }
-                                }
-                                for (uint32_t di = 0u; di < (uint32_t)ch->du_count; di += 1u)
-                                {
-                                    wf_pre_note_id_cold(eng, ch->du_ids[di], false);
-                                }
-                            }
-
-                            // Repeat no-op exit: if no conditional blocks fired and all pure #define/#undef symbols still match post-run state!
-                            if (!any_cond && ch->du_count > 0u && (eng->cond_ran_mask & (UINT32_C(1) << cidx)) != 0u &&
-                                !(eng->pp_strict_ansi && !(wf_dep_dir_is_sys(eng, dir_idx) || wf_pp_in_system_header_cold(eng))))
-                            {
-                                bool noop_skip = true;
-                                const uint16_t dmask = eng->cond_ran_du_def_mask[cidx];
-                                for (uint32_t di = 0u; di < (uint32_t)ch->du_count; di += 1u)
-                                {
-                                    const uint32_t did = ch->du_ids[di];
-                                    const bool is_def = ((def_bits[did >> 6] >> (did & 63u)) & 1u) != 0u;
-                                    const bool was_def = ((dmask >> di) & 1u) != 0u;
-                                    if (is_def != was_def)
-                                    {
-                                        noop_skip = false;
-                                        break;
-                                    }
-                                    if (is_def)
-                                    {
-                                        const uint32_t mid = (((eng->is_macro_bits[did >> 6] >> (did & 63u)) & 1u) != 0u) ? eng->macro_of_ident[did] : 0u;
-                                        const uint64_t dh = mid != 0u ? eng->macro_def_hash[mid] : 0u;
-                                        if (dh != eng->cond_ran_du_hash[cidx][di])
-                                        {
-                                            noop_skip = false;
-                                            break;
-                                        }
-                                    }
-                                }
-                                if (noop_skip)
-                                {
-                                    if (BUSTER_UNLIKELY(eng->hdr_rec_active))
-                                    {
-                                        for (uint32_t di = 0u; di < (uint32_t)ch->du_count; di += 1u)
-                                        {
-                                            const uint32_t did = ch->du_ids[di];
-                                            const bool was_def = ((dmask >> di) & 1u) != 0u;
-                                            if (!was_def)
-                                            {
-                                                wf_hdr_rec_dep_id_cold(eng, did, 0u, 0u);
-                                            }
-                                            else
-                                            {
-                                                const uint32_t mid = (((eng->is_macro_bits[did >> 6] >> (did & 63u)) & 1u) != 0u) ? eng->macro_of_ident[did] : 0u;
-                                                wf_hdr_rec_dep_id_cold(eng, did, mid != 0u ? 1u : 2u, eng->cond_ran_du_hash[cidx][di]);
-                                            }
-                                        }
-                                    }
-                                    *out_pos = resume_pos;
-                                    result = true;
-                                    done = true;
-                                }
-                            }
-                            if (!done)
-                            {
-                                // Splice active items contiguously into per-TU src_arena via set-bit scan (avoids Zen 5 VPGATHERDQ auto-vec!).
-                                const uint32_t nwords = ((uint32_t)ch->item_count + 63u) >> 6;
-                                uint64_t live[4];
-                                uint32_t total_bytes = 0u;
-                                for (uint32_t w = 0u; w < nwords; w += 1u)
-                                {
-                                    uint64_t m = active_items[w] | ch->span_mask[w];
-                                    live[w] = m;
-                                    const uint32_t base = w << 6;
-                                    while (m != 0u)
-                                    {
-                                        const uint32_t i = base + (uint32_t)__builtin_ctzll(m);
-                                        m &= m - 1u;
-                                        const WfCondItem* const it = &ch->items[i];
-                                        total_bytes += (it->src_end - it->src_start) + 1u;
-                                    }
-                                }
-                                if (total_bytes == 0u)
-                                {
-                                    *out_pos = resume_pos;
-                                    result = true;
-                                }
-                                else
-                                {
-                                    const uint32_t aligned_off = (eng->src_arena_used + 7u) & ~7u;
-                                    if ((uint64_t)aligned_off + (uint64_t)total_bytes + (uint64_t)BUSTER_WF_SRC_PAD + 256u > (uint64_t)BUSTER_WF_VFS_BASE(eng))
-                                    {
-                                        result = false;
-                                    }
-                                    else
-                                    {
-                                        const uint32_t s0 = wf_src_arena_alloc_cold(eng, total_bytes + BUSTER_WF_SRC_PAD);
-                                        if (eng->failed)
-                                        {
-                                            result = false;
-                                        }
-                                        else
-                                        {
-                                            uint32_t cur = s0;
-                                            uint8_t* const restrict dst_a = eng->src_arena;
-                                            const uint8_t* const restrict src_a = eng->src;
-                                            for (uint32_t w = 0u; w < nwords; w += 1u)
-                                            {
-                                                uint64_t m = live[w];
-                                                const uint32_t base = w << 6;
-                                                while (m != 0u)
-                                                {
-                                                    const uint32_t i = base + (uint32_t)__builtin_ctzll(m);
-                                                    m &= m - 1u;
-                                                    const WfCondItem* const it = &ch->items[i];
-                                                    const uint32_t slen = it->src_end - it->src_start;
-                                                    if (slen > 0u)
-                                                    {
-                                                        memcpy(dst_a + cur, src_a + it->src_start, slen);
-                                                        cur += slen;
-                                                        if (dst_a[cur - 1u] != '\n')
-                                                        {
-                                                            dst_a[cur++] = '\n';
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            memset(dst_a + cur, 0, BUSTER_WF_SRC_PAD);
-
-                                            eng->inc_stack[eng->inc_depth].saved_pos = (uint32_t)resume_pos;
-                                            eng->inc_depth += 1u;
-                                            WfIncFrame* const nf = &eng->inc_stack[eng->inc_depth];
-                                            nf->src_start = s0;
-                                            nf->src_end = cur;
-                                            nf->saved_pos = s0;
-                                            nf->line_off = s0;
-                                            nf->line_num = 1;
-                                            nf->dir_idx = dir_idx;
-                                            nf->file_path_off = path_off;
-                                            nf->file_path_len = path_len;
-                                            nf->virt_file_off = path_off;
-                                            nf->virt_file_len = path_len;
-                                            nf->quoted_file_len = 0u;
-                                            nf->if_depth_base = eng->pp_if_depth;
-                                            nf->hdr_idx = -1;
-                                            eng->cur_src_start = s0;
-                                            eng->cur_src_end = cur;
-                                            if (ch->du_count > 0u)
-                                            {
-                                                eng->cond_active_cidx = (uint8_t)cidx;
-                                                eng->cond_active_inc_depth = (uint8_t)eng->inc_depth;
-                                            }
-                                            *out_pos = (uint64_t)s0;
-                                            result = true;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+            for (uint32_t bi = base; bi < end; bi += 1u)
+            {
+                const WfCondGuard g = guards[bi];
+                const uint64_t ok = ((def_bits[g.pos_word] >> g.pos_shift) & ~(def_bits[g.neg_word] >> g.neg_shift)) & 1u;
+                hit |= ok << (bi - base);
+            }
+            for (; BUSTER_UNLIKELY(hit != 0u); hit &= hit - 1u)
+            {
+                const uint32_t item = guards[base + (uint32_t)__builtin_ctzll(hit)].item_slot;
+                active[item >> 6] |= UINT64_C(1) << (item & 63u);
             }
         }
-    }
-    if (BUSTER_UNLIKELY(result && eng->dep_track))
-    {
-        // The header was applied or skipped whole without an hdr_cache entry: a depfile still lists it (#5368).
-        wf_dep_note_cond_cold(eng, path_off, path_len, dir_idx);
+        // Nothing is left to do where no condition holds and what it defines and undefines each time is as its last run left it.
+        bool same = (active[0] | active[1] | active[2] | active[3]) == 0u && ch->du_count > 0u && (eng->cond_ran_mask & (UINT32_C(1) << cidx)) != 0u;
+        for (uint32_t di = 0u; di < (uint32_t)ch->du_count && same; di += 1u)
+        {
+            const uint32_t id = ch->du_ids[di];
+            const bool defined = ((def_bits[id >> 6] >> (id & 63u)) & 1u) != 0u;
+            uint64_t hash = 0u;
+            const bool macro = defined && ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u && wf_mac_hash_of(eng, id, &hash);
+            same = defined == (((eng->cond_ran_du_def_mask[cidx] >> di) & 1u) != 0u) && (!defined || (macro ? hash : 0u) == eng->cond_ran_du_hash[cidx][di]);
+        }
+        if (same)
+        {
+            *out_pos = resume_pos;
+        }
+        else
+        {
+            eng->inc_stack[eng->inc_depth].saved_pos = (uint32_t)resume_pos;
+            eng->inc_depth += 1u;
+            const uint32_t d = eng->inc_depth;
+            WfIncFrame* const nf = &eng->inc_stack[d];
+            memset(nf, 0, sizeof(*nf));
+            nf->line_num = 1;
+            nf->line_off = src_start;
+            nf->dir_idx = dir_idx;
+            nf->file_path_off = path_off;
+            nf->file_path_len = path_len;
+            nf->virt_file_off = path_off;
+            nf->virt_file_len = path_len;
+            nf->if_depth_base = eng->pp_if_depth;
+            nf->hdr_idx = -1;
+            eng->cur_src_start = 0u;
+            eng->cur_src_end = 0u;
+            eng->inc_cont[d] = (WfHdrCont){ .var_plus1 = BUSTER_WF_CONT_COND, .hdr_idx = (int32_t)cidx, .if_base = eng->pp_if_depth };
+            for (uint32_t w = 0u; w < 4u; w += 1u)
+            {
+                eng->dm->cond_live[d][w] = active[w] | ch->span_mask[w];
+            }
+            if (ch->du_count > 0u)
+            {
+                eng->cond_active_cidx = (uint8_t)cidx;
+                eng->cond_active_inc_depth = (uint8_t)d;
+            }
+            *out_pos = 0u;
+        }
+        if (BUSTER_UNLIKELY(eng->dep_track))
+        {
+            // The header has no hdr_cache entry: a depfile still lists it (#5368).
+            wf_dep_note_cond_cold(eng, path_off, path_len, dir_idx);
+        }
     }
     return result;
 }
@@ -13534,21 +11433,8 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
     uint64_t result;
     bool done = false;
     WfHdrCacheEntry* const ce = &eng->hdr_cache[hit];
-    if (BUSTER_UNLIKELY(eng->dep_track))
-    {
-        eng->dep_enter_counter += 1u;
-        WfDepBuf* const dep = wf_dep_ensure_cold(eng);
-        if (dep != NULL)
-        {
-            dep->enter_seq[hit] = eng->dep_enter_counter;
-        }
-    }
     if (!ce->pragma_once && !ce->guard_checked)
     {
-        if ((uint32_t)hit < eng->pre_hwm_hdr && !eng->batch_ident_persist)
-        {
-            eng->pre_mut_mask |= BUSTER_WF_PMUT_HDR_CACHE;
-        }
         const uint32_t gep = ce->guard_endif_pos;
         ce->guard_checked = true;
         uint32_t goff = 0u;
@@ -13647,6 +11533,18 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
         }
         if (!done)
         {
+            if (eng->dm != NULL && eng->inc_depth == 0u)
+            {
+                // The unit's own text enters the header again.
+                if (ce->vfs_idx >= 0)
+                {
+                    (void)wf_dm_own_include_cold(eng, (uint32_t)ce->vfs_idx, false);
+                }
+                else
+                {
+                    eng->dm->env = 0u;
+                }
+            }
             if (allow_replay && wf_hdr_replay_on(eng) && !eng->pp_deferred_macro)
             {
                 uint64_t cpos = 0u;
@@ -13657,11 +11555,11 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
                 }
                 else
                 {
-                    const WfHdrVariant* const rv = wf_hdr_try_match_cold(eng, ce->dev, ce->ino, dir_idx);
+                    const WfHdrVariant* const rv = wf_hdr_try_match_cold(eng, ce->dev, ce->ino, dir_idx, (const char*)(eng->src_arena + ce->path_off));
                     if (rv != NULL)
                     {
                         eng->hdr_replay_var = rv;
-                        eng->hdr_replay_dir_idx = dir_idx;
+                        eng->dm_path = ce->path_off;
                         eng->lex_stopped_at_dir = true;
                         result = resume_pos;
                         done = true;
@@ -13848,12 +11746,11 @@ static uint64_t wf_pp_push_fd_cold(
             {
                 if (allow_replay && wf_hdr_replay_on(eng) && !eng->pp_deferred_macro)
                 {
-                    const WfHdrVariant* const rv = wf_hdr_try_match_cold(eng, (uint64_t)st->st_dev, (uint64_t)st->st_ino, dir_idx);
+                    const WfHdrVariant* const rv = wf_hdr_try_match_cold(eng, (uint64_t)st->st_dev, (uint64_t)st->st_ino, dir_idx, full_path);
                     if (rv != NULL)
                     {
                         wf_hdr_fd_done(eng, fd);
                         eng->hdr_replay_var = rv;
-                        eng->hdr_replay_dir_idx = dir_idx;
                         eng->lex_stopped_at_dir = true;
                         result = resume_pos;
                         done = true;
@@ -14438,12 +12335,390 @@ static bool wf_pp_parse_computed_inc_cold(
     return ok;
 }
 
+// Finds the include guard of a header that no unit asked for so far.
+BUSTER_WF_COLD
+static void wf_vfs_find_guard_cold(WfEngine* eng, uint32_t vidx)
+{
+    WfVfsEntry* const ve = &eng->vfs_entries[vidx];
+    uint32_t goff = 0u;
+    const uint32_t glen = wf_pp_detect_guard_cold(eng, ve->src_start, ve->src_end, &goff);
+    ve->guard_checked = true;
+    ve->guard_off = glen > 0u && glen < 65535u ? goff : 0u;
+    ve->guard_len = (uint16_t)(glen < 65535u ? glen : 0u);
+}
+
+// ---------------------------------------------------------------------------
+// The walk of a header on demand (demand.c)
+// ---------------------------------------------------------------------------
+
+// A header on the walk.
+typedef struct WfDmLevel WfDmLevel;
+struct WfDmLevel
+{
+    const WfHdrVariant* v;    // the recording whose segments it takes
+    const WfHdrVariant* root; // the one that it was entered with, which registers the header
+    uint32_t next;            // the segment to take next, then the include point after it
+    uint32_t i64_base;
+    uint32_t f64_base;
+    uint32_t path_off;
+};
+
+enum WfDmStep
+{
+    WF_DM_SKIP = 0, // the include point is done
+    WF_DM_ENTER,    // its header is entered
+    WF_DM_STUCK,    // the general way has to perform it
+    WF_DM_PART,     // ... or the rest of a conditional header's items
+};
+
+// Takes segment seg of v at fill: its tokens and macros wait, or it is replayed in full.
+static inline uint32_t wf_dm_take_seg(WfEngine* eng, const WfHdrVariant* v, uint32_t seg, uint32_t fill, uint32_t* i64_base, uint32_t* f64_base)
+{
+    const uint32_t s = seg == 0u ? v->dm_seg0 : eng->hdr_pool->ips[v->ip_start + seg - 1u].dm_seg;
+    WfDmSeg* const sg = &eng->dm->segs[s != 0u ? s - 1u : 0u];
+    uint32_t result = fill;
+    if (BUSTER_LIKELY(s != 0u && sg->macs_lazy && (sg->tok_n == 0u || wf_dm_activate_cold(eng, sg, fill, *i64_base, *f64_base))))
+    {
+        if ((sg->word_n | sg->undef_n) != 0u)
+        {
+            wf_dm_apply_macs_cold(eng, sg);
+        }
+        eng->tile->saw_float = eng->tile->saw_float || v->has_float != 0u;
+        WfDemand* const dm = eng->dm;
+        dm->walk[dm->walk_n & (BUSTER_WF_DM_MAX_PATH - 1u)] = s - 1u;
+        dm->walk_n += 1u;
+    }
+    else
+    {
+        eng->dm->building = 0u;
+        result = wf_hdr_replay_seg_full_cold(eng, v, fill, seg, i64_base, f64_base);
+    }
+    return result;
+}
+
+// Runs the conditional header that the index follows. PART: cond_left has the items that are left, from one without a
+// recording that holds.
+BUSTER_WF_WARM_FE
+static uint32_t wf_dm_run_cond_cold(WfEngine* eng, const WfVfsEntry* ve, uint32_t* io_fill)
+{
+    WfDemand* const dm = eng->dm;
+    const char* const path = (const char*)(eng->src_arena + ve->path_off);
+    const uint32_t cidx = dm->cond - 1u;
+    WfCondHeader* const ch = &eng->hdr_pool->conds[cidx];
+    uint32_t step = WF_DM_SKIP;
+    if (!dm->cond_known)
+    {
+        wf_dm_cond_read_cold(eng);
+    }
+    uint64_t run[4] = { 0u, 0u, 0u, 0u };
+    uint64_t any = 0u;
+    for (uint32_t w = 0u; w < 4u; w += 1u)
+    {
+        any |= dm->cond_need[w] & ~dm->cond_have[w];
+    }
+    if (any != 0u)
+    {
+        for (uint32_t w = 0u; w < 4u; w += 1u)
+        {
+            for (uint64_t m = dm->cond_need[w] & ~dm->cond_have[w]; m != 0u; m &= m - 1u)
+            {
+                const uint32_t item = ch->guards[(w << 6) + (uint32_t)__builtin_ctzll(m)].item_slot;
+                run[item >> 6] |= UINT64_C(1) << (item & 63u);
+            }
+        }
+    }
+    const WfHdrVariant* const vars = eng->hdr_pool->vars;
+    bool all = any != 0u || !dm->cond_quiet;
+    for (uint32_t w = 0u; w < 4u; w += 1u)
+    {
+        // An unconditional item with conditions of its own may have something to do.
+        for (uint64_t m = all ? 0u : dm->cond_open[w]; m != 0u; m &= m - 1u)
+        {
+            const uint32_t i = (w << 6) + (uint32_t)__builtin_ctzll(m);
+            const uint32_t last = ch->item_var[i];
+            const WfHdrVariant* v = last != 0u ? &vars[last - 1u] : NULL;
+            if (v == NULL || !wf_hdr_fits(eng, v, ve->dir_idx, path) || !wf_hdr_seg_ok(eng, v, 0u))
+            {
+                v = wf_hdr_try_match_cold(eng, wf_hdr_part_dev(cidx), (uint64_t)i + 1u, ve->dir_idx, path);
+                ch->item_var[i] = v != NULL ? (uint16_t)(v - vars + 1) : 0u;
+            }
+            all = all || v == NULL || v->count.tok != 0u || v->count.mac != 0u;
+        }
+    }
+    if (all)
+    {
+        uint32_t fill = *io_fill;
+        for (uint32_t w = 0u; w < 4u && step == WF_DM_SKIP; w += 1u)
+        {
+            uint64_t m = run[w] | ch->span_mask[w];
+            while (m != 0u && step == WF_DM_SKIP)
+            {
+                const uint32_t i = (w << 6) + (uint32_t)__builtin_ctzll(m);
+                const uint32_t last = ch->item_var[i];
+                const WfHdrVariant* v = last != 0u ? &vars[last - 1u] : NULL;
+                if (BUSTER_UNLIKELY(v == NULL || !wf_hdr_fits(eng, v, ve->dir_idx, path) || !wf_hdr_seg_ok(eng, v, 0u)))
+                {
+                    v = wf_hdr_try_match_cold(eng, wf_hdr_part_dev(cidx), (uint64_t)i + 1u, ve->dir_idx, path);
+                    ch->item_var[i] = v != NULL ? (uint16_t)(v - vars + 1) : 0u;
+                }
+                if (BUSTER_LIKELY(v != NULL))
+                {
+                    uint32_t i64_base = UINT32_MAX;
+                    uint32_t f64_base = UINT32_MAX;
+                    fill = wf_dm_take_seg(eng, v, 0u, fill, &i64_base, &f64_base);
+                    m &= m - 1u;
+                }
+                else
+                {
+                    step = WF_DM_PART;
+                    dm->cond_left[w] = m;
+                    for (uint32_t r = 0u; r < 4u; r += 1u)
+                    {
+                        dm->cond_left[r] = r < w ? 0u : (r == w ? m : run[r] | ch->span_mask[r]);
+                    }
+                }
+            }
+        }
+        dm->cond_quiet = step == WF_DM_SKIP;
+        *io_fill = fill;
+    }
+    return step;
+}
+
+// What to do at an include point of a header at path_off. ENTER gives the recording and its header's entry.
+static inline uint32_t wf_dm_step(WfEngine* eng, const WfHdrIncPoint* ip, uint32_t path_off, uint32_t* out_vidx, const WfHdrVariant** out_v, uint32_t* io_fill)
+{
+    WfDemand* const dm = eng->dm;
+    WfHdrReplayPool* const pool = eng->hdr_pool;
+    uint32_t step = WF_DM_STUCK;
+    if (ip->cached_vidx_plus1 != 0u && ip->vfs_inc_hash == eng->vfs_inc_hash && (ip->cached_is_angled != 0u || ip->parent_path_off == path_off))
+    {
+        const uint32_t vidx = (uint32_t)ip->cached_vidx_plus1 - 1u;
+        const WfVfsEntry* const ve = &eng->vfs_entries[vidx];
+        WfDmHdr* const h = &dm->hdrs[vidx];
+        *out_vidx = vidx;
+        if (BUSTER_UNLIKELY(!h->ready))
+        {
+            const uint32_t base = wf_vfs_base_vidx(ve);
+            if (!ve->guard_checked && !eng->vfs_entries[base].guard_checked)
+            {
+                wf_vfs_find_guard_cold(eng, base);
+            }
+            const WfVfsEntry* const gve = ve->guard_checked ? ve : &eng->vfs_entries[base];
+            h->guard = gve->guard_len != 0u ? wf_pp_intern_raw(eng, eng->src + gve->guard_off, gve->guard_len) : 0u;
+            uint32_t slot = wf_hdr_ino_hash(ve->dev, ve->ino);
+            for (uint32_t pr = 0u; pr < 64u && !h->ready && pool->ino_ht[slot].ino != 0u; pr += 1u)
+            {
+                h->ready = pool->ino_ht[slot].dev == ve->dev && pool->ino_ht[slot].ino == ve->ino;
+                h->slot = (uint16_t)slot;
+                slot = (slot + 1u) & (BUSTER_WF_HR_INO_HT - 1u);
+            }
+        }
+        if (h->guard != 0u && ((eng->is_defined_bits[h->guard >> 6] >> (h->guard & 63u)) & 1u) != 0u)
+        {
+            step = WF_DM_SKIP;
+        }
+        else if (h->ready)
+        {
+            const WfHdrInoSlot* const slot = &pool->ino_ht[h->slot];
+            const uint32_t cond = slot->cond_state;
+            if (cond != 0u && cond <= BUSTER_WF_CH_MAX)
+            {
+                if (dm->cond == 0u)
+                {
+                    wf_dm_cond_follow_cold(eng, cond - 1u);
+                }
+                step = dm->cond == cond ? wf_dm_run_cond_cold(eng, ve, io_fill) : (uint32_t)WF_DM_STUCK;
+            }
+            else
+            {
+                // The recording that held last, then the others.
+                const WfHdrVariant* v = h->last != 0u ? &pool->vars[h->last - 1u] : NULL;
+                bool holds = v != NULL && wf_hdr_seg_ok(eng, v, 0u);
+                for (uint32_t n = holds ? 0u : slot->head_var; n != 0u && !holds; n = v->next_var)
+                {
+                    v = &pool->vars[n - 1u];
+                    holds = !v->once && wf_hdr_fits(eng, v, ve->dir_idx, (const char*)(eng->src_arena + ve->path_off)) && wf_hdr_seg_ok(eng, v, 0u);
+                }
+                if (holds)
+                {
+                    h->last = (uint16_t)(v - pool->vars + 1);
+                    *out_v = v;
+                    step = WF_DM_ENTER;
+                }
+            }
+        }
+    }
+    return step;
+}
+
+// The walk stands before a step that it can't take: gives the general way its include frames, as if that had come here.
+BUSTER_WF_WARM_FE
+static uint32_t wf_dm_hand_over_cold(WfEngine* eng, const WfDmLevel* st, uint32_t n, uint32_t step, bool seg_done, uint32_t vidx, uint32_t fill)
+{
+    eng->dm->stat_handed += 1u;
+    eng->dm->building = 0u;
+    eng->dm->walking = false;
+    for (uint32_t i = 0u; i < n && !eng->failed; i += 1u)
+    {
+        const WfDmLevel* const l = &st[i];
+        wf_hdr_replay_guards_cold(eng, l->root);
+        const int32_t hidx = wf_hdr_ino_find(eng, l->root->dev, l->root->ino);
+        if (hidx < 0 || eng->inc_depth + 2u >= BUSTER_WF_MAX_INC_DEPTH)
+        {
+            wf_fail_cold(eng, "header replay continuation has no header entry");
+        }
+        else
+        {
+            const WfHdrCacheEntry* const ce = &eng->hdr_cache[hidx];
+            eng->inc_stack[eng->inc_depth].saved_pos = i == 0u ? (uint32_t)eng->lex_pos : 0u;
+            eng->inc_depth += 1u;
+            const uint32_t d = eng->inc_depth;
+            WfIncFrame* const nf = &eng->inc_stack[d];
+            memset(nf, 0, sizeof(*nf));
+            nf->line_off = ce->src_start;
+            nf->line_num = 1;
+            nf->dir_idx = ce->dir_idx;
+            nf->file_path_off = ce->path_off;
+            nf->file_path_len = ce->path_len;
+            nf->virt_file_off = ce->path_off;
+            nf->virt_file_len = ce->path_len;
+            nf->if_depth_base = eng->pp_if_depth;
+            nf->hdr_idx = -1;
+            // A level that waits for its include point's header goes on with the segment after it, and so does the last one
+            // when a conditional header is cut short.
+            const bool waits = i + 1u < n || step == WF_DM_PART;
+            eng->inc_cont[d] = (WfHdrCont){
+                .var_plus1 = (uint32_t)(l->v - eng->hdr_pool->vars) + 1u,
+                .next_ip = waits ? l->next + 1u : l->next,
+                .hdr_idx = hidx,
+                .if_base = eng->pp_if_depth,
+                .i64_base = l->i64_base,
+                .f64_base = l->f64_base,
+                .seg_done = !waits && seg_done,
+            };
+        }
+    }
+    if (step == WF_DM_PART && !eng->failed)
+    {
+        const WfVfsEntry* const ve = &eng->vfs_entries[vidx];
+        eng->inc_stack[eng->inc_depth].saved_pos = 0u;
+        eng->inc_depth += 1u;
+        const uint32_t d = eng->inc_depth;
+        WfIncFrame* const nf = &eng->inc_stack[d];
+        memset(nf, 0, sizeof(*nf));
+        nf->line_num = 1;
+        nf->line_off = ve->src_start;
+        nf->dir_idx = ve->dir_idx;
+        nf->file_path_off = ve->path_off;
+        nf->file_path_len = ve->path_len;
+        nf->virt_file_off = ve->path_off;
+        nf->virt_file_len = ve->path_len;
+        nf->if_depth_base = eng->pp_if_depth;
+        nf->hdr_idx = -1;
+        eng->inc_cont[d] = (WfHdrCont){ .var_plus1 = BUSTER_WF_CONT_COND, .hdr_idx = (int32_t)(eng->dm->cond - 1u), .if_base = eng->pp_if_depth };
+        memcpy(eng->dm->cond_live[d], eng->dm->cond_left, sizeof(eng->dm->cond_left));
+        eng->cond_active_cidx = (uint8_t)(eng->dm->cond - 1u);
+        eng->cond_active_inc_depth = (uint8_t)d;
+    }
+    eng->cur_src_start = 0u;
+    eng->cur_src_end = 0u;
+    eng->lex_pos = 0u;
+    return eng->failed ? fill : wf_hdr_cont_advance_cold(eng, fill);
+}
+
+// Walks the header of recording v0, whose first segment holds, as its text would be read at an #include at fill: no
+// include frame, no name resolved, nothing copied. At the first step that needs more it hands over.
+BUSTER_WF_WARM_FE
+static uint32_t wf_dm_walk_cold(WfEngine* eng, const WfHdrVariant* v0, uint32_t path_off, uint32_t fill)
+{
+    WfDmLevel st[BUSTER_WF_MAX_INC_DEPTH];
+    const uint32_t room = BUSTER_WF_MAX_INC_DEPTH - 3u > eng->inc_depth ? BUSTER_WF_MAX_INC_DEPTH - 3u - eng->inc_depth : 1u;
+    uint32_t n = 1u;
+    bool seg_done = false; // the last level has taken its segment next
+    bool more = true;
+    eng->dm->stat_walks += 1u;
+    eng->dm->walking = eng->inc_depth == 0u;
+    eng->dm->walk_n = 0u;
+    st[0] = (WfDmLevel){ .v = v0, .root = v0, .i64_base = UINT32_MAX, .f64_base = UINT32_MAX, .path_off = path_off };
+    while (more && !eng->failed)
+    {
+        WfDmLevel* const l = &st[n - 1u];
+        bool back = false; // the last level's include point is done
+        if (!seg_done)
+        {
+            fill = wf_dm_take_seg(eng, l->v, l->next, fill, &l->i64_base, &l->f64_base);
+            seg_done = true;
+        }
+        if (l->next >= l->v->ip_count)
+        {
+            n -= 1u;
+            back = n != 0u;
+            more = back;
+        }
+        else
+        {
+            uint32_t vidx = 0u;
+            const WfHdrVariant* child = NULL;
+            uint32_t step = n < room ? wf_dm_step(eng, &eng->hdr_pool->ips[l->v->ip_start + l->next], l->path_off, &vidx, &child, &fill) : (uint32_t)WF_DM_STUCK;
+            if (step == WF_DM_SKIP)
+            {
+                back = true;
+            }
+            else if (step == WF_DM_ENTER)
+            {
+                st[n] = (WfDmLevel){ .v = child, .root = child, .i64_base = UINT32_MAX, .f64_base = UINT32_MAX, .path_off = eng->vfs_entries[vidx].path_off };
+                n += 1u;
+                seg_done = false;
+            }
+            else
+            {
+                fill = wf_dm_hand_over_cold(eng, st, n, step, seg_done, vidx, fill);
+                more = false;
+            }
+        }
+        if (back)
+        {
+            WfDmLevel* const p = &st[n - 1u];
+            p->next += 1u;
+            seg_done = false;
+            if (BUSTER_UNLIKELY(!wf_hdr_seg_ok(eng, p->v, p->next)))
+            {
+                // Another recording of the header from here on may hold.
+                const WfHdrIncPoint* const ip = &eng->hdr_pool->ips[p->v->ip_start + p->next - 1u];
+                const int32_t vi = wf_vfs_ino_find(eng, p->root->dev, p->root->ino);
+                const WfHdrVariant* const tail = vi >= 0 ? wf_hdr_try_match_cold(eng, wf_hdr_part_dev(p->root->dev), wf_hdr_tail_ino(p->root->ino, ip->next - eng->vfs_entries[vi].src_start), p->root->dir_idx, (const char*)(eng->src_arena + p->path_off)) : NULL;
+                if (tail != NULL)
+                {
+                    p->v = tail;
+                    p->next = 0u;
+                    p->i64_base = UINT32_MAX;
+                    p->f64_base = UINT32_MAX;
+                }
+                else
+                {
+                    fill = wf_dm_hand_over_cold(eng, st, n, WF_DM_STUCK, false, 0u, fill);
+                    more = false;
+                }
+            }
+        }
+    }
+    eng->dm->walking = false;
+    if (eng->dm->building != 0u && eng->inc_depth == 0u && !eng->failed)
+    {
+        eng->dm->edges[eng->dm->building - 1u].saw_float = eng->tile->saw_float;
+        wf_dm_edge_keep_cold(eng);
+    }
+    return fill;
+}
+
 BUSTER_WF_WARM_FE
 static uint64_t wf_pp_handle_include_impl_cold(
     WfEngine* eng, uint64_t q, uint64_t next, bool is_next, WfHdrIncPoint* ip_cache)
 {
     uint64_t result = next;
     bool done = false;
+    const bool replays = !is_next || eng->batch_mode;
     if (BUSTER_UNLIKELY(eng->hdr_rec_active && is_next && eng->hdr_rec != NULL))
     {
         eng->hdr_rec->used_inc_next = true;
@@ -14459,7 +12734,8 @@ static uint64_t wf_pp_handle_include_impl_cold(
     bool cached_ip_hit = false;
 
     // #5490 M4a: Cached WfHdrIncPoint resolution skips filename scan, hash, and VFS HT probe on replay.
-    if (ip_cache != NULL && !is_next && ip_cache->cached_vidx_plus1 != 0u &&
+    // An #include_next's include point belongs to recordings of a header found in one directory (used_inc_next).
+    if (ip_cache != NULL && replays && ip_cache->cached_vidx_plus1 != 0u &&
         ip_cache->vfs_inc_hash == eng->vfs_inc_hash)
     {
         const uint32_t cvidx = (uint32_t)ip_cache->cached_vidx_plus1 - 1u;
@@ -14689,7 +12965,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
             if (vhit >= 0)
             {
                 const uint32_t vidx = (uint32_t)vhit;
-                if (!cached_ip_hit && is_literal_inc && !is_next)
+                if (!cached_ip_hit && is_literal_inc && replays)
                 {
                     wf_hdr_ip_cache_store(eng, ip_cache, vidx, nhash, is_angled, cur->file_path_off);
                 }
@@ -14705,7 +12981,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     const int32_t hhit = wf_hdr_ino_find(eng, ve->dev, ve->ino);
                     if (hhit >= 0)
                     {
-                        result = wf_pp_push_cached_hdr_cold(eng, hhit, ve->dir_idx, next, !is_next);
+                        result = wf_pp_push_cached_hdr_cold(eng, hhit, ve->dir_idx, next, replays);
                         done = true;
                     }
                 }
@@ -14718,6 +12994,11 @@ static uint64_t wf_pp_handle_include_impl_cold(
                         if (bvidx != vidx)
                         {
                             gve = &eng->vfs_entries[bvidx];
+                        }
+                        if (!gve->guard_checked && eng->batch_ident_persist)
+                        {
+                            // The walk enters no header in hdr_cache, where a second #include in the unit would look for it.
+                            wf_vfs_find_guard_cold(eng, bvidx);
                         }
                     }
                     if (gve->guard_checked && gve->guard_len > 0u &&
@@ -14733,7 +13014,21 @@ static uint64_t wf_pp_handle_include_impl_cold(
                         done = true;
                     }
                 }
-                if (!done && !is_next && wf_hdr_replay_on(eng) && !eng->pp_deferred_macro)
+                if (!done && eng->dm != NULL && eng->inc_depth == 0u)
+                {
+                    const uint32_t edge = wf_dm_own_include_cold(eng, vidx, replays && eng->batch_ident_persist &&
+                                                                 !eng->pp_deferred_macro && !eng->hdr_rec_active && !eng->pp_has_line_macros && !eng->dep_track);
+                    if (edge != 0u)
+                    {
+                        eng->dm_edge = edge;
+                        eng->dm_path = ve->path_off;
+                        eng->hdr_replay_var = &eng->hdr_pool->vars[0];
+                        eng->lex_stopped_at_dir = true;
+                        result = next;
+                        done = true;
+                    }
+                }
+                if (!done && replays && wf_hdr_replay_on(eng) && !eng->pp_deferred_macro)
                 {
                     uint64_t cpos = 0u;
                     if (wf_cond_hdr_try_cold(eng, ve->dev, ve->ino, ve->src_start, ve->src_end, ve->path_off, ve->path_len, ve->dir_idx, next, false, &cpos))
@@ -14743,11 +13038,11 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     }
                     else
                     {
-                        const WfHdrVariant* const rv = wf_hdr_try_match_cold(eng, ve->dev, ve->ino, ve->dir_idx);
+                        const WfHdrVariant* const rv = wf_hdr_try_match_cold(eng, ve->dev, ve->ino, ve->dir_idx, (const char*)(eng->src_arena + ve->path_off));
                         if (rv != NULL)
                         {
                             eng->hdr_replay_var = rv;
-                            eng->hdr_replay_dir_idx = ve->dir_idx;
+                            eng->dm_path = ve->path_off;
                             eng->lex_stopped_at_dir = true;
                             result = next;
                             done = true;
@@ -14826,7 +13121,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     nf->hdr_idx = cidx;
                     eng->cur_src_start = ve->src_start;
                     eng->cur_src_end = ve->src_end;
-                    if (!is_next && wf_hdr_replay_on(eng) && eng->inc_depth >= 1u && eng->inc_depth <= BUSTER_WF_HR_REC_STACK &&
+                    if (replays && wf_hdr_replay_on(eng) && eng->inc_depth >= 1u && eng->inc_depth <= BUSTER_WF_HR_REC_STACK &&
                         !eng->pp_deferred_macro && ve->src_start >= BUSTER_WF_VFS_BASE(eng))
                     {
                         wf_hdr_rec_start_cold(eng, ve->dev, ve->ino, ve->dir_idx, hc_base);
@@ -14850,7 +13145,11 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     const uint32_t prev_cnt = eng->hdr_cache_count;
                     const uint32_t prev_depth = eng->inc_depth;
                     int32_t pushed_hdr_idx = -1;
-                    const uint64_t rpos = wf_pp_push_fd_cold(eng, fd, &fd_st, resolved, dir_idx, next, !is_next, &pushed_hdr_idx);
+                    if (eng->dm != NULL && eng->inc_depth == 0u)
+                    {
+                        eng->dm->env = 0u; // the process sees the header for the first time: it has no number yet
+                    }
+                    const uint64_t rpos = wf_pp_push_fd_cold(eng, fd, &fd_st, resolved, dir_idx, next, replays, &pushed_hdr_idx);
                     if (eng->hdr_rec_active && eng->inc_depth > prev_depth && eng->cur_src_start < BUSTER_WF_VFS_BASE(eng))
                     {
                         wf_hdr_rec_abort_cold(eng);
@@ -14958,7 +13257,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
                             }
                         }
                     }
-                    if (!is_next && eng->hdr_cache_count > prev_cnt && pushed_hdr_idx >= 0)
+                    if (replays && eng->hdr_cache_count > prev_cnt && pushed_hdr_idx >= 0)
                     {
                         const WfHdrCacheEntry* const ce = &eng->hdr_cache[pushed_hdr_idx];
                         if (wf_hdr_replay_on(eng) && eng->inc_depth > prev_depth && eng->inc_depth <= BUSTER_WF_HR_REC_STACK &&
@@ -15032,11 +13331,6 @@ static bool wf_pp_pop_include_cold(WfEngine* eng)
             if (eng->hdr_pool != NULL && cidx < eng->hdr_pool->cond_count)
             {
                 const WfCondHeader* const ch = &eng->hdr_pool->conds[cidx];
-                if (BUSTER_UNLIKELY(eng->last_pre_ent != NULL && eng->pre_pool != NULL &&
-                                    (eng->pre_pool->sticky.hwm.cond_ran_mask & (UINT32_C(1) << cidx)) != 0u))
-                {
-                    eng->pre_sticky_tainted = true;
-                }
                 uint16_t dmask = 0u;
                 for (uint32_t di = 0u; di < (uint32_t)ch->du_count; di += 1u)
                 {
@@ -15045,8 +13339,12 @@ static bool wf_pp_pop_include_cold(WfEngine* eng)
                     if (is_def)
                     {
                         dmask |= (uint16_t)(1u << di);
-                        const uint32_t mid = (((eng->is_macro_bits[did >> 6] >> (did & 63u)) & 1u) != 0u) ? eng->macro_of_ident[did] : 0u;
-                        eng->cond_ran_du_hash[cidx][di] = mid != 0u ? eng->macro_def_hash[mid] : 0u;
+                        uint64_t dh = 0u;
+                        if (((eng->is_macro_bits[did >> 6] >> (did & 63u)) & 1u) == 0u || !wf_mac_hash_of(eng, did, &dh))
+                        {
+                            dh = 0u;
+                        }
+                        eng->cond_ran_du_hash[cidx][di] = dh;
                     }
                     else
                     {
@@ -15064,9 +13362,11 @@ static bool wf_pp_pop_include_cold(WfEngine* eng)
             // The file ends inside a conditional it opened (#5294); failing first keeps its recording from committing.
             wf_fail_cold(eng, "unterminated conditional directive");
         }
+        bool whole = false; // the header was read from its first line on
         if (eng->hdr_pool != NULL && eng->hdr_pool->rec_depth > 0u &&
             eng->hdr_pool->rec_stack[eng->hdr_pool->rec_depth - 1u].inc_depth == eng->inc_depth)
         {
+            whole = !eng->hdr_pool->rec_stack[eng->hdr_pool->rec_depth - 1u].part;
             wf_hdr_rec_finish_cold(eng);
         }
         const WfIncFrame* const pop_fr = &eng->inc_stack[eng->inc_depth];
@@ -15080,6 +13380,19 @@ static bool wf_pp_pop_include_cold(WfEngine* eng)
             if (!pce->guard_checked && pce->guard_endif_pos == 0u)
             {
                 pce->guard_endif_pos = UINT32_MAX;
+            }
+            if (whole && pce->vfs_idx >= 0 && !eng->vfs_entries[wf_vfs_base_vidx(&eng->vfs_entries[pce->vfs_idx])].guard_checked)
+            {
+                // Where its last #endif is says whether it has an include guard, without a second look at the text.
+                WfVfsEntry* const ve = &eng->vfs_entries[wf_vfs_base_vidx(&eng->vfs_entries[pce->vfs_idx])];
+                const uint32_t gep = pce->guard_endif_pos;
+                uint32_t goff = 0u;
+                uint32_t after_def = 0u;
+                uint32_t glen = gep != UINT32_MAX ? wf_pp_detect_guard_prefix_cold(eng->src, pce->src_start, pce->src_end, &goff, &after_def) : 0u;
+                glen = glen > 0u && glen < 65535u && gep >= after_def && wf_guard_skip_ws_cmt(eng->src, gep, pce->src_end) >= pce->src_end ? glen : 0u;
+                ve->guard_checked = true;
+                ve->guard_off = glen > 0u ? goff : 0u;
+                ve->guard_len = (uint16_t)glen;
             }
         }
         eng->inc_depth -= 1u;
@@ -15240,7 +13553,6 @@ static uint32_t wf_pp_pragma_object_cold(WfEngine* eng, uint64_t kw_s, uint32_t 
             {
                 wf_hdr_rec_abort_cold(eng);
             }
-            eng->pp_dyn_unit_bound = true;
             code = BUSTER_WF_PRAGMA_WEAK_BIT | wf_pp_intern_raw(eng, src + ns, nlen);
         }
     }
@@ -15507,10 +13819,6 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
         const int32_t hidx = eng->inc_stack[eng->inc_depth].hdr_idx;
         if (hidx >= 0 && (uint32_t)hidx < eng->hdr_cache_count)
         {
-            if ((uint32_t)hidx < eng->pre_hwm_hdr)
-            {
-                eng->pre_mut_mask |= BUSTER_WF_PMUT_HDR_CACHE;
-            }
             eng->hdr_cache[hidx].pragma_once = true;
             const int16_t vi = eng->hdr_cache[hidx].vfs_idx;
             if (vi >= 0 && vi < 1024)
@@ -15529,6 +13837,10 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
                 wf_hdr_rec_abort_cold(eng);
             }
             const bool is_push = (kw_len == 10u);
+            if (eng->dm != NULL)
+            {
+                eng->dm->env = 0u; // the stack of saved macros is no part of the state's number
+            }
             while (p < next && src[p] != '"')
             {
                 p += 1u;
@@ -15555,7 +13867,7 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
                                 memset(&sv, 0, sizeof(sv));
                                 sv.ident_id = id;
                                 sv.was_defined = wf_pp_id_is_defined(eng, id);
-                                const uint32_t mid = eng->macro_of_ident[id];
+                                const uint32_t mid = wf_mid_of(eng, id);
                                 if (sv.was_defined && mid != 0u)
                                 {
                                     sv.saved = eng->macros[mid];
@@ -15599,10 +13911,6 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
         {
             if (kw_len == 4u && memcmp(src + kw_s, "pack", 4u) == 0)
             {
-                if (BUSTER_UNLIKELY(eng->hdr_rec_active))
-                {
-                    wf_hdr_rec_abort_cold(eng);
-                }
                 const uint32_t code = wf_pp_pragma_pack_code_cold(eng, p, next);
                 if (code != UINT32_MAX)
                 {
@@ -15916,7 +14224,7 @@ static uint32_t wf_pp_replace_header_operand_cold(WfEngine* eng, uint32_t qid, c
 {
     for (uint32_t i = start; i < end && eng->hdr_rec_active; i += 1u)
     {
-        const uint32_t mid = toks[i].kind == WF_TOK_MACRO_IDENT ? eng->macro_of_ident[toks[i].data] : 0u;
+        const uint32_t mid = toks[i].kind == WF_TOK_MACRO_IDENT ? wf_mid_of(eng, toks[i].data) : 0u;
         if (mid != 0u)
         {
             wf_hdr_rec_use_macro_cold(eng, mid);
@@ -16431,7 +14739,7 @@ static inline __attribute__((always_inline)) const WfPpTok* wf_pp_eval_if_lex(Wf
             {
                 const uint32_t d = pre_ptr[i].data;
                 const bool is_mac = d < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[d >> 6] >> (d & 63u)) & 1u) != 0u);
-                const uint32_t mid = is_mac ? eng->macro_of_ident[d] : 0u;
+                const uint32_t mid = is_mac ? wf_mid_of(eng, d) : 0u;
                 if (mid != 0u)
                 {
                     wf_hdr_rec_use_macro_cold(eng, mid);
@@ -16870,7 +15178,7 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_expanded(WfEn
                     {
                         const uint32_t d = fin[i].data;
                         const bool is_mac = d < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[d >> 6] >> (d & 63u)) & 1u) != 0u);
-                        const uint32_t mid = is_mac ? eng->macro_of_ident[d] : 0u;
+                        const uint32_t mid = is_mac ? wf_mid_of(eng, d) : 0u;
                         if (mid != 0u)
                         {
                             wf_hdr_rec_use_macro_cold(eng, mid);
@@ -17479,7 +15787,7 @@ static bool wf_ifx_expand(WfIfx* x, const WfIfxTok* toks, uint32_t n, WfIfxTok* 
             break;
         }
         const bool is_mac = id != 0u && id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
-        const uint32_t mid = is_mac ? eng->macro_of_ident[id] : 0u;
+        const uint32_t mid = is_mac ? wf_mid_of(eng, id) : 0u;
         WfIfxTok zero = wf_ifx_num(0, false);
 #if !BUSTER_WF_CXX
         if (BUSTER_UNLIKELY(wf_c23_keywords_enabled(eng)))
@@ -17497,17 +15805,6 @@ static bool wf_ifx_expand(WfIfx* x, const WfIfxTok* toks, uint32_t n, WfIfxTok* 
         {
             // Not a macro: 0, unless defined some other way (a builtin name), which the general evaluator decides.
             ok = !wf_pp_id_is_defined(eng, id);
-            if (BUSTER_UNLIKELY(eng->pre_pool != NULL && (eng->inc_depth > 0u || eng->pre_capturing)))
-            {
-                if (by_name)
-                {
-                    wf_pre_note_tested_cold(eng, name, t.u.s.len, hash);
-                }
-                else
-                {
-                    wf_pre_note_id_cold(eng, id, true);
-                }
-            }
             if (ok && BUSTER_UNLIKELY(eng->hdr_rec_active))
             {
                 if (by_name)
@@ -17942,11 +16239,7 @@ static void wf_pp_if_note_name_cold(WfEngine* eng, const uint8_t* name, uint32_t
 {
     const uint32_t hash = len <= 24u ? wf_hash_24_u32(name, len) : wf_hash_long(name, len);
     const bool macro = id != 0u && id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
-    const uint32_t mid = macro ? eng->macro_of_ident[id] : 0u;
-    if (eng->pre_pool != NULL && (eng->inc_depth > 0u || eng->pre_capturing))
-    {
-        wf_pre_note_tested_cold(eng, name, len, hash);
-    }
+    const uint32_t mid = macro ? wf_mid_of(eng, id) : 0u;
     if (eng->hdr_rec_active && mid != 0u)
     {
         wf_hdr_rec_use_macro_cold(eng, mid);
@@ -17959,7 +16252,7 @@ static void wf_pp_if_note_name_cold(WfEngine* eng, const uint8_t* name, uint32_t
 
 static inline bool wf_pp_if_notes_names(const WfEngine* eng)
 {
-    return eng->hdr_rec_active || (eng->pre_pool != NULL && (eng->inc_depth > 0u || eng->pre_capturing));
+    return eng->hdr_rec_active;
 }
 
 // The ident of the len bytes at name, or 0, noted.
@@ -17985,7 +16278,7 @@ static bool wf_pp_if_id_is_operand(WfEngine* eng, uint32_t id)
     for (uint32_t depth = 0u; depth < 4u && more; depth += 1u)
     {
         const bool macro = id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
-        const uint32_t mid = macro ? eng->macro_of_ident[id] : 0u;
+        const uint32_t mid = macro ? wf_mid_of(eng, id) : 0u;
         const WfMacro* const m = &eng->macros[mid];
         if (BUSTER_UNLIKELY(wf_pp_if_notes_names(eng)))
         {
@@ -18038,7 +16331,7 @@ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t 
 {
     const uint32_t id = wf_pp_if_lookup(eng, name, len);
     const bool is_mac = id != 0u && id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
-    const uint32_t mid = is_mac ? eng->macro_of_ident[id] : 0u;
+    const uint32_t mid = is_mac ? wf_mid_of(eng, id) : 0u;
     const WfMacro* const m = &eng->macros[mid];
     if (mid != 0u && m->mac_kind == WF_MAC_LAZY)
     {
@@ -18138,6 +16431,326 @@ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t 
     return ok && !want_operand && depth == 0u;
 }
 
+#if !BUSTER_WF_CXX
+// In a parenthesized expression of numbers and binary operators a run of
+// closing parentheses ends at an operator or at the end of the run. Check
+// the minima there. A binary expression passed to the unary reader must
+// have positive depth at every operator, including the least nested one.
+static inline __attribute__((always_inline)) bool wf_ifx_order(
+    __m512i k, uint64_t opens, uint64_t closes, uint64_t ops, uint32_t count, uint64_t* order, uint64_t* operators)
+{
+    const __m512i index = _mm512_setr_epi64(
+        0x0706050403020100LL, 0x0f0e0d0c0b0a0908LL, 0x1716151413121110LL, 0x1f1e1d1c1b1a1918LL,
+        0x2726252423222120LL, 0x2f2e2d2c2b2a2928LL, 0x3736353433323130LL, 0x3f3e3d3c3b3a3938LL);
+    const __m512i offsets = _mm512_maskz_compress_epi8(ops, index);
+    const __m512i positions = _mm512_cvtepu8_epi64(_mm512_castsi512_si128(offsets));
+    const __m512i ones = _mm512_set1_epi64(1);
+    const __m512i prefix = _mm512_sub_epi64(_mm512_sllv_epi64(ones, positions), ones);
+    const __m512i lp = _mm512_and_si512(prefix, _mm512_set1_epi64((long long)opens));
+    const __m512i rp = _mm512_and_si512(prefix, _mm512_set1_epi64((long long)closes));
+    const __m512i depth = _mm512_sub_epi64(_mm512_popcnt_epi64(lp), _mm512_popcnt_epi64(rp));
+    const __mmask8 live = (__mmask8)((1u << count) - 1u);
+    const bool ok = _mm512_mask_cmplt_epu64_mask(live, _mm512_set1_epi64(14), _mm512_sub_epi64(depth, ones)) == 0u;
+    if (ok)
+    {
+        const __m512i tokens = _mm512_maskz_compress_epi8(ops, k);
+        const __m512i table = _mm512_maskz_loadu_epi8(_bzhi_u64(UINT64_MAX, sizeof(wf_pp_prec)), wf_pp_prec);
+        const __m512i prec = _mm512_permutexvar_epi8(tokens, table);
+        const __m128i nesting = _mm512_cvtepi64_epi8(_mm512_slli_epi64(depth, 4));
+        const __m128i key = _mm_or_si128(nesting, _mm512_castsi512_si128(prec));
+        // Upper triangular 8 x 8 compare. Each pending operator reduces
+        // at the first later key at or below its own. A zero key closes.
+        const __m512i selectors = _mm512_srli_epi16(_mm512_and_si512(index, _mm512_set1_epi8(56)), 3);
+        const __m512i rows = _mm512_permutexvar_epi8(selectors, _mm512_zextsi128_si512(key));
+        const __m512i cols = _mm512_set1_epi64(_mm_cvtsi128_si64(key));
+        const uint64_t upper = _bzhi_u64(UINT64_C(0x0080c0e0f0f8fcfe), count * 8u);
+        const __m128i cmp = _mm_cvtsi64_si128((long long)(upper & _mm512_cmpge_epu8_mask(rows, cols)));
+        const __m128i first = _mm_and_si128(cmp, _mm_sub_epi8(_mm_setzero_si128(), cmp));
+        // GFNI transposes the one-hot endpoints and reverses the order
+        // inside ties. Compression gives (right endpoint, operator) pairs.
+        const __m128i bits = _mm_cvtsi64_si128((long long)UINT64_C(0x8040201008040201));
+        const __m128i ends = _mm_gf2p8affine_epi64_epi8(bits, first, 0);
+        const __mmask64 lanes = (__mmask64)_mm_cvtsi128_si64(ends);
+        const __m512i cells = _mm512_xor_si512(index, _mm512_set1_epi8(7));
+        const __m512i sorted = _mm512_maskz_compress_epi8(lanes, cells);
+        *order = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(sorted));
+        *operators = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(tokens));
+    }
+    return ok;
+}
+
+static inline __attribute__((always_inline)) bool wf_ifx_plain_name(const WfEngine* eng, uint32_t id)
+{
+    return id != 0u && id < BUSTER_WF_MAX_IDENTS && id != eng->defined_ident_id &&
+           id != eng->has_builtin_id && id != eng->has_attribute_id && id != eng->has_feature_id &&
+           id != eng->has_extension_id && id != eng->has_include_id && id != eng->has_include_next_id;
+}
+
+// Match the scalar cases of wf_ifx_expand, including integer-valued lazy
+// definitions. A missing name has value zero unless it denotes a builtin.
+// The caller has already checked that dependency recording is inactive.
+static inline __attribute__((always_inline)) bool wf_ifx_one(
+    WfEngine* eng, uint32_t hidden, uint32_t id, int64_t* value)
+{
+    bool ok = id == 0u || wf_ifx_plain_name(eng, id);
+    if (ok)
+    {
+        const uint32_t other = id != 0u && ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u ? wf_mid_of(eng, id) : 0u;
+        if (other == 0u)
+        {
+            ok = !wf_pp_id_is_defined(eng, id);
+            *value = 0;
+        }
+        else
+        {
+            const WfMacro* const m = &eng->macros[other];
+            const bool single = m->mac_kind == WF_MAC_SINGLE && m->single_kind == WF_TOK_INT;
+            const bool has_int = (m->flags & BUSTER_WF_MAC_HAS_INT) != 0u && m->mac_kind != WF_MAC_FUNC &&
+                                 (m->mac_kind != WF_MAC_SINGLE || single);
+            ok = other != hidden && (single || has_int);
+            if (ok)
+            {
+                *value = has_int ? m->const_int_val : (int32_t)m->single_data;
+            }
+        }
+    }
+    return ok;
+}
+
+// An alternating sequence of identifiers and ##, including unexpanded
+// arguments. The join is a single identifier. Observe the same cumulative
+// paste space limit as the independent intermediate tokens would consume.
+BUSTER_WF_WARM_FE
+static bool wf_ifx_join(
+    WfEngine* eng, uint32_t mid, uint32_t id, const uint8_t* src, uint32_t at, uint32_t end, uint32_t* after, int64_t* out)
+{
+    const WfMacro* const m = &eng->macros[mid];
+    const uint32_t na = m->param_count;
+    const uint32_t n = m->tok_count;
+    bool ok = (m->flags & (BUSTER_WF_MAC_VARIADIC | BUSTER_WF_MAC_GNU_VA)) == 0u &&
+              n >= 3u && n <= 31u && (n & 1u) != 0u && na <= 16u &&
+              wf_ifx_plain_name(eng, id) && !wf_pp_if_notes_names(eng);
+    uint32_t starts[16];
+    uint32_t lens[16];
+    uint32_t p = at + 1u;
+    for (uint32_t j = 0u; ok && j < na; j += 1u)
+    {
+        p = wf_if_ws_run_end(src, p, end);
+        starts[j] = p;
+        ok = p < end && wf_ident_char_lut[src[p]] != 0u && (uint8_t)(src[p] - '0') > 9u;
+        if (ok)
+        {
+            p = wf_name_end_padded(src, p, end);
+            lens[j] = p - starts[j];
+            p = wf_if_ws_run_end(src, p, end);
+            if (j + 1u < na)
+            {
+                ok = p < end && src[p] == ',';
+                p += 1u;
+            }
+        }
+    }
+    if (ok)
+    {
+        p = wf_if_ws_run_end(src, p, end);
+        ok = p < end && src[p] == ')';
+    }
+    uint8_t name[128 + 64];
+    uint32_t len = 0u;
+    uint32_t used = 0u;
+    for (uint32_t j = 0u; ok && j < n; j += 2u)
+    {
+        const uint32_t ti = m->tok_start + j;
+        const uint8_t k = eng->pp_tok_kind[ti];
+        const uint32_t d = eng->pp_tok_data[ti];
+        const uint8_t flags = eng->pp_tok_flags[ti];
+        const bool param = k == WF_TOK_PP_PARAM;
+        ok = (j == 0u || eng->pp_tok_kind[ti - 1u] == WF_TOK_PP_PASTE) &&
+             (param ? d < na && (flags & (BUSTER_WF_PP_PARAM_STR | BUSTER_WF_PP_PARAM_RAW)) == BUSTER_WF_PP_PARAM_RAW
+                    : k == WF_TOK_IDENT && d != 0u && d <= eng->ident_count);
+        if (ok)
+        {
+            const uint32_t size = param ? lens[d] : (uint32_t)eng->ident_str_len[d];
+            ok = size > 0u && size <= 128u - len;
+            if (ok)
+            {
+                memcpy(name + len, param ? src + starts[d] : wf_ident_ptr(eng, d), size);
+                len += size;
+                used += j == 0u ? 0u : len;
+            }
+        }
+    }
+    if (ok && used <= sizeof(((WfIfx*)0)->pbuf))
+    {
+        _mm512_storeu_si512(name + len, _mm512_setzero_si512());
+        uint32_t hash = 0u;
+        const uint32_t result = wf_lookup_ident_bloom_hit(eng, name, len, &hash);
+        ok = wf_ifx_one(eng, mid, result, out);
+        if (ok)
+        {
+            *after = p + 1u;
+        }
+    }
+    else
+    {
+        ok = false;
+    }
+    return ok;
+}
+
+// Resolve a single leaf against the current definition. Do not materialize
+// a macro, intern a name, issue a diagnostic or advance any stream here.
+static inline __attribute__((always_inline)) bool wf_ifx_cell(
+    WfEngine* eng, uint32_t mid, const uint32_t* args, uint32_t narg, uint32_t ti, WfPpVal* value)
+{
+    const uint8_t kind = eng->pp_tok_kind[ti];
+    const uint32_t d = eng->pp_tok_data[ti];
+    bool ok = true;
+    WfPpVal v = { .v = 0 };
+    if (kind == WF_TOK_INT)
+    {
+        v.v = (int32_t)d;
+    }
+    else if (kind == WF_TOK_INT64)
+    {
+        ok = d < eng->i64_count;
+        if (ok)
+        {
+            v.v = (int64_t)eng->i64_pool[d];
+            v.uns = wf_pp_if_unsigned(eng, d);
+        }
+    }
+    else if (kind == WF_TOK_PP_PARAM)
+    {
+        ok = d < narg && (eng->pp_tok_flags[ti] & (BUSTER_WF_PP_PARAM_STR | BUSTER_WF_PP_PARAM_RAW)) == 0u;
+        if (ok)
+        {
+            v.v = args[d];
+        }
+    }
+    else
+    {
+        ok = d != 0u && wf_ifx_one(eng, mid, d, &v.v);
+    }
+    *value = v;
+    return ok;
+}
+
+// Interpret the original replacement list directly. Each argument must be a
+// number and each name must expand to one number. With that proof, neither
+// substitution nor rescan can move a delimiter. No expanded tokens are needed.
+BUSTER_WF_WARM_FE
+static bool wf_ifx_scalar_call(
+    WfEngine* eng, uint32_t mid, uint32_t id, const uint8_t* src, uint32_t at, uint32_t end, uint32_t* after, int64_t* out)
+{
+    const WfMacro* const m = &eng->macros[mid];
+    const uint32_t na = m->param_count;
+    const uint32_t n = m->tok_count;
+    bool ok = (m->flags & (BUSTER_WF_MAC_VARIADIC | BUSTER_WF_MAC_GNU_VA)) == 0u &&
+              n > 0u && n < 64u && na <= 16u && wf_ifx_plain_name(eng, id) && !wf_pp_if_notes_names(eng);
+    uint32_t args[16];
+    uint32_t p = at + 1u;
+    for (uint32_t j = 0u; ok && j < na; j += 1u)
+    {
+        p = wf_if_ws_run_end(src, p, end);
+        const uint32_t start = p;
+        uint32_t d = 0u;
+        while (p < end && (uint8_t)(src[p] - '0') < 10u)
+        {
+            d = d * 10u + (uint32_t)(src[p++] - '0');
+        }
+        // A decimal integer representable as a positive int. An octal
+        // prefix, a suffix and long spellings use the general tokenizer.
+        ok = p > start && p - start <= 9u && (p == start + 1u || src[start] != '0');
+        args[j] = d;
+        p = wf_if_ws_run_end(src, p, end);
+        if (j + 1u < na)
+        {
+            ok = ok && p < end && src[p] == ',';
+            p += 1u;
+        }
+    }
+    if (ok)
+    {
+        p = wf_if_ws_run_end(src, p, end);
+        ok = p < end && src[p] == ')';
+    }
+    if (ok)
+    {
+        const uint64_t all = _bzhi_u64(UINT64_MAX, n);
+        const __m512i k = _mm512_maskz_loadu_epi8(all, eng->pp_tok_kind + m->tok_start);
+        const uint64_t lp = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LPAREN));
+        const uint64_t rp = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_RPAREN));
+        const uint64_t ops = _mm512_cmple_epu8_mask(_mm512_sub_epi8(k, _mm512_set1_epi8(WF_TOK_LOR)),
+                                                     _mm512_set1_epi8(WF_TOK_PERCENT - WF_TOK_LOR));
+        uint64_t leaves = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_INT)) |
+                          _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_INT64)) |
+                          _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_IDENT)) |
+                          _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT)) |
+                          _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_PP_PARAM));
+        const uint32_t num = (uint32_t)__builtin_popcountll(ops);
+        uint64_t order = 0u;
+        uint64_t operators = 0u;
+        ok = (lp | rp | ops | leaves) == all && ((lp | ops) << 1 | 1u) == (lp | leaves) &&
+             __builtin_popcountll(lp) == __builtin_popcountll(rp) && num <= 7u &&
+             wf_ifx_order(k, lp, rp, ops, num, &order, &operators);
+        WfPpVal node[8];
+        for (uint32_t i = 0u; ok && i <= num; i += 1u)
+        {
+            const uint32_t ti = m->tok_start + (uint32_t)__builtin_ctzll(leaves);
+            leaves &= leaves - 1u;
+            ok = wf_ifx_cell(eng, mid, args, na, ti, node + i);
+        }
+        if (ok)
+        {
+            for (uint32_t i = 0u; i < num; i += 1u)
+            {
+                const uint32_t j = (uint32_t)order & 7u;
+                const uint32_t r = ((uint32_t)order >> 3) & 7u;
+                node[r] = wf_pp_binary((uint8_t)(operators >> (j * 8u)), node[j], node[r]);
+                order >>= 8;
+            }
+            ok = !node[num].uns && !node[num].by_zero;
+            if (ok)
+            {
+                *out = node[num].v;
+                *after = p + 1u;
+            }
+        }
+    }
+    return ok;
+}
+#endif
+
+BUSTER_WF_WARM_FE
+static bool wf_ifx_read_name(WfEngine* eng, const uint8_t* s, uint32_t ns, uint32_t end, uint32_t* io_i, int64_t* out_val)
+{
+    WfIfx x;
+    x.eng = eng;
+    x.line = s + ns;
+    x.nhide = 0u;
+    x.pbuf_used = 0u;
+    x.pool_used = 0u;
+    WfIfxTok* const toks = wf_ifx_take(&x, BUSTER_WF_IFX_MAX_TOKS);
+    WfIfxTok* const fin = wf_ifx_take(&x, BUSTER_WF_IFX_MAX_TOKS);
+    uint32_t nt = 0u;
+    uint32_t nf = 0u;
+    bool ok = wf_ifx_tokenize(&x, s + ns, end - ns, toks, &nt) && nt > 0u;
+    ok = ok && wf_ifx_expand(&x, toks, nt, fin, &nf, false, 0u) && nf > 0u;
+    if (ok)
+    {
+        WfIfxParse ps = { .t = fin, .n = nf, .i = 0u, .depth = 0u, .ok = true };
+        const WfPpVal r = wf_ifx_parse_unary(&ps);
+        ok = ps.ok && ps.i == nf && !r.uns && !r.by_zero;
+        if (ok)
+        {
+            *out_val = r.v;
+            *io_i = end;
+        }
+    }
+    return ok;
+}
+
 // The value of the name at s[ns], len bytes, in a #if line s[0..n), for wf_try_eval_if_flat's atoms. An undefined
 // name and a plain integer macro are wf_try_get_macro_int_exact's. Any other macro is expanded alone, with its
 // parenthesized arguments when it is a function-like macro that is called, and must give one atom (a number, or a
@@ -18152,9 +16765,10 @@ static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, ui
         uint32_t hash = 0u;
         const uint32_t id = wf_lookup_ident_bloom_hit(eng, s + ns, len, &hash);
         const bool is_mac = id != 0u && id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
-        const uint32_t mid = is_mac ? eng->macro_of_ident[id] : 0u;
+        const uint32_t mid = is_mac ? wf_mid_of(eng, id) : 0u;
         ok = mid != 0u;
         uint32_t end = ns + len;
+        bool direct = false;
         if (ok)
         {
             WfMacro* const m = &eng->macros[mid];
@@ -18169,8 +16783,13 @@ static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, ui
                 // Called: the arguments run to the matching ')' (comments, splices and quotes refuse the line).
                 uint32_t j = wf_if_ws_run_end(s, end, n);
                 ok = j < n && s[j] == '(';
+#if !BUSTER_WF_CXX
+                direct = ok && ((m->flags & BUSTER_WF_MAC_HAS_PASTE) != 0u ?
+                                 wf_ifx_join(eng, mid, id, s, j, n, io_i, out_val) :
+                                 wf_ifx_scalar_call(eng, mid, id, s, j, n, io_i, out_val));
+#endif
                 uint32_t pd = 0u;
-                bool closed = false;
+                bool closed = direct;
                 while (ok && j < n && !closed)
                 {
                     const uint8_t c = s[j];
@@ -18189,30 +16808,15 @@ static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, ui
                 ok = ok && closed;
                 end = j;
             }
-        }
-        WfIfx x;
-        x.eng = eng;
-        x.line = s + ns;
-        x.nhide = 0u;
-        x.pbuf_used = 0u;
-        x.pool_used = 0u;
-        WfIfxTok* const toks = wf_ifx_take(&x, BUSTER_WF_IFX_MAX_TOKS);
-        WfIfxTok* const fin = wf_ifx_take(&x, BUSTER_WF_IFX_MAX_TOKS);
-        uint32_t nt = 0u;
-        uint32_t nf = 0u;
-        ok = ok && wf_ifx_tokenize(&x, s + ns, end - ns, toks, &nt) && nt > 0u;
-        ok = ok && wf_ifx_expand(&x, toks, nt, fin, &nf, false, 0u) && nf > 0u;
-        if (ok)
-        {
-            WfIfxParse ps = { .t = fin, .n = nf, .i = 0u, .depth = 0u, .ok = true };
-            const WfPpVal r = wf_ifx_parse_unary(&ps);
-            ok = ps.ok && ps.i == nf && !r.uns && !r.by_zero;
-            if (ok)
+#if !BUSTER_WF_CXX
+            else if (!wf_pp_if_notes_names(eng) && wf_ifx_one(eng, 0u, id, out_val))
             {
-                *out_val = r.v;
                 *io_i = end;
+                direct = true;
             }
+#endif
         }
+        ok = direct || (ok && wf_ifx_read_name(eng, s, ns, end, io_i, out_val));
     }
     return ok;
 }
@@ -19164,7 +17768,7 @@ static const WfMacro* wf_pp_resolve_single_chain_cold(WfEngine* eng, const WfMac
             else
             {
                 seen[nseen++] = cur->ident_id;
-                const uint32_t nmid = eng->macro_of_ident[next_id];
+                const uint32_t nmid = wf_mid_of(eng, next_id);
                 if (nmid == 0u)
                 {
                     done = true;
@@ -19845,7 +18449,6 @@ static __attribute__((noinline)) uint32_t wf_pp_save_va_deps_cold(
                  wf_grow_pp_plan_deps_cold(eng, eng->pp_plan_dep_used + dep_cnt))
         {
             const uint32_t start = eng->pp_plan_dep_used;
-            const uint32_t* const vers = eng->ident_mac_ver;
             WfPlanDep* const dst = eng->pp_plan_deps + start;
             if (set_dep_bits)
             {
@@ -19855,7 +18458,7 @@ static __attribute__((noinline)) uint32_t wf_pp_save_va_deps_cold(
                     const uint32_t id = dep_ids[i];
                     dst[i] = (WfPlanDep){
                         .id = id,
-                        .ver = vers[id],
+                        .ver = wf_pp_ver_of(eng, id),
                     };
                     dbits[id >> 6] |= UINT64_C(1) << (id & 63u);
                 }
@@ -19867,7 +18470,7 @@ static __attribute__((noinline)) uint32_t wf_pp_save_va_deps_cold(
                     const uint32_t id = dep_ids[i];
                     dst[i] = (WfPlanDep){
                         .id = id,
-                        .ver = vers[id],
+                        .ver = wf_pp_ver_of(eng, id),
                     };
                 }
             }
@@ -19890,10 +18493,9 @@ static __attribute__((noinline)) bool wf_pp_va_pdep_valid_cold(const WfEngine* e
             const uint32_t s = pdep_slot >> 8;
             const uint32_t n = pdep_slot & 0xffu;
             const WfPlanDep* const deps = eng->pp_plan_deps + s;
-            const uint32_t* const vers = eng->ident_mac_ver;
             for (uint32_t i = 0u; i < n; i += 1u)
             {
-                if (vers[deps[i].id] != deps[i].ver)
+                if (wf_pp_ver_of(eng, deps[i].id) != deps[i].ver)
                 {
                     match = false;
                     break;
@@ -19953,7 +18555,7 @@ static __attribute__((noinline)) void wf_pp_replay_va_deps_cold(WfEngine* eng, u
             const uint32_t did = eng->pp_plan_deps[s + i].id;
             if (wf_pp_id_is_macro_bit(eng, did))
             {
-                const uint32_t dmid = eng->macro_of_ident[did];
+                const uint32_t dmid = wf_mid_of(eng, did);
                 if (dmid != 0u && dmid != mid)
                 {
                     wf_hdr_rec_use_macro_cold(eng, dmid);
@@ -20149,7 +18751,7 @@ static inline bool wf_pp_tok_is_active_func(WfEngine* eng, uint8_t k, uint32_t d
     bool is_func = false;
     if ((k == WF_TOK_IDENT || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST)) && wf_pp_id_is_macro_bit(eng, d))
     {
-        const uint32_t lmid = eng->macro_of_ident[d];
+        const uint32_t lmid = wf_mid_of(eng, d);
         const WfMacro* const lmac = lmid != 0u ? wf_pp_get_macro(eng, lmid) : NULL;
         is_func = (lmac != NULL && lmac->mac_kind == WF_MAC_FUNC);
     }
@@ -20667,7 +19269,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                 continue;
             }
             const uint32_t sid = cur->data[i];
-            const uint32_t smid = eng->macro_of_ident[sid];
+            const uint32_t smid = wf_mid_of(eng, sid);
             if (smid == 0u)
             {
                 continue;
@@ -20967,7 +19569,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                             {
                                 continue;
                             }
-                            const uint32_t amid = eng->macro_of_ident[aid];
+                            const uint32_t amid = wf_mid_of(eng, aid);
                             if (amid == 0u)
                             {
                                 continue;
@@ -21478,7 +20080,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
             const uint32_t lid = cur->data[n - 1u];
             if ((wf_pp_exp_matches(exp_ids, nexp, lid) & cur->hs_mask[n - 1u]) == 0u)
             {
-                const uint32_t lmid = eng->macro_of_ident[lid];
+                const uint32_t lmid = wf_mid_of(eng, lid);
                 const WfMacro* const lmac = lmid != 0u ? wf_pp_get_macro(eng, lmid) : NULL;
                 if (lmac != NULL && lmac->mac_kind == WF_MAC_FUNC)
                 {
@@ -21975,7 +20577,7 @@ static void wf_pp_batch_tmpl_lits_cold(WfEngine* eng, const WfHdrReplayPool* poo
     {
         const WfHdrI64Lit lit = pool->tmpl_i64s[bt->i64_off + i];
         const uint32_t src_off = pool->tmpl_i64_src[bt->i64_off + i];
-        const uint32_t dst = eng->i64_count++;
+        const uint32_t dst = wf_literal_slot(eng, &eng->i64_count);
         eng->i64_pool[dst] = lit.val;
         eng->i64_type[dst] = lit.ty;
         eng->i64_is_ll[dst] = lit.is_ll;
@@ -21985,7 +20587,7 @@ static void wf_pp_batch_tmpl_lits_cold(WfEngine* eng, const WfHdrReplayPool* poo
     {
         const WfHdrF64Lit flt = pool->tmpl_f64s[bt->f64_off + i];
         const uint32_t src_off = pool->tmpl_f64_src[bt->f64_off + i];
-        const uint32_t dst = eng->f64_count++;
+        const uint32_t dst = wf_literal_slot(eng, &eng->f64_count);
         eng->f64_pool[dst] = flt.bits;
         eng->f64_kind[dst] = flt.kind;
         eng->f64_ld_hi[dst] = flt.ld_hi;
@@ -22075,8 +20677,8 @@ static bool wf_pp_batch_tmpl_lookup_cold(WfEngine* eng, uint32_t mid, WfMacro* m
                 {
                     const uint32_t did = deps[i].id;
                     dep_ids[i] = did;
-                    const uint32_t dmid = wf_pp_id_is_macro_bit(eng, did) ? eng->macro_of_ident[did] : 0u;
-                    const uint64_t cur_dh = dmid != 0u ? (eng->macro_def_hash[dmid] | UINT64_C(1)) : UINT64_C(0);
+                    uint64_t dep_dh = 0u;
+                    const uint64_t cur_dh = wf_pp_id_is_macro_bit(eng, did) && wf_mac_hash_of(eng, did, &dep_dh) ? (dep_dh | UINT64_C(1)) : UINT64_C(0);
                     if (cur_dh != deps[i].dh)
                     {
                         deps_ok = false;
@@ -22310,8 +20912,8 @@ static void wf_pp_batch_tmpl_store_cold(WfEngine* eng, uint32_t mid, const WfMac
                         for (uint32_t i = 0u; i < dep_n; i += 1u)
                         {
                             const uint32_t did = pds[i].id;
-                            const uint32_t dmid = wf_pp_id_is_macro_bit(eng, did) ? eng->macro_of_ident[did] : 0u;
-                            const uint64_t cur_dh = dmid != 0u ? (eng->macro_def_hash[dmid] | UINT64_C(1)) : UINT64_C(0);
+                            uint64_t dep_dh = 0u;
+                            const uint64_t cur_dh = wf_pp_id_is_macro_bit(eng, did) && wf_mac_hash_of(eng, did, &dep_dh) ? (dep_dh | UINT64_C(1)) : UINT64_C(0);
                             if (edeps[i].id != did || edeps[i].dh != cur_dh)
                             {
                                 same = false;
@@ -22392,7 +20994,7 @@ static void wf_pp_batch_tmpl_store_cold(WfEngine* eng, uint32_t mid, const WfMac
                             for (uint32_t i = 0u; i < dep_n; i += 1u)
                             {
                                 const uint32_t did = pds[i].id;
-                                const uint32_t dmid = wf_pp_id_is_macro_bit(eng, did) ? eng->macro_of_ident[did] : 0u;
+                                const uint32_t dmid = wf_pp_id_is_macro_bit(eng, did) ? wf_mid_of(eng, did) : 0u;
                                 dst_d[i] = (WfBatchDep){
                                     .dh = dmid != 0u ? (eng->macro_def_hash[dmid] | UINT64_C(1)) : UINT64_C(0),
                                     .id = did,
@@ -22470,8 +21072,8 @@ static bool wf_pp_batch_va_lookup_cold(
                 {
                     const uint32_t did = deps[i].id;
                     dep_ids[i] = did;
-                    const uint32_t dmid = wf_pp_id_is_macro_bit(eng, did) ? eng->macro_of_ident[did] : 0u;
-                    const uint64_t cur_dh = dmid != 0u ? (eng->macro_def_hash[dmid] | UINT64_C(1)) : UINT64_C(0);
+                    uint64_t dep_dh = 0u;
+                    const uint64_t cur_dh = wf_pp_id_is_macro_bit(eng, did) && wf_mac_hash_of(eng, did, &dep_dh) ? (dep_dh | UINT64_C(1)) : UINT64_C(0);
                     if (cur_dh != deps[i].dh)
                     {
                         deps_ok = false;
@@ -22650,8 +21252,8 @@ static void wf_pp_batch_va_store_cold(
                     for (uint32_t i = 0u; i < dep_n; i += 1u)
                     {
                         const uint32_t did = pds[i].id;
-                        const uint32_t dmid = wf_pp_id_is_macro_bit(eng, did) ? eng->macro_of_ident[did] : 0u;
-                        const uint64_t cur_dh = dmid != 0u ? (eng->macro_def_hash[dmid] | UINT64_C(1)) : UINT64_C(0);
+                        uint64_t dep_dh = 0u;
+                        const uint64_t cur_dh = wf_pp_id_is_macro_bit(eng, did) && wf_mac_hash_of(eng, did, &dep_dh) ? (dep_dh | UINT64_C(1)) : UINT64_C(0);
                         if (edeps[i].id != did || edeps[i].dh != cur_dh)
                         {
                             same = false;
@@ -22732,7 +21334,7 @@ static void wf_pp_batch_va_store_cold(
                         for (uint32_t i = 0u; i < dep_n; i += 1u)
                         {
                             const uint32_t did = pds[i].id;
-                            const uint32_t dmid = wf_pp_id_is_macro_bit(eng, did) ? eng->macro_of_ident[did] : 0u;
+                            const uint32_t dmid = wf_pp_id_is_macro_bit(eng, did) ? wf_mid_of(eng, did) : 0u;
                             dst_d[i] = (WfBatchDep){
                                 .dh = dmid != 0u ? (eng->macro_def_hash[dmid] | UINT64_C(1)) : UINT64_C(0),
                                 .id = did,
@@ -22779,9 +21381,7 @@ BUSTER_WF_WARM_FE
 static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
     WfEngine* eng, uint32_t mid, WfMacro* mac, uint32_t mac_gen)
 {
-    const uint32_t saved_src_used = eng->src_arena_used;
-    const bool saved_has_line = eng->pp_has_line_macros;
-    wf_pp_sync_mac_fast_cache(eng, mid, mac);
+    wf_pp_sync_mac_fast(eng, mid, mac);
     const bool is_func = (mac->mac_kind == WF_MAC_FUNC);
     const bool batch_cache_elig = eng->batch_ident_persist && eng->hdr_pool != NULL;
     const uint64_t def_hash = (batch_cache_elig && mid != 0u && mid < BUSTER_WF_MAX_MACROS) ? eng->macro_def_hash[mid] : 0u;
@@ -22843,7 +21443,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
                 const uint32_t bd = bds[i];
                 if (wf_pp_id_is_macro_bit(eng, bd) && bd != self_id)
                 {
-                    const uint32_t smid = eng->macro_of_ident[bd];
+                    const uint32_t smid = wf_mid_of(eng, bd);
                     const WfMacro* const sm = smid != 0u ? wf_pp_get_macro(eng, smid) : NULL;
                     if (sm != NULL && sm->mac_kind == WF_MAC_EMPTY && n <= 128u &&
                         (!is_func || (did_fold ? (out_n == 0u || fk[out_n - 1u] != WF_TOK_PP_PARAM) : (i == 0u || bks[i - 1u] != WF_TOK_PP_PARAM))))
@@ -23239,7 +21839,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
             const uint32_t xid = eng->pp_tok_data[bs0];
             if (wf_pp_id_is_macro_bit(eng, xid))
             {
-                const uint32_t xmid = eng->macro_of_ident[xid];
+                const uint32_t xmid = wf_mid_of(eng, xid);
                 const WfMacro* const xmac = xmid != 0u ? wf_pp_get_macro(eng, xmid) : NULL;
                 if (xmac != NULL && xmac->mac_kind == WF_MAC_FUNC)
                 {
@@ -23262,10 +21862,6 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
     if (use_batch_cache && !cache_hit && (mac->flags & BUSTER_WF_MAC_VA_OPT) == 0u)
     {
         wf_pp_batch_tmpl_store_cold(eng, mid, mac, def_hash);
-    }
-    if (BUSTER_UNLIKELY(mid <= eng->pre_hwm_macro))
-    {
-        wf_pre_keep_macro_text_cold(eng, saved_src_used, saved_has_line);
     }
 }
 
@@ -23747,7 +22343,6 @@ static bool wf_pp_expand_range_soa(
     uint8_t* out_k, uint32_t* out_d, uint32_t* io_out_n, uint32_t out_cap)
 {
     WfEngine* const eng = ctx->eng;
-    const uint16_t* const mac_of_id = eng->macro_of_ident;
     const __m512i vsc = _mm512_set1_epi8((char)(src_is_body ? WF_TOK_IDENT : WF_TOK_MACRO_IDENT));
     const __m512i vflt = _mm512_set1_epi8((char)WF_TOK_FLOAT);
     const bool check_kw = src_is_body && ctx->kw_mac;
@@ -23781,7 +22376,7 @@ static bool wf_pp_expand_range_soa(
                 if (m != 0u)
                 {
                     stop_i = i + (uint32_t)__builtin_ctzll(m);
-                    stop_mid = mac_of_id[src_d[stop_i]];
+                    stop_mid = wf_mid_of(eng, src_d[stop_i]);
                     break;
                 }
             }
@@ -23795,7 +22390,7 @@ static bool wf_pp_expand_range_soa(
                     if (wf_pp_id_is_macro_bit(eng, id))
                     {
                         stop_i = pos;
-                        stop_mid = mac_of_id[id];
+                        stop_mid = wf_mid_of(eng, id);
                         break;
                     }
                 }
@@ -23879,10 +22474,10 @@ struct WfSoaArgs
 
 // Whether a paste in an argument whose macros are replaced made what the plan can't have in the argument's place: a macro's name, which
 // would be replaced before the call that the plan has written out, or a token that divides that call's arguments (#6207).
-static inline __attribute__((always_inline)) bool wf_pp_paste_ends_plan(const WfEngine* eng, uint8_t k, uint32_t d)
+static inline __attribute__((always_inline)) bool wf_pp_paste_ends_plan(WfEngine* eng, uint8_t k, uint32_t d)
 {
     const bool is_name = k == WF_TOK_MACRO_IDENT || k == WF_TOK_IDENT || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST);
-    return is_name ? wf_pp_id_is_macro_bit(eng, d) && eng->macro_of_ident[d] != 0u
+    return is_name ? wf_pp_id_is_macro_bit(eng, d) && wf_mid_of(eng, d) != 0u
                    : k == WF_TOK_COMMA || k == WF_TOK_LPAREN || k == WF_TOK_RPAREN;
 }
 
@@ -24313,7 +22908,7 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
             bool emitted = false;
             if (ck == WF_TOK_MACRO_IDENT || ((ck == WF_TOK_IDENT || (ck >= WF_TOK_KW_FIRST && ck <= WF_TOK_KW_LAST)) && wf_pp_id_is_macro_bit(eng, cd)))
             {
-                const uint32_t pmid = eng->macro_of_ident[cd];
+                const uint32_t pmid = wf_mid_of(eng, cd);
                 if (pmid == 0u)
                 {
                     ck = wf_pp_base_kind_for_eng(eng, cd);
@@ -24411,7 +23006,7 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
         }
         else
         {
-            x_mid = eng->macro_of_ident[x_id];
+            x_mid = wf_mid_of(eng, x_id);
             if (x_mid == 0u)
             {
                 fallback = true;
@@ -24807,7 +23402,7 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
                 const uint32_t rid = src_d[i];
                 if (wf_pp_id_is_macro_bit(eng, rid))
                 {
-                    const uint32_t rmid = eng->macro_of_ident[rid];
+                    const uint32_t rmid = wf_mid_of(eng, rid);
                     if (rmid != 0u)
                     {
                         const uint32_t next_i = wf_pp_exec_mac_soa_to(ctx, rmid, src_k, src_d, i, end_i, true,
@@ -25301,7 +23896,7 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
                     case BUSTER_WF_BC_CALL_OBJ:
                     {
                         const uint32_t oid = pay;
-                        const uint32_t omid = eng->macro_of_ident[oid];
+                        const uint32_t omid = wf_mid_of(eng, oid);
                         if (omid == 0u)
                         {
                             exec_ok = false;
@@ -25550,7 +24145,7 @@ static __attribute__((noinline)) bool wf_pp_prepare_va_spec_cold(
                             dir_idx = eng->pp_tmpl_used;
                             eng->pp_tmpl_used = dir_idx + 3u;
                             memset(eng->pp_tmpls + dir_idx, 0, sizeof(WfPpVaDir));
-                            wf_note_mac_cache_mut(eng, mid, 0u);
+                            wf_note_mac_mut(eng, mid, 0u);
                             mac->param_start = dir_idx;
                             mac->cached_has_flt |= BUSTER_WF_CF_VA_SPEC;
                             have_dir = true;
@@ -25590,8 +24185,6 @@ static __attribute__((noinline)) bool wf_pp_prepare_va_spec_cold(
                                 spec_dh = UINT64_C(1);
                             }
                             const bool use_batch = (spec_dh != 0u);
-                            const uint32_t saved_src_used = eng->src_arena_used;
-                            const bool saved_has_line = eng->pp_has_line_macros;
                             bool cache_hit = false;
                             if (use_batch && wf_pp_batch_va_lookup_cold(eng, mac->ident_id, spec_dh, &tmpl_idx, &cf_flags, &pdep_slot))
                             {
@@ -25614,10 +24207,6 @@ static __attribute__((noinline)) bool wf_pp_prepare_va_spec_cold(
                                 {
                                     wf_pp_batch_va_store_cold(eng, mac, spec_dh, tmpl_idx, cf_flags, pdep_slot);
                                 }
-                            }
-                            if (BUSTER_UNLIKELY(mid <= eng->pre_hwm_macro))
-                            {
-                                wf_pre_keep_macro_text_cold(eng, saved_src_used, saved_has_line);
                             }
                             memcpy(&dir, eng->pp_tmpls + dir_idx, sizeof(dir));
                             dir.tmpl_idx[k] = tmpl_idx;
@@ -25669,7 +24258,7 @@ static __attribute__((noinline)) uint32_t wf_pp_resolve_single_func_alias_cold(W
         wf_pp_id_is_macro_bit(eng, mac->single_data))
     {
         const uint32_t tid = mac->single_data;
-        const uint32_t tmid = eng->macro_of_ident[tid];
+        const uint32_t tmid = wf_mid_of(eng, tid);
         if (tmid != 0u && tid != mac->ident_id && !wf_pp_is_active_id(ctx, tid))
         {
             const WfMacro* const tmac = wf_pp_get_macro(eng, tmid);
@@ -26219,6 +24808,10 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
 
     if (BUSTER_UNLIKELY(mid == 0u))
     {
+        mid = wf_mid_of(eng, st->src_d[in_i]); // one that waits (demand.c)
+    }
+    if (BUSTER_UNLIKELY(mid == 0u))
+    {
         const uint32_t sd = st->src_d[in_i];
         const uint8_t sk = wf_pp_base_kind_for_eng(eng, sd);
         if (BUSTER_LIKELY(!spilled && out_n < max_tile))
@@ -26318,6 +24911,10 @@ static __attribute__((noinline)) uint32_t wf_pp_detach_tail_cold(
     WfTile* tile, uint32_t pos, uint32_t src_end)
 {
     const uint32_t rem = src_end - pos;
+    if (BUSTER_UNLIKELY(rem > BUSTER_WF_RAW_WINDOW && tile->raw_window != NULL))
+    {
+        wf_raw_full_cold(tile, 0u);
+    }
     if (rem > 0u)
     {
         wf_soa_copy_warm(tile->alt_kind, tile->alt_data, tile->kind + pos, tile->data + pos, rem);
@@ -27450,7 +26047,7 @@ BUSTER_WF_COLD
 static void wf_pp_seed_dynamic_cold(WfEngine* eng, const char* name, uint8_t kind)
 {
     const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)name, (uint32_t)strlen(name));
-    if (id != 0u && id < BUSTER_WF_MAX_IDENTS && eng->macro_of_ident[id] == 0u)
+    if (id != 0u && id < BUSTER_WF_MAX_IDENTS && wf_mid_of(eng, id) == 0u)
     {
         WfMacro m;
         memset(&m, 0, sizeof(m));
@@ -27458,7 +26055,7 @@ static void wf_pp_seed_dynamic_cold(WfEngine* eng, const char* name, uint8_t kin
         m.mac_kind = WF_MAC_DYNAMIC;
         m.dyn_kind = kind;
         wf_pp_install_macro_struct(eng, id, &m, false);
-        const uint32_t mid = eng->macro_of_ident[id];
+        const uint32_t mid = wf_mid_of(eng, id);
         if (mid != 0u)
         {
             eng->macro_def_hash[mid] = UINT64_C(0xdddd000000000000) | kind;
@@ -27581,7 +26178,7 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
         m.mac_kind = WF_MAC_DYNAMIC;
         m.dyn_kind = dyns[i].dk;
         wf_pp_install_macro_struct(eng, id, &m, false);
-        const uint32_t mid = eng->macro_of_ident[id];
+        const uint32_t mid = wf_mid_of(eng, id);
         if (mid != 0u)
         {
             eng->macro_def_hash[mid] = UINT64_C(0xdddd000000000000) | (uint64_t)dyns[i].dk;

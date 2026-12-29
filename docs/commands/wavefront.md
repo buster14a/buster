@@ -148,11 +148,10 @@ read with `pread`, which a pipe refuses, until a call gives nothing: a short one
 answers in pieces. That is one call more for a small file, about 0.7% of the time of musl's 1,336 files on the 9700X. A batch that reads its inputs ahead leaves a pipe open for its
 turn, since its writer may wait for an earlier object.
 
-**Trigraphs** (#6535, #6740) are replaced under `-ansi` and the strict ISO `-std=` options prior to C23 (`c89`, `c90`,
-`iso9899:1990`, `iso9899:199409`, `c99`, `c11`, `c17` and their ISO aliases), and disabled in the GNU modes and C23, as in
-clang and gcc. `wf_replace_trigraphs_cold` does it once for each file as it is loaded, before anything looks at the text, so the
-caches of headers and preambles hold replaced text; VFS, header-replay, predefine-snapshot and preamble-pool keys include the
-edition and strictness. A `-D` definition gets the same. The C++ driver doesn't replace any yet, not even where C++14 and older do.
+**Trigraphs** (#6535, #6740) are replaced under `-ansi` and strict ISO `-std=` options prior to C23, including the 1995
+amendment. GNU modes and C23 leave them unchanged, as do clang and gcc. The C driver replaces them once at load time,
+including in headers and `-D` definitions. The edition and strictness key the virtual file system, header replay and
+predefine snapshots. The C++ driver does not replace trigraphs.
 
 **C23 keywords** (#6764): under ISO C23 and GNU23 (`c23`, `c2x`, `iso9899:2024`, `gnu23`, `gnu2x`), `bool`, `true`, `false`,
 `alignas`, `alignof`, `thread_local` and `static_assert` are recognized as keywords rather than predefined macros, with `true`
@@ -165,7 +164,7 @@ directories; both forms then search every `-I` directory, every `-isystem` direc
 the `-idirafter` directories, each kind in command-line order. The driver passes the directories grouped by kind
 with `inc_quote_count`, `inc_isystem_count` and `inc_after_count`; `wf_pp_init_sys_dirs_cold` puts the system
 directories between `-isystem` and `-idirafter` and sets `inc_sys_start` at the first `-isystem` directory, so
-`-isystem` headers are system headers for `-MMD`. The VFS and preamble-pool keys include the three counts.
+`-isystem` headers are system headers for `-MMD`. The VFS keys include the three counts.
 A directory that is given twice is searched once, by device and inode and not by its spelling (#6574): where it comes
 first, or in its place among the `-isystem`, system and `-idirafter` directories if it is one of those.
 
@@ -179,7 +178,7 @@ out system headers: `hdr_cache`'s `dep_sys` marks a header found in a system dir
 header (clang's `FileCharacteristic`); a `__has_include` hit counts by its directory alone, as clang's `HasInclude`
 callback does; and a path is listed when any of its entries is a user one, as clang lists a file one user inclusion
 reaches (a system header re-included from a user file is noted, `wf_dep_note_reinclude_cold`).
-The preamble pool captures and restores `dep_extra` with the rest of the unit's state.
+A recorded header keeps the files that it adds, for each unit that takes the header from its recording.
 Every unit of Lua (33), musl (1,336), sqlite3 and RAD's five programs lists clang's files under `-MD` and `-MMD`,
 alone and in a batch (#5301).
 `-MP` adds a phony rule per header. Names are escaped as clang escapes them, and the format is clang 23's, byte
@@ -215,7 +214,7 @@ validated option set applies to every entry; a manifest cannot be combined with 
 directories with the same basename (`d1/a.c` and `d2/a.c`) write their own objects. A nonempty depfile destination or
 target writes that entry's depfile (even without `-MD`); `-MD`/`-MMD` also write a depfile for every entry, using the
 object path with `.d` when its destination is empty, and `-MP` applies globally. Targets are quoted as `-MQ` quotes them.
-The engine uses the #5301 per-unit dependency logic, including preamble-pool hits.
+The engine uses the #5301 per-unit dependency logic, for recorded headers too.
 
 The binary manifest is little-endian and length-delimited: an 8-byte magic `WFMAN001`, `u32 job_count`, `u32 reserved`
 (zero), then one record per job: `u32 record_len`, then five fields each as `u32 length` followed by that many bytes:
@@ -279,7 +278,7 @@ single, multi-input and option behaviour unchanged.
 `-pthread`/`-std=`/`-ffreestanding` against clang, include order against clang, operands spelled `--wf-opt`, `--host-tier`, and that `buster-wf --bench-front`
 prints a report for a good unit and none, with exit 1, for one its front end refuses (#6135). `driver` checks
 depfile file sets against clang's
-`-MD` and `-MMD` for single units and a batch whose later units restore the preamble, `-MT`/`-MQ`/`-MP` byte for byte
+`-MD` and `-MMD` for single units and a batch whose later units take their headers from recordings, `-MT`/`-MQ`/`-MP` byte for byte
 with ` `, `$` and `#` in paths, no depfile after a failed compile, an incremental Ninja build where `ninja` is
 installed, objects unchanged by `-MD`, and, where `/dev/shm` is tmpfs, an advanced mtime after a large object is
 rewritten in place at the same size, plus binary/text/stdin manifests, report framing, alias rejection, bounds,
@@ -443,12 +442,12 @@ the linker and the order apart.
     clang's ([guide](cxx.md#checks)).
   - `calls` ([#6284](https://github.com/buster14a/buster/issues/6284)) runs `wf_calls`' self-test and 2,700 generated signatures between
     both drivers, clang and gcc ([the checks guide](wavefront-checks.md#generated-calls-wf_calls-6284)). It needs `gcc`.
-  - `san` runs `wf_gates --fixture preamble` with its ASan+UBSan driver, as `msan` does with its own
+  - `san` runs `wf_gates --fixture batch` with its ASan+UBSan driver, as `msan` does with its own
     ([#5639](https://github.com/buster14a/buster/issues/5639)). It enables LeakSanitizer (`detect_leaks=1`). Because the drivers exit via `SYS_exit_group` past `atexit`,
     `os.h`'s `wf_sys_exit` calls `__lsan_do_leak_check()` under ASan/LSan (respecting `detect_leaks=0`).
   - `msan` builds at `-O1` with `-fsanitize=memory -fsanitize-memory-track-origins=2 -fno-omit-frame-pointer` and
     sweeps `--test`, SQLite, Lua 33u, RAD `raddbg_main.c`, musl 1,336u, c-testsuite 220u, value fixtures and
-    `wf_gates --fixture preamble`.
+    `wf_gates --fixture batch`.
   - `tsan` builds at `-O0` with `-fsanitize=thread -fno-omit-frame-pointer`, requires at least 2 CPUs in affinity so
     the pipeline actually spawns its frontend thread, and runs `--test` plus `--wf-pipe` on SQLite (default and 4,096 /
     24,576 / 49,152 tile targets), Lua 33u alone and RAD `raddbg_main.c`, asserting every object is byte-identical to
