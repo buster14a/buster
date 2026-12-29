@@ -5,7 +5,7 @@ For whoever continues this. It is removed from the branch before the pull reques
 ## Fixed points
 
 - **A** = `d916139e51c3dd01bd04d8f2361096fd06af9065`, main right before #6826 was merged into it (09:47 UTC on 29 December). **B** = `de36fcc4`, #6826's head. Before 12:25 UTC A was `380f326c` and B `26917b5f`, before 06:20 `46d2a75a` and `18aed4fd`.
-- Objects, messages and exit codes are compared with main at `55684418` (build `mn7`, `w/tools/chkm7.sh`), which this branch contains since 17:35 UTC, #6945 (carriage returns, from this work) with it. Main was at `5f20a9ca` at 18:04; it comes in with the last merge.
+- Objects, messages and exit codes are compared with main at `55684418` (build `mn7`, `w/tools/chkm7.sh`), which this branch contains since 17:35 UTC, #6945 (carriage returns, from this work) with it. Main's `2603e1af` (inline assembler) is in since 18:50 UTC (`55a26936`; compared with `mn8`, `w/tools/chkm8.sh`).
 - This branch holds B, main, the workers' heads that are merged, and the lead's work. Goal: 1.5x over A on 8 of 11 rows, 3 of the 5 single files among them, and 1.25x on every other row.
 - Rows: ctest220, lua33, musl1336, sqlite3, shell, raddbg, radbin, lnk (one process each), and ctest220:1, lua33:1, musl1336:1 (one process a file; `musl1336:4` compiles every fourth).
 
@@ -66,6 +66,9 @@ The holds, each against the build before it (geometric mean over the 11 rows and
 | `h36` | the text's readers with prefetches 1 KB or 4 KB ahead; no start of glibc (`95ffb437`) | 0.996, 1.001 (radbin, lnk 1.004): the scan for lone carriage returns alone may gain, by crossing its page; radbin 1.011, lnk 1.007, raddbg 1.004 without the start: kept |
 | `h37` | the head `751f7fae` without one part each | without waiting #defines lua33:1 0.976, musl1336:4 0.948; without the borrowed entry at a first use ctest220:1 0.987, lua33:1 0.990; with main's include search ctest220:1 0.963, lua33:1 0.977, musl1336:4 0.986; without the layout and the order ctest220:1 0.886, musl1336:4 0.907, lua33:1 0.953, ctest220 0.959, lua33 0.976, musl1336 0.978, sqlite3 0.990, radbin 0.994 |
 | `h38` | the head against A, B and main | the table above |
+| `h39`, `h40` | the head `28125d10` against `751f7fae` (scans over whole tables, enumerators in runs, the initializers' stack in the plan) | lua33:1 1.012, musl1336:4 1.010, shell 1.009, radbin 1.006, lua33 1.007, ctest220:1 1.006, lnk 1.004; raddbg 0.999, sqlite3 0.997, musl1336 0.996 |
+| `h39`, `h40` | without one part each | without macro plans lua33 0.948, lua33:1 0.958, ctest220:1 0.984, ctest220 and shell 0.988, radbin 0.991, lnk 0.994; without the kept calls in conditions ctest220:1 0.915, lua33:1 0.940, ctest220 0.969, shell 0.978, lua33 and musl1336:4 0.989; without header items by masks lua33 0.990; without runs of enumerators lnk 0.993, radbin 0.994, raddbg 0.996 |
+| `h41` | the baked tables of predefined macros (43 KB) fetched ahead, into L2, into L1, and with the destination's lines | 1.000, 1.001, 0.997: out |
 
 **Where the user cycles stall** (`st1`, counters of the 9700X on `vS1`): in every row 18 to 23% of them pass with nothing retired because the oldest instruction is a load that isn't complete, and 11 to 19%
 because there is no instruction at all. `ld1` sampled it by address (`profile-9700x/stalls-by-function.txt`): the waits for loads are spread like the cycles, and few of those loads come from beyond L2. They are the 4
@@ -223,6 +226,8 @@ A process that only exits takes 18.3 us, about 100,000 cycles.
   That is 3.0% and 1.4% of the time at 4 cycles a miss, before the system call a file that would show whether a later input is an earlier output or a pipe (2.5% and 2.1%); main opens no input before its turn since `df497fd3`.
 - **raddbg's tables**: its 6.3 MB of `0x00,0x01,...` are 0.4% of the user cycles (main reads them from the text). zydis.c's 33,000 rows are 13.5%, some 510,000 fields at 38 cycles for lexer, names, macros and initializer together; a look-up by a field's text couldn't cost much less than 25. Left to `codex/6506-typed-tables`.
 - **A column of the values in `const_vals`**: the look-up's scan wasn't its cost; the walk over the micro-ops behind an entry is (2,150 of a musl file's 177,000 instructions, 26 look-ups a file). At best 0.3% of musl's batch.
+- **Data from beyond L2 in small processes** (`w/ship/tools/ibsa.c`: sampled loads with their data address): a Lua process makes 8,800 such loads, a musl process 3,000, a c-testsuite one 1,000. The latency of those that retire right behind their completion adds up to 141,000, 55,000 and
+  18,000 cycles, 4 to 6% of the process, a third to two thirds of it for the copy of the baked macro tables. Fetching those ahead brought nothing (`h41`), as fetching code did (`h27`): what the samples show is no time that an earlier load gets back. In the raw samples the miss latency has a wrong bit now and then (4,096 or 2,048 too much).
 - **raddbg's huge pages**: 16 of them at exit, each 320,000 cycles to clear there. Tighter tables could save two or three, 0.4%.
 - **Headers on demand at half the price** (the macros worker, `demand.md`): what a declaration's reading, relating and mentions cost is 3.5% of Lua's batch, recording 2.3%; the declarations read by masks brought 0.6 to 1.0% in the model, no other step has 1%.
 - **Fewer system calls**: a musl file alone makes 90 (7 directories, 15 misses, 18 headers, 12 lists). The second `getdents64` of each directory is needed, since file systems may return a list in parts. Nothing there is worth 1%.
