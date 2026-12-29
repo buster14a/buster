@@ -2275,6 +2275,24 @@ static void wf_dep_note_variant_cold(WfEngine* eng, const WfHdrReplayPool* pool,
     }
 }
 
+// A header that stands inside a declaration, behind a `{` or a comma, mostly has a table that one unit reads: musl's iconv.c has 130,000
+// tokens in such ones, more than half of what all its headers leave. So the first reading leaves a note in SLOT, the free place for its
+// file, and the second one makes the recording.
+BUSTER_WF_WARM_FE
+static bool wf_hdr_rec_only_note_cold(const WfEngine* eng, WfHdrInoSlot* slot, uint64_t dev, uint64_t ino)
+{
+    const uint32_t fill = eng->dm_fill;
+    const uint8_t last = fill != 0u ? eng->tile->kind_buf0[fill - 1u] : (uint8_t)WF_TOK_SEMI;
+    const bool inside = last == WF_TOK_LBRACE || last == WF_TOK_COMMA || last == WF_TOK_ASSIGN || last == WF_TOK_LPAREN;
+    if (inside)
+    {
+        slot->dev = dev;
+        slot->ino = ino;
+        slot->noted = true;
+    }
+    return inside;
+}
+
 // Starts recording a header, whose frame is on top. It keeps at most 16 recordings, whose state before the header differed: clang's
 // stddef.h alone needs one for each set of `__need_*` macros.
 BUSTER_WF_WARM_FE
@@ -2285,13 +2303,18 @@ static void wf_hdr_rec_start_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uin
     {
         uint32_t slot = wf_hdr_ino_hash(dev, ino);
         uint32_t recordings = 0u;
-        for (uint32_t pr = 0u; pr < 64u && (pool->ino_ht[slot].dev | pool->ino_ht[slot].ino) != 0u && recordings == 0u; pr += 1u)
+        bool known = false;
+        uint32_t pr = 0u;
+        while (pr < 64u && (pool->ino_ht[slot].dev | pool->ino_ht[slot].ino) != 0u && !known)
         {
-            recordings = pool->ino_ht[slot].dev == dev && pool->ino_ht[slot].ino == ino ? pool->ino_ht[slot].var_count : 0u;
-            slot = (slot + 1u) & (BUSTER_WF_HR_INO_HT - 1u);
+            known = pool->ino_ht[slot].dev == dev && pool->ino_ht[slot].ino == ino;
+            recordings = known ? pool->ino_ht[slot].var_count : 0u;
+            slot = known ? slot : (slot + 1u) & (BUSTER_WF_HR_INO_HT - 1u);
+            pr += 1u;
         }
         WfHdrRecorder* const rec = &pool->rec_stack[pool->rec_depth];
-        if (recordings < 16u && (rec->tok_cap != 0u || wf_hdr_rec_init_cold(pool, rec)))
+        if (recordings < 16u && (known || pr == 64u || !wf_hdr_rec_only_note_cold(eng, &pool->ino_ht[slot], dev, ino)) &&
+            (rec->tok_cap != 0u || wf_hdr_rec_init_cold(pool, rec)))
         {
             pool->rec_depth += 1u;
             pool->seg_no += 1u;

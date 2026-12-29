@@ -4302,6 +4302,7 @@ struct WfEngine
     bool dm_bloom_full; // defined_bloom has every bit
     uint32_t dm_path;   // the path of hdr_replay_var's header in src, UINT32_MAX when it isn't known
     uint32_t dm_edge;   // the edge that hdr_replay_var stands for, + 1 (demand.c)
+    uint32_t dm_fill; // the tile's tokens before the ones that are being lexed
     struct WfDemand* dm;
     uint32_t addr_taken_ids[64];
     WfSwitchFrame switch_stack[16];
@@ -5577,7 +5578,8 @@ struct WfHdrInoSlot
     uint16_t head_var; // 0 = empty, else (index + 1)
     uint16_t var_count;
     uint8_t cond_state; // 0 = untried, 255 = ineligible, 1..BUSTER_WF_CH_MAX = conds[cond_state - 1]
-    uint8_t pad[3];
+    bool noted;         // some unit read it inside a declaration (wf_hdr_rec_only_note_cold)
+    uint8_t pad[2];
 };
 
 typedef struct WfCondItem WfCondItem;

@@ -3925,6 +3925,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             WfTile* const ltile = eng->tile;
             uint32_t raw_end = 0u;
             uint32_t n = fill;
+            eng->dm_fill = fill;
             const uint32_t ps_lex = wf_perf_push(eng, WF_STG_LEX);
             const uint64_t t0 = timed ? wf_now_ns() : 0u;
             if (use_raw)
