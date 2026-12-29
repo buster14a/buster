@@ -2181,7 +2181,7 @@ static uint64_t wf_char_utf8_word_end_cold(const WfEngine* eng, uint64_t start, 
 {
     const uint8_t* const src = eng->src;
     const uint64_t lim = eng->src_arena_cap;
-    const bool c99 = eng->pp_c99_ident;
+    const bool c99 = wf_pp_c99_ident(eng);
     uint32_t back = 0u;
     while (back < 3u && p > start && p < lim && (src[p] & 0xc0u) == 0x80u)
     {
@@ -2233,7 +2233,7 @@ static bool wf_char_dir_ends_cold(const WfEngine* eng, const uint8_t* src, uint6
         {
             uint32_t cp = 0u;
             uint64_t uend = p;
-            ends = wf_char_ident_step_cold(src, p, len, eng->pp_c99_ident, false, false, &cp, &uend) == 0;
+            ends = wf_char_ident_step_cold(src, p, len, wf_pp_c99_ident(eng), false, false, &cp, &uend) == 0;
         }
     }
     return ends;
@@ -2246,7 +2246,7 @@ BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_char_canon_ident_cold(WfEngine* eng, const uint8_t* src, uint64_t start, uint64_t len, bool skip_spl,
                                          uint8_t* dst, uint32_t dst_cap, uint64_t* out_src_end, bool* out_had_ucn, uint32_t* out_need)
 {
-    const bool c99 = eng->pp_c99_ident;
+    const bool c99 = wf_pp_c99_ident(eng);
     uint64_t p = start;
     uint32_t w = 0u;
     uint32_t need = 0u;
@@ -2301,7 +2301,7 @@ BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_char_canon_ppnum_cold(WfEngine* eng, const uint8_t* src, uint64_t start, uint64_t len,
                                          uint8_t* dst, uint32_t dst_cap, uint64_t* out_src_end, uint32_t* out_need)
 {
-    const bool c99 = eng->pp_c99_ident;
+    const bool c99 = wf_pp_c99_ident(eng);
     uint64_t p = start;
     uint32_t w = 0u;
     uint32_t need = 0u;
@@ -4435,7 +4435,7 @@ static bool wf_pp_name_starts_cold(const uint8_t* src, uint64_t p, uint64_t next
 BUSTER_WF_PRESERVE_COLD
 static uint64_t wf_char_name_over_cold(WfEngine* eng, const uint8_t* src, uint64_t p, uint64_t next)
 {
-    const bool c99 = eng->pp_c99_ident;
+    const bool c99 = wf_pp_c99_ident(eng);
     bool more = true;
     while (more && p < next && !eng->failed)
     {
@@ -4490,7 +4490,7 @@ static uint64_t wf_pp_macro_name_cold(WfEngine* eng, uint64_t q, uint64_t next)
     {
         uint32_t cp = 0u;
         uint64_t uend = p;
-        const int32_t st = wf_char_ident_step_cold(src, p, next, eng->pp_c99_ident, true, true, &cp, &uend);
+        const int32_t st = wf_char_ident_step_cold(src, p, next, wf_pp_c99_ident(eng), true, true, &cp, &uend);
         if (st == -1)
         {
             wf_fail_cold(eng, wf_char_ucn_ident_err(cp));
@@ -4573,7 +4573,7 @@ static void wf_pp_params_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
         bool ellipsis = false;
         uint32_t start_cp = 0u;
         uint64_t start_end = p;
-        const int32_t start_st = wf_char_ident_step_cold(src, p, next, eng->pp_c99_ident, true, true, &start_cp, &start_end);
+        const int32_t start_st = wf_char_ident_step_cold(src, p, next, wf_pp_c99_ident(eng), true, true, &start_cp, &start_end);
         const bool named = start_st == 1;
         if (start_st == -1)
         {
@@ -4608,7 +4608,7 @@ static void wf_pp_params_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
                 {
                     uint32_t rcp = 0u;
                     uint64_t rend = rp;
-                    if (wf_char_ident_step_cold(src, rp, ps, eng->pp_c99_ident, true, true, &rcp, &rend) == 1)
+                    if (wf_char_ident_step_cold(src, rp, ps, wf_pp_c99_ident(eng), true, true, &rcp, &rend) == 1)
                     {
                         const uint64_t re = wf_char_name_over_cold(eng, src, rp, ps);
                         if (wf_char_ident_same_cold(src, rp, re, src, ps, pe))
@@ -8239,7 +8239,7 @@ static uint64_t wf_lex_ucn_utf8_cold(WfEngine* eng, uint64_t pos)
             {
                 uint32_t cp = 0u;
                 uint64_t step_end = pos;
-                const int32_t st = wf_char_ident_step_cold(src, pos, len, eng->pp_c99_ident, false, false, &cp, &step_end);
+                const int32_t st = wf_char_ident_step_cold(src, pos, len, wf_pp_c99_ident(eng), false, false, &cp, &step_end);
                 if (st == -1)
                 {
                     wf_fail_cold(eng, wf_char_ucn_ident_err(cp));
@@ -8378,7 +8378,7 @@ static uint64_t wf_lex_ucn_utf8_cold(WfEngine* eng, uint64_t pos)
             }
             else
             {
-                const uint32_t cls = wf_char_ident_cp(cp_raw, eng->pp_c99_ident);
+                const uint32_t cls = wf_char_ident_cp(cp_raw, wf_pp_c99_ident(eng));
                 if (cls == 2u)
                 {
                     uint32_t out_off = 0u;
@@ -8430,7 +8430,7 @@ static uint64_t wf_lex_ucn_utf8_cold(WfEngine* eng, uint64_t pos)
             }
             else
             {
-                const uint32_t cls = wf_char_ident_cp(cp, eng->pp_c99_ident);
+                const uint32_t cls = wf_char_ident_cp(cp, wf_pp_c99_ident(eng));
                 if (cls == 2u)
                 {
                     uint32_t out_off = 0u;

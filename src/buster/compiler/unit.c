@@ -1688,6 +1688,11 @@ static void wf_engine_destroy(WfEngine* eng)
         eng->memb_heap_raw = NULL;
         eng->memb_heap_sz = 0u;
     }
+    if (eng->list_names != NULL)
+    {
+        (void)munmap(eng->list_names, BUSTER_WF_MAX_LIST_NAMES * sizeof(WfListName));
+        eng->list_names = NULL;
+    }
     if (eng->init_notes != NULL)
     {
         (void)munmap(eng->init_notes, sizeof(*eng->init_notes));
@@ -1770,7 +1775,8 @@ static void wf_engine_destroy(WfEngine* eng)
 BUSTER_WF_COLD
 static uint64_t wf_predef_cfg_hash_cold(const WfEngine* eng)
 {
-    uint64_t h = UINT64_C(0xcbf29ce484222325) ^ (eng->pp_strict_ansi ? UINT64_C(1) : UINT64_C(0)) ^ (eng->pp_c99_ident ? UINT64_C(2) : UINT64_C(0));
+    const uint8_t c_std = wf_c_std_effective(eng->pp_c_std);
+    uint64_t h = (UINT64_C(0xcbf29ce484222325) ^ ((uint64_t)c_std << 1) ^ (eng->pp_strict_ansi ? UINT64_C(1) : UINT64_C(0))) * UINT64_C(0x100000001b3);
 #if BUSTER_WF_OPT
     if (eng->opt != NULL && eng->opt->cfg.opt_active)
     {
@@ -1780,31 +1786,36 @@ static uint64_t wf_predef_cfg_hash_cold(const WfEngine* eng)
         h = (h ^ eng->opt->cfg.isa_mask) * UINT64_C(0x100000001b3);
     }
 #endif
-    h = (h ^ (uint64_t)eng->cli_define_count) * UINT64_C(0x100000001b3);
-    for (uint32_t i = 0u; i < eng->cli_define_count; i += 1u)
+    const uint32_t dcnt = eng->cli_define_count;
+    const uint32_t ucnt = eng->cli_undef_count;
+    if (BUSTER_UNLIKELY((dcnt | ucnt) != 0u))
     {
-        const char* const s = eng->cli_defines[i];
-        if (s != NULL)
+        h = (h ^ (uint64_t)dcnt) * UINT64_C(0x100000001b3);
+        for (uint32_t i = 0u; i < dcnt; i += 1u)
         {
-            for (const uint8_t* p = (const uint8_t*)s; *p != 0u; p += 1u)
+            const char* const s = eng->cli_defines[i];
+            if (s != NULL)
             {
-                h = (h ^ (uint64_t)*p) * UINT64_C(0x100000001b3);
+                for (const uint8_t* p = (const uint8_t*)s; *p != 0u; p += 1u)
+                {
+                    h = (h ^ (uint64_t)*p) * UINT64_C(0x100000001b3);
+                }
             }
+            h = (h ^ UINT64_C(0xfe)) * UINT64_C(0x100000001b3);
         }
-        h = (h ^ UINT64_C(0xfe)) * UINT64_C(0x100000001b3);
-    }
-    h = (h ^ (uint64_t)eng->cli_undef_count) * UINT64_C(0x100000001b3);
-    for (uint32_t i = 0u; i < eng->cli_undef_count; i += 1u)
-    {
-        const char* const s = eng->cli_undefs[i];
-        if (s != NULL)
+        h = (h ^ (uint64_t)ucnt) * UINT64_C(0x100000001b3);
+        for (uint32_t i = 0u; i < ucnt; i += 1u)
         {
-            for (const uint8_t* p = (const uint8_t*)s; *p != 0u; p += 1u)
+            const char* const s = eng->cli_undefs[i];
+            if (s != NULL)
             {
-                h = (h ^ (uint64_t)*p) * UINT64_C(0x100000001b3);
+                for (const uint8_t* p = (const uint8_t*)s; *p != 0u; p += 1u)
+                {
+                    h = (h ^ (uint64_t)*p) * UINT64_C(0x100000001b3);
+                }
             }
+            h = (h ^ UINT64_C(0xfd)) * UINT64_C(0x100000001b3);
         }
-        h = (h ^ UINT64_C(0xfd)) * UINT64_C(0x100000001b3);
     }
     return h;
 }
@@ -1999,7 +2010,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
             wf_hdr_rec_clear_tables_cold(&eng->hdr_pool->rec_stack[eng->hdr_pool->rec_depth]);
         }
     }
-    const WfPredefSnap* const snap = eng->predef_snap;
+    WfPredefSnap* const snap = eng->predef_snap;
     const bool use_snap = snap != NULL && snap->valid && snap->cfg_hash == wf_predef_cfg_hash_cold(eng);
     const bool persist_idents = eng->batch_mode && eng->batch_ident_persist && use_snap &&
                                 eng->ident_count < 196608u && eng->str_pool_used < (5u << 20) &&
@@ -2073,16 +2084,14 @@ static void wf_engine_reset_warm(WfEngine* eng)
             uint64_t* const restrict idb = eng->is_defined_bits;
             if (old_mac_cnt >= m_start)
             {
+                // Each macro has an identifier. No identifier is 0, whose entries stay 0.
+                _Static_assert((BUSTER_WF_MAX_IDENTS & (BUSTER_WF_MAX_IDENTS - 1u)) == 0u, "a mask keeps an identifier in range");
                 WfMacFast* const restrict mfid = eng->mac_fast_id;
                 if (BUSTER_UNLIKELY(need_imv))
                 {
                     for (uint32_t m = m_start; m <= old_mac_cnt; m += 1u)
                     {
-                        const uint32_t mid_id = mac_ids[m];
-                        if (mid_id == 0u || mid_id >= BUSTER_WF_MAX_IDENTS)
-                        {
-                            continue;
-                        }
+                        const uint32_t mid_id = mac_ids[m] & (BUSTER_WF_MAX_IDENTS - 1u);
                         moi[mid_id] = 0u;
                         imv[mid_id] = 0u;
                         memset(&mfid[mid_id], 0, sizeof(WfMacFast));
@@ -2092,11 +2101,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
                 {
                     for (uint32_t m = m_start; m <= old_mac_cnt; m += 1u)
                     {
-                        const uint32_t mid_id = mac_ids[m];
-                        if (mid_id == 0u || mid_id >= BUSTER_WF_MAX_IDENTS)
-                        {
-                            continue;
-                        }
+                        const uint32_t mid_id = mac_ids[m] & (BUSTER_WF_MAX_IDENTS - 1u);
                         moi[mid_id] = 0u;
                         memset(&mfid[mid_id], 0, sizeof(WfMacFast));
                     }
@@ -2344,6 +2349,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->stand_in_count = 0u;
     eng->ptr_assign_cold = BUSTER_WF_TY_ARRAY;
     eng->late_clock = 0u;
+    eng->tags_known = 0u;
+    eng->late_proto = 0u;
     eng->link_log_count = 0u;
     eng->redeclared_count = 0u;
     eng->const_lit_count = 0u;
@@ -2397,9 +2404,6 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->cleanup_save_slot = 0;
     eng->cleanup_fn_active = false;
     eng->cleanup_base = 0u;
-    eng->vm_eval = false;
-    eng->vm_effects = false;
-    eng->vm_params = false;
     eng->inl_param_used = 0u;
     eng->inl_tok_used = 0u;
     eng->inl_data_used = 0u;
@@ -2408,14 +2412,19 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->multi_tile = false;
     eng->inl_has_nonstatic = false;
     eng->inl_has_c99 = false;
+    eng->fn_defined_again = false;
     eng->has_half_float_typedef = false;
     eng->vec_type_count = 0u;
     eng->pragma_pack = 0u;
     eng->pragma_pack_sp = 0u;
     eng->pragma_visibility = STV_DEFAULT;
     eng->pragma_visibility_sp = 0u;
+    eng->pragma_fenv_access = 0u;
     eng->undo_count = 0u;
     eng->tag_undo_count = 0u;
+    eng->list_names_kept = 0u;
+    eng->list_scope = 0u;
+    eng->list_name_count = 0u;
     eng->local_scope_depth = 0u;
     eng->cur_fn_name_id = 0u;
     eng->cur_fn_name_sym = 0u;
@@ -2691,6 +2700,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     }
     else
     {
+        if (snap != NULL)
+        {
+            snap->valid = false;
+        }
         eng->snap_arenas_ptr = NULL;
         eng->snap_mac_hwm = 0u;
         eng->snap_id_hwm = 0u;
@@ -2792,7 +2805,7 @@ static void wf_init_src_frame_0(WfEngine* eng, const char* path, uint64_t sz)
     sz = (uint64_t)start + length;
 #else
     const uint32_t start = wf_source_bom_len(eng->src_arena, sz);
-    if (BUSTER_UNLIKELY(eng->pp_strict_ansi && !eng->in_text_done))
+    if (BUSTER_UNLIKELY(wf_pp_trigraphs_enabled(eng) && !eng->in_text_done))
     {
         const uint64_t length = (uint64_t)start + wf_replace_trigraphs_cold(eng, eng->src_arena + start, (uint32_t)sz - start);
         if (length != sz)
@@ -3845,8 +3858,10 @@ static void wf_prepare_unit_cold(WfEngine* eng)
         wf_pp_init_sys_dirs_cold(eng);
     }
     {
-        // The directory kinds change which directory serves a name, so they key the VFS too (#5301).
-        const uint64_t dir_kinds = (uint64_t)eng->inc_quote_count | ((uint64_t)eng->inc_isystem_count << 16) | ((uint64_t)eng->inc_after_count << 32);
+        // The directory kinds and C edition/strictness change header lookup and trigraph replacement, so they key the VFS too (#5301, #6740).
+        const uint64_t dir_kinds = (uint64_t)eng->inc_quote_count | ((uint64_t)eng->inc_isystem_count << 16) |
+                                   ((uint64_t)eng->inc_after_count << 32) | ((uint64_t)wf_c_std_effective(eng->pp_c_std) << 48) |
+                                   ((uint64_t)eng->pp_strict_ansi << 56);
         uint64_t vprint = (((uint64_t)eng->inc_dir_count << 1) | UINT64_C(1)) ^ (dir_kinds * UINT64_C(0x9e3779b97f4a7c15));
         for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
         {
@@ -3896,6 +3911,12 @@ static void wf_prepare_unit_cold(WfEngine* eng)
                 }
             }
         }
+    }
+    if (BUSTER_UNLIKELY(eng->pp_predefs_seeded && eng->predef_snap != NULL && eng->predef_snap->valid &&
+                        eng->predef_snap->cfg_hash != wf_predef_cfg_hash_cold(eng)))
+    {
+        eng->predef_snap->valid = false;
+        wf_engine_reset_warm(eng);
     }
     if (!eng->pp_predefs_seeded)
     {
@@ -5935,25 +5956,17 @@ static uint64_t wf_pre_config_hash(const WfEngine* eng)
     return h;
 }
 
-// A cheap stand-in for the configuration: drivers set their option strings once, so the counts, flags and string
-// addresses change exactly when wf_pre_config_hash would need recomputing.
+// Preamble-pool configuration fingerprint: hashes edition, strictness and CLI -D/-U by content via
+// wf_predef_cfg_hash_cold (skipping string walks when no -D/-U are set), and include directories by count/kinds/pointers.
 BUSTER_WF_COLD
 static uint64_t wf_pre_config_print(const WfEngine* eng)
 {
-    uint64_t h = (uint64_t)eng->inc_dir_count | ((uint64_t)eng->cli_define_count << 16) | ((uint64_t)eng->cli_undef_count << 32) |
-                 ((uint64_t)eng->pp_strict_ansi << 48) | ((uint64_t)eng->pp_nostdinc << 49) | ((uint64_t)eng->pp_c99_ident << 50);
+    uint64_t h = wf_predef_cfg_hash_cold(eng) ^ ((uint64_t)eng->inc_dir_count << 16) ^
+                 ((uint64_t)eng->pp_nostdinc << 49);
     h = (h ^ ((uint64_t)eng->inc_quote_count | ((uint64_t)eng->inc_isystem_count << 16) | ((uint64_t)eng->inc_after_count << 32))) * UINT64_C(0x9e3779b97f4a7c15);
     for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
     {
         h = (h ^ (uint64_t)(uintptr_t)eng->inc_dirs[d]) * UINT64_C(0x9e3779b97f4a7c15);
-    }
-    for (uint32_t d = 0u; d < eng->cli_define_count; d += 1u)
-    {
-        h = (h ^ (uint64_t)(uintptr_t)eng->cli_defines[d]) * UINT64_C(0x9e3779b97f4a7c15);
-    }
-    for (uint32_t d = 0u; d < eng->cli_undef_count; d += 1u)
-    {
-        h = (h ^ (uint64_t)(uintptr_t)eng->cli_undefs[d]) * UINT64_C(0x9e3779b97f4a7c15);
     }
     return h | 1u;
 }
@@ -6270,7 +6283,7 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->pragma_visibility = eng->pragma_visibility;
     out->pragma_visibility_sp = eng->pragma_visibility_sp;
     memcpy(out->pragma_visibility_stk, eng->pragma_visibility_stk, sizeof(out->pragma_visibility_stk));
-    out->last_type_code = eng->last_type_code;
+    out->pragma_fenv_access = eng->pragma_fenv_access;
     out->cond_active_cidx = eng->cond_active_cidx;
     out->cond_active_inc_depth = eng->cond_active_inc_depth;
     out->has_macros = eng->has_macros;
@@ -6283,6 +6296,7 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->decl_is_packed = eng->decl_is_packed;
     out->inl_has_nonstatic = eng->inl_has_nonstatic;
     out->inl_has_c99 = eng->inl_has_c99;
+    out->fn_defined_again = eng->fn_defined_again;
     out->has_half_float_typedef = eng->has_half_float_typedef;
     const uint32_t hcc = eng->hdr_cache_count;
     const WfHdrCacheEntry* const hc = eng->hdr_cache;
@@ -6363,7 +6377,7 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     {
         memcpy(eng->pragma_visibility_stk, sc->pragma_visibility_stk, sizeof(eng->pragma_visibility_stk));
     }
-    eng->last_type_code = sc->last_type_code;
+    eng->pragma_fenv_access = sc->pragma_fenv_access;
     eng->cond_active_cidx = sc->cond_active_cidx;
     eng->cond_active_inc_depth = sc->cond_active_inc_depth;
     eng->has_macros = sc->has_macros;
@@ -6376,6 +6390,7 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     eng->decl_is_packed = sc->decl_is_packed;
     eng->inl_has_nonstatic = sc->inl_has_nonstatic;
     eng->inl_has_c99 = sc->inl_has_c99;
+    eng->fn_defined_again = sc->fn_defined_again;
     eng->has_half_float_typedef = sc->has_half_float_typedef;
     eng->in_tile_lazy = false;
     eng->has_in_tile_lazy = false;
@@ -6456,7 +6471,7 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
         why = "a constant of the preamble took an address for one that isn't null";
     }
     else if (eng->fn_fixup_count != 0u || eng->label_data_fixup_count != 0u || eng->label_count != 0u || eng->patch_count != 0u ||
-             eng->undo_count != 0u || eng->stream_init.active)
+             eng->undo_count != 0u || eng->list_names_kept != 0u || eng->stream_init.active)
     {
         why = "the preamble left function state";
     }
@@ -7844,7 +7859,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     {
         memcpy(eng->pragma_visibility_stk, hwm->pragma_visibility_stk, sizeof(eng->pragma_visibility_stk));
     }
-    eng->last_type_code = hwm->last_type_code;
+    eng->pragma_fenv_access = hwm->pragma_fenv_access;
     eng->cond_active_cidx = hwm->cond_active_cidx;
     eng->cond_active_inc_depth = hwm->cond_active_inc_depth;
     const uint32_t keep_src_hwm = st->sticky_src_hwm > ent->src_hwm ? st->sticky_src_hwm : ent->src_hwm;
@@ -7858,6 +7873,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->decl_is_packed = hwm->decl_is_packed;
     eng->inl_has_nonstatic = hwm->inl_has_nonstatic;
     eng->inl_has_c99 = hwm->inl_has_c99;
+    eng->fn_defined_again = hwm->fn_defined_again;
     eng->has_half_float_typedef = hwm->has_half_float_typedef;
     eng->in_tile_lazy = false;
     eng->has_in_tile_lazy = false;
@@ -7890,11 +7906,11 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->cleanup_save_slot = 0;
     eng->cleanup_fn_active = false;
     eng->cleanup_base = 0u;
-    eng->vm_eval = false;
-    eng->vm_effects = false;
-    eng->vm_params = false;
     eng->undo_count = 0u;
     eng->tag_undo_count = 0u;
+    eng->list_names_kept = 0u;
+    eng->list_scope = 0u;
+    eng->list_name_count = 0u;
     eng->local_scope_depth = 0u;
     eng->cur_fn_name_id = 0u;
     eng->cur_fn_name_sym = 0u;
@@ -8729,7 +8745,7 @@ static bool wf_batch_read_one_cold(WfEngine* eng, const char* path, uint8_t* dst
                 }
             }
 #if !BUSTER_WF_CXX
-            if (BUSTER_UNLIKELY(ok && eng->pp_strict_ansi))
+            if (BUSTER_UNLIKELY(ok && wf_pp_trigraphs_enabled(eng)))
             {
                 // Here already, since the preamble's place in the text is noted before the text is loaded.
                 memset(dst + sz, 0, BUSTER_WF_SRC_PAD);
@@ -9502,7 +9518,7 @@ static void wf_rec_unit_finalize_cold(WfEngine* eng)
             }
             const uint32_t ty = wf_val_type(b);
             const uint32_t sig = wf_bind_fn_call_sig(b);
-            const uint32_t aux = kind == WF_SYM_FUNC ? (sig != BUSTER_WF_FUNC_OPEN_SIG ? sig : 0u) : eng->ident_sym_idx[id];
+            const uint32_t aux = kind == WF_SYM_FUNC ? (sig < BUSTER_WF_FUNC_NO_PARAMS_SIG ? sig : 0u) : eng->ident_sym_idx[id];
             const int64_t val = wf_bind_is_imm(b) ? (int64_t)wf_val_disp(b) : 0;
             rec->syms[rec->sym_count++] = (WfRecSym){
                 .unit_id = uid,

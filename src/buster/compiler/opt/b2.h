@@ -254,6 +254,7 @@ static inline uint8_t wf_b2_mask_cc(uint32_t what)
 // must be ordered as a or ae with the operands swapped (*SWAP), and "greater" unordered as b or be (#5832).
 static inline uint8_t wf_b2_fcmp_to_x86_cc(uint32_t pred, bool* swap)
 {
+    pred &= BUSTER_WF_IR_FCMP_PRED_MASK;
     static const uint8_t tbl[WF_IR_FCMP_COUNT] = {
         [WF_IR_FCMP_OEQ] = BUSTER_WF_B2_CC_OEQ, [WF_IR_FCMP_ONE] = 5u,  [WF_IR_FCMP_OLT] = 7u,  [WF_IR_FCMP_OLE] = 3u,
         [WF_IR_FCMP_OGT] = 7u,                  [WF_IR_FCMP_OGE] = 3u,  [WF_IR_FCMP_ORD] = 11u, [WF_IR_FCMP_UNO] = 10u,

@@ -80,12 +80,13 @@ static const WfOptFnDesc* wf_opt_test_find_fn(const WfEngine* eng, const char* n
     return found;
 }
 
-static const WfOptType* wf_opt_test_type_of(const WfEngine* eng, const char* name)
+static const WfOptType* wf_opt_test_type_of(WfEngine* eng, const char* name)
 {
     const WfOptType* out = NULL;
     const uint32_t nid = wf_opt_test_find_ident(eng, name);
     if (nid != 0u && eng->opt != NULL && nid < eng->opt->ident_meta_cap)
     {
+        wf_opt_ensure_ident_meta(eng, nid);
         const WfOptTypeId tid = eng->opt->ident_meta[nid].opt_ty;
         if (tid != 0u && tid < eng->opt->type_count)
         {
@@ -428,6 +429,8 @@ static bool test_opt1_array_extent_t4_t5(void)
     {
         const uint32_t tbl_id = wf_opt_test_find_ident(&t_eng, "g_tbl");
         const uint32_t mat_id = wf_opt_test_find_ident(&t_eng, "g_mat");
+        wf_opt_ensure_ident_meta(&t_eng, tbl_id);
+        wf_opt_ensure_ident_meta(&t_eng, mat_id);
         const WfOptTypeId tbl_ty = t_opt.ident_meta[tbl_id].opt_ty;
         const WfOptTypeId mat_ty = t_opt.ident_meta[mat_id].opt_ty;
         if (wf_opt_proven_extent(&t_opt, tbl_ty) != 256u ||
@@ -683,6 +686,11 @@ static bool test_opt1_attrs_and_struct_fields(void)
         const uint32_t sj_id = wf_opt_test_find_ident(&t_eng, "my_setjmp");
         const uint32_t sq_id = wf_opt_test_find_ident(&t_eng, "sq");
         const uint32_t pk_id = wf_opt_test_find_ident(&t_eng, "peek");
+        wf_opt_ensure_ident_meta(&t_eng, die_id);
+        wf_opt_ensure_ident_meta(&t_eng, die2_id);
+        wf_opt_ensure_ident_meta(&t_eng, sj_id);
+        wf_opt_ensure_ident_meta(&t_eng, sq_id);
+        wf_opt_ensure_ident_meta(&t_eng, pk_id);
         const WfOptFnDesc* const vf = wf_opt_test_find_fn(&t_eng, "vec_fn");
         if ((t_opt.ident_meta[die_id].attr_flags & (BUSTER_WF_OPT_ATTR_NORETURN | BUSTER_WF_OPT_ATTR_COLD)) !=
             (BUSTER_WF_OPT_ATTR_NORETURN | BUSTER_WF_OPT_ATTR_COLD))
@@ -731,7 +739,7 @@ static bool test_opt1_attrs_and_struct_fields(void)
         }
         // Check struct SField metadata & field metadata.
         const uint32_t stag = wf_opt_test_find_ident(&t_eng, "SField");
-        const uint32_t sid = t_eng.tag_struct_id[stag];
+        const uint32_t sid = wf_tag_struct_sid(&t_eng, stag);
         if (sid == 0u || t_opt.struct_meta[sid].is_packed == 0u || t_opt.struct_meta[sid].fields_captured == 0u)
         {
             fprintf(stderr, "FAIL [attrs_fields]: SField struct_meta packed/captured missing\n");
@@ -1313,6 +1321,79 @@ static bool test_opt1_cli_predefs_and_fallback(void)
         ok = false;
     }
 
+    // C edition and strictness CLI parser checks (#6740): documented aliases, -ansi, last-option-wins, unknown/C2Y rejection.
+    {
+        typedef struct StdCliCase StdCliCase;
+        struct StdCliCase
+        {
+            const char* f0;
+            const char* f1;
+            uint8_t want_std;
+            bool want_strict;
+            bool want_err;
+        };
+        static const StdCliCase std_cases[] = {
+            { NULL, NULL, WF_C_STD_DEFAULT, false, false },
+            { "-ansi", NULL, WF_C_STD_90, true, false },
+            { "-std=c89", NULL, WF_C_STD_90, true, false },
+            { "-std=c90", NULL, WF_C_STD_90, true, false },
+            { "-std=iso9899:1990", NULL, WF_C_STD_90, true, false },
+            { "-std=gnu89", NULL, WF_C_STD_90, false, false },
+            { "-std=gnu90", NULL, WF_C_STD_90, false, false },
+            { "-std=iso9899:199409", NULL, WF_C_STD_95, true, false },
+            { "-std=c23", NULL, WF_C_STD_23, true, false },
+            { "-std=c2x", NULL, WF_C_STD_23, true, false },
+            { "-std=iso9899:2024", NULL, WF_C_STD_23, true, false },
+            { "-std=gnu23", NULL, WF_C_STD_23, false, false },
+            { "-std=gnu2x", NULL, WF_C_STD_23, false, false },
+            { "-ansi", "-std=c23", WF_C_STD_23, true, false },
+            { "-std=c23", "-ansi", WF_C_STD_90, true, false },
+            { "-std=c17", "-std=gnu23", WF_C_STD_23, false, false },
+            { "-std=c90", "-std=gnu90", WF_C_STD_90, false, false },
+            { "-std=c2y", NULL, WF_C_STD_DEFAULT, false, true },
+            { "-std=gnu2y", NULL, WF_C_STD_DEFAULT, false, true },
+            { "-std=c95", NULL, WF_C_STD_DEFAULT, false, true },
+            { "-std=bogus", NULL, WF_C_STD_DEFAULT, false, true },
+        };
+        for (uint32_t si = 0u; si < (uint32_t)(sizeof(std_cases) / sizeof(std_cases[0])); si += 1u)
+        {
+            WfCli scli;
+            WfOptCfg scfg;
+            memset(&scli, 0, sizeof(scli));
+            memset(&scfg, 0, sizeof(scfg));
+            scli.tool = "wf_opt_test";
+            char* sav[6];
+            int sac = 0;
+            sav[sac++] = "buster-opt";
+            sav[sac++] = "-O2";
+            if (std_cases[si].f0 != NULL)
+            {
+                sav[sac++] = (char*)std_cases[si].f0;
+            }
+            if (std_cases[si].f1 != NULL)
+            {
+                sav[sac++] = (char*)std_cases[si].f1;
+            }
+            sav[sac++] = "-c";
+            sav[sac++] = "dummy.c";
+            for (int k = 1; k < sac; k += 1)
+            {
+                if (!wf_opt_cli_take(&scli, &scfg, sac, sav, &k))
+                {
+                    wf_cli_take(&scli, sac, sav, &k);
+                }
+            }
+            const bool has_err = scli.error_count != 0u;
+            if (has_err != std_cases[si].want_err ||
+                (!has_err && (scli.c_std != std_cases[si].want_std || scli.strict_ansi != std_cases[si].want_strict)))
+            {
+                fprintf(stderr, "FAIL [cli std %u]: err=%u std=%u strict=%d\n",
+                        si, scli.error_count, (unsigned)scli.c_std, (int)scli.strict_ansi);
+                ok = false;
+            }
+        }
+    }
+
     if (ok)
     {
         printf("  [opt1_cli_predefs_and_fallback] PASS (8 predef profiles + 8 fallback/strict/bisect + 2 unknown-builtin refusals + CLI)\n");
@@ -1704,6 +1785,572 @@ static bool test_opt1_prologue_check(void)
     return ok;
 }
 
+// ---------------------------------------------------------------------------
+// Test 14: C edition, strictness and trigraph isolation across warm resets (#6740)
+// ---------------------------------------------------------------------------
+static bool test_opt1_c_std_isolation(void)
+{
+    bool ok = false;
+    char dir[] = "/tmp/wf_opt_c_std_XXXXXX";
+    if (mkdtemp(dir) != NULL)
+    {
+        char hdr_path[PATH_MAX];
+        char unit_path[PATH_MAX];
+        char inc_flag[PATH_MAX];
+        snprintf(hdr_path, sizeof(hdr_path), "%s/shared.h", dir);
+        snprintf(unit_path, sizeof(unit_path), "%s/unit.c", dir);
+        snprintf(inc_flag, sizeof(inc_flag), "-I%s", dir);
+        static const char hdr_src[] =
+            "static const char opt_hdr_tri[] = \"\?\?=\";\n"
+            "#ifdef __STDC_VERSION__\n"
+            "#if __STDC_VERSION__ == 199409L\n"
+            "#define OPT_VER 1\n"
+            "#elif __STDC_VERSION__ == 199901L\n"
+            "#define OPT_VER 2\n"
+            "#elif __STDC_VERSION__ == 201112L\n"
+            "#define OPT_VER 3\n"
+            "#elif __STDC_VERSION__ == 201710L\n"
+            "#define OPT_VER 4\n"
+            "#elif __STDC_VERSION__ == 202311L\n"
+            "#define OPT_VER 5\n"
+            "#else\n"
+            "#define OPT_VER 6\n"
+            "#endif\n"
+            "#else\n"
+            "#define OPT_VER 0\n"
+            "#endif\n"
+            "#ifdef __STRICT_ANSI__\n"
+            "#define OPT_STRICT 1\n"
+            "#else\n"
+            "#define OPT_STRICT 0\n"
+            "#endif\n"
+            "#ifdef linux\n"
+            "#define OPT_LINUX 1\n"
+            "#else\n"
+            "#define OPT_LINUX 0\n"
+            "#endif\n";
+        static const char unit_src[] =
+            "#include \"shared.h\"\n"
+            "static const char opt_main_tri[] = \"\?\?=\";\n"
+            "#ifdef __STRICT_ANSI__\n"
+            "static int opt_iso_kw(void) { int asm = 1; return asm; }\n"
+            "#else\n"
+            "static int opt_iso_kw(void) { typeof(1) x = 1; return x; }\n"
+            "#endif\n"
+            "enum {\n"
+            "    OPT_ISO_CODE = (int)sizeof(CLI_TRI) * 1000000 + OPT_VER * 100000 + OPT_STRICT * 10000 +\n"
+            "                   OPT_LINUX * 1000 + __STDC_HOSTED__ * 100 +\n"
+            "                   (int)sizeof(opt_hdr_tri) * 10 + (int)sizeof(opt_main_tri)\n"
+            "};\n"
+            "int opt_iso_fn(void) { return OPT_ISO_CODE + opt_iso_kw(); }\n";
+        FILE* const hf = fopen(hdr_path, "wb");
+        FILE* const uf = fopen(unit_path, "wb");
+        const bool wrote = hf != NULL && uf != NULL &&
+                           fwrite(hdr_src, 1u, sizeof(hdr_src) - 1u, hf) == sizeof(hdr_src) - 1u &&
+                           fwrite(unit_src, 1u, sizeof(unit_src) - 1u, uf) == sizeof(unit_src) - 1u;
+        if (hf != NULL)
+        {
+            fclose(hf);
+        }
+        if (uf != NULL)
+        {
+            fclose(uf);
+        }
+        if (wrote)
+        {
+            wf_engine_destroy(&t_eng);
+            memset(&t_eng, 0, sizeof(t_eng));
+            memset(&t_opt, 0, sizeof(t_opt));
+            WfOptCfg cfg = wf_opt_test_default_cfg();
+            if (wf_engine_init_ex(&t_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH) &&
+                wf_opt_init_cold(&t_eng, &t_opt, &cfg))
+            {
+                t_eng.batch_mode = true;
+                t_eng.pre_pool_off = true;
+                typedef struct OptIsoStep OptIsoStep;
+                struct OptIsoStep
+                {
+                    const char* f0;
+                    const char* f1;
+                    bool reset_before_apply;
+                    int want;
+                };
+                static const OptIsoStep steps[] = {
+                    { "-std=c17", NULL, false, 2410122 },
+                    { "-std=c23", NULL, false, 4510144 },
+                    { "-std=c90", NULL, true, 2010122 },
+                    { "-std=gnu90", NULL, false, 4001144 },
+                    { "-std=iso9899:199409", NULL, true, 2110122 },
+                    { "-std=gnu17", NULL, false, 4401144 },
+                    { "-std=c23", "-ffreestanding", false, 4510044 },
+                    { "-std=c23", "-fhosted", true, 4510144 },
+                };
+                ok = true;
+                for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
+                {
+                    if (s != 0u && steps[s].reset_before_apply)
+                    {
+                        wf_engine_reset_warm(&t_eng);
+                    }
+                    WfCli scli;
+                    memset(&scli, 0, sizeof(scli));
+                    scli.tool = "buster-opt";
+                    char* sav[8];
+                    int sac = 0;
+                    sav[sac++] = "buster-opt";
+                    sav[sac++] = "-c";
+                    sav[sac++] = inc_flag;
+                    sav[sac++] = "-DCLI_TRI=\"\?\?=\"";
+                    if (steps[s].f0 != NULL)
+                    {
+                        sav[sac++] = (char*)steps[s].f0;
+                    }
+                    if (steps[s].f1 != NULL)
+                    {
+                        sav[sac++] = (char*)steps[s].f1;
+                    }
+                    sav[sac++] = unit_path;
+                    for (int k = 1; k < sac; k += 1)
+                    {
+                        wf_cli_take(&scli, sac, sav, &k);
+                    }
+                    wf_cli_apply(&scli, &t_eng);
+                    if (s != 0u && !steps[s].reset_before_apply)
+                    {
+                        wf_engine_reset_warm(&t_eng);
+                    }
+                    const bool built = wf_read_source_into_slab(&t_eng, unit_path) && wf_compile_memory(&t_eng, false);
+                    const uint32_t eid = built ? wf_opt_test_find_ident(&t_eng, "OPT_ISO_CODE") : 0u;
+                    const int got = eid != 0u ? (int)wf_val_disp(t_eng.binds[eid]) : -1;
+                    if (!built || got != steps[s].want)
+                    {
+                        fprintf(stderr, "FAIL [opt1_c_std_isolation step %u]: built=%d got=%d want=%d reason=%s\n",
+                                s, (int)built, got, steps[s].want,
+                                t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                }
+            }
+            if (ok)
+            {
+                printf("  [opt1_c_std_isolation] PASS (8 cross-mode warm-reset isolation steps)\n");
+            }
+        }
+        (void)unlink(hdr_path);
+        (void)unlink(unit_path);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Test 15: In-place -D/-U mutation at identical pointer addresses under -O2 (#6740 review)
+// ---------------------------------------------------------------------------
+static bool test_opt1_predef_reuse_same_ptr(void)
+{
+    bool ok = false;
+    char dir[] = "/tmp/wf_opt_ptr_XXXXXX";
+    if (mkdtemp(dir) != NULL)
+    {
+        char hdr_path[PATH_MAX];
+        char unit_path[PATH_MAX];
+        snprintf(hdr_path, sizeof(hdr_path), "%s/shared.h", dir);
+        snprintf(unit_path, sizeof(unit_path), "%s/unit.c", dir);
+        static const char hdr_src[] =
+            "static const char opt_p_hdr_tri[] = \"\?\?=\";\n"
+            "#ifdef OPT_MUT_VAL\n"
+            "#if OPT_MUT_VAL == 1\n"
+            "#define OPT_P_HDR_BRANCH 1\n"
+            "#elif OPT_MUT_VAL == 2\n"
+            "#define OPT_P_HDR_BRANCH 2\n"
+            "#elif OPT_MUT_VAL == 7\n"
+            "#define OPT_P_HDR_BRANCH 3\n"
+            "#else\n"
+            "#define OPT_P_HDR_BRANCH 4\n"
+            "#endif\n"
+            "#else\n"
+            "#define OPT_P_HDR_BRANCH 0\n"
+            "#endif\n"
+            "#ifdef __STDC_HOSTED__\n"
+            "#define OPT_P_HOSTED __STDC_HOSTED__\n"
+            "#else\n"
+            "#define OPT_P_HOSTED 9\n"
+            "#endif\n"
+            "#ifdef __STRICT_ANSI__\n"
+            "#define OPT_P_STRICT 1\n"
+            "#else\n"
+            "#define OPT_P_STRICT 0\n"
+            "#endif\n"
+            "#ifdef __STDC_VERSION__\n"
+            "#if __STDC_VERSION__ == 202311L\n"
+            "#define OPT_P_VER 2\n"
+            "#else\n"
+            "#define OPT_P_VER 1\n"
+            "#endif\n"
+            "#else\n"
+            "#define OPT_P_VER 0\n"
+            "#endif\n";
+        static const char unit_src[] =
+            "#include \"shared.h\"\n"
+            "#ifdef OPT_MUT_VAL\n"
+            "#define OPT_P_VAL OPT_MUT_VAL\n"
+            "#else\n"
+            "#define OPT_P_VAL 0\n"
+            "#endif\n"
+            "enum {\n"
+            "    OPT_P_CODE = OPT_P_VER * 1000000 + OPT_P_STRICT * 100000 + OPT_P_HOSTED * 10000 +\n"
+            "                 (int)sizeof(opt_p_hdr_tri) * 1000 + OPT_P_HDR_BRANCH * 100 + OPT_P_VAL\n"
+            "};\n"
+            "int opt_p_fn(void) { return OPT_P_CODE; }\n";
+        FILE* const hf = fopen(hdr_path, "wb");
+        FILE* const uf = fopen(unit_path, "wb");
+        const bool wrote = hf != NULL && uf != NULL &&
+                           fwrite(hdr_src, 1u, sizeof(hdr_src) - 1u, hf) == sizeof(hdr_src) - 1u &&
+                           fwrite(unit_src, 1u, sizeof(unit_src) - 1u, uf) == sizeof(unit_src) - 1u;
+        if (hf != NULL)
+        {
+            fclose(hf);
+        }
+        if (uf != NULL)
+        {
+            fclose(uf);
+        }
+        if (wrote)
+        {
+            wf_engine_destroy(&t_eng);
+            memset(&t_eng, 0, sizeof(t_eng));
+            memset(&t_opt, 0, sizeof(t_opt));
+            WfOptCfg cfg = wf_opt_test_default_cfg();
+            if (wf_engine_init_ex(&t_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH) &&
+                wf_opt_init_cold(&t_eng, &t_opt, &cfg))
+            {
+                char def_buf[64];
+                char undef_buf[64];
+                t_eng.batch_mode = true;
+                t_eng.pre_pool_off = true;
+                t_eng.inc_dirs[0] = dir;
+                t_eng.inc_dir_count = 1u;
+                t_eng.cli_defines[0] = def_buf;
+                t_eng.cli_undefs[0] = undef_buf;
+
+                typedef struct OptPtrStep OptPtrStep;
+                struct OptPtrStep
+                {
+                    const char* label;
+                    uint8_t c_std;
+                    bool strict;
+                    const char* def_text;
+                    const char* undef_text;
+                    bool reset_before_mutate;
+                    int want;
+                };
+                static const OptPtrStep steps[] = {
+                    { "opt_seed", WF_C_STD_17, true, "OPT_MUT_VAL=1", "OPT_NOOP_AA", false, 1112101 },
+                    { "opt_def_mut_same_ptr", WF_C_STD_17, true, "OPT_MUT_VAL=2", "OPT_NOOP_AA", true, 1112202 },
+                    { "opt_lazy_mut_same_ptr", WF_C_STD_17, true, "OPT_MUT_VAL=3+4", "OPT_NOOP_AA", true, 1112307 },
+                    { "opt_undef_mut_same_ptr", WF_C_STD_17, true, "OPT_MUT_VAL=3+4", "OPT_MUT_VAL", true, 1112000 },
+                    { "opt_hosted_0", WF_C_STD_23, true, "__STDC_HOSTED__=0", "OPT_NOOP_AA", false, 2104000 },
+                    { "opt_hosted_1_same_ptr", WF_C_STD_23, true, "__STDC_HOSTED__=1", "OPT_NOOP_AA", true, 2114000 },
+                    { "opt_hosted_undef_same_ptr", WF_C_STD_23, true, "__STDC_HOSTED__=1", "__STDC_HOSTED__", true, 2194000 },
+                    { "opt_zero_cli_c17", WF_C_STD_17, true, NULL, NULL, false, 1112000 },
+                    { "opt_zero_cli_c23", WF_C_STD_23, true, NULL, NULL, true, 2114000 },
+                    { "opt_zero_cli_c90", WF_C_STD_90, true, NULL, NULL, true, 112000 },
+                    { "opt_zero_cli_gnu17", WF_C_STD_17, false, NULL, NULL, true, 1014000 },
+                };
+                ok = true;
+                for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
+                {
+                    const OptPtrStep* const st = &steps[s];
+                    if (s != 0u && st->reset_before_mutate)
+                    {
+                        wf_engine_reset_warm(&t_eng);
+                        if (!t_eng.pp_predefs_seeded || t_eng.predef_snap == NULL || !t_eng.predef_snap->valid)
+                        {
+                            fprintf(stderr, "FAIL [opt1_predef_reuse_same_ptr %s]: expected restored predef_snap\n", st->label);
+                            ok = false;
+                        }
+                    }
+                    if (ok)
+                    {
+                        t_eng.pp_c_std = st->c_std;
+                        t_eng.pp_strict_ansi = st->strict;
+                        if (st->def_text != NULL)
+                        {
+                            snprintf(def_buf, sizeof(def_buf), "%s", st->def_text);
+                            t_eng.cli_define_count = 1u;
+                        }
+                        else
+                        {
+                            t_eng.cli_define_count = 0u;
+                        }
+                        if (st->undef_text != NULL)
+                        {
+                            snprintf(undef_buf, sizeof(undef_buf), "%s", st->undef_text);
+                            t_eng.cli_undef_count = 1u;
+                        }
+                        else
+                        {
+                            t_eng.cli_undef_count = 0u;
+                        }
+                        if ((t_eng.cli_define_count != 0u && t_eng.cli_defines[0] != def_buf) ||
+                            (t_eng.cli_undef_count != 0u && t_eng.cli_undefs[0] != undef_buf))
+                        {
+                            fprintf(stderr, "FAIL [opt1_predef_reuse_same_ptr %s]: pointer changed\n", st->label);
+                            ok = false;
+                        }
+                    }
+                    if (ok)
+                    {
+                        if (s != 0u && !st->reset_before_mutate)
+                        {
+                            wf_engine_reset_warm(&t_eng);
+                        }
+                        const bool built = wf_read_source_into_slab(&t_eng, unit_path) && wf_compile_memory(&t_eng, false);
+                        const uint32_t eid = built ? wf_opt_test_find_ident(&t_eng, "OPT_P_CODE") : 0u;
+                        const int got = eid != 0u ? (int)wf_val_disp(t_eng.binds[eid]) : -1;
+                        if (!built || got != st->want || t_opt.store.fn_count != 1u)
+                        {
+                            fprintf(stderr, "FAIL [opt1_predef_reuse_same_ptr %u (%s)]: built=%d got=%d want=%d fns=%u reason=%s\n",
+                                    s, st->label, (int)built, got, st->want, t_opt.store.fn_count,
+                                    t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+                            ok = false;
+                        }
+                    }
+                }
+            }
+            if (ok)
+            {
+                printf("  [opt1_predef_reuse_same_ptr] PASS (11 in-place -D/-U and zero-CLI cache steps under -O2)\n");
+            }
+        }
+        (void)unlink(hdr_path);
+        (void)unlink(unit_path);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
+// Test 16: Lazy optimizer file-scope declaration parsing (#6546):
+// - unused prototypes, typedefs, and globals stay unparsed in pending_decl_head;
+// - chained redeclarations preserve earlier attributes and later types (including across single-tile and multi-tile);
+// - transitive typedef chains materialize cleanly even when a local variable shadows the typedef name;
+// - errors in unused declarations are still reported by -O0.
+static bool test_opt1_lazy_file_decls(void)
+{
+    bool ok = true;
+    const char* const src =
+        "typedef long base_t;\n"
+        "typedef base_t __attribute__((may_alias)) alias_t;\n"
+        "typedef int unused_td;\n"
+        "extern int unused_proto(int a, const char *b) __attribute__((pure));\n"
+        "extern int unused_global;\n"
+        "extern void redecl_fn(alias_t x) __attribute__((noreturn, cold));\n"
+        "extern void redecl_fn(alias_t x);\n"
+        "extern alias_t used_fn(alias_t x) __attribute__((noinline));\n"
+        "extern int g_mid[];\n"
+        "int f_before(void) { int alias_t = 3; return (int)used_fn(alias_t) + g_mid[0]; }\n"
+        "int g_mid[5] = { 1, 2, 3, 4, 5 };\n"
+        "int f_after(void) { return (int)sizeof(g_mid); }\n";
+
+    const WfOptCfg cfg = wf_opt_test_default_cfg();
+    for (uint32_t pass = 0u; pass < 2u && ok; pass += 1u)
+    {
+        const uint32_t tile_toks = pass == 0u ? 0u : 64u;
+        if (!wf_opt_test_compile_mem(src, &cfg, tile_toks))
+        {
+            fprintf(stderr, "FAIL [lazy_file_decls pass=%u]: compile failed: %s\n", pass,
+                    t_eng.fail_reason != NULL ? t_eng.fail_reason : "err");
+            ok = false;
+        }
+        else
+        {
+            const uint32_t unused_p = wf_opt_test_find_ident(&t_eng, "unused_proto");
+            const uint32_t unused_t = wf_opt_test_find_ident(&t_eng, "unused_td");
+            const uint32_t unused_g = wf_opt_test_find_ident(&t_eng, "unused_global");
+            const uint32_t redecl_f = wf_opt_test_find_ident(&t_eng, "redecl_fn");
+            const uint32_t used_f = wf_opt_test_find_ident(&t_eng, "used_fn");
+            const uint32_t alias_id = wf_opt_test_find_ident(&t_eng, "alias_t");
+            const uint32_t mid_id = wf_opt_test_find_ident(&t_eng, "g_mid");
+            if (pass == 0u)
+            {
+                if (t_opt.pending_decl_head[unused_p] == 0u || t_opt.ident_meta[unused_p].opt_ty != 0u ||
+                    t_opt.pending_decl_head[unused_t] == 0u || t_opt.ident_meta[unused_t].opt_ty != 0u ||
+                    t_opt.pending_decl_head[unused_g] == 0u || t_opt.ident_meta[unused_g].opt_ty != 0u)
+                {
+                    fprintf(stderr, "FAIL [lazy_file_decls pass=%u]: unused decls were eagerly parsed\n", pass);
+                    ok = false;
+                }
+            }
+            else if (t_opt.pending_decl_active != 0u || t_opt.pending_decl_count != 1u)
+            {
+                fprintf(stderr, "FAIL [lazy_file_decls pass=%u]: multi-tile unit unexpectedly deferred %u decls\n",
+                        pass, t_opt.pending_decl_active);
+                ok = false;
+            }
+            // Materialize redecl_fn (chained attributes + transitive alias_t -> base_t) and used_fn.
+            wf_opt_ensure_ident_meta(&t_eng, redecl_f);
+            wf_opt_ensure_ident_meta(&t_eng, used_f);
+            const uint32_t rf_attrs = t_opt.ident_meta[redecl_f].attr_flags;
+            const WfOptTypeId rf_ty = t_opt.ident_meta[redecl_f].opt_ty;
+            const WfOptTypeId al_ty = t_opt.ident_meta[alias_id].opt_ty;
+            if ((rf_attrs & (BUSTER_WF_OPT_ATTR_NORETURN | BUSTER_WF_OPT_ATTR_COLD)) !=
+                    (BUSTER_WF_OPT_ATTR_NORETURN | BUSTER_WF_OPT_ATTR_COLD) ||
+                rf_ty == 0u || t_opt.types[rf_ty].kind != WF_OPT_TY_FUNC ||
+                al_ty == 0u || (t_opt.types[al_ty].flags & BUSTER_WF_OPT_TF_MAY_ALIAS) == 0u ||
+                (t_opt.ident_meta[used_f].attr_flags & BUSTER_WF_OPT_ATTR_NOINLINE) == 0u)
+            {
+                fprintf(stderr, "FAIL [lazy_file_decls pass=%u]: materialized attrs/typedef mismatch\n", pass);
+                ok = false;
+            }
+            // Verify g_mid name_log saw int[] before f_before and int[5] before f_after.
+            const WfOptFnDesc* const fb = wf_opt_test_find_fn(&t_eng, "f_before");
+            const WfOptFnDesc* const fa = wf_opt_test_find_fn(&t_eng, "f_after");
+            if (fb == NULL || fa == NULL)
+            {
+                fprintf(stderr, "FAIL [lazy_file_decls pass=%u]: missing f_before/f_after\n", pass);
+                ok = false;
+            }
+            else
+            {
+                (void)wf_opt_names_for(&t_eng, fb->fn_index);
+                const uint32_t ty0 = t_opt.ident_meta[mid_id].opt_ty;
+                const uint32_t n0 = ty0 != 0u ? t_opt.types[ty0].aux : 999u;
+                (void)wf_opt_names_for(&t_eng, fa->fn_index);
+                const uint32_t ty1 = t_opt.ident_meta[mid_id].opt_ty;
+                const uint32_t n1 = ty1 != 0u ? t_opt.types[ty1].aux : 999u;
+                (void)wf_opt_names_for(&t_eng, BUSTER_WF_OPT_NAMES_END);
+                if (n0 != 0u || n1 != 5u)
+                {
+                    fprintf(stderr, "FAIL [lazy_file_decls pass=%u]: g_mid extents (%u, %u), want (0, 5)\n", pass, n0, n1);
+                    ok = false;
+                }
+            }
+        }
+    }
+
+    // Error in an unused file-scope declaration must still be diagnosed.
+    const char* const bad_src =
+        "extern unknown_type_6546 unused_bad(int x);\n"
+        "int ok_fn(void) { return 0; }\n";
+    if (wf_opt_test_compile_mem(bad_src, &cfg, 0u))
+    {
+        fprintf(stderr, "FAIL [lazy_file_decls]: unused invalid declaration was not rejected\n");
+        ok = false;
+    }
+
+    // Shared sibling typedefs in both parameter orderings (diamond dependency) must materialize C before B before A.
+    const char* const diamond_src =
+        "typedef volatile int C;\n"
+        "typedef C B;\n"
+        "typedef C (*A1)(B);\n"
+        "typedef B (*A2)(C);\n"
+        "extern void take1(A1 p);\n"
+        "extern void take2(A2 p);\n"
+        "int use_diamond(void) { take1(0); take2(0); return 0; }\n";
+    for (uint32_t pass = 0u; pass < 2u && ok; pass += 1u)
+    {
+        if (!wf_opt_test_compile_mem(diamond_src, &cfg, pass == 0u ? 0u : 32u))
+        {
+            fprintf(stderr, "FAIL [lazy_file_decls diamond pass=%u]: compile failed\n", pass);
+            ok = false;
+        }
+        else
+        {
+            const uint32_t id_a1 = wf_opt_test_find_ident(&t_eng, "A1");
+            const uint32_t id_a2 = wf_opt_test_find_ident(&t_eng, "A2");
+            const uint32_t id_b = wf_opt_test_find_ident(&t_eng, "B");
+            wf_opt_ensure_ident_meta(&t_eng, id_a1);
+            wf_opt_ensure_ident_meta(&t_eng, id_a2);
+            const WfOptTypeId tb = t_opt.ident_meta[id_b].opt_ty;
+            const WfOptTypeId ta1 = t_opt.ident_meta[id_a1].opt_ty;
+            const WfOptTypeId ta2 = t_opt.ident_meta[id_a2].opt_ty;
+            const bool b_vol = tb != 0u && (t_opt.types[tb].quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u;
+            const WfOptTypeId fn1 = ta1 != 0u && t_opt.types[ta1].kind == WF_OPT_TY_POINTER ? t_opt.types[ta1].target : 0u;
+            const WfOptTypeId fn2 = ta2 != 0u && t_opt.types[ta2].kind == WF_OPT_TY_POINTER ? t_opt.types[ta2].target : 0u;
+            const uint32_t s1 = fn1 != 0u && t_opt.types[fn1].kind == WF_OPT_TY_FUNC ? t_opt.types[fn1].target : 0u;
+            const uint32_t s2 = fn2 != 0u && t_opt.types[fn2].kind == WF_OPT_TY_FUNC ? t_opt.types[fn2].target : 0u;
+            const WfOptTypeId p1 = s1 != 0u && t_opt.fn_sigs[s1].nparams == 1u ? t_opt.fn_sig_params[t_opt.fn_sigs[s1].param_off] : 0u;
+            const WfOptTypeId r2 = s2 != 0u ? t_opt.fn_sigs[s2].ret_ty : 0u;
+            if (!b_vol || p1 == 0u || (t_opt.types[p1].quals & BUSTER_WF_OPT_Q_VOLATILE) == 0u ||
+                r2 == 0u || (t_opt.types[r2].quals & BUSTER_WF_OPT_Q_VOLATILE) == 0u)
+            {
+                fprintf(stderr, "FAIL [lazy_file_decls diamond pass=%u]: volatile lost across shared sibling typedefs\n", pass);
+                ok = false;
+            }
+        }
+    }
+
+    // Typedef chain deeper than the 256-entry DFS stack must peel across rounds without losing volatile.
+    static char deep_buf[16384];
+    size_t dpos = (size_t)snprintf(deep_buf, sizeof(deep_buf), "typedef volatile int T0;\n");
+    for (uint32_t k = 1u; k <= 300u && dpos + 64u < sizeof(deep_buf); k += 1u)
+    {
+        dpos += (size_t)snprintf(deep_buf + dpos, sizeof(deep_buf) - dpos, "typedef T%u T%u;\n", k - 1u, k);
+    }
+    (void)snprintf(deep_buf + dpos, sizeof(deep_buf) - dpos, "int g_deep(T300* p) { (void)*p; return *p - *p; }\n");
+    if (!wf_opt_test_compile_mem(deep_buf, &cfg, 0u))
+    {
+        fprintf(stderr, "FAIL [lazy_file_decls deep]: compile failed\n");
+        ok = false;
+    }
+    else
+    {
+        const uint32_t id_t300 = wf_opt_test_find_ident(&t_eng, "T300");
+        wf_opt_ensure_ident_meta(&t_eng, id_t300);
+        const WfOptTypeId ty300 = t_opt.ident_meta[id_t300].opt_ty;
+        if (ty300 == 0u || (t_opt.types[ty300].quals & BUSTER_WF_OPT_Q_VOLATILE) == 0u)
+        {
+            fprintf(stderr, "FAIL [lazy_file_decls deep]: T300 lost volatile qualifier\n");
+            ok = false;
+        }
+    }
+
+    // Redeclaration through typeof in both directions must preserve volatile on both names.
+    const char* const typeof_redecl_src =
+        "extern volatile int *a;\n"
+        "extern __typeof__(a) b;\n"
+        "extern __typeof__(b) a;\n"
+        "int f_tr(void) { (void)*a; (void)*b; return *b - *b; }\n";
+    if (!wf_opt_test_compile_mem(typeof_redecl_src, &cfg, 0u))
+    {
+        fprintf(stderr, "FAIL [lazy_file_decls typeof_redecl]: compile failed\n");
+        ok = false;
+    }
+    else
+    {
+        const uint32_t id_a = wf_opt_test_find_ident(&t_eng, "a");
+        const uint32_t id_b = wf_opt_test_find_ident(&t_eng, "b");
+        wf_opt_ensure_ident_meta(&t_eng, id_a);
+        wf_opt_ensure_ident_meta(&t_eng, id_b);
+        const WfOptTypeId ta = t_opt.ident_meta[id_a].opt_ty;
+        const WfOptTypeId tb = t_opt.ident_meta[id_b].opt_ty;
+        const WfOptTypeId pa = ta != 0u && t_opt.types[ta].kind == WF_OPT_TY_POINTER ? t_opt.types[ta].target : 0u;
+        const WfOptTypeId pb = tb != 0u && t_opt.types[tb].kind == WF_OPT_TY_POINTER ? t_opt.types[tb].target : 0u;
+        if (pa == 0u || (t_opt.types[pa].quals & BUSTER_WF_OPT_Q_VOLATILE) == 0u ||
+            pb == 0u || (t_opt.types[pb].quals & BUSTER_WF_OPT_Q_VOLATILE) == 0u)
+        {
+            fprintf(stderr, "FAIL [lazy_file_decls typeof_redecl]: volatile lost on a/b\n");
+            ok = false;
+        }
+    }
+
+    // --opt-eager-decls switch disables deferral completely.
+    WfOptCfg eager_cfg = cfg;
+    eager_cfg.eager_decls = true;
+    if (!wf_opt_test_compile_mem(src, &eager_cfg, 0u) || t_opt.pending_decl_count != 1u)
+    {
+        fprintf(stderr, "FAIL [lazy_file_decls eager]: expected 0 pending decls, got %u\n",
+                t_opt.pending_decl_count > 0u ? t_opt.pending_decl_count - 1u : 0u);
+        ok = false;
+    }
+
+    if (ok)
+    {
+        printf("  [opt1_lazy_file_decls] PASS (single-tile + multi-tile + shadow + redecl + diamond + 300-deep + eager + unused error)\n");
+    }
+    return ok;
+}
+
 static bool wf_opt1_test_run(void)
 {
     printf("=== Wavefront Opt-1 (#5522) Unit & Negative Tests ===\n");
@@ -1721,10 +2368,13 @@ static bool wf_opt1_test_run(void)
     ok = test_opt1_store_tokens() && ok;
     ok = test_opt1_decl_item_end() && ok;
     ok = test_opt1_prologue_check() && ok;
+    ok = test_opt1_c_std_isolation() && ok;
+    ok = test_opt1_predef_reuse_same_ptr() && ok;
+    ok = test_opt1_lazy_file_decls() && ok;
     wf_engine_destroy(&t_eng);
     if (ok)
     {
-        printf("=== Wavefront Opt-1 (#5522): ALL 13 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront Opt-1 (#5522): ALL 16 TEST GROUPS PASS ===\n");
     }
     else
     {
