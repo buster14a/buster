@@ -43,7 +43,7 @@ void* __wrap___deregister_frame_info(const void* begin)
 static uint8_t* const wf_cc_prebuf = wf_cc_below.src_head;
 #define BUSTER_WF_CC_FIRST_READ 4096u
 #define BUSTER_WF_CC_SMALL_FILE 65536u // smaller files are read before the engine is set up
-_Static_assert(sizeof(wf_cc_below.src_head) >= BUSTER_WF_CC_SMALL_FILE + BUSTER_WF_SRC_PAD &&
+_Static_assert(sizeof(wf_cc_below.src_head) >= BUSTER_WF_CC_SMALL_FILE + 8192u &&
                    BUSTER_WF_FRONT_TEXT_BYTES >= BUSTER_WF_FRONT_TEXT_ROOM(BUSTER_WF_CC_SMALL_FILE - 1u), "each has room for one");
 
 // Whether TEXT may have an #include, looked for 64 bytes at a time.
@@ -276,6 +276,7 @@ static void wf_cc_open_front(WfCcRun* run, uint32_t plan, uint64_t have)
             if (plan == BUSTER_WF_INIT_MEDIUM_UNIT)
             {
                 memcpy(wf_cc_front.low, wf_cc_prebuf, have);
+                memset(wf_cc_prebuf, 0, have); // for .rodata
                 run->text = wf_cc_front.low;
             }
         }

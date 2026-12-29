@@ -573,7 +573,8 @@ static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t 
         {
             // read() into unmapped 4 KiB pages faults once a page inside the kernel's copy. One call maps the next
             // stretch for about a quarter of that.
-            uint32_t upto = (rel + bytes + (BUSTER_WF_VFS_POPULATE_STEP - 1u)) & ~(BUSTER_WF_VFS_POPULATE_STEP - 1u);
+            const uint32_t step = eng->static_front ? BUSTER_WF_FRONT_POPULATE_STEP : BUSTER_WF_VFS_POPULATE_STEP;
+            uint32_t upto = (rel + bytes + (step - 1u)) & ~(step - 1u);
             const uint32_t max_rel = eng->src_map_limit > BUSTER_WF_VFS_BASE(eng) ? (eng->src_map_limit - BUSTER_WF_VFS_BASE(eng)) : 0u;
             if (upto > max_rel)
             {
@@ -9280,14 +9281,48 @@ static inline uint64_t wf_pp_cur_dir_hash(const char* dir, uint32_t len)
     return h != 0u ? h : UINT64_C(1);
 }
 
+// Gives the directories that have files with an #include all the slots that there are.
+BUSTER_WF_COLD
+static void wf_pp_cur_dir_grow_cold(WfEngine* eng)
+{
+    const uint32_t mask = BUSTER_WF_CUR_DIR_SLOTS - 1u;
+    WfCurDirBloom* const blooms = (WfCurDirBloom*)wf_grow_alloc_cold(eng, (uint64_t)BUSTER_WF_CUR_DIR_SLOTS * (sizeof(WfCurDirBloom) + BUSTER_WF_CUR_DIR_PATH_MAX));
+    if (blooms != NULL)
+    {
+        char* const paths = (char*)(blooms + BUSTER_WF_CUR_DIR_SLOTS);
+        for (uint32_t i = 0u; i <= eng->cur_dir_mask; i += 1u)
+        {
+            const WfCurDirBloom* const from = &eng->cur_dir_blooms[i];
+            if (from->state != 0u)
+            {
+                uint32_t to = (uint32_t)(from->path_hash ^ (from->path_hash >> 32)) & mask;
+                while (blooms[to].state != 0u)
+                {
+                    to = (to + 1u) & mask;
+                }
+                blooms[to] = *from;
+                memcpy(paths + (size_t)to * BUSTER_WF_CUR_DIR_PATH_MAX, eng->cur_dir_paths + (size_t)i * BUSTER_WF_CUR_DIR_PATH_MAX, BUSTER_WF_CUR_DIR_PATH_MAX);
+            }
+        }
+        eng->cur_dir_blooms = blooms;
+        eng->cur_dir_paths = paths;
+        eng->cur_dir_mask = mask;
+    }
+}
+
+// The slot of a directory, which stays where it is until the next one is looked for.
 static inline int32_t wf_pp_cur_dir_find_slot(WfEngine* eng, const char* dir, uint32_t len, uint64_t h)
 {
     int32_t slot_out = -1;
     if (len > 0u && len < BUSTER_WF_CUR_DIR_PATH_MAX)
     {
+        if (BUSTER_UNLIKELY(eng->cur_dir_count * 4u > eng->cur_dir_mask * 3u && eng->cur_dir_mask < BUSTER_WF_CUR_DIR_SLOTS - 1u))
+        {
+            wf_pp_cur_dir_grow_cold(eng);
+        }
         WfCurDirBloom* const bs = eng->cur_dir_blooms;
         const char* const paths = eng->cur_dir_paths;
-        const uint32_t mask = BUSTER_WF_CUR_DIR_SLOTS - 1u;
+        const uint32_t mask = eng->cur_dir_mask;
         uint32_t sl = (uint32_t)(h ^ (h >> 32)) & mask;
         for (uint32_t pr = 0u; pr < 16u; pr += 1u)
         {
@@ -9323,6 +9358,7 @@ static void wf_pp_cur_dir_init_slot_cold(WfEngine* eng, int32_t slot, const char
             b->state = 4u;
             b->misses = 0u;
             b->opens = 0u;
+            eng->cur_dir_count += 1u;
             memcpy(dst, dir, len);
             dst[len] = '\0';
         }
@@ -9343,7 +9379,7 @@ static void wf_pp_cur_dir_assign_canon_cold(WfEngine* eng, WfCurDirBloom* b, int
             const uint64_t ino = (uint64_t)st.st_ino;
             uint32_t cid = 0u;
             const WfCurDirBloom* const bs = eng->cur_dir_blooms;
-            for (uint32_t i = 0u; i < BUSTER_WF_CUR_DIR_SLOTS; i += 1u)
+            for (uint32_t i = 0u; i <= eng->cur_dir_mask; i += 1u)
             {
                 if (bs[i].state != 0u && bs[i].canon_id != 0u && bs[i].dev == dev && bs[i].ino == ino)
                 {
@@ -9369,7 +9405,7 @@ static void wf_pp_cur_dir_enable_canon_cold(WfEngine* eng)
     if (!eng->cur_dir_has_dotdot)
     {
         eng->cur_dir_has_dotdot = true;
-        for (uint32_t i = 0u; i < BUSTER_WF_CUR_DIR_SLOTS; i += 1u)
+        for (uint32_t i = 0u; i <= eng->cur_dir_mask; i += 1u)
         {
             WfCurDirBloom* const b = &eng->cur_dir_blooms[i];
             if (b->state != 0u && b->canon_id == 0u && b->dfd >= 0)

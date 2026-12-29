@@ -331,20 +331,30 @@ static bool wf_elf_map_ensure_cold(WfEngine* eng, uint32_t need_bytes, uint32_t 
     return ok;
 }
 
-// A unit that is compiled alone starts its object in the memory that it has anyway. A larger one goes on where there is room for all.
+// A unit that is compiled alone starts its object in the memory that it has anyway.
 static inline bool wf_elf_is_small(const WfEngine* eng)
 {
     return eng->elf_out_cap < BUSTER_WF_ELF_OUT_BYTES;
 }
 
+// Gives the object NEED bytes: the tile's place, if the unit is LOWERED and that is enough, or half as much again, or, for a large one,
+// all that there are.
 BUSTER_WF_PRESERVE_COLD
-static void wf_elf_full_cold(WfEngine* eng)
+static void wf_elf_grow_cold(WfEngine* eng, uint64_t need, bool lowered)
 {
-    memcpy(eng->elf_slab_out, eng->elf_out, 64u + (size_t)eng->text_used);
-    eng->elf_out = eng->elf_slab_out;
-    eng->elf_out_cap = BUSTER_WF_ELF_OUT_BYTES;
+    uint64_t most = 0u;
+    uint8_t* some = lowered ? wf_tile_dead_block(eng, &most) : NULL;
+    if (most < need)
+    {
+        most = need + need / 2u;
+        some = most <= BUSTER_WF_ELF_SOME_BYTES ? (uint8_t*)wf_grow_alloc_cold(eng, most) : NULL;
+    }
+    uint8_t* const to = some != NULL ? some : eng->elf_slab_out;
+    memcpy(to, eng->elf_out, 64u + (size_t)eng->text_used);
+    eng->elf_out = to;
+    eng->elf_out_cap = some != NULL ? (uint32_t)most : BUSTER_WF_ELF_OUT_BYTES;
     eng->text = eng->elf_out + 64u;
-    eng->text_cap = BUSTER_WF_TEXT_MOST;
+    eng->text_cap = some != NULL ? eng->elf_out_cap - 64u : BUSTER_WF_TEXT_MOST;
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -354,8 +364,11 @@ static bool wf_elf_map_grow_text_cold(WfEngine* eng, uint64_t need_text)
     const uint64_t max_text = BUSTER_WF_TEXT_MOST;
     if (wf_elf_is_small(eng))
     {
-        wf_elf_full_cold(eng);
         ok = need_text <= max_text;
+        if (ok)
+        {
+            wf_elf_grow_cold(eng, need_text + 64u, false);
+        }
     }
     else if (eng->elf_map != NULL && need_text <= max_text)
     {
@@ -2423,7 +2436,7 @@ static void wf_bind_weak_labels(WfEngine* eng)
     }
     for (uint32_t i = 0u; i < eng->link_log_count; i += 1u)
     {
-        const uint32_t entry = eng->types->link_log[i];
+        const uint32_t entry = eng->link_log[i];
         if ((entry & BUSTER_WF_LINK_LOG_WEAK) != 0u)
         {
             wf_bind_weak_label(eng, entry & BUSTER_WF_LINK_LOG_ID_MASK);
@@ -4074,9 +4087,13 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         const uint32_t comment_size = (uint32_t)sizeof(comment);
         const uint32_t tail_reserve = shstrtab_size + comment_size + 8u + sh_count * (uint32_t)sizeof(Elf64_Shdr);
 
-        if (wf_elf_is_small(eng) && (uint64_t)strtab_off + 1u + tail_reserve + wf_symbol_names_bytes(eng) > eng->elf_out_cap)
+        if (wf_elf_is_small(eng))
         {
-            wf_elf_full_cold(eng);
+            const uint64_t need = (uint64_t)strtab_off + 1u + tail_reserve + wf_symbol_names_bytes(eng);
+            if (need > eng->elf_out_cap)
+            {
+                wf_elf_grow_cold(eng, need, true);
+            }
         }
         ok = ok && strtab_off + 1u + tail_reserve <= eng->elf_out_cap;
         const bool mapped = eng->elf_map != NULL;

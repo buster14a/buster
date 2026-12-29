@@ -14,6 +14,7 @@
 // most is 0 has the room that it starts with.
 #define BUSTER_WF_TABLES(X)                                                                          \
     X(IDENT, ident_cap, ident_count, 1u, 0u, 1u, 0u, BUSTER_WF_MAX_IDENTS)                           \
+    X(IDENT_WORD, ident_word_cap, ident_word_cap, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_IDENTS / 64u)        \
     X(MACRO, macro_cap, macro_count, 1u, 0u, 1u, 16384u, BUSTER_WF_MAX_MACROS)                       \
     X(STR_POOL, str_pool_cap, str_pool_used, 0u, 0u, 1u, 512u << 10, BUSTER_WF_STR_POOL_MOST)        \
     X(RELOC, reloc_cap, reloc_count, 0u, 16u, 1u, 0u, BUSTER_WF_MAX_RELOCS)                          \
@@ -39,6 +40,10 @@
     X(QFN_PARAM, qfn_param_cap, qfn_pused, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_QFN_PARAMS)                 \
     X(VFS, vfs_cap, vfs_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_VFS_HDRS)                               \
     X(HDR, hdr_cap, hdr_cache_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_HDR_CACHE)                         \
+    X(LINK_LOG, link_log_cap, link_log_count, 0u, 0u, 1u, 0u, BUSTER_WF_LINK_LOG_CAP)                \
+    X(CONST_OBJECT, const_object_cap, const_object_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_CONST_OBJECTS) \
+    X(FN_SIG_EXT, fn_sig_ext_cap, fn_sig_ext_used, 0u, 0u, 1u, 0u, BUSTER_WF_FN_SIG_EXT_CAP)         \
+    X(SAVED_BIND, saved_bind_cap, saved_bind_count, 0u, 0u, 1u, 0u, 16u * BUSTER_WF_MAX_UNDO)        \
     X(INL_DEF, inl_def_cap, inl_def_count, 0u, 0u, 2u, 16384u, 65536u)                               \
     X(INL_TOK, inl_tok_cap, inl_tok_used, 0u, 0u, 1u, 524288u, 4194304u)                             \
     X(INL_PARAM, inl_param_cap, inl_param_used, 0u, 0u, 0u, 0u, 0u)                                  \
@@ -65,16 +70,13 @@
     X(PP_HS) \
     X(HDR_HT) \
     X(CUR_DIR) \
-    X(CUR_DIR_PATH) \
     X(ARRAY_HT) \
-    X(IDENT_BITS) \
     X(TMPL_BUF) \
     X(TILE) \
     X(TILE_RAW) \
     X(TILE_BLOCK) \
     X(SLICES) \
     X(ELF_WINDOW) \
-    X(UNDO) \
     X(SYM_DIRTY) \
     X(TAG_DIRTY) \
     X(FS_DIRTY) \
@@ -89,11 +91,14 @@
 
 #define BUSTER_WF_ELF_OUT_BYTES (64u << 20)
 #define BUSTER_WF_TEXT_MOST (24u << 20)
+#define BUSTER_WF_RODATA_BYTES (8u << 20)
+#define BUSTER_WF_ELF_SOME_BYTES (1u << 20) // a larger object of a unit compiled alone gets BUSTER_WF_ELF_OUT_BYTES
 // The second data buffer of the tile, for the raw tokens: it starts 192 bytes behind the start of this.
 #define BUSTER_WF_TILE_RAW_BYTES ((BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD) * 4u + 704u)
 #define BUSTER_WF_TILE_RAW_SKEW 192u
 
 #define BUSTER_WF_MAX_SWITCH_CASES 2048u
+#define BUSTER_WF_SAVED_BINDS (BUSTER_WF_MAX_UNDO + BUSTER_WF_MAX_TAG_UNDO)
 // How many tokens the columns of a unit compiled alone start with room for, by its plan: a multiple of 512. One with headers has them
 // all from the start. And the cache lines that TOKENS of them take (wf_tile_move).
 #define BUSTER_WF_TILE_SMALL 512u
@@ -207,12 +212,12 @@ typedef enum WfPlan
     X(HDR, hdr_ang_slots, sizeof(uint16_t), HDR, 6)                              \
     X(VFS_HT, vfs_ino_ht, sizeof(uint16_t), HDR, 6)                              \
     X(CUR_DIR, cur_dir_blooms, sizeof(WfCurDirBloom), HDR, 6)                    \
-    X(CUR_DIR_PATH, cur_dir_paths, 1u, HDR, 6)                                   \
+    X(CUR_DIR, cur_dir_paths, BUSTER_WF_CUR_DIR_PATH_MAX, HDR, 6)                \
     X(SWITCH_CASE, switch_cases, sizeof(WfSwitchCase), HDR, 6)                   \
     X(ARRAY, arr_info, sizeof(WfArrayInfo), ARRAY, 6)                            \
     X(ARRAY_HT, arr_ht, sizeof(uint16_t), ARRAY, 6)                              \
     X(ARRAY, arr_ht_slots, sizeof(uint16_t), ARRAY, 6)                           \
-    X(IDENT_BITS, pp_plan_dep_bits, sizeof(uint64_t), ARRAY, 6)                  \
+    X(IDENT_WORD, pp_plan_dep_bits, sizeof(uint64_t), ARRAY, 6)                  \
     X(TMPL_BUF, pp_tmpl_buf, sizeof(WfFlatSoA), ARRAY, 6)                        \
     X(TILE, tile_memory, 64u, TILE, 6)                                               \
     X(FN_SIG, fn_sigs, sizeof(WfFnSig), TABLE, 6)                                \
@@ -254,7 +259,12 @@ typedef enum WfPlan
     X(LAZY_TOK, lazy_tok_k, sizeof(uint8_t), TABLE, 6)                           \
     X(LAZY_TOK, lazy_tok_d, sizeof(uint32_t), TABLE, 6)                          \
     X(TILE, lazy_tile_memory, 64u, SLAB, 12)                                       \
-    X(UNDO, lazy_saved_locals, sizeof(WfBind), SLAB, 6)                          \
+    X(SAVED_BIND, saved_binds, sizeof(WfBind), SLAB, 6)                          \
+    X(LINK_LOG, link_log, sizeof(uint32_t), SLAB, 6)                             \
+    X(IDENT, ident_link, sizeof(uint8_t), SLAB, 6)                               \
+    X(CONST_OBJECT, const_syms, sizeof(uint32_t), SLAB, 6)                       \
+    X(CONST_OBJECT, const_objects, sizeof(WfConstObject), SLAB, 6)               \
+    X(FN_SIG_EXT, fn_sig_ext_words, sizeof(uint32_t), SLAB, 6)                   \
     X(SYM_DIRTY, sym_dirty_ids, sizeof(uint32_t), DIRTY, 6)                      \
     X(TAG_DIRTY, tag_dirty_ids, sizeof(uint32_t), DIRTY, 6)                      \
     X(FS_DIRTY, bind_dirty_ids, sizeof(uint32_t), DIRTY, 6)                      \
@@ -345,16 +355,16 @@ BUSTER_WF_COLUMNS(BUSTER_WF_X)
 #define BUSTER_WF_CAPS(X, EVERY) \
     X(IDENT, 512u, 3584u, 16384u, 10240u, 20480u, 36864u, 16384u) \
     X(MACRO, 320u, 2304u, 5632u, 4608u, 6144u, 10240u, 5632u) \
-    X(STR_POOL, 8u << 10, 32u << 10, 196u << 10, 96u << 10, 128u << 10, 512u << 10, 196u << 10) \
+    X(STR_POOL, 8u << 10, 24u << 10, 196u << 10, 96u << 10, 128u << 10, 512u << 10, 196u << 10) \
     X(RELOC, 48u, 512u, 3072u, 8192u, 16384u, 24576u, 3072u) \
     X(DATA_RELOC, 16u, 128u, 512u, 1024u, 2048u, 10240u, 512u) \
-    X(PATCH, 48u, 496u, 4096u, 4096u, 12288u, 12288u, 4096u) \
+    X(PATCH, 48u, 752u, 4096u, 4096u, 12288u, 12288u, 4096u) \
     X(SYM, 32u, 256u, 1024u, 2048u, 4096u, 4096u, 1024u) \
     X(FN_SIG, 8u, 64u, 512u, 512u, 1024u, 3584u, 512u) \
-    X(LAZY_PROTO, 16u, 512u, 2048u, 2048u, 4096u, 12288u, 2048u) \
+    X(LAZY_PROTO, 16u, 832u, 2048u, 2048u, 4096u, 12288u, 2048u) \
     X(STRUCT, 16u, 128u, 512u, 512u, 512u, 3072u, 512u) \
     X(STRUCT_FIELD, 32u, 384u, 1024u, 1024u, 4096u, 9216u, 1024u) \
-    X(PP_TOK, 256u, 4096u, 16384u, 8192u, 16384u, 90112u, 16384u) \
+    X(PP_TOK, 256u, 5120u, 16384u, 8192u, 16384u, 90112u, 16384u) \
     X(LAZY_TOK, 64u, 1024u, 8192u, 16384u, 40960u, 118784u, 8192u) \
     X(PP_TMPL, 8u, 128u, 256u, 256u, 512u, 1024u, 256u) \
     X(PP_BC, 32u, 1024u, 2048u, 2048u, 4096u, 8192u, 2048u) \
@@ -364,32 +374,34 @@ BUSTER_WF_COLUMNS(BUSTER_WF_X)
     X(INL_TOK, 4194304u, 4194304u, 4096u, 4096u, 4096u, 4194304u, 4096u) \
     X(T1S, 64u, 1024u, 1u << 12, 1u << 12, 1u << 12, 1u << 13, 1u << 12) \
     X(T1, 64u, 2048u, 1u << 14, 1u << 14, 1u << 14, 1u << 15, 1u << 14) \
-    X(T1_LONG, 64u, 256u, BUSTER_WF_T1L_SIZE, BUSTER_WF_T1L_SIZE, BUSTER_WF_T1L_SIZE, BUSTER_WF_T1L_UNITY_SIZE, BUSTER_WF_T1L_SIZE) \
-    X(L2, 64u, 256u, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS) \
-    X(MEMBERS, 64u, 512u, BUSTER_WF_MEMB_SETS, BUSTER_WF_MEMB_SETS, BUSTER_WF_MEMB_SETS, BUSTER_WF_MEMB_SETS, BUSTER_WF_MEMB_SETS) \
-    EVERY(MEMBER_L1, BUSTER_WF_MEMB_L1_SIZE) \
+    X(T1_LONG, 64u, 128u, BUSTER_WF_T1L_SIZE, BUSTER_WF_T1L_SIZE, BUSTER_WF_T1L_SIZE, BUSTER_WF_T1L_UNITY_SIZE, BUSTER_WF_T1L_SIZE) \
+    X(L2, 64u, 128u, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS) \
+    X(MEMBERS, 64u, 256u, BUSTER_WF_MEMB_SETS, BUSTER_WF_MEMB_SETS, BUSTER_WF_MEMB_SETS, BUSTER_WF_MEMB_SETS, BUSTER_WF_MEMB_SETS) \
+    X(MEMBER_L1, 128u, 1024u, BUSTER_WF_MEMB_L1_SIZE, BUSTER_WF_MEMB_L1_SIZE, BUSTER_WF_MEMB_L1_SIZE, BUSTER_WF_MEMB_L1_SIZE, BUSTER_WF_MEMB_L1_SIZE) \
     X(VFS_HT, 64u, 512u, BUSTER_WF_VFS_HT_SIZE, BUSTER_WF_VFS_HT_SIZE, BUSTER_WF_VFS_HT_SIZE, BUSTER_WF_VFS_HT_SIZE, BUSTER_WF_VFS_HT_SIZE) \
     X(VFS, 16u, 160u, BUSTER_WF_MAX_VFS_HDRS, BUSTER_WF_MAX_VFS_HDRS, BUSTER_WF_MAX_VFS_HDRS, BUSTER_WF_MAX_VFS_HDRS, BUSTER_WF_MAX_VFS_HDRS) \
     X(HDR, 16u, 160u, BUSTER_WF_MAX_HDR_CACHE, BUSTER_WF_MAX_HDR_CACHE, BUSTER_WF_MAX_HDR_CACHE, BUSTER_WF_MAX_HDR_CACHE, BUSTER_WF_MAX_HDR_CACHE) \
     EVERY(HDR_HT, BUSTER_WF_HDR_HT_SIZE) \
-    EVERY(CUR_DIR, BUSTER_WF_CUR_DIR_SLOTS) \
-    EVERY(CUR_DIR_PATH, BUSTER_WF_CUR_DIR_SLOTS * BUSTER_WF_CUR_DIR_PATH_MAX) \
+    X(CUR_DIR, 8u, 32u, BUSTER_WF_CUR_DIR_SLOTS, BUSTER_WF_CUR_DIR_SLOTS, BUSTER_WF_CUR_DIR_SLOTS, BUSTER_WF_CUR_DIR_SLOTS, BUSTER_WF_CUR_DIR_SLOTS) \
     X(SWITCH_CASE, 16u, 128u, 2048u, 2048u, 2048u, 2048u, 2048u) \
     X(ARRAY, 16u, 128u, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS) \
     EVERY(ARRAY_HT, BUSTER_WF_ARRAY_SLOTS) \
-    EVERY(IDENT_BITS, BUSTER_WF_MAX_IDENTS / 64u) \
+    X(IDENT_WORD, 8u, 56u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u) /* one for 64 of IDENT's */ \
     EVERY(TMPL_BUF, 2u) \
     EVERY(TILE, sizeof(WfTileMemory) / 64u) \
     EVERY(TILE_RAW, BUSTER_WF_TILE_RAW_BYTES / 64u) \
     X(TILE_BLOCK, BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_SMALL), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_MEDIUM), 0u, 0u, 0u, 0u, 0u) \
     X(SLICES, sizeof(WfTileSlices) / 64u, sizeof(WfTileSlices) / 64u, 0u, 0u, 0u, 0u, 0u) \
-    X(ELF_WINDOW, 16u << 10, 48u << 10, 0u, 0u, 0u, 0u, 0u) \
+    X(ELF_WINDOW, 16u << 10, 40u << 10, 0u, 0u, 0u, 0u, 0u) \
     X(QFN, 8u, 128u, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN) \
     X(QFN_PARAM, 256u, 1024u, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS) \
     X(I64, 32u, 64u, BUSTER_WF_MAX_I64_POOL, BUSTER_WF_MAX_I64_POOL, BUSTER_WF_MAX_I64_POOL, BUSTER_WF_MAX_I64_POOL, BUSTER_WF_MAX_I64_POOL) \
     X(F64, 24u, 32u, BUSTER_WF_MAX_F64_POOL, BUSTER_WF_MAX_F64_POOL, BUSTER_WF_MAX_F64_POOL, BUSTER_WF_MAX_F64_POOL, BUSTER_WF_MAX_F64_POOL) \
     X(ENUM_CONST, 16u, 64u, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL) \
-    EVERY(UNDO, BUSTER_WF_MAX_UNDO + BUSTER_WF_MAX_TAG_UNDO) \
+    X(SAVED_BIND, 16u, 128u, BUSTER_WF_SAVED_BINDS, BUSTER_WF_SAVED_BINDS, BUSTER_WF_SAVED_BINDS, BUSTER_WF_SAVED_BINDS, BUSTER_WF_SAVED_BINDS) \
+    X(LINK_LOG, 8u, 192u, BUSTER_WF_LINK_LOG_CAP, BUSTER_WF_LINK_LOG_CAP, BUSTER_WF_LINK_LOG_CAP, BUSTER_WF_LINK_LOG_CAP, BUSTER_WF_LINK_LOG_CAP) \
+    X(CONST_OBJECT, 4u, 32u, BUSTER_WF_MAX_CONST_OBJECTS, BUSTER_WF_MAX_CONST_OBJECTS, BUSTER_WF_MAX_CONST_OBJECTS, BUSTER_WF_MAX_CONST_OBJECTS, BUSTER_WF_MAX_CONST_OBJECTS) \
+    X(FN_SIG_EXT, 32u, 320u, BUSTER_WF_FN_SIG_EXT_CAP, BUSTER_WF_FN_SIG_EXT_CAP, BUSTER_WF_FN_SIG_EXT_CAP, BUSTER_WF_FN_SIG_EXT_CAP, BUSTER_WF_FN_SIG_EXT_CAP) \
     EVERY(SYM_DIRTY, 2048u) \
     EVERY(TAG_DIRTY, 1024u) \
     EVERY(FS_DIRTY, 4098u) /* wf_fs_note_dirty writes the slot of a full list's count too, 4,096 or 4,097 */ \
@@ -404,7 +416,7 @@ BUSTER_WF_COLUMNS(BUSTER_WF_X)
     EVERY(PP_WORK, BUSTER_WF_PP_WORK_CAP) \
     EVERY(PP_SPILL, 262144u) \
     EVERY(DATA, BUSTER_WF_DATA_CAP) \
-    EVERY(RODATA, 8u << 20) \
+    EVERY(RODATA, BUSTER_WF_RODATA_BYTES) \
     EVERY(TDATA, 256u << 10) \
     EVERY(RAW_BYTES, 4096u) \
     EVERY(RAW_BYTE_BUF, 8u << 20) \
@@ -515,7 +527,7 @@ enum
     X(MEMBERS, members)              \
     X(MEMBER_L1, member_l1)          \
     X(ARRAY_HT, arr_ht)              \
-    X(IDENT_BITS, pp_plan_dep_bits)  \
+    X(IDENT_WORD, pp_plan_dep_bits)  \
     X(TMPL_BUF, pp_tmpl_buf)         \
     X(VFS, vfs_entries)              \
     X(VFS_HT, vfs_ht)                \
@@ -525,8 +537,14 @@ enum
     X(HDR, hdr_ino_slots)            \
     X(HDR_HT, hdr_ang_ht)            \
     X(HDR, hdr_ang_slots)            \
+    X(LINK_LOG, link_log)            \
+    X(IDENT, ident_link)             \
+    X(CONST_OBJECT, const_syms)      \
+    X(CONST_OBJECT, const_objects)   \
+    X(FN_SIG_EXT, fn_sig_ext_words)  \
+    X(SAVED_BIND, saved_binds)       \
     X(CUR_DIR, cur_dir_blooms)       \
-    X(CUR_DIR_PATH, cur_dir_paths)
+    X(CUR_DIR, cur_dir_paths)
 
 // The rest of its columns. They start with room for everything, each in pages of its own.
 #define BUSTER_WF_RESERVE_COLUMNS(X) \
@@ -557,14 +575,14 @@ enum
     X(INL_PARAM, inl_param_types)    \
     X(INL_TOK, inl_data)             \
     X(INL_TOK, inl_kind)             \
-    X(UNDO, lazy_saved_locals)       \
     X(RO_STR, ro_str_memory)
 
 // Room for the deepest frames that most units have, those of a directive's expression with macros, and for the longest text that has its place in the
-// front. What the main file's strings need behind it is 8 KiB at most, or goes to the headers' text.
+// front. The name of the main file comes behind it, and what more its strings
+// need goes to the headers' text.
 #define BUSTER_WF_FRONT_STACK_BYTES (112u << 10)
 #define BUSTER_WF_FRONT_TEXT_BYTES (72u << 10)
-#define BUSTER_WF_FRONT_TEXT_ROOM(size) ((((uint32_t)(size) + 4095u) & ~4095u) + 8192u)
+#define BUSTER_WF_FRONT_TEXT_ROOM(size) (((uint32_t)(size) + 2u * BUSTER_WF_SRC_PAD + 1024u + 63u) & ~63u)
 #define BUSTER_WF_FRONT_BYTES (UINT32_C(8) << 20)
 #define BUSTER_WF_FRONT_SLAB_BYTES (UINT32_C(96) << 20)
 // The two as the first two plans have them, so that the compiler adds up where each column lies.
@@ -652,14 +670,14 @@ _Static_assert(sizeof(WfFrontSmall) <= sizeof(((WfStaticFront*)0)->low) && BUSTE
 // often than not, and gets huge pages for it: one costs as much as 43 small ones (wf_front_past_cold).
 #define BUSTER_WF_FRONT_SMALL_BYTES (160u << 10)
 
-// What lies right below WfStaticFront: the main file's text, where the front has no place for it, and room for the stack, which costs
-// nothing until it is used: as much as wf_stack_room_cold gives a main thread whose limit can be raised. It is an object of its own
+// What lies right below WfStaticFront: the main file's text, where the front has no place for it, else what .rodata gets, as the first
+// page of the file was read there and is mapped already, and room for the stack, which costs nothing until it is used: as much as wf_stack_room_cold gives a main thread whose limit can be raised. It is an object of its own
 // because clang gives an address that is 16 MiB or more behind its symbol a register instead of a displacement: the engine has to be near
 // the front of its object.
 typedef struct WfFrontBelow WfFrontBelow;
 struct WfFrontBelow
 {
-    uint8_t src_head[BUSTER_WF_HUGE_PAGE];
+    uint8_t src_head[BUSTER_WF_RODATA_BYTES];
     uint8_t stack[BUSTER_WF_STACK_RAISED];
 };
 _Static_assert(sizeof(WfFrontBelow) % BUSTER_WF_HUGE_PAGE == 0u, "the front stands right behind it");
@@ -703,7 +721,7 @@ static const WfRegion wf_plan_regions[WF_PLAN_COUNT][WF_CLASS_COUNT] = {
 };
 
 _Static_assert(BUSTER_WF_FRONT_COLUMN_COUNT + BUSTER_WF_RESERVE_COLUMN_COUNT == BUSTER_WF_COLUMN_COUNT, "each column is in one of the lists");
-_Static_assert(sizeof(WfTileMemory) % 64u == 0u && BUSTER_WF_TILE_RAW_BYTES % 64u == 0u && sizeof(WfPredefSnap) % 64u == 0u &&
+_Static_assert(BUSTER_WF_CUR_DIR_PATH_MAX % 64u == 0u && sizeof(WfTileMemory) % 64u == 0u && BUSTER_WF_TILE_RAW_BYTES % 64u == 0u && sizeof(WfPredefSnap) % 64u == 0u &&
                    sizeof(WfTypeTables) % 4096u == 0u && sizeof(WfConstTables) % 4096u == 0u, "whole elements");
 
 static inline uint32_t* wf_table_field(WfEngine* eng, uint16_t at)
@@ -833,6 +851,26 @@ static bool wf_grow_cold(WfEngine* eng, WfTableId table, uint32_t need)
     return ok;
 }
 
+// The same for the identifiers, whose bits stand 64 in a word.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_grow_ident_cold(WfEngine* eng, uint32_t need)
+{
+    const bool ok = wf_grow_cold(eng, WF_TABLE_IDENT, need);
+    const uint32_t words = (eng->ident_cap + 63u) / 64u;
+    return ok && (words <= eng->ident_word_cap || wf_grow_cold(eng, WF_TABLE_IDENT_WORD, words));
+}
+
+// For engine.h's functions.
+static bool wf_grow_link_log_cold(WfEngine* eng)
+{
+    return wf_grow_cold(eng, WF_TABLE_LINK_LOG, eng->link_log_count + 1u);
+}
+
+static bool wf_grow_fn_sig_ext_cold(WfEngine* eng, uint32_t need)
+{
+    return wf_grow_cold(eng, WF_TABLE_FN_SIG_EXT, need);
+}
+
 // Whether the unit's headers have room for one more, as many as they may be.
 static inline bool wf_hdr_has_room(WfEngine* eng)
 {
@@ -894,8 +932,10 @@ static void wf_tile_move(WfTile* tile, uint32_t room, uint8_t* block, WfTileMemo
     }
     const bool raw = tile->cap != 0u && tile->kind == tile->paren_buf0;
     const bool raw_data = tile->cap != 0u && tile->data == tile->buf1_data;
-    tile->semi_mask = block != NULL ? (uint64_t*)(void*)block : memory->backing.semis;
-    tile->top_end_mask = block != NULL ? (uint64_t*)(void*)(block + mask_bytes) : memory->backing.ends;
+    tile->semi_buf0 = block != NULL ? (uint64_t*)(void*)block : memory->backing.semis;
+    tile->end_buf0 = block != NULL ? (uint64_t*)(void*)(block + mask_bytes) : memory->backing.ends;
+    tile->semi_mask = tile->semi_buf0;
+    tile->top_end_mask = tile->end_buf0;
     tile->kind_buf0 = kinds;
     tile->tok_len_buf0 = lengths;
     tile->paren_buf0 = parens;
@@ -921,6 +961,15 @@ static void wf_tile_grow_cold(WfEngine* eng, uint32_t need)
         uint8_t* const block = room < BUSTER_WF_TILE_MAX ? (uint8_t*)wf_grow_alloc_cold(eng, wf_tile_block_bytes(room)) : NULL;
         wf_tile_move(tile, block != NULL ? room : BUSTER_WF_TILE_MAX, block, eng->tile_memory);
     }
+}
+
+// The block of the engine's own tile, which nothing reads any more once the whole unit is lowered, and its BYTES: none if it isn't one.
+static inline uint8_t* wf_tile_dead_block(const WfEngine* eng, uint64_t* bytes)
+{
+    const WfTile* const tile = eng->main_tile;
+    const bool block = eng->static_front && tile->cap < BUSTER_WF_TILE_FULL;
+    *bytes = block ? wf_tile_block_bytes(tile->cap & ~511u) : 0u;
+    return block ? (uint8_t*)tile->semi_mask : NULL;
 }
 
 static inline void wf_tile_need(WfEngine* eng, uint32_t need)
@@ -989,7 +1038,10 @@ static bool wf_promote_all_for_pipe_cold(WfEngine* eng)
     {
         ok = wf_l2_grow_cold(eng);
     }
-    ok = ok && (eng->memb_mask >= BUSTER_WF_MEMB_MASK || wf_member_grow_cold(eng));
+    while (ok && eng->memb_mask < BUSTER_WF_MEMB_MASK)
+    {
+        ok = wf_member_grow_cold(eng);
+    }
     for (uint32_t i = 0u; ok && i < WF_TABLE_KEPT; i += 1u)
     {
         ok = *wf_table_field(eng, wf_tables[i].cap) >= wf_tables[i].most || wf_grow_cold(eng, (WfTableId)i, wf_tables[i].most);

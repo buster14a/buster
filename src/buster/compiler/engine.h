@@ -85,6 +85,8 @@
 // On the 9700X, 64 KiB at a time took 0.141 M kernel cycles off Lua's lstrlib.c, 128 KiB 0.136 M, 256 KiB 0.143 M,
 // and off a unit with <stdio.h> alone 0.038 M, 0.024 M and 0.025 M (#4961).
 #define BUSTER_WF_VFS_POPULATE_STEP 65536u
+// Where only what a huge page has no room for lies in small pages, as a rule little.
+#define BUSTER_WF_FRONT_POPULATE_STEP 16384u
 
 // Opt-in intra-page hot-section placement knob (#5237): 0 (default) leaves production binaries bit-for-bit identical
 // with 4096-byte-aligned hot section heads. A positive plain integer N shifts .text.wf_hot_be, .text.wf_hot_enc and
@@ -1085,8 +1087,6 @@ struct WfTypeTables
 {
     uint16_t heads[BUSTER_WF_TYPE_HEADS]; // the last row of a hash; its slot has the one before it
     WfTypeSlot slots[BUSTER_WF_MAX_TYPE_ROWS];
-    _Alignas(4096) uint32_t link_log[BUSTER_WF_LINK_LOG_CAP];
-    _Alignas(4096) uint8_t ident_link[BUSTER_WF_MAX_IDENTS]; // of an identifier whose ident_ty_extra says so
     _Alignas(4096) WfRedeclared redeclared[BUSTER_WF_MAX_REDECLARED];
 };
 
@@ -2047,8 +2047,6 @@ typedef struct WfConstTables WfConstTables;
 struct WfConstTables
 {
     _Alignas(4096) WfConstLit const_lits[BUSTER_WF_MAX_CONST_LITS]; // of the expressions being read now, a stack
-    _Alignas(4096) uint32_t const_syms[BUSTER_WF_MAX_CONST_OBJECTS];
-    _Alignas(4096) WfConstObject const_objects[BUSTER_WF_MAX_CONST_OBJECTS];
     _Alignas(4096) WfConstLeaf const_leaves[BUSTER_WF_MAX_CONST_LEAVES];
     _Alignas(4096) WfConstLocal const_locals[BUSTER_WF_MAX_CONST_LOCALS]; // of the function that is being lowered
     _Alignas(4096) uint8_t const_images[BUSTER_WF_CONST_IMAGE_BYTES];
@@ -2455,6 +2453,7 @@ union WfTileBacking
 
 // The lazy tile's columns while few tokens are in it, as most held-back bodies and lists of parameters have few (wf_slice_cursor).
 #define BUSTER_WF_SLICE_WINDOW 512u
+#define BUSTER_WF_SLICE_ROOM (BUSTER_WF_SLICE_WINDOW - 128u) // where a slice in it can end
 typedef struct WfTileSlices WfTileSlices;
 struct WfTileSlices
 {
@@ -2504,6 +2503,8 @@ struct WfTile
     uint8_t* tok_len_buf0;
     uint8_t* paren_buf0;
     uint8_t* kind_buf0;
+    uint64_t* semi_buf0;
+    uint64_t* end_buf0;
     WfTileBacking* backing;
     WfTileSlices* slices;
     // The tokens whose line is needed, in order, and where they stand in the source.
@@ -2534,6 +2535,8 @@ static inline void wf_tile_point(WfTile* tile, WfTileMemory* memory)
     tile->tok_len_buf0 = memory->tok_len;
     tile->paren_buf0 = memory->paren;
     tile->kind_buf0 = memory->kind;
+    tile->semi_buf0 = memory->backing.semis;
+    tile->end_buf0 = memory->backing.ends;
     tile->backing = &memory->backing;
     tile->slices = &memory->slices;
     tile->dyn_line_idx = memory->dyn_line_idx;
@@ -3808,7 +3811,8 @@ struct WfEngine
     uint8_t* src_arena_raw;
     uint64_t src_arena_map_sz;
     uint32_t* ident_mac_ver;
-    uint64_t* pp_plan_dep_bits;
+    uint64_t* pp_plan_dep_bits; // of the identifiers
+    uint32_t ident_word_cap;    // its words
     struct WfPlanDep* pp_plan_deps;
     uint32_t* macro_pdep;
     uint32_t pp_plan_dep_cap;
@@ -3859,7 +3863,9 @@ struct WfEngine
     WfTileSlices* lazy_slices; // and its lazy tile's
     uint8_t* elf_window;       // where a small object is made
     uint8_t* ro_str_memory;
-    WfBind* lazy_saved_locals;
+    WfBind* saved_binds; // of the scopes that wf_undo_suspend_scopes has put aside, the last on top
+    uint32_t saved_bind_count;
+    uint32_t saved_bind_cap;
     uint16_t* arr_ht;
     uint16_t* arr_ht_slots; // by an array's number: its place in arr_ht, and BUSTER_WF_ARRAY_NONE
     uint32_t lazy_proto_count;
@@ -3932,6 +3938,8 @@ struct WfEngine
     uint16_t* vfs_ino_ht;
     WfCurDirBloom* cur_dir_blooms;
     char* cur_dir_paths;
+    uint32_t cur_dir_mask;
+    uint32_t cur_dir_count;
     uint32_t snap_mac_hwm;
     uint32_t snap_id_hwm;
     bool snap_mac_dirty;
@@ -4137,9 +4145,15 @@ struct WfEngine
     uint32_t stand_in_count; // the struct numbers that stand for another type: BUSTER_WF_STRUCT_IS_ENUM, BUSTER_WF_STRUCT_IS_POINTER
     uint32_t late_clock; // while the body of held-back function n is read, n + 1; else 0
     uint32_t link_log_count;
+    uint32_t link_log_cap;
+    uint32_t* link_log;
+    uint8_t* ident_link; // of an identifier whose ident_ty_extra says so
     uint32_t redeclared_count;
     uint32_t const_lit_count;
     uint32_t const_object_count;
+    uint32_t const_object_cap;
+    uint32_t* const_syms;
+    WfConstObject* const_objects;
     uint32_t const_leaf_count;
     uint32_t const_local_count;
     uint32_t const_image_used;
@@ -4221,6 +4235,7 @@ struct WfEngine
     uint32_t l2_mask;
     uint32_t l2_used;
     uint32_t memb_rshift;
+    uint32_t member_l1_shift; // from a hash to its entry of member_l1
     uint32_t memb_mask;
     uint32_t memb_used;
     uint32_t memb_grow_limit;
@@ -4952,7 +4967,7 @@ static inline void wf_declare_ty_extra(WfEngine* eng, uint32_t id, WfTypeCode co
 // What an identifier's declarations gave it, with an entry's bits.
 static inline uint32_t wf_ident_link(const WfEngine* eng, uint32_t id)
 {
-    return BUSTER_UNLIKELY((eng->ident_ty_extra[id] & BUSTER_WF_IDENT_LINK_BIT) != 0u) ? (uint32_t)eng->types->ident_link[id] << BUSTER_WF_LINK_LOG_VIS_SHIFT : 0u;
+    return BUSTER_UNLIKELY((eng->ident_ty_extra[id] & BUSTER_WF_IDENT_LINK_BIT) != 0u) ? (uint32_t)eng->ident_link[id] << BUSTER_WF_LINK_LOG_VIS_SHIFT : 0u;
 }
 
 static inline uint8_t wf_ident_vis_get(const WfEngine* eng, uint32_t id)
@@ -4960,17 +4975,20 @@ static inline uint8_t wf_ident_vis_get(const WfEngine* eng, uint32_t id)
     return (uint8_t)((wf_ident_link(eng, id) >> BUSTER_WF_LINK_LOG_VIS_SHIFT) & 3u);
 }
 
+// Room for one more in link_log (compiler/memory.c).
+BUSTER_WF_PRESERVE_COLD static bool wf_grow_link_log_cold(WfEngine* eng);
+
 // Appends an entry with bits, BUSTER_WF_LINK_LOG_WEAK, BUSTER_WF_LINK_LOG_KEEP, a visibility or an alignment, and what id has of the others.
 BUSTER_WF_PRESERVE_COLD
 static void wf_note_ident_link(WfEngine* eng, uint32_t id, uint32_t bits)
 {
     const uint32_t kept = (bits & BUSTER_WF_LINK_LOG_ALIGN) != 0u ? ~BUSTER_WF_LINK_LOG_ALIGN : UINT32_MAX;
     const uint32_t all = (wf_ident_link(eng, id) & kept) | bits;
-    if (BUSTER_LIKELY(eng->link_log_count < BUSTER_WF_LINK_LOG_CAP))
+    if (BUSTER_LIKELY(eng->link_log_count < eng->link_log_cap) || wf_grow_link_log_cold(eng))
     {
-        eng->types->link_log[eng->link_log_count] = id | all;
+        eng->link_log[eng->link_log_count] = id | all;
         eng->link_log_count += 1u;
-        eng->types->ident_link[id] = (uint8_t)(all >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
+        eng->ident_link[id] = (uint8_t)(all >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
         wf_set_ty_extra_full(eng, id, (uint16_t)(eng->ident_ty_extra[id] | BUSTER_WF_IDENT_LINK_BIT));
     }
     else
@@ -4997,7 +5015,7 @@ static inline void wf_set_object_align_code(WfEngine* eng, uint32_t id, uint32_t
     if (BUSTER_UNLIKELY(code != wf_object_align_code(eng, id)))
     {
         const uint32_t link = (wf_ident_link(eng, id) & ~BUSTER_WF_LINK_LOG_ALIGN) | (code << BUSTER_WF_LINK_LOG_ALIGN_SHIFT);
-        eng->types->ident_link[id] = (uint8_t)(link >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
+        eng->ident_link[id] = (uint8_t)(link >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
     }
 }
 
@@ -5944,7 +5962,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fn_sig_param_word(const
     else
     {
         const uint32_t eidx = (uint32_t)sig->ext_off + (idx - BUSTER_WF_SIG_INLINE_PARAMS);
-        result = (eng->fn_sig_ext_words != NULL && eidx < eng->fn_sig_ext_used) ? eng->fn_sig_ext_words[eidx] : 2u;
+        result = eidx < eng->fn_sig_ext_used ? eng->fn_sig_ext_words[eidx] : 2u;
     }
     return result;
 }
@@ -5954,26 +5972,8 @@ static inline __attribute__((always_inline)) uint32_t wf_fn_sig_param_type(const
     return wf_param_word_type(eng, wf_fn_sig_param_word(eng, sig, idx));
 }
 
-BUSTER_WF_PRESERVE_COLD
-static bool wf_fn_sig_ext_ensure_cold(WfEngine* eng)
-{
-    bool ok = (eng->fn_sig_ext_words != NULL);
-    if (!ok)
-    {
-        // Every entry a signature's 16-bit ext_off can reach, reserved once and paged in as it fills. The kernel
-        // gives it, not the allocator: a unit with a nine-parameter prototype does not start glibc for it
-        // (os.h; 5 of 334 musl units did).
-        void* const map = mmap(NULL, BUSTER_WF_FN_SIG_EXT_CAP * sizeof(uint32_t), PROT_READ | PROT_WRITE,
-                               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        if (map != MAP_FAILED)
-        {
-            eng->fn_sig_ext_words = (uint32_t*)map;
-            eng->fn_sig_ext_cap = BUSTER_WF_FN_SIG_EXT_CAP;
-            ok = true;
-        }
-    }
-    return ok;
-}
+// Room for NEED words in fn_sig_ext_words, of which a signature's ext_off reaches 65,536 (compiler/memory.c).
+BUSTER_WF_PRESERVE_COLD static bool wf_grow_fn_sig_ext_cold(WfEngine* eng, uint32_t need);
 
 // O(1) half-precision containment kind of type word T (#6028): 0 = none, 1 = _Float16, 2 = __bf16.
 // Propagated at type creation into WfStructInfo.lazy_flags, arr_ht_slots, and WfFnSig.abi_meta so checks never walk types.
@@ -6055,7 +6055,7 @@ static void wf_fn_sig_set_params_cold(WfEngine* eng, WfFnSig* sig, const uint32_
     if (BUSTER_UNLIKELY(nparams > BUSTER_WF_SIG_INLINE_PARAMS))
     {
         const uint32_t extra = nparams - BUSTER_WF_SIG_INLINE_PARAMS;
-        if (!wf_fn_sig_ext_ensure_cold(eng) || eng->fn_sig_ext_used + extra > eng->fn_sig_ext_cap)
+        if (eng->fn_sig_ext_used + extra > eng->fn_sig_ext_cap && !wf_grow_fn_sig_ext_cold(eng, eng->fn_sig_ext_used + extra))
         {
             wf_fail_cold(eng, "function signature overflow allocation failed");
             done = true;

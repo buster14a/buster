@@ -373,10 +373,12 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             }
             if (front)
             {
+                WfStaticFront* const f = wf_static_front_of(eng);
                 eng->slab = (WfSlab){
-                    .base = wf_static_front_of(eng)->slab,
+                    .base = f->slab,
                     .size = BUSTER_WF_FRONT_SLAB_BYTES,
                 };
+                eng->rodata = eng->src_arena == f->low ? f->stack - sizeof(WfFrontBelow) : eng->rodata;
             }
         }
         else
@@ -401,8 +403,10 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->t1_grow_limit = (uint32_t)(((uint64_t)caps[WF_TABLE_T1] * 2u * BUSTER_WF_T1_GROW_PCT) / 100u);
         eng->l2_mask = caps[WF_TABLE_L2] - 1u;
         eng->vfs_ht_mask = caps[WF_TABLE_VFS_HT] - 1u;
+        eng->cur_dir_mask = caps[WF_TABLE_CUR_DIR] - 1u;
         eng->memb_rshift = 32u - (uint32_t)_tzcnt_u32(caps[WF_TABLE_MEMBERS]);
         eng->memb_mask = caps[WF_TABLE_MEMBERS] - 1u;
+        eng->member_l1_shift = 32u - (uint32_t)_tzcnt_u32(caps[WF_TABLE_MEMBER_L1]);
         eng->memb_grow_limit = caps[WF_TABLE_MEMBERS] < BUSTER_WF_MEMB_SETS ? caps[WF_TABLE_MEMBERS] * 3u : UINT32_MAX;
 #if BUSTER_WF_CHECK_LABELS
         memset(eng->label_off, 0xff, (size_t)(eng->label_off_cap + 1u) * sizeof(uint32_t));
@@ -437,6 +441,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             eng->lazy_tile = &eng->own_lazy_tile;
             wf_tile_point(eng->lazy_tile, eng->lazy_tile_memory);
             eng->lazy_tile->slices = eng->lazy_slices;
+            eng->lazy_tile->kind_buf0 = NULL; // no columns for long slices yet
+            eng->lazy_tile->cap = 0u;
             if (front)
             {
                 // Nothing clears the names of a unit after which no other comes, and wf_fs_note_dirty writes behind the full lists.
@@ -460,6 +466,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             eng->tile->data = eng->tile->base_data;
             eng->tile->alt_kind = eng->tile->buf1_kind;
             eng->lazy_tile = wf_tile_of(eng->lazy_tile_memory);
+            eng->lazy_tile->cap = BUSTER_WF_TILE_MAX; // where a slice can end
         }
         eng->tile->alt_data = eng->tile->buf1_data;
         eng->main_tile = eng->tile;
@@ -643,7 +650,7 @@ static void wf_engine_destroy(WfEngine* eng)
     }
     if (eng->cur_dir_blooms != NULL)
     {
-        for (uint32_t i = 0u; i < BUSTER_WF_CUR_DIR_SLOTS; i += 1u)
+        for (uint32_t i = 0u; i <= eng->cur_dir_mask; i += 1u)
         {
             if (eng->cur_dir_blooms[i].state != 0u && eng->cur_dir_blooms[i].dfd >= 0)
             {
@@ -711,7 +718,10 @@ static void wf_engine_destroy(WfEngine* eng)
     eng->ro_str.use_ht = false;
     if (eng->ginit != NULL)
     {
-        (void)munmap(eng->ginit, (size_t)BUSTER_WF_GINIT_MAX_LEVELS * sizeof(WfGInitLevel));
+        if (!eng->static_front)
+        {
+            (void)munmap(eng->ginit, (size_t)BUSTER_WF_GINIT_MAX_LEVELS * sizeof(WfGInitLevel));
+        }
         eng->ginit = NULL;
         eng->ginit_top = 0u;
     }
@@ -734,13 +744,6 @@ static void wf_engine_destroy(WfEngine* eng)
     {
         (void)munmap(eng->pp_exp_frames, (size_t)BUSTER_WF_PP_EXP_FRAMES_CAP * sizeof(struct WfPpExpFrame));
         eng->pp_exp_frames = NULL;
-    }
-    if (eng->fn_sig_ext_words != NULL)
-    {
-        (void)munmap(eng->fn_sig_ext_words, BUSTER_WF_FN_SIG_EXT_CAP * sizeof(uint32_t));
-        eng->fn_sig_ext_words = NULL;
-        eng->fn_sig_ext_used = 0u;
-        eng->fn_sig_ext_cap = 0u;
     }
     free(eng->eh_events);
     eng->eh_events = NULL;
@@ -1277,6 +1280,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->ptr_assign_cold = BUSTER_WF_TY_ARRAY;
     eng->late_clock = 0u;
     eng->link_log_count = 0u;
+    eng->saved_bind_count = 0u;
     eng->redeclared_count = 0u;
     eng->const_lit_count = 0u;
     eng->const_object_count = 0u;
@@ -1934,7 +1938,7 @@ static bool wf_load_source_buf_into_slab(WfEngine* eng, const char* path, const 
     {
         wf_unmap_source(eng);
         const uint64_t map_len = (sz + 4095u) & ~UINT64_C(4095);
-        if (map_len + 8192u <= (uint64_t)eng->src_head_end)
+        if (buf == eng->src_arena || map_len + 8192u <= (uint64_t)eng->src_head_end)
         {
             // On 4 KiB pages the copy faults on each: two pages or more are mapped in one call first, as the header
             // arena is (wf_vfs_arena_alloc_cold).
