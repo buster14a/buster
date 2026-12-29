@@ -101,31 +101,39 @@ struct WfDmRef
     uint32_t next;
 };
 
+// A segment. A walk reads the first part for each one that it meets.
 typedef struct WfDmSeg WfDmSeg;
 struct WfDmSeg
 {
-    uint32_t var;    // the variant and segment it came from, against a stale number after a reset
-    uint32_t no;
+    uint32_t need;   // what its recording needs, in the pool's needs, plain and exact
+    uint32_t plain;
+    uint32_t exact;
+    uint16_t need_n;
+    uint16_t plain_n;
+    uint16_t exact_n;
+    uint16_t word_n;
+    uint32_t word;   // its macros' names as words of a set of identifiers, in words, then the names it undefines
+    uint16_t undef_n;
+    bool lazy;
+    bool macs_lazy;  // its definitions can wait
+    uint32_t mac_n;
+    uint32_t top;    // the words of a set of identifiers before it hold its macros
+    uint32_t shared; // its macros that have another text in another segment, a list in shares
+    uint32_t condfx; // what it does to the conditional header's names, in condfx; 0 for nothing
+    uint32_t tok_n;
+    uint32_t unit;   // the unit in which it is active
+    uint32_t act;    // its place in acts there
+    uint64_t good;   // the last context in which all its items were known to be compiled
     uint32_t item;   // its first item
     uint32_t item_n;
     uint32_t always; // those that come whenever it is active, in always
     uint32_t always_n;
-    uint32_t unit;   // the unit in which it is active
-    uint32_t act;    // its place in acts there
-    bool lazy;
-    bool has_lit;    // its tokens index the unit's literal pools
-    bool macs_lazy;  // its definitions can wait
-    bool macs_steps; // it defines or undefines some name more than once
-    uint32_t word;   // its macros' names as words of a set of identifiers, in words, then the names it undefines
-    uint16_t word_n;
-    uint16_t undef_n;
-    uint32_t mac_n;
-    uint32_t tok_n;
-    uint32_t shared; // its macros that have another text in another segment, a list in shares
-    uint32_t condfx; // what it does to the conditional header's names, in condfx; 0 for nothing
-    uint32_t top;    // the words of a set of identifiers before it hold its macros
     uint32_t checked; // the contexts in which all its items were compiled, a list in checks, the newest first
     uint32_t own;    // the unit in which it depends on the unit's own text
+    uint32_t var;    // the variant and segment it came from, against a stale number after a reset
+    uint32_t no;
+    bool has_lit;    // its tokens index the unit's literal pools
+    bool macs_steps; // it defines or undefines some name more than once
     bool open;       // which names it declares isn't known, or it has a #pragma: all that comes after it depends on it
 };
 
@@ -289,6 +297,7 @@ struct WfDemand
     uint32_t own_end;                         // the tile's tokens before it were asked for what they declare, or are known segments
     bool own_open;                            // ... and that isn't known of some
     bool own_used;                            // some active segment depends on them
+    bool own_met;                             // ... or some segment of the index does
     uint32_t last_edge;                       // the edge that the unit took last, + 1, while its contexts were not looked at
     uint32_t text_count;                      // the unit's segments that it read as text
     uint32_t text_n;                          // ... those before it were entered
@@ -324,7 +333,7 @@ struct WfDemand
     bool cond_known;       // cond_need and cond_have are what is_defined_bits says
     bool cond_quiet;       // what it sets each time is as its last run left it
     bool cond_base;        // a unit starts with none of its names defined
-    uint64_t cond_need[4];
+    uint64_t cond_need[4]; // and cond_have behind it, as in WfDmCondFx
     uint64_t cond_have[4];
     uint64_t cond_left[4]; // items that a run did not get to
     uint64_t cond_open[4]; // unconditional items with more than #define and #undef in them
@@ -359,6 +368,34 @@ static inline bool wf_dm_fits(WfDemand* dm, uint32_t need, uint32_t cap, bool* f
 static inline uint64_t* wf_dm_row(const WfDemand* dm, uint64_t (*sets)[8], uint32_t b, uint32_t seg)
 {
     return sets[(size_t)b * dm->lazy_cap + seg];
+}
+
+// A recording's segment: the part before its first include point (seg 0), between two of them or behind the last.
+typedef struct WfHdrSeg WfHdrSeg;
+struct WfHdrSeg
+{
+    WfHdrEnds a; // from there in the pool's tables
+    WfHdrEnds b; // up to there
+};
+
+static inline WfHdrEnds wf_hdr_ends_from(WfHdrEnds start, WfHdrEnds n)
+{
+    return (WfHdrEnds){
+        .tok = start.tok + n.tok,
+        .mac = start.mac + n.mac,
+        .need = start.need + n.need,
+        .exact = start.exact + n.exact,
+        .plain = start.plain + n.plain,
+    };
+}
+
+static inline WfHdrSeg wf_hdr_seg_bounds(const WfHdrReplayPool* pool, const WfHdrVariant* v, uint32_t seg)
+{
+    const WfHdrIncPoint* const ips = pool->ips + v->ip_start;
+    return (WfHdrSeg){
+        .a = seg == 0u ? v->start : wf_hdr_ends_from(v->start, ips[seg - 1u].end),
+        .b = wf_hdr_ends_from(v->start, seg >= v->ip_count ? v->count : ips[seg].end),
+    };
 }
 
 // The names of waiting macros are not entered in the filter of defined names one by one, so it lets every question through as long
@@ -535,6 +572,7 @@ static inline void wf_dm_clear_contexts(WfDemand* dm)
     dm->own_end = 0u;
     dm->own_open = false;
     dm->own_used = false;
+    dm->own_met = false;
     dm->last_edge = 0u;
     dm->text_count = 0u;
     dm->text_n = 0u;
@@ -1178,6 +1216,118 @@ static void wf_dm_apply_macs_cold(WfEngine* eng, const WfDmSeg* sg)
     eng->has_defines = true;
 }
 
+// Of the macros that segment sg defines, those that were there before and don't wait get its text if theirs is another one. What several
+// segments define otherwise is not among them (WfDmSeg.shared).
+BUSTER_WF_WARM_FE
+static void wf_dm_replace_macs_cold(WfEngine* eng, const WfDmSeg* sg)
+{
+    WfDemand* const dm = eng->dm;
+    for (uint32_t i = sg->word; i < sg->word + sg->word_n; i += 1u)
+    {
+        const uint32_t w = dm->words[i].w;
+        for (uint64_t old = dm->words[i].m & ~dm->mac_wait[w]; old != 0u; old &= old - 1u)
+        {
+            const uint32_t id = (w << 6) + (uint32_t)__builtin_ctzll(old);
+            if ((dm->ids[id].mac_seg & 0x80000000u) == 0u && eng->macro_def_hash[eng->macro_of_ident[id]] != eng->hdr_pool->macs[dm->ids[id].mac_eff].def_hash)
+            {
+                (void)wf_dm_define_cold(eng, id, dm->ids[id].mac_eff);
+                wf_pp_bump_macro_ver(eng, id);
+            }
+        }
+    }
+}
+
+// The definitions of a segment take effect. Nearly all have a name or two, all new, that no plan depends on and no other header
+// defines otherwise.
+static inline void wf_dm_apply_macs(WfEngine* eng, const WfDmSeg* sg)
+{
+    WfDemand* const dm = eng->dm;
+    if (BUSTER_UNLIKELY((sg->undef_n | sg->shared | eng->pp_plan_dep_used) != 0u || eng->macro_count + dm->waits + sg->mac_n + 2u >= eng->macro_cap))
+    {
+        wf_dm_apply_macs_cold(eng, sg);
+    }
+    else if (sg->word_n != 0u)
+    {
+        const WfBakedBit* const words = dm->words + sg->word;
+        uint64_t old = 0u;
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+        for (uint32_t i = 0u; i < sg->word_n; i += 1u)
+        {
+            const uint32_t w = words[i].w;
+            const uint64_t was = eng->is_macro_bits[w];
+            const uint64_t add = words[i].m & ~was;
+            old |= words[i].m & was & ~dm->mac_wait[w];
+            eng->is_macro_bits[w] = was | add;
+            eng->is_defined_bits[w] |= add;
+            dm->mac_wait[w] |= add;
+        }
+        dm->waits += sg->mac_n;
+        dm->wait_top = sg->top > dm->wait_top ? sg->top : dm->wait_top;
+        if (sg->condfx != 0u)
+        {
+            const WfDmCondFx* const fx = &dm->condfx[sg->condfx];
+            const __m512i now = _mm512_loadu_si512((const void*)dm->cond_need);
+            _mm512_storeu_si512((void*)dm->cond_need, _mm512_or_si512(now, _mm512_loadu_si512((const void*)fx->need)));
+            dm->cond_quiet = dm->cond_quiet && !fx->stir;
+            dm->cond_known = dm->cond_known && !fx->lost;
+        }
+        eng->has_macros = true;
+        eng->has_defines = true;
+        if (BUSTER_UNLIKELY(old != 0u))
+        {
+            wf_dm_replace_macs_cold(eng, sg);
+        }
+    }
+}
+
+// Whether segment sg holds in the macro state before it: its text would leave the same tokens and definitions again (wf_hdr_seg_ok).
+static inline bool wf_dm_seg_holds(WfEngine* eng, const WfDmSeg* sg)
+{
+    const WfDemand* const dm = eng->dm;
+    const WfHdrReplayPool* const pool = eng->hdr_pool;
+    const uint64_t* const macros = eng->is_macro_bits;
+    const WfHdrNeed* const needs = pool->needs + sg->need;
+    const WfBakedBit* const plain = pool->plain + sg->plain;
+    const WfBatchDep* const exact = pool->exact + sg->exact;
+    const WfBakedBit* const words = dm->words + sg->word;
+    uint64_t bad = 0u;
+    uint64_t again = 0u;
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+    for (uint32_t i = 0u; i < sg->need_n; i += 1u)
+    {
+        const uint64_t w = eng->is_defined_bits[needs[i].w];
+        bad |= (~w & needs[i].defined) | (w & needs[i].undefined);
+    }
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+    for (uint32_t i = 0u; i < sg->plain_n; i += 1u)
+    {
+        bad |= macros[plain[i].w] & plain[i].m;
+    }
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+    for (uint32_t i = 0u; i < sg->exact_n; i += 1u)
+    {
+        // The definition's hash, waiting or not.
+        const uint32_t id = exact[i].id;
+        const bool waits = ((dm->mac_wait[id >> 6] >> (id & 63u)) & 1u) != 0u;
+        const uint64_t* const hash = waits ? &pool->macs[dm->ids[id].mac_eff].def_hash : &eng->macro_def_hash[eng->macro_of_ident[id]];
+        bad |= (((macros[id >> 6] >> (id & 63u)) & 1u) ^ 1u) | (*hash ^ exact[i].dh);
+    }
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+    for (uint32_t i = 0u; i < sg->word_n; i += 1u)
+    {
+        again |= macros[words[i].w] & words[i].m;
+    }
+    bool ok = bad == 0u;
+    // Under the strict -std= options another text for a macro that is there may be an error (wf_hdr_seg_ok).
+    if (BUSTER_UNLIKELY(again != 0u || sg->macs_steps || !sg->macs_lazy) && ok && eng->pp_strict_ansi)
+    {
+        const WfHdrVariant* const v = &pool->vars[sg->var];
+        const WfHdrSeg at = wf_hdr_seg_bounds(pool, v, sg->no);
+        ok = !wf_dm_redefines_cold(eng, sg, at.a.mac, at.b.mac);
+    }
+    return ok;
+}
+
 // ---------------------------------------------------------------------------
 // The index
 // ---------------------------------------------------------------------------
@@ -1273,7 +1423,7 @@ static bool wf_dm_before_users_cold(const WfDemand* dm, uint32_t seg, uint64_t o
     return any;
 }
 
-static void wf_dm_contexts_cold(WfDemand* dm, uint32_t pos);
+static inline void wf_dm_contexts_cold(WfDemand* dm, uint32_t pos);
 
 // The unit's own text declares id: the segments that mention it depend on that, and so do the active ones that use those.
 BUSTER_WF_COLD
@@ -1288,6 +1438,7 @@ static void wf_dm_own_cold(WfDemand* dm, uint32_t id, bool weak)
         if ((!weak || (dm->mentioners[r].seg & BUSTER_WF_DM_LOOSE) != 0u) && sg->own != dm->unit)
         {
             sg->own = dm->unit;
+            dm->own_met = true;
             if (sg->unit == dm->unit)
             {
                 uint64_t users[BUSTER_WF_DM_BLOCKS][8];
@@ -1755,7 +1906,11 @@ static inline bool wf_dm_mention(WfDemand* dm, uint32_t seg, uint32_t id, bool d
     const uint32_t own = dm->ids[id].own;
     const uint32_t n = dm->mentioner_count;
     const bool room = BUSTER_WF_DM_FITS(dm, mentioners, n + 2u);
-    dm->segs[seg].own = own > dm->unit * 2u || (own == dm->unit * 2u && !declares) ? dm->unit : dm->segs[seg].own;
+    if (own > dm->unit * 2u || (own == dm->unit * 2u && !declares))
+    {
+        dm->segs[seg].own = dm->unit;
+        dm->own_met = true;
+    }
     dm->mentioners[n] = (WfDmMentioner){ .seg = seg | (declares ? 0u : BUSTER_WF_DM_LOOSE), .next = dm->ids[id].mentioned };
     dm->ids[id].mentioned = n;
     dm->mentioner_count = n + (room ? 1u : 0u);
@@ -1875,16 +2030,18 @@ static bool wf_dm_marks_cold(WfDemand* dm, const uint8_t* k, uint32_t n)
     return pragmas;
 }
 
-// Splits the segment's tokens [a, b) of the replay pool into items and enters the names that they declare, and those
-// of its macro definitions [mac_a, mac_b). Its number + 1.
+// Splits a segment's tokens into items and enters the names that they declare, and those of its macro definitions. Its number + 1, or 0
+// when it can't have one.
 BUSTER_WF_COLD
-static uint32_t wf_dm_index_seg_cold(WfEngine* eng, WfDemand* dm, uint32_t var, uint32_t no, uint32_t a, uint32_t b,
-                                     uint32_t mac_a, uint32_t mac_b, bool has_lit)
+static uint32_t wf_dm_index_seg_cold(WfEngine* eng, WfDemand* dm, uint32_t var, uint32_t no, const WfHdrSeg* at, bool has_lit)
 {
     uint32_t result = 0u;
-    if (BUSTER_WF_DM_FITS(dm, segs, dm->seg_count + 1u))
+    const bool counts = at->b.need - at->a.need <= UINT16_MAX && at->b.plain - at->a.plain <= UINT16_MAX && at->b.exact - at->a.exact <= UINT16_MAX;
+    if (counts && BUSTER_WF_DM_FITS(dm, segs, dm->seg_count + 1u))
     {
         const WfHdrReplayPool* const pool = eng->hdr_pool;
+        const uint32_t a = at->a.tok;
+        const uint32_t b = at->b.tok;
         const uint8_t* const k = pool->tok_kind + a;
         const uint32_t* const d = pool->tok_data + a;
         const uint32_t n = b - a;
@@ -1934,6 +2091,12 @@ static uint32_t wf_dm_index_seg_cold(WfEngine* eng, WfDemand* dm, uint32_t var, 
         }
         // The names of a segment that is not lazy stay in the index: their items' segment is never active.
         dm->segs[seg] = (WfDmSeg){
+            .need = at->a.need,
+            .plain = at->a.plain,
+            .exact = at->a.exact,
+            .need_n = (uint16_t)(at->b.need - at->a.need),
+            .plain_n = (uint16_t)(at->b.plain - at->a.plain),
+            .exact_n = (uint16_t)(at->b.exact - at->a.exact),
             .var = var,
             .no = no,
             .item = item0,
@@ -1948,7 +2111,7 @@ static uint32_t wf_dm_index_seg_cold(WfEngine* eng, WfDemand* dm, uint32_t var, 
         };
         dm->seg_count += 1u;
         result = seg + 1u;
-        wf_dm_index_macs_cold(pool, dm, seg, mac_a, mac_b);
+        wf_dm_index_macs_cold(pool, dm, seg, at->a.mac, at->b.mac);
     }
     return result;
 }
@@ -1987,7 +2150,7 @@ static bool wf_dm_at_file_scope(WfEngine* eng, WfDemand* dm, uint32_t fill)
 
 // The index's record of a variant's segment, made at its first replay. NULL when this replay can't use one.
 BUSTER_WF_WARM_FE
-static WfDmSeg* wf_dm_seg_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t seg_no, uint16_t* slot, uint32_t a, uint32_t b, uint32_t mac_a, uint32_t mac_b)
+static WfDmSeg* wf_dm_seg_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t seg_no, uint16_t* slot)
 {
     WfDmSeg* result = NULL;
     WfDemand* const dm = wf_dm_ensure_cold(eng);
@@ -1996,7 +2159,8 @@ static WfDmSeg* wf_dm_seg_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t se
         uint32_t s = *slot;
         if (BUSTER_UNLIKELY(s == 0u))
         {
-            s = wf_dm_index_seg_cold(eng, dm, (uint32_t)(v - eng->hdr_pool->vars), seg_no, a, b, mac_a, mac_b, v->i64_count != 0u || v->has_float != 0u);
+            const WfHdrSeg at = wf_hdr_seg_bounds(eng->hdr_pool, v, seg_no);
+            s = wf_dm_index_seg_cold(eng, dm, (uint32_t)(v - eng->hdr_pool->vars), seg_no, &at, v->i64_count != 0u || v->has_float != 0u);
             *slot = (uint16_t)s;
         }
         result = s != 0u ? &dm->segs[s - 1u] : NULL;
@@ -2046,31 +2210,33 @@ static uint64_t wf_dm_enter_cold(WfDemand* dm, uint32_t seg)
 {
     WfDmSeg* const sg = &dm->segs[seg];
     uint64_t sum = dm->context_all;
-    bool own = dm->own_open || sg->own == dm->unit;
+    bool own = dm->own_open || (dm->own_met && sg->own == dm->unit);
     __m512i late = _mm512_setzero_si512();
     for (uint32_t b = 0u; b < dm->before_top; b += 1u)
     {
         const __m512i before = _mm512_loadu_si512((const void*)dm->before[b]);
-        const __m512i use = _mm512_and_si512(before, _mm512_loadu_si512((const void*)wf_dm_row(dm, dm->uses, b, seg)));
-        uint64_t used[8];
-        _mm512_storeu_si512((void*)used, use);
+        const uint64_t* const uses = wf_dm_row(dm, dm->uses, b, seg);
         late = _mm512_or_si512(late, _mm512_and_si512(before, _mm512_loadu_si512((const void*)wf_dm_row(dm, dm->users, b, seg))));
-        for (uint32_t words = (uint32_t)_mm512_test_epi64_mask(use, use); words != 0u; words &= words - 1u)
+        for (uint32_t words = (uint32_t)_mm512_test_epi64_mask(before, _mm512_loadu_si512((const void*)uses)); words != 0u; words &= words - 1u)
         {
             const uint32_t w = (uint32_t)__builtin_ctz(words);
-            for (uint64_t m = used[w]; m != 0u; m &= m - 1u)
+            for (uint64_t m = dm->before[b][w] & uses[w]; m != 0u; m &= m - 1u)
             {
                 const uint32_t other = (b << 9) + (w << 6) + (uint32_t)__builtin_ctzll(m);
                 sum += wf_dm_hash(dm->contexts[other], 1u);
-                own = own || dm->segs[other].own == dm->unit;
+                own = own || (BUSTER_UNLIKELY(dm->own_met) && dm->segs[other].own == dm->unit);
             }
         }
     }
     const uint64_t context = wf_dm_hash(sum, (uint64_t)seg + 2u);
     dm->contexts[seg] = context;
     dm->context_all = sg->open ? wf_dm_hash(dm->context_all, context) : dm->context_all;
-    sg->own = own ? dm->unit : sg->own;
-    dm->own_used = dm->own_used || own;
+    if (BUSTER_UNLIKELY(own))
+    {
+        sg->own = dm->unit;
+        dm->own_met = true;
+        dm->own_used = true;
+    }
     if (_mm512_test_epi64_mask(late, late) != 0u)
     {
         uint64_t users[BUSTER_WF_DM_BLOCKS][8];
@@ -2115,7 +2281,7 @@ static void wf_dm_kept_contexts_cold(WfDemand* dm)
 
 // Finds the contexts of the active segments from context_n on that stand at pos or before it.
 BUSTER_WF_WARM_FE
-static void wf_dm_contexts_cold(WfDemand* dm, uint32_t pos)
+static void wf_dm_contexts_find_cold(WfDemand* dm, uint32_t pos)
 {
     if (dm->last_edge != 0u)
     {
@@ -2128,15 +2294,30 @@ static void wf_dm_contexts_cold(WfDemand* dm, uint32_t pos)
     }
 }
 
-// Whether all items of a segment were compiled in this context before.
-static inline bool wf_dm_was_checked(const WfDemand* dm, uint32_t seg, uint64_t context)
+static inline void wf_dm_contexts_cold(WfDemand* dm, uint32_t pos)
 {
-    uint32_t c = dm->segs[seg].checked;
-    for (uint32_t i = 0u; i < BUSTER_WF_DM_SEG_CHECKS && c != 0u && dm->checks[c].context != context; i += 1u)
+    if (BUSTER_UNLIKELY(dm->last_edge != 0u || dm->context_n < dm->act_count))
     {
-        c = dm->checks[c].next;
+        wf_dm_contexts_find_cold(dm, pos);
     }
-    return context != 0u && c != 0u && dm->checks[c].context == context;
+}
+
+// Whether all items of a segment were compiled in this context before.
+static inline bool wf_dm_was_checked(WfDemand* dm, uint32_t seg, uint64_t context)
+{
+    WfDmSeg* const sg = &dm->segs[seg];
+    bool result = context != 0u && sg->good == context;
+    if (!result && context != 0u)
+    {
+        uint32_t c = sg->checked;
+        for (uint32_t i = 0u; i < BUSTER_WF_DM_SEG_CHECKS && c != 0u && dm->checks[c].context != context; i += 1u)
+        {
+            c = dm->checks[c].next;
+        }
+        result = c != 0u && dm->checks[c].context == context;
+        sg->good = result ? context : sg->good;
+    }
+    return result;
 }
 
 // The unit compiled with all items of the segments in pending: in those contexts their items may wait from now on.
@@ -2282,22 +2463,35 @@ static void wf_dm_note_var_cold(WfEngine* eng, const WfHdrRecorder* rec, uint32_
     }
 }
 
-// A replayed segment reaches the tile at fill. True when it is active and its tokens wait. False when they have to join the tile: where
-// no unit compiled them in this context yet, and where they depend on the unit's own text before them.
+// Whether segments may wait at the tile's token fill, where sg is the first one that would. Then what the tile has before it was asked
+// for what it declares.
 BUSTER_WF_WARM_FE
-static bool wf_dm_activate_cold(WfEngine* eng, WfDmSeg* sg, uint32_t fill, uint32_t i64_base, uint32_t f64_base)
+static bool wf_dm_opens_cold(WfEngine* eng, const WfDmSeg* sg, uint32_t fill)
 {
     WfDemand* const dm = eng->dm;
-    const uint32_t seg = (uint32_t)(sg - dm->segs);
-    // A header without a guard may come twice: its second copy joins the tile.
-    bool result = sg->lazy && !eng->dm_full && !dm->filled && sg->unit != dm->unit && !eng->pp_deferred_macro && eng->pp_spill_head == eng->pp_spill_tail &&
-                  BUSTER_WF_DM_FITS(dm, acts, dm->act_count + 1u) && BUSTER_WF_DM_FITS(dm, taken, dm->unit_items + sg->item_n) && wf_dm_at_file_scope(eng, dm, fill);
+    const bool result = !eng->dm_full && !dm->filled && !eng->pp_deferred_macro && eng->pp_spill_head == eng->pp_spill_tail && wf_dm_at_file_scope(eng, dm, fill);
     if (result)
     {
         wf_dm_settle(eng, dm, sg);
         wf_dm_before_cold(eng, dm, fill);
-        result = !wf_dm_is_before(dm, seg);
     }
+    return result;
+}
+
+// A header without a guard may come twice: its second copy joins the tile.
+static inline bool wf_dm_can_wait(const WfDemand* dm, const WfDmSeg* sg)
+{
+    return sg->lazy && sg->unit != dm->unit;
+}
+
+// A replayed segment that can wait reaches the tile at fill, where segments may (wf_dm_opens_cold). True when it is active and its tokens
+// wait. False when they have to join the tile: where no unit compiled them in this context yet, and where they depend on the unit's own
+// text before them.
+static inline bool wf_dm_activate_open(WfEngine* eng, WfDmSeg* sg, uint32_t fill, uint32_t i64_base, uint32_t f64_base)
+{
+    WfDemand* const dm = eng->dm;
+    const uint32_t seg = (uint32_t)(sg - dm->segs);
+    bool result = BUSTER_WF_DM_FITS(dm, acts, dm->act_count + 1u) && BUSTER_WF_DM_FITS(dm, taken, dm->unit_items + sg->item_n) && !wf_dm_is_before(dm, seg);
     if (result)
     {
         wf_dm_contexts_cold(dm, fill);
@@ -2320,7 +2514,16 @@ static bool wf_dm_activate_cold(WfEngine* eng, WfDmSeg* sg, uint32_t fill, uint3
         dm->unit_always += sg->always_n;
         dm->stat_lazy += 1u;
     }
-    else
+    return result;
+}
+
+// The same for any segment at any place.
+BUSTER_WF_WARM_FE
+static bool wf_dm_activate_cold(WfEngine* eng, WfDmSeg* sg, uint32_t fill, uint32_t i64_base, uint32_t f64_base)
+{
+    WfDemand* const dm = eng->dm;
+    const bool result = wf_dm_can_wait(dm, sg) && wf_dm_opens_cold(eng, sg, fill) && wf_dm_activate_open(eng, sg, fill, i64_base, f64_base);
+    if (!result)
     {
         dm->building = 0u;
         dm->stat_eager += 1u;
