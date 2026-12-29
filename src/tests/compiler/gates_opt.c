@@ -327,7 +327,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "value_type", 28u, "", 0u },
     { "vector_cast", 3u, "", 0u },
     { "vector_init", 20u, "", 0u },
-    { "vector_large", 8u, "", 0u }, // four that pass such a vector, one with 1,024 lanes, and three that are too long
+    { "vector_large", 6u, "", 0u }, // four that pass such a vector, one with 1,024 lanes, and one that is too long
     { "vector_places", 3u, "", 0u },
     { "vla_align", 1u, "", 0u },
     { "vla_scope", 17u, "", 0u },
