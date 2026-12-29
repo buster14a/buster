@@ -19978,6 +19978,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(WfEngine* eng, uin
         {
             const uint32_t x = wf_mid_of(eng, eng->pp_tok_data[mac->tok_start]);
             stream = x != 0u && wf_pp_get_macro(eng, x)->mac_kind == WF_MAC_FUNC;
+            mac = &eng->macros[mid]; // x's text can have moved the rows
         }
         if (stream)
         {
@@ -21954,6 +21955,9 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
     uint32_t* out_next_i, bool* out_need_defer)
 {
     WfEngine* const eng = ctx->eng;
+    const uint32_t own = mac->ident_id; // the row can move when the argument's macros are read
+    const uint32_t body = mac->tok_start;
+    const uint32_t bn = mac->tok_count;
     bool ret = false;
     uint32_t arg_s[16];
     uint32_t arg_e[16];
@@ -22025,10 +22029,9 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
             uint8_t* const pk_buf = wf_soa_buffers(ctx);
             uint32_t* const pd_buf = (uint32_t*)(pk_buf + 16384u);
             ctx->scr_depth += 1u;
-            const uint32_t bn = mac->tok_count;
-            const uint8_t* const bks = eng->pp_tok_kind + mac->tok_start;
-            const uint8_t* const bfls = eng->pp_tok_flags + mac->tok_start;
-            const uint32_t* const bds = eng->pp_tok_data + mac->tok_start;
+            const uint8_t* const bks = eng->pp_tok_kind + body;
+            const uint8_t* const bfls = eng->pp_tok_flags + body;
+            const uint32_t* const bds = eng->pp_tok_data + body;
             const __m512i vpar = _mm512_set1_epi8((char)WF_TOK_PP_PARAM);
             const __m512i vstr = _mm512_set1_epi8((char)BUSTER_WF_PP_PARAM_STR);
             const __m512i vak = _mm512_set1_epi8((char)ak0);
@@ -22072,8 +22075,8 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
                 const uint32_t on0 = *io_out_n;
                 uint32_t on = on0;
                 const uint64_t prev_bloom = ctx->active_bloom;
-                ctx->active_ids[ctx->active_cnt++] = mac->ident_id;
-                ctx->active_bloom = prev_bloom | (UINT64_C(1) << (mac->ident_id & 63u));
+                ctx->active_ids[ctx->active_cnt++] = own;
+                ctx->active_bloom = prev_bloom | (UINT64_C(1) << (own & 63u));
                 bool xok = wf_pp_expand_xlist_soa_cold(ctx, pk_buf, pd_buf, 0u, bn, out_k, out_d, &on, out_cap);
                 ctx->active_cnt -= 1u;
                 ctx->active_bloom = prev_bloom;
@@ -22670,7 +22673,8 @@ static __attribute__((noinline)) uint32_t wf_pp_resolve_single_func_alias_cold(W
     {
         const uint32_t tid = mac->single_data;
         const uint32_t tmid = wf_mid_of(eng, tid);
-        if (tmid != 0u && tid != mac->ident_id && !wf_pp_is_active_id(ctx, tid))
+        const uint32_t own = mac->ident_id; // the row can move when tmid's text is read
+        if (tmid != 0u && tid != own && !wf_pp_is_active_id(ctx, tid))
         {
             const WfMacro* const tmac = wf_pp_get_macro(eng, tmid);
             if (tmac->mac_kind == WF_MAC_FUNC)
@@ -22679,8 +22683,8 @@ static __attribute__((noinline)) uint32_t wf_pp_resolve_single_func_alias_cold(W
                 {
                     wf_hdr_rec_use_macro_cold(eng, tmid);
                 }
-                ctx->active_ids[ctx->active_cnt++] = mac->ident_id;
-                ctx->active_bloom |= (UINT64_C(1) << (mac->ident_id & 63u));
+                ctx->active_ids[ctx->active_cnt++] = own;
+                ctx->active_bloom |= (UINT64_C(1) << (own & 63u));
                 tmid_out = tmid;
             }
         }
@@ -22756,7 +22760,7 @@ static uint32_t wf_pp_exec_mac_soa(
         }
         else if (in_i + 1u < src_end && src_k[in_i + 1u] == WF_TOK_LPAREN)
         {
-            const uint32_t tmid = wf_pp_resolve_single_func_alias_cold(ctx, mac);
+            const uint32_t tmid = wf_pp_resolve_single_func_alias_cold(ctx, &eng->macros[mid]);
             if (tmid != 0u)
             {
                 mid = tmid;
