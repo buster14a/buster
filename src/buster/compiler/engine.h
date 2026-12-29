@@ -4009,6 +4009,14 @@ struct WfEngine
 #define BUSTER_WF_PRAGMA_VIS_BIT 0x40000000u
 #define BUSTER_WF_PRAGMA_VIS_PUSH 1u
 #define BUSTER_WF_PRAGMA_VIS_POP 2u
+// A WF_TOK_PRAGMA_PACK whose code has this bit is #pragma STDC FP_CONTRACT|FENV_ACCESS|CX_LIMITED_RANGE (#6124, #6796).
+#define BUSTER_WF_PRAGMA_OPT_STDC_BIT 0x20000000u
+#define BUSTER_WF_OPT_STDC_FP_CONTRACT 1u
+#define BUSTER_WF_OPT_STDC_FENV_ACCESS 2u
+#define BUSTER_WF_OPT_STDC_CX_LIMITED 3u
+#define BUSTER_WF_OPT_STDC_VAL_DEFAULT 0u
+#define BUSTER_WF_OPT_STDC_VAL_ON 1u
+#define BUSTER_WF_OPT_STDC_VAL_OFF 2u
     uint32_t pragma_weak_count;
     uint32_t pragma_weak_ids[BUSTER_WF_MAX_PRAGMA_WEAK];
     // Bit d: the switch at depth d has a case value outside int32_t, which cmp's sign-extended imm32 cannot hold
@@ -4033,6 +4041,7 @@ struct WfEngine
     uint8_t pragma_visibility;
     uint8_t pragma_visibility_sp;
     uint8_t pragma_visibility_stk[16];
+    uint8_t pragma_fenv_access; // `#pragma STDC FENV_ACCESS` state (0 = OFF/DEFAULT, 1 = ON; #6796)
     // A stray byte token was lexed into a macro argument or replacement list (#5450), or a macro body has a '#' that is
     // no operator (#5912), so tiles need the cold scan before lowering. False for nearly every valid unit, keeping the
     // check to one predicted branch per tile.
@@ -4414,7 +4423,6 @@ static inline bool wf_opt_is_atomic_tok(const WfEngine* eng, uint8_t kind, uint3
 static inline bool wf_opt_should_capture(const WfEngine* eng);
 BUSTER_WF_COLD static void wf_opt_seed_predefs_cold(WfEngine* eng);
 BUSTER_WF_COLD static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_array);
-BUSTER_WF_COLD static uint32_t wf_opt_pragma_stdc_code_cold(const WfEngine* eng, uint64_t p, uint64_t next);
 BUSTER_WF_COLD static void wf_opt_apply_pragma_stdc_cold(WfEngine* eng, uint32_t code);
 static uint32_t wf_opt_parse_atomic_wf_ty_cold(const WfEngine* eng, uint32_t start, uint32_t end);
 static void wf_opt_record_typedef_struct_cold(WfEngine* eng, uint32_t tag_id, uint32_t typedef_id, uint32_t sid, bool is_union);
@@ -6060,6 +6068,7 @@ struct WfPreScalars
     uint8_t pragma_visibility;
     uint8_t pragma_visibility_sp;
     uint8_t pragma_visibility_stk[16];
+    uint8_t pragma_fenv_access;
     uint16_t last_type_code;
     uint8_t cond_active_cidx;
     uint8_t cond_active_inc_depth;
@@ -6478,7 +6487,7 @@ struct WfDeferredInline
     uint32_t tok_count;
     uint8_t inl_flags;
     bool emitted;
-    uint8_t pad;
+    uint8_t fenv_access; // `#pragma STDC FENV_ACCESS` at the definition (#6796)
     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
     uint32_t tags_known; // WfEngine's
 };

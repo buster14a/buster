@@ -514,61 +514,6 @@ static void wf_opt_seed_predefs_cold(WfEngine* eng)
 }
 
 BUSTER_WF_COLD
-static uint32_t wf_opt_pragma_stdc_code_cold(const WfEngine* eng, uint64_t p, uint64_t next)
-{
-    uint32_t code = 0u;
-    const uint8_t* const src = eng->src;
-    p = wf_pp_skip_ws(src, p, next);
-    const uint64_t ks = p;
-    while (p < next && wf_pp_is_ident_cont(src[p]))
-    {
-        p += 1u;
-    }
-    const uint32_t klen = (uint32_t)(p - ks);
-    uint32_t which = 0u;
-    if (klen == 11u && memcmp(src + ks, "FP_CONTRACT", 11u) == 0)
-    {
-        which = BUSTER_WF_OPT_STDC_FP_CONTRACT;
-    }
-    else if (klen == 11u && memcmp(src + ks, "FENV_ACCESS", 11u) == 0)
-    {
-        which = BUSTER_WF_OPT_STDC_FENV_ACCESS;
-    }
-    else if (klen == 16u && memcmp(src + ks, "CX_LIMITED_RANGE", 16u) == 0)
-    {
-        which = BUSTER_WF_OPT_STDC_CX_LIMITED;
-    }
-    if (which != 0u)
-    {
-        p = wf_pp_skip_ws(src, p, next);
-        const uint64_t vs = p;
-        while (p < next && wf_pp_is_ident_cont(src[p]))
-        {
-            p += 1u;
-        }
-        const uint32_t vlen = (uint32_t)(p - vs);
-        uint32_t val = UINT32_MAX;
-        if (vlen == 2u && memcmp(src + vs, "ON", 2u) == 0)
-        {
-            val = BUSTER_WF_OPT_STDC_VAL_ON;
-        }
-        else if (vlen == 3u && memcmp(src + vs, "OFF", 3u) == 0)
-        {
-            val = BUSTER_WF_OPT_STDC_VAL_OFF;
-        }
-        else if (vlen == 7u && memcmp(src + vs, "DEFAULT", 7u) == 0)
-        {
-            val = BUSTER_WF_OPT_STDC_VAL_DEFAULT;
-        }
-        if (val != UINT32_MAX)
-        {
-            code = BUSTER_WF_PRAGMA_OPT_STDC_BIT | which | (val << 2);
-        }
-    }
-    return code;
-}
-
-BUSTER_WF_COLD
 static void wf_opt_apply_pragma_stdc_cold(WfEngine* eng, uint32_t code)
 {
     WfOptCtx* const opt = eng->opt;
@@ -5421,7 +5366,7 @@ static void wf_opt_capture_pragmas_cold(WfEngine* eng, uint32_t* datas, uint32_t
             }
         }
     }
-    wf_take_body_pragmas_cold(eng, datas, body_start, count);
+    wf_take_body_pragmas_cold(eng, datas, body_start, count, fenv_access);
 }
 
 // Whether one of a body's names is `weak`, as in `extern int x __attribute__((weak));`. The body has an attribute.
@@ -5835,7 +5780,9 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
         wf_place_aligned_fn_cold(eng, fn->name_id);
     }
     const uint8_t saved_pack = eng->pragma_pack;
+    const uint8_t saved_fenv = eng->pragma_fenv_access;
     eng->pragma_pack = fn->pragma_pack;
+    eng->pragma_fenv_access = fn->fenv_access;
     eng->decl_is_weak = (fn->flags & BUSTER_WF_OPT_FN_WEAK) != 0u;
     opt->emitting_fallback = true;
     eng->cur_param_kr_promoted_mask = fn->kr_promoted_mask;
@@ -5847,6 +5794,7 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
         wf_flush_and_patch_tile(eng);
     }
     eng->pragma_pack = saved_pack;
+    eng->pragma_fenv_access = saved_fenv;
     eng->fn_is_variadic = false;
     eng->decl_is_weak = false;
     tile->dyn_line_count = 0u;

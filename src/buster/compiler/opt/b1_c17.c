@@ -1518,15 +1518,12 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
     }
 }
 
-// Whether a string literal, all its adjacent pieces, in parentheses or not (#5940), is the whole value at P of a braced
-// list rather than part of an expression.
-static bool wf_b1d_str_is_whole(const uint8_t* kinds, uint32_t p, uint32_t limit)
+// Whether a string literal, all its adjacent pieces, bare or behind parentheses, `__extension__`, `_Generic`, or
+// `__builtin_choose_expr` (#5940, #6722), is the whole value at P of a braced list rather than part of an expression.
+static bool wf_b1d_str_is_whole(WfEngine* eng, uint32_t p, uint32_t limit)
 {
-    const uint32_t s = wf_kind_run_end(kinds, p, limit, WF_TOK_LPAREN);
-    const uint32_t e = wf_kind_run_end(kinds, s, limit, WF_TOK_STR);
-    const uint32_t close = e + (s - p);
-    const bool closed = e > s && close <= limit && wf_kind_run_end(kinds, e, close, WF_TOK_RPAREN) == close;
-    return closed && wf_init_value_ends(kinds, close, limit);
+    WfInitStr ws;
+    return wf_init_str_may_start(eng, p, limit) && wf_init_str_unwrap_cold(eng, p, limit, &ws);
 }
 
 // The elements of type ETY that the initializer at P gives an array without a size.
@@ -1535,16 +1532,16 @@ static uint32_t wf_b1d_unsized_count(WfB1FnCtx* fc, const uint8_t* kinds, uint32
 {
     const bool braced = p < limit && kinds[p] == WF_TOK_LBRACE;
     const uint32_t end = braced ? wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LBRACE, WF_TOK_RBRACE) : limit;
-    const uint32_t str = wf_init_str_pos(fc->eng, p, limit, ety, true);
+    const WfInitStr ws = !braced ? wf_init_str_pos(fc->eng, p, limit, ety, true) : (WfInitStr){ 0 };
     uint32_t count = 1u;
     if (braced)
     {
         // A value may be a whole element or its first member's, which its type tells.
         count = wf_count_unsized_elems_cold(fc->eng, ety, p, end);
     }
-    else if (str < limit && kinds[str] == WF_TOK_STR)
+    else if (ws.ok)
     {
-        count = wf_adj_str_len_cold(fc->eng, str, limit) / wf_str_adj_width(fc->eng, str, limit) + 1u;
+        count = wf_adj_str_len_cold(fc->eng, ws.str_s, ws.str_e) / wf_str_adj_width(fc->eng, ws.str_s, ws.str_e) + 1u;
     }
     return count;
 }
@@ -1603,7 +1600,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
         {
             const uint32_t aid = wf_ty_arr_id(wty);
             const uint32_t ety = (aid != 0u && aid <= eng->arr_count) ? eng->arr_info[aid].elem_type : wf_ty_scalar(2u, false);
-            const bool listed = kinds[init_s] == WF_TOK_LBRACE || kinds[wf_init_str_pos(eng, init_s, init_e, ety, true)] == WF_TOK_STR;
+            const bool listed = kinds[init_s] == WF_TOK_LBRACE || wf_init_str_pos(eng, init_s, init_e, ety, true).ok;
             if (listed)
             {
                 wty = wf_make_array_type_cold(eng, ety, wf_b1d_unsized_count(fc, kinds, ety, init_s, init_e));
@@ -1810,14 +1807,8 @@ static void wf_b1d_select_generic_branch_cold(WfB1FnCtx* fc, const uint8_t* kind
         const uint32_t rp = wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
         end_p = rp;
         const uint32_t glim = rp > 0u ? rp - 1u : rp;
-        uint32_t q = p + 1u;
-        const uint32_t ctrl_s = q;
-        while (q < glim && kinds[q] != WF_TOK_COMMA)
-        {
-            const uint8_t k = kinds[q];
-            const uint8_t close = k == WF_TOK_LPAREN ? WF_TOK_RPAREN : k == WF_TOK_LBRACKET ? WF_TOK_RBRACKET : k == WF_TOK_LBRACE ? WF_TOK_RBRACE : 0u;
-            q = close != 0u ? wf_b1d_skip_balanced(kinds, q, glim, k, close) : q + 1u;
-        }
+        const uint32_t ctrl_s = p + 1u;
+        uint32_t q = wf_find_comma(kinds, ctrl_s, glim);
         const uint32_t ctrl_e = q;
         const uint32_t saved_u = eng->undo_count;
         const uint32_t saved_tag_u = eng->tag_undo_count;
