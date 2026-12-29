@@ -699,16 +699,6 @@ static void wf_engine_destroy(WfEngine* eng)
     eng->ro_str.map_bytes = 0u;
     eng->ro_str.ht_mapped = false;
     eng->ro_str.use_ht = false;
-    if (eng->init_stack != NULL)
-    {
-        if (!eng->static_front)
-        {
-            (void)munmap(eng->init_stack, sizeof(WfInitStack));
-        }
-        eng->init_stack = NULL;
-        eng->ginit_top = 0u;
-        eng->init_frame_top = 0u;
-    }
     if (eng->always_inline != NULL)
     {
         (void)munmap(eng->always_inline, sizeof(WfAlwaysInline));

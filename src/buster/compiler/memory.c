@@ -78,6 +78,7 @@ typedef enum WfTableId
     WF_TABLE_PREDEF_SNAP,
     WF_TABLE_TYPES,
     WF_TABLE_CONSTANTS,
+    WF_TABLE_INIT_STACK,
     WF_TABLE_RO_STR,
     WF_TABLE_COUNT,
 } WfTableId;
