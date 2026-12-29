@@ -417,8 +417,7 @@ hook   unit       capture    function   wf_opt_reset_unit_cold buster-opt wf_opt
 hook   unit       capture    inline     wf_opt_should_capture buster-opt wf_opt_b1_test
 hook   unit       opt        function   wf_opt_destroy_cold buster-opt wf_opt_b1_test
 hook   unit       opt        function   wf_opt_finish_unit_cold buster-opt wf_opt_b1_test
-because the optimizer defines macros of its own, and a pragma STDC goes into the captured tokens
-hook   pp         capture    function   wf_opt_pragma_stdc_code_cold buster-opt wf_opt_b1_test
+because the optimizer defines macros of its own
 hook   pp         capture    function   wf_opt_seed_predefs_cold buster-opt wf_opt_b1_test
 because the optimizer reads a function after what follows it, and a structure whose body comes there isn't complete in it
 hook   type       capture    inline     wf_opt_struct_is_late buster-opt wf_opt_b1_test
@@ -441,7 +440,6 @@ hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_PARAMS_LAZY buster-opt 
 hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_VARIADIC buster-opt wf_opt_b1_test
 hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_WEAK buster-opt wf_opt_b1_test
 hook   lower      opt_state  macro      BUSTER_WF_OPT_NAMES_END buster-opt wf_opt_b1_test
-hook   lower      opt_state  macro      BUSTER_WF_PRAGMA_OPT_STDC_BIT buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_apply_pragma_stdc_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_capture_fn_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_keeps_sig buster-opt wf_opt_b1_test
@@ -464,6 +462,8 @@ hook   lower      capture    field      WfOptCtx.cur_decl_start buster-opt wf_op
 hook   lower      capture    field      WfOptCtx.id_atomic buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptCtx.store buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.data_off buster-opt wf_opt_b1_test
+because replaying an always_inline body needs the FENV_ACCESS setting saved with the callee
+hook   lower      capture    field      WfOptFnDesc.fenv_access buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.flags buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.name_id buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.nparams buster-opt wf_opt_b1_test
