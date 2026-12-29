@@ -466,3 +466,13 @@ Part of [the wavefront guide](wavefront.md).
   bailouts, and qword/dword/word/byte-packed local `char[N] = "..."` across lengths `0..65` (exact fit without
   NUL, truncated, padded, embedded NUL overrides, high-bit bytes, braced and 2D arrays). Verified against clang,
   at every tile target from 16 to 80, and under ASan+UBSan in `san`.
+- `sync_builtins.c` ([#5565](https://github.com/buster14a/buster/issues/5565)): all 16 legacy GNU `__sync_*`
+  builtins (`fetch_and_{add,sub,or,and,xor,nand}`, `{add,sub,or,and,xor,nand}_and_fetch`,
+  `{bool,val}_compare_and_swap`, `lock_test_and_set`, `lock_release`) plus `__sync_synchronize` across 1, 2, 4
+  and 8-byte signed/unsigned integers, `_Bool` and pointers (unscaled raw-byte pointer step, CAS, test-and-set,
+  release), operand conversions (`float`/`double` to integer, `unsigned char` to `_Bool`, cross-width),
+  unevaluated optional trailing fence-list arguments, used and unused results, live values across calls,
+  `__has_builtin`, `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_{1,2,4,8}`, `sizeof`/`_Generic` typing, and 4-thread
+  barrier-synchronized contention (including a `lock_test_and_set`/`lock_release` spinlock); 16-byte `__int128`
+  `__sync_*` under `-mcx16` (`cmpxchg16b`, no libatomic calls) and baseline refusal are checked in `wf_opt_sync16`
+  and `wf_vl_features`.

@@ -2857,7 +2857,7 @@ static const WfNamedBuiltinRow* wf_named_builtin_find_cold(const WfEngine* eng, 
 BUSTER_WF_PRESERVE_COLD
 static bool wf_is_known_ident_builtin_cold(const WfEngine* eng, uint32_t id)
 {
-    bool known = wf_named_builtin_find_cold(eng, id) != NULL;
+    bool known = wf_named_builtin_find_cold(eng, id) != NULL || wf_sync_builtin_of(eng, id) != NULL;
     if (!known && id != 0u && id <= eng->ident_count)
     {
         const uint32_t len = (uint32_t)eng->ident_str_len[id];
@@ -3568,7 +3568,11 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
             if (k == WF_TOK_IDENT)
             {
                 const uint32_t id = datas[p++];
-                wf_check_unknown_builtin_cold(eng, id);
+                const bool is_sync_call = p < limit && kinds[p] == WF_TOK_LPAREN && eng->binds[id] == 0u && wf_sync_builtin_of(eng, id) != NULL;
+                if (!is_sync_call)
+                {
+                    wf_check_unknown_builtin_cold(eng, id);
+                }
                 const WfBind b = eng->binds[id];
                 if (BUSTER_UNLIKELY(wf_bind_is_enum_const(b)))
                 {
@@ -8171,10 +8175,13 @@ static uint32_t wf_sizeof_type_cold(WfEngine* eng, WfType t, uint32_t sz, bool i
 }
 
 BUSTER_WF_PRESERVE_COLD static bool wf_atomic_builtin_check_cold(WfEngine* eng, uint8_t kw, uint32_t raw_pty, uint32_t* out_val_ty);
+BUSTER_WF_PRESERVE_COLD static bool wf_sync_builtin_check_cold(WfEngine* eng, WfSyncBuiltinKind kind, uint32_t raw_pty, uint32_t* out_val_ty);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_eval_atomic_builtin_16_cold(WfEngine* eng, uint8_t kw, int32_t pslot, uint32_t val_ty,
                                                                     const uint32_t* args_s, const uint32_t* args_e, uint32_t nargs);
 BUSTER_WF_PRESERVE_COLD static bool wf_arg_needs_eval_cold(const WfEngine* eng, uint32_t start, uint32_t end);
 BUSTER_WF_PRESERVE_COLD static void wf_eval_atomic_arg_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32_t dst_ty, uint8_t dst_reg, uint32_t outer_live);
+BUSTER_WF_PRESERVE_COLD static WfVal wf_eval_sync_builtin_cold(WfEngine* eng, const WfSyncBuiltin* sb, uint32_t lparen_pos,
+                                                               uint32_t rparen_pos, uint8_t dst_reg, uint32_t outer_live);
 
 #include <buster/compiler/lower_c17.c>
 
@@ -20499,6 +20506,27 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 cur_s += 2u;
                 fsp = wf_type_frame_push_cold(eng, fstk, fsp, cur_e, cur_e, &object_pfx);
                 continue;
+            }
+            else if (prim == WF_TOK_IDENT && prim_call && BUSTER_UNLIKELY(eng->binds[datas[cur_s]] == 0u) &&
+                     wf_sync_builtin_of(eng, datas[cur_s]) != NULL)
+            {
+                const WfSyncBuiltin* const sb = wf_sync_builtin_of(eng, datas[cur_s]);
+                const uint32_t close = wf_group_end(kinds, cur_s + 1u, cur_e);
+                const uint32_t nargs = wf_count_args_cold(kinds, cur_s + 2u, close - 1u);
+                if (nargs < (uint32_t)sb->least)
+                {
+                    wf_fail_cold(eng, "too few arguments to function call");
+                }
+                if (sb->ret == WF_SYNC_RET_OBJECT && nargs > 0u)
+                {
+                    fsp = wf_type_frame_push_cold(eng, fstk, fsp, close, cur_e, &pfx);
+                    cur_e = wf_find_comma(kinds, cur_s + 2u, close - 1u);
+                    cur_s += 2u;
+                    fsp = wf_type_frame_push_cold(eng, fstk, fsp, cur_e, cur_e, &object_pfx);
+                    continue;
+                }
+                post_start = close;
+                x = wf_expr_value(wf_type_make(sb->ret == WF_SYNC_RET_BOOL ? wf_ty_bool() : wf_ty_void(), 0u));
             }
             else if (prim_call && prim >= WF_TOK_KW_BUILTIN_VA_START && prim <= WF_TOK_KW_LAST)
             {

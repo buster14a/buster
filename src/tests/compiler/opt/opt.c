@@ -1155,8 +1155,8 @@ static bool test_opt1_cli_predefs_and_fallback(void)
             1, 1, 1, 1, 1, 1, tc->arch == WF_OPT_ARCH_X86_64, tc->arch == WF_OPT_ARCH_X86_64, 9, 17,
             64, 18, -16381, -4931, 16384, 4932, 21, 21, 1, 1, 1,
             16, 16, 16, 16, 16, 16,
-            0, 2, 0, 8, 0,
-            0, 0, 0, 0, 0, 0, 0, 1,
+            1, 2, 0, 8, 0,
+            0, 0, 0, 0, 0, 0, tc->want_sse42, 1,
         };
         for (uint32_t k = 0u; k < 54u; k += 1u)
         {

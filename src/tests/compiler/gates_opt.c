@@ -1513,6 +1513,132 @@ static bool wf_opt_atomic_vol_args(const WfGateCfg* cfg)
     return ok;
 }
 
+// 16-byte __sync_* builtins under -mcx16 emit lock cmpxchg16b without libatomic calls on both -O0 and -O2,
+// match clang -O2 -mcx16 on every operation, and are refused without cx16 (#5565).
+static bool wf_opt_sync16(const WfGateCfg* cfg)
+{
+    static const char* const src_text =
+        "#include <inttypes.h>\n"
+        "#include <stdint.h>\n"
+        "#include <stdio.h>\n"
+        "typedef unsigned __int128 U;\n"
+        "typedef __int128 S;\n"
+        "#define MK(h, l) (((U)(uint64_t)(h) << 64) | (U)(uint64_t)(l))\n"
+        "static void pr(const char* tag, U v) { printf(\"%s %016\" PRIx64 \" %016\" PRIx64 \"\\n\", tag, (uint64_t)(v >> 64), (uint64_t)v); }\n"
+        "__attribute__((noinline)) U f_fadd(U* p, U v) { return __sync_fetch_and_add(p, v); }\n"
+        "__attribute__((noinline)) U f_addf(U* p, U v) { return __sync_add_and_fetch(p, v); }\n"
+        "__attribute__((noinline)) U f_fsub(U* p, U v) { return __sync_fetch_and_sub(p, v); }\n"
+        "__attribute__((noinline)) U f_subf(U* p, U v) { return __sync_sub_and_fetch(p, v); }\n"
+        "__attribute__((noinline)) U f_for(U* p, U v) { return __sync_fetch_and_or(p, v); }\n"
+        "__attribute__((noinline)) U f_orf(U* p, U v) { return __sync_or_and_fetch(p, v); }\n"
+        "__attribute__((noinline)) U f_fand(U* p, U v) { return __sync_fetch_and_and(p, v); }\n"
+        "__attribute__((noinline)) U f_andf(U* p, U v) { return __sync_and_and_fetch(p, v); }\n"
+        "__attribute__((noinline)) U f_fxor(U* p, U v) { return __sync_fetch_and_xor(p, v); }\n"
+        "__attribute__((noinline)) U f_xorf(U* p, U v) { return __sync_xor_and_fetch(p, v); }\n"
+        "__attribute__((noinline)) U f_fnand(U* p, U v) { return __sync_fetch_and_nand(p, v); }\n"
+        "__attribute__((noinline)) U f_nandf(U* p, U v) { return __sync_nand_and_fetch(p, v); }\n"
+        "__attribute__((noinline)) _Bool f_bcas(U* p, U o, U n) { return __sync_bool_compare_and_swap(p, o, n); }\n"
+        "__attribute__((noinline)) U f_vcas(U* p, U o, U n) { return __sync_val_compare_and_swap(p, o, n); }\n"
+        "__attribute__((noinline)) U f_tas(U* p, U v) { return __sync_lock_test_and_set(p, v); }\n"
+        "__attribute__((noinline)) void f_rel(U* p) { __sync_lock_release(p); }\n"
+        "int main(void)\n"
+        "{\n"
+        "    U x = MK(0x1122334455667788ULL, 0xfffffffffffffff0ULL);\n"
+        "    pr(\"fadd\", f_fadd(&x, MK(0x0000000100000002ULL, 0x20ULL)));\n"
+        "    pr(\"addf\", f_addf(&x, MK(0x0000000000000005ULL, 0xffffffffffffffffULL)));\n"
+        "    pr(\"fsub\", f_fsub(&x, MK(0x0000000000000003ULL, 0x30ULL)));\n"
+        "    pr(\"subf\", f_subf(&x, MK(0x0000000000000001ULL, 0xfffffffffffffff5ULL)));\n"
+        "    pr(\"for\", f_for(&x, MK(0xa50000000000005aULL, 0x0f0f0f0f0f0f0f0fULL)));\n"
+        "    pr(\"orf\", f_orf(&x, MK(0x00ff00000000ff00ULL, 0x00000000000000f0ULL)));\n"
+        "    pr(\"fand\", f_fand(&x, MK(0xff0fffff0fffffffULL, 0xf0f0f0f0f0f0f0ffULL)));\n"
+        "    pr(\"andf\", f_andf(&x, MK(0x0f0f0f0f0f0f0f0fULL, 0x0f0f0f0f0f0f0f0fULL)));\n"
+        "    pr(\"fxor\", f_fxor(&x, MK(0x123456789abcdef0ULL, 0xfedcba9876543210ULL)));\n"
+        "    pr(\"xorf\", f_xorf(&x, MK(0x0102030405060708ULL, 0x0807060504030201ULL)));\n"
+        "    pr(\"fnand\", f_fnand(&x, MK(0xaaaaaaaaaaaaaaaaULL, 0x5555555555555555ULL)));\n"
+        "    pr(\"nandf\", f_nandf(&x, MK(0x0f0f0f0f0f0f0f0fULL, 0xf0f0f0f0f0f0f0f0ULL)));\n"
+        "    U cur = x;\n"
+        "    _Bool ok0 = f_bcas(&x, cur ^ 1u, MK(1ULL, 2ULL));\n"
+        "    _Bool ok1 = f_bcas(&x, cur, MK(0xdeadbeefcafebabeULL, 0x0123456789abcdefULL));\n"
+        "    U v0 = f_vcas(&x, cur, MK(3ULL, 4ULL));\n"
+        "    U v1 = f_vcas(&x, MK(0xdeadbeefcafebabeULL, 0x0123456789abcdefULL), MK(0xfeedface11112222ULL, 0x3333444455556666ULL));\n"
+        "    U t0 = f_tas(&x, MK(0x8888777766665555ULL, 0x4444333322221111ULL));\n"
+        "    U t1 = x;\n"
+        "    f_rel(&x);\n"
+        "    printf(\"bc %d %d\\n\", (int)ok0, (int)ok1);\n"
+        "    pr(\"v0\", v0);\n"
+        "    pr(\"v1\", v1);\n"
+        "    pr(\"t0\", t0);\n"
+        "    pr(\"t1\", t1);\n"
+        "    pr(\"rel\", x);\n"
+        "    S sx = -(S)1;\n"
+        "    S sr = __sync_add_and_fetch(&sx, (S)5, 99);\n"
+        "    pr(\"signed\", (U)sr);\n"
+        "    return 0;\n"
+        "}\n";
+    char src[PATH_MAX], obj[PATH_MAX], exe_want[PATH_MAX], exe_got[PATH_MAX], out_want[PATH_MAX], out_got[PATH_MAX], log[PATH_MAX];
+    char cmd[PATH_MAX + 64], line[256];
+    snprintf(src, sizeof(src), "%s/opt_sync16.c", cfg->tmp_dir);
+    snprintf(obj, sizeof(obj), "%s/opt_sync16.o", cfg->tmp_dir);
+    snprintf(exe_want, sizeof(exe_want), "%s/opt_sync16_want", cfg->tmp_dir);
+    snprintf(exe_got, sizeof(exe_got), "%s/opt_sync16_got", cfg->tmp_dir);
+    snprintf(out_want, sizeof(out_want), "%s/opt_sync16_want.out", cfg->tmp_dir);
+    snprintf(out_got, sizeof(out_got), "%s/opt_sync16_got.out", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_sync16.log", cfg->tmp_dir);
+    snprintf(cmd, sizeof(cmd), "objdump -dr --no-show-raw-insn '%s'", obj);
+    bool ok = wf_write_text(src, src_text);
+    char* av_ref[] = { (char*)cfg->clang_bin, "-O2", "-mcx16", "-w", src, "-o", exe_want, NULL };
+    char* av_run_want[] = { exe_want, NULL };
+    ok = ok && wf_run_proc(av_ref, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
+         wf_run_proc(av_run_want, cfg->tmp_dir, NULL, out_want, log, NULL, 0u, 30u) == 0;
+    for (uint32_t m = 0u; m < 2u && ok; m += 1u)
+    {
+        char* av_o0[] = { (char*)cfg->wf_opt_cc_bin, "-O0", "-mcx16", "-c", src, "-o", obj, NULL };
+        char* av_o2[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "-mcx16", "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
+        char* av_link[] = { (char*)cfg->clang_bin, obj, "-o", exe_got, NULL };
+        char* av_run_got[] = { exe_got, NULL };
+        if (wf_run_proc(m == 0u ? av_o0 : av_o2, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0)
+        {
+            fprintf(stderr, "[self] FAIL: buster-opt %s -mcx16 failed on 16-byte __sync_*:\n", m == 0u ? "-O0" : "-O2");
+            wf_print_file_tail(log, 2048u);
+            ok = false;
+        }
+        else
+        {
+            uint32_t cx16_count = 0u;
+            bool has_libatomic = false;
+            FILE* const fp = popen(cmd, "r");
+            while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+            {
+                if (strstr(line, "cmpxchg16b") != NULL)
+                {
+                    cx16_count += 1u;
+                }
+                if (strstr(line, "__atomic_") != NULL || strstr(line, "__sync_") != NULL)
+                {
+                    has_libatomic = true;
+                }
+            }
+            const bool dis_ok = fp != NULL && pclose(fp) == 0;
+            if (!dis_ok || cx16_count < 16u || has_libatomic)
+            {
+                fprintf(stderr, "[self] FAIL: buster-opt %s -mcx16 expected >=16 cmpxchg16b and no libatomic calls (got %u, libatomic=%d)\n",
+                        m == 0u ? "-O0" : "-O2", cx16_count, has_libatomic ? 1 : 0);
+                ok = false;
+            }
+            else if (wf_run_proc(av_link, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0 ||
+                     wf_run_proc(av_run_got, cfg->tmp_dir, NULL, out_got, log, NULL, 0u, 30u) != 0 ||
+                     !wf_files_equal(out_want, out_got))
+            {
+                fprintf(stderr, "[self] FAIL: buster-opt %s -mcx16 16-byte __sync_* output differs from clang\n",
+                        m == 0u ? "-O0" : "-O2");
+                wf_print_file_tail(log, 2048u);
+                ok = false;
+            }
+        }
+    }
+    return ok;
+}
+
 // A local without an initializer holds nothing when a loop comes back to its declaration (#6074): only its own case stores it to the
 // frame and loads it again, once each, however the loop is made. A volatile one has just the accesses that the program makes. When its
 // old value lived on, the case that only calls moved it too, which no output shows. lives_on is the control: its double is declared
@@ -3450,7 +3576,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool tail = wf_opt_tail(cfg);
     const bool arena_reuse = wf_opt_arena_reuse(cfg, cfg->wf_opt_cc_bin, "self", NULL, 0u, true);
     const bool isa = wf_opt_isa_control(cfg);
-    const bool unseen = wf_opt_unseen(cfg) && wf_opt_atomic16_calls(cfg) && wf_opt_atomic_vol_args(cfg);
+    const bool unseen = wf_opt_unseen(cfg) && wf_opt_atomic16_calls(cfg) && wf_opt_atomic_vol_args(cfg) && wf_opt_sync16(cfg);
     const bool dead_locals = wf_opt_dead_locals(cfg);
     const bool atomic = wf_opt_atomic(cfg);
     const bool thread_pointer = wf_opt_thread_pointer(cfg);

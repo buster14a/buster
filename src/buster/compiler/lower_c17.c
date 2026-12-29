@@ -8501,6 +8501,15 @@ static WfVal wf_emit_call_full_cold(
     {
         const WfNamedBuiltinRow* const row = wf_named_builtin_find_cold(eng, fn_id);
         done = row != NULL && wf_eval_named_builtin_cold(eng, row, lparen_pos, rparen_pos, dst_reg, outer_live, &result);
+        if (!done)
+        {
+            const WfSyncBuiltin* const sb = wf_sync_builtin_of(eng, fn_id);
+            if (sb != NULL)
+            {
+                result = wf_eval_sync_builtin_cold(eng, sb, lparen_pos, rparen_pos, dst_reg, outer_live);
+                done = true;
+            }
+        }
     }
     if (!done && astart < rparen_pos)
     {

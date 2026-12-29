@@ -513,6 +513,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "attr_init", true },
     { "attr_place", true },
     { "atomic_128", true },
+    { "sync_builtins", true },
     { "atomic_layout", true },
     { "atomic_members", true },
     { "atomic_builtin_args", false },
@@ -1314,10 +1315,6 @@ static const WfVlRow wf_vl_builtins[] = {
 
 // Names of the __sync, __atomic and __c11_atomic families that the engine doesn't lower (#5565), and made-up ones.
 static const WfVlRow wf_vl_atomic_builtins[] = {
-    { "int f(int *p) { return __sync_fetch_and_add(p, 1); }", "'__sync_fetch_and_add'", false },
-    { "int f(int *p) { return __sync_lock_test_and_set(p, 1); }", "'__sync_lock_test_and_set'", false },
-    { "void f(int *p) { __sync_lock_release(p); }", "'__sync_lock_release'", false },
-    { "int f(int *p) { return __sync_val_compare_and_swap(p, 1, 2); }", "'__sync_val_compare_and_swap'", false },
     { "int f(int *p) { return __sync_nonsense(p); }", "'__sync_nonsense'", false },
     { "int f(int *p) { return __atomic_nand_fetch(p, 1, 5); }", "'__atomic_nand_fetch'", false },
     { "int f(int *p) { int y; __atomic_load(p, &y, 5); return y; }", "'__atomic_load'", false },
@@ -1328,7 +1325,7 @@ static const WfVlRow wf_vl_atomic_builtins[] = {
     { "int f(void) { return __atomic_always_lock_free(4, 0); }", "'__atomic_always_lock_free'", false },
     { "int f(_Atomic int *p) { return __c11_atomic_load(p, 5); }", "'__c11_atomic_load'", false },
     { "void f(_Atomic int *p) { __c11_atomic_init(p, 5); }", "'__c11_atomic_init'", false },
-    { "int g; int f(void) { return sizeof(__sync_fetch_and_add(&g, 1)); }", "'__sync_fetch_and_add'", false },
+    { "int g; int f(void) { return sizeof(__sync_nonsense(&g)); }", "'__sync_nonsense'", false },
     { "int g = __atomic_always_lock_free(4, 0);", "'__atomic_always_lock_free'", false },
     { "double g = __atomic_always_lock_free(4, 0);", "'__atomic_always_lock_free'", false },
     { "enum { V = __atomic_always_lock_free(4, 0) };", "'__atomic_always_lock_free'", false },
@@ -1387,6 +1384,21 @@ static const WfVlRow wf_vl_atomic_operands[] = {
     { "float f(float *p, float v) { __atomic_store_n(p, v, 0); return __atomic_load_n(p, 0); }", NULL, true },
     { "void *f(void **p) { return __atomic_load_n(p, 0); }", NULL, true },
     { "int (*f(int (**pp)(void)))(void) { return __atomic_load_n(pp, 0); }", NULL, true },
+    { "float f(float *p) { return __sync_fetch_and_add(p, 1.0f); }", "atomic builtin operand type is not supported", false },
+    { "double f(double *p) { return __sync_lock_test_and_set(p, 1.0); }", "atomic builtin operand type is not supported", false },
+    { "struct S4 { int a; }; struct S4 f(struct S4 *p, struct S4 v) { return __sync_lock_test_and_set(p, v); }", "atomic builtin operand type is not supported", false },
+    { "struct S16 { long a, b; }; void f(struct S16 *p) { __sync_lock_release(p); }", "atomic builtin operand type is not supported", false },
+    { "void f(void *p) { __sync_lock_release(p); }", "atomic builtin operand type is not supported", false },
+    { "int *f(int **p) { return __sync_fetch_and_or(p, 1); }", "atomic builtin operand type is not supported", false },
+    { "int *f(int **p) { return __sync_nand_and_fetch(p, 1); }", "atomic builtin operand type is not supported", false },
+    { "int f(int x) { return __sync_fetch_and_add(x, 1); }", "atomic builtin requires a pointer to an object", false },
+    { "int f(int (*fp)(void)) { return __sync_lock_test_and_set(fp, 0); }", "atomic builtin requires a pointer to an object", false },
+    { "int f(int *p) { return __sync_fetch_and_add(p); }", "too few arguments to function call", false },
+    { "_Bool f(int *p) { return __sync_bool_compare_and_swap(p, 1); }", "too few arguments to function call", false },
+    { "void f(void) { __sync_lock_release(); }", "too few arguments to function call", false },
+    { "__int128 f(__int128 *p) { return __sync_fetch_and_add(p, 1); }", "__sync builtin on 16-byte operand requires cmpxchg16b", false },
+    { "void f(__int128 *p) { __sync_lock_release(p); }", "__sync builtin on 16-byte operand requires cmpxchg16b", false },
+    { "int f(int *p) { return __sync_fetch_and_add(p, 1) + __sync_nand_and_fetch(p, 3); }", NULL, true },
 };
 
 static const WfVlRow wf_vl_vector[] = {
@@ -3282,7 +3294,7 @@ static const WfVlGroup wf_vl_groups[] = {
     { "unknown_atomic", BUSTER_WF_VL_ROWS(wf_vl_atomic_builtins), .clang = WF_VL_CLANG_UNASKED, .pattern = "unknown builtin" },
     { "unknown_atomic, beside the engine's", BUSTER_WF_VL_ROWS(wf_vl_atomic_functions), .clang = WF_VL_CLANG_UNASKED, .pattern = "unknown builtin", .unoptimized = true },
     { "atomic_builtin_operands", BUSTER_WF_VL_ROWS(wf_vl_atomic_operands), .clang = WF_VL_CLANG_UNASKED,
-      .pattern = "atomic builtin (operand type is not supported|requires a pointer to an object)|unknown builtin" },
+      .pattern = "atomic builtin (operand type is not supported|requires a pointer to an object)|__sync builtin on 16-byte operand requires cmpxchg16b|too few arguments to function call|unknown builtin" },
     // Unsupported vector element types for `/`, `%`, `/=` and `%=`, and wider-lane (`__int128`, long double, `__float128`)
     // shifts and comparisons (including comparison result type inference in `sizeof`). clang accepts the __int128 cases, long
     // double divisions and long double/__float128 comparisons; it rejects floating-point `%` and long double/__float128
@@ -5933,11 +5945,11 @@ struct WfVlFeature
 #define BUSTER_WF_VL_FLOAT16 "int main(void) { _Float16 x = 1.5f; x = x + x; return printf(\"%g\\n\", (double)x) < 0; }"
 
 static const WfVlFeature wf_vl_features[] = {
-    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1", BUSTER_WF_VL_SYNC("char"), NULL, false, "'__sync_bool_compare_and_swap'" },
-    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2", BUSTER_WF_VL_SYNC("short"), NULL, false, "'__sync_bool_compare_and_swap'" },
-    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4", BUSTER_WF_VL_SYNC("int"), NULL, false, "'__sync_bool_compare_and_swap'" },
-    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8", BUSTER_WF_VL_SYNC("long"), NULL, false, "'__sync_bool_compare_and_swap'" },
-    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16", BUSTER_WF_VL_SYNC("__int128"), "-mcx16", false, "'__sync_bool_compare_and_swap'" },
+    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1", BUSTER_WF_VL_SYNC("char"), NULL, false, NULL },
+    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2", BUSTER_WF_VL_SYNC("short"), NULL, false, NULL },
+    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4", BUSTER_WF_VL_SYNC("int"), NULL, false, NULL },
+    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8", BUSTER_WF_VL_SYNC("long"), NULL, false, NULL },
+    { "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16", BUSTER_WF_VL_SYNC("__int128"), "-mcx16", false, "__sync builtin on 16-byte operand requires cmpxchg16b" },
     { "__GCC_ATOMIC_TEST_AND_SET_TRUEVAL", "int main(void) { unsigned char x = 0; int r = __atomic_test_and_set(&x, 5); return printf(\"%d %d\\n\", r, x) < 0; }", NULL, false, "'__atomic_test_and_set'" },
     { "__GCC_ATOMIC_BOOL_LOCK_FREE", BUSTER_WF_VL_LOCK_FREE("_Bool"), NULL, false, NULL },
     { "__GCC_ATOMIC_CHAR_LOCK_FREE", BUSTER_WF_VL_LOCK_FREE("char"), NULL, false, NULL },
