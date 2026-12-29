@@ -1016,7 +1016,10 @@ static uint32_t wf_fs_define(WfEngine* eng, const WfPhraseMemo* f, uint32_t id, 
             wf_set_fn_proto_idx(eng, id, 0u);
             if (BUSTER_UNLIKELY(list.has_special || list.record_sig))
             {
-                wf_bind_func_sig_cold(eng, id, f->ty, list.dst_ptys, list.dst_pids, n, false, linkage);
+                if (BUSTER_UNLIKELY(!wf_bind_func_few_cold(eng, id, f->ty, list.dst_ptys, list.dst_pids, n, list.p64_mask, linkage)))
+                {
+                    wf_bind_func_sig_cold(eng, id, f->ty, list.dst_ptys, list.dst_pids, n, false, linkage);
+                }
             }
             else if (n == 0u && sig == 0u)
             {

@@ -32690,6 +32690,20 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
 
 BUSTER_WF_COLD static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t list, uint32_t nparams, uint32_t ret_type);
 
+// Whether each of the up to six parameters of the function being lowered comes in a general register of its own and the result needs no place: of
+// the lists that need a signature many have 64-bit integers and nothing else that does.
+static inline __attribute__((always_inline)) bool wf_params_fit_registers(const WfEngine* eng, uint32_t ret_type, uint32_t nparams, uint32_t flags_nparams)
+{
+    const WfLanes type = (WfLanes)_mm256_loadu_si256((const __m256i*)(const void*)eng->cur_param_types);
+    const WfLanes value = type & (WfLanes)((type & BUSTER_WF_TY_PTR_MASK) == 0u);
+    const WfLanes other = value & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_I128 | BUSTER_WF_TY_HALF_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY);
+    const uint32_t others = _bzhi_u32((uint32_t)_mm256_test_epi32_mask((__m256i)other, (__m256i)other), nparams);
+    const bool is_record = (ret_type & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT;
+    const uint64_t promoted = eng->cur_param_kr_promoted_mask.word[0] | eng->cur_param_kr_promoted_mask.word[1];
+    return !eng->fn_is_variadic && !is_record && others == 0u && promoted == 0u && flags_nparams >> BUSTER_WF_FN_VM_LIST_SHIFT == 0u;
+}
+
+
 BUSTER_WF_HOT_BE_HEAD
 static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
                               uint32_t flags_nparams, uint32_t body_start, uint32_t body_end, bool stored)
@@ -32767,7 +32781,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     mc += 4u + used_callee;
     int32_t next_slot = -(int32_t)(used_callee * 8u);
 
-    if (BUSTER_LIKELY(nparams <= 6u && !has_special_params))
+    if (BUSTER_LIKELY(nparams <= 6u && (!has_special_params || wf_params_fit_registers(eng, ret_type, nparams, flags_nparams))))
     {
         eng->fn_n_stack_params = 0u;
         const uint32_t* const param_ids = eng->cur_param_ids;
@@ -34393,6 +34407,67 @@ static void wf_bind_func_sig_cold(
                 wf_bind_func(ret_type, sig_idx, needs_full, p64_mask) |
                 ((uint64_t)narrow_mask << BUSTER_WF_FUNC_NARROW_SHIFT) | narrow_bit |
                 (gp_var ? BUSTER_WF_FUNC_GP_VAR_BIT : 0u) | kept_linkage);
+}
+
+// wf_bind_func_sig_cold for a list of up to eight parameters without `...`, as nearly all are: what they ask of a call is read off all of them
+// together. The lists have room for eight. Returns false, with nothing done, if the signatures' table or the list is too small or too long.
+BUSTER_WF_COLD
+static bool wf_bind_func_few_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_type, const uint32_t* param_types, const uint32_t* param_idents,
+                                  uint32_t nparams, uint32_t p64_mask, uint64_t linkage_bits)
+{
+    bool done = nparams <= BUSTER_WF_SIG_INLINE_PARAMS && eng->fn_sig_count + 1u < eng->fn_sig_cap;
+#if BUSTER_WF_OPT
+    done = done && eng->opt == NULL; // it can keep the signature that the name had
+#endif
+    if (done)
+    {
+        const uint32_t in = _bzhi_u32((1u << BUSTER_WF_SIG_INLINE_PARAMS) - 1u, nparams);
+        const WfLanes type = (WfLanes)_mm256_loadu_si256((const __m256i*)(const void*)param_types);
+        const WfLanes value = type & (WfLanes)((type & BUSTER_WF_TY_PTR_MASK) == 0u);
+        const WfLanes full = (value & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED | BUSTER_WF_TY_I128));
+        // `char` and `short` are the words without more than their size and sign, and a pointer is none.
+        const WfLanes wide = (type & ~(1u | BUSTER_WF_TY_UNSIGNED));
+        const uint32_t narrow = (uint32_t)_mm256_testn_epi32_mask((__m256i)wide, (__m256i)wide) & in;
+        bool halves = false;
+        if (BUSTER_UNLIKELY(eng->has_half_float_typedef))
+        {
+            const WfLanes maybe = wf_items_may_hold_half_float(eng, type);
+            for (uint32_t left = (uint32_t)_mm256_test_epi32_mask((__m256i)maybe, (__m256i)maybe) & in; BUSTER_UNLIKELY(left != 0u); left &= left - 1u)
+            {
+                halves = halves || wf_ty_hf_kind(eng, param_types[_tzcnt_u32(left)]) != 0u;
+            }
+        }
+        const bool is_record = (ret_type & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT;
+        const bool by_result = wf_result_is_special(eng, ret_type) &&
+                               (!is_record || wf_ret_struct_needs_full(eng, ret_type) || (eng->has_half_float_typedef && wf_ty_hf_kind(eng, ret_type) != 0u));
+        // The direct call extends a `char` or `short` in a register (#5557). One on the stack takes the full path.
+        const bool needs_full = by_result | halves | (((uint32_t)_mm256_test_epi32_mask((__m256i)full, (__m256i)full) & in) != 0u) | (narrow >> 6 != 0u);
+        const WfBind prev = eng->binds[name_id];
+        const bool prev_is_fn = wf_bind_sym_kind(prev) == WF_SYM_FUNC;
+        const uint32_t prev_sig = prev_is_fn ? wf_bind_fn_sig(prev) : 0u;
+        const bool again = prev_sig != 0u && prev_sig <= eng->fn_sig_count; // a definition takes its prototype's
+        uint32_t sig_idx = again ? prev_sig : 0u;
+        if (!again && (needs_full || nparams != 0u))
+        {
+            eng->fn_sig_count += 1u;
+            sig_idx = eng->fn_sig_count;
+        }
+        if (sig_idx != 0u)
+        {
+            WfFnSig* const sig = &eng->fn_sigs[sig_idx];
+            wf_param_words(eng, sig->param_words, param_types, param_idents, nparams);
+            sig->nparams = (uint8_t)nparams;
+            sig->abi_meta = halves ? BUSTER_WF_SIG_META_HALF_FLOAT : 0u;
+            sig->ret_plan = 0u;
+            sig->ext_off = 0u;
+        }
+        const uint32_t narrow_mask = narrow & 0x3fu;
+        wf_set_bind(eng, name_id,
+                    wf_bind_func(ret_type, sig_idx, needs_full, p64_mask) | ((uint64_t)narrow_mask << BUSTER_WF_FUNC_NARROW_SHIFT) |
+                        (!needs_full && narrow_mask != 0u ? BUSTER_WF_FUNC_NARROW_BIT : 0u) |
+                        (((prev_is_fn ? prev : 0u) | linkage_bits) & BUSTER_WF_FUNC_LINKAGE_MASK));
+    }
+    return done;
 }
 
 // A declaration marks function name_id `used`, its definition or one apart from it.
@@ -36073,7 +36148,11 @@ static void wf_bind_fn_proto_params_cold(WfEngine* eng, uint32_t name_id, uint32
     const uint64_t kept_linkage = cur_is_fn ? (cur_b & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u;
     if (BUSTER_UNLIKELY(pr->has_special || pr->record_sig || pr->is_variadic))
     {
-        wf_bind_func_sig_cold(eng, name_id, ret_type, eng->param_types_ext, eng->param_ids_ext, pr->nparams, pr->is_variadic, kept_linkage);
+        if (BUSTER_UNLIKELY(pr->is_variadic ||
+                            !wf_bind_func_few_cold(eng, name_id, ret_type, eng->param_types_ext, eng->param_ids_ext, pr->nparams, pr->p64_mask, kept_linkage)))
+        {
+            wf_bind_func_sig_cold(eng, name_id, ret_type, eng->param_types_ext, eng->param_ids_ext, pr->nparams, pr->is_variadic, kept_linkage);
+        }
     }
     else if (pr->nparams != 0u || (cur_is_fn && wf_bind_fn_sig(cur_b) != 0u))
     {
