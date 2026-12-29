@@ -456,6 +456,118 @@ static WfType wf_type_plain(WfEngine* eng, WfType t)
 
 BUSTER_WF_PRESERVE_COLD static WfType wf_type_aligned_to(WfEngine* eng, WfType t, uint32_t align, uint32_t word);
 
+// Steps one pointer level down from W, matching wf_type_target while preserving pointer-to-pointer-to-array depth.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_ty_step_pointer_cold(const WfEngine* eng, uint32_t w)
+{
+    uint32_t child;
+    if (wf_ty_is_fnptr(w) && (w & BUSTER_WF_TY_SIZE_MASK) == 3u)
+    {
+        child = wf_ty_fn_type_of_fnptr(w);
+    }
+    else if (wf_ty_is_void_pointer(w))
+    {
+        child = wf_ty_void();
+    }
+    else if ((w & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_COMPLEX_ARR)) == BUSTER_WF_TY_COMPLEX_ARR &&
+             ((w & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT) > 1u)
+    {
+        child = wf_ty_deref(w);
+    }
+    else
+    {
+        child = wf_ty_deref_ext(eng, w);
+    }
+    return child;
+}
+
+// Rebuilds t's WF_ROW_* chain against a freshly evaluated type word new_word (e.g. after
+// wf_lower_expr_slice_ex computes a variably modified expression's runtime VLA frame slot in
+// wf_parse_typeof_cold, #6765), replacing stale wf_walk_type() words with live words along new_word.
+BUSTER_WF_PRESERVE_COLD
+static WfType wf_type_restamp_word_cold(WfEngine* eng, WfType t, uint32_t new_word)
+{
+    WfType result = wf_type_make(new_word, t.code);
+    if ((t.code & BUSTER_WF_TYPE_ROW) != 0u && new_word != t.word && !eng->failed)
+    {
+        WfTypeRow chain[32];
+        uint32_t words[32];
+        uint32_t depth = 0u;
+        WfType cur = t;
+        uint32_t w = new_word;
+        bool ok = true;
+        while ((cur.code & BUSTER_WF_TYPE_ROW) != 0u && depth < 32u)
+        {
+            const WfTypeRow row = *wf_type_row_of(eng, cur.code);
+            if (row.kind == WF_ROW_ENUM)
+            {
+                break;
+            }
+            uint32_t next_w = w;
+            if (row.kind == WF_ROW_ARRAY)
+            {
+                const uint32_t aid = (w & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_arr_id(w) : 0u;
+                if (aid == 0u || aid > eng->arr_count)
+                {
+                    ok = false;
+                    break;
+                }
+                next_w = eng->arr_info[aid].elem_type;
+            }
+            else if (row.kind == WF_ROW_POINTER)
+            {
+                next_w = wf_ty_step_pointer_cold(eng, w);
+            }
+            else if (row.kind == WF_ROW_FUNCTION)
+            {
+                const uint32_t fid = (w & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+                if (!wf_ty_is_fn_type(w) || fid == 0u || fid > eng->arr_count)
+                {
+                    ok = false;
+                    break;
+                }
+                next_w = wf_ty_fresh(eng, eng->arr_info[fid].elem_type);
+            }
+            else if (row.kind == WF_ROW_ATOMIC)
+            {
+                next_w = wf_ty_unatomic(eng, w);
+            }
+            else if (row.kind != WF_ROW_QUALIFIED && row.kind != WF_ROW_ALIGNED)
+            {
+                ok = false;
+                break;
+            }
+            chain[depth] = row;
+            words[depth] = w;
+            depth += 1u;
+            cur = wf_type_row_part(eng, &row);
+            w = next_w;
+        }
+        if (ok && depth > 0u && ((cur.code & BUSTER_WF_TYPE_ROW) == 0u || wf_type_kind(eng, cur) == WF_ROW_ENUM))
+        {
+            WfType rebuilt = (cur.code & BUSTER_WF_TYPE_ROW) == 0u ? wf_type_make(w, cur.code) : cur;
+            for (uint32_t i = depth; i > 0u; i -= 1u)
+            {
+                WfTypeRow nr = chain[i - 1u];
+                nr.word = words[i - 1u];
+                nr.of_word = rebuilt.word;
+                nr.of_code = (uint16_t)rebuilt.code;
+                if (nr.kind == WF_ROW_ARRAY)
+                {
+                    nr.number = wf_ty_arr_id(nr.word);
+                }
+                else if (nr.kind == WF_ROW_FUNCTION)
+                {
+                    nr.number = (nr.word & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+                }
+                rebuilt = wf_type_row_cold(eng, nr);
+            }
+            result = rebuilt;
+        }
+    }
+    return result;
+}
+
 // The unqualified, non-atomic version of t for C23 typeof_unqual (6.7.2.5p4): strips top-level const,
 // volatile, restrict (recursively from array element types per 6.7.3p10) and, for non-array types,
 // top-level _Atomic. Nested qualifiers (pointee qualifiers, element _Atomic, member qualifiers) and
@@ -468,12 +580,17 @@ static WfType wf_type_unqual_cold(WfEngine* eng, WfType t)
     {
         const bool aligned = wf_type_kind(eng, result) == WF_ROW_ALIGNED;
         const uint32_t align = aligned ? wf_type_row_of(eng, result.code)->number : 0u;
-        const WfType base = aligned ? wf_type_row_part(eng, wf_type_row_of(eng, result.code)) : result;
+        WfType base = aligned ? wf_type_row_part(eng, wf_type_row_of(eng, result.code)) : result;
+        if (aligned)
+        {
+            base.word = result.word;
+        }
         WfType unatomic = base;
         bool stripped_atomic = false;
         if (wf_type_kind(eng, base) == WF_ROW_ATOMIC)
         {
             unatomic = wf_type_row_part(eng, wf_type_row_of(eng, base.code));
+            unatomic.word = wf_ty_unatomic(eng, base.word);
             stripped_atomic = true;
         }
         else

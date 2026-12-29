@@ -9169,12 +9169,18 @@ static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t lim
                                 const uint8_t saved_link = eng->decl_link_attrs;
                                 const uint32_t saved_mode = eng->decl_attr_mode;
                                 const bool saved_tls = eng->decl_is_tls;
-                                result.word = wf_val_type(wf_lower_expr_slice_ex(eng, inner_s, end_p, WF_REG_RAX, walk.live));
+                                const uint32_t raw_word = wf_val_type(wf_lower_expr_slice_ex(eng, inner_s, end_p, WF_REG_RAX, walk.live));
+                                const uint32_t new_word = wf_ty_is_fn_type(result.word) && wf_ty_is_fnptr(raw_word) && (raw_word & BUSTER_WF_TY_SIZE_MASK) == 3u
+                                                              ? wf_ty_fn_type_of_fnptr(raw_word)
+                                                              : raw_word;
                                 eng->decl_req_align = saved_req;
                                 eng->decl_cleanup_fn = saved_cleanup;
                                 eng->decl_link_attrs = saved_link;
                                 eng->decl_attr_mode = saved_mode;
                                 eng->decl_is_tls = saved_tls;
+                                result = (result.code & BUSTER_WF_TYPE_ROW) != 0u && new_word != result.word
+                                             ? wf_type_restamp_word_cold(eng, result, new_word)
+                                             : wf_type_make(new_word, result.code);
                             }
                             if (str_bytes != 0u && wf_type_is_pointer(result))
                             {
