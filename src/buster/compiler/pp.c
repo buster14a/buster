@@ -21895,6 +21895,21 @@ static __attribute__((noinline)) void wf_pp_plan_hide(WfPpPlan* p, uint32_t firs
     }
 }
 
+// Token `at` is what a chain of `##` made while the plan is written. It is read again, and a macro's name replaced: that is not the plan's work.
+// The name may become a macro's later, so the plan depends on it.
+static inline __attribute__((always_inline)) void wf_pp_plan_made(WfPpPlan* p, uint32_t at)
+{
+    const uint8_t kind = p->kind[at];
+    if (kind != WF_TOK_PP_PARAM)
+    {
+        const bool is_name = kind == WF_TOK_IDENT || (kind >= WF_TOK_KW_FIRST && kind <= WF_TOK_KW_LAST);
+        p->ok = !wf_pp_paste_ends_plan(p->eng, kind, p->data[at]);
+        p->deps[p->dep_count] = p->data[at];
+        p->dep_count += is_name ? 1u : 0u;
+        p->ok &= p->dep_count <= BUSTER_WF_PP_PLAN_DEPS;
+    }
+}
+
 // Makes one token of each two around a `##` among tokens [first, count) that are known now. A parameter's are when the plan is used.
 BUSTER_WF_WARM_FE
 static __attribute__((noinline)) void wf_pp_plan_paste(WfPpPlan* p, uint32_t first)
@@ -21911,8 +21926,11 @@ static __attribute__((noinline)) void wf_pp_plan_paste(WfPpPlan* p, uint32_t fir
         const uint8_t kind = p->kind[from];
         if (!paste)
         {
-            // What was made is read again, and a macro's name replaced. Nothing is left of a chain without tokens.
-            p->ok = !(made && p->kind[to - 1u] != WF_TOK_PP_PARAM && wf_pp_paste_ends_plan(eng, p->kind[to - 1u], p->data[to - 1u]));
+            if (made)
+            {
+                wf_pp_plan_made(p, to - 1u);
+            }
+            // Nothing is left of a chain without tokens.
             to -= to != first && p->kind[to - 1u] == WF_TOK_PP_PLACEMARKER ? 1u : 0u;
             p->kind[to] = kind;
             p->len[to] = p->len[i];
@@ -21980,9 +21998,11 @@ static __attribute__((noinline)) void wf_pp_plan_paste(WfPpPlan* p, uint32_t fir
     }
     if (p->ok && to != first)
     {
-        const uint8_t last = p->kind[to - 1u];
-        p->ok = !(made && last != WF_TOK_PP_PARAM && wf_pp_paste_ends_plan(eng, last, p->data[to - 1u]));
-        to -= last == WF_TOK_PP_PLACEMARKER ? 1u : 0u;
+        if (made)
+        {
+            wf_pp_plan_made(p, to - 1u);
+        }
+        to -= p->kind[to - 1u] == WF_TOK_PP_PLACEMARKER ? 1u : 0u;
     }
     p->count = to;
 }
