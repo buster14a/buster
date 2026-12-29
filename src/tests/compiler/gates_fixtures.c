@@ -1048,6 +1048,91 @@ static void wf_fx_cond_batches(WfFx* fx)
     }
 }
 
+// Trailing tokens after #ifdef/#ifndef (#6761): ordinary GNU mode keeps accepting them, strict C17 mode refuses
+// them outside system headers, legal comments/splices and skipped groups/prefixes pass, and include-guard /
+// conditional-header caches do not bypass the diagnostic.
+static void wf_fx_cond_trailing(WfFx* fx)
+{
+    static const struct
+    {
+        const char* rel;
+        const char* text;
+    } files[] = {
+        { "trail/usr/bad_guard.h", "#ifndef BAD_G trailing\n#define BAD_G\nint bad_g = 1;\n#endif\n" },
+        { "trail/usr/bad_wrap.h", "#ifdef OUTER trailing\n#ifdef INNER\nint bad_w = 1;\n#endif\n#endif\n" },
+        { "trail/sys/sys_trail.h", "#ifdef SYS_KEY trailing\nint sys_k = 1;\n#endif\n#ifndef SYS_GUARD extra\n#define SYS_GUARD\nint sys_g = 2;\n#endif\n" },
+        { "trail/gnu_ok.c", "#define KEY 1\n#ifdef KEY trailing\nint a = 1;\n#endif\n#ifndef KEY trailing\nint b = 2;\n#endif\n" },
+        { "trail/skip_ok.c",
+          "#if 0\n#ifdef KEY trailing\n#ifndef KEY2 extra\n#endif\n#endif\n#ifdef\\\nx KEY\n#ifdef\\u00e9 KEY\n#endif\n"
+          "#define K 1\n#ifdef /*a*/ K /*b*/ // c\nint ok1 = 1;\n#endif\n"
+          "#ifdef K \\\n/* ok */\nint ok2 = 2;\n#endif\n" },
+        { "trail/use_sys.c", "#include <sys_trail.h>\nint u_sys = 1;\n" },
+        { "trail/use_guard_predef.c", "#define BAD_G 1\n#include \"bad_guard.h\"\nint u_gp = 1;\n" },
+        { "trail/use_guard_twice.c", "#include \"bad_guard.h\"\n#include \"bad_guard.h\"\nint u_gt = 1;\n" },
+        { "trail/use_wrap.c", "#include \"bad_wrap.h\"\n#include \"bad_wrap.h\"\nint u_w = 1;\n" },
+    };
+    char usr[BUSTER_WF_FX_PATH], sys[BUSTER_WF_FX_PATH];
+    char inc_u[BUSTER_WF_FX_PATH + 2], obj[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, usr, "trail/usr");
+    wf_fx_out(fx, sys, "trail/sys");
+    snprintf(inc_u, sizeof(inc_u), "-I%s", usr);
+    wf_fx_out(fx, obj, "trail/out.o");
+    bool ok = wf_mkdir_p(usr) && wf_mkdir_p(sys);
+    for (uint32_t i = 0u; ok && i < BUSTER_WF_FX_COUNT(files); i += 1u)
+    {
+        char dst[BUSTER_WF_FX_PATH];
+        wf_fx_out(fx, dst, "%s", files[i].rel);
+        ok = wf_write_text(dst, files[i].text);
+    }
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing trail/"))
+    {
+        char p[BUSTER_WF_FX_PATH];
+        wf_fx_out(fx, p, "trail/gnu_ok.c");
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=gnu17", "-c", p, "-o", obj), "trail/gnu_ok.c -std=gnu17");
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", "-w", "-c", p, "-o", obj), "trail/gnu_ok.c -std=c17 -w");
+        (void)unlink(obj);
+        int rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", "-c", p, "-o", obj);
+        if (!wf_fx_exited_refusing(rc) || !wf_file_has(fx->log, "extra tokens at end of #ifdef directive") || wf_path_exists(obj))
+        {
+            wf_fx_fail(fx, "trail/gnu_ok.c -std=c17: expected refusal with extra tokens diagnostic (exit %d)", rc);
+        }
+        wf_fx_out(fx, p, "trail/skip_ok.c");
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", "-c", p, "-o", obj), "trail/skip_ok.c -std=c17");
+        wf_fx_out(fx, p, "trail/use_sys.c");
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", "-isystem", sys, "-c", p, "-o", obj), "trail/use_sys.c -isystem");
+        // Same header via -I (user header) must be refused under -std=c17.
+        char inc_sys_as_usr[BUSTER_WF_FX_PATH + 2];
+        snprintf(inc_sys_as_usr, sizeof(inc_sys_as_usr), "-I%s", sys);
+        (void)unlink(obj);
+        rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", inc_sys_as_usr, "-c", p, "-o", obj);
+        if (!wf_fx_exited_refusing(rc) || !wf_file_has(fx->log, "extra tokens at end of #ifdef directive") || wf_path_exists(obj))
+        {
+            wf_fx_fail(fx, "trail/use_sys.c -I: expected refusal as user header under -std=c17 (exit %d)", rc);
+        }
+        // Guard and conditional-wrapper headers with trailing tokens must be refused under -std=c17 (and accepted in -std=gnu17).
+        static const struct
+        {
+            const char* file;
+            const char* msg;
+        } hdr_cases[] = {
+            { "trail/use_guard_predef.c", "extra tokens at end of #ifndef directive" },
+            { "trail/use_guard_twice.c", "extra tokens at end of #ifndef directive" },
+            { "trail/use_wrap.c", "extra tokens at end of #ifdef directive" },
+        };
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(hdr_cases); i += 1u)
+        {
+            wf_fx_out(fx, p, "%s", hdr_cases[i].file);
+            wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=gnu17", inc_u, "-c", p, "-o", obj), hdr_cases[i].file);
+            (void)unlink(obj);
+            rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", inc_u, "-c", p, "-o", obj);
+            if (!wf_fx_exited_refusing(rc) || !wf_file_has(fx->log, hdr_cases[i].msg) || wf_path_exists(obj))
+            {
+                wf_fx_fail(fx, "%s -std=c17: expected refusal with \"%s\" (exit %d)", hdr_cases[i].file, hdr_cases[i].msg, rc);
+            }
+        }
+    }
+}
+
 static void wf_fx_cond(WfFx* fx)
 {
     static const char* const units[4] = { "good_deep", "good_skip", "good_skip_crlf", "good_long" };
@@ -1060,6 +1145,7 @@ static void wf_fx_cond(WfFx* fx)
     if (wf_fx_need(fx, written ? 0 : 1, "writing gen/"))
     {
         wf_fx_cond_malformed(fx);
+        wf_fx_cond_trailing(fx);
         for (uint32_t i = 0u; i < 4u; i += 1u)
         {
             char src[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH];

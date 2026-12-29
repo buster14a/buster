@@ -5918,7 +5918,8 @@ static uint32_t wf_pre_block_scan(const uint8_t* s, uint64_t n, uint8_t* canon, 
 BUSTER_WF_COLD
 static uint64_t wf_pre_config_hash(const WfEngine* eng)
 {
-    uint64_t h = wf_predef_cfg_hash_cold(eng) ^ (eng->pp_nostdinc ? UINT64_C(0x9e3779b97f4a7c15) : 0u);
+    uint64_t h = wf_predef_cfg_hash_cold(eng) ^ (eng->pp_nostdinc ? UINT64_C(0x9e3779b97f4a7c15) : 0u) ^
+                 (eng->pp_inhibit_warnings ? UINT64_C(0x517cc1b727220a95) : 0u);
     h = (h ^ ((uint64_t)eng->inc_quote_count | ((uint64_t)eng->inc_isystem_count << 16) | ((uint64_t)eng->inc_after_count << 32))) * UINT64_C(0x100000001b3);
     for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
     {
@@ -5941,7 +5942,7 @@ BUSTER_WF_COLD
 static uint64_t wf_pre_config_print(const WfEngine* eng)
 {
     uint64_t h = (uint64_t)eng->inc_dir_count | ((uint64_t)eng->cli_define_count << 16) | ((uint64_t)eng->cli_undef_count << 32) |
-                 ((uint64_t)eng->pp_strict_ansi << 48) | ((uint64_t)eng->pp_nostdinc << 49);
+                 ((uint64_t)eng->pp_strict_ansi << 48) | ((uint64_t)eng->pp_nostdinc << 49) | ((uint64_t)eng->pp_inhibit_warnings << 50);
     h = (h ^ ((uint64_t)eng->inc_quote_count | ((uint64_t)eng->inc_isystem_count << 16) | ((uint64_t)eng->inc_after_count << 32))) * UINT64_C(0x9e3779b97f4a7c15);
     for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
     {
