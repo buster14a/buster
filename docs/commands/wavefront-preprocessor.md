@@ -416,11 +416,18 @@ the call. That one works step by step and is right in all of these cases.
   share, as in the general expander. clang and gcc hide a macro for a shorter time
   ([#6635](https://github.com/buster14a/buster/issues/6635)).
 - **An empty parameter** at the edge of a longer argument of `##` (`BUSTER_WF_PP_PARAM_EDGE`) ends the plan: the paste takes the token beside it.
+- **GNU `, ## __VA_ARGS__` (and named `, ## args`)** takes its variable argument raw as an operand of `##` and only rescans it
+  with the enclosing macro hidden ([#6980](https://github.com/buster14a/buster/issues/6980)); the comma is deleted only when the
+  variable argument is omitted (`WfPpExpFrame.va_omitted`, keeping the comma for zero-fixed variadics under `-std=c17`), not when
+  an explicitly empty argument is passed. Bodies whose only `##` uses are standalone `, ## va_pid` triplets compile into `cm == 7u`
+  plans via `BUSTER_WF_BC_VA_COMMA` (`wf_pp_mac_va_paste_kind == 1u`, carrying `BUSTER_WF_ARG_VA_OMITTED` in bit 16 of
+  `wf_pp_collect_args_soa`'s `arg_mac_mask`): calls whose variadic argument has no macro to replace stay on the fast SoA plan,
+  and calls with a macro in the variadic argument roll back to Prosser so rescan applies the active hide set.
 - **In a batch** later units take a plan's bytecode as it is, with the marks and the hidden names, whose numbers last as long as the
   plans do. `pp_has_split_parens` stays set for as long, so it needs no place in the plan.
-- **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, the end of `values/macro_nest.c`, the batches of `batch/paste`, which the
-  sanitizer gates run too, and the families of macros in `wf_cxx_check --generate` ([guide](cxx.md#checks)), which compares the tokens
-  with clang's.
+- **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, `values/va_comma_raw.c`, the end of `values/macro_nest.c`, the batches of
+  `batch/paste` and `batch/va_comma`, which the sanitizer gates run too, and the families of macros in `wf_cxx_check --generate`
+  ([guide](cxx.md#checks)), which compares the tokens with clang's.
 
 ## The form of a condition (#5916)
 
