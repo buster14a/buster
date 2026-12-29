@@ -36679,6 +36679,7 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, u
         if (eng->list_declares)
         {
             wf_keep_list_names_cold(eng, fn);
+            wf_renew_fn_params_cold(eng, fn, tys, pr.nparams < nparams ? pr.nparams : nparams);
         }
         eng->vm_eval = false;
         eng->vm_effects = false;

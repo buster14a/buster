@@ -1348,3 +1348,17 @@ aggregate_init_20|a pointer converts to a number only with a cast||struct P { in
 aggregate_init_21|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||struct P { int a; int* p; }; int* f(long q) { struct P y; y.a = 0; y.p = q; return y.p; }
 aggregate_init_right_15|ok||struct P { int a; int* p; }; int f(struct P* q) { struct P y; y = *q; y.a = 3; return y.a; }
 aggregate_init_22|a struct or union takes only a value of its own type||struct P { int a; int* p; }; struct Q { int a; int* p; }; int f(struct Q* q) { struct P y; y = *q; y.a = 3; return y.a; }
+
+# A parameter list that declares a tag and computes a size is read again for the body, whose calls of its own function have the tag of that reading (#6492, #6202).
+list_read_twice_right_1|ok||int g(int); int f(struct S { int n; } *p, int m, char (*q)[g(2)]) { return m ? f(p, m - 1, q) : p->n; }
+list_read_twice_right_2|ok||int g(int); int f(struct S { int n; } p, int m, char (*q)[g(2)]) { return m ? f(p, m - 1, q) : p.n; }
+list_read_twice_1|a pointer converts to one of an incompatible type only with a cast||int g(int); int f(struct S { int n; } *p, int m, char (*q)[g(2)]) { return m ? f(q, m - 1, q) : p->n; }
+list_read_twice_right_3|ok||int g(int); struct S { int k; }; int f(struct S* o, struct S { int n; } *p, int m, char (*q)[g(2)]) { return m ? f(o, p, m - 1, q) : p->n; }
+list_read_twice_2|a pointer converts to one of an incompatible type only with a cast||int g(int); struct S { int k; }; int f(struct S* o, struct S { int n; } *p, int m, char (*q)[g(2)]) { return m ? f(p, p, m - 1, q) : p->n; }
+list_read_twice_3|a pointer converts to one of an incompatible type only with a cast||int g(int); struct S { int k; }; int f(struct S* o, struct S { int n; } *p, int m, char (*q)[g(2)]) { return m ? f(o, o, m - 1, q) : p->n; }
+list_read_twice_right_4|ok||int f(struct S { int n; } *p, int m) { return m ? f(p, m - 1) : p->n; }
+list_read_twice_right_5|ok||int g(int); int f(enum E { A } e, int m, char (*q)[g(2)]) { return m ? f(A, m - 1, q) : e; }
+list_read_twice_right_6|ok||int g(int); int f(const struct S { int n; } *const *p, int m, char (*q)[g(2)]) { return m ? f(p, m - 1, q) : (*p)->n; }
+list_read_twice_right_7|ok||int g(int); static inline int f(struct S { int n; } *p, int m, char (*q)[g(2)]) { return m ? f(p, m - 1, q) : p->n; } int h(void* p) { return f(p, 1, p); }
+list_read_twice_right_8|ok||int g(int); int f(struct S { int n; } *p, int m, char (*q)[g(2)]) { int (*r)(struct S*, int, char (*)[g(2)]) = f; return m ? r(p, m - 1, q) : p->n; }
+list_read_twice_right_9|ok||int g(int); int f(union U { int n; } u, int m, char (*q)[g(2)]) { return m ? f((union U){ 1 }, m - 1, q) : u.n; }
