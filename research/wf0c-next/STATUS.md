@@ -4,10 +4,31 @@ For whoever continues this. It is removed from the branch before the pull reques
 
 ## Fixed points
 
-- **A** is `main` without #6826: `46d2a75afa9e34e0e8cd4d44b35216cb227f7e3c`. **B** is #6826's head: `18aed4fda1a9c8a38e25826ccd18fd2752c1185a`.
-  Another session merges `main` into #6826's branch (`claude/relaxed-einstein-ylnb4l-4961`). Don't push there; take its new head when it lands.
-- This branch starts at B. Goal: 1.5x over A on 8 of 11 rows, 3 of the 5 single files among them, and 1.25x on every other row.
+- Since 06:20 UTC on 29 December: **A** is `main` without #6826, `380f326ce88d7ff4b50f8bd26d39c307cf87c79f`; **B** is #6826's head, `26917b5f8d1691296de927f8d7976c94417bcb29`, review-clear with green CI.
+  Before that A was `46d2a75a` and B `18aed4fd`. Don't push to #6826's branch (`claude/relaxed-einstein-ylnb4l-4961`).
+- This branch holds B, the workers' heads that are merged, and the lead's work. Goal: 1.5x over A on 8 of 11 rows, 3 of the 5 single files among them, and 1.25x on every other row.
 - Rows: ctest220, lua33, musl1336, sqlite3, shell, raddbg, radbin, lnk (one process each), and ctest220:1, lua33:1, musl1336:1 (one process a file).
+
+## Where we stand (speedup over A on the 9700X, one placement: tuning runs)
+
+`h6`, 84 rounds, 06:55 UTC. "all" is this branch at `89727bbf` (lowering `3e936d6e`, memory `32ef438e`, the lead's front end). The two worker columns still stood on the old B, whose batches were faster than the new one's.
+
+| row | B | all | lowering alone | memory alone |
+|---|---:|---:|---:|---:|
+| ctest220 | 0.985 | 0.994 | 1.040 | 1.047 |
+| lua33 | 1.169 | 1.192 | 1.221 | 1.207 |
+| musl1336 | 1.334 | 1.358 | 1.434 | 1.434 |
+| sqlite3 | 1.017 | 1.055 | 1.029 | 1.021 |
+| shell | 1.031 | 1.061 | 1.038 | 1.036 |
+| raddbg | 1.023 | 1.050 | 1.037 | 1.024 |
+| radbin | 1.014 | 1.040 | 1.028 | 1.020 |
+| lnk | 1.015 | 1.052 | 1.040 | 1.022 |
+| ctest220:1 | 1.104 | **1.264** | 1.114 | 1.284 |
+| lua33:1 | 1.037 | 1.062 | 1.054 | 1.073 |
+| musl1336:4 | 1.116 | **1.269** | 1.143 | 1.236 |
+| geometric mean | 1.073 | **1.121** | 1.101 | 1.120 |
+
+Queued: `h7`, the same rows for `d5b313f9` (newer lowering and memory heads, the reader of conditions).
 
 ## Other sessions' work to watch
 
@@ -21,9 +42,10 @@ At most four Opus sessions at once. Neon and DeepSeek could not be started: the 
 
 | worker | session | branch | job | result |
 |---|---|---|---|---|
-| Opus high | `session_01TiDLnwHe1mfFor2KSFc1xW` | `wf0c-next/opus-layout` | hot code in blocks by profile in the normal build, without BOLT; the image in at most 6 faults for a c-testsuite unit and 8 for a musl or Lua file | running |
-| Opus xhigh | `session_01TiDLnvdteV7mU62cNnEV32` | `wf0c-next/opus-lowering` | 10% or more of the modelled cycles off lowering on the single files and the Lua batch | running |
-| Opus xhigh | `session_01TiDLnspQqGjSjEtYF7BuB1` | `wf0c-next/opus-memory` | memory plan: at most 35 pages for units without `#include`, 5 small pages for musl and c-testsuite, 10 for Lua beside the huge page | running |
+| Opus high | `session_01TiDLnwHe1mfFor2KSFc1xW` | `wf0c-next/opus-layout` | hot code in blocks by profile in the normal build, without BOLT; the image in at most 6 faults for a c-testsuite unit and 8 for a musl or Lua file | block and function order from counts in a text file; all gates pass; in its container 1.028 (one process a file 1.065 to 1.07 for musl and c-testsuite, large files 1.01 to 1.02). The counts have to be made again at the very end. |
+| Opus xhigh | `session_01TiDLnvdteV7mU62cNnEV32` | `wf0c-next/opus-lowering` | 10% or more of the modelled cycles off lowering on the single files and the Lua batch | running; `774c6ea2` merged: 6.5 to 8% fewer instructions of the whole compile, objects equal |
+| Opus xhigh | `session_01TiDLnspQqGjSjEtYF7BuB1` | `wf0c-next/opus-memory` | memory plan: at most 35 pages for units without `#include`, 5 small pages for musl and c-testsuite, 10 for Lua beside the huge page | running; `4ed491c5` merged: faults a file c-testsuite 100 to 51, musl 67 to 28, Lua 145 to 40. **Open: `#include <immintrin.h>` alone crashes** (a table grows past its region), reported 07:32. Then batches, then the kernel share of the large files. |
+| Opus xhigh | `session_01TiDLnuj7tQtTnGe3uRHmb2` | `wf0c-next/opus-macros` | half of all `wf_pp_` macro costs, and a fuzzer for macros | running; `fbce7f80` still on the old B: Lua's batch 0.945 of the instructions, radbin 0.968, lnk 0.980. To be merged once it stands on the new B. |
 
 Reading of headers is the lead's.
 
@@ -54,8 +76,31 @@ A process that only exits takes 18.3 us, about 100,000 cycles.
 - Lowering is 50% to 61% of the single files, with a flat profile (radbin's top function has 7.5%).
 - Checks for constructs that are absent (`wf_check_half_float*`, the scan of library names, inferred types, `sizeof`) cost 2% to 3.5% on the RAD units.
 
+## What the lead has built
+
+- **Plain names** (`f909481d`): a name that is no odd one of 16 takes a short path in the interner. With the field order: 1.0075 over B (`h5`, 92 rounds, geometric mean of seven rows).
+- **Conditions from packed words** (`wf_if_short`): `#if` with groups, calls, queries, sums, `?:` and splices up to 320 bytes, the words and operators packed to one string by compress. The first form was worth 1.0075 more
+  (shell 1.021, musl one process a file 1.029); the general form takes 2.4% more of a Lua file's modelled user cycles, 1.6% of musl's, 0.9% of shell.c's.
+  220,000 random conditions against B (`tools/iffuzz.py`): the only differences are B's mistakes, see below.
+- **#defines that wait for their names** (`wf_late_define`), in a process that compiles one small file only.
+
+## B's mistakes that are gone here (for the pull request)
+
+- `#if !!2 == 2` was true and `#if !1 + 1` false: a `!` was applied to the comparison or the sum. clang agrees with the new results.
+- A header that starts with a string literal crashed if its text was the first in the mapping behind the static front (`wf_str_lit_prefix` read the byte before it). The memory plan has no such place. No corpus file does it; musl's `iconv.c` did with 30 KiB more of tables.
+
 ## Rejected or lost so far
 
+- **#defines that wait in every unit** (`ld2`): shell.c +0.6 to 1.0% instructions and 2.3% slower, sqlite3 2.4%, radbin 1.9%. A large unit uses too many of them, and the tables cost 46 to 165 page faults. In small files they lost
+  time too (lua33:1 0.994 of B) until their tables stood in the huge page: 20 pages more at 2,100 cycles.
+- **One loop that decodes a whole directive line from one block** (`647a0870`, and `w/dir2.py`): one jump instead of three branches took 10% off its mispredicts, but the decode is 124 instructions a line and its jump hangs on a chain of
+  some 50 cycles, against 2 bytes and a short switch before. Modelled cycles +0.3 to 1% on shell.c, +2.3% on Lua. Its general lesson: choose by a few early bytes, compute masks only for the kind that needs them. What stayed is the loop over
+  comments between directives.
+- **A skip of untaken groups with one product for the word and no comparisons** (`a340d84e`, kept since it is shorter): the mispredicts only moved, about two for each conditional line in the text.
+- **Events inside a lexer window without a restart** (counted, not built): 10,000 of SQLite's 27,000 comments and strings close in their window, but the masks for that cost all 60,000 windows 28 instructions; raddbg has 337,000 windows with
+  49,000 events. No gain above 0.5%.
+- **Earlier loads for branches** (measured with instruction-based samples on the 9700X): a mispredicted branch waits 17 cycles from dispatch to completion on average, 12 to 13 in the expression walk, against some 7 at least. Only the lexer (34),
+  the macro expansion (36) and the skip (23) wait longer. Instruction TLB misses are 0.4% of the fetches at 11 cycles: huge pages for the code would bring nothing. L1I misses are 5 to 6.5% of the fetches at 15 cycles.
 - `90e2614c` (raw function bodies in headers, an older branch) against its base `1c4e6c05`: instructions radbin +6.2%, shell +2.1%, sqlite3 +0.6%. Its scanners over the raw text (`wf_lex_raw_fn_streak_cold` 5.1 M,
   `wf_raw_mac_seek_cold` 4.2 M, `wf_raw_skip_ws_cmt` 2.4 M, `wf_lex_skip_raw_body_avx512` 1.3 M) cost more than the 5 M they save in the lexer, interning and file scope. The implementation lost, not the mechanism:
   a second scan of the text has to go.
