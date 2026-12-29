@@ -3757,6 +3757,9 @@ struct WfEngine
     bool vfs_populate;
     uint64_t vfs_inc_hash;
     uint64_t* macro_def_hash;
+    uint64_t* macro_raw_span; // (after_name | (raw_len << 32)) saved when a lazy macro materializes (#6618)
+    uint32_t macro_raw_span_max;
+    bool pp_allow_redef; // true only while seeding built-in predefs and CLI -D defines (#6618)
     struct WfPredefSnap* predef_snap;
     struct WfHdrReplayPool* hdr_pool;
     struct WfHdrRecorder* hdr_rec;

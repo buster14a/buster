@@ -4921,16 +4921,18 @@ static bool wf_fn_keeps_type_cold(WfEngine* eng, uint32_t id, bool gives_one)
     return keeps;
 }
 
+// The type of a pointer to the function ID with binding BIND. A caller may have read the function's stored prototype since it read BIND, for a check of its
+// types, so the binding that the function has now is the one that counts. A builtin of the library has none.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_ty_fnptr_fn_bind_cold(WfEngine* eng, uint32_t id, WfBind bind)
 {
     uint32_t result;
-    WfBind b = bind;
     if (BUSTER_UNLIKELY(eng->fn_proto_idx[id] != 0u))
     {
         wf_materialize_fn_proto_cold(eng, id);
-        b = eng->binds[id];
     }
+    const WfBind now = eng->binds[id];
+    const WfBind b = wf_bind_sym_kind(now) == WF_SYM_FUNC ? now : bind;
     const uint32_t ret_ty = wf_val_type(b);
     if (BUSTER_UNLIKELY(wf_bind_fn_is_open(eng, b)))
     {

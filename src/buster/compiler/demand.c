@@ -527,6 +527,10 @@ static uint32_t wf_dm_define_cold(WfEngine* eng, uint32_t id, uint32_t eff)
     {
         eng->macros[mid] = (WfMacro){ .ident_id = id, .mac_kind = WF_MAC_LAZY, .tok_start = me->val_a, .tok_count = me->val_b };
     }
+    if (BUSTER_UNLIKELY(mid <= eng->macro_raw_span_max))
+    {
+        eng->macro_raw_span[mid] = 0u; // the text that it had before
+    }
     memcpy(&eng->mac_fast[mid], &mf64, sizeof(mf64));
     memcpy(&eng->mac_fast_id[id], &mf64, sizeof(mf64));
     eng->macro_def_hash[mid] = me->def_hash;
@@ -605,6 +609,31 @@ static inline bool wf_mac_hash_of(const WfEngine* eng, uint32_t id, uint64_t* ou
         result = true;
     }
     return result;
+}
+
+// Whether the effects [a, b) of a header give a macro that is there another text. A name's first effect says it: what follows was
+// checked when the header was read, and an #undef makes room for any text.
+BUSTER_WF_COLD
+static bool wf_dm_redefines_cold(WfEngine* eng, uint32_t a, uint32_t b)
+{
+    WfDemand* const dm = wf_dm_ensure_cold(eng);
+    const WfHdrMacEff* const macs = eng->hdr_pool->macs;
+    bool found = dm == NULL;
+    if (dm != NULL)
+    {
+        dm->mark += 1u;
+    }
+    for (uint32_t e = a; e < b && !found; e += 1u)
+    {
+        const uint32_t id = macs[e].id;
+        if (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u && dm->in_item[id] != dm->mark)
+        {
+            uint64_t dh = 0u;
+            dm->in_item[id] = dm->mark;
+            found = macs[e].eff_kind != 0u && (!wf_mac_hash_of(eng, id, &dh) || dh != macs[e].def_hash);
+        }
+    }
+    return found;
 }
 
 // What a plan notes of an identifier that it depends on: whether it is a macro, and how often its definition changed.
@@ -1032,7 +1061,8 @@ struct WfDmScan
     WfEngine* eng;
     const uint64_t* brk; // the brackets among the segment's tokens
     uint32_t item;
-    bool ok;             // the item may wait for a mention
+    bool ok;             // it is known which names the item declares
+    bool waits;          // ... and it may wait for a mention
     bool whole;          // ... or no item of the segment may
     bool own;            // the tokens are the unit's own text: what they declare is told to the segments that mention it
     bool marks;          // an attribute or an assembler name of the item belongs to its symbol
@@ -1231,7 +1261,7 @@ static uint32_t wf_dm_attribute_cold(WfDmScan* s, uint32_t p, uint32_t e)
                 {
                     *cls = wf_dm_attr_class_cold(s->eng, s->d[j]);
                 }
-                s->ok = s->ok && *cls != 2u;
+                s->waits = s->waits && *cls != 2u;
                 s->whole = s->whole || *cls == 4u;
                 s->marks = s->marks || *cls == 3u;
             }
@@ -1304,10 +1334,13 @@ static void wf_dm_tags_cold(WfDmScan* s, uint32_t p, uint32_t e)
     }
 }
 
-// Whether the item in [i, e) may wait for a mention, and which names it declares. body: it ends in a function's body.
+// The names that the item in [i, e) declares, and whether it may wait for a mention of them. body: it ends in a function's body.
 BUSTER_WF_COLD
-static bool wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
+static void wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
 {
+    s->ok = true;
+    s->waits = true;
+    s->marks = false;
     const uint8_t* const k = s->k;
     const uint32_t* const d = s->d;
     uint32_t p = i;
@@ -1394,7 +1427,8 @@ static bool wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
     if (s->ok && p < e && k[p] == WF_TOK_SEMI)
     {
         // Only a tag is declared: `struct tag;` declares it like a definition does.
-        s->ok = !is_static && !is_extern && !is_typedef && !is_inline && p + 1u == e && (tag_defined || tag != 0u);
+        s->ok = p + 1u == e && (tag_defined || tag != 0u);
+        s->waits = s->waits && !is_static && !is_extern && !is_typedef && !is_inline;
         if (s->ok && !tag_defined && !s->own)
         {
             wf_dm_declare_cold(s, tag, false);
@@ -1433,7 +1467,7 @@ static bool wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
             {
                 wf_dm_declare_cold(s, name, false);
                 // An object that is not `extern` is a definition; a static one waits only as an inline function.
-                s->ok = is_typedef || is_fn || (is_extern && !is_static);
+                s->waits = s->waits && (is_typedef || is_fn || (is_extern && !is_static));
             }
             const uint32_t declared = name;
             bool next = false;
@@ -1443,10 +1477,19 @@ static bool wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
                 if (t == WF_TOK_LBRACE)
                 {
                     // Only a static inline function emits nothing when nothing calls it, whatever else declares it.
-                    s->ok = body && is_fn && is_inline && is_static;
+                    s->waits = s->waits && is_inline && is_static;
                     p = wf_dm_group_end(k, s->brk, p, e);
-                    s->ok = s->ok && p == e;
+                    s->ok = body && is_fn && p == e;
                     done = true;
+                }
+                else if (t == WF_TOK_ASSIGN)
+                {
+                    s->waits = false;
+                    while (p < e && k[p] != WF_TOK_COMMA && k[p] != WF_TOK_SEMI)
+                    {
+                        const bool group = k[p] == WF_TOK_LPAREN || k[p] == WF_TOK_LBRACKET || k[p] == WF_TOK_LBRACE;
+                        p = group ? wf_dm_group_end(k, s->brk, p, e) : p + 1u;
+                    }
                 }
                 else if (t == WF_TOK_LPAREN || t == WF_TOK_LBRACKET)
                 {
@@ -1487,12 +1530,12 @@ static bool wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
             }
         }
     }
-    // What a declarator declares inside its own expressions (`sizeof(struct s { int a; })`) isn't looked for.
-    for (uint32_t j = spec_end; j < e && s->ok && !body; j += 1u)
+    // What a declarator or an initializer declares in an expression (`sizeof(struct s { int a; })`) isn't looked for.
+    for (uint32_t j = spec_end + 2u; j < e && s->ok && !body; j += 1u)
     {
-        s->ok = k[j] != WF_TOK_LBRACE;
+        const uint8_t t = k[k[j - 1u] == WF_TOK_IDENT ? j - 2u : j - 1u];
+        s->ok = k[j] != WF_TOK_LBRACE || (t != WF_TOK_KW_STRUCT && t != WF_TOK_KW_UNION && t != WF_TOK_KW_ENUM && t != WF_TOK_KW_ATTRIBUTE && t != WF_TOK_RPAREN);
     }
-    return s->ok;
 }
 
 // The end of the item that starts at i: after its `;`, or after its body's `}`. 0 when it does not end before n. stops
@@ -1720,15 +1763,21 @@ static uint32_t wf_dm_index_seg_cold(WfEngine* eng, WfDemand* dm, uint32_t var, 
             if (lazy && (pragma || e > i + 1u))
             {
                 const uint32_t it = dm->item_count;
+                const bool asserts = k[i] == WF_TOK_KW_STATIC_ASSERT;
                 s.item = it;
-                s.ok = !pragma;
-                s.marks = false;
+                s.ok = asserts;
+                s.waits = false;
+                if (!pragma && !asserts)
+                {
+                    wf_dm_item_cold(&s, i, e, body);
+                }
+                const bool packs = pragma || (pragmas && memchr(k + i, WF_TOK_PRAGMA_PACK, e - i) != NULL);
                 // What isn't known to wait well comes with every unit: a definition, an assertion, a pragma or a declaration around one.
-                if (pragma || !wf_dm_item_cold(&s, i, e, body) || (pragmas && memchr(k + i, WF_TOK_PRAGMA_PACK, e - i) != NULL))
+                if (packs || !s.ok || !s.waits)
                 {
                     dm->always[dm->always_count] = it;
                     dm->always_count += 1u;
-                    open = open || k[i] != WF_TOK_KW_STATIC_ASSERT;
+                    open = open || packs || !s.ok;
                 }
                 dm->items[it] = (WfDmItem){ .tok = a + i, .tok_n = (uint16_t)(e - i), .seg = (uint16_t)seg };
                 dm->item_count += 1u;
@@ -1828,7 +1877,11 @@ static void wf_dm_own_text_cold(WfEngine* eng, WfDemand* dm, uint32_t end)
         bool body = false;
         const uint32_t e = wf_dm_item_end_cold(k, dm->brk, dm->stops, i, n, &body);
         s.ok = true;
-        dm->own_open = e == 0u || (e > i + 1u && !wf_dm_item_cold(&s, i, e, body) && k[i] != WF_TOK_KW_STATIC_ASSERT);
+        if (e > i + 1u && k[i] != WF_TOK_KW_STATIC_ASSERT)
+        {
+            wf_dm_item_cold(&s, i, e, body);
+        }
+        dm->own_open = e == 0u || !s.ok;
         i = e;
     }
     dm->own_end = end;

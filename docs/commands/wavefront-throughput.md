@@ -331,7 +331,7 @@ walk are in `compiler/pp.c`). Of musl's 294,066 header declarations in 1,336 uni
   - The first unit that has a segment in a new context compiles all its items. If that unit compiles, they may wait there from then on.
     The header's first reading as text counts, too.
   - The unit's own text before a header is split into items as well. A segment that uses a name which it declares, or that uses such a
-    segment, always comes whole in that unit. Where it isn't known what the text declares, all that follow do.
+    segment, always comes whole in that unit. Where the splitter can't tell what the text declares, all that follow do.
   - The relations are a matrix of bits and the active segments a set, so a context is an AND of a few 64-byte rows.
 - **The walk** runs a header's recording like a small program: test a segment's needs, set its macros' bits, mark it active, go into an
   `#include` or skip one whose guard is defined. A conditional header (musl's `alltypes.h`) is one mask operation. A step that can't be
