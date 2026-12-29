@@ -5394,7 +5394,7 @@ static WfB1Val wf_b1_store_agg_ssa_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs,
             }
         }
     }
-    if (!direct_done && wf_b1_ok(fc))
+    if (!direct_done && sz != 0u && wf_b1_ok(fc)) // an empty structure has no byte of its own: the next member's is there
     {
         const uint32_t dptr = wf_b1_addr_of(fc, lhs);
         (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID,

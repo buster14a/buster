@@ -158,7 +158,11 @@ typedef struct
     const char* text;
     long number;
 } IpNamed;
+typedef struct
+{
+} IpNone;
 
+extern IpNone ip_none(void);
 extern int ip_show(const void* bytes, unsigned long size);
 extern int ip_objects[4];
 
@@ -236,6 +240,19 @@ int ip_automatic_35(void)
 {
     IpAddresses object = { (void*[2]){ &ip_objects[1], &ip_objects[2] }, .flags = (_Bool[2]){ 0, 1 }, 3, 4 };
     return (*(void**)object.pair[0] == &ip_objects[1]) * 10000 + (object.pair[1] == 0) * 1000 + object.flags[0] * 100 + object.flags[1] * 10 + object.after + object.last;
+}
+
+// A structure without members has no byte to store: the next member is where it is.
+int ip_automatic_36(void)
+{
+    struct
+    {
+        IpNone none;
+        int number;
+    } object = { .number = 9, .none = ip_none() }, later;
+    later.number = 8;
+    later.none = ip_none();
+    return object.number * 10 + later.number;
 }
 
 // Structures by an expression, whose type is read from the names in it.
