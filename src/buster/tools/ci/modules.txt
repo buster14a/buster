@@ -337,7 +337,7 @@ owner lower        WfEngine.constants WfEngine.const_lit_count WfEngine.const_ob
                    WfConstTables.* WfConstLit.* WfConstObject.* WfConstLeaf.* WfConstLocal.*
 owner lower        WfEngine.stream_init* WfEngine.ginit* WfEngine.init_rep* WfEngine.init_note* WfEngine.init_whole_* WfEngine.init_self_* \
                    WfEngine.inl_* WfEngine.always_inline* WfEngine.lazy_proto* WfEngine.lazy_tok_* WfEngine.lazy_tile_used \
-                   WfEngine.lazy_saved_locals
+                   WfEngine.hidden_* WfHiddenScopes.*
 
 # The optimizer's state: the options belong to `opt_state` itself, which the command line sets and everybody reads.
 owner capture      WfOptCtx.* WfOptUnitStore.* WfOptFnDesc.*
