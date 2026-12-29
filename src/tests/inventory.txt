@@ -434,6 +434,13 @@ compiler/constant-values
   today    wf_gates opt: wf_opt_test --const
   today    wf_gates opt: wf_opt_test --const-random
 
+compiler/specifiers
+  proves   Every set of up to five specifier keywords gets clang's answer in every place that takes specifiers, a type or a refusal
+  owner    runner
+  today    wf_gates self: buster-wf --specs
+  today    wf_gates self: buster-wf --specs-driver
+  today    wf_gates opt: wf_opt_test --specs
+
 optimizer/b1
   proves   Each family of C's operations becomes IR that gives C's results
   owner    runner

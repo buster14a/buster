@@ -294,7 +294,7 @@ case_string_without_bracket|a subscript of a string literal has no closing ']'||
 array_size_imaginary|an imaginary constant is not an integer constant expression||int f(void) { static int q[3i]; return q[0]; }
 array_open_by_variable|not a constant in an integer constant expression: 'n'||int f(int n) { int t[] = { [n] = 1 }; return t[0]; }
 array_open_range_to_variable|not a constant in an integer constant expression: 'n'||int f(int n) { int t[] = { [1 ... n] = 1 }; return t[0]; }
-atomic_without_type|unexpected ')' after '('||int f(void) { _Atomic() t; return 1; }
+atomic_without_type|_Atomic() with something else than a type name||int f(void) { _Atomic() t; return 1; }
 member_with_two_names|unexpected 'c' after 'b'||int f(void) { struct S { struct { int a; } b c; } s; return 1; }
 bit_field_without_width|unexpected ';' after ':'||int f(void) { struct T { int a : ; }; return 1; }
 offsetof_without_comma|unexpected 'a' after 'S'||struct S { int a; }; int f(void) { return __builtin_offsetof(struct S a); }
@@ -347,8 +347,8 @@ inline_definition_refused|expected an expression after '('|cc accepts, #5564|inl
 inline_definition_refused_later|unexpected '*' after 'struct'|cc accepts, #5564|inline __attribute__((always_inline)) int g(int k) { __builtin_va_list a; __asm__("" : : "m"(a)); struct *y; return k; } int f(int x) { return g(x); }
 bool_bit_field_from_struct|a struct or union value cannot be converted to a scalar type||struct G { int x; }; extern struct G g; int f(void) { struct { int a; _Bool b : 1; } s = { 1, g }; return s.b; }
 inlined_later_argument_missing|expected an expression after '++'||static inline __attribute__((always_inline)) int g(int x); int f(int x) { return g(++ ); } static inline __attribute__((always_inline)) int g(int x) { return x + 1; }
-thread_local_automatic|a thread-local object in a function needs static or extern|cc accepts, #5564|int f(void) { _Thread_local int k = 3; return k++; }
-thread_local_automatic_not_constant|initializer element is not a compile-time constant||int f(int* p) { _Thread_local int k = *p; return k; }
+thread_local_automatic|a thread-local object in a function needs static or extern||int f(void) { _Thread_local int k = 3; return k++; }
+thread_local_automatic_not_constant|a thread-local object in a function needs static or extern||int f(int* p) { _Thread_local int k = *p; return k; }
 extension_behind_declarator|unexpected '=' after '__extension__'||int f(void) { int a[] __extension__ = { 1, 2 }; return a[0]; }
 extension_before_second_declarator|unexpected '__extension__' after ','||int f(void) { int a = 1, __extension__ b = 2; return a + b; }
 extension_for_empty|unexpected ';' after '__extension__'||int f(int i) { for (__extension__; i < 3; i++) { } return i; }
@@ -616,6 +616,74 @@ va_copy_to_an_int|isn't a va_list||int f(int n, ...) { __builtin_va_list ap; __b
 va_copy_from_an_int|isn't a va_list||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); __builtin_va_list b; __builtin_va_copy(b, n); return n; }
 va_list_places|ok||typedef __builtin_va_list V; struct S { V ap; V two[2]; }; static V g; int f(int n, V a, V* p, struct S* s) { int i = __builtin_va_arg(a, int) + __builtin_va_arg(*p, int) + __builtin_va_arg(s->ap, int) + __builtin_va_arg(s->two[n], int) + __builtin_va_arg(*(n ? &g : p), int); __builtin_va_copy(g, a); __builtin_va_copy(s->two[1], (*p)); __builtin_va_end(g); __builtin_va_end(s->two[n++]); return i + __builtin_va_arg((a), int (*)(int))(n); }
 typeof_names_a_type|ok||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); typeof(n) x = __builtin_va_arg(ap, typeof(n)); typeof(&x) p = &x; return *p; }
+specifiers_no_type|type specifier missing||const x = 1;
+specifiers_no_type_static|type specifier missing||static x;
+specifiers_no_type_in_block|type specifier missing||int f(void) { auto x = 1; return x; }
+specifiers_no_type_in_block_const|type specifier missing||int f(void) { const x = 1; return x; }
+specifiers_no_type_in_cast|type specifier missing||int f(int x) { return (const)x; }
+specifiers_unknown_type|unknown type name 'foo'||static foo x;
+specifiers_unknown_type_in_block|unknown type name 'foo'||int f(void) { static foo x; return 1; }
+specifiers_three_longs|type specifiers that don't go together||int f(void) { return sizeof(long const long int long); }
+specifiers_long_long_double|type specifiers that don't go together||int f(int x) { return (long long double)x; }
+specifiers_atomic_and_int|type specifiers that don't go together||_Atomic(int) int x;
+specifiers_two_storages|storage classes or function specifiers that don't go together||static extern int x;
+specifiers_two_storages_function|storage classes or function specifiers that don't go together||extern static int f(void);
+specifiers_two_storages_in_block|storage classes or function specifiers that don't go together||int f(void) { static extern int x; return 1; }
+specifiers_inline_typedef|storage classes or function specifiers that don't go together||typedef int inline T;
+specifiers_static_cast|a storage class or function specifier where C allows none||int f(int x) { return (static int)x; }
+specifiers_static_sizeof|a storage class or function specifier where C allows none||int f(void) { return sizeof(static int); }
+specifiers_static_parameter|a storage class or function specifier where C allows none||int f(static int x) { return x; }
+specifiers_auto_function_in_block|a function that a block declares has a storage class other than extern||int f(void) { auto int g(void); return 1; }
+specifiers_static_member|a storage class or function specifier where C allows none||struct S { static int m; } s;
+specifiers_thread_member|a storage class or function specifier where C allows none||struct S { _Thread_local int m; } s;
+specifiers_auto_file|a storage class or function specifier where C allows none||auto int x;
+specifiers_register_file|a storage class or function specifier where C allows none||register int x;
+specifiers_inline_object|inline or _Noreturn on something that isn't a function||inline int x;
+specifiers_inline_object_in_block|inline or _Noreturn on something that isn't a function||int f(void) { inline int x = 1; return x; }
+specifiers_noreturn_pointer|inline or _Noreturn on something that isn't a function||_Noreturn void (*p)(void);
+specifiers_thread_function|_Thread_local on a function||_Thread_local int f(void);
+specifiers_static_function_in_block|a function declared in a block cannot be static||int f(void) { static int g(void); return 1; }
+specifiers_restrict_int|restrict on a type that isn't a pointer to an object||int f(void) { int restrict x = 1; return x; }
+specifiers_restrict_typedef|restrict on a type that isn't a pointer to an object||typedef int T; int f(int x) { return (T restrict)x; }
+specifiers_atomic_void|_Atomic on an incomplete type||_Atomic void f(void);
+specifiers_far_types|type specifiers that don't go together||int f(void) { const const const const const const const const long const const const float x = 1; return (int)x; }
+specifiers_far_types_attribute|type specifiers that don't go together||int f(void) { int const const const const const const const __attribute__((unused)) const const char x = 1; return x; }
+specifiers_far_name|type specifiers that don't go together||typedef int T; T const const const const const const const const const const long x;
+specifiers_far_storage|storage classes or function specifiers that don't go together||int f(void) { static const const const const const const const const const int extern x; return 1; }
+specifiers_far_cast|a storage class or function specifier where C allows none||int f(int x) { return (const const const const const const const const const int static)x; }
+specifiers_varying_typeof|a variably modified type at file scope||int k; __typeof__(int (*)[k]) a;
+specifiers_varying_typeof_function|a variably modified type at file scope||int k; __typeof__(int (*)[k]) f(void);
+specifiers_varying_typeof_typedef|a variably modified type at file scope||int k; typedef __typeof__(int[k]) A;
+specifiers_varying_atomic|a variably modified type at file scope||int k; _Atomic(int (*)[k]) a;
+specifiers_varying_atomic_typeof|a variably modified type at file scope||int k; static _Atomic(__typeof__(int (*)[k])) *a;
+specifiers_varying_member|a member of a variably modified type||int k; struct S { __typeof__(int (*)[k]) m; } s;
+specifiers_varying_member_in_block|a member of a variably modified type||int f(int n) { struct S { _Atomic(int (*)[n]) m; } s; return sizeof s; }
+specifiers_atomic_array|_Atomic() of an array, a function or a qualified type||_Atomic(int[2]) *a;
+specifiers_atomic_varying_array|_Atomic() of an array, a function or a qualified type||int f(int n) { return sizeof(_Atomic(int[n]) *); }
+specifiers_atomic_function|_Atomic() of an array, a function or a qualified type||_Atomic(int(void)) *a;
+specifiers_atomic_const|_Atomic() of an array, a function or a qualified type||_Atomic(const int) a;
+specifiers_atomic_atomic|_Atomic() of an array, a function or a qualified type||_Atomic(_Atomic int) a;
+specifiers_atomic_name|_Atomic() of an array, a function or a qualified type||typedef _Atomic(int) A; _Atomic(A) a;
+specifiers_atomic_pointer|_Atomic() of an array, a function or a qualified type||typedef _Atomic(int *) A; _Atomic(A) a;
+specifiers_atomic_pointer_qualifier|_Atomic() of an array, a function or a qualified type||_Atomic(int *_Atomic) a;
+specifiers_atomic_const_pointer|_Atomic() of an array, a function or a qualified type||_Atomic(int *const) a;
+specifiers_atomic_record|_Atomic() of an array, a function or a qualified type||struct S { int n; }; typedef _Atomic(struct S) A; _Atomic(A) a;
+specifiers_atomic_wide_record|_Atomic() of an array, a function or a qualified type||struct S { char c[40]; }; typedef _Atomic struct S A; int f(void) { return sizeof(_Atomic(A)); }
+specifiers_atomic_function_pointer|_Atomic() of an array, a function or a qualified type||typedef _Atomic(int (*)(void)) A; _Atomic(A) a;
+specifiers_atomic_wide|_Atomic() of an array, a function or a qualified type||typedef _Atomic long double A; _Atomic(A) a;
+specifiers_atomic_complex|_Atomic() of an array, a function or a qualified type||typedef _Atomic(_Complex double) A; _Atomic(A) a;
+specifiers_atomic_array_name|_Atomic() of an array, a function or a qualified type||typedef _Atomic int A[3]; _Atomic(A) a;
+specifiers_association_and_more|unexpected 'x' after 'int'||int f(int o) { return _Generic(o, int x: 1, default: 2); }
+specifiers_alignas_and_more|unexpected 'y' after '*'||_Alignas(int *y) int x;
+specifiers_compatible_and_more|__builtin_types_compatible_p takes two type names||int f(void) { return __builtin_types_compatible_p(int x, int); }
+specifiers_compatible_of_an_expression|__builtin_types_compatible_p takes two type names||int f(int x) { return __builtin_types_compatible_p(x, int); }
+specifiers_compatible_static|a storage class or function specifier where C allows none||int a = __builtin_types_compatible_p(static int, int);
+specifiers_compatible_register|a storage class or function specifier where C allows none||int f(void) { return __builtin_types_compatible_p(int, register int); }
+specifiers_varying_valid|ok||int k; int a = sizeof(__typeof__(int (*)[k])); int b = _Alignof(__typeof__(int[k])); int c = _Generic((__typeof__(int (*)[k]))0, int: 1, default: 2); int g(__typeof__(int (*)[k]) p) { return p != 0; } int h(p) __typeof__(int[k]) p; { return p[0]; } void (*q)(const __typeof__(int (*)[k]) r); int m(int n) { __typeof__(int (*)[n]) p = 0; _Atomic(int (*)[n]) u = 0; return p == u; }
+specifiers_atomic_valid|ok||typedef int T; typedef const int* P; _Atomic(T) a; _Atomic(P) b; _Atomic(int (*)(void)) c; _Atomic(struct { int n; }) d; const _Atomic(int*) e = 0; _Atomic(__typeof__(1 + 1)) g; int f(void) { return a; }
+specifiers_atomic_valid_pointees|ok||struct S { int n; }; struct B { char c[40]; }; typedef _Atomic int AI; typedef _Atomic(int *) AP; typedef _Atomic(struct S) AS; typedef _Atomic(struct B) AB; typedef _Atomic(int (*)(void)) AF; _Atomic(AI *) a; _Atomic(AP *) b; _Atomic(AS *) c; _Atomic(AB *) d; _Atomic(AF *) e; _Atomic(AI **) g; _Atomic(const AI *) h; _Atomic(AI (*)[3]) i; _Atomic(_Atomic long double *) j; _Atomic(_Atomic(int) *) k; int f(_Atomic(AI *) p) { return *p + *a + (c != 0); }
+specifiers_compatible_valid|ok||typedef int T; typedef int* P; int a = __builtin_types_compatible_p(const T, int); int b = __builtin_types_compatible_p(long unsigned, unsigned long int); int c = __builtin_types_compatible_p(int*, P); int f(void) { return __builtin_types_compatible_p(double _Complex, _Complex double) + __builtin_types_compatible_p(int[3], T[3]); }
+specifiers_valid|ok||typedef int T; typedef int *P; typedef int F(void); int *A[2]; P restrict p; int *const restrict q = 0; static; const; struct S { T T; }; int f(P restrict a, register int b) { extern F g; extern int h(void); static _Thread_local int t; long T = b; return a[0] + t + (int)T; }
 arrow_on_struct|'->' of what is no pointer to a struct or union||struct S { int n; }; int f(struct S s) { return s->n; }
 arrow_on_pointer_to_pointer|'->' of what is no pointer to a struct or union||struct S { int n; }; int f(struct S** p) { return p->n; }
 arrow_on_function_pointer|'->' of what is no pointer to a struct or union||struct S { int n; }; int f(struct S (*p)(void)) { return p->n; }
