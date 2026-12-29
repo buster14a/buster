@@ -105,6 +105,7 @@ struct WfDmSeg
     bool lazy;
     bool has_lit;    // its tokens index the unit's literal pools
     bool macs_lazy;  // its definitions can wait
+    bool macs_steps; // it defines or undefines some name more than once
     uint32_t word;   // its macros' names as words of a set of identifiers, in words, then the names it undefines
     uint16_t word_n;
     uint16_t undef_n;
@@ -611,26 +612,46 @@ static inline bool wf_mac_hash_of(const WfEngine* eng, uint32_t id, uint64_t* ou
     return result;
 }
 
-// Whether the effects [a, b) of a header give a macro that is there another text. A name's first effect says it: what follows was
-// checked when the header was read, and an #undef makes room for any text.
-BUSTER_WF_COLD
-static bool wf_dm_redefines_cold(WfEngine* eng, uint32_t a, uint32_t b)
+// Whether segment sg of a header, with the effects [a, b), gives a macro that is there another text. A name's first effect says it:
+// what follows was checked when the header was read, and an #undef makes room for any text. Before the segment has its record sg is
+// NULL.
+BUSTER_WF_WARM_FE
+static bool wf_dm_redefines_cold(WfEngine* eng, const WfDmSeg* sg, uint32_t a, uint32_t b)
 {
-    WfDemand* const dm = wf_dm_ensure_cold(eng);
+    WfDemand* const dm = eng->dm != NULL ? eng->dm : wf_dm_ensure_cold(eng);
     const WfHdrMacEff* const macs = eng->hdr_pool->macs;
+    const uint64_t* const imb = eng->is_macro_bits;
     bool found = dm == NULL;
-    if (dm != NULL)
+    if (sg != NULL && sg->macs_lazy && !sg->macs_steps)
+    {
+        for (uint32_t i = sg->word; i < sg->word + sg->word_n && !found; i += 1u)
+        {
+            const uint32_t w = dm->words[i].w;
+            for (uint64_t m = dm->words[i].m & imb[w]; BUSTER_UNLIKELY(m != 0u) && !found; m &= m - 1u)
+            {
+                const uint32_t id = (w << 6) + (uint32_t)__builtin_ctzll(m);
+                uint32_t eff = dm->mac_eff[id];
+                for (uint32_t s = (dm->mac_seg[id] & 0x80000000u) != 0u ? sg->shared : 0u; s != 0u; s = dm->shares[s].next)
+                {
+                    eff = dm->shares[s].id == id ? dm->shares[s].eff : eff;
+                }
+                uint64_t dh = 0u;
+                found = !wf_mac_hash_of(eng, id, &dh) || dh != macs[eff].def_hash;
+            }
+        }
+    }
+    else if (dm != NULL)
     {
         dm->mark += 1u;
-    }
-    for (uint32_t e = a; e < b && !found; e += 1u)
-    {
-        const uint32_t id = macs[e].id;
-        if (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u && dm->in_item[id] != dm->mark)
+        for (uint32_t e = a; e < b && !found; e += 1u)
         {
-            uint64_t dh = 0u;
-            dm->in_item[id] = dm->mark;
-            found = macs[e].eff_kind != 0u && (!wf_mac_hash_of(eng, id, &dh) || dh != macs[e].def_hash);
+            const uint32_t id = macs[e].id;
+            if (((imb[id >> 6] >> (id & 63u)) & 1u) != 0u && dm->in_item[id] != dm->mark)
+            {
+                uint64_t dh = 0u;
+                dm->in_item[id] = dm->mark;
+                found = macs[e].eff_kind != 0u && (!wf_mac_hash_of(eng, id, &dh) || dh != macs[e].def_hash);
+            }
         }
     }
     return found;
@@ -890,6 +911,7 @@ static void wf_dm_index_macs_cold(const WfHdrReplayPool* pool, WfDemand* dm, uin
             {
                 e -= 1u;
                 const uint32_t id = pool->macs[e].id;
+                sg->macs_steps = sg->macs_steps || dm->in_item[id] == dm->mark;
                 if (dm->in_item[id] != dm->mark)
                 {
                     dm->in_item[id] = dm->mark;

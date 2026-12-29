@@ -2734,7 +2734,12 @@ static inline bool wf_hdr_seg_ok(WfEngine* eng, const WfHdrVariant* v, uint32_t 
     }
     // Under the strict -std= options another text for a macro that is there may be an error (C17 6.10.3p2), which the header's
     // text tells: whether a system header has it, and whether the spelling differs (#6618).
-    return ok && !(BUSTER_UNLIKELY(eng->pp_strict_ansi) && wf_dm_redefines_cold(eng, sg.a.mac, sg.b.mac));
+    if (BUSTER_UNLIKELY(eng->pp_strict_ansi) && ok && sg.b.mac != sg.a.mac)
+    {
+        const uint32_t s = seg == 0u ? v->dm_seg0 : pool->ips[v->ip_start + seg - 1u].dm_seg;
+        ok = !wf_dm_redefines_cold(eng, s != 0u ? &eng->dm->segs[s - 1u] : NULL, sg.a.mac, sg.b.mac);
+    }
+    return ok;
 }
 
 // Whether a recording can stand for a header that was found through directory dir_idx at this path: one whose text has an
