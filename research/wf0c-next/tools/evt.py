@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # evt.py ROW [N]: the 9700X's samples by function, a compile (all files of the row): user cycles, mispredictions, failed store forwards, L1I misses, loads from beyond L2
 import sys,os,bisect,subprocess,collections
-W=os.environ['WF_SCRATCH']; b=W+'/bin/m3g/buster-cc'; P={'c':100003,'misp':5003,'stli':2003,'imiss':5003,'l3':2003}
+W=os.environ['WF_SCRATCH']; b=W+'/bin/'+os.environ.get('EVT_BIN','m3g')+'/buster-cc'; LD=os.environ.get('EVT_L','L1'); ED=os.environ.get('EVT_E','E1'); P={'c':int(os.environ.get('EVT_P','100003')),'misp':5003,'stli':2003,'imiss':5003,'l3':2003}
 def syms():
     S=[]
     for l in subprocess.run(['nm','-n','--defined-only',b],capture_output=True,text=True).stdout.split('\n'):
@@ -10,12 +10,12 @@ def syms():
     return [a for a,_ in S],[n for _,n in S]
 def load(row):
     r=row.replace(':','_'); D=collections.defaultdict(collections.Counter)
-    n=2*sum(1 for _ in open(f'{W}/bp/prof/L1/{r}.runs')); 
-    for l in open(f'{W}/bp/prof/L1/{r}.ip'):
+    n=2*sum(1 for _ in open(f'{W}/bp/prof/{LD}/{r}.runs')); 
+    for l in open(f'{W}/bp/prof/{LD}/{r}.ip'):
         c,a=l.split(); a=int(a,16)
         if a<1<<47: D['c'][a]+=int(c)*P['c']/n
-    n=2*sum(1 for _ in open(f'{W}/bp/prof/E1/{r}.runs'))
-    for l in open(f'{W}/bp/prof/E1/{r}.ev'):
+    n=2*sum(1 for _ in open(f'{W}/bp/prof/{ED}/{r}.runs'))
+    for l in open(f'{W}/bp/prof/{ED}/{r}.ev'):
         e,c,a=l.split(); a=int(a,16)
         if a<1<<47: D[e.split('/')[0].rstrip(':')][a]+=int(c)*P.get(e.split('/')[0].rstrip(':'),1)/n
     return D
