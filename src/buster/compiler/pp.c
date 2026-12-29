@@ -1582,12 +1582,15 @@ static void wf_pp_get_macro_slow_cold(WfEngine* eng, uint32_t mid)
     }
 }
 
+// Macro mid, whose text has been read. Its row moves when a table grows: a text that is read can take waiting #defines into it
+// (wf_late_take). So nobody may write to a row that it had before another macro's text was read or a plan was made.
 static inline __attribute__((always_inline)) WfMacro* wf_pp_get_macro(WfEngine* eng, uint32_t mid)
 {
-    WfMacro* const m = &eng->macros[mid];
+    WfMacro* m = &eng->macros[mid];
     if (BUSTER_UNLIKELY(m->mac_kind == WF_MAC_LAZY))
     {
         wf_pp_materialize_macro_cold(eng, mid);
+        m = &eng->macros[mid];
     }
     if (BUSTER_UNLIKELY((uint8_t)eng->hdr_rec_active | eng->pp_dep_capture_on))
     {
@@ -8526,10 +8529,9 @@ BUSTER_WF_WARM_FE
 static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_work_in)
 {
     BUSTER_UNUSED(allow_work_in);
-    WfMacro* const slot = &eng->macros[mid];
-    const uint32_t id = slot->ident_id;
-    const uint32_t place = slot->tok_start;
-    const uint32_t size = slot->tok_count;
+    const uint32_t id = eng->macros[mid].ident_id;
+    const uint32_t place = eng->macros[mid].tok_start;
+    const uint32_t size = eng->macros[mid].tok_count;
     if (BUSTER_UNLIKELY(eng->pp_strict_ansi) && mid < BUSTER_WF_MAX_MACROS && eng->macro_raw_span != NULL && eng->macro_raw_span[mid] == 0u)
     {
         // Another definition is compared with this text (wf_pp_check_redef_buf_cold).
@@ -8647,11 +8649,11 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 }
             }
             eng->pp_has_split_parens |= split;
-            *slot = m;
-            wf_pp_sync_mac_fast(eng, mid, slot);
+            eng->macros[mid] = m;
+            wf_pp_sync_mac_fast(eng, mid, &m);
             if (eng->batch_ident_persist && place >= BUSTER_WF_VFS_BASE(eng)) // a header's: the unit's own text is gone with it
             {
-                wf_pp_keep_macro(eng, mid, slot, split);
+                wf_pp_keep_macro(eng, mid, &m, split);
             }
         }
     }
@@ -20564,6 +20566,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
         n = wn;
     }
 
+    mac = &eng->macros[mid];
     if (ok && stable && n > 0u)
     {
         const uint8_t lk = cur->kind[n - 1u];
@@ -21629,7 +21632,7 @@ static void wf_pp_plan_range(WfPpPlan* p, uint32_t from, uint32_t to)
         const uint32_t i = next < to ? next : to;
         const uint32_t id = i < to ? eng->pp_tok_data[p->text + i] : 0u;
         const uint32_t mid = wf_mid_of(eng, id);
-        const WfMacro* const mac = mid != 0u ? wf_pp_get_macro(eng, mid) : NULL;
+        const WfMacro* mac = mid != 0u ? wf_pp_get_macro(eng, mid) : NULL;
         const uint8_t kind = mac != NULL ? mac->mac_kind : 0u;
         const uint8_t flags = eng->pp_tok_flags[p->text + i];
         const bool name = kind == WF_MAC_FUNC && !(i + 1u < to && eng->pp_tok_kind[p->text + i + 1u] == WF_TOK_LPAREN);
@@ -21672,7 +21675,9 @@ static void wf_pp_plan_range(WfPpPlan* p, uint32_t from, uint32_t to)
         }
         else
         {
-            p->ok &= wf_pp_plan_ready(p, mid) && mac->cached_need <= 128u;
+            const bool ready = wf_pp_plan_ready(p, mid);
+            mac = &eng->macros[mid];
+            p->ok &= ready && mac->cached_need <= 128u;
             const uint32_t text = mac->cached_mode == 7u ? eng->pp_tmpls[mac->param_start].lit_off : mac->param_start;
             p->ok &= mac->cached_mode == 5u || (mac->cached_mode == 7u && (eng->pp_tmpls[mac->param_start].flags & ~(BUSTER_WF_TMPL_DYN | BUSTER_WF_TMPL_FLT)) == 0u);
             if (p->ok)
@@ -22027,6 +22032,7 @@ static __attribute__((noinline)) bool wf_pp_plan_make(WfEngine* eng, uint32_t mi
         }
     }
     p.ok = p.ok && !eng->failed;
+    mac = &eng->macros[mid];
     if (p.ok)
     {
         wf_pp_plan_install(eng, mid, mac, text, n, &p);
@@ -22078,11 +22084,13 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(WfEngine* eng, uin
             const bool failed = eng->failed;
             const char* const reason = eng->fail_reason;
             const bool made = wf_pp_plan_make(eng, mid, mac, user);
+            mac = &eng->macros[mid];
             if (!made)
             {
                 eng->failed = failed;
                 eng->fail_reason = reason;
                 wf_pp_compile_tmpl_complex_cold(eng, mid, mac, mac_gen, NULL);
+                mac = &eng->macros[mid];
             }
             if (BUSTER_UNLIKELY(!failed && eng->failed) && user != NULL)
             {
@@ -23456,6 +23464,7 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
         if (BUSTER_UNLIKELY(!wf_pp_plan_valid(eng, x_mid, xmac, mac_gen)))
         {
             wf_pp_compile_tmpl_cold(eng, x_mid, xmac, mac_gen, NULL);
+            xmac = &eng->macros[x_mid];
         }
         if (xmac->cached_mode != 7u)
         {
@@ -24048,10 +24057,11 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_calls_argument(
         result = 2u;
         if (fmid != 0u && ctx->scr_depth < 16u && eng->hdr_rec_active == 0u && eng->pp_dep_capture_on == 0u)
         {
-            WfMacro* const f = &eng->macros[fmid];
+            WfMacro* f = &eng->macros[fmid];
             if (!wf_pp_plan_valid(eng, fmid, f, eng->pp_macro_gen))
             {
                 wf_pp_compile_tmpl_cold(eng, fmid, f, eng->pp_macro_gen, NULL);
+                f = &eng->macros[fmid];
             }
             const WfPpTmpl* const ft = &eng->pp_tmpls[f->param_start];
             const bool plain = f->cached_mode == 5u || (f->cached_mode == 7u && (ft->flags & (BUSTER_WF_TMPL_DYN | BUSTER_WF_TMPL_PASTE | BUSTER_WF_TMPL_STR | BUSTER_WF_TMPL_CALL_OBJ)) == 0u);
@@ -24941,6 +24951,7 @@ static uint32_t wf_pp_exec_mac_soa(
         if (BUSTER_UNLIKELY(!wf_pp_plan_valid(eng, mid, mac, mac_gen)))
         {
             wf_pp_compile_tmpl_cold(eng, mid, mac, mac_gen, NULL);
+            mac = &eng->macros[mid];
         }
         cm = mac->cached_mode;
 

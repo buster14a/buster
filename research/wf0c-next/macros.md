@@ -250,6 +250,22 @@ no parenthesis. It says now when its tokens end inside a call that they open, an
 the cases. `macros/open-call-for-main.patch.xz` is the same commit on main at `0ec2b18b` (`xzcat FILE | git am`). In a program whose call is never
 closed, which clang refuses, the tokens behind it can differ from main's.
 
+### 20. A macro's row moves when its table grows
+
+Reading a text interns its names, and that can take waiting `#define`s into the macro table, which then grows and moves. The reader wrote a macro's row to
+where it had been before, and so did the plans' functions. In lvm.c that happened at the real sizes. The row in use stayed "not read yet", so its text was
+read a second time, and no output was wrong. Each function takes the row's address again now after anything that can read a text.
+
+`macros/growth.py` finds such things: it lets one table at a time start small, sweeps that size entry by entry, and says when a column that a growth has left is
+written to. After the change: 32 tables, 38,000 compiles of 14 files with headers, no write and no other object. The columns that are left are still read,
+which the memory plan allows as long as it never uses that memory again.
+
+### 21. A review of the lead's lexer parts on `d789d96b`
+
+- `wf_dir_word` took a directive's name of 34 to 38 letters in a skipped group for its first letters, since `bzhi` reads eight bits of its index. Reported.
+- 37,165 random conditions agree with clang (`macros/conditions.py`); 14,000 files of directives, comments, line ends and headers without tokens had no other
+  difference (`macros/directives.py`), nor had some 500 cases of waiting `#define`s with odd names, pragmas, computed includes and up to 140,000 macros.
+
 ## Where the output differs from B's on purpose
 
 clang agrees with the new output in small cases of all but the last. No object of the eight corpora differs.
