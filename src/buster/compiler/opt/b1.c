@@ -7889,25 +7889,40 @@ static WfB1Val wf_b1_emit_bswap(WfB1FnCtx* fc, uint8_t kw, WfB1Val arg)
     return res;
 }
 
-// __builtin_clz and __builtin_ctz, which leave a zero undefined, as bsr and bsf do.
+// __builtin_clz/clzl/clzll/clzs and __builtin_ctz/ctzl/ctzll/ctzs, which leave a zero undefined, as bsr and bsf do.
+// X has the parameter's IR type (i16 for 16 bits, i32 for 32, i64 for 64). On 16-bit operands, ZEXT to i32 feeds the
+// existing 32-bit x86.un instructions so baseline uses bsr/xor 15 and prefixed bsf, and LZCNT targets use lzcnt/sub 16 (#6917).
 BUSTER_WF_COLD
-static WfB1Val wf_b1_emit_bitscan(WfB1FnCtx* fc, uint8_t kw, WfB1Val arg)
+static WfB1Val wf_b1_emit_bitscan_word(WfB1FnCtx* fc, bool is_clz, uint32_t bits, uint32_t x)
 {
     WfB1Val res = wf_b1_v_none();
     if (wf_b1_ok(fc))
     {
-        const bool is64 = kw == WF_TOK_KW_BUILTIN_CLZLL || kw == WF_TOK_KW_BUILTIN_CTZLL;
-        const bool is_clz = kw == WF_TOK_KW_BUILTIN_CLZ || kw == WF_TOK_KW_BUILTIN_CLZLL;
+        const bool is64 = bits == 64u;
+        const bool is16 = bits == 16u;
+        const uint8_t ty = is64 ? WF_IR_TY_I64 : WF_IR_TY_I32;
+        const uint32_t in = is16 ? wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I32, x) : x;
         const bool has_lzcnt = is_clz && BUSTER_WF_TARGET_HAS(fc->eng, BUSTER_WF_ISA_LZCNT);
-        uint32_t n = wf_b1_emit_x86(fc, has_lzcnt ? WF_X86_LZCNT : is_clz ? WF_X86_BSR : WF_X86_BSF, wf_b1_word(fc, arg, is64), BUSTER_WF_IR_VAL_NONE);
+        uint32_t n = wf_b1_emit_x86(fc, has_lzcnt ? WF_X86_LZCNT : is_clz ? WF_X86_BSR : WF_X86_BSF, in, BUSTER_WF_IR_VAL_NONE);
         if (is_clz && !has_lzcnt)
         {
-            const uint8_t ty = is64 ? WF_IR_TY_I64 : WF_IR_TY_I32;
-            n = wf_b1_emit_op2(fc, WF_IR_OP_XOR, ty, n, wf_b1_emit_iconst(fc, ty, is64 ? 63u : 31u));
+            n = wf_b1_emit_op2(fc, WF_IR_OP_XOR, ty, n, wf_b1_emit_iconst(fc, ty, (uint64_t)(bits - 1u)));
+        }
+        else if (is_clz && is16)
+        {
+            n = wf_b1_emit_op2(fc, WF_IR_OP_SUB, ty, n, wf_b1_emit_iconst(fc, ty, 16u));
         }
         res = wf_b1_int_of(fc, n, is64);
     }
     return res;
+}
+
+BUSTER_WF_COLD
+static WfB1Val wf_b1_emit_bitscan(WfB1FnCtx* fc, uint8_t kw, WfB1Val arg)
+{
+    const bool is64 = kw == WF_TOK_KW_BUILTIN_CLZLL || kw == WF_TOK_KW_BUILTIN_CTZLL;
+    const bool is_clz = kw == WF_TOK_KW_BUILTIN_CLZ || kw == WF_TOK_KW_BUILTIN_CLZLL;
+    return wf_b1_emit_bitscan_word(fc, is_clz, is64 ? 64u : 32u, wf_b1_word(fc, arg, is64));
 }
 
 // How many bits of X, 32 or 64 wide, are set: popcnt, or without it the sums over pairs, fours and eights of bits.

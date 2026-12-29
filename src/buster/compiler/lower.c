@@ -3046,6 +3046,8 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_PARITYLL,
     WF_BUILTIN_CLZL,
     WF_BUILTIN_CTZL,
+    WF_BUILTIN_CLZS,
+    WF_BUILTIN_CTZS,
     WF_BUILTIN_ADD_OVERFLOW,
     WF_BUILTIN_SUB_OVERFLOW,
     WF_BUILTIN_MUL_OVERFLOW,
@@ -3118,6 +3120,10 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     [WF_BUILTIN_PARITYLL] = { "parityll", { WF_BT_INT, 1u, 1u, { WF_BT_ULLONG } }, 0u },
     [WF_BUILTIN_CLZL] = { "clzl", { WF_BT_INT, 1u, 1u, { WF_BT_ULONG } }, 0u },
     [WF_BUILTIN_CTZL] = { "ctzl", { WF_BT_INT, 1u, 1u, { WF_BT_ULONG } }, 0u },
+    // Clang-compatible 16-bit forms across all x86-64 profiles: unsigned short operand, int result (#6917).
+    // GCC 16 returns unsigned short and gates them on LZCNT/BMI; keep the Clang contract explicit here.
+    [WF_BUILTIN_CLZS] = { "clzs", { WF_BT_INT, 1u, 1u, { WF_BT_USHORT } }, 0u },
+    [WF_BUILTIN_CTZS] = { "ctzs", { WF_BT_INT, 1u, 1u, { WF_BT_USHORT } }, 0u },
     // Integers of any type and a pointer to one: wf_overflow_invalid_cold checks them.
     [WF_BUILTIN_ADD_OVERFLOW] = { "add_overflow", { WF_BT_BOOL, 3u, 3u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
     [WF_BUILTIN_SUB_OVERFLOW] = { "sub_overflow", { WF_BT_BOOL, 3u, 3u, { WF_BT_ANY, WF_BT_ANY, WF_BT_ANY } }, 0u },
@@ -14567,6 +14573,10 @@ BUSTER_WF_PRESERVE_COLD
 static void wf_eval_builtin_arg_cold(WfEngine* eng, uint8_t type, uint32_t as, uint32_t ae, uint8_t reg, uint32_t outer_live)
 {
     const WfVal v = wf_lower_expr_slice_ex(eng, as, ae, reg, outer_live);
+    if (BUSTER_UNLIKELY(wf_ty_is_vector(eng, wf_ty_strip_bitfield(wf_val_type(v)))) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, BUSTER_WF_VEC_CAST_ERROR);
+    }
     wf_emit_load_lval(eng, wf_emit_cast_cold(eng, v, wf_builtin_type_cold(eng, type).word, reg), reg);
 }
 

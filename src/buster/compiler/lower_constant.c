@@ -1901,6 +1901,8 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "parityll", WF_CE_BUILTIN_PARITY, WF_BT_ULLONG, WF_BT_INT, 1u },
     { "clzl", WF_CE_BUILTIN_CLZ, WF_BT_ULONG, WF_BT_INT, 1u },
     { "ctzl", WF_CE_BUILTIN_CTZ, WF_BT_ULONG, WF_BT_INT, 1u },
+    { "clzs", WF_CE_BUILTIN_CLZ, WF_BT_USHORT, WF_BT_INT, 1u },
+    { "ctzs", WF_CE_BUILTIN_CTZ, WF_BT_USHORT, WF_BT_INT, 1u },
     { "ffs", WF_CE_BUILTIN_FFS, WF_BT_INT, WF_BT_INT, 1u },
     { "ffsl", WF_CE_BUILTIN_FFS, WF_BT_LONG, WF_BT_INT, 1u },
     { "ffsll", WF_CE_BUILTIN_FFS, WF_BT_LONG, WF_BT_INT, 1u },
@@ -2375,6 +2377,10 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
         if (row->builtin == WF_CE_BUILTIN_SIGNBIT && !wf_type_is_real(x.c.type))
         {
             wf_fail_cold(eng, "floating point classification requires argument of floating point type");
+        }
+        else if (row->builtin != WF_CE_BUILTIN_STRLEN && row->builtin != WF_CE_BUILTIN_COMPLEX && wf_ty_is_vector(eng, x.c.type.word))
+        {
+            wf_fail_cold(eng, BUSTER_WF_VEC_CAST_ERROR);
         }
         x = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
         frame.args += 1u;

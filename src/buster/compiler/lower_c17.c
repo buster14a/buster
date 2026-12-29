@@ -1135,6 +1135,30 @@ static void wf_emit_fp_conv_cold(WfEngine* eng, uint32_t dst_ty, uint32_t src_ty
     }
 }
 
+// Baseline x86-64 leading/trailing zero count for 16-, 32- and 64-bit nonzero operands.
+// For 16-bit operands, src_reg holds the zero-extended unsigned short, so 32-bit bsr/bsf avoid partial-register hazards
+// and baseline ISA stays free of LZCNT/BMI instructions (#6917).
+BUSTER_WF_PRESERVE_COLD
+static void wf_emit_bitscan_cold(WfEngine* eng, bool is_clz, uint32_t bits, uint8_t dst_reg, uint8_t src_reg)
+{
+    uint8_t b[8];
+    uint32_t n = 0u;
+    const bool is64 = bits == 64u;
+    const uint8_t rex = (uint8_t)(0x40u | (is64 ? 8u : 0u) | (((dst_reg >> 3) & 1u) << 2) | ((src_reg >> 3) & 1u));
+    if (rex != 0x40u)
+    {
+        b[n++] = rex;
+    }
+    b[n++] = 0x0Fu;
+    b[n++] = is_clz ? 0xBDu : 0xBCu;
+    b[n++] = (uint8_t)(0xC0u | ((dst_reg & 7u) << 3) | (src_reg & 7u));
+    wf_emit_raw_cold(eng, b, n);
+    if (is_clz)
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RI, 2u, dst_reg, 0u, 0u, 0u, (int32_t)(bits - 1u)));
+    }
+}
+
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_clz_ctz_bswap_cold(WfEngine* eng, uint8_t kw, uint8_t dst_reg, uint8_t src_reg)
 {
@@ -1142,32 +1166,13 @@ static void wf_emit_clz_ctz_bswap_cold(WfEngine* eng, uint8_t kw, uint8_t dst_re
     uint32_t n = 0u;
     if (kw == WF_TOK_KW_BUILTIN_CLZLL || kw == WF_TOK_KW_BUILTIN_CLZ)
     {
-        const bool is64 = (kw == WF_TOK_KW_BUILTIN_CLZLL);
-        const uint8_t rex = (uint8_t)(0x40u | (is64 ? 8u : 0u) | (((dst_reg >> 3) & 1u) << 2) | ((src_reg >> 3) & 1u));
-        if (rex != 0x40u)
-        {
-            b[n++] = rex;
-        }
-        b[n++] = 0x0Fu;
-        b[n++] = 0xBDu;
-        b[n++] = (uint8_t)(0xC0u | ((dst_reg & 7u) << 3) | (src_reg & 7u));
-        wf_emit_raw_cold(eng, b, n);
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RI, 2u, dst_reg, 0u, 0u, 0u, is64 ? 63 : 31));
+        wf_emit_bitscan_cold(eng, true, kw == WF_TOK_KW_BUILTIN_CLZLL ? 64u : 32u, dst_reg, src_reg);
     }
     else
     {
         if (kw == WF_TOK_KW_BUILTIN_CTZLL || kw == WF_TOK_KW_BUILTIN_CTZ)
         {
-            const bool is64 = (kw == WF_TOK_KW_BUILTIN_CTZLL);
-            const uint8_t rex = (uint8_t)(0x40u | (is64 ? 8u : 0u) | (((dst_reg >> 3) & 1u) << 2) | ((src_reg >> 3) & 1u));
-            if (rex != 0x40u)
-            {
-                b[n++] = rex;
-            }
-            b[n++] = 0x0Fu;
-            b[n++] = 0xBCu;
-            b[n++] = (uint8_t)(0xC0u | ((dst_reg & 7u) << 3) | (src_reg & 7u));
-            wf_emit_raw_cold(eng, b, n);
+            wf_emit_bitscan_cold(eng, false, kw == WF_TOK_KW_BUILTIN_CTZLL ? 64u : 32u, dst_reg, src_reg);
         }
         else
         {
@@ -7855,9 +7860,11 @@ static bool wf_eval_named_builtin_cold(
         break;
         case WF_BUILTIN_CLZL:
         case WF_BUILTIN_CTZL:
+        case WF_BUILTIN_CLZS:
+        case WF_BUILTIN_CTZS:
         {
             wf_eval_builtin_arg_cold(eng, params[0], as[0], ae[0], dst_reg, outer_live);
-            wf_emit_clz_ctz_bswap_cold(eng, which == WF_BUILTIN_CLZL ? WF_TOK_KW_BUILTIN_CLZLL : WF_TOK_KW_BUILTIN_CTZLL, dst_reg, dst_reg);
+            wf_emit_bitscan_cold(eng, which == WF_BUILTIN_CLZL || which == WF_BUILTIN_CLZS, is64 ? 64u : 16u, dst_reg, dst_reg);
             *out_val = wf_val_pack(dst_reg, 0u, rty, 0);
         }
         break;
