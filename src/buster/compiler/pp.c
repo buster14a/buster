@@ -4718,7 +4718,7 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
             {
                 for (uint32_t j = 1u; j <= BUSTER_WF_KW_COUNT; j += 1u)
                 {
-                    if (wf_kw_tok_kind[j] == k)
+                    if (wf_word_kind(j) == k)
                     {
                         id = j;
                         break;
@@ -27251,6 +27251,33 @@ static void wf_pp_seed_auto_type_cold(WfEngine* eng)
     }
 }
 
+// The words that aren't macros and have a kind of their own, or none, at their fixed identifier ids. The baked tables hold them.
+BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
+static void wf_pp_seed_words_cold(WfEngine* eng)
+{
+    static const char* const words[BUSTER_WF_WORD_COUNT] = {
+        "__float128",
+        "_Float128",
+        "__complex__",
+        "__complex",
+        "__real__",
+        "__real",
+        "__imag__",
+        "__imag",
+        "typeof",
+        "__builtin_signbit",
+        "__builtin_signbitf",
+        "__builtin_signbitl",
+    };
+    for (uint32_t i = 0u; i < BUSTER_WF_WORD_COUNT; i += 1u)
+    {
+        if (wf_pp_intern_raw(eng, (const uint8_t*)words[i], (uint32_t)strlen(words[i])) != BUSTER_WF_FIRST_WORD_ID + i)
+        {
+            wf_fail_cold(eng, "a word is not at its fixed identifier id");
+        }
+    }
+}
+
 BUSTER_WF_COLD
 static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
 {
@@ -27674,6 +27701,7 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
     }
     wf_pp_seed_dynamic_cold(eng, "__VERSION__", BUSTER_WF_DYNAMIC_VERSION);
     wf_pp_materialize_all_lazy_cold(eng);
+    wf_pp_seed_words_cold(eng);
 #endif
 }
 
