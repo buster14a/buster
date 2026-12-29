@@ -864,6 +864,11 @@ ci/queue-conflicts
   owner    ci
   today    9700x.yml glue fixture: queue-conflicts
 
+ci/queue-plan
+  proves   The merge queue's planner admits only what shows all evidence for its head, in one order, and by the owner's directives alone
+  owner    ci
+  today    9700x.yml glue fixture: queue-plan
+
 ci/timings
   proves   CI's own times are read and summed
   owner    ci

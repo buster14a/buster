@@ -984,3 +984,235 @@ break_stmt_expr_after_switch|'break' statement not in loop or switch statement||
 break_stmt_expr_in_while_cond|'break' statement not in loop or switch statement||int f(void) { while (({ break; 1; })) {} return 0; }
 break_stmt_expr_in_for_step|'break' statement not in loop or switch statement||int f(void) { for (int i = 0; i < 1; ({ break; i++; })) {} return 0; }
 break_stmt_expr_in_ai|'break' statement not in loop or switch statement||static inline __attribute__((always_inline)) int g(void) { return ({ break; 1; }); } int f(void) { int s = 0; for (int i = 0; i < 2; i++) s += g(); return s; }
+
+# The operand of a sizeof or _Alignof in an operand that isn't evaluated either (#6499, #5564).
+sizeof_inside_1|a member of what is no struct or union||struct S { int x; }; int f(struct S** ps) { return sizeof(**ps.x); }
+sizeof_inside_2|a member of what is no struct or union||struct S { int x; }; int f(struct S** ps) { return sizeof **ps.x; }
+sizeof_inside_3|a member of what is no struct or union||struct S { int x; }; int g(int); int f(struct S** ps) { return g(sizeof(**ps.x)); }
+sizeof_inside_5|a member of what is no struct or union||struct S { int x; }; int g(int); int f(struct S** ps, int* a) { return a[sizeof(**ps.x)]; }
+sizeof_inside_6|a member of what is no struct or union||struct S { int x; }; int g(int); int f(struct S** ps, int* a) { return sizeof a[sizeof(**ps.x)]; }
+sizeof_inside_7|a member of what is no struct or union||struct S { int x; }; int g(int); int f(struct S** ps, int* a) { return sizeof a[sizeof(ps.x)]; }
+sizeof_inside_8|a member of what is no struct or union||struct S { int x; }; int g(int); int f(struct S** ps, int* a) { return sizeof(1 + sizeof(ps.x)); }
+sizeof_inside_9|a member of what is no struct or union||struct S { int x; }; int g(int); int f(struct S** ps, int* a) { return sizeof(sizeof(ps.x)); }
+sizeof_inside_12|use of undeclared identifier 'y'||struct S { int x; }; int g(int); int f(struct S** ps, int* a) { return sizeof(sizeof(y)); }
+sizeof_inside_13|sizeof or _Alignof of an incomplete struct or union type||struct S { int x; }; int g(int); int f(struct S** ps, int* a) { return sizeof(_Alignof(struct Q)); }
+sizeof_inside_14|a member of what is no struct or union||struct S { int x; }; int g(int); int f(struct S** ps, int* a) { return _Generic(sizeof(ps.x), default: 1); }
+sizeof_inside_15|a member of what is no struct or union||struct S { int x; }; int g(int); int f(struct S** ps, int* a) { __typeof__(sizeof(ps.x)) z = 1; return z; }
+sizeof_inside_right_1|ok||struct S { int x; }; int g(int); int f(struct S** ps, int* a) { return sizeof(sizeof((*ps)->x)) + sizeof(g(sizeof(**ps))) + sizeof(a[sizeof((*ps)->x)]); }
+sizeof_inside_16|a member of what is no struct or union||struct S { int x; }; int f(struct S* p) { return sizeof(sizeof(sizeof(sizeof(p.x)))); }
+sizeof_inside_right_2|ok||struct S { int x; }; int f(struct S* p) { return sizeof(sizeof(sizeof(sizeof(p->x)))); }
+sizeof_inside_right_3|ok||int f(int n) { int a[n]; return sizeof(sizeof a) + sizeof(int[sizeof(a[0])]); }
+sizeof_inside_17|use of undeclared identifier 'b'||int f(int n) { int a[n]; return sizeof(1 + sizeof(int[n + b])); }
+sizeof_inside_right_4|ok||int f(int n) { return sizeof(sizeof(struct Q { int a; })) + n; }
+sizeof_inside_right_5|ok||int f(int n) { return sizeof(n + _Alignof(int)) + sizeof(n + _Alignof n); }
+sizeof_inside_right_6|ok||int f(int n) { return sizeof(sizeof(void (int))); }
+sizeof_inside_19|sizeof or _Alignof of an array whose size is not known||extern int a[]; int f(int n) { return sizeof(1 + sizeof(a)); }
+sizeof_inside_right_7|ok||extern int a[]; int f(int n) { return sizeof(1 + sizeof(a[0])); }
+sizeof_inside_20|sizeof of a bit-field||struct S { int v : 3; }; int f(struct S s) { return sizeof(1 + sizeof(s.v)); }
+sizeof_inside_right_8|ok||struct S { int v : 3; }; int f(struct S s) { return sizeof(1 + sizeof(+s.v)); }
+sizeof_inside_right_9|ok||int g(int); int f(int n) { return sizeof(n ? g(1) : (int)sizeof(g(2))); }
+# Operands in one another are looked at as deep as parentheses may be, and refused beyond that. `sizeof sizeof x` has none.
+sizeof_inside_deep_1|use of undeclared identifier 'x'||int f(int n) { return sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + x)))))))); }
+sizeof_inside_deep_2|use of undeclared identifier 'x'||int f(int n) { return sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + x))))))))); }
+sizeof_inside_deep_3|use of undeclared identifier 'x'||int f(int n) { return sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + x)))))))))); }
+sizeof_inside_deep_4|use of undeclared identifier 'x'||int f(int n) { return sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + x))))))))))))))))))))); }
+sizeof_inside_deep_right_1|ok||int f(int n) { return sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + n)))))))) + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + n))))))))) + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + n)))))))))); }
+sizeof_inside_deep_right_2|ok||int f(int n) { return sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + n))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))); }
+sizeof_inside_deep_right_3|ok||#define N sizeof -\n#define N16 N N N N N N N N N N N N N N N N\n#define N128 N16 N16 N16 N16 N16 N16 N16 N16\nint f(int n) { return sizeof(1 + N128 N16 N16 N16 N16 N16 N16 N16 N N N N N N N N N N N N N N N n); }
+sizeof_inside_deep_5|use of undeclared identifier 'x'||#define N sizeof -\n#define N16 N N N N N N N N N N N N N N N N\n#define N128 N16 N16 N16 N16 N16 N16 N16 N16\nint f(int n) { return sizeof(1 + N128 N16 N16 N16 N16 N16 N16 N16 N N N N N N N N N N N N N N N x); }
+sizeof_inside_deep_6|`sizeof` nested 256 or more levels deep||#define N sizeof -\n#define N16 N N N N N N N N N N N N N N N N\n#define N128 N16 N16 N16 N16 N16 N16 N16 N16\nint f(int n) { return sizeof(1 + N128 N128 N128 x); }
+
+# A size in a parameter list that defines a type: the names in its body are its own (#6494, #6202).
+bound_defines_right_1|ok||int f(int (*p)[sizeof(struct S { int b; })]) { return sizeof *p; }
+bound_defines_right_2|ok||int f(int (*p)[sizeof(enum { A = 3 }) + A]) { return sizeof *p; }
+bound_defines_1|use of undeclared identifier 'A'||int f(int (*p)[A + sizeof(enum { A = 3 })]) { return sizeof *p; }
+bound_defines_right_3|ok||int f(int n, int (*p)[sizeof(struct S { int b; }) + sizeof(n)]) { return sizeof *p; }
+bound_defines_2|use of undeclared identifier 'm'||int f(int n, int (*p)[sizeof(m)]) { return sizeof *p; }
+bound_defines_3|use of undeclared identifier 'm'||int f(int n, int (*p)[sizeof(struct S { int b; }) + sizeof(m)]) { return sizeof *p; }
+bound_defines_right_4|ok||int g(int); int f(int n, int (*p)[g(1) + sizeof(struct S { int b; })]) { return sizeof(struct S) + sizeof *p; }
+bound_defines_4|use of undeclared identifier 'b'||int g(int); int f(int n, int (*p)[g(b) + sizeof(struct S { int b; })]) { return sizeof(struct S) + sizeof *p; }
+bound_defines_right_5|ok||int f(int (*p)[sizeof(struct S { int b; })], struct S* s) { return sizeof *p + s->b; }
+bound_defines_5|use of undeclared identifier 'n'||int f(int (*p)[sizeof(struct S { int b; }) * n]) { return 0; }
+
+# The operand of sizeof, _Alignof and __typeof__ is no bit-field (C17 6.5.3.4p1). A value made of one is fine.
+sizeof_bit_field|sizeof of a bit-field||struct S { int b : 3; unsigned long l : 40; }; unsigned long f(struct S s) { return sizeof s.b; }
+sizeof_bit_field_parens|sizeof of a bit-field||struct S { int b : 3; unsigned long l : 40; }; unsigned long f(struct S* s) { return sizeof((s->b)); }
+sizeof_bit_field_file|sizeof of a bit-field||struct S { int b : 3; unsigned long l : 40; }; int a[sizeof(((struct S*)0)->l)];
+sizeof_bit_field_unevaluated|sizeof of a bit-field||struct S { int b : 3; unsigned long l : 40; }; struct S s; int g = sizeof(int[sizeof(s.b)]);
+alignof_bit_field|_Alignof of a bit-field||struct S { int b : 3; unsigned long l : 40; }; unsigned long f(struct S s) { return _Alignof(s.b); }
+typeof_bit_field|typeof of a bit-field||struct S { int b : 3; unsigned long l : 40; }; int f(struct S s) { __typeof__(s.b) x = 1; return x; }
+typeof_bit_field_parens|typeof of a bit-field||struct S { int b : 3; unsigned long l : 40; }; int f(struct S* s) { __typeof__((s->l)) x = 1; return (int)x; }
+sizeof_bit_field_right_1|ok||struct S { int b : 3; unsigned long l : 40; }; unsigned long f(struct S s) { return sizeof(+s.b) + sizeof(s.l + 1) + sizeof(0, s.b); }
+sizeof_bit_field_right_2|ok||struct S { int b : 3; unsigned long l : 40; }; unsigned long f(struct S s) { return sizeof(s.b = 1) + sizeof(s.b++) + sizeof(s.b ? s.b : 1); }
+typeof_bit_field_right|ok||struct S { int b : 3; unsigned long l : 40; }; int f(struct S s) { __typeof__(+s.b) x = 1; __typeof__(s) t = s; return x + t.b; }
+
+sizeof_operand_17|unexpected 'x' after 'int'||int g(int x) { return sizeof(int x); }
+
+sizeof_operand_21|unexpected 'P' after 'P'||struct P { int n; }; int g(void) { return sizeof(struct P P); }
+
+sizeof_operand_25|unexpected 'x' after 'int'||int g(int x) { return _Alignof(int x); }
+
+# `__builtin_types_compatible_p` takes two type names, also where it isn't evaluated
+types_compatible_1|__builtin_types_compatible_p takes two type names||typedef int P; int f(int x) { return __builtin_types_compatible_p(P x, int); }
+types_compatible_2|__builtin_types_compatible_p takes two type names||int f(int x) { return __builtin_types_compatible_p(int x, int); }
+types_compatible_3|__builtin_types_compatible_p takes two type names||int f(int x) { return __builtin_types_compatible_p(int, int x); }
+types_compatible_4|too many arguments to function call||int f(int x) { return __builtin_types_compatible_p(int, int, int); }
+types_compatible_5|too few arguments to function call||int f(int x) { return __builtin_types_compatible_p(int); }
+types_compatible_6|__builtin_types_compatible_p takes two type names||int f(int x) { return __builtin_types_compatible_p(int, 3); }
+types_compatible_7|__builtin_types_compatible_p takes two type names||int f(int x) { return __builtin_types_compatible_p(x, int); }
+types_compatible_right_1|ok||int f(int x) { return __builtin_types_compatible_p(int * *, int (*)(void)); }
+types_compatible_8|unexpected '3' after 'int'||int f(int x) { return __builtin_types_compatible_p(int 3, int); }
+types_compatible_9|__builtin_types_compatible_p takes two type names||int v = __builtin_types_compatible_p(int x, int);
+types_compatible_right_2|ok||int v = __builtin_types_compatible_p(int[], int[3]);
+types_compatible_10|unexpected 'y' after '}'||unsigned long f(int x) { return __builtin_offsetof(struct { int a; } y, a); }
+types_compatible_11|unexpected 'y' after 'T'||struct T { int a; }; unsigned long f(int x) { return __builtin_offsetof(struct T y, a); }
+types_compatible_right_3|ok||int f(int x) { return __builtin_types_compatible_p(__typeof__(x), int); }
+types_compatible_right_4|ok||int f(int x) { return sizeof(char[__builtin_types_compatible_p(__typeof__(x), int) + 1]); }
+types_compatible_right_5|ok||int f(int x) { return __builtin_choose_expr(__builtin_types_compatible_p(__typeof__(x), long), 1, 2); }
+types_compatible_12|__builtin_types_compatible_p takes two type names||int f(int x) { return 0 && __builtin_types_compatible_p(x, int); }
+types_compatible_13|__builtin_types_compatible_p takes two type names||int f(int x) { return sizeof(__builtin_types_compatible_p(int, x)); }
+# A definition in one of its type names is read once, evaluated or not, and is known behind it.
+types_compatible_right_6|ok||int f(void) { int x = __builtin_types_compatible_p(struct N { int a; }, int); struct N v; v.a = 1; return v.a + x; }
+types_compatible_right_7|ok||int f(int y) { int x = y + __builtin_types_compatible_p(struct N { int a; }, int); struct N v; v.a = 1; return v.a + x; }
+types_compatible_right_8|ok||int g(int); int f(int y) { int x = g(__builtin_types_compatible_p(struct N { int a; }, int) + y); struct N v; v.a = 1; return v.a + x; }
+types_compatible_right_9|ok||int f(int y) { int x = y ? 2 : __builtin_types_compatible_p(struct N { int a; }, int); struct N v; v.a = 1; return v.a + x; }
+types_compatible_right_10|ok||int f(int y) { __typeof__(__builtin_types_compatible_p(struct N { int a; }, int)) x = 0; struct N v; v.a = 1; return v.a + x; }
+types_compatible_right_11|ok||int f(int y) { __typeof__(y + __builtin_types_compatible_p(struct N { int a; }, int)) x = 0; struct N v; v.a = 1; return v.a + x; }
+types_compatible_right_12|ok||int f(int y) { int x = y - __builtin_types_compatible_p(int, enum N { EA, EB }); return x + EB; }
+types_compatible_right_13|ok||int f(int y) { int x = sizeof(__builtin_types_compatible_p(int, enum N { EA, EB })); return x + EB; }
+types_compatible_right_14|ok||int f(int y) { int x = sizeof(y + __builtin_types_compatible_p(int, enum N { EA, EB })); return x + EB; }
+types_compatible_right_15|ok||int f(int y) { int x = _Generic(__builtin_types_compatible_p(int, enum N { EA, EB }), int: 1, default: 2); return x + EB; }
+types_compatible_right_16|ok||int f(int y) { static int x = __builtin_types_compatible_p(int, enum N { EA, EB }); return x + EB; }
+types_compatible_right_17|ok||int f(int y) { int x = sizeof(__builtin_types_compatible_p(struct N { int a; }, struct N)); return x + y; }
+types_compatible_14|'N' is defined twice||int f(int y) { return y + __builtin_types_compatible_p(struct N { int a; }, struct N { int a; }); }
+types_compatible_15|'N' is defined twice||int f(int y) { return sizeof(__builtin_types_compatible_p(struct N { int a; }, struct N { int a; })); }
+types_compatible_16|'N' is defined twice||int f(int y) { return sizeof(y + __builtin_types_compatible_p(struct N { int a; }, struct N { int a; })); }
+types_compatible_17|'N' is defined twice||int f(int y) { __typeof__(__builtin_types_compatible_p(struct N { int a; }, int)) x = 0; struct N { int a; } v = { 1 }; return x + v.a; }
+# Values for a flexible array member that can't grow, and for an array of no elements (C17 6.7.2.1p18, 6.7.9p3).
+open_member_1|a flexible array member has a value that there is no room for||struct S { int n; int d[]; }; void h(void*); void g(void) { struct S s = { 3, { 1, 2 } }; h(&s); }
+open_member_2|a flexible array member has a value that there is no room for||struct S { int n; int d[]; }; void h(void*); void g(void) { struct S s = { 3, 1, 2 }; h(&s); }
+open_member_right_1|ok||struct S { int n; int d[]; }; void h(void*); void g(void) { struct S s = { 3, {} }; h(&s); }
+open_member_right_2|ok||struct S { int n; int d[]; }; void h(void*); void g(void) { struct S s = { 3 }; h(&s); }
+open_member_3|a flexible array member has a value that there is no room for||struct S { int n; int d[]; }; void h(void*); void g(void) { struct S s = { .d = { 1 } }; h(&s); }
+open_member_4|a flexible array member has a value that there is no room for||struct S { int n; int d[]; }; void h(void*); void g(void) { struct S s = { .d[0] = 1 }; h(&s); }
+open_member_5|a flexible array member has a value that there is no room for||struct S { int n; int d[]; }; void h(void*); void g(void) { struct S s = { .d[2] = 1 }; h(&s); }
+open_member_6|a flexible array member has a value that there is no room for||struct S { int n; char d[]; }; void h(void*); void g(void) { struct S s = { 3, "abc" }; h(&s); }
+open_member_7|a flexible array member has a value that there is no room for||struct S { int n; char d[]; }; void h(void*); void g(void) { struct S s = { 3, "" }; h(&s); }
+open_member_8|a flexible array member has a value that there is no room for||struct S { int n; int d[]; }; void h(void*); void g(void) { h(&(struct S){ 3, { 1 } }); }
+open_member_right_3|ok||struct S { int n; int d[]; }; void h(void*); void g(void) { h(&(struct S){ 3 }); }
+open_member_right_4|ok||struct S { int n; int d[]; }; void h(void*); void g(void) { static struct S s = { 3, { 1, 2 } }; h(&s); }
+open_member_right_5|ok||struct S { int n; int d[]; }; struct S s = { 3, { 1, 2 } };
+open_member_9|a flexible array member has a value that there is no room for||struct S { int n; int d[]; }; struct T { struct S s; }; void h(void*); void g(void) { struct T t = { { 3, { 1 } } }; h(&t); }
+open_member_10|a flexible array member has a value that there is no room for||struct S { int n; int d[]; }; struct T { struct S s; }; struct T t = { { 3, { 1 } } };
+open_member_right_6|ok||struct S { int n; int d[0]; }; void h(void*); void g(void) { struct S s = { 3, { 1 } }; h(&s); }
+open_member_right_7|ok||struct S { int n; int d[0]; }; void h(void*); void g(void) { struct S s = { 3, {} }; h(&s); }
+open_member_right_8|ok||struct S { int n; int d[0]; int e; }; void h(void*); void g(void) { struct S s = { 3, {}, 5 }; h(&s); }
+open_member_right_9|ok||struct S { int n; int d[0]; int e; }; struct S s = { 3, { }, 5 };
+open_member_11|a flexible array member has a value that there is no room for||union U { int n; int d[]; }; void h(void*); void g(void) { union U s = { .d = { 1 } }; h(&s); }
+open_member_right_10|ok||void h(void*); void g(void) { int a[0] = { 1 }; h(a); }
+open_member_right_11|ok||void h(void*); void g(void) { int a[0] = {}; h(a); }
+open_member_right_12|ok||int a[0] = { 1 };
+open_member_12|a flexible array member has a value that there is no room for||struct S { int n; struct { int x; int d[]; } i; }; void h(void*); void g(void) { struct S s = { 3, { 4, { 1 } } }; h(&s); }
+open_member_right_13|ok||struct S { int n; int d[]; }; struct S s = { .d = { [2] = 1 } };
+open_member_right_14|ok||struct S { int n; int d[]; }; struct S s = { 3, { [2] = 1 } };
+open_member_right_15|ok||struct S { int n; int d[]; }; void h(void*); void g(void) { static struct S s = { .d = { [2] = 1 } }; h(&s); }
+open_member_13|a flexible array member has a value that there is no room for||struct S { int n; int d[]; }; struct T { int k; struct S s; }; struct T t = { .s.d[2] = 1 };
+open_member_14|a flexible array member has a value that there is no room for||struct S { int n; int d[]; }; struct T { int k; struct S s; }; void h(void*); void g(void) { struct T t = { .s.d[2] = 1 }; h(&t); }
+open_member_15|a flexible array member has a value that there is no room for||struct S { int n; int d[]; }; struct T { int k; struct S s; }; struct T t = { .s = { 1, { 2 } } };
+open_member_right_16|ok||struct S { int n; int d[]; }; struct T { int k; struct S s; }; struct T t = { .s = { 1, { } } };
+open_member_16|a flexible array member has a value that there is no room for||struct S { int n; int d[]; }; struct T { int k; struct S s; }; struct T t = { 1, 2, 3 };
+open_member_right_17|ok||struct S { int n; int d[]; }; struct S s = { 3, 1, 2 };
+open_member_right_18|ok||struct S { int n; int d[]; }; struct S s = { 3, 1 };
+open_member_right_19|ok||struct S { int n; char d[]; }; struct S s = { 3, "abc" };
+open_member_right_20|ok||struct S { int n; char d[]; }; struct S s = { 3, { "abc" } };
+open_member_17|a flexible array member has a value that there is no room for||struct S { int n; char d[]; }; struct T { struct S s; }; struct T t = { { 3, "abc" } };
+open_member_18|a flexible array member has a value that there is no room for||struct S { int n; char d[]; }; void h(void*); void g(void) { struct S s = { 3, { "abc" } }; h(&s); }
+open_member_19|a flexible array member has a value that there is no room for||struct S { int n; char d[]; }; void h(void*); void g(void) { struct S s = { .d = "abc" }; h(&s); }
+open_member_right_21|ok||struct S { int n; char d[0]; }; void h(void*); void g(void) { struct S s = { 3, { "abc" } }; h(&s); }
+open_member_right_22|ok||struct S { int n; char d[0]; }; void h(void*); void g(void) { struct S s = { .d = "abc" }; h(&s); }
+open_member_right_23|ok||struct S { int n; char d[0]; }; struct S s = { .d = "abc" };
+open_member_right_24|ok||struct S { int n; int d[0]; }; void h(void*); void g(void) { struct S s = { .d = { 1 } }; h(&s); }
+open_member_20|an array designator behind the array's end, or an empty range of them||struct S { int n; int d[0]; }; void h(void*); void g(void) { struct S s = { .d[0] = 1 }; h(&s); }
+open_member_21|an array designator behind the array's end, or an empty range of them||struct S { int n; int d[0]; }; void h(void*); void g(void) { struct S s = { .d = { [0] = 1 } }; h(&s); }
+open_member_22|an array designator behind the array's end, or an empty range of them||struct S { int n; int d[0]; }; struct S s = { .d = { [0] = 1 } };
+open_member_23|a flexible array member has a value that there is no room for||struct S { int n; int d[]; }; struct S s[2] = { { 3, { 1 } } };
+open_member_right_25|ok||struct S { int n; int d[]; }; struct S s[2] = { { 3 } };
+open_member_24|a flexible array member has a value that there is no room for||struct S { int n; struct { int x; int d[]; }; }; struct S s = { 3, { 4, { 1 } } };
+open_member_right_26|ok||struct S { int n; struct { int x; int d[]; }; }; struct S s = { 3, { 4 } };
+open_member_25|a flexible array member has a value that there is no room for||struct S { int n; struct { int x; int d[]; }; }; void h(void*); void g(void) { struct S s = { 3, { 4, { 1 } } }; h(&s); }
+open_member_26|a flexible array member has a value that there is no room for||struct S { int n; struct { int x; int d[]; }; }; void h(void*); void g(void) { struct S s = { 3, .d = { 1 } }; h(&s); }
+open_member_27|a flexible array member has a value that there is no room for||struct S { int n; int d[][2]; }; void h(void*); void g(void) { struct S s = { 3, { { 1, 2 } } }; h(&s); }
+open_member_right_27|ok||struct S { int n; int d[][2]; }; struct S s = { 3, { { 1, 2 }, { 3, 4 } } };
+open_member_right_28|ok||struct S { int n; int d[][2]; }; struct S s = { 3, 1, 2, 3, 4 };
+open_member_right_29|ok||struct P { int a, b; }; struct S { int n; struct P d[]; }; struct S s = { 3, { { 1, 2 }, { 3, 4 } } };
+open_member_28|a flexible array member has a value that there is no room for||struct P { int a, b; }; struct S { int n; struct P d[]; }; void h(void*); void g(void) { struct S s = { 3, { { 1, 2 }, { 3, 4 } } }; h(&s); }
+open_member_29|a flexible array member has a value that there is no room for||struct P { int a, b; }; struct S { int n; struct P d[]; }; void h(void*); void g(struct P p) { struct S s = { 3, { p } }; h(&s); }
+open_member_right_30|ok||int a[2][0] = { { 1 }, { 2 } };
+open_member_right_31|ok||void h(void*); void g(void) { int a[2][0] = { { 1 }, { 2 } }; h(a); }
+open_member_right_32|ok||int a[0] = { 1, 2 };
+open_member_right_33|ok||char a[0] = "abc";
+open_member_right_34|ok||void h(void*); void g(void) { char a[0] = "abc"; h(a); }
+open_member_right_35|ok||void h(void*); void g(void) { char a[0] = { "abc" }; h(a); }
+open_member_right_36|ok||_Thread_local struct { int n; int d[]; } s = { 3, { 1, 2 } };
+open_member_right_37|ok||struct S { int n; int d[]; }; extern struct S s; struct S s = { 3, { 1, 2 } };
+
+# Array designators (#6495).
+designator_file|an array designator behind the array's end, or an empty range of them||int a[2] = { [2] = 3 };
+designator_inner|an array designator behind the array's end, or an empty range of them||int a[2][2] = { [0][2] = 1 };
+designator_inner_first|an array designator behind the array's end, or an empty range of them||int a[1][1][1] = { [0][1][0] = 4 };
+designator_braced_row|an array designator behind the array's end, or an empty range of them||int a[2][2] = { [1] = { [2] = 1 } };
+designator_block|an array designator behind the array's end, or an empty range of them||void f(void) { int a[2] = { [2] = 3 }; (void)a; }
+designator_block_inner|an array designator behind the array's end, or an empty range of them||void f(void) { int a[2][2] = { [0][2] = 3 }; (void)a; }
+designator_static|an array designator behind the array's end, or an empty range of them||void f(void) { static int a[2] = { [2] = 3 }; (void)a; }
+designator_static_inner|an array designator behind the array's end, or an empty range of them||void f(void) { static int a[2][2] = { [0][2] = 3 }; (void)a; }
+designator_thread|an array designator behind the array's end, or an empty range of them||_Thread_local int a[2] = { [2] = 1 };
+designator_literal|an array designator behind the array's end, or an empty range of them||void f(void) { (void)(int[2]){ [2] = 1 }; }
+designator_literal_file|an array designator behind the array's end, or an empty range of them||int* p = (int[2]){ [2] = 1 };
+designator_literal_inner|an array designator behind the array's end, or an empty range of them||void f(void) { (void)(int[2][2]){ [0][2] = 1 }; }
+designator_string|an array designator behind the array's end, or an empty range of them||char a[2][2] = { [2] = "x" };
+designator_strings|an array designator behind the array's end, or an empty range of them||char* a[2] = { [1] = "ab", [2] = "c" };
+designator_large|array dimension reaches 2^31||int a[4] = { [4294967296] = 4 };
+designator_large_block|array dimension reaches 2^31||void f(void) { int a[4] = { [4294967297] = 4 }; (void)a; }
+designator_member|an array designator behind the array's end, or an empty range of them||struct S { int x[2]; } a = { .x[2] = 4 };
+designator_member_braced|an array designator behind the array's end, or an empty range of them||struct S { int x[2]; } a = { .x = { [2] = 4 } };
+designator_member_plain_braces|an array designator behind the array's end, or an empty range of them||struct S { int a[2]; int b; } s = { { [2] = 1 } };
+designator_member_block|an array designator behind the array's end, or an empty range of them||void f(void) { struct S { int n; int a[2]; } s[2] = { [1].a[2] = 3 }; (void)s; }
+designator_member_literal|an array designator behind the array's end, or an empty range of them||struct S { int a[2]; int b; }; int f(void) { return ((struct S){ .a[2] = 1 }).b; }
+designator_member_unsized|an array designator behind the array's end, or an empty range of them||void f(void) { struct S { int n; int a[2]; } s[] = { [2].a[3] = 3 }; (void)s; }
+designator_union_member|an array designator behind the array's end, or an empty range of them||union U { int n; int a[2]; } s = { .a[2] = 3 };
+designator_unnamed_member|an array designator behind the array's end, or an empty range of them||struct S { int n; struct { int a[2]; }; } s = { .a[2] = 3 };
+designator_zero_elements|an array designator behind the array's end, or an empty range of them||int a[0] = { [0] = 1 };
+designator_range|an array designator behind the array's end, or an empty range of them||int a[4] = { [1 ... 4] = 4 };
+designator_range_block|an array designator behind the array's end, or an empty range of them||void f(void) { int a[4] = { [1 ... 4] = 4 }; (void)a; }
+designator_range_inner|an array designator behind the array's end, or an empty range of them||int a[2][3] = { [0 ... 1][0 ... 3] = 4 };
+designator_range_empty|an array designator behind the array's end, or an empty range of them||int a[4] = { [2 ... 1] = 4 };
+designator_range_empty_unsized|an array designator behind the array's end, or an empty range of them||int a[] = { [3 ... 0] = 4 };
+designator_range_empty_block|an array designator behind the array's end, or an empty range of them||void f(void) { int a[] = { [3 ... 0] = 4 }; (void)a; }
+designator_negative|an array designator is negative||int a[2] = { [-1] = 1 };
+designator_negative_unsized|an array designator is negative||int a[] = { [-1] = 4 };
+designator_negative_block|an array designator is negative||void f(void) { int a[2] = { [-1] = 3 }; (void)a; }
+designator_negative_static|an array designator is negative||void f(void) { static int a[2] = { [-1] = 3 }; (void)a; }
+designator_negative_range|an array designator is negative||int a[4] = { [-1 ... 1] = 4 };
+designator_negative_literal|an array designator is negative||void f(void) { (void)(int[]){ [-1] = 1 }; }
+designator_negative_structs|an array designator is negative||void f(void) { struct S { int n; int a[2]; } s[] = { [-2].a[1] = 3 }; (void)s; }
+designator_negative_flexible|an array designator is negative||struct S { int n; int a[]; } s = { 1, { [-1] = 3 } };
+designator_struct|an array designator cannot initialize a type that is not an array||struct S { int x; }; struct S a = { [0] = 4 };
+designator_struct_block|an array designator cannot initialize a type that is not an array||void f(void) { struct S { int x; } a = { [0] = 3 }; (void)a; }
+designator_struct_of_array|an array designator cannot initialize a type that is not an array||struct S { int a[2]; int b; }; struct S s = { [0] = 1 };
+designator_scalar|an array designator cannot initialize a type that is not an array||int a = { [0] = 4 };
+designator_scalar_block|an array designator cannot initialize a type that is not an array||void f(void) { int* x = { [0] = 0 }; (void)x; }
+designator_scalar_member|an array designator cannot initialize a type that is not an array||struct S { int x; } a = { .x[0] = 4 };
+designator_pointer_member|an array designator cannot initialize a type that is not an array||struct S { int* x; } a = { .x[0] = 0 };
+designator_complex|an array designator cannot initialize a type that is not an array||double _Complex c = { [0] = 1.0 };
+designator_vector|an array designator cannot initialize a type that is not an array||typedef int V4 __attribute__((vector_size(16))); V4 v = { [1] = 2 };
+designator_right_0|ok||int a[2] = { [0] = 1, [1] = 2 };
+designator_right_1|ok||int a[] = { [3] = 1, 2 };
+designator_right_2|ok||int a[2][2] = { [0][1] = 1, 2 };
+designator_right_3|ok||struct S { int x[2], y; } a = { .x[1] = 1, 2 };
+designator_right_4|ok||int a[4] = { [1 ... 3] = 4, [0] = 1 };
+designator_right_5|ok||void f(void) { int a[2][3] = { [0 ... 1][0 ... 2] = 4 }; (void)a; }
+designator_right_6|ok||struct S { int n; int a[]; } s = { 1, { [2] = 3 } };
+designator_right_7|ok||void f(void) { struct S { int n; int a[2]; } s[] = { [2].a[1] = 3 }; (void)s; }
+designator_right_8|ok||char a[4] = { [1] = 1, [3] = 2 };
+designator_right_9|ok||char* a[] = { [2] = "ab", [0] = "c" };
+designator_right_10|ok||enum { N = 3 }; int a[N] = { [N - 1] = 1 };

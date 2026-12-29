@@ -149,7 +149,8 @@ module lower       src/buster/compiler/lower.c src/buster/compiler/lower_jumps.c
                    src/buster/compiler/lower_decl_phrase.c src/buster/compiler/lower_specifiers.c \
                    src/buster/compiler/lower_token_pairs.c src/buster/compiler/lower_dead_code.c src/buster/compiler/lower_atomic.c \
                    src/buster/compiler/lower_walk_expr.c src/buster/compiler/lower_walk_body.c src/buster/compiler/lower_entity.h \
-                   src/buster/compiler/lower_entity.c src/buster/compiler/lower_initializer.c src/buster/compiler/lower_asm.c
+                   src/buster/compiler/lower_entity.c src/buster/compiler/lower_initializer.c src/buster/compiler/lower_asm.c \
+                   src/buster/compiler/lower_overload.c
 module unit        src/buster/compiler/unit.c src/buster/compiler/tables.c
 module trace
 
@@ -232,7 +233,7 @@ moves lower        src/buster/compiler/engine.h wf_note_noreturn wf_set_tag_stru
                    BUSTER_WF_OFFSETOF_INDEXES BUSTER_WF_GOTO_LABEL_PLACED WfSwitchCase BUSTER_WF_ATTR_VIS_DEFAULT WfInitNote \
                    WfInitNotes BUSTER_WF_INIT_NOTE_BLOCK WfConstLit WfConstObject WfConstLeaf WfConstLocal* WfConstTables BUSTER_WF_MAX_CONST_* \
                    BUSTER_WF_CONST_IMAGE_* BUSTER_WF_CONST_LANE_BYTES WfGlobalLit WfGInit* BUSTER_WF_GINIT_MAX_LEVELS WfFnJob WfLazyProto \
-                   wf_protos_known wf_proto_is_known \
+                   wf_proto_is_known \
                    BUSTER_WF_INL_VARIADIC BUSTER_WF_INL_PARAMS_LAZY BUSTER_WF_INL_DATA_PACKED BUSTER_WF_INL_C99_ONLY BUSTER_WF_INL_KR_PROMOTED BUSTER_WF_INL_ALWAYS \
                    BUSTER_WF_INL_IN_TILE BUSTER_WF_LAZY_IN_TILE_BIT BUSTER_WF_LAZY_OFF_MASK \
                    WfDeferredInline wf_decl_vis wf_reset_decl_link_attrs wf_frame_sub BUSTER_WF_PROLOG_TRIM_MAX_MOPS BUSTER_WF_REALIGN_BYTES_MAX \
@@ -255,7 +256,7 @@ moves scan         src/buster/compiler/lex.c wf_char3_mid_lut wf_iota64 wf_ident
                    wf_pp_line_ends wf_pp_name_starts_cold wf_skip_hash_gap_cold \
                    wf_line_has_unclosed_bc* wf_tile_word_end wf_is_word_byte wf_tail_mask_* wf_skip_htab_simd16 \
                    wf_name_bound wf_name_mask wf_name_start_mask wf_newline_before_backslash wf_lone_returns \
-                   wf_lone_returns_256 wf_cr_* wf_bytes_here wf_src_make_writable_cold BUSTER_WF_CR_AHEAD \
+                   wf_lone_returns_256 wf_cr_* wf_bytes_here wf_src_make_writable_cold wf_test_no_text_memory BUSTER_WF_CR_AHEAD \
                    wf_ascii_lut_* BUSTER_WF_ASCII_LOW BUSTER_WF_CLS_* wf_op_first wf_op_second wf_op_merge_* BUSTER_WF_M_LO BUSTER_WF_M_HI wf_shift1_64 WfLexOperators \
                    wf_lex_operators_cold cxx_lex_lt_colon_cold wf_splice_joins wf_if_skip_ws wf_if_skip_cmt_cold wf_if_splice_skip_cold \
                    wf_num_is_lazy_non_int_slow wf_num_end wf_num_covers_cold wf_num_head_cold wf_classify_define_le64 \
@@ -279,7 +280,8 @@ moves pp           src/buster/compiler/intern.c wf_id_needs_dyn_line wf_lookup_i
 moves lex          src/buster/compiler/intern.c wf_late_define wf_late_line wf_late_class
 moves pp           src/buster/compiler/lex.c wf_hdr_guard_note_cold wf_pp_params_check_cold \
                    wf_pp_redef_raw_same_cold wf_pp_va_args_check_cold wf_pp_redef_tok_over_cold wf_pp_hashes_check_cold wf_pp_name_over_cold wf_pp_name_same_cold \
-                   wf_pp_names_param_cold wf_pp_number_over_cold WfIfQuery wf_if_query_* wf_if_dead_query_cold BUSTER_WF_IF_QUER*
+                   wf_pp_names_param_cold wf_pp_number_over_cold WfIfQuery wf_if_query* wf_if_dead_query_cold wf_if_dead_call_end wf_if_plain_operand BUSTER_WF_IF_QUER* \
+                   wf_pp_binop_prec wf_pp_prec BUSTER_WF_PP_PREC_PREFIX
 moves object       src/buster/compiler/encode.c wf_elf_* wf_add_sym_id wf_data_reloc_* wf_add_data_reloc_cold wf_clear_data_reloc_cold \
                    WfSameFile wf_is_file_* wf_file_id wf_is_input_cold \
                    wf_append_tls_relocs_cold wf_label_data_ahead wf_label_data_drop_cold wf_label_data_add_cold wf_fold_local_text_relocs \
@@ -481,6 +483,7 @@ hook   lower      capture    function   wf_opt_own_names buster-opt wf_opt_b1_te
 hook   lower      capture    function   wf_opt_record_file_decl_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_record_struct_fields_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_record_typedef_struct_cold buster-opt wf_opt_b1_test
+hook   lower      capture    function   wf_opt_rename_fn_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_store_names buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_wide_class_cold buster-opt wf_opt_b1_test
 hook   lower      capture    inline     wf_opt_is_atomic_tok buster-opt wf_opt_b1_test
@@ -497,6 +500,7 @@ hook   lower      capture    field      WfOptFnDesc.fenv_access buster-opt wf_op
 hook   lower      capture    field      WfOptFnDesc.flags buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.name_id buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.nparams buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptFnDesc.ov_limit buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.param_off buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.pragma_pack buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.tok_count buster-opt wf_opt_b1_test

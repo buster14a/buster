@@ -94,6 +94,12 @@ page. A batch has the first 96 KiB of each object, a large one 160 KiB, at the e
 little more than units of that kind use, and grow into the memory of the header text. A table that grows past 1 MiB gets room for 8 MiB at
 once: what it doesn't touch costs nothing in huge pages, and each copy takes new ones. In a batch a table doubles, and the headers' text never
 starts again in front of a table that grew (`vfs_floor`).
+**`-DBUSTER_WF_CHECK_TABLES=1`** (`wf_gates`' ASan+UBSan and MSan drivers have it) looks for the two mistakes that growing tables invite. Every table that
+can grow and the tile start as small as a small unit's and grow by a sixteenth, large ones by a quarter, so that they move often. What they leave is overwritten, so a pointer that is
+kept across a move reads garbage. And 64 bytes behind each column may not be written: the process ends with the table's number if they were, at the
+table's next move or at the end of the unit. `values/nested_room.c` has a record whose members went past the end, over the types of the unit's arrays: room
+was asked for once for eight members, and one of them was a record whose own members were read only then. The texts and plans of macros and the signatures of
+functions keep their old place, as who holds one while others are made reads on there; nothing changes them.
 With `--wf-pipe` every table and the tile have their full size before the two threads start, and only the front end's thread takes memory
 there. These layouts work with ordinary pages when huge pages are unavailable.
 
@@ -492,7 +498,7 @@ walk are in `compiler/pp.c`). Of musl's 294,066 header declarations in 1,336 uni
     one name stays, a unit that isn't there ends the batch at its place, and a manifest gives the same objects;
   - `spell` (#6326): `#` and `##` on every kind of constant, in units whose own strings differ in length, so that one written over a kept
     plan's text shows; one value in five spellings, and empty arguments. Each unit must spell its string as clang does. `ldstr` keeps
-    `1.2500L` as it is written;
+    `1.2500L` as it is written, and `wide` the prefix of a string that a header's macro makes (`L ## x`), which the recording has to copy with the text;
   - `paste` ([#6207](https://github.com/buster14a/buster/issues/6207)): macros' plans with a paste in a call's argument, taken over from
     the units before, whose names other units define otherwise;
   - `quals` ([#6008](https://github.com/buster14a/buster/issues/6008)): two headers in turn give the same names different qualifiers

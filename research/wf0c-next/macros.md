@@ -379,8 +379,10 @@ look and in front of another file, were right without it, too.
 Calls whose `)` comes from another tile, another file or behind a directive had no fault. `cutfuzz.py`: 10,600 programs, each at eight sizes of a tile. For 36 of the last 9,000, all of which
 clang refuses, the build isn't as main or isn't the same at each size: 29 that main takes and the build refuses, one the other way round (`V(L(,,))+` over four headers, where a macro's
 text opens a call), and 6 where a call that a macro's text opens never ends, and its name comes twice at one size of a tile. Main has that, too (`#define L F`, `#define G L(G`, `G(2`).
-A `(` stays open in such a file, so a compile refuses it at every size.
+One parenthesis has no partner in each of these files, so a compile refuses them at every size.
 
 No driver goes on behind a file that failed: `buster-cc`, `buster-opt`, `buster-wf` and the manifest all stop there. `errbatch.py` therefore takes a build of `buster-cc` that does, by
 one line in `app/cc.c`, and compares each file of a batch with that file alone. Its files share a header with 26 macros, some with a faulty text.
+A second build looks at every file of a batch twice, by one line in `wf_compile_unit`, not only at those that need it. The objects of 1,589 files (lua33, ctest220, musl1336) are main's
+with it, and 2,500 batches of errbatch.py and 1,500 of zerofuzz.py are right. In 1,500 of replayfuzz.py only 8 files differ from main's, alone, by a `__LINE__` that `f1313c6d` put right.
 `zerofuzz.py` has static objects whose values turn out to be zero, against clang's bytes, and against the same file behind another one in a batch.

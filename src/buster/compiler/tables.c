@@ -540,7 +540,7 @@ enum
     X(RO_STR, ro_str_memory)
 
 // The two as the first two plans have them, so that the compiler adds up where each column lies.
-#define BUSTER_WF_X(plan, table, field) _Alignas(64) uint8_t field[((size_t)WF_CAP_##plan##_##table + WF_SLACK_##table) * WF_BYTES_##field];
+#define BUSTER_WF_X(plan, table, field) _Alignas(64) uint8_t field[((size_t)WF_CAP_##plan##_##table + WF_SLACK_##table) * WF_BYTES_##field + BUSTER_WF_TABLE_ZONE];
 typedef struct WfFrontSmall WfFrontSmall;
 struct WfFrontSmall
 {
@@ -559,7 +559,7 @@ struct WfFrontMedium
 typedef struct WfReserve WfReserve;
 struct WfReserve
 {
-#define BUSTER_WF_Y(table, field) _Alignas(4096) uint8_t field[((size_t)WF_CAP_SMALL_##table + WF_SLACK_##table) * WF_BYTES_##field];
+#define BUSTER_WF_Y(table, field) _Alignas(4096) uint8_t field[((size_t)WF_CAP_SMALL_##table + WF_SLACK_##table) * WF_BYTES_##field + BUSTER_WF_TABLE_ZONE];
     BUSTER_WF_RESERVE_COLUMNS(BUSTER_WF_Y)
 #undef BUSTER_WF_Y
 };
@@ -686,7 +686,7 @@ static inline uint32_t wf_plan_tile_tokens(WfPlan plan)
         [WF_PLAN_BATCH] = BUSTER_WF_TILE_BATCH,
         [WF_PLAN_BATCH_LARGE] = BUSTER_WF_TILE_BATCH_LARGE,
     };
-    return tokens[plan];
+    return tokens[BUSTER_WF_CHECK_TABLES ? WF_PLAN_SMALL : plan];
 }
 
 // Every table and the tile as large as they get: two threads use them in the pipe, where none may move. Its string pool has the labels at
@@ -755,6 +755,40 @@ static WfPlan wf_plan_of(uint32_t init_flags)
     return plan;
 }
 
+// How many entries TABLE starts with under PLAN.
+static inline uint32_t wf_plan_cap(WfPlan plan, uint32_t table)
+{
+    uint32_t cap = wf_plan_caps[plan][table];
+#if BUSTER_WF_CHECK_TABLES
+    const uint32_t small = wf_plan_caps[WF_PLAN_SMALL][table];
+    cap = table < WF_TABLE_KEPT && wf_tables[table].most != 0u && small < cap ? small : cap;
+#endif
+    return cap;
+}
+
+#if BUSTER_WF_CHECK_TABLES
+// Marks the zones behind the columns of the tables that can grow, or without START looks whether anybody wrote there.
+static void wf_check_tables(WfEngine* eng, bool start)
+{
+    for (uint32_t i = 0u; i < BUSTER_WF_COLUMN_COUNT; i += 1u)
+    {
+        const WfColumn* const c = &wf_columns[i];
+        const WfTable* const t = c->table < WF_TABLE_KEPT ? &wf_tables[c->table] : NULL;
+        if (t != NULL && t->most != 0u && *wf_table_field(eng, t->cap) != 0u)
+        {
+            const uint64_t room = (uint64_t)*wf_table_field(eng, t->cap) + t->slack;
+            uint8_t* place;
+            memcpy(&place, (uint8_t*)eng + (size_t)c->at * 8u, sizeof(place));
+            if (start && place != NULL)
+            {
+                memset(place + room * c->bytes, BUSTER_WF_TABLE_MARK, BUSTER_WF_TABLE_ZONE);
+            }
+            wf_check_zone(eng, c, room);
+        }
+    }
+}
+#endif
+
 // The bytes of the columns that PLAN has in REGION.
 static uint64_t wf_region_bytes(WfPlan plan, WfRegion region)
 {
@@ -763,7 +797,7 @@ static uint64_t wf_region_bytes(WfPlan plan, WfRegion region)
     {
         const WfColumn* const c = &wf_columns[i];
         const uint32_t slack = c->table < WF_TABLE_KEPT ? wf_tables[c->table].slack : 0u;
-        bytes += wf_plan_regions[plan][c->class] == region ? ((uint64_t)wf_plan_caps[plan][c->table] + slack) * c->bytes : 0u;
+        bytes += wf_plan_regions[plan][c->class] == region ? ((uint64_t)wf_plan_cap(plan, c->table) + slack) * c->bytes + 2u * BUSTER_WF_TABLE_ZONE : 0u;
     }
     return bytes;
 }
@@ -772,7 +806,7 @@ static inline void wf_keep_caps(WfEngine* eng, WfPlan plan)
 {
     for (uint32_t i = 0u; i < WF_TABLE_KEPT; i += 1u)
     {
-        *wf_table_field(eng, wf_tables[i].cap) = wf_plan_caps[plan][i];
+        *wf_table_field(eng, wf_tables[i].cap) = wf_plan_cap(plan, i);
     }
 }
 
@@ -785,7 +819,8 @@ static bool wf_allocate_columns(WfEngine* eng, WfPlan plan, WfSlab* const* regio
     {
         const WfColumn* const c = &wf_columns[i];
         const uint32_t slack = c->table < WF_TABLE_KEPT ? wf_tables[c->table].slack : 0u;
-        const uint64_t bytes = ((uint64_t)wf_plan_caps[plan][c->table] + slack) * c->bytes;
+        const uint64_t entries = (uint64_t)wf_plan_cap(plan, c->table) + slack;
+        const uint64_t bytes = entries != 0u ? entries * c->bytes + BUSTER_WF_TABLE_ZONE : 0u;
         void* const at = wf_slab_alloc(regions[wf_plan_regions[plan][c->class]], bytes, bytes != 0u ? (c->table == WF_TABLE_ELF_OUT ? BUSTER_WF_HUGE_PAGE : UINT64_C(1) << c->align) : 1u);
         memcpy((uint8_t*)eng + (size_t)c->at * 8u, &at, sizeof(at));
         ok = ok && at != NULL;

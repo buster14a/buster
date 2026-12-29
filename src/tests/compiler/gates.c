@@ -2134,6 +2134,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[2][k++] = "-fsanitize=address,undefined";
     av[2][k++] = "-fno-omit-frame-pointer";
     av[2][k++] = "-DBUSTER_WF_CHECK_LABELS=1";
+    av[2][k++] = "-DBUSTER_WF_CHECK_TABLES=1";
     av[2][k++] = "-Wall";
     av[2][k++] = "-Wextra";
     av[2][k++] = "-Werror";
@@ -2179,6 +2180,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
         av[i][k++] = i == 4u ? "-fsanitize=memory" : "-fsanitize=thread";
         if (i == 4u)
         {
+            av[i][k++] = "-DBUSTER_WF_CHECK_TABLES=1";
             av[i][k++] = "-fsanitize-memory-track-origins=2";
         }
         av[i][k++] = "-fno-omit-frame-pointer";
@@ -6006,6 +6008,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "empty_init",
                                 "open_array_len",
                                 "init_again",
+                                "init_none",
                                 "init_outer",
                                 "init_places",
                                 "init_range_gnu",

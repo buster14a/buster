@@ -44,13 +44,6 @@ static uint32_t wf_src_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, u
     return off;
 }
 
-#if !BUSTER_WF_CXX
-#if BUSTER_WF_ENABLE_TRACE
-// Test hook: with --no-trigraph-memory a text with trigraphs isn't made writable, so a mapped one stays read-only.
-static bool wf_test_no_trigraph_memory;
-#endif
-#endif
-
 // Rewrites lone carriage returns ('\r' not followed by '\n') to '\n' in place in the bytes from FIRST to LAST of the N at S
 // (#6654). Where these two are inside the text, a byte that isn't part of a splice stands before them (wf_cr_border).
 // Restores `\<LF><CR>` as `\<CR><LF>` (matching main and clang inside #define); behind `\<CR><LF>` a '\r' is a newline of its
@@ -274,7 +267,7 @@ static uint32_t wf_replace_trigraphs_cold(WfEngine* eng, uint8_t* s, uint32_t n)
         {
             const uintptr_t from = (uintptr_t)(s + i) & ~(uintptr_t)4095u;
 #if BUSTER_WF_ENABLE_TRACE
-            const bool ask = !wf_test_no_trigraph_memory;
+            const bool ask = !wf_test_no_text_memory;
 #else
             const bool ask = true;
 #endif
@@ -22856,7 +22849,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(WfEngine* eng, uin
 static inline void wf_pp_stream_literals(const WfEngine* eng, WfPpTok* out, uint32_t text, uint32_t n, uint32_t soff)
 {
     const __m512i step = _mm512_setr_epi32(0, 16, 0, 0, 1, 17, 0, 0, 2, 18, 0, 0, 3, 19, 0, 0);
-    const __m512i place = _mm512_maskz_set1_epi32((__mmask16)0x4444u, (int)soff);
+    const __m512i place = _mm512_maskz_mov_epi32((__mmask16)0x4444u, _mm512_set1_epi32((int)soff));
 #pragma clang loop unroll(disable)
     for (uint32_t i = 0u; i < n; i += 16u)
     {
@@ -22867,7 +22860,7 @@ static inline void wf_pp_stream_literals(const WfEngine* eng, WfPpTok* out, uint
         const __m512i datas = _mm512_loadu_si512((const void*)(eng->pp_tok_data + text + i));
         for (uint32_t k = 0u; k < 4u; k += 1u)
         {
-            const __m512i four = _mm512_maskz_permutex2var_epi32((__mmask16)0x3333u, heads, _mm512_add_epi32(step, _mm512_set1_epi32((int)(4u * k))), datas);
+            const __m512i four = _mm512_maskz_mov_epi32((__mmask16)0x3333u, _mm512_permutex2var_epi32(heads, _mm512_add_epi32(step, _mm512_set1_epi32((int)(4u * k))), datas));
             _mm512_storeu_si512((void*)(out + i + 4u * k), _mm512_or_si512(four, place));
         }
     }
@@ -23129,7 +23122,7 @@ static inline uint32_t wf_pp_stream_to_tile(uint8_t* out_k, uint32_t* out_d, con
         const __mmask16 none = _mm_cmpeq_epi8_mask(kinds, _mm_set1_epi8((char)WF_TOK_OTHER)) | _mm_cmpeq_epi8_mask(kinds, _mm_set1_epi8((char)WF_TOK_PP_EMPTY)) |
                                _mm_cmpeq_epi8_mask(kinds, _mm_set1_epi8((char)WF_TOK_PP_PLACEMARKER));
         const __mmask16 keep = (__mmask16)(_bzhi_u32(UINT32_MAX, count) & ~(uint32_t)none);
-        _mm_storeu_si128((__m128i*)(void*)(out_k + out_n), _mm_maskz_compress_epi8(keep, kinds));
+        _mm_storeu_si128((__m128i*)(void*)(out_k + out_n), _mm512_castsi512_si128(_mm512_maskz_compress_epi8(keep, _mm512_castsi128_si512(kinds))));
         _mm512_storeu_si512((void*)(out_d + out_n), _mm512_maskz_compress_epi32(keep, datas));
         floats |= keep & _mm_cmpeq_epi8_mask(kinds, _mm_set1_epi8((char)WF_TOK_FLOAT));
         out_n += (uint32_t)_mm_popcnt_u32(keep);
@@ -25016,7 +25009,7 @@ static __attribute__((noinline)) bool wf_pp_plan_run_calls(WfSoaCtx* ctx, uint8_
 
 BUSTER_WF_WARM_FE
 static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
-    WfSoaCtx* ctx, uint32_t mid, const WfMacro* mac, const WfPpTmpl* tmpl,
+    WfSoaCtx* ctx, uint32_t mid, const WfPpTmpl* tmpl,
     const uint8_t* src_k, const uint32_t* src_d, uint32_t src_end_flags,
     uint32_t next_i, const uint32_t* in_arg_s, const uint32_t* in_arg_e, uint16_t arg_mac_mask)
 {
@@ -25031,7 +25024,7 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
     bool prep_ok = true;
     uint32_t res_next = UINT32_MAX;
 
-    if (mac->mac_kind == WF_MAC_FUNC)
+    if (eng->macros[mid].mac_kind == WF_MAC_FUNC)
     {
         _mm512_storeu_si512((void*)sa.arg_s, _mm512_loadu_si512((const void*)in_arg_s));
         _mm512_storeu_si512((void*)sa.arg_e, _mm512_loadu_si512((const void*)in_arg_e));
@@ -25091,8 +25084,9 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
     if (prep_ok)
     {
         const uint64_t prev_bloom = ctx->active_bloom;
-        ctx->active_ids[ctx->active_cnt++] = mac->ident_id;
-        ctx->active_bloom = prev_bloom | (UINT64_C(1) << (mac->ident_id & 63u));
+        const uint32_t ident_id = eng->macros[mid].ident_id; // an argument that uses a waiting macro can move the rows
+        ctx->active_ids[ctx->active_cnt++] = ident_id;
+        ctx->active_bloom = prev_bloom | (UINT64_C(1) << (ident_id & 63u));
         const uint32_t on0 = ctx->out_n;
         uint32_t on = on0;
         const uint8_t* const bks = eng->pp_tok_kind + tmpl->lit_off;
@@ -25955,7 +25949,7 @@ static uint32_t wf_pp_exec_mac_soa(
             if (mac->mac_kind != WF_MAC_FUNC)
             {
                 res_next = wf_pp_exec_tmpl_slow_cold(
-                    ctx, mid, mac, tmpl, src_k, src_d, src_end_flags, in_i + 1u, NULL, NULL, 0u);
+                    ctx, mid, tmpl, src_k, src_d, src_end_flags, in_i + 1u, NULL, NULL, 0u);
             }
             else
             {
@@ -26064,7 +26058,7 @@ static uint32_t wf_pp_exec_mac_soa(
                     else
                     {
                         res_next = wf_pp_exec_tmpl_slow_cold(
-                            ctx, mid, mac, tmpl, src_k, src_d, src_end_flags, next_i, arg_s, arg_e, arg_mac_mask);
+                            ctx, mid, tmpl, src_k, src_d, src_end_flags, next_i, arg_s, arg_e, arg_mac_mask);
                     }
                 }
             }
@@ -26138,7 +26132,7 @@ static uint32_t wf_pp_exec_mac_soa(
                                        &va_tmpl, va_arg_s, va_arg_e, &va_mac_mask, &va_next_i, &va_pdep_slot))
         {
             res_next = wf_pp_exec_tmpl_slow_cold(
-                ctx, mid, mac, &va_tmpl, src_k, src_d, src_end_flags, va_next_i,
+                ctx, mid, &va_tmpl, src_k, src_d, src_end_flags, va_next_i,
                 va_arg_s, va_arg_e, va_mac_mask);
             if (res_next != UINT32_MAX && BUSTER_UNLIKELY(eng->hdr_rec_active))
             {
