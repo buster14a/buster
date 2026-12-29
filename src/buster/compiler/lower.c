@@ -4623,11 +4623,17 @@ static void wf_declare_unread_cold(WfEngine* eng, uint32_t p, uint32_t end, WfWa
 }
 
 // Declares what the step of a `for` defines, the tokens [p, end), in front of the body. `sizeof(enum { K })` has seven tokens.
+BUSTER_WF_PRESERVE_RARE
+static void wf_declare_step_cold(WfEngine* eng, uint32_t p, uint32_t end)
+{
+    wf_declare_unread_cold(eng, p, end, wf_walk_type());
+}
+
 static inline void wf_declare_step(WfEngine* eng, uint32_t p, uint32_t end)
 {
     if (BUSTER_UNLIKELY(end - p >= 7u))
     {
-        wf_declare_unread_cold(eng, p, end, wf_walk_type());
+        wf_declare_step_cold(eng, p, end);
     }
 }
 
@@ -28818,7 +28824,7 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
             const uint8_t for_bd = bdepths[p];
             const uint32_t for_undo = eng->undo_count;
             const uint32_t for_tag = (uint32_t)eng->tag_undo_count;
-            wf_hold_statements(eng);
+            wf_hold_statements(eng, for_tag);
             p += 1u;
             const uint32_t init_s = p;
             p = wf_next_bit(tile->semi_mask, p, body_end);
@@ -29466,14 +29472,13 @@ static uint64_t wf_stmt_ctrl_warm(WfEngine* eng, uint32_t p, uint32_t ctrl_sp)
         result = wf_stmt_case_default_cold(eng, p, ctrl_sp, k);
         done = true;
     }
-    else if (k == WF_TOK_KW_FOR && p + 1u < body_end && kinds[p + 1u] == WF_TOK_LPAREN)
+    else if (k == WF_TOK_KW_FOR && p + 1u < body_end && kinds[p + 1u] == WF_TOK_LPAREN && BUSTER_LIKELY(eng->tag_undo_count == 0u))
     {
+        // Where the function has tags, wf_lower_stmt_other_cold reads it, which ends them.
         p += 1u;
         const uint8_t pd = pdepths[p];
         const uint8_t for_bd = bdepths[p];
         const uint32_t for_undo = eng->undo_count;
-        const uint32_t for_tag = (uint32_t)eng->tag_undo_count;
-        wf_hold_statements(eng);
         p += 1u;
         const uint32_t init_s = p;
         p = wf_next_bit(tile->semi_mask, p, body_end);
@@ -29547,7 +29552,7 @@ static uint64_t wf_stmt_ctrl_warm(WfEngine* eng, uint32_t p, uint32_t ctrl_sp)
                 top_bd = bdepths[p];
             }
             wf_declare_step(eng, step_s, step_e);
-            wf_ctrl_push_mark(&ctrl[ctrl_sp++], 4u, top_bd, lbl_head, lbl_end, step_s, step_e, for_undo, for_tag);
+            wf_ctrl_push_mark(&ctrl[ctrl_sp++], 4u, top_bd, lbl_head, lbl_end, step_s, step_e, for_undo, 0u);
             eng->ctrl_sp = ctrl_sp;
             result = BUSTER_UNLIKELY(known == BUSTER_WF_COND_NEVER) ? wf_close_known_for_cold(eng, p, ctrl_sp)
                                                                     : ((uint64_t)((ctrl_sp << 8) | (uint32_t)top_bd) << 32) | (uint64_t)p;
