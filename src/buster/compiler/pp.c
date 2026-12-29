@@ -16962,7 +16962,7 @@ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t 
         count = 0u;
     }
     bool binds = false;
-    if (ok && count - 1u < 64u && wf_pp_if_is_plain(_mm512_loadu_si512((const void*)(eng->pp_tok_kind + m->tok_start)), count, &binds))
+    if (ok && count - 1u < 64u && wf_pp_if_is_plain(_mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), count), (const void*)(eng->pp_tok_kind + m->tok_start)), count, &binds))
     {
         // The usual body: only its names are left to look at, and that no parameter is `#`'s.
         const uint64_t all = _bzhi_u64(~UINT64_C(0), count);
