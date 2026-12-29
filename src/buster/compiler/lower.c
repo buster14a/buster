@@ -34886,7 +34886,8 @@ static inline uint64_t wf_inl_need_toks(const WfEngine* eng, uint32_t tok_count)
 
 static inline bool wf_inl_store_fits(const WfEngine* eng, uint32_t tok_count)
 {
-    return wf_inl_need_toks(eng, tok_count) <= eng->inl_tok_cap;
+    const uint64_t need = wf_inl_need_toks(eng, tok_count);
+    return need <= eng->inl_tok_cap && (eng->lazy_static_fns || need <= eng->inl_kind_cap);
 }
 
 BUSTER_WF_COLD
@@ -35113,6 +35114,7 @@ BUSTER_WF_PRESERVE_COLD
 static bool wf_grow_inl_cold(WfEngine* eng, uint32_t min_defs, uint32_t min_toks)
 {
     bool ok = min_defs <= eng->inl_def_cap || wf_grow_cold(eng, WF_TABLE_INL_DEF, min_defs);
+    ok = ok && (eng->lazy_static_fns || min_toks <= eng->inl_kind_cap || wf_grow_cold(eng, WF_TABLE_INL_KIND, min_toks));
     if (ok && min_toks > eng->inl_tok_cap)
     {
         ok = wf_grow_cold(eng, WF_TABLE_INL_TOK, min_toks);
@@ -35188,6 +35190,7 @@ static bool wf_defer_static_inline_store_cold(
                 eng->inl_data = (uint32_t*)tm;
                 eng->inl_kind = (uint8_t*)tm + (size_t)tcap * 4u;
                 eng->inl_tok_cap = tcap;
+                eng->inl_kind_cap = tcap;
             }
         }
         if (!done)

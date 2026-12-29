@@ -146,7 +146,7 @@ static int wf_cc_main(int argc, char** argv)
         uint64_t single_sz = 0u;
         uint64_t single_pre_got = 0u;
         bool have_prebuf = false;
-        uint32_t init_flags = BUSTER_WF_INIT_ALREADY_ZERO | (in_count > 1u ? BUSTER_WF_INIT_BATCH : 0u);
+        uint32_t init_flags = BUSTER_WF_INIT_ALREADY_ZERO | wf_batch_init_flags(in_count);
         if (in_count == 1u && !wf_path_is_special_input(in_files[0]))
         {
             single_fd = open(in_files[0], O_RDONLY);
@@ -272,7 +272,6 @@ static int wf_cc_main(int argc, char** argv)
             }
             bool ready = wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, init_flags);
             eng.batch_mode = in_count > 1u; // on which the optimizer's memory depends
-            eng.batch_large = in_count >= BUSTER_WF_BATCH_LARGE;
             ready = ready && wf_opt_init_cold(&eng, &wf_opt_ctx, &cfg);
             if (!ready)
             {
