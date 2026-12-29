@@ -150,6 +150,43 @@ char ps_wrap_mix[2][4] = { _Generic(0, int: "ab"), _Generic(0, int: 'x', double:
 const char* ps_wrap_ptrs[3] = { __extension__ "wp0", _Generic(0, int: "wp1"), __builtin_choose_expr(1, "wp2", 0) };
 _Bool ps_wrap_bools[3] = { __extension__ "wb0", _Generic(0, int: "wb1"), 0 };
 
+// Deeply nested (40-level) left- and right-leaning `__builtin_choose_expr`, conditional commas (#6672),
+// brace-elided structs/unions/unsized struct arrays, and valid `(void)struct` in untaken arms (#6722).
+#define PS_CL5(x) __builtin_choose_expr(1, __builtin_choose_expr(1, __builtin_choose_expr(1, __builtin_choose_expr(1, __builtin_choose_expr(1, (x), 0), 0), 0), 0), 0)
+#define PS_CL20(x) PS_CL5(PS_CL5(PS_CL5(PS_CL5(x))))
+#define PS_CL40(x) PS_CL20(PS_CL20(x))
+#define PS_CR5(x) __builtin_choose_expr(0, 0, __builtin_choose_expr(0, 0, __builtin_choose_expr(0, 0, __builtin_choose_expr(0, 0, __builtin_choose_expr(0, 0, (x))))))
+#define PS_CR20(x) PS_CR5(PS_CR5(PS_CR5(PS_CR5(x))))
+#define PS_CR40(x) PS_CR20(PS_CR20(x))
+
+struct PsInner
+{
+    char s[8];
+};
+struct PsOuter
+{
+    struct PsInner in;
+    int x;
+};
+struct PsOuterU
+{
+    union Either u;
+    long x;
+};
+
+char ps_deep_untaken_l[8] = __builtin_choose_expr(1, "dl40", PS_CL40(0));
+char ps_deep_untaken_r[8] = __builtin_choose_expr(1, "dr40", PS_CR40(0));
+char ps_deep_taken_l[] = PS_CL40("tl40");
+char ps_deep_taken_r[] = PS_CR40("tr40");
+char ps_qcomma[] = __builtin_choose_expr(0 ? 1, 0 : 1, "qcm", "no");
+char ps_qcomma_gen[] = _Generic(0 ? 1, 2 : 3.0, double: __builtin_choose_expr(0 ? 1, 0 : 1, "qcg", 0), default: 0);
+char ps_void_cast_untaken[] = __builtin_choose_expr(1, "vcs", (void)ps_wrap_rec);
+char ps_tag_in_choose[] = __builtin_choose_expr(sizeof(struct PsTagChoose { int k; }) == 4, "tag", "no");
+int ps_tag_in_choose_sz = (int)sizeof(struct PsTagChoose);
+struct PsOuter ps_wrap_outer = { __builtin_choose_expr(1, "abc", 0), 42 };
+struct PsOuterU ps_wrap_outer_u = { __builtin_choose_expr(1, "def", 0), 43 };
+struct Rec ps_wrap_elided_recs[] = { __builtin_choose_expr(1, "er0", 0), 1, __builtin_choose_expr(0, 0, "er1"), 2 };
+
 enum PsEnum
 {
     PS_ONE = 1
@@ -272,6 +309,18 @@ void ps_globals(void)
     ps_report("ps_wrap_ptrs[1]", ps_wrap_ptrs[1], 4);
     ps_report("ps_wrap_ptrs[2]", ps_wrap_ptrs[2], 4);
     REPORT(ps_wrap_bools);
+    REPORT(ps_deep_untaken_l);
+    REPORT(ps_deep_untaken_r);
+    REPORT(ps_deep_taken_l);
+    REPORT(ps_deep_taken_r);
+    REPORT(ps_qcomma);
+    REPORT(ps_qcomma_gen);
+    REPORT(ps_void_cast_untaken);
+    REPORT(ps_tag_in_choose);
+    REPORT(ps_tag_in_choose_sz);
+    REPORT(ps_wrap_outer);
+    REPORT(ps_wrap_outer_u);
+    REPORT(ps_wrap_elided_recs);
 }
 
 unsigned long ps_sum(void)
@@ -408,6 +457,40 @@ void ps_locals(int x)
         sizeof t;
     });
     REPORT(w_stex_sz);
+    struct PsOuter l_outer = { __builtin_choose_expr(1, "abc", 0), 42 + x };
+    struct PsOuterU l_outer_u = { __builtin_choose_expr(1, "def", 0), 43 + x };
+    struct Rec l_elided_sized[2] = { __builtin_choose_expr(1, "ls0", 0), 1 + x, __builtin_choose_expr(0, 0, "ls1"), 2 + x };
+    struct Rec l_elided_unsized[] = { __builtin_choose_expr(1, "lu0", 0), 3 + x, __builtin_choose_expr(0, 0, "lu1"), 4 + x };
+    struct Rec l_mix_whole[] = { __builtin_choose_expr(1, rec, "no"), __builtin_choose_expr(0, rec, "yes"), 7 + x };
+    char l_deep_l[8] = __builtin_choose_expr(1, "ldl", PS_CL40(0));
+    char l_deep_r[8] = __builtin_choose_expr(1, "ldr", PS_CR40(0));
+    char l_deep_taken[] = PS_CL40("ltl");
+    struct PsOuter l_deep_outer = { PS_CL40("ldo"), 99 };
+    char l_untaken_stex[] = __builtin_choose_expr(1, "stx", ({ int z = 9; z; }));
+    char l_qcomma[] = __builtin_choose_expr(0 ? 1, 0 : 1, "lqc", "no");
+    char l_void_cast[] = __builtin_choose_expr(1, "lvc", (void)rec);
+    char l_fb_choose[8] = { __builtin_choose_expr(sizeof(struct PsFbChoose { int k; }) == 4, 'A', 'B'), 'C' };
+    char l_fb_gen[8] = { _Generic((struct PsFbGen { int k; }){ 0 }, struct PsFbGen: 'D', default: 'E'), 'F' };
+    struct PsFbChoose l_fb_c = { 11 };
+    struct PsFbGen l_fb_g = { 12 };
+    REPORT(l_outer);
+    REPORT(l_outer_u);
+    REPORT(l_elided_sized);
+    REPORT(l_elided_unsized);
+    REPORT(l_mix_whole);
+    REPORT(l_deep_l);
+    REPORT(l_deep_r);
+    REPORT(l_deep_taken);
+    REPORT(l_deep_outer);
+    REPORT(l_untaken_stex);
+    REPORT(l_qcomma);
+    REPORT(l_void_cast);
+    REPORT(l_fb_choose);
+    REPORT(l_fb_gen);
+    REPORT(l_fb_c);
+    REPORT(l_fb_g);
+    ps_report("l_elided_cl", &(struct Rec[2]){ __builtin_choose_expr(1, "cl0", 0), 5 + x, __builtin_choose_expr(0, 0, "cl1"), 6 + x },
+              sizeof(struct Rec[2]));
 }
 
 // Optimized by buster-opt -O2 (no __auto_type), exercising B1/B2 wrapped string array initializers (#6722).
@@ -467,5 +550,37 @@ void ps_wrapped_locals(int x)
     {
         REPORT(fi);
     }
+    struct PsOuter w_outer = { __builtin_choose_expr(1, "abc", 0), 42 + x };
+    struct PsOuterU w_outer_u = { __builtin_choose_expr(1, "def", 0), 43 + x };
+    struct Rec w_elided_sized[2] = { __builtin_choose_expr(1, "ws0", 0), 1 + x, __builtin_choose_expr(0, 0, "ws1"), 2 + x };
+    struct Rec w_elided_unsized[] = { __builtin_choose_expr(1, "wu0", 0), 3 + x, __builtin_choose_expr(0, 0, "wu1"), 4 + x };
+    char w_deep_l[8] = __builtin_choose_expr(1, "wdl", PS_CL40(0));
+    char w_deep_r[8] = __builtin_choose_expr(1, "wdr", PS_CR40(0));
+    char w_deep_taken[] = PS_CR40("wtr");
+    struct PsOuter w_deep_outer = { PS_CL40("wdo"), 88 };
+    char w_untaken_stex[] = __builtin_choose_expr(1, "wst", ({ int z = 9; z; }));
+    char w_qcomma[] = __builtin_choose_expr(0 ? 1, 0 : 1, "wqc", "no");
+    char w_void_cast[] = __builtin_choose_expr(1, "wvc", (void)w_rec);
+    char w_tag[] = __builtin_choose_expr(sizeof(struct PsLocalTag { int k; }) == 4, "wlg", "no");
+    int w_tag_sz = (int)sizeof(struct PsLocalTag);
+    char w_fb_gen[8] = { _Generic((struct PsWFbGen { int k; }){ 0 }, struct PsWFbGen: 'G', default: 'H'), 'I' };
+    int w_fb_gen_sz = (int)sizeof(struct PsWFbGen);
+    REPORT(w_outer);
+    REPORT(w_outer_u);
+    REPORT(w_elided_sized);
+    REPORT(w_elided_unsized);
+    REPORT(w_deep_l);
+    REPORT(w_deep_r);
+    REPORT(w_deep_taken);
+    REPORT(w_deep_outer);
+    REPORT(w_untaken_stex);
+    REPORT(w_qcomma);
+    REPORT(w_void_cast);
+    REPORT(w_tag);
+    REPORT(w_tag_sz);
+    REPORT(w_fb_gen);
+    REPORT(w_fb_gen_sz);
+    ps_report("w_elided_cl", &(struct Rec[2]){ __builtin_choose_expr(1, "wc0", 0), 5 + x, __builtin_choose_expr(0, 0, "wc1"), 6 + x },
+              sizeof(struct Rec[2]));
     REPORT(ps_side_calls);
 }

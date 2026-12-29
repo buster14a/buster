@@ -1315,15 +1315,29 @@ static const WfVlRow wf_vl_paren_str[] = {
 // Non-literal or malformed `__extension__`, `_Generic`, and `__builtin_choose_expr` array initializers (#6722).
 static const WfVlRow wf_vl_wrapped_str[] = {
     { "char a[8] = _Generic(0, double: \"ab\");", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
-    { "char a[8] = __builtin_choose_expr(1.5, \"ab\", \"cd\");", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
+    { "char a[8] = __builtin_choose_expr(1.5, \"ab\", \"cd\");", "the first operand of __builtin_choose_expr is not an integer constant expression", false },
     { "char a[8] = __builtin_choose_expr(1, \"ab\", undeclared_6722);", "use of undeclared identifier 'undeclared_6722'", false },
-    { "char a[8] = __builtin_choose_expr(1, \"ab\");", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
+    { "char a[8] = __builtin_choose_expr(1, \"ab\");", "__builtin_choose_expr takes a condition and two expressions", false },
     { "char a[8] = __extension__ (char*)\"ab\";", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
     { "char a[8] = _Generic(0, int: \"ab\" + 0);", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
     { "char a[8] = (__extension__ \"ab\")[1];", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
-    { "void f(int x) { char a[8] = __builtin_choose_expr(x, \"ab\", \"cd\"); }", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
+    { "void f(int x) { char a[8] = __builtin_choose_expr(x, \"ab\", \"cd\"); }", "the first operand of __builtin_choose_expr is not an integer constant expression", false },
     { "void f(void) { char a[8] = __builtin_choose_expr(1, \"ab\", undeclared_6722); }", "use of undeclared identifier 'undeclared_6722'", false },
     { "void f(int x) { char a[8] = __builtin_choose_expr(1, \"ab\", __builtin_choose_expr(x, \"c\", \"d\")); }", "the first operand of __builtin_choose_expr is not an integer constant expression", false },
+    { "struct S { int x; } s; char a[8] = __builtin_choose_expr(1, \"abc\", (int)s);", "a struct or union value cannot be converted to a scalar type", false },
+    { "struct S { int x; } s; void f(void) { char a[8] = __builtin_choose_expr(1, \"abc\", (int)s); }", "a struct or union value cannot be converted to a scalar type", false },
+    { "struct S { int x; } s; struct I { char c[8]; }; struct O { struct I in; int y; }; void f(void) { struct O o = { __builtin_choose_expr(1, \"abc\", (int)s), 1 }; }", "a struct or union value cannot be converted to a scalar type", false },
+    { "struct S { int x; } s; char a[8] = __builtin_choose_expr(1, \"abc\", (double)s);", "a struct or union value cannot be converted to a scalar type", false },
+    { "struct S { int x; } s; char a[8] = __builtin_choose_expr(1, \"abc\", (void*)s);", "a struct or union value cannot be converted to a scalar type", false },
+    { "struct S { int x; } s; char a[8] = __builtin_choose_expr(1, \"abc\", (_Complex double)s);", "a struct or union value cannot be converted to a scalar type", false },
+    { "_Complex double z; char a[8] = __builtin_choose_expr(1, \"abc\", (void*)z);", "a floating value and a pointer cannot be converted to each other", false },
+    { "void* p; char a[8] = __builtin_choose_expr(1, \"abc\", (_Complex double)p);", "a floating value and a pointer cannot be converted to each other", false },
+    { "typedef int V __attribute__((vector_size(16))); V v; char a[8] = __builtin_choose_expr(1, \"abc\", (int)v);", "a vector converts only to and from a vector or an integer of its size", false },
+    { "struct S { int x; } s; int f(void) { return (int)sizeof((int)s); }", "a struct or union value cannot be converted to a scalar type", false },
+    { "struct S { int x; } s; char a[8] = __builtin_choose_expr(1, \"abc\", __builtin_choose_expr(1, 0, (int)s));", "a struct or union value cannot be converted to a scalar type", false },
+    { "struct S { int x; } s; void f(void) { char a[8] = __builtin_choose_expr(1, \"abc\", ({ (int)s; })); }", "a struct or union value cannot be converted to a scalar type", false },
+    { "void f(void) { char a[8] = ({ \"abc\"; }); }", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
+    { "char a[8] = __builtin_choose_expr(0 ? 1, 0 : 1, \"abc\", undeclared_6722);", "use of undeclared identifier 'undeclared_6722'", false },
 };
 
 static const WfVlRow wf_vl_builtins[] = {

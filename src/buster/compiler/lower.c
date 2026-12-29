@@ -2556,6 +2556,9 @@ BUSTER_WF_COLD static WfConst wf_const_read_cold(WfEngine* eng, uint32_t p, uint
 static bool wf_const_suits(const WfConst* c, WfConstContext context);
 BUSTER_WF_COLD static bool wf_const_is_null_cold(WfEngine* eng, uint32_t s, uint32_t e);
 BUSTER_WF_COLD static bool wf_folded_builtin_type_cold(WfEngine* eng, uint32_t p, WfType* out);
+BUSTER_WF_COLD static bool wf_choose_split_cold(
+    WfEngine* eng, uint32_t lparen, uint32_t rparen,
+    uint32_t* out_s, uint32_t* out_e, uint32_t* out_other_s, uint32_t* out_other_e);
 BUSTER_WF_COLD static bool wf_choose_pick_cold(WfEngine* eng, uint32_t lparen, uint32_t rparen, uint32_t* out_s, uint32_t* out_e);
 BUSTER_WF_COLD static int64_t wf_const_count_cold(WfEngine* eng, uint32_t p, uint32_t limit, WfConstContext context, uint32_t* out_next);
 static void wf_rodata_rewind(WfEngine* eng, uint32_t to);
@@ -2883,6 +2886,13 @@ static const WfNamedBuiltinRow* wf_named_builtin_find_cold(const WfEngine* eng, 
         }
     }
     return result;
+}
+
+// Whether the token at P is the name of the builtin WHICH.
+static inline bool wf_is_named_builtin(const WfEngine* eng, uint32_t p, WfNamedBuiltin which)
+{
+    const uint32_t id = eng->tile->data[p];
+    return eng->tile->kind[p] == WF_TOK_IDENT && eng->binds[id] == 0u && wf_named_builtin_find_cold(eng, id) == &wf_named_builtins[which];
 }
 
 // Whether identifier ID is a supported non-keyword compiler builtin (#6723).
@@ -3251,18 +3261,10 @@ static inline bool wf_init_str_may_start(const WfEngine* eng, uint32_t p, uint32
             eng->ident_str_len[eng->tile->data[p]] == 21u);
 }
 
-static inline bool wf_tok_is_choose_expr(const WfEngine* eng, uint32_t p, uint32_t limit)
-{
-    const uint8_t* const kinds = eng->tile->kind;
-    const uint32_t id = p < limit ? eng->tile->data[p] : 0u;
-    return p + 1u < limit && kinds[p] == WF_TOK_IDENT && kinds[p + 1u] == WF_TOK_LPAREN &&
-           id != 0u && id <= eng->ident_count && eng->binds[id] == 0u && eng->ident_str_len[id] == 21u &&
-           memcmp(wf_ident_ptr(eng, id), "__builtin_choose_expr", 21u) == 0;
-}
-
-// Checks the untaken operand [s, e) of `__builtin_choose_expr` without evaluating it: names in it must be declared
-// and string literals well-formed, while nested `__builtin_choose_expr` forms are unwrapped so they don't hit #6162's
-// general-expression refusal.
+// Checks the untaken operand [s, e) of `__builtin_choose_expr` without evaluating it: names must be declared,
+// string literals well-formed, and casts/operands valid. Unwraps nested `__builtin_choose_expr` using #6672's
+// shared wf_choose_split_cold, always pushing the larger arm onto the work stack and looping on the smaller arm
+// so stack depth stays <= log2(tile tokens) <= 20 regardless of left- or right-leaning nesting (#6722).
 BUSTER_WF_PRESERVE_COLD
 static void wf_check_choose_untaken_cold(WfEngine* eng, uint32_t s, uint32_t e)
 {
@@ -3270,14 +3272,11 @@ static void wf_check_choose_untaken_cold(WfEngine* eng, uint32_t s, uint32_t e)
     uint32_t stack_s[32];
     uint32_t stack_e[32];
     uint32_t sp = 0u;
-    stack_s[sp] = s;
-    stack_e[sp] = e;
-    sp += 1u;
-    while (sp > 0u && !eng->failed)
+    uint32_t lo = s;
+    uint32_t hi = e;
+    bool have = lo < hi;
+    while (have && !eng->failed)
     {
-        sp -= 1u;
-        uint32_t lo = stack_s[sp];
-        uint32_t hi = stack_e[sp];
         bool unwrap = true;
         while (unwrap && lo < hi)
         {
@@ -3285,7 +3284,8 @@ static void wf_check_choose_untaken_cold(WfEngine* eng, uint32_t s, uint32_t e)
             {
                 lo += 1u;
             }
-            else if (kinds[lo] == WF_TOK_LPAREN && wf_group_end(kinds, lo, hi) == hi && hi >= lo + 2u && kinds[hi - 1u] == WF_TOK_RPAREN)
+            else if (kinds[lo] == WF_TOK_LPAREN && lo + 1u < hi && kinds[lo + 1u] != WF_TOK_LBRACE &&
+                     wf_group_end(kinds, lo, hi) == hi && kinds[hi - 1u] == WF_TOK_RPAREN)
             {
                 lo += 1u;
                 hi -= 1u;
@@ -3295,33 +3295,62 @@ static void wf_check_choose_untaken_cold(WfEngine* eng, uint32_t s, uint32_t e)
                 unwrap = false;
             }
         }
-        bool is_choose = false;
-        if (lo + 2u < hi && wf_tok_is_choose_expr(eng, lo, hi) && wf_group_end(kinds, lo + 1u, hi) == hi && kinds[hi - 1u] == WF_TOK_RPAREN)
+        uint32_t arm_s = 0u;
+        uint32_t arm_e = 0u;
+        uint32_t other_s = 0u;
+        uint32_t other_e = 0u;
+        const bool is_choose = lo + 2u < hi && kinds[lo + 1u] == WF_TOK_LPAREN &&
+                               wf_is_named_builtin(eng, lo, WF_BUILTIN_CHOOSE_EXPR) &&
+                               wf_group_end(kinds, lo + 1u, hi) == hi && kinds[hi - 1u] == WF_TOK_RPAREN;
+        if (is_choose && wf_choose_split_cold(eng, lo + 1u, hi - 1u, &arm_s, &arm_e, &other_s, &other_e))
         {
-            const uint32_t arg_end = hi - 1u;
-            const uint32_t c1 = wf_find_comma(kinds, lo + 2u, arg_end);
-            const uint32_t c2 = c1 < arg_end ? wf_find_comma(kinds, c1 + 1u, arg_end) : arg_end;
-            const uint32_t c3 = c2 < arg_end ? wf_find_comma(kinds, c2 + 1u, arg_end) : arg_end;
-            if (lo + 2u < c1 && c1 + 1u < c2 && c2 + 1u < arg_end && c3 == arg_end && sp + 2u <= 32u)
+            const uint32_t len_a = arm_e > arm_s ? arm_e - arm_s : 0u;
+            const uint32_t len_b = other_e > other_s ? other_e - other_s : 0u;
+            if (len_a >= len_b)
             {
-                is_choose = true;
-                const WfConst ucond = wf_const_expr_cold(eng, lo + 2u, c1);
-                if (!(wf_const_known(&ucond) && ucond.kind == WF_CONST_INT && wf_facts_accepted(ucond.facts) == WF_ANSWER_YES))
+                if (sp < 32u)
                 {
-                    wf_fail_cold(eng, "the first operand of __builtin_choose_expr is not an integer constant expression");
+                    stack_s[sp] = arm_s;
+                    stack_e[sp] = arm_e;
+                    sp += 1u;
                 }
-                stack_s[sp] = c2 + 1u;
-                stack_e[sp] = arg_end;
-                sp += 1u;
-                stack_s[sp] = c1 + 1u;
-                stack_e[sp] = c2;
-                sp += 1u;
+                lo = other_s;
+                hi = other_e;
+            }
+            else
+            {
+                if (sp < 32u)
+                {
+                    stack_s[sp] = other_s;
+                    stack_e[sp] = other_e;
+                    sp += 1u;
+                }
+                lo = arm_s;
+                hi = arm_e;
+            }
+            have = lo < hi;
+            if (!have && sp > 0u)
+            {
+                sp -= 1u;
+                lo = stack_s[sp];
+                hi = stack_e[sp];
+                have = true;
             }
         }
-        if (!is_choose && lo < hi)
+        else
         {
-            wf_check_strs_cold(eng, lo, hi);
-            (void)wf_infer_expr_type_cold(eng, lo, hi, NULL);
+            if (!is_choose && lo < hi)
+            {
+                wf_check_strs_cold(eng, lo, hi);
+                (void)wf_infer_expr_type_cold(eng, lo, hi, NULL);
+            }
+            have = sp > 0u;
+            if (have)
+            {
+                sp -= 1u;
+                lo = stack_s[sp];
+                hi = stack_e[sp];
+            }
         }
     }
 }
@@ -3356,7 +3385,7 @@ static bool wf_init_str_unwrap_cold(WfEngine* eng, uint32_t p, uint32_t limit, W
         {
             cur_s += 1u;
         }
-        else if (k == WF_TOK_LPAREN)
+        else if (k == WF_TOK_LPAREN && cur_s + 1u < cur_e && kinds[cur_s + 1u] != WF_TOK_LBRACE)
         {
             const uint32_t close = wf_group_end(kinds, cur_s, cur_e);
             const bool closed = close > cur_s + 1u && close <= cur_e && kinds[close - 1u] == WF_TOK_RPAREN;
@@ -3394,40 +3423,26 @@ static bool wf_init_str_unwrap_cold(WfEngine* eng, uint32_t p, uint32_t limit, W
                 keep_going = false;
             }
         }
-        else if (wf_tok_is_choose_expr(eng, cur_s, cur_e))
+        else if (cur_s + 1u < cur_e && kinds[cur_s + 1u] == WF_TOK_LPAREN &&
+                 wf_is_named_builtin(eng, cur_s, WF_BUILTIN_CHOOSE_EXPR))
         {
             const uint32_t close = wf_group_end(kinds, cur_s + 1u, cur_e);
             const bool closed = close > cur_s + 2u && close <= cur_e && kinds[close - 1u] == WF_TOK_RPAREN;
-            if (closed && (outer ? wf_init_value_ends(kinds, close, limit) : close == cur_e))
+            uint32_t arm_s = 0u;
+            uint32_t arm_e = 0u;
+            uint32_t other_s = 0u;
+            uint32_t other_e = 0u;
+            if (closed && (outer ? wf_init_value_ends(kinds, close, limit) : close == cur_e) &&
+                wf_choose_split_cold(eng, cur_s + 1u, close - 1u, &arm_s, &arm_e, &other_s, &other_e))
             {
-                const uint32_t arg_end = close - 1u;
-                const uint32_t c1 = wf_find_comma(kinds, cur_s + 2u, arg_end);
-                const uint32_t c2 = c1 < arg_end ? wf_find_comma(kinds, c1 + 1u, arg_end) : arg_end;
-                const uint32_t c3 = c2 < arg_end ? wf_find_comma(kinds, c2 + 1u, arg_end) : arg_end;
-                if (cur_s + 2u < c1 && c1 + 1u < c2 && c2 + 1u < arg_end && c3 == arg_end)
+                if (wf_checks_on(eng))
                 {
-                    const WfConst cond = wf_const_expr_cold(eng, cur_s + 2u, c1);
-                    if (wf_const_known(&cond) && cond.kind == WF_CONST_INT && wf_facts_accepted(cond.facts) == WF_ANSWER_YES)
-                    {
-                        const bool first = cond.integer != 0;
-                        if (wf_checks_on(eng))
-                        {
-                            wf_check_choose_untaken_cold(eng, first ? c2 + 1u : c1 + 1u, first ? arg_end : c2);
-                        }
-                        outer_end = outer ? close : outer_end;
-                        outer = false;
-                        cur_s = first ? c1 + 1u : c2 + 1u;
-                        cur_e = first ? c2 : arg_end;
-                    }
-                    else
-                    {
-                        keep_going = false;
-                    }
+                    wf_check_choose_untaken_cold(eng, other_s, other_e);
                 }
-                else
-                {
-                    keep_going = false;
-                }
+                outer_end = outer ? close : outer_end;
+                outer = false;
+                cur_s = arm_s;
+                cur_e = arm_e;
             }
             else
             {
@@ -20136,9 +20151,9 @@ static WfExprInfo wf_expr_prefix_cold(WfEngine* eng, uint8_t op, WfExprInfo x, W
         {
             wf_fail_void_operand_cold(eng);
         }
-        else if (BUSTER_LIKELY((cast.word & BUSTER_WF_TY_STRUCT) == 0u))
+        else if (BUSTER_LIKELY(((cast.word | x.type.word) & BUSTER_WF_TY_STRUCT) == 0u) || result.category == WF_CAT_VOID)
         {
-            // The usual cast: neither to a union nor to a struct.
+            // The usual scalar-to-scalar cast or a cast to void.
         }
         else if (wf_cast_to_union_cold(eng, cast.word))
         {
@@ -20147,6 +20162,34 @@ static WfExprInfo wf_expr_prefix_cold(WfEngine* eng, uint8_t op, WfExprInfo x, W
         else if (wf_operand_class_cold(eng, cast.word) == WF_OPERAND_RECORD)
         {
             (void)wf_struct_cast_invalid_cold(eng, x.type.word, cast.word);
+        }
+        else if (wf_operand_class_cold(eng, x.type.word) == WF_OPERAND_RECORD)
+        {
+            if (wf_checks_on(eng))
+            {
+                wf_fail_cold(eng, "a struct or union value cannot be converted to a scalar type");
+            }
+        }
+        else if (wf_ty_is_vector(eng, cast.word) || wf_ty_is_vector(eng, x.type.word))
+        {
+            const uint32_t src_ty = wf_ty_unatomic(eng, wf_ty_strip_bitfield(x.type.word));
+            const uint32_t dst_ty = wf_ty_unatomic(eng, cast.word);
+            const bool src_vec = wf_ty_is_vector(eng, src_ty);
+            const bool dst_vec = wf_ty_is_vector(eng, dst_ty);
+            const bool ok = (src_vec || wf_ty_is_vec_cast_int(src_ty)) && (dst_vec || wf_ty_is_vec_cast_int(dst_ty)) &&
+                            wf_type_byte_size(eng, src_ty) == wf_type_byte_size(eng, dst_ty);
+            if (!ok && wf_checks_on(eng))
+            {
+                wf_fail_cold(eng, BUSTER_WF_VEC_CAST_ERROR);
+            }
+        }
+        else if ((to_pointer && wf_ty_is_complex(eng, x.type.word)) ||
+                 (wf_ty_is_complex(eng, cast.word) && wf_operand_class_cold(eng, x.type.word) == WF_OPERAND_POINTER))
+        {
+            if (wf_checks_on(eng))
+            {
+                wf_fail_cold(eng, "a floating value and a pointer cannot be converted to each other");
+            }
         }
         // A null pointer constant is an integer constant 0, or one cast to `void *` (C17 6.3.2.3p3).
         const bool zero = op == BUSTER_WF_TYPE_NULL || ((x.flags & BUSTER_WF_EXPR_NULL_POINTER) != 0u && wf_type_is_int(x.type));
@@ -20214,13 +20257,6 @@ static inline const WfBuiltinSig* wf_builtin_sig_at(const WfEngine* eng, uint32_
         sig = row != NULL && row->sig.result != WF_BT_NONE ? &row->sig : NULL;
     }
     return sig;
-}
-
-// Whether the token at P is the name of the builtin WHICH.
-static inline bool wf_is_named_builtin(const WfEngine* eng, uint32_t p, WfNamedBuiltin which)
-{
-    const uint32_t id = eng->tile->data[p];
-    return eng->tile->kind[p] == WF_TOK_IDENT && eng->binds[id] == 0u && wf_named_builtin_find_cold(eng, id) == &wf_named_builtins[which];
 }
 
 BUSTER_WF_PRESERVE_COLD
@@ -20725,7 +20761,10 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 uint32_t arm_e = 0u;
                 if (wf_choose_pick_cold(eng, cur_s + 1u, close - 1u, &arm_s, &arm_e))
                 {
-                    fsp = wf_type_frame_push_cold(eng, fstk, fsp, close, cur_e, &pfx);
+                    if (close < cur_e || pfx.count != 0u)
+                    {
+                        fsp = wf_type_frame_push_cold(eng, fstk, fsp, close, cur_e, &pfx);
+                    }
                     cur_s = arm_s;
                     cur_e = arm_e;
                     continue;
