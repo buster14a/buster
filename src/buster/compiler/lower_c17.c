@@ -4364,8 +4364,9 @@ static uint32_t wf_array_word_cold(WfEngine* eng, uint32_t elem_ty, uint32_t ele
                 .elem_type = elem_ty,
                 .elem_count = elem_count,
             };
+            const uint32_t hf = BUSTER_UNLIKELY(eng->has_half_float_typedef) ? wf_ty_hf_kind(eng, elem_ty) : 0u;
             ht[slot] = (uint16_t)aid;
-            eng->arr_ht_slots[aid] = (uint16_t)(slot | none);
+            eng->arr_ht_slots[aid] = (uint16_t)(slot | none | (hf << BUSTER_WF_ARRAY_HF_SHIFT));
         }
         else
         {
@@ -4577,14 +4578,16 @@ static uint32_t wf_register_fn_sig_cold(WfEngine* eng, const uint32_t* param_typ
     {
         bool full = is_variadic || wf_ty_is_float(ret_type) || wf_ty_is_bool(ret_type) ||
                     wf_ty_is_i128(ret_type) || wf_ty_is_ldouble(ret_type) ||
-                    wf_ret_struct_needs_full(eng, ret_type);
+                    wf_ret_struct_needs_full(eng, ret_type) ||
+                    (BUSTER_UNLIKELY(eng->has_half_float_typedef) && wf_ty_hf_kind(eng, ret_type) != 0u);
         if (!full)
         {
             for (uint32_t i = 0u; i < nparams; i += 1u)
             {
                 const uint32_t pt = param_types[i];
                 if (wf_ty_is_float(pt) || wf_ty_is_bool(pt) || wf_ty_is_i128(pt) || wf_ty_is_ldouble(pt) ||
-                    ((pt & BUSTER_WF_TY_STRUCT) != 0u && (pt & BUSTER_WF_TY_PTR_MASK) == 0u))
+                    ((pt & BUSTER_WF_TY_STRUCT) != 0u && (pt & BUSTER_WF_TY_PTR_MASK) == 0u) ||
+                    (BUSTER_UNLIKELY(eng->has_half_float_typedef) && wf_ty_hf_kind(eng, pt) != 0u))
                 {
                     full = true;
                     break;
@@ -4770,6 +4773,15 @@ static uint32_t wf_ty_fnptr_from_params_cold(
             if (BUSTER_LIKELY(!eng->failed))
             {
                 const uint32_t aid = ++eng->arr_count;
+                uint32_t hf = 0u;
+                if (BUSTER_UNLIKELY(eng->has_half_float_typedef))
+                {
+                    hf = wf_ty_hf_kind(eng, ret_ty);
+                    if (hf == 0u && sig_idx != 0u)
+                    {
+                        hf = wf_fn_sig_hf_kind_cold(eng, &eng->fn_sigs[sig_idx]);
+                    }
+                }
                 eng->arr_info[aid] = (WfArrayInfo){
                     .total_bytes = is_open ? BUSTER_WF_FN_NO_PROTOTYPE : 0u,
                     .elem_stride = sig_idx,
@@ -4777,7 +4789,7 @@ static uint32_t wf_ty_fnptr_from_params_cold(
                     .elem_count = BUSTER_WF_FN_TYPE_MARK,
                 };
                 ht[slot] = (uint16_t)aid;
-                eng->arr_ht_slots[aid] = (uint16_t)slot;
+                eng->arr_ht_slots[aid] = (uint16_t)(slot | (hf << BUSTER_WF_ARRAY_HF_SHIFT));
                 result = wf_ty_fnptr_word(aid);
             }
         }
@@ -4849,6 +4861,15 @@ static uint32_t wf_ty_fnptr_sig_cold(WfEngine* eng, uint32_t ret_ty, uint32_t si
         if (!done)
         {
             const uint32_t aid = ++eng->arr_count;
+            uint32_t hf = 0u;
+            if (BUSTER_UNLIKELY(eng->has_half_float_typedef))
+            {
+                hf = wf_ty_hf_kind(eng, ret_ty);
+                if (hf == 0u && sig != NULL)
+                {
+                    hf = wf_fn_sig_hf_kind_cold(eng, sig);
+                }
+            }
             eng->arr_info[aid] = (WfArrayInfo){
                 .total_bytes = 0u,
                 .elem_stride = sig_idx,
@@ -4856,7 +4877,7 @@ static uint32_t wf_ty_fnptr_sig_cold(WfEngine* eng, uint32_t ret_ty, uint32_t si
                 .elem_count = BUSTER_WF_FN_TYPE_MARK,
             };
             ht[slot] = (uint16_t)aid;
-            eng->arr_ht_slots[aid] = (uint16_t)slot;
+            eng->arr_ht_slots[aid] = (uint16_t)(slot | (hf << BUSTER_WF_ARRAY_HF_SHIFT));
             result = wf_ty_fnptr_word(aid);
         }
         if (sig_idx != 0u && eng->fn_sigs[sig_idx].nparams <= BUSTER_WF_SIG_INLINE_PARAMS)
@@ -4964,6 +4985,11 @@ static int64_t wf_offsetof_walk_cold(
         p += 1u;
         uint32_t cur_ty = 0u;
         (void)wf_parse_type_flat(eng, &p, end_p, &cur_ty);
+        if (BUSTER_UNLIKELY(eng->has_half_float_typedef))
+        {
+            (void)wf_type_byte_size(eng, cur_ty);
+            wf_check_half_float(eng, cur_ty);
+        }
         if (p < end_p && kinds[p] == WF_TOK_COMMA)
         {
             p += 1u;
@@ -5127,6 +5153,7 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
     WfType named[BUSTER_WF_GENERIC_COMPARED];
     uint32_t named_count = 0u;
     const uint32_t start = q;
+    wf_check_half_float(eng, control.word);
     while (q < end)
     {
         const uint32_t ts = q;
@@ -5154,6 +5181,7 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
             {
                 WfType association = wf_type_make(aty, eng->last_type_code);
                 wf_parse_abstract_declarator_cold(eng, &tp, te, &association);
+                wf_check_half_float(eng, association.word);
                 bool twice = false;
                 for (uint32_t i = 0u; i < named_count && !twice; i += 1u)
                 {
