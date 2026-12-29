@@ -5241,10 +5241,6 @@ static inline void wf_apply_pragma_pack(WfEngine* eng, uint32_t code)
     {
         wf_apply_pragma_visibility_cold(eng, code);
     }
-    else if (BUSTER_UNLIKELY((code & (BUSTER_WF_PRAGMA_WEAK_BIT | BUSTER_WF_HX_CODE)) == BUSTER_WF_HX_CODE))
-    {
-        wf_hx_apply_cold(eng, code);
-    }
     else if (BUSTER_UNLIKELY((code & BUSTER_WF_PRAGMA_WEAK_BIT) != 0u))
     {
         wf_lower_pragma_weak_cold(eng, code & ~BUSTER_WF_PRAGMA_WEAK_BIT);
@@ -39078,8 +39074,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                 const WfObjSym* const init_syms = eng->syms;
                 for (uint32_t di = 0u; di < ndefs; di += 1u)
                 {
-                    // The place of a header's function that still waits is empty.
-                    if (defs[di].emitted || defs[di].name_id == 0u)
+                    if (defs[di].emitted)
                     {
                         continue;
                     }
@@ -39263,7 +39258,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
             {
                 const uint32_t di = far_store ? ndefs - 1u - it : it;
                 WfDeferredInline* const d = &defs[di];
-                if (d->emitted || d->name_id == 0u)
+                if (d->emitted)
                 {
                     continue;
                 }

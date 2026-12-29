@@ -3661,20 +3661,6 @@ struct WfEngine
     bool names_in_src; // an identifier's name stays where src first has it: this process compiles one file
     uint32_t odd_name_hash[16] __attribute__((aligned(64))); // of the names that wf_name_is_plain leaves to a look at the spelling
     bool late_on; // this unit's #defines wait for their names (wf_late_define)
-    bool late_macros; // ... as those of a unit with this plan do
-    // The declarations of headers that wait (compiler/header_index.c).
-    bool hx_on;
-    bool hx_off;       // the unit is compiled again: none waits
-    uint8_t hx_state;  // where the lexer's tokens before hx_from end: 0 not asked, 1 between two declarations, 2 inside of one, 3 not known
-    uint32_t hx_open;  // ... with so many brackets open
-    uint32_t hx_from;  // the lexer's tokens before it were looked at
-    uint32_t hx_fill;  // the tile's tokens at the start of the lexer's round
-    uint32_t hx_seen;  // ... those before it leave hx_depth brackets open
-    int32_t hx_depth;
-    uint8_t hx_pack;   // `#pragma pack`'s value where the lexer is, and those that `push` keeps
-    uint8_t hx_pack_n;
-    uint8_t hx_packs[16];
-    struct WfHx* hx;
     WfLateDef* late_defs;
     uint32_t* late_rows; // rows of 16 words that find a waiting #define: the upper half of its hash, and its number
     uint32_t late_row_mask;

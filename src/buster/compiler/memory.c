@@ -284,8 +284,6 @@ typedef enum WfPlan
     X(INL_PARAM, inl_param_types, sizeof(uint32_t), SLAB, 6)                     \
     X(INL_TOK, inl_data, sizeof(uint32_t), RAW_BYTES, 6)                         \
     X(INL_TOK, inl_kind, sizeof(uint8_t), RAW_BYTES, 6)                          \
-    X(LATE, late_defs, sizeof(WfLateDef), TABLE, 6)                              \
-    X(LATE_ROWS, late_rows, sizeof(uint32_t), TABLE, 6)                          \
     /* The identifiers, the macros and the relocations are the last in a unity unit's huge pages, where a heavy one gets more of them \
        in place (wf_promote_heavy_unity_cold, #5279). */                         \
     X(IDENT, ident_ty_extra, sizeof(uint16_t), TABLE, 6)                         \
@@ -306,6 +304,8 @@ typedef enum WfPlan
     X(MACRO, macro_ident_id, sizeof(uint32_t), TABLE, 6)                         \
     X(MACRO, macro_pdep, sizeof(uint32_t), TABLE, 6)                             \
     X(MACRO, macro_raw_span, sizeof(uint64_t), SLAB, 6)                          \
+    X(LATE, late_defs, sizeof(WfLateDef), TABLE, 6)                              \
+    X(LATE_ROWS, late_rows, sizeof(uint32_t), TABLE, 6)                          \
     X(RELOC, relocs, sizeof(WfObjReloc), TABLE, 6)                               \
     X(ENUM_CONST, enum_const_pool, sizeof(uint64_t), SLAB, 6)                    \
     X(F64, f64_ld_hi, sizeof(uint16_t), SLAB, 6)                                 \
@@ -363,8 +363,8 @@ BUSTER_WF_COLUMNS(BUSTER_WF_X)
     X(MACRO, 320u, 2304u, 5632u, 4608u, 6144u, 10240u, 5632u) \
     /* The #defines that wait for their names (wf_late_define). A small unit has no headers, a batch keeps its headers' macros from file \
        to file, and a large unit uses so many of them that nothing is saved. */ \
-    X(LATE, 4u, 2048u, 4096u, 4096u, 4096u, 16384u, 0u) \
-    X(LATE_ROWS, 16u, 4096u, 8192u, 8192u, 8192u, 32768u, 0u) \
+    X(LATE, 4u, 2048u, 0u, 0u, 0u, 0u, 0u) \
+    X(LATE_ROWS, 16u, 4096u, 0u, 0u, 0u, 0u, 0u) \
     X(STR_POOL, 8u << 10, 24u << 10, 196u << 10, 96u << 10, 128u << 10, 512u << 10, 196u << 10) \
     X(RELOC, 48u, 512u, 3072u, 8192u, 16384u, 24576u, 3072u) \
     X(DATA_RELOC, 16u, 128u, 512u, 1024u, 2048u, 10240u, 512u) \

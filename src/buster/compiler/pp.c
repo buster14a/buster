@@ -1088,8 +1088,6 @@ static inline __attribute__((always_inline)) void wf_pp_install_macro_hashed(
     {
         wf_dm_touch(eng, id);
         uint32_t mid = wf_mid_of(eng, id);
-        mid = wf_hx_keeps_macro(eng, id, mid) ? 0u : mid;
-        const bool first = mid == 0u;
         if (mid == 0u)
         {
             if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
@@ -1134,7 +1132,6 @@ static inline __attribute__((always_inline)) void wf_pp_install_macro_hashed(
             eng->macros[mid] = mm;
             wf_pp_sync_mac_fast(eng, mid, &mm);
             eng->macro_pdep[mid] = 0u;
-            wf_hx_note_macro(eng, id, first ? mid : 0u, name, len);
             BUSTER_UNUSED(is_new_ident);
             wf_pp_bump_macro_ver(eng, id);
             eng->is_macro_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
@@ -1232,7 +1229,6 @@ static void wf_pp_undef_id(WfEngine* eng, uint32_t id)
             wf_hdr_rec_mac_eff_cold(eng, id, wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id], 0u, 0u, 0u, 0u);
         }
         wf_note_snap_id(eng, id);
-        wf_hx_note_undef(eng, id);
         const uint64_t bit = UINT64_C(1) << (id & 63u);
         eng->is_defined_bits[id >> 6] &= ~bit;
         if ((eng->is_macro_bits[id >> 6] & bit) != 0u)
@@ -5096,10 +5092,6 @@ static WfPpTok wf_pp_paste_pair_cold(WfEngine* eng, const WfPpTok* lhs, const Wf
                 }
             }
         }
-    }
-    if (result.kind == WF_TOK_IDENT || result.kind == WF_TOK_MACRO_IDENT || (result.kind >= WF_TOK_KW_FIRST && result.kind <= WF_TOK_KW_LAST))
-    {
-        wf_hx_note_paste(eng, result.data);
     }
     return result;
 }
@@ -13834,10 +13826,6 @@ static uint32_t wf_pp_pragma_ops_cold(WfEngine* eng, uint32_t r)
                     d[w] = code;
                     l[w] = 0u;
                     w += 1u;
-                    if (ok_kind == WF_TOK_PRAGMA_PACK)
-                    {
-                        wf_hx_note_pragma(eng, code);
-                    }
                     take = 3u;
                     i += 1u;
                 }
@@ -14004,7 +13992,6 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
                         eng->tile->kind[ti] = WF_TOK_PRAGMA_PACK;
                         eng->tile->tok_len[ti] = 0u;
                         eng->tile->data[ti] = code;
-                        wf_hx_note_pragma(eng, code);
                     }
                     else if (eng->tile != NULL)
                     {
@@ -14045,7 +14032,6 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
                             eng->tile->kind[ti] = WF_TOK_PRAGMA_PACK;
                             eng->tile->tok_len[ti] = 0u;
                             eng->tile->data[ti] = code;
-                            wf_hx_note_pragma(eng, code);
                         }
                         else if (eng->tile != NULL)
                         {

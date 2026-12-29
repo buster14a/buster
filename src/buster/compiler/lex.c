@@ -6126,11 +6126,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
     // A directive breaks the lookahead for a function-like macro (#5717). Even a conditional that changes
     // no definitions must separate F from a later '('. The last name can come from an expansion ending
     // at a word (an alias) or a ')' (a call, including a paste). Only these ends need a PP step here.
-    uint32_t count = eng->tile->count;
-    if (count > eng->hx_from && wf_hx_here(eng))
-    {
-        count = wf_hx_stretch(eng, count, false);
-    }
+    const uint32_t count = eng->tile->count;
     if (count > eng->lex_start_count)
     {
         const uint8_t last = eng->tile->kind[count - 1u];
@@ -8543,8 +8539,6 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
     WfTile* const tile = eng->tile;
     eng->lex_start_count = start_count;
     eng->lex_stopped_at_dir = false;
-    eng->hx_from = start_count;
-    eng->hx_state = 0u;
     if (BUSTER_UNLIKELY(eng->pp_elif_resume))
     {
         // Nothing waits before the #elif now: its read of __COUNTER__ stands.
@@ -8589,8 +8583,7 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
         const __mmask64 digits = _mm512_cmple_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8('0')), _mm512_set1_epi8(9));
         const uint64_t decimal = _mm512_mask_cmpeq_epi8_mask(digits, next, _mm512_set1_epi8(','));
         const bool short_step = probe && (__builtin_popcountll(hex) >= 7 || __builtin_popcountll(decimal) >= 10);
-        const bool here = wf_hx_here(eng);
-        const uint32_t step = short_step ? 32u : (here ? 1024u : 4096u);
+        const uint32_t step = short_step ? 32u : 4096u;
         probe = !short_step;
         uint32_t step_lim = (count + step < limit) ? (count + step) : limit;
         if (BUSTER_UNLIKELY(step_lim > tile->cap || step_lim > tile->raw_cap))
@@ -8601,10 +8594,6 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
         if (eng->lex_stopped_at_dir || eng->failed)
         {
             break;
-        }
-        if (count > eng->hx_from && wf_hx_here(eng))
-        {
-            count = wf_hx_stretch(eng, count, eng->lex_pos < (uint64_t)eng->cur_src_end);
         }
         if (eng->lex_pos >= (uint64_t)eng->cur_src_end)
         {
