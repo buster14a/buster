@@ -543,7 +543,8 @@ static WfConst wf_const_cast(WfEngine* eng, WfConst a, WfType to)
                 .offset = (int64_t)a.integer,
             };
         }
-        r.address.null = a.kind == WF_CONST_INT && a.integer == 0 && wf_facts_iso(a.facts) == WF_ANSWER_YES && to.word == wf_ty_ptr(wf_ty_void(), 0u);
+        r.address.null = a.kind == WF_CONST_INT && a.integer == 0 && wf_facts_iso(a.facts) == WF_ANSWER_YES &&
+                         to.word == wf_ty_ptr(wf_ty_void(), 0u) && wf_type_own_quals(eng, wf_type_target(eng, to).code) == 0u;
         r.address.designates = a.kind == WF_CONST_ADDRESS && wf_type_is_pointer(a.type) && a.address.designates && wf_const_same_target(eng, a.type, to);
         r.type = to;
     }
@@ -1099,6 +1100,10 @@ static WfConst wf_const_select(WfEngine* eng, WfConst c, WfConst t, WfConst f, b
     else
     {
         r = wf_const_cast(eng, taken, type);
+        if (r.kind == WF_CONST_ADDRESS)
+        {
+            r.address.null = false;
+        }
         r.facts = facts | BUSTER_WF_FACT_KNOWN;
     }
     return r;

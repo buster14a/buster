@@ -10235,7 +10235,9 @@ static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t ds
                                 {
                                     if (kind == WF_TOK_PLUS)
                                     {
-                                        result = rhs;
+                                        const uint32_t sz = wf_ty_size_log2(rty);
+                                        const uint32_t pty = sz < 2u && ((rty & ~7u) == 0u || wf_ty_is_bool(rty)) ? wf_ty_scalar(2u, false) : rty;
+                                        result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, pty, v);
                                         done = true;
                                     }
                                     else
@@ -15672,7 +15674,7 @@ static WfVal wf_integer_to_void_pointer_cold(WfEngine* eng, WfVal v, uint32_t en
     const uint32_t first = entry & (BUSTER_WF_CAST_QUALIFIED - 1u);
     const bool plain = (entry & BUSTER_WF_CAST_QUALIFIED) == 0u;
     const bool zero = wf_val_is_imm(v) && wf_val_disp(v) == 0;
-    const bool literal = kinds[first] == WF_TOK_INT;
+    const bool literal = kinds[first] == WF_TOK_INT || kinds[first] == WF_TOK_KW_FALSE;
     bool null = plain && zero && literal;
     if (BUSTER_UNLIKELY(plain && !literal && (zero || (!wf_val_is_imm(v) && kinds[first] == WF_TOK_LPAREN))))
     {
@@ -15762,6 +15764,10 @@ static WfVal wf_expr_unary_io_cold(WfEngine* eng)
                     (void)wf_struct_cast_invalid_cold(eng, rty, cty);
                 }
                 result = wf_emit_cast_cold(eng, vtop, cty, dst);
+                if ((entry & BUSTER_WF_CAST_TO_VOID_POINTER) != 0u && wf_ty_is_bool(wf_ty_strip_atomic(rty)))
+                {
+                    result = wf_integer_to_void_pointer_cold(eng, result, entry);
+                }
             }
         }
     }
@@ -16495,7 +16501,7 @@ static uint32_t wf_expr_lparen_rare_cold(WfEngine* eng, uint32_t p, uint32_t end
             }
             else
             {
-                const bool qualified = wf_ty_is_void_pointer(cty) && eng->last_type_code != 0u;
+                const bool qualified = wf_ty_is_void_pointer(cty) && wf_type_own_quals(eng, wf_type_target(eng, wf_type_make(cty, eng->last_type_code)).code) != 0u;
                 eng->expr_io[0] = (uint64_t)cnext;
                 eng->expr_io[1] = (uint64_t)(cty | (qualified ? BUSTER_WF_CAST_QUALIFIED : 0u));
                 rc = 1u;
@@ -16536,11 +16542,14 @@ static uint32_t wf_expr_lparen_type_io_cold(WfEngine* eng)
         if (cp < end && kinds[cp] == WF_TOK_RPAREN && !record && !(cp + 1u < end && kinds[cp + 1u] == WF_TOK_LBRACE))
         {
             // More than `void *` in front of what can be a constant, or a typedef's name, is read again for its qualifiers.
-            if (BUSTER_UNLIKELY(cp > p + 3u || kinds[p + 1u] == WF_TOK_IDENT) && (kinds[cp + 1u] == WF_TOK_INT || kinds[cp + 1u] == WF_TOK_LPAREN) && wf_ty_is_void_pointer(fty))
+            const uint8_t nk = kinds[cp + 1u];
+            if (BUSTER_UNLIKELY(cp > p + 3u || kinds[p + 1u] == WF_TOK_IDENT) && wf_ty_is_void_pointer(fty) &&
+                nk != WF_TOK_AMP && nk != WF_TOK_STAR && nk != WF_TOK_STR &&
+                (nk != WF_TOK_IDENT || wf_bind_is_imm(eng->binds[eng->tile->data[cp + 1u]])))
             {
                 uint32_t named = 0u;
                 (void)wf_parse_type_name_cold(eng, p + 1u, end, &named);
-                fty |= (eng->last_type_code & BUSTER_WF_TYPE_BELOW) != 0u ? BUSTER_WF_CAST_QUALIFIED : 0u;
+                fty |= wf_type_own_quals(eng, wf_type_target(eng, wf_type_make(fty, eng->last_type_code)).code) != 0u ? BUSTER_WF_CAST_QUALIFIED : 0u;
             }
             eng->expr_io[0] = (uint64_t)(cp + 1u);
             eng->expr_io[1] = (uint64_t)fty;
@@ -18940,6 +18949,10 @@ static WfExprInfo wf_expr_prefix_cold(WfEngine* eng, uint8_t op, WfExprInfo x, W
     else if (op == BUSTER_WF_TYPE_PROMOTE || op == BUSTER_WF_TYPE_INVERT)
     {
         result = wf_expr_value(wf_type_promote(eng, wf_type_value(eng, x.type), x.bit_width));
+        if (op == BUSTER_WF_TYPE_PROMOTE && (x.flags & BUSTER_WF_EXPR_NULL_POINTER) != 0u && wf_type_is_int(x.type))
+        {
+            result.flags = BUSTER_WF_EXPR_NULL_POINTER;
+        }
     }
     else if (op == BUSTER_WF_TYPE_STEP || op == BUSTER_WF_TYPE_VALUE)
     {
@@ -30273,7 +30286,14 @@ static uint64_t wf_close_brace_for_warm(WfEngine* eng, uint32_t p, uint32_t body
 BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_emit_return_convert_cold(WfEngine* eng, uint32_t fty, uint32_t rty)
 {
-    if (wf_ty_size_log2(fty) < 2u && (fty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == 0u)
+    if (BUSTER_UNLIKELY(wf_ty_is_plain_void(rty) && !wf_ty_is_plain_void(fty)))
+    {
+        if (wf_checks_on(eng))
+        {
+            wf_fail_cold(eng, "a void expression cannot be used as a value");
+        }
+    }
+    else if (wf_ty_size_log2(fty) < 2u && (fty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == 0u)
     {
         wf_emit_narrow_warm(eng, fty, WF_REG_RAX);
     }
@@ -30675,7 +30695,14 @@ static void wf_emit_return_eightbyte_cold(WfEngine* eng, uint8_t dst_reg, uint8_
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
 {
-    if (wf_ty_is_float128(fty))
+    if (BUSTER_UNLIKELY(wf_ty_is_plain_void(wf_val_type(rv)) && !wf_ty_is_plain_void(fty)))
+    {
+        if (wf_checks_on(eng))
+        {
+            wf_fail_cold(eng, "a void expression cannot be used as a value");
+        }
+    }
+    else if (wf_ty_is_float128(fty))
     {
         if (!wf_ty_is_float128(wf_val_type(rv)))
         {

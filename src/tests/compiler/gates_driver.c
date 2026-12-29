@@ -1548,6 +1548,70 @@ static void wf_dr_c23_keywords(WfFx* fx)
           "#endif\n"
           "    return pp + true(s.alignas) + s.alignof + s.thread_local + s.static_assert;\n"
           "}\n" },
+        { "c23/null_ptr_c23.c",
+          "typedef const void *cvp;\n"
+          "typedef void * const vpc;\n"
+          "#define WK(e) _Generic((e), int *: 1, void *: 2, const void *: 3, volatile void *: 4, default: 5)\n"
+          "static int g_vals[4] = { 11, 22, 33, 44 };\n"
+          "static int check_deref(int c, int *p) {\n"
+          "    return *(c ? p : (void *)false) + *(c ? p : (void *)0) +\n"
+          "           *(c ? p : (void *)(false)) + *(c ? p : (void *)(+false)) +\n"
+          "           *(c ? p : (void * const)false) + *(c ? p : (vpc)false);\n"
+          "}\n"
+          "int get(void) {\n"
+          "    int c = 1, x = 0;\n"
+          "    int *p = g_vals;\n"
+          "    int r = 0;\n"
+          "    r += (WK(c ? p : (void *)false) == 1) << 0;\n"
+          "    r += (WK(c ? p : (void *)(false)) == 1) << 1;\n"
+          "    r += (WK(c ? p : (void *)(+false)) == 1) << 2;\n"
+          "    r += (WK(c ? p : (void * const)false) == 1) << 3;\n"
+          "    r += (WK(c ? p : (vpc)false) == 1) << 4;\n"
+          "    r += (WK(c ? p : (const void *)false) == 3) << 5;\n"
+          "    r += (WK(c ? p : (const void *)(false)) == 3) << 6;\n"
+          "    r += (WK(c ? p : (volatile void *)false) == 4) << 7;\n"
+          "    r += (WK(c ? p : (cvp)false) == 3) << 8;\n"
+          "    r += (WK(c ? p : (void *)(x, false)) == 2) << 9;\n"
+          "    r += (WK(c ? p : (const void *)+false) == 3) << 10;\n"
+          "    r += (WK(c ? p : (const void *)!true) == 3) << 11;\n"
+          "    r += (WK(c ? p : (0 ? (const void *)p : false)) == 3) << 12;\n"
+          "    r += (check_deref(1, g_vals) == 66) << 13;\n"
+          "    r += (_Generic(+true, int: 1, default: 0) == 1 && _Generic(+false, int: 1, default: 0) == 1 &&\n"
+          "          sizeof(+true) == sizeof(int) && sizeof(+false) == sizeof(int) && +true == 1 && +false == 0) << 14;\n"
+          "    r += (WK(c ? p : (void *)(x, 0)) == 2 && WK(c ? p : (const void *)0) == 3 && WK(c ? p : (void *)0) == 1) << 15;\n"
+          "    return r;\n"
+          "}\n" },
+        { "c23/null_ptr_gnu23.c",
+          "typedef const void *cvp;\n"
+          "typedef void * const vpc;\n"
+          "static int g_arr[4] = { 1, 2, 3, 4 };\n"
+          "static const void *g_sel_p = (1 ? g_arr : (0 ? (const void *)g_arr : false)) + 1;\n"
+          "static int check_steps(int cond, int x) {\n"
+          "    int a[4] = { 1, 2, 3, 4 };\n"
+          "    int *p = a;\n"
+          "    int r = 0;\n"
+          "    r += ((char *)((cond ? p : (void *)false) + 1) - (char *)a == 4) << 0;\n"
+          "    r += ((char *)((cond ? p : (void *)(false)) + 1) - (char *)a == 4) << 1;\n"
+          "    r += ((char *)((cond ? p : (void *)(+false)) + 1) - (char *)a == 4) << 2;\n"
+          "    r += ((char *)((cond ? p : (void * const)false) + 1) - (char *)a == 4) << 3;\n"
+          "    r += ((char *)((cond ? p : (vpc)false) + 1) - (char *)a == 4) << 4;\n"
+          "    r += ((char *)((cond ? p : (void *)(0 ? 1 : false)) + 1) - (char *)a == 4) << 5;\n"
+          "    r += ((char *)((cond ? p : (const void *)false) + 1) - (char *)a == 1) << 6;\n"
+          "    r += ((char *)((cond ? p : (const void *)(false)) + 1) - (char *)a == 1) << 7;\n"
+          "    r += ((char *)((cond ? p : (volatile void *)false) + 1) - (char *)a == 1) << 8;\n"
+          "    r += ((char *)((cond ? p : (cvp)false) + 1) - (char *)a == 1) << 9;\n"
+          "    r += ((char *)((cond ? p : (void *)(x, false)) + 1) - (char *)a == 1) << 10;\n"
+          "    r += ((char *)((cond ? p : (const void *)+false) + 1) - (char *)a == 1) << 11;\n"
+          "    r += ((char *)((cond ? p : (const void *)!true) + 1) - (char *)a == 1) << 12;\n"
+          "    r += ((char *)((cond ? p : (0 ? (const void *)p : false)) + 1) - (char *)a == 1) << 13;\n"
+          "    r += ((char *)((cond ? p : (0 ? (void *)0 : false)) + 1) - (char *)a == 1) << 14;\n"
+          "    r += (((const char *)g_sel_p - (const char *)g_arr == 1) &&\n"
+          "          ((char *)((cond ? p : (void *)(x, 0)) + 1) - (char *)a == 1) &&\n"
+          "          ((char *)((cond ? p : (const void *)0) + 1) - (char *)a == 1) &&\n"
+          "          ((char *)((cond ? p : (void *)0) + 1) - (char *)a == 4)) << 15;\n"
+          "    return r;\n"
+          "}\n"
+          "int get(void) { return check_steps(1, 0); }\n" },
         { "c23/bad_bool.c", "int bool = 1;\n" },
         { "c23/bad_true.c", "int true = 1;\n" },
         { "c23/bad_false.c", "int false = 0;\n" },
@@ -1567,6 +1631,16 @@ static void wf_dr_c23_keywords(WfFx* fx)
         { "c23/bad_dup_bool.c", "bool bool x;\n" },
         { "c23/bad_align_val.c", "alignas(3) int bad;\n" },
         { "c23/bad_pp_call.c", "#if true(1)\nint x;\n#endif\n" },
+        { "c23/bad_deref_cvoid.c", "int f(int c, int *p) { return *(c ? p : (const void *)false); }\n" },
+        { "c23/bad_deref_cvoid_p.c", "int f(int c, int *p) { return *(c ? p : (const void *)(false)); }\n" },
+        { "c23/bad_deref_vvoid.c", "int f(int c, int *p) { return *(c ? p : (volatile void *)false); }\n" },
+        { "c23/bad_deref_cvp.c", "typedef const void *cvp;\nint f(int c, int *p) { return *(c ? p : (cvp)false); }\n" },
+        { "c23/bad_deref_comma.c", "int f(int c, int x, int *p) { return *(c ? p : (void *)(x, false)); }\n" },
+        { "c23/bad_deref_comma0.c", "int f(int c, int x, int *p) { return *(c ? p : (void *)(x, 0)); }\n" },
+        { "c23/bad_deref_cvoid0.c", "int f(int c, int *p) { return *(c ? p : (const void *)0); }\n" },
+        { "c23/bad_deref_plus.c", "int f(int c, int *p) { return *(c ? p : (const void *)+false); }\n" },
+        { "c23/bad_deref_not.c", "int f(int c, int *p) { return *(c ? p : (const void *)!true); }\n" },
+        { "c23/bad_deref_sel.c", "int f(int c, int *p) { return *(c ? p : (0 ? (const void *)p : false)); }\n" },
     };
     char arguments[256];
     char opt_driver[BUSTER_WF_FX_PATH];
@@ -1603,7 +1677,10 @@ static void wf_dr_c23_keywords(WfFx* fx)
         wf_dr_c23_check_both(fx, opt_driver, arguments, "24");
         snprintf(arguments, sizeof(arguments), "-w %s -Dtrue=0 -Utrue c23/cli_override.c", c23_pair[i]);
         wf_dr_c23_check_both(fx, opt_driver, arguments, "111");
+        snprintf(arguments, sizeof(arguments), "-w %s c23/null_ptr_c23.c", c23_pair[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, "65535");
     }
+    wf_dr_c23_check_both(fx, opt_driver, "-w -std=gnu23 c23/null_ptr_gnu23.c", "65535");
     static const char* const c17_pair[2] = { "-std=c17", "-std=gnu17" };
     for (uint32_t i = 0u; i < 2u; i += 1u)
     {
@@ -1639,7 +1716,7 @@ static void wf_dr_c23_keywords(WfFx* fx)
         wf_dr_need_linked(fx, batch_drivers[d], "c23/batch/u2.o", "20");
     }
 
-    // Negative C23 controls: compile-only refusal in both buster-cc and buster-opt -O2 --opt-strict; never executed.
+    // Negative C23 controls: compile-only refusal in buster-cc, plain buster-opt -O2, and buster-opt -O2 --opt-strict; never executed.
     static const char* const bad_files[] = {
         "c23/bad_bool.c",
         "c23/bad_true.c",
@@ -1660,17 +1737,28 @@ static void wf_dr_c23_keywords(WfFx* fx)
         "c23/bad_dup_bool.c",
         "c23/bad_align_val.c",
         "c23/bad_pp_call.c",
+        "c23/bad_deref_cvoid.c",
+        "c23/bad_deref_cvoid_p.c",
+        "c23/bad_deref_vvoid.c",
+        "c23/bad_deref_cvp.c",
+        "c23/bad_deref_comma.c",
+        "c23/bad_deref_comma0.c",
+        "c23/bad_deref_cvoid0.c",
+        "c23/bad_deref_plus.c",
+        "c23/bad_deref_not.c",
+        "c23/bad_deref_sel.c",
     };
-    const char* const neg_drivers[2] = { fx->cc, opt_driver };
+    const char* const neg_drivers[3] = { fx->cc, opt_driver, opt_driver };
+    static const char* const neg_flags[3] = { "", "-O2", "-O2 --opt-strict" };
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(bad_files); i += 1u)
     {
         for (uint32_t m = 0u; m < 2u; m += 1u)
         {
-            for (uint32_t d = 0u; d < 2u; d += 1u)
+            for (uint32_t d = 0u; d < 3u; d += 1u)
             {
                 (void)unlink(wf_dr_at(fx, "run/bad_c23.o"));
                 wf_dr_refuse(fx, "", neg_drivers[d], "", "%s %s -c %s -o run/bad_c23.o",
-                             d == 1u ? "-O2 --opt-strict" : "", c23_pair[m], bad_files[i]);
+                             neg_flags[d], c23_pair[m], bad_files[i]);
                 wf_dr_need_absent(fx, bad_files[i], "run/bad_c23.o");
             }
         }
