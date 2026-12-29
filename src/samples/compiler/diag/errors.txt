@@ -1507,3 +1507,71 @@ asm_label_obj_named_strlen|an object has the name of a library function|clang ac
 asm_label_shared_strlen_ok|ok||unsigned long strlen(const char*);\nunsigned long other(const char*) __asm__("strlen");\nunsigned long f(const char* s) { return other(s) + strlen(s); }
 asm_label_shared_strlen_obj_ok|ok||extern unsigned long strlen(const char*);\nextern int d __asm__("strlen");\nint g(void) { return d; }\nunsigned long f(const char* s) { return strlen(s); }
 asm_label_shared_builtin_obj_ok|ok||extern int d __asm__("strlen");\nint g(void) { return d; }\nunsigned long f(const char* s) { return __builtin_strlen(s); }
+
+# a cast's operand is what it is after its conversion: an array and a function are pointers, which no floating or complex value casts to (#6907)
+cast_operand_1|a floating value and a pointer cannot be converted to each other||extern _Complex double z; void g(void) { (void)((int*)z); }
+cast_operand_2|a floating value and a pointer cannot be converted to each other||extern _Complex double z; unsigned long g(void) { return sizeof((int*)z); }
+cast_operand_3|a floating value and a pointer cannot be converted to each other||extern _Complex double z; int g(void) { return _Generic(((int*)z), default: 1); }
+cast_operand_4|a floating value and a pointer cannot be converted to each other||extern _Complex double z; void g(void) { __typeof__((int*)z)* t = 0; (void)t; }
+cast_operand_5|a floating value and a pointer cannot be converted to each other||extern _Complex double z; int g(void) { return 0 && ((int*)z, 1); }
+cast_operand_6|a floating value and a pointer cannot be converted to each other||extern _Complex double z; void g(void) { (void)((void*)z); }
+cast_operand_7|a floating value and a pointer cannot be converted to each other||extern _Complex double z; unsigned long g(void) { return sizeof((void*)z); }
+cast_operand_8|a floating value and a pointer cannot be converted to each other||extern _Complex double z; int g(void) { return _Generic(((void*)z), default: 1); }
+cast_operand_9|a floating value and a pointer cannot be converted to each other||extern _Complex double z; void g(void) { __typeof__((void*)z)* t = 0; (void)t; }
+cast_operand_10|a floating value and a pointer cannot be converted to each other||extern _Complex double z; int g(void) { return 0 && ((void*)z, 1); }
+cast_operand_11|a floating value and a pointer cannot be converted to each other||extern int* p; void g(void) { (void)((_Complex double)p); }
+cast_operand_12|a floating value and a pointer cannot be converted to each other||extern int* p; unsigned long g(void) { return sizeof((_Complex double)p); }
+cast_operand_13|a floating value and a pointer cannot be converted to each other||extern void* vp; void g(void) { (void)((_Complex float)vp); }
+cast_operand_14|a floating value and a pointer cannot be converted to each other||extern void* vp; unsigned long g(void) { return sizeof((_Complex float)vp); }
+cast_operand_15|a floating value and a pointer cannot be converted to each other||extern int a[3]; void g(void) { (void)((double)a); }
+cast_operand_16|a floating value and a pointer cannot be converted to each other||extern int a[3]; unsigned long g(void) { return sizeof((double)a); }
+cast_operand_17|a floating value and a pointer cannot be converted to each other||extern int a[3]; int g(void) { return _Generic(((double)a), default: 1); }
+cast_operand_18|a floating value and a pointer cannot be converted to each other||extern int a[3]; void g(void) { __typeof__((double)a)* t = 0; (void)t; }
+cast_operand_19|a floating value and a pointer cannot be converted to each other||extern int a[3]; int g(void) { return 0 && ((double)a, 1); }
+cast_operand_20|a floating value and a pointer cannot be converted to each other||extern int a[3]; void g(void) { (void)((_Complex double)a); }
+cast_operand_21|a floating value and a pointer cannot be converted to each other||extern int a[3]; unsigned long g(void) { return sizeof((_Complex double)a); }
+cast_operand_22|a floating value and a pointer cannot be converted to each other||extern int a[3]; int g(void) { return _Generic(((_Complex double)a), default: 1); }
+cast_operand_23|a floating value and a pointer cannot be converted to each other||extern int a[3]; void g(void) { __typeof__((_Complex double)a)* t = 0; (void)t; }
+cast_operand_24|a floating value and a pointer cannot be converted to each other||extern int a[3]; int g(void) { return 0 && ((_Complex double)a, 1); }
+cast_operand_25|a floating value and a pointer cannot be converted to each other||int fn(int); void g(void) { (void)((double)fn); }
+cast_operand_26|a floating value and a pointer cannot be converted to each other||int fn(int); unsigned long g(void) { return sizeof((double)fn); }
+cast_operand_27|a floating value and a pointer cannot be converted to each other||int fn(int); int g(void) { return _Generic(((double)fn), default: 1); }
+cast_operand_28|a floating value and a pointer cannot be converted to each other||int fn(int); void g(void) { __typeof__((double)fn)* t = 0; (void)t; }
+cast_operand_29|a floating value and a pointer cannot be converted to each other||int fn(int); int g(void) { return 0 && ((double)fn, 1); }
+cast_operand_30|a floating value and a pointer cannot be converted to each other||int fn(int); void g(void) { (void)((_Complex float)fn); }
+cast_operand_31|a floating value and a pointer cannot be converted to each other||int fn(int); unsigned long g(void) { return sizeof((_Complex float)fn); }
+cast_operand_32|a floating value and a pointer cannot be converted to each other||int fn(int); int g(void) { return _Generic(((_Complex float)fn), default: 1); }
+cast_operand_33|a floating value and a pointer cannot be converted to each other||int fn(int); void g(void) { __typeof__((_Complex float)fn)* t = 0; (void)t; }
+cast_operand_34|a floating value and a pointer cannot be converted to each other||int fn(int); int g(void) { return 0 && ((_Complex float)fn, 1); }
+cast_operand_35|a floating value and a pointer cannot be converted to each other||extern int (*fp)(int); void g(void) { (void)((long double)fp); }
+cast_operand_36|a floating value and a pointer cannot be converted to each other||extern int (*fp)(int); unsigned long g(void) { return sizeof((long double)fp); }
+cast_operand_37|a vector converts only to and from a vector or an integer of its size||typedef int V __attribute__((vector_size(16))); extern V v; void g(void) { (void)((_Complex double)v); }
+cast_operand_38|a vector converts only to and from a vector or an integer of its size||typedef int V __attribute__((vector_size(16))); extern V v; unsigned long g(void) { return sizeof((_Complex double)v); }
+cast_operand_39|a floating value and a pointer cannot be converted to each other||extern int aa[2][3]; void g(void) { (void)((float)aa); }
+cast_operand_40|a floating value and a pointer cannot be converted to each other||extern int aa[2][3]; unsigned long g(void) { return sizeof((float)aa); }
+cast_operand_41|a floating value and a pointer cannot be converted to each other||extern double d; void g(void) { (void)((int*)d); }
+cast_operand_42|a floating value and a pointer cannot be converted to each other||extern double d; unsigned long g(void) { return sizeof((int*)d); }
+cast_operand_right_1|ok||extern int a[3]; void g(void) { (void)((long)a); }
+cast_operand_right_2|ok||extern int a[3]; unsigned long g(void) { return sizeof((long)a); }
+cast_operand_right_3|ok||extern int a[3]; int g(void) { return _Generic(((long)a), default: 1); }
+cast_operand_right_4|ok||extern int a[3]; void g(void) { __typeof__((long)a)* t = 0; (void)t; }
+cast_operand_right_5|ok||extern int a[3]; int g(void) { return 0 && ((long)a, 1); }
+cast_operand_right_6|ok||extern int a[3]; void g(void) { (void)((void*)a); }
+cast_operand_right_7|ok||extern int a[3]; unsigned long g(void) { return sizeof((void*)a); }
+cast_operand_right_8|ok||extern int a[3]; int g(void) { return _Generic(((void*)a), default: 1); }
+cast_operand_right_9|ok||extern int a[3]; void g(void) { __typeof__((void*)a)* t = 0; (void)t; }
+cast_operand_right_10|ok||extern int a[3]; int g(void) { return 0 && ((void*)a, 1); }
+cast_operand_right_11|ok||extern _Complex double z; void g(void) { (void)((int)z); }
+cast_operand_right_12|ok||extern _Complex double z; unsigned long g(void) { return sizeof((int)z); }
+cast_operand_right_13|ok||extern _Complex double z; int g(void) { return _Generic(((int)z), default: 1); }
+cast_operand_right_14|ok||extern _Complex double z; void g(void) { __typeof__((int)z)* t = 0; (void)t; }
+cast_operand_right_15|ok||extern _Complex double z; int g(void) { return 0 && ((int)z, 1); }
+cast_operand_right_16|ok||extern double d; void g(void) { (void)((_Complex double)d); }
+cast_operand_right_17|ok||extern double d; unsigned long g(void) { return sizeof((_Complex double)d); }
+cast_operand_right_18|ok||typedef int V __attribute__((vector_size(16))); extern V v; void g(void) { (void)((void)v); }
+cast_operand_right_19|ok||typedef int V __attribute__((vector_size(16))); int fn(int); void vf(void); unsigned long g(void) { return sizeof((void*)fn); }
+cast_operand_right_20|ok||typedef int V __attribute__((vector_size(16))); int fn(int); void vf(void); int g(void) { return _Generic((void*)fn, void*: 1, default: 2); }
+cast_operand_right_21|ok||typedef int V __attribute__((vector_size(16))); int fn(int); void vf(void); void g(void) { __typeof__((long)fn) x = 1; (void)x; }
+cast_operand_right_22|ok||typedef int V __attribute__((vector_size(16))); int fn(int); void vf(void); unsigned long g(void) { return sizeof((int (*)(void))vf); }
+cast_operand_right_23|ok||typedef int V __attribute__((vector_size(16))); int fn(int); void vf(void); int g(void) { return _Generic((int*)fn, int*: 1); }
+cast_operand_43|a vector converts only to and from a vector or an integer of its size||typedef int V __attribute__((vector_size(16))); int fn(int); void vf(void); unsigned long g(void) { return sizeof((V)fn); }

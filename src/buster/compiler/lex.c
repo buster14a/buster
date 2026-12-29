@@ -8283,7 +8283,8 @@ static inline __attribute__((always_inline)) uint32_t wf_lex_tile_core_impl(WfEn
                 }
                 break;
             }
-            if (BUSTER_UNLIKELY(bc_pos >= len))
+            // The directive may leave an empty text behind (a header that is taken by its conditions), and bc_pos is 0 for a closed comment.
+            if (BUSTER_UNLIKELY(bc_pos != 0u && bc_pos >= len))
             {
                 wf_lex_unclosed_comment_cold(eng);
             }
