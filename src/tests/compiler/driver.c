@@ -2058,10 +2058,17 @@ static bool wf_test_names_take(const char* first, const char* second, uint32_t t
             const bool in_tile = (kept.tok_off & BUSTER_WF_LAZY_IN_TILE_BIT) != 0u;
             const uint32_t raw_off = kept.tok_off & BUSTER_WF_LAZY_OFF_MASK;
             const bool packed = (kept.tok_off & BUSTER_WF_LAZY_IN_DEF_BIT) != 0u;
-            uint8_t keys[32];
-            uint32_t values[32];
+            uint8_t keys[32] = { 0 };
+            uint32_t values[32] = { 0 };
             if (packed)
             {
+                const WfDeferredInline* const defs = (const WfDeferredInline*)eng.inl_defs;
+                if (in_tile || raw_off >= eng.inl_def_count || kept.tok_len >= 32u ||
+                    defs[raw_off].name_id != id || defs[raw_off].nparams != kept.tok_len)
+                {
+                    wf_fail_cold(&eng, "inconsistent deferred parameter list");
+                    break;
+                }
                 wf_read_lazy_list(&eng, kept.tok_off, kept.tok_len, keys, values);
             }
             const uint8_t* const tk = packed ? keys : in_tile ? eng.main_tile->kind_buf0 + raw_off : eng.lazy_tok_k + raw_off;
