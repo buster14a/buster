@@ -281,8 +281,8 @@ struct LaneTest
     _Alignas(64) uint32_t advanced;
     // Shared CPUs: whether each lane read its group as one that shares the process's CPUs (LaneGroup.shares_cpus).
     bool shares[BUSTER_LANE_TEST_MAX_LANES];
-    // How many lanes of the shared-CPU check have come to their sync.
-    uint32_t arrived;
+    // Whether the lane waited in mwaitx, or in the spin that takes its place, before it slept.
+    bool held[BUSTER_LANE_TEST_MAX_LANES];
 };
 
 // Item i's cost in a pattern, each skewed its own way.
@@ -436,27 +436,22 @@ static uint64_t lane_test_syncs(LaneTest* test)
     return failures;
 }
 
-// The shared-CPU check's lanes: each reads its group's flag, and lane 0 stalls before their sync, so that every other lane
-// waits for it (lane_wait), long enough that a lane of a group that shares CPUs must have slept. On a busy machine the others
-// may start late, so its stall begins once they are at the sync.
+// The shared-CPU check's lanes: each reads its group's flag, and lane 0 comes to their sync only once another lane sleeps on
+// the group's word (bit 0 of its generation). That takes no assumption about time: a lane that holds its CPU in mwaitx first
+// sleeps too in the end, and has read the clock by then (lane_wait_ticks), which a lane that sleeps at once doesn't.
 static uint64_t lane_test_shared(LaneTest* test)
 {
     const uint32_t index = lane_index();
     const Lane lane = thread_context.lane;
     test->shares[index] = lane.group != 0 && __atomic_load_n(&lane.group->shares_cpus, __ATOMIC_RELAXED);
-    if (index != 0)
+    thread_context.wait_ticks = 0;
+    thread_context.wait_origin_nanoseconds = 0;
+    while (index == 0 && lane.count > 1 && (__atomic_load_n(&lane.group->generation, __ATOMIC_RELAXED) & 1u) == 0)
     {
-        __atomic_add_fetch(&test->arrived, 1, __ATOMIC_RELAXED);
-    }
-    else if (lane.count > 1)
-    {
-        while (__atomic_load_n(&test->arrived, __ATOMIC_RELAXED) != lane.count - 1)
-        {
-            lane_test_stall(BUSTER_LANE_TEST_SHORT_STALL_NANOSECONDS);
-        }
         lane_test_stall(BUSTER_LANE_TEST_SHORT_STALL_NANOSECONDS);
     }
     lane_sync();
+    test->held[index] = thread_context.wait_origin_nanoseconds != 0;
     return 0;
 }
 
@@ -2067,8 +2062,8 @@ static void lane_test_shared_fail(uint64_t* failures, bool condition, const char
 // A group shares CPUs when it has more lanes than the process's and pins no CPU of its own (lane_group_shares_cpus), and
 // each lane of such a group then sleeps at once rather than hold the CPU a lane that hasn't arrived needs: a wait in
 // mwaitx, or the spin that takes its place in a build without it, would cost every sync a timeslice. Two lanes on one
-// CPU, which this thread's mask is cut to here, share it, and lane 0 stalls before their sync: the lane that waited must
-// have slept. Two lanes on the process's own CPUs, where it has more than one, share none.
+// CPU, which this thread's mask is cut to here, share it, and lane 0 comes to their sync last: the lane that waited must
+// have slept at once. Two lanes on the process's own CPUs, where it has more than one, share none.
 static uint64_t lane_test_shared_cpus(void)
 {
     uint64_t failures = 0;
@@ -2100,9 +2095,10 @@ static uint64_t lane_test_shared_cpus(void)
         uint64_t sleeps = 0;
         failures += lane_test_run(&shared, LANE_TEST_SHARED, 2, &sleeps);
         lane_test_shared_fail(&failures, shared.shares[0] && shared.shares[1], "two lanes on one CPU didn't read their group as sharing it");
-        // The lane that waited must have slept on its futex, in either build: with mwaitx, a wait in it would hold the
-        // CPU the stalling lane needs until the timer, and without it the pause spin would.
+        // The lane that waited must have slept on its futex at once, in either build: with mwaitx, a wait in it would hold
+        // the CPU the stalling lane needs until the timer, and without it the pause spin would.
         lane_test_shared_fail(&failures, sleeps != 0, "a lane that waited on a shared CPU didn't sleep");
+        lane_test_shared_fail(&failures, !shared.held[0] && !shared.held[1], "a lane that waited on a shared CPU held it before it slept");
     }
     const bool restored = cut && syscall(SYS_sched_setaffinity, 0, sizeof(allowed), allowed) == 0;
     lane_test_shared_fail(&failures, restored, "this thread's CPUs couldn't be restored");
@@ -2112,6 +2108,7 @@ static uint64_t lane_test_shared_cpus(void)
         uint64_t sleeps = 0;
         failures += lane_test_run(&apart, LANE_TEST_SHARED, 2, &sleeps);
         lane_test_shared_fail(&failures, !apart.shares[0] && !apart.shares[1], "two lanes on the process's CPUs read their group as sharing them");
+        lane_test_shared_fail(&failures, apart.held[1], "a lane that waited on a CPU of its own slept at once");
     }
     printf("shared CPUs: %u CPUs, a group of one more than them, pinned and unpinned, a group of two cut to one CPU%s, %lu wrong\n", cpus,
            cpus > 1 ? " and of two on them" : "", (unsigned long)failures);
