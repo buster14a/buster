@@ -3344,6 +3344,37 @@ static inline uint32_t wf_skip_prefix(const uint8_t* name)
     return pair[name[0]] & ((pair[name[1]] >> 3u) | 4u);
 }
 
+// The directives of a conditional group, each at the number that a product gives its word.
+enum
+{
+    WF_DIR_ELSE,
+    WF_DIR_IF = 3,
+    WF_DIR_IFNDEF,
+    WF_DIR_IFDEF,
+    WF_DIR_ELIF,
+    WF_DIR_ENDIF,
+    WF_DIR_OTHER,
+};
+
+// Which one the word at NAME is.
+static inline __attribute__((always_inline)) uint32_t wf_dir_word(const uint8_t* name)
+{
+    static const uint64_t words[8] __attribute__((aligned(64))) = {
+        [WF_DIR_ELSE] = UINT64_C(0x65736c65),
+        [WF_DIR_IF] = UINT64_C(0x6669),
+        [WF_DIR_IFNDEF] = UINT64_C(0x6665646e6669),
+        [WF_DIR_IFDEF] = UINT64_C(0x6665646669),
+        [WF_DIR_ELIF] = UINT64_C(0x66696c65),
+        [WF_DIR_ENDIF] = UINT64_C(0x6669646e65),
+    };
+    uint64_t word = 0u;
+    memcpy(&word, name, sizeof(word));
+    const uint32_t len = (uint32_t)_tzcnt_u64(~(uint64_t)wf_name_mask(_mm512_loadu_si512((const void*)name)));
+    word = _bzhi_u64(word, len * 8u);
+    const uint32_t number = (uint32_t)((word * UINT64_C(0x389c1ccfafef1ac1)) >> 61);
+    return words[number] == word && word != 0u ? number : (uint32_t)WF_DIR_OTHER;
+}
+
 BUSTER_WF_WARM_FE
 // mode 1: the group's #if or #elif was false, so an #elif or #else at its level may take an arm. Otherwise the taken arm
 // ended at an #else or #elif, named by its third byte ('s' or 'i'), and the skip runs to the group's #endif (#5294).
@@ -3374,9 +3405,11 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
         .first = src[pos - 1u] == '\n',
     };
     bool done = false;
+    __mmask64 stars = 0u; // whether there is any '*' since lex.settled
     while (pos < len && !done)
     {
         const __m512i v = _mm512_loadu_si512((const void*)(src + pos));
+        stars = _kor_mask64(stars, _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('*')));
         const __m512i lookup = _mm512_broadcast_i32x4(_mm_setr_epi8(1, 0, 0, '#', 0, '%', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
         const uint64_t markers = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_shuffle_epi8(lookup, v));
         const uint64_t base = pos;
@@ -3416,7 +3449,7 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
                 continue;
             }
             const bool plain = prefix != 4u && src[hpos - 1u] == '\n' && !wf_newline_maybe_escaped(src, hpos) && lex.settled <= hpos;
-            if (BUSTER_UNLIKELY(!plain || wf_skip_maybe_in_comment(src, lex.settled, hpos)))
+            if (BUSTER_UNLIKELY(!plain || (stars != 0u && wf_skip_maybe_in_comment(src, lex.settled, hpos))))
             {
                 q = wf_skip_hash_name_cold(eng, src, len, hpos, q, &lex);
                 if (BUSTER_UNLIKELY(eng->failed))
@@ -3439,81 +3472,97 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
             lex.pos = hpos;
             lex.settled = hpos;
             lex.first = false;
-            uint16_t d2 = 0u;
-            if (q + 1u < len)
+            stars = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('*'));
+            const uint32_t word = wf_dir_word(src + q);
+            if (word >= WF_DIR_IF && word <= WF_DIR_IFDEF)
             {
-                memcpy(&d2, src + q, 2u);
-            }
-            if (d2 == (uint16_t)('e' | ('n' << 8)) && q + 5u <= len && memcmp(src + q + 2u, "dif", 3u) == 0 && !wf_ident_char_lut[src[q + 5u]])
-            {
-                if (nest > 0u)
+                nest += 1u;
+                if (__builtin_expect(nest < 64u, 1))
                 {
-                    nest -= 1u;
+                    eng->pp_skip_else &= ~(UINT64_C(1) << nest);
                 }
                 else
                 {
-                    pos = (BUSTER_LIKELY(q + 5u < len && src[q + 5u] == '\n')) ? (q + 6u) : wf_skip_dir_line_end_fast(eng, q + 5u, len);
-                    if (BUSTER_UNLIKELY(eng->inc_depth > 0u && allow_elif_else &&
-                                         eng->pp_if_depth <= eng->inc_stack[eng->inc_depth].if_depth_base))
-                    {
-                        wf_hdr_guard_note_cold(eng, pos, false, false);
-                    }
-                    done = true;
+                    (void)wf_skip_else_deep_cold(eng, nest, 0u);
                 }
             }
-            else if (d2 == (uint16_t)('i' | ('f' << 8)))
+            else if (BUSTER_UNLIKELY(word == WF_DIR_OTHER))
             {
-                if (!wf_ident_char_lut[src[q + 2u]] ||
-                    (q + 5u <= len && memcmp(src + q + 2u, "def", 3u) == 0 && !wf_ident_char_lut[src[q + 5u]]) ||
-                    (q + 6u <= len && memcmp(src + q + 2u, "ndef", 4u) == 0 && !wf_ident_char_lut[src[q + 6u]]))
-                {
-                    nest += 1u;
-                    if (__builtin_expect(nest < 64u, 1))
-                    {
-                        eng->pp_skip_else &= ~(UINT64_C(1) << nest);
-                    }
-                    else
-                    {
-                        (void)wf_skip_else_deep_cold(eng, nest, 0u);
-                    }
-                }
-                else if (wf_splice_skip_name_cold(eng, q, hpos))
+                if (wf_splice_skip_name_cold(eng, q, hpos))
                 {
                     pos = hpos;
                     lex.first = true;
                     break;
                 }
             }
-            else if (d2 == (uint16_t)('e' | ('l' << 8)) && (nest != 0u || !allow_elif_else) && q + 4u <= len &&
-                     (memcmp(src + q + 2u, "se", 2u) == 0 || memcmp(src + q + 2u, "if", 2u) == 0) && !wf_ident_char_lut[src[q + 4u]])
+            else if (nest != 0u || !allow_elif_else)
             {
-                // An #else or #elif that the skip passes over: none may follow its group's #else (#5294).
-                const bool is_else = src[q + 2u] == 's';
-                bool seen;
-                if (__builtin_expect(nest < 64u, 1))
+                if (word == WF_DIR_ENDIF)
                 {
-                    const uint64_t bit = UINT64_C(1) << nest;
-                    seen = (eng->pp_skip_else & bit) != 0u;
-                    eng->pp_skip_else |= is_else ? bit : 0u;
+                    done = nest == 0u;
+                    nest -= done ? 0u : 1u;
+                    pos = done ? wf_skip_dir_line_end_fast(eng, q + 5u, len) : pos;
                 }
                 else
                 {
-                    seen = wf_skip_else_deep_cold(eng, nest, is_else ? 2u : 1u);
-                }
-                if (__builtin_expect(seen, 0))
-                {
-                    wf_cond_misplaced_cold(eng, is_else ? BUSTER_WF_COND_ELSE : BUSTER_WF_COND_ELIF, true);
+                    // An #else or #elif that the skip passes over: none may follow its group's #else (#5294).
+                    const bool is_else = word == WF_DIR_ELSE;
+                    bool seen;
+                    if (__builtin_expect(nest < 64u, 1))
+                    {
+                        const uint64_t bit = UINT64_C(1) << nest;
+                        seen = (eng->pp_skip_else & bit) != 0u;
+                        eng->pp_skip_else |= is_else ? bit : 0u;
+                    }
+                    else
+                    {
+                        seen = wf_skip_else_deep_cold(eng, nest, is_else ? 2u : 1u);
+                    }
+                    if (__builtin_expect(seen, 0))
+                    {
+                        wf_cond_misplaced_cold(eng, is_else ? BUSTER_WF_COND_ELSE : BUSTER_WF_COND_ELIF, true);
+                    }
                 }
             }
-            else if (nest == 0u && allow_elif_else && d2 == (uint16_t)('e' | ('l' << 8)))
+            else if (word == WF_DIR_ELIF)
             {
-                if (q + 4u <= len && memcmp(src + q + 2u, "se", 2u) == 0 && !wf_ident_char_lut[src[q + 4u]])
+                uint64_t el_end = len;
+                const bool cond_ok = wf_warp_eval_elif_cold(eng, q, len, &el_end);
+                pos = el_end;
+                if (BUSTER_UNLIKELY(eng->pp_if_counter_stop))
                 {
-                    if (BUSTER_UNLIKELY(eng->inc_depth > 0u &&
-                                         eng->pp_if_depth <= eng->inc_stack[eng->inc_depth].if_depth_base))
-                    {
-                        wf_hdr_guard_note_cold(eng, 0u, true, false);
-                    }
+                    // It read __COUNTER__ while text waits (#5317): stop the lex at its '#' and evaluate it there
+                    // once the text is expanded (wf_lex_resume_elif_cold).
+                    eng->pp_if_counter_stop = false;
+                    eng->pp_elif_resume = true;
+                    eng->lex_stopped_at_dir = true;
+                    pos = hpos;
+                    done = true;
+                }
+                else if (cond_ok)
+                {
+                    done = true;
+                }
+                else
+                {
+                    lex.pos = pos;
+                    lex.settled = pos;
+                    lex.first = true;
+                    stars = 0u;
+                    break;
+                }
+            }
+            else
+            {
+                // The group ends, or its #else is taken.
+                const bool is_else = word == WF_DIR_ELSE;
+                pos = wf_skip_dir_line_end_fast(eng, q + (is_else ? 4u : 5u), len);
+                if (BUSTER_UNLIKELY(eng->inc_depth > 0u && eng->pp_if_depth <= eng->inc_stack[eng->inc_depth].if_depth_base))
+                {
+                    wf_hdr_guard_note_cold(eng, is_else ? 0u : pos, is_else, false);
+                }
+                if (is_else)
+                {
                     if (eng->pp_if_depth < 64u)
                     {
                         eng->pp_if_stack[eng->pp_if_depth++] = 2u;
@@ -3523,48 +3572,8 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
                         wf_fail_cold(eng, "preprocessor #if nesting depth exceeded");
                     }
                     wf_census_dir(eng, WF_CDIR_ELSE);
-                    pos = (BUSTER_LIKELY(q + 4u < len && src[q + 4u] == '\n')) ? (q + 5u) : wf_skip_dir_line_end_fast(eng, q + 4u, len);
-                    done = true;
                 }
-                else if (q + 4u <= len && memcmp(src + q + 2u, "if", 2u) == 0 && !wf_ident_char_lut[src[q + 4u]])
-                {
-                    uint64_t el_end = len;
-                    const bool cond_ok = wf_warp_eval_elif_cold(eng, q, len, &el_end);
-                    pos = el_end;
-                    if (BUSTER_UNLIKELY(eng->pp_if_counter_stop))
-                    {
-                        // It read __COUNTER__ while text waits (#5317): stop the lex at its '#' and evaluate it there
-                        // once the text is expanded (wf_lex_resume_elif_cold).
-                        eng->pp_if_counter_stop = false;
-                        eng->pp_elif_resume = true;
-                        eng->lex_stopped_at_dir = true;
-                        pos = hpos;
-                        done = true;
-                    }
-                    else if (cond_ok)
-                    {
-                        done = true;
-                    }
-                    else
-                    {
-                        lex.pos = pos;
-                        lex.settled = pos;
-                        lex.first = true;
-                        break;
-                    }
-                }
-                else if (wf_splice_skip_name_cold(eng, q, hpos))
-                {
-                    pos = hpos;
-                    lex.first = true;
-                    break;
-                }
-            }
-            else if (wf_splice_skip_name_cold(eng, q, hpos))
-            {
-                pos = hpos;
-                lex.first = true;
-                break;
+                done = true;
             }
         }
     }
@@ -5238,10 +5247,11 @@ static bool wf_if_short(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_t
                 ok = wf_if_operand(eng, s, n, &w, &p, counts, &value);
                 if (ok && (text[p] == '+' || text[p] == '-'))
                 {
+                    ok = open != 0u || negated == 0u; // `!a - b` is (!a) - b
                     const bool minus = text[p] == '-';
                     int64_t other = 0;
                     p += 1u;
-                    ok = wf_if_operand(eng, s, n, &w, &p, counts, &other);
+                    ok = ok && wf_if_operand(eng, s, n, &w, &p, counts, &other);
                     value = minus ? value - other : value + other;
                 }
                 ok = ok && (open == 0u || text[p] == ')');
@@ -5258,11 +5268,6 @@ static bool wf_if_short(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_t
                     ok = negated == 0u && (equal || c == '<' || c == '>') && wf_if_operand(eng, s, n, &w, &p, counts, &right);
                     right = minus ? -right : right;
                     truth = c == '=' ? value == right : (c == '!' ? value != right : (c == '<' ? (value < right || (equal && value == right)) : (value > right || (equal && value == right))));
-                }
-                else
-                {
-                    // `(a - b)` alone is a group of its own, and `!a - b` is (!a) - b.
-                    ok = ok && !(negated != 0u && text[p - 1u] != ')' && p >= 2u && (text[p - 2u] == '+' || text[p - 2u] == '-'));
                 }
             }
             all &= ~((uint32_t)(truth == (negated != 0u)) << depth);
