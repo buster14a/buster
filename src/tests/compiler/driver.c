@@ -2761,6 +2761,108 @@ static bool wf_test_predef_reuse_same_ptr(void)
     return ok;
 }
 
+static bool wf_test_c23_bitint_warm_reset(void)
+{
+    bool ok = false;
+    char dir[] = "/tmp/wf_c23_bitint_XXXXXX";
+    if (mkdtemp(dir) != NULL)
+    {
+        char hdr_path[256];
+        char u23_path[256];
+        char u17_path[256];
+        snprintf(hdr_path, sizeof(hdr_path), "%s/bi_pre.h", dir);
+        snprintf(u23_path, sizeof(u23_path), "%s/u23.c", dir);
+        snprintf(u17_path, sizeof(u17_path), "%s/u17.c", dir);
+        static const char hdr_src[] =
+            "#ifdef __BITINT_MAXWIDTH__\n"
+            "typedef struct BiPreBf { unsigned _BitInt(12) a : 5; _BitInt(12) b : 7; } BiPreBf;\n"
+            "#define BI_HDR_MAX __BITINT_MAXWIDTH__\n"
+            "#else\n"
+            "#define BI_HDR_MAX 0\n"
+            "#endif\n";
+        static const char u23_src[] =
+            "#include \"bi_pre.h\"\n"
+            "typedef struct BiMainBf { _BitInt(17) c : 9; } BiMainBf;\n"
+            "enum { BI_RES = BI_HDR_MAX * 100 + (int)sizeof(BiPreBf) * 10 + (int)sizeof(BiMainBf) };\n"
+            "unsigned _BitInt(12) f23(unsigned _BitInt(12) a) { return a + 1; }\n";
+        static const char u17_src[] =
+            "#include \"bi_pre.h\"\n"
+            "enum { BI_RES = BI_HDR_MAX };\n"
+            "int f17(int a) { return a + 1; }\n";
+        FILE* const hf = fopen(hdr_path, "wb");
+        FILE* const f23 = fopen(u23_path, "wb");
+        FILE* const f17 = fopen(u17_path, "wb");
+        const bool wrote = hf != NULL && f23 != NULL && f17 != NULL &&
+                           fwrite(hdr_src, 1u, sizeof(hdr_src) - 1u, hf) == sizeof(hdr_src) - 1u &&
+                           fwrite(u23_src, 1u, sizeof(u23_src) - 1u, f23) == sizeof(u23_src) - 1u &&
+                           fwrite(u17_src, 1u, sizeof(u17_src) - 1u, f17) == sizeof(u17_src) - 1u;
+        if (hf != NULL)
+        {
+            fclose(hf);
+        }
+        if (f23 != NULL)
+        {
+            fclose(f23);
+        }
+        if (f17 != NULL)
+        {
+            fclose(f17);
+        }
+        if (wrote)
+        {
+            WfEngine eng;
+            if (wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
+            {
+                eng.batch_mode = true;
+                eng.inc_dirs[0] = dir;
+                eng.inc_dir_count = 1u;
+                static const uint8_t stds[4] = { WF_C_STD_23, WF_C_STD_23, WF_C_STD_17, WF_C_STD_23 };
+                static const int wants[4] = { 6424, 6424, 0, 6424 };
+                ok = true;
+                for (uint32_t s = 0u; ok && s < 4u; s += 1u)
+                {
+                    if (s != 0u)
+                    {
+                        wf_engine_reset_warm(&eng);
+                    }
+                    eng.pp_c_std = stds[s];
+                    eng.pp_strict_ansi = true;
+                    const char* const upath = stds[s] == WF_C_STD_23 ? u23_path : u17_path;
+                    const bool built = wf_compile_unit_pooled(&eng, upath, false);
+                    int got = -1;
+                    if (built)
+                    {
+                        for (uint32_t id = 1u; id <= eng.ident_count; id += 1u)
+                        {
+                            if (eng.ident_str_len[id] == 6u && memcmp(wf_ident_ptr(&eng, id), "BI_RES", 6u) == 0)
+                            {
+                                got = (int)wf_val_disp(eng.binds[id]);
+                                break;
+                            }
+                        }
+                    }
+                    if (!built || got != wants[s])
+                    {
+                        fprintf(stderr, "FAIL: wf_test_c23_bitint_warm_reset step %u: built=%d got=%d want=%d reason=%s\n",
+                                s, (int)built, got, wants[s], eng.fail_reason != NULL ? eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                }
+                if (ok)
+                {
+                    printf("wf_test_c23_bitint_warm_reset: PASS (4 C23/C17 batch & preamble steps)\n");
+                }
+                wf_engine_destroy(&eng);
+            }
+        }
+        (void)unlink(hdr_path);
+        (void)unlink(u23_path);
+        (void)unlink(u17_path);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
 // A medium unit's compact 32 KiB str_pool must not enter pipe mode if promotion to the 8 MiB pipe pool fails; the
 // pipe path must refuse and leave the compact pool valid for the serial fallback (#5349 review).
 static bool wf_test_medium_pipe_promotion_guard(void)
@@ -3692,7 +3794,8 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_c_std_isolation() || !wf_test_predef_reuse_same_ptr())
+                                            if (!wf_test_c_std_isolation() || !wf_test_predef_reuse_same_ptr() ||
+                                                !wf_test_c23_bitint_warm_reset())
                                             {
                                                 result = 1;
                                                 done = true;

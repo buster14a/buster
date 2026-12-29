@@ -1046,6 +1046,259 @@ static void wf_dr_c23_auto_guard(WfFx* fx, const char* opt_driver)
     }
 }
 
+// C23 scalar _BitInt(1..64) conformance, Clang ABI interop, BITINT_MAXWIDTH and diagnostics (#6767).
+static void wf_dr_c23_bitint(WfFx* fx, const char* opt_driver)
+{
+    static const WfDrFile files[] = {
+        { "bitint/basic.c",
+          "#include <limits.h>\n"
+          "#ifdef __BITINT_MAXWIDTH__\n"
+          "_Static_assert(BITINT_MAXWIDTH >= 64, \"BITINT_MAXWIDTH\");\n"
+          "#endif\n"
+          "#if 0wb != 0 || 1wb != 1 || 0uwb != 0 || 1uwb != 1\n"
+          "#error \"pp wb\"\n"
+          "#endif\n"
+          "#if 0x7fffffffffffffffwb != 9223372036854775807LL || 0xffffffffffffffffuwb != 18446744073709551615ULL\n"
+          "#error \"pp 64-bit wb\"\n"
+          "#endif\n"
+          "#define BI_S0(x) #x\n"
+          "#define BI_S(x) BI_S0(x)\n"
+          "_Static_assert(sizeof(unsigned _BitInt(1)) == 1 && _Alignof(unsigned _BitInt(1)) == 1, \"u1\");\n"
+          "_Static_assert(sizeof(_BitInt(2)) == 1 && sizeof(_BitInt(8)) == 1, \"s2..8\");\n"
+          "_Static_assert(sizeof(_BitInt(9)) == 2 && sizeof(_BitInt(12)) == 2 && sizeof(_BitInt(16)) == 2, \"s9..16\");\n"
+          "_Static_assert(sizeof(_BitInt(17)) == 4 && sizeof(_BitInt(32)) == 4, \"s17..32\");\n"
+          "_Static_assert(sizeof(_BitInt(33)) == 8 && sizeof(_BitInt(64)) == 8, \"s33..64\");\n"
+          "_Static_assert(_Generic(0wb, _BitInt(2): 1, default: 0) == 1, \"0wb\");\n"
+          "_Static_assert(_Generic(0uwb, unsigned _BitInt(1): 1, default: 0) == 1, \"0uwb\");\n"
+          "_Static_assert(_Generic(0x7fwb, _BitInt(8): 1, default: 0) == 1, \"0x7fwb\");\n"
+          "_Static_assert(_Generic(0x80wb, _BitInt(9): 1, default: 0) == 1, \"0x80wb\");\n"
+          "_Static_assert(_Generic(0x7fffffffwb, _BitInt(32): 1, default: 0) == 1, \"0x7fffffffwb\");\n"
+          "_Static_assert(_Generic(0x80000000wb, _BitInt(33): 1, default: 0) == 1, \"0x80000000wb\");\n"
+          "_Static_assert(_Generic(0x7fffffffffffffffwb, _BitInt(64): 1, default: 0) == 1, \"max wb\");\n"
+          "_Static_assert(_Generic(0xffffffffffffffffuwb, unsigned _BitInt(64): 1, default: 0) == 1, \"max uwb\");\n"
+          "_Static_assert(_Generic((unsigned _BitInt(1))0, _Bool: 0, unsigned _BitInt(1): 1, default: 0) == 1, \"u1 != bool\");\n"
+          "_Static_assert(_Generic((_BitInt(32))0, int: 0, _BitInt(32): 1, default: 0) == 1, \"s32 != int\");\n"
+          "_Static_assert(_Generic((_BitInt(64))0, long: 0, long long: 0, _BitInt(64): 1, default: 0) == 1, \"s64 != long\");\n"
+          "_Static_assert(_Generic(+(unsigned _BitInt(1))1, unsigned _BitInt(1): 1, default: 0) == 1, \"no promo u1\");\n"
+          "_Static_assert(_Generic(-(_BitInt(12))1, _BitInt(12): 1, default: 0) == 1, \"no promo neg\");\n"
+          "_Static_assert(_Generic((_BitInt(12))1 + (_BitInt(20))1, _BitInt(20): 1, default: 0) == 1, \"s12+s20\");\n"
+          "_Static_assert(_Generic((unsigned _BitInt(12))1 + (_BitInt(20))1, _BitInt(20): 1, default: 0) == 1, \"u12+s20\");\n"
+          "_Static_assert(_Generic((unsigned _BitInt(12))1 + (_BitInt(12))1, unsigned _BitInt(12): 1, default: 0) == 1, \"u12+s12\");\n"
+          "_Static_assert(_Generic((_BitInt(32))1 + (int)1, int: 1, default: 0) == 1, \"s32+int\");\n"
+          "_Static_assert(_Generic((unsigned _BitInt(32))1 + (int)1, unsigned int: 1, default: 0) == 1, \"u32+int\");\n"
+          "_Static_assert(_Generic((unsigned _BitInt(31))1 + (int)1, int: 1, default: 0) == 1, \"u31+int\");\n"
+          "_Static_assert(_Generic((_BitInt(33))1 + (unsigned int)1, _BitInt(33): 1, default: 0) == 1, \"s33+uint\");\n"
+          "_Static_assert(_Generic((unsigned _BitInt(64))1 + (long)1, unsigned long: 1, default: 0) == 1, \"u64+long\");\n"
+          "_Static_assert(_Generic((unsigned _BitInt(63))1 + (long)1, long: 1, default: 0) == 1, \"u63+long\");\n"
+          "_Static_assert(_Generic((unsigned _BitInt(64))1 + (long long)1, unsigned long long: 1, default: 0) == 1, \"u64+llong\");\n"
+          "typedef struct BiBf { unsigned _BitInt(12) a : 5; _BitInt(12) b : 7; _BitInt(33) c : 20; } BiBf;\n"
+          "static unsigned _BitInt(12) g_u12 = 5000;\n"
+          "static BiBf g_bf = { 31, -64, -100000 };\n"
+          "__attribute__((noinline)) static unsigned _BitInt(12) f(unsigned _BitInt(12) a) { return a + 1; }\n"
+          "__attribute__((noinline)) static int sw4(unsigned _BitInt(4) v) {\n"
+          "    switch (v) { case 0: return 1; case -1: return 2; default: return 3; }\n"
+          "}\n"
+          "__attribute__((noinline)) static long long va_sum(int n, ...) {\n"
+          "    __builtin_va_list ap;\n"
+          "    __builtin_va_start(ap, n);\n"
+          "    unsigned _BitInt(1) a = __builtin_va_arg(ap, unsigned _BitInt(1));\n"
+          "    _BitInt(12) b = __builtin_va_arg(ap, _BitInt(12));\n"
+          "    _BitInt(33) c = __builtin_va_arg(ap, _BitInt(33));\n"
+          "    __builtin_va_end(ap);\n"
+          "    return (long long)n + (long long)a + (long long)b + (long long)c;\n"
+          "}\n"
+          "int get(void) {\n"
+          "    int acc = 0;\n"
+          "    unsigned _BitInt(12) x = f(4095uwb) + f(41uwb);\n"
+          "    acc += (int)x + (int)g_u12;\n"
+          "    BiBf bf = g_bf;\n"
+          "    _Static_assert(_Generic(bf.b + (_BitInt(12))0, _BitInt(12): 1, default: 0) == 1, \"bf no promo\");\n"
+          "    acc += (int)bf.a + (int)bf.b + (int)(bf.c / (_BitInt(33))1000);\n"
+          "    bf.a += 2; bf.b -= 1;\n"
+          "    acc += (int)bf.a + (int)bf.b;\n"
+          "    acc += sw4(15uwb) * 10 + sw4(0uwb);\n"
+          "    unsigned _BitInt(12) ov_r = 0;\n"
+          "    int ov = __builtin_add_overflow((unsigned _BitInt(12))4000, (unsigned _BitInt(12))96, &ov_r);\n"
+          "    acc += ov * 100 + (int)ov_r;\n"
+          "    long long vs = va_sum(5, (unsigned _BitInt(1))1, (_BitInt(12))-100, (_BitInt(33))-3000000000LL);\n"
+          "    acc += (int)(vs / 1000000LL);\n"
+          "    const char* s = BI_S(42wb);\n"
+          "    acc += (int)(unsigned char)s[0] + (int)(unsigned char)s[2];\n"
+          "    return acc;\n"
+          "}\n" },
+        { "bitint/predef_c23.c",
+          "#include <limits.h>\n"
+          "#ifndef __BITINT_MAXWIDTH__\n"
+          "#error \"missing __BITINT_MAXWIDTH__\"\n"
+          "#endif\n"
+          "_Static_assert(__BITINT_MAXWIDTH__ == 64 && BITINT_MAXWIDTH == 64, \"exact 64\");\n"
+          "int get(void) { return BITINT_MAXWIDTH; }\n" },
+        { "bitint/predef_c17.c",
+          "#ifdef __BITINT_MAXWIDTH__\n"
+          "#error \"__BITINT_MAXWIDTH__ in pre-C23\"\n"
+          "#endif\n"
+          "int get(void) { return 17; }\n" },
+        { "bitint/abi.h",
+          "typedef unsigned _BitInt(1) u1_t;\n"
+          "typedef _BitInt(2) s2_t;\n"
+          "typedef _BitInt(12) s12_t;\n"
+          "typedef unsigned _BitInt(12) u12_t;\n"
+          "typedef _BitInt(24) s24_t;\n"
+          "typedef _BitInt(33) s33_t;\n"
+          "typedef unsigned _BitInt(63) u63_t;\n"
+          "typedef struct BiPair { s12_t a; u12_t b; s33_t c; } BiPair;\n"
+          "s2_t bi_s2(s2_t x);\n"
+          "s12_t bi_s12(s12_t x);\n"
+          "u12_t bi_u12(u12_t x);\n"
+          "s33_t bi_s33(s33_t x);\n"
+          "long long bi_many(u1_t a1, s2_t a2, s12_t a3, u12_t a4, s24_t a5, s33_t a6, s12_t a7, s33_t a8, u63_t a9);\n"
+          "BiPair bi_struct(BiPair p);\n"
+          "long long bi_va(int tag, ...);\n" },
+        { "bitint/abi_callee.c",
+          "#include \"abi.h\"\n"
+          "s2_t bi_s2(s2_t x) { return x - (s2_t)1; }\n"
+          "s12_t bi_s12(s12_t x) { return x - (s12_t)100; }\n"
+          "u12_t bi_u12(u12_t x) { return x + (u12_t)1; }\n"
+          "s33_t bi_s33(s33_t x) { return x - (s33_t)1; }\n"
+          "long long bi_many(u1_t a1, s2_t a2, s12_t a3, u12_t a4, s24_t a5, s33_t a6, s12_t a7, s33_t a8, u63_t a9) {\n"
+          "    return (long long)a1 + (long long)a2 * 3LL + (long long)a3 * 5LL + (long long)a4 * 7LL +\n"
+          "           (long long)a5 * 11LL + (long long)a6 * 13LL + (long long)a7 * 17LL + (long long)a8 * 19LL +\n"
+          "           (long long)(a9 & (u63_t)0xffu);\n"
+          "}\n"
+          "BiPair bi_struct(BiPair p) {\n"
+          "    BiPair r = { p.a - (s12_t)10, p.b + (u12_t)20, p.c - (s33_t)30 };\n"
+          "    return r;\n"
+          "}\n"
+          "long long bi_va(int tag, ...) {\n"
+          "    __builtin_va_list ap;\n"
+          "    __builtin_va_start(ap, tag);\n"
+          "    s2_t v1 = __builtin_va_arg(ap, s2_t);\n"
+          "    s12_t v2 = __builtin_va_arg(ap, s12_t);\n"
+          "    s33_t v3 = __builtin_va_arg(ap, s33_t);\n"
+          "    __builtin_va_end(ap);\n"
+          "    return (long long)tag + (long long)v1 * 10LL + (long long)v2 * 100LL + (long long)v3;\n"
+          "}\n" },
+        { "bitint/abi_caller.c",
+          "#include \"abi.h\"\n"
+          "int main(void) {\n"
+          "    int errs = 0;\n"
+          "    if ((int)bi_s2((s2_t)-1) != -2 || (int)bi_s2((s2_t)-2) != 1) errs |= 1;\n"
+          "    if ((int)bi_s12((s12_t)-1900) != -2000 || (int)bi_s12((s12_t)-2000) != 1996) errs |= 2;\n"
+          "    if ((int)bi_u12((u12_t)4095) != 0 || (int)bi_u12((u12_t)41) != 42) errs |= 4;\n"
+          "    if ((long long)bi_s33((s33_t)0) != -1LL || (long long)bi_s33((s33_t)-4294967296LL) != 4294967295LL) errs |= 8;\n"
+          "    long long m = bi_many((u1_t)1, (s2_t)-2, (s12_t)-2048, (u12_t)4095, (s24_t)-8000000,\n"
+          "                          (s33_t)-4000000000LL, (s12_t)-500, (s33_t)-3000000000LL, (u63_t)0x7fffffffffffffabULL);\n"
+          "    long long wm = 1LL + (-2LL)*3LL + (-2048LL)*5LL + 4095LL*7LL + (-8000000LL)*11LL +\n"
+          "                   (-4000000000LL)*13LL + (-500LL)*17LL + (-3000000000LL)*19LL + 0xabLL;\n"
+          "    if (m != wm) errs |= 16;\n"
+          "    BiPair p = { (s12_t)-2040, (u12_t)4090, (s33_t)-4294967280LL };\n"
+          "    BiPair r = bi_struct(p);\n"
+          "    if ((int)r.a != 2046 || (int)r.b != 14 || (long long)r.c != 4294967282LL) errs |= 32;\n"
+          "    long long vr = bi_va(7, (s2_t)-2, (s12_t)-500, (s33_t)-3000000000LL);\n"
+          "    if (vr != 7LL - 20LL - 50000LL - 3000000000LL) errs |= 64;\n"
+          "    return errs;\n"
+          "}\n" },
+        { "bitint/neg_w0.c", "unsigned _BitInt(0) x;\n" },
+        { "bitint/neg_wneg.c", "_BitInt(-1) x;\n" },
+        { "bitint/neg_s1.c", "_BitInt(1) x;\n" },
+        { "bitint/neg_w65.c", "_BitInt(65) x;\n" },
+        { "bitint/neg_nonconst.c", "int n; void f(void) { _BitInt(n) x; (void)x; }\n" },
+        { "bitint/neg_lit_s64.c", "int f(void) { return (int)0x8000000000000000wb; }\n" },
+        { "bitint/neg_lit_u64.c", "int f(void) { return (int)0x10000000000000000uwb; }\n" },
+        { "bitint/neg_lit_case.c", "int f(void) { return (int)1Wb; }\n" },
+        { "bitint/neg_combo_long.c", "long _BitInt(32) x;\n" },
+        { "bitint/neg_combo_sign.c", "unsigned _BitInt(12) signed x;\n" },
+        { "bitint/neg_complex.c", "_Complex _BitInt(12) x;\n" },
+        { "bitint/neg_atomic.c", "_Atomic _BitInt(12) x;\n" },
+        { "bitint/neg_atomic_p.c", "_Atomic(_BitInt(12)) x;\n" },
+        { "bitint/neg_bf.c", "struct S { _BitInt(12) a : 13; } s;\n" },
+        { "bitint/neg_vec.c", "typedef _BitInt(32) v4 __attribute__((vector_size(16)));\n" },
+    };
+    static const char* const c23_modes[] = { "-std=c23 -pedantic-errors", "-std=gnu23" };
+    static const char* const c17_modes[] = { "-std=c17", "-std=gnu17" };
+    static const char* const neg_files[] = {
+        "bitint/neg_w0.c", "bitint/neg_wneg.c", "bitint/neg_s1.c", "bitint/neg_w65.c",
+        "bitint/neg_nonconst.c", "bitint/neg_lit_s64.c", "bitint/neg_lit_u64.c", "bitint/neg_lit_case.c",
+        "bitint/neg_combo_long.c", "bitint/neg_combo_sign.c", "bitint/neg_complex.c",
+        "bitint/neg_atomic.c", "bitint/neg_atomic_p.c", "bitint/neg_bf.c", "bitint/neg_vec.c",
+    };
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    static const char* const dflags[3] = { "", "", "-O2 --opt-strict --opt-verify" };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+
+    char arguments[256];
+    char opt_arguments[320];
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(c23_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "-w %s bitint/basic.c", c23_modes[m]);
+        wf_dr_same_value(fx, arguments, NULL);
+        const char* const want = wf_dr_value(fx, fx->cc, arguments);
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(want, got) != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, buster-cc's %s", opt_arguments, got, want);
+        }
+        for (uint32_t d = 0u; d < 3u; d += 1u)
+        {
+            snprintf(opt_arguments, sizeof(opt_arguments), "%s %s bitint/predef_c23.c", dflags[d], c23_modes[m]);
+            const char* const pv = wf_dr_value(fx, drivers[d], opt_arguments);
+            if (strcmp(pv, "64") != 0)
+            {
+                wf_fx_fail(fx, "%s %s: BITINT_MAXWIDTH value %s, want 64", wf_dr_name(drivers[d]), opt_arguments, pv);
+            }
+        }
+    }
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(c17_modes); m += 1u)
+    {
+        for (uint32_t d = 0u; d < 3u; d += 1u)
+        {
+            snprintf(opt_arguments, sizeof(opt_arguments), "%s %s bitint/predef_c17.c", dflags[d], c17_modes[m]);
+            const char* const pv = wf_dr_value(fx, drivers[d], opt_arguments);
+            if (strcmp(pv, "17") != 0)
+            {
+                wf_fx_fail(fx, "%s %s: pre-C23 __BITINT_MAXWIDTH__ leaked (%s)", wf_dr_name(drivers[d]), opt_arguments, pv);
+            }
+        }
+    }
+
+    // Bidirectional ABI interop between buster-cc, buster-opt (-O2 --opt-strict --opt-verify) and clang.
+    const bool abi_built =
+        wf_dr_need(fx, "bitint abi callee clang", fx->clang, "", "-std=c23 -O2 -w -c bitint/abi_callee.c -o run/bi_ce_clang.o") &&
+        wf_dr_need(fx, "bitint abi caller clang", fx->clang, "", "-std=c23 -O2 -w -c bitint/abi_caller.c -o run/bi_cr_clang.o") &&
+        wf_dr_need(fx, "bitint abi callee cc", fx->cc, "", "-std=c23 -c bitint/abi_callee.c -o run/bi_ce_cc.o") &&
+        wf_dr_need(fx, "bitint abi caller cc", fx->cc, "", "-std=c23 -c bitint/abi_caller.c -o run/bi_cr_cc.o") &&
+        wf_dr_need(fx, "bitint abi callee opt", opt_driver, "", "-O2 --opt-strict --opt-verify -std=c23 -c bitint/abi_callee.c -o run/bi_ce_opt.o") &&
+        wf_dr_need(fx, "bitint abi caller opt", opt_driver, "", "-O2 --opt-strict --opt-verify -std=c23 -c bitint/abi_caller.c -o run/bi_cr_opt.o");
+    if (abi_built)
+    {
+        static const char* const tags[3] = { "cc", "opt", "clang" };
+        for (uint32_t cr = 0u; cr < 3u; cr += 1u)
+        {
+            for (uint32_t ce = 0u; ce < 3u; ce += 1u)
+            {
+                char label[64];
+                snprintf(label, sizeof(label), "bitint abi %s->%s", tags[cr], tags[ce]);
+                if (wf_dr_need(fx, label, fx->clang, "", "-no-pie run/bi_cr_%s.o run/bi_ce_%s.o -o run/bi_abi", tags[cr], tags[ce]))
+                {
+                    (void)wf_dr_need(fx, label, wf_dr_at(fx, "run/bi_abi"), "", "");
+                }
+            }
+        }
+    }
+
+    // Negative diagnostics: both buster-cc and buster-opt refuse without leaving partial .o output.
+    for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(neg_files); c += 1u)
+    {
+        for (uint32_t d = 0u; d < 3u; d += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "run/bi_neg.o"));
+            wf_dr_refuse(fx, "error:", drivers[d], "", "%s -std=c23 -pedantic-errors -c %s -o run/bi_neg.o", dflags[d], neg_files[c]);
+            wf_dr_need_absent(fx, "refused _BitInt case", "run/bi_neg.o");
+        }
+    }
+}
+
 static void wf_dr_accepted(WfFx* fx)
 {
     // The object is byte-identical.
@@ -1199,6 +1452,7 @@ static void wf_dr_accepted(WfFx* fx)
         }
     }
     wf_dr_c23_auto_guard(fx, opt_driver);
+    wf_dr_c23_bitint(fx, opt_driver);
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(searches); i += 1u)
     {
         wf_dr_same_value(fx, searches[i], NULL);
