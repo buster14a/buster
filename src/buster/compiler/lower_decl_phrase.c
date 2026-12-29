@@ -1001,6 +1001,69 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
     return keep_going;
 }
 
+// Read a run of new struct and union definitions. With a matching
+// forward typedef, one reservation and one tag binding serve both
+// declarations. Reuse the checked tail of each 64-token block. Keep
+// only bodies, in order, and publish each typedef before the next one.
+BUSTER_WF_WARM_FE
+static uint32_t wf_fs_record_run(WfEngine* eng, uint32_t p, uint32_t limit)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t* const data = tile->data;
+    const bool borrow = eng->in_tile_lazy;
+    uint32_t next = 0u;
+    uint32_t safe = 0u;
+    while (p < limit && eng->struct_count + 1u < eng->struct_cap && eng->local_scope_depth == 0u)
+    {
+        const bool alias = kinds[p] == WF_TOK_KW_TYPEDEF;
+        const uint32_t q = p + (uint32_t)alias;
+        const uint8_t kind = kinds[q];
+        if ((kind != WF_TOK_KW_STRUCT && kind != WF_TOK_KW_UNION) || kinds[q + 1u] != WF_TOK_IDENT)
+        {
+            break;
+        }
+        const uint32_t tid = data[q + 1u];
+        const bool pair = alias && kinds[q + 2u] == WF_TOK_IDENT && kinds[q + 3u] == WF_TOK_SEMI &&
+                          kinds[q + 4u] == kind && kinds[q + 5u] == WF_TOK_IDENT && data[q + 5u] == tid;
+        const uint32_t open = q + (pair ? 6u : 2u);
+        if (open + 1u >= limit || kinds[open] != WF_TOK_LBRACE || tile->brace_depth[open] != 1u ||
+            tid == 0u || eng->tag_struct_id[tid] != 0u)
+        {
+            break;
+        }
+        const uint32_t body = open + 1u;
+        const uint32_t close = wf_next_bit_inbounds(tile->rbrace_b0_mask, body, limit);
+        const uint32_t semi = close + 1u + (uint32_t)(alias && !pair);
+        const uint32_t name = pair ? q + 2u : close + 1u;
+        const uint32_t id = alias && semi < limit && kinds[name] == WF_TOK_IDENT ? data[name] : 0u;
+        if (semi >= limit || kinds[close] != WF_TOK_RBRACE || kinds[semi] != WF_TOK_SEMI ||
+            (alias && (id == 0u || eng->binds[id] != 0u || eng->ident_ty_extra[id] != 0u)))
+        {
+            break;
+        }
+        if (safe < close)
+        {
+            safe = wf_record_limit(tile, body > safe ? body : safe, close);
+        }
+        if (safe < close || (!borrow && close + 1u - body > eng->lazy_tok_cap - eng->lazy_tok_used))
+        {
+            break;
+        }
+        const uint32_t sid = wf_new_struct_sid(eng);
+        wf_keep_record(eng, sid, body, close + 1u - body, 0u, 0u, kind == WF_TOK_KW_UNION, false);
+        wf_set_tag_struct_id(eng, tid, wf_tag_pack_struct(sid));
+        if (alias)
+        {
+            const uint32_t word = BUSTER_WF_TY_STRUCT | (sid << BUSTER_WF_TY_ID_SHIFT);
+            wf_fs_bind_new(eng, id, wf_bind_sym(WF_SYM_TYPEDEF, word), 0u, 0u);
+        }
+        next = semi + 1u;
+        p = next;
+    }
+    return next;
+}
+
 // A run of pointer typedefs shares its return type and declarator.
 // The prefix cannot contain any names. Compare all its kinds on each
 // repetition, then bind fresh names in order with the usual interner.
@@ -1129,19 +1192,26 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
         }
         if (BUSTER_UNLIKELY(next == 0u))
         {
-            // Only an object, an inline function, a function returning a struct or a list in front of the name is worth
-            // the longer way. A struct's own declaration is not.
+            // Try runs of records and function pointer typedefs. Objects,
+            // inline functions and attribute lists use wf_fs_listed_decl.
             const __m128i k8 = _mm_loadl_epi64((const __m128i*)(const void*)(kinds + p));
             const uint32_t listed = _mm_cmpeq_epi8_mask(k8, _mm_set1_epi8((char)WF_TOK_KW_EXTERN)) |
                                     _mm_cmpeq_epi8_mask(k8, _mm_set1_epi8((char)WF_TOK_KW_INLINE)) |
                                     _mm_cmpeq_epi8_mask(k8, _mm_set1_epi8((char)WF_TOK_KW_ATTRIBUTE)) |
                                     (kinds[p] == WF_TOK_KW_STRUCT && kinds[p + 2u] == WF_TOK_STAR ? 1u : 0u);
             const uint32_t lps = _mm_cmpeq_epi8_mask(k8, _mm_set1_epi8(WF_TOK_LPAREN));
-            if (kinds[p] == WF_TOK_KW_TYPEDEF && (lps & 0xffu) != 0u)
+            const bool alias = kinds[p] == WF_TOK_KW_TYPEDEF;
+            const uint8_t tag = kinds[p + alias];
+            if (tag == WF_TOK_KW_STRUCT || tag == WF_TOK_KW_UNION)
+            {
+                next = wf_fs_record_run(eng, p, limit);
+                room = wf_fs_room(eng);
+            }
+            else if (alias && (lps & 0xffu) != 0u)
             {
                 next = wf_fs_alias_run(eng, p, limit, (uint32_t)_tzcnt_u32(lps));
             }
-            else if ((listed & 0xffu) != 0u && kinds[p] != WF_TOK_KW_TYPEDEF)
+            if (next == 0u && (listed & 0xffu) != 0u && !alias)
             {
                 if (kinds[p] == WF_TOK_KW_STATIC && kinds[p + 1u] == WF_TOK_KW_INLINE)
                 {

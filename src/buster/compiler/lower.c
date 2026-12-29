@@ -6257,7 +6257,67 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
     }
 }
 
-// Iterative nested/anonymous struct/union body parser (zero recursion, defers eligible file-scope bodies lazily!).
+// An enum, nested tag definition, pragma, string or complex type needs
+// the ordinary reader now. The scan starts after a `{`. A file-scope
+// opening brace can start the next record, and anonymous members may
+// open one too. Keep the rest of the last mask for the next declaration.
+static inline __attribute__((always_inline)) uint32_t wf_record_limit(const WfTile* tile, uint32_t p, uint32_t end)
+{
+    while (p < end)
+    {
+        const __m512i k = _mm512_loadu_si512(tile->kind + p);
+        const __m512i prev = _mm512_loadu_si512(tile->kind + p - 1u);
+        const __m512i depth = _mm512_loadu_si512(tile->brace_depth + p);
+        const uint64_t opening = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LBRACE));
+        const uint64_t allowed = _mm512_cmpeq_epi8_mask(depth, _mm512_set1_epi8(1)) |
+                                 _mm512_cmpeq_epi8_mask(prev, _mm512_set1_epi8(WF_TOK_KW_STRUCT)) |
+                                 _mm512_cmpeq_epi8_mask(prev, _mm512_set1_epi8(WF_TOK_KW_UNION));
+        const uint64_t bad = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_KW_ENUM)) |
+                             _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK)) |
+                             _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_STR)) |
+                             _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_KW_COMPLEX)) |
+                             (opening & ~allowed);
+        // Only kinds have zero padding. Ignore depth lanes outside the tile.
+        const uint64_t stop = p + 64u <= tile->count ? bad : _bzhi_u64(bad, tile->count - p);
+        p += (uint32_t)_tzcnt_u64(stop);
+        if (stop != 0u)
+        {
+            break;
+        }
+    }
+    return p;
+}
+
+// Space for these tokens is reserved. The closing brace belongs to the
+// stored slice. A borrowed slice is valid until the engine rolls the tile.
+static inline __attribute__((always_inline)) void wf_keep_record(WfEngine* eng, uint32_t sid, uint32_t first, uint32_t len,
+                                                                 uint32_t align, uint32_t post, bool is_union, bool packed)
+{
+    uint32_t off;
+    if (eng->in_tile_lazy)
+    {
+        off = first | BUSTER_WF_LAZY_IN_TILE_BIT;
+        eng->has_in_tile_lazy = true;
+    }
+    else
+    {
+        off = eng->lazy_tok_used;
+        eng->lazy_tok_used = off + len;
+        memcpy(eng->lazy_tok_k + off, eng->tile->kind + first, len);
+        memcpy(eng->lazy_tok_d + off, eng->tile->data + first, (size_t)len * sizeof(uint32_t));
+    }
+    eng->lazy_structs[sid] = (WfLazyStruct){
+        .tok_off = off,
+        .tok_len = len,
+        .attr_align = (uint16_t)align,
+        .post_align = (uint16_t)post,
+        .pragma_pack = eng->pragma_pack,
+        .is_union = is_union,
+        .is_packed = packed,
+    };
+    eng->structs[sid].has_lazy = true;
+}
+
 BUSTER_WF_COLD
 static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, bool top_is_union)
 {
@@ -6406,46 +6466,7 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                 }
                 if (use_in_tile || eng->lazy_tok_used + blen <= eng->lazy_tok_cap)
                 {
-                    bool defer_ok = true;
-                    const __m512i v_enum = _mm512_set1_epi8((char)WF_TOK_KW_ENUM);
-                    const __m512i v_ppack = _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK);
-                    const __m512i v_str = _mm512_set1_epi8((char)WF_TOK_STR);
-                    const __m512i v_complex = _mm512_set1_epi8((char)WF_TOK_KW_COMPLEX);
-                    const __m512i v_lb = _mm512_set1_epi8((char)WF_TOK_LBRACE);
-                    uint32_t si = p + 1u;
-                    while (si < body_end)
-                    {
-                        const uint32_t rem = body_end - si;
-                        const __mmask64 rm = rem >= 64u ? ~(__mmask64)0 : ((UINT64_C(1) << rem) - 1u);
-                        const __m512i vk = _mm512_maskz_loadu_epi8(rm, kinds + si);
-                        const uint64_t bad = (uint64_t)(_mm512_mask_cmpeq_epi8_mask(rm, vk, v_enum) |
-                                                        _mm512_mask_cmpeq_epi8_mask(rm, vk, v_ppack) |
-                                                        _mm512_mask_cmpeq_epi8_mask(rm, vk, v_str) |
-                                                        _mm512_mask_cmpeq_epi8_mask(rm, vk, v_complex));
-                        if (bad != 0u)
-                        {
-                            defer_ok = false;
-                            break;
-                        }
-                        uint64_t lbm = (uint64_t)_mm512_mask_cmpeq_epi8_mask(rm, vk, v_lb);
-                        while (lbm != 0u)
-                        {
-                            const uint32_t lp = si + (uint32_t)__builtin_ctzll(lbm);
-                            lbm &= lbm - 1u;
-                            const uint8_t pk = kinds[lp - 1u];
-                            if (pk != WF_TOK_KW_STRUCT && pk != WF_TOK_KW_UNION)
-                            {
-                                defer_ok = false;
-                                break;
-                            }
-                        }
-                        if (!defer_ok)
-                        {
-                            break;
-                        }
-                        si += 64u;
-                    }
-                    if (defer_ok)
+                    if (wf_record_limit(tile, p + 1u, body_end) >= body_end)
                     {
                         uint32_t q = body_end + 1u;
                         uint32_t post_align = 0u;
@@ -6458,36 +6479,14 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                         }
                         if (!post_packed)
                         {
-                            uint32_t off;
-                            if (use_in_tile)
-                            {
-                                off = (p + 1u) | BUSTER_WF_LAZY_IN_TILE_BIT;
-                                eng->has_in_tile_lazy = true;
-                            }
-                            else
-                            {
-                                off = eng->lazy_tok_used;
-                                eng->lazy_tok_used = off + blen;
-                                memcpy(eng->lazy_tok_k + off, kinds + p + 1u, blen);
-                                memcpy(eng->lazy_tok_d + off, datas + p + 1u, (size_t)blen * sizeof(uint32_t));
-                            }
                             if (sid <= eng->pre_hwm_struct)
                             {
                                 eng->pre_mut_mask |= BUSTER_WF_PMUT_STRUCTS | BUSTER_WF_PMUT_LAZY_STRUCTS;
                             }
-                            eng->lazy_structs[sid] = (WfLazyStruct){
-                                .tok_off = off,
-                                .tok_len = blen,
-                                .attr_align = (uint16_t)attr_align,
-                                .post_align = (uint16_t)post_align,
-                                .pragma_pack = eng->pragma_pack,
-                                .is_union = top_is_union,
-                                .is_packed = top_packed,
-                            };
 #if BUSTER_WF_OPT
                             wf_opt_struct_completes(eng, sid, tid);
 #endif
-                            eng->structs[sid].has_lazy = true;
+                            wf_keep_record(eng, sid, p + 1u, blen, attr_align, post_align, top_is_union, top_packed);
                             *pos_io = q;
                             result = sid;
                             done = true;
