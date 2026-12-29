@@ -293,10 +293,8 @@
 #5564	T4	redecl	enum x { y };	file-then-block	accepted	static int x(void);
 #5564	T4	redecl	enum x { y };	two-functions	accepted	static int x(void);
 #5564	T4	names	int f(int a, int a);	accepted	file
-#5564	T4	names	int f(int a, int a) { return 0; }	accepted	file
 #5564	T4	names	int f(int a) { int a; return 0; }	accepted	file
 #5564	T4	names	int f(int a) { extern int a; return 0; }	accepted	file
-#5564	T4	names	int f(a, a) int a; { return 0; }	accepted	file
 #5564	T4	names	int f(a) int a; int a; { return 0; }	accepted	file
 #5564	T4	names	int f(a) int b; { return 0; }	accepted	file
 #5564	T4	names	struct S { int a; int a; };	accepted	file
