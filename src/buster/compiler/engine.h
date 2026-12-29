@@ -3521,6 +3521,16 @@ struct WfOutput
 
 #define BUSTER_WF_ATOMIC_FNS 14u // of libatomic, that the compiler's own code calls (compiler/lower_atomic.c)
 
+typedef struct WfLexRun WfLexRun;
+struct WfLexRun
+{
+    uint32_t token; // its first one's number in the tile
+    uint32_t place; // where it starts in the source
+};
+
+// The runs of text without a directive in them that the lexer's last call read (wf_pp_place_of).
+#define BUSTER_WF_MAX_LEX_RUNS 64u
+
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
 struct WfEngine
@@ -4401,6 +4411,9 @@ struct WfEngine
     uint32_t cleanup_push_bytes[BUSTER_WF_MAX_CLEANUPS];
     // Static-initializer string-literal storage reuse pool (#6591). At the tail so no hot field moves.
     WfRoStrPool ro_str;
+    // The runs of text without a directive in them that the lexer's last call read (wf_pp_place_of, #6213).
+    WfLexRun lex_runs[BUSTER_WF_MAX_LEX_RUNS];
+    uint32_t lex_run_count;
     // Tracked non-imm32 constants for -O0 dead-code elimination (#6454). At the tail so no hot field moves.
     struct
     {
