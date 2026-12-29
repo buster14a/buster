@@ -7472,7 +7472,7 @@ static uint32_t wf_sink_local_decl_slow_cold(WfB1SinkCtx* sink, uint32_t p, uint
     const uint8_t* const kinds = eng->tok_kind;
     const uint32_t* const datas = eng->tok_data;
     fc->decl_align = 0u;
-    const WfB1dDeclSpec ds = wf_b1d_parse_decl_spec(fc, kinds, datas, &p, body_end);
+    const WfB1dDeclSpec ds = wf_b1d_parse_decl_spec(fc, kinds, datas, &p, body_end, WF_SPEC_IN_BLOCK);
     const uint32_t spec_align = fc->decl_align;
 
     wf_expect(eng, ds.seen, p);
@@ -7487,6 +7487,10 @@ static uint32_t wf_sink_local_decl_slow_cold(WfB1SinkCtx* sink, uint32_t p, uint
             if (!ds.typed)
             {
                 wf_b1_invalid(eng, "declarators without a type");
+            }
+            else if ((ds.words & (WF_SPEC_FUNCTION | WF_SPEC_STORAGE)) != 0u)
+            {
+                wf_spec_check_declarator_cold(eng, ds.words, p, body_end, ds.wf_ty, WF_SPEC_IN_BLOCK);
             }
             p = wf_sink_local_decl_list_cold(sink, &ds, spec_align, p, body_end, for_init);
         }
@@ -7517,116 +7521,24 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         WfTypeCode base_code = 0u;
         const uint8_t k0 = kinds[dp];
         bool spec_ok = false;
-        if (k0 == WF_TOK_KW_INT)
+        if (wf_spec_is_word(k0))
         {
-            base_wty = wf_ty_scalar(2u, false);
-            dp += 1u;
-            spec_ok = true;
-        }
-        else if (k0 == WF_TOK_KW_CHAR)
-        {
-            base_wty = wf_ty_scalar(0u, false);
-            dp += 1u;
-            spec_ok = true;
-        }
-        else if (k0 == WF_TOK_KW_VOID)
-        {
-            base_wty = wf_ty_void();
-            dp += 1u;
-            spec_ok = true;
-        }
-        else if (k0 == WF_TOK_KW_LONG)
-        {
-            base_wty = wf_ty_scalar(3u, false);
-            dp += 1u;
-            if (dp < body_end && kinds[dp] == WF_TOK_KW_LONG)
+            // Keywords alone, whose last can be a `const`.
+            const WfSpecRun run = wf_spec_run(kinds + dp, body_end - dp);
+            const uint32_t words = run.words | ((run.longs & (run.longs - 1u)) != 0u ? WF_SPEC_LONG2 : 0u);
+            const uint32_t mix = words & WF_SPEC_MIX;
+            const WfSpecType* const entry = wf_spec_type_entry(mix);
+            const WfType type = wf_spec_type_of(entry);
+            base_wty = type.word;
+            base_code = type.code;
+            is_const = is_const || (words & WF_SPEC_CONST) != 0u;
+            dp += run.count;
+            spec_ok = entry->mix == mix && (entry->type & BUSTER_WF_SPEC_QUICK) != 0u && (words & ~(uint32_t)(WF_SPEC_MIX | WF_SPEC_CONST)) == 0u &&
+                      (uint32_t)__builtin_popcount(words) == run.count;
+            if (BUSTER_UNLIKELY(base_code != 0u) && spec_ok && fc->opt != NULL)
             {
-                dp += 1u;
-                base_code = BUSTER_WF_TYPE_MARK;
-                if (fc->opt != NULL)
-                {
-                    base_oty = wf_opt_make_prim(fc->opt, WF_OPT_TY_LLONG, 0u, 0u, 0u);
-                }
+                base_oty = wf_opt_make_prim(fc->opt, wf_opt_spec_prim(words), 0u, 0u, 0u);
             }
-            if (dp < body_end && kinds[dp] == WF_TOK_KW_INT)
-            {
-                dp += 1u;
-            }
-            spec_ok = (dp < body_end && kinds[dp] != WF_TOK_KW_DOUBLE && kinds[dp] != WF_TOK_KW_UNSIGNED &&
-                       kinds[dp] != WF_TOK_KW_SIGNED);
-        }
-        else if (k0 == WF_TOK_KW_UNSIGNED)
-        {
-            dp += 1u;
-            const uint8_t k1 = dp < body_end ? kinds[dp] : WF_TOK_EOF;
-            if (k1 == WF_TOK_KW_INT)
-            {
-                base_wty = wf_ty_scalar(2u, true);
-                dp += 1u;
-                spec_ok = true;
-            }
-            else if (k1 == WF_TOK_KW_CHAR)
-            {
-                base_wty = wf_ty_scalar(0u, true);
-                dp += 1u;
-                spec_ok = true;
-            }
-            else if (k1 == WF_TOK_KW_SHORT)
-            {
-                base_wty = wf_ty_scalar(1u, true);
-                dp += 1u;
-                if (dp < body_end && kinds[dp] == WF_TOK_KW_INT)
-                {
-                    dp += 1u;
-                }
-                spec_ok = true;
-            }
-            else if (k1 == WF_TOK_KW_LONG)
-            {
-                base_wty = wf_ty_scalar(3u, true);
-                dp += 1u;
-                if (dp < body_end && kinds[dp] == WF_TOK_KW_LONG)
-                {
-                    dp += 1u;
-                    base_code = BUSTER_WF_TYPE_MARK;
-                    if (fc->opt != NULL)
-                    {
-                        base_oty = wf_opt_make_prim(fc->opt, WF_OPT_TY_ULLONG, 0u, 0u, 0u);
-                    }
-                }
-                if (dp < body_end && kinds[dp] == WF_TOK_KW_INT)
-                {
-                    dp += 1u;
-                }
-                spec_ok = true;
-            }
-            else if (k1 == WF_TOK_IDENT || k1 == WF_TOK_STAR)
-            {
-                base_wty = wf_ty_scalar(2u, true);
-                spec_ok = true;
-            }
-        }
-        else if (k0 == WF_TOK_KW_SHORT)
-        {
-            base_wty = wf_ty_scalar(1u, false);
-            dp += 1u;
-            if (dp < body_end && kinds[dp] == WF_TOK_KW_INT)
-            {
-                dp += 1u;
-            }
-            spec_ok = (dp < body_end && kinds[dp] != WF_TOK_KW_UNSIGNED && kinds[dp] != WF_TOK_KW_SIGNED);
-        }
-        else if (k0 == WF_TOK_KW_DOUBLE)
-        {
-            base_wty = wf_ty_float(true);
-            dp += 1u;
-            spec_ok = true;
-        }
-        else if (k0 == WF_TOK_KW_FLOAT)
-        {
-            base_wty = wf_ty_float(false);
-            dp += 1u;
-            spec_ok = true;
         }
         else if (k0 == WF_TOK_KW_STRUCT || k0 == WF_TOK_KW_UNION)
         {
