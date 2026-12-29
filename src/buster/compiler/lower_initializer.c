@@ -1311,6 +1311,7 @@ static WfGInitLevel* wf_ginit_push_cold(WfEngine* eng, uint32_t off, uint32_t ty
         result->started = false;
         result->restarted = false;
         result->overlaid = false;
+        result->lit_align = 0u;
         eng->ginit_top += 1u;
     }
     else
@@ -1341,7 +1342,7 @@ static bool wf_ginit_restart_cold(WfEngine* eng, WfGInitLevel* lv)
     const uint64_t gap = lv->restarted ? 0u : lv->reserved_end - off - wf_type_byte_size(eng, lv->walk.ty);
     const uint64_t object_end = off + written + gap;
     const bool over = object_end > lv->reserved_end && !eng->failed;
-    const uint64_t end = over ? lv->reserved_end + wf_init_lit_shift(eng, object_end - lv->reserved_end) : lv->reserved_end;
+    const uint64_t end = over ? lv->reserved_end + wf_init_lit_shift(lv->lit_align, object_end - lv->reserved_end) : lv->reserved_end;
     if (over && (lv->restarted || end > eng->data_cap))
     {
         wf_fail_cold(eng, lv->restarted ? "a static initializer's size changed when it was read again" : "data section capacity exceeded");
@@ -1361,6 +1362,7 @@ static bool wf_ginit_restart_cold(WfEngine* eng, WfGInitLevel* lv)
         eng->label_data_fixup_count = lv->start_labels;
         lv->walk = wf_init_begin_cold(eng, WF_INIT_STATIC, (int32_t)off, lv->walk.ty);
         lv->reserved_end = (uint32_t)end;
+        lv->lit_align = 0u;
         lv->restarted = true;
         lv->overlaid = false;
         lv->state = WF_GINIT_ITEMS;
