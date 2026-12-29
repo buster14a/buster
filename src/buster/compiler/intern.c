@@ -624,46 +624,6 @@ static inline __attribute__((always_inline)) bool wf_name_is_plain(const WfEngin
     return (BUSTER_LIKELY(eng->id_lazy_mode == 0u) || wf_name_not_baked(eng, hash)) && !(eng->late_live != 0u && wf_bloom_has(eng, hash));
 }
 
-// The predefined identifier whose name is the LEN bytes of KEY, or 0, while the baked table has them all (id_lazy_mode 1).
-static inline __attribute__((always_inline)) uint32_t wf_baked_short(const WfEngine* eng, uint32_t hash, uint64_t key, uint32_t len)
-{
-    uint32_t result = 0u;
-#ifndef BUSTER_WF_NO_BAKED_PREDEFS
-    if (BUSTER_LIKELY(eng->id_lazy_mode == 1u))
-    {
-        const uint32_t id = wf_baked_candidate(hash);
-        const bool same = (wf_load_key8_src(eng->str_pool + eng->ident_str_off[id], len) == key) & (eng->ident_str_len[id] == len);
-        result = __builtin_unpredictable(same) ? id : 0u;
-    }
-#else
-    BUSTER_UNUSED(eng);
-    BUSTER_UNUSED(hash);
-    BUSTER_UNUSED(key);
-    BUSTER_UNUSED(len);
-#endif
-    return result;
-}
-
-static inline __attribute__((always_inline)) uint32_t wf_baked_medium(const WfEngine* eng, uint32_t hash, __m256i key, uint32_t len)
-{
-    uint32_t result = 0u;
-#ifndef BUSTER_WF_NO_BAKED_PREDEFS
-    if (BUSTER_LIKELY(eng->id_lazy_mode == 1u))
-    {
-        const uint32_t id = wf_baked_candidate(hash);
-        const __m256i name = wf_load_key24_src(eng->str_pool + eng->ident_str_off[id], len);
-        const bool same = (_mm256_cmpneq_epi8_mask(name, key) == 0u) & (eng->ident_str_len[id] == len);
-        result = __builtin_unpredictable(same) ? id : 0u;
-    }
-#else
-    BUSTER_UNUSED(eng);
-    BUSTER_UNUSED(hash);
-    BUSTER_UNUSED(key);
-    BUSTER_UNUSED(len);
-#endif
-    return result;
-}
-
 // The predefined identifier with this name while the tables don't have them all yet (id_lazy_mode), or 0: the baked table has it, or the
 // snapshot that a batch has made of its predefined names.
 BUSTER_WF_PRESERVE_FE_COLD
@@ -3506,16 +3466,71 @@ static inline __attribute__((always_inline)) uint64_t wf_new_idents_put(WfNewIde
     return entry;
 }
 
-// The entry that a predefined name gets when a small process meets it first: identifier BAKED and its kind. The low half is 0 for BAKED 0.
-static inline __attribute__((always_inline)) uint64_t wf_baked_entry(const WfEngine* eng, uint32_t baked)
+// A value that the compiler has to load here: it would rather make a branch of a choice than load both sides.
+static inline __attribute__((always_inline)) uint64_t wf_loaded(uint64_t value)
+{
+    __asm__("" : "+r"(value));
+    return value;
+}
+
+// The predefined names that a small process has not met yet are in no table (id_lazy_mode 1). One that is no macro then gets the entry that
+// wf_baked_short_entry or wf_baked_medium_entry has for it. With the highest bit set, or if the filter of the macros' names has it, the name
+// goes the slow way: a predefined macro, or one whose #define waits.
+
+// For eight names with the hashes HASH: which bits the filter has of a macro's name (wf_bloom_mask).
+static inline __attribute__((always_inline)) __m512i wf_bloom_masks(__m512i hash)
+{
+    const __m512i one = _mm512_set1_epi64(1);
+    const __m512i first = _mm512_rolv_epi64(one, _mm512_srli_epi64(hash, 9));
+    const __m512i second = _mm512_rolv_epi64(one, _mm512_srli_epi64(hash, 15));
+    return _mm512_ternarylogic_epi64(first, second, _mm512_rolv_epi64(one, _mm512_srli_epi64(hash, 21)), 0xfe);
+}
+
+// The rows of eight names of at most 8 bytes.
+static inline __attribute__((always_inline)) __m512i wf_baked_short_places(__m512i keys)
 {
 #ifndef BUSTER_WF_NO_BAKED_PREDEFS
-    const uint64_t macro = (eng->is_macro_bits[baked >> 6] >> (baked & 63u)) & 1u;
-    const uint64_t kind = wf_ident_kinds[eng->pp_strict_ansi][baked] + (uint32_t)WF_TOK_IDENT;
-    return (uint64_t)baked | (__builtin_unpredictable(macro != 0u) ? (uint64_t)WF_TOK_MACRO_IDENT : kind) << 32;
+    return _mm512_srli_epi64(_mm512_mullo_epi64(keys, _mm512_set1_epi64((long long)BUSTER_WF_BAKED_SHORT_FACTOR)), 56);
 #else
-    BUSTER_UNUSED(eng);
-    return baked;
+    BUSTER_UNUSED(keys);
+    return _mm512_setzero_si512();
+#endif
+}
+
+static inline __attribute__((always_inline)) uint64_t wf_baked_short(uint64_t place, uint64_t key)
+{
+#ifndef BUSTER_WF_NO_BAKED_PREDEFS
+    const uint64_t* const row = wf_baked_short_entry[wf_baked_short_map[place]];
+    const uint64_t entry = wf_loaded(row[1]);
+    return __builtin_unpredictable(row[0] == key) ? entry : 0u;
+#else
+    BUSTER_UNUSED(place);
+    BUSTER_UNUSED(key);
+    return 0u;
+#endif
+}
+
+// The same for four names of 9 to 24 bytes.
+static inline __attribute__((always_inline)) __m128i wf_baked_medium_places(__m128i hashes)
+{
+#ifndef BUSTER_WF_NO_BAKED_PREDEFS
+    return _mm_srli_epi32(_mm_mullo_epi32(hashes, _mm_set1_epi32((int)(uint32_t)BUSTER_WF_BAKED_MEDIUM_FACTOR)), 24);
+#else
+    BUSTER_UNUSED(hashes);
+    return _mm_setzero_si128();
+#endif
+}
+
+static inline __attribute__((always_inline)) uint64_t wf_baked_medium(uint32_t place, __m256i key)
+{
+#ifndef BUSTER_WF_NO_BAKED_PREDEFS
+    const uint64_t* const row = wf_baked_medium_entry[wf_baked_medium_map[place]];
+    const uint64_t entry = wf_loaded(row[3]);
+    return __builtin_unpredictable(_cvtmask8_u32(_mm256_cmpeq_epi64_mask(key, _mm256_load_si256((const __m256i*)row))) == 7u) ? entry : 0u;
+#else
+    BUSTER_UNUSED(place);
+    BUSTER_UNUSED(key);
+    return 0u;
 #endif
 }
 
@@ -3523,13 +3538,6 @@ BUSTER_WF_PRESERVE_WARM_FE
 static void wf_intern_t1s_miss_slow(WfEngine* restrict eng, uint32_t seg_base, uint32_t idx, uint32_t src_off, uint64_t k, uint32_t sidx)
 {
     wf_intern_t1s_miss_body(eng, seg_base, idx, src_off, k, sidx);
-}
-
-// A value that the compiler has to load here: it would rather make a branch of a choice than load both sides.
-static inline __attribute__((always_inline)) uint64_t wf_loaded(uint64_t value)
-{
-    __asm__("" : "+r"(value));
-    return value;
 }
 
 // The COUNT names of 1 to 8 bytes in the queue of short names. The caller has made room for them. IN_SRC is for a process that compiles one
@@ -3543,6 +3551,8 @@ static inline __attribute__((always_inline)) void wf_intern_short_misses(WfEngin
     uint8_t* const restrict kinds = tile->kind + seg_base;
     uint64_t* const restrict keys = (uint64_t*)work->intern_m_key;
     uint64_t* const restrict hashes = keys + 8u;
+    uint64_t* const restrict filters = keys + 16u;
+    uint64_t* const restrict rows = keys + 24u;
     uint8_t* sets = (uint8_t*)eng->t1s_sets;
     uint32_t shift = 58u - eng->t1s_shift; // the set's number times 64, with bits below it
     WfNewIdents to = wf_new_idents_begin(eng, 0u);
@@ -3553,7 +3563,13 @@ static inline __attribute__((always_inline)) void wf_intern_short_misses(WfEngin
         const uint64_t q = j & 7u;
         if (q == 0u)
         {
-            _mm512_store_si512((void*)hashes, wf_short_keys(eng->src, datas, work->intern_id8_idxs + j, work->intern_id8_lens + j, keys));
+            const __m512i hash = wf_short_keys(eng->src, datas, work->intern_id8_idxs + j, work->intern_id8_lens + j, keys);
+            _mm512_store_si512((void*)hashes, hash);
+            if (waits)
+            {
+                _mm512_store_si512((void*)filters, wf_bloom_masks(_mm512_srli_epi64(hash, 32)));
+                _mm512_store_si512((void*)rows, wf_baked_short_places(_mm512_load_si512((const void*)keys)));
+            }
         }
         const uint32_t idx = work->intern_id8_idxs[j];
         const uint32_t src_off = datas[idx];
@@ -3566,12 +3582,11 @@ static inline __attribute__((always_inline)) void wf_intern_short_misses(WfEngin
         bool rare = (places == 0u) | (_mm512_test_epi64_mask(twice, _mm512_set1_epi64(0x80)) != 0u);
         const uint32_t place = _tzcnt_u32(places);
         const bool is_new = (place & 4u) != 0u;
-        uint32_t baked = 0u;
+        uint64_t baked = 0u;
         if (waits)
         {
-            const uint32_t hash = (uint32_t)(hashes[q] >> 32);
-            baked = wf_baked_short(eng, hash, keys[q], work->intern_id8_lens[j]);
-            rare |= is_new & (((eng->late_live != 0u) & wf_bloom_has(eng, hash)) | ((baked != 0u) & ((baked == eng->line_ident_id) | eng->pp_has_line_macros)));
+            baked = wf_baked_short(rows[q], keys[q]);
+            rare |= is_new & (((~eng->defined_bloom[(hashes[q] >> 32) & 511u] & filters[q]) == 0u) | ((int64_t)baked < 0));
         }
         if (BUSTER_UNLIKELY(rare))
         {
@@ -3590,8 +3605,7 @@ static inline __attribute__((always_inline)) void wf_intern_short_misses(WfEngin
             if (waits)
             {
                 known += is_new & (baked != 0u);
-                const uint64_t entry_of_baked = wf_loaded(wf_baked_entry(eng, baked));
-                fresh = __builtin_unpredictable(baked != 0u) ? entry_of_baked : fresh;
+                fresh = __builtin_unpredictable(baked != 0u) ? baked : fresh;
             }
             const uint64_t entry = __builtin_unpredictable(is_new) ? fresh : old;
             set->k[place & 3u] = k;
@@ -3858,6 +3872,8 @@ static inline __attribute__((always_inline)) void wf_intern_medium_misses(WfEngi
     uint32_t* const restrict datas = tile->data + seg_base;
     uint8_t* const restrict kinds = tile->kind + seg_base;
     uint32_t* const restrict hashes = (uint32_t*)(work->intern_m_key + 4);
+    uint32_t* const restrict rows = hashes + 4u;
+    uint64_t* const restrict filters = (uint64_t*)(work->intern_m_key + 5);
     const uint64_t gen = (uint64_t)eng->t1_gen << 48;
     const __m512i in_use = _mm512_broadcast_i64x4(_mm256_setr_epi64x(0, 0, 0, (long long)gen));
     const __m512i key_gen = _mm512_broadcast_i64x4(_mm256_setr_epi64x(-1, -1, -1, (long long)UINT64_C(0x7fff000000000000)));
@@ -3871,7 +3887,13 @@ static inline __attribute__((always_inline)) void wf_intern_medium_misses(WfEngi
         const uint64_t q = j & 3u;
         if (q == 0u)
         {
-            _mm_store_si128((__m128i*)hashes, wf_medium_keys(eng->src, datas, work->intern_id24_idxs + j, work->intern_id24_lens + j, (__m512i*)work->intern_m_key));
+            const __m128i hash = wf_medium_keys(eng->src, datas, work->intern_id24_idxs + j, work->intern_id24_lens + j, (__m512i*)work->intern_m_key);
+            _mm_store_si128((__m128i*)hashes, hash);
+            if (waits)
+            {
+                _mm256_store_si256((__m256i*)filters, _mm512_castsi512_si256(wf_bloom_masks(_mm512_castsi256_si512(_mm256_cvtepu32_epi64(hash)))));
+                _mm_store_si128((__m128i*)rows, wf_baked_medium_places(hash));
+            }
         }
         const uint32_t idx = work->intern_id24_idxs[j];
         const uint32_t src_off = datas[idx];
@@ -3887,11 +3909,16 @@ static inline __attribute__((always_inline)) void wf_intern_medium_misses(WfEngi
         const uint32_t place = _tzcnt_u32(places);
         const bool is_new = ((held >> (place & 31u)) & 1u) == 0u;
         bool rare = places == 0u;
-        uint32_t baked = 0u;
+        uint64_t baked = 0u;
         if (waits)
         {
-            baked = wf_baked_medium(eng, hash, key, work->intern_id24_lens[j]);
-            rare |= is_new & (((eng->late_live != 0u) & wf_bloom_has(eng, hash | 0x80000000u)) | ((baked != 0u) & eng->pp_has_line_macros));
+            baked = wf_baked_medium(rows[q], key);
+            rare |= is_new & ((~eng->defined_bloom[hash & 511u] & filters[q]) == 0u);
+            if (BUSTER_UNLIKELY(eng->pp_baked_lazy))
+            {
+                // The filter has no predefined macro yet.
+                rare |= is_new & (baked == 0u) & !wf_name_not_baked(eng, hash);
+            }
         }
         if (BUSTER_UNLIKELY(rare))
         {
@@ -3912,8 +3939,7 @@ static inline __attribute__((always_inline)) void wf_intern_medium_misses(WfEngi
             if (waits)
             {
                 known += is_new & (baked != 0u);
-                const uint64_t entry_of_baked = wf_loaded(wf_baked_entry(eng, baked) | gen);
-                fresh = __builtin_unpredictable(baked != 0u) ? entry_of_baked : fresh;
+                fresh = __builtin_unpredictable(baked != 0u) ? baked | gen : fresh;
             }
             const uint64_t entry = __builtin_unpredictable(is_new) ? fresh : old;
             _mm256_store_si256(slot, _mm256_blend_epi32(key, _mm256_set1_epi64x((long long)entry), 0xc0));

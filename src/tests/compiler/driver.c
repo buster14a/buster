@@ -4316,6 +4316,70 @@ static bool wf_hash_baked_names_cold(const WfEngine* e, uint32_t factor[128], ui
     return ok;
 }
 
+// Writes the tables by which a small process finds the predefined names that it meets for the first time (wf_baked_short_entry): those of at
+// most 8 bytes, or those of 9 to 24 that are no macros. A factor sends each to a byte of its own in the map, which has the number of its row,
+// and any other name to row 0 or to a row with another name. A row is the name and what its place in the table of names gets, with the
+// highest bit set for a macro and for the words that ISO C17 doesn't have. Returns whether a factor was found.
+static bool wf_dump_baked_words_cold(FILE* fp, const WfEngine* e, bool medium)
+{
+    static uint64_t row[513][4];
+    static uint64_t hash[513];
+    uint8_t map[256];
+    uint32_t rows = 1u;
+    memset(row, 0, sizeof(row));
+    for (uint32_t id = 1u; id <= e->ident_count; id += 1u)
+    {
+        const uint8_t* const p = e->str_pool + e->ident_str_off[id];
+        const uint32_t len = (uint32_t)e->ident_str_len[id];
+        const bool macro = ((e->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u;
+        if (medium ? len > 8u && len <= 24u && !macro : len <= 8u)
+        {
+            const uint64_t slow = !medium && (macro || id == BUSTER_WF_ASM_KW_ID || id == BUSTER_WF_TYPEOF_KW_ID) ? UINT64_C(1) << 63 : 0u;
+            memcpy(row[rows], p, len);
+            row[rows][3] = slow | (uint64_t)id | ((uint64_t)wf_kw_kind_for_eng(e, id) << 32);
+            hash[rows] = medium ? wf_hash_24_u32(p, len) : row[rows][0];
+            rows += 1u;
+        }
+    }
+    bool found = false;
+    uint64_t factor = 0u;
+    for (uint64_t t = 1u; !found && t < 40000000u; t += 1u)
+    {
+        factor = medium ? (uint32_t)((uint32_t)t * 0x9e3779b1u | 1u) * 2u : (t * UINT64_C(0xbf58476d1ce4e5b9)) | 1u;
+        memset(map, 0, sizeof(map));
+        found = rows <= 256u;
+        for (uint32_t i = 1u; found && i < rows; i += 1u)
+        {
+            const uint32_t place = medium ? ((uint32_t)hash[i] * (uint32_t)factor) >> 24 : (uint32_t)((hash[i] * factor) >> 56);
+            found = map[place] == 0u;
+            map[place] = (uint8_t)i;
+        }
+    }
+    const char* const name = medium ? "medium" : "short";
+    fprintf(fp, "#define BUSTER_WF_BAKED_%s_FACTOR UINT64_C(0x%016llx)\n", medium ? "MEDIUM" : "SHORT", (unsigned long long)factor);
+    fprintf(fp, "static const uint8_t wf_baked_%s_map[256] = {", name);
+    for (uint32_t i = 0u; i < 256u; i += 1u)
+    {
+        fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", map[i]);
+    }
+    fprintf(fp, "\n};\n");
+    fprintf(fp, "static const uint64_t wf_baked_%s_entry[%u][%u] __attribute__((aligned(32))) = {\n", name, rows, medium ? 4u : 2u);
+    for (uint32_t i = 0u; i < rows; i += 1u)
+    {
+        fprintf(fp, "    {");
+        for (uint32_t w = 0u; w < 4u; w += 1u)
+        {
+            if (medium || w == 0u || w == 3u)
+            {
+                fprintf(fp, " UINT64_C(0x%016llx),", (unsigned long long)row[i][w]);
+            }
+        }
+        fprintf(fp, " },\n");
+    }
+    fprintf(fp, "};\n");
+    return found;
+}
+
 static int wf_dump_baked_predefs_cold(const char* out_path)
 {
     int result;
@@ -4416,7 +4480,9 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
 
                     uint32_t id_factor[128];
                     uint16_t id_ht[512];
-                    const bool hashed = wf_hash_baked_names_cold(&eng, id_factor, id_ht);
+                    bool hashed = wf_hash_baked_names_cold(&eng, id_factor, id_ht);
+                    hashed = wf_dump_baked_words_cold(fp, &eng, false) && hashed;
+                    hashed = wf_dump_baked_words_cold(fp, &eng, true) && hashed;
                     if (!hashed)
                     {
                         fprintf(stderr, "error: no perfect hash was found for the predefined names\n");
