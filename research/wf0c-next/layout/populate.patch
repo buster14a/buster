@@ -1,0 +1,25 @@
+diff --git a/src/buster/app/cc_start.c b/src/buster/app/cc_start.c
+index 07ce9a16..3bca0bae 100644
+--- a/src/buster/app/cc_start.c
++++ b/src/buster/app/cc_start.c
+@@ -114,11 +114,20 @@ static void wf_cc_nohuge_bss(const uintptr_t* entry_sp, uintptr_t target)
+ }
+ #endif
+ 
++// Maps the parts of the image that nearly every compile uses in two calls: the constants and the first part of the code (cc.order). An
++// experiment: the addresses are those of drivers.flags' link.
++static void wf_cc_map_image(void)
++{
++    (void)wf_sys_call3(SYS_madvise, 0x480000, 0x70000, 22);
++    (void)wf_sys_call3(SYS_madvise, 0x400000, 0x30000, 22);
++}
++
+ // The driver on this build's version of the engine, once wf_cc_start_c has found that the CPU runs it. wf_cc_start
+ // calls it on the stack it aligned, not under wf_cc_start_c's frame: the driver's locals keep their place in their
+ // 64-byte lines whatever the check's code is.
+ __attribute__((noreturn, noinline, used)) static void wf_cc_start_engine(uintptr_t* entry_sp)
+ {
++    wf_cc_map_image();
+ #ifdef BUSTER_WF_USE_STATIC_FRONT
+     wf_cc_nohuge_bss(entry_sp, (uintptr_t)&wf_cc_front);
+ #endif

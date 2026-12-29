@@ -1573,7 +1573,7 @@ static void wf_eh_note_event_cold(WfEngine* eng, uint32_t text_off, uint8_t kind
 }
 
 // Appends a batch of resolved .eh_frame transitions (#6568); used by opt/codegen.c to avoid per-event calls.
-__attribute__((noinline, unused, section(".text.wf_eh")))
+__attribute__((noinline, unused BUSTER_WF_PLACED(".text.wf_eh")))
 static void wf_eh_append_events(WfEngine* eng, const WfEhEvent* evs, uint32_t count)
 {
     if (count != 0u && !eng->failed)
@@ -2855,7 +2855,7 @@ static uint32_t wf_find_unnamed_symbols(WfEngine* eng, uint64_t left_out[BUSTER_
     return count;
 }
 
-__attribute__((noinline, cold, section(".text.wf_eh")))
+__attribute__((noinline, cold BUSTER_WF_PLACED(".text.wf_eh")))
 static void wf_eh_mark_aliases(WfEngine* eng)
 {
     memset(eng->sym_remap, 0, (size_t)eng->sym_count * sizeof(eng->sym_remap[0]));
@@ -2886,7 +2886,7 @@ static inline __attribute__((always_inline)) bool wf_eh_ev_less(WfEhEvent a, WfE
 }
 
 // Iterative heapsort so buster-cc never pulls glibc's qsort (cc_glibc.allow) or recurses (check-call-graph).
-__attribute__((noinline, cold, section(".text.wf_eh")))
+__attribute__((noinline, cold BUSTER_WF_PLACED(".text.wf_eh")))
 static void wf_eh_sort_events(WfEhEvent* ev, uint32_t count)
 {
     uint32_t start = count / 2u;
@@ -3076,14 +3076,14 @@ static inline __attribute__((always_inline)) uint32_t wf_eh_build_special_impl(c
     return rec;
 }
 
-__attribute__((noinline, section(".text.wf_eh")))
+__attribute__((noinline BUSTER_WF_PLACED(".text.wf_eh")))
 static uint32_t wf_eh_measure_special(const WfEngine* eng, uint32_t value, uint32_t size, uint32_t assigned, bool is_realign,
                                       uint32_t ev_lo, uint32_t ev_hi)
 {
     return wf_eh_build_special_impl(eng, value, size, assigned, is_realign, ev_lo, ev_hi, 0u, NULL, false);
 }
 
-__attribute__((noinline, section(".text.wf_eh")))
+__attribute__((noinline BUSTER_WF_PLACED(".text.wf_eh")))
 static uint32_t wf_eh_write_special(const WfEngine* eng, uint32_t value, uint32_t size, uint32_t assigned, bool is_realign,
                                     uint32_t ev_lo, uint32_t ev_hi, uint32_t off, uint8_t* dst)
 {
@@ -3092,7 +3092,7 @@ static uint32_t wf_eh_write_special(const WfEngine* eng, uint32_t value, uint32_
 
 // Marks each special function of the compacted list (bit 23) and adjusts total size in a pass of its own so that a
 // unit with only ordinary functions pays nothing in the scan above (#5571, #6568).
-__attribute__((noinline, section(".text.wf_eh")))
+__attribute__((noinline BUSTER_WF_PLACED(".text.wf_eh")))
 static uint32_t wf_eh_mark_special(WfEngine* eng, uint32_t* list, uint32_t count, uint32_t total)
 {
     const uint32_t ev_count = eng->eh_event_count;
@@ -3136,7 +3136,7 @@ static uint32_t wf_eh_mark_special(WfEngine* eng, uint32_t* list, uint32_t count
     return total;
 }
 
-__attribute__((noinline, section(".text.wf_eh")))
+__attribute__((noinline BUSTER_WF_PLACED(".text.wf_eh")))
 static bool wf_eh_frame_measure(WfEngine* eng, uint32_t* total_out, uint32_t* count_out)
 {
     bool ok = true;
@@ -3208,7 +3208,7 @@ static bool wf_eh_frame_measure(WfEngine* eng, uint32_t* total_out, uint32_t* co
     return ok;
 }
 
-__attribute__((noinline, section(".text.wf_eh")))
+__attribute__((noinline BUSTER_WF_PLACED(".text.wf_eh")))
 static bool wf_eh_frame_write(WfEngine* eng, uint8_t* dst, Elf64_Rela* relas, uint32_t total, uint32_t count)
 {
     bool ok = true;
