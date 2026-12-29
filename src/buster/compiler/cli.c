@@ -9,8 +9,9 @@
 //    -pthread (_REENTRANT), -std= (C99, C11 and C17 values), -ffreestanding, -x c, the depfile options
 //    -MD, -MMD, -MF, -MT, -MQ and -MP (wf_cli_write_depfile), and the batch manifest @FILE, --manifest FILE,
 //    --manifest-report FILE (compiler/cli_manifest.c);
-//  - pedantic diagnostics (#6493): -pedantic (warn on supported GNU extensions while keeping outputs) and
-//    -pedantic-errors (error on the same extensions and remove stale outputs);
+//  - scoped pedantic diagnostics (#6493): -pedantic (warn while keeping outputs) and -pedantic-errors (error and
+//    remove stale outputs), currently wired only for sizeof(void) and sizeof on expressions of void type; other
+//    GNU extensions are not wired yet;
 //  - ignored, because this compiler's object does not depend on them: wf_cli_ignored_exact and
 //    wf_cli_ignored_prefix (-O0..3/s/z/g, -g*, -W*, -march=, -mtune=, and the -f flags listed there);
 //  - rejected with a diagnostic naming the option: every other one, -E, -S, -M, -m32 and -funsigned-char among them.

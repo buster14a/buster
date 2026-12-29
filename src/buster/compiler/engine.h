@@ -3092,7 +3092,9 @@ struct WfFnJob
     uint16_t nparams;
     uint8_t is_variadic;
     uint8_t is_weak;
-    uint32_t keep; // `used`, `constructor` or `destructor`: lowered where it stands in a unity unit too
+    uint8_t keep; // `used`, `constructor` or `destructor`: lowered where it stands in a unity unit too
+    uint8_t is_extension; // preceded by GNU `__extension__` (#6493)
+    uint16_t pad0;
     WfParamMask kr_promoted_mask; // an old-style definition's float parameters that arrive as double, and _Bool ones that arrive as int
 };
 
@@ -4178,6 +4180,11 @@ struct WfEngine
     // Shared diagnostic policy and lazy pending-warning buffer (#6493). At the tail so no hot field moves.
     struct WfDiagBuf* diag_buf;
     uint8_t diag_pedantic;
+    uint8_t diag_uneval_depth;
+    bool fail_from_diag;
+    bool decl_is_extension;
+    bool fn_is_extension;
+    uint32_t diag_fn_floor; // enclosing function body's '{' + 1, or 0 at file scope
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
@@ -6297,6 +6304,7 @@ static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, b
 #define BUSTER_WF_INL_KR_PROMOTED 0x10u // an old-style definition with a float or _Bool parameter that arrives promoted (#5882)
 #define BUSTER_WF_INL_ALWAYS 0x20u   // `always_inline` (#5830)
 #define BUSTER_WF_INL_IN_TILE 0x40u  // body and parameter tokens stay zero-copy in eng->main_tile->kind_buf0/data_buf0 (#6506)
+#define BUSTER_WF_INL_EXTENSION 0x80u // preceded by GNU `__extension__` (#6493)
 #define BUSTER_WF_LAZY_IN_TILE_BIT UINT32_C(0x80000000)
 #define BUSTER_WF_LAZY_OFF_MASK UINT32_C(0x7fffffff)
 
@@ -6650,6 +6658,11 @@ static void wf_diag_reset_cold(WfEngine* eng)
 
 static inline void wf_diag_reset(WfEngine* eng)
 {
+    eng->diag_uneval_depth = 0u;
+    eng->fail_from_diag = false;
+    eng->decl_is_extension = false;
+    eng->fn_is_extension = false;
+    eng->diag_fn_floor = 0u;
     if (BUSTER_UNLIKELY(eng->diag_buf != NULL))
     {
         wf_diag_reset_cold(eng);

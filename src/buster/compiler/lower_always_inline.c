@@ -107,6 +107,7 @@ static WfDeferredInline wf_ai_captured_def(const WfEngine* eng, uint32_t i)
     inl |= (flags & BUSTER_WF_OPT_FN_VARIADIC) != 0u ? BUSTER_WF_INL_VARIADIC : 0u;
     inl |= (flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u ? BUSTER_WF_INL_PARAMS_LAZY : 0u;
     inl |= (flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u && !wf_bind_fn_needs_extdef(b) ? BUSTER_WF_INL_C99_ONLY : 0u;
+    inl |= (flags & BUSTER_WF_OPT_FN_EXTENSION) != 0u ? BUSTER_WF_INL_EXTENSION : 0u;
     return (WfDeferredInline){
         .name_id = fn->name_id,
         .ret_ty = fn->wf_ret_ty,
@@ -966,6 +967,8 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const bool saved_packed = eng->decl_is_packed;
     const WfTypeCode saved_code = eng->last_type_code;
     const uint32_t saved_clock = eng->late_clock;
+    const bool saved_fn_ext = eng->fn_is_extension;
+    const uint32_t saved_fn_floor = eng->diag_fn_floor;
     // Its body has the names of its own definition, before the caller's or after it, and the types that were complete there.
 #if BUSTER_WF_OPT
     const uint32_t names = wf_opt_should_capture(eng) ? wf_opt_names_in_body(eng, f->def) : 0u;
@@ -1001,6 +1004,8 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->tok_data = eng->tile->data;
     eng->expr_end = end;
     eng->fn_body_end = end;
+    eng->fn_is_extension = (d->inl_flags & BUSTER_WF_INL_EXTENSION) != 0u;
+    eng->diag_fn_floor = base + 1u;
     // Expansion refuses jumps. A list here cannot be reached by a jump in the caller's tokens.
     const uint32_t saved_jump_end = eng->jumps.end;
     eng->jumps.end = 0u;
@@ -1060,6 +1065,8 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     }
 #endif
     eng->late_clock = saved_clock;
+    eng->fn_is_extension = saved_fn_ext;
+    eng->diag_fn_floor = saved_fn_floor;
     eng->fn_at_bloom = saved_bloom;
     eng->fn_nat = saved_nat;
     eng->lazy_tile_used = saved_used;

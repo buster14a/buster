@@ -6629,6 +6629,8 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
     uint8_t* const saved_k = tile->kind;
     uint32_t* const saved_d = tile->data;
     const uint32_t saved_cnt = tile->count;
+    const bool saved_fn_ext = eng->fn_is_extension;
+    eng->fn_is_extension = (fn->flags & BUSTER_WF_OPT_FN_EXTENSION) != 0u;
     wf_inl_start(mc, fn_desc_idx);
 
     // Resolve lazy parameters if this was a deferred static/inline function.
@@ -6897,9 +6899,12 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         if (wf_b1_ok(&fc) && !eng->failed && fn->tok_count >= 2u)
         {
             // Tags and enumerators that the body declares end with their block.
+            const uint32_t saved_fn_floor = eng->diag_fn_floor;
+            eng->diag_fn_floor = 1u;
             eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
             wf_sink_walk_body(eng, tile, 1u, fn->tok_count - 1u);
             eng->local_scope_depth = (uint16_t)(eng->local_scope_depth - 1u);
+            eng->diag_fn_floor = saved_fn_floor;
             for (uint32_t li = 0u; li < fc.lbl_count; li += 1u)
             {
                 if (fc.lbl_defined[li] == 0u)
@@ -6970,6 +6975,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
     tile->count = saved_cnt;
     eng->tok_kind = saved_k;
     eng->tok_data = saved_d;
+    eng->fn_is_extension = saved_fn_ext;
     return ok;
 }
 

@@ -1271,10 +1271,11 @@ static void wf_dr_pedantic(WfFx* fx)
         { "ped/pre/ph.h",
           "typedef int my_i;\n"
           "static inline my_i ph_warn(void) { return (int)sizeof(void); }\n"
-          "static inline my_i ph_clean(void) { return (int)sizeof(void *); }\n" },
+          "static inline my_i ph_clean(void) { return (int)sizeof(void *); }\n"
+          "__extension__ static inline my_i ph_ext(void) { return (int)sizeof(void); }\n" },
         { "ped/pre/p1.c", "#include \"ph.h\"\nint p1(void) { return ph_warn(); }\n" },
         { "ped/pre/p2.c", "#include \"ph.h\"\nint p2(void) { return ph_warn(); }\n" },
-        { "ped/pre/p3.c", "#include \"ph.h\"\nint p3(void) { return ph_clean(); }\n" },
+        { "ped/pre/p3.c", "#include \"ph.h\"\nint p3(void) { return ph_clean() + ph_ext(); }\n" },
         { "ped/presys/sys/sh.h",
           "enum { SYS_E = sizeof(void) };\n"
           "static inline int sh_fn(void) { return (int)sizeof(void); }\n" },
@@ -1543,6 +1544,192 @@ static void wf_dr_pedantic(WfFx* fx)
                  fx->cc, "ped/man", "-std=c17 -pedantic-errors --manifest man.txt");
     wf_dr_need_absent(fx, "manifest pedantic-errors stale object", "ped/man/m1.o");
     wf_dr_need_absent(fx, "manifest pedantic-errors stale depfile", "ped/man/m1.d");
+
+    // 8. Unchosen _Generic associations and __extension__ scope across deferred/captured/inlined bodies (#6493).
+    {
+        static const WfDrFile rev_files[] = {
+            { "ped/gen_unchosen.c",
+              "int f(void) { return _Generic(0, int: 1, default: (int)sizeof(void)); }\n" },
+            { "ped/gen_cases.c",
+              "int h(int x);\n"
+              "enum { GE = _Generic(0, int: 1, default: (int)sizeof(void)) };\n"
+              "int f(void *p) {\n"
+              "    int a = _Generic(0, int: 1, double: (int)sizeof(*p));\n"
+              "    int b = _Generic(0, int: 1, double: _Generic(1.0, double: 2, default: (int)sizeof(void)));\n"
+              "    int c = _Generic(h((int)sizeof(void)), int: 1, default: 2);\n"
+              "    int d = _Generic(0, int: 1, default: ({ void *q = 0; (int)sizeof(*q); }));\n"
+              "    int e = (int)sizeof(h((int)sizeof(void)));\n"
+              "    return a + b + c + d + e + GE;\n"
+              "}\n" },
+            { "ped/gen_ok.c",
+              "int f(int *ip) {\n"
+              "    int a = _Generic(0, int: 1, char *: (int)sizeof(*ip));\n"
+              "    int b = _Generic(0, int: 1, double: (int)sizeof(void *));\n"
+              "    int c = __extension__ _Generic(0, int: 1, default: (int)sizeof(void));\n"
+              "    int d = _Generic(0, int: 1, default: __extension__ (int)sizeof(void));\n"
+              "    return a + b + c + d;\n"
+              "}\n" },
+            { "ped/ext_fn.c",
+              "__extension__ static inline int inner(void) { return (int)sizeof(void); }\n"
+              "int f(void) { return inner(); }\n" },
+            { "ped/ext_fn_ok.c",
+              "static inline int fwd_then_ext(void);\n"
+              "__extension__ static inline int fwd_then_ext(void) { return (int)sizeof(void); }\n"
+              "__extension__ static inline __attribute__((always_inline)) int ai_ext(int x) { return x + (int)sizeof(void); }\n"
+              "__extension__ int plain_ext(void) { return (int)sizeof(void); }\n"
+              "int caller(void) { return fwd_then_ext() + fwd_then_ext() + ai_ext(1) + ai_ext(2) + plain_ext(); }\n" },
+            { "ped/ext_fn_nobleed.c",
+              "__extension__ static inline int inner_ext(void) { return (int)sizeof(void); }\n"
+              "int after_inline(void) { return inner_ext() + (int)sizeof(void); }\n"
+              "__extension__ int f_ext(void) { return (int)sizeof(void); }\n"
+              "int after_plain(void) { return f_ext() + (int)sizeof(void); }\n"
+              "__extension__ static inline int fwd_ext_only(void);\n"
+              "static inline int fwd_ext_only(void) { return (int)sizeof(void); }\n"
+              "static inline __attribute__((always_inline)) int ai_bad(void) { return (int)sizeof(void); }\n"
+              "__extension__ int caller_ext(void) { return ai_bad() + ai_bad() + fwd_ext_only() + fwd_ext_only(); }\n" },
+        };
+        static const char* const stds[2] = { "-std=c17", "-std=gnu17" };
+        wf_dr_write_files(fx, rev_files, BUSTER_WF_FX_COUNT(rev_files));
+
+        // Multi-tile (non-in_tile_lazy) __extension__ static inline test (>64K tokens -> out-of-tile deferred store).
+        FILE* const bfp = fopen(wf_dr_at(fx, "ped/ext_big.c"), "wb");
+        if (wf_fx_need(fx, bfp != NULL ? 0 : 1, "ped/ext_big.c"))
+        {
+            fputs("__extension__ static inline int big_ext(void) { return (int)sizeof(void); }\n", bfp);
+            for (uint32_t i = 0u; i < 18000u; i += 1u)
+            {
+                fprintf(bfp, "extern int pad_%u;\n", i);
+            }
+            fputs("int big_ok(void) { return big_ext(); }\n", bfp);
+            (void)fclose(bfp);
+        }
+
+        for (uint32_t di = 0u; di < ndrv; di += 1u)
+        {
+            for (uint32_t si = 0u; si < 2u; si += 1u)
+            {
+                // Unchosen _Generic arm: warn under -pedantic keeping fresh outputs; error under -pedantic-errors removing stale outputs.
+                wf_dr_write(fx, "ped/gen_u.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/gen_u.d", "STALE_DEP");
+                if (wf_dr_need(fx, "ped/gen_unchosen -pedantic", drivers[di], "ped",
+                               "%s %s -pedantic -MD -MF gen_u.d -c gen_unchosen.c -o gen_u.o", verify_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, "gen_unchosen.c:1: warning: invalid application of 'sizeof' to a void type");
+                    if (nw != 1u || !wf_dr_is_elf_object(fx, "ped/gen_u.o") || !wf_file_has(wf_dr_at(fx, "ped/gen_u.d"), "gen_u.o:"))
+                    {
+                        wf_fx_fail(fx, "%s %s -pedantic ped/gen_unchosen.c: expected 1 warning and fresh outputs, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                wf_dr_write(fx, "ped/gen_u.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/gen_u.d", "STALE_DEP");
+                wf_dr_refuse(fx, "gen_unchosen.c:1: error: invalid application of 'sizeof' to a void type", drivers[di], "ped",
+                             "%s %s -pedantic-errors -MD -MF gen_u.d -c gen_unchosen.c -o gen_u.o", verify_flags[di], stds[si]);
+                wf_dr_need_absent(fx, "gen_unchosen stale object", "ped/gen_u.o");
+                wf_dr_need_absent(fx, "gen_unchosen stale depfile", "ped/gen_u.d");
+
+                // Valid and __extension__-suppressed _Generic controls stay silent.
+                if (wf_dr_need(fx, "ped/gen_ok -pedantic-errors", drivers[di], "ped",
+                               "%s %s -pedantic-errors -c gen_ok.c -o gen_ok.o", verify_flags[di], stds[si]))
+                {
+                    if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+                    {
+                        wf_fx_fail(fx, "%s %s -pedantic-errors ped/gen_ok.c: unexpected diagnostic", wf_dr_name(drivers[di]), stds[si]);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+
+                // __extension__ static inline callee: silent under both -pedantic and -pedantic-errors with fresh outputs.
+                wf_dr_write(fx, "ped/ext_fn.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/ext_fn.d", "STALE_DEP");
+                if (wf_dr_need(fx, "ped/ext_fn -pedantic", drivers[di], "ped",
+                               "%s %s -pedantic -MD -MF ext_fn.d -c ext_fn.c -o ext_fn.o", verify_flags[di], stds[si]))
+                {
+                    if (wf_dr_count_in_file(fx->log, rule_msg) != 0u || !wf_dr_is_elf_object(fx, "ped/ext_fn.o") ||
+                        !wf_file_has(wf_dr_at(fx, "ped/ext_fn.d"), "ext_fn.o:"))
+                    {
+                        wf_fx_fail(fx, "%s %s -pedantic ped/ext_fn.c: expected 0 warnings and fresh outputs",
+                                   wf_dr_name(drivers[di]), stds[si]);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                wf_dr_write(fx, "ped/ext_fn.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/ext_fn.d", "STALE_DEP");
+                if (wf_dr_need(fx, "ped/ext_fn -pedantic-errors", drivers[di], "ped",
+                               "%s %s -pedantic-errors -MD -MF ext_fn.d -c ext_fn.c -o ext_fn.o", verify_flags[di], stds[si]))
+                {
+                    if (wf_dr_count_in_file(fx->log, rule_msg) != 0u || !wf_dr_is_elf_object(fx, "ped/ext_fn.o") ||
+                        !wf_file_has(wf_dr_at(fx, "ped/ext_fn.d"), "ext_fn.o:"))
+                    {
+                        wf_fx_fail(fx, "%s %s -pedantic-errors ped/ext_fn.c: expected 0 diagnostics and fresh outputs",
+                                   wf_dr_name(drivers[di]), stds[si]);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+            }
+
+            // Nested, constant-expression, controlling-expr, and statement-expr _Generic cases.
+            if (wf_dr_need(fx, "ped/gen_cases -pedantic", drivers[di], "ped",
+                           "%s -std=c17 -pedantic -c gen_cases.c -o gen_cases.o", extra_flags[di]))
+            {
+                wf_fx_need(fx, wf_copy_file(fx->log, wf_dr_at(fx, "ped/gen_cases_%u.log", di)) ? 0 : 1, "copy gen_cases log");
+                const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                if (nw != 6u || !wf_file_has(fx->log, "gen_cases.c:2: warning:") || !wf_file_has(fx->log, "gen_cases.c:4: warning:") ||
+                    !wf_file_has(fx->log, "gen_cases.c:5: warning:") || !wf_file_has(fx->log, "gen_cases.c:6: warning:") ||
+                    !wf_file_has(fx->log, "gen_cases.c:7: warning:") || !wf_file_has(fx->log, "gen_cases.c:8: warning:"))
+                {
+                    wf_fx_fail(fx, "%s ped/gen_cases.c: expected 6 warnings (lines 2,4,5,6,7,8), got %u", wf_dr_name(drivers[di]), nw);
+                    wf_fx_print_file(fx->log);
+                }
+            }
+            wf_dr_refuse(fx, "gen_cases.c:2: error: invalid application of 'sizeof' to a void type", drivers[di], "ped",
+                         "%s -std=c17 -pedantic-errors -c gen_cases.c -o gen_cases_e.o", extra_flags[di]);
+
+            // Extended valid __extension__ function forms (forward decl, always_inline, plain, multi-tile).
+            if (wf_dr_need(fx, "ped/ext_fn_ok -pedantic-errors", drivers[di], "ped",
+                           "%s -std=c17 -pedantic-errors -c ext_fn_ok.c -o ext_fn_ok.o", verify_flags[di]))
+            {
+                if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+                {
+                    wf_fx_fail(fx, "%s ped/ext_fn_ok.c: expected 0 diagnostics", wf_dr_name(drivers[di]));
+                    wf_fx_print_file(fx->log);
+                }
+            }
+            if (wf_dr_need(fx, "ped/ext_big -pedantic-errors", drivers[di], "ped",
+                           "%s -std=c17 -pedantic-errors -c ext_big.c -o ext_big.o", verify_flags[di]))
+            {
+                if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+                {
+                    wf_fx_fail(fx, "%s ped/ext_big.c: expected 0 diagnostics", wf_dr_name(drivers[di]));
+                    wf_fx_print_file(fx->log);
+                }
+            }
+
+            // Non-bleed and TU-wide uniqueness: next function, forward-decl only, caller->always_inline callee isolation.
+            if (wf_dr_need(fx, "ped/ext_fn_nobleed -pedantic", drivers[di], "ped",
+                           "%s -std=c17 -pedantic -c ext_fn_nobleed.c -o ext_fn_nobleed.o", verify_flags[di]))
+            {
+                wf_fx_need(fx, wf_copy_file(fx->log, wf_dr_at(fx, "ped/nobleed_%u.log", di)) ? 0 : 1, "copy nobleed log");
+                const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                if (nw != 4u || !wf_file_has(fx->log, "ext_fn_nobleed.c:2: warning:") ||
+                    !wf_file_has(fx->log, "ext_fn_nobleed.c:4: warning:") ||
+                    !wf_file_has(fx->log, "ext_fn_nobleed.c:6: warning:") ||
+                    !wf_file_has(fx->log, "ext_fn_nobleed.c:7: warning:"))
+                {
+                    wf_fx_fail(fx, "%s ped/ext_fn_nobleed.c: expected 4 warnings (lines 2,4,6,7), got %u", wf_dr_name(drivers[di]), nw);
+                    wf_fx_print_file(fx->log);
+                }
+            }
+            wf_dr_refuse(fx, "ext_fn_nobleed.c:2: error: invalid application of 'sizeof' to a void type", drivers[di], "ped",
+                         "%s -std=c17 -pedantic-errors -c ext_fn_nobleed.c -o ext_fn_nobleed_e.o", verify_flags[di]);
+        }
+        if (have_opt)
+        {
+            wf_dr_same(fx, opt_driver, "_Generic warning parity cc vs opt", "ped/gen_cases_0.log", "ped/gen_cases_1.log");
+            wf_dr_same(fx, opt_driver, "__extension__ non-bleed parity cc vs opt", "ped/nobleed_0.log", "ped/nobleed_1.log");
+        }
+    }
 }
 
 static void wf_dr_options(WfFx* fx)

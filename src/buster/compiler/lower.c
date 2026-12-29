@@ -2531,6 +2531,7 @@ struct WfFailure
     uint32_t diag_count;
     bool failed;
     bool untyped;
+    bool from_diag;
     uint8_t refused; // B1's
     uint8_t error;
 };
@@ -2542,6 +2543,7 @@ static inline WfFailure wf_failure_now(const WfEngine* eng)
         .diag_count = wf_diag_mark(eng),
         .failed = eng->failed,
         .untyped = eng->fail_untyped,
+        .from_diag = eng->fail_from_diag,
 #if BUSTER_WF_OPT
         .refused = eng->b1_refused != NULL ? *eng->b1_refused : 0u,
         .error = eng->b1_error,
@@ -2557,6 +2559,7 @@ static void wf_failure_take_back(WfEngine* eng, WfFailure was)
     {
         eng->failed = was.failed;
         eng->fail_untyped = was.untyped;
+        eng->fail_from_diag = was.from_diag;
         eng->fail_reason = was.reason;
         wf_diag_rewind(eng, was.diag_count);
         if (!was.failed && eng->diag_buf != NULL)
@@ -8236,7 +8239,8 @@ static bool wf_diag_is_unary_prefix_tok(uint8_t k)
 {
     return k == WF_TOK_PLUS || k == WF_TOK_MINUS || k == WF_TOK_LNOT || k == WF_TOK_BITNOT ||
            k == WF_TOK_STAR || k == WF_TOK_AMP || k == WF_TOK_INC || k == WF_TOK_DEC ||
-           k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF || k == WF_TOK_KW_REAL || k == WF_TOK_KW_IMAG;
+           k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF || k == WF_TOK_KW_GENERIC ||
+           k == WF_TOK_KW_REAL || k == WF_TOK_KW_IMAG;
 }
 
 BUSTER_WF_COLD
@@ -8276,7 +8280,11 @@ static bool wf_diag_has_extension_cold(const WfEngine* eng, uint32_t tok)
     {
         const uint8_t* const kinds = tile->kind;
         const uint32_t* const datas = tile->data;
-        const uint32_t floor = tok > 4096u ? tok - 4096u : 0u;
+        uint32_t floor = tok > 4096u ? tok - 4096u : 0u;
+        if (eng->diag_fn_floor != 0u && eng->diag_fn_floor - 1u > floor)
+        {
+            floor = eng->diag_fn_floor - 1u;
+        }
         bool crossed_semi = false;
         bool seen_expr_break = false;
         uint32_t i = tok;
@@ -8600,7 +8608,8 @@ static void wf_diag_report_cold(WfEngine* eng, WfDiagFinding f)
         const WfDiagSeverity sev = wf_diag_resolve_severity_cold(eng, f);
         if (sev != WF_DIAG_SEV_IGNORE)
         {
-            const bool ext_suppressed = f.cls == WF_DIAG_CLASS_EXTENSION && wf_diag_has_extension_cold(eng, f.tok);
+            const bool scope_ext = eng->diag_fn_floor != 0u ? eng->fn_is_extension : (eng->fn_is_extension || eng->decl_is_extension);
+            const bool ext_suppressed = f.cls == WF_DIAG_CLASS_EXTENSION && (scope_ext || wf_diag_has_extension_cold(eng, f.tok));
             if (!ext_suppressed)
             {
                 WfDiagLoc loc;
@@ -8654,6 +8663,7 @@ static void wf_diag_report_cold(WfEngine* eng, WfDiagFinding f)
                                 };
                             }
                         }
+                        eng->fail_from_diag = true;
                         wf_fail_cold(eng, reason);
 #if BUSTER_WF_OPT
                         if (eng->b1_refused != NULL && eng->b1_error == WF_B1_ERROR_ASKS)
@@ -8712,6 +8722,7 @@ static uint32_t wf_sizeof_type_cold(WfEngine* eng, WfType t, uint32_t sz, bool i
     return sz;
 }
 
+BUSTER_WF_COLD static void wf_diag_check_uneval_expr_cold(WfEngine* eng, uint32_t s, uint32_t e);
 BUSTER_WF_PRESERVE_COLD static bool wf_atomic_builtin_check_cold(WfEngine* eng, uint8_t kw, uint32_t raw_pty, uint32_t* out_val_ty);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_eval_atomic_builtin_16_cold(WfEngine* eng, uint8_t kw, int32_t pslot, uint32_t val_ty,
                                                                     const uint32_t* args_s, const uint32_t* args_e, uint32_t nargs);
@@ -10445,6 +10456,10 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
             if (BUSTER_UNLIKELY(is_align && eng->fn_align_count != 0u))
             {
                 sz = wf_expr_fn_align_cold(eng, kinds, datas, p, uend, sz);
+            }
+            if (BUSTER_UNLIKELY(eng->diag_pedantic != 0u && eng->diag_uneval_depth == 0u && !eng->failed))
+            {
+                wf_diag_check_uneval_expr_cold(eng, p, uend);
             }
             p = uend;
         }
@@ -20090,6 +20105,132 @@ static uint32_t wf_stmt_expr_open_cold(WfEngine* eng, uint32_t p, uint32_t end, 
     return last_s;
 }
 
+// Structured non-evaluating pedantic check over an expression span [s, e) that normal lowering skips
+// (unchosen _Generic associations, _Generic controlling expressions, and call arguments inside sizeof).
+// Walks _Generic selections, GNU statement expressions ({ ... }), and sizeof operands semantically without
+// emitting code or turning unrelated non-pedantic typer bailouts into hard errors (#6493).
+BUSTER_WF_COLD
+static void wf_diag_check_uneval_expr_cold(WfEngine* eng, uint32_t s, uint32_t e)
+{
+    if (eng->diag_pedantic != 0u && wf_checks_on(eng) && !eng->failed && s < e && eng->diag_uneval_depth < 32u)
+    {
+        const uint8_t* const kinds = eng->tile->kind;
+        eng->diag_uneval_depth += 1u;
+        uint32_t q = s;
+        while (q < e && !eng->failed)
+        {
+            const uint8_t k = kinds[q];
+            if (k == WF_TOK_KW_GENERIC && q + 1u < e && kinds[q + 1u] == WF_TOK_LPAREN)
+            {
+                const uint32_t close = wf_group_end(kinds, q + 1u, e);
+                if (close > q + 2u && close <= e && kinds[close - 1u] == WF_TOK_RPAREN)
+                {
+                    const uint32_t glim = close - 1u;
+                    const uint32_t ctrl_s = q + 2u;
+                    const uint32_t ctrl_e = wf_find_comma(kinds, ctrl_s, glim);
+                    wf_diag_check_uneval_expr_cold(eng, ctrl_s, ctrl_e);
+                    uint32_t aq = ctrl_e < glim ? ctrl_e + 1u : glim;
+                    while (aq < glim && !eng->failed)
+                    {
+                        const uint32_t ts = aq;
+                        const bool is_def = kinds[aq] == WF_TOK_KW_DEFAULT;
+                        const uint32_t te = wf_find_outside(kinds, aq, glim, WF_TOK_COLON);
+                        const uint32_t es = te < glim ? te + 1u : glim;
+                        const uint32_t ee = wf_find_comma(kinds, es, glim);
+                        if (!is_def && te > ts)
+                        {
+                            wf_diag_check_uneval_expr_cold(eng, ts, te);
+                        }
+                        if (ee > es)
+                        {
+                            wf_diag_check_uneval_expr_cold(eng, es, ee);
+                        }
+                        aq = ee < glim ? ee + 1u : glim;
+                    }
+                    q = close;
+                }
+                else
+                {
+                    q += 1u;
+                }
+            }
+            else if (k == WF_TOK_LPAREN && q + 1u < e && kinds[q + 1u] == WF_TOK_LBRACE)
+            {
+                const uint32_t close = wf_group_end(kinds, q, e);
+                if (close >= q + 4u && close <= e && kinds[close - 1u] == WF_TOK_RPAREN && kinds[close - 2u] == WF_TOK_RBRACE)
+                {
+                    const uint32_t saved_undo = eng->undo_count;
+                    const uint32_t saved_tag = eng->tag_undo_count;
+                    const WfTypeCode saved_code = eng->last_type_code;
+                    const WfFailure was = wf_failure_now(eng);
+                    const bool saved_stays = eng->fail_stays;
+                    eng->fail_stays = false;
+                    eng->fail_from_diag = false;
+                    uint32_t last_e = 0u;
+                    (void)wf_stmt_expr_open_cold(eng, q + 2u, close - 2u, &last_e);
+                    if (eng->failed && !eng->fail_from_diag)
+                    {
+                        eng->fail_stays = false;
+                        WfFailure keep_warns = was;
+                        keep_warns.diag_count = wf_diag_mark(eng);
+                        wf_failure_take_back(eng, keep_warns);
+                    }
+                    eng->fail_stays = saved_stays;
+                    if (!eng->failed)
+                    {
+                        wf_diag_check_uneval_expr_cold(eng, q + 2u, close - 2u);
+                    }
+                    wf_bind_pop_to(eng, saved_undo);
+                    if (BUSTER_UNLIKELY(saved_tag < eng->tag_undo_count))
+                    {
+                        wf_tag_pop_to(eng, saved_tag);
+                    }
+                    eng->last_type_code = saved_code;
+                    q = close;
+                }
+                else
+                {
+                    q += 1u;
+                }
+            }
+            else if (k == WF_TOK_KW_SIZEOF)
+            {
+                const uint32_t saved_undo = eng->undo_count;
+                const uint32_t saved_tag = eng->tag_undo_count;
+                const uint32_t saved_vla = eng->sizeof_vla;
+                const WfTypeCode saved_code = eng->last_type_code;
+                const WfFailure was = wf_failure_now(eng);
+                const bool saved_stays = eng->fail_stays;
+                eng->fail_stays = false;
+                eng->fail_from_diag = false;
+                uint32_t next = q + 1u;
+                (void)wf_eval_sizeof_size_cold(eng, q, e, false, &next);
+                if (eng->failed && !eng->fail_from_diag)
+                {
+                    eng->fail_stays = false;
+                    WfFailure keep_warns = was;
+                    keep_warns.diag_count = wf_diag_mark(eng);
+                    wf_failure_take_back(eng, keep_warns);
+                }
+                eng->fail_stays = saved_stays;
+                wf_bind_pop_to(eng, saved_undo);
+                if (BUSTER_UNLIKELY(saved_tag < eng->tag_undo_count))
+                {
+                    wf_tag_pop_to(eng, saved_tag);
+                }
+                eng->sizeof_vla = saved_vla;
+                eng->last_type_code = saved_code;
+                q += 1u;
+            }
+            else
+            {
+                q += 1u;
+            }
+        }
+        eng->diag_uneval_depth -= 1u;
+    }
+}
+
 // WfExprInfo.alignment of a wf_align_code.
 static inline uint8_t wf_expr_alignment(uint32_t code)
 {
@@ -20963,6 +21104,10 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 const uint32_t close = wf_group_end(kinds, cur_s + 1u, cur_e);
                 const uint32_t ctrl_s = cur_s + 2u;
                 const uint32_t ctrl_e = wf_find_comma(kinds, ctrl_s, close - 1u);
+                if (BUSTER_UNLIKELY(eng->diag_pedantic != 0u) && !eng->failed)
+                {
+                    wf_diag_check_uneval_expr_cold(eng, ctrl_s, ctrl_e);
+                }
                 fsp = wf_type_frame_push_cold(eng, fstk, fsp, close, cur_e, &pfx);
                 if (wf_type_frame_room_cold(eng, fsp))
                 {
@@ -32819,6 +32964,8 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
         wf_const_locals_drop(eng);
     }
     eng->undo_count = 0u;
+    const uint32_t saved_fn_floor = eng->diag_fn_floor;
+    eng->diag_fn_floor = body_start + 1u;
     eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
     eng->cur_fn_name_id = fn_id;
     eng->fn_nparams = (uint16_t)nparams;
@@ -33058,6 +33205,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
         wf_tag_pop_to(eng, 0u);
     }
     eng->local_scope_depth = (uint16_t)(eng->local_scope_depth - 1u);
+    eng->diag_fn_floor = saved_fn_floor;
     wf_finish_func_sym_cold(eng, fn_id, ret_type, is_static, fn_start_lbl, fn_end_lbl);
     wf_perf_pop(eng, prev_stg);
 }
@@ -35029,7 +35177,8 @@ static uint32_t wf_try_defer_inline_lazy_cold(
         {
             if (wf_defer_static_inline_cold(eng, name_id, base_ty, (ret_special ? 2u : 0u) | (c99_only ? 0u : 1u),
                                             NULL, NULL, 0u, false, body_start, body_end,
-                                            (c99_only ? BUSTER_WF_INL_C99_ONLY : 0u) | always_flag))
+                                            (c99_only ? BUSTER_WF_INL_C99_ONLY : 0u) | always_flag |
+                                                (eng->decl_is_extension ? BUSTER_WF_INL_EXTENSION : 0u)))
             {
                 if (BUSTER_UNLIKELY(prev_pidx != 0u))
                 {
@@ -35081,7 +35230,8 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                     uint32_t off;
                     uint32_t doff = 0u;
                     uint32_t toff;
-                    uint8_t inl_flags = BUSTER_WF_INL_PARAMS_LAZY | (c99_only ? BUSTER_WF_INL_C99_ONLY : 0u) | always_flag;
+                    uint8_t inl_flags = BUSTER_WF_INL_PARAMS_LAZY | (c99_only ? BUSTER_WF_INL_C99_ONLY : 0u) | always_flag |
+                                        (eng->decl_is_extension ? BUSTER_WF_INL_EXTENSION : 0u);
                     if (use_in_tile)
                     {
                         off = ps | BUSTER_WF_LAZY_IN_TILE_BIT;
@@ -35491,11 +35641,14 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
         else
         {
             uint32_t p = 0u;
+            bool saw_ext = false;
             while (p < scan_lim && (kinds[p] == WF_TOK_SEMI || kinds[p] == WF_TOK_KW_EXTENSION))
             {
+                saw_ext = kinds[p] == WF_TOK_KW_EXTENSION;
                 p += 1u;
             }
             eng->decl_is_weak = false;
+            eng->decl_is_extension = saw_ext;
             eng->decl_is_inline = false;
             eng->decl_is_gnu_inline = false;
             eng->decl_keep_fn = false;
@@ -36640,6 +36793,8 @@ static void wf_flush_queued_fns(WfEngine* eng)
         eng->qfn_count = 0u;
         eng->qfn_pused = 0u;
         const bool saved_weak = eng->decl_is_weak;
+        const bool saved_decl_ext = eng->decl_is_extension;
+        const bool saved_fn_ext = eng->fn_is_extension;
         const bool saved_inl = eng->decl_is_inline;
         const bool saved_gnu_inl = eng->decl_is_gnu_inline;
         const bool saved_keep = eng->decl_keep_fn;
@@ -36677,7 +36832,8 @@ static void wf_flush_queued_fns(WfEngine* eng)
                     wf_defer_static_inline_store_cold(eng, job.name_id, job.ret_ty, job.fn_flags, qpids + job.p_off,
                                                       qptys + job.p_off, job.nparams, job.is_variadic != 0u,
                                                       job.body_start, job.body_end,
-                                                      (job.kr_promoted_mask.word[0] | job.kr_promoted_mask.word[1]) != 0u ? BUSTER_WF_INL_KR_PROMOTED : 0u))
+                                                      ((job.kr_promoted_mask.word[0] | job.kr_promoted_mask.word[1]) != 0u ? BUSTER_WF_INL_KR_PROMOTED : 0u) |
+                                                          (job.is_extension != 0u ? BUSTER_WF_INL_EXTENSION : 0u)))
                 {
                     continue;
                 }
@@ -36687,6 +36843,7 @@ static void wf_flush_queued_fns(WfEngine* eng)
             eng->cur_param_kr_promoted_mask = job.kr_promoted_mask;
             eng->fn_is_variadic = (job.is_variadic != 0u);
             eng->decl_is_weak = (job.is_weak != 0u);
+            eng->fn_is_extension = (job.is_extension != 0u);
             if (BUSTER_UNLIKELY(eng->fn_align_count != 0u))
             {
                 wf_place_aligned_fn_cold(eng, job.name_id);
@@ -36695,6 +36852,8 @@ static void wf_flush_queued_fns(WfEngine* eng)
         }
         wf_perf_pop(eng, prev_stg);
         eng->decl_is_weak = saved_weak;
+        eng->decl_is_extension = saved_decl_ext;
+        eng->fn_is_extension = saved_fn_ext;
         eng->decl_is_inline = saved_inl;
         eng->decl_is_gnu_inline = saved_gnu_inl;
         eng->decl_keep_fn = saved_keep;
@@ -37847,6 +38006,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 if (count >= 16384u)
                 {
                     sp_pos = wf_try_begin_stream_init_cold(eng, count);
+                    eng->decl_is_extension = false;
                 }
                 wf_perf_pop(eng, prev_stg);
                 result = sp_pos;
@@ -37873,9 +38033,11 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 #endif
             eng->in_tile_lazy = in_tile_lazy;
             uint32_t p = 0u;
+            bool saw_ext = false;
             while (p < safe_limit)
             {
-                if (by_phrase)
+                eng->decl_is_extension = false;
+                if (by_phrase && !saw_ext)
                 {
                     p = wf_fs_phrase_run(eng, p, safe_limit, count);
                     if (p >= safe_limit)
@@ -37887,6 +38049,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 const uint8_t k0 = kinds[p];
                 if (k0 == WF_TOK_SEMI)
                 {
+                    saw_ext = false;
 #if BUSTER_WF_ENABLE_TRACE
                     wf_census_skip(eng, WF_CSKIP_FILE_SEMI, 1u);
 #endif
@@ -37898,7 +38061,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 #if BUSTER_WF_ENABLE_TRACE
                     const uint32_t skip_s = p;
 #endif
+                    eng->decl_is_extension = saw_ext;
+                    saw_ext = false;
                     p = wf_static_assert_cold(eng, p, count);
+                    eng->decl_is_extension = false;
 #if BUSTER_WF_ENABLE_TRACE
                     wf_census_skip(eng, WF_CSKIP_FILE_STATIC_ASSERT, p - skip_s);
 #endif
@@ -37906,6 +38072,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 }
                 if (BUSTER_UNLIKELY(k0 == WF_TOK_PRAGMA_PACK))
                 {
+                    saw_ext = false;
                     if (BUSTER_UNLIKELY(eng->qfn_count != 0u))
                     {
                         wf_flush_queued_fns(eng);
@@ -37918,11 +38085,13 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 }
                 if (BUSTER_UNLIKELY(k0 == WF_TOK_KW_ASM))
                 {
+                    saw_ext = false;
                     p = wf_fail_file_scope_asm_cold(eng, p, count);
                     continue;
                 }
                 if (BUSTER_UNLIKELY(k0 == WF_TOK_KW_EXTENSION))
                 {
+                    saw_ext = true;
 #if BUSTER_WF_ENABLE_TRACE
                     wf_census_skip(eng, WF_CSKIP_FILE_EXTENSION, 1u);
 #endif
@@ -37937,6 +38106,8 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 uint32_t item_end = 0u; // WfSlowDecl's
                 uint32_t name_id = 0u;
                 eng->decl_is_weak = false;
+                eng->decl_is_extension = saw_ext;
+                saw_ext = false;
                 eng->decl_is_inline = false;
                 eng->decl_is_gnu_inline = false;
                 eng->decl_keep_fn = false;
@@ -38601,7 +38772,8 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                                             fn_flags | (c99_inline_only_decl ? 0u : 1u),
                                                             dst_pids, dst_ptys, nparams, is_variadic, body_start, body_end,
                                                             (c99_inline_only_decl ? BUSTER_WF_INL_C99_ONLY : 0u) |
-                                                                (always ? BUSTER_WF_INL_ALWAYS : 0u)))
+                                                                (always ? BUSTER_WF_INL_ALWAYS : 0u) |
+                                                                (eng->decl_is_extension ? BUSTER_WF_INL_EXTENSION : 0u)))
                             {
                                 if (c99_inline_only_decl)
                                 {
@@ -38647,7 +38819,9 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             .nparams = (uint16_t)nparams,
                             .is_variadic = is_variadic ? 1u : 0u,
                             .is_weak = eng->decl_is_weak ? 1u : 0u,
-                            .keep = eng->decl_keep_fn,
+                            .keep = eng->decl_keep_fn ? 1u : 0u,
+                            .is_extension = eng->decl_is_extension ? 1u : 0u,
+                            .pad0 = 0u,
                             .kr_promoted_mask = kr_promoted_mask,
                         };
                         if (BUSTER_UNLIKELY(pragmas))
@@ -38749,6 +38923,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 wf_flush_and_patch_tile(eng);
             }
             eng->decl_keep_fn = false;
+            eng->decl_is_extension = false;
             eng->in_tile_lazy = false;
 
             wf_perf_pop(eng, prev_stg);
@@ -38946,6 +39121,8 @@ static void wf_emit_one_deferred_inline_cold(
                 wf_structure_tile(eng);
             }
         }
+        const bool saved_fn_ext = eng->fn_is_extension;
+        eng->fn_is_extension = (d->inl_flags & BUSTER_WF_INL_EXTENSION) != 0u;
         if (params_lazy)
         {
             WfFnParamRes pr = {
@@ -39030,6 +39207,7 @@ static void wf_emit_one_deferred_inline_cold(
         eng->cur_param_kr_promoted_mask = (WfParamMask){ 0 };
         eng->pragma_pack = unit_pack;
         eng->fn_is_variadic = false;
+        eng->fn_is_extension = saved_fn_ext;
     }
     if (BUSTER_UNLIKELY(names_change))
     {

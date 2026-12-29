@@ -1728,6 +1728,10 @@ static void wf_b1d_select_generic_branch_cold(WfB1FnCtx* fc, const uint8_t* kind
         {
             wf_tag_pop_to(eng, saved_tag_u);
         }
+        if (BUSTER_UNLIKELY(eng->diag_pedantic != 0u) && !eng->failed)
+        {
+            wf_diag_check_uneval_expr_cold(eng, ctrl_s, ctrl_e);
+        }
 
         if (q < glim && kinds[q] == WF_TOK_COMMA)
         {

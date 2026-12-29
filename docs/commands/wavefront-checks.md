@@ -465,9 +465,9 @@ was not parsed, and the assignment stored an uninitialized register (`main`'s co
 registers `wf_answer()` and calls it, comparing the output with clang's build. `wf_parse_abstract_declarator_cold` takes
 nested declarators, which `wf_parse_decl_item_cold` reads level by level, without recursion (#6041).
 
-Not yet diagnosed: duplicate locals and conflicting file-scope redeclarations, negative array sizes, assignment to a
-`const` object or to an rvalue, `sizeof(void)` and `sizeof` of a bit-field, assignment of void values, and argument counts of
-`f()`/`f(void)` declarations. What clang and gcc only warn about, such as `p == 1`, has no message
+Not yet diagnosed: duplicate locals, conflicting file-scope redeclarations, negative array sizes, `const`/rvalue
+assignment, bit-field `sizeof`, void assignment, and `f()`/`f(void)` argument counts. `-pedantic` / `-pedantic-errors`
+currently wire only `sizeof(void)` and void-expression `sizeof`; other extensions/warnings (`p == 1`) are unwired
 ([#6493](https://github.com/buster14a/buster/issues/6493)).
 
 - **Fixtures**: `wf_gates --fixture required BUSTER_WF_CC [CLANG]`, which the diagnostic pairs' suite runs
