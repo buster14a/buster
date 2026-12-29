@@ -4981,7 +4981,7 @@ static bool wf_opt_capture_fn_cold(
             {
                 flags |= BUSTER_WF_OPT_FN_OPT_ELIGIBLE;
             }
-            if (eng->decl_is_extension)
+            if (eng->diag_decl_extension)
             {
                 flags |= BUSTER_WF_OPT_FN_EXTENSION;
             }
@@ -5114,8 +5114,8 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
     WfOptUnitStore* const s = &opt->store;
     WfTile* const tile = eng->tile;
     uint32_t fn_flags = fn->wf_fn_flags;
-    const bool saved_fn_ext = eng->fn_is_extension;
-    eng->fn_is_extension = (fn->flags & BUSTER_WF_OPT_FN_EXTENSION) != 0u;
+    const bool saved_fn_ext = eng->diag_fn_extension;
+    eng->diag_fn_extension = (fn->flags & BUSTER_WF_OPT_FN_EXTENSION) != 0u;
     if ((fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u)
     {
         const uint32_t plen = fn->nparams;
@@ -5214,7 +5214,7 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
     eng->pragma_pack = saved_pack;
     eng->fn_is_variadic = false;
     eng->decl_is_weak = false;
-    eng->fn_is_extension = saved_fn_ext;
+    eng->diag_fn_extension = saved_fn_ext;
     tile->dyn_line_count = 0u;
 }
 

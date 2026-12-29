@@ -4182,8 +4182,8 @@ struct WfEngine
     uint8_t diag_pedantic;
     uint8_t diag_uneval_depth;
     bool fail_from_diag;
-    bool decl_is_extension;
-    bool fn_is_extension;
+    bool diag_decl_extension;
+    bool diag_fn_extension;
     uint32_t diag_fn_floor; // enclosing function body's '{' + 1, or 0 at file scope
 #if BUSTER_WF_CXX
     CxxUnit cxx;
@@ -6660,8 +6660,8 @@ static inline void wf_diag_reset(WfEngine* eng)
 {
     eng->diag_uneval_depth = 0u;
     eng->fail_from_diag = false;
-    eng->decl_is_extension = false;
-    eng->fn_is_extension = false;
+    eng->diag_decl_extension = false;
+    eng->diag_fn_extension = false;
     eng->diag_fn_floor = 0u;
     if (BUSTER_UNLIKELY(eng->diag_buf != NULL))
     {

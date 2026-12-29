@@ -477,6 +477,8 @@ hook   lower      capture    field      WfOptUnitStore.param_ids buster-opt wf_o
 hook   lower      capture    field      WfOptUnitStore.param_wf_tys buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptUnitStore.tok_data buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptUnitStore.tok_kind buster-opt wf_opt_b1_test
+because lower expands captured always_inline definitions and preserves each definition's __extension__ diagnostic scope
+hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_EXTENSION buster-opt wf_opt_b1_test
 because the walk over expressions and statements is one text, and in buster-opt it also makes B1's functions
 hook   lower      b1         inline     wf_sink_stmt_value buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_b1_emit_member buster-opt wf_opt_b1_test
