@@ -2698,6 +2698,7 @@ struct WfOptSpecRes
     WfOptDeclAttr attr;
     uint32_t vec_bytes;
     bool is_typedef;
+    bool is_auto_infer;
     bool seen;
 };
 
@@ -2890,6 +2891,7 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
     bool is_double = false;
     bool is_i128 = false;
     bool is_complex = false;
+    bool saw_auto = false;
     uint32_t long_cnt = 0u;
     uint8_t quals = 0u;
     bool have_base = false;
@@ -2933,6 +2935,7 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
         }
         else if ((k == WF_TOK_KW_AUTO && !wf_tok_is_atomic_kw(k, datas[p])) || k == WF_TOK_KW_REGISTER)
         {
+            saw_auto = saw_auto || k == WF_TOK_KW_AUTO;
             res.seen = true;
             p += 1u;
         }
@@ -3405,6 +3408,10 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
 
     if (res.seen)
     {
+        const bool has_type_spec = have_base || is_void || is_bool || is_char || is_short || is_int ||
+                                   is_signed || is_unsigned || is_float || is_double || is_i128 ||
+                                   is_complex || long_cnt != 0u;
+        res.is_auto_infer = saw_auto && !has_type_spec && wf_c23_auto_enabled(eng);
         uint8_t tflags = 0u;
         if ((res.attr.flags & BUSTER_WF_OPT_ATTR_MAY_ALIAS) != 0u)
         {
@@ -4635,7 +4642,61 @@ static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uin
             p += 1u;
         }
         const WfOptSpecRes sp = wf_opt_parse_decl_spec(eng, &p, decl_end);
-        if (sp.seen && sp.base_ty != 0u)
+        if (sp.seen && sp.is_auto_infer)
+        {
+            uint32_t fq = p;
+            while (fq < decl_end && kinds[fq] == WF_TOK_LPAREN)
+            {
+                fq += 1u;
+            }
+            if (fq < decl_end && kinds[fq] == WF_TOK_IDENT)
+            {
+                const uint32_t name_id = datas[fq];
+                if (name_id != 0u && eng->binds[name_id] != 0u)
+                {
+                    const uint32_t wty = wf_val_type(eng->binds[name_id]);
+                    const WfTypeCode code = wf_ident_code(eng, name_id);
+                    const WfType declared = wf_type_make(wty, code);
+                    WfOptTypeId fty = wf_opt_type_from_wftype(eng, opt, wty);
+                    if ((code & (BUSTER_WF_TYPE_ROW | BUSTER_WF_TYPE_MARK)) == BUSTER_WF_TYPE_MARK &&
+                        (wty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY |
+                                BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID)) == 0u)
+                    {
+                        const uint32_t sz = wty & 3u;
+                        const bool uns = (wty & BUSTER_WF_TY_UNSIGNED) != 0u;
+                        const uint8_t pk = sz == 0u ? WF_OPT_TY_SCHAR : (uns ? WF_OPT_TY_ULLONG : WF_OPT_TY_LLONG);
+                        fty = wf_opt_make_prim(opt, pk, 0u, 0u, 0u);
+                    }
+                    else if (wf_type_is_pointer(declared))
+                    {
+                        const WfType target = wf_type_target(eng, declared);
+                        const WfTypeCode tq = wf_type_own_quals(eng, target.code);
+                        if ((tq & (BUSTER_WF_TYPE_CONST | BUSTER_WF_TYPE_VOLATILE | BUSTER_WF_TYPE_RESTRICT)) != 0u)
+                        {
+                            const uint8_t ptq = (uint8_t)(((tq & BUSTER_WF_TYPE_CONST) != 0u ? BUSTER_WF_OPT_Q_CONST : 0u) |
+                                                          ((tq & BUSTER_WF_TYPE_VOLATILE) != 0u ? BUSTER_WF_OPT_Q_VOLATILE : 0u) |
+                                                          ((tq & BUSTER_WF_TYPE_RESTRICT) != 0u ? BUSTER_WF_OPT_Q_RESTRICT : 0u));
+                            const WfOptTypeId tgt_opt = wf_opt_add_quals(opt, wf_opt_type_from_wftype(eng, opt, target.word), ptq, 0u, 0u);
+                            fty = wf_opt_make_ptr(opt, tgt_opt, 0u, 0u, 0u);
+                        }
+                    }
+                    const WfTypeCode own = wf_type_own_quals(eng, code);
+                    const uint8_t oq = (uint8_t)(((own & BUSTER_WF_TYPE_CONST) != 0u ? BUSTER_WF_OPT_Q_CONST : 0u) |
+                                                 ((own & BUSTER_WF_TYPE_VOLATILE) != 0u ? BUSTER_WF_OPT_Q_VOLATILE : 0u) |
+                                                 ((own & BUSTER_WF_TYPE_RESTRICT) != 0u ? BUSTER_WF_OPT_Q_RESTRICT : 0u) |
+                                                 (wf_ty_is_atomic(wty) ? BUSTER_WF_OPT_Q_ATOMIC : 0u));
+                    const uint8_t tflags = (uint8_t)(((sp.attr.flags & BUSTER_WF_OPT_ATTR_MAY_ALIAS) != 0u ? BUSTER_WF_OPT_TF_MAY_ALIAS : 0u) |
+                                                     ((sp.attr.flags & BUSTER_WF_OPT_ATTR_PACKED) != 0u ? BUSTER_WF_OPT_TF_PACKED : 0u));
+                    if (oq != 0u || tflags != 0u || sp.attr.align != 0u)
+                    {
+                        fty = wf_opt_add_quals(opt, fty, oq, tflags, sp.attr.align);
+                    }
+                    const uint32_t aidx = wf_opt_record_attr(opt, &sp.attr);
+                    wf_opt_set_ident_meta(eng, name_id, fty, sp.attr.flags, aidx);
+                }
+            }
+        }
+        else if (sp.seen && sp.base_ty != 0u)
         {
             bool fast_done = false;
             if ((sp.attr.flags & (BUSTER_WF_OPT_ATTR_MAY_ALIAS | BUSTER_WF_OPT_ATTR_PACKED | BUSTER_WF_OPT_ATTR_ALIGNED)) == 0u)

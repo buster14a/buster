@@ -284,13 +284,27 @@ struct WfB1dDeclSpec
     bool is_inline;
     bool is_complex;
     bool is_thread_local;
+    bool is_auto;
+    bool is_auto_infer;
     bool seen;
     bool typed; // a type is among them, or __auto_type
 };
 
+// The optimizing type of a function that returns void, whose engine type is that of one returning char (#5568).
+BUSTER_WF_COLD
+static uint32_t wf_b1d_void_fn_opt_ty(WfOptCtx* opt)
+{
+    const WfOptType ft = {
+        .kind = WF_OPT_TY_FUNC,
+        .flags = BUSTER_WF_OPT_TF_RETURNS_VOID,
+        .tbaa_class = BUSTER_WF_TBAA_UNIVERSAL,
+    };
+    return opt != NULL ? wf_opt_intern_type(opt, ft) : 0u;
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
-                                            uint32_t* pos_io, uint32_t limit)
+                                            uint32_t* pos_io, uint32_t limit, bool allow_auto_infer)
 {
     WfB1dDeclSpec ds;
     memset(&ds, 0, sizeof(ds));
@@ -314,7 +328,9 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
     uint32_t signs = 0u;
     uint32_t shorts = 0u;
     bool has_explicit_ty = false;
-    bool saw_auto = false;
+    bool saw_register = false;
+    bool saw_noreturn = false;
+    uint32_t auto_count = 0u;
 
     while (p < limit)
     {
@@ -359,7 +375,9 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
                  k == WF_TOK_KW_NORETURN || k == WF_TOK_KW_THREAD_LOCAL)
         {
             ds.is_thread_local = ds.is_thread_local || k == WF_TOK_KW_THREAD_LOCAL;
-            saw_auto = saw_auto || k == WF_TOK_KW_AUTO;
+            saw_register = saw_register || k == WF_TOK_KW_REGISTER;
+            saw_noreturn = saw_noreturn || k == WF_TOK_KW_NORETURN;
+            auto_count += k == WF_TOK_KW_AUTO ? 1u : 0u;
             ds.seen = true;
             p += 1u;
         }
@@ -586,6 +604,8 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
     const bool integer = ints + signs + shorts + long_cnt != 0u;
     const bool sized = saw_char || saw_i128 || (saw_double && long_cnt == 1u && ints + signs + shorts == 0u);
     const bool declares = ds.quals != 0u || ds.is_static || ds.is_extern || ds.is_typedef || ds.is_inline || ds.is_thread_local;
+    const bool saw_auto = auto_count != 0u;
+    ds.is_auto = saw_auto;
     ds.typed = saw_auto || has_explicit_ty || basic;
     if (declares && !ds.typed)
     {
@@ -600,9 +620,66 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
     {
         wf_b1_error(eng, "a thread-local object in a function needs static or extern");
     }
-    if (saw_auto && !has_explicit_ty && !basic)
+    if (BUSTER_UNLIKELY(saw_auto && wf_b1_ok(fc)))
     {
-        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "__auto_type");
+        if (!allow_auto_infer)
+        {
+            wf_b1_invalid(eng, "'auto' is not allowed in a type name or parameter declaration");
+        }
+        else if (auto_count > 1u)
+        {
+            wf_b1_invalid(eng, "duplicate 'auto' declaration specifier");
+        }
+        else if (has_explicit_ty || basic)
+        {
+            if (ds.is_static || ds.is_extern || ds.is_typedef || saw_register || ds.is_thread_local)
+            {
+                wf_b1_invalid(eng, "multiple storage classes in declaration specifiers");
+            }
+        }
+        else if (wf_c_std_effective(eng->pp_c_std) <= WF_C_STD_95)
+        {
+            if (ds.is_static || ds.is_extern || ds.is_typedef || saw_register || ds.is_thread_local)
+            {
+                wf_b1_invalid(eng, "multiple storage classes in declaration specifiers");
+            }
+        }
+        else if (!wf_c23_auto_enabled(eng))
+        {
+            wf_b1_invalid(eng, "type specifier missing in 'auto' declaration");
+        }
+        else
+        {
+            const WfType deduced = wf_deduce_c23_auto_cold(eng, p, limit, wf_b1d_quals(ds.quals), false,
+                                                           ds.is_static, ds.is_extern, ds.is_typedef,
+                                                           saw_register, ds.is_thread_local, ds.is_inline, saw_noreturn);
+            if (!eng->failed)
+            {
+                ds.wf_ty = deduced.word;
+                ds.code = deduced.code;
+                has_explicit_ty = true;
+                ds.is_auto_infer = true;
+                uint32_t ret_ty = 0u;
+                if (wf_ty_fnptr_desc_get(eng, deduced.word, &ret_ty) && ret_ty == wf_ty_void())
+                {
+                    ds.opt_ty = wf_b1d_void_fn_opt_ty(opt);
+                }
+                else
+                {
+                    ds.opt_ty = wf_b1d_volatile_opt_type(fc, deduced);
+                }
+                if (ds.opt_ty == 0u && opt != NULL &&
+                    (deduced.code & (BUSTER_WF_TYPE_ROW | BUSTER_WF_TYPE_MARK)) == BUSTER_WF_TYPE_MARK &&
+                    (deduced.word & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY |
+                                     BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID)) == 0u)
+                {
+                    const uint32_t sz = deduced.word & 3u;
+                    const bool uns = (deduced.word & BUSTER_WF_TY_UNSIGNED) != 0u;
+                    const uint8_t pk = sz == 0u ? WF_OPT_TY_SCHAR : (uns ? WF_OPT_TY_ULLONG : WF_OPT_TY_LLONG);
+                    ds.opt_ty = wf_opt_make_prim(opt, pk, 0u, 0u, 0u);
+                }
+            }
+        }
     }
     if (ds.seen && !has_explicit_ty)
     {
@@ -759,18 +836,6 @@ static void wf_b1d_refuse_runtime_extents(WfB1FnCtx* fc, const uint8_t* kinds, c
 }
 
 // Parse an abstract type name (for casts `(T)x`, `sizeof(T)`, `_Alignof(T)`, `va_arg(ap, T)`, compound literals `(T){}`).
-BUSTER_WF_COLD
-// The optimizing type of a function that returns void, whose engine type is that of one returning char (#5568).
-static uint32_t wf_b1d_void_fn_opt_ty(WfOptCtx* opt)
-{
-    const WfOptType ft = {
-        .kind = WF_OPT_TY_FUNC,
-        .flags = BUSTER_WF_OPT_TF_RETURNS_VOID,
-        .tbaa_class = BUSTER_WF_TBAA_UNIVERSAL,
-    };
-    return opt != NULL ? wf_opt_intern_type(opt, ft) : 0u;
-}
-
 // Adds an array's next dimension, as wf_type_array_of takes it, to the ND that DIMS has, and returns how many there are then. It has
 // COUNT elements, if SIZED: GNU C has arrays of none.
 static uint32_t wf_b1d_add_dim(WfEngine* eng, uint32_t* dims, uint32_t nd, bool sized, int64_t count)
@@ -794,8 +859,8 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
 {
     bool ok = false;
     uint32_t p = *pos_io;
-    const WfB1dDeclSpec ds = wf_b1d_parse_decl_spec(fc, kinds, datas, &p, limit);
-    if (BUSTER_UNLIKELY(ds.is_static || ds.is_extern || ds.is_typedef || ds.is_inline || ds.is_thread_local))
+    const WfB1dDeclSpec ds = wf_b1d_parse_decl_spec(fc, kinds, datas, &p, limit, false);
+    if (BUSTER_UNLIKELY(ds.is_static || ds.is_extern || ds.is_typedef || ds.is_inline || ds.is_thread_local || ds.is_auto))
     {
         wf_b1_invalid(fc->eng, "a type name with a storage class");
     }
@@ -1378,7 +1443,7 @@ static bool wf_b1d_static_target(WfB1FnCtx* fc, WfB1dStaticInit* st, WfObjReloc 
 // automatic one, which sizeof may name, to none. Leaves the object there, with its relocations after the engine's own.
 BUSTER_WF_COLD
 static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t name_id,
-                                    uint32_t wty, uint32_t init_s, uint32_t init_e, WfB1dStaticInit* st)
+                                    uint32_t wty, uint32_t init_s, uint32_t init_e, bool is_auto_infer, WfB1dStaticInit* st)
 {
     WfEngine* const eng = fc->eng;
     const WfB1ModuleCtx* const mc = fc->mc;
@@ -1402,10 +1467,11 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
         }
     }
     // The object itself, which sizeof may name (#6205), hides an outer one of its name; an address goes by init_self_id.
-    wf_bind_push(eng, name_id, wf_bind_sym(WF_SYM_GLOBAL_DATA, wty), wf_ident_code(eng, name_id));
+    // C23 `auto` hides the name until after its initializer (#6763).
+    wf_bind_push(eng, name_id, wf_bind_sym(is_auto_infer ? WF_SYM_AUTO_SELF : WF_SYM_GLOBAL_DATA, wty), wf_ident_code(eng, name_id));
     wf_note_own_align(eng, wf_align_code(fc->decl_align));
     eng->data_used = st->off + st->size + 16u; // so that no compound literal starts right at the object's end
-    eng->init_self_id = name_id;
+    eng->init_self_id = is_auto_infer ? 0u : name_id;
     eng->init_self_ty = wty;
     eng->init_self_off = st->off;
     eng->init_self_local = true;
@@ -1471,7 +1537,7 @@ static uint32_t wf_b1d_init_str_align(const WfEngine* eng, const uint8_t* kinds,
 BUSTER_WF_COLD
 static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
                                                uint32_t name_id, uint32_t* io_wty, bool has_init,
-                                               uint32_t init_s, uint32_t init_e, uint32_t req_align)
+                                               uint32_t init_s, uint32_t init_e, uint32_t req_align, bool is_auto_infer)
 {
     uint32_t sym_id = BUSTER_WF_IR_SYM_NONE;
     uint32_t wty = *io_wty;
@@ -1545,7 +1611,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             const uint32_t names = eng->goto_label_count;
             const uint32_t labels = eng->label_count;
             const uint8_t pad = eng->fn_pad0;
-            wf_b1d_eval_static_init(fc, kinds, datas, name_id, wty, init_s, init_e, &st);
+            wf_b1d_eval_static_init(fc, kinds, datas, name_id, wty, init_s, init_e, is_auto_infer, &st);
             if (eng->label_data_fixup_count != fixups || eng->goto_label_count != names)
             {
                 wf_b1d_label_relocs(fc, fixups, first_reloc, names, labels);

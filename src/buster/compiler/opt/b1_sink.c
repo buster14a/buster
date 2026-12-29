@@ -5956,7 +5956,7 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
         {
             uint32_t final_wty = v_wty;
             const uint32_t sym = wf_b1d_add_static_local_global(fc, kinds, datas, v_id, &final_wty,
-                                                                has_init, init_s, init_e, req_align);
+                                                                has_init, init_s, init_e, req_align, ds->is_auto_infer);
             if (v_id != 0u && sym != BUSTER_WF_IR_SYM_NONE)
             {
                 if (ds->is_thread_local)
@@ -6170,7 +6170,7 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
                 wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "local var cap exceeded");
                 break;
             }
-            if (BUSTER_LIKELY(v_id != 0u))
+            if (BUSTER_LIKELY(v_id != 0u) && !ds->is_auto_infer)
             {
                 wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, d.code, v_oty, 0u);
                 wf_note_own_align(eng, own_code);
@@ -6197,6 +6197,11 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
                     }
                 }
             }
+            if (BUSTER_UNLIKELY(ds->is_auto_infer && v_id != 0u) && wf_b1_ok(fc))
+            {
+                wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, d.code, v_oty, 0u);
+                wf_note_own_align(eng, own_code);
+            }
         }
 
         if (p < body_end && kinds[p] == WF_TOK_COMMA)
@@ -6218,14 +6223,26 @@ static uint32_t wf_sink_local_decl_slow_cold(WfB1SinkCtx* sink, uint32_t p, uint
     WfEngine* const eng = fc->eng;
     const uint8_t* const kinds = eng->tok_kind;
     const uint32_t* const datas = eng->tok_data;
+    const uint8_t decl_bd = eng->tile->brace_depth[p];
     fc->decl_align = 0u;
-    const WfB1dDeclSpec ds = wf_b1d_parse_decl_spec(fc, kinds, datas, &p, body_end);
+    const WfB1dDeclSpec ds = wf_b1d_parse_decl_spec(fc, kinds, datas, &p, body_end, true);
     const uint32_t spec_align = fc->decl_align;
 
     wf_expect(eng, ds.seen, p);
     if (ds.seen && wf_b1_ok(fc))
     {
-        if (p < body_end && kinds[p] == WF_TOK_SEMI)
+        if (BUSTER_UNLIKELY(eng->failed))
+        {
+            while (p < body_end && !(kinds[p] == WF_TOK_SEMI && eng->tile->brace_depth[p] == decl_bd))
+            {
+                p += 1u;
+            }
+            if (p < body_end)
+            {
+                p += 1u;
+            }
+        }
+        else if (p < body_end && kinds[p] == WF_TOK_SEMI)
         {
             p += 1u;
         }

@@ -1933,6 +1933,86 @@ static bool test_opt1_c_std_isolation(void)
     return ok;
 }
 
+// ---------------------------------------------------------------------------
+// Test 15: C23 `auto` file-scope Opt-1 metadata & cross-mode isolation (#6763)
+// ---------------------------------------------------------------------------
+static bool test_opt1_c23_auto(void)
+{
+    bool ok = false;
+    wf_engine_destroy(&t_eng);
+    memset(&t_eng, 0, sizeof(t_eng));
+    memset(&t_opt, 0, sizeof(t_opt));
+    WfOptCfg cfg = wf_opt_test_default_cfg();
+    if (wf_engine_init_ex(&t_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH) &&
+        wf_opt_init_cold(&t_eng, &t_opt, &cfg))
+    {
+        t_eng.batch_mode = true;
+        t_eng.pre_pool_off = true;
+        t_eng.pp_c_std = WF_C_STD_23;
+        t_eng.pp_strict_ansi = true;
+        static const char src[] =
+            "static const int g_ci = 5;\n"
+            "static volatile int g_vi = 7;\n"
+            "auto g_l = 3L;\n"
+            "const auto g_ll = 9LL;\n"
+            "volatile auto g_sc = (signed char)-1;\n"
+            "auto (g_cp) = &g_ci;\n"
+            "auto g_vp = &g_vi;\n"
+            "int f(void) { auto v = 3L; return (int)(g_l + g_ll + g_sc + *g_cp + *g_vp + v); }\n";
+        const size_t len = sizeof(src) - 1u;
+        if (wf_load_source_buf_into_slab(&t_eng, "opt_test.c", (const uint8_t*)src, (uint64_t)len) &&
+            wf_compile_memory(&t_eng, false))
+        {
+            const uint32_t id_l = wf_opt_test_find_ident(&t_eng, "g_l");
+            const uint32_t id_ll = wf_opt_test_find_ident(&t_eng, "g_ll");
+            const uint32_t id_sc = wf_opt_test_find_ident(&t_eng, "g_sc");
+            const uint32_t id_cp = wf_opt_test_find_ident(&t_eng, "g_cp");
+            const uint32_t id_vp = wf_opt_test_find_ident(&t_eng, "g_vp");
+            const WfOptType* const tl = id_l != 0u && t_opt.ident_meta[id_l].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_l].opt_ty] : NULL;
+            const WfOptType* const tll = id_ll != 0u && t_opt.ident_meta[id_ll].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_ll].opt_ty] : NULL;
+            const WfOptType* const tsc = id_sc != 0u && t_opt.ident_meta[id_sc].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_sc].opt_ty] : NULL;
+            const WfOptType* const tcp = id_cp != 0u && t_opt.ident_meta[id_cp].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_cp].opt_ty] : NULL;
+            const WfOptType* const tvp = id_vp != 0u && t_opt.ident_meta[id_vp].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_vp].opt_ty] : NULL;
+            const bool meta_ok =
+                tl != NULL && tl->kind == WF_OPT_TY_LONG && tl->quals == 0u &&
+                tll != NULL && tll->kind == WF_OPT_TY_LLONG && (tll->quals & BUSTER_WF_OPT_Q_CONST) != 0u &&
+                tsc != NULL && tsc->kind == WF_OPT_TY_SCHAR && (tsc->quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u &&
+                tcp != NULL && tcp->kind == WF_OPT_TY_POINTER && tcp->target != 0u &&
+                (t_opt.types[tcp->target].quals & BUSTER_WF_OPT_Q_CONST) != 0u &&
+                tvp != NULL && tvp->kind == WF_OPT_TY_POINTER && tvp->target != 0u &&
+                (t_opt.types[tvp->target].quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u;
+            // Warm-reset into C17 must reject bare `auto`, then warm-reset back to C23 must succeed cleanly.
+            wf_engine_reset_warm(&t_eng);
+            t_eng.pp_c_std = WF_C_STD_17;
+            t_eng.pp_strict_ansi = true;
+            static const char c17_src[] = "int f(void) { auto v = 3L; return (int)v; }\n";
+            const bool c17_loaded = wf_load_source_buf_into_slab(&t_eng, "opt_c17.c", (const uint8_t*)c17_src, (uint64_t)(sizeof(c17_src) - 1u));
+            const bool c17_rejected = c17_loaded && !wf_compile_memory(&t_eng, false);
+            wf_engine_reset_warm(&t_eng);
+            t_eng.pp_c_std = WF_C_STD_23;
+            t_eng.pp_strict_ansi = true;
+            const bool c23_loaded = wf_load_source_buf_into_slab(&t_eng, "opt_c23.c", (const uint8_t*)c17_src, (uint64_t)(sizeof(c17_src) - 1u));
+            const bool c23_ok = c23_loaded && wf_compile_memory(&t_eng, false) && !t_eng.decl_is_auto_infer && t_eng.auto_infer_depth == 0u;
+            ok = meta_ok && c17_rejected && c23_ok;
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL [opt1_c23_auto]: meta=%d c17_rejected=%d c23_ok=%d\n",
+                        (int)meta_ok, (int)c17_rejected, (int)c23_ok);
+            }
+            else
+            {
+                printf("  [opt1_c23_auto] PASS (file-scope auto Opt-1 metadata + C23/C17 warm-reset isolation)\n");
+            }
+        }
+        else
+        {
+            fprintf(stderr, "FAIL [opt1_c23_auto]: C23 compile failed: %s\n",
+                    t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+        }
+    }
+    return ok;
+}
+
 static bool wf_opt1_test_run(void)
 {
     printf("=== Wavefront Opt-1 (#5522) Unit & Negative Tests ===\n");
@@ -1951,10 +2031,11 @@ static bool wf_opt1_test_run(void)
     ok = test_opt1_decl_item_end() && ok;
     ok = test_opt1_prologue_check() && ok;
     ok = test_opt1_c_std_isolation() && ok;
+    ok = test_opt1_c23_auto() && ok;
     wf_engine_destroy(&t_eng);
     if (ok)
     {
-        printf("=== Wavefront Opt-1 (#5522): ALL 14 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront Opt-1 (#5522): ALL 15 TEST GROUPS PASS ===\n");
     }
     else
     {
