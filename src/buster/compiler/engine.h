@@ -29,9 +29,23 @@
 #include <sys/vfs.h>
 #include <time.h>
 #include <unistd.h>
+// The sanitizers' own, which os.h includes too: inside the attribute below their functions would become internal, and the fuzzer declares one as weak.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(leak_sanitizer)
+#include <sanitizer/lsan_interface.h>
+#endif
+#if __has_feature(memory_sanitizer) || __has_feature(thread_sanitizer)
+#include <sanitizer/linux_syscall_hooks.h>
+#endif
+#endif
 
-// After every system header: its macros carry glibc's names.
+// After every system header. What os.h declares stays inside the program, as if it were `static` (docs/modules.md, "Programs that are still one
+// file").
+#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = any(function, variable(is_global)))
 #include <buster/os.h>
+#pragma clang attribute pop
+// Its macros carry glibc's names.
+#include <buster/compiler/os_names.h>
 #include <buster/compiler/parameters.h>
 #include <buster/compiler/type_target.h>
 

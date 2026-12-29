@@ -115,7 +115,7 @@ on dispatched runs. Hosted and full native runs read one
 suite inventory, `src/buster/tools/ci/correctness.tests`, with the same counts, seeds and
 external cross-checks. There is no vector emulation.
 Hosted runners are virtual machines, so the compiler runs there with
-transparent huge pages off (#1109, `arena_page_policy` in `lane.c`), and the
+transparent huge pages off (#1109, `arena_page_policy` in `arena.c`), and the
 9700X with them as its system has them.
 Baseline memory boundary tests also run with undefined-behavior checks.
 The hosted matrix additionally builds the entire compiler with each of
