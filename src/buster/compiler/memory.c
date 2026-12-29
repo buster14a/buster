@@ -184,11 +184,12 @@ static bool wf_static_front_map_spill_cold(WfEngine* eng)
             eng->src_arena_raw = spill_addr;
             eng->src_arena_map_sz = spill_len;
             eng->vfs_hole_start = eng->src_map_limit - eng->vfs_base; // below the headers that are mapped there
-            eng->vfs_hole_end = eng->front_end + hole;
-            eng->src_arena_cap = (uint64_t)eng->vfs_base + eng->vfs_hole_end + spill_len;
+            // Text never starts where a mapping does: a string literal's prefix is read back from the bytes before its quote.
+            eng->vfs_hole_end = eng->front_end + hole + 64u;
+            eng->src_arena_cap = (uint64_t)eng->vfs_base + eng->front_end + hole + spill_len;
             eng->src_map_limit = (uint32_t)eng->src_arena_cap;
             eng->vfs_populate = true;
-            eng->vfs_populated = eng->vfs_hole_end;
+            eng->vfs_populated = eng->front_end + hole;
             mapped = true;
         }
         else if (sp != MAP_FAILED)

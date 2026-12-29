@@ -311,7 +311,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         void* const sa = mmap(NULL, eng->src_arena_map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (sa != MAP_FAILED)
         {
-            const uintptr_t aligned = ((uintptr_t)sa + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
+            // Never the mapping's own start: a string literal's prefix is read back from the bytes before its quote.
+            const uintptr_t aligned = ((uintptr_t)sa + BUSTER_WF_HUGE_PAGE) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
             eng->src_arena_raw = (uint8_t*)sa;
             eng->src_arena = (uint8_t*)aligned;
             eng->src_map_limit = (uint32_t)eng->src_arena_cap;

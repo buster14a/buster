@@ -3967,6 +3967,91 @@ static void wf_dr_nesting(WfFx* fx)
     }
 }
 
+// Writes a header of BYTES with declarations of every kind, as many of each.
+static bool wf_dr_write_large_header(const WfFx* fx, const char* path, uint32_t bytes)
+{
+    FILE* const fp = fopen(wf_dr_at(fx, "%s", path), "wb");
+    bool ok = fp != NULL;
+    long written = 0;
+    for (uint32_t i = 0u; ok && written >= 0 && written < (long)bytes; i += 1u)
+    {
+        ok = fprintf(fp,
+                     "extern int lh_object_%u;\n#define LH_CALL_%u(a, b) ((a) + (b) * %u + lh_object_%u)\n"
+                     "struct lh_s%u { int a%u; long b%u[%u]; struct lh_s%u* next; };\ntypedef struct lh_s%u lh_t%u;\n"
+                     "int lh_f%u(int a, const char* b%u, struct lh_s%u* c, double d);\n"
+                     "static inline int lh_h%u(int v) { if (v > %u) { v += %u; } return v * %u; }\n"
+                     "/* %0*d */\n",
+                     i, i, i, i, i, i, i, i % 7u + 1u, i, i, i, i, i, i, i, i, i * 7919u, i % 13u + 1u, (int)(bytes / 1024u), 0) > 0;
+        written = ok ? ftell(fp) : -1;
+    }
+    return (fp == NULL || fclose(fp) == 0) && ok && written >= 0;
+}
+
+// A small file with large headers: nearly every table grows, several times, while the headers' text takes the room that they grow into.
+// Alone it starts with small tables and in a batch with large ones, and the object is the same. The header that begins with a string
+// literal comes at each place where the text can go on in another mapping: its prefix is looked for in the bytes before the quote.
+static void wf_dr_large_headers(WfFx* fx)
+{
+    static const uint32_t sizes[] = { 1u << 20, 4u << 20, 16u << 20 };
+    static const WfDrFile intrinsics = { "lh/imm.c", "#include <immintrin.h>\nint imm(void) { return (int)sizeof(__m512i); }\n" };
+    wf_dr_write_files(fx, &intrinsics, 1u);
+    bool ok = wf_mkdir_p(wf_dr_at(fx, "lh/one"));
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(sizes); i += 1u)
+    {
+        char header[64], text[512];
+        snprintf(header, sizeof(header), "lh/large%u.h", i);
+        snprintf(text, sizeof(text),
+                 "#include \"large%u.h\"\nint use%u(int v) { lh_t2 s = { .a2 = v }; return LH_CALL_1(v, 2) + lh_h0(v) + s.a2 + lh_f1(1, \"a\", 0, 2.5); }\n", i, i);
+        ok = ok && wf_dr_write_large_header(fx, header, sizes[i]) && wf_write_text(wf_dr_at(fx, "lh/use%u.c", i), text);
+    }
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing lh/") && wf_dr_need(fx, "large headers in a batch", fx->cc, "lh", "-c imm.c use0.c use1.c use2.c"))
+    {
+        static const char* const names[] = { "imm", "use0", "use1", "use2" };
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(names); i += 1u)
+        {
+            char want[64], got[64];
+            snprintf(want, sizeof(want), "lh/%s.o", names[i]);
+            snprintf(got, sizeof(got), "lh/one/%s.o", names[i]);
+            if (wf_dr_need(fx, names[i], fx->cc, "lh", "-c %s.c -o one/%s.o", names[i], names[i]))
+            {
+                (void)wf_dr_same(fx, fx->cc, "a small file with a large header, alone and in a batch", want, got);
+            }
+        }
+    }
+    char* const filler = malloc(60001u);
+    ok = filler != NULL;
+    if (ok)
+    {
+        memset(filler, 'x', 60000u);
+        filler[60000] = '\0';
+        FILE* const fp = fopen(wf_dr_at(fx, "lh/literal.h"), "wb");
+        ok = fp != NULL && fprintf(fp, "\"abc\" \"def\"\n/*%s*/\n", filler) > 0;
+        ok = (fp == NULL || fclose(fp) == 0) && ok;
+    }
+    for (uint32_t i = 0u; ok && i < 160u; i += 1u)
+    {
+        FILE* const fp = fopen(wf_dr_at(fx, "lh/fill%u.h", i), "wb");
+        ok = fp != NULL && fprintf(fp, "/*%s*/\nextern int fill%u;\n", filler, i) > 0;
+        ok = (fp == NULL || fclose(fp) == 0) && ok;
+    }
+    free(filler);
+    for (uint32_t fills = 0u; ok && fills <= 160u; fills += 1u)
+    {
+        FILE* const fp = fopen(wf_dr_at(fx, "lh/literal.c"), "wb");
+        ok = fp != NULL;
+        for (uint32_t i = 0u; ok && i < fills; i += 1u)
+        {
+            ok = fprintf(fp, "#include \"fill%u.h\"\n", i) > 0;
+        }
+        ok = ok && fputs("const char text[] =\n#include \"literal.h\"\n;\n", fp) >= 0;
+        ok = (fp == NULL || fclose(fp) == 0) && ok;
+        char what[96];
+        snprintf(what, sizeof(what), "a header that begins with a literal, behind %u others", fills);
+        ok = ok && wf_dr_need(fx, what, fx->cc, "lh", "-c literal.c -o literal.o");
+    }
+    (void)wf_fx_need(fx, ok ? 0 : 1, "the header that begins with a literal");
+}
+
 static void wf_dr_driver(WfFx* fx)
 {
     if (wf_dr_start(fx) && wf_fx_build_checker(fx, "src/tests/compiler/manifest_tool.c", wf_dr_at(fx, "manifest_tool")))
@@ -4000,6 +4085,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_static_str_reuse(fx);
         wf_dr_unit_time_consistent(fx);
         wf_dr_nesting(fx);
+        wf_dr_large_headers(fx);
     }
     printf("driver fixtures: %u failures\n", fx->bad);
 }
