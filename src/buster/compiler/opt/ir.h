@@ -1101,7 +1101,7 @@ struct WfOptSymbol
     uint8_t is_variadic;
     uint8_t flags;
     uint32_t func_idx;
-    uint32_t data_off;
+    uint32_t data_off; // offset in data_pool, or UINT32_MAX when the module owns no bytes for this symbol
     uint32_t data_size;
     uint32_t align;
     uint32_t reloc_off;
@@ -1260,7 +1260,7 @@ struct WfOptModule
     uint32_t func_cap;
 
     uint64_t isa;           // of the functions that wf_opt_ssa_finalize adds
-    bool globals_in_object; // file-scope globals stay in WfEngine's output object (streaming codegen, #6596)
+    bool globals_in_object; // only function additions use the pools. The module needs WfEngine's object (#6596).
 };
 
 // ---------------------------------------------------------------------------

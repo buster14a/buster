@@ -350,9 +350,7 @@ static inline bool wf_ce_is_defined(const WfEngine* eng, const WfConstObject* ob
 typedef struct WfCePlace WfCePlace;
 struct WfCePlace
 {
-    const uint8_t* bytes;
-    const WfObjReloc* relocs;
-    uint32_t reloc_count;
+    WfInitView view;
     const WfInitNote* notes; // about an object of a function; init_notes has .data's
     uint32_t note_count;
     uint32_t base; // where the object starts there
@@ -739,11 +737,7 @@ static uint32_t wf_ce_local_value_cold(WfEngine* eng, uint32_t undo)
 
 static void wf_ce_place_in_data(const WfEngine* eng, WfCePlace* at)
 {
-    // A thread-local object's initializer has put .data aside.
-    const bool in_tls = wf_tls_init_active(eng);
-    at->bytes = in_tls ? eng->init_other.sec : eng->data_sec;
-    at->relocs = in_tls ? eng->init_other.relocs : eng->data_relocs;
-    at->reloc_count = in_tls ? eng->init_other.reloc_count : eng->data_reloc_count;
+    (void)wf_init_view(eng, BUSTER_WF_SH_DATA, &at->view);
     at->in_data = true;
 }
 
@@ -757,7 +751,7 @@ static bool wf_ce_find_value_cold(WfEngine* eng, const WfAddress* a, WfCePlace* 
     if (a->storage == WF_BASE_LANES)
     {
         found = true;
-        at->bytes = t->const_lanes;
+        at->view.bytes = t->const_lanes;
         at->word = a->object.word;
     }
     else if (a->base == BUSTER_WF_CE_SYM_DATA && (a->storage == WF_BASE_STATIC || a->storage == WF_BASE_AUTOMATIC))
@@ -782,9 +776,9 @@ static bool wf_ce_find_value_cold(WfEngine* eng, const WfAddress* a, WfCePlace* 
         {
             const WfConstLocal* const local = &t->const_locals[number - 1u];
             found = true;
-            at->bytes = t->const_images;
-            at->relocs = t->const_image_relocs + local->relocs;
-            at->reloc_count = local->relocs_end - local->relocs;
+            at->view.bytes = t->const_images;
+            at->view.relocs = t->const_image_relocs + local->relocs;
+            at->view.reloc_count = local->relocs_end - local->relocs;
             at->notes = t->const_image_notes + local->notes;
             at->note_count = local->notes_end - local->notes;
             at->base = local->image;
@@ -813,14 +807,14 @@ static const WfObjReloc* wf_ce_find_reloc_cold(const WfEngine* eng, const WfCePl
     // The offsets of four relocations: one lies across the bytes if it starts less than 8 in front of them, or in them.
     const __m512i first = _mm512_set1_epi32((int)(off - 7u));
     const __m512i span = _mm512_set1_epi32((int)(size + 7u));
-    for (uint32_t i = 0u; i < at->reloc_count && found == NULL; i += 4u)
+    for (uint32_t i = 0u; i < at->view.reloc_count && found == NULL; i += 4u)
     {
-        const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, 4u * (at->reloc_count - i));
-        const __m512i four = _mm512_maskz_loadu_epi32(live, at->relocs + i);
+        const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, 4u * (at->view.reloc_count - i));
+        const __m512i four = _mm512_maskz_loadu_epi32(live, at->view.relocs + i);
         const uint32_t near = _mm512_mask_cmplt_epu32_mask(live & 0x1111u, _mm512_sub_epi32(four, first), span);
         for (uint32_t m = near; m != 0u; m = _blsr_u32(m))
         {
-            const WfObjReloc* const r = &at->relocs[i + _tzcnt_u32(m) / 4u];
+            const WfObjReloc* const r = &at->view.relocs[i + _tzcnt_u32(m) / 4u];
             found = r->offset == off && size == 8u ? r : found;
             *other = *other || r->offset != off || size != 8u;
         }
@@ -1006,7 +1000,7 @@ static WfConst wf_ce_read_scalar_cold(WfEngine* eng, const WfCePlace* at, uint32
     const bool is_complex = wf_ty_is_complex(eng, ty);
     const WfType part = wf_type_real_part(eng, wf_type_of_word(ty));
     const uint32_t size = wf_ty_is_bitfield(ty) ? wf_ty_bf_size(ty) : wf_type_byte_size(eng, ty);
-    const uint8_t* const bytes = at->bytes + off;
+    const uint8_t* const bytes = at->view.bytes + off;
     bool other = false;
     const WfObjReloc* const reloc = wf_ce_find_reloc_cold(eng, at, off, size, &other);
     WfConst r = wf_const_unknown(type, WF_REASON_OBJECT);
@@ -1048,7 +1042,7 @@ static WfConst wf_ce_object_value_cold(WfEngine* eng, const WfConst* x, WfType t
     const uint32_t ty = x->type.word;
     WfConst r = wf_const_lose(*x, type, in_string ? WF_REASON_STRING_END : WF_REASON_OBJECT);
     WfCePlace at = {
-        .bytes = in_string ? wf_ce_strings(eng, x->address.base) : NULL,
+        .view.bytes = in_string ? wf_ce_strings(eng, x->address.base) : NULL,
     };
     if (wf_const_readable(eng, x) && !x->address.hidden && (in_string || wf_ce_find_value_cold(eng, &x->address, &at)))
     {
@@ -2853,12 +2847,12 @@ static void wf_ce_store_bytes_cold(WfEngine* eng, uint32_t data_off, uint32_t ty
     {
         const uint32_t from = at.base + (uint32_t)c->address.offset;
         bool label = false;
-        memmove(eng->data_sec + data_off, at.bytes + from, size);
-        for (uint32_t i = 0u; i < at.reloc_count && !eng->failed; i += 1u)
+        memmove(eng->data_sec + data_off, at.view.bytes + from, size);
+        for (uint32_t i = 0u; i < at.view.reloc_count && !eng->failed; i += 1u)
         {
-            // Not from at.relocs: that table can move when it grows.
+            // Read the active table afresh after any growth.
             const bool own = at.in_data && !wf_tls_init_active(eng);
-            const WfObjReloc r = own ? eng->data_relocs[i] : at.relocs[i];
+            const WfObjReloc r = own ? eng->data_relocs[i] : at.view.relocs[i];
             if (r.offset - from < size)
             {
                 uint32_t elements = 0u;

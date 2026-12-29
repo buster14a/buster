@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Wavefront optimizing path B1 shared Frontend -> WfOptIr lowering core (#5520, #5523 Opt-2.2):
-//   - Module-level O(N + R) global/rodata/bss/symbol/reloc importer from WfEngine to WfOptModule.
+//   - File-scope symbols refer to the engine's object. Standalone IR takes a snapshot of its initializers (#6596).
 //   - Unified WfB1Val representation and exact C17 semantic IR emission primitives
 //     (conversions, arithmetic, pointers, bitfields, aggregates, atomics, variadics, calls, strings).
 //   - Zero Sweep 1 optimizations (strict minimal IR construction scope for B1 bake-off).
@@ -451,8 +451,8 @@ struct WfB1ModuleCtx
 
     uint32_t* ident_to_sym;
     uint32_t ident_cap;
-    uint32_t* objsym_to_sym;
-    uint32_t objsym_cap;
+    uint32_t first_object; // IR symbol of object symbol 1, followed by every other symbol present at import, in order
+    uint32_t object_end; // first IR symbol after that run, fixed even if the object gains symbols during lowering
     uint32_t* fn_desc_to_sym;
     uint32_t fn_desc_cap;
     uint32_t* ident_to_fn_desc;
@@ -487,8 +487,6 @@ struct WfB1ModuleCtx
     uint32_t fn_loc_cap;
 
     uint32_t sym_rodata;
-    uint32_t sym_data_anon;
-    uint32_t sym_bss_anon;
     uint32_t anon_str_seq;
     uint32_t static_loc_seq;
     const char* last_refusal; // why the last function was refused, or NULL
@@ -1263,8 +1261,6 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
     mod->isa = eng->opt->cfg.isa_mask;
     mc->ssa = ssa;
     mc->sym_rodata = BUSTER_WF_IR_SYM_NONE;
-    mc->sym_data_anon = BUSTER_WF_IR_SYM_NONE;
-    mc->sym_bss_anon = BUSTER_WF_IR_SYM_NONE;
 
     const uint32_t icap = eng->ident_count + 256u;
     const uint32_t scap = eng->sym_count + 256u;
@@ -1279,7 +1275,6 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
     const size_t struct_bytes = (size_t)eng->struct_count + 256u;
     const size_t tail_bytes = rel_scratch > struct_bytes ? rel_scratch : struct_bytes;
     const size_t dense_bytes = (size_t)icap * (sizeof(WfB1LocFast) + sizeof(uint32_t) * 2u + sizeof(uint16_t)) +
-                               (size_t)scap * sizeof(uint32_t) +
                                (size_t)fcap * (sizeof(uint32_t) * 2u + 1u) + 4096u;
     const size_t span_tables = in_obj ? 2u : 3u;
     const size_t sparse_bytes = (size_t)fccap * sizeof(WfB1DirectFn) +
@@ -1347,7 +1342,6 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
     {
         WfOptIrArena* const dense_ar = use_front_thp ? &mod->arena : &mc->map_arena;
         mc->ident_cap = icap;
-        mc->objsym_cap = scap;
         mc->fn_desc_cap = fcap;
         mc->fn_cache_cap = fccap;
         mc->fn_cache_count = 1u;
@@ -1357,7 +1351,6 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
         mc->ident_to_sym = (uint32_t*)wf_opt_ir_arena_zalloc(dense_ar, (size_t)icap * sizeof(uint32_t), 64u);
         mc->ident_to_fn_desc = (uint32_t*)wf_opt_ir_arena_zalloc(dense_ar, (size_t)icap * sizeof(uint32_t), 64u);
         mc->ident_fn_cache = (uint16_t*)wf_opt_ir_arena_zalloc(dense_ar, (size_t)icap * sizeof(uint16_t), 64u);
-        mc->objsym_to_sym = (uint32_t*)wf_opt_ir_arena_zalloc(dense_ar, (size_t)scap * sizeof(uint32_t), 64u);
         mc->fn_desc_to_sym = (uint32_t*)wf_opt_ir_arena_zalloc(dense_ar, (size_t)fcap * sizeof(uint32_t), 64u);
         mc->fn_worklist = (uint32_t*)wf_opt_ir_arena_alloc(dense_ar, (size_t)fcap * sizeof(uint32_t), 64u);
         mc->fn_desc_queued = (uint8_t*)wf_opt_ir_arena_zalloc(dense_ar, (size_t)fcap, 64u);
@@ -1371,7 +1364,7 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
         mc->data_spans.spans = (WfB1DataSymSpan*)wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)scap * sizeof(WfB1DataSymSpan), 64u);
         mc->bss_spans.spans = (WfB1DataSymSpan*)wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)scap * sizeof(WfB1DataSymSpan), 64u);
         mc->tdata_spans.spans = in_obj ? NULL : (WfB1DataSymSpan*)wf_opt_ir_arena_alloc(&mc->map_arena, (size_t)scap * sizeof(WfB1DataSymSpan), 64u);
-        if (mc->ident_to_sym != NULL && mc->objsym_to_sym != NULL && mc->fn_desc_to_sym != NULL &&
+        if (mc->ident_to_sym != NULL && mc->fn_desc_to_sym != NULL &&
             mc->ident_to_fn_desc != NULL && mc->ident_fn_cache != NULL && mc->fn_cache != NULL &&
             mc->fn_worklist != NULL && mc->fn_desc_queued != NULL &&
             mc->data_spans.spans != NULL && mc->bss_spans.spans != NULL && (in_obj || mc->tdata_spans.spans != NULL) && mc->loc_fast != NULL &&
@@ -1736,6 +1729,22 @@ static uint32_t wf_b1_add_library_fn(WfOptModule* mod, const char* name, uint8_t
     return other ? wf_opt_mod_add_sym_unique(mod, name, (uint32_t)strlen(name), WF_IR_SYM_FUNC_EXTERN, ret) : sym;
 }
 
+// The non-null object symbols form one run, including aliases and symbols with the same spelling.
+// Neither the name nor the initializer identifies an object. Later additions to either table are outside the run.
+static inline uint32_t wf_b1_imported_sym(const WfB1ModuleCtx* mc, uint32_t obj)
+{
+    const uint32_t i = obj - 1u;
+    return i < mc->object_end - mc->first_object ? mc->first_object + i : BUSTER_WF_IR_SYM_NONE;
+}
+
+// A WfObjReloc target for an imported symbol, or zero for a symbol that needs placement.
+static inline uint32_t wf_b1_object_ref(const WfB1ModuleCtx* mc, uint32_t sym)
+{
+    const uint32_t i = sym - mc->first_object;
+    const bool section = sym != BUSTER_WF_IR_SYM_NONE && sym == mc->sym_rodata;
+    return i < mc->object_end - mc->first_object ? i + 1u : section ? BUSTER_WF_CE_SYM_RODATA : 0u;
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_b1_get_or_add_ident_sym_slow_cold(WfB1ModuleCtx* mc, uint32_t ident_id, bool is_func, uint8_t ret_ty)
 {
@@ -1751,10 +1760,9 @@ static uint32_t wf_b1_get_or_add_ident_sym_slow_cold(WfB1ModuleCtx* mc, uint32_t
         sym = sym_raw != 0u ? sym_raw - 1u : BUSTER_WF_IR_SYM_NONE;
         if (sym == BUSTER_WF_IR_SYM_NONE)
         {
-            const uint32_t osym = mc->eng->ident_sym_idx[ident_id];
-            if (osym != 0u && osym < mc->objsym_cap && mc->objsym_to_sym[osym] != 0u)
+            sym = wf_b1_imported_sym(mc, mc->eng->ident_sym_idx[ident_id]);
+            if (sym != BUSTER_WF_IR_SYM_NONE)
             {
-                sym = mc->objsym_to_sym[osym] - 1u;
                 wf_b1_name_sym(mc, ident_id, sym);
             }
             else
@@ -1831,27 +1839,30 @@ static uint32_t wf_b1_library_sym(WfB1ModuleCtx* mc, const char* name, uint8_t r
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
-static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
+static bool wf_b1_import_symbols(WfB1ModuleCtx* mc)
 {
     bool ok = true;
     WfEngine* const eng = mc->eng;
     WfOptModule* const mod = mc->mod;
     const bool in_obj = mod->globals_in_object;
 
-    // 1. Import contiguous .rodata pool (for string literals & read-only tables referenced via section relocs).
-    // When globals stay in WfEngine's object (in_obj), register the symbol without copying its bytes (#6596).
-    if (eng->rodata_used != 0u)
+    // A reference to the section keeps its addend, including when it names a string inside another object.
+    WfInitView ro;
+    const uint32_t ro_size = wf_init_view(eng, BUSTER_WF_SH_RODATA, &ro);
+    if (ro_size != 0u)
     {
         mc->sym_rodata = wf_opt_mod_add_global_unique(mod, "__wf_rodata", 11u, WF_IR_SYM_GLOBAL_RODATA, 16u,
-                                                      in_obj ? NULL : eng->rodata, eng->rodata_used);
+                                                      in_obj ? NULL : ro.bytes, ro_size);
         if (mc->sym_rodata == BUSTER_WF_IR_SYM_NONE)
         {
             ok = false;
         }
     }
 
-    // 2. Import all WfEngine ELF symbols (globals, static data, bss, tls, externs, and declared functions).
+    // Append one unique IR symbol per object symbol, in order. Only standalone IR needs a copy.
     const uint32_t nsyms = eng->sym_count;
+    mc->first_object = mod->sym_count;
+    mc->object_end = mc->first_object + (nsyms != 0u ? nsyms - 1u : 0u);
     for (uint32_t si = 1u; si < nsyms && ok; si += 1u)
     {
         const WfObjSym* const s = &eng->syms[si];
@@ -1864,77 +1875,36 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
         const uint32_t ident_id = is_ident_sym ? (s->name_off & ~BUSTER_WF_IDENT_SRC_BIT) : 0u;
 
         uint32_t ir_sym = BUSTER_WF_IR_SYM_NONE;
-        if (!in_obj && sh == BUSTER_WF_SH_RODATA && mc->sym_rodata != BUSTER_WF_IR_SYM_NONE &&
-            s->size != 0u && s->value + s->size <= eng->rodata_used)
+        if (sh == BUSTER_WF_SH_DATA || sh == BUSTER_WF_SH_RODATA || sh == BUSTER_WF_SH_BSS ||
+            sh == BUSTER_WF_SH_TDATA || sh == BUSTER_WF_SH_TBSS)
         {
-            ir_sym = wf_opt_mod_add_sym_unique(mod, nm, nlen, WF_IR_SYM_GLOBAL_RODATA, WF_IR_TY_PTR);
-            if (ir_sym != BUSTER_WF_IR_SYM_NONE)
+            const bool bss = sh == BUSTER_WF_SH_BSS || sh == BUSTER_WF_SH_TBSS;
+            const uint8_t kind = bss ? WF_IR_SYM_GLOBAL_BSS : sh == BUSTER_WF_SH_RODATA ? WF_IR_SYM_GLOBAL_RODATA : WF_IR_SYM_GLOBAL_DATA;
+            ir_sym = wf_opt_mod_add_global_unique(mod, nm, nlen, kind, 8u, NULL, s->size != 0u ? s->size : 1u);
+            if (ir_sym != BUSTER_WF_IR_SYM_NONE && s->size != 0u)
             {
-                mod->syms[ir_sym].align = 8u;
-                mod->syms[ir_sym].data_size = s->size;
-                mod->syms[ir_sym].data_off = mod->syms[mc->sym_rodata].data_off + s->value;
-                if (s->bind == STB_LOCAL)
+                if (!in_obj && !bss)
                 {
-                    mod->syms[ir_sym].flags |= BUSTER_WF_IR_SYM_STATIC;
+                    WfInitView view;
+                    const uint32_t size = wf_init_view(eng, sh, &view);
+                    if ((uint64_t)s->value + s->size <= size)
+                    {
+                        const uint32_t off = sh == BUSTER_WF_SH_RODATA ? mod->syms[mc->sym_rodata].data_off + s->value
+                                                                        : wf_opt_mod_add_data(mod, view.bytes + s->value, s->size);
+                        mod->syms[ir_sym].data_off = off;
+                        ok = off != UINT32_MAX;
+                    }
                 }
-            }
-        }
-        else if (sh == BUSTER_WF_SH_DATA || sh == BUSTER_WF_SH_RODATA || sh == BUSTER_WF_SH_BSS ||
-                 sh == BUSTER_WF_SH_TDATA || sh == BUSTER_WF_SH_TBSS)
-        {
-            uint8_t ir_sk = WF_IR_SYM_GLOBAL_DATA;
-            const uint8_t* bytes = NULL;
-            uint32_t sz = s->size;
-            if (sh == BUSTER_WF_SH_RODATA)
-            {
-                ir_sk = WF_IR_SYM_GLOBAL_RODATA;
-                if (!in_obj && s->value + sz <= eng->rodata_used)
-                {
-                    bytes = eng->rodata + s->value;
-                }
-            }
-            else if (sh == BUSTER_WF_SH_DATA)
-            {
-                ir_sk = WF_IR_SYM_GLOBAL_DATA;
-                if (!in_obj && s->value + sz <= eng->data_used)
-                {
-                    bytes = eng->data_sec + s->value;
-                }
-            }
-            else if (sh == BUSTER_WF_SH_TDATA)
-            {
-                ir_sk = WF_IR_SYM_GLOBAL_DATA;
-                if (!in_obj && s->value + sz <= eng->tdata_used)
-                {
-                    bytes = eng->tdata + s->value;
-                }
-            }
-            else
-            {
-                ir_sk = WF_IR_SYM_GLOBAL_BSS;
-                bytes = NULL;
-            }
-            if (sz == 0u)
-            {
-                sz = 1u;
-                bytes = NULL;
-            }
-            ir_sym = wf_opt_mod_add_global_unique(mod, nm, nlen, ir_sk, 8u, bytes, sz);
-            if (ir_sym != BUSTER_WF_IR_SYM_NONE)
-            {
-                if (s->bind == STB_LOCAL)
-                {
-                    mod->syms[ir_sym].flags |= BUSTER_WF_IR_SYM_STATIC;
-                }
-                if (sh == BUSTER_WF_SH_DATA && s->size != 0u)
+                // Static locals can still refer to .data and .bss by offset. Sort only on first lookup (#6594).
+                if (sh == BUSTER_WF_SH_DATA)
                 {
                     wf_b1_span_push(&mc->data_spans, s->value, s->value + s->size, ir_sym);
                 }
-                else if (!in_obj && sh == BUSTER_WF_SH_TDATA && s->size != 0u)
+                else if (!in_obj && sh == BUSTER_WF_SH_TDATA)
                 {
                     wf_b1_span_push(&mc->tdata_spans, s->value, s->value + s->size, ir_sym);
                 }
-                else if (sh == BUSTER_WF_SH_BSS && s->size != 0u)
+                else if (sh == BUSTER_WF_SH_BSS)
                 {
                     wf_b1_span_push(&mc->bss_spans, s->value, s->value + s->size, ir_sym);
                 }
@@ -1954,13 +1924,9 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
             ir_sym = wf_opt_mod_add_sym_unique(mod, nm, nlen,
                                                is_fn ? WF_IR_SYM_FUNC_EXTERN : WF_IR_SYM_GLOBAL_EXTERN,
                                                is_fn ? rty : WF_IR_TY_PTR);
-            if (ir_sym != BUSTER_WF_IR_SYM_NONE && s->bind == STB_LOCAL)
-            {
-                mod->syms[ir_sym].flags |= BUSTER_WF_IR_SYM_STATIC;
-            }
         }
 
-        if (ir_sym == BUSTER_WF_IR_SYM_NONE)
+        if (ir_sym == BUSTER_WF_IR_SYM_NONE || ir_sym != wf_b1_imported_sym(mc, si))
         {
             ok = false;
         }
@@ -1973,7 +1939,10 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
             {
                 wf_b1_mark_thread_local(mc, ir_sym);
             }
-            mc->objsym_to_sym[si] = ir_sym + 1u;
+            if (s->bind == STB_LOCAL)
+            {
+                mod->syms[ir_sym].flags |= BUSTER_WF_IR_SYM_STATIC;
+            }
             if (names_ident)
             {
                 wf_b1_name_sym(mc, ident_id, ir_sym);
@@ -1981,7 +1950,7 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
         }
     }
 
-    // 3. Ensure every captured function in WfOptUnitStore has a unique WfOptSymbol ready before any call sites!
+    // Bind every captured function before lowering its callers.
     if (ok && eng->opt != NULL)
     {
         const WfOptUnitStore* const store = &eng->opt->store;
@@ -2010,13 +1979,37 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
         }
     }
 
-    // 4. Span tables stay unsorted until a section is queried by wf_b1_find_span (#6594).
-    // 5. Import all .data relocations, then .tdata's (#5850), grouped contiguously per owning global symbol in O(N + R)!
-    // Skipped when globals stay in WfEngine's object (in_obj): their relocations are already in the output object (#6596).
-    const uint32_t ndata_rel = eng->data_reloc_count;
-    const uint32_t ndrel = ndata_rel + eng->init_other.reloc_count;
-    if (ok && !in_obj && ndrel != 0u)
+    return ok;
+}
+
+// In standalone IR either end of a relocation can be in anonymous .data. Both use the same section symbol.
+static uint32_t wf_b1_snapshot_anon(WfOptModule* mod, uint32_t* sym, const uint8_t* bytes, uint32_t size)
+{
+    if (*sym == BUSTER_WF_IR_SYM_NONE)
     {
+        *sym = wf_opt_mod_add_global_unique(mod, "__wf_data_anon", 14u, WF_IR_SYM_GLOBAL_DATA, 16u, bytes, size);
+    }
+    return *sym;
+}
+
+// Only the standalone module needs relocations grouped by owning IR symbol and whole-section
+// objects for anonymous targets. In object generation the original section-relative references stay in place.
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_b1_snapshot_relocs(WfB1ModuleCtx* mc)
+{
+    bool ok = true;
+    const WfEngine* const eng = mc->eng;
+    WfOptModule* const mod = mc->mod;
+    WfInitView data;
+    WfInitView tdata;
+    const uint32_t data_size = wf_init_view(eng, BUSTER_WF_SH_DATA, &data);
+    (void)wf_init_view(eng, BUSTER_WF_SH_TDATA, &tdata);
+    const uint32_t ndata_rel = data.reloc_count;
+    const uint32_t ndrel = ndata_rel + tdata.reloc_count;
+    if (ndrel != 0u)
+    {
+        uint32_t sym_data_anon = BUSTER_WF_IR_SYM_NONE;
+        uint32_t sym_bss_anon = BUSTER_WF_IR_SYM_NONE;
         const uint32_t sc = mod->sym_count + 4u;
         const size_t rel_need = (size_t)ndrel * 24u + (size_t)sc * 8u + 4096u;
         WfOptIrArena* const rel_ar =
@@ -2034,21 +2027,16 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
         if (r_owner != NULL && r_boff != NULL && r_tsym != NULL && r_add != NULL && sym_cnt != NULL && sym_cur != NULL)
         {
             uint32_t valid_rels = 0u;
-            for (uint32_t i = 0u; i < ndrel; i += 1u)
+            for (uint32_t i = 0u; i < ndrel && ok; i += 1u)
             {
                 const bool in_tdata = i >= ndata_rel;
-                const WfObjReloc* const r = in_tdata ? &eng->init_other.relocs[i - ndata_rel] : &eng->data_relocs[i];
+                const WfObjReloc* const r = in_tdata ? &tdata.relocs[i - ndata_rel] : &data.relocs[i];
                 uint32_t base_off = 0u;
                 uint32_t owner = wf_b1_find_span(mc, in_tdata ? &mc->tdata_spans : &mc->data_spans, r->offset, &base_off);
-                if (owner == BUSTER_WF_IR_SYM_NONE && !in_tdata && eng->data_used != 0u)
+                if (owner == BUSTER_WF_IR_SYM_NONE && !in_tdata && data_size != 0u)
                 {
-                    if (mc->sym_data_anon == BUSTER_WF_IR_SYM_NONE)
-                    {
-                        mc->sym_data_anon = wf_opt_mod_add_global_unique(mod, "__wf_data_anon", 14u,
-                                                                         WF_IR_SYM_GLOBAL_DATA, 16u,
-                                                                         eng->data_sec, eng->data_used);
-                    }
-                    owner = mc->sym_data_anon;
+                    owner = wf_b1_snapshot_anon(mod, &sym_data_anon, data.bytes, data_size);
+                    ok = owner != BUSTER_WF_IR_SYM_NONE;
                     base_off = 0u;
                 }
                 uint32_t tsym = BUSTER_WF_IR_SYM_NONE;
@@ -2068,15 +2056,10 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
                         {
                             tadd = (int64_t)r->addend - (int64_t)tb;
                         }
-                        else if (eng->data_used != 0u)
+                        else if (data_size != 0u)
                         {
-                            if (mc->sym_data_anon == BUSTER_WF_IR_SYM_NONE)
-                            {
-                                mc->sym_data_anon = wf_opt_mod_add_global_unique(mod, "__wf_data_anon", 14u,
-                                                                                 WF_IR_SYM_GLOBAL_DATA, 16u,
-                                                                                 eng->data_sec, eng->data_used);
-                            }
-                            tsym = mc->sym_data_anon;
+                            tsym = wf_b1_snapshot_anon(mod, &sym_data_anon, data.bytes, data_size);
+                            ok = ok && tsym != BUSTER_WF_IR_SYM_NONE;
                         }
                     }
                     else if (sec == BUSTER_WF_SH_BSS)
@@ -2089,19 +2072,18 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
                         }
                         else if (eng->bss_used != 0u)
                         {
-                            if (mc->sym_bss_anon == BUSTER_WF_IR_SYM_NONE)
+                            if (sym_bss_anon == BUSTER_WF_IR_SYM_NONE)
                             {
-                                mc->sym_bss_anon = wf_opt_mod_add_global_unique(mod, "__wf_bss_anon", 13u,
-                                                                                WF_IR_SYM_GLOBAL_BSS, 16u,
-                                                                                NULL, eng->bss_used);
+                                sym_bss_anon = wf_opt_mod_add_global_unique(mod, "__wf_bss_anon", 13u, WF_IR_SYM_GLOBAL_BSS, 16u, NULL, eng->bss_used);
+                                ok = ok && sym_bss_anon != BUSTER_WF_IR_SYM_NONE;
                             }
-                            tsym = mc->sym_bss_anon;
+                            tsym = sym_bss_anon;
                         }
                     }
                 }
-                else if (r->sym_idx < mc->objsym_cap && mc->objsym_to_sym[r->sym_idx] != 0u)
+                else
                 {
-                    tsym = mc->objsym_to_sym[r->sym_idx] - 1u;
+                    tsym = wf_b1_imported_sym(mc, r->sym_idx);
                 }
                 if (owner != BUSTER_WF_IR_SYM_NONE && owner < sc && tsym != BUSTER_WF_IR_SYM_NONE)
                 {
@@ -2117,7 +2099,7 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
                     r_owner[i] = BUSTER_WF_IR_SYM_NONE;
                 }
             }
-            if (wf_opt_mod_fit_relocs(mod, valid_rels))
+            if (ok && wf_opt_mod_fit_relocs(mod, valid_rels))
             {
                 uint32_t base_r = mod->reloc_count;
                 for (uint32_t si = 0u; si < mod->sym_count && si < sc; si += 1u)
@@ -2156,6 +2138,15 @@ static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
         }
         rel_ar->used = mark;
     }
+
+    return ok;
+}
+
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_b1_import_unit_globals(WfB1ModuleCtx* mc)
+{
+    const WfEngine* const eng = mc->eng;
+    bool ok = wf_b1_import_symbols(mc) && (mc->mod->globals_in_object || wf_b1_snapshot_relocs(mc));
 
     // Precompute O(1) per-struct flag for whether any field carries volatile/atomic/TBAA opt_ty metadata!
     if (ok && eng->opt != NULL && eng->opt->field_meta != NULL && eng->struct_count != 0u)

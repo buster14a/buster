@@ -2220,6 +2220,39 @@ static inline __attribute__((always_inline)) bool wf_tls_init_active(const WfEng
     return eng->data_sec == eng->tdata;
 }
 
+// A read of the object's initializers, shared by constant evaluation and B1. Offsets in both the
+// symbols and the relocations are section relative. Keep indices across writes, since the table can grow.
+typedef struct WfInitView WfInitView;
+struct WfInitView
+{
+    const uint8_t* bytes;
+    const WfObjReloc* relocs;
+    uint32_t reloc_count;
+};
+
+// Fill VIEW and return the number of bytes in the section.
+static inline uint32_t wf_init_view(const WfEngine* eng, uint32_t section, WfInitView* view)
+{
+    uint32_t size = 0u;
+    if (section == BUSTER_WF_SH_DATA || section == BUSTER_WF_SH_TDATA)
+    {
+        // During a thread-local initializer .data is the section put aside. Outside it, .tdata's
+        // final length includes any flexible array member and any statics placed by the optimizer.
+        const bool tls = section == BUSTER_WF_SH_TDATA;
+        const bool other = tls != wf_tls_init_active(eng);
+        view->bytes = other ? eng->init_other.sec : eng->data_sec;
+        view->relocs = other ? eng->init_other.relocs : eng->data_relocs;
+        view->reloc_count = other ? eng->init_other.reloc_count : eng->data_reloc_count;
+        size = other ? (tls ? eng->tdata_used : eng->init_other.used) : eng->data_used;
+    }
+    else
+    {
+        *view = (WfInitView){ .bytes = section == BUSTER_WF_SH_RODATA ? eng->rodata : NULL };
+        size = section == BUSTER_WF_SH_RODATA ? eng->rodata_used : 0u;
+    }
+    return size;
+}
+
 // Points data_sec and data_relocs, where static initializers write, at .tdata, or back at .data (#5850).
 BUSTER_WF_COLD
 static void wf_tls_init_swap_cold(WfEngine* eng)

@@ -3719,6 +3719,10 @@ static void wf_interp_open(WfInterpState* out_st, const WfOptModule* mod, uint64
     {
         wf_interp_fail(&st, WF_INTERP_ERR_OOM, "failed to allocate interpreter state");
     }
+    else if (mod->globals_in_object)
+    {
+        wf_interp_fail(&st, WF_INTERP_ERR_INVALID_IR, "interpreter needs a standalone module");
+    }
 
     // 1. Initialize global objects, extern FILE* globals (stdout/stderr/stdin), and function handles.
     for (uint32_t si = 0u; si < mod->sym_count && out_res->ok; si += 1u)

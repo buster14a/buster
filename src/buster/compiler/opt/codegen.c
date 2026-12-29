@@ -48,7 +48,7 @@ struct WfOptCodegen
     WfOptIrArena verify;    // the verifiers' own, with --opt-verify only
     WfOptIrArena inl_arena; // stashed between units for wf_inl_begin
     size_t b2_huge_end;     // bytes from b2.arena.base already advised MADV_HUGEPAGE
-    WfOptHome* homes;       // by IR symbol
+    WfOptHome* homes;       // only for symbols added after import, indexed by IR symbol minus mc.object_end
     uint32_t* placing;      // globals whose relocations are still to be written
     uint32_t* homed;        // the symbols that got a home for the function being appended
     uint32_t homed_count;
@@ -178,7 +178,7 @@ static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
             wf_opt_codegen_advise_b2_huge(cg, (size_t)eng->opt->store.tok_longest * 320u);
         }
         cg->b2.isa = cg->isa;
-        cg->home_cap = cg->mod.sym_cap;
+        cg->home_cap = cg->mod.sym_cap - cg->mc.object_end;
         cg->homes = (WfOptHome*)wf_opt_ir_arena_zalloc(&cg->mod.arena, (size_t)cg->home_cap * sizeof(WfOptHome), 64u);
         cg->referred_cap = eng->ident_count + 1u;
         cg->referred = (uint8_t*)wf_opt_ir_arena_zalloc(&cg->mod.arena, cg->referred_cap, 64u);
@@ -188,31 +188,7 @@ static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
         cg->mc.referred = cg->referred;
         cg->mc.referred_cap = cg->referred_cap;
     }
-    if (ok)
-    {
-        const uint32_t count = eng->sym_count < cg->mc.objsym_cap ? eng->sym_count : cg->mc.objsym_cap;
-        for (uint32_t si = 1u; si < count; si += 1u)
-        {
-            const uint32_t ir_raw = cg->mc.objsym_to_sym[si];
-            if (ir_raw != 0u && ir_raw - 1u < cg->home_cap)
-            {
-                cg->homes[ir_raw - 1u] = (WfOptHome){ .sym = si };
-            }
-        }
-        const uint32_t whole[3][2] = {
-            { cg->mc.sym_rodata, BUSTER_WF_SH_RODATA },
-            { cg->mc.sym_data_anon, BUSTER_WF_SH_DATA },
-            { cg->mc.sym_bss_anon, BUSTER_WF_SH_BSS },
-        };
-        for (uint32_t k = 0u; k < 3u; k += 1u)
-        {
-            if (whole[k][0] < cg->home_cap)
-            {
-                cg->homes[whole[k][0]] = (WfOptHome){ .sym = UINT32_C(0x80000000) | whole[k][1] };
-            }
-        }
-        cg->ready = true;
-    }
+    cg->ready = ok;
     (void)wf_opt_names_for(eng, names);
     return ok;
 }
@@ -389,7 +365,7 @@ static bool wf_opt_codegen_place(WfEngine* eng, uint32_t section, const uint8_t*
 // An address constant in the global that the module has as OWNER, which has its home: at BYTE_OFF, OFF bytes past symbol SYM.
 static void wf_opt_codegen_data_reloc(WfOptCodegen* cg, WfEngine* eng, uint32_t owner, uint32_t byte_off, uint32_t sym, int32_t off)
 {
-    const WfOptHome home = cg->homes[owner];
+    const WfOptHome home = cg->homes[owner - cg->mc.object_end];
     if ((cg->mod.syms[owner].flags & BUSTER_WF_IR_SYM_TLS) != 0u)
     {
         wf_tls_init_swap_cold(eng); // to .tdata's relocations
@@ -402,9 +378,16 @@ static void wf_opt_codegen_data_reloc(WfOptCodegen* cg, WfEngine* eng, uint32_t 
     }
 }
 
-// The IR symbol's home, which it gets here when it has none: an object symbol of its name, or a place in a section, for
-// it and for every global of the module that its relocations lead to.
-static WfOptHome wf_opt_codegen_home(WfOptCodegen* cg, WfEngine* eng, uint32_t ir_sym)
+// File-scope references go straight back to their original object symbol or section. Only later
+// additions need placement, a record in homes and rollback if a function is refused.
+static inline WfOptHome wf_opt_codegen_known_home(const WfOptCodegen* cg, uint32_t sym)
+{
+    const uint32_t i = sym - cg->mc.object_end;
+    return i < cg->home_cap ? cg->homes[i] : (WfOptHome){ .sym = wf_b1_object_ref(&cg->mc, sym) };
+}
+
+// Give an unplaced symbol a home, and place the globals its relocations lead to.
+static WfOptHome wf_opt_codegen_place_symbol(WfOptCodegen* cg, WfEngine* eng, uint32_t ir_sym)
 {
     WfOptModule* const mod = &cg->mod;
     uint32_t top = 0u;
@@ -413,7 +396,16 @@ static WfOptHome wf_opt_codegen_home(WfOptCodegen* cg, WfEngine* eng, uint32_t i
     bool done = false;
     while (!done && cg->why == NULL)
     {
-        if (next < cg->home_cap && cg->homes[next].sym == BUSTER_WF_OPT_HOME_NONE)
+        const uint32_t slot = next - cg->mc.object_end;
+        if (BUSTER_UNLIKELY(next < cg->mc.object_end))
+        {
+            cg->why = "an imported symbol without an object home";
+        }
+        else if (BUSTER_UNLIKELY(next >= mod->sym_count || slot >= cg->home_cap))
+        {
+            cg->why = "an unknown symbol";
+        }
+        else
         {
             const WfOptSymbol* const s = &mod->syms[next];
             const char* const name = mod->str_pool + s->name_off;
@@ -426,6 +418,10 @@ static WfOptHome wf_opt_codegen_home(WfOptCodegen* cg, WfEngine* eng, uint32_t i
                 {
                     wf_sym_set_type(&eng->syms[home.sym], STT_TLS);
                 }
+            }
+            else if (BUSTER_UNLIKELY(s->kind != WF_IR_SYM_GLOBAL_BSS && (uint64_t)s->data_off + s->data_size > mod->data_used))
+            {
+                cg->why = "a global without an object home or initializer bytes";
             }
             else
             {
@@ -448,8 +444,8 @@ static WfOptHome wf_opt_codegen_home(WfOptCodegen* cg, WfEngine* eng, uint32_t i
                 cg->placing[top] = next;
                 top += s->reloc_count != 0u ? 1u : 0u;
             }
-            cg->homes[next] = home;
-            cg->homed[cg->homed_count] = next;
+            cg->homes[slot] = home;
+            cg->homed[cg->homed_count] = slot;
             cg->homed_count += 1u;
         }
         // Then the next relocation of the last global placed: its target first, when that has no home yet.
@@ -467,7 +463,7 @@ static WfOptHome wf_opt_codegen_home(WfOptCodegen* cg, WfEngine* eng, uint32_t i
             else
             {
                 const WfOptGlobalReloc* const r = &mod->relocs[s->reloc_off + reloc];
-                const WfOptHome to = r->target_sym < cg->home_cap ? cg->homes[r->target_sym] : (WfOptHome){ 0 };
+                const WfOptHome to = wf_opt_codegen_known_home(cg, r->target_sym);
                 if (r->target_sym == BUSTER_WF_IR_SYM_NONE)
                 {
                     uint32_t addr = 0u;
@@ -500,7 +496,7 @@ static WfOptHome wf_opt_codegen_home(WfOptCodegen* cg, WfEngine* eng, uint32_t i
         }
         done = !descends;
     }
-    return ir_sym < cg->home_cap ? cg->homes[ir_sym] : (WfOptHome){ 0 };
+    return wf_opt_codegen_known_home(cg, ir_sym);
 }
 
 // ---------------------------------------------------------------------------
@@ -530,7 +526,11 @@ static WfOptHome wf_opt_codegen_operand(WfOptCodegen* cg, WfEngine* eng, uint32_
     }
     else
     {
-        home = wf_opt_codegen_home(cg, eng, sym);
+        home = wf_opt_codegen_known_home(cg, sym);
+        if (home.sym == BUSTER_WF_OPT_HOME_NONE)
+        {
+            home = wf_opt_codegen_place_symbol(cg, eng, sym);
+        }
     }
     return home;
 }
@@ -556,12 +556,13 @@ static WfObjReloc wf_opt_codegen_reloc(WfOptCodegen* cg, WfEngine* eng, const Wf
     };
 }
 
-// The module's symbols have grown past the tables that have a place for each: makes these as large. False without room.
+// The module's symbols have grown. Extend the tables for the part after the imported symbols.
 BUSTER_WF_COLD
 static bool wf_opt_codegen_grow_homes_cold(WfOptCodegen* cg)
 {
     const uint32_t before = cg->home_cap;
-    uint8_t* const room = wf_opt_mod_carve_cold(&cg->mod, &cg->home_cap, cg->mod.sym_cap, sizeof(WfOptHome) + 2u * sizeof(uint32_t));
+    const uint32_t need = cg->mod.sym_cap - cg->mc.object_end;
+    uint8_t* const room = wf_opt_mod_carve_cold(&cg->mod, &cg->home_cap, need, sizeof(WfOptHome) + 2u * sizeof(uint32_t));
     if (room != NULL)
     {
         WfOptHome* const homes = (WfOptHome*)(void*)room;
@@ -634,7 +635,7 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
     memcpy(helpers, cg->helpers, sizeof(helpers));
     cg->homed_count = 0u;
     uint32_t consts = 0u;
-    if (BUSTER_UNLIKELY(cg->home_cap < cg->mod.sym_cap) && !wf_opt_codegen_grow_homes_cold(cg))
+    if (BUSTER_UNLIKELY(cg->home_cap < cg->mod.sym_cap - cg->mc.object_end) && !wf_opt_codegen_grow_homes_cold(cg))
     {
         cg->why = "no memory for the places of the module's symbols";
         cg->lacks_memory = true;

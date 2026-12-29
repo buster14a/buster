@@ -3639,18 +3639,29 @@ static bool b1_run_in_place_globals(void)
             else
             {
                 if (in_place_mod.data_used != 0u || in_place_mod.reloc_count != 0u ||
-                    mc.sym_data_anon != BUSTER_WF_IR_SYM_NONE || mc.sym_bss_anon != BUSTER_WF_IR_SYM_NONE)
+                    wf_opt_mod_find_sym(&in_place_mod, "__wf_data_anon", 14u) != BUSTER_WF_IR_SYM_NONE ||
+                    wf_opt_mod_find_sym(&in_place_mod, "__wf_bss_anon", 13u) != BUSTER_WF_IR_SYM_NONE)
                 {
-                    fprintf(stderr, "FAIL [in_place_globals]: copied globals into IR (data_used=%u relocs=%u data_anon=%u bss_anon=%u)\n",
-                            in_place_mod.data_used, in_place_mod.reloc_count, mc.sym_data_anon, mc.sym_bss_anon);
+                    fprintf(stderr, "FAIL [in_place_globals]: copied globals into IR (data_used=%u relocs=%u)\n",
+                            in_place_mod.data_used, in_place_mod.reloc_count);
                     ok = false;
                 }
                 if (mc.sym_rodata == BUSTER_WF_IR_SYM_NONE || in_place_mod.syms[mc.sym_rodata].data_off != UINT32_MAX ||
+                    wf_b1_object_ref(&mc, mc.sym_rodata) != BUSTER_WF_CE_SYM_RODATA ||
                     mc.data_spans.count == 0u || mc.bss_spans.count == 0u)
                 {
                     fprintf(stderr, "FAIL [in_place_globals]: missing rodata/span metadata (sym_rodata=%u data_spans=%u bss_spans=%u)\n",
                             mc.sym_rodata, mc.data_spans.count, mc.bss_spans.count);
                     ok = false;
+                }
+                for (uint32_t i = 1u; i < b1_eng.sym_count && ok; i += 1u)
+                {
+                    const uint32_t sym = wf_b1_imported_sym(&mc, i);
+                    if (sym >= in_place_mod.sym_count || wf_b1_object_ref(&mc, sym) != i)
+                    {
+                        fprintf(stderr, "FAIL [in_place_globals]: lost object symbol %u\n", i);
+                        ok = false;
+                    }
                 }
                 for (uint32_t si = 0u; si < in_place_mod.sym_count && ok; si += 1u)
                 {
@@ -3674,7 +3685,8 @@ static bool b1_run_in_place_globals(void)
                         wf_inl_prepare(&mc, fi, wf_inl_read_only, &mc);
                     }
                     if (mc.stats.refused_fns != 0u || !wf_opt_verify_module(&scratch, &in_place_mod).ok ||
-                        in_place_mod.data_used == 0u || in_place_mod.data_used >= 1024u || in_place_mod.reloc_count != 3u)
+                        in_place_mod.data_used == 0u || in_place_mod.data_used >= 1024u || in_place_mod.reloc_count != 3u ||
+                        wf_b1_object_ref(&mc, in_place_mod.sym_count - 1u) != 0u)
                     {
                         fprintf(stderr, "FAIL [in_place_globals]: lowered in-place module refused=%u data=%u relocs=%u\n",
                                 mc.stats.refused_fns, in_place_mod.data_used, in_place_mod.reloc_count);
@@ -3685,6 +3697,37 @@ static bool b1_run_in_place_globals(void)
                 {
                     fprintf(stderr, "FAIL [in_place_globals]: wf_inl_begin failed\n");
                     ok = false;
+                }
+                if (ok)
+                {
+                    uint8_t bytes[16384];
+                    size_t used = 0u;
+                    WfOptInterpResult r = { 0 };
+                    if (wf_opt_dump_bin(&in_place_mod, bytes, sizeof(bytes), &used) ||
+                        wf_opt_print_ir(&in_place_mod, (char*)bytes, sizeof(bytes), &used) ||
+                        wf_opt_interp_run(&in_place_mod, "main", NULL, 0u, 0u, &r) || r.err != WF_INTERP_ERR_INVALID_IR)
+                    {
+                        fprintf(stderr, "FAIL [in_place_globals]: a standalone consumer accepted object-backed IR\n");
+                        ok = false;
+                    }
+                    wf_opt_interp_result_destroy(&r);
+                }
+                wf_b1_mod_ctx_destroy(&mc);
+            }
+            if (ok)
+            {
+                // Reuse the arena in standalone mode. A snapshot missing anonymous data must fail.
+                ok = wf_opt_mod_reuse_for_engine(&in_place_mod, &b1_eng, UINT64_C(16) << 20, true) &&
+                     wf_b1_mod_ctx_init(&mc, &b1_eng, &in_place_mod, &ssa) && wf_b1_import_symbols(&mc);
+                if (ok)
+                {
+                    in_place_mod.data_cap = in_place_mod.data_used;
+                    in_place_mod.arena.cap = in_place_mod.arena.used;
+                    ok = !wf_b1_snapshot_relocs(&mc) && in_place_mod.reloc_count == 0u;
+                }
+                if (!ok)
+                {
+                    fprintf(stderr, "FAIL [in_place_globals]: incomplete standalone snapshot\n");
                 }
                 wf_b1_mod_ctx_destroy(&mc);
             }
