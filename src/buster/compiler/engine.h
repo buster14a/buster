@@ -3761,7 +3761,6 @@ struct WfEngine
     struct WfHdrReplayPool* hdr_pool;
     struct WfHdrRecorder* hdr_rec;
     const struct WfHdrVariant* hdr_replay_var;
-    WfHdrCont inc_cont[BUSTER_WF_MAX_INC_DEPTH];
     uint32_t warm_reset_count;
     uint32_t tile_target;
     bool pipe_mode;
@@ -3916,29 +3915,6 @@ struct WfEngine
     // Entries at the end of expr_sc_meta: the addresses that wait in the frame (#5852).
     uint16_t expr_waits;
 
-    // The large inline arrays, after every scalar and pointer above. Those are 11 KiB and stay within three pages;
-    // spread between these arrays over 150 KiB, a unit of one declaration touched 16 pages of them, at about 2,100
-    // cycles a page on the 9700X (#4961). mops, expr_vstk and expr_ostk keep their place at the head.
-    WfCtrlFrame ctrl[BUSTER_WF_MAX_CONTROL];
-    WfFnSymFixup fn_fixups[BUSTER_WF_MAX_FN_FIXUPS];
-    WfUndo undo[BUSTER_WF_MAX_UNDO];
-    uint32_t ctrl_cont_lbl[BUSTER_WF_MAX_CONTROL];
-    WfGotoLabel goto_labels[BUSTER_WF_MAX_GOTO_LABELS];
-    WfLabelDataFixup label_data_fixups[BUSTER_WF_MAX_LABEL_DATA_FIXUPS];
-    WfSymAlias sym_aliases[BUSTER_WF_MAX_SYM_ALIASES];
-    uint64_t expr_sc_meta[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
-    uint64_t is_macro_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));
-    uint64_t is_defined_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));
-    uint64_t defined_bloom[512] __attribute__((aligned(64)));
-    WfIncFrame inc_stack[BUSTER_WF_MAX_INC_DEPTH];
-    WfMacroSaved pp_macro_stack[BUSTER_WF_MAX_PUSH_MACROS];
-    uint64_t inc_dir_bloom[BUSTER_WF_MAX_INC_DIRS][16];
-    const char* cli_defines[BUSTER_WF_MAX_CLI_DEFS];
-    uint16_t t1s_dirty_sets[2048];
-    uint16_t l2_dirty_sets[4096];
-    uint16_t memb_dirty_sets[2048];
-    uint64_t cond_ran_du_hash[BUSTER_WF_CH_MAX][BUSTER_WF_CH_DU_MAX];
-    char src_dir_path[8][256];
     uint64_t hdr_vfs_seen[16];
     uint64_t hdr_vfs_po[16];
     uint16_t snap_dirty_ids[128];
@@ -3962,7 +3938,6 @@ struct WfEngine
     uint8_t out_cwd_eexist;
     uint32_t cur_dir_canon_next;
     bool cur_dir_has_dotdot;
-    char out_dir_path[8][256];
     // Macro expansion nested past the expander's first BUSTER_WF_PP_EXP_FRAMES_LOCAL frames (#5378): the current
     // stream's arguments, to run it again, and BUSTER_WF_PP_EXP_FRAMES_CAP frames to run it on, mapped on first use and
     // unmapped by wf_engine_destroy. At the end, so that no other member moves.
@@ -4005,14 +3980,11 @@ struct WfEngine
     WfObjReloc* tls_relocs;
     uint32_t tls_reloc_count;
     uint32_t tls_reloc_cap;
-    WfRawReloc raw_relocs[BUSTER_WF_MAX_RAW_RELOCS];
     // Stable parameter scratch for definitions whose parameter list is parsed before `{` (K&R definitions,
     // #5614) or returns a function pointer: a flush of queued functions cannot clobber it.
     uint32_t def_param_ids[BUSTER_WF_MAX_PARAMS];
     uint32_t def_param_types[BUSTER_WF_MAX_PARAMS];
     WfParamMask cur_param_kr_promoted_mask;
-    // Objects that were declared before their type was complete, arrays without a size, and what asks for an alignment above 16.
-    WfLateObject late_objects[BUSTER_WF_MAX_LATE_OBJECTS];
     uint32_t late_object_count;
 #if BUSTER_WF_OPT
     // Opt-only context pointer (strictly absent from -O0 WfEngine -> +0 B in -O0 structs, #5522 Opt-1.3).
@@ -4020,8 +3992,6 @@ struct WfEngine
     uint8_t* b1_refused; // while B1 reads a function: whether it refused something, which ends its walks; else NULL
     uint8_t b1_error; // whose words the error that it found has (WfB1Error)
 #endif
-    // Local struct/union/enum tag bindings and their lexical scopes (at the tail so no hot field moves).
-    WfTagUndo tag_undo[BUSTER_WF_MAX_TAG_UNDO];
     // Lowering-only 64-bit enumeration constant values, separate from the front-end's literal i64_pool so a
     // pipelined front end never shares its writes with lowering (#5585). At the tail so no hot field moves.
     uint64_t* enum_const_pool;
@@ -4038,11 +4008,6 @@ struct WfEngine
     WfF128* f128_lit_pool;
     uint32_t f128_lit_count;
     uint32_t f128_lit_cap;
-    // The object whose static initializer is being evaluated in data_sec, which its own initializer may name before
-    // its binding and symbol exist (`static const S s = { &s.f[1] }`, #5577): its identifier (0 for none), type,
-    // offset in data_sec, and whether it is a static local, which has no symbol until its initializer is done. At the
-    // tail so no hot field moves.
-    WfInitRep init_reps[BUSTER_WF_INIT_REPS]; // of the frames and scalars being initialized, the innermost last
     uint32_t init_rep_count;
     WfInitNotes* init_notes;
     uint32_t init_note_count;
@@ -4093,7 +4058,6 @@ struct WfEngine
     uint32_t init_fn_count;
     uint32_t sec_obj_count;
     WfInitFn init_fns[BUSTER_WF_MAX_INIT_FNS];
-    WfSecObj sec_objs[BUSTER_WF_MAX_SEC_OBJS];
     // Per function: variables with the cleanup attribute and arrays of variable length whose scope is open, innermost last
     // (#5572, #5560), the first of them in the function whose body is being lowered (an always_inline one's follow its
     // caller's), and the frame slot that keeps a return value across the calls.
@@ -4112,13 +4076,10 @@ struct WfEngine
     bool vm_types;   // a type of variable size was made: buster-opt leaves its function to -O0
     uint32_t vm_live;
     uint32_t sizeof_vla; // the type of variable size that wf_eval_sizeof_size_cold's operand has, or 0
-    WfCleanup cleanups[BUSTER_WF_MAX_CLEANUPS];
     // Per unit (#5861): one entry for each declaration that gave a function `aligned` or raised its value, so that the
     // largest entry of a name is its alignment; and the largest alignment a function in .text asked for.
     uint32_t fn_align_count;
     uint32_t text_align;
-    uint32_t fn_align_ids[BUSTER_WF_MAX_FN_ALIGNS];
-    uint32_t fn_align_vals[BUSTER_WF_MAX_FN_ALIGNS];
     // The section data_sec and data_relocs do not name (#5850): .tdata, except while a thread-local object's
     // initializer is being evaluated (wf_tls_init_swap_cold), when it is .data. Its relocation table is allocated by the
     // first relocation. At the tail so no hot field moves.
@@ -4127,8 +4088,6 @@ struct WfEngine
     // more than attr_memo_gen's: the first counts the times that identifiers' numbers were given anew, the second the
     // units.
     uint32_t attr_memo_gen[2];
-    WfAttrMemo attr_memos[BUSTER_WF_ATTR_MEMOS];
-    WfAttrMemo tail_memos[BUSTER_WF_TAIL_MEMOS]; // the same for all the lists behind a function's parameters
     // The unit's types that have rows, from number 1 on. They belong to a unit, as numbers of structs do, and so does what
     // the declarations gave the identifiers in link_log.
     WfTypeTables* types;
@@ -4156,7 +4115,6 @@ struct WfEngine
     bool const_image_open;     // a `const` object of a function is evaluated, whose bytes no section keeps
     bool init_keeps_notes;     // the object being initialized is one whose value can be read, so its notes stay
     WfTypeCode code_before; // the code that wf_declare_ty_extra replaced
-    WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit
     // The last '#' that wf_hash_starts_line_cold lexed up to: a place outside comments and literals, from which its next
     // look goes on (#5912). A source arena offset, 0 for none; reset with each unit. At the tail so no hot field moves.
     uint32_t lex_hash_pos;
@@ -4208,9 +4166,6 @@ struct WfEngine
         _Alignas(16) uint8_t const_stack[BUSTER_WF_CONST_POOL * BUSTER_WF_CONST_BYTES];
         _Alignas(64) uint32_t raw_payload[BUSTER_WF_RAW_SPACE];
     };
-    // Tile-local `static inline` prefix cache for wf_fs_inline_run (compiler/lower_decl_phrase.c, #6506). At the tail
-    // so no hot field moves.
-    WfFsInlPrefix inl_prefixes[BUSTER_WF_INL_PREFIXES];
     uint32_t inl_prefix_gen;
     // The files that the driver was given to compile, which no output may replace (wf_may_write_over), and the one that is
     // being compiled. At the tail so no hot field moves.
@@ -4253,6 +4208,52 @@ struct WfEngine
     struct WfDemand* dm;
     // Static-initializer string-literal storage reuse pool (#6591). At the tail so no hot field moves.
     WfRoStrPool ro_str;
+    // The large inline arrays, after every scalar and pointer above. Those are 14 KiB and stay within four pages; spread between
+    // these arrays, a unit of one declaration touched 23 pages of them, at about 2,100 cycles a page on the 9700X (#4961). So a new
+    // small field goes above, never behind an array. mops, expr_vstk and expr_ostk keep their place at the head. First the arrays
+    // that every unit writes to.
+    WfCtrlFrame ctrl[BUSTER_WF_MAX_CONTROL];
+    WfHdrCont inc_cont[BUSTER_WF_MAX_INC_DEPTH];
+    WfIncFrame inc_stack[BUSTER_WF_MAX_INC_DEPTH];
+    uint64_t defined_bloom[512] __attribute__((aligned(64)));
+    uint64_t inc_dir_bloom[BUSTER_WF_MAX_INC_DIRS][16];
+    uint16_t t1s_dirty_sets[2048];
+    WfAttrMemo attr_memos[BUSTER_WF_ATTR_MEMOS];
+    WfAttrMemo tail_memos[BUSTER_WF_TAIL_MEMOS]; // the same for all the lists behind a function's parameters
+    WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit
+    WfUndo undo[BUSTER_WF_MAX_UNDO];
+    uint64_t is_macro_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));
+    uint64_t is_defined_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));
+    WfFnSymFixup fn_fixups[BUSTER_WF_MAX_FN_FIXUPS];
+    WfRawReloc raw_relocs[BUSTER_WF_MAX_RAW_RELOCS];
+    // Objects that were declared before their type was complete, arrays without a size, and what asks for an alignment above 16.
+    WfLateObject late_objects[BUSTER_WF_MAX_LATE_OBJECTS];
+    // Local struct/union/enum tag bindings and their lexical scopes (at the tail so no hot field moves).
+    WfTagUndo tag_undo[BUSTER_WF_MAX_TAG_UNDO];
+    WfSecObj sec_objs[BUSTER_WF_MAX_SEC_OBJS];
+    WfCleanup cleanups[BUSTER_WF_MAX_CLEANUPS];
+    uint32_t fn_align_vals[BUSTER_WF_MAX_FN_ALIGNS];
+    uint32_t fn_align_ids[BUSTER_WF_MAX_FN_ALIGNS];
+    uint16_t l2_dirty_sets[4096];
+    uint16_t memb_dirty_sets[2048];
+    // Tile-local `static inline` prefix cache for wf_fs_inline_run (compiler/lower_decl_phrase.c, #6506). At the tail
+    // so no hot field moves.
+    WfFsInlPrefix inl_prefixes[BUSTER_WF_INL_PREFIXES];
+    uint64_t expr_sc_meta[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
+    // The object whose static initializer is being evaluated in data_sec, which its own initializer may name before
+    // its binding and symbol exist (`static const S s = { &s.f[1] }`, #5577): its identifier (0 for none), type,
+    // offset in data_sec, and whether it is a static local, which has no symbol until its initializer is done. At the
+    // tail so no hot field moves.
+    WfInitRep init_reps[BUSTER_WF_INIT_REPS]; // of the frames and scalars being initialized, the innermost last
+    WfLabelDataFixup label_data_fixups[BUSTER_WF_MAX_LABEL_DATA_FIXUPS];
+    WfGotoLabel goto_labels[BUSTER_WF_MAX_GOTO_LABELS];
+    uint32_t ctrl_cont_lbl[BUSTER_WF_MAX_CONTROL];
+    WfSymAlias sym_aliases[BUSTER_WF_MAX_SYM_ALIASES];
+    WfMacroSaved pp_macro_stack[BUSTER_WF_MAX_PUSH_MACROS];
+    const char* cli_defines[BUSTER_WF_MAX_CLI_DEFS];
+    uint64_t cond_ran_du_hash[BUSTER_WF_CH_MAX][BUSTER_WF_CH_DU_MAX];
+    char src_dir_path[8][256];
+    char out_dir_path[8][256];
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
