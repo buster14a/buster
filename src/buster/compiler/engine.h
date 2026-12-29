@@ -3408,6 +3408,19 @@ struct WfOutput
 
 #define BUSTER_WF_ATOMIC_FNS 11u // of libatomic, that the compiler's own code calls (compiler/lower_atomic.c)
 
+// C language edition, orthogonal to pp_strict_ansi (strict ISO vs GNU extensions).
+// Zero selects the default edition (C17, so GNU17 when !pp_strict_ansi).
+typedef enum WfCStd
+{
+    WF_C_STD_DEFAULT = 0u,
+    WF_C_STD_90 = 1u, // ISO/IEC 9899:1990 (C89/C90): no __STDC_VERSION__
+    WF_C_STD_95 = 2u, // ISO/IEC 9899:1990/AMD1:1995 (iso9899:199409): 199409L
+    WF_C_STD_99 = 3u, // ISO/IEC 9899:1999: 199901L
+    WF_C_STD_11 = 4u, // ISO/IEC 9899:2011: 201112L
+    WF_C_STD_17 = 5u, // ISO/IEC 9899:2018: 201710L
+    WF_C_STD_23 = 6u, // ISO/IEC 9899:2024: 202311L
+} WfCStd;
+
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
 struct WfEngine
@@ -3655,6 +3668,7 @@ struct WfEngine
     uint32_t has_include_id;
     uint32_t has_include_next_id;
     bool pp_strict_ansi;
+    uint8_t pp_c_std; // WfCStd
     bool pp_nostdinc;
     bool pp_sys_dirs_inited;
     bool pp_base_seeded;
@@ -4391,6 +4405,17 @@ static bool wf_opt_capture_fn_cold(
     bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len,
     bool c99_inline_only, bool kr_definition, WfParamMask kr_promoted_mask);
 #endif
+
+static inline uint8_t wf_c_std_effective(uint8_t c_std)
+{
+    return c_std == WF_C_STD_DEFAULT ? WF_C_STD_17 : c_std;
+}
+
+// Trigraphs (C17 5.2.1.1) are replaced in strict ISO modes prior to C23, and removed in C23.
+static inline bool wf_pp_trigraphs_enabled(const WfEngine* eng)
+{
+    return eng->pp_strict_ansi && wf_c_std_effective(eng->pp_c_std) < WF_C_STD_23;
+}
 
 // Records that pool entry id of arr (eng->i64_src or eng->f64_src) is spelled at eng->src[off] (#5448).
 static inline void wf_lit_src_put(const WfEngine* eng, uint64_t* arr, uint32_t id, uint32_t off)

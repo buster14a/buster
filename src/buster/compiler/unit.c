@@ -1891,7 +1891,8 @@ static void wf_engine_destroy(WfEngine* eng)
 BUSTER_WF_COLD
 static uint64_t wf_predef_cfg_hash_cold(const WfEngine* eng)
 {
-    uint64_t h = UINT64_C(0xcbf29ce484222325) ^ (eng->pp_strict_ansi ? UINT64_C(1) : UINT64_C(0));
+    const uint8_t c_std = wf_c_std_effective(eng->pp_c_std);
+    uint64_t h = (UINT64_C(0xcbf29ce484222325) ^ ((uint64_t)c_std << 1) ^ (eng->pp_strict_ansi ? UINT64_C(1) : UINT64_C(0))) * UINT64_C(0x100000001b3);
 #if BUSTER_WF_OPT
     if (eng->opt != NULL && eng->opt->cfg.opt_active)
     {
@@ -1901,31 +1902,36 @@ static uint64_t wf_predef_cfg_hash_cold(const WfEngine* eng)
         h = (h ^ eng->opt->cfg.isa_mask) * UINT64_C(0x100000001b3);
     }
 #endif
-    h = (h ^ (uint64_t)eng->cli_define_count) * UINT64_C(0x100000001b3);
-    for (uint32_t i = 0u; i < eng->cli_define_count; i += 1u)
+    const uint32_t dcnt = eng->cli_define_count;
+    const uint32_t ucnt = eng->cli_undef_count;
+    if (BUSTER_UNLIKELY((dcnt | ucnt) != 0u))
     {
-        const char* const s = eng->cli_defines[i];
-        if (s != NULL)
+        h = (h ^ (uint64_t)dcnt) * UINT64_C(0x100000001b3);
+        for (uint32_t i = 0u; i < dcnt; i += 1u)
         {
-            for (const uint8_t* p = (const uint8_t*)s; *p != 0u; p += 1u)
+            const char* const s = eng->cli_defines[i];
+            if (s != NULL)
             {
-                h = (h ^ (uint64_t)*p) * UINT64_C(0x100000001b3);
+                for (const uint8_t* p = (const uint8_t*)s; *p != 0u; p += 1u)
+                {
+                    h = (h ^ (uint64_t)*p) * UINT64_C(0x100000001b3);
+                }
             }
+            h = (h ^ UINT64_C(0xfe)) * UINT64_C(0x100000001b3);
         }
-        h = (h ^ UINT64_C(0xfe)) * UINT64_C(0x100000001b3);
-    }
-    h = (h ^ (uint64_t)eng->cli_undef_count) * UINT64_C(0x100000001b3);
-    for (uint32_t i = 0u; i < eng->cli_undef_count; i += 1u)
-    {
-        const char* const s = eng->cli_undefs[i];
-        if (s != NULL)
+        h = (h ^ (uint64_t)ucnt) * UINT64_C(0x100000001b3);
+        for (uint32_t i = 0u; i < ucnt; i += 1u)
         {
-            for (const uint8_t* p = (const uint8_t*)s; *p != 0u; p += 1u)
+            const char* const s = eng->cli_undefs[i];
+            if (s != NULL)
             {
-                h = (h ^ (uint64_t)*p) * UINT64_C(0x100000001b3);
+                for (const uint8_t* p = (const uint8_t*)s; *p != 0u; p += 1u)
+                {
+                    h = (h ^ (uint64_t)*p) * UINT64_C(0x100000001b3);
+                }
             }
+            h = (h ^ UINT64_C(0xfd)) * UINT64_C(0x100000001b3);
         }
-        h = (h ^ UINT64_C(0xfd)) * UINT64_C(0x100000001b3);
     }
     return h;
 }
@@ -2091,7 +2097,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     {
         eng->hdr_pool->rec_depth = 0u;
     }
-    const WfPredefSnap* const snap = eng->predef_snap;
+    WfPredefSnap* const snap = eng->predef_snap;
     const bool use_snap = snap != NULL && snap->valid && snap->cfg_hash == wf_predef_cfg_hash_cold(eng);
     const bool persist_idents = eng->batch_mode && eng->batch_ident_persist && use_snap && !wf_idents_full(eng);
     if (!persist_idents)
@@ -2762,6 +2768,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     }
     else
     {
+        if (snap != NULL)
+        {
+            snap->valid = false;
+        }
         eng->snap_arenas_ptr = NULL;
         eng->snap_mac_hwm = 0u;
         eng->snap_id_hwm = 0u;
@@ -2863,7 +2873,7 @@ static void wf_init_src_frame_0(WfEngine* eng, const char* path, uint64_t sz)
     sz = (uint64_t)start + length;
 #else
     const uint32_t start = wf_source_bom_len(eng->src_arena, sz);
-    if (BUSTER_UNLIKELY(eng->pp_strict_ansi))
+    if (BUSTER_UNLIKELY(wf_pp_trigraphs_enabled(eng)))
     {
         const uint64_t length = (uint64_t)start + wf_replace_trigraphs_cold(eng, eng->src_arena + start, (uint32_t)sz - start);
         if (length != sz)
@@ -3878,8 +3888,10 @@ static void wf_prepare_unit_cold(WfEngine* eng)
         wf_pp_init_sys_dirs_cold(eng);
     }
     {
-        // The directory kinds change which directory serves a name, so they key the VFS too (#5301).
-        const uint64_t dir_kinds = (uint64_t)eng->inc_quote_count | ((uint64_t)eng->inc_isystem_count << 16) | ((uint64_t)eng->inc_after_count << 32);
+        // The directory kinds and C edition/strictness change header lookup and trigraph replacement, so they key the VFS too (#5301, #6740).
+        const uint64_t dir_kinds = (uint64_t)eng->inc_quote_count | ((uint64_t)eng->inc_isystem_count << 16) |
+                                   ((uint64_t)eng->inc_after_count << 32) | ((uint64_t)wf_c_std_effective(eng->pp_c_std) << 48) |
+                                   ((uint64_t)eng->pp_strict_ansi << 56);
         uint64_t vprint = (((uint64_t)eng->inc_dir_count << 1) | UINT64_C(1)) ^ (dir_kinds * UINT64_C(0x9e3779b97f4a7c15));
         for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
         {
@@ -3929,6 +3941,12 @@ static void wf_prepare_unit_cold(WfEngine* eng)
                 }
             }
         }
+    }
+    if (BUSTER_UNLIKELY(eng->pp_predefs_seeded && eng->predef_snap != NULL && eng->predef_snap->valid &&
+                        eng->predef_snap->cfg_hash != wf_predef_cfg_hash_cold(eng)))
+    {
+        eng->predef_snap->valid = false;
+        wf_engine_reset_warm(eng);
     }
     if (!eng->pp_predefs_seeded)
     {
