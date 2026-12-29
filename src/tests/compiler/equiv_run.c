@@ -3484,7 +3484,7 @@ typedef struct EqLibrary EqLibrary;
 struct EqLibrary
 {
     const char* name;
-    const char* args; // 'i' 128 bits, 'l' 64, 'w' 32, 'd' double, 'f' float
+    const char* args; // 'i' 128 bits, 'l' 64, 'w' 32, 'd' double, 'f' float, 'q' binary128
     char result;      // and 'c' two doubles, 'v' two floats, 'n' none
     uint8_t function; // what it computes, if that is all it does
 };
@@ -3503,6 +3503,34 @@ static const EqLibrary eq_library[] = {
     { "__fixunsdfti", "d", 'i', EQ_N_D_UTI },
     { "__fixsfti", "f", 'i', EQ_N_F_TI },
     { "__fixunssfti", "f", 'i', EQ_N_F_UTI },
+    { "__addtf3", "qq", 'q', EQ_N_TF_ADD },
+    { "__subtf3", "qq", 'q', EQ_N_TF_SUB },
+    { "__multf3", "qq", 'q', EQ_N_TF_MUL },
+    { "__divtf3", "qq", 'q', EQ_N_TF_DIV },
+    { "__negtf2", "q", 'q', EQ_N_TF_NEG },
+    { "__eqtf2", "qq", 'w', EQ_N_TF_EQ },
+    { "__netf2", "qq", 'w', EQ_N_TF_NE },
+    { "__lttf2", "qq", 'w', EQ_N_TF_LT },
+    { "__letf2", "qq", 'w', EQ_N_TF_LE },
+    { "__gttf2", "qq", 'w', EQ_N_TF_GT },
+    { "__getf2", "qq", 'w', EQ_N_TF_GE },
+    { "__unordtf2", "qq", 'w', EQ_N_TF_UNORD },
+    { "__extendsftf2", "f", 'q', EQ_N_F_TF },
+    { "__extenddftf2", "d", 'q', EQ_N_D_TF },
+    { "__trunctfsf2", "q", 'f', EQ_N_TF_F },
+    { "__trunctfdf2", "q", 'd', EQ_N_TF_D },
+    { "__floatsitf", "w", 'q', EQ_N_SI_TF },
+    { "__floatditf", "l", 'q', EQ_N_DI_TF },
+    { "__floattitf", "i", 'q', EQ_N_TI_TF },
+    { "__floatunsitf", "w", 'q', EQ_N_USI_TF },
+    { "__floatunditf", "l", 'q', EQ_N_UDI_TF },
+    { "__floatuntitf", "i", 'q', EQ_N_UTI_TF },
+    { "__fixtfsi", "q", 'w', EQ_N_TF_SI },
+    { "__fixtfdi", "q", 'l', EQ_N_TF_DI },
+    { "__fixtfti", "q", 'i', EQ_N_TF_TI },
+    { "__fixunstfsi", "q", 'w', EQ_N_TF_USI },
+    { "__fixunstfdi", "q", 'l', EQ_N_TF_UDI },
+    { "__fixunstfti", "q", 'i', EQ_N_TF_UTI },
     { "__muldc3", "dddd", 'c', EQ_N_MULDC },
     { "__divdc3", "dddd", 'c', EQ_N_DIVDC },
     { "__mulsc3", "ffff", 'v', EQ_N_MULSC },
@@ -3546,20 +3574,21 @@ static const EqSignature* eq_library_signature(const char* name)
         EqSignature found = { 0 };
         for (const char* a = eq_library[i].args; *a != '\0'; a += 1)
         {
-            const bool vector = *a == 'd' || *a == 'f';
-            for (uint32_t k = 0u; k < (*a == 'i' ? 2u : 1u); k += 1u)
+            const bool vector = *a == 'd' || *a == 'f' || *a == 'q';
+            const uint32_t parts = *a == 'i' || *a == 'q' ? 2u : 1u;
+            for (uint32_t k = 0u; k < parts; k += 1u)
             {
-                found.args[found.arg_count] = (EqPlace){ .kind = vector ? 'x' : 'r', .reg = vector ? vectors : general[g], .width = *a == 'w' || *a == 'f' ? 32u : 64u };
+                found.args[found.arg_count] = (EqPlace){ .kind = *a == 'q' && k == 1u ? 'y' : vector ? 'x' : 'r', .reg = vector ? vectors : general[g], .width = *a == 'w' || *a == 'f' ? 32u : 64u };
                 found.arg_count += 1u;
                 g += vector ? 0u : 1u;
-                vectors += vector ? 1u : 0u;
             }
+            vectors += vector ? 1u : 0u;
         }
         const char r = eq_library[i].result;
-        const bool vector = r != 'i' && r != 'l';
-        found.results[0] = (EqPlace){ .kind = vector ? 'x' : 'r', .width = r == 'f' ? 32u : 64u };
-        found.results[1] = (EqPlace){ .kind = vector ? 'x' : 'r', .reg = vector ? 1u : 2u, .width = 64u };
-        found.result_count = r == 'i' || r == 'c' ? 2u : 1u;
+        const bool vector = r != 'i' && r != 'l' && r != 'w';
+        found.results[0] = (EqPlace){ .kind = vector ? 'x' : 'r', .width = r == 'f' || r == 'w' ? 32u : 64u };
+        found.results[1] = (EqPlace){ .kind = r == 'q' ? 'y' : vector ? 'x' : 'r', .reg = r == 'q' ? 0u : vector ? 1u : 2u, .width = 64u };
+        found.result_count = r == 'i' || r == 'c' || r == 'q' ? 2u : 1u;
         signatures[i] = found;
         result = &signatures[i];
     }
@@ -3803,11 +3832,64 @@ static bool eq_arithmetic_call(EqRun* run, EqState* s, const char* name)
         {
             v[k] = eq_place_value(run, s, &sig->args[k]);
         }
+        uint32_t op = function;
+        if (op == EQ_N_TF_SUB)
+        {
+            op = EQ_N_TF_ADD;
+            v[3] = eq_logic(q, EQ_XOR, v[3], eq_const(q, UINT64_C(1) << 63, 64u));
+        }
+        else if (op == EQ_N_TF_MUL)
+        {
+            const bool a_two = eq_is_value(q, v[0], 0u) && eq_is_value(q, v[1], UINT64_C(0x4000000000000000));
+            const bool b_two = eq_is_value(q, v[2], 0u) && eq_is_value(q, v[3], UINT64_C(0x4000000000000000));
+            if (a_two || b_two)
+            {
+                op = EQ_N_TF_ADD;
+                v[0] = a_two ? v[2] : v[0];
+                v[1] = a_two ? v[3] : v[1];
+                v[2] = v[0];
+                v[3] = v[1];
+            }
+        }
+        else if (op == EQ_N_TF_DIV && eq_is_value(q, v[2], 0u) && eq_is_value(q, v[3], UINT64_C(0x4000000000000000)))
+        {
+            op = EQ_N_TF_MUL;
+            v[3] = eq_const(q, UINT64_C(0x3FFE000000000000), 64u);
+        }
+        if ((op == EQ_N_TF_ADD || op == EQ_N_TF_MUL) && (v[2] < v[0] || (v[2] == v[0] && v[3] < v[1])))
+        {
+            const EqTerm t0 = v[0];
+            const EqTerm t1 = v[1];
+            v[0] = v[2];
+            v[1] = v[3];
+            v[2] = t0;
+            v[3] = t1;
+        }
         const bool pairs = sig->arg_count == 4u;
         const EqTerm c = pairs ? eq_func(q, 64u, EQ_N_PAIR, v[2], v[3], 0u) : 0u;
         for (uint32_t k = 0u; k < sig->result_count; k += 1u)
         {
-            r[k] = eq_library_value(q, sig->results[k].width, function + (k != 0u ? BUSTER_EQ_SECOND : 0u), v[0], v[1], c);
+            r[k] = eq_library_value(q, sig->results[k].width, op + (k != 0u ? BUSTER_EQ_SECOND : 0u), v[0], v[1], c);
+        }
+        if (op == EQ_N_TF_NEG)
+        {
+            r[0] = v[0];
+            r[1] = eq_logic(q, EQ_XOR, v[1], eq_const(q, UINT64_C(1) << 63, 64u));
+        }
+        else if ((op == EQ_N_SI_TF || op == EQ_N_USI_TF) && eq_at(q, v[0])->op == EQ_ZEXT && eq_at(q, eq_at(q, v[0])->a)->width == 1u)
+        {
+            const EqBit one = eq_test(q, EQ_IS_EQUAL, eq_at(q, v[0])->a, eq_const(q, 1u, 1u));
+            r[0] = eq_const(q, 0u, 64u);
+            r[1] = eq_choose(q, one, eq_const(q, UINT64_C(0x3FFF000000000000), 64u), eq_const(q, 0u, 64u));
+        }
+        else if (op == EQ_N_TF_EQ || op == EQ_N_TF_NE)
+        {
+            const bool flip = v[2] < v[0] || (v[2] == v[0] && v[3] < v[1]);
+            const EqTerm pc = eq_func(q, 64u, EQ_N_PAIR, flip ? v[0] : v[2], flip ? v[1] : v[3], 0u);
+            const EqTerm same = eq_library_value(q, 1u, EQ_N_TF_IS_EQ, flip ? v[2] : v[0], flip ? v[3] : v[1], pc);
+            const EqTerm nz = r[0];
+            eq_learn(q, &s->path, eq_not(eq_is_zero(q, nz)));
+            r[0] = eq_choose(q, eq_test(q, EQ_IS_EQUAL, same, eq_const(q, 1u, 1u)), eq_const(q, 0u, 32u), nz);
         }
         if (function == EQ_N_MULDC)
         {
@@ -3824,7 +3906,7 @@ static bool eq_arithmetic_call(EqRun* run, EqState* s, const char* name)
         {
             const EqPlace* const p = &sig->results[k];
             const uint32_t width = p->width;
-            EqTerm* const to = p->kind == 'r' ? &s->r[p->reg] : &s->x[p->reg][0];
+            EqTerm* const to = p->kind == 'r' ? &s->r[p->reg] : &s->x[p->reg][p->kind == 'y' ? 1u : 0u];
             *to = width == 64u ? r[k] : eq_cat(q, eq_ext(q, *to, width, 64u - width), r[k]);
         }
     }
@@ -4832,7 +4914,10 @@ static void eq_compare_ends(EqRun* run, const EqSignature* sig)
     }
     if (same && !run->differs && b->end == EQ_RETURNS)
     {
-        // The results first, since they may give a local away.
+        // The results first, since they may give a local away. Keep checking later halves if an earlier half only
+        // had an unshown difference (e.g. a 128-bit value that only differs in its high half).
+        bool unsure_result = false;
+        char unsure_why[sizeof(run->why)];
         for (uint32_t i = 0u; i < sig->result_count + (sig->returns_address ? 1u : 0u); i += 1u)
         {
             const EqPlace address = { .kind = 'r', .reg = EQ_RAX, .width = 64u };
@@ -4840,6 +4925,21 @@ static void eq_compare_ends(EqRun* run, const EqSignature* sig)
             const EqTerm x = eq_place_value(run, a, p);
             const EqTerm y = eq_place_value(run, b, p);
             (void)eq_same_value(run, b, x, y, "the result", "");
+            if (run->differs && run->unsure && !unsure_result && run->q.stop == EQ_GO_ON)
+            {
+                unsure_result = true;
+                memcpy(unsure_why, run->why, sizeof(unsure_why));
+                run->differs = false;
+                run->unsure = false;
+                run->q.unshown = false;
+            }
+        }
+        if (!run->differs && unsure_result)
+        {
+            run->differs = true;
+            run->unsure = true;
+            run->q.unshown = true;
+            memcpy(run->why, unsure_why, sizeof(run->why));
         }
         eq_same_memory(run, b, a->memory, b->memory, true, "memory at the end", "");
         for (uint32_t i = 0u; i < 6u; i += 1u)
