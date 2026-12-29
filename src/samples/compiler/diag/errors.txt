@@ -1216,3 +1216,5 @@ designator_right_7|ok||void f(void) { struct S { int n; int a[2]; } s[] = { [2].
 designator_right_8|ok||char a[4] = { [1] = 1, [3] = 2 };
 designator_right_9|ok||char* a[] = { [2] = "ab", [0] = "c" };
 designator_right_10|ok||enum { N = 3 }; int a[N] = { [N - 1] = 1 };
+huge_object_open|a '{' is never closed||int f(void) { static char g[0x7fffff00] = { ; } int h(void) { return 1; }
+huge_thread_local_open|a '{' is never closed||int f(void) { static _Thread_local char g[0x7fffff00] = { ; } int h(void) { return 1; }

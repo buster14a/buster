@@ -38,7 +38,7 @@ def job(s):
     n=R.choice([1,1,3]); 
     for i in range(n): w('f%d.c'%i,text(R,R.randrange(1,6)))
     r=[]
-    for b in ('M27','R1','RC'):
+    for b in tuple(os.environ['CRB'].split()):
         p=subprocess.run([W+b+('/buster-wf' if TILE and b!='RC' else '/buster-cc'),'-w']+(['--tile-target',TILE] if TILE and b!='RC' else [])+['-c']+['f%d.c'%i for i in range(n)],cwd=d,capture_output=True,timeout=20); o=[]
         for f in sorted(os.listdir(d)):
             if f.endswith('.o'): o.append((f,open(d+'/'+f,'rb').read())); os.remove(d+'/'+f)
