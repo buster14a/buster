@@ -53,6 +53,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "dbg_obj.h"
 #include "hot_functions.h"
 #include "revisions.h"
 #include "scratch.h"
@@ -4697,6 +4698,174 @@ static int wfb_self_test_pair_m0(void)
     return result;
 }
 
+// Self-test for wf_dbg_rename_obj (dbg_obj.h): verifies both separate and shared .shstrtab/.strtab ELF64 ET_REL objects,
+// trailing "_z" suffix against GNU ld's *_unlikely rule, SHF_MERGE|SHF_STRINGS clearing on .rodata*, symbol prefixing
+// preserving wf_cc_dbg_run and undefined symbols, and unchanged section/symbol counts.
+static bool wfb_check_dbg_obj_case(const char* dir, bool shared_str)
+{
+    bool ok = false;
+    char in_path[4200];
+    char out_path[4200];
+    snprintf(in_path, sizeof(in_path), "%s/dbg_in_%d.o", dir, (int)shared_str);
+    snprintf(out_path, sizeof(out_path), "%s/dbg_out_%d.o", dir, (int)shared_str);
+    WfDbgObjBuf shstr = { 0 };
+    WfDbgObjBuf str = { 0 };
+    WfDbgObjBuf* const sdst = shared_str ? &shstr : &str;
+    uint32_t nul = 0u;
+    uint32_t sh_text = 0u, sh_unlik = 0u, sh_ro = 0u, sh_rela = 0u, sh_sym = 0u, sh_shstr = 0u, sh_str = 0u;
+    uint32_t sym_foo = 0u, sym_entry = 0u, sym_pref = 0u, sym_undef = 0u, sym_file = 0u;
+    bool built = wf_dbg_obj_buf_str(&shstr, "", &nul) &&
+                 wf_dbg_obj_buf_str(&shstr, ".text", &sh_text) &&
+                 wf_dbg_obj_buf_str(&shstr, ".text.unlikely", &sh_unlik) &&
+                 wf_dbg_obj_buf_str(&shstr, ".rodata.str1.1", &sh_ro) &&
+                 wf_dbg_obj_buf_str(&shstr, ".rela.text.unlikely", &sh_rela) &&
+                 wf_dbg_obj_buf_str(&shstr, ".symtab", &sh_sym) &&
+                 wf_dbg_obj_buf_str(&shstr, shared_str ? ".strtab" : ".shstrtab", &sh_shstr) &&
+                 (shared_str || (wf_dbg_obj_buf_str(&shstr, ".strtab", &sh_str) && wf_dbg_obj_buf_str(&str, "", &nul))) &&
+                 wf_dbg_obj_buf_str(sdst, "foo", &sym_foo) &&
+                 wf_dbg_obj_buf_str(sdst, "wf_cc_dbg_run", &sym_entry) &&
+                 wf_dbg_obj_buf_str(sdst, "wf_dbg_keep", &sym_pref) &&
+                 wf_dbg_obj_buf_str(sdst, "memcpy", &sym_undef) &&
+                 wf_dbg_obj_buf_str(sdst, "cc.c", &sym_file);
+    const uint32_t shnum = shared_str ? 7u : 8u;
+    const uint32_t shstr_idx = 6u;
+    const uint32_t str_idx = shared_str ? 6u : 7u;
+    Elf64_Sym syms[7];
+    memset(syms, 0, sizeof(syms));
+    syms[1].st_name = sym_file;
+    syms[1].st_info = ELF64_ST_INFO(STB_LOCAL, STT_FILE);
+    syms[1].st_shndx = SHN_ABS;
+    syms[2].st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION);
+    syms[2].st_shndx = 1u;
+    syms[3].st_name = sym_foo;
+    syms[3].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC);
+    syms[3].st_shndx = 1u;
+    syms[4].st_name = sym_entry;
+    syms[4].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC);
+    syms[4].st_shndx = 1u;
+    syms[5].st_name = sym_pref;
+    syms[5].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC);
+    syms[5].st_shndx = 2u;
+    syms[6].st_name = sym_undef;
+    syms[6].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE);
+    syms[6].st_shndx = SHN_UNDEF;
+    const uint8_t code[8] = { 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3 };
+    const char robytes[8] = "abc\0xyz";
+    Elf64_Rela rela = { .r_offset = 0u, .r_info = ELF64_R_INFO(6u, R_X86_64_PLT32), .r_addend = -4 };
+    WfDbgObjBuf img = { 0 };
+    Elf64_Ehdr eh;
+    memset(&eh, 0, sizeof(eh));
+    memcpy(eh.e_ident, ELFMAG, SELFMAG);
+    eh.e_ident[EI_CLASS] = ELFCLASS64;
+    eh.e_ident[EI_DATA] = ELFDATA2LSB;
+    eh.e_ident[EI_VERSION] = EV_CURRENT;
+    eh.e_type = ET_REL;
+    eh.e_machine = EM_X86_64;
+    eh.e_version = EV_CURRENT;
+    eh.e_ehsize = sizeof(Elf64_Ehdr);
+    eh.e_shentsize = sizeof(Elf64_Shdr);
+    eh.e_shnum = (uint16_t)shnum;
+    eh.e_shstrndx = (uint16_t)shstr_idx;
+    Elf64_Shdr sh[8];
+    memset(sh, 0, sizeof(sh));
+    built = built && wf_dbg_obj_buf_append(&img, &eh, sizeof(eh));
+    const size_t off_text = img.len;
+    built = built && wf_dbg_obj_buf_append(&img, code, sizeof(code));
+    const size_t off_unlik = img.len;
+    built = built && wf_dbg_obj_buf_append(&img, code, sizeof(code));
+    const size_t off_ro = img.len;
+    built = built && wf_dbg_obj_buf_append(&img, robytes, sizeof(robytes));
+    const size_t off_rela = img.len;
+    built = built && wf_dbg_obj_buf_append(&img, &rela, sizeof(rela));
+    const size_t off_sym = img.len;
+    built = built && wf_dbg_obj_buf_append(&img, syms, sizeof(syms));
+    const size_t off_shstr = img.len;
+    built = built && wf_dbg_obj_buf_append(&img, shstr.data, shstr.len);
+    const size_t off_str = img.len;
+    built = built && (shared_str || wf_dbg_obj_buf_append(&img, str.data, str.len));
+    static const uint8_t zpad[8] = { 0 };
+    if ((img.len & 7u) != 0u)
+    {
+        built = built && wf_dbg_obj_buf_append(&img, zpad, 8u - (img.len & 7u));
+    }
+    eh.e_shoff = (Elf64_Off)img.len;
+    sh[1] = (Elf64_Shdr){ .sh_name = sh_text, .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC | SHF_EXECINSTR, .sh_offset = off_text, .sh_size = sizeof(code), .sh_addralign = 16u };
+    sh[2] = (Elf64_Shdr){ .sh_name = sh_unlik, .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC | SHF_EXECINSTR, .sh_offset = off_unlik, .sh_size = sizeof(code), .sh_addralign = 16u };
+    sh[3] = (Elf64_Shdr){ .sh_name = sh_ro, .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC | SHF_MERGE | SHF_STRINGS, .sh_offset = off_ro, .sh_size = sizeof(robytes), .sh_addralign = 1u, .sh_entsize = 1u };
+    sh[4] = (Elf64_Shdr){ .sh_name = sh_rela, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = off_rela, .sh_size = sizeof(rela), .sh_link = 5u, .sh_info = 2u, .sh_addralign = 8u, .sh_entsize = sizeof(Elf64_Rela) };
+    sh[5] = (Elf64_Shdr){ .sh_name = sh_sym, .sh_type = SHT_SYMTAB, .sh_offset = off_sym, .sh_size = sizeof(syms), .sh_link = str_idx, .sh_info = 3u, .sh_addralign = 8u, .sh_entsize = sizeof(Elf64_Sym) };
+    sh[6] = (Elf64_Shdr){ .sh_name = sh_shstr, .sh_type = SHT_STRTAB, .sh_offset = off_shstr, .sh_size = shstr.len, .sh_addralign = 1u };
+    if (!shared_str)
+    {
+        sh[7] = (Elf64_Shdr){ .sh_name = sh_str, .sh_type = SHT_STRTAB, .sh_offset = off_str, .sh_size = str.len, .sh_addralign = 1u };
+    }
+    built = built && wf_dbg_obj_buf_append(&img, sh, (size_t)shnum * sizeof(Elf64_Shdr));
+    if (built)
+    {
+        memcpy(img.data, &eh, sizeof(eh));
+        char err[256] = "";
+        if (wf_dbg_obj_write_all(in_path, img.data, img.len) && wf_dbg_rename_obj(in_path, out_path, err, sizeof(err)))
+        {
+            size_t olen = 0u;
+            uint8_t* const out = wf_dbg_obj_read_all(out_path, &olen);
+            if (out != NULL && olen >= sizeof(Elf64_Ehdr))
+            {
+                Elf64_Ehdr oeh;
+                memcpy(&oeh, out, sizeof(oeh));
+                if (oeh.e_shnum == shnum && oeh.e_shoff + (size_t)shnum * sizeof(Elf64_Shdr) <= olen)
+                {
+                    Elf64_Shdr osh[8];
+                    memcpy(osh, out + oeh.e_shoff, (size_t)shnum * sizeof(Elf64_Shdr));
+                    const char* const oshs = (const char*)(out + osh[shstr_idx].sh_offset);
+                    const char* const ostr = (const char*)(out + osh[str_idx].sh_offset);
+                    Elf64_Sym osym[7];
+                    memcpy(osym, out + osh[5].sh_offset, sizeof(osym));
+                    ok = strcmp(oshs + osh[1].sh_name, ".text.wf_dbg_text_z") == 0 &&
+                         strcmp(oshs + osh[2].sh_name, ".text.wf_dbg_unlikely_z") == 0 &&
+                         strcmp(oshs + osh[3].sh_name, ".rodata.wf_dbg_str1.1_z") == 0 &&
+                         (osh[3].sh_flags & (SHF_MERGE | SHF_STRINGS)) == 0u &&
+                         osh[3].sh_entsize == 0u &&
+                         strcmp(oshs + osh[4].sh_name, ".rela.text.wf_dbg_unlikely_z") == 0 &&
+                         strcmp(ostr + osym[1].st_name, "cc.c") == 0 &&
+                         strcmp(ostr + osym[3].st_name, "wf_dbg_foo") == 0 &&
+                         strcmp(ostr + osym[4].st_name, "wf_cc_dbg_run") == 0 &&
+                         strcmp(ostr + osym[5].st_name, "wf_dbg_keep") == 0 &&
+                         strcmp(ostr + osym[6].st_name, "memcpy") == 0;
+                }
+                free(out);
+            }
+        }
+    }
+    (void)unlink(in_path);
+    (void)unlink(out_path);
+    free(img.data);
+    free(shstr.data);
+    free(str.data);
+    return ok;
+}
+
+static int wfb_self_test_dbg_obj(void)
+{
+    int result = 1;
+    char dir[] = "/tmp/wfb_dbg_obj_XXXXXX";
+    if (mkdtemp(dir) != NULL)
+    {
+        const bool sep_ok = wfb_check_dbg_obj_case(dir, false);
+        const bool shr_ok = wfb_check_dbg_obj_case(dir, true);
+        (void)rmdir(dir);
+        if (sep_ok && shr_ok)
+        {
+            printf("wf_bench --self-test: --rename-dbg-obj (separate & shared strtab, _z suffix, SHF_MERGE clear, sym prefix) 2/2 PASS\n");
+            result = 0;
+        }
+        else
+        {
+            fprintf(stderr, "FAIL self-test dbg-obj (sep=%d shr=%d)\n", (int)sep_ok, (int)shr_ok);
+        }
+    }
+    return result;
+}
+
 #include "bench_corpora.c"
 #include "bench_line.c"
 #include "bench_sweep.c"
@@ -4759,6 +4928,10 @@ int main(int argc, char** argv)
             }
             if (result == 0)
             {
+                result = wfb_self_test_dbg_obj();
+            }
+            if (result == 0)
+            {
                 result = wfb_self_test_sweep();
             }
             if (result == 0)
@@ -4799,6 +4972,21 @@ int main(int argc, char** argv)
         else if (strcmp(argv[i], "--check-builds") == 0 && i == 1 && (argc == 3 || argc == 4))
         {
             result = builds_check(argv[2], argc == 4 ? argv[3] : "HEAD");
+            done = true;
+            break;
+        }
+        else if (strcmp(argv[i], "--rename-dbg-obj") == 0 && i == 1 && argc == 4)
+        {
+            char err[256] = "";
+            if (!wf_dbg_rename_obj(argv[2], argv[3], err, sizeof(err)))
+            {
+                fprintf(stderr, "wf_bench: --rename-dbg-obj: %s\n", err);
+                result = 1;
+            }
+            else
+            {
+                result = 0;
+            }
             done = true;
             break;
         }

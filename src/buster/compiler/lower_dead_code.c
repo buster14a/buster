@@ -32,7 +32,7 @@ BUSTER_WF_COLD static void wf_opt_note_reference_cold(uint32_t id);
 BUSTER_WF_PRESERVE_END_COLD_OZ
 static WfObjMark wf_obj_mark(const WfEngine* eng)
 {
-    return (WfObjMark){
+    WfObjMark m = {
         .text_used = eng->text_used,
         .rodata_used = eng->rodata_used,
         .data_used = eng->data_used,
@@ -59,6 +59,10 @@ static WfObjMark wf_obj_mark(const WfEngine* eng)
         .eh_event_count = eng->eh_event_count,
         .raw_reloc_count = eng->raw_reloc_count,
     };
+#if BUSTER_WF_DBG
+    wf_dbg_obj_mark_fill(eng, &m);
+#endif
+    return m;
 }
 
 // Function ID is named by code that the object doesn't keep. If it is held back until something names it, as only a static one is,
@@ -173,6 +177,9 @@ static void wf_obj_rewind(WfEngine* eng, const WfObjMark* m)
     eng->realign_fn_count = m->realign_fn_count;
     eng->eh_event_count = m->eh_event_count;
     eng->raw_reloc_count = m->raw_reloc_count;
+#if BUSTER_WF_DBG
+    wf_dbg_obj_rewind_apply(eng, m);
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -186,6 +193,9 @@ static bool wf_dead_begin_cold(WfEngine* eng)
     const bool outermost = !eng->dead;
     if (outermost)
     {
+#if BUSTER_WF_DBG
+        wf_dbg_flush_rows_to_prog(eng);
+#endif
         eng->dead = true;
         eng->dead_mark = (WfDeadMark){
             .obj = wf_obj_mark(eng),
@@ -199,6 +209,9 @@ static bool wf_dead_begin_cold(WfEngine* eng)
             .fn_local_align = eng->fn_local_align,
             .fn_peak_callee = eng->fn_peak_callee,
         };
+#if BUSTER_WF_DBG
+        wf_dbg_dead_begin_fill(eng, &eng->dead_mark);
+#endif
         eng->label_count += 1u;
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)eng->dead_mark.label));
     }
@@ -213,7 +226,8 @@ static void wf_dead_end_cold(WfEngine* eng, bool outermost, bool declares)
     if (outermost)
     {
         WfDeadMark* const d = &eng->dead_mark;
-        if (eng->flush_gen == d->flush_gen)
+        const bool same_flush = eng->flush_gen == d->flush_gen;
+        if (same_flush)
         {
             // Whether a function's prologue is trimmed must not depend on where its tile's flushes are, which these had a part in.
             eng->fn_dead_mops += eng->mop_count - d->mop_count;
@@ -280,6 +294,9 @@ static void wf_dead_end_cold(WfEngine* eng, bool outermost, bool declares)
                 }
             }
         }
+#if BUSTER_WF_DBG
+        wf_dbg_dead_end_rewind(eng, d, same_flush, d->obj.text_used);
+#endif
         eng->dead = false;
     }
 }

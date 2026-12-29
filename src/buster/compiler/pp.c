@@ -1914,7 +1914,12 @@ static WfHdrReplayPool* wf_hdr_pool_ensure_cold(WfEngine* eng)
 
 static inline bool wf_hdr_replay_on(const WfEngine* eng)
 {
+#if BUSTER_WF_DBG
+    BUSTER_UNUSED(eng);
+    return false;
+#else
     return eng->batch_mode;
+#endif
 }
 
 BUSTER_WF_WARM_FE
@@ -8236,7 +8241,16 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             r += 1u;
                             while (r + 1u < scr_used && scratch[r].kind == WF_TOK_PP_PASTE)
                             {
+#if BUSTER_WF_DBG
+                                const bool both_real = (cur.kind != WF_TOK_PP_PLACEMARKER && scratch[r + 1u].kind != WF_TOK_PP_PLACEMARKER);
+#endif
                                 cur = wf_pp_paste_pair_cold(eng, &cur, &scratch[r + 1u]);
+#if BUSTER_WF_DBG
+                                if (both_real)
+                                {
+                                    cur.src_off = fr->inv_src_off;
+                                }
+#endif
                                 r += 2u;
                             }
                             if (cur.kind != WF_TOK_PP_PLACEMARKER)
@@ -13665,13 +13679,43 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
                 {
                     wf_hdr_rec_abort_cold(eng);
                 }
+#if BUSTER_WF_DBG
+                uint32_t use_start = ce->src_start;
+                uint32_t use_end = ce->src_end;
+                if (wf_dbg_hdr_has_line_cold(eng, ce->dev, ce->ino))
+                {
+                    const uint32_t clen = ce->src_end - ce->src_start;
+                    const uint32_t fresh = wf_src_arena_alloc_cold(eng, clen + BUSTER_WF_SRC_PAD);
+                    if (!eng->failed)
+                    {
+                        if (clen != 0u)
+                        {
+                            memcpy(eng->src_arena + fresh, eng->src_arena + ce->src_start, clen);
+                        }
+                        memset(eng->src_arena + fresh + clen, 0, BUSTER_WF_SRC_PAD);
+                        use_start = fresh;
+                        use_end = fresh + clen;
+                    }
+                }
+                if (eng->inc_depth == 0u)
+                {
+                    wf_dbg_nl_scan_main(eng, (uint32_t)resume_pos);
+                }
+#endif
                 eng->inc_stack[eng->inc_depth].saved_pos = (uint32_t)resume_pos;
                 eng->inc_depth += 1u;
                 WfIncFrame* const nf = &eng->inc_stack[eng->inc_depth];
+#if BUSTER_WF_DBG
+                nf->src_start = use_start;
+                nf->src_end = use_end;
+                nf->saved_pos = use_start;
+                nf->line_off = use_start;
+#else
                 nf->src_start = ce->src_start;
                 nf->src_end = ce->src_end;
                 nf->saved_pos = ce->src_start;
                 nf->line_off = ce->src_start;
+#endif
                 nf->line_num = 1;
                 nf->dir_idx = dir_idx;
                 nf->file_path_off = ce->path_off;
@@ -13681,14 +13725,24 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
                 nf->quoted_file_len = 0u;
                 nf->if_depth_base = eng->pp_if_depth;
                 nf->hdr_idx = hit;
+#if BUSTER_WF_DBG
+                eng->cur_src_start = use_start;
+                eng->cur_src_end = use_end;
+                wf_dbg_on_include_enter_cold(eng, eng->inc_depth, use_start, use_end, (const char*)(eng->src + ce->path_off), ce->path_len);
+#else
                 eng->cur_src_start = ce->src_start;
                 eng->cur_src_end = ce->src_end;
+#endif
                 if (allow_replay && wf_hdr_replay_on(eng) && eng->inc_depth >= 1u && eng->inc_depth <= BUSTER_WF_HR_REC_STACK &&
                     !eng->pp_deferred_macro && ce->src_start >= BUSTER_WF_VFS_BASE(eng))
                 {
                     wf_hdr_rec_start_cold(eng, ce->dev, ce->ino, dir_idx, eng->hdr_cache_count);
                 }
+#if BUSTER_WF_DBG
+                result = (uint64_t)use_start;
+#else
                 result = (uint64_t)ce->src_start;
+#endif
             }
         }
     }
@@ -13995,6 +14049,12 @@ static uint64_t wf_pp_push_fd_cold(
                         }
                         pushed_idx = cidx;
 
+#if BUSTER_WF_DBG
+                        if (eng->inc_depth == 0u)
+                        {
+                            wf_dbg_nl_scan_main(eng, (uint32_t)resume_pos);
+                        }
+#endif
                         eng->inc_stack[eng->inc_depth].saved_pos = (uint32_t)resume_pos;
                         eng->inc_depth += 1u;
                         WfIncFrame* const nf = &eng->inc_stack[eng->inc_depth];
@@ -14013,6 +14073,9 @@ static uint64_t wf_pp_push_fd_cold(
                         nf->hdr_idx = cidx;
                         eng->cur_src_start = start;
                         eng->cur_src_end = start + got;
+#if BUSTER_WF_DBG
+                        wf_dbg_on_include_enter_cold(eng, eng->inc_depth, start, start + got, (const char*)(eng->src + poff), plen);
+#endif
                         result = (uint64_t)start;
                     }
                 }
@@ -14791,6 +14854,12 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     {
                         wf_fail_cold(eng, "header cache capacity exceeded");
                     }
+#if BUSTER_WF_DBG
+                    if (eng->inc_depth == 0u)
+                    {
+                        wf_dbg_nl_scan_main(eng, (uint32_t)next);
+                    }
+#endif
                     eng->inc_stack[eng->inc_depth].saved_pos = (uint32_t)next;
                     eng->inc_depth += 1u;
                     WfIncFrame* const nf = &eng->inc_stack[eng->inc_depth];
@@ -14809,6 +14878,9 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     nf->hdr_idx = cidx;
                     eng->cur_src_start = ve->src_start;
                     eng->cur_src_end = ve->src_end;
+#if BUSTER_WF_DBG
+                    wf_dbg_on_include_enter_cold(eng, eng->inc_depth, ve->src_start, ve->src_end, (const char*)(eng->src + ve->path_off), ve->path_len);
+#endif
                     if (!is_next && wf_hdr_replay_on(eng) && eng->inc_depth >= 1u && eng->inc_depth <= BUSTER_WF_HR_REC_STACK &&
                         !eng->pp_deferred_macro && ve->src_start >= BUSTER_WF_VFS_BASE(eng))
                     {
@@ -15399,6 +15471,9 @@ static uint32_t wf_pp_pragma_ops_cold(WfEngine* eng, uint32_t r)
     uint8_t* const k = tile->kind;
     uint32_t* const d = tile->data;
     uint8_t* const l = tile->tok_len;
+#if BUSTER_WF_DBG
+    uint32_t* const p = tile->pos;
+#endif
     bool pending = false;
     uint32_t w = 0u;
     uint32_t r_out = r;
@@ -15424,6 +15499,9 @@ static uint32_t wf_pp_pragma_ops_cold(WfEngine* eng, uint32_t r)
                     k[w] = ok_kind;
                     d[w] = code;
                     l[w] = 0u;
+#if BUSTER_WF_DBG
+                    p[w] = p[i];
+#endif
                     w += 1u;
                     take = 3u;
                     i += 1u;
@@ -15448,6 +15526,9 @@ static uint32_t wf_pp_pragma_ops_cold(WfEngine* eng, uint32_t r)
             k[w] = k[i];
             d[w] = d[i];
             l[w] = l[i];
+#if BUSTER_WF_DBG
+            p[w] = p[i];
+#endif
             w += 1u;
             i += 1u;
         }
@@ -15595,6 +15676,9 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
                         eng->tile->kind[ti] = WF_TOK_PRAGMA_PACK;
                         eng->tile->tok_len[ti] = 0u;
                         eng->tile->data[ti] = code;
+#if BUSTER_WF_DBG
+                        eng->tile->pos[ti] = (uint32_t)q;
+#endif
                     }
                     else if (eng->tile != NULL)
                     {
@@ -15619,6 +15703,9 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
                             eng->tile->kind[ti] = WF_TOK_PRAGMA_PACK;
                             eng->tile->tok_len[ti] = 0u;
                             eng->tile->data[ti] = scode;
+#if BUSTER_WF_DBG
+                            eng->tile->pos[ti] = (uint32_t)q;
+#endif
                         }
                         else
                         {
@@ -15637,6 +15724,9 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
                             eng->tile->kind[ti] = WF_TOK_PRAGMA_PACK;
                             eng->tile->tok_len[ti] = 0u;
                             eng->tile->data[ti] = code;
+#if BUSTER_WF_DBG
+                            eng->tile->pos[ti] = (uint32_t)q;
+#endif
                         }
                         else if (eng->tile != NULL)
                         {
@@ -15774,8 +15864,14 @@ static uint64_t wf_pp_line_string_end_cold(const WfEngine* eng, uint64_t soff)
 }
 
 BUSTER_WF_WARM_FE
+#if BUSTER_WF_DBG
+static uint64_t wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
+{
+    uint64_t result = next;
+#else
 static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
 {
+#endif
     if (BUSTER_UNLIKELY(eng->hdr_rec_active))
     {
         wf_hdr_rec_abort_cold(eng);
@@ -15849,7 +15945,43 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
         {
             wf_fail_cold(eng, "invalid filename for #line directive");
         }
+#if BUSTER_WF_DBG
+        if (!eng->failed)
+        {
+            const int32_t hidx = fr->hdr_idx;
+            const uint64_t hdev = (hidx >= 0 && (uint32_t)hidx < eng->hdr_cache_count) ? eng->hdr_cache[hidx].dev : 0u;
+            const uint64_t hino = (hidx >= 0 && (uint32_t)hidx < eng->hdr_cache_count) ? eng->hdr_cache[hidx].ino : 0u;
+            const bool need_reloc = wf_dbg_on_line_cold(
+                eng, eng->inc_depth, eng->cur_src_end, (uint32_t)next, line_num,
+                (const char*)(eng->src + fr->virt_file_off), fr->virt_file_len, hdev, hino);
+            if (need_reloc)
+            {
+                const uint32_t rem = eng->cur_src_end > (uint32_t)next ? (eng->cur_src_end - (uint32_t)next) : 0u;
+                const uint32_t fresh = wf_src_arena_alloc_cold(eng, rem + BUSTER_WF_SRC_PAD);
+                if (!eng->failed)
+                {
+                    if (rem != 0u)
+                    {
+                        memcpy(eng->src_arena + fresh, eng->src_arena + next, rem);
+                    }
+                    memset(eng->src_arena + fresh + rem, 0, BUSTER_WF_SRC_PAD);
+                    fr->src_start = fresh;
+                    fr->src_end = fresh + rem;
+                    fr->line_off = fresh;
+                    eng->cur_src_start = fresh;
+                    eng->cur_src_end = fresh + rem;
+                    wf_dbg_on_line_relocated_cold(
+                        eng, eng->inc_depth, fresh, fresh + rem, line_num,
+                        (const char*)(eng->src + fr->virt_file_off), fr->virt_file_len);
+                    result = (uint64_t)fresh;
+                }
+            }
+        }
+#endif
     }
+#if BUSTER_WF_DBG
+    return result;
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -23240,6 +23372,9 @@ static void wf_pp_emit_or_spill_soa_cold(
 {
     uint32_t out_n = *io_out_n;
     uint32_t fit = 0u;
+#if BUSTER_WF_DBG
+    const WfPhase2State* const st = &eng->pp_p2_state;
+#endif
     if (!(*io_spilled) && out_n < max_tile)
     {
         const uint32_t avail = max_tile - out_n;
@@ -23247,6 +23382,9 @@ static void wf_pp_emit_or_spill_soa_cold(
         if (fit > 0u)
         {
             wf_soa_copy_warm(out_k + out_n, out_d + out_n, src_k, src_d, fit);
+#if BUSTER_WF_DBG
+            wf_dbg_copy_u32(st->out_p + out_n, st->spill_src_p, fit);
+#endif
             out_n += fit;
             *io_out_n = out_n;
         }
@@ -23264,7 +23402,11 @@ static void wf_pp_emit_or_spill_soa_cold(
                     .flags = 0u,
                     .hs_len = 0u,
                     .data = src_d[i],
+#if BUSTER_WF_DBG
+                    .src_off = st->spill_src_p[i],
+#else
                     .src_off = 0u,
+#endif
                     .hs_off = 0u,
                 };
             }
@@ -23311,8 +23453,15 @@ static uint32_t wf_pp_phase2_case_e_cold(
     uint32_t out_n = *io_out_n;
     uint32_t dl_cursor = *io_dl_cursor;
     uint32_t last_soff = *io_last_soff;
+#if BUSTER_WF_DBG
+    const uint32_t* const src_p = eng->pp_p2_state.src_p;
+    uint32_t* const out_p = eng->pp_p2_state.out_p;
+#endif
     const uint32_t seg_base_soff = wf_pp_resolve_inv_soff(eng, tile, start_count, out_k, out_d, out_n,
                                                           kinds, datas, src_base, in_i, count, &dl_cursor, &last_soff);
+#if BUSTER_WF_DBG
+    (void)seg_base_soff;
+#endif
     const uint32_t seg_n = seg_end - in_i;
     const uint32_t n_in = seg_n < seg_cap ? seg_n : seg_cap;
 #if BUSTER_WF_CXX
@@ -23322,6 +23471,13 @@ static uint32_t wf_pp_phase2_case_e_cold(
     {
         const uint32_t ti = in_i + si;
         const uint32_t orig_ti = src_base + ti;
+#if BUSTER_WF_DBG
+        const uint32_t soff = src_p[ti];
+        while (dl_cursor < tile->dyn_line_count && tile->dyn_line_idx[dl_cursor] < orig_ti)
+        {
+            dl_cursor += 1u;
+        }
+#else
         uint32_t soff = (si == 0u) ? seg_base_soff : last_soff;
         while (dl_cursor < tile->dyn_line_count && tile->dyn_line_idx[dl_cursor] < orig_ti)
         {
@@ -23342,6 +23498,7 @@ static uint32_t wf_pp_phase2_case_e_cold(
             const uint32_t place = cxx_place_of(eng, kinds, datas, src_base, ti, count);
             soff = place != UINT32_MAX ? place : soff;
         }
+#endif
 #endif
         if (soff > last_soff)
         {
@@ -23386,6 +23543,9 @@ static uint32_t wf_pp_phase2_case_e_cold(
             }
             out_k[out_n] = ek;
             out_d[out_n] = exp_out[ei].data;
+#if BUSTER_WF_DBG
+            out_p[out_n] = exp_out[ei].src_off;
+#endif
             if (BUSTER_UNLIKELY(ek == WF_TOK_FLOAT))
             {
                 saw_flt = true;
@@ -23406,6 +23566,9 @@ static uint32_t wf_pp_phase2_case_e_cold(
             {
                 out_k[out_n] = ek;
                 out_d[out_n] = exp_out[ei].data;
+#if BUSTER_WF_DBG
+                out_p[out_n] = exp_out[ei].src_off;
+#endif
                 if (ek == WF_TOK_FLOAT)
                 {
                     saw_flt = true;
@@ -23438,6 +23601,12 @@ static uint32_t wf_pp_phase2_case_e_cold(
     return seg_end;
 }
 
+#if BUSTER_WF_DBG
+#define BUSTER_WF_SOA_SCR_STRIDE 147456u
+#else
+#define BUSTER_WF_SOA_SCR_STRIDE 81920u
+#endif
+
 typedef struct WfSoaCtx WfSoaCtx;
 struct WfSoaCtx
 {
@@ -23445,6 +23614,11 @@ struct WfSoaCtx
     WfPhase2State* p2;
     uint8_t* out_k;
     uint32_t* out_d;
+#if BUSTER_WF_DBG
+    uint32_t* out_p;
+    const uint32_t* src_p;
+    uint32_t inv_pos;
+#endif
     uint32_t out_n;
     uint32_t out_cap;
     uint32_t top_in_i;
@@ -23715,6 +23889,10 @@ static bool wf_pp_expand_range_soa(
     const __m512i vsc = _mm512_set1_epi8((char)(src_is_body ? WF_TOK_IDENT : WF_TOK_MACRO_IDENT));
     const __m512i vflt = _mm512_set1_epi8((char)WF_TOK_FLOAT);
     const bool check_kw = src_is_body && ctx->kw_mac;
+#if BUSTER_WF_DBG
+    const uint32_t* const src_p = ctx->src_p;
+    uint32_t* const out_p = ctx->out_p;
+#endif
     uint32_t i = start_i;
     uint32_t on = *io_out_n;
     bool ok = true;
@@ -23792,6 +23970,16 @@ static bool wf_pp_expand_range_soa(
             {
                 wf_soa_copy_warm(out_k + on, out_d + on, src_k + run_s, src_d + run_s, rl);
             }
+#if BUSTER_WF_DBG
+            if (src_p != NULL)
+            {
+                wf_dbg_copy_u32(out_p + on, src_p + run_s, rl);
+            }
+            else
+            {
+                wf_dbg_fill_u32(out_p + on, ctx->inv_pos, rl);
+            }
+#endif
             on += rl;
         }
         if (stop_i >= end_i)
@@ -23808,6 +23996,9 @@ static bool wf_pp_expand_range_soa(
             }
             out_k[on] = wf_pp_base_kind_for_eng(eng, src_d[stop_i]);
             out_d[on] = src_d[stop_i];
+#if BUSTER_WF_DBG
+            out_p[on] = src_p != NULL ? src_p[stop_i] : ctx->inv_pos;
+#endif
             on += 1u;
             i = stop_i + 1u;
             continue;
@@ -23837,6 +24028,9 @@ struct WfSoaArgs
     uint32_t arg_e[16];
     const uint8_t* exp_k[16];
     const uint32_t* exp_d[16];
+#if BUSTER_WF_DBG
+    const uint32_t* exp_p[16];
+#endif
     uint32_t exp_s[16];
     uint32_t exp_e[16];
 };
@@ -24086,6 +24280,11 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
     bool have_cur = false;
     uint8_t ck = 0u, cl = 0u;
     uint32_t cd = 0u;
+#if BUSTER_WF_DBG
+    const uint32_t* const src_p = ctx->src_p;
+    uint32_t* const out_p = ctx->out_p;
+    uint32_t cpos = ctx->inv_pos;
+#endif
     bool ok = !(BUSTER_UNLIKELY((pay & BUSTER_WF_BC_PASTE_FILLED) != 0u) && wf_pp_paste_edge_is_empty_cold(sa, bc + pc, nop));
     if (BUSTER_UNLIKELY((pay & BUSTER_WF_BC_PASTE_IN_ARG) != 0u) && ok)
     {
@@ -24108,6 +24307,9 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
             const bool is_exp_arg = (pkind == BUSTER_WF_BC_ARG_EXP);
             const uint8_t* const ak_p = is_exp_arg ? sa->exp_k[ppay] : src_k;
             const uint32_t* const ad_p = is_exp_arg ? sa->exp_d[ppay] : src_d;
+#if BUSTER_WF_DBG
+            const uint32_t* const ap_p = is_exp_arg ? sa->exp_p[ppay] : src_p;
+#endif
             const uint32_t as = is_exp_arg ? sa->exp_s[ppay] : sa->arg_s[ppay];
             const uint32_t ae = is_exp_arg ? sa->exp_e[ppay] : sa->arg_e[ppay];
             const bool arg_body = is_exp_arg ? (ak_p == eng->pp_tok_kind) : src_is_body;
@@ -24131,6 +24333,9 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                 ck = k0;
                 cl = 0u;
                 cd = d0;
+#if BUSTER_WF_DBG
+                cpos = ap_p != NULL ? ap_p[as] : ctx->inv_pos;
+#endif
                 have_cur = true;
             }
             else
@@ -24155,6 +24360,9 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                     ck = pk;
                     cl = pl;
                     cd = pd;
+#if BUSTER_WF_DBG
+                    cpos = ctx->inv_pos;
+#endif
                 }
             }
             if (ae - as > 1u)
@@ -24171,6 +24379,9 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                     }
                     out_k[on] = ck;
                     out_d[on] = cd;
+#if BUSTER_WF_DBG
+                    out_p[on] = cpos;
+#endif
                     if (ck == WF_TOK_FLOAT)
                     {
                         ctx->saw_float = true;
@@ -24180,7 +24391,14 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                 }
                 if (ae - as > 2u)
                 {
+#if BUSTER_WF_DBG
+                    ctx->src_p = ap_p;
+                    const bool exp_ok = wf_pp_expand_range_soa(ctx, ak_p, ad_p, as + 1u, ae - 1u, arg_body, out_k, out_d, &on, out_cap);
+                    ctx->src_p = src_p;
+                    if (!exp_ok)
+#else
                     if (!wf_pp_expand_range_soa(ctx, ak_p, ad_p, as + 1u, ae - 1u, arg_body, out_k, out_d, &on, out_cap))
+#endif
                     {
                         ok = false;
                         break;
@@ -24200,6 +24418,9 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                 ck = kl;
                 cl = 0u;
                 cd = dl;
+#if BUSTER_WF_DBG
+                cpos = ap_p != NULL ? ap_p[ae - 1u] : ctx->inv_pos;
+#endif
                 have_cur = true;
             }
         }
@@ -24231,6 +24452,9 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                 ck = rk;
                 cl = rl;
                 cd = rd;
+#if BUSTER_WF_DBG
+                cpos = ctx->inv_pos;
+#endif
                 have_cur = true;
             }
             else
@@ -24255,6 +24479,9 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                     ck = pk;
                     cl = pl;
                     cd = pd;
+#if BUSTER_WF_DBG
+                    cpos = ctx->inv_pos;
+#endif
                 }
             }
         }
@@ -24305,9 +24532,18 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                             ctx->active_ids[ctx->active_cnt++] = hidden[h];
                             ctx->active_bloom |= UINT64_C(1) << (hidden[h] & 63u);
                         }
+#if BUSTER_WF_DBG
+                        const uint32_t sv_inv = ctx->inv_pos;
+                        ctx->src_p = NULL;
+                        ctx->inv_pos = cpos;
+#endif
                         // A name that the macros around the paste hide is no call either.
                         ok = !wf_pp_is_active_id(ctx, cd) &&
                              wf_pp_exec_mac_soa_to(ctx, pmid, &mk1, &cd, 0u, 1u, false, out_k, out_d, &on, out_cap) != UINT32_MAX;
+#if BUSTER_WF_DBG
+                        ctx->src_p = src_p;
+                        ctx->inv_pos = sv_inv;
+#endif
                         ctx->active_cnt = prev_active;
                         ctx->active_bloom = prev_bloom;
                         ok = ok &&
@@ -24331,6 +24567,9 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                 {
                     out_k[on] = ck;
                     out_d[on] = cd;
+#if BUSTER_WF_DBG
+                    out_p[on] = cpos;
+#endif
                     if (ck == WF_TOK_FLOAT)
                     {
                         ctx->saw_float = true;
@@ -24483,6 +24722,11 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
         const uint64_t prev_bloom = ctx->active_bloom;
         const uint64_t x_bloom = prev_bloom | (UINT64_C(1) << (x_id & 63u));
         const bool kw_mac = ctx->kw_mac;
+#if BUSTER_WF_DBG
+        const uint32_t* const src_p = ctx->src_p;
+        uint32_t* const out_p = ctx->out_p;
+        const uint32_t outer_inv = ctx->inv_pos;
+#endif
 
         uint32_t i = start_i;
         uint32_t on = *io_out_n;
@@ -24503,6 +24747,9 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
                 const uint32_t next_i = rparen_i + 1u;
                 const uint32_t on_row0 = on;
                 const uint16_t prescan_mask = (uint16_t)(exp_pmask & arg_mac_mask);
+#if BUSTER_WF_DBG
+                const uint32_t row_inv = src_p != NULL ? src_p[i] : outer_inv;
+#endif
 
                 if (BUSTER_LIKELY(prescan_mask == 0u && is_simple2))
                 {
@@ -24531,6 +24778,9 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
                             {
                                 wf_soa_copy_warm(out_k + on, out_d + on, bks + rel, bds + rel, rl);
                             }
+#if BUSTER_WF_DBG
+                            wf_dbg_fill_u32(out_p + on, row_inv, rl);
+#endif
                             on += rl;
                         }
                         else
@@ -24558,6 +24808,16 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
                                 {
                                     wf_soa_copy_warm(out_k + on, out_d + on, src_k + as, src_d + as, al);
                                 }
+#if BUSTER_WF_DBG
+                                if (src_p != NULL)
+                                {
+                                    wf_dbg_copy_u32(out_p + on, src_p + as, al);
+                                }
+                                else
+                                {
+                                    wf_dbg_fill_u32(out_p + on, row_inv, al);
+                                }
+#endif
                                 on += al;
                             }
                         }
@@ -24568,6 +24828,9 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
                     const uint32_t saved_depth = ctx->scr_depth;
                     uint8_t* pk_buf = NULL;
                     uint32_t* pd_buf = NULL;
+#if BUSTER_WF_DBG
+                    uint32_t* pp_buf = NULL;
+#endif
                     uint32_t pused = 0u;
                     bool row_ok = true;
                     if (prescan_mask != 0u)
@@ -24578,8 +24841,11 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
                         }
                         else
                         {
-                            pk_buf = ctx->scr_base + ctx->scr_depth * 81920u;
+                            pk_buf = ctx->scr_base + ctx->scr_depth * BUSTER_WF_SOA_SCR_STRIDE;
                             pd_buf = (uint32_t*)(pk_buf + 16384u);
+#if BUSTER_WF_DBG
+                            pp_buf = (uint32_t*)(pk_buf + 81920u);
+#endif
                             ctx->scr_depth += 1u;
                         }
                     }
@@ -24589,8 +24855,15 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
                         {
                             const uint32_t es = pused;
                             uint32_t ee = es;
-                            if (!wf_pp_expand_range_soa(ctx, src_k, src_d, sa.arg_s[p], sa.arg_e[p], true,
-                                                        pk_buf, pd_buf, &ee, 16320u))
+#if BUSTER_WF_DBG
+                            ctx->out_p = pp_buf;
+#endif
+                            const bool p_ok = wf_pp_expand_range_soa(ctx, src_k, src_d, sa.arg_s[p], sa.arg_e[p], true,
+                                                                     pk_buf, pd_buf, &ee, 16320u);
+#if BUSTER_WF_DBG
+                            ctx->out_p = out_p;
+#endif
+                            if (!p_ok)
                             {
                                 row_ok = false;
                                 break;
@@ -24603,6 +24876,9 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
                             pused = ee;
                             sa.exp_k[p] = pk_buf;
                             sa.exp_d[p] = pd_buf;
+#if BUSTER_WF_DBG
+                            sa.exp_p[p] = pp_buf;
+#endif
                             sa.exp_s[p] = es;
                             sa.exp_e[p] = ee;
                         }
@@ -24610,6 +24886,9 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
                         {
                             sa.exp_k[p] = src_k;
                             sa.exp_d[p] = src_d;
+#if BUSTER_WF_DBG
+                            sa.exp_p[p] = src_p;
+#endif
                             sa.exp_s[p] = sa.arg_s[p];
                             sa.exp_e[p] = sa.arg_e[p];
                         }
@@ -24618,6 +24897,9 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
                     {
                         ctx->active_ids[ctx->active_cnt++] = x_id;
                         ctx->active_bloom = x_bloom;
+#if BUSTER_WF_DBG
+                        ctx->inv_pos = row_inv;
+#endif
                         uint32_t pc = 0u;
                         while (pc < bc_len && row_ok)
                         {
@@ -24648,6 +24930,9 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
                                     {
                                         wf_soa_copy_warm(out_k + on, out_d + on, bks + rel, bds + rel, rl);
                                     }
+#if BUSTER_WF_DBG
+                                    wf_dbg_fill_u32(out_p + on, row_inv, rl);
+#endif
                                     on += rl;
                                     break;
                                 }
@@ -24675,6 +24960,16 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
                                         {
                                             wf_soa_copy_warm(out_k + on, out_d + on, sa.exp_k[pay] + es, sa.exp_d[pay] + es, al);
                                         }
+#if BUSTER_WF_DBG
+                                        if (sa.exp_p[pay] != NULL)
+                                        {
+                                            wf_dbg_copy_u32(out_p + on, sa.exp_p[pay] + es, al);
+                                        }
+                                        else
+                                        {
+                                            wf_dbg_fill_u32(out_p + on, row_inv, al);
+                                        }
+#endif
                                         on += al;
                                         if (BUSTER_UNLIKELY((tmpl->flags & BUSTER_WF_TMPL_PARAM_CALL) != 0u &&
                                                              wf_pp_tok_is_active_func(eng, out_k[on - 1u], out_d[on - 1u])))
@@ -24700,6 +24995,9 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
                                     }
                                     out_k[on] = WF_TOK_STR;
                                     out_d[on] = sd;
+#if BUSTER_WF_DBG
+                                    out_p[on] = row_inv;
+#endif
                                     on += 1u;
                                     break;
                                 }
@@ -24720,12 +25018,18 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
                                         }
                                         out_k[on] = WF_TOK_STR;
                                         out_d[on] = sd;
+#if BUSTER_WF_DBG
+                                        out_p[on] = row_inv;
+#endif
                                         on += 1u;
                                     }
                                     else if (sa.exp_e[pay] - sa.exp_s[pay] <= 1u)
                                     {
                                         out_k[on] = WF_TOK_STR;
                                         out_d[on] = wf_pp_stringify_soa_cold(eng, sa.exp_k[pay], sa.exp_d[pay], sa.exp_s[pay], sa.exp_e[pay], false);
+#if BUSTER_WF_DBG
+                                        out_p[on] = row_inv;
+#endif
                                         on += 1u;
                                     }
                                     else
@@ -24744,6 +25048,9 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
                                     break;
                             }
                         }
+#if BUSTER_WF_DBG
+                        ctx->inv_pos = outer_inv;
+#endif
                         ctx->active_cnt -= 1u;
                         ctx->active_bloom = prev_bloom;
                     }
@@ -24793,6 +25100,9 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
             }
             out_k[on] = rk;
             out_d[on] = src_d[i];
+#if BUSTER_WF_DBG
+            out_p[on] = src_p != NULL ? src_p[i] : outer_inv;
+#endif
             on += 1u;
             i += 1u;
         }
@@ -24837,6 +25147,11 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
     {
         uint8_t ak0 = 0u;
         uint32_t ad0 = 0u;
+#if BUSTER_WF_DBG
+        const uint32_t* const src_p = ctx->src_p;
+        uint32_t* const out_p = ctx->out_p;
+        uint32_t ap0 = ctx->inv_pos;
+#endif
         bool have_single = false;
         const uint32_t saved_depth = ctx->scr_depth;
         if ((arg_mac_mask & 1u) == 0u)
@@ -24845,6 +25160,9 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
             {
                 ak0 = src_k[arg_s[0]];
                 ad0 = src_d[arg_s[0]];
+#if BUSTER_WF_DBG
+                ap0 = src_p != NULL ? src_p[arg_s[0]] : ctx->inv_pos;
+#endif
                 if (ak0 == WF_TOK_MACRO_IDENT)
                 {
                     ak0 = wf_pp_base_kind_for_eng(eng, ad0);
@@ -24864,18 +25182,32 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
             {
                 ak0 = rk;
                 ad0 = rd;
+#if BUSTER_WF_DBG
+                ap0 = src_p != NULL ? src_p[arg_s[0]] : ctx->inv_pos;
+#endif
                 have_single = true;
             }
             else if (ctx->scr_depth + 1u < 16u)
             {
-                uint8_t* const tkb = ctx->scr_base + ctx->scr_depth * 81920u;
+                uint8_t* const tkb = ctx->scr_base + ctx->scr_depth * BUSTER_WF_SOA_SCR_STRIDE;
                 uint32_t* const tdb = (uint32_t*)(tkb + 16384u);
+#if BUSTER_WF_DBG
+                uint32_t* const tpb = (uint32_t*)(tkb + 81920u);
+                ctx->out_p = tpb;
+#endif
                 ctx->scr_depth += 1u;
                 uint32_t ee = 0u;
-                if (wf_pp_expand_range_soa(ctx, src_k, src_d, arg_s[0], arg_e[0], src_is_body, tkb, tdb, &ee, 16320u) && ee == 1u)
+                const bool e_ok = wf_pp_expand_range_soa(ctx, src_k, src_d, arg_s[0], arg_e[0], src_is_body, tkb, tdb, &ee, 16320u);
+#if BUSTER_WF_DBG
+                ctx->out_p = out_p;
+#endif
+                if (e_ok && ee == 1u)
                 {
                     ak0 = tkb[0];
                     ad0 = tdb[0];
+#if BUSTER_WF_DBG
+                    ap0 = tpb[0];
+#endif
                     if (ak0 == WF_TOK_MACRO_IDENT)
                     {
                         ak0 = wf_pp_base_kind_for_eng(eng, ad0);
@@ -24888,8 +25220,13 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
 
         if (have_single)
         {
-            uint8_t* const pk_buf = ctx->scr_base + ctx->scr_depth * 81920u;
+            uint8_t* const pk_buf = ctx->scr_base + ctx->scr_depth * BUSTER_WF_SOA_SCR_STRIDE;
             uint32_t* const pd_buf = (uint32_t*)(pk_buf + 16384u);
+#if BUSTER_WF_DBG
+            uint32_t* const pp_buf = (uint32_t*)(pk_buf + 81920u);
+            const __m512i vinv = _mm512_set1_epi32((int)ctx->inv_pos);
+            const __m512i vap0 = _mm512_set1_epi32((int)ap0);
+#endif
             ctx->scr_depth += 1u;
             const uint32_t bn = mac->tok_count;
             const uint8_t* const bks = eng->pp_tok_kind + mac->tok_start;
@@ -24916,6 +25253,12 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
                 _mm512_storeu_si512((void*)(pd_buf + bi + 16u), _mm512_mask_blend_epi32((__mmask16)(pm64 >> 16), _mm512_loadu_si512((const void*)(bds + bi + 16u)), vad));
                 _mm512_storeu_si512((void*)(pd_buf + bi + 32u), _mm512_mask_blend_epi32((__mmask16)(pm64 >> 32), _mm512_loadu_si512((const void*)(bds + bi + 32u)), vad));
                 _mm512_storeu_si512((void*)(pd_buf + bi + 48u), _mm512_mask_blend_epi32((__mmask16)(pm64 >> 48), _mm512_loadu_si512((const void*)(bds + bi + 48u)), vad));
+#if BUSTER_WF_DBG
+                _mm512_storeu_si512((void*)(pp_buf + bi), _mm512_mask_blend_epi32((__mmask16)pm64, vinv, vap0));
+                _mm512_storeu_si512((void*)(pp_buf + bi + 16u), _mm512_mask_blend_epi32((__mmask16)(pm64 >> 16), vinv, vap0));
+                _mm512_storeu_si512((void*)(pp_buf + bi + 32u), _mm512_mask_blend_epi32((__mmask16)(pm64 >> 32), vinv, vap0));
+                _mm512_storeu_si512((void*)(pp_buf + bi + 48u), _mm512_mask_blend_epi32((__mmask16)(pm64 >> 48), vinv, vap0));
+#endif
                 bi += 64u;
             }
             for (; sub_ok && bi < bn; bi += 1u)
@@ -24928,6 +25271,9 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
                 }
                 pk_buf[bi] = is_p ? ak0 : bks[bi];
                 pd_buf[bi] = is_p ? ad0 : bds[bi];
+#if BUSTER_WF_DBG
+                pp_buf[bi] = is_p ? ap0 : ctx->inv_pos;
+#endif
             }
             if (!sub_ok)
             {
@@ -24940,7 +25286,13 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
                 const uint64_t prev_bloom = ctx->active_bloom;
                 ctx->active_ids[ctx->active_cnt++] = mac->ident_id;
                 ctx->active_bloom = prev_bloom | (UINT64_C(1) << (mac->ident_id & 63u));
+#if BUSTER_WF_DBG
+                ctx->src_p = pp_buf;
+#endif
                 bool xok = wf_pp_expand_xlist_soa_cold(ctx, pk_buf, pd_buf, 0u, bn, out_k, out_d, &on, out_cap);
+#if BUSTER_WF_DBG
+                ctx->src_p = src_p;
+#endif
                 ctx->active_cnt -= 1u;
                 ctx->active_bloom = prev_bloom;
                 ctx->scr_depth = saved_depth;
@@ -24984,6 +25336,10 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
     const uint32_t src_end = src_end_flags & UINT32_C(0x7fffffff);
     uint8_t* const out_k = ctx->out_k;
     uint32_t* const out_d = ctx->out_d;
+#if BUSTER_WF_DBG
+    uint32_t* const out_p = ctx->out_p;
+    const uint32_t* const src_p = ctx->src_p;
+#endif
     const uint32_t out_cap = ctx->out_cap;
     const uint32_t saved_depth = ctx->scr_depth;
     WfSoaArgs sa;
@@ -25002,6 +25358,9 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
         const uint16_t prescan_mask = (uint16_t)(tmpl->exp_pmask & arg_mac_mask);
         uint8_t* pk_buf = NULL;
         uint32_t* pd_buf = NULL;
+#if BUSTER_WF_DBG
+        uint32_t* pp_buf = NULL;
+#endif
         uint32_t pused = 0u;
         if (prescan_mask != 0u)
         {
@@ -25011,8 +25370,11 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
             }
             else
             {
-                pk_buf = ctx->scr_base + ctx->scr_depth * 81920u;
+                pk_buf = ctx->scr_base + ctx->scr_depth * BUSTER_WF_SOA_SCR_STRIDE;
                 pd_buf = (uint32_t*)(pk_buf + 16384u);
+#if BUSTER_WF_DBG
+                pp_buf = (uint32_t*)(pk_buf + 81920u);
+#endif
                 ctx->scr_depth += 1u;
             }
         }
@@ -25022,8 +25384,15 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
             {
                 const uint32_t es = pused;
                 uint32_t ee = es;
-                if (!wf_pp_expand_range_soa(ctx, src_k, src_d, sa.arg_s[p], sa.arg_e[p], src_is_body,
-                                            pk_buf, pd_buf, &ee, 16320u))
+#if BUSTER_WF_DBG
+                ctx->out_p = pp_buf;
+#endif
+                const bool p_ok = wf_pp_expand_range_soa(ctx, src_k, src_d, sa.arg_s[p], sa.arg_e[p], src_is_body,
+                                                         pk_buf, pd_buf, &ee, 16320u);
+#if BUSTER_WF_DBG
+                ctx->out_p = out_p;
+#endif
+                if (!p_ok)
                 {
                     prep_ok = false;
                     break;
@@ -25036,6 +25405,9 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
                 pused = ee;
                 sa.exp_k[p] = pk_buf;
                 sa.exp_d[p] = pd_buf;
+#if BUSTER_WF_DBG
+                sa.exp_p[p] = pp_buf;
+#endif
                 sa.exp_s[p] = es;
                 sa.exp_e[p] = ee;
             }
@@ -25043,6 +25415,9 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
             {
                 sa.exp_k[p] = src_k;
                 sa.exp_d[p] = src_d;
+#if BUSTER_WF_DBG
+                sa.exp_p[p] = src_p;
+#endif
                 sa.exp_s[p] = sa.arg_s[p];
                 sa.exp_e[p] = sa.arg_e[p];
             }
@@ -25095,6 +25470,9 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
                     {
                         wf_soa_copy_warm(out_k + on, out_d + on, bks + rel, bds + rel, rl);
                     }
+#if BUSTER_WF_DBG
+                    wf_dbg_fill_u32(out_p + on, ctx->inv_pos, rl);
+#endif
                     on += rl;
                 }
                 else
@@ -25122,6 +25500,16 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
                         {
                             wf_soa_copy_warm(out_k + on, out_d + on, sa.exp_k[pid] + es, sa.exp_d[pid] + es, al);
                         }
+#if BUSTER_WF_DBG
+                        if (sa.exp_p[pid] != NULL)
+                        {
+                            wf_dbg_copy_u32(out_p + on, sa.exp_p[pid] + es, al);
+                        }
+                        else
+                        {
+                            wf_dbg_fill_u32(out_p + on, ctx->inv_pos, al);
+                        }
+#endif
                         on += al;
                     }
                 }
@@ -25158,6 +25546,9 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
                         {
                             wf_soa_copy_warm(out_k + on, out_d + on, bks + rel, bds + rel, rl);
                         }
+#if BUSTER_WF_DBG
+                        wf_dbg_fill_u32(out_p + on, ctx->inv_pos, rl);
+#endif
                         on += rl;
                         break;
                     }
@@ -25185,6 +25576,16 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
                             {
                                 wf_soa_copy_warm(out_k + on, out_d + on, sa.exp_k[pay] + es, sa.exp_d[pay] + es, al);
                             }
+#if BUSTER_WF_DBG
+                            if (sa.exp_p[pay] != NULL)
+                            {
+                                wf_dbg_copy_u32(out_p + on, sa.exp_p[pay] + es, al);
+                            }
+                            else
+                            {
+                                wf_dbg_fill_u32(out_p + on, ctx->inv_pos, al);
+                            }
+#endif
                             on += al;
                             if (BUSTER_UNLIKELY((tmpl->flags & BUSTER_WF_TMPL_PARAM_CALL) != 0u &&
                                                  wf_pp_tok_is_active_func(eng, out_k[on - 1u], out_d[on - 1u])))
@@ -25210,6 +25611,9 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
                         }
                         out_k[on] = WF_TOK_STR;
                         out_d[on] = sd;
+#if BUSTER_WF_DBG
+                        out_p[on] = ctx->inv_pos;
+#endif
                         on += 1u;
                         break;
                     }
@@ -25230,12 +25634,18 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
                             }
                             out_k[on] = WF_TOK_STR;
                             out_d[on] = sd;
+#if BUSTER_WF_DBG
+                            out_p[on] = ctx->inv_pos;
+#endif
                             on += 1u;
                         }
                         else if (sa.exp_e[pay] - sa.exp_s[pay] <= 1u)
                         {
                             out_k[on] = WF_TOK_STR;
                             out_d[on] = wf_pp_stringify_soa_cold(eng, sa.exp_k[pay], sa.exp_d[pay], sa.exp_s[pay], sa.exp_e[pay], false);
+#if BUSTER_WF_DBG
+                            out_p[on] = ctx->inv_pos;
+#endif
                             on += 1u;
                         }
                         else
@@ -25259,6 +25669,9 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
                         }
 #endif
                         wf_pp_emit_dyn_soa(eng, (uint8_t)pay, wf_pp_ctx_inv_soff(ctx), out_k, out_d, on);
+#if BUSTER_WF_DBG
+                        out_p[on] = ctx->inv_pos;
+#endif
                         on += 1u;
                         break;
                     }
@@ -25274,7 +25687,14 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
                         const uint8_t mk1 = WF_TOK_MACRO_IDENT;
                         const uint32_t on_before = on;
                         ctx->out_n = on;
-                        if (wf_pp_exec_mac_soa(ctx, omid, &mk1, &oid, 0u, 1u) == UINT32_MAX)
+#if BUSTER_WF_DBG
+                        ctx->src_p = NULL;
+#endif
+                        const uint32_t call_res = wf_pp_exec_mac_soa(ctx, omid, &mk1, &oid, 0u, 1u);
+#if BUSTER_WF_DBG
+                        ctx->src_p = src_p;
+#endif
+                        if (call_res == UINT32_MAX)
                         {
                             exec_ok = false;
                             break;
@@ -25665,6 +26085,15 @@ static uint32_t wf_pp_exec_mac_soa(
     const uint32_t src_end = src_end_flags & UINT32_C(0x7fffffff);
     uint8_t* const out_k = ctx->out_k;
     uint32_t* const out_d = ctx->out_d;
+#if BUSTER_WF_DBG
+    uint32_t* const out_p = ctx->out_p;
+    const uint32_t* const src_p = ctx->src_p;
+    const uint32_t saved_inv_pos = ctx->inv_pos;
+    if (src_p != NULL)
+    {
+        ctx->inv_pos = src_p[in_i];
+    }
+#endif
     const uint32_t out_cap = ctx->out_cap;
     uint32_t res_next = UINT32_MAX;
     bool done = (BUSTER_UNLIKELY(ctx->active_cnt >= 16u) != 0);
@@ -25704,6 +26133,9 @@ static uint32_t wf_pp_exec_mac_soa(
                 {
                     out_k[on] = term->single_kind;
                     out_d[on] = term->single_data;
+#if BUSTER_WF_DBG
+                    out_p[on] = ctx->inv_pos;
+#endif
                     if (BUSTER_UNLIKELY(term->single_kind == WF_TOK_FLOAT))
                     {
                         ctx->saw_float = true;
@@ -25740,6 +26172,9 @@ static uint32_t wf_pp_exec_mac_soa(
         if (!(mac->dyn_kind == 3u && ctx->active_cnt != 0u) && plain && on < out_cap)
         {
             wf_pp_emit_dyn_soa(eng, mac->dyn_kind, wf_pp_ctx_inv_soff(ctx), out_k, out_d, on);
+#if BUSTER_WF_DBG
+            out_p[on] = ctx->inv_pos;
+#endif
             ctx->out_n = on + 1u;
             if (ctx->active_cnt == 0u)
             {
@@ -25763,6 +26198,9 @@ static uint32_t wf_pp_exec_mac_soa(
                 const uint32_t on = ctx->out_n;
                 out_k[on] = wf_pp_base_kind_for_eng(eng, mac->ident_id);
                 out_d[on] = src_d[in_i];
+#if BUSTER_WF_DBG
+                out_p[on] = ctx->inv_pos;
+#endif
                 ctx->out_n = on + 1u;
                 res_next = in_i + 1u;
             }
@@ -25782,6 +26220,9 @@ static uint32_t wf_pp_exec_mac_soa(
                     const uint32_t on = ctx->out_n;
                     out_k[on] = wf_pp_base_kind_for_eng(eng, mac->ident_id);
                     out_d[on] = src_d[in_i];
+#if BUSTER_WF_DBG
+                    out_p[on] = ctx->inv_pos;
+#endif
                     ctx->out_n = on + 1u;
                     res_next = in_i + 1u;
                 }
@@ -25884,6 +26325,9 @@ static uint32_t wf_pp_exec_mac_soa(
                     {
                         wf_soa_copy_warm(out_k + on, out_d + on, eng->pp_tok_kind + fs, eng->pp_tok_data + fs, fn);
                     }
+#if BUSTER_WF_DBG
+                    wf_dbg_fill_u32(out_p + on, ctx->inv_pos, fn);
+#endif
                     ctx->out_n = on + fn;
                 }
                 if ((mac->cached_has_flt & BUSTER_WF_CF_FLT) != 0u)
@@ -25986,6 +26430,9 @@ static uint32_t wf_pp_exec_mac_soa(
                                 {
                                     wf_soa_copy_warm(out_k + on, out_d + on, bks + rel, bds + rel, rl);
                                 }
+#if BUSTER_WF_DBG
+                                wf_dbg_fill_u32(out_p + on, ctx->inv_pos, rl);
+#endif
                                 on += rl;
                             }
                             else
@@ -26013,6 +26460,16 @@ static uint32_t wf_pp_exec_mac_soa(
                                     {
                                         wf_soa_copy_warm(out_k + on, out_d + on, src_k + as, src_d + as, al);
                                     }
+#if BUSTER_WF_DBG
+                                    if (src_p != NULL)
+                                    {
+                                        wf_dbg_copy_u32(out_p + on, src_p + as, al);
+                                    }
+                                    else
+                                    {
+                                        wf_dbg_fill_u32(out_p + on, ctx->inv_pos, al);
+                                    }
+#endif
                                     on += al;
                                 }
                             }
@@ -26058,9 +26515,15 @@ static uint32_t wf_pp_exec_mac_soa(
         const uint64_t prev_bloom = ctx->active_bloom;
         ctx->active_ids[ctx->active_cnt++] = mac->ident_id;
         ctx->active_bloom = prev_bloom | (UINT64_C(1) << (mac->ident_id & 63u));
+#if BUSTER_WF_DBG
+        ctx->src_p = NULL;
+#endif
         bool xok = wf_pp_expand_xlist_soa_cold(ctx, eng->pp_tok_kind, eng->pp_tok_data,
                                                mac->tok_start, mac->tok_start + mac->tok_count,
                                                out_k, out_d, &on, out_cap);
+#if BUSTER_WF_DBG
+        ctx->src_p = src_p;
+#endif
         ctx->active_cnt -= 1u;
         ctx->active_bloom = prev_bloom;
         if (xok && on > on0 && in_i + 1u < src_end && src_k[in_i + 1u] == WF_TOK_LPAREN)
@@ -26125,6 +26588,9 @@ static uint32_t wf_pp_exec_mac_soa(
         }
     }
 
+#if BUSTER_WF_DBG
+    ctx->inv_pos = saved_inv_pos;
+#endif
     ctx->active_cnt = alias_saved_cnt;
     ctx->active_bloom = alias_saved_bloom;
     return res_next;
@@ -26138,6 +26604,9 @@ static uint32_t wf_pp_spill_run_cold(
     const uint32_t max_tile = BUSTER_WF_TILE_MAX - 64u;
     uint32_t ton = out_n;
     bool tsp = st->spilled;
+#if BUSTER_WF_DBG
+    st->spill_src_p = st->src_p + in_i;
+#endif
     wf_pp_emit_or_spill_soa_cold(eng, st->out_k, st->out_d, &ton, max_tile, &tsp, st->src_k + in_i, st->src_d + in_i, n);
     st->spilled = tsp;
     return ton;
@@ -26189,10 +26658,16 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
         {
             out_k[out_n] = sk;
             out_d[out_n] = sd;
+#if BUSTER_WF_DBG
+            st->out_p[out_n] = st->src_p[in_i];
+#endif
             out_n += 1u;
         }
         else
         {
+#if BUSTER_WF_DBG
+            st->spill_src_p = st->src_p + in_i;
+#endif
             wf_pp_emit_or_spill_soa_cold(eng, out_k, out_d, &out_n, max_tile, &spilled, &sk, &sd, 1u);
         }
         st->out_n = out_n;
@@ -26214,6 +26689,11 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
         ctx.p2 = st;
         ctx.out_k = out_k;
         ctx.out_d = out_d;
+#if BUSTER_WF_DBG
+        ctx.out_p = st->out_p;
+        ctx.src_p = st->src_p;
+        ctx.inv_pos = st->src_p[in_i];
+#endif
         ctx.out_n = out_n;
         ctx.out_cap = max_tile;
         ctx.top_in_i = in_i;
@@ -26284,6 +26764,9 @@ static __attribute__((noinline)) uint32_t wf_pp_detach_tail_cold(
     if (rem > 0u)
     {
         wf_soa_copy_warm(tile->alt_kind, tile->alt_data, tile->kind + pos, tile->data + pos, rem);
+#if BUSTER_WF_DBG
+        wf_dbg_copy_u32(tile->alt_pos, tile->pos + pos, rem);
+#endif
     }
     memset(tile->alt_kind + rem, 0, BUSTER_WF_TILE_PAD);
     return rem;
@@ -26317,6 +26800,13 @@ static uint32_t wf_pp_finish_defer_cold(
         {
             const uint32_t ti = st->defer_raw_pos + di;
             const uint32_t orig_ti = src_base + ti;
+#if BUSTER_WF_DBG
+            const uint32_t dsoff = st->src_p[ti];
+            while (rdl < tile->dyn_line_count && tile->dyn_line_idx[rdl] < orig_ti)
+            {
+                rdl += 1u;
+            }
+#else
             uint32_t dsoff = 0u;
             while (rdl < tile->dyn_line_count && tile->dyn_line_idx[rdl] < orig_ti)
             {
@@ -26326,6 +26816,7 @@ static uint32_t wf_pp_finish_defer_cold(
             {
                 dsoff = tile->dyn_line_off[rdl];
             }
+#endif
             seg_in[di] = (WfPpTok){
                 .kind = src_k[ti],
                 .len = 0u,
@@ -26348,10 +26839,18 @@ static uint32_t wf_pp_finish_defer_cold(
             eng->pp_deferred_pos = w;
             for (uint32_t di = 0u; di < raw_def_n; di += 1u)
             {
+#if BUSTER_WF_DBG
+                if (seg_in[di].src_off != 0u && wf_id_needs_dyn_line(eng, seg_in[di].data, seg_in[di].kind))
+                {
+                    wf_tile_record_dyn_line_cold(eng, w, seg_in[di].src_off);
+                }
+                st->out_p[w] = seg_in[di].src_off;
+#else
                 if (seg_in[di].src_off != 0u)
                 {
                     wf_tile_record_dyn_line_cold(eng, w, seg_in[di].src_off);
                 }
+#endif
                 out_k[w] = seg_in[di].kind;
                 out_d[w] = seg_in[di].data;
                 w += 1u;
@@ -26391,6 +26890,9 @@ static uint32_t wf_pp_finish_defer_cold(
                 }
                 out_k[w] = dt.kind;
                 out_d[w] = dt.data;
+#if BUSTER_WF_DBG
+                st->out_p[w] = dt.src_off;
+#endif
                 w += 1u;
             }
         }
@@ -26436,6 +26938,11 @@ static uint64_t wf_pp_tag7_burst_cold(
     const uint32_t src_end = st->count;
     uint8_t* const out_k = st->out_k;
     uint32_t* const out_d = st->out_d;
+#if BUSTER_WF_DBG
+    const uint32_t* const src_p = st->src_p;
+    uint32_t* const out_p = st->out_p;
+    const __m512i v_pos_idx = _mm512_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14, 0, 0, 0, 0, 0, 0, 0, 0);
+#endif
     const uint32_t out_cap = BUSTER_WF_TILE_MAX - 64u;
     const uint8_t b0k = (uint8_t)(mf64 >> 8);
     const uint32_t b0d = (uint32_t)(mf64 >> 32);
@@ -26498,6 +27005,10 @@ static uint64_t wf_pp_tag7_burst_cold(
                         const __m256i vd_out = _mm256_unpacklo_epi32(
                             v_b0d, _mm256_permute4x64_epi64(_mm256_castsi128_si256(vargs), 0x50));
                         _mm256_storeu_si256((__m256i*)(out_d + out_n), vd_out);
+#if BUSTER_WF_DBG
+                        const __m512i vp16 = _mm512_loadu_si512((const void*)(src_p + in_i));
+                        _mm256_storeu_si256((__m256i*)(out_p + out_n), _mm512_castsi512_si256(_mm512_permutexvar_epi32(v_pos_idx, vp16)));
+#endif
                         out_n += 8u;
                         in_i += 16u;
                         n_burst += 4u;
@@ -26532,6 +27043,10 @@ static uint64_t wf_pp_tag7_burst_cold(
                                     (int)b0d, (int)(uint32_t)(m2 >> 32),
                                     (int)b0d, (int)(uint32_t)(m3 >> 32));
                                 _mm256_storeu_si256((__m256i*)(out_d + out_n), vd_out);
+#if BUSTER_WF_DBG
+                                const __m512i vp16 = _mm512_loadu_si512((const void*)(src_p + in_i));
+                                _mm256_storeu_si256((__m256i*)(out_p + out_n), _mm512_castsi512_si256(_mm512_permutexvar_epi32(v_pos_idx, vp16)));
+#endif
                                 out_n += 8u;
                                 in_i += 16u;
                                 n_burst += 4u;
@@ -26590,11 +27105,17 @@ static uint64_t wf_pp_tag7_burst_cold(
                 }
                 out_k[out_n] = b0k;
                 out_d[out_n] = b0d;
+#if BUSTER_WF_DBG
+                out_p[out_n] = src_p[in_i];
+#endif
                 out_n += 1u;
                 if (BUSTER_LIKELY(emit_arg))
                 {
                     out_k[out_n] = ak0;
                     out_d[out_n] = ad0;
+#if BUSTER_WF_DBG
+                    out_p[out_n] = src_p[in_i + 2u];
+#endif
                     out_n += 1u;
                     n_burst_toks += 2u;
                 }
@@ -26624,6 +27145,9 @@ static uint64_t wf_pp_tag7_burst_cold(
                 n_single += 1u;
                 out_k[out_n] = gk;
                 out_d[out_n] = (uint32_t)(gmf >> 32);
+#if BUSTER_WF_DBG
+                out_p[out_n] = src_p[in_i];
+#endif
                 if (BUSTER_UNLIKELY(gk == WF_TOK_FLOAT))
                 {
                     tile->saw_float = true;
@@ -26644,6 +27168,9 @@ static uint64_t wf_pp_tag7_burst_cold(
         }
         out_k[out_n] = rk;
         out_d[out_n] = src_d[in_i];
+#if BUSTER_WF_DBG
+        out_p[out_n] = src_p[in_i];
+#endif
         out_n += 1u;
         in_i += 1u;
         gap += 1u;
@@ -26774,6 +27301,13 @@ static uint64_t wf_pp_tag8_patch_fast(
                 _mm512_storeu_si512((void*)(out_d + out_n), _mm512_loadu_si512((const void*)bds));
                 _mm512_storeu_si512((void*)(out_d + out_n + 16u), _mm512_loadu_si512((const void*)(bds + 16u)));
             }
+#if BUSTER_WF_DBG
+            const uint32_t* const src_p = st->src_p;
+            uint32_t* const out_p = st->out_p;
+            const uint32_t p0 = src_p[in_i + 2u];
+            const uint32_t p1 = is_2p ? src_p[in_i + 4u] : 0u;
+            wf_dbg_fill_u32(out_p + out_n, src_p[in_i], tbn);
+#endif
             uint64_t pi = tmpl->patch_info;
             do
             {
@@ -26783,6 +27317,9 @@ static uint64_t wf_pp_tag8_patch_fast(
                 const bool is_p1 = ((b >> 5) & 1u) != 0u;
                 out_k[out_n + pos] = is_p1 ? k1 : k0;
                 out_d[out_n + pos] = is_p1 ? d1 : d0;
+#if BUSTER_WF_DBG
+                out_p[out_n + pos] = is_p1 ? p1 : p0;
+#endif
             } while (pi != 0u);
             if (BUSTER_UNLIKELY((tk & 0x80u) != 0u))
             {
@@ -26824,6 +27361,9 @@ static uint32_t wf_pp_expand_raw_rec_cold(
                 if (BUSTER_LIKELY(out_n + n <= out_cap_eff))
                 {
                     wf_soa_copy_warm(out_k + out_n, out_d + out_n, src_k + in_i, src_d + in_i, n);
+#if BUSTER_WF_DBG
+                    wf_dbg_copy_u32(eng->pp_p2_state.out_p + out_n, eng->pp_p2_state.src_p + in_i, n);
+#endif
                     out_n += n;
                 }
                 else
@@ -26889,6 +27429,10 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
     WfTile* const tile = eng->tile;
     uint8_t* const out_k = tile->kind;
     uint32_t* const out_d = tile->data;
+#if BUSTER_WF_DBG
+    const uint32_t* const src_p = tile->alt_pos;
+    uint32_t* const out_p = tile->pos;
+#endif
     bool finished = false;
     if (BUSTER_LIKELY(src_end != 0u))
     {
@@ -26902,6 +27446,10 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
         st->src_d = src_d;
         st->out_k = out_k;
         st->out_d = out_d;
+#if BUSTER_WF_DBG
+        st->src_p = src_p;
+        st->out_p = out_p;
+#endif
         st->is_eof = is_eof;
         st->spilled = false;
         st->inited = false;
@@ -26939,6 +27487,12 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
                     _mm512_storeu_si512((void*)(out_d + out_n + 16u), _mm512_loadu_si512((const void*)(src_d + win_base + 16u)));
                     _mm512_storeu_si512((void*)(out_d + out_n + 32u), _mm512_loadu_si512((const void*)(src_d + win_base + 32u)));
                     _mm512_storeu_si512((void*)(out_d + out_n + 48u), _mm512_loadu_si512((const void*)(src_d + win_base + 48u)));
+#if BUSTER_WF_DBG
+                    _mm512_storeu_si512((void*)(out_p + out_n), _mm512_loadu_si512((const void*)(src_p + win_base)));
+                    _mm512_storeu_si512((void*)(out_p + out_n + 16u), _mm512_loadu_si512((const void*)(src_p + win_base + 16u)));
+                    _mm512_storeu_si512((void*)(out_p + out_n + 32u), _mm512_loadu_si512((const void*)(src_p + win_base + 32u)));
+                    _mm512_storeu_si512((void*)(out_p + out_n + 48u), _mm512_loadu_si512((const void*)(src_p + win_base + 48u)));
+#endif
 
                     while (m_left != 0u)
                     {
@@ -27024,6 +27578,9 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
                             {
                                 out_k[out_n] = tk;
                                 out_d[out_n] = td;
+#if BUSTER_WF_DBG
+                                out_p[out_n] = src_p[in_i];
+#endif
                                 if (BUSTER_UNLIKELY(tk == WF_TOK_FLOAT))
                                 {
                                     tile->saw_float = true;
@@ -27071,6 +27628,9 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
                                             {
                                                 wf_soa_copy_warm(out_k + out_n, out_d + out_n, eng->pp_tok_kind + fs, eng->pp_tok_data + fs, fn);
                                             }
+#if BUSTER_WF_DBG
+                                            wf_dbg_fill_u32(out_p + out_n, src_p[in_i], fn);
+#endif
                                             out_n += fn;
                                         }
                                         if (BUSTER_UNLIKELY((tk & 0x80u) != 0u))
@@ -27103,6 +27663,9 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
                                         {
                                             wf_soa_copy_warm(out_k + out_n, out_d + out_n, eng->pp_tok_kind + fs, eng->pp_tok_data + fs, fn);
                                         }
+#if BUSTER_WF_DBG
+                                        wf_dbg_fill_u32(out_p + out_n, src_p[in_i], fn);
+#endif
                                         out_n += fn;
                                     }
                                     if (BUSTER_UNLIKELY((tk & 0x80u) != 0u))

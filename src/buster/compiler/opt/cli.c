@@ -318,14 +318,9 @@ static bool wf_opt_cli_take(WfCli* cli, WfOptCfg* cfg, int argc, char** argv, in
     {
         cfg->pie = false;
     }
-    else if (strcmp(a, "-g0") == 0)
+    else if (wf_cli_take_debug_opt(cli, a))
     {
-        cfg->debug_info = false;
-    }
-    else if (strcmp(a, "-g") == 0 || strcmp(a, "-g1") == 0 || strcmp(a, "-g2") == 0 || strcmp(a, "-g3") == 0 ||
-             strcmp(a, "-ggdb") == 0 || wf_cli_starts_with(a, "-gdwarf"))
-    {
-        cfg->debug_info = true;
+        cfg->debug_info = cli->dbg_level != 0u;
     }
     else if (a[0] == '-' && a[1] == 'm' && a[2] != '\0')
     {

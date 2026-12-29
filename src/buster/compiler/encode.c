@@ -543,6 +543,11 @@ static uint32_t wf_encode_flush_sib_cold(
     _mm512_store_si512((void*)slo_arr, out_lo);
     _mm512_store_si512((void*)shi_arr, out_hi);
     _mm_store_si128((__m128i*)slen_arr, len_b16);
+#if BUSTER_WF_DBG
+    uint8_t dbg_len[16] __attribute__((aligned(16)));
+    uint32_t dbg_lbl_bits = 0u;
+    uint32_t dbg_jmp_bits = 0u;
+#endif
     for (uint32_t lane = 0u; lane < 16u; lane += 1u)
     {
         const uint64_t mop = eng->mops[b + lane];
@@ -579,6 +584,9 @@ static uint32_t wf_encode_flush_sib_cold(
             memcpy(text_base + text_pos, insn, ilen);
             text_pos += ilen;
         }
+#if BUSTER_WF_DBG
+        dbg_len[lane] = (uint8_t)emit_len;
+#endif
         if ((fl & 7u) != 0u)
         {
             if ((fl & BUSTER_WF_MOP_FLAG_LABEL) != 0u)
@@ -591,6 +599,9 @@ static uint32_t wf_encode_flush_sib_cold(
                 else
                 {
                     eng->label_off[imm] = insn_off;
+#if BUSTER_WF_DBG
+                    dbg_lbl_bits |= 1u << lane;
+#endif
                 }
             }
             else if ((fl & BUSTER_WF_MOP_FLAG_BRANCH) != 0u)
@@ -599,6 +610,12 @@ static uint32_t wf_encode_flush_sib_cold(
                 {
                     const uint32_t disp_off = insn_off + emit_len - 4u;
                     patches[pc++] = (WfBranchPatch){ .text_off = disp_off, .label_id = imm };
+#if BUSTER_WF_DBG
+                    if (op != WF_MOP_LEA_RIP)
+                    {
+                        dbg_jmp_bits |= 1u << lane;
+                    }
+#endif
                 }
                 else
                 {
@@ -623,6 +640,10 @@ static uint32_t wf_encode_flush_sib_cold(
             }
         }
     }
+#if BUSTER_WF_DBG
+    wf_dbg_note_batch_wk(wf_dbg_get_wk(eng), b, _mm_load_si128((const __m128i*)dbg_len),
+                         (uint16_t)dbg_lbl_bits, (uint16_t)dbg_jmp_bits);
+#endif
     *pc_io = pc;
     *rc_io = rc;
     return text_pos;
@@ -821,6 +842,14 @@ static void wf_encode_flush(WfEngine* eng)
                 _mm512_mask_storeu_epi64((void*)(eng->mops + total + 8u), km1, vz);
             }
         }
+#if BUSTER_WF_DBG
+        wf_dbg_tag_pending_prolog_end(eng, eng->mops, total, WF_MOP_NOP, BUSTER_WF_MOP_FLAG_LABEL, BUSTER_WF_MOP_FLAG_RAW);
+        if (tail_rem != 0u)
+        {
+            const __mmask16 km_t = (__mmask16)((1u << tail_rem) - 1u);
+            _mm512_mask_storeu_epi32((void*)(eng->mop_pos + total), km_t, _mm512_set1_epi32((int)BUSTER_WF_DBG_POS_NONE));
+        }
+#endif
 
         const __m512i lut_lwfmt = _mm512_load_si512((const void*)wf_enc_lwfmt);
         const __m512i lut_op0 = _mm512_load_si512((const void*)wf_enc_op0);
@@ -835,6 +864,10 @@ static void wf_encode_flush(WfEngine* eng)
 
         uint8_t* const text_base = eng->text;
         uint32_t text_pos = eng->text_used;
+#if BUSTER_WF_DBG
+        const uint32_t dbg_start_text_pos = text_pos;
+        WfDbgWork* const dbg_wk = wf_dbg_get_wk(eng);
+#endif
         WfBranchPatch* patches = eng->patches;
         WfObjReloc* relocs = eng->relocs;
         uint32_t patch_cap = eng->patch_cap;
@@ -1142,6 +1175,9 @@ static void wf_encode_flush(WfEngine* eng)
 
                 // 2. Branch patches: branch-free 0..16 patches via inclusive-end - 4 (covers JMP_REL32, JCC_REL32, LEA_RIP)!
                 const __mmask16 km_br = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_BRANCH << 20));
+#if BUSTER_WF_DBG
+                wf_dbg_note_batch_wk(dbg_wk, b, len_b16, (uint16_t)km_lbl, (uint16_t)km_br);
+#endif
                 const __m512i v_br_off = _mm512_add_epi32(_mm512_set1_epi32((int)text_pos - 4), _mm512_cvtepu8_epi32(inc_b16));
                 const __m512i bp0 = _mm512_permutex2var_epi32(v_br_off, v_ilo, v_imm_raw);
                 const __m512i bp1 = _mm512_permutex2var_epi32(v_br_off, v_ihi, v_imm_raw);
@@ -1227,6 +1263,9 @@ static void wf_encode_flush(WfEngine* eng)
             eng->patch_count = pc;
             eng->reloc_count = rc;
             eng->text_used = text_pos;
+#if BUSTER_WF_DBG
+            wf_dbg_record_flush(eng, total, dbg_start_text_pos, WF_MOP_LEA_RIP);
+#endif
             eng->mop_count = 0u;
 #if BUSTER_WF_ENABLE_TRACE
             if (BUSTER_UNLIKELY(eng->census != NULL && eng->census->cfg_in_func != 0u))
@@ -1242,18 +1281,27 @@ static void wf_encode_flush(WfEngine* eng)
 static inline __attribute__((always_inline)) void wf_mop_put(WfEngine* eng, uint32_t idx, uint64_t mop)
 {
     eng->mops[idx] = mop;
+#if BUSTER_WF_DBG
+    eng->mop_pos[idx] = eng->cur_pos;
+#endif
 }
 
 // Single 8-byte AoS MicroOp store (replaces dual 4-byte disp32 stores -> 3x smaller emitter code, 2x fewer store uops!).
 static inline __attribute__((always_inline)) void wf_store_mop32(WfEngine* eng, uint32_t mc, uint32_t lo, uint32_t hi)
 {
     eng->mops[mc] = (uint64_t)lo | ((uint64_t)hi << 32);
+#if BUSTER_WF_DBG
+    eng->mop_pos[mc] = eng->cur_pos;
+#endif
 }
 
 static inline __attribute__((always_inline)) void wf_emit_mop_fast(WfEngine* eng, uint64_t mop)
 {
     const uint32_t c = eng->mop_count;
     eng->mops[c] = mop;
+#if BUSTER_WF_DBG
+    eng->mop_pos[c] = eng->cur_pos;
+#endif
     eng->mop_count = c + 1u;
 }
 
@@ -1269,6 +1317,9 @@ static inline void wf_emit_mop(WfEngine* eng, uint64_t mop)
 {
     const uint32_t c = eng->mop_count;
     eng->mops[c] = mop;
+#if BUSTER_WF_DBG
+    eng->mop_pos[c] = eng->cur_pos;
+#endif
     eng->mop_count = c + 1u;
     if (BUSTER_UNLIKELY(c + 1u >= BUSTER_WF_MOP_MID_FLUSH_AT))
     {
@@ -1304,6 +1355,9 @@ static inline __attribute__((always_inline)) void wf_emit_raw_u64(WfEngine* eng,
     {
         wf_store_mop32(eng, mc, (4u << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), (uint32_t)w);
         wf_store_mop32(eng, mc + 1u, ((n - 4u) << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), (uint32_t)(w >> 32));
+#if BUSTER_WF_DBG
+        eng->mop_pos[mc + 1u] = eng->cur_pos | BUSTER_WF_DBG_POS_CONT;
+#endif
         eng->mop_count = mc + 2u;
         if (BUSTER_UNLIKELY(mc + 2u >= BUSTER_WF_MOP_MID_FLUSH_AT))
         {
@@ -1324,6 +1378,9 @@ static void wf_emit_raw_cold(WfEngine* eng, const uint8_t* bytes, uint32_t n)
             wf_encode_flush(eng);
         }
         uint32_t mc = eng->mop_count;
+#if BUSTER_WF_DBG
+        const uint32_t start_mc = mc;
+#endif
         uint32_t i = 0u;
         while (i + 4u <= n)
         {
@@ -1346,6 +1403,12 @@ static void wf_emit_raw_cold(WfEngine* eng, const uint8_t* bytes, uint32_t n)
             }
             wf_store_mop32(eng, mc++, (rem << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w);
         }
+#if BUSTER_WF_DBG
+        for (uint32_t k = start_mc + 1u; k < mc; k += 1u)
+        {
+            eng->mop_pos[k] |= BUSTER_WF_DBG_POS_CONT;
+        }
+#endif
         eng->mop_count = mc;
         wf_maybe_flush_mops(eng);
     }
@@ -1385,6 +1448,9 @@ static void wf_emit_raw_reloc_cold(WfEngine* eng, const uint8_t* bytes, uint32_t
             };
             uint32_t mc = eng->mop_count;
             wf_mop_put(eng, mc++, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lid));
+#if BUSTER_WF_DBG
+            const uint32_t raw_start = mc;
+#endif
             uint32_t i = 0u;
             while (i + 4u <= n)
             {
@@ -1407,6 +1473,12 @@ static void wf_emit_raw_reloc_cold(WfEngine* eng, const uint8_t* bytes, uint32_t
                 }
                 wf_store_mop32(eng, mc++, (rem << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w);
             }
+#if BUSTER_WF_DBG
+            for (uint32_t k = raw_start + 1u; k < mc; k += 1u)
+            {
+                eng->mop_pos[k] |= BUSTER_WF_DBG_POS_CONT;
+            }
+#endif
             eng->mop_count = mc;
             wf_maybe_flush_mops(eng);
         }
@@ -1723,6 +1795,9 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
                     wf_encode_resolve_eh_pending_cold(eng);
                 }
             }
+#if BUSTER_WF_DBG
+            wf_dbg_flush_tile(eng, labels);
+#endif
         }
     }
 #if BUSTER_WF_ENABLE_TRACE
@@ -4333,8 +4408,19 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         // eng->syms[0] is reserved so valid sym_idx is always >= 1 (never colliding with ident_sym_idx == 0!).
         const uint32_t sym_end = eng->sym_count;
         const uint32_t nuser = (sym_end > 1u ? (sym_end - 1u) : 0u) - left_out_count;
+#if BUSTER_WF_DBG
+        uint32_t dbg_sh_add = 0u;
+        uint32_t dbg_sym_add = 0u;
+        uint32_t dbg_shstr_add = 0u;
+        wf_dbg_plan_elf_cold(eng, eng->text_used, &dbg_sh_add, &dbg_sym_add, &dbg_shstr_add);
+        const bool dbg_has_code = wf_dbg_has_code(eng, eng->text_used);
+        const uint32_t dbg_sym_base = 5u + eng->local_sym_count;
+        const uint32_t local_count = dbg_sym_base + dbg_sym_add;
+        const uint32_t total_syms = 5u + nuser + dbg_sym_add;
+#else
         const uint32_t local_count = 5u + eng->local_sym_count;
         const uint32_t total_syms = 5u + nuser;
+#endif
         const uint32_t kept_drel = eng->data_reloc_count - (xl != NULL ? xl->moved_drel : 0u);
         const bool has_drel = kept_drel != 0u;
         const bool has_tdata = eng->tdata_used != 0u;
@@ -4353,6 +4439,10 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         const uint32_t sh_trel = has_trel ? sh_count++ : 0u;
         const uint32_t sh_extra = sh_count;
         sh_count += xl != NULL ? xl->sh_count : 0u;
+#if BUSTER_WF_DBG
+        const uint32_t sh_dbg = sh_count;
+        sh_count += dbg_sh_add;
+#endif
 
         const uint32_t text_off = 64u;
         const uint32_t rodata_off = wf_elf_rodata_offset(eng);
@@ -4378,7 +4468,12 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             ? ((uint32_t)sizeof(shstrtab) - 1u + (uint32_t)sizeof(wf_eh_shstrtab_tail) - 1u)
             : ((has_tdata || has_tbss) ? ((uint32_t)sizeof(shstrtab) - 1u) : (has_drel ? 99u : 88u));
         const uint32_t shstrtab_std_size = shstrtab_base_size + (has_trel ? (uint32_t)sizeof(tdata_rela_name) : 0u);
-        const uint32_t shstrtab_size = shstrtab_std_size + (xl != NULL ? xl->names_size : 0u);
+        const uint32_t shstrtab_non_dbg_size = shstrtab_std_size + (xl != NULL ? xl->names_size : 0u);
+#if BUSTER_WF_DBG
+        const uint32_t shstrtab_size = shstrtab_non_dbg_size + dbg_shstr_add;
+#else
+        const uint32_t shstrtab_size = shstrtab_non_dbg_size;
+#endif
         const uint32_t comment_size = (uint32_t)sizeof(comment);
         const uint32_t tail_reserve = shstrtab_size + comment_size + 8u + sh_count * (uint32_t)sizeof(Elf64_Shdr);
 
@@ -4562,6 +4657,9 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
 
             if (ok)
             {
+#if BUSTER_WF_DBG
+                wf_dbg_write_sec_syms(esyms, dbg_sym_base, sh_dbg, dbg_has_code);
+#endif
                 const uint32_t strtab_size = strtab_w;
                 const uint32_t shstrtab_off = strtab_off + strtab_size;
                 const uint32_t comment_off = shstrtab_off + shstrtab_size;
@@ -4680,14 +4778,41 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                         }
                     }
 
-                    eng->elf_out_size = total_size;
-                    if (mapped)
+#if BUSTER_WF_DBG
+                    wf_dbg_write_shstrtab_tail(out + shstrtab_off + shstrtab_non_dbg_size, dbg_has_code);
+                    uint32_t dbg_shdr_off = shdr_off;
+                    uint32_t dbg_total_size = total_size;
+                    ok = wf_dbg_finalize_unit_cold(
+                        eng, eng->text_used, sh_dbg, dbg_sym_base, shstrtab_non_dbg_size,
+                        comment_off + comment_size, sh_dbg, sh,
+                        BUSTER_WF_SH_SYMTAB, BUSTER_WF_SH_GNUSTACK, &dbg_shdr_off, &dbg_total_size);
+                    if (ok)
                     {
-                        if (total_size != eng->elf_map_file_size || eng->elf_map_oversized)
+                        eh->e_shoff = dbg_shdr_off;
+                        eng->elf_out_size = dbg_total_size;
+                        if (mapped)
                         {
-                            if (ftruncate(eng->elf_map_fd, (off_t)total_size) == 0)
+                            if (dbg_total_size > eng->elf_map_file_size || dbg_total_size > eng->elf_map_pop_end)
                             {
-                                eng->elf_map_file_size = total_size;
+                                ok = wf_elf_map_ensure_cold(eng, dbg_total_size, 4096u);
+                            }
+                            if (ok)
+                            {
+                                wf_dbg_copy_to_map_cold(eng, eng->elf_out);
+                            }
+                        }
+                    }
+#else
+                    eng->elf_out_size = total_size;
+#endif
+                    if (ok && mapped)
+                    {
+                        const uint32_t out_size = eng->elf_out_size;
+                        if (out_size != eng->elf_map_file_size || eng->elf_map_oversized)
+                        {
+                            if (ftruncate(eng->elf_map_fd, (off_t)out_size) == 0)
+                            {
+                                eng->elf_map_file_size = out_size;
                                 eng->elf_map_oversized = false;
                             }
                             else

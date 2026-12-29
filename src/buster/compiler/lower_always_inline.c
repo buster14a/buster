@@ -220,6 +220,9 @@ static uint32_t wf_ai_place_body(WfEngine* eng, const WfDeferredInline* d)
         memcpy(lt->kind + base, eng->inl_kind + d->tok_off, d->tok_count);
         memcpy(lt->data + base, eng->inl_data + d->data_off, (size_t)d->tok_count * sizeof(uint32_t));
     }
+#if BUSTER_WF_DBG
+    wf_dbg_fill_u32(lt->pos + base, eng->cur_pos, d->tok_count);
+#endif
     wf_lazy_structure_slice(lt, base, d->tok_count);
     return base;
 }
@@ -1037,11 +1040,23 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     st->fn_name = eng->cur_fn_name_id;
     st->depth += 1u;
     st->tag_expansions += (f->flags & WF_AI_NEW_TAGS) != 0u ? 1u : 0u;
+#if BUSTER_WF_DBG
+    const bool saved_pos_locked = eng->dbg_pos_locked;
+    const uint32_t saved_cur_pos = eng->cur_pos;
+    if (!saved_pos_locked)
+    {
+        eng->cur_pos = caller->pos[p];
+    }
+    eng->dbg_pos_locked = true;
+#endif
     const uint32_t base = wf_ai_place_body(eng, d);
     const uint32_t end = base + d->tok_count - 1u;
     eng->tile = eng->lazy_tile;
     eng->tok_kind = eng->tile->kind;
     eng->tok_data = eng->tile->data;
+#if BUSTER_WF_DBG
+    eng->tok_pos = eng->tile->pos;
+#endif
     eng->expr_end = end;
     eng->fn_body_end = end;
     // Expansion refuses jumps. A list here cannot be reached by a jump in the caller's tokens.
@@ -1122,6 +1137,11 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->tile = caller;
     eng->tok_kind = caller->kind;
     eng->tok_data = caller->data;
+#if BUSTER_WF_DBG
+    eng->tok_pos = caller->pos;
+    eng->dbg_pos_locked = saved_pos_locked;
+    eng->cur_pos = saved_cur_pos;
+#endif
     if (save_mask != 0u)
     {
         wf_call_restore_regs_cold(eng, save_mask);

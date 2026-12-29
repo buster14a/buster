@@ -21,6 +21,8 @@ flags zen5 -std=gnu2x -Isrc -O3 -fno-strict-aliasing -march=x86-64-v4 -maes -mgf
     -mavx512vpopcntdq -mavx512bitalg -mavx512vnni
 
 program buster-cc         src/buster/app/cc.c              @zen5
+program buster-cc-dbg     src/buster/app/cc.c              @zen5 -DBUSTER_WF_DBG=1
+like buster-cc-dbg buster-cc
 program buster-opt        src/buster/app/opt.c          @zen5
 program buster-cxx        src/buster/app/cxx.c             @zen5
 program buster-ld            src/buster/app/ld.c      @zen5 -fwrapv -funsigned-char
@@ -32,7 +34,7 @@ program wf_opt_b1_test       src/tests/compiler/opt/b1.c     @zen5
 program wf_opt_b2_test       src/tests/compiler/opt/b2.c     @zen5
 program wf_opt_enc_test      src/tests/compiler/opt/x86_64/enc.c    @zen5
 
-switch BUSTER_WF_ENABLE_TRACE BUSTER_WF_OPT BUSTER_WF_IR_SINK BUSTER_WF_OPT_CODEGEN BUSTER_WF_CXX BUSTER_WF_NO_BAKED_PREDEFS BUSTER_WF_CC_TOOL
+switch BUSTER_WF_ENABLE_TRACE BUSTER_WF_OPT BUSTER_WF_IR_SINK BUSTER_WF_OPT_CODEGEN BUSTER_WF_CXX BUSTER_WF_DBG BUSTER_WF_NO_BAKED_PREDEFS BUSTER_WF_CC_TOOL
 switch BUSTER_LINKER_ENTRY BUSTER_LD_DAEMON BUSTER_FOREIGN_ARENA_BYTES
 
 outside src/buster/app/cc_start.c
@@ -118,6 +120,7 @@ area compiler apart linker opt_state cxx_state
 module number      src/buster/compiler/number.h src/buster/compiler/number.c
 module engine      src/buster/compiler/engine.h
 module integer     src/buster/compiler/integer.c
+module dwarf       src/buster/compiler/debug.c
 module type        src/buster/compiler/type_target.h src/buster/compiler/type.c
 module predefs     src/buster/compiler/predefs.h
 module numeral
@@ -347,6 +350,7 @@ owner lower        WfEngine.constants WfEngine.const_lit_count WfEngine.const_ob
 owner lower        WfEngine.stream_init* WfEngine.ginit* WfEngine.init_rep* WfEngine.init_note* WfEngine.init_whole_* WfEngine.init_self_* \
                    WfEngine.inl_* WfEngine.always_inline* WfEngine.lazy_proto* WfEngine.lazy_tok_* WfEngine.lazy_tile_used \
                    WfEngine.lazy_saved_locals
+owner dwarf        WfEngine.dbg WfEngine.tok_pos WfEngine.cur_pos WfEngine.mop_pos WfEngine.lazy_tok_p WfEngine.dbg_pos_locked WfEngine.dbg_dump_pos
 
 # The optimizer's state: the options belong to `opt_state` itself, which the command line sets and everybody reads.
 owner capture      WfOptCtx.* WfOptUnitStore.* WfOptFnDesc.*
@@ -365,11 +369,11 @@ owner cxx_index    CxxUnit.index_refused* CxxUnit.scope* CxxUnit.use*
 because the daemon keeps the inputs of earlier links mapped, and the reader asks it for one
 circle resolve    daemon     function   daemon_cache_map buster-ld
 because a structure's body is read when somebody first needs its size, and lower has the reader
-circle type       lower      inline     wf_ensure_struct_parsed buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+circle type       lower      inline     wf_ensure_struct_parsed buster-cc buster-cc-dbg buster-opt buster-cxx buster-wf wf_opt_b1_test
 because the tables of words keep whether a word is __LINE__ or a macro with it
-circle intern     pp         inline     wf_id_needs_dyn_line buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+circle intern     pp         inline     wf_id_needs_dyn_line buster-cc buster-cc-dbg buster-opt buster-cxx buster-wf wf_opt_b1_test
 because the last code has to be out before the object is written
-circle object     encode     function   wf_flush_and_patch_tile buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+circle object     encode     function   wf_flush_and_patch_tile buster-cc buster-cc-dbg buster-opt buster-cxx buster-wf wf_opt_b1_test
 because codegen keeps what a call needs to know of a function, which goes when its name gets another meaning
 circle capture    codegen    function   wf_opt_forget_function_cold buster-opt
 because buster-wf records what the engine does, in the place where it happens

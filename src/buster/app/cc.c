@@ -5,13 +5,37 @@
 #ifndef BUSTER_WF_ENABLE_TRACE
 #define BUSTER_WF_ENABLE_TRACE 0
 #endif
+#ifndef BUSTER_WF_DBG
+#define BUSTER_WF_DBG 0
+#endif
 #include <buster/compiler/unit.c>
+#if !BUSTER_WF_DBG
 #define BUSTER_WF_CC_TOOL "buster-cc"
 #define BUSTER_WF_USE_STATIC_FRONT 1
-static WfStaticFront wf_cc_front __attribute__((aligned(BUSTER_WF_HUGE_PAGE)));
+extern WfStaticFront wf_cc_front;
+WfStaticFront wf_cc_front __attribute__((aligned(BUSTER_WF_HUGE_PAGE)));
 #include "cc_start.c"
+#else
+extern WfStaticFront wf_cc_front;
+#endif
 #include <buster/compiler/cli.c>
 
+typedef struct WfCcRunOpts WfCcRunOpts;
+struct WfCcRunOpts
+{
+    WfCli* cli;
+    uintptr_t* entry_sp;
+    void (*late_init)(void);
+    uint32_t tile_target;
+    bool preamble_pool;
+    bool preamble_stats;
+    bool pre_trace;
+    bool pipe_mode;
+    bool hdr_compose;
+    bool dump_positions;
+};
+
+#if !BUSTER_WF_DBG
 static WfCli wf_cc_cli;
 
 // crtbegin's frame_dummy registers the static binary's .eh_frame at start-up, and libgcc then classifies every FDE:
@@ -32,6 +56,18 @@ void* __wrap___deregister_frame_info(const void* begin)
     BUSTER_UNUSED(begin);
     return NULL;
 }
+
+// Weak fallback when app/cc.c is built standalone (memtrace_cc.c, Windows x64 type-target test, static analyzer).
+// In shipped buster-cc, wf_cc_dbg.o (compiled with -DBUSTER_WF_DBG=1) provides the strong definition.
+int wf_cc_dbg_run(const WfCcRunOpts* opts);
+BUSTER_WF_COLD_END __attribute__((weak)) int wf_cc_dbg_run(const WfCcRunOpts* opts)
+{
+    BUSTER_UNUSED(opts);
+    fprintf(stderr, "buster-cc: error: debug engine copy is not linked in this build\n");
+    return 1;
+}
+#endif
+
 // Page-aligned: a unit under a page touches one page of it, and a larger one is mapped in one call before its read.
 static uint8_t wf_cc_prebuf[65536u + BUSTER_WF_SRC_PAD] __attribute__((aligned(4096)));
 
@@ -66,6 +102,7 @@ static uint32_t wf_cc_scan_unit_hint(const uint8_t* text, uint64_t size)
     return result;
 }
 
+#if !BUSTER_WF_DBG
 // Returns true iff an option consumes argv[i + 1] as a separate operand, matching wf_cc_main and wf_cli_take.
 BUSTER_WF_COLD
 static bool wf_cc_opt_takes_operand_cold(const char* a)
@@ -150,6 +187,7 @@ static void wf_cc_exec_opt_cold(int argc, char** argv)
     fprintf(stderr, "buster-cc: error: failed to exec sibling buster-opt for '--wf-opt'\n");
     wf_sys_exit(1);
 }
+#endif
 
 // Compiles an unordered large CLI batch in first-seen preamble-bucket order with zero duplicate I/O (#6333).
 // Returns false without compiling anything when pre-read grouping does not apply, so the caller runs its
@@ -201,76 +239,21 @@ static bool wf_cc_try_batch_grouped_cold(WfEngine* e, WfCli* cli, uint32_t in_co
     return handled;
 }
 
-// The driver: entered by wf_cc_start before glibc has initialised, or by main after it has (app/cc_start.c).
-static int wf_cc_main(int argc, char** argv)
+static int wf_cc_run_parsed(const WfCcRunOpts* opts)
 {
-    for (int i = 1; i < argc; i += 1)
-    {
-        if (BUSTER_UNLIKELY(argv[i][0] == '-' && argv[i][1] == '-' && strcmp(argv[i], "--wf-opt") == 0))
-        {
-            if (wf_cc_has_parsed_opt_flag_cold(argc, argv))
-            {
-                wf_cc_exec_opt_cold(argc, argv);
-            }
-            break;
-        }
-    }
-    int result;
+    int result = 0;
     bool done = false;
-    WfCli* const cli = &wf_cc_cli;
-    bool preamble_pool = true;
-    bool preamble_stats = false;
-    bool pre_trace = false;
-    uint32_t tile_target = 0u;
-    bool pipe_mode = false;
-    bool hdr_compose = true;
-
-    cli->tool = "buster-cc";
-    for (int i = 1; i < argc; i += 1)
-    {
-        const char* const a = argv[i];
-        if (strcmp(a, "--tile-target") == 0 && i + 1 < argc)
-        {
-            tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
-        }
-        else if (strcmp(a, "--wf-pipe") == 0)
-        {
-            pipe_mode = true;
-        }
-        else if (strcmp(a, "--no-hdr-compose") == 0)
-        {
-            hdr_compose = false;
-        }
-        else if (strcmp(a, "--no-preamble-pool") == 0)
-        {
-            preamble_pool = false;
-        }
-        else if (strcmp(a, "--preamble-stats") == 0)
-        {
-            preamble_stats = true;
-        }
-        else if (strcmp(a, "--preamble-trace") == 0)
-        {
-            pre_trace = true;
-        }
-        else if ((strcmp(a, "--lanes") == 0 || strcmp(a, "--lane-cpus") == 0) && i + 1 < argc)
-        {
-            i += 1;
-        }
-        else
-        {
-            wf_cli_take(cli, argc, argv, &i);
-        }
-    }
+    WfCli* const cli = opts->cli;
+    const uint32_t tile_target = opts->tile_target;
+    const bool preamble_pool = opts->preamble_pool;
+    const bool preamble_stats = opts->preamble_stats;
+    const bool pre_trace = opts->pre_trace;
+    const bool pipe_mode = opts->pipe_mode;
+    const bool hdr_compose = opts->hdr_compose;
     const uint32_t in_count = cli->in_count;
     char* const* const in_files = cli->in_files;
     const char* const out_path = cli->out_path;
-    if (!wf_cli_check(cli))
-    {
-        fprintf(stderr, "usage: buster-cc [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] -c input.c [-o output.o] [@manifest]\n");
-        result = 1;
-    }
-    else if (cli->manifest_path != NULL)
+    if (cli->manifest_path != NULL)
     {
         WfManifest manifest;
         if (!wf_manifest_load(cli, &manifest))
@@ -301,6 +284,9 @@ static int wf_cc_main(int argc, char** argv)
                 eng->batch_mode = manifest.job_count > 1u;
                 eng->batch_large = manifest.job_count >= 256u;
                 eng->pre_pool_off = !preamble_pool;
+#if BUSTER_WF_DBG
+                eng->dbg_dump_pos = opts->dump_positions;
+#endif
                 if (!wf_manifest_run(eng, cli, &manifest))
                 {
                     result = 1;
@@ -490,6 +476,9 @@ static int wf_cc_main(int argc, char** argv)
                 eng->batch_mode = in_count > 1u;
                 eng->batch_large = in_count >= BUSTER_WF_BATCH_MIN_UNITS;
                 eng->pre_pool_off = !preamble_pool;
+#if BUSTER_WF_DBG
+                eng->dbg_dump_pos = opts->dump_positions;
+#endif
 
                 if (BUSTER_UNLIKELY(eng->batch_large) && wf_cc_try_batch_grouped_cold(eng, cli, in_count, in_files, out_path, &result))
                 {
@@ -573,3 +562,115 @@ static int wf_cc_main(int argc, char** argv)
     }
     return result;
 }
+
+#if !BUSTER_WF_DBG
+// The driver: entered by wf_cc_start before glibc has initialised, or by main after it has (app/cc_start.c).
+static int wf_cc_main(int argc, char** argv)
+{
+    for (int i = 1; i < argc; i += 1)
+    {
+        if (BUSTER_UNLIKELY(argv[i][0] == '-' && argv[i][1] == '-' && strcmp(argv[i], "--wf-opt") == 0))
+        {
+            if (wf_cc_has_parsed_opt_flag_cold(argc, argv))
+            {
+                wf_cc_exec_opt_cold(argc, argv);
+            }
+            break;
+        }
+    }
+    int result = 1;
+    WfCli* const cli = &wf_cc_cli;
+    WfCcRunOpts opts = {
+        .cli = cli,
+        .entry_sp = wf_cc_entry_sp,
+        .late_init = wf_libc_late ? wf_cc_start_glibc : NULL,
+        .tile_target = 0u,
+        .preamble_pool = true,
+        .preamble_stats = false,
+        .pre_trace = false,
+        .pipe_mode = false,
+        .hdr_compose = true,
+        .dump_positions = false,
+    };
+
+    cli->tool = "buster-cc";
+    for (int i = 1; i < argc; i += 1)
+    {
+        const char* const a = argv[i];
+        if (strcmp(a, "--tile-target") == 0 && i + 1 < argc)
+        {
+            opts.tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
+        }
+        else if (strcmp(a, "--wf-pipe") == 0)
+        {
+            opts.pipe_mode = true;
+        }
+        else if (strcmp(a, "--wf-dump-positions") == 0)
+        {
+            opts.dump_positions = true;
+        }
+        else if (strcmp(a, "--no-hdr-compose") == 0)
+        {
+            opts.hdr_compose = false;
+        }
+        else if (strcmp(a, "--no-preamble-pool") == 0)
+        {
+            opts.preamble_pool = false;
+        }
+        else if (strcmp(a, "--preamble-stats") == 0)
+        {
+            opts.preamble_stats = true;
+        }
+        else if (strcmp(a, "--preamble-trace") == 0)
+        {
+            opts.pre_trace = true;
+        }
+        else if ((strcmp(a, "--lanes") == 0 || strcmp(a, "--lane-cpus") == 0) && i + 1 < argc)
+        {
+            i += 1;
+        }
+        else
+        {
+            wf_cli_take(cli, argc, argv, &i);
+        }
+    }
+    if (!wf_cli_check(cli))
+    {
+        fprintf(stderr, "usage: buster-cc [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] -c input.c [-o output.o] [@manifest]\n");
+    }
+    else if (BUSTER_UNLIKELY(cli->dbg_level != 0u || opts.dump_positions))
+    {
+        result = wf_cc_dbg_run(&opts);
+    }
+    else
+    {
+        result = wf_cc_run_parsed(&opts);
+    }
+    return result;
+}
+#else
+static void (*wf_cc_dbg_parent_late_init)(void);
+
+BUSTER_WF_COLD static void wf_cc_dbg_start_glibc(void)
+{
+    if (wf_cc_dbg_parent_late_init != NULL)
+    {
+        wf_cc_dbg_parent_late_init();
+    }
+    wf_libc_late = false;
+}
+
+int wf_cc_dbg_run(const WfCcRunOpts* opts);
+int wf_cc_dbg_run(const WfCcRunOpts* opts)
+{
+    wf_cc_dbg_parent_late_init = opts->late_init;
+    wf_libc_late = opts->late_init != NULL;
+    wf_libc_late_init = wf_cc_dbg_start_glibc;
+    WfCcRunOpts dbg_opts = *opts;
+    // Until M4, -g runs --wf-pipe single-threaded and disables batch header/preamble replay.
+    dbg_opts.pipe_mode = false;
+    dbg_opts.hdr_compose = false;
+    dbg_opts.preamble_pool = false;
+    return wf_cc_run_parsed(&dbg_opts);
+}
+#endif

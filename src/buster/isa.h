@@ -2185,6 +2185,71 @@ BUSTER_ISA_INLINE long long buster_isa_mm512_reduce_or_epi64(__m512i a)
     return _mm_cvtsi128_si64(o64);
 }
 
+BUSTER_ISA_INLINE __m512i buster_isa_mm512_lzcnt_epi64(__m512i a)
+{
+    const BusterIsaV8u64 v = (BusterIsaV8u64)a;
+    const BusterIsaV8u64 r = {
+        (uint64_t)_lzcnt_u64(v[0]),
+        (uint64_t)_lzcnt_u64(v[1]),
+        (uint64_t)_lzcnt_u64(v[2]),
+        (uint64_t)_lzcnt_u64(v[3]),
+        (uint64_t)_lzcnt_u64(v[4]),
+        (uint64_t)_lzcnt_u64(v[5]),
+        (uint64_t)_lzcnt_u64(v[6]),
+        (uint64_t)_lzcnt_u64(v[7]),
+    };
+    return (__m512i)r;
+}
+
+BUSTER_ISA_INLINE __m256i buster_isa_rolv256_epi64(__m256i a, __m256i b)
+{
+    const __m256i s = _mm256_and_si256(b, _mm256_set1_epi64x(63));
+    const __m256i rs = _mm256_sub_epi64(_mm256_set1_epi64x(64), s);
+    return _mm256_or_si256(_mm256_sllv_epi64(a, s), _mm256_srlv_epi64(a, rs));
+}
+
+BUSTER_ISA_INLINE __m512i buster_isa_mm512_rolv_epi64(__m512i a, __m512i b)
+{
+    return buster_isa_join256(buster_isa_rolv256_epi64(buster_isa_lo256(a), buster_isa_lo256(b)), buster_isa_rolv256_epi64(buster_isa_hi256(a), buster_isa_hi256(b)));
+}
+
+BUSTER_ISA_INLINE __m512i buster_isa_mm512_cvtepi8_epi32(__m128i a)
+{
+    return buster_isa_join256(_mm256_cvtepi8_epi32(a), _mm256_cvtepi8_epi32(_mm_srli_si128(a, 8)));
+}
+
+BUSTER_ISA_INLINE __m128i buster_isa_mm512_maskz_cvtepi32_epi8(__mmask16 k, __m512i a)
+{
+    const __m128i packed = buster_isa_mm512_cvtepi32_epi8(a);
+    const __m256i m32 = buster_isa_mask32_to_epi8((__mmask32)k);
+    return _mm_and_si128(packed, _mm256_castsi256_si128(m32));
+}
+
+BUSTER_ISA_INLINE __mmask16 buster_isa_mm512_cmple_epu32_mask(__m512i a, __m512i b)
+{
+    return (__mmask16)((~(uint32_t)buster_isa_mm512_cmpgt_epu32_mask(a, b)) & 0xFFFFu);
+}
+
+BUSTER_ISA_INLINE __m512i buster_isa_mm512_mask_sub_epi32(__m512i src, __mmask16 k, __m512i a, __m512i b)
+{
+    return buster_isa_join256(
+        buster_isa_blend256_epi32(buster_isa_lo256(src), _mm256_sub_epi32(buster_isa_lo256(a), buster_isa_lo256(b)), (__mmask8)k),
+        buster_isa_blend256_epi32(buster_isa_hi256(src), _mm256_sub_epi32(buster_isa_hi256(a), buster_isa_hi256(b)), (__mmask8)(k >> 8)));
+}
+
+BUSTER_ISA_INLINE __m512i buster_isa_mm512_maskz_sub_epi32(__mmask16 k, __m512i a, __m512i b)
+{
+    return buster_isa_join256(
+        buster_isa_maskz256_epi32((__mmask8)k, _mm256_sub_epi32(buster_isa_lo256(a), buster_isa_lo256(b))),
+        buster_isa_maskz256_epi32((__mmask8)(k >> 8), _mm256_sub_epi32(buster_isa_hi256(a), buster_isa_hi256(b))));
+}
+
+BUSTER_ISA_INLINE __m512i buster_isa_mm512_maskz_set1_epi32(__mmask16 k, int a)
+{
+    const __m256i h = _mm256_set1_epi32(a);
+    return buster_isa_join256(buster_isa_maskz256_epi32((__mmask8)k, h), buster_isa_maskz256_epi32((__mmask8)(k >> 8), h));
+}
+
 // ---------------------------------------------------------------------------
 // Macro bindings shadowing <immintrin.h>'s AVX-512 / VAES / VL declarations
 // ---------------------------------------------------------------------------
@@ -2714,6 +2779,22 @@ BUSTER_ISA_INLINE long long buster_isa_mm512_reduce_or_epi64(__m512i a)
 #define _mm512_reduce_min_epu32 buster_isa_mm512_reduce_min_epu32
 #undef _mm512_reduce_or_epi64
 #define _mm512_reduce_or_epi64 buster_isa_mm512_reduce_or_epi64
+#undef _mm512_lzcnt_epi64
+#define _mm512_lzcnt_epi64 buster_isa_mm512_lzcnt_epi64
+#undef _mm512_rolv_epi64
+#define _mm512_rolv_epi64 buster_isa_mm512_rolv_epi64
+#undef _mm512_cvtepi8_epi32
+#define _mm512_cvtepi8_epi32 buster_isa_mm512_cvtepi8_epi32
+#undef _mm512_maskz_cvtepi32_epi8
+#define _mm512_maskz_cvtepi32_epi8 buster_isa_mm512_maskz_cvtepi32_epi8
+#undef _mm512_cmple_epu32_mask
+#define _mm512_cmple_epu32_mask buster_isa_mm512_cmple_epu32_mask
+#undef _mm512_mask_sub_epi32
+#define _mm512_mask_sub_epi32 buster_isa_mm512_mask_sub_epi32
+#undef _mm512_maskz_sub_epi32
+#define _mm512_maskz_sub_epi32 buster_isa_mm512_maskz_sub_epi32
+#undef _mm512_maskz_set1_epi32
+#define _mm512_maskz_set1_epi32 buster_isa_mm512_maskz_set1_epi32
 #else
 #error "buster's host needs either AVX-512 F, BW, VL, DQ, CD, VBMI, VBMI2, VPOPCNTDQ, BITALG and VNNI, GFNI, VAES, AES, BMI, BMI2, LZCNT, POPCNT and XSAVE (BUSTER_HOST_ARCH=znver5, vector, or native on such a CPU) or x86-64-v3 with AES-NI (BUSTER_HOST_ARCH=v3, or native on such a CPU)"
 #endif

@@ -4529,6 +4529,9 @@ static void wf_number_tails_cold(WfEngine* eng, uint32_t start_count)
                 if (rest != WF_TOK_OTHER)
                 {
                     tile->data[i] += 1u;
+#if BUSTER_WF_DBG
+                    tile->pos[i] += 1u;
+#endif
                     tile->tok_len[i] = 1u;
                 }
                 kinds[i] = rest;
@@ -4581,6 +4584,9 @@ static void wf_compact_skipped_cold(WfTile* tile, uint32_t start_count)
     uint8_t* const kinds = tile->kind;
     uint8_t* const lens = tile->tok_len;
     uint32_t* const datas = tile->data;
+#if BUSTER_WF_DBG
+    uint32_t* const poss = tile->pos;
+#endif
     const uint32_t count = tile->count;
     uint32_t w = start_count;
     uint32_t dl_k = 0u;
@@ -4610,6 +4616,12 @@ static void wf_compact_skipped_cold(WfTile* tile, uint32_t start_count)
                 _mm512_storeu_si512((void*)(datas + w + 16u), _mm512_loadu_si512((const void*)(datas + r + 16u)));
                 _mm512_storeu_si512((void*)(datas + w + 32u), _mm512_loadu_si512((const void*)(datas + r + 32u)));
                 _mm512_storeu_si512((void*)(datas + w + 48u), _mm512_loadu_si512((const void*)(datas + r + 48u)));
+#if BUSTER_WF_DBG
+                _mm512_storeu_si512((void*)(poss + w), _mm512_loadu_si512((const void*)(poss + r)));
+                _mm512_storeu_si512((void*)(poss + w + 16u), _mm512_loadu_si512((const void*)(poss + r + 16u)));
+                _mm512_storeu_si512((void*)(poss + w + 32u), _mm512_loadu_si512((const void*)(poss + r + 32u)));
+                _mm512_storeu_si512((void*)(poss + w + 48u), _mm512_loadu_si512((const void*)(poss + r + 48u)));
+#endif
             }
             w += 64u;
             r += 64u;
@@ -4630,21 +4642,33 @@ static void wf_compact_skipped_cold(WfTile* tile, uint32_t start_count)
                 if (m0 != 0u)
                 {
                     _mm512_storeu_si512((void*)(datas + dw), _mm512_maskz_compress_epi32((__mmask16)m0, _mm512_loadu_si512((const void*)(datas + r))));
+#if BUSTER_WF_DBG
+                    _mm512_storeu_si512((void*)(poss + dw), _mm512_maskz_compress_epi32((__mmask16)m0, _mm512_loadu_si512((const void*)(poss + r))));
+#endif
                     dw += (uint32_t)__builtin_popcount(m0);
                 }
                 if (m1 != 0u)
                 {
                     _mm512_storeu_si512((void*)(datas + dw), _mm512_maskz_compress_epi32((__mmask16)m1, _mm512_loadu_si512((const void*)(datas + r + 16u))));
+#if BUSTER_WF_DBG
+                    _mm512_storeu_si512((void*)(poss + dw), _mm512_maskz_compress_epi32((__mmask16)m1, _mm512_loadu_si512((const void*)(poss + r + 16u))));
+#endif
                     dw += (uint32_t)__builtin_popcount(m1);
                 }
                 if (m2 != 0u)
                 {
                     _mm512_storeu_si512((void*)(datas + dw), _mm512_maskz_compress_epi32((__mmask16)m2, _mm512_loadu_si512((const void*)(datas + r + 32u))));
+#if BUSTER_WF_DBG
+                    _mm512_storeu_si512((void*)(poss + dw), _mm512_maskz_compress_epi32((__mmask16)m2, _mm512_loadu_si512((const void*)(poss + r + 32u))));
+#endif
                     dw += (uint32_t)__builtin_popcount(m2);
                 }
                 if (m3 != 0u)
                 {
                     _mm512_storeu_si512((void*)(datas + dw), _mm512_maskz_compress_epi32((__mmask16)m3, _mm512_loadu_si512((const void*)(datas + r + 48u))));
+#if BUSTER_WF_DBG
+                    _mm512_storeu_si512((void*)(poss + dw), _mm512_maskz_compress_epi32((__mmask16)m3, _mm512_loadu_si512((const void*)(poss + r + 48u))));
+#endif
                     dw += (uint32_t)__builtin_popcount(m3);
                 }
                 w = dw;
@@ -4666,6 +4690,9 @@ static void wf_compact_skipped_cold(WfTile* tile, uint32_t start_count)
                     kinds[w] = kinds[r];
                     lens[w] = lens[r];
                     datas[w] = datas[r];
+#if BUSTER_WF_DBG
+                    poss[w] = poss[r];
+#endif
                 }
                 w += 1u;
             }
@@ -4684,6 +4711,9 @@ static void wf_compact_skipped_cold(WfTile* tile, uint32_t start_count)
                 kinds[w] = kinds[r];
                 lens[w] = lens[r];
                 datas[w] = datas[r];
+#if BUSTER_WF_DBG
+                poss[w] = poss[r];
+#endif
             }
             w += 1u;
         }

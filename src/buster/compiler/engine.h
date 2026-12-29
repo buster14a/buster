@@ -60,6 +60,20 @@
 #ifndef BUSTER_WF_CXX
 #define BUSTER_WF_CXX 0
 #endif
+
+// Debug information copy (#6180, #6604): 1 in buster-cc's second object (wf_cc_dbg.o),
+// 0 in plain buster-cc, buster-opt, buster-cxx and buster-wf so ordinary compiles pay zero bytes.
+#ifndef BUSTER_WF_DBG
+#define BUSTER_WF_DBG 0
+#endif
+#if BUSTER_WF_DBG
+#define BUSTER_WF_DBG_POS_MASK UINT32_C(0x0fffffff)
+#define BUSTER_WF_DBG_POS_NONE UINT32_C(0x0fffffff)
+#define BUSTER_WF_DBG_POS_PROLOG_END UINT32_C(0x10000000)
+#define BUSTER_WF_DBG_POS_EPILOG_BEG UINT32_C(0x20000000)
+#define BUSTER_WF_DBG_POS_FORCE_ROW UINT32_C(0x40000000)
+#define BUSTER_WF_DBG_POS_CONT UINT32_C(0x80000000)
+#endif
 #if BUSTER_WF_CXX
 #include <buster/compiler/cxx/state.h>
 #endif
@@ -2482,6 +2496,12 @@ struct WfTile
     uint32_t* alt_data;
     uint8_t* buf1_kind;
     uint32_t* buf1_data;
+#if BUSTER_WF_DBG
+    uint32_t* pos;
+    uint32_t* buf0_pos;
+    uint32_t* alt_pos;
+    uint32_t* buf1_pos;
+#endif
     uint8_t brace_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint8_t paren_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint8_t kind_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
@@ -2835,6 +2855,9 @@ struct WfSwitchFrame
     uint32_t end_lbl;
     int32_t sw_slot;
     uint32_t cond_ty;
+#if BUSTER_WF_DBG
+    uint32_t switch_pos;
+#endif
 };
 
 // The rest of an open switch's frame (#6319), at the engine's tail so that no hot field moves. pad0 is no padding, which clang
@@ -3154,10 +3177,17 @@ struct WfPhase2State
     uint32_t saved_cap;
     const uint8_t* src_k;
     const uint32_t* src_d;
+#if BUSTER_WF_DBG
+    const uint32_t* src_p;
+#endif
     WfPpTok* seg_in;
     WfPpTok* exp_out;
     uint8_t* out_k;
     uint32_t* out_d;
+#if BUSTER_WF_DBG
+    uint32_t* out_p;
+    const uint32_t* spill_src_p;
+#endif
     bool is_eof;
     bool defer_raw;
     bool spilled;
@@ -3179,6 +3209,9 @@ struct WfFnJob
     uint8_t keep; // `used`, `constructor` or `destructor`: lowered where it stands in a unity unit too
     uint32_t tags_known; // WfEngine's
     WfParamMask kr_promoted_mask; // an old-style definition's float parameters that arrive as double, and _Bool ones that arrive as int
+#if BUSTER_WF_DBG
+    uint32_t decl_pos;
+#endif
 };
 
 #define BUSTER_WF_ATTR_MEMOS 32u
@@ -3311,6 +3344,22 @@ struct WfObjMark
     uint32_t realign_fn_count;
     uint32_t eh_event_count;
     uint16_t raw_reloc_count;
+#if BUSTER_WF_DBG
+    uint32_t dbg_fn_count;
+    uint32_t dbg_fn_pending_start;
+    uint32_t dbg_line_prog_used;
+    uint32_t dbg_last_marked;
+    uint32_t dbg_last_row_off;
+    uint32_t dbg_last_row_pos;
+    uint32_t dbg_last_row_file;
+    uint32_t dbg_last_row_line;
+    uint32_t dbg_last_row_col;
+    uint32_t dbg_last_row_flags;
+    uint32_t dbg_last_nz_file;
+    uint32_t dbg_last_nz_line;
+    uint32_t dbg_prev_raw_pos;
+    uint32_t dbg_total_rows;
+#endif
 };
 
 // Where code that can't run begins (compiler/lower_dead_code.c, #6319).
@@ -3327,6 +3376,14 @@ struct WfDeadMark
     int32_t fn_next_slot;
     uint32_t fn_local_align;
     uint8_t fn_peak_callee;
+#if BUSTER_WF_DBG
+    uint32_t dbg_row_n;
+    uint32_t dbg_jmp_n;
+    uint32_t dbg_pend_prolog_mop;
+    uint32_t dbg_prev_raw_pos;
+    uint32_t dbg_pend_lbl_n;
+    uint32_t dbg_cur_pos;
+#endif
 };
 
 // Static-initializer string-literal storage reuse pool (#6591): deduplicates identical decoded string literals
@@ -3434,6 +3491,10 @@ struct WfEngine
     // The bits of a pointer's word with which the walks leave an assignment to it to wf_expr_binop_io_cold: BUSTER_WF_TY_ARRAY, and
     // BUSTER_WF_TY_STRUCT, too, once the unit has an `_Atomic` type that wf_has_atomic_objects is about (#5754).
     uint32_t ptr_assign_cold;
+#if BUSTER_WF_DBG
+    const uint32_t* tok_pos;
+    uint32_t cur_pos;
+#endif
     uint32_t expr_outer_live;
     uint32_t expr_ol_top;
     uint32_t expr_ol_stk[32];
@@ -4290,6 +4351,13 @@ struct WfEngine
     WfJumpFacts jumps;
     // Static-initializer string-literal storage reuse pool (#6591). At the tail so no hot field moves.
     WfRoStrPool ro_str;
+#if BUSTER_WF_DBG
+    void* dbg;
+    uint32_t* lazy_tok_p;
+    bool dbg_pos_locked;
+    bool dbg_dump_pos;
+    uint32_t mop_pos[BUSTER_WF_MOP_RING_CAP + 16u] __attribute__((aligned(64)));
+#endif
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
@@ -6456,6 +6524,11 @@ struct WfDeferredInline
     uint8_t fenv_access; // `#pragma STDC FENV_ACCESS` at the definition (#6796)
     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
     uint32_t tags_known; // WfEngine's
+#if BUSTER_WF_DBG
+    uint32_t pos_off;
+    uint32_t pos_esc_off;
+    uint32_t decl_pos;
+#endif
 };
 
 #if BUSTER_WF_OPT

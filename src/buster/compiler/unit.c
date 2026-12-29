@@ -450,16 +450,27 @@ static bool wf_grow_lazy_toks_cold(WfEngine* eng, uint32_t min_need)
         }
         uint8_t* const nk = (uint8_t*)wf_grow_alloc_cold(eng, (uint64_t)(ncap + 64u) * sizeof(uint8_t));
         uint32_t* const nd = (uint32_t*)wf_grow_alloc_cold(eng, (uint64_t)(ncap + 64u) * sizeof(uint32_t));
+#if BUSTER_WF_DBG
+        uint32_t* const np = (uint32_t*)wf_grow_alloc_cold(eng, (uint64_t)(ncap + 64u) * sizeof(uint32_t));
+        if (nk != NULL && nd != NULL && np != NULL)
+#else
         if (nk != NULL && nd != NULL)
+#endif
         {
             const uint32_t live = eng->lazy_tok_used;
             if (live > 0u)
             {
                 memcpy(nk, eng->lazy_tok_k, live);
                 memcpy(nd, eng->lazy_tok_d, (size_t)live * sizeof(uint32_t));
+#if BUSTER_WF_DBG
+                memcpy(np, eng->lazy_tok_p, (size_t)live * sizeof(uint32_t));
+#endif
             }
             eng->lazy_tok_k = nk;
             eng->lazy_tok_d = nd;
+#if BUSTER_WF_DBG
+            eng->lazy_tok_p = np;
+#endif
             eng->lazy_tok_cap = ncap;
             ok = true;
         }
@@ -757,6 +768,9 @@ static inline bool wf_ensure_struct_cap(WfEngine* eng)
 static inline uint32_t wf_intern_one(WfEngine* eng, const uint8_t* p, uint32_t len, uint32_t* out_hash);
 #include <buster/compiler/number.c>
 #include <buster/compiler/integer.c>
+#if BUSTER_WF_DBG
+#include <buster/compiler/debug.c>
+#endif
 #include <buster/compiler/lex.c>
 #include <buster/compiler/intern.c>
 #include <buster/compiler/pp.c>
@@ -1447,6 +1461,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
              eng->cur_dir_blooms != NULL && eng->cur_dir_paths != NULL && eng->predef_snap != NULL &&
              eng->inl_defs != NULL && eng->inl_param_ids != NULL && eng->inl_data != NULL &&
              eng->elf_out != NULL && eng->src_arena != NULL;
+#if BUSTER_WF_DBG
+        ok = ok && wf_dbg_init_cold(eng, is_large_single, is_unity, eng->lazy_tok_cap, BUSTER_WF_MAX_LABELS);
+#endif
         if (ok)
         {
 #if BUSTER_WF_M21_MODE == 2 || BUSTER_WF_M21_MODE == 3
@@ -1600,6 +1617,9 @@ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
 BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
 static void wf_engine_destroy(WfEngine* eng)
 {
+#if BUSTER_WF_DBG
+    wf_dbg_destroy_cold(eng);
+#endif
 #if BUSTER_WF_OPT
     wf_opt_destroy_cold(eng);
 #endif
@@ -2742,6 +2762,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->tile->data = eng->tile->data_buf0;
     eng->tile->alt_kind = eng->tile->buf1_kind;
     eng->tile->alt_data = eng->tile->buf1_data;
+#if BUSTER_WF_DBG
+    eng->tile->pos = eng->tile->buf0_pos;
+    eng->tile->alt_pos = eng->tile->buf1_pos;
+#endif
 }
 
 static void wf_unmap_source(WfEngine* eng)
@@ -3463,7 +3487,7 @@ static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_i
     return fd;
 }
 
-#if BUSTER_WF_ENABLE_TRACE
+#if BUSTER_WF_ENABLE_TRACE && !BUSTER_WF_DBG
 // Test hook: write exactly LIMIT bytes across the direct spans so short-write recovery runs deterministically.
 static long wf_test_short_writev_cold(int fd, const struct iovec* vec, uint32_t nvec, uint32_t limit)
 {
@@ -3565,10 +3589,32 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
                 ok = wf_may_write_over(eng, fd, is_link != 0u, &before, &output, "the output file is an input file", "cannot tell whether the output file is an input file");
                 cut = ok && S_ISREG(before.st_mode) && (uint64_t)before.st_size > eng->elf_out_size;
             }
-            uint32_t sent = 0u;
             const bool mapped = eng->elf_map != NULL;
             const bool direct_rodata = wf_elf_section_direct(eng, mapped, eng->rodata_used);
             const bool direct_tdata = wf_elf_section_direct(eng, mapped, eng->tdata_used);
+#if BUSTER_WF_DBG
+            if (ok)
+            {
+                const uint32_t sec_off[3] = {
+                    wf_elf_rodata_offset(eng),
+                    eng->elf_data_off != 0u ? eng->elf_data_off : wf_elf_data_offset(eng),
+                    wf_elf_tdata_offset(eng),
+                };
+                const uint32_t sec_len[3] = {
+                    direct_rodata ? eng->rodata_used : 0u,
+                    eng->elf_data_off != 0u ? eng->data_used : 0u,
+                    direct_tdata ? eng->tdata_used : 0u,
+                };
+                uint8_t* const sec_src[3] = { eng->rodata, eng->data_sec, eng->tdata };
+#if BUSTER_WF_ENABLE_TRACE
+                const uint32_t sw_lim = wf_test_short_write;
+#else
+                const uint32_t sw_lim = 0u;
+#endif
+                ok = wf_dbg_writev_all_cold(fd, eng, eng->elf_out, sec_off, sec_len, sec_src, sw_lim);
+            }
+#else
+            uint32_t sent = 0u;
             if (ok && (eng->elf_data_off != 0u || direct_rodata || direct_tdata))
             {
                 // Up to three section slabs replace spans of elf_out; each can add a prefix and the slab, plus the
@@ -3658,6 +3704,7 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
                 }
                 sent += (uint32_t)w;
             }
+#endif
             if (cut && ok && ftruncate(fd, (off_t)eng->elf_out_size) != 0)
             {
                 struct stat st;
@@ -3830,6 +3877,11 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     {
         (void)wf_dep_ensure_cold(eng);
     }
+#if BUSTER_WF_DBG
+    wf_dbg_reset_unit_cold(eng);
+    wf_dbg_on_unit_start_cold(eng, eng->inc_stack[0].src_start, eng->inc_stack[0].src_end,
+        (const char*)(eng->src + eng->inc_stack[0].file_path_off), eng->inc_stack[0].file_path_len);
+#endif
 #ifndef BUSTER_WF_NO_BAKED_PREDEFS
     if (eng->is_unity && eng->warm_reset_count == 0u)
     {
@@ -3998,12 +4050,22 @@ static inline uint32_t wf_drain_pp_spill(WfEngine* eng, uint32_t fill, uint32_t 
             eng->pp_spill_defer_off = UINT32_MAX;
         }
         const WfPpTok t = eng->pp_spill[eng->pp_spill_head++];
+#if BUSTER_WF_DBG
+        if (BUSTER_UNLIKELY(eng->pp_deferred_macro && t.src_off != 0u && wf_id_needs_dyn_line(eng, t.data, t.kind)))
+        {
+            wf_tile_record_dyn_line_cold(eng, fill, t.src_off);
+        }
+#else
         if (BUSTER_UNLIKELY(eng->pp_deferred_macro && t.src_off != 0u))
         {
             wf_tile_record_dyn_line_cold(eng, fill, t.src_off);
         }
+#endif
         tile->kind[fill] = t.kind;
         tile->data[fill] = t.data;
+#if BUSTER_WF_DBG
+        tile->pos[fill] = t.src_off;
+#endif
         if (t.kind == WF_TOK_FLOAT)
         {
             tile->saw_float = true;
@@ -5006,6 +5068,9 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             WfTile* const ltile = eng->tile;
             uint8_t* const out_k = ltile->kind;
             uint32_t* const out_d = ltile->data;
+#if BUSTER_WF_DBG
+            uint32_t* const out_p = ltile->pos;
+#endif
             uint32_t raw_end = 0u;
             uint32_t n = fill;
             const uint32_t ps_lex = wf_perf_push(eng, WF_STG_LEX);
@@ -5016,6 +5081,9 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                 const uint32_t raw_cap = room < BUSTER_WF_PP_SUBTILE_CAP ? room : BUSTER_WF_PP_SUBTILE_CAP;
                 ltile->kind = ltile->alt_kind;
                 ltile->data = ltile->alt_data;
+#if BUSTER_WF_DBG
+                ltile->pos = ltile->alt_pos;
+#endif
                 raw_end = wf_lex_tile(eng, 0u, raw_cap);
             }
             else
@@ -5038,6 +5106,9 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                 {
                     ltile->kind = out_k;
                     ltile->data = out_d;
+#if BUSTER_WF_DBG
+                    ltile->pos = out_p;
+#endif
                     ltile->count = fill;
                 }
                 const WfHdrVariant* const rv = eng->hdr_replay_var;
@@ -5066,6 +5137,9 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                     raw_end = ltile->count;
                     ltile->kind = out_k;
                     ltile->data = out_d;
+#if BUSTER_WF_DBG
+                    ltile->pos = out_p;
+#endif
                 }
                 else
                 {
@@ -5123,6 +5197,9 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                 {
                     ltile->kind = out_k;
                     ltile->data = out_d;
+#if BUSTER_WF_DBG
+                    ltile->pos = out_p;
+#endif
                     ltile->count = fill;
                 }
                 if (eng->lex_stopped_at_dir)
@@ -5193,6 +5270,9 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             {
                 eng->pp_work_out[di].kind = tile->kind[lower_end + di];
                 eng->pp_work_out[di].data = tile->data[lower_end + di];
+#if BUSTER_WF_DBG
+                eng->pp_work_out[di].src_off = tile->pos[lower_end + di];
+#endif
             }
         }
 
@@ -5228,6 +5308,12 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         const uint32_t consumed = wf_lower_tile(eng, true_eof && !has_defer);
 #endif
         const uint64_t t4 = timed ? wf_now_ns() : 0u;
+#if BUSTER_WF_DBG
+        if (BUSTER_UNLIKELY(eng->dbg_dump_pos) && consumed > 0u)
+        {
+            wf_dbg_dump_positions_cold(eng, tile->kind, tile->pos, consumed);
+        }
+#endif
 #if BUSTER_WF_M21_MODE == 2 || BUSTER_WF_M21_MODE == 3
         if (BUSTER_UNLIKELY(eng->unity_pop_stage != 0u))
         {
@@ -5271,6 +5357,9 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                     {
                         tile->kind[lower_end + di] = eng->pp_work_out[di].kind;
                         tile->data[lower_end + di] = eng->pp_work_out[di].data;
+#if BUSTER_WF_DBG
+                        tile->pos[lower_end + di] = eng->pp_work_out[di].src_off;
+#endif
                     }
                     cur_target = (fill + 16384u < defer_cap) ? (fill + 16384u) : defer_cap;
                     continue;
@@ -5285,8 +5374,11 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             {
                 memmove(tile->kind, tile->kind + consumed, rem_lower);
                 memmove(tile->data, tile->data + consumed, (size_t)rem_lower * sizeof(uint32_t));
+#if BUSTER_WF_DBG
+                memmove(tile->pos, tile->pos + consumed, (size_t)rem_lower * sizeof(uint32_t));
+#endif
             }
-            if (!BUSTER_WF_CXX && BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked))
+            if (!BUSTER_WF_CXX && !BUSTER_WF_DBG && BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked))
             {
                 pipe_checked = true;
                 if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active
@@ -5305,6 +5397,9 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             {
                 tile->kind[rem_lower + di] = eng->pp_work_out[di].kind;
                 tile->data[rem_lower + di] = eng->pp_work_out[di].data;
+#if BUSTER_WF_DBG
+                tile->pos[rem_lower + di] = eng->pp_work_out[di].src_off;
+#endif
             }
             if (BUSTER_UNLIKELY(defer_n > 0u && tile->dyn_line_count > 0u))
             {
@@ -5337,7 +5432,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             eng->pp_deferred_macro = false;
             eng->pp_deferred_pos = 0u;
             tile->dyn_line_count = 0u;
-            if (!BUSTER_WF_CXX && BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked))
+            if (!BUSTER_WF_CXX && !BUSTER_WF_DBG && BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked))
             {
                 pipe_checked = true;
                 if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active
@@ -7945,6 +8040,10 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->tile->data = eng->tile->data_buf0;
     eng->tile->alt_kind = eng->tile->buf1_kind;
     eng->tile->alt_data = eng->tile->buf1_data;
+#if BUSTER_WF_DBG
+    eng->tile->pos = eng->tile->buf0_pos;
+    eng->tile->alt_pos = eng->tile->buf1_pos;
+#endif
     const uint32_t src_start = wf_source_bom_len(eng->src_arena, eng->src_len);
     eng->cur_src_start = src_start;
     eng->cur_src_end = (uint32_t)eng->src_len;
@@ -8524,6 +8623,10 @@ static bool wf_compile_unit_pooled_ex(WfEngine* eng, const char* path, bool time
                         eng->tile->data = eng->tile->data_buf0;
                         eng->tile->alt_kind = eng->tile->buf1_kind;
                         eng->tile->alt_data = eng->tile->buf1_data;
+#if BUSTER_WF_DBG
+                        eng->tile->pos = eng->tile->buf0_pos;
+                        eng->tile->alt_pos = eng->tile->buf1_pos;
+#endif
                         memset(&eng->stats, 0, sizeof(eng->stats));
                         if (timed)
                         {

@@ -533,12 +533,19 @@ static inline __attribute__((always_inline)) void wf_fs_copy_params(WfEngine* en
     {
         _mm_storeu_si128((__m128i*)(void*)(eng->lazy_tok_k + off), _mm_loadu_si128((const __m128i*)(const void*)(kinds + ps)));
         _mm512_storeu_si512((void*)(eng->lazy_tok_d + off), _mm512_loadu_si512((const void*)(datas + ps)));
+#if BUSTER_WF_DBG
+        _mm512_storeu_si512((void*)(eng->lazy_tok_p + off), _mm512_loadu_si512((const void*)(eng->tile->pos + ps)));
+#endif
     }
     else
     {
         _mm256_storeu_si256((__m256i*)(void*)(eng->lazy_tok_k + off), _mm256_loadu_si256((const __m256i*)(const void*)(kinds + ps)));
         _mm512_storeu_si512((void*)(eng->lazy_tok_d + off), _mm512_loadu_si512((const void*)(datas + ps)));
         _mm512_storeu_si512((void*)(eng->lazy_tok_d + off + 16u), _mm512_loadu_si512((const void*)(datas + ps + 16u)));
+#if BUSTER_WF_DBG
+        _mm512_storeu_si512((void*)(eng->lazy_tok_p + off), _mm512_loadu_si512((const void*)(eng->tile->pos + ps)));
+        _mm512_storeu_si512((void*)(eng->lazy_tok_p + off + 16u), _mm512_loadu_si512((const void*)(eng->tile->pos + ps + 16u)));
+#endif
     }
 }
 
@@ -653,6 +660,11 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
     const bool is_void = np == 1u && kinds[ps] == WF_TOK_KW_VOID;
     uint32_t data_off = 0u;
     uint32_t tok_off;
+#if BUSTER_WF_DBG
+    uint32_t pos_off = 0u;
+    uint32_t pos_esc_off = 0u;
+    const uint32_t decl_pos = tile->pos[ps >= 2u ? ps - 2u : tail];
+#endif
     uint8_t base_inl = made_inline ? BUSTER_WF_INL_ALWAYS : 0u;
     if (eng->in_tile_lazy)
     {
@@ -664,6 +676,9 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
     else
     {
         tok_off = wf_inl_store_body(eng, tile, tail, body, &data_off);
+#if BUSTER_WF_DBG
+        wf_dbg_inl_encode_pos(eng, tile->pos + tail, body, &pos_off, &pos_esc_off);
+#endif
         base_inl |= eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u;
     }
     WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
@@ -680,6 +695,11 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .tok_off = tok_off,
             .data_off = data_off,
             .tok_count = body,
+#if BUSTER_WF_DBG
+            .pos_off = pos_off,
+            .pos_esc_off = pos_esc_off,
+            .decl_pos = decl_pos,
+#endif
             .inl_flags = base_inl,
             .emitted = false,
             .fenv_access = eng->pragma_fenv_access,
@@ -719,6 +739,11 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .tok_off = tok_off,
             .data_off = data_off,
             .tok_count = body,
+#if BUSTER_WF_DBG
+            .pos_off = pos_off,
+            .pos_esc_off = pos_esc_off,
+            .decl_pos = decl_pos,
+#endif
             .inl_flags = BUSTER_WF_INL_PARAMS_LAZY | base_inl,
             .emitted = false,
             .fenv_access = eng->pragma_fenv_access,

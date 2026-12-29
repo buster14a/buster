@@ -603,11 +603,14 @@ static char* wfs_driver(const char* directory, const char* side, WfsDriver which
 {
     const char* const padding = which == WFS_DRIVER_CXX ? wfb_text("printf '.section .text.unlikely,\"ax\",@progbits\\n.space %s, 0xcc\\n' | clang -x assembler -c -", pad)
                                                         : wfb_text("clang -DWF_PAD_BYTES=%s -c $rev_pad", pad);
+    const char* const dbg_obj = (which == WFS_DRIVER_CC && access(wfb_text("%s/%s/wf_cc_dbg.o", directory, side), F_OK) == 0)
+                                    ? wfb_text(" ../%s/wf_cc_dbg.o", side)
+                                    : "";
     return wfb_text("cd '%s/src-%s' && " BUSTER_REVISION_PLACES "&& PATH=\"$(cat ../%s.path):$PATH\" && o=../%s/p%s && mkdir -p $o && "
                     "clang $(cat ../%s.host) %s -DBUSTER_WF_HOT_PAD_BYTES=%s -Isrc -c %s -o $o/%s.o && "
                     "%s -o $o/%s-pad.o && "
-                    "clang $o/%s-pad.o $o/%s.o -o $o/%s %s && rm $o/%s.o $o/%s-pad.o",
-                    directory, side, side, side, pad, side, flags->compile, pad, wfs_driver_units[which], name, padding, name, name, name, name, flags->link, name, name);
+                    "clang $o/%s-pad.o $o/%s.o%s -o $o/%s %s && rm $o/%s.o $o/%s-pad.o",
+                    directory, side, side, side, pad, side, flags->compile, pad, wfs_driver_units[which], name, padding, name, name, name, dbg_obj, name, flags->link, name, name);
 }
 
 // Runs the shell's commands, as many at once as there are CPUs: whether all end well. After a failure no other one starts.
@@ -635,6 +638,31 @@ static bool wfs_commands(char* const* commands, uint32_t count)
         }
     }
     return good;
+}
+
+// Compiles and renames buster-cc's debug copy (wf_cc_dbg.o) once per side when the side's tree has compiler/debug.c.
+static void wfs_prepare_dbg(const char* directory, const WfsFlags* base_flags, const WfsFlags* head_flags)
+{
+    const WfsFlags* const flags[2] = { base_flags, head_flags };
+    char* commands[2];
+    uint32_t count = 0u;
+    for (uint32_t s = 0u; s < 2u; s += 1u)
+    {
+        if (access(wfb_text("%s/src-%s/src/buster/compiler/debug.c", directory, wfs_sides[s]), F_OK) == 0)
+        {
+            commands[count] = wfb_text(
+                "cd '%s/src-%s' && " BUSTER_REVISION_PLACES "&& PATH=\"$(cat ../%s.path):$PATH\" && mkdir -p ../%s && "
+                "clang $(cat ../%s.host) %s -DBUSTER_WF_DBG=1 -Isrc -c %s -o ../%s/wf_cc_dbg_raw.o && "
+                "/proc/%ld/exe --rename-dbg-obj ../%s/wf_cc_dbg_raw.o ../%s/wf_cc_dbg.o && rm ../%s/wf_cc_dbg_raw.o",
+                directory, wfs_sides[s], wfs_sides[s], wfs_sides[s], wfs_sides[s], flags[s]->compile,
+                wfs_driver_units[WFS_DRIVER_CC], wfs_sides[s], (long)getpid(), wfs_sides[s], wfs_sides[s], wfs_sides[s]);
+            count += 1u;
+        }
+    }
+    if (count != 0u)
+    {
+        wfs_expect(wfs_commands(commands, count) ? 0 : 1, "building buster-cc debug copies");
+    }
 }
 
 // How a program's builds are placed: the names of the places, its hot functions, and in how many places of the 64-byte line
@@ -708,6 +736,10 @@ static int wfs_build(const char* directory, const char* inputs, const char* revi
     wfs_tree(directory, wfs_sides[0], base);
     wfs_tree(directory, wfs_sides[1], head);
     const WfsFlags flags[2] = { wfs_flags(directory, wfs_sides[0], which), wfs_flags(directory, wfs_sides[1], which) };
+    if (which == WFS_DRIVER_CC)
+    {
+        wfs_prepare_dbg(directory, &flags[0], &flags[1]);
+    }
     // Either driver has the name that --corpora looks for.
     char* commands[2u * BUSTER_WFS_PADS];
     for (uint32_t job = 0u; job < 2u * BUSTER_WFS_PADS; job += 1u)
@@ -715,6 +747,11 @@ static int wfs_build(const char* directory, const char* inputs, const char* revi
         commands[job] = wfs_driver(directory, wfs_sides[job % 2u], which, &flags[job % 2u], wfs_pads[job / 2u], "buster-cc");
     }
     wfs_expect(wfs_commands(commands, 2u * BUSTER_WFS_PADS) ? 0 : 1, "building the drivers");
+    if (which == WFS_DRIVER_CC)
+    {
+        (void)unlink(wfb_text("%s/%s/wf_cc_dbg.o", directory, wfs_sides[0]));
+        (void)unlink(wfb_text("%s/%s/wf_cc_dbg.o", directory, wfs_sides[1]));
+    }
     // A buster-opt without the function that stands for B1's code ends it too.
     wfs_places(directory, (WfsPlaces){ .program = "buster-cc", .names = wfs_pads, .count = BUSTER_WFS_PADS, .set = which == WFS_DRIVER_OPT ? &wfb_hot_optimizer : which == WFS_DRIVER_CXX ? &wfb_hot_cxx : &wfb_hot_driver });
     wfs_expect(wfs_shell("cp /proc/%ld/exe '%s/wf_bench'", (long)getpid(), directory), "copying wf_bench");

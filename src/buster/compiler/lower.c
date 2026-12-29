@@ -5743,6 +5743,9 @@ static uint32_t wf_lazy_prepare_tile_slice_cold(WfEngine* eng, uint32_t tok_off,
         eng->lazy_tile_used = base + tok_len + 64u;
         uint8_t* const dk = lt->kind + base;
         uint32_t* const dd = lt->data + base;
+#if BUSTER_WF_DBG
+        uint32_t* const dp = lt->pos + base;
+#endif
         if (tok_len > 0u)
         {
             if ((tok_off & BUSTER_WF_LAZY_IN_TILE_BIT) != 0u)
@@ -5750,11 +5753,17 @@ static uint32_t wf_lazy_prepare_tile_slice_cold(WfEngine* eng, uint32_t tok_off,
                 const uint32_t raw_off = tok_off & BUSTER_WF_LAZY_OFF_MASK;
                 memcpy(dk, eng->main_tile->kind_buf0 + raw_off, tok_len);
                 memcpy(dd, eng->main_tile->data_buf0 + raw_off, (size_t)tok_len * sizeof(uint32_t));
+#if BUSTER_WF_DBG
+                memcpy(dp, eng->main_tile->buf0_pos + raw_off, (size_t)tok_len * sizeof(uint32_t));
+#endif
             }
             else
             {
                 memcpy(dk, eng->lazy_tok_k + tok_off, tok_len);
                 memcpy(dd, eng->lazy_tok_d + tok_off, (size_t)tok_len * sizeof(uint32_t));
+#if BUSTER_WF_DBG
+                memcpy(dp, eng->lazy_tok_p + tok_off, (size_t)tok_len * sizeof(uint32_t));
+#endif
             }
         }
         wf_lazy_structure_slice(lt, base, tok_len);
@@ -6941,6 +6950,9 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                                 eng->lazy_tok_used = off + blen;
                                 memcpy(eng->lazy_tok_k + off, kinds + p + 1u, blen);
                                 memcpy(eng->lazy_tok_d + off, datas + p + 1u, (size_t)blen * sizeof(uint32_t));
+#if BUSTER_WF_DBG
+                                memcpy(eng->lazy_tok_p + off, eng->tile->pos + p + 1u, (size_t)blen * sizeof(uint32_t));
+#endif
                             }
                             if (sid <= eng->pre_hwm_struct)
                             {
@@ -8100,6 +8112,9 @@ static inline __attribute__((always_inline)) void wf_em_raw(WfEngine* eng, uint3
 {
     const uint32_t c = eng->mop_count;
     eng->mops[c] = (uint64_t)lo | ((uint64_t)hi << 32);
+#if BUSTER_WF_DBG
+    eng->mop_pos[c] = eng->cur_pos;
+#endif
     eng->mop_count = c + 1u;
 }
 
@@ -12322,6 +12337,9 @@ static WfVal wf_lower_expr_slice_ex(
         WfTile* const tile = eng->tile;
         eng->tok_kind = tile->kind;
         eng->tok_data = tile->data;
+#if BUSTER_WF_DBG
+        eng->tok_pos = tile->pos;
+#endif
         const uint8_t saved_k = tile->kind[end];
         const uint32_t saved_end = eng->expr_end;
         // Stop at end with WF_TOK_SEMI (not WF_TOK_EOF) so a missing trailing operand like `x *` reaches wf_fail_no_operand_cold.
@@ -17431,6 +17449,9 @@ static uint32_t wf_emit_branch_if_false(
         WfTile* const tile = eng->tile;
         eng->tok_kind = tile->kind;
         eng->tok_data = tile->data;
+#if BUSTER_WF_DBG
+        eng->tok_pos = tile->pos;
+#endif
         const uint8_t saved_k = tile->kind[end];
         const uint32_t saved_end = eng->expr_end;
         // Stop at end with WF_TOK_SEMI (not WF_TOK_EOF) so a missing trailing operand like `x *` reaches wf_fail_no_operand_cold.
@@ -17932,6 +17953,19 @@ static void wf_emit_switch_table_cold(WfEngine* eng, WfSwitchFrame sf, uint32_t 
         }
     }
     slots[1] = wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)tab_lbl);
+#if BUSTER_WF_DBG
+    uint32_t* const pslots = eng->mop_pos + eng->mop_count;
+    const uint32_t cont_none = BUSTER_WF_DBG_POS_NONE | BUSTER_WF_DBG_POS_CONT;
+    for (uint32_t k = 0u; k < nslots; k += 1u)
+    {
+        pslots[k] = cont_none;
+    }
+    pslots[0] = BUSTER_WF_DBG_POS_NONE;
+    if (nslots > 1u)
+    {
+        pslots[1] = BUSTER_WF_DBG_POS_NONE;
+    }
+#endif
     eng->mop_count += nslots;
     BUSTER_WF_CENSUS_NOTE_SWITCH_TABLE(eng);
 }
@@ -18181,6 +18215,13 @@ static void wf_emit_switch_dispatch_cold(WfEngine* eng, bool leaves)
     if (eng->switch_depth != 0u)
     {
         const WfSwitchFrame sf = eng->switch_stack[--eng->switch_depth];
+#if BUSTER_WF_DBG
+        const uint32_t saved_sw_pos = eng->cur_pos;
+        if (!eng->dbg_pos_locked)
+        {
+            eng->cur_pos = sf.switch_pos;
+        }
+#endif
         if (BUSTER_UNLIKELY(wf_ty_is_i128(sf.cond_ty)))
         {
             eng->switch_wide &= (uint16_t)~(1u << eng->switch_depth);
@@ -18240,6 +18281,9 @@ static void wf_emit_switch_dispatch_cold(WfEngine* eng, bool leaves)
             }
             eng->switch_case_count = sf.case_start;
         }
+#if BUSTER_WF_DBG
+        eng->cur_pos = saved_sw_pos;
+#endif
     }
 }
 
@@ -30952,6 +30996,9 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
         {
             if (k == WF_TOK_KW_SWITCH)
             {
+#if BUSTER_WF_DBG
+                const uint32_t sw_pos = tile->pos[p];
+#endif
                 p += 1u;
                 if (p < body_end && kinds[p] == WF_TOK_LPAREN)
                 {
@@ -31004,6 +31051,9 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                             .end_lbl = end_lbl,
                             .sw_slot = sw_slot,
                             .cond_ty = sw_cty,
+#if BUSTER_WF_DBG
+                            .switch_pos = sw_pos,
+#endif
                         };
                     }
                     else
@@ -32277,7 +32327,15 @@ static void wf_realign_frame_cold(WfEngine* eng, uint32_t epilogue_idx, uint32_t
     eng->fn_local_align = 0u;
     // The epilogue returns to the frame record the prologue pushed before it restores anything: mov rbp, [rbp].
     memmove(eng->mops + epilogue_idx + 2u, eng->mops + epilogue_idx + 1u, (size_t)(2u + pushes) * sizeof(eng->mops[0]));
+#if BUSTER_WF_DBG
+    memmove(eng->mop_pos + epilogue_idx + 2u, eng->mop_pos + epilogue_idx + 1u, (size_t)(2u + pushes) * sizeof(uint32_t));
+    const uint32_t ep_first_pos = eng->mop_pos[epilogue_idx + 2u];
+    eng->mop_pos[epilogue_idx + 2u] = ep_first_pos & ~(BUSTER_WF_DBG_POS_EPILOG_BEG | BUSTER_WF_DBG_POS_PROLOG_END | BUSTER_WF_DBG_POS_FORCE_ROW);
+#endif
     wf_store_mop32(eng, epilogue_idx + 1u, (4u << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), UINT32_C(0x006d8b48));
+#if BUSTER_WF_DBG
+    eng->mop_pos[epilogue_idx + 1u] = ep_first_pos;
+#endif
     eng->mop_count += 1u;
     if (eng->fn_is_variadic)
     {
@@ -32338,8 +32396,17 @@ static void wf_realign_frame_cold(WfEngine* eng, uint32_t epilogue_idx, uint32_t
         // The stub goes between the epilogue's `leave; ret` and the function's end label.
         const uint32_t stub_lbl = eng->label_count++;
         const uint64_t end_mop = eng->mops[eng->mop_count - 1u];
+#if BUSTER_WF_DBG
+        const uint32_t end_pos = eng->mop_pos[eng->mop_count - 1u];
+#endif
         uint32_t mc = eng->mop_count - 1u;
+#if BUSTER_WF_DBG
+        eng->mop_pos[mc] = BUSTER_WF_DBG_POS_NONE;
+#endif
         eng->mops[mc++] = wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)stub_lbl);
+#if BUSTER_WF_DBG
+        const uint32_t stub_start_mc = mc;
+#endif
         for (uint32_t i = 0u; 4u * i < n; i += 1u)
         {
             const uint32_t len = n - 4u * i < 4u ? n - 4u * i : 4u;
@@ -32347,6 +32414,13 @@ static void wf_realign_frame_cold(WfEngine* eng, uint32_t epilogue_idx, uint32_t
             memcpy(&w, b + 4u * i, len);
             wf_store_mop32(eng, mc++, (len << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w);
         }
+#if BUSTER_WF_DBG
+        for (uint32_t k = stub_start_mc; k < mc; k += 1u)
+        {
+            eng->mop_pos[k] = k == stub_start_mc ? BUSTER_WF_DBG_POS_NONE : (BUSTER_WF_DBG_POS_NONE | BUSTER_WF_DBG_POS_CONT);
+        }
+        eng->mop_pos[mc] = end_pos;
+#endif
         eng->mops[mc++] = end_mop;
         eng->mop_count = mc;
         wf_encode_flush(eng);
@@ -32730,6 +32804,9 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     const WfTile* const tile = eng->tile;
     eng->tok_kind = tile->kind;
     eng->tok_data = tile->data;
+#if BUSTER_WF_DBG
+    eng->tok_pos = tile->pos;
+#endif
     const uint32_t body_len = body_end - body_start;
 
     if (BUSTER_UNLIKELY(has_special_params || (ret_type & BUSTER_WF_TY_STRUCT) != 0u))
@@ -32793,6 +32870,15 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     const uint32_t sub_rsp_idx = mc + 3u + used_callee;
     eng->mops[mc] |= ((uint64_t)fn_start_lbl << 32);
     eng->mops[sub_rsp_idx] |= ((uint64_t)(uint32_t)initial_stack << 32);
+#if BUSTER_WF_DBG
+    const uint32_t fn_open_pos = tile->pos[body_start];
+    eng->cur_pos = fn_open_pos;
+    for (uint32_t pi = 0u; pi < 4u + used_callee; pi += 1u)
+    {
+        eng->mop_pos[mc + pi] = fn_open_pos;
+    }
+    eng->mop_pos[mc + 1u] = fn_open_pos | BUSTER_WF_DBG_POS_FORCE_ROW;
+#endif
     mc += 4u + used_callee;
     int32_t next_slot = -(int32_t)(used_callee * 8u);
 
@@ -32868,6 +32954,9 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     {
         wf_enter_list_names_cold(eng, fn_id);
     }
+#if BUSTER_WF_DBG
+    wf_dbg_set_pending_prolog_end(eng, eng->mop_count);
+#endif
 #if BUSTER_WF_ENABLE_TRACE
     if (BUSTER_UNLIKELY(eng->trace_on != 0u))
     {
@@ -32953,6 +33042,10 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
         }
     }
 
+#if BUSTER_WF_DBG
+    const uint32_t fn_close_pos = tile->pos[body_end];
+    eng->cur_pos = fn_close_pos;
+#endif
     if (BUSTER_UNLIKELY(fn_id == eng->main_ident_id))
     {
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
@@ -32968,6 +33061,14 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->mops[emc] |= ((uint64_t)epilogue_label << 32);
     eng->mops[emc + 2u + ep_callee] |= ((uint64_t)fn_end_lbl << 32);
     eng->mop_count = emc + 3u + ep_callee;
+#if BUSTER_WF_DBG
+    for (uint32_t ei = 0u; ei < 3u + ep_callee; ei += 1u)
+    {
+        eng->mop_pos[emc + ei] = fn_close_pos;
+    }
+    eng->mop_pos[emc + 1u] = fn_close_pos | BUSTER_WF_DBG_POS_EPILOG_BEG | BUSTER_WF_DBG_POS_FORCE_ROW;
+    wf_dbg_tag_pending_prolog_end(eng, eng->mops, eng->mop_count, WF_MOP_NOP, BUSTER_WF_MOP_FLAG_LABEL, BUSTER_WF_MOP_FLAG_RAW);
+#endif
     if (BUSTER_UNLIKELY(eng->fn_local_align != 0u))
     {
         const uint32_t prolog_sub = (eng->flush_gen == fn_gen && sub_rsp_idx < emc) ? sub_rsp_idx : UINT32_MAX;
@@ -33000,6 +33101,10 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     }
     eng->local_scope_depth = (uint16_t)(eng->local_scope_depth - 1u);
     wf_finish_func_sym_cold(eng, fn_id, ret_type, is_static, fn_start_lbl, fn_end_lbl);
+#if BUSTER_WF_DBG
+    wf_dbg_record_fn_cold(eng, (const char*)wf_ident_ptr(eng, fn_id), (uint32_t)eng->ident_str_len[fn_id],
+                          wf_dbg_get_fn_decl_pos(eng, fn_open_pos), fn_start_lbl, fn_end_lbl, !is_static);
+#endif
     wf_perf_pop(eng, prev_stg);
 }
 
@@ -34804,6 +34909,11 @@ static bool wf_defer_static_inline_store_cold(
                 }
                 uint32_t doff = 0u;
                 uint32_t toff;
+#if BUSTER_WF_DBG
+                uint32_t pos_off = 0u;
+                uint32_t pos_esc_off = 0u;
+                const uint32_t decl_pos = wf_dbg_get_fn_decl_pos(eng, eng->tile->pos[body_start]);
+#endif
                 uint8_t inl_flags = (is_variadic ? BUSTER_WF_INL_VARIADIC : 0u) | extra_inl_flags;
                 if (use_in_tile)
                 {
@@ -34815,6 +34925,9 @@ static bool wf_defer_static_inline_store_cold(
                 else
                 {
                     toff = wf_inl_store_body(eng, eng->tile, body_start, tok_count, &doff);
+#if BUSTER_WF_DBG
+                    wf_dbg_inl_encode_pos(eng, eng->tile->pos + body_start, tok_count, &pos_off, &pos_esc_off);
+#endif
                     inl_flags |= eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u;
                 }
                 WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
@@ -34827,6 +34940,11 @@ static bool wf_defer_static_inline_store_cold(
                     .tok_off = toff,
                     .data_off = doff,
                     .tok_count = tok_count,
+#if BUSTER_WF_DBG
+                    .pos_off = pos_off,
+                    .pos_esc_off = pos_esc_off,
+                    .decl_pos = decl_pos,
+#endif
                     .inl_flags = inl_flags,
                     .emitted = false,
                     .fenv_access = body_fenv,
@@ -34979,6 +35097,9 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                     eng->lazy_tok_used = off + plen;
                     memcpy(eng->lazy_tok_k + off, kinds + ps, plen);
                     memcpy(eng->lazy_tok_d + off, datas + ps, (size_t)plen * sizeof(uint32_t));
+#if BUSTER_WF_DBG
+                    memcpy(eng->lazy_tok_p + off, tile->pos + ps, (size_t)plen * sizeof(uint32_t));
+#endif
                     if (wf_opt_capture_fn_cold(eng, eng->opt->cur_decl_start, name_id, base_ty, c99_only ? 0u : 1u,
                                                NULL, NULL, 0u, false, false, c99_only ? 4u : 5u, eng->decl_keep_fn, body_start, body_end,
                                                true, true, off, plen, c99_only, false, (WfParamMask){ 0 }))
@@ -35063,6 +35184,11 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                     uint32_t off;
                     uint32_t doff = 0u;
                     uint32_t toff;
+#if BUSTER_WF_DBG
+                    uint32_t pos_off = 0u;
+                    uint32_t pos_esc_off = 0u;
+                    const uint32_t decl_pos = wf_dbg_get_fn_decl_pos(eng, tile->pos[body_start]);
+#endif
                     uint8_t inl_flags = BUSTER_WF_INL_PARAMS_LAZY | (c99_only ? BUSTER_WF_INL_C99_ONLY : 0u) | always_flag | gnu_flag;
                     if (use_in_tile)
                     {
@@ -35078,7 +35204,13 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                         eng->lazy_tok_used = off + plen;
                         memcpy(eng->lazy_tok_k + off, kinds + ps, plen);
                         memcpy(eng->lazy_tok_d + off, datas + ps, (size_t)plen * sizeof(uint32_t));
+#if BUSTER_WF_DBG
+                        memcpy(eng->lazy_tok_p + off, tile->pos + ps, (size_t)plen * sizeof(uint32_t));
+#endif
                         toff = wf_inl_store_body(eng, tile, body_start, tok_count, &doff);
+#if BUSTER_WF_DBG
+                        wf_dbg_inl_encode_pos(eng, tile->pos + body_start, tok_count, &pos_off, &pos_esc_off);
+#endif
                         inl_flags |= eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u;
                     }
                     WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
@@ -35091,6 +35223,11 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                         .tok_off = toff,
                         .data_off = doff,
                         .tok_count = tok_count,
+#if BUSTER_WF_DBG
+                        .pos_off = pos_off,
+                        .pos_esc_off = pos_esc_off,
+                        .decl_pos = decl_pos,
+#endif
                         .inl_flags = inl_flags,
                         .emitted = false,
                         .fenv_access = body_fenv,
@@ -35885,6 +36022,10 @@ static uint32_t wf_vm_keep_cold(WfEngine* eng, uint32_t first, uint32_t len, boo
         eng->lazy_tok_d[off] = 0u;
         memcpy(eng->lazy_tok_k + off + lead, eng->tile->kind + first, len);
         memcpy(eng->lazy_tok_d + off + lead, eng->tile->data + first, (size_t)len * sizeof(uint32_t));
+#if BUSTER_WF_DBG
+        eng->lazy_tok_p[off] = eng->tile->pos[first];
+        memcpy(eng->lazy_tok_p + off + lead, eng->tile->pos + first, (size_t)len * sizeof(uint32_t));
+#endif
         result = (off + 1u) << BUSTER_WF_FN_VM_LIST_SHIFT;
     }
     return result;
@@ -36179,9 +36320,16 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, u
         lt->paren_depth[rp] = 0u;
         lt->rparen_mask[rp >> 6] |= old_style ? 0u : UINT64_C(1) << (rp & 63u);
         lt->kind[rp + 1u] = WF_TOK_LBRACE;
+#if BUSTER_WF_DBG
+        lt->pos[rp] = eng->lazy_tok_p[list + len - 1u];
+        lt->pos[rp + 1u] = lt->pos[rp];
+#endif
         eng->tile = lt;
         eng->tok_kind = lt->kind;
         eng->tok_data = lt->data;
+#if BUSTER_WF_DBG
+        eng->tok_pos = lt->pos;
+#endif
         WfFnParamRes pr = {
             .dst_pids = ids,
             .dst_ptys = tys,
@@ -36226,6 +36374,9 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, u
         eng->tile = caller;
         eng->tok_kind = caller->kind;
         eng->tok_data = caller->data;
+#if BUSTER_WF_DBG
+        eng->tok_pos = caller->pos;
+#endif
         eng->last_type_code = saved_ex;
     }
     eng->lazy_tile_used = saved_used;
@@ -36692,6 +36843,9 @@ static void wf_flush_queued_fns(WfEngine* eng)
         const uint32_t saved_ctor = eng->decl_ctor_prio;
         const uint32_t saved_dtor = eng->decl_dtor_prio;
         const uint32_t saved_ifunc = eng->decl_ifunc_id;
+#if BUSTER_WF_DBG
+        const uint32_t saved_decl_pos = wf_dbg_get_fn_decl_pos(eng, BUSTER_WF_DBG_POS_NONE);
+#endif
         const uint32_t prev_stg = wf_perf_push(eng, WF_STG_FUNC_BODY);
         const WfFnJob* const qfn = eng->qfn;
         const uint32_t* const qpids = eng->qfn_pids;
@@ -36704,6 +36858,9 @@ static void wf_flush_queued_fns(WfEngine* eng)
         {
             const WfFnJob job = qfn[i];
             eng->tags_known = job.tags_known; // a function that is held back here keeps it, too
+#if BUSTER_WF_DBG
+            wf_dbg_set_fn_decl_pos(eng, job.decl_pos);
+#endif
             if (BUSTER_UNLIKELY(lazy))
             {
                 eng->decl_keep_fn = false;
@@ -36730,6 +36887,9 @@ static void wf_flush_queued_fns(WfEngine* eng)
         }
         eng->tags_known = 0u;
         wf_perf_pop(eng, prev_stg);
+#if BUSTER_WF_DBG
+        wf_dbg_set_fn_decl_pos(eng, saved_decl_pos);
+#endif
         eng->decl_is_weak = saved_weak;
         eng->decl_is_inline = saved_inl;
         eng->decl_is_gnu_inline = saved_gnu_inl;
@@ -37897,7 +38057,11 @@ static void wf_fail_unclosed_cold(WfEngine* eng)
 
 #include <buster/compiler/lower_decl_phrase.c>
 
+#if BUSTER_WF_DBG
+static __attribute__((noinline)) uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
+#else
 static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
+#endif
 {
     uint32_t result;
     bool done = false;
@@ -38245,6 +38409,15 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 
                 if (BUSTER_LIKELY(kinds[p] == WF_TOK_LPAREN))
                 {
+#if BUSTER_WF_DBG
+                    uint32_t fn_decl_idx = p > 0u ? (p - 1u) : p;
+                    while (fn_decl_idx > 0u && kinds[fn_decl_idx] == WF_TOK_RPAREN)
+                    {
+                        fn_decl_idx -= 1u;
+                    }
+                    const uint32_t fn_decl_pos = tile->pos[fn_decl_idx];
+                    wf_dbg_set_fn_decl_pos(eng, fn_decl_pos);
+#endif
                     // WF_FN_LATER for a definition alone, which isn't inline.
                     WfFnAgain again = BUSTER_UNLIKELY(eng->binds[name_id] != 0u) ? wf_declare_fn_by_tokens(eng, name_id, base_ty, p, decl_flags) : WF_FN_OWN;
                     const WfBind fn_prev_b = eng->binds[name_id];
@@ -38423,6 +38596,9 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                                             {
                                                                 _mm_storeu_si128((__m128i*)(eng->lazy_tok_k + off), _mm512_castsi512_si128(vk_first));
                                                                 _mm512_storeu_si512((void*)(eng->lazy_tok_d + off), _mm512_loadu_si512((const void*)(datas + ps)));
+#if BUSTER_WF_DBG
+                                                                _mm512_storeu_si512((void*)(eng->lazy_tok_p + off), _mm512_loadu_si512((const void*)(tile->pos + ps)));
+#endif
                                                             }
                                                             else if (BUSTER_LIKELY(plen <= 64u && off + 64u <= eng->lazy_tok_cap))
                                                             {
@@ -38432,6 +38608,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                                                 {
                                                                     _mm512_storeu_si512((void*)(eng->lazy_tok_d + off + ci),
                                                                                         _mm512_loadu_si512((const void*)(datas + ps + ci)));
+#if BUSTER_WF_DBG
+                                                                    _mm512_storeu_si512((void*)(eng->lazy_tok_p + off + ci),
+                                                                                        _mm512_loadu_si512((const void*)(tile->pos + ps + ci)));
+#endif
                                                                     ci += 16u;
                                                                 }
                                                                 while (ci < plen);
@@ -38440,6 +38620,9 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                                             {
                                                                 memcpy(eng->lazy_tok_k + off, kinds + ps, plen);
                                                                 memcpy(eng->lazy_tok_d + off, datas + ps, (size_t)plen * sizeof(uint32_t));
+#if BUSTER_WF_DBG
+                                                                memcpy(eng->lazy_tok_p + off, tile->pos + ps, (size_t)plen * sizeof(uint32_t));
+#endif
                                                             }
                                                         }
                                                     }
@@ -38783,6 +38966,9 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             .keep = eng->decl_keep_fn,
                             .tags_known = wf_tags_known(eng),
                             .kr_promoted_mask = kr_promoted_mask,
+#if BUSTER_WF_DBG
+                            .decl_pos = fn_decl_pos,
+#endif
                         };
                         if (BUSTER_UNLIKELY(pragmas))
                         {
@@ -39056,6 +39242,10 @@ static void wf_emit_one_deferred_inline_cold(
         {
             tile->kind = own_kind;
             tile->data = own_data;
+#if BUSTER_WF_DBG
+            uint32_t* const own_pos = tile->buf0_pos;
+            tile->pos = own_pos;
+#endif
             if (params_lazy)
             {
                 own_kind[0] = WF_TOK_LPAREN;
@@ -39064,6 +39254,11 @@ static void wf_emit_one_deferred_inline_cold(
                 memcpy(own_data + 1u, eng->lazy_tok_d + d->param_off, (size_t)plen * sizeof(uint32_t));
                 own_kind[1u + plen] = WF_TOK_RPAREN;
                 own_data[1u + plen] = 0u;
+#if BUSTER_WF_DBG
+                own_pos[0] = d->decl_pos;
+                memcpy(own_pos + 1u, eng->lazy_tok_p + d->param_off, (size_t)plen * sizeof(uint32_t));
+                own_pos[1u + plen] = d->decl_pos;
+#endif
             }
             if (!far_store)
             {
@@ -39077,6 +39272,9 @@ static void wf_emit_one_deferred_inline_cold(
                     memcpy(own_kind + bpos, eng->inl_kind + d->tok_off, d->tok_count);
                     memcpy(own_data + bpos, eng->inl_data + d->data_off, (size_t)d->tok_count * sizeof(uint32_t));
                 }
+#if BUSTER_WF_DBG
+                wf_dbg_inl_decode_pos(eng, own_pos + bpos, d->pos_off, d->pos_esc_off, d->tok_count);
+#endif
             }
             if (!far_store || params_lazy)
             {
@@ -39150,6 +39348,10 @@ static void wf_emit_one_deferred_inline_cold(
                 tile->kind = eng->inl_kind + d->tok_off;
                 tile->data = eng->inl_data + d->data_off;
             }
+#if BUSTER_WF_DBG
+            wf_dbg_inl_decode_pos(eng, tile->buf0_pos, d->pos_off, d->pos_esc_off, d->tok_count);
+            tile->pos = tile->buf0_pos;
+#endif
             tile->count = d->tok_count;
             bpos = 0u;
             eng->carry_brace = 0u;
@@ -39169,6 +39371,9 @@ static void wf_emit_one_deferred_inline_cold(
         eng->cur_param_kr_promoted_mask = (d->inl_flags & BUSTER_WF_INL_KR_PROMOTED) != 0u
                                            ? wf_kr_promoted_mask_cold(eng, d->name_id, eng->cur_param_types, d->nparams)
                                            : (WfParamMask){ 0 };
+#if BUSTER_WF_DBG
+        wf_dbg_set_fn_decl_pos(eng, d->decl_pos);
+#endif
         wf_lower_function(eng, d->name_id, d->ret_ty, fn_flags, bpos, bpos + d->tok_count - 1u, false);
         eng->cur_param_kr_promoted_mask = (WfParamMask){ 0 };
         eng->pragma_pack = unit_pack;
@@ -39252,6 +39457,9 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
         WfTile* const tile = eng->tile;
         uint8_t* const saved_kind = tile->kind;
         uint32_t* const saved_data = tile->data;
+#if BUSTER_WF_DBG
+        uint32_t* const saved_pos = tile->pos;
+#endif
         eng->emitting_deferred = true;
         // A unity unit's callers follow their callees, so its definitions are walked from the last one down: the
         // upward walk takes a pass a call level (ten on raddbg_main.c, six this way).
@@ -39559,6 +39767,9 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
         }
         tile->kind = saved_kind;
         tile->data = saved_data;
+#if BUSTER_WF_DBG
+        tile->pos = saved_pos;
+#endif
         eng->emitting_deferred = false;
         eng->late_clock = 0u;
         eng->tags_known = 0u;

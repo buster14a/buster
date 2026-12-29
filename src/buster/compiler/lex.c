@@ -1611,7 +1611,11 @@ BUSTER_WF_END_OZ static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8
 BUSTER_WF_END_OZ static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t len);
 BUSTER_WF_WARM_FE static uint64_t wf_pp_handle_include_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_next);
 BUSTER_WF_WARM_FE static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next);
+#if BUSTER_WF_DBG
+BUSTER_WF_WARM_FE static uint64_t wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next);
+#else
 BUSTER_WF_WARM_FE static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next);
+#endif
 BUSTER_WF_WARM_FE static bool wf_pp_pop_include_cold(WfEngine* eng);
 BUSTER_WF_PRESERVE_TAIL_COLD static void wf_pp_end_name_cold(WfEngine* eng);
 
@@ -1919,6 +1923,17 @@ static void wf_blank_splices_move_cold(WfEngine* eng, uint64_t at)
 {
     uint8_t* const src = eng->src;
     const uint64_t len = (uint64_t)eng->cur_src_end;
+#if BUSTER_WF_DBG
+    {
+        uint64_t scan = at;
+        while (scan < len && src[scan] != '\n')
+        {
+            const uint32_t k = wf_spl_len(src, scan, len);
+            scan += k != 0u ? (uint64_t)k : 1u;
+        }
+        wf_dbg_note_pre_splice_cold(eng, at, scan < len ? (scan + 1u) : len);
+    }
+#endif
     if (eng->src_mapped_len != 0u && at < eng->src_mapped_len)
     {
         const uintptr_t lo = (uintptr_t)(src + at) & ~(uintptr_t)4095u;
@@ -2449,6 +2464,9 @@ static bool wf_spl_compact(WfEngine* eng, uint64_t ps, uint64_t pe, bool front, 
     }
     if (found != 0u)
     {
+#if BUSTER_WF_DBG
+        wf_dbg_note_pre_splice_cold(eng, ps, pe);
+#endif
         if (!*io_writable && eng->src_mapped_len != 0u && ps < eng->src_mapped_len)
         {
             const uintptr_t lo = (uintptr_t)(src + ps) & ~(uintptr_t)4095u;
@@ -4495,7 +4513,11 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                 wf_pp_handle_pragma_cold(eng, q, next);
                 break;
             case DIR_LINE:
+#if BUSTER_WF_DBG
+                result = wf_pp_handle_line_cold(eng, q, next);
+#else
                 wf_pp_handle_line_cold(eng, q, next);
+#endif
                 break;
             default:
                 wf_pp_unknown_directive_cold(eng, src + unknown_at, unknown_len, next);
@@ -6741,6 +6763,12 @@ static uint32_t wf_lex_char_after_ident_cold(WfEngine* eng, uint32_t count, uint
     tile->kind[idx] = kind;
     tile->tok_len[idx] = (uint8_t)tok_len;
     tile->data[idx] = data;
+#if BUSTER_WF_DBG
+    if (idx == count)
+    {
+        tile->pos[idx] = lit_pos;
+    }
+#endif
     return idx + 1u;
 }
 
@@ -6759,6 +6787,9 @@ static inline __attribute__((always_inline)) uint32_t wf_lex_char_tok(
         kinds[count] = WF_TOK_SPELL;
         lens[count] = (uint8_t)tok_len;
         datas[count] = lit_pos;
+#if BUSTER_WF_DBG
+        eng->tile->pos[count] = lit_pos;
+#endif
         result = count + 1u;
     }
     else
@@ -6766,6 +6797,9 @@ static inline __attribute__((always_inline)) uint32_t wf_lex_char_tok(
         kinds[count] = WF_TOK_CHAR;
         lens[count] = (uint8_t)tok_len;
         datas[count] = val;
+#if BUSTER_WF_DBG
+        eng->tile->pos[count] = lit_pos;
+#endif
         result = count + 1u;
     }
     return result;
@@ -6976,6 +7010,9 @@ static uint64_t wf_lex_percent_cold(WfEngine* eng, uint64_t pos)
         tile->kind[n] = c1 == '>' ? WF_TOK_RBRACE : (c1 == '=' ? WF_TOK_MOD_ASSIGN : (hash ? WF_TOK_STRAY : WF_TOK_PERCENT));
         tile->tok_len[n] = two ? 2u : 1u;
         tile->data[n] = (uint32_t)pos;
+#if BUSTER_WF_DBG
+        tile->pos[n] = (uint32_t)pos;
+#endif
         tile->count = n + 1u;
         next = pos + (two ? 2u : 1u);
     }
@@ -7004,6 +7041,9 @@ static uint64_t wf_lex_stray_cold(WfEngine* eng, uint64_t pos)
         tile->kind[idx] = WF_TOK_STRAY;
         tile->tok_len[idx] = 1u;
         tile->data[idx] = (uint32_t)pos;
+#if BUSTER_WF_DBG
+        tile->pos[idx] = (uint32_t)pos;
+#endif
         tile->count = idx + 1u;
         eng->saw_stray = true;
     }
@@ -7017,10 +7057,19 @@ BUSTER_WF_PRESERVE_COLD
 static uint64_t wf_lex_open_string_cold(WfEngine* eng, uint64_t pos)
 {
     WfTile* const tile = eng->tile;
+#if BUSTER_WF_DBG
+    const uint32_t prev_c = tile->count;
+#endif
     const uint32_t idx = wf_strip_lit_prefix(eng->src, tile->kind, tile->tok_len, tile->data, tile->count, (uint32_t)pos);
     tile->kind[idx] = WF_TOK_STRAY;
     tile->tok_len[idx] = 1u;
     tile->data[idx] = (uint32_t)pos;
+#if BUSTER_WF_DBG
+    if (idx == prev_c)
+    {
+        tile->pos[idx] = (uint32_t)pos;
+    }
+#endif
     tile->count = idx + 1u;
     eng->saw_stray = true;
     return wf_spl_literal(eng->src, pos, (uint64_t)eng->cur_src_end).end;
@@ -7067,11 +7116,20 @@ static uint64_t wf_consume_special_rare(WfEngine* eng, uint64_t pos)
         }
         if (BUSTER_LIKELY(end != 0u))
         {
+#if BUSTER_WF_DBG
+            const uint32_t prev_c = tile->count;
+#endif
             const uint32_t idx = wf_strip_lit_prefix(src, tile->kind, tile->tok_len, tile->data, tile->count, (uint32_t)pos);
             tile->kind[idx] = WF_TOK_STR;
             const uint64_t slen = end - pos;
             tile->tok_len[idx] = slen < 255u ? (uint8_t)slen : 255u;
             tile->data[idx] = (uint32_t)pos;
+#if BUSTER_WF_DBG
+            if (idx == prev_c)
+            {
+                tile->pos[idx] = (uint32_t)pos;
+            }
+#endif
             tile->count = idx + 1u;
             next = end;
         }
@@ -7099,6 +7157,9 @@ static uint64_t wf_consume_special_rare(WfEngine* eng, uint64_t pos)
         tile->kind[idx] = is_eq ? WF_TOK_DIV_ASSIGN : WF_TOK_SLASH;
         tile->tok_len[idx] = is_eq ? 2u : 1u;
         tile->data[idx] = (uint32_t)pos;
+#if BUSTER_WF_DBG
+        tile->pos[idx] = (uint32_t)pos;
+#endif
         tile->count = idx + 1u;
         next = pos + (is_eq ? 2u : 1u);
     }
@@ -7711,6 +7772,9 @@ static bool wf_lex_try_raw_bytes_cold(WfEngine* eng, uint32_t checked, uint32_t 
                                 }
                             }
 
+#if BUSTER_WF_DBG
+                            const uint32_t rb_pos = (uint32_t)(p - src);
+#endif
                             uint8_t* const dst = eng->raw_byte_buf + out_base;
                             const uint32_t total = hex ? wf_lex_hex_bytes(&p, end, dst, out_limit)
                                                        : wf_lex_decimal_bytes(&p, end, dst, out_limit);
@@ -7729,11 +7793,17 @@ static bool wf_lex_try_raw_bytes_cold(WfEngine* eng, uint32_t checked, uint32_t 
                                     out_kind[count] = WF_TOK_COMMA;
                                     out_len[count] = 1u;
                                     out_data[count] = (uint32_t)(comma_at - src);
+#if BUSTER_WF_DBG
+                                    tile->pos[count] = (uint32_t)(comma_at - src);
+#endif
                                     count += 1u;
                                 }
                                 out_kind[count] = WF_TOK_RAW_BYTES;
                                 out_len[count] = 0u;
                                 out_data[count] = rb_idx;
+#if BUSTER_WF_DBG
+                                tile->pos[count] = rb_pos;
+#endif
                                 count += 1u;
                                 tile->count = count;
                                 eng->lex_pos = (uint64_t)(p - src);
@@ -7822,6 +7892,9 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
     uint8_t* const out_kind = tile->kind;
     uint8_t* const out_len = tile->tok_len;
     uint32_t* const out_data = tile->data;
+#if BUSTER_WF_DBG
+    uint32_t* const out_pos = tile->pos;
+#endif
 
     const __m512i lut_lo = _mm512_load_si512((const void*)wf_ascii_lut_lo);
     const __m512i lut_hi = _mm512_load_si512((const void*)wf_ascii_lut_hi);
@@ -7891,6 +7964,9 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                 out_kind[count] = (src[pos] >= '0' && src[pos] <= '9') ? WF_TOK_INT : WF_TOK_IDENT;
                 out_len[count] = 64u;
                 out_data[count] = (uint32_t)pos;
+#if BUSTER_WF_DBG
+                out_pos[count] = (uint32_t)pos;
+#endif
                 count += 1u;
                 prev_len = 64u;
             }
@@ -8134,6 +8210,26 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
             const __m512i vbase = _mm512_set1_epi32((int)pos);
             _mm512_storeu_si512((void*)(out_kind + count), pk);
             _mm512_storeu_si512((void*)(out_len + count), pl);
+#if BUSTER_WF_DBG
+            const __m512i d0 = _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_castsi512_si128(sp_v)));
+            const __m512i d1 = _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(sp_v, 1)));
+            _mm512_storeu_si512((void*)(out_data + count), d0);
+            _mm512_storeu_si512((void*)(out_data + count + 16u), d1);
+            _mm512_storeu_si512((void*)(out_pos + count), d0);
+            _mm512_storeu_si512((void*)(out_pos + count + 16u), d1);
+            if (BUSTER_UNLIKELY(ntok > 32u))
+            {
+                const __m512i d2 = _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(sp_v, 2)));
+                _mm512_storeu_si512((void*)(out_data + count + 32u), d2);
+                _mm512_storeu_si512((void*)(out_pos + count + 32u), d2);
+                if (ntok > 48u)
+                {
+                    const __m512i d3 = _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(sp_v, 3)));
+                    _mm512_storeu_si512((void*)(out_data + count + 48u), d3);
+                    _mm512_storeu_si512((void*)(out_pos + count + 48u), d3);
+                }
+            }
+#else
             _mm512_storeu_si512((void*)(out_data + count), _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_castsi512_si128(sp_v))));
             _mm512_storeu_si512((void*)(out_data + count + 16u), _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(sp_v, 1))));
             if (BUSTER_UNLIKELY(ntok > 32u))
@@ -8144,6 +8240,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                     _mm512_storeu_si512((void*)(out_data + count + 48u), _mm512_add_epi32(vbase, _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(sp_v, 3))));
                 }
             }
+#endif
             count += ntok;
 
             if (BUSTER_LIKELY(post_special == 0u))
@@ -8253,10 +8350,19 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
         }
         else if (post_special == 4u)
         {
+#if BUSTER_WF_DBG
+            const uint32_t prev_c = count;
+#endif
             count = wf_strip_lit_prefix(src, out_kind, out_len, out_data, count, sp_lit_off);
             out_kind[count] = WF_TOK_STR;
             out_len[count] = (uint8_t)sp_lit_aux;
             out_data[count] = sp_lit_off;
+#if BUSTER_WF_DBG
+            if (count == prev_c)
+            {
+                out_pos[count] = sp_lit_off;
+            }
+#endif
             count += 1u;
         }
         else
@@ -8266,6 +8372,9 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
             out_kind[count] = WF_TOK_SPELL;
             out_len[count] = 3u;
             out_data[count] = sp_lit_off;
+#if BUSTER_WF_DBG
+            out_pos[count] = sp_lit_off;
+#endif
             count += 1u;
             saw_char = true;
         }
@@ -8498,6 +8607,12 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
     tile->count = count;
     tile->saw_char = saw_char;
     memset(tile->kind + count, 0, BUSTER_WF_TILE_PAD);
+#if BUSTER_WF_DBG
+    if (eng->inc_depth == 0u)
+    {
+        wf_dbg_nl_scan_main(eng, (uint32_t)eng->lex_pos);
+    }
+#endif
     eng->stats.total_tokens += (count - start_count);
     return count;
 }

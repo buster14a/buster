@@ -37,6 +37,7 @@ static int builds_check(const char* directory, const char* revision)
             { wfs_flags(directory, wfs_sides[0], WFS_DRIVER_CC), wfs_flags(directory, wfs_sides[0], WFS_DRIVER_OPT) },
             { wfs_flags(directory, wfs_sides[1], WFS_DRIVER_CC), wfs_flags(directory, wfs_sides[1], WFS_DRIVER_OPT) },
         };
+        wfs_prepare_dbg(directory, &flags[0][0], &flags[1][0]);
         char* commands[BUSTER_BUILDS_COMMANDS];
         // The longest first.
         for (uint32_t job = 0u; job < 4u * BUSTER_BUILDS_PADS; job += 1u)

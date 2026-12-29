@@ -24,6 +24,7 @@
 #define BUSTER_WF_CLI_MAX_UNDEFS 64u
 #define BUSTER_WF_CLI_MAX_INCLUDES 16u
 #define BUSTER_WF_CLI_MAX_TARGETS 16u
+#define BUSTER_WF_CLI_MAX_DBG_MAPS 32u
 // -std=, -ffreestanding and -pthread each add one definition ahead of the -D ones.
 #define BUSTER_WF_CLI_IMPLIED_DEFINES 3u
 #define BUSTER_WF_CLI_DIR_QUOTE 0u
@@ -55,6 +56,9 @@ struct WfCli
     uint32_t undef_count;
     uint32_t include_count;
     uint32_t dep_target_count;
+    uint32_t dbg_map_count;
+    uint8_t dbg_level;
+    bool dbg_no_column_info;
     bool nostdinc;
 #if BUSTER_WF_CXX
     uint8_t dialect; // CxxDialect
@@ -75,13 +79,17 @@ struct WfCli
     const char* undefs[BUSTER_WF_CLI_MAX_UNDEFS];
     const char* includes[BUSTER_WF_CLI_MAX_INCLUDES];
     const char* defines[BUSTER_WF_MAX_CLI_DEFS];
+    const char* dbg_map_old[BUSTER_WF_CLI_MAX_DBG_MAPS];
+    uint32_t dbg_map_old_len[BUSTER_WF_CLI_MAX_DBG_MAPS];
+    const char* dbg_map_new[BUSTER_WF_CLI_MAX_DBG_MAPS];
+    uint32_t dbg_map_new_len[BUSTER_WF_CLI_MAX_DBG_MAPS];
 };
 
-// Options that leave this compiler's object byte-identical: optimization levels, debug information (the engine
-// writes none), warnings, ISA selections the engine's code does not depend on (-m64, -mcx16, -march=, -mtune=; RAD's
-// gates pass -mcx16), and code-generation flags that ask for what the engine already emits (signed char, no
-// common symbols, no stack protector, objects that link into non-PIC and PIE executables: PC32, PLT32, 64, TPOFF32
-// and GOTTPOFF relocations only) or that only an optimizer would act on.
+#if !BUSTER_WF_DBG || defined(BUSTER_WF_DBG_STANDALONE)
+// Options that leave this compiler's object byte-identical: optimization levels, warnings, ISA selections the engine's
+// code does not depend on (-m64, -mcx16, -march=, -mtune=; RAD's gates pass -mcx16), and code-generation flags that ask
+// for what the engine already emits (signed char, no common symbols, no stack protector, objects that link into non-PIC
+// and PIE executables: PC32, PLT32, 64, TPOFF32 and GOTTPOFF relocations only) or that only an optimizer would act on.
 static const char* const wf_cli_ignored_exact[] = {
     "-c",
     "-pipe",
@@ -161,12 +169,10 @@ static const char* const wf_cli_ignored_exact[] = {
 };
 
 static const char* const wf_cli_ignored_prefix[] = {
-    "-g",
     "-march=",
     "-mtune=",
     "-fdiagnostics-",
     "-fmessage-length=",
-    "-fdebug-prefix-map=",
     "-fno-builtin-",
 };
 
@@ -230,17 +236,20 @@ static const WfCliStd wf_cli_stds[] = {
     { "gnu9x", "__STDC_VERSION__=199901L", false },
 };
 #endif
+#endif // !BUSTER_WF_DBG
 
-BUSTER_WF_COLD static void wf_cli_error(WfCli* cli, const char* what, const char* option)
+BUSTER_WF_COLD BUSTER_MAYBE_UNUSED static void wf_cli_error(WfCli* cli, const char* what, const char* option)
 {
     fprintf(stderr, "%s: error: %s '%s'\n", cli->tool, what, option);
     cli->error_count += 1u;
 }
 
-BUSTER_WF_COLD static bool wf_cli_starts_with(const char* a, const char* prefix)
+BUSTER_WF_COLD BUSTER_MAYBE_UNUSED static bool wf_cli_starts_with(const char* a, const char* prefix)
 {
     return strncmp(a, prefix, strlen(prefix)) == 0;
 }
+
+#if !BUSTER_WF_DBG || defined(BUSTER_WF_DBG_STANDALONE)
 
 BUSTER_WF_COLD static bool wf_cli_in_list(const char* a, const char* const* list, uint32_t count, bool prefix)
 {
@@ -409,6 +418,89 @@ BUSTER_WF_COLD static void wf_cli_set_manifest(WfCli* cli, const char* path, con
     {
         cli->manifest_path = path;
     }
+}
+
+typedef struct WfCliDbgLevel WfCliDbgLevel;
+struct WfCliDbgLevel
+{
+    const char* flag;
+    uint8_t level;
+};
+
+// Shared -g / -fdebug-prefix-map= option table (docs/wavefront-debug-info.md, #6180).
+// Used by buster-cc, buster-wf and buster-opt so every driver accepts and refuses the exact same debug options.
+BUSTER_WF_COLD_END static bool wf_cli_take_debug_opt(WfCli* cli, const char* a)
+{
+    static const WfCliDbgLevel levels[] = {
+        { "-g0", 0u },
+        { "-ggdb0", 0u },
+        { "-g1", 1u },
+        { "-ggdb1", 1u },
+        { "-gline-tables-only", 1u },
+        { "-gmlt", 1u },
+        { "-g", 2u },
+        { "-g2", 2u },
+        { "-gdwarf", 2u },
+        { "-gdwarf-5", 2u },
+        { "-ggdb", 2u },
+        { "-ggdb2", 2u },
+        { "-glldb", 2u },
+        { "-g3", 3u },
+        { "-ggdb3", 3u },
+    };
+    bool handled = false;
+    if (a[0] == '-' && a[1] == 'g')
+    {
+        handled = true;
+        if (strcmp(a, "-gno-column-info") == 0)
+        {
+            cli->dbg_no_column_info = true;
+        }
+        else if (strcmp(a, "-gcolumn-info") == 0)
+        {
+            cli->dbg_no_column_info = false;
+        }
+        else
+        {
+            bool found = false;
+            for (uint32_t i = 0u; !found && i < (uint32_t)(sizeof(levels) / sizeof(levels[0])); i += 1u)
+            {
+                if (strcmp(a, levels[i].flag) == 0)
+                {
+                    cli->dbg_level = levels[i].level;
+                    found = true;
+                }
+            }
+            if (!found)
+            {
+                wf_cli_error(cli, "unsupported debug option", a);
+            }
+        }
+    }
+    else if (wf_cli_starts_with(a, "-fdebug-prefix-map="))
+    {
+        handled = true;
+        const char* const spec = a + 19;
+        const char* const eq = strchr(spec, '=');
+        if (eq == NULL || eq == spec)
+        {
+            wf_cli_error(cli, "invalid -fdebug-prefix-map (expected OLD=NEW), at", a);
+        }
+        else if (cli->dbg_map_count < BUSTER_WF_CLI_MAX_DBG_MAPS)
+        {
+            const uint32_t idx = cli->dbg_map_count;
+            cli->dbg_map_old[idx] = spec;
+            cli->dbg_map_old_len[idx] = (uint32_t)(eq - spec);
+            cli->dbg_map_new[idx] = eq + 1;
+            cli->dbg_map_new_len[idx] = (uint32_t)strlen(eq + 1);
+            cli->dbg_map_count = idx + 1u;
+        }
+        else
+        {
+            wf_cli_error(cli, "too many -fdebug-prefix-map options (32 at most), at", a);
+        }
+    }
+    return handled;
 }
 
 // Reads argv[*io_i], which no driver-specific option matched, and leaves *io_i on its last argument.
@@ -646,6 +738,10 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
     {
         // Warnings, and -Wl, (nothing is linked).
     }
+    else if (wf_cli_take_debug_opt(cli, a))
+    {
+        // Debug options handled (or diagnosed) by the shared table.
+    }
     else if (wf_cli_in_list(a, wf_cli_ignored_prefix, (uint32_t)(sizeof(wf_cli_ignored_prefix) / sizeof(wf_cli_ignored_prefix[0])), true))
     {
         // Ignored: the object does not depend on it.
@@ -702,6 +798,7 @@ BUSTER_WF_COLD static bool wf_cli_check(WfCli* cli)
     }
     return cli->error_count == 0u;
 }
+#endif // !BUSTER_WF_DBG
 
 // Copies the options into an initialised engine.
 BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
@@ -772,6 +869,10 @@ BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
         eng->cli_includes[i] = cli->includes[i];
     }
     eng->cli_include_count = cli->include_count;
+#if BUSTER_WF_DBG
+    wf_dbg_configure_cold(eng, cli->dbg_level, cli->dbg_no_column_info, cli->dbg_map_count,
+        cli->dbg_map_old, cli->dbg_map_old_len, cli->dbg_map_new, cli->dbg_map_new_len);
+#endif
 }
 
 // A buffered writer for one depfile (#5826): formats into buf and opens the depfile in place on first flush (so a

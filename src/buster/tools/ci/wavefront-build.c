@@ -27,6 +27,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "../dev/dbg_obj.h"
 #include "../dev/driver_flags.h"
 
 #define BUSTER_BUILD_ARGUMENTS 256
@@ -137,10 +138,11 @@ static bool build_wf(void)
     return run(&compile, NULL);
 }
 
-// Whether `symbols`, what `nm -u` printed, names only functions of the allowlist; prints the others.
-static bool allowed_symbols(const char* symbols, const char* allowlist)
+// Whether `symbols`, what `nm -u` printed, names only functions of the allowlist (and optional `defined`, what `nm
+// --defined-only` printed for the companion plain object); prints the others.
+static bool allowed_symbols(const char* symbols, const char* allowlist, const char* defined)
 {
-    static char allowed[1024][256];
+    static char allowed[8192][256];
     uint32_t count = 0;
     char line[1024];
     FILE* file = fopen(allowlist, "r");
@@ -150,7 +152,7 @@ static bool allowed_symbols(const char* symbols, const char* allowlist)
         line[strcspn(line, "\n")] = 0;
         if (line[0] != 0 && line[0] != '#')
         {
-            read = count < 1024;
+            read = count < 8192;
             if (read)
             {
                 snprintf(allowed[count], sizeof(allowed[count]), "%.255s", line);
@@ -161,6 +163,28 @@ static bool allowed_symbols(const char* symbols, const char* allowlist)
     if (file != NULL)
     {
         fclose(file);
+    }
+    if (read && defined != NULL)
+    {
+        file = fopen(defined, "r");
+        read = file != NULL;
+        while (read && fgets(line, sizeof(line), file) != NULL)
+        {
+            char name[512] = "";
+            if (sscanf(line, "%*s %*s %511s", name) == 1)
+            {
+                read = count < 8192;
+                if (read)
+                {
+                    snprintf(allowed[count], sizeof(allowed[count]), "%.255s", name);
+                    count += 1;
+                }
+            }
+        }
+        if (file != NULL)
+        {
+            fclose(file);
+        }
     }
     file = read ? fopen(symbols, "r") : NULL;
     read = file != NULL;
@@ -191,7 +215,11 @@ static bool build_wf_cc(void)
 {
     const WfDriverFlags flags = driver_flags("buster-cc");
     char* object = out_path("wf_cc.o");
+    char* dbg_raw = out_path("wf_cc_dbg_raw.o");
+    char* dbg_object = out_path("wf_cc_dbg.o");
     char* symbols = out_path("wf_cc.symbols");
+    char* defined = out_path("wf_cc.defined");
+    char* dbg_symbols = out_path("wf_cc_dbg.symbols");
     Command compile = command_of("clang", NULL);
     add_flags(&compile, &build_host);
     add_flags(&compile, &flags.compile);
@@ -200,10 +228,30 @@ static bool build_wf_cc(void)
     add(&compile, "src/buster/app/cc.c");
     add(&compile, "-o");
     add(&compile, object);
+    Command compile_dbg = command_of("clang", NULL);
+    add_flags(&compile_dbg, &build_host);
+    add_flags(&compile_dbg, &flags.compile);
+    add(&compile_dbg, "-DBUSTER_WF_DBG=1");
+    add(&compile_dbg, "-Isrc");
+    add(&compile_dbg, "-c");
+    add(&compile_dbg, "src/buster/app/cc.c");
+    add(&compile_dbg, "-o");
+    add(&compile_dbg, dbg_raw);
     const Command undefined = command_of("nm", "-u", object, NULL);
-    Command link = command_of("clang", object, "-o", out_path("buster-cc"), NULL);
+    const Command plain_defined = command_of("nm", "--defined-only", object, NULL);
+    const Command dbg_undefined = command_of("nm", "-u", dbg_object, NULL);
+    Command link = command_of("clang", object, dbg_object, "-o", out_path("buster-cc"), NULL);
     add_flags(&link, &flags.link);
-    return run(&compile, NULL) && run(&undefined, symbols) && allowed_symbols(symbols, "src/buster/app/cc_glibc.allow") && run(&link, NULL);
+    char err[256] = "";
+    bool ok = run(&compile, NULL) && run(&compile_dbg, NULL);
+    if (ok && !wf_dbg_rename_obj(dbg_raw, dbg_object, err, sizeof(err)))
+    {
+        fprintf(stderr, "wavefront-build: %s\n", err);
+        ok = false;
+    }
+    return ok && run(&undefined, symbols) && allowed_symbols(symbols, "src/buster/app/cc_glibc.allow", NULL) &&
+           run(&plain_defined, defined) && run(&dbg_undefined, dbg_symbols) &&
+           allowed_symbols(dbg_symbols, "src/buster/app/cc_glibc.allow", defined) && run(&link, NULL);
 }
 
 static bool build_wf_gates(void)

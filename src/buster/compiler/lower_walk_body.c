@@ -123,6 +123,9 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
 #endif
 #endif
         const uint8_t k = kinds[p];
+#if !BUSTER_WF_WALK_IR && BUSTER_WF_DBG
+        eng->cur_pos = tile->pos[p];
+#endif
 
         // #1 hottest: IDENT (label, local declaration through a typedef's name, or an expression statement)
         if (BUSTER_LIKELY(k == WF_TOK_IDENT))

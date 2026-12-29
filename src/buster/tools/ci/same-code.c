@@ -40,6 +40,7 @@
 // revisions (its jobs); the self-test; main. It is CI tooling outside the compile path and has no vector path.
 
 #define _GNU_SOURCE
+#include "../dev/dbg_obj.h"
 #include "../dev/driver_flags.h"
 #include "../dev/hot_functions.h"
 #include "../dev/revisions.h"
@@ -1577,9 +1578,23 @@ static int same_revisions(const char* directory, const char* base, const char* h
                 {
                     same_die("cannot resolve %s flags from %s", program->name, flags_path);
                 }
-                commands[count] = same_text("set -e; cd '%s/%s'; " BUSTER_REVISION_PLACES "; clang $(cat ../%s.out/host) %s -Isrc -fno-verbose-asm -S %s -o %s.s; clang $(cat ../%s.out/host) -c %s.s -o %s.o; "
-                                            "clang %s.o -o %s %s",
-                                            directory, arms[arm], arms[arm], compile_flags, program->unit, o, arms[arm], o, o, o, o, link_flags);
+                if (strcmp(program->name, "buster-cc") == 0 && access(same_text("%s/%s/src/buster/compiler/debug.c", directory, arms[arm]), F_OK) == 0)
+                {
+                    char self[PATH_MAX];
+                    const ssize_t slen = readlink("/proc/self/exe", self, sizeof(self) - 1);
+                    self[slen > 0 ? slen : 0] = '\0';
+                    commands[count] = same_text("set -e; cd '%s/%s'; " BUSTER_REVISION_PLACES "; clang $(cat ../%s.out/host) %s -Isrc -fno-verbose-asm -S %s -o %s.s; clang $(cat ../%s.out/host) -c %s.s -o %s.o; "
+                                                "clang $(cat ../%s.out/host) %s -DBUSTER_WF_DBG=1 -Isrc -c %s -o %s.dbg_raw.o; '%s' --rename-dbg-obj %s.dbg_raw.o %s.dbg.o; "
+                                                "clang %s.o %s.dbg.o -o %s %s; rm -f %s.dbg_raw.o %s.dbg.o",
+                                                directory, arms[arm], arms[arm], compile_flags, program->unit, o, arms[arm], o, o,
+                                                arms[arm], compile_flags, program->unit, o, self, o, o, o, o, o, link_flags, o, o);
+                }
+                else
+                {
+                    commands[count] = same_text("set -e; cd '%s/%s'; " BUSTER_REVISION_PLACES "; clang $(cat ../%s.out/host) %s -Isrc -fno-verbose-asm -S %s -o %s.s; clang $(cat ../%s.out/host) -c %s.s -o %s.o; "
+                                                "clang %s.o -o %s %s",
+                                                directory, arms[arm], arms[arm], compile_flags, program->unit, o, arms[arm], o, o, o, o, link_flags);
+                }
                 logs[count] = same_text("%s/%s.out/%s.log", directory, arms[arm], program->name);
                 count += 1;
             }
@@ -1980,6 +1995,19 @@ int main(int argc, char** argv)
     else if (count == 2 && strcmp(words[0], "--self-test") == 0)
     {
         result = same_self_test(words[1]) ? 0 : 1;
+    }
+    else if (count == 3 && strcmp(words[0], "--rename-dbg-obj") == 0)
+    {
+        char err[256] = "";
+        if (!wf_dbg_rename_obj(words[1], words[2], err, sizeof(err)))
+        {
+            fprintf(stderr, "same-code: --rename-dbg-obj: %s\n", err);
+            result = 1;
+        }
+        else
+        {
+            result = 0;
+        }
     }
     else
     {

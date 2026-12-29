@@ -20,6 +20,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "../dev/dbg_obj.h"
 #include "../dev/driver_flags.h"
 
 static char control[4096];
@@ -642,6 +643,65 @@ static bool read_driver_flags(const char* driver, char* text, size_t capacity, W
     return ok;
 }
 
+// Builds buster-cc as two copies (plain + renamed debug copy) when the tree has compiler/debug.c (#6180, #6604).
+static bool build_wavefront_cc(const WavefrontArguments* target, const char* directory, const char* source, const WfDriverFlags* flags)
+{
+    bool ok = false;
+    if (access("src/buster/compiler/debug.c", F_OK) != 0)
+    {
+        static const char* const none[] = { NULL };
+        ok = build_wavefront_binary(target, directory, "buster-cc", source, none, flags);
+    }
+    else
+    {
+        char plain_obj[4096];
+        char dbg_raw[4096];
+        char dbg_obj[4096];
+        char output[4096];
+        format_text(plain_obj, sizeof(plain_obj), "%s/wf_cc.o", directory);
+        format_text(dbg_raw, sizeof(dbg_raw), "%s/wf_cc_dbg_raw.o", directory);
+        format_text(dbg_obj, sizeof(dbg_obj), "%s/wf_cc_dbg.o", directory);
+        format_text(output, sizeof(output), "%s/buster-cc", directory);
+        WavefrontArguments c_plain = *target;
+        add_flags(&c_plain, &flags->compile);
+        add_argument(&c_plain, "-Isrc");
+        add_argument(&c_plain, "-c");
+        add_argument(&c_plain, (char*)source);
+        add_argument(&c_plain, "-o");
+        add_argument(&c_plain, plain_obj);
+        WavefrontArguments c_dbg = *target;
+        add_flags(&c_dbg, &flags->compile);
+        add_argument(&c_dbg, "-DBUSTER_WF_DBG=1");
+        add_argument(&c_dbg, "-Isrc");
+        add_argument(&c_dbg, "-c");
+        add_argument(&c_dbg, (char*)source);
+        add_argument(&c_dbg, "-o");
+        add_argument(&c_dbg, dbg_raw);
+        WavefrontArguments link = { 0 };
+        link.fits = true;
+        add_argument(&link, target->items[0]);
+        add_argument(&link, plain_obj);
+        add_argument(&link, dbg_obj);
+        add_argument(&link, "-o");
+        add_argument(&link, output);
+        add_flags(&link, &flags->link);
+        char err[256] = "";
+        ok = c_plain.fits && c_dbg.fits && link.fits &&
+             run_argv(c_plain.items, NULL, NULL, NULL, false) == 0 &&
+             run_argv(c_dbg.items, NULL, NULL, NULL, false) == 0;
+        if (ok && !wf_dbg_rename_obj(dbg_raw, dbg_obj, err, sizeof(err)))
+        {
+            fprintf(stderr, "build-benchmarks: %s\n", err);
+            ok = false;
+        }
+        ok = ok && run_argv(link.items, NULL, NULL, NULL, false) == 0;
+        (void)unlink(plain_obj);
+        (void)unlink(dbg_raw);
+        (void)unlink(dbg_obj);
+    }
+    return ok;
+}
+
 // The current directory's drivers with its own flags (#5964), so that a comparison's two builds differ where their
 // trees' flags do. buster-wf is linked statically: the hosted bundle's runs on the 9700X, without the sysroot's glibc.
 static bool build_wavefront_binaries(const char* directory)
@@ -655,13 +715,12 @@ static bool build_wavefront_binaries(const char* directory)
     static const char* const tool[] = { "-O2", "-Wall", "-Wextra", "-Werror", "-static", NULL };
     // clang warns of the list's -no-pie beside -static, which overrides it.
     static const char* const static_link[] = { "-static", "-Wno-unused-command-line-argument", NULL };
-    static const char* const none[] = { NULL };
     const WavefrontLayout* layout = tree_layout(".");
     bool ok = read_driver_flags("buster-wf", driver_text, sizeof(driver_text), &driver) &&
               read_driver_flags(layout->compact_name, compact_text, sizeof(compact_text), &compact) &&
               wavefront_target_arguments(&target, &host_text);
     ok = ok && build_wavefront_binary(&target, directory, "buster-wf", layout->driver, static_link, &driver);
-    ok = ok && build_wavefront_binary(&target, directory, "buster-cc", layout->compact, none, &compact);
+    ok = ok && build_wavefront_cc(&target, directory, layout->compact, &compact);
     ok = ok && build_wavefront_binary(&target, directory, "wf_gates", layout->gates, tool, NULL);
     ok = ok && build_wavefront_binary(&target, directory, "wf_bench", layout->bench, tool, NULL);
     free(host_text);
