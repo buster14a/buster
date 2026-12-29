@@ -4,14 +4,12 @@
 // first time something needs it.
 //
 // Linked with -Wl,-e,wf_cc_start, the kernel enters wf_cc_start instead of crt1's _start, which runs the driver. The
-// engine reaches the kernel by itself (os.h) and the memory and
-// string functions below need no start-up, so an ordinary compile ends in exit_group having run none of glibc. The
-// first call of a gated glibc function (a diagnostic, the allocator, threads) saves the compile's registers
-// and calls __libc_start_main, as crt1's _start does, with the kernel's arguments but on the stack in use, below the
-// compile's frames: glibc initialises,
-// calls main, and main returns to the saved compile, which carries on with glibc ready, over the frames of
-// __libc_start_main, to which nothing returns. Without the linker flag the
-// program starts as any other does and main runs the driver.
+// engine reaches the kernel by itself (os.h) and the memory and string functions below need no start-up, so an ordinary
+// compile ends in exit_group having run none of glibc. The first call of a gated glibc function (a diagnostic, the
+// allocator, threads) saves the compile's registers and calls __libc_start_main, as crt1's _start does, with the kernel's
+// arguments but on the stack in use, below the compile's frames: glibc initialises, calls main, and main returns to the
+// saved compile, which carries on with glibc ready, over the frames of __libc_start_main, to which nothing returns.
+// Without the linker flag the program starts as any other does and main runs the driver.
 //
 // On the 9700X a static glibc program that only returns costs 0.168 M cycles and 26 page faults a process, and one
 // that enters at its own symbol and exits 0.029 M and 1.

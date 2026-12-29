@@ -50,14 +50,14 @@ A process that `buster-cc` starts for one file of the first two plans maps nothi
 `WfStaticFront` hold all that such a unit writes to, side by side: the compile's stack, the main file's text, the tables, then the headers'
 text and what has outgrown its first place, in the order in which they are needed, and the engine. With headers they are one huge page:
 
-| Small pages a process, with an empty environment | `26917b5f` | now |
+| Small pages a process, with an empty environment | before | now |
 |---|---:|---:|
 | c-testsuite, 157 files without an `#include` | 69.0 | 30.2 |
 | c-testsuite, 63 files with headers | 34.9 | 5.2 |
 | musl, 1,336 files | 35.7 | 5.0 |
 | Lua, 33 files | 113.0 | 7.8 |
 
-| Huge and small pages of a larger compile | `26917b5f` | now |
+| Huge and small pages of a larger compile | before | now |
 |---|---:|---:|
 | `sqlite3.c` | 5 + 167 | 3 + 102 |
 | `shell.c` | 4 + 146 | 3 + 51 |
@@ -210,11 +210,6 @@ about 2,100 cycles.
   exit (`wf_hdr_fd_done`), up to half its descriptor limit and 2,048, unless the limit is under 512: on top of the
   table below, c-testsuite's 220 units and 67 of musl's 0.9% fewer cycles each, a unit with `<stdio.h>` alone 1.7%,
   and RAD's `radbin_main.c`, `lnk.c` and `raddbg_main.c` 0.43 M, 0.34 M and 0.45 M fewer kernel cycles.
-- **First pages in one call.** A unit with an include maps the first page of each tile array and of the tables the
-  baked macros, the first declaration and the object are written to with one `process_madvise`
-  (`wf_map_ranges_cold`; `madvise` a range on kernels before 6.14), with the identifier and macro prefixes of #5059:
-  a unit with `<stdio.h>` alone 108 page faults to 59 and 2.6% fewer cycles, c-testsuite's 220 units 1.2%, 67 of
-  musl's 1.5%. The same list for a unit without an include (65 faults to 31) saved nothing and is not there.
 - **The object file.** It is written over what the file holds and cut with `ftruncate` only if the file was longer
   (one `fstat` asks): `ftruncate` to a file's own size still walks its pages. musl's 1,336-unit batch 2.2% fewer
   cycles (kernel 25.81 M to 23.29 M), Lua's batch 0.9%.
