@@ -3,8 +3,9 @@
 # times and go in one batch: each object has to be the one of the file compiled alone, and clang's symbols
 import random,subprocess,sys,os,re,concurrent.futures as cf,shutil
 W=os.environ['WF_SCRATCH']; NEW=f'{W}/bin/{sys.argv[1]}/buster-cc'; D='/dev/shm/cbz.%d'%os.getpid(); os.makedirs(D)
-src=open(W+'/tools/condfuzz2.py').read(); i=src.index("MAC=["); j=src.index("HEAD=''.join"); exec(src[i:j])
-ALT={'ONE':['1','0','2'],'ZERO':['0','1'],'NEG':['(-1)','(1)'],'UNS':['1u','1'],'LONG':['201112L','199901L'],'SUM':['1 + 2','2 - 2'],'EMPTY':[''],'HEX':['0x1e','0x0'],'OBJ':['ONE','ZERO','HEX'],'F(x)':['x','!x','(x)','1'],'G(x,y)':['((x) > (y))','((x) < (y))'],
+src=open(W+'/tools/condfuzz3.py').read(); i=src.index("MAC=["); j=src.index("HEAD=''.join"); exec(src[i:j])
+QS=['__has_feature','__has_extension','__has_attribute','__has_builtin','__has_include','__has_include_next','__has_c_attribute']
+ALT={'HD':['defined(OBJ)','defined(UNDEF)','defined(NOPE)','1'],'ONE':['1','0','2'],'ZERO':['0','1'],'NEG':['(-1)','(1)'],'UNS':['1u','1'],'LONG':['201112L','199901L'],'SUM':['1 + 2','2 - 2'],'EMPTY':[''],'HEX':['0x1e','0x0'],'OBJ':['ONE','ZERO','HEX'],'F(x)':['x','!x','(x)','1'],'G(x,y)':['((x) > (y))','((x) < (y))'],
  'USE_A':['1','0'],'USE_B':['0','1'],'GP(a,b)':['((__GNUC__ << 16) + __GNUC_MINOR__ >= ((a) << 16) + (b))','((VERS << 16) + ONE >= ((a) << 16) + (b))','0'],'HA(x)':['__has_attribute(x)','0','1'],'HE(x)':['__has_extension (x)','0'],'USEIT(F)':['USE_ ## F','F ## _USE'],'VERS':['4','9'],'aligned2':['aligned','nothing_at_all'],'UNDEF':['3']}
 def valid(d,C):
     t=''.join('#define %s %s\n'%m for m in MAC); ln=t.count('\n')+1; at=[]
@@ -32,6 +33,8 @@ def one(s):
             if r.random()<.93: t+=f'#define {k} {v}\n'
         for k in ('VERS','UNDEF'):
             if r.random()<.3: t+=f'#define {k} {r.choice(ALT[k])}\n'
+        if r.random()<.4:
+            for q in r.sample(QS,r.randint(1,2)): t+=r.choice(['#undef %s\n'%q,'#define %s(x) 1\n'%q,'#define %s(x) 0\n'%q,'#undef %s\n#define %s(x) x\n'%(q,q),'#pragma push_macro("%s")\n#undef %s\n#pragma pop_macro("%s")\n'%(q,q,q)])
         for h in range(hs): t+=f'#include "h{h}.h"\n'*r.choice([1,1,2])
         g=[(h,k) for h,k,z in C if z]
         t+='int all[] = { 0'+''.join(', v%d_%d'%x for x in g)+' };\n' if g else 'int all;\n'
