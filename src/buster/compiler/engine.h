@@ -3667,6 +3667,7 @@ struct WfEngine
     struct WfHdrReplayPool* hdr_pool;
     struct WfHdrRecorder* hdr_rec;
     const struct WfHdrVariant* hdr_replay_var;
+    uint32_t hdr_replay_dir_idx;
     WfHdrCont inc_cont[BUSTER_WF_MAX_INC_DEPTH];
     uint32_t warm_reset_count;
     uint32_t tile_target;
@@ -5413,7 +5414,7 @@ struct WfHdrMacEff
     uint32_t batch_id;
     uint16_t name_len;
     uint8_t eff_kind; // 0 = undef, 1 = def empty, 2 = def int(val_b), 3 = def lazy(vfs_off=val_a, len=val_b)
-    uint8_t pad;
+    uint8_t in_sys; // 1 if defined inside a nested system header below the recording's root (#6618)
     uint64_t def_hash;
 };
 

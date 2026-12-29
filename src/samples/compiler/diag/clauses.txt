@@ -275,6 +275,8 @@
 6.10.3p5|va_args_non_variadic|__VA_ARGS__ can only appear in the expansion of a C99 variadic macro|#define A(x) __VA_ARGS__\nint a;|#define A(...) __VA_ARGS__\nint a;
 6.10.3p5|va_args_object|__VA_ARGS__ can only appear in the expansion of a C99 variadic macro|#define A __VA_ARGS__\nint a;|#define A(x) "__VA_ARGS__"\nint a;
 6.10.3p5|va_args_param|__VA_ARGS__ can only appear in the expansion of a C99 variadic macro|#define A(__VA_ARGS__) 1\nint a;|#define A(x, ...) __VA_ARGS__\nint a;
+6.10.3p5|va_args_define|__VA_ARGS__ can only appear in the expansion of a C99 variadic macro|#define __VA_ARGS__ 1\nint a;|#define VA_ARGS 1\nint a;
+6.10.3p5|va_args_undef|__VA_ARGS__ can only appear in the expansion of a C99 variadic macro|#undef __VA_ARGS__\nint a;|#undef VA_ARGS\nint a;
 6.10.3p6|macro_dup_param|duplicate macro parameter name|#define A(x, x) x\nint a;|#define A(x, y) x + y\nint a;
 6.10.3.2p1|hash_no_parameter|'#' is not followed by a macro parameter|#define A(x) #y\nint a;|#define A(x) #x\nint a;
 6.10.3.3p1|paste_first|'##' cannot appear at start of macro expansion|#define A(x) ## x\nint a;|#define A(x) a ## x\nint a;

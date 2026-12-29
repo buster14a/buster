@@ -585,6 +585,19 @@ static inline bool wf_dep_dir_is_sys(const WfEngine* eng, uint32_t dir_idx)
     return dir_idx != UINT32_MAX && dir_idx >= eng->inc_sys_start && dir_idx < eng->inc_dir_count;
 }
 
+// Whether the current include frame or any enclosing include frame was found in a system directory
+// (-isystem, built-in system dirs, or -idirafter; matching clang's FileCharacteristic, #6618).
+BUSTER_WF_PRESERVE_END_COLD
+static bool wf_pp_in_system_header_cold(const WfEngine* eng)
+{
+    bool sys = false;
+    for (uint32_t d = eng->inc_depth; !sys && d >= 1u; d -= 1u)
+    {
+        sys = wf_dep_dir_is_sys(eng, eng->inc_stack[d].dir_idx);
+    }
+    return sys;
+}
+
 // The hdr_cache entry of the header at include frame d, -1 for the main file: a compositional replay's continuation
 // frame has none of its own and names its header in inc_cont (#5368).
 static inline int32_t wf_dep_frame_hdr(const WfEngine* eng, uint32_t d)
@@ -1166,6 +1179,10 @@ static void wf_pp_undef_id(WfEngine* eng, uint32_t id)
     if (BUSTER_UNLIKELY(id == eng->defined_ident_id && id != 0u))
     {
         wf_fail_cold(eng, "'defined' cannot be used as a macro name");
+    }
+    else if (BUSTER_UNLIKELY(id == eng->va_args_ident_id && id != 0u))
+    {
+        wf_fail_cold(eng, "__VA_ARGS__ can only appear in the expansion of a C99 variadic macro");
     }
     else if (!(id == 0u || id >= BUSTER_WF_MAX_IDENTS))
     {
@@ -1910,6 +1927,7 @@ static void wf_hdr_pool_reset_cold(WfEngine* eng)
     eng->hdr_rec_active = false;
     eng->hdr_rec = NULL;
     eng->hdr_replay_var = NULL;
+    eng->hdr_replay_dir_idx = UINT32_MAX;
     if (pool != NULL)
     {
         while (pool->rec_depth > 0u)
@@ -2261,6 +2279,11 @@ static void wf_hdr_rec_mac_eff_cold(WfEngine* eng, uint32_t id, const uint8_t* n
                     {
                         const uint32_t hash = name_len <= 24u ? wf_hash_24_u32(name, name_len) : wf_hash_long(name, name_len);
                         const uint32_t bid = eng->batch_ident_persist ? (id != 0u ? id : wf_intern_len_hash(eng, name, name_len, hash)) : 0u;
+                        bool nested_sys = false;
+                        for (uint32_t d = eng->inc_depth; !nested_sys && d > rec->inc_depth; d -= 1u)
+                        {
+                            nested_sys = wf_dep_dir_is_sys(eng, eng->inc_stack[d].dir_idx);
+                        }
                         rec->macs[rec->mac_count++] = (WfHdrMacEff){
                             .name_off = noff,
                             .hash = hash,
@@ -2269,7 +2292,7 @@ static void wf_hdr_rec_mac_eff_cold(WfEngine* eng, uint32_t id, const uint8_t* n
                             .batch_id = bid,
                             .name_len = (uint16_t)name_len,
                             .eff_kind = eff_kind,
-                            .pad = 0u,
+                            .in_sys = nested_sys ? 1u : 0u,
                             .def_hash = def_hash,
                         };
                         if (id >= 1u && id < 128u)
@@ -2869,7 +2892,7 @@ static void wf_hdr_rec_capture_tokens_cold(WfEngine* eng, uint32_t start_idx, ui
 
 BUSTER_WF_WARM_FE
 static void wf_hdr_rec_merge_variant_cold(
-    WfEngine* eng, const WfHdrVariant* rv, const uint32_t* sym_ident_ids, const uint64_t child_ldef_kw[2])
+    WfEngine* eng, const WfHdrVariant* rv, const uint32_t* sym_ident_ids, const uint64_t child_ldef_kw[2], bool child_in_sys)
 {
     bool done = false;
     if (!(!eng->hdr_rec_active || eng->hdr_pool == NULL || eng->hdr_rec == NULL))
@@ -3041,11 +3064,20 @@ static void wf_hdr_rec_merge_variant_cold(
                         }
 
                         // 5. Merge child macro #define/#undef effects into parent rec->macs[] + rec->ldef:
+                        bool child_sys = child_in_sys;
+                        for (uint32_t d = eng->inc_depth; !child_sys && d > rec->inc_depth; d -= 1u)
+                        {
+                            child_sys = wf_dep_dir_is_sys(eng, eng->inc_stack[d].dir_idx);
+                        }
                         const WfHdrMacEff* const macs = pool->macs + rv->mac_start;
                         for (uint32_t mi = 0u; mi < rv->mac_count; mi += 1u)
                         {
                             const WfHdrMacEff* const me = &macs[mi];
                             WfHdrMacEff copy = *me;
+                            if (child_sys)
+                            {
+                                copy.in_sys = 1u;
+                            }
                             if (eng->batch_ident_persist && (rv->batch_epoch != eng->batch_ident_epoch || copy.batch_id == 0u))
                             {
                                 copy.batch_id = wf_intern_len_hash(eng, pool->strs + copy.name_off, copy.name_len, copy.hash);
@@ -3293,7 +3325,8 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
                 {
                     if (committed != NULL)
                     {
-                        wf_hdr_rec_merge_variant_cold(eng, committed, rec->sym_ident_ids, rec->ldef_kw_mask);
+                        wf_hdr_rec_merge_variant_cold(eng, committed, rec->sym_ident_ids, rec->ldef_kw_mask,
+                                                      wf_dep_dir_is_sys(eng, committed->dir_idx));
                     }
                     else
                     {
@@ -4143,12 +4176,34 @@ static inline void wf_hdr_bump_imv_run(uint32_t* restrict dst_imv, uint32_t len)
     }
 }
 
+// Checks a colliding macro definition during header-segment replay in strict ISO mode (#6618).
+BUSTER_WF_PRESERVE_END_COLD
+static void wf_pp_check_redef_hdr_eff_cold(WfEngine* eng, uint32_t mid, const WfHdrMacEff* me)
+{
+    if (me->eff_kind == 1u)
+    {
+        wf_pp_check_redef_fast_cold(eng, mid, BUSTER_WF_DEF_KIND_EMPTY, 0u, 0u);
+    }
+    else if (me->eff_kind == 2u && me->val_a == (uint32_t)WF_TOK_INT)
+    {
+        wf_pp_check_redef_fast_cold(eng, mid, BUSTER_WF_DEF_KIND_INT, me->val_b, 0u);
+    }
+    else if (me->eff_kind == 3u)
+    {
+        wf_pp_check_redef_fast_cold(eng, mid, BUSTER_WF_DEF_KIND_LAZY, me->val_a, me->val_b);
+    }
+    else
+    {
+        wf_fail_cold(eng, "macro redefined");
+    }
+}
+
 // Replays one segment of a variant into the tile at fill. Segment 0 also registers the header, merges into a flat
 // parent recording and copies the variant's literals (their bases go out through io_i64_base and io_f64_base, and
 // later segments read them back).
 BUSTER_WF_WARM_FE
 static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t fill, uint32_t seg,
-                                       uint32_t* io_i64_base, uint32_t* io_f64_base)
+                                       uint32_t call_dir_idx, uint32_t* io_i64_base, uint32_t* io_f64_base)
 {
     WfHdrReplayPool* const pool = eng->hdr_pool;
     WfTile* const tile = eng->tile;
@@ -4256,6 +4311,7 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
     uint64_t* const restrict idb = eng->is_defined_bits;
     uint64_t* const restrict bloom = eng->defined_bloom;
     const bool has_pdep = (eng->pp_plan_dep_used != 0u);
+    const bool check_redef = eng->pp_strict_ansi && !((seg == 0u && wf_dep_dir_is_sys(eng, call_dir_idx)) || wf_pp_in_system_header_cold(eng));
     bool has_def = eng->has_defines;
     bool any_def = false;
     if (BUSTER_UNLIKELY(eng->pre_capturing && eng->pre_pool != NULL))
@@ -4469,7 +4525,7 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
         }
         if (BUSTER_LIKELY(!has_pdep))
         {
-            for (; mi < nmac; mi += 1u)
+            for (; mi < nmac && !eng->failed; mi += 1u)
         {
             if (mi + 8u < nmac)
             {
@@ -4503,6 +4559,15 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
                 mid = ++mac_cnt;
                 mac_of_id[id] = (uint16_t)mid;
                 mac_id_tbl[mid] = id;
+            }
+            else if (BUSTER_UNLIKELY(check_redef && me->in_sys == 0u && mac_tbl[mid].mac_kind != WF_MAC_NONE))
+            {
+                eng->macro_count = mac_cnt;
+                wf_pp_check_redef_hdr_eff_cold(eng, mid, me);
+                if (eng->failed)
+                {
+                    break;
+                }
             }
             wf_note_mac_mut(eng, mid, id);
             uint64_t mf64 = 0u;
@@ -4559,7 +4624,7 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
             }
         }
     }
-    for (; mi < nmac; mi += 1u)
+    for (; mi < nmac && !eng->failed; mi += 1u)
     {
         if (mi + 4u < nmac)
         {
@@ -4683,6 +4748,15 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
             mid = ++mac_cnt;
             mac_of_id[id] = (uint16_t)mid;
             mac_id_tbl[mid] = id;
+        }
+        else if (BUSTER_UNLIKELY(check_redef && me->in_sys == 0u && mac_tbl[mid].mac_kind != WF_MAC_NONE))
+        {
+            eng->macro_count = mac_cnt;
+            wf_pp_check_redef_hdr_eff_cold(eng, mid, me);
+            if (eng->failed)
+            {
+                break;
+            }
         }
         wf_note_mac_mut(eng, mid, id);
         uint64_t mf64 = 0u;
@@ -4889,9 +4963,9 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
 
     // 3b. If replayed inside a parent header recording, merge this child's effects into the parent recorder!
     eng->hdr_rec_active = parent_rec;
-    if (parent_rec && seg == 0u)
+    if (parent_rec && seg == 0u && !eng->failed)
     {
-        wf_hdr_rec_merge_variant_cold(eng, v, remap, child_ldef_kw);
+        wf_hdr_rec_merge_variant_cold(eng, v, remap, child_ldef_kw, wf_dep_dir_is_sys(eng, call_dir_idx));
     }
 
     // 4. Copy i64 & f64 literals (once, with segment 0):
@@ -5058,9 +5132,11 @@ static uint32_t wf_hdr_cont_start_cold(WfEngine* eng, const WfHdrVariant* v, uin
 BUSTER_WF_WARM_FE
 static uint32_t wf_hdr_apply_replay_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t fill)
 {
+    const uint32_t call_dir_idx = eng->hdr_replay_dir_idx;
+    eng->hdr_replay_dir_idx = UINT32_MAX;
     uint32_t i64_base = 0u;
     uint32_t f64_base = 0u;
-    uint32_t nfill = wf_hdr_replay_seg_cold(eng, v, fill, 0u, &i64_base, &f64_base);
+    uint32_t nfill = wf_hdr_replay_seg_cold(eng, v, fill, 0u, call_dir_idx, &i64_base, &f64_base);
     if (v->ip_count != 0u && !eng->failed)
     {
         nfill = wf_hdr_cont_start_cold(eng, v, nfill, i64_base, f64_base);
@@ -5182,7 +5258,7 @@ static uint32_t wf_hdr_cont_advance_cold(WfEngine* eng, uint32_t fill)
             {
                 uint32_t i64_base = c->i64_base;
                 uint32_t f64_base = c->f64_base;
-                fill = wf_hdr_replay_seg_cold(eng, v, fill, c->next_ip, &i64_base, &f64_base);
+                fill = wf_hdr_replay_seg_cold(eng, v, fill, c->next_ip, UINT32_MAX, &i64_base, &f64_base);
             }
             else
             {
@@ -10639,43 +10715,47 @@ static bool wf_pp_redef_parsed_same_cold(WfEngine* eng, const WfMacro* old_m, co
 }
 
 // Checks whether redefining eng->macros[mid] with raw text (nb, nlen) is an identical redefinition (C17 6.10.3p2, #6618).
+// System headers (-isystem, built-in system dirs, -idirafter, and headers included from them) are exempt, matching clang.
 BUSTER_WF_PRESERVE_END_COLD
 static void wf_pp_check_redef_buf_cold(WfEngine* eng, uint32_t mid, const uint8_t* nb, uint32_t nlen)
 {
-    const WfMacro* const old_m = &eng->macros[mid];
-    const uint64_t rspan = (mid < BUSTER_WF_MAX_MACROS && eng->macro_raw_span != NULL) ? eng->macro_raw_span[mid] : 0u;
-    bool same = false;
-    if (old_m->mac_kind == WF_MAC_LAZY || rspan != 0u)
+    if (!wf_pp_in_system_header_cold(eng))
     {
-        const uint32_t ooff = old_m->mac_kind == WF_MAC_LAZY ? old_m->tok_start : (uint32_t)rspan;
-        const uint32_t olen = old_m->mac_kind == WF_MAC_LAZY ? old_m->tok_count : (uint32_t)(rspan >> 32);
-        const uint8_t* const ob = eng->src + ooff;
-        if (olen == nlen && (ob == nb || memcmp(ob, nb, olen) == 0))
+        const WfMacro* const old_m = &eng->macros[mid];
+        const uint64_t rspan = (mid < BUSTER_WF_MAX_MACROS && eng->macro_raw_span != NULL) ? eng->macro_raw_span[mid] : 0u;
+        bool same = false;
+        if (old_m->mac_kind == WF_MAC_LAZY || rspan != 0u)
         {
-            same = true;
+            const uint32_t ooff = old_m->mac_kind == WF_MAC_LAZY ? old_m->tok_start : (uint32_t)rspan;
+            const uint32_t olen = old_m->mac_kind == WF_MAC_LAZY ? old_m->tok_count : (uint32_t)(rspan >> 32);
+            const uint8_t* const ob = eng->src + ooff;
+            if (olen == nlen && (ob == nb || memcmp(ob, nb, olen) == 0))
+            {
+                same = true;
+            }
+            else
+            {
+                same = wf_pp_redef_raw_same_cold(ob, olen, nb, nlen);
+            }
         }
-        else
+        else if (old_m->mac_kind == WF_MAC_EMPTY)
         {
-            same = wf_pp_redef_raw_same_cold(ob, olen, nb, nlen);
+            same = wf_pp_redef_raw_same_cold((const uint8_t*)"", 0u, nb, nlen);
         }
-    }
-    else if (old_m->mac_kind == WF_MAC_EMPTY)
-    {
-        same = wf_pp_redef_raw_same_cold((const uint8_t*)"", 0u, nb, nlen);
-    }
-    else if (old_m->mac_kind == WF_MAC_SINGLE && old_m->single_kind == WF_TOK_INT)
-    {
-        char obuf[16];
-        const int olen = snprintf(obuf, sizeof(obuf), "%u", old_m->single_data);
-        same = olen > 0 && wf_pp_redef_raw_same_cold((const uint8_t*)obuf, (uint32_t)olen, nb, nlen);
-    }
-    else if (old_m->mac_kind != WF_MAC_DYNAMIC)
-    {
-        same = wf_pp_redef_parsed_same_cold(eng, old_m, nb, nlen);
-    }
-    if (!same)
-    {
-        wf_fail_cold(eng, "macro redefined");
+        else if (old_m->mac_kind == WF_MAC_SINGLE && old_m->single_kind == WF_TOK_INT)
+        {
+            char obuf[16];
+            const int olen = snprintf(obuf, sizeof(obuf), "%u", old_m->single_data);
+            same = olen > 0 && wf_pp_redef_raw_same_cold((const uint8_t*)obuf, (uint32_t)olen, nb, nlen);
+        }
+        else if (old_m->mac_kind != WF_MAC_DYNAMIC)
+        {
+            same = wf_pp_redef_parsed_same_cold(eng, old_m, nb, nlen);
+        }
+        if (!same)
+        {
+            wf_fail_cold(eng, "macro redefined");
+        }
     }
 }
 
@@ -10742,6 +10822,10 @@ static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t 
         if (BUSTER_UNLIKELY(id == eng->defined_ident_id && id != 0u))
         {
             wf_fail_cold(eng, "'defined' cannot be used as a macro name");
+        }
+        else if (BUSTER_UNLIKELY(id == eng->va_args_ident_id && id != 0u))
+        {
+            wf_fail_cold(eng, "__VA_ARGS__ can only appear in the expansion of a C99 variadic macro");
         }
         else if (id != 0u && id < BUSTER_WF_MAX_IDENTS)
         {
@@ -13518,6 +13602,7 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
                     if (rv != NULL)
                     {
                         eng->hdr_replay_var = rv;
+                        eng->hdr_replay_dir_idx = dir_idx;
                         eng->lex_stopped_at_dir = true;
                         result = resume_pos;
                         done = true;
@@ -13709,6 +13794,7 @@ static uint64_t wf_pp_push_fd_cold(
                     {
                         wf_hdr_fd_done(eng, fd);
                         eng->hdr_replay_var = rv;
+                        eng->hdr_replay_dir_idx = dir_idx;
                         eng->lex_stopped_at_dir = true;
                         result = resume_pos;
                         done = true;
@@ -14602,6 +14688,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
                         if (rv != NULL)
                         {
                             eng->hdr_replay_var = rv;
+                            eng->hdr_replay_dir_idx = ve->dir_idx;
                             eng->lex_stopped_at_dir = true;
                             result = next;
                             done = true;

@@ -2437,9 +2437,10 @@ static inline __attribute__((always_inline)) void wf_def_commit_macro(
 {
     bool done = false;
     uint32_t mid = 0u;
-    if (BUSTER_UNLIKELY(id == eng->defined_ident_id))
+    if (BUSTER_UNLIKELY(id == eng->defined_ident_id || id == eng->va_args_ident_id))
     {
-        wf_fail_cold(eng, "'defined' cannot be used as a macro name");
+        wf_fail_cold(eng, id == eng->defined_ident_id ? "'defined' cannot be used as a macro name"
+                                                      : "__VA_ARGS__ can only appear in the expansion of a C99 variadic macro");
         done = true;
     }
     else
@@ -2814,6 +2815,10 @@ static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t na
         if (BUSTER_UNLIKELY(name_len == 7u && memcmp(name, "defined", 7u) == 0))
         {
             wf_fail_cold(eng, "'defined' cannot be used as a macro name");
+        }
+        else if (BUSTER_UNLIKELY(name_len == 11u && memcmp(name, "__VA_ARGS__", 11u) == 0))
+        {
+            wf_fail_cold(eng, "__VA_ARGS__ can only appear in the expansion of a C99 variadic macro");
         }
         else
         {

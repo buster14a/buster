@@ -1990,6 +1990,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->hdr_rec_active = false;
     eng->hdr_rec = NULL;
     eng->hdr_replay_var = NULL;
+    eng->hdr_replay_dir_idx = UINT32_MAX;
     if (eng->hdr_pool != NULL)
     {
         while (eng->hdr_pool->rec_depth > 0u)
@@ -3948,6 +3949,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->hdr_rec_active = false;
     eng->hdr_rec = NULL;
     eng->hdr_replay_var = NULL;
+    eng->hdr_replay_dir_idx = UINT32_MAX;
     eng->tile->dyn_line_count = 0u;
 #if BUSTER_WF_ENABLE_TRACE
     eng->trace_on = (eng->census != NULL || eng->rec != NULL) ? 1u : 0u;
@@ -7346,6 +7348,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->hdr_rec_active = false;
     eng->hdr_rec = NULL;
     eng->hdr_replay_var = NULL;
+    eng->hdr_replay_dir_idx = UINT32_MAX;
     if (eng->hdr_pool != NULL)
     {
         while (eng->hdr_pool->rec_depth > 0u)
@@ -8479,6 +8482,7 @@ static bool wf_compile_unit_pooled_ex(WfEngine* eng, const char* path, bool time
                         eng->pp_if_counter_stop = false;
                         eng->pp_elif_resume = false;
                         eng->hdr_replay_var = NULL;
+                        eng->hdr_replay_dir_idx = UINT32_MAX;
                         eng->lazy_tile_used = 0u;
                         eng->always_inline_unit += 1u;
                         eng->raw_byte_buf_used = 0u;
