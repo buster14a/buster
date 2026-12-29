@@ -299,13 +299,11 @@ static const QpProfile qp_profiles[] = {
     { "buster-opt", "text", BUSTER_QP_FIVE, 8, 4 },
     { "buster-opt", "full", BUSTER_QP_EIGHT, 8, 4 },
     { "buster-cxx", "full", "headers", 8, 4 },
-    { "buster-cxx", "shared-code", NULL, 0, 0 }, // only what buster-cc has too changes, and buster-cc's sweep times that
     { "buster-ld", "links", BUSTER_QP_LINKS, 4, 2 }, // one that can't touch the relinks
     { "buster-ld", "full", BUSTER_QP_LINKS "," BUSTER_QP_RELINKS ",together", 4, 2 },
     { "builds", "full", BUSTER_QP_TIMES, 1, 2 }, // a round builds each of the two trees twice
     { "runtime", "full", "speedtest1,radbin," BUSTER_QP_SCRIPTS, 3, 25 }, // 25 pairs at each placement
     { "runtime", "same-objects", NULL, 0, 0 }, // these programs are the same, so there is nothing to time
-    { "runtime", "shared-code", NULL, 0, 0 }, // only what buster-cc has too changes, and #5520 asks it of a change of the optimizer
 };
 
 static void qp_die(const char* what) __attribute__((noreturn));
@@ -825,13 +823,18 @@ static void qp_ci(const QpPlan* plan, QpPull* pull)
         for (const QpLine* line = qp_next(plan, &at, QP_CHECK, pull->number, NULL); line != NULL; line = qp_next(plan, &at, QP_CHECK, pull->number, NULL))
         {
             const bool about = qp_is(line->fields[3], contexts[c]);
-            const bool counts = qp_is(line->fields[2], pull->head) && qp_is(line->fields[11], pull->head) && qp_is(line->fields[4], BUSTER_QP_WORKFLOW) && qp_is(line->fields[5], BUSTER_QP_APP);
+            const bool counts = qp_is(line->fields[2], pull->head) && qp_is(line->fields[4], BUSTER_QP_WORKFLOW) && qp_is(line->fields[5], BUSTER_QP_APP);
             others += about && !counts ? 1u : 0u;
             last = about && counts && qp_newer(line, last) ? line : last;
         }
         if (last == NULL)
         {
             qp_because(pull, QP_REFUSED, "ci", qp_text("%s: no run of the tests for this head (%u of other heads, workflows or apps)", contexts[c], others));
+        }
+        else if (!qp_is(last->fields[11], pull->head))
+        {
+            // The last run decides, also if it's unknown what it tested: an earlier success doesn't stand in for it.
+            qp_because(pull, QP_REFUSED, "ci", qp_text("%s: run %s has tested no merge of this head", contexts[c], last->fields[8]));
         }
         else if (!qp_is(last->fields[6], "success"))
         {
