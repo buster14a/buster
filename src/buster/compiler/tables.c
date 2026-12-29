@@ -8,7 +8,6 @@
 #pragma once
 
 #define BUSTER_WF_MAX_SWITCH_CASES 2048u
-#define BUSTER_WF_SAVED_BINDS (BUSTER_WF_MAX_UNDO + BUSTER_WF_MAX_TAG_UNDO)
 #define BUSTER_WF_RODATA_BYTES (8u << 20)
 
 // NAME, the fields with its capacity and with how many entries are in use, once more the latter or another that can be larger, whether these are numbered from 1 on, the entries behind the
@@ -45,12 +44,12 @@
     X(LINK_LOG, link_log_cap, link_log_count, link_log_count, 0u, 0u, 1u, 0u, BUSTER_WF_LINK_LOG_CAP) \
     X(CONST_OBJECT, const_object_cap, const_object_count, const_object_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_CONST_OBJECTS) \
     X(FN_SIG_EXT, fn_sig_ext_cap, fn_sig_ext_used, fn_sig_ext_used, 0u, 0u, 1u, 0u, BUSTER_WF_FN_SIG_EXT_CAP) \
-    X(SAVED_BIND, saved_bind_cap, saved_bind_count, saved_bind_count, 0u, 0u, 1u, 0u, 16u * BUSTER_WF_MAX_UNDO) \
+    X(HIDDEN_NAME, hidden_name_cap, hidden_name_count, hidden_name_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_HIDDEN) \
+    X(HIDDEN_TAG, hidden_tag_cap, hidden_tag_count, hidden_tag_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_HIDDEN) \
     X(INL_DEF, inl_def_cap, inl_def_count, inl_def_count, 0u, 0u, 2u, 16384u, 65536u) \
     X(INL_TOK, inl_tok_cap, inl_tok_used, inl_data_used, 0u, 0u, 1u, 524288u, 4194304u) \
     X(INL_PARAM, inl_param_cap, inl_param_used, inl_param_used, 0u, 0u, 0u, 0u, 0u) \
     X(PP_PARAM, pp_param_cap, pp_param_used, pp_param_used, 0u, 0u, 0u, 0u, 0u) \
-    X(PP_FLAT_DEP, pp_flat_dep_cap, pp_flat_dep_used, pp_flat_dep_used, 0u, 0u, 0u, 0u, 0u) \
     X(PP_WORK, pp_work_cap, pp_work_cap, pp_work_cap, 0u, 0u, 0u, 0u, 0u) \
     X(PP_SPILL, pp_spill_cap, pp_spill_tail, pp_spill_tail, 0u, 0u, 0u, 0u, 0u) \
     X(DATA, data_cap, data_used, data_used, 0u, 0u, 0u, 0u, 0u) \
@@ -194,7 +193,6 @@ typedef enum WfPlan
     X(PP_TOK, pp_tok_data, sizeof(uint32_t), DENSE, 6)                           \
     X(PP_PARAM, pp_param_ids, sizeof(uint32_t), SLAB, 6)                         \
     X(PP_HS, pp_hs_memory, sizeof(uint32_t), SLAB, 6)                            \
-    X(PP_FLAT_DEP, pp_flat_deps, sizeof(uint32_t), SLAB, 6)                      \
     X(PP_PLAN_DEP, pp_plan_deps, sizeof(WfPlanDep), DENSE, 6)                    \
     X(PP_TMPL, pp_tmpls, sizeof(WfPpTmpl), DENSE, 6)                             \
     X(PP_BC, pp_bc, sizeof(uint32_t), DENSE, 6)                                  \
@@ -210,7 +208,8 @@ typedef enum WfPlan
     X(LAZY_TOK, lazy_tok_k, sizeof(uint8_t), DENSE, 6)                           \
     X(LAZY_TOK, lazy_tok_d, sizeof(uint32_t), DENSE, 6)                          \
     X(TILE, lazy_tile_memory, 64u, SLAB, 12)                                     \
-    X(SAVED_BIND, saved_binds, sizeof(WfBind), DENSE, 6)                         \
+    X(HIDDEN_NAME, hidden_names, sizeof(WfUndo), DENSE, 6)                       \
+    X(HIDDEN_TAG, hidden_tags, sizeof(WfTagUndo), DENSE, 6)                      \
     X(LINK_LOG, link_log, sizeof(uint32_t), DENSE, 6)                            \
     X(IDENT, ident_link, sizeof(uint8_t), DENSE, 6)                              \
     X(CONST_OBJECT, const_syms, sizeof(uint32_t), DENSE, 6)                      \
@@ -248,7 +247,6 @@ typedef enum WfPlan
     X(MACRO, macro_def_hash, sizeof(uint64_t), DENSE, 6)                         \
     X(MACRO, macros, sizeof(WfMacro), DENSE, 6)                                  \
     X(MACRO, mac_fast, sizeof(WfMacFast), DENSE, 6)                              \
-    X(MACRO, macro_flat_dep, sizeof(uint32_t), DENSE, 6)                         \
     X(MACRO, macro_ident_id, sizeof(uint32_t), DENSE, 6)                         \
     X(MACRO, macro_pdep, sizeof(uint32_t), DENSE, 6)                             \
     X(MACRO, macro_raw_span, sizeof(uint64_t), SLAB, 6)                          \
@@ -347,7 +345,8 @@ static const WfMemoryMap wf_memory_map = {
     X(I64, 32u, 64u, 1024u, 512u, 512u, 1024u, 1024u, 1024u) \
     X(F64, 24u, 32u, 256u, 256u, 256u, 512u, 1792u, 1024u) \
     X(ENUM_CONST, 16u, 64u, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL) \
-    X(SAVED_BIND, 16u, 128u, 512u, 512u, 512u, 512u, 512u, 512u) \
+    X(HIDDEN_NAME, 16u, 128u, 512u, 512u, 512u, 512u, 512u, 512u) \
+    X(HIDDEN_TAG, 8u, 16u, 64u, 64u, 64u, 64u, 64u, 64u) \
     X(LINK_LOG, 8u, 192u, 1024u, 512u, 1024u, 4096u, 4096u, 1024u) \
     X(CONST_OBJECT, 4u, 32u, 256u, 256u, 256u, 512u, 640u, 512u) \
     X(FN_SIG_EXT, 32u, 320u, 2048u, 2048u, 6144u, 1024u, 2048u, 2048u) \
@@ -361,7 +360,6 @@ static const WfMemoryMap wf_memory_map = {
     EVERY(INL_PARAM, 262144u) \
     EVERY(PP_PARAM, 131072u) \
     EVERY(PP_HS, BUSTER_WF_PP_HS_CAP) \
-    EVERY(PP_FLAT_DEP, 65536u) \
     EVERY(PP_WORK, BUSTER_WF_PP_WORK_CAP) \
     EVERY(PP_SPILL, 262144u) \
     EVERY(DATA, BUSTER_WF_DATA_CAP) \
@@ -451,7 +449,6 @@ enum
     X(MACRO, mac_fast)               \
     X(MACRO, macro_def_hash)         \
     X(MACRO, macro_ident_id)         \
-    X(MACRO, macro_flat_dep)         \
     X(MACRO, macro_pdep)             \
     X(MACRO, macro_raw_span)         \
     X(LATE, late_defs)               \
@@ -495,7 +492,8 @@ enum
     X(CONST_OBJECT, const_syms)      \
     X(CONST_OBJECT, const_objects)   \
     X(FN_SIG_EXT, fn_sig_ext_words)  \
-    X(SAVED_BIND, saved_binds)       \
+    X(HIDDEN_NAME, hidden_names)     \
+    X(HIDDEN_TAG, hidden_tags)       \
     X(CUR_DIR, cur_dir_blooms)       \
     X(CUR_DIR, cur_dir_paths)
 
@@ -506,7 +504,6 @@ enum
     X(PP_WORK, pp_work_in)           \
     X(PP_WORK, pp_work_out)          \
     X(PP_HS, pp_hs_memory)           \
-    X(PP_FLAT_DEP, pp_flat_deps)     \
     X(TYPES, types)                  \
     X(CONSTANTS, constants)          \
     X(TILE, tile_memory)             \

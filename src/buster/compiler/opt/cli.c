@@ -165,6 +165,10 @@ static bool wf_opt_cli_take(WfCli* cli, WfOptCfg* cfg, int argc, char** argv, in
     {
         cfg->force_capture = true;
     }
+    else if (strcmp(a, "--opt-eager-decls") == 0)
+    {
+        cfg->eager_decls = true;
+    }
     else if (wf_cli_starts_with(a, "--bisect-fn="))
     {
         (void)wf_opt_cli_parse_bisect(cli, cfg, a + 12, a);
