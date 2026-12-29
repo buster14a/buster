@@ -1363,6 +1363,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->inl_has_c99 = false;
     eng->fn_defined_again = false;
     eng->has_half_float_typedef = false;
+    eng->half_float_first = 0u;
+    eng->half_float_span = 0u;
     eng->vec_type_count = 0u;
     eng->pragma_pack = 0u;
     eng->pragma_pack_sp = 0u;

@@ -3643,7 +3643,6 @@ struct WfEngine
     uint32_t expr_ol_top;
     uint32_t expr_ol_stk[32];
     uint32_t call_leaf_top;
-    uint64_t fn_at_bloom;
     const uint32_t* cur_param_ids;
     const uint32_t* cur_param_types;
     uint32_t fn_body_end;
@@ -4016,6 +4015,9 @@ struct WfEngine
     bool inl_has_c99;
     bool fn_defined_again; // a function's definition stood behind another declaration of it
     bool has_half_float_typedef;
+    bool fn_has_typedefs;        // a block of the function being lowered has bound a typedef
+    uint32_t half_float_first; // the structures that hold a half-precision type are among the half_float_span from this number on
+    uint32_t half_float_span;
     struct WfLazyStruct* lazy_structs;
     struct WfLazyProto* lazy_protos;
     uint16_t* fn_proto_idx;
@@ -4453,7 +4455,7 @@ struct WfEngine
     uint32_t dm_edge;   // the edge that hdr_replay_var stands for, + 1 (demand.c)
     uint32_t dm_fill; // the tile's tokens before the ones that are being lexed
     struct WfDemand* dm;
-    uint32_t addr_taken_ids[64];
+    uint32_t addr_taken_ids[64 + 16] __attribute__((aligned(64))); // whole rows of 16 are written, the last one with names too many
     WfSwitchFrame switch_stack[16];
     // Static-initializer string-literal storage reuse pool (#6591).
     WfRoStrPool ro_str;
@@ -6245,10 +6247,21 @@ static inline __attribute__((always_inline)) bool wf_ty_is_record_without(const 
            (eng->structs[sid].lazy_flags & flags) == 0u;
 }
 
+// Whether a half-precision type can be in T. The system headers' few vectors of them come one behind the other, so that a structure's number says
+// no for all of a unit's own, and a type is asked about without a branch on what it is.
+static inline __attribute__((always_inline)) bool wf_ty_may_hold_half_float(const WfEngine* eng, uint32_t t)
+{
+    const uint32_t is_struct = 0u - ((t / BUSTER_WF_TY_STRUCT) & 1u);
+    const uint32_t sid = ((t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT) & is_struct;
+    // An array or a function has a number; `void` alone has none.
+    const bool numbered = ((uint32_t)((t & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) != 0u) & (uint32_t)((t & BUSTER_WF_TY_ID_MASK) != 0u)) != 0u;
+    return ((uint32_t)numbered | (t & BUSTER_WF_TY_HALF_FLOAT & ~is_struct) | (uint32_t)(sid - eng->half_float_first < eng->half_float_span)) != 0u;
+}
+
 static inline __attribute__((always_inline)) uint32_t wf_ty_hf_kind(const WfEngine* eng, uint32_t t)
 {
     uint32_t kind = 0u;
-    if ((t & BUSTER_WF_TY_HF_HOLDERS) != 0u && !wf_ty_is_record_without(eng, t, BUSTER_WF_STRUCT_HF_MASK))
+    if (BUSTER_UNLIKELY(wf_ty_may_hold_half_float(eng, t)))
     {
         kind = wf_ty_hf_kind_slow_cold(eng, t);
     }

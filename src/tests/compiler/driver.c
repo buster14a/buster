@@ -2585,7 +2585,18 @@ static bool wf_test_decl_phrase_parity(void)
         "static inline struct s* g6(struct s* a) { return a; } static inline struct s* g6b(struct s* a) { return a; }\n"
         "static inline int g7(int); static inline int g8(int a) { return a; }\n"
         "int f12(int a, int b, int c, int d, int e, int f, int g); typedef d6 d11; typedef d4 d12;\n"
-        "int f1_again(int); int f1_again(int a) { return a; } int f1_again(int);\n";
+        "int f1_again(int); int f1_again(int a) { return a; } int f1_again(int);\n"
+        // Definitions, those with `inline` behind other declarations too, and records with and without a tag.
+        "int h1(void) { return 1; } ta* h2(ta* a) { return a; } static int h3(const char* a, unsigned long b) { return (int)b + *a; }\n"
+        "int h4(int a, ...); int h4(int a, ...) { return a; } static int h5(int); static int h5(int a) { return a; } int h5b(int a) { return h5(a); }\n"
+        "inline int h6(int a) { return a; } extern inline int h7(int a) { return a; } static int h8(int); extern inline int h8(int a) { return a; }\n"
+        "inline int h9(int); int h9(int a) { return a + h3(\"a\", 1); } int h10(int); inline int h10(int a) { return a; } static void h11(void) {}\n"
+        "double h12(double a, float b) { return a + b; } int h13(char a, short b, int c, long d, int e, int f, int g, int h) { return a + h; }\n"
+        "const tb* h14(const tb* a, ta** b) { return a; } int h15(int a[3], int b(int)) { return b(a[0]); } int h16() { return 0; }\n"
+        "struct rec1 { int a; char* b; }; struct rec2; struct rec2 { struct rec1 a; ta* b; struct rec2* c; }; union rec3 { int a; float b; };\n"
+        "typedef struct rec4 rec4; struct rec4 { rec4* a; int b[3]; }; typedef struct { int a; } rec5; typedef struct rec6 { rec5 a; const tb* b; } rec6;\n"
+        "typedef union rec7 { long a; double b; } rec7; struct rec8 { unsigned a : 3; int : 0; int b; }; struct rec9 { struct { int a; }; int b, *c; } o10;\n"
+        "struct rec1 h17(struct rec1 a, rec7 b) { a.a += (int)b.a; return a; } rec5 h18(rec5* a) { return *a; } int h19(rec6* a) { return a->a.a + o10.a; }\n";
     static const uint32_t targets[] = { 0u, 16u, 37u, 80u };
     static WfTestNames ordinary;
     static WfTestNames by_phrase;

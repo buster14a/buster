@@ -130,6 +130,18 @@ static inline bool wf_may_be_kept_back(const WfEngine* eng, WfBind before)
     return BUSTER_WF_OPT || eng->inl_has_nonstatic || wf_bind_fn_is_static_inline(before);
 }
 
+// Whether the bodies in the queue come first where the function id, which has a binding, is bound again: a prototype without parameters or
+// with another type was in force for them.
+static inline bool wf_queue_goes_first(const WfEngine* eng, uint32_t id, uint32_t result, bool is_variadic)
+{
+    const WfBind before = eng->binds[id];
+    const uint32_t waits = eng->fn_proto_idx[id];
+    const uint32_t sig = wf_bind_fn_sig(before);
+    const bool was_variadic = sig != 0u && sig <= eng->fn_sig_count && wf_fn_sig_is_variadic(&eng->fn_sigs[sig]);
+    return eng->qfn_count != 0u && wf_bind_sym_kind(before) == WF_SYM_FUNC &&
+           (waits != 0u ? eng->lazy_protos[waits].tok_len == 0u : was_variadic != is_variadic || wf_val_type(before) != result);
+}
+
 BUSTER_WF_PRESERVE_COLD static WfFnAgain wf_declare_fn_again_cold(WfEngine* eng, uint32_t id, const WfFnDeclared* d);
 static WfFnAgain wf_declare_fn_by_tokens(WfEngine* eng, uint32_t id, uint32_t result, uint32_t p, uint32_t flags);
 BUSTER_WF_PRESERVE_COLD static WfFnAgain wf_declare_read_fn_cold(
