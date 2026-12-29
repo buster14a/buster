@@ -5141,7 +5141,7 @@ static WfType wf_parse_enum_underlying_cold(WfEngine* eng, uint32_t* pos_io, uin
         else if (k == WF_TOK_KW_TYPEOF)
         {
             bases += 1u;
-            const WfType named = wf_parse_typeof_cold(eng, &p, limit);
+            const WfType named = wf_parse_typeof_cold(eng, &p, limit, wf_walk_type());
             ty = named.word;
             code = named.code;
             have_base = true;
