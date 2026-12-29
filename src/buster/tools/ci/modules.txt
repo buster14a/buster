@@ -379,6 +379,12 @@ because a structure's body is read when somebody first needs its size, and lower
 circle type       lower      inline     wf_ensure_struct_parsed buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
 because the tables of words keep whether a word is __LINE__ or a macro with it
 circle intern     pp         inline     wf_id_needs_dyn_line buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+because a lone carriage return makes a newline of itself in the whole text of the frame that is being read, whose place pp knows
+circle scan       pp         function   wf_on_cr_cold buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+because the text that is being read is one of the frames, which says how far it is checked and whether it is the unit's or a header's
+circle scan       pp         field      WfEngine.inc_depth buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+circle scan       pp         field      WfEngine.inc_stack buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+circle scan       pp         field      WfIncFrame.cr_end buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
 because the last code has to be out before the object is written
 circle object     encode     function   wf_flush_and_patch_tile buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
 because codegen keeps what a call needs to know of a function, which goes when its name gets another meaning
