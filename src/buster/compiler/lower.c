@@ -28349,6 +28349,7 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p, bool in_for)
     uint32_t dp = p;
     WfType base;
     eng->decl_is_tls = false;
+    eng->decl_vec_size = 0u; // the function can be lowered in the middle of a file's declaration that has one
     eng->decl_req_align = 0u;
     // The enclosing function's own attributes were taken when it was declared; the hook reads the other fields only
     // under decl_link_attrs' bits.
@@ -28384,6 +28385,7 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p, bool in_for)
             }
             const uint32_t first_p = p;
             const uint32_t base_req = eng->decl_req_align;
+            const uint32_t base_vec_size = eng->decl_vec_size;
             while (p < stmt_semi)
             {
                 const uint32_t old_p = p;
@@ -28394,6 +28396,7 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p, bool in_for)
                     wf_evaluate_specs_cold(eng, again, first_p);
                 }
                 eng->decl_req_align = base_req; // what the last declarator asked for is its own
+                eng->decl_vec_size = base_vec_size;
                 uint32_t tid = 0u;
                 p = wf_parse_typedef_item_cold(eng, p, stmt_semi, WF_DECL_MODE_BLOCK, wf_walk_sizes(0u), &t, &tid);
                 if (tid != 0u)
