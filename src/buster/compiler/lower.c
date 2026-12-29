@@ -7876,9 +7876,19 @@ static inline uint32_t wf_vec_elem_ty(const WfEngine* eng, uint32_t ty)
 #define BUSTER_WF_FP_REL_ERROR "floating point comparison requires real operands with at least one floating point type"
 #define BUSTER_WF_VEC_CAST_ERROR "a vector converts only to and from a vector or an integer of its size"
 
+static inline bool wf_named_builtin_is_fp_rel(WfNamedBuiltin which)
+{
+    return which >= WF_BUILTIN_ISGREATER && which <= WF_BUILTIN_ISUNORDERED;
+}
+
 static inline bool wf_builtin_sig_is_fp_rel(const WfBuiltinSig* sig)
 {
-    return sig->result == WF_BT_INT && sig->least == 2u && sig->most == 2u && sig->params[0] == WF_BT_ANY && sig->params[1] == WF_BT_ANY;
+    return sig == &wf_named_builtins[WF_BUILTIN_ISGREATER].sig ||
+           sig == &wf_named_builtins[WF_BUILTIN_ISGREATEREQUAL].sig ||
+           sig == &wf_named_builtins[WF_BUILTIN_ISLESS].sig ||
+           sig == &wf_named_builtins[WF_BUILTIN_ISLESSEQUAL].sig ||
+           sig == &wf_named_builtins[WF_BUILTIN_ISLESSGREATER].sig ||
+           sig == &wf_named_builtins[WF_BUILTIN_ISUNORDERED].sig;
 }
 
 static inline bool wf_ty_is_real_float(uint32_t t)
@@ -11750,7 +11760,6 @@ static WfExprOut wf_eval_value(WfEngine* eng, uint32_t p, uint32_t d_osp)
 
 // The tokens START to END as an expression. OUTER_LIVE has the registers whose values wait outside of it, or is BUSTER_WF_LIVE_UNUSED for an
 // expression whose value nobody uses.
-#define BUSTER_WF_LIVE_UNUSED (UINT32_C(1) << 31)
 BUSTER_WF_WARM_OZ
 static WfVal wf_lower_expr_slice_ex(
     WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live)

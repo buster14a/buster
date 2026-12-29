@@ -421,6 +421,28 @@ static uint32_t wf_sink_unevaluated_type(WfB1SinkCtx* sink, uint32_t s, uint32_t
     return ty;
 }
 
+// Materializes the first operand of a C17 FP relational builtin before the second operand runs (#6742), preserving
+// immediates and refusing binary128/wide _Atomic operands to -O0 where their dedicated lowering runs.
+BUSTER_WF_OPT_B1_COLD_OZ
+static WfB1Val wf_b1_fp_rel_arg0(WfB1FnCtx* fc, WfB1Val v)
+{
+    WfB1Val out = v;
+    const uint8_t vk = wf_b1_v_kind(v);
+    if (vk != WF_B1_V_IMM_I && vk != WF_B1_V_IMM_F)
+    {
+        const WfB1Val v0 = (v.wf_ty & (BUSTER_WF_TY_BITFIELD | BUSTER_WF_B1_TY_FUNCTION_NAME)) != 0u ? wf_b1_operand_cold(fc, v) : v;
+        if (wf_ty_is_real_scalar(v0.wf_ty) && !wf_b1_refuse_type(fc, wf_ty_strip_bitfield(v0.wf_ty)))
+        {
+            const uint32_t id0 = wf_b1_materialize_rval(fc, v0);
+            if (wf_b1_ok(fc) && id0 != BUSTER_WF_IR_VAL_NONE)
+            {
+                out = wf_b1_make_rval(id0, wf_ty_strip_atomic(wf_ty_strip_bitfield(v0.wf_ty)), 0u);
+            }
+        }
+    }
+    return out;
+}
+
 // Common B1 lowering for __builtin_isgreater..__builtin_isunordered (#6742): validates real operands, converts to the
 // common real floating type (float, double or x87 long double; binary128 refuses to -O0) and emits one quiet FCMP.
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -509,21 +531,9 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
         {
             last = p + 1u;
             WfB1Val v = wf_sink_eval_expr_val(sink, p + 1u, 0u, &p);
-            if (n == 0u && which >= WF_BUILTIN_ISGREATER && which <= WF_BUILTIN_ISUNORDERED && wf_b1_ok(fc))
+            if (n == 0u && wf_named_builtin_is_fp_rel(which) && wf_b1_ok(fc))
             {
-                const uint8_t vk = wf_b1_v_kind(v);
-                if (vk != WF_B1_V_IMM_I && vk != WF_B1_V_IMM_F)
-                {
-                    WfB1Val v0 = (v.wf_ty & (BUSTER_WF_TY_BITFIELD | BUSTER_WF_B1_TY_FUNCTION_NAME)) != 0u ? wf_b1_operand_cold(fc, v) : v;
-                    if (wf_ty_is_real_scalar(v0.wf_ty) && !wf_b1_refuse_type(fc, wf_ty_strip_bitfield(v0.wf_ty)))
-                    {
-                        const uint32_t id0 = wf_b1_materialize_rval(fc, v0);
-                        if (wf_b1_ok(fc) && id0 != BUSTER_WF_IR_VAL_NONE)
-                        {
-                            v = wf_b1_make_rval(id0, wf_ty_strip_atomic(wf_ty_strip_bitfield(v0.wf_ty)), 0u);
-                        }
-                    }
-                }
+                v = wf_b1_fp_rel_arg0(fc, v);
             }
             if (n < 4u)
             {

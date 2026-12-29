@@ -303,6 +303,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "label_diff", 11u, "", 0u },
     { "literal_init", 1u, "", 0u }, // li_unoptimized
     { "loop_return", 1u, "", 0u }, // a `const` object's value
+    { "math_rel_atomic", 19u, "", 0u },
     { "own_align", 3u, "", 0u },
     { "paren_str", 1u, "", 0u },
     { "pointee_addr", 1u, "", 0u }, // `__real__` of a double
@@ -1538,6 +1539,7 @@ static const struct
     // Its four calls of round_all are written out at -O2, with four instructions each, and none of them is another one's twin.
     { "asm_atomics", false, { { 27u, 16u, 14u, 0u, 0u }, { 0u } }, 16u, NULL, NULL },
     { "atomic_objects", true, { { 87u, 138u, 131u, 0u, 0u, 157u, 126u, 14u, 57u, 49u }, { 87u, 138u, 131u, 0u, 0u, 157u, 126u, 14u, 57u, 49u } }, 0u, NULL, NULL },
+    { "math_rel_atomic", true, { { 0u, 0u, 5u, 0u, 0u, 17u, 1u, 0u, 0u, 0u }, { 0u, 0u, 5u, 0u, 0u, 17u, 1u, 0u, 0u, 0u } }, 0u, NULL, NULL },
     { "atomic_exact", true, { { 31u, 1u, 0u, 0u, 0u, 5u, 0u, 0u, 0u, 5u }, { 31u, 1u, 0u, 0u, 0u, 5u, 0u, 0u, 0u, 5u } }, 0u, "extra/atomic_exact_main.c",
       "text 143 163 161 10 150 155 160 185 0 7\nnext 2288 163 161 10 150 155 160 185 0 7\nany 143 163 161 10 150 155 160 185 0 7\n"
       "deep 1144 163 161 10 150 155 160 185 0 7\n1 2 7-6i 1.5-1.5i 3.5+0i -4 25 11.5 0 598238738\n9 8 7\n240000 160000 80000 10000\n" },

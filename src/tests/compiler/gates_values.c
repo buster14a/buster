@@ -266,7 +266,9 @@ struct WfVlUnit
 // __builtin_signbit* expansion, while unknown __builtin_* calls are refused with a diagnostic naming the builtin
 // and no object (#5565). math_rel.c checks the six C17 unordered-aware floating-point comparison builtins
 // (__builtin_isgreater..__builtin_isunordered), <math.h> macros, __has_builtin queries, usual real conversions,
-// single evaluation, FE_INVALID == 0 on quiet NaNs, unevaluated contexts and constant initializers (#6742).
+// single evaluation, FE_INVALID == 0 on quiet NaNs, unevaluated contexts and constant initializers (#6742);
+// math_rel_atomic.c checks wide _Atomic loads (exact __atomic_load counts and arg-0 sequence-point order), assignment
+// operands, ordinary wide lvalues and immediates.
 // case_range.c checks GNU case ranges over signed, unsigned, promoted and 64-bit switch types (#5569).
 // switch_table.c checks jump-table dispatch (#5744) at each edge of its rule (48 cases, a span of 10 times the values
 // covered, 4096 entries), with holes, ranges, fall through, nesting and every selector width; also at every tile target.
@@ -627,6 +629,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "long_tokens", true },
     { "macro_nest", true },
     { "math_rel", true },
+    { "math_rel_atomic", true },
     { "memb_sat", false },
     { "nan_fold", true },
     { "narrow_cast", true },
@@ -3542,9 +3545,9 @@ static void wf_vl_against_gcc(WfFx* fx, const char* name, const char* src)
     {
         printf("gcc is not installed: %s.c is skipped\n", name);
     }
-    else if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, "gcc", "-std=gnu17", "-w", src, "-o", wf_dr_at(fx, "g_gcc")), name) &&
+    else if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, "gcc", "-std=gnu17", "-w", src, "-lm", "-o", wf_dr_at(fx, "g_gcc")), name) &&
              wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", "-w", src, "-o", wf_dr_at(fx, "g.o")), name) &&
-             wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, "gcc", wf_dr_at(fx, "g.o"), "-o", wf_dr_at(fx, "g_wf")), name))
+             wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, "gcc", wf_dr_at(fx, "g.o"), "-lm", "-o", wf_dr_at(fx, "g_wf")), name))
     {
         wf_vl_same_programs(fx, name, wf_dr_at(fx, "g_gcc"), wf_dr_at(fx, "g_wf"), NULL, NULL);
     }
@@ -5590,6 +5593,102 @@ static void wf_vl_returned_bytes(WfFx* fx)
     wf_fx_free(&dis);
 }
 
+// Wide _Atomic operands of C17 FP comparison builtins (#6742): verifies exact __atomic_load / __atomic_store counts per
+// function and that arg 0's __atomic_load precedes arg 1's call in large_load_ald_seq.
+static void wf_vl_math_rel_atomic(WfFx* fx)
+{
+    static const struct
+    {
+        const char* name;
+        uint32_t loads;
+        uint32_t stores;
+        const char* before_callee;
+    } want[] = {
+        { "large_load_ald_lhs", 1u, 0u, NULL },
+        { "large_load_ald_rhs", 1u, 0u, NULL },
+        { "large_load_ald_both", 2u, 0u, NULL },
+        { "large_load_ald_all", 12u, 0u, NULL },
+        { "large_load_ald_local", 1u, 0u, NULL },
+        { "large_load_ald_global", 1u, 0u, NULL },
+        { "large_load_ald_member", 1u, 0u, NULL },
+        { "large_load_ald_discard", 1u, 0u, NULL },
+        { "large_load_ald_seq", 1u, 0u, "mra_after_lhs" },
+        { "large_load_ald_once", 2u, 0u, NULL },
+        { "large_load_af128_lhs", 1u, 0u, NULL },
+        { "large_load_af128_rhs", 1u, 0u, NULL },
+        { "large_load_af128_both", 2u, 0u, NULL },
+        { "large_load_af128_global", 1u, 0u, NULL },
+        { "large_load_af128_once", 2u, 0u, NULL },
+        { "large_load_ai128_lhs", 1u, 0u, NULL },
+        { "large_load_au128_rhs", 1u, 0u, NULL },
+        { "large_store_ald_assign", 0u, 1u, NULL },
+        { "plain_ld_lval", 0u, 0u, NULL },
+        { "plain_f128_lval", 0u, 0u, NULL },
+        { "plain_i128_lval", 0u, 0u, NULL },
+        { "plain_imm", 0u, 0u, NULL },
+        { "plain_narrow_atomic", 0u, 0u, NULL },
+    };
+    const char* const out = wf_dr_at(fx, "mra_dis.txt");
+    const int rc = BUSTER_WF_FX_RUN(NULL, out, "objdump", "-dr", "--no-show-raw-insn", BUSTER_WF_VL_SHARED("math_rel_atomic-wf.o"));
+    FILE* const fp = rc == 0 ? fopen(out, "r") : NULL;
+    if (wf_fx_need(fx, fp != NULL ? 0 : 1, "objdump math_rel_atomic"))
+    {
+        uint32_t seen[BUSTER_WF_FX_COUNT(want)] = { 0 };
+        uint32_t loads[BUSTER_WF_FX_COUNT(want)] = { 0 };
+        uint32_t stores[BUSTER_WF_FX_COUNT(want)] = { 0 };
+        uint32_t first_load[BUSTER_WF_FX_COUNT(want)] = { 0 };
+        uint32_t first_callee[BUSTER_WF_FX_COUNT(want)] = { 0 };
+        uint32_t cur = BUSTER_WF_FX_COUNT(want);
+        uint32_t seq = 0u;
+        char line[1024];
+        while (fgets(line, sizeof(line), fp) != NULL)
+        {
+            seq += 1u;
+            const char* const open = line[0] != ' ' ? strchr(line, '<') : NULL;
+            if (open != NULL)
+            {
+                const size_t n = strcspn(open + 1, ">");
+                cur = BUSTER_WF_FX_COUNT(want);
+                for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(want); i += 1u)
+                {
+                    if (strlen(want[i].name) == n && memcmp(open + 1, want[i].name, n) == 0)
+                    {
+                        cur = i;
+                        seen[i] += 1u;
+                    }
+                }
+            }
+            else if (cur < BUSTER_WF_FX_COUNT(want) && strstr(line, "R_X86_64_") != NULL)
+            {
+                if (strstr(line, "__atomic_load-") != NULL)
+                {
+                    loads[cur] += 1u;
+                    first_load[cur] = first_load[cur] == 0u ? seq : first_load[cur];
+                }
+                else if (strstr(line, "__atomic_store-") != NULL)
+                {
+                    stores[cur] += 1u;
+                }
+                else if (want[cur].before_callee != NULL && strstr(line, want[cur].before_callee) != NULL)
+                {
+                    first_callee[cur] = first_callee[cur] == 0u ? seq : first_callee[cur];
+                }
+            }
+        }
+        fclose(fp);
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(want); i += 1u)
+        {
+            const bool order_ok = want[i].before_callee == NULL ||
+                                  (first_load[i] != 0u && first_callee[i] != 0u && first_load[i] < first_callee[i]);
+            if (seen[i] != 1u || loads[i] != want[i].loads || stores[i] != want[i].stores || !order_ok)
+            {
+                wf_fx_fail(fx, "math_rel_atomic: %s seen=%u loads=%u/%u stores=%u/%u order=%u", want[i].name, seen[i],
+                           loads[i], want[i].loads, stores[i], want[i].stores, order_ok ? 1u : 0u);
+            }
+        }
+    }
+}
+
 // narrow_call (#5557, #5669), and access widths (#5747): narrow_width.c's char and short arguments read volatile and _Atomic objects
 // whole, so its nw_ functions have no byte or word load from memory.
 static void wf_vl_narrow_calls(WfFx* fx)
@@ -5890,6 +5989,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_saved_registers,
     wf_vl_instructions,
     wf_vl_returned_bytes,
+    wf_vl_math_rel_atomic,
 };
 
 // Every job that comes after the units' own: the checks, the refusals and the tile targets.

@@ -31,8 +31,10 @@ BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_type_name_cold(WfEngine* eng, u
 BUSTER_WF_WARM_OZ static WfVal wf_lower_expr_slice_ex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_atomic_read_cold(WfEngine* eng, WfVal v);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_atomic_argument_cold(WfEngine* eng, WfVal av, uint32_t pty);
-// What outer_live may say besides, to have an object's place and not what an atomic one has (compiler/lower_atomic.c).
+// What outer_live may say besides, to have an object's place and not what an atomic one has (compiler/lower_atomic.c),
+// or for an expression whose value nobody uses.
 #define BUSTER_WF_LIVE_PLACE (UINT32_C(1) << 30)
+#define BUSTER_WF_LIVE_UNUSED (UINT32_C(1) << 31)
 BUSTER_WF_PRESERVE_COLD static WfVal wf_cx_convert_cold(WfEngine* eng, WfVal v, uint32_t cty);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_cx_to_real_cold(WfEngine* eng, WfVal v, uint32_t dst_ty, uint8_t dst_reg);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_cx_truth_cold(WfEngine* eng, WfVal v, uint8_t dst_reg);
@@ -7185,12 +7187,18 @@ static WfVal wf_eval_builtin_complex_cold(WfEngine* eng, uint32_t lparen, uint32
 }
 
 // Captures a real scalar operand's value into a fresh frame slot before the second operand of a relational builtin runs,
-// so each argument is evaluated once in order without aliasing or register clobber (#6742).
+// so each argument is evaluated once in order without aliasing or register clobber (#6742). Wide _Atomic operands
+// (_Atomic long double, _Atomic __float128, _Atomic __int128) go through wf_emit_atomic_read_cold (__atomic_load)
+// before any qualifier removal; <= 8B _Atomic scalars load atomically through wf_emit_load_lval.
 BUSTER_WF_PRESERVE_COLD
 static WfVal wf_fp_rel_snapshot_cold(WfEngine* eng, WfVal v, uint32_t raw_ty)
 {
     WfVal out = v;
-    if (!wf_val_is_imm(v))
+    if (BUSTER_UNLIKELY(wf_has_atomic_objects(eng) && wf_val_is_lval(v) && !wf_val_is_imm(v) && wf_ty_is_atomic_wide(raw_ty)))
+    {
+        out = wf_emit_atomic_read_cold(eng, v);
+    }
+    else if (!wf_val_is_imm(v))
     {
         const uint32_t plain = wf_ty_strip_atomic(wf_ty_strip_bitfield(raw_ty));
         if (wf_ty_is_ldouble(plain) || wf_ty_is_i128(plain))
@@ -7269,7 +7277,10 @@ static void wf_emit_fp_rel_cold(WfEngine* eng, WfNamedBuiltin which, const uint3
     };
     if (!eng->failed)
     {
-        WfVal lhs = wf_lower_expr_slice_ex(eng, as[0], ae[0], WF_REG_RAX, outer_live);
+        // Keep BUSTER_WF_LIVE_PLACE set so wf_fp_rel_snapshot_cold is the single atomic materialization point for each
+        // operand in order (even in discarded calls, where outer_live may carry BUSTER_WF_LIVE_UNUSED).
+        const uint32_t arg_live = (outer_live & ~BUSTER_WF_LIVE_UNUSED) | BUSTER_WF_LIVE_PLACE;
+        WfVal lhs = wf_lower_expr_slice_ex(eng, as[0], ae[0], WF_REG_RAX, arg_live);
         const uint32_t raw_lty = wf_val_type(lhs);
         if (!eng->failed && wf_ty_is_real_scalar(raw_lty))
         {
@@ -7278,7 +7289,7 @@ static void wf_emit_fp_rel_cold(WfEngine* eng, WfNamedBuiltin which, const uint3
         WfVal rhs = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
         if (!eng->failed)
         {
-            rhs = wf_lower_expr_slice_ex(eng, as[1], ae[1], WF_REG_RAX, outer_live);
+            rhs = wf_lower_expr_slice_ex(eng, as[1], ae[1], WF_REG_RAX, arg_live);
         }
         const uint32_t raw_rty = wf_val_type(rhs);
         if (!eng->failed && !wf_fp_rel_invalid_cold(eng, raw_lty, raw_rty))

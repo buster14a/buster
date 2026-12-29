@@ -56,25 +56,31 @@ extern const int mr_const_tbl[];
 extern const int mr_const_count;
 int mr_static_local_consts(void);
 
-static int mr_inv_f(int (*fn)(float, float), float a, float b, int* out)
+static void mr_inv_f(int (*fn)(float, float), float a, float b, int* out, int* setup_fail, int* inv_sum)
 {
-    feclearexcept(FE_ALL_EXCEPT);
+    const int clr = feclearexcept(FE_ALL_EXCEPT);
+    const int pre = fetestexcept(FE_INVALID);
+    *setup_fail += (clr != 0) + (pre != 0);
     *out = fn(a, b);
-    return fetestexcept(FE_INVALID) != 0;
+    *inv_sum += fetestexcept(FE_INVALID) != 0;
 }
 
-static int mr_inv_d(int (*fn)(double, double), double a, double b, int* out)
+static void mr_inv_d(int (*fn)(double, double), double a, double b, int* out, int* setup_fail, int* inv_sum)
 {
-    feclearexcept(FE_ALL_EXCEPT);
+    const int clr = feclearexcept(FE_ALL_EXCEPT);
+    const int pre = fetestexcept(FE_INVALID);
+    *setup_fail += (clr != 0) + (pre != 0);
     *out = fn(a, b);
-    return fetestexcept(FE_INVALID) != 0;
+    *inv_sum += fetestexcept(FE_INVALID) != 0;
 }
 
-static int mr_inv_ld(int (*fn)(long double, long double), long double a, long double b, int* out)
+static void mr_inv_ld(int (*fn)(long double, long double), long double a, long double b, int* out, int* setup_fail, int* inv_sum)
 {
-    feclearexcept(FE_ALL_EXCEPT);
+    const int clr = feclearexcept(FE_ALL_EXCEPT);
+    const int pre = fetestexcept(FE_INVALID);
+    *setup_fail += (clr != 0) + (pre != 0);
     *out = fn(a, b);
-    return fetestexcept(FE_INVALID) != 0;
+    *inv_sum += fetestexcept(FE_INVALID) != 0;
 }
 
 int main(void)
@@ -86,6 +92,7 @@ int main(void)
 
     printf("has %d\n", mr_has_builtins());
 
+    int setup_fail = 0;
     int inv_sum = 0;
     for (unsigned i = 0u; i < n; i += 1u)
     {
@@ -104,23 +111,23 @@ int main(void)
             int lm = 0;
             int ln = 0;
             int lbr = 0;
-            inv_sum += mr_inv_f(mr_f_builtin, fvals[i], fvals[j], &fb);
-            inv_sum += mr_inv_f(mr_f_macro, fvals[i], fvals[j], &fm);
-            inv_sum += mr_inv_f(mr_f_neg, fvals[i], fvals[j], &fn);
-            inv_sum += mr_inv_f(mr_f_branch, fvals[i], fvals[j], &fbr);
-            inv_sum += mr_inv_d(mr_d_builtin, dvals[i], dvals[j], &db);
-            inv_sum += mr_inv_d(mr_d_macro, dvals[i], dvals[j], &dm);
-            inv_sum += mr_inv_d(mr_d_neg, dvals[i], dvals[j], &dn);
-            inv_sum += mr_inv_d(mr_d_branch, dvals[i], dvals[j], &dbr);
-            inv_sum += mr_inv_d(mr_repro_lg, dvals[i], dvals[j], &dlg);
-            inv_sum += mr_inv_ld(mr_ld_builtin, ldvals[i], ldvals[j], &lb);
-            inv_sum += mr_inv_ld(mr_ld_macro, ldvals[i], ldvals[j], &lm);
-            inv_sum += mr_inv_ld(mr_ld_neg, ldvals[i], ldvals[j], &ln);
-            inv_sum += mr_inv_ld(mr_ld_branch, ldvals[i], ldvals[j], &lbr);
+            mr_inv_f(mr_f_builtin, fvals[i], fvals[j], &fb, &setup_fail, &inv_sum);
+            mr_inv_f(mr_f_macro, fvals[i], fvals[j], &fm, &setup_fail, &inv_sum);
+            mr_inv_f(mr_f_neg, fvals[i], fvals[j], &fn, &setup_fail, &inv_sum);
+            mr_inv_f(mr_f_branch, fvals[i], fvals[j], &fbr, &setup_fail, &inv_sum);
+            mr_inv_d(mr_d_builtin, dvals[i], dvals[j], &db, &setup_fail, &inv_sum);
+            mr_inv_d(mr_d_macro, dvals[i], dvals[j], &dm, &setup_fail, &inv_sum);
+            mr_inv_d(mr_d_neg, dvals[i], dvals[j], &dn, &setup_fail, &inv_sum);
+            mr_inv_d(mr_d_branch, dvals[i], dvals[j], &dbr, &setup_fail, &inv_sum);
+            mr_inv_d(mr_repro_lg, dvals[i], dvals[j], &dlg, &setup_fail, &inv_sum);
+            mr_inv_ld(mr_ld_builtin, ldvals[i], ldvals[j], &lb, &setup_fail, &inv_sum);
+            mr_inv_ld(mr_ld_macro, ldvals[i], ldvals[j], &lm, &setup_fail, &inv_sum);
+            mr_inv_ld(mr_ld_neg, ldvals[i], ldvals[j], &ln, &setup_fail, &inv_sum);
+            mr_inv_ld(mr_ld_branch, ldvals[i], ldvals[j], &lbr, &setup_fail, &inv_sum);
             printf("m %u %u %d %d %d %d | %d %d %d %d %d | %d %d %d %d\n", i, j, fb, fm, fn, fbr, db, dm, dn, dbr, dlg, lb, lm, ln, lbr);
         }
     }
-    printf("fe_invalid %d\n", inv_sum);
+    printf("fe_setup_fail %d fe_invalid %d\n", setup_fail, inv_sum);
 
     printf("logic %d %d %d %d\n", mr_d_cond_logic(2.0, 1.0, 3.0), mr_d_cond_logic(1.0, 1.0, 0.5),
            mr_d_cond_logic(NAN, 1.0, 2.0), mr_d_cond_logic(1.0, NAN, NAN));
@@ -179,5 +186,5 @@ int main(void)
         printf(" %d", mr_const_tbl[i]);
     }
     printf(" | %d\n", mr_static_local_consts());
-    return 0;
+    return setup_fail != 0 || inv_sum != 0;
 }
