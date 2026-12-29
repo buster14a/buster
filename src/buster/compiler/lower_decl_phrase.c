@@ -1212,6 +1212,12 @@ static uint32_t wf_fs_proto_blocks(WfEngine* eng, uint32_t p, uint32_t limit)
         const __m512i vk = _mm512_loadu_si512(k + p);
         const __m512i depth = _mm512_loadu_si512(tile->paren_depth + p);
         const uint64_t parens = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_RPAREN));
+        // The group needs at least two declarations ending in ');'.
+        // Check the existing boundary bits before preparing the columns.
+        if (__builtin_popcountll(ends & (parens << 1)) < 2)
+        {
+            break;
+        }
         const uint64_t closes = _mm512_mask_cmpeq_epi8_mask(parens, depth, _mm512_setzero_si512());
         const uint64_t opens = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_LPAREN));
         const uint64_t names = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_IDENT));
@@ -1434,7 +1440,8 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
                         {
                             wf_fs_bind_params(eng, f, id, kinds, datas, ps, close, vis, 0u);
                             next = end + 1u;
-                            if (BUSTER_UNLIKELY((tail_len | f->around_mask | file_vis) == 0u && __builtin_popcountll(ends) >= 4))
+                            if (BUSTER_UNLIKELY((tail_len | f->around_mask | file_vis) == 0u && __builtin_popcountll(ends) >= 4 &&
+                                                kinds[end + 1u] != WF_TOK_KW_TYPEDEF && kinds[end + 1u] != WF_TOK_KW_ATTRIBUTE))
                             {
                                 next = wf_fs_proto_blocks(eng, next, limit);
                             }
@@ -1459,8 +1466,12 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
                                     (kinds[p] == WF_TOK_KW_STRUCT && kinds[p + 2u] == WF_TOK_STAR ? 1u : 0u);
             const uint32_t lps = _mm_cmpeq_epi8_mask(k8, _mm_set1_epi8(WF_TOK_LPAREN));
             const bool alias = kinds[p] == WF_TOK_KW_TYPEDEF;
-            const uint8_t tag = kinds[p + alias];
-            if (tag == WF_TOK_KW_STRUCT || tag == WF_TOK_KW_UNION)
+            const uint32_t q = p + (uint32_t)alias;
+            const uint8_t tag = kinds[q];
+            // Only a definition or its forward typedef can start a run.
+            // In the latter case the opening brace follows "T; struct S".
+            if ((tag == WF_TOK_KW_STRUCT || tag == WF_TOK_KW_UNION) &&
+                (kinds[q + 2u] == WF_TOK_LBRACE || (alias && kinds[q + 6u] == WF_TOK_LBRACE)))
             {
                 next = wf_fs_record_run(eng, p, limit);
             }

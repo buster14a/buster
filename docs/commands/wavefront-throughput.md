@@ -340,12 +340,13 @@ gave each name its meaning. It can often postpone the storage needed by callers.
 asm name first appears during emission, before two ordinary deferred references in the same body.
 The file-scope asm cases still exercise the initial fallback.
 
-The [offline comparison](https://github.com/buster14a/buster-performance/tree/6faece67b3d9b92e3a588cc1035600ba6de747dd/docs/measurements/wavefront-6506-typed-tables-2026-12-29)
+The [offline comparison](https://github.com/buster14a/buster-performance/tree/6cbf4c98d0e020c503ca0c6588936dc808a9a8a8/docs/measurements/wavefront-6506-typed-tables-2026-12-29)
 covers `1c0dde194` and `5ee58bdf0`. It estimates 52.8%, 26.1% and 20.7% fewer file-scope instructions
 on raddbg, radbin and lnk. The two sets of release drivers agreed on all 1,856 objects at each of
 `-O0` and `-O2`. The code footprint grew, and some irregular matrices cost more. The record includes
-the independent storage and layout experiments, review controls and a separate experiment for
-alternating rows. The 9700X cycle target still needs a paired measurement.
+the independent storage and layout experiments, all 22,460 generated object comparisons, the review
+controls and four more experiments on repeating matrices. The 9700X cycle target still needs a paired
+measurement.
 
 ## Headers on demand (#4961)
 
