@@ -2431,6 +2431,8 @@ static void wf_b1_loc_bind_local(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var_
     }
 }
 
+#define BUSTER_WF_B1D_LOCAL_SYM UINT32_C(0x20000000) // above every symbol, below a label's tag (#5857) and a section's
+
 // Declares a local variable, of which only the type counts in binds.
 static inline void wf_b1_loc_bind(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var_id, uint32_t sym_id,
                                   uint32_t wf_ty, WfTypeCode code, uint32_t opt_ty, uint8_t flags)
@@ -2442,7 +2444,15 @@ static inline void wf_b1_loc_bind(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var
     else
     {
         (void)wf_b1_refuse_type(fc, wf_ty);
-        wf_b1_loc_push(fc, ident_id, wf_bind_local_stack(0, wf_ty), code, var_id, sym_id, wf_ty, opt_ty, flags);
+        WfBind bind = wf_bind_local_stack(0, wf_ty);
+        if (sym_id != UINT32_MAX)
+        {
+            const bool is_tls = sym_id < fc->mc->mod->sym_count &&
+                                (fc->mc->mod->syms[sym_id].flags & BUSTER_WF_IR_SYM_TLS) != 0u;
+            bind = wf_bind_sym(is_tls ? WF_SYM_TLS : WF_SYM_GLOBAL_DATA, wf_ty) |
+                   ((uint64_t)(BUSTER_WF_B1D_LOCAL_SYM | sym_id) << 32);
+        }
+        wf_b1_loc_push(fc, ident_id, bind, code, var_id, sym_id, wf_ty, opt_ty, flags);
     }
 }
 

@@ -284,6 +284,9 @@ struct WfB1dDeclSpec
     bool is_inline;
     bool is_complex;
     bool is_thread_local;
+    bool is_auto;
+    bool is_register;
+    bool is_noreturn;
     bool seen;
     bool typed; // a type is among them, or __auto_type
 };
@@ -369,6 +372,9 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
                  k == WF_TOK_KW_NORETURN || k == WF_TOK_KW_THREAD_LOCAL)
         {
             ds.is_thread_local = ds.is_thread_local || k == WF_TOK_KW_THREAD_LOCAL;
+            ds.is_auto = ds.is_auto || (k == WF_TOK_KW_AUTO && !wf_tok_is_atomic_kw(k, datas[p]));
+            ds.is_register = ds.is_register || k == WF_TOK_KW_REGISTER;
+            ds.is_noreturn = ds.is_noreturn || k == WF_TOK_KW_NORETURN;
             saw_auto = saw_auto || k == WF_TOK_KW_AUTO;
             ds.seen = ds.seen || k != WF_TOK_KW_EXTENSION; // which starts an expression, too
             p += 1u;
@@ -809,20 +815,27 @@ static uint32_t wf_b1d_add_dim(WfEngine* eng, uint32_t* dims, uint32_t nd, bool 
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
-static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
-                                   uint32_t* pos_io, uint32_t limit, uint32_t* out_wty, uint32_t* out_oty)
+static bool wf_b1d_parse_type_name_ex(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
+                                      uint32_t* pos_io, uint32_t limit, uint32_t* out_wty, uint32_t* out_oty,
+                                      uint32_t* out_align)
 {
     bool ok = false;
     uint32_t p = *pos_io;
+    const uint32_t saved_align = fc->decl_align;
+    fc->decl_align = 0u;
     const WfB1dDeclSpec ds = wf_b1d_parse_decl_spec(fc, kinds, datas, &p, limit);
-    if (BUSTER_UNLIKELY(ds.is_static || ds.is_extern || ds.is_typedef || ds.is_inline || ds.is_thread_local))
+    if (BUSTER_UNLIKELY(ds.is_static || ds.is_extern || ds.is_typedef || ds.is_inline || ds.is_thread_local ||
+                        ds.is_auto || ds.is_register || ds.is_noreturn))
     {
         wf_b1_invalid(fc->eng, "a type name with a storage class");
     }
+    uint32_t req_align = fc->decl_align;
+    fc->decl_align = saved_align;
     if (ds.seen)
     {
         uint32_t wty = ds.wf_ty;
         uint32_t oty = ds.opt_ty;
+        WfTypeCode code = ds.code;
         while (p < limit && kinds[p] == WF_TOK_STAR)
         {
             p += 1u;
@@ -863,15 +876,18 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
             }
             wty = wf_ty_pointer_to(fc->eng, wty);
             oty = wf_b1d_intern_opt_ptr(fc->opt, oty, pq);
+            code = 0u;
         }
         if (p < limit && kinds[p] == WF_TOK_LPAREN)
         {
             // Pointers to functions, with their parameters, and to arrays: the engine's reader.
             const bool returns_void = wty == wf_ty_void();
             WfDeclItem item;
-            p = wf_parse_decl_item_cold(fc->eng, p, limit, wf_type_make(wty, 0u), WF_DECL_MODE_TYPE_NAME, wf_walk_type(), &item);
+            p = wf_parse_decl_item_cold(fc->eng, p, limit, wf_type_make(wty, code), WF_DECL_MODE_TYPE_NAME, wf_walk_type(), &item);
             wf_expect(fc->eng, item.ok, p);
-            wty = item.ok ? wf_decl_item_type(fc->eng, &item, limit).word : wty;
+            const WfType item_t = item.ok ? wf_decl_item_type(fc->eng, &item, limit) : wf_type_make(wty, code);
+            wty = item_t.word;
+            code = item_t.code;
             wf_b1_refuse_varying(fc, wty);
             oty = returns_void && wf_ty_is_fnptr(wty) ? wf_b1d_void_fn_opt_ty(fc->opt) : oty;
         }
@@ -898,10 +914,13 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
                 }
                 nd = wf_b1d_add_dim(fc->eng, dims, nd, sized, count);
             }
+            WfType arr = wf_type_make(wty, code);
             for (uint32_t di = nd; di > 0u; di -= 1u)
             {
-                wty = wf_type_array_of(fc->eng, wf_type_make(wty, 0u), dims[di - 1u]).word;
+                arr = wf_type_array_of(fc->eng, arr, dims[di - 1u]);
             }
+            wty = arr.word;
+            code = arr.code;
         }
         wf_b1d_refuse_runtime_extents(fc, kinds, datas, *pos_io, p);
         if (BUSTER_UNLIKELY(fc->eng->has_half_float_typedef))
@@ -909,12 +928,79 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
             (void)wf_type_byte_size(fc->eng, wty);
             wf_check_half_float(fc->eng, wty);
         }
+        if (BUSTER_UNLIKELY((code & BUSTER_WF_TYPE_ROW) != 0u))
+        {
+            const uint32_t own = wf_type_alignment(fc->eng, wf_type_make(wty, code));
+            req_align = own > wf_type_align(fc->eng, wty) && own > req_align ? own : req_align;
+        }
         *out_wty = wty;
         *out_oty = oty;
         *pos_io = p;
         ok = true;
     }
+    if (out_align != NULL)
+    {
+        *out_align = ok ? req_align : 0u;
+    }
     return ok;
+}
+
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
+                                   uint32_t* pos_io, uint32_t limit, uint32_t* out_wty, uint32_t* out_oty)
+{
+    return wf_b1d_parse_type_name_ex(fc, kinds, datas, pos_io, limit, out_wty, out_oty, NULL);
+}
+
+// Parses `(Type)` for casts and compound literals in B1, accepting C23 `(static Type){ ... }` (#6910).
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_b1d_parse_paren_type(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
+                                    uint32_t* pos_io, uint32_t limit, uint32_t* out_wty, uint32_t* out_oty,
+                                    uint8_t* out_clit_sc, uint32_t* out_align)
+{
+    *out_clit_sc = 0u;
+    *out_align = 0u;
+    uint32_t p = *pos_io;
+    while (p < limit && kinds[p] == WF_TOK_KW_EXTENSION)
+    {
+        p += 1u;
+    }
+    const bool has_static = p < limit && kinds[p] == WF_TOK_KW_STATIC;
+    p += has_static ? 1u : 0u;
+    uint32_t wty = 0u;
+    uint32_t oty = 0u;
+    uint32_t req_align = 0u;
+    const bool ok = wf_b1d_parse_type_name_ex(fc, kinds, datas, &p, limit, &wty, &oty, &req_align);
+    bool result = false;
+    if (ok && p < limit && kinds[p] == WF_TOK_RPAREN)
+    {
+        const bool is_lit = p + 1u < limit && kinds[p + 1u] == WF_TOK_LBRACE;
+        if (has_static)
+        {
+            if (!is_lit)
+            {
+                wf_b1_invalid(fc->eng, "a type name with a storage class");
+            }
+            else if (wf_c_std_effective(fc->eng->pp_c_std) < WF_C_STD_23)
+            {
+                wf_b1_invalid(fc->eng, "storage-class specifier in a compound literal requires C23");
+            }
+            else
+            {
+                *out_clit_sc = BUSTER_WF_CLIT_STATIC;
+            }
+        }
+        *out_wty = wty;
+        *out_oty = oty;
+        *out_align = req_align;
+        *pos_io = p;
+        result = true;
+    }
+    else if (has_static)
+    {
+        wf_b1_invalid(fc->eng, "a type name with a storage class");
+    }
+    return result;
 }
 
 typedef struct WfB1dDeclarator WfB1dDeclarator;
@@ -1317,19 +1403,52 @@ static uint32_t wf_b1d_lower_sym_to_mod(WfB1FnCtx* fc, uint32_t low)
 }
 
 // A static initializer's address in the engine's terms as a module symbol and an addend; false when it has none. FIRST_RO
-// on, .rodata is the initializer's own, whose module copy *OWN_RO is made on first use; SELF is the object itself.
-#define BUSTER_WF_B1D_LOCAL_SYM UINT32_C(0x20000000) // above every symbol, below a label's tag (#5857) and a section's
-
+// on, .rodata is the initializer's own, whose module copy *OWN_RO is made on first use; SELF is the object itself, and
+// OWN_DATA holds any nested compound literals placed at LIT_START..eng->data_used.
 typedef struct WfB1dStaticInit WfB1dStaticInit;
 struct WfB1dStaticInit
 {
     uint32_t first_ro;
     uint32_t ro_align;
     uint32_t own_ro;
+    uint32_t own_data;
+    uint32_t lit_start;
+    uint32_t lit_align;
     uint32_t self;
     uint32_t off; // the object in .data, while it is evaluated
     uint32_t size;
 };
+
+BUSTER_WF_COLD
+static uint32_t wf_b1d_static_own_data(WfB1FnCtx* fc, WfB1dStaticInit* st)
+{
+    WfEngine* const eng = fc->eng;
+    WfB1ModuleCtx* const mc = fc->mc;
+    if (st->own_data == BUSTER_WF_IR_SYM_NONE && st->lit_start < eng->data_used)
+    {
+        const uint32_t al = wf_b1_pow2_align(st->lit_align > 16u ? st->lit_align : 16u);
+        if ((st->lit_start & (al - 1u)) != 0u)
+        {
+            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "over-aligned literal in static initializer");
+        }
+        else
+        {
+            char name[48];
+            const int n = snprintf(name, sizeof(name), "__wf_init_lit_%u", mc->static_loc_seq++);
+            st->own_data = wf_opt_mod_add_global_unique(mc->mod, name, (uint32_t)(n > 0 ? n : 0), WF_IR_SYM_GLOBAL_DATA,
+                                                        al, eng->data_sec + st->lit_start, eng->data_used - st->lit_start);
+            if (st->own_data != BUSTER_WF_IR_SYM_NONE)
+            {
+                mc->mod->syms[st->own_data].flags |= BUSTER_WF_IR_SYM_STATIC;
+            }
+            else
+            {
+                wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "no memory for the module's static objects");
+            }
+        }
+    }
+    return st->own_data;
+}
 
 BUSTER_WF_COLD
 static bool wf_b1d_static_target(WfB1FnCtx* fc, WfB1dStaticInit* st, WfObjReloc r, uint32_t* out_sym, int64_t* out_add)
@@ -1367,9 +1486,14 @@ static bool wf_b1d_static_target(WfB1FnCtx* fc, WfB1dStaticInit* st, WfObjReloc 
             sym = st->own_ro;
             add -= (int64_t)st->first_ro;
         }
+        else if (sec == BUSTER_WF_SH_DATA && off >= st->lit_start && st->lit_start < eng->data_used)
+        {
+            sym = wf_b1d_static_own_data(fc, st);
+            add -= (int64_t)st->lit_start;
+        }
         else if (sec == BUSTER_WF_SH_DATA && off > st->off + st->size)
         {
-            // A compound literal of the initializer's.
+            // Outside the object and not a nested literal of this initializer.
         }
         else if (sec == BUSTER_WF_SH_DATA && off >= st->off)
         {
@@ -1423,17 +1547,27 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
         if (id != 0u && id < mc->ident_cap && !member && (mc->loc_fast[id].aux & BUSTER_WF_B1_LOC_BIND_MASK) != 0u)
         {
             const WfB1LocFast lf = mc->loc_fast[id];
-            const uint32_t sym = (lf.aux & BUSTER_WF_B1_LOC_HAS_SYM) != 0u ? lf.var_id : BUSTER_WF_B1D_LOCAL_SYM - 1u;
-            const WfBind bind = wf_bind_sym(WF_SYM_GLOBAL_DATA, lf.wf_ty) | ((uint64_t)(BUSTER_WF_B1D_LOCAL_SYM | sym) << 32);
+            const bool has_sym = (lf.aux & BUSTER_WF_B1_LOC_HAS_SYM) != 0u;
+            const bool is_tls = has_sym && lf.var_id < mc->mod->sym_count &&
+                                (mc->mod->syms[lf.var_id].flags & BUSTER_WF_IR_SYM_TLS) != 0u;
+            const WfBind bind = has_sym
+                                    ? (wf_bind_sym(is_tls ? WF_SYM_TLS : WF_SYM_GLOBAL_DATA, lf.wf_ty) |
+                                       ((uint64_t)(BUSTER_WF_B1D_LOCAL_SYM | lf.var_id) << 32))
+                                    : wf_bind_local_stack(0, lf.wf_ty);
             const uint32_t align = wf_own_align_code_cold(eng, id);
             wf_bind_push(eng, id, bind, wf_ident_code(eng, id));
             wf_note_own_align(eng, align);
         }
     }
     // The object itself, which sizeof may name (#6205), hides an outer one of its name; an address goes by init_self_id.
-    wf_bind_push(eng, name_id, wf_bind_sym(WF_SYM_GLOBAL_DATA, wty), wf_ident_code(eng, name_id));
-    wf_note_own_align(eng, wf_align_code(fc->decl_align));
-    eng->data_used = st->off + st->size + 16u; // so that no compound literal starts right at the object's end
+    if (name_id != 0u)
+    {
+        wf_bind_push(eng, name_id, wf_bind_sym(WF_SYM_GLOBAL_DATA, wty), wf_ident_code(eng, name_id));
+        wf_note_own_align(eng, wf_align_code(fc->decl_align));
+    }
+    st->lit_start = ((st->off + st->size + 1u) + 63u) & ~63u;
+    eng->data_used = st->lit_start;
+    eng->data_align = 16u;
     eng->init_self_id = name_id;
     eng->init_self_ty = wty;
     eng->init_self_off = st->off;
@@ -1443,8 +1577,13 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
     const uint32_t written = wf_init_global_mem_cold(eng, st->off, wty, &p, init_e);
     wf_expect(eng, p == init_e, p);
     eng->init_self_id = 0u;
+    st->lit_align = eng->data_align;
     // A flexible array member's elements lie past the type's size.
     st->size = written > st->size ? written : st->size;
+    if (st->off + st->size >= st->lit_start)
+    {
+        st->lit_start = UINT32_MAX;
+    }
     eng->data_used = eng->data_used > st->off + st->size + 16u ? eng->data_used : st->off + st->size + 16u;
     // What the initializer declares, the block goes on with. The names from here don't.
     const bool declares = eng->undo_count != own || eng->tag_undo_count != names.tags;
@@ -1555,6 +1694,9 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
         WfB1dStaticInit st = {
             .ro_align = wf_b1d_init_str_align(eng, kinds, init_s, init_e),
             .own_ro = BUSTER_WF_IR_SYM_NONE,
+            .own_data = BUSTER_WF_IR_SYM_NONE,
+            .lit_start = UINT32_MAX,
+            .lit_align = 16u,
             .off = (eng->data_used + 63u) & ~63u,
             .size = sz,
         };
@@ -1592,39 +1734,82 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             eng->fn_pad0 = pad;
             const uint32_t count = eng->data_reloc_count - first_reloc;
             WfObjReloc* const relocs = eng->data_relocs + first_reloc; // it may have grown
-            sym_id = wf_opt_mod_add_global_unique(fc->mc->mod, sname, slen, WF_IR_SYM_GLOBAL_DATA, al, eng->data_sec + st.off, st.size);
-            st.self = sym_id;
+            if (!eng->failed && wf_b1_ok(fc))
+            {
+                sym_id = wf_opt_mod_add_global_unique(fc->mc->mod, sname, slen, WF_IR_SYM_GLOBAL_DATA, al, eng->data_sec + st.off, st.size);
+                st.self = sym_id;
+            }
+            bool has_lit_relocs = false;
             for (uint32_t ri = 0u; ri < count && sym_id != BUSTER_WF_IR_SYM_NONE && wf_b1_ok(fc); ri += 1u)
             {
                 uint32_t target = BUSTER_WF_IR_SYM_NONE;
                 int64_t add = 0;
-                if (relocs[ri].offset < st.off || (uint64_t)relocs[ri].offset + 8u > (uint64_t)st.off + st.size)
+                const uint32_t roff = relocs[ri].offset;
+                const bool in_self = roff >= st.off && (uint64_t)roff + 8u <= (uint64_t)st.off + st.size;
+                const bool in_lit = !in_self && st.lit_start < eng->data_used &&
+                                    roff >= st.lit_start && (uint64_t)roff + 8u <= (uint64_t)eng->data_used;
+                if (!in_self && !in_lit)
                 {
                     wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a static initializer address outside its object");
                 }
-                else if (relocs[ri].sym_idx == BUSTER_WF_IR_SYM_NONE)
-                {
-                    relocs[ri].offset -= st.off;
-                }
-                else if (!wf_b1d_static_target(fc, &st, relocs[ri], &target, &add))
-                {
-                    wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "unsupported static initializer address target in B1");
-                }
                 else
                 {
-                    relocs[ri] = (WfObjReloc){ .offset = relocs[ri].offset - st.off, .sym_idx = target, .addend = (int32_t)add };
+                    if (in_lit)
+                    {
+                        has_lit_relocs = true;
+                        (void)wf_b1d_static_own_data(fc, &st);
+                    }
+                    const uint32_t rel_off = roff - (in_lit ? st.lit_start : st.off);
+                    if (relocs[ri].sym_idx == BUSTER_WF_IR_SYM_NONE)
+                    {
+                        relocs[ri].offset = rel_off;
+                        relocs[ri].type = in_lit ? 1u : 0u;
+                    }
+                    else if (!wf_b1d_static_target(fc, &st, relocs[ri], &target, &add))
+                    {
+                        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "unsupported static initializer address target in B1");
+                    }
+                    else
+                    {
+                        relocs[ri] = (WfObjReloc){
+                            .offset = rel_off,
+                            .sym_idx = target,
+                            .addend = (int32_t)add,
+                            .type = in_lit ? 1u : 0u,
+                        };
+                    }
                 }
             }
             // The object's own relocations go in after every global they lead to, whose own would else lie between them.
             for (uint32_t ri = 0u; ri < count && sym_id != BUSTER_WF_IR_SYM_NONE && wf_b1_ok(fc); ri += 1u)
             {
-                const uint32_t target = relocs[ri].sym_idx;
-                const int64_t add = target == BUSTER_WF_IR_SYM_NONE
-                                        ? (int64_t)wf_ir_aux_pack(fc->mc->statics.owner - 1u, (uint32_t)relocs[ri].addend)
-                                        : relocs[ri].addend;
-                if (!wf_opt_mod_add_global_reloc(fc->mc->mod, sym_id, relocs[ri].offset, target, add))
+                if (relocs[ri].type == 0u)
                 {
-                    wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "no memory for the module's relocations");
+                    const uint32_t target = relocs[ri].sym_idx;
+                    const int64_t add = target == BUSTER_WF_IR_SYM_NONE
+                                            ? (int64_t)wf_ir_aux_pack(fc->mc->statics.owner - 1u, (uint32_t)relocs[ri].addend)
+                                            : relocs[ri].addend;
+                    if (!wf_opt_mod_add_global_reloc(fc->mc->mod, sym_id, relocs[ri].offset, target, add))
+                    {
+                        wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "no memory for the module's relocations");
+                    }
+                }
+            }
+            if (has_lit_relocs && st.own_data != BUSTER_WF_IR_SYM_NONE)
+            {
+                for (uint32_t ri = 0u; ri < count && wf_b1_ok(fc); ri += 1u)
+                {
+                    if (relocs[ri].type == 1u)
+                    {
+                        const uint32_t target = relocs[ri].sym_idx;
+                        const int64_t add = target == BUSTER_WF_IR_SYM_NONE
+                                                ? (int64_t)wf_ir_aux_pack(fc->mc->statics.owner - 1u, (uint32_t)relocs[ri].addend)
+                                                : relocs[ri].addend;
+                        if (!wf_opt_mod_add_global_reloc(fc->mc->mod, st.own_data, relocs[ri].offset, target, add))
+                        {
+                            wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "no memory for the module's relocations");
+                        }
+                    }
                 }
             }
             // The engine's sections end where they did, with zeros past that.
@@ -1643,7 +1828,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
     {
         fc->mc->mod->syms[sym_id].flags |= BUSTER_WF_IR_SYM_STATIC;
     }
-    else
+    else if (wf_b1_ok(fc) && !fc->eng->failed)
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "no memory for the module's static objects");
     }

@@ -1492,20 +1492,24 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
         bool is_type = false;
         if (!is_al && p < limit && kinds[p] == WF_TOK_LPAREN && wf_b1d_is_type_start_tok(fc, kinds, datas, p + 1u, limit))
         {
-            uint32_t q = p + 1u;
-            uint32_t tw = 0u;
-            uint32_t to = 0u;
-            is_type = wf_b1d_parse_type_name(fc, kinds, datas, &q, limit, &tw, &to) && q < limit &&
-                      kinds[q] == WF_TOK_RPAREN && !(q + 1u < limit && kinds[q + 1u] == WF_TOK_LBRACE);
-            wf_expect(eng, is_type || kinds[q] == WF_TOK_RPAREN, q);
-            if (is_type)
+            const uint32_t rp = wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
+            if (!(rp < limit && kinds[rp] == WF_TOK_LBRACE))
             {
-                sz = wf_type_byte_size(eng, tw);
-                if (wf_ty_may_be_incomplete(tw, sz))
+                uint32_t q = p + 1u;
+                uint32_t tw = 0u;
+                uint32_t to = 0u;
+                is_type = wf_b1d_parse_type_name(fc, kinds, datas, &q, limit, &tw, &to) && q < limit &&
+                          kinds[q] == WF_TOK_RPAREN;
+                wf_expect(eng, is_type || kinds[q] == WF_TOK_RPAREN, q);
+                if (is_type)
                 {
-                    sz = wf_sizeof_type_cold(eng, wf_type_make(tw, 0u), sz, false);
+                    sz = wf_type_byte_size(eng, tw);
+                    if (wf_ty_may_be_incomplete(tw, sz))
+                    {
+                        sz = wf_sizeof_type_cold(eng, wf_type_make(tw, 0u), sz, false);
+                    }
+                    p = q + 1u;
                 }
-                p = q + 1u;
             }
         }
         if (!is_type)
@@ -1869,54 +1873,76 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
         uint32_t q = p + 1u;
         uint32_t tw = 0u;
         uint32_t to = 0u;
-        if (wf_b1d_parse_type_name(fc, kinds, datas, &q, limit, &tw, &to) &&
+        uint8_t clit_sc = 0u;
+        uint32_t clit_align = 0u;
+        if (wf_b1d_parse_paren_type(fc, kinds, datas, &q, limit, &tw, &to, &clit_sc, &clit_align) &&
             q < limit && kinds[q] == WF_TOK_RPAREN)
         {
             q += 1u;
             if (q < limit && kinds[q] == WF_TOK_LBRACE)
             {
-                // C99 compound literal `(T){ ... }` -> stack-homed ALLOCA lvalue!
-                if ((tw & BUSTER_WF_TY_ARRAY) != 0u && wf_type_byte_size(eng, tw) == 0u)
-                {
-                    const uint32_t ety = wf_ty_deref_ext(eng, tw);
-                    const uint32_t cnt = wf_b1d_unsized_count(fc, kinds, ety, q, limit);
-                    tw = wf_make_array_type_cold(eng, ety, cnt == 0u ? 1u : cnt, wf_walk_type());
-                }
                 if (BUSTER_UNLIKELY(wf_ty_is_fn_type(tw)))
                 {
                     wf_b1_error(eng, BUSTER_WF_FN_LITERAL);
                 }
-                wf_check_object_type(eng, tw, BUSTER_WF_INCOMPLETE_OBJECT);
-                const uint32_t sz = wf_type_byte_size(eng, tw);
-                const uint16_t al = (uint16_t)wf_b1_pow2_align(wf_type_align(eng, tw));
-                const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, tw);
-                // A vector literal is a value. One whose address is taken keeps -O0's code: `&` finds no object.
-                const bool vector = wf_ty_is_vector(eng, tw);
-                const uint32_t vid = vector ? 0u : wf_opt_ssa_decl_local(fc->ssa, ir_ty, true, true, sz == 0u ? 1u : sz, al);
-                if (vector)
+                if ((clit_sc & BUSTER_WF_CLIT_STATIC) != 0u)
                 {
-                    const uint32_t saved_ct = sink->cast_top;
-                    sink->cast_top = saved_ct + ((*d_osp_io >> 20) & 15u);
-                    *out_val = wf_sink_vector_list(sink, tw, &q, limit);
-                    sink->cast_top = saved_ct;
-                }
-                else if (vid == UINT32_MAX)
-                {
-                    wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "compound literal alloca cap");
+                    // C23 static compound literal `(static T){ ... }` -> persistent module global in `.data` (#6910).
+                    const uint32_t close_rb = wf_b1d_skip_balanced(kinds, q, limit, WF_TOK_LBRACE, WF_TOK_RBRACE);
+                    wf_check_object_type(eng, tw, BUSTER_WF_INCOMPLETE_OBJECT);
+                    if (wf_b1_ok(fc) && !eng->failed)
+                    {
+                        uint32_t final_wty = tw;
+                        const uint32_t sym = wf_b1d_add_static_local_global(fc, kinds, datas, 0u, &final_wty, true, q, close_rb, clit_align);
+                        if (sym != BUSTER_WF_IR_SYM_NONE)
+                        {
+                            *out_val = wf_b1_v_make_addr(WF_B1_V_SYM, sym, 0, final_wty, to, wf_b1_opt_mfl_fast(fc->opt, to));
+                        }
+                    }
+                    *p_io = close_rb;
+                    lrc = 2u;
                 }
                 else
                 {
-                    const uint32_t saved_ct = sink->cast_top;
-                    sink->cast_top = saved_ct + ((*d_osp_io >> 20) & 15u);
-                    const uint32_t aptr = wf_opt_ssa_var_addr(fc->ssa, vid);
-                    sink->live_depth += 1u;
-                    q = wf_sink_lower_list(sink, aptr, tw, to, q, limit);
-                    sink->live_depth -= 1u;
-                    sink->cast_top = saved_ct;
-                    *out_val = wf_b1_v_make_addr(WF_B1_V_VAR, vid, 0, tw, to, wf_b1_opt_mfl_fast(fc->opt, to));
+                    // C99 compound literal `(T){ ... }` -> stack-homed ALLOCA lvalue!
+                    if ((tw & BUSTER_WF_TY_ARRAY) != 0u && wf_type_byte_size(eng, tw) == 0u)
+                    {
+                        const uint32_t ety = wf_ty_deref_ext(eng, tw);
+                        const uint32_t cnt = wf_b1d_unsized_count(fc, kinds, ety, q, limit);
+                        tw = wf_make_array_type_cold(eng, ety, cnt == 0u ? 1u : cnt, wf_walk_type());
+                    }
+                    wf_check_object_type(eng, tw, BUSTER_WF_INCOMPLETE_OBJECT);
+                    const uint32_t sz = wf_type_byte_size(eng, tw);
+                    const uint16_t al = (uint16_t)wf_b1_pow2_align(wf_type_align(eng, tw));
+                    const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, tw);
+                    // A vector literal is a value. One whose address is taken keeps -O0's code: `&` finds no object.
+                    const bool vector = wf_ty_is_vector(eng, tw);
+                    const uint32_t vid = vector ? 0u : wf_opt_ssa_decl_local(fc->ssa, ir_ty, true, true, sz == 0u ? 1u : sz, al);
+                    if (vector)
+                    {
+                        const uint32_t saved_ct = sink->cast_top;
+                        sink->cast_top = saved_ct + ((*d_osp_io >> 20) & 15u);
+                        *out_val = wf_sink_vector_list(sink, tw, &q, limit);
+                        sink->cast_top = saved_ct;
+                    }
+                    else if (vid == UINT32_MAX)
+                    {
+                        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "compound literal alloca cap");
+                    }
+                    else
+                    {
+                        const uint32_t saved_ct = sink->cast_top;
+                        sink->cast_top = saved_ct + ((*d_osp_io >> 20) & 15u);
+                        const uint32_t aptr = wf_opt_ssa_var_addr(fc->ssa, vid);
+                        sink->live_depth += 1u;
+                        q = wf_sink_lower_list(sink, aptr, tw, to, q, limit);
+                        sink->live_depth -= 1u;
+                        sink->cast_top = saved_ct;
+                        *out_val = wf_b1_v_make_addr(WF_B1_V_VAR, vid, 0, tw, to, wf_b1_opt_mfl_fast(fc->opt, to));
+                    }
+                    *p_io = q;
+                    lrc = 2u;
                 }
-                *p_io = q;
-                lrc = 2u;
             }
             else
             {

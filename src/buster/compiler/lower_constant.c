@@ -127,6 +127,7 @@ struct WfCe
     uint32_t lits;     // the first of eng->ce_lits that belongs to this expression
     uint32_t want;     // the `{` of a compound literal that has to be initialized before the expression can be read, or 0
     WfType want_type;
+    uint32_t want_align;
     uint32_t operand;  // where the operand that has just been read starts
     uint32_t str_s;    // the string literals that the reading put in .rodata, back to back: [str_s, str_e)
     uint32_t str_e;
@@ -2395,7 +2396,7 @@ static uint32_t wf_ce_braces_end(const WfEngine* eng, uint32_t open, uint32_t li
 // The compound literal `(TY){` whose `{` is at LBRACE: an object that eng->const_lits says where to find, or one that the caller has to
 // initialize first. In what isn't evaluated only its type counts.
 BUSTER_WF_COLD
-static void wf_ce_literal_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, WfType type, uint32_t lbrace, bool* expect)
+static void wf_ce_literal_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, WfType type, uint32_t req_align, bool is_static, uint32_t lbrace, bool* expect)
 {
     const WfConstLit* const lits = eng->constants->const_lits;
     const WfConstLit* lit = NULL;
@@ -2406,8 +2407,8 @@ static void wf_ce_literal_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, WfType typ
     c->operand = c->p;
     if (lit != NULL)
     {
-        // One in a function has automatic storage there (C17 6.5.2.5p5): its address is no constant.
-        const WfBaseStorage storage = eng->local_scope_depth != 0u ? WF_BASE_AUTOMATIC : WF_BASE_STATIC;
+        // One in a function without C23 `static` has automatic storage there (C23 6.5.3.6p5): its address is no constant.
+        const WfBaseStorage storage = eng->local_scope_depth != 0u && !is_static ? WF_BASE_AUTOMATIC : WF_BASE_STATIC;
         WfCeVal x = wf_ce_value(wf_const_object(BUSTER_WF_CE_SYM_DATA, storage, (int64_t)lit->off, wf_type_of_word(lit->ty)));
         x.lvalue = true;
         c->p = lit->after;
@@ -2426,6 +2427,7 @@ static void wf_ce_literal_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, WfType typ
     {
         c->want = lbrace;
         c->want_type = type;
+        c->want_align = req_align;
     }
 }
 
@@ -2521,7 +2523,9 @@ static void wf_ce_operand_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, uint8_t k,
     else if (k == WF_TOK_LPAREN && more && wf_can_start_type(eng, kinds[c->p + 1u], datas[c->p + 1u]))
     {
         WfType named = { 0 };
-        const uint32_t next = wf_parse_type_name_cold(eng, c->p + 1u, c->limit, wf_walk_type(), &named);
+        uint8_t clit_sc = 0u;
+        uint32_t clit_align = 0u;
+        const uint32_t next = wf_parse_paren_type_cold(eng, c->p + 1u, c->limit, wf_walk_type(), &named, &clit_sc, &clit_align);
         if (next == 0u)
         {
             // `(__extension__ 4)` starts as a type's name can.
@@ -2531,7 +2535,7 @@ static void wf_ce_operand_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, uint8_t k,
         else if (next < c->limit && kinds[next] == WF_TOK_LBRACE)
         {
             wf_check_half_float(eng, named.word);
-            wf_ce_literal_cold(eng, c, s, named, next, expect);
+            wf_ce_literal_cold(eng, c, s, named, clit_align, (clit_sc & BUSTER_WF_CLIT_STATIC) != 0u, next, expect);
         }
         else
         {
@@ -2912,14 +2916,15 @@ static void wf_ce_store_cold(WfEngine* eng, uint32_t data_off, uint32_t ty, cons
 // Reserves the compound literal of type TY whose `{` is at LBRACE in .data, zeroed before its own initializer runs, and notes it in
 // const_lits (#5443).
 BUSTER_WF_PRESERVE_COLD_OZ
-static void wf_begin_global_lit_cold(WfEngine* eng, WfType type, uint32_t lbrace, uint32_t limit, WfGlobalLit* lit)
+static void wf_begin_global_lit_cold(WfEngine* eng, WfType type, uint32_t req_align, uint32_t lbrace, uint32_t limit, WfGlobalLit* lit)
 {
     uint32_t ty = type.word;
     const uint32_t arr = (ty & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_arr_id(ty) : 0u;
-    if (arr != 0u && eng->arr_info[arr].elem_count == 0u)
+    if (arr != 0u && eng->arr_info[arr].elem_count == 0u && !wf_type_array_has_none(eng, type))
     {
         const uint32_t element = eng->arr_info[arr].elem_type;
-        ty = wf_make_array_type_cold(eng, element, wf_count_unsized_elems_cold(eng, element, lbrace, limit), wf_walk_type());
+        const bool empty = lbrace + 1u < limit && eng->tile->kind[lbrace + 1u] == WF_TOK_RBRACE;
+        ty = wf_make_array_type_cold(eng, element, empty ? wf_count_of_dim(0u) : wf_count_unsized_elems_cold(eng, element, lbrace, limit), wf_walk_type());
     }
     if (BUSTER_UNLIKELY(wf_ty_varies_cold(eng, ty, true)))
     {
@@ -2945,7 +2950,7 @@ static void wf_begin_global_lit_cold(WfEngine* eng, WfType type, uint32_t lbrace
             .reloc_max = eng->data_reloc_max_off,
             .labels = eng->label_data_fixup_count,
         };
-        note->off = wf_obj_offset(eng, eng->data_used, ty, 0u, &eng->data_align);
+        note->off = wf_obj_offset(eng, eng->data_used, ty, req_align, &eng->data_align);
         *lit = (WfGlobalLit){
             .aoff = note->off,
             .cty = ty,
@@ -3060,7 +3065,16 @@ static uint32_t wf_ce_lone_string_cold(WfEngine* eng, uint32_t p, uint32_t limit
         const bool cast = paren && p + 4u < limit && kinds[p + 1u] == WF_TOK_IDENT && kinds[p + 2u] == WF_TOK_STAR && kinds[p + 3u] == WF_TOK_RPAREN &&
                           kinds[p + 4u] == WF_TOK_STR && wf_bind_sym_kind(eng->binds[datas[p + 1u]]) == WF_SYM_TYPEDEF;
         WfType named = { 0 };
-        const uint32_t next = cast ? p + 4u : (paren && p + 1u < limit && wf_can_start_type(eng, kinds[p + 1u], datas[p + 1u]) ? wf_parse_type_name_cold(eng, p + 1u, limit, wf_walk_type(), &named) : 0u);
+        uint8_t clit_sc = 0u;
+        const uint32_t next = cast ? p + 4u
+                                   : (paren && p + 1u < limit && wf_can_start_type(eng, kinds[p + 1u], datas[p + 1u])
+                                          ? wf_parse_paren_type_cold(eng, p + 1u, limit, wf_walk_type(), &named, &clit_sc, NULL)
+                                          : 0u);
+        if (next != 0u && next < limit && kinds[next] == WF_TOK_LBRACE)
+        {
+            prefix = false;
+            break;
+        }
         prefix = paren || kinds[p] == WF_TOK_KW_EXTENSION;
         open += paren && next == 0u ? 1u : 0u;
         p = next != 0u ? next : p + (prefix ? 1u : 0u);
@@ -3188,7 +3202,7 @@ static bool wf_eval_global_scalar_cold(
     const bool pending = c.want != 0u && !c.bad && !eng->failed;
     if (pending)
     {
-        wf_begin_global_lit_cold(eng, c.want_type, c.want, limit, lit_out);
+        wf_begin_global_lit_cold(eng, c.want_type, c.want_align, c.want, limit, lit_out);
         *pos_io = c.want;
     }
     else
@@ -3251,7 +3265,7 @@ static WfConst wf_ce_fold_cold(WfEngine* eng, uint32_t s, uint32_t e)
         {
             // The literal goes behind .data's end until the expression has been read.
             WfGlobalLit lit = { 0 };
-            wf_begin_global_lit_cold(eng, c.want_type, c.want, e, &lit);
+            wf_begin_global_lit_cold(eng, c.want_type, c.want_align, c.want, e, &lit);
             const uint32_t base = eng->ginit_top;
             WfGInitLevel* const level = eng->failed ? NULL : wf_ginit_push_cold(eng);
             uint32_t p = c.want;
@@ -3497,4 +3511,94 @@ BUSTER_WF_COLD
 static bool wf_choose_pick_cold(WfEngine* eng, uint32_t lparen, uint32_t rparen, uint32_t* out_s, uint32_t* out_e)
 {
     return wf_choose_split_cold(eng, lparen, rparen, out_s, out_e, NULL, NULL);
+}
+
+// Validates that an unevaluated C23 `(static T){ ... }` compound literal has constant initializer elements without leaving
+// bytes, relocations or undefined symbols behind (#6910).
+BUSTER_WF_COLD
+static void wf_check_static_clit_init_cold(WfEngine* eng, uint32_t ty, uint32_t lbrace, uint32_t close)
+{
+    if (!eng->failed && wf_checks_on(eng) && lbrace < close)
+    {
+        const bool in_tls = wf_tls_init_active(eng);
+        if (BUSTER_UNLIKELY(in_tls))
+        {
+            wf_tls_init_swap_cold(eng);
+        }
+        const uint32_t data_used = eng->data_used;
+        const uint32_t data_align = eng->data_align;
+        const uint32_t rodata_used = eng->rodata_used;
+        const uint32_t rodata_align = eng->rodata_align;
+        const uint32_t data_reloc_count = eng->data_reloc_count;
+        const uint32_t data_reloc_max_off = eng->data_reloc_max_off;
+        const uint32_t label_fixups = eng->label_data_fixup_count;
+        const uint32_t label_data_end = eng->label_data_end;
+        const uint32_t goto_labels = eng->goto_label_count;
+        const uint32_t labels = eng->label_count;
+        const uint32_t const_lits = eng->const_lit_count;
+        const uint32_t const_leaves = eng->const_leaf_count;
+        const uint32_t init_notes = eng->init_note_count;
+        const uint32_t sym_count = eng->sym_count;
+        const uint32_t local_sym_count = eng->local_sym_count;
+        const uint32_t saved_self = eng->init_self_id;
+        const bool saved_keeps_notes = eng->init_keeps_notes;
+        uint32_t base = data_used;
+        for (uint32_t i = 0u; i < eng->ginit_top; i += 1u)
+        {
+            const WfGInitLevel* const lv = &eng->ginit[i];
+            const uint32_t lv_end = lv->data_off + lv->written;
+            const uint32_t rs_end = lv->rs.target_off + wf_type_byte_size(eng, lv->rs.target_ty);
+            base = lv_end > base ? lv_end : base;
+            base = rs_end > base ? rs_end : base;
+        }
+        const uint32_t bsz = wf_type_byte_size(eng, ty);
+        const uint32_t off = wf_obj_offset(eng, base, ty, 0u, &eng->data_align);
+        if ((uint64_t)off + bsz <= eng->data_cap)
+        {
+            if (bsz > 0u)
+            {
+                memset(eng->data_sec + off, 0, bsz);
+            }
+            eng->data_used = off + bsz;
+            eng->init_self_id = 0u;
+            eng->init_keeps_notes = false;
+            uint32_t p = lbrace;
+            (void)wf_init_global_mem_cold(eng, off, ty, &p, close);
+        }
+        eng->init_self_id = saved_self;
+        eng->init_keeps_notes = saved_keeps_notes;
+        if (eng->data_used > base)
+        {
+            memset(eng->data_sec + base, 0, eng->data_used - base);
+        }
+        eng->data_used = data_used;
+        eng->data_align = data_align;
+        wf_rodata_rewind(eng, rodata_used);
+        eng->rodata_align = rodata_align;
+        eng->data_reloc_count = data_reloc_count;
+        wf_data_reloc_index_cut(eng);
+        eng->data_reloc_max_off = data_reloc_max_off;
+        eng->label_data_fixup_count = label_fixups;
+        eng->label_data_end = label_data_end;
+        eng->goto_label_count = goto_labels;
+        eng->label_count = labels;
+        eng->const_lit_count = const_lits;
+        eng->const_leaf_count = const_leaves;
+        wf_init_note_rewind(eng, init_notes);
+        for (uint32_t si = sym_count; si < eng->sym_count; si += 1u)
+        {
+            const WfObjSym* const s = &eng->syms[si];
+            const uint32_t id = (s->name_off & BUSTER_WF_IDENT_SRC_BIT) != 0u ? s->name_off & ~BUSTER_WF_IDENT_SRC_BIT : 0u;
+            if (id != 0u && eng->ident_sym_idx[id] == si)
+            {
+                eng->ident_sym_idx[id] = 0u;
+            }
+        }
+        eng->sym_count = sym_count;
+        eng->local_sym_count = local_sym_count;
+        if (BUSTER_UNLIKELY(in_tls))
+        {
+            wf_tls_init_swap_cold(eng);
+        }
+    }
 }

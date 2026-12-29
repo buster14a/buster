@@ -4563,26 +4563,79 @@ static WfType wf_decl_item_type(WfEngine* eng, const WfDeclItem* item, uint32_t 
     return item->is_function ? wf_parse_function_type_cold(eng, item->type, item->fn_lparen, limit, &ignored) : item->type;
 }
 
+static inline bool wf_tok_is_storage_spec(uint8_t k, uint32_t data)
+{
+    return k == WF_TOK_KW_STATIC || k == WF_TOK_KW_EXTERN || k == WF_TOK_KW_TYPEDEF ||
+           k == WF_TOK_KW_REGISTER || k == WF_TOK_KW_INLINE || k == WF_TOK_KW_THREAD_LOCAL ||
+           k == WF_TOK_KW_NORETURN || (k == WF_TOK_KW_AUTO && !wf_tok_is_atomic_kw(k, data));
+}
+
+BUSTER_WF_COLD
+static bool wf_type_specs_has_storage_cold(const WfEngine* eng, uint32_t s, uint32_t e)
+{
+    bool found = false;
+    if (s < e)
+    {
+        const WfTile* const tile = eng->tile;
+        const uint8_t* const kinds = tile->kind;
+        const uint32_t* const datas = tile->data;
+        const uint8_t* const pdepths = tile->paren_depth;
+        const uint8_t* const bdepths = tile->brace_depth;
+        const uint8_t pd0 = pdepths[s];
+        const uint8_t bd0 = bdepths[s];
+        for (uint32_t q = s; q < e && !found; q += 1u)
+        {
+            found = pdepths[q] == pd0 && bdepths[q] == bd0 && wf_tok_is_storage_spec(kinds[q], datas[q]);
+        }
+    }
+    return found;
+}
+
 // Reads the type name at *pos_io, up to end (C17 6.7.7): specifiers and an abstract declarator, `int (*(*)(int))[N]`. False if
 // no type stands there, and *pos_io stays.
 BUSTER_WF_PRESERVE_TAIL_COLD
 static bool wf_read_type_name_cold(WfEngine* eng, uint32_t* pos_io, uint32_t end, WfWalk walk, WfType* out)
 {
     const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
     uint32_t p = *pos_io;
-    WfType type;
-    const bool result = wf_parse_type_spec(eng, &p, end, &type, NULL, NULL, NULL, walk);
-    if (result)
+    const uint32_t spec_s = p;
+    bool result = false;
+    if (p < end && wf_tok_is_storage_spec(kinds[p], datas[p]))
     {
-        if (p < end && kinds[p] != WF_TOK_RPAREN)
+        if (wf_checks_on(eng))
         {
-            WfDeclItem item;
-            p = wf_parse_decl_item_cold(eng, p, end, type, WF_DECL_MODE_TYPE_NAME, walk, &item);
-            wf_expect(eng, item.ok, p);
-            type = item.ok ? wf_decl_item_type(eng, &item, end) : type;
+            wf_fail_cold(eng, "a type name with a storage class");
         }
-        *out = type;
-        *pos_io = p;
+    }
+    else
+    {
+        const bool saved_inline = eng->decl_is_inline;
+        const bool saved_tls = eng->decl_is_tls;
+        WfType type;
+        result = wf_parse_type_spec(eng, &p, end, &type, NULL, NULL, NULL, walk);
+        eng->decl_is_inline = saved_inline;
+        eng->decl_is_tls = saved_tls;
+        if (wf_type_specs_has_storage_cold(eng, spec_s, p))
+        {
+            if (wf_checks_on(eng))
+            {
+                wf_fail_cold(eng, "a type name with a storage class");
+            }
+            result = false;
+        }
+        else if (result)
+        {
+            if (p < end && kinds[p] != WF_TOK_RPAREN)
+            {
+                WfDeclItem item;
+                p = wf_parse_decl_item_cold(eng, p, end, type, WF_DECL_MODE_TYPE_NAME, walk, &item);
+                wf_expect(eng, item.ok, p);
+                type = item.ok ? wf_decl_item_type(eng, &item, end) : type;
+            }
+            *out = type;
+            *pos_io = p;
+        }
     }
     return result;
 }
