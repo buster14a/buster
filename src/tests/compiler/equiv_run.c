@@ -83,6 +83,16 @@ struct EqFunction
     bool local; // static
 };
 
+// The bytes of an object of data, by its symbol.
+typedef struct EqExtent EqExtent;
+struct EqExtent
+{
+    uint64_t start;
+    uint64_t end;
+    uint32_t section;
+    bool sized; // if not, END is where the next one starts
+};
+
 typedef struct EqObject EqObject;
 struct EqObject
 {
@@ -93,6 +103,7 @@ struct EqObject
     uint32_t* by_name;     // the functions' numbers
     uint32_t* data;        // the symbols of data, by section and address
     uint32_t* by_short;    // and by eq_short_name
+    EqExtent* extents;     // of all data, labels of the compiler's own (.L) included, by section and address
     uint8_t* settled;      // of our symbols: 1 or 2 if nothing can change its first value (eq_settle)
     uint32_t* labels;      // the instructions whose address the code or data have, by address
     uint32_t* signatures;  // of the call at each instruction of clang's: 1 more than its number, UINT32_MAX if there is none
@@ -101,6 +112,7 @@ struct EqObject
     uint32_t rel_count;
     uint32_t function_count;
     uint32_t data_count;
+    uint32_t extent_count;
     uint32_t outside; // functions that aren't in .text
 };
 
@@ -114,7 +126,7 @@ struct EqThing
     uint32_t section[2]; // 0 if its bytes there aren't known
     uint32_t sym;        // of a static local of clang's
     uint32_t length;
-    char kind; // 'n' a name, 's' a static object of clang's, 'l' a constant's bytes, 'u' a place in one object
+    char kind; // 'n' a name, 's' a static object of clang's, 'l' a constant's bytes, 'c' one of ours whose size isn't known, 'u' a place in one object
 };
 
 typedef struct EqEvent EqEvent;
@@ -353,7 +365,7 @@ static uint32_t eq_thing(EqRun* run, char kind, const char* key, uint32_t length
     while (i < run->thing_count && !found)
     {
         const EqThing* const t = &run->things[i];
-        found = t->kind == kind && t->length == length && (t->key == key || (kind != 'u' && memcmp(t->key, key, length) == 0));
+        found = t->kind == kind && t->length == length && (t->key == key || (kind != 'u' && kind != 'c' && memcmp(t->key, key, length) == 0));
         i += found ? 0u : 1u;
     }
     if (i == BUSTER_EQ_THING_CAP)
@@ -482,13 +494,50 @@ static uint32_t eq_data_by_short_name(const EqObject* ob, const char* name, uint
     return count == 1u ? ob->by_short[at] : 0u;
 }
 
-// The constant bytes of a section from AT on that a reference may mean: a string with its zero, or 16 bytes.
+// How many bytes a constant without a name has from AT of its SECTION on, or 0 if nothing says so. Then it may not be taken for one with the
+// same first bytes: a zero ends a string literal only where the section has nothing but strings. What does say so are a symbol with a size, as
+// clang's object has them for all constants but its pools (-Wa,-L), an entry of a section whose entries the linker may fold, a string's zero,
+// which is as wide as its characters, and for a pool the label behind it.
 static uint32_t eq_literal_length(const EqObject* ob, uint32_t section, uint64_t at)
 {
-    const uint64_t left = ob->o.sections[section].sh_size - at;
-    const uint8_t* const from = ob->o.file + ob->o.sections[section].sh_offset + at;
-    const uint8_t* const zero = (const uint8_t*)memchr(from, 0, left);
-    return zero != NULL ? (uint32_t)(zero - from) + 1u : (uint32_t)(left < 16u ? left : 16u);
+    const Elf64_Shdr* const sh = &ob->o.sections[section];
+    const uint64_t left = sh->sh_size - at;
+    const uint64_t unit = (sh->sh_flags & SHF_MERGE) != 0u ? sh->sh_entsize : 0u;
+    uint32_t lo = 0u;
+    uint32_t hi = ob->extent_count;
+    while (lo < hi)
+    {
+        const uint32_t mid = lo + (hi - lo) / 2u;
+        const EqExtent* const e = &ob->extents[mid];
+        const bool before = e->section < section || (e->section == section && e->start <= at);
+        lo = before ? mid + 1u : lo;
+        hi = before ? hi : mid;
+    }
+    const EqExtent* const e = lo != 0u ? &ob->extents[lo - 1u] : NULL;
+    const bool covered = e != NULL && e->section == section && at < e->end;
+    uint64_t length = 0u;
+    if (covered && e->sized)
+    {
+        length = e->end - at;
+    }
+    else if (unit != 0u && (sh->sh_flags & SHF_STRINGS) == 0u)
+    {
+        length = unit - at % unit;
+    }
+    else if (unit != 0u)
+    {
+        static const uint8_t zeros[4];
+        const uint8_t* const from = ob->o.file + sh->sh_offset + at;
+        for (uint64_t end = unit; end <= left && unit <= sizeof(zeros) && length == 0u; end += unit)
+        {
+            length = memcmp(from + end - unit, zeros, unit) == 0 ? end : 0u;
+        }
+    }
+    else if (covered)
+    {
+        length = e->end - at;
+    }
+    return length <= left ? (uint32_t)length : 0u;
 }
 
 static uint32_t eq_rel_at(const EqObject* ob, uint32_t section, uint64_t offset)
@@ -614,11 +663,12 @@ static bool eq_is_same_target(const EqObject* a, const EqRel* ra, const EqObject
     {
         // A string, or another constant without a name. Ours may have it in any section, and with a name, such as __func__.
         const uint32_t length = eq_literal_length(a, ra->into, (uint64_t)ra->at);
+        const uint32_t known = eq_literal_length(b, rb->into, eq_target_place(b, rb)); // of ours, as in eq_match_constant
         const uint8_t* const x = eq_section_data(a, ra->into, (uint64_t)ra->at, length);
         const uint8_t* const y = eq_section_data(b, rb->into, eq_target_place(b, rb), length);
         uint32_t others = 0u; // of clang's objects by the name that ours has here
         (void)(rb->cover != 0u ? eq_find_short_name(a, nb, lb, &others) : 0u);
-        same = others == 0u && eq_is_constant_section(a, ra->into) && x != NULL && y != NULL && memcmp(x, y, length) == 0;
+        same = others == 0u && length != 0u && (known == 0u || length <= known) && eq_is_constant_section(a, ra->into) && x != NULL && y != NULL && memcmp(x, y, length) == 0;
     }
     return same;
 }
@@ -741,24 +791,35 @@ static uint64_t eq_inside_constant(const EqRun* run, uint32_t section, uint64_t 
     return result;
 }
 
-// Whether the addresses A and B are of constants with the same bytes up to the end of the string there: C doesn't say whether
-// equal string literals are one object.
+// Whether the addresses A in clang's code and B in ours are of constants with the same bytes up to the end of the string there: C doesn't say
+// whether equal string literals are one object. If the size of ours isn't known, clang's counts for both. Nothing is equal to one of clang's
+// that has no known size.
 static bool eq_same_literal(const EqRun* run, uint64_t a, uint64_t b)
 {
     const uint64_t c[2] = { a, b };
-    const uint8_t* data[2] = { NULL, NULL };
-    uint64_t left[2] = { 0u, 0u };
+    const EqThing* things[2] = { NULL, NULL };
+    uint64_t at[2] = { 0u, 0u };
+    uint64_t left[2] = { 0u, 0u }; // 0 if that isn't known
+    bool constants = true;
     for (uint32_t i = 0u; i < 2u; i += 1u)
     {
         const uint64_t thing = (c[i] - BUSTER_EQ_THINGS) >> BUSTER_EQ_THING_SHIFT;
         const EqThing* const t = &run->things[c[i] >= BUSTER_EQ_THINGS && thing < run->thing_count ? thing : 0u];
-        const uint64_t at = c[i] & ((UINT64_C(1) << BUSTER_EQ_THING_SHIFT) - 1u);
-        const uint32_t side = t->section[0] != 0u ? 0u : 1u;
-        const bool literal = c[i] >= BUSTER_EQ_THINGS && thing < run->thing_count && t->kind == 'l' && at < t->length;
-        data[i] = literal ? eq_section_data(run->object[side], t->section[side], t->at[side] + at, t->length - at) : NULL;
-        left[i] = literal ? t->length - at : 0u;
+        at[i] = c[i] & ((UINT64_C(1) << BUSTER_EQ_THING_SHIFT) - 1u);
+        things[i] = t;
+        left[i] = t->kind == 'l' && at[i] < t->length ? t->length - at[i] : 0u;
+        constants = constants && c[i] >= BUSTER_EQ_THINGS && thing < run->thing_count && (left[i] != 0u || t->kind == 'c');
     }
-    return data[0] != NULL && data[1] != NULL && left[0] == left[1] && data[0][left[0] - 1u] == 0u && memcmp(data[0], data[1], left[0]) == 0;
+    const uint64_t bytes = left[0];
+    bool same = constants && bytes != 0u && (left[1] == 0u || left[1] == bytes);
+    if (same)
+    {
+        const uint32_t side[2] = { things[0]->section[0] != 0u ? 0u : 1u, things[1]->section[0] != 0u ? 0u : 1u };
+        const uint8_t* const x = eq_section_data(run->object[side[0]], things[0]->section[side[0]], things[0]->at[side[0]] + at[0], bytes);
+        const uint8_t* const y = eq_section_data(run->object[side[1]], things[1]->section[side[1]], things[1]->at[side[1]] + at[1], bytes);
+        same = x != NULL && y != NULL && x[bytes - 1u] == 0u && memcmp(x, y, bytes) == 0;
+    }
+    return same;
 }
 
 // The number of the instruction at AT of .text, or UINT32_MAX.
@@ -842,9 +903,11 @@ static uint64_t eq_link_code(EqRun* run, EqState* s, uint64_t at)
 }
 
 // A constant of ours without a name: the thing of clang's with the same bytes, the longest if there are several, and of those the first that
-// stands for no place of ours yet. Not one that other files can use, since our object has its name.
+// stands for no place of ours yet. Not one that other files can use, since our object has its name. Nor one with more bytes than ours is known
+// to have: what is behind an entry that the linker may fold or move is another constant. Ours may well have more, since nothing reads them.
 static uint32_t eq_match_constant(const EqRun* run, uint32_t section, uint64_t at)
 {
+    const uint32_t known = eq_literal_length(run->object[1], section, at); // 0 if it isn't
     uint32_t best = UINT32_MAX;
     uint64_t length = 0u;
     bool free = false;
@@ -853,7 +916,7 @@ static uint32_t eq_match_constant(const EqRun* run, uint32_t section, uint64_t a
         const EqThing* const t = &run->things[i];
         const uint64_t bytes = t->kind == 'l' ? t->length : t->bytes;
         const bool shared = t->kind == 'n' && ELF64_ST_BIND(run->object[0]->o.syms[t->sym].st_info) != STB_LOCAL;
-        const bool better = bytes > length || (bytes == length && bytes != 0u && !free && t->section[1] == 0u);
+        const bool better = (known == 0u || bytes <= known) && (bytes > length || (bytes == length && bytes != 0u && !free && t->section[1] == 0u));
         char why[64];
         if (t->section[0] != 0u && !shared && better && eq_same_bytes(run->object[0], t->section[0], t->at[0], run->object[1], section, at, bytes, why, sizeof(why)))
         {
@@ -1077,7 +1140,13 @@ static uint64_t eq_link(EqRun* run, EqState* s, uint32_t sym, uint32_t into, int
         uint32_t t = side == 1u ? eq_match_constant(run, into, (uint64_t)at) : UINT32_MAX;
         if (t == UINT32_MAX)
         {
-            t = eq_thing(run, 'l', (const char*)eq_section_data(ob, into, (uint64_t)at, 1u), eq_literal_length(ob, into, (uint64_t)at));
+            // Ours that isn't any of clang's stands for itself, if its size isn't known.
+            const uint32_t length = eq_literal_length(ob, into, (uint64_t)at);
+            t = eq_thing(run, length != 0u ? 'l' : 'c', (const char*)eq_section_data(ob, into, (uint64_t)at, 1u), length != 0u ? length : 1u);
+            if (length == 0u && side == 0u)
+            {
+                eq_undecided(s, "a constant whose size isn't known");
+            }
         }
         run->things[t].section[side] = into;
         run->things[t].at[side] = (uint64_t)at;
@@ -3415,7 +3484,7 @@ typedef struct EqLibrary EqLibrary;
 struct EqLibrary
 {
     const char* name;
-    const char* args; // 'i' 128 bits, 'l' 64, 'w' 32, 'd' double, 'f' float
+    const char* args; // 'i' 128 bits, 'l' 64, 'w' 32, 'd' double, 'f' float, 'q' binary128
     char result;      // and 'c' two doubles, 'v' two floats, 'n' none
     uint8_t function; // what it computes, if that is all it does
 };
@@ -3434,6 +3503,34 @@ static const EqLibrary eq_library[] = {
     { "__fixunsdfti", "d", 'i', EQ_N_D_UTI },
     { "__fixsfti", "f", 'i', EQ_N_F_TI },
     { "__fixunssfti", "f", 'i', EQ_N_F_UTI },
+    { "__addtf3", "qq", 'q', EQ_N_TF_ADD },
+    { "__subtf3", "qq", 'q', EQ_N_TF_SUB },
+    { "__multf3", "qq", 'q', EQ_N_TF_MUL },
+    { "__divtf3", "qq", 'q', EQ_N_TF_DIV },
+    { "__negtf2", "q", 'q', EQ_N_TF_NEG },
+    { "__eqtf2", "qq", 'w', EQ_N_TF_EQ },
+    { "__netf2", "qq", 'w', EQ_N_TF_NE },
+    { "__lttf2", "qq", 'w', EQ_N_TF_LT },
+    { "__letf2", "qq", 'w', EQ_N_TF_LE },
+    { "__gttf2", "qq", 'w', EQ_N_TF_GT },
+    { "__getf2", "qq", 'w', EQ_N_TF_GE },
+    { "__unordtf2", "qq", 'w', EQ_N_TF_UNORD },
+    { "__extendsftf2", "f", 'q', EQ_N_F_TF },
+    { "__extenddftf2", "d", 'q', EQ_N_D_TF },
+    { "__trunctfsf2", "q", 'f', EQ_N_TF_F },
+    { "__trunctfdf2", "q", 'd', EQ_N_TF_D },
+    { "__floatsitf", "w", 'q', EQ_N_SI_TF },
+    { "__floatditf", "l", 'q', EQ_N_DI_TF },
+    { "__floattitf", "i", 'q', EQ_N_TI_TF },
+    { "__floatunsitf", "w", 'q', EQ_N_USI_TF },
+    { "__floatunditf", "l", 'q', EQ_N_UDI_TF },
+    { "__floatuntitf", "i", 'q', EQ_N_UTI_TF },
+    { "__fixtfsi", "q", 'w', EQ_N_TF_SI },
+    { "__fixtfdi", "q", 'l', EQ_N_TF_DI },
+    { "__fixtfti", "q", 'i', EQ_N_TF_TI },
+    { "__fixunstfsi", "q", 'w', EQ_N_TF_USI },
+    { "__fixunstfdi", "q", 'l', EQ_N_TF_UDI },
+    { "__fixunstfti", "q", 'i', EQ_N_TF_UTI },
     { "__muldc3", "dddd", 'c', EQ_N_MULDC },
     { "__divdc3", "dddd", 'c', EQ_N_DIVDC },
     { "__mulsc3", "ffff", 'v', EQ_N_MULSC },
@@ -3477,20 +3574,21 @@ static const EqSignature* eq_library_signature(const char* name)
         EqSignature found = { 0 };
         for (const char* a = eq_library[i].args; *a != '\0'; a += 1)
         {
-            const bool vector = *a == 'd' || *a == 'f';
-            for (uint32_t k = 0u; k < (*a == 'i' ? 2u : 1u); k += 1u)
+            const bool vector = *a == 'd' || *a == 'f' || *a == 'q';
+            const uint32_t parts = *a == 'i' || *a == 'q' ? 2u : 1u;
+            for (uint32_t k = 0u; k < parts; k += 1u)
             {
-                found.args[found.arg_count] = (EqPlace){ .kind = vector ? 'x' : 'r', .reg = vector ? vectors : general[g], .width = *a == 'w' || *a == 'f' ? 32u : 64u };
+                found.args[found.arg_count] = (EqPlace){ .kind = *a == 'q' && k == 1u ? 'y' : vector ? 'x' : 'r', .reg = vector ? vectors : general[g], .width = *a == 'w' || *a == 'f' ? 32u : 64u };
                 found.arg_count += 1u;
                 g += vector ? 0u : 1u;
-                vectors += vector ? 1u : 0u;
             }
+            vectors += vector ? 1u : 0u;
         }
         const char r = eq_library[i].result;
-        const bool vector = r != 'i' && r != 'l';
-        found.results[0] = (EqPlace){ .kind = vector ? 'x' : 'r', .width = r == 'f' ? 32u : 64u };
-        found.results[1] = (EqPlace){ .kind = vector ? 'x' : 'r', .reg = vector ? 1u : 2u, .width = 64u };
-        found.result_count = r == 'i' || r == 'c' ? 2u : 1u;
+        const bool vector = r != 'i' && r != 'l' && r != 'w';
+        found.results[0] = (EqPlace){ .kind = vector ? 'x' : 'r', .width = r == 'f' || r == 'w' ? 32u : 64u };
+        found.results[1] = (EqPlace){ .kind = r == 'q' ? 'y' : vector ? 'x' : 'r', .reg = r == 'q' ? 0u : vector ? 1u : 2u, .width = 64u };
+        found.result_count = r == 'i' || r == 'c' || r == 'q' ? 2u : 1u;
         signatures[i] = found;
         result = &signatures[i];
     }
@@ -3734,11 +3832,64 @@ static bool eq_arithmetic_call(EqRun* run, EqState* s, const char* name)
         {
             v[k] = eq_place_value(run, s, &sig->args[k]);
         }
+        uint32_t op = function;
+        if (op == EQ_N_TF_SUB)
+        {
+            op = EQ_N_TF_ADD;
+            v[3] = eq_logic(q, EQ_XOR, v[3], eq_const(q, UINT64_C(1) << 63, 64u));
+        }
+        else if (op == EQ_N_TF_MUL)
+        {
+            const bool a_two = eq_is_value(q, v[0], 0u) && eq_is_value(q, v[1], UINT64_C(0x4000000000000000));
+            const bool b_two = eq_is_value(q, v[2], 0u) && eq_is_value(q, v[3], UINT64_C(0x4000000000000000));
+            if (a_two || b_two)
+            {
+                op = EQ_N_TF_ADD;
+                v[0] = a_two ? v[2] : v[0];
+                v[1] = a_two ? v[3] : v[1];
+                v[2] = v[0];
+                v[3] = v[1];
+            }
+        }
+        else if (op == EQ_N_TF_DIV && eq_is_value(q, v[2], 0u) && eq_is_value(q, v[3], UINT64_C(0x4000000000000000)))
+        {
+            op = EQ_N_TF_MUL;
+            v[3] = eq_const(q, UINT64_C(0x3FFE000000000000), 64u);
+        }
+        if ((op == EQ_N_TF_ADD || op == EQ_N_TF_MUL) && (v[2] < v[0] || (v[2] == v[0] && v[3] < v[1])))
+        {
+            const EqTerm t0 = v[0];
+            const EqTerm t1 = v[1];
+            v[0] = v[2];
+            v[1] = v[3];
+            v[2] = t0;
+            v[3] = t1;
+        }
         const bool pairs = sig->arg_count == 4u;
         const EqTerm c = pairs ? eq_func(q, 64u, EQ_N_PAIR, v[2], v[3], 0u) : 0u;
         for (uint32_t k = 0u; k < sig->result_count; k += 1u)
         {
-            r[k] = eq_library_value(q, sig->results[k].width, function + (k != 0u ? BUSTER_EQ_SECOND : 0u), v[0], v[1], c);
+            r[k] = eq_library_value(q, sig->results[k].width, op + (k != 0u ? BUSTER_EQ_SECOND : 0u), v[0], v[1], c);
+        }
+        if (op == EQ_N_TF_NEG)
+        {
+            r[0] = v[0];
+            r[1] = eq_logic(q, EQ_XOR, v[1], eq_const(q, UINT64_C(1) << 63, 64u));
+        }
+        else if ((op == EQ_N_SI_TF || op == EQ_N_USI_TF) && eq_at(q, v[0])->op == EQ_ZEXT && eq_at(q, eq_at(q, v[0])->a)->width == 1u)
+        {
+            const EqBit one = eq_test(q, EQ_IS_EQUAL, eq_at(q, v[0])->a, eq_const(q, 1u, 1u));
+            r[0] = eq_const(q, 0u, 64u);
+            r[1] = eq_choose(q, one, eq_const(q, UINT64_C(0x3FFF000000000000), 64u), eq_const(q, 0u, 64u));
+        }
+        else if (op == EQ_N_TF_EQ || op == EQ_N_TF_NE)
+        {
+            const bool flip = v[2] < v[0] || (v[2] == v[0] && v[3] < v[1]);
+            const EqTerm pc = eq_func(q, 64u, EQ_N_PAIR, flip ? v[0] : v[2], flip ? v[1] : v[3], 0u);
+            const EqTerm same = eq_library_value(q, 1u, EQ_N_TF_IS_EQ, flip ? v[2] : v[0], flip ? v[3] : v[1], pc);
+            const EqTerm nz = r[0];
+            eq_learn(q, &s->path, eq_not(eq_is_zero(q, nz)));
+            r[0] = eq_choose(q, eq_test(q, EQ_IS_EQUAL, same, eq_const(q, 1u, 1u)), eq_const(q, 0u, 32u), nz);
         }
         if (function == EQ_N_MULDC)
         {
@@ -3755,7 +3906,7 @@ static bool eq_arithmetic_call(EqRun* run, EqState* s, const char* name)
         {
             const EqPlace* const p = &sig->results[k];
             const uint32_t width = p->width;
-            EqTerm* const to = p->kind == 'r' ? &s->r[p->reg] : &s->x[p->reg][0];
+            EqTerm* const to = p->kind == 'r' ? &s->r[p->reg] : &s->x[p->reg][p->kind == 'y' ? 1u : 0u];
             *to = width == 64u ? r[k] : eq_cat(q, eq_ext(q, *to, width, 64u - width), r[k]);
         }
     }
@@ -4763,7 +4914,10 @@ static void eq_compare_ends(EqRun* run, const EqSignature* sig)
     }
     if (same && !run->differs && b->end == EQ_RETURNS)
     {
-        // The results first, since they may give a local away.
+        // The results first, since they may give a local away. Keep checking later halves if an earlier half only
+        // had an unshown difference (e.g. a 128-bit value that only differs in its high half).
+        bool unsure_result = false;
+        char unsure_why[sizeof(run->why)];
         for (uint32_t i = 0u; i < sig->result_count + (sig->returns_address ? 1u : 0u); i += 1u)
         {
             const EqPlace address = { .kind = 'r', .reg = EQ_RAX, .width = 64u };
@@ -4771,6 +4925,21 @@ static void eq_compare_ends(EqRun* run, const EqSignature* sig)
             const EqTerm x = eq_place_value(run, a, p);
             const EqTerm y = eq_place_value(run, b, p);
             (void)eq_same_value(run, b, x, y, "the result", "");
+            if (run->differs && run->unsure && !unsure_result && run->q.stop == EQ_GO_ON)
+            {
+                unsure_result = true;
+                memcpy(unsure_why, run->why, sizeof(unsure_why));
+                run->differs = false;
+                run->unsure = false;
+                run->q.unshown = false;
+            }
+        }
+        if (!run->differs && unsure_result)
+        {
+            run->differs = true;
+            run->unsure = true;
+            run->q.unshown = true;
+            memcpy(run->why, unsure_why, sizeof(run->why));
         }
         eq_same_memory(run, b, a->memory, b->memory, true, "memory at the end", "");
         for (uint32_t i = 0u; i < 6u; i += 1u)

@@ -8,6 +8,3 @@
 #5915	\xc3\xa9	name,name-body,if,if-argument,if-body,if-elif,if-parentheses,if-and,if-or,if-or-body,if-choice,if-defined,if-defined-bare	refused
 #5915	\\u00e9	name,name-body,if,if-argument,if-body,if-elif,if-parentheses,if-and,if-or,if-or-body,if-choice,if-defined,if-defined-bare	refused
 #5915	\\ud800x	drop,drop-nested,drop-body,drop-neighbours,drop-rescan,drop-function,drop-if,drop-if-body,unused-object,unused-function,skipped,skipped-define,skipped-elif,pragma	1
-// #6388: an empty initializer for a scalar in a static aggregate.
-#6388	<%%>	live-list	refused
-#6388	<% %>	live-list	refused
