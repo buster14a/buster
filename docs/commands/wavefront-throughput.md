@@ -313,6 +313,11 @@ of a header for the optimizer to parse.
   names. The declarator owns these facts, since two spellings can share a C signature.
   The qualifiers in array brackets go onto the adjusted pointer. Each comma starts again with the common
   specifiers. Function attributes from earlier declarations accumulate.
+- For `__typeof__` and `__auto_type`, the expression typer carries the source identifier or member number in
+  the existing 16-byte expression record. Capture can look up the typedef's alias rule at that declaration.
+  Applying `_Atomic` or taking a pointer to an array can change the type word. Projection matches the underlying
+  word or array number so a load keeps the alias rule at the right level. A conditional with just one
+  `may_alias` operand uses that operand's more conservative rule.
 - For a deferred inline, the first reader of the parameter list can be a caller, the body builder or the
   fallback. The frontend stores its result in the captured definition for all three. An earlier complete
   prototype can already supply the call signature. In that case the body still needs its own parameter names

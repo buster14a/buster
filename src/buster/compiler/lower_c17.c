@@ -9107,7 +9107,11 @@ static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t lim
                 uint32_t str_bytes = 0u;
                 const bool saved_eval = eng->vm_eval;
                 eng->vm_eval = false;
-                result = wf_infer_expr_type_cold(eng, inner_s, end_p, &str_bytes).type;
+                const WfExprInfo x = wf_infer_expr_type_cold(eng, inner_s, end_p, &str_bytes);
+                result = x.type;
+#if BUSTER_WF_OPT
+                wf_opt_use_expr_decl(eng, x.source, &eng->decl_attr);
+#endif
                 eng->vm_eval = saved_eval;
                 if (BUSTER_UNLIKELY(wf_ty_varies_cold(eng, result.word, false) && wf_tokens_have_effect_cold(kinds, inner_s, end_p)))
                 {

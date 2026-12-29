@@ -1165,7 +1165,12 @@ struct WfExprInfo
     uint8_t alignment; // log2 of the object's or member's own, or BUSTER_WF_ALIGN_TYPE
     uint8_t flags;     // BUSTER_WF_EXPR_*
     uint8_t constant;  // the three facts about a constant, which C1 defines
+#if BUSTER_WF_OPT
+    uint32_t source : 24; // where an inferred type gets its declaration attributes, if known
+#endif
 };
+
+_Static_assert(sizeof(WfExprInfo) == 16u, "expression information fits in two registers");
 
 // The record of a value of type t, which an operator gives.
 static inline WfExprInfo wf_expr_value(WfType t)

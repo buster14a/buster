@@ -441,6 +441,8 @@ hook   lower      capture    inline     wf_opt_require_params buster-opt wf_opt_
 hook   lower      capture    inline     wf_opt_note_file buster-opt wf_opt_b1_test
 hook   lower      capture    inline     wf_opt_note_field buster-opt wf_opt_b1_test
 hook   lower      capture    inline     wf_opt_use_typedef buster-opt wf_opt_b1_test
+because an inferred type can inherit may_alias from the declaration selected by the expression typer
+hook   lower      capture    function   wf_opt_use_expr_decl buster-opt wf_opt_b1_test
 because lower captures each function's tokens, names and types as it reads them
 hook   lower      opt_state  type       WfOptFnDesc buster-opt wf_opt_b1_test
 hook   lower      opt_state  type       WfOptUnitStore buster-opt wf_opt_b1_test

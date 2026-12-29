@@ -11,6 +11,7 @@ and says of each definition that is to move where it goes. So the design is held
 
 **Numbers** are from `main` at `465eeffff` (December 25, 2026). The check ran with the pinned clang 23.1.4, and the
 trial's builds are clang 23.1.8's. [The record](#evidence) has every name behind the numbers.
+The counts of declared circles and hooks below follow the table after #6546.
 
 ## In brief
 
@@ -18,8 +19,8 @@ trial's builds are clang 23.1.8's. [The record](#evidence) has every name behind
 - **Each name stands with its owner.** 1,074 of 9,014 definitions change their file for that. The machine code stays the
   same.
 - **State has owners too:** the 623 fields of `WfEngine` belong to nine modules.
-- **211 names are used against the order,** and each has a line and a reason in the table: 18 inside an area, which may
-  only get fewer, and 193 where the compiler calls the optimizer or C++.
+- **212 entries in the table cover uses against the order.** There are 18 inside an area, which may
+  only get fewer, and 194 where the compiler calls the optimizer or C++.
 - **It was tried.** A script made these modules from today's code. Each file compiles alone, all four programs do the
   same work as today's, and built as one file they have today's machine code.
 
@@ -316,7 +317,7 @@ The other shared structures:
 | `capture` | `wf_opt_forget_function_cold` of `codegen` | `codegen` keeps what a call needs to know of a function, which goes when its name gets another meaning | |
 | `engine`, `encode`, `lower`, `unit` | 13 of `trace`'s functions, in `buster-wf` alone | It records what the engine does, in the place where it happens | With that program |
 
-**The 193 hooks** by reason:
+**The 194 hooks** and why they are there
 
 | Reason | From | To | Hooks |
 | --- | --- | --- | ---: |
@@ -327,6 +328,7 @@ The other shared structures:
 | The optimizer reads a function after what follows it, and a structure whose body comes there isn't complete in it | `type` | `capture` | 1 |
 | A name can get another meaning after a function that uses it has been captured | `intern`, `lower` | `capture` | 8 |
 | `lower` retains resolved parameters and facts known before adjustment and during record layout | `lower` | `capture` | 8 |
+| An inferred type can inherit `may_alias` from the declaration selected by the expression typer | `lower` | `capture` | 1 |
 | `lower` captures each function's tokens, names and types as it reads them | `lower` | `opt_state`, `capture` | 41 |
 | The walk over expressions and statements is one text, and in `buster-opt` it also makes B1's functions | `lower` | `b1` | 54 |
 | The walk has a binary operator with both of its operands, and in `buster-opt` B1 makes the operation | `lower` | `b1` | 2 |
@@ -351,7 +353,7 @@ The other shared structures:
 | `intern` | | capture 3 | cxx_words 1, cxx_state 1 | cxx_text 4 |
 | `pp` | opt_state 2 | capture 2 | cxx_token 2, cxx_state 5 | cxx_text 21 |
 | `lex` | | | cxx_state 2 | cxx_text 5 |
-| `lower` | opt_isa 2, opt_state 11 | capture 45, b1 57, codegen 2 | | |
+| `lower` | opt_isa 2, opt_state 11 | capture 46, b1 57, codegen 2 | | |
 | `unit` | opt_state 6 | capture 3, opt 2 | | cxx_text 3, cxx_tape 2 |
 | `preamble` | opt_state 5 | | | |
 

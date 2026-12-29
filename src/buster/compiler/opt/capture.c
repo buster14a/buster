@@ -1563,12 +1563,26 @@ static WfOptTypeId wf_opt_project_cold(WfEngine* eng, WfType t, uint32_t param_q
             step.quals |= BUSTER_WF_OPT_Q_ATOMIC;
             t.word = wf_ty_unatomic(eng, t.word);
         }
+        // Applying _Atomic to a may_alias typedef can change its type word.
+        if ((step.quals & BUSTER_WF_OPT_Q_ATOMIC) != 0u && alias_word == t.word + 1u)
+        {
+            step.flags |= BUSTER_WF_OPT_TF_MAY_ALIAS;
+        }
         if (array)
         {
-            const uint32_t count = eng->arr_info[wf_ty_arr_id(t.word)].elem_count;
+            const uint32_t id = wf_ty_arr_id(t.word);
+            const uint32_t count = eng->arr_info[id].elem_count;
             step.kind = WF_OPT_TY_ARRAY;
             step.number = wf_count_varies(count) ? 0u : count;
             t = wf_type_element(eng, t);
+            // A pointer to this array can leave a marker in its word. The array
+            // number stays the same. The load through it uses its element's class.
+            const uint32_t alias = alias_word - 1u;
+            if (alias_word != 0u && (alias & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(alias) == id)
+            {
+                step.flags |= BUSTER_WF_OPT_TF_MAY_ALIAS;
+                alias_word = t.word + 1u;
+            }
         }
         else if (wf_type_is_pointer(t))
         {
@@ -2471,6 +2485,38 @@ static inline void wf_opt_use_typedef(const WfEngine* eng, uint32_t id, WfDeclAt
             if (attr->alias_word == 0u)
             {
                 attr->alias_word = wf_val_type(eng->binds[id]) + 1u;
+            }
+        }
+    }
+}
+
+// The type of a named expression can also carry a typedef's alias rule or a
+// callback's written qualifiers. Use the declaration the typer selected.
+static void wf_opt_use_expr_decl(const WfEngine* eng, uint32_t source, WfDeclAttr* attr)
+{
+    if (source != 0u && wf_opt_should_capture(eng))
+    {
+        if ((source & BUSTER_WF_EXPR_FIELD) == 0u)
+        {
+            const uint32_t kind = wf_bind_sym_kind(eng->binds[source]);
+            if ((kind >= WF_SYM_GLOBAL_DATA && kind <= WF_SYM_TYPEDEF) || kind == WF_SYM_TLS)
+            {
+                wf_opt_use_typedef(eng, source, attr);
+            }
+        }
+        else
+        {
+            const uint32_t fi = source & ~BUSTER_WF_EXPR_FIELD;
+            if (fi != 0u && fi <= eng->struct_field_count && fi < eng->opt->field_meta_cap)
+            {
+                const WfOptFieldMeta* const field = &eng->opt->field_meta[fi];
+                attr->param_quals = field->param_quals;
+                attr->alias_word = field->alias_word;
+                attr->flags |= field->attr_flags & BUSTER_WF_DECL_MAY_ALIAS;
+                if ((field->attr_flags & BUSTER_WF_DECL_MAY_ALIAS) != 0u && field->alias_word == 0u)
+                {
+                    attr->alias_word = wf_ty_strip_bitfield(eng->struct_fields[fi].field_type) + 1u;
+                }
             }
         }
     }

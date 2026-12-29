@@ -437,6 +437,67 @@ static bool test_opt1_distinct_types_and_tbaa(void)
     return ok;
 }
 
+// The expression typer already selected the name or member. A declaration
+// derived from it must keep may_alias at the level of the original typedef.
+static bool test_opt1_inferred_alias(void)
+{
+    const char* const src =
+        "typedef int Alias __attribute__((may_alias));\n"
+        "typedef int Row[3] __attribute__((may_alias));\n"
+        "extern Alias item, *p;\n"
+        "extern int *q, choose;\n"
+        "extern struct Box { Alias member; } box;\n"
+        "Alias *get(void);\n"
+        "int named(__typeof__(item) *x) { return *x; }\n"
+        "int pointer(__typeof__(p) x) { return *x; }\n"
+        "int member(__typeof__(&box.member) x) { return *x; }\n"
+        "int value(__typeof__(p[1]) *x) { return *x; }\n"
+        "int result(__typeof__(*get()) *x) { return *x; }\n"
+        "int offset(__typeof__(1 + p) x) { return *x; }\n"
+        "int first(__typeof__(choose ? p : q) x) { return *x; }\n"
+        "int last(__typeof__(choose ? q : p) x) { return *x; }\n"
+        "int atom(_Atomic(Alias) *x) { return *x; }\n"
+        "int row(Row *x) { return (*x)[0]; }\n"
+        "int plain(__typeof__(q) x) { return *x; }\n";
+    const char* const names[] = { "named", "pointer", "member", "value", "result", "offset", "first", "last", "atom", "row", "plain" };
+    bool ok = true;
+    for (uint32_t run = 0u; run < 4u && ok; run += 1u)
+    {
+        WfOptCfg cfg = wf_opt_test_default_cfg();
+        cfg.eager_decls = run >= 2u;
+        ok = wf_opt_test_compile_mem(src, &cfg, (run & 1u) != 0u ? 64u : 0u);
+        for (uint32_t i = 0u; i < sizeof(names) / sizeof(*names) && ok; i += 1u)
+        {
+            const WfOptFnDesc* const fn = wf_opt_test_find_fn(&t_eng, names[i]);
+            if (fn != NULL)
+            {
+                wf_opt_require_params(&t_eng, fn->fn_index);
+            }
+            const uint32_t type = fn != NULL && fn->nparams == 1u ? wf_opt_param_type(&t_eng, fn, 0u) : 0u;
+            const WfOptType* const ptr = &t_opt.types[type];
+            const WfOptType* target = &t_opt.types[ptr->target];
+            if (target->kind == WF_OPT_TY_ARRAY)
+            {
+                target = &t_opt.types[target->target];
+            }
+            const bool plain = strcmp(names[i], "plain") == 0;
+            const bool atomic = strcmp(names[i], "atom") == 0;
+            ok = !t_eng.failed && ptr->kind == WF_OPT_TY_POINTER && ptr->tbaa_class == BUSTER_WF_TBAA_POINTER &&
+                 target->kind == WF_OPT_TY_INT && target->tbaa_class == (plain ? BUSTER_WF_TBAA_INT : BUSTER_WF_TBAA_UNIVERSAL) &&
+                 ((target->quals & BUSTER_WF_OPT_Q_ATOMIC) != 0u) == atomic;
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL [inferred_alias] %s run %u\n", names[i], run);
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [opt1_inferred_alias] PASS\n");
+    }
+    return ok;
+}
+
 // Test 4: Opt-1.3 array extents: known-size array & T[static N] vs plain decayed T[N] / T* refusal (T4/T5 legality).
 static bool test_opt1_array_extent_t4_t5(void)
 {
@@ -2445,6 +2506,7 @@ static bool wf_opt1_test_run(void)
     ok = test_opt1_capture_store() && ok;
     ok = test_opt1_qualifiers_and_atomic() && ok;
     ok = test_opt1_distinct_types_and_tbaa() && ok;
+    ok = test_opt1_inferred_alias() && ok;
     ok = test_opt1_array_extent_t4_t5() && ok;
     ok = test_opt1_fnptr_sigs() && ok;
     ok = test_opt1_attrs_and_struct_fields() && ok;
@@ -2466,7 +2528,7 @@ static bool wf_opt1_test_run(void)
     wf_engine_destroy(&t_eng);
     if (ok)
     {
-        printf("=== Wavefront Opt-1 (#5522): ALL 21 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront Opt-1 (#5522): ALL 22 TEST GROUPS PASS ===\n");
     }
     else
     {

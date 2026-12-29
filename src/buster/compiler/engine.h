@@ -3427,6 +3427,9 @@ struct WfOutput
 #define BUSTER_WF_DECL_TLS (UINT32_C(1) << 21)
 #define BUSTER_WF_DECL_PROMOTED (UINT32_C(1) << 22)
 
+// A source in WfExprInfo is an identifier or a physical field number.
+#define BUSTER_WF_EXPR_FIELD (UINT32_C(1) << 23)
+
 typedef struct WfDeclAttr WfDeclAttr;
 struct WfDeclAttr
 {
@@ -4472,6 +4475,7 @@ static inline WfDeclAttr wf_decl_push_attr(WfEngine* eng)
 static inline void wf_opt_note_file(WfEngine* eng, uint32_t id);
 static inline void wf_opt_note_field(WfEngine* eng, uint32_t sid, uint32_t fi);
 static inline void wf_opt_use_typedef(const WfEngine* eng, uint32_t id, WfDeclAttr* attr);
+static void wf_opt_use_expr_decl(const WfEngine* eng, uint32_t source, WfDeclAttr* attr);
 static void wf_opt_note_record(WfEngine* eng, uint32_t sid, uint32_t tag, bool is_union, bool packed, uint32_t align, bool outer_body);
 static void wf_opt_note_param_quals(WfEngine* eng, uint32_t fnptr, const uint8_t* quals, uint32_t count);
 static void wf_opt_note_result_quals(WfEngine* eng, uint32_t fnptr, WfTypeCode code);

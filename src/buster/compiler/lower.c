@@ -19852,6 +19852,9 @@ static WfExprInfo wf_expr_convert(WfEngine* eng, WfExprInfo x)
     WfExprInfo value = wf_expr_value(wf_type_value(eng, x.type));
     value.bit_width = x.bit_width;
     value.flags = x.flags & BUSTER_WF_EXPR_NULL_POINTER;
+#if BUSTER_WF_OPT
+    value.source = x.source;
+#endif
     return value;
 }
 
@@ -19877,6 +19880,9 @@ static WfExprInfo wf_expr_name_cold(WfEngine* eng, uint32_t id)
         t = wf_type_qualify(eng, t, BUSTER_WF_TYPE_CONST);
     }
     WfExprInfo x = wf_expr_designated(t);
+#if BUSTER_WF_OPT
+    x.source = id;
+#endif
     x.category = wf_val_is_imm(b) && wf_bind_is_fast(b) ? WF_CAT_VALUE : x.category;
     x.alignment = x.category == WF_CAT_LVALUE ? wf_expr_alignment(wf_own_align_code_cold(eng, id)) : x.alignment;
     return x;
@@ -19892,6 +19898,9 @@ static WfExprInfo wf_expr_member_cold(WfEngine* eng, WfExprInfo x, uint32_t fiel
     const uint32_t code = fi != 0u && fi <= eng->struct_field_count ? eng->struct_fields[fi].bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT : 0u;
     const uint32_t quals = wf_type_own_quals(eng, x.type.code);
     WfExprInfo member = wf_expr_designated(wf_type_qualify(eng, wf_type_make(wf_ty_strip_bitfield(word), code), quals));
+#if BUSTER_WF_OPT
+    member.source = BUSTER_WF_EXPR_FIELD | fi;
+#endif
     member.category = x.category == WF_CAT_LVALUE ? WF_CAT_LVALUE : WF_CAT_VALUE;
     member.bit_width = wf_ty_is_bitfield(word) ? (uint8_t)wf_ty_bf_width(word) : 0u;
     member.flags = wf_ty_is_bitfield(word) ? BUSTER_WF_EXPR_BIT_FIELD : 0u;
@@ -19903,7 +19912,11 @@ static WfExprInfo wf_expr_member_cold(WfEngine* eng, WfExprInfo x, uint32_t fiel
 // `*x`, or an element of the array x.
 static inline WfExprInfo wf_expr_deref(WfEngine* eng, WfExprInfo x)
 {
-    return wf_expr_designated(wf_ty_is_fn_type(x.type.word) ? x.type : wf_type_target(eng, x.type));
+    WfExprInfo result = wf_expr_designated(wf_ty_is_fn_type(x.type.word) ? x.type : wf_type_target(eng, x.type));
+#if BUSTER_WF_OPT
+    result.source = x.source;
+#endif
+    return result;
 }
 
 static inline bool wf_expr_is_record(WfType t)
@@ -20050,7 +20063,27 @@ static WfExprInfo wf_expr_binary_cold(WfEngine* eng, uint8_t op, WfExprInfo a, W
     {
         t = wf_type_arithmetic(eng, wf_type_promote(eng, a.type, a.bit_width), wf_type_promote(eng, b.type, b.bit_width));
     }
-    return wf_expr_value(t);
+    WfExprInfo result = wf_expr_value(t);
+#if BUSTER_WF_OPT
+    if (op == WF_TOK_QUESTION || wf_type_is_pointer(t))
+    {
+        // The pointer in pointer arithmetic, or the non-null arm of a conditional.
+        const bool from_b = (!pa && pb) || (a.flags & BUSTER_WF_EXPR_NULL_POINTER) != 0u;
+        result.source = from_b ? b.source : a.source;
+        if (op == WF_TOK_QUESTION && b.source != 0u && result.source != b.source)
+        {
+            // With two possible sources, don't promise non-aliasing just
+            // because the first arm has no may_alias attribute.
+            WfDeclAttr right = { 0 };
+            wf_opt_use_expr_decl(eng, b.source, &right);
+            if ((right.flags & BUSTER_WF_DECL_MAY_ALIAS) != 0u)
+            {
+                result.source = b.source;
+            }
+        }
+    }
+#endif
+    return result;
 }
 
 // What the prefix operator op, a cast to cast or a conversion makes of x.
@@ -20074,6 +20107,9 @@ static WfExprInfo wf_expr_prefix_cold(WfEngine* eng, uint8_t op, WfExprInfo x, W
     else if (op == BUSTER_WF_TYPE_ADDR)
     {
         result = wf_expr_value(wf_type_pointer_to(eng, x.type));
+#if BUSTER_WF_OPT
+        result.source = x.source;
+#endif
     }
     else if (op == BUSTER_WF_TYPE_CAST || op == BUSTER_WF_TYPE_NULL)
     {
@@ -20107,6 +20143,9 @@ static WfExprInfo wf_expr_prefix_cold(WfEngine* eng, uint8_t op, WfExprInfo x, W
     else if (op == BUSTER_WF_TYPE_PROMOTE || op == BUSTER_WF_TYPE_INVERT)
     {
         result = wf_expr_value(wf_type_promote(eng, wf_type_value(eng, x.type), x.bit_width));
+#if BUSTER_WF_OPT
+        result.source = x.source;
+#endif
     }
     else if (op == BUSTER_WF_TYPE_STEP || op == BUSTER_WF_TYPE_VALUE)
     {
@@ -20873,6 +20912,9 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                     // A call by name, whose prototype need not be read for its result.
                     wf_check_half_float_fn(eng, id);
                     x = wf_expr_value(wf_type_plain(eng, wf_type_make(wf_val_type(eng->binds[id]), wf_ident_code(eng, id))));
+#if BUSTER_WF_OPT
+                    x.source = id;
+#endif
                     post_start = wf_group_end(kinds, post_start, cur_e);
                 }
                 else
@@ -21091,12 +21133,21 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                         q += 1u;
                     }
                     const WfType function = wf_ty_is_fn_type(x.type.word) || !wf_type_is_pointer(x.type) ? x.type : wf_type_target(eng, x.type);
-                    x = wf_expr_value(wf_ty_is_fn_type(function.word) ? wf_type_result(eng, function) : wf_type_value(eng, x.type));
+                    const WfType t = wf_ty_is_fn_type(function.word) ? wf_type_result(eng, function) : wf_type_value(eng, x.type);
+                    WfExprInfo value = wf_expr_value(t);
+#if BUSTER_WF_OPT
+                    value.source = x.source;
+#endif
+                    x = value;
                 }
                 else if (k == WF_TOK_INC || k == WF_TOK_DEC)
                 {
                     str_bytes = 0u;
-                    x = wf_expr_value(wf_type_value(eng, x.type));
+                    WfExprInfo value = wf_expr_value(wf_type_value(eng, x.type));
+#if BUSTER_WF_OPT
+                    value.source = x.source;
+#endif
+                    x = value;
                     wf_expr_steps_cold(eng, x.type);
                     q += 1u;
                 }
@@ -21502,6 +21553,9 @@ static WfType wf_parse_auto_type_cold(WfEngine* eng, uint32_t p, uint32_t limit)
         {
             const WfExprInfo init = wf_infer_expr_type_cold(eng, init_s, e, NULL);
             type = wf_type_value(eng, init.type);
+#if BUSTER_WF_OPT
+            wf_opt_use_expr_decl(eng, init.source, &eng->decl_attr);
+#endif
             if ((init.flags & BUSTER_WF_EXPR_BIT_FIELD) != 0u)
             {
                 wf_fail_cold(eng, "cannot pass bit-field as __auto_type initializer in C");
