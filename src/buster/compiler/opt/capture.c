@@ -1348,9 +1348,12 @@ static inline WfOptTypeId wf_opt_make_ptr(WfOptCtx* opt, WfOptTypeId pointee, ui
 
 static inline WfOptTypeId wf_opt_make_array(WfOptCtx* opt, WfOptTypeId elem, uint32_t count)
 {
+    const uint8_t eq = (elem != 0u && elem < opt->type_count)
+                           ? (uint8_t)(opt->types[elem].quals & BUSTER_WF_OPT_Q_VOLATILE)
+                           : 0u;
     const WfOptType t = {
         .kind = WF_OPT_TY_ARRAY,
-        .quals = 0u,
+        .quals = eq,
         .flags = 0u,
         .meta_flags = 0u,
         .target = elem,
@@ -1361,12 +1364,57 @@ static inline WfOptTypeId wf_opt_make_array(WfOptCtx* opt, WfOptTypeId elem, uin
     return wf_opt_intern_type(opt, t);
 }
 
+// Qualifiers on an array type apply to its element type (C17 6.7.3p9), down through any nested array dimensions.
+BUSTER_WF_COLD
+static WfOptTypeId wf_opt_add_quals_array_cold(WfOptCtx* opt, WfOptTypeId base, uint8_t quals, uint8_t flags, uint32_t align)
+{
+    WfOptType layers[BUSTER_WF_MAX_DIMS];
+    uint32_t nd = 0u;
+    WfOptTypeId cur = base;
+    while (nd < BUSTER_WF_MAX_DIMS && cur != 0u && cur < opt->type_count && opt->types[cur].kind == WF_OPT_TY_ARRAY)
+    {
+        layers[nd++] = opt->types[cur];
+        cur = opt->types[cur].target;
+    }
+    if (cur != 0u && cur < opt->type_count)
+    {
+        WfOptType inner = opt->types[cur];
+        inner.quals |= quals;
+        inner.flags |= (uint8_t)(flags & BUSTER_WF_OPT_TF_MAY_ALIAS);
+        if ((inner.flags & BUSTER_WF_OPT_TF_MAY_ALIAS) != 0u)
+        {
+            inner.tbaa_class = BUSTER_WF_TBAA_UNIVERSAL;
+        }
+        cur = wf_opt_intern_type(opt, inner);
+    }
+    for (uint32_t i = nd; i > 0u; i -= 1u)
+    {
+        WfOptType arr = layers[i - 1u];
+        arr.target = cur;
+        arr.quals |= (uint8_t)(quals & BUSTER_WF_OPT_Q_VOLATILE);
+        if (i == 1u)
+        {
+            arr.flags |= flags;
+            if (align > arr.align)
+            {
+                arr.align = align;
+            }
+        }
+        cur = wf_opt_intern_type(opt, arr);
+    }
+    return cur;
+}
+
 static inline WfOptTypeId wf_opt_add_quals(WfOptCtx* opt, WfOptTypeId base, uint8_t quals, uint8_t flags, uint32_t align)
 {
     WfOptTypeId result = base;
     if (base != 0u && base < opt->type_count && (quals != 0u || flags != 0u || align != 0u))
     {
-        if (quals == BUSTER_WF_OPT_Q_CONST && flags == 0u && align == 0u)
+        if (BUSTER_UNLIKELY(opt->types[base].kind == WF_OPT_TY_ARRAY && quals != 0u))
+        {
+            result = wf_opt_add_quals_array_cold(opt, base, quals, flags, align);
+        }
+        else if (quals == BUSTER_WF_OPT_Q_CONST && flags == 0u && align == 0u)
         {
             if ((opt->types[base].quals & BUSTER_WF_OPT_Q_CONST) != 0u)
             {
@@ -2148,6 +2196,185 @@ static inline void wf_opt_set_ident_meta(WfEngine* eng, uint32_t ident_id, WfOpt
     }
 }
 
+// Whether T (through pointers, arrays, or a function pointer's return type) has `volatile` anywhere.
+BUSTER_WF_COLD
+static bool wf_type_has_volatile_cold(WfEngine* eng, WfType t)
+{
+    bool has = false;
+    for (uint32_t pass = 0u; pass < 2u && !has; pass += 1u)
+    {
+        uint32_t depth = 0u;
+        bool more = true;
+        while (more && !has)
+        {
+            const bool array = wf_type_is_array(t);
+            const WfTypeCode own = array ? 0u : wf_type_own_quals(eng, t.code);
+            has = (own & BUSTER_WF_TYPE_VOLATILE) != 0u;
+            more = !has && (array || wf_type_is_pointer(t)) && depth + 1u < 16u;
+            if (more)
+            {
+                t = wf_type_target(eng, t);
+                depth += 1u;
+            }
+        }
+        if (!has && pass == 0u && depth > 0u && wf_ty_is_fn_type(t.word))
+        {
+            t = wf_type_result(eng, t);
+        }
+        else
+        {
+            break;
+        }
+    }
+    return has;
+}
+
+// The optimizer's type of T (without descending into a function's return type) if something in it is volatile, or else 0.
+BUSTER_WF_COLD
+static WfOptTypeId wf_opt_volatile_type_base_cold(WfEngine* eng, WfOptCtx* opt, WfType t)
+{
+    uint32_t counts[16];
+    uint8_t quals[16];
+    const uint32_t most = (uint32_t)(sizeof(counts) / sizeof(counts[0]));
+    uint32_t depth = 0u;
+    bool is_volatile = false;
+    bool more = true;
+    while (more)
+    {
+        // An array's qualifiers are its elements'.
+        const bool array = wf_type_is_array(t);
+        const WfTypeCode own = array ? 0u : wf_type_own_quals(eng, t.code);
+        quals[depth] = (uint8_t)(((own & BUSTER_WF_TYPE_CONST) != 0u ? BUSTER_WF_OPT_Q_CONST : 0u) |
+                                 ((own & BUSTER_WF_TYPE_VOLATILE) != 0u ? BUSTER_WF_OPT_Q_VOLATILE : 0u));
+        const uint32_t aid = array ? wf_ty_arr_id(t.word) : 0u;
+        const uint32_t count = array ? (aid <= eng->arr_count ? eng->arr_info[aid].elem_count : 0u) : UINT32_MAX;
+        counts[depth] = array && wf_count_varies(count) ? 0u : count;
+        is_volatile |= (own & BUSTER_WF_TYPE_VOLATILE) != 0u;
+        more = (array || wf_type_is_pointer(t)) && depth + 1u < most;
+        if (more)
+        {
+            t = wf_type_target(eng, t);
+            depth += 1u;
+        }
+    }
+    WfOptTypeId type = 0u;
+    if (opt != NULL && is_volatile && !wf_ty_is_fn_type(t.word))
+    {
+        type = wf_opt_type_from_wftype(eng, opt, wf_ty_strip_bitfield(wf_ty_strip_atomic(t.word)));
+        type = wf_opt_add_quals(opt, type, quals[depth], BUSTER_WF_OPT_TF_MAY_ALIAS, 0u);
+        while (depth > 0u)
+        {
+            depth -= 1u;
+            type = counts[depth] != UINT32_MAX ? wf_opt_make_array(opt, type, counts[depth])
+                                               : wf_opt_make_ptr(opt, type, quals[depth], 0u, 0u);
+        }
+    }
+    return type;
+}
+
+// The optimizer's type of T if something in it (including a function pointer's return type) is volatile, or else 0.
+BUSTER_WF_COLD
+static WfOptTypeId wf_opt_volatile_type_cold(WfEngine* eng, WfOptCtx* opt, WfType t)
+{
+    uint32_t counts[16];
+    uint8_t quals[16];
+    const uint32_t most = (uint32_t)(sizeof(counts) / sizeof(counts[0]));
+    uint32_t depth = 0u;
+    bool is_volatile = false;
+    bool more = true;
+    while (more)
+    {
+        const bool array = wf_type_is_array(t);
+        const WfTypeCode own = array ? 0u : wf_type_own_quals(eng, t.code);
+        quals[depth] = (uint8_t)(((own & BUSTER_WF_TYPE_CONST) != 0u ? BUSTER_WF_OPT_Q_CONST : 0u) |
+                                 ((own & BUSTER_WF_TYPE_VOLATILE) != 0u ? BUSTER_WF_OPT_Q_VOLATILE : 0u));
+        const uint32_t aid = array ? wf_ty_arr_id(t.word) : 0u;
+        const uint32_t count = array ? (aid <= eng->arr_count ? eng->arr_info[aid].elem_count : 0u) : UINT32_MAX;
+        counts[depth] = array && wf_count_varies(count) ? 0u : count;
+        is_volatile |= (own & BUSTER_WF_TYPE_VOLATILE) != 0u;
+        more = (array || wf_type_is_pointer(t)) && depth + 1u < most;
+        if (more)
+        {
+            t = wf_type_target(eng, t);
+            depth += 1u;
+        }
+    }
+    WfOptTypeId type = 0u;
+    if (opt != NULL)
+    {
+        if (wf_ty_is_fn_type(t.word) && depth > 0u)
+        {
+            const WfType ret = wf_type_result(eng, t);
+            const WfOptTypeId ret_oty = wf_opt_volatile_type_base_cold(eng, opt, ret);
+            if (is_volatile || ret_oty != 0u)
+            {
+                const WfOptTypeId r = ret_oty != 0u
+                                          ? ret_oty
+                                          : wf_opt_type_from_wftype(eng, opt, wf_ty_strip_bitfield(wf_ty_strip_atomic(ret.word)));
+                type = wf_opt_make_func(opt, r, NULL, 0u, false, false);
+                if (ret.word == wf_ty_void() && type != 0u && type < opt->type_count)
+                {
+                    opt->types[type].flags |= BUSTER_WF_OPT_TF_RETURNS_VOID;
+                }
+            }
+        }
+        else if (is_volatile && !wf_ty_is_fn_type(t.word))
+        {
+            type = wf_opt_type_from_wftype(eng, opt, wf_ty_strip_bitfield(wf_ty_strip_atomic(t.word)));
+            type = wf_opt_add_quals(opt, type, quals[depth], BUSTER_WF_OPT_TF_MAY_ALIAS, 0u);
+        }
+        while (type != 0u && depth > 0u)
+        {
+            depth -= 1u;
+            type = counts[depth] != UINT32_MAX ? wf_opt_make_array(opt, type, counts[depth])
+                                               : wf_opt_make_ptr(opt, type, quals[depth], 0u, 0u);
+        }
+    }
+    return type;
+}
+
+// Restores volatile qualifiers from the engine's WfTypeCode when capture's specifier parser could not see through `__typeof__` or similar.
+BUSTER_WF_COLD
+static WfOptTypeId wf_opt_refine_ident_volatile_cold(WfEngine* eng, uint32_t ident_id, WfOptTypeId opt_ty, bool force)
+{
+    WfOptCtx* const opt = eng->opt;
+    if (opt != NULL && ident_id != 0u && ident_id <= eng->ident_count)
+    {
+        const WfTypeCode code = wf_ident_code(eng, ident_id);
+        const WfBind b = eng->binds[ident_id];
+        if (code != 0u && b != 0u)
+        {
+            const WfType t = wf_type_make(wf_val_type(b), code);
+            if (wf_bind_sym_kind(b) == WF_SYM_FUNC)
+            {
+                if (opt_ty != 0u && opt_ty < opt->type_count && opt->types[opt_ty].kind == WF_OPT_TY_FUNC)
+                {
+                    const uint32_t osidx = opt->types[opt_ty].target;
+                    const WfOptTypeId cur_ret = osidx < opt->fn_sig_count ? opt->fn_sigs[osidx].ret_ty : 0u;
+                    if (osidx < opt->fn_sig_count &&
+                        (force || cur_ret == 0u || (cur_ret < opt->type_count && (opt->types[cur_ret].meta_flags & 1u) == 0u)))
+                    {
+                        const WfOptTypeId voty = wf_opt_volatile_type_cold(eng, opt, t);
+                        if (voty != 0u)
+                        {
+                            opt->fn_sigs[osidx].ret_ty = voty;
+                        }
+                    }
+                }
+            }
+            else if (force || opt_ty == 0u || (opt_ty < opt->type_count && (opt->types[opt_ty].meta_flags & 1u) == 0u))
+            {
+                const WfOptTypeId voty = wf_opt_volatile_type_cold(eng, opt, t);
+                if (voty != 0u)
+                {
+                    opt_ty = voty;
+                }
+            }
+        }
+    }
+    return opt_ty;
+}
+
 // ---------------------------------------------------------------------------
 // 6. Iterative Opt-Only C17 Attribute, Specifier & Declarator Parser (Opt-1.3)
 // ---------------------------------------------------------------------------
@@ -2634,6 +2861,7 @@ struct WfOptSpecRes
     WfOptDeclAttr attr;
     uint32_t vec_bytes;
     bool is_typedef;
+    bool has_typeof;
     bool seen;
 };
 
@@ -2935,6 +3163,13 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
             {
                 const uint32_t rb = wf_opt_find_matching_rbrace(kinds, p + 1u, limit);
                 p = rb < limit ? rb + 1u : limit;
+                if (BUSTER_UNLIKELY(p < limit && kinds[p] == WF_TOK_KW_ATTRIBUTE))
+                {
+                    WfOptDeclAttr own;
+                    memset(&own, 0, sizeof(own));
+                    wf_opt_parse_attrs(eng, &p, limit, &own, NULL);
+                    res.attr.flags |= own.flags & ~(uint32_t)(BUSTER_WF_OPT_ATTR_PACKED | BUSTER_WF_OPT_ATTR_ALIGNED);
+                }
             }
             const WfOptType et = {
                 .kind = WF_OPT_TY_ENUM,
@@ -3040,6 +3275,7 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
         else if (k == WF_TOK_KW_TYPEOF)
         {
             res.seen = true;
+            res.has_typeof = true;
             p += 1u;
             if (p < limit && kinds[p] == WF_TOK_LPAREN)
             {
@@ -3197,6 +3433,7 @@ struct WfOptParamList
     uint32_t nparams;
     bool is_variadic;
     bool is_kr;
+    bool has_typeof;
 };
 
 // Parse one bracket `[ ... ]` inside a declarator, preserving C17 `[static N]` + inner qualifiers.
@@ -3529,6 +3766,7 @@ static uint32_t wf_opt_parse_param_slow_cold(WfEngine* eng, uint32_t p, uint32_t
     {
         uint32_t q = p;
         const WfOptSpecRes sp = wf_opt_parse_decl_spec(eng, &q, seg_end);
+        out->has_typeof = out->has_typeof || sp.has_typeof;
         if (!sp.seen)
         {
             // K&R identifier-only parameter list.
@@ -3604,6 +3842,7 @@ static void wf_opt_parse_param_list_flat(WfEngine* eng, uint32_t ps, uint32_t pe
     out->nparams = 0u;
     out->is_variadic = false;
     out->is_kr = false;
+    out->has_typeof = false;
 
     if (ps >= pe)
     {
@@ -3688,6 +3927,7 @@ struct WfOptDeclParsed
     WfOptParamList params;
     bool is_func;
     bool is_typedef;
+    bool has_typeof;
     bool ok;
 };
 
@@ -3884,7 +4124,9 @@ static void wf_opt_parse_declarator_with_spec(
     out->params.nparams = 0u;
     out->params.is_variadic = false;
     out->params.is_kr = false;
+    out->params.has_typeof = false;
     out->is_func = false;
+    out->has_typeof = sp->has_typeof;
     out->ok = false;
 
     if (BUSTER_LIKELY(sp->seen && sp->base_ty != 0u))
@@ -4310,6 +4552,10 @@ static void wf_opt_parse_file_decl_tokens_cold(WfEngine* eng, uint32_t decl_star
                     {
                         if (name_id != 0u)
                         {
+                            if (BUSTER_UNLIKELY(sp.has_typeof || (name_id <= eng->ident_count && wf_ident_code(eng, name_id) != 0u)))
+                            {
+                                fty = wf_opt_refine_ident_volatile_cold(eng, name_id, fty, sp.has_typeof);
+                            }
                             const uint32_t aidx = wf_opt_record_attr(opt, &sp.attr);
                             wf_opt_set_ident_meta(eng, name_id, fty, sp.attr.flags, aidx);
                         }
@@ -4324,8 +4570,12 @@ static void wf_opt_parse_file_decl_tokens_cold(WfEngine* eng, uint32_t decl_star
                             {
                                 WfOptParamList pl;
                                 wf_opt_parse_param_list_flat(eng, fq + 2u, rp, &pl);
-                                const WfOptTypeId full_ty =
+                                WfOptTypeId full_ty =
                                     wf_opt_make_func(opt, fty, pl.tys, pl.nparams, pl.is_variadic, pl.is_kr);
+                                if (BUSTER_UNLIKELY(sp.has_typeof || (name_id <= eng->ident_count && wf_ident_code(eng, name_id) != 0u)))
+                                {
+                                    full_ty = wf_opt_refine_ident_volatile_cold(eng, name_id, full_ty, sp.has_typeof);
+                                }
                                 const uint32_t aidx = wf_opt_record_attr(opt, &sp.attr);
                                 wf_opt_set_ident_meta(eng, name_id, full_ty, sp.attr.flags, aidx);
                             }
@@ -4345,6 +4595,10 @@ static void wf_opt_parse_file_decl_tokens_cold(WfEngine* eng, uint32_t decl_star
                     wf_opt_parse_declarator_with_spec(eng, &sp, cur, hdr_end, &dp);
                     if (dp.ok && dp.name_id != 0u)
                     {
+                        if (BUSTER_UNLIKELY(sp.has_typeof || (dp.name_id <= eng->ident_count && wf_ident_code(eng, dp.name_id) != 0u)))
+                        {
+                            dp.full_ty = wf_opt_refine_ident_volatile_cold(eng, dp.name_id, dp.full_ty, sp.has_typeof);
+                        }
                         const uint32_t aidx = wf_opt_record_attr(opt, &dp.attr);
                         wf_opt_set_ident_meta(eng, dp.name_id, dp.full_ty, dp.attr.flags, aidx);
                     }
@@ -4899,10 +5153,19 @@ static bool wf_opt_capture_fn_cold(
             }
             WfOptDeclParsed dp;
             wf_opt_parse_declarator(eng, decl_start, body_start, &dp);
-            const WfOptTypeId opt_ret = (dp.ok && dp.is_func && dp.ret_ty != 0u)
-                                            ? dp.ret_ty
-                                            : wf_opt_type_from_wftype(eng, opt, wf_ret_ty);
-            const WfOptTypeId opt_fn_ty = dp.ok ? dp.full_ty : 0u;
+            WfOptTypeId opt_ret = (dp.ok && dp.is_func && dp.ret_ty != 0u)
+                                      ? dp.ret_ty
+                                      : wf_opt_type_from_wftype(eng, opt, wf_ret_ty);
+            WfOptTypeId opt_fn_ty = dp.ok ? dp.full_ty : 0u;
+            if (BUSTER_UNLIKELY(dp.has_typeof || (name_id <= eng->ident_count && wf_ident_code(eng, name_id) != 0u)))
+            {
+                opt_fn_ty = wf_opt_refine_ident_volatile_cold(eng, name_id, opt_fn_ty, dp.has_typeof);
+                if (opt_fn_ty != 0u && opt_fn_ty < opt->type_count && opt->types[opt_fn_ty].kind == WF_OPT_TY_FUNC &&
+                    opt->types[opt_fn_ty].target < opt->fn_sig_count)
+                {
+                    opt_ret = opt->fn_sigs[opt->types[opt_fn_ty].target].ret_ty;
+                }
+            }
             WfOptDeclAttr attr = dp.attr;
             if ((decl_flags & 1u) != 0u)
             {
@@ -4997,9 +5260,21 @@ static bool wf_opt_capture_fn_cold(
                 {
                     s->param_ids[poff + pi] = pids != NULL ? pids[pi] : 0u;
                     s->param_wf_tys[poff + pi] = ptys != NULL ? ptys[pi] : wf_ty_scalar(2u, false);
-                    s->param_opt_tys[poff + pi] = (dp.ok && dp.is_func && pi < dp.params.nparams && dp.params.tys[pi] != 0u)
-                                                      ? dp.params.tys[pi]
-                                                      : wf_opt_type_from_wftype(eng, opt, s->param_wf_tys[poff + pi]);
+                    WfOptTypeId poty = (dp.ok && dp.is_func && pi < dp.params.nparams && dp.params.tys[pi] != 0u)
+                                           ? dp.params.tys[pi]
+                                           : wf_opt_type_from_wftype(eng, opt, s->param_wf_tys[poff + pi]);
+                    const WfTypeCode pcode = (WfTypeCode)(s->param_ids[poff + pi] >> BUSTER_WF_PARAM_CODE_SHIFT);
+                    if (BUSTER_UNLIKELY(pcode != 0u &&
+                                        (dp.params.has_typeof || poty == 0u ||
+                                         (poty < opt->type_count && (opt->types[poty].meta_flags & 1u) == 0u))))
+                    {
+                        const WfOptTypeId voty = wf_opt_volatile_type_cold(eng, opt, wf_type_make(s->param_wf_tys[poff + pi], pcode));
+                        if (voty != 0u)
+                        {
+                            poty = voty;
+                        }
+                    }
+                    s->param_opt_tys[poff + pi] = poty;
                 }
                 s->param_used = poff + nparams;
             }

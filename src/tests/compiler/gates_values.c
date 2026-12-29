@@ -181,7 +181,7 @@ struct WfVlUnit
 // late_type.c has objects at file scope whose type is complete only after them, and arrays that a second declaration gives a
 // size or that never get one (#6154).
 // enum_type.c checks GCC/clang enumeration type selection and enumerator values outside int, 64-bit values included
-// (#5602).
+// (#5602), and `packed` enums (#6691).
 // expr_depth.c (#5437) nests conditional operators, GNU ?:, && and ||, assignments and unary operators 63 deep and
 // casts 15 deep, as deep as the expression evaluator's stacks hold, and is checked at every tile target too;
 // one more of each, and the 968- and 2000-term ?: chains that once hung the compile, must fail within 10 seconds with
@@ -430,6 +430,7 @@ struct WfVlUnit
 // from al or ax, direct, variadic and through pointers, in registers and on the stack. Each file is built by wavefront,
 // clang -O0 and -O2 and gcc -O0 and -O2, and all 25 pairings, linked with clang's narrow_call_main.c, must print the
 // same values; both files are checked at every tile target too.
+// Packed enums (#6691) and a struct of them cross in both directions as well.
 // vector_cast.c covers casts between a vector and an integer of its size (#6038), in both directions and with every
 // kind of operand, static objects included, and `+`, `-`, unary `-`, scalar broadcasts and subscripts of __int128, long
 // double and __float128 lanes. extra/vector_incdec.c, compiled by wavefront and by gcc, checks `++` and `--` on vectors,
@@ -2906,6 +2907,45 @@ static const WfVlRow wf_vl_condition[] = {
     { "#define F(a) a\n#define U_A 1\n#define U_B \"s\"\n#define M(a) __has_attribute (a)\n#if 0 && F(F(1))\n#endif", NULL, true },
     { "#define F(a) (a)\n#define U_A 1\n#define U_B \"s\"\n#define M(a) __has_attribute (a)\n#if 0 && F((1))\n#endif", NULL, true },
     { "#define F(a) (a)\n#define U_A 1\n#define U_B \"s\"\n#define M(a) __has_attribute (a)\n#if 0 && F(1\n#endif", NULL, false },
+    // Redefined and undefined built-in queries and `defined` behind macros (#6418).
+    { "#define __has_feature(x) 1\n#if __has_feature(zzz) && !__has_feature\n#endif", NULL, true },
+    { "#define __has_feature 1\n#if __has_feature\n#endif", NULL, true },
+    { "#define __has_include(x) 1\n#if __has_include(<no/such.h>) && __has_include()\n#endif", NULL, true },
+    { "#define __has_feature(x) 1 +\n#if 0 && __has_feature(a)\n#endif", NULL, false },
+    { "#define __has_feature(x) __has_feature(x)\n#if __has_feature(c_static_assert)\n#endif", NULL, false },
+    { "#define __has_feature 0\n#if __has_feature(1)\n#endif", NULL, false },
+    { "#undef __has_feature\n#if __has_feature\n#endif", NULL, true },
+    { "#undef __has_feature\n#if __has_feature(c_static_assert)\n#endif", NULL, false },
+    { "#undef __has_feature\n#if 0 && __has_feature(c_static_assert)\n#endif", NULL, false },
+    { "#undef __has_include\n#if 0 && __has_include(<stdio.h>)\n#endif", NULL, false },
+    { "#define W(x) __has_attribute(x)\n#undef __has_attribute\n#if 0 && W(unused)\n#endif", NULL, false },
+    { "#define M(a) __has_attribute(#a)\n#if 0 && M(noreturn)\n#endif", NULL, false },
+    { "#define __has_c_attribute(x) __has_c_attribute(x)\n#if __has_c_attribute(nodiscard)\n#endif", NULL, false },
+    { "#define D defined\n#if 0 && D\n#endif", NULL, false },
+    { "#define F(x) (x)\n#if 0 && F(defined)\n#endif", NULL, false },
+    { "#define F(x) (x)\n#if 0 && F(__has_feature)\n#endif", NULL, false },
+    { "#define F(x) 1\n#if F(defined) && F(__has_feature)\n#endif", NULL, true },
+    { "#define F(x) 1\n#define G 0 + F\n#if G(defined) && G(__has_feature) && G(__has_include)\n#endif", NULL, true },
+    { "#define A1 A2\n#define A2 A3\n#define A3 A4\n#define A4 F\n#define F(x) 1\n#if A1(defined)\n#endif", NULL, true },
+    { "#define A1 A2\n#define A2 A3\n#define A3 A4\n#define A4 F\n#define F(x) x\n#if A1(defined(X))\n#endif", NULL, false },
+    { "#define G __has_feature\n#if !G(defined) && !G(__has_feature)\n#endif", NULL, true },
+    { "#define F(x) x\n#if F(defined(X))\n#endif", NULL, false },
+    { "#define F(x) def##x\n#if 0 && F(ined)\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(__has_include)(\"zz.h\")\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(__has_builtin)(__builtin_memcpy)\n#endif", NULL, false },
+    { "#define ID(x) x\n#if 1 || ID(__has_attribute)(packed)\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(__has_feature)(c_static_assert)\n#endif", NULL, false },
+    { "#define ID(x) x\n#if ID(__has_feature(c_static_assert))\n#endif", NULL, true },
+    { "#define ID(x) x\n#if ID(__has_include(<stdio.h>))\n#endif", NULL, true },
+    { "#define EAT(x) 1\n#if EAT(__has_builtin) && EAT(__has_include) && EAT(defined)\n#endif", NULL, true },
+    { "#define EAT(x) 1\n#if 1 || EAT(__has_builtin)\n#endif", NULL, true },
+    { "#define P(a,b) a##b\n#define ID(x) x\n#if ID(P(__has_,builtin))(__builtin_expect)\n#endif", NULL, false },
+    { "#define G __has_feature\n#define ID(x) x\n#if ID(G)(c_static_assert)\n#endif", NULL, false },
+    { "#define EAT(x) 1\n#define ID(x) EAT(x)\n#if ID(__has_builtin)\n#endif", NULL, false },
+    { "#define EAT(x) 1\n#define ID(x) x\n#if EAT(ID(__has_builtin))\n#endif", NULL, true },
+    { "#define ID(x) x\n#if ID(defined)(X)\n#endif", NULL, true },
+    { "#define ID(x) x\n#define __has_builtin(y) 1\n#if ID(__has_builtin)(zzz)\n#endif", NULL, true },
+    { "#define V(...) __VA_OPT__(1)\n#if V(__has_builtin)\n#endif", NULL, false },
 };
 
 static const WfVlRow wf_vl_number[] = {

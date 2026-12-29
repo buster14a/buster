@@ -459,6 +459,9 @@ or in front of a later one of a list, it belongs to that declarator alone and ap
 - **The record**: its own `aligned`, before or after the body, isn't capped by `#pragma pack`.
 - **`packed` after the body** must be known before the first member, so `wf_body_packed_after_cold` finds the closing brace, 64 token
   kinds at a time, and reads the attributes behind it. Bodies that are deferred (M2.5b) have none.
+- **`packed` on an enum**, in front of its tag or behind its body, picks the smallest integer type that holds its constants
+  (`wf_enum_type_for_cold`, #6691). They stay `int` where `int` holds them all. `aligned` in either place is the type's, as in clang,
+  so later uses of the enum have it too; gcc ignores it there.
 - **Attributes of a nested type** stand between `struct` and `{`, after `}`, or in front of the member's declaration; the last are the
   member's, not the type's. clang applies them to an anonymous member too, gcc ignores them there. `struct T { ... };` without a
   declarator declares a type and no member.
