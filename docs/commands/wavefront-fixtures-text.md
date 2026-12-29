@@ -275,7 +275,7 @@ Part of [the wavefront guide](wavefront.md).
   - **The limits,** both refused by name: a name has at most 65,535 characters, since its length has 16 bits, and a string
     that `#` makes has to fit in the source arena.
   - **`wf_vl_long_names`** writes units with names of 65,535 characters in the source and in a header that each includes
-    twice. Alone, in a batch, in reverse and without the preamble pool they give the same objects, which link with clang's
+    twice. Alone, in a batch, in reverse and with `--no-demand` they give the same objects, which link with clang's
     harness.
   - **C++:** `src/samples/compiler/cxx/text-long.cpp` has raw strings and prefixes of those lengths.
 - `str_lit.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a literal the engine keeps in its

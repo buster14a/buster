@@ -153,9 +153,9 @@ subtree again. A transformer of a file contains its children's, so replay compos
 
 Within one unit this is the guarded re-include, which a link already makes one jump. Across a batch it is what makes
 the spine affordable at all: without it the prototype interprets 2.49 M events for musl's 16,077 directive lines,
-354 M cycles against 112.9 M for the whole stock compile. The engine's preamble pool keys a unit's leading block of
-includes on its text and the configuration, which is enough when the state before the block is the reset state; facts
-are the same idea for an include anywhere, and a replay costs 24 to 76 probes instead of a comparison of text.
+354 M cycles against 112.9 M for the whole stock compile. The engine has facts of this kind for the segments of a recorded header: the names that
+have to be defined, undefined or plain, 64 to a word, and the exact definitions of the macros that its text expanded
+([headers on demand](commands/wavefront-throughput.md#headers-on-demand-4961)). They serve an include anywhere.
 
 **Cost** (prototype, a hash-table interpreter in portable C): 257 to 326 cycles an event when it makes the operand
 tokens itself, 146 to 178 when they are kept with the file; 415 to 1,016 instructions an event, which is its cost.

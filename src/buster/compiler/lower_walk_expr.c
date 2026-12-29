@@ -471,21 +471,20 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                         const uint32_t lv_lo = (uint32_t)lv;
                         const uint32_t rv_lo = (uint32_t)rv;
                         const uint32_t lv_ty = lv_lo >> 8;
-                        const uint32_t rv_ty = rv_lo >> 8;
+                        const uint64_t lf = wf_operand_form[_pext_u32(lv_lo, BUSTER_WF_FORM_INDEX)];
+                        const uint64_t rf = wf_operand_form[_pext_u32(rv_lo, BUSTER_WF_FORM_INDEX)];
+                        const uint32_t bad = ((lv_lo & (uint32_t)lf) | (rv_lo & (uint32_t)rf)) & BUSTER_WF_FORM_CHECK;
+                        const uint32_t cross = (uint32_t)(lf >> 32) & (uint32_t)(rf >> 40);
                         const uint8_t tok = (uint8_t)((op_packed >> 9) & 0x3fu);
                         if (tok == WF_TOK_ASSIGN)
                         {
-                            const uint32_t lm = (lv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? eng->ptr_assign_cold : ~7u;
-                            const uint32_t rm = (rv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
-                            const uint32_t lsz = (lv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (lv_ty & 3u);
-                            const uint32_t rsz = (rv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (rv_ty & 3u);
-                            const uint32_t r_imm_i32 = (uint32_t)(rv_ty == 2u) & (uint32_t)((rv_lo & BUSTER_WF_VAL_IMM) != 0u);
+                            const uint32_t lsz = (uint32_t)(lf >> 12) & 3u;
+                            const uint32_t atomic = lv_lo & (eng->ptr_assign_cold << 8); // an `_Atomic` pointer, once the unit has one
                             const bool l_is_reg = (lv_lo & BUSTER_WF_VAL_LVAL) == 0u;
-                            const uint32_t w_bad = (uint32_t)(lsz == 3u) & (uint32_t)(rsz != 3u) & (1u - r_imm_i32);
                             // An assignment's value is the converted one (#5741). A statement's has no user and needs no conversion.
                             const uint32_t used = push_op | otop | ((d_osp ^ BUSTER_WF_EXPR_UNUSED) & BUSTER_WF_EXPR_USES);
-                            const uint32_t n_bad = (uint32_t)(lsz < 2u) & ((uint32_t)l_is_reg | (uint32_t)(used != 0u));
-                            if (BUSTER_LIKELY(((lv_ty & lm) | (rv_ty & rm) | w_bad | n_bad) == 0u))
+                            const uint32_t checks = used == 0u ? 0x42u : 0xc2u;
+                            if (BUSTER_LIKELY((bad | atomic | (cross & checks)) == 0u))
                             {
                                 const uint32_t slot = ((d_osp >> 16) & 7u) + vsp;
                                 uint8_t sreg_v;
@@ -503,10 +502,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                                 {
                                     sreg_v = (uint8_t)(rv_lo & 15u);
                                 }
-                                const uint32_t tcls = (rv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (rv_ty & 7u);
-                                const uint32_t load_lo = (r_imm_i32 != 0u && lsz == 3u)
-                                                             ? (WF_MOP_MOV_RI32 | (3u << 6))
-                                                             : wf_load_mop_lut[(((rv_lo >> 4) & 3u) << 3) | tcls];
+                                const uint32_t load_lo = (uint8_t)rf | (uint32_t)((rf >> 8) & (lsz == 3u ? 64u : 0u));
                                 wf_store_mop32(eng, mc, load_lo | ((uint32_t)sreg_v << 8) | ((rv_lo & 15u) << 12), (uint32_t)(rv >> 32));
                                 mc += (uint32_t)((rv_lo & 0x3fu) != (uint32_t)sreg_v);
                                 if (!l_is_reg)
@@ -530,28 +526,17 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                         const uint32_t op_idx = op_packed & 15u;
                         const uint32_t rv_op_sz = wf_binop_op64[op_idx | (rv_lo & 0x30u)];
                         const bool is_cmp = (rv_op_sz & BUSTER_WF_BCMP) != 0u;
-                        const uint32_t l_info = wf_operand_class[lv_ty & 127u];
-                        const uint32_t r_info = wf_operand_class[rv_ty & 127u];
-                        const uint32_t l_eff = l_info & 7u;
-                        const uint32_t r_eff = r_info & 7u;
-                        const uint32_t pmask = is_cmp ? 0u : UINT32_MAX;
-                        const uint32_t bad_l = ((l_info | pmask) & lv_lo) & BUSTER_WF_BIN_CHECK;
-                        const uint32_t bad_r = ((r_info | pmask) & rv_lo) & BUSTER_WF_BIN_CHECK;
-                        // An immediate int has a narrow right type. It accounts for the only allowed width mismatch.
-                        const uint32_t r_imm32 = (uint32_t)((rv_lo & ((BUSTER_WF_TY_MASK << 8) | BUSTER_WF_VAL_IMM)) ==
-                                                             ((2u << 8) | BUSTER_WF_VAL_IMM));
-                        const uint32_t sz_bad = ((l_eff ^ r_eff) & 1u) & (r_imm32 ^ 1u);
-                        if (BUSTER_LIKELY(((rv_op_sz & 0x100u) | bad_l | bad_r | sz_bad) == 0u &&
-                                             (rv_lo & 0x210u) != 0x10u &&
-                                             ((lv_lo & rv_lo) & BUSTER_WF_VAL_IMM) == 0u &&
-                                             (rv_lo & 0x6fu) != (uint32_t)target_reg))
+                        const uint32_t checks = rv_op_sz >> 16;
+                        const uint32_t l_eff = ((uint32_t)lf >> 8) & 7u;
+                        const uint32_t r_eff = ((uint32_t)rf >> 8) & 7u;
+                        if (BUSTER_LIKELY(((rv_op_sz & 0x100u) | bad | (cross & checks)) == 0u &&
+                                          (rv_lo & 0x6fu) != (uint32_t)target_reg))
                         {
                             const bool cmp_reg_lv = is_cmp && ((lv_lo & 0x30u) == 0u);
                             const uint8_t op_dst = cmp_reg_lv ? (uint8_t)(lv_lo & 15u) : target_reg;
-                            const uint32_t l_tcls = (l_info >> 3) & 7u;
-                            wf_store_mop32(eng, mc, wf_load_mop_lut[(((lv_lo >> 4) & 3u) << 3) | l_tcls] | ((uint32_t)target_reg << 8) | ((lv_lo & 15u) << 12), (uint32_t)(lv >> 32));
+                            wf_store_mop32(eng, mc, (uint8_t)lf | ((uint32_t)target_reg << 8) | ((lv_lo & 15u) << 12), (uint32_t)(lv >> 32));
                             mc += (uint32_t)(!cmp_reg_lv && ((lv_lo & 0x3fu) != (uint32_t)target_reg));
-                            const uint8_t cc = wf_cc_lut[((l_eff | r_eff) >> 2) & 1u][(op_idx - 3u) & 7u];
+                            const uint8_t cc = (uint8_t)((rv_op_sz >> (24u + ((l_eff | r_eff) & 4u))) & 15u);
                             const uint32_t sz_bit = (l_eff & 1u) << 6;
                             const uint32_t is_uns_shr = (op_idx == 10u && (l_eff & 4u) != 0u) ? 1u : 0u;
                             wf_store_mop32(eng, mc++, ((rv_op_sz & 0xffu) - is_uns_shr) | sz_bit | ((uint32_t)op_dst << 8) | ((rv_lo & 15u) << 12), (uint32_t)(rv >> 32));
@@ -559,7 +544,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                             mc += (uint32_t)is_cmp;
                             const uint32_t res_ty = is_cmp ? 2u : ((op_idx == 9u || op_idx == 10u) ? l_eff : (l_eff | r_eff));
                             vtop = (uint64_t)target_reg | ((uint64_t)res_ty << 8);
-                            d_osp = (d_osp & ~UINT32_C(0xf000)) | (is_cmp ? ((uint32_t)cc << 12) : 0u);
+                            d_osp = (d_osp & ~UINT32_C(0xf000)) | ((uint32_t)cc << 12);
                             continue;
                         }
                         }
