@@ -5,17 +5,22 @@ This is the design and implementation record for DWARF 5 debug information in th
 ([#4961](https://github.com/buster14a/buster/issues/4961)). [The wavefront guide](commands/wavefront.md) describes the
 engine as it is.
 
-**Status:** M0 is complete ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-6180-m0-2026-12-27),
-recomputed matched 95% CIs at `buster-performance@bf59fcdb59`). On 27 December 2026 the owner approved keeping full
-lossless DWARF 5 quality with a revised cold `sqlite3.c` `-g` budget of **<= 10% over an existing object and <= 11%
-into a new object** (upper 95% CI on wall time and whole-core cycles) and landing M5
-([#6568](https://github.com/buster14a/buster/issues/6568), unwinding at every instruction in `-O0` and `-O2`) ahead of
-M1.
+**Status:** M0 ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-6180-m0-2026-12-27),
+recomputed matched 95% CIs at `buster-performance@bf59fcdb59`) and M5
+([#6568](https://github.com/buster14a/buster/issues/6568), unwinding at every instruction in `-O0` and `-O2`) are complete.
+On 27 December 2026 the owner approved keeping full lossless DWARF 5 quality with a revised cold `sqlite3.c` `-g` budget
+of **<= 10% over an existing object and <= 11% into a new object** (upper 95% CI on wall time and whole-core cycles).
+M1 ([#6604](https://github.com/buster14a/buster/issues/6604): two-copy `buster-cc`, token positions, `#line`, shared `-g`
+options and `-fdebug-prefix-map`, and `-g1` DWARF 5 line tables and subprograms) is implemented and passes the 9700X budget
+at **`1.0908 [1.0888, 1.0928]` existing** and **`1.0994 [1.0947, 1.1042]` new** on both wall time and whole-core cycles
+([M1 record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-6604-m1-dwarf5-2026-12-28)).
 
 **What is measured and what is planned.** The pre-M0 design prototypes are in
 [wavefront-debug-info-design-2026-12-23](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-debug-info-design-2026-12-23);
 the 9700X M0 censuses, component prices, and matched 95% CIs are in
-[wavefront-6180-m0-2026-12-27](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-6180-m0-2026-12-27).
+[wavefront-6180-m0-2026-12-27](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-6180-m0-2026-12-27);
+and the 9700X M1 `-g1` optimization progression, paired existing/new CIs, small-unit batches, and Zen 5 gate logs are in
+[wavefront-6604-m1-dwarf5-2026-12-28](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-6604-m1-dwarf5-2026-12-28).
 
 ## In brief
 
@@ -374,8 +379,8 @@ tests run on every host version that exists by then.
 | | What it builds | Status / It passes when |
 | --- | --- | --- |
 | M0 | Censuses of positions, rows, rows that don't fit the template, type identity and variable lifetimes on the seven corpora. The three `wf_bench` additions (#6563). Every part's price on the 9700X, with the extra write, M5's rows and a batch of small units | **Done.** Measured ~8.3% existing / ~9.6% new for lossless full quality; owner revised `-g` budget to <= 10% existing / <= 11% new |
-| M5 | Unwinding at every instruction in `-O0` and `-O2` (#6568): `ret` restores, realigned epilogue + stub transitions, `-O0` `DW_CFA_expression` borrows, `-O2` `DW_CFA_register`/`DW_CFA_expression` borrows & mid/multi/no-ret FDEs, `wf_objcheck` rules v2 (52 faults), and `SIGTRAP` + libgcc runtime stepping | **Implemented (#6568).** `wf_objcheck` proves the row at every reachable instruction, with no fallback, and tells `undefined` from "same value". musl's `__unmapself`, which leaves its stack on purpose, is checked up to `CRTJMP` and listed on its own. Plain compiles stay inside the 1% gate |
-| M1 | The debug copy (with `.text.unlikely*`/`.rodata*` rename), fused `lex` `nl_mask` + `out_pos`, positions through every lowering path, `#line`, the options, `-g1` | The ordinary copy is unchanged, a `-g` object without its debug sections equals the plain one, positions equal clang's token dump, and every function has its lines |
+| M5 | Unwinding at every instruction in `-O0` and `-O2` (#6568): `ret` restores, realigned epilogue + stub transitions, `-O0` `DW_CFA_expression` borrows, `-O2` `DW_CFA_register`/`DW_CFA_expression` borrows & mid/multi/no-ret FDEs, `wf_objcheck` rules v2 (52 faults), and `SIGTRAP` + libgcc runtime stepping | **Done (#6568, PR #6603).** `wf_objcheck` proves the row at every reachable instruction, with no fallback, and tells `undefined` from "same value". musl's `__unmapself`, which leaves its stack on purpose, is checked up to `CRTJMP` and listed on its own. Plain compiles stay inside the 1% gate |
+| M1 | The debug copy (with `.text.unlikely*`/`.rodata*` rename), fused `lex` `nl_mask` + `out_pos`, positions through every lowering path, `#line`, the options, `-g1` | **Implemented (#6604).** Plain Zen 5 hot/warm sections keep 0-byte diff vs `main`; `-g1` `strip-debug` matches plain byte-for-byte across all 1,869 corpus units; Zen 5 vs `v3` `-g1` `sqlite3.o` and `lua33` are byte-identical; cold `sqlite3.c` `-g1` clears the 9700X budget at `1.0908 [1.0888, 1.0928]` existing and `1.0994 [1.0947, 1.1042]` new (wall & whole-core cycles, 7 DWARF relocations, `+267.8 KiB`) |
 | M2 | Rows for every sub-expression | Rows from the engine's own positions agree with clang's lines, columns and marks, apart from reviewed exceptions, and give clang's stops. No row is missing. No default is chosen yet |
 | M3 | Types, variables, scopes, globals with thread-locals, the memory flag | The variable table holds at every instruction, types match clang's, the readers above and RAD's converter read it, and full quality passes the <= 10% existing / <= 11% new test. The default is decided here |
 | M4 | Inlined calls with their own lines and variables. Header reuse in batches and `--wf-pipe`, which `-g` turns off until then | The same checks pass there |

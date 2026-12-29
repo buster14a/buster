@@ -28,8 +28,11 @@ emitters and the constant evaluator read, and a budget that rests mostly on meas
 [#6135](https://github.com/buster14a/buster/issues/6135)). Its first step, C++ text, is being built; the engine compiles only C.
 
 [Debug information](../wavefront-debug-info.md) for `-g`: a second copy of the engine, clang's stops with a line-table row
-for every sub-expression, variables and unwinding that are right at every instruction, and a budget against its limit of 8%
-of a compile ([#6180](https://github.com/buster14a/buster/issues/6180)). It is a design; `buster-cc` ignores `-g`.
+for every sub-expression, variables and unwinding that are right at every instruction, and a lossless full-quality budget
+of <= 10% over an existing object and <= 11% into a new object on cold `sqlite3.c` ([#6180](https://github.com/buster14a/buster/issues/6180)).
+Unwinding at every instruction (M5, [#6568](https://github.com/buster14a/buster/issues/6568)) and `-g1` DWARF 5 line tables
+and subprograms in `buster-cc` (M1, [#6604](https://github.com/buster14a/buster/issues/6604)) are implemented; sub-expression
+columns, variables, types, and inlined-call scopes follow in M2–M4.
 
 [One reader for `-O0` and `buster-opt`](../wavefront-one-front-end.md): the walks over expressions and statements
 become one text with two emitters, so the lowering that only finds errors goes; a function sees the names as they were at
