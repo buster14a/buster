@@ -10,6 +10,53 @@
 // Only functions that nothing names call this one. It has no definition, so emitting any of them fails the link.
 int un_never_defined(int x);
 
+// Defer these across the included definitions. From the first parameter through the closing
+// brace, the three lists with repeated additions are 63, 64 and 65 tokens long (#6506).
+#define UN_SEVEN +x + x + x + x + x + x + x
+#define UN_TWENTY_SEVEN UN_SEVEN UN_SEVEN UN_SEVEN + x + x + x + x + x + x
+static inline int un_before(int x)
+{
+    return +x UN_TWENTY_SEVEN;
+}
+
+static inline int un_exact(int x)
+{
+    return x UN_TWENTY_SEVEN + 65535;
+}
+
+static inline int un_after(int x)
+{
+    return +x UN_TWENTY_SEVEN + 2;
+}
+
+static inline int un_high(int x)
+{
+    return x + 65536;
+}
+
+static inline double un_mixed(double a, int b, double c)
+{
+    return a + c * b;
+}
+
+static inline __attribute__((always_inline)) uint64_t un_wide(uint64_t a, int b)
+{
+    return a + (uint64_t)b * 0x100000005ULL;
+}
+
+static inline int un_unused(int x)
+{
+    return un_never_defined(x);
+}
+
 #include "unity_a.c"
 #include "unity_b.c"
 #include "unity_c.c"
+
+uint64_t un_check_inline(int x)
+{
+    int (*volatile exact)(int) = un_exact;
+    double (*volatile mix)(double, int, double) = un_mixed;
+    const int low = un_before(x) + 3 * exact(x) + 7 * un_after(x) + un_high(x);
+    return un_wide((uint64_t)low, x) + (uint64_t)(100.0 + mix(0.5, x, 2.5) + un_mixed(4.0, x, 0.25));
+}

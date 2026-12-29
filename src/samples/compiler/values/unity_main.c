@@ -16,6 +16,7 @@ unsigned un_check_body_pragmas(void);
 unsigned un_check_sizeof(void);
 uint64_t un_check_packed_payloads(int x);
 double un_check_kr(float x);
+uint64_t un_check_inline(int x);
 
 int main(void)
 {
@@ -25,5 +26,6 @@ int main(void)
     printf("%llu %llu\n", (unsigned long long)un_check_packed_payloads(5), (unsigned long long)un_check_packed_payloads(-13));
     printf("%g %g\n", un_check_kr(3.0f), un_check_kr(-1.25f));
     printf("%u\n", un_check_body_pragmas());
+    printf("%llu %llu\n", (unsigned long long)un_check_inline(3), (unsigned long long)un_check_inline(11));
     return 0;
 }
