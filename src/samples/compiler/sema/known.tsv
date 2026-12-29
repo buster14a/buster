@@ -126,12 +126,12 @@
 #5564	C4	expr	+ax	accepted	address	assigned
 #5564	C4	expr	+uc	accepted	address	assigned
 #5564	C4	expr	-d	accepted	address	assigned
-#5564	C4	expr	so	accepted	assigned	null
+#5564	C4	expr	so	accepted	assigned
 #5564	C4	expr	so.k	accepted	assigned
 #5564	C4	expr	cs.b	accepted	assigned
 #5564	C4	expr	cs.a	accepted	assigned
 #5564	C4	expr	cs.a[1]	accepted	assigned
-#5564	C4	expr	fs()	accepted	address	assigned	null
+#5564	C4	expr	fs()	accepted	address	assigned
 #5564	C4	expr	fs().b	accepted	address	assigned
 #5564	C4	expr	(c ? so : so).b	accepted	address	assigned
 #5564	C4	expr	so.u	accepted	address	sizeof	alignof	typeof
