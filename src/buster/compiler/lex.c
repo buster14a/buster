@@ -5693,7 +5693,9 @@ static bool wf_line_has_unclosed_bc_slow(__m512i v, uint64_t m_nl, uint64_t m_sl
         const uint64_t m_lc = (m_sl & (m_sl >> 1)) & before_nl;
         if (m_lc != 0u && (m_lc & (0u - m_lc)) < (m_op & (0u - m_op)))
         {
-            result = false;
+            // A `//` ends the line, unless a string holds it: `#define A "//" /* the comment goes on`.
+            const uint64_t quotes = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('"')) | (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\''));
+            result = (quotes & (_blsi_u64(m_lc) - 1u)) != 0u;
         }
         else
         {
