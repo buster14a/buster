@@ -3704,7 +3704,11 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "references", "self-references.log", 120u, "what makes each driver read a function that it holds back (#6089: 26 uses, known failures by issue) PASS" },
         { "target", "self-target.log", 180u, "the rules about types with Windows x64's constants (#6202) PASS against clang for that target" },
         { "tables", "self-tables.log", 120u, "units that fill the optimizer's tables (#6396: names, symbols, data and addresses, 65,535 functions, a preprocessed unit, no memory at all), all of it optimized or refused by both drivers, and lists of both (#6105, #6580, #6587)" },
+        { NULL, "self-specs.log", 120u, "specifiers (#6202: every set of up to five keywords in 13 places against clang's frozen answers, in every order where it is valid) PASS at -O0" },
+        { NULL, "self-specs-opt.log", 120u, "specifiers in the function bodies that buster-opt -O2 reads (#6202: every set of up to three keywords in 4 places) PASS" },
     };
+    char specs[PATH_MAX];
+    snprintf(specs, sizeof(specs), "%s/src/samples/compiler/specs/expected.tsv", cfg->repo);
     char log[BUSTER_WF_FX_COUNT(steps)][PATH_MAX];
     pid_t pid[BUSTER_WF_FX_COUNT(steps)];
     // The diagnostic pairs' report, a TSV of every run (#5636).
@@ -3715,7 +3719,8 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         snprintf(log[i], sizeof(log[i]), "%s/%s", cfg->tmp_dir, steps[i].log);
         if (steps[i].suite == NULL)
         {
-            char* const av[] = { (char*)cfg->wf_bin, "--test", NULL };
+            const bool driver = strcmp(steps[i].log, "self-specs-opt.log") == 0;
+            char* const av[] = { (char*)cfg->wf_bin, i == 0u ? "--test" : driver ? "--specs-driver" : "--specs", i == 0u ? NULL : driver ? (char*)cfg->wf_opt_cc_bin : specs, driver ? specs : NULL, NULL };
             pid[i] = wf_spawn_proc(av, cfg->tmp_dir, NULL, log[i], log[i], NULL, 0u, steps[i].timeout);
         }
         else
@@ -3757,7 +3762,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         {
             if (steps[i].suite == NULL)
             {
-                fprintf(stderr, "[self] FAIL: --test exited %d:\n", rc);
+                fprintf(stderr, "[self] FAIL: %s exited %d:\n", i == 0u ? "--test" : "--specs", rc);
             }
             else
             {
@@ -3769,7 +3774,11 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         else if (steps[i].pass != NULL)
         {
             printf("  [self] %s%s\n", steps[i].pass, strstr(steps[i].pass, "PASS") != NULL ? "" : " PASS");
-            if (strcmp(steps[i].suite, "diag") == 0)
+            if (steps[i].suite == NULL)
+            {
+                wf_print_file_lines(log[i], "self", "[specs]");
+            }
+            else if (strcmp(steps[i].suite, "diag") == 0)
             {
                 wf_print_file_lines(log[i], "self", "c17-diag-01 buster-cc");
                 wf_print_file_lines(log[i], "self", "diagnostics: ");
@@ -5998,6 +6007,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "open_array_len",
                                 "init_again",
                                 "init_outer",
+                                "init_places",
                                 "init_range_gnu",
                                 "init_range_struct",
                                 "init_walk",
@@ -6509,10 +6519,11 @@ static bool wf_gate_opt(const WfGateCfg* cfg)
         const char* log;
         const char* what;
         const char* pass;
-    } suites[7] = {
+    } suites[8] = {
         { 7u, "self-opt-test.log", "wf_opt_test --opt1", "Opt-1 (#5522) unit & negative tests (capture, qualifiers, TBAA, fn-sigs, CLI/predefs, fallback contract)" },
         { 7u, "self-opt-ir-test.log", "wf_opt_test --ir", "M1a Opt-2.1/Opt-3 (#5523/#5524) IR, 2-tier SSA, verifier, complexity & interpreter tests" },
         { 7u, "self-opt-const.log", "wf_opt_test --const", "constant values (#6202): operator x type x type and the table of forms against clang, addresses and their subobjects" },
+        { 7u, "self-opt-specs.log", "wf_opt_test --specs", "specifiers (#6202) at -O2: every set of up to five keywords in 13 places against clang's frozen answers" },
         { 7u, "self-opt-const-random.log", "wf_opt_test --const-random", "random constant expressions (#6202): value, type and the three facts against clang" },
         { 11u, "self-opt-b1-test.log", "wf_opt_b1_test --op-families --run-b2 --t1-self-test", "M1b Opt-2.2 (#5523) B1 C17->SSA IR op-families (atomics, switch, by-val agg/bitfields, volatile, computed goto) + T1.1 (#4967) recognizer shapes" },
         { 15u, "self-opt-corpus.log", "wf_opt_corpus_test --self-test", "encoder corpus checker (#5525 Opt-10.1): bodies that differ in encoding alone compare equal, and ones that differ in effect do not" },
@@ -6523,10 +6534,13 @@ static bool wf_gate_opt(const WfGateCfg* cfg)
     snprintf(exec_log, sizeof(exec_log), "%s/self-opt-b2-exec.log", cfg->tmp_dir);
     char* const clang = (char*)cfg->clang_bin;
     snprintf(constants, sizeof(constants), "%s/src/samples/compiler/constants", cfg->repo);
-    char* const args[7][8] = {
+    char specs[PATH_MAX];
+    snprintf(specs, sizeof(specs), "%s/src/samples/compiler/specs/expected.tsv", cfg->repo);
+    char* const args[8][8] = {
         { "--opt1", NULL },
         { "--ir", NULL },
         { "--const", constants, NULL },
+        { "--specs", specs, NULL },
         { "--const-random", clang, "10000", "1", NULL },
         { "--op-families", "--run-b2", "--t1-self-test", NULL },
         { "--self-test", "--clang", clang, NULL },
@@ -6534,9 +6548,9 @@ static bool wf_gate_opt(const WfGateCfg* cfg)
     };
     // Every suite starts as soon as its own build ends, in the order the builds are waited for.
     bool built = true;
-    char log[7][PATH_MAX];
-    pid_t pid[7];
-    for (uint32_t i = 0u; i < 7u; i += 1u)
+    char log[8][PATH_MAX];
+    pid_t pid[8];
+    for (uint32_t i = 0u; i < 8u; i += 1u)
     {
         char* av[10] = { (char*)wf_build_output(cfg, suites[i].build) };
         for (uint32_t k = 0u; args[i][k] != NULL; k += 1u)
@@ -6555,7 +6569,7 @@ static bool wf_gate_opt(const WfGateCfg* cfg)
     pid_t exec = -1;
     const bool corpora_ok = built && wf_gate_opt_corpora(cfg, &exec, exec_log);
     bool ok = built;
-    for (uint32_t i = 0u; i < 7u; i += 1u)
+    for (uint32_t i = 0u; i < 8u; i += 1u)
     {
         const int rc = pid[i] >= 0 ? wf_wait_proc(pid[i]) : 1;
         if (rc != 0)

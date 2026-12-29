@@ -134,3 +134,39 @@ noreturn_parameter|7||void takes(void (*f)(int) __attribute__((noreturn))), go(i
 noreturn_member|7||struct S { void (*f)(int) __attribute__((noreturn)); } make(void);\nstruct S make(void) { return (struct S){ 0 }; }\nint main(int x, char** argv) { make(); return 7; }
 noreturn_typedef|7||typedef void F(int) __attribute__((noreturn)); void takes(F* f) { (void)f; }\nint main(int x, char** argv) { takes(0); return 7; }
 noreturn_hidden|7||#include <stdlib.h>\n_Noreturn void stop(int); static int back(int x) { return x; }\nint main(int x, char** argv) { { int (*stop)(int) = back; stop(x); } return 7; }
+ptr_null_if|1||int missing(int);\nint main(int x, char** argv) { if ((void*)0) return missing(x); return x; }
+ptr_null_and|0||int missing(int);\nint main(int x, char** argv) { return (void*)0 && missing(x); }
+ptr_null_cond|5||int missing(int);\nint main(int x, char** argv) { return (char*)0 ? missing(x) : 5; }
+ptr_null_while|1||int missing(int);\nint main(int x, char** argv) { while ((int*)0) x = missing(x); return x; }
+ptr_nonzero_or|1||int missing(int);\nint main(int x, char** argv) { return (void*)1 || missing(x); }
+ptr_high_else|3||int missing(int);\nint main(int x, char** argv) { if ((void*)0x100000000ULL) x = 3; else x = missing(x); return x; }
+ptr_add_nonzero|3||int missing(int);\nint main(int x, char** argv) { if ((int*)0 + 1) x = 3; else x = missing(x); return x; }
+ptr_sub_null|1||int missing(int);\nint main(int x, char** argv) { if ((char*)4 - 4) x = missing(x); return x; }
+ptr_not_null|3||int missing(int);\nint main(int x, char** argv) { if (!(void*)0) x = 3; else x = missing(x); return x; }
+ptr_eq_null|1||int missing(int);\nint main(int x, char** argv) { if ((void*)0 != (char*)0) x = missing(x); return x; }
+double_0_and|0||int missing(int);\nint main(int x, char** argv) { return 0.0 && missing(x); }
+double_nonzero_or|1||int missing(int);\nint main(int x, char** argv) { return 1.5 || missing(x); }
+double_neg0_if|1||int missing(int);\nint main(int x, char** argv) { if (-0.0) x = missing(x); return x; }
+double_sub_0|1||int missing(int);\nint main(int x, char** argv) { if (1.0 - 1.0) x = missing(x); return x; }
+double_nan_else|3||int missing(int);\nint main(int x, char** argv) { if (0.0 / 0.0) x = 3; else x = missing(x); return x; }
+double_nan_eq|1||int missing(int);\nint main(int x, char** argv) { if ((0.0 / 0.0) == (0.0 / 0.0)) x = missing(x); return x; }
+float_0_cond|5||int missing(int);\nint main(int x, char** argv) { return 0.0f ? missing(x) : 5; }
+float_underflow|1||int missing(int);\nint main(int x, char** argv) { if ((float)1e-300) x = missing(x); return x; }
+float_not_0|3||int missing(int);\nint main(int x, char** argv) { if (!0.0f) x = 3; else x = missing(x); return x; }
+ldouble_0_if|1||int missing(int);\nint main(int x, char** argv) { if (0.0L) x = missing(x); return x; }
+ldouble_tiny_else|3||int missing(int);\nint main(int x, char** argv) { if (1e-4000L) x = 3; else x = missing(x); return x; }
+f128_0_if|1||int missing(int);\nint main(int x, char** argv) { if ((__float128)0.0) x = missing(x); return x; }
+f128_nonzero_else|3||int missing(int);\nint main(int x, char** argv) { if ((__float128)1.5) x = 3; else x = missing(x); return x; }
+complex_0_if|1||int missing(int);\nint main(int x, char** argv) { if (0.0 + 0.0i) x = missing(x); return x; }
+complex_imag_else|3||int missing(int);\nint main(int x, char** argv) { if (0.0 + 1.0i) x = 3; else x = missing(x); return x; }
+i128_0_and|0||int missing(int);\nint main(int x, char** argv) { return (__int128)0 && missing(x); }
+i128_hi_else|3||int missing(int);\nint main(int x, char** argv) { if ((__int128)1 << 64) x = 3; else x = missing(x); return x; }
+i128_hi_sub_0|1||int missing(int);\nint main(int x, char** argv) { if (((__int128)1 << 64) - ((__int128)1 << 64)) x = missing(x); return x; }
+i128_not_0|3||int missing(int);\nint main(int x, char** argv) { if (!(__int128)0) x = 3; else x = missing(x); return x; }
+i128_bool_hi|3||int missing(int);\nint main(int x, char** argv) { if ((_Bool)((__int128)1 << 64)) x = 3; else x = missing(x); return x; }
+double_comma_effect|2||int missing(int);\nint main(int x, char** argv) { if (x++, 0.0) x = missing(x); return x; }
+i128_and_effect|2||int missing(int);\nint main(int x, char** argv) { int y = x++ && (__int128)0; return x + y; }
+temp_slot_rewind_and|3||int missing(int);\nint main(int x, char** argv) { int r = (0 && (int)((__int128)0 + (__int128)missing(x))); if ((__int128)x) r += 3; if ((__int128)0) r += missing(x); return r; }
+temp_slot_rewind_tern|2||int missing(int);\nint main(int x, char** argv) { int r = (1 ? 2 : (int)((__int128)1 + (__int128)missing(x))); if ((__int128)(x - 1)) r += 10; return r; }
+temp_slot_rewind_stmt_expr|5||int missing(int);\nint main(int x, char** argv) { int r = 0; if (((__int128)1 + (__int128)(0 && (int)({ (__int128)0 + (__int128)missing(x); (__int128)0; })))) r += 5; else r = missing(x); if ((__int128)(x - 1)) r += 20; return r; }
+fenv_fp_cond_zero|3||#pragma STDC FENV_ACCESS ON\nint missing(int);\nint main(int x, char** argv) { int r = 0; if (0.0) r = missing(x); if (!0.0) r = 3; else r = missing(x); return r; }

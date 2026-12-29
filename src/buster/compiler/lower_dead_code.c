@@ -218,9 +218,11 @@ static void wf_dead_end_cold(WfEngine* eng, bool outermost, bool declares)
             // Whether a function's prologue is trimmed must not depend on where its tile's flushes are, which these had a part in.
             eng->fn_dead_mops += eng->mop_count - d->mop_count;
             eng->mop_count = d->mop_count;
+            wf_const_val_rewind_cold(eng, d->mop_count, d->flush_gen, d->fn_next_slot);
         }
         else
         {
+            wf_const_val_clear(eng);
             // Some of it is encoded, behind code from before it. Text, branches and relocations are in one order.
             wf_encode_flush(eng);
             wf_drain_raw_relocs_cold(eng);
@@ -705,6 +707,11 @@ static inline __attribute__((always_inline)) bool wf_val_known(WfVal v, bool* ho
            ((ty & BUSTER_WF_TY_PTR_MASK) != 0u || (ty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128 | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) == 0u);
 }
 
+static inline bool wf_val_known_eng(const WfEngine* eng, WfVal v, bool* holds)
+{
+    return wf_val_known(v, holds) || (BUSTER_UNLIKELY(eng->const_val_count != 0u) && wf_val_known_slow_cold(eng, v, holds));
+}
+
 // Pushes an operator whose left operand is known, with META and the value WAITS, which stands for it: the end of
 // wf_expr_sc_push_io_cold and wf_expr_tern_push_cold.
 static void wf_push_known(WfEngine* eng, uint64_t meta, WfVal waits)
@@ -727,7 +734,7 @@ static void wf_push_known(WfEngine* eng, uint64_t meta, WfVal waits)
 // Whether wf_expr_sc_push_io_cold's or wf_expr_tern_push_cold's left operand is a constant whose truth is known here, *HOLDS.
 static bool wf_push_is_known(const WfEngine* eng, bool* holds)
 {
-    return (((uint32_t)eng->expr_io[2] >> 12) & 15u) == 0u && wf_val_known(eng->expr_io[4], holds);
+    return (((uint32_t)eng->expr_io[2] >> 12) & 15u) == 0u && wf_val_known_eng(eng, eng->expr_io[4], holds);
 }
 
 // wf_expr_sc_push_io_cold for a constant left operand of `&&` (1) or `||` (2): either the right operand can't run, and is taken
@@ -764,7 +771,7 @@ BUSTER_WF_PRESERVE_END_COLD_OZ
 static bool wf_sc_reduce_known_cold(WfEngine* eng, uint64_t saved, uint32_t sc, WfVal v, uint32_t cc)
 {
     bool holds = false;
-    const bool last_known = cc == 0u && wf_val_known(v, &holds);
+    const bool last_known = cc == 0u && wf_val_known_eng(eng, v, &holds);
     const bool decided = (saved & BUSTER_WF_SC_DECIDED) != 0u;
     const bool decides = decided || (last_known && (sc == 1u) != holds);
     const bool known = decides || (last_known && (saved & BUSTER_WF_SC_BRANCHES) == 0u);
@@ -827,8 +834,14 @@ static WfVal wf_cond_chosen_cold(WfEngine* eng, WfVal v, uint32_t other, bool se
         }
         else
         {
+            WfConst vc;
+            const bool have_c = BUSTER_UNLIKELY(eng->const_val_count != 0u) && wf_const_val_lookup_cold(eng, cv, &vc);
             wf_emit_load_lval(eng, cv, treg);
             result = wf_val_pack(treg, 0u, rty, 0);
+            if (have_c)
+            {
+                wf_const_val_record_cold(eng, result, false, vc);
+            }
         }
     }
     else
@@ -851,8 +864,14 @@ static WfVal wf_cond_chosen_cold(WfEngine* eng, WfVal v, uint32_t other, bool se
         }
         else
         {
+            WfConst vc;
+            const bool have_c = BUSTER_UNLIKELY(eng->const_val_count != 0u) && wf_const_val_lookup_cold(eng, cv, &vc);
             wf_emit_load_lval(eng, cv, treg);
             result = wf_val_pack(treg, 0u, rty, 0);
+            if (have_c)
+            {
+                wf_const_val_record_cold(eng, result, false, vc);
+            }
         }
     }
     return result;
