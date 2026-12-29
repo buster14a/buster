@@ -8,9 +8,9 @@ where the line ends, in 16 bytes, and goes on with the next line in the same
 loop.
 
 - The name takes its #define when it is first met (wf_late_claim): in the
-  interner, which asks for a name that has no identifier yet, and in
-  conditions, `#undef` and `#pragma push_macro`. `#ifdef` and `defined` need no
-  more than the note.
+  interner, which asks for a name that has no identifier yet, and in a
+  condition that needs the value. `#ifdef` and `defined` need no more than the
+  note, and `#undef` drops it.
 - Only the #define of a name that nothing knows can wait. A filter of all names
   met says so for most of them; the tables have the last word. A second #define
   of a waiting name takes the first one into the tables and is compared with it
