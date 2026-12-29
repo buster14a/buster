@@ -32,7 +32,7 @@ int ip_show(const void* bytes, unsigned long size)
     return (int)size;
 }
 
-#define IP_NUMBERS(X) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(10) X(11) X(12) X(20) X(21) X(22) X(23) X(24) X(25) X(26) X(27) X(28) X(29) X(30) X(31) X(32) X(33) X(40) X(41)
+#define IP_NUMBERS(X) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(10) X(11) X(12) X(20) X(21) X(22) X(23) X(24) X(25) X(26) X(27) X(28) X(29) X(30) X(31) X(32) X(33) X(40) X(41) X(42) X(43)
 #define IP_DECLARE(number) int ip_static_##number(void), ip_automatic_##number(void), ip_literal_##number(void);
 IP_NUMBERS(IP_DECLARE)
 int ip_static_34(void), ip_automatic_35(void), ip_automatic_36(void), ip_whole(IpNamed*, IpNamed (*)[2], int);

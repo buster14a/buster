@@ -283,7 +283,8 @@ Part of [the wavefront guide](wavefront.md).
   rows beside it have 4,096 aggregates open at once, and the refusal of one more); braces around an anonymous member, which
   the count took for one value ([#6890](https://github.com/buster14a/buster/issues/6890)); unions whose member starts with unnamed bits, that stand
   in a row or are inside one another ([#6912](https://github.com/buster14a/buster/issues/6912)); a complex number's two parts, which `buster-opt` lost
-  ([#6913](https://github.com/buster14a/buster/issues/6913)); a structure without members, whose value `buster-opt` stored over the next member; a vector's first value that is a whole one; `{ { 5 } }` for a bit-field; an array literal inside an
+  ([#6913](https://github.com/buster14a/buster/issues/6913)); a structure without members, whose value `buster-opt` stored over the next member; rows behind
+  a range of them ([#6918](https://github.com/buster14a/buster/issues/6918)); a vector's first value that is a whole one; `{ { 5 } }` for a bit-field; an array literal inside an
   object, whose address its first element may hold; and structures by names, members, elements, `*` and `&`.
 - `limits.c` ([#5607](https://github.com/buster14a/buster/issues/5607)): C17 5.2.4.1's limits. 127 parameters of ten types, among them
   structs in registers and in memory, `long double` and `__int128`, go from our code to clang's and back, through a prototype, a

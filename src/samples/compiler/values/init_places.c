@@ -155,6 +155,11 @@ typedef struct
 } IpComplex;
 typedef struct
 {
+    int pair[2];
+    int behind;
+} IpRow;
+typedef struct
+{
     const char* text;
     long number;
 } IpNamed;
@@ -226,6 +231,10 @@ IP_BOTH(32, IpBits, { .wide = 9, .narrow = { 3 }, .wide = { }, 4 })
 // A complex number's braces hold its two parts, or one value. A function that has no other complex number is the optimizer's.
 IP_BOTH(40, IpComplex, { { 1.5, 2.5 }, 3 })
 IP_ELEMENTS(41, IpComplex, { { 1.5, 4 }, 5, 6, { { 7 }, 8 }, [3].z = { 9, 10 }, 11 })
+
+// Rows behind a range of them (#6918): the range's row is copied, and none of those that come after it.
+IP_ELEMENTS(42, IpRow, { [1 ... 3] = { { 1, 2 }, 3 }, { { 4, 5 }, 6 }, { { 7, 8 }, 9 } })
+IP_ELEMENTS(43, IpRow, { { { 1, 2 }, 3 }, [2 ... 4] = { { 4, 5 }, 6 }, { { 7 } }, [0 ... 1] = { { 8, 9 }, 10 }, { { 11, 12 }, 13 }, { { 14 }, 15 } })
 
 // A value replaces an earlier one whole, in each element of a range (C17 6.7.9p19).
 IP_ELEMENTS(33, IpBits, { [0 ... 3] = { 1, 2, 3 }, [1 ... 2].wide = { 4, 5 }, [1].narrow = { } })
