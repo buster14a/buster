@@ -1473,7 +1473,9 @@ static void wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
                 }
                 else if (t == WF_TOK_KW_ATTRIBUTE)
                 {
+                    const uint32_t from = p;
                     p = wf_dm_attribute_cold(s, p + 1u, e);
+                    wf_dm_tags_cold(s, from, p);
                 }
                 else if (t == WF_TOK_IDENT)
                 {
@@ -1516,11 +1518,16 @@ static void wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
                 }
                 else if (t == WF_TOK_LPAREN || t == WF_TOK_LBRACKET)
                 {
+                    // A tag that is named in a bound is declared there, as in `int a[sizeof(struct s*)]`. One in a parameter list is not known behind it.
+                    const uint32_t from = p;
                     p = wf_dm_group_end(k, s->brk, p, e);
+                    wf_dm_tags_cold(s, from, t == WF_TOK_LBRACKET ? p : from);
                 }
                 else if (t == WF_TOK_KW_ATTRIBUTE)
                 {
+                    const uint32_t from = p;
                     p = wf_dm_attribute_cold(s, p + 1u, e);
+                    wf_dm_tags_cold(s, from, p);
                 }
                 else if (t == WF_TOK_KW_ASM && p + 1u < e && k[p + 1u] == WF_TOK_LPAREN)
                 {
