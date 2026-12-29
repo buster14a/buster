@@ -3918,6 +3918,7 @@ struct WfEngine
     bool vm_effects; // a parameter's size that is not constant has a side effect
     bool vm_params;  // a parameter list has a size that its function's entry computes
     bool list_declares; // the last names in list_names are those that a parameter list declared
+    uint32_t fn_again_at; // the `(` of the definition that wf_declare_fn_by_tokens left to wf_declare_read_fn_cold
     bool vm_types;   // a type of variable size was made: buster-opt leaves its function to -O0
     WfListName* list_names; // mapped by the first list that has one
     uint32_t list_names_kept; // those of definitions

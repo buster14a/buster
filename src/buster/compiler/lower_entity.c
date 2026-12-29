@@ -679,6 +679,14 @@ static inline __attribute__((always_inline)) bool wf_fn_result_is_same(const WfE
 // With wf_lower_tile's flags: the tokens of the parameters are the same, and there are tags among them.
 #define BUSTER_WF_FN_ALIKE_TAGS UINT32_C(0x80000000)
 
+// The function whose list opens at p is declared once that is read (wf_declare_read_fn_cold).
+static inline WfFnAgain wf_declare_fn_later(WfEngine* eng, uint32_t p)
+{
+    eng->fn_again_at = p;
+    eng->list_declares = false;
+    return WF_FN_LATER;
+}
+
 // The rest of wf_declare_fn_by_tokens, whose arguments these are.
 BUSTER_WF_PRESERVE_COLD
 static WfFnAgain wf_declare_fn_by_types_cold(WfEngine* eng, uint32_t id, uint32_t result, uint32_t p, uint32_t flags)
@@ -689,18 +697,22 @@ static WfFnAgain wf_declare_fn_by_types_cold(WfEngine* eng, uint32_t id, uint32_
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
     const bool waits = eng->fn_proto_idx[id] != 0u;
-    // An old-style definition, which starts with a name that is no type, can only be compared once its parameters are read. So is one of a
-    // function whose prototype was read already, since its list is read anyway, but for an inline function's.
+    // An old-style definition, which starts with a name that is no type, can only be compared once its parameters are read. So is any other
+    // definition, since its list is read anyway, but for an inline function's.
     const bool old_style = kinds[d.at] == WF_TOK_IDENT && wf_bind_sym_kind(eng->binds[datas[d.at]]) != WF_SYM_TYPEDEF;
     const bool is_inline = (flags & 4u) != 0u || wf_bind_fn_is_static_inline(known);
-    const bool later = wf_bind_sym_kind(known) == WF_SYM_FUNC && (old_style || (d.defines && !is_inline && d.count > 1u && !waits));
+    const bool later = wf_bind_sym_kind(known) == WF_SYM_FUNC && (old_style || (d.defines && !is_inline && d.count > 1u));
     if ((flags & BUSTER_WF_FN_ALIKE_TAGS) != 0u && !wf_params_declare_tag(eng, kinds + d.at, datas + d.at, d.count))
     {
         again = WF_FN_SAME;
     }
     else if (later)
     {
-        again = WF_FN_LATER;
+        if (!old_style)
+        {
+            wf_materialize_fn_proto_cold(eng, id);
+        }
+        again = wf_declare_fn_later(eng, p);
     }
     else if (!waits && d.count == 1u && kinds[d.at] == WF_TOK_KW_VOID && wf_bind_fn_takes_none(known) && wf_fn_result_is_same(eng, id, known, result, flags))
     {
@@ -727,7 +739,10 @@ static WfFnAgain wf_declare_fn_by_tokens(WfEngine* eng, uint32_t id, uint32_t re
     uint64_t closes;
     memcpy(&closes, (const uint8_t*)eng->tile->rparen_p0_mask + (list >> 3), sizeof(closes));
     const uint32_t count = (uint32_t)_tzcnt_u64(closes >> (list & 7u));
-    if (BUSTER_LIKELY(waits != 0u && wf_fn_result_is_same(eng, id, known, result, flags)))
+    // As wf_fn_result_is_same, which knows a type by its row, too.
+    const uint32_t differs = ((uint32_t)wf_bind_sym_kind(known) ^ WF_SYM_FUNC) | (wf_val_type(known) ^ result) | ((uint32_t)eng->code_before ^ wf_ident_code(eng, id)) |
+                             ((uint32_t)wf_bind_fn_needs_extdef(known) & flags & 1u);
+    if (BUSTER_LIKELY(waits != 0u) && BUSTER_LIKELY(differs == 0u))
     {
         alike = wf_params_read_alike(eng, waits, list, count);
     }
@@ -735,7 +750,7 @@ static WfFnAgain wf_declare_fn_by_tokens(WfEngine* eng, uint32_t id, uint32_t re
         (flags & 4u) == 0u && !wf_bind_fn_is_static_inline(known))
     {
         // The definition of a function whose prototype was read for a call, or of one without a prototype. Its list is read anyway.
-        again = WF_FN_LATER;
+        again = wf_declare_fn_later(eng, p);
     }
     else if (BUSTER_UNLIKELY(alike != WF_ALIKE))
     {
@@ -767,7 +782,7 @@ static const uint32_t* wf_fn_few_words(const WfEngine* eng, WfBind b, uint32_t* 
 // The same behind WF_FN_LATER, once the parameters are in READ. Most have the prototype's words, and then the binding stays as it is.
 BUSTER_WF_PRESERVE_COLD
 static WfFnAgain wf_declare_read_fn_cold(
-    WfEngine* eng, uint32_t id, uint32_t result, uint32_t p, uint32_t flags, bool old_style, const WfFnParamRes* read)
+    WfEngine* eng, uint32_t id, uint32_t result, uint32_t flags, bool old_style, const WfFnParamRes* read)
 {
     WfFnAgain again = WF_FN_KEPT;
     const bool own_tag = eng->list_declares && !old_style;
@@ -784,7 +799,7 @@ static WfFnAgain wf_declare_read_fn_cold(
     }
     if (!same)
     {
-        WfFnDeclared d = wf_fn_declared_at(eng, id, result, p, flags);
+        WfFnDeclared d = wf_fn_declared_at(eng, id, result, eng->fn_again_at, flags);
         d.own_tag = own_tag;
         d.old_style = old_style;
         d.read = read;
