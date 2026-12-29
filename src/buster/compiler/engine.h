@@ -2466,6 +2466,8 @@ typedef struct WfTileWork WfTileWork;
 struct WfTileWork
 {
     uint16_t intern_id8_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint8_t intern_id8_lens[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    uint8_t intern_id24_lens[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     uint16_t intern_int1_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     uint16_t intern_id24_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
     uint16_t intern_xlong_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
