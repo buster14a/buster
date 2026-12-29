@@ -1397,9 +1397,6 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->pp_work_out = (WfPpTok*)wf_slab_alloc(s, (uint64_t)eng->pp_work_cap * sizeof(WfPpTok), 64u);
         eng->pp_spill_cap = 262144u;
         eng->pp_spill = (WfPpTok*)wf_slab_alloc(s, (uint64_t)eng->pp_spill_cap * sizeof(WfPpTok), 64u);
-        eng->label_data_fixups = (WfLabelDataFixup*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_LABEL_DATA_FIXUPS * sizeof(WfLabelDataFixup), 64u);
-        eng->cleanups = (WfCleanup*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_CLEANUPS * sizeof(WfCleanup), 64u);
-        eng->raw_relocs = (WfRawReloc*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_RAW_RELOCS * sizeof(WfRawReloc), 64u);
         if (eng->tile != NULL)
         {
             const uint64_t tsz = (uint64_t)(BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD);
@@ -1564,7 +1561,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
              eng->pp_param_ids != NULL && eng->pp_hs_pool != NULL && eng->pp_flat_deps != NULL && eng->macro_flat_dep != NULL &&
              eng->macro_ident_id != NULL &&
              eng->pp_work_in != NULL && eng->pp_work_out != NULL &&
-             eng->pp_spill != NULL && eng->label_data_fixups != NULL && eng->cleanups != NULL && eng->raw_relocs != NULL &&
+             eng->pp_spill != NULL &&
              eng->text != NULL && eng->rodata != NULL && eng->data_sec != NULL && eng->tdata != NULL &&
              eng->raw_bytes != NULL && eng->raw_byte_buf != NULL &&
              eng->lazy_structs != NULL && eng->lazy_protos != NULL && eng->fn_proto_idx != NULL &&

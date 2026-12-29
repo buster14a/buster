@@ -3914,7 +3914,6 @@ struct WfEngine
     uint32_t has_include_id;
     uint32_t has_include_next_id;
     bool pp_strict_ansi;
-    uint8_t allowed_conversions; // BUSTER_WF_ALLOW_*, from the command line
     bool target_cx16;
     bool pp_inhibit_warnings;
     bool pp_nostdinc;
@@ -4202,7 +4201,7 @@ struct WfEngine
     uint32_t undo_base;                   // the first entry whose token stands in eng->tile: an expanded body has a tile of its own
     uint32_t ctrl_cont_lbl[BUSTER_WF_MAX_CONTROL];
     WfGotoLabel goto_labels[BUSTER_WF_MAX_GOTO_LABELS];
-    WfLabelDataFixup* label_data_fixups; // BUSTER_WF_MAX_LABEL_DATA_FIXUPS, beside raw_relocs
+    WfLabelDataFixup label_data_fixups[BUSTER_WF_MAX_LABEL_DATA_FIXUPS];
     WfSymAlias sym_aliases[BUSTER_WF_MAX_SYM_ALIASES];
     uint64_t expr_sc_meta[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
     uint64_t is_macro_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));
@@ -4283,11 +4282,6 @@ struct WfEngine
     uint8_t pragma_visibility;
     uint8_t pragma_visibility_sp;
     uint8_t pragma_visibility_stk[16];
-    // `#pragma GCC diagnostic` as the preprocessor has it: the BUSTER_WF_ALLOW_* that hold, and those that its pushes keep.
-#define BUSTER_WF_PP_ALLOWED_DEPTH 64u
-    uint8_t pp_allowed;
-    uint8_t pp_allowed_stk[BUSTER_WF_PP_ALLOWED_DEPTH];
-    uint32_t pp_allowed_sp;
     uint8_t pragma_fenv_access; // `#pragma STDC FENV_ACCESS` state (0 = OFF/DEFAULT, 1 = ON; #6796)
     // A stray byte token was lexed into a macro argument or replacement list (#5450), or a macro body has a '#' that is
     // no operator (#5912), so tiles need the cold scan before lowering. False for nearly every valid unit, keeping the
@@ -4296,13 +4290,12 @@ struct WfEngine
     // Nonzero while lowering a function body (file-scope declarations and lazy file-scope struct materialization
     // see zero): local enumeration constants and tags then shadow outer bindings through the undo log.
     uint16_t local_scope_depth;
-    // Buffered raw-byte relocations (#5488). Few units have any, so the table stands in the slab, where it takes no page until then, as cleanups and
-    // label_data_fixups do. A one-shot process has the texts of its headers behind the engine in the same huge page: what the engine takes there
-    // is missing for them, and each 4 KB that find no room cost a page fault.
+    // Buffered raw-byte relocations (#5488): kept at struct tail so hot field offsets stay unchanged
+    // and non-TLS units never fault the raw_relocs[] pages.
     WfObjReloc* tls_relocs;
     uint32_t tls_reloc_count;
     uint32_t tls_reloc_cap;
-    WfRawReloc* raw_relocs; // BUSTER_WF_MAX_RAW_RELOCS
+    WfRawReloc raw_relocs[BUSTER_WF_MAX_RAW_RELOCS];
     // Stable parameter scratch for definitions whose parameter list is parsed before `{` (K&R definitions,
     // #5614) or returns a function pointer: a flush of queued functions cannot clobber it.
     uint32_t def_param_ids[BUSTER_WF_MAX_PARAMS];
@@ -4410,7 +4403,7 @@ struct WfEngine
     uint16_t list_scope; // of the parameter list being read, as wf_tag_scope_at has it, or 0
     uint32_t list_name_count; // and with those of the last list outside of every function
     uint32_t sizeof_vla; // the type of variable size that wf_eval_sizeof_size_cold's operand has, or 0
-    WfCleanup* cleanups; // BUSTER_WF_MAX_CLEANUPS, beside raw_relocs
+    WfCleanup cleanups[BUSTER_WF_MAX_CLEANUPS];
     // Per unit (#5861): one entry for each declaration that gave a function `aligned` or raised its value, so that the
     // largest entry of a name is its alignment; and the largest alignment a function in .text asked for.
     uint32_t fn_align_count;
@@ -4582,6 +4575,13 @@ struct WfEngine
     } const_vals[BUSTER_WF_CONST_VAL_CAP];
     uint32_t const_scope_gen;
     uint8_t const_val_count;
+    // The conversions without a cast that are allowed (BUSTER_WF_ALLOW_*): by the command line, and by `#pragma GCC diagnostic` as the preprocessor has
+    // it, with what its pushes keep. At the tail so no hot field moves.
+#define BUSTER_WF_PP_ALLOWED_DEPTH 64u
+    uint8_t allowed_conversions;
+    uint8_t pp_allowed;
+    uint8_t pp_allowed_stk[BUSTER_WF_PP_ALLOWED_DEPTH];
+    uint32_t pp_allowed_sp;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
