@@ -28,6 +28,8 @@ build/restructure merge origin/main
 - **It makes the moves that `main` has and your branch doesn't,** one or both. If there is none, it says so.
 - **It moves your branch and the commit that it started from,** each by itself, and merges with these two. So only what you
   changed meets what `main` changed.
+- **If your branch has merged another one that `main` has too,** the two have started from more than one commit. The tool
+  merges those first, as `git merge` does.
 - **A conflict that is left is a real one.** Resolve it, `git add` the file, and `git commit`. `git merge --abort` takes the
   whole merge back.
 - **It prints what the map can't decide:** a new file of yours without a place, and each mention that your branch brings of
