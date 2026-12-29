@@ -13737,10 +13737,10 @@ static inline __attribute__((always_inline)) WfExprOut wf_direct_call_body(
     }
     else
     {
-        if (call_dst != WF_REG_RAX)
-        {
-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, call_dst, WF_REG_RAX, 0u, 0u, 0));
-        }
+        // Kept only where the value goes on in another register.
+        const uint32_t mc = eng->mop_count;
+        wf_mop_put(eng, mc, wf_mop_pack(WF_MOP_MOV_RR, 3u, call_dst, WF_REG_RAX, 0u, 0u, 0));
+        eng->mop_count = mc + (uint32_t)(call_dst != WF_REG_RAX);
         ret_v = wf_val_pack(call_dst, 0u, rty, 0);
     }
     if (BUSTER_UNLIKELY(save_mask != 0u))
