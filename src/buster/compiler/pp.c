@@ -18704,9 +18704,12 @@ static __attribute__((noinline)) bool wf_pp_fold_paste_flat(
                     {
                         WfPpTok tl = { .kind = prev->kind, .len = prev->len, .flags = 0u, .hs_len = 0u, .data = prev->data, .src_off = 0u, .hs_off = 0u };
                         WfPpTok tr = { .kind = cur.kind, .len = cur.len, .flags = 0u, .hs_len = 0u, .data = cur.data, .src_off = 0u, .hs_off = 0u };
+#if BUSTER_WF_CXX
                         const bool had_failed = eng->failed;
                         const char* const had_reason = eng->fail_reason;
+#endif
                         const WfPpTok tp = wf_pp_paste_pair_cold(eng, &tl, &tr);
+#if BUSTER_WF_CXX
                         if (eng->failed && !had_failed)
                         {
                             // Nothing may ever call the macro that this invalid paste is in. If something does, the general expander refuses it.
@@ -18715,6 +18718,7 @@ static __attribute__((noinline)) bool wf_pp_fold_paste_flat(
                             ok = false;
                             break;
                         }
+#endif
                         pk = tp.kind;
                         pl = tp.len;
                         pd = tp.data;
@@ -21985,6 +21989,7 @@ static __attribute__((noinline)) bool wf_pp_plan_make(WfEngine* eng, uint32_t mi
             }
         }
     }
+    p.ok = p.ok && !eng->failed;
     if (p.ok)
     {
         wf_pp_plan_install(eng, mid, mac, text, n, &p);
@@ -22018,9 +22023,26 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(WfEngine* eng, uin
             mac->cached_gen = mac_gen;
             mac->cached_mode = 8u;
         }
-        else if (!wf_pp_plan_make(eng, mid, mac, user))
+        else
         {
-            wf_pp_compile_tmpl_complex_cold(eng, mid, mac, mac_gen, NULL);
+            // Here macros are looked at that the call may never come to, so a mistake in one of them is none yet. For the macro that is
+            // called, wf_pp_compile_tmpl_complex_cold reports what it meets; for one in its text, the call's own expansion does.
+            const bool failed = eng->failed;
+            const char* const reason = eng->fail_reason;
+            const bool made = wf_pp_plan_make(eng, mid, mac, user);
+            if (!made)
+            {
+                eng->failed = failed;
+                eng->fail_reason = reason;
+                wf_pp_compile_tmpl_complex_cold(eng, mid, mac, mac_gen, NULL);
+            }
+            if (BUSTER_UNLIKELY(!failed && eng->failed) && user != NULL)
+            {
+                eng->failed = false;
+                eng->fail_reason = reason;
+                mac->cached_gen = 0u; // and wf_pp_compile_tmpl_complex_cold finds it again if the user's plan needs it
+                mac->cached_mode = 0u;
+            }
         }
         if (eng->batch_ident_persist)
         {
