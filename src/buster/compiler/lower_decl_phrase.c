@@ -1124,11 +1124,11 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
 // Anything that can allocate a type row, declare a tag or require adjustment stays
 // with wf_parse_fn_params_cold. It also handles the plain integer call convention.
 BUSTER_WF_PRESERVE_UNLIKELY
-static bool wf_fs_queue_typed(WfEngine* eng, uint32_t ps, uint32_t n, uint32_t id, uint32_t ty, uint32_t body,
-                           uint32_t count, uint64_t linkage, uint32_t* next)
+static uint32_t wf_fs_queue_typed(WfEngine* eng, uint32_t ps, uint32_t n, uint32_t id, uint32_t ty,
+                                  uint32_t body, uint32_t count, uint64_t linkage)
 {
     const uint32_t pi = eng->fn_proto_idx[id];
-    bool ok = false;
+    uint32_t next = 0u;
     if (pi != 0u && n > 1u && n <= 16u && eng->qfn_count < BUSTER_WF_MAX_QFN && eng->ident_sym_idx[id] == 0u &&
         !eng->decl_keep_fn && !eng->decl_is_weak && eng->decl_alias_target_id == 0u && eng->decl_link_attrs == 0u &&
         !eng->pre_capturing && !eng->pre_building && eng->last_pre_ent == NULL &&
@@ -1207,10 +1207,9 @@ static bool wf_fs_queue_typed(WfEngine* eng, uint32_t ps, uint32_t n, uint32_t i
                     .name_id = id, .ret_ty = ty, .fn_flags = (np << 2) | (full ? 2u : 0u) | 1u,
                     .body_start = body, .body_end = end, .p_off = at, .nparams = (uint16_t)np,
                 };
-                *next = end < count ? end + 1u : count;
-                ok = true;
+                next = end < count ? end + 1u : count;
             }
         }
     }
-    return ok;
+    return next;
 }

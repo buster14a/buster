@@ -35594,11 +35594,15 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                 !(fn_prev_is_fn && wf_bind_fn_needs_extdef(fn_prev_b));
                             const uint32_t ps = p + 1u;
                             const uint32_t plen = rp - ps;
-                            if (pk_after == WF_TOK_LBRACE && eng->lazy_static_fns && by_phrase && decl_flags == 1u &&
-                                !has_trailing_meta && !eng->emitting_deferred &&
-                                wf_fs_queue_typed(eng, ps, plen, name_id, base_ty, peek, count, fn_linkage_bits, &p))
+                            if (BUSTER_UNLIKELY(eng->lazy_static_fns) && pk_after == WF_TOK_LBRACE && by_phrase && decl_flags == 1u &&
+                                !has_trailing_meta && !eng->emitting_deferred)
                             {
-                                continue;
+                                const uint32_t next = wf_fs_queue_typed(eng, ps, plen, name_id, base_ty, peek, count, fn_linkage_bits);
+                                if (next != 0u)
+                                {
+                                    p = next;
+                                    continue;
+                                }
                             }
                             const bool is_lazy_inline =
                                 (pk_after == WF_TOK_LBRACE && !eng->emitting_deferred && !has_trailing_asm &&
