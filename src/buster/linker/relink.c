@@ -4,7 +4,9 @@
 //
 // Partial linking (-r, #5034): the selected input objects merged into one relocatable object, as GNU ld's and
 // lld's -r write it: sections merged by name, type, flags and entry size in first-appearance order, each input's
-// contribution at its alignment (commons allocated into .bss), defined globals and undefined symbols kept by
+// contribution at its alignment (commons allocated into .bss; .eh_frame's of either type in the inputs' order, its padding
+// inside the record before it, and another .eh_frame section after a terminator and at an empty one, #6598), defined
+// globals and undefined symbols kept by
 // name, locals kept under each of their input's FILE symbols (relocations to them folded to the merged section
 // symbol, as GNU ld folds them, except a named local in an SHF_MERGE section, which stays the target), and the
 // merged relocations written back per section, every one of them (the imported fixups for atom sections, the
@@ -13,21 +15,22 @@
 // without one takes every address as significant. So is its .llvm.call-graph-profile with its relocations (#6305), which
 // the import doesn't read: it only orders code. Refused by name: any other SHF_EXCLUDE section (the import gives
 // none an atom) but one discarded with its COMDAT group. Refused without a name: a merged section offered both atom and input
-// contributions, and an atom no walk places. A linker script places sections by the same first-match rule
-// as a final link (/DISCARD/ honored; SORT ordering is not). The driver's -r refuses --gc-sections,
-// --dedup-unwind, --merge-strings, stripping and an incremental link with it (linker/driver.c). Global
-// symbol order is the link's id order, not GNU ld's hash order; the output relinks either way.
+// contributions, an atom no walk places, and an output of SHN_LORESERVE sections or more. A linker script places
+// sections by the same first-match rule as a final link (/DISCARD/ honored; SORT ordering is not). The driver's -r
+// refuses --gc-sections, --dedup-unwind, --merge-strings, stripping and an incremental link with it
+// (linker/driver.c). Global symbol order is the link's id order, not GNU ld's hash order; the output relinks either way.
 //
 // Layout map: RelinkMerged (a merged section), RelinkPart (one contribution: an atom's or an input section's
 // bytes at an offset in it), then foreign_relink_write, which places, resolves symbols and relocations, and
 // writes the file. linker/convert.c converts the inputs first (ForeignLinkOptions.relink: undefined deferred,
 // IFUNCs carried), so the Link's canonical symbols and fixups are the resolution this writer renames into.
 
-// linker/write_impl.c's local test, restated (the pieces keep that one file-local): local binding, or hidden/internal.
+// Whether a symbol is local in the merged object: by its binding alone. A hidden or internal one, which an image's writer
+// also makes local (linker/write_impl.c), is still a global here, as GNU ld -r and lld -r keep it: the final link resolves it
+// by name, against the other objects' references, and may take another object's copy of its COMDAT group.
 static bool relink_symbol_is_local(uint8_t flags)
 {
-    const uint8_t visibility = flags & BUSTER_LINK_SYMBOL_VISIBILITY;
-    return (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL || visibility == BUSTER_LINK_SYMBOL_HIDDEN || visibility == BUSTER_LINK_SYMBOL_INTERNAL;
+    return (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL;
 }
 
 // -r --build-id's note (#5200), as the driver's LinkerOptions gives it: the style (0 the own hash, 1 sha1, 2 md5,
@@ -50,7 +53,21 @@ struct RelinkPart
     uint32_t object;
     uint32_t section;
     const uint8_t* bytes;
+    // An .eh_frame contribution's last record, and the padding after the contribution that joins it (relink_join_frames).
+    uint64_t last_record;
+    uint64_t padding;
 };
+
+// Which contributions may join a merged section, besides its name's, type's, flags' and entry size's.
+typedef enum RelinkMergedKind
+{
+    RELINK_MERGED_ANY,
+    // .eh_frame's, of either type (GNU as's SHT_PROGBITS, clang's SHT_X86_64_UNWIND), so that they keep the inputs' order;
+    // no other section's bytes come between them, even if a script gives both one name.
+    RELINK_MERGED_FRAMES,
+    // None: a COMDAT group's member. Groups' members may have one name (.debug_types), but a section can be in one group.
+    RELINK_MERGED_ALONE,
+} RelinkMergedKind;
 
 typedef struct RelinkMerged RelinkMerged;
 struct RelinkMerged
@@ -64,12 +81,19 @@ struct RelinkMerged
     uint64_t cursor;
     bool has_atoms;
     bool has_inputs;
+    RelinkMergedKind kind;
+    // Whether .eh_frame's section takes no more, so that the next contribution starts another one; and 1 plus the last
+    // part with records, or 0 (relink_join_frames).
+    bool ended;
+    uint32_t frame_part;
     uint64_t rela_count;
     // A kept COMDAT group section (.group): its ImportGroup, whose members' merged sections it names.
     const ImportGroup* group;
     uint32_t group_object;
     uint32_t group_signature;
     uint32_t group_flags;
+    // Whether a kept group lists the section's relocation section, which then has SHF_GROUP too.
+    bool rela_grouped;
 };
 
 typedef struct RelinkState RelinkState;
@@ -89,10 +113,13 @@ struct RelinkState
     uint32_t* atom_merged;
     uint64_t* section_offset;
     uint32_t* section_merged;
-    // Each input section's place in its group's merged atom (the bounds plan's bases; 0 elsewhere).
-    uint64_t* section_base;
     uint32_t section_slots;
     bool failed;
+    // By symbol, its name with its version where it has one (relink_whole_names), or 0 for a link without any. And the default
+    // versions' definitions that no symbol of the link stands for.
+    String8* whole_names;
+    ForeignSymver* extra;
+    uint32_t extra_count;
     // The object with the SHF_EXCLUDE section the merge refuses (0 for none), and that section's name.
     uint32_t excluded_object;
     String8 excluded_section;
@@ -105,13 +132,13 @@ struct RelinkState
     uint64_t build_id_offset;
 };
 
-static uint32_t relink_find_merged(RelinkState* state, String8 name, uint32_t type, uint64_t flags, uint64_t entsize)
+static uint32_t relink_find_merged(RelinkState* state, String8 name, uint32_t type, uint64_t flags, uint64_t entsize, RelinkMergedKind kind)
 {
     uint32_t result = UINT32_MAX;
-    for (uint32_t i = 0; i < state->merged_count; i += 1)
+    for (uint32_t i = 0; kind != RELINK_MERGED_ALONE && i < state->merged_count; i += 1)
     {
         const RelinkMerged* merged = &state->merged[i];
-        if (merged->type == type && merged->flags == flags && merged->entsize == entsize && merged->name.length == name.length &&
+        if (!merged->ended && merged->kind == kind && (merged->type == type || kind == RELINK_MERGED_FRAMES) && merged->flags == flags && merged->entsize == entsize && merged->name.length == name.length &&
             (name.length == 0 || memcmp(merged->name.pointer, name.pointer, name.length) == 0))
         {
             result = i;
@@ -137,7 +164,7 @@ static uint32_t relink_find_merged(RelinkState* state, String8 name, uint32_t ty
         if (!state->failed)
         {
             result = state->merged_count;
-            state->merged[state->merged_count] = (RelinkMerged){ .name = name, .type = type, .flags = flags, .entsize = entsize };
+            state->merged[state->merged_count] = (RelinkMerged){ .name = name, .type = type, .flags = flags, .entsize = entsize, .kind = kind };
             state->merged_count += 1;
         }
     }
@@ -185,6 +212,49 @@ static bool relink_add_part(RelinkState* state, RelinkPart part)
     }
     state->failed = state->failed || ((!result));
     return result;
+}
+
+// Where the last record of an .eh_frame contribution starts, if its records run to its end: UINT64_MAX for one that has a
+// terminator, at its end or before it, or bytes that aren't a record. Each record's length gives the next one's place.
+static uint64_t relink_last_record(const uint8_t* bytes, uint64_t size)
+{
+    uint64_t last = UINT64_MAX;
+    uint64_t at = 0;
+    bool records = bytes != 0;
+    while (records && at < size)
+    {
+        uint32_t length = 0;
+        records = size - at >= sizeof(length);
+        if (records)
+        {
+            memcpy(&length, bytes + at, sizeof(length));
+            records = length >= 4 && length <= size - at - sizeof(length);
+        }
+        last = records ? at : UINT64_MAX;
+        at += sizeof(length) + (uint64_t)length;
+    }
+    return last;
+}
+
+// Joins the .eh_frame contribution just added, the last part, to the ones before it in its merged section, which ended at
+// `end`, so that a reader finds the records it would find in the inputs. The zeros that align the part would read as a
+// terminator, where a reader stops: they go into the record before them, as DW_CFA_nops at its end, as GNU ld -r has
+// them. After a part that doesn't end with a record, such as crtend.o's terminator, the section takes no more: a
+// terminator then ends the records it ended in its own object, and no others.
+static void relink_join_frames(RelinkState* state, uint64_t end)
+{
+    RelinkPart* part = &state->parts[state->part_count - 1];
+    RelinkMerged* merged = &state->merged[part->merged];
+    if (merged->frame_part != 0)
+    {
+        state->parts[merged->frame_part - 1].padding += part->offset - end;
+    }
+    if (part->size != 0)
+    {
+        part->last_record = relink_last_record(state->link->atoms.bytes[part->atom], part->size);
+        merged->ended = part->last_record == UINT64_MAX;
+        merged->frame_part = state->part_count;
+    }
 }
 
 static uint64_t relink_slot_base(const RelinkState* state, uint32_t object)
@@ -393,6 +463,8 @@ static void relink_place_all(RelinkState* state)
             const bool script_mapped = name.length != input_name.length || (name.length != 0 && memcmp(name.pointer, input_name.pointer, name.length) != 0);
             const uint64_t key_flags = script_mapped ? ~(uint64_t)(SHF_MERGE | SHF_STRINGS) : ~(uint64_t)0;
             const uint64_t key_entsize = script_mapped ? 0 : header.sh_entsize;
+            // Where a script places a group's member, it goes with the others there.
+            const bool grouped = (header.sh_flags & SHF_GROUP) != 0 && !script_mapped;
             if (script_discarded)
             {
                 continue;
@@ -401,7 +473,7 @@ static void relink_place_all(RelinkState* state)
             {
                 if (!state->gnu_property_emitted && state->converted->gnu_property != 0)
                 {
-                    const uint32_t merged = relink_find_merged(state, name, SHT_NOTE, SHF_ALLOC, 0);
+                    const uint32_t merged = relink_find_merged(state, name, SHT_NOTE, SHF_ALLOC, 0, RELINK_MERGED_ANY);
                     state->failed = state->failed || merged == UINT32_MAX;
                     if (!state->failed)
                     {
@@ -421,10 +493,10 @@ static void relink_place_all(RelinkState* state)
             {
                 if (state->atom_merged[atom] != UINT32_MAX)
                 {
-                    // A bounds-merged group atom another of its sections already placed whole: this section's
-                    // place in it is its plan base (0 for an atom the import itself shared).
+                    // An atom that the import shares between sections, which another of them has placed. The bounds of
+                    // __start_ and __stop_ merge none here: a partial link has no plan of them (foreign_link_bounds_plan).
                     state->section_merged[slot] = state->atom_merged[atom];
-                    state->section_offset[slot] = state->atom_offset[atom] + state->section_base[slot];
+                    state->section_offset[slot] = state->atom_offset[atom];
                     continue;
                 }
                 // The input section's own name (through the script's placement), type, flags and entry size
@@ -440,9 +512,18 @@ static void relink_place_all(RelinkState* state)
                 {
                     bytes = relink_section_bytes(state, input, &header, &size, &alignment);
                 }
-                const uint32_t merged = relink_find_merged(state, name, header.sh_type,
-                                                           header.sh_flags & ~(uint64_t)(SHF_GROUP | (compressed ? SHF_COMPRESSED : 0)) & key_flags,
-                                                           key_entsize);
+                const bool frames = !compressed && link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME;
+                const RelinkMergedKind kind = grouped ? RELINK_MERGED_ALONE : frames ? RELINK_MERGED_FRAMES : RELINK_MERGED_ANY;
+                const uint64_t flags = header.sh_flags & ~(uint64_t)(SHF_GROUP | (compressed ? SHF_COMPRESSED : 0)) & key_flags;
+                uint32_t merged = relink_find_merged(state, name, header.sh_type, flags, key_entsize, kind);
+                if (frames && header.sh_size == 0 && merged != UINT32_MAX && state->merged[merged].frame_part != 0)
+                {
+                    // An empty .eh_frame's symbol is where the records after it start (crtbeginT.o's __EH_FRAME_BEGIN__). It
+                    // starts another section with them: after records, the padding that aligns the next ones, by whatever
+                    // they ask, could come between the symbol and them.
+                    state->merged[merged].ended = true;
+                    merged = relink_find_merged(state, name, header.sh_type, flags, key_entsize, kind);
+                }
                 state->failed = state->failed || ((merged == UINT32_MAX || (compressed && bytes == 0 && size != 0)));
                 if (!state->failed)
                 {
@@ -452,13 +533,18 @@ static void relink_place_all(RelinkState* state)
                     }
                     state->merged[merged].has_atoms = state->merged[merged].has_atoms || !compressed;
                     state->merged[merged].has_inputs = compressed || state->merged[merged].has_inputs;
+                    const uint64_t end = state->merged[merged].cursor;
                     uint64_t offset = 0;
                     relink_place(state, merged, alignment, size, &offset);
                     state->atom_merged[atom] = merged;
                     state->atom_offset[atom] = offset;
                     state->section_merged[slot] = merged;
                     state->section_offset[slot] = offset;
-                    relink_add_part(state, (RelinkPart){ .merged = merged, .offset = offset, .size = size, .atom = compressed ? 0 : atom, .object = id, .section = section, .bytes = bytes });
+                    const bool added = relink_add_part(state, (RelinkPart){ .merged = merged, .offset = offset, .size = size, .atom = compressed ? 0 : atom, .object = id, .section = section, .bytes = bytes });
+                    if (added && frames)
+                    {
+                        relink_join_frames(state, end);
+                    }
                 }
             }
             else
@@ -471,7 +557,8 @@ static void relink_place_all(RelinkState* state)
                 uint64_t alignment = 1;
                 const uint8_t* bytes = relink_section_bytes(state, input, &header, &size, &alignment);
                 const uint32_t merged = relink_find_merged(state, name, header.sh_type,
-                                                           header.sh_flags & ~(uint64_t)(SHF_GROUP | SHF_COMPRESSED) & key_flags, key_entsize);
+                                                           header.sh_flags & ~(uint64_t)(SHF_GROUP | SHF_COMPRESSED) & key_flags, key_entsize,
+                                                           grouped ? RELINK_MERGED_ALONE : RELINK_MERGED_ANY);
                 state->failed = state->failed || ((merged == UINT32_MAX || (bytes == 0 && size != 0 && header.sh_type != SHT_NOBITS)));
                 if (!state->failed)
                 {
@@ -506,7 +593,7 @@ static void relink_place_all(RelinkState* state)
             state->failed = !discarded && link->atoms.size[atom] != 0;
             continue;
         }
-        const uint32_t merged = relink_find_merged(state, (String8){ .pointer = (char*)".bss", .length = 4 }, SHT_NOBITS, SHF_WRITE | SHF_ALLOC, 0);
+        const uint32_t merged = relink_find_merged(state, (String8){ .pointer = (char*)".bss", .length = 4 }, SHT_NOBITS, SHF_WRITE | SHF_ALLOC, 0, RELINK_MERGED_ANY);
         state->failed = state->failed || ((merged == UINT32_MAX || state->merged[merged].has_inputs));
         if (!state->failed)
         {
@@ -533,7 +620,8 @@ static void relink_place_all(RelinkState* state)
             const uint32_t member = group_input->group_sections[group_section->group->first + at];
             // A rela member names its target's generated rela section, which follows the target's own header.
             const Elf64_Shdr member_header = import_section_header(&group_input->elf, member);
-            const uint32_t base_member = member_header.sh_type == SHT_RELA || member_header.sh_type == SHT_REL ? member_header.sh_info : member;
+            const bool rela_member = member_header.sh_type == SHT_RELA || member_header.sh_type == SHT_REL;
+            const uint32_t base_member = rela_member ? member_header.sh_info : member;
             const uint32_t target = base_member < state->foreign->objects[group_section->group_object].elf.section_count
                                         ? state->section_merged[slot_base + base_member]
                                         : UINT32_MAX;
@@ -541,6 +629,7 @@ static void relink_place_all(RelinkState* state)
             if (target != UINT32_MAX)
             {
                 state->merged[target].flags |= SHF_GROUP;
+                state->merged[target].rela_grouped = state->merged[target].rela_grouped || rela_member;
             }
         }
     }
@@ -565,7 +654,7 @@ static void relink_place_build_id(RelinkState* state, const ForeignRelinkBuildId
     // appends it (a part of bytes beside their atoms: it has no relocations, so it stays out of the atom-or-input
     // rule the relocations' passes need); otherwise relink_find_merged appends a section at the end, which then moves to `at`.
     const uint32_t before = state->merged_count;
-    const uint32_t appended = !state->failed ? relink_find_merged(state, (String8){ .pointer = (char*)".note.gnu.build-id", .length = 18 }, SHT_NOTE, SHF_ALLOC, 0) : UINT32_MAX;
+    const uint32_t appended = !state->failed ? relink_find_merged(state, (String8){ .pointer = (char*)".note.gnu.build-id", .length = 18 }, SHT_NOTE, SHF_ALLOC, 0, RELINK_MERGED_ANY) : UINT32_MAX;
     state->failed = state->failed || appended == UINT32_MAX;
     at = state->merged_count == before ? appended : at;
     if (!state->failed && state->merged_count != before)
@@ -696,6 +785,78 @@ struct RelinkSymtab
 };
 
 // An input whose sections and locals the merge takes (a shared library's are not).
+static String8 relink_input_name(const Foreign* foreign, uint32_t object, uint32_t symbol)
+{
+    String8 result = { 0 };
+    const ImportSymbols* symbols = &foreign->objects[object].symbols;
+    return import_string(symbols->names, import_symbol(symbols, symbol).st_name, &result) ? result : (String8){ 0 };
+}
+
+// The name with its default version of the definition that won the name of `record`, or no name if that is a plain one. The
+// resolution has the definition's symbol: another one at the same place may have another name, version or binding.
+static String8 relink_winner_name(const Foreign* foreign, const ForeignSymver* record)
+{
+    const uint32_t symbol = foreign->names.symbol[record->name - 1];
+    const uint32_t id = foreign->names.winner[record->name - 1].object;
+    const ForeignObject* object = &foreign->objects[id];
+    const String8 name = relink_input_name(foreign, id, object->first_global + (symbol - object->global_begin));
+    return name.length > record->base.length ? name : (String8){ 0 };
+}
+
+// The names with versions, as the inputs have them: the link's symbols have the names without, since every other output has the
+// versions in tables of their own. A reference or definition name@VERSION is a name of its own in the resolution. One
+// name@@VERSION is the bare name's definition, unless another one won that name: then it's an extra symbol.
+static void relink_whole_names(RelinkState* state)
+{
+    const Foreign* foreign = state->foreign;
+    const Link* link = state->link;
+    const uint32_t total = foreign_link_symver_scan(foreign, 0);
+    if (total != 0 || foreign->version_references)
+    {
+        state->extra = BUSTER_ARENA_PUSH_ARRAY(state->arena, ForeignSymver, (uint64_t)total + 1);
+        state->whole_names = BUSTER_ARENA_PUSH_ARRAY(state->arena, String8, link->symbols.count);
+        state->failed = state->failed || state->extra == 0 || state->whole_names == 0;
+        if (!state->failed)
+        {
+            memset(state->whole_names, 0, link->symbols.count * sizeof(String8));
+            for (uint32_t name = 0; name < foreign->names.count; name += 1)
+            {
+                const SymbolId symbol = state->converted->names[name];
+                if (symbol != 0 && foreign_name_versioned(&foreign->names, name))
+                {
+                    state->whole_names[symbol] = foreign_name_text(&foreign->names, name);
+                }
+            }
+            const uint32_t count = foreign_link_symver_scan(foreign, state->extra);
+            for (uint32_t r = 0; r < count; r += 1)
+            {
+                const ForeignSymver record = state->extra[r];
+                const SymbolId symbol = state->converted->names[record.name - 1];
+                if (symbol != 0 && !record.hidden)
+                {
+                    const String8 name = relink_input_name(foreign, record.object, record.symbol);
+                    const String8 won = relink_winner_name(foreign, &record);
+                    state->whole_names[symbol] = won;
+                    if (!foreign_link_same_text(&won, &name))
+                    {
+                        state->extra[state->extra_count] = record;
+                        state->extra_count += 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A symbol's name in the output.
+static String8 relink_symbol_name(const RelinkState* state, SymbolId symbol)
+{
+    const LinkNames* names = &state->link->names;
+    const NameId name = state->link->symbols.name[symbol];
+    const String8 whole = state->whole_names != 0 ? state->whole_names[symbol] : (String8){ 0 };
+    return whole.length != 0 ? whole : (String8){ .pointer = (char*)names->bytes[name], .length = names->length[name] };
+}
+
 static bool relink_object_kept(const RelinkState* state, uint32_t id)
 {
     return state->converted->objects[id].section_atoms != 0 && state->foreign->objects[id].library == 0;
@@ -796,6 +957,12 @@ static void relink_symtab_layout(RelinkState* state, RelinkSymtab* layout)
         }
     }
     layout->first_global = next;
+    // First the definitions that gave way: GNU ld takes a weak default version in front of a strong one, and refuses it behind.
+    for (uint32_t e = 0; e < state->extra_count; e += 1)
+    {
+        next += 1;
+        names += relink_input_name(state->foreign, state->extra[e].object, state->extra[e].symbol).length + 1;
+    }
     for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
     {
         const String8 global_name = { .pointer = (char*)link->names.bytes[link->symbols.name[symbol]],
@@ -809,7 +976,7 @@ static void relink_symtab_layout(RelinkState* state, RelinkSymtab* layout)
             layout->sym_index[symbol] == 0)
         {
             layout->sym_index[symbol] = next++;
-            names += global_name.length + 1;
+            names += relink_symbol_name(state, symbol).length + 1;
         }
     }
     layout->count = next;
@@ -1122,7 +1289,7 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
             {
                 continue;
             }
-            const String8 name = { .pointer = (char*)link->names.bytes[link->symbols.name[symbol]], .length = link->names.length[link->symbols.name[symbol]] };
+            const String8 name = relink_symbol_name(state, symbol);
             memcpy(strings + name_at, name.pointer, name.length);
             symbols[sym_index[symbol]] = (Elf64_Sym){
                 .st_name = (uint32_t)name_at,
@@ -1170,8 +1337,7 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
         state->failed = state->failed || local_at != layout->first_global;
         for (SymbolId symbol_id = 1; symbol_id < link->symbols.count; symbol_id += 1)
         {
-            const String8 name = { .pointer = (char*)link->names.bytes[link->symbols.name[symbol_id]],
-                                   .length = link->names.length[link->symbols.name[symbol_id]] };
+            const String8 name = relink_symbol_name(state, symbol_id);
             const bool got_symbol = name.length == 21 && memcmp(name.pointer, "_GLOBAL_OFFSET_TABLE_", 21) == 0;
             // An absolute symbol was already written above (its names counted once, in the layout's global
             // pass): writing it again here would overrun the string table by its name.
@@ -1192,6 +1358,28 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
                 .st_shndx = (uint16_t)shndx,
                 .st_value = value,
                 .st_size = link->symbols.size[symbol_id],
+            };
+            name_at += name.length + 1;
+        }
+        for (uint32_t e = 0; e < state->extra_count; e += 1)
+        {
+            const uint32_t object = state->extra[e].object;
+            const Elf64_Sym defined = import_symbol(&state->foreign->objects[object].symbols, state->extra[e].symbol);
+            const String8 name = relink_input_name(state->foreign, object, state->extra[e].symbol);
+            const ImportObject* imported = &state->converted->objects[object];
+            uint32_t section = 0;
+            const bool indexed = import_symbol_section(&state->foreign->objects[object].symbols, state->extra[e].symbol, &defined, &section) &&
+                                 (section < SHN_LORESERVE || defined.st_shndx == SHN_XINDEX);
+            const AtomId atom = indexed && section < imported->section_count ? imported->section_atoms[section] : 0;
+            const bool placed = atom != 0 && state->atom_merged[atom] != UINT32_MAX;
+            memcpy(strings + name_at, name.pointer, name.length);
+            symbols[layout->first_global + e] = (Elf64_Sym){
+                .st_name = (uint32_t)name_at,
+                .st_info = defined.st_info,
+                .st_other = defined.st_other,
+                .st_shndx = placed ? (uint16_t)header_index[state->atom_merged[atom]] : defined.st_shndx == SHN_ABS ? SHN_ABS : SHN_UNDEF,
+                .st_value = defined.st_value + (placed ? state->atom_offset[atom] : 0),
+                .st_size = defined.st_size,
             };
             name_at += name.length + 1;
         }
@@ -1220,25 +1408,16 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
     state.atom_merged = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->atoms.count != 0 ? link->atoms.count : 1);
     state.section_offset = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, total_sections != 0 ? total_sections : 1);
     state.section_merged = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, total_sections != 0 ? total_sections : 1);
-    state.section_base = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, total_sections != 0 ? total_sections : 1);
     state.section_slots = (uint32_t)total_sections;
-    state.failed = state.atom_offset == 0 || state.atom_merged == 0 || state.section_offset == 0 || state.section_merged == 0 || state.section_base == 0;
+    state.failed = state.atom_offset == 0 || state.atom_merged == 0 || state.section_offset == 0 || state.section_merged == 0;
     if (!state.failed)
     {
         memset(state.atom_merged, 0xff, sizeof(uint32_t) * link->atoms.count);
         memset(state.section_merged, 0xff, sizeof(uint32_t) * total_sections);
         memset(state.atom_offset, 0, sizeof(uint64_t) * link->atoms.count);
         memset(state.section_offset, 0, sizeof(uint64_t) * total_sections);
-        memset(state.section_base, 0, sizeof(uint64_t) * total_sections);
-        if (converted->bounds != NULL && converted->bounds->group_begin != NULL)
-        {
-            for (uint32_t b = 0; b < converted->bounds->group_begin[converted->bounds->group_count]; b += 1)
-            {
-                const ForeignLinkBound* bound = &converted->bounds->sections[b];
-                state.section_base[relink_slot_base(&state, bound->object) + bound->section] = bound->base;
-            }
-        }
     }
+    relink_whole_names(&state);
     relink_place_all(&state);
     if (!state.failed && build_id != NULL)
     {
@@ -1282,7 +1461,8 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
             }
             if (state.merged[merged].type != SHT_NOBITS && state.merged[merged].size != 0)
             {
-                contents[merged] = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, state.merged[merged].size);
+                // Aligned for a .group's words, which are written in place.
+                contents[merged] = arena_push(arena, state.merged[merged].size, sizeof(uint32_t));
                 state.failed = state.failed || ((contents[merged] == 0));
                 if (contents[merged] != 0)
                 {
@@ -1291,6 +1471,8 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
             }
         }
         header_count += 3;
+        // More sections need extended numbers, in section 0 and .symtab_shndx, which this doesn't write.
+        state.failed = state.failed || header_count >= SHN_LORESERVE;
     }
     if (!state.failed)
     {
@@ -1338,7 +1520,16 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
             {
                 if (link->atoms.bytes[piece->atom] != 0 && contents[piece->merged] != 0)
                 {
-                    memcpy(contents[piece->merged] + piece->offset, link->atoms.bytes[piece->atom], piece->size);
+                    uint8_t* bytes = contents[piece->merged] + piece->offset;
+                    memcpy(bytes, link->atoms.bytes[piece->atom], piece->size);
+                    if (piece->padding != 0)
+                    {
+                        // The zeros after the contribution become its last record's.
+                        uint32_t length;
+                        memcpy(&length, bytes + piece->last_record, sizeof(length));
+                        length += (uint32_t)piece->padding;
+                        memcpy(bytes + piece->last_record, &length, sizeof(length));
+                    }
                 }
             }
             else if (piece->bytes != 0 && contents[piece->merged] != 0)
@@ -1468,7 +1659,7 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
                         headers[header_at] = (Elf64_Shdr){
                             .sh_name = name_offsets[header_at],
                             .sh_type = SHT_RELA,
-                            .sh_flags = SHF_INFO_LINK,
+                            .sh_flags = SHF_INFO_LINK | (section->rela_grouped ? SHF_GROUP : 0),
                             .sh_offset = cursor,
                             .sh_size = section->rela_count * sizeof(Elf64_Rela),
                             .sh_link = header_count - 3,

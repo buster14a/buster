@@ -2237,7 +2237,7 @@ static const char* const executable_section_names[EXECUTABLE_SECTION_COUNT] = {
 #define BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA8 0x1c
 #define BUSTER_EXECUTABLE_EH_PE_UDATA4 0x03
 #define BUSTER_EXECUTABLE_EH_PE_DATAREL_SDATA4 0x3b
-// The CIEs an atom's walk keeps, among which its FDEs' must be.
+// The CIEs an atom's walk keeps in its vector register (and the most an atom pools); further CIEs spill to the overflow index.
 #define BUSTER_EXECUTABLE_EH_FRAME_CIES 8
 // An FDE's distance back to its CIE, between its length and its pc_begin.
 #define BUSTER_EXECUTABLE_CIE_POINTER_BYTES 4
@@ -2327,7 +2327,7 @@ static uint32_t executable_cie_fde_width(const uint8_t* bytes, uint64_t cie, uin
     return valid && encoded && position <= data_end ? width : 0;
 }
 
-static bool executable_cie_indexable(const uint8_t* bytes, uint64_t cie, uint32_t length)
+static BUSTER_MAYBE_UNUSED bool executable_cie_indexable(const uint8_t* bytes, uint64_t cie, uint32_t length)
 {
     return executable_cie_fde_width(bytes, cie, length) != 0;
 }

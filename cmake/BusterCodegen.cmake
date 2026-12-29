@@ -34,11 +34,11 @@ set(BUSTER_DEFAULT_PARTITIONS 8)
 # static functions and benchmarks' kernels (BUSTER_RELEASE_PARTS=1, step 5's options); Develop up to 100, for a shorter
 # edit, with the tests' functions optnone. A file's parts follow from the hash of its path, so files that move are dealt
 # anew, and by bad luck the heavy ones share a part, which every edit's build then waits for. --deal is a number mixed
-# into that hash. 475512 has the least work after an edit of a file of the base or the linker, of the first million, since the
+# into that hash. 644689 has the least work after an edit of a file of the base or the linker, of the first million, since the
 # base's modules (#6269). A later move looks for another one, as docs/commands/build.md says ("Develop").
 set(BUSTER_RELEASE_SPLIT_OPTIONS --import 200 --simplified-size --constant-arguments --promote-arguments --copy-limit 40
     --anchor 24 --cohere 150000 --spread 2 --keep-statics --benchmark-bodies)
-set(BUSTER_DEVELOP_SPLIT_OPTIONS --import 100 --anchor 24 --cohere 150000 --spread 2 --deal 475512 --tests-optnone)
+set(BUSTER_DEVELOP_SPLIT_OPTIONS --import 100 --anchor 24 --cohere 150000 --spread 2 --deal 644689 --tests-optnone)
 
 # The directories buster_codegen_system_libraries looks in for a library: the linker's default search path on the
 # Linux/x86-64 hosts the build supports. build-regression sets its own.

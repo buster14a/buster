@@ -36,8 +36,8 @@ skipped groups are not covered. A splice in a digraph joins it like any other pu
 in one bit, so the comment scans (the lexer's, `wf_warp_directive_line`'s, its tail's and the include guard's) look for a
 slash behind either: one AND more for each vector (`wf_star_or_newline`). A slash behind a newline goes to
 `wf_comment_spliced_close_cold`, which moves the splices behind the `*/` in place if a star stands before them. The lexer
-takes comments that open and close in one 64-byte block without that scan; there a backslash in the comment sends it to
-`wf_comment_block_spliced_cold`. `wf_warp_directive_line` also joins an opener that a splice cuts (`/\⏎*`, `/\⏎/`), since a
+takes the tokens of 64 bytes up to the first comment, literal, `#` or splice, and goes on behind that, so each comment goes
+through this scan. `wf_warp_directive_line` also joins an opener that a splice cuts (`/\⏎*`, `/\⏎/`), since a
 directive's comment may go on past its line.
 
 **`#define` names (#5968) and pragmas (#5970).** A splice between `#define` and the name joins nothing, so no rewrite
@@ -159,8 +159,7 @@ before #5312's fix a round with one slot left that held only `10` of `10\⏎;` o
 - **Skipped groups.** `wf_warp_inactive_if` finds `%:` with `#` in each 64-byte block and reads the name after the
   `:`; `wf_lex_resume_elif_cold` takes a `%:elif`. Strings and comments stay inert.
 - **Headers.** A `%:` directive makes `wf_pp_detect_guard_cold` and `wf_cond_hdr_build_cold` read the header in full,
-  so it is never taken for a guarded or dispatch header. The preamble scan treats a `%:` in a `#define` value as it
-  treats `#`, and the unity check counts `%:include`.
+  so it is never taken for a guarded or dispatch header. The unity check counts `%:include`.
 - **Macros.** `wf_pp_lex_buffer_cold` and `wf_pp_parse_macro_body_cold` lex the six digraphs with their length. 2 (4
   for `%:%:`) keeps their spelling, which `wf_pp_spell_tok_cold` uses for `#`, as it does a tile token's source bytes:
   `STR(<:)` is `"<:"` and `a %:%: b` pastes.
@@ -220,6 +219,10 @@ with `-I qt6 -I qt6/QtCore`, `<QtCore>` is the file `qt6/QtCore/QtCore`. `wf_pp_
 opens it, with the `fstat` that `wf_pp_push_fd_cold` needs for every header, so an `#include` makes no system call more;
 a `__has_include` that finds a file makes one `stat` more. Before, the directory was read as an empty header. The
 `driver` fixtures (`wf_dr_directory_headers`) hold it against clang.
+
+An include directory without entries is skipped once it has been listed, but not for a name that begins with a dot:
+`<../x.h>` leaves the directory, so it doesn't matter what is in it (#6707). Before, the next directory's `../x.h` was
+taken without a word. `wf_dr_empty_directory` holds it against clang.
 
 - **Fixtures**: `src/samples/compiler/include`, checked in C by `wf_gates`' `self` gate (`wf_gate_self_include`):
   missing `<...>`, `"..."`, generated header and probe, `#include_next` with no later file, one of them over a stale
@@ -382,12 +385,53 @@ white space (C17 5.1.1.2, 6.10p2). `T((mov r0, #1))` has none, and `int t = 2; #
   `macro arguments` rows and its calls that end beside the 16th, 32nd, 48th and 64th token (`wf_vl_call_edge`, both drivers), and
   `wf_pptok`'s spellings and its `live-operator`, `live-range` and `name` places.
 
+## Calls written out in a macro's plan (#6207)
+
+A macro's plan (`wf_pp_compile_tmpl_complex_cold`) has the calls in the macro's body written out: `#define F(x) G(x, 1)` becomes G's
+body with `x` in it. C replaces step by step instead. First the parameters are replaced and the pastes made, then the result is
+read again, and G's arguments have their own macros replaced before G's body is around them (C17 6.10.3.1p1, 6.10.3.4p1). The plan
+may only be used where both give the same tokens. Otherwise it isn't made, or it ends when it runs and the general expander takes
+the call. That one works step by step and is right in all of these cases.
+
+- **A pasted name in an argument**, `G(NAME_ ## x)`, is only known when the plan runs. `wf_flat_mark_arg_pastes` marks where such a paste
+  begins and ends (`BUSTER_WF_PP_PASTE_OPENS`, `_CLOSES`). `wf_pp_exec_paste_bc_cold` ends the plan if the marked part names a macro, and
+  goes on if it doesn't. A call costs more only if it needs to: in the eight corpora no call leaves its plan for this. In glibc's
+  `<math.h>` the marked part is the second operand of another paste (`__DECL_SIMD_ ## sin ## f`), so `wf_pp_paste_groups` makes it on its
+  own and then joins it to the front.
+- **An argument that the inner macro drops** leaves nothing to check when the plan runs. With a marked paste in it there is only a plan if
+  the same paste stands in another place of it, where it is checked (`wf_flat_has_dropped_cold`). The RAD Debugger's `DumpSubset` is one:
+  without its plan each of 22 calls took about 66,000 instructions more. A parameter in a variadic macro's arguments stays in
+  `exp_pmask`, since a comma in its replacement decides which argument is which.
+- **What replaces a parameter** may have a comma outside of parentheses (`wf_pp_toks_divide_args`). It may also have a parenthesis whose
+  partner is elsewhere (`1)(`), but only if the unit has a macro with such a body. `wf_pp_parens_split` sees that as each used macro's body
+  is read, and until then nothing else looks for it (`pp_has_split_parens`). A dropped replacement isn't looked at,
+  so its parentheses don't count and it takes no `__COUNTER__` ([#6634](https://github.com/buster14a/buster/issues/6634)).
+- **A name that becomes a call** only with the next tokens: behind an alias (`#define A G`, then `A(M)`), G has to get `M` as it is
+  written, so `wf_pp_flat_go_on_cold` keeps the pass from replacing it. Where a parameter, a paste or a macro may supply the `(`, there
+  is no plan, or it ends (`wf_pp_plan_may_open`). In an argument that is replaced, `wf_pp_expand_range_soa` asks this behind each macro
+  (`wf_pp_call_may_go_on`): `F(G(1) T)` is a call if G leaves a macro's name and T is `(1, 2)`.
+- **What is hidden:** the names of the macros written out around a paste follow its operands in the bytecode
+  (`BUSTER_WF_BC_PASTE_HIDES`), and stay hidden while the pasted name's macro is replaced. A plan with such names isn't taken over into
+  another macro's (`wf_pp_tmpl_hides_names`), since its tokens don't show them. A call's hide set is the one that its name and its `)`
+  share, as in the general expander. clang and gcc hide a macro for a shorter time
+  ([#6635](https://github.com/buster14a/buster/issues/6635)).
+- **An empty parameter** at the edge of a longer argument of `##` (`BUSTER_WF_PP_PARAM_EDGE`) ends the plan: the paste takes the token beside it.
+- **In a batch** later units take a plan's bytecode as it is, with the marks and the hidden names, whose numbers last as long as the
+  plans do. `pp_has_split_parens` stays set for as long, so it needs no place in the plan.
+- **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, the end of `values/macro_nest.c`, the batches of `batch/paste`, which the
+  sanitizer gates run too, and the families of macros in `wf_cxx_check --generate` ([guide](cxx.md#checks)), which compares the tokens
+  with clang's.
+
 ## The form of a condition (#5916)
 
 A `#if` or `#elif` that is evaluated has to be an integer constant expression (C17 6.10.1p1), an operand that doesn't count
 (`0 && ...`) included. Its macros are expanded first, so what one puts there counts too.
 
 - **`wf_try_eval_if_flat`** reads the text of a plain line, and refuses a line that it can't read to its end. It reports nothing.
+- **A call such as glibc's `__GNUC_PREREQ (4, 3)`** is worked out in the macro's own body (`wf_ifx_scalar_call`), while each argument is
+  a number and each name in the body stands for one, so nothing is expanded. `wf_ifx_order` finds the order of up to eight operators at
+  once: it compares each one's precedence with all later ones, and a bit transpose (GFNI) puts the results in order. On the 9700X a
+  process for one small file with system headers takes 1.4 to 2.0% fewer cycles with it (#4961).
 - **What doesn't count**, behind `0 &&` and `1 ||`, has its form checked and nothing expanded (`wf_if_dead_end`): names, decimal
   numbers, operators and parentheses. A call has the form of an operand if its macro's body has it with each parameter an operand
   (`wf_pp_if_call_has_form`) and no `||` or `?:` outside its parentheses, which would take in the text before the call: `0 && F(1)`

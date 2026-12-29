@@ -442,7 +442,11 @@ static ModulesTarget modules_target(ModulesWalk* walk, CXCursor referenced)
     if (target.file != BUSTER_MODULES_NONE && walk->table->files[target.file].module != BUSTER_MODULES_NONE)
     {
         char* const name = modules_string(clang_getCursorSpelling(referenced));
-        if (target.kind == MODULES_FIELD)
+        if (target.kind == MODULES_FIELD && (name[0] == '\0' || strchr(name, '(') != NULL))
+        {
+            free(name); // a union or structure without a name: what it holds counts as the outer one's
+        }
+        else if (target.kind == MODULES_FIELD)
         {
             char* const record = modules_record(referenced);
             target.name = modules_text("%s.%s", record, name);
@@ -3707,6 +3711,7 @@ static const ModulesCase modules_cases[] = {
     { "a function made with ##, allowed", { BUSTER_MODULES_PASTE("x##_function"), BUSTER_MODULES_FIRST("FIRST_PASTE(base)()") }, 0u, NULL },
     { "a function made with ##", { BUSTER_MODULES_PASTE("x##_other"), BUSTER_MODULES_FIRST("FIRST_PASTE(second)()") }, 1u, "first uses the function second_other of second" },
     { "a field made with ##, allowed", { BUSTER_MODULES_PASTE("x##ly"), BUSTER_MODULES_FIRST("state->FIRST_PASTE(ear)") }, 0u, NULL },
+    { "a field in a structure in a union, neither with a name", { { "state.h", "    int late;\n", "    union { struct { int late; int later; }; long both; };\n" }, BUSTER_MODULES_FIRST("state->late") }, 1u, "first uses the field State.late of second" },
     { "a field made with ##", { BUSTER_MODULES_PASTE("x##te"), BUSTER_MODULES_FIRST("state->FIRST_PASTE(la)") }, 1u, "first uses the field State.late of second" },
     { "## between two parameters", { { "first.c", "// top\n", "#define FIRST_PASTE(x, y) x##y\n" } }, 1u, "first.c:6: ## joins nothing but parameters" },
     // offsetof.

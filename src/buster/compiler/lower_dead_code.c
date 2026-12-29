@@ -20,7 +20,6 @@
 #include <buster/compiler/engine.h>
 
 BUSTER_WF_COLD static uint32_t wf_whole_stmt_end_cold(WfEngine* eng, uint32_t p, uint32_t end);
-BUSTER_WF_COLD static uint32_t wf_fn_body_end_cold(const WfTile* tile, uint32_t p);
 BUSTER_WF_PRESERVE_COLD_OZ static uint64_t wf_close_single_stmt_ctrl_cold(WfEngine* eng, uint32_t p, uint32_t body_end, uint32_t ctrl_sp);
 #if BUSTER_WF_OPT_CODEGEN
 BUSTER_WF_COLD static void wf_opt_note_reference_cold(uint32_t id);
@@ -116,7 +115,7 @@ static inline void wf_clear_section(uint8_t* bytes, uint32_t from, uint32_t to)
 BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_obj_rewind(WfEngine* eng, const WfObjMark* m)
 {
-    wf_clear_section(eng->rodata, m->rodata_used, eng->rodata_used);
+    wf_rodata_rewind(eng, m->rodata_used);
     wf_clear_section(eng->data_sec, m->data_used, eng->data_used);
     wf_clear_section(eng->tdata, m->tdata_used, eng->tdata_used);
     bool renamed = false; // a symbol with a name of its own: an asm label's
@@ -149,7 +148,6 @@ static void wf_obj_rewind(WfEngine* eng, const WfObjMark* m)
         }
     }
     eng->text_used = m->text_used;
-    eng->rodata_used = m->rodata_used;
     eng->data_used = m->data_used;
     eng->bss_used = m->bss_used;
     eng->tdata_used = m->tdata_used;
@@ -366,55 +364,30 @@ static uint32_t wf_next_case_cold(WfEngine* eng, uint32_t p, uint32_t end)
     return p;
 }
 
-// The token behind the first `goto` or `&&` among the N <= 64 tokens at FROM that names the label NAME, or 0. IN_BODY gets whether
-// the tokens are all in the function's body; those beyond its end aren't looked at.
-static inline __attribute__((always_inline)) uint32_t wf_label_named_in(const WfTile* tile, uint32_t name, uint32_t from, uint32_t n, bool* in_body)
-{
-    const __mmask64 in = n == 64u ? ~UINT64_C(0) : (UINT64_C(1) << n) - 1u;
-    const __m512i k = _mm512_maskz_loadu_epi8(in, tile->kind + from);
-    const __mmask64 next = _mm512_mask_cmpeq_epi8_mask(in, _mm512_maskz_loadu_epi8(in, tile->kind + from + 1u), _mm512_set1_epi8((char)WF_TOK_IDENT));
-    const __m512i depth = _mm512_maskz_loadu_epi8(in, tile->brace_depth + from);
-    const uint64_t out = _mm512_mask_testn_epi8_mask(in, depth, depth);
-    const uint64_t body = out == 0u ? ~UINT64_C(0) : (out & -out) - 1u;
-    uint64_t names = (_mm512_mask_cmpeq_epi8_mask(next, k, _mm512_set1_epi8((char)WF_TOK_KW_GOTO)) |
-                      _mm512_mask_cmpeq_epi8_mask(next, k, _mm512_set1_epi8((char)WF_TOK_LAND))) &
-                     body;
-    uint32_t result = 0u;
-    while (names != 0u && result == 0u)
-    {
-        const uint32_t at = from + (uint32_t)__builtin_ctzll(names);
-        result = tile->data[at + 1u] == name ? at + 1u : 0u;
-        names = _blsr_u64(names);
-    }
-    *in_body = out == 0u;
-    return result;
-}
-
-// Whether a `goto` or a `&&` that has been read names the label NAME. Each has made an entry for it, also one that can't run.
+// An earlier reference has made an entry even when it can't run. Later references include &&name.
 BUSTER_WF_PRESERVE_END_COLD_OZ
-static bool wf_label_named_before_cold(const WfEngine* eng, uint32_t name)
+static bool wf_label_named_before_cold(WfEngine* eng, uint32_t id)
 {
     bool found = false;
-    for (uint32_t i = 0u; i < eng->goto_label_count && !found; i += 1u)
+    if (eng->goto_label_count != 0u && eng->jumps.end != 0u)
     {
-        found = eng->goto_labels[i].ident_id == name;
+        const uint32_t slot = wf_jump_name_cold(eng, id)->cc_slot;
+        found = slot < eng->goto_label_count && eng->goto_labels[slot].ident_id == id;
     }
     return found;
 }
 
-// Whether one from token AT on, in the same function, does.
 BUSTER_WF_PRESERVE_END_COLD_OZ
-static bool wf_label_named_behind_cold(const WfTile* tile, uint32_t name, uint32_t at)
+static bool wf_label_named_behind_cold(WfEngine* eng, uint32_t id, uint32_t at)
 {
-    uint32_t found = 0u;
-    bool body = true;
-    while (body && found == 0u && at < tile->count)
+    bool found = false;
+    if (at < eng->jumps.end)
     {
-        const uint32_t n = tile->count - at < 64u ? tile->count - at : 64u;
-        found = wf_label_named_in(tile, name, at, n, &body);
-        at += n;
+        (void)wf_jump_origins_cold(eng);
+        const WfJumpName* const name = wf_jump_name_cold(eng, id);
+        found = name->last >= at || name->address >= at;
     }
-    return found != 0u;
+    return found;
 }
 
 // Whether something outside the statements [s, e) can jump into them: a switch around them, or a goto or a `&&` that names a
@@ -437,7 +410,7 @@ static bool wf_dead_entered_cold(WfEngine* eng, uint32_t s, uint32_t e)
         scan.block[0] = 1u;
         for (uint32_t l = wf_next_label_cold(kinds, &scan); l < e && !entered; l = wf_next_label_cold(kinds, &scan))
         {
-            entered = wf_label_named_before_cold(eng, tile->data[l]) || wf_label_named_behind_cold(tile, tile->data[l], e);
+            entered = wf_label_named_before_cold(eng, tile->data[l]) || wf_label_named_behind_cold(eng, tile->data[l], e);
         }
     }
     return entered;
@@ -663,11 +636,11 @@ static WfLaterCase wf_later_case_cold(WfEngine* eng, uint32_t p)
             result = clear ? WF_LATER_CASE_NONE : WF_LATER_CASE_UNSURE;
             if (clear)
             {
-                const int64_t val = wf_eval_const_expr_cold(eng, q, end, &q);
+                const int64_t val = wf_const_count_cold(eng, q, end, WF_CONTEXT_CASE, &q);
                 int64_t hi = val;
                 if (q + 3u < end && kinds[q] == WF_TOK_DOT)
                 {
-                    hi = wf_eval_const_expr_cold(eng, q + 3u, end, &q);
+                    hi = wf_const_count_cold(eng, q + 3u, end, WF_CONTEXT_CASE, &q);
                 }
                 result = wf_switch_chooses(eng, val, hi) ? WF_LATER_CASE_HAS_IT : WF_LATER_CASE_NONE;
             }
@@ -794,7 +767,7 @@ static bool wf_sc_reduce_known_cold(WfEngine* eng, uint64_t saved, uint32_t sc, 
     {
         if (decided)
         {
-            if ((wf_val_type(v) & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
+            if ((wf_val_type(v) & BUSTER_WF_TY_PTR_MASK) == 0u && (wf_val_type(v) & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) != 0u)
             {
                 // It can't run, but like any operand it has to convert to a truth value (C17 6.5.13p2, 6.5.14p2).
                 (void)wf_emit_cast_cold(eng, v, wf_ty_bool(), WF_REG_RAX);
@@ -831,6 +804,10 @@ static WfVal wf_cond_chosen_cold(WfEngine* eng, WfVal v, uint32_t other, bool se
     if (wf_ty_is_plain_void(vty) || wf_ty_is_plain_void(other))
     {
         result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, BUSTER_WF_TY_VOID, 0);
+    }
+    else if (BUSTER_UNLIKELY(wf_arms_are_odd(tty, fty)) && wf_arms_invalid_cold(eng, wf_ty_promote_bitfield(tty), wf_ty_promote_bitfield(fty)))
+    {
+        result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
     }
     else if (wf_ty_tern_in_memory(tty) || wf_ty_tern_in_memory(fty))
     {

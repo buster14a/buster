@@ -95,10 +95,10 @@ which decides a hosted cache's key seeds the new entry
   - the vector pool, one item per configuration (#5464; it replaced the
     `native` plain row, and the `x86-64` rows are gone with the scalar host,
     #2924);
-  - the Wavefront gates' items `w1`, `w2`, `m1` and `t1` in the drawn `wavefront`
-    row (#5466, #5467, #5966; a pull request runs `w1` and `w2` alone, without
+  - the Wavefront gates' items `w1` to `w3`, `m1` and `t1` in the drawn `wavefront`
+    row (#5466, #5467, #5966; a pull request runs `w1` to `w3` alone, without
     the `calls` gate and without `w1`'s comparison with the AVX2 version);
-  - the same gates for the AVX2 version, `v3-1` to `v3-4` in `hosts.yml`, and
+  - the same gates for the AVX2 version, `v3-1` to `v3-4` and `v3-6` in `hosts.yml`, and
     `fw1`'s campaign, `v3-5` (#6270; [not on a pull
     request](../ci.md#queue-only-checks));
   - the performance readers' one job and the CI glue fixtures (#5464);
@@ -110,9 +110,11 @@ which decides a hosted cache's key seeds the new entry
 
   It takes its own run-id concurrency group. Like a pull request's run, it
   stops at its first failure (the owner's choice on 2026-11-12):
-  - its tests, fuzz items and Wavefront gates wait for both policy and
-    verified tool preparation. Preparation can start as soon as the selector
-    and evidence jobs admit hosted work;
+  - its tests, fuzz items and Wavefront gates wait for the selector, the
+    policy and verified tool preparation. All three start with the run. The
+    preparation used to follow the selector, and the gates of a candidate and
+    of a pull request began about 22 s later for it (30 runs each, December
+    2026);
   - its rows, shards, vector draws, Wavefront draws and fuzz items' draws fail
     fast, each within its own matrix, and a fuzz item stops at its first failed
     step;

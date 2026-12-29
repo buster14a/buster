@@ -708,7 +708,7 @@ BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
 {
     eng->in_files = cli->in_files;
     eng->in_file_count = cli->in_count;
-    eng->in_doubt = BUSTER_WF_IN_NAMES_UNREAD;
+    eng->in_doubt = cli->in_count > 1u ? BUSTER_WF_IN_NAMES_UNREAD | BUSTER_WF_IN_LINKS_UNKNOWN : BUSTER_WF_IN_NAMES_UNREAD;
     eng->pp_nostdinc = cli->nostdinc;
     eng->pp_strict_ansi = cli->strict_ansi;
     eng->dep_track = cli->dep_write;
@@ -909,7 +909,8 @@ BUSTER_WF_COLD_END static void wf_cli_dep_open_if_needed(WfCliDepWriter* w)
         else if (!w->is_fresh)
         {
             struct stat before;
-            w->ok = wf_may_write_over(w->eng, w->fd, is_link != 0u, &before, "the depfile is an input file", "cannot tell whether the depfile is an input file");
+            const WfOutput output = { .path = w->path, .size = w->used };
+            w->ok = wf_may_write_over(w->eng, w->fd, is_link != 0u, &before, &output, "the depfile is an input file", "cannot tell whether the depfile is an input file");
             w->before_size = w->ok && S_ISREG(before.st_mode) ? (uint64_t)before.st_size : 0u;
         }
     }
@@ -1329,8 +1330,8 @@ BUSTER_WF_COLD static void wf_cli_remove_failed_input(const WfCli* cli, const ch
 // object), then the main file, each file the unit entered (-include files among them, in hdr_cache order) and each it
 // lists unentered (dep_extra: __has_include hits, guard-skipped headers), once each. -MMD leaves out system headers
 // (dep_sys: found in a system directory or entered from a system header). -MP adds a phony rule for each header.
-// hdr_cache and dep_extra hold every such file, including those the preamble pool restored and those a replayed
-// variant stands for (its guard effects and its kept files, #5368).
+// hdr_cache and dep_extra hold every such file, including those that a replayed variant stands for (its guard effects and
+// its kept files, #5368).
 //
 // In-place contract (#5826): the rule is written directly into path without O_TRUNC and cut with ftruncate only if an
 // existing regular depfile was longer (matching wf_write_elf_file). Opening path in place matches clang 23's link

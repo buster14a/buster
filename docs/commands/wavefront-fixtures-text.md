@@ -50,7 +50,10 @@ Part of [the wavefront guide](wavefront.md).
   overflow fallback), dynamic `__LINE__` pasting, Tag-7 SIMD burst, Tag-8 fast patching, hoisted
   object/function X-list streaming, hideset disjointness, `#exp` spacing, and `__COUNTER__` exactness,
   verified at every tile target from 16 to 80. Also ([#6326](https://github.com/buster14a/buster/issues/6326)) a name that
-  `#`, `##` or an unused parameter took out of a plan, defined afterwards, and the blanks that `#` spells in a plan.
+  `#`, `##` or an unused parameter took out of a plan, defined afterwards, and the blanks that `#` spells in a plan. And
+  ([#6207](https://github.com/buster14a/buster/issues/6207)) a pasted name that one macro hands to another, a row for each place it can
+  have, and the other calls that a plan could write out wrongly. Each of these rows was wrong before, but for the ones with a name that
+  is no macro, which are there to stay in the plan.
 - `counter_if.c`: `__COUNTER__` read by `#if` and `#elif`
   ([#5317](https://github.com/buster14a/buster/issues/5317)), directly and through object-like and
   function-like macros, with text uses before, between and after; `#elif` after a false `#if`, in skipped
@@ -114,10 +117,14 @@ Part of [the wavefront guide](wavefront.md).
   that diagnostic after `32 * pp_work_cap` token steps, so an exponential macro expansion stops before spending the
   fuzzer's timeout reaching the capacity; a main-tile expansion whose output fills its segment is refused with the
   same diagnostic rather than compiled truncated (#5468). Verified at every tile target from 16
-  to 80.
+  to 80. Also a macro whose own parentheses don't match, `3) + (4`, handed to another
+  ([#6207](https://github.com/buster14a/buster/issues/6207)): it has to be this unit's first one.
 - `pragma_in_body.c` ([#6124](https://github.com/buster14a/buster/issues/6124)): `#pragma STDC` and `#pragma pack` inside
   functions, one of them in a body that the optimizer leaves to `-O0`'s code, and the declarations after such functions
   ([#6139](https://github.com/buster14a/buster/issues/6139)). `unity.c` has them in functions that a unity unit keeps back. See [the language guide](wavefront-language.md#pragmas-in-a-captured-body).
+- `stringize_escape.c` ([#5917](https://github.com/buster14a/buster/issues/5917)): backslashes outside of literals in the operand of
+  `#`. Each stays alone (C17 6.10.3.2p2), so `#` of `\n` is a newline and of `\u00e9` an é; both were spelled with two.
+  clang and gcc drop one that would take the closing quote.
 - `ucn.c` ([#5345](https://github.com/buster14a/buster/issues/5345)): string literal escapes and prefixes. A
   `\u`/`\U` escape is its code point's UTF-8 in a narrow or `u8` literal (`wf_unescape_str_cold`); a wide
   literal is decoded from its source straight to code units (`wf_unescape_wide_cold`): a source character or
@@ -126,7 +133,13 @@ Part of [the wavefront guide](wavefront.md).
   `char16_t`, `char32_t` and `wchar_t` arrays (static, thread-local, local, members, rows, sized and unsized),
   `.rodata` pointers (aligned to the unit, `wf_emit_wide_str_cold`), `sizeof` and folded subscripts all take
   the same units. Adjacent pieces with two encoding prefixes and a `\x` too wide for its unit fail with a
-  diagnostic, as clang refuses them; the `values` suite compiles one-line units for both. Character constants are
+  diagnostic, as clang refuses them; the `values` suite compiles one-line units for both. So do a `\x` without
+  digits, a `\u` or `\U` that is cut short or names a character that C17 6.4.3 doesn't allow, and a wide literal's
+  source character that isn't UTF-8 ([#5917](https://github.com/buster14a/buster/issues/5917)): `wf_ucn_error` has the rule for
+  character constants, too. `wf_check_strs_cold` decodes the literals that nothing reads: a `_Generic`'s other associations, a
+  `_Static_assert`'s message and what the typer passes over. One that is only stringized or dropped is never decoded.
+  A `static inline` function's body that nothing needs isn't read, an attribute's text that the engine ignores and an
+  `asm` clobber aren't either. Character constants are
   decoded by the lexer's `wf_scan_char`, not here ([#5419](https://github.com/buster14a/buster/issues/5419)).
 - `char_const.c` ([#5419](https://github.com/buster14a/buster/issues/5419)): character constants in
   expressions, case labels, static initializers, enumerators, macro bodies and `#if`, LF and CRLF. A `\x` or octal
@@ -262,7 +275,7 @@ Part of [the wavefront guide](wavefront.md).
   - **The limits,** both refused by name: a name has at most 65,535 characters, since its length has 16 bits, and a string
     that `#` makes has to fit in the source arena.
   - **`wf_vl_long_names`** writes units with names of 65,535 characters in the source and in a header that each includes
-    twice. Alone, in a batch, in reverse and without the preamble pool they give the same objects, which link with clang's
+    twice. Alone, in a batch, in reverse and with `--no-demand` they give the same objects, which link with clang's
     harness.
   - **C++:** `src/samples/compiler/cxx/text-long.cpp` has raw strings and prefixes of those lengths.
 - `str_lit.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a literal the engine keeps in its

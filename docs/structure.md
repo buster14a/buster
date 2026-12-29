@@ -293,7 +293,7 @@ Each step changes its guides in the same pull request. Every new check first fai
 | **Mod 8** | Mod 7 | Functions and types renamed with the same tool and map, `cmake/BusterLdStartOrder.txt` included | *Code* is the same. No name clashes in any program |
 | **Mod 9** | Mod 5 | Clean and edited builds timed on the 9700X with and without the IR splitters | The owner has the result, and they are kept or deleted |
 | **Mod 10** | Mod 7 | The prune, and the check for dead code with its list. `docs/commands/build.md` rewritten, the module rules in `docs/coding-style.md` | The check fails on a planted function and on a stale entry of the list |
-| **Mod 11** | Mod 5 | Two studies as issues: the engine fully on shared modules, and one `buster` file | Both are filed, each to be closed only with a measured recommendation |
+| **Mod 11** | Mod 5 | A study as an issue: the engine fully on shared modules. The second one, one `buster` file, has become [step 1 of one-process builds](one-process-builds.md#the-steps) ([#6704](https://github.com/buster14a/buster/issues/6704)) by the owner's decision of December 28 | It is filed, to be closed only with a measured recommendation |
 
 - **Every pull request passes the whole inventory before it merges.** `build/compiler` stays from Mod 4 on, built from
   the modules, with the same command names for its callers in CI and the tools.

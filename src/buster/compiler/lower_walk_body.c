@@ -7,7 +7,7 @@
 
 // An expression statement: the expression and its `;`. The IR's walk may have read its first operand already, so it starts at START.
 #if BUSTER_WF_WALK_IR
-static inline __attribute__((always_inline)) uint32_t wf_sink_stmt_expr(WfEngine* eng, WfB1SinkCtx* sink, const uint8_t* restrict kinds, uint32_t start, uint32_t p, uint32_t body_end)
+static inline __attribute__((always_inline)) uint32_t wf_sink_stmt_expr(WfEngine* eng, WfB1SinkCtx* sink, const uint8_t* restrict kinds, uint32_t start, uint32_t p)
 #else
 static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine* eng, const uint8_t* restrict kinds, uint32_t p, uint32_t ctrl_st)
 #endif
@@ -16,7 +16,7 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
     const uint32_t before = p;
     const WfB1Val ev = wf_sink_walk_expr(eng, p, 0x40u);
     uint32_t result = sink->expr_next_p;
-    wf_sink_stmt_value(sink, kinds, ev, start, result, body_end);
+    wf_sink_discard(sink, ev, start, result);
     wf_sink_end_no_return(sink);
     if (BUSTER_LIKELY(kinds[result] == WF_TOK_SEMI))
     {
@@ -47,7 +47,7 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
 }
 
 #if BUSTER_WF_WALK_IR
-#define BUSTER_WF_WALK_STMT_EXPR() wf_sink_stmt_expr(eng, sink, kinds, p, p, body_end)
+#define BUSTER_WF_WALK_STMT_EXPR() wf_sink_stmt_expr(eng, sink, kinds, p, p)
 // A statement that can be reached gets a block where the one before it ended in a jump.
 #define BUSTER_WF_WALK_OPEN()               \
     do                                      \
@@ -157,17 +157,13 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 const WfB1Val ev = wf_sink_eval_direct_call(sink, id, &p);
                 if (BUSTER_LIKELY(kinds[p] == WF_TOK_SEMI))
                 {
-                    if (BUSTER_UNLIKELY(sink->stmt_depth != 0u))
-                    {
-                        sink->stmt_last_val = ev;
-                    }
                     wf_sink_end_no_return(sink);
                     p += 1u;
                 }
                 else if (BUSTER_LIKELY(*refused_ptr == 0u))
                 {
                     sink->pre_vtop = ev;
-                    p = wf_sink_stmt_expr(eng, sink, kinds, start, p, body_end);
+                    p = wf_sink_stmt_expr(eng, sink, kinds, start, p);
                 }
             }
             else if ((k1 == WF_TOK_IDENT || k1 == WF_TOK_STAR || k1 == WF_TOK_KW_CONST) &&
@@ -191,7 +187,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             if (BUSTER_UNLIKELY(wf_bind_sym_kind(lb) == WF_SYM_TYPEDEF))
             {
                 // `F f;` through a function typedef declares a function: the cold path binds it (#5740).
-                next = BUSTER_UNLIKELY(wf_ty_is_fn_type(wf_val_type(lb)) && k1 == WF_TOK_IDENT) ? wf_lower_local_decl_cold(eng, p)
+                next = BUSTER_UNLIKELY(wf_ty_is_fn_type(wf_val_type(lb)) && k1 == WF_TOK_IDENT) ? wf_lower_local_decl_cold(eng, p, false)
                                                                                     : wf_stmt_local_decl_warm(eng, p);
             }
             else if (k1 == WF_TOK_ASSIGN && kinds[p + 3u] == WF_TOK_SEMI &&
@@ -201,7 +197,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 const uint32_t lv_lo = (uint32_t)lb;
                 const uint32_t lty = lv_lo >> 8;
                 const uint32_t lsz = (lty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (lty & 3u);
-                const uint32_t lrm = (lty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
+                const uint32_t lrm = (lty & BUSTER_WF_TY_PTR_MASK) != 0u ? eng->ptr_assign_cold : ~7u;
                 const bool l_is_reg = (lv_lo & BUSTER_WF_VAL_LVAL) == 0u;
                 if (BUSTER_LIKELY(wf_bind_is_fast(lb) && (lty & lrm) == 0u && (!l_is_reg || lsz >= 2u)))
                 {
@@ -403,10 +399,11 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 else if (kinds[p] == WF_TOK_IDENT && kinds[p + 1u] == WF_TOK_SEMI && wf_bind_is_fast(eng->binds[datas[p]]))
                 {
                     rv = eng->binds[datas[p++]];
+                    rv = BUSTER_UNLIKELY(wf_has_atomic_objects(eng)) ? wf_emit_atomic_read_cold(eng, rv) : rv;
                 }
                 else
                 {
-                    const WfExprOut er = wf_eval_expr(eng, p, 0xc0u);
+                    const WfExprOut er = wf_eval_value(eng, p, 0xc0u);
                     rv = er.v;
                     p = er.next_p;
                 }
@@ -421,7 +418,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                                       ((fty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)) != 0u ||
                                        (fty & (BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == BUSTER_WF_TY_I128);
                 const uint32_t rbad = (rty & BUSTER_WF_TY_PTR_MASK) == 0u &&
-                                      ((rty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)) != 0u ||
+                                      ((rty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED | BUSTER_WF_TY_VOID)) != 0u ||
                                        (rty & (BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == BUSTER_WF_TY_I128);
                 if (BUSTER_UNLIKELY(fbad != 0u || rbad != 0u))
                 {
@@ -456,7 +453,8 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             {
                 wf_cleanup_return_cold(eng);
             }
-            if (p < body_end || eng->fn_return_jumps || cleanups)
+            // The epilogue follows a body's last statement, unless that is the body of a loop without braces.
+            if (p < body_end || eng->fn_return_jumps || cleanups || ((uint8_t)ctrl_st == 255u && wf_loop_goes_on_cold(eng, ctrl_st >> 8)))
             {
                 if (BUSTER_UNLIKELY(eng->fn_return_jumps))
                 {

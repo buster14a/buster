@@ -38,6 +38,15 @@
 #include <time.h>
 #include <unistd.h>
 #include <x86intrin.h>
+// The sanitizers' own, which os.h includes too: inside the attribute below their functions would become internal (docs/structure.md).
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(leak_sanitizer)
+#include <sanitizer/lsan_interface.h>
+#endif
+#if __has_feature(memory_sanitizer) || __has_feature(thread_sanitizer)
+#include <sanitizer/linux_syscall_hooks.h>
+#endif
+#endif
 #include "base.h"
 
 #pragma clang diagnostic push
