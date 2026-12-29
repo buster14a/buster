@@ -14299,6 +14299,34 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
     return result;
 }
 
+#if !BUSTER_WF_CXX
+// The answer to the query that stands at s[at] in a #if, such as `__has_feature(modules)`, if its operand is one name, and where it ends.
+// Those for headers are left to the general evaluator.
+BUSTER_WF_COLD
+static bool wf_pp_if_query_value_cold(WfEngine* eng, const uint8_t* s, uint32_t at, uint32_t n, uint32_t* end, int64_t* out)
+{
+    const uint32_t ids[BUSTER_WF_IF_QUERIES] = { 0u, 0u, eng->has_feature_id, eng->has_extension_id, eng->has_attribute_id, eng->has_builtin_id };
+    const uint32_t name_end = wf_name_end_padded(s, at, n);
+    const uint32_t query = wf_if_query_cold(s + at, name_end - at);
+    const uint32_t behind = query >= 2u && query != UINT32_MAX ? wf_if_dead_query_cold(eng, s, at, n) : 0u;
+    if (behind != 0u)
+    {
+        *out = 0;
+        *end = behind;
+        if (query < BUSTER_WF_IF_QUERIES)
+        {
+            const uint32_t operand = wf_if_skip_ws(s, wf_if_skip_ws(s, name_end, n) + 1u, n);
+            const WfPpTok token = {
+                .kind = WF_TOK_IDENT,
+                .data = wf_intern_str_cold(eng, s + operand, wf_name_end_padded(s, operand, n) - operand),
+            };
+            *out = wf_pp_eval_has_query_cold(eng, ids[query], &token, 0u, 1u);
+        }
+    }
+    return behind != 0u && !eng->failed;
+}
+#endif
+
 // A query of a #if (`__has_include`, `__has_attribute` and the like) whose operand is missing or malformed (#5916). Returns true, so
 // that the caller reads on.
 BUSTER_WF_COLD_END
