@@ -761,7 +761,7 @@ struct WfOptReader
 // it, so that both drivers say the same. An error in a caller comes first, as in buster-cc, which reads callers before
 // callees. If that copy finds none, the function is refused like one that B1 can't do.
 BUSTER_WF_COLD
-static void wf_opt_codegen_word_error(const WfOptReader* c, const uint32_t* fns, uint32_t at, uint32_t diag_mark)
+static void wf_opt_codegen_word_error(const WfOptReader* c, const uint32_t* fns, uint32_t at, WfDiagMark diag_mark)
 {
     WfOptCodegen* const cg = c->cg;
     WfEngine* const eng = c->eng;
@@ -821,7 +821,7 @@ static void wf_opt_codegen_read(void* data, const uint32_t* fns, uint32_t at)
     eng->tile->kind = c->own_kind;
     eng->tile->data = c->own_data;
     const WfOptMark mark = wf_opt_codegen_mark(eng, fn->name_id);
-    const uint32_t diag_mark = wf_diag_mark(eng);
+    const WfDiagMark diag_mark = wf_diag_mark(eng);
     const uint32_t funcs = cg->mod.func_count;
     if (mc->inl.fns != NULL && mc->inl.fns[fi].state == WF_INL_OPEN)
     {

@@ -1077,7 +1077,7 @@ static void wf_diag_sift_down(WfDiagMsg* arr, uint32_t root, uint32_t end)
     arr[cur] = val;
 }
 
-// Iterative heapsort (no recursion, no qsort dependency outside cc_glibc.allow) for deterministic warning order.
+// Iterative heapsort (no recursion, no qsort dependency outside cc_glibc.allow) for deterministic per-file order.
 BUSTER_WF_DIAG_COLD
 static void wf_diag_heapsort_cold(WfDiagMsg* arr, uint32_t n)
 {
@@ -1097,13 +1097,15 @@ static void wf_diag_heapsort_cold(WfDiagMsg* arr, uint32_t n)
     }
 }
 
-// Publishes pending unit warnings in deterministic source order with O(file_size) monotonic line counting.
+// Publishes pending unit warnings in deterministic per-file order (main file first, then headers by unit span
+// index, ascending byte offset within each file) with O(file_size) monotonic line counting.
 BUSTER_WF_DIAG_COLD BUSTER_MAYBE_UNUSED
 static void wf_cli_write_warnings_cold(FILE* out, const WfEngine* eng, const char* path, const char* request)
 {
     WfDiagBuf* const buf = eng->diag_buf;
-    if (buf != NULL && buf->count != 0u)
+    if (buf != NULL && (buf->count != 0u || buf->overflow_count != 0u))
     {
+        const WfDiagSrcMap* const sm = eng->diag_src;
         const uint32_t n = buf->count;
         wf_diag_heapsort_cold(buf->msgs, n);
         int32_t cur_file = -2;
@@ -1115,11 +1117,11 @@ static void wf_cli_write_warnings_cold(FILE* out, const WfEngine* eng, const cha
             const WfDiagMsg* const m = &buf->msgs[i];
             const char* fpath = path;
             uint32_t fpath_len = (uint32_t)strlen(path);
-            if (m->file_hdr >= 0 && (uint32_t)m->file_hdr < eng->hdr_cache_count)
+            if (m->file_hdr >= 0 && sm != NULL && (uint32_t)m->file_hdr < sm->count)
             {
-                const WfHdrCacheEntry* const ce = &eng->hdr_cache[m->file_hdr];
-                fpath = (const char*)(eng->src_arena + ce->path_off);
-                fpath_len = ce->path_len;
+                const WfDiagSrcSpan* const sp = &sm->spans[m->file_hdr];
+                fpath = (const char*)(eng->src_arena + sp->path_off);
+                fpath_len = sp->path_len;
             }
             if (m->file_hdr != cur_file)
             {
@@ -1130,10 +1132,10 @@ static void wf_cli_write_warnings_cold(FILE* out, const WfEngine* eng, const cha
                     cur_off = eng->inc_stack[0].src_start;
                     cur_end = eng->inc_stack[0].src_end;
                 }
-                else if ((uint32_t)m->file_hdr < eng->hdr_cache_count)
+                else if (sm != NULL && (uint32_t)m->file_hdr < sm->count)
                 {
-                    cur_off = eng->hdr_cache[m->file_hdr].src_start;
-                    cur_end = eng->hdr_cache[m->file_hdr].src_end;
+                    cur_off = sm->spans[m->file_hdr].src_start;
+                    cur_end = sm->spans[m->file_hdr].src_end;
                 }
                 else
                 {
@@ -1170,7 +1172,16 @@ static void wf_cli_write_warnings_cold(FILE* out, const WfEngine* eng, const cha
         }
         if (buf->overflow_count != 0u)
         {
-            fprintf(out, "%s: warning: %u additional diagnostics suppressed\n", path, buf->overflow_count);
+            if (request != NULL)
+            {
+                fprintf(out, "%s: warning: [request %s] %u additional diagnostic(s) exceeded buffer capacity\n",
+                        path, request, buf->overflow_count);
+            }
+            else
+            {
+                fprintf(out, "%s: warning: %u additional diagnostic(s) exceeded buffer capacity\n",
+                        path, buf->overflow_count);
+            }
         }
     }
 }
@@ -1179,7 +1190,7 @@ static void wf_cli_write_warnings_cold(FILE* out, const WfEngine* eng, const cha
 static inline __attribute__((always_inline)) BUSTER_MAYBE_UNUSED void wf_cli_publish_warnings(
     const WfEngine* eng, const char* path, const char* request)
 {
-    if (BUSTER_UNLIKELY(eng->diag_buf != NULL && eng->diag_buf->count != 0u))
+    if (BUSTER_UNLIKELY(eng->diag_buf != NULL && (eng->diag_buf->count != 0u || eng->diag_buf->overflow_count != 0u)))
     {
         wf_libc_need();
         wf_cli_write_warnings_cold(stderr, eng, path, request);
@@ -1190,20 +1201,25 @@ BUSTER_WF_DIAG_COLD BUSTER_MAYBE_UNUSED
 static void wf_cli_write_error(FILE* out, WfEngine* eng, const char* path, const char* reason, const char* request)
 {
     const WfDiagErrSite* const es = eng->diag_buf != NULL ? &eng->diag_buf->err : NULL;
+    const WfDiagSrcMap* const sm = eng->diag_src;
     if (eng->failed && es != NULL && es->valid && es->file_hdr >= 0 &&
-        (uint32_t)es->file_hdr < eng->hdr_cache_count && es->line != 0u &&
+        sm != NULL && (uint32_t)es->file_hdr < sm->count && es->line != 0u &&
         es->message != NULL && (reason == es->message || strcmp(reason, es->message) == 0))
     {
-        const WfHdrCacheEntry* const ce = &eng->hdr_cache[es->file_hdr];
-        const char* const hpath = (const char*)(eng->src_arena + ce->path_off);
+        const WfDiagSrcSpan* const sp = &sm->spans[es->file_hdr];
+        const char* const hpath = (const char*)(eng->src_arena + sp->path_off);
         if (request != NULL)
         {
-            fprintf(out, "%.*s:%u: error: [request %s] %s\n", (int)ce->path_len, hpath, es->line, request, es->message);
+            fprintf(out, "%.*s:%u: error: [request %s] %s\n", (int)sp->path_len, hpath, es->line, request, es->message);
         }
         else
         {
-            fprintf(out, "%.*s:%u: error: %s\n", (int)ce->path_len, hpath, es->line, es->message);
+            fprintf(out, "%.*s:%u: error: %s\n", (int)sp->path_len, hpath, es->line, es->message);
         }
+    }
+    else if (eng->failed && eng->fail_from_diag && eng->diag_buf == NULL && strncmp(reason, "line ", 5u) != 0)
+    {
+        wf_diag_print(out, path, request, 0u, reason);
     }
     else if (eng->failed && eng->in_file == path && eng->src_len != 0u && reason == eng->fail_reason && wf_diag_source_error(reason))
     {

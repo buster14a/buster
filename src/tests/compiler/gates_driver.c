@@ -1730,6 +1730,265 @@ static void wf_dr_pedantic(WfFx* fx)
             wf_dr_same(fx, opt_driver, "__extension__ non-bleed parity cc vs opt", "ped/nobleed_0.log", "ped/nobleed_1.log");
         }
     }
+
+    // 9. Mixed user/system header occurrence identity, cold/batch replay parity, system forwarding, and #include_next (#6493).
+    {
+        static const WfDrFile mix_files[] = {
+            { "ped/mix/shared/un.h",
+              "#ifdef MIX_A\n"
+              "#define MIX_MAC_A sizeof(void)\n"
+              "static inline int mix_fn_a(void) { return (int)sizeof(void); }\n"
+              "#endif\n"
+              "#ifdef MIX_B\n"
+              "#define MIX_MAC_B sizeof(void)\n"
+              "static inline int mix_fn_b(void) { return (int)sizeof(void); }\n"
+              "#endif\n"
+              "#ifdef MIX_C\n"
+              "static inline int mix_fn_c(void) { return (int)sizeof(void); }\n"
+              "#endif\n" },
+            { "ped/mix/sys_then_usr.c",
+              "#define MIX_A\n"
+              "#include <un.h>\n"
+              "#undef MIX_A\n"
+              "#define MIX_B\n"
+              "#include \"un.h\"\n"
+              "#undef MIX_B\n"
+              "int f(void) { return (int)MIX_MAC_A + mix_fn_a() + (int)MIX_MAC_B + mix_fn_b(); }\n" },
+            { "ped/mix/usr_then_sys.c",
+              "#define MIX_A\n"
+              "#include \"un.h\"\n"
+              "#undef MIX_A\n"
+              "#define MIX_B\n"
+              "#include <un.h>\n"
+              "#undef MIX_B\n"
+              "#define MIX_C\n"
+              "#include <un.h>\n"
+              "#undef MIX_C\n"
+              "int f(void) { return (int)MIX_MAC_A + mix_fn_a() + (int)MIX_MAC_B + mix_fn_b() + mix_fn_c(); }\n" },
+            { "ped/mix/shared/gh.h",
+              "#ifndef MIX_GH_H\n"
+              "#define MIX_GH_H\n"
+              "enum { GH_E = sizeof(void) };\n"
+              "static inline int gh_fn(void) { return (int)sizeof(void); }\n"
+              "#endif\n" },
+            { "ped/mix/b_sys.c", "#include <gh.h>\nint b_sys(void) { return GH_E + gh_fn(); }\n" },
+            { "ped/mix/b_usr.c", "#include \"gh.h\"\nint b_usr(void) { return GH_E + gh_fn(); }\n" },
+            { "ped/mix/b_sys2.c", "#include <gh.h>\nint b_sys2(void) { return GH_E + gh_fn(); }\n" },
+            { "ped/mix/b_usr2.c", "#include \"gh.h\"\nint b_usr2(void) { return GH_E + gh_fn(); }\n" },
+            { "ped/mix/usr/uonly.h", "static inline int uonly_fn(void) { return (int)sizeof(void); }\n" },
+            { "ped/mix/sys/sys_fwd.h", "#include \"uonly.h\"\nstatic inline int sys_fwd_fn(void) { return uonly_fn(); }\n" },
+            { "ped/mix/fwd_sys.c", "#include <sys_fwd.h>\nint fwd_s(void) { return sys_fwd_fn(); }\n" },
+            { "ped/mix/fwd_usr.c", "#include \"uonly.h\"\nint fwd_u(void) { return uonly_fn(); }\n" },
+            { "ped/mix/fwd_sys2.c", "#include <sys_fwd.h>\nint fwd_s2(void) { return sys_fwd_fn(); }\n" },
+            { "ped/mix/usr/uwrap.h",
+              "#ifndef UWRAP_H\n"
+              "#define UWRAP_H\n"
+              "#include_next <uwrap.h>\n"
+              "static inline int uwrap_fn(void) { return (int)sizeof(void); }\n"
+              "#endif\n" },
+            { "ped/mix/sys/uwrap.h", "static inline int swrap_fn(void) { return (int)sizeof(void); }\n" },
+            { "ped/mix/sys/snext.h", "#include_next <snext.h>\nstatic inline int snext1(void) { return (int)sizeof(void); }\n" },
+            { "ped/mix/sys2/snext.h", "static inline int snext2(void) { return (int)sizeof(void); }\n" },
+            { "ped/mix/next_u1.c", "#include \"uwrap.h\"\nint nu1(void) { return uwrap_fn() + swrap_fn(); }\n" },
+            { "ped/mix/next_u2.c", "#include \"uwrap.h\"\nint nu2(void) { return uwrap_fn() + swrap_fn(); }\n" },
+            { "ped/mix/next_s1.c", "#include <snext.h>\nint ns1(void) { return snext1() + snext2(); }\n" },
+            { "ped/mix/next_s2.c", "#include <snext.h>\nint ns2(void) { return snext1() + snext2(); }\n" },
+        };
+        static const char* const stds[2] = { "-std=c17", "-std=gnu17" };
+        wf_dr_write_files(fx, mix_files, BUSTER_WF_FX_COUNT(mix_files));
+
+        for (uint32_t di = 0u; di < ndrv; di += 1u)
+        {
+            for (uint32_t si = 0u; si < 2u; si += 1u)
+            {
+                // 9a. Same physical header included as both <un.h> (system) and "un.h" (user) in one TU, both orders.
+                wf_dr_write(fx, "ped/mix/stu.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/mix/stu.d", "STALE_DEP");
+                if (wf_dr_need(fx, "ped/mix sys_then_usr -pedantic", drivers[di], "ped/mix",
+                               "%s %s -pedantic -iquote shared -isystem shared -MD -MF stu.d -c sys_then_usr.c -o stu.o",
+                               verify_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 2u || !wf_file_has(fx->log, "sys_then_usr.c:7: warning:") ||
+                        !wf_file_has(fx->log, "shared/un.h:7: warning:") || wf_file_has(fx->log, "shared/un.h:3:") ||
+                        !wf_dr_is_elf_object(fx, "ped/mix/stu.o") || !wf_file_has(wf_dr_at(fx, "ped/mix/stu.d"), "stu.o:"))
+                    {
+                        wf_fx_fail(fx, "%s %s sys_then_usr: expected 2 warnings (line 7 + un.h:7) and fresh outputs, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                wf_dr_write(fx, "ped/mix/stu.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/mix/stu.d", "STALE_DEP");
+                wf_dr_refuse(fx, rule_msg, drivers[di], "ped/mix",
+                             "%s %s -pedantic-errors -iquote shared -isystem shared -MD -MF stu.d -c sys_then_usr.c -o stu.o",
+                             verify_flags[di], stds[si]);
+                wf_dr_need_absent(fx, "sys_then_usr stale object", "ped/mix/stu.o");
+                wf_dr_need_absent(fx, "sys_then_usr stale depfile", "ped/mix/stu.d");
+
+                wf_dr_write(fx, "ped/mix/uts.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/mix/uts.d", "STALE_DEP");
+                if (wf_dr_need(fx, "ped/mix usr_then_sys -pedantic", drivers[di], "ped/mix",
+                               "%s %s -pedantic -iquote shared -isystem shared -MD -MF uts.d -c usr_then_sys.c -o uts.o",
+                               verify_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 2u || !wf_file_has(fx->log, "usr_then_sys.c:10: warning:") ||
+                        !wf_file_has(fx->log, "shared/un.h:3: warning:") || wf_file_has(fx->log, "shared/un.h:7:") ||
+                        wf_file_has(fx->log, "shared/un.h:10:") ||
+                        !wf_dr_is_elf_object(fx, "ped/mix/uts.o") || !wf_file_has(wf_dr_at(fx, "ped/mix/uts.d"), "uts.o:"))
+                    {
+                        wf_fx_fail(fx, "%s %s usr_then_sys: expected 2 warnings (line 10 + un.h:3) and fresh outputs, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                wf_dr_write(fx, "ped/mix/uts.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/mix/uts.d", "STALE_DEP");
+                wf_dr_refuse(fx, rule_msg, drivers[di], "ped/mix",
+                             "%s %s -pedantic-errors -iquote shared -isystem shared -MD -MF uts.d -c usr_then_sys.c -o uts.o",
+                             verify_flags[di], stds[si]);
+                wf_dr_need_absent(fx, "usr_then_sys stale object", "ped/mix/uts.o");
+                wf_dr_need_absent(fx, "usr_then_sys stale depfile", "ped/mix/uts.d");
+
+                // 9b. Cold single-unit vs batch parity (both batch orders, GNU & ISO, -pedantic & -pedantic-errors).
+                if (wf_dr_need(fx, "ped/mix cold b_sys -pedantic-errors", drivers[di], "ped/mix",
+                               "%s %s -pedantic-errors -iquote shared -isystem shared -c b_sys.c -o b_sys.o",
+                               verify_flags[di], stds[si]))
+                {
+                    if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+                    {
+                        wf_fx_fail(fx, "%s %s cold b_sys: expected 0 diagnostics", wf_dr_name(drivers[di]), stds[si]);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/mix cold b_usr -pedantic", drivers[di], "ped/mix",
+                               "%s %s -pedantic -iquote shared -isystem shared -c b_usr.c -o b_usr.o",
+                               verify_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 2u || !wf_file_has(fx->log, "shared/gh.h:3: warning:") || !wf_file_has(fx->log, "shared/gh.h:4: warning:"))
+                    {
+                        wf_fx_fail(fx, "%s %s cold b_usr: expected 2 warnings (gh.h:3,4), got %u", wf_dr_name(drivers[di]), stds[si], nw);
+                    }
+                }
+                wf_dr_write(fx, "ped/mix/b_usr_e.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/mix/b_usr_e.d", "STALE_DEP");
+                wf_dr_refuse(fx, "shared/gh.h:3: error: invalid application of 'sizeof' to a void type", drivers[di], "ped/mix",
+                             "%s %s -pedantic-errors -iquote shared -isystem shared -MD -MF b_usr_e.d -c b_usr.c -o b_usr_e.o",
+                             verify_flags[di], stds[si]);
+                wf_dr_need_absent(fx, "cold b_usr stale object", "ped/mix/b_usr_e.o");
+                wf_dr_need_absent(fx, "cold b_usr stale depfile", "ped/mix/b_usr_e.d");
+
+                if (wf_dr_need(fx, "ped/mix batch sys-first -pedantic", drivers[di], "ped/mix",
+                               "%s %s -pedantic -iquote shared -isystem shared -c b_sys.c b_usr.c b_usr2.c b_sys2.c",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 4u)
+                    {
+                        wf_fx_fail(fx, "%s %s batch sys-first: expected 4 warnings, got %u", wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/mix batch usr-first -pedantic", drivers[di], "ped/mix",
+                               "%s %s -pedantic -iquote shared -isystem shared -c b_usr.c b_sys.c b_sys2.c b_usr2.c",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 4u)
+                    {
+                        wf_fx_fail(fx, "%s %s batch usr-first: expected 4 warnings, got %u", wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/mix batch sys-only -pedantic-errors", drivers[di], "ped/mix",
+                               "%s %s -pedantic-errors -iquote shared -isystem shared -c b_sys.c b_sys2.c",
+                               extra_flags[di], stds[si]))
+                {
+                    if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+                    {
+                        wf_fx_fail(fx, "%s %s batch sys-only: expected 0 diagnostics", wf_dr_name(drivers[di]), stds[si]);
+                    }
+                }
+                wf_dr_write(fx, "ped/mix/b_usr.o", "STALE_OBJ");
+                wf_dr_refuse(fx, "shared/gh.h:3: error: invalid application of 'sizeof' to a void type", drivers[di], "ped/mix",
+                             "%s %s -pedantic-errors -iquote shared -isystem shared -c b_sys.c b_usr.c",
+                             extra_flags[di], stds[si]);
+                wf_dr_need_absent(fx, "batch b_usr stale object", "ped/mix/b_usr.o");
+
+                // 9c. System-to-user forwarding (<sys_fwd.h> includes "uonly.h"): cold vs batch in both orders.
+                if (wf_dr_need(fx, "ped/mix fwd_sys -pedantic-errors", drivers[di], "ped/mix",
+                               "%s %s -pedantic-errors -I usr -isystem sys -c fwd_sys.c -o fwd_sys.o",
+                               verify_flags[di], stds[si]))
+                {
+                    if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+                    {
+                        wf_fx_fail(fx, "%s %s cold fwd_sys: expected 0 diagnostics", wf_dr_name(drivers[di]), stds[si]);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/mix fwd batch sys-first -pedantic", drivers[di], "ped/mix",
+                               "%s %s -pedantic -I usr -isystem sys -c fwd_sys.c fwd_usr.c fwd_sys2.c",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, "usr/uonly.h:1: warning: invalid application of 'sizeof' to a void type");
+                    if (nw != 1u)
+                    {
+                        wf_fx_fail(fx, "%s %s fwd batch sys-first: expected 1 warning (fwd_usr only), got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/mix fwd batch usr-first -pedantic", drivers[di], "ped/mix",
+                               "%s %s -pedantic -I usr -isystem sys -c fwd_usr.c fwd_sys.c fwd_sys2.c",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, "usr/uonly.h:1: warning: invalid application of 'sizeof' to a void type");
+                    if (nw != 1u)
+                    {
+                        wf_fx_fail(fx, "%s %s fwd batch usr-first: expected 1 warning (fwd_usr only), got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+
+                // 9d. #include_next forwarding (usr -> sys and sys -> sys2) across cold and batch compositional replay.
+                if (wf_dr_need(fx, "ped/mix next_u cold -pedantic", drivers[di], "ped/mix",
+                               "%s %s -pedantic -I usr -isystem sys -c next_u1.c -o next_u1.o",
+                               verify_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 1u || !wf_file_has(fx->log, "usr/uwrap.h:4: warning:") || wf_file_has(fx->log, "sys/uwrap.h"))
+                    {
+                        wf_fx_fail(fx, "%s %s cold next_u1: expected 1 warning at usr/uwrap.h:4 only, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/mix next_u batch -pedantic", drivers[di], "ped/mix",
+                               "%s %s -pedantic -I usr -isystem sys -c next_u1.c next_u2.c",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 2u || wf_file_has(fx->log, "sys/uwrap.h"))
+                    {
+                        wf_fx_fail(fx, "%s %s batch next_u: expected 2 warnings at usr/uwrap.h:4 only, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/mix next_s batch -pedantic-errors", drivers[di], "ped/mix",
+                               "%s %s -pedantic-errors -isystem sys -isystem sys2 -c next_s1.c next_s2.c",
+                               extra_flags[di], stds[si]))
+                {
+                    if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+                    {
+                        wf_fx_fail(fx, "%s %s batch next_s: expected 0 diagnostics", wf_dr_name(drivers[di]), stds[si]);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+            }
+        }
+    }
 }
 
 static void wf_dr_options(WfFx* fx)

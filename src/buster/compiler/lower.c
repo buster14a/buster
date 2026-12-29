@@ -2585,7 +2585,7 @@ typedef struct WfFailure WfFailure;
 struct WfFailure
 {
     const char* reason;
-    uint32_t diag_count;
+    WfDiagMark diag_mark;
     bool failed;
     bool untyped;
     bool from_diag;
@@ -2597,7 +2597,7 @@ static inline WfFailure wf_failure_now(const WfEngine* eng)
 {
     return (WfFailure){
         .reason = eng->fail_reason,
-        .diag_count = wf_diag_mark(eng),
+        .diag_mark = wf_diag_mark(eng),
         .failed = eng->failed,
         .untyped = eng->fail_untyped,
         .from_diag = eng->fail_from_diag,
@@ -2618,11 +2618,7 @@ static void wf_failure_take_back(WfEngine* eng, WfFailure was)
         eng->fail_untyped = was.untyped;
         eng->fail_from_diag = was.from_diag;
         eng->fail_reason = was.reason;
-        wf_diag_rewind(eng, was.diag_count);
-        if (!was.failed && eng->diag_buf != NULL)
-        {
-            eng->diag_buf->err.valid = false;
-        }
+        wf_diag_rewind(eng, was.diag_mark);
 #if BUSTER_WF_OPT
         if (eng->b1_refused != NULL)
         {
@@ -8250,17 +8246,18 @@ static int32_t wf_diag_file_of_off_cold(
         fstart = mstart;
         fend = mend;
     }
-    else
+    else if (eng->diag_src != NULL)
     {
-        for (uint32_t h = 0u; h < eng->hdr_cache_count; h += 1u)
+        const WfDiagSrcMap* const sm = eng->diag_src;
+        for (uint32_t s = 0u; s < sm->count; s += 1u)
         {
-            const WfHdrCacheEntry* const ce = &eng->hdr_cache[h];
-            if (off >= ce->src_start && off < ce->src_end)
+            const WfDiagSrcSpan* const sp = &sm->spans[s];
+            if (off >= sp->src_start && off < sp->src_end)
             {
-                file_hdr = (int32_t)h;
-                fstart = ce->src_start;
-                fend = ce->src_end;
-                sys = ce->dep_sys;
+                file_hdr = (int32_t)s;
+                fstart = sp->src_start;
+                fend = sp->src_end;
+                sys = sp->is_sys;
                 break;
             }
         }
@@ -8712,7 +8709,18 @@ BUSTER_WF_COLD
 static void wf_diag_record_warn_cold(WfEngine* eng, const WfDiagMsg* msg)
 {
     WfDiagBuf* const buf = wf_diag_buf_ensure_cold(eng);
-    if (buf != NULL)
+    if (buf == NULL)
+    {
+        eng->fail_from_diag = true;
+        wf_fail_cold(eng, "diagnostic buffer allocation failed");
+#if BUSTER_WF_OPT
+        if (eng->b1_refused != NULL && eng->b1_error == WF_B1_ERROR_ASKS)
+        {
+            eng->b1_error = WF_B1_ERROR_HOLDS;
+        }
+#endif
+    }
+    else
     {
         const uint32_t h = wf_diag_msg_hash(msg);
         uint32_t slot = h & buf->ht_mask;
@@ -8729,9 +8737,11 @@ static void wf_diag_record_warn_cold(WfEngine* eng, const WfDiagMsg* msg)
         }
         if (!dup)
         {
-            if (buf->count >= buf->cap)
+            const char* grow_err = NULL;
+            const uint32_t limit = buf->cap_limit != 0u && buf->cap_limit < buf->cap ? buf->cap_limit : buf->cap;
+            if (buf->count >= limit)
             {
-                if (wf_diag_buf_grow_cold(buf))
+                if (wf_diag_buf_grow_cold(eng, buf, &grow_err))
                 {
                     slot = h & buf->ht_mask;
                     while (buf->ht[slot] != 0u)
@@ -8740,7 +8750,8 @@ static void wf_diag_record_warn_cold(WfEngine* eng, const WfDiagMsg* msg)
                     }
                 }
             }
-            if (buf->count < buf->cap)
+            const uint32_t eff_cap = buf->cap_limit != 0u && buf->cap_limit < buf->cap ? buf->cap_limit : buf->cap;
+            if (buf->count < eff_cap)
             {
                 const uint32_t idx = buf->count;
                 buf->msgs[idx] = *msg;
@@ -8750,6 +8761,14 @@ static void wf_diag_record_warn_cold(WfEngine* eng, const WfDiagMsg* msg)
             else
             {
                 buf->overflow_count += 1u;
+                eng->fail_from_diag = true;
+                wf_fail_cold(eng, grow_err != NULL ? grow_err : "diagnostic buffer capacity exceeded");
+#if BUSTER_WF_OPT
+                if (eng->b1_refused != NULL && eng->b1_error == WF_B1_ERROR_ASKS)
+                {
+                    eng->b1_error = WF_B1_ERROR_HOLDS;
+                }
+#endif
             }
         }
     }
@@ -8817,6 +8836,13 @@ static void wf_diag_report_cold(WfEngine* eng, WfDiagFinding f)
                                     .valid = true,
                                     .pad = 0u,
                                 };
+                            }
+                            else if (eng->diag_src != NULL && (uint32_t)loc.file_hdr < eng->diag_src->count)
+                            {
+                                const WfDiagSrcSpan* const sp = &eng->diag_src->spans[loc.file_hdr];
+                                snprintf(eng->fail_text, sizeof(eng->fail_text), "%.*s:%u: %s",
+                                         (int)sp->path_len, (const char*)(eng->src_arena + sp->path_off), line, f.message);
+                                reason = eng->fail_text;
                             }
                         }
                         eng->fail_from_diag = true;
@@ -20390,7 +20416,9 @@ static void wf_diag_check_uneval_expr_cold(WfEngine* eng, uint32_t s, uint32_t e
                     {
                         eng->fail_stays = false;
                         WfFailure keep_warns = was;
-                        keep_warns.diag_count = wf_diag_mark(eng);
+                        const WfDiagMark now_mark = wf_diag_mark(eng);
+                        keep_warns.diag_mark.count = now_mark.count;
+                        keep_warns.diag_mark.overflow_count = now_mark.overflow_count;
                         wf_failure_take_back(eng, keep_warns);
                     }
                     eng->fail_stays = saved_stays;
@@ -20427,7 +20455,9 @@ static void wf_diag_check_uneval_expr_cold(WfEngine* eng, uint32_t s, uint32_t e
                 {
                     eng->fail_stays = false;
                     WfFailure keep_warns = was;
-                    keep_warns.diag_count = wf_diag_mark(eng);
+                    const WfDiagMark now_mark = wf_diag_mark(eng);
+                    keep_warns.diag_mark.count = now_mark.count;
+                    keep_warns.diag_mark.overflow_count = now_mark.overflow_count;
                     wf_failure_take_back(eng, keep_warns);
                 }
                 eng->fail_stays = saved_stays;
@@ -21740,9 +21770,10 @@ static uint32_t wf_discard_access_cold(WfEngine* eng, uint32_t s, uint32_t e)
     const uint32_t* const datas = eng->tile->data;
     const uint32_t undo_mark = eng->undo_count;
     const uint32_t tag_mark = eng->tag_undo_count;
-    const uint32_t diag_mark = wf_diag_mark(eng);
+    const WfDiagMark diag_mark = wf_diag_mark(eng);
     const WfTypeCode was_code = eng->last_type_code;
     const char* const was_reason = eng->fail_reason;
+    const bool was_from_diag = eng->fail_from_diag;
 #if BUSTER_WF_OPT
     const uint8_t was_error = eng->b1_error;
 #endif
@@ -21858,12 +21889,9 @@ static uint32_t wf_discard_access_cold(WfEngine* eng, uint32_t s, uint32_t e)
         // found stands.
         access = BUSTER_WF_DISCARD_VOLATILE;
         eng->failed = false;
+        eng->fail_from_diag = was_from_diag;
         eng->fail_reason = was_reason;
         wf_diag_rewind(eng, diag_mark);
-        if (eng->diag_buf != NULL)
-        {
-            eng->diag_buf->err.valid = false;
-        }
 #if BUSTER_WF_OPT
         if (eng->b1_refused != NULL)
         {

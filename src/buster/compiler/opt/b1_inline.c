@@ -3962,7 +3962,7 @@ static void wf_inl_lower(WfB1ModuleCtx* mc, uint32_t fi)
     const uint32_t lists = inl->list_count;
     const uint32_t lanes = inl->lane_count;
     const uint32_t funcs = mc->mod->func_count;
-    const uint32_t diag_mark = wf_diag_mark(mc->eng);
+    const WfDiagMark diag_mark = wf_diag_mark(mc->eng);
     bool built = wf_b1_sink_lower_fn(mc, fi);
     if (!built && mc->last_refused == WF_B1_REFUSE_CAP_EXCEEDED && !mc->eng->failed)
     {

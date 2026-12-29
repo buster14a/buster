@@ -946,6 +946,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     eng->stack_room = BUSTER_WF_STACK_ROOM;
     // Header replay is compositional by default: a recording keeps its header's includes as include points (#4961).
     eng->hdr_compose = true;
+    eng->diag_replay_dir_idx = UINT32_MAX;
     const bool is_small = (init_flags & BUSTER_WF_INIT_SMALL_UNIT) != 0u;
     const bool is_medium = (init_flags & BUSTER_WF_INIT_MEDIUM_UNIT) != 0u;
     const bool is_large_single = (init_flags & BUSTER_WF_INIT_LARGE_SINGLE) != 0u;
@@ -3938,6 +3939,9 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->hdr_rec_active = false;
     eng->hdr_rec = NULL;
     eng->hdr_replay_var = NULL;
+    eng->diag_replay_dir_idx = UINT32_MAX;
+    eng->diag_replay_path_off = 0u;
+    eng->diag_replay_path_len = 0u;
     eng->tile->dyn_line_count = 0u;
 #if BUSTER_WF_ENABLE_TRACE
     eng->trace_on = (eng->census != NULL || eng->rec != NULL) ? 1u : 0u;
@@ -6431,6 +6435,10 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
     {
         why = "the preamble produced diagnostics";
     }
+    else if (eng->diag_src != NULL && eng->diag_src->has_mixed)
+    {
+        why = "the preamble mixed user and system header views";
+    }
     else if ((eng->text_used | eng->rodata_used | eng->data_used | eng->bss_used | eng->tdata_used | eng->tbss_used) != 0u)
     {
         why = "the preamble emitted section bytes";
@@ -6897,6 +6905,43 @@ static void wf_pre_refresh_spellings_cold(WfEngine* eng, uint32_t i64_end, uint3
     wf_pre_refresh_lit_src_cold(eng, eng->f64_src, snap != NULL ? snap->f64_count : 0u, f64_end, src_hwm);
 }
 
+// Temporary bridge for WfPrePool restore on current base (#6493; removed when #6826 deletes WfPrePool):
+// seeds immutable diag_src spans from an unmixed captured preamble's hdr_cache entries.
+BUSTER_WF_COLD
+static void wf_diag_seed_from_hdr_cache_cold(WfEngine* eng)
+{
+    if (BUSTER_UNLIKELY(eng->diag_pedantic != 0u && eng->hdr_cache_count != 0u))
+    {
+        WfDiagSrcMap* const sm = wf_diag_src_ensure_cold(eng);
+        if (sm != NULL)
+        {
+            sm->count = 0u;
+            sm->has_mixed = false;
+            for (uint32_t i = 0u; i < BUSTER_WF_MAX_INC_DEPTH; i += 1u)
+            {
+                sm->frame_span[i] = -1;
+            }
+            for (uint32_t h = 0u; !eng->failed && h < eng->hdr_cache_count; h += 1u)
+            {
+                const WfHdrCacheEntry* const ce = &eng->hdr_cache[h];
+                const WfDiagSrcSpan sp = {
+                    .dev = ce->dev,
+                    .ino = ce->ino,
+                    .src_start = ce->src_start,
+                    .src_end = ce->src_end,
+                    .path_off = ce->path_off,
+                    .path_len = ce->path_len,
+                    .parent_span = -1,
+                    .is_sys = ce->dep_sys,
+                    .local_sys = ce->dep_sys,
+                    .pad = { 0u, 0u },
+                };
+                (void)wf_diag_src_add_cold(eng, &sp);
+            }
+        }
+    }
+}
+
 // Writes a captured preamble's records back over a reset engine whose unit source is loaded.
 BUSTER_WF_COLD
 static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPreEntry* ent, WfPreScalars* out_sc)
@@ -7302,6 +7347,7 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
     eng->pre_mac_cache_dirty = false;
     eng->pre_inl_emitted_dirty = false;
     eng->pre_sticky_tainted = false;
+    wf_diag_seed_from_hdr_cache_cold(eng);
 }
 
 // #5216: O(post-preamble dirty) sticky warm reset when unit U+1 shares the exact ready preamble of unit U.
@@ -7674,6 +7720,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
         }
         eng->hdr_cache_count = hwm->hdr_cache_count;
     }
+    wf_diag_seed_from_hdr_cache_cold(eng);
     if (eng->hdr_ang_count > st->hwm_hdr_ang)
     {
         uint16_t* const ht = eng->hdr_ang_ht;
