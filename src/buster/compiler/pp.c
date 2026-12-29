@@ -2236,6 +2236,7 @@ static void wf_hdr_rec_start_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uin
             pool->rec_depth += 1u;
             pool->seg_no += 1u;
             rec->seg_no = pool->seg_no;
+            rec->number = pool->seg_no;
             rec->n = (WfHdrEnds){ 0 };
             rec->i64_count = 0u;
             rec->f64_count = 0u;
@@ -2439,6 +2440,7 @@ static void wf_hdr_rec_capture_tokens_cold(WfEngine* eng, uint32_t start_idx, ui
         if (ok)
         {
             rec->n.tok += n;
+            wf_dm_note_text_cold(eng, rec, start_idx, end_idx);
         }
         else
         {
@@ -2551,6 +2553,7 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
                     v->dir_idx = rec->dir_idx;
                     v->file_off = rec->file_off;
                     v->dm_seg0 = 0u;
+                    wf_dm_note_var_cold(eng, rec, vidx);
                     v->start = pool->used;
                     v->count = rec->n;
                     memcpy(pool->tok_kind + v->start.tok, rec->tok_kind, rec->n.tok);
@@ -2671,6 +2674,17 @@ static inline WfHdrSeg wf_hdr_seg_bounds(const WfHdrReplayPool* pool, const WfHd
         .a = seg == 0u ? v->start : wf_hdr_ends_from(v->start, ips[seg - 1u].end),
         .b = wf_hdr_ends_from(v->start, seg >= v->ip_count ? v->count : ips[seg].end),
     };
+}
+
+// The index's record of segment no of a recording, made at the first call.
+BUSTER_WF_WARM_FE
+static WfDmSeg* wf_dm_var_seg_cold(WfEngine* eng, uint32_t var, uint32_t no)
+{
+    WfHdrReplayPool* const pool = eng->hdr_pool;
+    WfHdrVariant* const v = &pool->vars[var];
+    const WfHdrSeg sg = wf_hdr_seg_bounds(pool, v, no);
+    uint16_t* const slot = no == 0u ? &v->dm_seg0 : &pool->ips[v->ip_start + no - 1u].dm_seg;
+    return wf_dm_seg_cold(eng, v, no, slot, sg.a.tok, sg.b.tok, sg.a.mac, sg.b.mac);
 }
 
 // Whether segment seg of v holds in the macro state before it: its text would leave the same tokens and definitions again.
@@ -2976,8 +2990,7 @@ static uint32_t wf_hdr_replay_seg_full_cold(WfEngine* eng, const WfHdrVariant* v
     WfHdrReplayPool* const pool = eng->hdr_pool;
     WfTile* const tile = eng->tile;
     const WfHdrSeg sg = wf_hdr_seg_bounds(pool, v, seg);
-    uint16_t* const slot = seg == 0u ? &pool->vars[(uint32_t)(v - pool->vars)].dm_seg0 : &pool->ips[v->ip_start + seg - 1u].dm_seg;
-    WfDmSeg* const dseg = wf_dm_seg_cold(eng, v, seg, slot, sg.a.tok, sg.b.tok, sg.a.mac, sg.b.mac);
+    WfDmSeg* const dseg = wf_dm_var_seg_cold(eng, (uint32_t)(v - pool->vars), seg);
 
     // 1. The macros, which wait unless a macro with `__LINE__` is there: the lexer then has to know each one like it.
     if (dseg != NULL && dseg->macs_lazy && !eng->pp_has_line_macros)

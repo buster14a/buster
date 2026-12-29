@@ -5543,6 +5543,7 @@ struct WfHdrRecorder
     uint32_t if_depth_base;
     uint32_t hdr_cache_base;
     uint32_t seg_no;   // the number of the segment that is being recorded, among all
+    uint32_t number;   // the recording's, among all
     WfHdrEnds n;
     uint32_t i64_count;
     uint32_t f64_count;

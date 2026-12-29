@@ -2845,6 +2845,78 @@ static void wf_fx_batch_refused(WfFx* fx)
     wf_fx_need(fx, ok ? 0 : 1, "writing refused/");
 }
 
+// Declarations that are right in the unit that reads them first and wrong in a later one, which doesn't name them: what they use is missing there,
+// or means something else. The last unit has the words, or the object, that it has alone. Those that aren't refused yet stand here for the day when
+// they are.
+static void wf_fx_batch_contexts(WfFx* fx)
+{
+    static const struct
+    {
+        const char* headers[3]; // a.h, b.h and c.h
+        const char* first;      // two units
+        const char* other;      // two more, if there is any
+        const char* last;
+        bool refused;
+    } rows[] = {
+        { { "extern __typeof__(ctx) a_v;\n", "", "" }, "extern int ctx;\n#include \"a.h\"\n", "", "#include \"a.h\"\n", true },
+        { { "extern int a_v[N];\n", "enum { N = 3 };\n", "" }, "#include \"b.h\"\n#include \"a.h\"\n", "", "#include \"a.h\"\n", true },
+        { { "extern int a_v[sizeof(ctx)];\n", "extern int ctx;\n", "" }, "#include \"b.h\"\n#include \"a.h\"\n", "", "#include \"a.h\"\n", true },
+        { { "extern int a_v[__builtin_offsetof(struct b, y)];\n", "struct b { int x, y; };\n", "" }, "#include \"b.h\"\n#include \"a.h\"\n", "", "#include \"a.h\"\n", true },
+        { { "int a_f(int x, T t);\n", "typedef int T;\n", "" }, "#include \"b.h\"\n#include \"a.h\"\n", "", "#include \"a.h\"\n", false },
+        { { "typedef struct s T;\n", "struct s { int x; };\n", "extern T c_v[2];\n" }, "#include \"a.h\"\n#include \"b.h\"\n#include \"c.h\"\n", "", "#include \"a.h\"\n#include \"c.h\"\n", true },
+        { { "typedef struct s T;\n", "struct s { int x; };\n", "struct c { T t; };\n" }, "#include \"a.h\"\n#include \"b.h\"\n#include \"c.h\"\n", "", "#include \"a.h\"\n#include \"c.h\"\n", false },
+        { { "typedef struct s T;\n", "", "extern T c_v[2];\n" }, "#include \"a.h\"\nstruct s { int x; };\n#include \"c.h\"\n", "", "#include \"a.h\"\n#include \"c.h\"\n", true },
+        { { "typedef int T;\n", "typedef struct { int x; } T;\n", "extern int c_v[(int)(T)1];\n" }, "#include \"a.h\"\n#include \"c.h\"\n", "#include \"b.h\"\n", "#include \"b.h\"\n#include \"c.h\"\n", true },
+        { { "", "", "extern int c_v[(int)(T)1];\n" }, "typedef int T;\n#include \"c.h\"\n", "", "typedef struct { int x; } T;\n#include \"c.h\"\n", true },
+        { { "enum { E = 3 };\n", "", "enum { F = E + 1 };\n" }, "#include \"a.h\"\n#include \"c.h\"\n", "", "#include \"c.h\"\n", true },
+        { { "enum { E = 8 };\n", "enum { E = 7 };\n", "extern _Alignas(E) int c_v;\n" }, "#include \"a.h\"\n#include \"c.h\"\n", "#include \"b.h\"\n", "#include \"b.h\"\n#include \"c.h\"\n", true },
+        { { "enum { E = 3 };\n", "enum { E = 70 };\n", "struct c { int x : E; };\n" }, "#include \"a.h\"\n#include \"c.h\"\n", "#include \"b.h\"\n", "#include \"b.h\"\n#include \"c.h\"\n", false },
+        { { "int a_f(T);\n", "typedef int T;\n", "" }, "#include \"b.h\"\n#include \"a.h\"\n", "", "#include \"a.h\"\n#include \"b.h\"\n", false },
+        { { "typedef int T;\n", "extern int T;\n", "int c_f(int, T);\n" }, "#include \"a.h\"\n#include \"c.h\"\n", "#include \"b.h\"\n", "#include \"b.h\"\n#include \"c.h\"\n", false },
+        { { "int f(void);\n", "long f(void);\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", false },
+        { { "struct k { int a; };\n", "struct k { int b; };\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", false },
+        { { "struct k;\nint a_f(struct k*);\n", "union k;\nint b_f(union k*);\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", false },
+        { { "int a_f(void);\n", "#include \"a.h\"\nextern __typeof__(ctx) b_v;\n", "" }, "extern int ctx;\n#include \"b.h\"\n", "", "#include \"b.h\"\n", true },
+        { { "typedef T0 T1;\n", "typedef struct s T0;\n", "struct s { int x; };\n#include \"d.h\"\n" }, "#include \"b.h\"\n#include \"a.h\"\n#include \"c.h\"\n", "", "#include \"b.h\"\n#include \"a.h\"\n#include \"d.h\"\n", true },
+    };
+    char dir[BUSTER_WF_FX_PATH], path[BUSTER_WF_FX_PATH], alone[BUSTER_WF_FX_PATH], object[BUSTER_WF_FX_PATH], object_alone[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, dir, "contexts");
+    wf_fx_out(fx, alone, "contexts/alone.log");
+    wf_fx_out(fx, object, "contexts/last.o");
+    wf_fx_out(fx, object_alone, "contexts/alone.o");
+    bool ok = wf_mkdir_p(dir);
+    wf_fx_out(fx, path, "contexts/d.h");
+    ok = ok && wf_write_text(path, "extern T1 d_v[2];\n");
+    for (uint32_t r = 0u; r < BUSTER_WF_FX_COUNT(rows) && ok; r += 1u)
+    {
+        for (uint32_t h = 0u; h < 3u && ok; h += 1u)
+        {
+            wf_fx_out(fx, path, "contexts/%c.h", (int)('a' + h));
+            ok = wf_write_text(path, rows[r].headers[h]);
+        }
+        for (uint32_t u = 0u; u < 4u && ok; u += 1u)
+        {
+            wf_fx_out(fx, path, "contexts/unit%u.c", u);
+            ok = wf_write_text(path, u < 2u ? rows[r].first : rows[r].other);
+        }
+        wf_fx_out(fx, path, "contexts/last.c");
+        ok = ok && wf_write_text(path, rows[r].last);
+        const int rc_alone = BUSTER_WF_FX_RUN(dir, alone, fx->cc, "-c", "-w", "last.c", "-o", "alone.o");
+        const int rc = BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-c", "-w", "unit0.c", "unit1.c", "unit2.c", "unit3.c", "last.c");
+        const bool as_alone = rows[r].refused ? wf_fx_exited_refusing(rc_alone) && wf_fx_exited_refusing(rc) && wf_files_equal(alone, fx->log) && !wf_path_exists(object)
+                                              : rc_alone == 0 && rc == 0 && wf_files_equal(object_alone, object);
+        if (ok && !as_alone)
+        {
+            wf_fx_fail(fx, "batch contexts: row %u, which must %s, is another alone (exit %d) than in a batch (exit %d):", r, rows[r].refused ? "be refused" : "compile", rc_alone, rc);
+            wf_fx_print_file(alone);
+            wf_fx_print_file(fx->log);
+        }
+        (void)unlink(object);
+        (void)unlink(object_alone);
+    }
+    wf_fx_need(fx, ok ? 0 : 1, "writing contexts/");
+}
+
 // Headers beyond the first size of each of a recording's tables, whose arrays grow: 600 macros that it only tests, 5,000 that it defines, 3,000
 // functions, 600 constants of either kind and 300 includes. And one with 66,000 names.
 static void wf_fx_batch_huge(WfFx* fx)
@@ -3352,6 +3424,7 @@ static void wf_fx_batches_run(WfFx* fx)
         wf_fx_batch_nested(fx);
         wf_fx_batch_full(fx);
         wf_fx_batch_refused(fx);
+        wf_fx_batch_contexts(fx);
         wf_fx_batch_huge(fx);
         wf_fx_batch_neighbours(fx);
         wf_fx_batch_bodies(fx);

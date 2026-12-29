@@ -5227,6 +5227,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         else if (eng->dm != NULL)
         {
             eng->dm->filled = true;
+            eng->dm->whole = true; // nothing was left out
         }
 
         const uint32_t ps_st = wf_perf_push(eng, WF_STG_STRUCT);
@@ -5469,6 +5470,10 @@ static bool wf_compile_unit(WfEngine* eng, const char* path, bool timed)
 #endif
     bool ok = false;
     bool again = false;
+    if (eng->dm != NULL)
+    {
+        eng->dm->pending_n = 0u;
+    }
     do
     {
         const uint64_t start = timed ? wf_now_ns() : 0u;
@@ -5485,6 +5490,15 @@ static bool wf_compile_unit(WfEngine* eng, const char* path, bool timed)
         }
     }
     while (again);
+    if (ok && eng->dm != NULL)
+    {
+        wf_dm_checked_cold(eng->dm);
+        if (!eng->dm->rest && !eng->dm_full && eng->dm->text_n < eng->dm->text_count)
+        {
+            eng->dm->rest = true;
+            eng->dm->rest_unit = eng->dm->unit;
+        }
+    }
     return ok;
 }
 

@@ -320,14 +320,25 @@ walk are in `compiler/pp.c`). Of musl's 294,066 header declarations in 1,336 uni
   same bytes. A unit that goes on into another tile takes its headers whole.
   - A definition, an assertion, a pragma, or an attribute like `used` or `section` acts without being named: such an item always comes,
     and those around it wait.
-  - A segment comes in full where one of its declarations ends outside it, where an attribute names another declaration by a string
-    (`alias`, `ifunc`, `weakref`), or where a type name that it starts from isn't known. The last is all that the compiler could still
-    find wrong with a declaration that an earlier unit read and nothing names.
+  - A segment comes in full where one of its declarations ends outside it, or where an attribute names another declaration by a string
+    (`alias`, `ifunc`, `weakref`).
+- **Contexts.** A declaration that was right in one unit can be wrong in the next one, although the header's text is the same:
+  `extern int a[N];` without `N`, `extern T b[2];` where `T` is a struct that nothing completes. So items wait only where each name that
+  they use, wherever they use it, means what it meant when they were compiled.
+  - The index knows which segments declare a name that a segment mentions. In a unit a segment's context is a hash of the segment and of
+    the contexts of those that it uses among the active ones before it. A later segment that declares a name which an earlier one mentions
+    (it completes a struct, say) changes the context of that one and of all that use it, for the segments that follow.
+  - The first unit that has a segment in a new context compiles all its items. If that unit compiles, they may wait there from then on.
+    The header's first reading as text counts, too.
+  - The unit's own text before a header is split into items as well. A segment that uses a name which it declares, or that uses such a
+    segment, always comes whole in that unit. Where it isn't known what the text declares, all that follow do.
+  - The relations are a matrix of bits and the active segments a set, so a context is an AND of a few 64-byte rows.
 - **The walk** runs a header's recording like a small program: test a segment's needs, set its macros' bits, mark it active, go into an
   `#include` or skip one whose guard is defined. A conditional header (musl's `alltypes.h`) is one mask operation. A step that can't be
   taken hands over to the ordinary include code at that line. With `-MD` the ordinary code does each step, for the files' list.
 - **Kept includes.** The state after one of the unit's own `#include` lines depends only on the state before it, which a hash over its
-  own macro lines and headers numbers. The second walk from one state is kept as one merged effect (`WfDmEdge`).
+  own macro lines and headers numbers. A second walk from one state in which everything may wait is kept as one merged effect
+  (`WfDmEdge`), with the contexts behind it.
 - **In full.** A unit that fails is compiled again with every declaration, so its messages are those of a unit alone. So is one where the
   lowering calls a function that no token names (`memcpy` for a structure's copy) and a header gives it a visibility or an assembler
   name. `buster-opt` above `-O0`, the C++ front end and a unit from a pipe always take every declaration.
@@ -347,6 +358,7 @@ walk are in `compiler/pp.c`). Of musl's 294,066 header declarations in 1,336 uni
   - `waiting`: what each kind of declaration is asked for by: a macro's body, `##`, an alias's string, a builtin's library function, a
     test with `#ifdef`; and the same header inside a structure, in a function and under another macro;
   - `refused`: a unit that must be refused behind valid ones, in the words that it is refused with alone;
+  - `contexts`: declarations that are right in the units before and wrong in the last one, which doesn't name them;
   - `huge`: headers beyond the first size of each of a recording's tables, and `nested`: 40 headers, each inside the one before;
   - `full`: a unit that leaves no room in its tile for what it names of its header, between small ones;
   - `large`: 260 units, for which the tables start larger, from two directories with a header of one name. The later of two objects with
