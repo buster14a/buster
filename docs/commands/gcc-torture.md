@@ -116,7 +116,8 @@ build/gcc-torture run \
   class and both outcomes. A run timeout, exit or signal is the test program's
   result (`fails`).
 - **Patching** starts only for a diagnosed `compile:refused` original. It
-  writes out implicit `int` from clang's diagnostics, adds the historical
+  writes out implicit `int` from clang's diagnostics, for the parameters of old-style
+  definitions too, adds the historical
   libc prototypes and `__builtin_` mappings, applies the floating-builtin
   expressions (`isinf`, `isfinite`, `alloca`, ...), and drops an option the
   driver refuses. Each action is listed in `patch` (`implicit-int`,

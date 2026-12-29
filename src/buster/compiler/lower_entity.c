@@ -605,8 +605,16 @@ BUSTER_WF_WARM_FE static uint32_t wf_parse_fn_params_cold(WfEngine* eng, uint32_
 BUSTER_WF_PRESERVE_COLD
 static void wf_read_kept_list_cold(WfEngine* eng, uint32_t fn, uint32_t p, uint32_t limit, uint32_t result, WfFnParamRes* out)
 {
+    uint8_t palign[BUSTER_WF_MAX_PARAMS];
+    out->dst_palign = palign;
+    out->has_palign = false;
     eng->list_declares = false;
     (void)wf_parse_fn_params_cold(eng, p, limit, result, out);
+    if (BUSTER_UNLIKELY(out->has_palign))
+    {
+        wf_record_param_aligns_cold(eng, fn, palign, out->nparams);
+    }
+    out->dst_palign = NULL;
     if (eng->list_declares)
     {
         wf_keep_list_names_cold(eng, fn);
