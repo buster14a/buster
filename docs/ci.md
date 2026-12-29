@@ -249,6 +249,15 @@ changes keep their explicit no-code path. A nightly dispatch reports through
 its coverage record and has no such context, and neither does a scheduled run
 the nightly mode retired.
 
+Every run waits for it after its last gate, and for the drawn rows' verdict jobs
+before it. So the tools that these jobs build and run once (`vector-draw.c`,
+`nightly-worker.c`, `nightly.c`, `receipt.c`) are built by `cc -O0`: `nightly.c`
+takes 0.7 s instead of 3.6, and the first start of `clang` on a new runner takes
+3 s more than that of `cc`. Their fixtures build them with `-O2 -Werror`, for the
+warnings that need it. A pull request's job checks out `qualification.c` alone;
+a candidate's checks out everything, since `receipt.c` reads and includes files
+of other directories.
+
 A push to main runs no checks (#1430): its candidate's run qualified it before
 it landed, and its state's nightly run qualifies it on the 9700X, recorded in
 the ledger. Before the queue, a push reused no pull request's native

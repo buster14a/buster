@@ -200,7 +200,7 @@ jobs:
               "$RUNNER_TEMP/changes" --measured "$RUNNER_TEMP/message" --files "$RUNNER_TEMP/files" --base-commit "$(git rev-parse HEAD^1)" --tree "$(git rev-parse 'HEAD^{tree}')" --receipt "$RUNNER_TEMP/record"
               if [ -s "$RUNNER_TEMP/record" ]; then
                   read -r record path < "$RUNNER_TEMP/record"
-                  clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/receipt.c -o "$RUNNER_TEMP/receipt"
+                  cc -std=c17 -O0 -Wall -Wextra -Werror src/buster/tools/ci/receipt.c -o "$RUNNER_TEMP/receipt"
                   git clone --quiet --filter=blob:none --no-checkout --single-branch --branch main https://github.com/buster14a/buster-performance "$RUNNER_TEMP/performance"
                   git -C "$RUNNER_TEMP/performance" merge-base --is-ancestor "$record" origin/main
                   git -C "$RUNNER_TEMP/performance" checkout --quiet "$record" -- "$path"
@@ -329,7 +329,7 @@ jobs:
           EVIDENCE_OVERRIDE: ${{ inputs.override }}
           EVIDENCE_NIGHTLY: ${{ vars.BUSTER_NIGHTLY }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
+          cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
           "$RUNNER_TEMP/nightly-worker" evidence "$RUNNER_TEMP/evidence"
 
   # The CI glue's fixtures, on pull requests and merge-queue candidates: the scripts the evidence job, the record job
@@ -1752,7 +1752,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
+          cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
           "$RUNNER_TEMP/nightly-worker" stale "$RUNNER_TEMP/stale"
 
   # A merge-queue candidate stops at its first failure (#1430, the owner's choice on 2026-11-12), but GitHub's fail-fast
@@ -1888,12 +1888,18 @@ jobs:
       contents: read
       actions: read
     steps:
+      # Every pull request and candidate waits for this job after its last gate. Its tools run for a moment, so they are built
+      # without optimization, and by cc, whose first start on a new machine takes 3 s less than clang's; their fixtures in
+      # the glue job build them with clang and -O2. Only a candidate's steps read more than the last one's source: receipt.c
+      # includes the compiler's headers, and a list of them here would fail the queue alone when it grows.
       - name: Check out the qualification policy
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           ref: ${{ github.sha }}
           fetch-depth: 2
           persist-credentials: false
+          sparse-checkout: ${{ github.event_name != 'merge_group' && '/src/buster/tools/ci/qualification.c' || '' }}
+          sparse-checkout-cone-mode: false
       # A merge-queue candidate's expected coverage, from this run's own jobs (src/buster/tools/ci/nightly.c's
       # `coverage`): the
       # vector pool's verdict (its plain and sanitizer configurations), each fuzz campaign, the wavefront gates'
@@ -1910,7 +1916,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           AUXILIARY: ${{ needs.changes.outputs.auxiliary }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
+          cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
           "$RUNNER_TEMP/nightly-worker" coverage "$RUNNER_TEMP/coverage"
       # A candidate that changes the restructuring's map has to show each entry of the inventory that belongs to the queue by a step
       # that succeeded: a job that did says nothing of a step that it skipped (src/buster/tools/ci/receipt.c's `queue`). Any
@@ -1921,7 +1927,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/receipt.c -o "$RUNNER_TEMP/receipt"
+          cc -std=c17 -O0 -Wall -Wextra -Werror src/buster/tools/ci/receipt.c -o "$RUNNER_TEMP/receipt"
           git diff --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/files"
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100&filter=latest" --jq '.jobs[] | . as $job | (if (.steps | length) == 0 then [{}] else .steps end)[] | ["step", $job.name, ($job.conclusion // ""), (.name // ""), (.conclusion // "")] | @tsv' > "$RUNNER_TEMP/steps.tsv" || : > "$RUNNER_TEMP/steps.tsv"
           "$RUNNER_TEMP/receipt" queue "$RUNNER_TEMP/steps.tsv" --files "$RUNNER_TEMP/files"
@@ -2019,7 +2025,7 @@ jobs:
           RECORD_MOVES: ${{ needs.benchmarks.outputs.moves }}
           RECORD_PAIRED_BASE: ${{ (inputs.purpose != 'backlog' || inputs.paired_base != '') && needs.evidence.outputs.paired_base || '' }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
+          cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
           "$RUNNER_TEMP/nightly-worker" record "$RUNNER_TEMP/coverage-record"
 
       - name: Keep the coverage record
