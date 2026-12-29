@@ -131,6 +131,8 @@ where it is called, and one count of arguments.
   taken, which clang refuses. A call is a constant expression only if the reader
   of constants folds it, as `strlen` of a literal, `abs` and `copysign` (`wf_ce_builtins`).
 - **`__builtin_fabs` and `__builtin_fabsf`** clear the sign without a call, so they need no `-lm`, as in clang and gcc. `__builtin_fabsl` calls `fabsl`.
+- **`__builtin_exp10`, `__builtin_exp10f` and `__builtin_exp10l`** raise ten to a power. They need a math library that provides the three GNU
+  functions ([#6896](https://github.com/buster14a/buster/issues/6896)). Link with `-lm`.
 - **`__builtin_shufflevector`** has as many lanes as it is given, which aren't counted as a call's arguments. B1 takes 64, and a
   function with more gets `-O0`'s code.
 - **`__builtin_constant_p`, `__builtin_types_compatible_p` and `__builtin_choose_expr`** are read by the reader of constants

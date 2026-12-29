@@ -10,6 +10,7 @@ int lb_forward(char* to, const char* format, ...);
 int lb_scan(const char* text, int* a, double* b);
 int lb_strings(const char* a, const char* b, int n);
 unsigned long lb_memory(unsigned char n);
+int lb_exp10(int n);
 long lb_magnitudes(int i, long l, signed char c);
 double lb_fabs(double x);
 float lb_fabsf(float x);
@@ -40,6 +41,7 @@ int main(void)
     printf(" %d %a\n", a, b);
     printf("strings %d\n", lb_strings("abc", "abd", 2));
     printf("memory %lu\n", lb_memory(9));
+    printf("exp10 %d\n", lb_exp10(1));
     printf("magnitudes %ld\n", lb_magnitudes(-3, -(1L << 40), -128));
     const double values[] = { 0.0, -0.0, 1.5, -1.5, -5e-324, -INFINITY, INFINITY };
     for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); i += 1)
