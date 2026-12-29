@@ -335,7 +335,7 @@ All of it for the exact head, and the plan names it in the `evidence` line of ea
 | What | Refused as |
 | --- | --- |
 | The pull request is open, no draft, and goes into `main` | `state` |
-| Both required checks succeeded in the last attempt of their last run: by GitHub Actions, of `9700x.yml`, on a merge of this head. `hotfix.yml`'s report is no test and doesn't count | `ci` |
+| Both required checks succeeded in the last attempt of their last run: by GitHub Actions, of `9700x.yml`, on a merge of this head. An earlier success doesn't stand in for a last one that tested something else. `hotfix.yml`'s report is no test and doesn't count | `ci` |
 | The last independent verdict is **REVIEW CLEAR**, and no BLOCKED is open, on this head or an older one. Only its own reviewer's later CLEAR ends one, or somebody else than the author who has seen the finding resolved | `review` |
 | For each timed program that this head changes, and for the build times if it changes the build or the files' structure: [one whole comparison](#profiles) on the 9700X in which every row is within its limit. Or it changes none of them, and that is said | `9700x` |
 | It merges into `main` as `main` is now | `main` |
@@ -351,21 +351,19 @@ rows. Two halves of two comparisons are none. The profile says which rows it nee
 | `buster-cc`, `buster-opt` | `full` | all eight corpora | big units, or a change that can touch everything |
 | | `text` | `sqlite3,shell,lua33,musl1336,ctest220` | the lexer, the preprocessor, a large change |
 | | `default` | `sqlite3,shell` | [any other](wavefront-timing.md#when) |
-| `buster-cxx` | `full` | `headers` | C++'s own sources |
-| | `shared-code` | none | a change of what `buster-cc` has too, whose sweep times it |
+| `buster-cxx` | `full` | `headers` | |
 | `buster-ld` | `full` | 20 links, 15 relinks and the mean of the noisy rows | |
 | | `links` | the 20 links | only [what can't touch the relinks](linker-comparison.md) |
 | `builds` | `full` | six builds, each by wall and CPU time: `release-wall`, `release-cpu` and so on for `develop`, `base`, `arena`, `import` and `lower` | [the build or the files' structure](build.md#comparing-build-times) |
 | `runtime` | `full` | `speedtest1`, `radbin`, and Lua's scripts `lua-arithmetic`, `lua-calls`, `lua-closures`, `lua-strings` and `lua-tables` | what `buster-opt` generates ([#5520](https://github.com/buster14a/buster/issues/5520)) |
 | | `same-objects` | none | a change of `buster-opt` that compiles these programs to the same objects |
-| | `shared-code` | none | a change of what `buster-cc` has too: #5520 asks for these times when the optimizer itself changes |
 
 A profile other than `full` needs its reason. A program that changes without a profile is refused, and so are two profiles for one and a name that isn't here. A
 change of code that both drivers compile needs both. A change of `buster-ldc` is one of `buster-ld`, whose relinks time it. A row that the program doesn't have
 spoils the comparison.
 
 **What `buster-opt` generates is a class of its own, too.** Each change of `buster-opt` needs a `runtime` profile beside its sweep. `same-objects` needs the report that
-shows it. If code that both drivers share has a part for the optimizer and that part changes, `shared-code` is wrong and somebody has to say `full`.
+shows it.
 
 **Build times are a class of their own.** They're needed for a change of `build.sh`, CMake or the flags, of where files and definitions are, or of which
 headers the units share. Such a change can leave every program as it is and still make each build slower, so equal code says nothing
@@ -402,7 +400,7 @@ those of `wf_opt_bench`. A second comparison doesn't hide a first one that was o
 
 #### Collecting the facts
 
-`queue-facts` writes the file, in a checkout of the repository with `gh` signed in (#6984). It takes about half a minute for 44 open pull requests:
+`queue-facts` writes the file, in a checkout of the repository with `gh` signed in (#6984). It takes about 50 s for 46 open pull requests:
 
 ```sh
 clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -o build/queue-facts src/buster/tools/ci/queue-facts.c
@@ -417,31 +415,47 @@ prints none.
 - **It only reads:** `gh api PATH`, which is always a GET, and Git, whose fetches go into a temporary repository. No file of a pull request is checked out or run.
 - **It guesses nothing.** What is unclear is left out, and a line with `#` at the top says so. The planner then refuses. A pull request that has no history in
   common with `main` is left out whole, so that nobody can stop the reading with one.
-- **Text on GitHub lets nothing in.** A verdict counts only from somebody with a place in the repository. A reviewer who is one of the pull request's
-  sessions, by its text or by a commit's `Claude-Session`, is written down as its author. A link to a record only says where to look: the
-  record is read from `main` of buster-performance.
+- **It decides nothing.** Whoever admits looks again at the head, `main` and the queue right before, as [below](#what-the-manager-does-with-a-plan).
+
+**A CLEAR on GitHub lets nobody in by itself.** All agents write there by one account, and what a comment says of its session proves nothing. It counts if the
+manager's own file has a `review` line for it, with the comment, the commit and the time. The collector then checks that the comment still says so.
+It lists the CLEARs of today's heads that nobody has confirmed, as lines to copy for those whose reviewer the manager knows. A BLOCKED or INCOMPLETE counts at once.
+
+**A check belongs to its own attempt.** That attempt's log says which merge it checked out, and GitHub's commit has to have the same two parents. The job has to have
+the check's number and name, and this head. A success without all that counts for nobody.
 
 **What a head changes** it finds by paths: a program changes if a file that its unit includes, on either side, differs. Of the last 45 merges
-on December 29, 2026, it finds such a program in 32, and in 28 of these people had timed just the programs that it names, C++ aside. From there:
+on December 29, 2026, it finds such a program in 32, and in 28 of these people had timed just the programs that it names, C++ aside. From there it names the
+[profiles](#profiles) that need no judgement:
 
-| It writes | If |
+| Profile | If |
 | --- | --- |
-| `buster-cc`, `buster-opt` with `text` | the lexer or the preprocessor changes, or more than 1,000 lines of the drivers' sources |
-| the same with `default` | anything else in their sources |
-| `buster-cxx` and `runtime` with `full` | a source that only C++, or only the optimizer, has. Otherwise `shared-code` |
-| `buster-ld` with `full` | a source of the linker or its client, or CMake |
-| `builds` | `build.sh`, CMake, `drivers.flags` or `restructure.map` changes, a source is gone or has moved, or a header outside of `compiler/` is included differently |
+| `buster-cc` and `buster-opt` with `full` | `drivers.flags` or `build.sh` changes |
+| the same with `text` or `default` | up to 1,000 lines of the drivers' sources change, with the lexer or the preprocessor or without. Above that it names none, and the manager decides between `text` and `full` |
+| `buster-cxx`, `buster-ld` and `runtime` with `full` | always, if the program changes, and `buster-opt` for `runtime` |
+| `builds` with `full` | `build.sh`, CMake, `drivers.flags` or `restructure.map` changes, a source is gone or has moved, or a header outside of `compiler/` is included differently |
 
-- **It can't see** that a definition has moved between two files that stay, that a change leaves the machine code as it was, or that the
-  relinks can't be touched. That is for the manager's own file.
-- **Comparisons** are found in the records that the pull request's text links to, in `.txt`, `.md` and `.report` files with the `evidence` lines of `wf_bench`. A
-  report that contradicts itself doesn't count. One comparison in two files is one.
-- **How a pull request left the queue** isn't in GitHub's REST API. A person's removal is `MANUAL`. The queue's own is `CI_FAILURE` or `CI_TIMEOUT` if the last candidate's run
-  says so, and otherwise unknown, which holds it.
+- **It can't see** that a definition has moved between two files that stay, that a change leaves the machine code or the compiled programs as they were, or that
+  the relinks can't be touched. That is for the manager's own file.
 
-**`--with` is what only a person can say:** a file of the manager's own that nobody else can write (`chmod 600`), with facts in the form below. It takes `resolved`,
-`changed`, `measure`, `comparison`, `result`, `same`, `depends`, `alternative`, `retry` and `task`, and nothing else. Each `changed` or `measure` replaces the
-collector's own line for that head. Most kinds name the head, so an old line does nothing once there is a new one.
+**A comparison counts only with its evidence.** The collector looks into the records that the pull request's text links to, on `main` of buster-performance, and reads the
+reports of `wf_bench` there. For one that would let something in, it checks:
+
+- **the manifest,** whose hash is the comparison's identity: both commits, the corpora, the driver's flag, and each program at each placement, by its hash;
+- **the samples:** each cell has a file that ends with this comparison's receipt, with the right copies and rounds. They stand beside the report, or lie in an archive
+  (`.tgz`, `.tar.gz`, `.tar.xz`), or were taken off `main` by `archive.sh`, whose `ARCHIVED.tsv` has their blobs;
+- **the table:** eight standard placements, the slowest as the result, and exactly the cells that were over at first timed again.
+
+A report that lacks any of it is named at the top with what is missing. One that is over counts against the head without all that. For the date it asks for
+the last change of the report up to the commit that it read, which the fact names.
+
+**How a pull request left the queue** isn't in GitHub's REST API. A person's removal is `MANUAL`. The queue's own is `CI_FAILURE` or `CI_TIMEOUT` if the last candidate's run
+says so, and otherwise unknown, which holds it.
+
+**`--with` is what only the manager can say:** a file of its own that nobody else can write (`chmod 600`), with facts in the form below. It takes `review` with a
+CLEAR, `resolved`, `changed`, `measure`, `same`, `depends`, `alternative`, `retry` and `task`, and nothing else. For the `runtime` of what `buster-opt` compiles, which `wf_bench` has no report
+for, it takes `comparison` and `result`, too. Each `changed` or `measure` replaces the collector's own line for that head. Most kinds name the head,
+so an old line does nothing once there is a new one.
 
 #### FACTS
 
@@ -454,7 +468,7 @@ come, a queue with a gap, one that lists what has left it since, and a wrong cou
 | `observed` | `1`, when the reading began, `buster14a/buster`, `main`'s commit, `complete` or `partial` | *complete* only if every request succeeded, to its last page |
 | `pr` | number, head, merge base with `main`, target, `open`, `draft` or `closed`, `map` if it changes `restructure.map` or else `-`, its author's session, how often it left the queue | `pulls/N`, `pulls/N/files`, `git merge-base`, and the count of all `removed_from_merge_queue` in `issues/N/timeline` |
 | `check` | number, head, check, its workflow's path, its app's number (`15368` is GitHub Actions), conclusion or `pending`, its end or else its start, `RUN.ATTEMPT`, the check's own number, and the two parents of the merge that it tested: `main`'s commit and the head | `commits/HEAD/check-runs?filter=all`, `actions/jobs/CHECK` for run and attempt, `actions/runs/RUN` for the path. The parents are in the log of a job that checks out: `HEAD is now at ... Merge HEAD into MAIN`. The run's own `pull_requests` has today's |
-| `review` | number, the commit that the verdict names, verdict, time, reviewer, comment | the comments, on all heads. Who reviewed is in the footer, since all agents post as the owner's account |
+| `review` | number, the commit that the verdict names, verdict, time, reviewer, comment | the comments, on all heads. A CLEAR only if the manager knows who has looked: the footer says it, and all agents post as the owner's account |
 | `resolved` | number, the comment with BLOCKED, who has seen it resolved, time, where | a reviewer's or the manager's own look at the finding. The author's word is none |
 | `changed` | number, head, the timed programs whose code changes, with commas, or `-`, then `builds` if it changes the build or the files' structure or else `-`, then `paths` or `same-code`, what shows it | the files that differ, or for the programs a `same-code` report |
 | `measure` | number, head, program, `builds` or `runtime`, [profile](#profiles), why a narrow one is enough or `-` | [the rules](wavefront-timing.md#when), by what the head changes |
@@ -556,7 +570,7 @@ end	queued 1	admit 2	wait 2	held 1	refused 3
 `queue-plan --self-test` runs in the merge queue and on pull requests that change the CI tools. It has 3,300 checks: each kind of evidence taken away or
 given to another head, comparisons that aren't whole, each directive, each way out of the queue, and 1,500 drawn scenarios. Every plan is made again from shuffled facts.
 
-`queue-facts --self-test .` runs beside it, with 315 checks on a small repository, records and GitHub answers of its own. The program that stands for `gh` there knows `api PATH` alone and fails
+`queue-facts --self-test .` runs beside it, with about 650 checks on a small repository, records and GitHub answers of its own. The program that stands for `gh` there knows `api PATH` alone and fails
 for anything else, so a write would show. It also compares the texts that it looks for with the sources of `wf_bench`.
 
 ## The inventory
