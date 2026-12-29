@@ -56,6 +56,8 @@ Part of [the wavefront guide](wavefront.md).
   to a counter that the caller prints last, unless gcc built it: gcc `-O2` itself puts some of these temporaries at a
   multiple of 16 only. Calls that return a 32-byte vector stay in the caller's file: clang uses two registers for it, gcc
   and wavefront memory. The fixture is paired, checked at every tile target and compiled in `san` as `aligned_args` is.
+- `math_rel.c` and `math_rel_atomic.c` ([#6742](https://github.com/buster14a/buster/issues/6742)) check the six
+  `<math.h>` comparisons, quiet NaNs, constant folding and single evaluation of wide atomic operands.
 - `builtins.c` ([#5565](https://github.com/buster14a/buster/issues/5565)): every supported ordinary builtin (`expect`,
   `clz`/`ctz` and 64-bit forms, `popcount` forms, `bswap16`/`32`/`64`, `rotateleft`/`rotateright`, `floor`/`ceil`,
   `inf`/`huge_val`/`inff`/`nanf`, `offsetof`, `va_list` and the `va_*` family, the supported `__atomic_*` and
@@ -540,12 +542,3 @@ Part of [the wavefront guide](wavefront.md).
   signed/unsigned 32- and 64-bit enumerators, fallthrough, missing default, nested mixed-width switches, loops with
   mutation and side effects, constant selectors, 52 cases, pointers and globals. Verified against clang, at every
   tile target from 16 to 80, and under ASan+UBSan in `san`.
-- `math_rel.c`, `math_rel_atomic.c` ([#6742](https://github.com/buster14a/buster/issues/6742), [#5565](https://github.com/buster14a/buster/issues/5565)):
-  `__builtin_isgreater`, `isgreaterequal`, `isless`, `islessequal`, `islessgreater` and `isunordered`, `<math.h>`
-  macros and scoped `__has_builtin` queries in both `buster-cc` and `buster-opt -O2` (`math_rel.c` has zero
-  fallbacks): usual real conversions (`float`/`double`/`long double`, integers, bit-fields, `__int128`, `_Atomic`),
-  single evaluation, checked-environment `FE_INVALID == 0` on quiet NaNs, unevaluated contexts and constant
-  initializers; `math_rel_atomic.c` pins exact `__atomic_load`/`__atomic_store` counts and arg-0 sequence-point
-  ordering for wide `_Atomic` operands beside ordinary wide lvalues and immediates; `__float128` value and checked
-  quiet-NaN `FE_INVALID` coverage join `float128.c`/`float128_gnu.c` and invalid controls join `diag/errors.txt`.
-  Verified against clang, gcc (`float128_gnu.c`) and tile targets 16 to 80.
