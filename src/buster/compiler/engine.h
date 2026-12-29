@@ -4097,7 +4097,7 @@ struct WfEngine
     WfUndo undo[BUSTER_WF_MAX_UNDO];
     uint32_t ctrl_cont_lbl[BUSTER_WF_MAX_CONTROL];
     WfGotoLabel goto_labels[BUSTER_WF_MAX_GOTO_LABELS];
-    WfLabelDataFixup label_data_fixups[BUSTER_WF_MAX_LABEL_DATA_FIXUPS];
+    WfLabelDataFixup* label_data_fixups; // BUSTER_WF_MAX_LABEL_DATA_FIXUPS, beside raw_relocs
     WfSymAlias sym_aliases[BUSTER_WF_MAX_SYM_ALIASES];
     uint64_t expr_sc_meta[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
     uint64_t is_macro_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));
@@ -4191,12 +4191,13 @@ struct WfEngine
     // Nonzero while lowering a function body (file-scope declarations and lazy file-scope struct materialization
     // see zero): local enumeration constants and tags then shadow outer bindings through the undo log.
     uint16_t local_scope_depth;
-    // Buffered raw-byte relocations (#5488): kept at struct tail so hot field offsets stay unchanged
-    // and non-TLS units never fault the raw_relocs[] pages.
+    // Buffered raw-byte relocations (#5488). Few units have any, so the table stands in the slab, where it takes no page until then, as cleanups and
+    // label_data_fixups do. A one-shot process has the texts of its headers behind the engine in the same huge page: what the engine takes there
+    // is missing for them, and each 4 KB that find no room cost a page fault.
     WfObjReloc* tls_relocs;
     uint32_t tls_reloc_count;
     uint32_t tls_reloc_cap;
-    WfRawReloc raw_relocs[BUSTER_WF_MAX_RAW_RELOCS];
+    WfRawReloc* raw_relocs; // BUSTER_WF_MAX_RAW_RELOCS
     // Stable parameter scratch for definitions whose parameter list is parsed before `{` (K&R definitions,
     // #5614) or returns a function pointer: a flush of queued functions cannot clobber it.
     uint32_t def_param_ids[BUSTER_WF_MAX_PARAMS];
@@ -4302,7 +4303,7 @@ struct WfEngine
     uint16_t list_scope; // of the parameter list being read, as wf_tag_scope_at has it, or 0
     uint32_t list_name_count; // and with those of the last list outside of every function
     uint32_t sizeof_vla; // the type of variable size that wf_eval_sizeof_size_cold's operand has, or 0
-    WfCleanup cleanups[BUSTER_WF_MAX_CLEANUPS];
+    WfCleanup* cleanups; // BUSTER_WF_MAX_CLEANUPS, beside raw_relocs
     // Per unit (#5861): one entry for each declaration that gave a function `aligned` or raised its value, so that the
     // largest entry of a name is its alignment; and the largest alignment a function in .text asked for.
     uint32_t fn_align_count;
