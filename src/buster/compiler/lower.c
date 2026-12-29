@@ -8070,7 +8070,8 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                             wf_skip_attr_cold(eng, &q, limit, &post_align);
                             post_packed = eng->decl_is_packed;
                         }
-                        if (!post_packed)
+                        // The list can have kept a body of its own: `aligned(sizeof(struct { long a, b; }))`.
+                        if (!post_packed && (use_in_tile || eng->lazy_tok_used + blen <= eng->lazy_tok_cap))
                         {
                             uint32_t off;
                             if (use_in_tile)
