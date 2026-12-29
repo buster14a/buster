@@ -174,6 +174,23 @@ static long *shapes(long *out)
     return out;
 }
 
+// Sizes whose value or operators the expression around them could take for its own, and a pointer that is atomic.
+static int atomic_size(void)
+{
+    int (*_Atomic p)[(int){ 3 }];
+    return (int)sizeof *p;
+}
+
+static long *sizes_within(long *out, int n, int *q)
+{
+    PUT(sizeof *(int (*)[1 ? 3 : n])q);
+    PUT(sizeof *(int (*)[n ? n : 9])q);
+    PUT((*(int (*)[n ? n : 9])q)[1] * 10 + -*(*(int (*)[n && q ? n : 9])q + 2));
+    PUT(!(int (*)[n ? n : 9])q + 2 * sizeof *(int (*)[(n || q) + 2])q);
+    PUT(atomic_size());
+    return out;
+}
+
 int or_results(long *results)
 {
     long *out = results;
@@ -182,5 +199,6 @@ int or_results(long *results)
     out = sizes(out, 3);
     out = parameters(out);
     out = shapes(out);
+    out = sizes_within(out, 3, (int[]){ 5, 6, 7 });
     return (int)(out - results);
 }

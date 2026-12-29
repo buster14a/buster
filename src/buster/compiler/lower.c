@@ -16569,6 +16569,7 @@ static uint32_t wf_expr_lparen_type_io_cold(WfEngine* eng)
     const uint32_t end = eng->expr_end;
     const uint32_t d_osp = (uint32_t)eng->expr_io[2];
     const uint32_t vsp = (uint32_t)eng->expr_io[3];
+    const uint32_t cur_otop = (uint32_t)eng->expr_io[4]; // before the type name, whose sizes are expressions too
 
     uint32_t rc = 0u;
     const uint64_t tr = wf_parse_fast_type_warm(eng, p + 1u, end);
@@ -16610,7 +16611,6 @@ static uint32_t wf_expr_lparen_type_io_cold(WfEngine* eng)
     if (rc == 1u)
     {
         const uint32_t cidx = (d_osp >> 20) & 15u;
-        const uint32_t cur_otop = (uint32_t)eng->expr_io[4];
         // A full cast stack, or a full operator stack under it, used to drop the cast silently; now it still drops
         // it, as wf_eval_expr keeps d_osp and otop, but fails the compile (#5437).
         if (BUSTER_LIKELY(cidx < 15u && eng->expr_cast_top + cidx < BUSTER_WF_CAST_STACK_CAP && (cur_otop == 0u || (d_osp & 0x3fu) < BUSTER_WF_EXPR_OSP_LIMIT)))
