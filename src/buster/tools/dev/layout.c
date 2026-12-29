@@ -51,7 +51,11 @@ typedef struct LayoutPlace LayoutPlace;
 struct LayoutPlace
 {
     char* path;
-    double count;
+    double count;  // of the block that ran most, of those that have this place
+    uint32_t block;
+    bool same;     // all of them ran as often
+    bool ran;      // some block of the function did
+    bool kept;
 };
 
 typedef struct LayoutPlaces LayoutPlaces;
@@ -71,7 +75,7 @@ struct LayoutRun
     uint32_t step;
 };
 
-// SQLite's own library and the RAD Debugger's programs aren't among them: they show what the layout is worth on code that it wasn't made from.
+// The RAD Debugger's three programs aren't among them: they show what the layout is worth on code that it wasn't made from.
 static const LayoutRun layout_runs[] = {
     { WF_CORPUS_CTEST220, 3u, 16u },
     { WF_CORPUS_MUSL1336, 3u, 90u },
@@ -79,6 +83,7 @@ static const LayoutRun layout_runs[] = {
     { WF_CORPUS_CTEST220, 0u, 0u },
     { WF_CORPUS_LUA33, 0u, 0u },
     { WF_CORPUS_SHELL, 0u, 0u },
+    { WF_CORPUS_SQLITE3, 0u, 0u },
 };
 
 __attribute__((noreturn, format(printf, 1, 2))) static void layout_die(const char* format, ...)
@@ -352,58 +357,45 @@ static int layout_by_address(const void* left, const void* right)
     return (a->start > b->start) - (a->start < b->start);
 }
 
-static int layout_by_path(const void* left, const void* right)
+static int layout_by_path(const void* left, const void* right, void* places)
 {
-    const LayoutPlace* const a = left;
-    const LayoutPlace* const b = right;
-    return strcmp(a->path, b->path);
+    const LayoutPlace* const items = places;
+    return strcmp(items[*(const size_t*)left].path, items[*(const size_t*)right].path);
 }
 
-// Writes the addresses at which a new place in the source begins, within the blocks that ran, and returns their counts in that order.
-static double* layout_addresses(const char* lines, const char* path, const LayoutBlock* blocks, uint32_t count, size_t* found)
+// Writes the addresses at which a new place in the source begins, within the blocks, and returns the block of each.
+static uint32_t* layout_addresses(const char* lines, const char* path, const LayoutBlock* blocks, uint32_t count, size_t* found)
 {
     LayoutText text = layout_read(lines);
-    uint64_t* rows = NULL;
-    size_t row_count = 0u;
-    size_t row_capacity = 0u;
-    for (char* line = text.data; line != NULL; line = strchr(line, '\n'))
-    {
-        line += *line == '\n' ? 1 : 0;
-        if (layout_begins(line, "0x") && line[18] == ' ')
-        {
-            rows = layout_grow(rows, &row_capacity, row_count, sizeof(*rows));
-            rows[row_count] = strtoull(line, NULL, 16);
-            row_count += 1u;
-        }
-    }
-    free(text.data);
-    // The rows of one function are in order, and so is all that a section holds: a table of one bit for a byte of the code sorts them.
     const uint64_t low = blocks[0].start;
     const uint64_t high = blocks[count - 1u].end;
+    // The line table is in the order of the functions and not of their addresses: one bit for a byte of the code sorts it.
     uint8_t* const begins = calloc((size_t)(high - low) / 8u + 1u, 1u);
     FILE* const out = fopen(path, "w");
-    double* counts = NULL;
+    uint32_t* owners = NULL;
     size_t capacity = 0u;
     if (out == NULL || begins == NULL)
     {
         layout_die("can't write %s", path);
     }
-    for (size_t i = 0u; i < row_count; i += 1u)
+    for (char* line = text.data; line != NULL; line = strchr(line, '\n'))
     {
-        if (rows[i] >= low && rows[i] < high)
+        line += *line == '\n' ? 1 : 0;
+        const uint64_t row = layout_begins(line, "0x") ? strtoull(line, NULL, 16) : 0u;
+        if (row >= low && row < high)
         {
-            begins[(rows[i] - low) / 8u] |= (uint8_t)(1u << ((rows[i] - low) & 7u));
+            begins[(row - low) / 8u] |= (uint8_t)(1u << ((row - low) & 7u));
         }
     }
     *found = 0u;
     for (uint32_t b = 0u; b < count; b += 1u)
     {
-        for (uint64_t at = blocks[b].start; blocks[b].count > 0.0 && at < blocks[b].end; at += 1u)
+        for (uint64_t at = blocks[b].start; at < blocks[b].end; at += 1u)
         {
             if (at == blocks[b].start || (begins[(at - low) / 8u] >> ((at - low) & 7u) & 1u) != 0u)
             {
-                counts = layout_grow(counts, &capacity, *found, sizeof(*counts));
-                counts[*found] = blocks[b].count;
+                owners = layout_grow(owners, &capacity, *found, sizeof(*owners));
+                owners[*found] = b;
                 *found += 1u;
                 fprintf(out, "0x%lx\n", at);
             }
@@ -411,11 +403,11 @@ static double* layout_addresses(const char* lines, const char* path, const Layou
     }
     if (*found == 0u || ferror(out) != 0 || fclose(out) != 0)
     {
-        layout_die("no lines for the blocks that ran");
+        layout_die("no lines for the blocks");
     }
     free(begins);
-    free(rows);
-    return counts;
+    free(text.data);
+    return owners;
 }
 
 typedef struct LayoutFrame LayoutFrame;
@@ -428,7 +420,7 @@ struct LayoutFrame
 };
 
 // Adds the place that FRAMES, innermost first, stand for, unless the compiler gave one of them no line.
-static void layout_place(LayoutPlaces* places, const LayoutFrame* frames, uint32_t count, double weight)
+static void layout_place(LayoutPlaces* places, const LayoutFrame* frames, uint32_t count, uint32_t block)
 {
     char path[16384];
     int used = 0;
@@ -445,12 +437,12 @@ static void layout_place(LayoutPlaces* places, const LayoutFrame* frames, uint32
     if (known)
     {
         places->items = layout_grow(places->items, &places->capacity, places->count, sizeof(*places->items));
-        places->items[places->count] = (LayoutPlace){ .path = strdup(path), .count = weight };
+        places->items[places->count] = (LayoutPlace){ .path = strdup(path), .block = block };
         places->count += 1u;
     }
 }
 
-static LayoutPlaces layout_places(const char* symbolized, const double* counts, size_t count)
+static LayoutPlaces layout_places(const char* symbolized, const uint32_t* owners, size_t count)
 {
     LayoutText text = layout_read(symbolized);
     LayoutPlaces places = { 0 };
@@ -464,7 +456,7 @@ static LayoutPlaces layout_places(const char* symbolized, const double* counts, 
         {
             if (depth != 0u && address < count)
             {
-                layout_place(&places, frames, depth, counts[address]);
+                layout_place(&places, frames, depth, owners[address]);
                 address += 1u;
             }
             depth = 0u;
@@ -500,22 +492,6 @@ static LayoutPlaces layout_places(const char* symbolized, const double* counts, 
     {
         layout_die("llvm-symbolizer named %zu of %zu addresses", address, count);
     }
-    // The blocks that one place got into count as the one that ran most: that is how clang reads a count of a line.
-    qsort(places.items, places.count, sizeof(*places.items), layout_by_path);
-    size_t kept = 0u;
-    for (size_t i = 0u; i < places.count; i += 1u)
-    {
-        if (kept != 0u && strcmp(places.items[kept - 1u].path, places.items[i].path) == 0)
-        {
-            places.items[kept - 1u].count = places.items[i].count > places.items[kept - 1u].count ? places.items[i].count : places.items[kept - 1u].count;
-        }
-        else
-        {
-            places.items[kept] = places.items[i];
-            kept += 1u;
-        }
-    }
-    places.count = kept;
     free(text.data);
     return places;
 }
@@ -529,7 +505,102 @@ static uint64_t layout_round(double count)
         unit *= 10u;
     }
     const uint64_t digits = (uint64_t)(count / (double)unit + 0.5);
-    return digits != 0u ? digits * unit : 1u;
+    return digits != 0u || count == 0.0 ? digits * unit : 1u;
+}
+
+// Keeps one place for each block of the functions that ran, sorted by its path, and drops the others. clang gives a block the largest count
+// of its places, and a place has one count, that of the block that ran most. So a place whose blocks all ran as often serves them all, and is
+// taken where there is one. Without one, a block that ran gets the place that says too much by the least, and one that didn't gets none: clang
+// works it out from the blocks around it.
+static void layout_choose(LayoutPlaces* places, const LayoutBlock* blocks)
+{
+    LayoutPlace* const items = places->items;
+    const size_t count = places->count;
+    size_t* const order = malloc((count + 1u) * sizeof(*order));
+    uint32_t* const owners = malloc((count + 1u) * sizeof(*owners));
+    size_t* const first = malloc((count + 1u) * sizeof(*first));
+    if (order == NULL || owners == NULL || first == NULL)
+    {
+        layout_die("out of memory");
+    }
+    for (size_t i = 0u; i < count; i += 1u)
+    {
+        owners[i] = items[i].block;
+        order[i] = i;
+    }
+    qsort_r(order, count, sizeof(*order), layout_by_path, items);
+    size_t kept = 0u;
+    for (size_t i = 0u; i < count;)
+    {
+        LayoutPlace* const head = &items[order[i]];
+        head->count = blocks[owners[order[i]]].count;
+        head->same = true;
+        size_t end = i;
+        while (end < count && strcmp(items[order[end]].path, head->path) == 0)
+        {
+            const double ran = blocks[owners[order[end]]].count;
+            head->same = head->same && layout_round(ran) == layout_round(head->count);
+            head->count = ran > head->count ? ran : head->count;
+            first[order[end]] = order[i];
+            end += 1u;
+        }
+        i = end;
+    }
+    // Whether the function around a place ran: the places of one are together in this order.
+    for (size_t i = 0u; i < count;)
+    {
+        const char* const path = items[order[i]].path;
+        const size_t name = strcspn(path, "\n") + 1u;
+        size_t end = i;
+        bool ran = false;
+        for (; end < count && strncmp(items[order[end]].path, path, name) == 0; end += 1u)
+        {
+            ran = ran || blocks[owners[order[end]]].count > 0.0;
+        }
+        for (; i < end; i += 1u)
+        {
+            items[order[i]].ran = ran;
+        }
+    }
+    for (uint32_t pass = 0u; pass < 2u; pass += 1u)
+    {
+        for (size_t i = 0u; i < count;)
+        {
+            size_t end = i;
+            size_t best = count;
+            bool served = false;
+            for (; end < count && owners[end] == owners[i]; end += 1u)
+            {
+                const LayoutPlace* const place = &items[first[end]];
+                const bool serves = place->same || pass == 1u;
+                served = served || (place->kept && (place->same || layout_round(place->count) == layout_round(blocks[owners[i]].count)));
+                best = serves && (best == count || place->count < items[best].count) ? first[end] : best;
+            }
+            if (items[i].ran && !served && best != count && (pass == 0u || blocks[owners[i]].count > 0.0))
+            {
+                items[best].kept = true;
+            }
+            i = end;
+        }
+    }
+    LayoutPlace* const result = malloc((count + 1u) * sizeof(*result));
+    if (result == NULL)
+    {
+        layout_die("out of memory");
+    }
+    for (size_t i = 0u; i < count; i += 1u)
+    {
+        if (items[order[i]].kept)
+        {
+            result[kept] = items[order[i]];
+            kept += 1u;
+        }
+    }
+    free(items);
+    free(order);
+    free(owners);
+    free(first);
+    *places = (LayoutPlaces){ .items = result, .count = kept, .capacity = count + 1u };
 }
 
 // Writes the places of [first, last), which are the same up to byte AT, where a function's name begins, or for a call the line, a space and
@@ -692,9 +763,10 @@ int main(int argc, char** argv)
 
     size_t found = 0u;
     layout_run((char*[]){ layout_tool(tools, "llvm-dwarfdump"), "--debug-line", driver, NULL }, NULL, lines);
-    const double* const counts = layout_addresses(lines, addresses, blocks, count, &found);
+    const uint32_t* const owners = layout_addresses(lines, addresses, blocks, count, &found);
     layout_run((char*[]){ layout_tool(tools, "llvm-symbolizer"), wf_corpora_text("--obj=%s", driver), "--verbose", NULL }, addresses, symbolized);
-    const LayoutPlaces places = layout_places(symbolized, counts, found);
+    LayoutPlaces places = layout_places(symbolized, owners, found);
+    layout_choose(&places, blocks);
     FILE* const out = fopen(output, "w");
     if (out == NULL)
     {
