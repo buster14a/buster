@@ -2485,7 +2485,16 @@ static void changes_test_workflow(ChangesTest* test, Text workflow, const char* 
             changes_expect(test, code_or_measure || auxiliary_data || selection_data || list_contains(&gates, all_gates.items[j]) || strstr(text_terminated(step->body), text_concat(text_concat(text_c("needs.changes.outputs."), all_gates.items[j]), text_c(" == 'false'")).data) != NULL, "a gate the matcher reads", step->name);
         }
         TextList names = { 0 };
-        changes_scan_names(step->body, "contains(env.MEASURE, ',", true, ",')", &names);
+        size_t line_offset = 0;
+        Text line;
+        while (text_next_line(step->body, &line_offset, &line))
+        {
+            // What the campaign's preparation asks of each case is data: changes_campaign_policy holds it to the condition of the case's step.
+            if (!text_starts_with(line, "          BUSTER_CAMPAIGN_CASE_c"))
+            {
+                changes_scan_names(line, "contains(env.MEASURE, ',", true, ",')", &names);
+            }
+        }
         TextList commands = { 0 };
         changes_step_commands(step->body, &commands);
         // A step finds its benchmarks by their command lines alone (changes_step_commands): one it ran through a
@@ -3047,11 +3056,13 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
 {
     const Text prepare = changes_campaign_job(workflow, "benchmark-prepare");
     const Text blocks = changes_campaign_job(workflow, "benchmark-blocks");
+    const Text sealed = changes_campaign_job(workflow, "idle-blocks");
     const Text aggregate = changes_campaign_job(workflow, "benchmarks");
     const char* preparation = text_terminated(prepare);
     const char* execution = text_terminated(blocks);
+    const char* idle = text_terminated(sealed);
     const char* coverage = text_terminated(aggregate);
-    bool valid = prepare.length != 0 && blocks.length != 0 && aggregate.length != 0;
+    bool valid = prepare.length != 0 && blocks.length != 0 && sealed.length != 0 && aggregate.length != 0;
     valid = valid && strstr(preparation, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/campaign-worker.c -o \"$RUNNER_TEMP/campaign-worker\"\n") != NULL;
     valid = valid && strstr(preparation, "          \"$RUNNER_TEMP/campaign-worker\" prepare-tree\n") != NULL && strstr(preparation, "          \"$RUNNER_TEMP/campaign-worker\" save\n") != NULL;
     valid = valid && strstr(preparation, "          mkdir -p \"$RUNNER_TEMP/campaign-step-bin\"\n") != NULL &&
@@ -3062,7 +3073,18 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     valid = valid && strstr(preparation, "      BUSTER_CAMPAIGN_NATIVE_MODE: ${{ needs.evidence.outputs.native == 'run' && 'full' || needs.evidence.outputs.native }}\n") != NULL;
     valid = valid && strstr(preparation, "          if [ -n \"${BUSTER_BUNDLE_RUNTIME_DIGEST:-}\" ]; then\n              export BUSTER_PRODUCT=\"$BUSTER_BENCHMARK_BUILDS\"\n          fi\n") != NULL;
     valid = valid && strstr(execution, "    needs: [changes, evidence, benchmark-prepare]\n") != NULL;
-    valid = valid && strstr(execution, "    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' }}\n") != NULL;
+    valid = valid && strstr(execution, "    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' && needs.benchmark-prepare.outputs.matrix != '' }}\n") != NULL;
+    // A skipped matrix job has its unexpanded name, which mustn't begin as a block's does: the nightly takes such a job for one that failed.
+    valid = valid && strstr(execution, "    name: ${{ matrix.name }}\n") != NULL && strstr(idle, "    name: ${{ matrix.name }}\n") != NULL;
+    // A block with nothing to measure: sealed by the preparation, handed on by a hosted job, and required by the collector as any other.
+    valid = valid && strstr(preparation, "      matrix: ${{ steps.campaign_save.outputs.matrix }}\n      idle: ${{ steps.campaign_save.outputs.idle }}\n") != NULL;
+    valid = valid && strstr(preparation, "        if: steps.campaign_save.outputs.idle != ''\n") != NULL;
+    valid = valid && strstr(idle, "    runs-on: ubuntu-26.04\n") != NULL;
+    valid = valid && strstr(idle, "    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' && needs.benchmark-prepare.outputs.idle != '' }}\n") != NULL;
+    valid = valid && strstr(idle, "      matrix: ${{ fromJSON(needs.benchmark-prepare.outputs.idle) }}\n") != NULL;
+    valid = valid && strstr(idle, "        run: test -s \"$RUNNER_TEMP/campaign-idle/$BLOCK/state/blocks/$BLOCK/complete.json\"\n") != NULL;
+    valid = valid && strstr(idle, "          name: campaign-block-${{ matrix.block }}-${{ github.run_attempt }}\n          path: ${{ runner.temp }}/campaign-idle/${{ matrix.block }}/\n") != NULL;
+    valid = valid && strstr(idle, "continue-on-error:") == NULL;
     valid = valid && strstr(execution, "      max-parallel: 1\n") != NULL && strstr(execution, "      fail-fast: false\n") != NULL;
     valid = valid && strstr(execution, "      matrix: ${{ fromJSON(needs.benchmark-prepare.outputs.matrix) }}\n") != NULL;
     valid = valid && strstr(execution, "    timeout-minutes: ${{ matrix.minutes }}\n") != NULL;
@@ -3077,7 +3099,9 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     valid = valid && strstr(execution, "              \"$RUNNER_TEMP/campaign-worker\" finish \"$BUSTER_CAMPAIGN_BLOCK\" \"$BUSTER_CAMPAIGN_OUTCOMES\"\n") != NULL;
     valid = valid && strstr(execution, "          if [ \"$BUSTER_CAMPAIGN_CHECKOUT\" = success ]; then\n") != NULL;
     valid = valid && strstr(coverage, "    runs-on: ubuntu-26.04\n") != NULL;
-    valid = valid && strstr(coverage, "    needs: [changes, evidence, benchmark-prepare, benchmark-blocks]\n") != NULL;
+    valid = valid && strstr(coverage, "    needs: [changes, evidence, benchmark-prepare, benchmark-blocks, idle-blocks]\n") != NULL;
+    valid = valid && strstr(coverage, "      BUSTER_CAMPAIGN_BLOCKS_RESULT: ${{ needs.benchmark-blocks.result == 'skipped' && needs.benchmark-prepare.outputs.matrix == '' && 'success' || needs.benchmark-blocks.result }}\n") != NULL;
+    valid = valid && strstr(coverage, "      BUSTER_CAMPAIGN_IDLE_RESULT: ${{ needs.idle-blocks.result == 'skipped' && needs.benchmark-prepare.outputs.idle == '' && 'success' || needs.idle-blocks.result }}\n") != NULL;
     valid = valid && strstr(coverage, "          pattern: campaign-*\n") != NULL;
     valid = valid && strstr(coverage, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/campaign-worker.c -o \"$RUNNER_TEMP/campaign-worker\"\n") != NULL;
     valid = valid && strstr(coverage, "          \"$RUNNER_TEMP/campaign-worker\" collect \"$RUNNER_TEMP/campaign-evidence\"\n") != NULL;
@@ -3180,6 +3204,13 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
             valid = valid && strstr(body, id) != NULL && strstr(body, guard) != NULL;
             valid = valid && strstr(body, "        shell: campaign-step {0}\n") != NULL;
             valid = valid && strstr(body, "        continue-on-error:") == NULL;
+            // The preparation asks whether the case has something to measure by the very condition of its step.
+            const char* const guard_at = strstr(body, guard);
+            const char* const condition = guard_at != NULL ? guard_at + strlen(guard) : "";
+            const char* const condition_end = strstr(condition, ") }}\n");
+            const Text asked = { .data = condition, .length = condition_end != NULL ? (size_t)(condition_end - condition) : 0 };
+            const Text question = text_concat(text_concat(text_c("          BUSTER_CAMPAIGN_CASE_"), fields[2]), text_c(": ${{ "));
+            valid = valid && asked.length != 0 && strstr(preparation, text_terminated(text_concat(text_concat(question, asked), text_c(" }}\n")))) != NULL;
         }
     }
     uint32_t assigned = 0;
@@ -3214,7 +3245,16 @@ static void changes_test_campaign_policy(ChangesTest* test, Text workflow, const
         { "      fail-fast: false\n", "      fail-fast: true\n" },
         { "    timeout-minutes: ${{ matrix.minutes }}\n", "    timeout-minutes: 25\n" },
         { "          BOUND=$((JOB_MINUTES + 5))\n", "          BOUND=1\n" },
-        { "    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' }}\n", "    if: always()\n" },
+        { "    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' && needs.benchmark-prepare.outputs.matrix != '' }}\n", "    if: always()\n" },
+        { "    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' && needs.benchmark-prepare.outputs.idle != '' }}\n", "    if: always()\n" },
+        { "    name: ${{ matrix.name }}\n    needs: [changes", "    name: Native measurement block (${{ matrix.block }})\n    needs: [changes" },
+        { "    name: ${{ matrix.name }}\n    needs: [benchmark-prepare]\n", "    name: Native measurement block (${{ matrix.block }})\n    needs: [benchmark-prepare]\n" },
+        { "          BUSTER_CAMPAIGN_CASE_c020: ${{ env.MEASURE == 'all' || contains(env.MEASURE, ',import,') }}\n", "" },
+        { "          BUSTER_CAMPAIGN_CASE_c030: ${{ env.MEASURE == 'all' || contains(env.MEASURE, ',wavefront,') }}\n", "          BUSTER_CAMPAIGN_CASE_c030: ${{ contains(env.MEASURE, ',wavefront,') }}\n" },
+        { "matrix.block == 'object' && (needs.changes.outputs.foreign != 'false') }}\n", "matrix.block == 'object' && (env.MEASURE == 'all') }}\n" },
+        { "        run: test -s \"$RUNNER_TEMP/campaign-idle/$BLOCK/state/blocks/$BLOCK/complete.json\"\n", "        run: true\n" },
+        { "needs.idle-blocks.result == 'skipped' && needs.benchmark-prepare.outputs.idle == '' && 'success'", "needs.idle-blocks.result == 'skipped' && 'success'" },
+        { "needs.benchmark-blocks.result == 'skipped' && needs.benchmark-prepare.outputs.matrix == '' && 'success'", "needs.benchmark-blocks.result == 'skipped' && 'success'" },
         { "steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine'", "matrix.block == 'machine'" },
         { "          BUSTER_CAMPAIGN_CASE: c013\n", "          BUSTER_CAMPAIGN_CASE: c020\n" },
         { "        id: c013\n", "        id: c013\n        continue-on-error: true\n" },
@@ -3225,7 +3265,7 @@ static void changes_test_campaign_policy(ChangesTest* test, Text workflow, const
         { "        timeout-minutes: 3\n        shell: campaign-step {0}\n        run: ./build/wf_gates --only gen\n", "        continue-on-error: true\n        shell: campaign-step {0}\n        run: ./build/wf_gates --only gen\n" },
         { "        id: campaign_finish\n        if: always()\n", "        id: campaign_finish\n        if: success()\n" },
         { "          if [ \"$BUSTER_CAMPAIGN_CHECKOUT\" = success ]; then\n", "          if true; then\n" },
-        { "    needs: [changes, evidence, benchmark-prepare, benchmark-blocks]\n", "    needs: [changes, evidence, benchmark-prepare]\n" },
+        { "    needs: [changes, evidence, benchmark-prepare, benchmark-blocks, idle-blocks]\n", "    needs: [changes, evidence, benchmark-prepare, benchmark-blocks]\n" },
         { "          pattern: campaign-*\n", "          pattern: campaign-*-${{ github.run_attempt }}\n" },
         { "          \"$RUNNER_TEMP/campaign-worker\" collect \"$RUNNER_TEMP/campaign-evidence\"\n", "          true\n" },
         { "          RECORD_HARDWARE_PROTOCOL: campaign\n", "          RECORD_HARDWARE_PROTOCOL: single\n" },

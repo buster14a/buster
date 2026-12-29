@@ -1552,6 +1552,236 @@ static int open_preparation_lock(void)
     return descriptor;
 }
 
+// What the hosted collector reads of a block (collect_campaign), in DESTINATION: first what its steps ended with and whose attempt it is,
+static void retain_attempt(const char* destination, const char* block, const char* outcomes)
+{
+    if (!mkdir_p_mode(destination, 0755))
+    {
+        exit(1);
+    }
+    char outcomes_path[4096];
+    format_text(outcomes_path, sizeof(outcomes_path), "%s/outcomes.json", destination);
+    char* outcomes_text = NULL;
+    if (asprintf(&outcomes_text, "%s\n", outcomes) < 0 || outcomes_text == NULL || !write_text(outcomes_path, outcomes_text))
+    {
+        free(outcomes_text);
+        exit(1);
+    }
+    free(outcomes_text);
+    const char* window = env_default("BUSTER_CAMPAIGN_WINDOW", "unknown");
+    const char* run_id = require_env("GITHUB_RUN_ID");
+    const char* run_attempt = require_env("GITHUB_RUN_ATTEMPT");
+    const char* job_program = "{block:$block,window:$window,run:$run,attempt:$attempt}";
+    char* job_args[] = {
+        "jq", "-n", "--arg", "block", (char*)block, "--arg", "window", (char*)window,
+        "--arg", "run", (char*)run_id, "--arg", "attempt", (char*)run_attempt,
+        (char*)job_program, NULL
+    };
+    char* job_data = NULL;
+    size_t job_length = 0;
+    int job_status = run_argv(job_args, NULL, &job_data, &job_length);
+    char job_path[4096];
+    format_text(job_path, sizeof(job_path), "%s/job.json", destination);
+    bool job_written = job_status == 0 && job_data != NULL && write_bytes(job_path, job_data, job_length);
+    free(job_data);
+    if (!job_written)
+    {
+        fail_status(job_status == 0 ? 1 : job_status);
+    }
+}
+
+// then the campaign that it belongs to,
+static void retain_contract(const char* destination)
+{
+    char* copy_args[] = { "cp", "--", contract_path, prepared_path, (char*)destination, NULL };
+    int copy_status = run_argv(copy_args, NULL, NULL, NULL);
+    if (copy_status != 0)
+    {
+        fail_status(copy_status);
+    }
+}
+
+// and once the block is sealed, its receipts and what its steps wrote.
+static void retain_state(const char* destination, const char* block)
+{
+    char destination_state[4096];
+    char destination_blocks[4096];
+    format_text(destination_state, sizeof(destination_state), "%s/state", destination);
+    format_text(destination_blocks, sizeof(destination_blocks), "%s/state/blocks", destination);
+    if (!mkdir_p_mode(destination_blocks, 0755))
+    {
+        exit(1);
+    }
+    char source_contract[4096];
+    format_text(source_contract, sizeof(source_contract), "%s/state/contract.json", directory);
+    char* state_copy_args[] = { "cp", "--", source_contract, destination_state, NULL };
+    int state_copy_status = run_argv(state_copy_args, NULL, NULL, NULL);
+    if (state_copy_status != 0)
+    {
+        fail_status(state_copy_status);
+    }
+    char block_state[4096];
+    format_text(block_state, sizeof(block_state), "%s/state/blocks/%s", directory, block);
+    if (is_directory(block_state))
+    {
+        char* block_copy_args[] = { "cp", "-a", "--", block_state, destination_blocks, NULL };
+        int block_copy_status = run_argv(block_copy_args, NULL, NULL, NULL);
+        if (block_copy_status != 0)
+        {
+            fail_status(block_copy_status);
+        }
+    }
+    char attempt_directory[4096];
+    format_text(attempt_directory, sizeof(attempt_directory), "%s/attempt-tmp/%s", directory, block);
+    if (is_directory(attempt_directory))
+    {
+        char raw_destination[4096];
+        format_text(raw_destination, sizeof(raw_destination), "%s/raw", destination);
+        char* raw_args[] = { "cp", "-a", "--", attempt_directory, raw_destination, NULL };
+        int raw_status = run_argv(raw_args, NULL, NULL, NULL);
+        if (raw_status != 0)
+        {
+            fail_status(raw_status);
+        }
+    }
+}
+
+// Has the campaign's own program begin or finish a block, and gives its status. What a job of the block hands on to its steps isn't wanted here.
+static int campaign_block(const char* command, const char* block, const char* outcomes_path)
+{
+    char attempt[256];
+    char campaign_binary[4096];
+    char state_path[4096];
+    format_text(attempt, sizeof(attempt), "%s-%s", require_env("GITHUB_RUN_ID"), require_env("GITHUB_RUN_ATTEMPT"));
+    format_text(campaign_binary, sizeof(campaign_binary), "%s/campaign", directory);
+    format_text(state_path, sizeof(state_path), "%s/state", directory);
+    char* args[] = {
+        campaign_binary, (char*)command, contract_path, state_path, (char*)block, attempt, (char*)outcomes_path, NULL
+    };
+    return run_argv(args, NULL, NULL, NULL);
+}
+
+static int finish_campaign(size_t extra, char** arguments)
+{
+    int result = 0;
+    if (extra != 2)
+    {
+        exit(1);
+    }
+    const char* block = arguments[0];
+    const char* outcomes = arguments[1];
+    char destination[4096];
+    char outcomes_path[4096];
+    format_text(destination, sizeof(destination), "%s/campaign-block", job_temp);
+    format_text(outcomes_path, sizeof(outcomes_path), "%s/outcomes.json", destination);
+    retain_attempt(destination, block, outcomes);
+    load_prepared(false);
+    retain_contract(destination);
+    const char* window_setting = getenv("BUSTER_CAMPAIGN_WINDOW");
+    bool ok = window_setting == NULL || strcmp(window_setting, "closed") != 0;
+    if (ok && verify_contract_inputs(contract_path) != 0)
+    {
+        ok = false;
+    }
+    if (ok && !check_source())
+    {
+        ok = false;
+    }
+    if (ok && !check_bundle())
+    {
+        ok = false;
+    }
+    result = ok ? campaign_block("finish", block, outcomes_path) : 1;
+    retain_state(destination, block);
+    return result;
+}
+
+// Whether none of a block's cases, separated by commas, has anything to measure. The preparation's step says it of each case in
+// BUSTER_CAMPAIGN_CASE_c013 and so on, by the condition of the case's own step. Only a plain `false` counts, so a case that nothing is said of
+// is measured.
+static bool block_is_idle(char* cases)
+{
+    bool idle = cases[0] != 0;
+    char* save = NULL;
+    for (char* id = strtok_r(cases, ",", &save); id != NULL; id = strtok_r(NULL, ",", &save))
+    {
+        char name[64];
+        format_text(name, sizeof(name), "BUSTER_CAMPAIGN_CASE_%s", id);
+        idle = idle && strcmp(env_default(name, ""), "false") == 0;
+    }
+    return idle;
+}
+
+// Seals a block of which every case is skipped, as its own job would, and retains it in RUNNER_TEMP/campaign-idle/BLOCK. Whether it's complete.
+static bool seal_idle_block(const char* block)
+{
+    char* outcomes_args[] = {
+        "jq", "-c", "--arg", "block", (char*)block,
+        "[.blocks[] | select(.id == $block).cases[] | {key:., value:{outcome:\"skipped\", conclusion:\"skipped\"}}] | from_entries", contract_path, NULL
+    };
+    int outcomes_status = 1;
+    char* outcomes = argv_text_status(outcomes_args, NULL, &outcomes_status);
+    if (outcomes_status != 0 || outcomes == NULL)
+    {
+        exit(1);
+    }
+    char destination[4096];
+    char outcomes_path[4096];
+    format_text(destination, sizeof(destination), "%s/campaign-idle/%s", job_temp, block);
+    format_text(outcomes_path, sizeof(outcomes_path), "%s/outcomes.json", destination);
+    retain_attempt(destination, block, outcomes);
+    free(outcomes);
+    retain_contract(destination);
+    const bool complete = campaign_block("begin", block, NULL) == 0 && campaign_block("finish", block, outcomes_path) == 0;
+    retain_state(destination, block);
+    return complete;
+}
+
+// Seals the blocks that have nothing to measure, in the preparation, which has the machine already. Their jobs run on GitHub's machines and
+// hand this evidence on, so they don't wait for the 9700X (docs/ci-campaigns.md has what that cost). Gives the blocks' names as a JSON array. A block that can't be
+// sealed isn't among them: its job runs on the 9700X as before and says why. Only a backlog's run is asked: the snapshot measures everything, and
+// its wavefront block has more to do than its case.
+static char* seal_idle_blocks(void)
+{
+    char* idle = strdup("[");
+    char* list_args[] = { "jq", "-r", ".blocks[] | [.id, (.cases | join(\",\"))] | @tsv", contract_path, NULL };
+    int list_status = 1;
+    char* list = argv_text_status(list_args, NULL, &list_status);
+    if (idle == NULL || list == NULL || list_status != 0)
+    {
+        exit(1);
+    }
+    const bool backlog = strcmp(env_default("BUSTER_CAMPAIGN_PURPOSE", "full"), "backlog") == 0;
+    char* save = NULL;
+    for (char* line = strtok_r(list, "\n", &save); backlog && line != NULL; line = strtok_r(NULL, "\n", &save))
+    {
+        char* tab = strchr(line, '\t');
+        if (tab == NULL)
+        {
+            exit(1);
+        }
+        *tab = 0;
+        if (block_is_idle(tab + 1) && seal_idle_block(line))
+        {
+            char* more = NULL;
+            if (asprintf(&more, "%s%s\"%s\"", idle, idle[1] != 0 ? "," : "", line) < 0 || more == NULL)
+            {
+                exit(1);
+            }
+            free(idle);
+            idle = more;
+        }
+    }
+    free(list);
+    char* result = NULL;
+    if (asprintf(&result, "%s]", idle) < 0 || result == NULL)
+    {
+        exit(1);
+    }
+    free(idle);
+    return result;
+}
+
 static void save_campaign(size_t extra, char** arguments)
 {
     (void)arguments;
@@ -1889,22 +2119,32 @@ static void save_campaign(size_t extra, char** arguments)
         exit(1);
     }
     export_environment();
-    const char* matrix_program =
-        "{include:[.blocks[] | {block:.id,seconds,minutes:((.seconds/60|ceil)+2+$lock_wait_minutes)}]}";
-    char* matrix_args[] = {
-        "jq", "-c", "--argjson", "lock_wait_minutes", "10", (char*)matrix_program, contract_path, NULL
-    };
-    int matrix_status = 1;
-    char* matrix = argv_text_status(matrix_args, NULL, &matrix_status);
-    if (matrix_status != 0 || matrix == NULL)
+    // Each block is in one of the two matrices. An empty one is an empty output, on which the workflow leaves its job out.
+    char* idle = seal_idle_blocks();
+    static const char* const matrices[] = { "matrix", "idle" };
+    for (size_t i = 0; i < 2; i += 1)
     {
-        exit(1);
+        const char* matrix_program =
+            "[.blocks[] | select((.id as $id | $idle | index($id) != null) == ($which == \"idle\")) | "
+            "{block:.id,name:(\"Native measurement block (\" + .id + \")\"),seconds,minutes:((.seconds/60|ceil)+2+$lock_wait_minutes)}] | "
+            "if length == 0 then \"\" else ({include:.} | tojson) end";
+        char* matrix_args[] = {
+            "jq", "-r", "--argjson", "lock_wait_minutes", "10", "--argjson", "idle", idle, "--arg", "which", (char*)matrices[i],
+            (char*)matrix_program, contract_path, NULL
+        };
+        int matrix_status = 1;
+        char* matrix = argv_text_status(matrix_args, NULL, &matrix_status);
+        if (matrix_status != 0 || matrix == NULL)
+        {
+            exit(1);
+        }
+        output_value(matrices[i], matrix);
+        free(matrix);
     }
+    free(idle);
     output_value("directory", directory);
     output_value("campaign", campaign_digest);
-    output_value("matrix", matrix);
     output_value("native", "passed");
-    free(matrix);
     char prepare_directory[4096];
     format_text(prepare_directory, sizeof(prepare_directory), "%s/campaign-prepare", job_temp);
     if (!mkdir_p_mode(prepare_directory, 0755))
@@ -2019,131 +2259,6 @@ static void begin_campaign(size_t extra, char** arguments)
     {
         fail_status(status);
     }
-}
-
-static int finish_campaign(size_t extra, char** arguments)
-{
-    int result = 0;
-    if (extra != 2)
-    {
-        exit(1);
-    }
-    const char* block = arguments[0];
-    const char* outcomes = arguments[1];
-    char destination[4096];
-    format_text(destination, sizeof(destination), "%s/campaign-block", job_temp);
-    if (!mkdir_p_mode(destination, 0755))
-    {
-        exit(1);
-    }
-    char outcomes_path[4096];
-    format_text(outcomes_path, sizeof(outcomes_path), "%s/outcomes.json", destination);
-    char* outcomes_text = NULL;
-    if (asprintf(&outcomes_text, "%s\n", outcomes) < 0 || outcomes_text == NULL || !write_text(outcomes_path, outcomes_text))
-    {
-        free(outcomes_text);
-        exit(1);
-    }
-    free(outcomes_text);
-    const char* window = env_default("BUSTER_CAMPAIGN_WINDOW", "unknown");
-    const char* run_id = require_env("GITHUB_RUN_ID");
-    const char* run_attempt = require_env("GITHUB_RUN_ATTEMPT");
-    const char* job_program = "{block:$block,window:$window,run:$run,attempt:$attempt}";
-    char* job_args[] = {
-        "jq", "-n", "--arg", "block", (char*)block, "--arg", "window", (char*)window,
-        "--arg", "run", (char*)run_id, "--arg", "attempt", (char*)run_attempt,
-        (char*)job_program, NULL
-    };
-    char* job_data = NULL;
-    size_t job_length = 0;
-    int job_status = run_argv(job_args, NULL, &job_data, &job_length);
-    char job_path[4096];
-    format_text(job_path, sizeof(job_path), "%s/job.json", destination);
-    bool job_written = job_status == 0 && job_data != NULL && write_bytes(job_path, job_data, job_length);
-    free(job_data);
-    if (!job_written)
-    {
-        fail_status(job_status == 0 ? 1 : job_status);
-    }
-    load_prepared(false);
-    char* copy_args[] = { "cp", "--", contract_path, prepared_path, destination, NULL };
-    int copy_status = run_argv(copy_args, NULL, NULL, NULL);
-    if (copy_status != 0)
-    {
-        fail_status(copy_status);
-    }
-    char attempt[256];
-    format_text(attempt, sizeof(attempt), "%s-%s", run_id, run_attempt);
-    const char* window_setting = getenv("BUSTER_CAMPAIGN_WINDOW");
-    bool ok = window_setting == NULL || strcmp(window_setting, "closed") != 0;
-    if (ok && verify_contract_inputs(contract_path) != 0)
-    {
-        ok = false;
-    }
-    if (ok && !check_source())
-    {
-        ok = false;
-    }
-    if (ok && !check_bundle())
-    {
-        ok = false;
-    }
-    if (!ok)
-    {
-        result = 1;
-    }
-    else
-    {
-        char campaign_binary[4096];
-        char state_path[4096];
-        format_text(campaign_binary, sizeof(campaign_binary), "%s/campaign", directory);
-        format_text(state_path, sizeof(state_path), "%s/state", directory);
-        char* finish_args[] = {
-            campaign_binary, "finish", contract_path, state_path, (char*)block, attempt, outcomes_path, NULL
-        };
-        result = run_argv(finish_args, NULL, NULL, NULL);
-    }
-    char destination_state[4096];
-    char destination_blocks[4096];
-    format_text(destination_state, sizeof(destination_state), "%s/state", destination);
-    format_text(destination_blocks, sizeof(destination_blocks), "%s/state/blocks", destination);
-    if (!mkdir_p_mode(destination_blocks, 0755))
-    {
-        exit(1);
-    }
-    char source_contract[4096];
-    format_text(source_contract, sizeof(source_contract), "%s/state/contract.json", directory);
-    char* state_copy_args[] = { "cp", "--", source_contract, destination_state, NULL };
-    int state_copy_status = run_argv(state_copy_args, NULL, NULL, NULL);
-    if (state_copy_status != 0)
-    {
-        fail_status(state_copy_status);
-    }
-    char block_state[4096];
-    format_text(block_state, sizeof(block_state), "%s/state/blocks/%s", directory, block);
-    if (is_directory(block_state))
-    {
-        char* block_copy_args[] = { "cp", "-a", "--", block_state, destination_blocks, NULL };
-        int block_copy_status = run_argv(block_copy_args, NULL, NULL, NULL);
-        if (block_copy_status != 0)
-        {
-            fail_status(block_copy_status);
-        }
-    }
-    char attempt_directory[4096];
-    format_text(attempt_directory, sizeof(attempt_directory), "%s/attempt-tmp/%s", directory, block);
-    if (is_directory(attempt_directory))
-    {
-        char raw_destination[4096];
-        format_text(raw_destination, sizeof(raw_destination), "%s/raw", destination);
-        char* raw_args[] = { "cp", "-a", "--", attempt_directory, raw_destination, NULL };
-        int raw_status = run_argv(raw_args, NULL, NULL, NULL);
-        if (raw_status != 0)
-        {
-            fail_status(raw_status);
-        }
-    }
-    return result;
 }
 
 static void report_error(const char* errors_path, const char* message)
@@ -2581,7 +2696,8 @@ static int collect_campaign(size_t extra, char** arguments)
             complete = false;
         }
         if (strcmp(env_default("BUSTER_CAMPAIGN_PREPARE_RESULT", "success"), "success") != 0 ||
-            strcmp(env_default("BUSTER_CAMPAIGN_BLOCKS_RESULT", "success"), "success") != 0)
+            strcmp(env_default("BUSTER_CAMPAIGN_BLOCKS_RESULT", "success"), "success") != 0 ||
+            strcmp(env_default("BUSTER_CAMPAIGN_IDLE_RESULT", "success"), "success") != 0)
         {
             complete = false;
         }
