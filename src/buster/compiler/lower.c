@@ -11400,7 +11400,8 @@ static WfFolded wf_fold_int_binop(WfEngine* eng, uint32_t tok, WfVal lv, WfVal r
         default: result.ok = 0u; break;
     }
     result.v = wf_val_pack(0u, BUSTER_WF_VAL_IMM, type, (int32_t)(uint32_t)value);
-    if (BUSTER_UNLIKELY((type & 1u) != 0u && !wf_disp_fits32(value)))
+    // Not where there is no value: this writes code.
+    if (BUSTER_UNLIKELY((type & 1u) != 0u && !wf_disp_fits32(value)) && result.ok != 0u)
     {
         result.v = wf_pack_or_emit_i64(eng, type, value, dst);
     }
