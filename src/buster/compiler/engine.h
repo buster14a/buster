@@ -3705,6 +3705,8 @@ struct WfEngine
     uint8_t* src_arena;
     uint64_t src_arena_cap;
     uint32_t src_arena_used;
+    uint32_t src_piece; // where the piece starts that ends there: 0, or farther up in the static front, with other things between
+    uint32_t src_spare; // such a piece of BUSTER_WF_FRONT_TEXT_STEP bytes that an earlier look at the same text had, or 0
     uint32_t src_map_limit;
     uint32_t cur_src_start;
     uint32_t cur_src_end;

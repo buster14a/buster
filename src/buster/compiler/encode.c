@@ -360,6 +360,12 @@ static void wf_elf_grow_cold(WfEngine* eng, uint64_t need, bool lowered)
     }
     uint8_t* const to = some != NULL ? some : eng->elf_slab_out;
     memcpy(to, eng->elf_out, 64u + (size_t)eng->text_used);
+    if (!lowered && some != NULL)
+    {
+        // Another look at the text starts there, and takes no more memory.
+        eng->elf_window = some;
+        eng->elf_window_cap = (uint32_t)most;
+    }
     eng->elf_out = to;
     eng->elf_out_cap = some != NULL ? (uint32_t)most : BUSTER_WF_ELF_OUT_BYTES;
     eng->text = eng->elf_out + 64u;

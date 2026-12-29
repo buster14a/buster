@@ -100,6 +100,7 @@
 #define BUSTER_WF_TILE_RAW_SKEW 192u
 
 #define BUSTER_WF_MAX_SWITCH_CASES 2048u
+#define BUSTER_WF_PP_SPILL_CAP 262144u // what a tile with room for everything can leave over
 #define BUSTER_WF_SAVED_BINDS (BUSTER_WF_MAX_UNDO + BUSTER_WF_MAX_TAG_UNDO)
 // How many tokens the columns of a unit compiled alone start with room for, by its plan: a multiple of 512. One with headers has them
 // all from the start. And the cache lines that TOKENS of them take (wf_tile_move).
@@ -401,7 +402,7 @@ BUSTER_WF_COLUMNS(BUSTER_WF_X)
     EVERY(TILE_RAW, BUSTER_WF_TILE_RAW_BYTES / 64u) \
     X(TILE_BLOCK, BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_SMALL), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_MEDIUM), 0u, 0u, 0u, 0u, 0u) \
     X(SLICES, sizeof(WfTileSlices) / 64u, sizeof(WfTileSlices) / 64u, 0u, 0u, 0u, 0u, 0u) \
-    X(ELF_WINDOW, 16u << 10, 40u << 10, 0u, 0u, 0u, 0u, 0u) \
+    X(ELF_WINDOW, 0u, 40u << 10, 0u, 0u, 0u, 0u, 0u) \
     X(QFN, 8u, 128u, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN) \
     X(QFN_PARAM, 256u, 1024u, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS) \
     X(I64, 32u, 64u, BUSTER_WF_MAX_I64_POOL, BUSTER_WF_MAX_I64_POOL, BUSTER_WF_MAX_I64_POOL, BUSTER_WF_MAX_I64_POOL, BUSTER_WF_MAX_I64_POOL) \
@@ -423,7 +424,7 @@ BUSTER_WF_COLUMNS(BUSTER_WF_X)
     EVERY(PP_HS, BUSTER_WF_PP_HS_CAP) \
     EVERY(PP_FLAT_DEP, 65536u) \
     EVERY(PP_WORK, BUSTER_WF_PP_WORK_CAP) \
-    EVERY(PP_SPILL, 262144u) \
+    X(PP_SPILL, 2u * BUSTER_WF_PP_SPILL_CAP, 2u * BUSTER_WF_PP_SPILL_CAP, BUSTER_WF_PP_SPILL_CAP, BUSTER_WF_PP_SPILL_CAP, BUSTER_WF_PP_SPILL_CAP, BUSTER_WF_PP_SPILL_CAP, BUSTER_WF_PP_SPILL_CAP) \
     EVERY(DATA, BUSTER_WF_DATA_CAP) \
     EVERY(RODATA, BUSTER_WF_RODATA_BYTES) \
     EVERY(TDATA, 256u << 10) \
@@ -589,12 +590,13 @@ enum
     X(INL_TOK, inl_kind)             \
     X(RO_STR, ro_str_memory)
 
-// Room for the deepest frames that most units have, those of a directive's expression with macros, and for the longest text that has its place in the
-// front. The name of the main file comes behind it, and what more its strings
-// need goes to the headers' text.
+// Room for the deepest frames that most units have, those of a directive's expression with macros, and for the longest text that has its
+// place in the front. The name of the main file comes behind it, and what more its strings need goes among the headers' text,
+// BUSTER_WF_FRONT_TEXT_STEP at a time.
 #define BUSTER_WF_FRONT_STACK_BYTES (112u << 10)
 #define BUSTER_WF_FRONT_TEXT_BYTES (72u << 10)
 #define BUSTER_WF_FRONT_TEXT_BEHIND (2u * BUSTER_WF_SRC_PAD + 1024u)
+#define BUSTER_WF_FRONT_TEXT_STEP 8192u
 #define BUSTER_WF_FRONT_TEXT_MORE 1536u // that a second look for an error adds to the text (wf_diag_compile)
 #define BUSTER_WF_FRONT_TEXT_ROOM(size) (((uint32_t)(size) + BUSTER_WF_FRONT_TEXT_MORE + BUSTER_WF_FRONT_TEXT_BEHIND + 63u) & ~63u)
 #define BUSTER_WF_FRONT_BYTES (UINT32_C(8) << 20)
@@ -684,14 +686,14 @@ _Static_assert(sizeof(WfFrontSmall) <= sizeof(((WfStaticFront*)0)->low) && BUSTE
 // often than not, and gets huge pages for it: one costs as much as 43 small ones (wf_front_past_cold).
 #define BUSTER_WF_FRONT_SMALL_BYTES (160u << 10)
 
-// What lies right below WfStaticFront: the main file's text, where the front has no place for it, else what .rodata gets, as the first
-// page of the file was read there and is mapped already, and room for the stack, which costs nothing until it is used: as much as wf_stack_room_cold gives a main thread whose limit can be raised. It is an object of its own
-// because clang gives an address that is 16 MiB or more behind its symbol a register instead of a displacement: the engine has to be near
-// the front of its object.
+// What lies right below WfStaticFront: where the first page of the file is read, and room for the stack, which costs nothing until it is
+// used. As that page is mapped, .rodata gets it if the unit has headers, else the text stays there, and the object comes behind it. The
+// stack has as much as wf_stack_room_cold gives a main thread whose limit can be raised. It is an object of its own because clang gives an
+// address that is 16 MiB or more behind its symbol a register instead of a displacement: the engine has to be near the front of its object.
 typedef struct WfFrontBelow WfFrontBelow;
 struct WfFrontBelow
 {
-    uint8_t src_head[BUSTER_WF_RODATA_BYTES];
+    uint8_t first[BUSTER_WF_RODATA_BYTES];
     uint8_t stack[BUSTER_WF_STACK_RAISED];
 };
 _Static_assert(sizeof(WfFrontBelow) % BUSTER_WF_HUGE_PAGE == 0u, "the front stands right behind it");
@@ -825,8 +827,10 @@ static bool wf_grow_cold(WfEngine* eng, WfTableId table, uint32_t need)
     if (ok)
     {
         // Where a unit has one huge page for everything, by half: it holds more of them then.
-        uint32_t new_cap = eng->grow_in_front ? (old_cap + old_cap / 2u + 15u) & ~15u : old_cap << t->shift;
-        new_cap = new_cap < t->least && !eng->grow_in_front ? t->least : new_cap;
+        const uint32_t part = old_cap < 64u ? 16u : 64u;
+        const uint32_t least = eng->grow_in_front ? 16u : t->least;
+        uint32_t new_cap = eng->grow_in_front ? (old_cap + old_cap / 2u + part - 1u) & ~(part - 1u) : old_cap << t->shift;
+        new_cap = new_cap < least ? least : new_cap;
         while (new_cap < need)
         {
             new_cap *= 2u;
@@ -883,6 +887,13 @@ static bool wf_grow_link_log_cold(WfEngine* eng)
 static bool wf_grow_fn_sig_ext_cold(WfEngine* eng, uint32_t need)
 {
     return wf_grow_cold(eng, WF_TABLE_FN_SIG_EXT, need);
+}
+
+// Whether arr_info has room for one more type of an array or a function. Its number has 11 bits.
+static inline bool wf_array_has_room(WfEngine* eng)
+{
+    return BUSTER_LIKELY(eng->arr_count + 1u < 2047u) &&
+           (BUSTER_LIKELY(eng->arr_count + 1u < eng->arr_cap) || wf_grow_cold(eng, WF_TABLE_ARRAY, eng->arr_count + 2u));
 }
 
 // Whether the unit's headers have room for one more, as many as they may be.
@@ -962,6 +973,12 @@ static void wf_tile_move(WfTile* tile, uint32_t room, uint8_t* block, WfTileMemo
     tile->cap = room < BUSTER_WF_TILE_FULL ? room : BUSTER_WF_TILE_FULL;
 }
 
+// An expansion may leave over as much more as the tile has less room, so that the limit is the same for each unit.
+static inline void wf_tile_set_spill(WfEngine* eng)
+{
+    eng->pp_spill_cap = BUSTER_WF_PP_SPILL_CAP + (BUSTER_WF_TILE_FULL - eng->main_tile->cap);
+}
+
 // Gives the columns of the engine's own tile room for NEED tokens. They move with everything in them, so that a caller has to read
 // their addresses again.
 BUSTER_WF_PRESERVE_FE_COLD
@@ -974,6 +991,7 @@ static void wf_tile_grow_cold(WfEngine* eng, uint32_t need)
         const uint32_t room = ((need + need / 4u > twice ? need + need / 4u : twice) + 511u) & ~511u;
         uint8_t* const block = room < BUSTER_WF_TILE_MAX ? (uint8_t*)wf_grow_alloc_cold(eng, wf_tile_block_bytes(room)) : NULL;
         wf_tile_move(tile, block != NULL ? room : BUSTER_WF_TILE_MAX, block, eng->tile_memory);
+        wf_tile_set_spill(eng);
     }
 }
 
