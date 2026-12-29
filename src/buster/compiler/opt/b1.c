@@ -8196,7 +8196,7 @@ static void wf_b1_finalize_func_rare_cold(WfB1FnCtx* fc)
         }
         if (overlap && fc->local_ind_live_expr)
         {
-            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "overlapping computed gotos inside live expressions");
+            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "overlapping computed gotos inside statement expressions");
         }
         else if (overlap)
         {

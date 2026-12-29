@@ -5034,15 +5034,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
             }
             if (wf_b1_ok(fc))
             {
-                bool live_outer = false;
-                if (sink->stmt_depth != 0u)
-                {
-                    for (uint32_t lv = 0u; lv < sink->live_depth && !live_outer; lv += 1u)
-                    {
-                        live_outer = sink->vstk_vsp[lv] != 0u;
-                    }
-                }
-                wf_b1_emit_computed_goto(fc, tv, gpos, live_outer);
+                wf_b1_emit_computed_goto(fc, tv, gpos, sink->stmt_depth != 0u);
             }
         }
         else if (p < body_end && kinds[p] == WF_TOK_IDENT)
