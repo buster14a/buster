@@ -996,7 +996,7 @@ static void wf_dm_apply_macs_cold(WfEngine* eng, const WfDmSeg* sg)
     dm->waits += sg->mac_n;
     if (BUSTER_UNLIKELY(eng->macro_count + dm->waits + 2u >= eng->macro_cap))
     {
-        (void)wf_grow_macro_tables_cold(eng, eng->macro_count + dm->waits + 3u);
+        (void)wf_grow_cold(eng, WF_TABLE_MACRO, eng->macro_count + dm->waits + 3u);
         if (eng->macro_count + dm->waits + 2u >= eng->macro_cap)
         {
             wf_fail_cold(eng, "macro table capacity exceeded");

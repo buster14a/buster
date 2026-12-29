@@ -928,11 +928,11 @@ static WfT1Entry* wf_t1_intern_24_entry_cold(WfEngine* restrict eng, uint32_t le
                     const uint32_t new_id = eng->ident_count + 1u;
                     if (BUSTER_UNLIKELY(new_id >= eng->ident_cap))
                     {
-                        (void)wf_grow_ident_tables_cold(eng);
+                        (void)wf_grow_cold(eng, WF_TABLE_IDENT, eng->ident_count + 1u);
                     }
                     if (BUSTER_UNLIKELY(eng->str_pool_used + len + 64u > eng->str_pool_cap))
                     {
-                        (void)wf_grow_str_pool_cold(eng, eng->str_pool_used + len + 64u);
+                        (void)wf_grow_cold(eng, WF_TABLE_STR_POOL, eng->str_pool_used + len + 64u);
                     }
                     if (BUSTER_UNLIKELY(new_id >= eng->ident_cap || eng->str_pool_used + len + 64u > eng->str_pool_cap))
                     {
@@ -1236,11 +1236,11 @@ static uint64_t wf_t1s_intern_8_cold(WfEngine* restrict eng, uint32_t len, uint6
                     const uint32_t new_id = eng->ident_count + 1u;
                     if (BUSTER_UNLIKELY(new_id >= eng->ident_cap))
                     {
-                        (void)wf_grow_ident_tables_cold(eng);
+                        (void)wf_grow_cold(eng, WF_TABLE_IDENT, eng->ident_count + 1u);
                     }
                     if (BUSTER_UNLIKELY(eng->str_pool_used + len + 64u > eng->str_pool_cap))
                     {
-                        (void)wf_grow_str_pool_cold(eng, eng->str_pool_used + len + 64u);
+                        (void)wf_grow_cold(eng, WF_TABLE_STR_POOL, eng->str_pool_used + len + 64u);
                     }
                     if (BUSTER_UNLIKELY(new_id >= eng->ident_cap || eng->str_pool_used + len + 64u > eng->str_pool_cap))
                     {
@@ -1560,14 +1560,14 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
                                          p_src_off < (uintptr_t)BUSTER_WF_IDENT_SRC_BIT);
                     if (BUSTER_UNLIKELY(new_id >= eng->ident_cap))
                     {
-                        if (wf_grow_ident_tables_cold(eng))
+                        if (wf_grow_cold(eng, WF_TABLE_IDENT, eng->ident_count + 1u))
                         {
                             str_off = eng->ident_str_off;
                         }
                     }
                     if (BUSTER_UNLIKELY(!zc_src && eng->str_pool_used + len + 64u > eng->str_pool_cap))
                     {
-                        if (wf_grow_str_pool_cold(eng, eng->str_pool_used + len + 64u))
+                        if (wf_grow_cold(eng, WF_TABLE_STR_POOL, eng->str_pool_used + len + 64u))
                         {
                             pool = eng->str_pool;
                         }
@@ -2518,7 +2518,7 @@ static inline __attribute__((always_inline)) void wf_def_commit_macro(
     {
         if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
         {
-            (void)wf_grow_macro_tables_cold(eng, eng->macro_count + 2u);
+            (void)wf_grow_cold(eng, WF_TABLE_MACRO, eng->macro_count + 2u);
         }
         if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
         {
@@ -3400,11 +3400,11 @@ static inline __attribute__((always_inline)) void wf_intern_t1s_miss_body(
             const bool zc_src = (!eng->batch_mode && !eng->batch_ident_persist && src_off < BUSTER_WF_IDENT_SRC_BIT);
             if (BUSTER_UNLIKELY(new_id >= eng->ident_cap))
             {
-                (void)wf_grow_ident_tables_cold(eng);
+                (void)wf_grow_cold(eng, WF_TABLE_IDENT, eng->ident_count + 1u);
             }
             if (BUSTER_UNLIKELY(!zc_src && eng->str_pool_used + l + 64u > eng->str_pool_cap))
             {
-                (void)wf_grow_str_pool_cold(eng, eng->str_pool_used + l + 64u);
+                (void)wf_grow_cold(eng, WF_TABLE_STR_POOL, eng->str_pool_used + l + 64u);
             }
             if (BUSTER_UNLIKELY(new_id >= eng->ident_cap || (!zc_src && eng->str_pool_used + l + 64u > eng->str_pool_cap)))
             {
@@ -3803,11 +3803,11 @@ static void wf_intern_resolve_t1_mask_cold(
                 const bool zc_src = (!eng->batch_mode && !eng->batch_ident_persist && src_off < BUSTER_WF_IDENT_SRC_BIT);
                 if (BUSTER_UNLIKELY(new_id >= eng->ident_cap))
                 {
-                    (void)wf_grow_ident_tables_cold(eng);
+                    (void)wf_grow_cold(eng, WF_TABLE_IDENT, eng->ident_count + 1u);
                 }
                 if (BUSTER_UNLIKELY(!zc_src && eng->str_pool_used + l + 64u > eng->str_pool_cap))
                 {
-                    (void)wf_grow_str_pool_cold(eng, eng->str_pool_used + l + 64u);
+                    (void)wf_grow_cold(eng, WF_TABLE_STR_POOL, eng->str_pool_used + l + 64u);
                 }
                 if (BUSTER_UNLIKELY(new_id >= eng->ident_cap || (!zc_src && eng->str_pool_used + l + 64u > eng->str_pool_cap)))
                 {
@@ -5499,6 +5499,7 @@ struct WfLibraryBuiltin
 };
 _Static_assert(sizeof(WfLibraryBuiltin) == 32u, "a name is a vector that wf_library_builtin_find_cold compares");
 
+// No name has a `_`, and `trap` is none of them, which wf_library_function_find_cold relies on.
 // v void, i int, l long, L long long, z size_t, f float, d double, D long double, p void*, P const void*, c char*, C const char*, I int*,
 // E double*. A FILE* and a va_list are p: nothing declares the first, and the second is an array that becomes a pointer.
 static const WfLibraryBuiltin wf_library_builtins[] __attribute__((aligned(64))) = {
@@ -5716,7 +5717,11 @@ static const WfLibraryBuiltin* wf_library_function_find_cold(const char* name, u
     if (len != 0u && len < sizeof(result->name))
     {
         const __m128i want = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(~0u, len), name);
-        for (uint32_t i = 0u; i < sizeof(wf_library_builtins) / sizeof(wf_library_builtins[0]) && result == NULL; i += 1u)
+        // What is looked up and isn't here is nearly always one of the processor's, `__builtin_ia32_pause`, of which headers full of intrinsics name
+        // hundreds, or `__builtin_trap`, which each use of many an assertion macro ends in.
+        const __m128i trap = _mm_setr_epi8('t', 'r', 'a', 'p', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        const bool other = _mm_movemask_epi8(_mm_cmpeq_epi8(want, _mm_set1_epi8('_'))) != 0 || _mm_movemask_epi8(_mm_cmpeq_epi8(want, trap)) == 0xffff;
+        for (uint32_t i = 0u; !other && i < sizeof(wf_library_builtins) / sizeof(wf_library_builtins[0]) && result == NULL; i += 1u)
         {
             const __m128i row = _mm_load_si128((const __m128i*)(const void*)wf_library_builtins[i].name);
             result = _mm_movemask_epi8(_mm_cmpeq_epi8(row, want)) == 0xffff ? &wf_library_builtins[i] : NULL;

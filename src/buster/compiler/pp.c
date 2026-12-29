@@ -29,7 +29,7 @@ static uint32_t wf_src_arena_alloc_cold(WfEngine* eng, uint32_t bytes)
 {
     uint32_t result;
     const uint32_t off = (eng->src_arena_used + 7u) & ~7u;
-    if ((uint64_t)off + (uint64_t)bytes + 256u > (uint64_t)BUSTER_WF_VFS_BASE(eng))
+    if ((uint64_t)off + (uint64_t)bytes + 256u > (uint64_t)eng->src_head_end)
     {
         result = eng->static_front ? wf_vfs_arena_alloc_cold(eng, bytes, 8u) : 0u;
         if (result == 0u)
@@ -482,40 +482,34 @@ static void wf_restore_spelled_ints(WfEngine* eng)
     }
 }
 
+// More headers than the static front has room for: their text goes on behind it, past what else may lie there.
 BUSTER_WF_COLD
-static bool wf_static_front_map_spill_cold(WfEngine* eng, uint64_t tail)
+static bool wf_static_front_map_spill_cold(WfEngine* eng)
 {
     bool mapped = false;
     const uint64_t spill_len = (UINT64_C(192) << 20) + BUSTER_WF_HUGE_PAGE;
-    // A single reservation can supply the header spill and the separate
-    // working slab. Both sides are page-aligned and can be unmapped alone.
-    const uint64_t reserve = spill_len + tail;
-    uint8_t* const front_base = (uint8_t*)eng - BUSTER_WF_HUGE_PAGE;
-    for (uint32_t hole_mb = 2u; !mapped && hole_mb <= 8u; hole_mb += 2u)
+    uint8_t* const front = wf_static_front_of(eng)->stack;
+    for (uint32_t hole = (uint32_t)BUSTER_WF_HUGE_PAGE; !mapped && hole <= 8u << 20; hole += (uint32_t)BUSTER_WF_HUGE_PAGE)
     {
-        uint8_t* const spill_addr = front_base + ((uint64_t)(4u + hole_mb) << 20);
-        void* const sp = mmap(spill_addr, reserve, PROT_READ | PROT_WRITE,
+        uint8_t* const spill_addr = front + sizeof(WfStaticFront) + hole;
+        void* const sp = mmap(spill_addr, spill_len, PROT_READ | PROT_WRITE,
                               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | BUSTER_WF_MAP_FIXED_NOREPLACE, -1, 0);
         if (sp == spill_addr)
         {
-            (void)madvise(spill_addr, reserve, MADV_NOHUGEPAGE);
-            if (tail != 0u)
-            {
-                eng->slab = (WfSlab){ .base = spill_addr + spill_len, .size = tail };
-            }
+            (void)madvise(spill_addr, spill_len, MADV_NOHUGEPAGE);
             eng->src_arena_raw = spill_addr;
             eng->src_arena_map_sz = spill_len;
-            eng->src_arena_cap = ((uint64_t)(4u + hole_mb) << 20) + spill_len;
+            eng->vfs_hole_start = BUSTER_WF_FRONT_BYTES;
+            eng->vfs_hole_end = (uint32_t)(spill_addr - front);
+            eng->src_arena_cap = (uint64_t)eng->vfs_base + eng->vfs_hole_end + spill_len;
             eng->src_map_limit = (uint32_t)eng->src_arena_cap;
-            eng->vfs_hole_start = (uint32_t)BUSTER_WF_HUGE_PAGE;
-            eng->vfs_hole_end = (uint32_t)((2u + hole_mb) << 20);
             eng->vfs_populate = true;
             eng->vfs_populated = eng->vfs_hole_end;
             mapped = true;
         }
         else if (sp != MAP_FAILED)
         {
-            (void)munmap(sp, reserve);
+            (void)munmap(sp, spill_len);
         }
     }
     return mapped;
@@ -534,7 +528,7 @@ static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t 
     uint64_t abs_off = (uint64_t)BUSTER_WF_VFS_BASE(eng) + (uint64_t)rel;
     if (abs_off + (uint64_t)bytes + 256u > (uint64_t)eng->src_map_limit &&
         eng->static_front && eng->src_arena_raw == NULL &&
-        wf_static_front_map_spill_cold(eng, 0u))
+        wf_static_front_map_spill_cold(eng))
     {
         if (rel < eng->vfs_hole_end && (uint64_t)rel + (uint64_t)bytes + 256u > (uint64_t)eng->vfs_hole_start)
         {
@@ -1062,7 +1056,7 @@ static inline __attribute__((always_inline)) void wf_pp_install_macro_hashed(
         {
             if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
             {
-                (void)wf_grow_macro_tables_cold(eng, eng->macro_count + 2u);
+                (void)wf_grow_cold(eng, WF_TABLE_MACRO, eng->macro_count + 2u);
             }
             if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
             {
@@ -1296,7 +1290,7 @@ static bool wf_pp_save_plan_deps_cold(
             ok = true;
         }
         else if (eng->pp_plan_dep_used + dep_cnt > eng->pp_plan_dep_cap &&
-                 !wf_grow_pp_plan_deps_cold(eng, eng->pp_plan_dep_used + dep_cnt))
+                 !wf_grow_cold(eng, WF_TABLE_PP_PLAN_DEP, eng->pp_plan_dep_used + dep_cnt))
         {
             eng->macro_pdep[mid] = UINT32_MAX;
         }
@@ -2981,7 +2975,7 @@ static void wf_dm_define_now_cold(WfEngine* eng, uint32_t eff)
     const uint32_t id = me->id;
     if (eng->macro_count + eng->dm->waits + 2u >= eng->macro_cap)
     {
-        (void)wf_grow_macro_tables_cold(eng, eng->macro_count + eng->dm->waits + 3u);
+        (void)wf_grow_cold(eng, WF_TABLE_MACRO, eng->macro_count + eng->dm->waits + 3u);
     }
     if (me->eff_kind == 0u)
     {
@@ -3056,7 +3050,7 @@ static uint32_t wf_hdr_replay_seg_full_cold(WfEngine* eng, const WfHdrVariant* v
     {
         nt = 0u;
     }
-    const uint32_t max_tile = BUSTER_WF_TILE_MAX - 64u;
+    const uint32_t max_tile = eng->tile->cap;
     const uint32_t avail = max_tile > fill ? (max_tile - fill) : 0u;
     const uint32_t fit = nt < avail ? nt : avail;
     const uint8_t* const kinds = pool->tok_kind + sg.a.tok;
@@ -7173,7 +7167,7 @@ static bool wf_pp_batch_pmac_lookup_cold(WfEngine* eng, uint32_t mid, uint32_t i
                 const uint32_t nt = pm->tok_count;
                 if (BUSTER_UNLIKELY(nt > 0u && eng->pp_tok_used + nt > eng->pp_tok_cap))
                 {
-                    (void)wf_grow_pp_toks_cold(eng, eng->pp_tok_used + nt);
+                    (void)wf_grow_cold(eng, WF_TABLE_PP_TOK, eng->pp_tok_used + nt);
                 }
                 if (nt == 0u || eng->pp_tok_used + nt <= eng->pp_tok_cap)
                 {
@@ -7735,7 +7729,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
         const uint32_t body_bytes = wlen - body_p;
         if (BUSTER_UNLIKELY(eng->pp_tok_used + body_bytes + 64u > eng->pp_tok_cap))
         {
-            (void)wf_grow_pp_toks_cold(eng, eng->pp_tok_used + body_bytes + 64u);
+            (void)wf_grow_cold(eng, WF_TABLE_PP_TOK, eng->pp_tok_used + body_bytes + 64u);
         }
         // Fused single-pass direct-to-SoA replacement-list lexer + parameter binder!
         uint8_t* const tk = eng->pp_tok_kind;
@@ -12014,7 +12008,7 @@ static int32_t wf_vfs_ht_put_cold(
 {
     uint32_t slot = UINT32_MAX;
     int32_t result = wf_vfs_ht_find_cold(eng, mode, dir_key, cdp, cdlen, cdh, name, nlen, nhash, &slot);
-    if (result < 0 && slot != UINT32_MAX && eng->vfs_count < BUSTER_WF_MAX_VFS_HDRS &&
+    if (result < 0 && slot != UINT32_MAX && (eng->vfs_count < eng->vfs_cap || wf_grow_cold(eng, WF_TABLE_VFS, eng->vfs_count + 1u)) &&
         src_start >= BUSTER_WF_VFS_BASE(eng) && path_off >= BUSTER_WF_VFS_BASE(eng) &&
         nlen < 65535u && cdlen < 65535u && path_len < 65535u)
     {
@@ -18343,7 +18337,7 @@ static __attribute__((noinline)) uint32_t wf_pp_save_va_deps_cold(
             slot = 0u;
         }
         else if (eng->pp_plan_dep_used + dep_cnt <= eng->pp_plan_dep_cap ||
-                 wf_grow_pp_plan_deps_cold(eng, eng->pp_plan_dep_used + dep_cnt))
+                 wf_grow_cold(eng, WF_TABLE_PP_PLAN_DEP, eng->pp_plan_dep_used + dep_cnt))
         {
             const uint32_t start = eng->pp_plan_dep_used;
             WfPlanDep* const dst = eng->pp_plan_deps + start;
@@ -20150,7 +20144,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                 {
                     if (eng->pp_tok_used + n > eng->pp_tok_cap)
                     {
-                        (void)wf_grow_pp_toks_cold(eng, eng->pp_tok_used + n);
+                        (void)wf_grow_cold(eng, WF_TABLE_PP_TOK, eng->pp_tok_used + n);
                     }
                     if (eng->pp_tok_used + n > eng->pp_tok_cap)
                     {
@@ -20220,9 +20214,9 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                             }
                         }
                     }
-                    else if ((eng->pp_tmpl_used >= eng->pp_tmpl_cap && !wf_grow_pp_tmpls_cold(eng)) ||
+                    else if ((eng->pp_tmpl_used >= eng->pp_tmpl_cap && !wf_grow_cold(eng, WF_TABLE_PP_TMPL, eng->pp_tmpl_used + 1u)) ||
                              (BUSTER_UNLIKELY(va_out != NULL) && eng->pp_tmpl_used >= 0xfffeu) ||
-                             (eng->pp_bc_used + bc_need > eng->pp_bc_cap && !wf_grow_pp_bc_cold(eng, eng->pp_bc_used + bc_need)))
+                             (eng->pp_bc_used + bc_need > eng->pp_bc_cap && !wf_grow_cold(eng, WF_TABLE_PP_BC, eng->pp_bc_used + bc_need)))
                     {
                         if (BUSTER_UNLIKELY(va_out != NULL))
                         {
@@ -20590,15 +20584,15 @@ static bool wf_pp_batch_tmpl_lookup_cold(WfEngine* eng, uint32_t mid, WfMacro* m
                     const uint32_t nf64 = bt->f64_cnt;
                     if (BUSTER_UNLIKELY(eng->pp_tok_used + lit_len + 32u > eng->pp_tok_cap))
                     {
-                        (void)wf_grow_pp_toks_cold(eng, eng->pp_tok_used + lit_len + 32u);
+                        (void)wf_grow_cold(eng, WF_TABLE_PP_TOK, eng->pp_tok_used + lit_len + 32u);
                     }
                     if (BUSTER_UNLIKELY(cm == 7u && eng->pp_tmpl_used >= eng->pp_tmpl_cap))
                     {
-                        (void)wf_grow_pp_tmpls_cold(eng);
+                        (void)wf_grow_cold(eng, WF_TABLE_PP_TMPL, eng->pp_tmpl_used + 1u);
                     }
                     if (BUSTER_UNLIKELY(cm == 7u && eng->pp_bc_used + bc_len > eng->pp_bc_cap))
                     {
-                        (void)wf_grow_pp_bc_cold(eng, eng->pp_bc_used + bc_len);
+                        (void)wf_grow_cold(eng, WF_TABLE_PP_BC, eng->pp_bc_used + bc_len);
                     }
                     const bool space_ok = (eng->pp_tok_used + lit_len + 32u <= eng->pp_tok_cap) &&
                                           (eng->i64_count + ni64 < BUSTER_WF_MAX_I64_POOL) &&
@@ -20995,15 +20989,15 @@ static bool wf_pp_batch_va_lookup_cold(
                         const uint32_t nf64 = bt->f64_cnt;
                         if (BUSTER_UNLIKELY(eng->pp_tok_used + lit_len + 32u > eng->pp_tok_cap))
                         {
-                            (void)wf_grow_pp_toks_cold(eng, eng->pp_tok_used + lit_len + 32u);
+                            (void)wf_grow_cold(eng, WF_TABLE_PP_TOK, eng->pp_tok_used + lit_len + 32u);
                         }
                         if (BUSTER_UNLIKELY(eng->pp_tmpl_used >= eng->pp_tmpl_cap))
                         {
-                            (void)wf_grow_pp_tmpls_cold(eng);
+                            (void)wf_grow_cold(eng, WF_TABLE_PP_TMPL, eng->pp_tmpl_used + 1u);
                         }
                         if (BUSTER_UNLIKELY(eng->pp_bc_used + bc_len > eng->pp_bc_cap))
                         {
-                            (void)wf_grow_pp_bc_cold(eng, eng->pp_bc_used + bc_len);
+                            (void)wf_grow_cold(eng, WF_TABLE_PP_BC, eng->pp_bc_used + bc_len);
                         }
                         const bool space_ok = (eng->pp_tok_used + lit_len + 32u <= eng->pp_tok_cap) &&
                                               (eng->i64_count + ni64 < BUSTER_WF_MAX_I64_POOL) &&
@@ -21539,7 +21533,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
             {
                 if (eng->pp_tok_used + fn > eng->pp_tok_cap)
                 {
-                    (void)wf_grow_pp_toks_cold(eng, eng->pp_tok_used + fn);
+                    (void)wf_grow_cold(eng, WF_TABLE_PP_TOK, eng->pp_tok_used + fn);
                 }
                 if (eng->pp_tok_used + fn > eng->pp_tok_cap)
                 {
@@ -21623,8 +21617,8 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
                         }
                         done = true;
                     }
-                    else if ((eng->pp_tmpl_used < eng->pp_tmpl_cap || wf_grow_pp_tmpls_cold(eng)) &&
-                             (eng->pp_bc_used + fn + 8u <= eng->pp_bc_cap || wf_grow_pp_bc_cold(eng, eng->pp_bc_used + fn + 8u)))
+                    else if ((eng->pp_tmpl_used < eng->pp_tmpl_cap || wf_grow_cold(eng, WF_TABLE_PP_TMPL, eng->pp_tmpl_used + 1u)) &&
+                             (eng->pp_bc_used + fn + 8u <= eng->pp_bc_cap || wf_grow_cold(eng, WF_TABLE_PP_BC, eng->pp_bc_used + fn + 8u)))
                     {
                         const uint32_t bc_off = eng->pp_bc_used;
                         uint32_t bw = bc_off;
@@ -24035,7 +24029,7 @@ static __attribute__((noinline)) bool wf_pp_prepare_va_spec_cold(
                         dir_idx = mac->param_start;
                         have_dir = true;
                     }
-                    else if (eng->pp_tmpl_used + 3u <= eng->pp_tmpl_cap || wf_grow_pp_tmpls_cold(eng))
+                    else if (eng->pp_tmpl_used + 3u <= eng->pp_tmpl_cap || wf_grow_cold(eng, WF_TABLE_PP_TMPL, eng->pp_tmpl_used + 3u))
                     {
                         if (eng->pp_tmpl_used + 3u <= eng->pp_tmpl_cap)
                         {
@@ -24657,7 +24651,7 @@ static uint32_t wf_pp_spill_run_cold(
     WfEngine* eng, uint32_t in_i, uint32_t n, uint32_t out_n)
 {
     WfPhase2State* const st = &eng->pp_p2_state;
-    const uint32_t max_tile = BUSTER_WF_TILE_MAX - 64u;
+    const uint32_t max_tile = eng->tile->cap;
     uint32_t ton = out_n;
     bool tsp = st->spilled;
     wf_pp_emit_or_spill_soa_cold(eng, st->out_k, st->out_d, &ton, max_tile, &tsp, st->src_k + in_i, st->src_d + in_i, n);
@@ -24696,7 +24690,7 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
     }
 
     WfTile* const tile = eng->tile;
-    const uint32_t max_tile = BUSTER_WF_TILE_MAX - 64u;
+    const uint32_t max_tile = eng->tile->cap;
     uint8_t* const out_k = st->out_k;
     uint32_t* const out_d = st->out_d;
     bool spilled = st->spilled;
@@ -24804,12 +24798,12 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
 
 BUSTER_WF_WARM_FE
 static __attribute__((noinline)) uint32_t wf_pp_detach_tail_cold(
-    WfTile* tile, uint32_t pos, uint32_t src_end)
+    WfEngine* eng, WfTile* tile, uint32_t pos, uint32_t src_end)
 {
     const uint32_t rem = src_end - pos;
-    if (BUSTER_UNLIKELY(rem > BUSTER_WF_RAW_WINDOW && tile->raw_window != NULL))
+    if (BUSTER_UNLIKELY(rem > tile->raw_cap))
     {
-        wf_raw_full_cold(tile, 0u);
+        wf_tile_raw_grow_cold(eng, rem);
     }
     if (rem > 0u)
     {
@@ -24966,7 +24960,7 @@ static uint64_t wf_pp_tag7_burst_cold(
     const uint32_t src_end = st->count;
     uint8_t* const out_k = st->out_k;
     uint32_t* const out_d = st->out_d;
-    const uint32_t out_cap = BUSTER_WF_TILE_MAX - 64u;
+    const uint32_t out_cap = eng->tile->cap;
     const uint8_t b0k = (uint8_t)(mf64 >> 8);
     const uint32_t b0d = (uint32_t)(mf64 >> 32);
     WfTile* const tile = eng->tile;
@@ -25217,7 +25211,7 @@ static uint64_t wf_pp_tag8_patch_fast(
     const uint32_t src_end = st->count;
     uint8_t* const out_k = st->out_k;
     uint32_t* const out_d = st->out_d;
-    const uint32_t out_cap_eff = st->spilled ? 0u : (BUSTER_WF_TILE_MAX - 64u);
+    const uint32_t out_cap_eff = st->spilled ? 0u : eng->tile->cap;
     const uint32_t tk = (uint32_t)(uint8_t)(mf64 >> 8);
     const uint32_t tbn = tk & 0x3fu;
     const bool is_2p = (tk & 0x40u) != 0u;
@@ -25332,7 +25326,7 @@ static uint32_t wf_pp_expand_raw_rec_cold(
     uint8_t* out_k, uint32_t* out_d, uint32_t out_n)
 {
     WfTile* const tile = eng->tile;
-    const uint32_t max_tile = BUSTER_WF_TILE_MAX - 64u;
+    const uint32_t max_tile = eng->tile->cap;
     uint32_t out_cap_eff = max_tile;
     const __m512i vmac = _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT);
     uint32_t in_i = 0u;
@@ -25443,7 +25437,7 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
         }
         else
         {
-            const uint32_t max_tile = BUSTER_WF_TILE_MAX - 64u;
+            const uint32_t max_tile = eng->tile->cap;
             uint32_t out_cap_eff = max_tile;
             const WfMacFast* const restrict mac_fast_id = eng->mac_fast_id;
             const uint32_t mac_gen = eng->pp_macro_gen;
@@ -25824,7 +25818,7 @@ static uint32_t wf_pp_expand_tile(WfEngine* eng, uint32_t start_count, bool is_e
 
         if (detach_pos != UINT32_MAX)
         {
-            const uint32_t rem = wf_pp_detach_tail_cold(tile, detach_pos, count);
+            const uint32_t rem = wf_pp_detach_tail_cold(eng, tile, detach_pos, count);
             res = wf_pp_expand_raw_to_tile(eng, tile->alt_kind, tile->alt_data, rem, detach_pos, start_count, detach_pos, is_eof);
         }
         else
