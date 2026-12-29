@@ -48,8 +48,14 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     comparison of a hundred minutes. `run.log` says at each turn how long it waited and about how much is left.
   - **Every fourth turn goes to the one that joined the line first,** until that is finished. So the oldest always gets on, and each
     one is the oldest some day. Until then a long one can go for hours without a turn while shorter ones come.
-  - **`exclusive.sh` still grants the machine alone,** one hold at a time and in the order of the requests. CI and everything else
-    ask there as before, and can have one hold of each comparison in front of them.
+  - **`exclusive.sh` still grants the machine alone,** one hold at a time. Everything else asks there as before, and can have one hold of
+    each comparison in front of it.
+  - **A job of CI goes before all comparisons** (the owner's decision of December 29, 2026). If one waits when a comparison's request is
+    granted, that does no hold, gives the machine back and asks again. `line.log` says so. A job is known by its runner's hook,
+    which waits as `flock LOCK bash ...`. One that is stuck and doesn't take the machine 60 times in a row holds nobody up any longer. In the
+    night before, CI had waited five hours for 13 minutes of work, and two of its eight nightly runs were completed.
+    A comparison sent from a checkout without this rule doesn't give way, and neither does a command that a session runs under
+    `exclusive.sh` by itself. The 60 times are a count, not a time: `exclusive.sh` settles the machine before each.
   - **Who asked isn't who is timed.** `exclusive.sh` names the comparison whose request it was. The one that has the hold says so in its
     own `run.log`, with the name of the one that asked. What `exclusive.sh` said to a request is in `line.log`.
   - **A hold is its comparison's own, whoever asked:** it has its controller's environment, directory, CPUs, limits, priority and

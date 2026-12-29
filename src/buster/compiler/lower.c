@@ -10456,6 +10456,11 @@ static bool wf_cast_invalid_cold(WfEngine* eng, uint32_t src_ty, uint32_t dst_ty
     return invalid;
 }
 
+// Deferred always_inline function designator wrapped in grouping parens / `*` / `&` before its call `(` (#6151):
+// `disp` holds the function's ident_id; no other WfVal has IMM | STACK without LVAL.
+#define BUSTER_WF_VAL_AI_FN (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)
+#define BUSTER_WF_VAL_AI_FN_MASK (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)
+
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t dst_reg)
 {
@@ -10468,7 +10473,12 @@ static WfVal wf_emit_unary_op(WfEngine* eng, uint8_t kind, WfVal rhs, uint8_t ds
     const bool rhs_known = wf_const_val_may_track(eng, rhs) && fold_op && wf_const_val_lookup_cold(eng, rhs, &rhs_c);
     const uint8_t u_cold = (wf_ty_is_float(rty) || wf_ty_is_i128(rty) || wf_ty_is_ldouble(rty) || wf_ty_is_vector(eng, rty) || wf_ty_is_bitfield(raw_rty)) ? 1u : 0u;
     wf_trace_ev(eng, WF_REV_UNARY, kind, rty, rhs, 0u, u_cold, eng->cur_fn_body_start, 0u);
-    if (wf_unary_invalid_cold(eng, kind, rty))
+    if (BUSTER_UNLIKELY((rhs & BUSTER_WF_VAL_AI_FN_MASK) == BUSTER_WF_VAL_AI_FN) &&
+        (kind == WF_TOK_STAR || kind == WF_TOK_AMP))
+    {
+        result = rhs;
+    }
+    else if (wf_unary_invalid_cold(eng, kind, rty))
     {
         result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
     }
@@ -15772,8 +15782,55 @@ static WfVal wf_expr_rare_atom_warm(WfEngine* eng)
     return result;
 }
 
+// Whether token p (an always_inline function name) is the sole callee inside one or more grouping parentheses
+// with optional `*`, `&` (never `&(&f)`) and `__extension__`, immediately followed by a call `(` (#6151).
+BUSTER_WF_PRESERVE_COLD_OZ
+static bool wf_leaf_ai_wrapped_call_cold(const WfEngine* eng, uint32_t p, uint32_t open_parens)
+{
+    bool ok = false;
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t end = eng->expr_end;
+    uint32_t q = p + 1u;
+    while (q < end && kinds[q] == WF_TOK_RPAREN)
+    {
+        q += 1u;
+    }
+    const uint32_t rparens = q - (p + 1u);
+    if (rparens != 0u && rparens <= open_parens && q < end && kinds[q] == WF_TOK_LPAREN)
+    {
+        uint32_t need = rparens;
+        bool is_ptr = false;
+        bool valid = true;
+        uint32_t b = p;
+        while (need != 0u && b != 0u && valid)
+        {
+            b -= 1u;
+            const uint8_t tk = kinds[b];
+            if (tk == WF_TOK_LPAREN)
+            {
+                need -= 1u;
+            }
+            else if (tk == WF_TOK_STAR)
+            {
+                is_ptr = false;
+            }
+            else if (tk == WF_TOK_AMP)
+            {
+                valid = !is_ptr;
+                is_ptr = true;
+            }
+            else if (tk != WF_TOK_KW_EXTENSION)
+            {
+                valid = false;
+            }
+        }
+        ok = valid && need == 0u;
+    }
+    return ok;
+}
+
 BUSTER_WF_WARM_OZ
-static WfVal wf_leaf_warm(WfEngine* eng, uint32_t p, uint8_t sv)
+static WfVal wf_leaf_warm(WfEngine* eng, uint32_t p, uint8_t sv, uint32_t open_parens)
 {
     WfVal result;
     const uint32_t id = eng->tile->data[p];
@@ -15781,25 +15838,33 @@ static WfVal wf_leaf_warm(WfEngine* eng, uint32_t p, uint8_t sv)
     const uint32_t bk = wf_bind_sym_kind(bv);
     if (BUSTER_LIKELY((uint32_t)(bk - WF_SYM_GLOBAL_DATA) <= 3u))
     {
-        const uint32_t bty = wf_val_type(bv);
-        const uint32_t bsym = bk == WF_SYM_FUNC ? 0u : (uint32_t)(bv >> 32);
-        uint32_t sym_idx = bsym != 0u ? bsym : eng->ident_sym_idx[id];
-        // A function first named here and an `alias` object (#5855) have no symbol yet.
-        if (sym_idx == 0u)
+        if (BUSTER_UNLIKELY(bk == WF_SYM_FUNC && (bv & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u &&
+                            open_parens != 0u && wf_leaf_ai_wrapped_call_cold(eng, p, open_parens)))
         {
-            sym_idx = wf_intern_undef_sym_cold(eng, id);
-        }
-        wf_em_raw(eng, WF_MOP_LEA_RIP | (3u << 6) | ((uint32_t)sv << 8) | (BUSTER_WF_MOP_FLAG_RELOC << 20), sym_idx);
-        if (bk == WF_SYM_FUNC)
-        {
-            wf_check_half_float_fn(eng, id);
-            eng->outside_fns += eng->syms[sym_idx].shndx == SHN_UNDEF ? 1u : 0u;
-            result = wf_val_pack(sv, 0u, wf_ty_fnptr_fn_bind_cold(eng, id, bv), 0);
+            result = wf_val_pack(0u, BUSTER_WF_VAL_AI_FN, BUSTER_WF_TY_VOID, (int32_t)id);
         }
         else
         {
-            wf_check_half_float(eng, bty);
-            result = wf_val_pack(sv, (bty & BUSTER_WF_TY_ARRAY) != 0u ? 0u : BUSTER_WF_VAL_LVAL, bty, 0);
+            const uint32_t bty = wf_val_type(bv);
+            const uint32_t bsym = bk == WF_SYM_FUNC ? 0u : (uint32_t)(bv >> 32);
+            uint32_t sym_idx = bsym != 0u ? bsym : eng->ident_sym_idx[id];
+            // A function first named here and an `alias` object (#5855) have no symbol yet.
+            if (sym_idx == 0u)
+            {
+                sym_idx = wf_intern_undef_sym_cold(eng, id);
+            }
+            wf_em_raw(eng, WF_MOP_LEA_RIP | (3u << 6) | ((uint32_t)sv << 8) | (BUSTER_WF_MOP_FLAG_RELOC << 20), sym_idx);
+            if (bk == WF_SYM_FUNC)
+            {
+                wf_check_half_float_fn(eng, id);
+                eng->outside_fns += eng->syms[sym_idx].shndx == SHN_UNDEF ? 1u : 0u;
+                result = wf_val_pack(sv, 0u, wf_ty_fnptr_fn_bind_cold(eng, id, bv), 0);
+            }
+            else
+            {
+                wf_check_half_float(eng, bty);
+                result = wf_val_pack(sv, (bty & BUSTER_WF_TY_ARRAY) != 0u ? 0u : BUSTER_WF_VAL_LVAL, bty, 0);
+            }
         }
     }
     else
@@ -15884,6 +15949,20 @@ static WfVal wf_expr_postfix_rare_cold(WfEngine* eng, WfVal vtop, uint32_t p, ui
             const WfExprRes ir = wf_expr_index_cold(eng, vtop, p, end, (rb << 8) | vsp, live);
             res = ir.v;
             np = ir.next_p;
+        }
+        else if (BUSTER_UNLIKELY((vtop & BUSTER_WF_VAL_AI_FN_MASK) == BUSTER_WF_VAL_AI_FN))
+        {
+            const uint32_t fn_id = (uint32_t)wf_val_disp(vtop);
+            const WfBind bv = eng->binds[fn_id];
+            const bool no_return = wf_bind_sym_kind(bv) == WF_SYM_FUNC && (bv & BUSTER_WF_FUNC_NORETURN_BIT) != 0u;
+            const uint8_t call_dst = (vsp == 0u && live == 0u) ? WF_REG_RAX : ((rb + vsp < 7u) ? wf_sreg[rb + vsp] : WF_REG_R11);
+            const WfExprOut cr = wf_eval_always_inline_call_cold(eng, fn_id, bv, p - 1u, live, call_dst, eng->call_leaf_top);
+            res = cr.v;
+            np = cr.next_p;
+            if (BUSTER_UNLIKELY(no_return))
+            {
+                wf_mark_no_return_cold(eng, np);
+            }
         }
         else
         {
