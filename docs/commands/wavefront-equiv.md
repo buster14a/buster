@@ -126,7 +126,7 @@ A budget of steps, not of time, ends a function (`--steps`), so every machine gi
 
 **Both host versions** are judged at once with `--other-arch v3`, as on `m1` ([#6507](https://github.com/buster14a/buster/issues/6507)). The gate then also builds the AVX2 version's
 `buster-cc` and `buster-opt`, and `wf_equiv` runs them (`--other-cc`, `--other-opt`) on each text that it compiles. Each has to write the object that is judged, byte for byte, or
-refuse the unit with the same message. A line `UNIT, compiler, -, other build` says what differs: compile the unit with both, and look at the first function whose code isn't the same.
+refuse the unit with the same message. A refusal is an exit status of 1 and an error; anything else is `failed`, which no line of `known.tsv` can expect. A line `UNIT, compiler, -, other build` says what differs: compile the unit with both, and look at the first function whose code isn't the same.
 
 ## The self-test
 

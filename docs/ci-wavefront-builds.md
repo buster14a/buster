@@ -33,8 +33,9 @@ at the median. In the last four candidates before that, both runs' output was th
 that `v3-3`'s couldn't run.
 
 - **Nothing has to agree between two jobs.** The other version's driver gets the very text and flags whose object is judged, right after this version's.
-- **It fails** for another byte, one more or less, a unit that only one version refuses, another message, a crash, and a driver that leaves no object, also where
-  both do that. `wf_equiv --self-test` plants all of these.
+- **It fails** for another byte, one more or less, a unit that only one version refuses, and another message. A crash, a failure without an error and a driver that
+  leaves no object are no refusals, so they fail also where both versions do the same, and where the unit is listed as refused. `wf_equiv --self-test` plants all
+  of these.
 - **If the versions ever differ on purpose,** `equiv` has to run on both again.
 
 `kernels`, the rest of the old `equiv` gate, compares both versions of the vector code whichever host runs it, so it runs once, too, on t1. An AVX-512

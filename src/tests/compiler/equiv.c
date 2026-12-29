@@ -23,7 +23,8 @@
 //                                between them if there is one, and else with spaces
 //   --known F                    what is expected: UNIT, cc, opt or both, FUNCTION, a class and a reason, with a tab between
 //                                them. The classes are `differs` and `order`, for functions, for static objects as `data NAME`
-//                                and for the `symbol table`, and `refused` for units that don't compile, whose function is `-`.
+//                                and for the `symbol table`, and `refused` for units that don't compile, whose function is `-`. A
+//                                compiler that crashes or fails without an error has `failed`, which can't be expected.
 //                                Anything else of these classes fails, and so does a line that doesn't happen. `at least` has a
 //                                number instead of a reason: of the functions of a group, UNIT's name up to a '/', that must be
 //                                proved. A unit with lines of the class `proved` or `proved to 3 turns` needs one for each function,
@@ -875,13 +876,42 @@ static void eq_first_error(const char* path, char* out, size_t cap)
     free(text);
 }
 
-// Why our compiler gives no object: what it says if it refuses the unit, which is an exit status of 1 and an error. Everything else is no
-// answer about the unit, and says so.
-static void eq_why_no_object(int status, const char* messages, char* out, size_t cap)
+// What compiling a unit gave.
+typedef struct EqUnitState EqUnitState;
+struct EqUnitState
+{
+    char why[2][160]; // why a compiler of ours has no object, or clang in both
+    bool failed[2];   // and that isn't since it, or clang, refuses the unit: no list can expect that
+    uint32_t count;   // of clang's functions and objects of data, and 1 for the symbols
+    uint32_t outside; // functions that aren't in .text, which are left out
+    bool other;       // the text is what clang's own macros make of the file
+    bool same[2];     // the other build's compilers give the objects that are judged
+    char against[2][160]; // or why not
+};
+
+// Our compiler has an object, refuses the unit, or has no answer about it.
+typedef enum EqOutcome
+{
+    EQ_MADE,
+    EQ_REFUSED, // an exit status of 1 and a message that says error
+    EQ_FAILED,
+} EqOutcome;
+
+// What a compile with STATUS and the MESSAGES in a file was.
+static EqOutcome eq_outcome(int status, const char* messages)
+{
+    char* const text = status == 1 ? eq_read_text(messages) : NULL;
+    const EqOutcome outcome = status == 0 ? EQ_MADE : text != NULL && strstr(text, "error: ") != NULL ? EQ_REFUSED : EQ_FAILED;
+    free(text);
+    return outcome;
+}
+
+// Why there is no object: the error of a refusal, or how it failed.
+static void eq_why_no_object(EqOutcome outcome, int status, const char* messages, char* out, size_t cap)
 {
     char first[120];
     eq_first_error(messages, first, sizeof(first));
-    if (status == 1 && strcmp(first, "no message") != 0)
+    if (outcome == EQ_REFUSED)
     {
         snprintf(out, cap, "%s", first);
     }
@@ -1063,43 +1093,42 @@ static int eq_compile_with_ours(const EqOptions* opt, const char* program, uint3
     return status == 0 && access(object, R_OK) != 0 ? -1 : status;
 }
 
-// What a unit's text gives with the other build's compiler C, against what this build's gave: OBJECT, or with another STATUS than 0 its
-// MESSAGES. Returns whether both are the same object. Two refusals with one message are no difference, but no object either: WHY stays empty.
-static bool eq_same_as_other(const EqOptions* opt, uint32_t number, const EqUnit* u, uint32_t c, char* text, const char* object, int status, const char* messages, char why[160])
+// What a unit's text gives with the other build's compiler C, against what this build's gave: OBJECT, or with another OUTCOME its MESSAGES.
+// Notes in S whether both are the same object, or what differs. Two refusals with one message are no difference, but no object either.
+static void eq_note_other(const EqOptions* opt, uint32_t number, const EqUnit* u, uint32_t c, char* text, const char* object, EqOutcome outcome, const char* messages, EqUnitState* s)
 {
     char other[PATH_MAX];
     char says[PATH_MAX];
     eq_unit_path(opt, number, "other.o", other);
     eq_unit_path(opt, number, "other.messages", says);
-    const int others = eq_compile_with_ours(opt, opt->others[c], c, u, text, other, says);
-    const int64_t at = status == 0 && others == 0 ? eq_first_difference(object, other) : 0;
-    why[0] = '\0';
-    if (status == 0 && others != 0)
+    const int status = eq_compile_with_ours(opt, opt->others[c], c, u, text, other, says);
+    const EqOutcome others = eq_outcome(status, says);
+    s->same[c] = false;
+    s->against[c][0] = '\0';
+    if (others != EQ_MADE && (others != outcome || outcome == EQ_FAILED))
     {
-        eq_why_no_object(others, says, why, 160u);
+        eq_why_no_object(others, status, says, s->against[c], sizeof(s->against[c]));
     }
-    else if (status != 0 && others == 0)
+    else if (others != outcome)
     {
-        snprintf(why, 160u, "it gives an object");
+        snprintf(s->against[c], sizeof(s->against[c]), "it gives an object");
     }
-    else if (status != 0 && (status != others || status != 1 || eq_first_difference(messages, says) >= 0))
+    else
     {
-        snprintf(why, 160u, "it ends otherwise, or neither refuses the unit: status %d", others);
-    }
-    else if (status == 0 && at >= 0)
-    {
-        snprintf(why, 160u, "its object differs from byte %lld on", (long long)at);
+        const int64_t at = outcome == EQ_MADE ? eq_first_difference(object, other) : eq_first_difference(messages, says);
+        s->same[c] = outcome == EQ_MADE && at < 0;
+        if (at >= 0)
+        {
+            snprintf(s->against[c], sizeof(s->against[c]), "its %s from byte %lld on", outcome == EQ_MADE ? "object differs" : "message is another", (long long)at);
+        }
     }
     (void)unlink(other);
     (void)unlink(says);
-    return status == 0 && others == 0 && at < 0;
 }
 
-// Compiles a unit with clang and with our compilers, which all get one text. WHY gets the reason for each compiler that has no
-// object to compare, or for clang in both. Objects and texts are files in the program's directory. Returns whether the text is what clang's own
-// macros make of the file. With another build's compilers, SAME says for which of ours they give the object that is judged, and AGAINST why not.
-// Both may be null without them.
-static bool eq_compile(const EqOptions* opt, uint32_t number, const EqUnit* u, char why[2][160], bool same[2], char against[2][160])
+// Compiles a unit with clang and with our compilers, which all get one text, and with another build's, if there are any. S gets what they gave,
+// but for the numbers. Objects and texts are files in the program's directory.
+static void eq_compile(const EqOptions* opt, uint32_t number, const EqUnit* u, EqUnitState* s)
 {
     char text[PATH_MAX];
     char object[PATH_MAX];
@@ -1119,30 +1148,30 @@ static bool eq_compile(const EqOptions* opt, uint32_t number, const EqUnit* u, c
     }
     for (uint32_t c = 0u; c < 2u; c += 1u)
     {
-        why[c][0] = '\0';
+        s->why[c][0] = '\0';
+        s->failed[c] = false;
         if (!ok)
         {
-            snprintf(why[c], sizeof(why[c]), "clang: %s", first);
+            snprintf(s->why[c], sizeof(s->why[c]), "clang: %s", first);
         }
         else if (opt->ours[c] != NULL)
         {
             eq_unit_path(opt, number, eq_compilers[c], object);
             const int status = eq_compile_with_ours(opt, opt->ours[c], c, u, text, object, messages);
-            if (status != 0)
-            {
-                eq_why_no_object(status, messages, why[c], sizeof(why[c]));
-            }
+            const EqOutcome outcome = eq_outcome(status, messages);
+            s->failed[c] = outcome == EQ_FAILED;
             if (opt->others[c] != NULL)
             {
-                same[c] = eq_same_as_other(opt, number, u, c, text, object, status, messages, against[c]);
+                eq_note_other(opt, number, u, c, text, object, outcome, messages, s);
             }
-            if (status != 0)
+            if (outcome != EQ_MADE)
             {
+                eq_why_no_object(outcome, status, messages, s->why[c], sizeof(s->why[c]));
                 (void)unlink(object);
             }
         }
     }
-    return ok && !as_ours;
+    s->other = ok && !as_ours;
 }
 
 // Disassembles the objects of COUNT units, at most BUSTER_EQ_BATCH, that eq_compile left.
@@ -1261,17 +1290,6 @@ struct EqShared
     _Atomic uint32_t failed;
 };
 
-typedef struct EqUnitState EqUnitState;
-struct EqUnitState
-{
-    char why[2][160];
-    uint32_t count;   // of clang's functions and objects of data, and 1 for the symbols
-    uint32_t outside; // functions that aren't in .text, which are left out
-    bool other;       // the text is what clang's own macros make of the file
-    bool same[2];     // the other build's compilers give the objects that are judged
-    char against[2][160]; // or why not
-};
-
 // Runs WORK in OPT's number of processes, each of which takes numbers from S until COUNT.
 static bool eq_in_processes(uint32_t jobs, uint32_t count, EqShared* s, void (*work)(void*, uint32_t), void* of)
 {
@@ -1337,7 +1355,7 @@ static void eq_work_compile(void* of, uint32_t batch)
         }
         else
         {
-            s->other = eq_compile(w->opt, unit, &w->units[unit], s->why, s->same, s->against);
+            eq_compile(w->opt, unit, &w->units[unit], s);
         }
         EqObject ob;
         char path[PATH_MAX];
@@ -1813,9 +1831,9 @@ static bool eq_report(const EqOptions* opt, const EqUnit* units, uint32_t unit_c
         outside += states[u].outside;
         for (uint32_t c = 0u; c < 2u; c += 1u)
         {
-            if (opt->ours[c] != NULL && states[u].why[c][0] != '\0' && !eq_expects(known, known_count, units[u].name, c, "-", "refused"))
+            if (opt->ours[c] != NULL && states[u].why[c][0] != '\0' && (states[u].failed[c] || !eq_expects(known, known_count, units[u].name, c, "-", "refused")))
             {
-                printf("%s\t%s\t-\trefused\t%.*s\n", units[u].name, eq_compilers[c], (int)strcspn(states[u].why[c], "\n"), states[u].why[c]);
+                printf("%s\t%s\t-\t%s\t%.*s\n", units[u].name, eq_compilers[c], states[u].failed[c] ? "failed" : "refused", (int)strcspn(states[u].why[c], "\n"), states[u].why[c]);
                 unexpected += 1u;
             }
         }
