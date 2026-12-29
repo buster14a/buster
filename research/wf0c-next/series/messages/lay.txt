@@ -16,6 +16,9 @@ c-testsuite 19.7 and 11.3, musl 23.2 and 14.4, Lua 24.0 and 15.5. The sections
 that the engine puts functions in by hand stay for the other drivers and go for
 this one (BUSTER_WF_ORDERED).
 
+The constants and the code are one segment. Each segment is a mapping that
+execve makes and the exit takes down, 0.7% of a process for one small file.
+
 An old profile costs speed and never a build: functions that it doesn't know
 keep clang's order, and one that has changed leaves the others' counts as they
 are. docs/commands/wavefront-timing.md says when and how to make the files

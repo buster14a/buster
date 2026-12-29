@@ -37,6 +37,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_unit_time_consistent(fx);
         wf_dr_nesting(fx);
         wf_dr_large_headers(fx);
+        wf_dr_pipe_names(fx);
         wf_dr_unity_names(fx);
         wf_dr_many_inlines(fx);
         wf_dr_same_headers(fx);

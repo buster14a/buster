@@ -16,6 +16,11 @@ blanks, comments and splices.
   as before. The reader of plain lines that was there is gone.
 - A query such as `__has_feature (x)` is answered there too, also where a macro
   stands for it, as glibc's `__glibc_has_attribute (x)` does.
+- How the call of a macro is evaluated is found out once and kept for the last
+  eight macros (WfIfCall), and one `defined(X)`, a third to a half of all
+  conditions, has a way of its own (wf_if_one_defined).
+- The conditions of a header that a batch records take the same ways. Each name
+  that decides is noted.
 - The skip of a group that isn't taken names a directive by one product of its
   first bytes instead of a chain of comparisons, and looks for a comment only
   behind a `*`.

@@ -27,6 +27,8 @@ separate mappings for hot, work and dense tables.
 - **The object** starts in a window in the front and moves to its buffer when
   it outgrows it. The encoder asks how much room is left before it moves, since
   a micro-op takes four bytes and not the nine that it may take.
+- **The stack of initializers in progress** is a table of the plan. main maps
+  it at a file's first initializer, with two system calls.
 - **The fields of the engine** stand by how much of them a unit writes.
 
 A header that begins with a string literal crashed main if its text was the
@@ -42,6 +44,10 @@ the last part of this with what the next two commits do for options and
 headers: c-testsuite 1.020 and musl 1.026 with a process a file, radbin 1.014,
 lnk 1.013. buster-cc has 344 MB of `.bss`, which costs nothing where it isn't
 touched.
+
+With BUSTER_WF_CHECK_TABLES every table that can grow starts as a small unit's,
+grows by a sixteenth and leaves garbage where it was, and nobody may write the
+64 bytes behind a column. wf_gates' ASan and MSan drivers have it.
 
 Fixtures: the depth of nesting with 1 and 8 MiB of stack, headers of 1, 4 and
 16 MB, headers that begin with a literal, a unity unit with some 64,000 names,

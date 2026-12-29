@@ -20,6 +20,19 @@ The index asks fewer questions that nothing predicts:
 - The command line is hashed once a batch, and a unit's reset clears only the
   frames that the unit used.
 
+Four in five items of the index are a prototype, an extern object or a typedef
+of up to 64 tokens. Masks over all its tokens show its end, its name and its
+attributes, where two readers went from token to token. The modelled cycles of
+the batches: Lua -0.58%, c-testsuite -0.83%, musl -0.55%.
+
+Two mistakes of main end here:
+
+- A string that a macro made (`L ## x`) lost its prefix in a recorded header,
+  so from the second file on `sizeof(L"abc")` was 4. Fixture: batch/wide.
+- A tag that a header names only in a bound or an attribute was not known as
+  declared, so a batch took a file that is refused alone. Fixture:
+  wf_dr_named_tags.
+
 Page faults a batch in a container: c-testsuite 317 and 196, Lua 419 and 199,
 musl 1,240 and 679 for the first step, and 308 with the headers inside of
 declarations.

@@ -35,16 +35,22 @@ The expansion differs from main's in these cases, and clang agrees with it:
   parameters in the text.
 - What a call drops is still expanded, for its mistakes and for a `)` that it
   brings.
+- A name at the end of a pasted argument isn't replaced again: with
+  `#define a one a`, `J(to, a)` gives `toone a`, and gave `toone one a`.
+- An `#if` doesn't move the `__LINE__` of the tokens in front of it.
+- A query in an argument of a macro in an `#if` is evaluated though an inner
+  macro drops it.
 - A plan that was made at a macro's use outside of another macro is used inside
   of it too, where one of its names may not be replaced.
 
 If one call has several mistakes, another one may be reported first.
 
-Fixtures: values/pp_order.c for these, values/pp_tmpl.c for plans,
-values/pp_grow.c for a table of names that grows while macros are read, and two
-pairs in diag/clauses.txt. 100,000 random programs of macros were compared with
-main's compiler, clang and gcc: where the results differ and there is a right
-one, this is never the wrong side alone.
+Fixtures: values/pp_order.c for these, values/pp_made_names.c for names that
+`##` makes and that decide what a plan is, values/pp_tmpl.c for plans,
+values/pp_grow.c for a table of names that grows while macros are read, and
+four pairs in diag/clauses.txt. 100,000 random programs of macros were compared
+with main's compiler, clang and gcc: where the results differ and there is a
+right one, this is never the wrong side alone.
 
 Tuning run `h16` on the 9700X, with the commit before: Lua's batch 1.118, a Lua
 file alone 1.046, radbin 1.029, lnk 1.023. musl's batch was 0.976 in it, since

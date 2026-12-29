@@ -17,8 +17,8 @@ caller reads that item in its own way.
   where they are. A definition that says `inline` keeps the general way, since
   whether it is external depends on what comes before and behind it (C17
   6.7.4p7). A small file only uses the phrases that its prototypes have taught.
-- Kept functions are found by a rank over a set of names instead of a hash
-  table.
+- Enumerators that are a name alone or have one number go in runs: 30
+  instructions each instead of 190.
 - Values that are stored in parts are no longer loaded whole right behind that,
   which waits until the stores are in the cache: 12 to 20 cycles each.
 

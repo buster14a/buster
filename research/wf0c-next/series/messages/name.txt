@@ -26,6 +26,17 @@ identifier like any other. A process for a small file finds the predefined
 words that it meets first in two dense tables, and its queues share three
 pages.
 
+With `--wf-pipe` the lowering made names in tables that the front end's thread
+was writing: those of library functions such as `__divti3`, and those in
+attributes' strings. A name could get a number or a place that was given to
+another one, so symbols and calls went wrong without a message. Seven of Lua's
+files had other objects at some tile sizes, in main, too. Now the front end's
+engine alone has the tables of names while the pipe runs. It holds a lock while
+it makes a tile, and the lowering uses that engine between two tiles
+(wf_lower_name_cold). The binary128 literals behind the first tile were 0, as
+their table's count was never handed over; it comes with each slot now. A
+fixture of the `driver` suite has both, and main fails it.
+
 Tuning run `h24` on the 9700X: 1.009 over eleven rows, musl 1.033 and Lua 1.023
 with a process a file, raddbg 1.013; `h5`, for the first step (a short path for
 new names): 1.0075.

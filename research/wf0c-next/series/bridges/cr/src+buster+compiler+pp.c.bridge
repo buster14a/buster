@@ -4,7 +4,7 @@ BUSTER_WF_COLD
 static bool cxx_on_one_line(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t last, uint32_t start)
 {
     const bool known = wf_pp_token_has_place(eng, kinds[last], datas[last]) && datas[last] >= start;
-    return known && wf_pp_count_newlines_avx512(eng->src + start, datas[last] - start, eng->cur_cr_done) == 0u;
+    return known && wf_pp_count_newlines_avx512(eng->src + start, datas[last] - start, eng->cur_cr_end >= datas[last]) == 0u;
 }
 @@@@ def:wf_cond_hdr_try_cold
 

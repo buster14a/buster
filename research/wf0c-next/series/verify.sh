@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # verify.sh [COMMIT...]: everything that has to hold for each commit of the series, once for each tree. ~/series/ok/TREE has what each said
 export WF0C=~/wf0c WF_SCRATCH=~/wf0c; F=~/series/final; V=~/series/v; mkdir -p ~/series/ok; CL=$(ls -d ~/.cache/buster/toolchain/*/llvm-*/bin/clang | head -1)
-[ -d $V ] || git -C $F worktree add -q --detach $V 0ec2b18b
-[ $# = 0 ] && set -- $(git -C $F rev-list --reverse 0ec2b18b..HEAD)
+B=$(python3 -c "import json;print(json.load(open('$(dirname "$0")/series.json'))['base'])")
+[ -d $V ] || git -C $F worktree add -q --detach $V $B
+[ $# = 0 ] && set -- $(git -C $F rev-list --reverse $B..HEAD)
 for c in "$@"; do t=$(git -C $F rev-parse $c^{tree}); R=~/series/ok/$t; [ -f $R ] && { echo "$(git -C $F log -1 --format='%h %s' $c | cut -c1-60): $(cat $R | tr '\n' ' ')"; continue; }
  git -C $V checkout -q --detach $c; O=~/wf0c/bin/V.$t; X=~/series/ok/$t.log; mkdir -p $X; r=()
  bash ~/wf0c/tools/build.sh $V $O cc wf opt cxx > $X/build 2>&1; r+=("build=$(grep -c ' ok$' $X/build)/4"); r+=("warnings=$(cat $O/*.err | grep -c warning)")

@@ -22,8 +22,27 @@ The parts of lowering beside the expression walk:
   without asking where it goes.
 - **Functions that only dead code names** are found by their new symbols
   instead of three walks over all definitions. A builtin that is no library
-  function is known without a search of 250 names.
+  function is known without a search of 250 names. Kept functions are found by
+  a rank over a set of names instead of a hash table.
+- **Names that inline assembly may mean.** The names of undefined labels are
+  looked up once and compared with the functions that wait, sixteen at a time,
+  in a column that has nothing but their names. Two walks a unit read 44 bytes
+  a function, for 7,000 functions of <immintrin.h>. Tuning run `h42` on the
+  9700X: raddbg 1.002, lnk 1.003.
+- **Initializers** like `{ .a = r->a, .b = r->b }` read each value's type from
+  its first name on. The walk keeps the last value's beginning and the
+  structure that it is.
+- **Scans over whole tables** look at a column, or at 16 rows at once.
 - Cold and warm functions that do run are no longer compiled for size.
+
+Two mistakes of main end here:
+
+- `struct R { struct R m; }; void f(void) { struct R v = {0}; }` hung the
+  compile behind the error, as the walk to an object's first scalar never
+  ended.
+- The reader of arrays of plain numbers writes as it reads, and what it had
+  written when it gave up could stand in a gap of a batch's next object.
+  Fixture: in the `driver` suite.
 
 Each step was compared with its base on the eight corpora and on generated
 programs. buster-opt's test asks wf_is_addr_taken_fast, the one function that

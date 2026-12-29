@@ -2,6 +2,7 @@
 docs/commands/wavefront-preprocessor.md	file	lone carriage return	cr
 docs/commands/wavefront-preprocessor.md	file	^## #defines that wait	late
 docs/commands/wavefront-preprocessor.md	file	^- \*\*`wf_if_|What doesn't count|in macros' bodies included|wf_pp_eval_if_cold	cond
+docs/commands/wavefront-preprocessor.md	file	^- \*\*A `defined` or a query that a macro gives	mac
 docs/commands/wavefront-preprocessor.md	file	^## Which directories	inc
 docs/commands/wavefront-preprocessor.md	file	.	inc
 src/buster/tools/ci/modules.txt	file	^because a lone carriage|wf_on_cr_cold	cr

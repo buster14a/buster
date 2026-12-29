@@ -19,5 +19,17 @@ A small file's process spends much of its time around the compile.
   takes two thirds of another read. A file system that answers in pieces is
   still read to its end.
 
+glibc isn't started for two things more. Its start-up is 0.168 M cycles and 26
+page faults on the 9700X, and the three RAD units paid it each time.
+
+- `__DATE__` and `__TIME__` asked localtime_r. os.c reads the clock and
+  /etc/localtime itself, whose table (RFC 9636) says the offset. glibc still
+  answers where `TZ` is set, where the file has leap seconds, or where a rule
+  goes on behind its table. Against glibc: 1,198 zone files, 2.1 million times
+  that were answered, none wrong.
+- An assembly statement that saves rbx noted its unwind data in memory from
+  realloc. It comes from the engine's own memory now, as for the other tables
+  that grow.
+
 The options are in tuning run `h14` on the 9700X, whose results the commit
 before has.

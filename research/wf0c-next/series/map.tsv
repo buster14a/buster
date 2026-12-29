@@ -1591,7 +1591,7 @@ src/buster/compiler/pp.c	def:wf_pp_expand_raw_rec_cold	mem=head
 src/buster/compiler/pp.c	def:wf_pp_expand_raw_to_tile	mem=bridge mac=head
 src/buster/compiler/pp.c	def:wf_pp_expand_stream_deep_cold	mem=head
 src/buster/compiler/pp.c	def:wf_pp_expand_stream_local	mem=head
-src/buster/compiler/pp.c	def:wf_pp_expand_stream_run	mem=bridge cond=bridge mac=head
+src/buster/compiler/pp.c	def:wf_pp_expand_stream_run	mem=bridge mac=head
 src/buster/compiler/pp.c	def:wf_pp_expand_tile	mem=head
 src/buster/compiler/pp.c	def:wf_pp_expand_xlist_soa_cold	mem=bridge mac=head
 src/buster/compiler/pp.c	def:wf_pp_finish_defer_cold	mem=head
