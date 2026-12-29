@@ -6,6 +6,8 @@
 
 int main(void)
 {
-    tva_report(__builtin_cpu_supports("avx") != 0, __builtin_cpu_supports("avx512f") != 0);
+    // Compilers may use all that a function's target has: AVX2 and FMA behind avx, and VBMI with the rest of v4 behind avx512f.
+    tva_report(__builtin_cpu_supports("x86-64-v3") != 0,
+               __builtin_cpu_supports("x86-64-v4") != 0 && __builtin_cpu_supports("avx512vbmi") != 0);
     return 0;
 }
