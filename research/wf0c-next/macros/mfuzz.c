@@ -90,6 +90,14 @@ static void tokens(Macro* in, int depth, int count, int level);
 
 static int calls; // that one macro's text may still hold: with many in each, a program's expansions grow without end
 
+// `##`, now and then as digraphs or with a splice in it, or `#`.
+static void hashes(int count)
+{
+    static const char* const pastes[] = { "%:%:", "%:\\\n%:", "%\\\n:%:", "%:%\\\n:", "#\\\n#" };
+    static const char* const strings[] = { "%:", "%\\\n:" };
+    put("%s", !one_in(9) ? (count == 2 ? "##" : "#") : count == 2 ? PICK(pastes) : PICK(strings));
+}
+
 // What `##` can take: a word, a number, a parameter that gets one of them, or, if it may be empty, nothing.
 static void operand(Macro* in, bool empty)
 {
@@ -129,6 +137,12 @@ static void call(Macro* in, int depth, int level)
             if (!wild && i < 8 && ((macros[m].pasted >> i) & 1u) != 0u)
             {
                 operand(in, true);
+                if (one_in(6))
+                {
+                    // The first and the last token of an argument are pasted, and the others stay.
+                    put(" ");
+                    operand(in, false);
+                }
             }
             else if (one_in(5))
             {
@@ -172,7 +186,7 @@ static void tokens(Macro* in, int depth, int count, int level)
         }
         else if (in != NULL && in->params > 0 && kind < 42)
         {
-            put(one_in(9) ? "%%:" : "#");
+            hashes(1);
             put("%s%s%s", one_in(3) ? " " : "", in->param[rnd((uint32_t)in->params)], one_in(60) ? "" : " ");
         }
         else if (in != NULL && depth == 0 && kind < 50 && i + 1 < count && i != 0 && !wild)
@@ -181,14 +195,14 @@ static void tokens(Macro* in, int depth, int count, int level)
             put(" ");
             operand(in, false);
             put(one_in(3) ? " " : "");
-            put(one_in(9) ? "%%:%%:" : "##");
+            hashes(2);
             blank();
             operand(in, false);
             put(" ");
         }
         else if (wild && in != NULL && depth == 0 && kind < 50 && i + 1 < count && i != 0)
         {
-            put(one_in(9) ? "%%:%%:" : "##");
+            hashes(2);
             blank();
             if (in->params > 0 && !one_in(4))
             {
@@ -204,6 +218,11 @@ static void tokens(Macro* in, int depth, int count, int level)
             put("__VA_OPT__(");
             tokens(in, depth + 1, 1 + (int)rnd(3), level);
             put(")");
+        }
+        else if (in != NULL && in->params > 0 && kind < 56)
+        {
+            // What the parameter becomes may be the parentheses of a call.
+            put("%s %s ", macros[level > 0 ? rnd((uint32_t)level) : rnd(MACROS)].name, in->param[rnd((uint32_t)in->params)]);
         }
         else if (kind < 70 && depth < 4)
         {

@@ -7637,7 +7637,8 @@ static __attribute__((noinline)) bool wf_pp_body_splices_apart(const WfPpBody* r
     {
         const uint32_t s = p + (uint32_t)_tzcnt_u64(at);
         const uint8_t behind = s + 2u < r->n ? r->text[s + 2u] : (uint8_t)' ';
-        apart = s == 0u || (behind != '\\' && r->text[s - 1u] != '\n' && !wf_splice_joins(r->text[s - 1u], behind));
+        const uint8_t before = s != 0u ? r->text[s - 1u] : (uint8_t)' ';
+        apart = behind != '\\' && before != '\n' && !wf_splice_joins(before, behind) && !(before == ':' && behind == '%'); // `%:%:`
     }
     return apart;
 }
@@ -20590,7 +20591,9 @@ static void wf_pp_plan_range(WfPpPlan* p, uint32_t from, uint32_t to)
         const uint32_t first = p->count;
         if (name || kind == 0u)
         {
-            // Not a use of the macro. The plan's last check looks for a `(` that comes to stand behind it.
+            // Not a use of the macro. The plan's last check looks for a `(` that comes to stand behind it, but not in a chain of `##`.
+            const uint8_t behind = at < to ? eng->pp_tok_kind[p->text + at] : 0u;
+            p->ok &= !(name && at < to && (behind == WF_TOK_PP_PARAM || ((p->macros[at >> 6] >> (at & 63u)) & 1u) != 0u || (at + 1u < to && eng->pp_tok_kind[p->text + at + 1u] == WF_TOK_PP_PASTE)));
         }
         else if (kind == WF_MAC_EMPTY)
         {
@@ -24668,6 +24671,23 @@ static uint32_t wf_pp_expand_raw_rec_cold(
     return out_n;
 }
 
+// Reads the text of a macro that is used for the first time, whose name comes in front of a token of kind `next`, and makes its plan.
+// Returns whether the macro has a fast entry then.
+BUSTER_WF_PRESERVE_WARM_FE
+static bool wf_pp_first_use(WfEngine* eng, uint32_t id, uint8_t next)
+{
+    const uint32_t mid = wf_mid_of(eng, id);
+    WfMacro* const mac = mid != 0u ? wf_pp_get_macro(eng, mid) : NULL;
+    const bool called = mac != NULL && (mac->mac_kind == WF_MAC_OBJECT || (mac->mac_kind == WF_MAC_FUNC && next == WF_TOK_LPAREN));
+    if (called && (mac->flags & BUSTER_WF_MAC_VA_OPT) == 0u && !wf_pp_plan_valid(eng, mid, mac, eng->pp_macro_gen))
+    {
+        wf_pp_compile_tmpl_cold(eng, mid, mac, eng->pp_macro_gen, NULL);
+    }
+    // An entry with a plan may be an old one, if nothing has made a new one here.
+    const WfMacFast entry = eng->mac_fast_id[id];
+    return entry.fast_tag - 1u <= 3u || (called && entry.fast_tag >= 5u && entry.aux == eng->pp_macro_gen);
+}
+
 // Single-pass zero-detach segmented raw -> tile expander (< 3.5 KB hot code, preserve_most callees, zero stack canary).
 // Streams from L1D-pinned `src_k/src_d[0..src_end]` directly into `tile->kind/data[out_n..]`,
 // using branch-free 1-load `eng->mac_fast_id[mac_id]` and compact switch jump-table dispatch.
@@ -24854,6 +24874,10 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
                         }
                     }
 
+                    if (!handled && tag == 0u && wf_pp_first_use(eng, mac_id, src_k[in_i + 1u]))
+                    {
+                        handled = true; // it has a fast entry now, and the loop comes back to it
+                    }
                     if (!handled)
                     {
                         const uint64_t sr = wf_pp_phase2_slow_stop_cold(eng, eng->macro_of_ident[mac_id], in_i, out_n);
