@@ -152,7 +152,8 @@ module lower       src/buster/compiler/lower.c src/buster/compiler/lower_jumps.c
                    src/buster/compiler/lower_specifiers.c \
                    src/buster/compiler/lower_token_pairs.c src/buster/compiler/lower_dead_code.c src/buster/compiler/lower_atomic.c \
                    src/buster/compiler/lower_walk_expr.c src/buster/compiler/lower_walk_body.c src/buster/compiler/lower_entity.h \
-                   src/buster/compiler/lower_entity.c src/buster/compiler/lower_initializer.c src/buster/compiler/lower_asm.c
+                   src/buster/compiler/lower_entity.c src/buster/compiler/lower_initializer.c src/buster/compiler/lower_asm.c \
+                   src/buster/compiler/lower_overload.c
 module unit        src/buster/compiler/unit.c
 module trace
 
@@ -480,6 +481,7 @@ hook   lower      capture    function   wf_opt_own_names buster-opt wf_opt_b1_te
 hook   lower      capture    function   wf_opt_record_file_decl_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_record_struct_fields_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_record_typedef_struct_cold buster-opt wf_opt_b1_test
+hook   lower      capture    function   wf_opt_rename_fn_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_store_names buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_stream_decls_record_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_stream_spec_begin_cold buster-opt wf_opt_b1_test
@@ -498,6 +500,7 @@ hook   lower      capture    field      WfOptFnDesc.fenv_access buster-opt wf_op
 hook   lower      capture    field      WfOptFnDesc.flags buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.name_id buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.nparams buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptFnDesc.ov_limit buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.param_off buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.pragma_pack buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.tok_count buster-opt wf_opt_b1_test

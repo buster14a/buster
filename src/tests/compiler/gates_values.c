@@ -253,6 +253,7 @@ struct WfVlUnit
 // init_walk.c has 108 initializers in static and automatic objects whose values replace earlier ones, change a union's
 // member, go behind a union or into anonymous members, or fill GNU ranges (#6113, #6114, #6115, #6120, #6205);
 // init_range_gnu.c, against gcc, has ranges of addresses, labels and values with side effects (#5760).
+// init_none.c has members `[0]`, whose values are dropped, and flexible ones (#6495).
 // init_outer.c has arrays of 20 or more elements that outer designators come back to in other orders (#6254).
 // init_places.c has what one walk decides for static and automatic objects and for counts (#6202): 40 structures inside one another,
 // braces around anonymous members (#6890), unions that start with unnamed bits, stand in a row or inside another one (#6912), the parts of
@@ -643,6 +644,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "open_array_len", true },
     { "init_again", true },
     { "init_arith", true },
+    { "init_none", true },
     { "init_outer", true },
     { "init_places", true },
     { "init_range_struct", true },
@@ -677,6 +679,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "numeric_literals", true },
     { "offsetof_index", true },
     { "omitted_init", true },
+    { "overloadable", true },
     { "packed_bitfield", false },
     { "paren_depth", true },
     { "paren_str", true },
@@ -747,6 +750,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "stmt_expr_live", true },
     { "stmt_expr_return", true },
     { "stmt_expr_value", true },
+    { "param_align", true },
     { "str_address", true },
     { "str_char", false },
     { "str_int", false },
@@ -763,6 +767,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "syscalls", true },
     { "t1l_pp", true },
     { "tag_scope", true },
+    { "tgmath_ctrl", true },
     { "ternary_wide", false },
     { "tiles", true },
     { "tls_addr", true },
