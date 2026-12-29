@@ -4190,6 +4190,8 @@ struct WfEngine
     uint8_t const_val_count; // of const_vals
     bool has_overloads;
     uint8_t sizeof_depth; // of those that wf_check_inner_sizeof_cold is reading
+    bool ov_named; // wf_ov_is_named's answer as long as there are ov_named_at names
+    uint32_t ov_named_at;
     uint32_t ov_visible_limit;
     uint32_t ginit_top;
     uint32_t init_frame_top;

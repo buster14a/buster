@@ -2919,6 +2919,14 @@ BUSTER_WF_COLD static uint32_t wf_ov_resolve_addr_ex_cold(WfEngine* eng, uint32_
 BUSTER_WF_COLD static uint32_t wf_ov_resolve_addr_cold(WfEngine* eng, uint32_t base_id, WfType target_ty);
 BUSTER_WF_COLD static uint32_t wf_ov_paren_call_lparen_cold(const WfEngine* eng, uint32_t tok_i, uint32_t limit);
 BUSTER_WF_COLD static bool wf_trailing_has_ov_cold(const WfEngine* eng, uint32_t p, uint32_t end);
+BUSTER_WF_COLD static bool wf_ov_is_named_cold(WfEngine* eng);
+
+// Whether the unit has a name that `overloadable` or `unavailable` is written with. Only then can a declaration have one of them.
+static inline bool wf_ov_is_named(WfEngine* eng)
+{
+    return BUSTER_LIKELY(eng->ov_named_at == eng->ident_count) ? eng->ov_named : wf_ov_is_named_cold(eng);
+}
+
 BUSTER_WF_COLD static uint32_t wf_ov_read_trailing_meta_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_asm_off, bool* out_has_asm);
 BUSTER_WF_COLD static uint32_t wf_register_overload_cold(
     WfEngine* eng, uint32_t base_id, WfType ret_type, const uint32_t* param_ptys, const uint32_t* param_pids,
@@ -27569,7 +27577,7 @@ static uint32_t wf_lower_block_fn_cold(WfEngine* eng, uint32_t p, uint32_t end, 
         wf_fail_cold(eng, BUSTER_WF_BLOCK_STATIC_FN); // C17 6.7.1p7
     }
     wf_check_block_fn_cold(eng, id, item->type.word);
-    const bool has_ov_trail = wf_trailing_has_ov_cold(eng, p, end);
+    const bool has_ov_trail = wf_ov_is_named(eng) && wf_trailing_has_ov_cold(eng, p, end);
     const bool is_ov_block = (eng->decl_link_attrs & BUSTER_WF_LINK_OVERLOADABLE) != 0u || has_ov_trail ||
                              (eng->has_overloads && wf_ov_set_of(eng, id) != 0u);
     if (BUSTER_UNLIKELY(is_ov_block && item->is_function))
@@ -35630,7 +35638,7 @@ static uint32_t wf_lower_global_fn_proto_cold(WfEngine* eng, uint32_t p, uint32_
     WfTypeCode ret_code = item->type.code;
     uint32_t ov_asm = 0u;
     bool ov_has_asm = false;
-    const bool has_ov_trail = wf_trailing_has_ov_cold(eng, p, count);
+    const bool has_ov_trail = wf_ov_is_named(eng) && wf_trailing_has_ov_cold(eng, p, count);
     const bool is_ov_extra = (eng->decl_link_attrs & BUSTER_WF_LINK_OVERLOADABLE) != 0u || has_ov_trail ||
                              (eng->has_overloads && wf_ov_set_of(eng, name) != 0u);
     if (BUSTER_UNLIKELY(is_ov_extra))
@@ -36669,7 +36677,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     {
                         defer_link_for_ov = true;
                     }
-                    else if (BUSTER_UNLIKELY(kinds[p] == WF_TOK_LPAREN && (eng->decl_link_attrs != 0u || eng->decl_attr_vis != 0u)))
+                    else if (BUSTER_UNLIKELY(kinds[p] == WF_TOK_LPAREN && (eng->decl_link_attrs != 0u || eng->decl_attr_vis != 0u)) && wf_ov_is_named(eng))
                     {
                         const uint32_t rp_ov = item_end != 0u
                                                    ? item_end
@@ -36697,7 +36705,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     const WfTypeCode fn_ret_code = wf_ident_code(eng, name_id);
                     bool may_be_ov = BUSTER_UNLIKELY((eng->decl_link_attrs & (BUSTER_WF_LINK_OVERLOADABLE | BUSTER_WF_LINK_UNAVAILABLE)) != 0u ||
                                                      (eng->has_overloads && wf_ov_set_of(eng, name_id) != 0u));
-                    if (BUSTER_UNLIKELY(!may_be_ov && eng->binds[name_id] != 0u))
+                    if (BUSTER_UNLIKELY(!may_be_ov && eng->binds[name_id] != 0u) && wf_ov_is_named(eng))
                     {
                         const uint32_t rp_chk = item_end != 0u
                                                     ? item_end
@@ -36754,7 +36762,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                     }
                                 }
                             }
-                            if (BUSTER_UNLIKELY(!may_be_ov && has_trailing_meta && wf_trailing_has_ov_cold(eng, rp + 1u, peek)))
+                            if (BUSTER_UNLIKELY(!may_be_ov && has_trailing_meta) && wf_ov_is_named(eng) && wf_trailing_has_ov_cold(eng, rp + 1u, peek))
                             {
                                 may_be_ov = true;
                                 again = WF_FN_OWN;
@@ -37031,7 +37039,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     {
                         if (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM || kinds[p] == WF_TOK_KW_EXTENSION)
                         {
-                            if (BUSTER_UNLIKELY(may_be_ov || wf_trailing_has_ov_cold(eng, p, count)))
+                            if (BUSTER_UNLIKELY(may_be_ov || (wf_ov_is_named(eng) && wf_trailing_has_ov_cold(eng, p, count))))
                             {
                                 may_be_ov = true;
                                 p = wf_ov_read_trailing_meta_cold(eng, p, count, &ov_asm_label, &trailing_asm_on_def);

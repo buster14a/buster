@@ -1509,6 +1509,22 @@ static WfVal wf_ov_emit_addr_cold(WfEngine* eng, uint32_t base_id, WfType target
 }
 // ---------------------------------------------------------------------------
 
+BUSTER_WF_COLD
+static bool wf_ov_is_named_cold(WfEngine* eng)
+{
+    static const char text[] = "__overloadable____unavailable__";
+    static const uint8_t names[4][2] = { { 0u, 16u }, { 2u, 12u }, { 16u, 15u }, { 18u, 11u } }; // where each starts, and its length
+    bool named = eng->pipe_active; // its lowering has no tables of names
+    for (uint32_t i = 0u; i < 4u && !named; i += 1u)
+    {
+        const uint8_t* const name = (const uint8_t*)text + names[i][0];
+        named = wf_lookup_ident_ro_len_hash(eng, name, names[i][1], wf_hash_24_u32(name, names[i][1])) != 0u;
+    }
+    eng->ov_named = named;
+    eng->ov_named_at = eng->ident_count;
+    return named;
+}
+
 // Whether [p, end) contains a trailing __attribute__((overloadable/unavailable)) at top paren depth.
 BUSTER_WF_COLD
 static bool wf_trailing_has_ov_cold(const WfEngine* eng, uint32_t p, uint32_t end)
