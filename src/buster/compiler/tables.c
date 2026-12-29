@@ -258,6 +258,7 @@ typedef enum WfPlan
     X(MACRO, macro_flat_dep, sizeof(uint32_t), TABLE, 6)                         \
     X(MACRO, macro_ident_id, sizeof(uint32_t), TABLE, 6)                         \
     X(MACRO, macro_pdep, sizeof(uint32_t), TABLE, 6)                             \
+    X(MACRO, macro_raw_span, sizeof(uint64_t), SLAB, 6)                          \
     X(RELOC, relocs, sizeof(WfObjReloc), TABLE, 6)                               \
     X(ENUM_CONST, enum_const_pool, sizeof(uint64_t), SLAB, 6)                    \
     X(F64, f64_ld_hi, sizeof(uint16_t), SLAB, 6)                                 \
@@ -455,6 +456,7 @@ enum
     X(MACRO, macro_ident_id)         \
     X(MACRO, macro_flat_dep)         \
     X(MACRO, macro_pdep)             \
+    X(MACRO, macro_raw_span)         \
     X(I64, i64_pool)                 \
     X(I64, i64_src)                  \
     X(I64, i64_type)                 \

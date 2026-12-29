@@ -1253,11 +1253,11 @@ static bool test_opt1_cli_predefs_and_fallback(void)
     // while -O0's builtins stay accepted.
     {
         const char* const unknown_builtin_cases[2] = {
-            "int f(int x) { return __builtin_constant_p(x); }\n",
+            "int f(void) { return (int)__builtin_readcyclecounter(); }\n",
             "int f(void) { return __builtin_reduce_add(0); }\n",
         };
         const char* const unknown_builtin_names[2] = {
-            "__builtin_constant_p",
+            "__builtin_readcyclecounter",
             "__builtin_reduce_add",
         };
         const WfOptCfg bcfg = wf_opt_test_default_cfg();

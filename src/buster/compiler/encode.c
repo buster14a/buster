@@ -3341,18 +3341,36 @@ struct WfExtraObj
     uint16_t sec;
 };
 
+typedef struct WfExtraHole WfExtraHole;
+struct WfExtraHole
+{
+    uint32_t start;
+    uint32_t end;
+    uint32_t cut;
+    uint32_t cum_shift;
+};
+
 typedef struct WfExtraLayout WfExtraLayout;
 struct WfExtraLayout
 {
     uint32_t sec_count;
     uint32_t obj_count;
+    uint32_t data_obj_count;
+    uint32_t data_min_off;
+    uint32_t data_max_end;
     uint32_t moved_drel;
     uint32_t names_size;
     uint32_t region_size;
     uint32_t sh_count;
     uint32_t max_align;
+    uint32_t old_used[3]; // 0 = .rodata, 1 = .data, 2 = .bss
+    uint32_t new_used[3];
+    uint32_t hole_off[3];
+    uint32_t hole_cnt[3];
     WfExtraSec secs[BUSTER_WF_MAX_EXTRA_SECS];
     WfExtraObj objs[BUSTER_WF_MAX_SEC_OBJS];
+    uint16_t data_order[BUSTER_WF_MAX_SEC_OBJS];
+    WfExtraHole holes[BUSTER_WF_MAX_SEC_OBJS];
 };
 
 static inline bool wf_name_has_prefix(const uint8_t* name, uint32_t len, const char* prefix)
@@ -3361,17 +3379,292 @@ static inline bool wf_name_has_prefix(const uint8_t* name, uint32_t len, const c
     return (size_t)len >= pl && memcmp(name, prefix, pl) == 0 && ((size_t)len == pl || name[pl] == '.');
 }
 
-// The moved object holding .data offset `off`, or obj_count.
+// Insertion sort of moved object indices by src_off (count <= BUSTER_WF_MAX_SEC_OBJS, usually already sorted).
+BUSTER_WF_COLD
+static void wf_extra_sort_objs(const WfExtraObj* objs, uint16_t* order, uint32_t count)
+{
+    for (uint32_t i = 1u; i < count; i += 1u)
+    {
+        const uint16_t key = order[i];
+        const uint32_t key_off = objs[key].src_off;
+        uint32_t j = i;
+        while (j > 0u && objs[order[j - 1u]].src_off > key_off)
+        {
+            order[j] = order[j - 1u];
+            j -= 1u;
+        }
+        order[j] = key;
+    }
+}
+
+// The moved .data object holding offset `off` via binary search over sorted .data objects, or obj_count.
 BUSTER_WF_COLD
 static uint32_t wf_extra_obj_at(const WfExtraLayout* xl, uint32_t off)
 {
     uint32_t result = xl->obj_count;
+    if (xl->data_obj_count != 0u && off >= xl->data_min_off && off < xl->data_max_end)
+    {
+        uint32_t lo = 0u;
+        uint32_t len = xl->data_obj_count;
+        while (len > 1u)
+        {
+            const uint32_t half = len >> 1u;
+            const uint32_t mid = lo + half;
+            lo = xl->objs[xl->data_order[mid]].src_off <= off ? mid : lo;
+            len -= half;
+        }
+        const uint32_t cand = xl->data_order[lo];
+        const WfExtraObj* const o = &xl->objs[cand];
+        if (off >= o->src_off && off - o->src_off < o->size)
+        {
+            result = cand;
+        }
+    }
+    return result;
+}
+
+// Cumulative compaction shift for an offset `off` in a section whose removed holes are sorted by `end`.
+BUSTER_WF_COLD
+static uint32_t wf_extra_shift_at(const WfExtraHole* holes, uint32_t count, uint32_t off)
+{
+    uint32_t shift = 0u;
+    if (count != 0u && off >= holes[0].end)
+    {
+        uint32_t lo = 0u;
+        uint32_t len = count;
+        while (len > 1u)
+        {
+            const uint32_t half = len >> 1u;
+            const uint32_t mid = lo + half;
+            lo = holes[mid].end <= off ? mid : lo;
+            len -= half;
+        }
+        shift = holes[lo].cum_shift;
+    }
+    return shift;
+}
+
+// Adjusts section-symbol relocations (0x80000000 | SH_RODATA/SH_DATA/SH_BSS) after standard-section compaction.
+BUSTER_WF_COLD
+static void wf_extra_shift_sec_relocs_cold(const WfExtraLayout* xl, WfObjReloc* relocs, uint32_t count, bool pc32_bias)
+{
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        WfObjReloc* const r = &relocs[i];
+        if ((r->sym_idx & UINT32_C(0x80000000)) != 0u)
+        {
+            const uint32_t sh = r->sym_idx & UINT32_C(0x7fffffff);
+            if (sh >= BUSTER_WF_SH_RODATA && sh <= BUSTER_WF_SH_BSS)
+            {
+                const uint32_t si = sh - BUSTER_WF_SH_RODATA;
+                const uint32_t hcnt = xl->hole_cnt[si];
+                if (hcnt != 0u)
+                {
+                    const int64_t bias = (pc32_bias && (r->type & 0xffffu) == R_X86_64_PC32) ? 4 : 0;
+                    const int64_t off = (int64_t)r->addend + bias;
+                    if (off > 0)
+                    {
+                        const uint32_t s = wf_extra_shift_at(xl->holes + xl->hole_off[si], hcnt, (uint32_t)off);
+                        r->addend -= (int32_t)s;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Reclaims moved object ranges from .rodata, .data and .bss so named sections do not duplicate payload (#6590).
+BUSTER_WF_COLD
+static void wf_extra_plan_compact_cold(WfEngine* eng, WfExtraLayout* xl, const uint16_t* sec_order,
+                                       const uint32_t sec_off[3], const uint32_t sec_cnt[3])
+{
+    const uint32_t old_used[3] = { eng->rodata_used, eng->data_used, eng->bss_used };
+    const uint32_t sec_align[3] = { wf_sec_align(eng->rodata_align), wf_sec_align(eng->data_align), wf_sec_align(eng->bss_align) };
+    uint32_t max_ref[3] = { 0u, 0u, 0u };
+    bool any_ref[3] = { false, false, false };
+    const bool need_scan = (sec_cnt[0] != 0u && old_used[0] != 0u) || (sec_cnt[1] != 0u && old_used[1] != 0u) ||
+                           (sec_cnt[2] != 0u && old_used[2] != 0u);
+    if (need_scan)
+    {
+        for (uint32_t i = 1u; i < eng->sym_count; i += 1u)
+        {
+            const uint16_t sh = eng->syms[i].shndx;
+            if (sh >= BUSTER_WF_SH_RODATA && sh <= BUSTER_WF_SH_BSS)
+            {
+                const uint32_t si = sh - BUSTER_WF_SH_RODATA;
+                any_ref[si] = true;
+                const uint32_t end = eng->syms[i].value + eng->syms[i].size;
+                max_ref[si] = end > max_ref[si] ? end : max_ref[si];
+            }
+        }
+        const WfObjReloc* const rtabs[3] = { eng->relocs, eng->data_relocs, eng->init_other.relocs };
+        const uint32_t rcnts[3] = { eng->reloc_count, eng->data_reloc_count, eng->init_other.reloc_count };
+        for (uint32_t ti = 0u; ti < 3u; ti += 1u)
+        {
+            const WfObjReloc* const rtab = rtabs[ti];
+            const uint32_t rcnt = rcnts[ti];
+            for (uint32_t i = 0u; i < rcnt; i += 1u)
+            {
+                const WfObjReloc* const r = &rtab[i];
+                if (ti == 1u && (r->type >> 16u) == 0u)
+                {
+                    any_ref[1] = true;
+                    const uint32_t rend = r->offset + 8u;
+                    max_ref[1] = rend > max_ref[1] ? rend : max_ref[1];
+                }
+                if ((r->sym_idx & UINT32_C(0x80000000)) != 0u)
+                {
+                    const uint32_t sh = r->sym_idx & UINT32_C(0x7fffffff);
+                    if (sh >= BUSTER_WF_SH_RODATA && sh <= BUSTER_WF_SH_BSS)
+                    {
+                        const uint32_t si = sh - BUSTER_WF_SH_RODATA;
+                        any_ref[si] = true;
+                        const int64_t bias = (ti == 0u && (r->type & 0xffffu) == R_X86_64_PC32) ? 4 : 0;
+                        const int64_t off = (int64_t)r->addend + bias;
+                        if (off >= 0 && (uint64_t)off + 1u > (uint64_t)max_ref[si])
+                        {
+                            max_ref[si] = (uint32_t)off + 1u;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    uint32_t hwrite = 0u;
+    bool any_shifted = false;
+    for (uint32_t si = 0u; si < 3u; si += 1u)
+    {
+        xl->old_used[si] = old_used[si];
+        xl->new_used[si] = old_used[si];
+        xl->hole_off[si] = hwrite;
+        xl->hole_cnt[si] = 0u;
+        if (sec_cnt[si] == 0u || old_used[si] == 0u)
+        {
+            continue;
+        }
+        if (!any_ref[si])
+        {
+            xl->new_used[si] = 0u;
+            continue;
+        }
+        const uint32_t align = sec_align[si];
+        uint32_t cum = 0u;
+        uint32_t prev_end = 0u;
+        const uint32_t cnt = sec_cnt[si];
+        for (uint32_t j = 0u; j < cnt; j += 1u)
+        {
+            const WfExtraObj* const o = &xl->objs[sec_order[sec_off[si] + j]];
+            const uint32_t start = o->src_off;
+            const uint32_t end = start + o->size;
+            if (o->size == 0u || start < prev_end || end > old_used[si])
+            {
+                continue;
+            }
+            prev_end = end;
+            const bool tail = (j + 1u == cnt && end == old_used[si] && max_ref[si] <= start);
+            const uint32_t shift = tail ? o->size : (o->size & ~(align - 1u));
+            if (shift != 0u)
+            {
+                cum += shift;
+                xl->holes[hwrite++] = (WfExtraHole){
+                    .start = start,
+                    .end = end,
+                    .cut = start + shift,
+                    .cum_shift = cum,
+                };
+            }
+        }
+        xl->hole_cnt[si] = hwrite - xl->hole_off[si];
+        xl->new_used[si] = old_used[si] - cum;
+        any_shifted = any_shifted || xl->hole_cnt[si] != 0u;
+    }
+
+    eng->rodata_used = xl->new_used[0];
+    eng->data_used = xl->new_used[1];
+    eng->bss_used = xl->new_used[2];
+
+    if (any_shifted)
+    {
+        for (uint32_t i = 1u; i < eng->sym_count; i += 1u)
+        {
+            const uint16_t sh = eng->syms[i].shndx;
+            if (sh >= BUSTER_WF_SH_RODATA && sh <= BUSTER_WF_SH_BSS)
+            {
+                const uint32_t si = sh - BUSTER_WF_SH_RODATA;
+                const uint32_t hcnt = xl->hole_cnt[si];
+                if (hcnt != 0u)
+                {
+                    eng->syms[i].value -= wf_extra_shift_at(xl->holes + xl->hole_off[si], hcnt, eng->syms[i].value);
+                }
+            }
+        }
+        if (xl->hole_cnt[1] != 0u)
+        {
+            const WfExtraHole* const dholes = xl->holes + xl->hole_off[1];
+            const uint32_t dhcnt = xl->hole_cnt[1];
+            for (uint32_t i = 0u; i < eng->data_reloc_count; i += 1u)
+            {
+                if ((eng->data_relocs[i].type >> 16u) == 0u)
+                {
+                    eng->data_relocs[i].offset -= wf_extra_shift_at(dholes, dhcnt, eng->data_relocs[i].offset);
+                }
+            }
+        }
+        wf_extra_shift_sec_relocs_cold(xl, eng->relocs, eng->reloc_count, true);
+        wf_extra_shift_sec_relocs_cold(xl, eng->data_relocs, eng->data_reloc_count, false);
+        wf_extra_shift_sec_relocs_cold(xl, eng->init_other.relocs, eng->init_other.reloc_count, false);
+    }
+}
+
+// Compacts one standard section buffer in place using its planned holes and zeroes the reclaimed tail for batch reuse.
+BUSTER_WF_COLD
+static void wf_extra_compact_buf_cold(uint8_t* buf, const WfExtraHole* holes, uint32_t hcnt, uint32_t old_used, uint32_t new_used)
+{
+    if (new_used < old_used)
+    {
+        if (new_used != 0u && hcnt != 0u)
+        {
+            uint32_t src = holes[0].cut;
+            uint32_t dst = holes[0].start;
+            for (uint32_t i = 1u; i < hcnt; i += 1u)
+            {
+                const uint32_t span = holes[i].start - src;
+                if (span != 0u)
+                {
+                    memmove(buf + dst, buf + src, span);
+                    dst += span;
+                }
+                src = holes[i].cut;
+            }
+            if (old_used > src)
+            {
+                memmove(buf + dst, buf + src, old_used - src);
+            }
+        }
+        memset(buf + new_used, 0, old_used - new_used);
+    }
+}
+
+// Copies moved objects into `out + region_off` BEFORE compacting eng->rodata and eng->data_sec in place (#6590).
+BUSTER_WF_COLD
+static void wf_extra_stage_and_compact_cold(WfEngine* eng, const WfExtraLayout* xl, uint8_t* out, uint32_t region_off)
+{
+    uint8_t* const region = out + region_off;
+    memset(region, 0, xl->region_size);
     for (uint32_t i = 0u; i < xl->obj_count; i += 1u)
     {
         const WfExtraObj* const o = &xl->objs[i];
-        result = (o->src_sh == BUSTER_WF_SH_DATA && off >= o->src_off && off - o->src_off < o->size) ? i : result;
+        const WfExtraSec* const s = &xl->secs[o->sec];
+        if (s->kind == BUSTER_WF_EXTRA_NAMED && o->src_sh != BUSTER_WF_SH_BSS)
+        {
+            uint8_t* const src = o->src_sh == BUSTER_WF_SH_DATA ? eng->data_sec : eng->rodata;
+            memcpy(region + s->off + o->dst_off, src + o->src_off, o->size);
+            memset(src + o->src_off, 0, o->size);
+        }
     }
-    return result;
+    wf_extra_compact_buf_cold(eng->rodata, xl->holes + xl->hole_off[0], xl->hole_cnt[0], xl->old_used[0], xl->new_used[0]);
+    wf_extra_compact_buf_cold(eng->data_sec, xl->holes + xl->hole_off[1], xl->hole_cnt[1], xl->old_used[1], xl->new_used[1]);
 }
 
 BUSTER_WF_COLD
@@ -3415,10 +3708,20 @@ static bool wf_extra_layout_cold(WfEngine* eng, WfExtraLayout* xl)
 {
     xl->sec_count = 0u;
     xl->obj_count = 0u;
+    xl->data_obj_count = 0u;
+    xl->data_min_off = UINT32_MAX;
+    xl->data_max_end = 0u;
     xl->moved_drel = 0u;
     xl->names_size = 0u;
     xl->region_size = 0u;
     xl->sh_count = 0u;
+    for (uint32_t si = 0u; si < 3u; si += 1u)
+    {
+        xl->old_used[si] = 0u;
+        xl->new_used[si] = 0u;
+        xl->hole_off[si] = 0u;
+        xl->hole_cnt[si] = 0u;
+    }
     for (uint32_t i = 0u; i < eng->sec_obj_count && !eng->failed; i += 1u)
     {
         const WfSecObj so = eng->sec_objs[i];
@@ -3479,20 +3782,60 @@ static bool wf_extra_layout_cold(WfEngine* eng, WfExtraLayout* xl)
         s->size += 8u;
         s->nrel += 1u;
     }
-    // .rela.data entries inside moved objects go to their section's relocations.
-    if (xl->obj_count != 0u)
+    // Sort moved objects by source section and source offset, then assign .data relocations in a single O(log M) pass
+    // (skipping the scan completely when no .data object moved) and compact reclaimed ranges (#6590).
+    if (xl->obj_count != 0u && !eng->failed)
     {
-        for (uint32_t i = 0u; i < eng->data_reloc_count; i += 1u)
+        uint32_t sec_cnt[3] = { 0u, 0u, 0u };
+        for (uint32_t i = 0u; i < xl->obj_count; i += 1u)
         {
-            const uint32_t oi = wf_extra_obj_at(xl, eng->data_relocs[i].offset);
-            if (oi < xl->obj_count)
+            const uint16_t sh = xl->objs[i].src_sh;
+            sec_cnt[sh - BUSTER_WF_SH_RODATA] += 1u;
+        }
+        const uint32_t sec_off[3] = { 0u, sec_cnt[0], sec_cnt[0] + sec_cnt[1] };
+        uint32_t sec_w[3] = { sec_off[0], sec_off[1], sec_off[2] };
+        uint16_t sec_order[BUSTER_WF_MAX_SEC_OBJS];
+        for (uint32_t i = 0u; i < xl->obj_count; i += 1u)
+        {
+            const uint32_t si = xl->objs[i].src_sh - BUSTER_WF_SH_RODATA;
+            sec_order[sec_w[si]++] = (uint16_t)i;
+        }
+        for (uint32_t si = 0u; si < 3u; si += 1u)
+        {
+            if (sec_cnt[si] > 1u)
             {
-                WfExtraSec* const s = &xl->secs[xl->objs[oi].sec];
-                s->nrel += 1u;
-                s->write = 1u;
-                xl->moved_drel += 1u;
+                wf_extra_sort_objs(xl->objs, sec_order + sec_off[si], sec_cnt[si]);
             }
         }
+        xl->data_obj_count = sec_cnt[1];
+        if (sec_cnt[1] != 0u)
+        {
+            memcpy(xl->data_order, sec_order + sec_off[1], (size_t)sec_cnt[1] * sizeof(uint16_t));
+            xl->data_min_off = xl->objs[xl->data_order[0]].src_off;
+            uint32_t max_end = 0u;
+            for (uint32_t i = 0u; i < sec_cnt[1]; i += 1u)
+            {
+                const WfExtraObj* const o = &xl->objs[xl->data_order[i]];
+                const uint32_t end = o->src_off + o->size;
+                max_end = end > max_end ? end : max_end;
+            }
+            xl->data_max_end = max_end;
+            for (uint32_t i = 0u; i < eng->data_reloc_count; i += 1u)
+            {
+                const uint32_t oi = wf_extra_obj_at(xl, eng->data_relocs[i].offset);
+                if (oi < xl->obj_count)
+                {
+                    const WfExtraObj* const o = &xl->objs[oi];
+                    WfExtraSec* const s = &xl->secs[o->sec];
+                    s->nrel += 1u;
+                    s->write = 1u;
+                    xl->moved_drel += 1u;
+                    eng->data_relocs[i].offset = o->dst_off + (eng->data_relocs[i].offset - o->src_off);
+                    eng->data_relocs[i].type |= (uint32_t)(o->sec + 1u) << 16u;
+                }
+            }
+        }
+        wf_extra_plan_compact_cold(eng, xl, sec_order, sec_off, sec_cnt);
     }
     uint32_t region = 0u;
     uint32_t names = 0u;
@@ -3578,17 +3921,6 @@ static void wf_extra_write_cold(WfEngine* eng, WfExtraLayout* xl, uint8_t* out, 
         }
     }
     uint8_t* const region = out + region_off;
-    memset(region, 0, xl->region_size);
-    for (uint32_t i = 0u; i < xl->obj_count; i += 1u)
-    {
-        const WfExtraObj* const o = &xl->objs[i];
-        const WfExtraSec* const s = &xl->secs[o->sec];
-        if (s->kind == BUSTER_WF_EXTRA_NAMED && o->src_sh != BUSTER_WF_SH_BSS)
-        {
-            const uint8_t* const src = o->src_sh == BUSTER_WF_SH_DATA ? eng->data_sec : eng->rodata;
-            memcpy(region + s->off + o->dst_off, src + o->src_off, o->size);
-        }
-    }
     // Init and fini sections hold no moved objects, so their entries and wf_extra_write_drel_cold's never share a
     // section; size counts the entries written again here.
     for (uint32_t i = 0u; i < xl->sec_count; i += 1u)
@@ -3652,22 +3984,21 @@ static void wf_extra_write_cold(WfEngine* eng, WfExtraLayout* xl, uint8_t* out, 
     }
 }
 
-// .rela.data when objects moved: entries inside a moved object go to its section's relocations (after the init/fini
-// entries wf_extra_write_cold wrote), the rest to .rela.data.
+// .rela.data when objects moved: reuses the section tag stored in r->type >> 16 by wf_extra_layout_cold (#6590).
 BUSTER_WF_COLD
 static void wf_extra_write_drel_cold(WfEngine* eng, WfExtraLayout* xl, uint8_t* out, uint32_t region_off, Elf64_Rela* drelas)
 {
     uint32_t w = 0u;
     for (uint32_t i = 0u; i < eng->data_reloc_count; i += 1u)
     {
-        const WfObjReloc* const r = &eng->data_relocs[i];
-        const uint32_t oi = wf_extra_obj_at(xl, r->offset);
-        if (oi < xl->obj_count)
+        WfObjReloc* const r = &eng->data_relocs[i];
+        const uint32_t tag = r->type >> 16u;
+        r->type &= 0xffffu;
+        if (tag != 0u)
         {
-            const WfExtraObj* const o = &xl->objs[oi];
-            WfExtraSec* const s = &xl->secs[o->sec];
+            WfExtraSec* const s = &xl->secs[tag - 1u];
             Elf64_Rela* const rel = (Elf64_Rela*)(out + region_off + s->rel_off) + s->rel_w;
-            *rel = wf_extra_rela(eng, r, o->dst_off + (r->offset - o->src_off));
+            *rel = wf_extra_rela(eng, r, r->offset);
             s->rel_w += 1u;
         }
         else
@@ -4152,6 +4483,10 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             eh->e_shnum = (uint16_t)sh_count;
             eh->e_shstrndx = BUSTER_WF_SH_SHSTRTAB;
 
+            if (BUSTER_UNLIKELY(xl != NULL))
+            {
+                wf_extra_stage_and_compact_cold(eng, xl, out, extra_off);
+            }
             if (eng->text_used != 0u && eng->text != out + text_off)
             {
                 memcpy(out + text_off, eng->text, eng->text_used);
@@ -4313,7 +4648,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                     eh->e_shoff = shdr_off;
 
                     wf_write_relas(eng, eng->relocs, eng->reloc_count, (Elf64_Rela*)(out + rela_off));
-                    if (has_drel && xl == NULL)
+                    if (has_drel && (xl == NULL || xl->moved_drel == 0u))
                     {
                         wf_write_relas(eng, eng->data_relocs, eng->data_reloc_count, (Elf64_Rela*)(out + data_rela_off));
                     }
@@ -4382,7 +4717,10 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                         }
                         wf_extra_write_cold(eng, xl, out, extra_off, out + shstrtab_off + shstrtab_std_size, shstrtab_std_size, sh, sh_extra,
                                             (Elf64_Sym*)(out + symtab_off));
-                        wf_extra_write_drel_cold(eng, xl, out, extra_off, (Elf64_Rela*)(out + data_rela_off));
+                        if (xl->moved_drel != 0u)
+                        {
+                            wf_extra_write_drel_cold(eng, xl, out, extra_off, (Elf64_Rela*)(out + data_rela_off));
+                        }
                     }
 
                     eng->elf_out_size = total_size;

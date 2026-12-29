@@ -1071,6 +1071,12 @@ static void wf_engine_reset_warm(WfEngine* eng)
                 memset(eng->macro_pdep, 0, (size_t)(old_mac_cnt + 1u) * sizeof(uint32_t));
                 memset(eng->pp_plan_dep_bits, 0, bit_words);
             }
+            if (eng->macro_raw_span_max != 0u)
+            {
+                const uint32_t rclear = eng->macro_raw_span_max < BUSTER_WF_MAX_MACROS ? eng->macro_raw_span_max : (BUSTER_WF_MAX_MACROS - 1u);
+                memset(eng->macro_raw_span, 0, (size_t)(rclear + 1u) * sizeof(uint64_t));
+                eng->macro_raw_span_max = 0u;
+            }
         }
         else if (eng->has_defines)
         {
@@ -1136,6 +1142,12 @@ static void wf_engine_reset_warm(WfEngine* eng)
             memset(eng->mac_fast, 0, (size_t)(eng->macro_count + 1u) * sizeof(WfMacFast));
             memset(eng->mac_fast_id, 0, (size_t)nclear * sizeof(WfMacFast));
             memset(eng->macro_pdep, 0, (size_t)(eng->macro_count + 1u) * sizeof(uint32_t));
+            if (eng->macro_raw_span_max != 0u)
+            {
+                const uint32_t rclear = eng->macro_raw_span_max < BUSTER_WF_MAX_MACROS ? eng->macro_raw_span_max : (BUSTER_WF_MAX_MACROS - 1u);
+                memset(eng->macro_raw_span, 0, (size_t)(rclear + 1u) * sizeof(uint64_t));
+                eng->macro_raw_span_max = 0u;
+            }
             if (eng->pp_plan_dep_used != 0u)
             {
                 memset(eng->pp_plan_dep_bits, 0, bit_words);
@@ -4110,6 +4122,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         else if (eng->dm != NULL)
         {
             eng->dm->filled = true;
+            eng->dm->whole = true; // nothing was left out
         }
 
         const uint32_t ps_st = wf_perf_push(eng, WF_STG_STRUCT);
@@ -4352,6 +4365,10 @@ static bool wf_compile_unit(WfEngine* eng, const char* path, bool timed)
 #endif
     bool ok = false;
     bool again = false;
+    if (eng->dm != NULL)
+    {
+        eng->dm->pending_n = 0u;
+    }
     do
     {
         const uint64_t start = timed ? wf_now_ns() : 0u;
@@ -4368,6 +4385,15 @@ static bool wf_compile_unit(WfEngine* eng, const char* path, bool timed)
         }
     }
     while (again);
+    if (ok && eng->dm != NULL)
+    {
+        wf_dm_checked_cold(eng->dm);
+        if (!eng->dm->rest && !eng->dm_full && eng->dm->text_n < eng->dm->text_count)
+        {
+            eng->dm->rest = true;
+            eng->dm->rest_unit = eng->dm->unit;
+        }
+    }
     return ok;
 }
 
