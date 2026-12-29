@@ -1820,6 +1820,7 @@ static bool b1_run_op_families(bool dump_ir)
             "int printf(const char* format, ...);\n"
             "typedef int Row3[3];\n"
             "struct Empty {};\n"
+            "struct RaOuter { char b[93]; };\n"
             "static int logv;\n"
             "static int step(int tag, int val) { logv = logv * 10 + tag; return val; }\n"
             "static unsigned long pair_sum(unsigned long a, unsigned long b) { return a * 1000UL + b; }\n"
@@ -1918,7 +1919,18 @@ static bool b1_run_op_families(bool dump_ir)
             "    struct LocalS ls = { 9, { 0 } };\n"
             "    unsigned long en1 = sizeof(enum LocalE { LE_A = 5 }[sn++ + LE_A]);\n"
             "    unsigned long se1 = sizeof(int[({ int q = sn++; q + 1; })]);\n"
-            "    printf(\"defs %d %lu %d %lu %d %lu\\n\", sn, st1, ls.x, en1, (int)LE_A, se1);\n"
+            "    unsigned long ex1 = sizeof(__extension__ (sn + 1));\n"
+            "    logv = 0;\n"
+            "    unsigned long fr1 = sizeof(int (*(*[step(1, 2)])(void))[step(2, 3)]);\n"
+            "    int lf1 = logv;\n"
+            "    unsigned long ra1 = sizeof(int[sizeof(struct RaOuter) + sn++ + sizeof(struct RaOuter { char b[5]; })]);\n"
+            "    unsigned long ra2 = sizeof(struct RaOuter);\n"
+            "    unsigned long dm1 = sizeof(int[sizeof(struct DimU { int a; int b; }) + sn++][sizeof(struct DimU)]);\n"
+            "    struct DimU du = { 1, 2 };\n"
+            "    unsigned long ur1 = sizeof(int (*)[sizeof(struct UnreadS { int a; int b; }) + sn++]);\n"
+            "    struct UnreadS us = { 3, 4 };\n"
+            "    printf(\"defs %d %lu %d %lu %d %lu %lu %lu %d %lu %lu %lu %d %lu %d\\n\",\n"
+            "           sn, st1, ls.x, en1, (int)LE_A, se1, ex1, fr1, lf1, ra1, ra2, dm1, du.b, ur1, us.b);\n"
             "    return 0;\n"
             "}\n",
             0,
@@ -1930,7 +1942,7 @@ static bool b1_run_op_families(bool dump_ir)
             "branch 5 10 1 8 28 32 12 1 11 1 0 40\n"
             "seq 4 4 4 7 40 12008 7 112 8 20 112 32 5 40\n"
             "types 4000000000 2147483648 200 8 24 20 12 28 0 1\n"
-            "defs 6 24 9 36 5 24\n",
+            "defs 8 24 9 36 5 24 4 16 12 416 5 480 2 8 4\n",
         },
     };
 

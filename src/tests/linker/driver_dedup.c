@@ -802,6 +802,75 @@ static void foreign_driver_dedup_test_composition(ForeignTestTally* tally, const
     }
 }
 
+// Frames whose bytes alone put the link's past what may leave a 32-bit reference out of reach, where the symbols that code
+// reads through the GOT keep their slots: every lane must say so, from the same numbers. Each lane once added up the
+// others' .eh_frame counts while those were being written (#6628), so that a lane that was done early relaxed its share
+// of the symbols' loads, and the output's bytes changed from run to run. The last of the sections' lanes has the most to
+// do here, since it interns every lane's CIEs before its own, and all of these are distinct. ThreadSanitizer sees such a
+// race only in a build at -O1: at -O3 the sum is of vectors, which it doesn't follow.
+static void foreign_driver_dedup_test_reach(ForeignTestTally* tally, const char* directory, Arena* arena)
+{
+    enum
+    {
+        SYMBOLS = 512,
+        SECTIONS = 2000,
+        BYTES = SECTIONS * 8 * 24,
+        ROUNDS = 4,
+    };
+    static const char frames[] =
+        ".section .note.GNU-stack,\"\",@progbits\n.altmacro\n"
+        ".macro load n\n.globl reach_\\n\n.type reach_\\n,@function\nreach_\\n:\nmov reach_\\n@GOTPCREL(%%rip),%%rax\nret\n.size reach_\\n,.-reach_\\n\n.endm\n"
+        ".macro cies n\n.section .eh_frame,\"a\",@unwind,unique,\\n\n.p2align 3\n.rept 8\n.long 20,0\n.byte 1\n.asciz \"zR\"\n"
+        ".byte 1,0x78,16,1,0x1b,12,7,0x80|(cie&127),0x80|((cie>>7)&127),(cie>>14)&127,0,0\n.set cie,cie+1\n.endr\n.endm\n"
+        ".set at,0\n.set cie,0\n.text\n.rept %u\nload %%at\n.set at,at+1\n.endr\n.set at,0\n.rept %u\ncies %%at\n.set at,at+1\n.endr\n";
+    static const char entry[] =
+        ".section .note.GNU-stack,\"\",@progbits\n.text\n.globl _start\n_start:\nmov $42,%%edi\nmov $60,%%eax\nsyscall\n.bss\n.zero %llu\n";
+    const uint64_t saved = arena->length;
+    char text[2048];
+    snprintf(text, sizeof(text), frames, (unsigned)SYMBOLS, (unsigned)SECTIONS);
+    char* objects[4] = { 0 };
+    objects[1] = foreign_driver_dedup_compile(tally, directory, "reach_frames", "", text, "s", BUSTER_TEST_CC, arena);
+    // The program's zeros, which take no bytes of the file: with every CIE the sum is a sixteenth of their bytes past
+    // the limit, less than any lane's share, and in the control as much below it.
+    const uint64_t limit = BUSTER_EXECUTABLE_MAX_ADDRESS - BUSTER_EXECUTABLE_BASE - BUSTER_EXECUTABLE_FAR_SLACK;
+    uint64_t slots[2] = { 0 };
+    for (uint32_t past = 0; objects[1] != 0 && past < 2; past += 1)
+    {
+        char name[64];
+        snprintf(name, sizeof(name), "reach_entry_%u", past);
+        snprintf(text, sizeof(text), entry, (unsigned long long)(limit - BYTES + (past != 0 ? BYTES / 16 : -(BYTES / 16))));
+        objects[0] = foreign_driver_dedup_compile(tally, directory, name, "", text, "s", BUSTER_TEST_CC, arena);
+        objects[2] = (char*)"--lanes";
+        String8 one = { 0 };
+        for (uint32_t l = 0; objects[0] != 0 && l < BUSTER_ARRAY_LENGTH(foreign_test_lanes); l += 1)
+        {
+            char lanes[16];
+            snprintf(lanes, sizeof(lanes), "%u", foreign_test_lanes[l]);
+            objects[3] = lanes;
+            for (uint32_t round = 0; round < (l == 0 ? 1 : ROUNDS); round += 1)
+            {
+                const uint64_t mark = arena->length;
+                snprintf(name, sizeof(name), "dedup_reach_%u_lanes%u_%u", past, foreign_test_lanes[l], round);
+                const String8 output = foreign_driver_test_invoke(tally, directory, name, "-o", objects, 4, true, 42, arena);
+                if (l == 0)
+                {
+                    one = output;
+                    const ExecutableTestImage image = executable_test_image_of(output, ET_EXEC);
+                    const Elf64_Shdr* got = image.valid ? executable_test_section(&image, ".got") : 0;
+                    slots[past] = got != 0 ? got->sh_size / 8 : 0;
+                }
+                else
+                {
+                    foreign_test_expect(tally, foreign_driver_test_same(one, output), "every lane has the same answer about the references' reach", name);
+                    arena_pop_to(arena, mark);
+                }
+            }
+        }
+    }
+    foreign_test_expect(tally, slots[0] < SYMBOLS && slots[1] >= SYMBOLS, "the frames' bytes decide whether the symbols keep their slots", 0);
+    arena_pop_to(arena, saved);
+}
+
 static bool foreign_driver_dedup_test(const char* directory, Arena* arena, ForeignTestSystem* system)
 {
     const uint64_t saved = arena->length;
@@ -809,6 +878,7 @@ static bool foreign_driver_dedup_test(const char* directory, Arena* arena, Forei
     foreign_driver_dedup_test_composition(&tally, directory, arena);
     foreign_driver_dedup_test_rules(&tally, directory, arena);
     foreign_driver_dedup_test_exceptions(&tally, directory, arena, system);
+    foreign_driver_dedup_test_reach(&tally, directory, arena);
     arena_pop_to(arena, saved);
     return foreign_test_report(&tally);
 }
