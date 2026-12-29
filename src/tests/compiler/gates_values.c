@@ -1061,6 +1061,10 @@ struct WfVlGroup
 static const WfVlRow wf_vl_not_constant[] = {
     { "enum { V = n };", "'n'", false },
     { "enum { A=1, B=2, C=3, D=4, E=5, F=6, G=7, H=8, I = n };", "'n'", false },
+    { "enum { m = 3 };\n#define P(x) (((x) >> 1) > 0)\n#define R P(m)+P(m)+P(m)+P(m)\n"
+      "enum { V = (R+R+R+R+P(n)+R) };", "'n'", false },
+    { "enum { m = 3 };\n#define P(x) (((x) >> 1) > 0)\n#define R P(m)+P(m)+P(m)+P(m)\n"
+      "enum { V = (R+R+R+R+P(no_such_item)+R) };", "undeclared identifier 'no_such_item'", false },
     { "enum { A, B, C, D, E, F, G, H, I = 7 J = 8 };", "unexpected 'J' after '7'", false },
     { "enum { V = missing };", "undeclared identifier 'missing'", false },
     { "enum { V = 1 + n * 0 };", "'n'", false },

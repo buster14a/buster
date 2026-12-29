@@ -114,6 +114,33 @@ enum EtHigh
     ET_H8, ET_H9, ET_H10, ET_H11, ET_H12 = 0x80000000u, ET_H13 = 1ull << 52, ET_H14
 };
 
+// Parenthesized integer columns in both sums and scalar arrays (#6506).
+// The second group can need a signed operand or the full width of long.
+#define ET_TEST(x, n) ((((unsigned long)(x) >> (n)) & 3) != 0)
+#define ET_EIGHT(x, n) (ET_TEST(ET_R2, 2)) + (ET_TEST(ET_I8, 1)) + (ET_TEST(ET_R6, 0)) + (ET_TEST(ET_R2, 7)) + \
+                       (ET_TEST(ET_R1, 5)) + (ET_TEST(ET_R0, 3)) + (ET_TEST(x, n)) + (ET_TEST(ET_R4, 3))
+#define ET_GROUP ET_EIGHT(ET_R2, 24) + ET_EIGHT(ET_R7, 1)
+enum EtSeries
+{
+    ET_TOTAL = (ET_GROUP + ET_GROUP + (ET_TEST(ET_R2, 25))),
+    ET_TAIL = (ET_GROUP + ET_EIGHT(ET_I0, 31)),
+    ET_WIDER = (ET_GROUP + ET_EIGHT(ET_R2, 37)),
+    ET_OTHER = (ET_GROUP + ET_EIGHT(ET_R3, 0) + 7),
+    ET_NEXT,
+};
+
+#define ET_PAIR(x, y) (((x) << 6) | ((y) << 3) | ((x) ^ (y)))
+#define ET_FOUR(x) ET_PAIR(1, 2), ET_PAIR(3, 8), ET_PAIR(4, x), ET_PAIR(9, 3)
+#define ET_MANY ET_FOUR(2), ET_FOUR(9), ET_FOUR(1), ET_FOUR(3)
+#define ET_PACK(x, d) ((((x) / d | (x) * 32) + 7) % 4096)
+#define ET_RUN(d) ET_PACK(11, 4), ET_PACK(128, 4), ET_PACK(26, d), ET_PACK(70, 4)
+#define ET_FIXED ET_RUN(4), ET_RUN(4), ET_RUN(4), ET_RUN(4)
+static const unsigned short et_codes[] = { ET_FIXED, ET_RUN(4), ET_RUN(4), ET_RUN(4), ET_RUN(3), ET_RUN(4) };
+static const unsigned char et_bytes[] = { ET_MANY, ET_MANY, ET_FOUR(1) };
+static const unsigned short et_half[] = { ET_MANY, ET_MANY, [33] = 7 };
+static const int et_words[] = { ET_MANY, ET_MANY, [3] = 89, [32] = 1, 2, 3 };
+static const long et_longs[] = { ET_MANY, ET_MANY, ET_PAIR(17, 5), ET_PAIR(2, 12) };
+
 typedef enum EtL EtLType;
 
 const long long et_global_l = ET_LBIG;
@@ -308,5 +335,10 @@ unsigned long long et_columns(void)
     }
     h = h * 31 + ET_I0 + ET_I5 + ET_I8 + ET_R8 + ET_R9 + ET_DOT + ET_RESULT;
     h = h * 31 + ((enum EtRun)-1 < 0) + 2 * sizeof(ET_R1) + 32 * sizeof(enum EtHigh);
+    h = h * 31 + ET_TOTAL + ET_TAIL * 41 + ET_WIDER * 109 + ET_NEXT * 251;
+    for (int i = 0; i < 34; i += 1)
+    {
+        h = h * 331 + et_bytes[i] + 5 * et_half[i] + 7 * et_words[i] + 19 * et_longs[i] + 97 * et_codes[i];
+    }
     return h;
 }
