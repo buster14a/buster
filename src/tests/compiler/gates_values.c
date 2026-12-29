@@ -2836,6 +2836,10 @@ static const WfVlRow wf_vl_prototype[] = {
       "static inline int f(T a, T a) { return 3; }", "two parameters", false },
     { "typedef struct R R; static inline int g1(void) { return 1; } static inline int g2(T a, T b, T c) { return 2; } "
       "static inline int f(T a, R b, T c) { return 3; } struct R { T n; };", "parameter of incomplete type", false },
+    // The positions compared for spelling in the second list are identical
+    // to the first. Only the kinds distinguish a pointer from an object.
+    { "typedef struct R R; static inline int g1(void) { return 1; } static inline int g2(T a, R *x, const T p, T c) { return a; } "
+      "static inline int f(T a, R (x), T p, T c) { return c; } struct R { T n; };", "parameter of incomplete type", false },
     { "static inline int g1(void) { return 1; } static inline int g2(T a, int b, T c) { return 2; } "
       "static inline int f(T a, void b, T c) { return 3; }", "parameter has type void", false },
     { "static inline int g1(void) { return 1; } static inline int g2(T a, int b, T c) { return a + c; } "
@@ -4442,7 +4446,8 @@ static void wf_vl_deferred_worklist(WfFx* fx)
     // caller's locals must not change the types the definition saw (#6506).
     // Counting the result, dw_edge takes 31 tokens up to ')'. Its first
     // parameter hides the function, which is outside the parameter scope.
-    // dw_long crosses the boundary and uses the general reader.
+    // dw_long crosses the boundary and uses the general reader. At a
+    // flush, dw_first sees dw_plain and dw_ptr still in the queue.
     wf_dr_write(fx, "dw_typed.c",
                 "#include \"du_a.c\"\n"
                 "#include \"du_b.c\"\n"
@@ -4472,6 +4477,7 @@ static void wf_vl_deferred_worklist(WfFx* fx)
                 "{ return (int)(dw_edge + b + c + d + e + f + g + h) + p->y; }\n"
                 "static void dw_set(Word* p, Word n) { *p += n; }\n"
                 "static const Word* dw_at(const Word* p, Real n) { return n ? p : p + 1; }\n"
+                "int dw_first(int* p) { return dw_plain(p, 1, p, 2, 3, dw_ptr(p)); }\n"
                 "static int* dw_ptr(int* p) { return p; }\n"
                 "static int dw_plain(const int* a, int x, const int* b, int y, int z, int* c)\n"
                 "{ return *a + x + *b + y + z + *c; }\n"
@@ -4493,7 +4499,7 @@ static void wf_vl_deferred_worklist(WfFx* fx)
                 "    dw_set(&w, 4);\n"
                 "    int extra = many(1, 2, 3, 4, 5, 6, 7) + dw_long(1, 2, 3, 4, 5, 6, 7, 8, 255, &p);\n"
                 "    extra += dw_edge(1, 2, 3, 4, 5, 6, 7, 8, &p) + (int)*dw_at(&w, r);\n"
-                "    extra += dw_plain(&p.y, 1, &p.y, 2, 3, dw_ptr(&p.y));\n"
+                "    extra += dw_first(&p.y);\n"
                 "    return (int)(f(p, &r) + dw_sum(p, &r)) + dw_narrow(255) + Word + Small + Pair + extra;\n"
                 "}\n");
     wf_vl_differential(fx, "deferred signature", wf_dr_at(fx, "dw_typed.c"), wf_dr_at(fx, "dw_main.c"), "-std=c17", "-no-pie", "308 298\n");
