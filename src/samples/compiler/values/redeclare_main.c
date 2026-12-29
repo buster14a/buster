@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Prints the values of redeclare.c (#6202, T4), and what its arrays hold up to the size that every other unit knows them by.
+
+#include <stdio.h>
+
+int redeclare_values(long *out);
+extern int rd_four[4], rd_tentative[5], rd_named[4], rd_two[2], rd_counted[3], rd_long[20016];
+extern char rd_text[8];
+extern short rd_rows[3][2];
+extern _Thread_local int rd_thread[4];
+
+int rd_name(int a)
+{
+    return a * 7;
+}
+
+int main(void)
+{
+    long values[128];
+    const int n = redeclare_values(values);
+    for (int i = 0; i < n; i += 1)
+    {
+        printf("redeclare %d %ld\n", i, values[i]);
+    }
+    for (int i = 0; i < 4; i += 1)
+    {
+        printf("outside %d: %d %d %d %d %d %d\n", i, rd_four[i], rd_tentative[i + 1], rd_named[i], rd_thread[i], rd_text[i + 4], rd_rows[i / 2 + 1][i % 2]);
+    }
+    long sum = 0;
+    for (int i = 0; i < 20016; i += 1)
+    {
+        sum += rd_long[i];
+    }
+    printf("long %ld, two %d, counted %d\n", sum, rd_two[1], rd_counted[2]);
+    return 0;
+}

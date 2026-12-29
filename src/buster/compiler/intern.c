@@ -2486,8 +2486,18 @@ static inline __attribute__((always_inline)) void wf_def_commit_macro(
     uint32_t dkind, uint32_t va, uint32_t vb, uint32_t mid_hwm, bool track_dh)
 {
     bool done = false;
-    uint32_t mid = eng->macro_of_ident[id];
-    if (BUSTER_LIKELY(mid == 0u))
+    uint32_t mid = 0u;
+    if (BUSTER_UNLIKELY(id == eng->defined_ident_id || id == eng->va_args_ident_id))
+    {
+        wf_fail_cold(eng, id == eng->defined_ident_id ? "'defined' cannot be used as a macro name"
+                                                      : "__VA_ARGS__ can only appear in the expansion of a C99 variadic macro");
+        done = true;
+    }
+    else
+    {
+        mid = eng->macro_of_ident[id];
+    }
+    if (BUSTER_LIKELY(!done && mid == 0u))
     {
         if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
         {
@@ -2504,6 +2514,21 @@ static inline __attribute__((always_inline)) void wf_def_commit_macro(
             eng->macro_count = mid;
             eng->macro_of_ident[id] = (uint16_t)mid;
             eng->macro_ident_id[mid] = id;
+        }
+    }
+    else if (BUSTER_UNLIKELY(!done))
+    {
+        if (BUSTER_UNLIKELY(eng->pp_strict_ansi && !eng->pp_allow_redef && eng->macros[mid].mac_kind != WF_MAC_NONE))
+        {
+            wf_pp_check_redef_fast_cold(eng, mid, dkind, va, vb);
+        }
+        if (BUSTER_UNLIKELY(eng->failed))
+        {
+            done = true;
+        }
+        else if (BUSTER_UNLIKELY(eng->pp_strict_ansi && mid < BUSTER_WF_MAX_MACROS))
+        {
+            eng->macro_raw_span[mid] = 0u;
         }
     }
     if (BUSTER_LIKELY(!done))
@@ -2837,54 +2862,65 @@ static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t na
 {
     if (name_len != 0u)
     {
-        if (BUSTER_UNLIKELY(eng->pre_capturing && eng->pre_pool != NULL))
+        if (BUSTER_UNLIKELY(name_len == 7u && memcmp(name, "defined", 7u) == 0))
         {
-            wf_pre_note_tested_cold(eng, name, name_len, 0u);
+            wf_fail_cold(eng, "'defined' cannot be used as a macro name");
         }
-        if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+        else if (BUSTER_UNLIKELY(name_len == 11u && memcmp(name, "__VA_ARGS__", 11u) == 0))
         {
-            const uint32_t rh = name_len <= 24u ? wf_hash_24_u32(name, name_len) : wf_hash_long(name, name_len);
-            const uint32_t rid = wf_lookup_ident_ro_len_hash(eng, name, name_len, rh);
-            wf_hdr_rec_mac_eff_cold(eng, rid, name, name_len, 0u, 0u, 0u, 0u);
+            wf_fail_cold(eng, "__VA_ARGS__ can only appear in the expansion of a C99 variadic macro");
         }
-        if (eng->has_defines)
+        else
         {
-            uint32_t hash = 0u;
-            const uint32_t id = wf_lookup_ident_bloom_hit_src(eng, name, name_len, &hash);
-            if (id >= 1u && id < BUSTER_WF_MAX_IDENTS)
+            if (BUSTER_UNLIKELY(eng->pre_capturing && eng->pre_pool != NULL))
             {
-                wf_note_snap_id(eng, id);
-                const uint64_t bit = UINT64_C(1) << (id & 63u);
-                const bool was_def = (eng->is_defined_bits[id >> 6] & bit) != 0u;
-                eng->is_defined_bits[id >> 6] &= ~bit;
-                if (eng->has_macros && ((eng->is_macro_bits[id >> 6] & bit) != 0u))
+                wf_pre_note_tested_cold(eng, name, name_len, 0u);
+            }
+            if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+            {
+                const uint32_t rh = name_len <= 24u ? wf_hash_24_u32(name, name_len) : wf_hash_long(name, name_len);
+                const uint32_t rid = wf_lookup_ident_ro_len_hash(eng, name, name_len, rh);
+                wf_hdr_rec_mac_eff_cold(eng, rid, name, name_len, 0u, 0u, 0u, 0u);
+            }
+            if (eng->has_defines)
+            {
+                uint32_t hash = 0u;
+                const uint32_t id = wf_lookup_ident_bloom_hit_src(eng, name, name_len, &hash);
+                if (id >= 1u && id < BUSTER_WF_MAX_IDENTS)
                 {
-                    const uint32_t old_mid = eng->macro_of_ident[id];
-                    if (old_mid != 0u && old_mid <= eng->pre_hwm_macro)
+                    wf_note_snap_id(eng, id);
+                    const uint64_t bit = UINT64_C(1) << (id & 63u);
+                    const bool was_def = (eng->is_defined_bits[id >> 6] & bit) != 0u;
+                    eng->is_defined_bits[id >> 6] &= ~bit;
+                    if (eng->has_macros && ((eng->is_macro_bits[id >> 6] & bit) != 0u))
                     {
-                        wf_pre_undo_undef_cold(eng, old_mid, id);
+                        const uint32_t old_mid = eng->macro_of_ident[id];
+                        if (old_mid != 0u && old_mid <= eng->pre_hwm_macro)
+                        {
+                            wf_pre_undo_undef_cold(eng, old_mid, id);
+                        }
+                        else
+                        {
+                            wf_note_mac_mut(eng, old_mid, id);
+                        }
+                        if (old_mid != 0u && old_mid < BUSTER_WF_MAX_MACROS)
+                        {
+                            eng->mac_fast[old_mid].fast_tag = 0u;
+                        }
+                        wf_pp_mac_fast_id_clear_slot(eng, id);
+                        eng->is_macro_bits[id >> 6] &= ~bit;
+                        eng->macro_of_ident[id] = 0u;
+                        wf_pp_bump_macro_ver(eng, id);
+                        if (!eng->batch_ident_persist)
+                        {
+                            const uint8_t base_k = wf_kw_kind_for_eng(eng, id);
+                            wf_caches_install_baked(eng, name, name_len, id, base_k);
+                        }
                     }
-                    else
+                    else if (BUSTER_UNLIKELY(was_def))
                     {
-                        wf_note_mac_mut(eng, old_mid, id);
+                        eng->pre_mac_dirty = true;
                     }
-                    if (old_mid != 0u && old_mid < BUSTER_WF_MAX_MACROS)
-                    {
-                        eng->mac_fast[old_mid].fast_tag = 0u;
-                    }
-                    wf_pp_mac_fast_id_clear_slot(eng, id);
-                    eng->is_macro_bits[id >> 6] &= ~bit;
-                    eng->macro_of_ident[id] = 0u;
-                    wf_pp_bump_macro_ver(eng, id);
-                    if (!eng->batch_ident_persist)
-                    {
-                        const uint8_t base_k = wf_kw_kind_for_eng(eng, id);
-                        wf_caches_install_baked(eng, name, name_len, id, base_k);
-                    }
-                }
-                else if (BUSTER_UNLIKELY(was_def))
-                {
-                    eng->pre_mac_dirty = true;
                 }
             }
         }

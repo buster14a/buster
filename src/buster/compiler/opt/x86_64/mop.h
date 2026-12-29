@@ -548,9 +548,11 @@ struct WfOptB2FuncOut
     uint32_t live_in_xbb_count;
     uint32_t live_in_stride_u64;
     bool live_in_use_bitset;
+    bool has_unpacked_param;
 
     // K-Match outputs (AoS view for uniform verification; Arm B also populates SoA columns internally)
     uint8_t* folded_away;      // 1 iff live IR inst i was legally folded into a consumer MOP
+    uint32_t* alloca_off;      // depth below rbp for each live static alloca row i, or NULL when no alloca exists
     uint32_t* bb_vmop_off;     // block b's virtual MOP slice
     uint32_t* bb_vmop_cnt;
     WfOptMop* vmops;
