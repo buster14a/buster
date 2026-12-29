@@ -5386,17 +5386,22 @@ static bool wf_sink_init_union_switch(WfEngine* eng, const WfB1InitLevel* lv, ui
 BUSTER_WF_OPT_B1_COLD_OZ
 static void wf_sink_init_whole(WfEngine* eng, const WfB1InitLevel* lv, uint32_t top, uint32_t off, uint32_t size)
 {
-    uint32_t own[32];
-    uint32_t own_count = 0u;
-    for (uint32_t k = 0u; k <= top && own_count < 32u; k += 1u)
+    WfInitFrame around[32];
+    uint32_t around_count = 0u;
+    for (uint32_t k = 0u; k <= top && around_count < 32u; k += 1u)
     {
         if (lv[k].off == off)
         {
-            own[own_count] = lv[k].sid;
-            own_count += 1u;
+            around[around_count] = (WfInitFrame){
+                .ty = BUSTER_WF_TY_STRUCT | ((lv[k].sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT),
+                .base_off = (int32_t)off,
+                .is_struct = true,
+            };
+            around_count += 1u;
         }
     }
-    wf_init_note_drop_cold(eng, eng->init_note_from, (int32_t)off, size, own, own_count);
+    const WfInitRep none = { .n = 0u };
+    wf_init_note_drop_cold(eng, eng->init_note_from, (int32_t)off, size, around, around_count, &none, 0u);
     eng->init_whole_lo = eng->init_whole_hi == 0u || off < eng->init_whole_lo ? off : eng->init_whole_lo;
     eng->init_whole_hi = off + size > eng->init_whole_hi ? off + size : eng->init_whole_hi;
 }

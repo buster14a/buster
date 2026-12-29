@@ -3278,17 +3278,16 @@ static WfConst wf_ce_fold_cold(WfEngine* eng, uint32_t s, uint32_t e)
             WfGlobalLit lit = { 0 };
             wf_begin_global_lit_cold(eng, c.want_type, c.want, e, &lit);
             const uint32_t base = eng->ginit_top;
-            WfGInitLevel* const level = eng->failed ? NULL : wf_ginit_push_cold(eng);
+            const uint32_t frames = eng->init_frame_top;
+            WfGInitLevel* const level = eng->failed ? NULL : wf_ginit_push_cold(eng, lit.aoff, lit.cty);
             uint32_t p = c.want;
             if (level != NULL)
             {
-                level->state = WF_GINIT_START;
-                level->data_off = lit.aoff;
-                level->ty = lit.cty;
                 p = wf_init_global_run_cold(eng, base, p, e, e);
-                wf_end_global_lit_cold(eng, &lit, level->written, p);
+                wf_end_global_lit_cold(eng, &lit, level->walk.end, p);
             }
             eng->ginit_top = base;
+            eng->init_frame_top = frames;
         }
     }
     if (!c.bad && c.want == 0u && c.p != e)
