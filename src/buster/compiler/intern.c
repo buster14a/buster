@@ -2957,12 +2957,13 @@ static inline __attribute__((always_inline)) bool wf_late_note(WfEngine* restric
         *wf_late_free_word(eng->late_rows, eng->late_row_mask, hash) = (hash & 0xffff0000u) | number;
         _mm_store_si128((__m128i*)&eng->late_defs[number], _mm_set_epi64x((long long)(end | (uint64_t)len << 32), (long long)(hash | name << 32)));
         eng->defined_bloom[wf_bloom_word(hash)] |= wf_bloom_mask(hash);
+        eng->named_bloom[wf_bloom_word(hash)] |= wf_bloom_mask(hash);
     }
     return room;
 }
 
-// wf_name_is_new by the tables: whether neither the ones that a name of that length goes to hold it nor a set of theirs is full. Each asks for a line
-// that a process touches for the first time, and most often there.
+// wf_name_is_new by the tables: whether no #define of the name waits, and neither the tables that a name of that length goes to hold it nor a set of
+// theirs is full. Each asks for a line that a process touches for the first time, and most often there.
 BUSTER_WF_WARM_FE
 static bool wf_name_is_new_warm(const WfEngine* restrict eng, const uint8_t* restrict name, uint32_t len, uint32_t hash)
 {
@@ -2989,10 +2990,11 @@ static bool wf_name_is_new_warm(const WfEngine* restrict eng, const uint8_t* res
         const __m256i hashes = _mm256_load_si256((const __m256i*)eng->l2_idents[hash & BUSTER_WF_L2_MASK].hash);
         fresh = _mm256_cmpeq_epi32_mask(hashes, _mm256_set1_epi32((int)hash)) == 0u && _mm256_testn_epi32_mask(hashes, hashes) != 0u;
     }
-    return fresh && wf_name_not_baked(eng, hash);
+    // The #define of a name that waits already goes the ordinary way, which first takes the waiting one and then compares the two.
+    return fresh && wf_name_not_baked(eng, hash) && (!wf_bloom_has(eng, hash) || wf_late_find(eng, name, len, hash) == 0u);
 }
 
-// Whether the 1 to 56 bytes at src[name] are certainly no identifier's name yet. *out_hash is their hash as in defined_bloom.
+// Whether the 1 to 56 bytes at src[name] are certainly no identifier's name yet, nor that of a #define that waits. *out_hash is their hash as in defined_bloom.
 static inline __attribute__((always_inline)) bool wf_name_is_new(const WfEngine* restrict eng, const uint8_t* restrict name, uint32_t len, uint32_t* restrict out_hash)
 {
     uint32_t hash;
@@ -3008,8 +3010,8 @@ static inline __attribute__((always_inline)) bool wf_name_is_new(const WfEngine*
     {
         hash = wf_hash_long(name, len);
     }
-    // Nearly every name is new. The filter of all names met says so without their tables, as does the table of the predefined ones, which names of
-    // this process may still have to come from.
+    // Nearly every name is new. The filter of all names met, those of waiting #defines too, says so without their tables, as does the table of the
+    // predefined ones, which names of this process may still have to come from.
     const uint64_t bits = wf_bloom_mask(hash);
     bool fresh = (eng->named_bloom[wf_bloom_word(hash)] & bits) != bits;
 #ifndef BUSTER_WF_NO_BAKED_PREDEFS
@@ -3117,9 +3119,7 @@ static uint64_t wf_late_define(WfEngine* restrict eng, uint64_t pos, uint64_t hp
                 wf_pp_params_check(eng, name + len + 1u, end);
             }
             uint32_t hash = 0u;
-            // A name that waits already goes the ordinary way, which first takes the waiting #define and then compares the two.
-            if (BUSTER_LIKELY(end != 0u && end <= limit) && wf_name_is_new(eng, src + name, len, &hash) &&
-                BUSTER_LIKELY(!wf_bloom_has(eng, hash) || wf_late_find(eng, src + name, len, hash) == 0u) && wf_late_note(eng, name, len, hash, end))
+            if (BUSTER_LIKELY(end != 0u && end <= limit) && wf_name_is_new(eng, src + name, len, &hash) && wf_late_note(eng, name, len, hash, end))
             {
                 result = end;
                 uint64_t word = 0u;

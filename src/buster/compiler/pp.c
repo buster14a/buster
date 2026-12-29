@@ -7147,46 +7147,83 @@ static bool wf_pp_take_macro(WfEngine* eng, uint32_t mid, uint32_t id)
     return kept != NULL;
 }
 
-// Keeps the plan that macro mid has now with its text.
+#define BUSTER_WF_CF_VA_SPEC 32u // a flag of cached_has_flt: param_start names a WfPpVaDir
+// The plans of a variadic macro for one to eight variable arguments, in the place of three of the templates.
+typedef struct WfPpVaDir WfPpVaDir;
+struct WfPpVaDir
+{
+    uint32_t pdep_slot[8];
+    uint32_t gen[8];
+    uint16_t tmpl_idx[8];
+    uint8_t cf_flags[8];
+    uint8_t stays[8]; // it can be used in the batch's next units
+};
+_Static_assert(sizeof(WfPpVaDir) == 3u * sizeof(WfPpTmpl), "WfPpVaDir must occupy 3 WfPpTmpl slots");
+
+// Notes what the names of a plan's list are defined as, for the next units of the batch. False if there is no room.
+BUSTER_WF_WARM_FE
+static __attribute__((noinline)) bool wf_pp_keep_defs(WfEngine* eng, uint32_t slot)
+{
+    WfHdrReplayPool* const pool = eng->hdr_pool;
+    const uint32_t first = slot >> 8;
+    const uint32_t end = first + (slot & 0xffu);
+    const bool ok = slot != UINT32_MAX && wf_hr_ensure_arr(pool, (void**)&pool->kept_defs, &pool->kept_defs_cap, pool->kept_defs_used, end, 1u << 24, sizeof(uint64_t));
+    for (uint32_t i = first; ok && i < end; i += 1u)
+    {
+        const uint32_t id = eng->pp_plan_deps[i].id;
+        const uint64_t def = wf_pp_def_of(eng, id);
+        // A macro whose text nothing knows is none that another unit has.
+        pool->kept_defs[i] = def != 0u || wf_mid_of(eng, id) == 0u ? def : UINT64_MAX;
+    }
+    pool->kept_defs_used = ok && end > pool->kept_defs_used ? end : pool->kept_defs_used;
+    return ok;
+}
+
+// Whether the names of a kept plan's list are defined in this unit as they were where it was made. Then the list is one of this unit's.
+BUSTER_WF_WARM_FE
+static __attribute__((noinline)) bool wf_pp_take_defs(WfEngine* eng, uint32_t slot)
+{
+    WfPlanDep* const deps = eng->pp_plan_deps + (slot >> 8);
+    const uint64_t* const defs = eng->hdr_pool->kept_defs + (slot >> 8);
+    const uint32_t n = slot & 0xffu;
+    uint64_t other = 0u;
+#pragma clang loop vectorize(disable) unroll(disable)
+    for (uint32_t i = 0u; i < n; i += 1u)
+    {
+        const uint32_t id = deps[i].id;
+        other |= wf_pp_def_of(eng, id) ^ defs[i];
+        deps[i].ver = wf_pp_ver_of(eng, id);
+        eng->pp_plan_dep_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
+    }
+    eng->pp_plans_noted |= n != 0u;
+    return other == 0u;
+}
+
+// Keeps the plan that macro mid has now with its text, or that it can't have one.
 BUSTER_WF_WARM_FE
 static __attribute__((noinline)) void wf_pp_keep_plan(WfEngine* eng, uint32_t mid)
 {
     WfPpKept* const kept = wf_pp_kept_of(eng, mid, eng->macros[mid].ident_id);
     if (kept != NULL)
     {
-        WfHdrReplayPool* const pool = eng->hdr_pool;
         const WfMacro* const mac = &eng->macros[mid];
         const uint32_t slot = eng->macro_pdep[mid];
-        const uint32_t n = slot & 0xffu;
         const uint32_t text = mac->cached_mode == 7u ? eng->pp_tmpls[mac->param_start].lit_off : mac->param_start;
         if ((mac->flags & BUSTER_WF_MAC_HAS_LINE) != 0u)
         {
-            pool->idents[mac->ident_id].kept = 0u; // what it needs of the unit's caches isn't kept
+            eng->hdr_pool->idents[mac->ident_id].kept = 0u; // what it needs of the unit's caches isn't kept
         }
         else if (mac->cached_mode == 8u)
         {
             kept->mac = *mac; // this one has none
         }
-        else if ((mac->cached_mode == 5u || mac->cached_mode == 7u) && slot != UINT32_MAX && wf_pp_tokens_stay(eng, text, mac->cached_need) &&
-                 wf_hr_ensure_arr(pool, (void**)&pool->kept_defs, &pool->kept_defs_cap, pool->kept_defs_used, pool->kept_defs_used + n, 1u << 24, sizeof(uint64_t)))
+        else if (slot != UINT32_MAX && (mac->cached_mode == 3u || ((mac->cached_mode == 5u || mac->cached_mode == 7u) && wf_pp_tokens_stay(eng, text, mac->cached_need) &&
+                                                                  wf_pp_keep_defs(eng, slot))))
         {
-            uint64_t* const defs = pool->kept_defs + pool->kept_defs_used;
-            bool known = true;
-            for (uint32_t i = 0u; i < n; i += 1u)
-            {
-                const uint32_t id = eng->pp_plan_deps[(slot >> 8) + i].id;
-                defs[i] = wf_pp_def_of(eng, id);
-                known &= defs[i] != 0u || wf_mid_of(eng, id) == 0u;
-            }
-            if (known)
-            {
-                kept->mac = *mac;
-                kept->mac.cached_gen = BUSTER_WF_PP_KEPT;
-                kept->pdep = slot;
-                kept->defs = pool->kept_defs_used;
-                kept->fast = eng->mac_fast[mid];
-                pool->kept_defs_used += n;
-            }
+            kept->mac = *mac;
+            kept->mac.cached_gen = BUSTER_WF_PP_KEPT;
+            kept->pdep = slot;
+            kept->fast = eng->mac_fast[mid];
         }
     }
 }
@@ -7196,35 +7233,24 @@ BUSTER_WF_WARM_FE
 static __attribute__((noinline)) bool wf_pp_take_plan(WfEngine* eng, uint32_t mid)
 {
     const WfPpKept* const kept = wf_pp_kept_of(eng, mid, eng->macros[mid].ident_id);
-    bool ok = kept != NULL && kept->mac.cached_gen == BUSTER_WF_PP_KEPT;
+    // That a macro has no plan is never wrong: its calls are expanded token by token then.
+    const bool ok = kept != NULL && kept->mac.cached_gen == BUSTER_WF_PP_KEPT && (kept->mac.cached_mode == 3u || wf_pp_take_defs(eng, kept->pdep));
     if (ok)
     {
-        WfPlanDep* const deps = eng->pp_plan_deps + (kept->pdep >> 8);
-        const uint64_t* const defs = eng->hdr_pool->kept_defs + kept->defs;
-        const uint32_t n = kept->pdep & 0xffu;
-        uint64_t other = 0u;
-#pragma clang loop vectorize(disable) unroll(disable)
-        for (uint32_t i = 0u; i < n; i += 1u)
+        WfMacro* const mac = &eng->macros[mid];
+        WfMacFast fast = kept->fast;
+        *mac = kept->mac;
+        mac->cached_gen = eng->pp_macro_gen;
+        eng->macro_pdep[mid] = kept->pdep;
+        if ((mac->cached_has_flt & BUSTER_WF_CF_VA_SPEC) != 0u)
         {
-            const uint32_t id = deps[i].id;
-            other |= wf_pp_def_of(eng, id) ^ defs[i];
-            deps[i].ver = wf_pp_ver_of(eng, id);
-            eng->pp_plan_dep_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
+            // The plans for its numbers of arguments: each is looked at when a call needs it.
+            _mm256_storeu_si256((__m256i*)(void*)((uint8_t*)(eng->pp_tmpls + mac->param_start) + offsetof(WfPpVaDir, gen)), _mm256_set1_epi32((int)BUSTER_WF_PP_KEPT));
         }
-        eng->pp_plans_noted = true;
-        ok = other == 0u;
-        if (ok)
+        if (fast.fast_tag >= 5u && eng->pp_macro_gen < 65535u)
         {
-            WfMacro* const mac = &eng->macros[mid];
-            WfMacFast fast = kept->fast;
-            *mac = kept->mac;
-            mac->cached_gen = eng->pp_macro_gen;
-            eng->macro_pdep[mid] = kept->pdep;
-            if (fast.fast_tag >= 5u && eng->pp_macro_gen < 65535u)
-            {
-                fast.aux = (uint16_t)eng->pp_macro_gen;
-                wf_pp_set_mac_fast(eng, mid, mac->ident_id, fast);
-            }
+            fast.aux = (uint16_t)eng->pp_macro_gen;
+            wf_pp_set_mac_fast(eng, mid, mac->ident_id, fast);
         }
     }
     return ok;
@@ -18614,23 +18640,11 @@ static uint64_t wf_pp_flat_mac_mask_soa(const WfEngine* eng, const WfFlatSoA* cu
 }
 
 #define BUSTER_WF_CF_BLUE_PAINT 16u // the plan's text has a macro's name that isn't replaced any more, other than its own
-#define BUSTER_WF_CF_VA_SPEC 32u
 // The plan left out something empty, whose blank or whose place as the first token `#` still shows in the next one (#6198). A plan
 // that would spell such tokens isn't made: wf_pp_expand_stream_run knows where the blank goes.
 #define BUSTER_WF_CF_BLANK 64u
 // wf_pp_plan_make has made the plan: each `##` in its text names what it can't make (BUSTER_WF_PP_PLAN_HIDES).
 #define BUSTER_WF_CF_HIDES 128u
-
-typedef struct WfPpVaDir WfPpVaDir;
-struct WfPpVaDir
-{
-    uint32_t pdep_slot[8];
-    uint32_t gen[8];
-    uint16_t tmpl_idx[8];
-    uint8_t cf_flags[8];
-    uint8_t pad[8];
-};
-_Static_assert(sizeof(WfPpVaDir) == 3u * sizeof(WfPpTmpl), "WfPpVaDir must occupy 3 WfPpTmpl slots");
 
 BUSTER_WF_COLD
 static __attribute__((noinline)) uint32_t wf_pp_save_va_deps_cold(
@@ -24338,6 +24352,12 @@ static __attribute__((noinline)) bool wf_pp_prepare_va_spec_cold(
                             wf_note_mac_mut(eng, mid, 0u);
                             mac->param_start = dir_idx;
                             mac->cached_has_flt |= BUSTER_WF_CF_VA_SPEC;
+                            WfPpKept* const kept = wf_pp_kept_of(eng, mid, mac->ident_id);
+                            if (kept != NULL && kept->mac.cached_mode == 3u)
+                            {
+                                kept->mac.param_start = dir_idx;
+                                kept->mac.cached_has_flt |= BUSTER_WF_CF_VA_SPEC;
+                            }
                             have_dir = true;
                         }
                     }
@@ -24353,7 +24373,7 @@ static __attribute__((noinline)) bool wf_pp_prepare_va_spec_cold(
 
                         if (tmpl_idx != 0u && dir.gen[k] != mac_gen)
                         {
-                            if (wf_pp_va_pdep_valid_cold(eng, pdep_slot))
+                            if (dir.gen[k] == BUSTER_WF_PP_KEPT ? dir.stays[k] != 0u && wf_pp_take_defs(eng, pdep_slot) : wf_pp_va_pdep_valid_cold(eng, pdep_slot))
                             {
                                 dir.gen[k] = mac_gen;
                                 memcpy(eng->pp_tmpls + dir_idx, &dir, sizeof(dir));
@@ -24377,7 +24397,11 @@ static __attribute__((noinline)) bool wf_pp_prepare_va_spec_cold(
                             tmpl_idx = va_out.tmpl_idx;
                             cf_flags = va_out.cf_flags;
                             pdep_slot = va_out.pdep_slot;
+                            const WfPpTmpl* const made = tmpl_idx != 0xffffu ? eng->pp_tmpls + tmpl_idx : NULL;
                             memcpy(&dir, eng->pp_tmpls + dir_idx, sizeof(dir));
+                            dir.stays[k] = eng->batch_ident_persist && eng->hdr_pool != NULL && (mac->flags & BUSTER_WF_MAC_HAS_LINE) == 0u &&
+                                           (made == NULL || ((made->flags & BUSTER_WF_TMPL_DYN) == 0u && wf_pp_tokens_stay(eng, made->lit_off, made->lit_len))) &&
+                                           wf_pp_keep_defs(eng, pdep_slot);
                             dir.tmpl_idx[k] = tmpl_idx;
                             dir.cf_flags[k] = cf_flags;
                             dir.pdep_slot[k] = pdep_slot;
