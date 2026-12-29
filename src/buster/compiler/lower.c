@@ -12312,7 +12312,7 @@ static bool wf_fn_sig_build_plan_cold(WfEngine* eng, uint32_t sig_idx, WfFnSig* 
         for (uint32_t i = 0u; i < np; i += 1u)
         {
             const uint32_t pty = wf_fn_sig_param_type(eng, sig, i);
-            if (wf_ty_is_bool(pty) || wf_ty_is_ldouble(pty) || wf_ty_is_i128(pty) || (pty & BUSTER_WF_TY_ARRAY) != 0u)
+            if (wf_ty_is_bool(pty) || wf_ty_is_bitint(pty) || wf_ty_is_ldouble(pty) || wf_ty_is_i128(pty) || (pty & BUSTER_WF_TY_ARRAY) != 0u)
             {
                 ok = false;
                 break;
@@ -12706,7 +12706,7 @@ static WfExprOut wf_eval_call_reg_warm(
     WfFnSig* const sig = (sig_idx != 0u && sig_idx <= eng->fn_sig_count) ? &eng->fn_sigs[sig_idx] : NULL;
     const uint32_t rty = wf_val_type(fb0);
     const bool ret_is_struct = (rty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
-    if (sig != NULL && !wf_ty_is_bool(rty) && !wf_ty_is_ldouble(rty) && !wf_ty_is_i128(rty))
+    if (sig != NULL && !wf_ty_is_bool(rty) && !wf_ty_is_bitint(rty) && !wf_ty_is_ldouble(rty) && !wf_ty_is_i128(rty))
     {
         const uint8_t pstate = sig->abi_meta & BUSTER_WF_SIG_META_PLAN_MASK;
         const bool plan_ok = (pstate == BUSTER_WF_SIG_META_PLAN_OK) ||
@@ -12911,7 +12911,7 @@ static WfExprOut wf_eval_call_var_leaf_cold(
     WfVal lvals[6];
     uint32_t na = 0u;
     uint32_t q = lparen + 1u;
-    bool ok = true;
+    bool ok = !wf_ty_is_bitint(wf_val_type(fb0));
     while (q < end && kinds[q] != WF_TOK_RPAREN)
     {
         if (na >= 6u)

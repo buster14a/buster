@@ -3309,9 +3309,10 @@ BUSTER_WF_OPT_B1_WARM
 static uint32_t wf_b1_convert_id_slow(WfB1FnCtx* fc, uint32_t val_id, uint32_t src_wty, uint32_t dst_wty)
 {
     uint32_t out = val_id;
-    if (!wf_b1_refuse_type(fc, src_wty) && !wf_b1_refuse_type(fc, dst_wty) && BUSTER_LIKELY(wf_b1_ok(fc) && val_id != BUSTER_WF_IR_VAL_NONE))
+    const uint32_t src_base = wf_ty_strip_bitfield_eng(fc->eng, src_wty);
+    if (!wf_b1_refuse_type(fc, src_base) && !wf_b1_refuse_type(fc, dst_wty) && BUSTER_LIKELY(wf_b1_ok(fc) && val_id != BUSTER_WF_IR_VAL_NONE))
     {
-        out = wf_op_convert(fc, val_id, wf_b1_wfty_is_unsigned(src_wty), wf_b1_kind(fc->eng, dst_wty));
+        out = wf_op_convert(fc, val_id, wf_b1_wfty_is_unsigned(src_base), wf_b1_kind(fc->eng, dst_wty));
         if (BUSTER_UNLIKELY(wf_ty_is_bitint(dst_wty)))
         {
             out = wf_b1_bitint_norm(fc, out, dst_wty);

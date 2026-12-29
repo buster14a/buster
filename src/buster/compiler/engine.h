@@ -897,7 +897,7 @@ static inline uint32_t wf_bitfield_part_log2(uint32_t left)
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_strip_bitfield(uint32_t t)
 {
-    return wf_ty_is_bitfield(t) ? (t & (7u | BUSTER_WF_TY_PUNSIGNED)) : t;
+    return wf_ty_is_bitfield(t) ? (t & (7u | (wf_ty_is_bitint_bf(t) ? 0u : BUSTER_WF_TY_PUNSIGNED))) : t;
 }
 
 // The integer-promoted type of a bit-field value (C17 6.3.1.1p2): a field of at most 31 value bits fits in int and
