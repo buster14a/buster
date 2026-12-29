@@ -456,9 +456,9 @@ static void eq_place_argument(const EqFacts* f, EqSignature* sig, EqPlacing* p, 
             eq_add_stack(sig, p, 16u, 16u);
         }
     }
-    else if (strncmp(type, "float", 5u) == 0 || strncmp(type, "double", 6u) == 0 || (type[0] == '<' && type[1] != '{' && (bytes == 8u || bytes == 16u)))
+    else if (strncmp(type, "float", 5u) == 0 || strncmp(type, "double", 6u) == 0 || strncmp(type, "fp128", 5u) == 0 || (type[0] == '<' && type[1] != '{' && (bytes == 8u || bytes == 16u)))
     {
-        const uint8_t width = type[0] == 'f' ? 32u : 64u;
+        const uint8_t width = strncmp(type, "float", 5u) == 0 ? 32u : 64u;
         if (p->vectors < 8u)
         {
             eq_add_place(sig, (EqPlace){ .kind = 'x', .reg = (uint8_t)p->vectors, .width = width });
@@ -532,6 +532,12 @@ static void eq_place_result(EqSignature* sig, const char* type, size_t length)
             sig->results[sig->result_count] = (EqPlace){ .kind = 'x', .reg = (uint8_t)vectors, .width = *at == 'f' ? 32u : 64u };
             sig->result_count += 1u;
             vectors += 1u;
+        }
+        else if (sig->result_count == 0u && strncmp(at, "fp128", 5u) == 0)
+        {
+            sig->results[0] = (EqPlace){ .kind = 'x', .reg = 0u, .width = 64u };
+            sig->results[1] = (EqPlace){ .kind = 'y', .reg = 0u, .width = 64u };
+            sig->result_count = 2u;
         }
         else if (sig->result_count == 0u && *at == '<' && at[1] != '{')
         {
