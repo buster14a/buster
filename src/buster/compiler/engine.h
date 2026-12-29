@@ -3915,7 +3915,8 @@ struct WfEngine
     bool inl_has_c99;
     bool has_half_float_typedef;
     bool fn_has_typedefs;        // a block of the function being lowered has bound a typedef
-    uint32_t half_float_structs; // no structure with a higher number holds a half-precision type
+    uint32_t half_float_first; // the structures that hold a half-precision type are among the half_float_span from this number on
+    uint32_t half_float_span;
     struct WfLazyStruct* lazy_structs;
     struct WfLazyProto* lazy_protos;
     uint16_t* fn_proto_idx;
@@ -6149,15 +6150,15 @@ static inline __attribute__((always_inline)) bool wf_ty_is_record_without(const 
            (eng->structs[sid].lazy_flags & flags) == 0u;
 }
 
-// Whether a half-precision type can be in T. The system headers' few vectors of them come first, so that a structure's number says no for all
-// of a unit's own, and a type is asked about without a branch on what it is.
+// Whether a half-precision type can be in T. The system headers' few vectors of them come one behind the other, so that a structure's number says
+// no for all of a unit's own, and a type is asked about without a branch on what it is.
 static inline __attribute__((always_inline)) bool wf_ty_may_hold_half_float(const WfEngine* eng, uint32_t t)
 {
     const uint32_t is_struct = 0u - ((t / BUSTER_WF_TY_STRUCT) & 1u);
     const uint32_t sid = ((t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT) & is_struct;
     // An array or a function has a number; `void` alone has none.
     const bool numbered = ((uint32_t)((t & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) != 0u) & (uint32_t)((t & BUSTER_WF_TY_ID_MASK) != 0u)) != 0u;
-    return ((uint32_t)numbered | (t & BUSTER_WF_TY_HALF_FLOAT & ~is_struct) | (uint32_t)(sid - 1u < eng->half_float_structs)) != 0u;
+    return ((uint32_t)numbered | (t & BUSTER_WF_TY_HALF_FLOAT & ~is_struct) | (uint32_t)(sid - eng->half_float_first < eng->half_float_span)) != 0u;
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_hf_kind(const WfEngine* eng, uint32_t t)
@@ -6173,7 +6174,14 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_hf_kind(const WfEngi
 // The bits of WfStructInfo.lazy_flags for structure SID, which holds a half-precision type of this kind, or none.
 static inline uint8_t wf_struct_half_float_flags(WfEngine* eng, uint32_t sid, uint32_t kind)
 {
-    eng->half_float_structs = kind != 0u && sid > eng->half_float_structs ? sid : eng->half_float_structs;
+    if (kind != 0u)
+    {
+        const uint32_t span = eng->half_float_span;
+        const uint32_t first = span != 0u && eng->half_float_first < sid ? eng->half_float_first : sid;
+        const uint32_t end = span != 0u && eng->half_float_first + span > sid + 1u ? eng->half_float_first + span : sid + 1u;
+        eng->half_float_first = first;
+        eng->half_float_span = end - first;
+    }
     return (uint8_t)(kind << BUSTER_WF_STRUCT_HF_SHIFT);
 }
 

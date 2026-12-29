@@ -17682,14 +17682,16 @@ static inline __attribute__((always_inline)) bool wf_is_addr_taken(const uint32_
 
 static inline __attribute__((always_inline)) bool wf_is_addr_taken_fast(const WfEngine* eng, uint32_t id)
 {
-    // Most functions take the address of a few names, some in one place and some in another: sixteen are looked at without asking.
+    // All 64 that the table holds, without asking how many there are or whether this can be one: which names have their address taken is hard to
+    // predict. More of them, and each counts as one.
+    const uint32_t* const ids = eng->addr_taken_ids;
     const uint32_t nat = eng->fn_nat;
-    bool result = (_bzhi_u32((uint32_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)eng->addr_taken_ids), _mm512_set1_epi32((int)id)), nat)) != 0u;
-    if (BUSTER_UNLIKELY(nat > 16u))
-    {
-        result = wf_is_addr_taken_slow_cold(eng->addr_taken_ids, nat, id);
-    }
-    return result;
+    const __m512i name = _mm512_set1_epi32((int)id);
+    const uint64_t low = (uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)ids), name) |
+                         ((uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)(ids + 16u)), name) << 16);
+    const uint64_t high = (uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)(ids + 32u)), name) |
+                          ((uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)(ids + 48u)), name) << 16);
+    return (_bzhi_u64(low | (high << 32), nat) | (uint64_t)(nat > 64u)) != 0u;
 }
 
 BUSTER_WF_COLD_OZ
@@ -31924,7 +31926,7 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
             const uint8_t after = (q + 1u < body_end) ? kinds[q + 1u] : WF_TOK_EOF;
             // No fast type is an array, a function or half precision itself, and a structure whose members wait to be read is asked about below.
             const uint32_t sid = ((ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT) & (0u - ((ty / BUSTER_WF_TY_STRUCT) & 1u));
-            if (BUSTER_UNLIKELY(sid - 1u < eng->half_float_structs))
+            if (BUSTER_UNLIKELY(sid - eng->half_float_first < eng->half_float_span))
             {
                 wf_check_half_float(eng, ty);
             }
@@ -32057,7 +32059,8 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
                         // A value in a register goes to a slot from there. Any other goes to the name's register or rax first.
                         const bool moves = is_kept | do_widen | !is_reg_src | for_init;
                         wf_load_widen_if(eng, iv, dst_r, do_widen, moves);
-                        from_r = moves ? dst_r : wf_val_reg(iv);
+                        const uint32_t source = wf_val_reg(iv);
+                        from_r = source ^ ((source ^ dst_r) & (0u - (uint32_t)moves));
                     }
                     wf_em_store_if(eng, wf_ty_size_log2(ty), from_r, WF_REG_RBP, slot_off, !is_kept);
                     if (BUSTER_UNLIKELY(is_kept & ((ty & ~7u) == 0u) & ((ty & 3u) < 2u)))
