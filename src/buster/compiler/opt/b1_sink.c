@@ -3975,11 +3975,11 @@ static uint64_t wf_sink_close_single(WfB1SinkCtx* sink, uint32_t p, uint32_t bod
 // its operands into OPS, 16 at most, of which the first *N_OUTS are outputs. Returns how many. *WHOLE says that this is all there is to the
 // statement, and that nothing in it is wrong but maybe an operand's expression. What isn't whole is for -O0's lowering to read and refuse.
 BUSTER_WF_OPT_B1_COLD_OZ
-static uint32_t wf_sink_asm_read_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t end, char tmpl[256], WfAsmOp* ops, uint32_t* n_outs, bool* whole)
+static uint32_t wf_sink_asm_read_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t end, char tmpl[512], WfAsmOp* ops, uint32_t* n_outs, uint32_t* clob_flags, bool* whole)
 {
     WfEngine* const eng = wf_sink_fc(sink)->eng;
     const uint8_t* const kinds = eng->tok_kind;
-    uint8_t raw[256];
+    uint8_t raw[512];
     uint32_t q = p + 1u;
     const uint32_t len = wf_unescape_adj_str_cold(eng, &q, end, raw, sizeof(raw) - 1u);
     uint32_t n = 0u;
@@ -3999,6 +3999,7 @@ static uint32_t wf_sink_asm_read_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t en
     bool open = true; // an operand or a clobber may stand here, and not a comma
     bool clean = kinds[p + 1u] == WF_TOK_STR && len < sizeof(raw) - 1u;
     *n_outs = 0u;
+    *clob_flags = 0u;
     while (q + 1u < end)
     {
         const bool named = kinds[q] == WF_TOK_LBRACKET;
@@ -4021,13 +4022,21 @@ static uint32_t wf_sink_asm_read_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t en
             *n_outs += section == 1u ? 1u : 0u;
             open = false;
         }
+        else if (section == 3u && kinds[q] == WF_TOK_STR)
+        {
+            uint8_t cbuf[32];
+            const uint32_t clen = wf_unescape_adj_str_cold(eng, &q, end - 1u, cbuf, sizeof(cbuf) - 1u);
+            cbuf[clen] = 0u;
+            clean = clean && open;
+            *clob_flags |= clen < sizeof(cbuf) - 1u ? wf_asm_clobber_flag_cold((const char*)cbuf) : BUSTER_WF_ASM_CLOB_OTHER;
+            open = false;
+        }
         else
         {
             const bool colon = kinds[q] == WF_TOK_COLON;
             const bool comma = kinds[q] == WF_TOK_COMMA && !open && section != 0u;
-            const bool clobber = kinds[q] == WF_TOK_STR && open && section == 3u;
             const bool more = q + 2u < end && kinds[q + 1u] != WF_TOK_COLON; // after a comma
-            clean = clean && ((colon && section < 3u) || (comma && more) || clobber);
+            clean = clean && ((colon && section < 3u) || (comma && more));
             section += colon ? 1u : 0u;
             open = colon || comma;
             q += 1u;
@@ -4535,6 +4544,194 @@ static bool wf_sink_asm_form_cold(WfB1SinkCtx* sink, const char* tmpl, const WfA
     return fits;
 }
 
+// Computes the x86-64 condition-code flag CC (0x0..0xF) from wrapping WORD (i32/i64) add/sub of LHS and RHS giving
+// RES, returning an i32 value 0 or 1.
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_sink_arith_flag_cold(WfB1FnCtx* fc, uint8_t word, uint32_t lhs, uint32_t rhs, uint32_t res, bool is_sub, uint8_t cc)
+{
+    const uint32_t zero = wf_b1_emit_iconst(fc, word, 0u);
+    uint32_t bit = BUSTER_WF_IR_VAL_NONE;
+    const uint8_t base = cc & 0xEu;
+    if (base == 0x0u || base == 0xCu || base == 0xEu)
+    {
+        const uint32_t x0 = wf_b1_emit_op2(fc, WF_IR_OP_XOR, word, is_sub ? lhs : res, is_sub ? rhs : lhs);
+        const uint32_t x1 = wf_b1_emit_op2(fc, WF_IR_OP_XOR, word, is_sub ? lhs : res, is_sub ? res : rhs);
+        const uint32_t ov = wf_b1_emit_op2(fc, WF_IR_OP_AND, word, x0, x1);
+        const uint32_t of = wf_b1_emit_icmp(fc, WF_IR_ICMP_SLT, ov, zero);
+        if (base == 0x0u)
+        {
+            bit = of;
+        }
+        else
+        {
+            const uint32_t sf = wf_b1_emit_icmp(fc, WF_IR_ICMP_SLT, res, zero);
+            bit = wf_b1_emit_op2(fc, WF_IR_OP_XOR, WF_IR_TY_I1, sf, of);
+            if (base == 0xEu)
+            {
+                const uint32_t zf = wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, res, zero);
+                bit = wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I1, zf, bit);
+            }
+        }
+    }
+    else if (base == 0x2u || base == 0x6u)
+    {
+        const uint32_t cf = is_sub ? wf_b1_emit_icmp(fc, WF_IR_ICMP_ULT, lhs, rhs) : wf_b1_emit_icmp(fc, WF_IR_ICMP_ULT, res, lhs);
+        bit = cf;
+        if (base == 0x6u)
+        {
+            const uint32_t zf = wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, res, zero);
+            bit = wf_b1_emit_op2(fc, WF_IR_OP_OR, WF_IR_TY_I1, cf, zf);
+        }
+    }
+    else if (base == 0x4u)
+    {
+        bit = wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, res, zero);
+    }
+    else if (base == 0x8u)
+    {
+        bit = wf_b1_emit_icmp(fc, WF_IR_ICMP_SLT, res, zero);
+    }
+    else
+    {
+        // Even parity of the low 8 bits of RES: bit (lo ^ (lo >> 4)) & 15 of 0x9669.
+        const uint32_t lo = word == WF_IR_TY_I64 ? wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, WF_IR_TY_I32, res) : res;
+        const uint32_t hi = wf_b1_emit_op2(fc, WF_IR_OP_LSHR, WF_IR_TY_I32, lo, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 4u));
+        const uint32_t nib = wf_b1_emit_op2(fc, WF_IR_OP_AND, WF_IR_TY_I32, wf_b1_emit_op2(fc, WF_IR_OP_XOR, WF_IR_TY_I32, lo, hi),
+                                            wf_b1_emit_iconst(fc, WF_IR_TY_I32, 15u));
+        const uint32_t sh = wf_b1_emit_op2(fc, WF_IR_OP_LSHR, WF_IR_TY_I32, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 0x9669u), nib);
+        const uint32_t par = wf_b1_emit_op2(fc, WF_IR_OP_AND, WF_IR_TY_I32, sh, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 1u));
+        bit = wf_b1_emit_icmp(fc, WF_IR_ICMP_NE, par, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 0u));
+    }
+    if ((cc & 1u) != 0u && wf_b1_ok(fc))
+    {
+        bit = wf_b1_emit_op2(fc, WF_IR_OP_XOR, WF_IR_TY_I1, bit, wf_b1_emit_iconst(fc, WF_IR_TY_I1, 1u));
+    }
+    return wf_b1_ok(fc) ? wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I32, bit) : BUSTER_WF_IR_VAL_NONE;
+}
+
+// One-instruction AT&T 32/64-bit integer register add/sub (#6801), sharing wf_asm_arith_parse_cold with -O0.
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_sink_arith_asm_cold(WfB1SinkCtx* sink, const char* tmpl, const WfAsmOp* ops, uint32_t n_outs, uint32_t n_ops, uint32_t clob_flags, bool is_volatile)
+{
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    WfEngine* const eng = fc->eng;
+    WfAsmArithPlan plan;
+    bool fits = wf_asm_arith_parse_cold(eng, tmpl, ops, n_outs, n_ops, clob_flags, &plan);
+    for (uint32_t i = 0u; fits && i < n_ops && fc->bound_count != 0u; i += 1u)
+    {
+        uint8_t kind = 0u;
+        const uint32_t id = wf_empty_asm_ident_cold(eng, &ops[i], &kind);
+        if (id != 0u && id < fc->mc->ident_cap && (fc->mc->loc_fast[id].aux & BUSTER_WF_B1_LOC_HAS_VAR) != 0u)
+        {
+            const uint32_t vid = fc->mc->loc_fast[id].var_id;
+            for (uint32_t k = 0u; fits && k < fc->bound_count; k += 1u)
+            {
+                fits = fc->bound_var[k] != vid;
+            }
+        }
+    }
+    if (fits)
+    {
+        const uint8_t word = plan.op_width == 2u ? WF_IR_TY_I32 : WF_IR_TY_I64;
+        const uint32_t word_ty = wf_ty_scalar(plan.op_width, true);
+        WfB1Val v[16];
+        uint32_t flag_val[16];
+        uint32_t lhs = BUSTER_WF_IR_VAL_NONE;
+        uint32_t rhs = BUSTER_WF_IR_VAL_NONE;
+        for (uint32_t i = 0u; i < n_ops; i += 1u)
+        {
+            v[i] = wf_b1_v_none();
+            flag_val[i] = BUSTER_WF_IR_VAL_NONE;
+        }
+        for (uint32_t i = 0u; fits && i < n_outs && wf_b1_ok(fc); i += 1u)
+        {
+            v[i] = wf_sink_asm_expr_cold(sink, &ops[i]);
+            const uint8_t vk = wf_b1_v_kind(v[i]);
+            const bool is_plain_lval = vk == WF_B1_V_VAR || vk == WF_B1_V_ADDR || vk == WF_B1_V_SYM;
+            const bool is_bf_lval = vk == WF_B1_V_BF_ADDR || vk == WF_B1_V_BF_SYM || vk == WF_B1_V_BF_VAR;
+            fits = i == plan.dst_out ? is_plain_lval : (is_plain_lval || is_bf_lval);
+            if (fits && i == plan.dst_out && ops[i].is_rw && wf_b1_ok(fc))
+            {
+                lhs = wf_b1_materialize_rval(fc, wf_sink_asm_moved_cold(fc, v[i], word_ty));
+            }
+        }
+        for (uint32_t i = n_outs; fits && i < n_ops && wf_b1_ok(fc); i += 1u)
+        {
+            if (i == plan.dst_in)
+            {
+                v[i] = wf_sink_asm_expr_cold(sink, &ops[i]);
+                if (wf_b1_ok(fc))
+                {
+                    lhs = wf_b1_materialize_rval(fc, wf_sink_asm_moved_cold(fc, v[i], word_ty));
+                }
+            }
+            else if (i == plan.src_op && !plan.src_is_imm)
+            {
+                v[i] = wf_sink_asm_expr_cold(sink, &ops[i]);
+                if (wf_b1_ok(fc))
+                {
+                    rhs = wf_b1_materialize_rval(fc, wf_sink_asm_moved_cold(fc, v[i], word_ty));
+                }
+            }
+        }
+        if (fits && wf_b1_ok(fc))
+        {
+            if (plan.dst_in == BUSTER_WF_ASM_NO_TIE)
+            {
+                lhs = wf_b1_emit_iconst(fc, word, 0u);
+                rhs = lhs;
+            }
+            else if (plan.src_is_imm)
+            {
+                const uint64_t uimm = plan.op_width == 2u ? (uint64_t)(uint32_t)plan.imm_val : (uint64_t)plan.imm_val;
+                rhs = wf_b1_emit_iconst(fc, word, uimm);
+            }
+            else if (plan.src_is_self)
+            {
+                rhs = lhs;
+            }
+            const uint32_t res = wf_b1_emit_op2(fc, plan.is_sub ? WF_IR_OP_SUB : WF_IR_OP_ADD, word, lhs, rhs);
+            for (uint32_t i = 0u; i < n_outs && wf_b1_ok(fc); i += 1u)
+            {
+                if (plan.op[i].is_flag)
+                {
+                    flag_val[i] = wf_sink_arith_flag_cold(fc, word, lhs, rhs, res, plan.is_sub, plan.op[i].flag_cc);
+                }
+            }
+            if ((is_volatile || (clob_flags & BUSTER_WF_ASM_CLOB_MEMORY) != 0u) && wf_b1_ok(fc))
+            {
+                (void)wf_b1_emit_checked(fc, WF_IR_OP_INLINE_ASM, WF_IR_TY_VOID, BUSTER_WF_IR_F_VOLATILE,
+                                         BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+                if (is_volatile)
+                {
+                    wf_sink_asm_keep_cold(fc, wf_b1_make_rval(res, word_ty, 0u), false);
+                    for (uint32_t i = 0u; i < n_outs && wf_b1_ok(fc); i += 1u)
+                    {
+                        if (plan.op[i].is_flag)
+                        {
+                            wf_sink_asm_keep_cold(fc, wf_b1_make_rval(flag_val[i], wf_ty_scalar(2u, true), 0u), false);
+                        }
+                    }
+                }
+            }
+            for (uint32_t i = 0u; i < n_outs && wf_b1_ok(fc); i += 1u)
+            {
+                if (i == plan.dst_out)
+                {
+                    const uint32_t dst_ty = wf_ty_strip_atomic(wf_ty_strip_bitfield(v[i].wf_ty));
+                    const WfB1Val made = wf_b1_make_rval(res, word_ty, 0u);
+                    (void)wf_b1_store_to_lval(fc, v[i], dst_ty == word_ty ? made : wf_sink_asm_moved_cold(fc, made, dst_ty));
+                }
+                else
+                {
+                    (void)wf_b1_store_to_lval(fc, v[i], wf_b1_make_rval(flag_val[i], wf_ty_scalar(2u, true), 0u));
+                }
+            }
+        }
+    }
+    return fits;
+}
+
 // The `asm` statement whose keyword is before P. Returns the place after it.
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_sink_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end)
@@ -4542,8 +4739,9 @@ static uint32_t wf_sink_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t body_en
     WfB1FnCtx* const fc = wf_sink_fc(sink);
     const uint8_t* const kinds = fc->eng->tok_kind;
     WfAsmOp ops[16];
-    char tmpl[256];
+    char tmpl[512];
     uint32_t n_outs = 0u;
+    uint32_t clob_flags = 0u;
     bool whole = true;
     bool is_volatile = false;
     bool is_goto = false;
@@ -4558,7 +4756,7 @@ static uint32_t wf_sink_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t body_en
         wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "an asm without its parentheses");
     }
     const uint32_t end = wf_b1d_skip_balanced(kinds, p, body_end, WF_TOK_LPAREN, WF_TOK_RPAREN);
-    const uint32_t n_ops = wf_sink_asm_read_cold(sink, p, end, tmpl, ops, &n_outs, &whole);
+    const uint32_t n_ops = wf_sink_asm_read_cold(sink, p, end, tmpl, ops, &n_outs, &clob_flags, &whole);
     whole = whole && !is_goto && end < body_end && kinds[end] == WF_TOK_SEMI;
     const bool cpuid = strcmp(tmpl, "cpuid") == 0 || strcmp(tmpl, "xchg{q|} {%%|}rbx,%q1 cpuid xchg{q|} {%%|}rbx,%q1") == 0 ||
                        strcmp(tmpl, "xchgq %%rbx,%q1 cpuid xchgq %%rbx,%q1") == 0;
@@ -4566,6 +4764,7 @@ static uint32_t wf_sink_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t body_en
     bool done = whole && strcmp(tmpl, "syscall") == 0 && wf_sink_syscall_cold(sink, ops, n_outs, n_ops);
     done = done || (whole && strcmp(tmpl, "mov %%fs:0,%0") == 0 && wf_sink_thread_pointer_cold(sink, ops, n_outs, n_ops, is_volatile));
     done = done || (whole && tmpl[0] != 0 && !cpuid && wf_sink_asm_form_cold(sink, tmpl, ops, n_outs, n_ops, is_volatile));
+    done = done || (whole && tmpl[0] != 0 && !cpuid && wf_sink_arith_asm_cold(sink, tmpl, ops, n_outs, n_ops, clob_flags, is_volatile));
     fc->unread = fc->unread || !done;
     if (done)
     {
