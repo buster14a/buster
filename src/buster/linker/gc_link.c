@@ -956,7 +956,11 @@ static ForeignLinkResult foreign_gc_link_external(ForeignLink* output, const For
     output->unwind = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignLinkUnwind*, foreign->object_count);
     SymbolId* exports = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, input->dynamic.export_count);
     SymbolId* copies = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, input->dynamic.copy_count);
-    ForeignLinkResult result = { .error = output->names != 0 && output->objects != 0 && output->unwind != 0 && exports != 0 && copies != 0 ?
+    const bool has_list_bits = input->dynamic.dynamic_list_bits != 0 && input->dynamic.dynamic_list_words != 0;
+    const uint64_t list_words = has_list_bits ? (uint64_t)output->link.symbols.count / 64 + 1 : 0;
+    uint64_t* list_bits = has_list_bits ? BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, list_words) : 0;
+    ForeignLinkResult result = { .error = output->names != 0 && output->objects != 0 && output->unwind != 0 && exports != 0 && copies != 0 &&
+                                          (!has_list_bits || list_bits != 0) ?
                                         FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY };
     if (result.error == FOREIGN_LINK_ERROR_NONE)
     {
@@ -965,7 +969,23 @@ static ForeignLinkResult foreign_gc_link_external(ForeignLink* output, const For
         {
             output->names[name] = state->symbols[input->names[name]];
         }
+        output->symbolic = input->symbolic;
         output->dynamic = input->dynamic;
+        if (has_list_bits)
+        {
+            memset(list_bits, 0, list_words * sizeof(uint64_t));
+            for (SymbolId s = 1; s < input->link.symbols.count; s += 1)
+            {
+                const SymbolId mapped = state->symbols[s];
+                const uint64_t word = s / 64;
+                if (mapped != 0 && word < input->dynamic.dynamic_list_words && ((input->dynamic.dynamic_list_bits[word] >> (s % 64)) & 1) != 0)
+                {
+                    list_bits[mapped / 64] |= 1ull << (mapped % 64);
+                }
+            }
+            output->dynamic.dynamic_list_bits = list_bits;
+            output->dynamic.dynamic_list_words = list_words;
+        }
         output->dynamic.exports = exports;
         for (uint32_t i = 0; i < input->dynamic.export_count; i += 1)
         {

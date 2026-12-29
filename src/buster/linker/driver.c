@@ -99,6 +99,9 @@ struct ForeignDriver
     // --no-undefined and -z defs/-z undefs, last of them across spellings: the link's own references must
     // resolve, in -shared too (#5043). Separate from the needed-libraries check above.
     bool no_undefined;
+    // Whether --dynamic-list was given (#6639; distinct from --export-dynamic-symbol/-list, which do not bind
+    // unlisted symbols locally in -shared).
+    bool has_dynamic_list;
     // --dynamic-list's names, in file order across every list given.
     String8* dynamic_list;
     uint32_t dynamic_list_count;
@@ -1701,6 +1704,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             if (valid)
             {
                 valid = foreign_driver_dynamic_list(driver, value, arena);
+                driver->has_dynamic_list = driver->has_dynamic_list || valid;
             }
             else
             {
@@ -3662,6 +3666,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .script = driver.script,
             .dynamic_list = driver.dynamic_list,
             .dynamic_list_count = driver.dynamic_list_count,
+            .has_dynamic_list = driver.has_dynamic_list,
             .version_globals = version_globals,
             .version_global_count = version_global_count,
             .version_locals = version_locals,

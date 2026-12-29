@@ -763,9 +763,15 @@ struct ExecutableDynamic
     bool bind_now;
     // Whether `-z origin` was given: DF_ORIGIN in DT_FLAGS and DF_1_ORIGIN in DT_FLAGS_1 (#5034).
     bool origin;
-    // -Bsymbolic's mode (#5033, #5171): 0 none, 1 functions, 2 non-weak functions, 3 all defined symbols bind
-    // locally in the writer; the full form also names it with DT_SYMBOLIC and DF_SYMBOLIC.
+    // -Bsymbolic's mode (#5033, #5171) and --dynamic-list (#6639): 0 none, 1 functions, 2 non-weak functions,
+    // 3 every defined symbol (also sets DT_SYMBOLIC and DF_SYMBOLIC), 4 every defined symbol except those
+    // marked in `dynamic_list_bits` (without DT_SYMBOLIC or DF_SYMBOLIC). With modes 1..2 and non-null
+    // `dynamic_list_bits`, marked symbols remain preemptible.
     uint32_t symbolic;
+    // Optional per-symbol bitset of `dynamic_list_words` words (indexed by SymbolId) marking symbols that
+    // remain preemptible in a shared library under --dynamic-list or -Bsymbolic* with --export-dynamic-symbol.
+    const uint64_t* dynamic_list_bits;
+    uint64_t dynamic_list_words;
     // Extra DT_FLAGS_1 bits from -z nodelete and kin (#5034), ORed with the PIE/NOW bits the writer owns.
     uint32_t flags_1;
 };
@@ -969,6 +975,8 @@ struct ExecutableCapture
     uint32_t* got_slots;
     uint32_t* references;
     uint64_t* dynamic_bits;
+    uint64_t* dynamic_list_bits;
+    uint64_t dynamic_list_words;
     uint64_t* canonical_bits;
     uint64_t* relaxable_bits;
     // The symbols that have stubs, or null in an image without any.
