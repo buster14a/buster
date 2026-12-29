@@ -882,6 +882,11 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
             }
         }
         wf_b1d_refuse_runtime_extents(fc, kinds, datas, *pos_io, p);
+        if (BUSTER_UNLIKELY(fc->eng->has_half_float_typedef))
+        {
+            (void)wf_type_byte_size(fc->eng, wty);
+            wf_check_half_float(fc->eng, wty);
+        }
         *out_wty = wty;
         *out_oty = oty;
         *pos_io = p;
@@ -1623,7 +1628,7 @@ static int64_t wf_b1d_eval_offsetof(WfB1FnCtx* fc, const uint8_t* kinds, const u
                                     uint32_t* pos_io, uint32_t limit,
                                     WfOffsetofIndex* indexes, uint32_t* count)
 {
-    int64_t total_off = 0;
+    uint64_t total_off = 0u;
     bool after_member = false; // where only `.`, `[` and the end may follow; a member's name does anywhere else
     uint32_t p = *pos_io + 1u; // skip __builtin_offsetof
     if (p < limit && kinds[p] == WF_TOK_LPAREN)
@@ -1653,7 +1658,7 @@ static int64_t wf_b1d_eval_offsetof(WfB1FnCtx* fc, const uint8_t* kinds, const u
             {
                 const uint32_t sid = (cur_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
                 const WfVal mf = wf_member_lookup(fc->eng, sid, datas[p++]);
-                total_off += (int64_t)wf_val_disp(mf);
+                total_off += (uint64_t)(uint32_t)wf_val_disp(mf);
                 cur_ty = wf_val_type(mf);
                 continue;
             }
@@ -1683,7 +1688,7 @@ static int64_t wf_b1d_eval_offsetof(WfB1FnCtx* fc, const uint8_t* kinds, const u
                     }
                 }
                 p = after;
-                total_off += idx * (int64_t)size;
+                total_off += (uint64_t)idx * (uint64_t)size;
                 cur_ty = ety;
                 continue;
             }
@@ -1693,7 +1698,7 @@ static int64_t wf_b1d_eval_offsetof(WfB1FnCtx* fc, const uint8_t* kinds, const u
         p = rp;
     }
     *pos_io = p;
-    return total_off;
+    return (int64_t)total_off;
 }
 
 BUSTER_WF_COLD
@@ -1849,6 +1854,7 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                 }
                 const WfType type = wf_type_make(wty, wf_ident_code(fc->eng, id));
                 sz = wf_type_byte_size(fc->eng, wty);
+                wf_check_half_float(fc->eng, wty);
                 if (BUSTER_UNLIKELY(wf_ty_may_be_incomplete(wty, sz) && !wf_type_complete(fc->eng, type)))
                 {
                     wf_b1_error(fc->eng, wf_type_is_array(type) ? "sizeof or _Alignof of an array whose size is not known"
@@ -1952,6 +1958,7 @@ static WfB1Val wf_b1d_eval_ident_fast(WfB1FnCtx* fc, uint32_t id)
                 wf_b1_refer(mc, id);
                 wf_b1_materialize_proto(eng, id);
             }
+            wf_check_half_float_fn(eng, id);
             const uint32_t f_wty = wf_val_type(bv);
             const uint32_t sym = wf_b1_get_or_add_ident_sym(mc, id, true, wf_b1_ir_ty_from_wfty(eng, f_wty));
             const uint32_t oty = (fc->opt != NULL && id < fc->opt->ident_meta_cap) ? fc->opt->ident_meta[id].opt_ty : 0u;
@@ -1961,6 +1968,7 @@ static WfB1Val wf_b1d_eval_ident_fast(WfB1FnCtx* fc, uint32_t id)
                  bk == WF_SYM_GLOBAL_BSS || bk == WF_SYM_TLS)
         {
             const uint32_t g_wty = wf_val_type(bv);
+            wf_check_half_float(eng, g_wty);
             const uint32_t sym = wf_b1_get_or_add_ident_sym(mc, id, false, WF_IR_TY_PTR);
             const uint32_t oty = (fc->opt != NULL && id < fc->opt->ident_meta_cap) ? fc->opt->ident_meta[id].opt_ty : 0u;
             out = wf_b1_v_make_addr(WF_B1_V_SYM, sym, 0, g_wty, oty, wf_b1_opt_mfl_fast(fc->opt, oty));

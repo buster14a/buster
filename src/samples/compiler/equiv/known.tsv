@@ -77,6 +77,7 @@ values/asm_atomics	opt	plain_ctz	differs	what bsf and bsr leave of a zero, which
 values/asm_atomics	opt	plain_ctz_int	differs	what bsf and bsr leave of a zero, which is open
 values/asm_atomics	opt	plain_clz	differs	what bsf and bsr leave of a zero, which is open
 values/asm_atomics	opt	plain_log2	differs	what bsf and bsr leave of a zero, which is open
+values/atomic_builtin_args	both	aba_eval_args_1_to_8	differs	a runtime memory-order store uses xchg as seq_cst, while clang branches on the order and uses plain mov for relaxed
 values/atomic_exact	both	-	refused	clang refuses the += of an atomic pointer that ours take
 values/atomic_members	both	again_*320	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition
 values/atomic_objects	both	update_*87	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition
@@ -109,6 +110,7 @@ values/float128_gnu	both	-	refused	clang has no _Float128 on this target
 values/fn_declarators	opt	functions	order	(*rowfn(1)(1))[0] + (*rowfn(0)(0))[0]: the first row is read before or after the calls of the second operand; the budget ends before the proof
 values/for_extension_gnu	both	-	refused	clang refuses GNU C that ours take
 values/init_range_gnu	both	-	refused	clang refuses GNU C that ours take
+values/init_str_reuse	both	sr_check_nuls_and_rows	differs	three strings of zeros stand together in ours, and the checker takes the second for the longer first
 values/line_sat	both	-	refused	clang refuses a #line number that ours take
 values/literal_init	cc	data none	differs	an array of no elements has no byte: clang gives it one, and the byte here is the next object's
 values/narrow_call_callee	both	nc_kr_arg	differs	an old-style _Bool parameter is an int that is 0 or 1, which the checker doesn't know

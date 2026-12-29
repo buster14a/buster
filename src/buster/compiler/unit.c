@@ -2394,6 +2394,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->multi_tile = false;
     eng->inl_has_nonstatic = false;
     eng->inl_has_c99 = false;
+    eng->has_half_float_typedef = false;
     eng->vec_type_count = 0u;
     eng->pragma_pack = 0u;
     eng->pragma_pack_sp = 0u;
@@ -3920,6 +3921,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->pre_skip = 0u;
     eng->eof_unconsumed = 0u;
     eng->pp_dyn_unit_bound = false;
+    eng->pp_has_unit_time = false;
     eng->pp_pragma_pending = false;
     eng->saw_stray = false;
     eng->lex_hash_pos = 0u;
@@ -4571,6 +4573,8 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->pp_has_line_macros = fe->pp_has_line_macros;
     eng->pp_has_split_parens = eng->pp_has_split_parens || fe->pp_has_split_parens;
     eng->pp_dyn_unit_bound = fe->pp_dyn_unit_bound;
+    eng->pp_unit_time = fe->pp_unit_time;
+    eng->pp_has_unit_time = fe->pp_has_unit_time;
     eng->pp_baked_lazy = fe->pp_baked_lazy;
     eng->inc_depth = fe->inc_depth;
     eng->lex_pos = fe->lex_pos;
@@ -6262,6 +6266,7 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->decl_is_packed = eng->decl_is_packed;
     out->inl_has_nonstatic = eng->inl_has_nonstatic;
     out->inl_has_c99 = eng->inl_has_c99;
+    out->has_half_float_typedef = eng->has_half_float_typedef;
     const uint32_t hcc = eng->hdr_cache_count;
     const WfHdrCacheEntry* const hc = eng->hdr_cache;
     for (uint32_t ci = 0u; ci < hcc; ci += 1u)
@@ -6354,6 +6359,7 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     eng->decl_is_packed = sc->decl_is_packed;
     eng->inl_has_nonstatic = sc->inl_has_nonstatic;
     eng->inl_has_c99 = sc->inl_has_c99;
+    eng->has_half_float_typedef = sc->has_half_float_typedef;
     eng->in_tile_lazy = false;
     eng->has_in_tile_lazy = false;
     eng->multi_tile = false;
@@ -7809,6 +7815,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->decl_is_packed = hwm->decl_is_packed;
     eng->inl_has_nonstatic = hwm->inl_has_nonstatic;
     eng->inl_has_c99 = hwm->inl_has_c99;
+    eng->has_half_float_typedef = hwm->has_half_float_typedef;
     eng->in_tile_lazy = false;
     eng->has_in_tile_lazy = false;
     eng->multi_tile = false;

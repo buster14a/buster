@@ -226,3 +226,47 @@ const int pb_after[13] = {
     SIZE(Start), SIZE(Opened), SIZE(Owned), SIZE(Shut), SIZE(AfterUnused), SIZE(AfterParameters), SIZE(AfterExpanded),
     SIZE(AfterPlain), SIZE(AfterOldStyle), SIZE(AfterReturns), SIZE(AfterDead), sizeof(struct Owned), 1,
 };
+
+// Discarded floating-point operations under FENV_ACCESS ON must still run for their exception flags (#6581).
+void pb_fenv_discard_div(double a, double b)
+{
+#pragma STDC FENV_ACCESS ON
+    (void)(a / b);
+}
+
+double pb_fenv_discard_keep(double a, double b)
+{
+#pragma STDC FENV_ACCESS ON
+    (void)(a / b);
+    return a + 1.0;
+}
+
+void pb_fenv_discard_trunc(double a)
+{
+#pragma STDC FENV_ACCESS ON
+    (void)(float)a;
+}
+
+void pb_fenv_discard_fptosi(double a)
+{
+#pragma STDC FENV_ACCESS ON
+    (void)(int)a;
+}
+
+void pb_fenv_discard_sitofp(long long a)
+{
+#pragma STDC FENV_ACCESS ON
+    (void)(float)a;
+}
+
+void pb_fenv_discard_ld_div(long double a, long double b)
+{
+#pragma STDC FENV_ACCESS ON
+    (void)(a / b);
+}
+
+int pb_fenv_cond_br(double a, double b)
+{
+#pragma STDC FENV_ACCESS ON
+    return a < b ? 1 : 2;
+}

@@ -77,7 +77,7 @@ static BUSTER_B2_NOINLINE void* wf_b2_soa_zalloc(WfOptIrArena* arena, size_t siz
                             (((nops) >= 3u) ? 0x04u : 0u))))
 #define BUSTER_B2_IR_PROPS(nops, traits)                                                                   \
     ((uint8_t)((((uint32_t)(traits) & WF_IR_TR_B2_ROOT) != 0u ? BUSTER_SOA_P_ROOT : 0u) |                 \
-               (((uint32_t)(traits) & WF_IR_TR_B2_VROOT) != 0u ? BUSTER_SOA_P_VROOT : 0u) |               \
+               (((uint32_t)(traits) & (WF_IR_TR_B2_VROOT | WF_IR_TR_FP_FLAGS)) != 0u ? BUSTER_SOA_P_VROOT : 0u) | \
                (((uint32_t)(traits) & WF_IR_TR_BARRIER) != 0u ? BUSTER_SOA_P_MBAR : 0u) |                 \
                (((uint32_t)(traits) & WF_IR_TR_PHI) != 0u ? BUSTER_SOA_P_PHI : 0u) |                      \
                (((uint32_t)(traits) & WF_IR_TR_B2_ALLOCA) != 0u ? BUSTER_SOA_P_ALLOCA : 0u) |             \
@@ -1929,7 +1929,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dce(WfOptB2Work* work, const WfOpt
         const __m512i v_m_u2 = _mm512_set1_epi8((char)BUSTER_SOA_P_U2);
         const __m512i v_call_lo = _mm512_set1_epi8((char)WF_IR_OP_CALL);
         const __m512i v_two8 = _mm512_set1_epi8(2);
-        const __m512i v_m_vol16 = _mm512_set1_epi16((short)BUSTER_WF_IR_F_VOLATILE);
+        const __m512i v_m_vol16 = _mm512_set1_epi16((short)(BUSTER_WF_IR_F_VOLATILE | BUSTER_WF_IR_F_FP_FENV));
         const __m512i v_none32 = _mm512_set1_epi32((int)BUSTER_WF_IR_VAL_NONE);
 
         uint64_t any_alloca_m = 0u;
@@ -2735,8 +2735,8 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
         else
         {
             cur_m = wf_b2_soa_push_m(cur_m, op == WF_IR_OP_ICMP ? WF_MOP2_CMP_RR : WF_MOP2_UCOMIS_RR, cw, 0u,
-                                     BUSTER_WF_VMOP_F_SPILL_FOLD, i, ni, swap ? sf->op1[i] : sf->op0[i],
-                                     swap ? sf->op0[i] : sf->op1[i], ni, 0, 0u);
+                                     (uint8_t)(se_fl | BUSTER_WF_VMOP_F_SPILL_FOLD), i, ni,
+                                     swap ? sf->op1[i] : sf->op0[i], swap ? sf->op0[i] : sf->op1[i], ni, 0, 0u);
         }
     }
     else if (op == WF_IR_OP_SHL || op == WF_IR_OP_LSHR || op == WF_IR_OP_ASHR)
@@ -3393,14 +3393,16 @@ static inline bool wf_b2_soa_is_wide(const WfOptSoAFunc* sf, uint32_t i, uint8_t
            sf->ty[i] != WF_IR_TY_V128 && sf->ty[sf->op0[i]] != WF_IR_TY_V128;
 }
 
-static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_wide(const WfOptSoAFunc* sf, WfOptMop* cur_m, uint32_t i, uint8_t op,
-                                                     uint8_t w, uint32_t vd)
+static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_wide(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, WfOptMop* cur_m,
+                                                     uint32_t i, uint8_t op, uint8_t w, uint32_t vd)
 {
     const uint32_t ni = sf->val_count;
     const uint32_t nops = wf_b2_ir_std_op_count(op);
     const bool compares = op == WF_IR_OP_ICMP || op == WF_IR_OP_FCMP;
     const uint8_t pred = compares ? (uint8_t)wf_ir_aux_lo(sf->imm_u64[i]) : 0u;
-    const uint8_t traps = op >= WF_IR_OP_SDIV && op <= WF_IR_OP_UREM ? BUSTER_WF_VMOP_F_SIDE_EFFECT : 0u;
+    const uint8_t traps = (op >= WF_IR_OP_SDIV && op <= WF_IR_OP_UREM) || wf_b2_bit_get(ctx->root_bits, i)
+                              ? BUSTER_WF_VMOP_F_SIDE_EFFECT
+                              : 0u;
     return wf_b2_soa_push_m(cur_m, WF_MOP2_WIDE, w, 0u, traps, i, vd, sf->op0[i], nops > 1u ? sf->op1[i] : ni,
                             nops > 2u ? sf->op2[i] : ni, 0, wf_b2_wide_pack(op, pred, sf->ty[sf->op0[i]], sf->ty[i]));
 }
@@ -3986,8 +3988,8 @@ static BUSTER_B2_COLD_PMOST WfOptMop* wf_b2_soa_match_cond_br_other(const WfOptS
                                                               uint8_t cop, bool block_fold)
 {
     const uint32_t ni = sf->val_count;
-    if (!block_fold && cop == WF_IR_OP_FCMP && ctx->use_cnt[cond] == 1u && ctx->inst_bb[cond] == b &&
-        !wf_b2_type_is_wide(sf->ty[sf->op0[cond]]))
+    if (!block_fold && cop == WF_IR_OP_FCMP && !wf_b2_bit_get(ctx->root_bits, cond) && ctx->use_cnt[cond] == 1u &&
+        ctx->inst_bb[cond] == b && !wf_b2_type_is_wide(sf->ty[sf->op0[cond]]))
     {
         wf_b2_soa_fold(folded, match_bits, cond);
         ctx->use_cnt[cond] = 0u;
@@ -4024,10 +4026,11 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_ext_rm(const WfOptSoAFunc* s
 {
     wf_b2_soa_fold(folded, match_bits, s);
     ctx->use_cnt[s] = 0u;
+    const uint8_t se_fl = wf_b2_bit_get(ctx->root_bits, i) ? BUSTER_WF_VMOP_F_SIDE_EFFECT : 0u;
     const WfB2SoaAddr am = wf_b2_soa_match_addr_slow(sf, ctx, ctx->alloca_off, folded, match_bits, b, sf->op0[s]);
     return wf_b2_soa_push_m(cur_m, wf_b2_soa_ext_rm_lut[op & 63u], w,
                             wf_b2_pack_cc_scale(wf_b2_type_width(sf->ty[s]), am.scale_shift, false),
-                            (uint8_t)(BUSTER_WF_VMOP_F_HAS_MEM | am.mem_flags), i, vd, am.base_v, am.idx_v,
+                            (uint8_t)(se_fl | BUSTER_WF_VMOP_F_HAS_MEM | am.mem_flags), i, vd, am.base_v, am.idx_v,
                             sf->val_count, am.disp, wf_b2_soa_folded_aux(&am, s));
 }
 
@@ -4402,6 +4405,137 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_block_homes(
     return cur_m;
 }
 
+#define BUSTER_WF_B2_FRAME_RANK_MIN 6u
+#define BUSTER_WF_B2_FRAME_RANK_BYTES 80u
+#define BUSTER_WF_B2_FRAME_RANK_WIN 256u
+#define BUSTER_WF_B2_FRAME_RANK_CELLS 16u
+#define BUSTER_WF_B2_FRAME_RANK_REACH 128u
+
+// Places the most used static locals in the first 256 live ones closest to rbp (#6314).
+// Keeps every row whole, preserves the old prefix end and frame extent, and leaves alloca_off
+// unchanged when re-alignment would exceed the old prefix end.
+static BUSTER_B2_COLD void wf_b2_soa_rank_frame_cold(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
+                                                     const uint64_t* restrict live_bits,
+                                                     uint32_t* restrict alloca_off, uint32_t pwords)
+{
+    static const uint16_t inv_cells[BUSTER_WF_B2_FRAME_RANK_CELLS + 1u] = {
+        0u,
+        256u,
+        128u,
+        85u,
+        64u,
+        51u,
+        42u,
+        36u,
+        32u,
+        28u,
+        25u,
+        23u,
+        21u,
+        19u,
+        18u,
+        17u,
+        16u,
+    };
+    uint32_t rows[BUSTER_WF_B2_FRAME_RANK_WIN];
+    uint32_t sizes[BUSTER_WF_B2_FRAME_RANK_WIN];
+    uint32_t new_off[BUSTER_WF_B2_FRAME_RANK_WIN];
+    uint8_t aligns[BUSTER_WF_B2_FRAME_RANK_WIN];
+    uint8_t pos_idx[BUSTER_WF_B2_FRAME_RANK_WIN];
+    uint32_t pos_keys[BUSTER_WF_B2_FRAME_RANK_WIN] __attribute__((aligned(64)));
+    const uint64_t* const restrict alloca_bits = ctx->alloca_bits;
+    const uint32_t* const restrict sf_op0 = sf->op0;
+    const uint64_t* const restrict sf_imm = sf->imm_u64;
+    const uint32_t* const restrict use_cnt = ctx->use_cnt;
+
+    uint32_t n = 0u;
+    uint32_t pos_n = 0u;
+    for (uint32_t w = 0u; w < pwords && n < BUSTER_WF_B2_FRAME_RANK_WIN; w += 1u)
+    {
+        uint64_t am = alloca_bits[w] & live_bits[w];
+        while (am != 0u && n < BUSTER_WF_B2_FRAME_RANK_WIN)
+        {
+            const uint32_t bit = (uint32_t)__builtin_ctzll(am);
+            am &= am - 1u;
+            const uint32_t ai = (w << 6) + bit;
+            if (sf_op0[ai] == BUSTER_WF_IR_VAL_NONE)
+            {
+                const uint32_t sz = wf_ir_aux_lo(sf_imm[ai]);
+                const uint32_t al = wf_ir_aux_hi(sf_imm[ai]);
+                const uint32_t eff = sz == 0u ? 8u : sz;
+                const uint32_t u = (eff + 7u) >> 3;
+                rows[n] = ai;
+                sizes[n] = eff;
+                aligns[n] = (uint8_t)(al < 8u ? 8u : al);
+                if (u <= BUSTER_WF_B2_FRAME_RANK_CELLS)
+                {
+                    const uint32_t uses = use_cnt[ai];
+                    const uint32_t capped = uses < 65535u ? uses : 65535u;
+                    const uint32_t score = capped * (uint32_t)inv_cells[u];
+                    if (score != 0u)
+                    {
+                        pos_idx[pos_n] = (uint8_t)n;
+                        pos_keys[pos_n] = (score << 8) | (255u - pos_n);
+                        pos_n += 1u;
+                    }
+                }
+                n += 1u;
+            }
+        }
+    }
+
+    if (n >= BUSTER_WF_B2_FRAME_RANK_MIN && pos_n != 0u)
+    {
+        const uint32_t pad_n = (pos_n + 15u) & ~15u;
+        for (uint32_t p = pos_n; p < pad_n; p += 1u)
+        {
+            pos_keys[p] = 0u;
+        }
+        const uint32_t old_prefix_end = alloca_off[rows[n - 1u]];
+        uint64_t picked[4] = { 0 };
+        uint32_t cursor = 0u;
+        uint32_t wins = 0u;
+        while (cursor < BUSTER_WF_B2_FRAME_RANK_REACH && wins < BUSTER_WF_B2_FRAME_RANK_CELLS)
+        {
+            __m512i vmax = _mm512_load_si512((const void*)pos_keys);
+            for (uint32_t p = 16u; p < pad_n; p += 16u)
+            {
+                vmax = _mm512_max_epu32(vmax, _mm512_load_si512((const void*)(pos_keys + p)));
+            }
+            const uint32_t best = _mm512_reduce_max_epu32(vmax);
+            if (best == 0u)
+            {
+                break;
+            }
+            const uint32_t p = 255u - (best & 255u);
+            pos_keys[p] = 0u;
+            const uint32_t k = pos_idx[p];
+            picked[k >> 6] |= UINT64_C(1) << (k & 63u);
+            cursor = wf_b2_frame_add(cursor, sizes[k], aligns[k]);
+            new_off[k] = cursor;
+            wins += 1u;
+        }
+        if (wins != 0u)
+        {
+            for (uint32_t k = 0u; k < n; k += 1u)
+            {
+                if (((picked[k >> 6] >> (k & 63u)) & UINT64_C(1)) == 0u)
+                {
+                    cursor = wf_b2_frame_add(cursor, sizes[k], aligns[k]);
+                    new_off[k] = cursor;
+                }
+            }
+            if (cursor <= old_prefix_end)
+            {
+                for (uint32_t k = 0u; k < n; k += 1u)
+                {
+                    alloca_off[rows[k]] = new_off[k];
+                }
+            }
+        }
+    }
+}
+
 static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoAFunc* sf, WfOptB2FuncOut* out,
                                                WfB2SoaCtx* ctx)
 {
@@ -4516,6 +4650,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
         }
 
         out->folded_away = folded;
+        out->alloca_off = alloca_off;
         out->bb_vmop_off = bb_vmop_off;
         out->bb_vmop_cnt = bb_vmop_cnt;
         ctx->alloca_off = alloca_off;
@@ -4542,12 +4677,16 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
         if (__builtin_expect(ctx->has_any_alloca, 0))
         {
             const uint64_t* const restrict alloca_bits = ctx->alloca_bits;
+            uint32_t live_static = 0u;
+            bool has_dyn_alloca = false;
+            bool has_indirect_br = (fn->flags & BUSTER_WF_IR_FN_HAS_INDIRECT_BR) != 0u;
             memset(alloca_off, 0, sz_alloca); // a parameter or a result that goes straight to a variable notes its place there
             BUSTER_B2_NOVEC
             for (uint32_t w = 0u; w < pwords; w += 1u)
             {
                 const __m512i ops = _mm512_load_si512((const void*)(sf_op + (w << 6)));
                 uint64_t jumps = _mm512_mask_cmpeq_epi8_mask(live_bits[w], ops, _mm512_set1_epi8(WF_IR_OP_INDIRECT_BR));
+                has_indirect_br |= jumps != 0u;
                 while (jumps != 0u)
                 {
                     const uint32_t i = (w << 6) + (uint32_t)__builtin_ctzll(jumps);
@@ -4572,9 +4711,22 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                             const uint32_t sz = wf_ir_aux_lo(sf->imm_u64[ai]);
                             frame_off = wf_b2_frame_add(frame_off, sz == 0u ? 8u : sz, al < 8u ? 8u : al);
                             alloca_off[ai] = frame_off;
+                            live_static += 1u;
                         }
                     }
+                    else
+                    {
+                        has_dyn_alloca = true;
+                    }
                 }
+            }
+            if (__builtin_expect(live_static >= BUSTER_WF_B2_FRAME_RANK_MIN &&
+                                 frame_off > BUSTER_WF_B2_FRAME_RANK_BYTES &&
+                                 frame_off < BUSTER_WF_B2_FRAME_MOST &&
+                                 !has_dyn_alloca && !out->has_overaligned_local && !ctx->unshared_slots &&
+                                 !has_indirect_br, 0))
+            {
+                wf_b2_soa_rank_frame_cold(sf, ctx, live_bits, alloca_off, pwords);
             }
         }
 
@@ -4873,9 +5025,12 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                 }
                                 else
                                 {
+                                    const uint8_t se_fl =
+                                        wf_b2_bit_get(ctx->root_bits, i) ? BUSTER_WF_VMOP_F_SIDE_EFFECT : 0u;
                                     cur_m = wf_b2_soa_push_m(cur_m, wf_b2_soa_ext_rr_lut[op & 63u], w,
                                                              wf_b2_pack_cc_scale(wf_b2_type_width(sf->ty[s]), 0u, false),
-                                                             BUSTER_WF_VMOP_F_SPILL_FOLD, i, vd, s, nval, nval, 0, 0u);
+                                                             (uint8_t)(se_fl | BUSTER_WF_VMOP_F_SPILL_FOLD), i, vd, s,
+                                                             nval, nval, 0, 0u);
                                 }
                                 break;
                             }
@@ -4970,7 +5125,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                 mw = match_bits[w_idx];
                                 break;
                             case WF_IR_OP_COUNT:
-                                cur_m = wf_b2_soa_match_wide(sf, cur_m, i, op, w, vd);
+                                cur_m = wf_b2_soa_match_wide(sf, ctx, cur_m, i, op, w, vd);
                                 break;
                             case WF_IR_OP_VA_ARG:
                             {
@@ -10287,6 +10442,7 @@ static bool wf_b2_soa_run_func(WfOptB2Work* work, const WfOptSoAFunc* sf, uint32
         ctx.has_bmi1 = (work->isa & BUSTER_WF_B2_ISA_BMI1) != 0u;
         ctx.has_bmi2 = (work->isa & BUSTER_WF_B2_ISA_BMI2) != 0u;
         ctx.syms = work->syms;
+        ctx.unshared_slots = work->unshared_slots;
         ok = wf_b2_soa_match(work, sf, out, &ctx);
     }
     if (ok && (kernel_mask & WF_B2_K_RA) != 0u)
