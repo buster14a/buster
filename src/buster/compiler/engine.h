@@ -3807,6 +3807,8 @@ struct WfEngine
     uint32_t pre_skip;
     uint32_t eof_unconsumed;
     bool pp_dyn_unit_bound;
+    time_t pp_unit_time;
+    bool pp_has_unit_time;
     // A _Pragma expanded (#5303): its WF_TOK_PRAGMA_OP ( string ) waits in the tile for wf_pp_pragma_ops_cold.
     bool pp_pragma_pending;
     bool pre_pool_off;
