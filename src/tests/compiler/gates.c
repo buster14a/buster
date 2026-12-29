@@ -5707,6 +5707,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "i128_array",
                                 "init_again",
                                 "init_columns",
+                                "init_offsets",
                                 "init_outer",
                                 "init_range_gnu",
                                 "init_table",

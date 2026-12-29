@@ -252,6 +252,7 @@ struct WfVlUnit
 // init_outer.c has arrays of 20 or more elements that outer designators come back to in other orders (#6254).
 // init_table.c changes the integer columns and named union members of packed and nested tables (#6506).
 // init_columns.c changes the literals, sizes and integer expressions of tables with relocations (#6506).
+// init_offsets.c varies a member offset, its containing type and the additions after it (#6506).
 // open_array.c holds arrays of unknown size and flexible array members that name compound literals (#5851): each literal
 // lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
 // open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
@@ -603,6 +604,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "init_again", true },
     { "init_arith", true },
     { "init_columns", true },
+    { "init_offsets", true },
     { "init_outer", true },
     { "init_string", true },
     { "init_table", true },
@@ -1746,6 +1748,9 @@ static const WfVlRow wf_vl_address[] = {
     // The kinds and operators stay the same but a later operand is not a constant.
     { "int n; enum { e = 7 };\n#define R(x) {\"a\",(x*2)|(e*4)}\n#define A R(e),R(e),R(e),R(e)\n"
       "struct { const char* s; unsigned i; } t[] = { A,A,A,R(n),A };", "it reads an object 'n'", false },
+    { "typedef struct { int a,b; } R;\n#define V(f) {__builtin_offsetof(R,f),__builtin_offsetof(R,b)}\n"
+      "#define U V(a),V(b),V(b),V(a)\nstruct { long x,y; } t[] = { U,U,U,V(missing),U };",
+      "no member named 'missing'", false },
     // The ninth row was initialized through the second member of the union.
     { "\n#define R {1,{.y=2},3}\nconst struct {unsigned a; union {unsigned x,y;} b; unsigned c;} tbl[] = "
       "{R,R,R,R,R,R,R,R,R,R,R,R}; unsigned v = tbl[8].b.x;", "it reads an object 'tbl'", false },
