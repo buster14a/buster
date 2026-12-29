@@ -68,7 +68,7 @@ in that model (4.3 cycles a name, 4.2 before), the one for medium names nearly h
 
 1. **What is written before it is known to be needed.** The next identifier's offset, length and text are written for names that turn out to be known. Nobody else may own
    that place. In the pipe two threads did. Now the front end's engine alone has the tables, and the lowering asks it under a lock (`wf_lower_name_cold`, `wf_dr_pipe_names`).
-2. **The list of short sets in use** (`wf_note_t1s_set`). The reset clears only these, so whoever fills a set's first place has to note it, by this
+2. **The lists of sets in use** (`wf_note_set`). The reset clears only these, so whoever fills a set's first place has to note it, by this
    one rule. Two rules made a batch give a file the names of an earlier one (`4a3b3674`, `wf_test_noted_name_sets`). `t1s_dirty_count` is at most 2,047, or 2,049 for "all".
 3. **Kind 0 means "missed"** between the look-ups and `wf_intern_missed`, in the block's tokens only.
 4. **The filters.** Each way to make an identifier calls `wf_note_named` or, in the lists, ORs the bits itself: a name that is missing there can get a `#define` that waits
@@ -88,10 +88,18 @@ With `research/wf0c-next/tools/bignames.py` it finds fault 2 in one of 200 batch
 - The lists of misses exist three times for each length: one file with waiting names, one file without, a batch (8 KB together). The second could go
   if a large file can pay for the questions of the first. Not measured.
 - An entry's length (`len << 40`) is written by the slow ways and `wf_t1s_update_kind`, not by the fast ones. I found nobody who reads it.
-- `intern.c` has 5,943 lines, 5,782 at the start; all code for names has 37.9 KB, 34.6 before.
+- Done since: the two loops over a tile's blocks are one, and the two lists of sets in use have one rule (`1fffc961`, by the declarations worker and me; 96 lines less).
 
 ## Not sure
 
 - Where the difference between the model and the 9700X comes from: 2 to 3.5% on the single files in the model, 1.0 to 2.2% measured.
 - Whether short names' look-up gains from the 512-bit set on Zen 5. It would take a run of its own, for 0.1%.
 - One thing where main is wrong and this is right: after a file with `#define __float128 int`, main refuses `__float128` as a type in the batch's next file.
+
+## `--wf-pipe`
+
+The two threads shared the tables of names, and the lowering makes names, too: library functions', and those in attributes' strings. So a number or a place went to two
+names, in main as well (seven of Lua's files at some tile sizes). Now the front end's engine alone has the tables, and the lowering asks it under a lock (`32b47d29`).
+Making the fixed names before the threads start, and refusing the others, would have refused each `alias` or `visibility` behind the first tile.
+Binary128 literals behind the first tile were 0. A list of all fields that the front end's thread changes, over 823 files, shows no other that the lowering reads.
+Left as it is in main: six samples with pragmas or a splice inside a body are refused at tiles of 16 or 40 tokens, which only tests set.
