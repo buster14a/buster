@@ -2169,11 +2169,13 @@ static const char b1_qualifier_objects[] =
     "struct C { volatile struct M s; struct M* p; volatile struct M* q; int* volatile r; };\n"
     "struct O { struct M in; struct { _Atomic int n; }; _Atomic double d; };\n"
     "struct P { int m; int a[3]; };\n"
+    "struct M2 { int b[2][3]; struct P s[2]; };\n"
     "const void* twice[] = { &(struct T { int w; volatile int v; }){ 1, 2 }, 0 };\n"
     "struct R { int p; volatile int a; struct { int q; volatile int u; }; struct { int i; volatile int j; } in; union { int x; volatile short y; }; };\n"
     "extern struct R r;\n"
     "typedef volatile int VI;\n"
     "typedef int AR[4];\n"
+    "typedef int AR2[2][4];\n"
     "extern volatile int vi;\n"
     "extern int pi;\n"
     "extern _Atomic int ai;\n"
@@ -2182,6 +2184,7 @@ static const char b1_qualifier_objects[] =
     "extern volatile struct M vm;\n"
     "extern volatile short vs[4];\n"
     "extern volatile AR vr;\n"
+    "extern volatile AR2 vr2;\n"
     "extern volatile double vd;\n"
     "extern _Atomic long al;\n"
     "extern volatile unsigned char vb;\n"
@@ -2189,7 +2192,14 @@ static const char b1_qualifier_objects[] =
     "extern _Atomic float af;\n"
     "extern _Atomic int aa[4];\n"
     "volatile int* vf(int);\n"
-    "volatile int* vg(int);\n";
+    "volatile int* vg(int);\n"
+    "__typeof__(&vi) vf_typeof(void);\n"
+    "extern __typeof__(&vi) gp_typeof;\n"
+    "extern __typeof__(vi) gv_typeof;\n"
+    "typedef __typeof__(&vi) vp_typeof_t;\n"
+    "extern __typeof__(&vi) (*fp_typeof)(void);\n"
+    "static inline int si_vol_param(volatile int* p) { return *p + *p; }\n"
+    "static inline int si_typeof_param(__typeof__(&vi) p) { int a = *p; (void)a; return 1; }\n";
 
 static const B1QualifierCase b1_qualifier_cases[] = {
     { "load", "int @(void) { return vi; }", "load i32 volatile", NULL },
@@ -2307,24 +2317,51 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "typeof_cast", "int @(int* p) { return *(__typeof__(vi)*)p; }", "load i32 volatile", NULL },
     { "typeof_qualified", "int @(int* p) { const __typeof__(vi)* q = p; return *q; }", "load i32 volatile", NULL },
     { "typeof_plain", "int @(int* p) { __typeof__(pi)* q = p; return *q; }", "load i32", NULL },
-    // #6229: the qualifier is lost with the optimizer's own type of the expression.
-    { "anonymous_members", "int @(struct R* p) { return p->u + p->q + p->u; }", "load i32 volatile, load i32, load i32 volatile", "load i32, load i32, load i32" },
-    { "anonymous_members_of_object", "int @(void) { return r.u + r.q + r.u; }", "load i32 volatile, load i32, load i32 volatile", "load i32, load i32, load i32" },
-    { "anonymous_union", "int @(struct R* p) { return p->y + p->x + p->y; }", "load i16 volatile, load i32, load i16 volatile", "load i16, load i32, load i16" },
-    { "nested_members", "int @(struct R* p) { return p->in.j + p->in.i + p->in.j; }", "load i32 volatile, load i32, load i32 volatile", "load i32, load i32, load i32" },
-    { "nested_members_of_object", "int @(void) { return r.in.j + r.in.i + r.in.j; }", "load i32 volatile, load i32, load i32 volatile", "load i32, load i32, load i32" },
-    { "nested_member_store", "void @(struct R* p) { p->in.j = p->in.i = p->u = p->q; }", "load i32, store i32 volatile, store i32, store i32 volatile", "load i32, store i32, store i32, store i32" },
-    { "member_of_unparsed", "int @(struct N* p) { return p->v; }", "load i8 volatile", "load i8" },
-    { "member_array_of_volatile", "int @(volatile struct M* p, int i) { return p->a[i]; }", "load i32 volatile", "load i32" },
-    { "nested_member", "int @(struct C* p) { return p->s.m; }", "load i32 volatile", "load i32" },
-    { "volatile_behind_member", "int @(struct C* p) { return p->q->m; }", "load ptr, load i32 volatile", "load ptr, load i32" },
-    { "volatile_member_pointer", "int @(struct C* p) { return *p->r; }", "load ptr volatile, load i32", "load ptr, load i32" },
-    { "object_member_array", "int @(int i) { return vm.a[i]; }", "load i32 volatile", "load i32" },
-    { "element_of_typedef", "int @(int i) { return vr[i]; }", "load i32 volatile", "load i32" },
-    { "local_array", "int @(int i) { volatile int l[2]; l[0] = 1; l[1] = 2; return l[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", "store i32, store i32, load i32" },
-    { "compound_literal", "int @(int i) { return (volatile int[]){ 1, 2 }[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", "store i32, store i32, load i32" },
-    { "struct_copy_from", "void @(volatile struct P* p, struct P* q) { *q = *p; }", "memcpy volatile", "memcpy" },
-    { "builtin_volatile", "int @(volatile int* p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }", "atomic.load i32 volatile relaxed", "atomic.load i32 relaxed" },
+    // #6229: volatile qualifiers through members, arrays, compound literals, copies, atomics and __typeof__.
+    { "anonymous_members", "int @(struct R* p) { return p->u + p->q + p->u; }", "load i32 volatile, load i32, load i32 volatile", NULL },
+    { "anonymous_members_of_object", "int @(void) { return r.u + r.q + r.u; }", "load i32 volatile, load i32, load i32 volatile", NULL },
+    { "anonymous_union", "int @(struct R* p) { return p->y + p->x + p->y; }", "load i16 volatile, load i32, load i16 volatile", NULL },
+    { "nested_members", "int @(struct R* p) { return p->in.j + p->in.i + p->in.j; }", "load i32 volatile, load i32, load i32 volatile", NULL },
+    { "nested_members_of_object", "int @(void) { return r.in.j + r.in.i + r.in.j; }", "load i32 volatile, load i32, load i32 volatile", NULL },
+    { "nested_member_store", "void @(struct R* p) { p->in.j = p->in.i = p->u = p->q; }", "load i32, store i32 volatile, store i32, store i32 volatile", NULL },
+    { "member_of_unparsed", "int @(struct N* p) { return p->v; }", "load i8 volatile", NULL },
+    { "member_array_of_volatile", "int @(volatile struct M* p, int i) { return p->a[i]; }", "load i32 volatile", NULL },
+    { "nested_member", "int @(struct C* p) { return p->s.m; }", "load i32 volatile", NULL },
+    { "volatile_behind_member", "int @(struct C* p) { return p->q->m; }", "load ptr, load i32 volatile", NULL },
+    { "volatile_member_pointer", "int @(struct C* p) { return *p->r; }", "load ptr volatile, load i32", NULL },
+    { "object_member_array", "int @(int i) { return vm.a[i]; }", "load i32 volatile", NULL },
+    { "element_of_typedef", "int @(int i) { return vr[i]; }", "load i32 volatile", NULL },
+    { "local_array", "int @(int i) { volatile int l[2]; l[0] = 1; l[1] = 2; return l[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", NULL },
+    { "compound_literal", "int @(int i) { return (volatile int[]){ 1, 2 }[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", NULL },
+    { "struct_copy_from", "void @(volatile struct P* p, struct P* q) { *q = *p; }", "memcpy volatile", NULL },
+    { "builtin_volatile", "int @(volatile int* p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }", "atomic.load i32 volatile relaxed", NULL },
+    { "builtin_volatile_store", "void @(volatile int* p, int v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }", "atomic.store i32 volatile release", NULL },
+    { "builtin_volatile_exchange", "int @(volatile int* p, int v) { return __atomic_exchange_n(p, v, __ATOMIC_ACQ_REL); }", "atomic.rmw i32 volatile acq_rel", NULL },
+    { "builtin_volatile_fetch_add", "int @(volatile int* p) { return __atomic_fetch_add(p, 1, __ATOMIC_RELAXED); }", "atomic.rmw i32 volatile relaxed", NULL },
+    { "builtin_volatile_cas", "int @(volatile int* p, int* e) { return __atomic_compare_exchange_n(p, e, 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED); }", "load i32, atomic.cas i32 volatile seq_cst, store i32", NULL },
+    { "builtin_volatile_cas_exp", "int @(int* p, volatile int* e) { return __atomic_compare_exchange_n(p, e, 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED); }", "load i32 volatile, atomic.cas i32 seq_cst, store i32 volatile", NULL },
+    { "builtin_volatile_array", "int @(void) { return __atomic_load_n(vr, __ATOMIC_RELAXED); }", "atomic.load i32 volatile relaxed", NULL },
+    { "typeof_param", "int @(__typeof__(&vi) p) { int a = *p; (void)a; return 1; }", "load i32 volatile", NULL },
+    { "typeof_param_volatile", "int @(volatile __typeof__(&vi) p) { return *p; }", "store ptr volatile, load ptr volatile, load i32 volatile", NULL },
+    { "typeof_return", "int @(void) { int a = *vf_typeof(); (void)a; return 1; }", "load i32 volatile", NULL },
+    { "typeof_global_ptr", "int @(void) { return *gp_typeof; }", "load ptr, load i32 volatile", NULL },
+    { "typeof_global_obj", "int @(void) { return gv_typeof; }", "load i32 volatile", NULL },
+    { "typeof_typedef_param", "int @(vp_typeof_t p) { return *p; }", "load i32 volatile", NULL },
+    { "typeof_fnptr_return", "int @(void) { return *fp_typeof(); }", "load ptr, load i32 volatile", NULL },
+    { "static_inline_vol_param", "int @(volatile int* p) { return si_vol_param(p); }", "load i32 volatile, load i32 volatile", NULL },
+    { "static_inline_typeof_param", "int @(__typeof__(&vi) p) { return si_typeof_param(p); }", "load i32 volatile", NULL },
+    { "local_struct_members", "int @(void* raw) { struct LS { int a; volatile int b; struct { int c; volatile short d; }; }* p = raw; return p->b + p->a + p->d + p->c; }", "load i32 volatile, load i32, load i16 volatile, load i32", NULL },
+    { "local_struct_object", "int @(void) { struct LO { int a; volatile int b; } s = { 1, 2 }; return s.b + s.b; }", "store i32, store i32 volatile, load i32 volatile, load i32 volatile", NULL },
+    { "member_2d_array_of_volatile", "int @(volatile struct M2* p, int i, int j) { return p->b[i][j]; }", "load i32 volatile", NULL },
+    { "member_struct_array_of_volatile", "int @(volatile struct M2* p, int i) { return p->s[i].m; }", "load i32 volatile", NULL },
+    { "nested_member_array", "int @(struct C* p, int i) { return p->s.a[i]; }", "load i32 volatile", NULL },
+    { "element_of_typedef_2d", "int @(int i, int j) { return vr2[i][j]; }", "load i32 volatile", NULL },
+    { "local_array_2d", "int @(int i, int j) { volatile int l[2][2]; l[0][1] = 1; return l[i][j]; }", "store i32 volatile, load i32 volatile", NULL },
+    { "compound_literal_2d", "int @(int i, int j) { return (volatile int[2][2]){ { 1, 2 }, { 3, 4 } }[i][j]; }", "store i32 volatile, store i32 volatile, store i32 volatile, store i32 volatile, load i32 volatile", NULL },
+    { "compound_literal_struct", "int @(int i) { return (volatile struct P){ 1, { 2, 3, 4 } }.a[i]; }", "store i32 volatile, store i32 volatile, store i32 volatile, store i32 volatile, load i32 volatile", NULL },
+    { "grouped_cast_array_ptr", "int @(int (*p)[3], int i) { volatile int (*q)[3] = (volatile int (*)[3])p; return q[0][i]; }", "load i32 volatile", NULL },
+    { "grouped_local_array", "int @(int i) { volatile int (l)[2] = { 1, 2 }; return l[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", NULL },
+    { "struct_copy_with_volatile_member", "void @(struct R* p, struct R* q) { *q = *p; }", "memcpy volatile", NULL },
     // #6230: an object is read where nobody uses its value. The qualifiers are the engine's own there, also where the rows above lose them.
     { "statement", "void @(void) { vi; }", "load i32 volatile", NULL },
     { "atomic_statement", "void @(void) { ai; }", "atomic.load i32 seq_cst", NULL },
