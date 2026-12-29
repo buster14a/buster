@@ -5923,7 +5923,8 @@ static bool wf_fn_sig_ext_ensure_cold(WfEngine* eng)
 
 // O(1) half-precision containment kind of type word T (#6028): 0 = none, 1 = _Float16, 2 = __bf16.
 // Propagated at type creation into WfStructInfo.lazy_flags, arr_ht_slots, and WfFnSig.abi_meta so checks never walk types.
-static inline __attribute__((always_inline)) uint32_t wf_ty_hf_kind(const WfEngine* eng, uint32_t t)
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static uint32_t wf_ty_hf_kind_slow_cold(const WfEngine* eng, uint32_t t)
 {
     uint32_t kind = 0u;
     if (wf_ty_is_half_float(t))
@@ -5950,6 +5951,28 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_hf_kind(const WfEngi
         {
             kind = (uint32_t)((eng->structs[sid].lazy_flags & BUSTER_WF_STRUCT_HF_MASK) >> BUSTER_WF_STRUCT_HF_SHIFT);
         }
+    }
+    return kind;
+}
+
+// The bits that a type word has some of if a half-precision type can be in it: the type's own, and those of the types that hold others.
+#define BUSTER_WF_TY_HF_HOLDERS (BUSTER_WF_TY_HALF_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)
+
+// Whether T is a structure, or a pointer to one, whose row says that none of the FLAGS of WfStructInfo.lazy_flags is set. One header with a
+// half-precision typedef, as every SSE2 header is, has each type in the unit asked about, and nearly all that get past the word are these.
+static inline __attribute__((always_inline)) bool wf_ty_is_record_without(const WfEngine* eng, uint32_t t, uint32_t flags)
+{
+    const uint32_t sid = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+    return (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == BUSTER_WF_TY_STRUCT && sid <= eng->struct_count &&
+           (eng->structs[sid].lazy_flags & flags) == 0u;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_hf_kind(const WfEngine* eng, uint32_t t)
+{
+    uint32_t kind = 0u;
+    if ((t & BUSTER_WF_TY_HF_HOLDERS) != 0u && !wf_ty_is_record_without(eng, t, BUSTER_WF_STRUCT_HF_MASK))
+    {
+        kind = wf_ty_hf_kind_slow_cold(eng, t);
     }
     return kind;
 }

@@ -4018,32 +4018,41 @@ static void wf_fail_half_float_kind_cold(WfEngine* eng, uint32_t kind)
     }
 }
 
-BUSTER_WF_PRESERVE_COLD
-static void wf_check_half_float_cold(WfEngine* eng, uint32_t ty)
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static void wf_check_half_float_slow_cold(WfEngine* eng, uint32_t ty)
 {
     if ((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == BUSTER_WF_TY_STRUCT)
     {
         const uint32_t sid = (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
         wf_ensure_struct_parsed(eng, sid);
     }
-    const uint32_t kind = wf_ty_hf_kind(eng, ty);
+    const uint32_t kind = wf_ty_hf_kind_slow_cold(eng, ty);
     if (kind != 0u)
     {
         wf_fail_half_float_kind_cold(eng, kind);
     }
 }
 
+// A structure whose members have been read and hold none is done with here, without a call or a saved register.
+BUSTER_WF_PRESERVE_COLD
+static void wf_check_half_float_cold(WfEngine* eng, uint32_t ty)
+{
+    if (BUSTER_UNLIKELY(!wf_ty_is_record_without(eng, ty, BUSTER_WF_STRUCT_LAZY | BUSTER_WF_STRUCT_HF_MASK)))
+    {
+        wf_check_half_float_slow_cold(eng, ty);
+    }
+}
+
 static inline __attribute__((always_inline)) void wf_check_half_float(WfEngine* eng, uint32_t ty)
 {
-    if (BUSTER_UNLIKELY(eng->has_half_float_typedef &&
-                        (ty & (BUSTER_WF_TY_HALF_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) != 0u))
+    if (BUSTER_UNLIKELY(eng->has_half_float_typedef && (ty & BUSTER_WF_TY_HF_HOLDERS) != 0u))
     {
         wf_check_half_float_cold(eng, ty);
     }
 }
 
-BUSTER_WF_PRESERVE_COLD
-static void wf_check_half_float_fn_cold(WfEngine* eng, uint32_t id)
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static void wf_check_half_float_fn_slow_cold(WfEngine* eng, uint32_t id)
 {
     if (id != 0u && id <= eng->ident_count && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC)
     {
@@ -4067,6 +4076,21 @@ static void wf_check_half_float_fn_cold(WfEngine* eng, uint32_t id)
         {
             wf_fail_half_float_kind_cold(eng, kind);
         }
+    }
+}
+
+// The same for the function of the name ID, which has a prototype that has been read, as a rule, with no such type in it.
+BUSTER_WF_PRESERVE_COLD
+static void wf_check_half_float_fn_cold(WfEngine* eng, uint32_t id)
+{
+    const WfBind fb = eng->binds[id];
+    const uint32_t result = wf_val_type(fb);
+    const uint32_t sidx = wf_bind_fn_has_plain_sig(fb) ? 0u : wf_bind_fn_sig(fb);
+    if (BUSTER_UNLIKELY(wf_bind_sym_kind(fb) != WF_SYM_FUNC || eng->fn_proto_idx[id] != 0u ||
+                        ((result & BUSTER_WF_TY_HF_HOLDERS) != 0u && !wf_ty_is_record_without(eng, result, BUSTER_WF_STRUCT_HF_MASK)) ||
+                        sidx > eng->fn_sig_count || (eng->fn_sigs[sidx].abi_meta & BUSTER_WF_SIG_META_HALF_FLOAT) != 0u))
+    {
+        wf_check_half_float_fn_slow_cold(eng, id);
     }
 }
 
