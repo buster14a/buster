@@ -6792,6 +6792,103 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             }
         }
         {
+            // Equal strong absolute definitions (#6682): GNU ld and lld accept multiple SHN_ABS definitions
+            // of one name with identical values (in static, multi-lane, and -r links) and refuse differing
+            // values (including high-32-bit differences, 3-way mismatches, and SHN_ABS 0 vs section offset 0).
+            static const char* const abs_sources[] = {
+                ".text\n.globl _start\n_start:\nmov $60, %eax\nmov $k, %edi\nsyscall\n",
+                ".globl k\n.set k, 42\n.globl wide\n.set wide, 0x123456789abcdef0\n",
+                ".globl k\n.set k, 42\n.globl wide\n.set wide, 0x123456789abcdef0\n",
+                ".globl k\n.set k, 43\n",
+                ".globl wide\n.set wide, 0x000000009abcdef0\n",
+                ".globl k0\n.set k0, 0\n",
+                ".data\n.globl k0\nk0:\n.long 1\n",
+                ".weak k\n.set k, 99\n",
+            };
+            ForeignTestPath abs_objs[BUSTER_ARRAY_LENGTH(abs_sources)];
+            ForeignTestPath abs_err;
+            snprintf(abs_err, sizeof(abs_err), "%s/fdriver_abs_dup.err", directory);
+            bool abs_ready = true;
+            for (uint32_t i = 0; abs_ready && i < BUSTER_ARRAY_LENGTH(abs_sources); i += 1)
+            {
+                ForeignTestPath src;
+                snprintf(src, sizeof(src), "%s/fdriver_abs_%u.s", directory, i);
+                snprintf(abs_objs[i], sizeof(abs_objs[i]), "%s/fdriver_abs_%u.o", directory, i);
+                char* asm_cmd[] = { (char*)BUSTER_TEST_CC, (char*)"-c", src, (char*)"-o", abs_objs[i], 0 };
+                abs_ready = foreign_test_write(src, abs_sources[i], strlen(abs_sources[i])) && test_run(asm_cmd, "/dev/null", abs_err) == 0;
+            }
+            foreign_test_expect(tally, abs_ready, "assemble duplicate-absolute fixtures for #6682", abs_err);
+            if (abs_ready)
+            {
+                // 1. Equal SHN_ABS (including 64-bit wide and an extra weak differing definition) on 1 and 3 lanes.
+                for (uint32_t l = 0; l < 2; l += 1)
+                {
+                    ForeignTestPath out;
+                    snprintf(out, sizeof(out), "%s/fdriver_abs_ok_%u", directory, l);
+                    char* link_cmd[] = {
+                        (char*)"/proc/self/exe",
+                        (char*)"link-foreign",
+                        (char*)"-static",
+                        (char*)(l == 0 ? "--lanes=1" : "--lanes=3"),
+                        abs_objs[0],
+                        abs_objs[1],
+                        abs_objs[2],
+                        abs_objs[7],
+                        (char*)"-o",
+                        out,
+                        0,
+                    };
+                    char* run_cmd[] = { out, 0 };
+                    const bool ok = test_run(link_cmd, "/dev/null", abs_err) == 0 && test_run(run_cmd, "/dev/null", "/dev/null") == 42;
+                    foreign_test_expect(tally, ok, l == 0 ? "equal strong SHN_ABS definitions link and exit 42 (1 lane, #6682)"
+                                                          : "equal strong SHN_ABS definitions link and exit 42 (3 lanes, #6682)",
+                                        abs_err);
+                }
+                // 2. Equal SHN_ABS in -r relocatable link succeeds.
+                {
+                    ForeignTestPath out_r;
+                    snprintf(out_r, sizeof(out_r), "%s/fdriver_abs_r.o", directory);
+                    char* relink_cmd[] = {
+                        (char*)"/proc/self/exe",
+                        (char*)"link-foreign",
+                        (char*)"-r",
+                        abs_objs[1],
+                        abs_objs[2],
+                        (char*)"-o",
+                        out_r,
+                        0,
+                    };
+                    foreign_test_expect(tally, test_run(relink_cmd, "/dev/null", abs_err) == 0,
+                                        "equal strong SHN_ABS definitions link under -r (#6682)", abs_err);
+                }
+                // 3. Refusals: differing SHN_ABS, 3-way mismatch, high-32-bit mismatch, and SHN_ABS 0 vs section 0.
+                {
+                    char* diff_args[] = { (char*)"-static", abs_objs[0], abs_objs[1], abs_objs[3] };
+                    const String8 d1 = foreign_driver_test_diagnostic(tally, directory, "abs_diff", diff_args, BUSTER_ARRAY_LENGTH(diff_args), arena);
+                    foreign_test_expect(tally, foreign_driver_test_contains(d1, "multiple definitions: k"),
+                                        "differing SHN_ABS definitions are refused (#6682)", d1.pointer);
+                }
+                {
+                    char* three_args[] = { (char*)"-static", abs_objs[0], abs_objs[1], abs_objs[2], abs_objs[3] };
+                    const String8 d2 = foreign_driver_test_diagnostic(tally, directory, "abs_three", three_args, BUSTER_ARRAY_LENGTH(three_args), arena);
+                    foreign_test_expect(tally, foreign_driver_test_contains(d2, "multiple definitions: k"),
+                                        "three SHN_ABS definitions with one differing are refused (#6682)", d2.pointer);
+                }
+                {
+                    char* wide_args[] = { (char*)"-static", abs_objs[0], abs_objs[1], abs_objs[4] };
+                    const String8 d3 = foreign_driver_test_diagnostic(tally, directory, "abs_wide_diff", wide_args, BUSTER_ARRAY_LENGTH(wide_args), arena);
+                    foreign_test_expect(tally, foreign_driver_test_contains(d3, "multiple definitions: wide"),
+                                        "SHN_ABS definitions differing only in upper 32 bits are refused (#6682)", d3.pointer);
+                }
+                {
+                    char* mix_args[] = { (char*)"-static", abs_objs[0], abs_objs[1], abs_objs[5], abs_objs[6] };
+                    const String8 d4 = foreign_driver_test_diagnostic(tally, directory, "abs_vs_sec", mix_args, BUSTER_ARRAY_LENGTH(mix_args), arena);
+                    foreign_test_expect(tally, foreign_driver_test_contains(d4, "multiple definitions: k0"),
+                                        "SHN_ABS 0 and section offset 0 are refused as multiple definitions (#6682)", d4.pointer);
+                }
+            }
+        }
+        {
             // -dT/--default-script (#5033): INSERT AFTER .note.gnu.build-id places the .note.package section
             // in the output (its bytes present), while INSERT BEFORE refuses by name as unsupported.
             ForeignTestPath default_script;
