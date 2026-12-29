@@ -1231,3 +1231,7 @@ designator_right_9|ok||char* a[] = { [2] = "ab", [0] = "c" };
 designator_right_10|ok||enum { N = 3 }; int a[N] = { [N - 1] = 1 };
 huge_object_open|a '{' is never closed||int f(void) { static char g[0x7fffff00] = { ; } int h(void) { return 1; }
 huge_thread_local_open|a '{' is never closed||int f(void) { static _Thread_local char g[0x7fffff00] = { ; } int h(void) { return 1; }
+none_in_open_array|initializer for aggregate with no elements requires explicit braces||int f(void) { static struct { int a[0]; } g[] = { {}, 3 }; return sizeof(g); }
+none_in_open_array_nested|initializer for aggregate with no elements requires explicit braces||int f(int n) { int g[][2][0] = { (n) }; return sizeof(g); }
+none_in_open_array_text|initializer for aggregate with no elements requires explicit braces||int f(void) { struct { char a[0]; } g[] = { "a", "b", "c"[0] }; return sizeof(g); }
+none_in_open_array_right|ok||int f(void) { struct { char a[0]; } g[] = { "a", ("b"), {}, "c" }; struct { int a[0]; } h[] = { {}, { {} } }; return sizeof(g) + sizeof(h); }
