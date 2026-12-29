@@ -898,6 +898,9 @@ static void wf_parse_float_spelling_cold(WfEngine* eng, const uint8_t* text, uin
     }
 }
 
+BUSTER_WF_PRESERVE_COLD
+static uint64_t wf_char_utf8_word_end_cold(const WfEngine* eng, uint64_t p);
+
 // The source offset behind tile token I, a run of word characters. Its length is a byte, and 255 stands for any length from
 // there on, as the digits of the least double's exact value have.
 static inline uint32_t wf_tile_word_end(const WfEngine* eng, const WfTile* tile, uint32_t i)
@@ -905,10 +908,7 @@ static inline uint32_t wf_tile_word_end(const WfEngine* eng, const WfTile* tile,
     uint32_t end = tile->data[i] + (uint32_t)tile->tok_len[i];
     if (BUSTER_UNLIKELY(tile->tok_len[i] == 255u))
     {
-        while (wf_ident_char_lut[eng->src[end]] != 0u)
-        {
-            end += 1u;
-        }
+        end = (uint32_t)wf_char_utf8_word_end_cold(eng, (uint64_t)end);
     }
     return end;
 }
@@ -1601,6 +1601,8 @@ static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_
 static void wf_register_define_lazy(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint32_t tok_start, uint32_t tok_count);
 BUSTER_WF_WARM_FE static uint64_t wf_define_streak_batch(WfEngine* restrict eng, uint64_t pos0, uint64_t hp0);
 static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t name_len);
+BUSTER_WF_COLD static uint32_t wf_intern_str_cold(WfEngine* eng, const uint8_t* bytes, uint32_t len);
+BUSTER_WF_WARM_FE static uint32_t wf_src_arena_copy_str_cold(WfEngine* eng, const uint8_t* data, uint32_t len);
 BUSTER_WF_WARM_FE static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t name_len, uint64_t after_name, uint64_t line_end);
 BUSTER_WF_PRESERVE_END_COLD static void wf_pp_check_redef_fast_cold(WfEngine* eng, uint32_t mid, uint32_t dkind, uint32_t va, uint32_t vb);
 BUSTER_WF_PRESERVE_END_COLD static void wf_pp_check_redef_raw_cold(WfEngine* eng, uint32_t mid, uint64_t after_name, uint32_t raw_len);
@@ -1740,7 +1742,8 @@ static inline bool wf_splice_joins(uint8_t a, uint8_t b)
     const bool word_b = (cb & BUSTER_WF_SPL_WORD) != 0u;
     const bool assign_a = a == '+' || a == '-' || a == '*' || a == '/' || a == '%' || a == '&' || a == '|' || a == '^' || a == '!' || a == '<' || a == '>' || a == '=';
     const bool double_a = a == '+' || a == '-' || a == '<' || a == '>' || a == '&' || a == '|' || a == '#';
-    bool joins = word_a && (word_b || b == '(' || b == '\'' || b == '"' || b == '.');
+    bool joins = word_a && (word_b || b == '(' || b == '\'' || b == '"' || b == '.' || b == '\\');
+    joins = joins || (a == '\\' && (b == 'u' || b == 'U'));
     joins = joins || (a == '.' && (word_b || b == '.'));
     joins = joins || ((ca & BUSTER_WF_SPL_EXP) != 0u && (b == '+' || b == '-'));
     joins = joins || ((a == '+' || a == '-') && (cb & BUSTER_WF_SPL_DIGIT) != 0u);
@@ -1839,6 +1842,698 @@ static WfSplLiteral wf_spl_literal(const uint8_t* src, uint64_t p, uint64_t len)
     }
 #endif
     return lit;
+}
+
+static uint32_t wf_char_utf8_decode(const uint8_t* src, uint64_t p, uint64_t len, uint32_t* n_out);
+static const char* wf_ucn_error(uint32_t cp, bool whole);
+
+// Binary search over sorted inclusive 16-bit ranges packed as (lo << 16) | hi.
+static bool wf_char_cp_in_packed32(uint32_t cp, const uint32_t* ranges, uint32_t count)
+{
+    uint32_t lo = 0u;
+    uint32_t hi = count;
+    bool found = false;
+    while (lo < hi && !found)
+    {
+        const uint32_t mid = lo + ((hi - lo) >> 1);
+        const uint32_t r = ranges[mid];
+        const uint32_t rlo = r >> 16;
+        const uint32_t rhi = r & 0xffffu;
+        if (cp < rlo)
+        {
+            hi = mid;
+        }
+        else if (cp > rhi)
+        {
+            lo = mid + 1u;
+        }
+        else
+        {
+            found = true;
+        }
+    }
+    return found;
+}
+
+// Classifies a non-ASCII Unicode scalar value cp (>= 0xA0) for C99 or C11/C17 Annex D identifiers (#5915):
+// 2 = allowed initial and continuation, 1 = continuation only (disallowed initial), 0 = disallowed in identifiers.
+// C11/C17's 28 merged BMP ranges are checked branchlessly in two 16-lane AVX-512 range compares.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_char_ident_cp(uint32_t cp, bool c99)
+{
+    uint32_t cls = 0u;
+    if (cp >= 0xa0u && cp <= 0x10ffffu && !(cp >= 0xd800u && cp <= 0xdfffu))
+    {
+        if (!c99)
+        {
+            // ISO/IEC 9899:2011 and 9899:2018 Annex D.1 (28 merged BMP ranges + planes 1..14) and D.2 (4 disallowed initial ranges).
+            static const uint16_t c11_lo[32] __attribute__((aligned(32))) = {
+                0x00a8u, 0x00aau, 0x00adu, 0x00afu, 0x00b2u, 0x00b7u, 0x00bcu, 0x00c0u,
+                0x00d8u, 0x00f8u, 0x1681u, 0x180fu, 0x200bu, 0x202au, 0x203fu, 0x2054u,
+                0x2060u, 0x2460u, 0x2776u, 0x2c00u, 0x2e80u, 0x3004u, 0x3021u, 0x3031u,
+                0xf900u, 0xfd40u, 0xfdf0u, 0xfe47u, 0x0000u, 0x0000u, 0x0000u, 0x0000u,
+            };
+            static const uint16_t c11_span[32] __attribute__((aligned(32))) = {
+                0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0003u, 0x0003u, 0x0002u, 0x0016u,
+                0x001eu, 0x1587u, 0x018cu, 0x07f0u, 0x0002u, 0x0004u, 0x0001u, 0x0000u,
+                0x012fu, 0x009fu, 0x001du, 0x01ffu, 0x017fu, 0x0003u, 0x000eu, 0xa7ceu,
+                0x043du, 0x008fu, 0x0054u, 0x01b6u, 0x0000u, 0x0000u, 0x0000u, 0x0000u,
+            };
+            bool allowed = false;
+            if (cp <= 0xffffu)
+            {
+                const __m512i vcp = _mm512_set1_epi32((int)cp);
+                const __m512i d0 = _mm512_sub_epi32(vcp, _mm512_cvtepu16_epi32(_mm256_load_si256((const __m256i*)c11_lo)));
+                const __m512i d1 = _mm512_sub_epi32(vcp, _mm512_cvtepu16_epi32(_mm256_load_si256((const __m256i*)(c11_lo + 16u))));
+                const __mmask16 m0 = _mm512_mask_cmple_epu32_mask(0xffffu, d0, _mm512_cvtepu16_epi32(_mm256_load_si256((const __m256i*)c11_span)));
+                const __mmask16 m1 = _mm512_mask_cmple_epu32_mask(0x0fffu, d1, _mm512_cvtepu16_epi32(_mm256_load_si256((const __m256i*)(c11_span + 16u))));
+                allowed = (m0 | m1) != 0u;
+            }
+            else
+            {
+                allowed = cp <= 0xefffdu && (cp & 0xffffu) <= 0xfffdu;
+            }
+            if (allowed)
+            {
+                const bool no_init = ((uint32_t)(cp - 0x0300u) <= 0x6fu) ||
+                                     ((uint32_t)(cp - 0x1dc0u) <= 0x3fu) ||
+                                     ((uint32_t)(cp - 0x20d0u) <= 0x2fu) ||
+                                     ((uint32_t)(cp - 0xfe20u) <= 0x0fu);
+                cls = no_init ? 1u : 2u;
+            }
+        }
+        else if (cp <= 0xffffu)
+        {
+            // ISO/IEC 9899:1999 Annex D (233 merged letter/special BMP ranges; 14 non-ASCII digit ranges disallowed initially).
+            static const uint32_t c99_allow[233] = {
+                0x00aa00aau, 0x00b500b5u, 0x00b700b7u, 0x00ba00bau, 0x00c000d6u, 0x00d800f6u, 0x00f801f5u, 0x01fa0217u,
+                0x025002a8u, 0x02b002b8u, 0x02bb02bbu, 0x02bd02c1u, 0x02d002d1u, 0x02e002e4u, 0x037a037au, 0x03860386u,
+                0x0388038au, 0x038c038cu, 0x038e03a1u, 0x03a303ceu, 0x03d003d6u, 0x03da03dau, 0x03dc03dcu, 0x03de03deu,
+                0x03e003e0u, 0x03e203f3u, 0x0401040cu, 0x040e044fu, 0x0451045cu, 0x045e0481u, 0x049004c4u, 0x04c704c8u,
+                0x04cb04ccu, 0x04d004ebu, 0x04ee04f5u, 0x04f804f9u, 0x05310556u, 0x05590559u, 0x05610587u, 0x05b005b9u,
+                0x05bb05bdu, 0x05bf05bfu, 0x05c105c2u, 0x05d005eau, 0x05f005f2u, 0x0621063au, 0x06400652u, 0x067006b7u,
+                0x06ba06beu, 0x06c006ceu, 0x06d006dcu, 0x06e506e8u, 0x06ea06edu, 0x09010903u, 0x09050939u, 0x093d094du,
+                0x09500952u, 0x09580963u, 0x09810983u, 0x0985098cu, 0x098f0990u, 0x099309a8u, 0x09aa09b0u, 0x09b209b2u,
+                0x09b609b9u, 0x09be09c4u, 0x09c709c8u, 0x09cb09cdu, 0x09dc09ddu, 0x09df09e3u, 0x09f009f1u, 0x0a020a02u,
+                0x0a050a0au, 0x0a0f0a10u, 0x0a130a28u, 0x0a2a0a30u, 0x0a320a33u, 0x0a350a36u, 0x0a380a39u, 0x0a3e0a42u,
+                0x0a470a48u, 0x0a4b0a4du, 0x0a590a5cu, 0x0a5e0a5eu, 0x0a740a74u, 0x0a810a83u, 0x0a850a8bu, 0x0a8d0a8du,
+                0x0a8f0a91u, 0x0a930aa8u, 0x0aaa0ab0u, 0x0ab20ab3u, 0x0ab50ab9u, 0x0abd0ac5u, 0x0ac70ac9u, 0x0acb0acdu,
+                0x0ad00ad0u, 0x0ae00ae0u, 0x0b010b03u, 0x0b050b0cu, 0x0b0f0b10u, 0x0b130b28u, 0x0b2a0b30u, 0x0b320b33u,
+                0x0b360b39u, 0x0b3d0b43u, 0x0b470b48u, 0x0b4b0b4du, 0x0b5c0b5du, 0x0b5f0b61u, 0x0b820b83u, 0x0b850b8au,
+                0x0b8e0b90u, 0x0b920b95u, 0x0b990b9au, 0x0b9c0b9cu, 0x0b9e0b9fu, 0x0ba30ba4u, 0x0ba80baau, 0x0bae0bb5u,
+                0x0bb70bb9u, 0x0bbe0bc2u, 0x0bc60bc8u, 0x0bca0bcdu, 0x0c010c03u, 0x0c050c0cu, 0x0c0e0c10u, 0x0c120c28u,
+                0x0c2a0c33u, 0x0c350c39u, 0x0c3e0c44u, 0x0c460c48u, 0x0c4a0c4du, 0x0c600c61u, 0x0c820c83u, 0x0c850c8cu,
+                0x0c8e0c90u, 0x0c920ca8u, 0x0caa0cb3u, 0x0cb50cb9u, 0x0cbe0cc4u, 0x0cc60cc8u, 0x0cca0ccdu, 0x0cde0cdeu,
+                0x0ce00ce1u, 0x0d020d03u, 0x0d050d0cu, 0x0d0e0d10u, 0x0d120d28u, 0x0d2a0d39u, 0x0d3e0d43u, 0x0d460d48u,
+                0x0d4a0d4du, 0x0d600d61u, 0x0e010e3au, 0x0e400e4eu, 0x0e810e82u, 0x0e840e84u, 0x0e870e88u, 0x0e8a0e8au,
+                0x0e8d0e8du, 0x0e940e97u, 0x0e990e9fu, 0x0ea10ea3u, 0x0ea50ea5u, 0x0ea70ea7u, 0x0eaa0eabu, 0x0ead0eaeu,
+                0x0eb00eb9u, 0x0ebb0ebdu, 0x0ec00ec4u, 0x0ec60ec6u, 0x0ec80ecdu, 0x0edc0eddu, 0x0f000f00u, 0x0f180f19u,
+                0x0f350f35u, 0x0f370f37u, 0x0f390f39u, 0x0f3e0f47u, 0x0f490f69u, 0x0f710f84u, 0x0f860f8bu, 0x0f900f95u,
+                0x0f970f97u, 0x0f990fadu, 0x0fb10fb7u, 0x0fb90fb9u, 0x10a010c5u, 0x10d010f6u, 0x1e001e9bu, 0x1ea01ef9u,
+                0x1f001f15u, 0x1f181f1du, 0x1f201f45u, 0x1f481f4du, 0x1f501f57u, 0x1f591f59u, 0x1f5b1f5bu, 0x1f5d1f5du,
+                0x1f5f1f7du, 0x1f801fb4u, 0x1fb61fbcu, 0x1fbe1fbeu, 0x1fc21fc4u, 0x1fc61fccu, 0x1fd01fd3u, 0x1fd61fdbu,
+                0x1fe01fecu, 0x1ff21ff4u, 0x1ff61ffcu, 0x203f2040u, 0x207f207fu, 0x21022102u, 0x21072107u, 0x210a2113u,
+                0x21152115u, 0x2118211du, 0x21242124u, 0x21262126u, 0x21282128u, 0x212a2131u, 0x21332138u, 0x21602182u,
+                0x30053007u, 0x30213029u, 0x30413093u, 0x309b309eu, 0x30a130f6u, 0x30fb30feu, 0x3105312cu, 0x4e009fa5u,
+                0xac00d7a3u,
+            };
+            static const uint16_t c99_dig_lo[16] __attribute__((aligned(32))) = {
+                0x0660u, 0x06f0u, 0x0966u, 0x09e6u, 0x0a66u, 0x0ae6u, 0x0b66u, 0x0be7u,
+                0x0c66u, 0x0ce6u, 0x0d66u, 0x0e50u, 0x0ed0u, 0x0f20u, 0x0000u, 0x0000u,
+            };
+            static const uint16_t c99_dig_span[16] __attribute__((aligned(32))) = {
+                0x0009u, 0x0009u, 0x0009u, 0x0009u, 0x0009u, 0x0009u, 0x0009u, 0x0008u,
+                0x0009u, 0x0009u, 0x0009u, 0x0009u, 0x0009u, 0x0013u, 0x0000u, 0x0000u,
+            };
+            if (wf_char_cp_in_packed32(cp, c99_allow, 233u))
+            {
+                cls = 2u;
+            }
+            else
+            {
+                const __m512i vcp = _mm512_set1_epi32((int)cp);
+                const __m512i d = _mm512_sub_epi32(vcp, _mm512_cvtepu16_epi32(_mm256_load_si256((const __m256i*)c99_dig_lo)));
+                const __mmask16 dm = _mm512_mask_cmple_epu32_mask(0x3fffu, d, _mm512_cvtepu16_epi32(_mm256_load_si256((const __m256i*)c99_dig_span)));
+                cls = dm != 0u ? 1u : 0u;
+            }
+        }
+    }
+    return cls;
+}
+
+// Encodes Unicode scalar value cp (0x80..0x10FFFF) as UTF-8 into dst[0..4) and returns the byte count.
+static uint32_t wf_char_utf8_encode(uint32_t cp, uint8_t* dst)
+{
+    uint32_t n = 0u;
+    if (cp < 0x80u)
+    {
+        dst[0] = (uint8_t)cp;
+        n = 1u;
+    }
+    else if (cp < 0x800u)
+    {
+        dst[0] = (uint8_t)(0xc0u | (cp >> 6));
+        dst[1] = (uint8_t)(0x80u | (cp & 0x3fu));
+        n = 2u;
+    }
+    else if (cp < 0x10000u)
+    {
+        dst[0] = (uint8_t)(0xe0u | (cp >> 12));
+        dst[1] = (uint8_t)(0x80u | ((cp >> 6) & 0x3fu));
+        dst[2] = (uint8_t)(0x80u | (cp & 0x3fu));
+        n = 3u;
+    }
+    else
+    {
+        dst[0] = (uint8_t)(0xf0u | (cp >> 18));
+        dst[1] = (uint8_t)(0x80u | ((cp >> 12) & 0x3fu));
+        dst[2] = (uint8_t)(0x80u | ((cp >> 6) & 0x3fu));
+        dst[3] = (uint8_t)(0x80u | (cp & 0x3fu));
+        n = 4u;
+    }
+    return n;
+}
+
+// Diagnostic for a complete UCN outside string/char literals that fails C17 6.4.3p2 or names a basic ASCII char (< 0xA0).
+static const char* wf_char_ucn_ident_err(uint32_t cp)
+{
+    const char* const base = wf_ucn_error(cp, true);
+    return base != NULL ? base : "universal character name is not valid in an identifier";
+}
+
+// Parses a complete \uXXXX or \UXXXXXXXX at src[pos, len). Returns:
+//   0: not a complete UCN (e.g. incomplete \u12 or non-UCN backslash); *out_end = pos
+//  -1: complete UCN violating 6.4.3p2 or < 0xA0 (invalid outside string/char literals); *out_cp, *out_end set
+//   1: complete valid scalar value >= 0xA0; *out_cp, *out_end set
+BUSTER_WF_PRESERVE_COLD
+static int32_t wf_char_parse_ucn_cold(const uint8_t* src, uint64_t pos, uint64_t len, bool skip_spl,
+                                      uint32_t* out_cp, uint64_t* out_end)
+{
+    int32_t res = 0;
+    *out_cp = 0u;
+    *out_end = pos;
+    if (pos < len && src[pos] == '\\')
+    {
+        uint64_t p = skip_spl ? wf_spl_skip(src, pos + 1u, len) : (pos + 1u);
+        if (p < len && (src[p] == 'u' || src[p] == 'U'))
+        {
+            const uint32_t need = src[p] == 'u' ? 4u : 8u;
+            p += 1u;
+            uint32_t cp = 0u;
+            uint32_t got = 0u;
+            while (got < need)
+            {
+                if (skip_spl)
+                {
+                    p = wf_spl_skip(src, p, len);
+                }
+                if (p < len && wf_hex_lut[src[p]] != 0u)
+                {
+                    cp = (cp << 4) | (uint32_t)(wf_hex_lut[src[p]] - 1u);
+                    p += 1u;
+                    got += 1u;
+                }
+                else
+                {
+                    break;
+                }
+            }
+            if (got == need)
+            {
+                *out_cp = cp;
+                *out_end = p;
+                const bool bad = cp > 0x10ffffu || (cp >= 0xd800u && cp <= 0xdfffu) || cp < 0xa0u;
+                res = bad ? -1 : 1;
+            }
+        }
+    }
+    return res;
+}
+
+// Decodes one UTF-8 character at src[pos, len) (src[pos] >= 0x80), optionally across phase-2 line splices.
+// Returns byte length decoded (2..4) or 0 if ill-formed.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_char_utf8_step_cold(const uint8_t* src, uint64_t pos, uint64_t len, bool skip_spl,
+                                       uint32_t* out_cp, uint64_t* out_end)
+{
+    uint32_t n = 0u;
+    uint32_t cp = 0u;
+    *out_end = pos;
+    if (!skip_spl)
+    {
+        cp = wf_char_utf8_decode(src, pos, len, &n);
+        *out_end = pos + n;
+    }
+    else if (pos < len)
+    {
+        uint8_t tmp[4];
+        uint64_t after[4];
+        uint32_t got = 0u;
+        uint64_t q = pos;
+        while (got < 4u && q < len)
+        {
+            tmp[got] = src[q];
+            after[got] = q + 1u;
+            got += 1u;
+            q = wf_spl_skip(src, q + 1u, len);
+        }
+        cp = wf_char_utf8_decode(tmp, 0u, got, &n);
+        if (n != 0u)
+        {
+            *out_end = after[n - 1u];
+        }
+    }
+    *out_cp = cp;
+    return n;
+}
+
+// Steps one identifier character at src[p, len). Returns:
+//   1: valid identifier character (start or continuation per is_start and c99); *out_cp and *out_end set
+//   0: does not continue/start an identifier here; *out_cp = 0, *out_end = p
+//  -1: complete UCN violating 6.4.3p2 or < 0xA0; *out_cp and *out_end set
+BUSTER_WF_PRESERVE_COLD
+static int32_t wf_char_ident_step_cold(const uint8_t* src, uint64_t p, uint64_t len, bool c99,
+                                       bool is_start, bool skip_spl, uint32_t* out_cp, uint64_t* out_end)
+{
+    int32_t res = 0;
+    *out_cp = 0u;
+    *out_end = p;
+    if (p < len)
+    {
+        const uint8_t c = src[p];
+        if (c < 0x80u && c != '\\')
+        {
+            const bool ok = wf_ident_char_lut[c] != 0u && (!is_start || (uint8_t)(c - '0') > 9u);
+            if (ok)
+            {
+                *out_cp = (uint32_t)c;
+                *out_end = p + 1u;
+                res = 1;
+            }
+        }
+        else if (c == '\\')
+        {
+            uint32_t cp = 0u;
+            uint64_t uend = p;
+            const int32_t ur = wf_char_parse_ucn_cold(src, p, len, skip_spl, &cp, &uend);
+            if (ur == -1)
+            {
+                *out_cp = cp;
+                *out_end = uend;
+                res = -1;
+            }
+            else if (ur == 1)
+            {
+                const uint32_t cls = wf_char_ident_cp(cp, c99);
+                if (cls == 2u || (!is_start && cls == 1u))
+                {
+                    *out_cp = cp;
+                    *out_end = uend;
+                    res = 1;
+                }
+            }
+        }
+        else
+        {
+            uint32_t cp = 0u;
+            uint64_t uend = p;
+            const uint32_t n = wf_char_utf8_step_cold(src, p, len, skip_spl, &cp, &uend);
+            if (n != 0u)
+            {
+                const uint32_t cls = wf_char_ident_cp(cp, c99);
+                if (cls == 2u || (!is_start && cls == 1u))
+                {
+                    *out_cp = cp;
+                    *out_end = uend;
+                    res = 1;
+                }
+            }
+        }
+    }
+    return res;
+}
+
+// Cold word-end scan for >=255-byte identifiers (including raw UTF-8 and null-terminated arena copies).
+BUSTER_WF_PRESERVE_COLD
+static uint64_t wf_char_utf8_word_end_cold(const WfEngine* eng, uint64_t p)
+{
+    const uint8_t* const src = eng->src;
+    const uint64_t lim = eng->src_arena_cap;
+    const bool c99 = eng->pp_c99_ident;
+    bool more = true;
+    while (more && p < lim)
+    {
+        const uint8_t c = src[p];
+        if (wf_ident_char_lut[c] != 0u)
+        {
+            p += 1u;
+        }
+        else if (c >= 0x80u)
+        {
+            uint32_t n = 0u;
+            const uint32_t cp = wf_char_utf8_decode(src, p, lim, &n);
+            if (n != 0u && wf_char_ident_cp(cp, c99) != 0u)
+            {
+                p += n;
+            }
+            else
+            {
+                more = false;
+            }
+        }
+        else
+        {
+            more = false;
+        }
+    }
+    return p;
+}
+
+// Whether a directive keyword ends cleanly at src[p] when src[p] is non-ASCII or '\\':
+// false if a splice, valid identifier continuation (UTF-8 or UCN), or invalid UCN follows.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_char_dir_ends_cold(const WfEngine* eng, const uint8_t* src, uint64_t p, uint64_t len)
+{
+    bool ends = true;
+    if (p < len)
+    {
+        if (src[p] == '\\' && wf_spl_len(src, p, len) != 0u)
+        {
+            ends = false;
+        }
+        else
+        {
+            uint32_t cp = 0u;
+            uint64_t uend = p;
+            ends = wf_char_ident_step_cold(src, p, len, eng->pp_c99_ident, false, false, &cp, &uend) == 0;
+        }
+    }
+    return ends;
+}
+
+// Scans and canonicalizes an identifier starting at src[start, len) into UTF-8 bytes in dst[0..dst_cap).
+// Fails eng immediately on any invalid 6.4.3p2/<0xA0 UCN encountered inside the identifier.
+// Sets *out_src_end, *out_had_ucn, and *out_need (total canonical UTF-8 byte length); returns bytes written (0 on error/non-start).
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_char_canon_ident_cold(WfEngine* eng, const uint8_t* src, uint64_t start, uint64_t len, bool skip_spl,
+                                         uint8_t* dst, uint32_t dst_cap, uint64_t* out_src_end, bool* out_had_ucn, uint32_t* out_need)
+{
+    const bool c99 = eng->pp_c99_ident;
+    uint64_t p = start;
+    uint32_t w = 0u;
+    uint32_t need = 0u;
+    bool had_ucn = false;
+    bool is_start = true;
+    bool more = true;
+    while (more && p < len)
+    {
+        const uint8_t c = src[p];
+        uint32_t cp = 0u;
+        uint64_t step_end = p;
+        const int32_t st = wf_char_ident_step_cold(src, p, len, c99, is_start, skip_spl, &cp, &step_end);
+        if (st == 1)
+        {
+            if (c == '\\')
+            {
+                had_ucn = true;
+            }
+            uint8_t enc[4];
+            const uint32_t en = wf_char_utf8_encode(cp, enc);
+            if (w + en <= dst_cap)
+            {
+                memcpy(dst + w, enc, en);
+                w += en;
+            }
+            need += en;
+            p = skip_spl ? wf_spl_skip(src, step_end, len) : step_end;
+            is_start = false;
+        }
+        else if (st == -1)
+        {
+            wf_fail_cold(eng, wf_char_ucn_ident_err(cp));
+            p = step_end;
+            need = 0u;
+            w = 0u;
+            more = false;
+        }
+        else
+        {
+            more = false;
+        }
+    }
+    *out_src_end = p;
+    *out_had_ucn = had_ucn;
+    *out_need = need;
+    return need <= dst_cap ? w : 0u;
+}
+
+// Scans and canonicalizes a pp-number starting at src[start, len) into UTF-8 bytes in dst[0..dst_cap).
+// Fails eng on any invalid 6.4.3p2/<0xA0 UCN encountered inside the pp-number.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_char_canon_ppnum_cold(WfEngine* eng, const uint8_t* src, uint64_t start, uint64_t len,
+                                         uint8_t* dst, uint32_t dst_cap, uint64_t* out_src_end, uint32_t* out_need)
+{
+    const bool c99 = eng->pp_c99_ident;
+    uint64_t p = start;
+    uint32_t w = 0u;
+    uint32_t need = 0u;
+    uint8_t prev = 0u;
+    bool more = true;
+    while (more && p < len)
+    {
+        const uint8_t c = src[p];
+        const bool exp_sign = (c == '+' || c == '-') && (prev == 'e' || prev == 'E' || prev == 'p' || prev == 'P');
+        if ((c < 0x80u && c != '\\' && (wf_ident_char_lut[c] != 0u || c == '.')) || exp_sign)
+        {
+            if (w < dst_cap)
+            {
+                dst[w++] = c;
+            }
+            need += 1u;
+            prev = c;
+            p += 1u;
+        }
+        else if (c == '\\' || c >= 0x80u)
+        {
+            uint32_t cp = 0u;
+            uint64_t step_end = p;
+            const int32_t st = wf_char_ident_step_cold(src, p, len, c99, false, false, &cp, &step_end);
+            if (st == 1)
+            {
+                uint8_t enc[4];
+                const uint32_t en = wf_char_utf8_encode(cp, enc);
+                if (w + en <= dst_cap)
+                {
+                    memcpy(dst + w, enc, en);
+                    w += en;
+                }
+                need += en;
+                prev = 0u;
+                p = step_end;
+            }
+            else if (st == -1)
+            {
+                wf_fail_cold(eng, wf_char_ucn_ident_err(cp));
+                p = step_end;
+                need = 0u;
+                w = 0u;
+                more = false;
+            }
+            else
+            {
+                more = false;
+            }
+        }
+        else
+        {
+            more = false;
+        }
+    }
+    *out_src_end = p;
+    *out_need = need;
+    return need <= dst_cap ? w : 0u;
+}
+
+// Decodes one code point from a splice-bearing identifier spelling (ASCII, UTF-8, or complete UCN).
+BUSTER_WF_PRESERVE_END_COLD
+static uint32_t wf_char_ident_next_cp_cold(const uint8_t* src, uint64_t* io_p, uint64_t end)
+{
+    uint64_t p = wf_spl_skip(src, *io_p, end);
+    uint32_t cp = 0u;
+    if (p < end)
+    {
+        const uint8_t c = src[p];
+        if (c < 0x80u && c != '\\')
+        {
+            cp = (uint32_t)c;
+            p = wf_spl_skip(src, p + 1u, end);
+        }
+        else if (c == '\\')
+        {
+            uint64_t uend = p;
+            if (wf_char_parse_ucn_cold(src, p, end, true, &cp, &uend) != 0)
+            {
+                p = wf_spl_skip(src, uend, end);
+            }
+            else
+            {
+                cp = (uint32_t)c;
+                p = wf_spl_skip(src, p + 1u, end);
+            }
+        }
+        else
+        {
+            uint64_t uend = p;
+            if (wf_char_utf8_step_cold(src, p, end, true, &cp, &uend) != 0u)
+            {
+                p = wf_spl_skip(src, uend, end);
+            }
+            else
+            {
+                cp = (uint32_t)c;
+                p = wf_spl_skip(src, p + 1u, end);
+            }
+        }
+    }
+    *io_p = p;
+    return cp;
+}
+
+// Whether two identifier spellings a[p, p_end) and b[q, q_end) denote the same sequence of Unicode scalar values
+// after phase-2 splice removal and UCN/UTF-8 canonicalization (no NFC normalization in C99/C11/C17).
+BUSTER_WF_PRESERVE_END_COLD
+static bool wf_char_ident_same_cold(const uint8_t* a, uint64_t p, uint64_t p_end, const uint8_t* b, uint64_t q, uint64_t q_end)
+{
+    bool same = true;
+    p = wf_spl_skip(a, p, p_end);
+    q = wf_spl_skip(b, q, q_end);
+    while (same && p < p_end && q < q_end)
+    {
+        if (a[p] < 0x80u && a[p] != '\\' && b[q] < 0x80u && b[q] != '\\')
+        {
+            same = a[p] == b[q];
+            p = wf_spl_skip(a, p + 1u, p_end);
+            q = wf_spl_skip(b, q + 1u, q_end);
+        }
+        else
+        {
+            const uint32_t ca = wf_char_ident_next_cp_cold(a, &p, p_end);
+            const uint32_t cb = wf_char_ident_next_cp_cold(b, &q, q_end);
+            same = ca == cb;
+        }
+    }
+    return same && p >= p_end && q >= q_end;
+}
+
+// Scans [start, end) (skipped #if 0 group, skipped #elif line, unused #define body, or #pragma) for universally
+// invalid UCNs (surrogates, > U+10FFFF, or < U+00A0) outside comments and string/char literals (#5915).
+// Uses a 64B AVX-512 backslash pre-filter so regions without '\\' return without entering the scalar walker.
+BUSTER_WF_PRESERVE_COLD
+static void wf_char_scan_bad_ucns_cold(WfEngine* eng, const uint8_t* src, uint64_t start, uint64_t end)
+{
+    bool has_bs = false;
+    const __m512i vbs = _mm512_set1_epi8('\\');
+    for (uint64_t s = start; s < end && !has_bs; s += 64u)
+    {
+        const uint64_t rem = end - s;
+        const uint64_t lim = rem >= 64u ? ~UINT64_C(0) : ((UINT64_C(1) << rem) - 1u);
+        const uint64_t mb = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(src + s)), vbs) & lim;
+        has_bs = mb != 0u;
+    }
+    if (has_bs && !eng->failed)
+    {
+        uint64_t p = start;
+        while (p < end && !eng->failed)
+        {
+            const uint8_t c = src[p];
+            if (c == '/')
+            {
+                const uint64_t q = wf_spl_skip(src, p + 1u, end);
+                if (q < end && src[q] == '/')
+                {
+                    p = q + 1u;
+                    while (p < end)
+                    {
+                        const uint32_t sk = wf_spl_len(src, p, end);
+                        if (sk != 0u)
+                        {
+                            p += sk;
+                        }
+                        else if (src[p] == '\n')
+                        {
+                            p += 1u;
+                            break;
+                        }
+                        else
+                        {
+                            p += 1u;
+                        }
+                    }
+                }
+                else if (q < end && src[q] == '*')
+                {
+                    p = q + 1u;
+                    bool open = true;
+                    while (open && p < end)
+                    {
+                        p = wf_spl_skip(src, p, end);
+                        if (p < end && src[p] == '*')
+                        {
+                            const uint64_t r = wf_spl_skip(src, p + 1u, end);
+                            if (r < end && src[r] == '/')
+                            {
+                                p = r + 1u;
+                                open = false;
+                            }
+                            else
+                            {
+                                p = r;
+                            }
+                        }
+                        else if (p < end)
+                        {
+                            p += 1u;
+                        }
+                    }
+                }
+                else
+                {
+                    p += 1u;
+                }
+            }
+            else if (c == '"' || c == '\'')
+            {
+                const uint64_t lit_end = wf_spl_literal(src, p, end).end;
+                p = lit_end > p ? lit_end : (p + 1u);
+            }
+            else if (c == '\\')
+            {
+                const uint32_t sk = wf_spl_len(src, p, end);
+                if (sk != 0u)
+                {
+                    p += sk;
+                }
+                else
+                {
+                    uint32_t cp = 0u;
+                    uint64_t uend = p;
+                    const int32_t ur = wf_char_parse_ucn_cold(src, p, end, true, &cp, &uend);
+                    if (ur == -1)
+                    {
+                        wf_fail_cold(eng, wf_char_ucn_ident_err(cp));
+                    }
+                    else
+                    {
+                        p = ur == 1 ? uend : (p + 1u);
+                    }
+                }
+            }
+            else
+            {
+                p += 1u;
+            }
+        }
+    }
 }
 
 // A block comment's end when a splice cuts its `*/` (#5969). The slash then starts a physical line, and a newline and a
@@ -2684,35 +3379,75 @@ static bool wf_splice_rewrite_cold(WfEngine* eng, uint64_t start, bool directive
         }
         else if ((cc & BUSTER_WF_SPL_DIGIT) != 0u || (c == '.' && (wf_spl_cls[c2] & BUSTER_WF_SPL_DIGIT) != 0u))
         {
-            // A pp-number (C17 6.4.8): word characters, '.', and a sign after e, E, p or P.
+            // A pp-number (C17 6.4.8): word characters, '.', UCNs, and a sign after e, E, p or P.
             uint8_t prev = c;
             bool more = true;
             p = q;
             while (more && p < len)
             {
                 const uint8_t d = src[p];
-                more = (wf_spl_cls[d] & BUSTER_WF_SPL_WORD) != 0u || d == '.' || ((d == '+' || d == '-') && (wf_spl_cls[prev] & BUSTER_WF_SPL_EXP) != 0u);
-                if (more)
+                if (d == '\\')
                 {
-                    prev = d;
-                    last = p;
-                    p = wf_spl_skip(src, p + 1u, len);
+                    const uint64_t next_u = wf_spl_skip(src, p + 1u, len);
+                    if (next_u < len && (src[next_u] == 'u' || src[next_u] == 'U'))
+                    {
+                        prev = 0u;
+                        last = next_u;
+                        p = wf_spl_skip(src, next_u + 1u, len);
+                    }
+                    else
+                    {
+                        more = false;
+                    }
+                }
+                else
+                {
+                    more = (wf_spl_cls[d] & BUSTER_WF_SPL_WORD) != 0u || d == '.' || ((d == '+' || d == '-') && (wf_spl_cls[prev] & BUSTER_WF_SPL_EXP) != 0u);
+                    if (more)
+                    {
+                        prev = d;
+                        last = p;
+                        p = wf_spl_skip(src, p + 1u, len);
+                    }
                 }
             }
             pe = last + 1u;
         }
-        else if ((cc & BUSTER_WF_SPL_WORD) != 0u)
+        else if ((cc & BUSTER_WF_SPL_WORD) != 0u || (c == '\\' && (c2 == 'u' || c2 == 'U')))
         {
-            // An identifier. A literal prefix takes its literal, and a name takes a '(' that follows it.
+            // An identifier (including spliced UCNs). A literal prefix takes its literal, and a name takes a '(' that follows it.
             const uint8_t c0 = c;
             uint8_t c1 = 0u;
             uint32_t n = 0u;
-            while (p < len && (wf_spl_cls[src[p]] & BUSTER_WF_SPL_WORD) != 0u)
+            bool id_more = true;
+            while (id_more && p < len)
             {
-                c1 = n == 1u ? src[p] : c1;
-                n += 1u;
-                last = p;
-                p = wf_spl_skip(src, p + 1u, len);
+                const uint8_t d = src[p];
+                if ((wf_spl_cls[d] & BUSTER_WF_SPL_WORD) != 0u)
+                {
+                    c1 = n == 1u ? d : c1;
+                    n += 1u;
+                    last = p;
+                    p = wf_spl_skip(src, p + 1u, len);
+                }
+                else if (d == '\\')
+                {
+                    const uint64_t next_u = wf_spl_skip(src, p + 1u, len);
+                    if (next_u < len && (src[next_u] == 'u' || src[next_u] == 'U'))
+                    {
+                        n += 2u;
+                        last = next_u;
+                        p = wf_spl_skip(src, next_u + 1u, len);
+                    }
+                    else
+                    {
+                        id_more = false;
+                    }
+                }
+                else
+                {
+                    id_more = false;
+                }
             }
             const bool prefix = (n == 1u && (c0 == 'L' || c0 == 'u' || c0 == 'U')) || (n == 2u && c0 == 'u' && c1 == '8');
             if (prefix && p < len && (src[p] == '\'' || src[p] == '"'))
@@ -3367,6 +4102,18 @@ static inline uint32_t wf_skip_prefix(const uint8_t* name)
 }
 
 BUSTER_WF_WARM_FE
+// Whether a directive keyword ends cleanly at src[p]: zero cost on ASCII, cold check for non-ASCII / '\\'.
+static inline bool wf_dir_name_ends_at(const WfEngine* eng, const uint8_t* src, uint64_t p, uint64_t len)
+{
+    const uint8_t c = p < len ? src[p] : 0u;
+    bool ends = wf_ident_char_lut[c] == 0u;
+    if (BUSTER_UNLIKELY(c >= 0x80u || c == '\\'))
+    {
+        ends = wf_char_dir_ends_cold(eng, src, p, len);
+    }
+    return ends;
+}
+
 // mode 1: the group's #if or #elif was false, so an #elif or #else at its level may take an arm. Otherwise the taken arm
 // ended at an #else or #elif, named by its third byte ('s' or 'i'), and the skip runs to the group's #endif (#5294).
 static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, uint32_t mode)
@@ -3375,6 +4122,8 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
     const uint8_t* const restrict src = eng->src;
     const uint64_t start_pos = pos;
     uint32_t nest = 0u;
+    uint64_t bs_seen = 0u;
+    const __m512i v_bs = _mm512_set1_epi8('\\');
     // pp_skip_else bit n: the group n levels into the skip has had its #else (#5294); level 0 is the group being
     // skipped, which has when its taken arm ended at an #else. Deeper groups keep theirs in pp_skip_deep.
     if (__builtin_expect(!allow_elif_else, 0))
@@ -3399,6 +4148,7 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
     while (pos < len && !done)
     {
         const __m512i v = _mm512_loadu_si512((const void*)(src + pos));
+        bs_seen |= (uint64_t)_mm512_cmpeq_epi8_mask(v, v_bs);
         const __m512i lookup = _mm512_broadcast_i32x4(_mm_setr_epi8(1, 0, 0, '#', 0, '%', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
         const uint64_t markers = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_shuffle_epi8(lookup, v));
         const uint64_t base = pos;
@@ -3466,7 +4216,7 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
             {
                 memcpy(&d2, src + q, 2u);
             }
-            if (d2 == (uint16_t)('e' | ('n' << 8)) && q + 5u <= len && memcmp(src + q + 2u, "dif", 3u) == 0 && !wf_ident_char_lut[src[q + 5u]])
+            if (d2 == (uint16_t)('e' | ('n' << 8)) && q + 5u <= len && memcmp(src + q + 2u, "dif", 3u) == 0 && wf_dir_name_ends_at(eng, src, q + 5u, len))
             {
                 if (nest > 0u)
                 {
@@ -3485,9 +4235,9 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
             }
             else if (d2 == (uint16_t)('i' | ('f' << 8)))
             {
-                if (!wf_ident_char_lut[src[q + 2u]] ||
-                    (q + 5u <= len && memcmp(src + q + 2u, "def", 3u) == 0 && !wf_ident_char_lut[src[q + 5u]]) ||
-                    (q + 6u <= len && memcmp(src + q + 2u, "ndef", 4u) == 0 && !wf_ident_char_lut[src[q + 6u]]))
+                if (wf_dir_name_ends_at(eng, src, q + 2u, len) ||
+                    (q + 5u <= len && memcmp(src + q + 2u, "def", 3u) == 0 && wf_dir_name_ends_at(eng, src, q + 5u, len)) ||
+                    (q + 6u <= len && memcmp(src + q + 2u, "ndef", 4u) == 0 && wf_dir_name_ends_at(eng, src, q + 6u, len)))
                 {
                     nest += 1u;
                     if (__builtin_expect(nest < 64u, 1))
@@ -3507,7 +4257,7 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
                 }
             }
             else if (d2 == (uint16_t)('e' | ('l' << 8)) && (nest != 0u || !allow_elif_else) && q + 4u <= len &&
-                     (memcmp(src + q + 2u, "se", 2u) == 0 || memcmp(src + q + 2u, "if", 2u) == 0) && !wf_ident_char_lut[src[q + 4u]])
+                     (memcmp(src + q + 2u, "se", 2u) == 0 || memcmp(src + q + 2u, "if", 2u) == 0) && wf_dir_name_ends_at(eng, src, q + 4u, len))
             {
                 // An #else or #elif that the skip passes over: none may follow its group's #else (#5294).
                 const bool is_else = src[q + 2u] == 's';
@@ -3529,7 +4279,7 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
             }
             else if (nest == 0u && allow_elif_else && d2 == (uint16_t)('e' | ('l' << 8)))
             {
-                if (q + 4u <= len && memcmp(src + q + 2u, "se", 2u) == 0 && !wf_ident_char_lut[src[q + 4u]])
+                if (q + 4u <= len && memcmp(src + q + 2u, "se", 2u) == 0 && wf_dir_name_ends_at(eng, src, q + 4u, len))
                 {
                     if (BUSTER_UNLIKELY(eng->inc_depth > 0u &&
                                          eng->pp_if_depth <= eng->inc_stack[eng->inc_depth].if_depth_base))
@@ -3548,7 +4298,7 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
                     pos = (BUSTER_LIKELY(q + 4u < len && src[q + 4u] == '\n')) ? (q + 5u) : wf_skip_dir_line_end_fast(eng, q + 4u, len);
                     done = true;
                 }
-                else if (q + 4u <= len && memcmp(src + q + 2u, "if", 2u) == 0 && !wf_ident_char_lut[src[q + 4u]])
+                else if (q + 4u <= len && memcmp(src + q + 2u, "if", 2u) == 0 && wf_dir_name_ends_at(eng, src, q + 4u, len))
                 {
                     uint64_t el_end = len;
                     const bool cond_ok = wf_warp_eval_elif_cold(eng, q, len, &el_end);
@@ -3595,6 +4345,10 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
         wf_skip_unterminated_cold(eng, start_pos, len);
     }
     const uint64_t out_pos = pos < len ? pos : len;
+    if (BUSTER_UNLIKELY(bs_seen != 0u && !eng->failed && out_pos > start_pos))
+    {
+        wf_char_scan_bad_ucns_cold(eng, src, start_pos, out_pos);
+    }
 #if BUSTER_WF_ENABLE_TRACE
     if (BUSTER_UNLIKELY(eng->census != NULL))
     {
@@ -3647,14 +4401,69 @@ static inline bool wf_pp_line_ends(const uint8_t* src, uint64_t p, uint64_t next
     return wf_pp_skip_ws(src, p, next) >= next;
 }
 
-// Whether src[p] begins an identifier: `$`, UTF-8 and a universal character name included, as in clang. The engine
-// reads no macro names of the last two yet (#5915), and leaves the directive without effect.
+// Whether src[p] begins an identifier: `$`, UTF-8 and a universal character name included, as in clang (#5915).
 BUSTER_WF_PRESERVE_COLD
 static bool wf_pp_name_starts_cold(const uint8_t* src, uint64_t p, uint64_t next)
 {
-    const uint8_t c = p < next ? src[p] : 0u;
-    return (wf_ident_char_lut[c] != 0u && (uint8_t)(c - '0') > 9u) || c >= 0x80u ||
-           (c == '\\' && p + 1u < next && (src[p + 1u] == 'u' || src[p + 1u] == 'U'));
+    bool starts = false;
+    if (p < next)
+    {
+        const uint8_t c = src[p];
+        if (c < 0x80u && c != '\\')
+        {
+            starts = wf_ident_char_lut[c] != 0u && (uint8_t)(c - '0') > 9u;
+        }
+        else
+        {
+            uint32_t cp = 0u;
+            uint64_t uend = p;
+            starts = wf_char_ident_step_cold(src, p, next, false, true, true, &cp, &uend) == 1;
+        }
+    }
+    return starts;
+}
+
+// One past the identifier starting at src[p] (with splices), validating continuations for eng's standard and failing on bad UCNs.
+BUSTER_WF_PRESERVE_COLD
+static uint64_t wf_char_name_over_cold(WfEngine* eng, const uint8_t* src, uint64_t p, uint64_t next)
+{
+    const bool c99 = eng->pp_c99_ident;
+    bool more = true;
+    while (more && p < next && !eng->failed)
+    {
+        const uint8_t c = src[p];
+        if (c < 0x80u && c != '\\')
+        {
+            if (wf_ident_char_lut[c] != 0u)
+            {
+                p = wf_spl_skip(src, p + 1u, next);
+            }
+            else
+            {
+                more = false;
+            }
+        }
+        else
+        {
+            uint32_t cp = 0u;
+            uint64_t uend = p;
+            const int32_t st = wf_char_ident_step_cold(src, p, next, c99, false, true, &cp, &uend);
+            if (st == 1)
+            {
+                p = wf_spl_skip(src, uend, next);
+            }
+            else if (st == -1)
+            {
+                wf_fail_cold(eng, wf_char_ucn_ident_err(cp));
+                more = false;
+            }
+            else
+            {
+                more = false;
+            }
+        }
+    }
+    return p;
 }
 
 // The offset of the macro name behind an active #define, #undef, #ifdef or #ifndef, whose own name ends at q. A name
@@ -3669,21 +4478,56 @@ static uint64_t wf_pp_macro_name_cold(WfEngine* eng, uint64_t q, uint64_t next)
     {
         wf_fail_cold(eng, "macro name missing");
     }
-    else if (!wf_pp_name_starts_cold(src, p, next))
+    else
     {
-        wf_fail_cold(eng, "macro name must be an identifier");
+        uint32_t cp = 0u;
+        uint64_t uend = p;
+        const int32_t st = wf_char_ident_step_cold(src, p, next, eng->pp_c99_ident, true, true, &cp, &uend);
+        if (st == -1)
+        {
+            wf_fail_cold(eng, wf_char_ucn_ident_err(cp));
+        }
+        else if (st != 1)
+        {
+            wf_fail_cold(eng, "macro name must be an identifier");
+        }
     }
     return p;
 }
 
-// One past the name that starts at src[p], and any splices behind it. A '\\' is part of it only as the start of a universal
+// One past the name that starts at src[p], and any splices behind it. A '\\' is part of it only as a valid universal
 // character name; the splices between two characters are stepped over.
 BUSTER_WF_PRESERVE_COLD
 static uint64_t wf_pp_name_over_cold(const uint8_t* src, uint64_t p, uint64_t next)
 {
-    while (p < next && (wf_ident_char_lut[src[p]] != 0u || src[p] >= 0x80u || wf_pp_name_starts_cold(src, p, next)))
+    bool more = true;
+    while (more && p < next)
     {
-        p = wf_spl_skip(src, p + 1u, next);
+        const uint8_t c = src[p];
+        if (c < 0x80u && c != '\\')
+        {
+            if (wf_ident_char_lut[c] != 0u)
+            {
+                p = wf_spl_skip(src, p + 1u, next);
+            }
+            else
+            {
+                more = false;
+            }
+        }
+        else
+        {
+            uint32_t cp = 0u;
+            uint64_t uend = p;
+            if (wf_char_ident_step_cold(src, p, next, false, false, true, &cp, &uend) == 1)
+            {
+                p = wf_spl_skip(src, uend, next);
+            }
+            else
+            {
+                more = false;
+            }
+        }
     }
     return p;
 }
@@ -3719,18 +4563,30 @@ static void wf_pp_params_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
     {
         p = wf_skip_hash_gap_cold(src, p, next, &unclosed);
         bool ellipsis = false;
-        const bool named = wf_pp_name_starts_cold(src, p, next);
-        if (named)
+        uint32_t start_cp = 0u;
+        uint64_t start_end = p;
+        const int32_t start_st = wf_char_ident_step_cold(src, p, next, eng->pp_c99_ident, true, true, &start_cp, &start_end);
+        const bool named = start_st == 1;
+        if (start_st == -1)
+        {
+            error = wf_char_ucn_ident_err(start_cp);
+        }
+        else if (named)
         {
             const uint64_t ps = p;
-            const uint64_t pe = wf_pp_name_over_cold(src, p, next);
-            if (wf_pp_name_same_cold(src, ps, pe, va_args, 0u, sizeof(va_args) - 1u))
+            const uint64_t pe = wf_char_name_over_cold(eng, src, p, next);
+            if (eng->failed)
+            {
+                open = false;
+                break;
+            }
+            if (wf_char_ident_same_cold(src, ps, pe, va_args, 0u, sizeof(va_args) - 1u))
             {
                 error = "__VA_ARGS__ can only appear in the expansion of a C99 variadic macro";
             }
             for (uint32_t j = 0u; error == NULL && j < np; j += 1u)
             {
-                if (wf_pp_name_same_cold(src, starts[j], ends[j], src, ps, pe))
+                if (wf_char_ident_same_cold(src, starts[j], ends[j], src, ps, pe))
                 {
                     error = "duplicate macro parameter name";
                 }
@@ -3742,10 +4598,12 @@ static void wf_pp_params_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
                 uint64_t rp = wf_skip_hash_gap_cold(src, list_start, ps, &u2);
                 while (error == NULL && rp < ps)
                 {
-                    if (wf_pp_name_starts_cold(src, rp, ps))
+                    uint32_t rcp = 0u;
+                    uint64_t rend = rp;
+                    if (wf_char_ident_step_cold(src, rp, ps, eng->pp_c99_ident, true, true, &rcp, &rend) == 1)
                     {
-                        const uint64_t re = wf_pp_name_over_cold(src, rp, ps);
-                        if (wf_pp_name_same_cold(src, rp, re, src, ps, pe))
+                        const uint64_t re = wf_char_name_over_cold(eng, src, rp, ps);
+                        if (wf_char_ident_same_cold(src, rp, re, src, ps, pe))
                         {
                             error = "duplicate macro parameter name";
                         }
@@ -3817,7 +4675,7 @@ static bool wf_pp_names_param_cold(const uint8_t* src, uint64_t list, uint64_t n
         if (wf_pp_name_starts_cold(src, p, next))
         {
             const uint64_t end = wf_pp_name_over_cold(src, p, next);
-            found = found || wf_pp_name_same_cold(src, p, end, src, name, name_end);
+            found = found || wf_char_ident_same_cold(src, p, end, src, name, name_end);
             named = true;
             p = end;
         }
@@ -3825,8 +4683,8 @@ static bool wf_pp_names_param_cold(const uint8_t* src, uint64_t list, uint64_t n
         {
             if (src[p] == '.')
             {
-                found = found || (!named && wf_pp_name_same_cold(src, name, name_end, va_args, 0u, sizeof(va_args) - 1u)) ||
-                        wf_pp_name_same_cold(src, name, name_end, va_opt, 0u, sizeof(va_opt) - 1u);
+                found = found || (!named && wf_char_ident_same_cold(src, name, name_end, va_args, 0u, sizeof(va_args) - 1u)) ||
+                        wf_char_ident_same_cold(src, name, name_end, va_opt, 0u, sizeof(va_opt) - 1u);
                 named = true; // the other two dots
             }
             else
@@ -3845,18 +4703,39 @@ static bool wf_pp_names_param_cold(const uint8_t* src, uint64_t list, uint64_t n
 BUSTER_WF_PRESERVE_END_COLD
 static uint64_t wf_pp_number_over_cold(const uint8_t* src, uint64_t p, uint64_t next)
 {
-    uint8_t last = 0u;
+    uint8_t last = src[p];
+    p = wf_spl_skip(src, p + 1u, next);
     bool more = true;
-    while (more)
+    while (more && p < next)
     {
-        last = src[p];
-        p = wf_spl_skip(src, p + 1u, next);
-        const uint8_t c = p < next ? src[p] : 0u;
+        const uint8_t c = src[p];
         const bool exponent = last == 'e' || last == 'E' || last == 'p' || last == 'P';
-        more = wf_ident_char_lut[c] != 0u || c == '.' || (exponent && (c == '+' || c == '-'));
+        if (c < 0x80u && c != '\\')
+        {
+            more = wf_ident_char_lut[c] != 0u || c == '.' || (exponent && (c == '+' || c == '-'));
 #if BUSTER_WF_CXX
-        more = more || (c == '\'' && p + 1u < next && wf_ident_char_lut[src[p + 1u]] != 0u); // a digit separator
+            more = more || (c == '\'' && p + 1u < next && wf_ident_char_lut[src[p + 1u]] != 0u); // a digit separator
 #endif
+            if (more)
+            {
+                last = c;
+                p = wf_spl_skip(src, p + 1u, next);
+            }
+        }
+        else
+        {
+            uint32_t cp = 0u;
+            uint64_t uend = p;
+            if (wf_char_ident_step_cold(src, p, next, false, false, true, &cp, &uend) == 1)
+            {
+                last = 0u;
+                p = wf_spl_skip(src, uend, next);
+            }
+            else
+            {
+                more = false;
+            }
+        }
     }
     return p;
 }
@@ -4119,7 +4998,7 @@ static bool wf_pp_redef_raw_same_cold(const uint8_t* a, uint64_t alen, const uin
             {
                 const uint64_t pae = wf_pp_name_over_cold(a, pa, alen);
                 const uint64_t pbe = wf_pp_name_over_cold(b, pb, blen);
-                same = wf_pp_name_same_cold(a, pa, pae, b, pb, pbe);
+                same = wf_char_ident_same_cold(a, pa, pae, b, pb, pbe);
                 pa = wf_skip_hash_gap_cold(a, pae, alen, &ua);
                 pb = wf_skip_hash_gap_cold(b, pbe, blen, &ub);
             }
@@ -4157,7 +5036,8 @@ static bool wf_pp_redef_raw_same_cold(const uint8_t* a, uint64_t alen, const uin
         }
         const uint64_t tae = wf_pp_redef_tok_over_cold(a, pa, alen);
         const uint64_t tbe = wf_pp_redef_tok_over_cold(b, pb, blen);
-        same = wf_pp_name_same_cold(a, pa, tae, b, pb, tbe);
+        const bool both_id = wf_pp_name_starts_cold(a, pa, alen) && wf_pp_name_starts_cold(b, pb, blen);
+        same = both_id ? wf_char_ident_same_cold(a, pa, tae, b, pb, tbe) : wf_pp_name_same_cold(a, pa, tae, b, pb, tbe);
         pa = tae;
         pb = tbe;
         first_tok = false;
@@ -4208,6 +5088,112 @@ static void wf_pp_unknown_directive_cold(WfEngine* eng, const uint8_t* name, uin
         eng->fail_text[hl + nl + 1u] = '\0';
         wf_fail_cold(eng, eng->fail_text);
     }
+}
+
+// Reads and canonicalizes a macro name on an active #define, #ifdef, #ifndef or #undef directive (#5915).
+// Pure ASCII or raw UTF-8 names stay zero-copy in eng->src; names containing UCNs copy canonical UTF-8 to src_arena.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_lex_dir_macro_name_cold(WfEngine* eng, uint64_t q, uint64_t next,
+                                       uint64_t* out_name_off, uint32_t* out_name_len, uint64_t* out_after)
+{
+    bool ok = false;
+    *out_name_off = 0u;
+    *out_name_len = 0u;
+    *out_after = next;
+    const uint64_t ns = wf_pp_macro_name_cold(eng, q, next);
+    if (!eng->failed)
+    {
+        const uint8_t* const src = eng->src;
+        uint64_t p = ns;
+        bool fast_ascii = false;
+        if (ns < next && src[ns] < 0x80u && src[ns] != '\\')
+        {
+            p = wf_scan_ident_end(src, ns, next);
+            fast_ascii = p >= next || (src[p] < 0x80u && src[p] != '\\');
+        }
+        if (fast_ascii)
+        {
+            *out_name_off = ns;
+            *out_name_len = (uint32_t)(p - ns);
+            *out_after = p;
+            ok = p > ns;
+        }
+        else
+        {
+            uint8_t cbuf[256];
+            bool had_ucn = false;
+            uint32_t need = 0u;
+            const uint32_t w = wf_char_canon_ident_cold(eng, src, ns, next, false, cbuf, (uint32_t)sizeof(cbuf), &p, &had_ucn, &need);
+            if (!eng->failed)
+            {
+                if (p < next && src[p] == '\\')
+                {
+                    uint32_t bcp = 0u;
+                    uint64_t bend = p;
+                    if (wf_char_parse_ucn_cold(src, p, next, false, &bcp, &bend) != 0)
+                    {
+                        wf_fail_cold(eng, "universal character name is not valid in an identifier");
+                    }
+                }
+                else if (p < next && src[p] >= 0x80u)
+                {
+                    uint32_t bn = 0u;
+                    if (wf_char_utf8_decode(src, p, next, &bn) != 0u || bn != 0u)
+                    {
+                        wf_fail_cold(eng, "character is not allowed in an identifier");
+                    }
+                }
+            }
+            if (!eng->failed)
+            {
+                if (need == 0u)
+                {
+                    wf_fail_cold(eng, "macro name must be an identifier");
+                }
+                else if (!had_ucn)
+                {
+                    *out_name_off = ns;
+                    *out_name_len = (uint32_t)(p - ns);
+                    *out_after = p;
+                    ok = true;
+                }
+                else if (need <= (uint32_t)sizeof(cbuf))
+                {
+                    const uint32_t off = wf_src_arena_copy_str_cold(eng, cbuf, w);
+                    if (!eng->failed)
+                    {
+                        *out_name_off = (uint64_t)off;
+                        *out_name_len = w;
+                        *out_after = p;
+                        ok = true;
+                    }
+                }
+                else
+                {
+                    uint8_t* const dyn = (uint8_t*)malloc(need);
+                    if (dyn == NULL)
+                    {
+                        wf_fail_cold(eng, "out of memory for macro name");
+                    }
+                    else
+                    {
+                        uint32_t need2 = 0u;
+                        const uint32_t w2 = wf_char_canon_ident_cold(eng, src, ns, next, false, dyn, need, &p, &had_ucn, &need2);
+                        const uint32_t off = !eng->failed ? wf_src_arena_copy_str_cold(eng, dyn, w2) : 0u;
+                        free(dyn);
+                        if (!eng->failed)
+                        {
+                            *out_name_off = (uint64_t)off;
+                            *out_name_len = w2;
+                            *out_after = p;
+                            ok = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return ok;
 }
 
 BUSTER_WF_PRESERVE_WARM_FE
@@ -4342,9 +5328,10 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                         break;
                 }
             }
-            if (BUSTER_UNLIKELY(src[q] == '$' || src[q] == '\\' || src[q] >= 0x80u) && wf_pp_name_starts_cold(src, q, next))
+            if (BUSTER_UNLIKELY(src[q] == '$' || src[q] == '\\' || src[q] >= 0x80u) &&
+                (src[q] == '$' || !wf_char_dir_ends_cold(eng, src, q, next)))
             {
-                kind = DIR_NONE; // `#define$X` and `#undef\u00e9` name no directive
+                kind = DIR_NONE; // `#define$X`, `#undef\u00e9`, `#endifé` name no directive
             }
             unknown_len = kind == DIR_NONE ? dlen : 0u;
             unknown_at = ds;
@@ -4392,6 +5379,10 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                     }
                 }
                 wf_cond_close(eng, is_elif ? BUSTER_WF_COND_ELIF : BUSTER_WF_COND_ELSE);
+                if (is_elif && !eng->failed && next > q)
+                {
+                    wf_char_scan_bad_ucns_cold(eng, src, q, next);
+                }
                 result = wf_warp_inactive_if(eng, next, len, is_elif ? 'i' : 's');
                 break;
             case DIR_ERROR:
@@ -4399,25 +5390,26 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                 break;
             case DIR_DEFINE:
             {
-                const uint64_t ns = wf_pp_macro_name_cold(eng, q, next); // past splices and comments too (#5968)
-                const uint64_t p = wf_scan_ident_end(src, ns, next);
-                const uint32_t nlen = (uint32_t)(p - ns);
-                if (nlen > 0u && !eng->failed)
+                uint64_t name_off = 0u;
+                uint32_t nlen = 0u;
+                uint64_t after_name = next;
+                if (wf_lex_dir_macro_name_cold(eng, q, next, &name_off, &nlen, &after_name))
                 {
-                    wf_pp_define_full_cold(eng, ns, nlen, p, next);
+                    wf_pp_define_full_cold(eng, name_off, nlen, after_name, next);
                 }
                 break;
             }
             case DIR_IFDEF:
             case DIR_IFNDEF:
             {
-                const uint64_t ns = wf_pp_macro_name_cold(eng, q, next);
-                const uint64_t p = wf_scan_ident_end(src, ns, next);
-                if (BUSTER_UNLIKELY(eng->failed))
+                uint64_t name_off = 0u;
+                uint32_t nlen = 0u;
+                uint64_t after_name = next;
+                if (!wf_lex_dir_macro_name_cold(eng, q, next, &name_off, &nlen, &after_name))
                 {
                     result = next;
                 }
-                else if (wf_is_macro_defined_src(eng, src + ns, (uint32_t)(p - ns)) == (kind == DIR_IFDEF))
+                else if (wf_is_macro_defined_src(eng, eng->src + name_off, nlen) == (kind == DIR_IFDEF))
                 {
                     if (eng->pp_if_depth < 64u)
                     {
@@ -4483,11 +5475,12 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                 break;
             case DIR_UNDEF:
             {
-                const uint64_t ns = wf_pp_macro_name_cold(eng, q, next);
-                const uint64_t p = wf_scan_ident_end(src, ns, next);
-                if (p > ns && !eng->failed)
+                uint64_t name_off = 0u;
+                uint32_t nlen = 0u;
+                uint64_t after_name = next;
+                if (wf_lex_dir_macro_name_cold(eng, q, next, &name_off, &nlen, &after_name))
                 {
-                    wf_unregister_define(eng, src + ns, (uint32_t)(p - ns));
+                    wf_unregister_define(eng, eng->src + name_off, nlen);
                 }
                 break;
             }
@@ -5807,7 +6800,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
             switch (d2)
             {
                 case (uint16_t)('e' | ('n' << 8)):
-                    if (BUSTER_LIKELY(memcmp(src + hp + 2u, "dif", 3u) == 0 && !wf_ident_char_lut[src[hp + 5u]]))
+                    if (BUSTER_LIKELY(memcmp(src + hp + 2u, "dif", 3u) == 0 && wf_dir_name_ends_at(eng, src, hp + 5u, len)))
                     {
                         pos = (BUSTER_LIKELY(src[hp + 5u] == '\n')) ? (hp + 6u) : wf_skip_dir_line_end_fast(eng, hp + 5u, len);
                         if (BUSTER_LIKELY(eng->inc_depth > 0u))
@@ -5828,7 +6821,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                     break;
 
                 case (uint16_t)('e' | ('l' << 8)):
-                    if (BUSTER_LIKELY(!wf_ident_char_lut[src[hp + 4u]] &&
+                    if (BUSTER_LIKELY(wf_dir_name_ends_at(eng, src, hp + 4u, len) &&
                                          (memcmp(src + hp + 2u, "se", 2u) == 0 || memcmp(src + hp + 2u, "if", 2u) == 0)))
                     {
                         if (BUSTER_LIKELY(eng->inc_depth > 0u))
@@ -5849,6 +6842,10 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                         const uint64_t after_line = (src[hp + 2u] == 's' && src[hp + 4u] == '\n')
                                                         ? (hp + 5u)
                                                         : wf_skip_dir_line_end_fast(eng, hp + 4u, len);
+                        if (BUSTER_UNLIKELY(src[hp + 2u] == 'i' && after_line > hp + 5u && !eng->failed))
+                        {
+                            wf_char_scan_bad_ucns_cold(eng, src, hp + 4u, after_line);
+                        }
                         pos = wf_warp_inactive_if(eng, after_line, len, src[hp + 2u]);
                         handled = true;
                     }
@@ -5903,7 +6900,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                                 if (BUSTER_LIKELY(wf_newline_before_backslash(m_nl, m_bs)))
                                 {
                                     const uint32_t nl_off = (uint32_t)__builtin_ctzll(m_nl);
-                                    if (BUSTER_LIKELY(q + nl_off < len && (is_id_start & 1u) != 0u))
+                                    if (BUSTER_LIKELY(q + nl_off < len && (is_id_start & 1u) != 0u && src[q + nlen] < 0x80u))
                                     {
                                         const uint64_t next = q + nl_off + 1u;
                                         const uint64_t m_sl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/'));
@@ -5939,10 +6936,9 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                                         }
                                     }
                                 }
-                                else if (BUSTER_LIKELY((is_id_start & 1u) != 0u && nlen < 63u))
+                                else if (BUSTER_LIKELY((is_id_start & 1u) != 0u && nlen < 63u && src[q + nlen] < 0x80u && src[q + nlen] != '\\'))
                                 {
                                     // >64B #define (e.g. trailing comment or multi-line): single-pass tail scan avoids double /* */ scan (#5490 M2)!
-                                    handled = src[q + nlen] == '\\' && wf_splice_line_cold(eng, pos, true);
                                     if (!handled)
                                     {
                                         uint64_t next = 0u;
@@ -6086,7 +7082,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                             }
                         }
                     }
-                    else if (!wf_ident_char_lut[c2] && c2 != '\\')
+                    else if (!wf_ident_char_lut[c2] && c2 < 0x80u && c2 != '\\')
                     {
                         if (memcmp(src + hp + 2u, " 0\n", 3u) == 0)
                         {
@@ -6334,11 +7330,11 @@ static uint8_t wf_char_src_prefix(const uint8_t* src, uint64_t pos)
 {
     uint8_t result = 0u;
     const uint8_t c1 = pos >= 1u ? src[pos - 1u] : 0u;
-    if ((c1 == 'L' || c1 == 'u' || c1 == 'U') && (pos < 2u || wf_ident_char_lut[src[pos - 2u]] == 0u))
+    if ((c1 == 'L' || c1 == 'u' || c1 == 'U') && (pos < 2u || (src[pos - 2u] < 0x80u && wf_ident_char_lut[src[pos - 2u]] == 0u)))
     {
         result = c1;
     }
-    else if (c1 == '8' && pos >= 2u && src[pos - 2u] == 'u' && (pos < 3u || wf_ident_char_lut[src[pos - 3u]] == 0u))
+    else if (c1 == '8' && pos >= 2u && src[pos - 2u] == 'u' && (pos < 3u || (src[pos - 3u] < 0x80u && wf_ident_char_lut[src[pos - 3u]] == 0u)))
     {
         result = '8';
     }
@@ -7044,6 +8040,402 @@ static uint64_t wf_lex_hash_warm(WfEngine* eng, uint64_t pos)
     return next;
 }
 
+BUSTER_WF_COLD static bool wf_lex_piece_joins(const uint8_t* src, const uint8_t* kinds, const uint8_t* lens, const uint32_t* datas,
+                                              uint32_t start_count, uint32_t t, uint64_t next);
+
+// Scans and canonicalizes an identifier starting at eng->src[start, len) for the lexer tile (#5915).
+// Returns: 1 = token ready (*out_off, *out_len, *out_end), 2 = splice rewritten (caller rewinds to start), 0 = failed.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_lex_ident_canon_cold(WfEngine* eng, uint64_t start, uint64_t len,
+                                        uint32_t* out_off, uint8_t* out_len, uint64_t* out_end)
+{
+    uint32_t status = 0u;
+    const uint8_t* const src = eng->src;
+    uint8_t cbuf[256];
+    uint64_t id_end = start;
+    bool had_ucn = false;
+    uint32_t need = 0u;
+    const uint32_t w = wf_char_canon_ident_cold(eng, src, start, len, false, cbuf, (uint32_t)sizeof(cbuf), &id_end, &had_ucn, &need);
+    if (!eng->failed && need > 0u)
+    {
+        bool retry_spl = false;
+        if (id_end < len && src[id_end] == '\\')
+        {
+            if (wf_spl_len(src, id_end, len) != 0u)
+            {
+                const uint64_t after = wf_spl_skip(src, id_end, len);
+                retry_spl = after < len && wf_splice_joins(src[id_end - 1u], src[after]) && wf_splice_rewrite_cold(eng, start, false);
+            }
+            else
+            {
+                uint32_t scp = 0u;
+                uint64_t send = id_end;
+                retry_spl = wf_char_parse_ucn_cold(src, id_end, len, true, &scp, &send) != 0 && wf_splice_rewrite_cold(eng, start, false);
+            }
+        }
+        if (retry_spl)
+        {
+            status = 2u;
+        }
+        else if (!had_ucn)
+        {
+            const uint64_t raw_len = id_end - start;
+            *out_off = (uint32_t)start;
+            *out_len = (uint8_t)(raw_len < 255u ? raw_len : 255u);
+            *out_end = id_end;
+            status = 1u;
+        }
+        else if (need <= (uint32_t)sizeof(cbuf))
+        {
+            const uint32_t aoff = wf_src_arena_copy_str_cold(eng, cbuf, w);
+            if (!eng->failed)
+            {
+                *out_off = aoff;
+                *out_len = (uint8_t)(w < 255u ? w : 255u);
+                *out_end = id_end;
+                status = 1u;
+            }
+        }
+        else
+        {
+            uint8_t* const dyn = (uint8_t*)malloc(need);
+            if (dyn == NULL)
+            {
+                wf_fail_cold(eng, "out of memory for identifier");
+            }
+            else
+            {
+                uint32_t need2 = 0u;
+                const uint32_t w2 = wf_char_canon_ident_cold(eng, src, start, len, false, dyn, need, &id_end, &had_ucn, &need2);
+                const uint32_t aoff = !eng->failed ? wf_src_arena_copy_str_cold(eng, dyn, w2) : 0u;
+                free(dyn);
+                if (!eng->failed)
+                {
+                    *out_off = aoff;
+                    *out_len = (uint8_t)(w2 < 255u ? w2 : 255u);
+                    *out_end = id_end;
+                    status = 1u;
+                }
+            }
+        }
+    }
+    return status;
+}
+
+// Handles '\\' (non-splice, blank-splice, UCN, or spliced UCN) and non-ASCII UTF-8 bytes in active lexing (#5915).
+// Extends adjacent ASCII identifier or pp-number tokens in the current tile, canonicalizing UCNs to UTF-8.
+BUSTER_WF_PRESERVE_COLD
+static uint64_t wf_lex_ucn_utf8_cold(WfEngine* eng, uint64_t pos)
+{
+    const uint8_t* const src = eng->src;
+    const uint64_t len = (uint64_t)eng->cur_src_end;
+    WfTile* const tile = eng->tile;
+    const uint8_t c0 = src[pos];
+    uint64_t next = pos;
+    bool done = false;
+
+    if (c0 == '\\' && wf_spl_len(src, pos, len) != 0u)
+    {
+        wf_blank_splices_move_cold(eng, pos);
+        done = true;
+    }
+    else if (c0 == '\\')
+    {
+        const uint64_t after = wf_spl_skip(src, pos + 1u, len);
+        if (after > pos + 1u && after < len && (src[after] == 'u' || src[after] == 'U') && wf_splice_rewrite_cold(eng, pos, false))
+        {
+            done = true;
+        }
+    }
+    else if (c0 >= 0x80u)
+    {
+        uint32_t dn = 0u;
+        (void)wf_char_utf8_decode(src, pos, len, &dn);
+        if (dn == 0u)
+        {
+            bool has_spl = false;
+            for (uint64_t k = 1u; k <= 3u && pos + k < len && !has_spl; k += 1u)
+            {
+                has_spl = wf_spl_len(src, pos + k, len) != 0u;
+            }
+            if (has_spl && wf_splice_rewrite_cold(eng, pos, false))
+            {
+                done = true;
+            }
+        }
+    }
+
+    if (!done && tile->count > eng->lex_start_count)
+    {
+        const uint32_t prev_idx = tile->count - 1u;
+        const uint8_t pk = tile->kind[prev_idx];
+        uint64_t prev_end = 0u;
+        if (pk == WF_TOK_IDENT || pk == WF_TOK_INT)
+        {
+            prev_end = (uint64_t)wf_tile_word_end(eng, tile, prev_idx);
+        }
+        else if (pk == WF_TOK_DOT || pk == WF_TOK_PLUS || pk == WF_TOK_MINUS)
+        {
+            prev_end = (uint64_t)tile->data[prev_idx] + (uint64_t)tile->tok_len[prev_idx];
+        }
+        if (prev_end == pos)
+        {
+            if (c0 == '\\' && pos + 1u < len && (src[pos + 1u] == 'u' || src[pos + 1u] == 'U'))
+            {
+                uint32_t cp_raw = 0u;
+                uint64_t end_raw = pos;
+                uint32_t cp_spl = 0u;
+                uint64_t end_spl = pos;
+                if (wf_char_parse_ucn_cold(src, pos, len, false, &cp_raw, &end_raw) == 0 &&
+                    wf_char_parse_ucn_cold(src, pos, len, true, &cp_spl, &end_spl) != 0)
+                {
+                    uint32_t t = prev_idx;
+                    uint64_t tstart = (uint64_t)tile->data[t];
+                    while (t > eng->lex_start_count && wf_lex_piece_joins(src, tile->kind, tile->tok_len, tile->data, eng->lex_start_count, t - 1u, tstart))
+                    {
+                        t -= 1u;
+                        tstart = (uint64_t)tile->data[t];
+                    }
+                    if (wf_splice_rewrite_cold(eng, tstart, false))
+                    {
+                        tile->count = t;
+                        next = tstart;
+                        done = true;
+                    }
+                }
+            }
+            if (!done)
+            {
+                uint32_t cp = 0u;
+                uint64_t step_end = pos;
+                const int32_t st = wf_char_ident_step_cold(src, pos, len, eng->pp_c99_ident, false, false, &cp, &step_end);
+                if (st == -1)
+                {
+                    wf_fail_cold(eng, wf_char_ucn_ident_err(cp));
+                    next = step_end;
+                    done = true;
+                }
+                else if (st == 1)
+                {
+                    const bool is_num = pk == WF_TOK_INT || (pos > (uint64_t)eng->cur_src_start && wf_num_covers_cold(src, pos - 1u));
+                    if (is_num)
+                    {
+                        uint32_t t = prev_idx;
+                        uint64_t num_start = (uint64_t)tile->data[t];
+                        while (t > eng->lex_start_count && wf_lex_piece_joins(src, tile->kind, tile->tok_len, tile->data, eng->lex_start_count, t - 1u, num_start))
+                        {
+                            t -= 1u;
+                            num_start = (uint64_t)tile->data[t];
+                        }
+                        uint8_t nbuf[256];
+                        uint64_t num_end = num_start;
+                        uint32_t need = 0u;
+                        const uint32_t nw = wf_char_canon_ppnum_cold(eng, src, num_start, len, nbuf, (uint32_t)sizeof(nbuf), &num_end, &need);
+                        bool retry_spl = false;
+                        if (!eng->failed && num_end < len && src[num_end] == '\\')
+                        {
+                            if (wf_spl_len(src, num_end, len) != 0u)
+                            {
+                                const uint64_t after = wf_spl_skip(src, num_end, len);
+                                retry_spl = after < len && wf_splice_joins(src[num_end - 1u], src[after]) && wf_splice_rewrite_cold(eng, num_start, false);
+                            }
+                            else
+                            {
+                                uint32_t scp = 0u;
+                                uint64_t send = num_end;
+                                retry_spl = wf_char_parse_ucn_cold(src, num_end, len, true, &scp, &send) != 0 && wf_splice_rewrite_cold(eng, num_start, false);
+                            }
+                        }
+                        if (retry_spl)
+                        {
+                            tile->count = t;
+                            next = num_start;
+                        }
+                        else if (!eng->failed && need > 0u)
+                        {
+                            uint32_t nid = 0u;
+                            if (need <= (uint32_t)sizeof(nbuf))
+                            {
+                                nid = wf_intern_str_cold(eng, nbuf, nw);
+                            }
+                            else
+                            {
+                                uint8_t* const dyn = (uint8_t*)malloc(need);
+                                if (dyn == NULL)
+                                {
+                                    wf_fail_cold(eng, "out of memory for pp-number");
+                                }
+                                else
+                                {
+                                    uint32_t need2 = 0u;
+                                    const uint32_t nw2 = wf_char_canon_ppnum_cold(eng, src, num_start, len, dyn, need, &num_end, &need2);
+                                    if (!eng->failed)
+                                    {
+                                        nid = wf_intern_str_cold(eng, dyn, nw2);
+                                    }
+                                    free(dyn);
+                                }
+                            }
+                            if (!eng->failed)
+                            {
+                                tile->kind[t] = WF_TOK_PP_NUMBER;
+                                tile->tok_len[t] = (uint8_t)(need < 255u ? need : 255u);
+                                tile->data[t] = nid;
+                                tile->count = t + 1u;
+                            }
+                            next = num_end;
+                        }
+                        else
+                        {
+                            next = num_end;
+                        }
+                        done = true;
+                    }
+                    else if (pk == WF_TOK_IDENT)
+                    {
+                        const uint64_t id_start = (uint64_t)tile->data[prev_idx];
+                        uint32_t out_off = 0u;
+                        uint8_t out_len = 0u;
+                        uint64_t id_end = id_start;
+                        const uint32_t status = wf_lex_ident_canon_cold(eng, id_start, len, &out_off, &out_len, &id_end);
+                        if (status == 2u)
+                        {
+                            tile->count = prev_idx;
+                            next = id_start;
+                        }
+                        else if (status == 1u)
+                        {
+                            tile->data[prev_idx] = out_off;
+                            tile->tok_len[prev_idx] = out_len;
+                            next = id_end;
+                        }
+                        else
+                        {
+                            next = id_end > pos ? id_end : step_end;
+                        }
+                        done = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if (!done)
+    {
+        if (c0 == '\\')
+        {
+            uint32_t cp_raw = 0u;
+            uint64_t end_raw = pos;
+            const int32_t ur = wf_char_parse_ucn_cold(src, pos, len, false, &cp_raw, &end_raw);
+            if (ur == 0)
+            {
+                uint32_t cp_spl = 0u;
+                uint64_t end_spl = pos;
+                if (wf_char_parse_ucn_cold(src, pos, len, true, &cp_spl, &end_spl) != 0 && wf_splice_rewrite_cold(eng, pos, false))
+                {
+                    next = pos;
+                }
+                else
+                {
+                    next = wf_lex_stray_cold(eng, pos);
+                }
+            }
+            else if (ur == -1)
+            {
+                wf_fail_cold(eng, wf_char_ucn_ident_err(cp_raw));
+                next = end_raw;
+            }
+            else
+            {
+                const uint32_t cls = wf_char_ident_cp(cp_raw, eng->pp_c99_ident);
+                if (cls == 2u)
+                {
+                    uint32_t out_off = 0u;
+                    uint8_t out_len = 0u;
+                    uint64_t id_end = pos;
+                    const uint32_t status = wf_lex_ident_canon_cold(eng, pos, len, &out_off, &out_len, &id_end);
+                    if (status == 2u)
+                    {
+                        next = pos;
+                    }
+                    else if (status == 1u)
+                    {
+                        const uint32_t idx = tile->count;
+                        tile->kind[idx] = WF_TOK_IDENT;
+                        tile->tok_len[idx] = out_len;
+                        tile->data[idx] = out_off;
+                        tile->count = idx + 1u;
+                        next = id_end;
+                    }
+                    else
+                    {
+                        next = id_end > pos ? id_end : end_raw;
+                    }
+                }
+                else if (cls == 1u)
+                {
+                    const uint32_t idx = tile->count;
+                    tile->kind[idx] = WF_TOK_STRAY;
+                    tile->tok_len[idx] = (uint8_t)(end_raw - pos);
+                    tile->data[idx] = (uint32_t)pos;
+                    tile->count = idx + 1u;
+                    eng->saw_stray = true;
+                    next = end_raw;
+                }
+                else
+                {
+                    wf_fail_cold(eng, "universal character name is not valid in an identifier");
+                    next = end_raw;
+                }
+            }
+        }
+        else
+        {
+            uint32_t dn = 0u;
+            const uint32_t cp = wf_char_utf8_decode(src, pos, len, &dn);
+            if (dn == 0u)
+            {
+                next = wf_lex_stray_cold(eng, pos);
+            }
+            else
+            {
+                const uint32_t cls = wf_char_ident_cp(cp, eng->pp_c99_ident);
+                if (cls == 2u)
+                {
+                    uint32_t out_off = 0u;
+                    uint8_t out_len = 0u;
+                    uint64_t id_end = pos;
+                    const uint32_t status = wf_lex_ident_canon_cold(eng, pos, len, &out_off, &out_len, &id_end);
+                    if (status == 2u)
+                    {
+                        next = pos;
+                    }
+                    else if (status == 1u)
+                    {
+                        const uint32_t idx = tile->count;
+                        tile->kind[idx] = WF_TOK_IDENT;
+                        tile->tok_len[idx] = out_len;
+                        tile->data[idx] = out_off;
+                        tile->count = idx + 1u;
+                        next = id_end;
+                    }
+                    else
+                    {
+                        next = id_end > pos ? id_end : (pos + dn);
+                    }
+                }
+                else
+                {
+                    wf_fail_cold(eng, cls == 1u ? "character is not allowed at the start of an identifier"
+                                                : "character is not allowed in an identifier");
+                    next = pos + dn;
+                }
+            }
+        }
+    }
+    return next;
+}
+
 // Single preserve_most full-O3 warm handler for #, multi-chunk ", escaped ', \, // (outside hot .text!).
 BUSTER_WF_PRESERVE_WARM_FE
 static uint64_t wf_consume_special_rare(WfEngine* eng, uint64_t pos)
@@ -7105,6 +8497,10 @@ static uint64_t wf_consume_special_rare(WfEngine* eng, uint64_t pos)
     else if (c0 == '\\' && (src[pos + 1u] == '\n' || (src[pos + 1u] == '\r' && src[pos + 2u] == '\n')))
     {
         next = wf_splice_join_tokens_cold(eng, pos, pos + (src[pos + 1u] == '\r' ? 3u : 2u));
+    }
+    else if (c0 >= 0x80u || c0 == '\\')
+    {
+        next = wf_lex_ucn_utf8_cold(eng, pos);
     }
     else
     {
@@ -8362,6 +9758,46 @@ static uint32_t wf_lex_tile_end_prefix_cold(WfEngine* eng, uint32_t count)
 // next tile) would do so again forever: it stops, as at a directive, so that the tile is processed and the next one
 // starts with room. Out of line, so that wf_lex_tile keeps its 64-byte slots and the hot front end after it keeps its
 // place in the page.
+// A tile that filled up right before a non-ASCII byte or UCN backslash: if the last token ends right at lex_pos
+// and may continue into that UCN/UTF-8 sequence (identifier or pp-number), take it back for the next tile (#5915).
+BUSTER_WF_PRESERVE_TAIL_COLD
+static uint32_t wf_lex_tile_end_ucn_cold(WfEngine* eng, uint32_t count)
+{
+    WfTile* const tile = eng->tile;
+    const uint8_t* const src = eng->src;
+    const uint64_t lp = eng->lex_pos;
+    uint32_t result = count;
+    if (count > eng->lex_start_count && lp < (uint64_t)eng->cur_src_end)
+    {
+        const uint32_t last = count - 1u;
+        const uint8_t lk = tile->kind[last];
+        uint64_t end = 0u;
+        if (lk == WF_TOK_IDENT || lk == WF_TOK_INT)
+        {
+            end = (uint64_t)wf_tile_word_end(eng, tile, last);
+        }
+        else if (lk == WF_TOK_DOT || lk == WF_TOK_PLUS || lk == WF_TOK_MINUS)
+        {
+            end = (uint64_t)tile->data[last] + (uint64_t)tile->tok_len[last];
+        }
+        if (end == lp)
+        {
+            uint32_t t = last;
+            uint64_t tstart = (uint64_t)tile->data[t];
+            while (t > eng->lex_start_count && wf_lex_piece_joins(src, tile->kind, tile->tok_len, tile->data, eng->lex_start_count, t - 1u, tstart))
+            {
+                t -= 1u;
+                tstart = (uint64_t)tile->data[t];
+            }
+            eng->lex_pos = tstart;
+            eng->lex_stopped_at_dir = t == eng->lex_start_count;
+            tile->count = t;
+            result = t;
+        }
+    }
+    return result;
+}
+
 BUSTER_WF_PRESERVE_FE_COLD
 static uint32_t wf_lex_tile_end_cold(WfEngine* eng, uint32_t count, uint64_t round_pos)
 {
@@ -8391,6 +9827,11 @@ static uint32_t wf_lex_tile_end_cold(WfEngine* eng, uint32_t count, uint64_t rou
             tile->kind[result - 1u] = WF_TOK_LBRACE;
             tile->tok_len[result - 1u] = 2u;
             eng->lex_pos = lp + 1u;
+        }
+        else if (BUSTER_UNLIKELY(next >= 0x80u || (next == '\\' && lp + 1u < (uint64_t)eng->cur_src_end &&
+                                                   (eng->src[lp + 1u] == 'u' || eng->src[lp + 1u] == 'U'))))
+        {
+            result = wf_lex_tile_end_ucn_cold(eng, result);
         }
     }
     return result;

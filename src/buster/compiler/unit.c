@@ -1770,7 +1770,7 @@ static void wf_engine_destroy(WfEngine* eng)
 BUSTER_WF_COLD
 static uint64_t wf_predef_cfg_hash_cold(const WfEngine* eng)
 {
-    uint64_t h = UINT64_C(0xcbf29ce484222325) ^ (eng->pp_strict_ansi ? UINT64_C(1) : UINT64_C(0));
+    uint64_t h = UINT64_C(0xcbf29ce484222325) ^ (eng->pp_strict_ansi ? UINT64_C(1) : UINT64_C(0)) ^ (eng->pp_c99_ident ? UINT64_C(2) : UINT64_C(0));
 #if BUSTER_WF_OPT
     if (eng->opt != NULL && eng->opt->cfg.opt_active)
     {
@@ -5941,7 +5941,7 @@ BUSTER_WF_COLD
 static uint64_t wf_pre_config_print(const WfEngine* eng)
 {
     uint64_t h = (uint64_t)eng->inc_dir_count | ((uint64_t)eng->cli_define_count << 16) | ((uint64_t)eng->cli_undef_count << 32) |
-                 ((uint64_t)eng->pp_strict_ansi << 48) | ((uint64_t)eng->pp_nostdinc << 49);
+                 ((uint64_t)eng->pp_strict_ansi << 48) | ((uint64_t)eng->pp_nostdinc << 49) | ((uint64_t)eng->pp_c99_ident << 50);
     h = (h ^ ((uint64_t)eng->inc_quote_count | ((uint64_t)eng->inc_isystem_count << 16) | ((uint64_t)eng->inc_after_count << 32))) * UINT64_C(0x9e3779b97f4a7c15);
     for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
     {

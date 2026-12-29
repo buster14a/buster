@@ -3107,7 +3107,7 @@ static inline uint32_t wf_str_lit_char_width(const WfEngine* eng, uint32_t d0)
         if (d0 >= 2u)
         {
             const uint8_t c2 = eng->src[d0 - 2u];
-            prev_ok = !((c2 >= 'a' && c2 <= 'z') || (c2 >= 'A' && c2 <= 'Z') || (c2 >= '0' && c2 <= '9') || c2 == '_');
+            prev_ok = c2 < 0x80u && !((c2 >= 'a' && c2 <= 'z') || (c2 >= 'A' && c2 <= 'Z') || (c2 >= '0' && c2 <= '9') || c2 == '_');
         }
         if (prev_ok && (prev_c == 'L' || prev_c == 'U'))
         {
@@ -3148,7 +3148,7 @@ static uint8_t wf_str_lit_prefix(const WfEngine* eng, uint32_t d0)
     else if (d0 >= 2u && eng->src[d0 - 1u] == '8' && eng->src[d0 - 2u] == 'u')
     {
         const uint8_t c3 = d0 >= 3u ? eng->src[d0 - 3u] : 0u;
-        const bool ident = (c3 >= 'a' && c3 <= 'z') || (c3 >= 'A' && c3 <= 'Z') || (c3 >= '0' && c3 <= '9') || c3 == '_';
+        const bool ident = c3 >= 0x80u || (c3 >= 'a' && c3 <= 'z') || (c3 >= 'A' && c3 <= 'Z') || (c3 >= '0' && c3 <= '9') || c3 == '_';
         result = ident ? 0u : (uint8_t)'8';
     }
     return result;

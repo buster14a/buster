@@ -1030,11 +1030,27 @@ static void wf_t1s_grow_cold(WfEngine* eng)
     }
 }
 
+// Zero-extends a 1..8B key whose first byte has bit 7 set (a UTF-8 identifier) for T1M, which steals no key bits.
+static inline __m256i wf_t1s_hi_vec(uint64_t k)
+{
+    return _mm256_zextsi128_si256(_mm_cvtsi64_si128((long long)k));
+}
+
 BUSTER_WF_WARM_FE
 static uint64_t wf_t1s_intern_8_cold(WfEngine* restrict eng, uint32_t len, uint64_t k, uint32_t h32)
 {
     uint64_t result = 0u;
     bool done = false;
+    if (BUSTER_UNLIKELY((k & UINT64_C(0x80)) != 0u))
+    {
+        const __m256i vk = wf_t1s_hi_vec(k);
+        const WfT1Entry* const e = wf_t1_intern_24_entry_cold(eng, len, vk, wf_t1_hash24_ymm(vk));
+        if (e != NULL)
+        {
+            result = (uint64_t)e->data | ((uint64_t)e->kind << 32) | ((e->gen & 0x8000u) != 0u ? (UINT64_C(1) << 63) : 0u);
+        }
+        done = true;
+    }
     while (!done)
     {
         WfT1Set8* const sets = eng->t1s_sets;
@@ -1161,8 +1177,14 @@ static uint64_t wf_t1s_intern_8_cold(WfEngine* restrict eng, uint32_t len, uint6
 BUSTER_WF_WARM_FE
 static uint32_t wf_t1s_lookup_ro(const WfEngine* restrict eng, uint64_t k, const uint8_t* restrict p, uint32_t len, uint32_t h32)
 {
-    uint32_t result;
+    uint32_t result = 0u;
     bool done = false;
+    if (BUSTER_UNLIKELY((k & UINT64_C(0x80)) != 0u))
+    {
+        const __m256i vk = wf_t1s_hi_vec(k);
+        result = wf_t1_lookup_ro(eng, vk, p, len, wf_t1_hash24_ymm(vk));
+        done = true;
+    }
     const WfT1Set8* const sets = eng->t1s_sets;
     const uint32_t mask = eng->t1s_mask;
     uint32_t sidx = (h32 >> (32u - eng->t1s_shift)) & mask;
@@ -1206,10 +1228,16 @@ static uint32_t wf_t1s_lookup_ro(const WfEngine* restrict eng, uint64_t k, const
 BUSTER_WF_WARM_FE
 static void wf_t1s_update_kind(WfEngine* restrict eng, uint64_t k, uint32_t h32, uint32_t len, uint32_t id, uint8_t kind, bool dyn_line)
 {
+    bool done = false;
+    if (BUSTER_UNLIKELY((k & UINT64_C(0x80)) != 0u))
+    {
+        const __m256i vk = wf_t1s_hi_vec(k);
+        wf_t1_update_kind(eng, vk, wf_t1_hash24_ymm(vk), len, id, kind, dyn_line);
+        done = true;
+    }
     kind = wf_t1_store_kind(eng, id, kind);
     const uint64_t kstore = dyn_line ? (k | UINT64_C(0x80)) : k;
     const uint64_t dk = (uint64_t)id | ((uint64_t)kind << 32) | ((uint64_t)len << 40);
-    bool done = false;
     while (!done)
     {
         WfT1Set8* const sets = eng->t1s_sets;
@@ -2694,7 +2722,7 @@ static uint64_t wf_define_streak_batch(WfEngine* restrict eng, uint64_t pos0, ui
             const uint64_t is_id_start = (uint64_t)wf_name_start_mask(v);
             const uint64_t stop = ~(uint64_t)wf_name_mask(v);
             const uint32_t nlen = (uint32_t)_tzcnt_u64(stop);
-            if (BUSTER_UNLIKELY((is_id_start & 1u) == 0u)) // no name, or one that is no identifier (#6340)
+            if (BUSTER_UNLIKELY((is_id_start & 1u) == 0u || src[q + nlen] >= 0x80u)) // no name, UTF-8 name, or not an identifier (#6340)
             {
                 streak_alive = false;
                 break;
@@ -2982,8 +3010,24 @@ static inline __attribute__((always_inline)) void wf_intern_t1s_miss_body(
     const __m256i vclr80 = _mm256_set1_epi64x((long long)~UINT64_C(0x80));
     const __m256i vzero = _mm256_setzero_si256();
     const __m256i vkb = _mm256_set1_epi64x((long long)k);
+    bool done = false;
+    if (BUSTER_UNLIKELY((k & UINT64_C(0x80)) != 0u))
+    {
+        const __m256i vk = wf_t1s_hi_vec(k);
+        const WfT1Entry* const e = wf_t1_intern_24_entry_cold(eng, l, vk, wf_t1_hash24_ymm(vk));
+        if (e != NULL)
+        {
+            datas[idx] = e->data;
+            kinds[idx] = e->kind;
+            if (BUSTER_UNLIKELY((e->gen & 0x8000u) != 0u))
+            {
+                wf_tile_record_dyn_line_cold(eng, seg_base + idx, src_off);
+            }
+        }
+        done = true;
+    }
 
-    for (;;)
+    while (!done)
     {
         const uint32_t home_sidx = sidx;
         uint32_t hit_w = 4u;
@@ -4450,7 +4494,8 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
             // touch is a name and a number that starts with a dot (`a.5fx`, #6198): that number keeps its place as a
             // WF_TOK_SPELL until wf_spell_number_cold.
             const uint64_t before = wf_spl_skip_back(src, off0, eng->cur_src_start);
-            const bool touches = spelling[0] == '.' && before > eng->cur_src_start && wf_ident_char_lut[src[before - 1u]] != 0u;
+            const bool touches = spelling[0] == '.' && before > eng->cur_src_start &&
+                                 (wf_ident_char_lut[src[before - 1u]] != 0u || src[before - 1u] >= 0x80u);
             kinds[first] = touches ? WF_TOK_SPELL : WF_TOK_PP_NUMBER;
             datas[first] = touches ? off0 : wf_intern_one(eng, spelling, flen, NULL);
             lens[first] = (uint8_t)(flen < 255u ? flen : 255u);

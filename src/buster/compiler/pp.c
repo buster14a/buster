@@ -5940,6 +5940,18 @@ static uint32_t wf_pp_spell_stray_cold(const WfEngine* eng, uint32_t off, uint8_
                 p = wf_spl_skip(src, p + 1u, len);
             }
         }
+        else if (src[off] == '\\')
+        {
+            uint32_t ucp = 0u;
+            uint64_t uend = (uint64_t)off;
+            if (wf_char_parse_ucn_cold(src, (uint64_t)off, len, false, &ucp, &uend) == 1)
+            {
+                const uint32_t ulen = (uint32_t)(uend - (uint64_t)off);
+                const uint32_t cp = ulen < cap ? ulen : cap;
+                memcpy(dst, src + off, cp);
+                n = cp;
+            }
+        }
     }
     return n;
 }
@@ -5998,6 +6010,184 @@ static uint32_t wf_pp_lex_stray_cold(WfEngine* eng, const uint8_t* buf, uint32_t
             eng->saw_stray = true;
         }
     }
+    return n;
+}
+
+// Scans, canonicalizes, and interns an identifier starting at buf[start, len) containing UCNs or UTF-8 (#5915).
+BUSTER_WF_COLD
+static bool wf_pp_lex_ident_canon_cold(WfEngine* eng, const uint8_t* buf, uint32_t start, uint32_t len,
+                                       uint32_t cur_off, uint8_t fl, uint32_t* io_p, WfPpTok* out_tok)
+{
+    bool ok = false;
+    uint8_t cbuf[256];
+    uint64_t id_end = (uint64_t)start;
+    bool had_ucn = false;
+    uint32_t need = 0u;
+    const uint32_t w = wf_char_canon_ident_cold(eng, buf, (uint64_t)start, (uint64_t)len, false, cbuf, (uint32_t)sizeof(cbuf), &id_end, &had_ucn, &need);
+    *io_p = (uint32_t)id_end;
+    if (!eng->failed && need > 0u)
+    {
+        uint64_t baked = 0u;
+        if (need <= (uint32_t)sizeof(cbuf))
+        {
+            baked = wf_pp_intern_baked(eng, cbuf, w);
+        }
+        else
+        {
+            uint8_t* const dyn = (uint8_t*)malloc(need);
+            if (dyn == NULL)
+            {
+                wf_fail_cold(eng, "out of memory for identifier");
+            }
+            else
+            {
+                uint32_t need2 = 0u;
+                const uint32_t w2 = wf_char_canon_ident_cold(eng, buf, (uint64_t)start, (uint64_t)len, false, dyn, need, &id_end, &had_ucn, &need2);
+                if (!eng->failed)
+                {
+                    baked = wf_pp_intern_baked(eng, dyn, w2);
+                }
+                free(dyn);
+            }
+        }
+        if (!eng->failed)
+        {
+            const uint32_t id = (uint32_t)baked;
+            const uint8_t k = (uint8_t)(baked >> 32);
+            *out_tok = (WfPpTok){ .kind = k, .len = (uint8_t)(need < 255u ? need : 255u), .flags = fl, .hs_len = 0u, .data = id, .src_off = cur_off, .hs_off = 0u };
+            ok = true;
+        }
+    }
+    return ok;
+}
+
+// Scans and canonicalizes a pp-number starting at buf[start, len) containing UCNs or UTF-8 into WF_TOK_PP_NUMBER (#5915).
+BUSTER_WF_COLD
+static WfPpTok wf_pp_lex_ppnum_ucn_cold(WfEngine* eng, const uint8_t* buf, uint32_t start, uint32_t len,
+                                        uint32_t cur_off, uint8_t fl, uint32_t* io_p)
+{
+    WfPpTok tok = { .kind = WF_TOK_PP_NUMBER, .len = 0u, .flags = fl, .hs_len = 0u, .data = 0u, .src_off = cur_off, .hs_off = 0u };
+    uint8_t nbuf[256];
+    uint64_t num_end = (uint64_t)start;
+    uint32_t need = 0u;
+    const uint32_t nw = wf_char_canon_ppnum_cold(eng, buf, (uint64_t)start, (uint64_t)len, nbuf, (uint32_t)sizeof(nbuf), &num_end, &need);
+    *io_p = (uint32_t)num_end;
+    if (!eng->failed && need > 0u)
+    {
+        uint32_t id = 0u;
+        if (need <= (uint32_t)sizeof(nbuf))
+        {
+            id = wf_pp_intern_raw(eng, nbuf, nw);
+        }
+        else
+        {
+            uint8_t* const dyn = (uint8_t*)malloc(need);
+            if (dyn == NULL)
+            {
+                wf_fail_cold(eng, "out of memory for pp-number");
+            }
+            else
+            {
+                uint32_t need2 = 0u;
+                const uint32_t nw2 = wf_char_canon_ppnum_cold(eng, buf, (uint64_t)start, (uint64_t)len, dyn, need, &num_end, &need2);
+                if (!eng->failed)
+                {
+                    id = wf_pp_intern_raw(eng, dyn, nw2);
+                }
+                free(dyn);
+            }
+        }
+        tok.len = (uint8_t)(need < 255u ? need : 255u);
+        tok.data = id;
+    }
+    return tok;
+}
+
+// Handles standalone '\\' or non-ASCII byte at buf[p, len) in wf_pp_lex_buffer_cold (#5915).
+BUSTER_WF_COLD
+static uint32_t wf_pp_lex_nonascii_cold(WfEngine* eng, const uint8_t* buf, uint32_t p, uint32_t len, uint32_t cur_off,
+                                        uint8_t fl, WfPpTok* out, uint32_t out_cap, uint32_t n, uint32_t* out_step)
+{
+    const uint8_t c = buf[p];
+    uint32_t step = 1u;
+    if (c == '\\')
+    {
+        uint32_t cp = 0u;
+        uint64_t uend = (uint64_t)p;
+        const int32_t ur = wf_char_parse_ucn_cold(buf, (uint64_t)p, (uint64_t)len, false, &cp, &uend);
+        if (ur == 0)
+        {
+            n = wf_pp_lex_stray_cold(eng, buf, p, len, cur_off, fl, out, out_cap, n);
+        }
+        else if (ur == -1)
+        {
+            wf_fail_cold(eng, wf_char_ucn_ident_err(cp));
+            step = (uint32_t)(uend - (uint64_t)p);
+        }
+        else
+        {
+            const uint32_t cls = wf_char_ident_cp(cp, eng->pp_c99_ident);
+            if (cls == 2u)
+            {
+                uint32_t np = p;
+                WfPpTok tok;
+                if (wf_pp_lex_ident_canon_cold(eng, buf, p, len, cur_off, fl, &np, &tok) && n < out_cap)
+                {
+                    out[n++] = tok;
+                }
+                step = np > p ? (np - p) : (uint32_t)(uend - (uint64_t)p);
+            }
+            else if (cls == 1u)
+            {
+                const uint32_t ulen = (uint32_t)(uend - (uint64_t)p);
+                if (n < out_cap)
+                {
+                    const uint32_t off = wf_src_arena_copy_literal_cold(eng, buf + p, ulen, 0u);
+                    if (!eng->failed)
+                    {
+                        out[n++] = (WfPpTok){ .kind = WF_TOK_STRAY, .len = (uint8_t)ulen, .flags = fl, .hs_len = 0u, .data = off, .src_off = cur_off, .hs_off = 0u };
+                        eng->saw_stray = true;
+                    }
+                }
+                step = ulen;
+            }
+            else
+            {
+                wf_fail_cold(eng, "universal character name is not valid in an identifier");
+                step = (uint32_t)(uend - (uint64_t)p);
+            }
+        }
+    }
+    else
+    {
+        uint32_t dn = 0u;
+        const uint32_t cp = wf_char_utf8_decode(buf, (uint64_t)p, (uint64_t)len, &dn);
+        if (dn == 0u)
+        {
+            n = wf_pp_lex_stray_cold(eng, buf, p, len, cur_off, fl, out, out_cap, n);
+        }
+        else
+        {
+            const uint32_t cls = wf_char_ident_cp(cp, eng->pp_c99_ident);
+            if (cls == 2u)
+            {
+                uint32_t np = p;
+                WfPpTok tok;
+                if (wf_pp_lex_ident_canon_cold(eng, buf, p, len, cur_off, fl, &np, &tok) && n < out_cap)
+                {
+                    out[n++] = tok;
+                }
+                step = np > p ? (np - p) : dn;
+            }
+            else
+            {
+                wf_fail_cold(eng, cls == 1u ? "character is not allowed at the start of an identifier"
+                                            : "character is not allowed in an identifier");
+                step = dn;
+            }
+        }
+    }
+    *out_step = step;
     return n;
 }
 
@@ -6111,6 +6301,27 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
             }
             const uint32_t s = p;
             p = wf_name_end_padded(buf, p, len);
+            if (BUSTER_UNLIKELY(p < len && (buf[p] >= 0x80u || buf[p] == '\\')))
+            {
+                uint32_t cp = 0u;
+                uint64_t uend = (uint64_t)p;
+                const int32_t st = wf_char_ident_step_cold(buf, (uint64_t)p, (uint64_t)len, eng->pp_c99_ident, false, false, &cp, &uend);
+                if (st == -1)
+                {
+                    wf_fail_cold(eng, wf_char_ucn_ident_err(cp));
+                    p = (uint32_t)uend;
+                    continue;
+                }
+                if (st == 1)
+                {
+                    WfPpTok tok;
+                    if (wf_pp_lex_ident_canon_cold(eng, buf, s, len, cur_off, fl, &p, &tok))
+                    {
+                        out[n++] = tok;
+                    }
+                    continue;
+                }
+            }
             const uint32_t ilen = p - s;
             const uint64_t baked = wf_pp_intern_baked_padded(eng, buf + s, ilen);
             const uint32_t id = (uint32_t)baked;
@@ -6123,19 +6334,20 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
         {
             const uint32_t s = p;
             p += 1u;
-            if (BUSTER_LIKELY(p >= len || (wf_ident_char_lut[buf[p]] == 0u && buf[p] != '.')))
+            if (BUSTER_LIKELY(p >= len || (wf_ident_char_lut[buf[p]] == 0u && buf[p] != '.' && buf[p] < 0x80u && buf[p] != '\\')))
             {
                 out[n++] = (WfPpTok){ .kind = WF_TOK_INT, .len = 1u, .flags = fl, .hs_len = 0u, .data = (uint32_t)(c - '0'), .src_off = cur_off, .hs_off = 0u };
                 continue;
             }
             if (c != '0' && (uint8_t)(buf[p] - '0') <= 9u &&
-                (p + 1u >= len || (wf_ident_char_lut[buf[p + 1u]] == 0u && buf[p + 1u] != '.')))
+                (p + 1u >= len || (wf_ident_char_lut[buf[p + 1u]] == 0u && buf[p + 1u] != '.' && buf[p + 1u] < 0x80u && buf[p + 1u] != '\\')))
             {
                 const uint32_t val2 = (uint32_t)(c - '0') * 10u + (uint32_t)(buf[p] - '0');
                 p += 1u;
                 out[n++] = (WfPpTok){ .kind = WF_TOK_INT, .len = 2u, .flags = fl, .hs_len = 0u, .data = val2, .src_off = cur_off, .hs_off = 0u };
                 continue;
             }
+            bool num_ucn = false;
             while (p < len)
             {
                 const uint8_t ch = buf[p];
@@ -6148,12 +6360,23 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
                 {
                     p += 1u;
                 }
+                else if (ch >= 0x80u || ch == '\\')
+                {
+                    uint32_t cp = 0u;
+                    uint64_t uend = (uint64_t)p;
+                    if (wf_char_ident_step_cold(buf, (uint64_t)p, (uint64_t)len, eng->pp_c99_ident, false, false, &cp, &uend) != 0)
+                    {
+                        num_ucn = true;
+                    }
+                    break;
+                }
                 else
                 {
                     break;
                 }
             }
-            out[n++] = wf_pp_parse_num_tok_cold(eng, buf + s, p - s, cur_off, fl);
+            out[n++] = num_ucn ? wf_pp_lex_ppnum_ucn_cold(eng, buf, s, len, cur_off, fl, &p)
+                               : wf_pp_parse_num_tok_cold(eng, buf + s, p - s, cur_off, fl);
             continue;
         }
 
@@ -6161,6 +6384,7 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
         {
             const uint32_t s = p;
             p += 1u;
+            bool num_ucn = false;
             while (p < len)
             {
                 const uint8_t ch = buf[p];
@@ -6173,12 +6397,23 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
                 {
                     p += 1u;
                 }
+                else if (ch >= 0x80u || ch == '\\')
+                {
+                    uint32_t cp = 0u;
+                    uint64_t uend = (uint64_t)p;
+                    if (wf_char_ident_step_cold(buf, (uint64_t)p, (uint64_t)len, eng->pp_c99_ident, false, false, &cp, &uend) != 0)
+                    {
+                        num_ucn = true;
+                    }
+                    break;
+                }
                 else
                 {
                     break;
                 }
             }
-            out[n++] = wf_pp_parse_num_tok_cold(eng, buf + s, p - s, cur_off, fl);
+            out[n++] = num_ucn ? wf_pp_lex_ppnum_ucn_cold(eng, buf, s, len, cur_off, fl, &p)
+                               : wf_pp_parse_num_tok_cold(eng, buf + s, p - s, cur_off, fl);
             continue;
         }
 
@@ -6204,6 +6439,14 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
             }
 
             p = (uint32_t)endq;
+            continue;
+        }
+
+        if (BUSTER_UNLIKELY(c >= 0x80u || c == '\\'))
+        {
+            uint32_t nstep = 1u;
+            n = wf_pp_lex_nonascii_cold(eng, buf, p, len, cur_off, fl, out, out_cap, n, &nstep);
+            p += nstep;
             continue;
         }
 
@@ -6647,8 +6890,8 @@ static uint32_t wf_pp_str_prefix_cold(const WfEngine* eng, uint32_t soff, uint8_
         const uint8_t c1 = src[soff - 1u];
         const uint8_t c2 = src[soff - 2u];
         const uint8_t c3 = src[soff - 3u];
-        const bool id2 = wf_ident_char_lut[c2] != 0u;
-        const bool id3 = wf_ident_char_lut[c3] != 0u;
+        const bool id2 = wf_ident_char_lut[c2] != 0u || c2 >= 0x80u;
+        const bool id3 = wf_ident_char_lut[c3] != 0u || c3 >= 0x80u;
         if ((c1 == 'L' || c1 == 'U' || c1 == 'u') && !id2)
         {
             dst[0] = c1;
@@ -6831,6 +7074,11 @@ static bool wf_pp_paste_text_cold(WfEngine* eng, const WfPpTok* lhs, const WfPpT
         }
 #else
         const uint32_t nt = wf_pp_lex_buffer_cold(eng, buf, total, lhs->src_off, false, tmp, 4u);
+        if (BUSTER_UNLIKELY((lhs->kind == WF_TOK_STRAY || rhs->kind == WF_TOK_STRAY) &&
+                            !eng->failed && (nt != 1u || tmp[0].kind == WF_TOK_STRAY)))
+        {
+            wf_fail_cold(eng, "pasting formed an invalid preprocessing token");
+        }
 #endif
         if (nt > 0u)
         {
@@ -6885,17 +7133,24 @@ static WfPpTok wf_pp_paste_pair_cold(WfEngine* eng, const WfPpTok* lhs, const Wf
         {
             const uint8_t lk = lhs->kind;
             const uint8_t rk = rhs->kind;
+            const bool lhs_id = (lk == WF_TOK_IDENT || lk == WF_TOK_MACRO_IDENT || (lk >= WF_TOK_KW_FIRST && lk <= WF_TOK_KW_LAST));
+            const bool rhs_id = (rk == WF_TOK_IDENT || rk == WF_TOK_MACRO_IDENT || rk == WF_TOK_PP_NUMBER || (rk >= WF_TOK_KW_FIRST && rk <= WF_TOK_KW_LAST));
             if (BUSTER_UNLIKELY(lk == WF_TOK_STRAY || rk == WF_TOK_STRAY))
             {
                 const WfPpTok* const st = lk == WF_TOK_STRAY ? lhs : rhs;
                 const uint32_t off = st->data;
                 const uint8_t c = off < eng->src_arena_cap ? eng->src[off] : (uint8_t)'?';
-                wf_fail_cold(eng, wf_stray_reason(c));
-                result = *st;
-                done = true;
+                // Allow `\` + `u00e9` (forming a UCN) or ident/number + `\u0300` (continuation UCN) to paste via text (#5915).
+                const bool can_paste_stray = (lk == WF_TOK_STRAY && rk != WF_TOK_STRAY && c == '\\') ||
+                                             (rk == WF_TOK_STRAY && lk != WF_TOK_STRAY && c == '\\' &&
+                                              (lhs_id || lk == WF_TOK_INT || lk == WF_TOK_PP_NUMBER));
+                if (!can_paste_stray)
+                {
+                    wf_fail_cold(eng, wf_stray_reason(c));
+                    result = *st;
+                    done = true;
+                }
             }
-            const bool lhs_id = (lk == WF_TOK_IDENT || lk == WF_TOK_MACRO_IDENT || (lk >= WF_TOK_KW_FIRST && lk <= WF_TOK_KW_LAST));
-            const bool rhs_id = (rk == WF_TOK_IDENT || rk == WF_TOK_MACRO_IDENT || rk == WF_TOK_PP_NUMBER || (rk >= WF_TOK_KW_FIRST && rk <= WF_TOK_KW_LAST));
             if (!done && BUSTER_LIKELY(lhs_id && (rhs_id || rk == WF_TOK_INT) && lhs->data < BUSTER_WF_MAX_IDENTS))
             {
                 uint8_t buf[256];
@@ -9409,6 +9664,274 @@ static inline __attribute__((always_inline)) bool wf_pp_parens_split(const uint8
     return n <= 64u ? split : wf_pp_events_divide_args(kinds, n, false);
 }
 
+// Emits a canonicalized UTF-8 identifier (ptr, ilen) into the macro replacement list pool, binding a matching macro
+// parameter (including `#` stringification and `##` paste raw-arg flags) or interning the identifier (#5915).
+// Returns true if token pool exhaustion aborted the body parse.
+BUSTER_WF_COLD
+static bool wf_pp_body_emit_ident_cold(
+    WfEngine* eng, const uint8_t* work, const uint8_t* ptr, uint32_t ilen, uint8_t fl,
+    const uint32_t* param_off, const uint16_t* param_len, uint32_t param_count, int32_t va_param_idx,
+    uint32_t tstart, uint32_t* io_tw, uint32_t tok_cap, WfMacro* m, bool* io_body_has_line,
+    uint16_t* io_raw_pmask, uint16_t* io_nonraw_pmask)
+{
+    bool aborted = false;
+    int32_t pmatch = -1;
+    if (va_param_idx >= 0 && ilen == 11u && memcmp(ptr, "__VA_ARGS__", 11u) == 0)
+    {
+        pmatch = va_param_idx;
+    }
+    else
+    {
+        for (uint32_t pi = 0u; pi < param_count; pi += 1u)
+        {
+            if (param_len[pi] == ilen)
+            {
+                const uint32_t poff = param_off[pi];
+                const uint8_t* const pstr = (poff & UINT32_C(0x80000000)) != 0u
+                                                ? (eng->src_arena + (poff & UINT32_C(0x7fffffff)))
+                                                : (work + poff);
+                if (memcmp(pstr, ptr, ilen) == 0)
+                {
+                    pmatch = (int32_t)pi;
+                    break;
+                }
+            }
+        }
+    }
+    uint8_t* const tk = eng->pp_tok_kind;
+    uint8_t* const tl = eng->pp_tok_len;
+    uint8_t* const tfl = eng->pp_tok_flags;
+    uint32_t* const td = eng->pp_tok_data;
+    uint32_t tw = *io_tw;
+    if (pmatch >= 0)
+    {
+        m->flags |= BUSTER_WF_MAC_USES_PARAMS;
+        if (tw > tstart && tk[tw - 1u] == WF_TOK_PP_STR)
+        {
+            tk[tw - 1u] = WF_TOK_PP_PARAM;
+            tl[tw - 1u] = 0u;
+            tfl[tw - 1u] |= BUSTER_WF_PP_PARAM_STR;
+            td[tw - 1u] = (uint32_t)pmatch;
+            if (pmatch < 16)
+            {
+                *io_raw_pmask |= (uint16_t)(1u << (uint32_t)pmatch);
+            }
+        }
+        else if (BUSTER_UNLIKELY(tw >= tok_cap))
+        {
+            wf_fail_cold(eng, "macro token pool exhausted");
+            aborted = true;
+        }
+        else
+        {
+            const bool prev_paste = (tw > tstart && tk[tw - 1u] == WF_TOK_PP_PASTE);
+            tk[tw] = WF_TOK_PP_PARAM;
+            tl[tw] = 0u;
+            tfl[tw] = (uint8_t)(fl | (prev_paste ? BUSTER_WF_PP_PARAM_RAW : 0u));
+            td[tw] = (uint32_t)pmatch;
+            if (pmatch < 16)
+            {
+                if (prev_paste)
+                {
+                    *io_raw_pmask |= (uint16_t)(1u << (uint32_t)pmatch);
+                }
+                else
+                {
+                    *io_nonraw_pmask |= (uint16_t)(1u << (uint32_t)pmatch);
+                }
+            }
+            tw += 1u;
+        }
+    }
+    else if (BUSTER_UNLIKELY(tw >= tok_cap))
+    {
+        wf_fail_cold(eng, "macro token pool exhausted");
+        aborted = true;
+    }
+    else
+    {
+        const uint64_t baked = wf_pp_intern_baked(eng, ptr, ilen);
+        const uint32_t iid = (uint32_t)baked;
+        uint8_t k = (uint8_t)(baked >> 32);
+        if (BUSTER_UNLIKELY(k == WF_TOK_MACRO_IDENT))
+        {
+            if (iid < BUSTER_WF_MAX_IDENTS)
+            {
+                if (eng->line_ident_id != 0u && iid == eng->line_ident_id)
+                {
+                    *io_body_has_line = true;
+                }
+                else if (eng->pp_has_line_macros)
+                {
+                    const uint32_t smid = eng->macro_of_ident[iid];
+                    if (smid != 0u && (eng->macros[smid].flags & BUSTER_WF_MAC_HAS_LINE) != 0u)
+                    {
+                        *io_body_has_line = true;
+                    }
+                }
+            }
+            k = wf_pp_base_kind_for_eng(eng, iid);
+        }
+        tk[tw] = k;
+        tl[tw] = (uint8_t)(ilen < 255u ? ilen : 255u);
+        tfl[tw] = fl;
+        td[tw] = iid;
+        tw += 1u;
+    }
+    *io_tw = tw;
+    return aborted;
+}
+
+// Scans, canonicalizes, and emits a UCN/UTF-8 identifier starting at bp[start, body_bytes) inside a macro body (#5915).
+BUSTER_WF_COLD
+static bool wf_pp_body_ident_canon_cold(
+    WfEngine* eng, const uint8_t* work, const uint8_t* bp, uint32_t start, uint32_t body_bytes, uint8_t fl,
+    uint32_t* io_p, const uint32_t* param_off, const uint16_t* param_len, uint32_t param_count, int32_t va_param_idx,
+    uint32_t tstart, uint32_t* io_tw, uint32_t tok_cap, WfMacro* m, bool* io_body_has_line,
+    uint16_t* io_raw_pmask, uint16_t* io_nonraw_pmask)
+{
+    bool aborted = false;
+    uint8_t cbuf[256];
+    uint64_t id_end = (uint64_t)start;
+    bool had_ucn = false;
+    uint32_t need = 0u;
+    const uint32_t w = wf_char_canon_ident_cold(eng, bp, (uint64_t)start, (uint64_t)body_bytes, false, cbuf, (uint32_t)sizeof(cbuf), &id_end, &had_ucn, &need);
+    *io_p = (uint32_t)id_end;
+    if (eng->failed)
+    {
+        aborted = true;
+    }
+    else if (need > 0u)
+    {
+        if (need <= (uint32_t)sizeof(cbuf))
+        {
+            aborted = wf_pp_body_emit_ident_cold(eng, work, cbuf, w, fl, param_off, param_len, param_count, va_param_idx,
+                                                 tstart, io_tw, tok_cap, m, io_body_has_line, io_raw_pmask, io_nonraw_pmask);
+        }
+        else
+        {
+            uint8_t* const dyn = (uint8_t*)malloc(need);
+            if (dyn == NULL)
+            {
+                wf_fail_cold(eng, "out of memory for identifier");
+                aborted = true;
+            }
+            else
+            {
+                uint32_t need2 = 0u;
+                const uint32_t w2 = wf_char_canon_ident_cold(eng, bp, (uint64_t)start, (uint64_t)body_bytes, false, dyn, need, &id_end, &had_ucn, &need2);
+                aborted = eng->failed || wf_pp_body_emit_ident_cold(eng, work, dyn, w2, fl, param_off, param_len, param_count, va_param_idx,
+                                                                    tstart, io_tw, tok_cap, m, io_body_has_line, io_raw_pmask, io_nonraw_pmask);
+                free(dyn);
+            }
+        }
+    }
+    return aborted;
+}
+
+// Handles standalone '\\' or non-ASCII byte at bp[p, body_bytes) inside a macro body (#5915).
+BUSTER_WF_COLD
+static bool wf_pp_body_nonascii_cold(
+    WfEngine* eng, const uint8_t* work, const uint8_t* bp, uint32_t p, uint32_t body_bytes, uint8_t fl,
+    uint32_t* out_step, const uint32_t* param_off, const uint16_t* param_len, uint32_t param_count, int32_t va_param_idx,
+    uint32_t tstart, uint32_t* io_tw, uint32_t tok_cap, WfMacro* m, bool* io_body_has_line,
+    uint16_t* io_raw_pmask, uint16_t* io_nonraw_pmask)
+{
+    bool aborted = false;
+    uint32_t step = 1u;
+    const uint8_t c = bp[p];
+    if (c == '\\')
+    {
+        uint32_t cp = 0u;
+        uint64_t uend = (uint64_t)p;
+        const int32_t ur = wf_char_parse_ucn_cold(bp, (uint64_t)p, (uint64_t)body_bytes, false, &cp, &uend);
+        if (ur == 0)
+        {
+            aborted = wf_pp_body_stray_cold(eng, bp, p, body_bytes, io_tw, tok_cap, fl);
+        }
+        else if (ur == -1)
+        {
+            wf_fail_cold(eng, wf_char_ucn_ident_err(cp));
+            aborted = true;
+            step = (uint32_t)(uend - (uint64_t)p);
+        }
+        else
+        {
+            const uint32_t cls = wf_char_ident_cp(cp, eng->pp_c99_ident);
+            if (cls == 2u)
+            {
+                uint32_t np = p;
+                aborted = wf_pp_body_ident_canon_cold(eng, work, bp, p, body_bytes, fl, &np, param_off, param_len, param_count,
+                                                      va_param_idx, tstart, io_tw, tok_cap, m, io_body_has_line, io_raw_pmask, io_nonraw_pmask);
+                step = np > p ? (np - p) : (uint32_t)(uend - (uint64_t)p);
+            }
+            else if (cls == 1u)
+            {
+                const uint32_t ulen = (uint32_t)(uend - (uint64_t)p);
+                const uint32_t tw = *io_tw;
+                if (BUSTER_UNLIKELY(tw >= tok_cap))
+                {
+                    wf_fail_cold(eng, "macro token pool exhausted");
+                    aborted = true;
+                }
+                else
+                {
+                    const uint32_t off = wf_src_arena_copy_literal_cold(eng, bp + p, ulen, 0u);
+                    if (eng->failed)
+                    {
+                        aborted = true;
+                    }
+                    else
+                    {
+                        eng->pp_tok_kind[tw] = WF_TOK_STRAY;
+                        eng->pp_tok_len[tw] = (uint8_t)ulen;
+                        eng->pp_tok_flags[tw] = fl;
+                        eng->pp_tok_data[tw] = off;
+                        *io_tw = tw + 1u;
+                        eng->saw_stray = true;
+                    }
+                }
+                step = ulen;
+            }
+            else
+            {
+                wf_fail_cold(eng, "universal character name is not valid in an identifier");
+                aborted = true;
+                step = (uint32_t)(uend - (uint64_t)p);
+            }
+        }
+    }
+    else
+    {
+        uint32_t dn = 0u;
+        const uint32_t cp = wf_char_utf8_decode(bp, (uint64_t)p, (uint64_t)body_bytes, &dn);
+        if (dn == 0u)
+        {
+            aborted = wf_pp_body_stray_cold(eng, bp, p, body_bytes, io_tw, tok_cap, fl);
+        }
+        else
+        {
+            const uint32_t cls = wf_char_ident_cp(cp, eng->pp_c99_ident);
+            if (cls == 2u)
+            {
+                uint32_t np = p;
+                aborted = wf_pp_body_ident_canon_cold(eng, work, bp, p, body_bytes, fl, &np, param_off, param_len, param_count,
+                                                      va_param_idx, tstart, io_tw, tok_cap, m, io_body_has_line, io_raw_pmask, io_nonraw_pmask);
+                step = np > p ? (np - p) : dn;
+            }
+            else
+            {
+                wf_fail_cold(eng, cls == 1u ? "character is not allowed at the start of an identifier"
+                                            : "character is not allowed in an identifier");
+                aborted = true;
+                step = dn;
+            }
+        }
+    }
+    *out_step = step;
+    return aborted;
+}
+
 BUSTER_WF_WARM_FE
 static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_work_in)
 {
@@ -9540,11 +10063,69 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                     }
                     break;
                 }
-                if (wf_pp_is_ident_start(work[p]))
+                if (wf_pp_is_ident_start(work[p]) || work[p] >= 0x80u || work[p] == '\\')
                 {
                     const uint32_t ps = p;
-                    p = wf_name_end_padded(work, p, wlen);
-                    const uint32_t plen = p - ps;
+                    uint32_t stored_off = ps;
+                    uint32_t plen = 0u;
+                    const uint8_t* pbytes = work + ps;
+                    bool param_ok = true;
+                    if (work[p] < 0x80u && work[p] != '\\')
+                    {
+                        p = wf_name_end_padded(work, p, wlen);
+                        plen = p - ps;
+                    }
+                    if (BUSTER_UNLIKELY(work[ps] >= 0x80u || work[ps] == '\\' || (p < wlen && (work[p] >= 0x80u || work[p] == '\\'))))
+                    {
+                        uint8_t pcbuf[256];
+                        uint64_t pend = (uint64_t)ps;
+                        bool had_ucn = false;
+                        uint32_t need = 0u;
+                        const uint32_t pw = wf_char_canon_ident_cold(eng, work, (uint64_t)ps, (uint64_t)wlen, false, pcbuf, (uint32_t)sizeof(pcbuf), &pend, &had_ucn, &need);
+                        if (eng->failed || need == 0u)
+                        {
+                            param_ok = false;
+                            p = pend > (uint64_t)ps ? (uint32_t)pend : (ps + 1u);
+                        }
+                        else
+                        {
+                            p = (uint32_t)pend;
+                            plen = need;
+                            if (!had_ucn)
+                            {
+                                stored_off = ps;
+                                pbytes = work + ps;
+                            }
+                            else if (need <= (uint32_t)sizeof(pcbuf))
+                            {
+                                const uint32_t aoff = wf_src_arena_copy_str_cold(eng, pcbuf, pw);
+                                stored_off = UINT32_C(0x80000000) | aoff;
+                                pbytes = eng->src_arena + aoff;
+                            }
+                            else
+                            {
+                                uint8_t* const dyn = (uint8_t*)malloc(need);
+                                if (dyn == NULL)
+                                {
+                                    wf_fail_cold(eng, "out of memory for macro parameter");
+                                    param_ok = false;
+                                }
+                                else
+                                {
+                                    uint32_t need2 = 0u;
+                                    const uint32_t pw2 = wf_char_canon_ident_cold(eng, work, (uint64_t)ps, (uint64_t)wlen, false, dyn, need, &pend, &had_ucn, &need2);
+                                    const uint32_t aoff = !eng->failed ? wf_src_arena_copy_str_cold(eng, dyn, pw2) : 0u;
+                                    free(dyn);
+                                    stored_off = UINT32_C(0x80000000) | aoff;
+                                    pbytes = eng->src_arena + aoff;
+                                }
+                            }
+                        }
+                    }
+                    if (!param_ok)
+                    {
+                        continue;
+                    }
                     while (p < wlen && (work[p] == ' ' || work[p] == '\t'))
                     {
                         p += 1u;
@@ -9553,11 +10134,11 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                     too_many = too_many || param_count == BUSTER_WF_PP_MAX_PARAMS;
                     if (param_count < BUSTER_WF_PP_MAX_PARAMS)
                     {
-                        param_off[param_count] = ps;
+                        param_off[param_count] = stored_off;
                         param_len[param_count] = (uint16_t)plen;
                         if (plen <= 8u && param_count < 16u)
                         {
-                            param_k8[param_count] = wf_load_key8_src(work + ps, plen);
+                            param_k8[param_count] = wf_load_key8_src(pbytes, plen);
                         }
                         else
                         {
@@ -9791,6 +10372,28 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
 
                 const uint32_t s = p;
                 p = wf_name_end_padded(bp, p, body_bytes);
+                if (BUSTER_UNLIKELY(p < body_bytes && (bp[p] >= 0x80u || bp[p] == '\\')))
+                {
+                    uint32_t cp = 0u;
+                    uint64_t uend = (uint64_t)p;
+                    const int32_t st = wf_char_ident_step_cold(bp, (uint64_t)p, (uint64_t)body_bytes, eng->pp_c99_ident, false, false, &cp, &uend);
+                    if (st == -1)
+                    {
+                        wf_fail_cold(eng, wf_char_ucn_ident_err(cp));
+                        aborted = true;
+                        break;
+                    }
+                    if (st == 1)
+                    {
+                        if (wf_pp_body_ident_canon_cold(eng, work, bp, s, body_bytes, fl, &p, param_off, param_len, param_count,
+                                                        va_param_idx, tstart, &tw, tok_cap, &m, &body_has_line, &parse_raw_pmask, &parse_nonraw_pmask))
+                        {
+                            aborted = true;
+                            break;
+                        }
+                        continue;
+                    }
+                }
                 const uint32_t ilen = p - s;
                 if (BUSTER_UNLIKELY(ilen == 10u && memcmp(bp + s, "__VA_OPT__", 10u) == 0))
                 {
@@ -9901,7 +10504,11 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                         {
                             for (uint32_t pi = 16u; pi < param_count; pi += 1u)
                             {
-                                if (param_len[pi] == ilen && memcmp(work + param_off[pi], bp + s, ilen) == 0)
+                                const uint32_t poff = param_off[pi];
+                                const uint8_t* const pstr = (poff & UINT32_C(0x80000000)) != 0u
+                                                                ? (eng->src_arena + (poff & UINT32_C(0x7fffffff)))
+                                                                : (work + poff);
+                                if (param_len[pi] == ilen && memcmp(pstr, bp + s, ilen) == 0)
                                 {
                                     pmatch = (int32_t)pi;
                                     break;
@@ -9920,7 +10527,11 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                     {
                         for (uint32_t pi = 0u; pi < param_count; pi += 1u)
                         {
-                            if (param_len[pi] == ilen && memcmp(work + param_off[pi], bp + s, ilen) == 0)
+                            const uint32_t poff = param_off[pi];
+                            const uint8_t* const pstr = (poff & UINT32_C(0x80000000)) != 0u
+                                                            ? (eng->src_arena + (poff & UINT32_C(0x7fffffff)))
+                                                            : (work + poff);
+                            if (param_len[pi] == ilen && memcmp(pstr, bp + s, ilen) == 0)
                             {
                                 pmatch = (int32_t)pi;
                                 break;
@@ -10019,7 +10630,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 }
                 const uint32_t s = p;
                 p += 1u;
-                if (BUSTER_LIKELY(p >= body_bytes || (wf_ident_char_lut[bp[p]] == 0u && bp[p] != '.' && bp[p] != '$')))
+                if (BUSTER_LIKELY(p >= body_bytes || (wf_ident_char_lut[bp[p]] == 0u && bp[p] != '.' && bp[p] != '$' && bp[p] < 0x80u && bp[p] != '\\')))
                 {
                     tk[tw] = WF_TOK_INT;
                     tl[tw] = 1u;
@@ -10029,7 +10640,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                     continue;
                 }
                 if (c != '0' && (uint8_t)(bp[p] - '0') <= 9u &&
-                    (p + 1u >= body_bytes || (wf_ident_char_lut[bp[p + 1u]] == 0u && bp[p + 1u] != '.' && bp[p + 1u] != '$')))
+                    (p + 1u >= body_bytes || (wf_ident_char_lut[bp[p + 1u]] == 0u && bp[p + 1u] != '.' && bp[p + 1u] != '$' && bp[p + 1u] < 0x80u && bp[p + 1u] != '\\')))
                 {
                     const uint32_t val2 = (uint32_t)(c - '0') * 10u + (uint32_t)(bp[p] - '0');
                     p += 1u;
@@ -10040,6 +10651,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                     tw += 1u;
                     continue;
                 }
+                bool num_ucn = false;
                 while (p < body_bytes)
                 {
                     const uint8_t ch = bp[p];
@@ -10052,12 +10664,28 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                     {
                         p += 1u;
                     }
+                    else if (ch >= 0x80u || ch == '\\')
+                    {
+                        uint32_t cp = 0u;
+                        uint64_t uend = (uint64_t)p;
+                        if (wf_char_ident_step_cold(bp, (uint64_t)p, (uint64_t)body_bytes, eng->pp_c99_ident, false, false, &cp, &uend) != 0)
+                        {
+                            num_ucn = true;
+                        }
+                        break;
+                    }
                     else
                     {
                         break;
                     }
                 }
-                const WfPpTok nt = wf_pp_parse_num_tok_cold(eng, bp + s, p - s, cur_off, fl);
+                const WfPpTok nt = num_ucn ? wf_pp_lex_ppnum_ucn_cold(eng, bp, s, body_bytes, cur_off, fl, &p)
+                                           : wf_pp_parse_num_tok_cold(eng, bp + s, p - s, cur_off, fl);
+                if (eng->failed)
+                {
+                    aborted = true;
+                    break;
+                }
                 tk[tw] = nt.kind;
                 tl[tw] = nt.len;
                 tfl[tw] = fl;
@@ -10076,6 +10704,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 }
                 const uint32_t s = p;
                 p += 1u;
+                bool num_ucn = false;
                 while (p < body_bytes)
                 {
                     const uint8_t ch = bp[p];
@@ -10088,12 +10717,28 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                     {
                         p += 1u;
                     }
+                    else if (ch >= 0x80u || ch == '\\')
+                    {
+                        uint32_t cp = 0u;
+                        uint64_t uend = (uint64_t)p;
+                        if (wf_char_ident_step_cold(bp, (uint64_t)p, (uint64_t)body_bytes, eng->pp_c99_ident, false, false, &cp, &uend) != 0)
+                        {
+                            num_ucn = true;
+                        }
+                        break;
+                    }
                     else
                     {
                         break;
                     }
                 }
-                const WfPpTok nt = wf_pp_parse_num_tok_cold(eng, bp + s, p - s, cur_off, fl);
+                const WfPpTok nt = num_ucn ? wf_pp_lex_ppnum_ucn_cold(eng, bp, s, body_bytes, cur_off, fl, &p)
+                                           : wf_pp_parse_num_tok_cold(eng, bp + s, p - s, cur_off, fl);
+                if (eng->failed)
+                {
+                    aborted = true;
+                    break;
+                }
                 tk[tw] = nt.kind;
                 tl[tw] = nt.len;
                 tfl[tw] = fl;
@@ -10193,6 +10838,19 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                     in_va_opt = false;
                 }
                 p += 1u;
+                continue;
+            }
+
+            if (BUSTER_UNLIKELY(c >= 0x80u || c == '\\'))
+            {
+                uint32_t nstep = 1u;
+                if (wf_pp_body_nonascii_cold(eng, work, bp, p, body_bytes, fl, &nstep, param_off, param_len, param_count,
+                                             va_param_idx, tstart, &tw, tok_cap, &m, &body_has_line, &parse_raw_pmask, &parse_nonraw_pmask))
+                {
+                    aborted = true;
+                    break;
+                }
+                p += nstep;
                 continue;
             }
 
@@ -10972,6 +11630,10 @@ static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t 
                 if (BUSTER_UNLIKELY(need_va_check) && !eng->failed)
                 {
                     wf_pp_va_args_check_cold(eng, after_name, line_end);
+                }
+                if (BUSTER_UNLIKELY(!eng->failed && raw_len >= 6u && wf_pp_has_backslash_avx512(src + after_name, (uint32_t)raw_len)))
+                {
+                    wf_char_scan_bad_ucns_cold(eng, src, after_name, line_end);
                 }
                 m.mac_kind = WF_MAC_LAZY;
                 m.tok_start = (uint32_t)after_name;
@@ -12081,7 +12743,8 @@ static uint32_t wf_pp_detect_guard_prefix_cold(const uint8_t* src, uint32_t star
         {
             p += 1u;
         }
-        if (p + 6u <= end && memcmp(src + p, "ifndef", 6u) == 0 && (p + 6u == end || !wf_pp_is_ident_cont(src[p + 6u])))
+        if (p + 6u <= end && memcmp(src + p, "ifndef", 6u) == 0 &&
+            (p + 6u == end || (!wf_pp_is_ident_cont(src[p + 6u]) && src[p + 6u] < 0x80u && src[p + 6u] != '\\')))
         {
             p += 6u;
             while (p < end && (src[p] == ' ' || src[p] == '\t'))
@@ -12094,7 +12757,7 @@ static uint32_t wf_pp_detect_guard_prefix_cold(const uint8_t* src, uint32_t star
                 p += 1u;
             }
             const uint32_t glen = p - gs;
-            if (glen > 0u)
+            if (glen > 0u && (p == end || (src[p] < 0x80u && src[p] != '\\')))
             {
                 p = wf_guard_skip_line(src, p, end);
                 p = wf_guard_skip_ws_cmt(src, p, end);
@@ -12105,14 +12768,16 @@ static uint32_t wf_pp_detect_guard_prefix_cold(const uint8_t* src, uint32_t star
                     {
                         p += 1u;
                     }
-                    if (p + 6u <= end && memcmp(src + p, "define", 6u) == 0 && (p + 6u == end || !wf_pp_is_ident_cont(src[p + 6u])))
+                    if (p + 6u <= end && memcmp(src + p, "define", 6u) == 0 &&
+                        (p + 6u == end || (!wf_pp_is_ident_cont(src[p + 6u]) && src[p + 6u] < 0x80u && src[p + 6u] != '\\')))
                     {
                         p += 6u;
                         while (p < end && (src[p] == ' ' || src[p] == '\t'))
                         {
                             p += 1u;
                         }
-                        if (p + glen <= end && memcmp(src + p, src + gs, glen) == 0 && (p + glen == end || !wf_pp_is_ident_cont(src[p + glen])))
+                        if (p + glen <= end && memcmp(src + p, src + gs, glen) == 0 &&
+                            (p + glen == end || (!wf_pp_is_ident_cont(src[p + glen]) && src[p + glen] < 0x80u && src[p + glen] != '\\')))
                         {
                             *out_off = gs;
                             *out_after = wf_guard_skip_line(src, p + glen, end);
@@ -15421,6 +16086,7 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
         {
             next = off + wf_pp_copy_spliced_cold(eng->src, q, next, eng->src_arena + off, (uint32_t)(next - q) + 3u);
             q = off;
+            wf_char_scan_bad_ucns_cold(eng, eng->src, q, next);
         }
     }
     const uint8_t* const src = eng->src;
@@ -18388,9 +19054,24 @@ static inline uint8_t wf_pp_space_flag_at(
     }
     else if (pk == WF_TOK_STRAY)
     {
-        // An open string (#5894) goes on to its line's newline.
+        // An open string (#5894) goes on to its line's newline; a continuation-only UCN stray spans its \uXXXX/\UXXXXXXXX (#5915).
         const bool open = prev_pos < eng->src_arena_cap && eng->src[prev_pos] == '"';
-        prev_end = BUSTER_UNLIKELY(open) ? wf_spl_literal(eng->src, prev_pos, eng->cur_src_end).end : prev_pos + 1u;
+        if (BUSTER_UNLIKELY(open))
+        {
+            prev_end = wf_spl_literal(eng->src, prev_pos, eng->cur_src_end).end;
+        }
+        else if (BUSTER_UNLIKELY(prev_pos < eng->src_arena_cap && eng->src[prev_pos] == '\\'))
+        {
+            uint32_t ucp = 0u;
+            uint64_t uend = (uint64_t)prev_pos;
+            prev_end = wf_char_parse_ucn_cold(eng->src, (uint64_t)prev_pos, eng->src_arena_cap, false, &ucp, &uend) == 1
+                           ? uend
+                           : ((uint64_t)prev_pos + 1u);
+        }
+        else
+        {
+            prev_end = (uint64_t)prev_pos + 1u;
+        }
         prev_lim = eng->src_arena_used;
         prev_off = prev_pos < eng->src_arena_used && prev_pos + 1u <= eng->src_arena_used;
     }
@@ -27278,15 +27959,56 @@ static void wf_pp_define_cstr_line_cold(WfEngine* eng, const char* line)
         {
             p += 1u;
         }
-        const uint32_t nlen = p - ns;
-        if (nlen != 0u)
+        uint32_t nlen = p - ns;
+        uint8_t name_pad[64];
+        uint8_t canon_buf[256];
+        uint8_t* dyn_name = NULL;
+        const uint8_t* name_ptr = raw + ns;
+        bool had_ucn_name = false;
+        if (BUSTER_UNLIKELY(p < len && (raw[p] >= 0x80u || raw[p] == '\\')))
         {
-            uint8_t name_pad[64];
-            const uint8_t* name_ptr = raw + ns;
-            if (nlen <= 56u)
+            uint64_t end_p = (uint64_t)ns;
+            uint32_t need = 0u;
+            const uint32_t w = wf_char_canon_ident_cold(eng, raw, (uint64_t)ns, (uint64_t)len, false, canon_buf, (uint32_t)sizeof(canon_buf), &end_p, &had_ucn_name, &need);
+            p = (uint32_t)end_p;
+            if (!eng->failed && need > 0u)
+            {
+                if (need <= (uint32_t)sizeof(canon_buf))
+                {
+                    name_ptr = canon_buf;
+                    nlen = w;
+                }
+                else
+                {
+                    dyn_name = (uint8_t*)malloc(need);
+                    if (dyn_name == NULL)
+                    {
+                        wf_fail_cold(eng, "out of memory for -D macro name");
+                        nlen = 0u;
+                    }
+                    else
+                    {
+                        uint32_t need2 = 0u;
+                        nlen = wf_char_canon_ident_cold(eng, raw, (uint64_t)ns, (uint64_t)len, false, dyn_name, need, &end_p, &had_ucn_name, &need2);
+                        name_ptr = dyn_name;
+                    }
+                }
+            }
+            else
+            {
+                if (!eng->failed)
+                {
+                    wf_fail_cold(eng, "macro name must be an identifier");
+                }
+                nlen = 0u;
+            }
+        }
+        if (nlen != 0u && !eng->failed)
+        {
+            if (nlen <= 56u && name_ptr != name_pad)
             {
                 memset(name_pad, 0, sizeof(name_pad));
-                memcpy(name_pad, raw + ns, nlen);
+                memcpy(name_pad, name_ptr, nlen);
                 name_ptr = name_pad;
             }
             if (p == len)
@@ -27338,12 +28060,21 @@ static void wf_pp_define_cstr_line_cold(WfEngine* eng, const char* line)
                     {
                         off = wf_src_arena_copy_str_cold(eng, raw, len);
                     }
+                    uint64_t def_name_off = (uint64_t)(off + ns);
+                    if (!eng->failed && had_ucn_name)
+                    {
+                        def_name_off = (uint64_t)wf_src_arena_copy_str_cold(eng, name_ptr, nlen);
+                    }
                     if (!eng->failed)
                     {
-                        wf_pp_define_full_cold(eng, (uint64_t)(off + ns), nlen, (uint64_t)(off + p), (uint64_t)(off + len));
+                        wf_pp_define_full_cold(eng, def_name_off, nlen, (uint64_t)(off + p), (uint64_t)(off + len));
                     }
                 }
             }
+        }
+        if (dyn_name != NULL)
+        {
+            free(dyn_name);
         }
     }
     eng->pp_allow_redef = saved_allow_redef;
@@ -27884,12 +28615,46 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
             }
         }
 
-        // Apply CLI -U undefines:
+        // Apply CLI -U undefines (canonicalizing UCN/UTF-8 names as in -D):
         for (uint32_t i = 0u; i < eng->cli_undef_count; i += 1u)
         {
             const char* const u = eng->cli_undefs[i];
-            const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)u, (uint32_t)strlen(u));
+            const uint32_t ulen = (uint32_t)strlen(u);
+            const uint8_t* ptr = (const uint8_t*)u;
+            uint32_t plen = ulen;
+            uint8_t cbuf[256];
+            uint8_t* dyn = NULL;
+            if (BUSTER_UNLIKELY(memchr(u, '\\', ulen) != NULL))
+            {
+                uint64_t uend = 0u;
+                bool had_ucn = false;
+                uint32_t need = 0u;
+                const uint32_t w = wf_char_canon_ident_cold(eng, ptr, 0u, (uint64_t)ulen, false, cbuf, (uint32_t)sizeof(cbuf), &uend, &had_ucn, &need);
+                if (!eng->failed && need > 0u && uend == (uint64_t)ulen)
+                {
+                    if (need <= (uint32_t)sizeof(cbuf))
+                    {
+                        ptr = cbuf;
+                        plen = w;
+                    }
+                    else
+                    {
+                        dyn = (uint8_t*)malloc(need);
+                        if (dyn != NULL)
+                        {
+                            uint32_t need2 = 0u;
+                            plen = wf_char_canon_ident_cold(eng, ptr, 0u, (uint64_t)ulen, false, dyn, need, &uend, &had_ucn, &need2);
+                            ptr = dyn;
+                        }
+                    }
+                }
+            }
+            const uint32_t id = wf_pp_intern_raw(eng, ptr, plen);
             wf_pp_undef_id(eng, id);
+            if (dyn != NULL)
+            {
+                free(dyn);
+            }
         }
     }
 }
