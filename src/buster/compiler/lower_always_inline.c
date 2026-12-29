@@ -524,13 +524,8 @@ static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bo
         *ok = at < st->def_count;
         if (*ok)
         {
-            const uint32_t saved_undo = eng->undo_count;
-            const uint32_t saved_tag_undo = eng->tag_undo_count;
             const uint16_t saved_scope = eng->local_scope_depth;
-            if (saved_undo != 0u || saved_tag_undo != 0u)
-            {
-                wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo);
-            }
+            const WfHiddenScopes hidden = wf_hide_scopes(eng);
             eng->local_scope_depth = 0u;
 #if BUSTER_WF_OPT
             const bool stored = wf_opt_should_capture(eng);
@@ -544,10 +539,7 @@ static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bo
             }
 #endif
             eng->local_scope_depth = saved_scope;
-            if (saved_undo != 0u || saved_tag_undo != 0u)
-            {
-                wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo);
-            }
+            wf_show_scopes(eng, hidden);
         }
     }
     return result;
