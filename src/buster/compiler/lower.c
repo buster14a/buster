@@ -3579,7 +3579,9 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
                 }
                 else if (wf_bind_is_imm(b))
                 {
-                    top = wf_const_integer((int64_t)wf_val_disp(b), wf_type_of_word(wf_val_type(b)));
+                    const uint32_t word = wf_val_type(b);
+                    top = BUSTER_LIKELY(word == 2u) ? wf_const_integer(wf_val_disp(b), wf_type_int(WF_RANK_INT, false))
+                                                    : wf_const_integer((int64_t)wf_val_disp(b), wf_type_of_word(word));
                 }
                 else if (gsp > 0u)
                 {
@@ -3595,7 +3597,8 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
                 break;
             }
             if (k == WF_TOK_STR || k == WF_TOK_STAR ||
-                (k == WF_TOK_LPAREN && p + 1u < limit && (kinds[p + 1u] == WF_TOK_STR || kinds[p + 1u] == WF_TOK_LPAREN)))
+                (k == WF_TOK_LPAREN && p + 1u < limit &&
+                 (kinds[p + 1u] == WF_TOK_STR || (kinds[p + 1u] == WF_TOK_LPAREN && (kinds[p + 2u] == WF_TOK_STR || kinds[p + 2u] == WF_TOK_LPAREN)))))
             {
                 // `"..."[i]`, `("...")[i]` and `*"..."` are atoms; any other literal ends the expression where it
                 // stands, as before.
@@ -3781,7 +3784,10 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
                 vsp -= 1u;
                 eng->const_waiting -= 1u;
                 complete = complete && bk != WF_TOK_QUESTION; // a `?` without its `:`
-                top = wf_const_binary(eng, bk, vstack[vsp], top);
+                if (!wf_const_plain_binary(bk, &vstack[vsp], &top))
+                {
+                    top = wf_const_binary(eng, bk, vstack[vsp], top);
+                }
             }
         }
         if (is_str_idx)
