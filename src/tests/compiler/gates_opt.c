@@ -2182,15 +2182,19 @@ static bool wf_opt_sync16(const WfGateCfg* cfg)
     char* av_run_want[] = { exe_want, NULL };
     ok = ok && wf_run_proc(av_ref, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
          wf_run_proc(av_run_want, cfg->tmp_dir, NULL, out_want, log, NULL, 0u, 30u) == 0;
-    for (uint32_t m = 0u; m < 2u && ok; m += 1u)
+    for (uint32_t m = 0u; m < 4u && ok; m += 1u)
     {
+        char* av_cc_cx16[] = { (char*)cfg->wf_cc_bin, "-mcx16", "-c", src, "-o", obj, NULL };
+        char* av_cc_v2[] = { (char*)cfg->wf_cc_bin, "-march=x86-64-v2", "-c", src, "-o", obj, NULL };
         char* av_o0[] = { (char*)cfg->wf_opt_cc_bin, "-O0", "-mcx16", "-c", src, "-o", obj, NULL };
         char* av_o2[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "-mcx16", "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
+        char** const av = m == 0u ? av_cc_cx16 : (m == 1u ? av_cc_v2 : (m == 2u ? av_o0 : av_o2));
+        const char* const label = m == 0u ? "buster-cc -mcx16" : (m == 1u ? "buster-cc -march=x86-64-v2" : (m == 2u ? "buster-opt -O0 -mcx16" : "buster-opt -O2 -mcx16"));
         char* av_link[] = { (char*)cfg->clang_bin, obj, "-o", exe_got, NULL };
         char* av_run_got[] = { exe_got, NULL };
-        if (wf_run_proc(m == 0u ? av_o0 : av_o2, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0)
+        if (wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0)
         {
-            fprintf(stderr, "[self] FAIL: buster-opt %s -mcx16 failed on 16-byte __sync_*:\n", m == 0u ? "-O0" : "-O2");
+            fprintf(stderr, "[self] FAIL: %s failed on 16-byte __sync_*:\n", label);
             wf_print_file_tail(log, 2048u);
             ok = false;
         }
@@ -2213,16 +2217,15 @@ static bool wf_opt_sync16(const WfGateCfg* cfg)
             const bool dis_ok = fp != NULL && pclose(fp) == 0;
             if (!dis_ok || cx16_count < 16u || has_libatomic)
             {
-                fprintf(stderr, "[self] FAIL: buster-opt %s -mcx16 expected >=16 cmpxchg16b and no libatomic calls (got %u, libatomic=%d)\n",
-                        m == 0u ? "-O0" : "-O2", cx16_count, has_libatomic ? 1 : 0);
+                fprintf(stderr, "[self] FAIL: %s expected >=16 cmpxchg16b and no libatomic calls (got %u, libatomic=%d)\n",
+                        label, cx16_count, has_libatomic ? 1 : 0);
                 ok = false;
             }
             else if (wf_run_proc(av_link, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0 ||
                      wf_run_proc(av_run_got, cfg->tmp_dir, NULL, out_got, log, NULL, 0u, 30u) != 0 ||
                      !wf_files_equal(out_want, out_got))
             {
-                fprintf(stderr, "[self] FAIL: buster-opt %s -mcx16 16-byte __sync_* output differs from clang\n",
-                        m == 0u ? "-O0" : "-O2");
+                fprintf(stderr, "[self] FAIL: %s 16-byte __sync_* output differs from clang\n", label);
                 wf_print_file_tail(log, 2048u);
                 ok = false;
             }

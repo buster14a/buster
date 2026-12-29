@@ -9028,26 +9028,13 @@ static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t lim
 }
 
 BUSTER_WF_PRESERVE_COLD
-static WfVal wf_eval_atomic_rmw_cold(WfEngine* eng, uint8_t kw, uint32_t arg_s, uint32_t end_p, uint8_t dst_reg, uint32_t outer_live)
+static WfVal wf_eval_atomic_rmw_cold(WfEngine* eng, uint8_t kw, uint32_t arg_s, uint32_t end_p, bool has_lparen, uint8_t dst_reg, uint32_t outer_live)
 {
     WfVal result;
-    const uint8_t* const kinds = eng->tile->kind;
-    uint32_t args_s[6];
-    uint32_t args_e[6];
+    uint32_t args_s[6] = { 0u };
+    uint32_t args_e[6] = { 0u };
     uint32_t nargs = 0u;
-    uint32_t q = arg_s;
-    while (q < end_p && nargs < 6u)
-    {
-        args_s[nargs] = q;
-        q = wf_find_comma(kinds, q, end_p);
-        args_e[nargs] = q;
-        nargs += 1u;
-        if (q < end_p)
-        {
-            q += 1u;
-        }
-    }
-    if (nargs < 2u)
+    if (!has_lparen || !wf_atomic_kw_scan_args_cold(eng, kw, arg_s, end_p, args_s, args_e, &nargs))
     {
         result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
     }

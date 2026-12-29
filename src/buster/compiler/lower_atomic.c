@@ -613,6 +613,107 @@ static void wf_atomic_scan_args_cold(
     }
 }
 
+// Expected exact argument count for a keyword __atomic_* builtin or __sync_synchronize (#5565).
+static inline uint32_t wf_atomic_kw_arity(uint8_t kw)
+{
+    uint32_t want = 3u;
+    if (kw == WF_TOK_KW_SYNC_SYNCHRONIZE)
+    {
+        want = 0u;
+    }
+    else if (kw == WF_TOK_KW_ATOMIC_LOAD_N)
+    {
+        want = 2u;
+    }
+    else if (kw == WF_TOK_KW_ATOMIC_CMPXCHG_N)
+    {
+        want = 6u;
+    }
+    return want;
+}
+
+// Scans and validates the exact argument count (and absence of empty arguments / trailing commas) for a
+// keyword __atomic_* builtin or __sync_synchronize (#5565).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_atomic_kw_scan_args_cold(
+    WfEngine* eng, uint8_t kw, uint32_t arg_s, uint32_t end_p, uint32_t* as, uint32_t* ae, uint32_t* out_nargs)
+{
+    uint32_t nargs = 0u;
+    bool empty_arg = false;
+    wf_atomic_scan_args_cold(eng->tile->kind, arg_s, end_p, as, ae, 6u, &nargs, &empty_arg);
+    const uint32_t want = wf_atomic_kw_arity(kw);
+    bool ok = !empty_arg && nargs == want;
+    if (!ok && wf_checks_on(eng))
+    {
+        if (empty_arg)
+        {
+            wf_fail_cold(eng, "expected an expression in builtin argument list");
+        }
+        else
+        {
+            wf_fail_cold(eng, nargs < want ? "too few arguments to function call" : "too many arguments to function call");
+        }
+    }
+    if (out_nargs != NULL)
+    {
+        *out_nargs = nargs;
+    }
+    return ok;
+}
+
+// Validates a keyword __atomic_* builtin or __sync_synchronize in unevaluated contexts (sizeof, __typeof__, _Generic) (#5565).
+BUSTER_WF_PRESERVE_COLD
+static void wf_atomic_kw_check_uneval_cold(WfEngine* eng, uint8_t kw, uint32_t arg_s, uint32_t end_p)
+{
+    uint32_t as[6] = { 0u };
+    uint32_t ae[6] = { 0u };
+    uint32_t nargs = 0u;
+    if (wf_atomic_kw_scan_args_cold(eng, kw, arg_s, end_p, as, ae, &nargs) && kw != WF_TOK_KW_SYNC_SYNCHRONIZE)
+    {
+        const WfAtomicPtrInfo pinfo = wf_atomic_expr_pointee_info_cold(eng, as[0], ae[0], 0u);
+        uint32_t val_ty = 0u;
+        bool ok_ty = wf_atomic_require_ptr_info_cold(eng, pinfo) &&
+                     wf_atomic_builtin_check_cold(eng, kw, wf_ty_strip_bitfield(pinfo.ptr_type.word), &val_ty);
+        if (ok_ty && kw != WF_TOK_KW_ATOMIC_LOAD_N && wf_atomic_reject_const_cold(eng, pinfo.is_const))
+        {
+            ok_ty = false;
+        }
+        if (ok_ty)
+        {
+            const WfType base_plain = wf_atomic_strip_pointee_cold(eng, pinfo.target);
+            if (kw == WF_TOK_KW_ATOMIC_LOAD_N)
+            {
+                (void)wf_atomic_expr_assign_compat_cold(eng, as[1], ae[1], wf_type_int(WF_RANK_INT, false),
+                                                        "incompatible memory order type for atomic builtin");
+            }
+            else if (kw == WF_TOK_KW_ATOMIC_CMPXCHG_N)
+            {
+                (void)(wf_atomic_check_aux_ptr_cold(eng, as[1], ae[1], base_plain,
+                                                    "atomic compare-exchange expected pointer has incompatible pointee type", NULL) &&
+                       wf_atomic_expr_assign_compat_cold(eng, as[2], ae[2], base_plain,
+                                                         "incompatible value type for atomic builtin") &&
+                       wf_atomic_expr_assign_compat_cold(eng, as[3], ae[3], wf_type_int(WF_RANK_BOOL, false),
+                                                         "incompatible weak argument type for atomic builtin") &&
+                       wf_atomic_expr_assign_compat_cold(eng, as[4], ae[4], wf_type_int(WF_RANK_INT, false),
+                                                         "incompatible memory order type for atomic builtin") &&
+                       wf_atomic_expr_assign_compat_cold(eng, as[5], ae[5], wf_type_int(WF_RANK_INT, false),
+                                                         "incompatible memory order type for atomic builtin"));
+            }
+            else
+            {
+                const bool is_ptr_arith = (wf_type_is_pointer(base_plain) || wf_atomic_is_deep_ptr(eng, base_plain.word)) &&
+                                          (kw == WF_TOK_KW_ATOMIC_ADD_FETCH || kw == WF_TOK_KW_ATOMIC_SUB_FETCH ||
+                                           kw == WF_TOK_KW_ATOMIC_FETCH_ADD || kw == WF_TOK_KW_ATOMIC_FETCH_SUB);
+                const WfType want_val = is_ptr_arith ? wf_type_of_word(wf_ty_scalar(3u, false)) : base_plain;
+                (void)(wf_atomic_expr_assign_compat_cold(eng, as[1], ae[1], want_val,
+                                                         "incompatible value type for atomic builtin") &&
+                       wf_atomic_expr_assign_compat_cold(eng, as[2], ae[2], wf_type_int(WF_RANK_INT, false),
+                                                         "incompatible memory order type for atomic builtin"));
+            }
+        }
+    }
+}
+
 // Whether raw pointee word DEREF is _Atomic-qualified.
 static inline bool wf_atomic_pointee_is_atomic(const WfEngine* eng, uint32_t deref)
 {
@@ -1209,7 +1310,7 @@ static bool wf_atomic_check_aux_ptr_cold(
     return ok;
 }
 
-// Validates that [ptr_s, ptr_e) is a pointer, array, function designator, or null pointer constant for __atomic_is_lock_free (#5565).
+// Validates that [ptr_s, ptr_e) is an object pointer, array, or null pointer constant for __atomic_is_lock_free (#5565).
 BUSTER_WF_PRESERVE_COLD
 static bool wf_atomic_is_lock_free_ptr_valid_cold(WfEngine* eng, uint32_t ptr_s, uint32_t ptr_e)
 {
@@ -1220,10 +1321,11 @@ static bool wf_atomic_is_lock_free_ptr_valid_cold(WfEngine* eng, uint32_t ptr_s,
     if (!eng->failed)
     {
         const uint32_t plain_p = wf_ty_unatomic(eng, pi.type.word);
-        const bool is_ptr = ((plain_p & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != 0u) ||
-                            wf_ty_is_fn_type(plain_p) || wf_atomic_is_deep_ptr(eng, plain_p);
-        bool is_null = (pi.flags & BUSTER_WF_EXPR_NULL_POINTER) != 0u;
-        if (!is_null && !is_ptr)
+        const bool is_fn = wf_ty_is_fn_type(plain_p) || (wf_ty_is_fnptr(plain_p) && (plain_p & 3u) == 3u);
+        const bool is_ptr = !is_fn && (((plain_p & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != 0u) ||
+                                       wf_atomic_is_deep_ptr(eng, plain_p));
+        bool is_null = !is_fn && (pi.flags & BUSTER_WF_EXPR_NULL_POINTER) != 0u;
+        if (!is_null && !is_ptr && !is_fn)
         {
             const WfFailure was = wf_failure_now(eng);
             uint32_t next = ptr_s;
@@ -1255,9 +1357,10 @@ static bool wf_atomic_always_lock_free_ptr_cold(WfEngine* eng, int64_t size, uin
     if (!eng->failed)
     {
         const uint32_t plain_p = wf_ty_unatomic(eng, pi.type.word);
-        const bool is_ptr = ((plain_p & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != 0u) ||
-                            wf_ty_is_fn_type(plain_p) || wf_atomic_is_deep_ptr(eng, plain_p);
-        bool is_null = (pi.flags & BUSTER_WF_EXPR_NULL_POINTER) != 0u;
+        const bool is_fn = wf_ty_is_fn_type(plain_p) || (wf_ty_is_fnptr(plain_p) && (plain_p & 3u) == 3u);
+        const bool is_ptr = !is_fn && (((plain_p & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != 0u) ||
+                                       wf_atomic_is_deep_ptr(eng, plain_p));
+        bool is_null = !is_fn && (pi.flags & BUSTER_WF_EXPR_NULL_POINTER) != 0u;
         if (!is_null && is_ptr)
         {
             const WfFailure was = wf_failure_now(eng);
@@ -1279,7 +1382,7 @@ static bool wf_atomic_always_lock_free_ptr_cold(WfEngine* eng, int64_t size, uin
             if (!is_null && is_ptr)
             {
                 is_void_ptr = (plain_p & ~BUSTER_WF_TY_ATOMIC) == (3u | (1u << BUSTER_WF_TY_PTR_SHIFT));
-                if (is_void_ptr || wf_ty_is_fn_type(plain_p) || (wf_ty_is_fnptr(plain_p) && (plain_p & 3u) == 3u))
+                if (is_void_ptr)
                 {
                     align = 1u;
                 }

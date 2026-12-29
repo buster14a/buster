@@ -7909,13 +7909,20 @@ static WfB1Val wf_b1_emit_atomic_builtin(
     WfB1Val res = wf_b1_v_none();
     if (wf_b1_ok(fc))
     {
-        if (kw == WF_TOK_KW_SYNC_SYNCHRONIZE)
+        const uint32_t want = wf_atomic_kw_arity(kw);
+        if (nargs != want)
+        {
+            const bool failed_before = fc->eng->failed;
+            wf_b1_invalid(fc->eng, nargs < want ? "too few arguments to function call" : "too many arguments to function call");
+            wf_b1_error_holds(fc->eng, failed_before);
+        }
+        else if (kw == WF_TOK_KW_SYNC_SYNCHRONIZE)
         {
             (void)wf_b1_emit_checked(fc, WF_IR_OP_FENCE, WF_IR_TY_VOID, wf_ir_pack_mo(WF_IR_MO_SEQ_CST),
                                      BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
             res = wf_b1_make_imm_i(0, wf_ty_void());
         }
-        else if (nargs >= 2u && !wf_b1_fn_name_invalid(fc->eng, args[0]))
+        else if (!wf_b1_fn_name_invalid(fc->eng, args[0]))
         {
             const uint32_t pty = (args[0].wf_ty & BUSTER_WF_TY_ARRAY) != 0u
                                      ? wf_ty_decay_array(fc->eng, args[0].wf_ty)
@@ -8223,8 +8230,11 @@ static WfB1Val wf_b1_emit_named_atomic_cold(
     }
     else if (kind == WF_AB_TEST_AND_SET || kind == WF_AB_CLEAR)
     {
-        const uint32_t pty = (args[0].wf_ty & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_decay_array(fc->eng, args[0].wf_ty) : args[0].wf_ty;
-        const bool ok_ptr = !wf_b1_fn_name_invalid(fc->eng, args[0]) && wf_atomic_any_ptr_check_cold(fc->eng, wf_ty_strip_bitfield(pty), true);
+        const bool is_fn_sym = wf_b1_v_kind(args[0]) == WF_B1_V_FN_SYM;
+        const uint32_t pty = is_fn_sym
+                                 ? wf_b1_fn_ptr_type(fc, args[0])
+                                 : ((args[0].wf_ty & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_decay_array(fc->eng, args[0].wf_ty) : args[0].wf_ty);
+        const bool ok_ptr = wf_atomic_any_ptr_check_cold(fc->eng, wf_ty_strip_bitfield(pty), true);
         WfAtomicPtrInfo pinfo = { 0 };
         bool ok_ts = ok_ptr;
         if (ok_ts)
@@ -8237,7 +8247,7 @@ static WfB1Val wf_b1_emit_named_atomic_cold(
         }
         if (ok_ts)
         {
-            const uint32_t ptr_id = wf_b1_materialize_rval(fc, args[0]);
+            const uint32_t ptr_id = is_fn_sym ? wf_b1_addr_of(fc, args[0]) : wf_b1_materialize_rval(fc, args[0]);
             const bool is_imm = wf_b1_v_kind(args[1]) == WF_B1_V_IMM_I;
             const int64_t raw_mo = is_imm ? wf_b1_v_imm(args[1]) : 5;
             wf_b1_materialize_atomic_tail(fc, args, 1u, 2u, false);

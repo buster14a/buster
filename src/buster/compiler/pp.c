@@ -26491,7 +26491,7 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
 #else
     const bool has_opt_predefs = false;
 #endif
-    if (!(!eng->pp_strict_ansi && !has_opt_predefs && eng->cli_define_count == 0u && eng->cli_undef_count == 0u))
+    if (!(!eng->pp_strict_ansi && !has_opt_predefs && !eng->target_cx16 && eng->cli_define_count == 0u && eng->cli_undef_count == 0u))
     {
         if (BUSTER_UNLIKELY(eng->pp_baked_lazy))
         {
@@ -26510,7 +26510,12 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
         {
             wf_opt_seed_predefs_cold(eng);
         }
+        else
 #endif
+        if (eng->target_cx16)
+        {
+            wf_pp_define_cstr_line_cold(eng, "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16 1");
+        }
 
         // Apply CLI -D definitions (format: NAME or NAME=VALUE or F(x)=VALUE):
         for (uint32_t i = 0u; i < eng->cli_define_count; i += 1u)

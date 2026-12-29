@@ -1855,12 +1855,20 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
         p += 1u;
         if (p < limit && kinds[p] == WF_TOK_LPAREN)
         {
-            fc->unread = fc->unread || kinds[p + 1u] != WF_TOK_RPAREN;
+            if (kinds[p + 1u] != WF_TOK_RPAREN)
+            {
+                const bool failed_before = eng->failed;
+                wf_b1_error(eng, "too many arguments to function call");
+                wf_b1_error_holds(eng, failed_before);
+            }
             p = wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
         }
-        (void)wf_b1_emit_checked(fc, WF_IR_OP_FENCE, WF_IR_TY_VOID, wf_ir_pack_mo(WF_IR_MO_SEQ_CST),
-                                 BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
-        out = wf_b1_make_imm_i(0, wf_ty_void());
+        if (wf_b1_ok(fc) && !eng->failed)
+        {
+            (void)wf_b1_emit_checked(fc, WF_IR_OP_FENCE, WF_IR_TY_VOID, wf_ir_pack_mo(WF_IR_MO_SEQ_CST),
+                                     BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+            out = wf_b1_make_imm_i(0, wf_ty_void());
+        }
     }
     else if (k == WF_TOK_KW_BUILTIN_VA_ARG)
     {
@@ -1920,6 +1928,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
         uint32_t as[8] = { 0u };
         uint32_t ae[8] = { 0u };
         uint32_t nargs = 0u;
+        uint32_t total_args = 0u;
         if (p < limit && kinds[p] == WF_TOK_LPAREN)
         {
             p += 1u;
@@ -1939,6 +1948,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
                     ae[nargs] = p;
                     args[nargs++] = av;
                 }
+                total_args += 1u;
                 if (p < limit && kinds[p] == WF_TOK_COMMA)
                 {
                     trailing_comma = true;
@@ -1957,9 +1967,9 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             sink->live_head = saved_head;
             p = wf_sink_token(sink, p, WF_TOK_RPAREN);
         }
-        if (nargs != 0u)
+        if (total_args != 0u)
         {
-            wf_builtin_check_count_cold(eng, wf_keyword_builtin(k), nargs);
+            wf_builtin_check_count_cold(eng, wf_keyword_builtin(k), total_args);
         }
         if (wf_b1_ok(fc) && !eng->failed)
         {
@@ -2028,7 +2038,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
                     const uint32_t level = sink->expr_depth;
                     wf_sink_freeze_all_live(sink, fc->ssa, level != 0u ? sink->vstk_sb[level - 1u] : 0u, level != 0u ? sink->vstk_vsp[level - 1u] : 0u);
                 }
-                out = wf_b1_emit_atomic_builtin(fc, k, args, as, ae, nargs);
+                out = wf_b1_emit_atomic_builtin(fc, k, args, as, ae, total_args);
             }
             else
             {
