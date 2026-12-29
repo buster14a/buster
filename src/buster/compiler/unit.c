@@ -7720,7 +7720,6 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
         }
         eng->hdr_cache_count = hwm->hdr_cache_count;
     }
-    wf_diag_seed_from_hdr_cache_cold(eng);
     if (eng->hdr_ang_count > st->hwm_hdr_ang)
     {
         uint16_t* const ht = eng->hdr_ang_ht;
@@ -7922,6 +7921,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->failed = false;
     eng->fail_stays = false;
     eng->fail_reason = NULL;
+    wf_diag_seed_from_hdr_cache_cold(eng);
     eng->pp_macro_sp = 0u;
     eng->inc_depth = 0u;
     eng->dep_extra_count = 0u;
@@ -8510,6 +8510,7 @@ static bool wf_compile_unit_pooled_ex(WfEngine* eng, const char* path, bool time
                         eng->failed = false;
                         eng->fail_stays = false;
                         eng->fail_reason = NULL;
+                        wf_diag_seed_from_hdr_cache_cold(eng);
                         eng->elf_out_size = 0u;
                         eng->data_reloc_max_off = 0u;
                         eng->pp_dep_capture_cnt = 0u;

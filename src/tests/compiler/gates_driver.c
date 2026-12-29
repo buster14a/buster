@@ -1988,6 +1988,33 @@ static void wf_dr_pedantic(WfFx* fx)
                 }
             }
         }
+
+        // 9e. Mixed path strings to the same physical (dev, ino) via symlink: user symlink reports its own path, system target suppressed.
+        wf_dr_write(fx, "ped/mix/sys/real_h.h",
+                    "#ifdef ALIAS_S\nstatic inline int real_s(void) { return (int)sizeof(void); }\n#endif\n"
+                    "#ifdef ALIAS_U\nstatic inline int real_u(void) { return (int)sizeof(void); }\n#endif\n");
+        wf_dr_write(fx, "ped/mix/sym_mix.c",
+                    "#define ALIAS_S\n#include <real_h.h>\n#undef ALIAS_S\n"
+                    "#define ALIAS_U\n#include \"alias_h.h\"\n#undef ALIAS_U\n"
+                    "int sm(void) { return real_s() + real_u(); }\n");
+        (void)unlink(wf_dr_at(fx, "ped/mix/usr/alias_h.h"));
+        if (symlink("../sys/real_h.h", wf_dr_at(fx, "ped/mix/usr/alias_h.h")) == 0)
+        {
+            for (uint32_t di = 0u; di < ndrv; di += 1u)
+            {
+                if (wf_dr_need(fx, "ped/mix sym_mix -pedantic", drivers[di], "ped/mix",
+                               "%s -std=c17 -pedantic -I usr -isystem sys -c sym_mix.c -o sym_mix.o", verify_flags[di]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 1u || !wf_file_has(fx->log, "usr/alias_h.h:5: warning:") || wf_file_has(fx->log, "real_h.h"))
+                    {
+                        wf_fx_fail(fx, "%s sym_mix: expected 1 warning at usr/alias_h.h:5 only, got %u",
+                                   wf_dr_name(drivers[di]), nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+            }
+        }
     }
 }
 
