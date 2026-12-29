@@ -3295,17 +3295,17 @@ static bool wf_eval_global_scalar_cold(
         const WfCeVal x = wf_ce_name_cold(eng, &c, datas[q]);
         c.p = q + 1u;
         r = amp ? wf_ce_address_cold(eng, x) : wf_ce_rvalue_cold(eng, x);
-        if (wf_bind_sym_kind(eng->binds[datas[q]]) == WF_SYM_FUNC)
-        {
-            // The constant of a function has no type of its own.
-            const uint32_t from = wf_ty_fnptr_for_cold(eng, datas[q], target_ty);
-            (void)(wf_convert_may_fail(target_ty, from) && wf_convert_invalid_cold(eng, target_ty, from, false));
-            asks = false;
-        }
     }
     else if (to_pointer || eng->const_lit_count != lits || !wf_ce_is_integer_cold(eng, &c, target_ty, &r.c))
     {
         r = wf_ce_rvalue_cold(eng, wf_ce_expr_cold(eng, &c));
+    }
+    if (r.is_fn && r.name != 0u && r.c.type.word == BUSTER_WF_TY_VOID_POINTER && wf_bind_sym_kind(eng->binds[r.name]) == WF_SYM_FUNC)
+    {
+        // The constant of a function has no type of its own until a cast gives it one: `f`, `&f`, `(f)` and `*f`.
+        const uint32_t from = wf_ty_fnptr_for_cold(eng, r.name, target_ty);
+        (void)(wf_convert_may_fail(target_ty, from) && wf_convert_invalid_cold(eng, target_ty, from, false));
+        asks = false;
     }
     if (!c.bad && c.want == 0u && !wf_const_known(&r.c))
     {

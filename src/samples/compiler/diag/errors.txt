@@ -1179,6 +1179,19 @@ zero_list_function_range_static|a pointer converts to a number only with a cast|
 zero_list_right_1|ok||void use(const void*); int f0(void); void f(void) { int* x[2] = { 0 }; double d[2] = { 0.0 }; _Bool b = { (void*)0 }; void* v[3] = { (void*)0 }; int i[4] = { 0.0 }; use(x); use(d); use(&b); use(v); use(i); }
 zero_list_right_2|ok||void use(const void*); int f0(void); void f(void) { int (*x[8])(void) = { [1 ... 5] = f0 }; use(x); }
 
+# A function in the initializer of a static object, however it is written.
+static_function_group|a pointer converts to one of an incompatible type only with a cast||int f0(void); int f1(int); int* x = (f0);
+static_function_address_group|a pointer converts to one of an incompatible type only with a cast||int f0(void); int f1(int); int* x = (&f0);
+static_function_star|a pointer converts to one of an incompatible type only with a cast||int f0(void); int f1(int); int* x = *f0;
+static_function_stars|a pointer converts to one of an incompatible type only with a cast||int f0(void); int f1(int); int (*x)(int) = **f0;
+static_function_address_star|a pointer converts to one of an incompatible type only with a cast||int f0(void); int f1(int); int (*x)(int) = &*f0;
+static_function_list|a pointer converts to one of an incompatible type only with a cast||int f0(void); int f1(int); int (*x[2])(int) = { f1, (f0) };
+static_function_member|a pointer converts to one of an incompatible type only with a cast||int f0(void); int f1(int); struct { int n; int* p; } x = { 1, (f0) };
+static_function_block|a pointer converts to one of an incompatible type only with a cast||int f0(void); int f1(int); void f(void) { static int (*x)(int) = (&f0); (void)x; }
+static_function_right_1|ok||int f0(void); int f1(int); int (*x[6])(void) = { f0, &f0, (f0), *f0, &*f0, (&f0) };
+static_function_right_2|ok||int f0(void); int f1(int); int (*x)(int) = (int (*)(int))f0; int* y = (int*)(void*)(f0); void* z = (void*)f0;
+static_function_right_3|ok||int f0(void); int f1(int); _Bool x = (f0); int (*y)(int) = 1 ? f1 : 0; void* v = (f0);
+
 # The type that a function has where a body stands that is read later (#6492).
 late_prototype_right_1|ok||int h(); static inline int f(void) { return h(1, 2); } int h(int); int k(void) { return f(); }
 late_prototype_right_2|ok||int h(); static inline int f(void) { return h(1, 2); } int h(int a) { return a; } int k(void) { return f(); }
