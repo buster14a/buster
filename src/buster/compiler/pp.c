@@ -2567,6 +2567,7 @@ static void wf_hdr_rec_start_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uin
             WfHdrRecorder* const rec = &pool->rec_stack[pool->rec_depth++];
             wf_hdr_rec_clear_tables_cold(rec);
             rec->aborted = false;
+            rec->in_sys = eng->pp_strict_ansi && wf_pp_in_system_header_cold(eng);
             rec->dev = dev;
             rec->ino = ino;
             rec->dir_idx = dir_idx;
@@ -2913,7 +2914,7 @@ static void wf_hdr_rec_merge_variant_cold(
                 // 1. Propagate external keyword & #include_next dependencies (filtered by parent's prior local defs):
                 rec->used_kw_mask[0] |= rv->used_kw_mask[0] & ~rec->ldef_kw_mask[0];
                 rec->used_kw_mask[1] |= rv->used_kw_mask[1] & ~rec->ldef_kw_mask[1];
-                if (rv->used_inc_next != 0u)
+                if ((rv->used_inc_next & BUSTER_WF_HV_INC_NEXT) != 0u)
                 {
                     rec->used_inc_next = true;
                 }
@@ -3286,7 +3287,8 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
                     }
                     v->batch_epoch = eng->batch_ident_persist ? eng->batch_ident_epoch : 0u;
                     v->has_float = rec->has_float ? 1u : 0u;
-                    v->used_inc_next = rec->used_inc_next ? 1u : 0u;
+                    v->used_inc_next = (uint8_t)((rec->used_inc_next ? BUSTER_WF_HV_INC_NEXT : 0u) |
+                                                 (rec->in_sys ? BUSTER_WF_HV_IN_SYS : 0u));
                     v->next_var = target->head_var;
                     target->dev = rec->dev;
                     target->ino = rec->ino;
@@ -3767,12 +3769,19 @@ static const WfHdrVariant* wf_hdr_try_match_cold(WfEngine* eng, uint64_t dev, ui
         if (!done)
         {
             const uint32_t cur_epoch = eng->batch_ident_persist ? eng->batch_ident_epoch : 0u;
+            const uint8_t cur_sys = (eng->pp_strict_ansi && (wf_dep_dir_is_sys(eng, dir_idx) || wf_pp_in_system_header_cold(eng)))
+                                        ? BUSTER_WF_HV_IN_SYS
+                                        : 0u;
             while (cur != 0u)
             {
                 const uint32_t vidx = (uint32_t)cur - 1u;
                 const WfHdrVariant* const v = &pool->vars[vidx];
                 cur = v->next_var;
-                if (v->used_inc_next != 0u && v->dir_idx != dir_idx)
+                if ((v->used_inc_next & BUSTER_WF_HV_INC_NEXT) != 0u && v->dir_idx != dir_idx)
+                {
+                    continue;
+                }
+                if (BUSTER_UNLIKELY(eng->pp_strict_ansi && (v->used_inc_next & BUSTER_WF_HV_IN_SYS) != cur_sys))
                 {
                     continue;
                 }
@@ -5125,7 +5134,8 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
     return nfill;
 }
 
-static uint32_t wf_hdr_cont_start_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t fill, uint32_t i64_base, uint32_t f64_base);
+static uint32_t wf_hdr_cont_start_cold(
+    WfEngine* eng, const WfHdrVariant* v, uint32_t fill, uint32_t call_dir_idx, uint32_t i64_base, uint32_t f64_base);
 
 // Replays a matched variant: all of a flat one, or a compositional one's first segment, after which a continuation
 // frame performs its include points and replays the segments between them.
@@ -5139,7 +5149,7 @@ static uint32_t wf_hdr_apply_replay_cold(WfEngine* eng, const WfHdrVariant* v, u
     uint32_t nfill = wf_hdr_replay_seg_cold(eng, v, fill, 0u, call_dir_idx, &i64_base, &f64_base);
     if (v->ip_count != 0u && !eng->failed)
     {
-        nfill = wf_hdr_cont_start_cold(eng, v, nfill, i64_base, f64_base);
+        nfill = wf_hdr_cont_start_cold(eng, v, nfill, call_dir_idx, i64_base, f64_base);
     }
     return nfill;
 }
@@ -5297,7 +5307,8 @@ static uint32_t wf_hdr_cont_advance_cold(WfEngine* eng, uint32_t fill)
 // Pushes a compositional variant's continuation frame: an empty range with its header's path and directory, so its
 // directives resolve as in the header's own frame.
 BUSTER_WF_WARM_FE
-static uint32_t wf_hdr_cont_start_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t fill, uint32_t i64_base, uint32_t f64_base)
+static uint32_t wf_hdr_cont_start_cold(
+    WfEngine* eng, const WfHdrVariant* v, uint32_t fill, uint32_t call_dir_idx, uint32_t i64_base, uint32_t f64_base)
 {
     const int32_t hidx = wf_hdr_ino_find(eng, v->dev, v->ino);
     uint32_t nfill = fill;
@@ -5315,7 +5326,7 @@ static uint32_t wf_hdr_cont_start_cold(WfEngine* eng, const WfHdrVariant* v, uin
         memset(nf, 0, sizeof(*nf));
         nf->line_off = ce->src_start;
         nf->line_num = 1;
-        nf->dir_idx = ce->dir_idx;
+        nf->dir_idx = call_dir_idx;
         nf->file_path_off = ce->path_off;
         nf->file_path_len = ce->path_len;
         nf->virt_file_off = ce->path_off;
@@ -13311,7 +13322,8 @@ static bool wf_cond_hdr_try_cold(
                             }
 
                             // Repeat no-op exit: if no conditional blocks fired and all pure #define/#undef symbols still match post-run state!
-                            if (!any_cond && ch->du_count > 0u && (eng->cond_ran_mask & (UINT32_C(1) << cidx)) != 0u)
+                            if (!any_cond && ch->du_count > 0u && (eng->cond_ran_mask & (UINT32_C(1) << cidx)) != 0u &&
+                                !(eng->pp_strict_ansi && !(wf_dep_dir_is_sys(eng, dir_idx) || wf_pp_in_system_header_cold(eng))))
                             {
                                 bool noop_skip = true;
                                 const uint16_t dmask = eng->cond_ran_du_def_mask[cidx];
@@ -14846,6 +14858,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
                             ce->req_hash = nhash;
                             ce->req_len = (uint16_t)(nlen < 65535u ? nlen : 65535u);
                             ce->req_angled = true;
+                            ce->dir_idx = dir_idx;
                             wf_hdr_ang_put(eng, (uint32_t)pushed_hdr_idx, nhash);
                         }
                         vdev = ce->dev;

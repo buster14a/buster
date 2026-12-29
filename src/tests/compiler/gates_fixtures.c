@@ -3652,6 +3652,10 @@ static void wf_fx_preamble_strict_redef(WfFx* fx)
     char hr_bad_hex[BUSTER_WF_FX_PATH], hr_bad_fn[BUSTER_WF_FX_PATH];
     char sys_u1[BUSTER_WF_FX_PATH], sys_u2[BUSTER_WF_FX_PATH];
     char wrap_u1[BUSTER_WF_FX_PATH], wrap_ok[BUSTER_WF_FX_PATH], wrap_bad[BUSTER_WF_FX_PATH];
+    char comp_h0[BUSTER_WF_FX_PATH], comp_h1[BUSTER_WF_FX_PATH];
+    char comp_usr[BUSTER_WF_FX_PATH], comp_sys_ok[BUSTER_WF_FX_PATH], comp_usr_bad[BUSTER_WF_FX_PATH];
+    char sub_redef[BUSTER_WF_FX_PATH], sub_wrap[BUSTER_WF_FX_PATH];
+    char single_sys_rep[BUSTER_WF_FX_PATH], rev_sys[BUSTER_WF_FX_PATH], rev_usr_bad[BUSTER_WF_FX_PATH];
     char out_ok[BUSTER_WF_FX_PATH], out_bad[BUSTER_WF_FX_PATH];
     wf_fx_out(fx, root, "strict_redef");
     wf_fx_out(fx, sys_dir, "strict_redef/sys");
@@ -3680,6 +3684,16 @@ static void wf_fx_preamble_strict_redef(WfFx* fx)
     wf_fx_out(fx, wrap_u1, "strict_redef/wrap_u1.c");
     wf_fx_out(fx, wrap_ok, "strict_redef/wrap_ok.c");
     wf_fx_out(fx, wrap_bad, "strict_redef/wrap_bad.c");
+    wf_fx_out(fx, comp_h0, "strict_redef/sys/comp_h0.h");
+    wf_fx_out(fx, comp_h1, "strict_redef/sys/comp_h1.h");
+    wf_fx_out(fx, comp_usr, "strict_redef/comp_usr.c");
+    wf_fx_out(fx, comp_sys_ok, "strict_redef/comp_sys_ok.c");
+    wf_fx_out(fx, comp_usr_bad, "strict_redef/comp_usr_bad.c");
+    wf_fx_out(fx, sub_redef, "strict_redef/sys/sub_redef.h");
+    wf_fx_out(fx, sub_wrap, "strict_redef/sys/sub_wrap.h");
+    wf_fx_out(fx, single_sys_rep, "strict_redef/single_sys_rep.c");
+    wf_fx_out(fx, rev_sys, "strict_redef/rev_sys.c");
+    wf_fx_out(fx, rev_usr_bad, "strict_redef/rev_usr_bad.c");
     const bool ok =
         wf_write_text(hdr,
                       "#define P_FN(a, b) ((a) + (b))\n"
@@ -3760,7 +3774,44 @@ static void wf_fx_preamble_strict_redef(WfFx* fx)
         wf_write_text(wrap_bad,
                       "#define WRAP_U 2\n"
                       "#include \"wrap_sys.h\"\n"
-                      "long hw_f3(void) { return wrap_use(); }\n");
+                      "long hw_f3(void) { return wrap_use(); }\n") &&
+        wf_write_text(comp_h0,
+                      "#ifndef G_COMP0\n"
+                      "#define G_COMP0\n"
+                      "#define F_COMP(b)\n"
+                      "extern int e_comp0;\n"
+                      "#endif\n") &&
+        wf_write_text(comp_h1,
+                      "#include \"comp_h0.h\"\n"
+                      "extern int e_comp1;\n") &&
+        wf_write_text(comp_usr,
+                      "#include \"sys/comp_h1.h\"\n"
+                      "int cu(void) { return 0; }\n") &&
+        wf_write_text(comp_sys_ok,
+                      "#define F_COMP(b) 1\n"
+                      "#include <comp_h1.h>\n"
+                      "int cs(void) { return 0; }\n") &&
+        wf_write_text(comp_usr_bad,
+                      "#define F_COMP(b) 1\n"
+                      "#include \"sys/comp_h1.h\"\n"
+                      "int cb(void) { return 0; }\n") &&
+        wf_write_text(sub_redef,
+                      "#define SR_M 1\n"
+                      "#define SR_M 2\n"
+                      "extern int e_sr;\n") &&
+        wf_write_text(sub_wrap,
+                      "#include \"./sub_redef.h\"\n") &&
+        wf_write_text(single_sys_rep,
+                      "#include <sub_wrap.h>\n"
+                      "#include <sub_redef.h>\n"
+                      "#include <sub_redef.h>\n"
+                      "int ssr(void) { return SR_M; }\n") &&
+        wf_write_text(rev_sys,
+                      "#include <sub_redef.h>\n"
+                      "int rs(void) { return SR_M; }\n") &&
+        wf_write_text(rev_usr_bad,
+                      "#include \"sys/sub_redef.h\"\n"
+                      "int ru(void) { return SR_M; }\n");
     if (!ok)
     {
         wf_fx_fail(fx, "strict_redef: cannot write fixture files");
@@ -3833,6 +3884,34 @@ static void wf_fx_preamble_strict_redef(WfFx* fx)
             if (rc_wrap_bad != 1 || !wf_file_has(fx->log, "macro redefined"))
             {
                 wf_fx_fail(fx, "strict_redef (%u): user header wrapping -isystem header did not refuse differing user macro (exit %d)", d, rc_wrap_bad);
+                wf_fx_print_file(fx->log);
+            }
+
+            // 4. Shared header reached as user then system (compositional continuation) and system then user (#6618).
+            const int rc_comp_ok = BUSTER_WF_FX_RUN(out_ok, fx->log, drivers[d], "-std=c17", "-isystem", sys_dir, "-c", comp_usr, comp_sys_ok);
+            if (rc_comp_ok != 0)
+            {
+                wf_fx_fail(fx, "strict_redef (%u): system header behind user recording of same compositional header failed (exit %d)", d, rc_comp_ok);
+                wf_fx_print_file(fx->log);
+            }
+            const int rc_comp_bad = BUSTER_WF_FX_RUN(out_bad, fx->log, drivers[d], "-std=c17", "-isystem", sys_dir, "-c", comp_sys_ok, comp_usr_bad);
+            if (rc_comp_bad != 1 || !wf_file_has(fx->log, "macro redefined"))
+            {
+                wf_fx_fail(fx, "strict_redef (%u): user header behind system recording of same compositional header not refused (exit %d)", d, rc_comp_bad);
+                wf_fx_print_file(fx->log);
+            }
+
+            // 5. System header with internal redefinition included via "./sub.h" then <sub.h> twice in one unit, and reverse user replay.
+            const int rc_srep = BUSTER_WF_FX_RUN(out_ok, fx->log, drivers[d], "-std=c17", "-isystem", sys_dir, "-c", single_sys_rep);
+            if (rc_srep != 0)
+            {
+                wf_fx_fail(fx, "strict_redef (%u): repeated angled system include after relative include failed (exit %d)", d, rc_srep);
+                wf_fx_print_file(fx->log);
+            }
+            const int rc_rev_bad = BUSTER_WF_FX_RUN(out_bad, fx->log, drivers[d], "-std=c17", "-isystem", sys_dir, "-c", rev_sys, rev_usr_bad);
+            if (rc_rev_bad != 1 || !wf_file_has(fx->log, "macro redefined"))
+            {
+                wf_fx_fail(fx, "strict_redef (%u): user include behind system recording of internally redefining header not refused (exit %d)", d, rc_rev_bad);
                 wf_fx_print_file(fx->log);
             }
         }
