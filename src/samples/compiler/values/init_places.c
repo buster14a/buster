@@ -150,6 +150,11 @@ typedef struct
 } IpBits;
 typedef struct
 {
+    _Complex double z;
+    long n;
+} IpComplex;
+typedef struct
+{
     const char* text;
     long number;
 } IpNamed;
@@ -213,6 +218,10 @@ IP_ELEMENTS(29, IpInStruct, { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, { .j = 1, .k = 2, 3
 IP_BOTH(30, IpLanes, { (IpLanes){ 1, 2, 3, 4 } })
 IP_BOTH(31, IpBits, { { { 5 } }, { { 6 } }, { { 7 }, 8 } })
 IP_BOTH(32, IpBits, { .wide = 9, .narrow = { 3 }, .wide = { }, 4 })
+
+// A complex number's braces hold its two parts, or one value. A function that has no other complex number is the optimizer's.
+IP_BOTH(40, IpComplex, { { 1.5, 2.5 }, 3 })
+IP_ELEMENTS(41, IpComplex, { { 1.5, 4 }, 5, 6, { { 7 }, 8 }, [3].z = { 9, 10 }, 11 })
 
 // A value replaces an earlier one whole, in each element of a range (C17 6.7.9p19).
 IP_ELEMENTS(33, IpBits, { [0 ... 3] = { 1, 2, 3 }, [1 ... 2].wide = { 4, 5 }, [1].narrow = { } })

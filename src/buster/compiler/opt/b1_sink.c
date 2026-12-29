@@ -5991,6 +5991,10 @@ static uint32_t wf_sink_lower_brace_init_ex(WfB1SinkCtx* sink, uint32_t base_ptr
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "brace initializer depth exceeded");
     }
+    else if (wf_ty_is_complex(eng, base_wty))
+    {
+        (void)wf_b1_refuse_type(fc, base_wty); // its list has two parts, which are no fields
+    }
     else if (vector)
     {
         const WfB1Val v = wf_sink_vector_list(sink, base_wty, &p, limit);
