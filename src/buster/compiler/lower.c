@@ -29071,7 +29071,7 @@ static uint32_t wf_skip_declarator_attrs(WfEngine* eng, uint32_t p, uint32_t end
 // gets the literal's. 0 for a string literal. Any other expression fails the unit: it has no value for an array. A static array has it
 // only for its size (#6664): wf_init_global_mem_cold finds the list itself.
 BUSTER_WF_PRESERVE_COLD_OZ
-static uint32_t wf_array_literal_init_cold(WfEngine* eng, uint32_t p, uint32_t limit, WfType* declared, bool eval_vm)
+static uint32_t wf_array_literal_init_ex_cold(WfEngine* eng, uint32_t p, uint32_t limit, WfType* declared, bool eval_vm)
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
@@ -29102,6 +29102,12 @@ static uint32_t wf_array_literal_init_cold(WfEngine* eng, uint32_t p, uint32_t l
         }
     }
     return lbrace;
+}
+
+BUSTER_WF_PRESERVE_COLD_OZ
+static uint32_t wf_array_literal_init_cold(WfEngine* eng, uint32_t p, uint32_t limit, WfType* declared)
+{
+    return wf_array_literal_init_ex_cold(eng, p, limit, declared, false);
 }
 
 // Declares the function that a declaration in a block has read into ITEM, `int f(char *);`, `F f;` (#5740) or `__typeof__(f) g;`
@@ -29244,11 +29250,11 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 if (BUSTER_UNLIKELY(wf_type_is_array(declared)) && !unsized_str && !is_static && !is_tls && p + 1u < stmt_semi && kinds[p] == WF_TOK_ASSIGN &&
                     kinds[p + 1u] != WF_TOK_LBRACE)
                 {
-                    array_lit = wf_array_literal_init_cold(eng, p + 1u, stmt_semi, &declared, true);
+                    array_lit = wf_array_literal_init_ex_cold(eng, p + 1u, stmt_semi, &declared, true);
                 }
                 else if (BUSTER_UNLIKELY(unsized_init && !unsized_str && kinds[p + 1u] != WF_TOK_LBRACE))
                 {
-                    (void)wf_array_literal_init_cold(eng, p + 1u, stmt_semi, &declared, false);
+                    (void)wf_array_literal_init_cold(eng, p + 1u, stmt_semi, &declared);
                 }
                 uint32_t var_ty = declared.word;
                 WfTypeCode dex = declared.code;
@@ -33144,7 +33150,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
         if (BUSTER_UNLIKELY(unsized_init && !unsized_str && !unsized_brace && wf_type_byte_size(eng, declared.word) == 0u))
         {
             // No declaration has a size, so the array gets the literal's.
-            (void)wf_array_literal_init_cold(eng, p + 1u, wf_find_outside(kinds, p + 1u, count, WF_TOK_SEMI), &declared, false);
+            (void)wf_array_literal_init_cold(eng, p + 1u, wf_find_outside(kinds, p + 1u, count, WF_TOK_SEMI), &declared);
             wf_set_ty_extra(eng, cur_name, declared.code);
         }
         uint32_t gty = declared.word;
