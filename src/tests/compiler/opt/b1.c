@@ -1159,7 +1159,7 @@ static bool b1_run_op_families(bool dump_ir)
             "atomics_full",
             "#include <stdio.h>\n"
             "int main(void) {\n"
-            "    _Atomic int x = 10;\n"
+            "    int x = 10;\n"
             "    int a = __atomic_load_n(&x, __ATOMIC_ACQUIRE);\n"
             "    __atomic_store_n(&x, 20, __ATOMIC_RELEASE);\n"
             "    int b = __atomic_fetch_add(&x, 5, __ATOMIC_ACQ_REL);\n"
@@ -2341,6 +2341,10 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "builtin_volatile_cas", "int @(volatile int* p, int* e) { return __atomic_compare_exchange_n(p, e, 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED); }", "load i32, atomic.cas i32 volatile seq_cst, store i32", NULL },
     { "builtin_volatile_cas_exp", "int @(int* p, volatile int* e) { return __atomic_compare_exchange_n(p, e, 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED); }", "load i32 volatile, atomic.cas i32 seq_cst, store i32 volatile", NULL },
     { "builtin_volatile_array", "int @(void) { return __atomic_load_n(vr, __ATOMIC_RELAXED); }", "atomic.load i32 volatile relaxed", NULL },
+    { "builtin_volatile_generic_load", "void @(volatile int* p, int* r) { __atomic_load(p, r, __ATOMIC_ACQUIRE); }", "atomic.load i32 volatile acquire, store i32", NULL },
+    { "builtin_volatile_test_and_set", "int @(volatile char* p) { return __atomic_test_and_set(p, __ATOMIC_ACQ_REL); }", "atomic.rmw i8 volatile acq_rel", NULL },
+    { "builtin_volatile_sync_add", "int @(volatile int* p) { return __sync_fetch_and_add(p, 1); }", "atomic.rmw i32 volatile seq_cst", NULL },
+    { "builtin_volatile_c11_load", "int @(volatile _Atomic int* p) { return __c11_atomic_load(p, __ATOMIC_RELAXED); }", "atomic.load i32 volatile relaxed", NULL },
     { "typeof_param", "int @(__typeof__(&vi) p) { int a = *p; (void)a; return 1; }", "load i32 volatile", NULL },
     { "typeof_param_volatile", "int @(volatile __typeof__(&vi) p) { return *p; }", "store ptr volatile, load ptr volatile, load i32 volatile", NULL },
     { "typeof_return", "int @(void) { int a = *vf_typeof(); (void)a; return 1; }", "load i32 volatile", NULL },

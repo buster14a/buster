@@ -35,7 +35,7 @@
 // unit's own variable that code may change (internal or private, and global rather than constant), reached in two
 // units' copies by one name, is reported, and fails the check.
 //
-// main.c includes this file after lane.c (for its arenas) and tests/tools/dev/call_graph.c after it. Layout, in this
+// main.c includes this file after the base (for its arenas) and tests/tools/dev/call_graph.c after it. Layout, in this
 // order: the allowlist (call_graph_allowed), the interface (CallGraphInput, CallGraphResult, call_graph_check), reading
 // the IR (call_graph_symbol, call_graph_binding, call_graph_define, call_graph_alias, call_graph_call,
 // call_graph_variable, call_graph_reference), the symbol table (call_graph_find and call_graph_resolve), the report's

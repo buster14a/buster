@@ -157,7 +157,7 @@
 // places the prioritized array atoms and copies the ABI note with the C runtime, opens the output for every lane, and
 // writes the build ID and closes it. The output is byte-identical for every lane count.
 //
-// main.c includes this file after lane.c and link.c, and its String8. executable_write takes
+// main.c includes this file after the base and link.c, and its String8. executable_write takes
 // BUSTER_LINKER_ENTRY rather than static: main.c's units emit it in DYNAMIC alone. This file keeps the shared API,
 // hash, unwind reader and debug helpers; linker/write_impl.c keeps the writer's private implementation. DYNAMIC and
 // the EXECUTABLE test owner include those bodies, as do standalone consumers and main.c's complete driver.
@@ -843,7 +843,7 @@ struct ExecutableOptions
     uint32_t orphan_handling;
     // -z norelro (#5034): no PT_GNU_RELRO segment (the loader leaves the RELRO span writable).
     bool no_relro;
-    // -z notext: ABS64 fixups in text atoms take dynamic relocations (DT_TEXTREL) instead of a refusal.
+    // -z notext: ABS64 fixups in sections that aren't written take dynamic relocations (DT_TEXTREL) instead of a refusal.
     bool notext;
     // --no-eh-frame-hdr: no .eh_frame_hdr section (and no PT_GNU_EH_FRAME) however many FDEs there are.
     bool no_eh_frame_hdr;
