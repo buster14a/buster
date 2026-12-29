@@ -20752,13 +20752,16 @@ static WfType wf_deduce_c23_auto_cold(
                             const bool saved_auto = eng->decl_is_auto_infer;
                             const bool saved_tls = eng->decl_is_tls;
                             const bool saved_inline = eng->decl_is_inline;
+                            const bool saved_vm_eval = eng->vm_eval;
                             const uint32_t saved_req = eng->decl_req_align;
                             const uint8_t saved_link = eng->decl_link_attrs;
+                            eng->vm_eval = false;
                             eng->auto_infer_depth += 1u;
                             wf_bind_push(eng, name_id, wf_bind_sym(WF_SYM_AUTO_SELF, wf_ty_scalar(2u, false)), 0u);
                             const WfExprInfo init = wf_infer_expr_type_cold(eng, init_s, e, NULL);
                             wf_bind_pop_to(eng, undo_mark);
                             eng->auto_infer_depth -= 1u;
+                            eng->vm_eval = saved_vm_eval;
                             eng->last_type_code = saved_code;
                             eng->decl_is_auto_infer = saved_auto;
                             eng->decl_is_tls = saved_tls;
@@ -29048,6 +29051,15 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         {
                             WfVal iv = wf_lower_expr_slice(eng, es, p, preg);
                             const uint32_t ity = wf_val_type(iv);
+                            if (BUSTER_UNLIKELY(is_auto_infer && wf_ty_varies_cold(eng, var_ty, true)))
+                            {
+                                const uint32_t live_ty = wf_type_value(eng, wf_type_of_word(ity)).word;
+                                if (!wf_ty_varies_cold(eng, live_ty, true) && wf_ty_varies_cold(eng, live_ty, false))
+                                {
+                                    declared.word = live_ty;
+                                    final_bind = wf_bind_local_reg(preg, live_ty);
+                                }
+                            }
                             if (wf_ty_is_float(var_ty) || wf_ty_is_float(ity) || wf_ty_is_ldouble(ity) || wf_ty_is_bool(var_ty) || wf_ty_is_i128(ity) ||
                                 (wf_ty_size_log2(var_ty) == 3u && wf_ty_size_log2(ity) < 3u) ||
                                 (ity & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
@@ -29064,6 +29076,15 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         {
                             WfVal iv = wf_lower_expr_slice(eng, es, p, WF_REG_RAX);
                             const uint32_t ity = wf_val_type(iv);
+                            if (BUSTER_UNLIKELY(is_auto_infer && wf_ty_varies_cold(eng, var_ty, true)))
+                            {
+                                const uint32_t live_ty = wf_type_value(eng, wf_type_of_word(ity)).word;
+                                if (!wf_ty_varies_cold(eng, live_ty, true) && wf_ty_varies_cold(eng, live_ty, false))
+                                {
+                                    declared.word = live_ty;
+                                    final_bind = wf_bind_local_stack(slot_off, live_ty);
+                                }
+                            }
                             if (wf_ty_is_float(var_ty) || wf_ty_is_float(ity) || wf_ty_is_ldouble(ity) || wf_ty_is_bool(var_ty) || wf_ty_is_i128(ity) ||
                                 (wf_ty_size_log2(var_ty) == 3u && wf_ty_size_log2(ity) < 3u) ||
                                 (ity & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
