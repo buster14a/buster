@@ -28355,12 +28355,16 @@ static uint32_t wf_init_global_step_cold(
                 // Tight inner scalar-field burst for flat struct initializers (e.g. generated instruction/descriptor tables):
                 const uint32_t st_base = (uint32_t)fr->base_off;
                 const bool st_zeroed = !root_unbounded || (sp > 1u && (st_base - data_off) + fr->stride <= written);
-                if (BUSTER_LIKELY(st_zeroed && kinds[p] != WF_TOK_AMP && (fr->seen_hi == 0u || eng->struct_fields[fr->cur_fi].byte_off >= fr->seen_hi) && !wf_label_data_ahead(eng, st_base + eng->struct_fields[fr->cur_fi].byte_off)))
+                if (BUSTER_LIKELY(st_zeroed && rep.n == 0u && kinds[p] != WF_TOK_AMP && (fr->seen_hi == 0u || eng->struct_fields[fr->cur_fi].byte_off >= fr->seen_hi) && !wf_label_data_ahead(eng, st_base + eng->struct_fields[fr->cur_fi].byte_off)))
                 {
+                    // Never advance across `}, {` when this frame or its parent array has pending range replication,
+                    // a seen range, or label fixups ahead (#6918): closing the element must run wf_init_end_global_frame.
                     WfInitFrame* const parent_arr =
-                        (sp >= 2u && fr->has_brace && fr->trailing_rparen == 0u &&
-                         st[sp - 2u].is_array && st[sp - 2u].elem_ty == fr->ty &&
-                         st[sp - 2u].stride == fr->stride && fr->stride > 0u)
+                        (sp >= 2u && fr->has_brace && fr->trailing_rparen == 0u && fr->rep == 0u && fr->seen_hi == 0u &&
+                         st[sp - 2u].is_array && st[sp - 2u].rep == 0u && st[sp - 2u].elem_ty == fr->ty &&
+                         st[sp - 2u].stride == fr->stride && fr->stride > 0u &&
+                         (st[sp - 2u].seen_hi == 0u || st[sp - 2u].idx * st[sp - 2u].stride >= st[sp - 2u].seen_hi) &&
+                         !wf_label_data_ahead(eng, (uint32_t)st[sp - 2u].base_off + st[sp - 2u].idx * st[sp - 2u].stride))
                         ? &st[sp - 2u]
                         : NULL;
                     if (parent_arr != NULL || eng->struct_fields[fr->cur_fi].next_field != 0u)
