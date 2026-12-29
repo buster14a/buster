@@ -6302,7 +6302,20 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
         const uint8_t k = t->kind;
         if (k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT || k == WF_TOK_PP_NUMBER || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST))
         {
-            const uint32_t id = t->data;
+            uint32_t id = t->data;
+#if !BUSTER_WF_CXX
+            if (id == 0u && k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST)
+            {
+                for (uint32_t j = 1u; j <= BUSTER_WF_KW_COUNT; j += 1u)
+                {
+                    if (wf_kw_tok_kind[j] == k)
+                    {
+                        id = j;
+                        break;
+                    }
+                }
+            }
+#endif
             if (id != 0u && id < BUSTER_WF_MAX_IDENTS)
             {
                 const uint32_t sl = (uint32_t)eng->ident_str_len[id];
@@ -7557,11 +7570,7 @@ struct WfPpExpFrame
     // Parameters whose argument this call has already prescanned, and where that expansion lies in scratch: a
     // parameter used again copies it, since an argument is macro-replaced once (C17 6.10.3.1) and a second
     // expansion would take new __COUNTER__ values (#5332).
-#if BUSTER_WF_CXX
     uint64_t pre_done[BUSTER_WF_PP_MAX_PARAMS / 64u];
-#else
-    uint64_t pre_done;
-#endif
     uint32_t pre_param;
     uint32_t pre_start[BUSTER_WF_PP_MAX_PARAMS];
     uint32_t pre_len[BUSTER_WF_PP_MAX_PARAMS];
@@ -7650,11 +7659,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
         frames[0].cur_body_i = 0u;
         frames[0].arg_count = 0u;
         frames[0].arg_tok_base = 0u;
-#if BUSTER_WF_CXX
         memset(frames[0].pre_done, 0, sizeof(frames[0].pre_done));
-#else
-        frames[0].pre_done = 0u;
-#endif
         frames[0].pre_param = 0u;
         frames[0].va_gap_off = 0u;
         frames[0].va_gap_len = 0u;
@@ -7733,11 +7738,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             bool va_empty = true;
                             if (va_pi != UINT32_MAX && va_al > 0u)
                             {
-#if BUSTER_WF_CXX
                                 const bool va_known = va_pi < BUSTER_WF_PP_MAX_PARAMS && ((fr->pre_done[va_pi >> 6] >> (va_pi & 63u)) & 1u) != 0u;
-#else
-                                const bool va_known = va_pi < 64u && ((fr->pre_done >> va_pi) & 1u) != 0u;
-#endif
                                 if (va_known)
                                 {
                                     va_empty = fr->pre_len[va_pi] == 0u;
@@ -7793,11 +7794,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                             frames[fp].cur_body_i = 0u;
                                             frames[fp].arg_count = 0u;
                                             frames[fp].arg_tok_base = 0u;
-#if BUSTER_WF_CXX
                                             memset(frames[fp].pre_done, 0, sizeof(frames[fp].pre_done));
-#else
-                                            frames[fp].pre_done = 0u;
-#endif
                                             frames[fp].pre_param = 0u;
                                             frames[fp].va_gap_off = 0u;
                                             frames[fp].va_gap_len = 0u;
@@ -7934,11 +7931,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         if (prescan)
                         {
                             // Normal parameter: C17 prescan argument tokens first!
-#if BUSTER_WF_CXX
                             const bool pre_cached = pi < BUSTER_WF_PP_MAX_PARAMS && ((fr->pre_done[pi >> 6] >> (pi & 63u)) & 1u) != 0u;
-#else
-                            const bool pre_cached = pi < 64u && ((fr->pre_done >> pi) & 1u) != 0u;
-#endif
                             if (pre_cached)
                             {
                                 const uint32_t pl = fr->pre_len[pi];
@@ -8021,11 +8014,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                         frames[fp].cur_body_i = 0u;
                                         frames[fp].arg_count = 0u;
                                         frames[fp].arg_tok_base = 0u;
-#if BUSTER_WF_CXX
                                         memset(frames[fp].pre_done, 0, sizeof(frames[fp].pre_done));
-#else
-                                        frames[fp].pre_done = 0u;
-#endif
                                         frames[fp].pre_param = 0u;
                                         frames[fp].va_gap_off = 0u;
                                         frames[fp].va_gap_len = 0u;
@@ -8387,11 +8376,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 const uint32_t pp = parent->pre_param;
                 parent->pre_start[pp & (BUSTER_WF_PP_MAX_PARAMS - 1u)] = fr->out_base;
                 parent->pre_len[pp & (BUSTER_WF_PP_MAX_PARAMS - 1u)] = fr->out_cnt;
-#if BUSTER_WF_CXX
                 parent->pre_done[(pp >> 6) & (BUSTER_WF_PP_MAX_PARAMS / 64u - 1u)] |= pp < BUSTER_WF_PP_MAX_PARAMS ? UINT64_C(1) << (pp & 63u) : UINT64_C(0);
-#else
-                parent->pre_done |= pp < 64u ? UINT64_C(1) << pp : UINT64_C(0);
-#endif
                 fp -= 1u;
                 continue;
             }
@@ -8828,11 +8813,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     wf_pp_hs_intersect_add_fast(eng, tok.hs_off, tok.hs_len, rparen_tok.hs_off, rparen_tok.hs_len, id, &nhs_off, &nhs_len);
 
                     fr->arg_count = (uint16_t)total_args;
-#if BUSTER_WF_CXX
                     memset(fr->pre_done, 0, sizeof(fr->pre_done));
-#else
-                    fr->pre_done = 0u;
-#endif
                     fr->subst_base = scr_used;
                     fr->macro_id = id;
                     fr->hs_off = nhs_off;
@@ -9369,6 +9350,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
         bool is_variadic = false;
         bool gnu_va = false;
         bool has_long_param = false;
+        bool too_many = false;
         int32_t va_param_idx = -1;
         uint64_t param_k8[16];
         uint32_t param_off[BUSTER_WF_PP_MAX_PARAMS];
@@ -9410,6 +9392,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 if (work[p] == '.' && p + 2u < wlen && work[p + 1u] == '.' && work[p + 2u] == '.')
                 {
                     is_variadic = true;
+                    too_many = too_many || param_count == BUSTER_WF_PP_MAX_PARAMS;
                     if (param_count < BUSTER_WF_PP_MAX_PARAMS)
                     {
                         va_param_idx = (int32_t)param_count;
@@ -9443,12 +9426,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                         p += 1u;
                     }
                     const bool is_gnu_va = (p + 2u < wlen && work[p] == '.' && work[p + 1u] == '.' && work[p + 2u] == '.');
-#if BUSTER_WF_CXX
-                    if (BUSTER_UNLIKELY(param_count == BUSTER_WF_PP_MAX_PARAMS))
-                    {
-                        wf_fail_cold(eng, "a macro has more than 256 parameters");
-                    }
-#endif
+                    too_many = too_many || param_count == BUSTER_WF_PP_MAX_PARAMS;
                     if (param_count < BUSTER_WF_PP_MAX_PARAMS)
                     {
                         param_off[param_count] = ps;
@@ -9491,6 +9469,10 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 p += 1u;
             }
             body_p = p;
+        }
+        if (BUSTER_UNLIKELY(too_many))
+        {
+            wf_fail_cold(eng, BUSTER_WF_PP_MAX_PARAMS == 128u ? "a macro has more than 128 parameters" : "a macro has more than 256 parameters");
         }
 
         WfMacro m;
@@ -16065,14 +16047,15 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_stacks(WfEngi
             }
             if (osp < cap)
             {
-                ops[osp++] = (uint16_t)((2u << 8) | WF_TOK_QUESTION);
+                // Push `?` at precedence 0, like `(`, so `,` (prec 1) in its middle arm cannot pop it (#6636).
+                ops[osp++] = (uint16_t)WF_TOK_QUESTION;
             }
             want_val = true;
             continue;
         }
         if (k == WF_TOK_COLON)
         {
-            while (osp > 0u && ((ops[osp - 1u] >> 8) > 2u || (ops[osp - 1u] & 0xffu) == WF_TOK_COLON))
+            while (osp > 0u && (ops[osp - 1u] & 0xffu) != WF_TOK_QUESTION && ops[osp - 1u] != 0u)
             {
                 wf_pp_eval_apply_cold(vs, &vsp, (uint8_t)(ops[--osp] & 0xffu));
             }

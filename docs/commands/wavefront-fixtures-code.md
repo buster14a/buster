@@ -434,15 +434,12 @@ Part of [the wavefront guide](wavefront.md).
   of a declarator and then builds the type from the outermost level in. The fixture also declares pointers,
   functions, aliases and parameters through `__typeof__(f)`, and asks `_Generic` for each type with its pointer levels.
   Verified against clang and at every tile target from 16 to 80.
-- `one_reader.c` ([#6202](https://github.com/buster14a/buster/issues/6202), T2): what only one reader of declarators gets
-  right in every place, with half of its functions in `one_reader_main.c`.
-  - **Functions through a typedef** behind a pointer, an array, an initializer or another function of the same list, at file
-    scope and in blocks ([#5784](https://github.com/buster14a/buster/issues/5784)). Each is called, passed and compared.
-  - **Sizes in type names,** counted: `__auto_type`, `va_arg` and casts compute them once
-    ([#6223](https://github.com/buster14a/buster/issues/6223)), and `__typeof__` evaluates its operand as `sizeof` does
-    ([#6227](https://github.com/buster14a/buster/issues/6227)).
-  - **Sizes in parameters:** those of a definition's own list are computed at each entry, whether it is plain, inline, old-style,
-    declared before or called through a pointer. Those in other lists never are.
+- `one_reader.c` ([#6202](https://github.com/buster14a/buster/issues/6202), T2): declarators in every place, with half of its
+  functions in `one_reader_main.c`.
+  - **Functions through a typedef** anywhere in a list, at file scope and in blocks (#5784), called, passed and compared.
+  - **Sizes in type names,** counted: `__auto_type`, `va_arg` and casts compute them once (#6223), and `__typeof__` evaluates its
+    operand as `sizeof` does (#6227).
+  - **Sizes in parameters:** only those of a definition's own list are computed, at each entry.
   - **Shapes:** 63 parentheses around names, and attributes with qualifiers behind them.
 - `fold_reloc.c` ([#5292](https://github.com/buster14a/buster/issues/5292)): direct PC-relative `.text` -> `.text`
   relocations (`R_X86_64_PLT32` / `R_X86_64_PC32`) targeting `STB_LOCAL` symbols defined in `.text` are resolved
@@ -467,6 +464,18 @@ Part of [the wavefront guide](wavefront.md).
   by luck, so `expected` is also the object itself: the exchange always succeeds, and a store after it undoes it. In
   `buster-opt` the store has a block of its own (`wf_b1_begin_failed`), so operands, arguments and variables read before
   the exchange, and stepped before it (`a++`), are also used behind that block.
+- `atomic_128.c` ([#6679](https://github.com/buster14a/buster/issues/6679)): 16-byte (`__int128` and `unsigned __int128`) and
+  narrow (1 to 8-byte) GNU `__atomic_*` value builtins (`load_n`, `store_n`, `exchange_n`, `compare_exchange_n`,
+  `fetch_{add,sub,or,and,xor}`, `{add,sub}_fetch`) on both drivers against clang, with signed and unsigned types, conversions of
+  narrower and floating operands, live registers across calls, results used and unused, and barrier-synchronized four-thread
+  contention; `wf_opt_atomic16_calls` verifies the libatomic `*_16` relocations from both drivers, and `atomic_builtin_operands`
+  checks that unsupported operand types are refused before an object is written.
+- `atomic_builtin_args.c` ([#6676](https://github.com/buster14a/buster/issues/6676), [#6675](https://github.com/buster14a/buster/issues/6675)):
+  same-width and cross-width operand conversions (`float`/`double`/`long double` to integer, `unsigned char`/integer/floating/pointer
+  to `_Bool` checking raw stored bytes, bitfields, widths 1 to 8 bytes plus 16-byte `compare_exchange_n`, signed and unsigned,
+  results used and unused) and exact-once evaluation of memory-order and `weak` arguments (direct/indirect calls, increments,
+  commas, statement expressions, `_Atomic` and `volatile` reads, live registers across calls); `wf_opt_atomic_vol_args` checks
+  that both drivers retain volatile loads in `memorder` and `weak`.
 - `atomic_objects.c` ([#5754](https://github.com/buster14a/buster/issues/5754)): pointers, `__int128`, `long double`, `__float128`,
   complex numbers, structs of 1 to 40 bytes and unions behind `_Atomic`, read, stored, stepped and updated through pointers, members,
   elements, calls, `?:` and commas, and initialized from plain ones. The harness prints every byte of the objects, padding
@@ -539,3 +548,9 @@ Part of [the wavefront guide](wavefront.md).
   cold-fallback boundaries (`> 6` GP, `> 8` XMM, SysV non-splitting overflow, `> 16 B` hidden `sret`,
   `_Bool`, variadic, and indirect calls). Verified against clang, at every tile target from 16 to 80, and
   under ASan+UBSan in `san`.
+- `switch_i128.c` ([#6239](https://github.com/buster14a/buster/issues/6239)): 128-bit `switch` dispatch on signed
+  and unsigned `__int128` in both `buster-cc` and `buster-opt` (zero fallbacks): cases differing only in the high
+  64 bits, negative and extreme constants, GNU case ranges (empty, full, spans above 2^64, crossing 0/2^64/2^127),
+  signed/unsigned 32- and 64-bit enumerators, fallthrough, missing default, nested mixed-width switches, loops with
+  mutation and side effects, constant selectors, 52 cases, pointers and globals. Verified against clang, at every
+  tile target from 16 to 80, and under ASan+UBSan in `san`.

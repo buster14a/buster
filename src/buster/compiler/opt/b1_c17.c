@@ -794,7 +794,7 @@ static uint32_t wf_b1d_add_dim(WfEngine* eng, uint32_t* dims, uint32_t nd, bool 
     }
     else
     {
-        wf_b1_invalid(eng, "a declarator with more than eight array dimensions in a row is not supported");
+        wf_b1_invalid(eng, "a declarator with more than sixteen array dimensions in a row is not supported");
     }
     return nd;
 }
@@ -895,6 +895,11 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
             }
         }
         wf_b1d_refuse_runtime_extents(fc, kinds, datas, *pos_io, p);
+        if (BUSTER_UNLIKELY(fc->eng->has_half_float_typedef))
+        {
+            (void)wf_type_byte_size(fc->eng, wty);
+            wf_check_half_float(fc->eng, wty);
+        }
         *out_wty = wty;
         *out_oty = oty;
         *pos_io = p;
@@ -952,7 +957,7 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
         wf_b1_refuse_varying(fc, item.type.word);
         uint32_t under = item.type.word;
         uint32_t depth = 0u;
-        while ((under & BUSTER_WF_TY_ARRAY) != 0u && depth < 8u)
+        while ((under & BUSTER_WF_TY_ARRAY) != 0u)
         {
             under = wf_ty_deref_ext(fc->eng, under);
             depth += 1u;
@@ -1555,6 +1560,8 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
         {
             memset(eng->rodata + eng->rodata_used, 0, st.first_ro - eng->rodata_used);
             eng->rodata_used = st.first_ro;
+            const uint32_t saved_ro_min = eng->ro_str.min_off;
+            eng->ro_str.min_off = st.first_ro;
             const uint32_t fixups = eng->label_data_fixup_count;
             const uint32_t fix_end = eng->label_data_end;
             const uint32_t names = eng->goto_label_count;
@@ -1611,6 +1618,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             memset(eng->data_sec + data_used, 0, eng->data_used - data_used);
             wf_rodata_rewind(eng, rodata_used);
             eng->data_used = data_used;
+            eng->ro_str.min_off = saved_ro_min;
             eng->data_align = data_align;
             eng->rodata_align = rodata_align;
             eng->data_reloc_count = first_reloc;
@@ -1861,6 +1869,7 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                 }
                 const WfType type = wf_type_make(wty, wf_ident_code(fc->eng, id));
                 sz = wf_type_byte_size(fc->eng, wty);
+                wf_check_half_float(fc->eng, wty);
                 if (BUSTER_UNLIKELY(wf_ty_may_be_incomplete(wty, sz) && !wf_type_complete(fc->eng, type)))
                 {
                     wf_b1_error(fc->eng, wf_type_is_array(type) ? "sizeof or _Alignof of an array whose size is not known"
@@ -1965,6 +1974,7 @@ static WfB1Val wf_b1d_eval_ident_fast(WfB1FnCtx* fc, uint32_t id)
                 wf_b1_refer(mc, id);
                 wf_b1_materialize_proto(eng, id);
             }
+            wf_check_half_float_fn(eng, id);
             const uint32_t f_wty = wf_val_type(bv);
             const uint32_t sym = wf_b1_get_or_add_ident_sym(mc, id, true, wf_b1_ir_ty_from_wfty(eng, f_wty));
             const uint32_t oty = (fc->opt != NULL && id < fc->opt->ident_meta_cap) ? fc->opt->ident_meta[id].opt_ty : 0u;
@@ -1974,6 +1984,7 @@ static WfB1Val wf_b1d_eval_ident_fast(WfB1FnCtx* fc, uint32_t id)
                  bk == WF_SYM_GLOBAL_BSS || bk == WF_SYM_TLS)
         {
             const uint32_t g_wty = wf_val_type(bv);
+            wf_check_half_float(eng, g_wty);
             const uint32_t sym = wf_b1_get_or_add_ident_sym(mc, id, false, WF_IR_TY_PTR);
             const uint32_t oty = (fc->opt != NULL && id < fc->opt->ident_meta_cap) ? fc->opt->ident_meta[id].opt_ty : 0u;
             out = wf_b1_v_make_addr(WF_B1_V_SYM, sym, 0, g_wty, oty, wf_b1_opt_mfl_fast(fc->opt, oty));

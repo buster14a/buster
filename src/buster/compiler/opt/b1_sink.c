@@ -581,7 +581,8 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
                 const uint32_t by = wf_b1_emit_op2(fc, WF_IR_OP_AND, ty, words[1], mask);
                 const uint32_t rest = wf_b1_emit_op2(fc, WF_IR_OP_AND, ty, wf_b1_emit_op1(fc, WF_IR_OP_NEG, ty, words[1]), mask);
                 const uint32_t up = wf_b1_emit_op2(fc, WF_IR_OP_SHL, ty, words[0], left ? by : rest);
-                *out = wf_b1_make_rval(wf_b1_emit_op2(fc, WF_IR_OP_OR, ty, up, wf_b1_emit_op2(fc, WF_IR_OP_LSHR, ty, words[0], left ? rest : by)), rty, 0u);
+                const uint32_t dn = wf_b1_emit_op2(fc, WF_IR_OP_LSHR, ty, words[0], left ? rest : by);
+                *out = wf_b1_make_rval(up == dn ? up : wf_b1_emit_op2(fc, WF_IR_OP_OR, ty, up, dn), rty, 0u);
             }
             break;
             case WF_BUILTIN_SHUFFLEVECTOR:
@@ -761,7 +762,7 @@ static WfB1Val wf_sink_eval_call_args_and_emit(WfB1SinkCtx* sink, WfB1Val callee
     const uint32_t* const datas = fc->eng->tok_data;
     const uint32_t limit = sink->body_limit;
     uint32_t p = *p_io;
-    WfB1Val args[64];
+    WfB1Val args[BUSTER_WF_MAX_PARAMS];
     uint32_t nargs_mem = 0u;
     uint32_t n = 0u;
     if (BUSTER_LIKELY(p < limit && kinds[p] == WF_TOK_LPAREN))
@@ -856,14 +857,14 @@ static WfB1Val wf_sink_eval_call_args_and_emit(WfB1SinkCtx* sink, WfB1Val callee
                     nargs_mem = n;
                     av = wf_sink_eval_expr_val(sink, p, 0u, &p);
                 }
-                if (BUSTER_LIKELY(n < 64u))
+                if (BUSTER_LIKELY(n < BUSTER_WF_MAX_PARAMS))
                 {
                     args[n] = av;
                     n += 1u;
                 }
                 else
                 {
-                    wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "call argument count > 64");
+                    wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "call argument count exceeds BUSTER_WF_MAX_PARAMS");
                     break;
                 }
                 if (p < limit && kinds[p] == WF_TOK_COMMA)
@@ -913,6 +914,7 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
         if (is_function)
         {
             wf_b1_refer(mc, id);
+            wf_check_half_float_fn(eng, id);
         }
         // An always_inline function may have to be expanded, which is asked at each call.
         if (is_function && mc->fn_cache_count < mc->fn_cache_cap &&
@@ -1058,7 +1060,7 @@ static WfB1Val wf_sink_take_body(WfB1FnCtx* fc, const WfB1DirectFn* df, uint32_t
     return wf_inl_take(fc, fi, mine, count, df->ret_wty, df->ret_opt_ty);
 }
 
-// Fused 1-cache-line direct call evaluator: avoids 1 KiB WfB1Val args[64], double binds/opt_sig chases, and vk dispatch!
+// Fused 1-cache-line direct call evaluator: avoids 2 KiB of WfB1Val args[], double binds/opt_sig chases, and vk dispatch!
 BUSTER_WF_OPT_B1_HOT
 static WfB1Val wf_sink_eval_direct_call(WfB1SinkCtx* sink, uint32_t id, uint32_t* p_io)
 {
@@ -3493,73 +3495,197 @@ static uint32_t wf_sink_start_if_while(WfB1SinkCtx* sink, uint32_t p, uint32_t b
     return p;
 }
 
+static bool wf_b1_const_i128(const WfOptSsaBuilder* ssa, uint32_t id, unsigned __int128* out)
+{
+    bool ok = false;
+    if (id < ssa->draft_count && ssa->draft_inst[id].op == WF_IR_OP_I128_MAKE)
+    {
+        uint64_t lo = 0u;
+        uint64_t hi = 0u;
+        if (wf_b1_const_int(ssa, ssa->draft_inst[id].op0, &lo) && wf_b1_const_int(ssa, ssa->draft_inst[id].op1, &hi))
+        {
+            *out = ((unsigned __int128)hi << 64) | (unsigned __int128)lo;
+            ok = true;
+        }
+    }
+    return ok;
+}
+
+// Closes a 128-bit switch (#6239): validates duplicates over all 128 bits and lowers dispatch from sw->cond_bb
+// (dispatch_bb) as 128-bit ICMP/SUB/COND_BR blocks so buster-opt handles arbitrary 128-bit values and ranges.
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_sink_close_switch_i128_cold(WfB1SinkCtx* sink, uint32_t sw_idx)
+{
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    WfOptSsaBuilder* const ssa = fc->ssa;
+    const WfB1SinkI128Case* const pool = (const WfB1SinkI128Case*)fc->eng->b1_switch_i128_cases;
+    const WfB1SinkSwitchRec* const sw = &sink->sws[sw_idx];
+    const uint32_t def_bb = sw->default_bb != BUSTER_WF_IR_BB_NONE ? sw->default_bb : sw->bb_end;
+    const uint32_t cnt = sw->case_count;
+    if (!fc->cur_terminated)
+    {
+        wf_b1_emit_br(fc, sw->bb_end);
+    }
+    unsigned __int128 lo[BUSTER_WF_SINK_MAX_CASES];
+    unsigned __int128 hi[BUSTER_WF_SINK_MAX_CASES];
+    uint32_t order[BUSTER_WF_SINK_MAX_CASES];
+    const unsigned __int128 flip = (sw->cond_ty & BUSTER_WF_TY_UNSIGNED) != 0u ? 0u : ((unsigned __int128)1u << 127);
+    uint32_t k = 0u;
+    for (uint32_t ci = sw->case_head; ci != UINT32_MAX && k < BUSTER_WF_SINK_MAX_CASES; ci = pool[ci].next)
+    {
+        lo[k] = (unsigned __int128)pool[ci].lo ^ flip;
+        hi[k] = (unsigned __int128)pool[ci].hi ^ flip;
+        order[k] = ci;
+        k += 1u;
+    }
+    const bool dup = k >= 2u && wf_switch_i128_sort_and_dup(lo, hi, order, k);
+    if (dup && wf_checks_on(fc->eng))
+    {
+        wf_fail_cold(fc->eng, "duplicate case value");
+    }
+    wf_opt_ssa_set_block(ssa, sw->cond_bb);
+    fc->cur_terminated = false;
+    unsigned __int128 known_val = 0u;
+    if (fc->eng->failed || k == 0u || cnt == 0u)
+    {
+        wf_b1_emit_br(fc, def_bb);
+    }
+    else if (wf_b1_const_i128(ssa, sw->cond_id, &known_val))
+    {
+        const unsigned __int128 key = known_val ^ flip;
+        uint32_t target = def_bb;
+        for (uint32_t i = 0u; i < k; i += 1u)
+        {
+            if (lo[i] <= key && key <= hi[i])
+            {
+                target = pool[order[i]].target_bb;
+                break;
+            }
+        }
+        wf_b1_emit_br(fc, target);
+    }
+    else
+    {
+        for (uint32_t i = 0u; i < k && wf_b1_ok(fc); i += 1u)
+        {
+            const WfB1SinkI128Case c = pool[order[i]];
+            const unsigned __int128 u_lo = (unsigned __int128)c.lo;
+            const unsigned __int128 u_hi = (unsigned __int128)c.hi;
+            const unsigned __int128 span = u_hi - u_lo;
+            if (span == ~(unsigned __int128)0u)
+            {
+                wf_b1_emit_br(fc, c.target_bb);
+                break;
+            }
+            const uint32_t next_bb = (i + 1u < k) ? wf_opt_ssa_new_block(ssa) : def_bb;
+            if (next_bb == BUSTER_WF_IR_BB_NONE)
+            {
+                wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "switch case/bb cap");
+                break;
+            }
+            uint32_t cmp = BUSTER_WF_IR_VAL_NONE;
+            if (u_lo == u_hi)
+            {
+                const uint32_t kv = wf_b1_emit_iconst128_pair_cold(fc, (uint64_t)u_lo, (uint64_t)(u_lo >> 64));
+                cmp = wf_b1_emit_icmp(fc, WF_IR_ICMP_EQ, sw->cond_id, kv);
+            }
+            else
+            {
+                uint32_t val_to_cmp = sw->cond_id;
+                if (u_lo != 0u)
+                {
+                    const uint32_t lov = wf_b1_emit_iconst128_pair_cold(fc, (uint64_t)u_lo, (uint64_t)(u_lo >> 64));
+                    val_to_cmp = wf_b1_emit_op2(fc, WF_IR_OP_SUB, WF_IR_TY_I128, sw->cond_id, lov);
+                }
+                const uint32_t spv = wf_b1_emit_iconst128_pair_cold(fc, (uint64_t)span, (uint64_t)(span >> 64));
+                cmp = wf_b1_emit_icmp(fc, WF_IR_ICMP_ULE, val_to_cmp, spv);
+            }
+            wf_b1_emit_cond_br(fc, cmp, c.target_bb, next_bb);
+            if (i + 1u < k)
+            {
+                wf_opt_ssa_set_block(ssa, next_bb);
+                fc->cur_terminated = false;
+            }
+        }
+    }
+    wf_opt_ssa_set_block(ssa, sw->bb_end);
+    fc->cur_terminated = false;
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static void wf_sink_close_switch_cold(WfB1SinkCtx* sink, uint32_t sw_idx)
 {
     WfB1FnCtx* const fc = wf_sink_fc(sink);
     WfOptSsaBuilder* const ssa = fc->ssa;
     const WfB1SinkSwitchRec* const sw = &sink->sws[sw_idx];
-    const uint32_t def_bb = sw->default_bb != BUSTER_WF_IR_BB_NONE ? sw->default_bb : sw->bb_end;
-    const uint32_t cnt = sw->case_count;
-    if (ssa->switch_case_count + cnt > ssa->switch_case_cap)
+    if (BUSTER_UNLIKELY(sw->is_i128))
     {
-        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "switch case table cap");
+        wf_sink_close_switch_i128_cold(sink, sw_idx);
     }
     else
     {
-        const uint32_t off = ssa->switch_case_count;
-        uint32_t k = 0u;
-        for (uint32_t ci = sw->case_head; ci != UINT32_MAX; ci = sink->cases[ci].next)
+        const uint32_t def_bb = sw->default_bb != BUSTER_WF_IR_BB_NONE ? sw->default_bb : sw->bb_end;
+        const uint32_t cnt = sw->case_count;
+        if (ssa->switch_case_count + cnt > ssa->switch_case_cap)
         {
-            ssa->switch_cases[off + k].value = sink->cases[ci].val;
-            ssa->switch_cases[off + k].target_bb = sink->cases[ci].target_bb;
-            ssa->switch_cases[off + k].edge_ord = 0u;
-            k += 1u;
+            wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "switch case table cap");
         }
-        // Sort cases ascending by value (matches Arm 1 canonical IR!).
-        for (uint32_t a = 1u; a < k; a += 1u)
+        else
         {
-            const WfOptSwitchCase key = ssa->switch_cases[off + a];
-            uint32_t b = a;
-            while (b > 0u && ssa->switch_cases[off + b - 1u].value > key.value)
+            const uint32_t off = ssa->switch_case_count;
+            uint32_t k = 0u;
+            for (uint32_t ci = sw->case_head; ci != UINT32_MAX; ci = sink->cases[ci].next)
             {
-                ssa->switch_cases[off + b] = ssa->switch_cases[off + b - 1u];
-                b -= 1u;
+                ssa->switch_cases[off + k].value = sink->cases[ci].val;
+                ssa->switch_cases[off + k].target_bb = sink->cases[ci].target_bb;
+                ssa->switch_cases[off + k].edge_ord = 0u;
+                k += 1u;
             }
-            ssa->switch_cases[off + b] = key;
-        }
-        // Deduplicate identical case values.
-        uint32_t uniq = 0u;
-        for (uint32_t a = 0u; a < k; a += 1u)
-        {
-            if (uniq == 0u || ssa->switch_cases[off + a].value != ssa->switch_cases[off + uniq - 1u].value)
+            // Sort cases ascending by value (matches Arm 1 canonical IR!).
+            for (uint32_t a = 1u; a < k; a += 1u)
             {
-                ssa->switch_cases[off + uniq++] = ssa->switch_cases[off + a];
+                const WfOptSwitchCase key = ssa->switch_cases[off + a];
+                uint32_t b = a;
+                while (b > 0u && ssa->switch_cases[off + b - 1u].value > key.value)
+                {
+                    ssa->switch_cases[off + b] = ssa->switch_cases[off + b - 1u];
+                    b -= 1u;
+                }
+                ssa->switch_cases[off + b] = key;
             }
-        }
-        if (BUSTER_UNLIKELY(uniq != k) && wf_checks_on(fc->eng))
-        {
-            wf_fail_cold(fc->eng, "duplicate case value");
-        }
-        ssa->switch_case_count = off + uniq;
-        if (sw->known && sw->cond_id < ssa->draft_count)
-        {
-            uint32_t target = def_bb;
-            for (uint32_t a = 0u; a < uniq; a += 1u)
+            // Deduplicate identical case values.
+            uint32_t uniq = 0u;
+            for (uint32_t a = 0u; a < k; a += 1u)
             {
-                target = ssa->switch_cases[off + a].value == sw->value ? ssa->switch_cases[off + a].target_bb : target;
+                if (uniq == 0u || ssa->switch_cases[off + a].value != ssa->switch_cases[off + uniq - 1u].value)
+                {
+                    ssa->switch_cases[off + uniq++] = ssa->switch_cases[off + a];
+                }
             }
-            ssa->switch_case_count = off;
-            ssa->draft_inst[sw->cond_id] =
-                (WfOptInst){ WF_IR_OP_BR, WF_IR_TY_VOID, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
-            ssa->draft_aux[sw->cond_id] = (WfOptInstAux){ wf_ir_aux_pack(target, 0u), 0u, 0u };
+            if (BUSTER_UNLIKELY(uniq != k) && wf_checks_on(fc->eng))
+            {
+                wf_fail_cold(fc->eng, "duplicate case value");
+            }
+            ssa->switch_case_count = off + uniq;
+            if (sw->known && sw->cond_id < ssa->draft_count)
+            {
+                uint32_t target = def_bb;
+                for (uint32_t a = 0u; a < uniq; a += 1u)
+                {
+                    target = ssa->switch_cases[off + a].value == sw->value ? ssa->switch_cases[off + a].target_bb : target;
+                }
+                ssa->switch_case_count = off;
+                ssa->draft_inst[sw->cond_id] =
+                    (WfOptInst){ WF_IR_OP_BR, WF_IR_TY_VOID, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
+                ssa->draft_aux[sw->cond_id] = (WfOptInstAux){ wf_ir_aux_pack(target, 0u), 0u, 0u };
+            }
+            else if (sw->cond_id < ssa->draft_count)
+            {
+                ssa->draft_inst[sw->cond_id].op1 = def_bb;
+                ssa->draft_aux[sw->cond_id].imm_u64 = wf_ir_aux_pack(off, uniq);
+            }
+            wf_b1_switch_bb(fc, sw->bb_end);
         }
-        else if (sw->cond_id < ssa->draft_count)
-        {
-            ssa->draft_inst[sw->cond_id].op1 = def_bb;
-            ssa->draft_aux[sw->cond_id].imm_u64 = wf_ir_aux_pack(off, uniq);
-        }
-        wf_b1_switch_bb(fc, sw->bb_end);
     }
 }
 
@@ -3894,8 +4020,14 @@ static WfB1Val wf_sink_asm_expr_cold(WfB1SinkCtx* sink, const WfAsmOp* op)
 {
     const uint32_t limit = sink->body_limit;
     sink->body_limit = op->expr_e;
-    const WfB1Val v = wf_sink_eval_expr_val(sink, op->expr_s, 0x40u, NULL);
+    uint32_t end_p = op->expr_s;
+    const WfB1Val v = wf_sink_eval_expr_val(sink, op->expr_s, 0x40u, &end_p);
     sink->body_limit = limit;
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    if (end_p != op->expr_e && wf_b1_ok(fc) && !fc->eng->failed)
+    {
+        wf_expect(fc->eng, false, end_p);
+    }
     return v;
 }
 
@@ -4445,19 +4577,21 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
             ssa->has_goto = true;
         }
         p += 1u;
-        int64_t cval = 0;
-        int64_t clast = 0;
+        __int128 cval128 = 0;
+        __int128 clast128 = 0;
         if (k == WF_TOK_KW_CASE)
         {
             // The value ends at the label's `:`, which only its reader can tell from one of a `?:` in it (#6079).
-            cval = wf_eval_const_expr_cold(eng, p, body_end, &p);
-            clast = cval;
+            const WfConst cv = wf_eval_const_expr_typed_cold(eng, p, body_end, &p);
+            cval128 = wf_const_is_integer(&cv) ? cv.integer : 0;
+            clast128 = cval128;
             const bool range = kinds[p] == WF_TOK_DOT;
             if (range && kinds[p + 1u] == WF_TOK_DOT && kinds[p + 2u] == WF_TOK_DOT)
             {
                 // GNU C's `case 1 ... 4:`, one case for each value; an empty range has none.
                 const uint32_t last = p + 3u;
-                clast = wf_eval_const_expr_cold(eng, last, body_end, &p);
+                const WfConst chv = wf_eval_const_expr_typed_cold(eng, last, body_end, &p);
+                clast128 = wf_const_is_integer(&chv) ? chv.integer : 0;
                 if (p == last && wf_checks_on(eng))
                 {
                     wf_fail_cold(eng, "case range has no upper bound");
@@ -4483,24 +4617,49 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
             {
                 wf_b1_label_enters(fc, sink->sctrl[sw_ci].loc_mark);
             }
+            WfB1SinkSwitchRec* const sw = &sink->sws[sink->sctrl[sw_ci].sw_idx];
             const uint32_t cbb = wf_opt_ssa_new_block(ssa);
-            if (cbb == BUSTER_WF_IR_BB_NONE || sink->case_used >= BUSTER_WF_SINK_MAX_CASES)
+            if (cbb == BUSTER_WF_IR_BB_NONE || (!sw->is_i128 && sink->case_used >= BUSTER_WF_SINK_MAX_CASES))
             {
                 wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "switch case/bb cap");
             }
             else
             {
                 wf_b1_switch_bb(fc, cbb);
-                WfB1SinkSwitchRec* const sw = &sink->sws[sink->sctrl[sw_ci].sw_idx];
                 if (k == WF_TOK_KW_DEFAULT)
                 {
                     sw->default_bb = cbb;
                 }
+                else if (BUSTER_UNLIKELY(sw->is_i128))
+                {
+                    const bool is_unsigned = (sw->cond_ty & BUSTER_WF_TY_UNSIGNED) != 0u;
+                    const bool empty = is_unsigned ? ((unsigned __int128)cval128 > (unsigned __int128)clast128) : (cval128 > clast128);
+                    if (!empty)
+                    {
+                        WfB1SinkI128Case* const pool = (WfB1SinkI128Case*)eng->b1_switch_i128_cases;
+                        if (sink->i128_case_used >= BUSTER_WF_SINK_MAX_CASES || pool == NULL)
+                        {
+                            wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "switch case/bb cap");
+                        }
+                        else
+                        {
+                            const uint32_t ni = sink->i128_case_used++;
+                            pool[ni] = (WfB1SinkI128Case){
+                                .lo = cval128,
+                                .hi = clast128,
+                                .target_bb = cbb,
+                                .next = sw->case_head,
+                            };
+                            sw->case_head = ni;
+                            sw->case_count += 1u;
+                        }
+                    }
+                }
                 else
                 {
                     // The values are converted to the promoted type of the controlling expression first (C17 6.8.4.2p5).
-                    cval = wf_switch_case_norm(cval, sw->cond_ty);
-                    clast = wf_switch_case_norm(clast, sw->cond_ty);
+                    const int64_t cval = wf_switch_case_norm((int64_t)cval128, sw->cond_ty);
+                    const int64_t clast = wf_switch_case_norm((int64_t)clast128, sw->cond_ty);
                     const bool empty = wf_switch_range_empty(cval, clast, wf_ty_size_log2(sw->cond_ty), wf_switch_case_unsigned(sw->cond_ty));
                     const uint64_t values = empty ? 0u : (uint64_t)clast - (uint64_t)cval + 1u;
                     if (values > BUSTER_WF_SINK_MAX_CASES - sink->case_used || (values == 0u && !empty))
@@ -4662,12 +4821,60 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
             }
             uint32_t cond_id = wf_b1_convert_id(fc, wf_b1_materialize_rval(fc, sv), sv.wf_ty, sw_wty);
             const uint32_t cond_bb = ssa->cur_bb;
+            const bool sw_i128 = wf_ty_is_i128(sw_wty);
+            const uint32_t bb_dispatch = sw_i128 ? wf_opt_ssa_new_block(ssa) : cond_bb;
             const uint32_t bb_body = wf_opt_ssa_new_block(ssa);
             const uint32_t bb_end = wf_opt_ssa_new_block(ssa);
-            if (bb_body == BUSTER_WF_IR_BB_NONE || bb_end == BUSTER_WF_IR_BB_NONE ||
+            if (bb_dispatch == BUSTER_WF_IR_BB_NONE || bb_body == BUSTER_WF_IR_BB_NONE || bb_end == BUSTER_WF_IR_BB_NONE ||
                 csp >= BUSTER_WF_MAX_CONTROL || sink->sw_count >= BUSTER_WF_SINK_MAX_SW)
             {
                 wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "switch bb/ctrl/rec cap");
+            }
+            else if (BUSTER_UNLIKELY(sw_i128))
+            {
+                if (eng->b1_switch_i128_cases == NULL)
+                {
+                    eng->b1_switch_i128_cases = wf_grow_alloc_cold(eng, (uint64_t)BUSTER_WF_SINK_MAX_CASES * sizeof(WfB1SinkI128Case));
+                }
+                if (eng->b1_switch_i128_cases == NULL)
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "switch case/bb cap");
+                }
+                else
+                {
+                    wf_opt_ssa_ensure_late_stack(ssa);
+                    if ((cond_id & UINT32_C(0xC0000000)) == BUSTER_WF_IR_SSA_READ_TAG)
+                    {
+                        cond_id = wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, WF_IR_TY_I128, cond_id);
+                    }
+                    wf_b1_emit_br(fc, bb_dispatch);
+                    const uint32_t sw_idx = sink->sw_count++;
+                    sink->sws[sw_idx] = (WfB1SinkSwitchRec){
+                        .cond_id = cond_id,
+                        .cond_bb = bb_dispatch,
+                        .default_bb = BUSTER_WF_IR_BB_NONE,
+                        .case_head = UINT32_MAX,
+                        .case_count = 0u,
+                        .bb_end = bb_end,
+                        .cond_ty = sw_wty,
+                        .is_i128 = true,
+                    };
+                    wf_opt_ssa_set_block(ssa, bb_body);
+                    fc->cur_terminated = true;
+                    const bool braced = (p < body_end && kinds[p] == WF_TOK_LBRACE);
+                    const uint8_t nbd = braced ? bdepths[p] : 255u;
+                    if (braced)
+                    {
+                        p += 1u;
+                    }
+                    wf_ctrl_push(&eng->ctrl[csp], 7u, nbd, 0u, bb_end, 0u, 0u, eng->undo_count);
+                    sink->sctrl[csp] = (WfB1SinkCtrl){
+                        .bb_end = bb_end,
+                        .sw_idx = sw_idx,
+                        .loc_mark = fc->loc_undo_count,
+                    };
+                    csp += 1u;
+                }
             }
             else
             {
@@ -5317,6 +5524,11 @@ static uint32_t wf_sink_lower_brace_init(WfB1SinkCtx* sink, uint32_t base_ptr, u
             wf_expect(eng, p + 1u == end || kinds[p] == WF_TOK_COMMA, p);
             fc->unread = fc->unread || p + 2u < end;
         }
+        else if (depth != 0u)
+        {
+            // The element may have had a value (#6388).
+            wf_sink_init_store(fc, base_ptr, base_wty, base_oty, wf_b1_make_imm_i(0, wf_ty_strip_bitfield(base_wty)));
+        }
     }
     else if (wf_braced_str_elems_cold(eng, elem_ty, p, end, &str_count) && wf_sink_try_str_arr_init(fc, kinds, datas, &str, limit, base_ptr, base_wty))
     {
@@ -5937,6 +6149,14 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
             p += 1u;
         }
 
+        if (!ds->is_typedef && !d.is_fn_proto && !wf_ty_is_fn_type(v_wty))
+        {
+            if (BUSTER_UNLIKELY(eng->has_half_float_typedef))
+            {
+                (void)wf_type_byte_size(eng, v_wty);
+                wf_check_half_float(eng, v_wty);
+            }
+        }
         if (BUSTER_UNLIKELY(ds->is_typedef || ds->is_extern || ds->is_static || d.is_fn_proto || d.is_vla ||
                             wf_ty_is_fn_type(v_wty)))
         {
@@ -6499,14 +6719,15 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         const uint32_t bb0 = wf_opt_ssa_new_block(ssa);
         wf_opt_ssa_set_block(ssa, bb0);
 
-        uint8_t p_irtys[64];
-        uint32_t p_aggs[64];
-        uint32_t p_wtys[64];
-        uint32_t p_abi_wtys[64];
-        uint32_t p_abi_vs[64];
-        uint8_t p_val_irtys[64];
-        const uint32_t np = nparams > 64u ? 64u : nparams;
+        uint8_t p_irtys[BUSTER_WF_MAX_PARAMS];
+        uint32_t p_aggs[BUSTER_WF_MAX_PARAMS];
+        uint32_t p_wtys[BUSTER_WF_MAX_PARAMS];
+        uint32_t p_abi_wtys[BUSTER_WF_MAX_PARAMS];
+        uint32_t p_abi_vs[BUSTER_WF_MAX_PARAMS];
+        uint8_t p_val_irtys[BUSTER_WF_MAX_PARAMS];
+        const uint32_t np = nparams > BUSTER_WF_MAX_PARAMS ? BUSTER_WF_MAX_PARAMS : nparams;
         const bool old_style = (fn->flags & BUSTER_WF_OPT_FN_OLD_STYLE) != 0u;
+        wf_check_half_float(eng, fc.ret_wf_ty);
         (void)wf_b1_refuse_type(&fc, fc.ret_wf_ty);
         if (BUSTER_UNLIKELY((fc.ret_wf_ty & BUSTER_WF_TY_STRUCT) != 0u))
         {
@@ -6528,6 +6749,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
                 }
                 const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, pwty);
                 uint32_t agg_sz = 0u;
+                wf_check_half_float(eng, pwty);
                 (void)wf_b1_refuse_type(&fc, pwty);
                 wf_check_object_type(eng, pwty, BUSTER_WF_INCOMPLETE_PARAM);
                 const uint32_t cls = BUSTER_UNLIKELY(ir_ty == WF_IR_TY_AGG)
@@ -6558,6 +6780,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
                 }
                 const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, pwty);
                 uint32_t agg_sz = 0u;
+                wf_check_half_float(eng, pwty);
                 (void)wf_b1_refuse_type(&fc, pwty);
                 wf_check_object_type(eng, pwty, BUSTER_WF_INCOMPLETE_PARAM);
                 const uint32_t cls = ir_ty == WF_IR_TY_AGG ? wf_b1_abi_class(&fc, pwty, WF_B1_ABI_ARGUMENT, &agg_sz) : 0u;
@@ -6690,6 +6913,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         sink_ctx.ways[1] = 0u;
         sink_ctx.sw_count = 0u;
         sink_ctx.case_used = 0u;
+        sink_ctx.i128_case_used = 0u;
         sink_ctx.failed = false;
         sink_ctx.live_head = NULL;
         sink_ctx.pre_vtop = wf_b1_v_none();
