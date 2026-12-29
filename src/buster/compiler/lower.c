@@ -7993,10 +7993,9 @@ static void wf_load_widen_other_rare(WfEngine* eng, WfVal v, uint8_t reg, bool w
     }
 }
 
-// Unified load + optional i32->i64 widen helper for .text.wf_warm_be (branchless speculative mop writes, #5486 / M#17): the load is
-// kept unless the value is in the register, and the widening if the value is narrower than 64 bits and signed, or unsigned and not loaded.
-BUSTER_WF_WARM_OZ
-static void wf_load_widen_warm(WfEngine* eng, WfVal v, uint8_t reg, bool widen64)
+// The micro-ops of wf_load_widen_warm, which stay only if wanted. They are written either way: whether a declared name's value has to be moved is
+// hard to predict.
+static inline __attribute__((always_inline)) void wf_load_widen_if(WfEngine* eng, WfVal v, uint8_t reg, bool widen64, bool wanted)
 {
     const uint32_t v_lo = (uint32_t)v;
     const uint32_t form = (uint32_t)wf_operand_form[_pext_u32(v_lo, BUSTER_WF_FORM_INDEX)];
@@ -8009,12 +8008,29 @@ static void wf_load_widen_warm(WfEngine* eng, WfVal v, uint8_t reg, bool widen64
         const uint32_t at = mc + (in_place ^ 1u);
         wf_store_mop_at(eng, mc, (uint8_t)form | ((uint32_t)reg << 8) | ((v_lo & 15u) << 12), v);
         wf_store_mop32(eng, at, (uns != 0u ? (WF_MOP_MOV_RR | (2u << 6)) : (WF_MOP_MOVSXD_RR | (3u << 6))) | ((uint32_t)reg * 0x1100u), 0u);
-        eng->mop_count = at + ((uint32_t)widen64 & narrow & ((uns ^ 1u) | in_place));
+        const uint32_t behind = at + ((uint32_t)widen64 & narrow & ((uns ^ 1u) | in_place));
+        eng->mop_count = wanted ? behind : mc;
     }
-    else
+    else if (wanted)
     {
         wf_load_widen_other_rare(eng, v, reg, widen64);
     }
+}
+
+// wf_em_store, which stays only if wanted.
+static inline __attribute__((always_inline)) void wf_em_store_if(WfEngine* eng, uint32_t lsz, uint32_t src, uint32_t base, int32_t disp, bool wanted)
+{
+    const uint32_t before = eng->mop_count;
+    wf_em_store(eng, lsz, src, base, disp);
+    eng->mop_count = before + (wanted ? 1u : 0u);
+}
+
+// Unified load + optional i32->i64 widen helper for .text.wf_warm_be (branchless speculative mop writes, #5486 / M#17): the load is
+// kept unless the value is in the register, and the widening if the value is narrower than 64 bits and signed, or unsigned and not loaded.
+BUSTER_WF_WARM_OZ
+static void wf_load_widen_warm(WfEngine* eng, WfVal v, uint8_t reg, bool widen64)
+{
+    wf_load_widen_if(eng, v, reg, widen64, true);
 }
 
 BUSTER_WF_COLD_OZ
@@ -17542,14 +17558,12 @@ static inline __attribute__((always_inline)) bool wf_is_addr_taken(const uint32_
 
 static inline __attribute__((always_inline)) bool wf_is_addr_taken_fast(const WfEngine* eng, uint32_t id)
 {
-    bool result;
-    if (BUSTER_LIKELY(((eng->fn_at_bloom >> (id & 63u)) & 1u) == 0u))
+    // Most functions take the address of a few names, some in one place and some in another: sixteen are looked at without asking.
+    const uint32_t nat = eng->fn_nat;
+    bool result = (_bzhi_u32((uint32_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)eng->addr_taken_ids), _mm512_set1_epi32((int)id)), nat)) != 0u;
+    if (BUSTER_UNLIKELY(nat > 16u))
     {
-        result = false;
-    }
-    else
-    {
-        result = wf_is_addr_taken_slow_cold(eng->addr_taken_ids, eng->fn_nat, id);
+        result = wf_is_addr_taken_slow_cold(eng->addr_taken_ids, nat, id);
     }
     return result;
 }
@@ -31744,44 +31758,34 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
     bool done = false;
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
-    const uint8_t* const bdepths = tile->brace_depth;
     const uint32_t* const datas = tile->data;
     const uint32_t body_end = eng->fn_body_end;
     const uint32_t decl_start = p;
-    const uint8_t decl_bd = bdepths[decl_start];
     uint32_t q = p;
     WfTypeCode saved_base_ex = 0u;
     uint32_t base_ty = UINT32_MAX;
-    if (kinds[q] == WF_TOK_KW_INT && q + 1u < body_end && kinds[q + 1u] != WF_TOK_KW_CONST && kinds[q + 1u] != WF_TOK_KW_VOLATILE)
+    const uint64_t tr = wf_parse_fast_type_warm(eng, q, body_end);
+    if (BUSTER_UNLIKELY(tr == UINT64_MAX))
     {
-        base_ty = 2u;
-        q += 1u;
+        result = for_init ? wf_lower_for_decl_cold(eng, decl_start) : wf_lower_local_decl_cold(eng, decl_start);
+        done = true;
     }
     else
     {
-        const uint64_t tr = wf_parse_fast_type_warm(eng, q, body_end);
-        if (BUSTER_UNLIKELY(tr == UINT64_MAX))
-        {
-            result = for_init ? wf_lower_for_decl_cold(eng, decl_start) : wf_lower_local_decl_cold(eng, decl_start);
-            done = true;
-        }
-        else
-        {
-            q = (uint32_t)(tr >> BUSTER_WF_FAST_TYPE_POS_SHIFT);
-            saved_base_ex = (uint32_t)(tr >> 24) & BUSTER_WF_TYPE_CODE_MASK;
-            base_ty = (uint32_t)tr & BUSTER_WF_TY_MASK;
-        }
+        q = (uint32_t)(tr >> BUSTER_WF_FAST_TYPE_POS_SHIFT);
+        saved_base_ex = (uint32_t)(tr >> 24) & BUSTER_WF_TYPE_CODE_MASK;
+        base_ty = (uint32_t)tr & BUSTER_WF_TY_MASK;
     }
+    uint32_t ty = base_ty;
+    WfTypeCode dex = saved_base_ex;
     if (!done)
     {
         for (;;)
         {
-            uint32_t ty = base_ty;
-            WfTypeCode dex = saved_base_ex;
             while (q < body_end)
             {
                 const uint8_t pk = kinds[q];
-                if (pk == WF_TOK_STAR || (wf_role_lut[pk] & BUSTER_WF_ROLE_QUAL) != 0u)
+                if (BUSTER_UNLIKELY(pk == WF_TOK_STAR || (wf_role_lut[pk] & BUSTER_WF_ROLE_QUAL) != 0u))
                 {
                     const WfType read = wf_type_read(eng, wf_type_make(ty, dex), pk);
                     ty = read.word;
@@ -31794,12 +31798,17 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
                 }
             }
             const uint8_t after = (q + 1u < body_end) ? kinds[q + 1u] : WF_TOK_EOF;
-            wf_check_half_float(eng, ty);
-            const bool is_st = (ty & BUSTER_WF_TY_STRUCT) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u;
+            // No fast type is an array, a function or half precision itself, and a structure whose members wait to be read is asked about below.
+            const uint32_t sid = (ty & BUSTER_WF_TY_STRUCT) != 0u ? (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT : 0u;
+            if (BUSTER_UNLIKELY(sid - 1u < eng->half_float_structs))
+            {
+                wf_check_half_float(eng, ty);
+            }
+            const bool is_st = (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT;
             const bool is_void0 = (ty & BUSTER_WF_TY_VOID) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u;
-            if (BUSTER_UNLIKELY(q + 1u >= body_end || kinds[q] != WF_TOK_IDENT || is_void0 ||
-                                 (wf_role_lut[after] & BUSTER_WF_ROLE_DECL_AFTER) == 0u ||
-                                 (after == WF_TOK_ASSIGN && (q + 2u >= body_end || kinds[q + 2u] == WF_TOK_LBRACE))))
+            // The body's `}` stands behind the last token, so that the one behind `=` can be looked at.
+            if (BUSTER_UNLIKELY((q + 1u >= body_end) | (kinds[q] != WF_TOK_IDENT) | is_void0 | ((wf_role_lut[after] & BUSTER_WF_ROLE_DECL_AFTER) == 0u) |
+                                 ((after == WF_TOK_ASSIGN) & ((q + 2u >= body_end) | (kinds[q + 2u] == WF_TOK_LBRACE)))))
             {
                 if (after == WF_TOK_ASSIGN && q + 2u < body_end && kinds[q] == WF_TOK_IDENT && !is_void0 &&
                     kinds[q + 2u] == WF_TOK_LBRACE)
@@ -31812,6 +31821,8 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
                         {
                             q += 1u;
                             p = q;
+                            ty = base_ty;
+                            dex = saved_base_ex;
                             continue;
                         }
                         wf_expect(eng, q < body_end && kinds[q] == WF_TOK_SEMI, q);
@@ -31832,7 +31843,7 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
                 {
                     eng->decl_req_align = 0u;
                     eng->decl_link_attrs = 0u;
-                    result = wf_lower_local_decl_loop_cold(eng, p, decl_bd, base_ty, saved_base_ex, false, false, false);
+                    result = wf_lower_local_decl_loop_cold(eng, p, tile->brace_depth[decl_start], base_ty, saved_base_ex, false, false, false);
                 }
                 break;
             }
@@ -31844,6 +31855,7 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
             WfBind nb;
             if (BUSTER_UNLIKELY(is_st))
             {
+                wf_check_half_float(eng, ty);
                 nb = wf_stmt_local_struct_alloc_cold(eng, ty, &st_bsz, &slot_off);
             }
             else
@@ -31895,34 +31907,36 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
                         }
                     }
                     const uint32_t ity = wf_val_type(iv);
-                    const bool need_widen = wf_ty_size_log2(ty) == 3u && wf_ty_size_log2(ity) < 3u;
-                    uint8_t sr = dst_r;
+                    const bool need_widen = ((uint32_t)(wf_ty_size_log2(ty) == 3u) & (uint32_t)(wf_ty_size_log2(ity) < 3u)) != 0u;
+                    const bool is_kept = preg != 0xffu;
                     if (for_init && need_widen && wf_val_is_imm(iv) && ((ity & BUSTER_WF_TY_UNSIGNED) == 0u || wf_val_disp(iv) >= 0) &&
                         !wf_ty_is_float(ty) && !wf_ty_is_float(ity) && !wf_ty_is_bool(ty))
                     {
                         wf_em_d(eng, WF_MOP_MOV_RI32 | (3u << 6), dst_r, 0u, wf_val_disp(iv));
+                        iv = wf_val_pack(dst_r, 0u, ty, 0);
                     }
                     else
                     {
-                        if (BUSTER_UNLIKELY(wf_ty_is_float(ty) || wf_ty_is_float(ity) || wf_ty_is_ldouble(ity) ||
-                                             wf_ty_is_bool(ty) || wf_ty_is_i128(ity) || (for_init && need_widen) ||
-                                             ((ity & BUSTER_WF_TY_PTR_MASK) == 0u && (ity & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) != 0u)))
+                        // One look at the bits first, which other types than pointers have only if they may need a conversion.
+                        const uint32_t to = (ty & BUSTER_WF_TY_PTR_MASK) == 0u ? ty : 0u;
+                        const uint32_t from = (ity & BUSTER_WF_TY_PTR_MASK) == 0u ? ity : 0u;
+                        const uint32_t odd = (to & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PUNSIGNED)) |
+                                             (from & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_I128));
+                        if (BUSTER_UNLIKELY(odd != 0u || for_init) &&
+                            (wf_ty_is_float(ty) || wf_ty_is_float(ity) || wf_ty_is_ldouble(ity) || wf_ty_is_bool(ty) || wf_ty_is_i128(ity) ||
+                             (for_init && need_widen) || (from & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) != 0u))
                         {
                             iv = wf_emit_cast_cold(eng, iv, ty, dst_r);
                         }
                         const bool is_reg_src = (iv & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == 0u;
-                        const bool do_widen = !for_init && need_widen;
-                        sr = preg != 0xffu ? preg : ((!for_init && !do_widen && is_reg_src) ? wf_val_reg(iv) : WF_REG_RAX);
-                        if (preg != 0xffu || do_widen || !is_reg_src || for_init)
-                        {
-                            wf_load_widen_warm(eng, iv, sr, do_widen);
-                        }
+                        const bool do_widen = !for_init & need_widen;
+                        // A value in a register goes to a slot from there. Any other goes to the name's register or rax first.
+                        const bool moves = is_kept | do_widen | !is_reg_src | for_init;
+                        wf_load_widen_if(eng, iv, dst_r, do_widen, moves);
+                        iv = moves ? wf_val_pack(dst_r, 0u, ty, 0) : iv;
                     }
-                    if (preg == 0xffu)
-                    {
-                        wf_em_store(eng, wf_ty_size_log2(ty), sr, WF_REG_RBP, slot_off);
-                    }
-                    else if (BUSTER_UNLIKELY((ty & ~7u) == 0u && (ty & 3u) < 2u))
+                    wf_em_store_if(eng, wf_ty_size_log2(ty), wf_val_reg(iv), WF_REG_RBP, slot_off, !is_kept);
+                    if (BUSTER_UNLIKELY(is_kept & ((ty & ~7u) == 0u) & ((ty & 3u) < 2u)))
                     {
                         wf_emit_narrow_warm(eng, ty, preg);
                     }
@@ -31931,6 +31945,8 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
                 {
                     q += 1u;
                     p = q;
+                    ty = base_ty;
+                    dex = saved_base_ex;
                     continue;
                 }
                 wf_expect(eng, q < body_end && kinds[q] == WF_TOK_SEMI, q);
@@ -31941,6 +31957,8 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
             {
                 q += 2u;
                 p = q;
+                ty = base_ty;
+                dex = saved_base_ex;
                 continue;
             }
             result = q + 2u;
