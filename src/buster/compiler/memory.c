@@ -94,6 +94,8 @@ typedef enum WfTableId
 // all from the start. And the cache lines that TOKENS of them take (wf_tile_move).
 #define BUSTER_WF_TILE_SMALL 512u
 #define BUSTER_WF_TILE_MEDIUM 32768u
+#define BUSTER_WF_TILE_LARGE 53248u // a large file fills its tiles to 49,152 tokens and the end of a declaration
+#define BUSTER_WF_TILE_BATCH 65536u
 #define BUSTER_WF_TILE_BLOCK(tokens) ((2u * ((tokens) / 8u + 64u) + 7u * ((tokens) + BUSTER_WF_TILE_SLACK)) / 64u)
 
 // Room for the deepest frames that most units have, those of a directive's expression with macros, and for the longest text that has its
@@ -253,7 +255,7 @@ static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t 
     {
         eng->vfs_used = rel + bytes;
         result = (uint32_t)abs_off;
-        if (eng->vfs_populate && rel + bytes > eng->vfs_populated)
+        if (eng->vfs_populate && rel + bytes > eng->vfs_populated && rel < eng->front_huge)
         {
             // read() into unmapped 4 KiB pages faults once a page inside the kernel's copy. One call maps the next
             // stretch for about a quarter of that.

@@ -3921,9 +3921,10 @@ struct WfEngine
     uint32_t vfs_floor;
     uint32_t vfs_hole_start;
     uint32_t vfs_hole_end;
-    // In the static front, counted as vfs_used is: where the page behind the engine starts, the third huge page, and what is behind the front.
-    uint32_t front_behind;
+    // Counted as vfs_used is: from where on the text lies in huge pages again, UINT32_MAX if it doesn't, and in the static front where the page
+    // behind the engine starts and where the front ends.
     uint32_t front_huge;
+    uint32_t front_behind;
     uint32_t front_end;
     uint64_t vfs_inc_print;
 
@@ -5406,10 +5407,11 @@ struct WfPredefSnap
 #define BUSTER_WF_HR_IP_IF_SNAP 8u
 // What a recorder has room for at first. Its arrays grow in the pool's arena, up to a million tokens, as the headers of a graphics or
 // a platform interface need.
-#define BUSTER_WF_HR_REC_TOKS 24576u
-#define BUSTER_WF_HR_REC_NEEDS 512u
-#define BUSTER_WF_HR_REC_MACS 4096u
-#define BUSTER_WF_HR_REC_LITS 512u
+// What a recorder's arrays start with. Each level of nested headers has its own, and most hold little.
+#define BUSTER_WF_HR_REC_TOKS 2048u
+#define BUSTER_WF_HR_REC_NEEDS 256u
+#define BUSTER_WF_HR_REC_MACS 512u
+#define BUSTER_WF_HR_REC_LITS 64u
 #define BUSTER_WF_HR_REC_MAX_TOKS (1u << 20)
 
 // Batch-persistent parsed macro, compiled template, and pre-baked header macro replay pool capacities.

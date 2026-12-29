@@ -1660,7 +1660,8 @@ static WfHdrReplayPool* wf_hdr_pool_ensure_cold(WfEngine* eng)
     else
     {
         const uint64_t arena_cap = UINT64_C(512) << 20;
-        const uint64_t map_sz = arena_cap + BUSTER_WF_HUGE_PAGE;
+        const uint64_t notes_bytes = (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t);
+        const uint64_t map_sz = arena_cap + BUSTER_WF_HUGE_PAGE + notes_bytes;
         void* const p = mmap(NULL, map_sz, PROT_READ | PROT_WRITE,
                              MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (p == MAP_FAILED)
@@ -1670,8 +1671,10 @@ static WfHdrReplayPool* wf_hdr_pool_ensure_cold(WfEngine* eng)
         else
         {
             const uintptr_t aligned = ((uintptr_t)p + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
-            (void)madvise(p, map_sz, MADV_NOHUGEPAGE);
-            (void)madvise((void*)aligned, BUSTER_WF_HUGE_PAGE * 2u, MADV_HUGEPAGE);
+            // It fills from the start, and one huge page costs as much as 43 small ones. What a batch starts with fits into the first. A note
+            // for each name, of which few names have one, is behind the arena, in small pages.
+            (void)madvise((void*)aligned, arena_cap, MADV_HUGEPAGE);
+            (void)madvise((void*)(aligned + arena_cap), notes_bytes, MADV_NOHUGEPAGE);
             WfHdrReplayPool* const pool = (WfHdrReplayPool*)aligned;
             pool->map_raw = p;
             pool->map_sz = map_sz;
@@ -1679,21 +1682,21 @@ static WfHdrReplayPool* wf_hdr_pool_ensure_cold(WfEngine* eng)
             pool->arena_cap = arena_cap;
             const bool lg = eng->batch_large;
             pool->cond_cap = 4u;
-            pool->tok_cap = lg ? 131072u : 32768u;
-            pool->mac_cap = lg ? 10240u : 4096u;
-            pool->need_cap = 4096u;
+            pool->tok_cap = lg ? 65536u : 24576u;
+            pool->mac_cap = lg ? 8192u : 4096u;
+            pool->need_cap = 2048u;
             pool->exact_cap = 2048u;
-            pool->plain_cap = 8192u;
+            pool->plain_cap = 4096u;
             pool->hdr_cap = 512u;
             pool->i64_cap = 512u;
             pool->f64_cap = 256u;
             pool->ip_cap = 512u;
             pool->pmac_cap = 1024u;
-            pool->pmac_tok_cap = lg ? 8192u : 16384u;
+            pool->pmac_tok_cap = 8192u;
             pool->tmpl_cap = 1024u;
-            pool->tmpl_tok_cap = lg ? 16384u : 24576u;
+            pool->tmpl_tok_cap = 16384u;
             pool->tmpl_bc_cap = 4096u;
-            pool->tmpl_dep_cap = lg ? 4096u : 8192u;
+            pool->tmpl_dep_cap = 4096u;
             pool->conds = (WfCondHeader*)wf_hr_alloc_cold(pool, (uint64_t)pool->cond_cap * sizeof(WfCondHeader), 64u);
             pool->tok_kind = (uint8_t*)wf_hr_alloc_cold(pool, (uint64_t)pool->tok_cap * sizeof(uint8_t), 64u);
             pool->tok_data = (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)pool->tok_cap * sizeof(uint32_t), 64u);
@@ -1712,7 +1715,7 @@ static WfHdrReplayPool* wf_hdr_pool_ensure_cold(WfEngine* eng)
             pool->tmpl_bc = (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)pool->tmpl_bc_cap * sizeof(uint32_t), 64u);
             pool->tmpl_deps = (WfBatchDep*)wf_hr_alloc_cold(pool, (uint64_t)pool->tmpl_dep_cap * sizeof(WfBatchDep), 64u);
             pool->rec_stack = (WfHdrRecorder*)wf_hr_alloc_cold(pool, (uint64_t)BUSTER_WF_HR_REC_STACK * sizeof(WfHdrRecorder), 64u);
-            pool->notes = (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
+            pool->notes = (uint32_t*)(void*)(aligned + arena_cap);
             eng->hdr_pool = pool;
             result = pool;
         }

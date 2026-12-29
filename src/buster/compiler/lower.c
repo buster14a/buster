@@ -5377,9 +5377,9 @@ static void wf_slice_switch_cold(WfEngine* eng, uint32_t end, uint32_t previous)
     {
         if (end > lt->cap)
         {
-            // A unit compiled alone gets the longer columns in a block, as its main tile has them (wf_tile_move).
+            // Where tables grow in the front, the longer columns are a block, as the main tile's are (wf_tile_move).
             const uint32_t room = (end + end / 2u + 511u) & ~511u;
-            uint8_t* const block = room < BUSTER_WF_TILE_FULL ? (uint8_t*)wf_grow_alloc_cold(eng, wf_tile_block_bytes(room)) : NULL;
+            uint8_t* const block = eng->grow_in_front && room < BUSTER_WF_TILE_FULL ? (uint8_t*)wf_grow_alloc_cold(eng, wf_tile_block_bytes(room)) : NULL;
             to.cap = 0u;
             wf_tile_move(&to, block != NULL ? room : BUSTER_WF_TILE_MAX, block, eng->lazy_tile_memory);
             to.cap = block != NULL ? room - 128u : BUSTER_WF_TILE_MAX;
