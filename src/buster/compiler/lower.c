@@ -19919,6 +19919,92 @@ static WfExprInfo wf_expr_prefix_cold(WfEngine* eng, uint8_t op, WfExprInfo x, W
     return result;
 }
 
+#define BUSTER_WF_PLACE_PREFIXES 16u
+
+// Whether P is a name that an expression can begin with and that has a declaration: no type, and no builtin, whose names have none.
+static inline bool wf_is_declared_operand(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t p)
+{
+    const WfBind b = kinds[p] == WF_TOK_IDENT ? eng->binds[datas[p]] : 0u;
+    return b != 0u && wf_bind_sym_kind(b) != WF_SYM_TYPEDEF;
+}
+
+// What [s, e) is where it is a place: a name, members and elements of it with a name or a number as the index, `*` and `&` before them and
+// parentheses around any part, `*(&x->y)` and `(x.y)[0]`. The operands of `sizeof` are these. Returns false for anything else, which
+// wf_infer_expr_type_cold reads with its frames: this one has the same steps in the same order, so that it finds the same errors.
+BUSTER_WF_PRESERVE_TAIL_COLD
+static bool wf_infer_place_cold(WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t s, uint32_t e, WfExprInfo* out)
+{
+    uint8_t prefixes[BUSTER_WF_PLACE_PREFIXES]; // `*`, `&` and `(`, the innermost last
+    uint32_t n = 0u;
+    uint32_t open = 0u;
+    uint32_t p = s;
+    while (p < e && n < BUSTER_WF_PLACE_PREFIXES && (kinds[p] == WF_TOK_LPAREN || kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_AMP))
+    {
+        open += (uint32_t)(kinds[p] == WF_TOK_LPAREN);
+        prefixes[n++] = kinds[p++];
+    }
+    // Its shape first, so that nothing has been looked up where it is another expression.
+    bool place = p < e && wf_is_declared_operand(eng, kinds, datas, p);
+    uint32_t q = p + 1u;
+    while (place && q < e)
+    {
+        const uint8_t k = kinds[q];
+        if (k == WF_TOK_RPAREN)
+        {
+            place = open != 0u;
+            open -= 1u;
+            q += 1u;
+        }
+        else if (k == WF_TOK_LBRACKET)
+        {
+            place = q + 2u < e && kinds[q + 2u] == WF_TOK_RBRACKET && (kinds[q + 1u] == WF_TOK_INT || wf_is_declared_operand(eng, kinds, datas, q + 1u));
+            q += 3u;
+        }
+        else
+        {
+            place = (k == WF_TOK_DOT || k == WF_TOK_ARROW) && q + 1u < e && kinds[q + 1u] == WF_TOK_IDENT;
+            q += 2u;
+        }
+    }
+    place = place && open == 0u;
+    if (place)
+    {
+        const WfType int_type = wf_type_int(WF_RANK_INT, false);
+        WfExprInfo x = wf_expr_name_cold(eng, datas[p]);
+        q = p + 1u;
+        while (place && (q < e || n != 0u))
+        {
+            const uint8_t k = q < e ? kinds[q] : (uint8_t)WF_TOK_RPAREN;
+            if (k == WF_TOK_RPAREN)
+            {
+                // What stands before the parentheses' content applies to all of it, and what stands before everything comes last.
+                while (n != 0u && prefixes[n - 1u] != WF_TOK_LPAREN)
+                {
+                    n -= 1u;
+                    x = wf_expr_prefix_cold(eng, prefixes[n] == WF_TOK_STAR ? BUSTER_WF_TYPE_DEREF : BUSTER_WF_TYPE_ADDR, x, int_type);
+                }
+                n -= (uint32_t)(n != 0u);
+                q += 1u;
+            }
+            else if (k == WF_TOK_LBRACKET)
+            {
+                const WfExprInfo index = kinds[q + 1u] == WF_TOK_IDENT ? wf_expr_name_cold(eng, datas[q + 1u]) : wf_expr_value(int_type);
+                x = wf_expr_subscript_cold(eng, x, index);
+                q += 3u;
+            }
+            else
+            {
+                const WfExprInfo object = k == WF_TOK_ARROW ? wf_expr_deref(eng, x) : x;
+                place = wf_expr_is_record(object.type);
+                x = place ? wf_expr_member_cold(eng, object, datas[q + 1u]) : x;
+                q += 2u;
+            }
+        }
+        *out = x;
+    }
+    return place;
+}
+
 // What the expression [s, e) is, which no code is made for. A string literal is a pointer here, with its size in *out_str_bytes.
 
 // The row of the builtin that the call at token P is one of, or NULL: also for one whose type or arguments the typer doesn't take from
@@ -19956,7 +20042,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
         wf_fail_no_operand_cold(eng, s);
     }
 
-    // Fast path for the ~90% of sizeof/struct-init queries: `(x)`, `x`, `*(p)`, `a[0]`, `p->f`, `s.f`, `0`, `"str"`!
+    // Nearly every operand of `sizeof` is a name, a number or a place that wf_infer_place_cold reads.
     uint32_t fs = s;
     uint32_t fe = e;
     while (fs + 2u < fe && kinds[fs] == WF_TOK_LPAREN && kinds[fe - 1u] == WF_TOK_RPAREN &&
@@ -19989,42 +20075,9 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 fast_done = true;
             }
         }
-        else if (fk0 == WF_TOK_STAR)
+        else
         {
-            // `sizeof(*p)` or `sizeof(*(p))` (MemoryZeroStruct / PushArray in raddbg!)
-            uint32_t is = fs + 1u;
-            uint32_t ie = fe;
-            while (is + 2u < ie && kinds[is] == WF_TOK_LPAREN && kinds[ie - 1u] == WF_TOK_RPAREN &&
-                   kinds[is + 1u] != WF_TOK_LBRACE &&
-                   wf_find_rparen_depth(tile->kind, tile->paren_depth, is + 1u, ie, tile->paren_depth[is]) == ie - 1u)
-            {
-                is += 1u;
-                ie -= 1u;
-            }
-            if (is + 1u == ie && kinds[is] == WF_TOK_IDENT)
-            {
-                x = wf_expr_prefix_cold(eng, BUSTER_WF_TYPE_DEREF, wf_expr_name_cold(eng, datas[is]), int_type);
-                fast_done = true;
-            }
-        }
-        else if (fk0 == WF_TOK_IDENT && fs + 3u == fe &&
-                 (kinds[fs + 1u] == WF_TOK_ARROW || kinds[fs + 1u] == WF_TOK_DOT) &&
-                 kinds[fs + 2u] == WF_TOK_IDENT && eng->binds[datas[fs]] != 0u)
-        {
-            const WfExprInfo name = wf_expr_name_cold(eng, datas[fs]);
-            const WfExprInfo object = kinds[fs + 1u] == WF_TOK_ARROW ? wf_expr_deref(eng, name) : name;
-            if (wf_expr_is_record(object.type))
-            {
-                x = wf_expr_member_cold(eng, object, datas[fs + 2u]);
-                fast_done = true;
-            }
-        }
-        else if (fk0 == WF_TOK_IDENT && kinds[fs + 1u] == WF_TOK_LBRACKET && kinds[fe - 1u] == WF_TOK_RBRACKET &&
-                 fs + 4u == fe && (kinds[fs + 2u] == WF_TOK_INT || kinds[fs + 2u] == WF_TOK_IDENT))
-        {
-            const WfExprInfo index = kinds[fs + 2u] == WF_TOK_IDENT ? wf_expr_name_cold(eng, datas[fs + 2u]) : x;
-            x = wf_expr_subscript_cold(eng, wf_expr_name_cold(eng, datas[fs]), index);
-            fast_done = true;
+            fast_done = wf_infer_place_cold(eng, kinds, datas, fs, fe, &x);
         }
     }
 
