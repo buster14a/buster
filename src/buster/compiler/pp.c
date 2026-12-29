@@ -2424,7 +2424,7 @@ static bool wf_hdr_rec_plain_cold(WfEngine* eng, WfHdrRecorder* rec, uint32_t id
     {
         const uint32_t first = rec->ip_count != 0u ? rec->ips[rec->ip_count - 1u].end.plain : 0u;
         ok = wf_hr_ensure_arr(eng->hdr_pool, (void**)&rec->plain, &rec->plain_cap, rec->n.plain, rec->n.plain + 1u, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfBakedBit));
-        rec->n.plain = ok ? first + wf_dm_add_word_cold(rec->plain + first, rec->n.plain - first, id) : rec->n.plain;
+        rec->n.plain = ok ? first + wf_hdr_add_word(eng->hdr_pool->plain_at, rec->seg_no, rec->plain + first, rec->n.plain - first, id) : rec->n.plain;
     }
     *note |= BUSTER_WF_HDR_NOTE_PLAIN;
     return ok;

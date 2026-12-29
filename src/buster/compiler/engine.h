@@ -5628,6 +5628,14 @@ struct WfBakedBit
     uint32_t pad;
 };
 
+// Where the words of a set that is being made have one word of the identifiers' bits: in set number no at place at.
+typedef struct WfHdrWordAt WfHdrWordAt;
+struct WfHdrWordAt
+{
+    uint32_t no;
+    uint32_t at;
+};
+
 // Macros of one word of is_defined_bits that a segment needs defined, and undefined.
 typedef struct WfHdrNeed WfHdrNeed;
 struct WfHdrNeed
@@ -5833,6 +5841,7 @@ struct WfHdrReplayPool
     uint32_t* var_dep_file_count;
     WfDepExtra* dep_files;
     WfHdrVariant* vars;
+    WfHdrWordAt plain_at[BUSTER_WF_MAX_IDENTS / 64u]; // the names that the last recorded segment noted (wf_hdr_add_word), by its number
     WfHdrInoSlot ino_ht[BUSTER_WF_HR_INO_HT];
     uint16_t pmac_ht[BUSTER_WF_HR_PMAC_HT];
     uint16_t tmpl_ht[BUSTER_WF_HR_TMPL_HT];
