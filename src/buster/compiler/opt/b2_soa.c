@@ -26,11 +26,11 @@
 
 #define BUSTER_B2_NOINLINE __attribute__((noinline))
 #define BUSTER_B2_COLD __attribute__((noinline, cold))
-#define BUSTER_B2_OUTLINE __attribute__((noinline, section(".text.unlikely.")))
+#define BUSTER_B2_OUTLINE __attribute__((noinline BUSTER_WF_PLACED(".text.unlikely.")))
 #if defined(__clang__) && defined(__x86_64__)
 #define BUSTER_B2_PMOST __attribute__((noinline, preserve_most))
 #define BUSTER_B2_COLD_PMOST __attribute__((noinline, cold, preserve_most))
-#define BUSTER_B2_OUTLINE_PMOST __attribute__((noinline, preserve_most, section(".text.unlikely.")))
+#define BUSTER_B2_OUTLINE_PMOST __attribute__((noinline, preserve_most BUSTER_WF_PLACED(".text.unlikely.")))
 #if defined(__ELF__)
 #define BUSTER_B2_PROMO_COLD __attribute__((noinline, cold, aligned(16), section(".wf_opt_agg")))
 #define BUSTER_B2_PROMO_COLD_PMOST __attribute__((noinline, cold, preserve_most, aligned(16), section(".wf_opt_agg")))

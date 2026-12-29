@@ -45,8 +45,8 @@
 
 // Keep loop-unrolling helpers out of .text.wf_opt_b1_cold so wf_inl_take..wf_inl_copy_call stay contiguous, while compiling at full -O3.
 #if defined(__clang__) && defined(__x86_64__)
-#define BUSTER_WF_INL_UNROLL __attribute__((noinline, section(".text.wf_cold_end")))
-#define BUSTER_WF_INL_UNROLL_INLINE __attribute__((section(".text.wf_cold_end")))
+#define BUSTER_WF_INL_UNROLL __attribute__((noinline BUSTER_WF_PLACED(".text.wf_cold_end")))
+#define BUSTER_WF_INL_UNROLL_INLINE __attribute__((unused BUSTER_WF_PLACED(".text.wf_cold_end")))
 #else
 #define BUSTER_WF_INL_UNROLL __attribute__((noinline))
 #define BUSTER_WF_INL_UNROLL_INLINE

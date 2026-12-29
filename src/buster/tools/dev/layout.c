@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Makes src/buster/app/cc.layout, the counts by which clang orders buster-cc's blocks (docs/commands/wavefront.md, "Code layout").
+// Makes src/buster/app/cc.layout, the counts by which clang orders buster-cc's blocks, and cc.order, the order in which lld puts its functions
+// and constants into the image (docs/commands/wavefront-timing.md, "Code layout").
 //
-//   wf_layout [--clang DIR] [--inputs DIR] [--output FILE] [--keep DIR]
+//   wf_layout [--clang DIR] [--inputs DIR] [--output FILE] [--order FILE] [--keep DIR]
 //
 // Run it from the root of the tree. It takes about a minute, any CPU that runs buster-cc, and only programs of the pinned toolchain:
 //
@@ -13,6 +14,8 @@
 //      reads the counters out of its memory. Each run counts the same, however long it is.
 //   4. llvm-dwarfdump says where the block's lines begin, and llvm-symbolizer which chain of inlined calls each came from.
 //   5. The counts are written as a text sample profile: function, line below the function's first, discriminator, count.
+//   6. The functions that ran and the constants that their blocks name are ordered: first what most small processes use, so that a
+//      small compile touches few parts of the file, and then the rest, hottest first.
 //
 // The functions are in the order of their names and the counts have two digits, so that a new file differs from the last one only
 // where the code or its behaviour does.
@@ -29,6 +32,7 @@
 #define BUSTER_LAYOUT_COUNTERS "buster_layout_counters"
 #define BUSTER_LAYOUT_BLOCKS "buster_layout_blocks"
 #define BUSTER_LAYOUT_SCALE 1e8 // what a run's counts add up to
+#define BUSTER_LAYOUT_COVERED 0.99 // of all counts are in the functions that the file has
 #define BUSTER_LAYOUT_ARGUMENTS 4096u
 
 typedef struct LayoutText LayoutText;
@@ -45,6 +49,36 @@ struct LayoutBlock
     uint64_t start;
     uint64_t end;
     double count;
+    uint32_t function; // its symbol
+};
+
+// A function or a named constant, and what decides its place in the image.
+typedef struct LayoutSymbol LayoutSymbol;
+struct LayoutSymbol
+{
+    char* name;
+    double small;  // the share of the small processes that use it, for each corpus of them, added up
+    double heat;   // the counts of the blocks that are in it or name it
+    double entry;  // how often a function was entered
+    uint32_t last; // the last process that used it
+    bool placed;   // in the code or the constants of the file
+};
+
+// What the assembly says beside the blocks' places: the symbols, sorted by name, and for each block those that its code names.
+typedef struct LayoutListing LayoutListing;
+struct LayoutListing
+{
+    LayoutSymbol* symbols;
+    size_t symbol_count;
+    size_t symbol_capacity;
+    uint32_t* names;  // of the blocks, one after the other
+    size_t name_count;
+    size_t name_capacity;
+    size_t* first;    // where a block's begin, one more than there are blocks
+    uint32_t* owners; // the function of a block
+    bool* entries;    // whether it is its first
+    size_t first_capacity;
+    uint32_t blocks;
 };
 
 // A place in the source by its whole chain of inlined calls, outermost first, in a form that sorts as the profile is written.
@@ -74,17 +108,19 @@ struct LayoutRun
     WfCorpusId corpus;
     uint32_t first;
     uint32_t step;
+    double weight; // of its processes in the order of the image
 };
 
 // The RAD Debugger's three programs aren't among them: they show what the layout is worth on code that it wasn't made from.
 static const LayoutRun layout_runs[] = {
-    { WF_CORPUS_CTEST220, 3u, 16u },
-    { WF_CORPUS_MUSL1336, 3u, 90u },
-    { WF_CORPUS_LUA33, 3u, 5u },
-    { WF_CORPUS_CTEST220, 0u, 0u },
-    { WF_CORPUS_LUA33, 0u, 0u },
-    { WF_CORPUS_SHELL, 0u, 0u },
-    { WF_CORPUS_SQLITE3, 0u, 0u },
+    // Files without headers use the fewest functions, and faults are most of their time.
+    { WF_CORPUS_CTEST220, 3u, 5u, 2.0 },
+    { WF_CORPUS_MUSL1336, 3u, 30u, 1.0 },
+    { WF_CORPUS_LUA33, 0u, 2u, 1.0 },
+    { WF_CORPUS_CTEST220, 0u, 0u, 0.0 },
+    { WF_CORPUS_LUA33, 0u, 0u, 0.0 },
+    { WF_CORPUS_SHELL, 0u, 0u, 0.0 },
+    { WF_CORPUS_SQLITE3, 0u, 0u, 0.0 },
 };
 
 __attribute__((noreturn, format(printf, 1, 2))) static void layout_die(const char* format, ...)
@@ -186,11 +222,63 @@ static bool layout_begins(const char* text, const char* with)
     return strncmp(text, with, strlen(with)) == 0;
 }
 
+static int layout_by_name(const void* left, const void* right)
+{
+    return strcmp(((const LayoutSymbol*)left)->name, ((const LayoutSymbol*)right)->name);
+}
+
+static LayoutSymbol* layout_find(const LayoutListing* listing, const char* name, size_t length)
+{
+    char text[512];
+    const LayoutSymbol key = { .name = text };
+    snprintf(text, sizeof(text), "%.*s", (int)length, name);
+    return length < sizeof(text) ? bsearch(&key, listing->symbols, listing->symbol_count, sizeof(key), layout_by_name) : NULL;
+}
+
+// The functions and constants that the assembly defines: ".type NAME,@function" and ".type NAME,@object".
+static void layout_symbols(LayoutListing* listing, const LayoutText* text)
+{
+    static const char start[] = "\t.type\t";
+    for (const char* at = text->data; at != NULL; at = memchr(at, '\n', (size_t)(text->data + text->size - at)))
+    {
+        at += *at == '\n' ? 1 : 0;
+        if (layout_begins(at, start))
+        {
+            const char* const name = at + sizeof(start) - 1u;
+            listing->symbols = layout_grow(listing->symbols, &listing->symbol_capacity, listing->symbol_count, sizeof(*listing->symbols));
+            listing->symbols[listing->symbol_count] = (LayoutSymbol){ .name = strndup(name, strcspn(name, ",\n")) };
+            listing->symbol_count += 1u;
+        }
+    }
+    qsort(listing->symbols, listing->symbol_count, sizeof(*listing->symbols), layout_by_name);
+}
+
+// Notes the symbols that a line of a block's code names.
+static void layout_note(LayoutListing* listing, const char* line, size_t length)
+{
+    static const char letters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.";
+    const size_t code = strcspn(line, "#\n") < length ? strcspn(line, "#\n") : length;
+    for (size_t at = 0u; at < code;)
+    {
+        const size_t word = strspn(line + at, letters);
+        const LayoutSymbol* const symbol = word > 2u ? layout_find(listing, line + at, word) : NULL;
+        if (symbol != NULL)
+        {
+            listing->names = layout_grow(listing->names, &listing->name_capacity, listing->name_count, sizeof(*listing->names));
+            listing->names[listing->name_count] = (uint32_t)(symbol - listing->symbols);
+            listing->name_count += 1u;
+        }
+        at += word != 0u ? word : 1u;
+    }
+}
+
 // Copies assembly with a counter in front of each block that the compiler marks: "# %bb.N:", or ".LBBF_N:" if something jumps there.
-// Returns the number of blocks.
-static uint32_t layout_count_blocks(const char* from, const char* to)
+static LayoutListing layout_count_blocks(const char* from, const char* to)
 {
     LayoutText text = layout_read(from);
+    LayoutListing listing = { 0 };
+    uint32_t function = 0u;
+    layout_symbols(&listing, &text);
     FILE* const out = fopen(to, "w");
     if (out == NULL)
     {
@@ -213,8 +301,22 @@ static uint32_t layout_count_blocks(const char* from, const char* to)
         }
         fwrite(line, 1u, length, out);
         fputc('\n', out);
+        const LayoutSymbol* const label = line[0] != '\t' && line[0] != '.' && line[0] != '#' ? layout_find(&listing, line, strcspn(line, ":\n")) : NULL;
+        function = label != NULL ? (uint32_t)(label - listing.symbols) : function;
+        if (open && line[0] == '\t' && line[1] != '.')
+        {
+            layout_note(&listing, line, length);
+        }
         if (block)
         {
+            size_t capacity = listing.first_capacity;
+            listing.first = layout_grow(listing.first, &capacity, blocks, sizeof(*listing.first));
+            capacity = listing.first_capacity;
+            listing.owners = layout_grow(listing.owners, &capacity, blocks, sizeof(*listing.owners));
+            listing.entries = layout_grow(listing.entries, &listing.first_capacity, blocks, sizeof(*listing.entries));
+            listing.first[blocks] = listing.name_count;
+            listing.owners[blocks] = function;
+            listing.entries[blocks] = layout_begins(line, "# %bb.0:");
             fprintf(out,
                 "\tmovq\t%%rax, buster_layout_rax(%%rip)\n"
                 "\tmovq\t" BUSTER_LAYOUT_COUNTERS "+%u(%%rip), %%rax\n"
@@ -239,7 +341,8 @@ static uint32_t layout_count_blocks(const char* from, const char* to)
         layout_die("can't add counters to %s", from);
     }
     free(text.data);
-    return blocks;
+    listing.blocks = blocks;
+    return listing;
 }
 
 static uint64_t layout_symbol(const char* names, const char* symbol)
@@ -255,6 +358,25 @@ static uint64_t layout_symbol(const char* names, const char* symbol)
         layout_die("no symbol %s", symbol);
     }
     return strtoull(line, NULL, 16);
+}
+
+// Finds the symbols that the driver has as code or as constants, in llvm-nm's list of it.
+static void layout_placed(LayoutListing* listing, const char* names)
+{
+    for (const char* line = names; line != NULL; line = strchr(line, '\n'))
+    {
+        char kind = 0;
+        char name[512];
+        line += *line == '\n' ? 1 : 0;
+        if (sscanf(line, "%*x %c %511s", &kind, name) == 2 && strchr("TtRr", kind) != NULL)
+        {
+            LayoutSymbol* const symbol = layout_find(listing, name, strlen(name));
+            if (symbol != NULL)
+            {
+                symbol->placed = true;
+            }
+        }
+    }
 }
 
 static void layout_peek(pid_t child, uint64_t address, void* to, size_t size)
@@ -278,8 +400,10 @@ static void layout_peek(pid_t child, uint64_t address, void* to, size_t size)
 }
 
 // Runs the driver and adds its counts, scaled to the same sum as every other run's, to the blocks'.
-static void layout_train(char* const* argv, const char* directory, uint64_t counters, LayoutBlock* blocks, uint64_t* counts, uint32_t count)
+// SHARE is what a small process adds to the symbols that it uses.
+static void layout_train(char* const* argv, const char* directory, uint64_t counters, LayoutListing* listing, LayoutBlock* blocks, uint64_t* counts, uint32_t process, double share)
 {
+    const uint32_t count = listing->blocks;
     int status = 0;
     const pid_t child = layout_start(argv, directory, NULL, NULL, true);
     bool seen = false;
@@ -307,11 +431,21 @@ static void layout_train(char* const* argv, const char* directory, uint64_t coun
     }
     for (uint32_t i = 0u; i < count; i += 1u)
     {
-        blocks[i].count += (double)counts[i] * (BUSTER_LAYOUT_SCALE / sum);
+        const double ran = (double)counts[i] * (BUSTER_LAYOUT_SCALE / sum);
+        const size_t last = i + 1u < count ? listing->first[i + 1u] : listing->name_count;
+        blocks[i].count += ran;
+        listing->symbols[listing->owners[i]].entry += listing->entries[i] ? ran : 0.0;
+        for (size_t at = listing->first[i]; ran > 0.0 && at <= last; at += 1u)
+        {
+            LayoutSymbol* const symbol = &listing->symbols[at < last ? listing->names[at] : listing->owners[i]];
+            symbol->heat += ran;
+            symbol->small += symbol->last != process ? share : 0.0;
+            symbol->last = process;
+        }
     }
 }
 
-static uint32_t layout_train_all(const char* driver, const char* inputs, const char* scratch, uint64_t counters, LayoutBlock* blocks, uint32_t count)
+static uint32_t layout_train_all(const char* driver, const char* inputs, const char* scratch, uint64_t counters, LayoutListing* listing, LayoutBlock* blocks)
 {
     const WfCorporaRoots roots = {
         .corpus = wf_corpora_text("%s/corpus", inputs),
@@ -319,7 +453,7 @@ static uint32_t layout_train_all(const char* driver, const char* inputs, const c
         .ctest = wf_corpora_text("%s/c-testsuite/tests/single-exec", inputs),
         .rad = wf_corpora_text("%s/raddebugger", inputs),
     };
-    uint64_t* const counts = malloc(count * sizeof(*counts));
+    uint64_t* const counts = malloc(listing->blocks * sizeof(*counts));
     uint32_t processes = 0u;
     for (uint32_t r = 0u; r < sizeof(layout_runs) / sizeof(layout_runs[0]); r += 1u)
     {
@@ -345,8 +479,14 @@ static uint32_t layout_train_all(const char* driver, const char* inputs, const c
             if (run->step != 0u || unit + step >= corpus.units.count)
             {
                 argv[used] = NULL;
-                layout_train(argv, scratch, counters, blocks, counts, count);
-                processes += 1u;
+                // A small one runs twice, the second time over the object that the first one wrote.
+                const uint32_t times = run->step != 0u ? 2u : 1u;
+                const double share = run->step != 0u ? 0.5 * run->weight / (double)((corpus.units.count - run->first + step - 1u) / step) : 0.0;
+                for (uint32_t time = 0u; time < times; time += 1u)
+                {
+                    processes += 1u;
+                    layout_train(argv, scratch, counters, listing, blocks, counts, processes, share);
+                }
                 used = fixed;
             }
         }
@@ -610,7 +750,7 @@ static void layout_choose(LayoutPlaces* places, const LayoutBlock* blocks)
 
 // Writes the places of [first, last), which are the same up to byte AT, where a function's name begins, or for a call the line, a space and
 // the name; indented by DEPTH.
-static void layout_write(FILE* out, const LayoutPlaces* places, size_t first, size_t last, size_t at, int depth)
+static void layout_write(FILE* out, const LayoutListing* listing, const LayoutPlaces* places, size_t first, size_t last, size_t at, int depth)
 {
     for (size_t i = first; i < last;)
     {
@@ -634,8 +774,10 @@ static void layout_write(FILE* out, const LayoutPlaces* places, size_t first, si
         }
         if (path[at + head] == '\n')
         {
-            fprintf(out, depth == 0 ? "%.*s:%lu:0\n" : "%.*s:%lu\n", (int)head - number, path + at + number, total);
-            layout_write(out, places, i, end, at + head + 1u, depth + 1);
+            const LayoutSymbol* const symbol = depth == 0 ? layout_find(listing, path, head) : NULL;
+            fprintf(out, "%.*s:%lu", (int)head - number, path + at + number, total);
+            fprintf(out, depth == 0 ? ":%lu\n" : "\n", symbol != NULL ? layout_round(symbol->entry) : 0u);
+            layout_write(out, listing, places, i, end, at + head + 1u, depth + 1);
         }
         else
         {
@@ -643,6 +785,99 @@ static void layout_write(FILE* out, const LayoutPlaces* places, size_t first, si
         }
         i = end;
     }
+}
+
+static int layout_by_heat(const void* left, const void* right)
+{
+    const double a = *(const double*)left;
+    const double b = *(const double*)right;
+    return (a < b) - (a > b);
+}
+
+// Whether place I is the first of its function.
+static bool layout_starts(const LayoutPlaces* places, size_t i)
+{
+    const char* const path = places->items[i].path;
+    return i == 0u || strncmp(path, places->items[i - 1u].path, strcspn(path, "\n") + 1u) != 0;
+}
+
+// Drops the places of the functions that ran the least: they are most of the functions and hardly any of the time.
+static void layout_drop(LayoutPlaces* places)
+{
+    double* const heats = calloc(places->count + 1u, sizeof(*heats));
+    double* const sorted = calloc(places->count + 1u, sizeof(*sorted));
+    uint32_t* const functions = calloc(places->count + 1u, sizeof(*functions));
+    uint32_t count = 0u;
+    double sum = 0.0;
+    if (heats == NULL || sorted == NULL || functions == NULL)
+    {
+        layout_die("out of memory");
+    }
+    for (size_t i = 0u; i < places->count; i += 1u)
+    {
+        count += layout_starts(places, i) ? 1u : 0u;
+        functions[i] = count - 1u;
+        heats[count - 1u] += places->items[i].count;
+        sum += places->items[i].count;
+    }
+    memcpy(sorted, heats, count * sizeof(*heats));
+    qsort(sorted, count, sizeof(*sorted), layout_by_heat);
+    double covered = 0.0;
+    double least = 0.0;
+    for (uint32_t i = 0u; i < count && covered < BUSTER_LAYOUT_COVERED * sum; i += 1u)
+    {
+        least = sorted[i];
+        covered += least;
+    }
+    size_t kept = 0u;
+    for (size_t i = 0u; i < places->count; i += 1u)
+    {
+        if (heats[functions[i]] >= least)
+        {
+            places->items[kept] = places->items[i];
+            kept += 1u;
+        }
+    }
+    places->count = kept;
+    free(heats);
+    free(sorted);
+    free(functions);
+}
+
+static int layout_by_use(const void* left, const void* right)
+{
+    const LayoutSymbol* const a = left;
+    const LayoutSymbol* const b = right;
+    const int small = (a->small < b->small) - (a->small > b->small);
+    const int heat = (a->heat < b->heat) - (a->heat > b->heat);
+    return small != 0 ? small : heat != 0 ? heat : strcmp(a->name, b->name);
+}
+
+// Writes the names of the functions and constants in the order of the image: those that most small processes use first, then what only larger
+// inputs use, hottest first. tools/dev/pad.c's padding is in front of all.
+static void layout_order(const LayoutListing* listing, const char* path)
+{
+    LayoutSymbol* const order = malloc((listing->symbol_count + 1u) * sizeof(*order));
+    FILE* const out = fopen(path, "w");
+    if (order == NULL || out == NULL)
+    {
+        layout_die("can't write %s", path);
+    }
+    memcpy(order, listing->symbols, listing->symbol_count * sizeof(*order));
+    qsort(order, listing->symbol_count, sizeof(*order), layout_by_use);
+    fputs("wf_text_pad\n", out);
+    for (size_t i = 0u; i < listing->symbol_count && order[i].heat > 0.0; i += 1u)
+    {
+        if (order[i].placed)
+        {
+            fprintf(out, "%s\n", order[i].name);
+        }
+    }
+    if (ferror(out) != 0 || fclose(out) != 0)
+    {
+        layout_die("can't write %s", path);
+    }
+    free(order);
 }
 
 // The program NAME of the toolchain in DIRECTORY, or with none PATH's.
@@ -656,17 +891,19 @@ int main(int argc, char** argv)
     const char* tools = NULL;
     const char* inputs = "build/wavefront-inputs";
     const char* output = "src/buster/app/cc.layout";
+    const char* order = "src/buster/app/cc.order";
     const char* keep = NULL;
     for (int i = 1; i < argc; i += 2)
     {
         const char** const option = strcmp(argv[i], "--clang") == 0 ? &tools
                                     : strcmp(argv[i], "--inputs") == 0 ? &inputs
                                     : strcmp(argv[i], "--output") == 0 ? &output
+                                    : strcmp(argv[i], "--order") == 0 ? &order
                                     : strcmp(argv[i], "--keep") == 0 ? &keep
                                                                        : NULL;
         if (option == NULL || i + 1 == argc)
         {
-            layout_die("usage: wf_layout [--clang DIR] [--inputs DIR] [--output FILE] [--keep DIR]");
+            layout_die("usage: wf_layout [--clang DIR] [--inputs DIR] [--output FILE] [--order FILE] [--keep DIR]");
         }
         *option = argv[i + 1];
     }
@@ -727,12 +964,13 @@ int main(int argc, char** argv)
     char* const rest[] = { "-fverbose-asm", "-Isrc", "-S", "src/buster/app/cc.c", "-o", plain, NULL };
     memcpy(compile + used, rest, sizeof(rest));
     layout_run(compile, NULL, NULL);
-    const uint32_t count = layout_count_blocks(plain, counted);
+    LayoutListing listing = layout_count_blocks(plain, counted);
+    const uint32_t count = listing.blocks;
     char* link[64] = { clang, counted, "-o", driver };
     used = 4u;
     for (uint32_t i = 0u; i < flags.link.count; i += 1u)
     {
-        if (strstr(flags.link.items[i], "strip-debug") == NULL)
+        if (strstr(flags.link.items[i], "strip-debug") == NULL && strstr(flags.link.items[i], "symbol-ordering-file") == NULL)
         {
             link[used] = flags.link.items[i];
             used += 1u;
@@ -742,6 +980,7 @@ int main(int argc, char** argv)
 
     layout_run((char*[]){ layout_tool(tools, "llvm-nm"), driver, NULL }, NULL, names);
     const LayoutText symbols = layout_read(names);
+    layout_placed(&listing, symbols.data);
     LayoutBlock* const blocks = calloc(count, sizeof(*blocks));
     uint64_t* const table = malloc(2u * count * sizeof(*table));
     if (blocks == NULL || table == NULL)
@@ -763,7 +1002,7 @@ int main(int argc, char** argv)
         blocks[i].start = table[2u * i];
         blocks[i].end = table[2u * i + 1u];
     }
-    const uint32_t processes = layout_train_all(driver, corpora, scratch, layout_symbol(symbols.data, BUSTER_LAYOUT_COUNTERS), blocks, count);
+    const uint32_t processes = layout_train_all(driver, corpora, scratch, layout_symbol(symbols.data, BUSTER_LAYOUT_COUNTERS), &listing, blocks);
     qsort(blocks, count, sizeof(*blocks), layout_by_address);
 
     size_t found = 0u;
@@ -772,16 +1011,18 @@ int main(int argc, char** argv)
     layout_run((char*[]){ layout_tool(tools, "llvm-symbolizer"), wf_corpora_text("--obj=%s", driver), "--verbose", NULL }, addresses, symbolized);
     LayoutPlaces places = layout_places(symbolized, owners, found);
     layout_choose(&places, blocks);
+    layout_drop(&places);
     FILE* const out = fopen(output, "w");
     if (out == NULL)
     {
         layout_die("can't write %s", output);
     }
-    layout_write(out, &places, 0u, places.count, 0u, 0);
+    layout_write(out, &listing, &places, 0u, places.count, 0u, 0);
     if (ferror(out) != 0 || fclose(out) != 0)
     {
         layout_die("can't write %s", output);
     }
+    layout_order(&listing, order);
     printf("%s: %zu counts of %u blocks in %u runs\n", output, places.count, count, processes);
     if (keep == NULL)
     {

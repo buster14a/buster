@@ -576,7 +576,7 @@ static bool wf_opt_codegen_grow_homes_cold(WfOptCodegen* cg)
 }
 
 // Appends K-Emit's resolved per-instruction unwind transitions to eng->eh_events (#6568).
-__attribute__((noinline, section(".text.wf_eh")))
+__attribute__((noinline BUSTER_WF_PLACED(".text.wf_eh")))
 static void wf_opt_codegen_record_eh(WfEngine* eng, const WfOptEmitOut* emit, const WfOptEncJob* job, const WfOptEncWork* enc,
                                      uint32_t long_branches, bool has_align, uint32_t start, uint32_t bytes)
 {

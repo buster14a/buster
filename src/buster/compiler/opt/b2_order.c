@@ -118,7 +118,7 @@ static __attribute__((noinline)) void wf_b2_place_loops(uint32_t* restrict rpo_o
 
 // wf_b2_compute_exact_loop_depth for any function, with dominators and a search from each jump back. In a function with a cycle
 // that has two entries they tell which jumps back are loops'. sqlite3VdbeExec is one, so this isn't cold there.
-static __attribute__((noinline, section(".text.unlikely."))) bool wf_b2_loops_by_dominators(
+static __attribute__((noinline BUSTER_WF_PLACED(".text.unlikely."))) bool wf_b2_loops_by_dominators(
     WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t* restrict rpo_order, uint32_t* restrict rpo_num,
     uint32_t rpo_count, uint32_t* restrict out_depth, uint32_t* restrict layout)
 {
