@@ -22787,6 +22787,10 @@ static void wf_init_designators_cold(WfEngine* eng, WfInitFrame st[16], uint32_t
             if (des_frame && dfr->is_array)
             {
                 dfr->idx = idx_hi + 1u;
+                if (dfr->idx > dfr->max_idx)
+                {
+                    dfr->max_idx = dfr->idx;
+                }
             }
         }
         if (des_frame)
@@ -24460,7 +24464,7 @@ static uint32_t wf_init_global_run_cold(WfEngine* eng, uint32_t base, uint32_t p
                 lv->st[0] = wf_make_init_frame_cold(eng, (int32_t)data_off, ty, true);
                 wf_init_complex_whole(eng, &lv->st[0], p - 1u, limit);
                 lv->st[0].trailing_rparen = lv->trailing_rparen;
-                lv->root_unbounded = lv->st[0].is_array && lv->st[0].count == 0u;
+                lv->root_unbounded = lv->st[0].is_array && !wf_type_array_is_counted(eng, wf_type_make(ty, 0u));
                 lv->written = 0u;
                 lv->state = WF_GINIT_FRAMES;
             }
@@ -24766,6 +24770,7 @@ static inline __attribute__((always_inline)) uint32_t wf_push_init_frame_inline(
     dst->base_off = base_off;
     dst->cur_fi = 0u;
     dst->idx = 0u;
+    dst->max_idx = 0u;
     dst->count = 0u;
     dst->stride = 0u;
     dst->elem_ty = 0u;
@@ -28028,6 +28033,10 @@ static uint32_t wf_init_global_step_cold(
             target_off = (uint32_t)fr->base_off + fr->idx * fr->stride;
             target_ty = fr->elem_ty;
             fr->idx += 1u;
+            if (fr->idx > fr->max_idx)
+            {
+                fr->max_idx = fr->idx;
+            }
         }
         else if (fr->is_struct)
         {
@@ -34926,7 +34935,7 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
         if (si->unsized_brace && !wf_type_array_is_counted(eng, wf_type_make(gty, 0u)))
         {
             const uint32_t esz = wf_type_byte_size(eng, si->element.word);
-            const uint32_t final_cnt = esz > 0u ? ((written + esz - 1u) / esz) : 0u;
+            const uint32_t final_cnt = esz > 0u ? ((written + esz - 1u) / esz) : si->st[0].max_idx;
             gty = wf_counted_global_cold(eng, si->cur_name, si->element, final_cnt, si->known);
             min_sz = wf_type_byte_size(eng, gty);
         }
@@ -35240,7 +35249,7 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
                         si->apart = false;
                         si->sp = 1u;
                         si->st[0] = wf_make_init_frame_cold(eng, (int32_t)doff, gty, true);
-                        si->root_unbounded = si->st[0].is_array && si->st[0].count == 0u;
+                        si->root_unbounded = si->st[0].is_array && !wf_type_array_is_counted(eng, wf_type_make(gty, 0u));
                         wf_bind_before_init_cold(eng, cur_name, WF_SYM_GLOBAL_DATA, gty);
                         eng->stream_init_lead = 0u;
                         result = wf_stream_init_continue_cold(eng, p, false);

@@ -2943,6 +2943,7 @@ struct WfInitFrame
     int32_t base_off;
     uint32_t cur_fi;
     uint32_t idx;
+    uint32_t max_idx;
     uint32_t count;
     uint32_t stride;
     uint32_t elem_ty;

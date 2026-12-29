@@ -12,8 +12,20 @@ typedef struct
 typedef struct
 {
 } OalEmpty;
+typedef struct
+{
+    int a[0];
+} OalZeroField;
 typedef int OalOpen[];
 typedef int OalZero[0];
+
+#define OAL_E4 {}, {}, {}, {}
+#define OAL_E16 OAL_E4, OAL_E4, OAL_E4, OAL_E4
+#define OAL_E64 OAL_E16, OAL_E16, OAL_E16, OAL_E16
+#define OAL_E256 OAL_E64, OAL_E64, OAL_E64, OAL_E64
+#define OAL_E1024 OAL_E256, OAL_E256, OAL_E256, OAL_E256
+#define OAL_E4096 OAL_E1024, OAL_E1024, OAL_E1024, OAL_E1024
+#define OAL_E24576 OAL_E4096, OAL_E4096, OAL_E4096, OAL_E4096, OAL_E4096, OAL_E4096
 
 #define OAL_COUNT(...) (int)(sizeof((int[]){ __VA_ARGS__ }) / sizeof(int))
 #define OAL_WRAP(...) OAL_COUNT(__VA_ARGS__)
@@ -42,6 +54,18 @@ char oal_char_nul[] = { "" };
 OalPair oal_pair_empty[] = {};
 OalEmpty oal_empty_zero[] = {};
 OalEmpty oal_empty_two[] = { {}, {} };
+OalEmpty oal_empty_des[] = { [5] = {}, [1] = {} };
+OalEmpty oal_empty_range[] = { [2 ... 7] = {}, [0] = {} };
+static _Thread_local OalEmpty oal_tls_empty_three[] = { {}, {}, {} };
+int oal_zrow_empty[][0] = {};
+int oal_zrow_three[][0] = { {}, {}, {} };
+OalZeroField oal_zfield_two[] = { {}, {} };
+OalEmpty oal_empty_2d[][2] = { {}, {}, {} };
+OalEmpty oal_stream_empty[] = { OAL_E24576 };
+int oal_stream_zrow[][0] = { OAL_E24576 };
+OalZeroField oal_stream_zfield[] = { OAL_E24576 };
+OalEmpty oal_stream_back[] = { [30000] = {}, [0] = {}, OAL_E24576 };
+OalEmpty oal_stream_range[] = { [100 ... 25000] = {}, [0] = {}, OAL_E24576 };
 int oal_rows_empty[][2] = {};
 OalOpen oal_td_open_empty = {};
 OalZero oal_td_zero_empty = {};
@@ -74,6 +98,22 @@ _Static_assert(OAL_COUNT(_Generic(0, int: 1, default: 2), 3) == 2, "macro generi
 _Static_assert(_Generic(&oal_file_empty, int(*)[0]: 1, default: 0), "file type");
 _Static_assert(_Generic(&oal_file_const_empty, const int(*)[0]: 1, default: 0), "const type");
 _Static_assert(_Generic(&oal_empty_two, OalEmpty(*)[2]: 1, default: 0), "empty struct type");
+_Static_assert(_Generic(&oal_empty_zero, OalEmpty(*)[0]: 1, default: 0), "empty struct 0 type");
+_Static_assert(_Generic(&oal_empty_des, OalEmpty(*)[6]: 1, default: 0), "empty struct des type");
+_Static_assert(_Generic(&oal_empty_range, OalEmpty(*)[8]: 1, default: 0), "empty struct range type");
+_Static_assert(_Generic(&oal_tls_empty_three, OalEmpty(*)[3]: 1, default: 0), "tls empty struct type");
+_Static_assert(_Generic(&oal_zrow_empty, int(*)[0][0]: 1, default: 0), "zrow 0 type");
+_Static_assert(_Generic(&oal_zrow_three, int(*)[3][0]: 1, default: 0), "zrow 3 type");
+_Static_assert(_Generic(&oal_zfield_two, OalZeroField(*)[2]: 1, default: 0), "zfield 2 type");
+_Static_assert(_Generic(&oal_empty_2d, OalEmpty(*)[3][2]: 1, default: 0), "empty 2d type");
+_Static_assert(_Generic(&oal_stream_empty, OalEmpty(*)[24576]: 1, default: 0), "stream empty struct type");
+_Static_assert(_Generic(&oal_stream_zrow, int(*)[24576][0]: 1, default: 0), "stream zrow type");
+_Static_assert(_Generic(&oal_stream_zfield, OalZeroField(*)[24576]: 1, default: 0), "stream zfield type");
+_Static_assert(_Generic(&oal_stream_back, OalEmpty(*)[30001]: 1, default: 0), "stream back des type");
+_Static_assert(_Generic(&oal_stream_range, OalEmpty(*)[25001]: 1, default: 0), "stream range des type");
+_Static_assert(sizeof oal_stream_empty == 0 && sizeof oal_stream_zrow == 0 && sizeof oal_stream_back == 0, "stream zero bytes");
+_Static_assert(_Generic(&(OalEmpty[]){ {}, {}, {} }, OalEmpty(*)[3]: 1, default: 0), "clit empty struct 3 type");
+_Static_assert(_Generic(&(int[][0]){ {}, {} }, int(*)[2][0]: 1, default: 0), "clit zrow 2 type");
 _Static_assert(_Generic(&(int[]){}, int(*)[0]: 1, default: 0), "clit type");
 _Static_assert(_Generic(&(int[]){ _Generic(0, int: 1, default: 2), 3 }, int(*)[2]: 1, default: 0), "clit generic type");
 
@@ -107,6 +147,11 @@ __attribute__((noinline)) static void oal_empty_cases(void)
     static const int stat_ci[] = {};
     static _Thread_local int stat_tls[] = {};
     static OalEmpty stat_e2[] = { {}, {}, {} };
+    static _Thread_local OalEmpty stat_tls_e2[] = { {}, {} };
+    int auto_zrow[][0] = { {}, {}, {} };
+    static int stat_zrow[][0] = { {}, {} };
+    OalZeroField auto_zf[] = { {}, {}, {} };
+    typeof((OalEmpty[]){ {}, {} }) e2_copy;
     typeof((int[]){}) cl_copy;
     typeof(({ int inner[] = {}; inner; })) se_copy;
     printf("empty %d %d %d %d %d %d %d %d %d\n", (int)sizeof auto_i, (int)sizeof auto_ci, (int)sizeof auto_c,
@@ -119,6 +164,14 @@ __attribute__((noinline)) static void oal_empty_cases(void)
            _Generic(&auto_ci, const int(*)[0]: 1, default: 0), _Generic(&stat_i, int(*)[0]: 1, default: 0),
            _Generic(&stat_ci, const int(*)[0]: 1, default: 0), _Generic(&auto_e2, OalEmpty(*)[2]: 1, default: 0),
            _Generic(&stat_e2, OalEmpty(*)[3]: 1, default: 0));
+    printf("zgen %d %d %d %d %d %d %d %d\n", (int)sizeof e2_copy,
+           _Generic(&e2_copy, OalEmpty(*)[2]: 1, default: 0),
+           _Generic(&stat_tls_e2, OalEmpty(*)[2]: 1, default: 0),
+           _Generic(&auto_zrow, int(*)[3][0]: 1, default: 0),
+           _Generic(&stat_zrow, int(*)[2][0]: 1, default: 0),
+           _Generic(&auto_zf, OalZeroField(*)[3]: 1, default: 0),
+           _Generic(&oal_stream_empty, OalEmpty(*)[24576]: 1, default: 0),
+           _Generic(&oal_stream_back, OalEmpty(*)[30001]: 1, default: 0));
 }
 
 __attribute__((noinline)) static void oal_comma_cases(void)
