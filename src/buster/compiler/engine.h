@@ -2479,6 +2479,9 @@ struct WfMacroSaved
 {
     uint32_t ident_id;
     bool was_defined;
+    bool was_macro;
+    uint64_t def_hash;
+    uint64_t raw_span;
     WfMacro saved;
 };
 
