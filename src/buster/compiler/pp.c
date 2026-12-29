@@ -3861,17 +3861,18 @@ static inline WfHdrSeg wf_hdr_seg_bounds(const WfHdrReplayPool* pool, const WfHd
     };
 }
 
+static inline uint32_t wf_tok_always_plain(uint8_t vk)
+{
+    return (uint32_t)(vk != WF_TOK_IDENT && !(vk >= WF_TOK_KW_FIRST && vk <= WF_TOK_KW_LAST) &&
+                      vk != WF_TOK_MACRO_IDENT && vk != WF_TOK_OTHER &&
+                      vk != WF_TOK_PP_EMPTY && vk != WF_TOK_PP_PLACEMARKER);
+}
+
 // Lazily pre-bake a header segment's macros into contiguous memcpy-ready arrays + deduplicated bitset/bloom masks + contiguous ID runs (#5272).
 BUSTER_WF_COLD
 static uint16_t wf_hdr_bake_mac_seg_cold(
     WfHdrReplayPool* pool, const WfHdrMacEff* macs, uint32_t mi, uint32_t nmac, uint32_t epoch)
 {
-    static const uint64_t wf_always_plain_bits[4] = {
-        UINT64_C(0xfffffffffffffffd),
-        UINT64_C(0x0000000000000001),
-        UINT64_C(0xfffffffffff38000),
-        UINT64_C(0x7fffffffffffffff),
-    };
     uint16_t result = 0xffffu;
     const uint32_t cnt = nmac - mi;
     if (cnt >= 2u && cnt <= 4096u && pool->baked_seg_count < BUSTER_WF_HR_MAX_BAKED_SEGS &&
@@ -3970,7 +3971,7 @@ static uint16_t wf_hdr_bake_mac_seg_cold(
                 {
                     const uint8_t vk = (uint8_t)me->val_a;
                     const uint32_t vd = me->val_b;
-                    const uint32_t ap = (uint32_t)((wf_always_plain_bits[vk >> 6] >> (vk & 63u)) & 1u);
+                    const uint32_t ap = wf_tok_always_plain(vk);
                     const uint8_t fl = (uint8_t)((vk == WF_TOK_INT ? BUSTER_WF_MAC_HAS_INT : 0u) | (ap ? BUSTER_WF_MAC_ALWAYS_PLAIN : 0u));
                     d_mac[k] = (WfMacro){
                         .ident_id = id,
@@ -4227,12 +4228,6 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
     }
 
     // 2. Replay macro #define / #undef side effects in exact order (M2.6a fast_id: zero T1S/T1M writes!):
-    static const uint64_t wf_always_plain_bits[4] = {
-        UINT64_C(0xfffffffffffffffd),
-        UINT64_C(0x0000000000000001),
-        UINT64_C(0xfffffffffff38000),
-        UINT64_C(0x7fffffffffffffff),
-    };
     uint64_t child_ldef_kw[2] = { 0u, 0u };
     uint32_t mac_cnt = eng->macro_count;
     const uint32_t nmac = sg.mac_b;
@@ -4507,7 +4502,7 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
             {
                 const uint8_t vk = (uint8_t)me->val_a;
                 const uint32_t vd = me->val_b;
-                const uint32_t ap = (uint32_t)((wf_always_plain_bits[vk >> 6] >> (vk & 63u)) & 1u);
+                const uint32_t ap = wf_tok_always_plain(vk);
                 const uint8_t fl = (uint8_t)((vk == WF_TOK_INT ? BUSTER_WF_MAC_HAS_INT : 0u) | (ap ? BUSTER_WF_MAC_ALWAYS_PLAIN : 0u));
                 mac_tbl[mid] = (WfMacro){
                     .ident_id = id,
@@ -4683,7 +4678,7 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
         {
             const uint8_t vk = (uint8_t)me->val_a;
             const uint32_t vd = me->val_b;
-            const uint32_t ap = (uint32_t)((wf_always_plain_bits[vk >> 6] >> (vk & 63u)) & 1u);
+            const uint32_t ap = wf_tok_always_plain(vk);
             const uint8_t fl = (uint8_t)((vk == WF_TOK_INT ? BUSTER_WF_MAC_HAS_INT : 0u) | (ap ? BUSTER_WF_MAC_ALWAYS_PLAIN : 0u));
             mac_tbl[mid] = (WfMacro){
                 .ident_id = id,
@@ -7704,7 +7699,8 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
 #else
                 const uint64_t kw1_mask = (UINT64_C(1) << (BUSTER_WF_KW_COUNT - 63u)) - 1u;
                 const bool kw_mac = (((mac_bits[0] & ~UINT64_C(1)) | (mac_bits[1] & kw1_mask)) != 0u) ||
-                                    (((mac_bits[BUSTER_WF_ASM_KW_ID >> 6] >> (BUSTER_WF_ASM_KW_ID & 63u)) & 1u) != 0u);
+                                    (((mac_bits[BUSTER_WF_ASM_KW_ID >> 6] >> (BUSTER_WF_ASM_KW_ID & 63u)) & 1u) != 0u) ||
+                                    wf_pp_c23_kw_is_macro(eng);
 #endif
                 const uint32_t inv_soff = fr->inv_src_off;
                 const uint32_t body_i_start = fr->cur_body_i;
@@ -16013,6 +16009,11 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_stacks(WfEngi
             {
                 v.v = 1;
             }
+#else
+            else if (k == WF_TOK_KW_TRUE)
+            {
+                v.v = 1;
+            }
 #endif
             else if (k == WF_TOK_PP_NUMBER)
             {
@@ -16984,6 +16985,18 @@ static bool wf_ifx_expand(WfIfx* x, const WfIfxTok* toks, uint32_t n, WfIfxTok* 
         const bool is_mac = id != 0u && id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
         const uint32_t mid = is_mac ? eng->macro_of_ident[id] : 0u;
         WfIfxTok zero = wf_ifx_num(0, false);
+#if !BUSTER_WF_CXX
+        if (BUSTER_UNLIKELY(wf_c23_keywords_enabled(eng)))
+        {
+            const bool is_true = by_name ? (t.u.s.len == 4u && memcmp(name, "true", 4u) == 0)
+                                         : (id != 0u && id <= eng->ident_count && eng->ident_str_len[id] == 4u &&
+                                            memcmp(wf_ident_ptr(eng, id), "true", 4u) == 0);
+            if (is_true)
+            {
+                zero.u.val = 1;
+            }
+        }
+#endif
         if (mid == 0u)
         {
             // Not a macro: 0, unless defined some other way (a builtin name), which the general evaluator decides.
@@ -17490,7 +17503,9 @@ static bool wf_pp_if_id_is_operand(WfEngine* eng, uint32_t id)
         const bool integer = single ? m->single_kind == WF_TOK_INT || m->single_kind == WF_TOK_INT64
                                     : m->mac_kind != WF_MAC_FUNC && (m->flags & BUSTER_WF_MAC_HAS_INT) != 0u;
         ok = macro ? integer : !wf_pp_id_is_defined(eng, id);
-        more = macro && single && m->single_kind == WF_TOK_IDENT && m->single_data != id;
+        more = macro && single &&
+               (m->single_kind == WF_TOK_IDENT || (m->single_kind >= WF_TOK_KW_FIRST && m->single_kind <= WF_TOK_KW_LAST)) &&
+               m->single_data != id;
         id = m->single_data;
     }
     return ok;
@@ -25708,8 +25723,8 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
 
     if (BUSTER_UNLIKELY(mid == 0u))
     {
-        const uint8_t sk = WF_TOK_IDENT;
         const uint32_t sd = st->src_d[in_i];
+        const uint8_t sk = wf_pp_base_kind_for_eng(eng, sd);
         if (BUSTER_LIKELY(!spilled && out_n < max_tile))
         {
             out_k[out_n] = sk;
@@ -25732,7 +25747,8 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
 #else
         const uint64_t kw1_mask = (UINT64_C(1) << (BUSTER_WF_KW_COUNT - 63u)) - 1u;
         const bool kw_mac = (((eng->is_macro_bits[0] & ~UINT64_C(1)) | (eng->is_macro_bits[1] & kw1_mask)) != 0u) ||
-                            (((eng->is_macro_bits[BUSTER_WF_ASM_KW_ID >> 6] >> (BUSTER_WF_ASM_KW_ID & 63u)) & 1u) != 0u);
+                            (((eng->is_macro_bits[BUSTER_WF_ASM_KW_ID >> 6] >> (BUSTER_WF_ASM_KW_ID & 63u)) & 1u) != 0u) ||
+                            wf_pp_c23_kw_is_macro(eng);
 #endif
         WfSoaCtx ctx;
         ctx.eng = eng;
@@ -27394,6 +27410,28 @@ static void wf_pp_materialize_all_lazy_cold(WfEngine* eng)
     }
 }
 
+#if !BUSTER_WF_CXX
+static const char* const wf_c23_kw_names[BUSTER_WF_C23_KW_COUNT] = {
+    "bool",
+    "true",
+    "false",
+    "alignas",
+    "alignof",
+    "thread_local",
+    "static_assert",
+};
+
+BUSTER_WF_COLD
+static void wf_pp_seed_c23_keywords_cold(WfEngine* eng)
+{
+    for (uint32_t i = 0u; i < BUSTER_WF_C23_KW_COUNT; i += 1u)
+    {
+        const char* const name = wf_c23_kw_names[i];
+        eng->c23_kw_ids[i] = wf_pp_intern_raw(eng, (const uint8_t*)name, (uint32_t)strlen(name));
+    }
+}
+#endif
+
 BUSTER_WF_COLD
 static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
 {
@@ -27429,6 +27467,9 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
         else if (c_std == WF_C_STD_23)
         {
             wf_pp_define_cstr_line_cold(eng, "__STDC_VERSION__ 202311L");
+#if !BUSTER_WF_CXX
+            wf_pp_seed_c23_keywords_cold(eng);
+#endif
         }
         if (eng->pp_strict_ansi)
         {

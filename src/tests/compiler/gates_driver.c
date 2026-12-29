@@ -1322,6 +1322,361 @@ static void wf_dr_bench_front(WfFx* fx)
     }
 }
 
+// ---------------------------------------------------------------------------
+// 5b. options: C23 keywords across ISO/GNU23, earlier editions, headers, PP and batches (#6764)
+// ---------------------------------------------------------------------------
+
+static void wf_dr_c23_check_both(WfFx* fx, const char* opt_driver, const char* arguments, const char* expected)
+{
+    wf_dr_same_value(fx, arguments, expected);
+    const char* const want = wf_dr_value(fx, fx->cc, arguments);
+    char opt_arguments[384];
+    snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+    const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+    if (strcmp(want, got) != 0)
+    {
+        wf_fx_fail(fx, "buster-opt %s: value %s, buster-cc's %s", opt_arguments, got, want);
+    }
+}
+
+static void wf_dr_c23_keywords(WfFx* fx)
+{
+    static const WfDrFile files[] = {
+        { "c23/rep.c",
+          "bool flag = true;\n"
+          "thread_local int counter = 7;\n"
+          "alignas(16) int aligned = 3;\n"
+          "static_assert(alignof(int) >= 1);\n"
+          "static_assert(alignof(bool) == 1, \"bool align\");\n"
+          "struct S {\n"
+          "    static_assert(sizeof(bool) == 1);\n"
+          "    alignas(16) int m;\n"
+          "};\n"
+          "int f(void) { return flag != false; }\n"
+          "int get(void) {\n"
+          "    static_assert(alignof(struct S) == 16);\n"
+          "    counter += 2;\n"
+          "    unsigned long a = (unsigned long)&aligned;\n"
+          "    return f() * 1000 + counter * 10 + ((a & 15ul) == 0ul ? 1 : 0) + (int)sizeof(struct S);\n"
+          "}\n" },
+        { "c23/bool_type.c",
+          "static bool g_arr[] = { true, false, true };\n"
+          "static struct { bool a; bool b; } g_st = { true, false };\n"
+          "static struct { bool a; int b; } g_z = { false };\n"
+          "enum { E_F = false, E_T = true };\n"
+          "static int g_sz[true + true];\n"
+          "static inline __attribute__((always_inline)) int ai_band(int x) { return true & x; }\n"
+          "int get(void) {\n"
+          "    static int s_and = true && 5;\n"
+          "    bool flag = true;\n"
+          "    auto bool explicit_auto_bool = true;\n"
+          "    int *p = false;\n"
+          "    alignas(true ? 16 : 8) int a2 = 4;\n"
+          "    int sw = 0;\n"
+          "    switch (flag) {\n"
+          "        case true: sw = 10; break;\n"
+          "        case false: sw = 20; break;\n"
+          "    }\n"
+          "    int r = 0;\n"
+          "    r += (int)sizeof(true) == 1;\n"
+          "    r += ((int)sizeof(false) == 1) << 1;\n"
+          "    r += ((int)sizeof true == 1) << 2;\n"
+          "    r += ((int)sizeof(bool) == 1) << 3;\n"
+          "    r += (_Generic(true, bool: 1, int: 2, default: 3) == 1) << 4;\n"
+          "    r += (_Generic(false, _Bool: 1, int: 2, default: 3) == 1) << 5;\n"
+          "    r += (_Generic(+true, int: 1, default: 0) == 1) << 6;\n"
+          "    r += (_Generic(true + false, int: 1, default: 0) == 1) << 7;\n"
+          "    r += (_Generic(1 ? true : false, int: 1, default: 0) == 1) << 8;\n"
+          "    r += (_Generic(1 ? (int *)0 : (void *)false, int *: 1, void *: 2, default: 3) == 1) << 9;\n"
+          "    r += (_Generic(1 ? (int *)0 : (void *)true, int *: 1, void *: 2, default: 3) == 2) << 10;\n"
+          "    r += (sizeof(__typeof__(true)) == 1) << 11;\n"
+          "    r += (-true == -1 && ~true == -2 && ~false == -1 && !true == 0 && !false == 1) << 12;\n"
+          "    r += (p == 0 && explicit_auto_bool == true && g_arr[0] == true && g_arr[1] == false && g_st.a == 1 && g_st.b == 0 && g_z.a == 0) << 13;\n"
+          "    r += (E_F == 0 && E_T == 1 && sizeof(g_sz) == 2u * sizeof(int) && sw == 10) << 14;\n"
+          "    r += (s_and == 1 && ai_band(3) == 1 && (((unsigned long)&a2 & 15ul) == 0ul)) << 15;\n"
+          "    return r;\n"
+          "}\n" },
+        { "c23/pp_if.c",
+          "#define M_TRUE true\n"
+          "#define M_FALSE false\n"
+          "#define CAT2(a, b) a##b\n"
+          "#define CAT(a, b) CAT2(a, b)\n"
+          "#define STR1(x) #x\n"
+          "#define STR(x) STR1(x)\n"
+          "int get(void) {\n"
+          "    int r = 0;\n"
+          "#if true\n"
+          "    r |= 1;\n"
+          "#endif\n"
+          "#if !false\n"
+          "    r |= 2;\n"
+          "#endif\n"
+          "#if (true * 2) == 2 && (false + 1) == 1\n"
+          "    r |= 4;\n"
+          "#endif\n"
+          "#if (false - 1) < 0\n"
+          "    r |= 8;\n"
+          "#endif\n"
+          "#if !defined(true) && !defined(false) && !defined(bool) && !defined(alignas) && !defined(alignof) && !defined(thread_local) && !defined(static_assert)\n"
+          "    r |= 16;\n"
+          "#endif\n"
+          "#if M_TRUE && !M_FALSE\n"
+          "    r |= 32;\n"
+          "#endif\n"
+          "#if CAT(tr, ue) && !CAT(fal, se)\n"
+          "    r |= 64;\n"
+          "#endif\n"
+          "#if 0 && true\n"
+          "    r |= 128;\n"
+          "#elif 1 || false\n"
+          "    r |= 256;\n"
+          "#endif\n"
+          "#if 0 && M_TRUE\n"
+          "    r |= 512;\n"
+          "#endif\n"
+          "    if (sizeof(M_TRUE) == 1 && sizeof(CAT(tr, ue)) == 1 && _Generic(CAT(tr, ue), bool: 1, default: 0) == 1) r |= 1024;\n"
+          "    if (STR(true)[0] == 't' && STR(bool)[0] == 'b' && STR(static_assert)[0] == 's') r |= 2048;\n"
+          "    return r;\n"
+          "}\n" },
+        { "c23/pp_override.c",
+          "#define DECL_B(name) bool name = true;\n"
+          "int get(void) {\n"
+          "    int r = 0;\n"
+          "#define bool int\n"
+          "#define true 0\n"
+          "    DECL_B(v)\n"
+          "    if (sizeof(v) == sizeof(int) && v == 0) r |= 1;\n"
+          "#if !true && defined(true) && defined(bool)\n"
+          "    r |= 2;\n"
+          "#endif\n"
+          "#undef bool\n"
+          "#undef true\n"
+          "    bool w = true;\n"
+          "    if (sizeof(w) == 1 && w == 1) r |= 4;\n"
+          "#if true && !defined(true) && !defined(bool)\n"
+          "    r |= 8;\n"
+          "#endif\n"
+          "#define true true\n"
+          "#if true\n"
+          "    r |= 16;\n"
+          "#endif\n"
+          "    if (sizeof(true) == 1 && true == 1) r |= 32;\n"
+          "#undef true\n"
+          "#define true(x) 0\n"
+          "#if true + 1 == 2\n"
+          "    r |= 64;\n"
+          "#endif\n"
+          "#if true\n"
+          "    r |= 128;\n"
+          "#endif\n"
+          "    if (true(9) == 0) r |= 256;\n"
+          "#undef true\n"
+          "    return r;\n"
+          "}\n" },
+        { "c23/cli_override.c",
+          "int get(void) {\n"
+          "    int r = 0;\n"
+          "#if true\n"
+          "    r |= 1;\n"
+          "#endif\n"
+          "#ifdef true\n"
+          "    r |= 2;\n"
+          "#endif\n"
+          "    return r * 10 + (int)sizeof(true) + (true ? 100 : 0);\n"
+          "}\n" },
+        { "c23/headers.c",
+          "#include <stdbool.h>\n"
+          "#include <stdalign.h>\n"
+          "#include <assert.h>\n"
+          "#include <threads.h>\n"
+          "thread_local int h_tls = 5;\n"
+          "alignas(16) int h_al = 2;\n"
+          "static_assert(alignof(int) >= 1);\n"
+          "int get(void) {\n"
+          "    int r = 0;\n"
+          "    r += (sizeof(true) == 1 && sizeof(false) == 1 && sizeof(bool) == 1);\n"
+          "    r += (_Generic(true, bool: 1, default: 0) == 1) << 1;\n"
+          "#if !defined(true) && !defined(false) && !defined(bool)\n"
+          "    r |= 4;\n"
+          "#endif\n"
+          "#if true && !false\n"
+          "    r |= 8;\n"
+          "#endif\n"
+          "    r += ((((unsigned long)&h_al & 15ul) == 0ul) && h_tls == 5) << 4;\n"
+          "    return r;\n"
+          "}\n" },
+        { "c23/headers_c17.c",
+          "#include <stdbool.h>\n"
+          "#include <stdalign.h>\n"
+          "#include <assert.h>\n"
+          "#include <threads.h>\n"
+          "_Thread_local int h17_tls = 4;\n"
+          "_Alignas(16) int h17_al = 2;\n"
+          "_Static_assert(_Alignof(int) >= 1, \"ok\");\n"
+          "int get(void) {\n"
+          "    int r = 0;\n"
+          "#if defined(true) && defined(false) && defined(bool) && true && !false\n"
+          "    r |= 1;\n"
+          "#endif\n"
+          "    r += (sizeof(true) == sizeof(int) && sizeof(bool) == 1) << 1;\n"
+          "    r += ((((unsigned long)&h17_al & 15ul) == 0ul) && h17_tls == 4) << 2;\n"
+          "    return r;\n"
+          "}\n" },
+        { "c23/earlier.c",
+          "typedef int bool;\n"
+          "struct S { int alignas; int alignof; int thread_local; int static_assert; };\n"
+          "enum { E_VAL = 3 };\n"
+          "static int true(int false) { return false + 1; }\n"
+          "int get(void) {\n"
+          "    bool alignas = 2;\n"
+          "    int alignof = 3;\n"
+          "    int thread_local = 4;\n"
+          "    int static_assert = 5;\n"
+          "    struct S s;\n"
+          "    s.alignas = alignas;\n"
+          "    s.alignof = alignof;\n"
+          "    s.thread_local = thread_local;\n"
+          "    s.static_assert = static_assert;\n"
+          "    int pp = 0;\n"
+          "#if true\n"
+          "    pp = 100;\n"
+          "#endif\n"
+          "#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n"
+          "    _Static_assert(_Alignof(_Bool) == 1, \"c11\");\n"
+          "    _Alignas(16) int al = 1;\n"
+          "    pp += (((unsigned long)&al & 15ul) == 0ul) ? 10 : 0;\n"
+          "#endif\n"
+          "    return pp + true(s.alignas) + s.alignof + s.thread_local + s.static_assert;\n"
+          "}\n" },
+        { "c23/bad_bool.c", "int bool = 1;\n" },
+        { "c23/bad_true.c", "int true = 1;\n" },
+        { "c23/bad_false.c", "int false = 0;\n" },
+        { "c23/bad_alignas.c", "int alignas = 1;\n" },
+        { "c23/bad_alignof.c", "int alignof = 1;\n" },
+        { "c23/bad_thread_local.c", "int thread_local = 1;\n" },
+        { "c23/bad_static_assert.c", "int static_assert = 1;\n" },
+        { "c23/bad_assert_1.c", "static_assert(false);\n" },
+        { "c23/bad_assert_2.c", "static_assert(0, \"fail\");\n" },
+        { "c23/bad_assign.c", "void f(void) { true = 0; }\n" },
+        { "c23/bad_addr.c", "void f(void) { (void)&true; }\n" },
+        { "c23/bad_preinc.c", "void f(void) { ++false; }\n" },
+        { "c23/bad_postinc.c", "void f(void) { true++; }\n" },
+        { "c23/bad_call.c", "int f(void) { return true(); }\n" },
+        { "c23/bad_adj.c", "int f(void) { return true false; }\n" },
+        { "c23/bad_uns_bool.c", "unsigned bool x;\n" },
+        { "c23/bad_dup_bool.c", "bool bool x;\n" },
+        { "c23/bad_align_val.c", "alignas(3) int bad;\n" },
+        { "c23/bad_pp_call.c", "#if true(1)\nint x;\n#endif\n" },
+    };
+    char arguments[256];
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    // Large (>= 16 KiB) C23 source to exercise eager T1/L2 lookup (id_lazy_mode == 0).
+    wf_dr_write_filled(fx, "c23/large.c",
+                       "bool flag = true;\nthread_local int counter = 1;\nalignas(16) int aligned = 2;\nstatic_assert(alignof(int) >= 1);\n/*",
+                       ' ', 18000u,
+                       "*/\nint get(void) { return (flag != false) * 100 + (int)sizeof(true) * 10 + counter + aligned; }\n");
+
+    static const char* const c23_modes[] = {
+        "-std=c23", "-std=c2x", "-std=iso9899:2024", "-std=gnu23", "-std=gnu2x", "-std=c17 -std=c23",
+    };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(c23_modes); i += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s c23/rep.c", c23_modes[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, "1107");
+        snprintf(arguments, sizeof(arguments), "-w %s c23/bool_type.c", c23_modes[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, "65535");
+        snprintf(arguments, sizeof(arguments), "%s c23/pp_if.c", c23_modes[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, "3455");
+    }
+    static const char* const c23_pair[2] = { "-std=c23", "-std=gnu23" };
+    for (uint32_t i = 0u; i < 2u; i += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "-w %s c23/pp_override.c", c23_pair[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, "511");
+        snprintf(arguments, sizeof(arguments), "%s c23/headers.c", c23_pair[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, "31");
+        snprintf(arguments, sizeof(arguments), "%s c23/large.c", c23_pair[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, "113");
+        snprintf(arguments, sizeof(arguments), "-w %s -Dtrue=0 c23/cli_override.c", c23_pair[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, "24");
+        snprintf(arguments, sizeof(arguments), "-w %s -Dtrue=0 -Utrue c23/cli_override.c", c23_pair[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, "111");
+    }
+    static const char* const c17_pair[2] = { "-std=c17", "-std=gnu17" };
+    for (uint32_t i = 0u; i < 2u; i += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s c23/headers_c17.c", c17_pair[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, "7");
+    }
+    static const char* const earlier_modes[] = {
+        "-ansi", "-std=c90", "-std=iso9899:199409", "-std=c99", "-std=c11", "-std=c17", "-std=gnu17", "-std=c23 -std=c17",
+    };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(earlier_modes); i += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s c23/earlier.c", earlier_modes[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, NULL);
+    }
+
+    // Persistent batch mode under C23: first-seen #define of 9..24B C23 keywords in u0 must not corrupt T1M for u1,
+    // and shared header #if true must respect per-unit #define true 0 in u2.
+    wf_dr_fresh(fx, "c23/batch");
+    wf_dr_write(fx, "c23/batch/shared.h", "#if true\n#define H_VAL 10\n#else\n#define H_VAL 20\n#endif\n");
+    wf_dr_write(fx, "c23/batch/u0.c", "#define thread_local 1\n#define static_assert 2\nint get(void) { return thread_local + static_assert; }\n");
+    wf_dr_write(fx, "c23/batch/u1.c",
+                "#include \"shared.h\"\n"
+                "bool flag = true;\nthread_local int tl = 3;\nalignas(16) int al = 1;\nstatic_assert(alignof(int) >= 1);\n"
+                "int get(void) { return H_VAL + tl + al + (flag != false); }\n");
+    wf_dr_write(fx, "c23/batch/u2.c", "#define true 0\n#include \"shared.h\"\nint get(void) { return H_VAL + true; }\n");
+    const char* const batch_drivers[2] = { fx->cc, opt_driver };
+    for (uint32_t d = 0u; d < 2u; d += 1u)
+    {
+        const char* const of = d == 1u ? "-O2 --opt-strict --opt-verify" : "";
+        wf_dr_need(fx, "c23 batch", "sh", "c23/batch", "-c '%s %s -std=c23 -c u0.c u1.c u2.c'", batch_drivers[d], of);
+        wf_dr_need_linked(fx, batch_drivers[d], "c23/batch/u0.o", "3");
+        wf_dr_need_linked(fx, batch_drivers[d], "c23/batch/u1.o", "15");
+        wf_dr_need_linked(fx, batch_drivers[d], "c23/batch/u2.o", "20");
+    }
+
+    // Negative C23 controls: compile-only refusal in both buster-cc and buster-opt -O2 --opt-strict; never executed.
+    static const char* const bad_files[] = {
+        "c23/bad_bool.c",
+        "c23/bad_true.c",
+        "c23/bad_false.c",
+        "c23/bad_alignas.c",
+        "c23/bad_alignof.c",
+        "c23/bad_thread_local.c",
+        "c23/bad_static_assert.c",
+        "c23/bad_assert_1.c",
+        "c23/bad_assert_2.c",
+        "c23/bad_assign.c",
+        "c23/bad_addr.c",
+        "c23/bad_preinc.c",
+        "c23/bad_postinc.c",
+        "c23/bad_call.c",
+        "c23/bad_adj.c",
+        "c23/bad_uns_bool.c",
+        "c23/bad_dup_bool.c",
+        "c23/bad_align_val.c",
+        "c23/bad_pp_call.c",
+    };
+    const char* const neg_drivers[2] = { fx->cc, opt_driver };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(bad_files); i += 1u)
+    {
+        for (uint32_t m = 0u; m < 2u; m += 1u)
+        {
+            for (uint32_t d = 0u; d < 2u; d += 1u)
+            {
+                (void)unlink(wf_dr_at(fx, "run/bad_c23.o"));
+                wf_dr_refuse(fx, "", neg_drivers[d], "", "%s %s -c %s -o run/bad_c23.o",
+                             d == 1u ? "-O2 --opt-strict" : "", c23_pair[m], bad_files[i]);
+                wf_dr_need_absent(fx, bad_files[i], "run/bad_c23.o");
+            }
+        }
+    }
+}
+
 // A -D definition of any length (#6575), around the 1,024 bytes that the drivers cut it at once and up to the longest argument
 // that Linux takes. Its last operation has to arrive, as a macro and as one with a parameter, and -U removes a long name.
 static void wf_dr_long_definitions(WfFx* fx)
@@ -1417,6 +1772,7 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_literal_operands(fx);
         wf_dr_host_tier(fx);
         wf_dr_bench_front(fx);
+        wf_dr_c23_keywords(fx);
     }
     printf("option fixtures: %u failures\n", fx->bad);
 }

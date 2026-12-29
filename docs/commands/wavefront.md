@@ -154,6 +154,12 @@ clang and gcc. `wf_replace_trigraphs_cold` does it once for each file as it is l
 caches of headers and preambles hold replaced text; VFS, header-replay, predefine-snapshot and preamble-pool keys include the
 edition and strictness. A `-D` definition gets the same. The C++ driver doesn't replace any yet, not even where C++14 and older do.
 
+**C23 keywords** (#6764): under ISO C23 and GNU23 (`c23`, `c2x`, `iso9899:2024`, `gnu23`, `gnu2x`), `bool`, `true`, `false`,
+`alignas`, `alignof`, `thread_local` and `static_assert` are recognized as keywords rather than predefined macros, with `true`
+and `false` having `bool` (`_Bool`) type, `false` acting as a null pointer constant, and unexpanded `true`/`false` evaluating to
+`1`/`0` in `#if` expressions. Earlier editions keep them ordinary identifiers, while the underscore spellings (`_Bool`, `_Alignas`,
+`_Alignof`, `_Thread_local`, `_Static_assert`) remain available and per-unit mode caches stay isolated.
+
 **Include search** is gcc's: `#include "..."` searches the including file's directory, then the `-iquote`
 directories; both forms then search every `-I` directory, every `-isystem` directory, the system directories and
 the `-idirafter` directories, each kind in command-line order. The driver passes the directories grouped by kind

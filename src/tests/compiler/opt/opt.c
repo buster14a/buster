@@ -1721,6 +1721,132 @@ static bool test_opt1_decl_item_end(void)
 }
 
 // ---------------------------------------------------------------------------
+// Test 16: C23 keywords & cross-mode warm-reset isolation under buster-opt (#6764)
+// ---------------------------------------------------------------------------
+static bool test_opt1_c23_keywords_isolation(void)
+{
+    bool ok = false;
+    char dir[] = "/tmp/wf_opt_c23_kw_XXXXXX";
+    if (mkdtemp(dir) != NULL)
+    {
+        char c23_path[PATH_MAX];
+        char c17_path[PATH_MAX];
+        snprintf(c23_path, sizeof(c23_path), "%s/c23.c", dir);
+        snprintf(c17_path, sizeof(c17_path), "%s/c17.c", dir);
+        static const char c23_src[] =
+            "bool flag = true;\n"
+            "thread_local int counter = 2;\n"
+            "alignas(16) int aligned = 5;\n"
+            "static_assert(alignof(int) >= 1);\n"
+            "static_assert(sizeof(true) == 1 && sizeof(false) == 1);\n"
+            "#if !true || false || (false - 1) >= 0 || defined(true) || defined(bool)\n"
+            "#error c23 pp\n"
+            "#endif\n"
+            "enum {\n"
+            "    OPT_C23_CODE = _Generic(true, bool: 1, default: 0) * 100 +\n"
+            "                   _Generic(+true, int: 1, default: 0) * 10 +\n"
+            "                   (int)sizeof(true)\n"
+            "};\n"
+            "int opt_c23_fn(void) { return (flag != false) + counter + aligned + OPT_C23_CODE; }\n";
+        static const char c17_src[] =
+            "typedef int bool;\n"
+            "static int true(int false) { return false + 1; }\n"
+            "enum { OPT_C17_CODE = 77 };\n"
+            "#if true\n"
+            "#error c17 pp\n"
+            "#endif\n"
+            "int opt_c17_fn(void) {\n"
+            "    bool alignas = 1;\n"
+            "    int alignof = 2;\n"
+            "    int thread_local = 3;\n"
+            "    int static_assert = 4;\n"
+            "    return true(alignas) + alignof + thread_local + static_assert + OPT_C17_CODE;\n"
+            "}\n";
+        FILE* const f23 = fopen(c23_path, "wb");
+        FILE* const f17 = fopen(c17_path, "wb");
+        const bool wrote = f23 != NULL && f17 != NULL &&
+                           fwrite(c23_src, 1u, sizeof(c23_src) - 1u, f23) == sizeof(c23_src) - 1u &&
+                           fwrite(c17_src, 1u, sizeof(c17_src) - 1u, f17) == sizeof(c17_src) - 1u;
+        if (f23 != NULL)
+        {
+            fclose(f23);
+        }
+        if (f17 != NULL)
+        {
+            fclose(f17);
+        }
+        if (wrote)
+        {
+            wf_engine_destroy(&t_eng);
+            memset(&t_eng, 0, sizeof(t_eng));
+            memset(&t_opt, 0, sizeof(t_opt));
+            WfOptCfg cfg = wf_opt_test_default_cfg();
+            if (wf_engine_init_ex(&t_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH) &&
+                wf_opt_init_cold(&t_eng, &t_opt, &cfg))
+            {
+                t_eng.batch_mode = true;
+                t_eng.pre_pool_off = true;
+                typedef struct OptKwStep OptKwStep;
+                struct OptKwStep
+                {
+                    const char* std_flag;
+                    bool is_c23;
+                    int want;
+                };
+                static const OptKwStep steps[] = {
+                    { "-std=c17", false, 77 },
+                    { "-std=c23", true, 111 },
+                    { "-std=gnu23", true, 111 },
+                    { "-std=gnu17", false, 77 },
+                    { "-std=c90", false, 77 },
+                    { "-std=c2x", true, 111 },
+                };
+                ok = true;
+                for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
+                {
+                    const char* const upath = steps[s].is_c23 ? c23_path : c17_path;
+                    WfCli scli;
+                    memset(&scli, 0, sizeof(scli));
+                    scli.tool = "buster-opt";
+                    char* sav[4];
+                    sav[0] = "buster-opt";
+                    sav[1] = "-c";
+                    sav[2] = (char*)steps[s].std_flag;
+                    sav[3] = (char*)upath;
+                    for (int k = 1; k < 4; k += 1)
+                    {
+                        wf_cli_take(&scli, 4, sav, &k);
+                    }
+                    wf_cli_apply(&scli, &t_eng);
+                    if (s != 0u)
+                    {
+                        wf_engine_reset_warm(&t_eng);
+                    }
+                    const bool built = wf_read_source_into_slab(&t_eng, upath) && wf_compile_memory(&t_eng, false);
+                    const uint32_t eid = built ? wf_opt_test_find_ident(&t_eng, steps[s].is_c23 ? "OPT_C23_CODE" : "OPT_C17_CODE") : 0u;
+                    const int got = eid != 0u ? (int)wf_val_disp(t_eng.binds[eid]) : -1;
+                    if (!built || got != steps[s].want)
+                    {
+                        fprintf(stderr, "FAIL [opt1_c23_keywords_isolation step %u %s]: built=%d got=%d want=%d reason=%s\n",
+                                s, steps[s].std_flag, (int)built, got, steps[s].want,
+                                t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                }
+            }
+            if (ok)
+            {
+                printf("  [opt1_c23_keywords_isolation] PASS (6 cross-mode C23/C17/C90 keyword isolation steps)\n");
+            }
+        }
+        (void)unlink(c23_path);
+        (void)unlink(c17_path);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
 // Test 13: BUSTER_WF_CHECK_LABELS' check of prologues (#6396): .eh_frame says of the optimizer's functions what it says of -O0's, though they have blocks
 // behind the `leave; ret`, no `sub` or no end. A function of -O0's with any of these is refused, in buster-opt too, where some of the
 // unit's functions are the one and some the other.
@@ -2136,13 +2262,14 @@ static bool wf_opt1_test_run(void)
     ok = test_opt1_body_pragmas() && ok;
     ok = test_opt1_store_tokens() && ok;
     ok = test_opt1_decl_item_end() && ok;
+    ok = test_opt1_c23_keywords_isolation() && ok;
     ok = test_opt1_prologue_check() && ok;
     ok = test_opt1_c_std_isolation() && ok;
     ok = test_opt1_predef_reuse_same_ptr() && ok;
     wf_engine_destroy(&t_eng);
     if (ok)
     {
-        printf("=== Wavefront Opt-1 (#5522): ALL 15 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront Opt-1 (#5522): ALL 16 TEST GROUPS PASS ===\n");
     }
     else
     {
