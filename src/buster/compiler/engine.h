@@ -3979,6 +3979,7 @@ struct WfEngine
     uint32_t rodata_cap;
     uint8_t* data_sec;
     uint32_t data_used;
+    uint32_t data_left; // how far behind data_used something was written that was given up: the next unit of a batch has to find zeros there
     uint32_t data_cap;
     uint32_t bss_used;
     uint8_t* tdata;

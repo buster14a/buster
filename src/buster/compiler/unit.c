@@ -1398,9 +1398,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     {
         memset(eng->rodata, 0, eng->rodata_used);
     }
-    if (eng->data_used != 0u)
+    const uint32_t data_end = eng->data_used > eng->data_left ? eng->data_used : eng->data_left;
+    if (data_end != 0u)
     {
-        memset(eng->data_sec, 0, eng->data_used);
+        memset(eng->data_sec, 0, data_end);
     }
     if (eng->tdata_used != 0u)
     {
@@ -1410,6 +1411,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->rodata_used = 0u;
     wf_ro_str_reset(eng);
     eng->data_used = 0u;
+    eng->data_left = 0u;
     eng->bss_used = 0u;
     eng->tdata_used = 0u;
     eng->tbss_used = 0u;
