@@ -3136,6 +3136,7 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_VPERMI2VARQI512,
     WF_BUILTIN_SELECTB_512,
     WF_BUILTIN_LOADDQUQI512_MASK,
+    WF_BUILTIN_FLT_ROUNDS,
     WF_BUILTIN_COUNT,
 } WfNamedBuiltin;
 
@@ -3211,6 +3212,7 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     [WF_BUILTIN_VPERMI2VARQI512] = { "ia32_vpermi2varqi512", { WF_BT_V64QI, 3u, 3u, { WF_BT_V64QI, WF_BT_V64QI, WF_BT_V64QI } }, 0u },
     [WF_BUILTIN_SELECTB_512] = { "ia32_selectb_512", { WF_BT_V64QI, 3u, 3u, { WF_BT_ULLONG, WF_BT_V64QI, WF_BT_V64QI } }, 0u },
     [WF_BUILTIN_LOADDQUQI512_MASK] = { "ia32_loaddquqi512_mask", { WF_BT_V64QI, 3u, 3u, { WF_BT_POINTER, WF_BT_V64QI, WF_BT_ULLONG } }, 0u },
+    [WF_BUILTIN_FLT_ROUNDS] = { "flt_rounds", { WF_BT_INT, 0u, 0u, { WF_BT_NONE } }, 0u },
 };
 
 // The ones that have a keyword. __builtin_va_arg names its result's type, and the atomic ones without a row take theirs from an object.
@@ -4214,7 +4216,10 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
             if (k == WF_TOK_IDENT)
             {
                 const uint32_t id = datas[p++];
-                wf_check_unknown_builtin_cold(eng, id);
+                if (!(p < limit && kinds[p] == WF_TOK_LPAREN && wf_is_known_ident_builtin_cold(eng, id)))
+                {
+                    wf_check_unknown_builtin_cold(eng, id);
+                }
                 const WfBind b = eng->binds[id];
                 if (BUSTER_UNLIKELY(wf_bind_is_enum_const(b)))
                 {

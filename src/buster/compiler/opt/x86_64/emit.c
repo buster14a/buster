@@ -921,6 +921,7 @@ static void wf_ke_x87(WfEmit* e, uint32_t opcode, uint32_t extension, int32_t di
 
 #define BUSTER_WF_EMIT_FLD_M80 0xDBu, 5u
 #define BUSTER_WF_EMIT_FSTP_M80 0xDBu, 7u
+#define BUSTER_WF_EMIT_FNSTCW 0xD9u, 7u
 
 static void wf_ke_call_op(WfEmit* e, WfOptPhysMop m)
 {
@@ -1670,6 +1671,13 @@ static void wf_ke_x86(WfEmit* e, WfOptPhysMop m)
             e->raw_regs |= UINT32_C(1) << m.dst_reg;
             wf_ke_thread_pointer(e, m.dst_reg);
             break;
+        case WF_X86_FNSTCW:
+        {
+            const int32_t at = -(int32_t)e->scratch;
+            wf_ke_x87(e, BUSTER_WF_EMIT_FNSTCW, at);
+            wf_ke_load(e, 2u, m.dst_reg, BUSTER_WF_EMIT_RBP, at);
+            break;
+        }
         case WF_X86_SQRT:
             wf_ke_between(e, w == 4u ? 0xF3u : 0xF2u, 0x51u, 4u, m.dst_reg - BUSTER_WF_B2_XMM_BASE, m.src0_reg - BUSTER_WF_B2_XMM_BASE);
             break;
@@ -2361,7 +2369,6 @@ static void wf_ke_x87(WfEmit* e, uint32_t opcode, uint32_t extension, int32_t di
 #define BUSTER_WF_EMIT_FSTP_M64 0xDDu, 3u
 #define BUSTER_WF_EMIT_FILD_M64 0xDFu, 5u
 #define BUSTER_WF_EMIT_FISTP_M64 0xDFu, 7u
-#define BUSTER_WF_EMIT_FNSTCW 0xD9u, 7u
 #define BUSTER_WF_EMIT_FLDCW 0xD9u, 5u
 
 // A value in a vector register onto the x87 stack, through the frame, whatever its width.

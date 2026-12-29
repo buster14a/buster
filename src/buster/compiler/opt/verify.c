@@ -1012,7 +1012,7 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                     const uint32_t word = wf_ir_aux_lo(aux->imm_u64);
                     const uint32_t insn = wf_ir_vec_what(word);
                     const bool takes_two = insn > WF_X86_LAST_UN && insn <= WF_X86_LAST_BIN;
-                    const bool floats = op == WF_IR_OP_X86_UN && insn > WF_X86_LAST_ASM && insn < WF_X86_COUNT;
+                    const bool floats = op == WF_IR_OP_X86_UN && insn > WF_X86_LAST_ASM && insn <= WF_X86_LAST_FP_UN;
                     const uint8_t from = wf_verify_val_ty(fn, inst->op0);
                     const bool fits = op == WF_IR_OP_X86_UN    ? insn <= WF_X86_LAST_UN || floats
                                       : op == WF_IR_OP_X86_BIN ? takes_two
@@ -1112,7 +1112,7 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 break;
             }
             case WF_IR_OP_X86_NUL:
-                if (res->ok && (aux->imm_u64 <= WF_X86_LAST_SYS || aux->imm_u64 > WF_X86_LAST_NUL))
+                if (res->ok && !wf_ir_x86_is_nul(aux->imm_u64))
                 {
                     wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "no such instruction without operands");
                 }

@@ -8081,6 +8081,22 @@ static bool wf_eval_named_builtin_cold(
             BUSTER_WF_CODE(0x62u, 0xF1u, 0x7Fu, 0x49u, 0x6Fu, 0x00u);
         }
         break;
+        case WF_BUILTIN_FLT_ROUNDS:
+        {
+            // x87 FCW bits [11:10] encode RC: 0=nearest(1), 1=-inf(3), 2=+inf(2), 3=zero(0).
+            // r = ((cw >> 10) + 1) & 3 maps 0..3 -> 1, 2, 3, 0; r ^ (r >> 1) maps 1, 2, 3, 0 -> 1, 3, 2, 0.
+            const int32_t cw_slot = wf_frame_sub(eng, 8u);
+            wf_emit_x87_mem_cold(eng, 0xD9u, 7u, WF_REG_RBP, cw_slot); // fnstcw word [rbp + cw_slot]
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP16U, 2u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, cw_slot));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, 2u, WF_REG_RAX, 0u, 0u, 0u, 10));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_ADD_RI, 2u, WF_REG_RAX, 0u, 0u, 0u, 1));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RI, 2u, WF_REG_RAX, 0u, 0u, 0u, 3));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 2u, WF_REG_RCX, WF_REG_RAX, 0u, 0u, 0));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, 2u, WF_REG_RCX, 0u, 0u, 0u, 1));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RCX, 0u, 0u, 0));
+            in_rax = true;
+        }
+        break;
         case WF_BUILTIN_COUNT: known = false; break;
     }
 #undef BUSTER_WF_CODE

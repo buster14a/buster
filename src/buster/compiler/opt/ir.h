@@ -307,7 +307,8 @@ _Static_assert(WF_IR_OP_INVALID == 0 && WF_IR_OP_SSA_READ == 81 && WF_IR_OP_X86_
     X(HLT, "hlt") /* ends a program */ \
     X(SQRT, "sqrt") /* sqrtss or sqrtsd, of a float or a double, whose type the result has */ \
     X(CVTSS2SI, "cvtss2si") /* a float as an i64, and the next one a double, rounded as the processor's mode says */ \
-    X(CVTSD2SI, "cvtsd2si")
+    X(CVTSD2SI, "cvtsd2si") \
+    X(FNSTCW, "fnstcw") /* the 16-bit x87 control word, zero-extended to i64 (x86.nul) */
 
 enum WfOptX86
 {
@@ -319,9 +320,15 @@ enum WfOptX86
     WF_X86_LAST_BIN = WF_X86_BZHI,
     WF_X86_LAST_FIXED = WF_X86_VMOVDQU8, // the ones from LAST_BIN to this have fixed registers, and their operands in memory
     WF_X86_LAST_SYS = WF_X86_KEEP,       // and to this x86.sys has them
-    WF_X86_LAST_NUL = WF_X86_FS0,        // x86.nul's
-    WF_X86_LAST_ASM = WF_X86_HLT,        // inline_asm's, whose low aux word is 0 for the empty template. The rest are x86.un's
+    WF_X86_LAST_NUL = WF_X86_FS0,        // x86.nul's (plus FNSTCW at the end to keep binary numbering stable)
+    WF_X86_LAST_ASM = WF_X86_HLT,        // inline_asm's, whose low aux word is 0 for the empty template
+    WF_X86_LAST_FP_UN = WF_X86_CVTSD2SI, // x86.un's floating-point operations (SQRT..CVTSD2SI)
 };
+
+static inline bool wf_ir_x86_is_nul(uint64_t insn)
+{
+    return (insn > WF_X86_LAST_SYS && insn <= WF_X86_LAST_NUL) || insn == WF_X86_FNSTCW;
+}
 
 // The operations of the rows on vectors and masks, vec.un and so on (#5994, #6125): the low byte of the low aux word, whose second byte is the instruction's
 // immediate. A row is its name, its text, its shape, the bytes of a lane, which is what an undefined bit of an operand spreads to, or for

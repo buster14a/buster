@@ -499,3 +499,9 @@ Part of [the wavefront guide](wavefront.md).
   branches, folded constants, mixed file/body/nested `ON`/`OFF`/`DEFAULT` orders (per-function conservative rule:
   `ON` at entry or anywhere in a function keeps `ON` for that function without leaking past it), and deferred
   `static inline` / `always_inline`. Verified against clang and at every tile target from 16 to 80.
+- `flt_rounds.c` ([#6882](https://github.com/buster14a/buster/issues/6882)): dynamic `FLT_ROUNDS` through public `<float.h>`
+  and `__builtin_flt_rounds()`, `__has_builtin(__builtin_flt_rounds)`, `sizeof`/`_Generic`/`__typeof__`/`__builtin_constant_p`,
+  all four runtime `fesetround` modes (`FE_TONEAREST`, `FE_DOWNWARD`, `FE_UPWARD`, `FE_TOWARDZERO`) with saved/restored
+  environment, changes across external calls, loops, inlined and `always_inline` helpers, register pressure, unused
+  evaluations, and coexistence with `#pragma STDC FENV_ACCESS` (`ON`/`OFF`/`DEFAULT`). Verified against clang and at every
+  tile target from 16 to 80.

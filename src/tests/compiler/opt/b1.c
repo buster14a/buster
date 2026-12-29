@@ -1813,6 +1813,27 @@ static bool b1_run_op_families(bool dump_ir)
             "751449 61443\n"
             "751449 81444\n",
         },
+        {
+            // Dynamic FLT_ROUNDS / __builtin_flt_rounds lowers to x86.nul.volatile fnstcw (#6882).
+            "builtin_flt_rounds",
+            "#include <float.h>\n"
+            "#include <stdio.h>\n"
+            "#if !__has_builtin(__builtin_flt_rounds)\n"
+            "#error \"__has_builtin(__builtin_flt_rounds) must be 1\"\n"
+            "#endif\n"
+            "static inline int helper_rounds(void) { return FLT_ROUNDS; }\n"
+            "int main(void)\n"
+            "{\n"
+            "    const int m = FLT_ROUNDS;\n"
+            "    const int b = __builtin_flt_rounds();\n"
+            "    const int h = helper_rounds();\n"
+            "    const int cp = __builtin_constant_p(FLT_ROUNDS);\n"
+            "    printf(\"%d %d %d %d\\n\", m, b, h, cp);\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "1 1 1 0\n",
+        },
     };
 
     bool ok = true;

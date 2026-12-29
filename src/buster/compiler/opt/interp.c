@@ -2503,6 +2503,13 @@ static uint64_t wf_interp_x86(uint32_t insn, uint32_t bits, uint64_t a, uint64_t
         case WF_X86_FS0:
             __asm__("mov %%fs:0, %0" : "=r"(r)); // the interpreter's own thread's, which the code it is compared with has, too
             break;
+        case WF_X86_FNSTCW:
+        {
+            uint16_t cw = 0u;
+            __asm__ volatile("fnstcw %0" : "=m"(cw));
+            r = (uint64_t)cw;
+            break;
+        }
         case WF_X86_SQRT:
             if (bits == 32u)
             {

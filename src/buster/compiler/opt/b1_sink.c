@@ -639,6 +639,22 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             case WF_BUILTIN_VPERMI2VARQI512: what = WF_B1_VB_PERMUTE; break;
             case WF_BUILTIN_SELECTB_512: what = WF_B1_VB_BLEND; break;
             case WF_BUILTIN_LOADDQUQI512_MASK: what = WF_B1_VB_LOAD; break;
+            case WF_BUILTIN_FLT_ROUNDS:
+            {
+                // x87 FCW bits [11:10] encode RC: 0=nearest(1), 1=-inf(3), 2=+inf(2), 3=zero(0).
+                // r = ((cw >> 10) + 1) & 3 maps 0..3 -> 1, 2, 3, 0; r ^ (r >> 1) maps 1, 2, 3, 0 -> 1, 3, 2, 0.
+                const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+                const uint32_t cw64 = wf_b1_emit_checked(fc, WF_IR_OP_X86_NUL, WF_IR_TY_I64, BUSTER_WF_IR_F_VOLATILE,
+                                                         none, none, none, WF_X86_FNSTCW, 0u, 0u);
+                const uint32_t cw32 = wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, WF_IR_TY_I32, cw64);
+                const uint32_t rc = wf_b1_emit_op2(fc, WF_IR_OP_LSHR, WF_IR_TY_I32, cw32, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 10u));
+                const uint32_t inc = wf_b1_emit_op2(fc, WF_IR_OP_ADD, WF_IR_TY_I32, rc, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 1u));
+                const uint32_t r = wf_b1_emit_op2(fc, WF_IR_OP_AND, WF_IR_TY_I32, inc, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 3u));
+                const uint32_t half = wf_b1_emit_op2(fc, WF_IR_OP_LSHR, WF_IR_TY_I32, r, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 1u));
+                const uint32_t rounds = wf_b1_emit_op2(fc, WF_IR_OP_XOR, WF_IR_TY_I32, r, half);
+                *out = wf_b1_make_rval(rounds, rty, 0u);
+            }
+            break;
             case WF_BUILTIN_COUNT: break;
         }
     }

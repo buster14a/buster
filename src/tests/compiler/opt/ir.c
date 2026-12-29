@@ -992,8 +992,10 @@ static bool test_ssa_builder_2tier_and_4337_irreducible(void)
         "  %1:i64 = syscall (%0, %0)\n"
         "  %2:i64 = x86.nul fs0\n"
         "  %3:i64 = x86.nul.volatile fs0\n"
-        "  %4:i64 = syscall (%2, %1, %0, %2, %1, %0, %2)\n"
-        "  ret %4\n"
+        "  %4:i64 = x86.nul fnstcw\n"
+        "  %5:i64 = x86.nul.volatile fnstcw\n"
+        "  %6:i64 = syscall (%2, %1, %0, %4, %5, %0, %2)\n"
+        "  ret %6\n"
         "}\n"
         "fn @f_asm() -> void [auto] {\n"
         "bb0:\n"
@@ -1243,6 +1245,12 @@ static bool test_verifier_negative_suite(void)
     ok = wf_test_expect_verify_err("x86_thread_pointer_operand",
         "fn @f(i64) -> i64 [acyclic, leaf, loop_count=0] {\n"
         "bb0:\n  %0:i64 = param 0\n  %1:i64 = x86.un fs0 %0\n  ret %1\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("x86_fnstcw_operand",
+        "fn @f(i64) -> i64 [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:i64 = param 0\n  %1:i64 = x86.un fnstcw %0\n  ret %1\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
+    ok = wf_test_expect_verify_err("x86_fnstcw_sys",
+        "fn @f(ptr) -> void [acyclic, leaf, loop_count=0] {\n"
+        "bb0:\n  %0:ptr = param 0\n  x86.sys fnstcw %0\n  ret\n}\n", WF_VERIFY_ERR_TYPE_MISMATCH) && ok;
     // 6. x86-64 instructions on a type or in an operation that hasn't them
     ok = wf_test_expect_verify_err("x86_narrow",
         "fn @f(i16) -> i16 [acyclic, leaf, loop_count=0] {\n"
