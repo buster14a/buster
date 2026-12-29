@@ -2246,6 +2246,11 @@ static int64_t wf_opt_eval_const_leaf(const WfEngine* eng, uint32_t start, uint3
             v = (int64_t)(uint8_t)datas[p];
             has_v = true;
         }
+        else if (k == WF_TOK_KW_TRUE || k == WF_TOK_KW_FALSE)
+        {
+            v = k == WF_TOK_KW_TRUE ? 1 : 0;
+            has_v = true;
+        }
         else if (k == WF_TOK_IDENT && datas[p] < eng->ident_cap)
         {
             const WfBind b = eng->binds[datas[p]];
@@ -2261,34 +2266,37 @@ static int64_t wf_opt_eval_const_leaf(const WfEngine* eng, uint32_t start, uint3
                 has_v = true;
             }
         }
-        else if (k == WF_TOK_KW_SIZEOF && p + 2u < end && kinds[p + 1u] == WF_TOK_LPAREN)
+        else if ((k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF) && p + 2u < end && kinds[p + 1u] == WF_TOK_LPAREN)
         {
             const uint32_t rp = wf_opt_find_matching_rparen(kinds, p + 2u, end);
             const uint8_t tk = kinds[p + 2u];
-            if (tk == WF_TOK_KW_CHAR || tk == WF_TOK_KW_BOOL)
+            if (k == WF_TOK_KW_SIZEOF || rp == p + 3u)
             {
-                v = 1;
-                has_v = true;
-            }
-            else if (tk == WF_TOK_KW_SHORT)
-            {
-                v = 2;
-                has_v = true;
-            }
-            else if (tk == WF_TOK_KW_INT || tk == WF_TOK_KW_FLOAT)
-            {
-                v = 4;
-                has_v = true;
-            }
-            else if (tk == WF_TOK_KW_LONG || tk == WF_TOK_KW_DOUBLE)
-            {
-                v = 8;
-                has_v = true;
-            }
-            else if (tk == WF_TOK_KW_FLOAT128)
-            {
-                v = 16;
-                has_v = true;
+                if (tk == WF_TOK_KW_CHAR || tk == WF_TOK_KW_BOOL)
+                {
+                    v = 1;
+                    has_v = true;
+                }
+                else if (tk == WF_TOK_KW_SHORT)
+                {
+                    v = 2;
+                    has_v = true;
+                }
+                else if (tk == WF_TOK_KW_INT || tk == WF_TOK_KW_FLOAT)
+                {
+                    v = 4;
+                    has_v = true;
+                }
+                else if (tk == WF_TOK_KW_LONG || tk == WF_TOK_KW_DOUBLE)
+                {
+                    v = 8;
+                    has_v = true;
+                }
+                else if (tk == WF_TOK_KW_FLOAT128)
+                {
+                    v = 16;
+                    has_v = true;
+                }
             }
             p = rp < end ? rp : end;
         }

@@ -1432,6 +1432,11 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
     {
         out = wf_b1_make_imm_i((int64_t)(int32_t)datas[p++], wf_ty_scalar(2u, false));
     }
+    else if (k == WF_TOK_KW_TRUE || k == WF_TOK_KW_FALSE)
+    {
+        out = wf_b1_make_imm_i(k == WF_TOK_KW_TRUE ? 1 : 0, wf_ty_bool());
+        p += 1u;
+    }
     else if (k == WF_TOK_INT64)
     {
         const uint32_t idx = datas[p++];

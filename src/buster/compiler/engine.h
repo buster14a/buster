@@ -383,46 +383,51 @@ enum WfTokKind
     WF_TOK_KW_THREAD_LOCAL = 109,
     WF_TOK_KW_ALIGNAS = 110,
     WF_TOK_KW_TYPEOF = 111,
-    WF_TOK_KW_BUILTIN_VA_START = 112,
-    WF_TOK_KW_BUILTIN_VA_ARG = 113,
-    WF_TOK_KW_BUILTIN_VA_END = 114,
-    WF_TOK_KW_BUILTIN_VA_COPY = 115,
-    WF_TOK_KW_BUILTIN_OFFSETOF = 116,
-    WF_TOK_KW_BUILTIN_CLZLL = 117,
-    WF_TOK_KW_BUILTIN_CLZ = 118,
-    WF_TOK_KW_BUILTIN_CTZ = 119,
-    WF_TOK_KW_BUILTIN_CTZLL = 120,
-    WF_TOK_KW_BUILTIN_INFF = 121,
-    WF_TOK_KW_BUILTIN_INF = 122,
-    WF_TOK_KW_BUILTIN_NANF = 123,
-    WF_TOK_KW_BUILTIN_EXPECT = 124,
-    WF_TOK_KW_BUILTIN_BSWAP16 = 125,
-    WF_TOK_KW_BUILTIN_BSWAP32 = 126,
-    WF_TOK_KW_BUILTIN_BSWAP64 = 127,
-    WF_TOK_KW_ATOMIC_LOAD_N = 128,
-    WF_TOK_KW_ATOMIC_STORE_N = 129,
-    WF_TOK_KW_SYNC_SYNCHRONIZE = 130,
-    WF_TOK_KW_BUILTIN_FLOOR = 131,
-    WF_TOK_KW_BUILTIN_CEIL = 132,
-    WF_TOK_KW_ATOMIC_EXCHANGE_N = 133,
-    WF_TOK_KW_ATOMIC_CMPXCHG_N = 134,
-    WF_TOK_KW_ATOMIC_ADD_FETCH = 135,
-    WF_TOK_KW_ATOMIC_SUB_FETCH = 136,
-    WF_TOK_KW_ATOMIC_FETCH_ADD = 137,
-    WF_TOK_KW_ATOMIC_FETCH_SUB = 138,
-    WF_TOK_KW_ATOMIC_FETCH_OR = 139,
-    WF_TOK_KW_ATOMIC_FETCH_AND = 140,
-    WF_TOK_KW_ATOMIC_FETCH_XOR = 141,
+    // C23 predefined boolean constants (`true`, `false`): kept in the keyword range so preprocessing treats them
+    // as identifiers for stringizing, pasting and macro redefinition, and below 128 so wf_pair_left/right and
+    // wf_ai_class classify them natively with no extra hot-path checks (#6764).
+    WF_TOK_KW_TRUE = 112,
+    WF_TOK_KW_FALSE = 113,
+    WF_TOK_KW_BUILTIN_VA_START = 114,
+    WF_TOK_KW_BUILTIN_VA_ARG = 115,
+    WF_TOK_KW_BUILTIN_VA_END = 116,
+    WF_TOK_KW_BUILTIN_VA_COPY = 117,
+    WF_TOK_KW_BUILTIN_OFFSETOF = 118,
+    WF_TOK_KW_BUILTIN_CLZLL = 119,
+    WF_TOK_KW_BUILTIN_CLZ = 120,
+    WF_TOK_KW_BUILTIN_CTZ = 121,
+    WF_TOK_KW_BUILTIN_CTZLL = 122,
+    WF_TOK_KW_BUILTIN_INFF = 123,
+    WF_TOK_KW_BUILTIN_INF = 124,
+    WF_TOK_KW_BUILTIN_NANF = 125,
+    WF_TOK_KW_BUILTIN_EXPECT = 126,
+    WF_TOK_KW_BUILTIN_BSWAP16 = 127,
+    WF_TOK_KW_BUILTIN_BSWAP32 = 128,
+    WF_TOK_KW_BUILTIN_BSWAP64 = 129,
+    WF_TOK_KW_ATOMIC_LOAD_N = 130,
+    WF_TOK_KW_ATOMIC_STORE_N = 131,
+    WF_TOK_KW_SYNC_SYNCHRONIZE = 132,
+    WF_TOK_KW_BUILTIN_FLOOR = 133,
+    WF_TOK_KW_BUILTIN_CEIL = 134,
+    WF_TOK_KW_ATOMIC_EXCHANGE_N = 135,
+    WF_TOK_KW_ATOMIC_CMPXCHG_N = 136,
+    WF_TOK_KW_ATOMIC_ADD_FETCH = 137,
+    WF_TOK_KW_ATOMIC_SUB_FETCH = 138,
+    WF_TOK_KW_ATOMIC_FETCH_ADD = 139,
+    WF_TOK_KW_ATOMIC_FETCH_SUB = 140,
+    WF_TOK_KW_ATOMIC_FETCH_OR = 141,
+    WF_TOK_KW_ATOMIC_FETCH_AND = 142,
+    WF_TOK_KW_ATOMIC_FETCH_XOR = 143,
     // GNU's __real__ and __imag__ operators (#5562): keyword tokens in the keyword range so preprocessing keeps
     // stringizing, pasting and macro expansion treating them as identifiers, while expressions parse them as unary.
-    WF_TOK_KW_REAL = 142,
-    WF_TOK_KW_IMAG = 143,
+    WF_TOK_KW_REAL = 144,
+    WF_TOK_KW_IMAG = 145,
     // Ordinary floating-point sign bit builtins (#5565): <math.h>'s signbit expands to these through its
     // type-generic selection. Recognizing them in the keyword range keeps macro stringizing and pasting treating
     // them as identifiers, while lowering evaluates the argument once and keeps clang's int result.
-    WF_TOK_KW_BUILTIN_SIGNBIT = 144,
-    WF_TOK_KW_BUILTIN_SIGNBITF = 145,
-    WF_TOK_KW_BUILTIN_SIGNBITL = 146,
+    WF_TOK_KW_BUILTIN_SIGNBIT = 146,
+    WF_TOK_KW_BUILTIN_SIGNBITF = 147,
+    WF_TOK_KW_BUILTIN_SIGNBITL = 148,
 #if BUSTER_WF_CXX
     // C++'s keywords have the kinds of compiler/cxx/token.h, from the same first one on; C's names above mean nothing
     // there.
@@ -441,20 +446,20 @@ enum WfTokKind
     WF_TOK_PP_VA_OPT_OPEN,
     WF_TOK_PP_VA_OPT_CLOSE,
 #else
-    WF_TOK_KW_LAST = 146,
-    WF_TOK_MACRO_IDENT = 147,
-    WF_TOK_PP_PARAM = 148,
-    WF_TOK_PP_PASTE = 149,
-    WF_TOK_PP_STR = 150,
-    WF_TOK_PP_PLACEMARKER = 151,
-    WF_TOK_PP_EMPTY = 152,
-    WF_TOK_PP_NUMBER = 153,
-    WF_TOK_PRAGMA_PACK = 154,
-    WF_TOK_RAW_BYTES = 155,
-    WF_TOK_PRAGMA_OP = 156, // the _Pragma operator, a built-in macro's expansion until wf_pp_pragma_ops_cold (#5303)
-    WF_TOK_STRAY = 157, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450), or the quote of a string its line leaves open (#5894)
-    WF_TOK_PP_VA_OPT_OPEN = 158, // __VA_OPT__ opening marker in a stored macro body (#5599)
-    WF_TOK_PP_VA_OPT_CLOSE = 159, // __VA_OPT__ closing marker in a stored macro body (#5599)
+    WF_TOK_KW_LAST = 148,
+    WF_TOK_MACRO_IDENT = 149,
+    WF_TOK_PP_PARAM = 150,
+    WF_TOK_PP_PASTE = 151,
+    WF_TOK_PP_STR = 152,
+    WF_TOK_PP_PLACEMARKER = 153,
+    WF_TOK_PP_EMPTY = 154,
+    WF_TOK_PP_NUMBER = 155,
+    WF_TOK_PRAGMA_PACK = 156,
+    WF_TOK_RAW_BYTES = 157,
+    WF_TOK_PRAGMA_OP = 158, // the _Pragma operator, a built-in macro's expansion until wf_pp_pragma_ops_cold (#5303)
+    WF_TOK_STRAY = 159, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450), or the quote of a string its line leaves open (#5894)
+    WF_TOK_PP_VA_OPT_OPEN = 160, // __VA_OPT__ opening marker in a stored macro body (#5599)
+    WF_TOK_PP_VA_OPT_CLOSE = 161, // __VA_OPT__ closing marker in a stored macro body (#5599)
 #endif
     WF_TOK_NUMBER_HEAD = 253, // a pp-number whose later pieces are still tokens, only inside wf_intern_tile (wf_number_tails_cold)
     WF_TOK_HASH = 254,
@@ -525,6 +530,7 @@ static inline const char* wf_stray_reason(uint8_t c)
 #define BUSTER_WF_KW_COUNT BUSTER_CXX_WORD_COUNT
 #else
 #define BUSTER_WF_KW_COUNT 93u
+#define BUSTER_WF_C23_KW_COUNT 7u
 #endif
 // The GNU alternate spelling `asm` aliases WF_TOK_KW_ASM. It has a fixed identifier id after the baked predef
 // names so baked and fresh engines agree without shifting any existing identifier id.
@@ -3515,6 +3521,9 @@ struct WfEngine
     uint32_t has_extension_id;
     uint32_t has_include_id;
     uint32_t has_include_next_id;
+#if !BUSTER_WF_CXX
+    uint32_t c23_kw_ids[BUSTER_WF_C23_KW_COUNT];
+#endif
     bool pp_strict_ansi;
     uint8_t pp_c_std; // WfCStd
     bool pp_nostdinc;
@@ -4274,6 +4283,32 @@ static inline bool wf_pp_trigraphs_enabled(const WfEngine* eng)
 {
     return eng->pp_strict_ansi && wf_c_std_effective(eng->pp_c_std) < WF_C_STD_23;
 }
+
+// C23 promoted bool, true, false, alignas, alignof, thread_local and static_assert to keywords (#6764).
+static inline bool wf_c23_keywords_enabled(const WfEngine* eng)
+{
+    return wf_c_std_effective(eng->pp_c_std) >= WF_C_STD_23;
+}
+
+#if !BUSTER_WF_CXX
+static inline bool wf_pp_c23_kw_is_macro(const WfEngine* eng)
+{
+    bool result = false;
+    if (BUSTER_UNLIKELY(eng->c23_kw_ids[0] != 0u))
+    {
+        const uint64_t* const bits = eng->is_macro_bits;
+        for (uint32_t i = 0u; i < BUSTER_WF_C23_KW_COUNT; i += 1u)
+        {
+            const uint32_t id = eng->c23_kw_ids[i];
+            if (id != 0u && ((bits[id >> 6] >> (id & 63u)) & 1u) != 0u)
+            {
+                result = true;
+            }
+        }
+    }
+    return result;
+}
+#endif
 
 // Records that pool entry id of arr (eng->i64_src or eng->f64_src) is spelled at eng->src[off] (#5448).
 static inline void wf_lit_src_put(const WfEngine* eng, uint64_t* arr, uint32_t id, uint32_t off)
@@ -5242,6 +5277,9 @@ struct WfPredefSnap
     uint32_t date_ident_id;
     uint32_t time_ident_id;
     uint32_t base_file_ident_id;
+#if !BUSTER_WF_CXX
+    uint32_t c23_kw_ids[BUSTER_WF_C23_KW_COUNT];
+#endif
     uint16_t id_ht[2048] __attribute__((aligned(64)));
     uint8_t str_pool[BUSTER_WF_PSNAP_MAX_STR];
     uint32_t ident_str_off[BUSTER_WF_PSNAP_MAX_IDENTS];
