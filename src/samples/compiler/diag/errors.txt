@@ -1301,6 +1301,10 @@ bound_defines_right_4|ok||int g(int); int f(int n, int (*p)[g(1) + sizeof(struct
 bound_defines_4|use of undeclared identifier 'b'||int g(int); int f(int n, int (*p)[g(b) + sizeof(struct S { int b; })]) { return sizeof(struct S) + sizeof *p; }
 bound_defines_right_5|ok||int f(int (*p)[sizeof(struct S { int b; })], struct S* s) { return sizeof *p + s->b; }
 bound_defines_5|use of undeclared identifier 'n'||int f(int (*p)[sizeof(struct S { int b; }) * n]) { return 0; }
+bound_defines_6|use of undeclared identifier 'nowhere'||int g(int); int f(int n, int (*p)[g(nowhere) * sizeof(struct S { int b; })]); int h(void) { return 0; }
+bound_defines_7|invalid operands to a binary operator: a pointer||int f(int n, int* v, int (*p)[n * sizeof(struct S { int b; }) * v]); int h(void) { return 0; }
+bound_defines_8|use of undeclared identifier 'nowhere'||int g(int); int f(int n, int p[g(nowhere) + sizeof(struct S { int b; })]) { return n; }
+bound_defines_right_6|ok||int f(int n, int (*p)[n + sizeof(struct S { int b; }) + ((struct S){ 3 }).b]); int h(void) { return 0; }
 
 # The operand of sizeof, _Alignof and __typeof__ is no bit-field (C17 6.5.3.4p1). A value made of one is fine.
 sizeof_bit_field|sizeof of a bit-field||struct S { int b : 3; unsigned long l : 40; }; unsigned long f(struct S s) { return sizeof s.b; }

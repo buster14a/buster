@@ -4619,25 +4619,12 @@ static bool wf_extent_is_fixed_cold(const uint8_t* kinds, uint32_t p, uint32_t l
 }
 
 // Asks for the type of the size [p, end), which isn't constant and is only read for its type: its names have to be declared all the same, and it is an
-// integer (C17 6.7.6.2p1). A size that defines a struct, a union or an enum may use a name of its own, which the typer doesn't know, so that a failure says
-// nothing then. What the typer declares is declared once more behind this.
+// integer (C17 6.7.6.2p1). What it declares is declared once more behind this.
 BUSTER_WF_COLD
 static void wf_check_unread_size_cold(WfEngine* eng, uint32_t p, uint32_t end)
 {
-    const uint8_t* const kinds = eng->tile->kind;
-    const WfFailure was = wf_failure_now(eng);
     const WfNames names = wf_names_now(eng);
-    bool defines = false;
-    for (uint32_t q = p; q + 1u < end && !defines; q += 1u)
-    {
-        defines = kinds[q] >= WF_TOK_KW_STRUCT && kinds[q] <= WF_TOK_KW_ENUM && kinds[q + 1u + (kinds[q + 1u] == WF_TOK_IDENT ? 1u : 0u)] == WF_TOK_LBRACE;
-    }
-    const WfType type = wf_type_value(eng, wf_infer_expr_type_cold(eng, p, end, NULL).type);
-    if (defines && eng->failed)
-    {
-        wf_failure_take_back(eng, was);
-    }
-    else if (!wf_type_is_int(type))
+    if (!wf_type_is_int(wf_type_value(eng, wf_infer_expr_type_cold(eng, p, end, NULL).type)))
     {
         wf_fail_cold(eng, "the size of an array is not an integer");
     }
