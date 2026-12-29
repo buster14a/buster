@@ -8219,6 +8219,10 @@ __asm__(
     ".popsection\n"
     ".pushsection .text.wf_cold,\"ax\",@progbits\n"
     ".popsection\n"
+    ".pushsection .text.wf_hot_be_head,\"ax\",@progbits\n"
+    ".popsection\n"
+    ".pushsection .text.wf_hot_be_walk,\"ax\",@progbits\n"
+    ".popsection\n"
     ".pushsection .text.wf_hot_be,\"ax\",@progbits\n"
     ".popsection\n"
     ".pushsection .text.wf_hot_enc,\"ax\",@progbits\n"
@@ -14554,7 +14558,7 @@ static WfExprRes wf_expr_index_cold(WfEngine* eng, WfVal vtop, uint32_t p, uint3
 
 // Shared iterative cold expression evaluator supporting casts, compound literals, indirect calls, builtins, _Generic, short-circuit &&/||/?:/comma, sizeof, and ++/--!
 #if !defined(BUSTER_WF_IR_SINK) || !BUSTER_WF_IR_SINK
-BUSTER_WF_HOT_BE
+BUSTER_WF_HOT_BE_WALK
 #endif
 static void wf_lower_function_body_fast(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end);
 
@@ -31789,7 +31793,7 @@ static inline __attribute__((always_inline)) bool wf_stmt_can_start(const uint8_
 #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
 #define wf_lower_function_body_fast wf_lower_function_body_base
 #endif
-BUSTER_WF_HOT_BE
+BUSTER_WF_HOT_BE_WALK
 static void wf_lower_function_body_fast(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end)
 {
     wf_lower_function_body_impl(eng, tile, p, body_end, true, false);
