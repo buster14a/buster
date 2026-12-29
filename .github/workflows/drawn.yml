@@ -532,7 +532,7 @@ jobs:
           "$RUNNER_TEMP/sanitizers" configure "$RUNNER_TEMP/sanitizer-reports"
           "$RUNNER_TEMP/sanitizers" probe "$RUNNER_TEMP/sanitizer-probes"
 
-      # MemorySanitizer, with origins: the san gate's sweep (--test and every corpus) and the preamble pool's fixtures. The
+      # MemorySanitizer, with origins: the san gate's sweep (--test and every corpus) and the batch fixtures. The
       # equiv gate (#6249), the drivers' machine code against clang's, runs here because this item ends first of its row.
       - name: Run the wavefront gates under MemorySanitizer
         if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'memory'

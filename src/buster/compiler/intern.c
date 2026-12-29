@@ -1977,85 +1977,6 @@ static inline __attribute__((always_inline)) uint32_t wf_lookup_ident_bloom_hit(
     return result;
 }
 
-static inline uint32_t wf_pre_name_hash(const uint8_t* name, uint32_t len)
-{
-    return len <= 24u ? wf_hash_24_u32(name, len) : wf_hash_long(name, len);
-}
-
-static inline void wf_pre_bloom_add(uint64_t bloom[BUSTER_WF_PRE_BLOOM_WORDS], uint32_t h, uint32_t len)
-{
-    const uint32_t h2 = (h * UINT32_C(0x9e3779b1)) ^ (len * UINT32_C(0x85ebca77));
-    const uint32_t b0 = h & 4095u;
-    const uint32_t b1 = (h >> 12) & 4095u;
-    const uint32_t b2 = h2 & 4095u;
-    const uint32_t b3 = (h2 >> 12) & 4095u;
-    bloom[b0 >> 6] |= UINT64_C(1) << (b0 & 63u);
-    bloom[b1 >> 6] |= UINT64_C(1) << (b1 & 63u);
-    bloom[b2 >> 6] |= UINT64_C(1) << (b2 & 63u);
-    bloom[b3 >> 6] |= UINT64_C(1) << (b3 & 63u);
-}
-
-static inline bool wf_pre_bloom_has(const uint64_t bloom[BUSTER_WF_PRE_BLOOM_WORDS], uint32_t h, uint32_t len)
-{
-    const uint32_t h2 = (h * UINT32_C(0x9e3779b1)) ^ (len * UINT32_C(0x85ebca77));
-    const uint32_t b0 = h & 4095u;
-    const uint32_t b1 = (h >> 12) & 4095u;
-    const uint32_t b2 = h2 & 4095u;
-    const uint32_t b3 = (h2 >> 12) & 4095u;
-    return (((bloom[b0 >> 6] >> (b0 & 63u)) &
-             (bloom[b1 >> 6] >> (b1 & 63u)) &
-             (bloom[b2 >> 6] >> (b2 & 63u)) &
-             (bloom[b3 >> 6] >> (b3 & 63u))) & 1u) != 0u;
-}
-
-BUSTER_WF_COLD
-static void wf_pre_note_tested_cold(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t hash)
-{
-    WfPrePool* const pool = eng->pre_pool;
-    if (pool != NULL && len > 0u)
-    {
-        const uint32_t h = hash != 0u ? hash : wf_pre_name_hash(name, len);
-        if (eng->inc_depth > 0u)
-        {
-            wf_pre_bloom_add(pool->hdr_tested_bloom, h, len);
-        }
-        if (eng->pre_capturing)
-        {
-            wf_pre_bloom_add(pool->cap_touched_bloom, h, len);
-        }
-    }
-}
-
-static inline void wf_pre_mark_cap_id(WfPrePool* pool, uint32_t id)
-{
-    if (id > 0u && id < BUSTER_WF_MAX_IDENTS)
-    {
-        pool->cap_id_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
-    }
-}
-
-BUSTER_WF_COLD
-static void wf_pre_note_id_cold(WfEngine* eng, uint32_t id, bool tested)
-{
-    WfPrePool* const pool = eng->pre_pool;
-    if (pool != NULL && id > 0u && id <= eng->ident_count)
-    {
-        if (eng->pre_capturing)
-        {
-            wf_pre_mark_cap_id(pool, id);
-        }
-        if (tested && eng->inc_depth > 0u)
-        {
-            const uint32_t len = (uint32_t)eng->ident_str_len[id];
-            if (len > 0u)
-            {
-                const uint8_t* const name = wf_ident_ptr(eng, id);
-                wf_pre_bloom_add(pool->hdr_tested_bloom, wf_pre_name_hash(name, len), len);
-            }
-        }
-    }
-}
-
 BUSTER_WF_WARM_FE
 static bool wf_is_macro_defined_src(WfEngine* eng, const uint8_t* name, uint32_t name_len)
 {
@@ -2071,10 +1992,6 @@ static bool wf_is_macro_defined_src(WfEngine* eng, const uint8_t* name, uint32_t
         {
             const uint32_t id = wf_lookup_ident_bloom_hit_src(eng, name, name_len, &hash);
             res = id != 0u && (((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
-        }
-        if (BUSTER_UNLIKELY(eng->pre_pool != NULL && (eng->inc_depth > 0u || eng->pre_capturing)))
-        {
-            wf_pre_note_tested_cold(eng, name, name_len, hash);
         }
         if (BUSTER_UNLIKELY(eng->hdr_rec_active))
         {
@@ -2104,10 +2021,6 @@ static bool wf_is_macro_defined(WfEngine* eng, const uint8_t* name, uint32_t nam
             const uint32_t id = wf_lookup_ident_bloom_hit(eng, name, name_len, &hash);
             res = id != 0u && (((eng->is_defined_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
         }
-        if (BUSTER_UNLIKELY(eng->pre_pool != NULL && (eng->inc_depth > 0u || eng->pre_capturing)))
-        {
-            wf_pre_note_tested_cold(eng, name, name_len, hash);
-        }
         if (BUSTER_UNLIKELY(eng->hdr_rec_active))
         {
             if (hash == 0u)
@@ -2134,10 +2047,6 @@ static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint3
     }
     else
     {
-        if (BUSTER_UNLIKELY(eng->pre_pool != NULL && (eng->inc_depth > 0u || eng->pre_capturing)))
-        {
-            wf_pre_note_tested_cold(eng, name, name_len, 0u);
-        }
         if (!eng->has_defines)
         {
             if (BUSTER_UNLIKELY(eng->hdr_rec_active))
@@ -2172,7 +2081,7 @@ static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint3
                 }
                 else
                 {
-                    const uint32_t mid = eng->macro_of_ident[id];
+                    const uint32_t mid = wf_mid_of(eng, id);
                     if (mid == 0u)
                     {
                         result = false;
@@ -2436,7 +2345,8 @@ static inline __attribute__((always_inline)) void wf_def_commit_macro(
     uint32_t dkind, uint32_t va, uint32_t vb, uint32_t mid_hwm, bool track_dh)
 {
     bool done = false;
-    uint32_t mid = eng->macro_of_ident[id];
+    wf_dm_touch(eng, id);
+    uint32_t mid = wf_mid_of(eng, id);
     if (BUSTER_LIKELY(mid == 0u))
     {
         if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
@@ -2549,8 +2459,7 @@ static void wf_register_define_prehashed(
     const uint32_t id = wf_define_intern_impl(eng, name, name_len, true, pre_h64, !persist, &hash, &t1e, &t1_tagged);
     if (BUSTER_LIKELY(id >= 1u && id < BUSTER_WF_MAX_IDENTS))
     {
-        const uint32_t mid_hwm = eng->snap_mac_hwm > eng->pre_hwm_macro ? eng->snap_mac_hwm : eng->pre_hwm_macro;
-        wf_def_commit_macro(eng, id, hash, name, name_len, dkind, va, vb, mid_hwm, eng->batch_mode);
+        wf_def_commit_macro(eng, id, hash, name, name_len, dkind, va, vb, eng->snap_mac_hwm, eng->batch_mode);
         eng->has_macros = true;
         eng->has_defines = true;
         if (!persist && !t1_tagged)
@@ -2787,10 +2696,6 @@ static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t na
 {
     if (name_len != 0u)
     {
-        if (BUSTER_UNLIKELY(eng->pre_capturing && eng->pre_pool != NULL))
-        {
-            wf_pre_note_tested_cold(eng, name, name_len, 0u);
-        }
         if (BUSTER_UNLIKELY(eng->hdr_rec_active))
         {
             const uint32_t rh = name_len <= 24u ? wf_hash_24_u32(name, name_len) : wf_hash_long(name, name_len);
@@ -2805,19 +2710,12 @@ static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t na
             {
                 wf_note_snap_id(eng, id);
                 const uint64_t bit = UINT64_C(1) << (id & 63u);
-                const bool was_def = (eng->is_defined_bits[id >> 6] & bit) != 0u;
                 eng->is_defined_bits[id >> 6] &= ~bit;
                 if (eng->has_macros && ((eng->is_macro_bits[id >> 6] & bit) != 0u))
                 {
+                    wf_dm_forget(eng, id);
                     const uint32_t old_mid = eng->macro_of_ident[id];
-                    if (old_mid != 0u && old_mid <= eng->pre_hwm_macro)
-                    {
-                        wf_pre_undo_undef_cold(eng, old_mid, id);
-                    }
-                    else
-                    {
-                        wf_note_mac_mut(eng, old_mid, id);
-                    }
+                    wf_note_mac_mut(eng, old_mid, id);
                     if (old_mid != 0u && old_mid < BUSTER_WF_MAX_MACROS)
                     {
                         eng->mac_fast[old_mid].fast_tag = 0u;
@@ -2831,10 +2729,6 @@ static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t na
                         const uint8_t base_k = wf_kw_kind_for_eng(eng, id);
                         wf_caches_install_baked(eng, name, name_len, id, base_k);
                     }
-                }
-                else if (BUSTER_UNLIKELY(was_def))
-                {
-                    eng->pre_mac_dirty = true;
                 }
             }
         }

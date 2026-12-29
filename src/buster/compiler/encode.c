@@ -2784,7 +2784,7 @@ static inline __attribute__((always_inline)) void wf_mark_named_syms(const WfObj
 // Finds the undefined functions and objects that no relocation names, which the object leaves out, as clang's and gcc's do: a linker
 // takes a member out of a static library for each name that is open. An `extern` object gets its symbol where it is declared (#6318), and
 // a function where it is mentioned, which may need no address, as in `!f` or `_Bool b = f` (#6423). Sets a bit in LEFT_OUT for each such
-// symbol, and returns how many there are. The symbols themselves stay as they are, since those of a preamble serve the next unit as well.
+// symbol, and returns how many there are. The symbols themselves stay as they are.
 // sym_remap is free here. This runs once for a unit, so it is in .text.wf_cold_end, where it moves no hot code.
 BUSTER_WF_COLD_END
 static uint32_t wf_find_unnamed_symbols(WfEngine* eng, uint64_t left_out[BUSTER_WF_MAX_SYMS / 64u])

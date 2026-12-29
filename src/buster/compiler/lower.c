@@ -1288,7 +1288,6 @@ static bool wf_member_grow_cold(WfEngine* eng)
                 eng->memb_mask = BUSTER_WF_MEMB_MASK;
                 eng->memb_grow_limit = UINT32_MAX;
                 eng->memb_dirty_count = 2049u;
-                eng->pre_sticky_tainted = true;
                 ok = true;
             }
             else
@@ -1308,8 +1307,6 @@ static bool wf_member_hash_insert_cold(
     const uint32_t h = fkey * UINT32_C(0x9e3779b1);
     const uint32_t mask = eng->memb_mask;
     uint32_t idx = h >> eng->memb_rshift;
-    uint32_t ins_w = 0u;
-    bool ins_empty = false;
     for (uint32_t p = 0u; !done && p < BUSTER_WF_MEMB_MAX_PROBES; p += 1u)
     {
         WfMemberSet* const set = eng->members + idx;
@@ -1317,8 +1314,7 @@ static bool wf_member_hash_insert_cold(
         {
             if (set->full_key[w] == 0u || set->full_key[w] == fkey)
             {
-                ins_empty = (set->full_key[w] == 0u);
-                ins_w = w;
+                eng->memb_used += (uint32_t)(set->full_key[w] == 0u);
                 if (w == 0u && set->full_key[0] == 0u)
                 {
                     if (eng->memb_dirty_count < 2048u)
@@ -1334,7 +1330,6 @@ static bool wf_member_hash_insert_cold(
                 set->byte_off[w] = byte_off;
                 set->field_type[w] = field_type;
                 set->field_idx[w] = fi;
-                eng->memb_used += (uint32_t)ins_empty;
                 done = true;
                 break;
             }
@@ -1350,10 +1345,6 @@ static bool wf_member_hash_insert_cold(
         {
             eng->memb_dirty_count = BUSTER_WF_MEMB_SATURATED;
         }
-    }
-    else if (BUSTER_UNLIKELY(eng->last_pre_ent != NULL))
-    {
-        wf_pre_undo_memb_cold(eng, idx, ins_w, ins_empty);
     }
     return done;
 }
@@ -1415,10 +1406,6 @@ static void wf_member_insert(WfEngine* eng, uint32_t struct_id, uint32_t field_i
                        ((uint32_t)field_code << BUSTER_WF_FIELD_CODE_SHIFT),
         };
         WfStructInfo* const si = &eng->structs[struct_id];
-        if (struct_id <= eng->pre_hwm_struct && struct_id != eng->pre_mat_active_sid)
-        {
-            eng->pre_mut_mask |= BUSTER_WF_PMUT_STRUCTS;
-        }
         if (si->first_field == 0u)
         {
             si->first_field = fi;
@@ -1426,10 +1413,6 @@ static void wf_member_insert(WfEngine* eng, uint32_t struct_id, uint32_t field_i
         }
         else
         {
-            if (si->last_field <= eng->pre_hwm_sf)
-            {
-                eng->pre_mut_mask |= BUSTER_WF_PMUT_STRUCT_FIELDS;
-            }
             if (byte_off <= eng->struct_fields[si->last_field].byte_off)
             {
                 si->overlap_flags |= BUSTER_WF_STRUCT_HAS_OVERLAP;
@@ -1692,10 +1675,6 @@ static WfVal wf_member_lookup_unindexed_cold(WfEngine* eng, uint32_t fkey, uint3
             }
             if (BUSTER_LIKELY(all_ok))
             {
-                if (sid <= eng->pre_hwm_struct)
-                {
-                    wf_pre_undo_struct_cold(eng, sid);
-                }
                 si->overlap_flags |= BUSTER_WF_STRUCT_MEMBERS_INDEXED;
             }
             else
@@ -4570,10 +4549,6 @@ static void wf_flatten_anon_members_cold(WfEngine* eng, uint32_t parent_sid, uin
     wf_ensure_struct_parsed(eng, child_sid);
     if (parent_sid != 0u && parent_sid <= eng->struct_count)
     {
-        if (parent_sid <= eng->pre_hwm_struct && parent_sid != eng->pre_mat_active_sid)
-        {
-            eng->pre_mut_mask |= BUSTER_WF_PMUT_STRUCTS;
-        }
         eng->structs[parent_sid].overlap_flags |= BUSTER_WF_STRUCT_HAS_ANON;
     }
     uint32_t fi = child_sid <= eng->struct_count ? eng->structs[child_sid].first_field : 0u;
@@ -5541,10 +5516,6 @@ static uint32_t wf_close_struct_body_cold(WfEngine* eng, WfStructFrame* fr, uint
     {
         wf_end_bitfield_run_cold(eng, fr, total);
     }
-    if (fr->sid <= eng->pre_hwm_struct && fr->sid != eng->pre_mat_active_sid)
-    {
-        eng->pre_mut_mask |= BUSTER_WF_PMUT_STRUCTS;
-    }
     eng->structs[fr->sid].size = total;
     eng->structs[fr->sid].align = fr->max_align;
     eng->structs[fr->sid].overlap_flags |= fr->is_union ? BUSTER_WF_STRUCT_IS_UNION : 0u;
@@ -6095,10 +6066,6 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
         {
             wf_fail_cold(eng, "struct definitions that need each other nested too deeply");
         }
-        if (sid <= eng->pre_hwm_struct)
-        {
-            wf_pre_undo_struct_cold(eng, sid);
-        }
         eng->structs[sid].has_lazy = false;
         const WfLazyStruct ls = eng->lazy_structs[sid];
 
@@ -6117,7 +6084,6 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
         const WfTypeCode prev_last_ex = eng->last_type_code;
         const bool prev_decl_packed = eng->decl_is_packed;
         const bool prev_decl_transparent = eng->decl_is_transparent;
-        const uint32_t prev_mat_sid = eng->pre_mat_active_sid;
         const uint32_t base = wf_lazy_prepare_tile_slice_cold(eng, ls.tok_off, ls.tok_len);
         if (!eng->failed)
         {
@@ -6129,12 +6095,10 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
             }
 #endif
             eng->pragma_pack = ls.pragma_pack;
-            eng->pre_mat_active_sid = sid;
             eng->local_scope_depth = 0u;
             uint32_t p = base;
             wf_parse_struct_body_cold(eng, sid, &p, base + ls.tok_len, ls.is_union, ls.is_packed, ls.attr_align, ls.post_align, 0u);
         }
-        eng->pre_mat_active_sid = prev_mat_sid;
         eng->decl_is_packed = prev_decl_packed;
         eng->decl_is_transparent = prev_decl_transparent;
         eng->last_type_code = prev_last_ex;
@@ -6363,10 +6327,6 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                                 eng->lazy_tok_used = off + blen;
                                 memcpy(eng->lazy_tok_k + off, kinds + p + 1u, blen);
                                 memcpy(eng->lazy_tok_d + off, datas + p + 1u, (size_t)blen * sizeof(uint32_t));
-                            }
-                            if (sid <= eng->pre_hwm_struct)
-                            {
-                                eng->pre_mut_mask |= BUSTER_WF_PMUT_STRUCTS | BUSTER_WF_PMUT_LAZY_STRUCTS;
                             }
                             eng->lazy_structs[sid] = (WfLazyStruct){
                                 .tok_off = off,
@@ -12022,12 +11982,8 @@ static inline __attribute__((always_inline)) uint16_t wf_sig_plan_pack(uint32_t 
 }
 
 BUSTER_WF_COLD_OZ
-static bool wf_fn_sig_build_plan_cold(WfEngine* eng, uint32_t sig_idx, WfFnSig* sig, uint32_t rty)
+static bool wf_fn_sig_build_plan_cold(WfEngine* eng, WfFnSig* sig, uint32_t rty)
 {
-    if (sig_idx <= eng->pre_hwm_fn_sig)
-    {
-        wf_pre_undo_fn_sig_cold(eng, sig_idx);
-    }
     bool ok = !wf_fn_sig_is_variadic(sig) && sig->nparams <= BUSTER_WF_SIG_PLAN_MAX_PARAMS;
     uint16_t ret_plan = 0u;
     if ((rty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT)
@@ -12449,7 +12405,7 @@ static WfExprOut wf_eval_call_reg_warm(
     {
         const uint8_t pstate = sig->abi_meta & BUSTER_WF_SIG_META_PLAN_MASK;
         const bool plan_ok = (pstate == BUSTER_WF_SIG_META_PLAN_OK) ||
-                             (pstate == 0u && wf_fn_sig_build_plan_cold(eng, sig_idx, sig, rty));
+                             (pstate == 0u && wf_fn_sig_build_plan_cold(eng, sig, rty));
         const WfTile* const tile = eng->tile;
         const uint8_t* const kinds = tile->kind;
         const uint32_t np = sig->nparams;
@@ -24052,10 +24008,6 @@ static uint32_t wf_init_flat_struct_array_avx512(
         {
             if (si->complete != 0u)
             {
-                if (sid <= eng->pre_hwm_struct)
-                {
-                    wf_pre_undo_struct_cold(eng, sid);
-                }
                 si->complete |= 4u;
             }
             result = p;
@@ -24112,10 +24064,6 @@ static uint32_t wf_init_flat_struct_array_avx512(
                                     {
                                         if (si->complete != 0u)
                                         {
-                                            if (sid <= eng->pre_hwm_struct)
-                                            {
-                                                wf_pre_undo_struct_cold(eng, sid);
-                                            }
                                             si->complete |= 4u;
                                         }
                                         result = p;
@@ -24130,10 +24078,6 @@ static uint32_t wf_init_flat_struct_array_avx512(
                                     {
                                         if (si->complete != 0u)
                                         {
-                                            if (sid <= eng->pre_hwm_struct)
-                                            {
-                                                wf_pre_undo_struct_cold(eng, sid);
-                                            }
                                             si->complete |= 4u;
                                         }
                                         result = p;
@@ -24156,10 +24100,6 @@ static uint32_t wf_init_flat_struct_array_avx512(
                                     {
                                         if (si->complete != 0u)
                                         {
-                                            if (sid <= eng->pre_hwm_struct)
-                                            {
-                                                wf_pre_undo_struct_cold(eng, sid);
-                                            }
                                             si->complete |= 4u;
                                         }
                                         result = p;
@@ -24182,10 +24122,6 @@ static uint32_t wf_init_flat_struct_array_avx512(
                                     {
                                         if (si->complete != 0u)
                                         {
-                                            if (sid <= eng->pre_hwm_struct)
-                                            {
-                                                wf_pre_undo_struct_cold(eng, sid);
-                                            }
                                             si->complete |= 4u;
                                         }
                                         result = p;
@@ -32537,10 +32473,6 @@ static void wf_bind_func_plain_slow_cold(
         {
             if (prev_sig != 0u && prev_sig <= eng->fn_sig_count)
             {
-                if (prev_sig <= eng->pre_hwm_fn_sig)
-                {
-                    wf_pre_undo_fn_sig_cold(eng, prev_sig);
-                }
                 sig_idx = prev_sig;
             }
             else if (nparams != 0u)
@@ -32573,10 +32505,6 @@ static void wf_bind_func_plain_slow_cold(
         {
             if (prev_sig != 0u && prev_sig <= eng->fn_sig_count)
             {
-                if (prev_sig <= eng->pre_hwm_fn_sig)
-                {
-                    wf_pre_undo_fn_sig_cold(eng, prev_sig);
-                }
                 sig_idx = prev_sig;
                 wf_fn_sig_set_params_cold(eng, &eng->fn_sigs[sig_idx], words, nparams, false);
             }
@@ -32612,7 +32540,7 @@ static bool wf_bind_func_plain_fast_cold(
     const uint32_t used = eng->fn_sig_ext_used;
     uint32_t* const ext = eng->fn_sig_ext_words;
     if (BUSTER_LIKELY(ext != NULL && nparams != 0u && nparams <= BUSTER_WF_MAX_PARAMS && used < 0x8000u &&
-                      nparams <= 0x8000u - used && (prev == 0u || eng->last_pre_ent == NULL)))
+                      nparams <= 0x8000u - used))
     {
         wf_param_words(eng, ext + used, param_types, param_idents, nparams);
         eng->fn_sig_ext_used = used + nparams;
@@ -32660,10 +32588,6 @@ static void wf_bind_func_sig_cold(
     if (prev_sig != 0u && prev_sig <= eng->fn_sig_count)
     {
         // Reuse existing fn_sig slot when definition follows prototype!
-        if (prev_sig <= eng->pre_hwm_fn_sig)
-        {
-            wf_pre_undo_fn_sig_cold(eng, prev_sig);
-        }
         WfFnSig* const sig = &eng->fn_sigs[prev_sig];
         wf_fn_sig_set_params_cold(eng, sig, words, nparams, is_variadic);
         needs_full = is_variadic || wf_ty_is_float(ret_type) || wf_ty_is_bool(ret_type) ||
@@ -32739,7 +32663,7 @@ static inline void wf_keep_fn_note(WfEngine* eng, uint32_t name_id)
 // A unity unit keeps megabytes of deferred bodies: pack each body contiguously inside `eng->inl_data` as
 // `[kind bytes][0..3B align][VPCOMPRESSD payload-only data dwords]` (only kinds `< 16 || >= 142` carry data,
 // ~3.2-3.5x smaller `data` and 2-3 fewer 2 MiB THPs), then expand into L1/L2-hot `own_kind`/`own_data` when
-// emitted (#5487). Other units keep a few small bodies copied with preamble records in separate `inl_kind`/`inl_data`.
+// emitted (#5487). Other units keep a few small bodies in separate `inl_kind`/`inl_data`.
 static inline uint64_t wf_inl_need_toks(const WfEngine* eng, uint32_t tok_count)
 {
     uint64_t need;
@@ -36097,7 +36021,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
             const bool body_pragmas = BUSTER_UNLIKELY(wf_has_pragma(kinds, safe_limit)) && wf_pragma_in_braces_cold(tile, safe_limit);
             eng->tile->body_pragmas = body_pragmas;
             bool in_tile_lazy = is_eof && !eng->multi_tile && eng->inl_def_count == 0u &&
-                                !eng->pre_capturing && !eng->pre_building && !eng->pipe_active && !body_pragmas &&
+                                !eng->pipe_active && !body_pragmas &&
                                 tile == eng->main_tile && tile->kind == tile->kind_buf0 && tile->data == tile->data_buf0;
             // Most declarations of a header are read by their phrase (compiler/lower_decl_phrase.c). The trace census and
             // the optimizing path note each one below, so they read them all here, as is a body with a pragma.
@@ -37449,10 +37373,6 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                                 {
                                     continue;
                                 }
-                                if (di < eng->pre_hwm_inl)
-                                {
-                                    eng->pre_inl_emitted_dirty = true;
-                                }
                                 d->emitted = true;
                                 if (far_store)
                                 {
@@ -37590,10 +37510,6 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                 if (sid == 0u || eng->syms[sid].shndx != 0u)
                 {
                     continue;
-                }
-                if (di < eng->pre_hwm_inl)
-                {
-                    eng->pre_inl_emitted_dirty = true;
                 }
                 d->emitted = true;
                 progress = true;
