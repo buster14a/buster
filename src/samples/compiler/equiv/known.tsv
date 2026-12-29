@@ -120,7 +120,6 @@ values/transparent_union	opt	floats	differs	clang converts a number to a transpa
 values/union_cast	both	uc_mix	differs	a union has no value behind the member that a cast gives one: ours is 0, and clang writes nothing
 values/union_cast	both	uc_return_big	differs	a union has no value behind the member that a cast gives one: ours is 0, and clang writes nothing
 values/union_cast	cc	uc_take_big	order	a parameter in memory is read behind the stores to the callee's own frame, which lies below it
-values/vector_cast	both	symbol table	differs	clang converts constants to binary128 when it compiles, and our code when it runs
 values/volatile_unused	cc	vu_address	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
 values/volatile_unused	cc	vu_array_name	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
 values/volatile_unused	cc	vu_cast_plain_members	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
