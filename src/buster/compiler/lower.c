@@ -1382,12 +1382,6 @@ static inline uint64_t wf_field_start_bit(const WfStructField* f)
     return (uint64_t)f->byte_off * 8u + (wf_ty_is_bitfield(f->field_type) ? wf_ty_bf_off(f->field_type) : 0u);
 }
 
-// Whether the field n, which follows f in the struct's list, is another member of f's union: it doesn't start behind f.
-static inline bool wf_field_is_sibling(const WfStructField* f, const WfStructField* n)
-{
-    return n->byte_off <= f->byte_off && wf_field_start_bit(n) <= wf_field_start_bit(f);
-}
-
 // Gives the tables that find a struct's member by its name the field fi.
 static inline __attribute__((always_inline)) void wf_member_index(
     WfEngine* eng, const WfStructInfo* si, uint32_t struct_id, uint32_t field_id, uint32_t byte_off, uint32_t field_type, uint32_t fi)
@@ -1459,10 +1453,6 @@ static void wf_member_insert(WfEngine* eng, uint32_t struct_id, uint32_t field_i
             if (byte_off <= eng->struct_fields[si->last_field].byte_off)
             {
                 si->overlap_flags |= BUSTER_WF_STRUCT_HAS_OVERLAP;
-                if (wf_field_is_sibling(&eng->struct_fields[si->last_field], &eng->struct_fields[fi]))
-                {
-                    si->overlap_flags |= BUSTER_WF_STRUCT_HAS_UNION;
-                }
             }
             eng->struct_fields[si->last_field].next_field = fi;
             si->last_field = fi;
@@ -5102,7 +5092,7 @@ static uint32_t wf_member_align_code_cold(WfEngine* eng, uint32_t sid, uint32_t 
     uint32_t code = f.bf_meta & BUSTER_WF_FIELD_ALIGN;
     if ((f.bf_meta & BUSTER_WF_FIELD_ALIGNED) == 0u)
     {
-        const uint32_t type = wf_align_code(wf_type_alignment(eng, wf_type_make(f.field_type, (WfTypeCode)(f.bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT))));
+        const uint32_t type = wf_align_code(wf_type_alignment(eng, wf_type_make(f.field_type, wf_field_code(&f))));
         const uint32_t least = (f.bf_meta & BUSTER_WF_FIELD_PACKED) != 0u ? 1u : type;
         const uint32_t place = _tzcnt_u32(f.byte_off | eng->structs[sid].align) + 1u;
         code = code > least ? code : least;
@@ -5120,14 +5110,16 @@ static void wf_flatten_anon_members_cold(WfEngine* eng, uint32_t parent_sid, uin
         {
             eng->pre_mut_mask |= BUSTER_WF_PMUT_STRUCTS;
         }
-        eng->structs[parent_sid].overlap_flags |= BUSTER_WF_STRUCT_HAS_ANON;
+        const uint8_t child_flags = child_sid <= eng->struct_count ? eng->structs[child_sid].overlap_flags : 0u;
+        eng->structs[parent_sid].overlap_flags |= BUSTER_WF_STRUCT_HAS_ANON | (child_flags & BUSTER_WF_STRUCT_HAS_UNION);
     }
     uint32_t fi = child_sid <= eng->struct_count ? eng->structs[child_sid].first_field : 0u;
     while (fi != 0u)
     {
         const WfStructField f = eng->struct_fields[fi];
         wf_member_insert(eng, parent_sid, f.field_id, base_off + f.byte_off, f.field_type,
-                         (WfTypeCode)(f.bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT));
+                         wf_field_code(&f));
+        eng->struct_fields[eng->structs[parent_sid].last_field].bf_meta |= f.bf_meta & BUSTER_WF_FIELD_IN_UNION;
         if (!wf_ty_is_bitfield(f.field_type) && !eng->failed)
         {
             eng->struct_fields[eng->structs[parent_sid].last_field].bf_meta |= wf_member_align_code_cold(eng, child_sid, fi) | BUSTER_WF_FIELD_ALIGNED;
@@ -6104,7 +6096,12 @@ static uint32_t wf_close_struct_body_cold(WfEngine* eng, WfStructFrame* fr, uint
     }
     eng->structs[fr->sid].size = total;
     eng->structs[fr->sid].align = fr->max_align;
-    eng->structs[fr->sid].overlap_flags |= fr->is_union ? BUSTER_WF_STRUCT_IS_UNION : 0u;
+    const bool several = eng->structs[fr->sid].first_field != eng->structs[fr->sid].last_field;
+    eng->structs[fr->sid].overlap_flags |= !fr->is_union ? 0u : several ? BUSTER_WF_STRUCT_IS_UNION | BUSTER_WF_STRUCT_HAS_UNION : BUSTER_WF_STRUCT_IS_UNION;
+    for (uint32_t fi = fr->is_union ? eng->structs[fr->sid].first_field : 0u; fi != 0u; fi = eng->struct_fields[fi].next_field)
+    {
+        eng->struct_fields[fi].bf_meta |= BUSTER_WF_FIELD_IN_UNION;
+    }
     uint8_t cbits = 1u;
     if (BUSTER_UNLIKELY(total == 16u && eng->structs[fr->sid].first_field != 0u))
     {
@@ -17029,7 +17026,7 @@ static uint32_t wf_union_cast_member_cold(WfEngine* eng, uint32_t cty, WfType t)
     while (fi != 0u && !found)
     {
         const WfStructField* const f = &eng->struct_fields[fi];
-        const WfType member = wf_type_make(wf_ty_strip_bitfield(f->field_type), f->bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT);
+        const WfType member = wf_type_make(wf_ty_strip_bitfield(f->field_type), wf_field_code(f));
         found = f->byte_off == 0u && wf_type_compatible(eng, wf_type_plain(eng, member), value);
         fi = found ? fi : f->next_field;
     }
@@ -19984,7 +19981,7 @@ static WfExprInfo wf_expr_member_cold(WfEngine* eng, WfExprInfo x, uint32_t fiel
     const uint32_t sid = (x.type.word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
     uint32_t fi = 0u;
     const uint32_t word = wf_val_type(wf_member_lookup_fi(eng, sid, field_id, &fi));
-    const uint32_t code = fi != 0u && fi <= eng->struct_field_count ? eng->struct_fields[fi].bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT : 0u;
+    const uint32_t code = fi != 0u && fi <= eng->struct_field_count ? wf_field_code(&eng->struct_fields[fi]) : 0u;
     const uint32_t quals = wf_type_own_quals(eng, x.type.code);
     WfExprInfo member = wf_expr_designated(wf_type_qualify(eng, wf_type_make(wf_ty_strip_bitfield(word), code), quals));
     member.category = x.category == WF_CAT_LVALUE ? WF_CAT_LVALUE : WF_CAT_VALUE;
@@ -21739,27 +21736,26 @@ struct WfInitMember
     uint32_t base; // the member's offset in sid
     uint32_t first; // the member's first field, in the struct's list
     uint32_t next; // the next member's first field there, or 0
-    bool of_union; // sid is a union: its second member starts where the first one does
+    bool of_union; // sid is a union
 };
 
 BUSTER_WF_COLD
 static WfInitMember wf_init_member_of_cold(WfEngine* eng, uint32_t sid, uint32_t first, uint32_t fi)
 {
-    WfInitMember result = { .number = 0u };
-    const bool has_anon = (eng->structs[sid].overlap_flags & BUSTER_WF_STRUCT_HAS_ANON) != 0u;
+    const uint8_t flags = eng->structs[sid].overlap_flags;
+    WfInitMember result = { .of_union = (flags & BUSTER_WF_STRUCT_IS_UNION) != 0u };
+    const bool has_anon = (flags & BUSTER_WF_STRUCT_HAS_ANON) != 0u;
     uint32_t number = 0u;
     uint32_t rf = first;
-    for (uint32_t own = eng->structs[sid].first_field; own != 0u && rf != 0u && !(result.number != 0u && number >= 2u);)
+    for (uint32_t own = eng->structs[sid].first_field; own != 0u && rf != 0u && result.number == 0u;)
     {
         const uint32_t asid = has_anon ? wf_init_anon_member_sid_cold(eng, sid, own) : 0u;
         const uint32_t member_first = rf;
         const uint32_t base = eng->struct_fields[own].byte_off - (asid != 0u ? eng->struct_fields[eng->structs[asid].first_field].byte_off : 0u);
-        const uint64_t start = asid != 0u ? (uint64_t)base * 8u : wf_field_start_bit(&eng->struct_fields[own]);
         uint32_t inner = asid != 0u ? eng->structs[asid].first_field : 0u;
         bool mine = false;
         bool more = true;
         number += 1u;
-        result.of_union = result.of_union || (number == 2u && start == 0u);
         while (more && own != 0u && rf != 0u)
         {
             mine = mine || rf == fi;
@@ -21799,40 +21795,29 @@ static uint32_t wf_init_anon_at_cold(WfEngine* eng, uint32_t sid, uint32_t taken
     return result;
 }
 
+// The field that a positional walk over the struct sid goes on with behind the union that holds field fi: the next member of the innermost
+// struct around that union, or none.
+BUSTER_WF_COLD
+static uint32_t wf_init_behind_union_cold(WfEngine* eng, uint32_t sid, uint32_t fi)
+{
+    uint32_t first = eng->structs[sid].first_field;
+    uint32_t next = 0u;
+    for (uint32_t in = (eng->structs[sid].overlap_flags & BUSTER_WF_STRUCT_HAS_ANON) != 0u ? sid : 0u; in != 0u;)
+    {
+        const WfInitMember m = wf_init_member_of_cold(eng, in, first, fi);
+        next = !m.of_union && m.next != 0u ? m.next : next;
+        first = m.first;
+        in = m.number != 0u ? m.sid : 0u;
+    }
+    return next;
+}
+
 // The field after `fi` in a positional initializer walk over the struct sid, as every walk steps: a union takes one
 // value or one member's, so the walk goes on behind it.
-static uint32_t wf_init_field_after_cold(WfEngine* eng, uint32_t sid, uint32_t fi)
+static inline uint32_t wf_init_field_after(WfEngine* eng, uint32_t sid, uint32_t fi)
 {
-    const WfStructField f = eng->struct_fields[fi];
-    uint32_t nxt = f.next_field;
-    const bool sibling = nxt != 0u && wf_field_is_sibling(&f, &eng->struct_fields[nxt]) &&
-                         (wf_ty_is_bitfield(f.field_type) || wf_type_byte_size_fast(eng, f.field_type) > 0u);
-    if (sibling && (eng->structs[sid].overlap_flags & BUSTER_WF_STRUCT_HAS_ANON) == 0u)
-    {
-        nxt = 0u; // the struct is the union
-    }
-    else if (sibling)
-    {
-        // Mostly the union ends the struct: no field behind it is left.
-        const uint64_t start = wf_field_start_bit(&f);
-        while (nxt != 0u && wf_field_start_bit(&eng->struct_fields[nxt]) <= start)
-        {
-            nxt = eng->struct_fields[nxt].next_field;
-        }
-    }
-    if (sibling && nxt != 0u)
-    {
-        uint32_t first = eng->structs[sid].first_field;
-        nxt = 0u;
-        for (uint32_t in = sid; in != 0u;)
-        {
-            const WfInitMember m = wf_init_member_of_cold(eng, in, first, fi);
-            nxt = !m.of_union && m.next != 0u ? m.next : nxt;
-            first = m.first;
-            in = m.number != 0u ? m.sid : 0u;
-        }
-    }
-    return nxt;
+    const WfStructField* const f = &eng->struct_fields[fi];
+    return BUSTER_UNLIKELY(wf_field_in_union(f) && f->next_field != 0u) ? wf_init_behind_union_cold(eng, sid, fi) : f->next_field;
 }
 
 // Qword/dword/word/byte-packed local string-array initializer emission (#5275).
@@ -22027,7 +22012,7 @@ static bool wf_init_member_designator_cold(
         *target_ty_io = wf_val_type(mf);
         if (dfr->is_struct && sid <= eng->struct_count)
         {
-            dfr->cur_fi = fi != 0u ? wf_init_field_after_cold(eng, sid, fi) : 0u;
+            dfr->cur_fi = fi != 0u ? wf_init_field_after(eng, sid, fi) : 0u;
             dfr->last_fi = fi;
         }
         *p_io = p + 2u;
@@ -22316,23 +22301,6 @@ static void wf_init_note_rep_cold(WfEngine* eng, int32_t off, uint32_t size, con
     }
 }
 
-// Whether a union in the struct sid, or the struct itself being one, starts before byte hi: one of its fields then starts
-// before the end of one that precedes it.
-static bool wf_init_union_before_cold(WfEngine* eng, uint32_t sid, uint32_t hi)
-{
-    uint64_t end = 0u;
-    bool found = false;
-    for (uint32_t fi = eng->structs[sid].first_field; fi != 0u && !found; fi = eng->struct_fields[fi].next_field)
-    {
-        const WfStructField* const f = &eng->struct_fields[fi];
-        const uint64_t start = wf_field_start_bit(f);
-        const uint64_t bits = wf_ty_is_bitfield(f->field_type) ? wf_ty_bf_width(f->field_type) : (uint64_t)wf_type_byte_size(eng, f->field_type) * 8u;
-        found = start < end && start < (uint64_t)hi * 8u;
-        end = start + bits > end ? start + bits : end;
-    }
-    return found;
-}
-
 // A union has the value of one member, so a value for another one, or for a part of it, first takes back all that the
 // union had (C17 6.7.9p19, as gcc and clang read it). Whether field fi of the struct frame fr, about to get a value, does so
 // for a union that holds it, the frame's own or an anonymous one: *off and *size are that union, from the frame's base.
@@ -22353,7 +22321,7 @@ static bool wf_init_union_switch_cold(WfEngine* eng, const WfInitFrame* fr, uint
     } in[256];
     const uint32_t root = wf_init_frame_sid(fr);
     bool found = false;
-    bool searching = root != 0u && root <= eng->struct_count && wf_init_union_before_cold(eng, root, fr->seen_hi);
+    bool searching = root != 0u && root <= eng->struct_count;
     uint32_t depth = 1u;
     in[0].sid = root;
     in[0].base = 0u;
@@ -25309,7 +25277,6 @@ static uint32_t wf_init_global_struct_burst_cold(
     const uint32_t* const datas = tile->data;
     const uint32_t st_stride = fr->stride;
     const bool st_has_overlap = (fr->elem_ty & BUSTER_WF_STRUCT_HAS_OVERLAP) != 0u;
-    const bool st_has_union = (fr->elem_ty & BUSTER_WF_STRUCT_HAS_UNION) != 0u;
     const bool st_has_anon = (fr->elem_ty & BUSTER_WF_STRUCT_HAS_ANON) != 0u; // braces may be an anonymous member's
     const uint32_t st_sid = (fr->ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
     uint32_t first_fi = 0u;
@@ -25596,8 +25563,7 @@ static uint32_t wf_init_global_struct_burst_cold(
                 {
                     break;
                 }
-                const uint32_t nxt = f.next_field;
-                fi = BUSTER_UNLIKELY(st_has_union && nxt != 0u && wf_field_is_sibling(&f, &eng->struct_fields[nxt])) ? wf_init_field_after_cold(eng, st_sid, fi) : nxt;
+                fi = wf_init_field_after(eng, st_sid, fi);
                 if (p < limit && kinds[p] == WF_TOK_COMMA)
                 {
                     p += 1u;
@@ -25667,8 +25633,7 @@ static uint32_t wf_init_global_struct_burst_cold(
             {
                 max_end = eoff;
             }
-            const uint32_t nxt = f.next_field;
-            fi = BUSTER_UNLIKELY(st_has_union && nxt != 0u && wf_field_is_sibling(&f, &eng->struct_fields[nxt])) ? wf_init_field_after_cold(eng, st_sid, fi) : nxt;
+            fi = wf_init_field_after(eng, st_sid, fi);
             p = next_p;
             if (p < limit && kinds[p] == WF_TOK_COMMA)
             {

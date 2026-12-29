@@ -2129,7 +2129,7 @@ struct WfFnSymFixup
 
 #define BUSTER_WF_STRUCT_HAS_OVERLAP 0x01u
 #define BUSTER_WF_STRUCT_HAS_ANON 0x02u
-// A field starts at the bit where one before it does, or earlier: the struct is a union or has an anonymous one.
+// The struct is a union of several members, or has an anonymous one.
 #define BUSTER_WF_STRUCT_HAS_UNION 0x80u
 #define BUSTER_WF_STRUCT_MEMBERS_INDEXED 0x04u
 // GNU C's transparent_union applies to it: an argument for it may be one of its members (#6261).
@@ -2858,10 +2858,24 @@ struct WfStructField
     uint32_t byte_off;
     uint32_t field_type;
     uint32_t next_field;
-    // Bits [0:7]=bit_off, [8:15]=bit_width, [16:30]=the code of the field's type. A field that isn't a bit-field has
-    // BUSTER_WF_FIELD_* in the first eight.
+    // Bits [0:7]=bit_off, [8:15]=bit_width, [16:30]=the code of the field's type, [31]=BUSTER_WF_FIELD_IN_UNION. A field that
+    // isn't a bit-field has the other BUSTER_WF_FIELD_* in the first eight.
     uint32_t bf_meta;
 };
+// It is a member of a union, or in an anonymous record that is one, at any depth: a union holds one value.
+#define BUSTER_WF_FIELD_IN_UNION UINT32_C(0x80000000)
+
+// The code of the field's type.
+static inline uint32_t wf_field_code(const WfStructField* f)
+{
+    return f->bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT & 0x7fffu;
+}
+
+static inline bool wf_field_in_union(const WfStructField* f)
+{
+    return (f->bf_meta & BUSTER_WF_FIELD_IN_UNION) != 0u;
+}
+
 // What the declaration of a member that isn't a bit-field says of its alignment, for _Alignof (#6063).
 #define BUSTER_WF_FIELD_ALIGN 0x0fu   // the wf_align_code that it asked for
 #define BUSTER_WF_FIELD_PACKED 0x10u  // it or its record is packed

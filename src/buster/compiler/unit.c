@@ -9558,7 +9558,7 @@ static void wf_rec_unit_finalize_cold(WfEngine* eng)
                     .ty = sf->field_type,
                     .bf_pos = wf_ty_is_bitfield(sf->field_type) ? (uint8_t)sf->bf_meta : 0u,
                     .bf_width = (uint8_t)((sf->bf_meta >> 8) & 0xffu),
-                    .code = (uint16_t)(sf->bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT),
+                    .code = (uint16_t)wf_field_code(sf),
                 };
                 fcnt += 1u;
                 fi = sf->next_field;

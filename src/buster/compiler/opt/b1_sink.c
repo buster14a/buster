@@ -5315,7 +5315,7 @@ static uint32_t wf_sink_init_anon_member(WfB1FnCtx* fc, WfB1InitLevel* lv, uint3
         {
             last = eng->struct_fields[last].next_field;
         }
-        lv->next = wf_init_field_after_cold(eng, lv->sid, last);
+        lv->next = wf_init_field_after(eng, lv->sid, last);
         *off = lv->off + base;
         result = BUSTER_WF_TY_STRUCT | ((asid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);
     }
@@ -5329,7 +5329,7 @@ static inline bool wf_sink_init_ended(const WfB1InitLevel* lv)
 
 static void wf_sink_init_step(WfB1FnCtx* fc, WfB1InitLevel* lv)
 {
-    lv->next = lv->is_array ? lv->next + 1u : wf_init_field_after_cold(fc->eng, lv->sid, lv->next);
+    lv->next = lv->is_array ? lv->next + 1u : wf_init_field_after(fc->eng, lv->sid, lv->next);
 }
 
 // The type, optimizing type and offset of the subobject that LV fills next.
@@ -5454,7 +5454,7 @@ static uint32_t wf_sink_init_designators(WfB1FnCtx* fc, WfB1InitLevel* lv, uint3
             {
                 fi = eng->struct_fields[fi].next_field;
             }
-            const bool overlap = fi != 0u && (eng->structs[lv[top].sid].overlap_flags & BUSTER_WF_STRUCT_HAS_UNION) != 0u;
+            const bool overlap = fi != 0u && wf_field_in_union(&eng->struct_fields[fi]);
             if (BUSTER_UNLIKELY(overlap) && wf_sink_init_union_switch(eng, &lv[top], fi))
             {
                 wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a designator that changes a union's member");
@@ -6050,7 +6050,7 @@ static uint32_t wf_sink_lower_brace_init_ex(WfB1SinkCtx* sink, uint32_t base_ptr
                 uint32_t oty = 0u;
                 uint32_t off = 0u;
                 uint32_t wty = wf_sink_init_current(fc, &lv[top], &oty, &off);
-                if (BUSTER_UNLIKELY(!named && lv[top].seen_hi != 0u && lv[top].sid != 0u && (eng->structs[lv[top].sid].overlap_flags & BUSTER_WF_STRUCT_HAS_UNION) != 0u) &&
+                if (BUSTER_UNLIKELY(!named && lv[top].seen_hi != 0u && lv[top].sid != 0u && wf_field_in_union(&eng->struct_fields[lv[top].next])) &&
                     wf_sink_init_union_switch(eng, &lv[top], lv[top].next))
                 {
                     wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a value that changes a union's member");

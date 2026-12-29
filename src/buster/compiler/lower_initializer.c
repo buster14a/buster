@@ -220,7 +220,7 @@ static void wf_init_designators_cold(WfEngine* eng, const WfInitWalk* w, uint32_
             {
                 wf_fail_cold(eng, "invalid initializer designator");
             }
-            else if (BUSTER_UNLIKELY(w->use != WF_INIT_COUNT && fr->is_struct && fr->last_fi != 0u && (fr->elem_ty & BUSTER_WF_STRUCT_HAS_UNION) != 0u))
+            else if (BUSTER_UNLIKELY(w->use != WF_INIT_COUNT && wf_field_in_union(&eng->struct_fields[fr->last_fi])))
             {
                 wf_init_union_member_cold(eng, w, fr, fr->last_fi, rep, &some, &all);
             }
@@ -445,13 +445,13 @@ static inline void wf_init_next_place_cold(WfEngine* eng, const WfInitWalk* w, W
         const WfStructField f = eng->struct_fields[fr->cur_fi];
         item->off = fr->base_off + (int32_t)f.byte_off;
         item->ty = f.field_type;
-        if (BUSTER_UNLIKELY(w->use != WF_INIT_COUNT && fr->seen_hi != 0u && (fr->elem_ty & BUSTER_WF_STRUCT_HAS_UNION) != 0u))
+        if (BUSTER_UNLIKELY(w->use != WF_INIT_COUNT && fr->seen_hi != 0u && wf_field_in_union(&f)))
         {
             bool some = false;
             wf_init_union_member_cold(eng, w, fr, fr->cur_fi, &item->rep, &some, &renewed);
         }
         fr->last_fi = fr->cur_fi;
-        fr->cur_fi = wf_init_field_after_cold(eng, wf_init_frame_sid(fr), fr->cur_fi);
+        fr->cur_fi = wf_init_field_after(eng, wf_init_frame_sid(fr), fr->cur_fi);
     }
     else if (BUSTER_UNLIKELY(fr->idx == 0u && fr->has_brace && !raw && wf_ty_is_vector(eng, fr->ty)) && eng->tile->kind[p] != WF_TOK_LBRACE &&
              wf_init_takes_whole_cold(eng, p, wf_init_value_end(eng, w, p, limit, false), fr->ty))
@@ -513,8 +513,7 @@ static inline bool wf_init_find_place_cold(WfEngine* eng, WfInitWalk* w, uint32_
         w->raw_left = run.length;
         p += 1u;
     }
-    else if (k == WF_TOK_DOT && fr->is_struct && fr->has_brace && (fr->elem_ty & BUSTER_WF_STRUCT_HAS_UNION) == 0u && p + 2u < limit &&
-             kinds[p + 1u] == WF_TOK_IDENT && kinds[p + 2u] == WF_TOK_ASSIGN)
+    else if (k == WF_TOK_DOT && fr->is_struct && fr->has_brace && p + 2u < limit && kinds[p + 1u] == WF_TOK_IDENT && kinds[p + 2u] == WF_TOK_ASSIGN)
     {
         // `.name =`: most values of automatic objects come so.
         wf_expect_init_item(eng, p);
@@ -525,8 +524,14 @@ static inline bool wf_init_find_place_cold(WfEngine* eng, WfInitWalk* w, uint32_
         item->off = fr->base_off + (int32_t)lo;
         item->named = true;
         const uint32_t size = wf_ty_is_bitfield(item->ty) ? (wf_ty_bf_off(item->ty) + wf_ty_bf_width(item->ty) + 7u) / 8u : wf_type_byte_size_fast(eng, item->ty);
+        bool some = false;
+        bool renewed = false; // a union gave up its member for this one, and with it all that it had
         wf_init_note_run(eng, fr);
-        item->stale = wf_init_seen(fr, lo, lo + size);
+        if (BUSTER_UNLIKELY(w->use != WF_INIT_COUNT && wf_field_in_union(&eng->struct_fields[fi])))
+        {
+            wf_init_union_member_cold(eng, w, fr, fi, &item->rep, &some, &renewed);
+        }
+        item->stale = !renewed && wf_init_seen(fr, lo, lo + size);
         fr->run_lo = lo;
         fr->run_hi = lo + size;
         fr->last_fi = fi;
@@ -558,7 +563,7 @@ static inline bool wf_init_find_place_cold(WfEngine* eng, WfInitWalk* w, uint32_
         }
         if (fr->is_struct && fr->cur_fi == BUSTER_WF_INIT_BEHIND)
         {
-            fr->cur_fi = wf_init_field_after_cold(eng, wf_init_frame_sid(fr), fr->last_fi);
+            fr->cur_fi = wf_init_field_after(eng, wf_init_frame_sid(fr), fr->last_fi);
         }
         found = !wf_init_is_full(fr);
         if (found)
@@ -595,8 +600,8 @@ static void wf_init_take_anon_cold(WfEngine* eng, const WfInitWalk* w, WfInitFra
         {
             last = eng->struct_fields[last].next_field;
         }
-        fr->cur_fi = wf_init_field_after_cold(eng, sid, last);
-        if (BUSTER_UNLIKELY(w->use != WF_INIT_COUNT && (fr->elem_ty & BUSTER_WF_STRUCT_HAS_UNION) != 0u))
+        fr->cur_fi = wf_init_field_after(eng, sid, last);
+        if (BUSTER_UNLIKELY(w->use != WF_INIT_COUNT && wf_field_in_union(&eng->struct_fields[taken])))
         {
             wf_init_note(eng, fr->base_off, sid, taken); // the braces' first member, until one inside them is named
         }
@@ -817,7 +822,7 @@ static uint32_t wf_init_lanes_cold(WfEngine* eng, WfInitWalk* w, uint32_t p, uin
         {
             if (fr->is_struct && fr->cur_fi == BUSTER_WF_INIT_BEHIND)
             {
-                fr->cur_fi = wf_init_field_after_cold(eng, wf_init_frame_sid(fr), fr->last_fi);
+                fr->cur_fi = wf_init_field_after(eng, wf_init_frame_sid(fr), fr->last_fi);
             }
             const uint32_t at = fr->is_array ? fr->idx * fr->stride : fr->cur_fi != 0u ? eng->struct_fields[fr->cur_fi].byte_off : 0u;
             // The lanes write without looking for elements that wait for their labels, or for earlier values.

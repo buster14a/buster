@@ -839,7 +839,7 @@ BUSTER_WF_COLD
 static bool wf_ce_hides_member_cold(WfEngine* eng, const WfAddress* a, uint32_t ty, uint32_t fi)
 {
     const WfStructInfo info = eng->structs[(ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT];
-    bool hides = (wf_type_own_quals(eng, eng->struct_fields[fi].bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT) & BUSTER_WF_TYPE_VOLATILE) != 0u;
+    bool hides = (wf_type_own_quals(eng, wf_field_code(&eng->struct_fields[fi])) & BUSTER_WF_TYPE_VOLATILE) != 0u;
     WfCePlace at;
     if (!hides && (info.overlap_flags & BUSTER_WF_STRUCT_HAS_UNION) != 0u && wf_ce_find_value_cold(eng, a, &at))
     {
