@@ -8783,225 +8783,86 @@ BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_wide_cold(WfEngine* eng, con
 BUSTER_WF_COLD_OZ
 static uint32_t wf_unescape_str_cold(WfEngine* eng, const uint8_t* sp, uint32_t slen, uint8_t* dp)
 {
-    uint32_t result;
-    bool done = false;
-    if (slen == 0u)
+    uint32_t out = 0u;
+    uint32_t i = 0u;
+    while (i < slen)
     {
-        result = 0u;
-    }
-    else
-    {
-        const __m512i vbs = _mm512_set1_epi8('\\');
-        uint32_t out = 0u;
-        uint32_t i = 0u;
-        // Fast 64-byte AVX-512 no-backslash scan & copy (handles ~98% of string literals in 1-2 vector ops, zero-write when dp==NULL!).
-        if (BUSTER_LIKELY(slen <= 64u))
+        // Up to the next backslash, 64 bytes at a time. Most literals have none.
+        const uint32_t some = slen - i < 64u ? slen - i : 64u;
+        const __m512i v = _mm512_maskz_loadu_epi8((__mmask64)_bzhi_u64(UINT64_MAX, some), sp + i);
+        const uint64_t slashes = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
+        const uint32_t run = slashes != 0u ? (uint32_t)_tzcnt_u64(slashes) : some;
+        if (dp != NULL)
         {
-            const __mmask64 km = slen == 64u ? ~(__mmask64)0 : ((__mmask64)((UINT64_C(1) << slen) - 1u));
-            const __m512i v = _mm512_maskz_loadu_epi8(km, sp);
-            const uint64_t bm = (uint64_t)_mm512_mask_cmpeq_epi8_mask(km, v, vbs);
-            if (BUSTER_LIKELY(bm == 0u))
-            {
-                if (dp != NULL)
-                {
-                    _mm512_mask_storeu_epi8(dp, km, v);
-                }
-                result = slen;
-                done = true;
-            }
-            else
-            {
-                const uint32_t first_bs = (uint32_t)__builtin_ctzll(bm);
-                if (first_bs > 0u)
-                {
-                    if (dp != NULL)
-                    {
-                        _mm512_mask_storeu_epi8(dp, (__mmask64)((UINT64_C(1) << first_bs) - 1u), v);
-                    }
-                    i = first_bs;
-                    out = first_bs;
-                }
-            }
+            _mm512_mask_storeu_epi8(dp + out, (__mmask64)_bzhi_u64(UINT64_MAX, run), v);
         }
-        else
+        i += run;
+        out += run;
+        if (slashes != 0u)
         {
-            while (i + 64u <= slen)
+            // A backslash without a character behind it stands for itself.
+            const uint8_t e = i + 1u < slen ? sp[i + 1u] : '\\';
+            const uint32_t letter = wf_char_esc_lut[e]; // what stands for one character has that and 1
+            uint8_t c = letter != 0u ? (uint8_t)(letter - 1u) : e;
+            bool written = true;
+            i = i + 2u < slen ? i + 2u : slen;
+            if (letter != 0u)
             {
-                const __m512i v = _mm512_loadu_si512((const void*)(sp + i));
-                const uint64_t bm = (uint64_t)_mm512_cmpeq_epi8_mask(v, vbs);
-                if (BUSTER_LIKELY(bm == 0u))
-                {
-                    if (dp != NULL)
-                    {
-                        _mm512_storeu_si512((void*)(dp + out), v);
-                    }
-                    i += 64u;
-                    out += 64u;
-                    continue;
-                }
-                const uint32_t first_bs = (uint32_t)__builtin_ctzll(bm);
-                if (first_bs > 0u)
-                {
-                    if (dp != NULL)
-                    {
-                        _mm512_mask_storeu_epi8(dp + out, (__mmask64)((UINT64_C(1) << first_bs) - 1u), v);
-                    }
-                    i += first_bs;
-                    out += first_bs;
-                }
-                break;
+                // Nearly every escape.
             }
-            if (i < slen && sp[i] != '\\')
+            else if (e == '\n' || (e == '\r' && i < slen && sp[i] == '\n'))
             {
-                const uint32_t rem = slen - i;
-                const __mmask64 km = (__mmask64)((UINT64_C(1) << rem) - 1u);
-                const __m512i v = _mm512_maskz_loadu_epi8(km, sp + i);
-                const uint64_t bm = (uint64_t)_mm512_mask_cmpeq_epi8_mask(km, v, vbs);
-                if (BUSTER_LIKELY(bm == 0u))
-                {
-                    if (dp != NULL)
-                    {
-                        _mm512_mask_storeu_epi8(dp + out, km, v);
-                    }
-                    result = out + rem;
-                    done = true;
-                }
-                else
-                {
-                    const uint32_t first_bs = (uint32_t)__builtin_ctzll(bm);
-                    if (first_bs > 0u)
-                    {
-                        if (dp != NULL)
-                        {
-                            _mm512_mask_storeu_epi8(dp + out, (__mmask64)((UINT64_C(1) << first_bs) - 1u), v);
-                        }
-                        i += first_bs;
-                        out += first_bs;
-                    }
-                }
+                i += e == '\r' ? 1u : 0u;
+                written = false;
             }
-        }
-        if (!done)
-        {
-            while (i < slen)
+            else if (e == 'x')
             {
-                uint8_t c = sp[i++];
-                if (c == '\\' && i < slen)
+                const uint32_t digits = i;
+                uint32_t value = 0u;
+                // A value past a byte stops the scan before it can wrap, and fails the unit.
+                while (i < slen && value <= 0xffu && wf_hex_lut[sp[i]] != 0u)
                 {
-                    const uint8_t e = sp[i++];
-                    if (e == '\n')
-                    {
-                        continue;
-                    }
-                    if (e == '\r' && i < slen && sp[i] == '\n')
-                    {
-                        i += 1u;
-                        continue;
-                    }
-                    if (e == 'n')
-                    {
-                        c = '\n';
-                    }
-                    else if (e == 'r')
-                    {
-                        c = '\r';
-                    }
-                    else if (e == 't')
-                    {
-                        c = '\t';
-                    }
-                    else if (e == 'a')
-                    {
-                        c = '\a';
-                    }
-                    else if (e == 'b')
-                    {
-                        c = '\b';
-                    }
-                    else if (e == 'f')
-                    {
-                        c = '\f';
-                    }
-                    else if (e == 'v')
-                    {
-                        c = '\v';
-                    }
-                    else if (e == 'e' || e == 'E')
-                    {
-                        c = 27u;
-                    }
-                    else if (e == '\\')
-                    {
-                        c = '\\';
-                    }
-                    else if (e == '\'')
-                    {
-                        c = '\'';
-                    }
-                    else if (e == '"')
-                    {
-                        c = '"';
-                    }
-                    else if (e == '?')
-                    {
-                        c = '?';
-                    }
-                    else if (e == 'x')
-                    {
-                        const uint32_t digits = i;
-                        uint32_t v = 0u;
-                        // A value past a byte stops the scan before v can wrap, and fails the unit.
-                        while (i < slen && v <= 0xffu)
-                        {
-                            const uint32_t h = wf_hex_lut[sp[i]];
-                            if (h == 0u)
-                            {
-                                break;
-                            }
-                            v = (v << 4) | (h - 1u);
-                            i += 1u;
-                        }
-                        if (BUSTER_UNLIKELY(v > 0xffu || i == digits))
-                        {
-                            wf_fail_cold(eng, i == digits ? BUSTER_WF_NO_HEX_DIGITS : BUSTER_WF_ESC_HEX_RANGE);
-                        }
-                        c = (uint8_t)v;
-                    }
-                    else if (e >= '0' && e <= '7')
-                    {
-                        uint32_t v = (uint32_t)(e - '0');
-                        for (uint32_t k = 0u; k < 2u && i < slen && sp[i] >= '0' && sp[i] <= '7'; k += 1u)
-                        {
-                            v = (v << 3) | (uint32_t)(sp[i++] - '0');
-                        }
-                        if (BUSTER_UNLIKELY(v > 0xffu))
-                        {
-                            wf_fail_cold(eng, BUSTER_WF_ESC_OCT_RANGE);
-                        }
-                        c = (uint8_t)v;
-                    }
-                    else if (e == 'u' || e == 'U')
-                    {
-                        // A universal character name is its code point's UTF-8 sequence (#5345): the literal is decoded
-                        // again, from its start, by the shared decoder, which this loop needs no registers for.
-                        out = wf_unescape_wide_cold(eng, sp, slen, 1u, dp, UINT32_MAX);
-                        break;
-                    }
-                    else
-                    {
-                        c = e;
-                    }
+                    value = (value << 4) | (uint32_t)(wf_hex_lut[sp[i]] - 1u);
+                    i += 1u;
                 }
+                if (BUSTER_UNLIKELY(value > 0xffu || i == digits))
+                {
+                    wf_fail_cold(eng, i == digits ? BUSTER_WF_NO_HEX_DIGITS : BUSTER_WF_ESC_HEX_RANGE);
+                }
+                c = (uint8_t)value;
+            }
+            else if (e >= '0' && e <= '7')
+            {
+                uint32_t value = (uint32_t)(e - '0');
+                for (uint32_t k = 0u; k < 2u && i < slen && sp[i] >= '0' && sp[i] <= '7'; k += 1u)
+                {
+                    value = (value << 3) | (uint32_t)(sp[i++] - '0');
+                }
+                if (BUSTER_UNLIKELY(value > 0xffu))
+                {
+                    wf_fail_cold(eng, BUSTER_WF_ESC_OCT_RANGE);
+                }
+                c = (uint8_t)value;
+            }
+            else if (e == 'u' || e == 'U')
+            {
+                // A universal character name is its code point's UTF-8 sequence (#5345): the literal is decoded
+                // again, from its start, by the shared decoder, which this loop needs no registers for.
+                out = wf_unescape_wide_cold(eng, sp, slen, 1u, dp, UINT32_MAX);
+                i = slen;
+                written = false;
+            }
+            if (written)
+            {
                 if (dp != NULL)
                 {
                     dp[out] = c;
                 }
                 out += 1u;
             }
-            result = out;
         }
     }
-    return result;
+    return out;
 }
 
 BUSTER_WF_PRESERVE_COLD_OZ
