@@ -14590,66 +14590,6 @@ static uint32_t wf_call_plain_values_warm(const WfEngine* eng, uint32_t p, uint3
     return BUSTER_UNLIKELY(refused_in_run != 0u) ? (uint32_t)__builtin_ctz(refused_in_run) : count;
 }
 
-// The arguments of a call whose list ends within sixteen tokens.
-typedef struct WfCallList WfCallList;
-struct WfCallList
-{
-    uint32_t starts; // the first token of each argument
-    uint32_t member; // of these the one that is `p->f`
-    uint32_t end;    // the list's `)`
-    bool leaves;     // each argument is one token, but for one `p->f` at most, and there are up to six
-};
-
-// Whether the list at p has nothing but such arguments, which more than half of the calls have. One question for the whole list: whether an argument is
-// one token, whether it is `p->f` and whether the list ends behind it are each as hard to predict as this. Nothing here has parentheses of its own,
-// so that the first `)` is the list's.
-static inline __attribute__((always_inline)) WfCallList wf_call_list_read(const uint8_t* kinds, uint32_t p)
-{
-    _Static_assert(WF_TOK_IDENT == 1u && WF_TOK_CHAR == 4u, "the kinds of one token are in a row");
-    const __m128i k = _mm_loadu_si128((const __m128i*)(const void*)(kinds + p));
-    const uint32_t names = (uint32_t)_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_IDENT));
-    const uint32_t tokens = (uint32_t)_mm_cmplt_epu8_mask(_mm_sub_epi8(k, _mm_set1_epi8(1)), _mm_set1_epi8(4));
-    const uint32_t arrows = (uint32_t)_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_ARROW));
-    const uint32_t commas = (uint32_t)_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_COMMA));
-    const uint32_t closing = (uint32_t)_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_RPAREN));
-    const uint32_t behind = commas | closing;
-    const uint32_t starts = ((commas << 1) | 1u) & (closing ^ (closing - 1u)) & ~closing;
-    const uint32_t one = tokens & (behind >> 1);
-    const uint32_t member = starts & names & (arrows >> 1) & (names >> 2) & (behind >> 3);
-    const uint32_t other = (starts & ~(one | member)) | (member & (member - 1u));
-    return (WfCallList){
-        .starts = starts,
-        .member = member,
-        .end = _tzcnt_u32(closing),
-        .leaves = ((uint32_t)(other == 0u) & (uint32_t)(closing != 0u) & (uint32_t)((uint32_t)_mm_popcnt_u32(starts) <= 6u)) != 0u,
-    };
-}
-
-// wf_call_plain_values_warm for all arguments of such a list. Returns those whose name is no plain value, by their place; the member's isn't asked.
-static inline __attribute__((always_inline)) uint32_t wf_call_list_values(const WfEngine* eng, uint32_t p, const WfCallList* list, WfVal* vals)
-{
-    const __m128i k = _mm_loadu_si128((const __m128i*)(const void*)(eng->tile->kind + p));
-    const uint32_t strings = _pext_u32((uint32_t)_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_STR)), list->starts);
-    const uint32_t names = _pext_u32((uint32_t)_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_IDENT)) & ~list->member, list->starts);
-    const __m512i data = _mm512_maskz_compress_epi32((__mmask16)list->starts, _mm512_loadu_si512((const void*)(eng->tile->data + p)));
-    const __m512i wide = _mm512_cvtepu32_epi64(_mm512_castsi512_si256(data));
-    // A name's value is its binding. They are loaded one by one: a gather costs more for so few. Number 0 has none.
-    const WfWideLanes id = (WfWideLanes)_mm512_maskz_mov_epi64((__mmask8)names, wide);
-    const WfBind* const binds = eng->binds;
-    const WfWideLanes bind = { binds[id[0]], binds[id[1]], binds[id[2]], binds[id[3]], binds[id[4]], binds[id[5]], 0u, 0u };
-    // One load has it if it is an object of this function, and a pointer or an integer.
-    const __mmask8 pointer = _mm512_test_epi64_mask((__m512i)bind, _mm512_set1_epi64((int64_t)BUSTER_WF_TY_PTR_MASK << 8));
-    const __m512i refused = _mm512_mask_mov_epi64(_mm512_set1_epi64((int64_t)(UINT64_C(0xfffff800) | BUSTER_WF_VAL_FAST_LOCAL)), pointer,
-                                                  _mm512_set1_epi64((int64_t)(((uint64_t)BUSTER_WF_TY_ARRAY << 8) | BUSTER_WF_VAL_FAST_LOCAL)));
-    const uint32_t others = (uint32_t)_mm512_test_epi64_mask((__m512i)(bind ^ BUSTER_WF_VAL_FAST_LOCAL), refused) & names;
-    // A string's value is its token's position.
-    const __m512i places = _mm512_maskz_compress_epi8((__mmask64)list->starts, _mm512_load_si512((const void*)wf_iota64));
-    const WfWideLanes token = (((WfWideLanes)_mm512_cvtepu8_epi64(_mm512_castsi512_si128(places)) + p) << 32) | (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM);
-    const WfWideLanes number = ((WfWideLanes)wide << 32) | (BUSTER_WF_VAL_IMM | (2u << 8));
-    _mm512_storeu_si512((void*)vals, _mm512_mask_mov_epi64(_mm512_mask_mov_epi64((__m512i)number, (__mmask8)strings, (__m512i)token), (__mmask8)names, (__m512i)bind));
-    return others;
-}
-
 // The direct call whose arguments are general-purpose registers, after wf_eval_direct_call_hot's set-up: one
 // implementation, instantiated without conversions in wf_eval_direct_call_hot and with them in
 // wf_eval_direct_call_narrow_cold, where narrow converts each char or short argument by the signature and extends a
@@ -14673,24 +14613,8 @@ static inline __attribute__((always_inline)) WfExprOut wf_direct_call_body(
     uint32_t nl_idx = 0xffu;
     bool multi = false;
     p += 2u;
-    bool whole = false;
-    if (!narrow)
-    {
-        const WfCallList list = wf_call_list_read(kinds, p);
-        if (BUSTER_LIKELY(list.leaves) && BUSTER_LIKELY(p + list.end < end) && BUSTER_LIKELY(wf_call_list_values(eng, p, &list, lvals) == 0u))
-        {
-            na = _mm_popcnt_u32(list.starts);
-            if (list.member != 0u)
-            {
-                nl_idx = _mm_popcnt_u32(list.starts & (list.member - 1u));
-                (void)wf_eval_call_1nl_pm(eng, p + _tzcnt_u32(list.member), end, sig_p64, nl_idx);
-            }
-            p += list.end + 1u;
-            whole = true;
-        }
-    }
 #pragma clang loop vectorize(disable) unroll(disable)
-    while (!whole && p < end)
+    while (p < end)
     {
         if (kinds[p] == WF_TOK_RPAREN)
         {
