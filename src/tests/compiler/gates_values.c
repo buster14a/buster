@@ -2612,6 +2612,16 @@ static const WfVlRow wf_vl_condition[] = {
     { "#if 0\n#if \n#endif\n#endif", NULL, true },
     { "#if 1\n#elif defined\n#endif", NULL, true },
     { "#if 0\n#if defined\n#endif\n#endif", NULL, true },
+    // Macro-produced `defined` beside __has_include (#6197): valid forms and malformed operands.
+    { "#define H defined(X)\n#if H && __has_include(<stdio.h>)\n#endif", NULL, true },
+    { "#define D defined\n#if D(X) && __has_include(<stdio.h>)\n#endif", NULL, true },
+    { "#define BAD defined(1)\n#if BAD && __has_include(<stdio.h>)\n#endif", NULL, false },
+    { "#define BAD defined()\n#if BAD && __has_include(<stdio.h>)\n#endif", NULL, false },
+    { "#define BAD defined\n#if __has_include(<stdio.h>) && BAD\n#endif", NULL, false },
+    { "#define D defined(X\n#define E )\n#if D E && __has_include(<stdio.h>)\n#endif", NULL, false },
+    { "#define M defined(X)\n#if f(M) && __has_include(<stdio.h>)\n#endif", NULL, false },
+    { "#define IS(a) defined(a)\n#if IS(X) && __has_include(<stdio.h>)\n#endif", NULL, false },
+    { "#define M defined EMPTY (X)\n#if M && __has_include(<stdio.h>)\n#endif", NULL, false },
     // Broken near the 16th, 32nd, 48th and 64th token (wf_pp_if_is_plain).
     { "#define ID(x) x\n#if ID(1) == 1 && ((!((1 < !0)) & !1) ?\n#endif", NULL, false },
     { "#define ID(x) x\n#if ID(1) == 1 && ((0)) && (() !1)) + (1)\n#endif", NULL, false },
