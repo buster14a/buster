@@ -3487,9 +3487,12 @@ static bool wf_folded_builtin_type_cold(WfEngine* eng, uint32_t p, WfType* out)
     return found;
 }
 
-// The operand that __builtin_choose_expr takes, whose arguments are between LPAREN and RPAREN. The other one isn't read.
+// The operand that __builtin_choose_expr takes, whose arguments are between LPAREN and RPAREN.
+// When out_other_s and out_other_e are non-null, writes the untaken operand's token span as well.
 BUSTER_WF_COLD
-static bool wf_choose_pick_cold(WfEngine* eng, uint32_t lparen, uint32_t rparen, uint32_t* out_s, uint32_t* out_e)
+static bool wf_choose_split_cold(
+    WfEngine* eng, uint32_t lparen, uint32_t rparen,
+    uint32_t* out_s, uint32_t* out_e, uint32_t* out_other_s, uint32_t* out_other_e)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t first = wf_find_comma(kinds, lparen + 1u, rparen);
@@ -3504,7 +3507,20 @@ static bool wf_choose_pick_cold(WfEngine* eng, uint32_t lparen, uint32_t rparen,
     {
         wf_fail_cold(eng, wf_const_reason_text(WF_REASON_CHOICE));
     }
-    *out_s = c.integer != 0 ? first + 1u : second + 1u;
-    *out_e = c.integer != 0 ? second : rparen;
+    const bool take_first = c.integer != 0;
+    *out_s = take_first ? first + 1u : second + 1u;
+    *out_e = take_first ? second : rparen;
+    if (out_other_s != NULL && out_other_e != NULL)
+    {
+        *out_other_s = take_first ? second + 1u : first + 1u;
+        *out_other_e = take_first ? rparen : second;
+    }
     return known && !eng->failed;
+}
+
+// The operand that __builtin_choose_expr takes, whose arguments are between LPAREN and RPAREN. The other one isn't read.
+BUSTER_WF_COLD
+static bool wf_choose_pick_cold(WfEngine* eng, uint32_t lparen, uint32_t rparen, uint32_t* out_s, uint32_t* out_e)
+{
+    return wf_choose_split_cold(eng, lparen, rparen, out_s, out_e, NULL, NULL);
 }
