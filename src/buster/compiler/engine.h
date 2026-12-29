@@ -6375,6 +6375,10 @@ static WfDepBuf* wf_dep_ensure_cold(WfEngine* eng)
     return eng->dep;
 }
 
+// Bit 10 of a function's flags notes a leading GNU `__extension__` on its definition (#6493), surviving optimizer
+// capture inside `wf_fn_flags` without adding a cross-area opt_state hook.
+#define BUSTER_WF_FN_EXTENSION_BIT (UINT32_C(1) << 10)
+
 // Pedantic diagnostic policy (separate from language edition, GNU/ISO strict_ansi, and --opt-strict; #6493).
 typedef enum WfDiagPedantic
 {

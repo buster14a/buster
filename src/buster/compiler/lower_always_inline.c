@@ -107,7 +107,7 @@ static WfDeferredInline wf_ai_captured_def(const WfEngine* eng, uint32_t i)
     inl |= (flags & BUSTER_WF_OPT_FN_VARIADIC) != 0u ? BUSTER_WF_INL_VARIADIC : 0u;
     inl |= (flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u ? BUSTER_WF_INL_PARAMS_LAZY : 0u;
     inl |= (flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u && !wf_bind_fn_needs_extdef(b) ? BUSTER_WF_INL_C99_ONLY : 0u;
-    inl |= (flags & BUSTER_WF_OPT_FN_EXTENSION) != 0u ? BUSTER_WF_INL_EXTENSION : 0u;
+    inl |= (fn->wf_fn_flags & BUSTER_WF_FN_EXTENSION_BIT) != 0u ? BUSTER_WF_INL_EXTENSION : 0u;
     return (WfDeferredInline){
         .name_id = fn->name_id,
         .ret_ty = fn->wf_ret_ty,

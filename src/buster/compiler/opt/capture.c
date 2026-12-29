@@ -4981,10 +4981,6 @@ static bool wf_opt_capture_fn_cold(
             {
                 flags |= BUSTER_WF_OPT_FN_OPT_ELIGIBLE;
             }
-            if (eng->diag_decl_extension)
-            {
-                flags |= BUSTER_WF_OPT_FN_EXTENSION;
-            }
 
             s->fns[fn_idx] = (WfOptFnDesc){
                 .name_id = name_id,
@@ -4999,7 +4995,7 @@ static bool wf_opt_capture_fn_cold(
                 .wf_ret_ty = wf_ret_ty,
                 .opt_ret_ty = opt_ret,
                 .fn_opt_ty = opt_fn_ty,
-                .wf_fn_flags = wf_fn_flags,
+                .wf_fn_flags = wf_fn_flags | (eng->diag_decl_extension ? BUSTER_WF_FN_EXTENSION_BIT : 0u),
                 // Earlier declarations count too: `static int f(int) __attribute__((noinline));`.
                 .attr_flags = attr.flags | (name_id < opt->ident_meta_cap ? opt->ident_meta[name_id].attr_flags : 0u),
                 .attr_idx = aidx,
@@ -5115,7 +5111,7 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
     WfTile* const tile = eng->tile;
     uint32_t fn_flags = fn->wf_fn_flags;
     const bool saved_fn_ext = eng->diag_fn_extension;
-    eng->diag_fn_extension = (fn->flags & BUSTER_WF_OPT_FN_EXTENSION) != 0u;
+    eng->diag_fn_extension = (fn->wf_fn_flags & BUSTER_WF_FN_EXTENSION_BIT) != 0u;
     if ((fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u)
     {
         const uint32_t plen = fn->nparams;

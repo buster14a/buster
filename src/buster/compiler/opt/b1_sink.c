@@ -6630,7 +6630,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
     uint32_t* const saved_d = tile->data;
     const uint32_t saved_cnt = tile->count;
     const bool saved_fn_ext = eng->diag_fn_extension;
-    eng->diag_fn_extension = (fn->flags & BUSTER_WF_OPT_FN_EXTENSION) != 0u;
+    eng->diag_fn_extension = (fn->wf_fn_flags & BUSTER_WF_FN_EXTENSION_BIT) != 0u;
     wf_inl_start(mc, fn_desc_idx);
 
     // Resolve lazy parameters if this was a deferred static/inline function.

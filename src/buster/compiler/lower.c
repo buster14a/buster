@@ -32927,6 +32927,10 @@ static void wf_scan_addr_taken_check_warm(WfEngine* eng, const WfTile* tile, uin
 
 BUSTER_WF_COLD static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t list, uint32_t nparams, uint32_t ret_type);
 
+_Static_assert((BUSTER_WF_FN_EXTENSION_BIT & 3u) == 0u && ((BUSTER_WF_FN_EXTENSION_BIT >> 2) & 0xffu) == 0u &&
+                   (BUSTER_WF_FN_EXTENSION_BIT >> BUSTER_WF_FN_VM_LIST_SHIFT) == 0u,
+               "BUSTER_WF_FN_EXTENSION_BIT must stay clear of static, special-param, nparams and vm_list bits");
+
 BUSTER_WF_HOT_BE_HEAD
 static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
                               uint32_t flags_nparams, uint32_t body_start, uint32_t body_end, bool stored)
