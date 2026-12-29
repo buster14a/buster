@@ -2157,6 +2157,7 @@ struct ExecutableLayout
     // reach read too.
     uint64_t got_slots;
     uint64_t stub_slot;
+    uint64_t canonical_stub_slot;
     uint64_t tlsgd_slot;
     uint64_t tlsld_slot;
     // The pieces of the linker's own: the headers (piece 0), each of its sections with bytes (0 for one without), and
@@ -4139,6 +4140,9 @@ struct ExecutableDynamicCounts
     // among its stubs, which go first in the stubs' section, each with a slot of its own after the GOT kinds'.
     uint64_t ifuncs;
     uint64_t ifunc_stubs;
+    // Canonical PLT entries of a -no-pie executable (#6626): each stub jumps through its own JUMP_SLOT after the
+    // regular GOT slots, so a GOT-reading fixup to the same symbol keeps its own GLOB_DAT slot at the stub's address.
+    uint64_t canonical_stubs;
     // A static executable's and a dynamic PIE's general- and local-dynamic TLS accesses (TLSGD and TLSLD fixups), and
     // the calls that must be theirs: all fixups to an undefined static __tls_get_addr, otherwise only those that
     // follow an access (executable_relaxed_call's rule). A definition may also have ordinary calls and references.
@@ -4181,6 +4185,8 @@ struct ExecutableDynamicTotals
     uint64_t stubs;
     // The IFUNCs' stubs among them, the first ones.
     uint64_t ifunc_stubs;
+    // The -no-pie canonical PLT stubs among them, each with its own JUMP_SLOT.
+    uint64_t canonical_stubs;
     // .dynsym's undefined entries (after the null one) and its exports, and .dynstr's offsets of the exports' names,
     // the library's and the versions'.
     uint64_t undefined;
@@ -7106,6 +7112,7 @@ static void executable_reduce_got(const Link* link, ExecutableShared* shared, ui
     uint64_t count = 0;
     uint64_t stubs = 0;
     uint64_t ifunc_stubs = 0;
+    uint64_t canonical_stubs = 0;
     uint64_t irelatives = 0;
     uint64_t relative = 0;
     uint64_t symbolic = 0;
@@ -7144,7 +7151,10 @@ static void executable_reduce_got(const Link* link, ExecutableShared* shared, ui
         {
             shared->zero_marks[word] = zero;
         }
-        marks |= shared->dynamic_bits != 0 ? stub_marks & shared->dynamic_bits[word] : 0;
+        // Canonical PLT stubs (#6626) take dedicated JUMP_SLOT entries after the regular GOT slots rather than
+        // sharing link->symbols.got_slot, so GOT-reading fixups to the same symbol get their own GLOB_DAT slot.
+        const uint64_t canonical_stubs_word = shared->canonical_bits != 0 && shared->dynamic_bits != 0 ? stub_marks & shared->dynamic_bits[word] & shared->canonical_bits[word] : 0;
+        marks |= shared->dynamic_bits != 0 ? (stub_marks & shared->dynamic_bits[word]) & ~canonical_stubs_word : 0;
         marks |= candidates != 0 ? executable_unrelaxed(link, shared, far_possible, word, candidates) : 0;
         // An IFUNC whose stub only calls reach reads the stub's slot through the GOT, as lld's reads its .got.plt entry:
         // nothing takes the stub for the IFUNC's address, so every load through the GOT may get the IFUNC's code, which
@@ -7178,10 +7188,13 @@ static void executable_reduce_got(const Link* link, ExecutableShared* shared, ui
             shared->stub_marks[word] = stub_marks;
             stubs += (uint64_t)__builtin_popcountll(stub_marks);
             ifunc_stubs += (uint64_t)__builtin_popcountll(stub_marks & ifunc_word);
+            canonical_stubs += (uint64_t)__builtin_popcountll(canonical_stubs_word);
         }
         irelatives += shared->ifuncs ? (uint64_t)__builtin_popcountll(executable_ifunc_slots(link, shared, word, marks)) : 0;
         const uint64_t word_relative = dynamic ? (uint64_t)__builtin_popcountll(executable_slots_of_class(link, shared, word, marks, BUSTER_EXECUTABLE_RELOCATION_RELATIVE)) : 0;
-        symbolic += dynamic ? (uint64_t)__builtin_popcountll(executable_slots_of_class(link, shared, word, marks, BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC)) : 0;
+        symbolic += dynamic ? (uint64_t)__builtin_popcountll(executable_slots_of_class(link, shared, word, marks, BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC)) +
+                                  (uint64_t)__builtin_popcountll(canonical_stubs_word)
+                            : 0;
         tpoff += dynamic ? (uint64_t)__builtin_popcountll(executable_slots_of_class(link, shared, word, marks, BUSTER_EXECUTABLE_RELOCATION_TPOFF)) : 0;
         // With RELR, a word's RELATIVE slots are .relr.dyn's: the slots of a word's marked symbols are consecutive, at
         // most 64, so they take an address entry and at most one bitmap (executable_got_relr).
@@ -7194,6 +7207,7 @@ static void executable_reduce_got(const Link* link, ExecutableShared* shared, ui
     {
         shared->dynamic_counts[lane].stubs = stubs;
         shared->dynamic_counts[lane].ifunc_stubs = ifunc_stubs;
+        shared->dynamic_counts[lane].canonical_stubs = canonical_stubs;
         shared->dynamic_counts[lane].irelatives = irelatives;
     }
     if (dynamic)
@@ -7832,6 +7846,7 @@ static void executable_dynamic_totals(const Link* link, const ExecutableShared* 
         const ExecutableDynamicCounts* counts = &shared->dynamic_counts[lane];
         totals->stubs += counts->stubs;
         totals->ifunc_stubs += counts->ifunc_stubs;
+        totals->canonical_stubs += counts->canonical_stubs;
         totals->undefined += counts->symbols;
         name_bytes += counts->name_bytes;
         totals->got_relative += counts->got_relative;
@@ -8962,10 +8977,12 @@ static void executable_resolve(Link* link, ExecutableShared* shared, const Execu
     shared->absolute_bounds[2 * lane + 1] = absolute_bounds[1];
     uint64_t entry = 1;
     uint64_t name_offset = 1;
+    uint64_t canonical_stub_index = 0;
     for (uint32_t other = 0; dynamic && other < lane; other += 1)
     {
         entry += shared->dynamic_counts[other].symbols;
         name_offset += shared->dynamic_counts[other].name_bytes;
+        canonical_stub_index += shared->dynamic_counts[other].canonical_stubs;
     }
     Elf64_Sym* dynsym = (Elf64_Sym*)shared->section_bytes[EXECUTABLE_SECTION_DYNSYM];
     Elf64_Half* versym = (Elf64_Half*)shared->section_bytes[EXECUTABLE_SECTION_VERSYM];
@@ -8975,9 +8992,25 @@ static void executable_resolve(Link* link, ExecutableShared* shared, const Execu
     {
         const uint64_t first = 64 * word;
         const uint64_t stubbed_word = shared->stub_marks[word] & shared->dynamic_bits[word];
+        const uint64_t canonical_stubs_word = shared->canonical_bits != 0 ? stubbed_word & shared->canonical_bits[word] : 0;
         if (stubbed_word != 0)
         {
-            executable_write_dynamic_stubs(layout, symbols->reference, symbols->got_slot, stub_bytes, first, stubbed_word);
+            if (BUSTER_LIKELY(canonical_stubs_word == 0))
+            {
+                executable_write_dynamic_stubs(layout, symbols->reference, symbols->got_slot, stub_bytes, first, stubbed_word);
+            }
+            else
+            {
+                for (uint64_t left = stubbed_word; left != 0; left &= left - 1)
+                {
+                    const uint64_t bit = (uint64_t)__builtin_ctzll(left);
+                    const SymbolId symbol = (SymbolId)(first + bit);
+                    const bool canonical = ((canonical_stubs_word >> bit) & 1) != 0;
+                    const uint32_t slot = canonical ? (uint32_t)(layout->canonical_stub_slot + canonical_stub_index) : symbols->got_slot[symbol];
+                    executable_write_stub(stub_bytes, layout, symbols->reference[symbol], slot);
+                    canonical_stub_index += canonical ? 1 : 0;
+                }
+            }
         }
         // The undefined ones, neither in an atom nor absolute (executable_is_defined), by masks of the word's symbols: a
         // shared library's preemptible definitions are exports (executable_number_exports).
@@ -9120,6 +9153,7 @@ static void executable_dynamic_relocations(const Link* link, ExecutableShared* s
     uint64_t abs64_symbolic = relative_total + totals->got_symbolic;
     uint64_t got_tpoff = relative_total + totals->got_symbolic + totals->abs64_symbolic;
     uint64_t got_tlsgd = relative_total + totals->got_symbolic + totals->abs64_symbolic + totals->got_tpoff;
+    uint64_t canonical_stub_index = 0;
     for (uint32_t other = 0; other < lane; other += 1)
     {
         got_relative += shared->dynamic_counts[other].got_relative;
@@ -9128,6 +9162,7 @@ static void executable_dynamic_relocations(const Link* link, ExecutableShared* s
         abs64_symbolic += shared->dynamic_counts[other].abs64_symbolic;
         got_tpoff += shared->dynamic_counts[other].got_tpoff;
         got_tlsgd += shared->dynamic_counts[other].tlsgd_relocations;
+        canonical_stub_index += shared->dynamic_counts[other].canonical_stubs;
     }
     const ExecutableSectionLayout* tdata = &layout->sections[EXECUTABLE_SECTION_TDATA];
     const LinkSymbols* symbols = &link->symbols;
@@ -9150,16 +9185,29 @@ static void executable_dynamic_relocations(const Link* link, ExecutableShared* s
         for (uint64_t left = executable_slots_of_class(link, shared, word, marks, BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC); left != 0; left &= left - 1)
         {
             const SymbolId symbol = (SymbolId)(word * 64 + (uint64_t)__builtin_ctzll(left));
-            // A canonical PLT entry's slot is JUMP_SLOT (#5553): its undefined symbol has the stub's address, so
-            // the loader's PLT lookup skips it and fills the slot with the library's definition.
-            const bool canonical = shared->canonical_bits != 0 && executable_bit(shared->canonical_bits, symbol);
-            const uint32_t type = executable_is_tls(link, symbol) ? R_X86_64_TPOFF64 : canonical ? R_X86_64_JUMP_SLOT : R_X86_64_GLOB_DAT;
+            // GOT-reading fixups to a canonical PLT symbol bind to its canonical stub via GLOB_DAT (#6626);
+            // its PLT stub jumps through a separate JUMP_SLOT emitted below.
+            const uint32_t type = executable_is_tls(link, symbol) ? R_X86_64_TPOFF64 : R_X86_64_GLOB_DAT;
             rela[got_symbolic] = (Elf64_Rela){
                 .r_offset = got + 8 * (uint64_t)symbols->got_slot[symbol],
                 .r_info = ELF64_R_INFO(symbols->dynamic_index[symbol], type),
                 .r_addend = 0,
             };
             got_symbolic += 1;
+        }
+        const uint64_t canonical_stubs_word = shared->canonical_bits != 0 ? shared->stub_marks[word] & shared->dynamic_bits[word] & shared->canonical_bits[word] : 0;
+        for (uint64_t left = canonical_stubs_word; left != 0; left &= left - 1)
+        {
+            const SymbolId symbol = (SymbolId)(word * 64 + (uint64_t)__builtin_ctzll(left));
+            // A canonical PLT entry's stub slot is JUMP_SLOT (#5553, #6626): its undefined symbol has the stub's
+            // address, so the loader's PLT lookup skips it and fills the stub's slot with the library's definition.
+            rela[got_symbolic] = (Elf64_Rela){
+                .r_offset = got + 8 * (layout->canonical_stub_slot + canonical_stub_index),
+                .r_info = ELF64_R_INFO(symbols->dynamic_index[symbol], R_X86_64_JUMP_SLOT),
+                .r_addend = 0,
+            };
+            got_symbolic += 1;
+            canonical_stub_index += 1;
         }
         // A shared library's own thread-locals: their offsets in the TLS segment, to which the loader adds the
         // library's TLS block's from the thread pointer.
@@ -9470,6 +9518,7 @@ static void executable_write_exports(const Link* link, ExecutableShared* shared,
         uint16_t shndx = SHN_ABS;
         uint64_t address = (uint64_t)(int64_t)(int32_t)symbols->reference[symbol];
         const bool canonical = shared->canonical_bits != 0 && executable_bit(shared->canonical_bits, symbol);
+        const bool absolute = atom == 0 && !canonical && symbols->source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE;
         if (atom != 0)
         {
             const uint8_t section = executable_atom_section(layout, link->atoms.class[atom], link->atoms.address[atom], true);
@@ -9505,7 +9554,7 @@ static void executable_write_exports(const Link* link, ExecutableShared* shared,
             .st_info = link_symbol_elf_info(symbols->flags[symbol]),
             .st_other = (uint8_t)(symbols->flags[symbol] >> 6),
             .st_shndx = shndx,
-            .st_value = tls ? address - tdata->address : layout->base + address,
+            .st_value = absolute ? symbols->value[symbol] : tls ? address - tdata->address : layout->base + address,
             .st_size = canonical ? 0 : symbols->size[symbol],
         };
         if (versym != 0)
@@ -9720,8 +9769,16 @@ static bool executable_dynamic_sections(Link* link, ExecutableShared* shared, co
         {
             memcpy(shared->section_bytes[EXECUTABLE_SECTION_ABI_NOTE], dynamic->note.pointer, dynamic->note.length);
         }
-        const uint64_t init = dynamic->init != 0 ? layout->base + (uint64_t)(int64_t)(int32_t)symbols->reference[dynamic->init] : 0;
-        const uint64_t fini = dynamic->fini != 0 ? layout->base + (uint64_t)(int64_t)(int32_t)symbols->reference[dynamic->fini] : 0;
+        const SymbolId init_sym = dynamic->init;
+        const SymbolId fini_sym = dynamic->fini;
+        const uint64_t init = init_sym == 0 ? 0
+                            : symbols->source[init_sym] == BUSTER_LINK_SOURCE_ABSOLUTE ? symbols->value[init_sym]
+                            : symbols->atom[init_sym] != 0 ? layout->base + link->atoms.address[symbols->atom[init_sym]] + symbols->value[init_sym]
+                                                           : layout->base + (uint64_t)(int64_t)(int32_t)symbols->reference[init_sym];
+        const uint64_t fini = fini_sym == 0 ? 0
+                            : symbols->source[fini_sym] == BUSTER_LINK_SOURCE_ABSOLUTE ? symbols->value[fini_sym]
+                            : symbols->atom[fini_sym] != 0 ? layout->base + link->atoms.address[symbols->atom[fini_sym]] + symbols->value[fini_sym]
+                                                           : layout->base + (uint64_t)(int64_t)(int32_t)symbols->reference[fini_sym];
         executable_dynamic_entries(layout, totals, init, fini, (Elf64_Dyn*)shared->section_bytes[EXECUTABLE_SECTION_DYNAMIC]);
     }
     return result;
@@ -10553,7 +10610,7 @@ static bool executable_prepare(Arena* arena, const Link* link, ExecutableShared*
     shared->part_boundaries = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, parts + 1);
     shared->orders = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, parts * lanes);
     bool result = shared->got != 0 && shared->boundaries != 0 && shared->hashes != 0 && shared->part_boundaries != 0 && shared->orders != 0 &&
-                  (layout->image_size < BUSTER_EXECUTABLE_MAX_ADDRESS || shared->far_addresses != 0);
+                  ((layout->image_size < BUSTER_EXECUTABLE_MAX_ADDRESS && !shared->far_absolutes) || shared->far_addresses != 0);
     // The sections of the linker's own that their phases fill, a dynamic PIE's, a static executable's with the C runtime
     // and .eh_frame_hdr: their first entries here.
     for (uint32_t section = 0; result && section < EXECUTABLE_SECTION_COUNT; section += 1)
@@ -13261,7 +13318,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
             if (probe != 0 && (group_count == 0 || (probe_headers != 0 && probe_relas != 0)))
             {
                 memcpy(probe, layout, sizeof(*probe));
-                const bool probed = executable_lay_out(probe, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
+                const bool probed = executable_lay_out(probe, shared->counts, lanes, got_slots + totals.ifunc_stubs + totals.canonical_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
                                                        shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces,
                                                        shared->note_names, shared->inserted_names, options->max_page_size, options->common_page_size, options->noseparate_code, options->no_relro,
                                                        executable_build_id_bytes(options),
@@ -13281,7 +13338,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         }
     }
     const bool laid_out =
-        ok && executable_lay_out(layout, shared->counts, lanes, got_slots + totals.ifunc_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
+        ok && executable_lay_out(layout, shared->counts, lanes, got_slots + totals.ifunc_stubs + totals.canonical_stubs + 2 * totals.tlsgd_pairs + (totals.tlsld ? 2 : 0), dynamic,
                                  shared->pie, dynamic || runtime, runtime, totals.linker_bytes, totals.linker_alignments, totals.linker_pieces, shared->note_names,
                                  shared->inserted_names, options->max_page_size, options->common_page_size, options->noseparate_code, options->no_relro,
                                  executable_build_id_bytes(options),
@@ -13292,9 +13349,10 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
         layout->executable_stack = options->executable_stack;
         layout->bound_sections = &shared->bound_sections;
         executable_linker_values(layout);
-        // The IFUNCs' stubs' slots, after the GOT kinds'.
+        // The IFUNCs' stubs' slots, then -no-pie canonical PLT stubs' JUMP_SLOTs, then TLS pairs, after the GOT kinds'.
         layout->stub_slot = shared->ifuncs ? got_slots + 1 : 0;
-        layout->tlsgd_slot = got_slots + 1;
+        layout->canonical_stub_slot = totals.canonical_stubs != 0 ? got_slots + totals.ifunc_stubs + 1 : 0;
+        layout->tlsgd_slot = got_slots + totals.ifunc_stubs + totals.canonical_stubs + 1;
         layout->tlsld_slot = totals.tlsld ? layout->tlsgd_slot + 2 * totals.tlsgd_pairs : 0;
         layout->section_symbol_count = emitted_sections;
         layout->emit_relocs = options->emit_relocs && symbols;
@@ -13734,7 +13792,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
             succeeded = executable_close(file, layout->file_size, written, result) && written;
             if (succeeded && options->capture != 0)
             {
-                executable_capture_write(link, options, layout, shared, &selected, &totals, lanes, !proven);
+                executable_capture_write(link, options, layout, shared, &selected, &totals, lanes, patch.checked);
             }
         }
         if (ok && options->boundaries != 0)
@@ -13831,15 +13889,32 @@ struct ExecutableScriptSegment
     bool has_flags;
 };
 
+// Section provenance of a script expression, matching GNU ld's ldexp.c:
+//   0                                    = unsectioned number (constant, difference of same-section values, SIZEOF, DEFINED, CONSTANT)
+//   BUSTER_SCRIPT_SEC_ABS (UINT32_MAX-1) = explicitly absolute (ABSOLUTE(...), or MAX/MIN across distinct sections); stays SHN_ABS inside a section
+//   BUSTER_SCRIPT_SEC_DOT (UINT32_MAX)   = dot outside any output section; resolves to the enclosing/preceding alloc section at assignment/emission
+//   1 .. section_count                   = output section (slot + 1); value is the offset within that section (VMA = sections[section - 1].vma + value)
+#define BUSTER_SCRIPT_SEC_NONE 0u
+#define BUSTER_SCRIPT_SEC_ABS (UINT32_MAX - 1u)
+#define BUSTER_SCRIPT_SEC_DOT UINT32_MAX
+
+typedef struct ExecutableScriptEval ExecutableScriptEval;
+struct ExecutableScriptEval
+{
+    uint64_t value;
+    uint32_t section;
+};
+
 typedef struct ExecutableScriptValue ExecutableScriptValue;
 struct ExecutableScriptValue
 {
     String8 name;
     uint64_t value;
-    // A __start_ or __stop_ name's output section, its slot plus one (executable_script_bounds); 0 for another value, and
-    // where the layout drops the empty section.
-    uint32_t bound_section;
+    // Output section (slot plus one), 0 for SHN_ABS, or BUSTER_SCRIPT_SEC_DOT when assigned from dot before any alloc section.
+    uint32_t section;
     bool bound;
+    // Assigned outside a section from a dot-derived expression: emits in `section`, reads back as unsectioned (matching GNU ld).
+    bool from_dot;
 };
 
 typedef struct ExecutableScriptDeferred ExecutableScriptDeferred;
@@ -13851,6 +13926,8 @@ struct ExecutableScriptDeferred
     const LinkerScriptExpr* expr;
     // The dot where the statement stands, which its expression reads however late it is evaluated.
     uint64_t dot;
+    // The enclosing output section (slot plus one) when deferred from inside a section, or 0 outside.
+    uint32_t section;
 };
 typedef struct ExecutableScriptLayout ExecutableScriptLayout;
 struct ExecutableScriptLayout
@@ -13867,10 +13944,16 @@ struct ExecutableScriptLayout
     uint32_t segment_capacity;
     // Per atom: 0 unplaced, 1 placed, 2 discarded by the script.
     uint8_t* placed;
+    // Per placed atom: output section slot (UINT32_MAX when unplaced or in a dropped empty orphan group).
+    uint32_t* atom_section;
     // --emit-relocs: each section slot's .rela entries (null where the section has none), filled after the tables.
     Elf64_Rela** rela_entries;
     // A shared scripted image's generated dynamic sections' bytes, by section slot (null elsewhere).
     uint8_t** dyn_entries;
+    // A shared scripted image's planned .rela.dyn entry counts and DT_TEXTREL flag (#6947).
+    uint64_t dyn_rela_count;
+    uint64_t dyn_rela_relative;
+    bool dyn_textrel;
     // A scripted image's DWARF sections by debug kind (0: none), appended by the tables phase.
     uint32_t debug_slots[BUSTER_EXECUTABLE_DEBUG_KINDS];
     // .eh_frame_hdr's FDE count over every EH_FRAME atom, counted before the walk sizes its section (0: no header).
@@ -13892,6 +13975,8 @@ struct ExecutableScriptLayout
     uint32_t late_count;
     uint32_t late_capacity;
     bool late_flushing;
+    // Enclosing output section (slot plus one) while walking an output section's contents, or 0 outside.
+    uint32_t current_section;
     uint64_t dot;
     uint64_t last_delta;
     uint64_t headers_end;
@@ -14074,7 +14159,7 @@ static bool executable_script_bounds(ExecutableScriptLayout* layout, String8 nam
                     {
                         ExecutableScriptValue* value = &layout->values[executable_script_value_index(layout, bound)];
                         value->bound = true;
-                        value->bound_section = slot != UINT32_MAX ? slot + 1 : 0;
+                        value->section = slot != UINT32_MAX ? slot + 1 : BUSTER_SCRIPT_SEC_DOT;
                     }
                 }
             }
@@ -14213,7 +14298,186 @@ static bool executable_script_symbol_value(ExecutableScriptLayout* layout, Symbo
 // left-deep tree included): the recursion over a script's expressions stays within a thousand-odd frames.
 #define BUSTER_EXECUTABLE_SCRIPT_MAX_DEPTH 1024
 
-static bool executable_script_eval(ExecutableScriptLayout* layout, const LinkerScriptExpr* expr, uint64_t dot, uint32_t depth, uint64_t* out);
+static bool executable_script_eval_is_abs(uint32_t section)
+{
+    return section == BUSTER_SCRIPT_SEC_NONE || section == BUSTER_SCRIPT_SEC_ABS;
+}
+
+static uint64_t executable_script_eval_vma(const ExecutableScriptLayout* layout, ExecutableScriptEval ev)
+{
+    return ev.section >= 1 && ev.section <= layout->section_count ? layout->sections[ev.section - 1].vma + ev.value : ev.value;
+}
+
+// The most recently placed allocatable non-discarded output section (slot plus one), or BUSTER_SCRIPT_SEC_DOT when none is placed yet.
+static uint32_t executable_script_last_alloc_section(const ExecutableScriptLayout* layout)
+{
+    uint32_t found = BUSTER_SCRIPT_SEC_DOT;
+    for (uint32_t s = layout->section_count; found == BUSTER_SCRIPT_SEC_DOT && s > 0; s -= 1)
+    {
+        const ExecutableScriptOutSection* section = &layout->sections[s - 1];
+        if (!section->discarded && section->alloc && section->vma != UINT64_MAX &&
+            (section->size != 0 || section->piece_count != 0 || section->generated))
+        {
+            found = s;
+        }
+    }
+    return found;
+}
+
+// Records an evaluated expression for `name`, resolving unsectioned values inside a section against that section and
+// dot-outside values against the preceding alloc section, matching GNU ld's exp_assign rules.
+static bool executable_script_value_store(ExecutableScriptLayout* layout, String8 name, ExecutableScriptEval ev)
+{
+    uint64_t stored_vma = 0;
+    uint32_t stored_section = 0;
+    if (ev.section == BUSTER_SCRIPT_SEC_NONE)
+    {
+        if (layout->current_section != 0)
+        {
+            stored_section = layout->current_section;
+            stored_vma = layout->sections[layout->current_section - 1].vma + ev.value;
+        }
+        else
+        {
+            stored_section = 0;
+            stored_vma = ev.value;
+        }
+    }
+    else if (ev.section == BUSTER_SCRIPT_SEC_ABS)
+    {
+        stored_section = 0;
+        stored_vma = ev.value;
+    }
+    else if (ev.section == BUSTER_SCRIPT_SEC_DOT)
+    {
+        stored_section = executable_script_last_alloc_section(layout);
+        stored_vma = ev.value;
+    }
+    else
+    {
+        stored_section = ev.section;
+        stored_vma = layout->sections[ev.section - 1].vma + ev.value;
+    }
+    const bool result = executable_script_value_set(layout, name, stored_vma);
+    if (result)
+    {
+        ExecutableScriptValue* entry = &layout->values[executable_script_value_index(layout, name)];
+        entry->bound = false;
+        entry->from_dot = ev.section == BUSTER_SCRIPT_SEC_DOT;
+        entry->section = stored_section;
+    }
+    return result;
+}
+
+// Reads a symbol's current value and section provenance (recorded script value, placed object atom, GOT base, or input absolute).
+static bool executable_script_eval_symbol(ExecutableScriptLayout* layout, String8 name, ExecutableScriptEval* out)
+{
+    bool resolved = false;
+    *out = (ExecutableScriptEval){ 0 };
+    const uint32_t found = executable_script_value_index(layout, name);
+    if (found != UINT32_MAX)
+    {
+        const ExecutableScriptValue* entry = &layout->values[found];
+        if (entry->from_dot)
+        {
+            out->value = entry->value;
+            out->section = BUSTER_SCRIPT_SEC_NONE;
+        }
+        else if (entry->section >= 1 && entry->section <= layout->section_count)
+        {
+            out->value = entry->value - layout->sections[entry->section - 1].vma;
+            out->section = entry->section;
+        }
+        else if (entry->section == BUSTER_SCRIPT_SEC_DOT)
+        {
+            out->value = entry->value;
+            out->section = layout->current_section != 0 ? BUSTER_SCRIPT_SEC_NONE : BUSTER_SCRIPT_SEC_DOT;
+        }
+        else
+        {
+            out->value = entry->value;
+            out->section = BUSTER_SCRIPT_SEC_NONE;
+        }
+        resolved = true;
+    }
+    else
+    {
+        const Link* link = layout->link;
+        const SymbolId symbol = executable_script_find_symbol(link, name);
+        if (symbol != 0)
+        {
+            if (executable_script_is_got_symbol(link, symbol))
+            {
+                uint64_t gv = 0;
+                uint32_t gsec = UINT32_MAX;
+                if (executable_script_got_base(layout, &gv, &gsec))
+                {
+                    out->value = gv - layout->sections[gsec].vma;
+                    out->section = gsec + 1;
+                }
+                else
+                {
+                    out->value = 0;
+                    out->section = BUSTER_SCRIPT_SEC_NONE;
+                }
+                resolved = true;
+            }
+            else if (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
+            {
+                out->value = link->symbols.value[symbol];
+                out->section = BUSTER_SCRIPT_SEC_NONE;
+                resolved = true;
+            }
+            else if (link->symbols.atom[symbol] != 0)
+            {
+                const AtomId atom = link->symbols.atom[symbol];
+                if (layout->placed[atom] == 1)
+                {
+                    const uint64_t vma = link->atoms.address[atom] + link->symbols.value[symbol];
+                    const uint32_t sec = layout->atom_section != NULL ? layout->atom_section[atom] : UINT32_MAX;
+                    if (sec != UINT32_MAX)
+                    {
+                        out->value = vma - layout->sections[sec].vma;
+                        out->section = sec + 1;
+                    }
+                    else
+                    {
+                        out->value = vma;
+                        out->section = BUSTER_SCRIPT_SEC_DOT;
+                    }
+                    resolved = true;
+                }
+                else
+                {
+                    executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, symbol, 0, atom);
+                }
+            }
+            else if (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_NONE)
+            {
+                const NameId named = link->symbols.name[symbol];
+                const bool weak_ok = (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_WEAK ||
+                                     link_bound_suffix(link, named, NULL).length == 0;
+                if (weak_ok)
+                {
+                    out->value = 0;
+                    out->section = BUSTER_SCRIPT_SEC_NONE;
+                    resolved = true;
+                }
+                else
+                {
+                    executable_script_fail(layout, EXECUTABLE_ERROR_UNDEFINED, symbol, 0, 0);
+                }
+            }
+            else
+            {
+                executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, symbol, 0, 0);
+            }
+        }
+    }
+    return resolved;
+}
+
+static bool executable_script_eval(ExecutableScriptLayout* layout, const LinkerScriptExpr* expr, uint64_t dot, uint32_t depth, ExecutableScriptEval* out);
 
 // One binary operator on evaluated operands (logical ones short-circuit in the caller, never reaching here).
 static bool executable_script_apply(ExecutableScriptLayout* layout, uint32_t op, uint64_t left, uint64_t right, uint64_t* out)
@@ -14226,10 +14490,106 @@ static bool executable_script_apply(ExecutableScriptLayout* layout, uint32_t op,
     return result;
 }
 
-static bool executable_script_eval_call(ExecutableScriptLayout* layout, const LinkerScriptExpr* expr, uint64_t dot, uint32_t depth, uint64_t* out)
+// Combines two evaluated operands for any binary operator, MAX/MIN (`minmax_op` 1=MAX, 2=MIN), or 2-arg ALIGN (`is_align`),
+// matching GNU ld's fold_binary section-provenance rules.
+static bool executable_script_eval_binary(ExecutableScriptLayout* layout, uint32_t op, ExecutableScriptEval left, ExecutableScriptEval right,
+                                          uint32_t minmax_op, bool is_align, ExecutableScriptEval* out)
+{
+    const bool l_abs = executable_script_eval_is_abs(left.section);
+    const bool r_abs = executable_script_eval_is_abs(right.section);
+    uint64_t a = left.value;
+    uint64_t b = right.value;
+    uint32_t out_sec = BUSTER_SCRIPT_SEC_NONE;
+    if (l_abs && r_abs)
+    {
+        out_sec = (left.section == BUSTER_SCRIPT_SEC_ABS || right.section == BUSTER_SCRIPT_SEC_ABS) ? BUSTER_SCRIPT_SEC_ABS : BUSTER_SCRIPT_SEC_NONE;
+    }
+    else if (left.section == right.section)
+    {
+        if (left.section == BUSTER_SCRIPT_SEC_DOT)
+        {
+            out_sec = BUSTER_SCRIPT_SEC_DOT;
+        }
+        else if (minmax_op != 0)
+        {
+            out_sec = left.section;
+        }
+        else if (is_align)
+        {
+            a = executable_script_eval_vma(layout, left);
+            b = executable_script_eval_vma(layout, right);
+            out_sec = BUSTER_SCRIPT_SEC_NONE;
+        }
+        else
+        {
+            out_sec = BUSTER_SCRIPT_SEC_NONE;
+        }
+    }
+    else if (l_abs != r_abs)
+    {
+        const uint32_t rel_sec = l_abs ? right.section : left.section;
+        const bool keep_rel = (!is_align || !l_abs) && (rel_sec == BUSTER_SCRIPT_SEC_DOT || layout->current_section != 0);
+        if (keep_rel)
+        {
+            out_sec = rel_sec;
+        }
+        else
+        {
+            a = executable_script_eval_vma(layout, left);
+            b = executable_script_eval_vma(layout, right);
+            out_sec = minmax_op != 0 ? BUSTER_SCRIPT_SEC_ABS : BUSTER_SCRIPT_SEC_NONE;
+        }
+    }
+    else
+    {
+        a = executable_script_eval_vma(layout, left);
+        b = executable_script_eval_vma(layout, right);
+        out_sec = minmax_op != 0 ? BUSTER_SCRIPT_SEC_ABS : BUSTER_SCRIPT_SEC_NONE;
+    }
+    bool result = true;
+    uint64_t val = 0;
+    if (is_align)
+    {
+        result = executable_script_align_up(a, b, &val);
+        if (!result)
+        {
+            executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, 0, 0, 0);
+        }
+    }
+    else if (minmax_op == 1)
+    {
+        val = a > b ? a : b;
+    }
+    else if (minmax_op == 2)
+    {
+        val = a < b ? a : b;
+    }
+    else
+    {
+        result = executable_script_apply(layout, op, a, b, &val);
+    }
+    out->value = val;
+    out->section = out_sec;
+    return result;
+}
+
+static bool executable_script_eval_vma_expr(ExecutableScriptLayout* layout, const LinkerScriptExpr* expr, uint64_t dot, uint64_t* out)
+{
+    ExecutableScriptEval ev = { 0 };
+    const bool result = executable_script_eval(layout, expr, dot, 0, &ev);
+    if (result)
+    {
+        *out = executable_script_eval_vma(layout, ev);
+    }
+    return result;
+}
+
+static bool executable_script_eval_call(ExecutableScriptLayout* layout, const LinkerScriptExpr* expr, uint64_t dot, uint32_t depth, ExecutableScriptEval* out)
 {
     bool result = true;
-    *out = dot;
+    const uint32_t cur_sec = layout->current_section != 0 ? layout->current_section : BUSTER_SCRIPT_SEC_DOT;
+    const uint64_t cur_dot = layout->current_section != 0 ? dot - layout->sections[layout->current_section - 1].vma : dot;
+    *out = (ExecutableScriptEval){ .value = cur_dot, .section = cur_sec };
     if (linker_script_name_is(expr->name, "ADDR") || linker_script_name_is(expr->name, "SIZEOF") || linker_script_name_is(expr->name, "LOADADDR"))
     {
         const uint32_t index = executable_script_section_index(layout, expr->text);
@@ -14240,17 +14600,20 @@ static bool executable_script_eval_call(ExecutableScriptLayout* layout, const Li
         }
         else if (linker_script_name_is(expr->name, "ADDR"))
         {
-            *out = layout->sections[index].vma;
-            result = *out != UINT64_MAX;
+            result = layout->sections[index].vma != UINT64_MAX;
+            out->value = 0;
+            out->section = index + 1;
         }
         else if (linker_script_name_is(expr->name, "SIZEOF"))
         {
-            *out = layout->sections[index].size;
+            out->value = layout->sections[index].size;
+            out->section = BUSTER_SCRIPT_SEC_NONE;
         }
         else
         {
-            *out = layout->sections[index].lma;
-            result = *out != UINT64_MAX;
+            result = layout->sections[index].lma != UINT64_MAX;
+            out->value = layout->sections[index].lma;
+            out->section = BUSTER_SCRIPT_SEC_ABS;
         }
         if (!result && index != UINT32_MAX)
         {
@@ -14259,72 +14622,92 @@ static bool executable_script_eval_call(ExecutableScriptLayout* layout, const Li
     }
     else if (linker_script_name_is(expr->name, "ASSERT"))
     {
-        uint64_t condition = 0;
+        ExecutableScriptEval condition = { 0 };
         result = executable_script_eval(layout, expr->a, dot, depth + 1, &condition);
-        if (result && condition == 0)
+        if (result && executable_script_eval_vma(layout, condition) == 0)
         {
             executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, 0, 0, 0);
             result = false;
         }
-        *out = dot;
+        out->value = cur_dot;
+        out->section = cur_sec;
     }
     else if (linker_script_name_is(expr->name, "CONSTANT"))
     {
         // MAXPAGESIZE and COMMONPAGESIZE (#5053): the page size in effect (the parse checks the name).
-        *out = layout->options->max_page_size != 0 ? layout->options->max_page_size : 0x1000;
+        out->value = layout->options->max_page_size != 0 ? layout->options->max_page_size : 0x1000;
+        out->section = BUSTER_SCRIPT_SEC_NONE;
     }
     else if (linker_script_name_is(expr->name, "DEFINED"))
     {
         uint64_t ignored_value = 0;
         const SymbolId symbol = executable_script_find_symbol(layout->link, expr->text);
-        *out = executable_script_value_get(layout, expr->text, &ignored_value) ||
-               (symbol != 0 && (layout->link->symbols.atom[symbol] != 0 || layout->link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE))
-                   ? 1 : 0;
+        out->value = executable_script_value_get(layout, expr->text, &ignored_value) ||
+                             (symbol != 0 && (layout->link->symbols.atom[symbol] != 0 || layout->link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE))
+                         ? 1
+                         : 0;
+        out->section = BUSTER_SCRIPT_SEC_NONE;
     }
     else if (linker_script_name_is(expr->name, "SEGMENT_START"))
     {
         // No -Ttext-segment in this subset (#5053): always the default argument.
-        result = executable_script_eval(layout, expr->a, dot, depth + 1, out);
+        ExecutableScriptEval arg = { 0 };
+        result = executable_script_eval(layout, expr->a, dot, depth + 1, &arg);
+        if (result)
+        {
+            out->value = arg.value;
+            out->section = cur_sec;
+        }
     }
     else
     {
-        uint64_t first = 0;
+        ExecutableScriptEval first = { 0 };
         result = executable_script_eval(layout, expr->a, dot, depth + 1, &first);
         if (result && linker_script_name_is(expr->name, "ALIGN"))
         {
-            // ALIGN(exp, align) aligns exp up to align; the one-argument ALIGN(align) aligns the dot.
-            uint64_t alignment = first;
+            // ALIGN(exp, align) aligns exp up to align; the one-argument ALIGN(align) aligns the dot VMA.
             if (expr->b != NULL)
             {
-                result = executable_script_eval(layout, expr->b, dot, depth + 1, &alignment);
+                ExecutableScriptEval second = { 0 };
+                result = executable_script_eval(layout, expr->b, dot, depth + 1, &second) &&
+                         executable_script_eval_binary(layout, 0, first, second, 0, true, out);
             }
-            result = result && executable_script_align_up(expr->b != NULL ? first : dot, alignment, out);
-            if (!result)
+            else
             {
-                executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, 0, 0, 0);
+                uint64_t aligned = 0;
+                const uint64_t alignment = executable_script_eval_vma(layout, first);
+                result = executable_script_align_up(dot, alignment, &aligned);
+                if (!result)
+                {
+                    executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, 0, 0, 0);
+                }
+                else
+                {
+                    out->value = layout->current_section != 0 ? aligned - layout->sections[layout->current_section - 1].vma : aligned;
+                    out->section = cur_sec;
+                }
             }
         }
         else if (result && linker_script_name_is(expr->name, "ABSOLUTE"))
         {
-            *out = first;
+            out->value = executable_script_eval_vma(layout, first);
+            out->section = BUSTER_SCRIPT_SEC_ABS;
         }
         else if (result)
         {
-            uint64_t second = 0;
-            result = executable_script_eval(layout, expr->b, dot, depth + 1, &second);
-            if (result)
-            {
-                *out = linker_script_name_is(expr->name, "MAX") ? (first > second ? first : second) : (first < second ? first : second);
-            }
+            ExecutableScriptEval second = { 0 };
+            const uint32_t minmax = linker_script_name_is(expr->name, "MAX") ? 1u : 2u;
+            result = executable_script_eval(layout, expr->b, dot, depth + 1, &second) &&
+                     executable_script_eval_binary(layout, 0, first, second, minmax, false, out);
         }
     }
     return result;
 }
 
-static bool executable_script_eval(ExecutableScriptLayout* layout, const LinkerScriptExpr* expr, uint64_t dot, uint32_t depth, uint64_t* out)
+static bool executable_script_eval(ExecutableScriptLayout* layout, const LinkerScriptExpr* expr, uint64_t dot, uint32_t depth, ExecutableScriptEval* out)
 {
     bool result = true;
-    *out = 0;
+    *out = (ExecutableScriptEval){ 0 };
     if (expr == NULL || depth > BUSTER_EXECUTABLE_SCRIPT_MAX_DEPTH)
     {
         executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, 0, 0, 0);
@@ -14332,23 +14715,34 @@ static bool executable_script_eval(ExecutableScriptLayout* layout, const LinkerS
     }
     else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_NUMBER)
     {
-        *out = expr->number;
+        out->value = expr->number;
+        out->section = BUSTER_SCRIPT_SEC_NONE;
     }
     else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_DOT)
     {
-        *out = dot;
+        if (layout->current_section != 0)
+        {
+            out->value = dot - layout->sections[layout->current_section - 1].vma;
+            out->section = layout->current_section;
+        }
+        else
+        {
+            out->value = dot;
+            out->section = BUSTER_SCRIPT_SEC_DOT;
+        }
     }
     else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_HEADERS)
     {
-        *out = layout->headers_end;
+        out->value = layout->headers_end;
+        out->section = BUSTER_SCRIPT_SEC_NONE;
     }
     else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_SYMBOL)
     {
-        if (!executable_script_value_get(layout, expr->name, out))
+        bool resolved = executable_script_eval_symbol(layout, expr->name, out);
+        if (!resolved && !layout->failed)
         {
             const SymbolId symbol = executable_script_find_symbol(layout->link, expr->name);
-            bool resolved = symbol != 0 && executable_script_symbol_value(layout, symbol, out);
-            if (!resolved && symbol == 0)
+            if (symbol == 0)
             {
                 // A PROVIDE no object references defines its name only for the script's own later uses
                 // (the vDSO's vdso_u_data): evaluate its expression now and remember it.
@@ -14360,7 +14754,7 @@ static bool executable_script_eval(ExecutableScriptLayout* layout, const LinkerS
                         memcmp(item->name.pointer, expr->name.pointer, expr->name.length) == 0)
                     {
                         resolved = executable_script_eval(layout, item->expr, layout->dot, depth + 1, out) &&
-                                   executable_script_value_set(layout, expr->name, *out);
+                                   executable_script_value_store(layout, expr->name, *out);
                     }
                     else if (item->kind == BUSTER_LINKER_SCRIPT_ITEM_SECTIONS)
                     {
@@ -14371,7 +14765,7 @@ static bool executable_script_eval(ExecutableScriptLayout* layout, const LinkerS
                                 memcmp(stmt->name.pointer, expr->name.pointer, expr->name.length) == 0)
                             {
                                 resolved = executable_script_eval(layout, stmt->expr, layout->dot, depth + 1, out) &&
-                                           executable_script_value_set(layout, expr->name, *out);
+                                           executable_script_value_store(layout, expr->name, *out);
                             }
                         }
                     }
@@ -14386,7 +14780,8 @@ static bool executable_script_eval(ExecutableScriptLayout* layout, const LinkerS
                     if (section->name.length == expr->name.length && memcmp(section->name.pointer, expr->name.pointer, expr->name.length) == 0 &&
                         section->vma != UINT64_MAX)
                     {
-                        *out = section->vma;
+                        out->value = 0;
+                        out->section = section_at + 1;
                         resolved = true;
                     }
                 }
@@ -14400,41 +14795,36 @@ static bool executable_script_eval(ExecutableScriptLayout* layout, const LinkerS
                 result = false;
             }
         }
+        else if (!resolved)
+        {
+            result = false;
+        }
     }
     else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_UNARY)
     {
-        uint64_t operand = 0;
+        ExecutableScriptEval operand = { 0 };
         result = executable_script_eval(layout, expr->a, dot, depth + 1, &operand);
         if (result)
         {
-            *out = expr->op == '-' ? 0 - operand : expr->op == '~' ? ~operand : operand == 0;
+            out->value = expr->op == '-' ? 0 - operand.value : expr->op == '~' ? ~operand.value : (operand.value == 0 ? 1 : 0);
+            out->section = operand.section;
         }
     }
     else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_BINARY)
     {
-        uint64_t left = 0;
-        result = executable_script_eval(layout, expr->a, dot, depth + 1, &left);
-        if (result && expr->op == BUSTER_LINKER_SCRIPT_TOKEN_LAND && left == 0)
-        {
-            *out = 0;
-        }
-        else if (result && expr->op == BUSTER_LINKER_SCRIPT_TOKEN_LOR && left != 0)
-        {
-            *out = 1;
-        }
-        else if (result)
-        {
-            uint64_t right = 0;
-            result = executable_script_eval(layout, expr->b, dot, depth + 1, &right) && executable_script_apply(layout, expr->op, left, right, out);
-        }
+        ExecutableScriptEval left = { 0 };
+        ExecutableScriptEval right = { 0 };
+        result = executable_script_eval(layout, expr->a, dot, depth + 1, &left) &&
+                 executable_script_eval(layout, expr->b, dot, depth + 1, &right) &&
+                 executable_script_eval_binary(layout, expr->op, left, right, 0, false, out);
     }
     else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_TERNARY)
     {
-        uint64_t condition = 0;
+        ExecutableScriptEval condition = { 0 };
         result = executable_script_eval(layout, expr->a, dot, depth + 1, &condition);
         if (result)
         {
-            result = executable_script_eval(layout, condition != 0 ? expr->b : expr->c, dot, depth + 1, out);
+            result = executable_script_eval(layout, condition.value != 0 ? expr->b : expr->c, dot, depth + 1, out);
         }
     }
     else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_CALL)
@@ -14642,13 +15032,19 @@ static bool executable_script_expr_pending(ExecutableScriptLayout* layout, const
     return result;
 }
 
-// Defers one assignment, assert or PROVIDE (kind 1, 2 or 3) whose expression is pending to the after-orphans list.
 static bool executable_script_defer_late(ExecutableScriptLayout* layout, uint8_t kind, String8 name, bool plus, const LinkerScriptExpr* expr)
 {
     bool result = executable_script_reserve(layout, (void**)&layout->late, &layout->late_count, &layout->late_capacity, sizeof(ExecutableScriptDeferred));
     if (result)
     {
-        layout->late[layout->late_count++] = (ExecutableScriptDeferred){ .kind = kind, .name = name, .plus = plus, .expr = expr, .dot = layout->dot };
+        layout->late[layout->late_count++] = (ExecutableScriptDeferred){
+            .kind = kind,
+            .name = name,
+            .plus = plus,
+            .expr = expr,
+            .dot = layout->dot,
+            .section = layout->current_section,
+        };
     }
     return result;
 }
@@ -14656,35 +15052,44 @@ static bool executable_script_defer_late(ExecutableScriptLayout* layout, uint8_t
 static bool executable_script_assign(ExecutableScriptLayout* layout, String8 name, bool plus, const LinkerScriptExpr* expr)
 {
     bool result = false;
-    uint64_t value = 0;
+    ExecutableScriptEval rhs = { 0 };
     if (!layout->late_flushing && !linker_script_name_is(name, ".") && executable_script_expr_pending(layout, expr, 0))
     {
         result = executable_script_defer_late(layout, 1, name, plus, expr);
     }
-    else if (executable_script_eval(layout, expr, layout->dot, 0, &value))
+    else if (executable_script_eval(layout, expr, layout->dot, 0, &rhs))
     {
         if (linker_script_name_is(name, "."))
         {
-            layout->dot = plus ? layout->dot + value : value;
+            if (plus)
+            {
+                layout->dot += executable_script_eval_vma(layout, rhs);
+            }
+            else if (layout->current_section != 0 && rhs.section == BUSTER_SCRIPT_SEC_NONE)
+            {
+                layout->dot = layout->sections[layout->current_section - 1].vma + rhs.value;
+            }
+            else
+            {
+                layout->dot = executable_script_eval_vma(layout, rhs);
+            }
             result = true;
         }
         else if (plus)
         {
-            uint64_t old = 0;
-            if (!executable_script_value_get(layout, name, &old))
+            ExecutableScriptEval old = { 0 };
+            ExecutableScriptEval combined = { 0 };
+            result = executable_script_eval_symbol(layout, name, &old) &&
+                     executable_script_eval_binary(layout, '+', old, rhs, 0, false, &combined) &&
+                     executable_script_value_store(layout, name, combined);
+            if (!result && !layout->failed)
             {
-                const SymbolId symbol = executable_script_find_symbol(layout->link, name);
-                result = symbol != 0 && executable_script_symbol_value(layout, symbol, &old);
+                executable_script_fail(layout, EXECUTABLE_ERROR_UNDEFINED, executable_script_find_symbol(layout->link, name), 0, 0);
             }
-            else
-            {
-                result = true;
-            }
-            result = result && executable_script_value_set(layout, name, old + value);
         }
         else
         {
-            result = executable_script_value_set(layout, name, value);
+            result = executable_script_value_store(layout, name, rhs);
         }
     }
     return result;
@@ -14707,8 +15112,8 @@ static bool executable_script_provide(ExecutableScriptLayout* layout, String8 na
         }
         else if (!defined)
         {
-            uint64_t value = 0;
-            result = executable_script_eval(layout, expr, layout->dot, 0, &value) && executable_script_value_set(layout, name, value);
+            ExecutableScriptEval rhs = { 0 };
+            result = executable_script_eval(layout, expr, layout->dot, 0, &rhs) && executable_script_value_store(layout, name, rhs);
         }
     }
     return result;
@@ -14722,7 +15127,7 @@ static bool executable_script_assert(ExecutableScriptLayout* layout, const Linke
     {
         result = executable_script_defer_late(layout, 2, (String8){ 0 }, false, expr);
     }
-    else if (executable_script_eval(layout, expr, layout->dot, 0, &condition))
+    else if (executable_script_eval_vma_expr(layout, expr, layout->dot, &condition))
     {
         result = condition != 0;
         if (!result)
@@ -14791,6 +15196,10 @@ static uint64_t executable_script_dyn_size(const ExecutableScriptLayout* layout,
             }
             result = (uint64_t)shared->version_def_count * sizeof(Elf64_Verdef) + auxiliaries * sizeof(Elf64_Verdaux);
         }
+        else if (!layout->options->elf32 && layout->dyn_rela_count != 0 && name.length == 9 && memcmp(name.pointer, ".rela.dyn", 9) == 0)
+        {
+            result = layout->dyn_rela_count * sizeof(Elf64_Rela);
+        }
         else if (name.length == 8 && memcmp(name.pointer, ".dynamic", 8) == 0)
         {
             uint32_t entries = 1 + 4;
@@ -14800,7 +15209,32 @@ static uint64_t executable_script_dyn_size(const ExecutableScriptLayout* layout,
             entries += sysv_hash ? 1 : 0;
             entries += gnu_hash ? 1 : 0;
             entries += shared->version_def_count != 0 ? 3 : 0;
+            entries += !layout->options->elf32 && layout->dyn_rela_count != 0 ? 3 : 0;
+            entries += !layout->options->elf32 && layout->dyn_rela_relative != 0 ? 1 : 0;
+            entries += !layout->options->elf32 && layout->dyn_textrel ? (shared->symbolic == 3 ? 1 : 2) : 0;
             result = (uint64_t)entries * (layout->options->elf32 ? sizeof(Elf32_Dyn) : sizeof(Elf64_Dyn));
+        }
+    }
+    return result;
+}
+
+static uint64_t executable_script_dyn_align(const ExecutableScriptLayout* layout, String8 name)
+{
+    uint64_t result = 0;
+    if (executable_script_dyn_size(layout, name) != 0)
+    {
+        const uint64_t word = layout->options->elf32 ? 4 : 8;
+        if (name.length == 7 && memcmp(name.pointer, ".dynstr", 7) == 0)
+        {
+            result = 1;
+        }
+        else if (name.length == 12 && memcmp(name.pointer, ".gnu.version", 12) == 0)
+        {
+            result = 2;
+        }
+        else
+        {
+            result = word;
         }
     }
     return result;
@@ -15392,16 +15826,21 @@ static bool executable_script_place_section(ExecutableScriptLayout* layout, uint
             // The synthesized header's fields are 4-byte words, as GNU ld aligns the section.
             max_align = max_align > 4 ? max_align : 4;
         }
+        const uint64_t dyn_align = executable_script_dyn_align(layout, out->name);
+        if (dyn_align > max_align)
+        {
+            max_align = dyn_align;
+        }
         uint64_t vma = layout->dot;
         if (result && section->address != NULL)
         {
-            result = executable_script_eval(layout, section->address, layout->dot, 0, &vma);
+            result = executable_script_eval_vma_expr(layout, section->address, layout->dot, &vma);
         }
         uint64_t section_align = max_align;
         if (result && section->align != NULL)
         {
             uint64_t wanted = 0;
-            result = executable_script_eval(layout, section->align, vma, 0, &wanted);
+            result = executable_script_eval_vma_expr(layout, section->align, vma, &wanted);
             section_align = wanted > section_align ? wanted : section_align;
             result = result && executable_script_align_up(vma, wanted, &vma);
         }
@@ -15418,7 +15857,7 @@ static bool executable_script_place_section(ExecutableScriptLayout* layout, uint
         uint64_t lma = vma;
         if (result && section->at != NULL)
         {
-            result = executable_script_eval(layout, section->at, vma, 0, &lma);
+            result = executable_script_eval_vma_expr(layout, section->at, vma, &lma);
         }
         else if (result)
         {
@@ -15433,8 +15872,9 @@ static bool executable_script_place_section(ExecutableScriptLayout* layout, uint
         uint64_t fill = 0;
         if (result && section->fill != NULL)
         {
-            result = executable_script_eval(layout, section->fill, vma, 0, &fill);
+            result = executable_script_eval_vma_expr(layout, section->fill, vma, &fill);
         }
+        layout->current_section = index + 1;
         for (uint32_t i = 0; result && i < section->content_count; i += 1)
         {
             const LinkerScriptContent* content = &section->contents[i];
@@ -15457,6 +15897,10 @@ static bool executable_script_place_section(ExecutableScriptLayout* layout, uint
                     if (result)
                     {
                         link->atoms.address[atom] = aligned;
+                        if (layout->atom_section != NULL)
+                        {
+                            layout->atom_section[atom] = index;
+                        }
                         const ExecutableScriptPiece piece = {
                             .offset = aligned - vma,
                             .size = link->atoms.size[atom],
@@ -15475,7 +15919,7 @@ static bool executable_script_place_section(ExecutableScriptLayout* layout, uint
             else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_DATA)
             {
                 uint64_t value = 0;
-                result = executable_script_eval(layout, content->expr, layout->dot, 0, &value);
+                result = executable_script_eval_vma_expr(layout, content->expr, layout->dot, &value);
                 if (result)
                 {
                     const ExecutableScriptPiece piece = {
@@ -15491,13 +15935,14 @@ static bool executable_script_place_section(ExecutableScriptLayout* layout, uint
             }
             else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_FILL)
             {
-                result = executable_script_eval(layout, content->expr, layout->dot, 0, &fill);
+                result = executable_script_eval_vma_expr(layout, content->expr, layout->dot, &fill);
             }
             else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_ASSERT)
             {
                 result = executable_script_assert(layout, content->expr);
             }
         }
+        layout->current_section = 0;
         if (result)
         {
             // A generated dynamic section's bytes are not pieces: its size (known before the walk's dot moves
@@ -15636,8 +16081,10 @@ static bool executable_script_run_deferred(ExecutableScriptLayout* layout, const
 {
     bool result = false;
     const uint64_t dot = layout->dot;
+    const uint32_t saved_section = layout->current_section;
     const bool sets_dot = deferred->kind == 1 && linker_script_name_is(deferred->name, ".");
     layout->dot = sets_dot ? dot : deferred->dot;
+    layout->current_section = deferred->section;
     if (deferred->kind == 1)
     {
         result = executable_script_assign(layout, deferred->name, deferred->plus, deferred->expr);
@@ -15650,6 +16097,7 @@ static bool executable_script_run_deferred(ExecutableScriptLayout* layout, const
     {
         result = executable_script_provide(layout, deferred->name, deferred->expr);
     }
+    layout->current_section = saved_section;
     layout->dot = sets_dot ? layout->dot : dot;
     return result;
 }
@@ -16054,12 +16502,293 @@ static bool executable_script_dedup_strings(ExecutableScriptLayout* layout)
     return result && !layout->failed;
 }
 
+// Whether `symbol` is preemptible in a shared scripted image (matching executable_mark_all's dynamic set).
+static bool executable_script_is_preemptible(const Link* link, const ExecutableDynamic* dynamic, SymbolId symbol)
+{
+    bool result = false;
+    if (dynamic != NULL && dynamic->shared && symbol != 0 && symbol < link->symbols.count)
+    {
+        const uint8_t flags = link->symbols.flags[symbol];
+        const uint8_t binding = (uint8_t)(flags & BUSTER_LINK_SYMBOL_BINDING);
+        const uint8_t visibility = (uint8_t)(flags & BUSTER_LINK_SYMBOL_VISIBILITY);
+        const uint8_t source = link->symbols.source[symbol];
+        result = binding != BUSTER_LINK_SYMBOL_LOCAL && visibility == BUSTER_LINK_SYMBOL_DEFAULT && source != BUSTER_LINK_SOURCE_LINKER &&
+                 link->symbols.name[symbol] != 0;
+        if (result && dynamic->symbolic != 0 && (link->symbols.atom[symbol] != 0 || source == BUSTER_LINK_SOURCE_ABSOLUTE))
+        {
+            const uint64_t word = symbol / 64u;
+            const bool listed = dynamic->dynamic_list_bits != 0 && word < dynamic->dynamic_list_words &&
+                                ((dynamic->dynamic_list_bits[word] >> (symbol % 64u)) & 1ull) != 0;
+            const bool function = (flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_FUNCTION;
+            const bool weak = binding == BUSTER_LINK_SYMBOL_WEAK;
+            const bool bound_local = !listed && (dynamic->symbolic >= 3 ? true : dynamic->symbolic == 1 ? function : function && !weak);
+            result = !bound_local;
+        }
+    }
+    return result;
+}
+
+// Whether a 64-bit scripted LOAD_GOT or CALL_GOT fixup (R_X86_64_REX_GOTPCRELX / GOTPCRELX) targets a
+// non-preemptible image-relative symbol so it can relax in place via executable_relax_got (e.g. GCC's
+// -fPIC -fvisibility=protected `mov pp@GOTPCREL(%rip), %reg` -> `lea pp(%rip), %reg`), avoiding a GOT (#6947).
+static bool executable_script_relax_got64(const ExecutableScriptLayout* layout, AtomId atom, FixupId fixup, const uint8_t* bytes)
+{
+    const Link* link = layout->link;
+    const uint8_t raw_kind = link->fixups.kind[fixup];
+    const uint32_t kind = raw_kind & BUSTER_LINK_FIXUP_KIND;
+    const SymbolId target = link->fixups.target[fixup];
+    const uint32_t offset = link->fixups.offset[fixup];
+    const int64_t addend = (raw_kind & BUSTER_LINK_FIXUP_WIDE) != 0
+                               ? link->fixups.wide_addends[(uint32_t)link->fixups.addend[fixup]]
+                               : (int64_t)link->fixups.addend[fixup];
+    const uint8_t flags = link->symbols.flags[target];
+    const uint8_t source = link->symbols.source[target];
+    const AtomId tatom = link->symbols.atom[target];
+    const bool ifunc = (flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_IFUNC;
+    const bool tls = (flags & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS ||
+                     (tatom != 0 && link_class_is_tls(link->atoms.class[tatom]));
+    const bool rel_target = (tatom != 0 && (layout->placed == NULL || layout->placed[tatom] == 1)) || source == BUSTER_LINK_SOURCE_LINKER;
+    const bool preemptible = executable_script_is_preemptible(link, layout->options->dynamic, target);
+    const bool form_ok = bytes != NULL && offset >= 2 && (uint64_t)offset + 4 <= link->atoms.size[atom] &&
+                         (kind == BUSTER_LINK_FIXUP_LOAD_GOT ? (bytes[offset - 2] == 0x8b && (bytes[offset - 1] & 0xc7) == 0x05)
+                                                             : (bytes[offset - 2] == 0xff && (bytes[offset - 1] == 0x15 || bytes[offset - 1] == 0x25)));
+    return !layout->options->elf32 && (kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_CALL_GOT) &&
+           addend == -4 && !ifunc && !tls && rel_target && !preemptible && form_ok;
+}
+
+// Whether `name` first matches a /DISCARD/ section without a file filter (so its atoms will not be emitted).
+static bool executable_script_atom_will_discard(const LinkerScript* script, String8 name)
+{
+    bool matched = false;
+    bool discarded = false;
+    for (uint32_t i = 0; !matched && i < script->item_count; i += 1)
+    {
+        const LinkerScriptItem* item = &script->items[i];
+        for (uint32_t j = 0; !matched && item->kind == BUSTER_LINKER_SCRIPT_ITEM_SECTIONS && j < item->stmt_count; j += 1)
+        {
+            const LinkerScriptStmt* stmt = &item->stmts[j];
+            if (stmt->kind != BUSTER_LINKER_SCRIPT_STMT_SECTION)
+            {
+                continue;
+            }
+            const bool is_discard = linker_script_name_is(stmt->section.name, "/DISCARD/");
+            for (uint32_t c = 0; !matched && c < stmt->section.content_count; c += 1)
+            {
+                const LinkerScriptContent* content = &stmt->section.contents[c];
+                if (content->kind != BUSTER_LINKER_SCRIPT_CONTENT_INPUT || (is_discard && content->file.length != 0))
+                {
+                    continue;
+                }
+                for (uint32_t p = 0; !matched && p < content->pattern_count; p += 1)
+                {
+                    if (linker_script_glob(content->patterns[p].text, name))
+                    {
+                        matched = true;
+                        discarded = is_discard;
+                    }
+                }
+            }
+        }
+    }
+    return discarded;
+}
+
+static const char* executable_script_class_name(uint8_t atom_class);
+
+// Pre-walk count of dynamic relocations (.rela.dyn) for a -shared -T image (#6947), so .rela.dyn and .dynamic
+// are sized before executable_script_walk lays out sections. Refuses non-relocatable absolute fixups and
+// read-only ABS64 text relocations (unless -z notext) by naming the target symbol.
+static bool executable_script_count_dyn_relas(ExecutableScriptLayout* layout)
+{
+    bool result = !layout->failed;
+    const ExecutableDynamic* dynamic = layout->options->dynamic;
+    if (result && dynamic != NULL && dynamic->shared)
+    {
+        const Link* link = layout->link;
+        uint8_t* const exported = arena_push(layout->arena, link->symbols.count != 0 ? link->symbols.count : 1, 1);
+        result = exported != NULL;
+        if (!result)
+        {
+            executable_script_fail(layout, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
+        }
+        else
+        {
+            memset(exported, 0, link->symbols.count != 0 ? link->symbols.count : 1);
+            for (uint32_t e = 0; e < dynamic->export_count; e += 1)
+            {
+                const SymbolId sym = dynamic->exports[e];
+                if (sym < link->symbols.count)
+                {
+                    exported[sym] = 1;
+                }
+            }
+        }
+        for (AtomId atom = 1; result && atom < link->atoms.count; atom += 1)
+        {
+            if (link->atoms.fixup_count[atom] == 0)
+            {
+                continue;
+            }
+            const uint64_t aflags = link->atoms.flags[atom] != 0 ? link->atoms.flags[atom] : executable_script_class_flags(link->atoms.class[atom]);
+            if ((aflags & SHF_ALLOC) == 0 && (executable_script_class_flags(link->atoms.class[atom]) & SHF_ALLOC) == 0)
+            {
+                continue;
+            }
+            String8 sname = link->atoms.section[atom];
+            if (sname.length == 0)
+            {
+                const char* cname = executable_script_class_name(link->atoms.class[atom]);
+                sname = (String8){ .pointer = (char*)cname, .length = strlen(cname) };
+            }
+            if (executable_script_atom_will_discard(layout->options->script, sname))
+            {
+                continue;
+            }
+            const FixupId begin = link->atoms.fixup_begin[atom];
+            const FixupId end = begin + link->atoms.fixup_count[atom];
+            for (FixupId fixup = begin; result && fixup < end; fixup += 1)
+            {
+                const uint32_t kind = link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND;
+                const SymbolId target = link->fixups.target[fixup];
+                const AtomId tatom = link->symbols.atom[target];
+                const uint8_t tsrc = link->symbols.source[target];
+                if (!layout->options->elf32)
+                {
+                    if (kind == BUSTER_LINK_FIXUP_ABS64)
+                    {
+                        const bool preemptible = executable_script_is_preemptible(link, dynamic, target);
+                        bool needs_rela = false;
+                        bool is_relative = false;
+                        if (preemptible)
+                        {
+                            if (exported[target] == 0)
+                            {
+                                executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, target, fixup, atom);
+                                result = false;
+                            }
+                            else
+                            {
+                                needs_rela = true;
+                            }
+                        }
+                        else
+                        {
+                            const NameId tname = link->symbols.name[target];
+                            const String8 ttext = tname != 0 ? (String8){ .pointer = (char*)link->names.bytes[tname], .length = link->names.length[tname] }
+                                                             : (String8){ 0 };
+                            needs_rela = tatom != 0 || tsrc == BUSTER_LINK_SOURCE_LINKER ||
+                                         (tsrc == BUSTER_LINK_SOURCE_ABSOLUTE && ttext.length != 0 &&
+                                          linker_script_defines(layout->options->script, ttext));
+                            is_relative = needs_rela;
+                        }
+                        if (result && needs_rela)
+                        {
+                            if ((aflags & SHF_WRITE) == 0)
+                            {
+                                if (layout->options->notext)
+                                {
+                                    layout->dyn_textrel = true;
+                                }
+                                else if (preemptible || tatom != 0 || tsrc == BUSTER_LINK_SOURCE_LINKER)
+                                {
+                                    executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, target, fixup, atom);
+                                    result = false;
+                                }
+                                // A name of the script may turn out to be SHN_ABS, which needs no relocation: this only
+                                // reserves one, and executable_script_dynamic_fill_active decides.
+                            }
+                            if (result)
+                            {
+                                layout->dyn_rela_count += 1;
+                                layout->dyn_rela_relative += is_relative ? 1 : 0;
+                            }
+                        }
+                    }
+                    else if (kind == BUSTER_LINK_FIXUP_ABS32 || kind == BUSTER_LINK_FIXUP_ABS32S || kind == BUSTER_LINK_FIXUP_ABS16 ||
+                             kind == BUSTER_LINK_FIXUP_ABS8)
+                    {
+                        const bool preemptible = executable_script_is_preemptible(link, dynamic, target);
+                        if (preemptible || tatom != 0 || tsrc == BUSTER_LINK_SOURCE_LINKER)
+                        {
+                            executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, target, fixup, atom);
+                            result = false;
+                        }
+                    }
+                }
+                else if (kind == BUSTER_LINK_FIXUP_ABS32 || kind == BUSTER_LINK_FIXUP_ABS32S || kind == BUSTER_LINK_FIXUP_ABS64)
+                {
+                    if (tatom != 0 || tsrc == BUSTER_LINK_SOURCE_LINKER)
+                    {
+                        executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, target, fixup, atom);
+                        result = false;
+                    }
+                }
+            }
+        }
+    }
+    return result && !layout->failed;
+}
+
 static bool executable_script_walk(ExecutableScriptLayout* layout)
 {
     const LinkerScript* script = layout->options->script;
     const Link* link = layout->link;
     bool result = true;
     bool orphan_header = layout->eh_frame_hdr_orphan;
+    // Unplaced read-only dynamic sections of a -shared -T link (#6947): placed right after the last named
+    // read-only dynamic section (or the first .text/.rodata if the script names none of them), so orphan
+    // .gnu.hash/.dynsym/.dynstr/.rela.dyn stay in the read-only segment instead of landing at VMA 0.
+    static const char* const ro_dyn_names[7] = { ".dynsym", ".dynstr", ".hash", ".gnu.hash", ".gnu.version", ".gnu.version_d", ".rela.dyn" };
+    bool ro_dyn_orphan[7] = { false };
+    uint32_t ro_dyn_orphan_count = 0;
+    uint32_t ro_anchor_item = UINT32_MAX;
+    uint32_t ro_anchor_stmt = UINT32_MAX;
+    if (layout->options->dynamic != NULL && layout->options->dynamic->shared)
+    {
+        bool ro_dyn_named[7] = { false };
+        uint32_t fallback_item = UINT32_MAX;
+        uint32_t fallback_stmt = UINT32_MAX;
+        for (uint32_t i = 0; i < script->item_count; i += 1)
+        {
+            const LinkerScriptItem* item = &script->items[i];
+            for (uint32_t j = 0; item->kind == BUSTER_LINKER_SCRIPT_ITEM_SECTIONS && j < item->stmt_count; j += 1)
+            {
+                if (item->stmts[j].kind != BUSTER_LINKER_SCRIPT_STMT_SECTION)
+                {
+                    continue;
+                }
+                const String8 sname = item->stmts[j].section.name;
+                for (uint32_t k = 0; k < 7; k += 1)
+                {
+                    if (linker_script_name_is(sname, ro_dyn_names[k]))
+                    {
+                        ro_dyn_named[k] = true;
+                        ro_anchor_item = i;
+                        ro_anchor_stmt = j;
+                    }
+                }
+                if (fallback_item == UINT32_MAX && (linker_script_name_is(sname, ".text") || linker_script_name_is(sname, ".rodata")))
+                {
+                    fallback_item = i;
+                    fallback_stmt = j;
+                }
+            }
+        }
+        if (ro_anchor_item == UINT32_MAX)
+        {
+            ro_anchor_item = fallback_item;
+            ro_anchor_stmt = fallback_stmt;
+        }
+        for (uint32_t k = 0; k < 7; k += 1)
+        {
+            const String8 name = { .pointer = (char*)ro_dyn_names[k], .length = strlen(ro_dyn_names[k]) };
+            if (!ro_dyn_named[k] && executable_script_dyn_size(layout, name) != 0)
+            {
+                ro_dyn_orphan[k] = true;
+                ro_dyn_orphan_count += 1;
+            }
+        }
+    }
     for (uint32_t i = 0; result && i < script->item_count; i += 1)
     {
         const LinkerScriptItem* item = &script->items[i];
@@ -16077,6 +16806,17 @@ static bool executable_script_walk(ExecutableScriptLayout* layout)
                         result = executable_script_append_section(layout, (String8){ .pointer = (char*)".eh_frame_hdr", .length = 13 }, NULL, &index);
                         orphan_header = false;
                     }
+                    if (result && ro_dyn_orphan_count != 0 && i == ro_anchor_item && j == ro_anchor_stmt)
+                    {
+                        for (uint32_t k = 0; result && k < 7; k += 1)
+                        {
+                            if (ro_dyn_orphan[k])
+                            {
+                                const String8 dname = { .pointer = (char*)ro_dyn_names[k], .length = strlen(ro_dyn_names[k]) };
+                                result = executable_script_append_section(layout, dname, NULL, &index);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -16084,10 +16824,15 @@ static bool executable_script_walk(ExecutableScriptLayout* layout)
     if (result && link->atoms.count > 1)
     {
         layout->placed = arena_push(layout->arena, link->atoms.count, 1);
-        result = layout->placed != NULL;
+        layout->atom_section = arena_push(layout->arena, sizeof(uint32_t) * link->atoms.count, 4);
+        result = layout->placed != NULL && layout->atom_section != NULL;
         if (result)
         {
             memset(layout->placed, 0, link->atoms.count);
+            for (uint32_t a = 0; a < link->atoms.count; a += 1)
+            {
+                layout->atom_section[a] = UINT32_MAX;
+            }
         }
         else
         {
@@ -16125,6 +16870,35 @@ static bool executable_script_walk(ExecutableScriptLayout* layout)
                         result = executable_script_eh_frame_hdr_place(layout, slot, layout->sections[slot - 1].size != 0);
                         slot += 1;
                         orphan_header = false;
+                    }
+                    if (result && ro_dyn_orphan_count != 0 && i == ro_anchor_item && j == ro_anchor_stmt)
+                    {
+                        for (uint32_t k = 0; result && k < 7; k += 1)
+                        {
+                            if (ro_dyn_orphan[k])
+                            {
+                                ExecutableScriptOutSection* dyn_out = &layout->sections[slot++];
+                                const uint64_t align = executable_script_dyn_align(layout, dyn_out->name);
+                                const uint64_t size = executable_script_dyn_size(layout, dyn_out->name);
+                                uint64_t vma = layout->dot;
+                                result = executable_script_align_up(vma, align != 0 ? align : 1, &vma);
+                                if (result)
+                                {
+                                    dyn_out->vma = vma;
+                                    dyn_out->lma = vma - layout->last_delta;
+                                    dyn_out->size = size;
+                                    dyn_out->align = align != 0 ? align : 1;
+                                    dyn_out->flags = SHF_ALLOC;
+                                    dyn_out->alloc = true;
+                                    dyn_out->generated = true;
+                                    layout->dot = vma + size;
+                                }
+                                else
+                                {
+                                    executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, 0, 0, 0);
+                                }
+                            }
+                        }
                     }
                 }
                 else if (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSIGN && executable_script_expr_ready(layout, stmt->expr, 0))
@@ -16370,6 +17144,10 @@ static bool executable_script_orphans(ExecutableScriptLayout* layout)
                 if (result)
                 {
                     link->atoms.address[atom] = aligned;
+                    if (layout->atom_section != NULL)
+                    {
+                        layout->atom_section[atom] = index;
+                    }
                     const ExecutableScriptPiece piece = {
                         .offset = aligned - vma,
                         .size = link->atoms.size[atom],
@@ -16414,6 +17192,33 @@ static bool executable_script_orphans(ExecutableScriptLayout* layout)
     return result && !layout->failed;
 }
 
+// The output section for a symbol whose atom is placed but in no emitted section: an empty orphan group, which
+// the layout drops as GNU ld does (crtbegin's __TMC_END__ in .tm_clone_table). GNU ld's
+// _bfd_fix_excluded_sec_syms moves such a symbol to a nearby kept section, keeping its address; here the
+// emitted allocated section with the highest address at or below it, else the lowest above it, else
+// UINT32_MAX (SHN_ABS) when no allocated section is emitted.
+static uint32_t executable_script_nearby_section(const ExecutableScriptLayout* layout, uint64_t address)
+{
+    uint32_t below = UINT32_MAX;
+    uint32_t above = UINT32_MAX;
+    for (uint32_t i = 0; i < layout->section_count; i += 1)
+    {
+        const ExecutableScriptOutSection* section = &layout->sections[i];
+        if (section->alloc && !section->generated && executable_script_section_emitted(section))
+        {
+            if (section->vma <= address)
+            {
+                below = below == UINT32_MAX || section->vma > layout->sections[below].vma ? i : below;
+            }
+            else
+            {
+                above = above == UINT32_MAX || section->vma < layout->sections[above].vma ? i : above;
+            }
+        }
+    }
+    return below != UINT32_MAX ? below : above;
+}
+
 // One --emit-relocs entry for `fixup` of `atom`, as GNU ld writes them all (the fixed writer folds a
 // same-section PC-relative local away; a scripted image's consumers read the full set). `atom_section` maps
 // atoms to their output section slot (UINT32_MAX unplaced); `section_symbols`/`symbol_indexes` (null while
@@ -16431,8 +17236,13 @@ static bool executable_script_rela_entry(const ExecutableScriptLayout* layout, c
         .r_addend = link_fixup_addend(link, fixup),
     };
     const AtomId target_atom = link->symbols.atom[target];
-    const uint32_t target_slot = target_atom != 0 ? atom_section[target_atom] : UINT32_MAX;
-    if (executable_symbol_is_local(link->symbols.flags[target]) && target_slot != UINT32_MAX)
+    const bool local = executable_symbol_is_local(link->symbols.flags[target]);
+    uint32_t target_slot = target_atom != 0 ? atom_section[target_atom] : UINT32_MAX;
+    if (local && target_atom != 0 && target_slot == UINT32_MAX)
+    {
+        target_slot = executable_script_nearby_section(layout, link->atoms.address[target_atom] + link->symbols.value[target]);
+    }
+    if (local && target_slot != UINT32_MAX)
     {
         if (section_symbols != 0)
         {
@@ -16559,6 +17369,10 @@ static bool executable_script_rela_sections_active(ExecutableScriptLayout* layou
         for (uint32_t i = 0; result && i < sections; i += 1)
         {
             const ExecutableScriptOutSection* section = &layout->sections[i];
+            if (!executable_script_section_emitted(section))
+            {
+                continue;
+            }
             for (uint32_t p = 0; result && p < section->piece_count; p += 1)
             {
                 if (section->pieces[p].is_data)
@@ -16604,6 +17418,7 @@ static bool executable_script_rela_sections_active(ExecutableScriptLayout* layou
                     rela->alloc = false;
                     rela->vma = 0;
                     rela->lma = 0;
+                    rela->flags = SHF_INFO_LINK;
                     rela->type = layout->options->elf32 ? SHT_REL : SHT_RELA;
                     rela->entsize = layout->options->elf32 ? sizeof(Elf32_Rel) : sizeof(Elf64_Rela);
                     rela->align = layout->options->elf32 ? 4 : 8;
@@ -16668,7 +17483,7 @@ static bool executable_script_rela_fill_active(ExecutableScriptLayout* layout)
         {
             ExecutableScriptOutSection* rela = &layout->sections[i];
             const bool elf32 = layout->options->elf32;
-            if (!rela->generated || rela->type != (elf32 ? SHT_REL : SHT_RELA))
+            if (!rela->generated || rela->alloc || rela->type != (elf32 ? SHT_REL : SHT_RELA))
             {
                 continue;
             }
@@ -16784,6 +17599,30 @@ static bool executable_script_rela_fill(ExecutableScriptLayout* layout)
     return result;
 }
 
+// The ELF section index of an atom-less (script-assigned or input SHN_ABS) symbol at `value`, shared by
+// .dynsym and .symtab: uses the section provenance recorded during evaluation (matching GNU ld's ldexp.c),
+// falling back to a nearby emitted alloc section when a section was dropped as empty or dot was evaluated
+// before any alloc section was placed.
+static uint16_t executable_script_symbol_shndx(const ExecutableScriptLayout* layout, const uint32_t* header_index, SymbolId symbol, uint64_t value)
+{
+    uint16_t shndx = SHN_ABS;
+    const uint32_t walked = executable_script_symbol_index(layout, symbol);
+    if (walked != UINT32_MAX)
+    {
+        const uint32_t sec = layout->values[walked].section;
+        if (sec >= 1 && sec <= layout->section_count && header_index[sec - 1] != 0)
+        {
+            shndx = (uint16_t)header_index[sec - 1];
+        }
+        else if (sec != 0)
+        {
+            const uint32_t nearby = executable_script_nearby_section(layout, value);
+            shndx = nearby != UINT32_MAX && header_index[nearby] != 0 ? (uint16_t)header_index[nearby] : SHN_ABS;
+        }
+    }
+    return shndx;
+}
+
 // A shared scripted image's dynamic sections' fill, after the tables: .dynsym in .gnu.hash bucket order
 // (the exports' order without a GNU hash), its strings, both hash tables, the version tables, and .dynamic.
 // Refuses what the scripted writer cannot express: needed libraries, copy relocations, GOT/PLT/TLS-dynamic
@@ -16822,6 +17661,12 @@ static bool executable_script_dynamic_fill_active(ExecutableScriptLayout* layout
                 {
                 case BUSTER_LINK_FIXUP_CALL_GOT:
                 case BUSTER_LINK_FIXUP_LOAD_GOT:
+                    if (!executable_script_relax_got64(layout, atom, fixup, link->atoms.bytes[atom]))
+                    {
+                        executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, link->fixups.target[fixup], fixup, atom);
+                        result = false;
+                    }
+                    break;
                 case BUSTER_LINK_FIXUP_GOTPCREL:
                 case BUSTER_LINK_FIXUP_GOTTPOFF:
                 case BUSTER_LINK_FIXUP_GOT32:
@@ -16861,8 +17706,13 @@ static bool executable_script_dynamic_fill_active(ExecutableScriptLayout* layout
     const uint32_t gnu_hash_slot = executable_script_section_index(layout, (String8){ .pointer = (char*)".gnu.hash", .length = 9 });
     const uint32_t versym_slot = executable_script_section_index(layout, (String8){ .pointer = (char*)".gnu.version", .length = 12 });
     const uint32_t verdef_slot = executable_script_section_index(layout, (String8){ .pointer = (char*)".gnu.version_d", .length = 14 });
+    const uint32_t rela_dyn_slot =
+        !layout->options->elf32 && layout->dyn_rela_count != 0
+            ? executable_script_section_index(layout, (String8){ .pointer = (char*)".rela.dyn", .length = 9 })
+            : UINT32_MAX;
     const uint32_t dynamic_slot = executable_script_section_index(layout, (String8){ .pointer = (char*)".dynamic", .length = 8 });
-    result = result && dynsym_slot != UINT32_MAX && dynstr_slot != UINT32_MAX && dynamic_slot != UINT32_MAX;
+    result = result && dynsym_slot != UINT32_MAX && dynstr_slot != UINT32_MAX && dynamic_slot != UINT32_MAX &&
+             (layout->options->elf32 || layout->dyn_rela_count == 0 || rela_dyn_slot != UINT32_MAX);
     if (result)
     {
         if (layout->dyn_entries == NULL)
@@ -16933,7 +17783,9 @@ static bool executable_script_dynamic_fill_active(ExecutableScriptLayout* layout
     uint8_t* gnu_hash_bytes = 0;
     uint8_t* versym_bytes = 0;
     uint8_t* verdef_bytes = 0;
+    uint8_t* rela_dyn_bytes = 0;
     uint8_t* dynamic_bytes = 0;
+    uint32_t* dynsym_index = 0;
     uint64_t dynstr_at = 0;
     uint32_t soname_offset = 0;
     if (result)
@@ -16944,14 +17796,18 @@ static bool executable_script_dynamic_fill_active(ExecutableScriptLayout* layout
         gnu_hash_bytes = gnu_hash ? arena_push(layout->arena, layout->sections[gnu_hash_slot].size, 8) : 0;
         versym_bytes = versym_slot != UINT32_MAX ? arena_push(layout->arena, layout->sections[versym_slot].size, 2) : 0;
         verdef_bytes = verdef_slot != UINT32_MAX ? arena_push(layout->arena, layout->sections[verdef_slot].size, 8) : 0;
+        rela_dyn_bytes = rela_dyn_slot != UINT32_MAX ? arena_push(layout->arena, layout->sections[rela_dyn_slot].size, 8) : 0;
         dynamic_bytes = arena_push(layout->arena, layout->sections[dynamic_slot].size, 8);
-        result = dynstr != 0 && dynsym != 0 && dynamic_bytes != 0 && (!sysv_hash || hash_bytes != 0) && (!gnu_hash || gnu_hash_bytes != 0) &&
-                 (versym_slot == UINT32_MAX || versym_bytes != 0) && (verdef_slot == UINT32_MAX || verdef_bytes != 0);
+        dynsym_index = arena_push(layout->arena, sizeof(uint32_t) * (link->symbols.count != 0 ? link->symbols.count : 1), 4);
+        result = dynstr != 0 && dynsym != 0 && dynamic_bytes != 0 && dynsym_index != 0 && (!sysv_hash || hash_bytes != 0) &&
+                 (!gnu_hash || gnu_hash_bytes != 0) && (versym_slot == UINT32_MAX || versym_bytes != 0) &&
+                 (verdef_slot == UINT32_MAX || verdef_bytes != 0) && (rela_dyn_slot == UINT32_MAX || rela_dyn_bytes != 0);
     }
     if (result)
     {
         memset(dynstr, 0, layout->sections[dynstr_slot].size);
         memset(dynsym, 0, layout->sections[dynsym_slot].size);
+        memset(dynsym_index, 0, sizeof(uint32_t) * (link->symbols.count != 0 ? link->symbols.count : 1));
         if (hash_bytes != 0)
         {
             memset(hash_bytes, 0, layout->sections[hash_slot].size);
@@ -16967,6 +17823,10 @@ static bool executable_script_dynamic_fill_active(ExecutableScriptLayout* layout
         if (verdef_bytes != 0)
         {
             memset(verdef_bytes, 0, layout->sections[verdef_slot].size);
+        }
+        if (rela_dyn_bytes != 0)
+        {
+            memset(rela_dyn_bytes, 0, layout->sections[rela_dyn_slot].size);
         }
         memset(dynamic_bytes, 0, layout->sections[dynamic_slot].size);
         dynstr_at = 1;
@@ -17009,6 +17869,7 @@ static bool executable_script_dynamic_fill_active(ExecutableScriptLayout* layout
         {
             const uint32_t e = order[pos];
             const SymbolId symbol = dynamic->exports[e];
+            dynsym_index[symbol] = 1 + pos;
             const AtomId atom = link->symbols.atom[symbol];
             uint16_t shndx = SHN_UNDEF;
             uint64_t value = 0;
@@ -17020,27 +17881,20 @@ static bool executable_script_dynamic_fill_active(ExecutableScriptLayout* layout
             else if (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE || atom == 0)
             {
                 uint64_t absolute = link->symbols.value[symbol];
-                bool placed = false;
-                if (atom == 0 && link->symbols.source[symbol] != BUSTER_LINK_SOURCE_ABSOLUTE)
+                const uint32_t walked = executable_script_symbol_index(layout, symbol);
+                bool placed = walked != UINT32_MAX;
+                if (placed)
+                {
+                    absolute = layout->values[walked].value;
+                }
+                else if (atom == 0 && link->symbols.source[symbol] != BUSTER_LINK_SOURCE_ABSOLUTE)
                 {
                     placed = executable_script_symbol_value(layout, symbol, &absolute);
                 }
                 if (placed || link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
                 {
                     value = absolute;
-                    for (uint32_t s2 = 0; s2 < layout->section_count && shndx == SHN_UNDEF; s2 += 1)
-                    {
-                        const ExecutableScriptOutSection* section = &layout->sections[s2];
-                        if (section->alloc && header_index[s2] != 0 && absolute >= section->vma && absolute - section->vma <= section->size)
-                        {
-                            shndx = (uint16_t)header_index[s2];
-                            value = absolute - section->vma;
-                        }
-                    }
-                    if (shndx == SHN_UNDEF)
-                    {
-                        shndx = SHN_ABS;
-                    }
+                    shndx = executable_script_symbol_shndx(layout, header_index, symbol, value);
                 }
                 else
                 {
@@ -17048,7 +17902,7 @@ static bool executable_script_dynamic_fill_active(ExecutableScriptLayout* layout
                 }
             }
             if (result && layout->options->elf32 &&
-                ((int64_t)(int32_t)value != (int64_t)value || (int64_t)(int32_t)link->symbols.size[symbol] != (int64_t)link->symbols.size[symbol]))
+                ((value > UINT32_MAX && (int64_t)(int32_t)value != (int64_t)value) || link->symbols.size[symbol] > UINT32_MAX))
             {
                 executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, symbol, 0, 0);
                 result = false;
@@ -17154,6 +18008,151 @@ static bool executable_script_dynamic_fill_active(ExecutableScriptLayout* layout
                 }
             }
         }
+        // Fill .rela.dyn for 64-bit -shared -T (#6947): R_X86_64_RELATIVE entries first (for DT_RELACOUNT), then
+        // R_X86_64_64 entries against preemptible .dynsym symbols. Also refuse non-SHN_ABS ABS32..ABS8 fixups or
+        // read-only ABS64 relocations without -z notext (in case a script placed a writable atom in a read-only section).
+        uint64_t rela_written = 0;
+        uint64_t rela_relative_written = 0;
+        bool actual_textrel = false;
+        if (result && !layout->options->elf32)
+        {
+            Elf64_Rela* const rela_out = (Elf64_Rela*)rela_dyn_bytes;
+            for (uint32_t pass = 0; result && pass < 2; pass += 1)
+            {
+                for (uint32_t s = 0; result && s < layout->section_count; s += 1)
+                {
+                    const ExecutableScriptOutSection* section = &layout->sections[s];
+                    if (!section->alloc || !executable_script_section_emitted(section))
+                    {
+                        continue;
+                    }
+                    for (uint32_t p = 0; result && p < section->piece_count; p += 1)
+                    {
+                        if (section->pieces[p].is_data)
+                        {
+                            continue;
+                        }
+                        const AtomId atom = section->pieces[p].atom;
+                        const uint64_t atom_vma = link->atoms.address[atom];
+                        const FixupId begin = link->atoms.fixup_begin[atom];
+                        const FixupId end = begin + link->atoms.fixup_count[atom];
+                        for (FixupId fixup = begin; result && fixup < end; fixup += 1)
+                        {
+                            const uint32_t raw_kind = link->fixups.kind[fixup];
+                            const uint32_t kind = raw_kind & BUSTER_LINK_FIXUP_KIND;
+                            const SymbolId target = link->fixups.target[fixup];
+                            if (pass == 0 && (kind == BUSTER_LINK_FIXUP_ABS32 || kind == BUSTER_LINK_FIXUP_ABS32S ||
+                                              kind == BUSTER_LINK_FIXUP_ABS16 || kind == BUSTER_LINK_FIXUP_ABS8))
+                            {
+                                uint64_t sym_val = 0;
+                                const bool has_val = executable_script_symbol_value(layout, target, &sym_val);
+                                const bool rel_sym = link->symbols.atom[target] != 0 || link->symbols.source[target] == BUSTER_LINK_SOURCE_LINKER ||
+                                                     (has_val && executable_script_symbol_shndx(layout, header_index, target, sym_val) != SHN_ABS);
+                                if (rel_sym || executable_script_is_preemptible(link, dynamic, target))
+                                {
+                                    executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, target, fixup, atom);
+                                    result = false;
+                                }
+                                continue;
+                            }
+                            if (kind != BUSTER_LINK_FIXUP_ABS64)
+                            {
+                                continue;
+                            }
+                            const bool preemptible = executable_script_is_preemptible(link, dynamic, target);
+                            if ((pass == 0 && preemptible) || (pass == 1 && !preemptible))
+                            {
+                                continue;
+                            }
+                            const int64_t addend = (raw_kind & BUSTER_LINK_FIXUP_WIDE) != 0
+                                                       ? link->fixups.wide_addends[(uint32_t)link->fixups.addend[fixup]]
+                                                       : (int64_t)link->fixups.addend[fixup];
+                            const uint64_t r_offset = atom_vma + link->fixups.offset[fixup];
+                            if (pass == 0)
+                            {
+                                uint64_t sym_val = 0;
+                                if (!executable_script_symbol_value(layout, target, &sym_val))
+                                {
+                                    result = false;
+                                }
+                                else
+                                {
+                                    const bool is_rel = link->symbols.atom[target] != 0 || link->symbols.source[target] == BUSTER_LINK_SOURCE_LINKER ||
+                                                        executable_script_symbol_shndx(layout, header_index, target, sym_val) != SHN_ABS;
+                                    if (is_rel)
+                                    {
+                                        if ((section->flags & SHF_WRITE) == 0)
+                                        {
+                                            if (!layout->options->notext)
+                                            {
+                                                executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, target, fixup, atom);
+                                                result = false;
+                                            }
+                                            else
+                                            {
+                                                actual_textrel = true;
+                                            }
+                                        }
+                                        if (result && (rela_out == 0 || rela_written >= layout->dyn_rela_count))
+                                        {
+                                            executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, target, fixup, atom);
+                                            result = false;
+                                        }
+                                        if (result)
+                                        {
+                                            rela_out[rela_written++] = (Elf64_Rela){
+                                                .r_offset = r_offset,
+                                                .r_info = ELF64_R_INFO(0, R_X86_64_RELATIVE),
+                                                .r_addend = (int64_t)(sym_val + (uint64_t)addend),
+                                            };
+                                            rela_relative_written += 1;
+                                        }
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                const uint32_t dyn_idx = dynsym_index[target];
+                                if (dyn_idx == 0)
+                                {
+                                    executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, target, fixup, atom);
+                                    result = false;
+                                }
+                                else if ((section->flags & SHF_WRITE) == 0)
+                                {
+                                    if (!layout->options->notext)
+                                    {
+                                        executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, target, fixup, atom);
+                                        result = false;
+                                    }
+                                    else
+                                    {
+                                        actual_textrel = true;
+                                    }
+                                }
+                                if (result && (rela_out == 0 || rela_written >= layout->dyn_rela_count))
+                                {
+                                    executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, target, fixup, atom);
+                                    result = false;
+                                }
+                                if (result)
+                                {
+                                    rela_out[rela_written++] = (Elf64_Rela){
+                                        .r_offset = r_offset,
+                                        .r_info = ELF64_R_INFO(dyn_idx, R_X86_64_64),
+                                        .r_addend = addend,
+                                    };
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (result && rela_dyn_slot != UINT32_MAX)
+            {
+                layout->sections[rela_dyn_slot].size = rela_written * sizeof(Elf64_Rela);
+            }
+        }
         // .dynamic, in GNU ld's order for this shape.
         if (result && layout->options->elf32)
         {
@@ -17227,14 +18226,29 @@ static bool executable_script_dynamic_fill_active(ExecutableScriptLayout* layout
             entries[at++] = (Elf64_Dyn){ .d_tag = DT_SYMTAB, .d_un.d_ptr = dynsym_section->vma };
             entries[at++] = (Elf64_Dyn){ .d_tag = DT_STRSZ, .d_un.d_val = dynstr_section->size };
             entries[at++] = (Elf64_Dyn){ .d_tag = DT_SYMENT, .d_un.d_val = sizeof(Elf64_Sym) };
+            if (rela_written != 0 && rela_dyn_slot != UINT32_MAX)
+            {
+                entries[at++] = (Elf64_Dyn){ .d_tag = DT_RELA, .d_un.d_ptr = layout->sections[rela_dyn_slot].vma };
+                entries[at++] = (Elf64_Dyn){ .d_tag = DT_RELASZ, .d_un.d_val = rela_written * sizeof(Elf64_Rela) };
+                entries[at++] = (Elf64_Dyn){ .d_tag = DT_RELAENT, .d_un.d_val = sizeof(Elf64_Rela) };
+                if (rela_relative_written != 0)
+                {
+                    entries[at++] = (Elf64_Dyn){ .d_tag = DT_RELACOUNT, .d_un.d_val = rela_relative_written };
+                }
+            }
+            if (actual_textrel)
+            {
+                entries[at++] = (Elf64_Dyn){ .d_tag = DT_TEXTREL, .d_un.d_val = 0 };
+            }
             if (versym_slot != UINT32_MAX)
             {
                 entries[at++] = (Elf64_Dyn){ .d_tag = DT_VERDEF, .d_un.d_ptr = layout->sections[verdef_slot].vma };
                 entries[at++] = (Elf64_Dyn){ .d_tag = DT_VERDEFNUM, .d_un.d_val = dynamic->version_def_count };
             }
-            if (dynamic->symbolic == 3)
+            const uint64_t dt_flags = (dynamic->symbolic == 3 ? DF_SYMBOLIC : 0) | (actual_textrel ? DF_TEXTREL : 0);
+            if (dt_flags != 0)
             {
-                entries[at++] = (Elf64_Dyn){ .d_tag = DT_FLAGS, .d_un.d_val = DF_SYMBOLIC };
+                entries[at++] = (Elf64_Dyn){ .d_tag = DT_FLAGS, .d_un.d_val = dt_flags };
             }
             if (dynamic->flags_1 != 0)
             {
@@ -17263,6 +18277,10 @@ static bool executable_script_dynamic_fill_active(ExecutableScriptLayout* layout
             {
                 layout->dyn_entries[versym_slot] = versym_bytes;
                 layout->dyn_entries[verdef_slot] = verdef_bytes;
+            }
+            if (rela_dyn_slot != UINT32_MAX)
+            {
+                layout->dyn_entries[rela_dyn_slot] = rela_dyn_bytes;
             }
             layout->dyn_entries[dynamic_slot] = dynamic_bytes;
         }
@@ -17349,7 +18367,7 @@ static bool executable_script_tables(ExecutableScriptLayout* layout)
             uint64_t align;
             uint64_t size;
             uint32_t* slot;
-        } dyn_specs[7];
+        } dyn_specs[8];
         uint32_t dyn_count = 0;
         uint32_t dynsym_slot = UINT32_MAX;
         uint32_t dynstr_slot = UINT32_MAX;
@@ -17357,6 +18375,7 @@ static bool executable_script_tables(ExecutableScriptLayout* layout)
         uint32_t gnu_hash_slot = UINT32_MAX;
         uint32_t versym_slot = UINT32_MAX;
         uint32_t verdef_slot = UINT32_MAX;
+        uint32_t rela_dyn_slot = UINT32_MAX;
         uint32_t dynamic_slot = UINT32_MAX;
         uint64_t dynstr_size = 1 + (shared->soname.length != 0 ? shared->soname.length + 1 : 0);
         for (uint32_t e = 0; e < shared->export_count; e += 1)
@@ -17377,6 +18396,7 @@ static bool executable_script_tables(ExecutableScriptLayout* layout)
             bloom_words *= 2;
         }
         const uint32_t sysv_buckets = sysv_hash ? (uint32_t)(exports / 2 + 1) : 0;
+        const bool has_rela_dyn = !layout->options->elf32 && layout->dyn_rela_count != 0;
         uint32_t dyn_entries = 1 + 4;
         dyn_entries += shared->soname.length != 0 ? 1 : 0;
         dyn_entries += shared->symbolic == 3 ? 2 : 0;
@@ -17384,6 +18404,9 @@ static bool executable_script_tables(ExecutableScriptLayout* layout)
         dyn_entries += sysv_hash ? 1 : 0;
         dyn_entries += gnu_hash ? 1 : 0;
         dyn_entries += versions ? 3 : 0;
+        dyn_entries += has_rela_dyn ? 3 : 0;
+        dyn_entries += !layout->options->elf32 && layout->dyn_rela_relative != 0 ? 1 : 0;
+        dyn_entries += !layout->options->elf32 && layout->dyn_textrel ? (shared->symbolic == 3 ? 1 : 2) : 0;
         dyn_specs[dyn_count++] = (typeof(dyn_specs[0])){ ".dynsym", SHT_DYNSYM, layout->options->elf32 ? sizeof(Elf32_Sym) : sizeof(Elf64_Sym),
                                                         layout->options->elf32 ? 4 : 8,
                                                         (1 + exports) * (layout->options->elf32 ? sizeof(Elf32_Sym) : sizeof(Elf64_Sym)), &dynsym_slot };
@@ -17404,6 +18427,11 @@ static bool executable_script_tables(ExecutableScriptLayout* layout)
                                                               (uint64_t)shared->version_def_count * sizeof(Elf64_Verdef) + verdef_auxiliaries * sizeof(Elf64_Verdaux),
                                                               &verdef_slot };
         }
+        if (has_rela_dyn)
+        {
+            dyn_specs[dyn_count++] = (typeof(dyn_specs[0])){ ".rela.dyn", SHT_RELA, sizeof(Elf64_Rela), 8, layout->dyn_rela_count * sizeof(Elf64_Rela),
+                                                              &rela_dyn_slot };
+        }
         dyn_specs[dyn_count++] = (typeof(dyn_specs[0])){ ".dynamic", SHT_DYNAMIC, layout->options->elf32 ? sizeof(Elf32_Dyn) : sizeof(Elf64_Dyn),
                                                         layout->options->elf32 ? 4 : 8,
                                                         (uint64_t)dyn_entries * (layout->options->elf32 ? sizeof(Elf32_Dyn) : sizeof(Elf64_Dyn)), &dynamic_slot };
@@ -17421,10 +18449,21 @@ static bool executable_script_tables(ExecutableScriptLayout* layout)
                 ExecutableScriptOutSection* section = &layout->sections[index];
                 section->generated = true;
                 section->alloc = true;
+                section->flags = dyn_specs[t].type == SHT_DYNAMIC ? (SHF_ALLOC | SHF_WRITE) : SHF_ALLOC;
                 if (fresh)
                 {
-                    section->vma = 0;
-                    section->lma = 0;
+                    uint64_t vma = layout->dot;
+                    result = executable_script_align_up(vma, dyn_specs[t].align != 0 ? dyn_specs[t].align : 1, &vma);
+                    if (result)
+                    {
+                        section->vma = vma;
+                        section->lma = vma - layout->last_delta;
+                        layout->dot = vma + dyn_specs[t].size;
+                    }
+                    else
+                    {
+                        executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, 0, 0, 0);
+                    }
                 }
                 section->type = dyn_specs[t].type;
                 section->entsize = dyn_specs[t].entsize;
@@ -17450,6 +18489,11 @@ static bool executable_script_tables(ExecutableScriptLayout* layout)
                 layout->sections[versym_slot].link_index = dynsym_slot;
                 layout->sections[verdef_slot].link_index = dynstr_slot;
                 layout->sections[verdef_slot].info = shared->version_def_count;
+            }
+            if (has_rela_dyn)
+            {
+                layout->sections[rela_dyn_slot].link_index = dynsym_slot;
+                layout->sections[rela_dyn_slot].info = 0;
             }
             layout->sections[dynamic_slot].link_index = dynstr_slot;
         }
@@ -17589,8 +18633,9 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
         memset(seg_align, 0, sizeof(uint64_t) * 64);
     }
     // A section without a :phdr list takes the last one before it, as GNU ld and lld place it, also where the layout drops
-    // the empty section that has the list. One before every list takes the first, and none takes a PT_INTERP (GNU ld's).
+    // the empty section that has the list. One before every list takes the first, and none takes a PT_INTERP or PT_DYNAMIC.
     // In a list, NONE stands for no segment: the section is in the file alone.
+    const uint64_t load_align = layout->options->max_page_size != 0 ? layout->options->max_page_size : 0x1000;
     const LinkerScriptSection* listed = NULL;
     for (uint32_t i = 0; listed == NULL && i < layout->section_count; i += 1)
     {
@@ -17629,7 +18674,7 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
                     executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, 0, 0, 0);
                     result = false;
                 }
-                else if (lists || layout->segments[seg].type != PT_INTERP)
+                else if (lists || (layout->segments[seg].type != PT_INTERP && layout->segments[seg].type != PT_DYNAMIC))
                 {
                     if (layout->segments[seg].type == PT_LOAD)
                     {
@@ -17650,9 +18695,10 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
         if (result && !has_load && !unloaded)
         {
             // The preceding load segment by address, gap or not, as GNU ld assigns unassigned sections to the
-            // segment their address continues (the flags need not match: .init.text joins the RW data segment),
+            // segment their address continues (the flags need not match when sharing a page or under PHDRS),
             // when the section's LMA continues that segment's LMA by the same delta: a section whose AT breaks
-            // the delta starts its own load segment (#5054), its file offset following its VMA, not its LMA.
+            // the delta starts its own load segment (#5054). Without PHDRS, crossing onto a fresh page with a
+            // different SHF_WRITE permission starts a separate PT_LOAD (R/RX vs RW), as GNU ld splits them.
             uint32_t best = UINT32_MAX;
             for (uint32_t s = 0; s < layout->segment_count; s += 1)
             {
@@ -17662,6 +18708,12 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
                 {
                     best = s;
                 }
+            }
+            if (best != UINT32_MAX && script->phdr_count == 0 &&
+                ((layout->segments[best].flags & PF_W) != 0) != ((section->flags & SHF_WRITE) != 0) &&
+                (vend[best] == 0 || (vend[best] - 1) / load_align < section->vma / load_align))
+            {
+                best = UINT32_MAX;
             }
             if (best == UINT32_MAX)
             {
@@ -17748,6 +18800,65 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
             }
         }
     }
+    const uint32_t dynamic_slot = executable_script_section_index(layout, (String8){ .pointer = (char*)".dynamic", .length = 8 });
+    const ExecutableScriptOutSection* dyn_section = dynamic_slot != UINT32_MAX ? &layout->sections[dynamic_slot] : NULL;
+    if (result && script->phdr_count == 0 && dyn_section != NULL && dyn_section->alloc && executable_script_section_emitted(dyn_section))
+    {
+        // No PHDRS: emit PT_DYNAMIC over .dynamic so dlopen can load a -shared -T library (#6947).
+        if (layout->segment_count >= 64)
+        {
+            executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, 0, 0, 0);
+            result = false;
+        }
+        else
+        {
+            const uint32_t s = layout->segment_count;
+            result = executable_script_reserve(layout, (void**)&layout->segments, &layout->segment_count, &layout->segment_capacity,
+                                               sizeof(ExecutableScriptSegment));
+            if (result)
+            {
+                layout->segments[layout->segment_count++] = (ExecutableScriptSegment){
+                    .type = PT_DYNAMIC,
+                    .flags = PF_R | ((dyn_section->flags & SHF_WRITE) != 0 ? PF_W : 0),
+                    .vaddr = dyn_section->vma,
+                    .paddr = dyn_section->lma,
+                    .has_flags = true,
+                };
+                vend[s] = dyn_section->vma + dyn_section->size;
+                lend[s] = dyn_section->lma + dyn_section->size;
+                seg_align[s] = dyn_section->align;
+                masks[dynamic_slot] |= 1ull << s;
+            }
+        }
+    }
+    if (result && script->phdr_count == 0 && layout->options->dynamic != NULL && layout->options->dynamic->shared)
+    {
+        // No PHDRS on a shared library: emit PT_GNU_STACK (RW unless -z execstack) so modern glibc dlopen accepts it (#6947).
+        if (layout->segment_count >= 64)
+        {
+            executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, 0, 0, 0);
+            result = false;
+        }
+        else
+        {
+            result = executable_script_reserve(layout, (void**)&layout->segments, &layout->segment_count, &layout->segment_capacity,
+                                               sizeof(ExecutableScriptSegment));
+            if (result)
+            {
+                layout->segments[layout->segment_count++] = (ExecutableScriptSegment){
+                    .type = PT_GNU_STACK,
+                    .flags = PF_R | PF_W | (layout->options->executable_stack ? PF_X : 0),
+                    .vaddr = 0,
+                    .paddr = 0,
+                    .offset = 0,
+                    .filesz = 0,
+                    .memsz = layout->options->stack_size,
+                    .align = layout->options->elf32 ? 4 : 16,
+                    .has_flags = true,
+                };
+            }
+        }
+    }
     uint32_t emitted_segments = 0;
     for (uint32_t s = 0; s < layout->segment_count; s += 1)
     {
@@ -17759,22 +18870,34 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
         else
         {
             emitted_segments += 1;
-            if (vend[s] == 0)
+            if (layout->segments[s].type == PT_GNU_STACK)
             {
                 layout->segments[s].vaddr = 0;
                 layout->segments[s].paddr = 0;
+                layout->segments[s].offset = 0;
+                layout->segments[s].filesz = 0;
+                layout->segments[s].memsz = layout->options->stack_size;
+                layout->segments[s].align = layout->options->elf32 ? 4 : 16;
             }
-            layout->segments[s].memsz = vend[s] - layout->segments[s].vaddr;
+            else if (vend[s] == 0)
+            {
+                layout->segments[s].vaddr = 0;
+                layout->segments[s].paddr = 0;
+                layout->segments[s].memsz = 0;
+            }
+            else
+            {
+                layout->segments[s].memsz = vend[s] - layout->segments[s].vaddr;
+            }
         }
     }
     layout->headers_end = (layout->options->elf32 ? sizeof(Elf32_Ehdr) : sizeof(Elf64_Ehdr)) +
                           (uint64_t)emitted_segments * (layout->options->elf32 ? sizeof(Elf32_Phdr) : sizeof(Elf64_Phdr));
-    const uint64_t load_align = layout->options->max_page_size != 0 ? layout->options->max_page_size : 0x1000;
     uint32_t order[64];
     uint32_t order_count = 0;
     for (uint32_t s = 0; s < layout->segment_count && order_count < 64; s += 1)
     {
-        if (layout->segments[s].type != 0 && layout->segments[s].type != PT_PHDR)
+        if (layout->segments[s].type != 0 && layout->segments[s].type != PT_PHDR && layout->segments[s].type != PT_GNU_STACK)
         {
             order[order_count++] = s;
         }
@@ -17984,19 +19107,26 @@ static bool executable_script_patch_atom(ExecutableScriptLayout* layout, AtomId 
         }
         else if (kind == BUSTER_LINK_FIXUP_ABS64 || kind == BUSTER_LINK_FIXUP_SIZE64)
         {
+            if (kind == BUSTER_LINK_FIXUP_ABS64 && !layout->options->elf32 && layout->options->dynamic != NULL && layout->options->dynamic->shared &&
+                layout->atom_section != NULL && layout->atom_section[atom] < layout->section_count &&
+                layout->sections[layout->atom_section[atom]].alloc && executable_script_is_preemptible(link, layout->options->dynamic, target))
+            {
+                value = 0;
+            }
             width = 8;
         }
         else if (kind == BUSTER_LINK_FIXUP_ABS32 || kind == BUSTER_LINK_FIXUP_SIZE32)
         {
             width = 4;
             // A 32-bit image's field is its value truncated (a REL addend of -4096 at base 0, a 0x9b000000
-            // addend at base 0, both link under GNU ld): fits when the value is a sign-extended 32-bit one.
-            fits = layout->options->elf32 ? (int64_t)(int32_t)value == (int64_t)value : value <= 0xffffffffull;
+            // addend at base 0, or an unsigned 32-bit absolute like 0x80001234 all link under GNU ld): fits
+            // when the value fits unsigned or signed 32-bit.
+            fits = layout->options->elf32 ? (value <= 0xffffffffull || (int64_t)(int32_t)value == (int64_t)value) : value <= 0xffffffffull;
         }
         else if (kind == BUSTER_LINK_FIXUP_ABS32S)
         {
             width = 4;
-            fits = layout->options->elf32 ? (int64_t)(int32_t)value == (int64_t)value : value + 0x80000000ull <= 0xffffffffull;
+            fits = layout->options->elf32 ? (value <= 0xffffffffull || (int64_t)(int32_t)value == (int64_t)value) : value + 0x80000000ull <= 0xffffffffull;
         }
         else if (kind == BUSTER_LINK_FIXUP_PC8)
         {
@@ -18013,12 +19143,38 @@ static bool executable_script_patch_atom(ExecutableScriptLayout* layout, AtomId 
         else if (kind == BUSTER_LINK_FIXUP_ABS8)
         {
             width = 1;
-            fits = layout->options->elf32 ? (int64_t)(int8_t)value == (int64_t)value : value <= 0xffull || value + 0x80ull <= 0xffull;
+            fits = value <= 0xffull || value + 0x80ull <= 0xffull;
         }
         else if (kind == BUSTER_LINK_FIXUP_ABS16)
         {
             width = 2;
-            fits = layout->options->elf32 ? (int64_t)(int16_t)value == (int64_t)value : value <= 0xffffull || value + 0x8000ull <= 0xffffull;
+            fits = value <= 0xffffull || value + 0x8000ull <= 0xffffull;
+        }
+        else if (kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_CALL_GOT)
+        {
+            if (executable_script_relax_got64(layout, atom, fixup, bytes))
+            {
+                const bool jump = executable_got_jump(bytes, offset, (uint8_t)kind);
+                value = value - place + (jump ? 1ull : 0ull);
+                fits = value + 0x80000000ull <= 0xffffffffull;
+                if (!fits)
+                {
+                    executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, target, fixup, atom);
+                    layout->result->value = value;
+                    result = false;
+                }
+                else
+                {
+                    executable_relax_got(bytes, offset, (uint8_t)kind, jump, (uint32_t)value);
+                }
+                width = 0;
+            }
+            else
+            {
+                executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, target, fixup, atom);
+                layout->result->cause = EXECUTABLE_CAUSE_UNSUPPORTED_GOT;
+                result = false;
+            }
         }
         else if (kind == BUSTER_LINK_FIXUP_GOT32)
         {
@@ -18095,62 +19251,6 @@ static bool executable_script_patch_atom(ExecutableScriptLayout* layout, AtomId 
 // The generated tables' bytes: section symbols for the emitted sections, then the link's locals and globals
 // in id order (the fixed writer's order), with strtab and shstrtab built alongside. `header_index` maps each
 // section slot to its section-header index (0 for the null header and dropped sections).
-// Whether `expr` calls ABSOLUTE(...) anywhere: such an assignment's symbol stays absolute in GNU ld's
-// symtab however its value falls inside a section (setup_size = ALIGN(ABSOLUTE(.), 4096)).
-static bool executable_script_expr_has_absolute(const LinkerScriptExpr* expr, uint32_t depth)
-{
-    bool result = false;
-    if (expr != NULL && depth <= BUSTER_EXECUTABLE_SCRIPT_MAX_DEPTH)
-    {
-        result = (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_CALL && linker_script_name_is(expr->name, "ABSOLUTE")) ||
-                 executable_script_expr_has_absolute(expr->a, depth + 1) || executable_script_expr_has_absolute(expr->b, depth + 1) ||
-                 executable_script_expr_has_absolute(expr->c, depth + 1);
-    }
-    return result;
-}
-
-// Whether the script assigns `name` through an ABSOLUTE(...) expression, at top level or inside a section.
-static bool executable_script_assignment_absolute(const LinkerScript* script, String8 name)
-{
-    bool result = false;
-    if (script != NULL)
-    {
-        for (uint32_t i = 0; !result && i < script->item_count; i += 1)
-        {
-            const LinkerScriptItem* item = &script->items[i];
-            if (item->kind == BUSTER_LINKER_SCRIPT_ITEM_ASSIGN && item->name.length == name.length &&
-                (name.length == 0 || memcmp(item->name.pointer, name.pointer, name.length) == 0))
-            {
-                result = executable_script_expr_has_absolute(item->expr, 0);
-            }
-            else if (item->kind == BUSTER_LINKER_SCRIPT_ITEM_SECTIONS)
-            {
-                for (uint32_t t = 0; !result && t < item->stmt_count; t += 1)
-                {
-                    const LinkerScriptStmt* stmt = &item->stmts[t];
-                    result = stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSIGN && stmt->name.length == name.length &&
-                             (name.length == 0 || memcmp(stmt->name.pointer, name.pointer, name.length) == 0) &&
-                             executable_script_expr_has_absolute(stmt->expr, 0);
-                    if (!result && stmt->kind == BUSTER_LINKER_SCRIPT_STMT_SECTION)
-                    {
-                        const LinkerScriptSection* section = &stmt->section;
-                        for (uint32_t c = 0; !result && c < section->content_count; c += 1)
-                        {
-                            const LinkerScriptContent* content = &section->contents[c];
-                            result = (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_ASSIGN ||
-                                      content->kind == BUSTER_LINKER_SCRIPT_CONTENT_PROVIDE) &&
-                                     content->name.length == name.length &&
-                                     (name.length == 0 || memcmp(content->name.pointer, name.pointer, name.length) == 0) &&
-                                     executable_script_expr_has_absolute(content->expr, 0);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    return result;
-}
-
 // The names' and symbols' tables are sized before they are filled (executable_script_tables): one that comes out at
 // another size is refused, not written past its end.
 static bool executable_script_table_holds(ExecutableScriptLayout* layout, bool holds)
@@ -18185,7 +19285,7 @@ static bool executable_script_put_sym(ExecutableScriptLayout* layout, uint8_t* s
     bool result = true;
     if (layout->options->elf32)
     {
-        if ((int64_t)(int32_t)value != (int64_t)value || (int64_t)(int32_t)size != (int64_t)size)
+        if ((value > UINT32_MAX && (int64_t)(int32_t)value != (int64_t)value) || size > UINT32_MAX)
         {
             executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, symbol, 0, 0);
             result = false;
@@ -18216,33 +19316,6 @@ static bool executable_script_put_sym(ExecutableScriptLayout* layout, uint8_t* s
         };
     }
     return result;
-}
-
-// The output section for a symbol whose atom is placed but in no emitted section: an empty orphan group, which
-// the layout drops as GNU ld does (crtbegin's __TMC_END__ in .tm_clone_table). GNU ld's
-// _bfd_fix_excluded_sec_syms moves such a symbol to a nearby kept section, keeping its address; here the
-// emitted allocated section with the highest address at or below it, else the lowest above it, else
-// UINT32_MAX (SHN_ABS) when no allocated section is emitted.
-static uint32_t executable_script_nearby_section(const ExecutableScriptLayout* layout, uint64_t address)
-{
-    uint32_t below = UINT32_MAX;
-    uint32_t above = UINT32_MAX;
-    for (uint32_t i = 0; i < layout->section_count; i += 1)
-    {
-        const ExecutableScriptOutSection* section = &layout->sections[i];
-        if (section->alloc && !section->generated && executable_script_section_emitted(section))
-        {
-            if (section->vma <= address)
-            {
-                below = below == UINT32_MAX || section->vma > layout->sections[below].vma ? i : below;
-            }
-            else
-            {
-                above = above == UINT32_MAX || section->vma < layout->sections[above].vma ? i : above;
-            }
-        }
-    }
-    return below != UINT32_MAX ? below : above;
 }
 
 static bool executable_script_tables_data(ExecutableScriptLayout* layout, uint8_t** symtab_out, uint8_t** strtab_out, uint8_t** shstrtab_out,
@@ -18336,13 +19409,16 @@ static bool executable_script_tables_data(ExecutableScriptLayout* layout, uint8_
             }
         }
         uint64_t entry = 1;
+        const uint8_t sec_info = layout->options->emit_relocs ? ELF64_ST_INFO(STB_LOCAL, STT_SECTION) : ELF64_ST_INFO(STB_LOCAL, STT_NOTYPE);
         for (uint32_t i = 0; i < layout->section_count; i += 1)
         {
             if (header_index[i] != 0)
             {
+                const ExecutableScriptOutSection* section = &layout->sections[i];
+                const uint64_t sec_value = layout->options->emit_relocs && section->alloc ? section->vma : 0;
                 result = result && executable_script_table_holds(layout, entry < entries) &&
-                         executable_script_put_sym(layout, symtab, entry, section_names[i], ELF64_ST_INFO(STB_LOCAL, STT_NOTYPE), 0,
-                                                   (uint16_t)header_index[i], 0, 0, 0);
+                         executable_script_put_sym(layout, symtab, entry, section_names[i], sec_info, 0,
+                                                   (uint16_t)header_index[i], sec_value, 0, 0);
                 entry += 1;
             }
         }
@@ -18376,40 +19452,13 @@ static bool executable_script_tables_data(ExecutableScriptLayout* layout, uint8_
                     }
                     else if (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
                     {
-                        shndx = SHN_ABS;
                         value = link->symbols.value[symbol];
-                        // The walk's own value where the script assigned one (a PROVIDE's vdso_u_time_data):
-                        // the conversion's placeholder is not the layout's dot. A value the walk computed
-                        // differently from the conversion's (an ABSOLUTE() wrap like setup_size's ALIGN) stays
-                        // absolute, as GNU ld leaves ABSOLUTE() assignments absolute.
-                        const NameId named = link->symbols.name[symbol];
-                        bool settled = false;
-                        if (named != 0)
+                        const uint32_t walked = executable_script_symbol_index(layout, symbol);
+                        if (walked != UINT32_MAX)
                         {
-                            const String8 text = { .pointer = (char*)link->names.bytes[named], .length = link->names.length[named] };
-                            const uint32_t walked = executable_script_symbol_index(layout, symbol);
-                            const uint32_t bound_section = walked != UINT32_MAX ? layout->values[walked].bound_section : 0;
-                            if (walked != UINT32_MAX)
-                            {
-                                value = layout->values[walked].value;
-                            }
-                            // A section's bound is in that section, though another one may end or start at its address.
-                            shndx = bound_section != 0 ? (uint16_t)header_index[bound_section - 1] : shndx;
-                            settled = bound_section != 0 || (walked != UINT32_MAX && executable_script_assignment_absolute(layout->options->script, text));
+                            value = layout->values[walked].value;
                         }
-                        // A script assignment inside a section (an `= .` the conversion left absolute) is that
-                        // section's symbol in GNU ld's symtab, not an absolute one: emitted so, consumers that
-                        // relocate against it (the kernel's relocs tool) read its section. GNU ld keeps the
-                        // symbol's value absolute beside the section index (nm and voffset.h read it so).
-                        for (uint32_t s = 0; !settled && s < layout->section_count; s += 1)
-                        {
-                            const ExecutableScriptOutSection* section = &layout->sections[s];
-                            if (section->alloc && header_index[s] != 0 && value >= section->vma && value - section->vma <= section->size)
-                            {
-                                shndx = (uint16_t)header_index[s];
-                                break;
-                            }
-                        }
+                        shndx = executable_script_symbol_shndx(layout, header_index, symbol, value);
                     }
                     result = executable_script_table_holds(layout, entry < entries) &&
                              executable_script_put_sym(layout, symtab, entry, symbol_names[symbol],
@@ -18541,7 +19590,7 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
                 layout.eh_frame_hdr_orphan = ok && !named && layout.eh_frame_hdr_count != 0;
             }
         }
-        ok = ok && executable_script_dedup_strings(&layout) && executable_script_walk(&layout) && executable_script_orphans(&layout) && executable_script_flush_late(&layout) && executable_script_rela_sections(&layout) &&
+        ok = ok && executable_script_dedup_strings(&layout) && executable_script_count_dyn_relas(&layout) && executable_script_walk(&layout) && executable_script_orphans(&layout) && executable_script_flush_late(&layout) && executable_script_rela_sections(&layout) &&
              executable_script_define(&layout, link) && executable_script_tables(&layout) && executable_script_rela_fill(&layout) && executable_script_segments(&layout);
         uint64_t entry_value = 0;
         if (ok && options->entry == 0 && !(options->dynamic != NULL && options->dynamic->shared))
@@ -18779,9 +19828,9 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
                 }
             }
         }
+        const uint64_t shdr_size = options->elf32 ? sizeof(Elf32_Shdr) : sizeof(Elf64_Shdr);
         if (ok)
         {
-            const uint64_t shdr_size = options->elf32 ? sizeof(Elf32_Shdr) : sizeof(Elf64_Shdr);
             uint8_t* shdrs = arena_push(scratch.arena, shdr_size * (1 + emitted_count), 8);
             ok = shdrs != NULL;
             if (ok)
@@ -18831,7 +19880,7 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
                                                : 0,
                                 .sh_info = i == symtab_slot || section->type == SHT_DYNSYM || section->type == 0x6ffffffd /* SHT_GNU_verdef */
                                                ? section->info
-                                               : section->type == SHT_RELA ? header_index[section->info] : 0,
+                                               : (section->type == SHT_RELA && !section->alloc) ? header_index[section->info] : 0,
                                 .sh_addralign = section->align,
                                 .sh_entsize = section->type == SHT_SYMTAB ? sizeof(Elf64_Sym) : section->entsize,
                             };
@@ -18854,7 +19903,7 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
                 executable_script_fail(&layout, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
             }
         }
-        const uint64_t file_size = layout.section_headers_offset + sizeof(Elf64_Shdr) * (1 + emitted_count);
+        const uint64_t file_size = layout.section_headers_offset + shdr_size * (1 + emitted_count);
         if (ok)
         {
             uint8_t desc[BUSTER_EXECUTABLE_BUILD_ID_BYTES];
@@ -18899,12 +19948,7 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
 BUSTER_LINKER_ENTRY bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result)
 {
     bool ok = false;
-    if (options->script != NULL && options->emit_relocs)
-    {
-        // The scripted layout has no .rela.* emission yet (the fixed writer's is in executable_prepare_relas).
-        *result = (ExecutableResult){ .error = EXECUTABLE_ERROR_UNSUPPORTED, .cause = EXECUTABLE_CAUSE_UNSUPPORTED_EMIT_RELOCS };
-    }
-    else if (options->script != NULL)
+    if (options->script != NULL)
     {
         ok = executable_write_scripted(link, options, result);
     }
