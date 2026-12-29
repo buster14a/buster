@@ -1200,7 +1200,7 @@ static WfConst wf_ce_vector_op_cold(WfEngine* eng, uint8_t op, bool unary, const
 }
 
 // Refuses `A OP B` with a vector on one side or both where the emitters do: for the operands' types, and for a number that a lane doesn't hold.
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static void wf_ce_check_lanes_cold(WfEngine* eng, uint8_t op, const WfConst* a, const WfConst* b)
 {
     const bool left = wf_ty_is_vector(eng, a->type.word);

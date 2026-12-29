@@ -5891,7 +5891,7 @@ static bool wf_b1_vec_cast_invalid(WfB1FnCtx* fc, uint32_t src, uint32_t dst)
 static uint32_t wf_b1_fn_ptr_type(WfB1FnCtx* fc, WfB1Val v);
 
 // The same for a conversion that no cast asks for: only one vector becomes another.
-BUSTER_WF_COLD
+BUSTER_WF_COLD_END
 static bool wf_b1_vec_convert_invalid(WfB1FnCtx* fc, uint32_t src, uint32_t dst)
 {
     bool invalid = wf_b1_vec_cast_invalid(fc, src, dst);
