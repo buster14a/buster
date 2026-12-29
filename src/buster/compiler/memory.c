@@ -29,7 +29,15 @@
     X(PP_TMPL, pp_tmpl_cap, pp_tmpl_used, 0u, 0u, 2u, 4096u, 16384u)                                 \
     X(PP_BC, pp_bc_cap, pp_bc_used, 0u, 0u, 2u, 16384u, 131072u)                                     \
     X(PP_PLAN_DEP, pp_plan_dep_cap, pp_plan_dep_used, 0u, 0u, 2u, 16384u, 131072u)                   \
-    X(LABEL_OFF, label_off_cap, label_off_cap, 0u, 1u, 1u, BUSTER_WF_LABEL_OFF_CAP, BUSTER_WF_LABEL_OFF_CAP) \
+    X(LABEL_OFF, label_off_cap, label_off_cap, 0u, 1u, 1u, 0u, BUSTER_WF_LABEL_OFF_CAP)              \
+    X(I64, i64_cap, i64_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_I64_POOL)                               \
+    X(F64, f64_cap, f64_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_F64_POOL)                               \
+    X(ARRAY, arr_cap, arr_count, 1u, 0u, 1u, 0u, BUSTER_WF_MAX_ARRAYS)                               \
+    X(SWITCH_CASE, switch_case_cap, switch_case_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_SWITCH_CASES)   \
+    X(ENUM_CONST, enum_const_cap, enum_const_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_ENUM_POOL)         \
+    X(QFN, qfn_cap, qfn_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_QFN)                                    \
+    X(QFN_PARAM, qfn_param_cap, qfn_pused, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_QFN_PARAMS)                 \
+    X(VFS, vfs_cap, vfs_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_VFS_HDRS)                               \
     X(INL_DEF, inl_def_cap, inl_def_count, 0u, 0u, 2u, 16384u, 65536u)                               \
     X(INL_TOK, inl_tok_cap, inl_tok_used, 0u, 0u, 1u, 524288u, 4194304u)                             \
     X(INL_PARAM, inl_param_cap, inl_param_used, 0u, 0u, 0u, 0u, 0u)                                  \
@@ -45,54 +53,64 @@
     X(RAW_BYTE_BUF, raw_byte_buf_cap, raw_byte_buf_used, 0u, 0u, 0u, 0u, 0u)                         \
     X(ELF_OUT, elf_out_cap, elf_out_size, 0u, 0u, 0u, 0u, 0u)
 
+// The capacity of these isn't kept, or is kept in another form.
+#define BUSTER_WF_FIXED_TABLES(X) \
+    X(T1S) \
+    X(T1) \
+    X(T1_LONG) \
+    X(L2) \
+    X(MEMBER_L1) \
+    X(MEMBERS) \
+    X(VFS_HT) \
+    X(HDR) \
+    X(HDR_HT) \
+    X(CUR_DIR) \
+    X(CUR_DIR_PATH) \
+    X(ARRAY_HT) \
+    X(IDENT_BITS) \
+    X(TMPL_BUF) \
+    X(TILE) \
+    X(TILE_RAW) \
+    X(TILE_BLOCK) \
+    X(SLICES) \
+    X(ELF_WINDOW) \
+    X(UNDO) \
+    X(SYM_DIRTY) \
+    X(TAG_DIRTY) \
+    X(FS_DIRTY) \
+    X(PREDEF_SNAP) \
+    X(TYPES) \
+    X(CONSTANTS) \
+    X(RO_STR)
+
 // The bytes of the last string pool, behind which the pipe writes labels down from the top of 8 MiB.
 #define BUSTER_WF_STR_POOL_MOST (7u << 20)
 #define BUSTER_WF_STR_POOL_LABELS (1u << 20)
 
 #define BUSTER_WF_ELF_OUT_BYTES (64u << 20)
+#define BUSTER_WF_TEXT_MOST (24u << 20)
 // The second data buffer of the tile, for the raw tokens: it starts 192 bytes behind the start of this.
 #define BUSTER_WF_TILE_RAW_BYTES ((BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD) * 4u + 704u)
 #define BUSTER_WF_TILE_RAW_SKEW 192u
+
+#define BUSTER_WF_MAX_SWITCH_CASES 2048u
+// How many tokens the columns of a unit compiled alone start with room for, by its plan: a multiple of 512. And the cache lines that
+// TOKENS of them take (wf_tile_move).
+#define BUSTER_WF_TILE_SMALL 512u
+#define BUSTER_WF_TILE_MEDIUM 4096u
+#define BUSTER_WF_TILE_DENSE 16384u
+#define BUSTER_WF_TILE_BLOCK(tokens) ((2u * ((tokens) / 8u + 64u) + 7u * ((tokens) + BUSTER_WF_TILE_SLACK)) / 64u)
 
 typedef enum WfTableId
 {
 #define BUSTER_WF_X(name, cap, used, from1, slack, shift, least, most) WF_TABLE_##name,
     BUSTER_WF_TABLES(BUSTER_WF_X)
 #undef BUSTER_WF_X
-    // The capacity of these isn't kept, or is kept in another form.
     WF_TABLE_KEPT,
-    WF_TABLE_T1S = WF_TABLE_KEPT,
-    WF_TABLE_T1,
-    WF_TABLE_T1_LONG,
-    WF_TABLE_L2,
-    WF_TABLE_MEMBER_L1,
-    WF_TABLE_MEMBERS,
-    WF_TABLE_VFS_HT,
-    WF_TABLE_VFS,
-    WF_TABLE_HDR,
-    WF_TABLE_HDR_HT,
-    WF_TABLE_CUR_DIR,
-    WF_TABLE_CUR_DIR_PATH,
-    WF_TABLE_SWITCH_CASE,
-    WF_TABLE_ARRAY,
-    WF_TABLE_ARRAY_HT,
-    WF_TABLE_IDENT_BITS,
-    WF_TABLE_TMPL_BUF,
-    WF_TABLE_TILE,
-    WF_TABLE_TILE_RAW,
-    WF_TABLE_QFN,
-    WF_TABLE_QFN_PARAM,
-    WF_TABLE_I64,
-    WF_TABLE_F64,
-    WF_TABLE_ENUM_CONST,
-    WF_TABLE_UNDO,
-    WF_TABLE_SYM_DIRTY,
-    WF_TABLE_TAG_DIRTY,
-    WF_TABLE_FS_DIRTY,
-    WF_TABLE_PREDEF_SNAP,
-    WF_TABLE_TYPES,
-    WF_TABLE_CONSTANTS,
-    WF_TABLE_RO_STR,
+    WF_TABLE_BEFORE_FIXED = WF_TABLE_KEPT - 1,
+#define BUSTER_WF_X(name) WF_TABLE_##name,
+    BUSTER_WF_FIXED_TABLES(BUSTER_WF_X)
+#undef BUSTER_WF_X
     WF_TABLE_COUNT,
 } WfTableId;
 
@@ -132,9 +150,8 @@ BUSTER_WF_TABLES(BUSTER_WF_X)
 // Where a column can lie.
 typedef enum WfRegion : uint8_t
 {
-    WF_REGION_SLAB,  // 4 KiB pages that are there once they are touched
-    WF_REGION_SMALL,  // the slab's first pages, for the small tables of a small unit
-    WF_REGION_SHARED, // the huge page behind the source text, which a medium unit and a batch share with their headers
+    WF_REGION_SLAB,   // 4 KiB pages that are there once they are touched
+    WF_REGION_SHARED, // the memory behind the source text, which a unit compiled alone and a batch share with their headers
     WF_REGION_HOT,
     WF_REGION_WORK,
     WF_REGION_DENSE,
@@ -155,7 +172,6 @@ typedef enum WfClass : uint8_t
     WF_CLASS_TABLE,
     WF_CLASS_QFN,
     WF_CLASS_DIRTY,
-    WF_CLASS_FS_DIRTY,
     WF_CLASS_DENSE,
     WF_CLASS_RAW_BYTES,
     WF_CLASS_VFS,
@@ -243,15 +259,15 @@ typedef enum WfPlan
     X(UNDO, lazy_saved_locals, sizeof(WfBind), SLAB, 6)                          \
     X(SYM_DIRTY, sym_dirty_ids, sizeof(uint32_t), DIRTY, 6)                      \
     X(TAG_DIRTY, tag_dirty_ids, sizeof(uint32_t), DIRTY, 6)                      \
-    X(FS_DIRTY, bind_dirty_ids, sizeof(uint32_t), FS_DIRTY, 6)                   \
-    X(FS_DIRTY, ty_extra_dirty_ids, sizeof(uint32_t), FS_DIRTY, 6)               \
+    X(FS_DIRTY, bind_dirty_ids, sizeof(uint32_t), DIRTY, 6)                      \
+    X(FS_DIRTY, ty_extra_dirty_ids, sizeof(uint32_t), DIRTY, 6)                  \
     X(TAG_DIRTY, asm_dirty_ids, sizeof(uint32_t), DIRTY, 6)                      \
     X(TDATA, tdata, 1u, SLAB, 6)                                                 \
     X(DATA_RELOC, data_relocs, sizeof(WfObjReloc), DENSE, 6)                     \
     X(VFS, vfs_entries, sizeof(WfVfsEntry), VFS, 6)                              \
     X(PREDEF_SNAP, predef_snap, 64u, SNAP, 6)                                    \
     X(RODATA, rodata, 1u, SLAB, 6)                                               \
-    X(ELF_OUT, elf_out, 1u, SLAB, 12)                                            \
+    X(ELF_OUT, elf_slab_out, 1u, SLAB, 12)                                           \
     X(INL_DEF, inl_defs, sizeof(WfDeferredInline), DENSE, 6)                     \
     X(INL_PARAM, inl_param_ids, sizeof(uint32_t), SLAB, 6)                       \
     X(INL_PARAM, inl_param_types, sizeof(uint32_t), SLAB, 6)                     \
@@ -281,7 +297,10 @@ typedef enum WfPlan
     X(F64, f64_ld_hi, sizeof(uint16_t), SLAB, 6)                                 \
     X(TYPES, types, 4096u, SLAB, 12)                                             \
     X(CONSTANTS, constants, 4096u, SLAB, 12)                                     \
-    X(RO_STR, ro_str.slab_ctrl, 1u, SLAB, 12)
+    X(RO_STR, ro_str_memory, 1u, SLAB, 12)                                       \
+    X(TILE_BLOCK, tile_block, 64u, SLAB, 6)                                      \
+    X(SLICES, lazy_slices, 64u, SLAB, 6)                                         \
+    X(ELF_WINDOW, elf_window, 1u, SLAB, 6)
 
 typedef struct WfColumn WfColumn;
 struct WfColumn
@@ -323,33 +342,86 @@ _Static_assert(BUSTER_WF_COLUMN_COUNT <= 128u, "a bit each in wf_table_columns")
 BUSTER_WF_COLUMNS(BUSTER_WF_X)
 #undef BUSTER_WF_X
 
-static const WfRegion wf_plan_regions[WF_PLAN_COUNT][WF_CLASS_COUNT] = {
-#define BUSTER_WF_X(class, small, medium, medium_dense, plain, large, large_4m, unity, batch) \
-    [WF_PLAN_SMALL][WF_CLASS_##class] = WF_REGION_##small,                                    \
-    [WF_PLAN_MEDIUM][WF_CLASS_##class] = WF_REGION_##medium,                                  \
-    [WF_PLAN_MEDIUM_DENSE][WF_CLASS_##class] = WF_REGION_##medium_dense,                      \
-    [WF_PLAN_PLAIN][WF_CLASS_##class] = WF_REGION_##plain,                                    \
-    [WF_PLAN_LARGE][WF_CLASS_##class] = WF_REGION_##large,                                    \
-    [WF_PLAN_LARGE_4M][WF_CLASS_##class] = WF_REGION_##large_4m,                              \
-    [WF_PLAN_UNITY][WF_CLASS_##class] = WF_REGION_##unity,                                    \
-    [WF_PLAN_BATCH][WF_CLASS_##class] = WF_REGION_##batch,
-    // class, small, medium, medium_dense, plain, large, large_4m, unity, batch
-    BUSTER_WF_X(SLAB, SLAB, SLAB, SLAB, SLAB, SLAB, SLAB, SLAB, SLAB)
-    BUSTER_WF_X(HOT, SLAB, SHARED, SHARED, HOT, HOT, HOT, HOT, HOT)
-    BUSTER_WF_X(AUX, SLAB, SHARED, SHARED, HOT, HOT, HOT, HOT, HOT)
-    BUSTER_WF_X(L2, SLAB, SHARED, SHARED, SLAB, SLAB, SLAB, HOT, SHARED)
-    BUSTER_WF_X(T1_LONG, SLAB, SHARED, WORK, WORK, WORK, WORK, HOT, WORK)
-    BUSTER_WF_X(HDR, SLAB, SHARED, WORK, WORK, WORK, WORK, WORK, WORK)
-    BUSTER_WF_X(ARRAY, SLAB, SHARED, WORK, DENSE, DENSE, DENSE, DENSE, DENSE)
-    BUSTER_WF_X(TILE, SLAB, SLAB, WORK, WORK, WORK, WORK, WORK, WORK)
-    BUSTER_WF_X(TABLE, SMALL, SHARED, SHARED, DENSE, DENSE, DENSE, DENSE, DENSE)
-    BUSTER_WF_X(QFN, SLAB, SHARED, SHARED, DENSE, DENSE, DENSE, DENSE, DENSE)
-    BUSTER_WF_X(DIRTY, SLAB, SLAB, SLAB, SLAB, SLAB, SLAB, SLAB, DENSE)
-    BUSTER_WF_X(FS_DIRTY, SLAB, SHARED, SLAB, SLAB, SLAB, SLAB, SLAB, DENSE)
-    BUSTER_WF_X(DENSE, SLAB, SLAB, SLAB, DENSE, DENSE, DENSE, DENSE, DENSE)
-    BUSTER_WF_X(RAW_BYTES, SLAB, SLAB, SLAB, DENSE, DENSE, DENSE, SLAB, DENSE)
-    BUSTER_WF_X(VFS, SLAB, SLAB, SLAB, SLAB, SLAB, DENSE, SLAB, SLAB)
-    BUSTER_WF_X(SNAP, SLAB, SLAB, SLAB, DENSE, SLAB, SLAB, SLAB, SHARED)
+// How many entries each table starts with: X(table, small, medium, medium_dense, plain, large, large_4m, unity, batch), or the same under
+// every plan. Those of the first three hold what most such files need: of 220 programs of the c-testsuite, 96 files of musl and Lua's 33,
+// nine in ten.
+#define BUSTER_WF_CAPS(X, EVERY) \
+    X(IDENT, 512u, 3072u, 4608u, 16384u, 10240u, 20480u, 36864u, 16384u) \
+    X(MACRO, 320u, 2048u, 2560u, 5632u, 4608u, 6144u, 10240u, 5632u) \
+    X(STR_POOL, 8u << 10, 24u << 10, 32u << 10, 196u << 10, 96u << 10, 128u << 10, 512u << 10, 196u << 10) \
+    X(RELOC, 48u, 256u, 512u, 3072u, 8192u, 16384u, 24576u, 3072u) \
+    X(DATA_RELOC, 16u, 64u, 128u, 512u, 1024u, 2048u, 10240u, 512u) \
+    X(PATCH, 48u, 240u, 1008u, 4096u, 4096u, 12288u, 12288u, 4096u) \
+    X(SYM, 32u, 128u, 256u, 1024u, 2048u, 4096u, 4096u, 1024u) \
+    X(FN_SIG, 8u, 32u, 64u, 512u, 512u, 1024u, 3584u, 512u) \
+    X(LAZY_PROTO, 16u, 256u, 512u, 2048u, 2048u, 4096u, 12288u, 2048u) \
+    X(STRUCT, 16u, 64u, 128u, 512u, 512u, 512u, 3072u, 512u) \
+    X(STRUCT_FIELD, 32u, 128u, 384u, 1024u, 1024u, 4096u, 9216u, 1024u) \
+    X(PP_TOK, 256u, 1024u, 4096u, 16384u, 8192u, 16384u, 90112u, 16384u) \
+    X(LAZY_TOK, 64u, 256u, 1024u, 8192u, 16384u, 40960u, 118784u, 8192u) \
+    X(PP_TMPL, 8u, 64u, 128u, 256u, 256u, 512u, 1024u, 256u) \
+    X(PP_BC, 32u, 256u, 1024u, 2048u, 2048u, 4096u, 8192u, 2048u) \
+    X(PP_PLAN_DEP, 32u, 256u, 1024u, 2048u, 2048u, 4096u, 8192u, 2048u) \
+    X(LABEL_OFF, 128u, 1024u, 4096u, BUSTER_WF_LABEL_OFF_CAP, BUSTER_WF_LABEL_OFF_CAP, BUSTER_WF_LABEL_OFF_CAP, BUSTER_WF_LABEL_OFF_CAP, BUSTER_WF_LABEL_OFF_CAP) \
+    X(INL_DEF, 8u, 64u, 64u, 256u, 256u, 256u, 8192u, 256u) \
+    X(INL_TOK, 4194304u, 4194304u, 4194304u, 4096u, 4096u, 4096u, 4194304u, 4096u) \
+    X(T1S, 64u, 1024u, 2048u, 1u << 12, 1u << 12, 1u << 12, 1u << 13, 1u << 12) \
+    X(T1, 64u, 2048u, 2048u, 1u << 14, 1u << 14, 1u << 14, 1u << 15, 1u << 14) \
+    X(T1_LONG, 64u, 256u, 512u, BUSTER_WF_T1L_SIZE, BUSTER_WF_T1L_SIZE, BUSTER_WF_T1L_SIZE, BUSTER_WF_T1L_UNITY_SIZE, BUSTER_WF_T1L_SIZE) \
+    X(L2, 64u, 256u, 512u, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS) \
+    X(MEMBERS, 64u, 512u, 1024u, BUSTER_WF_MEMB_SETS, BUSTER_WF_MEMB_SETS, BUSTER_WF_MEMB_SETS, BUSTER_WF_MEMB_SETS, BUSTER_WF_MEMB_SETS) \
+    EVERY(MEMBER_L1, BUSTER_WF_MEMB_L1_SIZE) \
+    EVERY(VFS_HT, BUSTER_WF_VFS_HT_SIZE) \
+    X(VFS, 16u, 128u, 256u, BUSTER_WF_MAX_VFS_HDRS, BUSTER_WF_MAX_VFS_HDRS, BUSTER_WF_MAX_VFS_HDRS, BUSTER_WF_MAX_VFS_HDRS, BUSTER_WF_MAX_VFS_HDRS) \
+    EVERY(HDR, BUSTER_WF_MAX_HDR_CACHE) \
+    EVERY(HDR_HT, BUSTER_WF_HDR_HT_SIZE) \
+    EVERY(CUR_DIR, BUSTER_WF_CUR_DIR_SLOTS) \
+    EVERY(CUR_DIR_PATH, BUSTER_WF_CUR_DIR_SLOTS * BUSTER_WF_CUR_DIR_PATH_MAX) \
+    X(SWITCH_CASE, 16u, 64u, 128u, 2048u, 2048u, 2048u, 2048u, 2048u) \
+    X(ARRAY, 16u, 64u, 128u, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS) \
+    EVERY(ARRAY_HT, BUSTER_WF_ARRAY_SLOTS) \
+    EVERY(IDENT_BITS, BUSTER_WF_MAX_IDENTS / 64u) \
+    EVERY(TMPL_BUF, 2u) \
+    EVERY(TILE, sizeof(WfTileMemory) / 64u) \
+    EVERY(TILE_RAW, BUSTER_WF_TILE_RAW_BYTES / 64u) \
+    X(TILE_BLOCK, BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_SMALL), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_MEDIUM), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_DENSE), 0u, 0u, 0u, 0u, 0u) \
+    X(SLICES, sizeof(WfTileSlices) / 64u, sizeof(WfTileSlices) / 64u, sizeof(WfTileSlices) / 64u, 0u, 0u, 0u, 0u, 0u) \
+    X(ELF_WINDOW, 16u << 10, 48u << 10, 80u << 10, 0u, 0u, 0u, 0u, 0u) \
+    X(QFN, 8u, 64u, 128u, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN) \
+    X(QFN_PARAM, 256u, 1024u, 1024u, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS) \
+    X(I64, 32u, 48u, 64u, BUSTER_WF_MAX_I64_POOL, BUSTER_WF_MAX_I64_POOL, BUSTER_WF_MAX_I64_POOL, BUSTER_WF_MAX_I64_POOL, BUSTER_WF_MAX_I64_POOL) \
+    X(F64, 24u, 32u, 48u, BUSTER_WF_MAX_F64_POOL, BUSTER_WF_MAX_F64_POOL, BUSTER_WF_MAX_F64_POOL, BUSTER_WF_MAX_F64_POOL, BUSTER_WF_MAX_F64_POOL) \
+    X(ENUM_CONST, 16u, 64u, 64u, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL) \
+    EVERY(UNDO, BUSTER_WF_MAX_UNDO + BUSTER_WF_MAX_TAG_UNDO) \
+    EVERY(SYM_DIRTY, 2048u) \
+    EVERY(TAG_DIRTY, 1024u) \
+    EVERY(FS_DIRTY, 4098u) /* wf_fs_note_dirty writes the slot of a full list's count too, 4,096 or 4,097 */ \
+    EVERY(PREDEF_SNAP, sizeof(WfPredefSnap) / 64u) \
+    EVERY(TYPES, sizeof(WfTypeTables) / 4096u) \
+    EVERY(CONSTANTS, sizeof(WfConstTables) / 4096u) \
+    EVERY(RO_STR, BUSTER_WF_RO_STR_SLAB_BYTES) \
+    EVERY(INL_PARAM, 262144u) \
+    EVERY(PP_PARAM, 131072u) \
+    EVERY(PP_HS, BUSTER_WF_PP_HS_CAP) \
+    EVERY(PP_FLAT_DEP, 65536u) \
+    EVERY(PP_WORK, BUSTER_WF_PP_WORK_CAP) \
+    EVERY(PP_SPILL, 262144u) \
+    EVERY(DATA, BUSTER_WF_DATA_CAP) \
+    EVERY(RODATA, 8u << 20) \
+    EVERY(TDATA, 256u << 10) \
+    EVERY(RAW_BYTES, 4096u) \
+    EVERY(RAW_BYTE_BUF, 8u << 20) \
+    /* A batch's lies behind its shared huge page (wf_engine_init_ex). */ \
+    X(ELF_OUT, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, 0u)
+
+enum
+{
+#define BUSTER_WF_X(table, small, medium, medium_dense, plain, large, large_4m, unity, batch) \
+    WF_CAP_SMALL_##table = (small),                                                           \
+    WF_CAP_MEDIUM_##table = (medium),                                                         \
+    WF_CAP_DENSE_##table = (medium_dense),
+#define BUSTER_WF_EVERY(table, n) BUSTER_WF_X(table, n, n, n, n, n, n, n, n)
+    BUSTER_WF_CAPS(BUSTER_WF_X, BUSTER_WF_EVERY)
 #undef BUSTER_WF_X
 };
 
@@ -363,76 +435,270 @@ static const uint32_t wf_plan_caps[WF_PLAN_COUNT][WF_TABLE_COUNT] = {
     [WF_PLAN_LARGE_4M][WF_TABLE_##table] = (large_4m),                                        \
     [WF_PLAN_UNITY][WF_TABLE_##table] = (unity),                                              \
     [WF_PLAN_BATCH][WF_TABLE_##table] = (batch),
-    // table, small, medium, medium_dense, plain, large, large_4m, unity, batch
-    BUSTER_WF_X(IDENT, 1024u, 4096u, 4608u, 16384u, 10240u, 20480u, 36864u, 16384u)
-    BUSTER_WF_X(MACRO, 512u, 2048u, 2560u, 5632u, 4608u, 6144u, 10240u, 5632u)
-    BUSTER_WF_X(STR_POOL, 16u << 10, 32u << 10, 48u << 10, 196u << 10, 96u << 10, 128u << 10, 512u << 10, 196u << 10)
-    BUSTER_WF_X(RELOC, 512u, 1024u, 1024u, 3072u, 8192u, 16384u, 24576u, 3072u)
-    BUSTER_WF_X(DATA_RELOC, 131072u, 131072u, 131072u, 512u, 1024u, 2048u, 10240u, 512u)
-    BUSTER_WF_X(PATCH, 512u, 1024u, 1024u, 4096u, 4096u, 12288u, 12288u, 4096u)
-    BUSTER_WF_X(SYM, 256u, 512u, 512u, 1024u, 2048u, 4096u, 4096u, 1024u)
-    BUSTER_WF_X(FN_SIG, 128u, 256u, 256u, 512u, 512u, 1024u, 3584u, 512u)
-    BUSTER_WF_X(LAZY_PROTO, 256u, 512u, 512u, 2048u, 2048u, 4096u, 12288u, 2048u)
-    BUSTER_WF_X(STRUCT, 128u, 256u, 256u, 512u, 512u, 512u, 3072u, 512u)
-    BUSTER_WF_X(STRUCT_FIELD, 256u, 512u, 512u, 1024u, 1024u, 4096u, 9216u, 1024u)
-    BUSTER_WF_X(PP_TOK, 2048u, 4096u, 16384u, 16384u, 8192u, 16384u, 90112u, 16384u)
-    BUSTER_WF_X(LAZY_TOK, 2048u, 4096u, 8192u, 8192u, 16384u, 40960u, 118784u, 8192u)
-    BUSTER_WF_X(PP_TMPL, 256u, 512u, 1024u, 256u, 256u, 512u, 1024u, 256u)
-    BUSTER_WF_X(PP_BC, 1024u, 4096u, 8192u, 2048u, 2048u, 4096u, 8192u, 2048u)
-    BUSTER_WF_X(PP_PLAN_DEP, 1024u, 2048u, 4096u, 2048u, 2048u, 4096u, 8192u, 2048u)
-    BUSTER_WF_X(LABEL_OFF, 4096u, 4096u, 4096u, BUSTER_WF_LABEL_OFF_CAP, BUSTER_WF_LABEL_OFF_CAP, BUSTER_WF_LABEL_OFF_CAP, BUSTER_WF_LABEL_OFF_CAP, BUSTER_WF_LABEL_OFF_CAP)
-    BUSTER_WF_X(INL_DEF, 65536u, 65536u, 65536u, 256u, 256u, 256u, 8192u, 256u)
-    BUSTER_WF_X(INL_TOK, 4194304u, 4194304u, 4194304u, 4096u, 4096u, 4096u, 4194304u, 4096u)
-    // 1 KiB of sets each cost a small unit less than their conflicts; a tile of 49,152 tokens needs the large ones.
-    BUSTER_WF_X(T1S, 1u << 10, 1u << 11, 1u << 11, 1u << 12, 1u << 12, 1u << 12, 1u << 13, 1u << 12)
-    BUSTER_WF_X(T1, 1u << 9, 1u << 11, 1u << 11, 1u << 14, 1u << 14, 1u << 14, 1u << 15, 1u << 14)
-    BUSTER_WF_X(T1_LONG, 512u, 512u, 512u, BUSTER_WF_T1L_SIZE, BUSTER_WF_T1L_SIZE, BUSTER_WF_T1L_SIZE, BUSTER_WF_T1L_UNITY_SIZE, BUSTER_WF_T1L_SIZE)
-    BUSTER_WF_X(L2, 512u, 512u, 512u, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS, BUSTER_WF_L2_SETS)
-    BUSTER_WF_X(MEMBERS, 1024u, 1024u, 1024u, BUSTER_WF_MEMB_SETS, BUSTER_WF_MEMB_SETS, BUSTER_WF_MEMB_SETS, BUSTER_WF_MEMB_SETS, BUSTER_WF_MEMB_SETS)
-#define BUSTER_WF_EVERY(table, n) BUSTER_WF_X(table, n, n, n, n, n, n, n, n)
-    BUSTER_WF_EVERY(MEMBER_L1, BUSTER_WF_MEMB_L1_SIZE)
-    BUSTER_WF_EVERY(VFS_HT, BUSTER_WF_VFS_HT_SIZE)
-    BUSTER_WF_EVERY(VFS, BUSTER_WF_MAX_VFS_HDRS)
-    BUSTER_WF_EVERY(HDR, BUSTER_WF_MAX_HDR_CACHE)
-    BUSTER_WF_EVERY(HDR_HT, BUSTER_WF_HDR_HT_SIZE)
-    BUSTER_WF_EVERY(CUR_DIR, BUSTER_WF_CUR_DIR_SLOTS)
-    BUSTER_WF_EVERY(CUR_DIR_PATH, BUSTER_WF_CUR_DIR_SLOTS * BUSTER_WF_CUR_DIR_PATH_MAX)
-    BUSTER_WF_EVERY(SWITCH_CASE, 2048u)
-    BUSTER_WF_EVERY(ARRAY, BUSTER_WF_MAX_ARRAYS)
-    BUSTER_WF_EVERY(ARRAY_HT, BUSTER_WF_ARRAY_SLOTS)
-    BUSTER_WF_EVERY(IDENT_BITS, BUSTER_WF_MAX_IDENTS / 64u)
-    BUSTER_WF_EVERY(TMPL_BUF, 2u)
-    BUSTER_WF_EVERY(TILE, sizeof(WfTileMemory) / 64u)
-    BUSTER_WF_EVERY(TILE_RAW, BUSTER_WF_TILE_RAW_BYTES / 64u)
-    BUSTER_WF_EVERY(QFN, BUSTER_WF_MAX_QFN)
-    BUSTER_WF_EVERY(QFN_PARAM, BUSTER_WF_MAX_QFN_PARAMS)
-    BUSTER_WF_EVERY(I64, BUSTER_WF_MAX_I64_POOL)
-    BUSTER_WF_EVERY(F64, BUSTER_WF_MAX_F64_POOL)
-    BUSTER_WF_EVERY(ENUM_CONST, BUSTER_WF_MAX_ENUM_POOL)
-    BUSTER_WF_EVERY(UNDO, BUSTER_WF_MAX_UNDO + BUSTER_WF_MAX_TAG_UNDO)
-    BUSTER_WF_EVERY(SYM_DIRTY, 2048u)
-    BUSTER_WF_EVERY(TAG_DIRTY, 1024u)
-    BUSTER_WF_EVERY(FS_DIRTY, 4098u) // wf_fs_note_dirty writes the slot of a full list's count too, 4,096 or 4,097
-    BUSTER_WF_EVERY(PREDEF_SNAP, sizeof(WfPredefSnap) / 64u)
-    BUSTER_WF_EVERY(TYPES, sizeof(WfTypeTables) / 4096u)
-    BUSTER_WF_EVERY(CONSTANTS, sizeof(WfConstTables) / 4096u)
-    BUSTER_WF_EVERY(RO_STR, BUSTER_WF_RO_STR_SLAB_BYTES)
-    BUSTER_WF_EVERY(INL_PARAM, 262144u)
-    BUSTER_WF_EVERY(PP_PARAM, 131072u)
-    BUSTER_WF_EVERY(PP_HS, BUSTER_WF_PP_HS_CAP)
-    BUSTER_WF_EVERY(PP_FLAT_DEP, 65536u)
-    BUSTER_WF_EVERY(PP_WORK, BUSTER_WF_PP_WORK_CAP)
-    BUSTER_WF_EVERY(PP_SPILL, 262144u)
-    BUSTER_WF_EVERY(DATA, BUSTER_WF_DATA_CAP)
-    BUSTER_WF_EVERY(RODATA, 8u << 20)
-    BUSTER_WF_EVERY(TDATA, 256u << 10)
-    BUSTER_WF_EVERY(RAW_BYTES, 4096u)
-    BUSTER_WF_EVERY(RAW_BYTE_BUF, 8u << 20)
-    // A batch's lies behind its shared huge page (wf_engine_init_ex).
-    BUSTER_WF_X(ELF_OUT, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, BUSTER_WF_ELF_OUT_BYTES, 0u)
+    BUSTER_WF_CAPS(BUSTER_WF_X, BUSTER_WF_EVERY)
 #undef BUSTER_WF_EVERY
 #undef BUSTER_WF_X
 };
+
+enum
+{
+#define BUSTER_WF_X(name, cap, used, from1, slack, shift, least, most) WF_SLACK_##name = (slack),
+    BUSTER_WF_TABLES(BUSTER_WF_X)
+#undef BUSTER_WF_X
+#define BUSTER_WF_X(name) WF_SLACK_##name = 0,
+    BUSTER_WF_FIXED_TABLES(BUSTER_WF_X)
+#undef BUSTER_WF_X
+#define BUSTER_WF_X(table, field, bytes, class, align) WF_BYTES_##field = (bytes),
+    BUSTER_WF_COLUMNS(BUSTER_WF_X)
+#undef BUSTER_WF_X
+};
+
+// What a unit that is compiled alone has side by side, in this order: first what each unit writes, then what the first macro asks for,
+// then what is used here and there. So a small unit, whose pages are of 4 KiB, touches few of them.
+#define BUSTER_WF_FRONT_COLUMNS(X) \
+    X(STR_POOL, str_pool)            \
+    X(IDENT, ident_str_off)          \
+    X(IDENT, ident_str_len)          \
+    X(IDENT, binds)                  \
+    X(IDENT, ident_ty_extra)         \
+    X(IDENT, ident_sym_idx)          \
+    X(IDENT, ident_asm_off)          \
+    X(IDENT, tag_struct_id)          \
+    X(IDENT, fn_proto_idx)           \
+    X(SYM, syms)                     \
+    X(SYM, sym_remap)                \
+    X(RELOC, relocs)                 \
+    X(LABEL_OFF, label_off)          \
+    X(PATCH, patches)                \
+    X(STRUCT, structs)               \
+    X(STRUCT, lazy_structs)          \
+    X(STRUCT_FIELD, struct_fields)   \
+    X(ARRAY, arr_info)               \
+    X(ARRAY, arr_ht_slots)           \
+    X(QFN, qfn)                      \
+    X(QFN_PARAM, qfn_pids)           \
+    X(QFN_PARAM, qfn_ptys)           \
+    X(FN_SIG, fn_sigs)               \
+    X(LAZY_PROTO, lazy_protos)       \
+    X(INL_DEF, inl_defs)             \
+    X(DATA_RELOC, data_relocs)       \
+    X(ENUM_CONST, enum_const_pool)   \
+    X(SWITCH_CASE, switch_cases)     \
+    X(TILE_BLOCK, tile_block)        \
+    X(T1S, t1s_sets)                 \
+    X(ELF_WINDOW, elf_window)        \
+    X(IDENT, macro_of_ident)         \
+    X(IDENT, ident_mac_ver)          \
+    X(IDENT, mac_fast_id)            \
+    X(MACRO, macros)                 \
+    X(MACRO, mac_fast)               \
+    X(MACRO, macro_def_hash)         \
+    X(MACRO, macro_ident_id)         \
+    X(MACRO, macro_flat_dep)         \
+    X(MACRO, macro_pdep)             \
+    X(I64, i64_pool)                 \
+    X(I64, i64_src)                  \
+    X(I64, i64_type)                 \
+    X(I64, i64_is_ll)                \
+    X(F64, f64_pool)                 \
+    X(F64, f64_src)                  \
+    X(F64, f64_kind)                 \
+    X(F64, f64_ld_hi)                \
+    X(PP_TOK, pp_tok_kind)           \
+    X(PP_TOK, pp_tok_len)            \
+    X(PP_TOK, pp_tok_flags)          \
+    X(PP_TOK, pp_tok_data)           \
+    X(PP_PLAN_DEP, pp_plan_deps)     \
+    X(PP_TMPL, pp_tmpls)             \
+    X(PP_BC, pp_bc)                  \
+    X(LAZY_TOK, lazy_tok_k)          \
+    X(LAZY_TOK, lazy_tok_d)          \
+    X(SLICES, lazy_slices)           \
+    X(T1, t1_sets)                   \
+    X(L2, l2_idents)                 \
+    X(T1_LONG, t1_long)              \
+    X(MEMBERS, members)              \
+    X(MEMBER_L1, member_l1)          \
+    X(ARRAY_HT, arr_ht)              \
+    X(IDENT_BITS, pp_plan_dep_bits)  \
+    X(TMPL_BUF, pp_tmpl_buf)         \
+    X(UNDO, lazy_saved_locals)       \
+    X(VFS, vfs_entries)              \
+    X(VFS_HT, vfs_ht)                \
+    X(VFS_HT, vfs_ino_ht)            \
+    X(HDR, hdr_cache)                \
+    X(HDR_HT, hdr_ino_ht)            \
+    X(HDR, hdr_ino_slots)            \
+    X(HDR_HT, hdr_ang_ht)            \
+    X(HDR, hdr_ang_slots)            \
+    X(CUR_DIR, cur_dir_blooms)       \
+    X(CUR_DIR_PATH, cur_dir_paths)
+
+// The rest of its columns. They start with room for everything, each in pages of its own.
+#define BUSTER_WF_RESERVE_COLUMNS(X) \
+    X(RODATA, rodata)                \
+    X(DATA, data_sec)                \
+    X(PP_WORK, pp_work_in)           \
+    X(PP_WORK, pp_work_out)          \
+    X(PP_HS, pp_hs_pool)             \
+    X(PP_FLAT_DEP, pp_flat_deps)     \
+    X(TYPES, types)                  \
+    X(CONSTANTS, constants)          \
+    X(TILE, tile_memory)             \
+    X(PP_PARAM, pp_param_ids)        \
+    X(PP_SPILL, pp_spill)            \
+    X(TILE_RAW, tile_raw)            \
+    X(RAW_BYTES, raw_bytes)          \
+    X(RAW_BYTE_BUF, raw_byte_buf)    \
+    X(TILE, lazy_tile_memory)        \
+    X(SYM_DIRTY, sym_dirty_ids)      \
+    X(TAG_DIRTY, tag_dirty_ids)      \
+    X(FS_DIRTY, bind_dirty_ids)      \
+    X(FS_DIRTY, ty_extra_dirty_ids)  \
+    X(TAG_DIRTY, asm_dirty_ids)      \
+    X(TDATA, tdata)                  \
+    X(PREDEF_SNAP, predef_snap)      \
+    X(ELF_OUT, elf_slab_out)         \
+    X(INL_PARAM, inl_param_ids)      \
+    X(INL_PARAM, inl_param_types)    \
+    X(INL_TOK, inl_data)             \
+    X(INL_TOK, inl_kind)             \
+    X(RO_STR, ro_str_memory)
+
+#define BUSTER_WF_FRONT_STACK_BYTES 65536u
+#define BUSTER_WF_FRONT_BYTES (UINT32_C(8) << 20)
+#define BUSTER_WF_FRONT_SLAB_BYTES (UINT32_C(96) << 20)
+// The two as the first three plans have them, so that the compiler adds up where each column lies.
+#define BUSTER_WF_X(plan, table, field) _Alignas(64) uint8_t field[((size_t)WF_CAP_##plan##_##table + WF_SLACK_##table) * WF_BYTES_##field];
+typedef struct WfFrontSmall WfFrontSmall;
+struct WfFrontSmall
+{
+#define BUSTER_WF_Y(table, field) BUSTER_WF_X(SMALL, table, field)
+    BUSTER_WF_FRONT_COLUMNS(BUSTER_WF_Y)
+#undef BUSTER_WF_Y
+};
+typedef struct WfFrontMedium WfFrontMedium;
+struct WfFrontMedium
+{
+#define BUSTER_WF_Y(table, field) BUSTER_WF_X(MEDIUM, table, field)
+    BUSTER_WF_FRONT_COLUMNS(BUSTER_WF_Y)
+#undef BUSTER_WF_Y
+};
+typedef struct WfFrontDense WfFrontDense;
+struct WfFrontDense
+{
+#define BUSTER_WF_Y(table, field) BUSTER_WF_X(DENSE, table, field)
+    BUSTER_WF_FRONT_COLUMNS(BUSTER_WF_Y)
+#undef BUSTER_WF_Y
+};
+#undef BUSTER_WF_X
+typedef struct WfReserve WfReserve;
+struct WfReserve
+{
+#define BUSTER_WF_Y(table, field) _Alignas(4096) uint8_t field[((size_t)WF_CAP_SMALL_##table + WF_SLACK_##table) * WF_BYTES_##field];
+    BUSTER_WF_RESERVE_COLUMNS(BUSTER_WF_Y)
+#undef BUSTER_WF_Y
+};
+#define BUSTER_WF_Y(table, field) \
+    _Static_assert(WF_CAP_SMALL_##table == WF_CAP_MEDIUM_##table && WF_CAP_SMALL_##table == WF_CAP_DENSE_##table, #field " is the same under each");
+BUSTER_WF_RESERVE_COLUMNS(BUSTER_WF_Y)
+#undef BUSTER_WF_Y
+_Static_assert(BUSTER_WF_FRONT_STACK_BYTES + sizeof(WfEngine) + sizeof(WfFrontMedium) <= BUSTER_WF_HUGE_PAGE * 7u / 8u, "a huge page has room for headers");
+_Static_assert(BUSTER_WF_FRONT_STACK_BYTES + sizeof(WfEngine) + sizeof(WfFrontDense) <= BUSTER_WF_HUGE_PAGE, "the tables start in one huge page");
+
+// Where the engine keeps the address of each, in eights, and where each is under each plan.
+static const uint16_t wf_front_fields[] = {
+#define BUSTER_WF_Y(table, field) (uint16_t)(offsetof(WfEngine, field) / 8u),
+    BUSTER_WF_FRONT_COLUMNS(BUSTER_WF_Y)
+};
+static const uint16_t wf_reserve_fields[] = {
+    BUSTER_WF_RESERVE_COLUMNS(BUSTER_WF_Y)
+#undef BUSTER_WF_Y
+};
+#define BUSTER_WF_FRONT_COLUMN_COUNT ((uint32_t)(sizeof(wf_front_fields) / sizeof(wf_front_fields[0])))
+#define BUSTER_WF_RESERVE_COLUMN_COUNT ((uint32_t)(sizeof(wf_reserve_fields) / sizeof(wf_reserve_fields[0])))
+static const uint32_t wf_front_places[3][BUSTER_WF_FRONT_COLUMN_COUNT] = {
+    [WF_PLAN_SMALL] = {
+#define BUSTER_WF_Y(table, field) (uint32_t)offsetof(WfFrontSmall, field),
+        BUSTER_WF_FRONT_COLUMNS(BUSTER_WF_Y)
+#undef BUSTER_WF_Y
+    },
+    [WF_PLAN_MEDIUM] = {
+#define BUSTER_WF_Y(table, field) (uint32_t)offsetof(WfFrontMedium, field),
+        BUSTER_WF_FRONT_COLUMNS(BUSTER_WF_Y)
+#undef BUSTER_WF_Y
+    },
+    [WF_PLAN_MEDIUM_DENSE] = {
+#define BUSTER_WF_Y(table, field) (uint32_t)offsetof(WfFrontDense, field),
+        BUSTER_WF_FRONT_COLUMNS(BUSTER_WF_Y)
+#undef BUSTER_WF_Y
+    },
+};
+static const uint32_t wf_reserve_places[BUSTER_WF_RESERVE_COLUMN_COUNT] = {
+#define BUSTER_WF_Y(table, field) (uint32_t)offsetof(WfReserve, field),
+    BUSTER_WF_RESERVE_COLUMNS(BUSTER_WF_Y)
+#undef BUSTER_WF_Y
+};
+// The memory of a process that compiles one file: what it touches lies here side by side. The first 2 MiB are one huge page if the unit
+// has headers (wf_static_front_open_cold), else 4 KiB pages. The compile's stack has the first bytes, and goes on below them
+// (WfFrontBelow) in a unit that needs more. Behind the engine stand the tables as they start, and then, in the order in which the unit
+// needs them, the text of its headers and what has outgrown its first place (wf_vfs_arena_alloc_cold). The tables that start with room for
+// everything are the end. So it maps nothing of its own.
+typedef struct WfStaticFront WfStaticFront;
+struct WfStaticFront
+{
+    uint8_t stack[BUSTER_WF_FRONT_STACK_BYTES];
+    WfEngine eng;
+    _Alignas(64) uint8_t rest[BUSTER_WF_FRONT_BYTES - BUSTER_WF_FRONT_STACK_BYTES - ((sizeof(WfEngine) + 63u) & ~(size_t)63)];
+    WfReserve reserve;
+    uint8_t slab[BUSTER_WF_FRONT_SLAB_BYTES]; // for what few units ask for
+};
+_Static_assert(offsetof(WfStaticFront, reserve) == BUSTER_WF_FRONT_BYTES, "whole pages");
+
+// What lies right below WfStaticFront: the main file's text, and room for the stack, which costs nothing until it is used: as much as
+// wf_stack_room_cold gives a main thread whose limit can be raised. It is an object of its own because clang gives an address that is
+// 16 MiB or more behind its symbol a register instead of a displacement: the engine has to be near the front of its object.
+typedef struct WfFrontBelow WfFrontBelow;
+struct WfFrontBelow
+{
+    uint8_t src_head[BUSTER_WF_HUGE_PAGE];
+    uint8_t stack[BUSTER_WF_STACK_RAISED];
+};
+_Static_assert(sizeof(WfFrontBelow) % BUSTER_WF_HUGE_PAGE == 0u, "the front stands right behind it");
+
+static inline WfStaticFront* wf_static_front_of(WfEngine* eng)
+{
+    return (WfStaticFront*)((uint8_t*)eng - offsetof(WfStaticFront, eng));
+}
+
+// Of the plans with memory of their own for the different uses of tables.
+static const WfRegion wf_plan_regions[WF_PLAN_COUNT][WF_CLASS_COUNT] = {
+#define BUSTER_WF_X(class, plain, large, large_4m, unity, batch) \
+    [WF_PLAN_PLAIN][WF_CLASS_##class] = WF_REGION_##plain,                                    \
+    [WF_PLAN_LARGE][WF_CLASS_##class] = WF_REGION_##large,                                    \
+    [WF_PLAN_LARGE_4M][WF_CLASS_##class] = WF_REGION_##large_4m,                              \
+    [WF_PLAN_UNITY][WF_CLASS_##class] = WF_REGION_##unity,                                    \
+    [WF_PLAN_BATCH][WF_CLASS_##class] = WF_REGION_##batch,
+    // class, plain, large, large_4m, unity, batch
+    BUSTER_WF_X(SLAB, SLAB, SLAB, SLAB, SLAB, SLAB)
+    BUSTER_WF_X(HOT, HOT, HOT, HOT, HOT, HOT)
+    BUSTER_WF_X(AUX, HOT, HOT, HOT, HOT, HOT)
+    BUSTER_WF_X(L2, SLAB, SLAB, SLAB, HOT, SHARED)
+    BUSTER_WF_X(T1_LONG, WORK, WORK, WORK, HOT, WORK)
+    BUSTER_WF_X(HDR, WORK, WORK, WORK, WORK, WORK)
+    BUSTER_WF_X(ARRAY, DENSE, DENSE, DENSE, DENSE, DENSE)
+    BUSTER_WF_X(TILE, WORK, WORK, WORK, WORK, WORK)
+    BUSTER_WF_X(TABLE, DENSE, DENSE, DENSE, DENSE, DENSE)
+    BUSTER_WF_X(QFN, DENSE, DENSE, DENSE, DENSE, DENSE)
+    BUSTER_WF_X(DIRTY, SLAB, SLAB, SLAB, SLAB, DENSE)
+    BUSTER_WF_X(DENSE, DENSE, DENSE, DENSE, DENSE, DENSE)
+    BUSTER_WF_X(RAW_BYTES, DENSE, DENSE, DENSE, SLAB, DENSE)
+    BUSTER_WF_X(VFS, SLAB, SLAB, DENSE, SLAB, SLAB)
+    BUSTER_WF_X(SNAP, DENSE, SLAB, SLAB, SLAB, SHARED)
+#undef BUSTER_WF_X
+};
+
+_Static_assert(BUSTER_WF_FRONT_COLUMN_COUNT + BUSTER_WF_RESERVE_COLUMN_COUNT == BUSTER_WF_COLUMN_COUNT, "each column is in one of the lists");
 _Static_assert(sizeof(WfTileMemory) % 64u == 0u && BUSTER_WF_TILE_RAW_BYTES % 64u == 0u && sizeof(WfPredefSnap) % 64u == 0u &&
                    sizeof(WfTypeTables) % 4096u == 0u && sizeof(WfConstTables) % 4096u == 0u, "whole elements");
 
@@ -455,12 +721,20 @@ static inline __uint128_t wf_table_columns(uint32_t table)
     return result;
 }
 
-// Memory for something that has outgrown its place: in huge pages where the engine has them.
+BUSTER_WF_WARM_FE static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t align);
+
+// Memory for something that has outgrown its place: that of the headers' text in a unit that is compiled alone, which is a huge page
+// that it has anyway, or lies next to what it touches; or the engine's huge pages, where it has them.
 BUSTER_WF_COLD
 static void* wf_grow_alloc_cold(WfEngine* eng, uint64_t bytes)
 {
     void* result = NULL;
-    if (eng->use_dense_huge)
+    if (eng->grow_in_front && bytes <= BUSTER_WF_FRONT_BYTES / 4u)
+    {
+        const uint32_t at = wf_vfs_arena_alloc_cold(eng, (uint32_t)bytes, 64u);
+        result = at != 0u ? eng->src_arena + at : NULL;
+    }
+    else if (eng->use_dense_huge)
     {
         if (eng->grow_slab.base == NULL)
         {
@@ -515,7 +789,7 @@ static bool wf_grow_cold(WfEngine* eng, WfTableId table, uint32_t need)
     if (ok)
     {
         uint32_t new_cap = old_cap << t->shift;
-        new_cap = new_cap < t->least ? t->least : new_cap;
+        new_cap = new_cap < t->least && !eng->grow_in_front ? t->least : new_cap;
         while (new_cap < need)
         {
             new_cap *= 2u;
@@ -564,6 +838,131 @@ static bool wf_grow_inl_cold(WfEngine* eng, uint32_t min_defs, uint32_t min_toks
         }
     }
     return ok;
+}
+
+// Room in the queue of functions for one more with as many parameters as any has, or false when it is full and has to be emptied.
+BUSTER_WF_COLD
+static bool wf_grow_qfn_cold(WfEngine* eng)
+{
+    return (eng->qfn_count < eng->qfn_cap || wf_grow_cold(eng, WF_TABLE_QFN, eng->qfn_count + 1u)) &&
+           (eng->qfn_pused + BUSTER_WF_MAX_PARAMS <= eng->qfn_param_cap || wf_grow_cold(eng, WF_TABLE_QFN_PARAM, eng->qfn_pused + BUSTER_WF_MAX_PARAMS));
+}
+
+// The columns of a tile that starts small are one block: the masks, the kinds, the lengths or depths of braces, the depths of
+// parentheses or raw kinds, and the data, for CAP tokens each, a multiple of 512.
+static inline uint32_t wf_plan_tile_tokens(WfPlan plan)
+{
+    return plan == WF_PLAN_SMALL ? BUSTER_WF_TILE_SMALL : (plan == WF_PLAN_MEDIUM ? BUSTER_WF_TILE_MEDIUM : BUSTER_WF_TILE_DENSE);
+}
+
+static inline uint64_t wf_tile_block_bytes(uint32_t cap)
+{
+    return (uint64_t)BUSTER_WF_TILE_BLOCK(cap) * 64u;
+}
+
+// Moves the columns of TILE, for whichever use each is in now, to a block or, without one, to those of MEMORY.
+static void wf_tile_move(WfTile* tile, uint32_t cap, uint8_t* block, WfTileMemory* memory)
+{
+    const uint64_t mask_bytes = (uint64_t)cap / 8u + 64u;
+    const uint64_t column = (uint64_t)cap + BUSTER_WF_TILE_SLACK;
+    uint8_t* const kinds = block != NULL ? block + 2u * mask_bytes : memory->kind;
+    uint8_t* const lengths = block != NULL ? kinds + column : memory->tok_len;
+    uint8_t* const parens = block != NULL ? lengths + column : memory->paren;
+    uint32_t* const data = block != NULL ? (uint32_t*)(void*)(parens + column) : memory->data;
+    if (tile->cap != 0u)
+    {
+        const size_t old = (size_t)tile->cap + BUSTER_WF_TILE_SLACK;
+        memcpy(kinds, tile->kind_buf0, old);
+        memcpy(lengths, tile->tok_len_buf0, old);
+        memcpy(parens, tile->paren_buf0, old);
+        memcpy(data, tile->base_data, old * sizeof(uint32_t));
+    }
+    const bool raw = tile->cap != 0u && tile->kind == tile->paren_buf0;
+    const bool raw_data = tile->cap != 0u && tile->data == tile->buf1_data;
+    tile->semi_mask = block != NULL ? (uint64_t*)(void*)block : memory->backing.semis;
+    tile->top_end_mask = block != NULL ? (uint64_t*)(void*)(block + mask_bytes) : memory->backing.ends;
+    tile->kind_buf0 = kinds;
+    tile->tok_len_buf0 = lengths;
+    tile->paren_buf0 = parens;
+    tile->base_data = data;
+    tile->kind = raw ? parens : kinds;
+    tile->tok_len = lengths;
+    tile->data = raw_data ? tile->buf1_data : data;
+    tile->buf1_kind = parens;
+    tile->alt_kind = parens;
+    tile->cap = cap;
+}
+
+// Gives the columns of the engine's own tile room for NEED tokens. They move with everything in them, so that a caller has to read
+// their addresses again.
+BUSTER_WF_PRESERVE_FE_COLD
+static void wf_tile_grow_cold(WfEngine* eng, uint32_t need)
+{
+    WfTile* const tile = eng->main_tile;
+    if (need > tile->cap && tile->cap < BUSTER_WF_TILE_FULL)
+    {
+        uint32_t cap = tile->cap * 2u;
+        while (cap < need)
+        {
+            cap *= 2u;
+        }
+        uint8_t* const block = cap < BUSTER_WF_TILE_MAX ? (uint8_t*)wf_grow_alloc_cold(eng, wf_tile_block_bytes(cap)) : NULL;
+        wf_tile_move(tile, block != NULL ? cap : BUSTER_WF_TILE_FULL, block, eng->tile_memory);
+    }
+}
+
+static inline void wf_tile_need(WfEngine* eng, uint32_t need)
+{
+    if (BUSTER_UNLIKELY(need > eng->tile->cap))
+    {
+        wf_tile_grow_cold(eng, need);
+    }
+}
+
+// The same for the data of the raw tokens.
+BUSTER_WF_PRESERVE_FE_COLD
+static void wf_tile_raw_grow_cold(WfEngine* eng, uint32_t need)
+{
+    WfTile* const tile = eng->main_tile;
+    if (need > tile->raw_cap && tile->raw_cap < BUSTER_WF_TILE_FULL)
+    {
+        uint32_t cap = tile->raw_cap * 2u;
+        while (cap < need)
+        {
+            cap *= 2u;
+        }
+        uint32_t* to = cap < BUSTER_WF_TILE_MAX ? (uint32_t*)wf_grow_alloc_cold(eng, ((uint64_t)cap + BUSTER_WF_TILE_SLACK) * sizeof(uint32_t)) : NULL;
+        if (to == NULL)
+        {
+            to = (uint32_t*)(void*)(eng->tile_raw + BUSTER_WF_TILE_RAW_SKEW);
+            cap = BUSTER_WF_TILE_FULL;
+        }
+        const bool in_use = tile->data == tile->buf1_data;
+        memcpy(to, tile->buf1_data, ((size_t)tile->raw_cap + BUSTER_WF_TILE_SLACK) * sizeof(uint32_t));
+        tile->buf1_data = to;
+        tile->alt_data = to;
+        tile->data = in_use ? to : tile->data;
+        tile->raw_cap = cap;
+    }
+}
+
+// Where the lexer has to stop on its way from COUNT tokens to LIMIT: where the columns that it writes end. They get longer first if
+// they are full.
+BUSTER_WF_PRESERVE_FE_COLD
+static uint32_t wf_tile_lex_room_cold(WfEngine* eng, uint32_t count, uint32_t limit)
+{
+    const WfTile* const tile = eng->tile;
+    const bool raw = tile->data == tile->buf1_data;
+    if (count + 64u >= tile->cap)
+    {
+        wf_tile_grow_cold(eng, limit);
+    }
+    if (raw && count + 64u >= tile->raw_cap)
+    {
+        wf_tile_raw_grow_cold(eng, limit);
+    }
+    const uint32_t room = raw && tile->raw_cap < tile->cap ? tile->raw_cap : tile->cap;
+    return limit < room ? limit : room;
 }
 
 BUSTER_WF_COLD static bool wf_l2_grow_cold(WfEngine* eng);
@@ -632,28 +1031,55 @@ static uint64_t wf_region_bytes(WfPlan plan, WfRegion region)
 // Its alignment in bytes: a large unit's object and a unity unit's held-back functions start huge pages of their own.
 static inline uint64_t wf_column_align(WfPlan plan, const WfColumn* c)
 {
-    const bool own = (c->table == WF_TABLE_ELF_OUT && plan > WF_PLAN_MEDIUM_DENSE) ||
+    const bool own = c->table == WF_TABLE_ELF_OUT ||
                      (c->table == WF_TABLE_INL_TOK && c->bytes == sizeof(uint32_t) && plan == WF_PLAN_UNITY);
     return own ? BUSTER_WF_HUGE_PAGE : UINT64_C(1) << c->align;
 }
 
-// Allocates every column as PLAN says, and keeps the capacities.
-static bool wf_allocate_columns(WfEngine* eng, WfPlan plan, WfSlab* const* regions)
+static inline void wf_keep_caps(WfEngine* eng, WfPlan plan)
 {
-    const uint32_t* const caps = wf_plan_caps[plan];
-    bool ok = true;
     for (uint32_t i = 0u; i < WF_TABLE_KEPT; i += 1u)
     {
-        *wf_table_field(eng, wf_tables[i].cap) = caps[i];
+        *wf_table_field(eng, wf_tables[i].cap) = wf_plan_caps[plan][i];
     }
+}
+
+// Allocates every column as PLAN, one with memory of its own for the uses of tables, says.
+static bool wf_allocate_columns(WfEngine* eng, WfPlan plan, WfSlab* const* regions)
+{
+    bool ok = true;
+    wf_keep_caps(eng, plan);
     for (uint32_t i = 0u; i < BUSTER_WF_COLUMN_COUNT; i += 1u)
     {
         const WfColumn* const c = &wf_columns[i];
         const uint32_t slack = c->table < WF_TABLE_KEPT ? wf_tables[c->table].slack : 0u;
-        const uint64_t bytes = ((uint64_t)caps[c->table] + slack) * c->bytes;
+        const uint64_t bytes = ((uint64_t)wf_plan_caps[plan][c->table] + slack) * c->bytes;
         void* const at = wf_slab_alloc(regions[wf_plan_regions[plan][c->class]], bytes, bytes != 0u ? wf_column_align(plan, c) : 1u);
         memcpy((uint8_t*)eng + (size_t)c->at * 8u, &at, sizeof(at));
         ok = ok && at != NULL;
     }
     return ok;
+}
+
+static inline void wf_place_fields(WfEngine* eng, const uint16_t* fields, const uint32_t* places, uint32_t count, uint8_t* base)
+{
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        uint8_t* const at = base + places[i];
+        memcpy((uint8_t*)eng + (size_t)fields[i] * 8u, &at, sizeof(at));
+    }
+}
+
+// Places the columns of a unit that is compiled alone. Returns the bytes at FRONT that they take.
+static uint32_t wf_place_front(WfEngine* eng, WfPlan plan, uint8_t* front, uint8_t* reserve)
+{
+    static const uint32_t bytes[3] = {
+        [WF_PLAN_SMALL] = sizeof(WfFrontSmall),
+        [WF_PLAN_MEDIUM] = sizeof(WfFrontMedium),
+        [WF_PLAN_MEDIUM_DENSE] = sizeof(WfFrontDense),
+    };
+    wf_keep_caps(eng, plan);
+    wf_place_fields(eng, wf_front_fields, wf_front_places[plan], BUSTER_WF_FRONT_COLUMN_COUNT, front);
+    wf_place_fields(eng, wf_reserve_fields, wf_reserve_places, BUSTER_WF_RESERVE_COLUMN_COUNT, reserve);
+    return bytes[plan];
 }

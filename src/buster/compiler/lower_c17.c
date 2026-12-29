@@ -4351,7 +4351,7 @@ static uint32_t wf_array_word_cold(WfEngine* eng, uint32_t elem_ty, uint32_t ele
     }
     if (aid == 0u)
     {
-        if (BUSTER_LIKELY(eng->arr_count + 1u < 2047u))
+        if (BUSTER_LIKELY(eng->arr_count + 1u < 2047u) && (BUSTER_LIKELY(eng->arr_count + 1u < eng->arr_cap) || wf_grow_cold(eng, WF_TABLE_ARRAY, eng->arr_count + 2u)))
         {
             aid = ++eng->arr_count;
             eng->arr_info[aid] = (WfArrayInfo){

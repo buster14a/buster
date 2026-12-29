@@ -918,10 +918,6 @@ static void wf_reject_stray_tile_cold(WfEngine* eng, WfTile* tile, uint32_t coun
 static inline __attribute__((always_inline)) void wf_structure_core(WfEngine* eng, WfBodyCounts* body)
 {
     WfTile* const tile = eng->tile;
-    if (BUSTER_UNLIKELY(tile->count > BUSTER_WF_RAW_WINDOW && tile->raw_window != NULL))
-    {
-        wf_raw_full_cold(tile, 0u);
-    }
     if (BUSTER_UNLIKELY(eng->saw_stray))
     {
         wf_reject_stray_tile_cold(eng, tile, tile->count);
@@ -4369,7 +4365,7 @@ static WfBind wf_enum_new_pool_bind(WfEngine* eng, uint32_t type, uint64_t bits,
             found = true;
         }
     }
-    const bool in_range = found || eng->enum_const_count < BUSTER_WF_MAX_ENUM_POOL;
+    const bool in_range = found || eng->enum_const_count < eng->enum_const_cap || wf_grow_cold(eng, WF_TABLE_ENUM_CONST, eng->enum_const_count + 1u);
     if (!found)
     {
         if (in_range)
@@ -30493,7 +30489,7 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                         {
                             eng->switch_wide |= (uint16_t)(1u << (eng->switch_depth - 1u));
                         }
-                        if (eng->switch_case_count < 2048u)
+                        if (eng->switch_case_count < eng->switch_case_cap || wf_grow_cold(eng, WF_TABLE_SWITCH_CASE, eng->switch_case_count + 1u))
                         {
                             const uint32_t idx = eng->switch_case_count++;
                             eng->switch_cases[idx] = (WfSwitchCase){ .val = val, .hi = hi, .label_id = lbl };
@@ -30759,7 +30755,7 @@ static uint64_t wf_stmt_case_default_cold(WfEngine* eng, uint32_t p, uint32_t ct
         const uint32_t lbl = eng->label_count++;
         if (k == WF_TOK_KW_CASE)
         {
-            if (eng->switch_case_count < 2048u)
+            if (eng->switch_case_count < eng->switch_case_cap || wf_grow_cold(eng, WF_TABLE_SWITCH_CASE, eng->switch_case_count + 1u))
             {
                 const uint32_t idx = eng->switch_case_count++;
                 eng->switch_cases[idx] = (WfSwitchCase){ .val = val, .hi = val, .label_id = lbl };
@@ -37715,7 +37711,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     uint32_t* dst_ptys;
                     if (BUSTER_LIKELY(pk_after == WF_TOK_LBRACE && item_end == 0u))
                     {
-                        if (BUSTER_UNLIKELY(eng->qfn_count >= BUSTER_WF_MAX_QFN || po + BUSTER_WF_MAX_PARAMS > BUSTER_WF_MAX_QFN_PARAMS))
+                        if (BUSTER_UNLIKELY((eng->qfn_count >= eng->qfn_cap || po + BUSTER_WF_MAX_PARAMS > eng->qfn_param_cap) && !wf_grow_qfn_cold(eng)))
                         {
                             wf_flush_queued_fns(eng);
                             po = 0u;
@@ -37936,7 +37932,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             }
                         }
                         const bool pragmas = BUSTER_UNLIKELY(body_pragmas) && wf_has_pragma(kinds + body_start, p - body_start);
-                        if (BUSTER_UNLIKELY(eng->qfn_count >= BUSTER_WF_MAX_QFN || eng->qfn_pused + nparams > BUSTER_WF_MAX_QFN_PARAMS || pragmas))
+                        if (BUSTER_UNLIKELY(pragmas || ((eng->qfn_count >= eng->qfn_cap || eng->qfn_pused + nparams > eng->qfn_param_cap) && !wf_grow_qfn_cold(eng))))
                         {
                             wf_flush_queued_fns(eng);
                         }

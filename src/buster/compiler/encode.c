@@ -331,12 +331,33 @@ static bool wf_elf_map_ensure_cold(WfEngine* eng, uint32_t need_bytes, uint32_t 
     return ok;
 }
 
+// A unit that is compiled alone starts its object in the memory that it has anyway. A larger one goes on where there is room for all.
+static inline bool wf_elf_is_small(const WfEngine* eng)
+{
+    return eng->elf_out_cap < BUSTER_WF_ELF_OUT_BYTES;
+}
+
+BUSTER_WF_PRESERVE_COLD
+static void wf_elf_full_cold(WfEngine* eng)
+{
+    memcpy(eng->elf_slab_out, eng->elf_out, 64u + (size_t)eng->text_used);
+    eng->elf_out = eng->elf_slab_out;
+    eng->elf_out_cap = BUSTER_WF_ELF_OUT_BYTES;
+    eng->text = eng->elf_out + 64u;
+    eng->text_cap = BUSTER_WF_TEXT_MOST;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static bool wf_elf_map_grow_text_cold(WfEngine* eng, uint64_t need_text)
 {
     bool ok = false;
-    const uint64_t max_text = UINT64_C(24) << 20;
-    if (eng->elf_map != NULL && need_text <= max_text)
+    const uint64_t max_text = BUSTER_WF_TEXT_MOST;
+    if (wf_elf_is_small(eng))
+    {
+        wf_elf_full_cold(eng);
+        ok = need_text <= max_text;
+    }
+    else if (eng->elf_map != NULL && need_text <= max_text)
     {
         const uint32_t need_file = (uint32_t)(need_text + 64u);
         if (wf_elf_map_ensure_cold(eng, need_file, BUSTER_WF_MMAP_POP_CHUNK))
@@ -385,7 +406,7 @@ static void wf_elf_map_abort_cold(WfEngine* eng, bool unlink_file)
     {
         eng->elf_out = eng->elf_slab_out;
         eng->text = eng->elf_slab_out + 64u;
-        eng->text_cap = 24u << 20;
+        eng->text_cap = BUSTER_WF_TEXT_MOST;
     }
 }
 
@@ -833,7 +854,6 @@ static void wf_encode_flush(WfEngine* eng)
         const __m128i lut_lmask = _mm_load_si128((const __m128i*)wf_enc_len_mask16);
         const __m512i v_rex_base = _mm512_set1_epi32(0x40);
 
-        uint8_t* const text_base = eng->text;
         uint32_t text_pos = eng->text_used;
         WfBranchPatch* patches = eng->patches;
         WfObjReloc* relocs = eng->relocs;
@@ -842,7 +862,7 @@ static void wf_encode_flush(WfEngine* eng)
         uint32_t pc = eng->patch_count;
         uint32_t rc = eng->reloc_count;
         if (BUSTER_UNLIKELY(eng->label_count > eng->label_off_cap &&
-                            (eng->label_off_cap >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_cold(eng, WF_TABLE_LABEL_OFF, BUSTER_WF_LABEL_OFF_CAP))))
+                            (eng->label_off_cap >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_cold(eng, WF_TABLE_LABEL_OFF, eng->label_count))))
         {
             wf_fail_cold(eng, "label capacity exceeded");
             eng->mop_count = 0u;
@@ -862,6 +882,7 @@ static void wf_encode_flush(WfEngine* eng)
         }
         if (!done)
         {
+            uint8_t* const text_base = eng->text;
             uint32_t* const restrict label_off = eng->label_off;
             const __m512i v_dummy_lbl = _mm512_set1_epi32((int)eng->label_off_cap);
             for (uint32_t b = 0u; b < padded; b += 16u)
@@ -1618,7 +1639,7 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
     wf_encode_flush(eng);
     if (BUSTER_UNLIKELY(eng->label_count > BUSTER_WF_MAX_LABELS ||
                         (eng->label_count > eng->label_off_cap &&
-                         (eng->label_off_cap >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_cold(eng, WF_TABLE_LABEL_OFF, BUSTER_WF_LABEL_OFF_CAP)))))
+                         (eng->label_off_cap >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_cold(eng, WF_TABLE_LABEL_OFF, eng->label_count)))))
     {
         wf_fail_cold(eng, "label capacity exceeded");
     }
@@ -3843,6 +3864,19 @@ static void wf_join_library_symbols_cold(WfEngine* eng)
     }
 }
 
+// How long .strtab can get, for an object that has little room.
+static uint64_t wf_symbol_names_bytes(const WfEngine* eng)
+{
+    uint64_t bytes = 0u;
+    for (uint32_t i = 1u; i < eng->sym_count; i += 1u)
+    {
+        const uint32_t name = eng->syms[i].name_off;
+        const bool ident = (name & BUSTER_WF_IDENT_SRC_BIT) != 0u;
+        bytes += 1u + (ident ? eng->ident_str_len[name & ~BUSTER_WF_IDENT_SRC_BIT] : strlen((const char*)eng->str_pool + name));
+    }
+    return bytes;
+}
+
 // Out of line, as it was before wf_apply_pragma_weak_cold's test made it small enough to inline into its callers.
 static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
 {
@@ -4029,6 +4063,10 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         const uint32_t comment_size = (uint32_t)sizeof(comment);
         const uint32_t tail_reserve = shstrtab_size + comment_size + 8u + sh_count * (uint32_t)sizeof(Elf64_Shdr);
 
+        if (wf_elf_is_small(eng) && (uint64_t)strtab_off + 1u + tail_reserve + wf_symbol_names_bytes(eng) > eng->elf_out_cap)
+        {
+            wf_elf_full_cold(eng);
+        }
         ok = ok && strtab_off + 1u + tail_reserve <= eng->elf_out_cap;
         const bool mapped = eng->elf_map != NULL;
         const bool direct_rodata = wf_elf_section_direct(eng, mapped, eng->rodata_used);

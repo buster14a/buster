@@ -482,41 +482,34 @@ static void wf_restore_spelled_ints(WfEngine* eng)
     }
 }
 
+// More headers than the static front has room for: their text goes on behind it, past what else may lie there.
 BUSTER_WF_COLD
-static bool wf_static_front_map_spill_cold(WfEngine* eng, uint64_t tail)
+static bool wf_static_front_map_spill_cold(WfEngine* eng)
 {
     bool mapped = false;
     const uint64_t spill_len = (UINT64_C(192) << 20) + BUSTER_WF_HUGE_PAGE;
-    // A single reservation can supply the header spill and the separate
-    // working slab. Both sides are page-aligned and can be unmapped alone.
-    const uint64_t reserve = spill_len + tail;
-    uint8_t* const page = wf_static_front_of(eng)->stack;
-    for (uint32_t hole_mb = 2u; !mapped && hole_mb <= 8u; hole_mb += 2u)
+    uint8_t* const front = wf_static_front_of(eng)->stack;
+    for (uint32_t hole = (uint32_t)BUSTER_WF_HUGE_PAGE; !mapped && hole <= 8u << 20; hole += (uint32_t)BUSTER_WF_HUGE_PAGE)
     {
-        const uint32_t hole_end = (2u + hole_mb) << 20;
-        uint8_t* const spill_addr = page + hole_end;
-        void* const sp = mmap(spill_addr, reserve, PROT_READ | PROT_WRITE,
+        uint8_t* const spill_addr = front + sizeof(WfStaticFront) + hole;
+        void* const sp = mmap(spill_addr, spill_len, PROT_READ | PROT_WRITE,
                               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | BUSTER_WF_MAP_FIXED_NOREPLACE, -1, 0);
         if (sp == spill_addr)
         {
-            (void)madvise(spill_addr, reserve, MADV_NOHUGEPAGE);
-            if (tail != 0u)
-            {
-                eng->slab = (WfSlab){ .base = spill_addr + spill_len, .size = tail };
-            }
+            (void)madvise(spill_addr, spill_len, MADV_NOHUGEPAGE);
             eng->src_arena_raw = spill_addr;
             eng->src_arena_map_sz = spill_len;
-            eng->src_arena_cap = sizeof(WfFrontBelow) + hole_end + spill_len;
+            eng->vfs_hole_start = BUSTER_WF_FRONT_BYTES;
+            eng->vfs_hole_end = (uint32_t)(spill_addr - front);
+            eng->src_arena_cap = (uint64_t)eng->vfs_base + eng->vfs_hole_end + spill_len;
             eng->src_map_limit = (uint32_t)eng->src_arena_cap;
-            eng->vfs_hole_start = (uint32_t)BUSTER_WF_HUGE_PAGE;
-            eng->vfs_hole_end = hole_end;
             eng->vfs_populate = true;
             eng->vfs_populated = eng->vfs_hole_end;
             mapped = true;
         }
         else if (sp != MAP_FAILED)
         {
-            (void)munmap(sp, reserve);
+            (void)munmap(sp, spill_len);
         }
     }
     return mapped;
@@ -535,7 +528,7 @@ static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t 
     uint64_t abs_off = (uint64_t)BUSTER_WF_VFS_BASE(eng) + (uint64_t)rel;
     if (abs_off + (uint64_t)bytes + 256u > (uint64_t)eng->src_map_limit &&
         eng->static_front && eng->src_arena_raw == NULL &&
-        wf_static_front_map_spill_cold(eng, 0u))
+        wf_static_front_map_spill_cold(eng))
     {
         if (rel < eng->vfs_hole_end && (uint64_t)rel + (uint64_t)bytes + 256u > (uint64_t)eng->vfs_hole_start)
         {
@@ -3016,7 +3009,7 @@ static uint32_t wf_hdr_replay_seg_full_cold(WfEngine* eng, const WfHdrVariant* v
     {
         nt = 0u;
     }
-    const uint32_t max_tile = BUSTER_WF_TILE_MAX - 64u;
+    const uint32_t max_tile = eng->tile->cap;
     const uint32_t avail = max_tile > fill ? (max_tile - fill) : 0u;
     const uint32_t fit = nt < avail ? nt : avail;
     const uint8_t* const kinds = pool->tok_kind + sg.a.tok;
@@ -11656,7 +11649,7 @@ static int32_t wf_vfs_ht_put_cold(
 {
     uint32_t slot = UINT32_MAX;
     int32_t result = wf_vfs_ht_find_cold(eng, mode, dir_key, cdp, cdlen, cdh, name, nlen, nhash, &slot);
-    if (result < 0 && slot != UINT32_MAX && eng->vfs_count < BUSTER_WF_MAX_VFS_HDRS &&
+    if (result < 0 && slot != UINT32_MAX && (eng->vfs_count < eng->vfs_cap || wf_grow_cold(eng, WF_TABLE_VFS, eng->vfs_count + 1u)) &&
         src_start >= BUSTER_WF_VFS_BASE(eng) && path_off >= BUSTER_WF_VFS_BASE(eng) &&
         nlen < 65535u && cdlen < 65535u && path_len < 65535u)
     {
@@ -24294,7 +24287,7 @@ static uint32_t wf_pp_spill_run_cold(
     WfEngine* eng, uint32_t in_i, uint32_t n, uint32_t out_n)
 {
     WfPhase2State* const st = &eng->pp_p2_state;
-    const uint32_t max_tile = BUSTER_WF_TILE_MAX - 64u;
+    const uint32_t max_tile = eng->tile->cap;
     uint32_t ton = out_n;
     bool tsp = st->spilled;
     wf_pp_emit_or_spill_soa_cold(eng, st->out_k, st->out_d, &ton, max_tile, &tsp, st->src_k + in_i, st->src_d + in_i, n);
@@ -24333,7 +24326,7 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
     }
 
     WfTile* const tile = eng->tile;
-    const uint32_t max_tile = BUSTER_WF_TILE_MAX - 64u;
+    const uint32_t max_tile = eng->tile->cap;
     uint8_t* const out_k = st->out_k;
     uint32_t* const out_d = st->out_d;
     bool spilled = st->spilled;
@@ -24441,12 +24434,12 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
 
 BUSTER_WF_WARM_FE
 static __attribute__((noinline)) uint32_t wf_pp_detach_tail_cold(
-    WfTile* tile, uint32_t pos, uint32_t src_end)
+    WfEngine* eng, WfTile* tile, uint32_t pos, uint32_t src_end)
 {
     const uint32_t rem = src_end - pos;
-    if (BUSTER_UNLIKELY(rem > BUSTER_WF_RAW_WINDOW && tile->raw_window != NULL))
+    if (BUSTER_UNLIKELY(rem > tile->raw_cap))
     {
-        wf_raw_full_cold(tile, 0u);
+        wf_tile_raw_grow_cold(eng, rem);
     }
     if (rem > 0u)
     {
@@ -24603,7 +24596,7 @@ static uint64_t wf_pp_tag7_burst_cold(
     const uint32_t src_end = st->count;
     uint8_t* const out_k = st->out_k;
     uint32_t* const out_d = st->out_d;
-    const uint32_t out_cap = BUSTER_WF_TILE_MAX - 64u;
+    const uint32_t out_cap = eng->tile->cap;
     const uint8_t b0k = (uint8_t)(mf64 >> 8);
     const uint32_t b0d = (uint32_t)(mf64 >> 32);
     WfTile* const tile = eng->tile;
@@ -24854,7 +24847,7 @@ static uint64_t wf_pp_tag8_patch_fast(
     const uint32_t src_end = st->count;
     uint8_t* const out_k = st->out_k;
     uint32_t* const out_d = st->out_d;
-    const uint32_t out_cap_eff = st->spilled ? 0u : (BUSTER_WF_TILE_MAX - 64u);
+    const uint32_t out_cap_eff = st->spilled ? 0u : eng->tile->cap;
     const uint32_t tk = (uint32_t)(uint8_t)(mf64 >> 8);
     const uint32_t tbn = tk & 0x3fu;
     const bool is_2p = (tk & 0x40u) != 0u;
@@ -24969,7 +24962,7 @@ static uint32_t wf_pp_expand_raw_rec_cold(
     uint8_t* out_k, uint32_t* out_d, uint32_t out_n)
 {
     WfTile* const tile = eng->tile;
-    const uint32_t max_tile = BUSTER_WF_TILE_MAX - 64u;
+    const uint32_t max_tile = eng->tile->cap;
     uint32_t out_cap_eff = max_tile;
     const __m512i vmac = _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT);
     uint32_t in_i = 0u;
@@ -25080,7 +25073,7 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
         }
         else
         {
-            const uint32_t max_tile = BUSTER_WF_TILE_MAX - 64u;
+            const uint32_t max_tile = eng->tile->cap;
             uint32_t out_cap_eff = max_tile;
             const WfMacFast* const restrict mac_fast_id = eng->mac_fast_id;
             const uint32_t mac_gen = eng->pp_macro_gen;
@@ -25461,7 +25454,7 @@ static uint32_t wf_pp_expand_tile(WfEngine* eng, uint32_t start_count, bool is_e
 
         if (detach_pos != UINT32_MAX)
         {
-            const uint32_t rem = wf_pp_detach_tail_cold(tile, detach_pos, count);
+            const uint32_t rem = wf_pp_detach_tail_cold(eng, tile, detach_pos, count);
             res = wf_pp_expand_raw_to_tile(eng, tile->alt_kind, tile->alt_data, rem, detach_pos, start_count, detach_pos, is_eof);
         }
         else

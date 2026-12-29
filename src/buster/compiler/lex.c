@@ -7941,10 +7941,10 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
         const bool short_step = probe && (__builtin_popcountll(hex) >= 7 || __builtin_popcountll(decimal) >= 10);
         const uint32_t step = short_step ? 32u : 4096u;
         probe = !short_step;
-        const uint32_t step_lim = (count + step < limit) ? (count + step) : limit;
-        if (BUSTER_UNLIKELY(step_lim > BUSTER_WF_RAW_WINDOW && tile->raw_window != NULL && tile->kind == tile->alt_kind))
+        uint32_t step_lim = (count + step < limit) ? (count + step) : limit;
+        if (BUSTER_UNLIKELY(step_lim > tile->cap || step_lim > tile->raw_cap))
         {
-            wf_raw_full_cold(tile, count);
+            step_lim = wf_tile_lex_room_cold(eng, count, step_lim);
         }
         count = wf_lex_tile_core(eng, count, step_lim, &saw_char);
         if (eng->lex_stopped_at_dir || eng->failed || eng->lex_pos >= (uint64_t)eng->cur_src_end)
