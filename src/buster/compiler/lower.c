@@ -25810,9 +25810,9 @@ static uint32_t wf_init_global_step_cold(
             const bool burst_ok = !wf_label_data_ahead(eng, (uint32_t)fr->base_off + fr->idx * fr->stride) &&
                                   (BUSTER_LIKELY(fr->seen_hi == 0u) || fr->idx * fr->stride >= fr->seen_hi);
             if (burst_ok && fr->rep == 0u && fr->seen_hi == 0u && p + 3u < stop_at &&
-                wf_table_may_have_strings(fr, kinds + p))
+                wf_table_may_have_columns(fr, kinds + p))
             {
-                const uint32_t next = wf_table_strings(eng, fr, data_off, root_unbounded, &written, p, stop_at);
+                const uint32_t next = wf_init_columns(eng, fr, data_off, root_unbounded, &written, p, stop_at);
                 if (next != p)
                 {
                     p = next;
