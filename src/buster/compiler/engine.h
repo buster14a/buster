@@ -2543,6 +2543,8 @@ typedef enum WfQueue
     WF_QUEUE_DIGIT,  // numbers of one digit
     WF_QUEUE_REST,   // the other names and numbers, before they are sorted
     WF_QUEUE_CLASS,  // the classes of those, a byte each
+    WF_QUEUE_KEYS,   // no queue: 64 names of 9 to 24 bytes, and where their sets are (wf_intern_t1m_batch)
+    WF_QUEUE_KEYS_ROOM,
     WF_QUEUE_INT2,
     WF_QUEUE_INT3,
     WF_QUEUE_INT4P,
@@ -2557,6 +2559,7 @@ struct WfTileWork
 {
     // The names of a group, their hashes and what else is made for a group at once.
     uint64_t group[64] __attribute__((aligned(64)));
+    uint64_t short_keys[128] __attribute__((aligned(64))); // 64 names of at most 8 bytes, and where their sets are (wf_intern_t1s_batch)
     uint8_t queues[WF_QUEUE_COUNT * 2u * (BUSTER_WF_INTERN_BLK + BUSTER_WF_INTERN_SLACK)] __attribute__((aligned(64)));
     // What a batch of long names keeps.
     __m256i intern_m_key[128] __attribute__((aligned(64)));
