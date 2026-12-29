@@ -1483,7 +1483,7 @@ static void wf_member_insert(WfEngine* eng, uint32_t struct_id, uint32_t field_i
             const uint32_t hf = wf_ty_hf_kind(eng, field_type);
             if (hf != 0u)
             {
-                si->lazy_flags |= (uint8_t)(hf << BUSTER_WF_STRUCT_HF_SHIFT);
+                si->lazy_flags |= wf_struct_half_float_flags(eng, struct_id, hf);
             }
         }
         if (si->first_field == 0u)
@@ -2800,11 +2800,10 @@ static uint32_t wf_atomic_adjust_type_cold(WfEngine* eng, uint32_t ty)
                 }
                 atomic.vec_elem_ty = ty;
                 atomic.is_vector = false;
-                atomic.lazy_flags = BUSTER_UNLIKELY(eng->has_half_float_typedef)
-                                        ? (uint8_t)(wf_ty_hf_kind(eng, ty) << BUSTER_WF_STRUCT_HF_SHIFT)
-                                        : 0u;
+                const uint32_t hf = BUSTER_UNLIKELY(eng->has_half_float_typedef) ? wf_ty_hf_kind(eng, ty) : 0u;
                 atomic.overlap_flags &= (uint8_t)~BUSTER_WF_STRUCT_MEMBERS_INDEXED;
                 found = ++eng->struct_count;
+                atomic.lazy_flags = wf_struct_half_float_flags(eng, found, hf);
                 eng->structs[found] = atomic;
             }
             result = found != 0u ? BUSTER_WF_TY_STRUCT | ((found & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT) : ty;
@@ -4930,15 +4929,15 @@ static void wf_fail_half_float_kind_cold(WfEngine* eng, uint32_t kind)
     }
 }
 
-BUSTER_WF_PRESERVE_COLD
-static void wf_check_half_float_cold(WfEngine* eng, uint32_t ty)
+BUSTER_WF_COLD_END_OZ
+static void wf_check_half_float_slow_cold(WfEngine* eng, uint32_t ty)
 {
     if ((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == BUSTER_WF_TY_STRUCT)
     {
         const uint32_t sid = (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
         wf_ensure_struct_parsed(eng, sid);
     }
-    const uint32_t kind = wf_ty_hf_kind(eng, ty);
+    const uint32_t kind = wf_ty_hf_kind_slow_cold(eng, ty);
     if (kind != 0u)
     {
         wf_fail_half_float_kind_cold(eng, kind);
@@ -4947,15 +4946,19 @@ static void wf_check_half_float_cold(WfEngine* eng, uint32_t ty)
 
 static inline __attribute__((always_inline)) void wf_check_half_float(WfEngine* eng, uint32_t ty)
 {
-    if (BUSTER_UNLIKELY(eng->has_half_float_typedef &&
-                        (ty & (BUSTER_WF_TY_HALF_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) != 0u))
+    if (BUSTER_UNLIKELY(eng->has_half_float_typedef))
     {
-        wf_check_half_float_cold(eng, ty);
+        // A structure's members may still have to be read. No other type's number is one: structure 0 stands for them.
+        const uint32_t sid = (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT ? (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT : 0u;
+        if (BUSTER_UNLIKELY(wf_ty_may_hold_half_float(eng, ty) | wf_si_is_lazy(&eng->structs[sid])))
+        {
+            wf_check_half_float_slow_cold(eng, ty);
+        }
     }
 }
 
-BUSTER_WF_PRESERVE_COLD
-static void wf_check_half_float_fn_cold(WfEngine* eng, uint32_t id)
+BUSTER_WF_COLD_END_OZ
+static void wf_check_half_float_fn_slow_cold(WfEngine* eng, uint32_t id)
 {
     if (id != 0u && id <= eng->ident_count && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC)
     {
@@ -4977,6 +4980,21 @@ static void wf_check_half_float_fn_cold(WfEngine* eng, uint32_t id)
         {
             wf_fail_half_float_kind_cold(eng, kind);
         }
+    }
+}
+
+// The same for the function of the name ID, which has a prototype that has been read, as a rule, with no such type in it.
+BUSTER_WF_COLD_OZ
+static void wf_check_half_float_fn_cold(WfEngine* eng, uint32_t id)
+{
+    const WfBind fb = eng->binds[id];
+    const uint32_t result = wf_val_type(fb);
+    const uint32_t sidx = wf_bind_fn_has_plain_sig(fb) ? 0u : wf_bind_fn_sig(fb);
+    if (BUSTER_UNLIKELY(wf_bind_sym_kind(fb) != WF_SYM_FUNC || eng->fn_proto_idx[id] != 0u ||
+                        ((result & BUSTER_WF_TY_HF_HOLDERS) != 0u && !wf_ty_is_record_without(eng, result, BUSTER_WF_STRUCT_HF_MASK)) ||
+                        sidx > eng->fn_sig_count || (eng->fn_sigs[sidx].abi_meta & BUSTER_WF_SIG_META_HALF_FLOAT) != 0u))
+    {
+        wf_check_half_float_fn_slow_cold(eng, id);
     }
 }
 
@@ -18305,14 +18323,16 @@ static inline __attribute__((always_inline)) bool wf_is_addr_taken(const uint32_
 
 static inline __attribute__((always_inline)) bool wf_is_addr_taken_fast(const WfEngine* eng, uint32_t id)
 {
-    // Most functions take the address of a few names, some in one place and some in another: sixteen are looked at without asking.
+    // All 64 that the table holds, without asking how many there are or whether this can be one: which names have their address taken is hard to
+    // predict. More of them, and each counts as one.
+    const uint32_t* const ids = eng->addr_taken_ids;
     const uint32_t nat = eng->fn_nat;
-    bool result = (_bzhi_u32((uint32_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)eng->addr_taken_ids), _mm512_set1_epi32((int)id)), nat)) != 0u;
-    if (BUSTER_UNLIKELY(nat > 16u))
-    {
-        result = wf_is_addr_taken_slow_cold(eng->addr_taken_ids, nat, id);
-    }
-    return result;
+    const __m512i name = _mm512_set1_epi32((int)id);
+    const uint64_t low = (uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)ids), name) |
+                         ((uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)(ids + 16u)), name) << 16);
+    const uint64_t high = (uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)(ids + 32u)), name) |
+                          ((uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)(ids + 48u)), name) << 16);
+    return (_bzhi_u64(low | (high << 32), nat) | (uint64_t)(nat > 64u)) != 0u;
 }
 
 BUSTER_WF_COLD_OZ
