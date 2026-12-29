@@ -594,6 +594,13 @@ static inline bool wf_late_claim_key(WfEngine* eng, __m256i key, uint32_t len, u
     return wf_late_claim(eng, name, len, hash);
 }
 
+// A value that the compiler has to load here: it would rather make a branch of a choice than load both sides.
+static inline __attribute__((always_inline)) uint64_t wf_loaded(uint64_t value)
+{
+    __asm__("" : "+r"(value));
+    return value;
+}
+
 #ifndef BUSTER_WF_NO_BAKED_PREDEFS
 _Static_assert(BUSTER_WF_BAKED_IDENT_COUNT + 1u == BUSTER_WF_IDENT_KINDS && BUSTER_WF_BAKED_IDENT_COUNT < 512u, "each predefined identifier has a kind, and nine bits hold it");
 
@@ -772,10 +779,10 @@ static bool wf_grow_str_pool_cold(WfEngine* eng, uint32_t need)
     return ok;
 }
 
-// Single authoritative open-addressed 2-way T1 probe/insert for 1..24B identifiers (zero tombstones!).
-// Invariant: w[0] is always filled before w[1]; first empty slot terminates search immediately!
-BUSTER_WF_PRESERVE_WARM_FE
-static WfT1Entry* wf_t1_intern_24_entry_cold(WfEngine* restrict eng, uint32_t len, __m256i vk, uint64_t h64)
+// Finds a name of 9 to 24 bytes, or makes its identifier, whatever there is to do for that: the table may be full, and the name a macro's.
+// Invariant: w[0] is always filled before w[1], and the first free place ends the search.
+BUSTER_WF_PRESERVE_FE_COLD
+static WfT1Entry* wf_t1_intern_24_slow_cold(WfEngine* restrict eng, uint32_t len, __m256i vk, uint64_t h64)
 {
     const uint16_t t1_gen = eng->t1_gen;
     const __m256i vmask24 = _mm256_setr_epi64x(-1LL, -1LL, -1LL, 0LL);
@@ -897,51 +904,101 @@ static WfT1Entry* wf_t1_intern_24_entry_cold(WfEngine* restrict eng, uint32_t le
     return result;
 }
 
-// Read-only 2-way T1 lookup for 1..24B identifiers (used by #ifdef, #if defined, #undef, header replay).
+// Where a name of 9 to 24 bytes is in its home set, or would go. Of each of the two entries there are four bits: three parts of the name and
+// that it is in use. An entry has the name if they are all set, for which the addition carries the first three into the last, and it is free
+// if the last is not. The first of these bits, 3 or 7, is the place.
+typedef struct WfT1Place WfT1Place;
+struct WfT1Place
+{
+    WfT1Entry* entry; // if `found`
+    bool found;       // the set has the name or a free place
+    bool is_new;      // it has not the name
+};
+
+static inline __attribute__((always_inline)) WfT1Place wf_t1_home_place(const WfEngine* eng, __m256i key, uint32_t hash)
+{
+    const uint64_t gen = (uint64_t)eng->t1_gen << 48;
+    WfT1Set* const set = eng->t1_sets + (hash & eng->t1_mask);
+    const __m512i want = _mm512_broadcast_i64x4(_mm256_blend_epi32(key, _mm256_set1_epi64x((long long)gen), 0xc0));
+    const __m512i compared = _mm512_broadcast_i64x4(_mm256_setr_epi64x(-1, -1, -1, (long long)UINT64_C(0x7fff000000000000)));
+    const uint32_t same = _cvtmask8_u32(_mm512_testn_epi64_mask(_mm512_xor_si512(_mm512_load_si512((const void*)set), want), compared));
+    const uint32_t held = ((same & 0x77u) + 0x11u) & same;
+    const uint32_t places = (held | ~same) & 0x88u;
+    const uint32_t place = _tzcnt_u32(places);
+    return (WfT1Place){
+        .entry = (WfT1Entry*)((uint8_t*)set + (size_t)place * 8u - 24u),
+        .found = places != 0u,
+        .is_new = ((held >> (place & 31u)) & 1u) == 0u,
+    };
+}
+
+// Whether there is room for one more name of at most 24 bytes in the tables of identifiers, and in the one with USED places of MOST.
+static inline __attribute__((always_inline)) bool wf_name_fits(const WfEngine* eng, uint32_t used, uint32_t most)
+{
+    return (eng->ident_count + 1u < eng->ident_cap) & (used < most) & (eng->str_pool_used + 96u <= eng->str_pool_cap);
+}
+
+// Writes the next identifier, whose name is the LEN bytes of KEY, and counts it if it IS_NEW. Returns its number.
+static inline __attribute__((always_inline)) uint32_t wf_put_ident(WfEngine* eng, __m256i key, uint32_t len, bool is_new)
+{
+    const uint32_t id = eng->ident_count + 1u;
+    const uint32_t at = eng->str_pool_used;
+    _mm256_storeu_si256((__m256i*)(eng->str_pool + at), key); // with a zero behind it
+    eng->ident_str_off[id] = at;
+    eng->ident_str_len[id] = (uint16_t)len;
+    eng->str_pool_used = at + (is_new ? len + 1u : 0u);
+    eng->ident_count += is_new;
+    return id;
+}
+
+// Finds a name of 9 to 24 bytes or makes its identifier. As in wf_intern_medium_misses both are one path without a branch.
+BUSTER_WF_PRESERVE_WARM_FE
+static WfT1Entry* wf_t1_intern_24_entry_cold(WfEngine* restrict eng, uint32_t len, __m256i vk, uint64_t h64)
+{
+    const uint32_t hash = wf_h64_to_l2(h64);
+    const WfT1Place place = wf_t1_home_place(eng, vk, hash);
+    WfT1Entry* result = place.entry;
+    if (BUSTER_LIKELY(place.found & (!place.is_new | wf_name_is_plain(eng, hash)) & wf_name_fits(eng, eng->t1_used, eng->t1_grow_limit)))
+    {
+        const uint64_t old = wf_loaded(_mm_cvtsi128_si64(_mm_loadl_epi64((const __m128i*)&place.entry->data)));
+        const uint64_t fresh = wf_put_ident(eng, vk, len, place.is_new) | ((uint64_t)WF_TOK_IDENT << 32) | ((uint64_t)eng->t1_gen << 48);
+        const uint64_t entry = __builtin_unpredictable(place.is_new) ? fresh : old;
+        eng->t1_used += place.is_new;
+        _mm256_store_si256((__m256i*)result, _mm256_blend_epi32(vk, _mm256_set1_epi64x((long long)entry), 0xc0));
+    }
+    else
+    {
+        result = wf_t1_intern_24_slow_cold(eng, len, vk, h64);
+    }
+    return result;
+}
+
+// The identifier with a name of 9 to 24 bytes, or 0. While the predefined names are in no table (id_lazy_mode), theirs are looked for, too.
 BUSTER_WF_WARM_FE
 static uint32_t wf_t1_lookup_ro(const WfEngine* restrict eng, __m256i vk, const uint8_t* restrict p, uint32_t len, uint64_t h64)
 {
-    uint32_t result;
-    bool done = false;
-    const WfT1Set* const sets = eng->t1_sets;
-    const uint32_t mask = eng->t1_mask;
-    const uint16_t t1_gen = eng->t1_gen;
-    const __m256i vmask24 = _mm256_setr_epi64x(-1LL, -1LL, -1LL, 0LL);
-    uint32_t idx = (uint32_t)h64 & mask;
-
-    for (uint32_t probe = 0u; !done && probe <= mask; probe += 1u)
+    uint32_t hash = wf_h64_to_l2(h64);
+    WfT1Place place = wf_t1_home_place(eng, vk, hash);
+    while (BUSTER_UNLIKELY(!place.found))
     {
-        const WfT1Set* const st = sets + idx;
-        for (uint32_t w = 0u; w < 2u; w += 1u)
-        {
-            const WfT1Entry* const e = &st->w[w];
-            if ((e->gen & 0x7fffu) != t1_gen)
-            {
-                if (BUSTER_UNLIKELY(eng->id_lazy_mode != 0u && !wf_name_is_plain(eng, wf_h64_to_l2(h64))))
-                {
-                    result = wf_lazy_id_lookup_cold(eng, p, len, (uint32_t)h64);
-                    done = true;
-                    break;
-                }
-                result = 0u;
-                done = true;
-                break;
-            }
-            if (_mm256_testz_si256(_mm256_xor_si256(_mm256_load_si256((const __m256i*)e), vk), vmask24) != 0)
-            {
-                result = e->data;
-                done = true;
-                break;
-            }
-        }
-        if (!done)
-        {
-            idx = (idx + 1u) & mask;
-        }
+        hash += 1u;
+        place = wf_t1_home_place(eng, vk, hash);
     }
-    if (!done)
+    const uint32_t held = wf_loaded(place.entry->data);
+    uint32_t result = __builtin_unpredictable(place.is_new) ? 0u : held;
+#ifndef BUSTER_WF_NO_BAKED_PREDEFS
+    if (eng->id_lazy_mode == 1u)
     {
-        result = 0u;
+        const uint32_t baked = wf_baked_candidate(wf_h64_to_l2(h64));
+        const __m256i name = wf_load_key24_src(eng->str_pool + eng->ident_str_off[baked], len);
+        const bool same = (_mm256_cmpneq_epi8_mask(name, vk) == 0u) & (eng->ident_str_len[baked] == len);
+        result = __builtin_unpredictable((result == 0u) & same) ? baked : result;
+    }
+    else
+#endif
+    if (BUSTER_UNLIKELY(result == 0u && eng->id_lazy_mode != 0u))
+    {
+        result = wf_lazy_id_lookup_cold(eng, p, len, wf_h64_to_l2(h64));
     }
     return result;
 }
@@ -1074,8 +1131,10 @@ static void wf_t1s_grow_cold(WfEngine* eng)
     }
 }
 
-BUSTER_WF_WARM_FE
-static uint64_t wf_t1s_intern_8_cold(WfEngine* restrict eng, uint32_t len, uint64_t k, uint32_t h32)
+// Finds a name of at most 8 bytes, or makes its identifier, whatever there is to do for that. Returns its entry, with the highest bit set for
+// a macro that needs its line.
+BUSTER_WF_PRESERVE_FE_COLD
+static uint64_t wf_t1s_intern_8_slow_cold(WfEngine* restrict eng, uint32_t len, uint64_t k, uint32_t h32)
 {
     uint64_t result = 0u;
     bool done = false;
@@ -1203,47 +1262,85 @@ static uint64_t wf_t1s_intern_8_cold(WfEngine* restrict eng, uint32_t len, uint6
     return result;
 }
 
+// Where a name of at most 8 bytes is in its home set, or would go. The four keys of the set are compared twice at once, with the name and
+// with 0: the first bit that is set, 0 to 3, is the name's place, or it is the first free one's, 4 to 7. A set with the name of a macro that
+// needs its line, which has 0x80 in its key, is left to the slow way.
+typedef struct WfT1sPlace WfT1sPlace;
+struct WfT1sPlace
+{
+    WfT1Set8* set;
+    uint32_t bit;
+    bool found;
+};
+
+static inline __attribute__((always_inline)) WfT1sPlace wf_t1s_home_place(const WfEngine* eng, uint64_t key, uint32_t hash)
+{
+    WfT1Set8* const set = eng->t1s_sets + ((hash >> (32u - eng->t1s_shift)) & eng->t1s_mask);
+    const __m512i twice = _mm512_broadcast_i64x4(_mm256_load_si256((const __m256i*)set->k));
+    const uint32_t bits = _cvtmask8_u32(_mm512_cmpeq_epi64_mask(twice, _mm512_maskz_set1_epi64(0x0f, (long long)key)));
+    return (WfT1sPlace){
+        .set = set,
+        .bit = _tzcnt_u32(bits),
+        .found = (bits != 0u) & (_mm512_test_epi64_mask(twice, _mm512_set1_epi64(0x80)) == 0u),
+    };
+}
+
+// Notes that a unit uses short-name set SET, if FIRST says that it is the first to. The list is for the next unit's reset: 2049 stands for
+// one that is full, as it always is where no unit follows.
+static inline __attribute__((always_inline)) void wf_note_t1s_set(WfEngine* eng, uint32_t set, bool first)
+{
+    const uint32_t noted = eng->t1s_dirty_count;
+    eng->t1s_dirty_sets[noted < 2047u ? noted : 2047u] = (uint16_t)set;
+    const uint32_t now = noted + first;
+    eng->t1s_dirty_count = now <= 2047u ? now : 2049u;
+}
+
+// Finds a name of at most 8 bytes or makes its identifier, as wf_t1_intern_24_entry_cold does. Returns its entry, with the highest bit set
+// for a macro that needs its line.
+BUSTER_WF_WARM_FE
+static uint64_t wf_t1s_intern_8_cold(WfEngine* restrict eng, uint32_t len, uint64_t k, uint32_t h32)
+{
+    const WfT1sPlace place = wf_t1s_home_place(eng, k, h32);
+    const bool is_new = (place.bit & 4u) != 0u;
+    uint64_t result;
+    if (BUSTER_LIKELY(place.found & (!is_new | wf_name_is_plain(eng, h32)) & wf_name_fits(eng, eng->t1s_used, eng->t1s_grow_limit)))
+    {
+        const uint64_t old = wf_loaded(place.set->dk[place.bit & 3u]);
+        const uint64_t fresh = wf_put_ident(eng, _mm256_zextsi128_si256(_mm_cvtsi64_si128((long long)k)), len, is_new) | ((uint64_t)WF_TOK_IDENT << 32);
+        result = __builtin_unpredictable(is_new) ? fresh : old;
+        eng->t1s_used += is_new;
+        place.set->k[place.bit & 3u] = k;
+        place.set->dk[place.bit & 3u] = result;
+        wf_note_t1s_set(eng, (uint32_t)(place.set - eng->t1s_sets), place.bit == 4u);
+    }
+    else
+    {
+        result = wf_t1s_intern_8_slow_cold(eng, len, k, h32);
+    }
+    return result;
+}
+
+// The identifier with a name of at most 8 bytes, or 0, as wf_t1_lookup_ro has the longer ones.
 BUSTER_WF_WARM_FE
 static uint32_t wf_t1s_lookup_ro(const WfEngine* restrict eng, uint64_t k, const uint8_t* restrict p, uint32_t len, uint32_t h32)
 {
-    uint32_t result;
-    bool done = false;
-    const WfT1Set8* const sets = eng->t1s_sets;
+    uint32_t result = 0u;
     const uint32_t mask = eng->t1s_mask;
-    uint32_t sidx = (h32 >> (32u - eng->t1s_shift)) & mask;
-    for (uint32_t probe = 0u; !done && probe <= mask; probe += 1u)
+    uint32_t at = (h32 >> (32u - eng->t1s_shift)) & mask;
+    bool more = true;
+    while (more)
     {
-        const WfT1Set8* const st = sets + sidx;
-        for (uint32_t w = 0u; w < 4u; w += 1u)
-        {
-            const uint64_t kw = st->k[w];
-            if (kw == 0u)
-            {
-                if (BUSTER_UNLIKELY(eng->id_lazy_mode != 0u && !wf_name_is_plain(eng, h32)))
-                {
-                    result = wf_lazy_id_lookup_cold(eng, p, len, h32);
-                    done = true;
-                    break;
-                }
-                result = 0u;
-                done = true;
-                break;
-            }
-            if ((kw & ~UINT64_C(0x80)) == k)
-            {
-                result = (uint32_t)st->dk[w];
-                done = true;
-                break;
-            }
-        }
-        if (!done)
-        {
-            sidx = (sidx + 1u) & mask;
-        }
+        const WfT1Set8* const set = eng->t1s_sets + at;
+        const __m256i keys = _mm256_load_si256((const __m256i*)set->k);
+        const uint32_t held = _cvtmask8_u32(_mm256_testn_epi64_mask(_mm256_xor_si256(keys, _mm256_set1_epi64x((long long)k)), _mm256_set1_epi64x(~0x80ll)));
+        const uint32_t id = wf_loaded((uint32_t)set->dk[_tzcnt_u32(held) & 3u]);
+        result = __builtin_unpredictable(held != 0u) ? id : 0u;
+        more = (held | _cvtmask8_u32(_mm256_testn_epi64_mask(keys, keys))) == 0u;
+        at = (at + 1u) & mask;
     }
-    if (!done)
+    if (BUSTER_UNLIKELY(result == 0u && eng->id_lazy_mode != 0u))
     {
-        result = 0u;
+        result = wf_lazy_id_lookup_cold(eng, p, len, h32);
     }
     return result;
 }
@@ -3466,13 +3563,6 @@ static inline __attribute__((always_inline)) uint64_t wf_new_idents_put(WfNewIde
     return entry;
 }
 
-// A value that the compiler has to load here: it would rather make a branch of a choice than load both sides.
-static inline __attribute__((always_inline)) uint64_t wf_loaded(uint64_t value)
-{
-    __asm__("" : "+r"(value));
-    return value;
-}
-
 // The predefined names that a small process has not met yet are in no table (id_lazy_mode 1). One that is no macro then gets the entry that
 // wf_baked_short_entry or wf_baked_medium_entry has for it. With the highest bit set, or if the filter of the macros' names has it, the name
 // goes the slow way: a predefined macro, or one whose #define waits.
@@ -3616,11 +3706,7 @@ static inline __attribute__((always_inline)) void wf_intern_short_misses(WfEngin
             kinds[idx] = (uint8_t)(entry >> 32);
             if (!in_src)
             {
-                // The list of the sets in use, for the next unit's reset: 2049 stands for one that is full.
-                const uint32_t noted = eng->t1s_dirty_count;
-                eng->t1s_dirty_sets[noted < 2047u ? noted : 2047u] = (uint16_t)(place_bits >> 6);
-                const uint32_t now = noted + (place == 4u);
-                eng->t1s_dirty_count = now <= 2047u ? now : 2049u;
+                wf_note_t1s_set(eng, (uint32_t)(place_bits >> 6), place == 4u);
             }
         }
         if (tag)
