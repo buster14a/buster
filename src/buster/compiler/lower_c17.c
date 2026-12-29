@@ -3880,6 +3880,8 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
             {
                 wf_note_noreturn(eng, p, 0u);
             }
+            // The storage class may follow an attribute: `__attribute__((weak)) _Thread_local int x`.
+            eng->decl_is_tls = eng->decl_is_tls || k == WF_TOK_KW_THREAD_LOCAL;
             p += 1u;
             continue;
         }
