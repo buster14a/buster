@@ -1929,6 +1929,15 @@ struct WfTagUndo
     uint16_t defined; // whether this scope has read a body for the tag: a function that is read twice completes its list's tags twice
 };
 
+// The rows of the two undo logs that wf_hide_scopes has put aside, none if there were none or they had no room.
+typedef struct WfHiddenScopes WfHiddenScopes;
+struct WfHiddenScopes
+{
+    uint32_t names;
+    uint32_t tags;
+    uint32_t base; // undo_base
+};
+
 // A tag or an enumerator that the parameter list of a definition declares, whose scope is the list and the function's body
 // (C17 6.2.1p4).
 typedef struct WfListName WfListName;
@@ -3819,7 +3828,7 @@ struct WfEngine
     uint8_t* lazy_tok_k;
     uint32_t* lazy_tok_d;
     WfTile* lazy_tile;
-    // The undo logs' rows that wf_undo_suspend_scopes hides, with what their names mean there in `prev`. Text that is read without those
+    // The undo logs' rows that wf_hide_scopes hides, with what their names mean there in `prev`. Text that is read without those
     // scopes can declare names of its own, and need more text that is read so. So these are stacks, with BUSTER_WF_MAX_HIDDEN rows.
     WfUndo* hidden_names;
     uint32_t* hidden_at; // undo_at of each name

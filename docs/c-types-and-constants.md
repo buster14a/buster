@@ -450,7 +450,7 @@ they were at its definition. The type tables need the same clock: a position in 
   does whatever needs an enum's integer type: promotion, compatible and composite. In GNU C an enum can be declared
   before its body, and `enum E *` matches `unsigned *` only once `E` is complete.
 - **A late reading takes four steps,** and takes them back in reverse:
-  1. Set the block scopes aside (`wf_undo_suspend_scopes`).
+  1. Set the block scopes aside (`wf_hide_scopes`).
   2. Give the names in its tokens the meaning that they had at its position.
   3. Set `now`.
   4. Empty the cache of members if `now` went down.

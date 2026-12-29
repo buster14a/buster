@@ -6,14 +6,27 @@
 
 int hidden_scopes_values(long *out);
 
-int hs_takes(void *a, void *b)
+// The types of hidden_scopes.c, where that has them (C17 6.2.7p1).
+struct hs_holder
 {
-    return a == b ? 21 : 0;
+    int (*call)(struct hs_first *, struct hs_third *);
+    int count[3];
+};
+
+struct hs_outer
+{
+    int (*call)(struct hs_fourth *, char (*)[sizeof(struct hs_holder)]);
+    struct hs_holder inner[2];
+};
+
+int hs_takes(struct hs_first *a, struct hs_second *b)
+{
+    return a == 0 && b == 0 ? 21 : 0;
 }
 
-int hs_nests(void *a, void *b)
+int hs_nests(struct hs_fifth *a, char (*b)[sizeof(struct hs_outer)])
 {
-    return a == b ? 22 : 0;
+    return a == 0 && b == 0 ? 22 : 0;
 }
 
 int main(void)
