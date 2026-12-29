@@ -2847,9 +2847,63 @@ static bool wf_test_c23_auto(void)
                     }
                 }
             }
+            // Sticky preamble and cap_live reuse must reset decl_is_auto_infer and auto_infer_depth (#6763 review).
             if (ok)
             {
-                printf("wf_test_c23_auto: PASS (%u cross-mode and warm-reset steps)\n",
+                char hdr_path[PATH_MAX];
+                char unit_a[PATH_MAX];
+                char unit_b[PATH_MAX];
+                snprintf(hdr_path, sizeof(hdr_path), "%s/auto_pre.h", dir);
+                snprintf(unit_a, sizeof(unit_a), "%s/pre_a.c", dir);
+                snprintf(unit_b, sizeof(unit_b), "%s/pre_b.c", dir);
+                static const char hdr_src[] = "auto hdr_g = 3L; enum { WF_HDR_SZ = (int)sizeof(hdr_g) };\n";
+                static const char ua_src[] = "#include \"auto_pre.h\"\nvoid *pa = &pa;\nint fa(void) { return pa != (void *)&pa; }\n";
+                static const char ub_src[] = "#include \"auto_pre.h\"\nvoid *pb = &pb;\nint fb(void) { return pb != (void *)&pb; }\n";
+                const char* const paths[3] = { hdr_path, unit_a, unit_b };
+                const char* const srcs[3] = { hdr_src, ua_src, ub_src };
+                for (uint32_t fi = 0u; ok && fi < 3u; fi += 1u)
+                {
+                    FILE* const fp = fopen(paths[fi], "wb");
+                    const size_t n = strlen(srcs[fi]);
+                    ok = fp != NULL && fwrite(srcs[fi], 1u, n, fp) == n;
+                    if (fp != NULL)
+                    {
+                        fclose(fp);
+                    }
+                }
+                if (ok)
+                {
+                    wf_engine_reset_warm(&eng);
+                    eng.pre_pool_off = false;
+                    eng.pp_c_std = WF_C_STD_23;
+                    eng.pp_strict_ansi = true;
+                    eng.inc_dir_count = 0u;
+                    eng.inc_dirs[eng.inc_dir_count++] = dir;
+                    // Seed dirty auto state before capture/cap_live and before sticky restore to verify both reset paths.
+                    eng.decl_is_auto_infer = true;
+                    eng.auto_infer_depth = 2u;
+                    const bool ok_a = wf_compile_unit_pooled(&eng, unit_a, false);
+                    const bool clean_a = ok_a && !eng.decl_is_auto_infer && eng.auto_infer_depth == 0u;
+                    eng.deferred_warm_reset = true;
+                    eng.decl_is_auto_infer = true;
+                    eng.auto_infer_depth = 3u;
+                    const bool ok_b = clean_a && wf_compile_unit_pooled(&eng, unit_b, false);
+                    const bool clean_b = ok_b && !eng.decl_is_auto_infer && eng.auto_infer_depth == 0u;
+                    if (!clean_a || !clean_b)
+                    {
+                        fprintf(stderr, "FAIL: wf_test_c23_auto preamble reuse: ok_a=%d clean_a=%d ok_b=%d clean_b=%d reason=%s\n",
+                                (int)ok_a, (int)clean_a, (int)ok_b, (int)clean_b,
+                                eng.fail_reason != NULL ? eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                }
+                (void)unlink(unit_b);
+                (void)unlink(unit_a);
+                (void)unlink(hdr_path);
+            }
+            if (ok)
+            {
+                printf("wf_test_c23_auto: PASS (%u cross-mode/warm-reset + 2 pooled preamble steps)\n",
                        (unsigned)(sizeof(steps) / sizeof(steps[0])));
             }
             wf_engine_destroy(&eng);

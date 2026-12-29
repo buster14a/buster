@@ -1348,9 +1348,11 @@ static void wf_dr_c23_auto(WfFx* fx)
           "    p_vfn(&sink);\n"
           "    restrict auto rp = &sink;\n"
           "    *rp += 2;\n"
+          "    restrict auto fpp = &p_fn;\n"
+          "    restrict auto rvp = (void *)&sink;\n"
           "    if (TTAG(p_arr) != 12 || p_arr[3] != 4 || TTAG(p_carr) != 13 || p_carr[2] != 3) { bad |= 32; }\n"
           "    if (TTAG(p_mat) != 16 || p_mat[1][2] != 6 || TTAG(p_str) != 14 || TTAG(p_saddr) != 17) { bad |= 64; }\n"
-          "    if (TTAG(p_fn) != 18 || p_fn(3, 4L) != 7L || TTAG(p_vfn) != 19 || sink != 10) { bad |= 128; }\n"
+          "    if (TTAG(p_fn) != 18 || p_fn(3, 4L) != 7L || (*fpp)(3, 4L) != 7L || rvp != &sink || TTAG(p_vfn) != 19 || sink != 10) { bad |= 128; }\n"
           "    auto (pv) = 19L;\n"
           "    auto ((pv2)) = 21L;\n"
           "    register auto rv = 23L;\n"
@@ -1376,9 +1378,14 @@ static void wf_dr_c23_auto(WfFx* fx)
           "    struct SField* sfp = &sf;\n"
           "    auto x = sf.x + sfp->x + ((struct SField){ .x = 2L }).x;\n"
           "    auto y = (long)sizeof(int (*)(int y)) + (long)__builtin_offsetof(struct SField, x);\n"
+          "    auto py1 = (long)sizeof(int (*)(_Atomic(int) py1));\n"
+          "    auto py2 = (long)sizeof(int (*)(__typeof__(int) py2));\n"
+          "    auto py3 = (long)sizeof(int (*)(int __attribute__((unused)) py3));\n"
+          "    auto py4 = (long)sizeof(int (*)(int * __attribute__((unused)) py4));\n"
           "    struct z { long v; };\n"
           "    auto z = (long)sizeof(struct z);\n"
           "    if (x != 200L || y != (long)sizeof(int (*)(int)) || z != (long)sizeof(long)) { bad |= 4096; }\n"
+          "    if (py1 != (long)sizeof(void *) || py2 != (long)sizeof(void *) || py3 != (long)sizeof(void *) || py4 != (long)sizeof(void *)) { bad |= 4096; }\n"
           "    auto int ai = 3L;\n"
           "    int auto ia = 4L;\n"
           "    auto int m1 = 10, *mp = &m1;\n"
@@ -1396,7 +1403,79 @@ static void wf_dr_c23_auto(WfFx* fx)
           "    return (k != 1 || vla_sz != (unsigned long)(n + 1) * sizeof(int)) ? 1 : 0;\n"
           "}\n"
           "int get(void) { return run_vla(3); }\n" },
+        { "auto_vla_eval.c",
+          "static int t_cast(int n) { int k = 0; auto p = (int (*)[++k + n])0; (void)p; return k; }\n"
+          "static int t_land(int n) { int k = 0; auto x = 0 && (int (*)[++k + n])0; (void)x; return k; }\n"
+          "static int t_lor(int n) { int k = 0; auto x = 1 || (int (*)[++k + n])0; (void)x; return k; }\n"
+          "static int t_tern_f(int n) { int k = 0; auto p = 0 ? (int (*)[++k + n])0 : (int (*)[n])0; (void)p; return k; }\n"
+          "static int t_tern_t(int n) { int k = 0; auto p = 1 ? (int (*)[n])0 : (int (*)[++k + n])0; (void)p; return k; }\n"
+          "static int t_extent(int n) { int buf[8]; int k = 0; auto p = (int (*)[++k + n])buf; int sz = (int)sizeof(*p); return k * 100 + sz; }\n"
+          "static int t_tern_extent(int n) { int buf[8]; int k = 0; auto p = 0 ? (int (*)[++k + n])buf : (int (*)[n])buf; int sz = (int)sizeof(*p); return k * 100 + sz; }\n"
+          "static int t_vla2d(int n) { int a[n][n + 1]; auto p = a; return (int)sizeof(*p); }\n"
+          "int get(void)\n"
+          "{\n"
+          "    return (t_cast(3) != 1) | ((t_land(3) != 0) << 1) | ((t_lor(3) != 0) << 2) |\n"
+          "           ((t_tern_f(3) != 0) << 3) | ((t_tern_t(3) != 0) << 4) |\n"
+          "           ((t_extent(3) != 116) << 5) | ((t_tern_extent(3) != 12) << 6) | ((t_vla2d(3) != 16) << 7);\n"
+          "}\n" },
+        { "auto_vla_gnu23.c",
+          "static int t_stmt_vla(int n)\n"
+          "{\n"
+          "    int k = 0;\n"
+          "    auto x = ({ int a[++k + n]; (int)sizeof(a); });\n"
+          "    return (k != 1 || x != (n + 1) * (int)sizeof(int)) ? 1 : 0;\n"
+          "}\n"
+          "static int t_leak_blk(void)\n"
+          "{\n"
+          "    int a = (int)sizeof(({ auto y = 3L; y; }));\n"
+          "    int b = 1, (c) = (int)sizeof(c);\n"
+          "    int d = 1, e[2] = { (int)sizeof(e), 0 };\n"
+          "    return (a != (int)sizeof(long) || b != 1 || c != (int)sizeof(int) || d != 1 || e[0] != (int)(2u * sizeof(int))) ? 2 : 0;\n"
+          "}\n"
+          "int get(void) { return t_stmt_vla(3) | t_leak_blk(); }\n" },
+        { "auto_opt_meta.c",
+          "static void void_target(int *out) { *out += 7; }\n"
+          "auto fs_vfn = void_target;\n"
+          "static volatile int g_vmat[2][3] = { { 1, 2, 3 }, { 4, 5, 6 } };\n"
+          "auto g_vp = g_vmat;\n"
+          "static volatile int g_vi = 10;\n"
+          "static volatile int *g_p = &g_vi;\n"
+          "auto g_pp = &g_p;\n"
+          "static int g_i = 42;\n"
+          "static int g_j = 55;\n"
+          "_Atomic auto g_ap = &g_i;\n"
+          "static long long g_ll = 100LL;\n"
+          "auto g_llp = &g_ll;\n"
+          "static signed char g_sc = -3;\n"
+          "auto g_scp = &g_sc;\n"
+          "static void g1(int c, int *p) { c ? fs_vfn(p) : (void)0; }\n"
+          "static void g2(int *p) { return fs_vfn(p); }\n"
+          "static void call_local_vfn(int *p)\n"
+          "{\n"
+          "    volatile auto (fp) = void_target;\n"
+          "    _Atomic auto (afp) = void_target;\n"
+          "    fp(p);\n"
+          "    afp(p);\n"
+          "}\n"
+          "int get(void)\n"
+          "{\n"
+          "    int x = 1;\n"
+          "    g1(1, &x);\n"
+          "    g1(0, &x);\n"
+          "    g2(&x);\n"
+          "    call_local_vfn(&x);\n"
+          "    int a0 = *g_ap;\n"
+          "    g_ap = &g_j;\n"
+          "    int a1 = *g_ap;\n"
+          "    auto l_llp = &g_ll;\n"
+          "    auto l_scp = &g_sc;\n"
+          "    return (x != 29) | ((g_vp[0][0] + g_vp[1][2] != 7) << 1) | ((**g_pp != 10) << 2) |\n"
+          "           ((a0 != 42 || a1 != 55) << 3) | ((*g_llp != 100LL || *l_llp != 100LL) << 4) |\n"
+          "           ((*g_scp != -3 || *l_scp != -3) << 5);\n"
+          "}\n" },
         { "auto_iso.c",
+          "int unused_atomic_proto(_Atomic int x);\n"
+          "static inline int unused_atomic_inline(_Atomic int x) { return x; }\n"
           "int get(void)\n"
           "{\n"
           "    int bad = 0;\n"
@@ -1417,8 +1496,14 @@ static void wf_dr_c23_auto(WfFx* fx)
           "    auto y = ({ long a = 1L, y = 10L; y + a; });\n"
           "    auto z = ({ auto w = 3L; w * 4L; });\n"
           "    auto lbl = ({ goto lbl; lbl: 7L; });\n"
+          "    auto fx = ({ for (int fx = 0; fx < 3; fx += 1) {} 1L; });\n"
+          "    auto fa = ({ for (auto fa = 0L; fa < 3L; fa += 1L) {} 2L; });\n"
+          "    auto ft = ({ typedef int LT; LT ft = 3; (long)ft; });\n"
+          "    auto ftd = ({ typedef int ftd; (ftd)4L; });\n"
           "    return (sizeof(x) != sizeof(long) || x != 7L) | ((sizeof(y) != sizeof(long) || y != 11L) << 1) |\n"
-          "           ((sizeof(z) != sizeof(long) || z != 12L) << 2) | ((sizeof(lbl) != sizeof(long) || lbl != 7L) << 3);\n"
+          "           ((sizeof(z) != sizeof(long) || z != 12L) << 2) | ((sizeof(lbl) != sizeof(long) || lbl != 7L) << 3) |\n"
+          "           ((sizeof(fx) != sizeof(long) || fx != 1L) << 4) | ((sizeof(fa) != sizeof(long) || fa != 2L) << 5) |\n"
+          "           ((sizeof(ft) != sizeof(long) || ft != 3L) << 6) | ((sizeof(ftd) != sizeof(int) || ftd != 4) << 7);\n"
           "}\n" },
         { "auto_gnu_indep.c",
           "int get(void)\n"
@@ -1583,6 +1668,16 @@ static void wf_dr_c23_auto(WfFx* fx)
         { "c17_for_auto", "-std=c17", "type specifier missing in 'auto' declaration", "int f(void) { for (auto i = 0L; i < 1; i += 1L) return (int)sizeof(i); return 0; }\n" },
         { "c17_with_gnu_auto_type", "-std=gnu17", "type specifier missing in 'auto' declaration", "int f(void) { __auto_type g = 9L; auto a = g; return (int)a; }\n" },
         { "fn_def_gnu23", "-std=gnu23", "type specifier missing in function definition", "auto f(void) { return 0; }\n" },
+        { "restrict_fnptr", "-std=c23", "invalid use of 'restrict' with function pointer 'auto' type", "static long add_fn(int a, long b) { return a + b; } int f(void) { restrict auto fp = add_fn; return (int)fp(1, 2L); }\n" },
+        { "unused_proto_auto", "-std=c23", "'auto' is not allowed", "int f(auto x); int main(void) { return 0; }\n" },
+        { "unused_proto_auto_int", "-std=c23", "'auto' is not allowed", "int f(auto int x); int main(void) { return 0; }\n" },
+        { "unused_proto_fnptr_auto", "-std=c23", "'auto' is not allowed", "int f(void (*cb)(auto x)); int main(void) { return 0; }\n" },
+        { "unused_inline_auto", "-std=c23", "'auto' is not allowed", "static inline int f(auto x) { return 0; } int main(void) { return 0; }\n" },
+        { "unused_inline_auto_int", "-std=c23", "'auto' is not allowed", "static inline int f(auto int x) { return 0; } int main(void) { return 0; }\n" },
+        { "file_vfn_value", "-std=c23", "void expression cannot be used as a value", "static void vf(int *p) { *p += 1; } auto g = vf; int bad(int *p) { return (int)g(p); }\n" },
+        { "stmt_expr_for_trail_self", "-std=gnu23", "cannot appear in its own initializer", "int f(void) { auto x = ({ for (int x = 0; x < 3; x += 1) {} x; }); return (int)x; }\n" },
+        { "stmt_expr_for_auto_self", "-std=gnu23", "cannot appear in its own initializer", "int f(void) { auto x = ({ for (auto x = x; x < 3; x += 1) {} 1L; }); return (int)x; }\n" },
+        { "tls_auto_int", "-std=c23", "multiple storage classes in declaration specifiers", "int f(void) { _Thread_local auto int x = 1; return x; }\n" },
     };
     char opt_driver[BUSTER_WF_FX_PATH];
     snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
@@ -1646,6 +1741,21 @@ static void wf_dr_c23_auto(WfFx* fx)
     if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-verify -std=c23 auto_vla_sizeof.c"), "0") != 0)
     {
         wf_fx_fail(fx, "buster-opt -O2 --opt-verify -std=c23 auto_vla_sizeof.c failed");
+    }
+    wf_dr_same_value(fx, "-std=c23 auto_vla_eval.c", "0");
+    if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-verify -std=c23 auto_vla_eval.c"), "0") != 0)
+    {
+        wf_fx_fail(fx, "buster-opt -O2 --opt-verify -std=c23 auto_vla_eval.c failed");
+    }
+    wf_dr_same_value(fx, "-w -std=gnu23 auto_vla_gnu23.c", "0");
+    if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-verify -std=gnu23 auto_vla_gnu23.c"), "0") != 0)
+    {
+        wf_fx_fail(fx, "buster-opt -O2 --opt-verify -std=gnu23 auto_vla_gnu23.c failed");
+    }
+    wf_dr_same_value(fx, "-std=c23 auto_opt_meta.c", "0");
+    if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-strict --opt-verify -std=c23 auto_opt_meta.c"), "0") != 0)
+    {
+        wf_fx_fail(fx, "buster-opt -O2 --opt-strict --opt-verify -std=c23 auto_opt_meta.c failed");
     }
     wf_dr_same_value(fx, "-w -std=gnu23 auto_gnu23.c", "0");
     if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-strict --opt-verify -std=gnu23 auto_gnu23.c"), "0") != 0)
