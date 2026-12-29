@@ -1557,6 +1557,23 @@ static void eq_work_pair(void* of, uint32_t number)
     found->done = true;
 }
 
+// Adds up what was found for COUNT PAIRS. Returns how many verdicts are the expected ones, which takes that a process got to the end of the pair.
+static uint32_t eq_count_pairs(const EqPairFound* found, const EqPair* pairs, uint32_t count, EqPairCounts* counts, bool quiet)
+{
+    uint32_t fine = 0u;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        fine += found[i].done && found[i].fine ? 1u : 0u;
+        counts->refused += found[i].done && found[i].refused ? 1u : 0u;
+        counts->unsettled += found[i].unsettled;
+        if (!found[i].done && !quiet)
+        {
+            printf("wf_equiv: no process got to the end of the pair %s\n", pairs[i].name);
+        }
+    }
+    return fine;
+}
+
 // Judges the COUNT PAIRS, whose objects are in L, in JOBS processes. Returns how many verdicts are the expected ones, with all steps and with
 // fewer.
 static uint32_t eq_judge_pairs(uint32_t jobs, EqRun* run, EqLoaded* l, const EqPair* pairs, uint32_t count, EqPairCounts* counts)
@@ -1564,17 +1581,7 @@ static uint32_t eq_judge_pairs(uint32_t jobs, EqRun* run, EqLoaded* l, const EqP
     EqShared* const shared = (EqShared*)eq_share(sizeof(EqShared));
     EqPairWork w = { .run = run, .loaded = l, .pairs = pairs, .found = (EqPairFound*)eq_share(count * sizeof(EqPairFound)) };
     const bool ran = eq_in_processes(jobs, count, shared, eq_work_pair, &w);
-    uint32_t fine = 0u;
-    for (uint32_t i = 0u; i < count; i += 1u)
-    {
-        fine += w.found[i].fine ? 1u : 0u;
-        counts->refused += w.found[i].refused ? 1u : 0u;
-        counts->unsettled += w.found[i].unsettled;
-        if (!w.found[i].done)
-        {
-            printf("wf_equiv: no process got to the end of the pair %s\n", pairs[i].name);
-        }
-    }
+    const uint32_t fine = eq_count_pairs(w.found, pairs, count, counts, false);
     if (!ran)
     {
         printf("wf_equiv: a process that judges the pairs failed\n");
@@ -2279,6 +2286,30 @@ static bool eq_test_others(const EqOptions* opt, const EqUnit* unit, uint32_t* p
     return ok;
 }
 
+// Whether only what a process got to the end of counts, of the pairs and of the processor's test. Each case but the first two is a fault.
+static bool eq_test_counting(uint32_t* planted, uint32_t* caught)
+{
+    static const EqPair pair = { .name = "counted" };
+    static const EqPairFound pairs[4] = { { .fine = true, .done = true }, { .refused = true, .fine = true, .done = true }, { .fine = true, .refused = true }, { .done = true } };
+    static const uint8_t forms[6] = { BUSTER_EQ_CPU_TESTED, BUSTER_EQ_CPU_SKIPPED, 0u, BUSTER_EQ_CPU_WRONG, BUSTER_EQ_CPU_TESTED | BUSTER_EQ_CPU_WRONG, BUSTER_EQ_CPU_SKIPPED | BUSTER_EQ_CPU_UNLISTED };
+    bool ok = true;
+    for (uint32_t i = 0u; i < 10u; i += 1u)
+    {
+        const bool fault = i < 4u ? i > 1u : i > 5u;
+        EqPairCounts counts = { 0 };
+        const bool passes = i < 4u ? eq_count_pairs(&pairs[i], &pair, 1u, &counts, true) == 1u : !eq_cpu_is_wrong(forms[i - 4u]);
+        const bool right = passes == !fault && (i != 2u || counts.refused == 0u);
+        ok = ok && right;
+        *planted += fault ? 1u : 0u;
+        *caught += fault && right ? 1u : 0u;
+        if (!right)
+        {
+            printf("wf_equiv: the result %u of a pair or a form is counted wrongly\n", i);
+        }
+    }
+    return ok;
+}
+
 // Whether each fault fails the run: one in the results, a file of a unit that can't be read, or another build's compiler that does something else.
 static bool eq_test_reports(const EqOptions* opt)
 {
@@ -2329,6 +2360,7 @@ static bool eq_test_reports(const EqOptions* opt)
         }
     }
     ok = eq_test_others(opt, &unit, &planted, &caught) && ok;
+    ok = eq_test_counting(&planted, &caught) && ok;
     printf("  reports    %u of %u planted faults fail the run\n", caught, planted);
     return ok;
 }

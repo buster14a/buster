@@ -539,6 +539,12 @@ static void eq_cpu_count_gaps(EqCpuTest* t, const EqObject* ob)
 #define BUSTER_EQ_CPU_WRONG 4u    // the tool says something else than the processor
 #define BUSTER_EQ_CPU_UNLISTED 8u // it can't be tested, and eq_wide_gaps doesn't say so
 
+// Whether what was found is a fault. An instruction that no process got to the end of has nothing, or neither of the first two.
+static bool eq_cpu_is_wrong(uint32_t found)
+{
+    return (found & (BUSTER_EQ_CPU_TESTED | BUSTER_EQ_CPU_SKIPPED)) == 0u || (found & (BUSTER_EQ_CPU_WRONG | BUSTER_EQ_CPU_UNLISTED)) != 0u;
+}
+
 // The instructions of an object that are tested, by their numbers, with what was found for each.
 typedef struct EqCpuWork EqCpuWork;
 struct EqCpuWork
@@ -630,7 +636,7 @@ static void eq_cpu_test_object(EqCpuTest* t, const EqObject* ob)
             eq_cpu_print_insn(ob, &ob->insns[insns[i]]);
             printf(": no process got to the end of its test\n");
         }
-        t->failed += found == 0u || (found & (BUSTER_EQ_CPU_WRONG | BUSTER_EQ_CPU_UNLISTED)) != 0u ? 1u : 0u;
+        t->failed += eq_cpu_is_wrong(found) ? 1u : 0u;
     }
     free(insns);
 }
