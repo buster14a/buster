@@ -24,5 +24,5 @@ keep clang's order, and one that has changed leaves the others' counts as they
 are. docs/commands/wavefront-timing.md says when and how to make the files
 again; `same-code` and the choice of benchmarks know that they change code.
 
-Tuning run `h8` on the 9700X: 1.02 to 1.10 by row. wavefront-build.c compiles
-wf_layout, which nothing else does.
+The order of the blocks gave 1.02 to 1.10 by row in a tuning run on the 9700X.
+wavefront-build.c compiles wf_layout, which nothing else does.

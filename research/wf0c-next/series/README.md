@@ -21,12 +21,16 @@ What the merge itself resolved is in no WIP commit: `lost.py` lists the lines of
 Two more checks, whose lists should be short and explained: `back.py` finds lines that a commit adds and a later one drops though the head has them,
 and `own.py` lines of a WIP commit that aren't there yet at its own part.
 
+`verify.sh` checks each commit in full, once for each tree. `cg.sh` adds the call graph check and a linked x86-64-v3 build. `named.py` finds what a message names
+and its commit doesn't have. What a message says of main has to be tried on the main that the series stands on: run the last state's `wf_gates` with main's drivers.
+
 ## The commits
 
 | | commit | what | where a bridge was needed |
 |---|---|---|---|
 | 1 | `isa` | operations of the vector layer | |
-| 2 | `fix` | three mistakes of main | main's reader of conditions gets the fix that the new one has. Two of the three have no fixture in the head |
+| | `dead` | five functions without callers, in main too | |
+| 2 | `fix` | two mistakes of main | main's reader of conditions gets the fix that the new one has |
 | 3 | `cr` | carriage returns | wf_handle_directive and wf_lex_tile in main's form |
 | 4 | `mem` | one memory plan | the tables without waiting #defines and with what plans of macros had; wf_engine_init_ex, wf_engine_reset_warm |
 | 5 | `io` | process start, options, output | |

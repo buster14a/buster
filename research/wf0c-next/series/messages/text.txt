@@ -10,9 +10,6 @@ bytes) is an event for wf_pp_body_event, one token at a time. `#`, `##` and
 
 A splice counts as a gap where the bytes beside it can't belong to one token,
 so nearly all spliced macros are read where they are. They were copied before,
-and their places put right afterwards. That also ends some of main's mistakes
-in them: a number's spelling was looked up at an offset of the copy, so that
-`1.` could become `1.5`, `%:` was spelled `#`, and a `\` that a splice leaves
-at a line's end was lost. clang agrees with the new results.
+and their places put right afterwards.
 
 100,000 random programs of macros expand as before.

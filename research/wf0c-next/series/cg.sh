@@ -1,0 +1,5 @@
+# cg.sh: check-call-graph and a linked x86-64-v3 build for each commit of series-local, results by tree
+export PATH=$(dirname $(ls -d ~/.cache/buster/toolchain/*/llvm-*/bin/clang | head -1)):$PATH; V=~/series/v; B=$(python3 -c "import json;print(json.load(open('/home/user/buster/research/wf0c-next/series/series.json'))['base'])")
+for c in $B $(git -C ~/series/final rev-list --reverse $B..series-local); do t=$(git -C ~/series/final rev-parse $c^{tree}); R=~/series/ok/$t.cg; if [ ! -f $R ]; then git -C $V checkout -q --detach $c; cd $V
+ ./build.sh --config Release --target compiler > /tmp/claude-0/cg.b 2>&1; b=$?; ./build.sh check-call-graph --config Release > $R.out 2>&1; g=$?; ARCH=v3 bash ~/wf0c/tools/build.sh $V ~/wf0c/bin/v3 cc > /tmp/claude-0/v3.b 2>&1; v=$?; printf 'int main(void){return 0;}\n' > /tmp/claude-0/v3t.c; ~/wf0c/bin/v3/buster-cc -c /tmp/claude-0/v3t.c -o /tmp/claude-0/v3t.o > /tmp/claude-0/v3.r 2>&1; r=$?
+ echo "compiler=$b callgraph=$g v3link=$v v3run=$r $(grep '^cycle\|without a cycle' $R.out | cut -c1-160 | head -3 | tr '\n' ';')" > $R; fi; echo "$(git -C $V log -1 --format='%h %s' $c | cut -c1-55): $(cat $R)"; done

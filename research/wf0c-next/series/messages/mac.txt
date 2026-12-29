@@ -33,21 +33,15 @@ plans.
 
 The expansion differs from main's in these cases, and clang agrees with it:
 
-- `__LINE__` in an argument, behind another macro or in a macro's first use has
-  the line where it stands.
-- `L ## #x` keeps its string.
 - `__COUNTER__` in several arguments of a call counts in the order of the
-  parameters in the text.
+  parameters in the text: with `#define SW(a, b) b, a` main gave 1 and 0 for
+  two of them.
 - What a call drops is still expanded, for its mistakes and for a `)` that it
-  brings.
-- `f(, )##x` with an empty `x` leaves no `##`.
+  brings. main refuses the second.
 - A name at the end of a pasted argument isn't replaced again: with
   `#define a one a`, `J(to, a)` gives `toone a`, and gave `toone one a`.
 - An `#if` doesn't move the `__LINE__` of the tokens in front of it.
-- A query in an argument of a macro in an `#if` is evaluated though an inner
-  macro drops it.
-- A plan that was made at a macro's use outside of another macro is used inside
-  of it too, where one of its names may not be replaced.
+- `f(, )##x` with an empty `x` leaves no `##`.
 
 If one call has several mistakes, another one may be reported first.
 
