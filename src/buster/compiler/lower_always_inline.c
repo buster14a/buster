@@ -453,7 +453,6 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
         flags |= needed || (flags & (WF_AI_ONE | WF_AI_EARLY | WF_AI_LOOP)) == WF_AI_ONE ? 0u : WF_AI_REFUSE;
         if ((flags & WF_AI_REFUSE) == 0u && (d->inl_flags & BUSTER_WF_INL_PARAMS_LAZY) != 0u)
         {
-            const WfTypeCode saved_code = eng->last_type_code;
             const uint32_t base = wf_lazy_prepare_tile_slice_cold(eng, d->param_off, list);
             WfTile* const lt = eng->lazy_tile;
             const uint32_t rp = base + list;
@@ -475,11 +474,9 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
             eng->tags_known = saved_known;
             eng->protos_known = saved_protos;
             eng->tile = saved_tile;
-            eng->last_type_code = saved_code;
             f->nparams = (uint16_t)pr.nparams;
             // The sizes in its parameter list are computed at a call's entry (#5560).
-            flags |= pr.is_variadic || eng->failed || eng->vm_params ? WF_AI_REFUSE : 0u;
-            eng->vm_params = false;
+            flags |= pr.is_variadic || eng->failed || pr.computes ? WF_AI_REFUSE : 0u;
         }
         else if ((flags & WF_AI_REFUSE) == 0u)
         {
@@ -1004,7 +1001,6 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const uint8_t saved_fenv = eng->pragma_fenv_access;
     const uint8_t saved_link = eng->decl_link_attrs;
     const bool saved_packed = eng->decl_is_packed;
-    const WfTypeCode saved_code = eng->last_type_code;
     const uint32_t saved_clock = eng->late_clock;
     // Its body has the names of its own definition, before the caller's or after it, and the types that were complete there.
 #if BUSTER_WF_OPT
@@ -1124,7 +1120,6 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->pragma_fenv_access = saved_fenv;
     eng->decl_link_attrs = saved_link;
     eng->decl_is_packed = saved_packed;
-    eng->last_type_code = saved_code;
     eng->tile = caller;
     eng->tok_kind = caller->kind;
     eng->tok_data = caller->data;
