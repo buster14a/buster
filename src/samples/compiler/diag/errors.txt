@@ -1099,6 +1099,18 @@ static_initializer_right_74|ok||typedef unsigned long U8; typedef struct { char*
 static_initializer_right_75|ok||typedef unsigned long U8; typedef struct { unsigned char* s; U8 n; } Str; struct S { int k; Str a; } t[2] = { { 1, { "abc", 3 } }, { 2, { "d", sizeof("d") - 1 } } };
 static_initializer_52|a pointer converts to one of an incompatible type only with a cast||typedef unsigned long U8; typedef struct { int* s; U8 n; } Str; struct S { int k; Str a; } t[2] = { { 1, { "abc", 3 } }, { 2, { "d", 1 } } };
 
+# The shortcut for `{ 0 }` in a function, and a function in a range (#6497).
+zero_list_double_zero|a floating value and a pointer cannot be converted to each other||void use(const void*); int f0(void); void f(void) { int* x = { 0.0 }; use(&x); }
+zero_list_double_zero_array|a floating value and a pointer cannot be converted to each other||void use(const void*); int f0(void); void f(void) { int* x[2] = { 0.0 }; use(x); }
+zero_list_double_zero_union|a floating value and a pointer cannot be converted to each other||void use(const void*); int f0(void); void f(void) { union { int* m; int z[4]; } x = { 0.0 }; use(&x); }
+zero_list_double_zero_literal|a floating value and a pointer cannot be converted to each other||void use(const void*); int f0(void); void f(void) { use((int*[2]){ 0.0 }); }
+zero_list_null_for_int|a pointer converts to a number only with a cast||void use(const void*); int f0(void); void f(void) { int x = { (void*)0 }; use(&x); }
+zero_list_null_for_int_array|a pointer converts to a number only with a cast||void use(const void*); int f0(void); void f(void) { int x[4] = { (void*)0 }; use(x); }
+zero_list_function_range|a pointer converts to a number only with a cast||void use(const void*); int f0(void); void f(void) { int x[8] = { [1 ... 5] = f0 }; use(x); }
+zero_list_function_range_static|a pointer converts to a number only with a cast||void use(const void*); int f0(void); void f(void) { static int x[8] = { [1 ... 5] = f0 }; use(x); }
+zero_list_right_1|ok||void use(const void*); int f0(void); void f(void) { int* x[2] = { 0 }; double d[2] = { 0.0 }; _Bool b = { (void*)0 }; void* v[3] = { (void*)0 }; int i[4] = { 0.0 }; use(x); use(d); use(&b); use(v); use(i); }
+zero_list_right_2|ok||void use(const void*); int f0(void); void f(void) { int (*x[8])(void) = { [1 ... 5] = f0 }; use(x); }
+
 # The type that a function has where a body stands that is read later (#6492).
 late_prototype_right_1|ok||int h(); static inline int f(void) { return h(1, 2); } int h(int); int k(void) { return f(); }
 late_prototype_right_2|ok||int h(); static inline int f(void) { return h(1, 2); } int h(int a) { return a; } int k(void) { return f(); }

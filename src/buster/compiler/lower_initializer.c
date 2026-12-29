@@ -1087,6 +1087,13 @@ static void wf_init_store_local(WfEngine* eng, const WfInitItem* item, int32_t o
     }
 }
 
+// Whether the zero that starts with a token of KIND converts to the scalar TY without a cast: `0.0` to no pointer, and `(void *)0` to no number.
+static inline bool wf_init_zero_converts(uint8_t kind, uint32_t ty)
+{
+    const bool pointer = (ty & BUSTER_WF_TY_PTR_MASK) != 0u;
+    return kind == WF_TOK_FLOAT ? !pointer : kind != WF_TOK_LPAREN || pointer || wf_ty_is_bool(ty);
+}
+
 // The initializer of the automatic object TY at rbp + BASE_SLOT: a list in braces, or a string literal. Both callers
 // (wf_expr_compound_lit_cold and local decl lowering) pre-zero the entire stack slot via wf_emit_zero_slot_cold.
 BUSTER_WF_PRESERVE_COLD
@@ -1097,7 +1104,8 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
     uint32_t zero_end = 0u;
     uint32_t scalar = 0u;
     ty = wf_ty_unatomic(eng, ty);
-    if (p < limit && kinds[p] == WF_TOK_LBRACE && wf_init_match_simple_zero(eng, kinds, eng->tile->data, p + 1u, limit, &zero_end) && wf_init_first_scalar_cold(eng, ty, &scalar))
+    if (p < limit && kinds[p] == WF_TOK_LBRACE && wf_init_match_simple_zero(eng, kinds, eng->tile->data, p + 1u, limit, &zero_end) && wf_init_first_scalar_cold(eng, ty, &scalar) &&
+        wf_init_zero_converts(kinds[p + 1u], scalar))
     {
         p = zero_end; // the slot has been zeroed (#5275)
     }

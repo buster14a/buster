@@ -6503,7 +6503,8 @@ static uint32_t wf_sink_lower_brace_init_ex(WfB1SinkCtx* sink, uint32_t base_ptr
                             (void)(wf_b1_is_atomic_memory(eng, v.wf_ty) && wf_b1_refuse_type(fc, v.wf_ty));
                             if (range > 1u && wf_b1_ok(fc))
                             {
-                                v = wf_b1_make_rval(wf_b1_materialize_rval(fc, v), v.wf_ty, wf_b1_v_opt_ty(v));
+                                const uint32_t from = wf_b1_v_kind(v) == WF_B1_V_FN_SYM ? wf_b1_fn_ptr_type(fc, v) : v.wf_ty;
+                                v = wf_b1_make_rval(wf_b1_materialize_rval(fc, v), from, wf_b1_v_opt_ty(v));
                             }
                         }
                         const bool vectors = evaluated && wf_ty_is_vector(eng, wty) && wf_ty_is_vector(eng, v.wf_ty);
