@@ -60,7 +60,7 @@ struct WfB2vCtx
     uint32_t* inst_bb;    // the block of row i
     uint32_t* alloca_off; // live static alloca i's distance below rbp; K-Match: also of the variable that aggregate i was stored in
     uint32_t static_bytes; // the live allocas' own
-    uint8_t* frame_units;  // K-Match: 1 iff one of its objects holds the 8 bytes at rbp - 8 (k + 1)
+    uint8_t* frame_units;  // K-Match: 1 iff one of its objects holds the 8 bytes at rbp - static_bytes - 8 (k + 1)
     uint32_t frame_unit_count;
     uint32_t* use_cnt;    // K-Match: live uses of row i
     uint32_t* mem_epoch;  // K-Match: memory barriers before row i in its block
@@ -204,10 +204,158 @@ static uint32_t wf_b2v_phi_arg_at(const WfOptFunc* fn, uint32_t phi_id, uint32_t
     return v;
 }
 
-// The rows' blocks, the reachable blocks (a worklist over the terminators, not the producer's order) and the frame:
-// each live static alloca in row order, at least 8 bytes and 8-byte aligned, below the ones before it.
+typedef struct WfB2vSpan WfB2vSpan;
+struct WfB2vSpan
+{
+    uint64_t lo;
+    uint64_t hi;
+    uint32_t row;
+};
+
+static bool wf_b2v_span_less(WfB2vSpan a, WfB2vSpan b)
+{
+    return a.lo < b.lo || (a.lo == b.lo && a.hi < b.hi);
+}
+
+static void wf_b2v_span_sift(WfB2vSpan* spans, uint32_t root, uint32_t end)
+{
+    uint32_t i = root;
+    while (2u * i + 1u < end)
+    {
+        uint32_t pick = 2u * i + 1u;
+        if (pick + 1u < end && wf_b2v_span_less(spans[pick], spans[pick + 1u]))
+        {
+            pick += 1u;
+        }
+        if (!wf_b2v_span_less(spans[i], spans[pick]))
+        {
+            break;
+        }
+        const WfB2vSpan tmp = spans[i];
+        spans[i] = spans[pick];
+        spans[pick] = tmp;
+        i = pick;
+    }
+}
+
+static void wf_b2v_sort_spans(WfB2vSpan* spans, uint32_t n)
+{
+    for (uint32_t i = n / 2u; i > 0u; i -= 1u)
+    {
+        wf_b2v_span_sift(spans, i - 1u, n);
+    }
+    for (uint32_t end = n; end > 1u; end -= 1u)
+    {
+        const WfB2vSpan tmp = spans[0];
+        spans[0] = spans[end - 1u];
+        spans[end - 1u] = tmp;
+        wf_b2v_span_sift(spans, 0u, end - 1u);
+    }
+}
+
+// Independently checks the published static-alloca frame map: each live static alloca must lie inside
+// [0, out->static_alloca_bytes], satisfy its alignment, fit its 8-byte rounded extent without crossing rbp,
+// and not overlap any other live static alloca. Does not assume any particular ordering heuristic (#6314).
+static bool wf_b2v_check_frame(WfB2vCtx* c, WfOptIrArena* scratch)
+{
+    const WfOptFunc* const fn = c->fn;
+    const WfOptB2FuncOut* const out = c->out;
+    const uint32_t ni = fn->inst_count;
+    bool ok = true;
+    if ((out->static_alloca_bytes & 7u) != 0u)
+    {
+        wf_b2v_error(c, 0u, out->static_alloca_bytes, "static_alloca_bytes is not 8-byte aligned");
+        ok = false;
+    }
+    else if (out->static_alloca_bytes >= BUSTER_WF_B2_FRAME_MOST)
+    {
+        wf_b2v_error(c, 0u, out->static_alloca_bytes, "static allocas exceed a 32-bit frame offset");
+        ok = false;
+    }
+    uint32_t live_count = 0u;
+    for (uint32_t i = 0u; i < ni && ok; i += 1u)
+    {
+        if (fn->insts[i].op == WF_IR_OP_ALLOCA && wf_b2v_is_remat(fn, i) && wf_b2v_bit(out->live_bits, i))
+        {
+            live_count += 1u;
+        }
+    }
+    if (ok && live_count > 0u && out->alloca_off == NULL)
+    {
+        wf_b2v_error(c, 0u, 0u, "missing static alloca frame map");
+        ok = false;
+    }
+    WfB2vSpan* const spans =
+        ok && live_count > 0u ? (WfB2vSpan*)wf_opt_ir_arena_alloc(scratch, (size_t)live_count * sizeof(WfB2vSpan), 64u) : NULL;
+    if (ok && live_count > 0u && spans == NULL)
+    {
+        wf_b2v_error(c, 0u, 0u, "verifier scratch OOM");
+        ok = false;
+    }
+    uint32_t seen = 0u;
+    for (uint32_t i = 0u; i < ni && ok; i += 1u)
+    {
+        if (fn->insts[i].op == WF_IR_OP_ALLOCA && wf_b2v_is_remat(fn, i) && wf_b2v_bit(out->live_bits, i))
+        {
+            const uint64_t size = wf_ir_aux_lo(fn->aux[i].imm_u64);
+            const uint64_t align = wf_ir_aux_hi(fn->aux[i].imm_u64);
+            const uint64_t a = align < 8u ? 8u : align;
+            const uint64_t eff = size == 0u ? 8u : size;
+            const uint64_t rounded = (eff + 7u) & ~UINT64_C(7);
+            const uint64_t d = out->alloca_off[i];
+            if ((a & (a - 1u)) != 0u)
+            {
+                wf_b2v_error(c, 0u, i, "static alloca alignment is not a power of two");
+                ok = false;
+            }
+            else if (d < rounded || d > (uint64_t)out->static_alloca_bytes)
+            {
+                wf_b2v_error(c, 0u, i, "static alloca outside frame");
+                ok = false;
+            }
+            else if ((d & (a - 1u)) != 0u)
+            {
+                wf_b2v_error(c, 0u, i, "static alloca misaligned in frame");
+                ok = false;
+            }
+            else
+            {
+                c->alloca_off[i] = (uint32_t)d;
+                spans[seen].lo = d - rounded;
+                spans[seen].hi = d;
+                spans[seen].row = i;
+                seen += 1u;
+            }
+        }
+    }
+    if (ok && seen > 1u)
+    {
+        wf_b2v_sort_spans(spans, seen);
+        for (uint32_t k = 1u; k < seen && ok; k += 1u)
+        {
+            if (spans[k].lo < spans[k - 1u].hi)
+            {
+                wf_b2v_error(c, 0u, spans[k].row, "static allocas overlap in frame");
+                ok = false;
+            }
+        }
+    }
+    if (ok)
+    {
+        c->static_bytes = seen > 0u ? (uint32_t)spans[seen - 1u].hi : 0u;
+        c->frame_unit_count = (out->static_alloca_bytes - c->static_bytes) / 8u;
+        c->frame_units = (uint8_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)c->frame_unit_count + 1u, 64u);
+        if (c->frame_units == NULL)
+        {
+            wf_b2v_error(c, 0u, 0u, "verifier scratch OOM");
+            ok = false;
+        }
+    }
+    return ok && c->err->ok;
+}
+
 static bool wf_b2v_ctx_init(WfB2vCtx* c, WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t fi,
-                            const WfOptB2FuncOut* out, WfOptB2VerifyErr* err, const char* stage)
+                            const WfOptB2FuncOut* out, WfOptB2VerifyErr* err, const char* stage, bool check_frame)
 {
     const uint32_t ni = fn->inst_count;
     const uint32_t nh = fn->home_count;
@@ -250,13 +398,11 @@ static bool wf_b2v_ctx_init(WfB2vCtx* c, WfOptIrArena* scratch, const WfOptFunc*
     c->reach = (uint8_t*)wf_opt_ir_arena_zalloc(scratch, nb, 64u);
     c->inst_bb = (uint32_t*)wf_opt_ir_arena_alloc(scratch, rows * sizeof(uint32_t), 64u);
     c->alloca_off = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, rows * sizeof(uint32_t), 64u);
-    c->frame_unit_count = out->static_alloca_bytes / 8u;
-    c->frame_units = (uint8_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)c->frame_unit_count + 1u, 64u);
     c->use_cnt = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, rows * sizeof(uint32_t), 64u);
     c->mem_epoch = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, rows * sizeof(uint32_t), 64u);
     uint32_t* const wl = (uint32_t*)wf_opt_ir_arena_alloc(scratch, nb * sizeof(uint32_t), 64u);
     const bool ok = c->reach != NULL && c->inst_bb != NULL && c->alloca_off != NULL && c->use_cnt != NULL &&
-                    c->frame_units != NULL && c->mem_epoch != NULL && wl != NULL && fn->block_count != 0u;
+                    c->mem_epoch != NULL && wl != NULL && fn->block_count != 0u;
     if (!ok)
     {
         wf_b2v_error(c, 0u, 0u, "verifier scratch OOM or a function without blocks");
@@ -295,23 +441,10 @@ static bool wf_b2v_ctx_init(WfB2vCtx* c, WfOptIrArena* scratch, const WfOptFunc*
                 }
             }
         }
-        uint64_t frame = 0u;
-        for (uint32_t i = 0u; i < ni; i += 1u)
+        if (check_frame)
         {
-            if (fn->insts[i].op == WF_IR_OP_ALLOCA && wf_b2v_is_remat(fn, i) && wf_b2v_bit(out->live_bits, i))
-            {
-                const uint64_t size = wf_ir_aux_lo(fn->aux[i].imm_u64);
-                const uint64_t align = wf_ir_aux_hi(fn->aux[i].imm_u64);
-                const uint64_t a = align < 8u ? 8u : align;
-                frame = (frame + (size == 0u ? 8u : size) + a - 1u) & ~(a - 1u);
-                c->alloca_off[i] = (uint32_t)frame;
-            }
+            (void)wf_b2v_check_frame(c, scratch);
         }
-        if (frame > (uint64_t)INT32_MAX)
-        {
-            wf_b2v_error(c, 0u, 0u, "static allocas exceed a 32-bit frame offset");
-        }
-        c->static_bytes = (uint32_t)frame;
     }
     return ok && err->ok;
 }
@@ -624,7 +757,7 @@ static bool wf_b2_verify_live_dce(WfOptIrArena* scratch, const WfOptFunc* fn, ui
     const size_t vrows = (size_t)nvals + 1u;
     WfB2vCtx ctx;
     const WfB2vCtx* const c = &ctx;
-    const bool ctx_ok = wf_b2v_ctx_init(&ctx, scratch, fn, fi, out, err, "K-LiveDCE");
+    const bool ctx_ok = wf_b2v_ctx_init(&ctx, scratch, fn, fi, out, err, "K-LiveDCE", false);
     uint8_t* const live = (uint8_t*)wf_opt_ir_arena_zalloc(scratch, vrows, 64u);
     uint8_t* const hw_live =
         nh > 0u ? (uint8_t*)wf_opt_ir_arena_zalloc(scratch, (size_t)fn->home_write_count + 1u, 64u) : NULL;
@@ -1158,7 +1291,7 @@ static bool wf_b2v_address(const WfB2vCtx* c, const WfOptMop* m, uint32_t ptr, u
     }
     else if (s.alloca != none)
     {
-        ok = ok && s.terms == 0u && where == BUSTER_WF_VMOP_F_MEM_FRAME;
+        ok = ok && s.terms == 0u && where == BUSTER_WF_VMOP_F_MEM_FRAME && c->alloca_off[s.alloca] != 0u;
         disp -= c->alloca_off[s.alloca];
     }
     else
@@ -1247,13 +1380,157 @@ static bool wf_b2v_is_bit_form(const WfB2vCtx* c, uint32_t i, const WfOptMop* m,
     return ok;
 }
 
+// Whether V is AND(x, MASK) in either order; returns x or VAL_NONE.
+static uint32_t wf_b2v_rot_unmask(const WfOptFunc* fn, uint32_t v, uint64_t mask)
+{
+    uint32_t res = BUSTER_WF_IR_VAL_NONE;
+    if (v < fn->inst_count && fn->insts[v].op == WF_IR_OP_AND)
+    {
+        const uint32_t p0 = fn->insts[v].op0;
+        const uint32_t p1 = fn->insts[v].op1;
+        if (p1 < fn->inst_count && fn->insts[p1].op == WF_IR_OP_ICONST && fn->aux[p1].imm_u64 == mask)
+        {
+            res = p0;
+        }
+        else if (p0 < fn->inst_count && fn->insts[p0].op == WF_IR_OP_ICONST && fn->aux[p0].imm_u64 == mask)
+        {
+            res = p1;
+        }
+    }
+    return res;
+}
+
+// Whether V is NEG(N) (when MASKED) or SUB(K, N) with K congruent to 0 mod BITS (or K == BITS when !MASKED).
+static bool wf_b2v_rot_neg_of(const WfOptFunc* fn, uint32_t v, uint32_t n, uint64_t mask, uint32_t bits, bool masked)
+{
+    bool ok = false;
+    if (v < fn->inst_count)
+    {
+        const WfOptInst* const ins = &fn->insts[v];
+        if (masked && ins->op == WF_IR_OP_NEG && ins->op0 == n)
+        {
+            ok = true;
+        }
+        else if (ins->op == WF_IR_OP_SUB && ins->op1 == n && ins->op0 < fn->inst_count &&
+                 fn->insts[ins->op0].op == WF_IR_OP_ICONST)
+        {
+            const uint64_t kv = fn->aux[ins->op0].imm_u64;
+            ok = masked ? (kv & mask) == 0u : kv == (uint64_t)bits;
+        }
+    }
+    return ok;
+}
+
+// Rotate selection (#6246): SHLX (rol) or SHRX (ror / rorx) with cc_scale ROT_TW or ROT_RORX, for full-width
+// (OR/XOR/ADD of SHL+LSHR) or C-promoted 8/16-bit (TRUNC of OR/XOR/ADD of SHL(zext x) + LSHR/ASHR(zext x)).
+static bool wf_b2v_is_rotate(const WfB2vCtx* c, uint32_t i, const WfOptMop* m, uint8_t width, bool narrow)
+{
+    const WfOptFunc* const fn = c->fn;
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    const uint8_t rot = m->cc_scale & 0x3Fu;
+    const bool by_imm = (m->flags & BUSTER_WF_VMOP_F_HAS_IMM) != 0u;
+    const bool left = m->op == WF_MOP2_SHLX;
+    const uint32_t bits = (uint32_t)width * 8u;
+    const uint64_t mask = (uint64_t)bits - 1u;
+    const uint8_t rty = fn->insts[i].ty;
+    const bool ty_ok = narrow ? (rty == WF_IR_TY_I8 || rty == WF_IR_TY_I16) : (rty >= WF_IR_TY_I8 && rty <= WF_IR_TY_I64);
+    const bool form_ok = ty_ok && (m->op == WF_MOP2_SHLX || m->op == WF_MOP2_SHRX) &&
+                         (width == 1u || width == 2u || width == 4u || width == 8u) &&
+                         (rot == BUSTER_WF_B2_ROT_TW ||
+                          (rot == BUSTER_WF_B2_ROT_RORX && !left && by_imm && (width == 4u || width == 8u)));
+    const uint32_t root_id = narrow ? fn->insts[i].op0 : i;
+    bool ok = false;
+    if (form_ok && root_id < fn->inst_count)
+    {
+        const WfOptInst* const root = &fn->insts[root_id];
+        const bool root_ok = root->op == WF_IR_OP_OR || root->op == WF_IR_OP_XOR || root->op == WF_IR_OP_ADD;
+        if (root_ok && root->op0 < fn->inst_count && root->op1 < fn->inst_count)
+        {
+            const uint8_t o0 = fn->insts[root->op0].op;
+            const uint8_t o1 = fn->insts[root->op1].op;
+            const bool r0_ok = o0 == WF_IR_OP_LSHR || (narrow && o0 == WF_IR_OP_ASHR);
+            const bool r1_ok = o1 == WF_IR_OP_LSHR || (narrow && o1 == WF_IR_OP_ASHR);
+            const bool l0 = o0 == WF_IR_OP_SHL && r1_ok;
+            const bool l1 = o1 == WF_IR_OP_SHL && r0_ok;
+            if (l0 || l1)
+            {
+                const WfOptInst* const shl = &fn->insts[l0 ? root->op0 : root->op1];
+                const WfOptInst* const shr = &fn->insts[l0 ? root->op1 : root->op0];
+                uint32_t x = none;
+                if (narrow)
+                {
+                    const uint32_t zl = shl->op0;
+                    const uint32_t zr = shr->op0;
+                    if (zr < fn->inst_count && fn->insts[zr].op == WF_IR_OP_ZEXT &&
+                        wf_b2v_val_ty(c, fn->insts[zr].op0) == fn->insts[i].ty && zl < fn->inst_count &&
+                        fn->insts[zl].op == WF_IR_OP_ZEXT && fn->insts[zl].op0 == fn->insts[zr].op0)
+                    {
+                        x = fn->insts[zr].op0;
+                    }
+                }
+                else if (shl->op0 == shr->op0)
+                {
+                    x = shl->op0;
+                }
+                if (x != none && by_imm)
+                {
+                    if (shl->op1 < fn->inst_count && fn->insts[shl->op1].op == WF_IR_OP_ICONST &&
+                        shr->op1 < fn->inst_count && fn->insts[shr->op1].op == WF_IR_OP_ICONST)
+                    {
+                        const uint64_t c_l = fn->aux[shl->op1].imm_u64;
+                        const uint64_t c_r = fn->aux[shr->op1].imm_u64;
+                        if (c_l > 0u && c_l < bits && c_r > 0u && c_r < bits && c_l + c_r == bits)
+                        {
+                            WfOptMop want = wf_b2v_want(m->op, width, i, x, none, none);
+                            want.cc_scale = rot;
+                            want.flags = BUSTER_WF_VMOP_F_HAS_IMM;
+                            want.disp = (int32_t)(left ? c_l : c_r);
+                            ok = wf_b2v_same(c, m, want);
+                        }
+                    }
+                }
+                else if (x != none)
+                {
+                    const uint32_t pos_v = left ? shl->op1 : shr->op1;
+                    const uint32_t neg_v = left ? shr->op1 : shl->op1;
+                    const uint32_t n = wf_b2v_val(c, m->v_src1);
+                    bool cnt_ok = false;
+                    if (n != none)
+                    {
+                        const uint32_t neg_in =
+                            root->op == WF_IR_OP_OR ? wf_b2v_rot_unmask(fn, neg_v, mask) : none;
+                        if (neg_in != none)
+                        {
+                            const uint32_t pos_in = wf_b2v_rot_unmask(fn, pos_v, mask);
+                            cnt_ok = (pos_in == n || (!narrow && pos_v == n)) &&
+                                     wf_b2v_rot_neg_of(fn, neg_in, n, mask, bits, true);
+                        }
+                        if (!cnt_ok && pos_v == n && wf_b2v_rot_neg_of(fn, neg_v, n, mask, bits, false))
+                        {
+                            cnt_ok = true;
+                        }
+                    }
+                    if (cnt_ok)
+                    {
+                        WfOptMop want = wf_b2v_want(m->op, width, i, x, n, none);
+                        want.cc_scale = rot;
+                        ok = wf_b2v_same(c, m, want);
+                    }
+                }
+            }
+        }
+    }
+    return ok;
+}
+
 static bool wf_b2v_arith_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop* m)
 {
     const WfOptInst* const ins = &c->fn->insts[i];
     const WfB2vArith f = wf_b2v_arith[ins->op];
     const uint8_t w = wf_b2_type_width(ins->ty);
     const uint32_t none = BUSTER_WF_IR_VAL_NONE;
-    bool ok = false;
+    bool ok = (ins->op == WF_IR_OP_OR || ins->op == WF_IR_OP_XOR || ins->op == WF_IR_OP_ADD) &&
+              (m->op == WF_MOP2_SHLX || m->op == WF_MOP2_SHRX) && wf_b2v_is_rotate(c, i, m, w, false);
     for (uint32_t swap = 0u; swap <= f.commutes && !ok; swap += 1u)
     {
         const uint32_t x = swap == 0u ? ins->op0 : ins->op1;
@@ -1486,11 +1763,12 @@ static inline __attribute__((always_inline)) bool wf_b2v_frame_object(const WfB2
 {
     const int64_t size = ((int64_t)count + 7) & ~(int64_t)7;
     const int64_t down = -(int64_t)disp;
-    bool ok = (disp & 15) == 0 && down >= (int64_t)c->static_bytes + size && down <= (int64_t)c->frame_unit_count * 8;
+    bool ok = (disp & 15) == 0 && down >= (int64_t)c->static_bytes + size && down <= (int64_t)c->out->static_alloca_bytes;
     for (int64_t at = down - size; ok && at < down; at += 8)
     {
-        ok = c->frame_units[at / 8] == 0u;
-        c->frame_units[at / 8] = 1u;
+        const uint64_t unit = (uint64_t)(at - (int64_t)c->static_bytes) / 8u;
+        ok = c->frame_units[unit] == 0u;
+        c->frame_units[unit] = 1u;
     }
     return ok;
 }
@@ -1523,7 +1801,7 @@ static bool wf_b2v_frame_address(const WfB2vCtx* c, uint32_t ptr, int32_t* disp)
 {
     const uint32_t none = BUSTER_WF_IR_VAL_NONE;
     const WfB2vSum s = wf_b2v_sum(c, ptr, false, none, none, 0u, 8u);
-    const bool frame = s.ok && s.terms == 0u && s.symaddr == none && s.alloca != none;
+    const bool frame = s.ok && s.terms == 0u && s.symaddr == none && s.alloca != none && c->alloca_off[s.alloca] != 0u;
     const uint64_t at = frame ? s.constant - c->alloca_off[s.alloca] : 0u;
     *disp = (int32_t)at;
     return frame && at == (uint64_t)(int64_t)*disp;
@@ -2360,6 +2638,38 @@ static bool wf_b2v_va_arg_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
     return wf_b2v_same(c, m, want) && (!agg || (cls != WF_IR_ABI_NONE && wf_b2v_frame_object(c, m->disp, 16u)));
 }
 
+// Whether V is a constant vector shift count (fconst or vec.un from.int of iconst), returning its low 64 bits.
+static bool wf_b2v_vec_shift_const(const WfB2vCtx* c, uint32_t v, uint64_t* cnt)
+{
+    const WfOptFunc* const fn = c->fn;
+    bool ok = false;
+    uint64_t val = 0u;
+    if (v < fn->inst_count)
+    {
+        const WfOptInst* const ins = &fn->insts[v];
+        if (ins->op == WF_IR_OP_FCONST)
+        {
+            const uint32_t idx = wf_ir_aux_lo(fn->aux[v].imm_u64);
+            if (idx < fn->const_pool_count)
+            {
+                val = fn->const_pool[idx].lo;
+                ok = true;
+            }
+        }
+        else if (ins->op == WF_IR_OP_VEC_UN && wf_ir_vec_what(wf_ir_aux_lo(fn->aux[v].imm_u64)) == WF_VEC_FROM_INT)
+        {
+            const uint32_t k = ins->op0;
+            if (k < fn->inst_count && fn->insts[k].op == WF_IR_OP_ICONST)
+            {
+                val = fn->insts[k].ty == WF_IR_TY_I32 ? (uint32_t)fn->aux[k].imm_u64 : fn->aux[k].imm_u64;
+                ok = true;
+            }
+        }
+    }
+    *cnt = val;
+    return ok;
+}
+
 // A row whose operands map one to one onto its operation's.
 static bool wf_b2v_direct_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
 {
@@ -2391,6 +2701,17 @@ static bool wf_b2v_direct_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
     if (ins->op == WF_IR_OP_VEC_CMP && wf_b2v_val(c, m->v_src2) == none && wf_b2v_every_lane(c, s2, wf_b2_type_width(from) / wf_ir_vec_lanes[wf_ir_vec_what(want.aux)]))
     {
         want.v_src2 = none;
+    }
+    if (ins->op == WF_IR_OP_VEC_BIN && want.width == 16u && vec < WF_VEC_COUNT &&
+        wf_ir_vec_shapes[vec] == WF_VEC_SHAPE_SHIFT && (m->flags & BUSTER_WF_VMOP_F_HAS_IMM) != 0u)
+    {
+        uint64_t cnt = 0u;
+        if (wf_b2v_vec_shift_const(c, s1, &cnt))
+        {
+            want.v_src1 = none;
+            want.flags |= BUSTER_WF_VMOP_F_HAS_IMM;
+            want.aux = wf_ir_vec_pack(vec, cnt > 255u ? 255u : (uint32_t)cnt);
+        }
     }
     const bool exchanges = wf_ir_store_exchanges(ins->op, ins->flags);
     want.op = exchanges ? WF_MOP2_ATOMIC_RMW : want.op;
@@ -2506,6 +2827,11 @@ static bool wf_b2v_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop
         ok = count < fn->inst_count && fn->insts[count].op == WF_IR_OP_ICONST &&
              wf_b2v_is_reg_imm(c, m, mop, w, i, ins->op0, (int32_t)(fn->aux[count].imm_u64 & 63u));
     }
+    else if (op == WF_IR_OP_TRUNC && (ins->ty == WF_IR_TY_I8 || ins->ty == WF_IR_TY_I16) &&
+             (m->op == WF_MOP2_SHLX || m->op == WF_MOP2_SHRX))
+    {
+        ok = wf_b2v_is_rotate(c, i, m, w, true);
+    }
     else if (wf_b2v_extend[op][0] != WF_MOP2_NOP)
     {
         const uint8_t from = wf_b2_type_width(wf_b2v_val_ty(c, ins->op0));
@@ -2583,7 +2909,7 @@ static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint3
     const size_t rows = (size_t)ni + 1u;
     WfB2vCtx ctx;
     const WfB2vCtx* const c = &ctx;
-    const bool ctx_ok = wf_b2v_ctx_init(&ctx, scratch, fn, fi, out, err, "K-Match");
+    const bool ctx_ok = wf_b2v_ctx_init(&ctx, scratch, fn, fi, out, err, "K-Match", true);
     const uint32_t nval = c->val_count;
     const size_t vrows = (size_t)nval + 1u;
     uint32_t* const def_mark = (uint32_t*)wf_opt_ir_arena_zalloc(scratch, vrows * sizeof(uint32_t), 64u);
@@ -2965,7 +3291,9 @@ static bool wf_b2v_two_address(const WfOptMop* m)
 {
     const uint8_t op = m->op;
     return (op >= WF_MOP2_ADD_RR && op <= WF_MOP2_XOR_RM && op != WF_MOP2_MUL_RI) ||
-           (op >= WF_MOP2_SHL_RI && op <= WF_MOP2_SAR_RI) || op == WF_MOP2_NEG || op == WF_MOP2_NOT ||
+           (op >= WF_MOP2_SHL_RI && op <= WF_MOP2_SAR_RI) ||
+           ((op == WF_MOP2_SHLX || op == WF_MOP2_SHRX) && (m->cc_scale & 0x3Fu) == BUSTER_WF_B2_ROT_TW) ||
+           op == WF_MOP2_NEG || op == WF_MOP2_NOT ||
            op == WF_MOP2_CMOVCC || op == WF_MOP2_FNEG || op == WF_MOP2_FMA || op == WF_MOP2_FADD_RR || op == WF_MOP2_FADD_RM ||
            op == WF_MOP2_FSUB_RR || op == WF_MOP2_FSUB_RM || op == WF_MOP2_FMUL_RR || op == WF_MOP2_FMUL_RM ||
            op == WF_MOP2_FDIV_RR || op == WF_MOP2_FDIV_RM || (op == WF_MOP2_VEC && wf_ir_vec_ties(wf_ir_vec_what(m->aux), m->width));
@@ -3613,7 +3941,7 @@ static bool wf_b2_verify_ra(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t
     WfB2vCtx* const c = &ctx;
     WfB2vState st;
     WfB2vState at_end;
-    const bool ctx_ok = wf_b2v_ctx_init(c, scratch, fn, fi, out, err, "K-RA");
+    const bool ctx_ok = wf_b2v_ctx_init(c, scratch, fn, fi, out, err, "K-RA", true);
     st.slot = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)all_slots * sizeof(uint32_t), 64u);
     at_end.slot = (uint32_t*)wf_opt_ir_arena_alloc(scratch, (size_t)all_slots * sizeof(uint32_t), 64u);
     uint32_t* const home_mov_src =
