@@ -64,7 +64,7 @@ static const TimesScenario times_scenarios[] = {
     { "arena", "A declaration beside the arena's", "Develop", { "src/buster/arena.h", "src/buster/lane.c", "src/buster/compiler/lane.c" }, "void arena_release(Arena* arena);\n",
       "void arena_release(Arena* arena);\nvoid arena_build_edit(Arena* arena);\n" },
     { "import", "A function of the linker", "Develop", { "src/buster/linker/import.c", "src/buster/compiler/import.c" }, " && header->sh_size % entry_size == 0;", " && header->sh_size % entry_size == 0 && header->sh_size != 1;" },
-    { "lower", "A function of the C compiler", "Develop", { "src/buster/compiler/lower.c", "src/buster/compiler/c_wavefront_lower.c" }, "return n->byte_off <= f->byte_off && ", "return n->byte_off < f->byte_off && " },
+    { "lower", "A function of the C compiler", "Develop", { "src/buster/compiler/lower.c", "src/buster/compiler/c_wavefront_lower.c" }, "return stmt_semi < body_end ? stmt_semi + 1u : body_end;", "return stmt_semi <= body_end ? stmt_semi + 1u : body_end;" },
 };
 
 #define BUSTER_TIMES_SCENARIOS (sizeof(times_scenarios) / sizeof(times_scenarios[0]))
