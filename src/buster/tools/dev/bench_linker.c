@@ -1095,15 +1095,16 @@ static LinkerVerdict linker_verdict(const LinkerRow* row)
 }
 
 // The noisy rows together: the sum of their answers' logarithms, the squares of how far each interval reaches to both sides, and the sum of
-// their logarithms in each hold that all of them have.
+// their logarithms in each pass over the rows that all of them have.
 typedef struct LinkerTogether LinkerTogether;
 struct LinkerTogether
 {
     uint32_t rows;
+    uint32_t whole; // the rows that have a finite answer, and one in each of the passes
     double middles;
     double below;
     double above;
-    double holds[BUSTER_LINKER_HOLDS];
+    double passes[BUSTER_LINKER_HOLDS];
 };
 
 static void linker_join(LinkerTogether* all, const LinkerRow* row)
@@ -1112,26 +1113,32 @@ static void linker_join(LinkerTogether* all, const LinkerRow* row)
     {
         const LinkerInterval head = linker_ask(row, LINKER_HEAD);
         const double middle = log(head.middle);
+        bool whole = isfinite(middle) && isfinite(log(head.lower)) && isfinite(log(head.upper));
         all->rows += 1u;
         all->middles += middle;
         all->below += (log(head.lower) - middle) * (log(head.lower) - middle);
         all->above += (log(head.upper) - middle) * (log(head.upper) - middle);
-        for (uint32_t hold = 0u; hold < BUSTER_LINKER_HOLDS; hold += 1u)
+        for (uint32_t pass = 0u; pass < BUSTER_LINKER_HOLDS; pass += 1u)
         {
-            all->holds[hold] += log(linker_rounds(row, LINKER_HEAD, hold != 0u ? row->ends[hold - 1u] : 0u, row->ends[hold]).middle);
+            const uint32_t first = pass != 0u ? row->ends[pass - 1u] : 0u;
+            const double here = row->ends[pass] > first ? log(linker_rounds(row, LINKER_HEAD, first, row->ends[pass]).middle) : NAN;
+            whole = whole && isfinite(here);
+            all->passes[pass] += here;
         }
+        all->whole += whole ? 1u : 0u;
     }
 }
 
 // The geometric mean of the noisy rows' ratios. Its interval spans two. One takes the rows for independent of each other. The other takes
-// each of the first holds for a sample, the mean of all rows in it, so it also has what the machine or the start of a hold did to all of them.
-// It's judged once, but as wide as a row's.
+// each of the first five passes over the rows for a sample, the mean of all rows in it. A pass has holds of the lock of its own, but for one that ends it and
+// begins the next. So this one also has what a hold did to all rows that were timed in it. It's judged once, but as wide as a row's. Only
+// for rows that are all whole: fmin and fmax take the other number for one that isn't any, and would hide it.
 static LinkerInterval linker_mean(const LinkerTogether* all)
 {
     double means[BUSTER_LINKER_HOLDS];
-    for (uint32_t hold = 0u; hold < BUSTER_LINKER_HOLDS; hold += 1u)
+    for (uint32_t pass = 0u; pass < BUSTER_LINKER_HOLDS; pass += 1u)
     {
-        means[hold] = all->holds[hold] / all->rows;
+        means[pass] = all->passes[pass] / all->rows;
     }
     const double middle = all->middles / all->rows;
     LinkerInterval mean = { .middle = exp(middle), .lower = exp(middle - sqrt(all->below) / all->rows), .upper = exp(middle + sqrt(all->above) / all->rows) };
@@ -2763,37 +2770,60 @@ static bool linker_conclude(const char* what, const LinkerTable* tables, uint32_
     return good;
 }
 
-// The last word on the noisy rows together. False if their mean isn't within 1%. Of a few rows nothing is said: they aren't the whole
-// comparison, and a mean of three is no better than each of them.
-static bool linker_conclude_together(const LinkerTable* tables, uint32_t count, LinkerInterval* mean, bool* judged)
+// The last word on the noisy rows together. Within if their mean is within 1%, and undecided if one of them isn't whole. Of a few rows nothing
+// is said, since they aren't the whole comparison, and a mean of three is no better than each of them: they don't fail. Only the mean of all
+// noisy rows is evidence for the receipt of a change. Its line is left in `evidence`, or none.
+static LinkerVerdict linker_conclude_together(const LinkerTable* tables, uint32_t count, const char** evidence)
 {
+    static const char* const verdicts[3] = { "within", "undecided", "over" };
     LinkerTogether all = { 0 };
     for (uint32_t i = 0u; i < count; i += 1u)
     {
         const LinkerTogether* const some = &tables[i].together;
         all.rows += some->rows;
+        all.whole += some->whole;
         all.middles += some->middles;
         all.below += some->below;
         all.above += some->above;
-        for (uint32_t hold = 0u; hold < BUSTER_LINKER_HOLDS; hold += 1u)
+        for (uint32_t pass = 0u; pass < BUSTER_LINKER_HOLDS; pass += 1u)
         {
-            all.holds[hold] += some->holds[hold];
+            all.passes[pass] += some->passes[pass];
         }
     }
-    *judged = all.rows >= BUSTER_LINKER_TOGETHER;
     LinkerVerdict verdict = LINKER_WITHIN;
-    if (*judged)
+    *evidence = "";
+    if (all.rows >= BUSTER_LINKER_TOGETHER && all.whole != all.rows)
     {
-        *mean = linker_mean(&all);
-        verdict = linker_judge(false, true, *mean, BUSTER_LINKER_LIMIT);
-        printf("**Noisy rows together:%s The mean of the %u ratios is %.4f [%.4f, %.4f].\n", verdict == LINKER_WITHIN ? "** within 1%." : verdict == LINKER_OVER ? " over 1%.**" : " undecided.**", all.rows,
-               mean->middle, mean->lower, mean->upper);
+        verdict = LINKER_OPEN;
+        printf("**Noisy rows together: undecided.** %u of %u don't have a number in every pass.\n", all.rows - all.whole, all.rows);
+    }
+    else if (all.rows >= BUSTER_LINKER_TOGETHER)
+    {
+        const LinkerInterval mean = linker_mean(&all);
+        verdict = linker_judge(false, true, mean, BUSTER_LINKER_LIMIT);
+        printf("**Noisy rows together:%s The mean of %s%u ratios is %.4f [%.4f, %.4f].\n", verdict == LINKER_WITHIN ? "** within 1%." : verdict == LINKER_OVER ? " over 1%.**" : " undecided.**",
+               all.rows == BUSTER_LINKER_NOISY ? "all " : "only ", all.rows, mean.middle, mean.lower, mean.upper);
+        if (all.rows == BUSTER_LINKER_NOISY)
+        {
+            *evidence = wfb_text("evidence result speed buster-ld together %s %.4f %.4f %.4f\n", verdicts[verdict], mean.middle, mean.lower, mean.upper);
+        }
     }
     else if (all.rows != 0u)
     {
         printf("**Noisy rows together:** %u of %zu are here, too few to say anything of their mean.\n", all.rows, BUSTER_LINKER_NOISY);
     }
-    return verdict == LINKER_WITHIN;
+    return verdict;
+}
+
+// How many rows a comparison has: the whole one, or what its selection names.
+static uint32_t linker_count(const LinkerSettings* settings)
+{
+    uint32_t rows = 0u;
+    for (uint32_t which = 0u; which < BUSTER_LINKER_ROWS; which += 1u)
+    {
+        rows += linker_row_wanted(settings, which) ? 1u : 0u;
+    }
+    return rows;
 }
 
 // For src/buster/tools/ci/receipt.c, whose other lines wfs_print_evidence has.
@@ -2825,8 +2855,8 @@ static int linker_print(const char* results, const LinkerSettings* settings)
     {
         const char* machine = wfb_corpora_ask(wfb_text("cat '%s/machine'", results));
         printf("`buster-ld`, head `%.9s` over its base `%.9s` on the %s (`wf_bench --linker`, `%s`). A round has both builds twice, a link's at four places of their code, a relink's as four "
-               "daemons that start with the round. Its ratio is that of the geometric means. Each cell is the mean of the rounds without their lowest and highest fifth, with the 95%% interval of a single look: the rounds', the blocks' and the holds' together.\n\n",
-               settings->head, settings->base, machine[0] != '\0' ? machine : "machine that gave no name", settings->identity);
+               "daemons that start with the round. Its ratio is that of the geometric means. Each cell is the mean of the rounds without their lowest and highest fifth, with the 95%% interval of a single look: the rounds', the blocks' and the holds' together. A row's limit is 1%%, and 2%% for each of the %zu noisy ones, whose mean has 1%%.\n\n",
+               settings->head, settings->base, machine[0] != '\0' ? machine : "machine that gave no name", settings->identity, BUSTER_LINKER_NOISY);
         const LinkerTable tables[3] = {
             linker_print_rows(results, settings, "**Default lanes**", 0u, 2u, BUSTER_LINKER_LINKS),
             linker_print_rows(results, settings, "**One lane on CPU 2**", 1u, 2u, BUSTER_LINKER_LINKS),
@@ -2834,15 +2864,17 @@ static int linker_print(const char* results, const LinkerSettings* settings)
         };
         const bool links = linker_conclude("Whole links", tables, 2u);
         const bool relinks = linker_conclude("Relinks", tables + 2, 1u);
-        LinkerInterval mean = { 0 };
-        bool judged = false;
-        const bool together = linker_conclude_together(tables, 3u, &mean, &judged);
-        result = links && relinks && together && tables[0].rows + tables[1].rows + tables[2].rows != 0u ? 0 : 1;
-        linker_print_evidence(results, settings);
-        if (judged)
+        const char* evidence = "";
+        const bool together = linker_conclude_together(tables, 3u, &evidence) == LINKER_WITHIN;
+        const uint32_t rows = linker_count(settings);
+        const uint32_t whole = linker_count(&(LinkerSettings){ .only = "all" });
+        if (rows != whole)
         {
-            printf("evidence result speed buster-ld together %s %.4f %.4f %.4f\n", together ? "within" : mean.lower > BUSTER_LINKER_LIMIT ? "over" : "undecided", mean.middle, mean.lower, mean.upper);
+            printf("**Not a whole comparison:** it has %u of the %u rows, by `%s`. So it says nothing for a pull request.\n", rows, whole, settings->only);
         }
+        result = links && relinks && together && rows != 0u ? 0 : 1;
+        linker_print_evidence(results, settings);
+        fputs(evidence, stdout);
     }
     return result;
 }
@@ -3489,17 +3521,20 @@ static bool linker_test_together(void)
         uint32_t rows;
         uint32_t slow; // so many of them, by `by`
         double by;
-        double hold; // what the third hold did to all of them
+        double hold; // what the third pass did to all of them
         LinkerVerdict verdict;
         LinkerVerdict row; // of a slow one alone
+        char fault;        // the last noisy row has no fifth pass ('p') or a time that is no number ('n')
     } cases[] = {
-        { 18u, 0u, 0.0, 0.0, LINKER_WITHIN, LINKER_WITHIN },
-        { 18u, 18u, 0.012, 0.0, LINKER_OVER, LINKER_WITHIN },
-        { 18u, 18u, 0.010, 0.0, LINKER_OPEN, LINKER_WITHIN },
-        { 18u, 6u, 0.015, 0.0, LINKER_WITHIN, LINKER_WITHIN },
-        { 18u, 18u, 0.006, 0.012, LINKER_OPEN, LINKER_WITHIN },
-        { 8u, 8u, 0.012, 0.0, LINKER_OVER, LINKER_WITHIN },
-        { 7u, 7u, 0.012, 0.0, LINKER_WITHIN, LINKER_WITHIN },
+        { 18u, 0u, 0.0, 0.0, LINKER_WITHIN, LINKER_WITHIN, 0 },
+        { 18u, 18u, 0.012, 0.0, LINKER_OVER, LINKER_WITHIN, 0 },
+        { 18u, 18u, 0.010, 0.0, LINKER_OPEN, LINKER_WITHIN, 0 },
+        { 18u, 6u, 0.015, 0.0, LINKER_WITHIN, LINKER_WITHIN, 0 },
+        { 18u, 18u, 0.006, 0.012, LINKER_OPEN, LINKER_WITHIN, 0 },
+        { 8u, 8u, 0.012, 0.0, LINKER_OVER, LINKER_WITHIN, 0 },
+        { 7u, 7u, 0.012, 0.0, LINKER_WITHIN, LINKER_WITHIN, 0 },
+        { 18u, 0u, 0.0, 0.0, LINKER_OPEN, LINKER_WITHIN, 'p' },
+        { 18u, 0u, 0.0, 0.0, LINKER_OPEN, LINKER_WITHIN, 'n' },
     };
     LinkerRow* const row = calloc(1u, sizeof(LinkerRow));
     bool good = row != NULL;
@@ -3524,23 +3559,29 @@ static bool linker_test_together(void)
                 row->ends[hold] = hold < BUSTER_LINKER_HOLDS ? 8u * (hold + 1u) : row->rounds;
             }
             good = good && (which != 0u || linker_verdict(row) == cases[i].row);
+            if (which + 1u == cases[i].rows && cases[i].fault != 0)
+            {
+                row->ends[BUSTER_LINKER_HOLDS - 1u] = cases[i].fault == 'p' ? row->ends[BUSTER_LINKER_HOLDS - 2u] : row->ends[BUSTER_LINKER_HOLDS - 1u];
+                row->times[1][3] = cases[i].fault == 'n' ? NAN : row->times[1][3];
+            }
             linker_join(&tables[which % 2u].together, row);
         }
         fflush(stdout);
         const int out = dup(1);
         const int nowhere = open("/dev/null", O_WRONLY | O_CLOEXEC);
         dup2(nowhere, 1);
-        LinkerInterval mean = { 0 };
-        bool judged = false;
-        const bool passes = linker_conclude_together(tables, 2u, &mean, &judged);
+        const char* evidence = "";
+        const LinkerVerdict verdict = linker_conclude_together(tables, 2u, &evidence);
         fflush(stdout);
         dup2(out, 1);
         close(out);
         close(nowhere);
-        good = good && judged == (cases[i].rows >= BUSTER_LINKER_TOGETHER) && passes == (cases[i].verdict == LINKER_WITHIN) && (!judged || linker_judge(false, true, mean, BUSTER_LINKER_LIMIT) == cases[i].verdict);
+        // Only all of them, each with its numbers, are evidence, and it says the same.
+        const char* const word = cases[i].verdict == LINKER_WITHIN ? " together within " : cases[i].verdict == LINKER_OVER ? " together over " : " together undecided ";
+        good = good && verdict == cases[i].verdict && (cases[i].rows == BUSTER_LINKER_NOISY && cases[i].fault == 0 ? strstr(evidence, word) != NULL : evidence[0] == '\0');
         if (!good)
         {
-            fprintf(stderr, "wf_bench --self-test FAIL: --linker: the noisy rows together, case %zu: judged %d, passes %d, %.5f [%.5f, %.5f]\n", i, (int)judged, (int)passes, mean.middle, mean.lower, mean.upper);
+            fprintf(stderr, "wf_bench --self-test FAIL: --linker: the noisy rows together, case %zu: %d\n", i, (int)verdict);
         }
     }
     free(row);

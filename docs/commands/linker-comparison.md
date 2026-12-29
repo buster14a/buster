@@ -135,8 +135,13 @@ behind them.
 
 - **A row is within its limit** if the upper end of its interval is at most that, and *over* it if the lower end isn't. The limit is 1.01, and 1.02
   for a noisy row. The table has it for each.
-- **The noisy rows together** have one more line. It has the geometric mean of their ratios, which has to be within 1% in the same way. A
-  comparison of fewer than eight of them has none.
+- **The noisy rows together** have one more line. It has the geometric mean of their ratios, which has to be within 1% in the same way. If one
+  of them lacks a number in one of the first five passes, the mean is undecided. A comparison of fewer than eight noisy rows has none.
+- **A part is no comparison.** With `BUSTER_LINKER_ONLY` the report says how many of the 35 rows it has, and that it says nothing for a pull
+  request. The receipt of a change that only moves code needs all 35 and the mean, which is evidence only if all 18 are in it.
+- **Each comparison keeps the rule that it was timed by,** since only its own `wf_bench` reports it. One that was sent before the noisy rows had a
+  limit of their own has 1% for every row, and neither the column nor the line. A receipt with such a report is refused, because the mean
+  is missing.
   Any other row is *open*, and so is one with fewer than eight blocks.
 - **It's looked at up to six times:** after 5, 8, 11, 14, 17 and 20 holds, until a look decides it. One that is open after
   twenty is *undecided*.
@@ -196,7 +201,10 @@ each, drawn from the samples of [three real ones][faster] on December 28 and 29,
 - **An undecided row is no pass,** but it doesn't say that the head is slower either.
 - **Two equal builds pass everything** in about 98%, if the rows are independent. The mean of [the one real comparison][faster] of such builds
   is 0.9986 [0.9966, 1.0005].
-- **The draws take each row's holds by themselves.** So they don't have what a hold does to all rows. The mean's interval does, by its holds.
+- **The draws take each row's holds by themselves.** So they don't have what a hold of the lock does to all rows in it. The mean's interval does: it
+  also takes each of the first five passes over the rows for a sample. In the real comparison of equal builds each pass had four holds of its own, and
+  rows of one hold had [no more in common][noisy] than rows of different ones. Some holds end one pass and begin the next. In made-up
+  comparisons a head that is 1% slower then passes in 1.3% to 1.5%, as if none did.
 - **Most rows had only five holds to draw from.** Tried on made-up samples with known answers, such draws gave the 1% column up to 0.7
   points too low, and the others a bit too pessimistic.
 - **No calculation says how wide the interval has to be.** The fifth was chosen with such draws.
@@ -210,6 +218,7 @@ each, drawn from the samples of [three real ones][faster] on December 28 and 29,
 - **No other linkers.** `benchmark-link` and `benchmark-foreign --linkers` compare with those
   ([guide](link-benchmark.md)).
 
+[noisy]: https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-comparison-noisy-2026-12-29
 [faster]: https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-comparison-faster-2026-12-28
 [sampling]: https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-sampling-6269-2026-12-25
 [record]: https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-merge-default-5841-2026-12-23
