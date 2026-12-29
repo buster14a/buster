@@ -2006,6 +2006,9 @@ static bool wf_test_names_take(const char* first, const char* second, uint32_t t
     const size_t a = strlen(first);
     const size_t b = strlen(second);
     wf_engine_reset_warm(&eng);
+    // The census visits the same declarations in order. Don't let its old
+    // entries mask a missing write in the reset list of the next unit.
+    memset(eng.bind_dirty_ids, 0, 4096u * sizeof(uint32_t));
     eng.census = census;
     eng.tile_target = tile_target;
     memcpy(eng.src_arena, first, a);
@@ -2101,6 +2104,11 @@ static bool wf_test_names_take(const char* first, const char* second, uint32_t t
 static bool wf_test_decl_phrase_parity(void)
 {
     static const char* const types[] = {
+        // Start with a whole block of prototypes while the binding reset list is almost empty.
+        // Mix stored and omitted lists, stop on a repeated name and continue with named results.
+        "int h0(int); char h1(void); short h2(void); double h3(void); void h4(void); unsigned h5(int); char* h6(void); int h7(); int h8(int);\n"
+        "static int h9(int (*)(int, int)); int h8(int); extern char h1(void); typedef struct s { int a; } ta; typedef double tb;\n"
+        "ta h10(ta*); tb h11(void); ta* h12(void); ta h13(void); static tb* h14(tb); int h15(ta) __attribute__((unused));\n",
         "typedef int ta; typedef const char* tb; struct s { int a; };\n",
         "typedef unsigned char ta; typedef struct s* tb;\n",
         "typedef const long long ta; typedef signed char* const tb; struct s { ta a; tb b; };\n",
@@ -2198,6 +2206,17 @@ static bool wf_test_decl_phrase_parity(void)
                                 by_phrase.signatures, (unsigned long long)ordinary.arrays, (unsigned long long)by_phrase.arrays);
                     }
                     names += ordinary.count;
+                    wf_engine_reset_warm(&eng);
+                    const uint32_t first = eng.predef_snap != NULL ? eng.predef_snap->ident_count + 1u : 1u;
+                    for (uint32_t id = first; ok && id < by_phrase.count; id += 1u)
+                    {
+                        if (eng.binds[id] != 0u || eng.fn_proto_idx[id] != 0u)
+                        {
+                            fprintf(stderr, "FAIL: wf_test_decl_phrase_parity: text %u, tile target %u, name %u survived reset\n",
+                                    u, targets[t], id);
+                            ok = false;
+                        }
+                    }
                 }
             }
         }
