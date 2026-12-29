@@ -7036,8 +7036,8 @@ static uint32_t wf_plain_members_warm(WfEngine* eng, const uint8_t* kinds, const
             const WfLanes complex = (type & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) | (items.name & (BUSTER_WF_TYPE_ROW << BUSTER_WF_PARAM_CODE_SHIFT)) |
                                     (~is_pointer & ((type & ~(15u | BUSTER_WF_TY_PUNSIGNED)) | (WfLanes)((type & (BUSTER_WF_TY_FLOAT | 3u)) == (BUSTER_WF_TY_FLOAT | 1u)))) |
                                     (eng->has_half_float_typedef ? wf_items_may_hold_half_float(eng, type) : 0u);
-            const bool has_room = eng->struct_field_count + BUSTER_WF_ITEMS + 1u < eng->struct_field_cap;
-            const uint32_t simple = has_room ? (uint32_t)_mm256_testn_epi32_mask((__m256i)complex, (__m256i)complex) : 0u;
+            uint32_t simple = (uint32_t)_mm256_testn_epi32_mask((__m256i)complex, (__m256i)complex);
+            simple = eng->struct_field_count + BUSTER_WF_ITEMS + 1u < eng->struct_field_cap ? simple : 0u;
             for (uint32_t i = 0u; i < count; i += 1u)
             {
                 const uint32_t name = items.name[i] & BUSTER_WF_PARAM_ID_MASK;
@@ -7064,6 +7064,8 @@ static uint32_t wf_plain_members_warm(WfEngine* eng, const uint8_t* kinds, const
                         const uint32_t offset = wf_place_member(eng, fr, wf_type_align(eng, t.word), wf_type_byte_size_fast(eng, t.word));
                         wf_member_insert(eng, fr->sid, name, offset, t.word, t.code);
                     }
+                    // A record that waited was read for its size, and its members took entries, too.
+                    simple = eng->struct_field_count + BUSTER_WF_ITEMS + 1u < eng->struct_field_cap ? simple : 0u;
                 }
             }
             p += items.next;
