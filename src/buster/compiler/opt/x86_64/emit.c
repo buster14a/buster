@@ -1944,38 +1944,142 @@ static void wf_ke_divide(WfEmit* e, WfOptPhysMop m)
     wf_ke_rr(e, is_signed ? WF_MACH_IDIV : WF_MACH_DIV, m.width, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, m.src1_reg);
 }
 
-// A shift by a register. Without BMI2 the count must be in cl, so it trades places with rcx around the shift.
-static void wf_ke_shift(WfEmit* e, WfOptPhysMop m)
+// Baseline rol/ror by immediate (C0/C1 /0 or /1 ib) or by %cl (D2/D3 /0 or /1), widths 1, 2, 4, 8.
+static void wf_ke_rotate_raw(WfEmit* e, bool left, bool by_imm, uint8_t width, uint8_t dst, uint8_t imm)
 {
-    const uint8_t by_cl = m.op == WF_MOP2_SHLX ? WF_MACH_SHL_CL : m.op == WF_MOP2_SHRX ? WF_MACH_SHR_CL : WF_MACH_SAR_CL;
-    const uint8_t rcx = BUSTER_WF_B2_GPR_RCX;
-    const uint8_t count = m.src1_reg;
+    uint64_t bytes = 0u;
+    uint8_t n = 0u;
+    if (width == 2u)
+    {
+        bytes |= UINT64_C(0x66);
+        n += 1u;
+    }
+    if (width == 8u || dst >= 8u || (width == 1u && dst >= 4u))
+    {
+        const uint64_t rex = 0x40u | (width == 8u ? 8u : 0u) | (uint32_t)(dst >> 3);
+        bytes |= rex << (8u * n);
+        n += 1u;
+    }
+    const uint64_t opc = width == 1u ? (by_imm ? 0xC0u : 0xD2u) : (by_imm ? 0xC1u : 0xD3u);
+    const uint64_t modrm = (left ? 0xC0u : 0xC8u) | (uint32_t)(dst & 7u);
+    bytes |= opc << (8u * n);
+    n += 1u;
+    bytes |= modrm << (8u * n);
+    n += 1u;
+    if (by_imm)
+    {
+        bytes |= (uint64_t)imm << (8u * n);
+        n += 1u;
+    }
+    e->raw_regs |= (UINT32_C(1) << dst) | (by_imm ? 0u : (UINT32_C(1) << BUSTER_WF_B2_GPR_RCX));
+    wf_ke_raw(e, bytes, n);
+}
+
+// BMI2 rorx $imm8, src, dst (VEX.LZ.F2.0F3A.W0/W1 F0 /r ib), widths 4 and 8.
+static void wf_ke_rorx_raw(WfEmit* e, uint8_t width, uint8_t dst, uint8_t src, uint8_t imm)
+{
+    const uint64_t b1 = (dst < 8u ? 0x80u : 0u) | 0x40u | (src < 8u ? 0x20u : 0u) | 0x03u;
+    const uint64_t b2 = (width == 8u ? 0x80u : 0u) | 0x7Bu;
+    const uint64_t modrm = 0xC0u | ((uint32_t)(dst & 7u) << 3) | (uint32_t)(src & 7u);
+    e->raw_regs |= (UINT32_C(1) << dst) | (UINT32_C(1) << src);
+    wf_ke_raw(e, 0xC4u | (b1 << 8) | (b2 << 16) | (UINT64_C(0xF0) << 24) | (modrm << 32) | ((uint64_t)imm << 40), 6u);
+}
+
+// A rotate by immediate (rol/ror or BMI2 rorx) or by register (rol/ror %cl).
+static void wf_ke_rotate(WfEmit* e, WfOptPhysMop m)
+{
+    const uint8_t rot = m.cc_scale & 0x3Fu;
+    const bool left = m.op == WF_MOP2_SHLX;
+    const bool by_imm = (m.flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u;
+    const uint8_t w = m.width;
     const uint8_t dst = m.dst_reg;
-    if (m.width < 4u)
+    if ((m.op != WF_MOP2_SHLX && m.op != WF_MOP2_SHRX) || (w != 1u && w != 2u && w != 4u && w != 8u))
     {
-        wf_ke_refuse(e, "a shift narrower than 32 bits");
+        wf_ke_refuse(e, "a rotate of an unsupported form or width");
     }
-    else if ((e->isa & BUSTER_WF_B2_ISA_BMI2) != 0u)
+    else if (rot == BUSTER_WF_B2_ROT_RORX)
     {
-        wf_ke_push(e, m);
+        if (left || !by_imm || (w != 4u && w != 8u) || (e->isa & BUSTER_WF_B2_ISA_BMI2) == 0u)
+        {
+            wf_ke_refuse(e, "rorx without BMI2 or with an unsupported operand");
+        }
+        else
+        {
+            wf_ke_rorx_raw(e, w, dst, m.src0_reg, (uint8_t)m.disp);
+        }
     }
-    else if (count == dst)
+    else if (rot != BUSTER_WF_B2_ROT_TW || dst != m.src0_reg)
     {
-        wf_ke_refuse(e, "a shift's result is in its count's register");
+        wf_ke_refuse(e, "a two-address rotate whose result is not its operand");
+    }
+    else if (by_imm)
+    {
+        wf_ke_rotate_raw(e, left, true, w, dst, (uint8_t)m.disp);
     }
     else
     {
-        // The value goes into the result's register, whose contents are in the count's while that and rcx trade places.
-        wf_ke_move(e, dst, m.src0_reg, m.width);
-        const uint8_t at = count != rcx && dst == rcx ? count : dst;
-        if (count != rcx)
+        const uint8_t rcx = BUSTER_WF_B2_GPR_RCX;
+        const uint8_t count = m.src1_reg;
+        if (count == rcx)
         {
+            wf_ke_rotate_raw(e, left, false, w, dst, 0u);
+        }
+        else if (dst == count)
+        {
+            wf_ke_swap(e, rcx, dst, 8u);
+            wf_ke_rotate_raw(e, left, false, w, rcx, 0u);
+            wf_ke_swap(e, rcx, dst, 8u);
+        }
+        else
+        {
+            const uint8_t at = dst == rcx ? count : dst;
+            wf_ke_swap(e, rcx, count, 8u);
+            wf_ke_rotate_raw(e, left, false, w, at, 0u);
             wf_ke_swap(e, rcx, count, 8u);
         }
-        wf_ke_rr(e, by_cl, m.width, at, at, rcx);
-        if (count != rcx)
+    }
+}
+
+// A shift by a register (or a rotate, when cc_scale is nonzero). Without BMI2 the count must be in cl, so it trades
+// places with rcx around the shift.
+static void wf_ke_shift(WfEmit* e, WfOptPhysMop m)
+{
+    if ((m.cc_scale & 0x3Fu) != 0u)
+    {
+        wf_ke_rotate(e, m);
+    }
+    else
+    {
+        const uint8_t by_cl = m.op == WF_MOP2_SHLX ? WF_MACH_SHL_CL : m.op == WF_MOP2_SHRX ? WF_MACH_SHR_CL : WF_MACH_SAR_CL;
+        const uint8_t rcx = BUSTER_WF_B2_GPR_RCX;
+        const uint8_t count = m.src1_reg;
+        const uint8_t dst = m.dst_reg;
+        if (m.width < 4u)
         {
-            wf_ke_swap(e, rcx, count, 8u);
+            wf_ke_refuse(e, "a shift narrower than 32 bits");
+        }
+        else if ((e->isa & BUSTER_WF_B2_ISA_BMI2) != 0u)
+        {
+            wf_ke_push(e, m);
+        }
+        else if (count == dst)
+        {
+            wf_ke_refuse(e, "a shift's result is in its count's register");
+        }
+        else
+        {
+            // The value goes into the result's register, whose contents are in the count's while that and rcx trade places.
+            wf_ke_move(e, dst, m.src0_reg, m.width);
+            const uint8_t at = count != rcx && dst == rcx ? count : dst;
+            if (count != rcx)
+            {
+                wf_ke_swap(e, rcx, count, 8u);
+            }
+            wf_ke_rr(e, by_cl, m.width, at, at, rcx);
+            if (count != rcx)
+            {
+                wf_ke_swap(e, rcx, count, 8u);
+            }
         }
     }
 }

@@ -1062,6 +1062,7 @@ struct WfOptSymbol
 #define BUSTER_WF_IR_SYM_RETURNS_TWICE UINT8_C(0x10) // calls of the function can return twice, like setjmp's; not in the IR's text
 #define BUSTER_WF_IR_SYM_ADDRESS_FIRST UINT8_C(0x20) // no memory operand names it, since its address may come from the global offset table (#6106); not in the text
 #define BUSTER_WF_IR_SYM_WEAK UINT8_C(0x40) // it may be weak, and then its address may be null; not in the text
+#define BUSTER_WF_IR_SYM_LIBRARY UINT8_C(0x80) // engine-generated runtime or libatomic call (#6679); not in the text
 
 #define BUSTER_WF_IR_FN_VARIADIC (UINT32_C(1) << 0)
 #define BUSTER_WF_IR_FN_STATIC (UINT32_C(1) << 1)

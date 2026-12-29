@@ -2487,6 +2487,162 @@ static bool b2_run_write_blocks(bool quiet)
     return right;
 }
 
+// Rotate selection (#6246): constant rotates at every width (|, ^, +, both directions, C-promoted 8/16-bit trunc,
+// BMI2 rorx vs baseline rol/ror, operand with other uses), variable rotates (masked and unmasked), and non-rotates
+// that must stay shifts.
+static bool b2_run_rotates(bool quiet)
+{
+    static const char ir[] =
+        "fn @rol32(i32) -> i32 [auto] {\nbb0:\n"
+        "  %0:i32 = param 0\n  %1:i32 = iconst 7\n  %2:i32 = iconst 25\n"
+        "  %3:i32 = shl %0, %1\n  %4:i32 = lshr %0, %2\n  %5:i32 = or %3, %4\n  ret %5\n}\n"
+        "fn @ror32_xor(i32) -> i32 [auto] {\nbb0:\n"
+        "  %0:i32 = param 0\n  %1:i32 = iconst 7\n  %2:i32 = iconst 25\n"
+        "  %3:i32 = lshr %0, %1\n  %4:i32 = shl %0, %2\n  %5:i32 = xor %3, %4\n  ret %5\n}\n"
+        "fn @rol64_add(i64) -> i64 [auto] {\nbb0:\n"
+        "  %0:i64 = param 0\n  %1:i64 = iconst 13\n  %2:i64 = iconst 51\n"
+        "  %3:i64 = shl %0, %1\n  %4:i64 = lshr %0, %2\n  %5:i64 = add %3, %4\n  ret %5\n}\n"
+        "fn @rol32_live(i32) -> i32 [auto] {\nbb0:\n"
+        "  %0:i32 = param 0\n  %1:i32 = iconst 7\n  %2:i32 = iconst 25\n"
+        "  %3:i32 = shl %0, %1\n  %4:i32 = lshr %0, %2\n  %5:i32 = or %3, %4\n"
+        "  %6:i32 = add %5, %0\n  ret %6\n}\n"
+        "fn @rol16_c(i16) -> i16 [auto] {\nbb0:\n"
+        "  %0:i16 = param 0\n  %1:i32 = zext %0\n  %2:i32 = iconst 5\n  %3:i32 = shl %1, %2\n"
+        "  %4:i32 = zext %0\n  %5:i32 = iconst 11\n  %6:i32 = ashr %4, %5\n"
+        "  %7:i32 = or %3, %6\n  %8:i16 = trunc %7\n  ret %8\n}\n"
+        "fn @rol8_c(i8) -> i8 [auto] {\nbb0:\n"
+        "  %0:i8 = param 0\n  %1:i32 = zext %0\n  %2:i32 = iconst 3\n  %3:i32 = shl %1, %2\n"
+        "  %4:i32 = zext %0\n  %5:i32 = iconst 5\n  %6:i32 = ashr %4, %5\n"
+        "  %7:i32 = xor %3, %6\n  %8:i8 = trunc %7\n  ret %8\n}\n"
+        "fn @rol32_var(i32, i32) -> i32 [auto] {\nbb0:\n"
+        "  %0:i32 = param 0\n  %1:i32 = param 1\n  %2:i32 = iconst 31\n"
+        "  %3:i32 = and %1, %2\n  %4:i32 = neg %1\n  %5:i32 = and %4, %2\n"
+        "  %6:i32 = shl %0, %3\n  %7:i32 = lshr %0, %5\n  %8:i32 = or %6, %7\n  ret %8\n}\n"
+        "fn @ror64_var(i64, i64) -> i64 [auto] {\nbb0:\n"
+        "  %0:i64 = param 0\n  %1:i64 = param 1\n  %2:i64 = iconst 63\n"
+        "  %3:i64 = neg %1\n  %4:i64 = and %3, %2\n"
+        "  %5:i64 = lshr %0, %1\n  %6:i64 = shl %0, %4\n  %7:i64 = or %5, %6\n  ret %7\n}\n"
+        "fn @bad_sum(i32) -> i32 [auto] {\nbb0:\n"
+        "  %0:i32 = param 0\n  %1:i32 = iconst 7\n  %2:i32 = iconst 24\n"
+        "  %3:i32 = shl %0, %1\n  %4:i32 = lshr %0, %2\n  %5:i32 = or %3, %4\n  ret %5\n}\n"
+        "fn @bad_var_xor(i32, i32) -> i32 [auto] {\nbb0:\n"
+        "  %0:i32 = param 0\n  %1:i32 = param 1\n  %2:i32 = iconst 31\n"
+        "  %3:i32 = and %1, %2\n  %4:i32 = neg %1\n  %5:i32 = and %4, %2\n"
+        "  %6:i32 = shl %0, %3\n  %7:i32 = lshr %0, %5\n  %8:i32 = xor %6, %7\n  ret %8\n}\n"
+        "fn @bad_signed16(i16) -> i16 [auto] {\nbb0:\n"
+        "  %0:i16 = param 0\n  %1:i32 = sext %0\n  %2:i32 = iconst 5\n  %3:i32 = shl %1, %2\n"
+        "  %4:i32 = sext %0\n  %5:i32 = iconst 11\n  %6:i32 = ashr %4, %5\n"
+        "  %7:i32 = or %3, %6\n  %8:i16 = trunc %7\n  ret %8\n}\n"
+        "fn @bad_narrow_unmasked(i16, i32) -> i16 [auto] {\nbb0:\n"
+        "  %0:i16 = param 0\n  %1:i32 = param 1\n  %2:i32 = zext %0\n  %3:i32 = shl %2, %1\n"
+        "  %4:i32 = iconst 15\n  %5:i32 = neg %1\n  %6:i32 = and %5, %4\n"
+        "  %7:i32 = zext %0\n  %8:i32 = ashr %7, %6\n  %9:i32 = or %3, %8\n  %10:i16 = trunc %9\n  ret %10\n}\n"
+        "fn @bad_xbb_var(i32, i32) -> i32 [auto] {\nbb0:\n"
+        "  %0:i32 = param 0\n  %1:i32 = param 1\n  %2:i32 = iconst 31\n"
+        "  %3:i32 = and %1, %2\n  %4:i32 = neg %1\n  %5:i32 = and %4, %2\n  br bb1\nbb1:\n"
+        "  %6:i32 = shl %0, %3\n  %7:i32 = lshr %0, %5\n  %8:i32 = or %6, %7\n  ret %8\n}\n"
+        "fn @bad_xbb_zext(i16) -> i16 [auto] {\nbb0:\n"
+        "  %0:i16 = param 0\n  %1:i32 = zext %0\n  br bb1\nbb1:\n"
+        "  %2:i32 = iconst 5\n  %3:i32 = shl %1, %2\n  %4:i32 = iconst 11\n"
+        "  %5:i32 = ashr %1, %4\n  %6:i32 = or %3, %5\n  %7:i16 = trunc %6\n  ret %7\n}\n";
+    char why[256] = "out of memory";
+    WfOptModule mod;
+    WfOptSoAModule soa;
+    WfOptIrArena scratch;
+    WfOptB2Work work;
+    memset(&mod, 0, sizeof(mod));
+    memset(&soa, 0, sizeof(soa));
+    memset(&scratch, 0, sizeof(scratch));
+    memset(&work, 0, sizeof(work));
+    WfOptVerifyResult vr = { 0 };
+    vr.ok = true;
+    bool ok = wf_opt_mod_init(&mod, UINT64_C(8) << 20) && wf_opt_ir_arena_init(&scratch, UINT64_C(8) << 20) &&
+              wf_b2_work_init(&work, UINT64_C(8) << 20) &&
+              wf_opt_parse_ir(ir, sizeof(ir) - 1u, &mod, why, sizeof(why)) && mod.func_count == 14u;
+    if (ok)
+    {
+        vr = wf_opt_verify_module(&scratch, &mod);
+        ok = vr.ok && wf_b2_soa_build_from_mod(&mod, &soa, UINT64_C(8) << 20);
+    }
+    const char* bad = ok ? NULL : (!vr.ok ? vr.msg : why);
+    for (uint32_t isa_i = 0u; ok && isa_i < 2u; isa_i += 1u)
+    {
+        const bool bmi2 = isa_i == 1u;
+        work.isa = bmi2 ? BUSTER_WF_B2_ISA_ALL : 0u;
+        for (uint32_t fi = 0u; ok && fi < mod.func_count; fi += 1u)
+        {
+            WfOptB2FuncOut out;
+            memset(&out, 0, sizeof(out));
+            WfOptB2VerifyErr err;
+            memset(&err, 0, sizeof(err));
+            err.ok = true;
+            ok = wf_b2_soa_run_func(&work, &soa.funcs[fi], fi, WF_B2_K_ALL, true, &out) &&
+                 wf_b2_verify_live_dce(&scratch, &mod.funcs[fi], fi, &out, &err) &&
+                 wf_b2_verify_match(&scratch, &mod.funcs[fi], fi, &out, &err) &&
+                 wf_b2_verify_ra(&scratch, &mod.funcs[fi], fi, &out, &err);
+            if (!ok)
+            {
+                bad = err.ok ? "B2 failed on rotate case" : err.msg;
+                break;
+            }
+            uint32_t rot_cnt = 0u;
+            uint32_t mov_cnt = 0u;
+            WfOptPhysMop rot = { 0 };
+            for (uint32_t k = 0u; k < out.pmop_count; k += 1u)
+            {
+                const WfOptPhysMop pm = out.pmops[k];
+                if ((pm.op == WF_MOP2_SHLX || pm.op == WF_MOP2_SHRX) && (pm.cc_scale & 3u) != 0u)
+                {
+                    rot = pm;
+                    rot_cnt += 1u;
+                }
+                mov_cnt += pm.op == WF_MOP2_MOV_RR ? 1u : 0u;
+            }
+            const bool want_rot = fi < 8u;
+            if (rot_cnt != (want_rot ? 1u : 0u))
+            {
+                ok = false;
+                bad = want_rot ? "rotate pattern was not selected" : "non-rotate was folded to a rotate";
+            }
+            else if (want_rot)
+            {
+                const bool want_rorx = bmi2 && fi < 4u;
+                const bool is_imm = (rot.flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u;
+                if (want_rorx)
+                {
+                    ok = rot.op == WF_MOP2_SHRX && rot.cc_scale == BUSTER_WF_B2_ROT_RORX && is_imm &&
+                         (fi != 3u || mov_cnt == 0u);
+                    bad = ok ? NULL : "BMI2 constant rotate did not select copy-free rorx";
+                }
+                else if (fi < 6u)
+                {
+                    ok = rot.cc_scale == BUSTER_WF_B2_ROT_TW && is_imm && rot.dst_reg == rot.src0_reg;
+                    bad = ok ? NULL : "baseline/narrow constant rotate did not select two-address rol/ror";
+                }
+                else
+                {
+                    ok = rot.cc_scale == BUSTER_WF_B2_ROT_TW && !is_imm && rot.dst_reg == rot.src0_reg &&
+                         rot.op == (fi == 6u ? WF_MOP2_SHLX : WF_MOP2_SHRX);
+                    bad = ok ? NULL : "variable rotate did not select two-address rol/ror by register";
+                }
+            }
+        }
+    }
+    wf_b2_work_destroy(&work);
+    wf_opt_ir_arena_destroy(&soa.arena);
+    wf_opt_ir_arena_destroy(&scratch);
+    wf_opt_mod_destroy(&mod);
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [rotates]: %s\n", bad != NULL ? bad : "unknown");
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: rotates select rorx/rol/ror at every width and reject non-rotates\n");
+    }
+    return ok;
+}
+
 int main(int argc, char** argv)
 {
     int rc = 1;
@@ -2700,7 +2856,7 @@ int main(int argc, char** argv)
               b2_run_register_numbers(quiet) && b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) &&
               b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_far_places(quiet) && b2_run_operand_symbols(quiet) &&
               b2_run_emit_needs(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
-              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet)) ? 0 : 1;
+              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_rotates(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {
