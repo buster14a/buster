@@ -2397,9 +2397,6 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->cleanup_save_slot = 0;
     eng->cleanup_fn_active = false;
     eng->cleanup_base = 0u;
-    eng->vm_eval = false;
-    eng->vm_effects = false;
-    eng->vm_params = false;
     eng->inl_param_used = 0u;
     eng->inl_tok_used = 0u;
     eng->inl_data_used = 0u;
@@ -6275,7 +6272,6 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->pragma_visibility_sp = eng->pragma_visibility_sp;
     memcpy(out->pragma_visibility_stk, eng->pragma_visibility_stk, sizeof(out->pragma_visibility_stk));
     out->pragma_fenv_access = eng->pragma_fenv_access;
-    out->last_type_code = eng->last_type_code;
     out->cond_active_cidx = eng->cond_active_cidx;
     out->cond_active_inc_depth = eng->cond_active_inc_depth;
     out->has_macros = eng->has_macros;
@@ -6369,7 +6365,6 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
         memcpy(eng->pragma_visibility_stk, sc->pragma_visibility_stk, sizeof(eng->pragma_visibility_stk));
     }
     eng->pragma_fenv_access = sc->pragma_fenv_access;
-    eng->last_type_code = sc->last_type_code;
     eng->cond_active_cidx = sc->cond_active_cidx;
     eng->cond_active_inc_depth = sc->cond_active_inc_depth;
     eng->has_macros = sc->has_macros;
@@ -7851,7 +7846,6 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
         memcpy(eng->pragma_visibility_stk, hwm->pragma_visibility_stk, sizeof(eng->pragma_visibility_stk));
     }
     eng->pragma_fenv_access = hwm->pragma_fenv_access;
-    eng->last_type_code = hwm->last_type_code;
     eng->cond_active_cidx = hwm->cond_active_cidx;
     eng->cond_active_inc_depth = hwm->cond_active_inc_depth;
     const uint32_t keep_src_hwm = st->sticky_src_hwm > ent->src_hwm ? st->sticky_src_hwm : ent->src_hwm;
@@ -7898,9 +7892,6 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->cleanup_save_slot = 0;
     eng->cleanup_fn_active = false;
     eng->cleanup_base = 0u;
-    eng->vm_eval = false;
-    eng->vm_effects = false;
-    eng->vm_params = false;
     eng->undo_count = 0u;
     eng->tag_undo_count = 0u;
     eng->list_names_kept = 0u;
