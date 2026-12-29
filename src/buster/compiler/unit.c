@@ -3905,6 +3905,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->eof_unconsumed = 0u;
     eng->pp_dyn_unit_bound = false;
     eng->pp_pragma_pending = false;
+    eng->pp_before_chunk = WF_TOK_SEMI;
     eng->saw_stray = false;
     eng->lex_hash_pos = 0u;
     eng->pragma_weak_count = 0u;
@@ -4234,12 +4235,14 @@ static void* wf_pipe_fe_thread(void* arg)
     WfPipe* const pipe = (WfPipe*)arg;
     WfEngine* const fe = &pipe->fe_eng;
     WfTile* const tile = &pipe->fe_tile;
-    const uint32_t cur_target = pipe->chunk_target;
+    // Leave room for _Pragma ( string ) even at the smallest target.
+    const uint32_t cur_target = pipe->chunk_target < 4u ? 4u : pipe->chunk_target;
     const uint32_t defer_cap = BUSTER_WF_TILE_MAX - 4096u;
     const bool timed = pipe->timed;
 
     uint32_t seq = 0u;
     uint32_t carry_defer_n = pipe->init_defer_n;
+    uint32_t pragma_n = 0u;
     for (;;)
     {
         if (seq >= BUSTER_WF_PIPE_SLOTS)
@@ -4269,9 +4272,12 @@ static void* wf_pipe_fe_thread(void* arg)
                 tile->data[di] = fe->pp_work_out[di].data;
             }
             fill = carry_defer_n;
-            pending_exp = 0u;
-            fe->pp_deferred_macro = true;
-            fe->pp_deferred_pos = 0u;
+            // The unfinished operator is already expanded. A deferred macro
+            // supplying the next part of its operand can follow it.
+            pending_exp = pragma_n;
+            fe->pp_deferred_macro = fill > pragma_n;
+            fe->pp_deferred_pos = pragma_n;
+            pragma_n = 0u;
             carry_defer_n = 0u;
         }
         else
@@ -4430,14 +4436,28 @@ static void* wf_pipe_fe_thread(void* arg)
         }
 
         const bool has_defer = !fe->failed && fe->pp_deferred_macro && fe->pp_deferred_pos < fill;
-        const uint32_t lower_end = has_defer ? fe->pp_deferred_pos : fill;
+        uint32_t lower_end = has_defer ? fe->pp_deferred_pos : fill;
+        if (BUSTER_UNLIKELY(fe->pp_pragma_pending) && !fe->failed)
+        {
+            // Only the front end can finish the operator. Keep its one to
+            // three tokens together until wf_pp_pragma_ops_cold replaces it.
+            for (uint32_t n = 1u; n <= 3u && n <= lower_end; n += 1u)
+            {
+                if (tile->kind[lower_end - n] == WF_TOK_PRAGMA_OP)
+                {
+                    pragma_n = n;
+                    lower_end -= n;
+                    break;
+                }
+            }
+        }
         const uint32_t defer_n = fill - lower_end;
         if (BUSTER_UNLIKELY(fe->saw_stray && lower_end > 0u))
         {
             wf_reject_stray_tile_cold(fe, tile, lower_end);
         }
 
-        if (!fe->failed && fill > 0u && lower_end == 0u && !true_eof)
+        if (!fe->failed && fill > 0u && lower_end == 0u && !true_eof && (pragma_n == 0u || fill >= defer_cap))
         {
             wf_fail_cold(fe, "deferred macro invocation exceeds tile capacity");
         }
@@ -4469,6 +4489,10 @@ static void* wf_pipe_fe_thread(void* arg)
             tile->dyn_line_count = 0u;
         }
 
+        if (lower_end > 0u)
+        {
+            fe->pp_before_chunk = tile->kind[lower_end - 1u];
+        }
         // If Phase 2 swapped tile->kind <-> tile->alt_kind, swap pointers zero-copy!
         if (tile->kind != s->kind)
         {
@@ -4606,6 +4630,10 @@ static bool wf_compile_memory_pipe_cold(
         pipe->fe_tile.tok_len = pipe->fe_tile.tok_len_buf0;
 
         pipe->fe_eng = *eng;
+        if (rem_lower > 0u)
+        {
+            pipe->fe_eng.pp_before_chunk = eng->tile->kind[rem_lower - 1u];
+        }
         pipe->fe_eng.tile = &pipe->fe_tile;
         if (defer_n > 0u && eng->tile->dyn_line_count > 0u)
         {
@@ -5245,7 +5273,9 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
                 memmove(tile->kind, tile->kind + consumed, rem_lower);
                 memmove(tile->data, tile->data + consumed, (size_t)rem_lower * sizeof(uint32_t));
             }
-            if (!BUSTER_WF_CXX && BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked))
+            // Until PP has the rest of a _Pragma its prefix must stay on the
+            // side that still expands tokens. Try the handoff one tile later.
+            if (!BUSTER_WF_CXX && BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked) && !eng->pp_pragma_pending)
             {
                 pipe_checked = true;
                 if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active
@@ -5296,7 +5326,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             eng->pp_deferred_macro = false;
             eng->pp_deferred_pos = 0u;
             tile->dyn_line_count = 0u;
-            if (!BUSTER_WF_CXX && BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked))
+            if (!BUSTER_WF_CXX && BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked) && !eng->pp_pragma_pending)
             {
                 pipe_checked = true;
                 if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active

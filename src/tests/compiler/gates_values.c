@@ -4689,6 +4689,13 @@ static void wf_vl_pp_boundaries(WfFx* fx)
         }
     }
     wf_vl_tile(fx, "pp_spill", wf_vl_unit_source(fx, "pp_spill"), NULL, 16u, BUSTER_WF_VL_SHARED("pp_spill-wf.o"));
+    // At 254..256 the operator spans two pipe slots. At 540 it straddles the
+    // handoff to the pipe. Both must give the declarations after it the same packing.
+    static const uint32_t cuts[] = { 254u, 255u, 256u, 540u };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(cuts); i += 1u)
+    {
+        wf_vl_tile(fx, "pragma_in_body", wf_vl_unit_source(fx, "pragma_in_body"), "--wf-pipe", cuts[i], BUSTER_WF_VL_SHARED("pragma_in_body-wf.o"));
+    }
 }
 
 static void wf_vl_static_linkage(WfFx* fx)

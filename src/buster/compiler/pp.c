@@ -14948,7 +14948,7 @@ static uint32_t wf_pp_pragma_ops_cold(WfEngine* eng, uint32_t r)
             if (have == 3u)
             {
                 uint8_t ok_kind = 0u;
-                const uint32_t code = wf_pp_pragma_operand_cold(eng, d[i + 2u], w > 0u ? k[w - 1u] : WF_TOK_SEMI, &ok_kind);
+                const uint32_t code = wf_pp_pragma_operand_cold(eng, d[i + 2u], w > 0u ? k[w - 1u] : eng->pp_before_chunk, &ok_kind);
                 take = 4u;
                 if (code != UINT32_MAX)
                 {
