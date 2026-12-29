@@ -9424,7 +9424,11 @@ static void wf_pp_empty_repeated_dirs_cold(WfEngine* eng)
     bool unknown[BUSTER_WF_MAX_INC_DIRS];
     for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
     {
-        unknown[d] = stat(eng->inc_dirs[d], &ids[d]) != 0;
+        // Nearly every directory that is given is searched, so it is opened here, which costs little more than its status.
+        const int dfd = open(eng->inc_dirs[d], O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        eng->inc_dir_fds[d] = dfd;
+        eng->inc_dir_empty[d] = dfd < 0;
+        unknown[d] = dfd < 0 || fstat(dfd, &ids[d]) != 0;
         uint32_t same = unknown[d] ? d : d < eng->inc_quote_count ? 0u : eng->inc_quote_count;
         while (same < d && (unknown[same] || eng->inc_dir_empty[same] || ids[same].st_ino != ids[d].st_ino || ids[same].st_dev != ids[d].st_dev))
         {
@@ -9433,6 +9437,7 @@ static void wf_pp_empty_repeated_dirs_cold(WfEngine* eng)
         if (same < d)
         {
             const uint32_t repeated = d >= eng->inc_sys_start && same < eng->inc_sys_start ? same : d;
+            (void)close(eng->inc_dir_fds[repeated]);
             eng->inc_dir_empty[repeated] = true;
             eng->inc_dir_fds[repeated] = -1;
         }

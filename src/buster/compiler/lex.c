@@ -8591,9 +8591,24 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
             step_lim = wf_tile_lex_room_cold(eng, count, step_lim);
         }
         count = wf_lex_tile_core(eng, count, step_lim, &saw_char);
-        if (eng->lex_stopped_at_dir || eng->failed || eng->lex_pos >= (uint64_t)eng->cur_src_end)
+        if (eng->lex_stopped_at_dir || eng->failed)
         {
             break;
+        }
+        if (eng->lex_pos >= (uint64_t)eng->cur_src_end)
+        {
+            // Where a header ends and no token waits, the text that includes it goes on. A batch records and replays headers, so there
+            // each ends in the unit's loop.
+            const bool goes_on = count == start_count && !BUSTER_WF_CXX && eng->hdr_pool == NULL && eng->inc_depth > 0u;
+            if (goes_on)
+            {
+                (void)wf_pp_pop_include_cold(eng);
+            }
+            if (!goes_on || eng->failed)
+            {
+                break;
+            }
+            continue;
         }
         if (BUSTER_UNLIKELY(count >= limit || eng->lex_pos == round_pos))
         {
