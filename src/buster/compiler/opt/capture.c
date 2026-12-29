@@ -2030,11 +2030,10 @@ static uint32_t wf_opt_names_for(WfEngine* eng, uint32_t fi)
 BUSTER_WF_COLD
 static uint32_t wf_opt_names_in_body(WfEngine* eng, uint32_t fi)
 {
-    const uint32_t saved_undo = eng->undo_count;
-    const uint32_t saved_tag_undo = eng->tag_undo_count;
-    wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
-    const uint32_t was = wf_opt_names_for(eng, fi);
-    wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
+    const WfHiddenScopes hidden = wf_hide_scopes(eng);
+    // Without room for the scopes' names the tables stay those of the function that they are for.
+    const uint32_t was = wf_opt_names_for(eng, hidden.no_room && eng->opt != NULL ? eng->opt->store.name_fn : fi);
+    wf_show_scopes(eng, hidden);
     return was;
 }
 
@@ -4821,14 +4820,10 @@ BUSTER_WF_COLD
 static void wf_opt_flush_pending_decls_cold(WfEngine* eng)
 {
     WfOptCtx* const opt = eng->opt;
-    if (opt != NULL && opt->pending_decl_active != 0u)
+    const bool pending = opt != NULL && opt->pending_decl_active != 0u;
+    const WfHiddenScopes hidden = pending ? wf_hide_scopes(eng) : (WfHiddenScopes){ 0 };
+    if (pending && !hidden.no_room)
     {
-        const uint32_t saved_undo = eng->undo_count;
-        const uint32_t saved_tag_undo = eng->tag_undo_count;
-        if (saved_undo != 0u || saved_tag_undo != 0u)
-        {
-            wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
-        }
         const uint32_t saved_name_fn = wf_opt_names_for(eng, BUSTER_WF_OPT_NAMES_END);
         uint8_t* const saved_kind = eng->tile->kind;
         uint32_t* const saved_data = eng->tile->data;
@@ -4839,10 +4834,7 @@ static void wf_opt_flush_pending_decls_cold(WfEngine* eng)
         eng->tile->kind = saved_kind;
         eng->tile->data = saved_data;
         (void)wf_opt_names_for(eng, saved_name_fn);
-        if (saved_undo != 0u || saved_tag_undo != 0u)
-        {
-            wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
-        }
+        wf_show_scopes(eng, hidden);
     }
 }
 
@@ -4862,14 +4854,10 @@ BUSTER_WF_COLD
 static void wf_opt_materialize_ident_cold(WfEngine* eng, uint32_t id)
 {
     WfOptCtx* const opt = eng->opt;
-    if (opt != NULL && id < opt->ident_meta_cap && opt->pending_decl_head[id] != 0u)
+    const bool pending = opt != NULL && id < opt->ident_meta_cap && opt->pending_decl_head[id] != 0u;
+    const WfHiddenScopes hidden = pending ? wf_hide_scopes(eng) : (WfHiddenScopes){ 0 };
+    if (pending && !hidden.no_room)
     {
-        const uint32_t saved_undo = eng->undo_count;
-        const uint32_t saved_tag_undo = eng->tag_undo_count;
-        if (saved_undo != 0u || saved_tag_undo != 0u)
-        {
-            wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
-        }
         const uint32_t saved_name_fn = wf_opt_names_for(eng, BUSTER_WF_OPT_NAMES_END);
         uint8_t* const saved_kind = eng->tile->kind;
         uint32_t* const saved_data = eng->tile->data;
@@ -5026,10 +5014,7 @@ static void wf_opt_materialize_ident_cold(WfEngine* eng, uint32_t id)
         eng->tile->kind = saved_kind;
         eng->tile->data = saved_data;
         (void)wf_opt_names_for(eng, saved_name_fn);
-        if (saved_undo != 0u || saved_tag_undo != 0u)
-        {
-            wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, eng->lazy_saved_locals);
-        }
+        wf_show_scopes(eng, hidden);
     }
 }
 
