@@ -1245,6 +1245,9 @@ on 2026-11-10). It works like this:
   merges that changed a CMake file from 3 November to 8 December, two changed
   comments alone (#4160, #4503). A pull request's own triggers still run
   them: GitHub's path filters can't read comments.
+- **Who is admitted, and in which order,** the queue's manager decides with a planner
+  that only reads ([guide](commands/ci.md#which-pull-request-goes-next)). It
+  asks for the pull request's evidence and changes none of the gates here.
 - **Invalidated candidates.** GitHub never cancels a candidate's run, as the
   drill showed. When it drops a candidate, or rebuilds the entries behind a
   failed one, it deletes the candidate's branch, or points the branch at the
