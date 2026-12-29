@@ -300,7 +300,8 @@ static bool wf_cc_read_small(WfCcRun* run, uint64_t have)
     if (ok)
     {
         memset(text + run->size, 0, BUSTER_WF_SRC_PAD);
-        if (wf_unit_is_unity(text, run->size))
+        const uint32_t unity = wf_unit_unity_flags(text, run->size);
+        if (unity != 0u)
         {
             if (run->text == wf_cc_front.low)
             {
@@ -309,7 +310,7 @@ static bool wf_cc_read_small(WfCcRun* run, uint64_t have)
                 memset(wf_cc_front.low, 0, run->size);
                 run->text = wf_cc_prebuf;
             }
-            run->init_flags |= BUSTER_WF_INIT_UNITY;
+            run->init_flags |= unity;
         }
         else
         {
@@ -486,10 +487,7 @@ static int wf_cc_main(int argc, char** argv)
                         const uint64_t more = run.pre_got - BUSTER_WF_CC_FIRST_READ;
                         failure = wf_read_input_at(run.fd, wf_cc_prebuf + BUSTER_WF_CC_FIRST_READ, more, BUSTER_WF_CC_FIRST_READ) == (long)more ? NULL : "short read";
                         memset(wf_cc_prebuf + run.pre_got, 0, BUSTER_WF_SRC_PAD);
-                        if (run.size < 1048576u && wf_unit_is_unity(wf_cc_prebuf, run.pre_got))
-                        {
-                            run.init_flags |= BUSTER_WF_INIT_UNITY;
-                        }
+                        run.init_flags |= run.size < 1048576u ? wf_unit_unity_flags(wf_cc_prebuf, run.pre_got) : 0u;
                         uint32_t commas = 0u;
                         for (uint32_t at = 0u; at < run.pre_got; at += 64u)
                         {

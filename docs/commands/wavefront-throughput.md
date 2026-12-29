@@ -40,7 +40,8 @@ argument boundaries in one vector for calls with fewer than 64 interior tokens.
 The engine's tables, how large each starts for an input and where it lies are in one place,
 [`compiler/tables.c`](../../src/buster/compiler/tables.c): `BUSTER_WF_TABLES` and `BUSTER_WF_COLUMNS` describe them, and `BUSTER_WF_CAPS`
 has a column for each `WfPlan`. `wf_plan_of` chooses the plan: one for a file without an `#include` and one for a file with headers, both
-for files of less than 64 KiB, one for a large file, one for a unity unit, one for a batch, and one for the rest. `wf_grow_cold` in
+for files of less than 64 KiB, two for large files, two for unity units (one for those of 56 files or more), one for a batch, and one for the
+rest. `wf_grow_cold` in
 [`compiler/memory.c`](../../src/buster/compiler/memory.c) makes any table larger, and `wf_tile_grow_cold` the tile, also in the middle of
 an expansion: what a macro makes goes into the spill buffer only once the tile is as long as in every other unit.
 
@@ -71,8 +72,13 @@ What keeps it that way:
 The same engine compiles the text again to find the place of an error (`wf_diag_compile`), so nothing here may assume that a process
 compiles one text once. `buster-opt` and the in-memory driver use the first two plans too, with a mapping in place of the static front.
 
-In a batch the first header page holds the identifier cache, predefined macro snapshot and start of the ELF buffer. Header allocation skips
-that buffer, and the mapping grows to preserve header capacity. These layouts work with ordinary pages when huge pages are unavailable.
+The other plans have the same order in huge pages: the stack, the engine and the hash tables of names in the front's first 2 MiB, then one
+region at the start of the header area with every other table, the tile and the raw tokens, and the headers' text behind it in the same huge
+page. A batch has the first 128 KiB of each object at that page's end, which header text skips. The tables start with a little more than large
+units of that kind use, and grow into the memory of the header text, except in a batch, which keeps what grew for its next files elsewhere. A
+table that grows past 1 MiB gets room for 8 MiB at once: what it doesn't touch costs nothing in huge pages, and each copy takes new ones.
+With `--wf-pipe` every table and the tile have their full size before the two threads start, and only the front end's thread takes memory
+there. These layouts work with ordinary pages when huge pages are unavailable.
 
 On the 9700X, cold paired `wf_bench --pair` after-itself ratios for head against base read
 0.986 on `<stdio.h>` + `main`, 0.970 on a 16.5 KiB included unit and 0.964 on a 49.5 KiB

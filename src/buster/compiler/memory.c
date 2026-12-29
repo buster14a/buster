@@ -98,6 +98,8 @@ typedef enum WfTableId
 #define BUSTER_WF_TILE_MEDIUM 32768u
 #define BUSTER_WF_TILE_LARGE 53248u // a large file fills its tiles to 49,152 tokens and the end of a declaration
 #define BUSTER_WF_TILE_BATCH 65536u
+#define BUSTER_WF_TILE_UNITY 81920u
+#define BUSTER_WF_TILE_UNITY_LARGE 180224u
 #define BUSTER_WF_TILE_BLOCK(tokens) ((2u * ((tokens) / 8u + 64u) + 7u * ((tokens) + BUSTER_WF_TILE_SLACK)) / 64u)
 
 // Room for the deepest frames that most units have, those of a directive's expression with macros, and for the longest text that has its
@@ -323,7 +325,7 @@ BUSTER_WF_COLD
 static void* wf_grow_alloc_cold(WfEngine* eng, uint64_t bytes)
 {
     void* result = NULL;
-    if (eng->grow_in_front && bytes <= BUSTER_WF_FRONT_BYTES / 4u)
+    if (eng->grow_in_front && bytes <= (eng->static_front ? BUSTER_WF_FRONT_BYTES / 4u : UINT32_C(16) << 20))
     {
         const uint32_t at = wf_vfs_arena_alloc_cold(eng, (uint32_t)bytes, 64u);
         result = at != 0u ? eng->src_arena + at : NULL;
@@ -389,6 +391,9 @@ static bool wf_grow_cold(WfEngine* eng, WfTableId table, uint32_t need)
         const uint32_t part = old_cap < 64u ? 16u : 64u;
         const uint32_t least = eng->grow_in_front ? 16u : t->least;
         uint32_t new_cap = eng->grow_in_front ? (old_cap + old_cap / 2u + part - 1u) & ~(part - 1u) : old_cap << t->shift;
+        // In huge pages what a table doesn't touch costs nothing, and each copy takes new ones.
+        const uint64_t bytes = wf_place_columns(eng, wf_table_columns(eng, table), new_cap, NULL, 0u);
+        new_cap *= eng->grow_in_front && eng->use_dense_huge && bytes >= BUSTER_WF_HUGE_PAGE / 2u && bytes <= 4u * BUSTER_WF_HUGE_PAGE ? (uint32_t)(4u * BUSTER_WF_HUGE_PAGE / bytes) : 1u;
         new_cap = new_cap < least ? least : new_cap;
         while (new_cap < need)
         {

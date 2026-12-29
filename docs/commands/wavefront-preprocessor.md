@@ -216,9 +216,17 @@ name built from macros or a function-like macro, a stringized one) is unchanged.
 
 A directory with the header's name is no match, and the search goes on with the next one, as in clang and gcc (#6217):
 with `-I qt6 -I qt6/QtCore`, `<QtCore>` is the file `qt6/QtCore/QtCore`. `wf_pp_header_fd` closes it where the search
-opens it, with the `fstat` that `wf_pp_push_fd_cold` needs for every header, so an `#include` makes no system call more;
-a `__has_include` that finds a file makes one `stat` more. Before, the directory was read as an empty header. The
-`driver` fixtures (`wf_dr_directory_headers`) hold it against clang.
+opens it, without a system call more for an `#include`: the read or the `fstat` that every header needs says that it is
+a directory. A `__has_include` that finds a file makes one `stat` more. Before, the directory was read as an empty
+header. The `driver` fixtures (`wf_dr_directory_headers`) hold it against clang.
+
+**How a header is read.** A file compiled alone asks for 16 KiB of each header at once (`wf_pp_header_fd`). Nine in ten
+are shorter, and the short count is their size, so they need no `fstat`. A longer one has its status asked for, and the
+rest is read, or the file is mapped from 64 KiB on. What says that two headers are one file, for `#pragma once` and to
+read each only once, is device and inode in a batch. In a file alone a header is known by its size and its first and
+last 64 bytes, and only when two have the same are both asked for device and inode (`wf_hdr_same_file_cold`), so links
+and copies are told apart as before. Memory behind the last header has to stay zero, since tables start there too. The
+`driver` fixture `wf_dr_same_headers` has links, copies and headers around those sizes.
 
 An include directory without entries is skipped once it has been listed, but not for a name that begins with a dot:
 `<../x.h>` leaves the directory, so it doesn't matter what is in it (#6707). Before, the next directory's `../x.h` was
