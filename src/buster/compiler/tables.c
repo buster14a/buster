@@ -114,6 +114,7 @@ typedef enum WfRegion : uint8_t
 {
     WF_REGION_SLAB,   // 4 KiB pages that are there once they are touched
     WF_REGION_SHARED, // the memory behind the source text, which a unit compiled alone and a batch share with their headers
+    WF_REGION_FIRST,  // the first huge page of the static front, which has the stack and the engine too, or the hot one's without a front
     WF_REGION_HOT,
     WF_REGION_WORK,
     WF_REGION_DENSE,
@@ -126,6 +127,7 @@ typedef enum WfClass : uint8_t
     WF_CLASS_SLAB,
     WF_CLASS_HOT,
     WF_CLASS_AUX,
+    WF_CLASS_MEMBERS,
     WF_CLASS_L2,
     WF_CLASS_T1_LONG,
     WF_CLASS_HDR,
@@ -159,7 +161,7 @@ typedef enum WfPlan
     X(T1, t1_sets, sizeof(WfT1Set), HOT, 6)                                      \
     X(MEMBER_L1, member_l1, sizeof(WfMemberCache), AUX, 6)                       \
     X(L2, l2_idents, sizeof(WfL2Set), L2, 6)                                     \
-    X(MEMBERS, members, sizeof(WfMemberSet), AUX, 6)                             \
+    X(MEMBERS, members, sizeof(WfMemberSet), MEMBERS, 6)                         \
     X(VFS_HT, vfs_ht, sizeof(uint16_t), AUX, 6)                                  \
     X(LABEL_OFF, label_off, sizeof(uint32_t), AUX, 6)                            \
     X(T1_LONG, t1_long, sizeof(WfT1LongEntry), T1_LONG, 6)                       \
@@ -651,10 +653,11 @@ static const WfRegion wf_plan_regions[WF_PLAN_COUNT][WF_CLASS_COUNT] = {
     [WF_PLAN_BATCH][WF_CLASS_##class] = WF_REGION_##batch,
     // class, plain, large, large_4m, unity, batch
     BUSTER_WF_X(SLAB, SLAB, SLAB, SLAB, SLAB, SLAB)
-    BUSTER_WF_X(HOT, HOT, HOT, HOT, HOT, HOT)
-    BUSTER_WF_X(AUX, HOT, HOT, HOT, HOT, HOT)
-    BUSTER_WF_X(L2, SLAB, SLAB, SLAB, HOT, SHARED)
-    BUSTER_WF_X(T1_LONG, WORK, WORK, WORK, HOT, WORK)
+    BUSTER_WF_X(HOT, FIRST, FIRST, FIRST, HOT, FIRST)
+    BUSTER_WF_X(AUX, FIRST, FIRST, FIRST, FIRST, FIRST)
+    BUSTER_WF_X(MEMBERS, WORK, WORK, WORK, FIRST, WORK)
+    BUSTER_WF_X(L2, SLAB, SLAB, SLAB, FIRST, SHARED)
+    BUSTER_WF_X(T1_LONG, FIRST, FIRST, FIRST, FIRST, FIRST)
     BUSTER_WF_X(HDR, WORK, WORK, WORK, WORK, WORK)
     BUSTER_WF_X(ARRAY, DENSE, DENSE, DENSE, DENSE, DENSE)
     BUSTER_WF_X(TILE, WORK, WORK, WORK, WORK, WORK)

@@ -248,7 +248,7 @@ static bool wf_static_front_open_cold(WfStaticFront* front, WfFrontBelow* below,
     uintptr_t end = (uintptr_t)(below + 1);
     __asm__("" : "+r"(end)); // two objects are never next to each other for the compiler
     const bool together = end == (uintptr_t)front;
-    if (together && (init_flags & BUSTER_WF_INIT_MEDIUM_UNIT) != 0u)
+    if (together && (init_flags & BUSTER_WF_INIT_SMALL_UNIT) == 0u)
     {
         (void)madvise(front->stack, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
     }
@@ -259,7 +259,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
 {
     const WfPlan plan = wf_plan_of(init_flags);
     const bool alone = plan <= WF_PLAN_MEDIUM; // one file, whose tables start small
-    const bool front = alone && (init_flags & BUSTER_WF_INIT_STATIC_FRONT) != 0u;
+    const bool own_front = (init_flags & BUSTER_WF_INIT_STATIC_FRONT) != 0u;
+    const bool front = alone && own_front;
+    const bool first = !alone && own_front; // its first 2 MiB have the stack, the engine and the tables that every name asks for
     if ((init_flags & BUSTER_WF_INIT_ALREADY_ZERO) == 0u)
     {
         memset(eng, 0, sizeof(*eng));
@@ -279,7 +281,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     eng->grow_in_front = alone;
     eng->static_front = front;
     // The hot tables of a large unit in one huge page, those of a unity unit in two.
-    const uint64_t hot_slab_bytes = alone ? 0u : (wf_region_bytes(plan, WF_REGION_HOT) + 4096u + BUSTER_WF_HUGE_PAGE - 1u) & ~(BUSTER_WF_HUGE_PAGE - 1u);
+    const uint64_t hot_bytes = alone ? 0u : wf_region_bytes(plan, WF_REGION_HOT) + (first ? 0u : wf_region_bytes(plan, WF_REGION_FIRST));
+    const uint64_t hot_slab_bytes = hot_bytes != 0u ? (hot_bytes + 4096u + BUSTER_WF_HUGE_PAGE - 1u) & ~(BUSTER_WF_HUGE_PAGE - 1u) : 0u;
     const uint64_t dense_slab_bytes = is_unity ? (BUSTER_WF_HUGE_PAGE * 5u) : (plan == WF_PLAN_LARGE_4M ? (BUSTER_WF_HUGE_PAGE * 2u) : BUSTER_WF_HUGE_PAGE);
     // Keep the 192 MiB source capacity when borrowing part of the header area.
     // The main file still grows only up to the 96 MiB header boundary.
@@ -353,7 +356,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         slab_bytes -= BUSTER_WF_ELF_OUT_BYTES;
     }
     bool ok = eng->src_arena != NULL &&
-              (alone || wf_slab_init_ex(&eng->hot_slab, hot_slab_bytes, true)) &&
+              (hot_slab_bytes == 0u || wf_slab_init_ex(&eng->hot_slab, hot_slab_bytes, true)) &&
               (front || wf_slab_init_ex(&eng->slab, slab_bytes, false)) &&
               (alone || wf_slab_init_ex(&eng->work_slab, BUSTER_WF_HUGE_PAGE * 4u, false)) &&
               (alone || wf_slab_init_ex(&eng->dense_slab, dense_slab_bytes, true));
@@ -386,9 +389,16 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         }
         else
         {
+            WfSlab low = { 0 };
+            if (first)
+            {
+                low.base = wf_static_front_of(eng)->low;
+                low.size = sizeof(wf_static_front_of(eng)->low);
+            }
             WfSlab* const regions[WF_REGION_COUNT] = {
                 [WF_REGION_SLAB] = &eng->slab,
                 [WF_REGION_SHARED] = &shared,
+                [WF_REGION_FIRST] = first ? &low : &eng->hot_slab,
                 [WF_REGION_HOT] = &eng->hot_slab,
                 [WF_REGION_WORK] = &eng->work_slab,
                 [WF_REGION_DENSE] = &eng->dense_slab,
