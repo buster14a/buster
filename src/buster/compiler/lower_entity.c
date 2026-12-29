@@ -695,7 +695,9 @@ static WfFnAgain wf_declare_fn_by_types_cold(WfEngine* eng, uint32_t id, uint32_
     const uint32_t* const datas = eng->tile->data;
     // An old-style definition, which starts with a name that is no type, can only be compared once its parameters are read. So is any other
     // definition, since its list is read anyway, but for an inline function's.
-    const bool old_style = kinds[d.at] == WF_TOK_IDENT && wf_bind_sym_kind(eng->binds[datas[d.at]]) != WF_SYM_TYPEDEF;
+    const uint8_t after = d.at + d.count + 1u < eng->tile->count ? kinds[d.at + d.count + 1u] : 0u;
+    const bool old_style = after != WF_TOK_SEMI && after != WF_TOK_COMMA && after != WF_TOK_RPAREN &&
+                           kinds[d.at] == WF_TOK_IDENT && wf_bind_sym_kind(eng->binds[datas[d.at]]) != WF_SYM_TYPEDEF;
     const bool is_inline = (flags & 4u) != 0u || wf_bind_fn_is_static_inline(known);
     const bool later = wf_bind_sym_kind(known) == WF_SYM_FUNC && (old_style || (d.defines && !is_inline && d.count > 1u));
     if (later)
