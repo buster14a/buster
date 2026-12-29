@@ -45,6 +45,9 @@ permissions:
   contents: read
 
 env:
+  # A fetch of git's that stalls ends after 10 s, and actions/checkout fetches again (docs/ci.md, "Stalled checkouts").
+  GIT_HTTP_LOW_SPEED_LIMIT: '200000'
+  GIT_HTTP_LOW_SPEED_TIME: '10'
   BUSTER_DRAW_ROW: ${{ inputs.row }}
   BUSTER_DRAW_CONFIGURATIONS: ${{ inputs.configurations }}
 

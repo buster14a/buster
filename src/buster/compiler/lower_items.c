@@ -288,6 +288,18 @@ static inline __attribute__((always_inline)) void wf_items_words(WfEngine* eng, 
     }
 }
 
+// wf_check_param_names for the parameters of a list that is all items.
+static inline __attribute__((always_inline)) void wf_check_item_names(WfEngine* eng, const WfItems* items)
+{
+    const __m512i names = wf_lanes_wide(items->name);
+    if (BUSTER_UNLIKELY(wf_names_repeated(names, items->count) != 0u))
+    {
+        uint32_t words[BUSTER_WF_ITEMS_ROOM];
+        _mm512_storeu_si512((void*)words, names);
+        wf_refuse_repeated_param_cold(eng, words, items->count);
+    }
+}
+
 // Adds the items' parameters to the list, which has room for BUSTER_WF_ITEMS_ROOM more: the lanes behind the last item are written too, and the
 // next batch or nothing reads them. Sixteen are written at once, as wf_param_words loads them: a load of more than one store wrote waits until
 // all of it is in the cache.

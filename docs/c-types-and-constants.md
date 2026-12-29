@@ -17,7 +17,8 @@ Status, on December 28, 2026:
 - **Built:** **C2**, one reader of constant expressions, in `compiler/lower_constant.c`: every static initializer's value
   comes from it.
 - **Built:** **C3**, the contexts, which `wf_const_int_cold` has as a table, with the same reader.
-- **Built:** the file-scope half of **T4**, one rule for a name that is declared again, in `compiler/lower_entity.c`.
+- **Built:** **T4** for one scope, the file's, a block's or a parameter list's: one rule for a name that is declared again,
+  in `compiler/lower_entity.c`. What a block's `extern` has to agree with in other scopes is still to come.
 - **Proposed:** the other C interfaces here.
 - **Checked:** what this document says about clang 23.1.8 and gcc 13.3, what it says the engine does today (at
   `1889e56db`), and the counts in [Evidence](#evidence).
@@ -886,11 +887,12 @@ only then:
   definition's list was empty.
 - **Looser than C17 in one place:** `int f() { ... } int f(); int f(int);` breaks 6.7p4, but clang and gcc both forget the
   definition's list at the `f()`. So we do, too, by the next rule.
-- **A parameter list is a scope** (6.2.1p4): `struct S { ... }`, a first `struct S *` and an enumerator in it end with it, and
-  the body of a definition goes on with them. They go into the undo logs of blocks, and `wf_leave_list_cold` takes them back
-  at the `)`. Those of a definition stay in `eng->list_names` under the function, and `wf_enter_list_names_cold` binds them
-  where its body begins, whether that is read at once, later or in a caller. An old-style definition's declarations are
-  handled alike, as in gcc. Parentheses inside a list are no scope of their own: `eng->list_scope` is the list's.
+- **A parameter list is a scope** (6.2.1p4). `struct S { ... }`, a first `struct S *` and an enumerator in it end with it, as
+  its parameters do, and the body of a definition goes on with them. They go into the undo logs of blocks, where
+  `eng->undo_base` says which entries are the list's, and `wf_leave_list_cold` takes them back at the `)`. Those of a
+  definition stay in `eng->list_names` under the function, and `wf_enter_list_names_cold` binds them where its body begins,
+  whether that is read at once, later or in a caller. An old-style definition's declarations are handled alike, as in gcc.
+  Parentheses inside a list are no scope of their own: `eng->list_scope` is the list's.
 - **A list with a size that isn't constant** is read twice, in place and at the function's entry, which computes the size
   (`wf_enter_vm_params_cold`). The body gets the names of the second reading, whose types its parameters have. The first one
   stops computing at `f()` in `f() + sizeof(struct S { ... })`, but `wf_declare_unread_size_cold` still declares what stands
@@ -901,9 +903,29 @@ only then:
 - **A body or list that is read late** can meet a tag that the file gives another kind behind it. That is no error, and one
   in front of it is, as for text that is read in place. `wf_tag_is_later` tells them apart. A function that is queued or held
   back has the number of tags from before it (`tags_known`). For a stored prototype, the tag's value says how many prototypes
-  stood in front of the tag. For the optimizer the names have the meanings from each function's place.
+  stood in front of the tag. For the optimizer the names have the meanings from each function's place. A mention
+  of such a tag declares the function's own.
 - **What counts as an error is what both clang and gcc refuse.** Where they differ, C17 decides, and otherwise the unit is
   accepted: `static` behind a declaration that is only `inline`, and a `gnu_inline` body beside another.
+
+**In blocks and parameter lists** (built) every declaration goes through `wf_declare_local`, which asks
+`wf_declare_local_again_cold` when the name has a meaning already.
+
+- **Which scope has it** the undo log says: beside each entry stands the token of the declaration (`undo_at`, for a tag
+  `WfTagUndo.at`). So nothing is counted at a `{`. Two declarations that are both still in effect share a scope if
+  `wf_scope_of_token_cold` says the same of their tokens: the depth of the braces that are blocks, and the `if`, `else`,
+  `while`, `switch`, `do` or `for` that a header or an unbraced body belongs to (C17 6.8.4p3, 6.8.5p5). It reads backwards
+  from the token to the end of the last statement. A parameter has the body's `{`, whose scope is the parameters' (6.2.1p4).
+- **Twice in one scope** may stand a typedef of the same type, unless its size varies, and what has linkage.
+- **buster-opt's reader** keeps the same log, and so finds the same. It has a table of the variables beside it, which an
+  enumerator isn't in. A function whose enumerator hides a variable of an outer block takes `-O0`'s code, where it used to
+  read the variable.
+- **Two parameters of one name** show in one `vpconflictd` over the list's names (`wf_check_param_names`). For a prototype
+  that stays unread, `wf_proto_names_repeat` takes what looks like a name from the list's kinds, and the list is read when two are
+  alike.
+- **A parameter is in scope in the rest of its list** (C17 6.2.1p7): `int f(char x, __typeof__(x) y)`. The plain reader
+  meets no use of a name. The other one binds what its parameter names (`wf_enter_params_cold`).
+- **A tag's body** notes its token at the tag's entry, since some constants are read twice.
 
 | Checked | Accepted | Refused |
 | --- | --- | --- |

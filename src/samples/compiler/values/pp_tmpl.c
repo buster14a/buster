@@ -936,3 +936,40 @@ int pp_name_before_paste(int v)
 {
     return PP_R_ID(PP_R_BEFORE(PP_H_SUB, int)) * v;
 }
+
+// `##` beside `#x` stringization (#6213): wide/UTF string prefixes, chained `u ## 8 ## #x`,
+// indirect paste, empty argument, variadic `#__VA_ARGS__`, concatenation, and compound literal.
+#define PP_W_STR(x) L ## #x
+#define PP_U8_STR(x) u8 ## #x
+#define PP_U16_STR(x) u ## #x
+#define PP_U32_STR(x) U ## #x
+#define PP_U8_CHAIN(x) u ## 8 ## #x
+#define PP_STR1(x) #x
+#define PP_PASTE1(a, b) a ## b
+#define PP_PASTE2(a, b) PP_PASTE1(a, b)
+#define PP_W_VAR(...) L ## #__VA_ARGS__
+
+int pp_paste_str_prefix(void)
+{
+    const __WCHAR_TYPE__ w[] = PP_W_STR(abc);
+    const char u8s[] = PP_U8_STR(hi);
+    const unsigned short u16s[] = PP_U16_STR(xy);
+    const unsigned int u32s[] = PP_U32_STR(z);
+    const char u8c[] = PP_U8_CHAIN(ok);
+    const __WCHAR_TYPE__ ind[] = PP_PASTE2(L, PP_STR1(ind));
+    const __WCHAR_TYPE__ emp[] = PP_W_STR();
+    const __WCHAR_TYPE__ cat[] = PP_W_STR(ab) PP_W_STR(cd);
+    const __WCHAR_TYPE__ var[] = PP_W_VAR(1, 2);
+    const __WCHAR_TYPE__* cl = (const __WCHAR_TYPE__[]){ PP_W_STR(cl) };
+    int sum = (int)(sizeof(w) / sizeof(w[0])) * 1000 + (int)w[0] + (int)w[1] + (int)w[2];
+    sum += (int)sizeof(u8s) * 10 + (int)u8s[0] + (int)u8s[1];
+    sum += (int)(sizeof(u16s) / sizeof(u16s[0])) * 10 + (int)u16s[0] + (int)u16s[1];
+    sum += (int)(sizeof(u32s) / sizeof(u32s[0])) * 10 + (int)u32s[0];
+    sum += (int)sizeof(u8c) * 10 + (int)u8c[0] + (int)u8c[1];
+    sum += (int)(sizeof(ind) / sizeof(ind[0])) * 10 + (int)ind[0];
+    sum += (int)(sizeof(emp) / sizeof(emp[0])) * 10 + (int)emp[0];
+    sum += (int)(sizeof(cat) / sizeof(cat[0])) * 10 + (int)cat[0] + (int)cat[2];
+    sum += (int)(sizeof(var) / sizeof(var[0])) * 10 + (int)var[0];
+    sum += (int)cl[0] + (int)cl[1];
+    return sum;
+}
