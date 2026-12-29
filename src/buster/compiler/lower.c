@@ -8006,7 +8006,7 @@ static WfVal wf_emit_incdec_warm(WfEngine* eng, WfVal vtop, uint32_t flags, uint
 // Returns ((uint64_t)next_q << BUSTER_WF_FAST_TYPE_POS_SHIFT) | ((uint64_t)code << 24) | word, or UINT64_MAX on failure.
 #define BUSTER_WF_FAST_TYPE_POS_SHIFT 40u
 BUSTER_WF_WARM_OZ
-static uint64_t wf_parse_fast_type_warm(WfEngine* eng, uint32_t q, uint32_t end)
+static uint64_t wf_parse_spelled_type_warm(WfEngine* eng, uint32_t q, uint32_t end)
 {
     uint64_t result;
     bool done = false;
@@ -8125,6 +8125,35 @@ static uint64_t wf_parse_fast_type_warm(WfEngine* eng, uint32_t q, uint32_t end)
         }
     }
     return result;
+}
+
+// wf_parse_spelled_type_warm for the usual type, one name or one keyword that no other keyword follows.
+BUSTER_WF_WARM
+static uint64_t wf_parse_fast_type_warm(WfEngine* eng, uint32_t q, uint32_t end)
+{
+    _Static_assert(WF_TOK_KW_VOID > 64u && WF_TOK_IDENT < 64u && WF_TOK_STAR < 64u && WF_TOK_RPAREN < 64u, "the kinds of keywords are from 64 on");
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint8_t k = kinds[q];
+    const bool alone = q < end && kinds[q + 1u] < 64u;
+    uint64_t result = UINT64_MAX;
+    if (alone && k == WF_TOK_IDENT)
+    {
+        const uint32_t id = eng->tile->data[q];
+        const WfBind b = eng->binds[id];
+        const uint32_t word = wf_val_type(b);
+        // A structure, a plain integer, or a pointer to one of these. The bits of the types that need more questions are a structure's number.
+        const uint32_t others = BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_FLOAT | ((word & BUSTER_WF_TY_STRUCT) != 0u ? 0u : BUSTER_WF_TY_I128 | BUSTER_WF_TY_HALF_FLOAT);
+        if (wf_bind_sym_kind(b) == WF_SYM_TYPEDEF && !wf_bind_typedef_is_aligned(b) && (word & others) == 0u)
+        {
+            result = ((uint64_t)(q + 1u) << BUSTER_WF_FAST_TYPE_POS_SHIFT) | ((uint64_t)wf_ident_code(eng, id) << 24) | word;
+        }
+    }
+    else if (alone && (uint32_t)(k - WF_TOK_KW_VOID) < 36u)
+    {
+        const uint32_t word = wf_decl_kw_ty[k - WF_TOK_KW_VOID];
+        result = word != 0u ? ((uint64_t)(q + 1u) << BUSTER_WF_FAST_TYPE_POS_SHIFT) | (word - 1u) : UINT64_MAX;
+    }
+    return BUSTER_LIKELY(result != UINT64_MAX) ? result : wf_parse_spelled_type_warm(eng, q, end);
 }
 
 // A conditional expression's arm of this type is passed by address: an aggregate, an __int128 or a long double.
