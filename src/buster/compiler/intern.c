@@ -5315,3 +5315,91 @@ static inline const WfLibraryBuiltin* wf_library_builtin_of(const WfEngine* eng,
     const uint32_t len = id != 0u && id <= eng->ident_count ? (uint32_t)eng->ident_str_len[id] : 0u;
     return len != 0u ? wf_library_builtin_find_cold((const char*)wf_ident_ptr(eng, id), len) : NULL;
 }
+
+typedef enum WfC11AtomicKind
+{
+    WF_C11_INIT,
+    WF_C11_LOAD,
+    WF_C11_STORE,
+    WF_C11_EXCHANGE,
+    WF_C11_CMPXCHG_STRONG,
+    WF_C11_CMPXCHG_WEAK,
+    WF_C11_FETCH_ADD,
+    WF_C11_FETCH_SUB,
+    WF_C11_FETCH_OR,
+    WF_C11_FETCH_XOR,
+    WF_C11_FETCH_AND,
+    WF_C11_FETCH_NAND,
+    WF_C11_THREAD_FENCE,
+    WF_C11_SIGNAL_FENCE,
+    WF_C11_IS_LOCK_FREE,
+} WfC11AtomicKind;
+
+typedef enum WfC11Ret
+{
+    WF_C11_RET_VOID,
+    WF_C11_RET_BOOL,
+    WF_C11_RET_OBJECT,
+} WfC11Ret;
+
+typedef struct WfC11AtomicBuiltin WfC11AtomicBuiltin;
+struct __attribute__((aligned(32))) WfC11AtomicBuiltin
+{
+    char name[24];
+    uint8_t kind;
+    uint8_t ret;
+    uint8_t nargs;
+    uint8_t pad[5];
+};
+_Static_assert(sizeof(WfC11AtomicBuiltin) == 32u, "a row is one 256-bit vector for wf_c11_atomic_find_cold");
+
+// The 15 C11 __c11_atomic_* builtins backing <stdatomic.h> (#5565), keyed by the suffix behind "__c11_atomic_".
+static const WfC11AtomicBuiltin wf_c11_atomic_builtins[] = {
+    { "init", WF_C11_INIT, WF_C11_RET_VOID, 2u, { 0u } },
+    { "load", WF_C11_LOAD, WF_C11_RET_OBJECT, 2u, { 0u } },
+    { "store", WF_C11_STORE, WF_C11_RET_VOID, 3u, { 0u } },
+    { "exchange", WF_C11_EXCHANGE, WF_C11_RET_OBJECT, 3u, { 0u } },
+    { "compare_exchange_strong", WF_C11_CMPXCHG_STRONG, WF_C11_RET_BOOL, 5u, { 0u } },
+    { "compare_exchange_weak", WF_C11_CMPXCHG_WEAK, WF_C11_RET_BOOL, 5u, { 0u } },
+    { "fetch_add", WF_C11_FETCH_ADD, WF_C11_RET_OBJECT, 3u, { 0u } },
+    { "fetch_sub", WF_C11_FETCH_SUB, WF_C11_RET_OBJECT, 3u, { 0u } },
+    { "fetch_or", WF_C11_FETCH_OR, WF_C11_RET_OBJECT, 3u, { 0u } },
+    { "fetch_xor", WF_C11_FETCH_XOR, WF_C11_RET_OBJECT, 3u, { 0u } },
+    { "fetch_and", WF_C11_FETCH_AND, WF_C11_RET_OBJECT, 3u, { 0u } },
+    { "fetch_nand", WF_C11_FETCH_NAND, WF_C11_RET_OBJECT, 3u, { 0u } },
+    { "thread_fence", WF_C11_THREAD_FENCE, WF_C11_RET_VOID, 1u, { 0u } },
+    { "signal_fence", WF_C11_SIGNAL_FENCE, WF_C11_RET_VOID, 1u, { 0u } },
+    { "is_lock_free", WF_C11_IS_LOCK_FREE, WF_C11_RET_BOOL, 1u, { 0u } },
+};
+
+// The row of the __c11_atomic_* builtin that the LEN bytes at NAME name, or NULL.
+BUSTER_WF_PRESERVE_COLD
+static const WfC11AtomicBuiltin* wf_c11_atomic_find_cold(const char* name, uint32_t len)
+{
+    const WfC11AtomicBuiltin* result = NULL;
+    if (len > 13u && len < 13u + sizeof(result->name) && memcmp(name, "__c11_atomic_", 13u) == 0)
+    {
+        const uint32_t slen = len - 13u;
+        const __m256i want = _mm256_maskz_loadu_epi8((__mmask32)_bzhi_u32(~0u, slen), name + 13u);
+        const __mmask32 key_mask = (__mmask32)0x00FFFFFFu;
+        for (uint32_t i = 0u; i < sizeof(wf_c11_atomic_builtins) / sizeof(wf_c11_atomic_builtins[0]) && result == NULL; i += 1u)
+        {
+            const __m256i row = _mm256_load_si256((const __m256i*)(const void*)wf_c11_atomic_builtins[i].name);
+            result = _mm256_mask_cmpneq_epi8_mask(key_mask, row, want) == 0u ? &wf_c11_atomic_builtins[i] : NULL;
+        }
+    }
+    return result;
+}
+
+// The same for identifier ID.
+static inline const WfC11AtomicBuiltin* wf_c11_atomic_of(const WfEngine* eng, uint32_t id)
+{
+    const uint32_t len = id != 0u && id <= eng->ident_count ? (uint32_t)eng->ident_str_len[id] : 0u;
+    return len != 0u ? wf_c11_atomic_find_cold((const char*)wf_ident_ptr(eng, id), len) : NULL;
+}
+
+// Sizes always lock-free on baseline x86-64 (constant-folded by __c11_atomic_is_lock_free as clang does).
+static inline bool wf_c11_is_lock_free_size(uint64_t sz)
+{
+    return sz == 0u || sz == 1u || sz == 2u || sz == 4u || sz == 8u;
+}

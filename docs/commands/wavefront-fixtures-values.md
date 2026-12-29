@@ -472,3 +472,11 @@ Part of [the wavefront guide](wavefront.md).
   bailouts, and qword/dword/word/byte-packed local `char[N] = "..."` across lengths `0..65` (exact fit without
   NUL, truncated, padded, embedded NUL overrides, high-bit bytes, braced and 2D arrays). Verified against clang,
   at every tile target from 16 to 80, and under ASan+UBSan in `san`.
+- `stdatomic_c11.c` ([#5565](https://github.com/buster14a/buster/issues/5565)): `#include <stdatomic.h>` and all 15
+  `__c11_atomic_*` builtins (`init`, `load`, `store`, `exchange`, `compare_exchange_{strong,weak}`,
+  `fetch_{add,sub,or,xor,and,nand}`, `thread_fence`, `signal_fence`, `is_lock_free`) across 1 to 16-byte
+  signed/unsigned integers, `float`/`double`, `_Bool`, `_Atomic(T*)` scaled pointer arithmetic, `atomic_flag`,
+  under-aligned packed `_Atomic` objects and under-aligned `expected` pointers via libatomic, exact-once argument
+  evaluation, unevaluated `sizeof`/`_Generic`, `_Atomic` structs/long double, and 4-thread contention;
+  `wf_opt_c11_atomic_vol_and_align` verifies volatile memory-order loads and libatomic calls for packed objects on both
+  drivers.

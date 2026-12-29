@@ -1862,6 +1862,7 @@ typedef enum WfCeBuiltin : uint8_t
     WF_CE_BUILTIN_FABS,
     WF_CE_BUILTIN_COPYSIGN,
     WF_CE_BUILTIN_COMPLEX, // of two values of one floating type, whatever that is
+    WF_CE_BUILTIN_C11_LOCK_FREE,
 } WfCeBuiltin;
 
 typedef struct WfCeBuiltinRow WfCeBuiltinRow;
@@ -1951,6 +1952,8 @@ static const WfCeBuiltinRow* wf_ce_keyword_builtin(uint8_t k)
     return row;
 }
 
+static const WfCeBuiltinRow wf_ce_c11_lock_free = { "is_lock_free", WF_CE_BUILTIN_C11_LOCK_FREE, WF_BT_ULONG, WF_BT_BOOL, 1u };
+
 // The row of the builtin that the call at token p is one of, or NULL. A library function that has its declaration from its first use as a
 // builtin (wf_library_builtin_bind_cold), be it by the evaluator of integers just before, is still one.
 BUSTER_WF_COLD
@@ -1962,6 +1965,11 @@ static const WfCeBuiltinRow* wf_ce_builtin_at_cold(const WfEngine* eng, uint32_t
     if (k >= WF_TOK_KW_BUILTIN_VA_START && k <= WF_TOK_KW_LAST)
     {
         row = wf_ce_keyword_builtin(k);
+    }
+    else if (k == WF_TOK_IDENT && id != 0u && id <= eng->ident_count && eng->binds[id] == 0u &&
+             wf_c11_atomic_of(eng, id) != NULL && wf_c11_atomic_of(eng, id)->kind == WF_C11_IS_LOCK_FREE)
+    {
+        row = &wf_ce_c11_lock_free;
     }
     else if (k == WF_TOK_IDENT && id != 0u && id <= eng->ident_count && (eng->binds[id] == 0u || wf_library_builtin_of(eng, id) != NULL))
     {
@@ -2044,6 +2052,18 @@ static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfCons
     else if (row->builtin == WF_CE_BUILTIN_COMPLEX)
     {
         r = wf_ce_complex_cold(eng, &a, &b);
+    }
+    else if (row->builtin == WF_CE_BUILTIN_C11_LOCK_FREE)
+    {
+        const uint64_t sz = (uint64_t)a.integer;
+        if (wf_const_is_integer(&a) && wf_facts_accepted(a.facts) == WF_ANSWER_YES && wf_c11_is_lock_free_size(sz))
+        {
+            r = wf_const_builtin(1, type, facts);
+        }
+        else
+        {
+            r = wf_const_lose(a, type, WF_REASON_CALL);
+        }
     }
     else if (row->builtin == WF_CE_BUILTIN_SIGNBIT)
     {
@@ -2195,7 +2215,10 @@ static WfCeVal wf_ce_primary_cold(WfEngine* eng, WfCe* c)
     }
     else if (k == WF_TOK_IDENT && call)
     {
-        wf_check_unknown_builtin_cold(eng, datas[p]);
+        if (eng->binds[datas[p]] != 0u || wf_c11_atomic_of(eng, datas[p]) == NULL)
+        {
+            wf_check_unknown_builtin_cold(eng, datas[p]);
+        }
         c->p = wf_group_end(kinds, p + 1u, c->limit);
         x = wf_ce_opaque_cold(eng, p, c->p, WF_REASON_CALL);
     }

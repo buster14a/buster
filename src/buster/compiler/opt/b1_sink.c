@@ -662,6 +662,59 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
     }
 }
 
+static void wf_sink_freeze_all_live(WfB1SinkCtx* sink, WfOptSsaBuilder* ssa, uint32_t sb, uint32_t vsp);
+
+BUSTER_WF_OPT_B1_COLD_OZ
+static WfB1Val wf_sink_c11_atomic_cold(WfB1SinkCtx* sink, const WfC11AtomicBuiltin* cb, uint32_t* p_io)
+{
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    WfEngine* const eng = fc->eng;
+    const uint8_t* const kinds = eng->tok_kind;
+    const uint32_t limit = sink->body_limit;
+    WfB1Val args[5] = { wf_b1_v_none(), wf_b1_v_none(), wf_b1_v_none(), wf_b1_v_none(), wf_b1_v_none() };
+    uint32_t arg_s[5] = { 0u };
+    uint32_t arg_e[5] = { 0u };
+    uint32_t n = 0u;
+    uint32_t n_stored = 0u;
+    uint32_t p = *p_io;
+    bool more = true;
+    WfB1LiveFrame* const saved_head = sink->live_head;
+    WfB1LiveFrame lf_args = { saved_head, args, &n_stored, 0u, NULL };
+    sink->live_head = &lf_args;
+    sink->live_depth += 1u;
+    while (more && p + 1u < limit && (n != 0u || kinds[p + 1u] != WF_TOK_RPAREN) && wf_b1_ok(fc))
+    {
+        const uint32_t as_i = p + 1u;
+        const WfB1Val v = wf_sink_eval_expr_val(sink, as_i, 0u, &p);
+        if (n < 5u)
+        {
+            args[n] = v;
+            arg_s[n] = as_i;
+            arg_e[n] = p;
+            n_stored = n + 1u;
+        }
+        n += 1u;
+        more = p < limit && kinds[p] == WF_TOK_COMMA;
+    }
+    sink->live_depth -= 1u;
+    sink->live_head = saved_head;
+    const uint32_t behind = wf_b1d_skip_balanced(kinds, *p_io, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
+    fc->unread = fc->unread || (n == 0u ? p + 2u : p + 1u) != behind;
+    *p_io = behind;
+    WfB1Val out = wf_b1_v_none();
+    if (n != (uint32_t)cb->nargs)
+    {
+        wf_b1_error(eng, n < (uint32_t)cb->nargs ? "too few arguments to function call" : "too many arguments to function call");
+    }
+    else if (wf_b1_ok(fc) && !eng->failed)
+    {
+        const uint32_t level = sink->expr_depth;
+        wf_sink_freeze_all_live(sink, fc->ssa, level != 0u ? sink->vstk_sb[level - 1u] : 0u, level != 0u ? sink->vstk_vsp[level - 1u] : 0u);
+        out = wf_b1_emit_c11_atomic_cold(fc, cb, args, arg_s, arg_e, n_stored);
+    }
+    return out;
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id, uint32_t* p_io, bool is_call_site)
 {
@@ -674,10 +727,15 @@ static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id
     const uint32_t nl = (uint32_t)eng->ident_str_len[id];
     uint32_t p = p_io != NULL ? *p_io : 0u;
 
+    const WfC11AtomicBuiltin* const c11_b = is_call_site && p < limit && kinds[p] == WF_TOK_LPAREN ? wf_c11_atomic_find_cold(nm, nl) : NULL;
     if (eng->binds[id] == 0u && wf_library_builtin_bind_cold(eng, id) != 0u)
     {
         fc->mc->ident_fn_cache[id < fc->mc->ident_cap ? id : 0u] = 0u; // from when the name had no meaning
         iv = wf_b1d_eval_ident_fast(fc, id);
+    }
+    else if (c11_b != NULL)
+    {
+        iv = wf_sink_c11_atomic_cold(sink, c11_b, &p);
     }
     else if (is_call_site &&
         ((nl == 21u && memcmp(nm, "__atomic_thread_fence", 21u) == 0) ||
