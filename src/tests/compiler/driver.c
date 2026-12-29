@@ -3237,23 +3237,64 @@ static int wf_run_oracle_test(void)
                             }
                             else
                             {
-                                // M0 Test 2: > 32,768 floating-point literals must fail explicitly with eng.fail_reason (never silently drop).
+                                // M0 Test 2: >65,536 floating-point literals and >131,072 data relocations must compile and match clang (#6966).
                                 {
-                                    FILE* const ff = fopen("wf_test_fp33k.c", "wb");
-                                    if (ff == NULL)
+                                    FILE* const ff = fopen("wf_test_fp70k.c", "wb");
+                                    FILE* const fh = fopen("wf_test_fp70k_harness.c", "wb");
+                                    if (ff == NULL || fh == NULL)
                                     {
+                                        if (ff != NULL)
+                                        {
+                                            fclose(ff);
+                                        }
+                                        if (fh != NULL)
+                                        {
+                                            fclose(fh);
+                                        }
                                         result = 1;
                                         done = true;
                                     }
                                     else
                                     {
-                                        fputs("double wf_fp33k(void) {\n    double s = 0.0;\n", ff);
-                                        for (uint32_t i = 0u; i < 33000u; i += 1u)
+                                        fputs("static const double wf_fp_d[70000] = {\n", ff);
+                                        for (uint32_t i = 0u; i < 70000u; i += 1u)
                                         {
-                                            fprintf(ff, "    s += %u.5;\n", i + 1u);
+                                            fprintf(ff, "%u.25%s", i + 1u, (i + 1u) % 16u == 0u ? ",\n" : ",");
                                         }
-                                        fputs("    return s;\n}\n", ff);
+                                        fputs("};\nstatic const float wf_fp_f[1024] = {\n", ff);
+                                        for (uint32_t i = 0u; i < 1024u; i += 1u)
+                                        {
+                                            fprintf(ff, "%u.5f%s", i + 1u, (i + 1u) % 16u == 0u ? ",\n" : ",");
+                                        }
+                                        fputs("};\nstatic const long double wf_fp_l[512] = {\n", ff);
+                                        for (uint32_t i = 0u; i < 512u; i += 1u)
+                                        {
+                                            fprintf(ff, "%u.125L%s", i + 1u, (i + 1u) % 16u == 0u ? ",\n" : ",");
+                                        }
+                                        fputs("};\nstatic int wf_rx[256];\nstatic int *const wf_rp[135000] = {\n", ff);
+                                        for (uint32_t i = 0u; i < 135000u; i += 1u)
+                                        {
+                                            fprintf(ff, "&wf_rx[%u]%s", i & 255u, (i + 1u) % 16u == 0u ? ",\n" : ",");
+                                        }
+                                        fputs("};\nstatic const char *const wf_rs[4096] = {\n", ff);
+                                        for (uint32_t i = 0u; i < 4096u; i += 1u)
+                                        {
+                                            fprintf(ff, "\"s%u\"%s", i, (i + 1u) % 16u == 0u ? ",\n" : ",");
+                                        }
+                                        fputs("};\nunsigned long long wf_fp70k_check(void) {\n"
+                                              "    unsigned long long h = 0;\n"
+                                              "    for (int i = 0; i < 70000; i += 97) h = h * 131 + (unsigned long long)(wf_fp_d[i] * 4.0);\n"
+                                              "    for (int i = 0; i < 1024; i += 17) h = h * 131 + (unsigned long long)(wf_fp_f[i] * 2.0f);\n"
+                                              "    for (int i = 0; i < 512; i += 13) h = h * 131 + (unsigned long long)(wf_fp_l[i] * 8.0L);\n"
+                                              "    for (int i = 0; i < 135000; i += 131) h = h * 131 + (unsigned long long)(wf_rp[i] - wf_rx);\n"
+                                              "    for (int i = 0; i < 4096; i += 37) h = h * 131 + (unsigned char)wf_rs[i][1];\n"
+                                              "    return h;\n}\n",
+                                              ff);
                                         fclose(ff);
+                                        fputs("#include <stdio.h>\nunsigned long long wf_fp70k_check(void);\n"
+                                              "int main(void) { printf(\"%llu\\n\", wf_fp70k_check()); return 0; }\n",
+                                              fh);
+                                        fclose(fh);
 
                                         if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
                                         {
@@ -3262,17 +3303,30 @@ static int wf_run_oracle_test(void)
                                         }
                                         else
                                         {
-                                            const bool rd = wf_read_source_into_slab(&eng, "wf_test_fp33k.c");
-                                            const bool ok = rd && wf_compile_memory(&eng, false);
-                                            const bool failed_cleanly = !ok && eng.failed && eng.fail_reason != NULL && eng.fail_reason[0] != '\0';
-                                            printf("wf_test_fp33k_cap: ok=%d failed=%d reason=\"%s\"\n",
-                                                   ok ? 1 : 0, eng.failed ? 1 : 0, eng.fail_reason != NULL ? eng.fail_reason : "(null)");
+                                            const bool rd = wf_read_source_into_slab(&eng, "wf_test_fp70k.c");
+                                            const bool ok = rd && wf_compile_memory(&eng, false) && wf_write_elf_file(&eng, "wf_test_fp70k.o");
+                                            printf("wf_test_fp70k_reloc135k: ok=%d f64=%u/%u drel=%u/%u\n",
+                                                   ok ? 1 : 0, eng.f64_count, eng.f64_cap, eng.data_reloc_count, eng.data_reloc_cap);
                                             wf_engine_destroy(&eng);
-                                            if (!failed_cleanly)
+                                            if (!ok)
                                             {
-                                                fprintf(stderr, "FAIL: >32768 float literals did not fail cleanly with fail_reason\n");
+                                                fprintf(stderr, "FAIL: >65536 float literals / >131072 data relocs failed to compile\n");
                                                 result = 1;
                                                 done = true;
+                                            }
+                                            else
+                                            {
+                                                const int lrc = system(
+                                                    "clang -O2 wf_test_fp70k.c wf_test_fp70k_harness.c -o wf_fp70k_ref && "
+                                                    "clang -O2 wf_test_fp70k.o wf_test_fp70k_harness.c -o wf_fp70k_got && "
+                                                    "r1=$(./wf_fp70k_ref) && r2=$(./wf_fp70k_got) && "
+                                                    "echo \"wf_fp70k_check: clang=$r1 wavefront=$r2\" && test \"$r1\" = \"$r2\"");
+                                                if (lrc != 0)
+                                                {
+                                                    fprintf(stderr, "FAIL: wf_fp70k_check mismatch against clang\n");
+                                                    result = 1;
+                                                    done = true;
+                                                }
                                             }
                                         }
                                     }

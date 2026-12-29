@@ -2493,6 +2493,7 @@ static void wf_tls_init_swap_cold(WfEngine* eng)
     eng->init_other = (WfInitSection){
         .sec = eng->data_sec,
         .relocs = eng->data_relocs,
+        .reloc_heap_bytes = eng->data_reloc_heap_bytes,
         .used = eng->data_used,
         .cap = eng->data_cap,
         .reloc_count = eng->data_reloc_count,
@@ -2501,6 +2502,7 @@ static void wf_tls_init_swap_cold(WfEngine* eng)
     };
     eng->data_sec = next.sec;
     eng->data_relocs = next.relocs;
+    eng->data_reloc_heap_bytes = next.reloc_heap_bytes;
     eng->data_used = next.used;
     eng->data_cap = next.cap;
     eng->data_reloc_count = next.reloc_count;
