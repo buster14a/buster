@@ -19,8 +19,8 @@ typeof|static assertion failed: reached|cc accepts, #5564|static inline int dead
 generic_control|static assertion failed: reached|cc accepts, #5564|static inline int dead(void) { _Static_assert(0, "reached"); return 1; }\nint live(void) { return _Generic(dead(), int: 1); }
 generic_untaken|static assertion failed: reached|cc accepts, #5564|static inline int dead(void) { _Static_assert(0, "reached"); return 1; }\nint live(void) { return _Generic(0, int: 1, default: dead()); }
 generic_taken|static assertion failed: reached||static inline int dead(void) { _Static_assert(0, "reached"); return 1; }\nint live(void) { return _Generic(0, int: dead(), default: 1); }
-constant_p|static assertion failed: reached|cc refuses: unknown builtin, #5564|static inline int dead(void) { _Static_assert(0, "reached"); return 1; }\nint live(void) { return __builtin_constant_p(dead()); }
-choose_untaken|static assertion failed: reached|cc refuses: unknown builtin, #5564|static inline int dead(void) { _Static_assert(0, "reached"); return 1; }\nint live(void) { return __builtin_choose_expr(1, 2, dead()); }
+constant_p|static assertion failed: reached|cc accepts, #5564|static inline int dead(void) { _Static_assert(0, "reached"); return 1; }\nint live(void) { return __builtin_constant_p(dead()); }
+choose_untaken|static assertion failed: reached|cc accepts, #5564|static inline int dead(void) { _Static_assert(0, "reached"); return 1; }\nint live(void) { return __builtin_choose_expr(1, 2, dead()); }
 array_size|static assertion failed: reached||static inline int dead(void) { _Static_assert(0, "reached"); return 1; }\nint live(void) { int a[dead()]; a[0] = 1; return a[0]; }
 asm|static assertion failed: reached||static inline int dead(void) { _Static_assert(0, "reached"); return 1; }\nvoid live(void) { __asm__("" : : "r"(dead())); }
 second_held|static assertion failed: reached|cc accepts, opt accepts, #5564|static inline int dead(void) { _Static_assert(0, "reached"); return 1; }\nstatic inline int two(void) { return dead(); }\nint live(void) { return 0; }

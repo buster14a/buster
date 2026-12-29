@@ -29,7 +29,6 @@
 #5564	T2	decl	A @	accepted	returned	cast
 #5564	T2	decl	A @[2]	accepted	cast
 #5564	T2	decl	const A @	accepted	returned	cast
-#5564	T2	decl	V @	accepted	cast
 #5564	T2	decl	_Atomic int @	accepted	va-arg
 #5564	T2	decl	int *_Atomic @	accepted	va-arg
 #5564	T2	decl	int @[1][1][1][1][1][1][1][2]	accepted	cast
@@ -47,250 +46,125 @@
 #6227	T2	evaluates	__typeof__(*(int (*)[f() + sizeof(enum { K = 2 })])p) b; v = sizeof(b) + K;	refused	calls
 //
 // T4
-#5564	T4	type	int @	same	accepted	*
-#5564	T4	type	int @	declared	accepted	*
-#5564	T4	type	unsigned @	same	accepted	*
-#5564	T4	type	unsigned @	declared	accepted	*
-#5564	T4	type	long @	same	accepted	*
-#5564	T4	type	long @	declared	accepted	*
-#5564	T4	type	long long @	same	accepted	*
-#5564	T4	type	long long @	declared	accepted	*
-#5564	T4	type	char @	same	accepted	*
-#5564	T4	type	char @	declared	accepted	*
-#5564	T4	type	signed char @	same	accepted	*
-#5564	T4	type	signed char @	declared	accepted	*
-#5564	T4	type	_Bool @	same	accepted	*
-#5564	T4	type	_Bool @	declared	accepted	*
-#5564	T4	type	enum N @	same	accepted	*
-#5564	T4	type	enum N @	declared	accepted	*
-#5564	T4	type	enum M @	same	accepted	*
-#5564	T4	type	enum M @	declared	accepted	*
-#5564	T4	type	struct P @	same	accepted	*
-#5564	T4	type	struct P @	declared	accepted	*
-#5564	T4	type	struct Q @	same	accepted	*
-#5564	T4	type	struct Q @	declared	accepted	*
-#5564	T4	type	_Atomic int @	same	accepted	*
-#5564	T4	type	_Atomic int @	declared	accepted	*
-#5564	T4	type	L @	same	accepted	*
-#5564	T4	type	L @	declared	accepted	*
-#5564	T4	type	const int @	same	accepted	*
-#5564	T4	type	const int @	declared	accepted	*
-#5564	T4	type	void *@	same	accepted	*
-#5564	T4	type	void *@	declared	accepted	*
-#5564	T4	type	int *@	same	accepted	*
-#5564	T4	type	int *@	declared	accepted	*
-#5564	T4	type	const int *@	same	accepted	*
-#5564	T4	type	const int *@	declared	accepted	*
-#5564	T4	type	int *const @	same	accepted	*
-#5564	T4	type	int *const @	declared	accepted	*
-#5564	T4	type	const int **@	same	accepted	*
-#5564	T4	type	const int **@	declared	accepted	*
-#5564	T4	type	L *@	same	accepted	*
-#5564	T4	type	L *@	declared	accepted	*
-#5564	T4	type	int @[3]	same	accepted	*
-#5564	T4	type	int @[3]	declared	accepted	*
-#5564	T4	type	int @[4]	same	accepted	*
-#5564	T4	type	int @[4]	declared	accepted	*
-#5564	T4	type	int @[]	same	accepted	*
-#5564	T4	type	int @[]	declared	accepted	*
-#5564	T4	type	const int @[3]	same	accepted	*
-#5564	T4	type	const int @[3]	declared	accepted	*
-#5564	T4	type	const A @	same	accepted	*
-#5564	T4	type	const A @	declared	accepted	*
-#5564	T4	type	int (*@)[3]	same	accepted	*
-#5564	T4	type	int (*@)[3]	declared	accepted	*
-#5564	T4	type	int (*@)[]	same	accepted	*
-#5564	T4	type	int (*@)[]	declared	accepted	*
-#5564	T4	type	int @(void)	same	accepted	*
-#5564	T4	type	int @(void)	declared	accepted	*
-#5564	T4	type	int @()	same	accepted	*
-#5564	T4	type	int @()	declared	accepted	*
-#5564	T4	type	int @(int)	same	accepted	*
-#5564	T4	type	int @(int)	declared	accepted	*
-#5564	T4	type	int @(const int)	same	accepted	*
-#5564	T4	type	int @(const int)	declared	accepted	*
-#5564	T4	type	int @(float)	same	accepted	*
-#5564	T4	type	int @(float)	declared	accepted	*
-#5564	T4	type	int @(int, ...)	same	accepted	*
-#5564	T4	type	int @(int, ...)	declared	accepted	*
-#5564	T4	type	const int @(void)	same	accepted	*
-#5564	T4	type	const int @(void)	declared	accepted	*
-#5564	T4	type	int @(int *)	same	accepted	*
-#5564	T4	type	int @(int *)	declared	accepted	*
-#5564	T4	type	int @(const int *)	same	accepted	*
-#5564	T4	type	int @(const int *)	declared	accepted	*
-#5564	T4	type	int @(int [3])	same	accepted	*
-#5564	T4	type	int @(int [3])	declared	accepted	*
-#5564	T4	type	int (*@)(void)	same	accepted	*
-#5564	T4	type	int (*@)(void)	declared	accepted	*
-#5564	T4	type	int (*@)()	same	accepted	*
-#5564	T4	type	int (*@)()	declared	accepted	*
-#5564	T4	type	int (*@)(int)	same	accepted	*
-#5564	T4	type	int (*@)(int)	declared	accepted	*
-#5564	T4	depth	int ******@	same	accepted	*
-#5564	T4	depth	int *******@	same	accepted	*
-#5564	T4	depth	int ********@	same	accepted	*
-#5564	T4	depth	int *********@	same	accepted	*
-#5564	T4	depth	int ************@	same	accepted	*
-#5564	T4	depth	const int ***@	same	accepted	*
-#5564	T4	depth	const int ********@	same	accepted	*
-#5564	T4	depth	int (***@)(void)	same	accepted	*
-#5564	T4	depth	int (****@)(void)	same	accepted	*
-#5564	T4	depth	int (*****@)(void)	same	accepted	*
-#5564	T4	depth	int (******@)(void)	same	accepted	*
-#5564	T4	vector	typedef int @ __attribute__((vector_size(16)))	repeated	accepted	typedef unsigned @ __attribute__((vector_size(16)))
-#5564	T4	vector	typedef int @ __attribute__((vector_size(16), aligned(16)))	repeated	accepted	typedef unsigned @ __attribute__((vector_size(16)))
-#5564	T4	vector	typedef int @ __attribute__((vector_size(16), aligned(1)))	repeated	accepted	typedef unsigned @ __attribute__((vector_size(16)))
-#5564	T4	vector	typedef int @ __attribute__((vector_size(16), may_alias))	repeated	accepted	typedef unsigned @ __attribute__((vector_size(16)))
-#5564	T4	vector	typedef V @ __attribute__((aligned(1)))	repeated	accepted	typedef unsigned @ __attribute__((vector_size(16)))
-#5564	T4	vector	typedef unsigned @ __attribute__((vector_size(16)))	repeated	accepted	*
 #5564	T4	varies	typedef int T[n]; typedef int T[n];	accepted	body
 #5564	T4	varies	typedef int (*T)[n]; typedef int (*T)[n];	accepted	body
 #5564	T4	varies	typedef int T[n]; T *g(void);	accepted	body
-#5564	T4	redecl	int x;	file	accepted	*
 #5564	T4	redecl	int x;	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	int x;	inner-block	accepted	static int x(void);
 #5564	T4	redecl	int x;	file-then-block	accepted	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
 #5564	T4	redecl	int x;	two-functions	accepted	static int x(void);
-#5564	T4	redecl	extern int x;	file	accepted	*
 #5564	T4	redecl	extern int x;	block	accepted	int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	extern int x;	inner-block	accepted	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
 #5564	T4	redecl	extern int x;	file-then-block	accepted	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
 #5564	T4	redecl	extern int x;	block-then-file	accepted	*
 #5564	T4	redecl	extern int x;	two-functions	accepted	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	static int x;	file	accepted	*
 #5564	T4	redecl	static int x;	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	static int x;	inner-block	accepted	static int x(void);
 #5564	T4	redecl	static int x;	file-then-block	accepted	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
 #5564	T4	redecl	static int x;	two-functions	accepted	static int x(void);
-#5564	T4	redecl	int x = 1;	file	accepted	*
 #5564	T4	redecl	int x = 1;	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	int x = 1;	inner-block	accepted	static int x(void);
 #5564	T4	redecl	int x = 1;	file-then-block	accepted	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
 #5564	T4	redecl	int x = 1;	two-functions	accepted	static int x(void);
-#5564	T4	redecl	static int x = 1;	file	accepted	*
 #5564	T4	redecl	static int x = 1;	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	static int x = 1;	inner-block	accepted	static int x(void);
 #5564	T4	redecl	static int x = 1;	file-then-block	accepted	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
 #5564	T4	redecl	static int x = 1;	two-functions	accepted	static int x(void);
-#5564	T4	redecl	long x;	file	accepted	*
 #5564	T4	redecl	long x;	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	long x;	inner-block	accepted	static int x(void);
 #5564	T4	redecl	long x;	file-then-block	accepted	extern int x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
 #5564	T4	redecl	long x;	two-functions	accepted	static int x(void);
-#5564	T4	redecl	extern long x;	file	accepted	*
 #5564	T4	redecl	extern long x;	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	extern long x;	inner-block	accepted	extern int x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
 #5564	T4	redecl	extern long x;	file-then-block	accepted	extern int x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
 #5564	T4	redecl	extern long x;	block-then-file	accepted	*
 #5564	T4	redecl	extern long x;	two-functions	accepted	extern int x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	const int x;	file	accepted	*
 #5564	T4	redecl	const int x;	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	const int x;	inner-block	accepted	static int x(void);
 #5564	T4	redecl	const int x;	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
 #5564	T4	redecl	const int x;	two-functions	accepted	static int x(void);
-#5564	T4	redecl	extern _Thread_local int x;	file	accepted	*
 #5564	T4	redecl	extern _Thread_local int x;	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	extern _Thread_local int x;	inner-block	accepted	extern int x;	extern long x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
 #5564	T4	redecl	extern _Thread_local int x;	file-then-block	accepted	extern int x;	extern long x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
 #5564	T4	redecl	extern _Thread_local int x;	block-then-file	accepted	*
 #5564	T4	redecl	extern _Thread_local int x;	two-functions	accepted	extern int x;	extern long x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	static _Thread_local int x;	file	accepted	*
 #5564	T4	redecl	static _Thread_local int x;	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	static _Thread_local int x;	inner-block	accepted	static int x(void);
 #5564	T4	redecl	static _Thread_local int x;	file-then-block	accepted	extern int x;	extern long x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
 #5564	T4	redecl	static _Thread_local int x;	two-functions	accepted	static int x(void);
-#5564	T4	redecl	extern int x[];	file	accepted	*
 #5564	T4	redecl	extern int x[];	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	extern int x[];	inner-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
 #5564	T4	redecl	extern int x[];	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
 #5564	T4	redecl	extern int x[];	block-then-file	accepted	*
 #5564	T4	redecl	extern int x[];	two-functions	accepted	extern int x;	extern long x;	extern _Thread_local int x;	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern int x[3];	file	accepted	*
 #5564	T4	redecl	extern int x[3];	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	extern int x[3];	inner-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
 #5564	T4	redecl	extern int x[3];	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
 #5564	T4	redecl	extern int x[3];	block-then-file	accepted	*
 #5564	T4	redecl	extern int x[3];	two-functions	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	extern int x[4];	file	accepted	*
 #5564	T4	redecl	extern int x[4];	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[3];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	extern int x[4];	inner-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[3];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
 #5564	T4	redecl	extern int x[4];	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[3];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
 #5564	T4	redecl	extern int x[4];	block-then-file	accepted	*
 #5564	T4	redecl	extern int x[4];	two-functions	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[3];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	int x(void);	file	accepted	*
 #5564	T4	redecl	int x(void);	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	static int x(void);	int x(int);	int x(float);	long x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	int x(void);	inner-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	static int x(void);	int x(int);	int x(float);	long x(void);
 #5564	T4	redecl	int x(void);	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	static int x(void);	int x(int);	int x(float);	long x(void);
-#5564	T4	redecl	int x(void);	block-then-file	accepted	*
+#5564	T4	redecl	int x(void);	block-then-file	accepted	static int x(void);	static int x(void) { return 1; }	int x(int);	int x(float);	long x(void);
 #5564	T4	redecl	int x(void);	two-functions	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	static int x(void);	int x(int);	int x(float);	long x(void);
-#5564	T4	redecl	static int x(void);	file	accepted	*
 #5564	T4	redecl	static int x(void);	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);	typedef int x;	typedef long x;	enum { x };	struct x;	struct x { int a; };	enum x { y };
 #5564	T4	redecl	static int x(void);	inner-block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);	typedef int x;	typedef long x;	enum { x };	struct x;	struct x { int a; };	enum x { y };
 #5564	T4	redecl	static int x(void);	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	static int x(void);	int x(int);	int x(float);	long x(void);
-#5564	T4	redecl	static int x(void);	block-then-file	accepted	*
+#5564	T4	redecl	static int x(void);	block-then-file	accepted	int x(void);	static int x(void);	int x(void) { return 1; }	static int x(void) { return 1; }	int x();	int x(int);	int x(float);	long x(void);	const int x(void);	typedef int x;	typedef long x;	enum { x };	struct x;	struct x { int a; };	enum x { y };
 #5564	T4	redecl	static int x(void);	two-functions	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);	typedef int x;	typedef long x;	enum { x };	struct x;	struct x { int a; };	enum x { y };
-#5564	T4	redecl	int x(void) { return 1; }	file	accepted	*
 #5564	T4	redecl	int x(void) { return 1; }	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	static int x(void);	int x(int);	int x(float);	long x(void);
-#5564	T4	redecl	static int x(void) { return 1; }	file	accepted	*
 #5564	T4	redecl	static int x(void) { return 1; }	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	static int x(void);	int x(int);	int x(float);	long x(void);
-#5564	T4	redecl	int x();	file	accepted	*
 #5564	T4	redecl	int x();	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	static int x(void);	int x(float);	long x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	int x();	inner-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	static int x(void);	int x(float);	long x(void);
 #5564	T4	redecl	int x();	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	static int x(void);	int x(float);	long x(void);
-#5564	T4	redecl	int x();	block-then-file	accepted	*
+#5564	T4	redecl	int x();	block-then-file	accepted	static int x(void);	static int x(void) { return 1; }	int x(float);	long x(void);
 #5564	T4	redecl	int x();	two-functions	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	static int x(void);	int x(float);	long x(void);
-#5564	T4	redecl	int x(int);	file	accepted	*
 #5564	T4	redecl	int x(int);	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x(float);	long x(void);	const int x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	int x(int);	inner-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x(float);	long x(void);	const int x(void);
 #5564	T4	redecl	int x(int);	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	int x(int);	block-then-file	accepted	*
+#5564	T4	redecl	int x(int);	block-then-file	accepted	int x(void);	static int x(void);	int x(void) { return 1; }	static int x(void) { return 1; }	int x(float);	long x(void);	const int x(void);
 #5564	T4	redecl	int x(int);	two-functions	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x(float);	long x(void);	const int x(void);
-#5564	T4	redecl	int x(float);	file	accepted	*
 #5564	T4	redecl	int x(float);	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	long x(void);	const int x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	int x(float);	inner-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	long x(void);	const int x(void);
 #5564	T4	redecl	int x(float);	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	long x(void);	const int x(void);
-#5564	T4	redecl	int x(float);	block-then-file	accepted	*
+#5564	T4	redecl	int x(float);	block-then-file	accepted	int x(void);	static int x(void);	int x(void) { return 1; }	static int x(void) { return 1; }	int x();	int x(int);	long x(void);	const int x(void);
 #5564	T4	redecl	int x(float);	two-functions	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	long x(void);	const int x(void);
-#5564	T4	redecl	long x(void);	file	accepted	*
 #5564	T4	redecl	long x(void);	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	const int x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	long x(void);	inner-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	const int x(void);
 #5564	T4	redecl	long x(void);	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	const int x(void);
-#5564	T4	redecl	long x(void);	block-then-file	accepted	*
+#5564	T4	redecl	long x(void);	block-then-file	accepted	int x(void);	static int x(void);	int x(void) { return 1; }	static int x(void) { return 1; }	int x();	int x(int);	int x(float);	const int x(void);
 #5564	T4	redecl	long x(void);	two-functions	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	const int x(void);
-#5564	T4	redecl	const int x(void);	file	accepted	*
 #5564	T4	redecl	const int x(void);	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	static int x(void);	int x(int);	int x(float);	long x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	const int x(void);	inner-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	static int x(void);	int x(int);	int x(float);	long x(void);
 #5564	T4	redecl	const int x(void);	file-then-block	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	static int x(void);	int x(int);	int x(float);	long x(void);
-#5564	T4	redecl	const int x(void);	block-then-file	accepted	*
+#5564	T4	redecl	const int x(void);	block-then-file	accepted	static int x(void);	static int x(void) { return 1; }	int x(int);	int x(float);	long x(void);
 #5564	T4	redecl	const int x(void);	two-functions	accepted	extern int x;	extern long x;	extern _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	static int x(void);	int x(int);	int x(float);	long x(void);
-#5564	T4	redecl	typedef int x;	file	accepted	*
 #5564	T4	redecl	typedef int x;	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);	typedef long x;	enum { x };
 #5564	T4	redecl	typedef int x;	inner-block	accepted	static int x(void);
 #5564	T4	redecl	typedef int x;	file-then-block	accepted	static int x(void);
 #5564	T4	redecl	typedef int x;	two-functions	accepted	static int x(void);
-#5564	T4	redecl	typedef long x;	file	accepted	*
 #5564	T4	redecl	typedef long x;	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);	typedef int x;	enum { x };
 #5564	T4	redecl	typedef long x;	inner-block	accepted	static int x(void);
 #5564	T4	redecl	typedef long x;	file-then-block	accepted	static int x(void);
 #5564	T4	redecl	typedef long x;	two-functions	accepted	static int x(void);
-#5564	T4	redecl	enum { x };	file	accepted	*
 #5564	T4	redecl	enum { x };	block	accepted	int x;	extern int x;	static int x;	int x = 1;	static int x = 1;	long x;	extern long x;	const int x;	extern _Thread_local int x;	static _Thread_local int x;	extern int x[];	extern int x[3];	extern int x[4];	int x(void);	static int x(void);	int x();	int x(int);	int x(float);	long x(void);	const int x(void);	typedef int x;	typedef long x;	enum { x };
 #5564	T4	redecl	enum { x };	inner-block	accepted	static int x(void);
 #5564	T4	redecl	enum { x };	file-then-block	accepted	static int x(void);
 #5564	T4	redecl	enum { x };	two-functions	accepted	static int x(void);
-#5564	T4	redecl	struct x;	file	accepted	*
-#5564	T4	redecl	struct x;	block	accepted	static int x(void);	enum x { y };
+#5564	T4	redecl	struct x;	block	accepted	static int x(void);
 #5564	T4	redecl	struct x;	inner-block	accepted	static int x(void);
 #5564	T4	redecl	struct x;	file-then-block	accepted	static int x(void);
 #5564	T4	redecl	struct x;	two-functions	accepted	static int x(void);
-#5564	T4	redecl	struct x { int a; };	file	accepted	*
-#5564	T4	redecl	struct x { int a; };	block	accepted	static int x(void);	struct x { int a; };	enum x { y };
+#5564	T4	redecl	struct x { int a; };	block	accepted	static int x(void);	struct x { int a; };
 #5564	T4	redecl	struct x { int a; };	inner-block	accepted	static int x(void);
 #5564	T4	redecl	struct x { int a; };	file-then-block	accepted	static int x(void);
 #5564	T4	redecl	struct x { int a; };	two-functions	accepted	static int x(void);
-#5564	T4	redecl	enum x { y };	file	accepted	*
-#5564	T4	redecl	enum x { y };	block	accepted	static int x(void);	struct x;	struct x { int a; };	enum x { y };
+#5564	T4	redecl	enum x { y };	block	accepted	static int x(void);	enum x { y };
 #5564	T4	redecl	enum x { y };	inner-block	accepted	static int x(void);
 #5564	T4	redecl	enum x { y };	file-then-block	accepted	static int x(void);
 #5564	T4	redecl	enum x { y };	two-functions	accepted	static int x(void);
@@ -303,260 +177,10 @@
 #5564	T4	names	int f(a) int b; { return 0; }	accepted	file
 #5564	T4	names	struct S { int a; int a; };	accepted	file
 #5564	T4	names	struct S { int a; struct { int a; }; };	accepted	file
-#5564	T4	names	enum E { A, A };	accepted	file
-#5564	T4	names	enum E { A }; enum F { A };	accepted	file
-#5564	T4	names	struct T { int a; }; union T { int a; };	accepted	file
 #5564	T4	names	void f(void) { int a, a; }	accepted	file
-#5564	T4	names	_Atomic int f(void); int f(void);	accepted	file
-#5564	T4	names	void f(_Atomic int a); void f(int a);	accepted	file
-#5564	T4	names	int f(); int f(void); int f(int);	accepted	file
-#5564	T4	names	int f(int n, int a[n][n]); int f(int, int (*)[3]); int f(int, int (*)[4]);	accepted	file
-#5564	T4	names	void f(int n) { typedef int T[n]; extern void g(T *); } void g(int (*)[3]); void g(int (*)[4]);	accepted	file
-//
-// C3
-#5564	C3	const	0	accepted	width
-#5564	C3	const	-1	accepted	width
-#5564	C3	const	2 - 2	accepted	width
-#5564	C3	const	-7 / 2	accepted	width
-#5564	C3	const	-7 % 3	accepted	width
-#5564	C3	const	'a' - 'a'	accepted	width
-#5564	C3	const	(int)(0.5 + 0.6)	accepted	block-extent	pointer-extent	typedef-extent	alignas	aligned
-#5564	C3	const	0.5 < 1	accepted	block-extent	pointer-extent	typedef-extent	alignas	aligned
-#5564	C3	const	1 ? 3 : x	accepted	block-extent	pointer-extent	typedef-extent	alignas	aligned
-#5564	C3	const	0 && x	accepted	width	block-extent	pointer-extent	typedef-extent	alignas	aligned
-#5564	C3	const	0 && (1 / 0)	accepted	width
-#5564	C3	const	1 || x	accepted	block-extent	pointer-extent	typedef-extent	alignas	aligned
-#5564	C3	const	0 * (1 << 99)	accepted	width
-#5564	C3	const	2.0	accepted	null
-#5564	C3	const	"a"	accepted	long
-#5564	C3	const	"abc"[1] - 'a'	accepted	block-extent	pointer-extent	typedef-extent	alignas	aligned
-#5564	C3	const	({ 4; })	accepted	null
-#5564	C3	const	(int)-2.9	accepted	width	block-extent	pointer-extent	typedef-extent	alignas	aligned
-#5564	C3	const	(int)(double)2.9	accepted	block-extent	pointer-extent	typedef-extent	alignas	aligned
-#5564	C3	const	(int)(1 ? 2.9 : 1.5)	accepted	block-extent	pointer-extent	typedef-extent	alignas	aligned
-#5564	C3	const	(_Bool)1e400	accepted	block-extent	pointer-extent	typedef-extent	alignas	aligned
-#5564	C3	const	1 ? 3 : (int)(0.5 + 0.6)	accepted	block-extent	pointer-extent	typedef-extent	alignas	aligned
-#5564	C3	const	1 ? 3 : (0.5 < 1)	accepted	block-extent	pointer-extent	typedef-extent	alignas	aligned
-#5564	C3	const	(-__INT_MAX__ - 1) / -1 < 0	accepted	extent	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned
-#5564	C3	const	sizeof(char[(int)(0.5 + 0.6)])	accepted	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	int	long	double	bool	block-static
-#5564	C3	const	1 ? 3 : sizeof(char[x])	accepted	block-extent	pointer-extent	typedef-extent
-#5564	C3	const	1 ? 3 : __builtin_offsetof(struct S, a[1 / 0])	accepted	block-extent	pointer-extent	typedef-extent	alignas	aligned
-#5564	C3	const	_Generic(0, int: (int)(0.5 + 0.6))	accepted	block-extent	pointer-extent	typedef-extent	alignas	aligned
-#5564	C3	const	__builtin_offsetof(struct S, a[z])	accepted	width
-#5573	C3	const	(int)(0.5 + 0.6)	accepted	vector-size
-#5573	C3	const	0.5 < 1	accepted	vector-size
-#5573	C3	const	(1, 2)	accepted	vector-size
-#5573	C3	const	1 ? 3 : (0, 0)	3	vector-size
-#5573	C3	const	1 ? 3 : x	accepted	vector-size
-#5573	C3	const	1 ? 3 : fv()	accepted	vector-size
-#5573	C3	const	1 ? 3 : (x = 1)	accepted	vector-size
-#5573	C3	const	0 && x	accepted	vector-size
-#5573	C3	const	0 && fv()	accepted	vector-size
-#5573	C3	const	1 || x	accepted	vector-size
-#5573	C3	const	"a"	accepted	vector-size
-#5573	C3	const	"abc"[1] - 'a'	accepted	vector-size
-#5573	C3	const	(int){ 3 }	accepted	vector-size
-#5573	C3	const	((struct S){ { 1, 2 }, 5 }).b	accepted	vector-size
-#5573	C3	const	((struct S){ { 1, 2 }, 5 }).a[1]	accepted	vector-size
-#5573	C3	const	((const int[]){ 1, 2 })[1]	accepted	vector-size
-#5573	C3	const	((int[]){ 1, 2 })[1]	accepted	vector-size
-#5573	C3	const	*(&cs.b)	accepted	vector-size
-#5573	C3	const	*(cs.a + 2)	accepted	vector-size
-#5573	C3	const	*(&cs.a[2] - 1)	accepted	vector-size
-#5573	C3	const	(&cs)->b	accepted	vector-size
-#5573	C3	const	*pk	accepted	vector-size
-#5573	C3	const	*pe	accepted	vector-size
-#5573	C3	const	*(int *)&k4	accepted	vector-size
-#5573	C3	const	*(const unsigned *)&k4	accepted	vector-size
-#5573	C3	const	*(const int *)&cs	accepted	vector-size
-#5573	C3	const	*(const int *)(const void *)&k4	accepted	vector-size
-#5573	C3	const	(long)&((struct S *)0)->b	accepted	vector-size
-#5573	C3	const	&x == 0	accepted	vector-size
-#5573	C3	const	&cs.a[1] - &cs.a[0]	accepted	vector-size
-#5573	C3	const	&cs.a[1] > &cs.a[0]	accepted	vector-size
-#5573	C3	const	__builtin_expect(4, 1)	1	vector-size
-#5573	C3	const	({ 4; })	accepted	vector-size
-#5573	C3	const	(int)-2.9	accepted	vector-size
-#5573	C3	const	(int)(double)2.9	accepted	vector-size
-#5573	C3	const	(int)(1 ? 2.9 : 1.5)	accepted	vector-size
-#5573	C3	const	(_Bool)1e400	accepted	vector-size
-#5573	C3	const	1 ? 3 : (int)(0.5 + 0.6)	accepted	vector-size
-#5573	C3	const	1 ? 3 : (0.5 < 1)	accepted	vector-size
-#5573	C3	const	(-__INT_MAX__ - 1) / -1 < 0	accepted	vector-size
-#5573	C3	const	1 ? 3 : (x, 0)	accepted	vector-size
-#5573	C3	const	0 && (1, 2)	1	vector-size
-#5573	C3	const	1 ? 3 : ((1, 0) && (1 / 0))	3	vector-size
-#5573	C3	const	sizeof(char[(int)(0.5 + 0.6)])	accepted	vector-size
-#5573	C3	const	1 ? 3 : __builtin_offsetof(struct S, a[1 / 0])	accepted	vector-size
-#5573	C3	const	_Generic(0, int: (int)(0.5 + 0.6))	accepted	vector-size
-#5573	C3	const	&w == 0	accepted	vector-size
-#6123	C3	const	__builtin_constant_p(3)	refused	enum	case	width	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-#6123	C3	const	__builtin_constant_p(x)	refused	enum	case	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-#6123	C3	const	__builtin_constant_p(x) ? x : 5	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-#6123	C3	const	sizeof(int[x])	refused	constant-p
-#6123	C3	const	sizeof(int (*)[x])	refused	constant-p
-#6123	C3	const	1 ? 3 : sizeof(char[x])	refused	constant-p
-#6123	C3	const	_Alignof(int[x])	refused	constant-p
-#6123	C3	const	__builtin_constant_p(3) ? 4 : x	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-#6123	C3	const	__builtin_constant_p(3) ?: x	refused	enum	case	width	assert	extent	designator	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6123	C3	const	(int)__builtin_constant_p(x) ? x : 5	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-#6123	C3	const	!__builtin_constant_p(x) ? 5 : x	refused	enum	case	width	assert	designator
-#6123	C3	const	__builtin_constant_p(x) ? x : k4	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-#6123	C3	evaluates	(void)__builtin_constant_p(sizeof(int[f()]));	refused	calls
-#6123	C3	evaluates	(void)__builtin_constant_p((__typeof__(int (*)[f()]))0);	refused	calls
-#6123	C3	const	((const int[]){ 1, 2 })[1]	0	constant-p
-#6123	C3	const	((struct S){ { 1, 2 }, 5 }).a[1]	0	constant-p
-#6123	C3	const	((struct S){ { 1, 2 }, 5 }).b	0	constant-p
-#6123	C3	const	(int){ 3 }	0	constant-p
-#6123	C3	const	sizeof(char[(int)(0.5 + 0.6)])	1	constant-p
-#6158	C3	expr	2 - 2	2	null
-#6158	C3	expr	sizeof(int) - 4	2	null
-#6158	C3	const	2 - 2	2	null
-#6158	C3	const	'a' - 'a'	2	null
-#6158	C3	const	0 && (1 / 0)	2	null
-#6158	C3	const	0 * (1 << 99)	2	null
-#6158	C3	const	0 && (1, 2)	2	null
-#6158	C3	const	__builtin_offsetof(struct S, a[z])	2	null
-#6161	C3	const	1 ? 3 : (0, 0)	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned
-#6161	C3	const	1 ? 3 : fv()	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6161	C3	const	1 ? 3 : (x = 1)	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6161	C3	const	0 && fv()	refused	enum	case	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6161	C3	const	sizeof(int (*)[x])	refused	enum	width	assert	extent	designator	chosen	alignas	aligned	vector-size	int	long	double	bool
-#6161	C3	const	1 ? 3 : (x, 0)	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6161	C3	const	0 && (1, 2)	refused	enum	case	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned
-#6161	C3	const	1 ? 3 : ((1, 0) && (1 / 0))	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned
-#6161	C3	const	1 ? 3 : sizeof(char[x])	refused	enum	width	assert	extent	designator	int	long	double	bool
-#6161	C3	const	_Alignof(int[x])	refused	enum	width	assert	extent	designator	chosen	alignas	aligned	vector-size	int	long	double	bool
-#6162	C3	expr	__builtin_choose_expr(1, x, d)	refused	type	address	sizeof	alignof	promoted	typeof	auto	assigned	null
-#6162	C3	expr	__builtin_choose_expr(1, so.u, 0)	refused	type	promoted	assigned	null
-#6162	C3	expr	0	refused	chosen
-#6162	C3	expr	2 - 2	refused	chosen
-#6162	C3	expr	sizeof(int) - 4	refused	chosen
-#6162	C3	const	0	refused	chosen
-#6162	C3	const	5	refused	chosen
-#6162	C3	const	-1	refused	chosen
-#6162	C3	const	2 - 2	refused	chosen
-#6162	C3	const	2 - 1	refused	chosen
-#6162	C3	const	1 + 2 * 3	refused	chosen
-#6162	C3	const	-7 / 2	refused	chosen
-#6162	C3	const	-7 % 3	refused	chosen
-#6162	C3	const	1 << 3	refused	chosen
-#6162	C3	const	~0 & 7	refused	chosen
-#6162	C3	const	5 > 3	refused	chosen
-#6162	C3	const	!0	refused	chosen
-#6162	C3	const	1 ? 2 : 3	refused	chosen
-#6162	C3	const	0 ?: 3	refused	chosen
-#6162	C3	const	'a' - 'a'	refused	chosen
-#6162	C3	const	E3	refused	chosen
-#6162	C3	const	sizeof(int)	refused	chosen
-#6162	C3	const	sizeof(struct S) - 8	refused	chosen
-#6162	C3	const	_Alignof(double)	refused	chosen
-#6162	C3	const	(char)260	refused	chosen
-#6162	C3	const	(_Bool)5	refused	chosen
-#6162	C3	const	(int)2.9	refused	chosen
-#6162	C3	const	(1, 2)	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent
-#6162	C3	const	1 ? 3 : (1 / 0)	refused	chosen
-#6162	C3	const	0 && (1 / 0)	refused	chosen
-#6162	C3	const	0 * (1 << 99)	refused	chosen
-#6162	C3	const	__INT_MAX__ + 1 < 0	refused	chosen
-#6162	C3	const	(1l << 40) >> 38	refused	chosen
-#6162	C3	const	(int)(((__int128)1 << 70) >> 68)	refused	chosen
-#6162	C3	const	4294967296 >> 30	refused	chosen
-#6162	C3	const	"a"	refused	assert
-#6162	C3	const	(int){ 3 }	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent
-#6162	C3	const	((struct S){ { 1, 2 }, 5 }).b	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6162	C3	const	((struct S){ { 1, 2 }, 5 }).a[1]	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6162	C3	const	((const int[]){ 1, 2 })[1]	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent
-#6162	C3	const	((int[]){ 1, 2 })[1]	refused	case	static-extent	extern-extent	member-extent	initialized-extent
-#6162	C3	const	z	refused	enum	case	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6162	C3	const	k4	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6162	C3	const	sk	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6162	C3	const	cs.b	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6162	C3	const	cs.a[1]	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6162	C3	const	*(&cs.b)	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6162	C3	const	*(&cs.a[2] - 1)	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6162	C3	const	(&cs)->b	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6162	C3	const	ca[1]	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6162	C3	const	cu.i	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6162	C3	const	ct[1] - 'a'	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6162	C3	const	(int)cd	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6162	C3	const	*pk	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6162	C3	const	*(int *)&k4	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6162	C3	const	_Generic(x, int: 4, default: fv())	refused	chosen
-#6162	C3	const	_Generic(0, long: 4, default: 5)	refused	chosen
-#6162	C3	const	__builtin_choose_expr(1, 4, fv())	refused	enum	case	width	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-#6162	C3	const	__builtin_offsetof(struct S, b)	refused	chosen
-#6162	C3	const	__builtin_offsetof(struct S, a[1])	refused	chosen
-#6162	C3	const	(long)&((struct S *)0)->b	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6162	C3	const	&x == 0	refused	enum	case	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6162	C3	const	&cs.a[1] - &cs.a[0]	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6162	C3	const	&cs.a[1] > &cs.a[0]	refused	enum	case	width	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6162	C3	const	__builtin_strlen("abc")	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-#6162	C3	const	__builtin_popcount(7)	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-#6162	C3	const	__builtin_expect(4, 1)	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned
-#6162	C3	const	__builtin_types_compatible_p(int, const int)	refused	enum	case	width	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-#6162	C3	const	__extension__ 4	refused	chosen
-#6162	C3	const	({ 4; })	refused	case	static-extent	extern-extent	member-extent	initialized-extent
-#6162	C3	const	sizeof(x++)	refused	chosen
-#6162	C3	const	(int)(2.9)	refused	chosen
-#6162	C3	const	(int)__extension__ 2.9	refused	chosen
-#6162	C3	const	(int)_Generic(0, int: 2.9)	refused	chosen
-#6162	C3	const	(int)__builtin_choose_expr(1, 2.9, 0)	refused	enum	case	width	assert	extent	designator	chosen	null	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-#6162	C3	const	(int)2.9i	refused	enum	case	assert	extent	designator	static-extent	extern-extent	member-extent	initialized-extent	literal-extent
-#6162	C3	const	(_Bool)2.5	refused	chosen
-#6162	C3	const	1 ? 3 : (int)1e30	refused	chosen
-#6162	C3	const	1 << 31 < 0	refused	chosen
-#6162	C3	const	1 ? 3 : (__INT_MAX__ + 1)	refused	chosen
-#6162	C3	const	1 ? 3 : (1 % 0)	refused	chosen
-#6162	C3	const	1 ? 3 : ((-__INT_MAX__ - 1) % -1)	refused	chosen
-#6162	C3	const	1 ? 3 : (int)((-__LONG_MAX__ - 1l) / -1l)	refused	chosen
-#6162	C3	const	1 ? 3 : (int)(((__int128)1 << 127) / -1)	refused	chosen
-#6162	C3	const	sizeof(0.5 + 0.6)	refused	chosen
-#6162	C3	const	sizeof(1 / 0)	refused	chosen
-#6162	C3	const	sizeof(char[(int)2.9])	refused	chosen
-#6162	C3	const	sizeof(sizeof(char[x]))	refused	chosen
-#6162	C3	const	_Alignof(x)	refused	chosen
-#6162	C3	const	__builtin_offsetof(struct S, a[z])	refused	chosen
-#6162	C3	const	__builtin_offsetof(struct S, a[(0, 1)])	refused	chosen
-#6162	C3	const	__builtin_offsetof(struct S, a[(int)(0.5 + 0.6)])	refused	chosen
-#6162	C3	const	__builtin_abs(-3)	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-#6162	C3	const	__builtin_popcount(k4)	refused	enum	case	width	assert	extent	designator	chosen	static-extent	extern-extent	member-extent	initialized-extent	literal-extent	block-extent	pointer-extent	typedef-extent	alignas	aligned	vector-size
-#6162	C3	automatic	const int n = 3;	refused	enum	static-extent
-#6162	C3	automatic	enum { K = 3 }; const int n = K;	refused	enum	static-extent
-#6162	C3	automatic	typedef short T; const int n = sizeof(T);	refused	enum	static-extent
-#6162	C3	automatic	struct Q { int a; }; const int n = sizeof(struct Q);	refused	enum	static-extent
-#6162	C3	automatic	const int n = sizeof(struct Q { int a; });	refused	enum	static-extent
-#6162	C3	automatic	const int a = 1; const int n = a + 1;	refused	enum	static-extent
-#6162	C3	automatic	const int a = 1, n = a + 1;	refused	enum	static-extent
-#6162	C3	automatic	const int a = 1; const int b = a + a; const int n = b + b;	refused	enum	static-extent
-#6162	C3	automatic	const int a = x; const int n = 1 ? 3 : a;	refused	enum	static-extent
-#6162	C3	automatic	const int a = x; const int n = 3;	refused	enum	static-extent
-#6162	C3	automatic	const unsigned char n = 300;	refused	enum	static-extent
-#6162	C3	automatic	const double n = 2.5;	refused	enum	static-extent
-#6162	C3	automatic	const int t[3] = { 4, 5, 6 }; const int i = 1;	refused	enum	static-extent
-#6162	C3	automatic	const struct S o = { { 1, 2 }, 42 };	refused	enum	static-extent
-#6162	C3	automatic	static const int m = 5; const int *const p = &m;	refused	enum	static-extent
-#6162	C3	automatic	const int a = 5;	refused	enum	static-extent
-#6162	C3	automatic	const int n = ({ enum { M = 4 }; M; });	refused	enum	static-extent
-#6162	C3	automatic	struct Q; const int n = _Generic((struct Q *)0, struct Q *: 1, default: 2); struct Q { int a; };	refused	enum	static-extent
-#6162	C3	automatic	enum Q; const int n = _Generic((enum Q *)0, unsigned *: 1, default: 2); enum Q { A };	refused	enum	static-extent
-#6162	C3	automatic	struct W; const int n = sizeof(struct W { int a; });	refused	enum	static-extent
-#6162	C3	automatic	struct W; const int n = (int)sizeof(struct W { enum { K = 5 } a; }) + K;	refused	enum	static-extent
-#6162	C3	automatic	struct W; const int n = (int)(sizeof(struct W { struct I { int b; } a; }) + sizeof(struct I));	refused	enum	static-extent
-#6162	C3	automatic	const int n = (int)sizeof(enum { K = 7 }) + K;	refused	enum	static-extent
-#6162	C3	evaluates	v = __builtin_types_compatible_p(int[f()], int[3]);	refused	calls
-#6162	C3	evaluates	v = __builtin_choose_expr(1, 2, sizeof(int[f()]));	refused	calls
-#6195	C3	const	(1, 2)	refused	literal-extent
-#6195	C3	const	1 ? 3 : (0, 0)	refused	literal-extent
-#6195	C3	const	(int){ 3 }	refused	literal-extent
-#6195	C3	const	((const int[]){ 1, 2 })[1]	refused	literal-extent
-#6195	C3	const	((int[]){ 1, 2 })[1]	refused	literal-extent
-#6195	C3	const	__builtin_expect(4, 1)	refused	literal-extent
-#6195	C3	const	({ 4; })	refused	literal-extent
-#6195	C3	const	0 && (1, 2)	refused	literal-extent
-#6195	C3	const	1 ? 3 : ((1, 0) && (1 / 0))	refused	literal-extent
 //
 // C4
+#5564	C4	expr	__builtin_choose_expr(1, so.u, 0)	accepted	address	sizeof	alignof	typeof
 #5564	C4	expr	+x	accepted	address	assigned
 #5564	C4	expr	~x	accepted	address	assigned
 #5564	C4	expr	!x	accepted	address	assigned
@@ -576,13 +200,13 @@
 #5564	C4	expr	(0, ax)	accepted	address	assigned
 #5564	C4	expr	+ax	accepted	address	assigned
 #5564	C4	expr	+uc	accepted	address	assigned
-#5564	C4	expr	-d	accepted	address	assigned	null
-#5564	C4	expr	so	accepted	assigned	null
+#5564	C4	expr	-d	accepted	address	assigned
+#5564	C4	expr	so	accepted	assigned
 #5564	C4	expr	so.k	accepted	assigned
 #5564	C4	expr	cs.b	accepted	assigned
 #5564	C4	expr	cs.a	accepted	assigned
 #5564	C4	expr	cs.a[1]	accepted	assigned
-#5564	C4	expr	fs()	accepted	address	assigned	null
+#5564	C4	expr	fs()	accepted	address	assigned
 #5564	C4	expr	fs().b	accepted	address	assigned
 #5564	C4	expr	(c ? so : so).b	accepted	address	assigned
 #5564	C4	expr	so.u	accepted	address	sizeof	alignof	typeof
@@ -715,6 +339,7 @@
 #5564	-	run	zero ? (void *)(zero, 0) : ip	accepted	index	increment	call
 #5564	-	run	one ? ip : (void *)(int)0.0	accepted	call
 #5564	-	run	zero ? (void *)(int)0.0 : ip	accepted	call
+#5564	-	const	"a"	accepted	long
 #6172	-	names	int g(void) { return A; } enum { A = 3 };	accepted	file
 #6172	-	names	int g(void) { T a = 1; return a; } typedef int T;	accepted	file
 #6172	-	names	int g(void) { return f(); } int f(void);	accepted	file
