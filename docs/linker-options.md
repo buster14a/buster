@@ -129,10 +129,12 @@ message: ``required symbol `NAME' not defined``. lld has no such option.
 
 - A global or weak definition counts, and so do a common symbol and a needed
   library's definition. An object's local symbol of that name doesn't.
-- `--defsym`, a script's assignment or `PROVIDE`, and the names that the linker
-  defines (`_end`, `__start_NAME`) count. With a `-T` script the writer checks
-  what only the layout decides, before it opens the output: `__start_NAME` is
-  undefined if the script discards or renames that section.
+- `--defsym` counts, and so does a script's assignment or `PROVIDE`, in `-r` too.
+- The names that the linker defines (`_end`, `__start_NAME`) count in a link
+  without a script. `-r` defines none of them, and with a `-T` script only the
+  script does: `_end` by an assignment, `__start_NAME` unless it discards or
+  renames that section. The writer checks what a script decides before it opens
+  the output.
 - `--wrap=NAME` doesn't rename it.
 - A name with a version (`NAME@VERSION`) is found where an object or a needed
   library defines that version of it, the default one too. `NAME` alone is found
@@ -146,8 +148,13 @@ are taken here:
 - `-r` allocates common symbols, so one counts there too.
 - A library after `--as-needed` that only `-u` or `--require-defined` refers to is
   needed here, so its definition counts. GNU ld drops the library.
-- `__ehdr_start` and `_GLOBAL_OFFSET_TABLE_` are always defined here, and in GNU ld
-  only for a link that uses them.
+- `__ehdr_start`, `_GLOBAL_OFFSET_TABLE_`, `__dso_handle`, `data_start` and
+  `_TLS_MODULE_BASE_` are always defined here without a script, and in a shared
+  library `__executable_start` and the arrays' bounds, too. GNU ld defines them only
+  for a link that uses them, or not at all.
+
+It takes `_DYNAMIC` for a shared library with a `-T` script, whose layout here
+leaves that name undefined, so it is refused.
 
 ### Empty runtime paths (#1534)
 

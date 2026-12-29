@@ -1904,19 +1904,23 @@ static void foreign_driver_required_error(String8 name)
 
 // Whether the converted link defines every --require-defined name (#5034, #6638), naming each that it doesn't, as GNU ld
 // words it. A name is the one that the resolution matched the reference to, a global one: an object's local symbol is no
-// definition of it. A needed library's
-// definition, a script's or --defsym's, and the linker's own (_end) are some. What only a script's layout can define, a
-// PROVIDE's name or a section's bound, goes to `awaited`, *awaited_count of them, for the write to check.
+// definition of it. A needed library's definition, a script's or --defsym's are some, and the linker's own (_end) in the
+// layout without a script, the only one that gives those a value: with a script or -r they stay undefined. What the script
+// may still define once its sections are placed, a PROVIDE's name or a section's bound, goes to `awaited`, *awaited_count
+// of them, for the write to check; a script can't define a name with a version.
 static bool foreign_driver_require_defined(const ForeignDriver* driver, const Foreign* foreign, const ForeignLink* converted, SymbolId* awaited, uint32_t* awaited_count)
 {
     bool result = true;
     const LinkSymbols* const symbols = &converted->link.symbols;
-    const bool layout = driver->script != NULL && !driver->relink;
+    const bool scripted = driver->script != NULL;
     for (uint32_t i = 0; i < driver->required_count; i += 1)
     {
-        const SymbolId symbol = converted->names[foreign_command_name(foreign, driver->required_first + i)];
-        const bool defined = symbol != 0 && (symbols->atom[symbol] != 0 || symbols->source[symbol] != BUSTER_LINK_SOURCE_NONE);
-        if (!defined && symbol != 0 && layout)
+        const uint32_t name = foreign_command_name(foreign, driver->required_first + i);
+        const SymbolId symbol = converted->names[name];
+        const uint8_t source = symbol != 0 ? symbols->source[symbol] : BUSTER_LINK_SOURCE_NONE;
+        const bool placed = source == BUSTER_LINK_SOURCE_LINKER ? !scripted && !driver->relink : source != BUSTER_LINK_SOURCE_NONE;
+        const bool defined = symbol != 0 && (symbols->atom[symbol] != 0 || placed);
+        if (!defined && symbol != 0 && scripted && !foreign_name_versioned(&foreign->names, name))
         {
             awaited[*awaited_count] = symbol;
             *awaited_count += 1;
@@ -3499,9 +3503,13 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .bytes = driver.linker.build_id,
             .length = driver.linker.build_id_length,
         };
-        const ForeignLinkResult result = foreign_relink_write(&converted, &foreign, driver.output, driver.linker.build_id_given ? &build_id : NULL, &arena);
+        const ForeignLinkResult result = foreign_relink_write(&converted, &foreign, driver.output, driver.linker.build_id_given ? &build_id : NULL, awaited, awaited_count, &arena);
         succeeded = result.error == FOREIGN_LINK_ERROR_NONE;
-        if (!succeeded)
+        if (result.error == FOREIGN_LINK_ERROR_UNDEFINED)
+        {
+            foreign_driver_required_error(result.symbol_name);
+        }
+        else if (!succeeded)
         {
             foreign_driver_link_error(&driver, &foreign, result);
         }

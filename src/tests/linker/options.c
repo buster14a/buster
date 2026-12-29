@@ -45,6 +45,12 @@ static const struct
     { "provide.ld", "SECTIONS { . = 0x400000; .text : { *(.text*) } PROVIDE(extra = .); }\n" },
     { "plain.ld", "SECTIONS { . = 0x400000; .text : { *(.text*) } bound : { *(bound) } }\n" },
     { "one.map", "V1 { global: *; };\n" },
+    { "end.ld", "SECTIONS { . = 0x400000; .text : { *(.text*) _end = .; } PROVIDE(end = 7); }\n" },
+    // For -r, which takes no address.
+    { "relink.ld", "SECTIONS { .text : { *(.text*) } }\n" },
+    { "relink-assign.ld", "SECTIONS { .text : { *(.text*) _end = .; } extra = 9; PROVIDE(end = 7); }\n" },
+    { "relink-provide.ld", "SECTIONS { .text : { *(.text*) } PROVIDE(extra = .); }\n" },
+    { "one.list", "{ foo; };\n" },
     { "renamed.ld", "SECTIONS { . = 0x400000; .text : { *(.text*) } other : { *(bound) } }\n" },
 };
 
@@ -223,6 +229,18 @@ static const ForeignOptionsTestCase foreign_options_test_cases[] = {
     { "-static ?extra --defsym=extra=7 @start.o", "extra", { "G/" }, 0 },
     { "-static ?extra --wrap=extra @start.o @extra.a", "extra", { "G/" }, 0 },
     { "-static ?_end ?__bss_start @start.o", "extra", { "/" }, 0 },
+    // The linker's own names have a value in its own layout only: not in a script's or -r's, unless the script assigns them.
+    { "-static ?_end @start.o", "_end", { "G/" }, 0 },
+    { "-r ?_end @start.o", "_end", { "refused", 0, "/" }, 0 },
+    { "-r ?_GLOBAL_OFFSET_TABLE_ @start.o", "_GLOBAL_OFFSET_TABLE_", { "refused", 0, "/" }, 0 },
+    { "-r -T@relink.ld ?_end @start.o", "_end", { "refused", 0, "/" }, 0 },
+    { "-r -T@relink-assign.ld ?_end ?end @start.o", "_end", { "G/" }, 0 },
+    { "-r -T@relink-assign.ld ?_end ?end @start.o", "end", { "G/" }, 0 },
+    { "-static -T@plain.ld ?_end @start.o", "_end", { "refused", 0, "/" }, 0 },
+    { "-static -T@plain.ld ?__init_array_start @start.o", "__init_array_start", { "refused", 0, "unrun" }, 0 },
+    { "-static -T@end.ld ?_end ?end @start.o", "_end", { "G/" }, 0 },
+    { "-static -T@end.ld ?_end ?end @start.o", "end", { "G/" }, 0 },
+    { "-shared -T@plain.ld ?_end @start.o", "_end", { "refused", 0, "/" }, 0 },
     { "-pie --dynamic-linker=% ?extra @start.o @extra.a", "extra", { "G/" }, 0 },
     { "-pie --dynamic-linker=% ?extra @start.o @local.o", "extra", { "refused", 0, "L/" }, 0 },
     { "-pie --dynamic-linker=% ?extra @start.o @libextra.so", "extra", { "U/U", 0, "/" }, 0 },
@@ -241,6 +259,11 @@ static const ForeignOptionsTestCase foreign_options_test_cases[] = {
     { "-static -T@plain.ld ?extra @start.o @extra.a", "extra", { "G/" }, 0 },
     { "-static -T@plain.ld ?__start_bound @start.o @bound.o", "__start_bound", { "G/" }, 0 },
     { "-static -T@renamed.ld ?__start_bound @start.o @bound.o", "__start_bound", { "refused", 0, "unrun" }, 0 },
+    { "-r -T@relink-assign.ld ?extra @start.o", "extra", { "G/" }, 0 },
+    { "-r -T@relink-provide.ld ?extra @start.o", "extra", { "G/" }, 0 },
+    { "-r -T@relink.ld ?extra @start.o", "extra", { "refused", 0, "/" }, 0 },
+    { "-r -T@relink-provide.ld ?extra~V1 @start.o", "extra@V1", { "refused", 0, "/" }, 0 },
+    { "-r -T@relink.ld ?extra @start.o @extra.a", "extra", { "G/" }, 0 },
 
     // -u's name may stay undefined, unless something refers to it as well. GNU ld keeps it in .symtab, lld nowhere.
     { "-static -u extra @start.o @extra.a", "extra", { "G/" }, 0 },
@@ -410,6 +433,8 @@ static const struct
     { "-shared --exclude-libs=ALL --whole-archive @libhide.a", "-shared -exclude-libs ALL --whole-archive @libhide.a", "gl" },
     { "-static --require-defined=extra", "-static -require-defined=extra", "g" },
     { "-static --require-defined=extra", "-static -require-defined extra", "g" },
+    { "-shared --dynamic-list=@one.list @dropped.o", "-shared -dynamic-list=@one.list @dropped.o", "gl" },
+    { "-shared --dynamic-list=@one.list @dropped.o", "-shared -dynamic-list @one.list @dropped.o", "gl" },
     { "-static --entry=_start", "-static -entry _start", "gl" },
     { "-static --entry=_start", "-static -e_start", "gl" },
     { "-static --defsym=q=1", "-static -defsym=q=1", "gl" },
