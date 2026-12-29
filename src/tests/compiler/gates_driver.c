@@ -3912,6 +3912,61 @@ static void wf_dr_unit_time_consistent(WfFx* fx)
 // 14. driver: the suite
 // ---------------------------------------------------------------------------
 
+// How deep C may be nested doesn't depend on the stack that the shell gives buster-cc, which has its own: each form is accepted at its
+// limit and refused one level deeper, with little stack as with much. With 1 MiB the calls and the statement expressions crashed.
+static void wf_dr_nesting(WfFx* fx)
+{
+    static const struct
+    {
+        const char* name;
+        const char* open;
+        const char* middle;
+        const char* close;
+        uint32_t levels;
+        const char* message;
+    } forms[] = {
+        { "parentheses", "(", "a", ")", 255u, "parentheses nested 256 or more levels deep" },
+        { "calls", "f(", "a", ")", 255u, "parentheses nested 256 or more levels deep" },
+        { "statement expressions", "({ ", "a", " + 1; })", 253u, "braces nested 255 or more levels deep" },
+        { "conditions", "a ? 1 : (", "a", ")", 63u, "expression stack capacity exceeded" },
+    };
+    static const uint32_t stacks[] = { 1024u, 8192u }; // KiB
+    bool ok = wf_mkdir_p(wf_dr_at(fx, "nest"));
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(forms); i += 1u)
+    {
+        for (uint32_t deeper = 0u; deeper < 2u; deeper += 1u)
+        {
+            FILE* const fp = fopen(wf_dr_at(fx, "nest/%u_%u.c", i, deeper), "wb");
+            const uint32_t levels = forms[i].levels + deeper;
+            ok = ok && fp != NULL && fputs("int f(int a)\n{\n    return ", fp) >= 0;
+            for (uint32_t level = 0u; ok && level < levels; level += 1u)
+            {
+                ok = fputs(forms[i].open, fp) >= 0;
+            }
+            ok = ok && fputs(forms[i].middle, fp) >= 0;
+            for (uint32_t level = 0u; ok && level < levels; level += 1u)
+            {
+                ok = fputs(forms[i].close, fp) >= 0;
+            }
+            ok = ok && fputs(";\n}\n", fp) >= 0;
+            ok = (fp == NULL || fclose(fp) == 0) && ok;
+        }
+    }
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing nest/"))
+    {
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(forms); i += 1u)
+        {
+            for (uint32_t k = 0u; k < BUSTER_WF_FX_COUNT(stacks); k += 1u)
+            {
+                char what[128];
+                snprintf(what, sizeof(what), "%u nested %s with %u KiB of stack", forms[i].levels, forms[i].name, stacks[k]);
+                (void)wf_dr_need(fx, what, "sh", "nest", "-c 'ulimit -s %u && exec \"$0\" -c %u_0.c -o out.o' %s", stacks[k], i, fx->cc);
+                wf_dr_refuse(fx, forms[i].message, "sh", "nest", "-c 'ulimit -s %u && exec \"$0\" -c %u_1.c -o out.o' %s", stacks[k], i, fx->cc);
+            }
+        }
+    }
+}
+
 static void wf_dr_driver(WfFx* fx)
 {
     if (wf_dr_start(fx) && wf_fx_build_checker(fx, "src/tests/compiler/manifest_tool.c", wf_dr_at(fx, "manifest_tool")))
@@ -3944,6 +3999,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_dense_front_compat(fx);
         wf_dr_static_str_reuse(fx);
         wf_dr_unit_time_consistent(fx);
+        wf_dr_nesting(fx);
     }
     printf("driver fixtures: %u failures\n", fx->bad);
 }
