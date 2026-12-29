@@ -1023,6 +1023,8 @@ static void wf_opt_reset_unit_cold(WfEngine* eng)
         opt->type_hash_cap = BUSTER_WF_OPT_TYPE_HASH_INIT;
         opt->type_hash_used = 0u;
         memset(opt->prim_ty, 0, sizeof(opt->prim_ty));
+        // What this unit has captured lies behind the next one's tokens if that has fewer, also where it failed before it needed that room.
+        s->tok_tail_dirty = s->tok_tail_dirty || s->tok_kind_used != 0u;
         s->tok_kind_used = 0u;
         s->tok_data_used = 0u;
         s->tok_longest = 0u;
