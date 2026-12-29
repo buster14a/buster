@@ -6429,6 +6429,7 @@ struct WfCensus
     uint64_t jump_steps;
     uint64_t jump_lists;
     uint64_t jump_copies;
+    uint64_t redecl_updates; // binding updates in deferred-inline redeclaration rewind/restore (#6584)
     uint64_t fs_fn_decl;
     uint64_t fs_fn_def;
     uint64_t fs_fn_used;

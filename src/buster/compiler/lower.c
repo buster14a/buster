@@ -38246,39 +38246,46 @@ static void wf_name_deferred_fn_cold(WfEngine* eng, uint32_t tid)
     }
 }
 
-// Gives the objects that a second declaration completed the types that they had where late_clock is CLOCK, the last change first.
+// Moves the file-scope object bindings between declaration views: entries [0, *pos_io) are applied (held_back < clock)
+// and [*pos_io, redeclared_count) are rewound (held_back >= clock). redeclared[] is append-only in held_back order (#6584).
 BUSTER_WF_PRESERVE_COLD
-static void wf_names_at_cold(WfEngine* eng, uint32_t clock)
+static void wf_names_move_cold(WfEngine* eng, uint32_t* pos_io, uint32_t clock)
 {
-    for (uint32_t i = eng->redeclared_count; i > 0u; i -= 1u)
+    uint32_t pos = *pos_io;
+    WfRedeclared* const log = eng->types->redeclared;
+    const uint32_t n = eng->redeclared_count;
+    while (pos > 0u && log[pos - 1u].held_back >= clock)
     {
-        WfRedeclared* const e = &eng->types->redeclared[i - 1u];
-        if (e->held_back >= clock)
+        pos -= 1u;
+        WfRedeclared* const e = &log[pos];
+        e->after = eng->binds[e->id];
+        e->after_code = wf_ident_code(eng, e->id);
+        e->after_align = (uint8_t)wf_object_align_code(eng, e->id);
+        eng->binds[e->id] = e->before;
+        wf_set_ty_extra(eng, e->id, e->before_code);
+        wf_set_object_align_code(eng, e->id, e->before_align);
+#if BUSTER_WF_ENABLE_TRACE
+        if (BUSTER_UNLIKELY(eng->census != NULL))
         {
-            e->after = eng->binds[e->id];
-            e->after_code = wf_ident_code(eng, e->id);
-            e->after_align = (uint8_t)wf_object_align_code(eng, e->id);
-            eng->binds[e->id] = e->before;
-            wf_set_ty_extra(eng, e->id, e->before_code);
-            wf_set_object_align_code(eng, e->id, e->before_align);
+            eng->census->redecl_updates += 1u;
         }
+#endif
     }
-}
-
-// Takes wf_names_at_cold back.
-BUSTER_WF_PRESERVE_COLD
-static void wf_names_back_cold(WfEngine* eng, uint32_t clock)
-{
-    for (uint32_t i = 0u; i < eng->redeclared_count; i += 1u)
+    while (pos < n && log[pos].held_back < clock)
     {
-        const WfRedeclared* const e = &eng->types->redeclared[i];
-        if (e->held_back >= clock)
+        const WfRedeclared* const e = &log[pos];
+        eng->binds[e->id] = e->after;
+        wf_set_ty_extra(eng, e->id, e->after_code);
+        wf_set_object_align_code(eng, e->id, e->after_align);
+#if BUSTER_WF_ENABLE_TRACE
+        if (BUSTER_UNLIKELY(eng->census != NULL))
         {
-            eng->binds[e->id] = e->after;
-            wf_set_ty_extra(eng, e->id, e->after_code);
-            wf_set_object_align_code(eng, e->id, e->after_align);
+            eng->census->redecl_updates += 1u;
         }
+#endif
+        pos += 1u;
     }
+    *pos_io = pos;
 }
 
 // Gives the kept-back functions a symbol that only code that can't run names. False when none is left.
@@ -38324,7 +38331,7 @@ static bool wf_name_dead_fns_cold(WfEngine* eng)
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_one_deferred_inline_cold(
     WfEngine* eng, WfTile* tile, uint8_t* own_kind, uint32_t* own_data,
-    const WfDeferredInline* d, uint32_t di, bool far_store, bool names_change)
+    const WfDeferredInline* d, uint32_t di, bool far_store, uint32_t* names_pos)
 {
     const bool c99_only = (d->inl_flags & BUSTER_WF_INL_C99_ONLY) != 0u;
     const bool params_lazy = (d->inl_flags & BUSTER_WF_INL_PARAMS_LAZY) != 0u;
@@ -38333,9 +38340,9 @@ static void wf_emit_one_deferred_inline_cold(
     const uint32_t plen = params_lazy ? d->nparams : 0u;
     uint32_t bpos = in_tile ? d->tok_off : (params_lazy ? 2u + plen : 0u);
     eng->late_clock = di + 1u;
-    if (BUSTER_UNLIKELY(names_change))
+    if (BUSTER_UNLIKELY(names_pos != NULL))
     {
-        wf_names_at_cold(eng, di + 1u);
+        wf_names_move_cold(eng, names_pos, di + 1u);
     }
     if (!in_tile && (far_store ? (d->tok_count > bpos ? d->tok_count : bpos) : bpos + d->tok_count) > BUSTER_WF_TILE_MAX - 64u)
     {
@@ -38473,10 +38480,6 @@ static void wf_emit_one_deferred_inline_cold(
         eng->pragma_pack = unit_pack;
         eng->fn_is_variadic = false;
     }
-    if (BUSTER_UNLIKELY(names_change))
-    {
-        wf_names_back_cold(eng, di + 1u);
-    }
 }
 
 // Looks up tid in the L1D/L2-resident deferred-inline hash table (stores di + 1, 0 = empty). Returns di, or UINT32_MAX.
@@ -38560,6 +38563,8 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
 #else
         const bool names_change = eng->redeclared_count != 0u;
 #endif
+        uint32_t names_pos = eng->redeclared_count;
+        uint32_t* const names_cur = names_change ? &names_pos : NULL;
         // For large deferred pools (e.g. 5,050+ `<immintrin.h>` + static fns), index unique name_ids into a
         // compact uint16_t hash table inside the dead, pre-populated tile->buf1_data buffer (zero extra page faults,
         // <= 32 KiB L1D-resident on raddbg) and walk only ready bitset words in exact pass order (#6506).
@@ -38678,7 +38683,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                                     }
                                 }
                                 const uint32_t prev_syms = eng->sym_count;
-                                wf_emit_one_deferred_inline_cold(eng, tile, saved_kind, saved_data, d, di, far_store, names_change);
+                                wf_emit_one_deferred_inline_cold(eng, tile, saved_kind, saved_data, d, di, far_store, names_cur);
                                 const uint32_t cur_syms = eng->sym_count;
                                 const WfObjSym* const syms = eng->syms;
                                 for (uint32_t s = prev_syms; s < cur_syms; s += 1u)
@@ -38815,7 +38820,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                         wf_inl_prefetch_body(eng, &defs[ndefs - 1u - ahead]);
                     }
                 }
-                wf_emit_one_deferred_inline_cold(eng, tile, saved_kind, saved_data, d, di, far_store, names_change);
+                wf_emit_one_deferred_inline_cold(eng, tile, saved_kind, saved_data, d, di, far_store, names_cur);
             }
             if (!progress && !eng->failed && eng->dead_name_count != 0u)
             {
@@ -38830,6 +38835,11 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                 }
                 progress = wf_name_dead_fns_cold(eng);
             }
+        }
+        // Always restore the final file-scope bindings before returning, even on error exits (#6584).
+        if (BUSTER_UNLIKELY(names_pos != eng->redeclared_count))
+        {
+            wf_names_move_cold(eng, &names_pos, UINT32_MAX);
         }
         // wf_lower_function flushes when its tables fill: what the last functions left goes out here.
         if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)
