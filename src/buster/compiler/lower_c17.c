@@ -10531,6 +10531,8 @@ static uint32_t wf_fail_file_scope_asm_cold(WfEngine* eng, uint32_t p, uint32_t 
     return p;
 }
 
+#include <buster/compiler/lower_asm.c>
+
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t body_end)
 {
@@ -10602,6 +10604,7 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
         uint32_t leaf_src = 0u;
         uint32_t sub_src = 0u;
         uint32_t sec = 0u; // 0=template, 1=outputs, 2=inputs, 3=clobbers
+        uint32_t clob_s = end_p;
         while (q < end_p)
         {
             if (kinds[q] == WF_TOK_COLON && pdepths[q] == pd)
@@ -10609,6 +10612,10 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
                 sec += 1u;
                 bad = bad || sec > 3u;
                 q += 1u;
+                if (sec == 3u)
+                {
+                    clob_s = q;
+                }
                 continue;
             }
             if (sec == 1u || sec == 2u)
@@ -10617,6 +10624,7 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
                 if (kinds[q] == WF_TOK_LBRACKET)
                 {
                     name_id = q + 2u < end_p && kinds[q + 1u] == WF_TOK_IDENT && kinds[q + 2u] == WF_TOK_RBRACKET ? tile->data[q + 1u] : 0u;
+                    bad = bad || name_id == 0u;
                     while (q < end_p && kinds[q] != WF_TOK_RBRACKET)
                     {
                         q += 1u;
@@ -11089,6 +11097,10 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
             {
                 wf_fail_named_cold(eng, tmpl, " unsupported inline assembly");
             }
+        }
+        else if (wf_lower_ext_asm_cold(eng, (const char*)tmpl_raw, tlen, ops, n_outs, n_ops, clob_s, end_p))
+        {
+            // Handled as extended GNU inline assembly (#6802/#6803).
         }
         else
         {

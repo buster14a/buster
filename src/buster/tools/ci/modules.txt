@@ -149,7 +149,7 @@ module lower       src/buster/compiler/lower.c src/buster/compiler/lower_jumps.c
                    src/buster/compiler/lower_specifiers.c \
                    src/buster/compiler/lower_token_pairs.c src/buster/compiler/lower_dead_code.c src/buster/compiler/lower_atomic.c \
                    src/buster/compiler/lower_walk_expr.c src/buster/compiler/lower_walk_body.c src/buster/compiler/lower_entity.h \
-                   src/buster/compiler/lower_entity.c src/buster/compiler/lower_initializer.c
+                   src/buster/compiler/lower_entity.c src/buster/compiler/lower_initializer.c src/buster/compiler/lower_asm.c
 module unit        src/buster/compiler/unit.c
 module trace
 
@@ -167,7 +167,7 @@ module b2_interp   src/buster/compiler/opt/x86_64/b2_interp.c
 module capture     src/buster/compiler/opt/capture.c
 module b1          src/buster/compiler/opt/b1.h src/buster/compiler/opt/b1.c \
                    src/buster/compiler/opt/b1_vec.c src/buster/compiler/opt/b1_c17.c \
-                   src/buster/compiler/opt/b1_sink.c src/buster/compiler/opt/b1_inline.c \
+                   src/buster/compiler/opt/b1_sink.c src/buster/compiler/opt/b1_asm.c src/buster/compiler/opt/b1_inline.c \
                    src/buster/compiler/opt/b1_tail.c src/buster/compiler/opt/promote.c src/buster/compiler/opt/ops.c
 module b2          src/buster/compiler/opt/b2.h src/buster/compiler/opt/b2_order.c \
                    src/buster/compiler/opt/b2_score.c src/buster/compiler/opt/b2_edge.c \
