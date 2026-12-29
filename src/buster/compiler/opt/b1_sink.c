@@ -5662,7 +5662,7 @@ static uint32_t wf_sink_init_anon_member(WfB1FnCtx* fc, WfB1InitLevel* lv, uint3
         {
             last = eng->struct_fields[last].next_field;
         }
-        lv->next = wf_init_field_after_cold(eng, lv->sid, last);
+        lv->next = wf_init_field_after(eng, lv->sid, last);
         *off = lv->off + base;
         result = BUSTER_WF_TY_STRUCT | ((asid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);
     }
@@ -5676,7 +5676,7 @@ static inline bool wf_sink_init_ended(const WfB1InitLevel* lv)
 
 static void wf_sink_init_step(WfB1FnCtx* fc, WfB1InitLevel* lv)
 {
-    lv->next = lv->is_array ? lv->next + 1u : wf_init_field_after_cold(fc->eng, lv->sid, lv->next);
+    lv->next = lv->is_array ? lv->next + 1u : wf_init_field_after(fc->eng, lv->sid, lv->next);
 }
 
 // The type, optimizing type and offset of the subobject that LV fills next.
@@ -5733,17 +5733,22 @@ static bool wf_sink_init_union_switch(WfEngine* eng, const WfB1InitLevel* lv, ui
 BUSTER_WF_OPT_B1_COLD_OZ
 static void wf_sink_init_whole(WfEngine* eng, const WfB1InitLevel* lv, uint32_t top, uint32_t off, uint32_t size)
 {
-    uint32_t own[32];
-    uint32_t own_count = 0u;
-    for (uint32_t k = 0u; k <= top && own_count < 32u; k += 1u)
+    WfInitFrame around[32];
+    uint32_t around_count = 0u;
+    for (uint32_t k = 0u; k <= top && around_count < 32u; k += 1u)
     {
         if (lv[k].off == off)
         {
-            own[own_count] = lv[k].sid;
-            own_count += 1u;
+            around[around_count] = (WfInitFrame){
+                .ty = BUSTER_WF_TY_STRUCT | ((lv[k].sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT),
+                .base_off = (int32_t)off,
+                .is_struct = true,
+            };
+            around_count += 1u;
         }
     }
-    wf_init_note_drop_cold(eng, eng->init_note_from, (int32_t)off, size, own, own_count);
+    const WfInitRep none = { .n = 0u };
+    wf_init_note_drop_cold(eng, eng->init_note_from, (int32_t)off, size, around, around_count, &none, 0u);
     eng->init_whole_lo = eng->init_whole_hi == 0u || off < eng->init_whole_lo ? off : eng->init_whole_lo;
     eng->init_whole_hi = off + size > eng->init_whole_hi ? off + size : eng->init_whole_hi;
 }
@@ -5796,7 +5801,7 @@ static uint32_t wf_sink_init_designators(WfB1FnCtx* fc, WfB1InitLevel* lv, uint3
             {
                 fi = eng->struct_fields[fi].next_field;
             }
-            const bool overlap = fi != 0u && (eng->structs[lv[top].sid].overlap_flags & BUSTER_WF_STRUCT_HAS_UNION) != 0u;
+            const bool overlap = fi != 0u && wf_field_in_union(&eng->struct_fields[fi]);
             if (BUSTER_UNLIKELY(overlap) && wf_sink_init_union_switch(eng, &lv[top], fi))
             {
                 wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a designator that changes a union's member");
@@ -5852,8 +5857,13 @@ static void wf_sink_init_object(WfB1FnCtx* fc, uint8_t kind, uint32_t id, uint32
 static void wf_sink_init_store(WfB1FnCtx* fc, uint32_t ptr, uint32_t wty, uint32_t oty, WfB1Val v)
 {
     const uint8_t lk = wf_ty_is_bitfield(wty) ? WF_B1_V_BF_ADDR : WF_B1_V_ADDR;
+    const bool number = !wf_sink_ty_is_aggregate(wty) && (wty & BUSTER_WF_TY_PTR_MASK) == 0u && !wf_ty_is_bool(wty);
+    if (BUSTER_UNLIKELY(number && (v.wf_ty & BUSTER_WF_TY_ARRAY) != 0u))
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an array literal inside an initializer list"); // -O0's reader takes its list
+    }
     // Neither a struct nor a vector is a scalar's value: an error.
-    if (wf_sink_ty_is_aggregate(wty) || !wf_b1_cast_invalid(fc, v, wf_ty_strip_bitfield(wty)))
+    else if (wf_sink_ty_is_aggregate(wty) || !wf_b1_cast_invalid(fc, v, wf_ty_strip_bitfield(wty)))
     {
         wf_sink_init_object(fc, lk, ptr, wty, oty, wf_b1_opt_mfl_fast(fc->opt, oty), v);
     }
@@ -6315,6 +6325,10 @@ static uint32_t wf_sink_lower_brace_init_ex(WfB1SinkCtx* sink, uint32_t base_ptr
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "brace initializer depth exceeded");
     }
+    else if (wf_ty_is_complex(eng, base_wty))
+    {
+        (void)wf_b1_refuse_type(fc, base_wty); // its list has two parts, which are no fields
+    }
     else if (vector)
     {
         const WfB1Val v = wf_sink_vector_list(sink, base_wty, 0u, &p, limit);
@@ -6392,7 +6406,7 @@ static uint32_t wf_sink_lower_brace_init_ex(WfB1SinkCtx* sink, uint32_t base_ptr
                 uint32_t oty = 0u;
                 uint32_t off = 0u;
                 uint32_t wty = wf_sink_init_current(fc, &lv[top], &oty, &off);
-                if (BUSTER_UNLIKELY(!named && lv[top].seen_hi != 0u && lv[top].sid != 0u && (eng->structs[lv[top].sid].overlap_flags & BUSTER_WF_STRUCT_HAS_UNION) != 0u) &&
+                if (BUSTER_UNLIKELY(!named && lv[top].seen_hi != 0u && lv[top].sid != 0u && wf_field_in_union(&eng->struct_fields[lv[top].next])) &&
                     wf_sink_init_union_switch(eng, &lv[top], lv[top].next))
                 {
                     wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a value that changes a union's member");

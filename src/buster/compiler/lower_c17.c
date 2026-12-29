@@ -483,7 +483,7 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                                     const uint32_t bw = (sf.bf_meta >> 8) & 0xffu;
                                     if (bw > 0u)
                                     {
-                                        const uint64_t b0 = (uint64_t)foff * 8u + (uint64_t)(sf.bf_meta & 0xffu);
+                                        const uint64_t b0 = (uint64_t)foff * 8u + (uint64_t)wf_field_bit_off(&sf);
                                         const uint64_t b1 = b0 + (uint64_t)bw - 1u;
                                         const uint32_t e0 = (uint32_t)(b0 >> 6);
                                         const uint32_t e1 = (uint32_t)(b1 >> 6);
