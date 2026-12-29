@@ -33159,7 +33159,7 @@ BUSTER_WF_COLD
 static bool wf_bind_func_few_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_type, const uint32_t* param_types, const uint32_t* param_idents,
                                   uint32_t nparams, uint32_t p64_mask, uint64_t linkage_bits)
 {
-    bool done = nparams <= BUSTER_WF_SIG_INLINE_PARAMS && eng->fn_sig_count + 1u < eng->fn_sig_cap;
+    bool done = nparams <= BUSTER_WF_SIG_INLINE_PARAMS;
 #if BUSTER_WF_OPT
     done = done && eng->opt == NULL; // it can keep the signature that the name had
 #endif
@@ -33190,8 +33190,11 @@ static bool wf_bind_func_few_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_
         const bool prev_is_fn = wf_bind_sym_kind(prev) == WF_SYM_FUNC;
         const uint32_t prev_sig = prev_is_fn ? wf_bind_fn_sig(prev) : 0u;
         const bool again = prev_sig != 0u && prev_sig <= eng->fn_sig_count; // a definition takes its prototype's
+        const bool makes = !again && (needs_full || nparams != 0u);
         uint32_t sig_idx = again ? prev_sig : 0u;
-        if (!again && (needs_full || nparams != 0u))
+        // Asked last: a record that was read above for what it holds can have made signatures for its members.
+        done = !makes || eng->fn_sig_count + 1u < eng->fn_sig_cap;
+        if (makes && done)
         {
             eng->fn_sig_count += 1u;
             sig_idx = eng->fn_sig_count;
@@ -33205,11 +33208,14 @@ static bool wf_bind_func_few_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_
             sig->ret_plan = 0u;
             sig->ext_off = 0u;
         }
-        const uint32_t narrow_mask = narrow & 0x3fu;
-        wf_set_bind(eng, name_id,
-                    wf_bind_func(ret_type, sig_idx, needs_full, p64_mask) | ((uint64_t)narrow_mask << BUSTER_WF_FUNC_NARROW_SHIFT) |
-                        (!needs_full && narrow_mask != 0u ? BUSTER_WF_FUNC_NARROW_BIT : 0u) |
-                        (((prev_is_fn ? prev : 0u) | linkage_bits) & BUSTER_WF_FUNC_LINKAGE_MASK));
+        if (done)
+        {
+            const uint32_t narrow_mask = narrow & 0x3fu;
+            wf_set_bind(eng, name_id,
+                        wf_bind_func(ret_type, sig_idx, needs_full, p64_mask) | ((uint64_t)narrow_mask << BUSTER_WF_FUNC_NARROW_SHIFT) |
+                            (!needs_full && narrow_mask != 0u ? BUSTER_WF_FUNC_NARROW_BIT : 0u) |
+                            (((prev_is_fn ? prev : 0u) | linkage_bits) & BUSTER_WF_FUNC_LINKAGE_MASK));
+        }
     }
     return done;
 }
