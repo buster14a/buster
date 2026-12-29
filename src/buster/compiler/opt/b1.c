@@ -650,11 +650,13 @@ struct WfB1FnCtx
     uint32_t ret_wf_ty;
     uint32_t ret_agg_size;
     uint8_t ret_ir_ty;
+    uint8_t fn_target_bits;
     bool is_main;
     bool is_variadic;
     bool calls_self;
     uint16_t fp_flags;
     uint16_t int_flags;
+    uint64_t need_isa;
 
     // Function-local label table (ordinary goto labels & GNU &&label targets)
     uint32_t* lbl_ident;
@@ -677,6 +679,7 @@ struct WfB1FnCtx
     uint32_t* loc_dirty;
     uint32_t loc_dirty_count;
     uint32_t loc_dirty_cap;
+    uint32_t decl_at; // the token of the declaration that binds a name, as wf_declare_local has it
 
     // The names whose subscript the function assigns to or takes the address of (wf_b1_vec_ident_is_written), once looked for.
     uint32_t vec_written[16];
@@ -2480,6 +2483,8 @@ static bool wf_b1_fn_ctx_begin(WfB1FnCtx* fc, WfB1ModuleCtx* mc, const WfOptFnDe
     fc->ret_wf_ty = fn_desc->wf_ret_ty;
     fc->ret_ir_ty = wf_b1_ir_ty_from_wfty(mc->eng, fn_desc->wf_ret_ty);
     fc->ret_agg_size = fc->ret_ir_ty == WF_IR_TY_AGG ? wf_type_byte_size(mc->eng, fn_desc->wf_ret_ty) : 0u;
+    fc->fn_target_bits = wf_fn_target_of(mc->eng, fn_desc->name_id);
+    fc->need_isa = 0u;
     fc->is_main = (fn_desc->name_id == mc->eng->main_ident_id);
     fc->calls_self = false;
     fc->is_variadic = (fn_desc->flags & BUSTER_WF_OPT_FN_VARIADIC) != 0u;
@@ -2495,6 +2500,7 @@ static bool wf_b1_fn_ctx_begin(WfB1FnCtx* fc, WfB1ModuleCtx* mc, const WfOptFnDe
     fc->vec_scanned = false;
     fc->decl_align = 0u;
     fc->bound_count = 0u;
+    fc->decl_at = 0u; // the body's `{`, for the parameters
     fc->split_fields_used = 0u;
     fc->cur_terminated = false;
     fc->no_return_at = UINT32_MAX;
@@ -2561,6 +2567,17 @@ static inline __attribute__((always_inline)) bool wf_b1_refuse_type(WfB1FnCtx* f
     return binary128 || complex || atomic;
 }
 
+// The name id has a meaning already where fc->decl_at declares it. The words of an error are those of -O0's copy, which reads the function
+// again.
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_b1_declare_again_cold(WfB1FnCtx* fc, uint32_t id, WfBind bind, WfTypeCode code)
+{
+    if (wf_undo_of(fc->eng, id) != UINT32_MAX)
+    {
+        wf_declare_local_again_cold(fc->eng, id, bind, code, fc->decl_at);
+    }
+}
+
 // Declares a name in the function: a local variable, or a typedef, whose var_id and sym_id are UINT32_MAX and whose flags
 // have BUSTER_WF_B1_LOC_TYPEDEF. The engine's own evaluators and parsers, which constant expressions, typeof and local types
 // go through, find it in binds as bind; wf_bind_pop_to takes it back where wf_b1_loc_pop_to does.
@@ -2615,7 +2632,12 @@ static void wf_b1_loc_push(WfB1FnCtx* fc, uint32_t ident_id, WfBind bind, WfType
         {
             wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "too many locals");
         }
+        if (BUSTER_UNLIKELY(mc->eng->binds[ident_id] != 0u))
+        {
+            wf_b1_declare_again_cold(fc, ident_id, bind, code);
+        }
         wf_bind_push(mc->eng, ident_id, bind, code);
+        mc->eng->undo_at[mc->eng->undo_count - 1u] = fc->decl_at + 1u;
         const bool has_var = var_id != UINT32_MAX;
         const bool has_sym = sym_id != UINT32_MAX;
         uint32_t fl = ((uint32_t)flags & (BUSTER_WF_B1_LOC_VLA | BUSTER_WF_B1_LOC_STATIC | BUSTER_WF_B1_LOC_TYPEDEF)) |
@@ -2660,14 +2682,15 @@ static void wf_b1_loc_bind_local(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var_
                       (wf_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != BUSTER_WF_TY_STRUCT &&
                       !wf_ty_is_float128(wf_ty) &&
                       fc->loc_undo_count < fc->loc_undo_cap && fc->loc_dirty_count < fc->loc_dirty_cap &&
-                      eng->undo_count < BUSTER_WF_MAX_UNDO && trace_ok))
+                      eng->undo_count < BUSTER_WF_MAX_UNDO && eng->binds[ident_id] == 0u && trace_ok))
     {
         const uint32_t uc = eng->undo_count;
         WfUndo* const eu = &eng->undo[uc];
         eu->ident_id = ident_id;
         eu->prev_next_callee = eng->fn_next_callee;
-        eu->prev = eng->binds[ident_id];
+        eu->prev = 0u;
         eu->prev_code = wf_swap_local_ex(eng, ident_id, code);
+        eng->undo_at[uc] = fc->decl_at + 1u;
         eng->undo_count = uc + 1u;
         eng->binds[ident_id] = wf_bind_local_stack(0, wf_ty);
 
@@ -7327,13 +7350,13 @@ enum WfB1AbiPlace
 
 // System V's class of the aggregate WTY at PLACE, with its size in *SIZE; refuses the ones the IR can't say.
 BUSTER_WF_COLD
-static uint8_t wf_b1_abi_class(WfB1FnCtx* fc, uint32_t wty, uint32_t place, uint32_t* size)
+static uint8_t wf_b1_abi_class(WfB1FnCtx* fc, uint32_t wty, uint32_t place, uint8_t target_bits, uint32_t* size)
 {
     _Static_assert((uint32_t)WF_SYSV_EMPTY == WF_IR_ABI_EMPTY && (uint32_t)WF_SYSV_MEMORY == WF_IR_ABI_MEMORY &&
                        (uint32_t)WF_SYSV_X87 == WF_IR_ABI_X87 && (uint32_t)WF_SYSV_INT == WF_IR_ABI_INT &&
                        (uint32_t)WF_SYSV_SSE_INT == WF_IR_ABI_SSE_INT && (uint32_t)WF_SYSV_VEC16 == WF_IR_ABI_VEC16,
                    "the IR's classes are the engine's");
-    uint32_t cls = wf_sysv_struct_class(fc->eng, wty);
+    uint32_t cls = place == WF_B1_ABI_RESULT ? wf_sysv_ret_class(fc->eng, wty, target_bits) : wf_sysv_struct_class(fc->eng, wty);
     const uint32_t align = wf_sysv_stack_align(fc->eng, wty, cls);
     *size = wf_type_byte_size(fc->eng, wty);
     if (cls == WF_SYSV_DOUBLE1)
@@ -7349,6 +7372,10 @@ static uint8_t wf_b1_abi_class(WfB1FnCtx* fc, uint32_t wty, uint32_t place, uint
         cls = WF_SYSV_MEMORY; // a packed structure of a long double takes the next eightbytes
     }
     const bool wide = cls == WF_SYSV_WIDE && (align == *size || align <= 16u || place == WF_B1_ABI_RESULT);
+    if (wide)
+    {
+        fc->need_isa |= *size == 64u ? (BUSTER_WF_ISA_AVX | BUSTER_WF_ISA_AVX512F) : BUSTER_WF_ISA_AVX;
+    }
     if (cls == WF_SYSV_NONE || (cls > WF_SYSV_VEC16 && !wide))
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an aggregate that System V passes in no way the IR has");
@@ -7379,11 +7406,11 @@ static bool wf_b1_narrow_signed(const WfB1FnCtx* fc, uint32_t wty)
 
 // Appends the descriptor of an aggregate that a call passes or returns, by PLACE. *FIRST is 1 + the first one's index.
 BUSTER_WF_COLD
-static void wf_b1_abi_describe(WfB1FnCtx* fc, uint32_t wty, uint32_t place, uint32_t* first)
+static void wf_b1_abi_describe(WfB1FnCtx* fc, uint32_t wty, uint32_t place, uint8_t target_bits, uint32_t* first)
 {
     WfOptSsaBuilder* const ssa = fc->ssa;
     uint32_t size = 0u;
-    const uint8_t cls = wf_b1_abi_class(fc, wty, place, &size);
+    const uint8_t cls = wf_b1_abi_class(fc, wty, place, target_bits, &size);
     if (ssa->const_pool_count >= ssa->const_pool_cap || ssa->const_pool_count >= (UINT32_C(1) << (32u - BUSTER_WF_IR_CALL_ABI_SHIFT)) - 2u)
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "too many aggregate arguments");
@@ -7511,14 +7538,20 @@ static uint32_t wf_b1_call_arg_other_cold(WfB1FnCtx* fc, uint32_t aid, uint32_t 
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
-static uint32_t wf_b1_call_abi_describe_cold(WfB1FnCtx* fc, uint8_t ret_irty, uint32_t ret_wty, const uint32_t* passed,
-                                             const uint32_t* mat_args, uint32_t nargs, bool is_variadic, uint32_t fixed_params)
+static uint32_t wf_b1_call_abi_describe_cold(WfB1FnCtx* fc, uint8_t ret_irty, uint32_t ret_wty, uint8_t call_target_bits,
+                                             const uint32_t* passed, const uint32_t* mat_args, uint32_t nargs, bool is_variadic,
+                                             uint32_t fixed_params)
 {
     uint32_t described = 0u;
     if (ret_irty == WF_IR_TY_AGG)
     {
-        wf_b1_abi_describe(fc, ret_wty, WF_B1_ABI_RESULT, &described);
-        if (wf_type_align(fc->eng, ret_wty) > 16u && !wf_ty_is_vector(fc->eng, ret_wty) && wf_sysv_struct_class(fc->eng, ret_wty) != WF_SYSV_WIDE)
+        wf_b1_abi_describe(fc, ret_wty, WF_B1_ABI_RESULT, call_target_bits, &described);
+        const bool wide_mem_vec = call_target_bits != 0u && wf_ty_is_vector(fc->eng, ret_wty) &&
+                                  (wf_fn_vec_ret_mask(fc->eng, call_target_bits) & BUSTER_WF_TGT_AVX_ON) != 0u &&
+                                  (wf_ty_is_i128(wf_vec_elem_ty(fc->eng, ret_wty)) ||
+                                   wf_ty_is_float128(wf_vec_elem_ty(fc->eng, ret_wty)));
+        if (wf_type_align(fc->eng, ret_wty) > 16u && (!wf_ty_is_vector(fc->eng, ret_wty) || wide_mem_vec) &&
+            wf_sysv_ret_class(fc->eng, ret_wty, call_target_bits) != WF_SYSV_WIDE)
         {
             // The room for it has the frame's alignment, which is what a vector's moves need.
             wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an aggregate result aligned to more than 16 bytes");
@@ -7530,7 +7563,7 @@ static uint32_t wf_b1_call_abi_describe_cold(WfB1FnCtx* fc, uint8_t ret_irty, ui
         {
             // An old-style function counts as variadic, but has no fixed parameters.
             const bool unnamed = is_variadic && fixed_params != 0u && i >= fixed_params;
-            wf_b1_abi_describe(fc, passed[i], unnamed ? WF_B1_ABI_UNNAMED : WF_B1_ABI_ARGUMENT, &described);
+            wf_b1_abi_describe(fc, passed[i], unnamed ? WF_B1_ABI_UNNAMED : WF_B1_ABI_ARGUMENT, 0u, &described);
         }
     }
     return described;
@@ -7796,8 +7829,9 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                 ssa->call_arg_count = arg_off + nargs;
                 const uint8_t ret_irty = wf_b1_ir_ty_from_wfty(fc->eng, ret_wty);
                 const bool prototyped = (has_sig_types || opt_sig != NULL) && !(opt_sig != NULL && opt_sig->is_kr != 0u);
+                const uint8_t call_target_bits = is_direct ? wf_fn_target_of(fc->eng, wf_b1_v_fn_ident(callee)) : fc->fn_target_bits;
                 const uint32_t described = BUSTER_UNLIKELY(ret_irty == WF_IR_TY_AGG || any_agg)
-                                               ? wf_b1_call_abi_describe_cold(fc, ret_irty, ret_wty, passed, dst_args, nargs,
+                                               ? wf_b1_call_abi_describe_cold(fc, ret_irty, ret_wty, call_target_bits, passed, dst_args, nargs,
                                                                               is_variadic, fixed_params)
                                                : 0u;
                 const uint32_t call_meta = (described << BUSTER_WF_IR_CALL_ABI_SHIFT) |
@@ -9908,7 +9942,7 @@ static void wf_b1_emit_return_val(WfB1FnCtx* fc, bool has_val, WfB1Val rv)
             if (BUSTER_UNLIKELY(fc->ret_ir_ty == WF_IR_TY_AGG))
             {
                 uint32_t size = 0u;
-                meta = (uint32_t)wf_b1_abi_class(fc, fc->ret_wf_ty, WF_B1_ABI_RESULT, &size) << BUSTER_WF_IR_ABI_SHIFT;
+                meta = (uint32_t)wf_b1_abi_class(fc, fc->ret_wf_ty, WF_B1_ABI_RESULT, fc->fn_target_bits, &size) << BUSTER_WF_IR_ABI_SHIFT;
             }
             (void)wf_b1_emit_checked(fc, WF_IR_OP_RET, WF_IR_TY_VOID, 0u, rid, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
                                      0u, 0u, meta);
@@ -10069,7 +10103,7 @@ static bool wf_b1_finalize_func(WfB1FnCtx* fc, uint32_t sym_id, const uint8_t* p
             if (BUSTER_UNLIKELY(fc->ret_ir_ty == WF_IR_TY_AGG))
             {
                 uint32_t size = 0u;
-                const uint8_t cls = wf_b1_abi_class(fc, fc->ret_wf_ty, WF_B1_ABI_RESULT, &size);
+                const uint8_t cls = wf_b1_abi_class(fc, fc->ret_wf_ty, WF_B1_ABI_RESULT, fc->fn_target_bits, &size);
                 fn_flags |= BUSTER_WF_IR_FN_RETURNS_AGG;
                 fn_flags |= wf_ir_abi_in_memory(cls) ? BUSTER_WF_IR_FN_RETURNS_IN_MEMORY : 0u;
             }
@@ -10081,6 +10115,10 @@ static bool wf_b1_finalize_func(WfB1FnCtx* fc, uint32_t sym_id, const uint8_t* p
             }
             else
             {
+                if (BUSTER_UNLIKELY(fc->need_isa != 0u))
+                {
+                    fc->mc->mod->funcs[*out_fn_idx].isa |= fc->need_isa;
+                }
                 if (BUSTER_UNLIKELY((((uint32_t)fc->ssa->promo_flags &
                                       (BUSTER_WF_SSA_PF_HAS_AGG_OPS | BUSTER_WF_SSA_PF_SMALL_UNION |
                                        BUSTER_WF_SSA_PF_HAS_COST_ADJ)) |

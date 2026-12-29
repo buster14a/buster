@@ -116,12 +116,14 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
     const uint32_t cbase = sink->stmt_ctrl_base != 0u ? sink->stmt_ctrl_base : 1u;
     eng->ctrl[cbase - 1u].target_bdepth = 0u;
     eng->ctrl[cbase - 1u].kind = 0u;
+    sink->ctrl_sp = cbase;
     uint32_t ctrl_st = cbase << 8;
 
     while (p < body_end && BUSTER_LIKELY(*refused_ptr == 0u))
 #else
     // Statements that can't run are read inside the frames around them, which a `break` in them needs (#6319).
     const uint32_t cbase = eng->walk_base;
+    eng->ctrl_sp = cbase;
     uint32_t ctrl_st = cbase << 8; // (ctrl_sp << 8) | top_ctrl_bd; the sentinel frame below eliminates csp>0 branches!
 
     while (p < body_end)
@@ -333,11 +335,13 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 }
                 else if (BUSTER_UNLIKELY(nbd < closed_d && wf_unreached(eng)))
                 {
+                    eng->ctrl_sp = csp;
                     p = wf_behind_jump_cold(eng, p, csp);
                     smc = eng->mop_count;
                 }
                 eng->mop_count = smc;
             }
+            eng->ctrl_sp = ctrl_st >> 8;
 #endif
             continue;
         }
@@ -387,6 +391,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 if (BUSTER_LIKELY(csp < BUSTER_WF_MAX_CONTROL))
                 {
                     wf_ctrl_push(&eng->ctrl[csp++], ckind, nbd, lbl0, lbl_end, 0u, 0u, eng->undo_count);
+                    eng->ctrl_sp = csp;
                     ctrl_st = (csp << 8) | (uint32_t)nbd;
                 }
                 else
@@ -491,16 +496,13 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 wf_fail_expected_semi_cold(eng);
             }
             const bool cleanups = eng->cleanup_count != 0u;
-            if (BUSTER_UNLIKELY(cleanups))
-            {
-                wf_cleanup_return_cold(eng);
-            }
+            const uint32_t cur_push = BUSTER_UNLIKELY(cleanups) ? wf_cleanup_return_cold(eng) : eng->push_bytes;
             // The epilogue follows a body's last statement, unless that is the body of a loop without braces.
             if (p < body_end || eng->fn_return_jumps || cleanups || ((uint8_t)ctrl_st == 255u && wf_loop_goes_on_cold(eng, ctrl_st >> 8)))
             {
                 if (BUSTER_UNLIKELY(eng->fn_return_jumps))
                 {
-                    wf_emit_pop_to_cold(eng, 0u);
+                    wf_emit_pop_delta_cold(eng, cur_push, 0u);
                 }
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)eng->fn_epilogue_label));
             }
@@ -536,8 +538,10 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
 #if BUSTER_WF_WALK_IR
                 wf_sink_push_block_ctrl(sink, csp, nbd);
                 csp += 1u;
+                sink->ctrl_sp = csp;
 #else
                 wf_ctrl_push(&eng->ctrl[csp++], 5u, nbd, 0u, 0u, 0u, 0u, eng->undo_count);
+                eng->ctrl_sp = csp;
 #endif
                 ctrl_st = (csp << 8) | (uint32_t)nbd;
             }
@@ -584,6 +588,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             {
                 const uint32_t le = top->lbl_end;
                 csp -= 1u;
+                eng->ctrl_sp = csp;
                 const uint32_t nbd = (uint32_t)eng->ctrl[csp - 1u].target_bdepth;
                 ctrl_st = (csp << 8) | nbd;
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)le));

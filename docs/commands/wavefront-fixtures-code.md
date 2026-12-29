@@ -56,6 +56,7 @@ Part of [the wavefront guide](wavefront.md).
   to a counter that the caller prints last, unless gcc built it: gcc `-O2` itself puts some of these temporaries at a
   multiple of 16 only. Calls that return a 32-byte vector stay in the caller's file: clang uses two registers for it, gcc
   and wavefront memory. The fixture is paired, checked at every tile target and compiled in `san` as `aligned_args` is.
+- `aligned_compound.c` ([#6056](https://github.com/buster14a/buster/issues/6056)): over-aligned compound literals (32–4096 bytes) across forms and contexts.
 - `builtins.c` ([#5565](https://github.com/buster14a/buster/issues/5565)): every supported ordinary builtin (`expect`,
   `clz`/`ctz` and 64-bit forms, `popcount` forms, `bswap16`/`32`/`64`, `rotateleft`/`rotateright`, `floor`/`ceil`,
   `inf`/`huge_val`/`inff`/`nanf`, `offsetof`, `va_list` and the `va_*` family, the supported `__atomic_*` and
@@ -223,8 +224,10 @@ Part of [the wavefront guide](wavefront.md).
   an operand of; `push_bytes` counts them, each statement expression being lowered has its extent and its count in a
   `WfStmtExprScope`, and the jump first pops down to the count at its label (`wf_goto_pop_cold`), a `return` to zero. A
   computed `goto` is refused when its function's labels are under different counts, which `buster-opt` compiles.
-  `wf_next_label_cold` finds the labels, for this and for the cleanups that a `goto` runs. A `break` or `continue` out of
-  a statement expression to a loop or `switch` around it is refused by both drivers ("not in loop").
+  `wf_next_label_cold` finds the labels, for this and for the cleanups that a `goto` runs. `stmt_expr_jump.c`
+  ([#6253](https://github.com/buster14a/buster/issues/6253)) breaks and continues out of statement expressions across
+  loops, switches, cleanups and variable-length arrays, keeping outer frames behind a sentinel and popping to the
+  target frame's pushed depth after any VLA release.
 - `stmt_expr_value.c` ([#6020](https://github.com/buster14a/buster/issues/6020)): a statement expression's value when
   its last statement holds a compound literal. `wf_stmt_end_cold` walks the block forward, for the lowering and for
   the typer: a `}` ends a statement only when its `{` opens a compound statement, which after a `)` takes an `if`,
