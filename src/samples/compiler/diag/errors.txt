@@ -328,7 +328,7 @@ va_arg_without_parentheses|expected an expression after '__builtin_va_arg'||int 
 nondeterministic_undeclared|use of undeclared identifier 'nowhere'||typedef int V __attribute__((vector_size(16))); V f(V w) { return __builtin_nondeterministic_value((nowhere, w)); }
 label_table_undeclared|use of undeclared identifier 'two'||void* f(int i) { static void* const to[3] = { &&one, two, &&one }; one: return to[i]; }
 label_table_with_object|initializer element is not a compile-time constant: it reads an object||int two; void* f(int i) { static void* const to[2] = { &&one, two }; one: return to[i]; }
-static_string_with_operator|unexpected '+' after '"..."'||int f(void) { static char s[] = "e" + 1; return s[0]; }
+static_string_with_operator|an array needs an initializer list, a string literal or a compound literal of its own type as its initializer||int f(void) { static char s[] = "e" + 1; return s[0]; }
 inlined_struct_returns_pointer|a returned value's type is incompatible with the function's structure or vector type||typedef struct { char c[12]; } R; static inline __attribute__((always_inline)) R g(R* p) { return p; } int k(R* p) { return g(p).c[1]; }
 struct_returns_pointer|a returned value's type is incompatible with the function's structure or vector type||typedef struct { char c[12]; } R; R f(R* p) { return p; }
 atomic_type_and_more|this parenthesized declarator of a local variable is not supported||int f(void) { _Atomic(int x) t = 1; return t; }
@@ -357,8 +357,8 @@ extension_for_empty_nested|unexpected ';' after '__extension__'||int f(int i) { 
 extension_for_statement|unexpected 'return' after '__extension__'||int f(int i) { for (__extension__ return 1; i < 3; i++) { } return i; }
 va_end_without_arguments|expected an expression after '__builtin_va_end'||int f(int x) { return x * __builtin_va_end + 1; }
 fetch_add_without_arguments|a builtin without its arguments|cc accepts, #5564|int f(int x) { return x * __atomic_fetch_add + 1; }
-array_string_with_operator|unexpected '+' after '"..."'||int f(void) { char s[4] = "abc" + 1; return s[0]; }
-array_string_incremented|unexpected '++' after '"..."'||int f(void) { char s[] = "abc" ++; return s[0]; }
+array_string_with_operator|an array needs an initializer list, a string literal or a compound literal of its own type as its initializer||int f(void) { char s[4] = "abc" + 1; return s[0]; }
+array_string_incremented|an array needs an initializer list, a string literal or a compound literal of its own type as its initializer||int f(void) { char s[] = "abc" ++; return s[0]; }
 vector_function_name_cast|a vector converts only to and from a vector or an integer of its size||typedef long long M __attribute__((vector_size(16))); M g(int); M f(void) { return (M)g; }
 array_of_void|an array of elements of incomplete type||union U { double v; void e[2]; }; double f(union U* u) { return u->v; }
 declaration_of_known_function_with_value|a function's parameter has no known type|cc accepts, #5564|int g(int, int); int f(int x) { long g(x, 8); return 0; }
