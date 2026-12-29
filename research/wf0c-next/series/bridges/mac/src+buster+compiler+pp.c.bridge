@@ -66,6 +66,120 @@ static WfHdrReplayPool* wf_hdr_pool_ensure_cold(WfEngine* eng)
     }
     return result;
 }
+@@@@ def:wf_pp_install_macro_hashed
+
+static inline __attribute__((always_inline)) void wf_pp_install_macro_hashed(
+    WfEngine* eng, uint32_t id, const WfMacro* m, bool is_new_ident,
+    const uint8_t* name, uint32_t len, uint32_t hash, WfT1Entry* t1e)
+{
+    bool done = false;
+    if (!(id == 0u || id >= BUSTER_WF_MAX_IDENTS))
+    {
+        wf_dm_touch(eng, id);
+        uint32_t mid = wf_mid_of(eng, id);
+        if (mid == 0u)
+        {
+            if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
+            {
+                (void)wf_grow_cold(eng, WF_TABLE_MACRO, eng->macro_count + 2u);
+            }
+            if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
+            {
+                wf_fail_cold(eng, "macro table capacity exceeded");
+                done = true;
+            }
+            else
+            {
+                mid = ++eng->macro_count;
+                eng->macro_of_ident[id] = (uint16_t)mid;
+                eng->macro_ident_id[mid] = id;
+            }
+        }
+        if (!done)
+        {
+            WfMacro mm = *m;
+            mm.ident_id = id;
+            mm.cached_gen = 0u;
+            mm.cached_mode = 0u;
+            mm.cached_need = 0u;
+            mm.cached_has_flt = 0u;
+            mm.cached_own = 0u;
+            if (mm.mac_kind == WF_MAC_EMPTY)
+            {
+                mm.flags |= BUSTER_WF_MAC_ALWAYS_PLAIN;
+            }
+            else if (mm.mac_kind == WF_MAC_SINGLE)
+            {
+                const uint8_t sk = mm.single_kind;
+                if (sk != WF_TOK_IDENT && !(sk >= WF_TOK_KW_FIRST && sk <= WF_TOK_KW_LAST) &&
+                    sk != WF_TOK_MACRO_IDENT && sk != WF_TOK_OTHER &&
+                    sk != WF_TOK_PP_EMPTY && sk != WF_TOK_PP_PLACEMARKER)
+                {
+                    mm.flags |= BUSTER_WF_MAC_ALWAYS_PLAIN;
+                }
+            }
+            eng->macros[mid] = mm;
+            wf_pp_sync_mac_fast(eng, mid, &mm);
+            eng->macro_pdep[mid] = 0u;
+            BUSTER_UNUSED(is_new_ident);
+            wf_pp_bump_macro_ver(eng, id);
+            eng->is_macro_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
+            eng->is_defined_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
+            eng->defined_bloom[wf_bloom_word(hash)] |= wf_bloom_mask(hash);
+            eng->has_macros = true;
+            eng->has_defines = true;
+            const bool has_line = ((mm.flags & BUSTER_WF_MAC_HAS_LINE) != 0u) ||
+                                  (eng->line_ident_id != 0u && id == eng->line_ident_id);
+            if (BUSTER_UNLIKELY((mm.flags & BUSTER_WF_MAC_HAS_LINE) != 0u))
+            {
+                eng->pp_has_line_macros = true;
+            }
+            if (BUSTER_UNLIKELY(eng->batch_ident_persist))
+            {
+                if (!has_line)
+                {
+                    done = true;
+                }
+                else
+                {
+                    eng->batch_has_dyn_line_override = true;
+                }
+            }
+            if (!done)
+            {
+                const uint8_t tk = eng->batch_ident_persist ? wf_kw_kind_for_eng(eng, id) : WF_TOK_MACRO_IDENT;
+                if (BUSTER_LIKELY(t1e != NULL))
+                {
+                    t1e->kind = tk;
+                    t1e->gen = (uint16_t)(eng->t1_gen | (has_line ? 0x8000u : 0u));
+                }
+                else if (len <= 8u)
+                {
+                    const uint64_t k8 = wf_load_key8_safe(name, len);
+                    wf_t1s_update_kind(eng, k8, hash, len, id, tk, has_line);
+                }
+                else if (len <= 24u)
+                {
+                    const __m256i vk = wf_load_key24_safe(name, len);
+                    const uint64_t h64 = wf_t1_hash24_ymm(vk);
+                    wf_t1_update_kind(eng, vk, h64, len, id, tk, has_line);
+                }
+                else if (len <= 56u)
+                {
+                    if (has_line)
+                    {
+                        wf_t1l_evict_zmm(eng, hash);
+                    }
+                    else
+                    {
+                        const __m512i vkl = _mm512_maskz_loadu_epi8((__mmask64)((UINT64_C(1) << len) - 1u), name);
+                        wf_t1l_install_zmm(eng, hash, vkl, id, tk);
+                    }
+                }
+            }
+        }
+    }
+}
 @@@@ def:wf_pp_keep_macro
 
 // Keeps a macro whose text was read for the next units of a batch. Its tokens stay where they are in the pool, and so do its plan's

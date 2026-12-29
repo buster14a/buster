@@ -1,3 +1,39 @@
+@@@@ def:wf_dm_define_now_cold
+
+// Does what a segment's definition or #undef says at once, where macros can't wait.
+BUSTER_WF_COLD
+static void wf_dm_define_now_cold(WfEngine* eng, uint32_t eff)
+{
+    const WfHdrMacEff* const me = &eng->hdr_pool->macs[eff];
+    const uint32_t id = me->id;
+    if (eng->macro_count + eng->dm->waits + 2u >= eng->macro_cap)
+    {
+        (void)wf_grow_cold(eng, WF_TABLE_MACRO, eng->macro_count + eng->dm->waits + 3u);
+    }
+    if (me->eff_kind == 0u)
+    {
+        wf_pp_undef_id(eng, id);
+    }
+    else if (eng->macro_count + eng->dm->waits + 2u >= eng->macro_cap)
+    {
+        wf_fail_cold(eng, "macro table capacity exceeded");
+    }
+    else
+    {
+        wf_dm_forget(eng, id);
+        (void)wf_dm_define_cold(eng, id, eff);
+        eng->is_macro_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
+        eng->is_defined_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
+        eng->has_macros = true;
+        eng->has_defines = true;
+        if (BUSTER_UNLIKELY(eng->pp_has_line_macros && wf_id_needs_dyn_line(eng, id, WF_TOK_MACRO_IDENT)))
+        {
+            eng->batch_has_dyn_line_override = true;
+            wf_caches_install_baked(eng, wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id], id, wf_kw_kind_for_eng(eng, id));
+        }
+        wf_pp_bump_macro_ver(eng, id);
+    }
+}
 @@@@ def:wf_hdr_pool_ensure_cold
 
 BUSTER_WF_COLD

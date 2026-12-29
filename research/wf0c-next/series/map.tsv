@@ -254,6 +254,7 @@ src/buster/compiler/demand.c	struct:WfDemand.tmp_words	bat=move
 src/buster/compiler/demand.c	struct:WfDemand.told	bat=gone
 src/buster/compiler/demand.c	struct:WfDemand.users	bat=head
 src/buster/compiler/demand.c	struct:WfDemand.uses	bat=head
+src/buster/compiler/demand.c	struct:WfDemand.waits	bat=gone
 src/buster/compiler/demand.c	struct:WfDemand.watch	bat=head
 src/buster/compiler/demand.c	struct:WfDemand.word_at	bat=head
 src/buster/compiler/demand.c	struct:WfDemand.word_count	bat=move
@@ -575,6 +576,7 @@ src/buster/compiler/engine.h	struct:WfEngine.link_log	mem=head
 src/buster/compiler/engine.h	struct:WfEngine.link_log_cap	mem=head
 src/buster/compiler/engine.h	struct:WfEngine.literal_prefix	mem=gone
 src/buster/compiler/engine.h	struct:WfEngine.macro_flat_dep	mac=gone
+src/buster/compiler/engine.h	struct:WfEngine.macro_waits	bat=head
 src/buster/compiler/engine.h	struct:WfEngine.main_ident_id	name=gone
 src/buster/compiler/engine.h	struct:WfEngine.main_tile	mem=head
 src/buster/compiler/engine.h	struct:WfEngine.memb_dirty_sets	mem=move
@@ -759,7 +761,7 @@ src/buster/compiler/intern.c	def:wf_baked_short	name=head
 src/buster/compiler/intern.c	def:wf_baked_short_places	name=bridge late=head
 src/buster/compiler/intern.c	def:wf_bloom_has	late=head
 src/buster/compiler/intern.c	def:wf_bloom_masks	late=head
-src/buster/compiler/intern.c	def:wf_def_commit_macro	mem=bridge mac=head
+src/buster/compiler/intern.c	def:wf_def_commit_macro	mem=bridge mac=bridge bat=head
 src/buster/compiler/intern.c	def:wf_define_absent_medium	name=gone
 src/buster/compiler/intern.c	def:wf_define_intern_impl	name=bridge late=head
 src/buster/compiler/intern.c	def:wf_emit_idx_zmm	name=move
@@ -1504,7 +1506,7 @@ src/buster/compiler/pp.c	def:cxx_on_one_line	cr=bridge mac=gone
 src/buster/compiler/pp.c	def:wf_batch_mac_hash	mac=gone
 src/buster/compiler/pp.c	def:wf_cond_hdr_advance_cold	cr=head
 src/buster/compiler/pp.c	def:wf_cond_hdr_try_cold	cr=bridge bat=head
-src/buster/compiler/pp.c	def:wf_dm_define_now_cold	mem=head
+src/buster/compiler/pp.c	def:wf_dm_define_now_cold	mem=bridge bat=head
 src/buster/compiler/pp.c	def:wf_dm_hand_over_cold	cr=bridge bat=head
 src/buster/compiler/pp.c	def:wf_dm_holds	bat=head
 src/buster/compiler/pp.c	def:wf_dm_run_cond_cold	bat=head
@@ -1544,7 +1546,8 @@ src/buster/compiler/pp.c	def:wf_hr_ensure_dep_files_cold	bat=head
 src/buster/compiler/pp.c	def:wf_hr_grow_arr_cold	bat=head
 src/buster/compiler/pp.c	def:wf_hr_grow_toks_cold	bat=head
 src/buster/compiler/pp.c	def:wf_ifx_cell	cond=gone
-src/buster/compiler/pp.c	def:wf_ifx_expand	late=head
+src/buster/compiler/pp.c	def:wf_ifx_expand	cond=bridge late=head
+src/buster/compiler/pp.c	def:wf_ifx_invoke	cond=head
 src/buster/compiler/pp.c	def:wf_ifx_join	cond=bridge late=head
 src/buster/compiler/pp.c	def:wf_ifx_one	cond=head
 src/buster/compiler/pp.c	def:wf_ifx_scalar_call	cond=gone
@@ -1635,6 +1638,7 @@ src/buster/compiler/pp.c	def:wf_pp_if_any_live_cold	mac=head
 src/buster/compiler/pp.c	def:wf_pp_if_call	cond=bridge late=head
 src/buster/compiler/pp.c	def:wf_pp_if_call_has_form	cond=head
 src/buster/compiler/pp.c	def:wf_pp_if_call_of	cond=head
+src/buster/compiler/pp.c	def:wf_pp_if_id_is_operand	cond=head
 src/buster/compiler/pp.c	def:wf_pp_if_learn_call_cold	cond=head
 src/buster/compiler/pp.c	def:wf_pp_if_lookup	late=head
 src/buster/compiler/pp.c	def:wf_pp_if_name_value	cond=bridge late=head
@@ -1643,7 +1647,7 @@ src/buster/compiler/pp.c	def:wf_pp_if_numbers	cond=head
 src/buster/compiler/pp.c	def:wf_pp_if_query_answer	cond=head
 src/buster/compiler/pp.c	def:wf_pp_if_unknown_query	cond=head
 src/buster/compiler/pp.c	def:wf_pp_init_sys_dirs_cold	inc=head
-src/buster/compiler/pp.c	def:wf_pp_install_macro_hashed	mem=bridge mac=head
+src/buster/compiler/pp.c	def:wf_pp_install_macro_hashed	mem=bridge mac=bridge bat=head
 src/buster/compiler/pp.c	def:wf_pp_is_uncalled	mac=head
 src/buster/compiler/pp.c	def:wf_pp_keep_defs	mac=head
 src/buster/compiler/pp.c	def:wf_pp_keep_macro	mac=bridge bat=head
@@ -2186,10 +2190,12 @@ src/tests/compiler/gates_driver.c	def:wf_dr_many_inlines	mem=head
 src/tests/compiler/gates_driver.c	def:wf_dr_mapped_rewrites	cr=head
 src/tests/compiler/gates_driver.c	def:wf_dr_named_tags	bat=head
 src/tests/compiler/gates_driver.c	def:wf_dr_nesting	fix=bridge mem=head
+src/tests/compiler/gates_driver.c	def:wf_dr_options	bat=head
 src/tests/compiler/gates_driver.c	def:wf_dr_pipe_names	name=head
 src/tests/compiler/gates_driver.c	def:wf_dr_same_headers	inc=head
 src/tests/compiler/gates_driver.c	def:wf_dr_trigraphs	cr=head
 src/tests/compiler/gates_driver.c	def:wf_dr_unity_names	mem=head
+src/tests/compiler/gates_driver.c	def:wf_dr_waiting_macros	bat=head
 src/tests/compiler/gates_driver.c	def:wf_dr_write_large_header	mem=head
 src/tests/compiler/gates_fixtures.c	data:wf_fx_batches	name=bridge bat=head
 src/tests/compiler/gates_opt.c	data:wf_opt_fallbacks	walk=head

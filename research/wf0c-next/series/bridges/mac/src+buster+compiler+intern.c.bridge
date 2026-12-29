@@ -1,0 +1,132 @@
+@@@@ def:wf_def_commit_macro
+
+// Shared SIMD macro-table commit helper for EMPTY, INT, and plain WF_MAC_LAZY (#5490 M3a/M3b).
+static inline __attribute__((always_inline)) void wf_def_commit_macro(
+    WfEngine* restrict eng, uint32_t id, uint32_t hash, const uint8_t* restrict name, uint32_t name_len,
+    uint32_t dkind, uint32_t va, uint32_t vb, uint32_t mid_hwm, bool track_dh)
+{
+    bool done = false;
+    uint32_t mid = 0u;
+    if (BUSTER_UNLIKELY(id == eng->defined_ident_id || id == eng->va_args_ident_id))
+    {
+        wf_fail_cold(eng, id == eng->defined_ident_id ? "'defined' cannot be used as a macro name"
+                                                      : "__VA_ARGS__ can only appear in the expansion of a C99 variadic macro");
+        done = true;
+    }
+    else
+    {
+        wf_dm_touch(eng, id);
+        mid = wf_mid_of(eng, id);
+    }
+    if (BUSTER_LIKELY(!done && mid == 0u))
+    {
+        if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
+        {
+            (void)wf_grow_cold(eng, WF_TABLE_MACRO, eng->macro_count + 2u);
+        }
+        if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
+        {
+            wf_fail_cold(eng, "macro table capacity exceeded");
+            done = true;
+        }
+        else
+        {
+            mid = eng->macro_count + 1u;
+            eng->macro_count = mid;
+            eng->macro_of_ident[id] = (uint16_t)mid;
+            eng->macro_ident_id[mid] = id;
+        }
+    }
+    else if (BUSTER_UNLIKELY(!done))
+    {
+        if (BUSTER_UNLIKELY(eng->pp_strict_ansi && !eng->pp_allow_redef && eng->macros[mid].mac_kind != WF_MAC_NONE))
+        {
+            wf_pp_check_redef_fast_cold(eng, mid, dkind, va, vb);
+        }
+        if (BUSTER_UNLIKELY(eng->failed))
+        {
+            done = true;
+        }
+        else if (BUSTER_UNLIKELY(eng->pp_strict_ansi && mid < BUSTER_WF_MAX_MACROS))
+        {
+            eng->macro_raw_span[mid] = 0u;
+        }
+    }
+    if (BUSTER_LIKELY(!done))
+    {
+        uint8_t* const mp = (uint8_t*)&eng->macros[mid];
+        uint64_t mf64 = 0u;
+        if (BUSTER_LIKELY(dkind != BUSTER_WF_DEF_KIND_LAZY))
+        {
+            const uint32_t is_int = (uint32_t)(dkind == BUSTER_WF_DEF_KIND_INT);
+            const uint64_t mw0 = (uint64_t)id | wf_def_mw0_hi[is_int];
+            const uint64_t mw1 = (uint64_t)va | ((uint64_t)(is_int << 2) << 32);
+            _mm_storeu_si128((__m128i*)mp, _mm_set_epi64x((long long)mw1, (long long)mw0));
+            _mm_storeu_si128((__m128i*)(mp + 16), _mm_setzero_si128());
+            _mm_storeu_si128((__m128i*)(mp + 32), _mm_set_epi64x(0LL, (long long)(int64_t)(int32_t)va));
+            const uint64_t mf_int = UINT64_C(2) | ((uint64_t)WF_TOK_INT << 8) | (UINT64_C(4) << 16) | ((uint64_t)va << 32);
+            mf64 = is_int != 0u ? mf_int : UINT64_C(1);
+        }
+        else
+        {
+            const uint64_t mw0 = (uint64_t)id | ((uint64_t)WF_MAC_LAZY << 32);
+            _mm_storeu_si128((__m128i*)mp, _mm_set_epi64x(0LL, (long long)mw0));
+            _mm_storeu_si128((__m128i*)(mp + 16), _mm_set_epi32(0, (int)vb, (int)va, 0));
+            _mm_storeu_si128((__m128i*)(mp + 32), _mm_setzero_si128());
+            mf64 = 0u;
+        }
+        if (BUSTER_UNLIKELY(((mid <= mid_hwm) | (id <= eng->snap_id_hwm)) != 0))
+        {
+            wf_def_note_mac_mut_cold(eng, mid, id);
+        }
+        memcpy(&eng->mac_fast[mid], &mf64, sizeof(mf64));
+        memcpy(&eng->mac_fast_id[id], &mf64, sizeof(mf64));
+        eng->macro_pdep[mid] = 0u;
+        if (track_dh)
+        {
+            uint64_t dh = 0u;
+            uint8_t eff_k = 1u;
+            uint32_t eff_a = 0u;
+            uint32_t eff_b = 0u;
+            if (dkind == BUSTER_WF_DEF_KIND_INT)
+            {
+                dh = (UINT64_C(0x2222000000000000) | ((uint64_t)WF_TOK_INT << 32) | (uint64_t)va) *
+                     UINT64_C(0x9e3779b97f4a7c15);
+                eff_k = 2u;
+                eff_a = (uint32_t)WF_TOK_INT;
+                eff_b = va;
+            }
+            else if (dkind == BUSTER_WF_DEF_KIND_EMPTY)
+            {
+                dh = UINT64_C(0x1111111111111111);
+            }
+            else
+            {
+                dh = wf_hash_bytes64(eng->src + va, vb);
+                eff_k = 3u;
+                eff_a = va;
+                eff_b = vb;
+            }
+            eng->macro_def_hash[mid] = dh;
+            if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+            {
+                wf_hdr_rec_mac_eff_cold(eng, id, name, name_len, eff_k, eff_a, eff_b, dh);
+            }
+        }
+        if (eng->pp_plans_noted || eng->hdr_pool == NULL)
+        {
+            if (BUSTER_LIKELY(!eng->pp_plans_noted))
+            {
+                eng->ident_mac_ver[id] += 1u;
+            }
+            else
+            {
+                wf_def_bump_mac_ver_cold(eng, id);
+            }
+        }
+        const uint64_t id_bit = UINT64_C(1) << (id & 63u);
+        eng->is_macro_bits[id >> 6] |= id_bit;
+        eng->is_defined_bits[id >> 6] |= id_bit;
+        eng->defined_bloom[wf_bloom_word(hash)] |= wf_bloom_mask(hash);
+    }
+}

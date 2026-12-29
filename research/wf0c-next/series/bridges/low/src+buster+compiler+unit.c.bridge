@@ -458,16 +458,18 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->enum_const_count = 0u;
     if (eng->rodata_used != 0u)
     {
-        memset(eng->rodata, 0, eng->rodata_used);
+        memset(eng->rodata, 0, eng->rodata_used < eng->rodata_cap ? eng->rodata_used : eng->rodata_cap);
     }
-    const uint32_t data_end = eng->data_used > eng->data_left ? eng->data_used : eng->data_left;
+    // An object that didn't fit is counted too: only as much as there is was written.
+    const uint32_t data_used = eng->data_used < eng->data_cap ? eng->data_used : eng->data_cap;
+    const uint32_t data_end = data_used > eng->data_left ? data_used : eng->data_left;
     if (data_end != 0u)
     {
         memset(eng->data_sec, 0, data_end);
     }
     if (eng->tdata_used != 0u)
     {
-        memset(eng->tdata, 0, eng->tdata_used);
+        memset(eng->tdata, 0, eng->tdata_used < eng->tdata_cap ? eng->tdata_used : eng->tdata_cap);
     }
     eng->text_used = 0u;
     eng->rodata_used = 0u;

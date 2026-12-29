@@ -32,7 +32,7 @@ The parts of lowering beside the expression walk:
 - **Scans over whole tables** look at a column, or at 16 rows at once.
 - Cold and warm functions that do run are no longer compiled for size.
 
-Three mistakes of main end here:
+Four mistakes of main end here:
 
 - `struct R { struct R m; }; void f(void) { struct R v = {0}; }` hung the
   compile behind the error, as the walk to an object's first scalar never
@@ -43,6 +43,10 @@ Three mistakes of main end here:
 - The reader of arrays of plain numbers writes as it reads, and what it had
   written when it gave up could stand in a gap of a batch's next object.
   Fixture: in the `driver` suite.
+- An initialized object larger than its section is refused, but the unit is
+  read again to find the error's line, and the reset cleared as much as the
+  object had asked for: `static char g[0x7fffff00] = { ; }` crashed the
+  compiler. Fixture: diag/errors.txt.
 
 Each step was compared with its base on the eight corpora and on generated
 programs. buster-opt's test asks wf_is_addr_taken_fast, the one function that

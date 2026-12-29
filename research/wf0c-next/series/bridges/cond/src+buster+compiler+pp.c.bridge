@@ -1,3 +1,184 @@
+@@@@ def:wf_ifx_expand
+
+// Expands toks[0..n) into out. keep_fn_names keeps a function-like macro's name that ends the run as a name, for an
+// argument's prescan; elsewhere such a name refuses the line, since the tokens after the run could invoke it.
+static bool wf_ifx_expand(WfIfx* x, const WfIfxTok* toks, uint32_t n, WfIfxTok* out, uint32_t* nout, bool keep_fn_names, uint32_t depth)
+{
+    WfEngine* const eng = x->eng;
+    bool ok = depth < BUSTER_WF_IFX_MAX_DEPTH;
+    uint32_t i = 0u;
+    while (ok && i < n)
+    {
+        const WfIfxTok t = toks[i];
+        if (t.kind != WF_IFX_ID)
+        {
+            ok = t.kind != WF_IFX_PARAM && t.kind != WF_IFX_PASTE && wf_ifx_push(out, nout, &t);
+            i += 1u;
+            continue;
+        }
+        if (t.tok == WF_IFX_SP_TABLE && t.id == eng->defined_ident_id)
+        {
+            int64_t v = 0;
+            uint32_t nx = i;
+            ok = !keep_fn_names && wf_ifx_defined(x, toks, n, i, &v, &nx);
+            const WfIfxTok nt = wf_ifx_num(v, false);
+            ok = ok && wf_ifx_push(out, nout, &nt);
+            i = nx;
+            continue;
+        }
+        // A name from the line or a paste is looked up here, where it is used; its hash goes to the records.
+        uint32_t id = t.id;
+        uint32_t hash = 0u;
+        const bool by_name = t.tok != WF_IFX_SP_TABLE;
+        const uint8_t* const name = by_name ? wf_ifx_spelling(x, &t) : NULL;
+        if (by_name)
+        {
+            id = eng->has_defines ? wf_lookup_ident_bloom_hit(eng, name, t.u.s.len, &hash) : 0u;
+            if (hash == 0u)
+            {
+                hash = t.u.s.len <= 24u ? wf_hash_24_u32(name, t.u.s.len) : wf_hash_long(name, t.u.s.len);
+            }
+        }
+        ok = id == 0u || (!wf_pp_is_active_query_id(eng, id) && id != eng->defined_ident_id);
+        if (!ok)
+        {
+            break;
+        }
+        const bool is_mac = id != 0u && id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
+        const uint32_t mid = is_mac ? wf_mid_of(eng, id) : 0u;
+        WfIfxTok zero = wf_ifx_num(0, false);
+        if (mid == 0u)
+        {
+            // Not a macro: 0, unless defined some other way (a builtin name), which the general evaluator decides.
+            ok = !wf_pp_id_is_defined(eng, id);
+            if (ok && BUSTER_UNLIKELY(eng->hdr_rec_active))
+            {
+                if (by_name)
+                {
+                    wf_hdr_rec_dep_cold(eng, name, t.u.s.len, hash, 0u, 0u);
+                }
+                else
+                {
+                    wf_hdr_rec_dep_id_cold(eng, id, 0u, 0u);
+                }
+            }
+            ok = ok && wf_ifx_push(out, nout, &zero);
+            i += 1u;
+            continue;
+        }
+        const WfMacro* m = &eng->macros[mid];
+        if (wf_ifx_hidden(x, mid))
+        {
+            if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+            {
+                wf_hdr_rec_use_macro_cold(eng, mid);
+            }
+            ok = wf_ifx_push(out, nout, &zero);
+            i += 1u;
+            continue;
+        }
+        // An object-like macro whose body is a plain integer carries its value (BUSTER_WF_MAC_HAS_INT), even while
+        // its body waits unparsed (WF_MAC_LAZY); other lazy macros are parsed as wf_pp_get_macro does.
+        const bool int_val = (m->flags & BUSTER_WF_MAC_HAS_INT) != 0u && m->mac_kind != WF_MAC_FUNC &&
+                             (m->mac_kind != WF_MAC_SINGLE || m->single_kind == WF_TOK_INT);
+        if (!int_val && m->mac_kind == WF_MAC_LAZY)
+        {
+            wf_pp_materialize_macro_cold(eng, mid);
+            m = &eng->macros[mid];
+        }
+        if (int_val || m->mac_kind == WF_MAC_SINGLE)
+        {
+            if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+            {
+                if (int_val && by_name)
+                {
+                    wf_hdr_rec_dep_cold(eng, name, t.u.s.len, hash, 1u, eng->macro_def_hash[mid]);
+                }
+                else
+                {
+                    wf_hdr_rec_use_macro_cold(eng, mid);
+                }
+            }
+            if (int_val)
+            {
+                zero.u.val = m->const_int_val;
+                ok = wf_ifx_push(out, nout, &zero);
+            }
+            else
+            {
+                WfIfxTok bt;
+                ok = wf_ifx_from_pp(eng, m->single_kind, 0u, m->single_data, &bt) && bt.kind != WF_IFX_PARAM && bt.kind != WF_IFX_PASTE &&
+                     x->nhide < BUSTER_WF_IFX_MAX_DEPTH;
+                if (ok)
+                {
+                    x->hide[x->nhide++] = mid;
+                    ok = wf_ifx_expand(x, &bt, 1u, out, nout, keep_fn_names, depth + 1u);
+                    x->nhide -= 1u;
+                }
+            }
+            i += 1u;
+            continue;
+        }
+        if (m->mac_kind == WF_MAC_OBJECT)
+        {
+            if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+            {
+                wf_hdr_rec_use_macro_cold(eng, mid);
+            }
+            const uint32_t first = m->tok_start;
+            const uint32_t count = m->tok_count; // m isn't read behind the expansion, which can move the table
+            WfIfxTok* const body = count <= BUSTER_WF_IFX_MAX_TOKS ? wf_ifx_take(x, count) : NULL;
+            ok = body != NULL && x->nhide < BUSTER_WF_IFX_MAX_DEPTH;
+            for (uint32_t b = 0u; ok && b < count; b += 1u)
+            {
+                const uint32_t ti = first + b;
+                ok = wf_ifx_from_pp(eng, eng->pp_tok_kind[ti], eng->pp_tok_flags[ti], eng->pp_tok_data[ti], &body[b]) &&
+                     body[b].kind != WF_IFX_PARAM && body[b].kind != WF_IFX_PASTE;
+            }
+            if (ok)
+            {
+                x->hide[x->nhide++] = mid;
+                ok = wf_ifx_expand(x, body, count, out, nout, keep_fn_names, depth + 1u);
+                x->nhide -= 1u;
+            }
+            if (body != NULL)
+            {
+                wf_ifx_give(x, count);
+            }
+            i += 1u;
+            continue;
+        }
+        if (m->mac_kind == WF_MAC_FUNC)
+        {
+            const bool called = i + 1u < n && toks[i + 1u].kind == WF_IFX_OP && toks[i + 1u].tok == WF_TOK_LPAREN;
+            if (called)
+            {
+                uint32_t nx = i;
+                ok = wf_ifx_invoke(x, mid, toks, n, i, out, nout, depth, &nx);
+                i = nx;
+            }
+            else if (i + 1u < n)
+            {
+                // A function-like name not followed by '(' is a name: 0.
+                if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+                {
+                    wf_hdr_rec_use_macro_cold(eng, mid);
+                }
+                ok = wf_ifx_push(out, nout, &zero);
+                i += 1u;
+            }
+            else
+            {
+                // It ends the run: kept for an argument's prescan, refused elsewhere.
+                ok = keep_fn_names && wf_ifx_push(out, nout, &t);
+                i += 1u;
+            }
+            continue;
+        }
+        ok = false;
+    }
+    return ok;
+}
 @@@@ def:wf_ifx_join
 
 // An alternating sequence of identifiers and ##, including unexpanded
@@ -147,12 +328,13 @@ static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, ui
         bool direct = false;
         if (ok)
         {
-            WfMacro* const m = &eng->macros[mid];
+            const WfMacro* m = &eng->macros[mid];
             const bool int_val = (m->flags & BUSTER_WF_MAC_HAS_INT) != 0u && m->mac_kind != WF_MAC_FUNC &&
                                  (m->mac_kind != WF_MAC_SINGLE || m->single_kind == WF_TOK_INT);
             if (!int_val && m->mac_kind == WF_MAC_LAZY)
             {
                 wf_pp_materialize_macro_cold(eng, mid);
+                m = &eng->macros[mid];
             }
             if (m->mac_kind == WF_MAC_FUNC)
             {
