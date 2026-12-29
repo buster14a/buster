@@ -21895,6 +21895,21 @@ static __attribute__((noinline)) void wf_pp_plan_hide(WfPpPlan* p, uint32_t firs
     }
 }
 
+// Token `at` is what a chain of `##` made while the plan is written. It is read again, and a macro's name replaced: that is not the plan's work.
+// The name may become a macro's later, so the plan depends on it.
+static inline __attribute__((always_inline)) void wf_pp_plan_made(WfPpPlan* p, uint32_t at)
+{
+    const uint8_t kind = p->kind[at];
+    if (kind != WF_TOK_PP_PARAM)
+    {
+        const bool is_name = kind == WF_TOK_IDENT || (kind >= WF_TOK_KW_FIRST && kind <= WF_TOK_KW_LAST);
+        p->ok = !wf_pp_paste_ends_plan(p->eng, kind, p->data[at]);
+        p->deps[p->dep_count] = p->data[at];
+        p->dep_count += is_name ? 1u : 0u;
+        p->ok &= p->dep_count <= BUSTER_WF_PP_PLAN_DEPS;
+    }
+}
+
 // Makes one token of each two around a `##` among tokens [first, count) that are known now. A parameter's are when the plan is used.
 BUSTER_WF_WARM_FE
 static __attribute__((noinline)) void wf_pp_plan_paste(WfPpPlan* p, uint32_t first)
@@ -21911,8 +21926,11 @@ static __attribute__((noinline)) void wf_pp_plan_paste(WfPpPlan* p, uint32_t fir
         const uint8_t kind = p->kind[from];
         if (!paste)
         {
-            // What was made is read again, and a macro's name replaced. Nothing is left of a chain without tokens.
-            p->ok = !(made && p->kind[to - 1u] != WF_TOK_PP_PARAM && wf_pp_paste_ends_plan(eng, p->kind[to - 1u], p->data[to - 1u]));
+            if (made)
+            {
+                wf_pp_plan_made(p, to - 1u);
+            }
+            // Nothing is left of a chain without tokens.
             to -= to != first && p->kind[to - 1u] == WF_TOK_PP_PLACEMARKER ? 1u : 0u;
             p->kind[to] = kind;
             p->len[to] = p->len[i];
@@ -21955,7 +21973,8 @@ static __attribute__((noinline)) void wf_pp_plan_paste(WfPpPlan* p, uint32_t fir
                 uint32_t rd = 0u;
                 p->ok = wf_pp_paste_pair_fast(eng, with, p->len[left], p->data[left], kind, p->len[from], p->data[from], &rk, &rl, &rd) &&
                         rk != WF_TOK_OTHER && rk != WF_TOK_PP_EMPTY && rk != WF_TOK_PP_NUMBER && rk != WF_TOK_PP_PLACEMARKER;
-                p->kind[left] = rk;
+                // A macro's name is a name like others while the chain goes on. In a plan the other kind is __LINE__ and its like.
+                p->kind[left] = rk == WF_TOK_MACRO_IDENT ? wf_pp_base_kind_for_eng(eng, rd) : rk;
                 p->len[left] = rl;
                 p->data[left] = rd;
                 made = true;
@@ -21980,9 +21999,11 @@ static __attribute__((noinline)) void wf_pp_plan_paste(WfPpPlan* p, uint32_t fir
     }
     if (p->ok && to != first)
     {
-        const uint8_t last = p->kind[to - 1u];
-        p->ok = !(made && last != WF_TOK_PP_PARAM && wf_pp_paste_ends_plan(eng, last, p->data[to - 1u]));
-        to -= last == WF_TOK_PP_PLACEMARKER ? 1u : 0u;
+        if (made)
+        {
+            wf_pp_plan_made(p, to - 1u);
+        }
+        to -= p->kind[to - 1u] == WF_TOK_PP_PLACEMARKER ? 1u : 0u;
     }
     p->count = to;
 }
@@ -23935,6 +23956,7 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
     uint32_t pc = *io_pc;
     uint32_t on = *io_on;
     bool have_cur = false;
+    bool replaced = false; // the token is as an argument's replacement has left it: a macro's name there is one that nothing replaces any more
     uint8_t ck = 0u, cl = 0u;
     uint32_t cd = 0u;
     bool ok = !(BUSTER_UNLIKELY((pay & BUSTER_WF_BC_PASTE_FILLED) != 0u) && wf_pp_paste_edge_is_empty_cold(sa, bc + pc, nop));
@@ -23966,7 +23988,9 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
             {
                 continue;
             }
+            const bool done = is_exp_arg && !arg_body;
             uint8_t k0 = ak_p[as];
+            const bool first_done = done && k0 != WF_TOK_MACRO_IDENT;
             uint32_t d0 = ad_p[as];
             if (k0 == WF_TOK_PP_NUMBER)
             {
@@ -23983,6 +24007,7 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                 cl = 0u;
                 cd = d0;
                 have_cur = true;
+                replaced = first_done;
             }
             else
             {
@@ -24007,6 +24032,7 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                     cl = pl;
                     cd = pd;
                 }
+                replaced = false;
             }
             if (ae - as > 1u)
             {
@@ -24044,6 +24070,7 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                     ok = false;
                     break;
                 }
+                replaced = done && kl != WF_TOK_MACRO_IDENT;
                 if (kl == WF_TOK_MACRO_IDENT)
                 {
                     kl = wf_pp_base_kind_for_eng(eng, dl);
@@ -24081,6 +24108,7 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                 cl = rl;
                 cd = rd;
                 have_cur = true;
+                replaced = false;
             }
             else
             {
@@ -24105,6 +24133,7 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                     cl = pl;
                     cd = pd;
                 }
+                replaced = false;
             }
         }
     }
@@ -24131,16 +24160,16 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                 {
                     ck = wf_pp_base_kind_for_eng(eng, cd);
                 }
-                else if (wf_pp_is_active_id(ctx, cd) || ctx->active_cnt + hides >= 16u)
+                else if (!replaced && (wf_pp_is_active_id(ctx, cd) || ctx->active_cnt + hides >= 16u))
                 {
                     ok = false;
                 }
                 else
                 {
                     const WfMacro* const pm = wf_pp_get_macro(eng, pmid);
-                    if (pm->mac_kind == WF_MAC_FUNC)
+                    if (pm->mac_kind == WF_MAC_FUNC || replaced)
                     {
-                        ok = !wf_pp_plan_may_open(sa, bks, bc, bc_len, pc, src_k, next_i, src_end);
+                        ok = pm->mac_kind != WF_MAC_FUNC || !wf_pp_plan_may_open(sa, bks, bc, bc_len, pc, src_k, next_i, src_end);
                         ck = wf_pp_base_kind_for_eng(eng, cd);
                     }
                     else
@@ -26108,7 +26137,13 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
         const uint32_t half = eng->pp_work_cap / 2u;
         const uint32_t seg_cap = half / 2u;
         WfPpTok* const seg_in = eng->pp_work_in + half;
+        // The last place whose line was asked for. That can be one in an #if further down, which is evaluated before the tokens in front of it are
+        // expanded: no token here may be taken for one behind that.
         uint32_t last_soff = eng->inc_stack[eng->inc_depth].line_off;
+        if (eng->lex_run_count != 0u && last_soff > eng->lex_runs[0].place)
+        {
+            last_soff = eng->lex_runs[0].place;
+        }
         if (last_soff < eng->cur_src_start || last_soff > eng->cur_src_end)
         {
             last_soff = eng->cur_src_start;

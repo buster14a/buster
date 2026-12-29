@@ -1800,7 +1800,9 @@ static void wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
                 }
                 else if (t == WF_TOK_KW_ATTRIBUTE)
                 {
+                    const uint32_t from = p;
                     p = wf_dm_attribute_cold(s, p + 1u, e);
+                    wf_dm_tags_cold(s, from, p);
                 }
                 else if (t == WF_TOK_IDENT)
                 {
@@ -1843,11 +1845,16 @@ static void wf_dm_item_cold(WfDmScan* s, uint32_t i, uint32_t e, bool body)
                 }
                 else if (t == WF_TOK_LPAREN || t == WF_TOK_LBRACKET)
                 {
+                    // A tag that is named in a bound is declared there, as in `int a[sizeof(struct s*)]`. One in a parameter list is not known behind it.
+                    const uint32_t from = p;
                     p = wf_dm_group_end(k, s->at, p, e);
+                    wf_dm_tags_cold(s, from, t == WF_TOK_LBRACKET ? p : from);
                 }
                 else if (t == WF_TOK_KW_ATTRIBUTE)
                 {
+                    const uint32_t from = p;
                     p = wf_dm_attribute_cold(s, p + 1u, e);
+                    wf_dm_tags_cold(s, from, p);
                 }
                 else if (t == WF_TOK_KW_ASM && p + 1u < e && k[p + 1u] == WF_TOK_LPAREN)
                 {
@@ -1948,6 +1955,8 @@ static inline uint32_t wf_dm_plain_item(const uint8_t* k, const WfDmMarks* marks
     const uint64_t groups = (closes << 1) - opens;
     const uint64_t behind = _pdep_u64(_pext_u64(first, opens), closes);
     const uint64_t lists = (behind << 1) - (first & opens);
+    // A tag that an attribute names is declared there: wf_dm_item_cold enters it.
+    const uint64_t tags = (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8((char)WF_TOK_KW_STRUCT)), _mm512_set1_epi8(3)) & lists;
     const uint64_t others = opens & ~first;
     const uint64_t second = _blsr_u64(others);
     const uint64_t left = outer & ~groups & ~attribute & ~semi;
@@ -1967,7 +1976,7 @@ static inline uint32_t wf_dm_plain_item(const uint8_t* k, const WfDmMarks* marks
     const bool shape = others == 0u ? true
                        : second == 0u ? (declared << 1) == others
                                       : _blsr_u64(second) == 0u && second == lone << 2 && ((closes >> 1) & lone) != 0u && last < lone;
-    const bool ok = semi != 0u && odd == 0u && shape && (declared & names) != 0u && (typed & (typed - 1u)) == 0u && (types != 0u) != (typed != 0u) &&
+    const bool ok = semi != 0u && (odd | tags) == 0u && shape && (declared & names) != 0u && (typed & (typed - 1u)) == 0u && (types != 0u) != (typed != 0u) &&
                     ((types | typed | storage) & ~(stars - 1u)) == 0u;
     *name = i + (uint32_t)_tzcnt_u64(declared);
     *waits = others != 0u || typedefs != 0u || (externs != 0u && storage == externs);
