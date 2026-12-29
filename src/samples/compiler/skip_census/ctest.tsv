@@ -26,6 +26,6 @@ enum_stall	0	refuse	enum list loop made no progress and skipped a token; fails w
 kr_param_stall	0	refuse	K&R parameter list loop made no progress and skipped a token; fails with a diagnostic
 call_arg_stall	0	refuse	call argument evaluation consumed no token and skipped one; fails with a diagnostic
 extension_tok	0	inert	GNU __extension__ prefix inside declarations and expressions; no code effect
-attr_tok	64386	handled	attribute/alignas sequence consumed by wf_skip_attr_cold; known attributes are applied or refused, advisory ones ignored
+attr_tok	64380	handled	attribute/alignas sequence consumed by wf_skip_attr_cold; known attributes are applied or refused, advisory ones ignored
 asm_tok	1870	handled	GNU asm rename sequence consumed by wf_parse_asm_rename_cold; sets the symbol's asm name or fails
 init_excess	0	inert	excess values in braces skipped like clang; those past the array, the members or the scalar are discarded
