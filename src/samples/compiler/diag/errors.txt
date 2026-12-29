@@ -718,3 +718,22 @@ atomic_signal_fence_missing_operand|expected an expression after '('||void f(voi
 member_dot_non_ident_rparen|unexpected ')' after '.'||struct S { int a; }; void g(void*); void f(struct S s) { g(&s.); }
 member_dot_non_ident_dot|unexpected '.' after '.'||struct S { int a; }; int f(struct S s) { return s..a; }
 member_arrow_non_ident_rparen|unexpected ')' after '->'||struct S { int a; }; void g(void*); void f(struct S* p) { g(&p->); }
+# Shared and malformed assembler labels (#6659).
+asm_label_empty|cannot use an empty string literal in 'asm'||extern int f(void) __asm__(""); int g(void) { return f(); }
+asm_label_nul|cannot use an empty string literal in 'asm'|clang accepts at syntax-only|extern int f(void) __asm__("\0"); int g(void) { return f(); }
+asm_label_no_string|expected string literal in 'asm'||extern int f(void) __asm__(); int g(void) { return f(); }
+asm_label_int|expected string literal in 'asm'||extern int f(void) __asm__(123); int g(void) { return f(); }
+asm_label_wide|cannot use wide or unicode string literal in 'asm'||extern int f(void) __asm__(L"foo"); int g(void) { return f(); }
+asm_label_u8|cannot use wide or unicode string literal in 'asm'||extern int f(void) __asm__(u8"foo"); int g(void) { return f(); }
+asm_label_conflict|has a conflicting asm label||extern int f(void) __asm__("a"); extern int f(void) __asm__("b"); int g(void) { return f(); }
+asm_label_conflict_block|has a conflicting asm label||extern int f(void) __asm__("a"); int g(void) { extern int f(void) __asm__("b"); return f(); }
+asm_label_on_fn_def|cannot apply an asm label to a function definition||int f(void) __asm__("g") { return 1; }
+asm_label_two_fn_defs|two definitions share this assembler name|clang checks at codegen|int foo(void) { return 1; }\nint bar(void) __asm__("foo");\nint bar(void) { return 2; }
+asm_label_two_obj_defs|two definitions share this assembler name|clang checks at codegen|int foo = 1;\nint bar __asm__("foo") = 2;
+asm_label_two_static_defs|two definitions share this assembler name|clang checks at codegen|static int a __asm__("x") = 1;\nstatic int b __asm__("x") = 2;\nint f(void) { return a + b; }
+asm_label_tls_mismatch|declared both thread-local and not thread-local|clang accepts invalid ELF|extern __thread int a;\nextern int b __asm__("a");\nint f(void) { return a + b; }
+asm_label_call_def_obj|a call names an object in this unit|clang accepts invalid ELF|int a = 1;\nextern int b(void) __asm__("a");\nint f(void) { return a + b(); }
+asm_label_obj_named_strlen|an object has the name of a library function|clang accepts at syntax-only|int d __asm__("strlen") = 5;\nunsigned long f(const char* s) { return __builtin_strlen(s); }
+asm_label_shared_strlen_ok|ok||unsigned long strlen(const char*);\nunsigned long other(const char*) __asm__("strlen");\nunsigned long f(const char* s) { return other(s) + strlen(s); }
+asm_label_shared_strlen_obj_ok|ok||extern unsigned long strlen(const char*);\nextern int d __asm__("strlen");\nint g(void) { return d; }\nunsigned long f(const char* s) { return strlen(s); }
+asm_label_shared_builtin_obj_ok|ok||extern int d __asm__("strlen");\nint g(void) { return d; }\nunsigned long f(const char* s) { return __builtin_strlen(s); }

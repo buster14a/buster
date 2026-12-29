@@ -4014,32 +4014,70 @@ static uint32_t wf_read_asm_label_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
             const uint8_t pd = pdepths[p];
             p += 1u;
             const uint32_t end_p = wf_find_rparen_depth(tile->rparen_mask, pdepths, p, limit, pd);
-            uint8_t abuf[1024];
-            uint32_t total = 0u;
-            while (p < end_p)
+            if (end_p >= limit || kinds[end_p] != WF_TOK_RPAREN)
             {
-                if (kinds[p] == WF_TOK_STR)
+                wf_fail_cold(eng, "unclosed '(' in 'asm'");
+            }
+            else
+            {
+                uint8_t abuf[1024];
+                uint32_t total = 0u;
+                bool has_str = false;
+                bool bad = false;
+                while (p < end_p && !bad)
                 {
-                    const uint32_t d = datas[p];
-                    const uint32_t rl = (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
-                    const uint32_t slen = rl >= 2u ? rl - 2u : 0u;
-                    if (BUSTER_LIKELY(total + slen + 2u <= sizeof(abuf)))
+                    if (kinds[p] == WF_TOK_STR)
                     {
-                        total += wf_unescape_str_cold(eng, eng->src + d + 1u, slen, abuf + total);
+                        has_str = true;
+                        const uint32_t d = datas[p];
+                        if (BUSTER_UNLIKELY(wf_str_lit_prefix(eng, d) != 0u))
+                        {
+                            wf_fail_cold(eng, "cannot use wide or unicode string literal in 'asm'");
+                            bad = true;
+                        }
+                        else
+                        {
+                            const uint32_t rl = (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
+                            const uint32_t slen = rl >= 2u ? rl - 2u : 0u;
+                            if (BUSTER_LIKELY(total + slen + 2u <= sizeof(abuf)))
+                            {
+                                total += wf_unescape_str_cold(eng, eng->src + d + 1u, slen, abuf + total);
+                            }
+                            else
+                            {
+                                wf_fail_cold(eng, "asm rename string capacity exceeded");
+                                bad = true;
+                            }
+                        }
                     }
                     else
                     {
-                        wf_fail_cold(eng, "asm rename string capacity exceeded");
-                        break;
+                        wf_fail_cold(eng, "expected string literal in 'asm'");
+                        bad = true;
+                    }
+                    p += 1u;
+                }
+                if (!bad)
+                {
+                    if (!has_str)
+                    {
+                        wf_fail_cold(eng, "expected string literal in 'asm'");
+                    }
+                    else if (total == 0u || abuf[0] == 0u)
+                    {
+                        wf_fail_cold(eng, "cannot use an empty string literal in 'asm'");
+                    }
+                    else
+                    {
+                        result = wf_pool_label_cold(eng, abuf, total);
                     }
                 }
-                p += 1u;
-            }
-            if (total > 0u)
-            {
-                result = wf_pool_label_cold(eng, abuf, total);
             }
             p = end_p < limit ? end_p + 1u : limit;
+        }
+        else
+        {
+            wf_fail_cold(eng, "expected '(' after 'asm'");
         }
         *pos_io = p;
     }
@@ -4049,6 +4087,30 @@ static uint32_t wf_read_asm_label_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
     return result;
 }
 
+// Whether IDENT_ID already has a definition in this unit (in syms, deferred inlines, or captured opt functions).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_ident_has_def_cold(const WfEngine* eng, uint32_t ident_id)
+{
+    const uint32_t si = eng->ident_sym_idx[ident_id];
+    bool defined = si != 0u && eng->syms[si].shndx != SHN_UNDEF;
+    const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
+    for (uint32_t di = 0u; !defined && defs != NULL && di < eng->inl_def_count; di += 1u)
+    {
+        defined = defs[di].name_id == ident_id;
+    }
+#if BUSTER_WF_OPT
+    if (!defined && eng->opt != NULL)
+    {
+        const WfOptUnitStore* const s = &eng->opt->store;
+        for (uint32_t fi = 0u; !defined && fi < s->fn_count; fi += 1u)
+        {
+            defined = s->fns[fi].name_id == ident_id;
+        }
+    }
+#endif
+    return defined;
+}
+
 // Reads the asm label of the function or object IDENT_ID, which has linkage: every declaration of it has the label's name.
 BUSTER_WF_PRESERVE_COLD
 static void wf_parse_asm_rename_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t ident_id)
@@ -4056,11 +4118,22 @@ static void wf_parse_asm_rename_cold(WfEngine* eng, uint32_t* pos_io, uint32_t l
     const uint32_t label = wf_read_asm_label_cold(eng, pos_io, limit);
     if (label != 0u && ident_id != 0u && ident_id < BUSTER_WF_MAX_IDENTS)
     {
-        wf_set_asm_off(eng, ident_id, label);
-        const uint32_t si = eng->ident_sym_idx[ident_id];
-        if (si != 0u)
+        const uint32_t prev = eng->ident_asm_off[ident_id];
+        if (prev != 0u)
         {
-            eng->syms[si].name_off = label;
+            if (strcmp((const char*)eng->str_pool + prev, (const char*)eng->str_pool + label) != 0)
+            {
+                wf_fail_ident_cold(eng, ident_id, " has a conflicting asm label");
+            }
+        }
+        else if (!wf_ident_has_def_cold(eng, ident_id))
+        {
+            wf_set_asm_off(eng, ident_id, label);
+            const uint32_t si = eng->ident_sym_idx[ident_id];
+            if (si != 0u)
+            {
+                eng->syms[si].name_off = label;
+            }
         }
     }
 }

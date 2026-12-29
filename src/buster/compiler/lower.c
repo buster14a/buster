@@ -37991,12 +37991,18 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         p = item_end;
                     }
 
+                    bool trailing_asm_on_def = false;
                     if (BUSTER_UNLIKELY(kinds[p] != WF_TOK_LBRACE && kinds[p] != WF_TOK_SEMI && kinds[p] != WF_TOK_COMMA))
                     {
                         if (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM || kinds[p] == WF_TOK_KW_EXTENSION)
                         {
+                            const uint32_t meta_s = p;
                             p = wf_apply_trailing_meta_cold(eng, p, count, name_id);
                             fn_linkage_bits |= wf_decl_attr_bits(eng);
+                            for (uint32_t mp = meta_s; mp < p && !trailing_asm_on_def; mp += 1u)
+                            {
+                                trailing_asm_on_def = kinds[mp] == WF_TOK_KW_ASM && tile->paren_depth[mp] == 0u;
+                            }
                         }
                         if (kinds[p] != WF_TOK_LBRACE && kinds[p] != WF_TOK_SEMI && kinds[p] != WF_TOK_COMMA &&
                             wf_can_start_type(eng, kinds[p], datas[p]))
@@ -38013,6 +38019,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             record_sig = kr_rs;
                             kr_definition = true;
                             wf_expect(eng, p < count && kinds[p] == WF_TOK_LBRACE, p);
+                        }
+                        if (BUSTER_UNLIKELY(trailing_asm_on_def && (kinds[p] == WF_TOK_LBRACE || kr_definition)))
+                        {
+                            wf_fail_cold(eng, "cannot apply an asm label to a function definition");
                         }
                     }
                     if (BUSTER_UNLIKELY(names_alone && (kinds[p] == WF_TOK_SEMI || kinds[p] == WF_TOK_COMMA)))
@@ -38596,13 +38606,78 @@ static inline __attribute__((always_inline)) uint32_t wf_inl_ht_find(
     return found;
 }
 
+// Whether an undefined asm-renamed (or library builtin) symbol in eng->syms references the ELF linker name of ID (#6659).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_asm_undef_names_cold(const WfEngine* eng, uint32_t id)
+{
+    uint32_t len = 0u;
+    const char* const name = wf_ident_elf_name_cold(eng, id, &len);
+    bool found = false;
+    for (uint32_t si = 1u; !found && name != NULL && len != 0u && si < eng->sym_count; si += 1u)
+    {
+        const WfObjSym* const s = &eng->syms[si];
+        if (s->shndx == SHN_UNDEF && (s->name_off & BUSTER_WF_IDENT_SRC_BIT) == 0u)
+        {
+            uint32_t slen = 0u;
+            const char* const sname = wf_sym_name_cold(eng, si, &slen);
+            if (sname != NULL && slen == len && memcmp(sname, name, len) == 0)
+            {
+                const uint8_t stype = wf_sym_type(s);
+                bool used = stype == STT_NOTYPE || stype == STT_FUNC;
+                for (uint32_t ri = 0u; !used && ri < eng->reloc_count; ri += 1u)
+                {
+                    used = eng->relocs[ri].sym_idx == si;
+                }
+                for (uint32_t ri = 0u; !used && ri < eng->data_reloc_count; ri += 1u)
+                {
+                    used = eng->data_relocs[ri].sym_idx == si;
+                }
+                for (uint32_t ri = 0u; !used && ri < eng->init_other.reloc_count; ri += 1u)
+                {
+                    used = eng->init_other.relocs[ri].sym_idx == si;
+                }
+                found = used;
+            }
+        }
+    }
+    return found;
+}
+
+// Names deferred static/inline functions whose ELF linker name is referenced via another identifier's __asm__ label (#6659).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_name_asm_referenced_inlines_cold(WfEngine* eng)
+{
+    bool any_asm_undef = false;
+    for (uint32_t si = 1u; !any_asm_undef && si < eng->sym_count; si += 1u)
+    {
+        any_asm_undef = eng->syms[si].shndx == SHN_UNDEF && (eng->syms[si].name_off & BUSTER_WF_IDENT_SRC_BIT) == 0u;
+    }
+    bool named = false;
+    if (any_asm_undef)
+    {
+        const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
+        for (uint32_t di = 0u; di < eng->inl_def_count; di += 1u)
+        {
+            const uint32_t tid = defs[di].name_id;
+            if (!defs[di].emitted && eng->ident_sym_idx[tid] == 0u &&
+                ((defs[di].inl_flags & BUSTER_WF_INL_C99_ONLY) == 0u || wf_bind_fn_needs_extdef(eng->binds[tid])) &&
+                wf_asm_undef_names_cold(eng, tid))
+            {
+                wf_name_deferred_fn_cold(eng, tid);
+                named = true;
+            }
+        }
+    }
+    return named;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_referenced_inlines_cold(WfEngine* eng)
 {
     WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
     bool any_work = defs != NULL && eng->inl_def_count != 0u;
     if (any_work && !eng->inl_has_nonstatic && eng->sym_dirty_count <= 2048u && eng->redeclared_count == 0u &&
-        eng->sym_alias_count == 0u && eng->keep_fn_count == 0u && eng->dead_name_count == 0u)
+        eng->sym_alias_count == 0u && eng->keep_fn_count == 0u && eng->dead_name_count == 0u && !eng->has_asm_renames)
     {
         // Fast-exit when every deferred inline is static and no undefined static function exists in sym_dirty_ids (#6506).
         any_work = false;
@@ -38643,6 +38718,10 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                     wf_name_deferred_fn_cold(eng, tid);
                 }
             }
+        }
+        if (BUSTER_UNLIKELY(eng->has_asm_renames))
+        {
+            (void)wf_name_asm_referenced_inlines_cold(eng);
         }
 
         WfTile* const tile = eng->tile;
@@ -38851,7 +38930,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                             has_ready = false;
                         }
                     }
-                    if (!need_scalar && eng->dead_name_count != 0u)
+                    if (!need_scalar && (eng->dead_name_count != 0u || (eng->has_asm_renames && wf_name_asm_referenced_inlines_cold(eng))))
                     {
                         need_scalar = true;
                     }
@@ -38922,6 +39001,10 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                     }
                 }
                 wf_emit_one_deferred_inline_cold(eng, tile, saved_kind, saved_data, d, di, far_store, names_change);
+            }
+            if (!progress && !eng->failed && eng->has_asm_renames && wf_name_asm_referenced_inlines_cold(eng))
+            {
+                progress = true;
             }
             if (!progress && !eng->failed && eng->dead_name_count != 0u)
             {

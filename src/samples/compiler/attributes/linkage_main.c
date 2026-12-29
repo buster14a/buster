@@ -34,12 +34,15 @@ int at_body_fn(void);
 int at_body_front(void);
 int at_body_other(void);
 int at_body_weak(void);
+int at_shared_asm(const char* text);
 FUNCTION(at_s2, 2) FUNCTION(at_s4, 4) FUNCTION(at_s8, 8) FUNCTION(at_b2, 20) FUNCTION(at_b3, 30) FUNCTION(at_b8, 80) FUNCTION(at_b10, 100) FUNCTION(at_t12, 120) FUNCTION(at_b13, 130)
+FUNCTION(at_sh1, 14) FUNCTION(at_sh3, 16)
 int at_s5 = 5, at_s6 = 6, at_b4 = 40, at_b7 = 70, at_b11 = 110;
+__attribute__((visibility("hidden"))) int at_sh_hid = 18;
 
 int main(void)
 {
     printf("%d %d %d %d %d %d %d\n", at_use(), at_use2(), at_use3(), at_later(), at_hook(), at_wdef, at_lists());
-    printf("%d %d %d %d %d\n", at_labels(), at_body_fn(), at_body_front(), at_body_other(), at_body_weak());
+    printf("%d %d %d %d %d %d\n", at_labels(), at_body_fn(), at_body_front(), at_body_other(), at_body_weak(), at_shared_asm("hello"));
     return 0;
 }

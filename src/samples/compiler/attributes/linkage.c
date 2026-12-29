@@ -161,3 +161,70 @@ __attribute__((weak)) int at_body_weak(void)
     extern int at_b13(void);
     return at_b13();
 }
+
+// Declarations that share an assembler name (#6659) collapse to one symbol, keeping weak binding and visibility
+// across file scope, blocks, macros, compound literals, sizeof/typeof, late inlines, static targets and builtins.
+#define AT_ASM_LABEL(x) __asm__(#x)
+extern int at_sh1(void);
+extern int at_sh1_alias(void) __asm__("at_sh1");
+extern int at_sh2(void) __attribute__((weak));
+extern int at_sh2_alias(void) __asm__("at_sh2");
+extern int at_sh3(void) __attribute__((weak));
+extern unsigned long strlen(const char*);
+extern int at_sh_strlen_obj __asm__("strlen");
+extern int at_sh_hid __attribute__((visibility("hidden")));
+extern int at_sh_hid_alias __asm__("at_sh_hid");
+
+int at_sh_def_fn(int x)
+{
+    return x + 10;
+}
+
+extern int at_sh_def_fn_alias(int) __asm__("at_sh_def_fn");
+int at_sh_def_obj = 15;
+extern int at_sh_def_obj_alias __asm__("at_sh_def_obj");
+
+static int at_sh_static_fn(int x)
+{
+    return x + 20;
+}
+
+extern int at_sh_static_fn_alias(int) __asm__("at_sh_static_fn");
+
+static inline int at_sh_late_inline(int x)
+{
+    extern int at_sh_def_fn_blk(int) __asm__("at_sh_def_fn");
+    return at_sh_def_fn_blk(x);
+}
+
+int at_sh_block_static(void)
+{
+    static int local_asm __asm__("at_sh_blk_lbl") = 7;
+    static int at_sh1 = 5;
+    local_asm += 1;
+    return local_asm + at_sh1;
+}
+
+extern int at_sh_blk_ext __asm__("at_sh_blk_lbl");
+
+int at_shared_asm(const char* text)
+{
+    int sum = at_sh1() + at_sh1_alias();
+    int (*const *fp)(void) = (int (*[])(void)){ at_sh1, at_sh1_alias };
+    sum += fp[0]() + fp[1]();
+    sum += (at_sh2 ? at_sh2() : 41) + (at_sh2_alias ? at_sh2_alias() : 42);
+    {
+        extern int at_sh3_alias(void) AT_ASM_LABEL(at_sh3) __attribute__((weak));
+        sum += (at_sh3 ? at_sh3() : 1) + (at_sh3_alias ? at_sh3_alias() : 2);
+    }
+    sum += (int)strlen(text) + (int)__builtin_strlen(text) + (&at_sh_strlen_obj != 0 ? 3 : 0);
+    sum += at_sh_hid + at_sh_hid_alias;
+    at_sh_def_obj_alias += 4;
+    sum += at_sh_def_fn(1) + at_sh_def_fn_alias(2) + at_sh_late_inline(3) + at_sh_def_obj + at_sh_def_obj_alias;
+    sum += at_sh_static_fn_alias(6) + at_sh_block_static() + at_sh_blk_ext;
+    {
+        __typeof__(at_sh1) at_sh1_ty __asm__("at_sh1");
+        sum += (int)(sizeof(at_sh1_ty()) + sizeof(at_sh1()));
+    }
+    return sum;
+}

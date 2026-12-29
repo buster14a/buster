@@ -318,9 +318,31 @@ static uint32_t wf_opt_codegen_named(WfEngine* eng, const char* name, uint32_t l
     {
         const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)name, len);
         sym = eng->ident_sym_idx[id];
-        if (BUSTER_UNLIKELY(sym != 0u && wf_library_function_find_cold(name, len) != NULL && wf_sym_is_object_cold(eng, &eng->syms[sym])))
+        const bool renamed = is_library && eng->ident_asm_off[id] != 0u &&
+                             (strlen((const char*)eng->str_pool + eng->ident_asm_off[id]) != len ||
+                              memcmp(eng->str_pool + eng->ident_asm_off[id], name, len) != 0);
+        const bool lib_fn = wf_library_function_find_cold(name, len) != NULL;
+        const bool beside_obj = sym != 0u && lib_fn && wf_sym_is_object_cold(eng, &eng->syms[sym]);
+        const bool asm_shared_lib = is_library && sym == 0u && eng->has_asm_renames && lib_fn;
+        if (BUSTER_UNLIKELY(renamed || beside_obj || asm_shared_lib))
         {
-            sym = wf_add_sym_id(eng, id, SHN_UNDEF, 0u, 0u, STB_GLOBAL, STT_NOTYPE); // the library's, beside a static object (#6555)
+            // The library's own symbol, beside a static object (#6555) or an asm-renamed declaration (#6659).
+            sym = wf_add_sym_id(eng, id, SHN_UNDEF, 0u, 0u, STB_GLOBAL, STT_NOTYPE);
+            if (sym != 0u)
+            {
+                eng->syms[sym].type = wf_sym_type_vis(STT_NOTYPE, STV_DEFAULT);
+            }
+            uint8_t bname[48];
+            if (sym != 0u && len + 10u <= sizeof(bname))
+            {
+                memcpy(bname, "__builtin_", 10u);
+                memcpy(bname + 10u, name, len);
+                const uint32_t label = wf_pool_label_cold(eng, bname, len + 10u);
+                if (label != 0u)
+                {
+                    eng->syms[sym].name_off = label + 10u;
+                }
+            }
         }
         sym = sym != 0u ? sym : wf_intern_undef_sym_cold(eng, id);
     }

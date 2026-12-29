@@ -125,10 +125,15 @@ static const WfInlRule* wf_inl_rule_of(const WfB1ModuleCtx* mc, uint32_t fi)
     const WfEngine* const eng = mc->eng;
     const WfOptCfg* const cfg = &eng->opt->cfg;
     const WfOptFnDesc* const fn = &eng->opt->store.fns[fi];
-    bool weak = false; // by a pragma, which its flags don't have
+    bool weak = (wf_ident_link(eng, fn->name_id) & BUSTER_WF_LINK_LOG_WEAK) != 0u ||
+                (eng->opt->store.weak_in_body && (fn->flags & BUSTER_WF_OPT_FN_STATIC) == 0u);
     for (uint32_t i = 0u; i < eng->pragma_weak_count && !weak; i += 1u)
     {
         weak = eng->pragma_weak_ids[i] == fn->name_id;
+    }
+    if (BUSTER_UNLIKELY(!weak && eng->has_asm_renames && (eng->attr_weak_count != 0u || eng->pragma_weak_count != 0u)))
+    {
+        weak = wf_b1_asm_ident_may_be_weak_cold(eng, fn->name_id);
     }
     const bool hinted = !cfg->inline_hinted || (fn->flags & BUSTER_WF_OPT_FN_INLINE) != 0u;
     const bool stays = weak || !hinted || (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u || (fn->attr_flags & BUSTER_WF_OPT_ATTR_TARGET) != 0u ||
