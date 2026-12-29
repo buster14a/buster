@@ -120,12 +120,13 @@ static void wf_inl_note_calls(WfB1ModuleCtx* mc)
 // The rule for function FI if it is an ordinary one that may go into its callers, else NULL. A program that has the definition of an `inline`
 // function without `static` may mean the external one with a call, and another definition can take the place of a weak function. Where a
 // function's own `target` differs, so may what its body relies on.
-static const WfInlRule* wf_inl_rule_of(const WfB1ModuleCtx* mc, uint32_t fi)
+static const WfInlRule* wf_inl_rule_of(WfB1ModuleCtx* mc, uint32_t fi)
 {
     const WfEngine* const eng = mc->eng;
     const WfOptCfg* const cfg = &eng->opt->cfg;
     const WfOptFnDesc* const fn = &eng->opt->store.fns[fi];
-    bool weak = false; // by a pragma, which its flags don't have
+    bool weak = (wf_ident_link(eng, fn->name_id) & BUSTER_WF_LINK_LOG_WEAK) != 0u ||
+                (eng->opt->store.weak_in_body && (fn->flags & BUSTER_WF_OPT_FN_STATIC) == 0u);
     for (uint32_t i = 0u; i < eng->pragma_weak_count && !weak; i += 1u)
     {
         weak = eng->pragma_weak_ids[i] == fn->name_id;

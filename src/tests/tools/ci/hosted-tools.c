@@ -1118,7 +1118,7 @@ int main(void)
     }
     const char* llvm_files[] = {
         "include/header.h", "lib/libLLVMfixture.a", "lib/libPollyfixture.a", "lib/libclangfixture.a",
-        "lib/libclang-cpp.so.23", "lib/clang/23/lib/test/libclang_rt.fuzzer_no_main.a"
+        "lib/libclang-cpp.so.23", "lib/libclang.so.23.1.4", "lib/clang/23/lib/test/libclang_rt.fuzzer_no_main.a"
     };
     for (size_t i = 0; i < sizeof(llvm_files) / sizeof(llvm_files[0]); i += 1)
     {
@@ -1126,7 +1126,8 @@ int main(void)
         snprintf(file_path, sizeof(file_path), "%s/%s", llvm, llvm_files[i]);
         write_file(file_path, "");
     }
-    if (run("tar --zstd -cf '%s/upstream/llvm' -C '%s' LLVM-23.1.4-Linux-X64", work, archive) != 0)
+    if (run("ln -s libclang.so.23.1.4 '%s/lib/libclang.so.23.1' && ln -s libclang.so.23.1 '%s/lib/libclang.so'", llvm, llvm) != 0 ||
+        run("tar --zstd -cf '%s/upstream/llvm' -C '%s' LLVM-23.1.4-Linux-X64", work, archive) != 0)
     {
         fail("cannot create LLVM archive");
     }
@@ -1246,7 +1247,7 @@ int main(void)
     snprintf(installed_absent1, sizeof(installed_absent1), "%s/llvm-23.1.4/lib/libclangfixture.a", installed);
     snprintf(installed_absent2, sizeof(installed_absent2), "%s/llvm-23.1.4/lib/libclang-cpp.so.23", installed);
     if (!regular_file(installed_lib) || !regular_file(installed_lib2) ||
-        path_exists(installed_absent1) || path_exists(installed_absent2))
+        path_exists(installed_absent1) || path_exists(installed_absent2) || run("test -z \"$(ls '%s/llvm-23.1.4/lib' | grep 'libclang\\.so')\"", installed) != 0)
     {
         fail("LLVM library extraction failed");
     }
@@ -1276,7 +1277,7 @@ int main(void)
     snprintf(reduced_tree, sizeof(reduced_tree), "%s/reduced-tree", work);
     if (run("'%s' reduce '%s' '%s'", release_tool, real_inputs, reduced_inputs) != 0 ||
         run("test ! -e '%s/llvm' && tar --zstd -tf '%s/llvm-tools' > '%s'", reduced_inputs, reduced_inputs, reduced_log) != 0 ||
-        !file_contains(reduced_log, "bin/clang-23") || file_contains(reduced_log, "libLLVM") ||
+        !file_contains(reduced_log, "bin/clang-23") || !file_contains(reduced_log, "lib/libclang.so.23.1.4") || file_contains(reduced_log, "libLLVM") ||
         file_contains(reduced_log, "libclangfixture"))
     {
         fail("the reduced archive doesn't hold exactly the installed members");
@@ -1300,6 +1301,13 @@ int main(void)
             no_libraries, reduced_tree, no_libraries, reduced_tree) != 0)
     {
         fail("the reduced inputs installed another tree");
+    }
+    // clang's C library comes with an install that asks for it, from either archive, with its links.
+    if (run("for from in '%s' '%s'; do BUSTER_HOSTED_LLVM_LIBRARIES=0 BUSTER_HOSTED_LIBCLANG=1 BUSTER_HOSTED_RELEASES=\"$from\" '%s' '%s/libclang' && "
+            "test -f '%s/libclang/llvm-23.1.4/lib/libclang.so' && test ! -e '%s/libclang/llvm-23.1.4/lib/libclang-cpp.so.23' && rm -rf '%s/libclang' || exit 1; done",
+            real_inputs, reduced_inputs, install_hosted_tools, work, work, work, work) != 0)
+    {
+        fail("clang's C library isn't installed where it is asked for");
     }
     if (run("BUSTER_HOSTED_LLVM_LIBRARIES=1 BUSTER_HOSTED_RELEASES='%s' '%s' '%s/reduced-libraries' 2> /dev/null",
             reduced_inputs, install_hosted_tools, work) == 0 ||
@@ -1335,6 +1343,10 @@ int main(void)
             real_inputs, install_hosted_tools, bad_libraries) == 0)
     {
         fail("an unknown BUSTER_HOSTED_LLVM_LIBRARIES was accepted");
+    }
+    if (run("BUSTER_HOSTED_LIBCLANG=yes BUSTER_HOSTED_RELEASES='%s' '%s' '%s' 2> /dev/null", real_inputs, install_hosted_tools, bad_libraries) == 0)
+    {
+        fail("an unknown BUSTER_HOSTED_LIBCLANG was accepted");
     }
     char product_dir[PATH_MAX];
     char product_tool_dir[PATH_MAX];
@@ -1410,9 +1422,9 @@ int main(void)
     snprintf(bootstrap_log, sizeof(bootstrap_log), "%s/bootstrap-install.log", work);
     snprintf(clang_marker, sizeof(clang_marker), "%s/clang-invoked", work);
     snprintf(clang_script, sizeof(clang_script), "#!/bin/sh\necho invoked >> '%s'\nexit 99\n", clang_marker);
-    if (run("mkdir -p '%s/src/buster/tools/ci' '%s/src/buster/tools/dev/performance' '%s' '%s'", bootstrap_source, bootstrap_source, bootstrap_tools, bootstrap_bin) != 0 ||
+    if (run("mkdir -p '%s/src/buster/tools/ci' '%s' '%s'", bootstrap_source, bootstrap_tools, bootstrap_bin) != 0 ||
         run("cp '%s' '%s/src/buster/tools/ci/hosted-tools.lock' && cp 'src/buster/tools/ci/hosted-release.c' '%s/src/buster/tools/ci/hosted-release.c' && "
-            "cp 'src/buster/tools/dev/performance/core.c' '%s/src/buster/tools/dev/performance/core.c' && "
+            "cp src/buster/string.[ch] src/buster/sha256.[ch] src/buster/file.[ch] '%s/src/buster/' && "
             "cp 'src/buster/tools/ci/setup-build-tools.c' '%s/src/buster/tools/ci/setup-build-tools.c' && "
             "cp 'src/buster/tools/ci/install-hosted-tools.c' '%s/src/buster/tools/ci/install-hosted-tools.c'",
             lock_path, bootstrap_source, bootstrap_source, bootstrap_source, bootstrap_source, bootstrap_source) != 0 ||
