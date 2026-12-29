@@ -27,6 +27,7 @@ extern int out_no_function(int) __attribute__((weak));
 extern int out_has_function(int) __attribute__((weak));
 extern int out_no_hidden(int) __attribute__((weak, visibility("hidden")));
 extern Size strlen(const char*) __attribute__((weak));
+extern unsigned char out_strlen_byte __asm__("strlen");
 extern int out_no_object __attribute__((weak));
 extern int out_has_object __attribute__((weak));
 extern short out_no_array[] __attribute__((weak));
@@ -107,7 +108,8 @@ static void weak_functions(Emit emit)
     int (*const has)(int) = out_has_function;
     emit("absent", (no == 0) + (out_no_function ? 0 : 2) + (!&out_no_hidden) * 4 + (out_no_function == out_no_hidden) * 8);
     emit("absent call", out_no_function ? out_no_function(1) : 5);
-    emit("present", (has != 0) + (out_has_function ? out_has_function(3) : 0) * 2 + (strlen && has == &out_has_function ? (long)strlen("four") * 100 : 0));
+    emit("present", (has != 0) + (out_has_function ? out_has_function(3) : 0) * 2 + (strlen && has == &out_has_function ? (long)strlen("four") * 100 : 0) +
+                        (&out_strlen_byte != 0 && out_strlen_byte == *(const unsigned char*)strlen ? 1000 : 0));
     emit("pragma", (out_has_pragma ? out_has_pragma(4) : -1) + (&out_no_pragma == 0) * 1000);
 }
 

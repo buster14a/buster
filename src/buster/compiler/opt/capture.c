@@ -1027,6 +1027,7 @@ static void wf_opt_reset_unit_cold(WfEngine* eng)
         s->fn_count = 0u;
         s->always_inline = false;
         s->weak_in_body = false;
+        s->asm_in_body = false;
         s->param_used = 0u;
         s->line_span_used = 0u;
         s->name_count = 0u;
@@ -2054,6 +2055,7 @@ static uint32_t wf_opt_names_in_body(WfEngine* eng, uint32_t fi)
 // What a stored body holds that has to be looked at when it is stored.
 #define BUSTER_WF_OPT_BODY_PRAGMA UINT32_C(1)
 #define BUSTER_WF_OPT_BODY_ATTRIBUTE UINT32_C(2)
+#define BUSTER_WF_OPT_BODY_ASM UINT32_C(4)
 
 // Copies the N tokens of a body at KINDS and DATAS into the store at TOFF and DOFF, where BUSTER_WF_TILE_PAD more may be read and written.
 // Says which of BUSTER_WF_OPT_BODY_* are among them, and gives name_top the highest identifier.
@@ -2062,11 +2064,13 @@ static uint32_t wf_opt_store_tokens(WfOptUnitStore* s, uint32_t toff, uint32_t d
     const __m512i ident = _mm512_set1_epi8((char)WF_TOK_IDENT);
     const __m512i pragma = _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK);
     const __m512i attribute = _mm512_set1_epi8((char)WF_TOK_KW_ATTRIBUTE);
+    const __m512i kw_asm = _mm512_set1_epi8((char)WF_TOK_KW_ASM);
     uint8_t* const to_kinds = s->tok_kind + toff;
     uint32_t* const to_datas = s->tok_data + doff;
     __m512i top = _mm512_setzero_si512();
     __mmask64 pragmas = 0u;
     __mmask64 attributes = 0u;
+    __mmask64 asms = 0u;
     for (uint32_t i = 0u; i < n; i += 64u)
     {
         const __mmask64 live = _bzhi_u64(UINT64_MAX, n - i < 64u ? n - i : 64u);
@@ -2074,6 +2078,7 @@ static uint32_t wf_opt_store_tokens(WfOptUnitStore* s, uint32_t toff, uint32_t d
         const uint64_t idents = _mm512_mask_cmpeq_epi8_mask(live, k, ident);
         pragmas |= _mm512_mask_cmpeq_epi8_mask(live, k, pragma);
         attributes |= _mm512_mask_cmpeq_epi8_mask(live, k, attribute);
+        asms |= _mm512_mask_cmpeq_epi8_mask(live, k, kw_asm);
         _mm512_storeu_si512((void*)(to_kinds + i), k);
         for (uint32_t j = 0u; j < 64u; j += 16u)
         {
@@ -2083,7 +2088,8 @@ static uint32_t wf_opt_store_tokens(WfOptUnitStore* s, uint32_t toff, uint32_t d
         }
     }
     s->name_top = _mm512_reduce_max_epu32(top);
-    return (pragmas != 0u ? BUSTER_WF_OPT_BODY_PRAGMA : 0u) | (attributes != 0u ? BUSTER_WF_OPT_BODY_ATTRIBUTE : 0u);
+    return (pragmas != 0u ? BUSTER_WF_OPT_BODY_PRAGMA : 0u) | (attributes != 0u ? BUSTER_WF_OPT_BODY_ATTRIBUTE : 0u) |
+           (asms != 0u ? BUSTER_WF_OPT_BODY_ASM : 0u);
 }
 
 // The highest identifier among the N tokens at KINDS and DATAS, which may be read a vector further.
@@ -5247,6 +5253,42 @@ static bool wf_opt_body_names_weak_cold(const WfEngine* eng, const uint8_t* kind
     return found;
 }
 
+// Whether a body may contain a block-scope declaration with linkage and an asm label (excluding register locals like
+// `register long r10 __asm__("r10")` and inline asm statements) (#6659).
+BUSTER_WF_COLD
+static bool wf_opt_body_has_asm_label_cold(const uint8_t* kinds, uint32_t count)
+{
+    bool found = false;
+    for (uint32_t i = 1u; i < count && !found; i += 1u)
+    {
+        if (kinds[i] == WF_TOK_KW_ASM)
+        {
+            const uint8_t prev = kinds[i - 1u];
+            if (prev == WF_TOK_IDENT || prev == WF_TOK_RPAREN || prev == WF_TOK_RBRACKET)
+            {
+                bool has_extern = false;
+                bool has_register = false;
+                bool has_ctrl = false;
+                uint32_t j = i;
+                while (j > 0u)
+                {
+                    j -= 1u;
+                    const uint8_t k = kinds[j];
+                    if (k == WF_TOK_SEMI || k == WF_TOK_LBRACE || k == WF_TOK_RBRACE)
+                    {
+                        break;
+                    }
+                    has_extern = has_extern || k == WF_TOK_KW_EXTERN;
+                    has_register = has_register || k == WF_TOK_KW_REGISTER;
+                    has_ctrl = has_ctrl || k == WF_TOK_KW_IF || k == WF_TOK_KW_WHILE || k == WF_TOK_KW_FOR || k == WF_TOK_KW_SWITCH;
+                }
+                found = !has_register && !has_ctrl && (has_extern || prev == WF_TOK_RPAREN);
+            }
+        }
+    }
+    return found;
+}
+
 // Capture a defined function persistently into WfOptUnitStore (Opt-1.2 + Opt-1.3).
 // Copies packed 5 B/tok body (64B-aligned with zero tail sentinel for in-place AVX-512 replay),
 // source-line spans, parameter WfOptTypes + symbol IDs, return WfOptType, attributes,
@@ -5328,6 +5370,10 @@ static bool wf_opt_capture_fn_cold(
             if (BUSTER_UNLIKELY((holds & BUSTER_WF_OPT_BODY_ATTRIBUTE) != 0u))
             {
                 s->weak_in_body = s->weak_in_body || wf_opt_body_names_weak_cold(eng, s->tok_kind + toff, s->tok_data + doff, tok_count);
+            }
+            if (BUSTER_UNLIKELY((holds & BUSTER_WF_OPT_BODY_ASM) != 0u))
+            {
+                s->asm_in_body = s->asm_in_body || wf_opt_body_has_asm_label_cold(s->tok_kind + toff, tok_count);
             }
             if (BUSTER_UNLIKELY((holds & BUSTER_WF_OPT_BODY_PRAGMA) != 0u))
             {
@@ -5818,13 +5864,23 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
                 const uint32_t tid = eng->sym_aliases[ai].target_id;
                 if (tid != 0u && eng->ident_sym_idx[tid] == 0u)
                 {
+                    const uint32_t tlen = (uint32_t)eng->ident_str_len[tid];
+                    const char* const tname = (const char*)wf_ident_ptr(eng, tid);
                     for (uint32_t fi = 0u; fi < s->fn_count; fi += 1u)
                     {
-                        if (s->fns[fi].name_id == tid && (s->fns[fi].flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) != 0u &&
-                            (((s->fns[fi].flags & BUSTER_WF_OPT_FN_C99_INLINE) == 0u) ||
-                             wf_bind_fn_needs_extdef(eng->binds[tid])))
+                        const uint32_t fid = s->fns[fi].name_id;
+                        bool match = fid == tid;
+                        if (!match && eng->has_asm_renames && eng->ident_asm_off[fid] != 0u && eng->ident_sym_idx[fid] == 0u)
                         {
-                            wf_name_deferred_fn_cold(eng, tid);
+                            uint32_t flen = 0u;
+                            const char* const fname = wf_ident_elf_name_cold(eng, fid, &flen);
+                            match = fname != NULL && flen == tlen && memcmp(fname, tname, tlen) == 0;
+                        }
+                        if (match && (s->fns[fi].flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) != 0u &&
+                            (((s->fns[fi].flags & BUSTER_WF_OPT_FN_C99_INLINE) == 0u) ||
+                             wf_bind_fn_needs_extdef(eng->binds[fid])))
+                        {
+                            wf_name_deferred_fn_cold(eng, fid);
                             break;
                         }
                     }
@@ -5862,6 +5918,7 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
             // a function is read for its callers before its own code, which may be -O0's for the check, is there.
             bool progress = true;
             bool rest = false;
+            uint32_t asm_checked_syms = 0u;
             eng->emitting_deferred = true;
             while ((progress || !rest) && !eng->failed)
             {
@@ -5893,6 +5950,25 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
                         wf_opt_codegen_check_left(&wf_opt_cg, eng, fn, own_kind, own_data);
                     }
 #endif
+                }
+                if (!progress && !eng->failed && eng->has_asm_renames && eng->sym_count != asm_checked_syms)
+                {
+                    asm_checked_syms = eng->sym_count;
+                    WfAsmUndefSet asm_set;
+                    if (wf_asm_undef_set_init_cold(eng, &asm_set) || wf_asm_any_plain_undef_match_cold(eng))
+                    {
+                        for (uint32_t fi = 0u; fi < s->fn_count && !eng->failed; fi += 1u)
+                        {
+                            const WfOptFnDesc* const fn = &s->fns[fi];
+                            if ((fn->flags & (BUSTER_WF_OPT_FN_DEFERRED_INLINE | BUSTER_WF_OPT_FN_EMITTED | BUSTER_WF_OPT_FN_NO_EXTDEF)) ==
+                                    BUSTER_WF_OPT_FN_DEFERRED_INLINE &&
+                                eng->ident_sym_idx[fn->name_id] == 0u && wf_asm_undef_set_matches_cold(eng, &asm_set, fn->name_id))
+                            {
+                                wf_name_deferred_fn_cold(eng, fn->name_id);
+                                progress = true;
+                            }
+                        }
+                    }
                 }
             }
             eng->emitting_deferred = false;

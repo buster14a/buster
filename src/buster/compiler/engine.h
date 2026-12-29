@@ -3662,6 +3662,7 @@ struct WfEngine
     uint32_t str_pool_used;
     uint32_t str_pool_cap;
     uint32_t asm_str_top;
+    uint32_t asm_rename_gen;
     uint32_t ident_count;
     uint32_t struct_count;
     uint32_t macro_count;
@@ -5167,6 +5168,10 @@ static inline void wf_set_asm_off(WfEngine* eng, uint32_t id, uint32_t off)
                 }
             }
         }
+    }
+    if (asm_off[id] != off)
+    {
+        eng->asm_rename_gen += 1u;
     }
     asm_off[id] = off;
 }
