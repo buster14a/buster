@@ -3906,6 +3906,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->pp_dyn_unit_bound = false;
     eng->pp_pragma_pending = false;
     eng->pp_before_chunk = WF_TOK_SEMI;
+    eng->pp_has_pragmas = false;
     eng->saw_stray = false;
     eng->lex_hash_pos = 0u;
     eng->pragma_weak_count = 0u;
@@ -5213,6 +5214,13 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         const uint64_t t3 = timed ? wf_now_ns() : 0u;
         wf_perf_pop(eng, ps_st);
         const uint32_t consumed = wf_lower_tile(eng, true_eof && !has_defer);
+        // Before moving an incomplete declaration, check just the remaining tokens.
+        // A deferred macro or a pending spill can still bring more of this tile back.
+        if (BUSTER_UNLIKELY(eng->pp_has_pragmas) && !has_defer && eng->pp_spill_head == eng->pp_spill_tail &&
+            eng->tile == tile && consumed <= lower_end && !eng->failed)
+        {
+            eng->pp_has_pragmas = wf_has_pragma(tile->kind + consumed, lower_end - consumed);
+        }
 #endif
         const uint64_t t4 = timed ? wf_now_ns() : 0u;
 #if BUSTER_WF_M21_MODE == 2 || BUSTER_WF_M21_MODE == 3

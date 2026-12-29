@@ -5126,10 +5126,14 @@ BUSTER_WF_COLD
 static void wf_take_body_pragmas_cold(WfEngine* eng, uint32_t* datas, uint32_t body_start, uint32_t count)
 {
     const uint8_t* const kinds = eng->tile->kind + body_start;
-    for (uint32_t i = 0u; i < count; i += 1u)
+    const __m512i pragma = _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK);
+    for (uint32_t base = 0u; base < count; base += 64u)
     {
-        if (kinds[i] == WF_TOK_PRAGMA_PACK)
+        const __mmask64 in = _bzhi_u64(UINT64_MAX, count - base < 64u ? count - base : 64u);
+        uint64_t hits = _mm512_mask_cmpeq_epi8_mask(in, _mm512_loadu_si512((const void*)(kinds + base)), pragma);
+        for (; hits != 0u; hits &= hits - 1u)
         {
+            const uint32_t i = base + (uint32_t)_tzcnt_u64(hits);
             const uint32_t code = datas[i];
             const bool vis = (code & BUSTER_WF_PRAGMA_VIS_BIT) != 0u;
             const bool weak = !vis && (code & BUSTER_WF_PRAGMA_WEAK_BIT) != 0u;
@@ -35269,7 +35273,9 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
         if (!done)
         {
             const WfBind* const binds = eng->binds;
-            const bool body_pragmas = BUSTER_UNLIKELY(wf_has_pragma(kinds, safe_limit)) && wf_pragma_in_braces_cold(tile, safe_limit);
+            // The pipe back end can receive tokens from a different preprocessor.
+            const bool body_pragmas = BUSTER_UNLIKELY(eng->pp_has_pragmas || eng->pipe_active) &&
+                                      wf_pragma_in_braces_cold(tile, safe_limit);
             eng->tile->body_pragmas = body_pragmas;
             bool in_tile_lazy = is_eof && !eng->multi_tile && eng->inl_def_count == 0u &&
                                 !eng->pre_capturing && !eng->pre_building && !eng->pipe_active && !body_pragmas &&

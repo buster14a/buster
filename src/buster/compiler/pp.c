@@ -14953,6 +14953,7 @@ static uint32_t wf_pp_pragma_ops_cold(WfEngine* eng, uint32_t r)
                 if (code != UINT32_MAX)
                 {
                     k[w] = ok_kind;
+                    eng->pp_has_pragmas = true;
                     d[w] = code;
                     l[w] = 0u;
                     w += 1u;
@@ -14992,6 +14993,29 @@ static uint32_t wf_pp_pragma_ops_cold(WfEngine* eng, uint32_t r)
     }
     eng->pp_pragma_pending = pending;
     return r_out;
+}
+
+// Mark the tile here and at _Pragma expansion. A replay cannot contain this token.
+// wf_hdr_rec_capture_tokens_cold rejects kinds from WF_TOK_MACRO_IDENT on.
+_Static_assert(WF_TOK_PRAGMA_PACK >= WF_TOK_MACRO_IDENT, "a replayed pragma needs a tile marker");
+static inline void wf_pp_emit_pragma(WfEngine* eng, uint32_t code, const char* reason)
+{
+    WfTile* const tile = eng->tile;
+    if (tile != NULL)
+    {
+        if (BUSTER_LIKELY(tile->count < BUSTER_WF_TILE_MAX))
+        {
+            const uint32_t ti = tile->count++;
+            tile->kind[ti] = WF_TOK_PRAGMA_PACK;
+            tile->tok_len[ti] = 0u;
+            tile->data[ti] = code;
+            eng->pp_has_pragmas = true;
+        }
+        else
+        {
+            wf_fail_cold(eng, reason);
+        }
+    }
 }
 
 BUSTER_WF_WARM_FE
@@ -15120,17 +15144,7 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
                 const uint32_t code = wf_pp_pragma_pack_code_cold(eng, p, next);
                 if (code != UINT32_MAX)
                 {
-                    if (BUSTER_LIKELY(eng->tile != NULL && eng->tile->count < BUSTER_WF_TILE_MAX))
-                    {
-                        const uint32_t ti = eng->tile->count++;
-                        eng->tile->kind[ti] = WF_TOK_PRAGMA_PACK;
-                        eng->tile->tok_len[ti] = 0u;
-                        eng->tile->data[ti] = code;
-                    }
-                    else if (eng->tile != NULL)
-                    {
-                        wf_fail_cold(eng, "tile token capacity exceeded at pragma pack");
-                    }
+                    wf_pp_emit_pragma(eng, code, "tile token capacity exceeded at pragma pack");
                 }
             }
             else
@@ -15139,19 +15153,9 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
                 if (kw_len == 4u && memcmp(src + kw_s, "STDC", 4u) == 0)
                 {
                     const uint32_t scode = wf_opt_pragma_stdc_code_cold(eng, p, next);
-                    if (scode != 0u && eng->tile != NULL)
+                    if (scode != 0u)
                     {
-                        if (BUSTER_LIKELY(eng->tile->count < BUSTER_WF_TILE_MAX))
-                        {
-                            const uint32_t ti = eng->tile->count++;
-                            eng->tile->kind[ti] = WF_TOK_PRAGMA_PACK;
-                            eng->tile->tok_len[ti] = 0u;
-                            eng->tile->data[ti] = scode;
-                        }
-                        else
-                        {
-                            wf_fail_cold(eng, "tile token capacity exceeded at pragma STDC");
-                        }
+                        wf_pp_emit_pragma(eng, scode, "tile token capacity exceeded at pragma STDC");
                     }
                 }
                 else
@@ -15160,17 +15164,7 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
                     const uint32_t code = wf_pp_pragma_object_cold(eng, kw_s, kw_len, p, next);
                     if (code != 0u)
                     {
-                        if (BUSTER_LIKELY(eng->tile != NULL && eng->tile->count < BUSTER_WF_TILE_MAX))
-                        {
-                            const uint32_t ti = eng->tile->count++;
-                            eng->tile->kind[ti] = WF_TOK_PRAGMA_PACK;
-                            eng->tile->tok_len[ti] = 0u;
-                            eng->tile->data[ti] = code;
-                        }
-                        else if (eng->tile != NULL)
-                        {
-                            wf_fail_cold(eng, "tile token capacity exceeded at pragma object");
-                        }
+                        wf_pp_emit_pragma(eng, code, "tile token capacity exceeded at pragma object");
                     }
                 }
             }

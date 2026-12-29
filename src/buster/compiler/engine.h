@@ -3706,6 +3706,7 @@ struct WfEngine
     // A _Pragma expanded (#5303): its WF_TOK_PRAGMA_OP ( string ) waits in the tile for wf_pp_pragma_ops_cold.
     bool pp_pragma_pending;
     uint8_t pp_before_chunk; // Kind before the pipe front end's first token, for _Pragma placement.
+    bool pp_has_pragmas;     // PP has produced a pragma that can still be in the tile or its carry.
     bool pre_pool_off;
     bool pre_trace;
     bool pre_capturing;
