@@ -298,8 +298,9 @@ static inline __m512i wf_table_ranks(uint64_t ends)
 
 // Zip the selected token positions and kinds with the low bit and width of their destinations.
 // In a chain of ORs every term picks the same field.
-static inline void wf_table_columns(WfTableRow* row, __m512i k, uint64_t values, uint64_t ends, const uint16_t* fields, uint32_t nf)
+static inline bool wf_table_columns(WfTableRow* row, __m512i k, uint64_t values, uint64_t ends, const uint16_t* fields, uint32_t nf)
 {
+    bool valid = true;
     const __m512i order = _mm512_load_si512(wf_iota64);
     const __m512i pairs = _mm512_and_si512(_mm512_srli_epi16(order, 1), _mm512_set1_epi8(31));
     const __m512i pos = _mm512_maskz_compress_epi8(values, order);
@@ -313,6 +314,10 @@ static inline void wf_table_columns(WfTableRow* row, __m512i k, uint64_t values,
         const __m512i idx = _mm512_cvtepu8_epi16(_mm512_castsi512_si256(index));
         const __m512i twice = _mm512_or_si512(_mm512_slli_epi16(idx, 1), _mm512_slli_epi16(idx, 9));
         target = _mm512_permutexvar_epi8(_mm512_add_epi8(twice, _mm512_set1_epi16(0x0100)), target);
+        // A wide | needs the usual arithmetic conversions before extension.
+        const uint64_t widths = _mm512_cmpgt_epu8_mask(target, _mm512_set1_epi8(32));
+        const uint64_t wide = _pext_u64(widths, UINT64_C(0xaaaaaaaaaaaaaaaa));
+        valid = (wide & _pext_u64(values ^ ends, values)) == 0u;
     }
     // Pick bytes 0 and 1 from source, then 0 and 1 from target (64 and 65), and so on.
     const __m512i even = _mm512_and_si512(pairs, _mm512_set1_epi8(30));
@@ -320,6 +325,7 @@ static inline void wf_table_columns(WfTableRow* row, __m512i k, uint64_t values,
     _mm512_storeu_si512(row->columns, _mm512_permutex2var_epi8(source, pick, target));
     _mm512_storeu_si512(row->columns + 16u, _mm512_permutex2var_epi8(source, _mm512_add_epi8(pick, _mm512_set1_epi8(32)), target));
     row->count = (uint32_t)__builtin_popcountll(values);
+    return valid;
 }
 
 // A flat array, or an array of short arrays of flat records. The field positions are
@@ -372,9 +378,11 @@ static uint32_t wf_table_array(WfEngine* eng, uint32_t base, uint32_t stride, co
             row.base = base;
             row.notes = 0u;
             row.note_end = 0u;
-            wf_table_columns(&row, k, values, ends, fields, nf);
-            n = wf_table_repeat(eng, &row, p + first_len, stop_at, base, stride, remaining);
-            *next = p + first_len + n * step;
+            if (wf_table_columns(&row, k, values, ends, fields, nf))
+            {
+                n = wf_table_repeat(eng, &row, p + first_len, stop_at, base, stride, remaining);
+                *next = p + first_len + n * step;
+            }
         }
     }
     return n;

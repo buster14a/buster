@@ -23518,7 +23518,7 @@ static inline __attribute__((always_inline)) uint32_t wf_push_init_frame_inline(
 
 static inline __attribute__((always_inline)) bool wf_try_parse_init_int_or_chain(
     const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit,
-    int64_t* out_val, uint32_t* out_next);
+    bool narrow, int64_t* out_val, uint32_t* out_next);
 
 #include <buster/compiler/lower_init_table.c>
 
@@ -23768,7 +23768,6 @@ static uint32_t wf_init_flat_struct_array_avx512(
 
                                         const uint32_t st_sh = (stride & 7u) * 8u;
                                         const bool small_flat = (nwords <= 2u && !any_hi);
-                                        const uint64_t imm_bits = BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_IMM;
                                         while (p < stop_at && idx < max_lim && kinds[p] == WF_TOK_LBRACE)
                                         {
                                             if (nwords <= 2u && nf <= 32u && max_lim - idx >= 2u)
@@ -23959,104 +23958,13 @@ static uint32_t wf_init_flat_struct_array_avx512(
                                                         ok = false;
                                                         break;
                                                     }
-                                                    uint64_t uval = 0u;
-                                                    bool atom_ok = false;
-                                                    if (k0 == WF_TOK_IDENT)
+                                                    int64_t iv = 0;
+                                                    if (!wf_try_parse_init_int_or_chain(eng, kinds, datas, q, limit, f_mask[f] <= UINT32_MAX, &iv, &q))
                                                     {
-                                                        const WfBind eb = binds[datas[q]];
-                                                        if (BUSTER_LIKELY((eb & imm_bits) == imm_bits))
-                                                        {
-                                                            uval = (uint64_t)((int64_t)eb >> 32);
-                                                            atom_ok = true;
-                                                        }
+                                                        ok = false;
+                                                        break;
                                                     }
-                                                    else if (k0 == WF_TOK_INT)
-                                                    {
-                                                        uval = (uint64_t)(int64_t)(int32_t)datas[q];
-                                                        atom_ok = true;
-                                                    }
-                                                    else if (k0 == WF_TOK_INT64)
-                                                    {
-                                                        uval = i64_pool[datas[q]];
-                                                        atom_ok = true;
-                                                    }
-                                                    if (BUSTER_LIKELY(atom_ok && q + 1u < limit))
-                                                    {
-                                                        uint32_t nq = q + 1u;
-                                                        uint8_t sep = kinds[nq];
-                                                        if (BUSTER_LIKELY(sep == WF_TOK_COMMA || sep == WF_TOK_RBRACE))
-                                                        {
-                                                            q = nq;
-                                                        }
-                                                        else if (sep == WF_TOK_BITOR)
-                                                        {
-                                                            bool or_ok = true;
-                                                            while (nq + 1u < limit && kinds[nq] == WF_TOK_BITOR)
-                                                            {
-                                                                const uint8_t nk = kinds[nq + 1u];
-                                                                if (nk == WF_TOK_IDENT)
-                                                                {
-                                                                    const WfBind eb = binds[datas[nq + 1u]];
-                                                                    if (BUSTER_UNLIKELY((eb & imm_bits) != imm_bits))
-                                                                    {
-                                                                        or_ok = false;
-                                                                        break;
-                                                                    }
-                                                                    uval |= (uint64_t)((int64_t)eb >> 32);
-                                                                }
-                                                                else if (nk == WF_TOK_INT)
-                                                                {
-                                                                    uval |= (uint64_t)(int64_t)(int32_t)datas[nq + 1u];
-                                                                }
-                                                                else if (nk == WF_TOK_INT64)
-                                                                {
-                                                                    uval |= i64_pool[datas[nq + 1u]];
-                                                                }
-                                                                else
-                                                                {
-                                                                    or_ok = false;
-                                                                    break;
-                                                                }
-                                                                nq += 2u;
-                                                            }
-                                                            if (BUSTER_LIKELY(or_ok && nq < limit &&
-                                                                                 (kinds[nq] == WF_TOK_COMMA || kinds[nq] == WF_TOK_RBRACE)))
-                                                            {
-                                                                q = nq;
-                                                            }
-                                                            else
-                                                            {
-                                                                int64_t iv = 0;
-                                                                if (!wf_try_parse_init_int_or_chain(eng, kinds, datas, q, limit, &iv, &q))
-                                                                {
-                                                                    ok = false;
-                                                                    break;
-                                                                }
-                                                                uval = (uint64_t)iv;
-                                                            }
-                                                        }
-                                                        else
-                                                        {
-                                                            int64_t iv = 0;
-                                                            if (!wf_try_parse_init_int_or_chain(eng, kinds, datas, q, limit, &iv, &q))
-                                                            {
-                                                                ok = false;
-                                                                break;
-                                                            }
-                                                            uval = (uint64_t)iv;
-                                                        }
-                                                    }
-                                                    else
-                                                    {
-                                                        int64_t iv = 0;
-                                                        if (!wf_try_parse_init_int_or_chain(eng, kinds, datas, q, limit, &iv, &q))
-                                                        {
-                                                            ok = false;
-                                                            break;
-                                                        }
-                                                        uval = (uint64_t)iv;
-                                                    }
-                                                    const uint64_t uv = uval & f_mask[f];
+                                                    const uint64_t uv = (uint64_t)iv & f_mask[f];
                                                     const uint32_t w = f_w[f];
                                                     const uint64_t lo = uv << f_sh[f];
                                                     if (BUSTER_LIKELY(small_flat))
@@ -24375,165 +24283,75 @@ static inline uint32_t wf_init_flat_int_array_avx512(
     return result;
 }
 
+static inline __attribute__((always_inline)) bool wf_init_term(const WfEngine* eng, uint8_t kind, uint32_t data, int64_t* value)
+{
+    bool ok = true;
+    if (kind == WF_TOK_INT || kind == WF_TOK_CHAR)
+    {
+        *value = (int64_t)(int32_t)data;
+    }
+    else if (kind == WF_TOK_INT64)
+    {
+        *value = (int64_t)eng->i64_pool[data];
+    }
+    else
+    {
+        ok = kind == WF_TOK_IDENT && wf_bind_const_i64(eng, eng->binds[data], value);
+    }
+    return ok;
+}
+
+// In the low 32 bits | is independent of the usual arithmetic conversions. For a wider
+// destination let the typed evaluator decide whether the result needs zero or sign extension.
 static inline __attribute__((always_inline)) bool wf_try_parse_init_int_or_chain(
     const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit,
-    int64_t* out_val, uint32_t* out_next)
+    bool narrow, int64_t* out_val, uint32_t* out_next)
 {
-    bool result;
-    bool done = false;
-    const uint8_t k0 = kinds[p];
+    bool ok = false;
     if (p + 1u < limit)
     {
-        const uint8_t k1 = kinds[p + 1u];
-        if (BUSTER_LIKELY(k1 == WF_TOK_COMMA || k1 == WF_TOK_RBRACE))
+        const uint8_t k = kinds[p];
+        const uint8_t next = kinds[p + 1u];
+        if (BUSTER_LIKELY(next == WF_TOK_COMMA || next == WF_TOK_RBRACE))
         {
-            if (k0 == WF_TOK_INT || k0 == WF_TOK_CHAR)
+            ok = wf_init_term(eng, k, datas[p], out_val);
+            if (ok)
             {
-                *out_val = (int64_t)(int32_t)datas[p];
                 *out_next = p + 1u;
-                result = true;
-                done = true;
-            }
-            else
-            {
-                if (k0 == WF_TOK_INT64)
-                {
-                    *out_val = (int64_t)eng->i64_pool[datas[p]];
-                    *out_next = p + 1u;
-                    result = true;
-                    done = true;
-                }
-                else
-                {
-                    if (k0 == WF_TOK_IDENT)
-                    {
-                        const WfBind eb = eng->binds[datas[p]];
-                        int64_t cv = 0;
-                        if (wf_bind_const_i64(eng, eb, &cv))
-                        {
-                            *out_val = cv;
-                            *out_next = p + 1u;
-                            result = true;
-                            done = true;
-                        }
-                    }
-                    if (!done)
-                    {
-                        result = false;
-                        done = true;
-                    }
-                }
             }
         }
-        else
+        else if (k == WF_TOK_MINUS && p + 2u < limit &&
+                 (kinds[p + 2u] == WF_TOK_COMMA || kinds[p + 2u] == WF_TOK_RBRACE) &&
+                 (next == WF_TOK_INT || next == WF_TOK_INT64))
         {
-            if (k0 == WF_TOK_MINUS && p + 2u < limit &&
-                (kinds[p + 2u] == WF_TOK_COMMA || kinds[p + 2u] == WF_TOK_RBRACE))
+            *out_val = next == WF_TOK_INT ? -(int64_t)(int32_t)datas[p + 1u] : wf_const_neg_i64_cold(eng, datas[p + 1u]);
+            *out_next = p + 2u;
+            ok = true;
+        }
+        else if (next == WF_TOK_BITOR && narrow)
+        {
+            int64_t acc;
+            uint32_t q = p + 1u;
+            ok = wf_init_term(eng, k, datas[p], &acc);
+            while (ok && q + 1u < limit && kinds[q] == WF_TOK_BITOR)
             {
-                if (k1 == WF_TOK_INT)
+                int64_t v;
+                ok = wf_init_term(eng, kinds[q + 1u], datas[q + 1u], &v);
+                if (ok)
                 {
-                    *out_val = -(int64_t)(int32_t)datas[p + 1u];
-                    *out_next = p + 2u;
-                    result = true;
-                    done = true;
+                    acc |= v;
                 }
-                else
-                {
-                    if (k1 == WF_TOK_INT64)
-                    {
-                        *out_val = wf_const_neg_i64_cold(eng, datas[p + 1u]);
-                        *out_next = p + 2u;
-                        result = true;
-                        done = true;
-                    }
-                }
+                q += 2u;
             }
-            if (!done)
+            ok = ok && q < limit && (kinds[q] == WF_TOK_COMMA || kinds[q] == WF_TOK_RBRACE);
+            if (ok)
             {
-                if (k1 == WF_TOK_BITOR)
-                {
-                    uint64_t acc = 0u;
-                    if (k0 == WF_TOK_INT || k0 == WF_TOK_CHAR)
-                    {
-                        acc = (uint64_t)(int64_t)(int32_t)datas[p];
-                    }
-                    else if (k0 == WF_TOK_INT64)
-                    {
-                        acc = eng->i64_pool[datas[p]];
-                    }
-                    else if (k0 == WF_TOK_IDENT)
-                    {
-                        const WfBind eb = eng->binds[datas[p]];
-                        int64_t cv = 0;
-                        if (!wf_bind_const_i64(eng, eb, &cv))
-                        {
-                            result = false;
-                            done = true;
-                        }
-                        else
-                        {
-                            acc = (uint64_t)cv;
-                        }
-                    }
-                    else
-                    {
-                        result = false;
-                        done = true;
-                    }
-                    if (!done)
-                    {
-                        uint32_t q = p + 1u;
-                        while (q + 1u < limit && kinds[q] == WF_TOK_BITOR)
-                        {
-                            const uint8_t nk = kinds[q + 1u];
-                            if (nk == WF_TOK_INT || nk == WF_TOK_CHAR)
-                            {
-                                acc |= (uint64_t)(int64_t)(int32_t)datas[q + 1u];
-                            }
-                            else if (nk == WF_TOK_INT64)
-                            {
-                                acc |= eng->i64_pool[datas[q + 1u]];
-                            }
-                            else if (nk == WF_TOK_IDENT)
-                            {
-                                const WfBind eb = eng->binds[datas[q + 1u]];
-                                int64_t cv = 0;
-                                if (!wf_bind_const_i64(eng, eb, &cv))
-                                {
-                                    result = false;
-                                    done = true;
-                                    break;
-                                }
-                                acc |= (uint64_t)cv;
-                            }
-                            else
-                            {
-                                result = false;
-                                done = true;
-                                break;
-                            }
-                            q += 2u;
-                        }
-                        if (!done)
-                        {
-                            if (q < limit && (kinds[q] == WF_TOK_COMMA || kinds[q] == WF_TOK_RBRACE))
-                            {
-                                *out_val = (int64_t)acc;
-                                *out_next = q;
-                                result = true;
-                                done = true;
-                            }
-                        }
-                    }
-                }
+                *out_val = acc;
+                *out_next = q;
             }
         }
     }
-    if (!done)
-    {
-        result = false;
-    }
-    return result;
+    return ok;
 }
 
 static inline void wf_store_raw_bytes_scalar_array(uint8_t* dst, uint32_t stride, const uint8_t* src, uint32_t n)
@@ -24966,7 +24784,7 @@ static uint32_t wf_init_flat_2d_struct_array_cold(
                                                     break;
                                                 }
                                                 int64_t iv = 0;
-                                                if (!wf_try_parse_init_int_or_chain(eng, kinds, datas, q, limit, &iv, &q))
+                                                if (!wf_try_parse_init_int_or_chain(eng, kinds, datas, q, limit, f_mask[f] <= UINT32_MAX, &iv, &q))
                                                 {
                                                     ok = false;
                                                     break;
@@ -25349,7 +25167,7 @@ static inline bool wf_try_pack_small_struct_u64(
             {
                 int64_t siv = 0;
                 uint32_t nq = q;
-                if (!wf_try_parse_init_int_or_chain(eng, kinds, datas, q, limit, &siv, &nq))
+                if (!wf_try_parse_init_int_or_chain(eng, kinds, datas, q, limit, wf_ty_size_log2(mty) <= 2u, &siv, &nq))
                 {
                     ok = false;
                     break;
@@ -25705,7 +25523,7 @@ static uint32_t wf_init_global_struct_burst_cold(
                                             uint32_t np2 = np1 + 1u;
                                             if ((kinds[np2] == WF_TOK_KW_SIZEOF &&
                                                  wf_try_parse_init_sizeof_str(eng, kinds, datas, np2, limit, &iv1, &np2)) ||
-                                                wf_try_parse_init_int_or_chain(eng, kinds, datas, np2, limit, &iv1, &np2))
+                                                wf_try_parse_init_int_or_chain(eng, kinds, datas, np2, limit, wf_ty_size_log2(sf1_ty) <= 2u, &iv1, &np2))
                                             {
                                                 if (np2 < limit && kinds[np2] == WF_TOK_COMMA)
                                                 {
@@ -25761,7 +25579,7 @@ static uint32_t wf_init_global_struct_burst_cold(
             }
             int64_t iv = 0;
             uint32_t next_p = p;
-            if (!wf_try_parse_init_int_or_chain(eng, kinds, datas, p, limit, &iv, &next_p) &&
+            if (!wf_try_parse_init_int_or_chain(eng, kinds, datas, p, limit, wf_ty_size_log2(fty) <= 2u, &iv, &next_p) &&
                 !(pk == WF_TOK_KW_SIZEOF && wf_try_parse_init_sizeof_str(eng, kinds, datas, p, limit, &iv, &next_p)))
             {
                 scalar_failed = (p == op);
@@ -26196,7 +26014,7 @@ static uint32_t wf_init_global_step_cold(
         {
             int64_t iv = 0;
             uint32_t next_p = p;
-            if (wf_try_parse_init_int_or_chain(eng, kinds, datas, p, limit, &iv, &next_p) ||
+            if (wf_try_parse_init_int_or_chain(eng, kinds, datas, p, limit, wf_ty_size_log2(target_ty) <= 2u, &iv, &next_p) ||
                 (kinds[p] == WF_TOK_KW_SIZEOF && wf_try_parse_init_sizeof_str(eng, kinds, datas, p, limit, &iv, &next_p)))
             {
                 wf_store_global_int_inline(eng, target_off, target_ty, iv);

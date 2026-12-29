@@ -3516,6 +3516,8 @@ static void wf_vl_against_gcc(WfFx* fx, const char* name, const char* src)
 
 static void wf_vl_differentials(WfFx* fx)
 {
+    // A bitwise OR can have unsigned int type even when the receiving field has more than 32 bits (#6506).
+    wf_vl_differential(fx, "init_wide_or", BUSTER_WF_VL_SOURCE(fx, "extra/init_wide_or.c"), BUSTER_WF_VL_SOURCE(fx, "extra/init_wide_or_main.c"), "-std=c17", "-no-pie", "0\n");
     // The largest supported alignments: 4096, and 96 bytes of stack arguments beside a 64-byte-aligned local (#5571).
     wf_vl_differential(fx, "align_edge", BUSTER_WF_VL_SOURCE(fx, "extra/align_edge.c"), BUSTER_WF_VL_SOURCE(fx, "extra/align_edge_main.c"), NULL, "-no-pie", "38\n");
     // Above 4 GB a function's address that was cut to 32 bits shows (#6169).
