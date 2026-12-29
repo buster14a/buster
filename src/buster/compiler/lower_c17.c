@@ -702,10 +702,6 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                         cls = map[(eb[0] << 2) | eb[1]];
                     }
                 }
-                if (sid <= eng->pre_hwm_struct)
-                {
-                    wf_pre_undo_struct_cold(eng, sid);
-                }
                 WfStructInfo* const si_out = &eng->structs[sid];
                 si_out->complete = (uint8_t)((si_out->complete & 7u) | (cls << 3));
                 result = cls;
@@ -3892,7 +3888,7 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
             {
                 const uint8_t pd = pdepths[p];
                 const uint32_t inner_s = p + 1u;
-                p = wf_find_rparen_depth(tile->rparen_mask, pdepths, inner_s, limit, pd);
+                p = wf_find_rparen_depth(tile->kind, pdepths, inner_s, limit, pd);
                 if (k == WF_TOK_KW_ATTRIBUTE && inner_s < p && kinds[inner_s] == WF_TOK_LPAREN)
                 {
                     // `__attribute__((item, item(args), ...))`: one pass over the inner list, as cheap a token as
@@ -3920,7 +3916,7 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                                 if (kinds[q + 1u] == WF_TOK_LPAREN)
                                 {
                                     args = q + 2u;
-                                    args_end = wf_find_rparen_depth(tile->rparen_mask, pdepths, args, p, pdepths[q + 1u]);
+                                    args_end = wf_find_rparen_depth(tile->kind, pdepths, args, p, pdepths[q + 1u]);
                                 }
                                 wf_apply_attr_item_cold(eng, kind, name, len, args, args_end, out_align);
                             }
@@ -4029,7 +4025,7 @@ static uint32_t wf_read_asm_label_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
         {
             const uint8_t pd = pdepths[p];
             p += 1u;
-            const uint32_t end_p = wf_find_rparen_depth(tile->rparen_mask, pdepths, p, limit, pd);
+            const uint32_t end_p = wf_find_rparen_depth(tile->kind, pdepths, p, limit, pd);
             uint8_t abuf[1024];
             uint32_t total = 0u;
             while (p < end_p)
@@ -5000,7 +4996,7 @@ static int64_t wf_offsetof_walk_cold(
     if (p < limit && kinds[p] == WF_TOK_LPAREN)
     {
         const uint8_t pd = pdepths[p];
-        const uint32_t end_p = wf_find_rparen_depth(tile->rparen_mask, pdepths, p + 1u, limit, pd);
+        const uint32_t end_p = wf_find_rparen_depth(tile->kind, pdepths, p + 1u, limit, pd);
         p += 1u;
         WfType record = { 0 };
         (void)wf_read_type_name_cold(eng, &p, end_p, wf_walk_type(), &record);
@@ -5295,7 +5291,7 @@ static WfVal wf_eval_generic_cold(WfEngine* eng, uint32_t p, uint32_t limit, uin
     else
     {
         const uint8_t pd = pdepths[p];
-        const uint32_t end_p = wf_find_rparen_depth(tile->rparen_mask, pdepths, p + 1u, limit, pd);
+        const uint32_t end_p = wf_find_rparen_depth(tile->kind, pdepths, p + 1u, limit, pd);
         const uint32_t ctrl_s = p + 1u;
         const uint32_t ctrl_e = wf_find_comma(kinds, ctrl_s, end_p);
         const uint32_t q = ctrl_e < end_p ? ctrl_e + 1u : end_p;
@@ -8147,7 +8143,6 @@ static void wf_mark_transparent_cold(WfEngine* eng, uint32_t ty)
             {
                 wf_fail_cold(eng, "a transparent union with an unnamed member or an array, or whose first member alone goes in other registers, is not supported");
             }
-            eng->pre_mut_mask |= sid <= eng->pre_hwm_struct ? BUSTER_WF_PMUT_STRUCTS : 0u;
             eng->structs[sid].overlap_flags |= BUSTER_WF_STRUCT_TRANSPARENT;
         }
     }
@@ -8382,7 +8377,7 @@ static void wf_flush_mops_cold(WfEngine* eng);
 
 // The arguments between ASTART and the `)` of a call, one of which has brackets or a `?`: a comma in them, or in front of its `:`, is an operator.
 BUSTER_WF_PRESERVE_COLD_OZ
-static uint32_t wf_call_scan_args_brackets_cold(WfEngine* eng, uint32_t astart, uint32_t rparen_pos, uint32_t* arg_s, uint32_t* arg_e)
+static uint32_t wf_call_scan_args_brackets_cold(WfEngine* eng, uint32_t astart, uint32_t rparen_pos, uint32_t* arg_e)
 {
     uint32_t nargs = 0u;
     while (astart < rparen_pos && !eng->failed)
@@ -8394,7 +8389,6 @@ static uint32_t wf_call_scan_args_brackets_cold(WfEngine* eng, uint32_t astart, 
         }
         else
         {
-            arg_s[nargs] = astart;
             arg_e[nargs] = end;
             nargs += 1u;
             astart = end + 1u;
@@ -8403,71 +8397,60 @@ static uint32_t wf_call_scan_args_brackets_cold(WfEngine* eng, uint32_t astart, 
     return nargs;
 }
 
+// One array of delimiters serves both directions of argument traversal.
+// A comma ends one argument and starts the next. Do not report overflow
+// until the entire range is known to have no comma that is an operator.
 BUSTER_WF_PRESERVE_COLD_OZ
-static uint32_t wf_call_scan_args_slow_cold(
-    WfEngine* eng, uint32_t astart, uint32_t rparen_pos, uint8_t arg_pd, uint8_t arg_bd,
-    uint32_t* arg_s, uint32_t* arg_e)
+static uint32_t wf_call_cuts(WfEngine* eng, uint32_t lp, uint32_t rp, uint32_t* cuts)
 {
     const WfTile* const tile = eng->tile;
-    const uint8_t* const pdepths = tile->paren_depth;
-    const uint8_t* const bdepths = tile->brace_depth;
-    uint32_t nargs = 0u;
-    const uint32_t end_w = (rparen_pos + 63u) >> 6;
-    uint32_t w = astart >> 6;
-    uint64_t bits = tile->comma_mask[w] & (~UINT64_C(0) << (astart & 63u));
-    bool scan_done = false;
-    while (!scan_done)
+    const uint8_t pd = tile->paren_depth[lp];
+    const uint8_t bd = tile->brace_depth[lp];
+    const __m512i ramp = _mm512_load_si512((const void*)wf_iota64);
+    uint32_t n = 0u;
+    bool operators = false;
+    for (uint32_t pos = lp + 1u; pos < rp; pos += 64u)
     {
-        while (bits != 0u)
+        const uint64_t live = _bzhi_u64(UINT64_MAX, rp - pos < 64u ? rp - pos : 64u);
+        const __m512i vk = _mm512_loadu_si512((const void*)(tile->kind + pos));
+        // As in wf_may_have_comma_operator.
+        if (((_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_LBRACKET)) | _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_QUESTION))) & live) != 0u)
         {
-            const uint32_t cm = (w << 6) + (uint32_t)__builtin_ctzll(bits);
-            if (cm >= rparen_pos)
-            {
-                scan_done = true;
-                break;
-            }
-            if (pdepths[cm] == arg_pd && bdepths[cm] == arg_bd)
-            {
-                if (BUSTER_UNLIKELY(nargs >= BUSTER_WF_MAX_PARAMS))
-                {
-                    wf_fail_cold(eng, "call argument count exceeds BUSTER_WF_MAX_PARAMS");
-                    scan_done = true;
-                    break;
-                }
-                arg_s[nargs] = astart;
-                arg_e[nargs] = cm;
-                nargs += 1u;
-                astart = cm + 1u;
-            }
-            bits &= bits - 1u;
+            operators = true;
+            break;
         }
-        if (!scan_done)
+        uint64_t take = live & wf_comma_lanes(tile, pos, vk, pd, bd);
+        while (take != 0u && n < BUSTER_WF_MAX_PARAMS)
         {
-            w += 1u;
-            if (w >= end_w)
-            {
-                scan_done = true;
-            }
-            else
-            {
-                bits = tile->comma_mask[w];
-            }
+            const __m512i loc = _mm512_maskz_compress_epi8((__mmask64)take, ramp);
+            const __m512i offsets = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(loc));
+            const uint32_t count = (uint32_t)__builtin_popcountll(take);
+            const uint32_t store = count < 16u ? count : 16u;
+            const uint32_t room = BUSTER_WF_MAX_PARAMS - n;
+            const __mmask16 mask = (__mmask16)_bzhi_u32(UINT32_MAX, room < store ? room : store);
+            _mm512_mask_storeu_epi32(cuts + n + 1u, mask, _mm512_add_epi32(offsets, _mm512_set1_epi32((int)pos)));
+            n += store;
+            take = count <= 16u ? 0u : (take & ~_pdep_u64(UINT64_C(0xffff), take));
         }
     }
-    if (astart < rparen_pos)
+    if (operators)
     {
-        if (BUSTER_LIKELY(nargs < BUSTER_WF_MAX_PARAMS))
-        {
-            arg_s[nargs] = astart;
-            arg_e[nargs] = rparen_pos;
-            nargs += 1u;
-        }
-        else
+        n = wf_call_scan_args_brackets_cold(eng, lp + 1u, rp, cuts + 1u);
+    }
+    else if (n >= BUSTER_WF_MAX_PARAMS)
+    {
+        if (n > BUSTER_WF_MAX_PARAMS || cuts[BUSTER_WF_MAX_PARAMS] + 1u < rp)
         {
             wf_fail_cold(eng, "call argument count exceeds BUSTER_WF_MAX_PARAMS");
         }
+        n = BUSTER_WF_MAX_PARAMS;
     }
-    return nargs;
+    else if (cuts[n] + 1u < rp)
+    {
+        n += 1u;
+        cuts[n] = rp;
+    }
+    return n;
 }
 
 // Makes room for a call's stack_bytes of stack arguments when one is aligned to more than 16 bytes (#6029), at a multiple
@@ -8543,15 +8526,10 @@ static WfVal wf_emit_call_full_cold(
     WfVal result = 0u;
     bool done = false;
     const WfTile* const tile = eng->tile;
-    const uint8_t* const pdepths = tile->paren_depth;
-    const uint8_t* const bdepths = tile->brace_depth;
-
-    uint32_t arg_s[BUSTER_WF_MAX_PARAMS];
-    uint32_t arg_e[BUSTER_WF_MAX_PARAMS];
+    uint32_t cuts[BUSTER_WF_MAX_PARAMS + 1u];
+    cuts[0] = lparen_pos;
     uint32_t nargs = 0u;
-    const uint8_t arg_pd = pdepths[lparen_pos];
-    const uint8_t arg_bd = bdepths[lparen_pos];
-    uint32_t astart = lparen_pos + 1u;
+    const uint32_t astart = lparen_pos + 1u;
     WfBind fb = !is_indirect ? eng->binds[fn_id] : 0u;
     if (BUSTER_UNLIKELY(!is_indirect && fn_id != 0u && wf_bind_sym_kind(fb) == WF_SYM_NONE))
     {
@@ -8560,54 +8538,7 @@ static WfVal wf_emit_call_full_cold(
     }
     if (!done && astart < rparen_pos)
     {
-        bool parsed_fast = false;
-        if (BUSTER_UNLIKELY(wf_may_have_comma_operator(tile->kind, astart, rparen_pos)))
-        {
-            nargs = wf_call_scan_args_brackets_cold(eng, astart, rparen_pos, arg_s, arg_e);
-            parsed_fast = true;
-        }
-        else if (BUSTER_LIKELY((astart >> 6) == (rparen_pos >> 6)))
-        {
-            const uint32_t widx = astart >> 6;
-            const uint64_t wmask = ((UINT64_C(1) << (rparen_pos & 63u)) - 1u) & (~UINT64_C(0) << (astart & 63u));
-            if (BUSTER_LIKELY((tile->rparen_mask[widx] & wmask) == 0u))
-            {
-                const uint32_t wbase = astart & ~63u;
-                uint64_t cm = tile->comma_mask[widx] & wmask;
-                while (cm != 0u)
-                {
-                    if (BUSTER_UNLIKELY(nargs >= BUSTER_WF_MAX_PARAMS))
-                    {
-                        wf_fail_cold(eng, "call argument count exceeds BUSTER_WF_MAX_PARAMS");
-                        break;
-                    }
-                    const uint32_t cpos = wbase + (uint32_t)__builtin_ctzll(cm);
-                    cm &= cm - 1u;
-                    arg_s[nargs] = astart;
-                    arg_e[nargs] = cpos;
-                    nargs += 1u;
-                    astart = cpos + 1u;
-                }
-                if (astart < rparen_pos)
-                {
-                    if (BUSTER_LIKELY(nargs < BUSTER_WF_MAX_PARAMS))
-                    {
-                        arg_s[nargs] = astart;
-                        arg_e[nargs] = rparen_pos;
-                        nargs += 1u;
-                    }
-                    else
-                    {
-                        wf_fail_cold(eng, "call argument count exceeds BUSTER_WF_MAX_PARAMS");
-                    }
-                }
-                parsed_fast = true;
-            }
-        }
-        if (!parsed_fast)
-        {
-            nargs = wf_call_scan_args_slow_cold(eng, astart, rparen_pos, arg_pd, arg_bd, arg_s, arg_e);
-        }
+        nargs = wf_call_cuts(eng, lparen_pos, rparen_pos, cuts);
     }
 
     if (!done)
@@ -8733,8 +8664,8 @@ static WfVal wf_emit_call_full_cold(
             {
                 wf_flush_mops_cold(eng);
             }
-            const uint32_t as = arg_s[a];
-            const uint32_t ae = arg_e[a];
+            const uint32_t as = cuts[a] + 1u;
+            const uint32_t ae = cuts[a + 1u];
             const bool single_tok = (ae == as + 1u);
             const uint8_t k0 = single_tok ? kinds[as] : 0u;
             const bool has_param_ty = (sig != NULL && a < sig->nparams);
@@ -8869,7 +8800,12 @@ static WfVal wf_emit_call_full_cold(
             wf_rec_event_cold(eng, WF_REV_CALL, WF_TOK_LPAREN, rty, 0u, 0u, cf, lparen_pos, nargs);
             if (eng->census != NULL)
             {
-                wf_census_call_args_cold(eng, arg_s, arg_e, nargs);
+                uint32_t starts[BUSTER_WF_MAX_PARAMS];
+                for (uint32_t a = 0u; a < nargs; a += 1u)
+                {
+                    starts[a] = cuts[a] + 1u;
+                }
+                wf_census_call_args_cold(eng, starts, cuts + 1u, nargs);
             }
         }
 #endif
@@ -8899,7 +8835,7 @@ static WfVal wf_emit_call_full_cold(
                 const uint8_t areg = gp_regs[arg_loc[a]];
                 if (BUSTER_UNLIKELY(cls == 6u))
                 {
-                    wf_emit_str_lit_warm(eng, arg_s[a], areg);
+                    wf_emit_str_lit_warm(eng, cuts[a] + 1u, areg);
                 }
                 else
                 {
@@ -9034,7 +8970,7 @@ static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t lim
     {
         const uint8_t pd = pdepths[p];
         const uint32_t inner_s = p + 1u;
-        const uint32_t end_p = wf_find_rparen_depth(tile->rparen_mask, pdepths, inner_s, limit, pd);
+        const uint32_t end_p = wf_find_rparen_depth(tile->kind, pdepths, inner_s, limit, pd);
         p = end_p < limit ? end_p + 1u : limit;
         if (inner_s < end_p)
         {
@@ -10210,7 +10146,7 @@ static uint32_t wf_fail_file_scope_asm_cold(WfEngine* eng, uint32_t p, uint32_t 
     if (q < body_end && kinds[q] == WF_TOK_LPAREN)
     {
         const uint8_t pd = pdepths[q];
-        const uint32_t end_p = wf_find_rparen_depth(tile->rparen_mask, pdepths, q + 1u, body_end, pd);
+        const uint32_t end_p = wf_find_rparen_depth(tile->kind, pdepths, q + 1u, body_end, pd);
         if (q + 1u < end_p && kinds[q + 1u] == WF_TOK_STR)
         {
             uint32_t sp = q + 1u;
@@ -10254,7 +10190,7 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
     else
     {
         const uint8_t pd = pdepths[p];
-        const uint32_t end_p = wf_find_rparen_depth(tile->rparen_mask, pdepths, p + 1u, body_end, pd);
+        const uint32_t end_p = wf_find_rparen_depth(tile->kind, pdepths, p + 1u, body_end, pd);
         uint32_t q = p + 1u;
         uint8_t tmpl_raw[512];
         const uint32_t tlen = (q < end_p && kinds[q] == WF_TOK_STR)
@@ -10332,7 +10268,7 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
                     {
                         const uint8_t epd = pdepths[q];
                         es = q + 1u;
-                        ee = wf_find_rparen_depth(tile->rparen_mask, pdepths, es, end_p, epd);
+                        ee = wf_find_rparen_depth(tile->kind, pdepths, es, end_p, epd);
                         q = ee < end_p ? ee + 1u : end_p;
                     }
                     n_total += 1u;

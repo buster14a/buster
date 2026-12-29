@@ -246,7 +246,7 @@ struct WfOptIdentMeta
 typedef struct WfOptPendingDecl WfOptPendingDecl;
 struct WfOptPendingDecl
 {
-    uint32_t tok_off; // bit 31 (BUSTER_WF_OPT_DECL_IN_TILE): offset in main_tile->kind_buf0/data_buf0; else store.tok_kind/data
+    uint32_t tok_off; // bit 31 (BUSTER_WF_OPT_DECL_IN_TILE): offset in main_tile->kind_buf0/base_data; else store.tok_kind/data
     uint32_t tok_len;
     uint32_t prev; // 1-based earlier pending decl for the same ident_id, or 0
     uint32_t ident_id;
@@ -462,6 +462,7 @@ struct WfOptCtx
     uint32_t pending_decl_count;
     uint32_t pending_decl_active;
     uint32_t pending_decl_cap;
+    uint8_t* fn_kinds; // for wf_opt_puts_apart: as many as a tile has
 
     WfOptStructMeta* struct_meta;
     uint32_t* struct_from; // of a struct that a stored function may know without its body: the first function behind the body. Else 0

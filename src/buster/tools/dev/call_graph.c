@@ -107,9 +107,9 @@ static const CallGraphAllowed call_graph_wavefront_allowed[] = {
         .functions = BUSTER_S8_INIT("wf_eval_expr wf_ensure_struct_parsed wf_read_spec_list_cold"),
         .anchored = true,
     },
-    // A compositional header variant's replay (compiler/pp.c): each turn pushes an include frame in
-    // wf_hdr_cont_start_cold, which fails the compile at BUSTER_WF_MAX_INC_DEPTH (64) frames.
-    { .functions = BUSTER_S8_INIT("wf_hdr_apply_replay_cold wf_hdr_cont_advance_cold wf_hdr_cont_start_cold") },
+    // A recorded header's replay (compiler/pp.c): each turn pushes an include frame in wf_hdr_cont_start_cold or, for a header
+    // that was walked first, in wf_dm_hand_over_cold. Both fail the compile at BUSTER_WF_MAX_INC_DEPTH (64) frames.
+    { .functions = BUSTER_S8_INIT("wf_dm_hand_over_cold wf_dm_walk_cold wf_hdr_apply_replay_cold wf_hdr_cont_advance_cold wf_hdr_cont_start_cold") },
     // Macro expansion inside a #if line's atom (compiler/pp.c): one level per macro, counted in the depth argument
     // and refused at BUSTER_WF_IFX_MAX_DEPTH (16), past which the general evaluator takes the line.
     { .functions = BUSTER_S8_INIT("wf_ifx_expand wf_ifx_invoke") },
@@ -139,7 +139,7 @@ static const CallGraphAllowed call_graph_wavefront_opt_b1_allowed[] = {
     // The B1 sink's static-local initialization calls the lower static initializer evaluator, which absorbs the
     // interim #5443 floating-point initializer pair (compiler/lower.c, #5449) into the anchored component above;
     // its recursion stays bounded by the tile's 256-parenthesis nesting cap (#5373).
-    { .functions = BUSTER_S8_INIT("wf_hdr_apply_replay_cold wf_hdr_cont_advance_cold wf_hdr_cont_start_cold") },
+    { .functions = BUSTER_S8_INIT("wf_dm_hand_over_cold wf_dm_walk_cold wf_hdr_apply_replay_cold wf_hdr_cont_advance_cold wf_hdr_cont_start_cold") },
     { .functions = BUSTER_S8_INIT("wf_ifx_expand wf_ifx_invoke") },
     { .functions = BUSTER_S8_INIT("wf_ifx_parse_expr wf_ifx_parse_unary") },
     { .functions = BUSTER_S8_INIT("wf_pp_eval_if_expanded wf_pp_eval_if_regrown_cold") },

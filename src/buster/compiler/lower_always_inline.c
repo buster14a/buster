@@ -195,7 +195,7 @@ static uint32_t wf_ai_place_body(WfEngine* eng, const WfDeferredInline* d)
 {
     WfTile* const lt = eng->lazy_tile;
     const uint32_t base = (eng->lazy_tile_used + 63u) & ~63u;
-    eng->lazy_tile_used = base + d->tok_count + 64u;
+    wf_slice_cursor(eng, base + d->tok_count + 64u);
 #if BUSTER_WF_OPT
     if (wf_opt_should_capture(eng))
     {
@@ -208,7 +208,7 @@ static uint32_t wf_ai_place_body(WfEngine* eng, const WfDeferredInline* d)
     if ((d->inl_flags & BUSTER_WF_INL_IN_TILE) != 0u)
     {
         memcpy(lt->kind + base, eng->main_tile->kind_buf0 + d->tok_off, d->tok_count);
-        memcpy(lt->data + base, eng->main_tile->data_buf0 + d->data_off, (size_t)d->tok_count * sizeof(uint32_t));
+        memcpy(lt->data + base, eng->main_tile->base_data + d->data_off, (size_t)d->tok_count * sizeof(uint32_t));
     }
     else if ((d->inl_flags & BUSTER_WF_INL_DATA_PACKED) != 0u)
     {
@@ -458,7 +458,6 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
             const uint32_t rp = base + list;
             lt->kind[rp] = WF_TOK_RPAREN;
             lt->paren_depth[rp] = 0u;
-            lt->rparen_mask[rp >> 6] |= UINT64_C(1) << (rp & 63u);
             lt->kind[rp + 1u] = WF_TOK_LBRACE;
             eng->tile = lt;
             WfFnParamRes pr = {
@@ -502,7 +501,7 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
             wf_ai_read_names(eng, st, f, body, d->tok_count);
             flags = f->flags & ~(uint32_t)WF_AI_BUSY;
         }
-        eng->lazy_tile_used = saved_used;
+        wf_slice_cursor(eng, saved_used);
     }
     f->flags = (uint16_t)flags;
     return index;
@@ -593,11 +592,7 @@ static inline bool wf_ai_body_is_private(const WfAlwaysInline* st)
 // The end of the argument at s: its `,` at the depth of the call's `(` at lparen, or the call's `)` rp. A comma in brackets, or between a `?` and its `:`, is an operator.
 static uint32_t wf_ai_argument_end(const WfTile* tile, uint32_t s, uint32_t rp, uint32_t lparen)
 {
-    uint32_t e = wf_next_bit(tile->comma_mask, s, rp);
-    while (e < rp && (tile->paren_depth[e] != tile->paren_depth[lparen] || tile->brace_depth[e] != tile->brace_depth[lparen]))
-    {
-        e = wf_next_bit(tile->comma_mask, e + 1u, rp);
-    }
+    const uint32_t e = wf_next_comma_at(tile, s, rp, tile->paren_depth[lparen], tile->brace_depth[lparen]);
     return BUSTER_UNLIKELY(wf_may_have_comma_operator(tile->kind, s, e)) ? wf_find_comma(tile->kind, s, rp) : e;
 }
 
@@ -644,7 +639,7 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
     {
         wf_maybe_flush_mops(eng);
         const bool from_call = is_struct && kinds[s + 1u] == WF_TOK_LPAREN && wf_bind_sym_kind(b) == WF_SYM_FUNC &&
-                               wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, s + 2u, e, tile->paren_depth[s + 1u]) == e - 1u;
+                               wf_find_rparen_depth(tile->kind, tile->paren_depth, s + 2u, e, tile->paren_depth[s + 1u]) == e - 1u;
         WfVal v = wf_lower_expr_slice(eng, s, e, WF_REG_RAX);
         const uint32_t vty = wf_val_type(v);
         // A called function's result has a slot of its own. An expanded one's may be the caller's object.
@@ -1094,7 +1089,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->tags_known = saved_known;
     eng->fn_at_bloom = saved_bloom;
     eng->fn_nat = saved_nat;
-    eng->lazy_tile_used = saved_used;
+    wf_slice_cursor(eng, saved_used);
     eng->expr_end = saved_end;
     eng->fn_body_end = saved_body_end;
     eng->jumps.end = saved_jump_end;
@@ -1144,7 +1139,7 @@ static WfExprOut wf_eval_always_inline_call_cold(
     {
         const WfTile* const tile = eng->tile;
         const uint32_t end = eng->expr_end;
-        const uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, p + 2u, end, tile->paren_depth[p + 1u]);
+        const uint32_t rp = wf_find_rparen_depth(tile->kind, tile->paren_depth, p + 2u, end, tile->paren_depth[p + 1u]);
         uint32_t nargs = rp > p + 2u ? 1u : 0u;
         for (uint32_t s = p + 2u; nargs != 0u && s < rp; nargs += 1u)
         {

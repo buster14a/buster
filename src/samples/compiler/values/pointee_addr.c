@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Regression and soundness fixture for #5278: direct-pointee `&p->f` / `&p[i]` / `&(p->f)` / `&((p)[i])`
-// precision in wf_scan_addr_taken_cold. Covers register-eligible pointee forms, true address-of-variable
+// precision in wf_scan_addr_taken. Covers register-eligible pointee forms, true address-of-variable
 // forms (bare, parenthesized, outer-subscripted `(&(p))[0]` / `(&((p)))[0]`, later `&p`, inner `&p` inside
 // subscript, casts including `__typeof__`), struct `&s.f` / `&(s.f)` / `&((s.f))`, inner-block shadowing,
 // local 1D/2D/typedef arrays, GCC vector locals, pointer-to-array `&pa[i][j]` (incl. 5th callee-saved slot),
