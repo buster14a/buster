@@ -422,6 +422,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             ASAN_POISON_MEMORY_REGION((uint8_t*)eng->t1_long + t1l_bytes, t1l_bytes);
         }
 #endif
+        eng->late_cap = plan == WF_PLAN_MEDIUM ? caps[WF_TABLE_LATE] : 0u;
+        eng->late_row_mask = eng->late_cap != 0u ? eng->late_cap / 8u - 1u : 0u;
+        wf_note_odd_names_cold(eng);
         eng->pp_tmpl_used = 1u;
         eng->asm_str_top = BUSTER_WF_STR_POOL_MOST + BUSTER_WF_STR_POOL_LABELS - 64u;
         eng->ro_str.slab_ctrl = eng->ro_str_memory;
@@ -693,6 +696,7 @@ static void wf_engine_destroy(WfEngine* eng)
     {
         (void)munmap(eng->hdr_pool->map_raw, eng->hdr_pool->map_sz);
         eng->hdr_pool = NULL;
+        eng->dm = NULL; // its state lies there
     }
     if (eng->pp_exp_frames != NULL)
     {
@@ -759,6 +763,24 @@ static uint64_t wf_predef_cfg_hash_cold(const WfEngine* eng)
         h = (h ^ UINT64_C(0xfd)) * UINT64_C(0x100000001b3);
     }
     return h;
+}
+
+// The same, which a batch asks for once a unit. While the -D and -U lines are the same strings at the same places, their hash is too.
+static inline uint64_t wf_predef_cfg_hash(WfEngine* eng)
+{
+    uint64_t print = ((uint64_t)eng->cli_define_count << 32) | ((uint64_t)eng->cli_undef_count << 2) | (eng->pp_strict_ansi ? 3u : 1u);
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+    for (uint32_t i = 0u; i < eng->cli_define_count + eng->cli_undef_count; i += 1u)
+    {
+        const char* const line = i < eng->cli_define_count ? eng->cli_defines[i] : eng->cli_undefs[i - eng->cli_define_count];
+        print = (print ^ (uint64_t)(uintptr_t)line) * UINT64_C(0x9e3779b97f4a7c15);
+    }
+    if (BUSTER_WF_OPT || print != eng->predef_cfg_print)
+    {
+        eng->predef_cfg_hash = wf_predef_cfg_hash_cold(eng);
+        eng->predef_cfg_print = print;
+    }
+    return eng->predef_cfg_hash;
 }
 
 BUSTER_WF_COLD
@@ -927,7 +949,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->predef_snap = (WfPredefSnap*)(void*)wf_static_front_of(eng)->reserve.predef_snap;
     }
     const WfPredefSnap* const snap = eng->predef_snap;
-    const bool use_snap = snap != NULL && snap->valid && snap->cfg_hash == wf_predef_cfg_hash_cold(eng);
+    const bool use_snap = snap != NULL && snap->valid && snap->cfg_hash == wf_predef_cfg_hash(eng);
     const bool persist_idents = eng->batch_mode && eng->batch_ident_persist && use_snap && !wf_idents_full(eng);
     if (!persist_idents)
     {
@@ -1268,7 +1290,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->fn_sig_ext_used = 0u;
     eng->pp_if_depth = 0u;
     // No continuation frame survives a unit, even one that failed part way through a compositional replay.
-    memset(eng->inc_cont, 0, sizeof(eng->inc_cont));
+    memset(eng->inc_cont, 0, (size_t)(eng->inc_cont_top + 1u) * sizeof(eng->inc_cont[0]));
+    eng->inc_cont_top = 0u;
     eng->mop_count = 0u;
     eng->flush_gen = 0u;
     eng->expr_stk_top = 0u;
@@ -1744,9 +1767,10 @@ static void wf_init_src_frame_0(WfEngine* eng, const char* path, uint64_t sz)
     eng->in_file = path;
 }
 
-// The bytes of the input FD from OFFSET on, up to CAP: how many there are, or an error. Fewer than CAP mean that it ends there,
-// which a read that gives nothing has said: a short one alone doesn't, in a file system that answers in pieces. A pipe, a socket
-// or a terminal has no offsets. It gives -ESPIPE and keeps what is in it, for wf_read_fd_until_eof_cold (#6517).
+// The bytes of the input FD from OFFSET on, up to CAP: how many there are, or an error. Fewer than CAP mean that it ends there. A short
+// read alone doesn't say so, in a file system that answers in pieces or where a disk fails. The file's size does, and to ask for it takes
+// two thirds of a read that gives nothing, which has the last word where there is another size or none. A pipe, a socket or a terminal
+// has no offsets. It gives -ESPIPE and keeps what is in it, for wf_read_fd_until_eof_cold (#6517).
 static inline long wf_read_input_at(int fd, uint8_t* dst, uint64_t cap, uint64_t offset)
 {
     uint64_t got = 0u;
@@ -1761,6 +1785,7 @@ static inline long wf_read_input_at(int fd, uint8_t* dst, uint64_t cap, uint64_t
         if (r > 0)
         {
             got += (uint64_t)r;
+            r = got < cap && wf_sys_call6(SYS_lseek, fd, 0, SEEK_END, 0, 0, 0) == (long)(offset + got) ? 0 : r;
         }
         else if (r != 0 && r != -EINTR)
         {
@@ -2252,8 +2277,14 @@ static inline __attribute__((always_inline)) bool wf_may_write_over(
     return BUSTER_LIKELY(plain) || wf_ask_inputs_cold(eng, known ? st : NULL, link, output, is_input, may_be_input);
 }
 
+// How the outputs of a directory are opened, by its count of files that were there. The first ones are tried as new (O_EXCL).
+#define BUSTER_WF_OUT_OLD 2u    // two in a row were there: this one is asked for, or made
+#define BUSTER_WF_OUT_THERE 3u  // ... and the directory isn't sticky: it is opened without O_CREAT
+#define BUSTER_WF_OUT_STICKY 4u // it is, and the kernel may refuse another user's file to O_CREAT alone
+
 // #5247 Part 2: open .o output via cached out_dir_fd and O_CREAT|O_EXCL fast path, switching to direct O_CREAT
-// after two consecutive EEXIST hits in a directory so overwrite builds pay no wasted EEXIST probes.
+// after two consecutive EEXIST hits in a directory so overwrite builds pay no wasted EEXIST probes. Without O_CREAT
+// the kernel opens a file that is there in about 250 cycles less.
 BUSTER_WF_COLD
 static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_is_fresh, uint8_t* out_is_link)
 {
@@ -2309,7 +2340,7 @@ static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_i
             eexist_cnt = NULL;
         }
     }
-    const bool skip_excl = (eexist_cnt != NULL && *eexist_cnt >= 2u);
+    const bool skip_excl = (eexist_cnt != NULL && *eexist_cnt >= BUSTER_WF_OUT_OLD);
     int fd = -1;
     bool is_fresh = false;
     *out_is_link = 0u;
@@ -2327,7 +2358,7 @@ static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_i
         }
         else if (raw == -EEXIST)
         {
-            if (eexist_cnt != NULL && *eexist_cnt < 2u)
+            if (eexist_cnt != NULL && *eexist_cnt < BUSTER_WF_OUT_OLD)
             {
                 *eexist_cnt += 1u;
             }
@@ -2336,7 +2367,15 @@ static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_i
     }
     else
     {
-        fd = wf_open_noting_link(dir_fd, rel_name, O_WRONLY | O_CREAT, 0644, out_is_link);
+        if (BUSTER_UNLIKELY(*eexist_cnt == BUSTER_WF_OUT_OLD))
+        {
+            struct stat dir;
+            const bool known = (dir_fd == AT_FDCWD ? stat(".", &dir) : fstat(dir_fd, &dir)) == 0;
+            *eexist_cnt = known && (dir.st_mode & S_ISVTX) == 0u ? BUSTER_WF_OUT_THERE : BUSTER_WF_OUT_STICKY;
+        }
+        const long raw = *eexist_cnt == BUSTER_WF_OUT_THERE ? wf_sys_openat_raw(dir_fd, rel_name, O_WRONLY | O_NOFOLLOW, 0) : -1;
+        *eexist_cnt = raw == -ENOENT ? 0u : *eexist_cnt;
+        fd = raw >= 0 ? (int)raw : wf_open_noting_link(dir_fd, rel_name, O_WRONLY | O_CREAT, 0644, out_is_link);
     }
     *out_is_fresh = is_fresh;
     return fd;
@@ -2707,7 +2746,22 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->hdr_rec_active = false;
     eng->hdr_rec = NULL;
     eng->hdr_replay_var = NULL;
+    eng->late_on = eng->late_cap != 0u && !eng->batch_mode && !eng->batch_ident_persist && !eng->pipe_mode;
+    // These two are identifiers that wf_lazy_id_lookup_cold makes without a table.
+    wf_note_named(eng, wf_t1s_hash8(UINT64_C(0x6d7361)));       // asm
+    wf_note_named(eng, wf_t1s_hash8(UINT64_C(0x63696d6f74415f))); // _Atomic
+    if (eng->late_count != 0u)
+    {
+        memset(eng->late_rows, 0, ((size_t)eng->late_row_mask + 1u) * 64u);
+        eng->late_count = 0u;
+        eng->late_live = 0u;
+    }
     eng->tile->dyn_line_count = 0u;
+    eng->names_in_src = !eng->batch_mode && !eng->batch_ident_persist && eng->src_arena_cap <= BUSTER_WF_IDENT_SRC_BIT;
+    if (eng->names_in_src)
+    {
+        eng->t1s_dirty_count = 2049u; // no unit follows as a rule: the sets in use need no list
+    }
 #if BUSTER_WF_ENABLE_TRACE
     eng->trace_on = (eng->census != NULL || eng->rec != NULL) ? 1u : 0u;
     if (BUSTER_UNLIKELY(eng->census != NULL))
@@ -3784,6 +3838,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             WfTile* const ltile = eng->tile;
             uint32_t raw_end = 0u;
             uint32_t n = fill;
+            eng->dm_fill = fill;
             const uint32_t ps_lex = wf_perf_push(eng, WF_STG_LEX);
             const uint64_t t0 = timed ? wf_now_ns() : 0u;
             if (use_raw)

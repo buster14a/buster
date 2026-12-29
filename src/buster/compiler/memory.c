@@ -53,7 +53,9 @@ typedef enum WfTableId
     WF_TABLE_ELF_WINDOW,
     WF_TABLE_ELF_OUT,
     WF_TABLE_KEPT, // The engine keeps the capacity of those above.
-    WF_TABLE_T1S = WF_TABLE_KEPT,
+    WF_TABLE_LATE = WF_TABLE_KEPT,
+    WF_TABLE_LATE_ROWS,
+    WF_TABLE_T1S,
     WF_TABLE_T1,
     WF_TABLE_T1_LONG,
     WF_TABLE_L2,

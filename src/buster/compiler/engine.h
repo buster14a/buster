@@ -88,6 +88,19 @@
 // Where only what a huge page has no room for lies in small pages, as a rule little.
 #define BUSTER_WF_FRONT_POPULATE_STEP 16384u
 
+// Where a function lies in a driver whose link doesn't order them: BUSTER_WF_PLACED goes into its attributes. buster-cc is built with
+// BUSTER_WF_ORDERED, which leaves each function in a section of its own, and app/cc.order orders those (wf_layout, tools/dev/layout.c).
+#ifndef BUSTER_WF_ORDERED
+#define BUSTER_WF_ORDERED 0
+#endif
+#if BUSTER_WF_ORDERED
+#define BUSTER_WF_PLACED(name)
+#define BUSTER_WF_PAGE_HEAD 64
+#else
+#define BUSTER_WF_PLACED(name) , section(name)
+#define BUSTER_WF_PAGE_HEAD 4096
+#endif
+
 // Opt-in intra-page hot-section placement knob (#5237): 0 (default) leaves production binaries bit-for-bit identical
 // with 4096-byte-aligned hot section heads. A positive plain integer N shifts .text.wf_hot_be, .text.wf_hot_enc and
 // .text.wf_hot_fe within their 4 KiB pages: module-level asm anchors each section at 4096 and emits (N & ~63) bytes
@@ -114,6 +127,7 @@
 #else
 #define BUSTER_WF_HOT_PAD_SPACE ""
 #endif
+#if !BUSTER_WF_ORDERED
 __asm__(
     ".pushsection .text.wf_hot_be,\"ax\",@progbits\n"
     ".balign 4096\n"
@@ -128,68 +142,81 @@ __asm__(
     BUSTER_WF_HOT_PAD_SPACE
     ".popsection\n"
 );
+#endif
 #else
-#define BUSTER_WF_HOT_HEAD_ALIGN 4096
+#define BUSTER_WF_HOT_HEAD_ALIGN BUSTER_WF_PAGE_HEAD
 #define BUSTER_WF_HOT_SUBLINE
 #endif
 
 #if defined(__clang__) && defined(__x86_64__)
 #define BUSTER_WF_PRESERVE_MOST __attribute__((noinline, preserve_most))
-#define BUSTER_WF_PRESERVE_WARM __attribute__((noinline, preserve_most, section(".text.wf_warm_be")))
-#define BUSTER_WF_PRESERVE_WARM_HEAD __attribute__((noinline, preserve_most, aligned(4096), section(".text.wf_warm_be")))
-#define BUSTER_WF_PRESERVE_WARM_OZ __attribute__((noinline, minsize, section(".text.wf_warm_be")))
-#define BUSTER_WF_PRESERVE_WARM_PM __attribute__((noinline, preserve_most, minsize, section(".text.wf_warm_be")))
-#define BUSTER_WF_PRESERVE_WARM_FE __attribute__((noinline, preserve_most, section(".text.wf_warm_fe")))
-#define BUSTER_WF_PRESERVE_COLD __attribute__((noinline, cold, preserve_most, minsize))
-#define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize))
-#define BUSTER_WF_COLD_OZ __attribute__((noinline, cold, minsize))
-#define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold")))
-#define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_tail")))
-#define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_end")))
-#define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize, section(".text.wf_cold_end")))
-#define BUSTER_WF_HOT_BE_PM __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
-#define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
-#define BUSTER_WF_WARM_OZ __attribute__((noinline, minsize, section(".text.wf_warm_be")))
-#define BUSTER_WF_UNLIKELY_OZ __attribute__((noinline, minsize, section(".text.unlikely.")))
-#define BUSTER_WF_PRESERVE_UNLIKELY __attribute__((noinline, preserve_most, section(".text.unlikely.")))
+#define BUSTER_WF_PRESERVE_WARM __attribute__((noinline, preserve_most BUSTER_WF_PLACED(".text.wf_warm_be")))
+#define BUSTER_WF_PRESERVE_WARM_HEAD __attribute__((noinline, preserve_most, aligned(BUSTER_WF_PAGE_HEAD) BUSTER_WF_PLACED(".text.wf_warm_be")))
+#define BUSTER_WF_PRESERVE_WARM_OZ __attribute__((noinline, minsize BUSTER_WF_PLACED(".text.wf_warm_be")))
+#define BUSTER_WF_PRESERVE_WARM_PM __attribute__((noinline, preserve_most, minsize BUSTER_WF_PLACED(".text.wf_warm_be")))
+#define BUSTER_WF_PRESERVE_WARM_FE __attribute__((noinline, preserve_most BUSTER_WF_PLACED(".text.wf_warm_fe")))
+// The three for .text.unlikely. have no `minsize`, whatever their names say: a few hundred of these functions do run, once a declaration or an
+// expression of some kind, and took 0.2% to 0.8% more of the lowering's instructions with it. The file is 18 KB larger without.
+#define BUSTER_WF_PRESERVE_COLD __attribute__((noinline, cold, preserve_most))
+#define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold, preserve_most))
+#define BUSTER_WF_COLD_OZ __attribute__((noinline, cold))
+#define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, preserve_most BUSTER_WF_PLACED(".text.wf_cold")))
+#define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold, preserve_most BUSTER_WF_PLACED(".text.wf_cold_tail")))
+#define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold, preserve_most BUSTER_WF_PLACED(".text.wf_cold_end")))
+#define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize BUSTER_WF_PLACED(".text.wf_cold_end")))
+#define BUSTER_WF_HOT_BE_PM __attribute__((noinline, minsize, aligned(64) BUSTER_WF_PLACED(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
+#define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, minsize, aligned(64) BUSTER_WF_PLACED(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
+// Without `minsize` too, whatever the name says: its 35 functions had 0.1% to 0.2% more instructions with it, and as many or more L1I misses.
+#define BUSTER_WF_WARM_OZ __attribute__((noinline BUSTER_WF_PLACED(".text.wf_warm_be")))
+#define BUSTER_WF_UNLIKELY_OZ __attribute__((noinline, minsize BUSTER_WF_PLACED(".text.unlikely.")))
+#define BUSTER_WF_PRESERVE_UNLIKELY __attribute__((noinline, preserve_most BUSTER_WF_PLACED(".text.unlikely.")))
 #else
 #define BUSTER_WF_PRESERVE_MOST __attribute__((noinline))
-#define BUSTER_WF_PRESERVE_WARM __attribute__((noinline, section(".text.wf_warm_be")))
-#define BUSTER_WF_PRESERVE_WARM_HEAD __attribute__((noinline, aligned(4096), section(".text.wf_warm_be")))
-#define BUSTER_WF_PRESERVE_WARM_OZ __attribute__((noinline, section(".text.wf_warm_be")))
-#define BUSTER_WF_PRESERVE_WARM_PM __attribute__((noinline, section(".text.wf_warm_be")))
-#define BUSTER_WF_PRESERVE_WARM_FE __attribute__((noinline, section(".text.wf_warm_fe")))
+#define BUSTER_WF_PRESERVE_WARM __attribute__((noinline BUSTER_WF_PLACED(".text.wf_warm_be")))
+#define BUSTER_WF_PRESERVE_WARM_HEAD __attribute__((noinline, aligned(BUSTER_WF_PAGE_HEAD) BUSTER_WF_PLACED(".text.wf_warm_be")))
+#define BUSTER_WF_PRESERVE_WARM_OZ __attribute__((noinline BUSTER_WF_PLACED(".text.wf_warm_be")))
+#define BUSTER_WF_PRESERVE_WARM_PM __attribute__((noinline BUSTER_WF_PLACED(".text.wf_warm_be")))
+#define BUSTER_WF_PRESERVE_WARM_FE __attribute__((noinline BUSTER_WF_PLACED(".text.wf_warm_fe")))
 #define BUSTER_WF_PRESERVE_COLD __attribute__((noinline, cold))
 #define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold))
 #define BUSTER_WF_COLD_OZ __attribute__((noinline, cold))
-#define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, section(".text.wf_cold")))
-#define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold, section(".text.wf_cold_tail")))
-#define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold, section(".text.wf_cold_end")))
-#define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold, section(".text.wf_cold_end")))
-#define BUSTER_WF_HOT_BE_PM __attribute__((noinline, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
-#define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
-#define BUSTER_WF_WARM_OZ __attribute__((noinline, section(".text.wf_warm_be")))
-#define BUSTER_WF_UNLIKELY_OZ __attribute__((noinline, section(".text.unlikely.")))
-#define BUSTER_WF_PRESERVE_UNLIKELY __attribute__((noinline, section(".text.unlikely.")))
+#define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold BUSTER_WF_PLACED(".text.wf_cold")))
+#define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold BUSTER_WF_PLACED(".text.wf_cold_tail")))
+#define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold BUSTER_WF_PLACED(".text.wf_cold_end")))
+#define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold BUSTER_WF_PLACED(".text.wf_cold_end")))
+#define BUSTER_WF_HOT_BE_PM __attribute__((noinline, aligned(64) BUSTER_WF_PLACED(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
+#define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, aligned(64) BUSTER_WF_PLACED(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
+#define BUSTER_WF_WARM_OZ __attribute__((noinline BUSTER_WF_PLACED(".text.wf_warm_be")))
+#define BUSTER_WF_UNLIKELY_OZ __attribute__((noinline BUSTER_WF_PLACED(".text.unlikely.")))
+#define BUSTER_WF_PRESERVE_UNLIKELY __attribute__((noinline BUSTER_WF_PLACED(".text.unlikely.")))
 #endif
-#define BUSTER_WF_WARM __attribute__((noinline, section(".text.wf_warm_be")))
-#define BUSTER_WF_WARM_FE __attribute__((noinline, section(".text.wf_warm_fe")))
+// A PRESERVE function saves each register that it uses for its caller, which is free where the function nearly never runs and keeps the caller from
+// saving any. One that runs is better without: its caller knows what it changes (-enable-ipra) and has little to keep. The lowering's 160 functions
+// that ran most had 0.6% of sqlite3.c's instructions in such saves and 1.4% of the RAD units'. These are for them, by section.
+#define BUSTER_WF_NOINLINE __attribute__((noinline))
+#define BUSTER_WF_TAIL_COLD __attribute__((noinline, cold BUSTER_WF_PLACED(".text.wf_cold_tail")))
+#define BUSTER_WF_COLD_END_OZ __attribute__((noinline, cold, minsize BUSTER_WF_PLACED(".text.wf_cold_end")))
+#define BUSTER_WF_UNLIKELY __attribute__((noinline BUSTER_WF_PLACED(".text.unlikely.")))
+// For speed: `minsize` cost the walk over an expression 1.8% of the lowering's instructions on sqlite3.c, to save 140 bytes of 3,000.
+#define BUSTER_WF_HOT_BE_FAST __attribute__((noinline, aligned(64) BUSTER_WF_PLACED(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
+#define BUSTER_WF_WARM __attribute__((noinline BUSTER_WF_PLACED(".text.wf_warm_be")))
+#define BUSTER_WF_WARM_FE __attribute__((noinline BUSTER_WF_PLACED(".text.wf_warm_fe")))
 #define BUSTER_WF_COLD __attribute__((noinline, cold))
-#define BUSTER_WF_COLD_END __attribute__((noinline, cold, section(".text.wf_cold_end")))
+#define BUSTER_WF_COLD_END __attribute__((noinline, cold BUSTER_WF_PLACED(".text.wf_cold_end")))
 // Past the hot sections, so that they keep their places, but compiled as code that runs: for size, for speed, or preserving registers.
-#define BUSTER_WF_END __attribute__((noinline, section(".text.wf_cold_end")))
+#define BUSTER_WF_END __attribute__((noinline BUSTER_WF_PLACED(".text.wf_cold_end")))
 #if defined(__clang__) && defined(__x86_64__)
-#define BUSTER_WF_END_OZ __attribute__((noinline, minsize, section(".text.wf_cold_end")))
-#define BUSTER_WF_PRESERVE_END __attribute__((noinline, preserve_most, section(".text.wf_cold_end")))
+#define BUSTER_WF_END_OZ __attribute__((noinline, minsize BUSTER_WF_PLACED(".text.wf_cold_end")))
+#define BUSTER_WF_PRESERVE_END __attribute__((noinline, preserve_most BUSTER_WF_PLACED(".text.wf_cold_end")))
 #else
 #define BUSTER_WF_END_OZ BUSTER_WF_END
 #define BUSTER_WF_PRESERVE_END BUSTER_WF_END
 #endif
-#define BUSTER_WF_HOT_FE __attribute__((noinline, aligned(64), section(".text.wf_hot_fe"))) BUSTER_WF_HOT_SUBLINE
-#define BUSTER_WF_HOT_BE __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
-#define BUSTER_WF_HOT_BE_HEAD __attribute__((noinline, minsize, aligned(BUSTER_WF_HOT_HEAD_ALIGN), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
-#define BUSTER_WF_HOT_ENC __attribute__((noinline, aligned(BUSTER_WF_HOT_HEAD_ALIGN), section(".text.wf_hot_enc"))) BUSTER_WF_HOT_SUBLINE
-#define BUSTER_WF_WARM_BE_HEAD __attribute__((noinline, aligned(4096), section(".text.wf_warm_be")))
+#define BUSTER_WF_HOT_FE __attribute__((noinline, aligned(64) BUSTER_WF_PLACED(".text.wf_hot_fe"))) BUSTER_WF_HOT_SUBLINE
+#define BUSTER_WF_HOT_BE __attribute__((noinline, minsize, aligned(64) BUSTER_WF_PLACED(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
+#define BUSTER_WF_HOT_BE_HEAD __attribute__((noinline, minsize, aligned(BUSTER_WF_HOT_HEAD_ALIGN) BUSTER_WF_PLACED(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
+#define BUSTER_WF_HOT_ENC __attribute__((noinline, aligned(BUSTER_WF_HOT_HEAD_ALIGN) BUSTER_WF_PLACED(".text.wf_hot_enc"))) BUSTER_WF_HOT_SUBLINE
+#define BUSTER_WF_WARM_BE_HEAD __attribute__((noinline, aligned(BUSTER_WF_PAGE_HEAD) BUSTER_WF_PLACED(".text.wf_warm_be")))
 
 // Length-Partitioned Open-Addressed T1 Interner (#5103, 9700X-tuned):
 //   T1S: 1..8B 4-way SoA cache-line sets (64 B/set, 256 KB default = 16,384 slots, zero t1_gen).
@@ -1177,7 +1204,17 @@ BUSTER_WF_COLD_OZ BUSTER_MAYBE_UNUSED
 static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
 {
     uint32_t result;
-    if ((base & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_PTR_MASK || (wf_ty_is_fnptr(base) && (base & 3u) == 0u))
+    const uint32_t depth_bits = base & BUSTER_WF_TY_PTR_MASK;
+    if (BUSTER_LIKELY(depth_bits != 0u && depth_bits != BUSTER_WF_TY_PTR_MASK && (base & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == 0u))
+    {
+        // A pointer to a pointer: nearly all that comes here, and one more level is all that its word changes.
+        result = base + (1u << BUSTER_WF_TY_PTR_SHIFT);
+    }
+    else if (BUSTER_LIKELY(base == wf_ty_void()))
+    {
+        result = 3u | (1u << BUSTER_WF_TY_PTR_SHIFT);
+    }
+    else if ((base & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_PTR_MASK || (wf_ty_is_fnptr(base) && (base & 3u) == 0u))
     {
         result = BUSTER_WF_TY_DEEP_POINTER;
     }
@@ -2190,6 +2227,9 @@ _Static_assert(BUSTER_WF_HDR_HT_SIZE == 2u * BUSTER_WF_MAX_HDR_CACHE, "the heade
 #define BUSTER_WF_CUR_DIR_PATH_MAX 256u
 #define BUSTER_WF_MAX_PUSH_MACROS 128u
 #define BUSTER_WF_MAX_INC_DIRS 64u
+#ifndef BUSTER_WF_DIR_BYTES_A_MISS
+#define BUSTER_WF_DIR_BYTES_A_MISS 256u
+#endif
 #define BUSTER_WF_MAX_CLI_DEFS 256u
 #define BUSTER_WF_VFS_ARENA_BASE (UINT32_C(96) << 20)
 #define BUSTER_WF_SRC_ARENA_BYTES (UINT64_C(192) << 20)
@@ -2278,6 +2318,16 @@ struct WfMacro
     uint16_t cached_need;
     uint8_t cached_has_flt;
     uint8_t cached_pad;
+};
+
+// A #define that waits for its name's first use (wf_late_define). Its number is its place in late_defs, from 1 on.
+typedef struct WfLateDef WfLateDef;
+struct WfLateDef
+{
+    uint32_t hash; // the name's, as in defined_bloom
+    uint32_t name; // where the name stands in src
+    uint32_t end;  // the place behind the line
+    uint32_t len;  // the name's bytes; 0 once the name was used or its macro undefined
 };
 
 #define BUSTER_WF_CF_FLT 1u
@@ -3484,6 +3534,7 @@ struct WfEngine
     const char* cli_defines[BUSTER_WF_MAX_CLI_DEFS];
     WfFnSymFixup fn_fixups[BUSTER_WF_MAX_FN_FIXUPS];
     uint64_t expr_io[6];
+    uint32_t expr_os; // the next free entry of expr_ostk, for the helpers of the walk that expr_io speaks to
     uint32_t expr_end;
     uint32_t expr_cond_false_lbl;
     const uint8_t* tok_kind;
@@ -3611,6 +3662,15 @@ struct WfEngine
     uint32_t macro_count;
     bool has_macros;
     bool has_defines;
+    bool names_in_src; // an identifier's name stays where src first has it: this process compiles one file
+    uint32_t odd_name_hash[16] __attribute__((aligned(64))); // of the names that wf_name_is_plain leaves to a look at the spelling
+    bool late_on; // this unit's #defines wait for their names (wf_late_define)
+    WfLateDef* late_defs;
+    uint32_t* late_rows; // rows of 16 words that find a waiting #define: the upper half of its hash, and its number
+    uint32_t late_row_mask;
+    uint32_t late_count;
+    uint32_t late_cap;
+    uint32_t late_live; // how many still wait
     uint8_t pp_if_stack[64];
     uint32_t pp_if_depth;
 
@@ -3737,6 +3797,7 @@ struct WfEngine
     uint32_t hdr_cache_count;
     uint32_t pp_macro_sp;
     uint16_t inc_dir_misses[BUSTER_WF_MAX_INC_DIRS];
+    uint16_t inc_dir_list_at[BUSTER_WF_MAX_INC_DIRS]; // after how many misses the directory is listed, 0 before its size is known
     bool inc_dir_has_bloom[BUSTER_WF_MAX_INC_DIRS];
     bool inc_dir_empty[BUSTER_WF_MAX_INC_DIRS];
     uint32_t inc_dir_count;
@@ -3910,6 +3971,8 @@ struct WfEngine
     // A _Pragma expanded (#5303): its WF_TOK_PRAGMA_OP ( string ) waits in the tile for wf_pp_pragma_ops_cold.
     bool pp_pragma_pending;
     // A batch opens its sources through these cached directory descriptors (#4961): see wf_open_source_cold.
+    uint64_t predef_cfg_print; // of the -D and -U lines whose hash predef_cfg_hash is
+    uint64_t predef_cfg_hash;
     uint32_t src_dir_next;
     int src_dir_fd[8];
     uint16_t src_dir_len[8];
@@ -4268,6 +4331,7 @@ struct WfEngine
     bool dm_bloom_full; // defined_bloom has every bit
     uint32_t dm_path;   // the path of hdr_replay_var's header in src, UINT32_MAX when it isn't known
     uint32_t dm_edge;   // the edge that hdr_replay_var stands for, + 1 (demand.c)
+    uint32_t dm_fill; // the tile's tokens before the ones that are being lexed
     struct WfDemand* dm;
     uint32_t addr_taken_ids[64];
     WfSwitchFrame switch_stack[16];
@@ -4275,13 +4339,14 @@ struct WfEngine
     WfRoStrPool ro_str;
     // Then arrays that a small unit writes to only at the start, a page or less for each start. call_leaf_vals puts three starts into one page.
     WfIncFrame inc_stack[BUSTER_WF_MAX_INC_DEPTH];
-    WfVal call_leaf_vals[128];
+    WfVal call_leaf_vals[128 + 4]; // wf_call_plain_values writes four at a time
     WfStreamInit stream_init;
     uint32_t expr_ostk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
     uint64_t is_macro_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));
     WfCtrlFrame ctrl[BUSTER_WF_MAX_CONTROL];
     WfVal expr_vstk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
     uint64_t defined_bloom[512] __attribute__((aligned(64)));
+    uint64_t named_bloom[512] __attribute__((aligned(64))); // the same of all identifiers, where #defines wait (wf_name_is_new)
     uint64_t is_defined_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));
     uint32_t expr_cast_tys[BUSTER_WF_CAST_STACK_CAP] __attribute__((aligned(64)));
     uint32_t param_ids_ext[BUSTER_WF_MAX_PARAMS];
@@ -4305,7 +4370,10 @@ struct WfEngine
     WfSwitchKnown switch_known[16]; // by switch_stack's index
     uint8_t ctrl_leaves[BUSTER_WF_MAX_CONTROL]; // by control frame: BUSTER_WF_LEAVES_* of the jumps in its statement
     WfHdrCont inc_cont[BUSTER_WF_MAX_INC_DEPTH];
+    uint32_t inc_cont_top; // the unit used none behind this one
     uint64_t inc_dir_bloom[BUSTER_WF_MAX_INC_DIRS][16];
+    uint64_t inc_dir_absent[BUSTER_WF_MAX_INC_DIRS]; // a first part of headers' paths that isn't there (wf_pp_path_part)
+    uint64_t inc_dir_missed[BUSTER_WF_MAX_INC_DIRS]; // the first part of the last header missed there, UINT64_MAX when one was found to exist
     WfAttrMemo attr_memos[BUSTER_WF_ATTR_MEMOS];
     WfAttrMemo tail_memos[BUSTER_WF_TAIL_MEMOS]; // the same for all the lists behind a function's parameters
     WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit
@@ -5406,12 +5474,14 @@ struct WfPredefSnap
 #define BUSTER_WF_HR_IP_IF_SNAP 8u
 // What a recorder has room for at first. Its arrays grow in the pool's arena, up to a million tokens, as the headers of a graphics or
 // a platform interface need.
-// What a recorder's arrays start with. Each level of nested headers has its own, and most hold little.
 #define BUSTER_WF_HR_REC_TOKS 2048u
-#define BUSTER_WF_HR_REC_NEEDS 256u
-#define BUSTER_WF_HR_REC_MACS 512u
-#define BUSTER_WF_HR_REC_LITS 64u
+#define BUSTER_WF_HR_REC_NEEDS 64u
+#define BUSTER_WF_HR_REC_MACS 128u
+#define BUSTER_WF_HR_REC_LITS 16u
 #define BUSTER_WF_HR_REC_MAX_TOKS (1u << 20)
+// The rows of identifiers inside the huge pages, for a batch and a large one.
+#define BUSTER_WF_HR_ROWS 8192u
+#define BUSTER_WF_HR_ROWS_LARGE 16384u
 
 // Batch-persistent parsed macro, compiled template, and pre-baked header macro replay pool capacities.
 #define BUSTER_WF_HR_PMAC_HT 4096u
@@ -5542,7 +5612,8 @@ struct WfHdrInoSlot
     uint16_t head_var; // 0 = empty, else (index + 1)
     uint16_t var_count;
     uint8_t cond_state; // 0 = untried, 255 = ineligible, 1..BUSTER_WF_CH_MAX = conds[cond_state - 1]
-    uint8_t pad[3];
+    bool noted;         // some unit read it inside a declaration (wf_hdr_rec_only_note_cold)
+    uint8_t pad[2];
 };
 
 typedef struct WfCondItem WfCondItem;
@@ -5591,6 +5662,14 @@ struct WfBakedBit
     uint32_t pad;
 };
 
+// Where the words of a set that is being made have one word of the identifiers' bits: in set number no at place at.
+typedef struct WfHdrWordAt WfHdrWordAt;
+struct WfHdrWordAt
+{
+    uint32_t no;
+    uint32_t at;
+};
+
 // Macros of one word of is_defined_bits that a segment needs defined, and undefined.
 typedef struct WfHdrNeed WfHdrNeed;
 struct WfHdrNeed
@@ -5611,10 +5690,21 @@ struct WfBatchDep
 
 // What the segment that is being recorded has noted of an identifier, in the pool's notes below the segment's number.
 #define BUSTER_WF_HDR_NOTE_OWN 1u   // the segment defined or undefined it itself: from there on it needs nothing
-#define BUSTER_WF_HDR_NOTE_PLAIN 2u // a token with this name
 #define BUSTER_WF_HDR_NOTE_NEED 4u  // whether it is defined
 #define BUSTER_WF_HDR_NOTE_EXACT 8u // its definition
 #define BUSTER_WF_HDR_NOTE_BITS 4u
+
+// ... and of 64 identifiers, a word of their bits.
+typedef struct WfHdrSegWord WfHdrSegWord;
+struct WfHdrSegWord
+{
+    uint64_t own;   // the segment defined or undefined them itself
+    uint64_t met;   // the names among the tokens of run number run
+    uint32_t run;
+    uint32_t no;    // the segment's number: own, plain and need are its
+    uint32_t plain; // the word of the recorder's plain that has them, counted from 1 over the recording, or 0
+    uint32_t need;  // that of its needs
+};
 
 #define BUSTER_WF_HR_REC_STACK (BUSTER_WF_MAX_INC_DEPTH + 1u)
 
@@ -5709,6 +5799,25 @@ struct WfBatchTmpl
 };
 
 #define BUSTER_WF_BATCH_LARGE 256u
+// What the recordings and their index (demand.c) know of an identifier, by its number.
+typedef struct WfHdrIdent WfHdrIdent;
+struct WfHdrIdent
+{
+    uint32_t head;      // the items that declare it: an entry in the index's refs or, with the top bit, the only item
+    uint32_t seen;      // the unit that followed the name
+    uint32_t in_item;   // the last run over identifiers that met it (WfDemand.mark)
+    uint32_t told;      // told_no when the segment that is being related declared the tag, and one more when it defined the name
+    uint32_t mentioned; // the segments that mention it, a list in the index's mentioners
+    uint32_t own;       // twice the unit whose own text declares it, and one more when that doesn't only mention a tag
+    uint32_t mac_eff;   // of a macro that waits its definition, in the pool's macs
+    uint32_t mac_seg;   // the segment that defined it first, + 1; the top bit: another gives it another text
+    uint32_t note;      // a recording's segment and what it noted (BUSTER_WF_HDR_NOTE_*)
+    uint8_t tag_kinds;  // as a tag: 1 a struct's, 2 a union's, 4 an enum's
+    uint8_t attr;       // as an attribute: 1 harmless, 2 it keeps a declaration from waiting, 3 visibility, 4 the whole segment
+    uint16_t pad;
+};
+_Static_assert(sizeof(WfHdrIdent) == 40u, "a batch's rows of identifiers fill the end of its first huge pages");
+
 typedef struct WfHdrReplayPool WfHdrReplayPool;
 struct WfHdrReplayPool
 {
@@ -5731,8 +5840,11 @@ struct WfHdrReplayPool
     uint32_t tmpl_i64_used;
     uint32_t tmpl_f64_used;
     uint32_t dep_file_used;
-    uint64_t arena_used;
+    uint64_t arena_used;  // up to where the identifiers' rows start, at rows_at
+    uint64_t rows_at;
+    uint64_t behind_used; // behind the rows, up to arena_cap
     uint64_t arena_cap;
+    uint32_t var_cap;
     uint32_t cond_cap;
     uint32_t tok_cap;
     uint32_t mac_cap;
@@ -5758,7 +5870,7 @@ struct WfHdrReplayPool
     WfHdrNeed* needs;
     WfBatchDep* exact;
     WfBakedBit* plain;
-    uint32_t* notes; // by identifier: a segment's number and what it noted (BUSTER_WF_HDR_NOTE_*)
+    WfHdrIdent* idents; // BUSTER_WF_MAX_IDENTS rows, across the end of the huge pages
     uint32_t seg_no; // of the last segment that a recording started
     WfHdrGuardEff* hdrs;
     WfHdrI64Lit* i64s;
@@ -5773,8 +5885,10 @@ struct WfHdrReplayPool
     uint32_t* var_dep_file_start;
     uint32_t* var_dep_file_count;
     WfDepExtra* dep_files;
+    WfHdrVariant* vars;
+    WfHdrSegWord* seg_words; // BUSTER_WF_MAX_IDENTS / 64
+    uint32_t seg_run;        // of the runs over tokens that seg_words counts
     WfHdrInoSlot ino_ht[BUSTER_WF_HR_INO_HT];
-    WfHdrVariant vars[BUSTER_WF_HR_MAX_VARS];
     uint16_t pmac_ht[BUSTER_WF_HR_PMAC_HT];
     uint16_t tmpl_ht[BUSTER_WF_HR_TMPL_HT];
     WfHdrI64Lit tmpl_i64s[BUSTER_WF_HR_MAX_TMPL_I64S];
@@ -5995,7 +6109,8 @@ BUSTER_WF_PRESERVE_COLD static bool wf_grow_fn_sig_ext_cold(WfEngine* eng, uint3
 
 // O(1) half-precision containment kind of type word T (#6028): 0 = none, 1 = _Float16, 2 = __bf16.
 // Propagated at type creation into WfStructInfo.lazy_flags, arr_ht_slots, and WfFnSig.abi_meta so checks never walk types.
-static inline __attribute__((always_inline)) uint32_t wf_ty_hf_kind(const WfEngine* eng, uint32_t t)
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static uint32_t wf_ty_hf_kind_slow_cold(const WfEngine* eng, uint32_t t)
 {
     uint32_t kind = 0u;
     if (wf_ty_is_half_float(t))
@@ -6022,6 +6137,28 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_hf_kind(const WfEngi
         {
             kind = (uint32_t)((eng->structs[sid].lazy_flags & BUSTER_WF_STRUCT_HF_MASK) >> BUSTER_WF_STRUCT_HF_SHIFT);
         }
+    }
+    return kind;
+}
+
+// The bits that a type word has some of if a half-precision type can be in it: the type's own, and those of the types that hold others.
+#define BUSTER_WF_TY_HF_HOLDERS (BUSTER_WF_TY_HALF_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)
+
+// Whether T is a structure, or a pointer to one, whose row says that none of the FLAGS of WfStructInfo.lazy_flags is set. One header with a
+// half-precision typedef, as every SSE2 header is, has each type in the unit asked about, and nearly all that get past the word are these.
+static inline __attribute__((always_inline)) bool wf_ty_is_record_without(const WfEngine* eng, uint32_t t, uint32_t flags)
+{
+    const uint32_t sid = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+    return (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == BUSTER_WF_TY_STRUCT && sid <= eng->struct_count &&
+           (eng->structs[sid].lazy_flags & flags) == 0u;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_hf_kind(const WfEngine* eng, uint32_t t)
+{
+    uint32_t kind = 0u;
+    if ((t & BUSTER_WF_TY_HF_HOLDERS) != 0u && !wf_ty_is_record_without(eng, t, BUSTER_WF_STRUCT_HF_MASK))
+    {
+        kind = wf_ty_hf_kind_slow_cold(eng, t);
     }
     return kind;
 }

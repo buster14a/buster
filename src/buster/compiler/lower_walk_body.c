@@ -46,6 +46,19 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
     return result;
 }
 
+#if !BUSTER_WF_WALK_IR
+// Whether the statement whose first token, a name, KINDS points to is `x = y;` or `x = 1;`. One question: each of the four tokens alone is a coin toss,
+// and all together are rare.
+static inline __attribute__((always_inline)) bool wf_is_simple_assignment(const uint8_t* kinds)
+{
+    _Static_assert(WF_TOK_IDENT == 1u && WF_TOK_INT == 2u, "what is left of the value's kind is 1 or 2");
+    uint32_t four = 0u;
+    memcpy(&four, kinds, sizeof(four));
+    four ^= (uint32_t)WF_TOK_IDENT | ((uint32_t)WF_TOK_ASSIGN << 8) | ((uint32_t)WF_TOK_SEMI << 24);
+    return ((four << 16) | (four >> 16)) - 1u <= 1u;
+}
+#endif
+
 #if BUSTER_WF_WALK_IR
 #define BUSTER_WF_WALK_STMT_EXPR() wf_sink_stmt_expr(eng, sink, kinds, p, p, body_end)
 // A statement that can be reached gets a block where the one before it ended in a jump.
@@ -65,7 +78,7 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
 #endif
 
 #if BUSTER_WF_WALK_IR
-__attribute__((noinline, section(".text.wf_opt_b1")))
+__attribute__((noinline BUSTER_WF_PLACED(".text.wf_opt_b1")))
 static void wf_sink_walk_body(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end)
 #else
 // Op-cache-locked (<= 4.2 KB) zero-canary, zero-&p-escape single-pass statement loop (#5098).
@@ -191,11 +204,10 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             if (BUSTER_UNLIKELY(wf_bind_sym_kind(lb) == WF_SYM_TYPEDEF))
             {
                 // `F f;` through a function typedef declares a function: the cold path binds it (#5740).
-                next = BUSTER_UNLIKELY(wf_ty_is_fn_type(wf_val_type(lb)) && k1 == WF_TOK_IDENT) ? wf_lower_local_decl_cold(eng, p)
+                next = BUSTER_UNLIKELY(((uint32_t)wf_ty_is_fn_type(wf_val_type(lb)) & (uint32_t)(k1 == WF_TOK_IDENT)) != 0u) ? wf_lower_local_decl_cold(eng, p)
                                                                                     : wf_stmt_local_decl_warm(eng, p);
             }
-            else if (k1 == WF_TOK_ASSIGN && kinds[p + 3u] == WF_TOK_SEMI &&
-                     (kinds[p + 2u] == WF_TOK_INT || kinds[p + 2u] == WF_TOK_IDENT))
+            else if (BUSTER_UNLIKELY(wf_is_simple_assignment(kinds + p)))
             {
                 const uint8_t k2 = kinds[p + 2u];
                 const uint32_t lv_lo = (uint32_t)lb;

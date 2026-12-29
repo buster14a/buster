@@ -1,0 +1,202 @@
+misp                                                            sqlite3        shell       raddbg       radbin          lnk      lua33:1   musl1336:4
+all                                                              568628       183993      1224623       429294       619858       607179       481151
+lower_function_body_fast lower.c:32241                            42201         8990        39005        11074        20252         6853         4658   wf_lower_function_body_impl(eng, tile, p, body_end, true, 
+late_define intern.c:3087                                             0            0            0            0            0        16996        25446   if (BUSTER_LIKELY(end != 0u && end <= limit) && wf_name_is
+warp_inactive_if lex.c:3452                                        4030         2194         6949         2632         3153         8841         2502   if (BUSTER_UNLIKELY(!plain || (stars != 0u && wf_skip_mayb
+intern_block_scan intern.c:5340                                    4493         1033        15935         3909         6374         1028         2070   wf_intern_chunk64(eng, tile, kinds, lens, i, blk_end, coun
+warp_directive_line lex.c:2223                                     1042          828         5929         4430         4797         5825         4140   result = wf_warp_directive_text(eng, pos, len); | warp_dir
+is_macro_defined_src intern.c:2181                                 2803          896         3243         1485         1371         5962         9230   const uint32_t id = wf_lookup_ident_bloom_hit_src(eng, nam
+lex_tile_core lex.c:8401                                           1158          982        12044         6749         6168          822         1035   pos = wf_consume_special_rare(eng, pos); | warp_line:210 <
+warp_inactive_if lex.c:0                                           2965         1648         4169         2163         2399         8738         1898    | 
+handle_directive lex.c:6568                                        3220         1639         2872         1746         2125        11103          345   const uint64_t end = wf_dir_comment_end(eng, src, pos + 2u
+eval_expr lower_walk_expr.c:515                                    7597          862        11488         1642         5791         1097           86   const WfVal mf = wf_member_lookup(eng, wf_val_struct_id(vt
+eval_direct_call_hot lower.c:13973                                 7088         2220         6763         1537         3838         1268           86   const WfExprOut cr = wf_direct_call_body(eng, id, bv, kind
+intern_batch_t1s_4w intern.c:3626                                  1691          905         4077         2814         4009         3392         4917   if (BUSTER_LIKELY(m != 0u)) | 
+lex_tile_core lex.c:0                                              3335         1161         5096         2762         3118         2844         2933    | 
+call_load_args_warm lower.c:13409                                  8802         2297         2502          938         1473         1850          259   const __m512i type = _mm512_mask_mov_epi64(_mm512_and_si51
+warp_inactive_if lex.c:3417                                        2640         1409         3057         1798         1816         6511         1811   uint64_t names = wf_skip_name_candidates(src + base, marke
+warp_inactive_if lex.c:3476                                        2339         1093         2038         1589         1713         6476         3364   const uint32_t word = wf_dir_word(src + q); | dir_word:337
+register_define_prehashed intern.c:2672                            2224         1153         9080         2059         2570         1850         2502   const uint32_t id = wf_define_intern_impl(eng, name, name_
+eval_expr lower_walk_expr.c:0                                      5999         1187         6022         1824         2947         1062          690    | 
+pp_expand_stream_local pp.c:7091                                    301          188         5837         2762         4044         7093          949   uint32_t result = wf_pp_expand_stream_run(eng, in_toks, in
+eval_expr lower_walk_expr.c:126                                    4053          785         7690         1850         2947         1405          518   const uint8_t k = kinds[p]; | 
+if_short lex.c:5193                                                1112          666         1575          886          822         4729         5003   bool ok = n <= 64u ? wf_if_pack(s, n, false, &w) : wf_if_p
+eval_expr lower_walk_expr.c:513                                    5258          743         6207         1173         2810          685          259   if (BUSTER_LIKELY((ik | 1u) == WF_TOK_ARROW && ((uint32_t)
+pp_parse_macro_body_cold pp.c:0                                    1390          324         3891         2215         2125         3975         2243    | 
+pp_define_full_cold pp.c:9004                                      1390          820         5188         2710         2741         1508          863   const uint32_t id = wf_define_intern_fast(eng, np, name_le
+intern_batch_t1s_4w intern.c:3635                                  1089          657         1019         1016         1131         3050         4399   wf_intern_t1s_miss_ctx(&ctx, idx, o, k, sidx); | 
+pp_compile_tmpl_complex_cold pp.c:0                                 556          333         1853         1485         2296         5894         1466    | 
+lex_tile_core lex.c:8291                                           2247          546         4169         1642         1850         1953         1639   const __m512i ep_v = _mm512_maskz_compress_epi8((__mmask64
+intern_resolve_t1_mask_cold intern.c:3732                           764          282         7319         2293         2810         1679          863   const uint32_t differ = _mm512_test_epi64_mask(_mm512_xor_
+eval_expr lower_walk_expr.c:189                                    3822          632         4077         1147         2433         1405          173   if ((wf_role_lut[k] & BUSTER_WF_ROLE_UNARY) != 0u) | 
+eval_expr lower_walk_expr.c:178                                    3544          854         4632         1303         1713          411          345   const WfBind bv = eng->binds[d & (is_int - 1u)]; | 
+eval_expr lower_walk_expr.c:687                                    3590          760         3984         1094         2193          617          431   } | 
+lex_tile_core lex.c:8299                                           2247          657         4540         1694         1987         1028          690   _mm512_storeu_si512((void*)(out_data + count + 16u), _mm51
+eval_expr lower_walk_expr.c:167                                    2548          657         4818         1433         2125          925          431   ik = kinds[p + 1u]; | 
+pp_flat_mac_mask_soa pp.c:18485                                     347          282         1297          834         1165         4523         3105   const __m512i vk = _mm512_load_si512((const void*)(cur->ki
+pp_expand_raw_to_tile pp.c:25610                                   1760          632         2594         1589         1062         1131         2329   uint64_t m_left = (uint64_t)_mm512_cmpeq_epi8_mask(vk, vma
+pp_exec_mac_soa pp.c:0                                              579          171         6022         2267         3392         1234          345    | 
+pp_expand_raw_to_tile pp.c:25629                                   2316          342         5281         1537         2570          617          431   if (BUSTER_LIKELY((tag - 2u) <= 1u)) | 
+handle_directive lex.c:6165                                         811          640          926         1511         1576         3564          949   switch (d2) | 
+if_short lex.c:5241                                                 533          256          556          651          480         2364         5089   const uint32_t len = wf_name_end_padded(s, name, n) - name
+pp_define_full_cold pp.c:9278                                      1204          623         2779         1225         1371         1131         2156   wf_pp_install_macro_hashed(eng, id, &m, is_new_ident, np, 
+intern_resolve_t1_mask_cold intern.c:0                              533          128         9172         1511         2536          925          431    | 
+lex_tile_core lex.c:8254                                           1783          657         2872         1225         1782         1371          949   if (BUSTER_LIKELY((m_all & (m_all << 1)) == 0u)) | 
+if_short lex.c:5237                                                 556          384          556          573          651         3084         3537   if (text[p] == 'a' && _bzhi_u64(key, 56u) == UINT64_C(0x64
+register_define_prehashed intern.c:2675                             672          461         3243          964          411         1405         3105   wf_def_commit_macro(eng, id, hash, name, name_len, dkind, 
+eval_expr lower_walk_expr.c:544                                    3358          512         3521          834         1679          754           86   if (BUSTER_UNLIKELY(d_osp >= 0x01000000u) && ik == WF_TOK_
+pp_parse_macro_body_cold pp.c:7937                                  672          273         2594         1329         1782         2399         1294   p = wf_name_end_padded(bp, p, body_bytes); | name_end_padd
+eval_call_1nl_pm lower.c:13665                                     3150          785         2965          599         1405          651          173   return wf_eval_call_1nl_body(eng, p, end, sig_p64, na, fal
+lex_tile_core lex.c:8298                                           1969          640         2594          964         1371         1165          863   _mm512_storeu_si512((void*)(out_data + count), _mm512_add_
+lex_tile_core lex.c:8197                                           2154          692         2316          677         1336         1576          345   if (BUSTER_UNLIKELY(word == ~UINT64_C(0))) | 
+handle_directive lex.c:6280                                         695          717         2224         1563         1645          308         1121   wf_classify_define_le64(src + q, v, stop, m_sl, is_id_star
+lex_tile_core lex.c:8290                                           1482          589         1668         1068         1748         1268          518   const __m512i sp_v = _mm512_maskz_compress_epi8((__mmask64
+eval_expr lower_walk_expr.c:611                                    2455          384         2965          756         1336          788          345   if (BUSTER_UNLIKELY((push_op & BUSTER_WF_OP_BINARY) == 0u)
+intern_batch_t1s_4w intern.c:3617                                   602          418         2687         1120         1268          754         1466   for (; p < pe; p += 1u) | 
+intern_batch_t1_2w intern.c:4161                                    556          290         2687         1042          994         1268         1725   const uint32_t miss = wf_t1m_probe1( | t1m_probe1:3943
+memcpy cc_start.c:279                                              1459          598         2594          730         1336          925          518    | 
+intern_batch_t1s_4w intern.c:3628                                   486          205         2224         1433         1919          925         1208   const __m256i vdk = _mm256_maskz_compress_epi64(m, _mm256_
+bind_pop_warm lower.c:17460                                        1853          376         3891          834         1748          377          173   (void)wf_swap_local_ex(eng, u->ident_id, u->prev_code); | 
+eval_expr lower_walk_expr.c:556                                    2270          461         2779          677         1473          514          259   if (BUSTER_UNLIKELY((next_op | otop) == 0u)) | 
+late_find intern.c:624                                                0            0            0            0            0         4318         3364   found = def->hash == hash && def->len == len && wf_eq_byte
+pp_parse_macro_body_cold pp.c:8125                                  417          171         2409         1120          994         1885         1466   const uint64_t baked = (ilen <= 8u) ? wf_pp_intern_baked_k
+emit_str_lit_val_warm lower.c:13248                                1228         1050         2779          391         1131          514           86   if (BUSTER_UNLIKELY(wf_str_maybe_wide(eng->src[eng->tile->
+pp_expand_raw_to_tile pp.c:0                                       1645          478         2409          886         1234          788          518    | 
+eval_expr lower_walk_expr.c:181                                    2177          393         2316          834         1508          445            0   if (BUSTER_UNLIKELY((((uint32_t)bv & BUSTER_WF_VAL_FAST_LO
+eval_expr lower_walk_expr.c:238                                    1482          307         2594          808         1405          925          345   (k1 == WF_TOK_IDENT && (wf_role_lut[kinds[p + 2u]] & BUSTE
+stmt_local_decl_impl_warm lower.c:31915                            2455          376         2779          677         1165          308            0   wf_bind_push(eng, vid, nb, dex); | bind_push:17424
+intern_resolve_t1_mask_cold intern.c:3757                           371           26         5003          756         1165         2364           86   const uint32_t m = (uint32_t)_mm512_test_epi64_mask(_mm512
+eval_expr lower_walk_expr.c:589                                    1783          470         2131          625         1234          583          345   os -= 1u; | 
+intern_batch_t1s_4w intern.c:3630                                   625          307         1760          677          822          857         1811   datas[idx] = (uint32_t)dk; | 
+lazy_prepare_tile_slice_cold lower.c:5526                           788          478         1204          860          891         1371          776   wf_lazy_structure_slice(lt, base, tok_len); | lazy_structu
+fs_phrase_run lower_decl_phrase.c:1014                              347          213         2038          599         1028         1199         1811   const WfPhraseMemo* const f = wf_fs_phrase(eng, _bzhi_u64(
+eval_expr lower_walk_expr.c:163                                    1714          487         1946          677         1062          445          431   if (BUSTER_LIKELY((uint32_t)(k - WF_TOK_IDENT) <= 1u)) | 
+handle_directive lex.c:6569                                         672          435         1204          365          480         3632            0   pos = end != 0u ? wf_dir_skip_blank(src, end, clen) : pos;
+handle_directive lex.c:0                                            811          290          463          677          651         1713         1553    | 
+pp_collect_args_soa pp.c:0                                          788          205         3335          964         1336         1028          173    | 
+call_plain_values_warm lower.c:13765                               2733          683         1019          313          480          377           86   const __m256i bind = _mm256_inserti128_si256(_mm256_castsi
+pp_expand_raw_to_tile pp.c:25819                                    996          239         2687         1147         1371          617          173   const uint64_t sr = wf_pp_phase2_slow_stop_cold(eng, eng->
+lower_tile lower.c:38535                                           1552          376         1760          599         1576          377          345   const uint32_t body_end = wf_next_close_top(tile, p + 1u, 
+intern_batch_t1s_4w intern.c:0                                      394          205         1297          808          959         1131         1553    | 
+intern_batch_t1_2w intern.c:4114                                    510          239         3891          756         1405          720          345   const __m128i nbo = wf_t1m_hash4( | t1m_hash4:3933
+handle_directive lex.c:6144                                         556          427          741          495          720         1919          863   while (running) | 
+apply_binary_hot lower.c:17152                                     1691          205         2316          651          994          445          604   if (BUSTER_LIKELY(((op & 0x100u) | bad | (cross & (op >> 1
+eval_expr lower_walk_expr.c:508                                    1367          384         2779          756         1165          274           86   while ((int32_t)next_op < 0) | 
+try_get_macro_int_exact intern.c:2251                               510          324          371          469          720         2981          431   const uint32_t id = wf_lookup_ident_claim_src(eng, name, n
+intern_batch_t1s_4w intern.c:3622                                   440          188         1853          730          685         1028         1466   const uint32_t sidx = (uint32_t)((k * UINT64_C(0x9e3779b97
+intern_block_scan intern.c:5352                                     463          222         2131          677          925          754         1294   wf_intern_chunk64(eng, tile, kinds, lens, i, blk_end, coun
+pp_parse_macro_body_cold pp.c:8493                                  857          154          741          625          754         2125          690   if (!aborted && BUSTER_UNLIKELY(wf_kinds_have(tk + tstart,
+late_define intern.c:3071                                             0            0            0            0            0         2467         3105   const uint32_t skip = (uint32_t)_tzcnt_u64(~(uint64_t)_mm5
+pp_intern_baked_ymm24 pp.c:836                                      371          179         1575          834          925         1405          863   const uint32_t diff = (uint32_t)_mm512_test_epi64_mask(_mm
+eval_expr lower_walk_expr.c:563                                    1343          359         2594          417         1028          240          345   uint32_t push_op = next_op | (__builtin_unpredictable(next
+pp_eval_if_cold pp.c:15417                                          278          222          741          339          377         3324          431   const WfPpTok* const toks = wf_pp_eval_if_lex(eng, p, end,
+scan_addr_taken lower.c:30295                                      1598          367         2038          443          891          343          259   any |= wf_addr_word(kinds, i, half) | wf_addr_word(kinds, 
+eval_expr lower_walk_expr.c:205                                    1899          307         1390          365          685          617          431   if ((k == WF_TOK_MINUS || k == WF_TOK_BITNOT) && kinds[p +
+handle_directive lex.c:6566                                         811          350          371          547          411         2364          259   while (!running && !stop_lex && pos < clen && src[pos] == 
+load_widen_warm lower.c:8008                                       1320          342         1575          495         1611          240          173   if (BUSTER_LIKELY((v_lo & form & BUSTER_WF_FORM_CHECK) == 
+warp_inactive_if lex.c:3446                                         602          282         1019          704          308         1713          690   const uint32_t prefix = wf_skip_prefix(src + q); | 
+eval_expr lower_walk_expr.c:590                                    1343          273         2131          547         1131          445          173   otop = eng->expr_ostk[os]; | 
+intern_batch_t1_2w intern.c:4093                                    788           77         2594          938         1131          720          259   const __m128i nbo = wf_t1m_hash4( | t1m_hash4:3925
+eval_expr lower_walk_expr.c:644                                    1274          427         1946          339          959          240          345   if (BUSTER_UNLIKELY(((BUSTER_WF_PUSH_MOVE_REGS >> ((uint32
+eval_call_reg_warm lower.c:12862                                    116           34         5188          573         1782          103          173   q = wf_call_reg_eval_nl(eng, sig, q, end, na, pa, pty, sav
+apply_binary_hot lower.c:17115                                     1459          222         2038          495         1097          377          173   const uint32_t target = wf_applied_reg(slot, follows, d_os
+intern_resolve_t1_mask_cold intern.c:3760                           324           26         5096          651         1131          308          259   if (BUSTER_LIKELY(((m0 - 1u) >= 7u) || ((m1 - 1u) >= 7u)))
+eval_expr lower_walk_expr.c:113                                    1297          367         2131          417          651          514          173   if (BUSTER_UNLIKELY(eng->mop_count >= (BUSTER_WF_MOP_RING_
+pp_eval_if_cold pp.c:15418                                          255          342          649          365          343         2536          345   result = wf_pp_eval_if_expanded(eng, toks, n, has_m, &b, t
+lex_tile_core lex.c:8187                                            788          350         1390          677          651          651          431   __m512i cls = _mm512_or_si512(_mm512_permutex2var_epi8(lut
+pp_exec_mac_soa pp.c:24332                                          672          213         2687          756          925          411          259   mac = wf_pp_get_macro(eng, mid); | pp_get_macro:1356
+lazy_id_lookup_cold intern.c:757                                      0            0            0            0            0         1199         3364   else if ((uint32_t)str_len[bid] == len && wf_eq_bytes(wf_i
+lower_tile lower.c:0                                                718          316         1112          573          891          377          604    | 
+if_short lex.c:5249                                                 347          265          463          443          583         2159          259   ok = wf_if_operand(eng, s, n, &w, &p, counts, &value); | n
+eval_expr lower_walk_expr.c:170                                    1413          359         1668          417          925          137            0   eng->expr_os = os; | 
+pp_compile_tmpl_complex_cold pp.c:20253                             208           34         1297          886          822         1131          776   wf_pp_pdep_add_cached(pdeps, &npdeps, pdep_bloom, &pdep_ov
+pp_expand_raw_to_tile pp.c:25627                                   1413          196         2316          365          857          377           86   memcpy(&mf64, &mac_fast_id[mac_id], sizeof(mf64)); | 
+eval_expr lower_walk_expr.c:179                                    1343          256         1575          521          857          274          173   const WfVal imm_v = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u,
+lex_tile_core lex.c:8190                                            903          333         1019          573          822          617          259   uint64_t word = (uint64_t)_mm512_mask_cmple_epu8_mask((__m
+eval_expr lower_walk_expr.c:586                                    1436          256         2131          261         1028          171           86   while (otop > push_op) | 
+lex_tile_core lex.c:8251                                            950          333         1668          521          617          548          173   const __m512i cls_clean = _mm512_andnot_si512(v_40, cls); 
+pp_parse_macro_body_cold pp.c:8346                                  463          128         1112          730          788          994          604   if (BUSTER_LIKELY(!(c1 < 64u && ((BUSTER_WF_PP_SLOW_SECOND
+eval_expr lower_walk_expr.c:53                                     1065          248         1390          208         1405          377          259   { | 
+ty_deref_ext lower_c17.c:4489                                      1089          256         1482          573         1199          171           86   return wf_ty_fresh(eng, wf_ty_pointee_word(eng, t)); | ty_
+pp_define_full_cold pp.c:9106                                       208          102         1668          808         1302          480          518   marks = (uint64_t)(_mm512_cmpeq_epi8_mask(text, _mm512_set
+restore_spelled_ints_range pp.c:435                                1529          410         1297          313          411          103          259   const __mmask16 in = _mm512_mask_cmplt_epu32_mask(k, d, _m
+handle_directive lex.c:6582                                         579          333          834          599          377         1199          259   return pos; | 
+emit_load_warm lower.c:7956                                        1019          256         1853          495          548          445          259   if ((v_lo & 63u) != (uint32_t)dst_reg) | 
+check_half_float_cold lower.c:4180                                    0            0         3706          808         1782            0            0   if (BUSTER_UNLIKELY(!wf_ty_is_record_without(eng, ty, BUST
+pp_handle_include_impl_cold pp.c:12979                              278          196          649          443          308         1165         1035   const int32_t ahit = wf_hdr_ang_find(eng, name_ptr, nlen, 
+late_define intern.c:3060                                             0            0            0            0            0         2296         1811   const __m512i kinds = _mm512_maskz_permutex2var_epi8(~_mm5
+eval_expr lower_walk_expr.c:568                                     950          145         2131          495          583          377          259   else if (next_op == 0x1f0000u) | 
+pp_parse_macro_body_cold pp.c:7773                                  278          102          463          469          583         1987          345   vpk0 = _mm512_loadu_si512((const void*)param_k8); | 
+eval_expr lower_walk_expr.c:665                                     903          231         2131          495          617          308           86   eng->expr_ostk[os++] = otop; | 
+warp_directive_line lex.c:2218                                      255          188          463          287          411         1473          863   { | 
+intern_batch_t1_2w intern.c:4117                                    602           85         2131          782          925          274          173   const uint32_t both = wf_t1m_probe4_both( | t1m_probe4_bot
+intern_l2 intern.c:1533                                             371          188         2502          886          822           34           86   WfL2Set* const set = l2_base + set_idx; | 
+apply_prefix_warm lower.c:17194                                     926          231         1019          339          925          480          259   if (uop == WF_TOK_AMP && (v & BUSTER_WF_VAL_LVAL) != 0u &&
+handle_directive lex.c:6216                                         347          239          185          547          240         1405          604   if (BUSTER_LIKELY(memcmp(src + hp + 2u, "fine", 4u) == 0 &
+eval_expr lower_walk_expr.c:554                                     903          162         1297          261          583          891          345   next_op = wf_op_lut32[ik] & BUSTER_WF_OP_BITS; | 
+pp_expand_raw_to_tile pp.c:25622                                    788          154         1204          443          891          377          431   while (m_left != 0u) | 
+apply_binary_hot lower.c:17118                                     1251          239         1575          313          720          171           86   const uint32_t bad = ((lv_lo & (uint32_t)lf) | (rv_lo & (u
+apply_binary_hot lower.c:17160                                      950          239         1390          365          411          240          518   wf_store_mop_at(eng, mc, (uint8_t)lf | (target << 8) | ((l
+pp_exec_mac_soa pp.c:24638                                          208           34         2409          834         1336          274            0   wf_soa_copy_unmasked_16(out_k + on, out_d + on, bks + rel,
+if_short lex.c:0                                                    486          111          649          261          240         1611          690    | 
+eval_expr lower_walk_expr.c:595                                    1251          256         1853          287          480          206           86   applied = wf_apply_binary_hot(eng, waits[slot], vtop, op_p
+pp_exec_mac_soa pp.c:24597                                          463          162         2409          625          583          445           86   if (!wf_pp_collect_args_soa(eng, src_k, src_d, in_i + 2u, 
+warp_inactive_if lex.c:3421                                         533          299          278          443          411         1062          345   const uint64_t hpos = base + (63u - (uint64_t)_lzcnt_u64(m
+intern_t1s_miss_slow intern.c:3523                                   93           43           93           52            0         1097         2156   wf_intern_t1s_miss_body(eng, seg_base, idx, src_off, k, si
+restore_spelled_ints_range pp.c:422                                 162           26         2594          599         1748           69            0   const uint64_t valid = rem >= 64u ? ~UINT64_C(0) : ((UINT6
+load_widen_warm lower.c:8007                                        857          239         1390          365          651          274          259   const uint32_t form = (uint32_t)wf_operand_form[_pext_u32(
+parse_type_impl lower.c:0                                           440          145          741          625          583          480          690    | 
+restore_spelled_ints_range pp.c:0                                  1135          307          649          313          343           34          604    | 
+eval_expr lower_walk_expr.c:94                                      996          179         1760          521          583          171           86   WfVal* const waits = (WfVal*)(void*)((uint8_t*)eng->expr_v
+eval_expr lower_walk_expr.c:168                                    1413          154         1668          417          548           34           86   if (BUSTER_UNLIKELY((((uint32_t)k << 8) | ik) == (((uint32
+is_macro_defined_src intern.c:2182                                  139          137          371           78          171         1405         1294   res = id != 0u ? ((eng->is_defined_bits[id >> 6] >> (id & 
+stmt_local_decl_impl_warm lower.c:0                                 718          145         2038          547          651          206          173    | 
+emit_load_warm lower.c:7959                                        1413          282         1112          261          445           34          173   if (BUSTER_LIKELY((v_lo & form & BUSTER_WF_FORM_CHECK) == 
+intern_resolve_t1_mask_cold intern.c:3725                           371           43         1946          365          822          343          604   const uint64_t h64 = wf_t1_hash24_ymm(vk); | t1_hash24_ymm
+pp_save_plan_deps_cold pp.c:1207                                    208           77          741          495          788          720          690   dst[i] = (WfPlanDep){ .id = id, .ver = wf_pp_ver_of(eng, i
+eval_expr lower_walk_expr.c:239                                     741           60         1853          599          754          411            0   wf_bind_sym_kind(eng->binds[eng->tok_data[p + 1u]]) == WF_
+fs_phrase_run lower_decl_phrase.c:1025                              162           68          741          235          445          411         1553   const uint32_t close = wf_fs_param_tokens(tile, kinds, ps)
+fn_sig_set_params_cold engine.h:6189                                  0            0         2038          860         1679            0            0   if (wf_ty_hf_kind(eng, wf_param_word_type(eng, param_words
+pp_parse_macro_body_cold pp.c:8553                                  394          120          741          365          480          822          690   eng->pp_has_split_parens |= wf_pp_parens_split(tk + tstart
+pp_exec_tmpl_slow_cold pp.c:0                                       278          162         1390          365          343          651          604    | 
+bcmp cc_start.c:418                                                  46           68         1019          261          171          617         1466    | 
+pp_define_full_cold pp.c:0                                          324          179          741          391          548          685          518    | 
+warp_inactive_if lex.c:3412                                         556          256          741          261          206         1131          173   stars = _kor_mask64(stars, _mm512_cmpeq_epi8_mask(v, _mm51
+real_parse number.c:897                                              93            0          185          417          445          103         1898   return wf_soft_pack(format, hexadecimal ? wf_real_parse_he
+expr_binop_io_cold lower.c:0                                        788          128         1112          391          754          171          345    | 
+pp_compile_tmpl_cold pp.c:0                                         394          111          741          287          343         1268          431    | 
+pp_parse_macro_body_cold pp.c:7885                                  208          128          741          313          583          480          949   if (BUSTER_LIKELY(wf_pp_is_ident_start(c))) | 
+lex_tile_core lex.c:8300                                            857          111         1575          443          685          103          173   if (BUSTER_UNLIKELY(ntok > 32u)) | 
+pp_expand_raw_to_tile pp.c:25674                                   1367          162          926          104          548          206          259   switch (tag) | 
+structure_tile lower.c:1066                                          69           26         1575          417         1576           34          431   wf_structure_core(eng, NULL); | structure_core:998
+warp_directive_line lex.c:2224                                      116          128          371          391          651          857          690   pos = BUSTER_UNLIKELY(wf_newline_maybe_escaped(eng->src, r
+intern_resolve_t1_mask_cold intern.c:3728                           139           68         2131          469          583          274          518   uint32_t sidx = (uint32_t)h64 & mask; | 
+handle_directive lex.c:6528                                         371          162          834          235          274          651          776   else if (BUSTER_LIKELY(src[pos] == '#')) | 
+parse_fn_params_cold lower.c:36015                                  811          282          741          261          480          343          173   const WfType read = wf_type_read(eng, wf_type_make(pty, pe
+fs_phrase_run lower_decl_phrase.c:1030                              324          222          185          651          377         1062            0   (tail_len == 0u || wf_fs_tail_effect(eng, kinds, datas, ta
+lex_tile_core lex.c:8249                                            486          213          926          443          514          377          259   const uint64_t m_all_raw = (uint64_t)_mm512_mask_test_epi8
+pp_expand_raw_to_tile pp.c:25800                                    486          120         1668          417          959          206            0   if (BUSTER_LIKELY((uint32_t)(uint16_t)(mf64 >> 16) == fast
+if_short lex.c:5209                                                 232          120          185          235          240         1062          863   while (text[p] == '!') | 
+fs_phrase_run lower_decl_phrase.c:1032                              324           85          741          208          411          445         1035   room -= wf_fs_bind_params(eng, f, id, kinds, datas, ps, cl
+pp_push_fd_cold pp.c:11797                                           69          102          741          495          411          685          690   const int32_t hit = wf_hdr_ino_find(eng, (uint64_t)st->st_
+lex_tile lex.c:8594                                                 162           77          278          313          137          651         1294   if (eng->lex_stopped_at_dir || eng->failed) | 
+pp_parse_macro_body_cold pp.c:7587                                  533          128         1390          417          308          617          173   if (!aborted && raw_len > 0u && wf_pp_has_backslash_avx512
+pp_expand_raw_to_tile pp.c:25633                                   1089           68          926          339          445          206          345   if (BUSTER_LIKELY(!wf_pp_id_is_macro_bit(eng, check_id))) 
+eval_direct_call_hot lower.c:13984                                  579          273         1575          208          720          103            0   else if (BUSTER_UNLIKELY(wf_bind_sym_kind(bv) == WF_SYM_FU
+pp_phase2_slow_stop_cold pp.c:24947                                 510           60         1390          495          685          274          259   return BUSTER_LIKELY(st->out_cap == first_cap) ? ret : ret
+unreached lower.c:13089                                             625          196         1297          417          617          137           86   return wf_unreached_inline(eng); | last_mop:13075 < unreac
+pp_handle_include_impl_cold pp.c:12927                              116           94            0          261          206         1302          863   nhash = wf_t1l_hash_zmm(_mm512_maskz_mov_epi8(km, v0)); | 
+flat_copy_slice_or_hs pp.c:17935                                    278          273          834          599          685          240            0   for (uint32_t k = 0u; k < cnt; k += 64u) | 
+pp_detect_guard_prefix_cold pp.c:10275                               69          239            0          208          343         1439          345   while (p < end && wf_pp_is_ident_cont(src[p])) | 
+lex_tile_core lex.c:8297                                            764          179          834          261          583          171          345   _mm512_storeu_si512((void*)(out_len + count), pl); | 
+handle_directive lex.c:6218                                          93          137          556          235          240          754          949   if (eng->tile->count > eng->lex_start_count) | 
+parse_fast_type_warm lower.c:8252                                   625          145         1760          261          617          240           86   const bool alone = q < end && kinds[q + 1u] < 64u; | 
+eval_expr lower_walk_expr.c:532                                     926          196         1204          287          308           69          259   eng->expr_io[1] = (uint64_t)p; | 
+late_define intern.c:3072                                             0            0            0            0            0         1473         1466   const uint32_t len = (uint32_t)_tzcnt_u64(~((uint64_t)_mm5
+handle_directive lex.c:6161                                         417          222          278          417          343          959           86   if (BUSTER_LIKELY(hp + 7u <= len)) | 
+eval_expr lower_walk_expr.c:166                                     811           85          926          495          617          240           86   const uint32_t d = eng->tok_data[p]; | 
+lex_tile_core lex.c:8232                                            510          179          926          313          445          343          345   const uint32_t ext = (uint32_t)__builtin_ctzll(~(word & (u
+intern_t1s_miss_ctx intern.c:3571                                   185          111          371          208          240          994          776   if (BUSTER_LIKELY(vacant != 0u && held == 0u) && BUSTER_LI
+apply_prefix_warm lower.c:17192                                     695          196         1390          182          206          377          259   const uint32_t cty = uop == 0xfeu ? eng->expr_cast_tys[eng
+expr_postfix_slow_io_cold lower.c:0                                 857          188         1112          208          651          103           86    | 
+eval_expr lower_walk_expr.c:229                                     556          179          834          287          720          411           86   const uint8_t k1 = kinds[p + 1u]; | 

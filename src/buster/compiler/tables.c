@@ -63,6 +63,8 @@
 
 // The capacity of these isn't kept, or is kept in another form.
 #define BUSTER_WF_FIXED_TABLES(X) \
+    X(LATE) \
+    X(LATE_ROWS) \
     X(T1S) \
     X(T1) \
     X(T1_LONG) \
@@ -250,6 +252,8 @@ typedef enum WfPlan
     X(MACRO, macro_ident_id, sizeof(uint32_t), DENSE, 6)                         \
     X(MACRO, macro_pdep, sizeof(uint32_t), DENSE, 6)                             \
     X(MACRO, macro_raw_span, sizeof(uint64_t), SLAB, 6)                          \
+    X(LATE, late_defs, sizeof(WfLateDef), DENSE, 6)                              \
+    X(LATE_ROWS, late_rows, sizeof(uint32_t), DENSE, 6)                          \
     X(RELOC, relocs, sizeof(WfObjReloc), DENSE, 6)                               \
     X(ENUM_CONST, enum_const_pool, sizeof(uint64_t), SLAB, 6)                    \
     X(TYPES, types, 4096u, SLAB, 12)                                             \
@@ -296,6 +300,10 @@ static const WfMemoryMap wf_memory_map = {
 #define BUSTER_WF_CAPS(X, EVERY) \
     X(IDENT, 512u, 3584u, 16384u, 10240u, 16384u, 36864u, 73728u, 16384u) \
     X(MACRO, 320u, 2304u, 5632u, 4608u, 5632u, 9216u, 24576u, 5632u) \
+    /* The #defines that wait for their names (wf_late_define). A small unit has no headers, a batch keeps its headers' macros from file \
+       to file, and a large unit uses so many of them that nothing is saved. */ \
+    X(LATE, 4u, 2048u, 0u, 0u, 0u, 0u, 0u, 0u) \
+    X(LATE_ROWS, 16u, 4096u, 0u, 0u, 0u, 0u, 0u, 0u) \
     X(STR_POOL, 8u << 10, 24u << 10, 196u << 10, 49152u, 49152u, 229376u, 540672u, 196u << 10) \
     X(RELOC, 48u, 512u, 3072u, 8192u, 16384u, 13824u, 71680u, 3072u) \
     X(DATA_RELOC, 16u, 128u, 512u, 1024u, 2048u, 1024u, 9216u, 512u) \
@@ -446,6 +454,8 @@ enum
     X(MACRO, macro_flat_dep)         \
     X(MACRO, macro_pdep)             \
     X(MACRO, macro_raw_span)         \
+    X(LATE, late_defs)               \
+    X(LATE_ROWS, late_rows)          \
     X(I64, i64_pool)                 \
     X(I64, i64_src)                  \
     X(I64, i64_type)                 \
