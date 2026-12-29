@@ -921,7 +921,7 @@ static inline __attribute__((always_inline)) WfT1Place wf_t1_home_place(const Wf
     WfT1Set* const set = eng->t1_sets + (hash & eng->t1_mask);
     const __m512i want = _mm512_broadcast_i64x4(_mm256_blend_epi32(key, _mm256_set1_epi64x((long long)gen), 0xc0));
     const __m512i compared = _mm512_broadcast_i64x4(_mm256_setr_epi64x(-1, -1, -1, (long long)UINT64_C(0x7fff000000000000)));
-    const uint32_t same = _cvtmask8_u32(_mm512_testn_epi64_mask(_mm512_xor_si512(_mm512_load_si512((const void*)set), want), compared));
+    const uint32_t same = (uint32_t)_mm512_testn_epi64_mask(_mm512_xor_si512(_mm512_load_si512((const void*)set), want), compared);
     const uint32_t held = ((same & 0x77u) + 0x11u) & same;
     const uint32_t places = (held | ~same) & 0x88u;
     const uint32_t place = _tzcnt_u32(places);
@@ -1277,7 +1277,7 @@ static inline __attribute__((always_inline)) WfT1sPlace wf_t1s_home_place(const 
 {
     WfT1Set8* const set = eng->t1s_sets + ((hash >> (32u - eng->t1s_shift)) & eng->t1s_mask);
     const __m512i twice = _mm512_broadcast_i64x4(_mm256_load_si256((const __m256i*)set->k));
-    const uint32_t bits = _cvtmask8_u32(_mm512_cmpeq_epi64_mask(twice, _mm512_maskz_set1_epi64(0x0f, (long long)key)));
+    const uint32_t bits = (uint32_t)_mm512_cmpeq_epi64_mask(twice, _mm512_maskz_mov_epi64(0x0f, _mm512_set1_epi64((long long)key)));
     return (WfT1sPlace){
         .set = set,
         .bit = _tzcnt_u32(bits),
@@ -1332,10 +1332,10 @@ static uint32_t wf_t1s_lookup_ro(const WfEngine* restrict eng, uint64_t k, const
     {
         const WfT1Set8* const set = eng->t1s_sets + at;
         const __m256i keys = _mm256_load_si256((const __m256i*)set->k);
-        const uint32_t held = _cvtmask8_u32(_mm256_testn_epi64_mask(_mm256_xor_si256(keys, _mm256_set1_epi64x((long long)k)), _mm256_set1_epi64x(~0x80ll)));
+        const uint32_t held = (uint32_t)_mm256_cmpeq_epi64_mask(_mm256_and_si256(_mm256_xor_si256(keys, _mm256_set1_epi64x((long long)k)), _mm256_set1_epi64x(~0x80ll)), _mm256_setzero_si256());
         const uint32_t id = wf_loaded((uint32_t)set->dk[_tzcnt_u32(held) & 3u]);
         result = __builtin_unpredictable(held != 0u) ? id : 0u;
-        more = (held | _cvtmask8_u32(_mm256_testn_epi64_mask(keys, keys))) == 0u;
+        more = (held | (uint32_t)_mm256_cmpeq_epi64_mask(keys, _mm256_setzero_si256())) == 0u;
         at = (at + 1u) & mask;
     }
     if (BUSTER_UNLIKELY(result == 0u && eng->id_lazy_mode != 0u))
@@ -1677,8 +1677,8 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
     const uint32_t at = hash & eng->l2_mask;
     WfL2Set* const set = eng->l2_idents + at;
     const __m256i hashes = _mm256_load_si256((const __m256i*)set->hash);
-    const uint32_t held = _cvtmask8_u32(_mm256_cmpeq_epi32_mask(hashes, _mm256_set1_epi32((int)hash)));
-    const uint32_t places = held | _cvtmask8_u32(_mm256_testn_epi32_mask(hashes, hashes)) << 8;
+    const uint32_t held = (uint32_t)_mm256_cmpeq_epi32_mask(hashes, _mm256_set1_epi32((int)hash));
+    const uint32_t places = held | (uint32_t)_mm256_testn_epi32_mask(hashes, hashes) << 8;
     const uint32_t place = _tzcnt_u32(places);
     const uint32_t way = place & 7u;
     const bool is_new = (place & 8u) != 0u;
@@ -3003,7 +3003,7 @@ static inline __attribute__((always_inline)) bool wf_name_is_new(const WfEngine*
         // Neither way holds the name, and one is free, where a search for it would end.
         const bool fresh24 = (differ > 0x0fu) & ((differ & 0x0fu) != 0u) & ((differ & 0x88u) != 0u);
         // wf_lazy_id_lookup_cold knows `asm` and `_Atomic` without the table.
-        const bool fresh8 = (held == 0u) & (_mm256_testn_epi64_mask(keys, keys) != 0u) & (short_key != UINT64_C(0x6d7361)) & (short_key != UINT64_C(0x63696d6f74415f));
+        const bool fresh8 = (held == 0u) & (_mm256_cmpeq_epi64_mask(keys, _mm256_setzero_si256()) != 0u) & (short_key != UINT64_C(0x6d7361)) & (short_key != UINT64_C(0x63696d6f74415f));
         fresh = len <= 8u ? fresh8 : fresh24;
         hash = len <= 8u ? short_hash : wf_h64_to_l2(h64);
     }
@@ -3371,7 +3371,7 @@ static inline __attribute__((always_inline)) __m512i wf_short_keys(const uint8_t
 // The same for four names of 9 to 24 bytes, whose keys take 32 bytes each. Returns the four hashes, as wf_t1_hash24_ymm has them.
 static inline __attribute__((always_inline)) __m128i wf_medium_keys(const uint8_t* restrict src, const uint32_t* restrict datas, const uint16_t* restrict at, const uint8_t* restrict lens, __m512i* restrict keys)
 {
-    const __m512i in_first = _mm512_mask_set1_epi8(_mm512_setzero_si512(), UINT64_C(0xffffffff00000000), 1); // which of four lengths a byte asks for
+    const __m512i in_first = _mm512_mask_mov_epi8(_mm512_setzero_si512(), UINT64_C(0xffffffff00000000), _mm512_set1_epi8(1)); // which of four lengths a byte asks for
     const __m512i in_second = _mm512_add_epi8(in_first, _mm512_set1_epi8(2));
     const __m512i byte_of_name = _mm512_and_si512(_mm512_load_si512((const void*)wf_iota64), _mm512_set1_epi8(31));
     const __m512i seed = _mm512_broadcast_i32x4(_mm_set_epi64x((long long)UINT64_C(0x94d049bb133111eb), (long long)UINT64_C(0x9e3779b97f4a7c15)));
@@ -3461,9 +3461,11 @@ static inline __attribute__((always_inline)) uint64_t wf_new_idents_put(WfNewIde
 static inline __attribute__((always_inline)) __m512i wf_bloom_masks(__m512i hash)
 {
     const __m512i one = _mm512_set1_epi64(1);
-    const __m512i first = _mm512_rolv_epi64(one, _mm512_srli_epi64(hash, 9));
-    const __m512i second = _mm512_rolv_epi64(one, _mm512_srli_epi64(hash, 15));
-    return _mm512_ternarylogic_epi64(first, second, _mm512_rolv_epi64(one, _mm512_srli_epi64(hash, 21)), 0xfe);
+    const __m512i bit = _mm512_set1_epi64(63);
+    const __m512i first = _mm512_sllv_epi64(one, _mm512_and_si512(_mm512_srli_epi64(hash, 9), bit));
+    const __m512i second = _mm512_sllv_epi64(one, _mm512_and_si512(_mm512_srli_epi64(hash, 15), bit));
+    const __m512i third = _mm512_sllv_epi64(one, _mm512_and_si512(_mm512_srli_epi64(hash, 21), bit));
+    return _mm512_ternarylogic_epi64(first, second, third, 0xfe);
 }
 
 // The rows of eight names of at most 8 bytes.
@@ -3506,7 +3508,7 @@ static inline __attribute__((always_inline)) uint64_t wf_baked_medium(uint32_t p
 #ifndef BUSTER_WF_NO_BAKED_PREDEFS
     const uint64_t* const row = wf_baked_medium_entry[wf_baked_medium_map[place]];
     const uint64_t entry = wf_loaded(row[3]);
-    return __builtin_unpredictable(_cvtmask8_u32(_mm256_cmpeq_epi64_mask(key, _mm256_load_si256((const __m256i*)row))) == 7u) ? entry : 0u;
+    return __builtin_unpredictable((uint32_t)_mm256_cmpeq_epi64_mask(key, _mm256_load_si256((const __m256i*)row)) == 7u) ? entry : 0u;
 #else
     BUSTER_UNUSED(place);
     BUSTER_UNUSED(key);
@@ -3564,8 +3566,8 @@ static __attribute__((noinline)) uint64_t wf_intern_short_far(WfEngine* restrict
     {
         at = (at + 1u) & mask;
         const __m256i keys = _mm256_load_si256((const __m256i*)eng->t1s_sets[at].k);
-        const uint32_t held = _cvtmask8_u32(_mm256_testn_epi64_mask(_mm256_xor_si256(keys, _mm256_set1_epi64x((long long)key)), _mm256_set1_epi64x(~0x80ll)));
-        places = held | _cvtmask8_u32(_mm256_testn_epi64_mask(keys, keys)) << 4;
+        const uint32_t held = (uint32_t)_mm256_cmpeq_epi64_mask(_mm256_and_si256(_mm256_xor_si256(keys, _mm256_set1_epi64x((long long)key)), _mm256_set1_epi64x(~0x80ll)), _mm256_setzero_si256());
+        places = held | (uint32_t)_mm256_cmpeq_epi64_mask(keys, _mm256_setzero_si256()) << 4;
     }
     WfT1Set8* const set = eng->t1s_sets + at;
     const uint32_t place = _tzcnt_u32(places);
@@ -3634,7 +3636,7 @@ static inline __attribute__((always_inline)) void wf_intern_short_misses(WfEngin
         // the first free one's, 4 to 7. A set with the name of a macro that needs its line (0x80) goes the slow way.
         const __m512i whole = _mm512_load_si512((const void*)set);
         const __m512i twice = _mm512_shuffle_i64x2(whole, whole, 0x44);
-        const uint32_t places = _cvtmask8_u32(_mm512_cmpeq_epi64_mask(twice, _mm512_maskz_set1_epi64(0x0f, (long long)keys[q])));
+        const uint32_t places = (uint32_t)_mm512_cmpeq_epi64_mask(twice, _mm512_maskz_mov_epi64(0x0f, _mm512_set1_epi64((long long)keys[q])));
         bool special = _mm512_test_epi64_mask(twice, _mm512_set1_epi64(0x80)) != 0u;
         const uint32_t place = _tzcnt_u32(places);
         const bool is_new = (place & 4u) != 0u;
@@ -3673,8 +3675,8 @@ static inline __attribute__((always_inline)) void wf_intern_short_misses(WfEngin
             const uint64_t entry = __builtin_unpredictable(is_new) ? fresh : old;
             // The whole set is written, as the next name may ask for it at once: a load has to wait for a narrower store before it.
             const uint32_t way = 1u << (place & 3u);
-            const __m512i with_key = _mm512_mask_set1_epi64(whole, (__mmask8)way, (long long)k);
-            _mm512_store_si512((void*)set, _mm512_mask_set1_epi64(with_key, (__mmask8)(way << 4), (long long)entry));
+            const __m512i with_key = _mm512_mask_mov_epi64(whole, (__mmask8)way, _mm512_set1_epi64((long long)k));
+            _mm512_store_si512((void*)set, _mm512_mask_mov_epi64(with_key, (__mmask8)(way << 4), _mm512_set1_epi64((long long)entry)));
             datas[idx] = (uint32_t)entry;
             kinds[idx] = (uint8_t)(entry >> 32);
             if (!in_src)
@@ -3726,7 +3728,7 @@ static inline __attribute__((always_inline)) void wf_intern_t1s_batch(WfEngine* 
     const uint64_t* const restrict mac_bits = eng->is_macro_bits;
     uint64_t* const restrict keys = (uint64_t*)tile->work->intern_m_key;
     uint64_t* const restrict places = keys + BUSTER_WF_GROUP_NAMES;
-    const __m128i shift = _mm_cvtsi32_si128((int)(58u - eng->t1s_shift)); // the set's number times 64, with bits below it
+    const __m512i shift = _mm512_set1_epi64((long long)(58u - eng->t1s_shift)); // the set's number times 64, with bits below it
     const __m512i whole_sets = _mm512_set1_epi64(~63ll);
     _mm_storeu_si128((__m128i*)(idxs + count), _mm_set1_epi16((short)idxs[count - 1u]));
     _mm_storel_epi64((__m128i*)(lens + count), _mm_set1_epi8((char)lens[count - 1u]));
@@ -3738,7 +3740,7 @@ static inline __attribute__((always_inline)) void wf_intern_t1s_batch(WfEngine* 
         for (uint32_t j = 0u; j < n; j += 8u)
         {
             const __m512i hash = wf_short_keys(src, datas, at + j, lens + base + j, keys + j);
-            _mm512_store_si512((void*)(places + j), _mm512_and_si512(_mm512_srl_epi64(hash, shift), whole_sets));
+            _mm512_store_si512((void*)(places + j), _mm512_and_si512(_mm512_srlv_epi64(hash, shift), whole_sets));
         }
 #pragma clang loop vectorize(disable) unroll(disable)
         for (uint32_t j = 0u; j < n; j += 8u)
@@ -3801,7 +3803,7 @@ static __attribute__((noinline)) uint64_t wf_intern_medium_far(WfEngine* restric
     const __m256i old = _mm256_load_si256((const __m256i*)place.entry);
     const uint64_t dk = (uint64_t)id | ((uint64_t)WF_TOK_IDENT << 32) | ((uint64_t)eng->t1_gen << 48);
     const __m256i fresh = _mm256_blend_epi32(key, _mm256_set1_epi64x((long long)dk), 0xc0);
-    const __m256i entry = _mm256_mask_mov_epi64(old, (__mmask8)(0u - place.is_new), fresh);
+    const __m256i entry = _mm256_blendv_epi8(old, fresh, _mm256_set1_epi64x(-(long long)place.is_new));
     const uint32_t pool = eng->str_pool_used;
     if (!eng->names_in_src)
     {
@@ -3863,7 +3865,7 @@ static inline __attribute__((always_inline)) void wf_intern_medium_misses(WfEngi
         // addition carries the first three into the last, and it is free if the last is not. The first of these bits, 3 or 7, is the place.
         const __m512i whole = _mm512_load_si512((const void*)set);
         const __m512i differ = _mm512_ternarylogic_epi64(whole, _mm512_broadcast_i64x4(key), in_use, 0x96);
-        const uint32_t same = _cvtmask8_u32(_mm512_testn_epi64_mask(differ, key_gen));
+        const uint32_t same = (uint32_t)_mm512_testn_epi64_mask(differ, key_gen);
         const uint32_t held = ((same & 0x77u) + 0x11u) & same;
         const uint32_t places = (held | ~same) & 0x88u;
         const uint32_t place = _tzcnt_u32(places);
@@ -3909,8 +3911,8 @@ static inline __attribute__((always_inline)) void wf_intern_medium_misses(WfEngi
             }
             const uint64_t entry = __builtin_unpredictable(is_new) ? fresh : old;
             // The whole set, as in wf_intern_short_misses: bit `place` is the entry's last word, and the name has the three before it.
-            const __m512i with_key = _mm512_mask_broadcast_i64x4(whole, (__mmask8)(7u << (place & 4u)), key);
-            _mm512_store_si512((void*)set, _mm512_mask_set1_epi64(with_key, (__mmask8)(1u << (place & 7u)), (long long)entry));
+            const __m512i with_key = _mm512_mask_mov_epi64(whole, (__mmask8)(7u << (place & 4u)), _mm512_broadcast_i64x4(key));
+            _mm512_store_si512((void*)set, _mm512_mask_mov_epi64(with_key, (__mmask8)(1u << (place & 7u)), _mm512_set1_epi64((long long)entry)));
             datas[idx] = (uint32_t)entry;
             kinds[idx] = (uint8_t)(entry >> 32);
             if (BUSTER_UNLIKELY((int64_t)entry < 0))
@@ -4154,7 +4156,7 @@ static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t
     WfT1LongEntry* const restrict t1l = eng->t1_long;
     const uint32_t t1l_mask = eng->t1l_mask;
     const uint64_t gen = (uint64_t)eng->t1_gen << 48;
-    const __m512i in_use = _mm512_maskz_set1_epi64(0x80, (long long)gen);
+    const __m512i in_use = _mm512_maskz_mov_epi64(0x80, _mm512_set1_epi64((long long)gen));
     const __m512i key_gen = _mm512_setr_epi64(-1, -1, -1, -1, -1, -1, -1, (long long)UINT64_C(0xffff000000000000));
     uint32_t* const restrict hashes = tile->work->intern_l2_hash;
     uint8_t* const restrict missed = tile->work->intern_l2_j;
@@ -4179,7 +4181,7 @@ static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t
         const uint32_t src_off = datas[idx];
         const WfT1LongEntry* const entry = t1l + (hashes[j] & t1l_mask);
         const __mmask8 differ = _mm512_test_epi64_mask(_mm512_ternarylogic_epi64(_mm512_load_si512((const void*)entry), _mm512_load_si512((const void*)(keys + j)), in_use, 0x96), key_gen);
-        const bool miss = _cvtmask8_u32(differ) != 0u;
+        const bool miss = (uint32_t)differ != 0u;
         const uint32_t data = wf_loaded(entry->data);
         datas[idx] = __builtin_unpredictable(miss) ? src_off : data;
         kinds[idx] = entry->kind;
@@ -4213,7 +4215,7 @@ static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t
         {
             const __m512i key = _mm512_maskz_loadu_epi8(_cvtu64_mask64(_bzhi_u64(UINT64_MAX, len)), src + src_off);
             const uint64_t entry = (uint64_t)id | ((uint64_t)wf_t1_store_kind(eng, id, kind) << 32) | gen;
-            _mm512_store_si512((void*)(t1l + (hash & t1l_mask)), _mm512_mask_set1_epi64(key, 0x80, (long long)entry));
+            _mm512_store_si512((void*)(t1l + (hash & t1l_mask)), _mm512_mask_mov_epi64(key, 0x80, _mm512_set1_epi64((long long)entry)));
         }
     }
 }
@@ -5046,6 +5048,13 @@ static bool wf_intern_join_floats_cold(WfEngine* eng, uint32_t at, uint32_t coun
 #define BUSTER_WF_REST_LONG_NUMBER 4u // 4 bytes and more
 #define BUSTER_WF_REST_LONG_NAME 5u
 
+// Those of the 32 numbers in IDXS that KEEP says, side by side.
+static inline __attribute__((always_inline)) __m512i wf_intern_pick(__mmask32 keep, __m512i idxs)
+{
+    const __m512i at = _mm512_maskz_compress_epi8((__mmask64)(uint32_t)keep, _mm512_load_si512((const void*)wf_iota64));
+    return _mm512_permutexvar_epi16(_mm512_cvtepu8_epi16(_mm512_castsi512_si256(at)), idxs);
+}
+
 // Sorts the COUNT tokens of a block that wf_intern_block_scan has left in one queue by their classes. Returns how many long names there are
 // now, behind the NXLONG of the blocks before.
 BUSTER_WF_WARM_FE
@@ -5071,10 +5080,10 @@ static uint32_t wf_intern_sort_rest(WfEngine* eng, uint32_t seg_base, uint32_t c
         const __mmask32 three = _mm256_mask_cmpeq_epi8_mask(live, classes, _mm256_set1_epi8(3));
         const __mmask32 more = _mm256_mask_cmpeq_epi8_mask(live, classes, _mm256_set1_epi8((char)BUSTER_WF_REST_LONG_NUMBER));
         const __mmask32 names = _mm256_mask_cmpeq_epi8_mask(live, classes, _mm256_set1_epi8((char)BUSTER_WF_REST_LONG_NAME));
-        _mm512_storeu_si512((void*)(int2 + n2), _mm512_maskz_compress_epi16(two, idxs));
-        _mm512_storeu_si512((void*)(int3 + n3), _mm512_maskz_compress_epi16(three, idxs));
-        _mm512_storeu_si512((void*)(int4p + n4), _mm512_maskz_compress_epi16(more, idxs));
-        _mm512_storeu_si512((void*)(long_names + nxlong), _mm512_maskz_compress_epi16(names, idxs));
+        _mm512_storeu_si512((void*)(int2 + n2), wf_intern_pick(two, idxs));
+        _mm512_storeu_si512((void*)(int3 + n3), wf_intern_pick(three, idxs));
+        _mm512_storeu_si512((void*)(int4p + n4), wf_intern_pick(more, idxs));
+        _mm512_storeu_si512((void*)(long_names + nxlong), wf_intern_pick(names, idxs));
         n2 += _mm_popcnt_u32(_cvtmask32_u32(two));
         n3 += _mm_popcnt_u32(_cvtmask32_u32(three));
         n4 += _mm_popcnt_u32(_cvtmask32_u32(more));
