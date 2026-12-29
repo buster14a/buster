@@ -1298,6 +1298,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->t1_heap = false;
         eng->t1_heap_bytes = 0u;
         eng->id_lazy_mode = 0u;
+        wf_note_odd_names_cold(eng);
         eng->member_l1 = (WfMemberCache*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_MEMB_L1_SIZE * sizeof(WfMemberCache), 64u);
         WfSlab* const l2_s = is_batch ? &vfs_slab : ((is_unity || is_medium) ? hs : s);
         eng->l2_idents = (WfL2Set*)wf_slab_alloc(l2_s, (uint64_t)l2_sets * sizeof(WfL2Set), 64u);
@@ -3969,6 +3970,11 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->hdr_rec = NULL;
     eng->hdr_replay_var = NULL;
     eng->tile->dyn_line_count = 0u;
+    eng->names_in_src = !eng->batch_mode && !eng->batch_ident_persist && eng->src_arena_cap <= BUSTER_WF_IDENT_SRC_BIT;
+    if (eng->names_in_src)
+    {
+        eng->t1s_dirty_count = 2049u; // no unit follows as a rule: the sets in use need no list
+    }
 #if BUSTER_WF_ENABLE_TRACE
     eng->trace_on = (eng->census != NULL || eng->rec != NULL) ? 1u : 0u;
     if (BUSTER_UNLIKELY(eng->census != NULL))

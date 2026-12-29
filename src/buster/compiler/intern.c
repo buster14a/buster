@@ -582,6 +582,59 @@ static inline __attribute__((always_inline)) void wf_t1l_install_zmm(
     _mm512_store_si512((void*)(eng->t1_long + sl0), entry);
 }
 
+// Only a row reached from the home slot can contain a match. Its upper
+// seven bits name the original key, or they are all ones on any collision.
+// Snapshot mode still needs a full lookup.
+static inline bool wf_name_not_baked(const WfEngine* eng, uint32_t hash)
+{
+    bool absent = eng->id_lazy_mode == 0u;
+#ifndef BUSTER_WF_NO_BAKED_PREDEFS
+    const uint32_t word = wf_baked_id_ht[hash & 1023u];
+    const uint32_t tag = word >> 9;
+    absent |= (eng->id_lazy_mode == 1u) & (tag != 127u) & (tag != ((hash >> 10) & 127u));
+#else
+    (void)hash;
+#endif
+    return absent;
+}
+
+#if !BUSTER_WF_CXX
+// The names that aren't predefined ones and still have a kind of their own (wf_kw_kind_for_eng), or that wf_lazy_id_lookup_cold knows by
+// their spelling.
+static const char wf_odd_names[16][20] = {
+    "__float128",       "_Float128",         "__complex__",       "__complex", "__real__", "__real", "__imag__", "__imag", "typeof",
+    "__builtin_signbit", "__builtin_signbitf", "__builtin_signbitl", "_Atomic", "asm", "asm", "asm",
+};
+#endif
+
+// Notes the hashes of wf_odd_names.
+BUSTER_WF_COLD
+static void wf_note_odd_names_cold(WfEngine* eng)
+{
+#if !BUSTER_WF_CXX
+    for (uint32_t i = 0u; i < 16u; i += 1u)
+    {
+        eng->odd_name_hash[i] = wf_hash_24_u32((const uint8_t*)wf_odd_names[i], (uint32_t)strlen(wf_odd_names[i]));
+    }
+#else
+    BUSTER_UNUSED(eng);
+#endif
+}
+
+// Whether a name that no table has is an identifier like any other, by its hash: not predefined, and none of wf_odd_names. False may be
+// wrong, true is right.
+static inline __attribute__((always_inline)) bool wf_name_is_plain(const WfEngine* eng, uint32_t hash)
+{
+#if BUSTER_WF_CXX
+    BUSTER_UNUSED(eng);
+    BUSTER_UNUSED(hash);
+    return false;
+#else
+    const uint32_t odd = _mm512_cmpeq_epi32_mask(_mm512_load_si512((const void*)eng->odd_name_hash), _mm512_set1_epi32((int)hash));
+    return odd == 0u && (BUSTER_LIKELY(eng->id_lazy_mode == 0u) || wf_name_not_baked(eng, hash));
+#endif
+}
+
 // Read-only lazy lookup into baked predef table (mode 1) or batch predef snapshot (mode 2).
 BUSTER_WF_PRESERVE_FE_COLD
 static uint32_t wf_lazy_id_lookup_cold(const WfEngine* eng, const uint8_t* p, uint32_t len, uint32_t hash_lo)
@@ -776,7 +829,8 @@ static WfT1Entry* wf_t1_intern_24_entry_cold(WfEngine* restrict eng, uint32_t le
             else if (empty_slot != NULL)
             {
                 uint32_t id = 0u;
-                if (BUSTER_UNLIKELY(eng->id_lazy_mode != 0u))
+                const bool plain = wf_name_is_plain(eng, wf_h64_to_l2(h64));
+                if (BUSTER_UNLIKELY(!plain && eng->id_lazy_mode != 0u))
                 {
                     uint8_t kbuf[32] __attribute__((aligned(32)));
                     _mm256_store_si256((__m256i*)kbuf, vk);
@@ -825,7 +879,7 @@ static WfT1Entry* wf_t1_intern_24_entry_cold(WfEngine* restrict eng, uint32_t le
                             eng->main_ident_id = new_id;
                         }
                         id = new_id;
-                        k = wf_kw_kind_for_eng(eng, id);
+                        k = BUSTER_LIKELY(plain) ? (uint8_t)WF_TOK_IDENT : wf_kw_kind_for_eng(eng, id);
                     }
                 }
                 if (!exhausted)
@@ -867,7 +921,7 @@ static uint32_t wf_t1_lookup_ro(const WfEngine* restrict eng, __m256i vk, const 
             const WfT1Entry* const e = &st->w[w];
             if ((e->gen & 0x7fffu) != t1_gen)
             {
-                if (BUSTER_UNLIKELY(eng->id_lazy_mode != 0u))
+                if (BUSTER_UNLIKELY(eng->id_lazy_mode != 0u && !wf_name_is_plain(eng, wf_h64_to_l2(h64))))
                 {
                     result = wf_lazy_id_lookup_cold(eng, p, len, (uint32_t)h64);
                     done = true;
@@ -1079,7 +1133,8 @@ static uint64_t wf_t1s_intern_8_cold(WfEngine* restrict eng, uint32_t len, uint6
             else if (!done)
             {
                 uint32_t id = 0u;
-                if (BUSTER_UNLIKELY(eng->id_lazy_mode != 0u))
+                const bool plain = wf_name_is_plain(eng, h32);
+                if (BUSTER_UNLIKELY(!plain && eng->id_lazy_mode != 0u))
                 {
                     uint8_t kbuf[8];
                     memcpy(kbuf, &k, sizeof(kbuf));
@@ -1128,7 +1183,7 @@ static uint64_t wf_t1s_intern_8_cold(WfEngine* restrict eng, uint32_t len, uint6
                             eng->main_ident_id = new_id;
                         }
                         id = new_id;
-                        kd = wf_kw_kind_for_eng(eng, id);
+                        kd = BUSTER_LIKELY(plain) ? (uint8_t)WF_TOK_IDENT : wf_kw_kind_for_eng(eng, id);
                     }
                 }
                 if (!exhausted)
@@ -1177,7 +1232,7 @@ static uint32_t wf_t1s_lookup_ro(const WfEngine* restrict eng, uint64_t k, const
             const uint64_t kw = st->k[w];
             if (kw == 0u)
             {
-                if (BUSTER_UNLIKELY(eng->id_lazy_mode != 0u))
+                if (BUSTER_UNLIKELY(eng->id_lazy_mode != 0u && !wf_name_is_plain(eng, h32)))
                 {
                     result = wf_lazy_id_lookup_cold(eng, p, len, h32);
                     done = true;
@@ -1390,7 +1445,7 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
             {
                 const uint32_t w = (uint32_t)__builtin_ctz(empty);
                 uint32_t ins_id = 0u;
-                if (BUSTER_UNLIKELY(eng->id_lazy_mode != 0u))
+                if (BUSTER_UNLIKELY(eng->id_lazy_mode != 0u && !wf_name_not_baked(eng, hash)))
                 {
                     ins_id = wf_lazy_id_lookup_cold(eng, p, len, hash);
                 }
@@ -1715,7 +1770,7 @@ static uint32_t wf_lookup_ident_ro_hash(const WfEngine* restrict eng, const uint
         {
             if (_mm256_cmpeq_epi32_mask(h8, vzero) != 0)
             {
-                if (BUSTER_UNLIKELY(eng->id_lazy_mode != 0u))
+                if (BUSTER_UNLIKELY(eng->id_lazy_mode != 0u && !wf_name_not_baked(eng, hash)))
                 {
                     result = wf_lazy_id_lookup_cold(eng, p, len, hash);
                     done = true;
@@ -2214,23 +2269,6 @@ static void wf_def_bump_mac_ver_cold(WfEngine* eng, uint32_t id)
     wf_pp_bump_macro_ver(eng, id);
 }
 
-// Only a row reached from the home slot can contain a match. Its upper
-// seven bits name the original key, or they are all ones on any collision.
-// The two exceptional spellings in wf_lazy_id_lookup_cold are shorter
-// than every name on this path. Snapshot mode still needs a full lookup.
-static inline bool wf_define_absent_medium(const WfEngine* eng, uint32_t hash)
-{
-    bool absent = eng->id_lazy_mode == 0u;
-#ifndef BUSTER_WF_NO_BAKED_PREDEFS
-    const uint32_t word = wf_baked_id_ht[hash & 1023u];
-    const uint32_t tag = word >> 9;
-    absent |= (eng->id_lazy_mode == 1u) & (tag != 127u) & (tag != ((hash >> 10) & 127u));
-#else
-    (void)hash;
-#endif
-    return absent;
-}
-
 // Fast inline #define name interning (#5271, #5490 M3b): prioritizes 9..24B T1M (71-74% of #define names) with
 // 2-way AVX-512 probe + inline zero-copy/str_pool insert, plus 4-way AVX2 T1S hit. Reuses precomputed hash
 // `pre_h64` for 1..24B names (zero AES re-hash from batched streaks) and preserves #5233 Part C's
@@ -2277,7 +2315,7 @@ static inline __attribute__((always_inline)) uint32_t wf_define_intern_impl(
             const bool can_zc = eng->id_lazy_mode == 0u && !eng->batch_mode && !eng->batch_ident_persist &&
                                 src_off < (uintptr_t)eng->cur_src_end && src_off < (uintptr_t)BUSTER_WF_IDENT_SRC_BIT;
             if (BUSTER_LIKELY(((m0 & 8u) | (m1 & 8u)) != 0u) &&
-                BUSTER_LIKELY(wf_define_absent_medium(eng, hash) &&
+                BUSTER_LIKELY(wf_name_not_baked(eng, hash) &&
                               eng->ident_count + 1u < eng->ident_cap &&
                               eng->ident_count >= BUSTER_WF_ASM_KW_ID &&
                               eng->t1_used + 1u < eng->t1_grow_limit &&
@@ -3021,12 +3059,98 @@ struct WfT1sMissCtx
     uint32_t count;
 };
 
+// Notes that short-name set sidx is in use, for the next unit's reset; 2049 stands for a list that is full.
+BUSTER_WF_PRESERVE_WARM_FE
+static void wf_note_t1s_dirty_cold(WfEngine* eng, uint32_t sidx)
+{
+    const uint32_t count = eng->t1s_dirty_count;
+    const bool room = count < 2048u && sidx <= 65535u;
+    if (room)
+    {
+        eng->t1s_dirty_sets[count] = (uint16_t)sidx;
+    }
+    eng->t1s_dirty_count = room ? count + 1u : 2049u;
+}
+
+BUSTER_WF_PRESERVE_WARM_FE
+static void wf_intern_t1s_miss_slow(WfEngine* restrict eng, uint32_t seg_base, uint32_t idx, uint32_t src_off, uint64_t k, uint32_t sidx)
+{
+    wf_intern_t1s_miss_body(eng, seg_base, idx, src_off, k, sidx);
+}
+
+// Makes the identifier of a plain name that is met for the first time, whose bytes are at src[src_off]. A process that compiles one file
+// leaves them there; else they go to the pool. Returns 0 if a table has to grow first.
+static inline __attribute__((always_inline)) uint32_t wf_new_ident(WfEngine* restrict eng, __m256i key, uint32_t len, uint32_t src_off)
+{
+    uint32_t id = eng->ident_count + 1u;
+    uint32_t off = BUSTER_WF_IDENT_SRC_BIT | src_off;
+    bool room = id < eng->ident_cap;
+    if (BUSTER_UNLIKELY(!eng->names_in_src))
+    {
+        off = eng->str_pool_used;
+        room = room && off + 96u <= eng->str_pool_cap;
+        if (room)
+        {
+            _mm256_storeu_si256((__m256i*)(eng->str_pool + off), key);
+            eng->str_pool[off + len] = 0u;
+            eng->str_pool_used = off + len + 1u;
+        }
+    }
+    if (BUSTER_LIKELY(room))
+    {
+        eng->ident_count = id;
+        eng->ident_str_off[id] = off;
+        eng->ident_str_len[id] = (uint16_t)len;
+    }
+    else
+    {
+        id = 0u;
+    }
+    return id;
+}
+
+// A name of 1 to 8 bytes that its home set doesn't have in front. If the set has a free place and not the name, no set has it: a plain
+// name gets its identifier here.
 BUSTER_WF_PRESERVE_WARM_FE
 static void wf_intern_t1s_miss_ctx(
     WfT1sMissCtx* restrict ctx, uint32_t idx, uint32_t src_off, uint64_t k, uint32_t sidx)
 {
+    WfEngine* const eng = ctx->eng;
+    const uint32_t at_token = ctx->seg_base + idx;
     ctx->total_misses += 1u;
-    wf_intern_t1s_miss_body(ctx->eng, ctx->seg_base, idx, src_off, k, sidx);
+    WfT1Set8* const set = eng->t1s_sets + sidx;
+    const __m256i keys = _mm256_load_si256((const __m256i*)set->k);
+    const uint32_t vacant = _mm256_testn_epi64_mask(keys, keys);
+    const uint32_t held = _mm256_cmpeq_epi64_mask(_mm256_and_si256(keys, _mm256_set1_epi64x((long long)~UINT64_C(0x80))), _mm256_set1_epi64x((long long)k));
+    uint32_t id = 0u;
+    if (BUSTER_LIKELY(vacant != 0u && held == 0u) && BUSTER_LIKELY(eng->t1s_used < eng->t1s_grow_limit) &&
+        BUSTER_LIKELY(wf_name_is_plain(eng, wf_t1s_hash8(k))))
+    {
+        const uint32_t len = eng->tile->tok_len[at_token];
+        id = wf_new_ident(eng, _mm256_zextsi128_si256(_mm_cvtsi64_si128((long long)k)), len, src_off);
+        if (BUSTER_LIKELY(id != 0u))
+        {
+            const uint32_t place = _tzcnt_u32(vacant);
+            const uint64_t entry = (uint64_t)id | ((uint64_t)WF_TOK_IDENT << 32) | ((uint64_t)len << 40);
+            set->k[place] = k;
+            set->dk[place] = entry;
+            eng->t1s_used += 1u;
+            eng->tile->data[at_token] = id;
+            eng->tile->kind[at_token] = WF_TOK_IDENT;
+            if (place == 0u && eng->t1s_dirty_count <= 2048u)
+            {
+                wf_note_t1s_dirty_cold(eng, sidx);
+            }
+            if (BUSTER_UNLIKELY(k == UINT64_C(0x6e69616d)))
+            {
+                eng->main_ident_id = id;
+            }
+        }
+    }
+    if (BUSTER_UNLIKELY(id == 0u))
+    {
+        wf_intern_t1s_miss_slow(eng, ctx->seg_base, idx, src_off, k, sidx);
+    }
 }
 
 // 4-way SoA T1S batch interner for 1..8B identifiers.
@@ -3157,6 +3281,24 @@ static void wf_intern_resolve_t1_mask_cold(
         const __m256i vk_g = _mm256_or_si256(vk, vgen);
         const __m512i vk2 = _mm512_broadcast_i64x4(vk_g);
         uint32_t sidx = (uint32_t)h64 & mask;
+
+        // As for the short names: with a free place in the home set and not the name, a plain name is new.
+        WfT1Set* const home = sets + sidx;
+        const uint32_t differ = _mm512_test_epi64_mask(_mm512_xor_si512(_mm512_load_si512((const void*)home), vk2), vmask24_gen15);
+        if (BUSTER_LIKELY((differ & 0x88u) != 0u && (differ & 0x0fu) != 0u && differ > 0x0fu) && BUSTER_LIKELY(eng->t1_used < eng->t1_grow_limit) &&
+            BUSTER_LIKELY(wf_name_is_plain(eng, wf_h64_to_l2(h64))))
+        {
+            const uint32_t id = wf_new_ident(eng, vk, l, src_off);
+            if (BUSTER_LIKELY(id != 0u))
+            {
+                const uint64_t dk = (uint64_t)id | ((uint64_t)WF_TOK_IDENT << 32) | ((uint64_t)l << 40) | ((uint64_t)t1_gen << 48);
+                _mm256_store_si256((__m256i*)&home->w[(differ & 8u) == 0u], _mm256_insert_epi64(vk, (long long)dk, 3));
+                eng->t1_used += 1u;
+                datas[idx] = id;
+                kinds[idx] = WF_TOK_IDENT;
+                continue;
+            }
+        }
 
         for (;;)
         {

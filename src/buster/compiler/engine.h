@@ -3572,6 +3572,8 @@ struct WfEngine
     uint32_t macro_count;
     bool has_macros;
     bool has_defines;
+    bool names_in_src; // an identifier's name stays where src first has it: this process compiles one file
+    uint32_t odd_name_hash[16] __attribute__((aligned(64))); // of the names that wf_name_is_plain leaves to a look at the spelling
     uint8_t pp_if_stack[64];
     uint32_t pp_if_depth;
 
