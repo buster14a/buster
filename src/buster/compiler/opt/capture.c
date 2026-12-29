@@ -5408,6 +5408,7 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
             // a function is read for its callers before its own code, which may be -O0's for the check, is there.
             bool progress = true;
             bool rest = false;
+            uint32_t asm_checked_syms = 0u;
             eng->emitting_deferred = true;
             while ((progress || !rest) && !eng->failed)
             {
@@ -5440,17 +5441,22 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
                     }
 #endif
                 }
-                if (!progress && !eng->failed && eng->has_asm_renames)
+                if (!progress && !eng->failed && eng->has_asm_renames && eng->sym_count != asm_checked_syms)
                 {
-                    for (uint32_t fi = 0u; fi < s->fn_count && !eng->failed; fi += 1u)
+                    asm_checked_syms = eng->sym_count;
+                    WfAsmUndefSet asm_set;
+                    if (wf_asm_undef_set_init_cold(eng, &asm_set))
                     {
-                        const WfOptFnDesc* const fn = &s->fns[fi];
-                        if ((fn->flags & (BUSTER_WF_OPT_FN_DEFERRED_INLINE | BUSTER_WF_OPT_FN_EMITTED | BUSTER_WF_OPT_FN_NO_EXTDEF)) ==
-                                BUSTER_WF_OPT_FN_DEFERRED_INLINE &&
-                            eng->ident_sym_idx[fn->name_id] == 0u && wf_asm_undef_names_cold(eng, fn->name_id))
+                        for (uint32_t fi = 0u; fi < s->fn_count && !eng->failed; fi += 1u)
                         {
-                            wf_name_deferred_fn_cold(eng, fn->name_id);
-                            progress = true;
+                            const WfOptFnDesc* const fn = &s->fns[fi];
+                            if ((fn->flags & (BUSTER_WF_OPT_FN_DEFERRED_INLINE | BUSTER_WF_OPT_FN_EMITTED | BUSTER_WF_OPT_FN_NO_EXTDEF)) ==
+                                    BUSTER_WF_OPT_FN_DEFERRED_INLINE &&
+                                eng->ident_sym_idx[fn->name_id] == 0u && wf_asm_undef_set_matches_cold(eng, &asm_set, fn->name_id))
+                            {
+                                wf_name_deferred_fn_cold(eng, fn->name_id);
+                                progress = true;
+                            }
                         }
                     }
                 }

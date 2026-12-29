@@ -4476,7 +4476,85 @@ BUSTER_WF_COLD_END
 static void wf_join_asm_symbols_cold(WfEngine* eng)
 {
     const uint32_t sym_count = eng->sym_count;
+    bool need_full = false;
     if (sym_count > 1u)
+    {
+        const WfObjSym* const syms = eng->syms;
+        const char* asm_names[64];
+        uint32_t asm_lens[64];
+        uint32_t asm_count = 0u;
+        uint64_t len_mask = 0u;
+        uint64_t b0_mask = 0u;
+        for (uint32_t si = 1u; si < sym_count && !need_full; si += 1u)
+        {
+            const uint32_t noff = syms[si].name_off;
+            if (noff != 0u && (noff & BUSTER_WF_IDENT_SRC_BIT) == 0u)
+            {
+                uint32_t alen = 0u;
+                const char* const aname = wf_sym_name_cold(eng, si, &alen);
+                if (aname != NULL && alen != 0u)
+                {
+                    for (uint32_t j = 0u; j < asm_count && !need_full; j += 1u)
+                    {
+                        need_full = asm_lens[j] == alen && memcmp(asm_names[j], aname, alen) == 0;
+                    }
+                    if (!need_full)
+                    {
+                        if (asm_count < 64u)
+                        {
+                            asm_names[asm_count] = aname;
+                            asm_lens[asm_count] = alen;
+                            asm_count += 1u;
+                            len_mask |= UINT64_C(1) << (alen & 63u);
+                            b0_mask |= UINT64_C(1) << ((uint8_t)aname[0] & 63u);
+                        }
+                        else
+                        {
+                            need_full = true;
+                        }
+                    }
+                }
+            }
+        }
+        if (!need_full && asm_count != 0u)
+        {
+            for (uint32_t si = 1u; si < sym_count && !need_full; si += 1u)
+            {
+                const uint32_t noff = syms[si].name_off;
+                if ((noff & BUSTER_WF_IDENT_SRC_BIT) != 0u)
+                {
+                    const uint32_t id = noff & ~BUSTER_WF_IDENT_SRC_BIT;
+                    const uint32_t slen = (uint32_t)eng->ident_str_len[id];
+                    if (slen != 0u && ((len_mask >> (slen & 63u)) & 1u) != 0u)
+                    {
+                        const char* const sname = (const char*)wf_ident_ptr(eng, id);
+                        if (((b0_mask >> ((uint8_t)sname[0] & 63u)) & 1u) != 0u)
+                        {
+                            for (uint32_t j = 0u; j < asm_count && !need_full; j += 1u)
+                            {
+                                need_full = asm_lens[j] == slen && memcmp(asm_names[j], sname, slen) == 0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!need_full && (eng->attr_weak_count != 0u || eng->pragma_weak_count != 0u))
+        {
+            need_full = asm_count != 0u;
+            for (uint32_t i = 0u; i < eng->pragma_weak_count && !need_full; i += 1u)
+            {
+                need_full = eng->ident_asm_off[eng->pragma_weak_ids[i]] != 0u;
+            }
+            for (uint32_t i = 0u; i < eng->link_log_count && !need_full; i += 1u)
+            {
+                const uint32_t entry = eng->types->link_log[i];
+                need_full = (entry & BUSTER_WF_LINK_LOG_WEAK) != 0u &&
+                            eng->ident_asm_off[entry & BUSTER_WF_LINK_LOG_ID_MASK] != 0u;
+            }
+        }
+    }
+    if (need_full)
     {
         uint64_t ref_bits[BUSTER_WF_MAX_SYMS / 64u];
         uint64_t call_bits[BUSTER_WF_MAX_SYMS / 64u];
