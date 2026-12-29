@@ -791,7 +791,7 @@ static WfF80 wf_interp_fmal(WfF80 a, WfF80 b, WfF80 c)
 static bool wf_interp_fcmp(uint32_t pred, WfRealFormat format, WfReal a, WfReal b)
 {
     uint32_t orders = 0u;
-    switch (pred)
+    switch (pred & BUSTER_WF_IR_FCMP_PRED_MASK)
     {
         case WF_IR_FCMP_OEQ: orders = WF_REAL_EQUAL; break;
         case WF_IR_FCMP_ONE: orders = WF_REAL_LESS | WF_REAL_GREATER; break;
