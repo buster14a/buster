@@ -14459,7 +14459,8 @@ static WfVal wf_call_ret_struct_warm(WfEngine* eng, uint32_t rty)
 }
 
 // How many arguments from token P on are plain, up to four: a name or a constant with a `,` or the `)` behind it. The one with the `)` is the last. All from
-// one word of token kinds, since how many a call has and which are plain is hard to predict.
+// one word of token kinds, since how many a call has and which are plain is hard to predict. A `]` or a `}` counts as the `)`, and its user asks which it
+// was: telling them apart here would take more instructions for each call.
 static inline __attribute__((always_inline)) uint32_t wf_call_plain_args(const uint8_t* kinds, uint32_t p)
 {
     _Static_assert(WF_TOK_IDENT == 1u && WF_TOK_INT == 2u && WF_TOK_STR == 3u && WF_TOK_CHAR == 4u && WF_TOK_RPAREN == 0x11u && WF_TOK_COMMA == 0x17u,
@@ -14470,7 +14471,7 @@ static inline __attribute__((always_inline)) uint32_t wf_call_plain_args(const u
     // the ones behind it doesn't matter: the first one counts.
     pairs ^= UINT64_C(0x1100110011001100);
     const uint64_t other = (pairs - UINT64_C(0x0001000100010001)) & UINT64_C(0xf9fcf9fcf9fcf9fc);
-    const uint64_t behind_last = (~pairs & UINT64_C(0x0200020002000200)) << 16;
+    const uint64_t behind_last = ((pairs - UINT64_C(0x0600060006000600)) & UINT64_C(0x8000800080008000)) << 1; // less than a `,`
     return (uint32_t)_tzcnt_u64(other | behind_last) >> 4;
 }
 
@@ -14566,6 +14567,7 @@ static inline __attribute__((always_inline)) WfExprOut wf_direct_call_body(
             {
                 break;
             }
+            wf_expect(eng, count == 0u || kinds[p - 1u] == WF_TOK_COMMA, p - 1u);
         }
         if (count < 4u && p < end)
         {
