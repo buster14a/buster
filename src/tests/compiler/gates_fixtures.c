@@ -1940,6 +1940,71 @@ static void wf_fx_checker(WfFx* fx, const char* what, const char* const* argv)
     }
 }
 
+// System headers (-isystem, built-in system dirs, and headers included from them) do not trigger strict ISO
+// macro-redefinition errors (matching clang), while the same header through -I is refused (#6618).
+static void wf_fx_diag_sys_redef(WfFx* fx)
+{
+    const uint32_t before = fx->bad;
+    char root[BUSTER_WF_FX_PATH], inc_dir[BUSTER_WF_FX_PATH], hdr[BUSTER_WF_FX_PATH], sub[BUSTER_WF_FX_PATH];
+    char unit[BUSTER_WF_FX_PATH], stdint_u[BUSTER_WF_FX_PATH], obj[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, root, "sys_redef");
+    wf_fx_out(fx, inc_dir, "sys_redef/inc");
+    wf_mkdir_p(root);
+    wf_mkdir_p(inc_dir);
+    wf_fx_out(fx, hdr, "sys_redef/inc/redef_hdr.h");
+    wf_fx_out(fx, sub, "sys_redef/inc/redef_sub.h");
+    wf_fx_out(fx, unit, "sys_redef/use.c");
+    wf_fx_out(fx, stdint_u, "sys_redef/use_stdint.c");
+    wf_fx_out(fx, obj, "sys_redef/out.o");
+    const bool ok =
+        wf_write_text(sub, "#define SYS_SUB 2\n") &&
+        wf_write_text(hdr,
+                      "#define __INT64_C(c)  c ## L\n"
+                      "#define SYS_M 2\n"
+                      "#include \"redef_sub.h\"\n") &&
+        wf_write_text(unit,
+                      "#define SYS_M 1\n"
+                      "#define SYS_SUB 1\n"
+                      "#include <redef_hdr.h>\n"
+                      "long use_sys(void) { return __INT64_C(42) + SYS_M + SYS_SUB; }\n") &&
+        wf_write_text(stdint_u,
+                      "#include <stdint.h>\n"
+                      "int64_t use_i64(void) { return INT64_C(7); }\n");
+    if (!ok)
+    {
+        wf_fx_fail(fx, "sys_redef: cannot write fixture files");
+    }
+    else
+    {
+        const int rc_sys = BUSTER_WF_FX_RUN(root, fx->log, fx->cc, "-std=c17", "-isystem", inc_dir, "-c", unit, "-o", obj);
+        if (rc_sys != 0)
+        {
+            wf_fx_fail(fx, "sys_redef: -isystem header redefinition failed (exit %d)", rc_sys);
+            wf_fx_print_file(fx->log);
+        }
+        const int rc_usr = BUSTER_WF_FX_RUN(root, fx->log, fx->cc, "-std=c17", "-I", inc_dir, "-c", unit, "-o", obj);
+        if (rc_usr != 1 || !wf_file_has(fx->log, "macro redefined"))
+        {
+            wf_fx_fail(fx, "sys_redef: -I header redefinition not refused (exit %d)", rc_usr);
+            wf_fx_print_file(fx->log);
+        }
+        static const char* const stds[] = { "-std=c99", "-std=c11", "-std=c17", "-std=c18" };
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(stds); i += 1u)
+        {
+            const int rc_si = BUSTER_WF_FX_RUN(root, fx->log, fx->cc, stds[i], "-c", stdint_u, "-o", obj);
+            if (rc_si != 0)
+            {
+                wf_fx_fail(fx, "sys_redef: <stdint.h> failed under %s (exit %d)", stds[i], rc_si);
+                wf_fx_print_file(fx->log);
+            }
+        }
+    }
+    if (!fx->quiet)
+    {
+        printf("sys_redef: %u failures (-isystem vs -I, <stdint.h> in c99/c11/c17/c18)\n", fx->bad - before);
+    }
+}
+
 // C17 diagnostic pairs (#5636): each shard directory holds a manifest.tsv and units, one -bad unit with one constraint
 // violation and one minimally changed -ok control per id; check_pairs.c compiles each unit alone, compile-only, with
 // clang -std=c17 -pedantic-errors and with buster-cc -std=c17, and judges the diagnostic, the driver's refusal or compile
@@ -1969,6 +2034,7 @@ static void wf_fx_diag(WfFx* fx)
         wf_fx_fail(fx, "diagnostics: %u C17 pairs, and there must be %u", pairs, BUSTER_WF_FX_PAIRS_MIN);
     }
     wf_fx_tokens(fx);
+    wf_fx_diag_sys_redef(fx);
 }
 
 // ---------------------------------------------------------------------------
@@ -3331,6 +3397,73 @@ static void wf_fx_batch_dense(WfFx* fx)
     }
 }
 
+// Macros that a header and a unit define both, under -std=c17: a second definition with another text is an error there, except in a
+// system header (C17 6.10.3p2, #6618). Behind units that read the headers, a unit has the words that it is refused with alone, or
+// the object that it has alone.
+static void wf_fx_batch_redefined(WfFx* fx)
+{
+    static const struct
+    {
+        const char* header;
+        const char* unit;
+        bool refused;
+    } rows[] = {
+        { "#define RA 1\n", "#define RA 2\n#include \"x.h\"\nint ra = RA;\n", true },
+        { "#define RA 0x10L\n", "#define RA 0020L\n#include \"x.h\"\nint ra = RA;\n", true },
+        { "#define RA 1\n", "#define RA  1 /* same */\n#include \"x.h\"\nint ra = RA;\n", false },
+        { "#undef RB\n#define RB 2\n", "#define RB 1\n#include \"x.h\"\nint rb = RB;\n", false },
+        { "#define RC 1\n#undef RC\n#define RC 3\n", "#define RC 2\n#include \"x.h\"\nint rc = RC;\n", true },
+        { "#define RD 1\n#undef RD\n#define RD 2\n", "#define RD 2\n#include \"x.h\"\nint rd = RD;\n", true },
+        { "#include \"y.h\"\n#define RE 1\n", "#define RE 2\n#include \"x.h\"\nint re = RE;\n", true },
+        { "#include \"y.h\"\n#undef RE\n#define RE 1\n", "#define RE 2\n#include \"x.h\"\nint re = RE;\n", false },
+        { "#define RF(a) a\n", "#include \"x.h\"\n#define RF(b) b\nint rf = RF(1);\n", true },
+        { "#define RF(a) (a + 1)\n", "#include \"x.h\"\n#define RF( a ) (a + 1) /* same */\nint rf = RF(1);\n", false },
+        { "#undef RG\n#define RG (1 + 2)\n", "#define RG (4 + 5)\nint rg0 = RG;\n#include \"x.h\"\n#define RG (1 + 2)\nint rg = RG;\n", false },
+        { "#undef RG\n#define RG (1 + 2)\n", "#define RG (4 + 5)\nint rg0 = RG;\n#include \"x.h\"\n#define RG (4 + 5)\nint rg = RG;\n", true },
+        { "#include <s.h>\n", "#define RS 1\n#define RT 1\n#include \"x.h\"\nint rs = RS + RT;\n", false },
+        { "#include <s.h>\n#define RU 1\n", "#define RS 1\n#define RU 2\n#include \"x.h\"\nint ru = RU;\n", true },
+    };
+    char dir[BUSTER_WF_FX_PATH], path[BUSTER_WF_FX_PATH], alone[BUSTER_WF_FX_PATH], object[BUSTER_WF_FX_PATH], object_alone[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, path, "redefined/sys");
+    wf_fx_out(fx, dir, "redefined");
+    wf_fx_out(fx, alone, "redefined/alone.log");
+    wf_fx_out(fx, object, "redefined/last.o");
+    wf_fx_out(fx, object_alone, "redefined/alone.o");
+    bool ok = wf_mkdir_p(path);
+    wf_fx_out(fx, path, "redefined/y.h");
+    ok = ok && wf_write_text(path, "extern int y;\n");
+    wf_fx_out(fx, path, "redefined/sys/s.h");
+    ok = ok && wf_write_text(path, "#define RS 2\n#include \"t.h\"\n");
+    wf_fx_out(fx, path, "redefined/sys/t.h");
+    ok = ok && wf_write_text(path, "#define RT 2\n");
+    for (uint32_t r = 0u; r < BUSTER_WF_FX_COUNT(rows) && ok; r += 1u)
+    {
+        wf_fx_out(fx, path, "redefined/x.h");
+        ok = wf_write_text(path, rows[r].header);
+        for (uint32_t u = 0u; u < 3u && ok; u += 1u)
+        {
+            wf_fx_out(fx, path, "redefined/first%u.c", u);
+            ok = wf_write_text(path, "#include \"x.h\"\n");
+        }
+        wf_fx_out(fx, path, "redefined/last.c");
+        ok = ok && wf_write_text(path, rows[r].unit);
+        const int rc_alone = BUSTER_WF_FX_RUN(dir, alone, fx->cc, "-std=c17", "-isystem", "sys", "-c", "-w", "last.c", "-o", "alone.o");
+        const int rc = BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-std=c17", "-isystem", "sys", "-c", "-w", "first0.c", "first1.c", "first2.c", "last.c");
+        const bool as_alone = rows[r].refused ? wf_fx_exited_refusing(rc_alone) && wf_fx_exited_refusing(rc) && wf_file_has(alone, "macro redefined") &&
+                                                    wf_files_equal(alone, fx->log) && !wf_path_exists(object)
+                                              : rc_alone == 0 && rc == 0 && wf_files_equal(object_alone, object);
+        if (ok && !as_alone)
+        {
+            wf_fx_fail(fx, "batch redefined: row %u, which must %s, is another alone (exit %d) than in a batch (exit %d):", r, rows[r].refused ? "be refused" : "compile", rc_alone, rc);
+            wf_fx_print_file(alone);
+            wf_fx_print_file(fx->log);
+        }
+        (void)unlink(object);
+        (void)unlink(object_alone);
+    }
+    wf_fx_need(fx, ok ? 0 : 1, "writing redefined/");
+}
+
 static void wf_vl_one_batch(WfFx* fx);
 
 static void wf_fx_batches_run(WfFx* fx)
@@ -3352,6 +3485,7 @@ static void wf_fx_batches_run(WfFx* fx)
         wf_fx_batch_nested(fx);
         wf_fx_batch_full(fx);
         wf_fx_batch_refused(fx);
+        wf_fx_batch_redefined(fx);
         wf_fx_batch_huge(fx);
         wf_fx_batch_neighbours(fx);
         wf_fx_batch_bodies(fx);

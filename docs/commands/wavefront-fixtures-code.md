@@ -468,6 +468,12 @@ Part of [the wavefront guide](wavefront.md).
   narrower and floating operands, live registers across calls, results used and unused, and barrier-synchronized four-thread
   contention; `wf_opt_atomic16_calls` verifies the libatomic `*_16` relocations from both drivers, and `atomic_builtin_operands`
   checks that unsupported operand types are refused before an object is written.
+- `atomic_builtin_args.c` ([#6676](https://github.com/buster14a/buster/issues/6676), [#6675](https://github.com/buster14a/buster/issues/6675)):
+  same-width and cross-width operand conversions (`float`/`double`/`long double` to integer, `unsigned char`/integer/floating/pointer
+  to `_Bool` checking raw stored bytes, bitfields, widths 1 to 8 bytes plus 16-byte `compare_exchange_n`, signed and unsigned,
+  results used and unused) and exact-once evaluation of memory-order and `weak` arguments (direct/indirect calls, increments,
+  commas, statement expressions, `_Atomic` and `volatile` reads, live registers across calls); `wf_opt_atomic_vol_args` checks
+  that both drivers retain volatile loads in `memorder` and `weak`.
 - `atomic_objects.c` ([#5754](https://github.com/buster14a/buster/issues/5754)): pointers, `__int128`, `long double`, `__float128`,
   complex numbers, structs of 1 to 40 bytes and unions behind `_Atomic`, read, stored, stepped and updated through pointers, members,
   elements, calls, `?:` and commas, and initialized from plain ones. The harness prints every byte of the objects, padding

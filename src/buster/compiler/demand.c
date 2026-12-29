@@ -428,6 +428,10 @@ static uint32_t wf_dm_define_cold(WfEngine* eng, uint32_t id, uint32_t eff)
     {
         eng->macros[mid] = (WfMacro){ .ident_id = id, .mac_kind = WF_MAC_LAZY, .tok_start = me->val_a, .tok_count = me->val_b };
     }
+    if (BUSTER_UNLIKELY(mid <= eng->macro_raw_span_max))
+    {
+        eng->macro_raw_span[mid] = 0u; // the text that it had before
+    }
     memcpy(&eng->mac_fast[mid], &mf64, sizeof(mf64));
     memcpy(&eng->mac_fast_id[id], &mf64, sizeof(mf64));
     eng->macro_def_hash[mid] = me->def_hash;
@@ -506,6 +510,28 @@ static inline bool wf_mac_hash_of(const WfEngine* eng, uint32_t id, uint64_t* ou
         result = true;
     }
     return result;
+}
+
+// Whether the effects [a, b) of a header give a macro that is there another text. A name's first effect says it: what
+// follows was checked when the header was read, and an #undef makes room for any text.
+BUSTER_WF_COLD
+static bool wf_dm_redefines_cold(const WfEngine* eng, uint32_t a, uint32_t b)
+{
+    WfDemand* const dm = eng->dm;
+    const WfHdrMacEff* const macs = eng->hdr_pool->macs;
+    bool found = false;
+    dm->mark += 1u;
+    for (uint32_t e = a; e < b && !found; e += 1u)
+    {
+        const uint32_t id = macs[e].id;
+        if (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u && dm->in_item[id] != dm->mark)
+        {
+            uint64_t dh = 0u;
+            dm->in_item[id] = dm->mark;
+            found = macs[e].eff_kind != 0u && (!wf_mac_hash_of(eng, id, &dh) || dh != macs[e].def_hash);
+        }
+    }
+    return found;
 }
 
 // What a plan notes of an identifier that it depends on: whether it is a macro, and how often its definition changed.

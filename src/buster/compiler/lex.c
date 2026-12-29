@@ -1602,6 +1602,8 @@ static void wf_register_define_lazy(WfEngine* eng, const uint8_t* name, uint32_t
 BUSTER_WF_WARM_FE static uint64_t wf_define_streak_batch(WfEngine* restrict eng, uint64_t pos0, uint64_t hp0);
 static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t name_len);
 BUSTER_WF_WARM_FE static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t name_len, uint64_t after_name, uint64_t line_end);
+BUSTER_WF_PRESERVE_END_COLD static void wf_pp_check_redef_fast_cold(WfEngine* eng, uint32_t mid, uint32_t dkind, uint32_t va, uint32_t vb);
+BUSTER_WF_PRESERVE_END_COLD static void wf_pp_check_redef_raw_cold(WfEngine* eng, uint32_t mid, uint64_t after_name, uint32_t raw_len);
 BUSTER_WF_WARM_FE static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end);
 BUSTER_WF_WARM_FE static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, uint32_t len, uint32_t* io_i, uint32_t n, int64_t* out_val);
 BUSTER_WF_END_OZ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t args, const uint8_t* last, uint32_t last_len);
@@ -3660,55 +3662,6 @@ static uint64_t wf_pp_name_over_cold(const uint8_t* src, uint64_t p, uint64_t ne
     return p;
 }
 
-// Checks the parameters of a function-like #define, whose '(' is at src[p - 1] (#6340). wf_pp_params_check takes the
-// plain lists; the comments, splices, `...`, `$` and long lists come here with everything that is wrong.
-BUSTER_WF_PRESERVE_COLD
-static void wf_pp_params_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
-{
-    const uint8_t* const src = eng->src;
-    const char* error = NULL;
-    bool unclosed = false;
-    bool open = true;
-    bool first = true;
-    while (open)
-    {
-        p = wf_skip_hash_gap_cold(src, p, next, &unclosed);
-        bool ellipsis = false;
-        const bool named = wf_pp_name_starts_cold(src, p, next);
-        if (named)
-        {
-            p = wf_skip_hash_gap_cold(src, wf_pp_name_over_cold(src, p, next), next, &unclosed);
-        }
-        if (p < next && src[p] == '.')
-        {
-            const uint64_t second = wf_spl_skip(src, p + 1u, next);
-            const uint64_t third = wf_spl_skip(src, second + 1u, next);
-            ellipsis = third < next && src[second] == '.' && src[third] == '.';
-            p = ellipsis ? wf_skip_hash_gap_cold(src, third + 1u, next, &unclosed) : p;
-        }
-        const uint8_t c = p < next ? src[p] : 0u;
-        if (wf_pp_line_ends(src, p, next))
-        {
-            error = "missing ')' in macro parameter list";
-        }
-        else if (!named && !ellipsis && !(first && c == ')'))
-        {
-            error = "invalid token in macro parameter list";
-        }
-        else if (c != ')' && (ellipsis || c != ','))
-        {
-            error = ellipsis ? "missing ')' in macro parameter list" : "expected comma in macro parameter list";
-        }
-        open = error == NULL && c == ',';
-        first = false;
-        p += 1u;
-    }
-    if (error != NULL)
-    {
-        wf_fail_cold(eng, error);
-    }
-}
-
 // Whether the names at a[p, p_end) and b[q, q_end) are the same without their splices.
 BUSTER_WF_PRESERVE_END_COLD
 static bool wf_pp_name_same_cold(const uint8_t* a, uint64_t p, uint64_t p_end, const uint8_t* b, uint64_t q, uint64_t q_end)
@@ -3719,6 +3672,105 @@ static bool wf_pp_name_same_cold(const uint8_t* a, uint64_t p, uint64_t p_end, c
         q = wf_spl_skip(b, q + 1u, q_end);
     }
     return p >= p_end && q >= q_end;
+}
+
+// Checks the parameters of a function-like #define, whose '(' is at src[p - 1] (#6340, #6618). wf_pp_params_check takes
+// the plain lists without duplicate candidates; comments, splices, `...`, `$`, duplicate names and long lists come here.
+BUSTER_WF_PRESERVE_COLD
+static void wf_pp_params_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
+{
+    static const uint8_t va_args[] = "__VA_ARGS__";
+    const uint8_t* const src = eng->src;
+    const uint64_t list_start = p;
+    const char* error = NULL;
+    bool unclosed = false;
+    bool open = true;
+    bool first = true;
+    uint64_t starts[64];
+    uint64_t ends[64];
+    uint32_t np = 0u;
+    while (open)
+    {
+        p = wf_skip_hash_gap_cold(src, p, next, &unclosed);
+        bool ellipsis = false;
+        const bool named = wf_pp_name_starts_cold(src, p, next);
+        if (named)
+        {
+            const uint64_t ps = p;
+            const uint64_t pe = wf_pp_name_over_cold(src, p, next);
+            if (wf_pp_name_same_cold(src, ps, pe, va_args, 0u, sizeof(va_args) - 1u))
+            {
+                error = "__VA_ARGS__ can only appear in the expansion of a C99 variadic macro";
+            }
+            for (uint32_t j = 0u; error == NULL && j < np; j += 1u)
+            {
+                if (wf_pp_name_same_cold(src, starts[j], ends[j], src, ps, pe))
+                {
+                    error = "duplicate macro parameter name";
+                }
+            }
+            if (error == NULL && np == 64u)
+            {
+                // Rescan earlier parameters past the stack cache so >64 parameters still catch duplicates.
+                bool u2 = false;
+                uint64_t rp = wf_skip_hash_gap_cold(src, list_start, ps, &u2);
+                while (error == NULL && rp < ps)
+                {
+                    if (wf_pp_name_starts_cold(src, rp, ps))
+                    {
+                        const uint64_t re = wf_pp_name_over_cold(src, rp, ps);
+                        if (wf_pp_name_same_cold(src, rp, re, src, ps, pe))
+                        {
+                            error = "duplicate macro parameter name";
+                        }
+                        rp = re;
+                    }
+                    else
+                    {
+                        rp += 1u;
+                    }
+                    rp = wf_skip_hash_gap_cold(src, rp, ps, &u2);
+                }
+            }
+            if (np < 64u)
+            {
+                starts[np] = ps;
+                ends[np] = pe;
+                np += 1u;
+            }
+            p = wf_skip_hash_gap_cold(src, pe, next, &unclosed);
+        }
+        if (error == NULL && p < next && src[p] == '.')
+        {
+            const uint64_t second = wf_spl_skip(src, p + 1u, next);
+            const uint64_t third = wf_spl_skip(src, second + 1u, next);
+            ellipsis = third < next && src[second] == '.' && src[third] == '.';
+            p = ellipsis ? wf_skip_hash_gap_cold(src, third + 1u, next, &unclosed) : p;
+        }
+        const uint8_t c = p < next ? src[p] : 0u;
+        if (error == NULL)
+        {
+            if (wf_pp_line_ends(src, p, next))
+            {
+                error = "missing ')' in macro parameter list";
+            }
+            else if (!named && !ellipsis && !(first && c == ')'))
+            {
+                error = "invalid token in macro parameter list";
+            }
+            else if (c != ')' && (ellipsis || c != ','))
+            {
+                error = ellipsis ? "missing ')' in macro parameter list" : "expected comma in macro parameter list";
+            }
+        }
+        open = error == NULL && c == ',';
+        first = false;
+        p += 1u;
+    }
+    if (error != NULL)
+    {
+        wf_fail_cold(eng, error);
+    }
 }
 
 // Whether a '#' may stand before src[name] in the body of the function-like macro whose parameters start at src[list] (#5921): a
@@ -3853,6 +3905,238 @@ static void wf_pp_hashes_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
     {
         wf_fail_cold(eng, error);
     }
+}
+
+// Refuses __VA_ARGS__ outside the replacement list of a C99 variadic (`...`) macro (C17 6.10.3p5, #6618).
+// Called only when the macro's text has a "__" candidate (so 98% of #defines never enter this function).
+BUSTER_WF_PRESERVE_END_COLD
+static void wf_pp_va_args_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
+{
+    static const uint8_t va_args[] = "__VA_ARGS__";
+    const uint8_t* const src = eng->src;
+    bool unclosed = false;
+    bool has_c99_va = false;
+    if (p < next && src[p] == '(')
+    {
+        p = wf_skip_hash_gap_cold(src, p + 1u, next, &unclosed);
+        bool named = false;
+        while (p < next && src[p] != ')')
+        {
+            if (wf_pp_name_starts_cold(src, p, next))
+            {
+                const uint64_t pe = wf_pp_name_over_cold(src, p, next);
+                if (wf_pp_name_same_cold(src, p, pe, va_args, 0u, sizeof(va_args) - 1u))
+                {
+                    wf_fail_cold(eng, "__VA_ARGS__ can only appear in the expansion of a C99 variadic macro");
+                }
+                named = true;
+                p = pe;
+            }
+            else if (src[p] == '.')
+            {
+                if (!named)
+                {
+                    has_c99_va = true;
+                }
+                named = true;
+                p += 1u;
+            }
+            else
+            {
+                named = false;
+                p += 1u;
+            }
+            p = wf_skip_hash_gap_cold(src, p, next, &unclosed);
+        }
+        p = p < next ? p + 1u : next;
+    }
+    if (!has_c99_va && !eng->failed)
+    {
+        p = wf_skip_hash_gap_cold(src, p, next, &unclosed);
+        while (!eng->failed && !wf_pp_line_ends(src, p, next))
+        {
+            const uint8_t c = src[p];
+            const uint64_t second = wf_spl_skip(src, p + 1u, next);
+            const uint8_t c1 = second < next ? src[second] : 0u;
+            if (c == '"' || c == '\'')
+            {
+                p = wf_spl_literal(src, p, next).end;
+            }
+            else if ((uint8_t)(c - '0') <= 9u || (c == '.' && (uint8_t)(c1 - '0') <= 9u))
+            {
+                p = wf_pp_number_over_cold(src, p, next);
+            }
+            else if (wf_pp_name_starts_cold(src, p, next))
+            {
+                const uint64_t pe = wf_pp_name_over_cold(src, p, next);
+                if (wf_pp_name_same_cold(src, p, pe, va_args, 0u, sizeof(va_args) - 1u))
+                {
+                    wf_fail_cold(eng, "__VA_ARGS__ can only appear in the expansion of a C99 variadic macro");
+                }
+                p = pe;
+            }
+            else
+            {
+                p = second;
+            }
+            p = wf_skip_hash_gap_cold(src, p, next, &unclosed);
+        }
+    }
+}
+
+// One past the preprocessing token starting at src[p] (past any internal splices), for macro redefinition comparison (#6618).
+BUSTER_WF_PRESERVE_END_COLD
+static uint64_t wf_pp_redef_tok_over_cold(const uint8_t* src, uint64_t p, uint64_t next)
+{
+    uint64_t end = next;
+    const uint8_t c0 = src[p];
+    const uint64_t p1 = wf_spl_skip(src, p + 1u, next);
+    const uint8_t c1 = p1 < next ? src[p1] : 0u;
+    if (c0 == '"' || c0 == '\'')
+    {
+        end = wf_spl_literal(src, p, next).end;
+    }
+    else if ((uint8_t)(c0 - '0') <= 9u || (c0 == '.' && (uint8_t)(c1 - '0') <= 9u))
+    {
+        end = wf_pp_number_over_cold(src, p, next);
+    }
+    else if (wf_pp_name_starts_cold(src, p, next))
+    {
+        end = wf_pp_name_over_cold(src, p, next);
+    }
+    else
+    {
+        const uint64_t p2 = p1 < next ? wf_spl_skip(src, p1 + 1u, next) : next;
+        const uint8_t c2 = p2 < next ? src[p2] : 0u;
+        const uint64_t p3 = p2 < next ? wf_spl_skip(src, p2 + 1u, next) : next;
+        const uint8_t c3 = p3 < next ? src[p3] : 0u;
+        if (c0 == '%' && c1 == ':' && c2 == '%' && c3 == ':')
+        {
+            end = wf_spl_skip(src, p3 + 1u, next);
+        }
+        else if ((c0 == '.' && c1 == '.' && c2 == '.') ||
+                 (c0 == '<' && c1 == '<' && c2 == '=') ||
+                 (c0 == '>' && c1 == '>' && c2 == '='))
+        {
+            end = wf_spl_skip(src, p2 + 1u, next);
+        }
+#if BUSTER_WF_CXX
+        else if ((c0 == '<' && c1 == '=' && c2 == '>') ||
+                 (c0 == '-' && c1 == '>' && c2 == '*'))
+        {
+            end = wf_spl_skip(src, p2 + 1u, next);
+        }
+#endif
+        else if ((c0 == '-' && (c1 == '>' || c1 == '-' || c1 == '=')) ||
+                 (c0 == '+' && (c1 == '+' || c1 == '=')) ||
+                 (c0 == '<' && (c1 == '<' || c1 == '=' || c1 == ':' || c1 == '%')) ||
+                 (c0 == '>' && (c1 == '>' || c1 == '=')) ||
+                 (c0 == '=' && c1 == '=') ||
+                 (c0 == '!' && c1 == '=') ||
+                 (c0 == '&' && (c1 == '&' || c1 == '=')) ||
+                 (c0 == '|' && (c1 == '|' || c1 == '=')) ||
+                 (c0 == '*' && c1 == '=') ||
+                 (c0 == '/' && c1 == '=') ||
+                 (c0 == '%' && (c1 == '=' || c1 == '>' || c1 == ':')) ||
+                 (c0 == '^' && c1 == '=') ||
+                 (c0 == '#' && c1 == '#') ||
+                 (c0 == ':' && c1 == '>')
+#if BUSTER_WF_CXX
+                 || (c0 == ':' && c1 == ':') || (c0 == '.' && c1 == '*')
+#endif
+                 )
+        {
+            end = p2;
+        }
+        else
+        {
+            end = p1;
+        }
+    }
+    return end;
+}
+
+// Whether two raw macro definitions (starting immediately after the macro name) are identical per C17 6.10.3p2 (#6618):
+// same object/function kind, identical parameter spelling/variadicness, and identical replacement-list tokens and
+// internal whitespace separation (leading/trailing whitespace and splice boundaries ignored). Zero allocation.
+BUSTER_WF_PRESERVE_END_COLD
+static bool wf_pp_redef_raw_same_cold(const uint8_t* a, uint64_t alen, const uint8_t* b, uint64_t blen)
+{
+    bool same = true;
+    const bool a_func = alen > 0u && a[0] == '(';
+    const bool b_func = blen > 0u && b[0] == '(';
+    uint64_t pa = 0u;
+    uint64_t pb = 0u;
+    bool ua = false;
+    bool ub = false;
+    if (a_func != b_func)
+    {
+        same = false;
+    }
+    else if (a_func)
+    {
+        pa = wf_skip_hash_gap_cold(a, 1u, alen, &ua);
+        pb = wf_skip_hash_gap_cold(b, 1u, blen, &ub);
+        bool in_params = true;
+        while (same && in_params)
+        {
+            const bool ea = pa >= alen || a[pa] == ')';
+            const bool eb = pb >= blen || b[pb] == ')';
+            if (ea || eb)
+            {
+                same = ea && eb;
+                pa = pa < alen ? pa + 1u : alen;
+                pb = pb < blen ? pb + 1u : blen;
+                in_params = false;
+            }
+            else if (wf_pp_name_starts_cold(a, pa, alen) && wf_pp_name_starts_cold(b, pb, blen))
+            {
+                const uint64_t pae = wf_pp_name_over_cold(a, pa, alen);
+                const uint64_t pbe = wf_pp_name_over_cold(b, pb, blen);
+                same = wf_pp_name_same_cold(a, pa, pae, b, pb, pbe);
+                pa = wf_skip_hash_gap_cold(a, pae, alen, &ua);
+                pb = wf_skip_hash_gap_cold(b, pbe, blen, &ub);
+            }
+            else if (a[pa] == b[pb] && (a[pa] == ',' || a[pa] == '.'))
+            {
+                pa = wf_skip_hash_gap_cold(a, pa + 1u, alen, &ua);
+                pb = wf_skip_hash_gap_cold(b, pb + 1u, blen, &ub);
+            }
+            else
+            {
+                same = false;
+            }
+        }
+    }
+    bool first_tok = true;
+    while (same)
+    {
+        const uint64_t sa = wf_spl_skip(a, pa, alen);
+        const uint64_t sb = wf_spl_skip(b, pb, blen);
+        pa = wf_skip_hash_gap_cold(a, sa, alen, &ua);
+        pb = wf_skip_hash_gap_cold(b, sb, blen, &ub);
+        const bool gap_a = pa > sa;
+        const bool gap_b = pb > sb;
+        const bool enda = wf_pp_line_ends(a, pa, alen);
+        const bool endb = wf_pp_line_ends(b, pb, blen);
+        if (enda || endb)
+        {
+            same = enda && endb;
+            break;
+        }
+        if (!first_tok && gap_a != gap_b)
+        {
+            same = false;
+            break;
+        }
+        const uint64_t tae = wf_pp_redef_tok_over_cold(a, pa, alen);
+        const uint64_t tbe = wf_pp_redef_tok_over_cold(b, pb, blen);
+        same = wf_pp_name_same_cold(a, pa, tae, b, pb, tbe);
+        pa = tae;
+        pb = tbe;
+        first_tok = false;
+    }
+    return same;
 }
 
 // An active line whose directive name is none C17 6.10 defines, nor one of the GNU directives clang accepts and this
@@ -5431,7 +5715,8 @@ static inline __attribute__((always_inline)) bool wf_classify_define_le64(
         {
             const uint32_t vlen = (uint32_t)_tzcnt_u64(stop >> vp_off);
             if (wf_tail_mask_ws_or_cmt(line, v, m_ws, m_sl, vp_off + vlen, nl_off) &&
-                (vlen != 8u || memcmp(line + vp_off, "__LINE__", 8u) != 0))
+                (vlen != 8u || memcmp(line + vp_off, "__LINE__", 8u) != 0) &&
+                (vlen != 11u || memcmp(line + vp_off, "__VA_ARGS__", 11u) != 0))
             {
                 *out_kind = BUSTER_WF_DEF_KIND_LAZY;
                 *out_a = (uint32_t)(q + nlen);
