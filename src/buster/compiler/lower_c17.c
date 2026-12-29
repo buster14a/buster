@@ -7821,9 +7821,24 @@ static bool wf_eval_named_builtin_cold(
         case WF_BUILTIN_CLRSBL:
         case WF_BUILTIN_CLRSBLL:
         {
-            const bool wide = params[0] == WF_BT_LLONG || (params[0] == WF_BT_LONG && BUSTER_WF_TARGET_LONG_BYTES == 8u);
-            wf_eval_builtin_arg_cold(eng, params[0], as[0], ae[0], dst_reg, outer_live);
-            wf_emit_clrsb_cold(eng, wide, dst_reg);
+            if (!eng->failed)
+            {
+                const bool wide = params[0] == WF_BT_LLONG || (params[0] == WF_BT_LONG && BUSTER_WF_TARGET_LONG_BYTES == 8u);
+                const WfVal v = wf_lower_expr_slice_ex(eng, as[0], ae[0], dst_reg, outer_live);
+                const uint32_t vty = wf_ty_strip_bitfield(wf_val_type(v));
+                if (wf_ty_is_vector(eng, vty))
+                {
+                    if (wf_checks_on(eng))
+                    {
+                        wf_fail_cold(eng, BUSTER_WF_VEC_CAST_ERROR);
+                    }
+                }
+                else
+                {
+                    wf_emit_load_lval(eng, wf_emit_cast_cold(eng, v, wf_builtin_type_cold(eng, params[0]).word, dst_reg), dst_reg);
+                    wf_emit_clrsb_cold(eng, wide, dst_reg);
+                }
+            }
             *out_val = wf_val_pack(dst_reg, 0u, rty, 0);
         }
         break;

@@ -508,7 +508,14 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
         }
         else if (!vectors && params[k] >= WF_BT_BOOL && params[k] <= WF_BT_POINTER)
         {
-            words[k] = wf_b1_materialize_as(fc, args[k], wf_builtin_type_cold(eng, params[k]).word);
+            if (which >= WF_BUILTIN_CLRSB && which <= WF_BUILTIN_CLRSBLL && wf_ty_is_vector(eng, arg_ty))
+            {
+                wf_b1_invalid(eng, BUSTER_WF_VEC_CAST_ERROR);
+            }
+            else
+            {
+                words[k] = wf_b1_materialize_as(fc, args[k], wf_builtin_type_cold(eng, params[k]).word);
+            }
         }
     }
     const bool is64 = params[0] == WF_BT_ULONG || params[0] == WF_BT_ULLONG;

@@ -2325,7 +2325,18 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
         {
             wf_fail_cold(eng, "floating point classification requires argument of floating point type");
         }
-        x = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        if (row->builtin == WF_CE_BUILTIN_CLRSB && wf_ty_is_vector(eng, x.c.type.word))
+        {
+            if (wf_checks_on(eng))
+            {
+                wf_fail_cold(eng, BUSTER_WF_VEC_CAST_ERROR);
+            }
+            x = wf_ce_value(wf_const_lose(x.c, wf_ce_builtin_type(eng, row->param), WF_REASON_OPERANDS));
+        }
+        else if (row->builtin != WF_CE_BUILTIN_STRLEN && row->builtin != WF_CE_BUILTIN_COMPLEX)
+        {
+            x = wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        }
         frame.args += 1u;
         if (frame.args < row->args)
         {

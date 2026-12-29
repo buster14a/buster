@@ -21,6 +21,7 @@ extern unsigned long long clrsb_conversions(
 extern int clrsb_result_types(int x, long lx, long long llx);
 extern int clrsb_single_eval(int x, long lx, long long llx);
 extern unsigned long long clrsb_live_regs(int a, long b, long long c, long long* out);
+extern unsigned long long clrsb_explicit_vector_casts(const short* p4, const int* p8);
 
 int main(void)
 {
@@ -85,5 +86,16 @@ int main(void)
     const unsigned long long lr0 = clrsb_live_regs(0, -1L, 0LL, out);
     const unsigned long long lr1 = clrsb_live_regs(INT_MIN, LONG_MAX, -2LL, out);
     printf("live=%llx %llx %lld %lld %lld\n", lr0, lr1, out[0], out[1], out[2]);
+
+    const short v4_a[2] = { 0, 0 };
+    const short v4_b[2] = { -1, -1 };
+    const short v4_c[2] = { 0, (short)-32768 };
+    const int v8_a[2] = { 0, 0 };
+    const int v8_b[2] = { -1, -1 };
+    const int v8_c[2] = { 1, INT_MIN };
+    printf("vcast=%llx %llx %llx\n",
+           clrsb_explicit_vector_casts(v4_a, v8_a),
+           clrsb_explicit_vector_casts(v4_b, v8_b),
+           clrsb_explicit_vector_casts(v4_c, v8_c));
     return 0;
 }

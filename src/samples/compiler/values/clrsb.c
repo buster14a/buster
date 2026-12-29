@@ -336,3 +336,27 @@ unsigned long long clrsb_live_regs(int a, long b, long long c, long long* out)
         (unsigned long long)((out[2] = 13LL) ^ (long long)__builtin_clrsb(a));
     return deep ^ (assign * 1000003ULL);
 }
+
+typedef short ClrsbV4 __attribute__((vector_size(4)));
+typedef int ClrsbV8 __attribute__((vector_size(8)));
+
+unsigned long long clrsb_explicit_vector_casts(const short* p4, const int* p8)
+{
+    const ClrsbV4 v4 = { p4[0], p4[1] };
+    const ClrsbV8 v8 = { p8[0], p8[1] };
+    unsigned long long h = 1469598103934665603ULL;
+    h = (h ^ (unsigned)__builtin_clrsb((int)v4)) * 1099511628211ULL;
+    h = (h ^ (unsigned)__builtin_clrsb((unsigned)v4)) * 1099511628211ULL;
+    h = (h ^ (unsigned)__builtin_clrsbl((long)v8)) * 1099511628211ULL;
+    h = (h ^ (unsigned)__builtin_clrsbl((unsigned long)v8)) * 1099511628211ULL;
+    h = (h ^ (unsigned)__builtin_clrsbll((long long)v8)) * 1099511628211ULL;
+    h = (h ^ (unsigned)__builtin_clrsbll((unsigned long long)v8)) * 1099511628211ULL;
+    h = (h ^ (unsigned)__builtin_clrsbl((int)v4)) * 1099511628211ULL;
+    h = (h ^ (unsigned)__builtin_clrsbll((int)v4)) * 1099511628211ULL;
+    h = (h ^ (unsigned)__builtin_clrsb((long)v8)) * 1099511628211ULL;
+    const int q0 = (int)sizeof(__builtin_clrsb((int)v4));
+    const int q1 = _Generic(__builtin_clrsbl((long)v8), int: 1, default: 0);
+    __typeof__(__builtin_clrsbll((long long)v8)) q2 = -1;
+    h = (h ^ (unsigned)(q0 + (q1 << 4) + ((q2 < 0) << 5))) * 1099511628211ULL;
+    return h;
+}
