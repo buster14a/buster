@@ -829,7 +829,6 @@ static bool wf_sp_judge(WfEngine* engine, uint32_t jobs, uint32_t reports)
     };
     sp_engine = engine;
     engine->pp_nostdinc = true;
-    engine->pre_pool_off = true;
     const bool control = wf_sp_judge_control();
     bool ok = control && judge.counts != MAP_FAILED && wf_sp_fork(jobs, wf_sp_judge_job, &judge);
     if (!control)
