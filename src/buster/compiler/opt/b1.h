@@ -219,7 +219,6 @@ struct WfB1SinkCtx
     WfB1LiveFrame* live_head;
 
     WfB1Val pre_vtop;
-    WfB1Val stmt_last_val;
     WfB1Val vstk[BUSTER_WF_EXPR_STACK_CAP];
     uint16_t vstk_sb[128];
     uint16_t vstk_vsp[128];
@@ -270,33 +269,17 @@ static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io,
                             uint32_t sb, WfB1Val vtop, uint32_t push_op);
 static WfB1Val wf_sink_sc_reduce(WfB1SinkCtx* sink, uint32_t op_packed, WfB1Val vtop, uint32_t* vsp_io, bool test);
 
-// The value V of the expression [s, e) that nobody uses: an object's place is read if it has to be (wf_discard_access_cold).
-static inline __attribute__((always_inline)) void wf_sink_discard(WfB1SinkCtx* sink, WfB1Val v, uint32_t s, uint32_t e)
+// The value V of the expression [s, e) that nobody uses: an object's place is read if it has to be (wf_discard_access_cold),
+// and in C23 a discarded call to a [[nodiscard]] function or returning a [[nodiscard]] type warns (wf_sink_c23_discard_cold).
+static inline __attribute__((always_inline)) void wf_sink_discard(WfEngine* eng, WfB1SinkCtx* sink, WfB1Val v, uint32_t s, uint32_t e)
 {
     _Static_assert(WF_B1_V_BF_VAR - WF_B1_V_VAR == 5u, "the kinds of places are together");
+    if (BUSTER_UNLIKELY(eng->c23_nodiscard != NULL && e != UINT32_MAX))
+    {
+        wf_sink_c23_discard_cold(sink, v, s, e);
+    }
     if (BUSTER_UNLIKELY((v.meta & 0x0Fu) - WF_B1_V_VAR <= WF_B1_V_BF_VAR - WF_B1_V_VAR))
     {
         wf_sink_discard_cold(sink, v, s, e);
-    }
-}
-
-// The value V of the expression statement [s, semi) in a body that ends at BODY_END. The last one of a statement expression's block has that one's
-// value, unless it is the body of an `if` or a loop.
-static inline __attribute__((always_inline)) void wf_sink_stmt_value(WfEngine* eng, WfB1SinkCtx* sink, const uint8_t* kinds, WfB1Val v, uint32_t s, uint32_t semi, uint32_t body_end)
-{
-    bool last = false;
-    if (BUSTER_UNLIKELY(sink->stmt_depth != 0u))
-    {
-        const uint8_t before = kinds[s - 1u];
-        sink->stmt_last_val = v;
-        last = semi + 1u == body_end && before != WF_TOK_RPAREN && before != WF_TOK_KW_ELSE && before != WF_TOK_KW_DO;
-    }
-    if (!last)
-    {
-        if (BUSTER_UNLIKELY(eng->c23_nodiscard != NULL))
-        {
-            wf_sink_c23_discard_cold(sink, v, s, semi);
-        }
-        wf_sink_discard(sink, v, s, semi);
     }
 }
