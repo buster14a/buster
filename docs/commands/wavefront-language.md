@@ -26,6 +26,13 @@ words to tell whether two types match.
 - **Enums before their bodies** (#6225): `enum E;` and a pointer to `enum E` are GNU C. Until the body, the word has a struct number
   marked `BUSTER_WF_STRUCT_IS_ENUM`, and everything that needs a complete type refuses it. `wf_ty_fresh` gives the integer word from
   then on. A new way to read a type out of a name, a member or a signature has to call it.
+- **C23 fixed underlying enum types** (#6770): `enum [tag] : T [{ ... }]` and standalone `enum tag : T;` are accepted in C23 and GNU
+  modes (refused in strict pre-C23 ISO modes) for all 12 standard integer types (`_Bool`, `char`, `signed char`, `unsigned char`,
+  `short`, `unsigned short`, `int`, `unsigned int`, `long`, `unsigned long`, `long long`, `unsigned long long`) and typedefs/GNU
+  `typeof` resolving to them; qualifiers and alignment on the underlying specifier are stripped. `WfTypeSlot.enum_flags` tracks
+  `FIXED`, `DEFINED`, `MARKED` (`signed char` vs `char`, `long long` vs `long`) and `COMPLETE` (distinguishing word `0` `char` from
+  incomplete). Enumerators take the enum's type immediately, are range-checked in `__int128`, and map to their underlying scalar TBAA
+  class in `buster-opt`. `__int128` underlying types and C23 duplicate identical redefinitions of a fixed enum are refused.
 - **Deeper pointers** (#6077): a word counts seven pointer levels, or four to a function. For one more it points to a struct
   number marked `BUSTER_WF_STRUCT_IS_POINTER`, which stands for the pointer behind it, and `wf_ty_fresh` gives that one's word. So
   take a pointer's word from `wf_ty_pointer_to` wherever the target can be a pointer: `wf_ty_ptr` has no number to give.

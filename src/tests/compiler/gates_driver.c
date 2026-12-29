@@ -1046,6 +1046,304 @@ static void wf_dr_c23_auto_guard(WfFx* fx, const char* opt_driver)
     }
 }
 
+// C23 enums with fixed underlying types (#6770): conformance, compatibility, promotions,
+// both large-unsigned representations, TBAA aliasing, diagnostics and SysV ABI interop.
+static void wf_dr_c23_fixed_enum(WfFx* fx, const char* opt_driver)
+{
+    static const WfDrFile files[] = {
+        { "fixed_enum/basic.c",
+          "typedef unsigned char U8;\n"
+          "typedef const volatile signed char CVS8;\n"
+          "typedef long long __attribute__((aligned(16))) AlignedLL;\n"
+          "enum Mode : unsigned char { Low = 1, High = 250 };\n"
+          "enum Mode2 : unsigned char { M2_A = 1 };\n"
+          "enum EB : _Bool { B0 = 0, B1 = 1 };\n"
+          "enum EC : char { C_LO = -128, C_HI = 127 };\n"
+          "enum ESC : signed char { SC_LO = -128, SC_HI = 127 };\n"
+          "enum ES : short { S_LO = -32768, S_HI = 32767 };\n"
+          "enum EUS : unsigned short { US_HI = 65535 };\n"
+          "enum EI : int { I_LO = -2147483647 - 1, I_HI = 2147483647 };\n"
+          "enum EUI : unsigned int { UI_HI = 0x80000000U, UI_MAX = 0xffffffffU };\n"
+          "enum EL : long { L_HI = 9223372036854775807L };\n"
+          "enum EL2 : long { L2_A = 1L };\n"
+          "enum EUL : unsigned long { UL_HI = 0xffffffffffffffffUL };\n"
+          "enum ELL : long long { LL_LO = -9223372036854775807LL - 1LL, LL_HI = 9223372036854775807LL };\n"
+          "enum ELL2 : long long { LL2_A = 1LL };\n"
+          "enum EULL : unsigned long long { ULL_HI = 0xffffffffffffffffULL };\n"
+          "enum ETD : U8 { TD_A = 200 };\n"
+          "enum ECV : CVS8 { CV_A = -10 };\n"
+          "enum EAL : AlignedLL { AL_A = -1 };\n"
+          "enum : unsigned short { ANON_A = 60000 };\n"
+          "enum Unfixed { UF_A = 1, UF_B = 2 };\n"
+          "enum InBody : unsigned char {\n"
+          "    IB_0 = 1,\n"
+          "    IB_SZ_E = sizeof(enum InBody),\n"
+          "    IB_SZ_0 = sizeof(IB_0),\n"
+          "    IB_GEN = _Generic(IB_0, enum InBody: 11, int: 22, default: 33),\n"
+          "    IB_NEXT\n"
+          "};\n"
+          "_Static_assert(sizeof(enum Mode) == 1 && High == 250, \"rep\");\n"
+          "_Static_assert(sizeof(enum EB) == 1 && sizeof(enum EC) == 1 && sizeof(enum ESC) == 1, \"sz1\");\n"
+          "_Static_assert(sizeof(enum ES) == 2 && sizeof(enum EUS) == 2 && sizeof(ANON_A) == 2, \"sz2\");\n"
+          "_Static_assert(sizeof(enum EI) == 4 && sizeof(enum EUI) == 4 && sizeof(enum Unfixed) == 4, \"sz4\");\n"
+          "_Static_assert(sizeof(enum EL) == 8 && sizeof(enum EUL) == 8 && sizeof(enum ELL) == 8 && sizeof(enum EULL) == 8, \"sz8\");\n"
+          "_Static_assert(sizeof(enum EAL) == 8 && _Alignof(enum EAL) == _Alignof(long long), \"align\");\n"
+          "_Static_assert(IB_SZ_E == 1 && IB_SZ_0 == 1 && IB_GEN == 11 && IB_NEXT == 12, \"inbody\");\n"
+          "_Static_assert(_Generic((enum EB *)0, _Bool *: 1, unsigned char *: 2, default: 3) == 1, \"c_bool\");\n"
+          "_Static_assert(_Generic((enum EC *)0, char *: 1, signed char *: 2, default: 3) == 1, \"c_char\");\n"
+          "_Static_assert(_Generic((enum ESC *)0, signed char *: 1, char *: 2, default: 3) == 1, \"c_schar\");\n"
+          "_Static_assert(_Generic((enum Mode *)0, unsigned char *: 1, default: 2) == 1, \"c_uchar\");\n"
+          "_Static_assert(_Generic((enum Mode *)0, enum Mode2 *: 1, default: 2) == 2, \"c_distinct\");\n"
+          "_Static_assert(_Generic((enum EL *)0, long *: 1, long long *: 2, default: 3) == 1, \"c_long\");\n"
+          "_Static_assert(_Generic((enum ELL *)0, long long *: 1, long *: 2, default: 3) == 1, \"c_llong\");\n"
+          "_Static_assert(_Generic((_Atomic enum Mode *)0, _Atomic unsigned char *: 1, default: 2) == 1, \"c_atomic\");\n"
+          "_Static_assert(_Generic((_Atomic enum Mode *)0, _Atomic enum Mode2 *: 1, default: 2) == 2, \"c_atomic_distinct\");\n"
+          "_Static_assert(_Generic(+High, int: 1, default: 2) == 1 && (High < -1) == 0 && (Low - 5) == -4, \"prom_u8\");\n"
+          "_Static_assert(_Generic(+L_HI, enum EL2: 1, default: 2) == 1, \"prom_long\");\n"
+          "_Static_assert(_Generic(+LL_HI, enum ELL2: 1, long: 2, default: 3) == 1, \"prom_llong\");\n"
+          "_Static_assert(_Generic(UL_HI + LL_LO, unsigned long long: 1, default: 2) == 1, \"uac_ul_ll\");\n"
+          "enum Fwd : unsigned short;\n"
+          "_Static_assert(sizeof(enum Fwd) == 2 && _Alignof(enum Fwd) == 2, \"fwd\");\n"
+          "enum Fwd : unsigned short;\n"
+          "enum Fwd fwd_add(enum Fwd x);\n"
+          "enum Fwd : unsigned short { FWD_A = 10, FWD_B = 50000 };\n"
+          "enum Fwd : unsigned short;\n"
+          "enum Fwd fwd_add(unsigned short x) { return (enum Fwd)(x + 1); }\n"
+          "struct BF { enum EB b : 1; enum Mode a : 5; enum Mode : 3; enum Mode : Low; enum Mode : sizeof(enum Mode); enum Inl : unsigned char { INL_V = 1 } : 2; };\n"
+          "int get(void) {\n"
+          "    int r = (sizeof(enum Mode) == 1 && High == 250) ? 1000 : 0;\n"
+          "    enum Mode m = High;\n"
+          "    r += (m == 250 && !(m < -1)) ? 100 : 0;\n"
+          "    { enum Mode : long long; r += (int)sizeof(enum Mode) * 10; }\n"
+          "    for (enum LoopF : unsigned short; 0; ) {}\n"
+          "    r += (int)sizeof(enum Mode);\n"
+          "    struct BF bf = { .b = B1, .a = 29 };\n"
+          "    if (bf.b != 1 || bf.a != 29 || fwd_add(FWD_A) != 11 || TD_A != 200 || CV_A != -10 || AL_A != -1 || UF_B != 2) return -1;\n"
+          "    return r;\n"
+          "}\n" },
+        { "fixed_enum/large_unsigned.c",
+          "enum BigU64 : unsigned long long {\n"
+          "    U64_ZERO = 0ULL,\n"
+          "    U64_U32_HI = 0x80000000ULL,\n"
+          "    U64_OVER32 = 0x100000000ULL,\n"
+          "    U64_HIBIT = 0x8000000000000000ULL,\n"
+          "    U64_EDGE_M1 = 0xffffffff7fffffffULL,\n"
+          "    U64_EDGE_FIT = 0xffffffff80000000ULL,\n"
+          "    U64_ALL1 = 0xffffffffffffffffULL\n"
+          "};\n"
+          "enum BigU32 : unsigned int {\n"
+          "    U32_FAST = 0x7fffffffU,\n"
+          "    U32_POOL_LO = 0x80000000U,\n"
+          "    U32_POOL_HI = 0xffffffffU\n"
+          "};\n"
+          "_Static_assert(U64_ALL1 > U64_HIBIT && U64_HIBIT > 0 && U64_EDGE_FIT - U64_EDGE_M1 == 1, \"const_u64\");\n"
+          "_Static_assert((U64_ALL1 >> 63) == 1 && (U64_HIBIT >> 63) == 1 && U32_POOL_HI > U32_POOL_LO, \"const_ops\");\n"
+          "static unsigned long long g_vals[] = { U64_U32_HI, U64_OVER32, U64_HIBIT, U64_EDGE_M1, U64_EDGE_FIT, U64_ALL1, U32_POOL_LO, U32_POOL_HI };\n"
+          "__attribute__((noinline)) int sw_u64(enum BigU64 v) {\n"
+          "    switch (v) {\n"
+          "        case U64_ZERO: return 1;\n"
+          "        case U64_U32_HI: return 2;\n"
+          "        case U64_HIBIT: return 3;\n"
+          "        case U64_EDGE_FIT: return 4;\n"
+          "        case U64_ALL1: return 5;\n"
+          "        default: return 0;\n"
+          "    }\n"
+          "}\n"
+          "__attribute__((noinline)) int check_rt(unsigned long long z) {\n"
+          "    int ok = 1;\n"
+          "    ok = ok && (U64_ALL1 > z) && (U64_HIBIT > z) && (U64_EDGE_FIT > U64_EDGE_M1);\n"
+          "    ok = ok && ((U64_ALL1 / 3) == 0x5555555555555555ULL) && ((U64_HIBIT / 2) == 0x4000000000000000ULL);\n"
+          "    ok = ok && ((U64_ALL1 >> 1) == 0x7fffffffffffffffULL) && ((U64_HIBIT >> 63) == 1ULL);\n"
+          "    ok = ok && ((unsigned long long)U32_POOL_LO == 0x80000000ULL) && ((unsigned long long)U32_POOL_HI == 0xffffffffULL);\n"
+          "    return ok;\n"
+          "}\n"
+          "int get(void) {\n"
+          "    if (g_vals[0] != 0x80000000ULL || g_vals[1] != 0x100000000ULL || g_vals[2] != 0x8000000000000000ULL) return 1;\n"
+          "    if (g_vals[3] != 0xffffffff7fffffffULL || g_vals[4] != 0xffffffff80000000ULL || g_vals[5] != 0xffffffffffffffffULL) return 2;\n"
+          "    if (g_vals[6] != 0x80000000ULL || g_vals[7] != 0xffffffffULL) return 3;\n"
+          "    if (sw_u64(U64_ZERO) != 1 || sw_u64(U64_U32_HI) != 2 || sw_u64(U64_HIBIT) != 3 || sw_u64(U64_EDGE_FIT) != 4 || sw_u64(U64_ALL1) != 5) return 4;\n"
+          "    if (!check_rt(0ULL)) return 5;\n"
+          "    return 77;\n"
+          "}\n" },
+        { "fixed_enum/tbaa.c",
+          "enum Mode : unsigned char { Low = 1, High = 250 };\n"
+          "enum S16 : short { SA = 10, SB = 20 };\n"
+          "enum Big : unsigned long long { BA = 100ULL, BB = 200ULL };\n"
+          "typedef enum : unsigned long long { AK = 500ULL } AnonULL;\n"
+          "__attribute__((noinline)) unsigned char a_u8(enum Mode *p, unsigned char *q) { *p = Low; *q = High; return (unsigned char)*p; }\n"
+          "__attribute__((noinline)) short a_s16(enum S16 *p, short *q) { *p = SA; *q = SB; return (short)*p; }\n"
+          "__attribute__((noinline)) unsigned long long a_ull(enum Big *p, unsigned long long *q) { *p = BA; *q = BB; return (unsigned long long)*p; }\n"
+          "__attribute__((noinline)) unsigned long long a_anon(AnonULL *p, unsigned long long *q) { *p = AK; *q = 999ULL; return (unsigned long long)*p; }\n"
+          "int get(void) {\n"
+          "    unsigned char u8 = 0; short s16 = 0; unsigned long long ull = 0; unsigned long long aull = 0;\n"
+          "    if (a_u8((enum Mode *)&u8, &u8) != 250) return 1;\n"
+          "    if (a_s16((enum S16 *)&s16, &s16) != 20) return 2;\n"
+          "    if (a_ull((enum Big *)&ull, &ull) != 200ULL) return 3;\n"
+          "    if (a_anon((AnonULL *)&aull, &aull) != 999ULL) return 4;\n"
+          "    return 88;\n"
+          "}\n" },
+        { "fixed_enum/abi_callee.c",
+          "enum AB : _Bool { AB_F = 0, AB_T = 1 };\n"
+          "enum AS8 : signed char { AS8_M = -128 };\n"
+          "enum AU8 : unsigned char { AU8_H = 250 };\n"
+          "enum AS16 : short { AS16_M = -32000 };\n"
+          "enum AU16 : unsigned short { AU16_H = 65000 };\n"
+          "enum AU32 : unsigned int { AU32_H = 0xfedcba98U };\n"
+          "enum AU64 : unsigned long long { AU64_HI = 0x8000000000000001ULL, AU64_ALL1 = 0xffffffffffffffffULL };\n"
+          "struct Pack { enum AB b; enum AS8 s8; enum AU8 u8; enum AS16 s16; enum AU16 u16; enum AU32 u32; };\n"
+          "enum AS8 ret_s8(long long d) { return (enum AS8)(signed char)d; }\n"
+          "enum AU8 ret_u8(long long d) { return (enum AU8)(unsigned char)d; }\n"
+          "enum AU64 ret_all1(void) { return AU64_ALL1; }\n"
+          "enum AU64 ret_hi(void) { return AU64_HI; }\n"
+          "long sum8(enum AB a, enum AS8 b, enum AU8 c, enum AS16 d, enum AU16 e, enum AU32 f, enum AU64 g, enum AU8 h) {\n"
+          "    return (long)a + (long)b + (long)c + (long)d + (long)e + (long)(f & 0xffU) + (long)(g >> 60) + (long)h;\n"
+          "}\n"
+          "struct Pack mk_pack(enum AB b, enum AS8 s8, enum AU8 u8, enum AS16 s16, enum AU16 u16, enum AU32 u32) {\n"
+          "    struct Pack p = { b, s8, u8, s16, u16, u32 };\n"
+          "    return p;\n"
+          "}\n" },
+        { "fixed_enum/abi_caller.c",
+          "enum AB : _Bool { AB_F = 0, AB_T = 1 };\n"
+          "enum AS8 : signed char { AS8_M = -128 };\n"
+          "enum AU8 : unsigned char { AU8_H = 250 };\n"
+          "enum AS16 : short { AS16_M = -32000 };\n"
+          "enum AU16 : unsigned short { AU16_H = 65000 };\n"
+          "enum AU32 : unsigned int { AU32_H = 0xfedcba98U };\n"
+          "enum AU64 : unsigned long long { AU64_HI = 0x8000000000000001ULL, AU64_ALL1 = 0xffffffffffffffffULL };\n"
+          "struct Pack { enum AB b; enum AS8 s8; enum AU8 u8; enum AS16 s16; enum AU16 u16; enum AU32 u32; };\n"
+          "enum AS8 ret_s8(long long d);\n"
+          "enum AU8 ret_u8(long long d);\n"
+          "enum AU64 ret_all1(void);\n"
+          "enum AU64 ret_hi(void);\n"
+          "long sum8(enum AB a, enum AS8 b, enum AU8 c, enum AS16 d, enum AU16 e, enum AU32 f, enum AU64 g, enum AU8 h);\n"
+          "struct Pack mk_pack(enum AB b, enum AS8 s8, enum AU8 u8, enum AS16 s16, enum AU16 u16, enum AU32 u32);\n"
+          "int get(void) {\n"
+          "    if (ret_s8(0x1234567890abcd80LL) != -128) return 1;\n"
+          "    if (ret_u8(0x1234567890abcdfaLL) != 250) return 2;\n"
+          "    if (ret_all1() != 0xffffffffffffffffULL || ret_hi() != 0x8000000000000001ULL) return 3;\n"
+          "    long want = 1L - 128L + 250L - 32000L + 65000L + 0x98L + 15L + 250L;\n"
+          "    if (sum8(AB_T, AS8_M, AU8_H, AS16_M, AU16_H, AU32_H, AU64_ALL1, AU8_H) != want) return 4;\n"
+          "    struct Pack p = mk_pack(AB_T, AS8_M, AU8_H, AS16_M, AU16_H, AU32_H);\n"
+          "    if (p.b != 1 || p.s8 != -128 || p.u8 != 250 || p.s16 != -32000 || p.u16 != 65000 || p.u32 != 0xfedcba98U) return 5;\n"
+          "    return 99;\n"
+          "}\n" },
+        { "fixed_enum/neg_range_u8.c", "enum E : unsigned char { A = 255, B };\n" },
+        { "fixed_enum/neg_range_neg.c", "enum E : unsigned char { A = -1 };\n" },
+        { "fixed_enum/neg_range_bool.c", "enum E : _Bool { A = 0, B, C };\n" },
+        { "fixed_enum/neg_range_u64.c", "enum E : unsigned long long { A = 0xffffffffffffffffULL, B };\n" },
+        { "fixed_enum/neg_redecl_ll.c", "enum E : long; enum E : long long;\n" },
+        { "fixed_enum/neg_redecl_sc.c", "enum E : char; enum E : signed char { A = 1 };\n" },
+        { "fixed_enum/neg_redecl_mix.c", "enum E : int; enum E { A = 1 };\n" },
+        { "fixed_enum/neg_nonstandalone.c", "enum E : unsigned char x;\n" },
+        { "fixed_enum/neg_struct_fwd.c", "struct S { enum E : unsigned char; };\n" },
+        { "fixed_enum/neg_under_atomic.c", "enum E : _Atomic int { A = 0 };\n" },
+        { "fixed_enum/neg_under_enum.c", "enum F : int { X = 1 }; enum E : enum F { A = 0 };\n" },
+        { "fixed_enum/neg_under_i128.c", "enum E : __int128 { A = 0 };\n" },
+        { "fixed_enum/neg_bool_bf2.c", "enum B : _Bool { F = 0, T = 1 }; struct S { enum B f : 2; };\n" },
+        { "fixed_enum/neg_generic_dup.c", "enum Mode : unsigned char { A = 1 }; int f(enum Mode *p) { return _Generic(p, enum Mode *: 1, unsigned char *: 2); }\n" },
+    };
+    static const char* const ok_modes[] = { "-std=c23 -pedantic-errors", "-std=gnu23", "-std=gnu17" };
+    static const char* const pre_c23_strict[] = { "-std=c17 -pedantic-errors", "-std=c11", "-std=c99", "-std=c90", "-ansi" };
+    static const struct
+    {
+        const char* file;
+        const char* diag;
+    } neg_cases[] = {
+        { "fixed_enum/neg_range_u8.c", "outside the range of its underlying type" },
+        { "fixed_enum/neg_range_neg.c", "outside the range of its underlying type" },
+        { "fixed_enum/neg_range_bool.c", "outside the range of its underlying type" },
+        { "fixed_enum/neg_range_u64.c", "outside the range of its underlying type" },
+        { "fixed_enum/neg_redecl_ll.c", "conflicting underlying type" },
+        { "fixed_enum/neg_redecl_sc.c", "conflicting underlying type" },
+        { "fixed_enum/neg_redecl_mix.c", "conflicting underlying type" },
+        { "fixed_enum/neg_nonstandalone.c", "standalone declaration" },
+        { "fixed_enum/neg_struct_fwd.c", "standalone declaration" },
+        { "fixed_enum/neg_under_atomic.c", "atomic type is not allowed" },
+        { "fixed_enum/neg_under_enum.c", "enumerated type is not allowed" },
+        { "fixed_enum/neg_under_i128.c", "128-bit integer type is not supported" },
+        { "fixed_enum/neg_bool_bf2.c", "width of bit-field exceeds the width of its type" },
+        { "fixed_enum/neg_generic_dup.c", "two associations of a _Generic have compatible types" },
+    };
+    const char* const drivers[4] = { fx->cc, fx->extra, opt_driver, opt_driver };
+    static const char* const driver_flags[4] = { "", "", "-O2", "-O2 --opt-strict --opt-verify --opt-list" };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+
+    char arguments[256];
+    char opt_arguments[320];
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(ok_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s fixed_enum/basic.c", ok_modes[m]);
+        wf_dr_same_value(fx, arguments, "1181");
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify --opt-list %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(got, "1181") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 1181", opt_arguments, got);
+        }
+    }
+    wf_dr_same_value(fx, "-std=c23 -pedantic-errors fixed_enum/large_unsigned.c", "77");
+    if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-strict --opt-verify --opt-list -std=c23 -pedantic-errors fixed_enum/large_unsigned.c"), "77") != 0)
+    {
+        wf_fx_fail(fx, "buster-opt fixed_enum/large_unsigned.c did not return 77");
+    }
+    wf_dr_same_value(fx, "-std=c23 -pedantic-errors fixed_enum/tbaa.c", "88");
+    if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-strict --opt-verify --opt-list -std=c23 -pedantic-errors fixed_enum/tbaa.c"), "88") != 0)
+    {
+        wf_fx_fail(fx, "buster-opt fixed_enum/tbaa.c did not return 88");
+    }
+
+    // Bidirectional SysV x86-64 ABI interop against clang for both buster-cc and buster-opt.
+    wf_dr_need(fx, "clang abi_callee", fx->clang, "", "-std=c23 -O2 -c fixed_enum/abi_callee.c -o run/fe_clang_callee.o");
+    wf_dr_need(fx, "clang abi_caller", fx->clang, "", "-std=c23 -O2 -c fixed_enum/abi_caller.c -o run/fe_clang_caller.o");
+    const char* const abi_drv[2] = { fx->cc, opt_driver };
+    static const char* const abi_flg[2] = { "-std=c23 -pedantic-errors", "-O2 --opt-strict --opt-verify --opt-list -std=c23 -pedantic-errors" };
+    for (uint32_t d = 0u; d < 2u; d += 1u)
+    {
+        wf_dr_need(fx, "abi caller", abi_drv[d], "", "%s -c fixed_enum/abi_caller.c -o run/fe_b_caller.o", abi_flg[d]);
+        wf_dr_need(fx, "abi callee", abi_drv[d], "", "%s -c fixed_enum/abi_callee.c -o run/fe_b_callee.o", abi_flg[d]);
+        if (wf_dr_run(fx, fx->clang, "", "main.o run/fe_b_caller.o run/fe_clang_callee.o -o run/fe_abi1") != 0 ||
+            wf_dr_run(fx, fx->clang, "", "main.o run/fe_clang_caller.o run/fe_b_callee.o -o run/fe_abi2") != 0)
+        {
+            wf_fx_fail(fx, "fixed_enum ABI link failed for driver %u", d);
+        }
+        else
+        {
+            char none[1] = "";
+            const char* const out1 = wf_dr_at(fx, "run/fe_abi1.txt");
+            const char* const out2 = wf_dr_at(fx, "run/fe_abi2.txt");
+            const int r1 = wf_dr_exec(fx, wf_dr_at(fx, "run/fe_abi1"), "", NULL, out1, none);
+            const int r2 = wf_dr_exec(fx, wf_dr_at(fx, "run/fe_abi2"), "", NULL, out2, none);
+            if (r1 != 0 || r2 != 0 || !wf_dr_text_is(fx, "run/fe_abi1.txt", "99\n") || !wf_dr_text_is(fx, "run/fe_abi2.txt", "99\n"))
+            {
+                wf_fx_fail(fx, "fixed_enum ABI interop failed for driver %u (r1=%d r2=%d)", d, r1, r2);
+            }
+        }
+    }
+
+    // Strict pre-C23 ISO modes refuse fixed underlying enum with zero leftover .o.
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(pre_c23_strict); m += 1u)
+    {
+        for (uint32_t d = 0u; d < 4u; d += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "run/fe_neg.o"));
+            wf_dr_refuse(fx, "fixed underlying type requires C23", drivers[d], "", "%s %s -c fixed_enum/basic.c -o run/fe_neg.o",
+                         driver_flags[d], pre_c23_strict[m]);
+            wf_dr_need_absent(fx, "refused pre-C23 fixed enum", "run/fe_neg.o");
+        }
+    }
+    // Range, redeclaration, underlying-type and constraint diagnostics across all drivers.
+    for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(neg_cases); c += 1u)
+    {
+        for (uint32_t d = 0u; d < 4u; d += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "run/fe_neg.o"));
+            wf_dr_refuse(fx, neg_cases[c].diag, drivers[d], "", "%s -std=c23 -pedantic-errors -c %s -o run/fe_neg.o",
+                         driver_flags[d], neg_cases[c].file);
+            wf_dr_need_absent(fx, "refused invalid fixed enum", "run/fe_neg.o");
+        }
+    }
+}
+
 static void wf_dr_accepted(WfFx* fx)
 {
     // The object is byte-identical.
@@ -1199,6 +1497,7 @@ static void wf_dr_accepted(WfFx* fx)
         }
     }
     wf_dr_c23_auto_guard(fx, opt_driver);
+    wf_dr_c23_fixed_enum(fx, opt_driver);
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(searches); i += 1u)
     {
         wf_dr_same_value(fx, searches[i], NULL);
