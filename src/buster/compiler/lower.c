@@ -1461,6 +1461,9 @@ BUSTER_WF_PRESERVE_COLD static void wf_materialize_struct_cold(WfEngine* eng, ui
 BUSTER_WF_PRESERVE_COLD static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id);
 BUSTER_WF_COLD static void wf_inl_expand_data_cold(const uint8_t* src_k, const uint32_t* src_d, uint8_t* dst_k, uint32_t* dst_d, uint32_t tc);
 BUSTER_WF_COLD static WfBind wf_bind_block_proto_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_type, uint32_t lp, uint32_t limit);
+BUSTER_WF_COLD static void wf_check_proto_params_cold(WfEngine* eng, uint32_t ret_type, uint32_t first, uint32_t limit);
+BUSTER_WF_COLD static void wf_check_block_proto_cold(WfEngine* eng, uint32_t ret_type, uint32_t lp, uint32_t limit);
+BUSTER_WF_COLD static void wf_check_lazy_proto_cold(WfEngine* eng, uint16_t pidx);
 BUSTER_WF_COLD static WfBind wf_bind_block_fn_type_cold(WfEngine* eng, uint32_t name_id, uint32_t fn_ty);
 
 static inline __attribute__((always_inline)) void wf_ensure_struct_parsed(WfEngine* eng, uint32_t sid)
@@ -29145,7 +29148,14 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     {
                         wf_set_bind(eng, vid, fb);
                         wf_set_ty_extra(eng, vid, result_code);
+#if BUSTER_WF_OPT
+                        wf_opt_note_block_fn_cold(eng, vid);
+#endif
                     }
+                }
+                else if (BUSTER_UNLIKELY(eng->fn_proto_idx[vid] != 0u))
+                {
+                    wf_check_lazy_proto_cold(eng, eng->fn_proto_idx[vid]);
                 }
                 wf_note_local_fn(eng, vid, req);
                 if (p < stmt_semi && kinds[p] == WF_TOK_COMMA)
@@ -29181,7 +29191,18 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         {
                             wf_set_bind(eng, vid, fb);
                             wf_set_ty_extra(eng, vid, dex);
+#if BUSTER_WF_OPT
+                            wf_opt_note_block_fn_cold(eng, vid);
+#endif
                         }
+                    }
+                    else
+                    {
+                        if (BUSTER_UNLIKELY(eng->fn_proto_idx[vid] != 0u))
+                        {
+                            wf_check_lazy_proto_cold(eng, eng->fn_proto_idx[vid]);
+                        }
+                        wf_check_block_proto_cold(eng, dty, params, stmt_semi);
                     }
                     eng->decl_req_align = lead_req;
                     p = wf_skip_declarator_attrs(eng, p, stmt_semi, vid, NULL);
@@ -34594,6 +34615,17 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                                  (BUSTER_UNLIKELY(eng->has_half_float_typedef) && wf_ty_hf_kind(eng, base_ty) != 0u);
         const bool no_params = (plen == 0u) || (plen == 1u && kinds[ps] == WF_TOK_KW_VOID);
         const bool open = plen == 0u && !wf_fn_has_prototype_cold(eng, name_id);
+        if (BUSTER_UNLIKELY(prev_is_fn))
+        {
+            if (prev_pidx != 0u)
+            {
+                wf_check_lazy_proto_cold(eng, prev_pidx);
+            }
+            if (!no_params)
+            {
+                wf_check_proto_params_cold(eng, base_ty, ps, ps + plen + 1u);
+            }
+        }
 #if BUSTER_WF_OPT
         if (wf_opt_should_capture(eng))
         {
@@ -36186,6 +36218,104 @@ static WfBind wf_bind_block_proto_cold(WfEngine* eng, uint32_t name_id, uint32_t
     return result;
 }
 
+// Checks a redeclared function's parameter list without changing bindings, queued parameter arrays or VM-type flags (#6732).
+BUSTER_WF_COLD
+static void wf_check_proto_params_cold(WfEngine* eng, uint32_t ret_type, uint32_t first, uint32_t limit)
+{
+    if (!eng->failed)
+    {
+        uint32_t pids[BUSTER_WF_MAX_PARAMS];
+        uint32_t ptys[BUSTER_WF_MAX_PARAMS];
+        WfFnParamRes pr = {
+            .dst_pids = pids,
+            .dst_ptys = ptys,
+        };
+        const WfTypeCode prev_last_ex = eng->last_type_code;
+        const uint32_t prev_req_align = eng->decl_req_align;
+        const bool prev_vm_eval = eng->vm_eval;
+        const bool prev_vm_params = eng->vm_params;
+        const bool prev_vm_effects = eng->vm_effects;
+        eng->vm_eval = false;
+        eng->vm_params = false;
+        eng->vm_effects = false;
+        (void)wf_parse_fn_params_cold(eng, first, limit, ret_type, &pr);
+        eng->last_type_code = prev_last_ex;
+        eng->decl_req_align = prev_req_align;
+        eng->vm_eval = prev_vm_eval;
+        eng->vm_params = prev_vm_params;
+        eng->vm_effects = prev_vm_effects;
+    }
+}
+
+// Checks a block-scope redeclaration's parameter list when the function already has a prototype (#6732).
+BUSTER_WF_COLD
+static void wf_check_block_proto_cold(WfEngine* eng, uint32_t ret_type, uint32_t lp, uint32_t limit)
+{
+    const WfTile* const tile = eng->tile;
+    const uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, lp + 1u, limit, tile->paren_depth[lp]);
+    if (rp < limit && tile->kind[rp] == WF_TOK_RPAREN)
+    {
+        wf_check_proto_params_cold(eng, ret_type, lp + 1u, rp + 1u);
+    }
+}
+
+// Checks a lazy file-scope prototype before a later declaration or definition overwrites or ignores it (#6732).
+BUSTER_WF_COLD
+static void wf_check_lazy_proto_cold(WfEngine* eng, uint16_t pidx)
+{
+    if (pidx != 0u && !eng->failed)
+    {
+        const WfLazyProto lp = eng->lazy_protos[pidx];
+        if (lp.tok_len != 0u)
+        {
+            const uint32_t saved_undo = eng->undo_count;
+            const uint32_t saved_tag_undo = eng->tag_undo_count;
+            WfBind* const saved_locals = eng->lazy_saved_locals;
+            if (BUSTER_UNLIKELY(saved_undo > 0u || saved_tag_undo > 0u))
+            {
+                wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
+            }
+            const uint16_t prev_local_scope = eng->local_scope_depth;
+            eng->local_scope_depth = 0u;
+            const bool was_failed = eng->failed;
+            WfTile* const prev_tile = eng->tile;
+            const uint8_t* const prev_tk = eng->tok_kind;
+            const uint32_t* const prev_td = eng->tok_data;
+            const uint32_t prev_lused = eng->lazy_tile_used;
+            const uint32_t base = wf_lazy_prepare_tile_slice_cold(eng, lp.tok_off, lp.tok_len);
+            if (!eng->failed)
+            {
+                WfTile* const lt = eng->lazy_tile;
+                const uint32_t rp_pos = base + lp.tok_len;
+                lt->kind[rp_pos] = WF_TOK_RPAREN;
+                lt->paren_depth[rp_pos] = 0u;
+                lt->rparen_mask[rp_pos >> 6] |= UINT64_C(1) << (rp_pos & 63u);
+                lt->kind[rp_pos + 1u] = WF_TOK_SEMI;
+                eng->tile = lt;
+                eng->tok_kind = lt->kind;
+                eng->tok_data = lt->data;
+#if BUSTER_WF_OPT
+                if (eng->opt != NULL)
+                {
+                    wf_opt_own_names(eng, lt->kind + base, lt->data + base, lp.tok_len);
+                }
+#endif
+                wf_check_proto_params_cold(eng, lp.ret_type, base, rp_pos + 2u);
+            }
+            eng->tile = prev_tile;
+            eng->tok_kind = prev_tk;
+            eng->tok_data = prev_td;
+            eng->lazy_tile_used = prev_lused;
+            eng->fail_stays = eng->fail_stays || (eng->failed && !was_failed);
+            eng->local_scope_depth = prev_local_scope;
+            if (BUSTER_UNLIKELY(saved_undo > 0u || saved_tag_undo > 0u))
+            {
+                wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
+            }
+        }
+    }
+}
+
 // The signature a function typedef's type fn_ty names (#5598): its return type, and the parameter types and
 // variadic mark resolved where the typedef was declared (#5740), so a later declaration through it does not read
 // the names in its list again in another scope. idents gets the parameters' identifier words, without names. Returns
@@ -36598,8 +36728,13 @@ static uint32_t wf_lower_global_fn_proto_cold(WfEngine* eng, uint32_t p, uint32_
         .dst_ptys = eng->param_types_ext,
     };
     (void)wf_parse_fn_params_cold(eng, item->fn_lparen + 1u, count, ret_ty, &pr);
+    const uint16_t prev_pidx = eng->fn_proto_idx[name];
+    if (BUSTER_UNLIKELY(prev_pidx != 0u))
+    {
+        wf_check_lazy_proto_cold(eng, prev_pidx);
+    }
     const bool keeps = pr.nparams == 0u && pr.is_variadic && wf_fn_has_prototype_cold(eng, name);
-    if (BUSTER_UNLIKELY(eng->fn_proto_idx[name] != 0u && !keeps))
+    if (BUSTER_UNLIKELY(prev_pidx != 0u && !keeps))
     {
         wf_set_fn_proto_idx(eng, name, 0u);
     }
@@ -36738,6 +36873,10 @@ static void wf_bind_fn_typedef_decl_cold(WfEngine* eng, uint32_t name_id, uint32
             (((decl_flags & 1u) != 0u) ? (BUSTER_WF_FUNC_STATIC_BIT | (((decl_flags & 4u) != 0u) ? BUSTER_WF_FUNC_INLINE_BIT : 0u)) : 0u) |
             (wf_fn_decl_needs_extdef(decl_flags, gnu_inline) ? BUSTER_WF_FUNC_EXTDEF_BIT : 0u) | wf_decl_attr_bits(eng);
         const uint64_t keep_hi = (prev_is_fn ? (prev_b & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u) | fn_linkage_bits;
+        if (BUSTER_UNLIKELY(eng->fn_proto_idx[name_id] != 0u))
+        {
+            wf_check_lazy_proto_cold(eng, eng->fn_proto_idx[name_id]);
+        }
         const uint32_t target = eng->decl_alias_target_id;
         if (target != 0u && wf_bind_sym_kind(eng->binds[target]) == WF_SYM_FUNC && eng->fn_proto_idx[target] == 0u)
         {
@@ -37918,6 +38057,17 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                             wf_flush_queued_fns(eng);
                                         }
                                         const uint16_t prev_pidx = eng->fn_proto_idx[name_id];
+                                        if (BUSTER_UNLIKELY(prev_is_fn))
+                                        {
+                                            if (prev_pidx != 0u)
+                                            {
+                                                wf_check_lazy_proto_cold(eng, prev_pidx);
+                                            }
+                                            if (plen != 0u && !(plen == 1u && kinds[ps] == WF_TOK_KW_VOID))
+                                            {
+                                                wf_check_proto_params_cold(eng, base_ty, ps, rp + 1u);
+                                            }
+                                        }
                                         const bool already_final = prev_is_fn && wf_fn_keeps_type_cold(eng, name_id, plen != 0u);
                                         bool deferred_ok = already_final;
                                         if (already_final)
@@ -38166,9 +38316,13 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 #endif
                     const bool open_definition = kr_definition || plen_def == 0u;
                     const bool keeps_prototype = open_definition && wf_fn_has_prototype_cold(eng, name_id);
-                    if (BUSTER_UNLIKELY(prev_pidx != 0u && !(kr_definition && keeps_prototype)))
+                    if (BUSTER_UNLIKELY(prev_pidx != 0u))
                     {
-                        wf_set_fn_proto_idx(eng, name_id, 0u);
+                        wf_check_lazy_proto_cold(eng, prev_pidx);
+                        if (!(kr_definition && keeps_prototype))
+                        {
+                            wf_set_fn_proto_idx(eng, name_id, 0u);
+                        }
                     }
                     if (BUSTER_UNLIKELY(kr_definition && keeps_prototype))
                     {

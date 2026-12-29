@@ -6420,6 +6420,7 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
         const WfBind fb = wf_bind_block_proto_cold(eng, v_id, v_wty, d->params, body_end);
         wf_set_bind(eng, v_id, fb);
         wf_set_ty_extra(eng, v_id, d->code);
+        wf_opt_note_block_fn_cold(eng, v_id);
     }
     else if (d->is_fn_proto && (v_id == 0u || v_id > eng->ident_count || wf_b1d_is_local_ident(fc->mc, v_id) ||
                                 wf_bind_sym_kind(eng->binds[v_id]) != WF_SYM_FUNC))
@@ -6432,7 +6433,11 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
     }
     else if (ds->is_extern || d->is_fn_proto)
     {
-        if (v_id != 0u && !d->is_fn_proto)
+        if (d->is_fn_proto && v_id != 0u && v_id <= eng->ident_count && BUSTER_UNLIKELY(eng->fn_proto_idx[v_id] != 0u))
+        {
+            wf_check_lazy_proto_cold(eng, eng->fn_proto_idx[v_id]);
+        }
+        else if (v_id != 0u && !d->is_fn_proto)
         {
             const uint32_t sym = wf_b1_get_or_add_ident_sym(fc->mc, v_id, false, WF_IR_TY_PTR);
             if (ds->is_thread_local && sym != BUSTER_WF_IR_SYM_NONE)

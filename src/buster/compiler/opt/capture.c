@@ -1075,6 +1075,7 @@ static void wf_opt_reset_unit_cold(WfEngine* eng)
         s->name_sid = 0u;
         memset(opt->struct_from, 0, ((size_t)s->late_sid + 1u) * sizeof(uint32_t));
         s->late_sid = 0u;
+        s->has_block_fn_redecl = false;
         s->fallback_ref_used = 0u;
         opt->type_count = 1u;
         opt->fn_sig_count = 1u;
@@ -2083,6 +2084,19 @@ static void wf_opt_store_names(WfEngine* eng)
     s->name_sid = eng->struct_count;
     s->name_stored = s->name_count;
     s->fns[s->fn_count - 1u].name_mark = s->name_count;
+}
+
+// Notes a block-scope function declaration of ID whose name also has a later file-scope declaration (#6732).
+BUSTER_WF_COLD
+static void wf_opt_note_block_fn_cold(WfEngine* eng, uint32_t id)
+{
+    WfOptCtx* const opt = eng->opt;
+    if (opt != NULL && id < opt->ident_meta_cap && wf_opt_changes_later(eng, id))
+    {
+        wf_opt_touch_ident(opt, id);
+        opt->ident_meta[id].attr_flags |= BUSTER_WF_OPT_ATTR_BLOCK_FN;
+        opt->store.has_block_fn_redecl = true;
+    }
 }
 
 // A declaration of ident_id gives it the optimizer's type OPT_TY and attributes.
@@ -5445,6 +5459,21 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
             (void)wf_opt_names_for(eng, BUSTER_WF_OPT_NAMES_END);
             tile->kind = own_kind;
             tile->data = own_data;
+            if (BUSTER_UNLIKELY(s->has_block_fn_redecl && !eng->failed))
+            {
+                for (uint32_t ni = 0u; ni < s->name_count && !eng->failed; ni += 1u)
+                {
+                    const uint32_t id = s->name_log[ni].id;
+                    if (id < opt->ident_meta_cap && (opt->ident_meta[id].attr_flags & BUSTER_WF_OPT_ATTR_BLOCK_FN) != 0u)
+                    {
+                        opt->ident_meta[id].attr_flags &= ~BUSTER_WF_OPT_ATTR_BLOCK_FN;
+                        if (eng->fn_proto_idx[id] != 0u)
+                        {
+                            wf_check_lazy_proto_cold(eng, eng->fn_proto_idx[id]);
+                        }
+                    }
+                }
+            }
 #if BUSTER_WF_OPT_CODEGEN
             wf_opt_codegen_end(&wf_opt_cg);
 #endif

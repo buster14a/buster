@@ -194,6 +194,7 @@ struct WfOptFnSig
 #define BUSTER_WF_OPT_ATTR_SECTION (UINT32_C(1) << 19)
 #define BUSTER_WF_OPT_ATTR_TARGET (UINT32_C(1) << 20)
 #define BUSTER_WF_OPT_ATTR_TLS (UINT32_C(1) << 21)
+#define BUSTER_WF_OPT_ATTR_BLOCK_FN (UINT32_C(1) << 22)
 
 typedef struct WfOptDeclAttr WfOptDeclAttr;
 struct WfOptDeclAttr
@@ -402,6 +403,7 @@ struct WfOptUnitStore
     uint32_t name_seen[2]; // how many identifiers there were in the last batch of tokens with a stored function, and in the one before
     uint32_t name_sid;    // the number of structs when the last function was stored
     uint32_t late_sid;    // the highest struct in WfOptCtx.struct_from
+    bool has_block_fn_redecl;
 
     uint32_t* fallback_refs;
     uint32_t fallback_ref_used;

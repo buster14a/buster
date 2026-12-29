@@ -4335,6 +4335,7 @@ static void wf_opt_own_names(WfEngine* eng, const uint8_t* kinds, const uint32_t
 static inline bool wf_opt_struct_is_late(const WfEngine* eng, uint32_t sid);
 static void wf_opt_store_names(WfEngine* eng);
 static inline bool wf_opt_changes_later(const WfEngine* eng, uint32_t id);
+BUSTER_WF_COLD static void wf_opt_note_block_fn_cold(WfEngine* eng, uint32_t id);
 static inline uint32_t wf_opt_stored_functions(const WfEngine* eng);
 static inline uint32_t wf_opt_reading_function(const WfEngine* eng);
 static inline bool wf_opt_is_atomic_tok(const WfEngine* eng, uint8_t kind, uint32_t data);
