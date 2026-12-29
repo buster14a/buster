@@ -842,7 +842,7 @@ struct ExecutableOptions
     uint32_t orphan_handling;
     // -z norelro (#5034): no PT_GNU_RELRO segment (the loader leaves the RELRO span writable).
     bool no_relro;
-    // -z notext: ABS64 fixups in text atoms take dynamic relocations (DT_TEXTREL) instead of a refusal.
+    // -z notext: ABS64 fixups in sections that aren't written take dynamic relocations (DT_TEXTREL) instead of a refusal.
     bool notext;
     // --no-eh-frame-hdr: no .eh_frame_hdr section (and no PT_GNU_EH_FRAME) however many FDEs there are.
     bool no_eh_frame_hdr;

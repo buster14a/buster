@@ -605,6 +605,11 @@ ci/receipt
   needs    github
   today    9700x.yml qualification: Check a merge-queue candidate's steps against the inventory
 
+tools/restructure
+  proves   A moved file's branch can be merged, each change that can't come along is refused, and `account` finds each planted fault
+  owner    runner
+  today    9700x.yml glue fixture: restructure
+
 tools/same-code
   proves   The comparison of two revisions' code finds each planted difference, and accepts renamed and moved code
   owner    runner
@@ -687,19 +692,19 @@ rules/sign-offs
 rules/sign-off-hooks
   proves   The commit hook adds the trailer once, and only where it may
   owner    ci
-  today    9700x.yml policy fixture: git-hooks
+  today    9700x.yml glue fixture: git-hooks
 
 rules/tailnet-hook
   proves   The hook that joins the tailnet does so once and fails safely
   owner    ci
   needs    linux
-  today    9700x.yml policy fixture: tailnet-hook
+  today    9700x.yml glue fixture: tailnet-hook
 
 rules/antigravity-hooks
   proves   Antigravity's .agents/ hooks emit valid JSON from .agents/ cwd, lint unsafe commands with exit 0 deny, leave non-cloud hosts alone, and keep api-push/api-post/score-decisions within their safety bounds
   owner    ci
   needs    linux
-  today    9700x.yml policy fixture: antigravity-hooks
+  today    9700x.yml glue fixture: antigravity-hooks
 
 rules/test-ownership
   proves   Private fixtures stay in one unit
@@ -1168,7 +1173,6 @@ speed/generated-programs
 - 9700x.yml benchmark-blocks: Seal the block or retain its incomplete outcome
 - 9700x.yml benchmarks: Name the measures that moved past their band
 - 9700x.yml policy: Build the campaign step supervisor for PATH resolution
-- 9700x.yml policy: Exercise Git hooks and tailnet hook fixtures
 - 9700x.yml stale: Cancel the runs of candidates GitHub dropped or rebuilt
 - 9700x.yml stop-tests: Cancel this candidate's run
 - 9700x.yml stop-fuzz: Cancel this candidate's run

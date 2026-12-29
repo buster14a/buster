@@ -1156,7 +1156,7 @@ static const OwnershipException ownership_exceptions[] = {
     { "src/buster/lane_internal.h", ownership_main_units, "a module of the base, which each unit includes through base_unity.c and whose tests include it too", 0 },
     { "src/buster/exit_helper.h", ownership_main_units, "a module of the base, which each unit includes through base_unity.c and whose tests include it too", 0 },
     { "src/buster/exit_helper_internal.h", ownership_main_units, "a module of the base, which each unit includes through base_unity.c and whose tests include it too", 0 },
-    { "src/tests/app/main.c", ownership_main_units, "where each unit finds the state that they share", UINT64_C(0xe33086640a582b03) },
+    { "src/tests/app/main.c", ownership_main_units, "where each unit finds the state that they share", UINT64_C(0x7082da1f6f1405d7) },
     { "src/tests/cores.h", "main.c main_unit_executable.c", "CPU topology for the lanes' tests and the foreign process tests", UINT64_C(0xe555f39b565e9985) },
     { "src/tests/linker/link.c", "main_unit_link.c main_unit_executable.c", "linked-program inputs for link and the ELF writer", UINT64_C(0x397944e2f02e9bbd) },
     { "src/tests/linker/link_program.c", ownership_main_units, "the generated programs that the linker's tests and benchmarks link, which clang assembles", UINT64_C(0xec2f81eca31e8236) },

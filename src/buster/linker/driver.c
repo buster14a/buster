@@ -3652,6 +3652,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .emit_relocs = driver.linker.emit_relocs || driver.icf,
             .allow_multiple = driver.linker.allow_multiple,
             .no_copy_reloc = driver.linker.nocopyreloc,
+            .notext = driver.linker.notext,
             .script = driver.script,
             .dynamic_list = driver.dynamic_list,
             .dynamic_list_count = driver.dynamic_list_count,

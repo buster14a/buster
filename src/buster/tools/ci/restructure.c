@@ -4060,6 +4060,12 @@ static void test_write(const char* root, const Sample* samples, size_t count)
     }
 }
 
+// freopen for a child of the test, whose output isn't read where this fails. gcc takes no cast to void for its result.
+static bool test_redirect(const char* path, const char* mode, FILE* stream)
+{
+    return freopen(path, mode, stream) != NULL;
+}
+
 static bool test_expect(bool good, const char* what)
 {
     if (!good)
@@ -4140,7 +4146,7 @@ static bool test_refusals(const char* root, const char* target)
         {
             size_t named = 0u;
             const Map map = map_read(slice_of(test_map), "the test's map");
-            (void)freopen("/dev/null", "w", stderr);
+            (void)test_redirect("/dev/null", "w", stderr);
             (void)(target != NULL ? merge(root, target, &(Pairs){ 0 }, &named) : apply(root, &map, &(Left){ 0 }) != 0u);
             _exit(0);
         }
@@ -4167,7 +4173,7 @@ static bool test_full_disk(const char* root)
         {
             const Map map = map_read(slice_of(test_map), "the test's map");
             const struct rlimit limit = { limits[i], limits[i] };
-            (void)freopen("/dev/null", "w", stderr);
+            (void)test_redirect("/dev/null", "w", stderr);
             if (signal(SIGXFSZ, SIG_IGN) != SIG_ERR && setrlimit(RLIMIT_FSIZE, &limit) == 0)
             {
                 (void)apply(root, &map, &(Left){ 0 });
@@ -4547,8 +4553,8 @@ static int test_merge(const char* root, const char* target, const Pairs* places,
     if (child == 0)
     {
         size_t named = 0u;
-        (void)freopen(path, "w", stderr);
-        (void)freopen(path, "a", stdout);
+        (void)test_redirect(path, "w", stderr);
+        (void)test_redirect(path, "a", stdout);
         const bool merged = merge(root, target, places, &named);
         fflush(NULL);
         _exit(merged ? 0 : 1);
@@ -4657,8 +4663,8 @@ static int test_account(const Names* names, const char* const* words, Text* said
     const pid_t child = fork();
     if (child == 0)
     {
-        (void)freopen(path, "w", stderr);
-        (void)freopen("/dev/null", "w", stdout);
+        (void)test_redirect(path, "w", stderr);
+        (void)test_redirect("/dev/null", "w", stdout);
         const bool same = account(names, words[0], words[1], words[2], words[3]);
         fflush(NULL);
         _exit(same ? 0 : 1);

@@ -273,7 +273,7 @@ moves scan         src/buster/compiler/lex.c wf_char3_mid_lut wf_iota64 wf_ident
                    wf_line_has_unclosed_bc* wf_tile_word_end wf_is_word_byte wf_tail_mask_* wf_skip_htab_simd16 \
                    wf_name_bound wf_name_mask wf_name_start_mask wf_newline_before_backslash \
                    wf_num_is_lazy_non_int_slow wf_num_end wf_num_covers_cold wf_num_head_cold wf_classify_define_le64 \
-                   wf_scan_string* wf_punct_tok_len wf_char_* wf_scan_char* wf_ucn_error BUSTER_WF_NO_HEX_DIGITS WfSkipLine WfSplLiteral WfCharConst \
+                   wf_scan_string* wf_punct_tok_len wf_char_* wf_ucn_error BUSTER_WF_NO_HEX_DIGITS WfSkipLine WfSplLiteral WfCharConst \
                    BUSTER_WF_SKIP_LINE_AT BUSTER_WF_DEF_* BUSTER_WF_SPL_* BUSTER_WF_CHAR_*
 moves type         src/buster/compiler/constant.c wf_type_*
 moves number       src/buster/compiler/constant.c wf_real_*
@@ -290,7 +290,8 @@ moves intern       src/buster/compiler/unit.c wf_grow_ident_tables_cold wf_grow_
 moves pp           src/buster/compiler/unit.c wf_grow_macro_tables_cold wf_grow_pp_* wf_materialize_baked_pp_cold
 moves pp           src/buster/compiler/intern.c wf_id_needs_dyn_line wf_lookup_ident_bloom_hit* wf_is_macro_defined* wf_try_get_macro_int_exact \
                    wf_define_* wf_def_* wf_register_define* wf_unregister_define
-moves pp           src/buster/compiler/lex.c wf_hdr_guard_note_cold wf_pp_params_check_cold \
+# wf_scan_char* reads a character constant, and has pp look for lone carriage returns when it meets one (#6654).
+moves pp           src/buster/compiler/lex.c wf_scan_char* wf_hdr_guard_note_cold wf_pp_params_check_cold \
                    wf_pp_redef_raw_same_cold wf_pp_va_args_check_cold wf_pp_redef_tok_over_cold wf_pp_hashes_check_cold wf_pp_name_over_cold wf_pp_name_same_cold \
                    wf_pp_names_param_cold wf_pp_number_over_cold WfIfQuery wf_if_query_* BUSTER_WF_IF_QUER*
 moves object       src/buster/compiler/unit.c wf_grow_relocs_cold wf_grow_data_relocs_cold wf_grow_syms_cold
@@ -299,7 +300,9 @@ moves object       src/buster/compiler/encode.c wf_elf_* wf_add_sym_id wf_data_r
                    wf_append_tls_relocs_cold wf_label_data_ahead wf_label_data_drop_cold wf_label_data_add_cold wf_fold_local_text_relocs \
                    wf_apply_*_weak_cold wf_eh_* WfEh* wf_extra_* WfExtra* wf_write_relas wf_object_alias_target_cold \
                    wf_check_fn_aligns_cold wf_fn_align_of_cold wf_outside_addresses_cold wf_settle_null_tests wf_find_unnamed_symbols \
-                   wf_mark_named_syms wf_bind_weak_label* wf_sym_name_cold wf_sym_is_object_cold wf_sym_is_builtin_use_cold wf_move_relocs_cold wf_join_library_symbols_cold \
+                   wf_mark_named_syms wf_bind_weak_label* wf_sym_name_cold wf_ident_elf_name_cold wf_merge_vis wf_sym_is_object_cold wf_sym_is_builtin_use_cold \
+                   wf_move_relocs_cold wf_sym_name_hash_cold wf_mark_sym_refs_cold wf_fail_sym_name_cold wf_remap_sym_cold wf_sym_is_named_local_cold \
+                   wf_sym_is_tentative wf_find_alias_target_sym_cold wf_sym_is_tls wf_join_tentatives_to_def_cold wf_join_sym_bucket_cold wf_join_asm_symbols_cold \
                    wf_build_elf BUSTER_WF_SH_* BUSTER_WF_DIRECT_SECTION_MIN \
                    BUSTER_WF_EH_* BUSTER_WF_EXTRA_* BUSTER_WF_MAX_EXTRA_SECS wf_name_has_prefix wf_sec_align
 moves encode       src/buster/compiler/unit.c wf_grow_patches_cold wf_grow_label_off_cold

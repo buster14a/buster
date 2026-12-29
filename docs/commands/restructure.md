@@ -121,5 +121,5 @@ build/restructure --self-test
 
 It moves small repositories with one of each case, twice, and merges a branch without a conflict and one with one. For the
 definitions it makes 13 kinds of change on a branch from before the move and by hand after it, and compares the files. It
-tries each change that can't come along, plants faults in a moved tree for `account`, and merges at each stage. CI runs it in
-the policy job.
+tries each change that can't come along, plants faults in a moved tree for `account`, and merges at each stage. CI runs it
+among the glue fixtures, and `check` in the policy job.
