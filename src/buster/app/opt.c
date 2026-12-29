@@ -14,6 +14,7 @@
 #define BUSTER_WF_CC_TOOL "buster-opt"
 #if __has_feature(address_sanitizer)
 static int wf_cc_main(int argc, char** argv);
+static char* const* wf_cc_envp;
 #else
 #include "cc_start.c"
 #endif
@@ -295,6 +296,7 @@ static int wf_cc_main(int argc, char** argv)
             }
             else
             {
+                eng.envp = wf_cc_envp;
                 eng.elf_direct_data = true;
                 wf_opt_ctx.fell_back = cfg.record_path != NULL ? wf_opt_record_fell_back : NULL;
                 wf_cli_apply(cli, &eng);
@@ -384,8 +386,9 @@ static int wf_cc_main(int argc, char** argv)
 
 #if __has_feature(address_sanitizer)
 // app/cc_start.c's string functions read whole blocks of 64 bytes, so a build with ASan starts as any program does.
-int main(int argc, char** argv)
+int main(int argc, char** argv, char** envp)
 {
+    wf_cc_envp = envp;
     return wf_cc_main(argc, argv);
 }
 #endif

@@ -288,6 +288,7 @@ static int wf_cc_main(int argc, char** argv)
             }
             else
             {
+                eng->envp = wf_cc_envp;
                 eng->pre_trace = pre_trace;
                 eng->elf_direct_data = true;
                 wf_cli_apply(cli, eng);
@@ -481,6 +482,7 @@ static int wf_cc_main(int argc, char** argv)
             }
             else
             {
+                eng->envp = wf_cc_envp;
                 eng->pre_trace = pre_trace;
                 eng->elf_direct_data = true;
                 wf_cli_apply(cli, eng);

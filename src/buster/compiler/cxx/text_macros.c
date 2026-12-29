@@ -164,57 +164,11 @@ static uint32_t cxx_spell_for_string(const WfEngine* eng, const WfPpTok* token, 
     return n;
 }
 
-// The value of a macro that clang makes up on each use and C's engine doesn't have, as token *out.
+// The value of a file-context dynamic macro as token *out, shared with C via wf_pp_eval_file_info_cold.
 BUSTER_WF_COLD
 static void cxx_dynamic_macro(WfEngine* eng, uint32_t kind, WfPpTok* out)
 {
-    const WfIncFrame* const frame = &eng->inc_stack[eng->inc_depth];
-    eng->pp_dyn_unit_bound = true; // a header that uses one can't be replayed
-    if (kind == BUSTER_CXX_DYNAMIC_INCLUDE_LEVEL)
-    {
-        out->kind = WF_TOK_INT;
-        out->data = eng->inc_depth;
-        out->len = 1u;
-    }
-    else
-    {
-        char text[4096 + 8];
-        uint32_t n = 1u;
-        text[0] = '"';
-        if (kind == BUSTER_CXX_DYNAMIC_FILE_NAME)
-        {
-            // __FILE__'s text from its last slash on, with its escapes.
-            uint8_t len = 0u;
-            const uint32_t quoted = wf_pp_get_quoted_file(eng, eng->inc_depth, &len);
-            const uint32_t end = (uint32_t)wf_scan_string(eng->src, quoted, eng->src_arena_cap) - 1u;
-            uint32_t from = end;
-            while (from > quoted + 1u && eng->src[from - 1u] != '/')
-            {
-                from -= 1u;
-            }
-            n += end - from < 4096u ? end - from : 4096u;
-            memcpy(text + 1, eng->src + from, n - 1u);
-        }
-        else
-        {
-            static const char days[7][4] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
-            static const char months[12][4] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
-            char path[4096];
-            struct stat st;
-            const uint32_t len = frame->file_path_len < sizeof(path) - 1u ? frame->file_path_len : (uint32_t)sizeof(path) - 1u;
-            memcpy(path, eng->src_arena + frame->file_path_off, len);
-            path[len] = '\0';
-            struct tm when;
-            const bool known = stat(path, &st) == 0 && localtime_r(&st.st_mtime, &when) != NULL;
-            const int written = known ? snprintf(text + 1, 64u, "%s %s %2d %02d:%02d:%02d %d", days[(uint32_t)when.tm_wday % 7u], months[(uint32_t)when.tm_mon % 12u], when.tm_mday, when.tm_hour, when.tm_min, when.tm_sec, when.tm_year + 1900) :
-                                        snprintf(text + 1, 64u, "%s", "??? ??? ?? ??:??:?? ????");
-            n += (uint32_t)written;
-        }
-        text[n] = '"';
-        out->kind = WF_TOK_STR;
-        out->data = wf_src_arena_copy_literal_cold(eng, (const uint8_t*)text, n + 1u, 0u);
-        out->len = (uint8_t)(n + 1u < 255u ? n + 1u : 255u);
-    }
+    wf_pp_eval_file_info_cold(eng, kind, out);
 }
 
 // ---------------------------------------------------------------------------

@@ -2539,6 +2539,13 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->inc_stack[0].virt_file_off = eng->inc_stack[0].file_path_off;
     eng->inc_stack[0].virt_file_len = eng->inc_stack[0].file_path_len;
     eng->inc_stack[0].quoted_file_len = 0u;
+    eng->inc_stack[0].quoted_fname_len = 0u;
+    eng->inc_stack[0].ts_off = 0u;
+    eng->inc_stack[0].ts_len = 0u;
+    eng->inc_stack[0].include_level = 0u;
+    eng->inc_stack[0].marker_depth = 0u;
+    eng->sde_state = BUSTER_WF_SDE_UNCHECKED;
+    eng->time_now_set = false;
     {
         const uint32_t base_keep = eng->src_mapped_len != 0u ? (uint32_t)(eng->src_mapped_len + 4096u) : 4096u;
         const uint32_t path_keep = eng->inc_stack[0].file_path_off + eng->inc_stack[0].file_path_len + 16u;
@@ -3795,7 +3802,13 @@ static void wf_push_cli_include_cold(WfEngine* eng, const char* name)
     }
     if (found)
     {
+        const uint32_t prev_depth = eng->inc_depth;
         eng->lex_pos = wf_pp_push_file_by_path_cold(eng, path, dir_idx, eng->lex_pos);
+        if (!eng->failed && eng->inc_depth > prev_depth)
+        {
+            // Each -include file is included directly at level 1, even when several are queued on inc_stack.
+            eng->inc_stack[eng->inc_depth].include_level = 1u;
+        }
     }
     else
     {
@@ -3921,6 +3934,8 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->pre_skip = 0u;
     eng->eof_unconsumed = 0u;
     eng->pp_dyn_unit_bound = false;
+    eng->sde_state = BUSTER_WF_SDE_UNCHECKED;
+    eng->time_now_set = false;
     eng->pp_pragma_pending = false;
     eng->saw_stray = false;
     eng->lex_hash_pos = 0u;
@@ -6451,7 +6466,7 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
     }
     else if (eng->pp_dyn_unit_bound)
     {
-        why = "the preamble expanded __DATE__, __TIME__ or __BASE_FILE__";
+        why = "the preamble expanded a unit-bound dynamic macro";
     }
     else if (eng->saw_stray)
     {
@@ -7895,6 +7910,13 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->inc_stack[0].virt_file_off = eng->inc_stack[0].file_path_off;
     eng->inc_stack[0].virt_file_len = eng->inc_stack[0].file_path_len;
     eng->inc_stack[0].quoted_file_len = 0u;
+    eng->inc_stack[0].quoted_fname_len = 0u;
+    eng->inc_stack[0].ts_off = 0u;
+    eng->inc_stack[0].ts_len = 0u;
+    eng->inc_stack[0].include_level = 0u;
+    eng->inc_stack[0].marker_depth = 0u;
+    eng->sde_state = BUSTER_WF_SDE_UNCHECKED;
+    eng->time_now_set = false;
     eng->src = eng->src_arena;
     eng->src_arena_used = keep_src_hwm;
     memset(&eng->stats, 0, sizeof(eng->stats));

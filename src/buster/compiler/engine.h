@@ -2328,6 +2328,14 @@ struct WfIncFrame
     uint32_t quoted_file_len;
     uint32_t quoted_file_virt_off;
     uint32_t quoted_file_virt_len;
+    uint32_t quoted_fname_off;
+    uint32_t quoted_fname_len;
+    uint32_t quoted_fname_virt_off;
+    uint32_t quoted_fname_virt_len;
+    uint32_t ts_off;
+    uint32_t ts_len;
+    uint32_t include_level;
+    uint32_t marker_depth;
     uint32_t if_depth_base;
     int32_t hdr_idx;
 };
@@ -3801,8 +3809,19 @@ struct WfEngine
     uint8_t cond_active_inc_depth;
     uint16_t cond_ran_du_def_mask[BUSTER_WF_CH_MAX];
 
+#define BUSTER_WF_SDE_UNCHECKED 0u
+#define BUSTER_WF_SDE_ABSENT 1u
+#define BUSTER_WF_SDE_VALID 2u
+#define BUSTER_WF_SDE_INVALID 3u
+
+    char* const* envp;
+    uint64_t sde_epoch;
+    int64_t time_now;
+    uint8_t sde_state;
+    bool time_now_set;
+
     // #4961 M2.6c: batch preamble pool. A restored unit's lexing starts pre_skip bytes in; eof_unconsumed counts
-    // tokens a unit's end dropped; pp_dyn_unit_bound is set when __DATE__, __TIME__ or __BASE_FILE__ was expanded.
+    // tokens a unit's end dropped; pp_dyn_unit_bound is set when a unit-bound dynamic macro was expanded.
     struct WfPrePool* pre_pool;
     uint32_t pre_skip;
     uint32_t eof_unconsumed;

@@ -5220,6 +5220,8 @@ static uint32_t wf_hdr_cont_start_cold(WfEngine* eng, const WfHdrVariant* v, uin
     else
     {
         const WfHdrCacheEntry* const ce = &eng->hdr_cache[hidx];
+        const WfIncFrame* const parent = &eng->inc_stack[eng->inc_depth];
+        const uint32_t next_level = parent->include_level + parent->marker_depth + 1u;
         eng->inc_stack[eng->inc_depth].saved_pos = (uint32_t)eng->lex_pos;
         eng->inc_depth += 1u;
         const uint32_t d = eng->inc_depth;
@@ -5232,6 +5234,7 @@ static uint32_t wf_hdr_cont_start_cold(WfEngine* eng, const WfHdrVariant* v, uin
         nf->file_path_len = ce->path_len;
         nf->virt_file_off = ce->path_off;
         nf->virt_file_len = ce->path_len;
+        nf->include_level = next_level;
         nf->if_depth_base = eng->pp_if_depth;
         nf->hdr_idx = -1;
         eng->cur_src_start = 0u;
@@ -7391,12 +7394,12 @@ static inline bool wf_pp_mac_has_va_paste(const WfEngine* eng, const WfMacro* ma
 }
 
 BUSTER_WF_WARM_FE
-static uint32_t wf_pp_build_quoted_file_cold(WfEngine* eng, WfIncFrame* fr)
+static uint32_t wf_pp_quote_slice_cold(WfEngine* eng, uint32_t off, uint32_t len, uint32_t* out_len)
 {
     // Its characters, escaped, between two quotes. In front of the string, 0 and no prefix (wf_src_arena_copy_literal_cold).
-    const uint8_t* const p = eng->src_arena + fr->virt_file_off;
-    uint32_t w = fr->virt_file_len + 2u;
-    for (uint32_t i = 0u; i < fr->virt_file_len; i += 1u)
+    const uint8_t* const p = eng->src_arena + off;
+    uint32_t w = len + 2u;
+    for (uint32_t i = 0u; i < len; i += 1u)
     {
         w += p[i] == '\\' || p[i] == '"' ? 1u : 0u;
     }
@@ -7408,25 +7411,35 @@ static uint32_t wf_pp_build_quoted_file_cold(WfEngine* eng, WfIncFrame* fr)
     }
     else
     {
+        const uint8_t* const src = eng->src_arena + off;
         uint8_t* out = eng->src_arena + soff;
         out[0] = 0u;
         out[1] = 0u;
         out[2] = '"';
         out += 3;
-        for (uint32_t i = 0u; i < fr->virt_file_len; i += 1u)
+        for (uint32_t i = 0u; i < len; i += 1u)
         {
-            if (p[i] == '\\' || p[i] == '"')
+            if (src[i] == '\\' || src[i] == '"')
             {
                 *out = '\\';
                 out += 1;
             }
-            *out = p[i];
+            *out = src[i];
             out += 1;
         }
         out[0] = '"';
         out[1] = 0u;
         soff += 2u;
     }
+    *out_len = w;
+    return soff;
+}
+
+BUSTER_WF_WARM_FE
+static uint32_t wf_pp_build_quoted_file_cold(WfEngine* eng, WfIncFrame* fr)
+{
+    uint32_t w = 0u;
+    const uint32_t soff = wf_pp_quote_slice_cold(eng, fr->virt_file_off, fr->virt_file_len, &w);
     fr->quoted_file_off = soff;
     fr->quoted_file_len = w;
     fr->quoted_file_virt_off = fr->virt_file_off;
@@ -7446,8 +7459,260 @@ static inline uint32_t wf_pp_get_quoted_file(WfEngine* eng, uint32_t depth, uint
     return fr->quoted_file_off;
 }
 
-// WfMacro.dyn_kind of __VERSION__, a string constant, which the baked tables can't hold. It agrees with __GNUC__.
+// Last path component of the frame's virtual filename (substring after the final '/'), quoted and cached per WfIncFrame.
+BUSTER_WF_COLD
+static uint32_t wf_pp_build_quoted_file_name_cold(WfEngine* eng, WfIncFrame* fr)
+{
+    const uint8_t* const p = eng->src_arena + fr->virt_file_off;
+    uint32_t base = fr->virt_file_len;
+    while (base > 0u && p[base - 1u] != '/')
+    {
+        base -= 1u;
+    }
+    uint32_t w = 0u;
+    const uint32_t soff = wf_pp_quote_slice_cold(eng, fr->virt_file_off + base, fr->virt_file_len - base, &w);
+    fr->quoted_fname_off = soff;
+    fr->quoted_fname_len = w;
+    fr->quoted_fname_virt_off = fr->virt_file_off;
+    fr->quoted_fname_virt_len = fr->virt_file_len;
+    return soff;
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_pp_get_quoted_file_name_cold(WfEngine* eng, uint32_t depth, uint8_t* out_tok_len)
+{
+    WfIncFrame* const fr = &eng->inc_stack[depth];
+    if (fr->quoted_fname_len == 0u || fr->quoted_fname_virt_off != fr->virt_file_off ||
+        fr->quoted_fname_virt_len != fr->virt_file_len)
+    {
+        (void)wf_pp_build_quoted_file_name_cold(eng, fr);
+    }
+    *out_tok_len = (uint8_t)(fr->quoted_fname_len < 255u ? fr->quoted_fname_len : 255u);
+    return fr->quoted_fname_off;
+}
+
+// Converts Unix epoch seconds in [0, 253402300799] (1970-01-01..9999-12-31 UTC) into calendar fields without glibc.
+BUSTER_WF_COLD
+static void wf_pp_utc_from_epoch_cold(uint64_t epoch, struct tm* out)
+{
+    const uint64_t day_secs = epoch % UINT64_C(86400);
+    const uint64_t days = epoch / UINT64_C(86400);
+    const uint64_t z = days + UINT64_C(719468);
+    const uint64_t era = z / UINT64_C(146097);
+    const uint32_t doe = (uint32_t)(z - era * UINT64_C(146097));
+    const uint32_t yoe = (doe - doe / 1460u + doe / 36524u - doe / 146096u) / 365u;
+    const uint32_t y0 = (uint32_t)(yoe + era * UINT64_C(400));
+    const uint32_t doy = doe - (365u * yoe + yoe / 4u - yoe / 100u);
+    const uint32_t mp = (5u * doy + 2u) / 153u;
+    const uint32_t mday = doy - (153u * mp + 2u) / 5u + 1u;
+    const uint32_t mon = mp < 10u ? mp + 3u : mp - 9u;
+    const uint32_t year = y0 + (mon <= 2u ? 1u : 0u);
+    memset(out, 0, sizeof(*out));
+    out->tm_sec = (int)(day_secs % 60u);
+    out->tm_min = (int)((day_secs / 60u) % 60u);
+    out->tm_hour = (int)(day_secs / 3600u);
+    out->tm_mday = (int)mday;
+    out->tm_mon = (int)(mon - 1u);
+    out->tm_year = (int)year - 1900;
+    out->tm_wday = (int)((days + 4u) % 7u);
+}
+
+// Lazily reads and validates SOURCE_DATE_EPOCH from eng->envp (strict decimal integer in [0, 253402300799], matching clang).
+BUSTER_WF_COLD
+static uint8_t wf_pp_lookup_sde_cold(WfEngine* eng)
+{
+    if (eng->sde_state == BUSTER_WF_SDE_UNCHECKED)
+    {
+        eng->sde_state = BUSTER_WF_SDE_ABSENT;
+        if (eng->envp != NULL)
+        {
+            for (uint32_t i = 0u; eng->envp[i] != NULL; i += 1u)
+            {
+                if (strncmp(eng->envp[i], "SOURCE_DATE_EPOCH=", 18u) == 0)
+                {
+                    const char* const val = eng->envp[i] + 18;
+                    uint64_t parsed = 0u;
+                    bool ok = val[0] != '\0';
+                    for (const char* p = val; ok && *p != '\0'; p += 1)
+                    {
+                        const uint32_t d = (uint32_t)(unsigned char)*p - (uint32_t)'0';
+                        ok = d <= 9u && parsed <= (UINT64_C(253402300799) - d) / UINT64_C(10);
+                        parsed = ok ? parsed * UINT64_C(10) + d : UINT64_C(0);
+                    }
+                    eng->sde_epoch = parsed;
+                    eng->sde_state = ok ? BUSTER_WF_SDE_VALID : BUSTER_WF_SDE_INVALID;
+                    break;
+                }
+            }
+        }
+    }
+    if (eng->sde_state == BUSTER_WF_SDE_INVALID && !eng->failed)
+    {
+        wf_fail_cold(eng, "environment variable 'SOURCE_DATE_EPOCH' must be a non-negative decimal integer <= 253402300799");
+    }
+    return eng->sde_state;
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_pp_format_timestamp_cold(const struct tm* when, bool known, char out[32])
+{
+    static const char days[7][4] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+    static const char months[12][4] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+    uint32_t len = 26u;
+    if (!known)
+    {
+        memcpy(out, "\"??? ??? ?? ??:??:?? ????\"", 26u);
+    }
+    else
+    {
+        const int year = when->tm_year + 1900;
+        if (year >= 0 && year <= 9999)
+        {
+            const uint32_t wday = (uint32_t)when->tm_wday % 7u;
+            const uint32_t mon = (uint32_t)when->tm_mon % 12u;
+            const uint32_t mday = (uint32_t)when->tm_mday % 100u;
+            const uint32_t hour = (uint32_t)when->tm_hour % 100u;
+            const uint32_t min = (uint32_t)when->tm_min % 100u;
+            const uint32_t sec = (uint32_t)when->tm_sec % 100u;
+            const uint32_t uy = (uint32_t)year;
+            out[0] = '"';
+            memcpy(out + 1, days[wday], 3u);
+            out[4] = ' ';
+            memcpy(out + 5, months[mon], 3u);
+            out[8] = ' ';
+            out[9] = mday >= 10u ? (char)('0' + mday / 10u) : ' ';
+            out[10] = (char)('0' + mday % 10u);
+            out[11] = ' ';
+            out[12] = (char)('0' + hour / 10u);
+            out[13] = (char)('0' + hour % 10u);
+            out[14] = ':';
+            out[15] = (char)('0' + min / 10u);
+            out[16] = (char)('0' + min % 10u);
+            out[17] = ':';
+            out[18] = (char)('0' + sec / 10u);
+            out[19] = (char)('0' + sec % 10u);
+            out[20] = ' ';
+            out[21] = (char)('0' + (uy / 1000u) % 10u);
+            out[22] = (char)('0' + (uy / 100u) % 10u);
+            out[23] = (char)('0' + (uy / 10u) % 10u);
+            out[24] = (char)('0' + uy % 10u);
+            out[25] = '"';
+        }
+        else
+        {
+            const int written = snprintf(out, 32u, "\"%s %s %2d %02d:%02d:%02d %d\"",
+                                         days[(uint32_t)when->tm_wday % 7u], months[(uint32_t)when->tm_mon % 12u],
+                                         when->tm_mday, when->tm_hour, when->tm_min, when->tm_sec, year);
+            len = written > 0 && written < 32 ? (uint32_t)written : 26u;
+        }
+    }
+    return len;
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_pp_get_timestamp_cold(WfEngine* eng, WfIncFrame* fr, uint8_t* out_tok_len)
+{
+    if (fr->ts_off == 0u)
+    {
+        const uint8_t sde = wf_pp_lookup_sde_cold(eng);
+        struct tm when;
+        bool known = false;
+        if (sde == BUSTER_WF_SDE_VALID)
+        {
+            wf_pp_utc_from_epoch_cold(eng->sde_epoch, &when);
+            known = true;
+        }
+        else if (sde == BUSTER_WF_SDE_ABSENT && fr->file_path_len > 0u && fr->file_path_len < 4096u)
+        {
+            char path[4096];
+            struct stat st;
+            memcpy(path, eng->src_arena + fr->file_path_off, fr->file_path_len);
+            path[fr->file_path_len] = '\0';
+            known = stat(path, &st) == 0 && localtime_r(&st.st_mtime, &when) != NULL;
+        }
+        char tbuf[32];
+        const uint32_t tlen = wf_pp_format_timestamp_cold(&when, known, tbuf);
+        fr->ts_off = wf_src_arena_copy_literal_cold(eng, (const uint8_t*)tbuf, tlen, 0u);
+        fr->ts_len = tlen;
+    }
+    *out_tok_len = (uint8_t)(fr->ts_len < 255u ? fr->ts_len : 255u);
+    return fr->ts_off;
+}
+
+// Resolves the calendar time for __DATE__ and __TIME__: SOURCE_DATE_EPOCH in UTC if set, else one per-unit time(NULL)
+// snapshot in local time.
+BUSTER_WF_COLD
+static void wf_pp_current_tm_cold(WfEngine* eng, struct tm* out)
+{
+    const uint8_t sde = wf_pp_lookup_sde_cold(eng);
+    if (sde == BUSTER_WF_SDE_VALID)
+    {
+        wf_pp_utc_from_epoch_cold(eng->sde_epoch, out);
+    }
+    else if (sde == BUSTER_WF_SDE_INVALID)
+    {
+        wf_pp_utc_from_epoch_cold(0u, out);
+    }
+    else
+    {
+        if (!eng->time_now_set)
+        {
+            eng->time_now = (int64_t)time(NULL);
+            eng->time_now_set = true;
+        }
+        const time_t now = (time_t)eng->time_now;
+        if (localtime_r(&now, out) == NULL)
+        {
+            wf_pp_utc_from_epoch_cold(0u, out);
+        }
+    }
+}
+
+// WfMacro.dyn_kind values: 0=__VERSION__, 1=__LINE__, 2=__FILE__, 3=__COUNTER__, 4=__DATE__, 5=__TIME__,
+// 6=__BASE_FILE__, 7=_Pragma, 8=__FILE_NAME__, 9=__INCLUDE_LEVEL__, 10=__TIMESTAMP__.
 #define BUSTER_WF_DYNAMIC_VERSION 0u
+#define BUSTER_WF_DYNAMIC_FILE_NAME 8u
+#define BUSTER_WF_DYNAMIC_INCLUDE_LEVEL 9u
+#define BUSTER_WF_DYNAMIC_TIMESTAMP 10u
+
+#if BUSTER_WF_CXX
+_Static_assert(BUSTER_CXX_DYNAMIC_FILE_NAME == BUSTER_WF_DYNAMIC_FILE_NAME, "C++ __FILE_NAME__ dyn_kind mismatch");
+_Static_assert(BUSTER_CXX_DYNAMIC_INCLUDE_LEVEL == BUSTER_WF_DYNAMIC_INCLUDE_LEVEL, "C++ __INCLUDE_LEVEL__ dyn_kind mismatch");
+_Static_assert(BUSTER_CXX_DYNAMIC_TIMESTAMP == BUSTER_WF_DYNAMIC_TIMESTAMP, "C++ __TIMESTAMP__ dyn_kind mismatch");
+#endif
+
+// Shared evaluator for __FILE_NAME__, __INCLUDE_LEVEL__ and __TIMESTAMP__ (used by both C and C++).
+BUSTER_WF_COLD
+static void wf_pp_eval_file_info_cold(WfEngine* eng, uint32_t kind, WfPpTok* out)
+{
+    WfIncFrame* const fr = &eng->inc_stack[eng->inc_depth];
+    eng->pp_dyn_unit_bound = true; // a header or preamble that uses one can't be replayed
+    if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+    {
+        wf_hdr_rec_abort_cold(eng);
+    }
+    if (kind == BUSTER_WF_DYNAMIC_INCLUDE_LEVEL)
+    {
+        const uint32_t level = fr->include_level + fr->marker_depth;
+        out->kind = WF_TOK_INT;
+        out->data = level;
+        out->len = (uint8_t)(level < 10u ? 1u : (level < 100u ? 2u : 3u));
+    }
+    else if (kind == BUSTER_WF_DYNAMIC_FILE_NAME)
+    {
+        uint8_t flen = 0u;
+        out->kind = WF_TOK_STR;
+        out->data = wf_pp_get_quoted_file_name_cold(eng, eng->inc_depth, &flen);
+        out->len = flen;
+    }
+    else
+    {
+        uint8_t tlen = 0u;
+        out->kind = WF_TOK_STR;
+        out->data = wf_pp_get_timestamp_cold(eng, fr, &tlen);
+        out->len = tlen;
+    }
+}
 
 BUSTER_WF_WARM_FE
 static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const WfPpTok* inv)
@@ -7456,10 +7721,20 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     memset(&out, 0, sizeof(out));
     out.flags = inv->flags & BUSTER_WF_PP_SPACE;
     out.src_off = inv->src_off;
+    if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+    {
+        wf_hdr_rec_abort_cold(eng);
+    }
 #if BUSTER_WF_CXX
     if (m->dyn_kind >= BUSTER_CXX_DYNAMIC_FILE_NAME)
     {
         cxx_dynamic_macro(eng, m->dyn_kind, &out);
+    }
+    else
+#else
+    if (m->dyn_kind >= BUSTER_WF_DYNAMIC_FILE_NAME)
+    {
+        wf_pp_eval_file_info_cold(eng, m->dyn_kind, &out);
     }
     else
 #endif
@@ -7507,13 +7782,33 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     else if (m->dyn_kind == 4u)
     {
         eng->pp_dyn_unit_bound = true;
-        static const char* const mon[12] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
-        const time_t now = time(NULL);
+        static const char mon[12][4] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
         struct tm tmv;
-        localtime_r(&now, &tmv);
+        wf_pp_current_tm_cold(eng, &tmv);
         char dbuf[32];
-        const int dlen = snprintf(dbuf, sizeof(dbuf), "\"%s %2d %04d\"", mon[(unsigned)tmv.tm_mon % 12u], tmv.tm_mday, tmv.tm_year + 1900);
-        const uint32_t ulen = dlen > 0 ? (uint32_t)dlen : 13u;
+        const uint32_t mday = (uint32_t)tmv.tm_mday % 100u;
+        const int year = tmv.tm_year + 1900;
+        uint32_t ulen = 13u;
+        if (year >= 0 && year <= 9999)
+        {
+            const uint32_t uy = (uint32_t)year;
+            dbuf[0] = '"';
+            memcpy(dbuf + 1, mon[(uint32_t)tmv.tm_mon % 12u], 3u);
+            dbuf[4] = ' ';
+            dbuf[5] = mday >= 10u ? (char)('0' + mday / 10u) : ' ';
+            dbuf[6] = (char)('0' + mday % 10u);
+            dbuf[7] = ' ';
+            dbuf[8] = (char)('0' + (uy / 1000u) % 10u);
+            dbuf[9] = (char)('0' + (uy / 100u) % 10u);
+            dbuf[10] = (char)('0' + (uy / 10u) % 10u);
+            dbuf[11] = (char)('0' + uy % 10u);
+            dbuf[12] = '"';
+        }
+        else
+        {
+            const int dlen = snprintf(dbuf, sizeof(dbuf), "\"%s %2d %04d\"", mon[(uint32_t)tmv.tm_mon % 12u], tmv.tm_mday, year);
+            ulen = dlen > 0 && dlen < (int)sizeof(dbuf) ? (uint32_t)dlen : 13u;
+        }
         out.kind = WF_TOK_STR;
         out.data = wf_src_arena_copy_literal_cold(eng, (const uint8_t*)dbuf, ulen, 0u);
         out.len = (uint8_t)ulen;
@@ -7521,15 +7816,25 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     else
     {
         eng->pp_dyn_unit_bound = true;
-        const time_t now = time(NULL);
         struct tm tmv;
-        localtime_r(&now, &tmv);
-        char tbuf[32];
-        const int tlen = snprintf(tbuf, sizeof(tbuf), "\"%02d:%02d:%02d\"", tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
-        const uint32_t ulen = tlen > 0 ? (uint32_t)tlen : 10u;
+        wf_pp_current_tm_cold(eng, &tmv);
+        char tbuf[16];
+        const uint32_t hour = (uint32_t)tmv.tm_hour % 100u;
+        const uint32_t min = (uint32_t)tmv.tm_min % 100u;
+        const uint32_t sec = (uint32_t)tmv.tm_sec % 100u;
+        tbuf[0] = '"';
+        tbuf[1] = (char)('0' + hour / 10u);
+        tbuf[2] = (char)('0' + hour % 10u);
+        tbuf[3] = ':';
+        tbuf[4] = (char)('0' + min / 10u);
+        tbuf[5] = (char)('0' + min % 10u);
+        tbuf[6] = ':';
+        tbuf[7] = (char)('0' + sec / 10u);
+        tbuf[8] = (char)('0' + sec % 10u);
+        tbuf[9] = '"';
         out.kind = WF_TOK_STR;
-        out.data = wf_src_arena_copy_literal_cold(eng, (const uint8_t*)tbuf, ulen, 0u);
-        out.len = (uint8_t)ulen;
+        out.data = wf_src_arena_copy_literal_cold(eng, (const uint8_t*)tbuf, 10u, 0u);
+        out.len = 10u;
     }
     return out;
 }
@@ -12055,7 +12360,13 @@ static inline bool wf_cond_valid_name(const uint8_t* s, uint32_t len)
                     }
                     else
                     {
-                        if (len == 13u && memcmp(s, "__BASE_FILE__", 13u) == 0)
+                        if (len == 13u && (memcmp(s, "__BASE_FILE__", 13u) == 0 ||
+                                           memcmp(s, "__FILE_NAME__", 13u) == 0 ||
+                                           memcmp(s, "__TIMESTAMP__", 13u) == 0))
+                        {
+                            result = false;
+                        }
+                        else if (len == 17u && memcmp(s, "__INCLUDE_LEVEL__", 17u) == 0)
                         {
                             result = false;
                         }
@@ -12347,7 +12658,11 @@ static void wf_cond_hdr_build_cold(
                 {
                     ok = false;
                 }
-                else if (c0 == '_' && c1 == '_' && i + 8u <= len && memcmp(src + i, "__LINE__", 8u) == 0)
+                else if (c0 == '_' && c1 == '_' &&
+                         ((i + 8u <= len && memcmp(src + i, "__LINE__", 8u) == 0) ||
+                          (i + 13u <= len && (memcmp(src + i, "__FILE_NAME__", 13u) == 0 ||
+                                              memcmp(src + i, "__TIMESTAMP__", 13u) == 0)) ||
+                          (i + 17u <= len && memcmp(src + i, "__INCLUDE_LEVEL__", 17u) == 0)))
                 {
                     ok = false;
                 }
@@ -13025,6 +13340,8 @@ static bool wf_cond_hdr_try_cold(
                                             }
                                             memset(dst_a + cur, 0, BUSTER_WF_SRC_PAD);
 
+                                            const WfIncFrame* const parent = &eng->inc_stack[eng->inc_depth];
+                                            const uint32_t next_level = parent->include_level + parent->marker_depth + 1u;
                                             eng->inc_stack[eng->inc_depth].saved_pos = (uint32_t)resume_pos;
                                             eng->inc_depth += 1u;
                                             WfIncFrame* const nf = &eng->inc_stack[eng->inc_depth];
@@ -13039,6 +13356,11 @@ static bool wf_cond_hdr_try_cold(
                                             nf->virt_file_off = path_off;
                                             nf->virt_file_len = path_len;
                                             nf->quoted_file_len = 0u;
+                                            nf->quoted_fname_len = 0u;
+                                            nf->ts_off = 0u;
+                                            nf->ts_len = 0u;
+                                            nf->include_level = next_level;
+                                            nf->marker_depth = 0u;
                                             nf->if_depth_base = eng->pp_if_depth;
                                             nf->hdr_idx = -1;
                                             eng->cur_src_start = s0;
@@ -13221,6 +13543,8 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
                 {
                     wf_hdr_rec_abort_cold(eng);
                 }
+                const WfIncFrame* const parent = &eng->inc_stack[eng->inc_depth];
+                const uint32_t next_level = parent->include_level + parent->marker_depth + 1u;
                 eng->inc_stack[eng->inc_depth].saved_pos = (uint32_t)resume_pos;
                 eng->inc_depth += 1u;
                 WfIncFrame* const nf = &eng->inc_stack[eng->inc_depth];
@@ -13235,6 +13559,11 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
                 nf->virt_file_off = ce->path_off;
                 nf->virt_file_len = ce->path_len;
                 nf->quoted_file_len = 0u;
+                nf->quoted_fname_len = 0u;
+                nf->ts_off = 0u;
+                nf->ts_len = 0u;
+                nf->include_level = next_level;
+                nf->marker_depth = 0u;
                 nf->if_depth_base = eng->pp_if_depth;
                 nf->hdr_idx = hit;
                 eng->cur_src_start = ce->src_start;
@@ -13550,6 +13879,8 @@ static uint64_t wf_pp_push_fd_cold(
                         }
                         pushed_idx = cidx;
 
+                        const WfIncFrame* const parent = &eng->inc_stack[eng->inc_depth];
+                        const uint32_t next_level = parent->include_level + parent->marker_depth + 1u;
                         eng->inc_stack[eng->inc_depth].saved_pos = (uint32_t)resume_pos;
                         eng->inc_depth += 1u;
                         WfIncFrame* const nf = &eng->inc_stack[eng->inc_depth];
@@ -13564,6 +13895,11 @@ static uint64_t wf_pp_push_fd_cold(
                         nf->virt_file_off = poff;
                         nf->virt_file_len = plen;
                         nf->quoted_file_len = 0u;
+                        nf->quoted_fname_len = 0u;
+                        nf->ts_off = 0u;
+                        nf->ts_len = 0u;
+                        nf->include_level = next_level;
+                        nf->marker_depth = 0u;
                         nf->if_depth_base = eng->pp_if_depth;
                         nf->hdr_idx = cidx;
                         eng->cur_src_start = start;
@@ -14345,6 +14681,8 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     {
                         wf_fail_cold(eng, "header cache capacity exceeded");
                     }
+                    const WfIncFrame* const parent = &eng->inc_stack[eng->inc_depth];
+                    const uint32_t next_level = parent->include_level + parent->marker_depth + 1u;
                     eng->inc_stack[eng->inc_depth].saved_pos = (uint32_t)next;
                     eng->inc_depth += 1u;
                     WfIncFrame* const nf = &eng->inc_stack[eng->inc_depth];
@@ -14359,6 +14697,11 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     nf->virt_file_off = ve->path_off;
                     nf->virt_file_len = ve->path_len;
                     nf->quoted_file_len = 0u;
+                    nf->quoted_fname_len = 0u;
+                    nf->ts_off = 0u;
+                    nf->ts_len = 0u;
+                    nf->include_level = next_level;
+                    nf->marker_depth = 0u;
                     nf->if_depth_base = eng->pp_if_depth;
                     nf->hdr_idx = cidx;
                     eng->cur_src_start = ve->src_start;
@@ -15272,7 +15615,7 @@ static uint64_t wf_pp_line_string_end_cold(const WfEngine* eng, uint64_t soff)
 }
 
 BUSTER_WF_WARM_FE
-static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
+static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_marker)
 {
     if (BUSTER_UNLIKELY(eng->hdr_rec_active))
     {
@@ -15308,7 +15651,7 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
         {
             wf_fail_cold(eng, "#line directive requires a simple digit sequence"); // `#1x`, `#line X` (#6340)
         }
-        if (ne >= 2u && exp[1].kind == WF_TOK_STR)
+        if (!eng->failed && ne >= 2u && exp[1].kind == WF_TOK_STR)
         {
             const uint32_t soff = exp[1].data;
             const uint64_t send = wf_pp_line_string_end_cold(eng, soff);
@@ -15342,6 +15685,64 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
                     }
                 }
             }
+            if (!eng->failed && is_marker && ne > 2u)
+            {
+                // GNU line marker flags: optional 1 (enter) or 2 (return), then optional 3 (system), then optional 4 (extern "C").
+                bool seen_enter_exit = false;
+                bool seen_sys = false;
+                bool seen_extern_c = false;
+                bool enter_file = false;
+                bool leave_file = false;
+                bool flags_ok = true;
+                for (uint32_t fi = 2u; fi < ne && flags_ok; fi += 1u)
+                {
+                    int32_t fv = 0;
+                    flags_ok = wf_pp_line_number_cold(eng, &exp[fi], &fv) && fv >= 1 && fv <= 4;
+                    if (flags_ok)
+                    {
+                        if (fv == 1 || fv == 2)
+                        {
+                            flags_ok = !seen_enter_exit && !seen_sys && !seen_extern_c;
+                            seen_enter_exit = true;
+                            enter_file = fv == 1;
+                            leave_file = fv == 2;
+                        }
+                        else if (fv == 3)
+                        {
+                            flags_ok = !seen_sys && !seen_extern_c;
+                            seen_sys = true;
+                        }
+                        else
+                        {
+                            flags_ok = seen_sys && !seen_extern_c;
+                            seen_extern_c = true;
+                        }
+                    }
+                }
+                if (!flags_ok)
+                {
+                    wf_fail_cold(eng, "invalid flag line marker directive");
+                }
+                else if (enter_file)
+                {
+                    fr->marker_depth += 1u;
+                }
+                else if (leave_file)
+                {
+                    if (fr->marker_depth == 0u)
+                    {
+                        wf_fail_cold(eng, "invalid line marker flag '2': cannot pop empty include stack");
+                    }
+                    else
+                    {
+                        fr->marker_depth -= 1u;
+                    }
+                }
+            }
+        }
+        else if (!eng->failed && is_marker && ne >= 2u)
+        {
+            wf_fail_cold(eng, "invalid filename for line marker directive");
         }
     }
 }
@@ -26926,6 +27327,15 @@ static void wf_pp_seed_pragma_op_cold(WfEngine* eng)
     wf_pp_seed_dynamic_cold(eng, "_Pragma", 7u);
 }
 
+// File-context dynamic predefined macros (#6798), seeded after fixed baked identifier ids.
+BUSTER_WF_COLD
+static void wf_pp_seed_file_info_cold(WfEngine* eng)
+{
+    wf_pp_seed_dynamic_cold(eng, "__FILE_NAME__", BUSTER_WF_DYNAMIC_FILE_NAME);
+    wf_pp_seed_dynamic_cold(eng, "__INCLUDE_LEVEL__", BUSTER_WF_DYNAMIC_INCLUDE_LEVEL);
+    wf_pp_seed_dynamic_cold(eng, "__TIMESTAMP__", BUSTER_WF_DYNAMIC_TIMESTAMP);
+}
+
 // GNU `__auto_type` (#5576): a built-in typedef name at its fixed identifier id, whose marker type the type parsers
 // replace with the initializer's type. The baked tables hold it; `--dump-baked-predefs` adds it to tables that lack it.
 BUSTER_WF_PRESERVE_TAIL_COLD
@@ -27347,6 +27757,7 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
         wf_pp_define_cstr_line_cold(eng, common_predefs[i]);
     }
     wf_pp_seed_dynamic_cold(eng, "__VERSION__", BUSTER_WF_DYNAMIC_VERSION);
+    wf_pp_seed_file_info_cold(eng);
     wf_pp_materialize_all_lazy_cold(eng);
 #endif
 }
