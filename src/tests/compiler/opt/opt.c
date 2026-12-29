@@ -2233,6 +2233,210 @@ static bool test_opt1_c23_has_embed(void)
     return ok;
 }
 
+static bool test_opt1_c23_embed(void)
+{
+    bool ok = false;
+    char dir[] = "/tmp/wf_opt1_embed_dir_XXXXXX";
+    if (mkdtemp(dir) == NULL)
+    {
+        fprintf(stderr, "FAIL [opt1_c23_embed]: mkdtemp failed\n");
+    }
+    else
+    {
+        char p_data[320];
+        char p_empty[320];
+        char p_act[320];
+        char p_inact[320];
+        snprintf(p_data, sizeof(p_data), "%s/data.bin", dir);
+        snprintf(p_empty, sizeof(p_empty), "%s/empty.bin", dir);
+        snprintf(p_act, sizeof(p_act), "%s/active.c", dir);
+        snprintf(p_inact, sizeof(p_inact), "%s/inactive.c", dir);
+        static const char act_src[] =
+            "enum {\n"
+            "    OPT_EMB_VAL =\n"
+            "#embed \"data.bin\" limit(1)\n"
+            "};\n"
+            "static const unsigned char bytes[] = {\n"
+            "#embed \"data.bin\" limit(2) prefix(7,) suffix(,9) if_empty(42)\n"
+            "};\n"
+            "static const unsigned char ie[] = {\n"
+            "#embed \"empty.bin\" if_empty(42)\n"
+            "};\n"
+            "static int add4(int a, int b, int c, int d) { return a + b + c + d; }\n"
+            "int f(void)\n"
+            "{\n"
+            "    const int s = add4(\n"
+            "#embed \"data.bin\"\n"
+            "    );\n"
+            "    return s + bytes[0] + bytes[3] + ie[0] + OPT_EMB_VAL;\n"
+            "}\n";
+        static const char inact_src[] =
+            "#if 0\n"
+            "static const unsigned char bytes[] = {\n"
+            "#embed \"data.bin\" limit(-1)\n"
+            "};\n"
+            "#endif\n"
+            "enum { OPT_EMB_VAL = 33 };\n"
+            "int f(void) { return OPT_EMB_VAL; }\n";
+        FILE* const f1 = fopen(p_data, "wb");
+        FILE* const f2 = fopen(p_empty, "wb");
+        FILE* const f3 = fopen(p_act, "wb");
+        FILE* const f4 = fopen(p_inact, "wb");
+        const bool wrote = f1 != NULL && fwrite("ABCD", 1u, 4u, f1) == 4u && f2 != NULL &&
+                           f3 != NULL && fwrite(act_src, 1u, sizeof(act_src) - 1u, f3) == sizeof(act_src) - 1u &&
+                           f4 != NULL && fwrite(inact_src, 1u, sizeof(inact_src) - 1u, f4) == sizeof(inact_src) - 1u;
+        if (f1 != NULL)
+        {
+            (void)fclose(f1);
+        }
+        if (f2 != NULL)
+        {
+            (void)fclose(f2);
+        }
+        if (f3 != NULL)
+        {
+            (void)fclose(f3);
+        }
+        if (f4 != NULL)
+        {
+            (void)fclose(f4);
+        }
+        if (!wrote)
+        {
+            fprintf(stderr, "FAIL [opt1_c23_embed]: write failed\n");
+        }
+        else
+        {
+            typedef struct OptEmbDirStep OptEmbDirStep;
+            struct OptEmbDirStep
+            {
+                const char* label;
+                uint8_t c_std;
+                bool strict;
+                bool active_file;
+                bool expect_ok;
+                int want;
+                uint32_t want_fns;
+            };
+            static const OptEmbDirStep steps[] = {
+                {
+                    "c23-active",
+                    WF_C_STD_23,
+                    true,
+                    true,
+                    true,
+                    65,
+                    2u,
+                },
+                {
+                    "c17-active-refused",
+                    WF_C_STD_17,
+                    true,
+                    true,
+                    false,
+                    0,
+                    0u,
+                },
+                {
+                    "c17-inactive",
+                    WF_C_STD_17,
+                    true,
+                    false,
+                    true,
+                    33,
+                    1u,
+                },
+                {
+                    "gnu23-active",
+                    WF_C_STD_23,
+                    false,
+                    true,
+                    true,
+                    65,
+                    2u,
+                },
+                {
+                    "gnu17-active-refused",
+                    WF_C_STD_17,
+                    false,
+                    true,
+                    false,
+                    0,
+                    0u,
+                },
+                {
+                    "c90-active-refused",
+                    WF_C_STD_90,
+                    true,
+                    true,
+                    false,
+                    0,
+                    0u,
+                },
+                {
+                    "c23-active-again",
+                    WF_C_STD_23,
+                    true,
+                    true,
+                    true,
+                    65,
+                    2u,
+                },
+            };
+            wf_engine_destroy(&t_eng);
+            memset(&t_eng, 0, sizeof(t_eng));
+            memset(&t_opt, 0, sizeof(t_opt));
+            WfOptCfg cfg = wf_opt_test_default_cfg();
+            if (wf_engine_init_ex(&t_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH) &&
+                wf_opt_init_cold(&t_eng, &t_opt, &cfg))
+            {
+                t_eng.batch_mode = true;
+                t_eng.pre_pool_off = true;
+                ok = true;
+                for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
+                {
+                    if (s != 0u)
+                    {
+                        wf_engine_reset_warm(&t_eng);
+                    }
+                    t_eng.pp_c_std = steps[s].c_std;
+                    t_eng.pp_strict_ansi = steps[s].strict;
+                    const char* const upath = steps[s].active_file ? p_act : p_inact;
+                    const bool built = wf_read_source_into_slab(&t_eng, upath) && wf_compile_memory(&t_eng, false);
+                    if (steps[s].expect_ok)
+                    {
+                        const uint32_t eid = built ? wf_opt_test_find_ident(&t_eng, "OPT_EMB_VAL") : 0u;
+                        const int got = eid != 0u ? (int)wf_val_disp(t_eng.binds[eid]) : -1;
+                        if (!built || got != steps[s].want || t_opt.store.fn_count != steps[s].want_fns || t_eng.embed_stream != NULL)
+                        {
+                            fprintf(stderr, "FAIL [opt1_c23_embed %s]: built=%d got=%d want=%d fns=%u reason=%s\n",
+                                    steps[s].label, (int)built, got, steps[s].want, t_opt.store.fn_count,
+                                    t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+                            ok = false;
+                        }
+                    }
+                    else if (built || t_eng.fail_reason == NULL || strstr(t_eng.fail_reason, "invalid preprocessing directive '#embed'") == NULL)
+                    {
+                        fprintf(stderr, "FAIL [opt1_c23_embed %s]: expected refusal, built=%d reason=%s\n",
+                                steps[s].label, (int)built, t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                }
+                if (ok)
+                {
+                    printf("  [opt1_c23_embed] PASS (7 C23/GNU23/earlier Opt-1 isolation steps)\n");
+                }
+            }
+        }
+        (void)unlink(p_data);
+        (void)unlink(p_empty);
+        (void)unlink(p_act);
+        (void)unlink(p_inact);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
 static bool wf_opt1_test_run(void)
 {
     printf("=== Wavefront Opt-1 (#5522) Unit & Negative Tests ===\n");
@@ -2253,10 +2457,11 @@ static bool wf_opt1_test_run(void)
     ok = test_opt1_c_std_isolation() && ok;
     ok = test_opt1_predef_reuse_same_ptr() && ok;
     ok = test_opt1_c23_has_embed() && ok;
+    ok = test_opt1_c23_embed() && ok;
     wf_engine_destroy(&t_eng);
     if (ok)
     {
-        printf("=== Wavefront Opt-1 (#5522): ALL 16 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront Opt-1 (#5522): ALL 17 TEST GROUPS PASS ===\n");
     }
     else
     {
