@@ -682,6 +682,13 @@ static bool wf_static_front_map_spill_cold(WfEngine* eng, uint64_t tail)
     return mapped;
 }
 
+// Where the arena goes on behind its hole. A cache line stays free: the reader of a string literal's prefix looks at the bytes in front of
+// the literal, which are the hole's if a file begins with one, and what stands in the hole isn't mapped or isn't text.
+static inline uint32_t wf_vfs_behind_hole(const WfEngine* eng, uint32_t mask)
+{
+    return (eng->vfs_hole_end + 64u + mask) & ~mask;
+}
+
 BUSTER_WF_WARM_FE
 static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t align)
 {
@@ -690,7 +697,7 @@ static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t 
     uint32_t rel = (eng->vfs_used + mask) & ~mask;
     if (rel < eng->vfs_hole_end && (uint64_t)rel + (uint64_t)bytes + 256u > (uint64_t)eng->vfs_hole_start)
     {
-        rel = (eng->vfs_hole_end + mask) & ~mask;
+        rel = wf_vfs_behind_hole(eng, mask);
     }
     uint64_t abs_off = (uint64_t)BUSTER_WF_VFS_BASE(eng) + (uint64_t)rel;
     if (abs_off + (uint64_t)bytes + 256u > (uint64_t)eng->src_map_limit &&
@@ -699,7 +706,7 @@ static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t 
     {
         if (rel < eng->vfs_hole_end && (uint64_t)rel + (uint64_t)bytes + 256u > (uint64_t)eng->vfs_hole_start)
         {
-            rel = (eng->vfs_hole_end + mask) & ~mask;
+            rel = wf_vfs_behind_hole(eng, mask);
             abs_off = (uint64_t)BUSTER_WF_VFS_BASE(eng) + (uint64_t)rel;
         }
     }

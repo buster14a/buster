@@ -3376,6 +3376,44 @@ static void wf_fx_batch_huge(WfFx* fx)
     }
 }
 
+#define BUSTER_WF_FX_LITERALS 150u
+
+// Headers that begin with a string literal, 3 MB of them, so that one is the first behind each hole of the arena that holds the text of the
+// headers. The reader of a literal's prefix looks at the bytes in front of it, and there were none there: a valid unit crashed the driver.
+static void wf_fx_batch_literals(WfFx* fx)
+{
+    static const WfFxBatch group = {
+        .name = "literals",
+        .written = true,
+        .unit_count = 2u,
+        .units = { "l1.c", "l2.c" },
+    };
+    static char unit[BUSTER_WF_FX_LITERALS * 128u];
+    static char header[20000];
+    char path[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, path, "literals");
+    bool ok = wf_mkdir_p(path);
+    size_t at = 0u;
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_LITERALS && ok; i += 1u)
+    {
+        const size_t text = (size_t)snprintf(header, sizeof(header), "\"%03u\"\n/*", i);
+        memset(header + text, 'x', sizeof(header) - text - 4u);
+        memcpy(header + sizeof(header) - 4u, "*/\n", 4u);
+        wf_fx_out(fx, path, "literals/l%u.h", i);
+        ok = wf_write_text(path, header);
+        at += (size_t)snprintf(unit + at, sizeof(unit) - at, "const char ll_%u[] =\n#include \"l%u.h\"\n;\n_Static_assert(sizeof ll_%u == 4, \"\");\n", i, i, i);
+    }
+    for (uint32_t u = 0u; u < group.unit_count && ok; u += 1u)
+    {
+        wf_fx_out(fx, path, "literals/%s", group.units[u]);
+        ok = wf_write_text(path, unit);
+    }
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing literals/"))
+    {
+        wf_fx_batch(fx, &group);
+    }
+}
+
 #define BUSTER_WF_FX_LARGE 260u
 
 // Runs the production driver on the units of SRC in the group's directory DIR; with -MD unless option OTHER replaces it.
@@ -4123,6 +4161,7 @@ static void wf_fx_batches_run(WfFx* fx)
         wf_fx_batch_compose_ldef(fx);
         wf_fx_batch_query_redef(fx);
         wf_fx_batch_huge(fx);
+        wf_fx_batch_literals(fx);
         wf_fx_batch_neighbours(fx);
         wf_fx_batch_bodies(fx);
         wf_fx_batch_links(fx);
