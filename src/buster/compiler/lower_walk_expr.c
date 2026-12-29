@@ -205,7 +205,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                     }
                     else
                     {
-                        vtop = wf_expr_name_cold(eng, datas[p], tw->aligned);
+                        vtop = wf_type_name(eng, tw, p);
                         p += 1u;
                     }
                     break;

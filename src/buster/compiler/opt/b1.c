@@ -1281,7 +1281,7 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
     mc->sym_data_anon = BUSTER_WF_IR_SYM_NONE;
     mc->sym_bss_anon = BUSTER_WF_IR_SYM_NONE;
 
-    const uint32_t icap = eng->ident_count + 256u;
+    const uint32_t icap = BUSTER_UNLIKELY(eng->ov_synth_top != 0u) ? BUSTER_WF_MAX_IDENTS : eng->ident_count + 256u;
     const uint32_t scap = eng->sym_count + 256u;
     const uint32_t fcap = (eng->opt != NULL ? eng->opt->store.fn_count : 0u) + 64u;
     const uint32_t fccap_raw = fcap + scap + 512u;
@@ -10646,8 +10646,11 @@ static void wf_b1_emit_return_val(WfB1FnCtx* fc, bool has_val, WfB1Val rv)
         {
             // Fallthrough or bare `return;` in non-void function (C17 §5.1.2.2.3: main returns 0; else 0/undef).
             uint32_t z = BUSTER_WF_IR_VAL_NONE;
+            uint32_t meta = 0u;
             if (fc->ret_ir_ty == WF_IR_TY_AGG)
             {
+                uint32_t size = 0u;
+                meta = (uint32_t)wf_b1_abi_class(fc, fc->ret_wf_ty, WF_B1_ABI_RESULT, fc->fn_target_bits, &size) << BUSTER_WF_IR_ABI_SHIFT;
                 z = wf_b1_emit_checked(fc, WF_IR_OP_UNDEF, WF_IR_TY_AGG, 0u,
                                        BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
             }
@@ -10671,7 +10674,7 @@ static void wf_b1_emit_return_val(WfB1FnCtx* fc, bool has_val, WfB1Val rv)
                                        BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
             }
             (void)wf_b1_emit_checked(fc, WF_IR_OP_RET, WF_IR_TY_VOID, 0u,
-                                     z, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+                                     z, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, meta);
         }
         fc->cur_terminated = true;
     }

@@ -2972,7 +2972,7 @@ static bool b2_run_columns(bool quiet)
     WfOptInst insts[65];
     WfOptInstAux aux[65];
     uint8_t homes[] = { WF_IR_TY_F32, WF_IR_TY_PTR };
-    _Alignas(64) uint8_t bytes[128u * 32u];
+    _Alignas(64) uint8_t bytes[128u * 16u];
     bool ok = true;
     for (uint32_t n = 0u; n <= 65u && ok; n += 1u)
     {
@@ -2999,24 +2999,23 @@ static bool b2_run_columns(bool quiet)
         memset(bytes, 0xa5, sizeof(bytes));
         WfOptIrArena arena = { .base = bytes, .cap = sizeof(bytes), .high_water = sizeof(bytes) };
         WfOptSoAFunc sf;
-        ok = wf_b2_soa_build_func(&arena, &fn, &sf) && sf.base_fn == &fn && sf.block_count == 1u &&
+        ok = wf_b2_soa_build_func(&arena, &fn, &sf) && sf.base_fn == &fn && sf.block_count == 1u && sf.aux == fn.aux &&
              sf.inst_count == n && sf.inst_pad == (n <= 64u ? 64u : 128u) && sf.home_count == nh &&
-             sf.val_count == values && sf.val_pad == pad && arena.used == 32u * pad;
+             sf.val_count == values && sf.val_pad == pad && arena.used == 16u * pad;
         for (uint32_t i = 0u; i < n && ok; i += 1u)
         {
             const WfOptInst row = { sf.op[i], sf.ty[i], sf.flags[i], sf.op0[i], sf.op1[i], sf.op2[i] };
-            const WfOptInstAux extra = { sf.imm_u64[i], sf.alias_id[i], sf.meta[i] };
+            const WfOptInstAux extra = { sf.aux[i].imm_u64, sf.aux[i].alias_id, sf.aux[i].meta };
             ok = memcmp(&row, fn.insts + i, sizeof(row)) == 0 && memcmp(&extra, fn.aux + i, sizeof(extra)) == 0;
         }
         for (uint32_t i = n; i < pad && ok; i += 1u)
         {
             const uint8_t ty = i < n + nh ? homes[i - n] : i < values ? WF_IR_TY_I64 : 0u;
             ok = sf.op[i] == 0u && sf.ty[i] == ty && sf.flags[i] == 0u && sf.op0[i] == BUSTER_WF_IR_VAL_NONE &&
-                 sf.op1[i] == BUSTER_WF_IR_VAL_NONE && sf.op2[i] == BUSTER_WF_IR_VAL_NONE && sf.imm_u64[i] == 0u &&
-                 sf.alias_id[i] == 0u && sf.meta[i] == 0u;
+                 sf.op1[i] == BUSTER_WF_IR_VAL_NONE && sf.op2[i] == BUSTER_WF_IR_VAL_NONE;
         }
         arena.used = 0u;
-        arena.cap = 32u * pad - 1u;
+        arena.cap = 16u * pad - 1u;
         ok = ok && !wf_b2_soa_build_func(&arena, &fn, &sf);
         if (!ok)
         {
@@ -3450,8 +3449,81 @@ static const WfOptMop b2_home_want_next[] = {
     BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 14u, 14u, 14u, 0u),
 };
 
+static const WfOptHomeWrite b2_home_w_single_home[] = { { 0u, 9u } };
+
+static const WfOptMop b2_home_in_s_defcall[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_CALL_REL, BUSTER_WF_VMOP_F_SIDE_EFFECT, 1u, 8u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 1u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_s_defcall[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_CALL_REL, BUSTER_WF_VMOP_F_SIDE_EFFECT, 8u, 8u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 8u, 14u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_s_latecall[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_CALL_REL, BUSTER_WF_VMOP_F_SIDE_EFFECT, 4u, 14u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 4u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_s_latecall[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_CALL_REL, BUSTER_WF_VMOP_F_SIDE_EFFECT, 4u, 14u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 8u, 1u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 4u, 14u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_s_snap[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 1u, 8u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_s_snap[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_MOV_RR, 0u, 12u, 8u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 8u, 1u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 1u, 12u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_s_remap[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 8u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_XOR_RR, 0u, 4u, 5u, 1u, 1u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 4u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_s_remap[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 8u, 8u, 2u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_XOR_RR, 0u, 4u, 5u, 8u, 8u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 4u, 14u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_s_noread[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_XOR_RR, 0u, 4u, 5u, 6u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 4u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_s_noread[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 8u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_XOR_RR, 0u, 4u, 5u, 6u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 4u, 14u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_s_hcopy[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 8u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_s_hcopy[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_MOV_RR, 0u, 12u, 8u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 8u, 9u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 12u, 14u, 14u, 0u),
+};
+
 static const B2HomeCase b2_home_cases[] = {
     { "a read right after the definition", b2_home_w_calls, 1u, 2u, 3u, b2_home_in_next, b2_home_want_next, 4u, { 2u }, 0u },
+    { "single write: defining call reading home and term use", b2_home_w_calls, 1u, 1u, 2u, b2_home_in_s_defcall, b2_home_want_s_defcall, 2u, { 0u }, 0u },
+    { "single write: later call blocks coalescing", b2_home_w_calls, 1u, 2u, 3u, b2_home_in_s_latecall, b2_home_want_s_latecall, 4u, { 2u }, 0u },
+    { "single write: terminator snapshot blocks coalescing", b2_home_w_calls, 1u, 1u, 2u, b2_home_in_s_snap, b2_home_want_s_snap, 4u, { 2u }, 1u },
+    { "single write: commutable tie and suffix remap", b2_home_w_calls, 1u, 2u, 3u, b2_home_in_s_remap, b2_home_want_s_remap, 3u, { 0u }, 0u },
+    { "single write: coalesced with no later reader", b2_home_w_calls, 1u, 2u, 3u, b2_home_in_s_noread, b2_home_want_s_noread, 3u, { 0u }, 0u },
+    { "single write: home-to-home copy with terminator snapshot", b2_home_w_single_home, 1u, 1u, 2u, b2_home_in_s_hcopy, b2_home_want_s_hcopy, 4u, { 2u }, 1u },
     { "ties: commutable, write_over, conflict", b2_home_w_ties, 3u, 3u, 4u, b2_home_in_ties, b2_home_want_ties, 5u, { 0u, 1u, 3u }, 0u },
     { "defining call vs later call", b2_home_w_calls, 2u, 2u, 3u, b2_home_in_calls, b2_home_want_calls, 4u, { 2u, 1u }, 0u },
     { "terminator snapshot and value use", b2_home_w_calls, 2u, 2u, 3u, b2_home_in_snap, b2_home_want_snap, 5u, { 3u, 1u }, 1u },
@@ -4389,6 +4461,170 @@ static bool b2_run_agg_overlap_checker(bool quiet)
     if (ok && !quiet)
     {
         printf("[SELF-TEST B2-SoA] PASS: independent checker rejects 13 planted unsafe folds and accepts 9 legal folds\n");
+    }
+    return ok;
+}
+
+// Aggregate return of UNDEF (fallthrough without return, #6215): accepted when the ABI class is present on the IR return,
+// still refused when the class is missing, and K-Match / K-RA reject planted faults on the fallthrough WF_MOP2_RET.
+static bool b2_run_agg_undef_ret_checker(bool quiet)
+{
+    static const struct
+    {
+        const char* name;
+        const char* ir;
+        const char* missing_cls_ir;
+        int32_t bad_cls;
+    } cases[2] = {
+        {
+            "in_memory",
+            "fn @f(i32) -> agg 24 in_memory [auto] {\nbb0:\n"
+            "  %0:i32 = param 0\n  %1:agg = undef\n  ret %1 abi 2\n}\n",
+            "fn @f(i32) -> agg 24 in_memory [auto] {\nbb0:\n"
+            "  %0:i32 = param 0\n  %1:agg = undef\n  ret %1\n}\n",
+            WF_IR_ABI_INT,
+        },
+        {
+            "in_regs",
+            "fn @f(i32) -> agg 16 [auto] {\nbb0:\n"
+            "  %0:i32 = param 0\n  %1:agg = undef\n  ret %1 abi 9\n}\n",
+            "fn @f(i32) -> agg 16 [auto] {\nbb0:\n"
+            "  %0:i32 = param 0\n  %1:agg = undef\n  ret %1\n}\n",
+            WF_IR_ABI_SSE,
+        },
+    };
+    bool ok = true;
+    for (uint32_t ci = 0u; ci < 2u && ok; ci += 1u)
+    {
+        char why[256] = "";
+        B2xSuite s;
+        WfOptIrArena v_arena;
+        memset(&s, 0, sizeof(s));
+        memset(&v_arena, 0, sizeof(v_arena));
+        const bool built = wf_opt_ir_arena_init(&v_arena, UINT64_C(2) << 20) &&
+                           wf_opt_mod_init(&s.mod, UINT64_C(8) << 20) &&
+                           wf_opt_parse_ir(cases[ci].ir, strlen(cases[ci].ir), &s.mod, why, sizeof(why)) &&
+                           wf_opt_verify_module(&v_arena, &s.mod).ok && b2x_compile(&s.code, &s.mod);
+        if (!built)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [agg_undef_ret] %s: build/B2 failed (%s)\n", cases[ci].name,
+                    why[0] != '\0' ? why : "init/verify/compile");
+            ok = false;
+        }
+        else
+        {
+            const WfOptFunc* const fn = &s.mod.funcs[0];
+            const WfOptB2FuncOut* const real_out = &s.code.outs[0];
+            WfOptB2VerifyErr err;
+            memset(&err, 0, sizeof(err));
+            err.ok = true;
+            const bool real_ok = wf_b2_verify_live_dce(&v_arena, fn, 0u, real_out, &err) &&
+                                 wf_b2_verify_match(&v_arena, fn, 0u, real_out, &err) &&
+                                 wf_b2_verify_ra(&v_arena, fn, 0u, real_out, &err) && err.ok;
+            uint32_t ret_row = UINT32_MAX;
+            uint32_t ret_vmop = UINT32_MAX;
+            uint32_t ret_pmop = UINT32_MAX;
+            for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+            {
+                if (fn->insts[i].op == WF_IR_OP_RET)
+                {
+                    ret_row = i;
+                }
+            }
+            for (uint32_t k = 0u; k < real_out->vmop_count; k += 1u)
+            {
+                if (real_out->vmops[k].ir_id == ret_row && real_out->vmops[k].op == WF_MOP2_RET)
+                {
+                    ret_vmop = k;
+                }
+            }
+            for (uint32_t k = 0u; k < real_out->pmop_count; k += 1u)
+            {
+                if (real_out->pcerts[k].vmop == ret_vmop && real_out->pmops[k].op == WF_MOP2_RET)
+                {
+                    ret_pmop = k;
+                }
+            }
+            if (!real_ok || ret_row == UINT32_MAX || ret_vmop == UINT32_MAX || ret_pmop == UINT32_MAX ||
+                real_out->vmop_count > 32u || real_out->pmop_count > 32u)
+            {
+                fprintf(stderr, "SELF-TEST FAIL [agg_undef_ret] %s: real verify failed (%s)\n", cases[ci].name,
+                        err.msg[0] != '\0' ? err.msg : "missing RET");
+                ok = false;
+            }
+            for (uint32_t fault = 0u; fault < 5u && ok; fault += 1u)
+            {
+                WfOptMop vmops_buf[32];
+                WfOptPhysMop pmops_buf[32];
+                memcpy(vmops_buf, real_out->vmops, (size_t)real_out->vmop_count * sizeof(vmops_buf[0]));
+                memcpy(pmops_buf, real_out->pmops, (size_t)real_out->pmop_count * sizeof(pmops_buf[0]));
+                WfOptB2FuncOut planted = *real_out;
+                planted.vmops = vmops_buf;
+                planted.pmops = pmops_buf;
+                if (fault == 0u)
+                {
+                    vmops_buf[ret_vmop].disp = cases[ci].bad_cls;
+                }
+                else if (fault == 1u)
+                {
+                    vmops_buf[ret_vmop].aux += 8u;
+                }
+                else if (fault == 2u)
+                {
+                    vmops_buf[ret_vmop].v_src0 = 0u;
+                }
+                else if (fault == 3u)
+                {
+                    pmops_buf[ret_pmop].disp = cases[ci].bad_cls;
+                }
+                else
+                {
+                    pmops_buf[ret_pmop].imm32 += 8;
+                }
+                WfOptB2VerifyErr perr;
+                memset(&perr, 0, sizeof(perr));
+                perr.ok = true;
+                wf_opt_ir_arena_reset(&v_arena);
+                const bool accepted = fault < 3u ? (wf_b2_verify_match(&v_arena, fn, 0u, &planted, &perr) && perr.ok)
+                                                 : (wf_b2_verify_ra(&v_arena, fn, 0u, &planted, &perr) && perr.ok);
+                if (accepted || (fault < 2u && perr.item_idx != ret_row) ||
+                    (fault == 2u && perr.item_idx != ret_row && perr.item_idx != ret_vmop))
+                {
+                    fprintf(stderr, "SELF-TEST FAIL [agg_undef_ret] %s fault %u: accepted=%d item=%u (want %u or %u)\n",
+                            cases[ci].name, fault, (int)accepted, perr.item_idx, ret_row, ret_vmop);
+                    ok = false;
+                }
+            }
+        }
+        b2x_free(&s.code);
+        wf_opt_mod_destroy(&s.mod);
+        wf_opt_ir_arena_destroy(&v_arena);
+        if (ok)
+        {
+            // An undescribed aggregate return of UNDEF must still be refused by K-Match.
+            B2xSuite bad;
+            WfOptB2VerifyErr berr;
+            memset(&bad, 0, sizeof(bad));
+            memset(&berr, 0, sizeof(berr));
+            const bool opened = wf_opt_mod_init(&bad.mod, UINT64_C(8) << 20) &&
+                                wf_opt_ir_arena_init(&bad.scratch, UINT64_C(16) << 20) &&
+                                wf_opt_parse_ir(cases[ci].missing_cls_ir, strlen(cases[ci].missing_cls_ir), &bad.mod, why, sizeof(why)) &&
+                                wf_opt_verify_module(&bad.scratch, &bad.mod).ok;
+            const bool accepted = opened && b2x_compile(&bad.code, &bad.mod) && b2x_accepted(&bad, 0u, &berr);
+            if (!opened || accepted)
+            {
+                fprintf(stderr, "SELF-TEST FAIL [agg_undef_ret] %s: undescribed undef return was %s\n",
+                        cases[ci].name, !opened ? "not parsed" : "accepted");
+                ok = false;
+            }
+            b2x_free(&bad.code);
+            wf_opt_ir_arena_destroy(&bad.scratch);
+            wf_opt_mod_destroy(&bad.mod);
+        }
+    }
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: agg_undef_ret_checker (2 cases: valid accepted, missing class and 10 planted faults rejected)\n");
     }
     return ok;
 }
@@ -5339,7 +5575,7 @@ int main(int argc, char** argv)
               b2_run_emit_needs(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
               b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_branch_slots(quiet) && b2_run_home_match(quiet) && b2_run_vec_shift_imm(quiet) &&
               b2_run_fenv_roots(quiet) && b2_run_rotates(quiet) && b2_run_chained_addr_and_rot2(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet) &&
-              b2_run_agg_overlap_diff(quiet) && b2_run_agg_overlap_checker(quiet)) ? 0 : 1;
+              b2_run_agg_overlap_diff(quiet) && b2_run_agg_overlap_checker(quiet) && b2_run_agg_undef_ret_checker(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {

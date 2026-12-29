@@ -569,7 +569,7 @@ once for each emitter:
   answered (`wf_type_asked`): those of questions that asked others themselves, type names included. Any other one costs its own tokens again.
 - **An answer counts** for the same tokens in the same buffer, asked for in the same way, if no limit ends the question elsewhere this time and
   what its tokens declare is still declared. A failed one counts as well, and fails again with its message, since a trial that fails is
-  followed by another one. All are forgotten when a `const` object gets its value, and at the 4,097th.
+  followed by another one. All are forgotten when a `const` object gets its value, and at the 8,193rd.
 - **`wf_test_type_work` counts the questions** in both engines: ten forms, 8, 16 and 32 levels deep, with up to 70 operands beside each level,
   around a constant and around an error. Each level costs the same. Only where the size is variable do they grow with the square: evaluated
   code reads such an operand once for its type and once for its value.

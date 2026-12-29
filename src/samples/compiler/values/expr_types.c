@@ -5,7 +5,7 @@
 // as a product, and dropped the operands of a chain of more than 16 operators. Each expression here is reported with its
 // size, its alignment and the association its type picks. et_auto gives such types to variables, which then hold a value
 // that int cannot. The statement expressions' declarations hide the function's own, and are gone after them.
-// expr_types_main.c prints each line.
+// Overloaded names (#6927) are clang's. expr_types_main.c prints each line.
 
 void et_report(const char* text, long size, long align, long type);
 
@@ -236,6 +236,20 @@ void et_nesting(int i, char c)
     et_report("same", ET_SAME, (long)sizeof(N16(SAME, 1)), TYPE(N16(SAME, 1)));
 }
 
+// Which of an overloaded name's functions is meant: by the arguments, also of `(xo)(...)` and `(&xo)(...)`, or by what the name goes to.
+double xo(double) __attribute__((overloadable));
+unsigned short xo(int) __attribute__((overloadable));
+S* xo(const char*) __attribute__((overloadable));
+S xo(S*) __attribute__((overloadable));
+long xt(double (*)(double), int);
+void et_overloads(int i)
+{
+    double (*to)(double);
+    P(xo(i)); P(xo(1.0)); P(xo(pc)); P((xo)(pc)); P((&xo)(1.0)); P((&(xo))(i)); P(xo(pc)->h); P((xo)(pc)->d); P(xo(&st).d); P(xo(&st).h[xo(1)]);
+    P(xo(xo(xo(1.0)))); P(xo(xo(xo(i)))); P(xo(xo(pc))); P((to = xo)); P((to = &xo)(1)); P(((double (*)(double))xo)(1)); P(xt(xo, 1));
+    P((i ? xo(1.0) : xo(i))); P((xo(1.0), xo(i))); P(*xo(pc)); P(({ xo(pc); })); P(_Generic(xo(i), unsigned short: xo(pc), default: xo(i)));
+}
+
 // What a function designator's size and alignment are differs between clang and gcc; its type does not.
 void et_functions(int i)
 {
@@ -266,6 +280,7 @@ void et_run(void)
     et_scopes(1, 2);
     et_conditional(1, 2);
     et_nesting(1, 2);
+    et_overloads(1);
     et_functions(1);
     et_auto(1, 2);
 }

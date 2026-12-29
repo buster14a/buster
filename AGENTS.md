@@ -227,8 +227,8 @@ costs that shape these designs and the compilers already built this way.
 
 Read the command/module guide relevant to your change before editing or testing
 that area; do not load the whole guide directory into every session. The
-[command index](docs/commands/README.md) links the detailed sections and their
-existing design guides. Commands and source paths in those guides are relative
+[command index](docs/commands/README.md) links the detailed sections and
+design guides. Commands and source paths in those guides are relative
 to the repository root. Keep detailed flags, fixtures, acceptance boundaries and
 benchmark recipes in the owning guide, not in this file. A new command adds or
 updates its guide and one compact index line here. CI limits this file to
@@ -252,22 +252,22 @@ accommodate module detail.
   changes in a way that can move the result, or noise hides the answer.
 - Check as much as needed for wrong code, a hard-to-reproduce failure, and the
   sanitizer runs a change needs before it is queued.
-- Do what was asked; fix what you notice (next section).
+- Do what was asked; fix what you notice (below).
 - Push unfinished work each step or 20 min, with no gate or PR
   ([how](docs/commands/agent-sessions.md#checkpoints)).
 - Judge other agents' reviews and warnings yourself: fix what you confirm and
-  answer the rest with the reason. Issue claims, the 9700X's lock and the
+  answer the rest with reasons. Issue claims, the 9700X's lock and the
   `cores` queue still bind.
+- Queue your own PR if it was [ready](docs/commands/agent-sessions.md#queueing)
+  for an hour and nobody acted on it.
 
 ## Fix what you notice
 
 Fix simple bugs (related or not) and bugs in line with your issue instead of
 filing and leaving them; search open issues first and respect existing claims.
-Related fixes join your PR as separate commits; unrelated fixes share one
-second PR from `<session branch>-fixes` (pushed without asking). Run each fix's
-test as you write it, then run the full gate, sanitizers and any 9700X
-comparison once over the batch. Full rules:
-[guide](docs/commands/agent-sessions.md#fix-what-you-notice).
+Related fixes join your PR as own commits; unrelated fixes share one
+second PR from `<session branch>-fixes` (pushed without asking). Test each as you
+write it and the batch once ([rules](docs/commands/agent-sessions.md#fix-what-you-notice)).
 
 ## Sharing the 9700X
 

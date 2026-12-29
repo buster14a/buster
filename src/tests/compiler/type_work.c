@@ -35,7 +35,7 @@ static bool wf_type_work_put(char* text, size_t* at, const char* part)
 static size_t wf_type_work_text(char* text, const WfTypeWorkForm* form, const char* core, uint32_t levels, uint32_t beside)
 {
     size_t at = 0u;
-    bool ok = wf_type_work_put(text, &at, "int f(void) { return ");
+    bool ok = wf_type_work_put(text, &at, "int ov(int) __attribute__((overloadable));\nlong ov(long) __attribute__((overloadable));\nint f(void) { return ");
     for (uint32_t i = 0u; i < levels; i += 1u)
     {
         ok = ok && wf_type_work_put(text, &at, form->open);
@@ -74,6 +74,9 @@ static bool wf_type_work_levels(char* text, WfTypeWorkCompile compile, const cha
         { "__typeof__", "(int)(__typeof__(", "))1", BUSTER_WF_BESIDE, true, false },
         { "_Generic", "(int)sizeof(_Generic((", "), int: 1, default: 2l))", BUSTER_WF_BESIDE, false, false },
         { "_Alignof", "(int)_Alignof(char[(int)_Alignof(", ")])", BUSTER_WF_BESIDE, true, false },
+        { "overloaded calls", "(int)sizeof(ov(", "))", BUSTER_WF_BESIDE, true, false },
+        { "overloaded calls in parentheses", "(int)sizeof((ov)(", "))", BUSTER_WF_BESIDE, false, false },
+        { "overloaded calls that run", "ov(", ")", BUSTER_WF_BESIDE, true, false },
     };
     static const uint32_t besides[] = { 0u, 1u, 7u, 70u };
     bool ok = true;

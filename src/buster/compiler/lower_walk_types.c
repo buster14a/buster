@@ -52,6 +52,66 @@ static inline bool wf_type_push_room(uint32_t sb, uint32_t vsp, uint32_t d_osp)
 }
 
 // ---------------------------------------------------------------------------
+// Overloaded names (compiler/lower_overload.c)
+// ---------------------------------------------------------------------------
+
+// The overloaded name X where it goes to an object of type TO, which says which of the functions it is.
+BUSTER_WF_COLD
+static WfExprInfo wf_type_settled_cold(WfEngine* eng, WfExprInfo x, WfType to)
+{
+    const uint32_t id = wf_ov_resolve_addr_cold(eng, x.type.code, to);
+    return id != 0u ? wf_expr_name_cold(eng, id, false) : wf_type_int_value();
+}
+
+// The operand X where its value or its type is used. An overloaded name is the one function that it can mean then, or an error.
+static inline WfExprInfo wf_type_settled(WfEngine* eng, WfExprInfo x)
+{
+    return BUSTER_UNLIKELY(x.type.word == BUSTER_WF_TY_OV_SENTINEL) ? wf_type_settled_cold(eng, x, (WfType){ 0u, 0u }) : x;
+}
+
+// The value of the expression at P: wf_type_walk_expr's, settled.
+static inline WfExprInfo wf_type_walk_value(WfEngine* eng, WfTypeWalk* tw, uint32_t p, uint32_t d_osp)
+{
+    return wf_type_settled(eng, wf_type_walk_expr(eng, tw, p, d_osp));
+}
+
+// Whether what the name ID, a function's, means has to be found: it is overloaded or can't be used.
+static inline bool wf_type_is_overloaded(const WfEngine* eng, uint32_t id)
+{
+    const WfBind b = eng->binds[id];
+    return BUSTER_UNLIKELY(eng->has_overloads) && wf_bind_sym_kind(b) == WF_SYM_FUNC && (wf_bind_fn_is_overload(b) || wf_ov_is_unavailable_cold(eng, id));
+}
+
+// The function that the overloaded name at token P means, where no `(` is behind it: `(f)(x)` and `(&f)(x)` are calls all the same.
+BUSTER_WF_COLD
+static uint32_t wf_type_overloaded_name_cold(WfEngine* eng, uint32_t p)
+{
+    const uint32_t id = eng->tile->data[p];
+    const uint32_t lparen = wf_ov_paren_call_lparen_cold(eng, p, eng->tile->count);
+    uint32_t found = 0u;
+    if (lparen != 0u)
+    {
+        found = wf_ov_resolve_direct_call_cold(eng, id, lparen, eng->tile->count);
+    }
+    else if (!wf_bind_fn_is_overload(eng->binds[id]))
+    {
+        (void)wf_ov_resolve_addr_cold(eng, id, (WfType){ 0u, 0u }); // fails
+    }
+    return found != 0u ? found : id;
+}
+
+// The name at token P.
+static inline WfExprInfo wf_type_name(WfEngine* eng, const WfTypeWalk* tw, uint32_t p)
+{
+    uint32_t id = eng->tile->data[p];
+    if (BUSTER_UNLIKELY(wf_type_is_overloaded(eng, id)))
+    {
+        id = wf_type_overloaded_name_cold(eng, p);
+    }
+    return wf_expr_name_cold(eng, id, tw->aligned);
+}
+
+// ---------------------------------------------------------------------------
 // Calls
 // ---------------------------------------------------------------------------
 
@@ -64,7 +124,7 @@ static uint32_t wf_type_args_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t lparen
     bool more = kinds[p] != WF_TOK_RPAREN;
     while (more)
     {
-        (void)wf_type_walk_expr(eng, tw, p, 0u);
+        (void)wf_type_walk_expr(eng, tw, p, 0u); // which of an overloaded name's functions it is, the parameter says
         p = tw->next;
         more = kinds[p] == WF_TOK_COMMA && !eng->failed;
         p += more ? 1u : 0u;
@@ -98,7 +158,7 @@ static WfExprInfo wf_type_builtin_cold(WfEngine* eng, WfTypeWalk* tw, const WfBu
             }
             else
             {
-                const WfExprInfo arg = wf_expr_value(wf_expr_convert(eng, wf_type_walk_expr(eng, tw, p, 0u)).type);
+                const WfExprInfo arg = wf_expr_value(wf_expr_convert(eng, wf_type_walk_value(eng, tw, p, 0u)).type);
                 first = i == 0u ? arg : first;
                 wf_builtin_check_arg_cold(eng, sig, i, arg.type, first.type.word);
                 wf_expect(eng, tw->next == (i + 1u < args ? wf_find_comma(kinds, p, end) : end), tw->next);
@@ -118,7 +178,7 @@ static WfExprInfo wf_type_atomic_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t p,
     WfExprInfo result = wf_expr_value(ret == WF_AB_RET_BOOL ? wf_type_int(WF_RANK_BOOL, false) : wf_type_make(wf_ty_void(), 0u));
     if (ret == WF_AB_RET_OBJECT && !eng->failed)
     {
-        const WfExprInfo pointer = wf_expr_convert(eng, wf_type_walk_expr(eng, tw, p + 2u, 0u));
+        const WfExprInfo pointer = wf_expr_convert(eng, wf_type_walk_value(eng, tw, p + 2u, 0u));
         result = wf_expr_convert(eng, wf_expr_prefix_cold(eng, BUSTER_WF_TYPE_DEREF, pointer, pointer.type));
     }
     return result;
@@ -196,6 +256,27 @@ static WfExprInfo wf_type_builtin_name_cold(WfEngine* eng, WfTypeWalk* tw, uint3
     return x;
 }
 
+// The call of the function ID whose `(` is at *P_IO. *P_IO gets the token behind its `)`.
+BUSTER_WF_COLD
+static WfExprInfo wf_type_call_of_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t id, uint32_t* p_io)
+{
+    const uint32_t lparen = *p_io;
+    if (BUSTER_UNLIKELY(wf_type_is_overloaded(eng, id)))
+    {
+        // The arguments say which one it is, and have been read then.
+        *p_io = wf_group_end(eng->tile->kind, lparen, tw->limit);
+        const uint32_t found = wf_ov_resolve_direct_call_cold(eng, id, lparen, *p_io);
+        id = found != 0u ? found : id;
+    }
+    else
+    {
+        *p_io = wf_type_args_cold(eng, tw, lparen);
+    }
+    // Its prototype need not be read for its result.
+    wf_check_half_float_fn(eng, id);
+    return wf_expr_value(wf_type_plain(eng, wf_type_make(wf_val_type(eng->binds[id]), wf_ident_code(eng, id))));
+}
+
 // The name at *P_IO in front of a `(`: a call, or a name whose call is a postfix operator.
 BUSTER_WF_COLD
 static WfExprInfo wf_type_call_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t* p_io)
@@ -206,10 +287,8 @@ static WfExprInfo wf_type_call_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t* p_i
     WfExprInfo x;
     if (BUSTER_LIKELY(wf_bind_sym_kind(b) == WF_SYM_FUNC))
     {
-        // Its prototype need not be read for its result.
-        wf_check_half_float_fn(eng, id);
-        x = wf_expr_value(wf_type_plain(eng, wf_type_make(wf_val_type(b), wf_ident_code(eng, id))));
-        *p_io = wf_type_args_cold(eng, tw, p + 1u);
+        *p_io = p + 1u;
+        x = wf_type_call_of_cold(eng, tw, id, p_io);
     }
     else if (b != 0u)
     {
@@ -270,7 +349,7 @@ static WfExprInfo wf_type_generic_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t* 
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t close = wf_group_end(kinds, *p_io + 1u, tw->limit);
-    const WfType control = wf_type_value(eng, wf_type_walk_expr(eng, tw, *p_io + 2u, 0u).type);
+    const WfType control = wf_type_value(eng, wf_type_walk_value(eng, tw, *p_io + 2u, 0u).type);
     const uint32_t end = tw->next;
     const bool listed = kinds[end] == WF_TOK_COMMA;
     WfExprInfo x = wf_type_int_value();
@@ -391,7 +470,7 @@ static WfExprInfo wf_type_block_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t* p_
     WfExprInfo x = wf_expr_value(wf_type_make(wf_ty_void(), 0u));
     if (last < end)
     {
-        x = wf_expr_convert(eng, wf_type_walk_expr(eng, tw, last, BUSTER_WF_EXPR_UNUSED));
+        x = wf_expr_convert(eng, wf_type_walk_value(eng, tw, last, BUSTER_WF_EXPR_UNUSED));
         x.bit_width = 0u; // it keeps no width
         wf_expect(eng, tw->next == end, tw->next);
     }
@@ -485,7 +564,13 @@ static WfExprInfo wf_type_postfix_cold(WfEngine* eng, WfTypeWalk* tw, WfExprInfo
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t p = *p_io;
     const uint8_t k = kinds[p];
-    if (k == WF_TOK_DOT || k == WF_TOK_ARROW)
+    const bool calls = k == WF_TOK_LPAREN && x.type.word == BUSTER_WF_TY_OV_SENTINEL;
+    x = calls ? x : wf_type_settled(eng, x);
+    if (BUSTER_UNLIKELY(calls))
+    {
+        x = wf_type_call_of_cold(eng, tw, x.type.code, p_io);
+    }
+    else if (k == WF_TOK_DOT || k == WF_TOK_ARROW)
     {
         const bool arrow = k == WF_TOK_ARROW;
         const bool points = (x.type.word & BUSTER_WF_TY_PTR_MASK) != 0u && !wf_ty_is_fnptr(x.type.word);
@@ -504,7 +589,7 @@ static WfExprInfo wf_type_postfix_cold(WfEngine* eng, WfTypeWalk* tw, WfExprInfo
     else if (k == WF_TOK_LBRACKET)
     {
         const bool number = kinds[p + 1u] == WF_TOK_INT && kinds[p + 2u] == WF_TOK_RBRACKET;
-        const WfExprInfo index = number ? wf_type_int_value() : wf_type_walk_expr(eng, tw, p + 1u, BUSTER_WF_EXPR_UNUSED);
+        const WfExprInfo index = number ? wf_type_int_value() : wf_type_walk_value(eng, tw, p + 1u, BUSTER_WF_EXPR_UNUSED);
         const uint32_t end = number ? p + 2u : tw->next;
         const bool closed = kinds[end] == WF_TOK_RBRACKET;
         wf_expect(eng, closed, end);
@@ -530,7 +615,9 @@ static WfExprInfo wf_type_postfix_cold(WfEngine* eng, WfTypeWalk* tw, WfExprInfo
 BUSTER_WF_COLD
 static WfExprInfo wf_type_binary_cold(WfEngine* eng, uint8_t tok, WfExprInfo a, WfExprInfo b)
 {
-    WfExprInfo x = wf_expr_convert(eng, a);
+    WfExprInfo x = wf_expr_convert(eng, wf_type_settled(eng, a));
+    const bool chooses = tok == WF_TOK_ASSIGN && b.type.word == BUSTER_WF_TY_OV_SENTINEL;
+    b = BUSTER_UNLIKELY(chooses) ? wf_type_settled_cold(eng, b, x.type) : wf_type_settled(eng, b);
     if (tok >= WF_TOK_ASSIGN && tok <= WF_TOK_SHR_ASSIGN)
     {
         // An assignment has the value of its left operand, and keeps the width of a bit-field.
@@ -583,6 +670,7 @@ static bool wf_type_sc_push_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t* p_io, 
 {
     const uint32_t kind = push_op & 7u;
     const uint32_t otop = *otop_io;
+    x = wf_type_settled(eng, x);
     uint32_t d_osp = *d_osp_io;
     uint32_t vsp = *vsp_io;
     bool pushed = true;
@@ -639,6 +727,7 @@ static WfExprInfo wf_type_sc_reduce_cold(WfEngine* eng, uint32_t op, const WfExp
     const uint32_t kind = op & 7u;
     *vsp_io -= *vsp_io != 0u ? 1u : 0u;
     const WfExprInfo first = vals[*vsp_io];
+    x = wf_type_settled(eng, x);
     if (kind == 5u)
     {
         x = wf_expr_convert(eng, x);
@@ -695,7 +784,7 @@ static WfExprInfo wf_type_ask_cold(WfEngine* eng, uint32_t p, uint32_t limit, ui
         const bool was_aligned = tw->aligned;
         tw->limit = limit;
         tw->aligned = aligned;
-        x = wf_type_walk_expr(eng, tw, p, how >= BUSTER_WF_ASKS_RANGE ? BUSTER_WF_EXPR_UNUSED : BUSTER_WF_TYPE_UNARY);
+        x = wf_type_walk_value(eng, tw, p, how >= BUSTER_WF_ASKS_RANGE ? BUSTER_WF_EXPR_UNUSED : BUSTER_WF_TYPE_UNARY);
         *next = tw->next;
         tw->limit = was_limit;
         tw->aligned = was_aligned;
