@@ -6121,6 +6121,8 @@ static uint32_t wf_open_nested_cold(
     return body;
 }
 
+#include <buster/compiler/lower_items.c>
+
 // Puts the members from P on into FR's record as long as each is a plain one, as nearly all are: a typedef, a keyword or a structure's tag, `*`s, a
 // name and `;`. Returns where the first other one starts, or the body's `}`. For a record that isn't packed: a plain member then goes where its type's
 // alignment says.
@@ -35887,8 +35889,6 @@ static uint32_t wf_parse_fn_params_cold(
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
-    const uint32_t* const datas = tile->data;
-    const WfBind* const binds = eng->binds;
     uint32_t* const dst_pids = io->dst_pids;
     uint32_t* const dst_ptys = io->dst_ptys;
 
@@ -35902,6 +35902,45 @@ static uint32_t wf_parse_fn_params_cold(
     const uint32_t first = p;
     for (;;)
     {
+        WfItems items;
+        items.count = 0u;
+        if (BUSTER_LIKELY(nparams + BUSTER_WF_ITEMS <= BUSTER_WF_MAX_PARAMS))
+        {
+            wf_items_read(eng, p, WF_TOK_COMMA, WF_TOK_RPAREN, &items);
+        }
+        if (BUSTER_LIKELY(items.count != 0u))
+        {
+            // The lanes behind the last item are written too, and the next batch or nothing reads them.
+            const WfLanes type = items.type;
+            _mm256_storeu_si256((__m256i*)(void*)(dst_pids + nparams), (__m256i)items.name);
+            _mm256_storeu_si256((__m256i*)(void*)(dst_ptys + nparams), (__m256i)type);
+            const uint32_t read = _bzhi_u32(0xffu, items.count);
+            const WfLanes no_pointer = (WfLanes)((type & BUSTER_WF_TY_PTR_MASK) == 0u);
+            const WfLanes wide = (WfLanes)((type & 3u) == 3u);
+            const WfLanes special = no_pointer & (wide | (type & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)));
+            const WfLanes recorded = no_pointer & (type ^ 2u);
+            has_special_param = has_special_param || ((uint32_t)_mm256_test_epi32_mask((__m256i)special, (__m256i)special) & read) != 0u;
+            record_sig = record_sig || ((uint32_t)_mm256_test_epi32_mask((__m256i)recorded, (__m256i)recorded) & read) != 0u;
+            p64_mask |= _bzhi_u32(((uint32_t)_mm256_movepi32_mask((__m256i)wide) & read) << (nparams < 6u ? nparams : 31u), 6u);
+            if (BUSTER_UNLIKELY(eng->has_half_float_typedef))
+            {
+                for (uint32_t i = nparams; i < nparams + items.count; i += 1u)
+                {
+                    if (wf_ty_hf_kind(eng, dst_ptys[i]) != 0u)
+                    {
+                        record_sig = true;
+                        has_special_param = true;
+                    }
+                }
+            }
+            nparams += items.count;
+            p = items.next;
+            if (BUSTER_LIKELY(kinds[p - 1u] == WF_TOK_RPAREN))
+            {
+                break;
+            }
+            continue;
+        }
         const uint8_t pk0 = kinds[p];
         if (pk0 == WF_TOK_RPAREN)
         {
@@ -35945,127 +35984,6 @@ static uint32_t wf_parse_fn_params_cold(
         {
             break;
         }
-
-        // Unified fast path: `[const] (prim | unsigned prim | typedef | known struct/union) [const] [*|const|restrict|volatile]* [name] (, | ))`
-        uint32_t q = (pk0 == WF_TOK_KW_CONST) ? (p + 1u) : p;
-        const uint8_t bk = kinds[q];
-        uint32_t pty = 0u;
-        WfTypeCode pex = q != p ? BUSTER_WF_TYPE_CONST : 0u;
-        bool f_ok = false;
-        if (bk == WF_TOK_IDENT)
-        {
-            const WfBind tb = binds[datas[q]];
-            if (BUSTER_LIKELY(wf_bind_sym_kind(tb) == WF_SYM_TYPEDEF))
-            {
-                pty = wf_val_type(tb);
-                // Without a branch on `const`, which half of the parameters have.
-                const WfTypeCode named = wf_ident_code(eng, datas[q]);
-                const bool in_place = (named & BUSTER_WF_TYPE_ROW) == 0u && !wf_ty_is_fn_type(pty);
-                pex = BUSTER_LIKELY(in_place) || pex == 0u ? named | pex : (WfTypeCode)(wf_type_qualify_cold(eng, pty, named, pex) >> 32u);
-                q += 1u;
-                f_ok = true;
-            }
-        }
-        else if ((uint32_t)(bk - WF_TOK_KW_VOID) <= BUSTER_WF_LAST_PLAIN_KW || bk == WF_TOK_KW_DOUBLE || bk == WF_TOK_KW_FLOAT || bk == WF_TOK_KW_BOOL)
-        {
-            static const uint32_t wf_fp_prim5[5] = {
-                BUSTER_WF_TY_VOID, 0u, 1u, 2u, 3u,
-            };
-            if (bk <= WF_TOK_KW_LONG)
-            {
-                pty = wf_fp_prim5[bk - WF_TOK_KW_VOID];
-            }
-            else if (bk == WF_TOK_KW_DOUBLE)
-            {
-                pty = wf_ty_float(true);
-            }
-            else if (bk == WF_TOK_KW_FLOAT)
-            {
-                pty = wf_ty_float(false);
-            }
-            else
-            {
-                pty = wf_ty_bool();
-            }
-            q += 1u;
-            f_ok = true;
-        }
-        else if (bk == WF_TOK_KW_UNSIGNED && (uint32_t)(kinds[q + 1u] - WF_TOK_KW_CHAR) < BUSTER_WF_LAST_PLAIN_KW)
-        {
-            pty = wf_ty_scalar((uint32_t)(kinds[q + 1u] - WF_TOK_KW_CHAR), true);
-            q += 2u;
-            f_ok = true;
-        }
-        else if ((bk == WF_TOK_KW_STRUCT || bk == WF_TOK_KW_UNION) && kinds[q + 1u] == WF_TOK_IDENT)
-        {
-            const uint32_t sid = eng->tag_struct_id[datas[q + 1u]];
-            if (sid != 0u)
-            {
-                pty = BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);
-                q += 2u;
-                f_ok = true;
-            }
-        }
-
-        if (BUSTER_LIKELY(f_ok))
-        {
-            while (kinds[q] == WF_TOK_STAR || kinds[q] == WF_TOK_KW_CONST ||
-                   kinds[q] == WF_TOK_KW_RESTRICT || kinds[q] == WF_TOK_KW_VOLATILE)
-            {
-                const WfType read = wf_type_read(eng, wf_type_make(pty, pex), kinds[q]);
-                pty = read.word;
-                pex = read.code;
-                q += 1u;
-            }
-            const bool named = (kinds[q] == WF_TOK_IDENT);
-            const uint32_t end = named ? (q + 1u) : q;
-            const uint8_t sep = kinds[end];
-            if (BUSTER_LIKELY((sep == WF_TOK_COMMA || sep == WF_TOK_RPAREN) && pty != wf_ty_void()))
-            {
-                if (BUSTER_UNLIKELY((pty & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_fn_type(pty)))
-                {
-                    const WfType adjusted = wf_type_parameter(eng, wf_type_make(pty, pex));
-                    pty = adjusted.word;
-                    pex = adjusted.code;
-                }
-                const bool is_ptr = (pty & BUSTER_WF_TY_PTR_MASK) != 0u;
-                if (!is_ptr && pty != wf_ty_scalar(2u, false))
-                {
-                    record_sig = true;
-                    if (wf_ty_is_float(pty) || wf_ty_is_bool(pty) || wf_ty_is_i128(pty) || wf_ty_is_ldouble(pty) ||
-                        (pty & BUSTER_WF_TY_STRUCT) != 0u || wf_ty_size_log2(pty) == 3u)
-                    {
-                        has_special_param = true;
-                    }
-                }
-                if (BUSTER_UNLIKELY(eng->has_half_float_typedef && wf_ty_hf_kind(eng, pty) != 0u))
-                {
-                    record_sig = true;
-                    has_special_param = true;
-                }
-                if (BUSTER_LIKELY(nparams < BUSTER_WF_MAX_PARAMS))
-                {
-                    dst_pids[nparams] = wf_param_pack(named ? datas[q] : 0u, pex);
-                    dst_ptys[nparams] = pty;
-                    if (nparams < 6u && wf_ty_size_log2(pty) == 3u)
-                    {
-                        p64_mask |= UINT32_C(1) << nparams;
-                    }
-                    nparams += 1u;
-                }
-                else
-                {
-                    wf_fail_cold(eng, "function parameter count exceeds BUSTER_WF_MAX_PARAMS");
-                }
-                p = end + 1u;
-                if (sep == WF_TOK_COMMA)
-                {
-                    continue;
-                }
-                break;
-            }
-        }
-
         p = wf_parse_fn_param_slow_cold(eng, first, p, count, dst_pids, dst_ptys, &nparams, &p64_mask, &has_special_param, &record_sig, io);
         if (BUSTER_UNLIKELY(p >= count))
         {
