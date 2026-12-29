@@ -32,6 +32,8 @@ BUSTER_WF_PRESERVE_FE_COLD static void wf_materialize_baked_pp_cold(WfEngine* en
 static uint32_t wf_test_short_write;
 // Test hook: --short-read N has no read of an input give more than N bytes.
 static uint32_t wf_test_short_read;
+// Test hook: with --no-text-memory a text with trigraphs, or one whose splices have to move, isn't made writable, so a mapped one stays read-only.
+static bool wf_test_no_text_memory;
 #endif
 
 #include <buster/compiler/memory.c>

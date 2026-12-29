@@ -1563,16 +1563,28 @@ static inline bool wf_newline_escaped(const uint8_t* src, uint64_t floor, uint64
 }
 
 // Lets the current file's text be rewritten in place from `at` on. A big file is mapped read-only, a header (wf_pp_load_header_cold) as well as
-// the unit itself, and only the pages written get a copy (MAP_PRIVATE).
+// the unit itself, and only the pages written get a copy (MAP_PRIVATE). False if there is no memory for that: the compile has failed then, and the
+// text has to stay as it is.
 BUSTER_WF_PRESERVE_FE_COLD
-static void wf_src_make_writable_cold(WfEngine* eng, uint64_t at)
+static bool wf_src_make_writable_cold(WfEngine* eng, uint64_t at)
 {
+    bool writable = true;
     if (eng->inc_depth == 0u ? eng->src_mapped_len != 0u : eng->cur_src_start >= eng->src_map_limit)
     {
         const uintptr_t lo = (uintptr_t)(eng->src + at) & ~(uintptr_t)4095u;
         const uintptr_t hi = ((uintptr_t)(eng->src + eng->cur_src_end) + 4095u) & ~(uintptr_t)4095u;
-        (void)wf_sys_mprotect((void*)lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE);
+#if BUSTER_WF_ENABLE_TRACE
+        const bool ask = !wf_test_no_text_memory;
+#else
+        const bool ask = true;
+#endif
+        writable = ask && wf_sys_mprotect((void*)lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE) == 0;
+        if (!writable)
+        {
+            wf_fail_cold(eng, "no memory to rewrite the splices in");
+        }
     }
+    return writable;
 }
 
 // Checks the text up to the end of the logical line at `at`, for the functions that move splices to it.
@@ -2092,15 +2104,15 @@ static bool wf_comment_spliced_open_cold(WfEngine* eng, uint64_t slash, uint64_t
 // the line's end in place, where they part no tokens, so that every reader finds a backslash right before its newline.
 // The line keeps its length and the order of its newlines and tokens.
 BUSTER_WF_PRESERVE_TAIL_COLD
-static void wf_blank_splices_move_cold(WfEngine* eng, uint64_t at)
+static bool wf_blank_splices_move_cold(WfEngine* eng, uint64_t at)
 {
     wf_cr_check_line_cold(eng, at);
     uint8_t* const src = eng->src;
     const uint64_t len = (uint64_t)eng->cur_src_end;
-    wf_src_make_writable_cold(eng, at);
+    const bool writable = wf_src_make_writable_cold(eng, at);
     uint64_t r = at;
     uint64_t w = at;
-    while (r < len && src[r] != '\n')
+    while (writable && r < len && src[r] != '\n')
     {
         const uint32_t k = wf_spl_len(src, r, len);
         if (k != 0u)
@@ -2119,17 +2131,21 @@ static void wf_blank_splices_move_cold(WfEngine* eng, uint64_t at)
             r += 1u;
         }
     }
-    const bool cr = r < len && w > at && src[w - 1u] == '\r';
-    w -= cr ? 1u : 0u;
-    memset(src + w, ' ', r - (cr ? 1u : 0u) - w);
-    if (cr)
+    if (writable)
     {
-        src[r - 1u] = '\r';
+        const bool cr = r < len && w > at && src[w - 1u] == '\r';
+        w -= cr ? 1u : 0u;
+        memset(src + w, ' ', r - (cr ? 1u : 0u) - w);
+        if (cr)
+        {
+            src[r - 1u] = '\r';
+        }
     }
+    return writable;
 }
 
 // The physical line that starts at `line`, behind a newline that may be escaped: where it starts once its splice has no
-// blanks, or 0 if the newline isn't escaped.
+// blanks, or 0 if the newline isn't escaped, or if the blanks can't be moved.
 BUSTER_WF_PRESERVE_TAIL_COLD
 static uint64_t wf_blank_splice_cold(WfEngine* eng, uint64_t line)
 {
@@ -2143,11 +2159,8 @@ static uint64_t wf_blank_splice_cold(WfEngine* eng, uint64_t line)
         {
             at -= 1u;
         }
-        if (blank)
-        {
-            wf_blank_splices_move_cold(eng, at);
-        }
-        result = at + (src[at + 1u] == '\r' ? 3u : 2u);
+        const bool moved = !blank || wf_blank_splices_move_cold(eng, at);
+        result = moved ? at + (src[at + 1u] == '\r' ? 3u : 2u) : 0u;
     }
     return result;
 }
@@ -2182,7 +2195,7 @@ static uint64_t wf_directive_literal_cold(WfEngine* eng, uint64_t p, uint64_t le
         blank = k > 3u || (k == 3u && src[q + 1u] != '\r');
         if (blank)
         {
-            wf_blank_splices_move_cold(eng, q);
+            (void)wf_blank_splices_move_cold(eng, q);
             end = wf_spl_literal(src, p, len).end;
         }
     }
@@ -2652,8 +2665,8 @@ static uint64_t wf_skip_dir_line_end_fast(WfEngine* eng, uint64_t p, uint64_t le
 }
 
 // Moves every splice in [ps, pe) to the range's end, or to its front when `front`, keeping the other bytes in order;
-// blanks inside the splices stay in the first one moved, so that they part no tokens. Returns whether there was one. The first move of a rewrite makes
-// a read-only mapped source writable (MAP_PRIVATE: the page is copied).
+// blanks inside the splices stay in the first one moved, so that they part no tokens. Returns whether it moved any. The first move of a rewrite makes
+// a read-only mapped source writable (MAP_PRIVATE: the page is copied); if that fails, so has the compile, and nothing moves.
 static bool wf_spl_compact(WfEngine* eng, uint64_t ps, uint64_t pe, bool front, bool* io_writable)
 {
     uint8_t* const src = eng->src;
@@ -2665,13 +2678,13 @@ static bool wf_spl_compact(WfEngine* eng, uint64_t ps, uint64_t pe, bool front, 
         found = wf_spl_len(src, r, len);
         r += 1u;
     }
+    if (found != 0u && !*io_writable)
+    {
+        *io_writable = wf_src_make_writable_cold(eng, ps);
+        found = *io_writable ? found : 0u;
+    }
     if (found != 0u)
     {
-        if (!*io_writable)
-        {
-            wf_src_make_writable_cold(eng, ps);
-        }
-        *io_writable = true;
         uint64_t w = ps;
         uint32_t lf = 0u;
         uint32_t crlf = 0u;
@@ -7515,10 +7528,13 @@ static uint64_t wf_lex_percent_cold(WfEngine* eng, uint64_t pos)
     const uint32_t n = tile->count;
     if (c1 == ':' && wf_hash_starts_line(eng, pos))
     {
-        wf_src_make_writable_cold(eng, pos);
-        src[pos] = '#';
-        src[pos + 1u] = ' ';
-        next = wf_handle_directive(eng, pos);
+        next = pos + 2u;
+        if (wf_src_make_writable_cold(eng, pos))
+        {
+            src[pos] = '#';
+            src[pos + 1u] = ' ';
+            next = wf_handle_directive(eng, pos);
+        }
     }
     else if (n > 0u && tile->kind[n - 1u] == WF_TOK_LT && (uint64_t)tile->data[n - 1u] + 1u == pos && tile->tok_len[n - 1u] == 1u)
     {
@@ -7565,8 +7581,8 @@ static uint64_t wf_lex_stray_cold(WfEngine* eng, uint64_t pos)
     const bool splice = wf_spl_len(src, pos, len) != 0u;
     if (splice)
     {
-        // A splice with blanks (#5980): without them the lexer reads it as any other.
-        wf_blank_splices_move_cold(eng, pos);
+        // A splice with blanks (#5980): without them the lexer reads it as any other. Where they can't be moved, the compile has failed.
+        (void)wf_blank_splices_move_cold(eng, pos);
     }
     else
     {
