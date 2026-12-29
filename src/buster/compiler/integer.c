@@ -53,16 +53,30 @@ static WfIntOutcome wf_int_shift(bool left, __int128 a, __int128 b, uint32_t bit
     return out_of_range || lost ? WF_INT_OVERFLOWS : WF_INT_FITS;
 }
 
+// The quotient or the remainder of two int64_t. True if there is none.
+static inline bool wf_int_divide64(int64_t a, int64_t b, bool remainder, int64_t* out)
+{
+    const bool none = b == 0 || (b == -1 && a == INT64_MIN);
+    const int64_t divisor = none ? 1 : b;
+    *out = remainder ? a % divisor : a / divisor;
+    return none;
+}
+
+// a shifted by b. True where b or a is negative, where b is more than 62, or if a bit is lost to the left.
+static inline bool wf_int_shift64(int64_t a, int64_t b, bool left, int64_t* out)
+{
+    const bool none = b < 0 || b > 62 || a < 0 || (left && a > (INT64_MAX >> (b & 63)));
+    const uint32_t count = none ? 0u : (uint32_t)b;
+    *out = none ? 0 : (left ? a << count : a >> count);
+    return none;
+}
+
 // The operator OP, a token from `|` to `%`, on two int64_t, as nearly every operator of a #if has them. False for what needs a closer look: an
-// overflow, a division by zero, a shift by less than 0 or more than 62 or of a negative number.
+// overflow, a division by zero, a shift as in wf_int_shift64.
 static inline bool wf_int_signed64(uint8_t op, int64_t a, int64_t b, int64_t* out)
 {
-    const bool divides = b != 0 && !(b == -1 && a == INT64_MIN);
-    const bool shifts = b >= 0 && b < 63 && a >= 0;
-    const bool grows = shifts && a <= (INT64_MAX >> b);
-    const bool divided = op == WF_TOK_SLASH || op == WF_TOK_PERCENT;
     int64_t value = 0;
-    bool over = divided ? !divides : (op == WF_TOK_SHL ? !grows : op == WF_TOK_SHR && !shifts);
+    bool over = false;
     switch (op)
     {
         case WF_TOK_BITOR: value = a | b; break;
@@ -74,13 +88,13 @@ static inline bool wf_int_signed64(uint8_t op, int64_t a, int64_t b, int64_t* ou
         case WF_TOK_LE: value = a <= b; break;
         case WF_TOK_GT: value = a > b; break;
         case WF_TOK_GE: value = a >= b; break;
-        case WF_TOK_SHL: value = grows ? a << b : 0; break;
-        case WF_TOK_SHR: value = shifts ? a >> b : 0; break;
+        case WF_TOK_SHL: over = wf_int_shift64(a, b, true, &value); break;
+        case WF_TOK_SHR: over = wf_int_shift64(a, b, false, &value); break;
         case WF_TOK_PLUS: over = __builtin_add_overflow(a, b, &value); break;
         case WF_TOK_MINUS: over = __builtin_sub_overflow(a, b, &value); break;
         case WF_TOK_STAR: over = __builtin_mul_overflow(a, b, &value); break;
-        case WF_TOK_SLASH: value = divides ? a / b : 0; break;
-        case WF_TOK_PERCENT: value = divides ? a % b : 0; break;
+        case WF_TOK_SLASH: over = wf_int_divide64(a, b, false, &value); break;
+        case WF_TOK_PERCENT: over = wf_int_divide64(a, b, true, &value); break;
         default: over = true; break;
     }
     *out = value;

@@ -14836,7 +14836,7 @@ static bool wf_pp_if_query_fail_cold(WfEngine* eng)
 BUSTER_WF_COLD_END
 static bool wf_pp_if_unknown_query(const WfEngine* eng, uint32_t id)
 {
-    const uint32_t query = id < BUSTER_WF_MAX_IDENTS ? wf_if_query_cold(wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id]) : UINT32_MAX;
+    const uint32_t query = id < BUSTER_WF_MAX_IDENTS ? wf_if_query(wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id]) : UINT32_MAX;
     return query != UINT32_MAX && query >= BUSTER_WF_IF_QUERIES;
 }
 #endif
@@ -16707,56 +16707,6 @@ static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t 
     return id < BUSTER_WF_MAX_IDENTS && ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u;
 }
 
-#if !BUSTER_WF_CXX
-// The query that the call of the len bytes at name asks, or UINT32_MAX: the one of that name, or one that a macro stands for whose text is the query
-// with its parameter, as glibc's `__glibc_has_attribute(attr)` is `__has_attribute (attr)`. An argument in <> could have macros in it.
-BUSTER_WF_COLD
-static uint32_t wf_pp_if_query_of_cold(WfEngine* eng, const uint8_t* name, uint32_t len)
-{
-    uint32_t query = wf_if_query_cold(name, len);
-    const uint32_t id = wf_pp_if_lookup(eng, name, len);
-    if (id < BUSTER_WF_MAX_IDENTS && ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u)
-    {
-        const WfMacro* const m = wf_pp_get_macro(eng, wf_mid_of(eng, id));
-        const uint8_t* const kinds = eng->pp_tok_kind + m->tok_start;
-        const uint32_t named = eng->pp_tok_data[m->tok_start];
-        const bool one = m->mac_kind == WF_MAC_FUNC && (m->flags & BUSTER_WF_MAC_VARIADIC) == 0u && m->param_count == 1u && m->tok_count == 4u;
-        const bool stands = one && kinds[0] == WF_TOK_IDENT && kinds[1] == WF_TOK_LPAREN && kinds[2] == WF_TOK_PP_PARAM && kinds[3] == WF_TOK_RPAREN &&
-                            (eng->pp_tok_flags[m->tok_start + 2u] & (BUSTER_WF_PP_PARAM_STR | BUSTER_WF_PP_PARAM_RAW)) == 0u;
-        const uint8_t* const text = stands ? wf_ident_ptr(eng, named) : name;
-        const uint32_t text_len = stands ? (uint32_t)eng->ident_str_len[named] : 0u;
-        query = stands && !wf_pp_if_name_is_macro(eng, text, text_len) ? wf_if_query_cold(text, text_len) : UINT32_MAX;
-        query = query >= 2u ? query : UINT32_MAX;
-    }
-    return query;
-}
-
-// The answer to the query that stands at s[at] in a #if, such as `__has_feature(modules)`, and where it ends.
-BUSTER_WF_COLD
-static bool wf_pp_if_query_value_cold(WfEngine* eng, const uint8_t* s, uint32_t at, uint32_t n, uint32_t* end, int64_t* out)
-{
-    const uint32_t ids[BUSTER_WF_IF_QUERIES] = {
-        eng->has_include_id, eng->has_include_next_id, eng->has_feature_id, eng->has_extension_id, eng->has_attribute_id, eng->has_builtin_id,
-    };
-    const uint32_t name_end = wf_name_end_padded(s, at, n);
-    const uint32_t query = wf_pp_if_query_of_cold(eng, s + at, name_end - at);
-    const uint32_t behind = query != UINT32_MAX ? wf_if_query_end(eng, s, name_end, n, query) : 0u;
-    if (behind != 0u)
-    {
-        *out = 0;
-        *end = behind;
-        if (query < BUSTER_WF_IF_QUERIES)
-        {
-            const uint32_t open = wf_if_skip_ws(s, name_end, n) + 1u;
-            WfPpTok tokens[64];
-            const uint32_t count = wf_pp_lex_buffer_cold(eng, s + open, behind - 1u - open, (uint32_t)(s + open - eng->src), false, tokens, 64u);
-            *out = wf_pp_eval_has_query_cold(eng, ids[query], tokens, 0u, count);
-        }
-    }
-    return behind != 0u && !eng->failed;
-}
-#endif
-
 // Whether the function-like macro name takes args arguments and its body is operands and operators in turn, its parentheses closed,
 // with every parameter an operand, and no operator outside them that binds weaker than the `&&` or `||` before the call. Such a call
 // can be skipped like an operand, whatever its arguments' values (#5916). So can a query of its one parameter (glibc's
@@ -16825,7 +16775,7 @@ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t 
         const bool name_kind = k == WF_TOK_IDENT || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST);
         if (name_kind && i + 3u < m->tok_start + count && eng->pp_tok_kind[i + 1u] == WF_TOK_LPAREN)
         {
-            const uint32_t query = d < BUSTER_WF_MAX_IDENTS ? wf_if_query_cold(wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d]) : UINT32_MAX;
+            const uint32_t query = d < BUSTER_WF_MAX_IDENTS ? wf_if_query(wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d]) : UINT32_MAX;
             ok = want_operand && args == 1u && query >= 2u && query != UINT32_MAX && eng->pp_tok_kind[i + 2u] == WF_TOK_PP_PARAM &&
                  eng->pp_tok_kind[i + 3u] == WF_TOK_RPAREN && !wf_num_digit(last[0]) && !wf_pp_if_name_is_macro(eng, last, last_len) &&
                  !wf_pp_if_name_is_macro(eng, wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d]);
@@ -16943,10 +16893,12 @@ static inline __attribute__((always_inline)) bool wf_ifx_one(
             const bool single = m->mac_kind == WF_MAC_SINGLE && m->single_kind == WF_TOK_INT;
             const bool has_int = (m->flags & BUSTER_WF_MAC_HAS_INT) != 0u && m->mac_kind != WF_MAC_FUNC &&
                                  (m->mac_kind != WF_MAC_SINGLE || single);
-            ok = other != hidden && (single || has_int);
+            // Such as 201112L.
+            const bool wide = m->mac_kind == WF_MAC_SINGLE && m->single_kind == WF_TOK_INT64 && m->single_data < eng->i64_count && !wf_pp_if_unsigned(eng, m->single_data);
+            ok = other != hidden && (single || has_int || wide);
             if (ok)
             {
-                *value = has_int ? m->const_int_val : (int32_t)m->single_data;
+                *value = wide ? (int64_t)eng->i64_pool[m->single_data] : (has_int ? m->const_int_val : (int32_t)m->single_data);
             }
         }
     }
@@ -17034,127 +16986,147 @@ static bool wf_ifx_join(
     return ok;
 }
 
-// Resolve a single leaf against the current definition. Do not materialize
-// a macro, intern a name, issue a diagnostic or advance any stream here.
-static inline __attribute__((always_inline)) bool wf_ifx_cell(
-    WfEngine* eng, uint32_t mid, const uint32_t* args, uint32_t narg, uint32_t ti, WfPpVal* value)
+// How a call is evaluated.
+typedef enum WfIfCallKind
 {
-    const uint8_t kind = eng->pp_tok_kind[ti];
-    const uint32_t d = eng->pp_tok_data[ti];
-    bool ok = true;
-    WfPpVal v = { .v = 0 };
-    if (kind == WF_TOK_INT)
-    {
-        v.v = (int32_t)d;
-    }
-    else if (kind == WF_TOK_INT64)
-    {
-        ok = d < eng->i64_count;
-        if (ok)
-        {
-            v.v = (int64_t)eng->i64_pool[d];
-            v.uns = wf_pp_if_unsigned(eng, d);
-        }
-    }
-    else if (kind == WF_TOK_PP_PARAM)
-    {
-        ok = d < narg && (eng->pp_tok_flags[ti] & (BUSTER_WF_PP_PARAM_STR | BUSTER_WF_PP_PARAM_RAW)) == 0u;
-        if (ok)
-        {
-            v.v = args[d];
-        }
-    }
-    else
-    {
-        ok = d != 0u && wf_ifx_one(eng, mid, d, &v.v);
-    }
-    *value = v;
-    return ok;
-}
+    WF_IF_CALL_OTHER,   // by the general reader
+    WF_IF_CALL_NUMBERS, // numbers, parameters and names with an operator between each two, in parentheses: glibc's `__GNUC_PREREQ (4, 3)`
+    WF_IF_CALL_QUERY,   // a query with the parameter as its operand: `__glibc_has_attribute (x)`
+    WF_IF_CALL_NAME,    // a name that `##` makes: `__GLIBC_USE (X)`
+} WfIfCallKind;
 
-// Interpret the original replacement list directly. Each argument must be a
-// number and each name must expand to one number. With that proof, neither
-// substitution nor rescan can move a delimiter. No expanded tokens are needed.
-BUSTER_WF_WARM_FE
-static bool wf_ifx_scalar_call(
-    WfEngine* eng, uint32_t mid, uint32_t id, const uint8_t* src, uint32_t at, uint32_t end, uint32_t* after, int64_t* out)
+// Finds out how a call of macro mid, whose name is ident id, is evaluated.
+BUSTER_WF_COLD
+static void wf_pp_if_learn_call_cold(WfEngine* eng, uint32_t mid, uint32_t id, WfIfCall* call)
 {
     const WfMacro* const m = &eng->macros[mid];
-    const uint32_t na = m->param_count;
     const uint32_t n = m->tok_count;
-    bool ok = (m->flags & (BUSTER_WF_MAC_VARIADIC | BUSTER_WF_MAC_GNU_VA)) == 0u &&
-              n > 0u && n < 64u && na <= 16u && wf_ifx_plain_name(eng, id) && !wf_pp_if_notes_names(eng);
-    uint32_t args[16];
-    uint32_t p = at + 1u;
-    for (uint32_t j = 0u; ok && j < na; j += 1u)
+    const uint32_t text = m->tok_start;
+    const uint32_t params = m->param_count;
+    *call = (WfIfCall){ .mid = mid, .text = text, .bytes = n, .how = WF_IF_CALL_OTHER };
+    const bool plain = m->mac_kind == WF_MAC_FUNC && (m->flags & (BUSTER_WF_MAC_VARIADIC | BUSTER_WF_MAC_GNU_VA)) == 0u && n - 1u < 63u && params <= 16u && wf_ifx_plain_name(eng, id);
+    if (plain && (m->flags & BUSTER_WF_MAC_HAS_PASTE) != 0u)
     {
-        p = wf_if_ws_run_end(src, p, end);
-        const uint32_t start = p;
-        uint32_t d = 0u;
-        while (p < end && (uint8_t)(src[p] - '0') < 10u)
-        {
-            d = d * 10u + (uint32_t)(src[p++] - '0');
-        }
-        // A decimal integer representable as a positive int. An octal
-        // prefix, a suffix and long spellings use the general tokenizer.
-        ok = p > start && p - start <= 9u && (p == start + 1u || src[start] != '0');
-        args[j] = d;
-        p = wf_if_ws_run_end(src, p, end);
-        if (j + 1u < na)
-        {
-            ok = ok && p < end && src[p] == ',';
-            p += 1u;
-        }
+        call->how = WF_IF_CALL_NAME;
     }
-    if (ok)
-    {
-        p = wf_if_ws_run_end(src, p, end);
-        ok = p < end && src[p] == ')';
-    }
-    if (ok)
+    else if (plain)
     {
         const uint64_t all = _bzhi_u64(UINT64_MAX, n);
-        const __m512i k = _mm512_maskz_loadu_epi8(all, eng->pp_tok_kind + m->tok_start);
-        const uint64_t lp = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LPAREN));
-        const uint64_t rp = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_RPAREN));
-        const uint64_t ops = _mm512_cmple_epu8_mask(_mm512_sub_epi8(k, _mm512_set1_epi8(WF_TOK_LOR)),
-                                                     _mm512_set1_epi8(WF_TOK_PERCENT - WF_TOK_LOR));
-        uint64_t leaves = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_INT)) |
-                          _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_INT64)) |
-                          _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_IDENT)) |
-                          _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT)) |
-                          _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_PP_PARAM));
-        const uint32_t num = (uint32_t)__builtin_popcountll(ops);
-        uint64_t order = 0u;
-        uint64_t operators = 0u;
-        ok = (lp | rp | ops | leaves) == all && ((lp | ops) << 1 | 1u) == (lp | leaves) &&
-             __builtin_popcountll(lp) == __builtin_popcountll(rp) && num <= 7u &&
-             wf_ifx_order(k, lp, rp, ops, num, &order, &operators);
-        WfPpVal node[8];
-        for (uint32_t i = 0u; ok && i <= num; i += 1u)
+        const __m512i k = _mm512_maskz_loadu_epi8((__mmask64)all, eng->pp_tok_kind + text);
+        const uint64_t lp = (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LPAREN));
+        const uint64_t rp = (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_RPAREN));
+        const uint64_t ops = (uint64_t)_mm512_cmple_epu8_mask(_mm512_sub_epi8(k, _mm512_set1_epi8(WF_TOK_LOR)), _mm512_set1_epi8(WF_TOK_PERCENT - WF_TOK_LOR));
+        const uint64_t names = (uint64_t)(_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_IDENT)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT)));
+        const uint64_t numbers = (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_INT));
+        const uint64_t given = (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_PP_PARAM));
+        uint64_t operands = names | numbers | given;
+        const uint32_t count = (uint32_t)__builtin_popcountll(ops);
+        // Operands and operators in turn, with parentheses around every operator.
+        bool ok = (lp | rp | ops | operands) == all && ((lp | ops) << 1 | 1u) == (lp | operands) && __builtin_popcountll(lp) == __builtin_popcountll(rp) && count <= 7u &&
+                  wf_ifx_order(k, lp, rp, ops, count, &call->order, &call->operators);
+        for (uint32_t i = 0u; ok && i <= count; i += 1u)
         {
-            const uint32_t ti = m->tok_start + (uint32_t)__builtin_ctzll(leaves);
-            leaves &= leaves - 1u;
-            ok = wf_ifx_cell(eng, mid, args, na, ti, node + i);
+            const uint32_t at = text + (uint32_t)_tzcnt_u64(operands);
+            operands = _blsr_u64(operands);
+            const uint8_t kind = eng->pp_tok_kind[at];
+            call->kinds[i] = kind == WF_TOK_MACRO_IDENT ? (uint8_t)WF_TOK_IDENT : kind;
+            call->data[i] = eng->pp_tok_data[at];
+            ok = kind != WF_TOK_PP_PARAM || (call->data[i] < params && (eng->pp_tok_flags[at] & (BUSTER_WF_PP_PARAM_STR | BUSTER_WF_PP_PARAM_RAW)) == 0u);
+            ok = ok && (kind != WF_TOK_IDENT || call->data[i] != 0u);
         }
-        if (ok)
-        {
-            for (uint32_t i = 0u; i < num; i += 1u)
-            {
-                const uint32_t j = (uint32_t)order & 7u;
-                const uint32_t r = ((uint32_t)order >> 3) & 7u;
-                node[r] = wf_pp_binary((uint8_t)(operators >> (j * 8u)), node[j], node[r]);
-                order >>= 8;
-            }
-            ok = !node[num].uns && !node[num].by_zero;
-            if (ok)
-            {
-                *out = node[num].v;
-                *after = p + 1u;
-            }
-        }
+        const bool asks = n == 4u && params == 1u && names == 1u && lp == 2u && given == 4u && rp == 8u && (eng->pp_tok_flags[text + 2u] & (BUSTER_WF_PP_PARAM_STR | BUSTER_WF_PP_PARAM_RAW)) == 0u;
+        const uint32_t asked = asks ? eng->pp_tok_data[text] : 0u;
+        const bool named = asked != 0u && asked < BUSTER_WF_MAX_IDENTS && ((eng->is_macro_bits[asked >> 6] >> (asked & 63u)) & 1u) == 0u;
+        const uint32_t query = named ? wf_if_query(wf_ident_ptr(eng, asked), (uint32_t)eng->ident_str_len[asked]) : UINT32_MAX;
+        call->params = (uint8_t)params;
+        call->count = (uint8_t)count;
+        call->query = (uint8_t)query;
+        // An argument in <> could have macros in it, so a header is left to the general reader.
+        call->how = ok ? WF_IF_CALL_NUMBERS : (query >= 2u && query != UINT32_MAX ? WF_IF_CALL_QUERY : WF_IF_CALL_OTHER);
     }
-    return ok;
+}
+
+// How a call of macro mid, whose name is ident id, is evaluated.
+static inline const WfIfCall* wf_pp_if_call_of(WfEngine* eng, uint32_t mid, uint32_t id)
+{
+    if (eng->macros[mid].mac_kind == WF_MAC_LAZY)
+    {
+        wf_pp_materialize_macro_cold(eng, mid);
+    }
+    WfIfCall* const call = &eng->pp_if_calls[mid % BUSTER_WF_IF_CALLS];
+    if (BUSTER_UNLIKELY(call->mid != mid || call->text != eng->macros[mid].tok_start || call->bytes != eng->macros[mid].tok_count))
+    {
+        wf_pp_if_learn_call_cold(eng, mid, id, call);
+    }
+    return call;
+}
+
+// Evaluates a text of numbers with the arguments that start behind the parenthesis at s[open]. Each of them has to be a decimal number, and each name in
+// the text has to stand for one number, so nothing is expanded. Where the call ends, or 0. Without COUNTS only its form is looked at.
+BUSTER_WF_WARM_FE
+static uint32_t wf_pp_if_numbers(WfEngine* eng, const WfIfCall* call, const uint8_t* s, uint32_t open, uint32_t n, bool counts, int64_t* out)
+{
+    int64_t args[16];
+    int64_t values[8];
+    uint32_t p = open + 1u;
+    bool ok = call->params != 0u;
+    for (uint32_t i = 0u; ok && i < call->params; i += 1u)
+    {
+        p += s[p] == ' ' ? 1u : 0u;
+        const uint32_t start = p;
+        uint32_t value = 0u;
+        while ((uint8_t)(s[p] - '0') < 10u && p < start + 9u)
+        {
+            value = value * 10u + (uint32_t)(s[p] - '0');
+            p += 1u;
+        }
+        args[i] = value;
+        p += s[p] == ' ' ? 1u : 0u;
+        // A zero in front makes it octal; a longer number, a suffix, a name or a splice is the general reader's.
+        ok = p > start && (p == start + 1u || s[start] != '0') && s[p] == (i + 1u < call->params ? ',' : ')');
+        p += 1u;
+    }
+    for (uint32_t i = 0u; ok && i <= call->count; i += 1u)
+    {
+        const uint32_t data = call->data[i];
+        const bool named = call->kinds[i] == WF_TOK_IDENT;
+        values[i] = call->kinds[i] == WF_TOK_INT ? (int64_t)(int32_t)data : (named ? 0 : args[data]);
+        ok = !named || wf_ifx_one(eng, call->mid, data, &values[i]);
+    }
+    uint64_t order = call->order;
+    uint64_t operators = call->operators;
+    for (uint32_t i = 0u; ok && counts && i < call->count; i += 1u)
+    {
+        const uint32_t left = (uint32_t)order & 7u;
+        const uint32_t right = ((uint32_t)order >> 3) & 7u;
+        const uint8_t op = (uint8_t)(operators >> (left * 8u));
+        const int64_t a = values[left];
+        const int64_t b = values[right];
+        const bool logical = op == WF_TOK_LOR || op == WF_TOK_LAND;
+        values[right] = op == WF_TOK_LOR ? a != 0 || b != 0 : a != 0 && b != 0;
+        ok = logical || wf_int_signed64(op, a, b, &values[right]);
+        order >>= 8;
+    }
+    *out = ok && counts ? values[call->count] : 0;
+    return ok && p <= n ? p : 0u;
+}
+
+// The answer to a query, the one at QUERY in wf_if_query_names, whose operand stands behind s[open]. Where the call ends, or 0.
+BUSTER_WF_WARM_FE
+static uint32_t wf_pp_if_query_answer(WfEngine* eng, uint32_t query, const uint8_t* s, uint32_t open, uint32_t n, bool counts, int64_t* out)
+{
+    const uint32_t ids[BUSTER_WF_IF_QUERIES] = {
+        eng->has_include_id, eng->has_include_next_id, eng->has_feature_id, eng->has_extension_id, eng->has_attribute_id, eng->has_builtin_id,
+    };
+    const uint32_t end = wf_if_query_end(eng, s, open, n, query);
+    *out = 0;
+    if (end != 0u && counts && query < BUSTER_WF_IF_QUERIES)
+    {
+        WfPpTok tokens[64];
+        const uint32_t count = wf_pp_lex_buffer_cold(eng, s + open + 1u, end - 2u - open, (uint32_t)(s + open + 1u - eng->src), false, tokens, 64u);
+        *out = wf_pp_eval_has_query_cold(eng, ids[query], tokens, 0u, count);
+    }
+    return eng->failed ? 0u : end;
 }
 #endif
 
@@ -17219,13 +17191,8 @@ static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, ui
                 // Called: the arguments run to the matching ')' (comments, splices and quotes refuse the line).
                 uint32_t j = wf_if_ws_run_end(s, end, n);
                 ok = j < n && s[j] == '(';
-#if !BUSTER_WF_CXX
-                direct = ok && ((m->flags & BUSTER_WF_MAC_HAS_PASTE) != 0u ?
-                                 wf_ifx_join(eng, mid, id, s, j, n, io_i, out_val) :
-                                 wf_ifx_scalar_call(eng, mid, id, s, j, n, io_i, out_val));
-#endif
                 uint32_t pd = 0u;
-                bool closed = direct;
+                bool closed = false;
                 while (ok && j < n && !closed)
                 {
                     const uint8_t c = s[j];
@@ -17255,6 +17222,51 @@ static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, ui
         ok = direct || (ok && wf_ifx_read_name(eng, s, ns, end, io_i, out_val));
     }
     return ok;
+}
+
+// The value of the call at s[at], whose name has len bytes and whose parenthesis is at s[open], in a condition of n bytes, and where it ends. If it doesn't
+// COUNT, what is behind `0 &&` for example, only its form is looked at. False where wf_pp_eval_if_cold has to read the line.
+BUSTER_WF_WARM_FE
+static bool wf_pp_if_call(WfEngine* eng, const uint8_t* s, uint32_t at, uint32_t len, uint32_t open, uint32_t n, bool counts, uint32_t* end, int64_t* out)
+{
+    uint32_t result = 0u;
+    *out = 0;
+#if !BUSTER_WF_CXX
+    if (eng->has_defines)
+    {
+        // A header that is recorded notes each name that decides (wf_pp_if_note_name_cold): of a macro's text, the general reader does that.
+        const bool notes = wf_pp_if_notes_names(eng);
+        uint32_t hash = 0u;
+        const uint32_t id = notes ? wf_pp_if_lookup(eng, s + at, len) : wf_lookup_ident_claim(eng, s + at, len, &hash);
+        const uint32_t mid = id < BUSTER_WF_MAX_IDENTS && ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u ? wf_mid_of(eng, id) : 0u;
+        const WfIfCall* const call = mid != 0u ? wf_pp_if_call_of(eng, mid, id) : NULL;
+        const uint32_t query = call == NULL ? wf_if_query(s + at, len) : (call->how == WF_IF_CALL_QUERY ? call->query : UINT32_MAX);
+        if (query != UINT32_MAX)
+        {
+            result = wf_pp_if_query_answer(eng, query, s, open, n, counts, out);
+        }
+        else if (call != NULL && call->how == WF_IF_CALL_NUMBERS && !notes)
+        {
+            result = wf_pp_if_numbers(eng, call, s, open, n, counts, out);
+        }
+        else if (call != NULL && call->how == WF_IF_CALL_NAME && counts && !notes)
+        {
+            result = wf_ifx_join(eng, mid, id, s, open, n, &result, out) ? result : 0u;
+        }
+    }
+#endif
+    if (result == 0u && counts)
+    {
+        uint32_t behind = 0u;
+        result = wf_pp_if_name_value(eng, s, at, len, &behind, n, out) && behind > at + len ? behind : 0u;
+    }
+    else if (result == 0u)
+    {
+        *out = 0;
+        result = wf_if_dead_call_end(eng, s, at, at + len, open, n);
+    }
+    *end = result;
+    return result != 0u;
 }
 
 // ---------------------------------------------------------------------------
