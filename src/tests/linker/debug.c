@@ -2578,6 +2578,519 @@ static void foreign_debug_test_extended_version_twin(ForeignTestTally* tally, co
     arena_pop_to(arena, mark);
 }
 
+// Verifies one extended-section -r object produced by foreign_debug_test_relink_together: extended ELF headers,
+// locals-first .symtab, section-relative and SHN_ABS script symbols (both regular and script_extra hidden/global)
+// with proper SHN_XINDEX/.symtab_shndx encoding above section 65521, 7 merged/retired .eh_frame sections (6 above
+// 65521) with 8 FDEs, 5 terminators and 2 empty CIE labels, and equal-name COMDAT + ungrouped .relink_member.
+static bool foreign_debug_test_relink_together_verify(String8 bytes, uint32_t expected_eh_count, uint32_t expected_eh_high, uint32_t* out_section_count)
+{
+    static const uint64_t expected_ungrouped[3] = {
+        UINT64_C(0x1111111111111111),
+        UINT64_C(0x2222222222222222),
+        UINT64_C(0x3333333333333333),
+    };
+    ImportElf elf = { 0 };
+    ImportSymbols symbols = { 0 };
+    bool ok = bytes.length >= sizeof(Elf64_Ehdr) && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE &&
+              import_symbols(&elf, &symbols).error == IMPORT_ERROR_NONE && elf.section_count >= 65600;
+    if (out_section_count != 0)
+    {
+        *out_section_count = ok ? elf.section_count : 0;
+    }
+    if (ok)
+    {
+        Elf64_Ehdr ehdr = { 0 };
+        memcpy(&ehdr, bytes.pointer, sizeof(ehdr));
+        const Elf64_Shdr sh0 = import_section_header(&elf, 0);
+        ok = ehdr.e_shnum == 0 && sh0.sh_size == elf.section_count && ehdr.e_shstrndx == SHN_XINDEX &&
+             sh0.sh_link == elf.section_count - 1 && symbols.extended.length == (uint64_t)symbols.count * sizeof(uint32_t);
+    }
+    uint32_t eh_secs[16] = { 0 };
+    uint32_t eh_relas[16] = { 0 };
+    uint32_t eh_count = 0;
+    uint32_t eh_high = 0;
+    uint32_t member_grouped = 0;
+    uint32_t member_grouped_high = 0;
+    uint32_t member_ungrouped = 0;
+    uint32_t late_data_sec = 0;
+    uint32_t late_code_sec = 0;
+    for (uint32_t s = 1; ok && s < elf.section_count; s += 1)
+    {
+        const Elf64_Shdr header = import_section_header(&elf, s);
+        String8 name = { 0 };
+        if (!import_section_name(&elf, &header, &name))
+        {
+            continue;
+        }
+        if (name.length == 9 && memcmp(name.pointer, ".eh_frame", 9) == 0)
+        {
+            if (eh_count < BUSTER_ARRAY_LENGTH(eh_secs))
+            {
+                eh_secs[eh_count] = s;
+            }
+            eh_count += 1;
+            eh_high += s > 65521 ? 1 : 0;
+        }
+        else if (name.length == 14 && memcmp(name.pointer, ".relink_member", 14) == 0)
+        {
+            if ((header.sh_flags & SHF_GROUP) != 0)
+            {
+                member_grouped += 1;
+                member_grouped_high += s > 65521 ? 1 : 0;
+                ok = header.sh_size == sizeof(uint64_t);
+            }
+            else
+            {
+                const String8 sec_bytes = import_section_bytes(&elf, &header);
+                member_ungrouped += 1;
+                ok = sec_bytes.length == sizeof(expected_ungrouped) && memcmp(sec_bytes.pointer, expected_ungrouped, sizeof(expected_ungrouped)) == 0;
+            }
+        }
+        else if (name.length == 10 && memcmp(name.pointer, ".late_data", 10) == 0)
+        {
+            late_data_sec = s;
+        }
+        else if (name.length == 10 && memcmp(name.pointer, ".late_code", 10) == 0)
+        {
+            late_code_sec = s;
+        }
+    }
+    ok = ok && eh_count == expected_eh_count && eh_high == expected_eh_high && member_grouped == 4 && member_grouped_high == 2 &&
+         member_ungrouped == 1 && late_data_sec > 65521 && late_code_sec > 65521;
+    for (uint32_t s = 1; ok && s < elf.section_count; s += 1)
+    {
+        const Elf64_Shdr header = import_section_header(&elf, s);
+        if (header.sh_type == SHT_RELA)
+        {
+            for (uint32_t k = 0; k < eh_count; k += 1)
+            {
+                eh_relas[k] = header.sh_info == eh_secs[k] ? s : eh_relas[k];
+            }
+        }
+    }
+    uint32_t fdes = 0;
+    uint32_t terminators = 0;
+    for (uint32_t k = 0; ok && k < eh_count; k += 1)
+    {
+        const Elf64_Shdr header = import_section_header(&elf, eh_secs[k]);
+        const String8 sec_bytes = import_section_bytes(&elf, &header);
+        const Elf64_Shdr rela_hdr = eh_relas[k] != 0 ? import_section_header(&elf, eh_relas[k]) : (Elf64_Shdr){ 0 };
+        const String8 rela_bytes = eh_relas[k] != 0 ? import_section_bytes(&elf, &rela_hdr) : (String8){ 0 };
+        const uint64_t rela_count = rela_bytes.length / sizeof(Elf64_Rela);
+        uint64_t at = 0;
+        bool ended = false;
+        while (ok && !ended && at < sec_bytes.length)
+        {
+            const uint64_t left = sec_bytes.length - at;
+            const uint32_t length = left >= 4 ? executable_load32((const uint8_t*)sec_bytes.pointer + at) : UINT32_MAX;
+            ended = length == 0;
+            terminators += ended ? 1 : 0;
+            ok = ended || (length >= 4 && length <= left - 4);
+            if (ok && !ended)
+            {
+                const uint32_t pointer = executable_load32((const uint8_t*)sec_bytes.pointer + at + 4);
+                if (pointer != 0)
+                {
+                    bool placed = false;
+                    for (uint64_t r = 0; r < rela_count; r += 1)
+                    {
+                        Elf64_Rela rel;
+                        memcpy(&rel, rela_bytes.pointer + r * sizeof(rel), sizeof(rel));
+                        placed = placed || (rel.r_offset == at + 8 && ELF64_R_TYPE(rel.r_info) == R_X86_64_PC32);
+                    }
+                    fdes += 1;
+                    ok = placed && pointer <= at + 4 &&
+                         executable_load32((const uint8_t*)sec_bytes.pointer + at + 4 - pointer) == 20 &&
+                         executable_load32((const uint8_t*)sec_bytes.pointer + at + 8 - pointer) == 0;
+                }
+                at += 4 + (uint64_t)length;
+            }
+        }
+    }
+    ok = ok && fdes == 8 && terminators == 5;
+    // Locals-first .symtab invariant and extended .eh_frame empty-label checks.
+    const Elf64_Shdr symtab_hdr = ok ? import_section_header(&elf, symbols.section) : (Elf64_Shdr){ 0 };
+    uint32_t labels_ok = 0;
+    for (uint32_t i = 0; ok && i < symbols.count; i += 1)
+    {
+        const Elf64_Sym sym = import_symbol(&symbols, i);
+        ok = (i < symtab_hdr.sh_info) == (ELF64_ST_BIND(sym.st_info) == STB_LOCAL);
+        if (ok && sym.st_name < symbols.names.length && strncmp(symbols.names.pointer + sym.st_name, "relink_label_", 13) == 0)
+        {
+            uint32_t sec = 0;
+            const bool resolved = import_symbol_section(&symbols, i, &sym, &sec) && sym.st_shndx == SHN_XINDEX && sec > 65521 && sec < elf.section_count;
+            const Elf64_Shdr sec_hdr = resolved ? import_section_header(&elf, sec) : (Elf64_Shdr){ 0 };
+            const String8 sec_bytes = resolved ? import_section_bytes(&elf, &sec_hdr) : (String8){ 0 };
+            String8 sec_name = { 0 };
+            const bool at_cie = resolved && import_section_name(&elf, &sec_hdr, &sec_name) && sec_name.length == 9 &&
+                                memcmp(sec_name.pointer, ".eh_frame", 9) == 0 && sym.st_value + 24 <= sec_bytes.length &&
+                                executable_load32((const uint8_t*)sec_bytes.pointer + sym.st_value) == 20 &&
+                                executable_load32((const uint8_t*)sec_bytes.pointer + sym.st_value + 4) == 0;
+            ok = at_cie;
+            labels_ok += at_cie ? 1 : 0;
+        }
+    }
+    ok = ok && labels_ok == 2;
+    // Verify script symbols in extended sections (regular + PROVIDE + script_extra global + script_extra hidden local)
+    // and SHN_ABS script symbols, plus absence of unreferenced PROVIDE.
+    static const char* const expected_names[] = {
+        "tog_data_start",
+        "tog_prov_mid",
+        "tog_prov_helper",
+        "tog_from_prov",
+        "tog_data_end",
+        "tog_from_addr",
+        "tog_hidden_extra",
+        "tog_from_sym",
+        "tog_data_size",
+        "tog_abs",
+    };
+    const uint32_t expected_secs[] = {
+        late_data_sec,
+        late_data_sec,
+        late_data_sec,
+        late_data_sec,
+        late_data_sec,
+        late_data_sec,
+        late_data_sec,
+        late_code_sec,
+        SHN_ABS,
+        SHN_ABS,
+    };
+    const uint64_t expected_vals[] = { 0, 8, 4, 8, 16, 0, 16, 0, 16, 0x4242 };
+    const bool expected_xindex[] = { true, true, true, true, true, true, true, true, false, false };
+    const bool expected_hidden_local[] = { false, false, false, false, false, false, true, false, false, false };
+    for (uint32_t i = 0; ok && i < BUSTER_ARRAY_LENGTH(expected_names); i += 1)
+    {
+        const uint32_t sym_idx = foreign_debug_test_symbol_named(&symbols, expected_names[i]);
+        ok = sym_idx != 0;
+        if (ok)
+        {
+            const Elf64_Sym sym = import_symbol(&symbols, sym_idx);
+            uint32_t sec = 0;
+            uint32_t raw_shndx = 0;
+            memcpy(&raw_shndx, symbols.extended.pointer + (uint64_t)sym_idx * sizeof(uint32_t), sizeof(raw_shndx));
+            const bool resolved = import_symbol_section(&symbols, sym_idx, &sym, &sec);
+            const bool shndx_ok = expected_xindex[i] ? (sym.st_shndx == SHN_XINDEX && raw_shndx == expected_secs[i])
+                                                     : (sym.st_shndx == SHN_ABS && raw_shndx == 0);
+            const bool bind_ok = expected_hidden_local[i] ? (ELF64_ST_BIND(sym.st_info) == STB_LOCAL && ELF64_ST_VISIBILITY(sym.st_other) == STV_HIDDEN)
+                                                          : (ELF64_ST_BIND(sym.st_info) == STB_GLOBAL);
+            ok = resolved && sec == expected_secs[i] && sym.st_value == expected_vals[i] && shndx_ok && bind_ok;
+        }
+    }
+    ok = ok && foreign_debug_test_symbol_named(&symbols, "tog_prov_unused") == 0;
+    return ok;
+}
+
+// Cross-PR integration test (#6685 + #6686 + #6813 + #6728): -r with >65,280 sections, --build-id=sha1,
+// -T script symbols (section-relative above 65,521, PROVIDE, HIDDEN script_extra, SHN_ABS, ASSERT, and ambiguous
+// split .eh_frame refusal), and 7 interleaved merged/retired .eh_frame sections + equal-name COMDAT groups.
+static void foreign_debug_test_relink_together(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, bool cross_check, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    ForeignTestPath errors;
+    snprintf(errors, sizeof(errors), "%s/relink_together.err", directory);
+
+    static const char many_asm[] =
+        ".altmacro\n"
+        ".macro tog_fn n\n"
+        ".section .text.tog_f\\n,\"axG\",@progbits,tog_f\\n,comdat\n"
+        ".weak tog_f\\n\n"
+        "tog_f\\n:\n"
+        "movl $\\n, %eax\n"
+        "ret\n"
+        ".endm\n"
+        ".set i, 0\n"
+        ".rept 32800\n"
+        "tog_fn %i\n"
+        ".set i, i+1\n"
+        ".endr\n"
+        ".section .late_data,\"aw\",@progbits\n"
+        ".p2align 3\n"
+        ".quad 0x1122334455667788\n"
+        ".quad 0x99aabbccddeeff00\n"
+        ".section .late_code,\"ax\",@progbits\n"
+        ".globl late_fn\n"
+        ".type late_fn, @function\n"
+        "late_fn:\n"
+        "movl $1234, %eax\n"
+        "ret\n"
+        ".section .late_refs,\"aw\",@progbits\n"
+        ".p2align 3\n"
+        ".globl tog_refs\n"
+        "tog_refs:\n"
+        ".quad tog_data_start\n"
+        ".quad tog_prov_mid\n"
+        ".quad tog_abs\n"
+        ".section .note.GNU-stack,\"\",@progbits\n";
+
+    static const char* const eh_sources[11] = {
+        "member tog_grp_1\nmember tog_grp_dup\n.section .relink_member,\"\",@progbits\n.quad 0x1111111111111111\n"
+        "hop 1, relink_hop_2, 4, 3, @progbits\nterminator @progbits\n",
+        "member tog_grp_dup\nmember tog_grp_2\nhop 2, relink_hop_3, 4\n",
+        "hop 3, relink_hop_4, 4, 3, @progbits\n",
+        "label 1, 2, @progbits\n",
+        ".section .relink_member,\"\",@progbits\n.quad 0x2222222222222222\nhop 4, relink_hop_5, 4\nterminator\n",
+        "hop 5, relink_hop_6, 4, 3, @progbits\nterminator @progbits\n",
+        "terminator\n",
+        "hop 6, relink_hop_7, 4, 3, @progbits\n",
+        "hop 7, relink_hop_8, 4\nterminator\n",
+        "label 2, 3, @progbits\n",
+        "member tog_grp_3\n.section .relink_member,\"\",@progbits\n.quad 0x3333333333333333\nhop 8, relink_tog_observe, 4\n",
+    };
+    static const bool eh_progbits[11] = { true, false, true, true, false, true, false, true, false, true, false };
+
+    static const char script_text[] =
+        "SECTIONS\n"
+        "{\n"
+        "    .late_data :\n"
+        "    {\n"
+        "        tog_data_start = .;\n"
+        "        *(.late_data)\n"
+        "        HIDDEN(tog_hidden_extra = .);\n"
+        "        tog_data_end = .;\n"
+        "    }\n"
+        "}\n"
+        "tog_from_addr = ADDR(.late_data);\n"
+        "tog_from_sym = late_fn;\n"
+        "PROVIDE(tog_prov_mid = tog_from_addr + 8);\n"
+        "PROVIDE(tog_prov_helper = tog_from_addr + 4);\n"
+        "tog_from_prov = tog_prov_helper + 4;\n"
+        "PROVIDE(tog_prov_unused = no_such_sym + 1);\n"
+        "tog_data_size = SIZEOF(.late_data);\n"
+        "tog_abs = 0x4242;\n"
+        "ASSERT(tog_data_end - tog_data_start == SIZEOF(.late_data) && tog_data_size == 16 && tog_from_addr == tog_data_start, \"together script check\");\n";
+
+    static const char ambig_script[] = "bad_eh = ADDR(.eh_frame);\n";
+
+    static const char entry_c[] =
+        "#include <stdint.h>\n"
+        "#include <stdio.h>\n"
+        "#include <unwind.h>\n"
+        "extern char tog_data_start[];\n"
+        "extern char tog_prov_mid[];\n"
+        "extern char tog_data_end[];\n"
+        "extern char tog_from_addr[];\n"
+        "extern int tog_from_sym(void);\n"
+        "extern char tog_data_size[];\n"
+        "extern char tog_abs[];\n"
+        "extern uintptr_t tog_refs[3];\n"
+        "int tog_f0(void); int tog_f32760(void); int tog_f32799(void);\n"
+        "int relink_hop_1(void); int relink_hop_2(void); int relink_hop_3(void); int relink_hop_4(void);\n"
+        "int relink_hop_5(void); int relink_hop_6(void); int relink_hop_7(void); int relink_hop_8(void); int main(void);\n"
+        "struct Walk { int frames; int found; };\n"
+        "static _Unwind_Reason_Code visit(struct _Unwind_Context* context, void* data)\n"
+        "{\n"
+        "    int (*const chain[])(void) = { relink_hop_8, relink_hop_7, relink_hop_6, relink_hop_5, relink_hop_4, relink_hop_3, relink_hop_2, relink_hop_1, main };\n"
+        "    struct Walk* walk = data;\n"
+        "    const int at = walk->frames++ - 1;\n"
+        "    if (at >= 0 && at < 9 && walk->found == at && _Unwind_GetRegionStart(context) == (_Unwind_Ptr)chain[at]) walk->found += 1;\n"
+        "    return _URC_NO_REASON;\n"
+        "}\n"
+        "int relink_tog_observe(void) { struct Walk walk = { 0, 0 }; _Unwind_Backtrace(visit, &walk); return walk.found; }\n"
+        "int main(void)\n"
+        "{\n"
+        "    int found = relink_hop_1();\n"
+        "    __asm__ volatile(\"\");\n"
+        "    uint64_t q0 = *(const uint64_t*)tog_data_start;\n"
+        "    uint64_t q1 = *(const uint64_t*)tog_prov_mid;\n"
+        "    int ok = found == 9 && q0 == UINT64_C(0x1122334455667788) && q1 == UINT64_C(0x99aabbccddeeff00) &&\n"
+        "             (uintptr_t)(tog_data_end - tog_data_start) == 16 && tog_from_addr == tog_data_start &&\n"
+        "             tog_from_sym() == 1234 && (uintptr_t)tog_data_size == 16 && (uintptr_t)tog_abs == 0x4242 &&\n"
+        "             tog_refs[0] == (uintptr_t)tog_data_start && tog_refs[1] == (uintptr_t)tog_prov_mid && tog_refs[2] == 0x4242 &&\n"
+        "             tog_f0() == 0 && tog_f32760() == 32760 && tog_f32799() == 32799;\n"
+        "    printf(\"together %d %d\\n\", found, ok);\n"
+        "    return ok ? 0 : 1;\n"
+        "}\n";
+
+    ForeignTestPath many_src;
+    ForeignTestPath many_obj;
+    ForeignTestPath entry_src;
+    ForeignTestPath entry_obj;
+    ForeignTestPath script_path;
+    ForeignTestPath ambig_path;
+    ForeignTestPath out_l1;
+    ForeignTestPath out_l3;
+    ForeignTestPath out_chain;
+    ForeignTestPath out_ambig;
+    ForeignTestPath out_copied;
+    ForeignTestPath ambig_err;
+    snprintf(many_src, sizeof(many_src), "%s/relink_tog_many.s", directory);
+    snprintf(many_obj, sizeof(many_obj), "%s/relink_tog_many.o", directory);
+    snprintf(entry_src, sizeof(entry_src), "%s/relink_tog_entry.c", directory);
+    snprintf(entry_obj, sizeof(entry_obj), "%s/relink_tog_entry.o", directory);
+    snprintf(script_path, sizeof(script_path), "%s/relink_tog.lds", directory);
+    snprintf(ambig_path, sizeof(ambig_path), "%s/relink_tog_ambig.lds", directory);
+    snprintf(out_l1, sizeof(out_l1), "%s/relink_tog_l1.o", directory);
+    snprintf(out_l3, sizeof(out_l3), "%s/relink_tog_l3.o", directory);
+    snprintf(out_chain, sizeof(out_chain), "%s/relink_tog_chain.o", directory);
+    snprintf(out_ambig, sizeof(out_ambig), "%s/relink_tog_ambig.o", directory);
+    snprintf(out_copied, sizeof(out_copied), "%s/relink_tog_copied.o", directory);
+    snprintf(ambig_err, sizeof(ambig_err), "%s/relink_tog_ambig.err", directory);
+
+    char* asm_many[] = { (char*)"clang", (char*)"-c", many_src, (char*)"-o", many_obj, 0 };
+    char* cc_entry[] = { (char*)"clang", (char*)"-std=c17", (char*)"-O1", (char*)"-fno-pie", (char*)"-c", entry_src, (char*)"-o", entry_obj, 0 };
+    bool ready = foreign_test_write(many_src, many_asm, sizeof(many_asm) - 1) &&
+                 foreign_test_write(entry_src, entry_c, sizeof(entry_c) - 1) &&
+                 foreign_test_write(script_path, script_text, sizeof(script_text) - 1) &&
+                 foreign_test_write(ambig_path, ambig_script, sizeof(ambig_script) - 1) &&
+                 test_run(asm_many, "/dev/null", errors) == 0 &&
+                 test_run(cc_entry, "/dev/null", errors) == 0;
+    char* eh_objs[11] = { 0 };
+    for (uint32_t e = 0; ready && e < 11; e += 1)
+    {
+        char eh_name[48];
+        snprintf(eh_name, sizeof(eh_name), "relink_tog_eh_%u", e);
+        eh_objs[e] = foreign_driver_dedup_compile(tally, directory, eh_name, foreign_relink_frames_macros, eh_sources[e], "s",
+                                                  eh_progbits[e] ? "gcc" : BUSTER_TEST_CC, arena);
+        ready = eh_objs[e] != 0;
+    }
+    foreign_test_expect(tally, ready, "compile cross-PR relink-together fixtures", errors);
+
+    char* relink_l1[] = {
+        (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"--lanes", (char*)"1", (char*)"-r", (char*)"--build-id=sha1",
+        (char*)"-T", script_path, (char*)"-o", out_l1,
+        eh_objs[0], many_obj, eh_objs[1], eh_objs[2], eh_objs[3], eh_objs[4], eh_objs[5], eh_objs[6], eh_objs[7], eh_objs[8], eh_objs[9], eh_objs[10], 0,
+    };
+    char* relink_l3[] = {
+        (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"--lanes", (char*)"3", (char*)"-r", (char*)"--build-id=sha1",
+        (char*)"-T", script_path, (char*)"-o", out_l3,
+        eh_objs[0], many_obj, eh_objs[1], eh_objs[2], eh_objs[3], eh_objs[4], eh_objs[5], eh_objs[6], eh_objs[7], eh_objs[8], eh_objs[9], eh_objs[10], 0,
+    };
+    const bool linked = ready && test_run(relink_l1, "/dev/null", errors) == 0 && test_run(relink_l3, "/dev/null", errors) == 0;
+    const String8 b1 = linked ? foreign_test_read(arena, out_l1) : (String8){ 0 };
+    const String8 b3 = linked ? foreign_test_read(arena, out_l3) : (String8){ 0 };
+    foreign_test_expect(tally, linked && b1.length != 0 && foreign_driver_test_same(b1, b3),
+                        "-r -T --build-id with >65,280 sections, script symbols and 7 .eh_frame sections writes identical bytes across lanes", errors);
+
+    uint32_t section_count = 0;
+    const bool verified = linked && foreign_debug_test_relink_together_verify(b1, 7, 6, &section_count);
+    foreign_test_expect(tally, verified,
+                        "extended -r output encodes script symbols via SHN_XINDEX/.symtab_shndx and preserves 7 .eh_frame sections and COMDAT members", errors);
+
+    // Ambiguous ADDR(.eh_frame) refusal when .eh_frame is split across >65,280 sections.
+    char* relink_ambig[] = {
+        (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-r", (char*)"-T", ambig_path, (char*)"-o", out_ambig,
+        eh_objs[0], many_obj, eh_objs[1], eh_objs[2], eh_objs[3], eh_objs[4], eh_objs[5], eh_objs[6], eh_objs[7], eh_objs[8], eh_objs[9], eh_objs[10], 0,
+    };
+    const int ambig_status = ready ? test_run(relink_ambig, "/dev/null", ambig_err) : 0;
+    foreign_test_expect(tally, ready && ambig_status != 0 && foreign_test_read(arena, ambig_err).length != 0,
+                        "-r -T refuses ADDR(.eh_frame) when .eh_frame is split across >65,280 sections", ambig_err);
+
+    // Standalone buster-ld byte parity when present beside the compiler binary.
+    ForeignTestPath linker;
+    const ssize_t self = readlink("/proc/self/exe", linker, sizeof(linker) - 1);
+    linker[self > 0 ? self : 0] = 0;
+    char* const slash = strrchr(linker, '/');
+    const uint64_t prefix = slash != 0 ? (uint64_t)(slash + 1 - linker) : 0;
+    if (verified && prefix != 0 && prefix + sizeof("buster-ld") <= sizeof(linker))
+    {
+        memcpy(linker + prefix, "buster-ld", sizeof("buster-ld"));
+        if (access(linker, X_OK) == 0)
+        {
+            ForeignTestPath out_ld;
+            snprintf(out_ld, sizeof(out_ld), "%s/relink_tog_ld.o", directory);
+            char* relink_ld[] = {
+                linker, (char*)"--lanes", (char*)"1", (char*)"-r", (char*)"--build-id=sha1",
+                (char*)"-T", script_path, (char*)"-o", out_ld,
+                eh_objs[0], many_obj, eh_objs[1], eh_objs[2], eh_objs[3], eh_objs[4], eh_objs[5], eh_objs[6], eh_objs[7], eh_objs[8], eh_objs[9], eh_objs[10], 0,
+            };
+            const bool ld_ok = test_run(relink_ld, "/dev/null", errors) == 0;
+            foreign_test_expect(tally, ld_ok && foreign_driver_test_same(b1, foreign_test_read(arena, out_ld)),
+                                "buster-ld -r matches link-foreign -r bytes on >65,280-section script + frames fixture", errors);
+        }
+    }
+
+    // Chained -r merges the unterminated .eh_frame (#2) with the following non-empty label-started .eh_frame (#3)
+    // while keeping both CIE labels, all 8 FDEs, 5 terminators, COMDAT members, and extended script symbols intact.
+    char* chain_cmd[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-r", (char*)"-o", out_chain, out_l1, 0 };
+    const bool chained = verified && test_run(chain_cmd, "/dev/null", errors) == 0;
+    uint32_t chain_sections = 0;
+    const String8 b_chain = chained ? foreign_test_read(arena, out_chain) : (String8){ 0 };
+    foreign_test_expect(tally, chained && foreign_debug_test_relink_together_verify(b_chain, 6, 5, &chain_sections) && chain_sections == section_count - 2,
+                        "chained -r preserves >65,280 sections, extended script symbols and merged .eh_frame sections", errors);
+
+    // readelf and objcopy accept the extended output with empty stderr.
+    char* readelf_cmd[] = { (char*)"readelf", (char*)"-hSgW", out_l1, 0 };
+    char* objcopy_cmd[] = { (char*)"objcopy", out_l1, out_copied, 0 };
+    foreign_test_expect(tally, verified && test_run(readelf_cmd, "/dev/null", errors) == 0 && foreign_test_read(arena, errors).length == 0,
+                        "readelf accepts >65,280-section script + frames -r output cleanly", errors);
+    foreign_test_expect(tally, verified && test_run(objcopy_cmd, "/dev/null", errors) == 0 && foreign_test_read(arena, errors).length == 0,
+                        "objcopy accepts >65,280-section script + frames -r output cleanly", errors);
+
+    // Final-link and execute with link-foreign (direct and chained), GNU ld (gcc), and lld (--eh-frame-hdr).
+    static const char* const ways[] = {
+        "cross-PR >65,280-section -r output links (link-foreign) and runs with all 9 unwind frames and script symbols",
+        "cross-PR chained >65,280-section -r output links (link-foreign) and runs with all 9 unwind frames and script symbols",
+        "cross-PR >65,280-section -r output links (GNU ld) and runs with all 9 unwind frames and script symbols",
+        "cross-PR >65,280-section -r output links (lld) and runs with all 9 unwind frames and script symbols",
+    };
+    const uint32_t way_count = cross_check ? 4 : 3;
+    for (uint32_t way = 0; chained && way < way_count; way += 1)
+    {
+        ForeignTestPath program;
+        ForeignTestPath printed_path;
+        snprintf(program, sizeof(program), "%s/relink_tog_prog_%u", directory, way);
+        snprintf(printed_path, sizeof(printed_path), "%s.run", program);
+        char** arguments = BUSTER_ARENA_PUSH_ARRAY(arena, char*, BUSTER_FOREIGN_TEST_MAX_ARGUMENTS + 16);
+        ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1);
+        const bool held = arguments != 0 && line != 0;
+        uint32_t count = 0;
+        char* const relinked = way == 1 ? out_chain : out_l1;
+        if (held)
+        {
+            if (way < 2)
+            {
+                *line = (ForeignTestLine){ 0 };
+                foreign_test_pie_begin(line, system);
+                foreign_test_add(line, (char*)"--eh-frame-hdr", false, true);
+                foreign_test_add(line, relinked, true, true);
+                foreign_test_add(line, entry_obj, true, true);
+                foreign_test_pie_end(line, system);
+                arguments[count++] = (char*)"/proc/self/exe";
+                arguments[count++] = (char*)"link-foreign";
+                arguments[count++] = (char*)"-no-pie";
+                arguments[count++] = (char*)"--dynamic-linker";
+                arguments[count++] = (char*)"/lib64/ld-linux-x86-64.so.2";
+                arguments[count++] = (char*)"-o";
+                arguments[count++] = program;
+                for (uint32_t i = 0; i < line->our_count; i += 1)
+                {
+                    arguments[count++] = line->ours[i];
+                }
+            }
+            else if (way == 2)
+            {
+                arguments[count++] = (char*)"gcc";
+                arguments[count++] = (char*)"-no-pie";
+                arguments[count++] = (char*)"-Wl,--eh-frame-hdr";
+                arguments[count++] = (char*)"-o";
+                arguments[count++] = program;
+                arguments[count++] = relinked;
+                arguments[count++] = entry_obj;
+            }
+            else
+            {
+                arguments[count++] = (char*)"clang";
+                arguments[count++] = (char*)"-no-pie";
+                arguments[count++] = (char*)"-fuse-ld=lld";
+                arguments[count++] = (char*)"-Wl,--eh-frame-hdr";
+                arguments[count++] = (char*)"-o";
+                arguments[count++] = program;
+                arguments[count++] = relinked;
+                arguments[count++] = entry_obj;
+            }
+            arguments[count] = 0;
+        }
+        const bool final_linked = held && test_run(arguments, "/dev/null", errors) == 0;
+        char* run[] = { program, 0 };
+        const bool ran = final_linked && test_run(run, printed_path, "/dev/null") == 0;
+        const String8 printed = ran ? foreign_test_read(arena, printed_path) : (String8){ 0 };
+        foreign_test_expect(tally, printed.pointer != 0 && strcmp(printed.pointer, "together 9 1\n") == 0, ways[way], errors);
+    }
+    arena_pop_to(arena, mark);
+}
+
 // A zstd-compressed debug section (objcopy's, where binutils has it) that a link now decompresses, and a zlib
 // stream with a byte changed in its middle that a link refuses, naming it.
 static void foreign_debug_test_refusals(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, Arena* arena)
@@ -4988,6 +5501,7 @@ static bool foreign_debug_test(const char* directory, Arena* arena, bool cross_c
         foreign_debug_test_relink_scaling(&tally, directory, system, cross_check, arena);
         foreign_debug_test_relink_extended_sections(&tally, directory, cross_check, arena);
         foreign_debug_test_extended_version_twin(&tally, directory, cross_check, arena);
+        foreign_debug_test_relink_together(&tally, directory, system, cross_check, arena);
         foreign_debug_test_sections(&tally, directory, system, cross_check, arena);
         foreign_debug_test_names(&tally, directory, system, cross_check, arena);
         foreign_debug_test_offsets(&tally, directory, system, cross_check, arena);
