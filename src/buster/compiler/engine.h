@@ -4399,6 +4399,7 @@ struct WfEngine
     bool snap_mac_dirty;
     uint8_t snap_dirty_id_cnt;
     uint8_t snap_dirty_mid_cnt;
+    uint32_t macro_waits; // at most so many macros of headers wait for their first use (demand.c), and the tables of macros keep room for them
     WfSlab grow_slab;
     uint32_t ident_cap;
     uint32_t macro_cap;
