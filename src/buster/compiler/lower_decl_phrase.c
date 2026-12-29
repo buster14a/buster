@@ -1238,8 +1238,10 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
             const WfPhraseMemo* const f = wf_fs_phrase(eng, _bzhi_u64((uint64_t)_mm_cvtsi128_si64(k), 8u * open + 8u), eng->binds[first], eng->ident_ty_extra[first]);
             uint32_t around;
             memcpy(&around, kinds + p + open, sizeof(around));
-            if (((around ^ f->around) & f->around_mask) == 0u && f->use == WF_PHRASE_FUNCTION &&
-                (f->bind[0] & (BUSTER_WF_FUNC_INLINE_BIT | BUSTER_WF_FUNC_NORETURN_BIT)) == 0u)
+            // What `inline` makes of a definition depends on the declarations before it: it may have no external definition, or wait for a use.
+            const uint32_t inlines = _bzhi_u32((uint32_t)_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_KW_INLINE)), open);
+            if (((around ^ f->around) & f->around_mask) == 0u && f->use == WF_PHRASE_FUNCTION && inlines == 0u &&
+                (f->bind[0] & BUSTER_WF_FUNC_NORETURN_BIT) == 0u)
             {
                 next = wf_fs_define(eng, f, datas[p + open + f->name_at], p + open + f->params_at, count);
             }
