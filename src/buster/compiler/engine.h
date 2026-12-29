@@ -583,7 +583,7 @@ _Static_assert(BUSTER_WF_MAX_IDENTS <= BUSTER_WF_PARAM_ID_MASK + 1u, "a paramete
 //   bit  [7]     is_struct
 //   bits [8:20]  struct_id (if is_struct=1, 13 bits = 1..8191 -> eng->structs[])
 //   bits [8:18]  arr_id (if is_struct=0, 11 bits = 1..2047 -> eng->arr_info[])
-//   bit  [16]    is_bitint (scalar _BitInt(1..64) and _BitInt* pointee; bits [8:13] hold width - 1)
+//   bit  [15]    is_bitint (scalar _BitInt(1..64) and _BitInt* pointee; bits [8:13] hold width - 1; leaves bit 16 free for half-float)
 //   bit  [17]    is_atomic
 //   bit  [18]    is_i128
 //   bits [19:20] pointee_log2 (0..3 for scalar pointers when is_struct=0); bit 20 is is_bitfield when ptr_depth=0
@@ -601,7 +601,7 @@ _Static_assert(BUSTER_WF_MAX_IDENTS <= BUSTER_WF_PARAM_ID_MASK + 1u, "a paramete
 #define BUSTER_WF_TY_SID_MASK 0x001fff00u
 #define BUSTER_WF_TY_BITINT_W_SHIFT 8u
 #define BUSTER_WF_TY_BITINT_W_MASK (UINT32_C(0x3f) << BUSTER_WF_TY_BITINT_W_SHIFT)
-#define BUSTER_WF_TY_BITINT (UINT32_C(1) << 16)
+#define BUSTER_WF_TY_BITINT (UINT32_C(1) << 15)
 #define BUSTER_WF_TY_BITINT_MASK (BUSTER_WF_TY_BITINT | BUSTER_WF_TY_BITINT_W_MASK)
 #define BUSTER_WF_BITINT_MAX_WIDTH 64u
 #define BUSTER_WF_TY_PELEM_SHIFT 19u
@@ -620,11 +620,6 @@ _Static_assert(BUSTER_WF_MAX_IDENTS <= BUSTER_WF_PARAM_ID_MASK + 1u, "a paramete
 static inline bool wf_tok_is_atomic_kw(uint8_t kind, uint32_t data)
 {
     return kind == WF_TOK_KW_AUTO && data == BUSTER_WF_ATOMIC_KW_ID;
-}
-
-static inline bool wf_tok_is_bitint_kw(uint8_t kind, uint32_t data)
-{
-    return kind == WF_TOK_KW_INT128 && data > 93u;
 }
 
 static inline uint32_t wf_ty_void(void)
