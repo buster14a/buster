@@ -1111,6 +1111,19 @@ static const EqPair eq_versions[] = {
       "int compare_signals(const D* a, const D* b) { return __builtin_ia32_movmskpd(__builtin_ia32_cmpsd(*a, *b, 16)) & 1; }" },
     { "compare_signals_bad", '!', "int compare_signals_bad(const D* a, const D* b) { return __builtin_ia32_movmskpd(__builtin_ia32_cmpsd(*a, *b, 0)) & 1; }",
       "int compare_signals_bad(const D* a, const D* b) { return __builtin_ia32_movmskpd(__builtin_ia32_cmpsd(*a, *b, 8)) & 1; }" },
+    // Where a function reads FP exception flags (fetestexcept or stmxcsr), signalling comis* and quiet ucomis* differ on NaN (#6796).
+    { "fenv_compare_same", '=',
+      "int fetestexcept(int); int fenv_compare_same(double a, double b) { unsigned char c = 0; __asm__ volatile(\"comisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return fetestexcept(1) + c; }",
+      "int fetestexcept(int); int fenv_compare_same(double a, double b) { unsigned char c = 0; __asm__ volatile(\"comisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return fetestexcept(1) + c; }" },
+    { "fenv_compare_bad", '!',
+      "int fetestexcept(int); int fenv_compare_bad(double a, double b) { unsigned char c = 0; __asm__ volatile(\"comisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return fetestexcept(1) + c; }",
+      "int fetestexcept(int); int fenv_compare_bad(double a, double b) { unsigned char c = 0; __asm__ volatile(\"ucomisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return fetestexcept(1) + c; }" },
+    { "fenv_mxcsr_bad", '!',
+      "unsigned fenv_mxcsr_bad(double a, double b) { unsigned m = 0u; __asm__ volatile(\"comisd %2, %1; stmxcsr %0\" : \"=m\"(m) : \"x\"(b), \"x\"(a)); return m & 1u; }",
+      "unsigned fenv_mxcsr_bad(double a, double b) { unsigned m = 0u; __asm__ volatile(\"ucomisd %2, %1; stmxcsr %0\" : \"=m\"(m) : \"x\"(b), \"x\"(a)); return m & 1u; }" },
+    { "fenv_vcomis_bad", '!',
+      "unsigned fenv_vcomis_bad(double a, double b) { unsigned m = 0u; __asm__ volatile(\"vcomisd %2, %1; vstmxcsr %0\" : \"=m\"(m) : \"x\"(b), \"x\"(a)); return m & 1u; }",
+      "unsigned fenv_vcomis_bad(double a, double b) { unsigned m = 0u; __asm__ volatile(\"vucomisd %2, %1; vstmxcsr %0\" : \"=m\"(m) : \"x\"(b), \"x\"(a)); return m & 1u; }" },
     // clang aligns both arrays of the first version to 16, and says in its debug information which one asks for that.
     { "array_kernel", '=', "void ext_p(int*); void array_kernel(void) { char a[16]; a[0] = 1; ext_p((int*)a); }",
       "void ext_p(int*); void array_kernel(void) { struct { _Alignas(16) char x[8]; char a[16]; } s; s.a[0] = 1; ext_p((int*)s.a); }" },
@@ -1483,54 +1496,104 @@ struct EqPairCounts
     uint32_t unsettled; // open with too few steps
 };
 
-// Judges the COUNT PAIRS, whose objects are in L. Returns how many verdicts are the expected ones, with all steps and with fewer.
-static uint32_t eq_judge_pairs(EqRun* run, EqLoaded* l, const EqPair* pairs, uint32_t count, EqPairCounts* counts)
+// What judging a pair found.
+typedef struct EqPairFound EqPairFound;
+struct EqPairFound
+{
+    uint32_t unsettled;
+    bool fine; // as expected, with all steps and with fewer
+    bool refused;
+    bool done; // a process got to the end of it
+};
+
+// The pairs whose objects are in LOADED, with what was found for each.
+typedef struct EqPairWork EqPairWork;
+struct EqPairWork
+{
+    EqRun* run;
+    EqLoaded* loaded;
+    const EqPair* pairs;
+    EqPairFound* found;
+};
+
+static void eq_work_pair(void* of, uint32_t number)
+{
+    static const enum EqVerdict verdicts[128] = { ['='] = EQ_PROVED, ['3'] = EQ_PROVED_TURNS, ['p'] = EQ_PROVED_PART, ['!'] = EQ_DIFFERS, ['o'] = EQ_ORDER, ['w'] = EQ_WIDE, ['u'] = EQ_UNDEFINED, ['n'] = EQ_UNDECIDED };
+    const EqPairWork* const w = (const EqPairWork*)of;
+    EqLoaded* const l = w->loaded;
+    const EqPair* const p = &w->pairs[number];
+    EqPairFound* const found = &w->found[number];
+    uint32_t a = eq_function_by_name(&l->clang, p->name);
+    for (uint32_t k = 0u; k < l->clang.data_count && a == UINT32_MAX; k += 1u)
+    {
+        a = strcmp(eq_symbol_name(&l->clang, l->clang.data[k]), p->name) == 0 ? l->clang.function_count + k : a;
+    }
+    EqResult r = { 0 };
+    eq_judge_one(w->run, l, a, NULL, &r);
+    const enum EqVerdict v = (enum EqVerdict)r.verdict;
+    const bool proved = v == EQ_PROVED || v == EQ_PROVED_TURNS;
+    uint32_t data = 0u;
+    for (uint32_t k = 0u; k < l->clang.data_count; k += 1u)
+    {
+        const char* const name = eq_symbol_name(&l->clang, l->clang.data[k]);
+        const size_t length = strlen(p->name);
+        EqResult d = { 0 };
+        if (strncmp(name, p->name, length) == 0 && name[length] == '.')
+        {
+            eq_judge_one(w->run, l, l->clang.function_count + k, NULL, &d);
+            data += d.verdict == EQ_DIFFERS ? 1u : 0u;
+        }
+    }
+    const char e = p->expected;
+    const bool right = e == 'd' ? proved && data == 1u : data != 0u ? false : e == '?' ? !eq_is_proof(v) : e == 'c' ? proved && r.reordered : e == 'W' ? v == EQ_WIDE && r.reordered : v == verdicts[(uint8_t)e] && !r.reordered;
+    const bool equal = (e == '=' || e == '3') && a < l->clang.function_count;
+    const bool few = !equal || eq_judge_with_few_steps(w->run, l, a, p->name, &found->unsettled);
+    found->refused = e != '=' && e != '3' && e != 'p' && e != 'c' && e != 'W' && right;
+    if (!right)
+    {
+        printf("wf_equiv: the pair %s is '%s', %s\n", p->name, eq_verdict_names[v], r.why);
+    }
+    found->fine = right && few;
+    found->done = true;
+}
+
+// Adds up what was found for COUNT PAIRS. Returns how many verdicts are the expected ones, which takes that a process got to the end of the pair.
+static uint32_t eq_count_pairs(const EqPairFound* found, const EqPair* pairs, uint32_t count, EqPairCounts* counts, bool quiet)
 {
     uint32_t fine = 0u;
     for (uint32_t i = 0u; i < count; i += 1u)
     {
-        const EqPair* const p = &pairs[i];
-        uint32_t a = eq_function_by_name(&l->clang, p->name);
-        for (uint32_t k = 0u; k < l->clang.data_count && a == UINT32_MAX; k += 1u)
+        fine += found[i].done && found[i].fine ? 1u : 0u;
+        counts->refused += found[i].done && found[i].refused ? 1u : 0u;
+        counts->unsettled += found[i].unsettled;
+        if (!found[i].done && !quiet)
         {
-            a = strcmp(eq_symbol_name(&l->clang, l->clang.data[k]), p->name) == 0 ? l->clang.function_count + k : a;
-        }
-        EqResult r = { 0 };
-        eq_judge_one(run, l, a, NULL, &r);
-        const enum EqVerdict v = (enum EqVerdict)r.verdict;
-        const bool proved = v == EQ_PROVED || v == EQ_PROVED_TURNS;
-        uint32_t data = 0u;
-        for (uint32_t k = 0u; k < l->clang.data_count; k += 1u)
-        {
-            const char* const name = eq_symbol_name(&l->clang, l->clang.data[k]);
-            const size_t length = strlen(p->name);
-            EqResult d = { 0 };
-            if (strncmp(name, p->name, length) == 0 && name[length] == '.')
-            {
-                eq_judge_one(run, l, l->clang.function_count + k, NULL, &d);
-                data += d.verdict == EQ_DIFFERS ? 1u : 0u;
-            }
-        }
-        static const enum EqVerdict verdicts[128] = { ['='] = EQ_PROVED, ['3'] = EQ_PROVED_TURNS, ['p'] = EQ_PROVED_PART, ['!'] = EQ_DIFFERS, ['o'] = EQ_ORDER, ['w'] = EQ_WIDE, ['u'] = EQ_UNDEFINED, ['n'] = EQ_UNDECIDED };
-        const char e = p->expected;
-        const bool right = e == 'd' ? proved && data == 1u : data != 0u ? false : e == '?' ? !eq_is_proof(v) : e == 'c' ? proved && r.reordered : e == 'W' ? v == EQ_WIDE && r.reordered : v == verdicts[(uint8_t)e] && !r.reordered;
-        const bool equal = (e == '=' || e == '3') && a < l->clang.function_count;
-        const bool few = !equal || eq_judge_with_few_steps(run, l, a, p->name, &counts->unsettled);
-        counts->refused += e != '=' && e != '3' && e != 'p' && e != 'c' && e != 'W' && right ? 1u : 0u;
-        fine += right && few ? 1u : 0u;
-        if (!right)
-        {
-            printf("wf_equiv: the pair %s is '%s', %s\n", p->name, eq_verdict_names[v], r.why);
+            printf("wf_equiv: no process got to the end of the pair %s\n", pairs[i].name);
         }
     }
     return fine;
+}
+
+// Judges the COUNT PAIRS, whose objects are in L, in JOBS processes. Returns how many verdicts are the expected ones, with all steps and with
+// fewer.
+static uint32_t eq_judge_pairs(uint32_t jobs, EqRun* run, EqLoaded* l, const EqPair* pairs, uint32_t count, EqPairCounts* counts)
+{
+    EqShared* const shared = (EqShared*)eq_share(sizeof(EqShared));
+    EqPairWork w = { .run = run, .loaded = l, .pairs = pairs, .found = (EqPairFound*)eq_share(count * sizeof(EqPairFound)) };
+    const bool ran = eq_in_processes(jobs, count, shared, eq_work_pair, &w);
+    const uint32_t fine = eq_count_pairs(w.found, pairs, count, counts, false);
+    if (!ran)
+    {
+        printf("wf_equiv: a process that judges the pairs failed\n");
+    }
+    return ran ? fine : 0u;
 }
 
 static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
 {
     static EqRun run;
     EqUnit u = { .name = "pairs" };
-    char why[2][160];
+    EqUnitState s = { 0 };
     char ours[PATH_MAX];
     char object[PATH_MAX];
     eq_unit_path(opt, 0u, "c", u.source);
@@ -1544,17 +1607,17 @@ static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
               eq_run_tool(argv, NULL, NULL);
     if (ok)
     {
-        (void)eq_compile(&alone, 0u, &u, why);
+        eq_compile(&alone, 0u, &u, &s);
         eq_list_units(opt, 0u, 1u);
     }
-    const char* const wrong = !ok ? "the pairs don't compile" : why[0][0] != '\0' ? why[0] : eq_load_unit(opt, l, 0u, 0u);
+    const char* const wrong = !ok ? "the pairs don't compile" : s.why[0][0] != '\0' ? s.why[0] : eq_load_unit(opt, l, 0u, 0u);
     if (wrong != NULL)
     {
         printf("wf_equiv: %s\n", wrong);
     }
     eq_open_run(&run);
     EqPairCounts counts = { 0 };
-    ok = wrong == NULL && eq_judge_pairs(&run, l, eq_pairs, BUSTER_EQ_PAIRS, &counts) == BUSTER_EQ_PAIRS;
+    ok = wrong == NULL && eq_judge_pairs(opt->jobs, &run, l, eq_pairs, BUSTER_EQ_PAIRS, &counts) == BUSTER_EQ_PAIRS;
     printf("  pairs      %u pairs of functions or objects, %u of them refused, %u verdicts left open with too few steps\n", BUSTER_EQ_PAIRS, counts.refused, counts.unsettled);
     return ok;
 }
@@ -1590,7 +1653,7 @@ static bool eq_test_versions(const EqOptions* opt)
     eq_open_run(&run);
     run.pair = true;
     EqPairCounts counts = { 0 };
-    bool ok = wrong == NULL && eq_judge_pairs(&run, &l, eq_versions, BUSTER_EQ_VERSIONS, &counts) == BUSTER_EQ_VERSIONS;
+    bool ok = wrong == NULL && eq_judge_pairs(opt->jobs, &run, &l, eq_versions, BUSTER_EQ_VERSIONS, &counts) == BUSTER_EQ_VERSIONS;
     if (wrong == NULL)
     {
         // With steps for one turn of its loop and not for three, a proof has to say so.
@@ -2029,13 +2092,13 @@ static bool eq_test_processor(const EqOptions* opt, const EqLoaded* pairs, const
     char name[64];
     eq_open_run(&run);
     run.explain = opt->all;
-    eq_open_cpu_test(&t, &run);
+    eq_open_cpu_test(&t, &run, opt->jobs);
     eq_cpu_test_object(&t, &pairs->clang);
     eq_cpu_test_object(&t, &pairs->ours);
     for (uint32_t u = 0u; u < unit_count; u += 1u)
     {
-        char why[2][160];
-        (void)eq_compile(opt, u + 1u, &units[u], why);
+        EqUnitState s = { 0 };
+        eq_compile(opt, u + 1u, &units[u], &s);
         eq_list_units(opt, u + 1u, 1u);
         for (uint32_t k = 0u; k < 3u; k += 1u)
         {
@@ -2151,7 +2214,103 @@ static bool eq_is_fine(const EqOptions* opt, const EqUnit* units, const EqResult
     return pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
-// Whether each fault fails the run: one in the results, or a file of a unit that can't be read.
+// Another build's compiler that is a script, behind a line that names clang as $CC, or null for none, and this build's, or null for clang itself. The object
+// is the last argument. EXPECTED is whether the run may pass with the list.
+typedef struct EqOtherCase EqOtherCase;
+struct EqOtherCase
+{
+    const char* what;
+    const char* ours;
+    const char* other;
+    const char* list;
+    bool expected;
+};
+
+#define BUSTER_EQ_OTHER_MAKES "\"$CC\" \"$@\" || exit 1\nfor o; do :; done\n"
+#define BUSTER_EQ_OTHER_REFUSES "echo 'x.c:1: error: a planted refusal' >&2\nexit 1\n"
+#define BUSTER_EQ_OTHER_FAILS "echo 'out of memory' >&2\nexit 1\n" // which is no refusal
+#define BUSTER_EQ_OTHER_CRASHES "echo 'x.c:1: error: a planted refusal' >&2\nkill -SEGV $$\n"
+#define BUSTER_EQ_OTHER_LISTED "g/u\tcc\t-\trefused\tplanted\n"
+static const EqOtherCase eq_other_cases[] = {
+    { "with the same object", NULL, BUSTER_EQ_OTHER_MAKES, "# none\n", true },
+    { "with a changed byte", NULL, BUSTER_EQ_OTHER_MAKES "printf x | dd of=\"$o\" bs=1 seek=8 conv=notrunc 2>/dev/null\n", "# none\n", false },
+    { "with a byte more", NULL, BUSTER_EQ_OTHER_MAKES "printf x >> \"$o\"\n", "# none\n", false },
+    { "with a byte less", NULL, BUSTER_EQ_OTHER_MAKES "truncate -s -1 \"$o\"\n", "# none\n", false },
+    { "that refuses the unit", NULL, BUSTER_EQ_OTHER_REFUSES, "# none\n", false },
+    { "that leaves no object", NULL, "exit 0\n", "# none\n", false },
+    { "that crashes", NULL, BUSTER_EQ_OTHER_CRASHES, "# none\n", false },
+    { "that takes what this one refuses", BUSTER_EQ_OTHER_REFUSES, BUSTER_EQ_OTHER_MAKES, BUSTER_EQ_OTHER_LISTED, false },
+    { "that refuses it, too, as is known", BUSTER_EQ_OTHER_REFUSES, BUSTER_EQ_OTHER_REFUSES, BUSTER_EQ_OTHER_LISTED, true },
+    { "that refuses it, too, which isn't known", BUSTER_EQ_OTHER_REFUSES, BUSTER_EQ_OTHER_REFUSES, "# none\n", false },
+    { "that refuses it with another message", BUSTER_EQ_OTHER_REFUSES, "echo 'x.c:1: error: another' >&2\nexit 1\n", BUSTER_EQ_OTHER_LISTED, false },
+    { "that crashes as this one does", BUSTER_EQ_OTHER_CRASHES, BUSTER_EQ_OTHER_CRASHES, BUSTER_EQ_OTHER_LISTED, false },
+    { "that fails without an error", NULL, BUSTER_EQ_OTHER_FAILS, "# none\n", false },
+    { "that fails without an error, as this one does", BUSTER_EQ_OTHER_FAILS, BUSTER_EQ_OTHER_FAILS, BUSTER_EQ_OTHER_LISTED, false },
+    { "that isn't there, while this one fails without an error", BUSTER_EQ_OTHER_FAILS, NULL, BUSTER_EQ_OTHER_LISTED, false },
+    { "that isn't there, while this one crashes", BUSTER_EQ_OTHER_CRASHES, NULL, BUSTER_EQ_OTHER_LISTED, false },
+    { "that isn't there, while this one refuses it, as is known", BUSTER_EQ_OTHER_REFUSES, NULL, BUSTER_EQ_OTHER_LISTED, true },
+    { "that leaves no object, as this one", "exit 0\n", "exit 0\n", BUSTER_EQ_OTHER_LISTED, false },
+};
+
+static bool eq_write_script(const char* path, const char* clang, const char* body)
+{
+    char text[2048];
+    snprintf(text, sizeof(text), "#!/bin/sh\nCC='%s'\n%s", clang, body);
+    return eq_write_file(path, text) && chmod(path, 0700) == 0;
+}
+
+// Whether a run with another build's compiler passes where it may, and only there. Counts the faults and those that fail the run.
+static bool eq_test_others(const EqOptions* opt, const EqUnit* unit, uint32_t* planted, uint32_t* caught)
+{
+    char list[PATH_MAX];
+    char script[2][PATH_MAX];
+    bool ok = true;
+    snprintf(list, sizeof(list), "%s/known", opt->dir);
+    snprintf(script[0], sizeof(script[0]), "%s/ours", opt->dir);
+    snprintf(script[1], sizeof(script[1]), "%s/other", opt->dir);
+    for (uint32_t i = 0u; i < sizeof(eq_other_cases) / sizeof(eq_other_cases[0]); i += 1u)
+    {
+        const EqOtherCase* const c = &eq_other_cases[i];
+        EqOptions o = { .clang = opt->clang, .ours = { c->ours != NULL ? script[0] : opt->clang, NULL }, .others = { c->other != NULL ? script[1] : NULL, NULL }, .objdump = opt->objdump, .jobs = 1u, .known = list };
+        snprintf(o.dir, sizeof(o.dir), "%s", opt->dir);
+        const bool written = eq_write_file(list, c->list) && (c->ours == NULL || eq_write_script(script[0], opt->clang, c->ours)) && (c->other == NULL || eq_write_script(script[1], opt->clang, c->other));
+        const bool right = written && eq_is_fine(&o, unit, NULL, 0u) == c->expected;
+        ok = ok && right;
+        *planted += c->expected ? 0u : 1u;
+        *caught += right && !c->expected ? 1u : 0u;
+        if (!right)
+        {
+            printf("wf_equiv: a run %s with another build %s\n", c->expected ? "fails" : "passes", c->what);
+        }
+    }
+    return ok;
+}
+
+// Whether only what a process got to the end of counts, of the pairs and of the processor's test. Each case but the first two is a fault.
+static bool eq_test_counting(uint32_t* planted, uint32_t* caught)
+{
+    static const EqPair pair = { .name = "counted" };
+    static const EqPairFound pairs[4] = { { .fine = true, .done = true }, { .refused = true, .fine = true, .done = true }, { .fine = true, .refused = true }, { .done = true } };
+    static const uint8_t forms[6] = { BUSTER_EQ_CPU_TESTED, BUSTER_EQ_CPU_SKIPPED, 0u, BUSTER_EQ_CPU_WRONG, BUSTER_EQ_CPU_TESTED | BUSTER_EQ_CPU_WRONG, BUSTER_EQ_CPU_SKIPPED | BUSTER_EQ_CPU_UNLISTED };
+    bool ok = true;
+    for (uint32_t i = 0u; i < 10u; i += 1u)
+    {
+        const bool fault = i < 4u ? i > 1u : i > 5u;
+        EqPairCounts counts = { 0 };
+        const bool passes = i < 4u ? eq_count_pairs(&pairs[i], &pair, 1u, &counts, true) == 1u : !eq_cpu_is_wrong(forms[i - 4u]);
+        const bool right = passes == !fault && (i != 2u || counts.refused == 0u);
+        ok = ok && right;
+        *planted += fault ? 1u : 0u;
+        *caught += fault && right ? 1u : 0u;
+        if (!right)
+        {
+            printf("wf_equiv: the result %u of a pair or a form is counted wrongly\n", i);
+        }
+    }
+    return ok;
+}
+
+// Whether each fault fails the run: one in the results, a file of a unit that can't be read, or another build's compiler that does something else.
 static bool eq_test_reports(const EqOptions* opt)
 {
     static const char* const names[5] = { "a_1", "a_2", "b", "c", "d" };
@@ -2200,6 +2359,8 @@ static bool eq_test_reports(const EqOptions* opt)
             printf("wf_equiv: a run %s%s\n", spoils[i] != NULL ? "passes without the file " : "fails with all its files", spoils[i] != NULL ? spoils[i] : "");
         }
     }
+    ok = eq_test_others(opt, &unit, &planted, &caught) && ok;
+    ok = eq_test_counting(&planted, &caught) && ok;
     printf("  reports    %u of %u planted faults fail the run\n", caught, planted);
     return ok;
 }
