@@ -2303,6 +2303,8 @@ static inline __attribute__((always_inline)) bool wf_may_write_over(
 // #5247 Part 2: open .o output via cached out_dir_fd and O_CREAT|O_EXCL fast path, switching to direct O_CREAT
 // after two consecutive EEXIST hits in a directory so overwrite builds pay no wasted EEXIST probes. Without O_CREAT
 // the kernel opens a file that is there in about 250 cycles less.
+// A process that compiles one file has no hits to count. It opens the output with O_CREAT alone, as it does its depfile: the status of a new file
+// costs 440 cycles more, and a probe for one that is there 2,000 (#4961).
 BUSTER_WF_COLD
 static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_is_fresh, uint8_t* out_is_link)
 {
@@ -2358,7 +2360,7 @@ static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_i
             eexist_cnt = NULL;
         }
     }
-    const bool skip_excl = (eexist_cnt != NULL && *eexist_cnt >= BUSTER_WF_OUT_OLD);
+    const bool skip_excl = !eng->batch_mode || (eexist_cnt != NULL && *eexist_cnt >= BUSTER_WF_OUT_OLD);
     int fd = -1;
     bool is_fresh = false;
     *out_is_link = 0u;
