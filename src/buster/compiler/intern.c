@@ -2044,7 +2044,7 @@ static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint3
     {
         wf_materialize_baked_pp_cold(eng);
     }
-    if (name_len == 0u)
+    if (name_len == 0u || BUSTER_UNLIKELY(name_len == 7u && memcmp(name, "defined", 7u) == 0))
     {
         result = false;
     }
@@ -2766,6 +2766,7 @@ static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t na
                 {
                     wf_note_snap_id(eng, id);
                     const uint64_t bit = UINT64_C(1) << (id & 63u);
+                    const bool was_def = (eng->is_defined_bits[id >> 6] & bit) != 0u;
                     eng->is_defined_bits[id >> 6] &= ~bit;
                     if (eng->has_macros && ((eng->is_macro_bits[id >> 6] & bit) != 0u))
                     {
@@ -2785,6 +2786,10 @@ static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t na
                             const uint8_t base_k = wf_kw_kind_for_eng(eng, id);
                             wf_caches_install_baked(eng, name, name_len, id, base_k);
                         }
+                    }
+                    else if (BUSTER_UNLIKELY(was_def))
+                    {
+                        wf_dm_touch(eng, id);
                     }
                 }
             }
@@ -4419,17 +4424,16 @@ static void wf_number_tails_cold(WfEngine* eng, uint32_t start_count)
     tile->dyn_line_count = kept;
 }
 
-#if BUSTER_WF_CXX
 // Takes the tokens that the compaction is about to drop, the later parts of joined ones, out of the runs' numbers.
 BUSTER_WF_PRESERVE_FE_COLD
-static void cxx_move_runs(WfEngine* eng, uint32_t start_count)
+static void wf_move_lex_runs(WfEngine* eng, uint32_t start_count)
 {
     const uint8_t* const kinds = eng->tile->kind;
     uint32_t at = start_count;
     uint32_t dropped = 0u;
-    for (uint32_t i = 0u; i < eng->cxx.run_count; i += 1u)
+    for (uint32_t i = 0u; i < eng->lex_run_count; i += 1u)
     {
-        CxxRun* const run = &eng->cxx.runs[i];
+        WfLexRun* const run = &eng->lex_runs[i];
         while (at < run->token)
         {
             const uint32_t left = run->token - at;
@@ -4440,7 +4444,6 @@ static void cxx_move_runs(WfEngine* eng, uint32_t start_count)
         run->token -= dropped;
     }
 }
-#endif
 
 BUSTER_WF_PRESERVE_FE_COLD
 static void wf_compact_skipped_cold(WfTile* tile, uint32_t start_count)
@@ -4886,9 +4889,7 @@ static __attribute__((noinline)) void wf_intern_tile_batch_mac_cold(WfEngine* en
             wf_number_tails_cold(eng, start_count);
         }
         tile->exp_hole = 0u;
-#if BUSTER_WF_CXX
-        cxx_move_runs(eng, start_count);
-#endif
+        wf_move_lex_runs(eng, start_count);
         wf_compact_skipped_cold(tile, start_count);
     }
 }
@@ -4962,9 +4963,7 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
                 wf_number_tails_cold(eng, start_count);
             }
             tile->exp_hole = 0u;
-#if BUSTER_WF_CXX
-            cxx_move_runs(eng, start_count);
-#endif
+            wf_move_lex_runs(eng, start_count);
             wf_compact_skipped_cold(tile, start_count);
         }
     }

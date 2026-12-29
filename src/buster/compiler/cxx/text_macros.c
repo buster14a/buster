@@ -132,7 +132,7 @@ static void cxx_seed_queries(WfEngine* eng)
 
 static inline bool cxx_is_query(const WfEngine* eng, uint32_t id)
 {
-    return id - eng->cxx.first_query < BUSTER_CXX_QUERIES;
+    return eng->cxx.first_query != 0u && id - eng->cxx.first_query < BUSTER_CXX_QUERIES;
 }
 
 // Whether any of C++'s words is a macro, by the engine's bits of the identifiers that are.

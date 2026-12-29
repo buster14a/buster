@@ -101,7 +101,7 @@ static const CallGraphAllowed call_graph_wavefront_allowed[] = {
     // its own, where those caps start again, so wf_materialize_struct_cold fails the compile when the stack in use
     // passes the room that wf_stack_room_cold finds. All of it takes the main thread's usual 8 MB of stack.
     {
-        .functions = BUSTER_S8_INIT("wf_eval_expr wf_ensure_struct_parsed wf_parse_type_impl"),
+        .functions = BUSTER_S8_INIT("wf_eval_expr wf_ensure_struct_parsed wf_read_spec_list_cold"),
         .anchored = true,
     },
     // A recorded header's replay (compiler/pp.c): each turn pushes an include frame in wf_hdr_cont_start_cold or, for a header
@@ -130,7 +130,7 @@ static const CallGraphAllowed call_graph_wavefront_allowed[] = {
 // cycle outside the interim #5443 expression-lowering component.
 static const CallGraphAllowed call_graph_wavefront_opt_b1_allowed[] = {
     {
-        .functions = BUSTER_S8_INIT("wf_eval_expr wf_ensure_struct_parsed wf_parse_type_impl"),
+        .functions = BUSTER_S8_INIT("wf_eval_expr wf_ensure_struct_parsed wf_read_spec_list_cold"),
         .anchored = true,
     },
     // The B1 sink's static-local initialization calls the lower static initializer evaluator, which absorbs the

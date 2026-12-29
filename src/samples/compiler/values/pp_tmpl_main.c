@@ -26,6 +26,7 @@ int pp_hidden_paste(int v);
 int pp_name_before_paste(int v);
 int pp_counted_paste(void);
 int pp_grouped(void);
+int pp_paste_str_prefix(void);
 extern const int pp_handed[], pp_rescanned[];
 extern const unsigned pp_handed_count, pp_rescanned_count;
 extern const char pp_plan_before[], pp_plan_after[], pp_plan_next[], pp_plan_blanks[], pp_plan_blanks_again[];
@@ -60,6 +61,6 @@ int main(void)
     {
         printf("%d ", pp_rescanned[i]);
     }
-    printf("%d %d %d\n", pp_counted_paste(), pp_hidden_paste(2), pp_name_before_paste(3));
+    printf("%d %d %d %d\n", pp_counted_paste(), pp_hidden_paste(2), pp_name_before_paste(3), pp_paste_str_prefix());
     return 0;
 }

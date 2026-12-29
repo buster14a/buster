@@ -56,6 +56,7 @@ Part of [the wavefront guide](wavefront.md).
   to a counter that the caller prints last, unless gcc built it: gcc `-O2` itself puts some of these temporaries at a
   multiple of 16 only. Calls that return a 32-byte vector stay in the caller's file: clang uses two registers for it, gcc
   and wavefront memory. The fixture is paired, checked at every tile target and compiled in `san` as `aligned_args` is.
+- `aligned_compound.c` ([#6056](https://github.com/buster14a/buster/issues/6056)): over-aligned compound literals (32–4096 bytes) across forms and contexts.
 - `builtins.c` ([#5565](https://github.com/buster14a/buster/issues/5565)): every supported ordinary builtin (`expect`,
   `clz`/`ctz` and 64-bit forms, `popcount` forms, `bswap16`/`32`/`64`, `rotateleft`/`rotateright`, `floor`/`ceil`,
   `inf`/`huge_val`/`inff`/`nanf`, `offsetof`, `va_list` and the `va_*` family, the supported `__atomic_*` and
@@ -223,20 +224,22 @@ Part of [the wavefront guide](wavefront.md).
   an operand of; `push_bytes` counts them, each statement expression being lowered has its extent and its count in a
   `WfStmtExprScope`, and the jump first pops down to the count at its label (`wf_goto_pop_cold`), a `return` to zero. A
   computed `goto` is refused when its function's labels are under different counts, which `buster-opt` compiles.
-  `wf_next_label_cold` finds the labels, for this and for the cleanups that a `goto` runs. A `break` or `continue` out of
-  a statement expression to a loop or `switch` around it is refused by both drivers ("not in loop").
+  `wf_next_label_cold` finds the labels, for this and for the cleanups that a `goto` runs. `stmt_expr_jump.c`
+  ([#6253](https://github.com/buster14a/buster/issues/6253)) breaks and continues out of statement expressions across
+  loops, switches, cleanups and variable-length arrays, keeping outer frames behind a sentinel and popping to the
+  target frame's pushed depth after any VLA release.
 - `stmt_expr_value.c` ([#6020](https://github.com/buster14a/buster/issues/6020)): a statement expression's value when
   its last statement holds a compound literal. `wf_stmt_end_cold` walks the block forward, for the lowering and for
   the typer: a `}` ends a statement only when its `{` opens a compound statement, which after a `)` takes an `if`,
   `while`, `for` or `switch`. It needs no type names, so a typedef declared in the block doesn't matter.
   `wf_stmt_kind_cold` then says, for both, whether the last statement has a value. The fixture asks for the types of
   such expressions as well as their values.
-- `always_inline.c` ([#5830](https://github.com/buster14a/buster/issues/5830)): calls of `always_inline` functions with
-  parameters and results of every kind of type, alone, right of a live value and as an argument; names that the caller
-  and the body share; arguments that the body changes or takes the address of; bodies that stay calls; and callers that
-  are variadic, that realign their frame or that have 20 parameters. The suite also checks that an expanded function
-  leaves no copy in the object. `always_inline_needed.c` is the same text with C17 inline definitions that have no external
-  one, and `always_inline_c99.c` has more, with loops and early returns: they link only when every call is expanded.
+- `always_inline.c` (#5830): calls of `always_inline` functions with parameters and results of every type kind,
+  alone, right of a live value or as an argument; names shared by caller and body; arguments the body modifies or
+  takes the address of; bodies that stay calls; and variadic, realigning or 20-parameter callers. The suite checks that
+  expanded functions leave no copy in the object. `always_inline_needed.c` uses C17 inline definitions with no external
+  copy, `always_inline_c99.c` adds loops and early returns, and `always_inline_paren.c` (#6151) calls them via `(f)(x)`,
+  `(*f)(x)` and `(&f)(x)`: they link only if every call expands.
 - `assign_operand.c` ([#5751](https://github.com/buster14a/buster/issues/5751)): an assignment, compound assignment,
   `++` or `--` as an operand, `1 + (d += 2)`. When the target's address is in the result's register, the value is made
   in `r11`, so code that runs until the store keeps out of `r11`: a conversion from or to `float` or `double`, the 1.0

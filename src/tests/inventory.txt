@@ -441,6 +441,13 @@ compiler/constant-values
   today    wf_gates opt: wf_opt_test --const
   today    wf_gates opt: wf_opt_test --const-random
 
+compiler/specifiers
+  proves   Every set of up to five specifier keywords gets clang's answer in every place that takes specifiers, a type or a refusal
+  owner    runner
+  today    wf_gates self: buster-wf --specs
+  today    wf_gates self: buster-wf --specs-driver
+  today    wf_gates opt: wf_opt_test --specs
+
 optimizer/b1
   proves   Each family of C's operations becomes IR that gives C's results
   owner    runner
@@ -1171,6 +1178,7 @@ speed/generated-programs
 - 9700x.yml benchmark-blocks: Stage the pinned toolchain from its verified cache
 - 9700x.yml benchmark-blocks: Verify the prepared tree and begin only an incomplete block
 - 9700x.yml benchmark-blocks: Seal the block or retain its incomplete outcome
+- 9700x.yml idle-blocks: Require the block's receipt
 - 9700x.yml benchmarks: Name the measures that moved past their band
 - 9700x.yml policy: Build the campaign step supervisor for PATH resolution
 - 9700x.yml stale: Cancel the runs of candidates GitHub dropped or rebuilt

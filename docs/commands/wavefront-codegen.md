@@ -58,6 +58,15 @@ a type that asks for more it has room to spare, and `wf_call_align_ret_cold` rou
 frame isn't realigned for it, which a variadic function and one with over 96 bytes of stack arguments refuse. The value of
 such a call is an lvalue through the address that the callee returns in `rax`, as `*p` is, not a frame slot.
 
+**Compound literals aligned above 16** (#6056): an automatic compound literal whose type asks for more than 16 bytes
+(structs, unions, arrays, vectors and over-aligned typedefs) reserves `align - 16` bytes of slack in its frame slot
+(`wf_expr_compound_lit_cold`), builds its initializer in a 16-aligned scratch slot, copies into the rounded-up runtime
+address, and returns an lvalue (or array address) through `sreg_v` without realigning the frame, so variadic functions
+and functions with over 96 bytes of stack arguments keep compiling. File-scope compound literals of over-aligned typedefs
+honour `wf_type_alignment` in `.data` (`wf_begin_global_lit_cold`), and `buster-opt` preserves typedef alignment across
+`wf_b1d_parse_type_name` and aligns wider vector compound literals in `wf_b1_vec_from_lanes`. `aligned_compound.c` covers
+these forms and contexts across eight stack depths.
+
 ## Packed expression operands
 
 In `wf_eval_expr`, the result of a member lookup already holds the lvalue flag, the type and the member
@@ -140,8 +149,10 @@ without the expansion. `compiler/lower_always_inline.c` has all of it.
 
 - **The mark:** the attribute sets a bit of the function's binding (`BUSTER_WF_FUNC_ALWAYS_INLINE_BIT`) and of its
   kept-back definition. `wf_eval_direct_call_hot` tests the bit in a comparison it made before, so other calls pay
-  nothing. The attribute alone keeps back a `static` function as `inline` does; an external function that has only the
-  attribute keeps its external definition.
+  nothing; parenthesised, dereferenced and address-of forms `(f)(x)`, `(*f)(x)` and `(&f)(x)` are deferred in
+  `wf_leaf_warm` and routed to `wf_eval_always_inline_call_cold` in `wf_expr_postfix_rare_cold` (#6151). The attribute
+  alone keeps back a `static` function as `inline` does; an external function that has only the attribute keeps its
+  external definition.
 - **The expansion** (`wf_ai_expand`) is a statement expression whose block is the kept-back body, lowered from a slice
   of the lazy tile. Each argument is converted into a slot of the caller's frame. Then the names that the body uses and
   the caller hides get their file-scope meaning back, and the parameters are bound. The value of the last statement's
@@ -173,8 +184,8 @@ without the expansion. `compiler/lower_always_inline.c` has all of it.
   lowered, so one behind its caller is expanded too, as clang does. The optimized functions have
   [an inliner of their own](wavefront-inlining.md). The pass that checks each function first
   expands nothing: each called body is checked once, on its own.
-- **Fixtures:** `always_inline.c`, `always_inline_needed.c` and `always_inline_c99.c` in `src/samples/compiler/values` ([the code
-  fixtures](wavefront-fixtures-code.md)).
+- **Fixtures:** `always_inline.c`, `always_inline_needed.c`, `always_inline_c99.c` and `always_inline_paren.c` in
+  `src/samples/compiler/values` ([the code fixtures](wavefront-fixtures-code.md)).
 
 ## Code that can't run leaves nothing in the object (#6319)
 
@@ -198,7 +209,9 @@ offset.
 - **Static objects in a declaration behind a jump stay,** as in gcc: code behind a label in the block may name them.
 - **A held-back function that only such code names** isn't emitted, but its errors are still reported: at the unit's end
   `wf_emit_referenced_inlines_cold` reads it like the others and takes it back (`dead_names`).
-- **Not known at `-O0`:** constants that don't fit in 32 bits (`ULONG_MAX == 0xffffffff`), floating-point ones, and `x * 0`.
+- **Not known at `-O0`:** plain 64-bit integer arithmetic that runs on the register hot path (`0x100000000ULL - 0x100000000ULL`)
+  and algebraic identities with runtime values (`x * 0`). Constant pointers, floating-point, complex and 128-bit integer constants
+  are tracked for constant conditions (#6454).
 - **What it costs other code:** 0.3% to 0.9% of the compile time, by corpus
   ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-dead-code-6319-2026-12-25)). No one
   test stands out: with all of them switched off the time is `main`'s to within 0.3%, and with one group switched off at a time no

@@ -196,7 +196,7 @@ Part of [the wavefront guide](wavefront.md).
   and operators without blanks as code, at every tile target from 16 to 80.
 - `splice_comment.c` ([#5968](https://github.com/buster14a/buster/issues/5968),
   [#5969](https://github.com/buster14a/buster/issues/5969), [#5970](https://github.com/buster14a/buster/issues/5970)): splices in
-  comment ends and openers, before a `#define`'s name and in pragmas, also as CRLF, both at every tile target from 16 to
+  comment ends and openers, before a `#define`'s name and in pragmas, and comments that go on over a `#define`'s line behind a `//` in a string, also as CRLF, both at every tile target from 16 to
   80. The suite's sweep puts each behind 0 to 139 bytes, over the edges of a 64-byte block.
 - `splice_digraph.c` ([#5937](https://github.com/buster14a/buster/issues/5937)): splices in digraphs, as brackets, as a directive's
   `#` in active and skipped groups, and in macro bodies and `#` operands.
@@ -295,7 +295,8 @@ Part of [the wavefront guide](wavefront.md).
 - `directive_name.c` ([#6340](https://github.com/buster14a/buster/issues/6340)): the valid neighbours of the `directive
   name` refusal rows ([rules](wavefront-preprocessor.md#names-in-directives-6340)): null directives, blanks, comments and
   splices around macro names, each form of a parameter list, a list that ends at byte 63, 64 and 65 of the line's load,
-  line markers, and names that are none in a skipped group.
+  line markers, and names that are none in a skipped group. `directive_lone_hash.h` is a file of one byte, `#`: the
+  fuzzer, which starts from every fixture, found a read of the byte in front of such a file.
 - `directive_text.c` ([#6240](https://github.com/buster14a/buster/issues/6240)): strings in `#line N "file"`, in
   `#include` through a macro, and in `#if` and `#elif` lines with a splice. Their text is copied to a buffer before it
   is lexed, and a string's scan loads 64 bytes at a time, so 64 zero bytes follow the copy. The `msan` gate compiles

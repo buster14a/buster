@@ -28,8 +28,4 @@ call_arg_stall	0	refuse	call argument evaluation consumed no token and skipped o
 extension_tok	0	inert	GNU __extension__ prefix inside declarations and expressions; no code effect
 attr_tok	365905	handled	attribute/alignas sequence consumed by wf_skip_attr_cold; known attributes are applied or refused, advisory ones ignored
 asm_tok	564	handled	GNU asm rename sequence consumed by wf_parse_asm_rename_cold; sets the symbol's asm name or fails
-init_excess_array	0	inert	excess braced array initializer elements skipped like clang; values past the array are discarded
-init_excess_struct	0	inert	excess braced struct initializer elements skipped like clang; values past the fields are discarded
-init_excess_scalar	0	inert	excess braced scalar values skipped like clang; values past the first are discarded
-init_local_stall	0	refuse	local initializer loop made no progress and skipped a token; fails with a diagnostic
-init_global_stall	0	refuse	global initializer loop made no progress and skipped a token; fails with a diagnostic
+init_excess	0	inert	excess values in braces skipped like clang; those past the array, the members or the scalar are discarded

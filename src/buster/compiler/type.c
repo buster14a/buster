@@ -106,14 +106,14 @@ static inline WfTypeRowKind wf_type_kind(const WfEngine* eng, WfType t)
 
 static inline bool wf_struct_is_late(const WfEngine* eng, uint32_t sid);
 
-// The word of enum number's integer type, or 0 if its body comes behind what is being read.
+// The word of enum number's integer type, or BUSTER_WF_ENUM_OPEN if its body comes behind what is being read.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_enum_word_cold(const WfEngine* eng, uint32_t number)
 {
     const WfEnumInfo* const info = &eng->types->slots[number].info;
     const bool late = info->struct_id != 0u &&
                       ((eng->late_clock != 0u && info->held_back >= eng->late_clock) || wf_struct_is_late(eng, info->struct_id));
-    return late ? 0u : info->word;
+    return late ? BUSTER_WF_ENUM_OPEN : info->word;
 }
 
 // The word that a type has now: that of an enum which was declared before its body is its integer type's once the body
@@ -146,7 +146,7 @@ static uint32_t wf_ty_fresh_cold(const WfEngine* eng, uint32_t t)
         else if (stands_in == BUSTER_WF_STRUCT_IS_ENUM)
         {
             const uint32_t word = wf_enum_word_cold(eng, si->vec_elem_ty >> BUSTER_WF_TY_ID_SHIFT);
-            fresh = word != 0u ? rest | word : fresh;
+            fresh = word != BUSTER_WF_ENUM_OPEN ? rest | word : fresh;
         }
         // A number's word is written once, when it is made, so it names only smaller ones, and this ends at the latest after 8,191 turns.
         number = next < number ? next : 0u;
@@ -284,17 +284,20 @@ static uint32_t wf_enum_new_cold(WfEngine* eng)
         .number = eng->type_row_count + 1u,
     };
     const uint32_t number = wf_type_row_add_cold(eng, &row);
-    eng->types->slots[number].info = (WfEnumInfo){ 0 };
+    eng->types->slots[number].info = (WfEnumInfo){ .word = BUSTER_WF_ENUM_OPEN };
+    eng->types->slots[number].enum_align = 0u;
     return number;
 }
 
+BUSTER_WF_PRESERVE_COLD static WfType wf_type_aligned_to(WfEngine* eng, WfType t, uint32_t align, uint32_t word);
+
 // The type of an enum: its integer type's word once its body has been read. Until then it is an incomplete type with a
-// struct number of its own, so that a pointer to it says that its target isn't known (#6225).
+// struct number of its own, so that a pointer to it says that its target isn't known (#6225). One with `aligned` is a variant, as a typedef's is.
 BUSTER_WF_PRESERVE_COLD
 static WfType wf_enum_type(WfEngine* eng, uint32_t number)
 {
     WfEnumInfo* const info = &eng->types->slots[number].info;
-    if (BUSTER_UNLIKELY(info->word == 0u && info->struct_id == 0u && number != 0u))
+    if (BUSTER_UNLIKELY(info->word == BUSTER_WF_ENUM_OPEN && info->struct_id == 0u && number != 0u))
     {
         const uint32_t sid = wf_new_struct_sid(eng);
         if (sid != 0u)
@@ -307,7 +310,9 @@ static WfType wf_enum_type(WfEngine* eng, uint32_t number)
     }
     const uint32_t incomplete = BUSTER_WF_TY_STRUCT | (info->struct_id << BUSTER_WF_TY_ID_SHIFT);
     const uint32_t word = info->struct_id != 0u ? wf_enum_word_cold(eng, number) : info->word;
-    return wf_type_make(word != 0u ? word : incomplete, number != 0u ? BUSTER_WF_TYPE_ROW | number : 0u);
+    const WfType type = wf_type_make(word != BUSTER_WF_ENUM_OPEN ? word : incomplete, number != 0u ? BUSTER_WF_TYPE_ROW | number : 0u);
+    const uint32_t align = eng->types->slots[number].enum_align;
+    return BUSTER_UNLIKELY(align != 0u) && word != BUSTER_WF_ENUM_OPEN ? wf_type_aligned_to(eng, type, 1u << (align - 1u), word) : type;
 }
 
 // Gives the names whose type is the enum with struct number sid, which its body completes now, the word of its integer
@@ -696,9 +701,22 @@ static inline __attribute__((always_inline)) uint32_t wf_type_qual_of(uint8_t ki
     return wf_type_qual_lut[kind];
 }
 
+// Whether `restrict` may qualify a type (C17 6.7.3p2): a pointer to an object, or an array of them.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_type_takes_restrict(WfEngine* eng, WfType t)
+{
+    uint32_t arrays = 0u;
+    const WfType inner = wf_type_innermost(eng, t, UINT32_MAX, &arrays);
+    return (inner.word & BUSTER_WF_TY_PTR_MASK) != 0u && !wf_ty_is_fn_type(inner.word) && !wf_ty_is_fn_type(wf_type_target(eng, inner).word);
+}
+
 // What the token of kind k, a `*` or a qualifier behind the type t, makes of it.
 static inline __attribute__((always_inline)) WfType wf_type_read(WfEngine* eng, WfType t, uint8_t k)
 {
+    if (BUSTER_UNLIKELY(k == WF_TOK_KW_RESTRICT) && !wf_type_takes_restrict(eng, t))
+    {
+        wf_fail_cold(eng, "restrict on a type that isn't a pointer to an object"); // C17 6.7.3p2
+    }
     return k == WF_TOK_STAR ? wf_type_pointer_to(eng, t) : wf_type_qualify(eng, t, wf_type_qual_of(k));
 }
 
@@ -883,7 +901,7 @@ static WfType wf_param_word_of_row_cold(const WfEngine* eng, uint32_t word)
     const uint32_t number = _pext_u32(word, ~BUSTER_WF_PARAM_WORD_KIND) & BUSTER_WF_TYPE_NUMBER_MASK;
     const WfTypeRow* const row = &eng->types->slots[number].row;
     const uint32_t integer = wf_enum_word_cold(eng, number);
-    const uint32_t enum_word = integer != 0u ? integer : BUSTER_WF_TY_STRUCT | (eng->types->slots[number].info.struct_id << BUSTER_WF_TY_ID_SHIFT);
+    const uint32_t enum_word = integer != BUSTER_WF_ENUM_OPEN ? integer : BUSTER_WF_TY_STRUCT | (eng->types->slots[number].info.struct_id << BUSTER_WF_TY_ID_SHIFT);
     return wf_type_make(row->kind == WF_ROW_ENUM ? enum_word : wf_ty_fresh(eng, row->word), BUSTER_WF_TYPE_ROW | number);
 }
 
@@ -1177,13 +1195,13 @@ static inline WfExprInfo wf_expr_designated(WfType t)
 #define BUSTER_WF_TYPE_NEST_MAX 64u
 
 // Whether the two are integer types that differ by their `enum` alone: an enum is compatible with its integer type
-// (C17 6.7.2.2p4) once its body has been read, and two enums aren't with one another.
+// (C17 6.7.2.2p4) once its body has been read, and two enums aren't with one another. A packed one's can be `signed char`, never plain `char`.
 static bool wf_type_enum_matches(const WfEngine* eng, WfType a, WfType b)
 {
     const bool a_enum = wf_type_kind(eng, a) == WF_ROW_ENUM;
     const WfType integer = a_enum ? b : a;
     const uint32_t word = wf_enum_word_cold(eng, (a_enum ? a : b).code & BUSTER_WF_TYPE_NUMBER_MASK);
-    return integer.code == 0u && word != 0u && integer.word == word;
+    return integer.code == (word == wf_ty_scalar(0u, false) ? BUSTER_WF_TYPE_MARK : 0u) && word != BUSTER_WF_ENUM_OPEN && integer.word == word;
 }
 
 // The element counts of two arrays: whether the arrays can be one type, or are the same.

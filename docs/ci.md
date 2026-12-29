@@ -152,7 +152,9 @@ an admitted snapshot run are in the *plain* scope, as a pull request is: plain
 rows only, and no fuzzing (see "Nightly main measurements"). The hardware job checks out the same `github.sha`, verifies the Ryzen
 7 9700X identity and vector eligibility, and retains the existing host lock,
 CPU placements and benchmark selection. Native tests use eight CPUs under the
-lock, and separate `benchmark-blocks` jobs reuse that tested executable.
+lock, and separate `benchmark-blocks` jobs reuse that tested executable
+(a backlog's block with nothing to measure has a hosted `idle-blocks` job instead,
+[campaigns](ci-campaigns.md#jobs-and-bounds)).
 Each block releases the runner-hook lock when its job ends. A native test
 failure prevents the measurement matrix from starting. The hosted `benchmarks`
 collector requires every declared block's complete evidence. `benchmark-prepare`
@@ -355,6 +357,14 @@ pull request, once the policy checks gate the tests, nothing would remain for it
 to stop; and on the other runs it would cut the coverage above. A merge-queue
 candidate has none of those reasons, and its run is cancelled at its first
 failure (#2703; see "The merge queue").
+
+### Stalled checkouts
+
+Now and then a `git fetch` of a checkout hangs: 21 of 20,578 took over 30 s in 228 runs of December 2026, up to 508 s, where the median is
+1 s. It is that one connection. The same machines read hundreds of megabytes at full speed right after it. So the workflows whose
+jobs a pull request or a candidate waits for set `GIT_HTTP_LOW_SPEED_LIMIT` and `GIT_HTTP_LOW_SPEED_TIME`: git ends a fetch that gets less than
+200 kB/s for 10 s, and `actions/checkout` waits 10 to 20 s and fetches again. It gives up after the third time. A machine that is
+always so slow couldn't load the 400 MB of the toolchain and the corpora either. `changes --self-test` pins both in each of these workflows.
 
 To check CI edits locally, run the selector's self-test and validate the shell
 and workflow syntax; keep Zen 5 performance measurements on

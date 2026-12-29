@@ -276,7 +276,7 @@ themselves: `tailscale ssh david@benchpress` ([guide](docs/commands/benchpress.m
 **Every build, test, benchmark and perf run there** goes through
 `EXCLUSIVE_OWNER=<name> ~/buster-fast-bench/exclusive.sh COMMAND...`, with
 `EXCLUSIVE_TITLE` (session title) and `EXCLUSIVE_LINK` (session, PR or issue).
-The runner hooks take the same lock; sessions and CI wait alike. Hold it **per
+The runner hooks take the same lock; comparisons let CI go first. Hold it **per
 run, never around a series of runs**: CI times out waiting after 10 minutes.
 One paired comparison, base and head interleaved, counts as one run when the
 whole hold stays under about 2 minutes. Keep PR jobs short. Timings of the Zen 5

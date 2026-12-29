@@ -160,6 +160,25 @@ int16_t nc_std_s16(uint8_t a, int16_t b);
 bool nc_std_b(uint8_t a, int8_t b);
 unsigned char* nc_ptr_ret(unsigned char* p, unsigned char off);
 
+// GNU C's packed enums (#6691) are passed, returned and laid out as the unsigned char, signed char and unsigned short that hold them.
+enum NcPackedU8 { NC_PACKED_U8 = 0xfe } __attribute__((packed));
+enum NcPackedS8 { NC_PACKED_S8 = -2 } __attribute__((packed));
+enum __attribute__((packed)) NcPackedU16 { NC_PACKED_U16 = 0xff80 };
+typedef struct NcPacked
+{
+    char before;
+    enum NcPackedU8 a;
+    enum NcPackedS8 b;
+    enum NcPackedU16 c;
+    char after;
+} NcPacked;
+long nc_packed_args(enum NcPackedU8 a, enum NcPackedS8 b, enum NcPackedU16 c, long r4, long r5, long r6, enum NcPackedU8 s1, enum NcPackedS8 s2);
+enum NcPackedU8 nc_packed_ret_u8(unsigned x);
+enum NcPackedS8 nc_packed_ret_s8(int x);
+enum NcPackedU16 nc_packed_ret_u16(unsigned x);
+NcPacked nc_packed_struct(NcPacked v, const NcPacked* from);
+long nc_packed_direct(const NcIn* in);
+
 // narrow_call_callee.c calls back into narrow_call_caller.c through these, so that each file calls the other.
 long nc_apply_args(const NcOps* ops, const NcIn* in);
 long nc_apply_rets(const NcOps* ops, const NcIn* in);
@@ -178,6 +197,10 @@ _Bool nc_back_ret_b(unsigned x);
 long nc_back_mix6(unsigned char a, signed char b, unsigned short c, short d, _Bool e, char f);
 long nc_back_stack(long r1, long r2, long r3, long r4, long r5, long r6, unsigned char a, signed char b, unsigned short c, short d, _Bool e, char f);
 long nc_direct_back(const NcIn* in);
+long nc_back_packed_args(enum NcPackedU8 a, enum NcPackedS8 b, enum NcPackedU16 c, long r4, long r5, long r6, enum NcPackedU8 s1, enum NcPackedS8 s2);
+enum NcPackedU8 nc_back_packed_ret_u8(unsigned x);
+enum NcPackedS8 nc_back_packed_ret_s8(int x);
+NcPacked nc_back_packed_struct(NcPacked v, const NcPacked* from);
 
 // narrow_call_caller.c: each fills out[] and returns the count.
 int nc_run_args(const NcIn* in, long* out);

@@ -207,6 +207,7 @@ struct WfB1SinkCtx
     uint32_t ident_cap;
     uint32_t body_limit;
     uint32_t stmt_ctrl_base;
+    uint32_t ctrl_sp;
     uint32_t expr_depth;
     uint32_t live_depth;
     uint32_t stmt_depth;
