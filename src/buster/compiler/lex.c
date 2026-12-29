@@ -472,9 +472,9 @@ static inline bool wf_float_suffix_is_f128(const char* text, uint32_t len)
 }
 
 // Whether c is a C23 digit-separator follower (digit or nondigit: [0-9A-Za-z_], excluding GNU '$').
-static inline bool wf_is_digit_sep_next(uint8_t c)
+static inline bool wf_num_is_digit_sep_next(uint8_t c)
 {
-    return wf_ident_char_lut[c] != 0u && c != '$';
+    return (uint8_t)(c - '0') <= 9u || (uint8_t)((c | 32u) - 'a') <= 25u || c == '_';
 }
 
 // The first error clang reports for a C17/C23 numeric constant, as its NumericLiteralParser reads one: radix, digits,
@@ -1062,14 +1062,14 @@ static inline bool wf_num_is_sign(uint8_t c)
 }
 
 // The end of the pp-number (C17/C23 6.4.8) that src[p - 1] is part of. The source's zero padding ends one at the file's end.
-static uint64_t wf_num_end_ext(const uint8_t* src, uint64_t p, bool digit_seps)
+static uint64_t wf_num_end(const uint8_t* src, uint64_t p, bool digit_seps)
 {
     bool more = true;
     while (more)
     {
         const uint8_t c = src[p];
         const uint8_t before = (uint8_t)(src[p - 1u] | 0x20u);
-        if (digit_seps && c == '\'' && wf_is_digit_sep_next(src[p + 1u]))
+        if (digit_seps && c == '\'' && wf_num_is_digit_sep_next(src[p + 1u]))
         {
             p += 2u;
         }
@@ -1085,15 +1085,10 @@ static uint64_t wf_num_end_ext(const uint8_t* src, uint64_t p, bool digit_seps)
     return p;
 }
 
-static uint64_t wf_num_end(const uint8_t* src, uint64_t p)
-{
-    return wf_num_end_ext(src, p, false);
-}
-
 // Whether src[at] goes on a pp-number that starts before it. What a number holds may stand in front of one too (`a.5`), so the text
 // is read from behind the last byte that a number can't hold.
 BUSTER_WF_COLD_END
-static bool wf_num_covers_ext_cold(const uint8_t* src, uint64_t at, bool digit_seps)
+static bool wf_num_covers_cold(const uint8_t* src, uint64_t at, bool digit_seps)
 {
     uint64_t p = at;
     bool more = true;
@@ -1110,7 +1105,7 @@ static bool wf_num_covers_ext_cold(const uint8_t* src, uint64_t at, bool digit_s
     {
         if (wf_num_digit(src[p]) || (src[p] == '.' && wf_num_digit(src[p + 1u])))
         {
-            p = wf_num_end_ext(src, p + 1u, digit_seps);
+            p = wf_num_end(src, p + 1u, digit_seps);
             covers = p > at;
         }
         else if (src[p] == '.')
@@ -1139,14 +1134,6 @@ static bool wf_num_covers_ext_cold(const uint8_t* src, uint64_t at, bool digit_s
     return covers;
 }
 
-#if BUSTER_WF_CXX
-BUSTER_WF_COLD_END
-static bool wf_num_covers_cold(const uint8_t* src, uint64_t at)
-{
-    return wf_num_covers_ext_cold(src, at, false);
-}
-#endif
-
 // Token idx, a number of len bytes at p, ends in an e or a p with a sign behind it, which is part of the number whatever its
 // radix (#5913): `0x1e+1` is one invalid pp-number. Unless it is the first of the three tokens of a constant such as `1e-5f`
 // (split_exp), which the caller joins, it becomes a WF_TOK_NUMBER_HEAD at its place, and true is returned. The tokens behind it
@@ -1159,7 +1146,7 @@ static bool wf_num_head_cold(WfTile* tile, uint32_t idx, const uint8_t* p, uint3
     {
         word += 1u;
     }
-    const bool head = !split_exp || wf_num_end(p, len + 1u) != word;
+    const bool head = !split_exp || wf_num_end(p, len + 1u, false) != word;
     if (head)
     {
         tile->kind[idx] = WF_TOK_NUMBER_HEAD;
@@ -1693,7 +1680,7 @@ static bool wf_lex_to_hash_cold(const uint8_t* src, uint64_t hash_pos, uint64_t*
             {
                 const uint8_t d = src[p];
                 const uint64_t next = wf_after_splices(src, p + 1u);
-                if (d == '\'' && next < hash_pos && wf_is_digit_sep_next(src[next]))
+                if (d == '\'' && next < hash_pos && wf_num_is_digit_sep_next(src[next]))
                 {
                     prev = src[next];
                     p = wf_after_splices(src, next + 1u);
@@ -1825,7 +1812,9 @@ BUSTER_WF_WARM_FE static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q
 BUSTER_WF_WARM_FE static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next);
 BUSTER_WF_WARM_FE static bool wf_pp_pop_include_cold(WfEngine* eng);
 BUSTER_WF_PRESERVE_TAIL_COLD static void wf_pp_end_name_cold(WfEngine* eng);
-BUSTER_WF_COLD static uint32_t wf_pp_lit_src_keep_cold(WfEngine* eng, const uint8_t* text, uint32_t n, uint32_t src_off);
+BUSTER_WF_PRESERVE_FE_COLD static bool wf_pp_is_c23_sep_at_cold(const uint8_t* src, uint64_t floor, uint64_t pos, uint64_t len);
+BUSTER_WF_COLD static void wf_pp_parse_c23_num_cold(WfEngine* eng, const uint8_t* bytes, uint32_t len, uint32_t src_off, bool dot_touches_ident,
+                                                    uint8_t* out_kind, uint8_t* out_len, uint32_t* out_data);
 
 // Phase 2 splices that cut a token (#5312, #5308). C17 5.1.1.2 deletes every backslash-newline before
 // the source is cut into tokens, so a splice can fall inside an identifier, a number, a punctuator, a character
@@ -2209,105 +2198,6 @@ static inline __attribute__((always_inline)) uint64_t wf_escaped_mask_fast(uint6
     return odd_len_end | prev_esc;
 }
 
-// Whether the apostrophe at pos (with src[pos] == '\'') continues a C23 pp-number (C23 6.4.8), across any splices.
-// Used by lightweight line/guard scanners that do not hold a token tile.
-BUSTER_WF_PRESERVE_FE_COLD
-static bool wf_is_c23_sep_at_cold(const uint8_t* src, uint64_t floor, uint64_t pos, uint64_t len)
-{
-    bool is_sep = false;
-    const uint64_t after_q = wf_spl_skip(src, pos + 1u, len);
-    if (pos > floor && after_q < len && wf_is_digit_sep_next(src[after_q]))
-    {
-        uint64_t p = pos;
-        bool back = true;
-        while (back && p > floor)
-        {
-            const uint64_t prev_end = wf_spl_skip_back(src, p, floor);
-            if (prev_end <= floor)
-            {
-                back = false;
-            }
-            else
-            {
-                const uint8_t b = src[prev_end - 1u];
-                if (wf_ident_char_lut[b] != 0u || b == '.' || b == '\'' || b == '+' || b == '-')
-                {
-                    p = prev_end - 1u;
-                }
-                else
-                {
-                    back = false;
-                }
-            }
-        }
-        bool done = false;
-        while (p < pos && !done)
-        {
-            p = wf_spl_skip(src, p, len);
-            if (p >= pos)
-            {
-                break;
-            }
-            const uint8_t c = src[p];
-            const uint64_t n = wf_spl_skip(src, p + 1u, len);
-            if (wf_num_digit(c) || (c == '.' && n < len && wf_num_digit(src[n])))
-            {
-                uint8_t prev = c;
-                p = n;
-                bool more = true;
-                while (more && p < pos)
-                {
-                    const uint8_t d = src[p];
-                    const uint64_t next = wf_spl_skip(src, p + 1u, len);
-                    if (d == '\'' && next < len && wf_is_digit_sep_next(src[next]))
-                    {
-                        prev = src[next];
-                        p = wf_spl_skip(src, next + 1u, len);
-                    }
-                    else if (wf_ident_char_lut[d] != 0u || d == '.' ||
-                             (wf_num_is_sign(d) && ((prev | 32u) == 'e' || (prev | 32u) == 'p')))
-                    {
-                        prev = d;
-                        p = next;
-                    }
-                    else
-                    {
-                        more = false;
-                    }
-                }
-                if (p >= pos)
-                {
-                    is_sep = true;
-                    done = true;
-                }
-            }
-            else if (wf_ident_char_lut[c] != 0u)
-            {
-                p = n;
-                while (p < pos && wf_ident_char_lut[src[p]] != 0u)
-                {
-                    p = wf_spl_skip(src, p + 1u, len);
-                }
-            }
-            else if (c == '\'')
-            {
-                const WfSplLiteral lit = wf_spl_literal(src, p, len);
-                p = lit.end;
-            }
-            else if (c == '.')
-            {
-                const uint64_t n2 = n < len ? wf_spl_skip(src, n + 1u, len) : len;
-                p = (n < len && src[n] == '.' && n2 < len && src[n2] == '.') ? wf_spl_skip(src, n2 + 1u, len) : n;
-            }
-            else
-            {
-                p = n;
-            }
-        }
-    }
-    return is_sep;
-}
-
 // The end of the literal on a directive's line whose quote is at p, once its splices have no blanks (#5980).
 BUSTER_WF_PRESERVE_TAIL_COLD
 static uint64_t wf_directive_literal_cold(WfEngine* eng, uint64_t p, uint64_t len)
@@ -2496,7 +2386,7 @@ static inline __attribute__((always_inline)) uint64_t wf_warp_directive_text(WfE
             pos = p + 1u;
             continue;
         }
-        if (c == '\'' && wf_pp_digit_seps_enabled(eng) && wf_is_c23_sep_at_cold(src, eng->cur_src_start, p, len))
+        if (c == '\'' && wf_pp_digit_seps_enabled(eng) && wf_pp_is_c23_sep_at_cold(src, eng->cur_src_start, p, len))
         {
             pos = p + 1u;
             continue;
@@ -3012,7 +2902,7 @@ static bool wf_splice_rewrite_cold(WfEngine* eng, uint64_t start, bool directive
                 if (digit_seps && d == '\'')
                 {
                     const uint64_t r = wf_spl_skip(src, p + 1u, len);
-                    if (r < len && wf_is_digit_sep_next(src[r]))
+                    if (r < len && wf_num_is_digit_sep_next(src[r]))
                     {
                         prev = src[r];
                         last = r;
@@ -3433,7 +3323,7 @@ static bool wf_skip_lex_to_cold(const uint8_t* src, uint64_t len, uint64_t to, W
             {
                 const uint8_t d = src[p];
                 const uint64_t next = wf_after_splices(src, p + 1u);
-                if (d == '\'' && next < len && wf_is_digit_sep_next(src[next]))
+                if (d == '\'' && next < len && wf_num_is_digit_sep_next(src[next]))
                 {
                     prev = src[next];
                     p = wf_after_splices(src, next + 1u);
@@ -6800,7 +6690,7 @@ static inline __attribute__((always_inline)) uint32_t wf_strip_lit_prefix(
         {
             // In `1.L"a"` and `1e+L"a"` the letter belongs to the number.
             const bool number = po != 0u && (src[po - 1u] == '.' || wf_num_is_sign(src[po - 1u])) &&
-                                wf_num_covers_ext_cold(src, po, wf_pp_digit_seps_enabled(eng));
+                                wf_num_covers_cold(src, po, wf_pp_digit_seps_enabled(eng));
             result = count - (number ? 0u : 1u);
             done = true;
         }
@@ -6956,159 +6846,6 @@ static void wf_lex_char_neg_cold(WfEngine* eng, uint32_t pos)
     }
 }
 
-// Parses a C23 pp-number whose spelling contains at least one digit separator (`'`) into a single token:
-// valid `int` -> WF_TOK_SPELL (preserving exact spelling for `#` and `##`), valid wide/unsigned -> WF_TOK_INT64,
-// valid floating -> WF_TOK_FLOAT (stripping `'` before wf_parse_float_literal while keeping the original spelling in f64_src),
-// and imaginary or malformed -> WF_TOK_PP_NUMBER (or WF_TOK_SPELL when starting with `.` directly after an identifier).
-BUSTER_WF_COLD
-static void wf_parse_c23_num_cold(
-    WfEngine* eng, const uint8_t* bytes, uint32_t len, uint32_t src_off, bool dot_touches_ident,
-    uint8_t* out_kind, uint8_t* out_len, uint32_t* out_data)
-{
-    WfNumDiag error;
-    WfNumInfo info;
-    const bool bad = wf_num_diagnose_ext_cold(bytes, len, true, &error, &info);
-    uint8_t kind = WF_TOK_PP_NUMBER;
-    uint32_t data = 0u;
-    if (bad || info.imaginary)
-    {
-        if (dot_touches_ident && len != 0u && bytes[0] == '.')
-        {
-            kind = WF_TOK_SPELL;
-            data = src_off;
-        }
-        else
-        {
-            kind = WF_TOK_PP_NUMBER;
-            data = wf_intern_one(eng, bytes, len, NULL);
-        }
-    }
-    else if (info.floating)
-    {
-        char clean[BUSTER_WF_FLOAT_SPELLING_MAX + 1u];
-        uint32_t clean_len = 0u;
-        bool fits = true;
-        for (uint32_t i = 0u; i < len && fits; i += 1u)
-        {
-            if (bytes[i] != '\'')
-            {
-                if (clean_len < BUSTER_WF_FLOAT_SPELLING_MAX)
-                {
-                    clean[clean_len] = (char)bytes[i];
-                    clean_len += 1u;
-                }
-                else
-                {
-                    fits = false;
-                }
-            }
-        }
-        clean[clean_len] = '\0';
-        if (!fits)
-        {
-            kind = WF_TOK_PP_NUMBER;
-            data = wf_intern_one(eng, bytes, len, NULL);
-        }
-        else if (BUSTER_LIKELY(eng->f64_count < BUSTER_WF_MAX_F64_POOL))
-        {
-            uint64_t bits = 0u;
-            uint8_t fkind = WF_FLOAT_LIT_DOUBLE;
-            uint16_t hi = 0u;
-            uint32_t end_off = 0u;
-            wf_parse_float_literal(eng, clean, clean_len, &bits, &fkind, &hi, &end_off);
-            const uint32_t fid = eng->f64_count;
-            eng->f64_count = fid + 1u;
-            eng->f64_pool[fid] = bits;
-            eng->f64_kind[fid] = fkind;
-            eng->f64_ld_hi[fid] = hi;
-            eng->f64_src[fid] = 0u;
-            const uint32_t off = wf_pp_lit_src_keep_cold(eng, bytes, len, src_off);
-            if (off != UINT32_MAX)
-            {
-                wf_lit_src_put(eng, eng->f64_src, fid, off);
-            }
-            kind = WF_TOK_FLOAT;
-            data = fid;
-        }
-        else
-        {
-            wf_fail_cold(eng, "floating-point literal pool exhausted");
-        }
-    }
-    else
-    {
-        const uint32_t first = (info.radix == 16u || info.radix == 2u) ? 2u : 0u;
-        uint64_t val = 0u;
-        for (uint32_t i = first; i < info.digits_end; i += 1u)
-        {
-            const uint8_t c = bytes[i];
-            if (c != '\'')
-            {
-                const uint32_t d = wf_num_digit(c) ? (uint32_t)(c - '0') : (uint32_t)((c | 32u) - 'a' + 10u);
-                val = val * info.radix + (uint64_t)d;
-            }
-        }
-        const bool is_l = info.l_cnt != 0u;
-        if (!info.is_unsigned && !is_l && val <= (uint64_t)INT32_MAX)
-        {
-            const uint32_t off = wf_pp_lit_src_keep_cold(eng, bytes, len, src_off);
-            if (off != UINT32_MAX)
-            {
-                kind = WF_TOK_SPELL;
-                data = off;
-            }
-            else
-            {
-                kind = WF_TOK_INT;
-                data = (uint32_t)val;
-            }
-        }
-        else
-        {
-            uint32_t ty = 0u;
-            uint8_t mark = info.l_cnt >= 2u ? BUSTER_WF_I64_LL : 0u;
-            if (is_l || val > UINT32_MAX)
-            {
-                ty = wf_ty_scalar(3u, info.is_unsigned || val > (uint64_t)INT64_MAX);
-            }
-            else if (info.is_unsigned || (val > (uint64_t)INT32_MAX && info.radix != 10u))
-            {
-                ty = wf_ty_scalar(2u, true);
-                mark = info.is_unsigned ? 0u : BUSTER_WF_I64_BASE_UNSIGNED;
-            }
-            else
-            {
-                ty = wf_ty_scalar(3u, false);
-            }
-            if (BUSTER_LIKELY(eng->i64_count < BUSTER_WF_MAX_I64_POOL))
-            {
-                const uint32_t iid = eng->i64_count;
-                eng->i64_count = iid + 1u;
-                eng->i64_pool[iid] = val;
-                eng->i64_type[iid] = ty;
-                eng->i64_is_ll[iid] = mark;
-                eng->i64_src[iid] = 0u;
-                const uint32_t off = wf_pp_lit_src_keep_cold(eng, bytes, len, src_off);
-                if (off != UINT32_MAX)
-                {
-                    wf_lit_src_put(eng, eng->i64_src, iid, off);
-                }
-                kind = WF_TOK_INT64;
-                data = iid;
-            }
-            else
-            {
-                wf_fail_cold(eng, "64-bit integer literal pool exhausted");
-                kind = WF_TOK_INT;
-                data = (uint32_t)val;
-            }
-        }
-    }
-    *out_kind = kind;
-    *out_len = (uint8_t)(len < 255u ? len : 255u);
-    *out_data = data;
-}
-
 // Handles an apostrophe at pos in C23 mode when it continues a pp-number emitted in the current tile (#6766).
 // Rewinds the preceding pp-number pieces in the tile, rewrites any joining splice inside the pp-number, and emits
 // one token for the entire pp-number. Returns true when handled and sets *out_next to where lexing resumes.
@@ -7119,7 +6856,7 @@ static bool wf_lex_digit_sep_cold(WfEngine* eng, uint64_t pos, uint64_t* out_nex
     const uint8_t* const src = eng->src;
     const uint64_t len = (uint64_t)eng->cur_src_end;
     const uint64_t after_q = wf_spl_skip(src, pos + 1u, len);
-    if (after_q < len && wf_is_digit_sep_next(src[after_q]))
+    if (after_q < len && wf_num_is_digit_sep_next(src[after_q]))
     {
         WfTile* const tile = eng->tile;
         uint32_t run_tok = tile->count;
@@ -7151,7 +6888,7 @@ static bool wf_lex_digit_sep_cold(WfEngine* eng, uint64_t pos, uint64_t* out_nex
             if (wf_num_digit(src[p]) || (src[p] == '.' && p + 1u < pos && wf_num_digit(src[p + 1u])))
             {
                 const uint64_t candidate = p;
-                const uint64_t end = wf_num_end_ext(src, p + 1u, true);
+                const uint64_t end = wf_num_end(src, p + 1u, true);
                 if (end >= pos)
                 {
                     num_start = candidate;
@@ -7185,7 +6922,7 @@ static bool wf_lex_digit_sep_cold(WfEngine* eng, uint64_t pos, uint64_t* out_nex
         if (start_tok < tile->count)
         {
             bool needs_splice = after_q > pos + 1u;
-            uint64_t num_end = needs_splice ? pos : wf_num_end_ext(src, pos, true);
+            uint64_t num_end = needs_splice ? pos : wf_num_end(src, pos, true);
             if (!needs_splice && num_end < len && src[num_end] == '\\')
             {
                 const uint64_t after_s = wf_spl_skip(src, num_end, len);
@@ -7194,7 +6931,7 @@ static bool wf_lex_digit_sep_cold(WfEngine* eng, uint64_t pos, uint64_t* out_nex
                     const uint8_t d = src[after_s];
                     const uint8_t prev_b = (uint8_t)(src[num_end - 1u] | 0x20u);
                     const uint64_t after_sep = d == '\'' ? wf_spl_skip(src, after_s + 1u, len) : len;
-                    const bool sep_cont = d == '\'' && after_sep < len && wf_is_digit_sep_next(src[after_sep]);
+                    const bool sep_cont = d == '\'' && after_sep < len && wf_num_is_digit_sep_next(src[after_sep]);
                     needs_splice = sep_cont || wf_ident_char_lut[d] != 0u || d == '.' ||
                                    (wf_num_is_sign(d) && (prev_b == 'e' || prev_b == 'p'));
                 }
@@ -7202,7 +6939,7 @@ static bool wf_lex_digit_sep_cold(WfEngine* eng, uint64_t pos, uint64_t* out_nex
             if (!needs_splice && num_end + 1u < len && src[num_end] == '\'' && src[num_end + 1u] == '\\')
             {
                 const uint64_t after_s = wf_spl_skip(src, num_end + 1u, len);
-                needs_splice = after_s > num_end + 1u && after_s < len && wf_is_digit_sep_next(src[after_s]);
+                needs_splice = after_s > num_end + 1u && after_s < len && wf_num_is_digit_sep_next(src[after_s]);
             }
             if (needs_splice && wf_splice_rewrite_cold(eng, num_start, false))
             {
@@ -7218,8 +6955,8 @@ static bool wf_lex_digit_sep_cold(WfEngine* eng, uint64_t pos, uint64_t* out_nex
                 uint8_t tk = WF_TOK_PP_NUMBER;
                 uint8_t tl = 0u;
                 uint32_t td = 0u;
-                wf_parse_c23_num_cold(eng, src + num_start, (uint32_t)(num_end - num_start), (uint32_t)num_start,
-                                      dot_touches, &tk, &tl, &td);
+                wf_pp_parse_c23_num_cold(eng, src + num_start, (uint32_t)(num_end - num_start), (uint32_t)num_start,
+                                         dot_touches, &tk, &tl, &td);
                 tile->kind[start_tok] = tk;
                 tile->tok_len[start_tok] = tl;
                 tile->data[start_tok] = td;
@@ -8142,7 +7879,7 @@ static bool wf_lex_piece_joins(const WfEngine* eng, const uint8_t* src, const ui
     const bool piece = k == WF_TOK_INT || k == WF_TOK_IDENT || k == WF_TOK_DOT || k == WF_TOK_PLUS || k == WF_TOK_MINUS;
     const bool dots = k == WF_TOK_DOT && (wf_ident_char_lut[src[next]] != 0u || src[next] == '.');
     return piece && (uint64_t)datas[t] + (uint64_t)lens[t] == next &&
-           (dots || wf_num_covers_ext_cold(src, next, digit_seps));
+           (dots || wf_num_covers_cold(src, next, digit_seps));
 }
 
 #if BUSTER_WF_CXX

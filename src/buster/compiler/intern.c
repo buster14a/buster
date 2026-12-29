@@ -4471,7 +4471,7 @@ static void wf_number_tails_cold(WfEngine* eng, uint32_t start_count)
         {
             const uint64_t start = tile->data[head];
             uint64_t p = start;
-            const uint64_t end = wf_num_end_ext(src, start + 1u, wf_pp_digit_seps_enabled(eng));
+            const uint64_t end = wf_num_end(src, start + 1u, wf_pp_digit_seps_enabled(eng));
             while (i < count && p < end)
             {
                 const uint64_t from = p;
