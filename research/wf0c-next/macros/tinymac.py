@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-# tinymac.py HOOKBUILD SEED COUNT [JOBS] [BATCH]: tiny programs of macros whose five names are made of each other (`##`), so that nearly each has a hidden, a pasted or a called
-# name, expanded by a build with hook.py's patch and by clang -E: the tokens have to be the same wherever clang takes the program. The dump of clang's output is made by the same build.
+# tinymac.py HOOKBUILD SEED COUNT [JOBS] [LETTERS]: tiny programs of macros whose five names are made of each other (`##`), so that nearly each has a hidden, a pasted or a called
+# name (letters: b also as one batch, v variadic macros and #x), expanded by a build with hook.py's patch and by clang -E: the tokens have to be the same wherever clang takes the program. The dump of clang's output is made by the same build.
 import sys,os,random,subprocess,re,concurrent.futures as cf
-W='/root/w'; b=f'{W}/bin/{sys.argv[1]}/buster-cc'; SEED,COUNT=int(sys.argv[2]),int(sys.argv[3]); JOBS=int(sys.argv[4]) if len(sys.argv)>4 else 4; BATCH=len(sys.argv)>5
+W='/root/w'; b=f'{W}/bin/{sys.argv[1]}/buster-cc'; SEED,COUNT=int(sys.argv[2]),int(sys.argv[3]); JOBS=int(sys.argv[4]) if len(sys.argv)>4 else 4; BATCH=len(sys.argv)>5 and 'b' in sys.argv[5]; VA=len(sys.argv)>5 and 'v' in sys.argv[5]
 NAMES=['A','B','AB','BA','C','CA']; D=f'/dev/shm/tiny.{os.getpid()}'; os.makedirs(D)
 def seq(r,params,n,defn):
     o=[]; open_=0
@@ -21,7 +21,7 @@ def seq(r,params,n,defn):
 def expr(r,AR,params,d):
     # one item: a name alone, a call with as many arguments as the macro takes, a call behind a call, a pasted name, a parameter, perhaps called
     c=r.random()
-    if d<=0 or c<.16: return r.choice(NAMES+params+params+['1','z'])
+    if d<=0 or c<.16: return r.choice(NAMES+params+params+['1','z']+(['#'+params[0],','] if VA and params else []))
     def args(k): return '('+', '.join(items(r,AR,params,d-1,r.choice([0,1,1,1,2])) for _ in range(max(k,1)))+')'
     if c<.52: n=r.choice(NAMES); t=n+args(AR.get(n,1)) if AR.get(n,1)>=0 else n
     elif c<.72: t='P('+r.choice(NAMES+params)+','+r.choice(NAMES+params+['_',''])+')'
@@ -35,7 +35,8 @@ def items(r,AR,params,d,n): return ' '.join(expr(r,AR,params,d) for _ in range(n
 def define(r,AR):
     n=r.choice(NAMES+['A_','B_']); k=r.random(); s=[f'#undef {n}']
     if k<.45: AR[n]=-1; s.append(f'#define {n} '+items(r,AR,[],2,r.choice([0,1,1,1,2])))
-    else: a=r.choice([1,1,1,2,0]); AR[n]=a; ps=['x','y'][:a]; s.append(f'#define {n}({", ".join(ps)}) '+items(r,AR,ps,2,r.choice([0,1,1,2])))
+    elif k<.85 or not VA: a=r.choice([1,1,1,2,0]); AR[n]=a; ps=['x','y'][:a]; s.append(f'#define {n}({", ".join(ps)}) '+items(r,AR,ps,2,r.choice([0,1,1,2])))
+    else: a=r.choice([1,2]); AR[n]=r.choice([a,a+1,a+2]); ps=['x'][:a-1]; s.append(f'#define {n}({", ".join(ps+["..."])}) '+items(r,AR,ps+['__VA_ARGS__'],2,r.choice([0,1,1,2])))
     return s
 def program(r):
     AR={}; s=['#define P(a,b) a##b','#define I(n) n']
