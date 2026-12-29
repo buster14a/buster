@@ -4459,7 +4459,7 @@ struct WfEngine
     WfCtrlFrame ctrl[BUSTER_WF_MAX_CONTROL];
     WfVal expr_vstk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
     uint64_t defined_bloom[512] __attribute__((aligned(64)));
-    uint64_t named_bloom[512] __attribute__((aligned(64))); // the same of all identifiers, where #defines wait (wf_name_is_new)
+    uint64_t named_bloom[512] __attribute__((aligned(64))); // the same of all identifiers and waiting #defines, where they wait (wf_name_is_new)
     uint64_t is_defined_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));
     uint32_t expr_cast_tys[BUSTER_WF_CAST_STACK_CAP] __attribute__((aligned(64)));
     uint32_t param_ids_ext[BUSTER_WF_MAX_PARAMS];
