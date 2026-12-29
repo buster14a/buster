@@ -445,9 +445,10 @@ reports of `wf_bench` there. For one that would let something in, the record nee
 - **its samples,** in `raw/` beside the manifest, in an archive (`.tgz`, `.tar.gz`, `.tar.xz`), or taken off `main` by `archive.sh`, whose `ARCHIVED.tsv` has their blobs;
 - **its file `machine`** beside the manifest, or in the archive with the samples: it has to name the Ryzen 7 9700X.
 
-`wf_bench report` leaves all of them in its directory. **The collector then lets `wf_bench`'s own code read the samples again,** and what that prints has to be in the report
-letter for letter. So a lost sample, one of another comparison, an omitted retest and a changed number show. It names the report and what is missing at the
-top. One that failed counts against the head in any case, but the owner's exception for it needs the same evidence. For the date it asks for the last change of the
+`wf_bench report` leaves all of them in its directory. **The collector then lets `wf_bench`'s own code read the samples again.** What that prints has to be in the report
+letter for letter, the report may have no result beyond it, and the facts are taken from there. So a lost sample, one of another comparison, an omitted retest and a
+changed or added number show. If the record has two recordings of one comparison that differ, as from two machines, it counts for neither. The collector names
+the report and what is wrong at the top. One that failed counts against the head in any case, but the owner's exception for it needs the same evidence. For the date it asks for the last change of the
 report up to the commit that it read, which the fact names.
 
 **How a pull request left the queue** isn't in GitHub's REST API. A person's removal is `MANUAL`. The queue's own is `CI_FAILURE` or `CI_TIMEOUT` if the last candidate's run
@@ -571,7 +572,7 @@ end	queued 1	admit 2	wait 2	held 1	refused 3
 `queue-plan --self-test` runs in the merge queue and on pull requests that change the CI tools. It has 3,300 checks: each kind of evidence taken away or
 given to another head, comparisons that aren't whole, each directive, each way out of the queue, and 1,500 drawn scenarios. Every plan is made again from shuffled facts.
 
-`queue-facts --self-test .` runs beside it, with 425 checks on a small repository, records and GitHub answers of its own, whose comparisons `wf_bench`'s own test code writes. The program that stands for `gh` there knows `api PATH` alone and fails
+`queue-facts --self-test .` runs beside it, with 450 checks on a small repository, records and GitHub answers of its own, whose comparisons `wf_bench`'s own test code writes. The program that stands for `gh` there knows `api PATH` alone and fails
 for anything else, so a write would show. It also compares the texts that it looks for with the sources of `wf_bench`.
 
 ## The inventory

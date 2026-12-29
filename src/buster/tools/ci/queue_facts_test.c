@@ -372,6 +372,9 @@ static void qft_reports(void)
         const char* const wrong = qf_against_manifest(manifests[i].report, manifests[i].manifest);
         qft_check(manifests[i].wrong[0] == 0 ? wrong == NULL : wrong != NULL && strncmp(wrong, manifests[i].wrong, strlen(manifests[i].wrong)) == 0, qp_text("a manifest with %s", manifests[i].what), wrong != NULL ? wrong : "nothing is wrong");
     }
+    // A file that is there already has to be the same.
+    char* const put = qp_text("%s/put", qft_directory);
+    qft_check(qf_put(put, "ab", 2u) && qf_put(put, "ab", 2u) && !qf_put(put, "a", 1u) && !qf_put(put, "abc", 3u) && !qf_put(put, "ac", 2u), "a file that is there already", put);
     // Two reports in one file: each ends where the next one's first line begins.
     char* const both = qp_text("# A record\n\n%s\nText\n\n%s", sweep.report, linker.report);
     const char* const first = qf_next_report(both);
@@ -509,6 +512,9 @@ enum QftPlace
     QFT_PACKED, // they lie in an archive
     QFT_REMOVED, // archive.sh has taken them off main and left their blobs' names
     QFT_LINKER, // as `wf_bench` has fetched them: results.tgz, which also says whose they are
+    QFT_TWICE, // two archives that say the same
+    QFT_APART, // its samples lie in another directory of the record
+    QFT_APART_PACKED, // or in an archive there
     QFT_BUILDS,
     QFT_FAILED, // it's over, and shown whole
     QFT_LOST, // a sample less
@@ -519,6 +525,11 @@ enum QftPlace
     QFT_NO_HOST,
     QFT_RELABELED, // a comparison of another head, whose report has been given this one
     QFT_BARE, // no manifest
+    QFT_EXTRA, // a result more in the report than its samples give
+    QFT_TWO_HOSTS, // two archives with its samples, from two machines
+    QFT_TWO_SAMPLES, // two archives with another sample of one cell
+    QFT_TWO_HOMES, // its manifest in two directories, the second with another machine's samples
+    QFT_STRAY_HOST, // the machine's name in an archive without a sample of it
     QFT_ODD, // a manifest that `wf_bench` ends at
     QFT_BROKEN, // a report that contradicts itself
     QFT_FAILED_UNSHOWN, // it's over, and has no samples
@@ -541,6 +552,9 @@ static const struct
     [QFT_PACKED] = { "packed", "buster-opt", "sqlite3,shell", "finished", NULL },
     [QFT_REMOVED] = { "removed", "buster-cxx", "headers", "finished", NULL },
     [QFT_LINKER] = { "linker", "linker", "hello_pie-one", "finished", NULL },
+    [QFT_TWICE] = { "twice", "linker", "hello_pie-one", "finished", NULL },
+    [QFT_APART] = { "apart", "linker", "hello_pie-one", "finished", NULL },
+    [QFT_APART_PACKED] = { "apart_packed", "linker", "hello_pie-one", "finished", NULL },
     [QFT_BUILDS] = { "builds", "times", BUSTER_QP_TIMES, "finished", NULL },
     [QFT_FAILED] = { "failed", "times", BUSTER_QP_TIMES, "finished", NULL },
     [QFT_LOST] = { "lost", "buster-cc", NULL, NULL, "doesn't count: the record hasn't all of its samples" },
@@ -551,6 +565,11 @@ static const struct
     [QFT_NO_HOST] = { "no_host", "buster-cc", NULL, NULL, "doesn't count: no file `machine` beside its manifest says whose samples they are" },
     [QFT_RELABELED] = { "relabeled", "buster-cc", NULL, NULL, "doesn't count: its manifest is of other commits, corpora or flags" },
     [QFT_BARE] = { "bare", "buster-cc", NULL, NULL, "doesn't count: its manifest isn't in the record" },
+    [QFT_EXTRA] = { "extra", "linker", NULL, NULL, "doesn't count: it has results that wf_bench doesn't read from its samples" },
+    [QFT_TWO_HOSTS] = { "two_hosts", "linker", NULL, NULL, "doesn't count: its record has two recordings of it that differ" },
+    [QFT_TWO_SAMPLES] = { "two_samples", "linker", NULL, NULL, "doesn't count: its record has two recordings of it that differ" },
+    [QFT_TWO_HOMES] = { "two_homes", "linker", NULL, NULL, "doesn't count: its record has two recordings of it that differ" },
+    [QFT_STRAY_HOST] = { "stray_host", "linker", NULL, NULL, "doesn't count: no file `machine` beside its manifest says whose samples they are" },
     [QFT_ODD] = { "odd", "linker", NULL, NULL, "doesn't count: the record hasn't all of its samples" },
     [QFT_BROKEN] = { "broken", "buster-cc", NULL, NULL, "doesn't count: its row sqlite3 has two results, or none that is known" },
     [QFT_FAILED_UNSHOWN] = { "failed_unshown", "times", BUSTER_QP_TIMES, "void", "counts only against it: the record hasn't all of its samples" },
@@ -1068,7 +1087,12 @@ static void qft_said(void)
     const char* const hash = qp_text("%064x", 7);
     const QftComparison* const older = &qft_filed[QFT_OLDER];
     qft_say(qp_text("same\t11\t%s\tbuster-cc\t%s\t%s\t%s\t%s\t%s\n", head, older->identity, hash, hash, hash, hash));
-    qft_has_line("the comparison that is named", qft_collect("a word about the same programs", "", 0), qp_text("comparison\t%s\tbuster-cc\t%s\t%s\tfinished\t8\t4\t1/1\tsqlite3,shell\t2026-12-29T11:00:00Z\tdocs/measurements/lowering-11/older/report.txt@%.10s", older->identity, qft_main, qft_heads[3], qft_record));
+    qft_links = true;
+    qft_pulls(qft_bodies);
+    char* const named = qft_collect("a word about the same programs", "", 0);
+    qft_links = false;
+    qft_pulls(qft_bodies);
+    qft_has_line("the comparison that is named", named, qp_text("comparison\t%s\tbuster-cc\t%s\t%s\tfinished\t8\t4\t1/1\tsqlite3,shell\t2026-12-29T11:00:00Z\tdocs/measurements/lowering-11/older/report.txt@%.10s", older->identity, qft_main, qft_heads[3], qft_record));
     // The runtime of what the optimizer compiles has no report of `wf_bench`, so it's the only comparison that somebody can write down.
     char* const runtime = qp_text("comparison\t0123456789abcdef\truntime\t%s\t%s\tfinished\t3\t25\t0/0\tradbin\t" BUSTER_QFT_NOW "\trecord\nresult\t0123456789abcdef\tradbin\twithin\t1.0\n", head, qft_main);
     qft_say(runtime);
@@ -1228,6 +1252,7 @@ static int qft_self_test(const char* root)
         const char* const report = qft_filed[i].report;
         const char* const changed = i == QFT_EDITED ? qft_instead(qft_instead(report, "1.0040 (first", "1.0010 (first"), "sqlite3 within 1.0040", "sqlite3 within 1.0030")
                                   : i == QFT_RELABELED ? qft_instead(report, qp_text("evidence head %s", qft_heads[3]), qp_text("evidence head %s", qft_heads[1]))
+                                  : i == QFT_EXTRA ? qft_instead(report, "Compared.\n", "Compared.\nevidence result speed buster-ld together within 1.0 1.0 1.0\n")
                                   : i == QFT_BROKEN ? qft_instead(report, "sqlite3 within", "sqlite3 fine")
                                   : i == QFT_UNFINISHED ? qft_without(report, "evidence end\n")
                                   : i == QFT_VOID ? qft_instead(report, "evidence end\n", "evidence void it isn't level\n") : report;
@@ -1243,8 +1268,12 @@ static int qft_self_test(const char* root)
         }
     }
     qft_write(qp_text("%s/README.md", record), qp_text("# The lowering\n\n%s\n\nThe builds:\n\n%s\n\nThat was it.\n", qft_filed[QFT_BESIDE].report, qft_filed[QFT_BUILDS].report));
-    (void)qft_shell("cd '%s'; rm lost/raw/p0-shell.raw no_retest/raw/*-again.raw no_host/machine bare/manifest failed_unshown/raw/import-2-0.raw; cp beside/raw/p0-shell.raw foreign/raw/p0-shell.raw; "
+    (void)qft_shell("cd '%s'; rm lost/raw/p0-shell.raw no_retest/raw/*-again.raw no_host/machine bare/manifest failed_unshown/raw/import-2-0.raw; cp beside/raw/p0-shell.raw foreign/raw/p0-shell.raw; cp foreign/raw/p528-shell.raw beside/raw/another.raw; mv apart/raw apart_raw; tar -czf apart_packed.tgz -C apart_packed raw; rm -r apart_packed/raw; "
                     "echo 'AMD EPYC 9V74 80-Core Processor' > other_host/machine; tar -cJf packed/raw.tar.xz -C packed raw; rm -r packed/raw; tar -czf linker/results.tgz -C linker raw machine; rm -r linker/raw linker/machine; "
+                    "for d in twice two_hosts two_samples; do tar -czf $d/results.tgz -C $d raw machine; done; cp twice/results.tgz twice/again.tgz; echo 'AMD EPYC 9V74 80-Core Processor' > two_hosts/machine; tar -czf two_hosts/again.tgz -C two_hosts raw machine; "
+                    "sed -i '1s/^/x\\n/' two_samples/raw/hello_pie-one-2.raw; tar -czf two_samples/again.tgz -C two_samples raw machine; tar -czf stray_host/samples.tgz -C stray_host raw; tar -czf stray_host/machine.tgz -C stray_host machine; "
+                    "mkdir second; cp -r two_homes/manifest two_homes/raw second/; echo 'AMD EPYC 9V74 80-Core Processor' > second/machine; "
+                    "for d in twice two_hosts two_samples stray_host; do rm -r $d/raw $d/machine; done; "
                     "cp beside/report.txt report.log; ln -s ../unlinked/report.txt link.txt; git add -A ..; git commit -qm records; "
                     "{ echo '# Files moved off main'; for f in removed/raw/*; do printf '%%s\\t%%s\\t%%s\\t%%s\\n' \"$f\" 1 \"$(git rev-parse \"HEAD:./$f\")\" \"$(git rev-parse HEAD)\"; done; } > \"$QF/list\"; mv \"$QF/list\" ARCHIVED.tsv; "
                     "git rm -qr removed/raw; git add -A ..; git commit -qm archive; git push -q origin HEAD:main", record);
@@ -1256,8 +1285,8 @@ static int qft_self_test(const char* root)
     }
     qft_links = true;
     qft_collected();
-    qft_said();
     qft_links = false;
+    qft_said();
     qft_verdict_cases();
     qft_check_cases();
     qft_queue_cases();
