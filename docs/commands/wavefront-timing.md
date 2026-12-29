@@ -54,6 +54,8 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     granted, that does no hold, gives the machine back and asks again. `line.log` says so. A job is known by its runner's hook,
     which waits as `flock LOCK bash ...`. One that is stuck and doesn't take the machine 60 times in a row holds nobody up any longer. In the
     night before, CI had waited five hours for 13 minutes of work, and two of its eight nightly runs were completed.
+    A comparison sent from a checkout without this rule doesn't give way, and neither does a command that a session runs under
+    `exclusive.sh` by itself. The 60 times are a count, not a time: `exclusive.sh` settles the machine before each.
   - **Who asked isn't who is timed.** `exclusive.sh` names the comparison whose request it was. The one that has the hold says so in its
     own `run.log`, with the name of the one that asked. What `exclusive.sh` said to a request is in `line.log`.
   - **A hold is its comparison's own, whoever asked:** it has its controller's environment, directory, CPUs, limits, priority and
