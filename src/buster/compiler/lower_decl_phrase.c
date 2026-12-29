@@ -1047,6 +1047,114 @@ static uint32_t wf_fs_define(WfEngine* eng, const WfPhraseMemo* f, uint32_t id, 
     return next;
 }
 
+// Keeps the body of a struct or union from its `{` at open to its `}` at close, to be read when something asks for a member or the size, as
+// wf_parse_struct_spec_cold does. Returns the first kept token's place, or UINT32_MAX for a body that has to be read where it stands: one that
+// declares a tag, an enumerator or a pragma, or one that there is no room for.
+static inline __attribute__((always_inline)) uint32_t wf_fs_keep_members(WfEngine* eng, uint32_t open, uint32_t close)
+{
+    const uint8_t* const kinds = eng->tile->kind + open + 1u;
+    const uint32_t* const datas = eng->tile->data + open + 1u;
+    const uint32_t len = close - open;
+    const uint32_t used = eng->lazy_tok_used;
+    const bool in_tile = eng->in_tile_lazy;
+    uint32_t result = UINT32_MAX;
+    if (in_tile || used + len + 64u <= eng->lazy_tok_cap)
+    {
+        uint64_t odd = 0u;
+        uint64_t behind_struct = 0u;
+        uint32_t i = 0u;
+        do
+        {
+            const uint64_t in = _bzhi_u64(~UINT64_C(0), len - i < 64u ? len - i : 64u);
+            const __m512i k = _mm512_loadu_si512((const void*)(kinds + i));
+            const uint64_t records = (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_STRUCT)) |
+                                     (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_UNION));
+            // A `{` behind anything but the keyword belongs to a tag of its own.
+            const uint64_t opening = (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_LBRACE)) & ~((records << 1) | behind_struct);
+            behind_struct = records >> 63;
+            odd |= in & (opening | (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_ENUM)) |
+                         (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK)) |
+                         (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_STR)) |
+                         (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_COMPLEX)));
+            if (!in_tile)
+            {
+                // They stay unless the body is odd: nothing counts them before that is known.
+                _mm512_storeu_si512((void*)(eng->lazy_tok_k + used + i), k);
+                for (uint32_t j = 0u; j < 64u; j += 16u)
+                {
+                    _mm512_storeu_si512((void*)(eng->lazy_tok_d + used + i + j), _mm512_loadu_si512((const void*)(datas + i + j)));
+                }
+            }
+            i += 64u;
+        }
+        while (i < len);
+        if (odd == 0u)
+        {
+            result = in_tile ? (open + 1u) | BUSTER_WF_LAZY_IN_TILE_BIT : used;
+            eng->lazy_tok_used = used + (in_tile ? 0u : len);
+            eng->has_in_tile_lazy = eng->has_in_tile_lazy || in_tile;
+        }
+    }
+    return result;
+}
+
+// Declares the struct or union at p, if that is `struct T;`, `struct T { ... };`, `typedef struct T N;` or `typedef struct T { ... } N;` with or
+// without the tag, for a tag without members so far and a new name. Returns the token behind it, or 0 with nothing done.
+BUSTER_WF_WARM_FE
+static uint32_t wf_fs_record(WfEngine* eng, uint32_t p, uint32_t count)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t* const datas = tile->data;
+    const bool is_typedef = kinds[p] == WF_TOK_KW_TYPEDEF;
+    const uint32_t keyword = p + (is_typedef ? 1u : 0u);
+    const bool tagged = kinds[keyword + 1u] == WF_TOK_IDENT;
+    const uint32_t tag = tagged ? datas[keyword + 1u] : 0u;
+    const uint32_t at = keyword + 1u + (tagged ? 1u : 0u);
+    const bool has_body = kinds[at] == WF_TOK_LBRACE;
+    const uint32_t close = has_body ? wf_next_close_top(tile, at + 1u, count) : at;
+    // What stands behind the type: a new name if it is a typedef, and `;`.
+    const uint32_t behind = close + (has_body ? 1u : 0u);
+    const uint32_t end = behind + (is_typedef ? 1u : 0u);
+    const uint32_t name = is_typedef && behind < count && kinds[behind] == WF_TOK_IDENT ? datas[behind] : 0u;
+    const uint32_t known = tagged ? eng->tag_struct_id[tag] : 0u;
+    uint32_t next = 0u;
+    if (BUSTER_LIKELY(end < count && kinds[end] == WF_TOK_SEMI && (name != 0u) == is_typedef && eng->binds[name] == 0u && eng->ident_ty_extra[name] == 0u &&
+                      (tagged || (has_body && is_typedef)) && (known & BUSTER_WF_TAG_ENUM_BIT) == 0u &&
+                      !(has_body && known != 0u && (eng->structs[known].complete != 0u || wf_si_is_lazy(&eng->structs[known])))))
+    {
+        const uint32_t kept = has_body ? wf_fs_keep_members(eng, at, close) : 0u;
+        if (BUSTER_LIKELY(kept != UINT32_MAX))
+        {
+            uint32_t sid = known;
+            if (sid == 0u)
+            {
+                sid = wf_new_struct_sid(eng);
+                if (tagged)
+                {
+                    wf_set_tag_struct_id(eng, tag, wf_tag_pack_struct(sid));
+                }
+            }
+            if (has_body && sid != 0u)
+            {
+                eng->lazy_structs[sid] = (WfLazyStruct){
+                    .tok_off = kept,
+                    .tok_len = close - at,
+                    .pragma_pack = eng->pragma_pack,
+                    .is_union = kinds[keyword] == WF_TOK_KW_UNION,
+                };
+                eng->structs[sid].lazy_flags |= BUSTER_WF_STRUCT_LAZY;
+            }
+            if (is_typedef)
+            {
+                wf_fs_bind_new(eng, name, wf_bind_sym(WF_SYM_TYPEDEF, BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT)), 0u, STV_DEFAULT);
+            }
+            next = end + 1u;
+        }
+    }
+    return next;
+}
+
 // Binds the declarations from p on that this file reads, each the first of its name, up to limit. Returns the first
 // token of one left to wf_lower_tile, or a position from limit on.
 BUSTER_WF_WARM_FE
@@ -1135,6 +1243,12 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
             {
                 next = wf_fs_define(eng, f, datas[p + open + f->name_at], p + open + f->params_at, count);
             }
+        }
+        const uint8_t record = kinds[p + (kinds[p] == WF_TOK_KW_TYPEDEF ? 1u : 0u)];
+        if (next == 0u && (record == WF_TOK_KW_STRUCT || record == WF_TOK_KW_UNION))
+        {
+            next = wf_fs_record(eng, p, count);
+            room = wf_fs_room(eng);
         }
         if (BUSTER_UNLIKELY(next == 0u))
         {
