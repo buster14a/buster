@@ -10614,7 +10614,7 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
             wf_expect(eng, rp > p + 1u, rp);
             WfType named = { 0 };
             uint32_t cn = 0u;
-            const WfBind only = kinds[p + 1u] == WF_TOK_IDENT && rp == p + 2u ? eng->binds[datas[p + 1u]] : 0u;
+            const WfBind only = kinds[p + 1u] == WF_TOK_IDENT && rp == p + 2u && kinds[rp] == WF_TOK_RPAREN ? eng->binds[datas[p + 1u]] : 0u;
             if (wf_bind_sym_kind(only) == WF_SYM_TYPEDEF && wf_val_type(only) != BUSTER_WF_TY_AUTO_MARK)
             {
                 // A typedef's name and nothing else, as most have.
@@ -20548,6 +20548,8 @@ static inline void wf_init_complex_whole(WfEngine* eng, WfInitFrame* fr, uint32_
     }
 }
 
+#define BUSTER_WF_NO_ELEMENTS "initializer for aggregate with no elements requires explicit braces"
+
 // Brace elision gives a member's values to the frame of the aggregate that holds it. A struct with no named member
 // has nothing to take them: its frame would end at once without taking a token, and the frame that opened it would
 // open it again, without end (#5375). clang refuses the initializer, and so does this.
@@ -20557,7 +20559,7 @@ static bool wf_elided_frame_ok_cold(WfEngine* eng, const WfInitFrame* fr)
     const bool ok = !fr->is_struct || fr->cur_fi != 0u;
     if (!ok)
     {
-        wf_fail_cold(eng, "initializer for aggregate with no elements requires explicit braces");
+        wf_fail_cold(eng, BUSTER_WF_NO_ELEMENTS);
     }
     return ok;
 }

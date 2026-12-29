@@ -594,6 +594,8 @@ va_arg_with_three_operands|expected a type name in va_arg||int f(int n, ...) { _
 va_arg_without_a_type|expected a type name in va_arg||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap); }
 va_arg_not_closed_in_parentheses|a '(' is never closed||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return (__builtin_va_arg(ap, int); }
 va_arg_not_closed_in_subscript|unexpected ']' after 'int'||int f(int n, ...) { __builtin_va_list ap; int a[2] = { 0 }; __builtin_va_start(ap, n); return a[__builtin_va_arg(ap, int]; }
+sizeof_typedef_not_closed_in_array|unexpected ']' after 'T'||typedef long T; int w[sizeof(T])]; int f(void) { return w[0]; }
+alignof_typedef_not_closed_in_local|unexpected ']' after 'T'||typedef long T; int f(void) { int w[_Alignof(T])]; return w[0]; }
 va_arg_not_closed_in_braces|unexpected '}' after 'int'||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); int a[2] = { __builtin_va_arg(ap, int }; return a[0]; }
 va_arg_not_closed_at_the_end|unexpected '}' after 'int'||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, int }
 va_arg_with_an_empty_type|unexpected ')' after ','||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, ); }
