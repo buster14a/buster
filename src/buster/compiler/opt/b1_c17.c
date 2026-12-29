@@ -482,8 +482,7 @@ BUSTER_WF_OPT_B1_COLD_OZ
 static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t s, uint32_t e)
 {
     bool runtime = false;
-    const uint32_t mark = fc->eng->undo_count;
-    const uint32_t tag_mark = fc->eng->tag_undo_count;
+    const WfNames names = wf_names_now(fc->eng);
     // The declarator is read for its types elsewhere, so what the extent defines is in no scope here. A parameter's is its list's.
     const uint16_t outer = wf_enter_list_scope(fc->eng, s);
     for (uint32_t t = s; t < e && !runtime; t += 1u)
@@ -519,10 +518,7 @@ static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, 
         }
     }
     fc->eng->list_scope = outer;
-    if (BUSTER_UNLIKELY(fc->eng->undo_count != mark || fc->eng->tag_undo_count != tag_mark))
-    {
-        wf_forget_names_cold(fc->eng, mark, tag_mark);
-    }
+    wf_names_take_back(fc->eng, names);
     return runtime;
 }
 

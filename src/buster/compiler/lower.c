@@ -91,6 +91,29 @@ static inline void wf_tag_bind_local(WfEngine* eng, uint32_t tid, uint32_t val, 
     }
 }
 
+// Tags were popped. A statement that ends names has one at its mark, so it goes with that: text in it is read again, which notes it once more if
+// it declares something then, too, or a block around it has ended. Left behind, its marks would end the names of what comes next.
+static inline void wf_drop_statements(WfEngine* eng)
+{
+    bool dropped = true;
+    while (eng->statement_count > eng->statement_base && dropped)
+    {
+        const WfStatementNames* const top = &eng->statements[eng->statement_count - 1u];
+        dropped = top->tag_mark + (top->end != UINT32_MAX ? 1u : 0u) > eng->tag_undo_count;
+        eng->statement_count -= dropped ? 1u : 0u;
+    }
+#if BUSTER_WF_CHECK_LABELS
+    for (uint32_t i = eng->statement_base; i < eng->statement_count && !eng->failed; i += 1u)
+    {
+        const WfStatementNames* const s = &eng->statements[i];
+        if (s->undo_mark > eng->undo_count || s->tag_mark + (s->end != UINT32_MAX ? 1u : 0u) > eng->tag_undo_count)
+        {
+            wf_fail_cold(eng, "internal error: a statement's marks are left over");
+        }
+    }
+#endif
+}
+
 // Restores tags bound at or after mark (called when a frame closes or a function ends).
 BUSTER_WF_PRESERVE_COLD
 static void wf_tag_pop_to(WfEngine* eng, uint32_t mark)
@@ -107,6 +130,7 @@ static void wf_tag_pop_to(WfEngine* eng, uint32_t mark)
             tags[undo[tc].ident_id] = undo[tc].prev;
         }
         eng->tag_undo_count = (uint16_t)tc;
+        wf_drop_statements(eng);
     }
 }
 
@@ -132,6 +156,7 @@ static void wf_tag_pop_to_brace_cold(WfEngine* eng, uint32_t outer_depth, uint32
     if (tc != eng->tag_undo_count)
     {
         eng->tag_undo_count = (uint16_t)tc;
+        wf_drop_statements(eng);
     }
     wf_end_statements_cold(eng, next);
 }
@@ -5360,16 +5385,12 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
     if (p < limit && kinds[p] == WF_TOK_LBRACE)
     {
         const bool local = eng->local_scope_depth != 0u;
-        if (local)
-        {
-            wf_enter_statement_cold(eng, p - 1u, wf_tag_scope_at(eng, p - 1u));
-        }
+        const uint32_t scope = local ? wf_enter_statement_cold(eng, p - 1u, wf_tag_scope_at(eng, p - 1u)) : 0u;
         wf_before_tag_body(eng);
         // The enum's number: that of an earlier declaration without a body, in this scope, or a new one.
         uint32_t number = 0u;
         if (tag_id != 0u)
         {
-            const uint32_t scope = wf_tag_scope_at(eng, tag_tok);
             const uint32_t existing = wf_tag_enum_number(eng->tag_struct_id[tag_id]);
             const bool in_scope = !local || wf_tag_is_here(eng, tag_id, tag_tok, scope);
             const bool same = existing != 0u && eng->types->slots[existing].info.word == BUSTER_WF_ENUM_OPEN && in_scope;
@@ -5560,8 +5581,7 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
             number = wf_enum_new_cold(eng);
             if (local)
             {
-                const uint32_t scope = wf_tag_scope_at(eng, tag_tok);
-                wf_enter_statement_cold(eng, tag_tok, scope);
+                const uint32_t scope = wf_enter_statement_cold(eng, tag_tok, wf_tag_scope_at(eng, tag_tok));
                 wf_tag_bind_local(eng, tag_id, wf_tag_pack_enum(number), scope, tag_tok + 1u);
             }
             else
@@ -6840,8 +6860,8 @@ static uint32_t wf_open_nested_cold(
                 if (!same)
                 {
                     nsid = wf_new_struct_sid(eng);
-                    wf_enter_statement_cold(eng, after_kw - 1u, scope);
-                    wf_tag_bind_local(eng, tag_tok, wf_tag_pack_record(nsid, nested_union), scope, after_kw);
+                    const uint32_t entered = wf_enter_statement_cold(eng, after_kw - 1u, scope);
+                    wf_tag_bind_local(eng, tag_tok, wf_tag_pack_record(nsid, nested_union), entered, after_kw);
                 }
                 wf_note_tag_body(eng, tag_tok, after_kw - 1u);
             }
@@ -7269,8 +7289,8 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                 else
                 {
                     sid = wf_new_struct_sid(eng);
-                    wf_enter_statement_cold(eng, tag_tok_i, scope);
-                    wf_tag_bind_local(eng, tid, wf_tag_pack_record(sid, top_is_union), scope, tag_tok_i + 1u);
+                    const uint32_t entered = wf_enter_statement_cold(eng, tag_tok_i, scope);
+                    wf_tag_bind_local(eng, tid, wf_tag_pack_record(sid, top_is_union), entered, tag_tok_i + 1u);
                 }
                 if (has_body)
                 {
@@ -7296,8 +7316,8 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
             sid = wf_new_struct_sid(eng);
             if (local)
             {
-                wf_enter_statement_cold(eng, tag_tok_i, scope);
-                wf_tag_bind_local(eng, tid, wf_tag_pack_record(sid, top_is_union), scope, tag_tok_i + 1u);
+                const uint32_t entered = wf_enter_statement_cold(eng, tag_tok_i, scope);
+                wf_tag_bind_local(eng, tid, wf_tag_pack_record(sid, top_is_union), entered, tag_tok_i + 1u);
             }
             else
             {

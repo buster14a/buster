@@ -292,6 +292,10 @@
 6.8.5p5|while_enumerator_behind|use of undeclared identifier 'K'|int f(int a) { while (a > sizeof(enum { K = 1 })) a--; return K; }|int f(int a) { while (a > sizeof(enum { K = 1 })) a -= K; return a; }
 6.8.5p5|do_condition_of_body|use of undeclared identifier 'K'|int f(int a) { do a -= sizeof(enum { K = 1 }); while (a > K); return a; }|int f(int a) { enum { K = 1 }; do a -= sizeof(enum { K = 1 }); while (a > K); return a; }
 6.8.5p5|for_step_of_body|use of undeclared identifier 'K'|int f(int a) { for (; a > 9; a -= K) a -= sizeof(enum { K = 1 }); return a; }|int f(int a) { for (; a > sizeof(enum { K = 9 }); a -= K) a--; return a; }
+6.2.1p4|list_enumerator_again|'K' is declared twice in one scope|int f(void) { int v[] = { sizeof(enum { K = 1 }) }; enum { K = 2 }; return v[0]; }|int f(void) { int v[] = { sizeof(enum { K = 1 }) }; { enum { K = 2 }; v[0] = K; } return v[0]; }
+6.2.1p4|list_enumerator_and_object|'K' is declared twice in one scope|int f(void) { int v[] = { sizeof(enum { K = 1 }) }; int K = v[0]; return K; }|int f(void) { int v[] = { sizeof(enum { K = 1 }) }; { int K = v[0]; return K; } }
+6.2.1p4|literal_tag_again|'S' is defined twice|int f(void) { int v = ((int[]){ sizeof(struct S { int a; }) })[0]; struct S { int b; }; return v; }|int f(void) { int v = ((int[]){ sizeof(struct S { int a; }) })[0]; struct S s = { v }; return s.a; }
+6.8.4p3|if_literal_tag_behind|an object of incomplete type|int f(int a) { if (((int[]){ sizeof(struct S { int x; }) })[0]) a = 1; struct S s; return a; }|int f(int a) { if (((int[]){ sizeof(struct S { int x; }) })[0]) { struct S s = { 1 }; struct S { int y; } t = { s.x }; a = t.y; } return a; }
 6.8.5p5|while_tag_behind_braces|sizeof or _Alignof of an incomplete struct or union type|int f(int a) { while (a > sizeof(struct S { int x; })) { a--; } return sizeof(struct S); }|int f(int a) { while (a > sizeof(struct S { int x; })) { a -= sizeof(struct S); } return a; }
 6.8.6p1|goto_number|unexpected '1' after 'goto'|void f(void) { goto 1; }|void f(void) { goto l; l: ; }
 6.8.6p1|goto_nothing|unexpected ';' after 'goto'|void f(void) { goto ; }|void f(void) { goto l; l: ; }

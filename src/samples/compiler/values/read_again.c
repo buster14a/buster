@@ -96,6 +96,63 @@ static int ra_objects(long *out, int n)
     return n;
 }
 
+// Text that is read more than once in the header and in the body of a statement, which ends what it declares, then an object and a statement
+// that declares something, too: were the first reading's marks left, the end of the second statement would take the object back.
+#define RA_STATEMENTS(name, specifiers)                                                                                                    \
+    specifiers long name(int a)                                                                                                            \
+    {                                                                                                                                      \
+        long sum = 0;                                                                                                                      \
+        if (sizeof(char[a + sizeof(struct ra_size { char bytes[5]; })]) == 7)                                                              \
+            sum = sizeof(struct ra_size);                                                                                                  \
+        int first = 3;                                                                                                                     \
+        while (((char (*)[a + sizeof(enum { RA_COUNT = 9 })])0 == 0) && sum < 20)                                                          \
+            sum += RA_COUNT + sizeof(char[a + sizeof(enum { RA_COUNT = 4 })]) + RA_COUNT;                                                  \
+        int second = 4;                                                                                                                    \
+        for (int i = 0; i < 2; i += 1)                                                                                                     \
+            if (a)                                                                                                                         \
+                sum += ({                                                                                                                  \
+                    char bytes[a + sizeof(struct ra_size { char bytes[6]; })];                                                             \
+                    if (sizeof(char (*)[a + sizeof(enum { RA_COUNT = 2 })]) == 8)                                                          \
+                        bytes[0] = RA_COUNT;                                                                                               \
+                    int inner = bytes[0] * 100;                                                                                            \
+                    if (sizeof(enum { RA_COUNT = 1 }) == 4)                                                                                \
+                        inner += RA_COUNT;                                                                                                 \
+                    inner * 10 + (int)sizeof bytes;                                                                                        \
+                });                                                                                                                        \
+        int third = 5;                                                                                                                     \
+        if (_Generic((char (*)[sizeof(struct ra_size { char bytes[7]; })])0, char (*)[7]: 1, default: 0))                                  \
+            sum = sum * 10 + sizeof(struct ra_size);                                                                                       \
+        return (sum * 1000 + first * 100 + second * 10 + third) * 10000 + RA_COUNT * 100 + sizeof(struct ra_size);                         \
+    }
+RA_STATEMENTS(ra_statements, static)
+RA_STATEMENTS(ra_statements_expanded, static inline __attribute__((always_inline)))
+
+// The same with sizes that the optimizer takes, too.
+static long ra_constant_statements(int a)
+{
+    long sum = 0;
+    if (sizeof (char[sizeof(struct ra_size { char bytes[5]; })]){ 0 } == 5)
+        sum = sizeof(struct ra_size);
+    int first = 3;
+    while (sizeof(*(char (*)[sizeof(enum { RA_COUNT = 9 })])0) == 4 && sum < 20)
+        sum += RA_COUNT + sizeof((char[sizeof(enum { RA_COUNT = 4 })]){ 1, 2 }) + RA_COUNT;
+    int second = 4;
+    for (int i = 0; i < 2; i += 1)
+        if (a)
+            sum += ({
+                if (sizeof (char[sizeof(struct ra_size { char bytes[6]; })]){ 0 } == 6)
+                    sum += sizeof(struct ra_size);
+                int inner = (int)sizeof(struct ra_size);
+                if (sizeof(enum { RA_COUNT = 1 }) == 4)
+                    inner += RA_COUNT;
+                inner;
+            });
+    int third = 5;
+    if (_Generic((char (*)[sizeof(struct ra_size { char bytes[7]; })])0, char (*)[7]: 1, default: 0))
+        sum = sum * 10 + sizeof(struct ra_size);
+    return (sum * 1000 + first * 100 + second * 10 + third) * 10000 + RA_COUNT * 100 + sizeof(struct ra_size);
+}
+
 // Operands whose end and whose type take a reading each, and those that aren't evaluated or not taken.
 static int ra_operands(long *out, int n, int a)
 {
@@ -132,5 +189,9 @@ int read_again_values(long *out)
     int n = ra_arrays(out, 0);
     n = ra_constants(out, n, 98);
     n = ra_objects(out, n);
-    return ra_operands(out, n, 2);
+    n = ra_operands(out, n, 2);
+    PUT(ra_statements(2));
+    PUT(ra_statements_expanded(2));
+    PUT(ra_constant_statements(2));
+    return n;
 }

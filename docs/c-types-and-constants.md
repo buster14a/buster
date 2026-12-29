@@ -960,6 +960,8 @@ only then:
 - **Tags and enumerators end with their statement**, though it has no `}`. The first one that a header or an unbraced body
   declares notes on `eng->statements` where that ends (`wf_enter_statement_cold`). Whatever reads the end of a statement asks
   `wf_end_statements_cold`, if any tag is bound at all. Three places need care:
+  - Text that is read again takes the names of its first reading back, and `wf_drop_statements` the statement around it with
+    them, if they are why it was noted. Sanitizer builds check at every pop that no statement's marks are left over.
   - The step of a `for` is lowered behind its body, which can end the statements around the `for`, too. An entry of its own
     holds those back (`wf_hold_statements`). What the header of a `for` declares has the `for`'s own marks.
     What the step declares is in scope in the body, too, so that is declared in front of it (`wf_declare_step`).

@@ -429,6 +429,22 @@ static long sc_waits_behind(int a)
 // The parameters of a prototype end with it, and two lists can have the same names.
 long sc_lists(int a, long (*f)(int a, int b), int b);
 
+// The braces of an initializer or a compound literal are no scope: what a list declares goes on to the end of the block, or of the statement.
+static long sc_braces(int a)
+{
+    int v[2][2] = { { 1, sizeof(struct sc_tag { char b[9]; }) }, { sizeof(enum { sc_count = 7 }), sc_count } };
+    long sum = v[0][1] * 10 + v[1][1];
+    {
+        int inner[] = { sizeof(struct sc_tag { char b[3]; }), sizeof(struct sc_tag) };
+        sum = sum * 10 + inner[1];
+    }
+    if (((int[]){ 1, sizeof(struct sc_tag { char b[4]; }) })[1] == 4 && a)
+        sum = sum * 10 + (long)sizeof(struct sc_tag);
+    for (int i = ((struct { int x; }){ sizeof(enum { sc_count = 5 }) }).x; i < sc_count; i += 1)
+        sum = sum * 10 + ((struct { int x[1]; }){ { sizeof(enum { sc_count = 2 }) + sc_count } }).x[0];
+    return (sum * 10 + sc_count) * 10 + (long)sizeof(struct sc_tag);
+}
+
 long sc_lists(int a, long (*f)(int b, int a), int b)
 {
     long sc_inner(int b, int a);
@@ -476,6 +492,7 @@ int scopes_values(long *out)
     PUT(sc_selects(1));
     PUT(sc_selects(0));
     PUT(sc_repeats(1));
+    PUT(sc_braces(1));
     return n;
 }
 
