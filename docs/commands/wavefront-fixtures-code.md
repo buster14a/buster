@@ -94,6 +94,9 @@ Part of [the wavefront guide](wavefront.md).
 - `builtin_convert.c` ([#5996](https://github.com/buster14a/buster/issues/5996)): each scalar builtin with an operand of each
   arithmetic type, `_Complex` ones and bit-fields too, as a value, from volatile memory and deep in an expression. A builtin
   converts it to its parameter's type, and `__builtin_expect` is a `long`.
+- `builtin_bitreverse.c` ([#6753](https://github.com/buster14a/buster/issues/6753)): `__builtin_bitreverse8`, `16`, `32`
+  and `64` feature queries, integer constant expressions, static initializers, exact LP64 return types, operand conversions,
+  single evaluation, register pressure, and coexistence with `bswap` and rotations.
 - `two_phase.c`: two-phase tile lowering (`bdepth==0` `FILE_SCOPE` sweep then continuous `FUNC_BODY`
   sweep), C17 ordering flush guards (`#pragma pack`, forward struct completion, K&R prototypes, globals
   and weak functions), lazy `static inline` deferral (unused, direct, transitive, address-taken and

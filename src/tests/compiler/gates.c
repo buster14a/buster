@@ -5676,6 +5676,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "attr_place",
                                 "brace_depth",
                                 "builtins",
+                                "builtin_bitreverse",
                                 "builtin_convert",
                                 "builtin_types",
                                 "library_builtins",
