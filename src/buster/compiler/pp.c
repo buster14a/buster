@@ -9393,6 +9393,13 @@ static void wf_pp_clang_include_dir(char* out, uint32_t capacity, uint32_t versi
     (void)wf_str_put(out, capacity, used, "/include", 8u);
 }
 
+// How many headers a directory may miss before its list is read. Reading it takes as long as some hundred cycles for each name, a miss 1,200.
+static inline uint16_t wf_pp_misses_worth_a_list(const struct stat* st)
+{
+    const uint64_t misses = 1u + (uint64_t)st->st_size / BUSTER_WF_DIR_BYTES_A_MISS;
+    return (uint16_t)(misses < UINT16_MAX ? misses : UINT16_MAX);
+}
+
 // A directory that is given twice is searched once, however it is spelled (#6574), or `#include_next` would find the header that it is in again. As for
 // clang and gcc its place is the first one, or, if a system directory is the same, that one's. The `-iquote` directories are a list of their own.
 // The other places keep their numbers and find nothing.
@@ -9408,6 +9415,7 @@ static void wf_pp_empty_repeated_dirs_cold(WfEngine* eng)
         eng->inc_dir_fds[d] = dfd;
         eng->inc_dir_empty[d] = dfd < 0;
         unknown[d] = dfd < 0 || fstat(dfd, &ids[d]) != 0;
+        eng->inc_dir_list_at[d] = unknown[d] ? UINT16_MAX : wf_pp_misses_worth_a_list(&ids[d]);
         uint32_t same = unknown[d] ? d : d < eng->inc_quote_count ? 0u : eng->inc_quote_count;
         while (same < d && (unknown[same] || eng->inc_dir_empty[same] || ids[same].st_ino != ids[d].st_ino || ids[same].st_dev != ids[d].st_dev))
         {
@@ -9505,6 +9513,9 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
         {
             eng->inc_dir_fds[d] = -2;
             eng->inc_dir_misses[d] = 0u;
+            eng->inc_dir_list_at[d] = 0u;
+            eng->inc_dir_absent[d] = 0u;
+            eng->inc_dir_missed[d] = 0u;
             eng->inc_dir_has_bloom[d] = false;
             eng->inc_dir_empty[d] = false;
         }
@@ -9580,6 +9591,66 @@ static void wf_pp_build_dir_bloom_cold(WfEngine* eng, uint32_t d)
             {
                 eng->inc_dir_has_bloom[d] = true;
             }
+        }
+    }
+}
+
+// The first part of a header's path, `bits` of <bits/types.h>, when it has at most eight characters, or 0.
+static inline uint64_t wf_pp_path_part(const char* name, uint32_t comp_len)
+{
+    uint64_t part = 0u;
+    if (comp_len <= sizeof(part) && name[comp_len] == '/' && name[0] != '.')
+    {
+        memcpy(&part, name, comp_len);
+    }
+    return part;
+}
+
+// Whether the header can be in directory d of the search, by what is known of the directory.
+static inline bool wf_pp_dir_may_have(const WfEngine* eng, uint32_t d, const char* name, uint32_t comp_len)
+{
+    const uint64_t part = wf_pp_path_part(name, comp_len);
+    // What is in a directory says nothing about "../x.h", which leaves it (#6707). wf_pp_dir_bloom_has knows that too.
+    return (!eng->inc_dir_empty[d] || name[0] == '.') &&
+           (part == 0u || part != eng->inc_dir_absent[d]) &&
+           (!eng->inc_dir_has_bloom[d] || wf_pp_dir_bloom_has(eng->inc_dir_bloom[d], name, comp_len));
+}
+
+// Directory d, which is open, doesn't have the header. Learns what else it doesn't have, when that costs less than the misses that it saves.
+BUSTER_WF_COLD
+static void wf_pp_note_dir_miss_cold(WfEngine* eng, uint32_t d, const char* name, uint32_t comp_len)
+{
+    if (!eng->inc_dir_has_bloom[d] && d + 1u < eng->inc_dir_count)
+    {
+        const int dfd = eng->inc_dir_fds[d];
+        const uint64_t part = wf_pp_path_part(name, comp_len);
+        uint32_t list_at = 2u;
+        if (!eng->batch_mode)
+        {
+            struct stat st;
+            if (eng->inc_dir_list_at[d] == 0u)
+            {
+                eng->inc_dir_list_at[d] = fstat(dfd, &st) == 0 ? wf_pp_misses_worth_a_list(&st) : UINT16_MAX;
+            }
+            list_at = eng->inc_dir_list_at[d];
+        }
+        eng->inc_dir_misses[d] += 1u;
+        if (eng->inc_dir_misses[d] >= list_at)
+        {
+            wf_pp_build_dir_bloom_cold(eng, d);
+        }
+        else if (part != 0u && part == eng->inc_dir_missed[d])
+        {
+            // Two of three headers of glibc are <bits/...>, and most directories have no bits at all.
+            char part_name[sizeof(part) + 1u] = { 0 };
+            memcpy(part_name, &part, sizeof(part));
+            const bool absent = wf_sys_call6(SYS_faccessat, dfd, (long)part_name, F_OK, 0, 0, 0) == -ENOENT;
+            eng->inc_dir_absent[d] = absent ? part : eng->inc_dir_absent[d];
+            eng->inc_dir_missed[d] = absent ? 0u : UINT64_MAX;
+        }
+        else if (part != 0u && eng->inc_dir_missed[d] != UINT64_MAX)
+        {
+            eng->inc_dir_missed[d] = part;
         }
     }
 }
@@ -10072,11 +10143,7 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
             const uint32_t start_d = is_angled && next_d < eng->inc_quote_count ? eng->inc_quote_count : next_d;
             for (uint32_t d = start_d; d < eng->inc_dir_count; d += 1u)
             {
-                if (eng->inc_dir_empty[d] && name[0] != '.')
-                {
-                    continue;
-                }
-                if (eng->inc_dir_has_bloom[d] && !wf_pp_dir_bloom_has(eng->inc_dir_bloom[d], name, comp_len))
+                if (!wf_pp_dir_may_have(eng, d, name, comp_len))
                 {
                     continue;
                 }
@@ -10099,15 +10166,7 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
                         done = true;
                         break;
                     }
-                    if (!eng->inc_dir_has_bloom[d])
-                    {
-                        eng->inc_dir_misses[d] += 1u;
-                        const uint32_t thresh = eng->is_unity ? 1u : (eng->batch_mode ? 2u : ((eng->src_len < 65536u && d < eng->inc_sys_start) ? 8u : 4u));
-                        if (eng->inc_dir_misses[d] == thresh && d + 1u < eng->inc_dir_count)
-                        {
-                            wf_pp_build_dir_bloom_cold(eng, d);
-                        }
-                    }
+                    wf_pp_note_dir_miss_cold(eng, d, name, comp_len);
                 }
             }
             if (!done)
@@ -10127,12 +10186,7 @@ static int wf_pp_open_in_inc_dirs_cold(WfEngine* eng, const char* name, uint32_t
     wf_pp_init_sys_dirs_cold(eng);
     for (uint32_t d = start_d; d < eng->inc_dir_count; d += 1u)
     {
-        // What is in a directory says nothing about "../x.h", which leaves it (#6707). wf_pp_dir_bloom_has knows that too.
-        if (eng->inc_dir_empty[d] && name[0] != '.')
-        {
-            continue;
-        }
-        if (eng->inc_dir_has_bloom[d] && !wf_pp_dir_bloom_has(eng->inc_dir_bloom[d], name, comp_len))
+        if (!wf_pp_dir_may_have(eng, d, name, comp_len))
         {
             continue;
         }
@@ -10150,15 +10204,7 @@ static int wf_pp_open_in_inc_dirs_cold(WfEngine* eng, const char* name, uint32_t
                 result = fd;
                 break;
             }
-            if (!eng->inc_dir_has_bloom[d])
-            {
-                eng->inc_dir_misses[d] += 1u;
-                const uint32_t thresh = eng->is_unity ? 1u : (eng->batch_mode ? 2u : ((eng->src_len < 65536u && d < eng->inc_sys_start) ? 8u : 4u));
-                if (eng->inc_dir_misses[d] == thresh && d + 1u < eng->inc_dir_count)
-                {
-                    wf_pp_build_dir_bloom_cold(eng, d);
-                }
-            }
+            wf_pp_note_dir_miss_cold(eng, d, name, comp_len);
         }
     }
     return result;
