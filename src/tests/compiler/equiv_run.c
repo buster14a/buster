@@ -3768,6 +3768,7 @@ static bool eq_arithmetic_call(EqRun* run, EqState* s, const char* name)
             v[k] = eq_place_value(run, s, &sig->args[k]);
         }
         uint32_t op = function;
+        // All binary128 NaNs count as one canonical value (eq_from_f128), which the rewrites a - b -> a + (-b), 2 * a -> a + a, and a / 2 -> a * 0.5 rely on.
         if (op == EQ_N_TF_SUB)
         {
             op = EQ_N_TF_ADD;
