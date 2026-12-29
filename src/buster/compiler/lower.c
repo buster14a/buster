@@ -10491,9 +10491,11 @@ __attribute__((noinline, section(".text.wf_warm_be")))
 static void wf_calls_check_warm(WfEngine* eng)
 {
     _Static_assert(offsetof(WfFnSig, param_words) == 0u && BUSTER_WF_SIG_INLINE_PARAMS >= 8u && BUSTER_WF_FN_SIG_EXT_CAP >= 0x8000u + 8u, "eight words can be read");
+    _Static_assert(offsetof(WfFnSig, nparams) == 62u && offsetof(WfFnSig, abi_meta) == 63u && sizeof(WfFnSig) == 64u, "a signature's last word has its number of parameters");
     WfCallLog* const log = &eng->call_log;
     const uint32_t count = log->count;
     const __m512i one = _mm512_set1_epi64(1);
+    const __m512i in_each = _mm512_broadcast_i32x4(_mm_set_epi64x(0x0808080808080808, 0)); // the low byte of each lane, eight times
     const __m512i sigs = _mm512_set1_epi64((long long)(uintptr_t)eng->fn_sigs);
     const __m512i sig_count = _mm512_set1_epi64((long long)eng->fn_sig_count);
     const __m512i plain_words = _mm512_set1_epi64((long long)(uintptr_t)eng->fn_sig_ext_words);
@@ -10510,25 +10512,22 @@ static void wf_calls_check_warm(WfEngine* eng)
         const __m512i named = _mm512_srli_epi64(fns, 33);
         const __mmask8 plain = _mm512_test_epi64_mask(fns, _mm512_set1_epi64((long long)BUSTER_WF_FUNC_PLAIN_SIG_BIT));
         const __mmask8 calls = _mm512_test_epi64_mask(fns, fns);
+        const __mmask8 others = calls & (__mmask8)~plain;
         const __m512i number = _mm512_and_si512(named, _mm512_set1_epi64(0xffff));
         const __m512i known = _mm512_maskz_mov_epi64(_mm512_mask_cmple_epi64_mask(0xffu, number, sig_count), number);
         const __m512i in_plain = _mm512_add_epi64(plain_words, _mm512_slli_epi64(_mm512_and_si512(named, _mm512_set1_epi64(0x7fff)), 2));
         const uint32_t* words[8] __attribute__((aligned(64)));
         _mm512_store_si512(words, _mm512_mask_mov_epi64(_mm512_add_epi64(sigs, _mm512_slli_epi64(known, 6)), plain, in_plain));
-        // How many parameters there are, and a bit for each of the first six.
-        const __m512i takes = _mm512_add_epi64(_mm512_srli_epi64(fns, 58), one);
-        uint64_t both[8] __attribute__((aligned(64)));
-        _mm512_store_si512(both, _mm512_and_si512(_mm512_sub_epi64(_mm512_sllv_epi64(one, takes), one), _mm512_set1_epi64(0x3f)));
-        uint64_t wrong = _mm512_mask_cmpneq_epi64_mask(plain, takes, _mm512_load_si512(log->counts + i));
-        for (uint32_t others = (uint32_t)(calls & (__mmask8)~plain); others != 0u; others &= others - 1u)
-        {
-            const uint32_t k = (uint32_t)__builtin_ctz(others);
-            const WfFnSig* const sig = (const WfFnSig*)(const void*)words[k];
-            const uint32_t n = sig->nparams;
-            const uint32_t na = (uint32_t)log->counts[i + k];
-            both[k] = _bzhi_u32(0x3fu, n);
-            wrong |= (uint64_t)((uint32_t)(na < n) | ((uint32_t)(na > n) & (uint32_t)!wf_fn_sig_is_variadic(sig))) << k;
-        }
+        // How many parameters there are, and whether more arguments are fine. A plain signature has it in the binding.
+        const __m512i at = _mm512_permutex2var_epi32(_mm512_slli_epi64(known, 3), lows, known);
+        const __m512i last = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), (__mmask16)others, at, (const int*)(const void*)eng->fn_sigs + 15, 8);
+        const __m512i meta = _mm512_cvtepu32_epi64(_mm512_castsi512_si256(last));
+        const __mmask8 variadic = _mm512_test_epi64_mask(meta, _mm512_set1_epi64((long long)((uint64_t)BUSTER_WF_SIG_META_VARIADIC << 24)));
+        const __m512i takes = _mm512_mask_mov_epi64(_mm512_add_epi64(_mm512_srli_epi64(fns, 58), one), others, _mm512_and_si512(_mm512_srli_epi64(meta, 16), _mm512_set1_epi64(0xff)));
+        const __m512i gets = _mm512_load_si512(log->counts + i);
+        const __mmask8 miscounted = _mm512_cmpneq_epi64_mask(takes, gets) & (__mmask8)~_mm512_mask_cmple_epi64_mask(variadic, takes, gets);
+        // A byte for each call: its arguments among the first six whose types differ from their parameters', if there are as many.
+        uint64_t differ = 0u;
         for (uint32_t k = 0u; k < 8u; k += 2u)
         {
             const __m512i first = _mm512_load_si512(log->args[i + k]);
@@ -10537,15 +10536,17 @@ static void wf_calls_check_warm(WfEngine* eng)
             const __m512i high = _mm512_permutex2var_epi32(first, highs, second);
             const __m512i from = _mm512_srli_epi32(low, 8);
             const __m512i to = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_loadu_si256((const __m256i*)(const void*)words[k])), _mm256_loadu_si256((const __m256i*)(const void*)words[k + 1u]), 1);
-            const __mmask16 other = _mm512_mask_test_epi32_mask((__mmask16)(both[k] | both[k + 1u] << 8), _mm512_xor_si512(from, to), _mm512_set1_epi32((int)(BUSTER_WF_PARAM_WORD_TY_MASK & ~7u)));
+            const __mmask16 other = _mm512_test_epi32_mask(_mm512_xor_si512(from, to), _mm512_set1_epi32((int)(BUSTER_WF_PARAM_WORD_TY_MASK & ~7u)));
             const __mmask16 generic = _mm512_cmpeq_epi32_mask(_mm512_and_si512(to, _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_TY_MASK)), to_void) |
                                       _mm512_cmpeq_epi32_mask(from, to_void);
             const __mmask16 null = _mm512_mask_cmpeq_epi32_mask(_mm512_testn_epi32_mask(high, high), low, _mm512_set1_epi32((int)BUSTER_WF_VAL_NULL));
             const __mmask16 fine = _mm512_test_epi32_mask(to, pointer) & (null | (generic & _mm512_test_epi32_mask(from, pointer)));
-            const uint32_t bad = (uint32_t)(other & (__mmask16)~fine);
-            wrong |= (uint64_t)((uint32_t)((bad & 0xffu) != 0u) | (uint32_t)(bad > 0xffu) << 1) << k;
+            differ |= (uint64_t)(other & (__mmask16)~fine) << (8u * k);
         }
-        wrong &= calls;
+        const __m512i in_bytes = _mm512_shuffle_epi8(takes, in_each);
+        differ &= (uint64_t)_mm512_cmple_epu8_mask(_mm512_set1_epi64(0x7f7f060504030201), in_bytes);
+        const uint64_t tops = UINT64_C(0x8080808080808080);
+        const uint32_t wrong = calls & (miscounted | (uint32_t)_pext_u64(differ + (tops - UINT64_C(0x0101010101010101)), tops));
         if (BUSTER_UNLIKELY(wrong != 0u))
         {
             wf_calls_check_some_cold(eng, i, wrong);
