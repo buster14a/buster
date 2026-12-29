@@ -4020,6 +4020,29 @@ static void wf_dr_unit_time_consistent(WfFx* fx)
     }
 }
 
+// How deep headers may be nested.
+static void wf_dr_nesting(WfFx* fx)
+{
+    // A header that includes itself is found again in three ways, and each has to look at the depth.
+    static const WfDrFile headers[] = {
+        { "nest/in/quoted.h", "extern int q;\n#include \"quoted.h\"\n" },
+        { "nest/in/angled.h", "extern int a;\n#include <angled.h>\n" },
+        { "nest/in/dotted.h", "extern int d;\n#include <./dotted.h>\n" },
+        { "nest/in0.c", "#include <quoted.h>\n" },
+        { "nest/in1.c", "#include <angled.h>\n" },
+        { "nest/in2.c", "#include <dotted.h>\n" },
+    };
+    const bool ok = wf_mkdir_p(wf_dr_at(fx, "nest"));
+    wf_dr_write_files(fx, headers, BUSTER_WF_FX_COUNT(headers));
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing nest/"))
+    {
+        for (uint32_t i = 0u; i < 3u; i += 1u)
+        {
+            wf_dr_refuse(fx, "include nesting depth exceeded", fx->cc, "nest", "-Iin -c in%u.c -o out.o", i);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 14. driver: the suite
 // ---------------------------------------------------------------------------
@@ -4057,6 +4080,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_dense_front_compat(fx);
         wf_dr_static_str_reuse(fx);
         wf_dr_unit_time_consistent(fx);
+        wf_dr_nesting(fx);
     }
     printf("driver fixtures: %u failures\n", fx->bad);
 }

@@ -5267,6 +5267,7 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
             ok = i < n;
 
             bool neg = false;
+            bool bare = true; // no '!' stands before the operand: `!a - b` is (!a) - b, and `!!a == b` is (!!a) == b
             bool parens_val = false;
             int64_t parens_lhs = 0;
             bool prefix = ok;
@@ -5275,12 +5276,13 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
                 if (s[i] == '!')
                 {
                     neg = !neg;
+                    bare = false;
                     i = wf_if_skip_ws(s, i + 1u, n);
                 }
                 else if (s[i] == '(')
                 {
                     const uint32_t inner = wf_if_skip_ws(s, i + 1u, n);
-                    if (!neg && inner < n && wf_ident_char_lut[s[inner]] != 0u &&
+                    if (bare && inner < n && wf_ident_char_lut[s[inner]] != 0u &&
                         !(inner + 7u <= n && memcmp(s + inner, "defined", 7u) == 0 && (inner + 7u == n || !wf_ident_char_lut[s[inner + 7u]])))
                     {
                         // Cheaply check if ')' is followed by a comparison operator before calling wf_if_parse_val (no double lookup!).
@@ -5319,6 +5321,7 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
                         stk[sp].has_atom = false;
                         stk[sp].neg = neg;
                         neg = false;
+                        bare = true;
                         i = inner;
                     }
                 }
@@ -5362,7 +5365,7 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
                 int64_t lhs = parens_lhs;
                 if (!parens_val)
                 {
-                    ok = wf_if_parse_val(eng, s, &i, n, &lhs);
+                    ok = bare ? wf_if_parse_val(eng, s, &i, n, &lhs) : wf_if_parse_atom_val(eng, s, &i, n, &lhs);
                     if (ok)
                     {
                         i = wf_if_skip_ws(s, i, n);
@@ -5418,7 +5421,7 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
                 }
                 if (ok && cmp_op != 0u)
                 {
-                    ok = !neg;
+                    ok = bare;
                     if (ok)
                     {
                         i = wf_if_skip_ws(s, i, n);
@@ -5693,7 +5696,9 @@ static bool wf_line_has_unclosed_bc_slow(__m512i v, uint64_t m_nl, uint64_t m_sl
         const uint64_t m_lc = (m_sl & (m_sl >> 1)) & before_nl;
         if (m_lc != 0u && (m_lc & (0u - m_lc)) < (m_op & (0u - m_op)))
         {
-            result = false;
+            // A `//` ends the line, unless a string holds it: `#define A "//" /* the comment goes on`.
+            const uint64_t quotes = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('"')) | (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\''));
+            result = (quotes & (_blsi_u64(m_lc) - 1u)) != 0u;
         }
         else
         {
