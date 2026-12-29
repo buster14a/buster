@@ -20046,6 +20046,7 @@ struct WfPpPlan
     uint32_t rest; // the parameter that is `...`, or none
     bool ok;
     bool blank; // BUSTER_WF_CF_BLANK
+    bool own;    // the text has the macro's own name, and so has the plan
     bool pastes; // there may be a `##` among the tokens
     bool painted; // BUSTER_WF_CF_BLUE_PAINT
     bool line; // the plan needs the line of the macro's use
@@ -20860,7 +20861,7 @@ static __attribute__((noinline)) void wf_pp_plan_install(WfEngine* eng, uint32_t
         mac->param_start = fixed ? text : tmpl_idx;
         mac->cached_need = (uint16_t)n;
         mac->cached_has_flt = marks;
-        mac->cached_own = wf_pp_text_names(eng, text, n, mac->ident_id);
+        mac->cached_own = p->own || (BUSTER_UNLIKELY(p->pastes) && wf_pp_text_names(eng, text, n, mac->ident_id)); // a `##` can make the name
         if (fast.fast_tag != 0u && gen < 65535u)
         {
             wf_pp_set_mac_fast(eng, mid, mac->ident_id, fast);
@@ -20883,6 +20884,7 @@ static __attribute__((noinline)) bool wf_pp_plan_make(WfEngine* eng, uint32_t mi
     p.rest = (mac->flags & BUSTER_WF_MAC_VARIADIC) != 0u ? mac->param_count - 1u : UINT32_MAX;
     p.blank = false;
     p.pastes = (mac->flags & BUSTER_WF_MAC_HAS_PASTE) != 0u;
+    p.own = false;
     p.painted = false;
     p.line = false;
     p.apart = false;
@@ -20917,6 +20919,7 @@ static __attribute__((noinline)) bool wf_pp_plan_make(WfEngine* eng, uint32_t mi
             const bool other = id != p.self;
             p.deps[p.dep_count] = id;
             p.dep_count += other ? 1u : 0u;
+            p.own |= !other;
             macros |= other && wf_pp_id_is_macro_bit(eng, id) ? _blsi_u64(left) : 0u;
         }
         if (BUSTER_UNLIKELY((joins | carry) != 0u) || p.pastes)
