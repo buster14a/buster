@@ -5670,9 +5670,9 @@ struct WfHdrSegWord
     uint64_t own;   // the segment defined or undefined them itself
     uint64_t met;   // the names among the tokens of run number run
     uint32_t run;
-    uint32_t no;    // the segment's number: own and plain are its
+    uint32_t no;    // the segment's number: own, plain and need are its
     uint32_t plain; // the word of the recorder's plain that has them, counted from 1 over the recording, or 0
-    uint32_t pad;
+    uint32_t need;  // that of its needs
 };
 
 #define BUSTER_WF_HR_REC_STACK (BUSTER_WF_MAX_INC_DEPTH + 1u)

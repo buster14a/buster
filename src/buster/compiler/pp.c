@@ -1959,6 +1959,7 @@ static inline WfHdrSegWord* wf_hdr_rec_word(WfHdrReplayPool* pool, const WfHdrRe
     const bool now = word->no == rec->seg_no;
     word->own = now ? word->own : 0u;
     word->plain = now ? word->plain : 0u;
+    word->need = now ? word->need : 0u;
     word->no = rec->seg_no;
     return word;
 }
@@ -1989,28 +1990,23 @@ static void wf_hdr_rec_dep_id_cold(WfEngine* eng, uint32_t id, uint8_t kind, uin
         }
         else if (!known)
         {
-            // In the word that has its bit, if that is among the segment's last ones; a word may come twice.
-            const uint32_t first = rec->ip_count != 0u ? rec->ips[rec->ip_count - 1u].end.need : 0u;
-            const uint32_t stop = rec->n.need - first > 16u ? rec->n.need - 16u : first;
-            uint32_t j = rec->n.need;
-            while (j > stop && rec->needs[j - 1u].w != id >> 6)
-            {
-                j -= 1u;
-            }
-            if (j == stop && wf_hr_ensure_arr(pool, (void**)&rec->needs, &rec->need_cap, rec->n.need, rec->n.need + 1u, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfHdrNeed)))
+            WfHdrSegWord* const word = wf_hdr_rec_word(pool, rec, id >> 6);
+            if (word->need == 0u && wf_hr_ensure_arr(pool, (void**)&rec->needs, &rec->need_cap, rec->n.need, rec->n.need + 1u, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfHdrNeed)))
             {
                 rec->needs[rec->n.need] = (WfHdrNeed){ .w = id >> 6 };
                 rec->n.need += 1u;
-                j = rec->n.need;
+                word->need = rec->n.need;
             }
-            if (j == stop)
+            if (word->need == 0u)
             {
                 wf_hdr_rec_abort_cold(eng);
             }
             else
             {
-                rec->needs[j - 1u].defined |= kind != 0u ? UINT64_C(1) << (id & 63u) : 0u;
-                rec->needs[j - 1u].undefined |= kind == 0u ? UINT64_C(1) << (id & 63u) : 0u;
+                WfHdrNeed* const need = &rec->needs[word->need - 1u];
+                const uint64_t bit = UINT64_C(1) << (id & 63u);
+                need->defined |= kind != 0u ? bit : 0u;
+                need->undefined |= kind == 0u ? bit : 0u;
             }
         }
     }
@@ -2446,6 +2442,8 @@ static inline void wf_hdr_rec_resume_check(WfEngine* eng)
     }
 }
 
+#define BUSTER_WF_HR_NAMES 1024u // tokens at a time, a multiple of 16
+
 // The recorded text leaves n tokens whose masks of names, keywords among them, are in words, 64 tokens each. None of those names may be a
 // macro where the recording is taken again. One that is a macro now was left by an expansion, whose macros are noted. The names are
 // gathered by their words of 64 first, without a branch. False: there is no room for them.
@@ -2461,27 +2459,34 @@ static bool wf_hdr_rec_plain_cold(WfEngine* eng, WfHdrRecorder* rec, const uint8
     const __m128i ident = _mm_set1_epi8((char)WF_TOK_IDENT);
     const __m128i first_kw = _mm_set1_epi8((char)WF_TOK_KW_FIRST);
     const __m128i kws = _mm_set1_epi8((char)(WF_TOK_KW_LAST - WF_TOK_KW_FIRST));
+    uint32_t ids[BUSTER_WF_HR_NAMES + 16u];
     bool ok = true;
-    for (uint32_t i = 0u; i < n && ok; i += 16u)
+    for (uint32_t at = 0u; at < n && ok; at += BUSTER_WF_HR_NAMES)
     {
-        const uint32_t left = n - i;
-        const __mmask16 in = left >= 16u ? (__mmask16)0xffffu : (__mmask16)((1u << left) - 1u);
-        const __m128i k = _mm_maskz_loadu_epi8(in, (const void*)(kind + i));
-        const __mmask16 names = (__mmask16)(_mm_cmpeq_epi8_mask(k, ident) | _mm_cmple_epu8_mask(_mm_sub_epi8(k, first_kw), kws));
-        const __m512i id = _mm512_maskz_loadu_epi32(names, (const void*)(data + i));
-        ok = _mm512_mask_cmpge_epu32_mask(names, _mm512_sub_epi32(id, _mm512_set1_epi32(1)), _mm512_set1_epi32((int)(BUSTER_WF_MAX_IDENTS - 1u))) == 0u;
-        uint32_t ids[16];
-        _mm512_storeu_si512((void*)ids, _mm512_maskz_compress_epi32(names, id));
-        const uint32_t c = ok ? (uint32_t)__builtin_popcount(names) : 0u;
-#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
-        for (uint32_t j = 0u; j < c; j += 1u)
+        // The names are gathered first: a loop over those of each vector would leave after a number of turns that nothing foretells.
+        const uint32_t end = n - at < BUSTER_WF_HR_NAMES ? n : at + BUSTER_WF_HR_NAMES;
+        uint32_t c = 0u;
+        __mmask16 bad = 0u;
+        for (uint32_t i = at; i < end; i += 16u)
         {
-            const uint32_t w = ids[j] >> 6;
-            const bool met_before = words[w].run == run;
-            words[w].met = (met_before ? words[w].met : 0u) | (UINT64_C(1) << (ids[j] & 63u));
-            words[w].run = run;
-            met[met_n] = (uint16_t)w;
-            met_n += met_before ? 0u : 1u;
+            const __mmask16 in = (__mmask16)_bzhi_u32(0xffffu, end - i < 16u ? end - i : 16u);
+            const __m128i k = _mm_maskz_loadu_epi8(in, (const void*)(kind + i));
+            const __mmask16 names = (__mmask16)(_mm_cmpeq_epi8_mask(k, ident) | _mm_cmple_epu8_mask(_mm_sub_epi8(k, first_kw), kws));
+            const __m512i id = _mm512_maskz_loadu_epi32(names, (const void*)(data + i));
+            bad |= _mm512_mask_cmpge_epu32_mask(names, _mm512_sub_epi32(id, _mm512_set1_epi32(1)), _mm512_set1_epi32((int)(BUSTER_WF_MAX_IDENTS - 1u)));
+            _mm512_storeu_si512((void*)(ids + c), _mm512_maskz_compress_epi32(names, id));
+            c += (uint32_t)__builtin_popcount(names);
+        }
+        ok = bad == 0u;
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+        for (uint32_t j = 0u; j < c && ok; j += 1u)
+        {
+            WfHdrSegWord* const word = &words[ids[j] >> 6];
+            const uint64_t before = word->run == run ? word->met : 0u;
+            met[met_n] = (uint16_t)(ids[j] >> 6);
+            met_n += before == 0u ? 1u : 0u;
+            word->met = before | (UINT64_C(1) << (ids[j] & 63u));
+            word->run = run;
         }
     }
     ok = ok && wf_hr_ensure_arr(pool, (void**)&rec->plain, &rec->plain_cap, rec->n.plain, rec->n.plain + met_n, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfBakedBit));
