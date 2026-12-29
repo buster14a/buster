@@ -14,9 +14,9 @@
 //          applied takes that back, so neither asks whether there is one
 //   ik     the token that p stands at behind an operand
 //   cc     the condition that the last micro-op, a SETCC, has: only from an operator that is applied to the next token. The helpers get
-//          get it in d_osp's bits.
-// expr_io has it for the helpers: p, d_osp, slot and, in expr_os, os. The functions that apply an operator (wf_apply_binary_hot and
-// wf_apply_other_warm) call nothing on their usual ways, so that they work in the registers that a call may change, and the walk needs none of those.
+//          it in d_osp's bits.
+// expr_io has it for the helpers: p, d_osp, slot and, in expr_os, os. The functions that apply an operator (wf_apply_binary_hot,
+// wf_apply_prefix_warm and wf_apply_last_warm) call nothing on their usual ways, so that they work in the registers that a call may change, and the walk needs none of those.
 // tile->kind[expr_end] is guaranteed WF_TOK_RBRACE or WF_TOK_EOF -> ZERO `end` param, ZERO bounds branches!
 // Where comma_ok, has_ol and reg_base's top bit, which a condition sets, are just BUSTER_WF_EXPR_UNUSED, nobody uses the value (#5741).
 
@@ -202,6 +202,15 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                         d_osp += 1u;
                     }
 #else
+                    if ((k == WF_TOK_MINUS || k == WF_TOK_BITNOT) && kinds[p + 1u] == WF_TOK_INT && (int32_t)wf_op_lut32[kinds[p + 2u]] >= 0)
+                    {
+                        // `-1` is a constant like any other: an `int` whose value is there.
+                        const uint32_t d = eng->tok_data[p + 1u];
+                        vtop = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)(k == WF_TOK_MINUS ? 0u - d : ~d));
+                        p += 2u;
+                        ik = kinds[p];
+                        break;
+                    }
                     // A full operator stack fails the compile (#5437) and loses the operator below the pending one, so that each that is applied
                     // still finds one to take back.
                     if (BUSTER_UNLIKELY(os > BUSTER_WF_EXPR_OSP_LIMIT) && !wf_expr_has_room(eng, sb, os))
@@ -585,11 +594,15 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                         slot -= 1u;
                         applied = wf_apply_binary_hot(eng, waits[slot], vtop, op_packed, slot, push_op | otop, d_osp);
                     }
+                    else if (BUSTER_LIKELY((op_packed & 0x100u) != 0u))
+                    {
+                        applied = wf_apply_prefix_warm(eng, vtop, op_packed, slot, push_op | otop, d_osp);
+                        d_osp -= (uint8_t)op_packed == 0xfeu ? 0x100000u : 0u;
+                    }
                     else
                     {
-                        slot -= ((op_packed >> 8) & 1u) ^ 1u;
-                        applied = wf_apply_other_warm(eng, vtop, op_packed, slot, push_op | otop, d_osp | (cc << 12));
-                        d_osp -= (uint8_t)op_packed == 0xfeu ? 0x100000u : 0u;
+                        slot -= 1u;
+                        applied = wf_apply_last_warm(eng, vtop, op_packed, slot, push_op | otop, d_osp | (cc << 12));
                     }
                     vtop = applied.v;
                     cc = applied.cc;

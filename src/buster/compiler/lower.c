@@ -17027,54 +17027,70 @@ static WfApplied wf_apply_binary_hot(WfEngine* eng, WfVal lv, WfVal rv, uint32_t
     return result;
 }
 
-// The prefix operator OP_PACKED on V, or what V completes, the last operand of `&&`, `||` or `?:` (SLOT is that operator's entry then), for
-// wf_eval_expr. D_OSP has the condition of V's last micro-op.
+// Whether a cast from FROM to TO only gives a value another type: from an integer to one of its size that isn't extended, or from a pointer to a pointer.
+static inline __attribute__((always_inline)) bool wf_cast_keeps_bits(uint32_t from, uint32_t to)
+{
+    const bool integers = ((from | to) & ~7u) == 0u && ((from ^ to) & 3u) == 0u && (to & 2u) != 0u;
+    return integers || ((from & BUSTER_WF_TY_PTR_MASK) != 0u && (to & BUSTER_WF_TY_PTR_MASK) != 0u && ((from | to) & BUSTER_WF_TY_ARRAY) == 0u);
+}
+
+// The prefix operator OP_PACKED on V for wf_eval_expr, whose state SLOT, FOLLOWS and D_OSP are. `&` of an object and a cast between integers and
+// pointers are done here; whatever else goes to wf_expr_unary_io_cold.
 BUSTER_WF_WARM_OZ
-static WfApplied wf_apply_other_warm(WfEngine* eng, WfVal v, uint32_t op_packed, uint32_t slot, uint32_t follows, uint32_t d_osp)
+static WfApplied wf_apply_prefix_warm(WfEngine* eng, WfVal v, uint32_t op_packed, uint32_t slot, uint32_t follows, uint32_t d_osp)
 {
     WfApplied result;
     const uint32_t target = wf_applied_reg(slot, follows, d_osp);
-    if (BUSTER_LIKELY((op_packed & 0x100u) != 0u))
+    const uint8_t uop = (uint8_t)op_packed;
+    const uint32_t rty = wf_val_type(v);
+    const uint32_t cty = uop == 0xfeu ? eng->expr_cast_tys[eng->expr_cast_top + ((d_osp >> 20) & 15u) - 1u] : 0u;
+    result.cc = 0u;
+    if (uop == WF_TOK_AMP && (v & BUSTER_WF_VAL_LVAL) != 0u && ((rty & ~7u) == 0u || ((rty & BUSTER_WF_TY_STRUCT) != 0u && (rty & BUSTER_WF_TY_PTR_MASK) == 0u)))
     {
-        const uint8_t uop = (uint8_t)op_packed;
-        const uint32_t rty = wf_val_type(v);
-        if (uop == WF_TOK_AMP && (v & BUSTER_WF_VAL_LVAL) != 0u && ((rty & ~7u) == 0u || ((rty & BUSTER_WF_TY_STRUCT) != 0u && (rty & BUSTER_WF_TY_PTR_MASK) == 0u)))
+        const int32_t d = wf_val_disp(v);
+        const uint8_t r = wf_val_reg(v);
+        if (d != 0)
         {
-            const int32_t d = wf_val_disp(v);
-            const uint8_t r = wf_val_reg(v);
-            if (d != 0)
-            {
-                wf_em_d(eng, WF_MOP_LEA_DISP | (3u << 6), target, r, d);
-            }
-            else if (r != target)
-            {
-                wf_em_rr(eng, WF_MOP_MOV_RR | (3u << 6), target, r);
-            }
-            const uint32_t pty = 3u | (wf_ty_is_bool(rty) ? 0u : BUSTER_WF_TY_UNSIGNED) | (1u << BUSTER_WF_TY_PTR_SHIFT) |
-                                 ((rty & BUSTER_WF_TY_STRUCT) != 0u ? (rty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK))
-                                                                    : (((rty & 3u) << BUSTER_WF_TY_PELEM_SHIFT) | ((rty & 4u) << 21)));
-            result.v = wf_val_pack((uint8_t)target, 0u, pty, 0);
-            result.cc = 0u;
+            wf_em_d(eng, WF_MOP_LEA_DISP | (3u << 6), target, r, d);
         }
-        else
+        else if (r != target)
         {
-            const uint32_t cty = uop == 0xfeu ? eng->expr_cast_tys[eng->expr_cast_top + ((d_osp >> 20) & 15u) - 1u] : 0u;
-            eng->expr_io[0] = v;
-            eng->expr_io[1] = (uint64_t)uop | ((uint64_t)target << 8) | ((uint64_t)cty << 16);
-            result.v = wf_expr_unary_io_cold(eng);
-            result.cc = (uint32_t)eng->expr_io[3];
+            wf_em_rr(eng, WF_MOP_MOV_RR | (3u << 6), target, r);
         }
+        const uint32_t pty = 3u | (wf_ty_is_bool(rty) ? 0u : BUSTER_WF_TY_UNSIGNED) | (1u << BUSTER_WF_TY_PTR_SHIFT) |
+                             ((rty & BUSTER_WF_TY_STRUCT) != 0u ? (rty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK))
+                                                                : (((rty & 3u) << BUSTER_WF_TY_PELEM_SHIFT) | ((rty & 4u) << 21)));
+        result.v = wf_val_pack((uint8_t)target, 0u, pty, 0);
+    }
+    else if (uop == 0xfeu && cty <= BUSTER_WF_TY_MASK && !wf_has_atomic_objects(eng) && wf_cast_keeps_bits(rty, cty))
+    {
+        // Casts to void and to `void *` have flags above a type's word: there is more to ask about them (C17 6.3.2.3p3).
+        result.v = (v & ~((WfVal)BUSTER_WF_TY_MASK << 8)) | ((WfVal)cty << 8);
     }
     else
     {
-        const bool condition = (d_osp & 0x80000u) != 0u && follows == 0u;
-        eng->expr_io[0] = (uint64_t)op_packed;
-        eng->expr_io[1] = v;
-        eng->expr_io[2] = (uint64_t)(slot - ((d_osp >> 16) & 7u));
-        eng->expr_io[3] = (uint64_t)(target | (((d_osp >> 12) & 15u) << 8) | (condition ? 0x1000u : 0u));
-        result.v = wf_expr_sc_reduce_io_cold(eng);
+        eng->expr_io[0] = v;
+        eng->expr_io[1] = (uint64_t)uop | ((uint64_t)target << 8) | ((uint64_t)cty << 16);
+        result.v = wf_expr_unary_io_cold(eng);
         result.cc = (uint32_t)eng->expr_io[3];
     }
+    return result;
+}
+
+// What V completes for wf_eval_expr: the last operand of the `&&`, `||` or `?:` OP_PACKED, whose entry is SLOT. D_OSP has the condition of
+// V's last micro-op.
+BUSTER_WF_WARM_OZ
+static WfApplied wf_apply_last_warm(WfEngine* eng, WfVal v, uint32_t op_packed, uint32_t slot, uint32_t follows, uint32_t d_osp)
+{
+    WfApplied result;
+    const uint32_t target = wf_applied_reg(slot, follows, d_osp);
+    const bool condition = (d_osp & 0x80000u) != 0u && follows == 0u;
+    eng->expr_io[0] = (uint64_t)op_packed;
+    eng->expr_io[1] = v;
+    eng->expr_io[2] = (uint64_t)(slot - ((d_osp >> 16) & 7u));
+    eng->expr_io[3] = (uint64_t)(target | (((d_osp >> 12) & 15u) << 8) | (condition ? 0x1000u : 0u));
+    result.v = wf_expr_sc_reduce_io_cold(eng);
+    result.cc = (uint32_t)eng->expr_io[3];
     return result;
 }
 
