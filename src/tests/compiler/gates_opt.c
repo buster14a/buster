@@ -19,10 +19,10 @@ static const char* const wf_opt_baseline[] = {
     "btc",       "bts",       "call",      "cltd",      "cmova",     "cmovae",    "cmovb",     "cmovbe",    "cmove",
     "cmovg",     "cmovge",    "cmovl",     "cmovle",    "cmovne",    "cmovns",    "cmovs",     "cmp",       "cmpb",
     "cmpeqpd",   "cmpeqps",   "cmpeqsd",   "cmpeqss",   "cmpl",      "cmplepd",   "cmpleps",   "cmpltpd",   "cmpltps",   "cmpltsd",
-    "cmpneqpd",  "cmpneqps",  "cmpneqsd",  "cmpneqss",  "cmpq",      "cmpw",      "cmpxchg",   "cpuid",     "cqto",      "cvtsd2si",  "cvtsd2ss",
+    "cmpneqpd",  "cmpneqps",  "cmpneqsd",  "cmpneqss",  "cmpq",      "cmpw",      "cmpxchg",   "comisd",    "comiss",    "cpuid",     "cqto",      "cvtsd2si",  "cvtsd2ss",
     "cvtsi2sd",  "cvtsi2sdl", "cvtsi2sdq", "cvtsi2ss",  "cvtsi2ssl", "cvtsi2ssq", "cvtss2sd",  "cvtss2si",  "cvttsd2si", "cvttss2si",
     "decl",      "decq",      "div",       "divpd",     "divps",     "divsd",     "divss",     "fabs",      "faddp",     "fchs",
-    "fcmovbe",   "fdivrp",    "fildl",     "fildll",    "fistpll",   "fldcw",     "fldl",      "flds",      "fldt",
+    "fcmovbe",   "fcomip",    "fdivrp",    "fildl",     "fildll",    "fistpll",   "fldcw",     "fldl",      "flds",      "fldt",
     "fldz",      "fmulp",     "fnstcw",    "fnstsw",    "fprem",     "fprem1",    "frndint",   "fsqrt",     "fstp",
     "fstpl",     "fstps",     "fstpt",     "fsubrp",    "fucomi",    "fucomip",   "hlt",       "idiv",      "imul",      "incl",
     "incq",      "int3",      "ja",        "jae",       "jb",        "jbe",       "je",        "jg",        "jge",
@@ -3748,6 +3748,281 @@ static bool wf_opt_tail(const WfGateCfg* cfg)
     return ok;
 }
 
+static uint32_t wf_opt_lazy_rng(uint32_t* state)
+{
+    uint32_t x = *state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = x;
+    return x;
+}
+
+static bool wf_opt_lazy_compare_one(const WfGateCfg* cfg, const char* tag, const char* src, const char* src_path,
+                                    const char* obj_lazy, const char* obj_eager, const char* log)
+{
+    bool ok = wf_opt_write_text(src_path, src);
+    if (ok)
+    {
+        char* av_lazy[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-O2", "-c", (char*)src_path, "-o", (char*)obj_lazy, NULL };
+        char* av_eager[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-O2", "--opt-eager-decls", "-c", (char*)src_path, "-o", (char*)obj_eager, NULL };
+        const int rc0 = wf_run_proc(av_lazy, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u);
+        const int rc1 = wf_run_proc(av_eager, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u);
+        ok = rc0 == 0 && rc1 == 0 && wf_files_equal(obj_lazy, obj_eager);
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: lazy vs eager file-scope decls differ on %s (rc=%d/%d)\n", tag, rc0, rc1);
+            wf_print_file_tail(log, 2048u);
+        }
+    }
+    return ok;
+}
+
+// Lazy file-scope declaration deferral (#6546) must produce byte-for-byte identical -O2 objects to --opt-eager-decls
+// on regression shapes (held-back static inline with lazy params, deep typedef chains, shared sibling typedefs,
+// typeof expressions, multi-tile units) and a deterministic generator of random declaration/use units.
+static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
+{
+    char src_path[PATH_MAX], obj_lazy[PATH_MAX], obj_eager[PATH_MAX], log[PATH_MAX];
+    snprintf(src_path, sizeof(src_path), "%s/lazy_decls.c", cfg->tmp_dir);
+    snprintf(obj_lazy, sizeof(obj_lazy), "%s/lazy_decls_l.o", cfg->tmp_dir);
+    snprintf(obj_eager, sizeof(obj_eager), "%s/lazy_decls_e.o", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/lazy_decls.log", cfg->tmp_dir);
+
+    bool ok = true;
+    const char* const fixed_names[6] = {
+        "inline_proto_multi", "inline_noreturn_struct", "diamond_typeof",
+        "inline_plain_proto", "typeof_redecl_cycle", "typeof_before_refine",
+    };
+    const char* const fixed_srcs[6] = {
+        "extern int f4(void);\n"
+        "extern int a1, w17;\n"
+        "static inline int u(int x) { return f4() + x; }\n"
+        "int (*k)(int) = u;\n",
+
+        "extern void die(void) __attribute__((noreturn));\n"
+        "struct Q { int a; };\n"
+        "static inline int u(int x) { if (x < 0) die(); return x + 1; }\n"
+        "int (*k)(int) = u;\n",
+
+        "typedef volatile int C;\n"
+        "typedef C B;\n"
+        "typedef C (*A1)(B);\n"
+        "typedef B (*A2)(C);\n"
+        "extern volatile int gx;\n"
+        "extern volatile int ga[4];\n"
+        "struct S { volatile int m; };\n"
+        "extern struct S* gp;\n"
+        "extern __typeof__(*gp) gs;\n"
+        "extern __typeof__(ga[0]) gy;\n"
+        "extern __typeof__((gx)) gz;\n"
+        "extern __typeof__(gp->m) gm;\n"
+        "extern __typeof__(&gx) gpx;\n"
+        "extern int use_a1(A1 f, B v);\n"
+        "extern B use_a2(A2 f, C v);\n"
+        "int check_diamond(B* p, A1 f1, A2 f2) {\n"
+        "    (void)*p;\n"
+        "    return *p - *p + use_a1(f1, gy + gz + gm + *gpx + gs.m) + use_a2(f2, *p);\n"
+        "}\n",
+
+        "extern int f4(void) __attribute__((const));\n"
+        "extern int r2(void) __attribute__((returns_twice));\n"
+        "static inline int h(int x) { return f4() + f4() + (x ? r2() : 0); }\n"
+        "int (*kh)(int) = h;\n",
+
+        "extern volatile int* a;\n"
+        "extern __typeof__(a) b;\n"
+        "extern __typeof__(b) a;\n"
+        "extern __typeof__(a) b;\n"
+        "int f_both(void) { (void)*a; (void)*b; return (*b - *b) + (*a - *a); }\n",
+
+        "extern int y[];\n"
+        "extern __typeof__(y) x;\n"
+        "extern int y[5];\n"
+        "int f1(void) { return (int)sizeof(y) + y[0]; }\n"
+        "int f2(void) { return x[0]; }\n",
+    };
+    for (uint32_t i = 0u; i < 6u && ok; i += 1u)
+    {
+        ok = wf_opt_lazy_compare_one(cfg, fixed_names[i], fixed_srcs[i], src_path, obj_lazy, obj_eager, log);
+    }
+
+    // Deep typedef chain (> 256 levels) with volatile qualifier and multi-tile padding.
+    static char gen_buf[262144];
+    if (ok)
+    {
+        size_t pos = (size_t)snprintf(gen_buf, sizeof(gen_buf), "typedef volatile int T0;\n");
+        for (uint32_t k = 1u; k <= 300u && pos + 64u < sizeof(gen_buf); k += 1u)
+        {
+            pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "typedef T%u T%u;\n", k - 1u, k);
+        }
+        (void)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "int g_deep(T300* p) { (void)*p; return *p - *p; }\n");
+        ok = wf_opt_lazy_compare_one(cfg, "deep_typedef_300", gen_buf, src_path, obj_lazy, obj_eager, log);
+    }
+
+    // 64 deterministic generated units mixing typedef chains, diamonds, attributes, redeclarations,
+    // typeof, multi-declarator globals, structs, held-back static inlines, and multi-tile padding.
+    uint32_t rng = UINT32_C(0x6546C0DE);
+    const uint32_t ngen = 64u;
+    const char* const fn_attrs[6] = {
+        "", " __attribute__((const))", " __attribute__((pure))",
+        " __attribute__((cold))", " __attribute__((noinline))", " __attribute__((returns_twice))",
+    };
+    for (uint32_t u = 0u; u < ngen && ok; u += 1u)
+    {
+        size_t pos = 0u;
+        const uint32_t ntd = 4u + (wf_opt_lazy_rng(&rng) % 10u);
+        const uint32_t nfn = 3u + (wf_opt_lazy_rng(&rng) % 5u);
+        const uint32_t nglob = 2u + (wf_opt_lazy_rng(&rng) % 4u);
+        const bool multi_tile = (u == 0u || u == 31u);
+        pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "struct S0 { int a; volatile int b; };\n");
+        for (uint32_t t = 0u; t < ntd && pos + 256u < sizeof(gen_buf); t += 1u)
+        {
+            const uint32_t r = wf_opt_lazy_rng(&rng);
+            if (t == 0u)
+            {
+                const char* const q = (r & 1u) != 0u ? "volatile " : "";
+                const char* const ma = (r & 2u) != 0u ? " __attribute__((may_alias))" : "";
+                pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "typedef %sint TD0%s;\n", q, ma);
+            }
+            else if ((r % 5u) == 0u && t >= 2u)
+            {
+                // Shared diamond typedef referencing two earlier typedefs in random order.
+                const uint32_t d1 = wf_opt_lazy_rng(&rng) % t;
+                const uint32_t d2 = wf_opt_lazy_rng(&rng) % t;
+                pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "typedef TD%u (*TD%u)(TD%u);\n", d1, t, d2);
+            }
+            else
+            {
+                const uint32_t prev = (r % 3u) == 0u ? (t - 1u) : (wf_opt_lazy_rng(&rng) % t);
+                const char* const q = (r & 4u) != 0u ? "volatile " : ((r & 8u) != 0u ? "const " : "");
+                pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "typedef %sTD%u TD%u;\n", q, prev, t);
+            }
+        }
+        // Keep a plain scalar typedef alias that is safe to pass as an int parameter/value.
+        pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "typedef TD0 SC;\n");
+        for (uint32_t f = 0u; f < nfn && pos + 256u < sizeof(gen_buf); f += 1u)
+        {
+            const uint32_t r = wf_opt_lazy_rng(&rng);
+            const char* const attr1 = fn_attrs[r % 6u];
+            const bool void_params = (r & 16u) != 0u;
+            const bool noreturn = (r % 7u) == 0u;
+            if (noreturn)
+            {
+                pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
+                                        "extern void ext_nr_%u(void)%s;\n", f,
+                                        (r & 32u) != 0u ? " __attribute__((noreturn))" : "");
+                if ((r & 64u) != 0u)
+                {
+                    pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
+                                            "extern void ext_nr_%u(void) __attribute__((noreturn));\n", f);
+                }
+            }
+            if (void_params)
+            {
+                pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "extern SC ext_fn_%u(void)%s;\n", f, attr1);
+            }
+            else
+            {
+                pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "extern SC ext_fn_%u(SC a, int b)%s;\n", f, attr1);
+            }
+            if ((r & 128u) != 0u)
+            {
+                const char* const attr2 = fn_attrs[(r >> 8) % 6u];
+                if (void_params)
+                {
+                    pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "extern SC ext_fn_%u(void)%s;\n", f, attr2);
+                }
+                else
+                {
+                    pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "extern SC ext_fn_%u(SC a, int b)%s;\n", f, attr2);
+                }
+            }
+        }
+        for (uint32_t g = 0u; g < nglob && pos + 256u < sizeof(gen_buf); g += 1u)
+        {
+            const uint32_t r = wf_opt_lazy_rng(&rng);
+            if ((r % 3u) == 0u)
+            {
+                pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "extern int g_multi_%u_a, g_multi_%u_b;\n", g, g);
+            }
+            else if ((r % 3u) == 1u)
+            {
+                pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "extern SC g_arr_%u[];\n", g);
+            }
+            else
+            {
+                pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
+                                        "extern SC g_var_%u%s;\n", g, (r & 8u) != 0u ? " __attribute__((aligned(16)))" : "");
+            }
+        }
+        // Interleave typeof redeclarations in both directions, an eager struct and multi-decl before a held-back static inline.
+        pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
+                                "extern SC g_base;\n"
+                                "extern __typeof__(g_base) g_to1;\n"
+                                "extern __typeof__(g_to1) g_base;\n"
+                                "extern __typeof__((g_base)) g_to2;\n"
+                                "extern __typeof__(g_to2) g_to1;\n"
+                                "extern volatile int* vp_a;\n"
+                                "extern __typeof__(vp_a) vp_b;\n"
+                                "extern __typeof__(vp_b) vp_a;\n"
+                                "extern __typeof__(vp_a) vp_b;\n"
+                                "struct S1 { SC x; int y; };\n"
+                                "extern int m_a, m_b;\n");
+        if (multi_tile)
+        {
+            // Push past one 64K-token tile boundary with unused prototypes so !in_tile_decls is exercised.
+            for (uint32_t p = 0u; p < 12000u && pos + 40u < sizeof(gen_buf) - 4096u; p += 1u)
+            {
+                pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "extern int pad_%u(void);\n", p);
+            }
+        }
+        const uint32_t pick_f = wf_opt_lazy_rng(&rng) % nfn;
+        const bool pick_void = strstr(gen_buf, "ext_fn_0(void)") != NULL;
+        const bool has_f1 = nfn > 1u;
+        const bool f1_void = has_f1 && strstr(gen_buf, "ext_fn_1(void)") != NULL;
+        const bool has_nr0 = strstr(gen_buf, "ext_nr_0(void)") != NULL;
+        const bool has_arr0 = strstr(gen_buf, "g_arr_0[]") != NULL;
+        pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
+                                "extern int use_last_td(TD%u* p);\n"
+                                "static inline int held_inl(SC x, int y, TD%u* tp) {\n"
+                                "    SC loc = x + g_to1 + g_to2 + m_a;\n"
+                                "    int v = %s;\n"
+                                "    %s\n"
+                                "    %s\n"
+                                "    return v + loc + y + use_last_td(tp) + (*vp_b - *vp_b) + (*vp_a - *vp_a);\n"
+                                "}\n"
+                                "int (*held_ptr)(SC, int, TD%u*) = held_inl;\n"
+                                "static int plain_st(SC* p, int n, TD%u* tp) {\n"
+                                "    (void)*p;\n"
+                                "    return *p - *p + held_inl(*p, n, tp);\n"
+                                "}\n"
+                                "int entry_fn(SC* p, int n, TD%u* tp) {\n"
+                                "    int TD0 = n + 1;\n"
+                                "    int r = plain_st(p, TD0, tp);\n"
+                                "    (void)%u;\n"
+                                "    return r + m_b%s;\n"
+                                "}\n"
+                                "%s",
+                                ntd - 1u, ntd - 1u,
+                                pick_void ? "ext_fn_0() + ext_fn_0()" : "ext_fn_0(loc, y) + ext_fn_0(loc, y)",
+                                has_f1 ? (f1_void ? "v += ext_fn_1();" : "v += ext_fn_1(loc, y);") : "",
+                                has_nr0 ? "if (y == -999) ext_nr_0();" : "",
+                                ntd - 1u, ntd - 1u, ntd - 1u, pick_f,
+                                has_arr0 ? " + g_arr_0[0]" : "",
+                                has_arr0 ? "SC g_arr_0[4] = { 1, 2, 3, 4 };\nint after_arr(void) { return (int)sizeof(g_arr_0); }\n" : "");
+        char tag[64];
+        snprintf(tag, sizeof(tag), "gen_unit_%u%s", u, multi_tile ? "_multitile" : "");
+        ok = wf_opt_lazy_compare_one(cfg, tag, gen_buf, src_path, obj_lazy, obj_eager, log);
+    }
+
+    if (ok)
+    {
+        printf("  [self] lazy file-scope decls (#6546): 7 regression shapes + %u generated units match --opt-eager-decls byte for byte PASS\n", ngen);
+    }
+    return ok;
+}
+
 // src/samples/compiler/opt/exec/frame_rank.c (#6314): ranked frames with over-aligned objects, VLAs, alloca,
 // 64 KiB / 270-local frames, incoming/outgoing stack arguments, callee-saved pressure, varargs, setjmp,
 // 16- and 32-byte spills, escaping addresses, and _Unwind_Backtrace through .eh_frame, cross-linked with clang.
@@ -3877,7 +4152,8 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool inline_only = wf_opt_inline_only(cfg);
     const bool inline_sizes = wf_opt_inline_sizes(cfg);
     const bool inline_small = wf_opt_inline_small(cfg);
-    const bool struct_copies = wf_opt_struct_copies(cfg) && wf_opt_jump_lists(cfg) && wf_opt_named_sections(cfg);
+    const bool struct_copies =
+        wf_opt_struct_copies(cfg) && wf_opt_jump_lists(cfg) && wf_opt_lazy_decls_parity(cfg) && wf_opt_named_sections(cfg);
     const bool periodic = wf_opt_periodic(cfg);
     const bool tail = wf_opt_tail(cfg);
     const bool arena_reuse = wf_opt_arena_reuse(cfg, cfg->wf_opt_cc_bin, "self", NULL, 0u, true);

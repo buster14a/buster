@@ -413,6 +413,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             }
             else if (opt != NULL && tid < opt->ident_meta_cap)
             {
+                wf_opt_ensure_ident_meta(eng, tid);
                 ds.opt_ty = opt->ident_meta[tid].opt_ty;
             }
             wf_spec_add(&set, WF_SPEC_NAMED);
@@ -1235,15 +1236,12 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
     }
 }
 
-// Whether a string literal, all its adjacent pieces, in parentheses or not (#5940), is the whole value at P of a braced
-// list rather than part of an expression.
-static bool wf_b1d_str_is_whole(const uint8_t* kinds, uint32_t p, uint32_t limit)
+// Whether a string literal, all its adjacent pieces, bare or behind parentheses, `__extension__`, `_Generic`, or
+// `__builtin_choose_expr` (#5940, #6722), is the whole value at P of a braced list rather than part of an expression.
+static bool wf_b1d_str_is_whole(WfEngine* eng, uint32_t p, uint32_t limit)
 {
-    const uint32_t s = wf_kind_run_end(kinds, p, limit, WF_TOK_LPAREN);
-    const uint32_t e = wf_kind_run_end(kinds, s, limit, WF_TOK_STR);
-    const uint32_t close = e + (s - p);
-    const bool closed = e > s && close <= limit && wf_kind_run_end(kinds, e, close, WF_TOK_RPAREN) == close;
-    return closed && wf_init_value_ends(kinds, close, limit);
+    WfInitStr ws;
+    return wf_init_str_may_start(eng, p, limit) && wf_init_str_unwrap_cold(eng, p, limit, &ws);
 }
 
 // The elements of type ETY that the initializer at P gives an array without a size.
@@ -1252,16 +1250,16 @@ static uint32_t wf_b1d_unsized_count(WfB1FnCtx* fc, const uint8_t* kinds, uint32
 {
     const bool braced = p < limit && kinds[p] == WF_TOK_LBRACE;
     const uint32_t end = braced ? wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LBRACE, WF_TOK_RBRACE) : limit;
-    const uint32_t str = wf_init_str_pos(fc->eng, p, limit, ety, true);
+    const WfInitStr ws = !braced ? wf_init_str_pos(fc->eng, p, limit, ety, true) : (WfInitStr){ 0 };
     uint32_t count = 1u;
     if (braced)
     {
         // A value may be a whole element or its first member's, which its type tells.
         count = wf_count_unsized_elems_cold(fc->eng, ety, p, end);
     }
-    else if (str < limit && kinds[str] == WF_TOK_STR)
+    else if (ws.ok)
     {
-        count = wf_adj_str_len_cold(fc->eng, str, limit) / wf_str_adj_width(fc->eng, str, limit) + 1u;
+        count = wf_adj_str_len_cold(fc->eng, ws.str_s, ws.str_e) / wf_str_adj_width(fc->eng, ws.str_s, ws.str_e) + 1u;
     }
     return count;
 }
@@ -1320,7 +1318,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
         {
             const uint32_t aid = wf_ty_arr_id(wty);
             const uint32_t ety = (aid != 0u && aid <= eng->arr_count) ? eng->arr_info[aid].elem_type : wf_ty_scalar(2u, false);
-            const bool listed = kinds[init_s] == WF_TOK_LBRACE || kinds[wf_init_str_pos(eng, init_s, init_e, ety, true)] == WF_TOK_STR;
+            const bool listed = kinds[init_s] == WF_TOK_LBRACE || wf_init_str_pos(eng, init_s, init_e, ety, true).ok;
             if (listed)
             {
                 wty = wf_make_array_type_cold(eng, ety, wf_b1d_unsized_count(fc, kinds, ety, init_s, init_e));
@@ -1772,6 +1770,7 @@ static WfB1Val wf_b1d_eval_ident_fast(WfB1FnCtx* fc, uint32_t id)
             wf_check_half_float_fn(eng, id);
             const uint32_t f_wty = wf_val_type(bv);
             const uint32_t sym = wf_b1_get_or_add_ident_sym(mc, id, true, wf_b1_ir_ty_from_wfty(eng, f_wty));
+            wf_opt_ensure_ident_meta(eng, id);
             const uint32_t oty = (fc->opt != NULL && id < fc->opt->ident_meta_cap) ? fc->opt->ident_meta[id].opt_ty : 0u;
             out = wf_b1_v_make_fn_sym(sym, id, f_wty, oty);
         }
@@ -1781,6 +1780,7 @@ static WfB1Val wf_b1d_eval_ident_fast(WfB1FnCtx* fc, uint32_t id)
             const uint32_t g_wty = wf_val_type(bv);
             wf_check_half_float(eng, g_wty);
             const uint32_t sym = wf_b1_get_or_add_ident_sym(mc, id, false, WF_IR_TY_PTR);
+            wf_opt_ensure_ident_meta(eng, id);
             const uint32_t oty = (fc->opt != NULL && id < fc->opt->ident_meta_cap) ? fc->opt->ident_meta[id].opt_ty : 0u;
             out = wf_b1_v_make_addr(WF_B1_V_SYM, sym, 0, g_wty, oty, wf_b1_opt_mfl_fast(fc->opt, oty));
         }

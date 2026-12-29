@@ -117,6 +117,7 @@ static WfDeferredInline wf_ai_captured_def(const WfEngine* eng, uint32_t i)
         .data_off = fn->data_off,
         .tok_count = fn->tok_count,
         .inl_flags = inl,
+        .fenv_access = fn->fenv_access,
         .pack = fn->pragma_pack,
     };
 }
@@ -997,6 +998,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const uint32_t saved_scopes = eng->cleanup_base;
     const uint32_t saved_count = eng->cleanup_count;
     const uint8_t saved_pack = eng->pragma_pack;
+    const uint8_t saved_fenv = eng->pragma_fenv_access;
     const uint8_t saved_link = eng->decl_link_attrs;
     const bool saved_packed = eng->decl_is_packed;
     const WfTypeCode saved_code = eng->last_type_code;
@@ -1046,6 +1048,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const uint32_t saved_jump_end = eng->jumps.end;
     eng->jumps.end = 0u;
     eng->pragma_pack = d->pack;
+    eng->pragma_fenv_access = d->fenv_access;
     eng->decl_cleanup_fn = 0u;
     eng->cleanup_base = eng->cleanup_count;
     // Its variables stay in the frame: the caller's registers were given out by the caller's own text.
@@ -1112,6 +1115,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->decl_cleanup_fn = saved_cleanup;
     eng->cleanup_base = saved_scopes;
     eng->pragma_pack = saved_pack;
+    eng->pragma_fenv_access = saved_fenv;
     eng->decl_link_attrs = saved_link;
     eng->decl_is_packed = saved_packed;
     eng->last_type_code = saved_code;

@@ -573,7 +573,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .tok_count = body,
             .inl_flags = base_inl,
             .emitted = false,
-            .pad = 0u,
+            .fenv_access = eng->pragma_fenv_access,
             .pack = eng->pragma_pack,
             .tags_known = wf_tags_known(eng),
         };
@@ -612,7 +612,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .tok_count = body,
             .inl_flags = BUSTER_WF_INL_PARAMS_LAZY | base_inl,
             .emitted = false,
-            .pad = 0u,
+            .fenv_access = eng->pragma_fenv_access,
             .pack = eng->pragma_pack,
             .tags_known = wf_tags_known(eng),
         };
