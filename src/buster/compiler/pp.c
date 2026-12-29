@@ -7667,7 +7667,9 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     }
 
 #if !BUSTER_WF_CXX
-                    if (fp == 0u && (m->cached_mode == 5u || m->cached_mode == 7u))
+                    // In a #if the walk evaluates a query in an argument, whether or not a macro behind this one drops it.
+                    if (fp == 0u && (m->cached_mode == 5u || m->cached_mode == 7u) &&
+                        !(BUSTER_UNLIKELY(eval_if) && wf_pp_if_any_live_cold(eng, scratch + saved_scr, scr_used - saved_scr, defined_if_id)))
                     {
                         const uint32_t made = wf_pp_stream_plan(eng, mid, &tok, scratch, fr->arg_start, fr->arg_len, out_toks + fr->out_cnt, out_cap - fr->out_cnt);
                         // A `defined` or a query that comes out of a #if's macro is evaluated in the walk.
