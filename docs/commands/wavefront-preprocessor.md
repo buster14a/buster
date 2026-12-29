@@ -229,9 +229,17 @@ name built from macros or a function-like macro, a stringized one) is unchanged.
 
 A directory with the header's name is no match, and the search goes on with the next one, as in clang and gcc (#6217):
 with `-I qt6 -I qt6/QtCore`, `<QtCore>` is the file `qt6/QtCore/QtCore`. `wf_pp_header_fd` closes it where the search
-opens it, with the `fstat` that `wf_pp_push_fd_cold` needs for every header, so an `#include` makes no system call more;
-a `__has_include` that finds a file makes one `stat` more. Before, the directory was read as an empty header. The
-`driver` fixtures (`wf_dr_directory_headers`) hold it against clang.
+opens it, without a system call more for an `#include`: the read or the `fstat` that every header needs says that it is
+a directory. A `__has_include` that finds a file makes one `stat` more. Before, the directory was read as an empty
+header. The `driver` fixtures (`wf_dr_directory_headers`) hold it against clang.
+
+**How a header is read.** A file compiled alone asks for 16 KiB of each header at once (`wf_pp_header_fd`). Nine in ten
+are shorter, and the short count is their size, so they need no `fstat`. A longer one has its status asked for, and the
+rest is read, or the file is mapped from 64 KiB on. What says that two headers are one file, for `#pragma once` and to
+read each only once, is device and inode in a batch. In a file alone a header is known by its size and its first and
+last 64 bytes, and only when two have the same are both asked for device and inode (`wf_hdr_same_file_cold`), so links
+and copies are told apart as before. Memory behind the last header has to stay zero, since tables start there too. The
+`driver` fixture `wf_dr_same_headers` has links, copies and headers around those sizes.
 
 An include directory without entries is skipped once it has been listed, but not for a name that begins with a dot:
 `<../x.h>` leaves the directory, so it doesn't matter what is in it (#6707). Before, the next directory's `../x.h` was
@@ -434,6 +442,14 @@ the call. That one works step by step and is right in all of these cases.
 - **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, the end of `values/macro_nest.c`, the batches of `batch/paste`, which the
   sanitizer gates run too, and the families of macros in `wf_cxx_check --generate` ([guide](cxx.md#checks)), which compares the tokens
   with clang's.
+
+## Which directories are asked for a header
+
+A header is looked for in one directory after another, and an `openat` that finds nothing takes 700 cycles on btrfs and 1,850 on tmpfs. So the engine
+learns from each miss (`wf_pp_note_dir_miss_cold`): that the directory doesn't have the first part of the header's path (`bits/`), and, once the misses
+have cost as much as reading the directory would, which names it has (`inc_dir_bloom`). The directory's size says when that is
+(`wf_pp_misses_worth_a_list`). A batch and a unity unit read the list after two misses and one. `wf_pp_dir_may_have` is asked before each
+`openat`. A path with `..` leaves the directory, so nothing of this holds for it (#6707).
 
 ## The form of a condition (#5916)
 
