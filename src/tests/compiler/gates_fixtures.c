@@ -3679,6 +3679,162 @@ static void wf_fx_preamble_dense_pool(WfFx* fx)
     }
 }
 
+// Compositional header replay must clear local-definition tables (ldef_ht, ldef_kw_mask) at every #include point so
+// dependencies, plain-identifier guards, and keyword guards in later segments are recorded fresh (#6840).
+static void wf_fx_preamble_compose_ldef(WfFx* fx)
+{
+    const uint32_t before = fx->bad;
+    char root[BUSTER_WF_FX_PATH], inc_u[BUSTER_WF_FX_PATH], inc_sub[BUSTER_WF_FX_PATH];
+    char h0[BUSTER_WF_FX_PATH], h1[BUSTER_WF_FX_PATH], h_val[BUSTER_WF_FX_PATH], h_val_w[BUSTER_WF_FX_PATH];
+    char h_sym[BUSTER_WF_FX_PATH], h_sym_w[BUSTER_WF_FX_PATH], h_kw[BUSTER_WF_FX_PATH], h_kw_w[BUSTER_WF_FX_PATH];
+    char t0[BUSTER_WF_FX_PATH], t1[BUSTER_WF_FX_PATH], v0[BUSTER_WF_FX_PATH], v1[BUSTER_WF_FX_PATH];
+    char s0[BUSTER_WF_FX_PATH], s1[BUSTER_WF_FX_PATH], k0[BUSTER_WF_FX_PATH], k1[BUSTER_WF_FX_PATH];
+    char out_a[BUSTER_WF_FX_PATH], out_b[BUSTER_WF_FX_PATH], obj_a[BUSTER_WF_FX_PATH], obj_b[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, root, "compose_ldef");
+    wf_fx_out(fx, inc_u, "compose_ldef/u");
+    wf_fx_out(fx, inc_sub, "compose_ldef/u/sub");
+    wf_fx_out(fx, out_a, "compose_ldef/alone");
+    wf_fx_out(fx, out_b, "compose_ldef/batch");
+    wf_mkdir_p(root);
+    wf_mkdir_p(inc_u);
+    wf_mkdir_p(inc_sub);
+    wf_mkdir_p(out_a);
+    wf_mkdir_p(out_b);
+    wf_fx_out(fx, h0, "compose_ldef/u/h0.h");
+    wf_fx_out(fx, h1, "compose_ldef/u/sub/h1.h");
+    wf_fx_out(fx, h_val, "compose_ldef/u/h_val.h");
+    wf_fx_out(fx, h_val_w, "compose_ldef/u/sub/h_val_w.h");
+    wf_fx_out(fx, h_sym, "compose_ldef/u/h_sym.h");
+    wf_fx_out(fx, h_sym_w, "compose_ldef/u/sub/h_sym_w.h");
+    wf_fx_out(fx, h_kw, "compose_ldef/u/h_kw.h");
+    wf_fx_out(fx, h_kw_w, "compose_ldef/u/sub/h_kw_w.h");
+    wf_fx_out(fx, t0, "compose_ldef/t0.c");
+    wf_fx_out(fx, t1, "compose_ldef/t1.c");
+    wf_fx_out(fx, v0, "compose_ldef/v0.c");
+    wf_fx_out(fx, v1, "compose_ldef/v1.c");
+    wf_fx_out(fx, s0, "compose_ldef/s0.c");
+    wf_fx_out(fx, s1, "compose_ldef/s1.c");
+    wf_fx_out(fx, k0, "compose_ldef/k0.c");
+    wf_fx_out(fx, k1, "compose_ldef/k1.c");
+    const bool ok =
+        // 1. Exact #6840 reproducer: #undef F -> #include <h0.h> -> #ifndef F -> #define F(a) 7
+        wf_write_text(h0,
+                      "#ifndef G0\n"
+                      "#define G0\n"
+                      "#define F(b) x+y\n"
+                      "#endif\n") &&
+        wf_write_text(h1,
+                      "#undef F\n"
+                      "#include <h0.h>\n"
+                      "#ifndef F\n"
+                      "#define F(a) 7\n"
+                      "#endif\n"
+                      "#include <h0.h>\n") &&
+        wf_write_text(t0,
+                      "#include <h0.h>\n"
+                      "#include \"u/sub/h1.h\"\n"
+                      "int cl_v0;\n") &&
+        wf_write_text(t1,
+                      "#include <sub/h1.h>\n"
+                      "int x = 1, y = 2;\n"
+                      "int cl_v1(void) { return F(1); }\n") &&
+        // 2. Value dependency after #define M 1 -> #include <h_val.h> (redefines M to 2) -> #if M == 1
+        wf_write_text(h_val,
+                      "#ifndef GV\n"
+                      "#define GV\n"
+                      "#undef M\n"
+                      "#define M 2\n"
+                      "#endif\n") &&
+        wf_write_text(h_val_w,
+                      "#define M 1\n"
+                      "#include <h_val.h>\n"
+                      "#if M == 1\n"
+                      "static int val_res(void) { return 11; }\n"
+                      "#else\n"
+                      "static int val_res(void) { return 22; }\n"
+                      "#endif\n") &&
+        wf_write_text(v0,
+                      "#include <h_val.h>\n"
+                      "#include \"u/sub/h_val_w.h\"\n"
+                      "int cl_val0(void) { return val_res(); }\n") &&
+        wf_write_text(v1,
+                      "#include <sub/h_val_w.h>\n"
+                      "int cl_val1(void) { return val_res(); }\n") &&
+        // 3. Plain-identifier must_not_be_macro after #undef P -> #include <h_sym.h> (defines P) -> P
+        wf_write_text(h_sym,
+                      "#ifndef GS\n"
+                      "#define GS\n"
+                      "#define SYM_P 99\n"
+                      "#endif\n") &&
+        wf_write_text(h_sym_w,
+                      "#undef SYM_P\n"
+                      "#include <h_sym.h>\n"
+                      "static int sym_res(int SYM_P_arg) { (void)SYM_P_arg; return SYM_P; }\n") &&
+        wf_write_text(s0,
+                      "int SYM_P = 5;\n"
+                      "#include <h_sym.h>\n"
+                      "#include \"u/sub/h_sym_w.h\"\n"
+                      "int cl_sym0(void) { return sym_res(0); }\n") &&
+        wf_write_text(s1,
+                      "int SYM_P = 5;\n"
+                      "#include <sub/h_sym_w.h>\n"
+                      "int cl_sym1(void) { return sym_res(0); }\n") &&
+        // 4. Keyword guard used_kw_mask after #undef short -> #include <h_kw.h> (defines short as long) -> sizeof(short)
+        wf_write_text(h_kw,
+                      "#ifndef GK\n"
+                      "#define GK\n"
+                      "#define short long\n"
+                      "#endif\n") &&
+        wf_write_text(h_kw_w,
+                      "#undef short\n"
+                      "#include <h_kw.h>\n"
+                      "static int kw_res(void) { return (int)sizeof(short); }\n") &&
+        wf_write_text(k0,
+                      "#include <h_kw.h>\n"
+                      "#include \"u/sub/h_kw_w.h\"\n"
+                      "int cl_kw0(void) { return kw_res(); }\n") &&
+        wf_write_text(k1,
+                      "#include <sub/h_kw_w.h>\n"
+                      "int cl_kw1(void) { return kw_res(); }\n");
+    if (!ok)
+    {
+        wf_fx_fail(fx, "compose_ldef: cannot write fixture files");
+    }
+    else
+    {
+        const char* const pairs[4][3] = {
+            { t0, t1, "t1.o" },
+            { v0, v1, "v1.o" },
+            { s0, s1, "s1.o" },
+            { k0, k1, "k1.o" },
+        };
+        const char* const drivers[2] = { fx->cc, fx->extra };
+        for (uint32_t d = 0u; d < 2u; d += 1u)
+        {
+            for (uint32_t p = 0u; p < 4u; p += 1u)
+            {
+                snprintf(obj_a, sizeof(obj_a), "%s/%s", out_a, pairs[p][2]);
+                snprintf(obj_b, sizeof(obj_b), "%s/%s", out_b, pairs[p][2]);
+                const int rc_a = BUSTER_WF_FX_RUN(out_a, fx->log, drivers[d], "-I../u", "-c", pairs[p][1], "-o", obj_a);
+                const int rc_b = BUSTER_WF_FX_RUN(out_b, fx->log, drivers[d], "-I../u", "-c", pairs[p][0], pairs[p][1]);
+                if (rc_a != 0 || rc_b != 0)
+                {
+                    wf_fx_fail(fx, "compose_ldef (%u, case %u): compile failed (alone=%d batch=%d)", d, p, rc_a, rc_b);
+                    wf_fx_print_file(fx->log);
+                }
+                else if (!wf_files_equal(obj_a, obj_b))
+                {
+                    wf_fx_fail(fx, "compose_ldef (%u, case %u): %s differs between alone and batch", d, p, pairs[p][2]);
+                }
+            }
+        }
+    }
+    if (!fx->quiet)
+    {
+        printf("preamble compose_ldef: %u failures\n", fx->bad - before);
+    }
+}
+
 // Strict ISO (-std=c17) preamble replay and header-segment replay must keep exact macro spelling, reject colliding
 // non-system redefinitions, and exempt system headers (#6618).
 static void wf_fx_preamble_strict_redef(WfFx* fx)
@@ -4005,6 +4161,7 @@ static void wf_fx_preamble(WfFx* fx)
         wf_fx_preamble_breaker(fx);
         wf_fx_preamble_stray(fx);
         wf_fx_preamble_bucket(fx);
+        wf_fx_preamble_compose_ldef(fx);
         wf_fx_preamble_dense_pool(fx);
         wf_fx_preamble_strict_redef(fx);
     }
