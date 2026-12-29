@@ -1495,8 +1495,16 @@ static WfOptTypeId wf_opt_enum_fixed_ty(const WfEngine* eng, WfOptCtx* opt, uint
     WfOptTypeId out = 0u;
     if (opt != NULL && enum_num != 0u && enum_num <= eng->type_row_count)
     {
-        const WfTypeSlot* const slot = &eng->types->slots[enum_num];
-        if ((slot->enum_flags & BUSTER_WF_ENUM_FIXED) != 0u)
+        const WfTypeSlot* slot = &eng->types->slots[enum_num];
+        if (slot->row.kind == WF_ROW_ATOMIC && (slot->row.of_code & BUSTER_WF_TYPE_ROW) != 0u)
+        {
+            const uint32_t inner = slot->row.of_code & BUSTER_WF_TYPE_NUMBER_MASK;
+            if (inner != 0u && inner <= eng->type_row_count)
+            {
+                slot = &eng->types->slots[inner];
+            }
+        }
+        if (slot->row.kind == WF_ROW_ENUM && (slot->enum_flags & BUSTER_WF_ENUM_FIXED) != 0u)
         {
             const uint32_t w = slot->info.word;
             const bool marked = (slot->enum_flags & BUSTER_WF_ENUM_MARKED) != 0u;
@@ -2959,6 +2967,7 @@ static WfOptTypeId wf_opt_skip_enum_under_cold(WfEngine* eng, WfOptCtx* opt, uin
     bool is_bool = false;
     bool is_char = false;
     bool is_short = false;
+    bool is_int = false;
     bool is_signed = false;
     bool is_unsigned = false;
     uint32_t long_cnt = 0u;
@@ -2967,8 +2976,13 @@ static WfOptTypeId wf_opt_skip_enum_under_cold(WfEngine* eng, WfOptCtx* opt, uin
     while (p < limit)
     {
         const uint8_t k = kinds[p];
-        if (k == WF_TOK_KW_CONST || k == WF_TOK_KW_VOLATILE || k == WF_TOK_KW_RESTRICT || k == WF_TOK_KW_EXTENSION || k == WF_TOK_KW_INT)
+        if (k == WF_TOK_KW_CONST || k == WF_TOK_KW_VOLATILE || k == WF_TOK_KW_RESTRICT || k == WF_TOK_KW_EXTENSION)
         {
+            p += 1u;
+        }
+        else if (k == WF_TOK_KW_INT)
+        {
+            is_int = true;
             p += 1u;
         }
         else if (k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_ALIGNAS)
@@ -3013,10 +3027,80 @@ static WfOptTypeId wf_opt_skip_enum_under_cold(WfEngine* eng, WfOptCtx* opt, uin
             if (p < limit && kinds[p] == WF_TOK_LPAREN)
             {
                 const uint32_t rp = wf_opt_find_matching_rparen(kinds, p + 1u, limit);
+                if (out == 0u && p + 2u == rp && kinds[p + 1u] == WF_TOK_IDENT && datas[p + 1u] < opt->ident_meta_cap &&
+                    opt->ident_meta[datas[p + 1u]].opt_ty != 0u)
+                {
+                    out = opt->ident_meta[datas[p + 1u]].opt_ty;
+                    if (out < opt->type_count && (opt->types[out].quals != 0u || opt->types[out].align != 0u))
+                    {
+                        WfOptType stripped = opt->types[out];
+                        stripped.quals = 0u;
+                        stripped.align = 0u;
+                        out = wf_opt_intern_type(opt, stripped);
+                    }
+                }
+                else if (out == 0u && p + 1u < rp)
+                {
+                    uint32_t inner = p + 1u;
+                    bool t_bool = false;
+                    bool t_char = false;
+                    bool t_short = false;
+                    bool t_int = false;
+                    bool t_signed = false;
+                    bool t_unsigned = false;
+                    bool t_plain = true;
+                    uint32_t t_long = 0u;
+                    while (inner < rp && t_plain)
+                    {
+                        const uint8_t tk = kinds[inner++];
+                        if (tk == WF_TOK_KW_INT)
+                        {
+                            t_int = true;
+                        }
+                        else if (tk == WF_TOK_KW_BOOL)
+                        {
+                            t_bool = true;
+                        }
+                        else if (tk == WF_TOK_KW_CHAR)
+                        {
+                            t_char = true;
+                        }
+                        else if (tk == WF_TOK_KW_SHORT)
+                        {
+                            t_short = true;
+                        }
+                        else if (tk == WF_TOK_KW_LONG)
+                        {
+                            t_long += 1u;
+                        }
+                        else if (tk == WF_TOK_KW_SIGNED)
+                        {
+                            t_signed = true;
+                        }
+                        else if (tk == WF_TOK_KW_UNSIGNED)
+                        {
+                            t_unsigned = true;
+                        }
+                        else if (tk != WF_TOK_KW_CONST && tk != WF_TOK_KW_VOLATILE && tk != WF_TOK_KW_RESTRICT)
+                        {
+                            t_plain = false;
+                        }
+                    }
+                    if (t_plain && (t_bool || t_char || t_short || t_int || t_signed || t_unsigned || t_long != 0u))
+                    {
+                        is_bool = t_bool;
+                        is_char = t_char;
+                        is_short = t_short;
+                        is_int = t_int;
+                        is_signed = t_signed;
+                        is_unsigned = t_unsigned;
+                        long_cnt = t_long;
+                    }
+                }
                 p = rp < limit ? rp + 1u : limit;
             }
         }
-        else if (k == WF_TOK_IDENT && out == 0u && !is_bool && !is_char && !is_short && !is_signed && !is_unsigned && long_cnt == 0u &&
+        else if (k == WF_TOK_IDENT && out == 0u && !is_bool && !is_char && !is_short && !is_int && !is_signed && !is_unsigned && long_cnt == 0u &&
                  wf_bind_sym_kind(eng->binds[datas[p]]) == WF_SYM_TYPEDEF)
         {
             const uint32_t tdid = datas[p++];
@@ -3036,7 +3120,7 @@ static WfOptTypeId wf_opt_skip_enum_under_cold(WfEngine* eng, WfOptCtx* opt, uin
             break;
         }
     }
-    if (out == 0u && (is_bool || is_char || is_short || is_signed || is_unsigned || long_cnt != 0u))
+    if (out == 0u && (is_bool || is_char || is_short || is_int || is_signed || is_unsigned || long_cnt != 0u))
     {
         uint8_t pk = WF_OPT_TY_INT;
         if (is_bool)
@@ -3286,13 +3370,13 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
                             ip = rb < rp ? rb + 1u : rp;
                         }
                         const WfOptTypeId fixed_ty = tid != 0u ? wf_opt_enum_fixed_ty(eng, opt, wf_tag_enum_number(eng->tag_struct_id[tid])) : 0u;
-                        if (fixed_ty != 0u)
-                        {
-                            inner = fixed_ty;
-                        }
-                        else if (under_ty != 0u)
+                        if (under_ty != 0u)
                         {
                             inner = under_ty;
+                        }
+                        else if (fixed_ty != 0u)
+                        {
+                            inner = fixed_ty;
                         }
                         else
                         {
@@ -3518,13 +3602,13 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
                 p = rb < limit ? rb + 1u : limit;
             }
             const WfOptTypeId fixed_ty = tag_id != 0u ? wf_opt_enum_fixed_ty(eng, opt, wf_tag_enum_number(eng->tag_struct_id[tag_id])) : 0u;
-            if (fixed_ty != 0u)
-            {
-                explicit_base = fixed_ty;
-            }
-            else if (under_ty != 0u)
+            if (under_ty != 0u)
             {
                 explicit_base = under_ty;
+            }
+            else if (fixed_ty != 0u)
+            {
+                explicit_base = fixed_ty;
             }
             else
             {

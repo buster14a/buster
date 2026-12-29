@@ -1227,13 +1227,155 @@ static void wf_dr_c23_fixed_enum(WfFx* fx, const char* opt_driver)
           "    if (p.b != 1 || p.s8 != -128 || p.u8 != 250 || p.s16 != -32000 || p.u16 != 65000 || p.u32 != 0xfedcba98U) return 5;\n"
           "    return 99;\n"
           "}\n" },
+        { "fixed_enum/fwd_repeat_replay.c",
+          "typedef char PlainC;\n"
+          "typedef signed char I8;\n"
+          "typedef const volatile signed char CVI8;\n"
+          "enum FC : char;\n"
+          "enum FC : PlainC;\n"
+          "enum FC : __typeof__((char)0);\n"
+          "_Static_assert(sizeof(enum FC) == 1 && _Alignof(enum FC) == 1, \"fc_fwd\");\n"
+          "_Static_assert(_Generic((enum FC *)0, char *: 1, signed char *: 2, default: 3) == 1, \"fc_compat\");\n"
+          "enum FSC : signed char;\n"
+          "enum FSC : I8;\n"
+          "enum FSC : CVI8;\n"
+          "enum FSC : __typeof__((signed char)0);\n"
+          "_Static_assert(sizeof(enum FSC) == 1 && _Alignof(enum FSC) == 1, \"fsc_fwd\");\n"
+          "_Static_assert(_Generic((enum FSC *)0, signed char *: 1, char *: 2, default: 3) == 1, \"fsc_compat\");\n"
+          "enum FLL : long long;\n"
+          "enum FLL : __typeof__(0LL);\n"
+          "enum FC g_fc = (enum FC)-5;\n"
+          "enum FSC g_fsc = (enum FSC)-6;\n"
+          "static inline int early_uses_fwd(enum FC a, enum FSC b) { return (int)sizeof(enum FC) + (int)sizeof(enum FSC) + (int)a + (int)b; }\n"
+          "enum FC proto_fc(enum FC x);\n"
+          "enum FC proto_fc(enum FC y);\n"
+          "enum FSC proto_fsc(enum FSC x);\n"
+          "enum FC compat_c(enum FC x);\n"
+          "enum FSC compat_sc(enum FSC x);\n"
+          "enum FC : char { FC_LO = -128, FC_HI = 127 };\n"
+          "enum FC : char;\n"
+          "enum FC : PlainC;\n"
+          "enum FSC : signed char { FSC_LO = -128, FSC_HI = 127 };\n"
+          "enum FSC : signed char;\n"
+          "enum FSC : I8;\n"
+          "enum FLL : long long { FLL_A = -1LL, FLL_B = 1000000000000LL };\n"
+          "enum FLL : long long;\n"
+          "enum FC proto_fc(enum FC z) { return z; }\n"
+          "enum FSC proto_fsc(enum FSC z) { return z; }\n"
+          "char compat_c(char x) { return (char)(x + 1); }\n"
+          "signed char compat_sc(signed char x) { return (signed char)(x + 2); }\n"
+          "int rep_a[sizeof(enum RepU8 : unsigned char { REP_U8 = 1 })];\n"
+          "int rep_b[sizeof(enum RepC : char { REP_C = -1 })];\n"
+          "int rep_c[sizeof(enum RepSC : signed char { REP_SC = -2 })];\n"
+          "int rep_d[sizeof(enum : unsigned short { REP_AN = 7 })];\n"
+          "_Static_assert(sizeof(enum RepSA : char { REP_SA = 3 }) == 1 && REP_SA == 3, \"rep_sa\");\n"
+          "__typeof__(enum RepTof : unsigned char { REP_TOF = 9 }) g_rep_tof = REP_TOF;\n"
+          "_Static_assert(sizeof(rep_a) == sizeof(int) && sizeof(rep_b) == sizeof(int) && sizeof(rep_c) == sizeof(int) && sizeof(rep_d) == sizeof(int) * 2, \"rep_sz\");\n"
+          "typedef enum : __typeof__(unsigned char) { AT_A = 1, AT_B = 250 } AnonTofU8;\n"
+          "__attribute__((noinline)) unsigned char alias_atof(AnonTofU8 *p, unsigned char *q) { *p = AT_A; *q = AT_B; return (unsigned char)*p; }\n"
+          "int get(void) {\n"
+          "    int r = 0;\n"
+          "    if (early_uses_fwd(g_fc, g_fsc) == -9) r += 1;\n"
+          "    if (proto_fc(FC_LO) == -128 && proto_fsc(FSC_HI) == 127) r += 2;\n"
+          "    if (compat_c((enum FC)10) == 11 && compat_sc((enum FSC)20) == 22) r += 4;\n"
+          "    if (REP_U8 == 1 && REP_C == -1 && REP_SC == -2 && REP_AN == 7 && g_rep_tof == 9) r += 8;\n"
+          "    unsigned char buf = 0;\n"
+          "    if (alias_atof((AnonTofU8 *)&buf, &buf) == 250) r += 16;\n"
+          "    if (FLL_A == -1LL && FLL_B == 1000000000000LL) r += 32;\n"
+          "    return r;\n"
+          "}\n" },
+        { "fixed_enum/scopes_hidden.c",
+          "enum Sc : char { SC_OUTER = 10 };\n"
+          "typedef enum Sc OuterSc;\n"
+          "struct OuterTag { char bytes[13]; };\n"
+          "struct HsLazy { int (*fn)(struct HsInnerA *, enum Sc *); enum Sc tag_field; int arr[3]; };\n"
+          "static inline __attribute__((always_inline)) int ai_outer_sc(void) { return (int)sizeof(enum Sc) * 10 + SC_OUTER; }\n"
+          "__attribute__((noinline)) int pscope_fn(enum PL : unsigned char { PL_A = 1, PL_B = 250 } x, enum PL y) {\n"
+          "    enum PL : unsigned char;\n"
+          "    int g = _Generic(PL_A, enum PL: 100, int: 200, default: 300);\n"
+          "    int r = g + (int)sizeof(enum PL) * 10 + (x == PL_B && y == PL_A ? 1 : 0);\n"
+          "    { enum PL : long long { PL_INNER = 5 }; if (sizeof(enum PL) != 8 || PL_INNER != 5) return -1; }\n"
+          "    if (sizeof(enum PL) != 1) return -2;\n"
+          "    return r;\n"
+          "}\n"
+          "static inline int pscope_inline(enum PLI : signed char { PLI_A = -7 } x) {\n"
+          "    return _Generic(PLI_A, enum PLI: 50, default: 0) + (int)x + (int)sizeof(enum PLI);\n"
+          "}\n"
+          "__attribute__((noinline)) int local_vla_typeof(int n) {\n"
+          "    int a[n];\n"
+          "    a[0] = 99;\n"
+          "    enum LocalTof : __typeof__(a[0]) { LT_A = 42 };\n"
+          "    return LT_A + (int)sizeof(enum LocalTof) + (a[0] == 99);\n"
+          "}\n"
+          "int get(void) {\n"
+          "    int ok = 0;\n"
+          "    {\n"
+          "        enum Sc : long long;\n"
+          "        enum Sc : long long;\n"
+          "        if (sizeof(enum Sc) != 8) return -10;\n"
+          "        enum Sc : long long { SC_OUTER = 99 };\n"
+          "        enum Sc : long long;\n"
+          "        if (_Generic((enum Sc *)0, OuterSc *: 1, long long *: 2, default: 3) != 2 || SC_OUTER != 99) return -11;\n"
+          "        struct HsLazy hl;\n"
+          "        hl.tag_field = (OuterSc)7;\n"
+          "        if (sizeof(hl.tag_field) != 1 || sizeof(enum Sc) != 8) return -12;\n"
+          "        if (ai_outer_sc() != 20) return -14;\n"
+          "        { enum Sc : unsigned short { SC_NEST = 30000 }; if (sizeof(enum Sc) != 2 || SC_NEST != 30000) return -15; }\n"
+          "        if (sizeof(enum Sc) != 8 || SC_OUTER != 99) return -16;\n"
+          "        ok += 1;\n"
+          "    }\n"
+          "    if (sizeof(enum Sc) != 1 || SC_OUTER != 10 || _Generic((enum Sc *)0, OuterSc *: 1, default: 2) != 1) return -17;\n"
+          "    ok += 2;\n"
+          "    { enum Sib : char { SIB_V = -5 }; if (sizeof(enum Sib) != 1 || SIB_V != -5) return -19; }\n"
+          "    { enum Sib : long long { SIB_V = 123456789012LL }; if (sizeof(enum Sib) != 8 || SIB_V != 123456789012LL) return -20; }\n"
+          "    ok += 4;\n"
+          "    { enum OuterTag : unsigned char { OT_A = 1 }; if (sizeof(enum OuterTag) != 1 || OT_A != 1) return -21; }\n"
+          "    if (sizeof(struct OuterTag) != 13) return -22;\n"
+          "    ok += 8;\n"
+          "    if (pscope_fn(250, 1) != 111 || pscope_inline(-7) != 44) return -23;\n"
+          "    ok += 16;\n"
+          "    if (local_vla_typeof(3) != 47) return -25;\n"
+          "    ok += 32;\n"
+          "    return ok;\n"
+          "}\n" },
         { "fixed_enum/neg_range_u8.c", "enum E : unsigned char { A = 255, B };\n" },
         { "fixed_enum/neg_range_neg.c", "enum E : unsigned char { A = -1 };\n" },
         { "fixed_enum/neg_range_bool.c", "enum E : _Bool { A = 0, B, C };\n" },
         { "fixed_enum/neg_range_u64.c", "enum E : unsigned long long { A = 0xffffffffffffffffULL, B };\n" },
         { "fixed_enum/neg_redecl_ll.c", "enum E : long; enum E : long long;\n" },
         { "fixed_enum/neg_redecl_sc.c", "enum E : char; enum E : signed char { A = 1 };\n" },
+        { "fixed_enum/neg_redecl_sc2.c", "enum E : signed char; enum E : char;\n" },
+        { "fixed_enum/neg_redecl_ul.c", "enum E : unsigned long; enum E : unsigned long long;\n" },
         { "fixed_enum/neg_redecl_mix.c", "enum E : int; enum E { A = 1 };\n" },
+        { "fixed_enum/neg_drop_fixed_file.c", "enum E : char; enum E;\n" },
+        { "fixed_enum/neg_drop_fixed_block.c", "int f(void) { enum E : char; enum E; return 0; }\n" },
+        { "fixed_enum/neg_add_fixed.c", "enum E; enum E : char { A = 1 };\n" },
+        { "fixed_enum/neg_dup_char_file.c", "enum E : char { A = 1 }; enum E : char { B = 2 };\n" },
+        { "fixed_enum/neg_dup_char_fwd.c", "enum E : char; enum E : char { A = 1 }; enum E : char { B = 2 };\n" },
+        { "fixed_enum/neg_dup_char_same.c", "enum E : char { A = 1 }; enum E : char { A = 1 };\n" },
+        { "fixed_enum/neg_dup_schar_file.c", "enum E : signed char { A = 1 }; enum E : signed char { B = 2 };\n" },
+        { "fixed_enum/neg_dup_schar_fwd.c", "enum E : signed char; enum E : signed char { A = 1 }; enum E : signed char { B = 2 };\n" },
+        { "fixed_enum/neg_dup_schar_same.c", "enum E : signed char { A = 1 }; enum E : signed char { A = 1 };\n" },
+        { "fixed_enum/neg_dup_char_block.c", "int f(void) { enum E : char { A = 1 }; enum E : char { B = 2 }; return A; }\n" },
+        { "fixed_enum/neg_dup_schar_block.c", "int f(void) { enum E : signed char { A = 1 }; enum E : signed char { B = 2 }; return A; }\n" },
+        { "fixed_enum/neg_dup_param_body.c", "int f(enum P : char { PA = 1 } x) { enum P : char { PB = 2 }; return x; }\n" },
+        { "fixed_enum/neg_dup_param_list.c", "int f(enum P : char { PA = 1 } x, enum P : char { PB = 2 } y);\n" },
+        { "fixed_enum/neg_dup_enum_two.c", "enum E1 : char { A = 1 }; enum E2 : char { A = 2 };\n" },
+        { "fixed_enum/neg_dup_enum_one.c", "enum E : char { A = 1, A = 2 };\n" },
+        { "fixed_enum/neg_dup_enum_block.c", "int f(void) { enum E : char { A = 1, A = 2 }; return A; }\n" },
+        { "fixed_enum/neg_dup_enum_obj.c", "int A = 1; enum E : char { A = 2 };\n" },
+        { "fixed_enum/neg_fn_char_schar.c", "enum FC : char; enum FC f(void); signed char f(void) { return 0; }\n" },
+        { "fixed_enum/neg_fn_schar_char.c", "enum FSC : signed char; enum FSC f(void); char f(void) { return 0; }\n" },
+        { "fixed_enum/neg_late_proto_tok.c", "void g(enum E *p); enum E : unsigned char { A = 1 }; void g(enum E *p) {}\n" },
+        { "fixed_enum/neg_late_inline.c", "static inline int f(void) { return sizeof(enum LateE); } enum LateE : unsigned char { LE_A = 1 }; int g(void) { return f(); }\n" },
+        { "fixed_enum/neg_replay_redef.c", "int a[sizeof(enum E : char { A = 1 })]; enum E : char { B = 2 };\n" },
+        { "fixed_enum/neg_packed_fixed.c", "enum __attribute__((packed)) E : unsigned char { A = 1 };\n" },
+        { "fixed_enum/neg_under_hf.c", "typedef _Float16 F16; enum E : F16 { A = 1 };\n" },
+        { "fixed_enum/neg_nonconst_var.c", "int x = 1; enum E : unsigned char { A = x };\n" },
+        { "fixed_enum/neg_nonconst_div0.c", "enum E : unsigned char { A = 1 / 0 };\n" },
+        { "fixed_enum/neg_nonconst_flt.c", "enum E : unsigned char { A = 1.5 };\n" },
+        { "fixed_enum/neg_tag_struct_fe.c", "struct E { int x; }; enum E : char { A = 1 };\n" },
+        { "fixed_enum/neg_tag_fe_struct.c", "enum E : char; struct E { int x; };\n" },
         { "fixed_enum/neg_nonstandalone.c", "enum E : unsigned char x;\n" },
         { "fixed_enum/neg_struct_fwd.c", "struct S { enum E : unsigned char; };\n" },
         { "fixed_enum/neg_under_atomic.c", "enum E : _Atomic int { A = 0 };\n" },
@@ -1255,7 +1397,38 @@ static void wf_dr_c23_fixed_enum(WfFx* fx, const char* opt_driver)
         { "fixed_enum/neg_range_u64.c", "outside the range of its underlying type" },
         { "fixed_enum/neg_redecl_ll.c", "conflicting underlying type" },
         { "fixed_enum/neg_redecl_sc.c", "conflicting underlying type" },
+        { "fixed_enum/neg_redecl_sc2.c", "conflicting underlying type" },
+        { "fixed_enum/neg_redecl_ul.c", "conflicting underlying type" },
         { "fixed_enum/neg_redecl_mix.c", "conflicting underlying type" },
+        { "fixed_enum/neg_drop_fixed_file.c", "without its fixed underlying type" },
+        { "fixed_enum/neg_drop_fixed_block.c", "without its fixed underlying type" },
+        { "fixed_enum/neg_add_fixed.c", "conflicting underlying type" },
+        { "fixed_enum/neg_dup_char_file.c", "is defined twice" },
+        { "fixed_enum/neg_dup_char_fwd.c", "is defined twice" },
+        { "fixed_enum/neg_dup_char_same.c", "is defined twice" },
+        { "fixed_enum/neg_dup_schar_file.c", "is defined twice" },
+        { "fixed_enum/neg_dup_schar_fwd.c", "is defined twice" },
+        { "fixed_enum/neg_dup_schar_same.c", "is defined twice" },
+        { "fixed_enum/neg_dup_char_block.c", "redefinition of enumeration" },
+        { "fixed_enum/neg_dup_schar_block.c", "redefinition of enumeration" },
+        { "fixed_enum/neg_dup_param_body.c", "redefinition of enumeration" },
+        { "fixed_enum/neg_dup_param_list.c", "redefinition of enumeration" },
+        { "fixed_enum/neg_dup_enum_two.c", "is defined twice" },
+        { "fixed_enum/neg_dup_enum_one.c", "is defined twice" },
+        { "fixed_enum/neg_dup_enum_block.c", "is defined twice" },
+        { "fixed_enum/neg_dup_enum_obj.c", "is declared again as another kind of symbol" },
+        { "fixed_enum/neg_fn_char_schar.c", "is declared again with another type" },
+        { "fixed_enum/neg_fn_schar_char.c", "is declared again with another type" },
+        { "fixed_enum/neg_late_proto_tok.c", "is declared again with another type" },
+        { "fixed_enum/neg_late_inline.c", "incomplete" },
+        { "fixed_enum/neg_replay_redef.c", "is defined twice" },
+        { "fixed_enum/neg_packed_fixed.c", "packed attribute of an enum is not supported" },
+        { "fixed_enum/neg_under_hf.c", "must be a standard integer type" },
+        { "fixed_enum/neg_nonconst_var.c", "not a constant in an integer constant expression" },
+        { "fixed_enum/neg_nonconst_div0.c", "division by zero in a constant expression" },
+        { "fixed_enum/neg_nonconst_flt.c", "not an integer constant expression" },
+        { "fixed_enum/neg_tag_struct_fe.c", "is the tag of another kind of type" },
+        { "fixed_enum/neg_tag_fe_struct.c", "tag was previously declared as an enumeration" },
         { "fixed_enum/neg_nonstandalone.c", "standalone declaration" },
         { "fixed_enum/neg_struct_fwd.c", "standalone declaration" },
         { "fixed_enum/neg_under_atomic.c", "atomic type is not allowed" },
@@ -1290,6 +1463,16 @@ static void wf_dr_c23_fixed_enum(WfFx* fx, const char* opt_driver)
     if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-strict --opt-verify --opt-list -std=c23 -pedantic-errors fixed_enum/tbaa.c"), "88") != 0)
     {
         wf_fx_fail(fx, "buster-opt fixed_enum/tbaa.c did not return 88");
+    }
+    wf_dr_same_value(fx, "-std=c23 -pedantic-errors fixed_enum/fwd_repeat_replay.c", "63");
+    if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-strict --opt-verify --opt-list -std=c23 -pedantic-errors fixed_enum/fwd_repeat_replay.c"), "63") != 0)
+    {
+        wf_fx_fail(fx, "buster-opt fixed_enum/fwd_repeat_replay.c did not return 63");
+    }
+    wf_dr_same_value(fx, "-std=c23 -pedantic-errors fixed_enum/scopes_hidden.c", "63");
+    if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-strict --opt-verify --opt-list -std=c23 -pedantic-errors fixed_enum/scopes_hidden.c"), "63") != 0)
+    {
+        wf_fx_fail(fx, "buster-opt fixed_enum/scopes_hidden.c did not return 63");
     }
 
     // Bidirectional SysV x86-64 ABI interop against clang for both buster-cc and buster-opt.

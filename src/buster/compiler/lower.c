@@ -5221,7 +5221,7 @@ static WfType wf_parse_enum_underlying_cold(WfEngine* eng, uint32_t* pos_io, uin
             {
                 err = "128-bit integer type is not supported as enumeration underlying type";
             }
-            else if (!wf_type_is_int(resolved) || (resolved.code & BUSTER_WF_TYPE_ROW) != 0u)
+            else if (wf_ty_is_half_float(resolved.word) || !wf_type_is_int(resolved) || (resolved.code & BUSTER_WF_TYPE_ROW) != 0u)
             {
                 err = "underlying type of an enumeration must be a standard integer type";
             }
@@ -5330,6 +5330,7 @@ static WfType wf_parse_fixed_enum_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
         {
             const uint32_t existing_raw = eng->tag_struct_id[tag_id];
             const bool same_scope = existing_raw != 0u && (!local || wf_tag_current_scope(eng, tag_id) == scope);
+            const bool first_def = local || eng->tile == eng->lazy_tile || tag_tok >= eng->defs_end;
             wf_meet_tag(eng, tag_id, tag_tok, BUSTER_WF_TAG_ENUM_BIT, same_scope, !local);
             if (same_scope)
             {
@@ -5351,7 +5352,10 @@ static WfType wf_parse_fixed_enum_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
                     }
                     else if ((slot->enum_flags & BUSTER_WF_ENUM_DEFINED) != 0u)
                     {
-                        wf_fail_cold(eng, "redefinition of enumeration");
+                        if (first_def)
+                        {
+                            wf_fail_cold(eng, "redefinition of enumeration");
+                        }
                         number = existing_enum;
                         result = wf_enum_type(eng, number);
                     }
@@ -5384,6 +5388,8 @@ static WfType wf_parse_fixed_enum_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
 
         p += 1u;
         const uint32_t enum_start = p;
+        const bool defines_first = !local && wf_defines_first(eng, enum_start);
+        const uint32_t enum_undo_mark = eng->undo_count;
         __int128 next_val = 0;
         bool have_any = false;
         while (p < limit && kinds[p] != WF_TOK_RBRACE)
@@ -5393,6 +5399,21 @@ static WfType wf_parse_fixed_enum_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
             if (kinds[p] == WF_TOK_IDENT)
             {
                 const uint32_t eid = datas[p++];
+                if (BUSTER_UNLIKELY(eng->binds[eid] != 0u && defines_first))
+                {
+                    wf_declare_enumerator_again_cold(eng, eid);
+                }
+                else if (local)
+                {
+                    for (uint32_t u = enum_undo_mark; u < eng->undo_count; u += 1u)
+                    {
+                        if (BUSTER_UNLIKELY(eng->undo[u].ident_id == eid))
+                        {
+                            wf_declare_enumerator_again_cold(eng, eid);
+                            break;
+                        }
+                    }
+                }
                 if (BUSTER_UNLIKELY(p < limit && kinds[p] == WF_TOK_KW_ATTRIBUTE))
                 {
                     wf_skip_attr_cold(eng, &p, limit, NULL);
@@ -5402,7 +5423,7 @@ static WfType wf_parse_fixed_enum_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
                 if (p < limit && kinds[p] == WF_TOK_ASSIGN)
                 {
                     p += 1u;
-                    const WfConst given = wf_eval_const_expr_typed_cold(eng, p, limit, &p);
+                    const WfConst given = wf_const_int_cold(eng, p, limit, WF_CONTEXT_ENUMERATOR, &p);
                     if (wf_const_is_missing(&given))
                     {
                         wf_fail_cold(eng, "enumerator value is not an integer constant expression");
@@ -5519,10 +5540,6 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
     uint32_t p = *pos_io;
-    if (BUSTER_UNLIKELY(p < limit && kinds[p] == WF_TOK_KW_ATTRIBUTE))
-    {
-        wf_skip_attr_cold(eng, &p, limit, NULL);
-    }
     uint32_t tag_id = 0u;
     uint32_t tag_tok = UINT32_MAX;
     if (BUSTER_UNLIKELY(p < limit && wf_is_attr_tok(kinds[p])))
@@ -5750,14 +5767,20 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
     {
         // GNU C: an enum may be used before its body (#6225). `enum E;` declares one in its own scope, as for a struct.
         const bool local = eng->local_scope_depth != 0u;
-        const uint32_t existing = wf_tag_enum_number(eng->tag_struct_id[tag_id]);
-        const bool same_scope = existing != 0u && (!local || wf_tag_current_scope(eng, tag_id) == wf_tag_scope_at(eng, tag_tok));
+        const uint32_t raw = eng->tag_struct_id[tag_id];
+        const uint32_t raw_enum = wf_tag_enum_number(raw);
+        const bool later = raw_enum != 0u &&
+                           ((eng->types->slots[raw_enum].enum_flags & BUSTER_WF_ENUM_FIXED) != 0u || eng->late_proto != 0u) &&
+                           wf_tag_is_later(eng, tag_id, raw);
+        const uint32_t existing = later ? 0u : raw_enum;
+        const uint32_t scope = local ? wf_tag_scope_at(eng, tag_tok) : 0u;
+        const bool same_scope = existing != 0u && (!local || wf_tag_current_scope(eng, tag_id) == scope);
         if (allow_standalone_fwd && p < limit && kinds[p] == WF_TOK_SEMI && same_scope &&
             (eng->types->slots[existing].enum_flags & BUSTER_WF_ENUM_FIXED) != 0u)
         {
             wf_fail_cold(eng, "redeclaration of enumeration without its fixed underlying type");
         }
-        const bool declares = local && p < limit && kinds[p] == WF_TOK_SEMI && wf_tag_current_scope(eng, tag_id) != wf_tag_scope_at(eng, tag_tok);
+        const bool declares = local && p < limit && kinds[p] == WF_TOK_SEMI && wf_tag_current_scope(eng, tag_id) != scope;
         wf_meet_tag(eng, tag_id, tag_tok, BUSTER_WF_TAG_ENUM_BIT, !declares, false);
         uint32_t number = existing;
         if (existing == 0u || declares)
@@ -5765,7 +5788,7 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
             number = wf_enum_new_cold(eng);
             if (local)
             {
-                wf_tag_bind_local(eng, tag_id, wf_tag_pack_enum(number), wf_tag_scope_at(eng, tag_tok));
+                wf_tag_bind_local(eng, tag_id, wf_tag_pack_enum(number), scope);
             }
             else
             {

@@ -1959,6 +1959,7 @@ struct WfListName
     WfBind value; // the enumerator's binding, or the tag's value
     uint32_t id;
     uint32_t fn;  // the function, or 0 while it isn't known, and once it was defined again
+    WfTypeCode code; // the enumerator's type code (WF_ROW_ENUM for fixed enums), or 0 for tags
     bool is_tag;
     bool is_new;  // the tag meant nothing outside of the list
 };
