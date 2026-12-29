@@ -444,6 +444,11 @@ static bool test_opt1_inferred_alias(void)
     const char* const src =
         "typedef int Alias __attribute__((may_alias));\n"
         "typedef int Row[3] __attribute__((may_alias));\n"
+        "typedef Alias *Slot __attribute__((may_alias));\n"
+        "typedef Slot *Link __attribute__((may_alias));\n"
+        "typedef int *PlainSlot __attribute__((may_alias));\n"
+        "extern struct Slots { Link first; } slots;\n"
+        "int layers(__typeof__(slots.first) *a, PlainSlot *b, Alias **c) { return ***a + **b + **c; }\n"
         "extern Alias item, *p;\n"
         "extern int *q, choose;\n"
         "extern struct Box { Alias member; } box;\n"
@@ -488,6 +493,34 @@ static bool test_opt1_inferred_alias(void)
             if (!ok)
             {
                 fprintf(stderr, "FAIL [inferred_alias] %s run %u\n", names[i], run);
+            }
+        }
+        const WfOptFnDesc* const layers = wf_opt_test_find_fn(&t_eng, "layers");
+        if (ok && layers != NULL)
+        {
+            wf_opt_require_params(&t_eng, layers->fn_index);
+        }
+        // The outer pointer is ordinary in all three parameters. The two
+        // typedefs in Link and the int it reaches each carry their own rule.
+        const uint32_t classes[3][4] = {
+            { BUSTER_WF_TBAA_POINTER, BUSTER_WF_TBAA_UNIVERSAL, BUSTER_WF_TBAA_UNIVERSAL, BUSTER_WF_TBAA_UNIVERSAL },
+            { BUSTER_WF_TBAA_POINTER, BUSTER_WF_TBAA_UNIVERSAL, BUSTER_WF_TBAA_INT },
+            { BUSTER_WF_TBAA_POINTER, BUSTER_WF_TBAA_POINTER, BUSTER_WF_TBAA_UNIVERSAL },
+        };
+        ok = ok && !t_eng.failed && layers != NULL && layers->nparams == 3u;
+        for (uint32_t i = 0u; i < 3u && ok; i += 1u)
+        {
+            uint32_t ty = wf_opt_param_type(&t_eng, layers, i);
+            const uint32_t depth = i == 0u ? 3u : 2u;
+            for (uint32_t j = 0u; j <= depth && ok; j += 1u)
+            {
+                const WfOptType* const type = &t_opt.types[ty];
+                ok = type->tbaa_class == classes[i][j] && type->kind == (j < depth ? WF_OPT_TY_POINTER : WF_OPT_TY_INT);
+                if (!ok)
+                {
+                    fprintf(stderr, "FAIL [inferred_alias] run %u parameter %u layer %u class %u\n", run, i, j, type->tbaa_class);
+                }
+                ty = type->target;
             }
         }
     }
@@ -2025,8 +2058,8 @@ static bool test_opt1_nested_types(void)
     for (uint32_t i = 1u; i <= levels; i += 1u)
     {
         used += (uint32_t)snprintf(source + used, sizeof(source) - used,
-                                   "typedef P%u *P%u;\ntypedef A%u A%u[1];\ntypedef F%u (*F%u)(void);\n",
-                                   i - 1u, i, i - 1u, i, i - 1u, i);
+                                   "typedef P%u *P%u%s;\ntypedef A%u A%u[1];\ntypedef F%u (*F%u)(void);\n",
+                                   i - 1u, i, i % 3u == 0u ? " __attribute__((may_alias))" : "", i - 1u, i, i - 1u, i);
     }
     snprintf(source + used, sizeof(source) - used, "extern P%u p;\nextern A%u a;\nextern F%u f;\n", levels, levels, levels);
     bool ok = wf_opt_test_compile_mem(source, &cfg, 64u);
@@ -2038,7 +2071,9 @@ static bool test_opt1_nested_types(void)
         ok = !t_eng.failed && p != NULL && a != NULL && f != NULL;
         for (uint32_t i = 0u; i < levels && ok; i += 1u)
         {
-            ok = p->kind == WF_OPT_TY_POINTER && a->kind == WF_OPT_TY_ARRAY && a->aux == 1u &&
+            const bool alias = (levels - i) % 3u == 0u;
+            ok = p->kind == WF_OPT_TY_POINTER && p->tbaa_class == (alias ? BUSTER_WF_TBAA_UNIVERSAL : BUSTER_WF_TBAA_POINTER) &&
+                 a->kind == WF_OPT_TY_ARRAY && a->aux == 1u &&
                  f->kind == WF_OPT_TY_POINTER && t_opt.types[f->target].kind == WF_OPT_TY_FUNC;
             if (ok)
             {

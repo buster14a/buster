@@ -3687,7 +3687,7 @@ static void wf_decl_advisory_cold(WfEngine* eng, const uint8_t* name, uint32_t l
     }
     else if (wf_attr_is(name, len, "may_alias"))
     {
-        attr->flags |= BUSTER_WF_DECL_MAY_ALIAS;
+        attr->flags |= BUSTER_WF_DECL_MAY_ALIAS | BUSTER_WF_DECL_ALIAS_HERE;
     }
     else if (wf_attr_is(name, len, "returns_twice"))
     {

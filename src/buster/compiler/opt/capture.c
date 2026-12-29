@@ -821,7 +821,7 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
     const size_t off_fsigs = off;
     off = wf_opt_align_up(off + (size_t)opt->fn_sig_cap * sizeof(WfOptFnSig), 4096u);
     const size_t off_fsigp = off;
-    off = wf_opt_align_up(off + (size_t)BUSTER_WF_OPT_MAX_SIG_PARAMS * sizeof(WfOptParamQual), 4096u);
+    off = wf_opt_align_up(off + (size_t)BUSTER_WF_OPT_MAX_TYPE_NOTES * sizeof(WfOptTypeNote), 4096u);
     const size_t off_attrs = off;
     off = wf_opt_align_up(off + (size_t)opt->attr_cap * sizeof(WfDeclAttr), 4096u);
     const size_t off_imeta = off;
@@ -877,7 +877,7 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
         opt->type_steps = (WfOptTypeStep*)(base + off_steps);
         opt->type_hash = (uint32_t*)(base + off_thash);
         opt->fn_sigs = (WfOptFnSig*)(base + off_fsigs);
-        opt->param_quals = (WfOptParamQual*)(base + off_fsigp);
+        opt->type_notes = (WfOptTypeNote*)(base + off_fsigp);
         eng->decl_attrs = (WfDeclAttr*)(base + off_attrs);
         opt->ident_meta = (WfOptIdentMeta*)(base + off_imeta);
         opt->struct_meta = (WfOptStructMeta*)(base + off_smeta);
@@ -1068,7 +1068,7 @@ static void wf_opt_reset_unit_cold(WfEngine* eng)
         s->fallback_ref_used = 0u;
         opt->type_count = 1u;
         opt->fn_sig_count = 1u;
-        opt->param_quals_used = 0u;
+        opt->type_notes_used = 0u;
         eng->decl_attr = (WfDeclAttr){ 0 };
         eng->decl_spec_attr = (WfDeclAttr){ 0 };
         opt->attr_count = 1u;
@@ -1524,6 +1524,60 @@ static inline uint8_t wf_opt_scalar_kind(WfType t)
     return kind;
 }
 
+// A single may_alias typedef fits in the declaration. For a pointer typedef
+// carrying its own may_alias as well, retain the inherited layers too.
+#define BUSTER_WF_OPT_ALIAS_LIST (UINT32_C(1) << 31)
+_Static_assert(BUSTER_WF_TY_MASK + 1u < BUSTER_WF_OPT_ALIAS_LIST, "a type word never denotes a list");
+
+static uint32_t wf_opt_alias_layer(WfEngine* eng, uint32_t word, uint32_t inherited)
+{
+    WfOptCtx* const opt = eng->opt;
+    uint32_t result = word + 1u;
+    if (inherited != 0u && inherited != result)
+    {
+        if (opt->type_notes_used == BUSTER_WF_OPT_MAX_TYPE_NOTES)
+        {
+            wf_fail_cold(eng, "too many type notes for optimizer capture");
+        }
+        else
+        {
+            opt->type_notes[opt->type_notes_used] = (WfOptTypeNote){
+                .alias.previous = inherited,
+                .alias.word = result,
+            };
+            result = BUSTER_WF_OPT_ALIAS_LIST | opt->type_notes_used;
+            opt->type_notes_used += 1u;
+        }
+    }
+    return result;
+}
+
+// The inferred type can start partway down the chain, as in typeof(*p).
+// _Atomic can change the word. An array behind a pointer keeps its array
+// number despite the pointer marker in its word.
+static bool wf_opt_alias_matches(const WfOptCtx* opt, uint32_t aliases, uint32_t original, uint32_t word, bool array)
+{
+    bool match = false;
+    while (aliases != 0u && !match)
+    {
+        uint32_t key = aliases;
+        if ((aliases & BUSTER_WF_OPT_ALIAS_LIST) != 0u)
+        {
+            const WfOptTypeNote* const note = &opt->type_notes[aliases & ~BUSTER_WF_OPT_ALIAS_LIST];
+            key = note->alias.word;
+            aliases = note->alias.previous;
+        }
+        else
+        {
+            aliases = 0u;
+        }
+        const uint32_t alias = key - 1u;
+        match = alias == original || alias == word ||
+                (array && (alias & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(alias) == wf_ty_arr_id(word));
+    }
+    return match;
+}
+
 // Only the result edge of a function type is traversed here. Records stop at their identity,
 // so a pointer to a record never causes the frontend to read the record's deferred body.
 static WfOptTypeId wf_opt_project_cold(WfEngine* eng, WfType t, uint32_t param_quals, uint32_t alias_word)
@@ -1532,12 +1586,11 @@ static WfOptTypeId wf_opt_project_cold(WfEngine* eng, WfType t, uint32_t param_q
     WfOptTypeStep* const steps = opt->type_steps;
     uint32_t n = 0u;
     WfOptTypeId result = 0u;
+    bool element_alias = false;
     for (;;)
     {
         WfOptTypeStep step = { 0 };
-        // A typedef can name a pointer itself. Apply may_alias at the matching
-        // layer, leaving any pointers declared around the typedef independent.
-        step.flags = alias_word == t.word + 1u ? BUSTER_WF_OPT_TF_MAY_ALIAS : 0u;
+        const uint32_t original = t.word;
         const bool array = wf_type_is_array(t);
         if (!array)
         {
@@ -1563,10 +1616,11 @@ static WfOptTypeId wf_opt_project_cold(WfEngine* eng, WfType t, uint32_t param_q
             step.quals |= BUSTER_WF_OPT_Q_ATOMIC;
             t.word = wf_ty_unatomic(eng, t.word);
         }
-        // Applying _Atomic to a may_alias typedef can change its type word.
-        if ((step.quals & BUSTER_WF_OPT_Q_ATOMIC) != 0u && alias_word == t.word + 1u)
+        if (BUSTER_UNLIKELY(alias_word != 0u))
         {
-            step.flags |= BUSTER_WF_OPT_TF_MAY_ALIAS;
+            const bool alias = element_alias || wf_opt_alias_matches(opt, alias_word, original, t.word, array);
+            step.flags = alias ? BUSTER_WF_OPT_TF_MAY_ALIAS : 0u;
+            element_alias = alias && array;
         }
         if (array)
         {
@@ -1575,14 +1629,6 @@ static WfOptTypeId wf_opt_project_cold(WfEngine* eng, WfType t, uint32_t param_q
             step.kind = WF_OPT_TY_ARRAY;
             step.number = wf_count_varies(count) ? 0u : count;
             t = wf_type_element(eng, t);
-            // A pointer to this array can leave a marker in its word. The array
-            // number stays the same. The load through it uses its element's class.
-            const uint32_t alias = alias_word - 1u;
-            if (alias_word != 0u && (alias & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(alias) == id)
-            {
-                step.flags |= BUSTER_WF_OPT_TF_MAY_ALIAS;
-                alias_word = t.word + 1u;
-            }
         }
         else if (wf_type_is_pointer(t))
         {
@@ -1675,13 +1721,13 @@ static WfOptTypeId wf_opt_project_cold(WfEngine* eng, WfType t, uint32_t param_q
         {
             const WfArrayInfo* const d = &eng->arr_info[step.number];
             uint32_t q = param_quals;
-            while (q != 0u && opt->param_quals[q - 1u].descriptor != step.number)
+            while (q != 0u && opt->type_notes[q - 1u].callback.descriptor != step.number)
             {
-                q = opt->param_quals[q - 1u].previous;
+                q = opt->type_notes[q - 1u].callback.previous;
             }
-            if (q != 0u && opt->param_quals[q - 1u].parameter == BUSTER_WF_OPT_RESULT_QUAL)
+            if (q != 0u && opt->type_notes[q - 1u].callback.parameter == BUSTER_WF_OPT_RESULT_QUAL)
             {
-                const uint32_t own = _pdep_u32(opt->param_quals[q - 1u].quals, BUSTER_WF_TYPE_OWN);
+                const uint32_t own = _pdep_u32(opt->type_notes[q - 1u].callback.quals, BUSTER_WF_TYPE_OWN);
                 result = wf_opt_add_quals(opt, result, wf_opt_quals(own), 0u, 0u);
             }
             result = wf_opt_make_func(eng, result, d->elem_stride, 0u, d->total_bytes == BUSTER_WF_FN_NO_PROTOTYPE, q);
@@ -1749,11 +1795,11 @@ static WfType wf_opt_sig_param(WfEngine* eng, const WfOptFnSig* sig, uint32_t in
         result = wf_param_word_full(eng, word);
         if (sig->param_quals != 0u)
         {
-            const WfOptParamQual* const notes = eng->opt->param_quals;
-            const uint32_t descriptor = notes[sig->param_quals - 1u].descriptor;
-            for (uint32_t q = sig->param_quals; q != 0u; q = notes[q - 1u].previous)
+            const WfOptTypeNote* const notes = eng->opt->type_notes;
+            const uint32_t descriptor = notes[sig->param_quals - 1u].callback.descriptor;
+            for (uint32_t q = sig->param_quals; q != 0u; q = notes[q - 1u].callback.previous)
             {
-                const WfOptParamQual* const note = &notes[q - 1u];
+                const WfOptParamQual* const note = &notes[q - 1u].callback;
                 if (note->descriptor != descriptor || note->parameter < index)
                 {
                     break;
@@ -2403,7 +2449,7 @@ static inline void wf_opt_note_field(WfEngine* eng, uint32_t sid, uint32_t fi)
                 .attr_flags = a->flags,
                 .align = a->align,
                 .param_quals = a->param_quals,
-                .alias_word = a->alias_word,
+                .alias_word = (a->flags & BUSTER_WF_DECL_ALIAS_HERE) != 0u ? wf_opt_alias_layer(eng, word, a->alias_word) : a->alias_word,
             };
         }
     }
@@ -2430,13 +2476,18 @@ static uint32_t wf_opt_note_decl(WfEngine* eng, uint32_t id, const WfDeclAttr* a
             // A definition keeps its own snapshot. Another declaration can add a
             // different attribute without losing the first one's target or alignment.
             const WfDeclAttr* const old = &eng->decl_attrs[idx];
+            uint32_t aliases = attr->alias_word != 0u ? attr->alias_word : old->alias_word;
+            if (BUSTER_UNLIKELY((attr->flags & BUSTER_WF_DECL_ALIAS_HERE) != 0u && aliases != 0u))
+            {
+                aliases = wf_opt_alias_layer(eng, wf_val_type(eng->binds[id]), aliases);
+            }
             const WfDeclAttr combined = {
                 .flags = m->attr_flags,
                 .align = attr->align > old->align ? attr->align : old->align,
                 .section_id = attr->section_id != 0u ? attr->section_id : old->section_id,
                 .target_id = attr->target_id != 0u ? attr->target_id : old->target_id,
                 .param_quals = attr->param_quals != 0u ? attr->param_quals : old->param_quals,
-                .alias_word = attr->alias_word != 0u ? attr->alias_word : old->alias_word,
+                .alias_word = aliases,
             };
             if (old->align != combined.align || old->section_id != combined.section_id ||
                 old->target_id != combined.target_id || old->param_quals != combined.param_quals || old->alias_word != combined.alias_word)
@@ -2528,19 +2579,19 @@ static void wf_opt_use_expr_decl(const WfEngine* eng, uint32_t source, WfDeclAtt
 static void wf_opt_note_qual(WfEngine* eng, uint32_t fnptr, uint8_t parameter, uint8_t quals)
 {
     WfOptCtx* const opt = eng->opt;
-    if (opt->param_quals_used == BUSTER_WF_OPT_MAX_SIG_PARAMS)
+    if (opt->type_notes_used == BUSTER_WF_OPT_MAX_TYPE_NOTES)
     {
-        wf_fail_cold(eng, "too many callback qualifiers");
+        wf_fail_cold(eng, "too many type notes for optimizer capture");
     }
     else
     {
-        opt->param_quals[opt->param_quals_used++] = (WfOptParamQual){
+        opt->type_notes[opt->type_notes_used++].callback = (WfOptParamQual){
             .previous = eng->decl_attr.param_quals,
             .descriptor = (uint16_t)wf_ty_fnptr_desc_id(fnptr),
             .parameter = parameter,
             .quals = quals,
         };
-        eng->decl_attr.param_quals = opt->param_quals_used;
+        eng->decl_attr.param_quals = opt->type_notes_used;
     }
 }
 
@@ -3345,7 +3396,7 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
             (uint64_t)s->fallback_ref_used * sizeof(uint32_t) +
             (uint64_t)opt->type_count * sizeof(WfOptType) +
             (uint64_t)opt->fn_sig_count * sizeof(WfOptFnSig) +
-            (uint64_t)opt->param_quals_used * sizeof(WfOptParamQual) +
+            (uint64_t)opt->type_notes_used * sizeof(WfOptTypeNote) +
             (uint64_t)opt->attr_count * sizeof(WfDeclAttr);
     }
 }

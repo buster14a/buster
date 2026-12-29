@@ -3426,6 +3426,7 @@ struct WfOutput
 #define BUSTER_WF_DECL_TARGET (UINT32_C(1) << 20)
 #define BUSTER_WF_DECL_TLS (UINT32_C(1) << 21)
 #define BUSTER_WF_DECL_PROMOTED (UINT32_C(1) << 22)
+#define BUSTER_WF_DECL_ALIAS_HERE (UINT32_C(1) << 23) // written on this declaration, not inherited
 
 // A source in WfExprInfo is an identifier or a physical field number.
 #define BUSTER_WF_EXPR_FIELD (UINT32_C(1) << 23)
@@ -3438,7 +3439,7 @@ struct WfDeclAttr
     uint32_t section_id;
     uint32_t target_id;
     uint32_t param_quals;
-    uint32_t alias_word; // one plus the type word of a may_alias typedef, even behind a pointer
+    uint32_t alias_word; // one plus the type word of a may_alias typedef, or a chain of such words
 };
 
 // The parts of a parameter lost on adjustment. Ordinary parameters need no entry.
@@ -3447,7 +3448,7 @@ struct WfParamNote
 {
     uint32_t extent;
     uint32_t param_quals;
-    uint32_t alias_word; // one plus the type word of a may_alias typedef, even behind a pointer
+    uint32_t alias_word; // inherited alias layers, as in WfDeclAttr
     bool array;
     bool may_alias;
 };

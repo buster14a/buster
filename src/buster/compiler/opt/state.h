@@ -196,6 +196,19 @@ struct WfOptParamQual
     uint8_t quals;
 };
 
+// Two independent lists of facts erased by type adjustment. A callback
+// qualifier and an additional may_alias layer each occupy one sparse slot.
+typedef union WfOptTypeNote WfOptTypeNote;
+union WfOptTypeNote
+{
+    WfOptParamQual callback;
+    struct
+    {
+        uint32_t previous;
+        uint32_t word;
+    } alias;
+};
+
 typedef struct WfOptFieldMeta WfOptFieldMeta;
 struct WfOptFieldMeta
 {
@@ -336,7 +349,7 @@ struct WfOptCaptureStats
 #define BUSTER_WF_OPT_MAX_FALLBACK_REFS 524288u
 #define BUSTER_WF_OPT_MAX_TYPES 131072u
 #define BUSTER_WF_OPT_MAX_FN_SIGS 32768u
-#define BUSTER_WF_OPT_MAX_SIG_PARAMS 131072u
+#define BUSTER_WF_OPT_MAX_TYPE_NOTES 131072u
 #define BUSTER_WF_OPT_MAX_ATTRS 65536u
 #define BUSTER_WF_OPT_TOK_CAP_DEFAULT 4194304u
 #define BUSTER_WF_OPT_TYPE_HASH_INIT 4096u
@@ -426,8 +439,8 @@ struct WfOptCtx
     WfOptFnSig* fn_sigs;
     uint32_t fn_sig_count;
     uint32_t fn_sig_cap;
-    WfOptParamQual* param_quals;
-    uint32_t param_quals_used;
+    WfOptTypeNote* type_notes;
+    uint32_t type_notes_used;
 
     uint32_t attr_count;
     uint32_t attr_cap;
