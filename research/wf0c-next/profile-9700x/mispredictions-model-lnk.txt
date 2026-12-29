@@ -1,0 +1,121 @@
+t9l lnk: 452.0K of 452.0K
+ 13.00K of   82.0K (15%) jne   lex.c:8427 lex_tile_core | if (BUSTER_LIKELY(hi_mask == 0u))
+ 11.52K of   49.3K (23%) je    lower_walk_body.c:143 lower_function_body_fa | if (BUSTER_LIKELY(k == WF_TOK_IDENT))
+  8.75K of   87.1K (10%) js    lower_walk_expr.c:508 eval_expr | while ((int32_t)next_op < 0)
+  7.72K of   87.1K ( 8%) jae   lower_walk_expr.c:163 eval_expr | if (BUSTER_LIKELY((uint32_t)(k - WF_TOK_IDENT) <= 1u))
+  6.45K of   78.4K ( 8%) je    lower_walk_expr.c:168 eval_expr | if (BUSTER_UNLIKELY((((uint32_t)k << 8) | ik) == (((uint32_t)WF_TOK_IDENT << 8) | WF_TOK_LPAREN)))
+  4.87K of   88.8K ( 5%) je    lower_walk_expr.c:556 eval_expr | if (BUSTER_UNLIKELY((next_op | otop) == 0u))
+  4.30K of   20.8K (20%) je    lower_walk_body.c:202 lower_function_body_fa | if (BUSTER_UNLIKELY(wf_bind_sym_kind(lb) == WF_SYM_TYPEDEF))
+  3.88K of   21.8K (17%) jns   lower_walk_expr.c:508 eval_expr | while ((int32_t)next_op < 0)
+  3.86K of   22.0K (17%) jne   pp.c:25938 pp_call_plain | for (uint64_t left = tmpl->params; left != 0u; left = _blsr_u64(left))
+  3.65K of   19.5K (18%) je    lex.c:8442 lex_tile_core | if (src[pos] == '/' && src[pos + 1u] == '*')
+  3.63K of   28.5K (12%) je    pp.c:26139 pp_expand_raw_to_tile | WfEngine* eng, uint8_t* src_k, const uint32_t* src_d, uint32_t src_end,
+  3.48K of   28.4K (12%) je    lower_walk_body.c:143 lower_function_body_fa | if (BUSTER_LIKELY(k == WF_TOK_IDENT))
+  3.33K of   27.9K (11%) je    pp.c:26131 pp_expand_raw_to_tile | return entry;
+  3.30K of   33.0K (10%) je    lower_walk_expr.c:238 eval_expr | (k1 == WF_TOK_IDENT && (wf_role_lut[kinds[p + 2u]] & BUSTER_WF_ROLE_AFTER_TDEF) != 0u &&
+  3.21K of   22.5K (14%) jb    pp.c:26179 pp_expand_raw_to_tile | {
+  3.11K of   19.7K (15%) je    lower_walk_body.c:323 lower_function_body_fa | else if (BUSTER_LIKELY(((uint32_t)(k - WF_TOK_KW_IF) & ~UINT32_C(2)) == 0u))
+  2.93K of   22.2K (13%) je    lex.c:249 lex_tile_core | if (stop != 0u)
+  2.87K of   69.7K ( 4%) ja    lower_walk_expr.c:564 eval_expr | if (BUSTER_LIKELY(next_op < 0x100000u))
+  2.72K of   27.5K ( 9%) je    lower_walk_expr.c:513 eval_expr | if (BUSTER_LIKELY((ik | 1u) == WF_TOK_ARROW && ((uint32_t)vtop & wf_member_of[is_arrow].mask) == wf_member_of[is_arrow].
+  2.52K of   88.8K ( 2%) jae   lower_walk_expr.c:544 eval_expr | if (BUSTER_UNLIKELY(d_osp >= 0x01000000u) && ik == WF_TOK_RPAREN)
+  2.47K of   21.8K (11%) jne   lower.c:18177 apply_binary_hot | if (BUSTER_LIKELY(((op & 0x100u) | bad | (cross & (op >> 16))) == 0u && (rv_lo & 0x6fu) != target))
+  2.42K of   25.4K ( 9%) je    lex.c:239 lex_tile_core | if ((nl | cr) != 0u)
+  2.39K of   16.6K (14%) jg    lex.c:6207 handle_directive | switch (d2)
+  2.39K of   55.9K ( 4%) jbe   lower_walk_expr.c:586 eval_expr | while (otop > push_op)
+  2.37K of   14.9K (15%) je    lex.c:6573 handle_directive | else if (BUSTER_LIKELY(src[pos] == '#'))
+  2.36K of    8.3K (28%) jne   lower_walk_body.c:205 lower_function_body_fa | next = BUSTER_UNLIKELY(((uint32_t)wf_ty_is_fn_type(wf_val_type(lb)) & (uint32_t)(k1 == WF_TOK_IDENT)) != 0u) ? wf_lower_
+  2.29K of   48.5K ( 4%) jne   lower_walk_expr.c:189 eval_expr | if ((wf_role_lut[k] & BUSTER_WF_ROLE_UNARY) != 0u)
+  2.27K of   14.6K (15%) je    lower_walk_expr.c:238 eval_expr | (k1 == WF_TOK_IDENT && (wf_role_lut[kinds[p + 2u]] & BUSTER_WF_ROLE_AFTER_TDEF) != 0u &&
+  2.18K of   33.4K ( 6%) jbe   lower_walk_expr.c:586 eval_expr | while (otop > push_op)
+  2.12K of   14.4K (14%) je    intern.c:4262 intern_batch_t1l | kinds[idx] = kind;
+  2.06K of   44.8K ( 4%) je    lower_walk_expr.c:592 eval_expr | if (BUSTER_LIKELY((op_packed & 0x180u) == 0u))
+  2.00K of   15.5K (12%) je    lex.c:3548 warp_inactive_if | while (names != 0u && !done)
+  1.98K of    9.1K (21%) jne   lower.c:14858 eval_direct_call_hot | if (BUSTER_LIKELY(wf_bind_sym_kind(bv) == WF_SYM_FUNC &&
+  1.98K of   30.2K ( 6%) je    lower.c:18147 apply_binary_hot | if ((op_packed & (0x3fu << 9)) == ((uint32_t)WF_TOK_ASSIGN << 9))
+  1.87K of    7.9K (23%) jne   lower_walk_body.c:291 lower_function_body_fa | if (BUSTER_UNLIKELY(((uint32_t)(fr.kind ^ 1u) | (uint32_t)(kinds[p] ^ WF_TOK_KW_ELSE)) == 0u))
+  1.84K of   69.7K ( 2%) jne   lower_walk_expr.c:611 eval_expr | if (BUSTER_UNLIKELY((push_op & BUSTER_WF_OP_BINARY) == 0u))
+  1.78K of   28.5K ( 6%) je    lower_walk_expr.c:552 eval_expr | }
+  1.72K of   12.6K (13%) je    pp.c:26200 pp_expand_raw_to_tile | _mm512_storeu_si512((void*)(out_d + out_n + g), _mm512_loadu_si512((const void*)(src_d + win_base + g)));
+  1.65K of    7.9K (20%) ja    lower_walk_body.c:287 lower_function_body_fa | if (fr.undo_mark < eng->undo_count)
+  1.62K of   42.3K ( 3%) jne   lower_walk_expr.c:227 eval_expr | if (k == WF_TOK_LPAREN)
+  1.58K of   16.8K ( 9%) jbe   lex.c:6193 handle_directive | if (BUSTER_UNLIKELY(hp < len && src[hp] <= ' '))
+  1.56K of    9.5K (16%) je    lower.c:14704 eval_direct_call_hot | if (plain != 0u)
+  1.55K of   29.8K ( 5%) jne   lower_walk_expr.c:544 eval_expr | if (BUSTER_UNLIKELY(d_osp >= 0x01000000u) && ik == WF_TOK_RPAREN)
+  1.53K of   39.8K ( 3%) jae   lower_walk_expr.c:163 eval_expr | if (BUSTER_LIKELY((uint32_t)(k - WF_TOK_IDENT) <= 1u))
+  1.47K of    6.0K (24%) jne   pp.c:26131 pp_expand_raw_to_tile | return entry;
+  1.47K of   22.9K ( 6%) jne   lower.c:2066 eval_expr | if (BUSTER_LIKELY(c->full_key == fkey))
+  1.43K of   15.0K ( 9%) jne   lower_walk_body.c:380 lower_function_body_fa | else if (k == WF_TOK_LPAREN)
+  1.38K of    9.5K (14%) je    lower.c:32668 stmt_local_decl_impl_w | if (BUSTER_UNLIKELY(is_st))
+  1.33K of    6.6K (20%) je    lower.c:13712 eval_call_reg_warm | if (BUSTER_LIKELY(ak1 == WF_TOK_COMMA || ak1 == WF_TOK_RPAREN))
+  1.29K of    5.8K (21%) jne   lex.c:6577 handle_directive | else if (src[pos] == '\n' && pos + 1u < clen && src[pos + 1u] == '#')
+  1.22K of   39.5K ( 3%) js    lower_walk_expr.c:613 eval_expr | if ((push_op & 0x80u) != 0u)
+  1.20K of   12.4K ( 9%) jne   lex.c:2074 warp_directive_line | if (BUSTER_LIKELY(m_nl != 0u && (((m_bs | m_sl) & (_blsi_u64(m_nl) - 1u)) == 0u)))
+  1.18K of   12.1K ( 9%) je    lex.c:6207 handle_directive | switch (d2)
+  1.18K of   13.1K ( 9%) jb    intern.c:5206 intern_block_scan | }
+  1.14K of    9.8K (11%) je    lex.c:3356 warp_inactive_if | if (stars != 0u)
+  1.13K of    7.3K (15%) jne   lower.c:32709 stmt_local_decl_impl_w | if (kinds[q] == WF_TOK_INT && (kinds[q + 1u] == WF_TOK_SEMI || kinds[q + 1u] == WF_TOK_COMMA))
+  1.10K of    3.6K (30%) jne   lower.c:5016 check_definition_cold | for (uint32_t i = 0u; i < nparams; i += 1u)
+  1.09K of   21.2K ( 5%) je    intern.c:3959 intern_resolve_t1_mask | {
+  1.09K of    6.7K (16%) ja    intern.c:2752 register_define_ex | static void wf_register_define_lazy(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint32_t tok_start, uint32_t 
+  1.08K of   28.0K ( 3%) je    intern.c:3917 intern_resolve_t1_mask | const uint32_t place = _tzcnt_u32(places);
+  1.08K of    7.6K (14%) je    intern.c:1706 intern_l2 | }
+  1.07K of   21.7K ( 4%) jb    intern.c:4163 intern_batch_t1_2w | }
+  1.05K of    9.6K (10%) je    lower_decl_phrase.c:1264 fs_phrase_run | if (BUSTER_LIKELY(ends != 0u && kinds[end] == WF_TOK_SEMI && room != 0u))
+  1.02K of    8.4K (12%) jne   lower.c:18152 apply_binary_hot | if (BUSTER_LIKELY(stops == 0u) || (stops == 0x80u && (follows | ((d_osp ^ BUSTER_WF_EXPR_UNUSED) & BUSTER_WF_EXPR_USES))
+  1.01K of    8.5K (11%) jbe   lower.c:35556 inl_store_body_packed_ | for (; i + 64u <= tok_count; i += 64u)
+  1.01K of    3.6K (28%) jne   lower.c:7074 plain_members_warm | for (uint32_t i = 0u; i < count; i += 1u)
+  0.98K of    6.7K (14%) jne   lex.c:6142 handle_directive | if (close != 0u)
+  0.97K of    6.1K (15%) je    lower.c:6088 own_align_code_cold | while (at != 0u && eng->undo[at - 1u].ident_id != id)
+  0.92K of   11.3K ( 8%) jbe   lower_walk_expr.c:586 eval_expr | while (otop > push_op)
+  0.91K of    7.8K (11%) jb    lower.c:35556 inl_store_body_packed_ | for (; i + 64u <= tok_count; i += 64u)
+  0.90K of   22.5K ( 4%) je    pp.c:26173 pp_expand_raw_to_tile | const uint32_t fast_gen_ok = (mac_gen < 65535u) ? mac_gen : 65535u;
+  0.90K of    4.8K (18%) jne   lower_c17.c:8969 emit_call_full_cold | const uint8_t k0 = single_tok ? kinds[as] : 0u;
+  0.90K of    8.6K (10%) jne   pp.c:8706 pp_params_check | while (rs != 0u)
+  0.90K of    3.7K (24%) je    lower.c:13673 eval_call_reg_warm | const bool plan_ok = (pstate == BUSTER_WF_SIG_META_PLAN_OK) ||
+  0.89K of    5.0K (17%) jne   lower.c:13712 eval_call_reg_warm | if (BUSTER_LIKELY(ak1 == WF_TOK_COMMA || ak1 == WF_TOK_RPAREN))
+  0.89K of   24.7K ( 3%) jb    intern.c:3808 intern_batch_t1s_4w | const __m256i none = _mm256_zextsi128_si256(_mm_cvtsi32_si128((int)datas[idx]));
+  0.85K of    5.3K (16%) jae   lower.c:18509 bind_pop_warm | } while (next >= (uintptr_t)oldest);
+  0.84K of    4.1K (20%) je    pp.c:8270 pp_read_body | for (uint64_t left = names & ~longs; left != 0u; left = _blsr_u64(left))
+  0.83K of    5.7K (14%) jne   lex.c:6617 handle_directive | while (!running && !stop_lex && pos < clen && src[pos] == '/' && src[pos + 1u] == '*')
+  0.83K of    7.3K (11%) je    lower.c:31194 lower_function_body_fa | wf_expect(eng, (fr->target_bdepth == closed_d || fr->target_bdepth == 255u) && (below->target_bdepth != closed_d || belo
+  0.82K of   13.2K ( 6%) je    lower_walk_body.c:380 lower_function_body_fa | else if (k == WF_TOK_LPAREN)
+  0.81K of   66.0K ( 1%) je    lower_walk_expr.c:181 eval_expr | if (BUSTER_UNLIKELY((((uint32_t)bv & BUSTER_WF_VAL_FAST_LOCAL) | is_int) == 0u))
+  0.80K of    3.3K (24%) jne   pp.c:1461 pp_plan_revalidate_col | for (uint32_t i = 0u; i < n; i += 1u)
+  0.78K of    6.7K (11%) je    lex.c:6311 handle_directive | if (BUSTER_LIKELY(wf_newline_before_backslash(m_nl, (uint64_t)m_bs | m_cr)))
+  0.78K of   13.0K ( 6%) jb    intern.c:4078 intern_missed | wf_intern_misses_slow_cold(eng, seg_base, shorts, n8, tag);
+  0.77K of   12.1K ( 6%) je    intern.c:3675 intern_t1s_miss_ctx | uint64_t baked = 0u;
+  0.76K of    5.7K (13%) jbe   lower.c:35487 inl_expand_data_cold | for (; i + 64u <= tc; i += 64u)
+  0.76K of   17.9K ( 4%) jne   encode.c:1086 encode_flush | if (BUSTER_UNLIKELY(km_rare != 0u))
+  0.74K of    5.7K (13%) jne   lower_decl_phrase.c:452 fs_phrase_run | if (BUSTER_UNLIKELY(f->kinds != key || f->first_bind != first_bind || f->first_ex != first_ex))
+  0.74K of   10.2K ( 7%) jne   lower.c:32626 stmt_local_decl_impl_w | if (BUSTER_UNLIKELY((kinds[q] != WF_TOK_IDENT) | is_void0 | !is_ended | ((after == WF_TOK_ASSIGN) & (kinds[q + 2u] == WF
+  0.73K of    5.0K (14%) jne   lower.c:14474 eval_call_1nl_pm | if (p + 3u < end && kinds[p] == WF_TOK_IDENT && kinds[p + 1u] == WF_TOK_ARROW && kinds[p + 2u] == WF_TOK_IDENT &&
+  0.72K of   25.6K ( 2%) jne   pp.c:594 restore_spelled_ints_r | if (all != 0u)
+  0.72K of    3.4K (20%) je    intern.c:2053 is_macro_defined_src | const __m512i ev = _mm512_load_si512((const void*)el0);
+  0.71K of   22.8K ( 3%) je    encode.c:819 mark_null_tests | while (left != 0u)
+  0.71K of    1.6K (44%) jb    lower.c:35641 emit_referenced_inline | for (uint32_t i = 0u; i < lines && i < 12u; i += 4u)
+  0.70K of   10.0K ( 7%) jne   encode.c:2322 fold_local_text_relocs | for (uint32_t k = 0u; k < n_fold; k += 1u)
+  0.70K of    5.5K (12%) jne   lex.c:3582 warp_inactive_if | if (BUSTER_UNLIKELY(!plain || (stars != 0u && wf_skip_maybe_in_comment(src, lex.settled, hpos))))
+  0.70K of    6.1K (11%) jbe   lower.c:13781 eval_call_reg_warm | if (mode <= 2u)
+  0.70K of    8.8K ( 7%) jne   lex.c:6573 handle_directive | else if (BUSTER_LIKELY(src[pos] == '#'))
+  0.70K of   12.5K ( 5%) jbe   lower_walk_body.c:208 lower_function_body_fa | else if (BUSTER_UNLIKELY(wf_is_simple_assignment(kinds + p)))
+  0.69K of    2.5K (28%) jne   lex.c:6142 handle_directive | if (close != 0u)
+  0.68K of   14.0K ( 4%) je    lex.c:2074 warp_directive_line | if (BUSTER_LIKELY(m_nl != 0u && (((m_bs | m_sl) & (_blsi_u64(m_nl) - 1u)) == 0u)))
+  0.66K of    4.2K (15%) je    lower_walk_body.c:291 lower_function_body_fa | if (BUSTER_UNLIKELY(((uint32_t)(fr.kind ^ 1u) | (uint32_t)(kinds[p] ^ WF_TOK_KW_ELSE)) == 0u))
+  0.66K of   11.6K ( 5%) je    lower_walk_body.c:495 lower_function_body_fa | else if (k == WF_TOK_SEMI)
+  0.65K of    3.3K (19%) jne   lower.c:14858 eval_direct_call_hot | if (BUSTER_LIKELY(wf_bind_sym_kind(bv) == WF_SYM_FUNC &&
+  0.65K of    4.4K (14%) jne   lower.c:2715 expr_postfix_slow_io_c | if (BUSTER_LIKELY(one && (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT)) == 0u))
+  0.64K of    6.5K ( 9%) jbe   lower.c:17005 expr_binop_io_cold | if ((uint32_t)(tok - WF_TOK_ADD_ASSIGN) < 10u && wf_cassign_mop_lut[0][tok - WF_TOK_ADD_ASSIGN] != 0u &&
+  0.62K of    8.8K ( 7%) jne   lex.c:265 lex_tile_core | if (src[pos] == '/' && src[pos + 1u] == '/')
+  0.62K of   15.6K ( 3%) jne   lower.c:39982 name_asm_referenced_in | if (!defs[di].emitted && eng->ident_sym_idx[tid] == 0u &&
+  0.62K of    2.1K (29%) jb    lower.c:35487 inl_expand_data_cold | for (; i + 64u <= tc; i += 64u)
+  0.62K of    9.3K ( 6%) jne   lower_walk_expr.c:241 eval_expr | if (BUSTER_UNLIKELY(is_lp_ty))
+  0.62K of    4.8K (12%) je    lower_c17.c:9129 emit_call_full_cold | for (uint32_t a = 0u; a < nargs; a += 1u)
+  0.61K of    2.3K (26%) je    lower.c:33291 bind_params_slow_cold | const bool is_st = ((pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT) |
+  0.61K of    4.8K (12%) jbe   lower_c17.c:9132 emit_call_full_cold | if (cls >= 4u && cls <= 6u)
+  0.61K of   14.4K ( 4%) jne   intern.c:4244 intern_batch_t1l | eng->stats.l1_hits += (nm - misses);
+  0.61K of    2.4K (24%) je    lower.c:4873 check_definition_cold | if (BUSTER_UNLIKELY((ty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_STRUCT)) != 0u && (ty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_T
+  0.60K of    3.6K (16%) jne   pp.c:8282 pp_read_body | for (uint64_t left = names & longs; left != 0u; left = _blsr_u64(left))
+  0.60K of   17.8K ( 3%) shrq  encode.c:1178 encode_flush | label_off[lid01 >> 32] = (uint32_t)(loff01 >> 32);
+  0.60K of    2.7K (21%) je    lower.c:32270 stmt_ctrl_warm | else if (k == WF_TOK_KW_FOR && p + 1u < body_end && kinds[p + 1u] == WF_TOK_LPAREN)
+  0.59K of   14.6K ( 4%) je    lower_walk_expr.c:597 eval_expr | else if (BUSTER_LIKELY((op_packed & 0x100u) != 0u))
