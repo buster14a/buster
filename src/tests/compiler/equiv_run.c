@@ -128,6 +128,7 @@ struct EqEvent
     uint32_t at;
     EqTerm callee;
     EqTerm memory;
+    EqBit fp_invalid;
 };
 
 // A static local. Of a path of clang's code: what it came to, in this order. Of a pair: where ours is, which has no name.
@@ -3913,6 +3914,46 @@ static const char* eq_to_follow(const EqRun* run, const char* name)
     return !may ? NULL : own != UINT32_MAX ? run->object[1]->functions[own].name : run->object[0]->functions[f].name;
 }
 
+// Whether a call of NAME observes FE_INVALID (x86-64 Linux bit 0 of the exception mask), and its effective mask bit.
+static bool eq_fenv_observed(Eq* q, const EqEvent* e, EqBit* mask)
+{
+    bool reads = false;
+    *mask = BUSTER_EQ_TRUE;
+    if (strcmp(e->name, "fetestexcept") == 0)
+    {
+        reads = true;
+        *mask = e->sig->arg_count >= 1u ? eq_bits(q, e->values[0])[0] : BUSTER_EQ_TRUE;
+    }
+    else if (strcmp(e->name, "fegetexceptflag") == 0)
+    {
+        reads = true;
+        *mask = e->sig->arg_count >= 2u ? eq_bits(q, e->values[1])[0] : BUSTER_EQ_TRUE;
+    }
+    else if (strcmp(e->name, "fegetenv") == 0 || strcmp(e->name, "feholdexcept") == 0 || strcmp(e->name, "feupdateenv") == 0)
+    {
+        reads = true;
+    }
+    return reads;
+}
+
+// Updates S's FE_INVALID flag after a call of E.
+static void eq_fenv_after_event(Eq* q, EqState* s, const EqEvent* e)
+{
+    if (strcmp(e->name, "feclearexcept") == 0)
+    {
+        const EqBit clear = e->sig->arg_count >= 1u ? eq_bits(q, e->values[0])[0] : BUSTER_EQ_TRUE;
+        s->fp_invalid = eq_and(q, eq_fenv_bit(q, s->fp_invalid), eq_not(clear));
+    }
+    else if (strcmp(e->name, "feholdexcept") == 0)
+    {
+        s->fp_invalid = BUSTER_EQ_FALSE;
+    }
+    else if (strcmp(e->name, "fetestexcept") != 0 && strcmp(e->name, "fegetexceptflag") != 0 && strcmp(e->name, "fegetenv") != 0)
+    {
+        s->fp_invalid = UINT32_MAX - s->version;
+    }
+}
+
 // Compares what our code does with what clang's code did at this point of the path.
 static void eq_compare_event(EqRun* run, EqState* s, const EqEvent* e, const EqHappening* h)
 {
@@ -3961,6 +4002,18 @@ static void eq_compare_event(EqRun* run, EqState* s, const EqEvent* e, const EqH
             eq_differ(run, "%%al, the vector registers with arguments, at the call of %s", e->name);
         }
     }
+    if (s->end == EQ_RUNNING && !run->differs && s->undecided == NULL)
+    {
+        EqBit mask = BUSTER_EQ_FALSE;
+        if (eq_fenv_observed(q, e, &mask))
+        {
+            const EqBit a_inv = eq_and(q, eq_fenv_bit(q, e->fp_invalid), mask);
+            const EqBit b_inv = eq_and(q, eq_fenv_bit(q, s->fp_invalid), mask);
+            const EqTerm theirs = eq_choose(q, a_inv, eq_const(q, 1u, 8u), eq_const(q, 0u, 8u));
+            const EqTerm ours = eq_choose(q, b_inv, eq_const(q, 1u, 8u), eq_const(q, 0u, 8u));
+            (void)eq_same_value(run, s, theirs, ours, "FE_INVALID at the call of ", e->name);
+        }
+    }
     if (s->end == EQ_RUNNING)
     {
         eq_same_memory(run, s, e->memory, s->memory, false, "memory at the call of ", e->name);
@@ -3993,6 +4046,7 @@ static const EqEvent* eq_do_event(EqRun* run, EqState* s, const EqHappening* h)
             e->values[i] = h->values != NULL ? h->values[i] : hidden ? s->r[EQ_RDI] : eq_place_value(run, s, &h->sig->args[i]);
         }
         e->memory = s->memory;
+        e->fp_invalid = s->fp_invalid;
         s->events = run->event_count;
         run->event_count += 1u;
     }
@@ -4022,6 +4076,7 @@ static const EqEvent* eq_do_event(EqRun* run, EqState* s, const EqHappening* h)
         }
         s->version += 1u;
         s->memory = eq_memory_after(run, s, run->relaxed ? e->memory : eq_memory(q, s->version));
+        eq_fenv_after_event(q, s, e);
         const bool last = s->side == 1u && s->version == run->ref_event_count && run->walk[0]->now.end == EQ_IS_CUT;
         s->end = never ? EQ_NEVER_RETURNS : last ? EQ_IS_CUT : s->end;
     }
@@ -4777,6 +4832,7 @@ static void eq_enter(EqRun* run, EqWalk* w, uint32_t side, const EqSignature* si
     }
     s->r[EQ_RSP] = eq_const(q, run->entry, 64u);
     s->memory = eq_memory(q, 0u);
+    s->fp_invalid = UINT32_MAX;
     for (uint32_t i = 0u; i < sig->arg_count; i += 1u)
     {
         const EqPlace* const p = &sig->args[i];

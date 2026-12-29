@@ -2864,11 +2864,12 @@ static uint32_t wf_b1_not_bit(WfB1FnCtx* fc, uint32_t bit, uint32_t after)
     // could have to stay live across a call, or a floating operation could be repeated.
     const uint8_t op = bit < after && bit + 1u == after ? ssa->draft_inst[bit].op : WF_IR_OP_COUNT;
     uint32_t id = BUSTER_WF_IR_VAL_NONE;
-    if (op == WF_IR_OP_ICMP || op == WF_IR_OP_FCMP)
+    const bool sig_fcmp = op == WF_IR_OP_FCMP && (wf_ir_aux_lo(ssa->draft_aux[bit].imm_u64) & BUSTER_WF_IR_FCMP_SIGNAL) != 0u;
+    if ((op == WF_IR_OP_ICMP || op == WF_IR_OP_FCMP) && !sig_fcmp)
     {
         const WfOptInst cmp = ssa->draft_inst[bit];
         const uint32_t pred = wf_ir_aux_lo(ssa->draft_aux[bit].imm_u64);
-        const uint8_t inv = op == WF_IR_OP_ICMP ? integer[pred] : real[pred];
+        const uint8_t inv = op == WF_IR_OP_ICMP ? integer[pred] : real[pred & BUSTER_WF_IR_FCMP_PRED_MASK];
         id = wf_b1_emit_checked(fc, op, WF_IR_TY_I1, cmp.flags, cmp.op0, cmp.op1, BUSTER_WF_IR_VAL_NONE, inv, 0u, 0u);
     }
     else

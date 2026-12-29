@@ -867,11 +867,19 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
                 }
                 break;
             case WF_IR_OP_FCMP:
-                if (res->ok && wf_ir_aux_lo(aux->imm_u64) >= WF_IR_FCMP_COUNT)
+            {
+                const uint32_t raw = wf_ir_aux_lo(aux->imm_u64);
+                const uint32_t pred = raw & BUSTER_WF_IR_FCMP_PRED_MASK;
+                if (res->ok && ((raw & ~(BUSTER_WF_IR_FCMP_PRED_MASK | BUSTER_WF_IR_FCMP_SIGNAL)) != 0u || pred >= WF_IR_FCMP_COUNT))
                 {
                     wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "fcmp predicate out of range");
                 }
+                else if (res->ok && (raw & BUSTER_WF_IR_FCMP_SIGNAL) != 0u && (inst->flags & BUSTER_WF_IR_F_FP_FENV) == 0u)
+                {
+                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "signalling fcmp requires fenv flag");
+                }
                 break;
+            }
             case WF_IR_OP_LOAD:
             case WF_IR_OP_ATOMIC_LOAD:
                 if (res->ok && !wf_verify_is_pow2_or_zero(wf_ir_meta_lo(aux->meta)))

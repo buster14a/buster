@@ -123,12 +123,14 @@ static bool wf_b2v_is_barrier(const WfOptInst* ins)
 }
 
 // A row that runs whether or not its value is used.
-static bool wf_b2v_is_root(const WfOptInst* ins)
+static bool wf_b2v_is_root(const WfOptFunc* fn, uint32_t i)
 {
+    const WfOptInst* const ins = &fn->insts[i];
     const uint8_t op = ins->op;
     return wf_b2v_is_barrier(ins) || (op >= WF_IR_OP_BR && op <= WF_IR_OP_UNREACHABLE) ||
            (op >= WF_IR_OP_SDIV && op <= WF_IR_OP_UREM) || op == WF_IR_OP_VEC_MASK ||
-           (op == WF_IR_OP_ALLOCA && ins->op0 != BUSTER_WF_IR_VAL_NONE);
+           (op == WF_IR_OP_ALLOCA && ins->op0 != BUSTER_WF_IR_VAL_NONE) ||
+           (op == WF_IR_OP_FCMP && (wf_ir_aux_lo(fn->aux[i].imm_u64) & BUSTER_WF_IR_FCMP_SIGNAL) != 0u);
 }
 
 // A value any block can make again from its row alone: a constant, an address or undef.
@@ -615,7 +617,7 @@ static bool wf_b2v_compute_live(const WfB2vCtx* c, WfOptIrArena* scratch, uint8_
         for (uint32_t i = 0u; i < ni; i += 1u)
         {
             const uint32_t b = c->inst_bb[i];
-            if (b < nb && c->reach[b] != 0u && wf_b2v_is_root(&fn->insts[i]))
+            if (b < nb && c->reach[b] != 0u && wf_b2v_is_root(fn, i))
             {
                 live[i] = 1u;
                 wl[top] = i;
@@ -975,6 +977,7 @@ static uint8_t wf_b2v_int_cc(uint32_t pred, bool swapped)
 
 static uint8_t wf_b2v_float_cc(uint32_t pred, bool swapped)
 {
+    pred &= BUSTER_WF_IR_FCMP_PRED_MASK;
     static const uint8_t cc[WF_IR_FCMP_COUNT][2] = {
         [WF_IR_FCMP_OEQ] = { BUSTER_WF_B2_CC_OEQ, BUSTER_WF_B2_CC_OEQ },
         [WF_IR_FCMP_UNE] = { BUSTER_WF_B2_CC_UNE, BUSTER_WF_B2_CC_UNE },
@@ -1673,7 +1676,9 @@ static bool wf_b2v_sets_flags(const WfB2vCtx* c, uint32_t b, uint32_t i, const W
             int32_t imm = 0;
             if (m->op == (real ? WF_MOP2_UCOMIS_RR : WF_MOP2_CMP_RR))
             {
-                ok = wf_b2v_same(c, m, wf_b2v_want(m->op, w, none, x, y, none));
+                WfOptMop want = wf_b2v_want(m->op, w, none, x, y, none);
+                want.cc_scale = real && (pred & BUSTER_WF_IR_FCMP_SIGNAL) != 0u ? 1u : 0u;
+                ok = wf_b2v_same(c, m, want);
             }
             else if (!real && m->op == WF_MOP2_CMP_RM)
             {
@@ -2678,7 +2683,7 @@ static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint3
                             }
                             flags |= m[q].flags;
                         }
-                        const bool root = wf_b2v_is_root(&fn->insts[i]);
+                        const bool root = wf_b2v_is_root(fn, i);
                         if (err->ok && !wf_b2v_row(c, b, i, tmp, n))
                         {
                             wf_b2v_error(c, b, i, "selected operations do not compute their IR row");
@@ -2722,7 +2727,22 @@ static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint3
                     {
                         // The row that made the aggregate stored it, which was checked there.
                     }
-                    else if (wf_b2v_is_root(ins) || ins->op == WF_IR_OP_PARAM)
+                    else if (ins->op == WF_IR_OP_FCMP && blk->inst_count > 0u &&
+                             fn->insts[blk->inst_off + blk->inst_count - 1u].op == WF_IR_OP_COND_BR &&
+                             fn->insts[blk->inst_off + blk->inst_count - 1u].op0 == i)
+                    {
+                        // A signalling FCMP absorbed into the block's COND_BR still runs there as comis* (checked in wf_b2v_sets_flags),
+                        // provided no barrier lies between them.
+                        const uint32_t term = blk->inst_off + blk->inst_count - 1u;
+                        for (uint32_t k = i + 1u; k < term && err->ok; k += 1u)
+                        {
+                            if (wf_b2v_bit(out->live_bits, k) && wf_b2v_is_barrier(&fn->insts[k]))
+                            {
+                                wf_b2v_error(c, b, i, "signalling fcmp folded across barrier");
+                            }
+                        }
+                    }
+                    else if (wf_b2v_is_root(fn, i) || ins->op == WF_IR_OP_PARAM)
                     {
                         wf_b2v_error(c, b, i, "side-effecting or param IR op illegally folded away");
                     }

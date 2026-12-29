@@ -2368,8 +2368,20 @@ static bool test_interp_fp_f32_f64_f80(void)
         "  %20:i1 = and %11, %13\n"
         "  %21:i1 = and %19, %20\n"
         "  %22:i1 = and %21, %18\n"
-        "  %23:i64 = zext %22\n"
-        "  ret %23\n"
+        "  %23:i1 = fcmp.fenv solt %0, %1\n"
+        "  %24:i1 = fcmp.fenv solt %10, %0\n"
+        "  %25:i1 = icmp ne %23, %24\n"
+        "  %26:i1 = and %22, %25\n"
+        "  %27:i64 = zext %26\n"
+        "  ret %27\n"
+        "}\n";
+    const char* const bad_sig_ir =
+        "fn @bad_sig() -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:f64 = fconst 0x3ff0000000000000\n"
+        "  %1:i1 = fcmp solt %0, %0\n"
+        "  %2:i64 = zext %1\n"
+        "  ret %2\n"
         "}\n";
     WfOptInterpResult r;
     if (!wf_test_parse_verify_and_run(fp_ir, "fp_test", NULL, 0u, &r, true) || !r.ok || r.ret_u64 != 1u)
@@ -2378,9 +2390,14 @@ static bool test_interp_fp_f32_f64_f80(void)
                 r.ok ? 1 : 0, (unsigned long long)r.ret_u64, r.msg);
         ok = false;
     }
+    else if (!wf_test_parse_verify_and_run(bad_sig_ir, "bad_sig", NULL, 0u, NULL, false))
+    {
+        fprintf(stderr, "FAIL [interp_fp]: verifier accepted signalling fcmp without fenv flag\n");
+        ok = false;
+    }
     else
     {
-        printf("  [opt3_2_interp_fp_f32_f64_f80] PASS (fma + -0.0 sign bit + NaN uno/oeq + x87 f80)\n");
+        printf("  [opt3_2_interp_fp_f32_f64_f80] PASS (fma + -0.0 sign bit + NaN uno/oeq + solt + x87 f80)\n");
     }
     wf_opt_interp_result_destroy(&r);
     return ok;

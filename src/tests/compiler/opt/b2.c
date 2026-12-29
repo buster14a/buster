@@ -2752,7 +2752,10 @@ static bool b2_run_float_conditions(bool quiet)
             };
             bool swap = false;
             const uint8_t cc = wf_b2_fcmp_to_x86_cc(p, &swap);
-            bool right = b2_cc_after_ucomisd(cc, swap ? b : a, swap ? a : b) == want[p] && wf_b2v_float_cc(p, swap) == cc;
+            bool swap_sig = false;
+            const uint8_t cc_sig = wf_b2_fcmp_to_x86_cc(p | BUSTER_WF_IR_FCMP_SIGNAL, &swap_sig);
+            bool right = b2_cc_after_ucomisd(cc, swap ? b : a, swap ? a : b) == want[p] && wf_b2v_float_cc(p, swap) == cc &&
+                         cc_sig == cc && swap_sig == swap && wf_b2v_float_cc(p | BUSTER_WF_IR_FCMP_SIGNAL, swap) == cc;
             for (uint32_t s = 0u; s < 2u; s += 1u)
             {
                 const uint8_t accepted = wf_b2v_float_cc(p, s != 0u);

@@ -200,7 +200,10 @@ static uint32_t wf_op_binary_cold(WfB1FnCtx* fc, uint8_t tok, WfOpKind kind, uin
     uint32_t out = none;
     if (fp && wf_op_compares(tok))
     {
-        out = wf_b1_emit_checked(fc, WF_IR_OP_FCMP, WF_IR_TY_I1, fc->fp_flags, l, r, none, op, 0u, 0u);
+        const uint32_t sig = (fc->fp_flags & BUSTER_WF_IR_F_FP_FENV) != 0u && tok >= WF_TOK_LT && tok <= WF_TOK_GE
+                                 ? BUSTER_WF_IR_FCMP_SIGNAL
+                                 : 0u;
+        out = wf_b1_emit_checked(fc, WF_IR_OP_FCMP, WF_IR_TY_I1, fc->fp_flags, l, r, none, (uint32_t)op | sig, 0u, 0u);
     }
     else if (fp)
     {

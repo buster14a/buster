@@ -546,3 +546,9 @@ Part of [the wavefront guide](wavefront.md).
   signed/unsigned 32- and 64-bit enumerators, fallthrough, missing default, nested mixed-width switches, loops with
   mutation and side effects, constant selectors, 52 cases, pointers and globals. Verified against clang, at every
   tile target from 16 to 80, and under ASan+UBSan in `san`.
+- `fenv_compare.c` ([#6796](https://github.com/buster14a/buster/issues/6796)): relational floating-point comparisons
+  (`<`, `<=`, `>`, `>=`) with NaN under `#pragma STDC FENV_ACCESS ON` raise `FE_INVALID` (`comiss`/`comisd`/
+  `fcomip`), while `==`, `!=`, truth conversions and `FENV_ACCESS OFF` stay quiet (`ucomiss`/`ucomisd`/`fucomip`),
+  across `float`, `double`, `long double`, branches, `?:`, `!`, unused comparisons, barrier-separated branches,
+  folded constants, function-body pragmas and deferred `static inline`. Verified against clang and at every tile
+  target from 16 to 80.

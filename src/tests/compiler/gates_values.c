@@ -574,6 +574,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "directive_name", true },
     { "directive_text", true },
     { "edge_borrow", false },
+    { "fenv_compare", true },
     { "elide", true },
     { "elvis_wide", false },
     { "empty_asm", true },
