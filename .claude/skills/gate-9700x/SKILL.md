@@ -30,5 +30,5 @@ build/wf_bench --sweep report build/sweep-ISSUE                                 
   pull request alone, with the table and the cause.
 - **A new head** needs a new sweep only if its change can move the compiler's code. Have a fix reviewed first.
 
-Put `results/raw/`, `manifest` and the table in a buster-performance record, and remove the directory that `send` named from
+Put `results/raw/`, `results/machine`, `manifest` and the whole report in one directory of a buster-performance record, and remove the directory that `send` named from
 benchpress.

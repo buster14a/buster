@@ -403,7 +403,7 @@ those of `wf_opt_bench`. A second comparison doesn't hide a first one that was o
 `queue-facts` writes the file, in a checkout of the repository with `gh` signed in (#6984). It takes about 50 s for 46 open pull requests:
 
 ```sh
-clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -o build/queue-facts src/buster/tools/ci/queue-facts.c
+clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -o build/queue-facts src/buster/tools/ci/queue-facts.c -lm
 build/queue-facts collect --with SAID --record RECORD > build/facts.tsv    # both options can be left out
 build/queue-plan plan build/facts.tsv RECORD
 build/queue-facts changed origin/main HEAD                                 # for an author: what a change needs timed, by its paths
@@ -439,15 +439,16 @@ on December 29, 2026, it finds such a program in 32, and in 28 of these people h
   the relinks can't be touched. That is for the manager's own file.
 
 **A comparison counts only with its evidence.** The collector looks into the records that the pull request's text links to, on `main` of buster-performance, and reads the
-reports of `wf_bench` there. For one that would let something in, it checks:
+reports of `wf_bench` there. For one that would let something in, the record needs:
 
-- **the manifest,** whose hash is the comparison's identity: both commits, the corpora, the driver's flag, and each program at each placement, by its hash;
-- **the samples:** each cell has a file that ends with this comparison's receipt, with the right copies and rounds. They stand beside the report, or lie in an archive
-  (`.tgz`, `.tar.gz`, `.tar.xz`), or were taken off `main` by `archive.sh`, whose `ARCHIVED.tsv` has their blobs;
-- **the table:** eight standard placements, the slowest as the result, and exactly the cells that were over at first timed again.
+- **its `manifest`,** whose hash is the comparison's identity: both commits, the corpora, the driver's flag, and one program of each side at each placement;
+- **its samples,** in `raw/` beside the manifest, in an archive (`.tgz`, `.tar.gz`, `.tar.xz`), or taken off `main` by `archive.sh`, whose `ARCHIVED.tsv` has their blobs;
+- **its file `machine`** beside the manifest, or in the archive with the samples: it has to name the Ryzen 7 9700X.
 
-A report that lacks any of it is named at the top with what is missing. One that is over counts against the head without all that. For the date it asks for
-the last change of the report up to the commit that it read, which the fact names.
+`wf_bench report` leaves all of them in its directory. **The collector then lets `wf_bench`'s own code read the samples again,** and what that prints has to be in the report
+letter for letter. So a lost sample, one of another comparison, an omitted retest and a changed number show. It names the report and what is missing at the
+top. One that failed counts against the head in any case, but the owner's exception for it needs the same evidence. For the date it asks for the last change of the
+report up to the commit that it read, which the fact names.
 
 **How a pull request left the queue** isn't in GitHub's REST API. A person's removal is `MANUAL`. The queue's own is `CI_FAILURE` or `CI_TIMEOUT` if the last candidate's run
 says so, and otherwise unknown, which holds it.
@@ -570,7 +571,7 @@ end	queued 1	admit 2	wait 2	held 1	refused 3
 `queue-plan --self-test` runs in the merge queue and on pull requests that change the CI tools. It has 3,300 checks: each kind of evidence taken away or
 given to another head, comparisons that aren't whole, each directive, each way out of the queue, and 1,500 drawn scenarios. Every plan is made again from shuffled facts.
 
-`queue-facts --self-test .` runs beside it, with about 650 checks on a small repository, records and GitHub answers of its own. The program that stands for `gh` there knows `api PATH` alone and fails
+`queue-facts --self-test .` runs beside it, with 425 checks on a small repository, records and GitHub answers of its own, whose comparisons `wf_bench`'s own test code writes. The program that stands for `gh` there knows `api PATH` alone and fails
 for anything else, so a write would show. It also compares the texts that it looks for with the sources of `wf_bench`.
 
 ## The inventory

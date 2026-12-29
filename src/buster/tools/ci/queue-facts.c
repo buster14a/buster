@@ -15,7 +15,7 @@
 //
 // It guesses nothing. What can't be read ends the run, and what is unclear is left out with a note, so that the planner refuses. Text on GitHub
 // is data: all agents write there by one account, so a CLEAR counts only if the manager's own file names that comment, and a link says only where
-// a record may be. A comparison counts only if its manifest and the receipts of its samples are in the record. docs/commands/ci.md, "Collecting the facts", has the source of each line.
+// a record may be. A comparison counts only if `wf_bench`'s own code makes the same report from the samples in the record, and those are the 9700X's. docs/commands/ci.md, "Collecting the facts", has the source of each line.
 //
 // Layout: running commands; GitHub's answers; who wrote a text; the pull requests; checks; verdicts; the queue and its exits; what a head changes;
 // the records; the file; the command. queue_facts_test.c is its self-test.
@@ -28,6 +28,10 @@
 #include <ctype.h>
 #include "../../string.c"
 #include "../../json.c"
+// The reader of the comparisons is that of the tool that makes them.
+#define main bench_main
+#include "../dev/bench.c"
+#undef main
 
 #define BUSTER_QF_RECORDS "https://github.com/buster14a/buster-performance"
 #define BUSTER_QF_RECORD_PATH "docs/measurements/"
@@ -40,6 +44,7 @@
 #define BUSTER_QF_LINKS 32u // to records, that one pull request can have
 #define BUSTER_QF_REPORT 262144u // bytes. No report is near that, and a longer file is something else
 #define BUSTER_QF_SAMPLES 4096u // files of samples for one report
+#define BUSTER_QF_MACHINE "AMD Ryzen 7 9700X 8-Core Processor" // whose timings decide the gate, as /proc/cpuinfo has it
 
 // --- Running commands, many at once ---
 
@@ -1600,9 +1605,6 @@ struct QfReport
     char head[41];
     char* rows;
     char* results; // the facts, one a line
-    char* needs; // the receipts that its samples have to end with, one a line. The linker's lack their number of rounds
-    char* places; // SIDE/pN/ and the first 16 digits of the program's hash there, one a line
-    char* inputs; // of the linker, or the toolchain of the builds
     uint32_t placements;
     uint32_t copies;
     uint32_t retests;
@@ -1640,79 +1642,18 @@ static void qf_result(QfReport* report, const char* row, const char* verdict, co
     report->results = qp_text("%sresult\t%s\t%s\t%s\t%s\n", report->results, report->id, row, verdict, ratio);
 }
 
-// The fields of a table's row, without their spaces. The first one is what stands before the first bar.
-static uint32_t qf_columns(const char* table, const char* begins, char** columns, uint32_t most)
-{
-    const char* const row = strstr(table, qp_text("\n| %s |", begins));
-    char* rest = row != NULL ? qp_text("%.*s", (int)strcspn(row + 1, "\r\n"), row + 1) : NULL;
-    uint32_t count = 0u;
-    while (rest != NULL && count < most)
-    {
-        char* column = strsep(&rest, "|");
-        column += strspn(column, " ");
-        size_t length = strlen(column);
-        while (length != 0u && column[length - 1u] == ' ')
-        {
-            length -= 1u;
-            column[length] = 0;
-        }
-        columns[count] = column;
-        count += 1u;
-    }
-    return count;
-}
-
-// A corpus of a sweep, by its row of the table: at each of the eight placements its ratio, and how it was found. Whatever was over at first was timed
-// again with twice the copies, and nothing else was. The slowest placement is the result.
-static void qf_corpus(QfReport* report, const char* text, const char* corpus, const char* verdict, const char* ratio)
-{
-    enum
-    {
-        QF_FIRST = 2, // behind the text before the first bar and the corpus
-        QF_COLUMNS = QF_FIRST + BUSTER_QP_COUNT(qf_pads) + 2u,
-    };
-    char* names[QF_COLUMNS];
-    char* cells[QF_COLUMNS];
-    bool right = qf_columns(text, "corpus", names, QF_COLUMNS) == QF_COLUMNS && qf_columns(text, corpus, cells, QF_COLUMNS) == QF_COLUMNS && qp_is(names[QF_COLUMNS - 1u], "slowest");
-    uint32_t slowest = 0u;
-    for (uint32_t i = 0; right && i < BUSTER_QP_COUNT(qf_pads); i += 1)
-    {
-        char* const value = cells[QF_FIRST + i];
-        const char* const more = strstr(value, " (");
-        const char* const first = more != NULL && strncmp(more, " (first ", 8u) == 0 ? more + 8 : NULL;
-        const char* const short_run = more != NULL && first == NULL ? more + 2 : NULL;
-        const char* const rounds = short_run != NULL && qf_ends(short_run, " rounds)") ? qp_text("%.*s", (int)strspn(short_run, "0123456789"), short_run) : "25";
-        const uint32_t now = qp_ratio(qp_text("%.*s", (int)strcspn(value, " "), value));
-        const uint32_t before = first != NULL ? qp_ratio(qp_text("%.*s", (int)strcspn(first, ")"), first)) : 0u;
-        char* const again = qp_text("\n| %s at %s | %.*s |", corpus, qf_pads[i], (int)strcspn(value, " "), value);
-        // The table rounds to four places, so a first ratio just above the limit reads as the limit.
-        right = qp_is(names[QF_FIRST + i], qf_pads[i]) && now != 0u && qp_number(rounds) && (first != NULL ? before >= BUSTER_QP_LIMIT && strstr(text, again) != NULL : now <= BUSTER_QP_LIMIT);
-        slowest = now > slowest ? now : slowest;
-        report->needs = qp_text("%scomplete sweep=%s cell=%s-%s copies=2 rounds=%s\n", report->needs, report->id, qf_pads[i], corpus, first != NULL ? "25" : rounds);
-        if (first != NULL)
-        {
-            report->retests += 1u;
-            report->needs = qp_text("%scomplete sweep=%s cell=%s-%s-again copies=4 rounds=25\n", report->needs, report->id, qf_pads[i], corpus);
-        }
-    }
-    right = right && slowest == qp_ratio(cells[QF_COLUMNS - 1u]) && slowest == qp_ratio(ratio) && qp_is(verdict, slowest <= BUSTER_QP_LIMIT ? "within" : "over");
-    if (!right)
-    {
-        qf_break(report, qp_text("its table says something else of %s than its result, or lacks a placement or a retest", corpus));
-    }
-}
-
 // The two results of a build, from its row of the table: `| NAME | s | s | +R% (+LOW to +HIGH) | s | s | +R% (+LOW to +HIGH) | rounds | verdict |`.
 static void qf_build(QfReport* report, const char* text, const char* name, const char* title, const char* verdict)
 {
-    char* columns[10];
+    const char* const row = strstr(text, qp_text("\n| %s |", title));
+    bool read = row != NULL;
     double low[2] = { 0.0 };
     double high[2] = { 0.0 };
-    bool read = qf_columns(text, title, columns, BUSTER_QP_COUNT(columns)) == BUSTER_QP_COUNT(columns) && qp_number(columns[8]) && strtoul(columns[8], NULL, 10) <= 15u;
+    const char* at = row;
     for (uint32_t i = 0; read && i < 2u; i += 1)
     {
-        const char* const interval = strstr(columns[4u + 3u * i], "% (");
-        read = interval != NULL && sscanf(interval, "%% (%lf to %lf)", &low[i], &high[i]) == 2;
+        at = strstr(at + 1, "% (");
+        read = at != NULL && at < row + 1 + strcspn(row + 1, "\n") && sscanf(at, "%% (%lf to %lf)", &low[i], &high[i]) == 2;
     }
     const uint32_t worse = high[0] >= high[1] ? 0u : 1u;
     for (uint32_t i = 0; read && i < 2u; i += 1)
@@ -1721,12 +1662,6 @@ static void qf_build(QfReport* report, const char* text, const char* name, const
         const char* word = high[i] <= 1.0 ? "within" : low[i] > 1.0 ? "slower" : "undecided";
         word = qp_is(verdict, "open") && i == 0u ? "open" : qp_is(verdict, "within") || (qp_is(verdict, "open") && i == 1u) ? "within" : i == worse ? verdict : word;
         qf_result(report, qp_text("%s-%s", name, i == 0u ? "wall" : "cpu"), word, qp_text("%.4f", 1.0 + high[i] / 100.0));
-    }
-    // A round of a clean build is timed in two parts, and one of an edit's in one.
-    const uint32_t parts = qp_listed(BUSTER_QP_CLEAN, qp_text("%s-wall", name)) ? 2u : 1u;
-    for (uint32_t i = 0; read && i < parts * strtoul(columns[8], NULL, 10); i += 1)
-    {
-        report->needs = qp_text("%scomplete times=%s tools=%s cell=%s-%u-%u\n", report->needs, report->id, report->inputs, name, i / parts, i % parts);
     }
     if (!read)
     {
@@ -1739,7 +1674,7 @@ static QfReport qf_read_report(const char* text)
 {
     static const char* const kinds[][2] = { { "(`wf_bench --sweep`, `", "sweep" }, { "(`wf_bench --linker`, `", "linker" }, { "(`wf_bench --build-times`, `", "times" } };
     char* const none = qp_text("%s", "");
-    QfReport report = { .rows = none, .results = none, .program = none, .id = none, .kind = none, .needs = none, .places = none, .inputs = none };
+    QfReport report = { .rows = none, .results = none, .program = none, .id = none, .kind = none };
     for (uint32_t i = 0; i < BUSTER_QP_COUNT(kinds); i += 1)
     {
         const char* const at = memmem(text, strcspn(text, "\n"), kinds[i][0], strlen(kinds[i][0]));
@@ -1757,14 +1692,15 @@ static QfReport qf_read_report(const char* text)
     const bool copies = strstr(line, sweep ? " 4 fresh copies a build," : linker ? "A round has both builds twice" : "rounds of two builds each") != NULL;
     report.program = times ? "builds" : linker ? "buster-ld" : none;
     report.copies = sweep ? 4u : 2u;
-    report.placements = times ? 1u : 0u;
+    report.placements = times ? 1u : linker ? 4u : BUSTER_QP_COUNT(qf_pads);
     if (strlen(report.id) != 16u || !copies)
     {
         qf_break(&report, qp_text("its first line lacks its identity or its copies"));
     }
-    // The builds' receipts name the toolchain, which stands behind their results.
-    const char* const tools = strstr(text, times ? "\nevidence toolchain builds-on-the-9700X " : "\nevidence input links ");
-    report.inputs = tools != NULL && !sweep ? qp_text("%.*s", (int)strspn(strrchr(qp_text("%.*s", (int)strcspn(tools + 1, "\n"), tools + 1), ' ') + 1, "0123456789abcdef"), strrchr(qp_text("%.*s", (int)strcspn(tools + 1, "\n"), tools + 1), ' ') + 1) : none;
+    for (const char* at = strstr(text, " (first "); at != NULL; at = strstr(at + 1, " (first "))
+    {
+        report.retests += 1u;
+    }
     char* rest = qp_text("%s", text);
     while (rest != NULL)
     {
@@ -1787,17 +1723,6 @@ static QfReport qf_read_report(const char* text)
             }
             qc_format(side, 41u, "%.40s", words[2]);
         }
-        else if (count >= 5u && qp_is(words[1], "program") && qp_word(words[2], "base|head") && strncmp(words[3], "buster-ldc+", 11u) != 0)
-        {
-            const char* const pad = strchr(words[3], '+') != NULL ? strchr(words[3], '+') + 1 : "";
-            char* const place = qp_text("\n%s/p%s/ ", words[2], pad);
-            if (strstr(report.places, place) != NULL || strlen(words[4]) != 16u || strspn(words[4], "0123456789abcdef") != 16u)
-            {
-                qf_break(&report, qp_text("it has two programs for %s at %s, or none", words[2], pad));
-            }
-            report.places = qp_text("%s%s%s\n", report.places, report.places[0] == 0 ? place : place + 1, words[4]);
-            report.placements += qp_is(words[2], "head") ? 1u : 0u;
-        }
         else if (count >= 6u && qp_is(words[1], "result") && qp_is(words[2], "speed"))
         {
             const char* const ratio = count >= 7u ? words[6] : "-";
@@ -1807,15 +1732,6 @@ static QfReport qf_read_report(const char* text)
             }
             report.program = words[3];
             qf_result(&report, words[4], words[5], ratio);
-            if (sweep)
-            {
-                qf_corpus(&report, text, words[4], words[5], ratio);
-            }
-            // Each row of the linker has five holds at least. The mean of the noisy ones has none of its own.
-            for (uint32_t i = 0; linker && i < 5u && !qp_is(words[4], "together"); i += 1)
-            {
-                report.needs = qp_text("%scomplete linker=%s inputs=%s cell=%s-%u rounds=\n", report.needs, report.id, report.inputs, words[4], i);
-            }
         }
         else if (count >= 5u && qp_is(words[1], "result") && qp_is(words[2], "times") && times)
         {
@@ -1842,75 +1758,38 @@ static QfReport qf_read_report(const char* text)
             report.failed = true;
         }
     }
-    // The table of what was timed again has nothing that the first table doesn't mark.
-    uint32_t again = 0u;
-    for (const char* at = strstr(text, " at p"); sweep && at != NULL; at = strstr(at + 1, " at p"))
+    if (report.base[0] == 0 || report.head[0] == 0 || report.rows[0] == 0)
     {
-        const char* start = at;
-        while (start > text && start[-1] != '\n')
-        {
-            start -= 1;
-        }
-        again += strncmp(start, "| ", 2u) == 0 ? 1u : 0u;
-    }
-    if (again != report.retests)
-    {
-        qf_break(&report, qp_text("%u cells were over at first, and %u were timed again", report.retests, again));
-    }
-    if (report.base[0] == 0 || report.head[0] == 0 || report.rows[0] == 0 || (!sweep && report.inputs[0] == 0))
-    {
-        qf_break(&report, qp_text("it lacks a commit, its inputs or all results"));
+        qf_break(&report, qp_text("it lacks a commit or all results"));
     }
     return report;
 }
 
-// What is wrong with a report by its manifest, whose hash is its identity: the commits, the rows and each program at each placement have to be there.
+// What is wrong with a report by its manifest, whose hash is its identity: both commits, the corpora and the flag, and a program of each side at each
+// placement have to be there, once.
 static char* qf_against_manifest(const QfReport* report, const char* manifest)
 {
+    static const char* const linker_pads[] = { "p0", "p1", "p2", "p3" };
     char* wrong = manifest == NULL ? qp_text("its manifest isn't in the record") : NULL;
     if (manifest != NULL)
     {
         char* const first = qp_text("%.*s", (int)strcspn(manifest, "\n"), manifest);
         const bool sweep = qp_is(report->kind, "sweep");
+        const bool linker = qp_is(report->kind, "linker");
         char* const commits = qp_text(" %s %s", report->base, report->head);
         const char* const flag = qp_is(report->program, "buster-opt") ? " -O2" : " -";
-        wrong = !qf_ends(first, commits) || (sweep && strncmp(first, report->rows, strlen(report->rows)) != 0) || (qp_word(report->program, "buster-cc|buster-opt") && !qp_is(first, qp_text("%s%s%s", report->rows, flag, commits)))
-                    ? qp_text("its manifest is of other commits, corpora or flags: %.120s", first)
-                    : NULL;
-        char* rest = qp_text("%s", report->places);
-        uint32_t places = 0u;
-        while (rest != NULL && rest[0] != 0)
+        const bool named = sweep ? (qp_is(report->program, "buster-cxx") ? strncmp(first, report->rows, strlen(report->rows)) == 0 && qf_ends(first, commits) : qp_is(first, qp_text("%s%s%s", report->rows, flag, commits))) : qf_ends(first, commits);
+        wrong = named ? NULL : qp_text("its manifest is of other commits, corpora or flags: %.120s", first);
+        const uint32_t pads = sweep ? BUSTER_QP_COUNT(qf_pads) : linker ? BUSTER_QP_COUNT(linker_pads) : 0u;
+        for (uint32_t i = 0; wrong == NULL && i < 2u * pads; i += 1)
         {
-            char* const line = strsep(&rest, "\n");
-            char* const hash = strchr(line, ' ');
-            if (hash != NULL)
-            {
-                *hash = 0;
-                const char* const there = strstr(manifest, qp_text("  %s", line));
-                places += 1u;
-                wrong = wrong == NULL && (there == NULL || there - manifest < 64 || strncmp(there - 64, hash + 1, 16u) != 0) ? qp_text("its manifest has another program at %s", line) : wrong;
-            }
+            char* const place = qp_text("  %s/%s/", i < pads ? "base" : "head", sweep ? qf_pads[i % pads] : linker_pads[i % pads]);
+            const char* const there = strstr(manifest, place);
+            const bool once = there != NULL && there - manifest >= 64 && strspn(there - 64, "0123456789abcdef") == 64u && strstr(there + 1, place) == NULL;
+            wrong = once ? NULL : qp_text("its manifest hasn't one program at%s", place + 1);
         }
-        for (uint32_t i = 0; sweep && i < 2u * BUSTER_QP_COUNT(qf_pads); i += 1)
-        {
-            wrong = wrong == NULL && strstr(report->places, qp_text("%s/%s/ ", i % 2u == 0u ? "base" : "head", qf_pads[i / 2u])) == NULL ? qp_text("it has no program for %s at %s", i % 2u == 0u ? "main" : "the head", qf_pads[i / 2u]) : wrong;
-        }
-        wrong = wrong == NULL && places != 2u * (qp_is(report->kind, "times") ? 0u : report->placements) ? qp_text("the two sides have different placements") : wrong;
     }
     return wrong;
-}
-
-// The first receipt that a report needs and that no sample of its record ends with, or NULL.
-static char* qf_missing_receipt(const QfReport* report, const char* receipts)
-{
-    char* missing = NULL;
-    char* rest = qp_text("%s", report->needs);
-    while (missing == NULL && rest != NULL && rest[0] != 0)
-    {
-        char* const line = strsep(&rest, "\n");
-        missing = strstr(receipts, qp_text(qf_ends(line, "=") ? "\n%s" : "\n%s\n", line)) == NULL ? line : NULL;
-    }
-    return missing;
 }
 
 // Whether a line begins a report: every one of `wf_bench` has its command and identity there.
@@ -2009,11 +1888,60 @@ static void qf_add_file(QfFile** files, uint32_t* count, const char* path, const
     *count += 1u;
 }
 
-// The last lines of all samples of a record: those beside the report first, and if there are none those anywhere in the record, also in archives.
-static char* qf_receipts(const QfStore* store, const QfFile* files, uint32_t count, const char* report)
+// Puts one sample to those of the comparison, if its last line, its receipt, is of that. The linker's names its inputs, and the builds' the toolchain.
+static void qf_sample(const char* results, const char* kind, const char* id, const char* data, size_t length)
 {
-    char* const directory = qp_text("%.*s", (int)(strrchr(report, '/') - report + 1), report);
-    char* receipts = qp_text("\n");
+    size_t end = length;
+    while (end != 0u && data[end - 1u] == '\n')
+    {
+        end -= 1u;
+    }
+    size_t start = end;
+    while (start != 0u && data[start - 1u] != '\n')
+    {
+        start -= 1u;
+    }
+    char* const receipt = qp_text("%.*s ", (int)(end - start), data + start);
+    char* const begins = qp_text("complete %s=%s ", kind, id);
+    const char* const cell = strstr(receipt, " cell=");
+    char* const name = cell != NULL ? qp_text("%.*s", (int)strcspn(cell + 6, " "), cell + 6) : "";
+    if (strncmp(receipt, begins, strlen(begins)) == 0 && name[0] != 0 && strchr(name, '/') == NULL)
+    {
+        FILE* const file = fopen(qp_text("%s/raw/%s.raw", results, name), "w");
+        if (file == NULL || fwrite(data, 1u, length, file) != length || fclose(file) != 0)
+        {
+            qf_fatal("cannot write a sample");
+        }
+        static const char* const shared[][2] = { { " inputs=", "inputs" }, { " tools=", "tools" } };
+        for (uint32_t i = 0; i < BUSTER_QP_COUNT(shared); i += 1)
+        {
+            const char* const value = strstr(receipt, shared[i][0]);
+            FILE* const note = value != NULL ? fopen(qp_text("%s/raw/%s", results, shared[i][1]), "w") : NULL;
+            if (note != NULL)
+            {
+                const char* const name_of = value + strlen(shared[i][0]);
+                fprintf(note, "%.*s\n", (int)strcspn(name_of, " "), name_of);
+                fclose(note);
+            }
+        }
+    }
+}
+
+// Whose samples these are: the file `machine` that `wf_bench` leaves with them.
+static void qf_machine(const char* results, const char* data, size_t length)
+{
+    FILE* const file = fopen(qp_text("%s/machine", results), "w");
+    if (file == NULL || fwrite(data, 1u, length, file) != length || fclose(file) != 0)
+    {
+        qf_fatal("cannot write whose samples they are");
+    }
+}
+
+// Gathers a comparison as it was where it was timed: its samples from beside the manifest at `path`, or else from anywhere in the record, also
+// from archives.
+static void qf_gather(const QfStore* store, const QfFile* files, uint32_t count, const char* path, const QfReport* report, const char* results)
+{
+    char* const directory = qp_text("%.*s", (int)(strrchr(path, '/') - path + 1), path);
     QfFile* samples = NULL;
     uint32_t sample_count = 0u;
     bool near = false;
@@ -2023,57 +1951,163 @@ static char* qf_receipts(const QfStore* store, const QfFile* files, uint32_t cou
     }
     for (uint32_t i = 0; i < count; i += 1)
     {
-        const char* const path = files[i].path;
-        const bool archive = qf_ends(path, ".tgz") || qf_ends(path, ".tar.gz") || qf_ends(path, ".tar.xz");
-        if ((archive && !near) || (qf_ends(path, ".raw") && (!near || strncmp(path, directory, strlen(directory)) == 0)))
+        const char* const one = files[i].path;
+        const bool archive = qf_ends(one, ".tgz") || qf_ends(one, ".tar.gz") || qf_ends(one, ".tar.xz");
+        const bool beside = strncmp(one, directory, strlen(directory)) == 0;
+        if ((archive && !near) || (qf_ends(one, ".raw") && (!near || beside)) || qp_is(one, qp_text("%smachine", directory)) || qp_is(one, qp_text("%sresults/machine", directory)))
         {
-            qf_add_file(&samples, &sample_count, path, files[i].blob);
+            qf_add_file(&samples, &sample_count, one, files[i].blob);
         }
     }
-    if (sample_count <= BUSTER_QF_SAMPLES && qf_contents(store, samples, sample_count))
+    const bool there = sample_count <= BUSTER_QF_SAMPLES && qf_contents(store, samples, sample_count);
+    for (uint32_t i = 0; there && i < sample_count; i += 1)
     {
-        for (uint32_t i = 0; i < sample_count; i += 1)
+        const QfFile* const sample = &samples[i];
+        if (qf_ends(sample->path, "/machine"))
         {
-            const QfFile* const sample = &samples[i];
-            size_t end = sample->length;
-            while (qf_ends(sample->path, ".raw") && end != 0u && sample->data[end - 1u] == '\n')
+            qf_machine(results, sample->data, sample->length);
+        }
+        else if (qf_ends(sample->path, ".raw"))
+        {
+            qf_sample(results, report->kind, report->id, sample->data, sample->length);
+        }
+        else
+        {
+            // tar takes these files out into a directory of their own, and nothing else. It refuses a path that leaves it.
+            char* const place = qp_text("%s/unpacked", qc_work);
+            char* const packed = qp_text("%s/packed", qc_work);
+            char* clean[] = { "rm", "-rf", "--", place, packed, NULL };
+            char* unpack[] = { "tar", "--extract", "--no-same-owner", "--no-same-permissions", "--file", packed, "--directory", place, "--wildcards", "*.raw", "machine", "*/machine", NULL };
+            char* find[] = { "find", place, "-type", "f", NULL };
+            (void)qc_run(clean, NULL, NULL, false, true);
+            FILE* const file = fopen(packed, "w");
+            const bool written = file != NULL && fwrite(sample->data, 1u, sample->length, file) == sample->length;
+            char* names = NULL;
+            if (file == NULL || fclose(file) != 0 || !written || mkdir(place, 0700) != 0)
             {
-                end -= 1u;
+                qf_fatal("cannot write an archive of samples");
             }
-            size_t start = end;
-            while (start != 0u && sample->data[start - 1u] != '\n')
+            // Its status is 2 where one of the names isn't there, so what it took out is looked at instead.
+            (void)qc_run(unpack, NULL, NULL, false, true);
+            (void)qc_run(find, &names, NULL, false, true);
+            for (char* one = strsep(&names, "\n"); one != NULL; one = strsep(&names, "\n"))
             {
-                start -= 1u;
+                if (one[0] != 0)
+                {
+                    QfCommand inner = { 0 };
+                    qf_take(&inner, one);
+                    if (qf_ends(one, "/machine"))
+                    {
+                        qf_machine(results, inner.output, inner.length);
+                    }
+                    else
+                    {
+                        qf_sample(results, report->kind, report->id, inner.output, inner.length);
+                    }
+                    free(inner.output);
+                }
             }
-            if (qf_ends(sample->path, ".raw"))
+            (void)qc_run(clean, NULL, NULL, false, true);
+        }
+    }
+}
+
+// The report that `wf_bench` makes from these samples, by its own code. A process of its own, since that ends where it can't go on.
+static char* qf_read_again(const QfReport* report, const char* directory)
+{
+    char* const results = qp_text("%s/results", directory);
+    char* const said = qp_text("%s/said", directory);
+    fflush(NULL);
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        // The reader ends by exit() where it can't go on, and this process has nothing to clean up.
+        qc_work[0] = 0;
+        const int output = open(said, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        const int null = open("/dev/null", O_RDWR | O_CLOEXEC);
+        int status = 1;
+        if (output >= 0 && dup2(output, 1) == 1 && dup2(null, 2) == 2)
+        {
+            if (qp_is(report->kind, "sweep"))
             {
-                receipts = qp_text("%s%.*s\n", receipts, (int)(end - start), sample->data + start);
+                const WfsSettings settings = wfs_settings(directory);
+                status = wfs_print(results, &settings);
+            }
+            else if (qp_is(report->kind, "linker"))
+            {
+                LinkerSettings settings = linker_settings(directory);
+                linker_take_inputs(&settings, results);
+                status = linker_print(results, &settings);
             }
             else
             {
-                // tar takes the samples out into a directory of their own, and nothing else. It refuses a path that leaves it.
-                char* const place = qp_text("%s/samples", qc_work);
-                char* const packed = qp_text("%s/packed", qc_work);
-                char* clean[] = { "rm", "-rf", "--", place, packed, NULL };
-                char* open_it[] = { "tar", "--extract", "--no-same-owner", "--no-same-permissions", "--file", packed, "--directory", place, "--wildcards", "*.raw", NULL };
-                char* read_it[] = { "find", place, "-type", "f", "-name", "*.raw", "-exec", "tail", "-q", "-n", "1", "{}", "+", NULL };
-                (void)qc_run(clean, NULL, NULL, false, true);
-                FILE* const file = fopen(packed, "w");
-                const bool written = file != NULL && fwrite(sample->data, 1u, sample->length, file) == sample->length;
-                char* lines = NULL;
-                if (file != NULL && fclose(file) == 0 && written && mkdir(place, 0700) == 0 && qc_run(open_it, NULL, NULL, false, true) == 0 && qc_run(read_it, &lines, NULL, false, true) == 0)
-                {
-                    receipts = qp_text("%s%s\n", receipts, lines);
-                }
-                (void)qc_run(clean, NULL, NULL, false, true);
+                TimesSettings settings = times_settings(directory);
+                times_take_tools(&settings, results);
+                status = times_print(results, &settings);
             }
         }
+        fflush(NULL);
+        _exit(status);
     }
-    return receipts;
+    int status = 0;
+    while (child > 0 && waitpid(child, &status, 0) < 0 && errno == EINTR)
+    {
+    }
+    QfCommand answer = { 0 };
+    qf_take(&answer, said);
+    size_t end = child > 0 && WIFEXITED(status) && WEXITSTATUS(status) != 3 ? answer.length : 0u;
+    while (end != 0u && answer.output[end - 1u] == '\n')
+    {
+        end -= 1u;
+    }
+    answer.output[end] = 0;
+    return answer.output;
+}
+
+// What is wrong with a comparison that would let something in, by all that its record has: its manifest, whose samples they are, and what
+// `wf_bench` reads from them. That has to be the report itself, letter for letter.
+static char* qf_shown_whole(const QfStore* store, const QfReport* report, const char* text, const QfFile* files, uint32_t count)
+{
+    const char* manifest = NULL;
+    const char* home = NULL; // the manifest's place, since a report is often quoted elsewhere
+    for (uint32_t i = 0; i < count && manifest == NULL; i += 1)
+    {
+        if (files[i].data != NULL)
+        {
+            char hash[65];
+            const bool hashed = perf_sha256((PerfBytes){ .data = (const unsigned char*)files[i].data, .size = files[i].length }, hash);
+            manifest = hashed && strncmp(hash, report->id, 16u) == 0 ? files[i].data : NULL;
+            home = files[i].path;
+        }
+    }
+    char* wrong = qf_against_manifest(report, manifest);
+    if (wrong == NULL)
+    {
+        char* const directory = qp_text("%s/comparison", qc_work);
+        char* const results = qp_text("%s/results", directory);
+        char* clean[] = { "rm", "-rf", "--", directory, NULL };
+        (void)qc_run(clean, NULL, NULL, false, true);
+        FILE* const file = mkdir(directory, 0700) == 0 && mkdir(results, 0700) == 0 && mkdir(qp_text("%s/raw", results), 0700) == 0 ? fopen(qp_text("%s/manifest", directory), "w") : NULL;
+        if (file == NULL || fputs(manifest, file) < 0 || fclose(file) != 0)
+        {
+            qf_fatal("cannot write a manifest");
+        }
+        qf_gather(store, files, count, home, report, results);
+        QfCommand machine = { 0 };
+        qf_take(&machine, qp_text("%s/machine", results));
+        qf_machine(results, machine.output, machine.length);
+        const bool ours = strncmp(machine.output, BUSTER_QF_MACHINE, strlen(BUSTER_QF_MACHINE)) == 0 && machine.output[strlen(BUSTER_QF_MACHINE) + strspn(machine.output + strlen(BUSTER_QF_MACHINE), "\n")] == 0;
+        char* const again = ours ? qf_read_again(report, directory) : "";
+        const bool same = again[0] != 0 && strstr(text, again) != NULL;
+        wrong = !ours ? qp_text("%s", machine.length == 0u ? "no file `machine` beside its manifest says whose samples they are" : "its samples are another machine's")
+                      : again[0] == 0 ? qp_text("the record hasn't all of its samples") : same ? NULL : qp_text("wf_bench reads something else from its samples");
+        (void)qc_run(clean, NULL, NULL, false, true);
+    }
+    return wrong;
 }
 
 // Writes down the comparison of a report, if it is of an open head or the manager's `same` names it. One that would let something in has to be shown whole.
-static void qf_comparison(QfWorld* world, const QfStore* store, const QfReport* report, const char* path, const QfFile* files, uint32_t count, char** seen)
+static void qf_comparison(QfWorld* world, const QfStore* store, const QfReport* report, const char* text, const char* path, const QfFile* files, uint32_t count, char** seen)
 {
     bool wanted = false;
     for (uint32_t i = 0; i < world->pull_count; i += 1)
@@ -2084,31 +2118,22 @@ static void qf_comparison(QfWorld* world, const QfStore* store, const QfReport* 
     {
         wanted = wanted || (world->said->items[i].kind == QP_SAME && qp_is(world->said->items[i].fields[4], report->id));
     }
+    // One that fails counts against the head in any case. If it isn't shown whole it's as void, so the owner can't accept its result either.
     char* wrong = wanted ? report->broken : NULL;
-    const bool passes = report->end && !report->failed && !report->fails;
-    if (wanted && wrong == NULL && passes)
-    {
-        const char* manifest = NULL;
-        for (uint32_t i = 0; i < count && manifest == NULL; i += 1)
-        {
-            if (files[i].data != NULL)
-            {
-                char hash[65];
-                const bool hashed = perf_sha256((PerfBytes){ .data = (const unsigned char*)files[i].data, .size = files[i].length }, hash);
-                manifest = hashed && strncmp(hash, report->id, 16u) == 0 ? files[i].data : NULL;
-            }
-        }
-        wrong = qf_against_manifest(report, manifest);
-        char* const missing = wrong == NULL ? qf_missing_receipt(report, qf_receipts(store, files, count, path)) : NULL;
-        wrong = missing != NULL ? qp_text("no sample in the record ends with `%s`", missing) : wrong;
-    }
-    const char* const state = report->failed ? "void" : report->end ? "finished" : "unfinished";
+    const bool finished = report->end && !report->failed;
+    char* const unshown = wanted && wrong == NULL && finished ? qf_shown_whole(store, report, text, files, count) : NULL;
+    wrong = unshown != NULL && !report->fails ? unshown : wrong;
+    const char* const state = report->failed || unshown != NULL ? "void" : report->end ? "finished" : "unfinished";
     char* const facts = qp_text("%s\t%s\t%s\t%s\t%s\t%u\t%u\t%u/%u\t%s", report->id, report->program, report->head, report->base, state, report->placements, report->copies, report->retests, report->retests, report->rows);
     if (wrong != NULL)
     {
         qf_note(world, "%s has a report for %.10s that doesn't count: %s", path, report->head, wrong);
     }
-    else if (wanted && strstr(*seen, qp_text("\n%s\n%s", facts, report->results)) == NULL)
+    else if (unshown != NULL)
+    {
+        qf_note(world, "%s has a report for %.10s that counts only against it: %s", path, report->head, unshown);
+    }
+    if (wanted && wrong == NULL && strstr(*seen, qp_text("\n%s\n%s", facts, report->results)) == NULL)
     {
         // One comparison in two files is one, if both say the same. Its end is when it was published, by the last commit that has touched the
         // file, up to the very commit whose content was read. GitHub is asked for that, since the fetched history is one commit deep.
@@ -2208,8 +2233,9 @@ static void qf_records(QfWorld* world, const char* names)
             for (const char* one = readable ? qf_next_report(texts[i].data) : NULL; one != NULL;)
             {
                 const char* const next = qf_next_report(one + strcspn(one, "\n"));
-                const QfReport report = qf_read_report(qp_text("%.*s", next != NULL ? (int)(next - one) : (int)strlen(one), one));
-                qf_comparison(world, &store, &report, texts[i].path, all, count, &seen);
+                char* const own = qp_text("%.*s", next != NULL ? (int)(next - one) : (int)strlen(one), one);
+                const QfReport report = qf_read_report(own);
+                qf_comparison(world, &store, &report, own, texts[i].path, all, count, &seen);
                 one = next;
             }
         }

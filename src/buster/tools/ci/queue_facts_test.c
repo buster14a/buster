@@ -151,116 +151,102 @@ static void qft_logs(void)
 
 // --- Reports ---
 
-// A comparison as `wf_bench` leaves it: its manifest, whose hash is its identity, its report, and the receipt of each sample.
+// A comparison as `wf_bench` leaves it, made by its own code: the manifest, whose hash is its identity, samples that its self-test writes, and the
+// report that it reads from them.
 typedef struct QftComparison QftComparison;
 struct QftComparison
 {
     char identity[17];
+    char* directory; // manifest, report.txt, machine and raw/
     char* manifest;
     char* report;
-    char* receipts; // each between line ends
 };
 
-static void qft_identify(QftComparison* one)
+typedef enum QftSpeed QftSpeed;
+enum QftSpeed
 {
-    char hash[65];
-    (void)perf_sha256(perf_literal(one->manifest), hash);
-    qc_format(one->identity, sizeof(one->identity), "%.16s", hash);
-}
-
-// The programs of both sides at each placement, for the manifest and for the evidence.
-static void qft_places(QftComparison* one, const char* program, const char* const* pads, uint32_t count, char** evidence, uint32_t salt)
-{
-    *evidence = qp_text("%s", "");
-    for (uint32_t i = 0; i < count * 2u; i += 1)
-    {
-        const char* const side = i < count ? "base" : "head";
-        char* const hash = qp_text("%016x%048x", salt * 1000u + i, i);
-        one->manifest = qp_text("%s%s  %s/%s/%s\n", one->manifest, hash, side, pads[i % count], program);
-        *evidence = qp_text("%sevidence program %s %s+%s %.16s\n", *evidence, side, program, pads[i % count] + 1, hash);
-    }
-}
+    QFT_LEVEL, // one place was over at first, and wasn't when it was timed again
+    QFT_OVER, // it was again
+};
 
 static char* qft_revisions(const char* base, const char* head)
 {
     return qp_text("evidence base %s 1111111111111111111111111111111111111111\nevidence head %s 2222222222222222222222222222222222222222\n", base, head);
 }
 
-// A sweep of two corpora, or of C++'s one. The first was over at one placement at first, and reads `again` there after it was timed again.
-static QftComparison qft_sweep(const char* program, const char* base, const char* head, const char* again, uint32_t salt)
+// The programs of both sides at each placement.
+static char* qft_places(const char* program, const char* const* pads, uint32_t count, uint32_t salt)
 {
-    const bool cxx = qp_is(program, "buster-cxx");
-    const char* const corpora[] = { cxx ? "headers" : "sqlite3", "shell" };
-    const uint32_t count = cxx ? 1u : 2u;
-    QftComparison one = { .manifest = qp_text("%s %s %s %s\n%064x  wf_bench\n", cxx ? "headers" : "sqlite3,shell", qp_is(program, "buster-opt") ? "-O2" : "-", base, head, salt), .receipts = qp_text("\n") };
-    char* evidence = NULL;
-    qft_places(&one, program, qf_pads, BUSTER_QP_COUNT(qf_pads), &evidence, salt);
-    qft_identify(&one);
-    static const char* const rounds[] = { "19", "21", "17", "25", "15", "15", "15", "15" };
-    static const char* const ratios[] = { "1.0001", "1.0049", "1.0002", "0.9995", "1.0003", "1.0004", "0.9990", "1.0005" };
-    char* rows = qp_text("%s", "");
-    char* results = qp_text("%s", "");
-    for (uint32_t c = 0; c < count; c += 1)
+    char* lines = qp_text("%s", "");
+    for (uint32_t i = 0; i < count * 2u; i += 1)
     {
-        rows = qp_text("%s| %s |", rows, corpora[c]);
-        for (uint32_t i = 0; i < BUSTER_QP_COUNT(qf_pads); i += 1)
-        {
-            const bool over = c == 0u && i == 1u;
-            rows = qp_text("%s %s%s |", rows, over ? again : ratios[i], over ? " (first 1.0120)" : qp_is(rounds[i], "25") ? "" : qp_text(" (%s rounds)", rounds[i]));
-            one.receipts = qp_text("%scomplete sweep=%s cell=%s-%s copies=2 rounds=%s\n", one.receipts, one.identity, qf_pads[i], corpora[c], over ? "25" : rounds[i]);
-        }
-        const char* const slowest = c == 0u ? again : "1.0049";
-        rows = qp_text("%s **1.0010** | %s | 1.0002 |\n", rows, slowest);
-        results = qp_text("%sevidence result speed %s %s %s %s\nevidence input %s 14a3058d7a4e2831\n", results, program, corpora[c], qp_ratio(slowest) > BUSTER_QP_LIMIT ? "over" : "within", slowest, corpora[c]);
+        lines = qp_text("%s%016x%048x  %s/%s/%s\n", lines, salt * 1000u + i, i, i < count ? "base" : "head", pads[i % count], program);
     }
-    one.receipts = qp_text("%scomplete sweep=%s cell=p528-%s-again copies=4 rounds=25\n", one.receipts, one.identity, corpora[0]);
-    one.report = qp_text("`%s`, head `%.9s` over its base `%.9s` on the AMD Ryzen 7 9700X (`wf_bench --sweep`, `%s`): after-itself medians in the order main, head, head, main, 4 fresh copies a build, 25 rounds unless marked.\n\n"
-                         "| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n%s\n"
-                         "Timed again with twice the copies:\n\n| cell | ratio | main again |\n| --- | --- | --- |\n| %s at p528 | %s | 1.0005 |\n\nA verdict.\n%s\n%s%sevidence end\n",
-                         program, head, base, one.identity, rows, corpora[0], again, results, qft_revisions(base, head), evidence);
-    return one;
+    return lines;
 }
 
-static QftComparison qft_linker(const char* base, const char* head)
+// KIND is the program of a sweep, `linker` or `times`. Each needs a salt of its own, so that no two manifests are the same.
+static QftComparison qft_compare(const char* kind, const char* base, const char* head, QftSpeed speed, uint32_t salt)
 {
-    static const char* const pads[] = { "p0", "p1", "p2", "p3" };
-    QftComparison one = { .manifest = qp_text("all %s %s\n%064x  wf_bench\n", base, head, 7), .receipts = qp_text("\n") };
-    char* evidence = NULL;
-    qft_places(&one, "buster-ld", pads, BUSTER_QP_COUNT(pads), &evidence, 7);
-    qft_identify(&one);
-    one.report = qp_text("`buster-ld`, head `bbbbbbbbb` over its base `aaaaaaaaa` on the X (`wf_bench --linker`, `%s`). A round has both builds twice, a link's at four places of their code.\n\n"
-                         "evidence result speed buster-ld hello_pie-default within 0.9990 0.9900 1.0070\nevidence result speed buster-ld together within 1.0010 0.9980 1.0040\nevidence input links 90cf3d608e2b3d2e\n%s%sevidence program base buster-ldc+0 1111111111111111\nevidence end\n",
-                         one.identity, qft_revisions(base, head), evidence);
-    for (uint32_t i = 0; i < 5u; i += 1)
+    static const char* const linker_pads[] = { "p0", "p1", "p2", "p3" };
+    const bool linker = qp_is(kind, "linker");
+    const bool times = qp_is(kind, "times");
+    const bool cxx = qp_is(kind, "buster-cxx");
+    QftComparison one = { .directory = qp_text("%s/made/%u", qft_directory, salt) };
+    // The reader wants DIR/manifest and DIR/results.
+    char* const results = qp_text("%s/results", one.directory);
+    (void)qft_shell("mkdir -p '%s/raw'", results);
+    one.manifest = linker ? qp_text("hello_pie-one %s %s\n%064x  wf_bench\n%s", base, head, salt, qft_places("buster-ld", linker_pads, 4, salt))
+                 : times  ? qp_text("all %s %s\n%064x  wf_bench\n%064x  base.tar\n%064x  head.tar\n", base, head, salt, salt + 1u, salt + 2u)
+                          : qp_text("%s %s %s %s\n%064x  wf_bench\n%s", cxx ? "headers" : "sqlite3,shell", qp_is(kind, "buster-opt") ? "-O2" : "-", base, head, salt, qft_places("buster-cc", qf_pads, 8, salt));
+    qft_write(qp_text("%s/manifest", one.directory), one.manifest);
+    qft_write(qp_text("%s/machine", results), BUSTER_QF_MACHINE "\n");
+    char hash[65];
+    (void)perf_sha256(perf_literal(one.manifest), hash);
+    qc_format(one.identity, sizeof(one.identity), "%.16s", hash);
+    bool good = true;
+    if (linker)
     {
-        one.receipts = qp_text("%scomplete linker=%s inputs=90cf3d608e2b3d2e cell=hello_pie-default-%u rounds=%u\n", one.receipts, one.identity, i, 400u + i);
-    }
-    return one;
-}
-
-static QftComparison qft_times(const char* base, const char* head)
-{
-    QftComparison one = { .manifest = qp_text("release,develop,base,arena,import,lower %s %s\n%064x  wf_bench\n%064x  base.tar\n%064x  head.tar\n", base, head, 8, 9, 10), .receipts = qp_text("\n") };
-    qft_identify(&one);
-    one.report = qp_text("Builds of everything that ships, head `bbbbbbbbb` against its base `aaaaaaaaa` on the X (`wf_bench --build-times`, `%s`). Means of rounds of two builds each, with the 95%% interval.\n\n| Build | |\n| --- | --- |\n"
-                         "| Clean, Release | 24.05 | 24.10 | +0.27%% (-1.71 to +2.24) | 153.7 | 154.1 | +0.24%% (-0.11 to +0.58) | 15 | passes, wall time open |\n"
-                         "| Clean, Develop | 19.64 | 19.54 | -0.53%% (-1.45 to -0.39) | 80.5 | 79.5 | +1.29%% (+1.08 to +1.51) | 10 | **slower** |\n"
-                         "| A declaration in the shared header | 18.73 | 18.76 | +0.19%% (-0.22 to +0.60) | 46.3 | 46.3 | +0.09%% (-0.05 to +0.24) | 5 | passes |\n"
-                         "| A declaration beside the arena's | 4.67 | 4.30 | +0.81%% (+0.60 to +1.00) | 26.1 | 24.2 | +0.30%% (-7.39 to +0.40) | 15 | **undecided** |\n"
-                         "| A function of the linker | 3.90 | 3.62 | +0.63%% (-0.10 to +1.37) | 14.5 | 11.1 | +0.10%% (-0.10 to +0.64) | 15 | **undecided** |\n"
-                         "| A function of the C compiler | 18.59 | 18.61 | +0.10%% (-0.14 to +0.34) | 40.2 | 40.2 | +0.02%% (-0.11 to +0.14) | 5 | passes |\n"
-                         "evidence result times release open\nevidence result times develop slower\nevidence result times base within\nevidence result times arena undecided\nevidence result times import undecided\nevidence result times lower within\n"
-                         "evidence toolchain builds-on-the-9700X f6dd5c6aa12048f6\n%sevidence end\n",
-                         one.identity, qft_revisions(base, head));
-    static const uint32_t cells[] = { 30, 20, 5, 15, 15, 5 };
-    for (uint32_t i = 0; i < BUSTER_QP_COUNT(cells); i += 1)
-    {
-        const uint32_t parts = i < 2u ? 2u : 1u;
-        for (uint32_t k = 0; k < cells[i]; k += 1)
+        LinkerSettings settings = linker_settings(one.directory);
+        qft_write(qp_text("%s/raw/inputs", results), "90cf3d608e2b3d2e\n");
+        linker_take_inputs(&settings, results);
+        for (uint32_t attempt = 0; good && attempt < 5u; attempt += 1)
         {
-            one.receipts = qp_text("%scomplete times=%s tools=f6dd5c6aa12048f6 cell=%s-%u-%u\n", one.receipts, one.identity, qf_builds[i][0], k / parts, k % parts);
+            good = linker_test_samples(results, &settings, (LinkerCell){ .row = linker_test_row("hello_pie-one"), .attempt = attempt }, (LinkerTest){ .rounds = 200u, .head = speed == QFT_OVER ? 40u : 0u });
         }
     }
+    else if (times)
+    {
+        TimesSettings settings = times_settings(one.directory);
+        qft_write(qp_text("%s/raw/tools", results), "f6dd5c6aa12048f6\n");
+        times_take_tools(&settings, results);
+        for (uint32_t scenario = 0; good && scenario < BUSTER_TIMES_SCENARIOS; scenario += 1)
+        {
+            good = times_test_samples(results, &settings, scenario, 0u, 5u, (TimesTest){ .head = speed == QFT_OVER && scenario == 4u ? 3.0 : 0.25 });
+        }
+    }
+    else
+    {
+        const WfsSettings settings = wfs_settings(one.directory);
+        const WfsFault none = { 0 };
+        for (uint32_t i = 0; good && i < settings.corpus_count * BUSTER_WFS_PADS; i += 1)
+        {
+            WfsCell cell = { .pad = i / settings.corpus_count, .corpus = i % settings.corpus_count };
+            const bool over = cell.pad == 1u && cell.corpus == 0u;
+            good = wfs_test_samples(qp_text("%s/raw/%s.raw", results, wfs_name(&settings, cell)), BUSTER_WFS_COPIES, i == 0u ? 13 : BUSTER_WFS_ROUNDS, over ? 12u : cell.pad == 3u ? 3u : 0u, none, wfs_receipt(&settings, cell));
+            cell.again = true;
+            good = good && (!over || wfs_test_samples(qp_text("%s/raw/%s.raw", results, wfs_name(&settings, cell)), BUSTER_WFS_COPIES_AGAIN, BUSTER_WFS_ROUNDS, speed == QFT_OVER ? 20u : 4u, none, wfs_receipt(&settings, cell)));
+        }
+    }
+    if (!good)
+    {
+        qf_fatal("self-test: cannot write the samples of a comparison");
+    }
+    const QfReport asked = { .kind = linker ? "linker" : times ? "times" : "sweep" };
+    one.report = qp_text("%s\n\nCompared.\n%sevidence end\n", qf_read_again(&asked, one.directory), qft_revisions(base, head));
+    // As a record has it: the report and the samples beside each other.
+    qft_write(qp_text("%s/report.txt", one.directory), one.report);
+    (void)qft_shell("cd '%s' && mv results/machine results/raw . && rm -r results", one.directory);
     return one;
 }
 
@@ -281,36 +267,23 @@ static char* qft_without(const char* text, const char* line)
     return qft_instead(text, line, "");
 }
 
-// What is wrong with a comparison by its report, its manifest and its receipts together, or an empty text.
-static char* qft_wrong(const char* text, const char* manifest, const char* receipts)
-{
-    const char* const start = qf_next_report(text);
-    const QfReport report = qf_read_report(start != NULL ? start : "");
-    char* wrong = report.broken != NULL ? report.broken : qf_against_manifest(&report, manifest);
-    char* const missing = wrong == NULL ? qf_missing_receipt(&report, receipts) : NULL;
-    return wrong != NULL ? wrong : missing != NULL ? qp_text("lacks %s", missing) : qp_text("%s", "");
-}
-
 static void qft_reports(void)
 {
     static const char a[] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     static const char b[] = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    const QftComparison sweep = qft_sweep("buster-cc", a, b, "1.0040", 1);
-    const QftComparison slow = qft_sweep("buster-opt", a, b, "1.0101", 2);
-    const QftComparison linker = qft_linker(a, b);
-    const QftComparison times = qft_times(a, b);
+    const QftComparison sweep = qft_compare("buster-cc", a, b, QFT_LEVEL, 1);
+    const QftComparison slow = qft_compare("buster-opt", a, b, QFT_OVER, 2);
+    const QftComparison linker = qft_compare("linker", a, b, QFT_LEVEL, 3);
+    const QftComparison times = qft_compare("times", a, b, QFT_OVER, 4);
     const char* const id = sweep.identity;
-    char* const whole = qp_text("%s buster-cc finished 8 4 1 sqlite3,shell\nresult\t%s\tsqlite3\twithin\t1.0040\nresult\t%s\tshell\twithin\t1.0049\n", id, id, id);
-    const char* const t = times.identity;
-    char* build = qp_text("%s builds finished 1 2 0 " BUSTER_QP_TIMES "\n", t);
-    static const char* const builds[] = {
-        "release-wall\topen\t1.0224", "release-cpu\twithin\t1.0058", "develop-wall\twithin\t0.9961", "develop-cpu\tslower\t1.0151", "base-wall\twithin\t1.0060", "base-cpu\twithin\t1.0024",
-        // The table rounds an upper end just above 1% to 1.00, and the report still says that it's undecided.
-        "arena-wall\tundecided\t1.0100", "arena-cpu\twithin\t1.0040", "import-wall\tundecided\t1.0137", "import-cpu\twithin\t1.0064", "lower-wall\twithin\t1.0034", "lower-cpu\twithin\t1.0014",
-    };
-    for (uint32_t i = 0; i < BUSTER_QP_COUNT(builds); i += 1)
+    char* const whole = qp_text("%s buster-cc finished 8 4 1 sqlite3,shell\nresult\t%s\tsqlite3\twithin\t1.0040\nresult\t%s\tshell\twithin\t1.0030\n", id, id, id);
+    char* build = qp_text("%s builds finished 1 2 0 " BUSTER_QP_TIMES "\n", times.identity);
+    char* rest = qp_text("%s", BUSTER_QP_TIMES);
+    while (rest != NULL)
     {
-        build = qp_text("%sresult\t%s\t%s\n", build, t, builds[i]);
+        const char* const row = strsep(&rest, ",");
+        const bool worse = strncmp(row, "import-", 7u) == 0;
+        build = qp_text("%sresult\t%s\t%s\t%s\n", build, times.identity, row, worse ? "slower\t1.0300" : "within\t1.0025");
     }
     const struct
     {
@@ -321,8 +294,7 @@ static void qft_reports(void)
         { "a sweep", sweep.report, whole },
         { "a sweep without its end", qft_without(sweep.report, "evidence end\n"), qft_instead(whole, "finished", "unfinished") },
         { "one whose own control failed", qft_instead(sweep.report, "evidence end\n", "evidence void the control failed\n"), qft_instead(whole, "finished", "void") },
-        { "a sweep that is over", slow.report, qp_text("%s buster-opt finished 8 4 1 sqlite3,shell\nresult\t%s\tsqlite3\tover\t1.0101\nresult\t%s\tshell\twithin\t1.0049\n", slow.identity, slow.identity, slow.identity) },
-        { "a linker's comparison", linker.report, qp_text("%s buster-ld finished 4 2 0 hello_pie-default,together\nresult\t%s\thello_pie-default\twithin\t0.9990\nresult\t%s\ttogether\twithin\t1.0010\n", linker.identity, linker.identity, linker.identity) },
+        { "a sweep that is over", slow.report, qp_text("%s buster-opt finished 8 4 1 sqlite3,shell\nresult\t%s\tsqlite3\tover\t1.0198\nresult\t%s\tshell\twithin\t1.0030\n", slow.identity, slow.identity, slow.identity) },
         { "build times", times.report, build },
     };
     for (uint32_t i = 0; i < BUSTER_QP_COUNT(cases); i += 1)
@@ -332,10 +304,19 @@ static void qft_reports(void)
         qft_same(cases[i].what, qft_shown(&report), cases[i].wanted);
         qft_check(qp_is(report.base, a) && qp_is(report.head, b), "its two commits", cases[i].what);
     }
-    qft_same("a sweep with its manifest and receipts", qft_wrong(sweep.report, sweep.manifest, sweep.receipts), "");
-    qft_same("the optimizer's", qft_wrong(slow.report, slow.manifest, slow.receipts), "");
-    qft_same("the linker's", qft_wrong(linker.report, linker.manifest, linker.receipts), "");
-    qft_same("the builds'", qft_wrong(times.report, times.manifest, times.receipts), "");
+    const QfReport link = qf_read_report(qf_next_report(linker.report));
+    qft_check(link.broken == NULL && link.placements == 4u && link.copies == 2u && !link.fails && qp_is(link.rows, "hello_pie-one") && qp_is(link.program, "buster-ld"), "a linker's comparison", qft_shown(&link));
+    // The builds: an open wall time, one that is undecided although the table rounds it to the limit, and one by its interval alone.
+    char* const table = qp_text("Builds of everything (`wf_bench --build-times`, `%s`). Means of rounds of two builds each.\n"
+                                "| Clean, Release | 1 | 1 | +0.27%% (-1.71 to +2.24) | 1 | 1 | +0.24%% (-0.11 to +0.58) | 15 | passes, wall time open |\n"
+                                "| A declaration beside the arena's | 1 | 1 | +0.81%% (+0.60 to +1.00) | 1 | 1 | +0.30%% (-7.39 to +0.40) | 15 | **undecided** |\n"
+                                "| A function of the linker | 1 | 1 | +0.63%% (-0.10 to +1.37) | 1 | 1 | +1.29%% (+1.08 to +1.31) | 15 | **slower** |\n"
+                                "| A function of the C compiler | 1 | 1 | +0.63%% (-0.10 to +1.37) | 1 | 1 | +0.10%% (-0.10 to +0.64) | 15 | **undecided** |\n"
+                                "evidence result times release open\nevidence result times arena undecided\nevidence result times import slower\nevidence result times lower undecided\n%sevidence end\n",
+                                id, qft_revisions(a, b));
+    const QfReport open_times = qf_read_report(table);
+    qft_same("builds that aren't level", open_times.results,
+             qp_text("result\t%s\trelease-wall\topen\t1.0224\nresult\t%s\trelease-cpu\twithin\t1.0058\nresult\t%s\tarena-wall\tundecided\t1.0100\nresult\t%s\tarena-cpu\twithin\t1.0040\nresult\t%s\timport-wall\tslower\t1.0137\nresult\t%s\timport-cpu\tslower\t1.0131\nresult\t%s\tlower-wall\tundecided\t1.0137\nresult\t%s\tlower-cpu\twithin\t1.0064\n", id, id, id, id, id, id, id, id));
     const struct
     {
         const char* what;
@@ -345,59 +326,52 @@ static void qft_reports(void)
         { "no base", qft_without(sweep.report, qp_text("evidence base %s 1111111111111111111111111111111111111111\n", a)), "it lacks a commit" },
         { "two heads", qp_text("%sevidence head %s 1111111111111111111111111111111111111111\n", sweep.report, a), "it names no head, or two" },
         { "a short commit", qft_instead(sweep.report, qp_text("evidence head %s", b), "evidence head bbbbbbbbb"), "it names no head, or two" },
-        { "one row twice", qp_text("%sevidence result speed buster-cc shell within 1.0049\n", sweep.report), "its row shell has two results" },
+        { "one row twice", qp_text("%sevidence result speed buster-cc shell within 1.0030\n", sweep.report), "its row shell has two results" },
         { "rows of two programs", qp_text("%sevidence result speed buster-opt lua33 within 1.0\n", sweep.report), "it has results of two programs" },
-        { "a row that the table lacks", qp_text("%sevidence result speed buster-cc lua33 within 1.0\n", sweep.report), "its table says something else of lua33" },
         { "an unknown verdict", qft_instead(sweep.report, "sqlite3 within", "sqlite3 fine"), "its row sqlite3 has two results, or none" },
         { "no ratio", qft_instead(sweep.report, "sqlite3 within 1.0040", "sqlite3 within"), "its row sqlite3 has two results, or none" },
-        { "another ratio than the table's", qft_instead(sweep.report, "sqlite3 within 1.0040", "sqlite3 within 1.0030"), "its table says something else of sqlite3" },
-        { "a pass that the table doesn't show", qft_instead(slow.report, "sqlite3 over 1.0101", "sqlite3 within 1.0101"), "its table says something else of sqlite3" },
-        { "a slowest place that isn't", qft_instead(sweep.report, "| 1.0002 (17 rounds) |", "| 1.0060 (17 rounds) |"), "its table says something else of sqlite3" },
-        // What was over at first has to be timed again, and be in both tables.
-        { "a retest that lacks", qft_without(sweep.report, "| sqlite3 at p528 | 1.0040 | 1.0005 |\n"), "its table says something else of sqlite3" },
-        { "a retest that nobody owns up to", qft_instead(sweep.report, "1.0040 (first 1.0120)", "1.0120"), "its table says something else of sqlite3" },
-        { "a place that is over and wasn't timed again", qft_without(qft_instead(slow.report, "1.0101 (first 1.0120)", "1.0101"), "| sqlite3 at p528 | 1.0101 | 1.0005 |\n"), "its table says something else of sqlite3" },
-        { "a retest that the first table doesn't mark", qft_instead(sweep.report, "| sqlite3 at p528 |", "| shell at p0 | 1.0001 | 1.0 |\n| sqlite3 at p528 |"), "1 cells were over at first, and 2 were timed again" },
-        { "a retest of what wasn't over", qft_instead(sweep.report, "(first 1.0120)", "(first 1.0020)"), "its table says something else of sqlite3" },
-        { "a placement less", qft_without(qft_without(qft_without(sweep.report, "| p3696 "), "| 1.0005 (15 rounds) "), "| 1.0005 (15 rounds) "), "its table says something else of sqlite3" },
-        { "a placement twice", qft_instead(sweep.report, "| p528 |", "| p0 |"), "its table says something else of sqlite3" },
-        { "a placement of its own", qft_instead(sweep.report, "| p1584 |", "| p1648 |"), "its table says something else of sqlite3" },
-        { "one program for two placements", qft_instead(sweep.report, "evidence program head buster-cc+528 ", "evidence program head buster-cc+0 "), "it has two programs for head at 0" },
-        { "a program less", qft_without(sweep.report, qp_text("evidence program head buster-cc+528 %016x\n", 1009)), "it has no program for the head at p528" },
-        { "another program", qft_instead(sweep.report, qp_text("evidence program head buster-cc+528 %016x\n", 1009), "evidence program head buster-cc+528 0123456789abcdef\n"), "its manifest has another program at head/p528/" },
         { "an unknown program", qft_instead(qft_instead(sweep.report, "speed buster-cc sqlite3", "speed gcc sqlite3"), "speed buster-cc shell", "speed gcc shell"), "it has results of two programs, or of an unknown one" },
         { "no identity", qft_instead(sweep.report, id, ""), "its first line lacks its identity" },
         { "no copies", qft_instead(sweep.report, "4 fresh copies", "2 fresh copies"), "its first line lacks its identity or its copies" },
         { "an unknown build", qft_instead(times.report, "times lower within", "times upper within"), "it has an unknown build" },
         { "a build that the table lacks", qft_instead(times.report, "| A function of the C compiler |", "| Another function |"), "its table lacks the build lower" },
         { "a sweep's row among builds", qp_text("%sevidence result speed buster-cc shell within 1.0\n", times.report), "it has results of two programs, or of an unknown one" },
-        { "no toolchain", qft_without(times.report, "evidence toolchain builds-on-the-9700X f6dd5c6aa12048f6\n"), "it lacks a commit, its inputs" },
     };
     for (uint32_t i = 0; i < BUSTER_QP_COUNT(broken); i += 1)
     {
-        const char* const manifest = strstr(broken[i].text, "--build-times") != NULL ? times.manifest : strstr(broken[i].text, "`buster-opt`") != NULL ? slow.manifest : sweep.manifest;
-        char* const wrong = qft_wrong(broken[i].text, manifest, qp_text("%s%s%s", sweep.receipts, slow.receipts, times.receipts));
+        const char* const start = qf_next_report(broken[i].text);
+        const QfReport report = qf_read_report(start != NULL ? start : "");
+        const char* const wrong = report.broken != NULL ? report.broken : "";
         qft_check(strncmp(wrong, broken[i].wrong, strlen(broken[i].wrong)) == 0, qp_text("a report with %s", broken[i].what), wrong);
     }
-    // Each receipt by itself: without it the comparison isn't shown. So is one of another number of rounds, or of another comparison.
-    const QftComparison* const all[] = { &sweep, &linker, &times };
-    for (uint32_t i = 0; i < BUSTER_QP_COUNT(all); i += 1)
+    // The manifest against the report: its commits, corpora, flag, and one program of each side at each placement.
+    const QfReport level = qf_read_report(qf_next_report(sweep.report));
+    const QfReport links = qf_read_report(qf_next_report(linker.report));
+    const struct
     {
-        for (const char* at = all[i]->receipts + 1; *at != 0; at += strcspn(at, "\n") + 1u)
-        {
-            char* const line = qp_text("%.*s", (int)strcspn(at, "\n"), at);
-            char* const wrong = qft_wrong(all[i]->report, all[i]->manifest, qft_without(all[i]->receipts, qp_text("%s\n", line)));
-            qft_check(strncmp(wrong, "lacks complete ", 15u) == 0 && strncmp(line, wrong + 6, strlen(wrong + 6)) == 0, qp_text("without %s", line), wrong);
-        }
+        const char* what;
+        const QfReport* report;
+        const char* manifest;
+        const char* wrong;
+    } manifests[] = {
+        { "its own manifest", &level, sweep.manifest, "" },
+        { "the linker's own", &links, linker.manifest, "" },
+        { "no manifest", &level, NULL, "its manifest isn't in the record" },
+        { "another driver's flag", &level, qft_instead(sweep.manifest, "shell - ", "shell -O2 "), "its manifest is of other commits, corpora or flags" },
+        { "another head", &level, qft_instead(sweep.manifest, b, a), "its manifest is of other commits" },
+        { "another base", &level, qft_instead(sweep.manifest, a, b), "its manifest is of other commits" },
+        { "another head of the linker", &links, qft_instead(linker.manifest, b, a), "its manifest is of other commits" },
+        { "fewer corpora", &level, qft_instead(sweep.manifest, "sqlite3,shell", "sqlite3"), "its manifest is of other commits" },
+        { "a placement less", &level, qft_instead(sweep.manifest, "  head/p528/", "  head/p529/"), "its manifest hasn't one program at head/p528/" },
+        { "a placement twice", &level, qft_instead(sweep.manifest, "  head/p1056/", "  head/p528/"), "its manifest hasn't one program at head/p528/" },
+        { "a placement of the linker's less", &links, qft_instead(linker.manifest, "  base/p3/", "  base/p4/"), "its manifest hasn't one program at base/p3/" },
+        { "a program without its hash", &level, qft_instead(sweep.manifest, qp_text("%016x", 1009), "zzzzzzzzzzzzzzzz"), "its manifest hasn't one program at head/p528/" },
+    };
+    for (uint32_t i = 0; i < BUSTER_QP_COUNT(manifests); i += 1)
+    {
+        const char* const wrong = qf_against_manifest(manifests[i].report, manifests[i].manifest);
+        qft_check(manifests[i].wrong[0] == 0 ? wrong == NULL : wrong != NULL && strncmp(wrong, manifests[i].wrong, strlen(manifests[i].wrong)) == 0, qp_text("a manifest with %s", manifests[i].what), wrong != NULL ? wrong : "nothing is wrong");
     }
-    qft_check(qft_wrong(sweep.report, sweep.manifest, qft_instead(sweep.receipts, "p528-sqlite3-again copies=4", "p528-sqlite3-again copies=2"))[0] != 0, "a retest with the first one's copies", "copies=2");
-    qft_check(qft_wrong(sweep.report, sweep.manifest, qft_instead(sweep.receipts, "p0-shell copies=2 rounds=19", "p0-shell copies=2 rounds=15"))[0] != 0, "samples of other rounds", "rounds=15");
-    qft_check(qft_wrong(sweep.report, sweep.manifest, slow.receipts)[0] != 0, "another comparison's samples", "the optimizer's");
-    qft_check(strncmp(qft_wrong(sweep.report, NULL, sweep.receipts), "its manifest isn't", 18u) == 0, "no manifest", "NULL");
-    qft_check(strncmp(qft_wrong(sweep.report, slow.manifest, sweep.receipts), "its manifest is of other", 24u) == 0, "a manifest of another driver", slow.manifest);
-    qft_check(strncmp(qft_wrong(sweep.report, qft_instead(sweep.manifest, b, a), sweep.receipts), "its manifest is of other", 24u) == 0, "a manifest of another head", "head");
-    qft_check(strncmp(qft_wrong(linker.report, qft_instead(linker.manifest, b, a), linker.receipts), "its manifest is of other", 24u) == 0, "a manifest of another linker", "head");
-    qft_check(strncmp(qft_wrong(sweep.report, qft_instead(sweep.manifest, "sqlite3,shell", "sqlite3"), sweep.receipts), "its manifest is of other", 24u) == 0, "a manifest of fewer corpora", "corpora");
     // Two reports in one file: each ends where the next one's first line begins.
     char* const both = qp_text("# A record\n\n%s\nText\n\n%s", sweep.report, linker.report);
     const char* const first = qf_next_report(both);
@@ -526,7 +500,67 @@ static void qft_list(const char* path, const char* items)
 static char* qft_heads[BUSTER_QFT_PULLS];
 static char* qft_main;
 static char* qft_candidate;
-static QftComparison qft_filed[10]; // the comparisons in the records
+
+// The comparisons in the records, each in a directory of its own: what is done to it there, and what is said of it.
+typedef enum QftPlace QftPlace;
+enum QftPlace
+{
+    QFT_BESIDE, // its samples stand beside its report, which is in README.md too
+    QFT_PACKED, // they lie in an archive
+    QFT_REMOVED, // archive.sh has taken them off main and left their blobs' names
+    QFT_LINKER, // as `wf_bench` has fetched them: results.tgz, which also says whose they are
+    QFT_BUILDS,
+    QFT_FAILED, // it's over, and shown whole
+    QFT_LOST, // a sample less
+    QFT_NO_RETEST, // the retest's
+    QFT_FOREIGN, // a sample of another comparison in a sample's place
+    QFT_EDITED, // the report says a better number than the samples
+    QFT_OTHER_HOST,
+    QFT_NO_HOST,
+    QFT_RELABELED, // a comparison of another head, whose report has been given this one
+    QFT_BARE, // no manifest
+    QFT_ODD, // a manifest that `wf_bench` ends at
+    QFT_BROKEN, // a report that contradicts itself
+    QFT_FAILED_UNSHOWN, // it's over, and has no samples
+    QFT_UNFINISHED,
+    QFT_VOID,
+    QFT_OLDER, // of another head
+    QFT_UNLINKED, // in a record that nobody links to
+    QFT_PLACES,
+};
+
+static const struct
+{
+    const char* directory;
+    const char* kind;
+    const char* rows; // or NULL: it isn't written down
+    const char* state;
+    const char* note; // or NULL: nothing is said of it
+} qft_cases[QFT_PLACES] = {
+    [QFT_BESIDE] = { "beside", "buster-cc", "sqlite3,shell", "finished", NULL },
+    [QFT_PACKED] = { "packed", "buster-opt", "sqlite3,shell", "finished", NULL },
+    [QFT_REMOVED] = { "removed", "buster-cxx", "headers", "finished", NULL },
+    [QFT_LINKER] = { "linker", "linker", "hello_pie-one", "finished", NULL },
+    [QFT_BUILDS] = { "builds", "times", BUSTER_QP_TIMES, "finished", NULL },
+    [QFT_FAILED] = { "failed", "times", BUSTER_QP_TIMES, "finished", NULL },
+    [QFT_LOST] = { "lost", "buster-cc", NULL, NULL, "doesn't count: the record hasn't all of its samples" },
+    [QFT_NO_RETEST] = { "no_retest", "buster-cc", NULL, NULL, "doesn't count: the record hasn't all of its samples" },
+    [QFT_FOREIGN] = { "foreign", "buster-cc", NULL, NULL, "doesn't count: the record hasn't all of its samples" },
+    [QFT_EDITED] = { "edited", "buster-cc", NULL, NULL, "doesn't count: wf_bench reads something else from its samples" },
+    [QFT_OTHER_HOST] = { "other_host", "buster-cc", NULL, NULL, "doesn't count: its samples are another machine's" },
+    [QFT_NO_HOST] = { "no_host", "buster-cc", NULL, NULL, "doesn't count: no file `machine` beside its manifest says whose samples they are" },
+    [QFT_RELABELED] = { "relabeled", "buster-cc", NULL, NULL, "doesn't count: its manifest is of other commits, corpora or flags" },
+    [QFT_BARE] = { "bare", "buster-cc", NULL, NULL, "doesn't count: its manifest isn't in the record" },
+    [QFT_ODD] = { "odd", "linker", NULL, NULL, "doesn't count: the record hasn't all of its samples" },
+    [QFT_BROKEN] = { "broken", "buster-cc", NULL, NULL, "doesn't count: its row sqlite3 has two results, or none that is known" },
+    [QFT_FAILED_UNSHOWN] = { "failed_unshown", "times", BUSTER_QP_TIMES, "void", "counts only against it: the record hasn't all of its samples" },
+    [QFT_UNFINISHED] = { "unfinished", "times", BUSTER_QP_TIMES, "unfinished", NULL },
+    [QFT_VOID] = { "void", "times", BUSTER_QP_TIMES, "void", NULL },
+    [QFT_OLDER] = { "older", "buster-cc", NULL, NULL, NULL },
+    [QFT_UNLINKED] = { "../unlinked", "buster-cc", NULL, NULL, NULL },
+};
+
+static QftComparison qft_filed[QFT_PLACES];
 static char* qft_record; // the records' main
 static bool qft_links; // whether 11 links to its record, which costs a third of a second
 
@@ -699,24 +733,34 @@ static void qft_collected(void)
     qft_has_line("an entry", facts, qp_text("queued\t1\t14\t%s\t%s\t2026-12-29T10:30:00Z\trunning", qft_heads[4], qft_candidate));
     qft_has_line("a stack", facts, "depends\t12\t10\tstack");
     qft_lacks("a stack has one direction", facts, "depends\t10");
-    // Its samples stand beside the report, lie in an archive, or were taken off main with their blobs' names left.
-    static const char* const places[] = { "docs/measurements/lowering-11/README.md", "docs/measurements/lowering-11/opt/report.txt", "docs/measurements/lowering-11/cxx/report.txt" };
-    for (uint32_t i = 0; i < 3u; i += 1)
+    for (uint32_t i = 0; i < QFT_PLACES; i += 1)
     {
         const QftComparison* const one = &qft_filed[i];
-        qft_has_line("a comparison", facts, qp_text("comparison\t%s\t%s\t%s\t%s\tfinished\t8\t4\t1/1\t%s\t2026-12-29T11:00:00Z\t%s@%.10s", one->identity, i == 0u ? "buster-cc" : i == 1u ? "buster-opt" : "buster-cxx", cc, qft_main, i == 2u ? "headers" : "sqlite3,shell", places[i], qft_record));
-        qft_has_line("its row", facts, qp_text("result\t%s\t%s\twithin\t1.0040", one->identity, i == 2u ? "headers" : "sqlite3"));
+        const char* const program = qp_is(qft_cases[i].kind, "linker") ? "buster-ld" : qp_is(qft_cases[i].kind, "times") ? "builds" : qft_cases[i].kind;
+        const char* const path = i == QFT_BESIDE || i == QFT_BUILDS ? "docs/measurements/lowering-11/README.md" : qp_text("docs/measurements/lowering-11/%s/report.txt", qft_cases[i].directory);
+        const char* const shape = qp_is(program, "builds") ? "1\t2\t0/0" : qp_is(program, "buster-ld") ? "4\t2\t0/0" : "8\t4\t1/1";
+        // Those that fail are the builds of 12, which has nothing to do with them.
+        const char* const head = qp_is(program, "builds") ? qft_heads[2] : cc;
+        if (qft_cases[i].rows != NULL)
+        {
+            qft_has_line(qft_cases[i].directory, facts, qp_text("comparison\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t2026-12-29T11:00:00Z\t%s@%.10s", one->identity, program, head, qft_main, qft_cases[i].state, shape, qft_cases[i].rows, path, qft_record));
+        }
+        else
+        {
+            qft_lacks(qft_cases[i].directory, facts, qp_text("comparison\t%s", one->identity));
+        }
+        if (qft_cases[i].note != NULL)
+        {
+            qft_check(strstr(facts, qp_text("\n# %s has a report for %.10s that %s", path, head, qft_cases[i].note)) != NULL, qft_cases[i].directory, facts);
+        }
+        else
+        {
+            qft_lacks(qft_cases[i].directory, facts, qp_text("# %s has", path));
+        }
     }
-    qft_check(strstr(strstr(facts, qp_text("comparison\t%s", qft_filed[0].identity)) + 1, qp_text("comparison\t%s", qft_filed[0].identity)) == NULL, "a report in two files is one", facts);
-    qft_lacks("a record that nobody links to", facts, qft_filed[3].identity);
-    qft_lacks("a comparison of another head", facts, qft_filed[4].identity);
-    // What isn't shown whole doesn't count, and the note says why. One that is over counts against the head all the same.
-    qft_has_line("a comparison without a sample", facts, qp_text("# docs/measurements/lowering-11/lost/report.txt has a report for %.10s that doesn't count: no sample in the record ends with `complete sweep=%s cell=p0-shell copies=2 rounds=19`", cc, qft_filed[5].identity));
-    qft_has_line("a comparison without its manifest", facts, qp_text("# docs/measurements/lowering-11/bare.txt has a report for %.10s that doesn't count: its manifest isn't in the record", cc));
-    qft_lacks("a comparison that isn't whole", facts, qp_text("comparison\t%s", qft_filed[5].identity));
-    qft_has_line("a comparison that is over", facts, qp_text("result\t%s\tsqlite3\tover\t1.0200", qft_filed[7].identity));
-    qft_has_line("an unfinished comparison", facts, qp_text("comparison\t%s\tbuster-cxx\t%s\t%s\tunfinished\t8\t4\t1/1\theaders\t2026-12-29T11:00:00Z\tdocs/measurements/lowering-11/two.txt@%.10s", qft_filed[8].identity, cc, qft_main, qft_record));
-    qft_has_line("a comparison whose control failed", facts, qp_text("comparison\t%s\tbuster-cxx\t%s\t%s\tvoid\t8\t4\t1/1\theaders\t2026-12-29T11:00:00Z\tdocs/measurements/lowering-11/two.txt@%.10s", qft_filed[9].identity, cc, qft_main, qft_record));
+    qft_has_line("a corpus", facts, qp_text("result\t%s\tsqlite3\twithin\t1.0040", qft_filed[QFT_BESIDE].identity));
+    qft_has_line("a slower build", facts, qp_text("result\t%s\timport-cpu\tslower\t1.0300", qft_filed[QFT_FAILED].identity));
+    qft_check(strstr(strstr(facts, qp_text("comparison\t%s", qft_filed[QFT_BESIDE].identity)) + 1, qp_text("comparison\t%s", qft_filed[QFT_BESIDE].identity)) == NULL, "a report in two files is one", facts);
     char* const plan = qft_plan(facts);
     qft_check(strstr(plan, "\nadmit\t1\t10\t") != NULL && strstr(plan, "\nadmit\t2\t11\t") != NULL && strstr(plan, "\nwait\t12\t") != NULL && strstr(plan, "\nrefused\t13\t") != NULL && strstr(plan, "\nkeep\t1\t14\t") != NULL, "the planner takes them", plan);
     // The same facts without the manager's word let nobody in, and say what it could confirm.
@@ -1022,9 +1066,9 @@ static void qft_said(void)
     qft_lacks("none for what stays", narrower, qp_text("measure\t11\t%s\tbuster-cc", head));
     // An older comparison counts by the word that both programs are the same.
     const char* const hash = qp_text("%064x", 7);
-    const QftComparison* const older = &qft_filed[4];
+    const QftComparison* const older = &qft_filed[QFT_OLDER];
     qft_say(qp_text("same\t11\t%s\tbuster-cc\t%s\t%s\t%s\t%s\t%s\n", head, older->identity, hash, hash, hash, hash));
-    qft_has_line("the comparison that is named", qft_collect("a word about the same programs", "", 0), qp_text("comparison\t%s\tbuster-cc\t%s\t%s\tfinished\t8\t4\t1/1\tsqlite3,shell\t2026-12-29T11:00:00Z\tdocs/measurements/lowering-11/older/report.txt@%.10s", older->identity, qft_main, qft_heads[0], qft_record));
+    qft_has_line("the comparison that is named", qft_collect("a word about the same programs", "", 0), qp_text("comparison\t%s\tbuster-cc\t%s\t%s\tfinished\t8\t4\t1/1\tsqlite3,shell\t2026-12-29T11:00:00Z\tdocs/measurements/lowering-11/older/report.txt@%.10s", older->identity, qft_main, qft_heads[3], qft_record));
     // The runtime of what the optimizer compiles has no report of `wf_bench`, so it's the only comparison that somebody can write down.
     char* const runtime = qp_text("comparison\t0123456789abcdef\truntime\t%s\t%s\tfinished\t3\t25\t0/0\tradbin\t" BUSTER_QFT_NOW "\trecord\nresult\t0123456789abcdef\tradbin\twithin\t1.0\n", head, qft_main);
     qft_say(runtime);
@@ -1084,7 +1128,7 @@ static void qft_sources(const char* root)
     {
         qft_check(strstr(times, qp_text("\n    { \"%s\", \"%s\", ", qf_builds[i][0], qf_builds[i][1])) != NULL, "a build has this title", qf_builds[i][1]);
     }
-    static const char* const texts[] = { "(`wf_bench --sweep`, `%s`)", "%d fresh copies a build", " (first %.4f)", "\\nTimed again with twice the copies:\\n\\n", "| %s at p%s | " };
+    static const char* const texts[] = { "(`wf_bench --sweep`, `%s`)", "%d fresh copies a build", " (first %.4f)" };
     for (uint32_t i = 0; i < BUSTER_QP_COUNT(texts); i += 1)
     {
         qft_check(strstr(sweep, texts[i]) != NULL, "a sweep's report has this text", texts[i]);
@@ -1113,7 +1157,6 @@ static int qft_self_test(const char* root)
     qft_verdicts();
     qft_names();
     qft_logs();
-    qft_reports();
     const char* const parent = getenv("TMPDIR");
     qft_directory = qp_text("%s/queue-facts-test.XXXXXX", parent != NULL && parent[0] != 0 ? parent : "/tmp");
     if (mkdtemp(qft_directory) == NULL)
@@ -1149,6 +1192,7 @@ static int qft_self_test(const char* root)
     {
         qf_fatal("self-test: no checkout");
     }
+    qft_reports();
     qft_repository();
     qft_changes();
     // Main has 9 behind the start. 13 is from before that and changes the same line.
@@ -1170,42 +1214,45 @@ static int qft_self_test(const char* root)
         qft_heads[i] = qft_shell("git rev-parse HEAD");
     }
     qft_candidate = qft_shell("t=$(git merge-tree --write-tree main refs/pull/14/head); c=$(git commit-tree $t -p main -p refs/pull/14/head -m 'Merge 14'); git push -q origin $c:refs/heads/gh-readonly-queue/main/pr-14-%s; echo $c", qft_main);
-    // The records: what 11 links to, and one that nobody links to.
-    const char* const heads[] = { qft_heads[1], qft_heads[1], qft_heads[1], qft_heads[1], qft_main, qft_heads[1], qft_heads[1], qft_heads[2], qft_heads[1], qft_heads[1] };
-    static const char* const programs[] = { "buster-cc", "buster-opt", "buster-cxx", "buster-cc", "buster-cc", "buster-opt", "buster-cc", "buster-cc", "buster-cxx", "buster-cxx" };
-    static const char* const homes[] = { "cc", "opt", "cxx", "../unlinked", "older", "lost", NULL, NULL, NULL, NULL };
+    // The records: what 11 links to, and one that nobody links to. Each comparison lies there as its case has it.
     (void)qft_shell("git clone -q \"$QF/records.git\" \"$QF/filed\" 2> /dev/null; mkdir -p \"$QF/filed/docs/measurements/lowering-11\"");
-    for (uint32_t i = 0; i < BUSTER_QP_COUNT(qft_filed); i += 1)
+    char* const record = qp_text("%s/filed/docs/measurements/lowering-11", qft_directory);
+    for (uint32_t i = 0; i < QFT_PLACES; i += 1)
     {
-        qft_filed[i] = qft_sweep(programs[i], i == 4u ? qft_heads[0] : qft_main, heads[i], i == 7u ? "1.0200" : "1.0040", 20u + i);
-        if (homes[i] != NULL)
+        const bool builds = qp_is(qft_cases[i].kind, "times");
+        const char* const head = builds ? qft_heads[2] : i == QFT_RELABELED ? qft_heads[3] : i == QFT_OLDER ? qft_main : qft_heads[1];
+        const QftSpeed speed = i == QFT_FAILED || i == QFT_FAILED_UNSHOWN || i == QFT_UNLINKED ? QFT_OVER : QFT_LEVEL;
+        qft_filed[i] = qft_compare(qft_cases[i].kind, i == QFT_OLDER ? qft_heads[3] : qft_main, head, speed, 20u + 10u * i);
+        const char* const home = qp_text("%s/%s", record, qft_cases[i].directory);
+        (void)qft_shell("cp -r '%s' '%s'", qft_filed[i].directory, home);
+        const char* const report = qft_filed[i].report;
+        const char* const changed = i == QFT_EDITED ? qft_instead(qft_instead(report, "1.0040 (first", "1.0010 (first"), "sqlite3 within 1.0040", "sqlite3 within 1.0030")
+                                  : i == QFT_RELABELED ? qft_instead(report, qp_text("evidence head %s", qft_heads[3]), qp_text("evidence head %s", qft_heads[1]))
+                                  : i == QFT_BROKEN ? qft_instead(report, "sqlite3 within", "sqlite3 fine")
+                                  : i == QFT_UNFINISHED ? qft_without(report, "evidence end\n")
+                                  : i == QFT_VOID ? qft_instead(report, "evidence end\n", "evidence void it isn't level\n") : report;
+        qft_write(qp_text("%s/report.txt", home), changed);
+        if (i == QFT_ODD)
         {
-            // As wf_bench leaves it: a report, its manifest, and a file of samples for each cell, which ends with its receipt.
-            char* const home = qp_text("%s/filed/docs/measurements/lowering-11/%s", qft_directory, homes[i]);
-            (void)qft_shell("mkdir -p '%s/raw'", home);
-            qft_write(qp_text("%s/report.txt", home), qft_filed[i].report);
-            qft_write(qp_text("%s/manifest", home), qft_filed[i].manifest);
-            for (const char* at = qft_filed[i].receipts + 1; *at != 0; at += strcspn(at, "\n") + 1u)
-            {
-                const char* const cell = strstr(at, "cell=") + 5;
-                qft_write(qp_text("%s/raw/%.*s.raw", home, (int)strcspn(cell, " "), cell), qp_text("sample round=1 slot=0\nsample round=1 slot=1\n%.*s\n", (int)strcspn(at, "\n"), at));
-            }
+            // A name that `wf_bench` doesn't know ends it. Only the process that reads this comparison may end.
+            char* const manifest = qft_instead(qft_filed[i].manifest, "hello_pie-one", "helo_pie-one");
+            char hash[65];
+            (void)perf_sha256(perf_literal(manifest), hash);
+            qft_write(qp_text("%s/manifest", home), manifest);
+            qft_write(qp_text("%s/report.txt", home), qft_instead(report, qft_filed[i].identity, qp_text("%.16s", hash)));
         }
     }
-    char* const record = qp_text("%s/filed/docs/measurements/lowering-11", qft_directory);
-    qft_write(qp_text("%s/README.md", record), qp_text("# The lowering\n\n%s\n\nThat was it.\n", qft_filed[0].report));
-    qft_write(qp_text("%s/bare.txt", record), qft_filed[6].report);
-    qft_write(qp_text("%s/over.txt", record), qft_filed[7].report);
-    qft_write(qp_text("%s/two.txt", record), qp_text("%s\n%s", qft_without(qft_filed[8].report, "evidence end\n"), qft_instead(qft_filed[9].report, "evidence end\n", "evidence void it isn't level\n")));
-    // One's samples lie in an archive. Another's were on main once, and archive.sh has taken them off and left the names of their blobs.
-    (void)qft_shell("cd '%s'; rm lost/raw/p0-shell.raw; tar -cJf opt/raw.tar.xz -C opt raw; rm -r opt/raw; cp cc/report.txt report.log; ln -s ../unlinked/report.txt link.txt; git add -A .. ; git commit -qm records; "
-                    "for f in cxx/raw/*; do printf '%%s\\t%%s\\t%%s\\t%%s\\n' \"$f\" 1 \"$(git rev-parse \"HEAD:./$f\")\" \"$(git rev-parse HEAD)\"; done > ../list; { echo '# Files moved off main'; cat ../list; } > ARCHIVED.tsv; rm ../list; git rm -qr cxx/raw; git add -A ..; "
-                    "git commit -qm archive; git push -q origin HEAD:main", record);
+    qft_write(qp_text("%s/README.md", record), qp_text("# The lowering\n\n%s\n\nThe builds:\n\n%s\n\nThat was it.\n", qft_filed[QFT_BESIDE].report, qft_filed[QFT_BUILDS].report));
+    (void)qft_shell("cd '%s'; rm lost/raw/p0-shell.raw no_retest/raw/*-again.raw no_host/machine bare/manifest failed_unshown/raw/import-2-0.raw; cp beside/raw/p0-shell.raw foreign/raw/p0-shell.raw; "
+                    "echo 'AMD EPYC 9V74 80-Core Processor' > other_host/machine; tar -cJf packed/raw.tar.xz -C packed raw; rm -r packed/raw; tar -czf linker/results.tgz -C linker raw machine; rm -r linker/raw linker/machine; "
+                    "cp beside/report.txt report.log; ln -s ../unlinked/report.txt link.txt; git add -A ..; git commit -qm records; "
+                    "{ echo '# Files moved off main'; for f in removed/raw/*; do printf '%%s\\t%%s\\t%%s\\t%%s\\n' \"$f\" 1 \"$(git rev-parse \"HEAD:./$f\")\" \"$(git rev-parse HEAD)\"; done; } > \"$QF/list\"; mv \"$QF/list\" ARCHIVED.tsv; "
+                    "git rm -qr removed/raw; git add -A ..; git commit -qm archive; git push -q origin HEAD:main", record);
     qft_record = qft_shell("git -C \"$QF/filed\" rev-parse HEAD");
-    static const char* const published[] = { "README.md", "cc/report.txt", "opt/report.txt", "cxx/report.txt", "older/report.txt", "over.txt", "two.txt" };
-    for (uint32_t i = 0; i < BUSTER_QP_COUNT(published); i += 1)
+    for (uint32_t i = 0; i <= QFT_PLACES; i += 1)
     {
-        qft_answer(qp_text("repos/buster14a/buster-performance/commits?sha=%s&path=docs/measurements/lowering-11/%s&per_page=1&page=1", qft_record, published[i]), "[{\"commit\": {\"committer\": {\"date\": \"2026-12-29T11:00:00Z\"}}}]");
+        const char* const path = i == QFT_PLACES ? "README.md" : qp_text("%s/report.txt", qft_cases[i].directory);
+        qft_answer(qp_text("repos/buster14a/buster-performance/commits?sha=%s&path=docs/measurements/lowering-11/%s&per_page=1&page=1", qft_record, path), "[{\"commit\": {\"committer\": {\"date\": \"2026-12-29T11:00:00Z\"}}}]");
     }
     qft_links = true;
     qft_collected();
