@@ -116,3 +116,25 @@ int pp_order_names(int pp_n_a, int pp_n_c)
 #undef pp_n_b
 #undef pp_n_c
 }
+
+// An argument that ends with the name of the macro that it comes from, behind a `##`: nothing replaces that name again.
+#define PP_O_JOIN_(x, y) x##y
+#define PP_O_JOIN(x, y) PP_O_JOIN_(x, y)
+#define PP_O_TEXT_(x) #x
+#define PP_O_TEXT(x) PP_O_TEXT_(x)
+#define pp_o_own one pp_o_own
+#define pp_o_ends(x) x pp_o_ends
+const char pp_order_own[] = PP_O_TEXT(PP_O_JOIN(pp_o_own, pp_o_own) / PP_O_JOIN(to, pp_o_own) / PP_O_JOIN(to, pp_o_ends(2)) (3) / PP_O_JOIN(pp_o_own, ));
+
+// __LINE__ through an argument's macro, in front of an #if that asks for its own line first.
+#define PP_O_LINE __LINE__
+#define PP_O_EACH(m) m(1) + m(2)
+#define PP_O_WITH(x) x * PP_O_LINE
+#line 100
+const int pp_order_far[] = { PP_O_EACH(PP_O_WITH),
+    PP_O_EACH(PP_O_WITH) };
+
+
+#if PP_O_LINE != 104
+#error "the line of an #if"
+#endif

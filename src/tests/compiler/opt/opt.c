@@ -575,18 +575,37 @@ static bool test_opt1_fnptr_sigs(void)
     return ok;
 }
 
-// A function definition's section attribute (#5572): wavefront keeps functions in .text, so the compile fails
-// naming the attribute instead of dropping the placement.
+// A function definition's section attribute (#5792): emits the function in its own executable section with an FDE.
 static bool test_opt1_fn_section_refused(void)
 {
     bool ok = true;
-    const char* const src = "void sec_fn(void) __attribute__((section(\".text.custom\"))) {}\n";
+    const char* const src = "int sec_fn(int x) __attribute__((section(\".text.custom\"))) { return x + 1; }\n";
     const WfOptCfg cfg = wf_opt_test_default_cfg();
-    if (wf_opt_test_compile_mem(src, &cfg, 0u) || t_eng.fail_reason == NULL ||
-        strstr(t_eng.fail_reason, "section attribute on a function") == NULL)
+    if (!wf_opt_test_compile_mem(src, &cfg, 0u))
     {
-        fprintf(stderr, "FAIL [fn_section]: a function's section attribute was not refused\n");
+        fprintf(stderr, "FAIL [fn_section]: a function's section attribute failed: %s\n", t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
         ok = false;
+    }
+    else
+    {
+        const uint8_t* const elf = t_eng.elf_out;
+        const Elf64_Ehdr* const eh = (const Elf64_Ehdr*)elf;
+        const Elf64_Shdr* const sh = (const Elf64_Shdr*)(elf + eh->e_shoff);
+        const char* const shstr = (const char*)(elf + sh[eh->e_shstrndx].sh_offset);
+        bool found = false;
+        for (uint16_t i = 0u; i < eh->e_shnum; i += 1u)
+        {
+            if (strcmp(shstr + sh[i].sh_name, ".text.custom") == 0 && sh[i].sh_type == SHT_PROGBITS &&
+                (sh[i].sh_flags & (SHF_ALLOC | SHF_EXECINSTR)) == (SHF_ALLOC | SHF_EXECINSTR) && sh[i].sh_size != 0u)
+            {
+                found = true;
+            }
+        }
+        if (!found)
+        {
+            fprintf(stderr, "FAIL [fn_section]: .text.custom AX section not emitted\n");
+            ok = false;
+        }
     }
     return ok;
 }

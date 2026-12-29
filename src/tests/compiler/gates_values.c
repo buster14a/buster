@@ -529,6 +529,8 @@ static const WfVlUnit wf_vl_units[] = {
     { "array_param", true },
     { "array_typedef_ptr", false },
     { "asm_atomics", true },
+    { "asm_lea", true },
+    { "asm_multi", true },
     { "assign_operand", true },
     { "attr_cleanup", true },
     { "attr_front", true },
@@ -681,6 +683,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "paren_str", true },
     { "pointee_addr", true },
     { "pp_grow", true },
+    { "pp_made_names", true },
     { "pp_open_call", true },
     { "pp_order", true },
     { "pp_runs", true },
@@ -3222,6 +3225,45 @@ static const WfVlRow wf_vl_asm[] = {
     { "int f(int x) { __asm__(\"\" : : \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x)); return x; }", "''", false },
 };
 
+// Malformed or unsupported LEA extended asm forms (#6802) that must stay diagnosed.
+static const WfVlRow wf_vl_asm_lea_invalid[] = {
+    { "unsigned long f(unsigned long b, unsigned long i) { unsigned long r; __asm__(\"leaq (%[b],%[i],3), %[r]\" : [r] \"=r\"(r) : [b] \"r\"(b), [i] \"r\"(i)); return r; }", "leaq (%[b],%[i],3), %[r]", false },
+    { "unsigned long f(unsigned long b, unsigned i) { unsigned long r; __asm__(\"leaq 4(%[b],%[i],2), %[r]\" : [r] \"=r\"(r) : [b] \"r\"(b), [i] \"r\"(i)); return r; }", "leaq 4(%[b],%[i],2), %[r]", false },
+    { "unsigned long f(unsigned long b) { unsigned long r; __asm__(\"leaq 0x80000000(%[b]), %[r]\" : [r] \"=r\"(r) : [b] \"r\"(b)); return r; }", "leaq 0x80000000(%[b]), %[r]", false },
+    { "unsigned long f(unsigned long b) { unsigned long r; __asm__(\"leaq %[b], %[r]\" : [r] \"=r\"(r) : [b] \"r\"(b)); return r; }", "leaq %[b], %[r]", false },
+    { "unsigned long f(unsigned long b) { unsigned long r; __asm__(\"leaq (%[b]), %[r]\" : [r] \"=r\"(r) : [b] \"r\"(b) : \"bogus\"); return r; }", "leaq (%[b]), %[r]", false },
+    { "unsigned long f(unsigned long b) { unsigned long r; __asm__(\"leaq (%[b]), %[r]\" : [r] \"=&a\"(r) : [b] \"r\"(b) : \"rax\"); return r; }", "leaq (%[b]), %[r]", false },
+    { "unsigned long f(unsigned long b) { unsigned long r; __asm__(\"leaq (%[b]), %[b]\" : [b] \"=r\"(r) : [b] \"r\"(b)); return r; }", "leaq (%[b]), %[b]", false },
+    { "unsigned long f(unsigned long b) { unsigned long r; __asm__(\"leab (%[b]), %b[r]\" : [r] \"=q\"(r) : [b] \"r\"(b)); return r; }", "leab (%[b]), %b[r]", false },
+    { "unsigned long f(const unsigned long b) { __asm__(\"leaq 8(%[b]), %[b]\" : [b] \"+r\"(b)); return b; }", "leaq 8(%[b]), %[b]", false },
+    { "unsigned long f(unsigned long b) { unsigned long r; __asm__(\"leaq (%[b]), %[r]\" : [r] \"=m\"(r) : [b] \"r\"(b)); return r; }", "leaq (%[b]), %[r]", false },
+};
+
+// Malformed or unsupported multi-instruction extended asm forms (#6803) that must stay diagnosed.
+static const WfVlRow wf_vl_asm_multi_invalid[] = {
+    { "unsigned f(unsigned a, unsigned b) { unsigned r; __asm__(\"movl %1, %0 subl %2, %0\" : \"=&r\"(r) : \"r\"(a), \"r\"(b) : \"cc\"); return r; }", "movl %1, %0 subl %2, %0", false },
+    { "unsigned f(unsigned a, unsigned b) { unsigned r; __asm__(\"movl %1, %0; subl %2, %0\" : \"=&a\"(r) : \"r\"(a), \"r\"(b) : \"rax\", \"cc\"); return r; }", "movl %1, %0; subl %2, %0", false },
+    { "unsigned f(unsigned a, unsigned b) { unsigned r; __asm__(\"movl %1, %0; subl %2, %0\" : \"=&r\"(r) : \"r\"(a), \"r\"(b) : \"bogus\"); return r; }", "movl %1, %0; subl %2, %0", false },
+    { "void f(unsigned *p, unsigned *q) { __asm__(\"movl %1, %0; addl %1, %0\" : \"+m\"(*p) : \"m\"(*q) : \"cc\"); }", "movl %1, %0; addl %1, %0", false },
+    { "unsigned f(unsigned a) { unsigned r; __asm__(\"movl %1, %0; shll $256, %0\" : \"=&r\"(r) : \"r\"(a) : \"cc\"); return r; }", "movl %1, %0; shll $256, %0", false },
+    { "unsigned long f(unsigned long a) { unsigned long r; __asm__(\"movq %1, %0; addq $0x80000000, %0\" : \"=&r\"(r) : \"r\"(a) : \"cc\"); return r; }", "movq %1, %0; addq $0x80000000, %0", false },
+    { "unsigned f(unsigned a) { unsigned r; int c; __asm__(\"movl %2, %0; subl $1, %0\" : \"=&r\"(r), \"=@ccpe\"(c) : \"r\"(a)); return r + c; }", "movl %2, %0; subl $1, %0", false },
+    { "unsigned f(unsigned a) { unsigned r; __asm__(\"movl %1, %0; addl $1, %0\" : \"=&r\"(r) : \"m\"(a + 1) : \"cc\"); return r; }", "movl %1, %0; addl $1, %0", false },
+    { "void f(unsigned *p) { __asm__(\"mov $7, %0; add $1, %0\" : \"=m\"(*p) : : \"cc\"); }", "mov $7, %0; add $1, %0", false },
+};
+
+// Out-of-scope or gcc-rejected early-clobber/multi-instruction forms that buster must refuse (clang accepts some).
+static const WfVlRow wf_vl_asm_multi_refused[] = {
+    { "unsigned f(unsigned a, unsigned b) { unsigned r; __asm__(\"movl %1, %0; subl %2, %0\" : \"=&a\"(r) : \"a\"(a), \"r\"(b) : \"cc\"); return r; }", "movl %1, %0; subl %2, %0", false },
+    { "unsigned f(unsigned a, unsigned b) { unsigned r; __asm__(\"movl %1, %0; subl %2, %0\" : \"=&r\"(r) : \"r\"(a), \"r\"(b) : \"rsp\", \"cc\"); return r; }", "movl %1, %0; subl %2, %0", false },
+    { "unsigned f(unsigned a, unsigned b) { unsigned r; __asm__(\"movl %1, %0; subl %2, %0\" : \"=&r\"(r) : \"r\"(a), \"r\"(b) : \"rbp\", \"cc\"); return r; }", "movl %1, %0; subl %2, %0", false },
+    { "unsigned f(unsigned a, unsigned b) { unsigned r; __asm__(\"addl %1, %0; subl %2, %0\" : \"=&r\"(r) : \"r\"(a), \"r\"(b) : \"cc\"); return r; }", "addl %1, %0; subl %2, %0", false },
+    { "unsigned f(unsigned a, unsigned b) { unsigned r; int c; __asm__(\"movl %2, %0; leal (%0,%3,2), %0\" : \"=&r\"(r), \"=@ccc\"(c) : \"r\"(a), \"r\"(b)); return r + c; }", "movl %2, %0; leal (%0,%3,2), %0", false },
+    { "unsigned f(unsigned a, unsigned b) { unsigned r; __asm__(\"movl %1, %0; subl %%ebx, %0\" : \"=&r\"(r) : \"r\"(a), \"r\"(b) : \"cc\"); return r; }", "movl %1, %0; subl %%ebx, %0", false },
+    { "unsigned f(_Atomic unsigned *ap) { unsigned r; __asm__(\"movl %1, %0; addl $1, %0\" : \"=&r\"(r) : \"m\"(*ap) : \"cc\"); return r; }", "movl %1, %0; addl $1, %0", false },
+    { "void f(_Atomic unsigned *ap, unsigned a) { __asm__(\"movl %1, %0; addl $1, %0\" : \"=m\"(*ap) : \"r\"(a) : \"cc\"); }", "movl %1, %0; addl $1, %0", false },
+};
+
 // A register that the whole unit gives a variable (#5901), and labels of file-scope objects without `register`.
 static const WfVlRow wf_vl_file_register[] = {
     { "register unsigned long sp __asm__(\"rsp\"); unsigned long f(void) { return sp; }", "'sp'", false },
@@ -3396,9 +3438,9 @@ static const WfVlRow wf_vl_align[] = {
     { "int g __attribute__((aligned(8192))) = 1;", "requested alignment above 4096 is not supported", false },
     { "static _Alignas(8192) char b[4]; char *f(void) { return b; }", "requested alignment above 4096 is not supported", false },
     { "struct S { char c; _Alignas(8192) char d; }; int f(void) { return (int)sizeof(struct S); }", "requested alignment above 4096 is not supported", false },
-    { "int f(int n, ...) { _Alignas(32) char b[4]; b[0] = (char)n; return b[0]; }", "a local aligned above 16 bytes in a variadic function is not supported", false },
-    { "struct __attribute__((aligned(64))) L { int v; }; int f(int n, ...) { struct L l = { n }; return l.v; }", "a local aligned above 16 bytes in a variadic function is not supported", false },
-    { "struct B { long v[13]; }; long f(struct B s) { _Alignas(32) char b[4]; b[0] = 1; return s.v[12] + b[0]; }", "over 96 bytes of stack arguments is not supported", false },
+    { "int f(int n, ...) { _Alignas(32) char b[4]; b[0] = (char)n; return b[0]; }", NULL, true },
+    { "struct __attribute__((aligned(64))) L { int v; }; int f(int n, ...) { struct L l = { n }; return l.v; }", NULL, true },
+    { "struct B { long v[13]; }; long f(struct B s) { _Alignas(32) char b[4]; b[0] = 1; return s.v[12] + b[0]; }", NULL, true },
 };
 
 static const WfVlRow wf_vl_align_invalid[] = {
@@ -3774,6 +3816,9 @@ static const WfVlGroup wf_vl_groups[] = {
     // held to the same rule (#5856): these forms used to compile to nothing. gcc refuses some of them or gives another
     // value for the rest.
     { "asm", BUSTER_WF_VL_ROWS(wf_vl_asm), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "unsupported inline assembly" },
+    { "asm lea invalid", BUSTER_WF_VL_ROWS(wf_vl_asm_lea_invalid), .clang = WF_VL_CLANG_AGREES, .pattern = "unsupported inline assembly" },
+    { "asm multi invalid", BUSTER_WF_VL_ROWS(wf_vl_asm_multi_invalid), .clang = WF_VL_CLANG_AGREES, .pattern = "unsupported inline assembly" },
+    { "asm multi refused", BUSTER_WF_VL_ROWS(wf_vl_asm_multi_refused), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "unsupported inline assembly" },
     { "file-scope register", BUSTER_WF_VL_ROWS(wf_vl_file_register), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "is a register variable at file scope", .defines = "f:T" },
     { "register variable scope", BUSTER_WF_VL_ROWS(wf_vl_register_scope), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "unsupported inline assembly", .defines = "f:T" },
     { "local label", BUSTER_WF_VL_ROWS(wf_vl_local_label), .clang = WF_VL_CLANG_ACCEPTS, .defines = "f:T x:D" },

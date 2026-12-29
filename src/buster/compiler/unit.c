@@ -699,22 +699,13 @@ static void wf_engine_destroy(WfEngine* eng)
     eng->ro_str.map_bytes = 0u;
     eng->ro_str.ht_mapped = false;
     eng->ro_str.use_ht = false;
-    if (eng->init_stack != NULL)
-    {
-        if (!eng->static_front)
-        {
-            (void)munmap(eng->init_stack, sizeof(WfInitStack));
-        }
-        eng->init_stack = NULL;
-        eng->ginit_top = 0u;
-        eng->init_frame_top = 0u;
-    }
     if (eng->always_inline != NULL)
     {
         (void)munmap(eng->always_inline, sizeof(WfAlwaysInline));
         eng->always_inline = NULL;
     }
     eng->inl_defs = NULL;
+    eng->inl_names = NULL;
     eng->inl_param_ids = NULL;
     eng->inl_param_types = NULL;
     eng->inl_data = NULL;
@@ -1533,10 +1524,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     const uint32_t src_start = wf_source_bom_len(eng->src_arena, eng->src_len);
     eng->cur_src_start = src_start;
     eng->cur_src_end = (uint32_t)eng->src_len;
-    eng->cur_cr_done = false;
+    eng->cur_cr_end = 0u;
     eng->inc_stack[0].src_start = src_start;
     eng->inc_stack[0].src_end = (uint32_t)eng->src_len;
-    eng->inc_stack[0].cr_done = 0u;
+    eng->inc_stack[0].cr_end = 0u;
     eng->inc_stack[0].saved_pos = src_start;
     eng->inc_stack[0].line_off = src_start;
     eng->inc_stack[0].line_num = 1;
@@ -1798,13 +1789,13 @@ static void wf_init_src_frame_0(WfEngine* eng, const char* path, uint64_t sz)
 #endif
     eng->cur_src_start = start;
     eng->cur_src_end = (uint32_t)sz;
-    eng->cur_cr_done = BUSTER_WF_CXX ? true : false;
+    eng->cur_cr_end = BUSTER_WF_CXX ? BUSTER_WF_CR_DONE : 0u;
     eng->inc_depth = 0u;
     const uint32_t plen = (uint32_t)strlen(path);
     const uint32_t poff = wf_src_arena_copy_str_cold(eng, (const uint8_t*)path, plen);
     WfIncFrame* const f0 = &eng->inc_stack[0];
     memset(f0, 0, sizeof(*f0));
-    f0->cr_done = eng->cur_cr_done ? 1u : 0u;
+    f0->cr_end = eng->cur_cr_end;
     f0->src_start = start;
     f0->src_end = (uint32_t)sz;
     f0->saved_pos = start;
@@ -3492,7 +3483,7 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->lex_pos = fe->lex_pos;
     eng->cur_src_start = fe->cur_src_start;
     eng->cur_src_end = fe->cur_src_end;
-    eng->cur_cr_done = eng->inc_stack[eng->inc_depth].cr_done != 0u;
+    eng->cur_cr_end = eng->inc_stack[eng->inc_depth].cr_end;
     memcpy(eng->is_macro_bits, fe->is_macro_bits, sizeof(eng->is_macro_bits));
     memcpy(eng->is_defined_bits, fe->is_defined_bits, sizeof(eng->is_defined_bits));
     memcpy(eng->defined_bloom, fe->defined_bloom, sizeof(eng->defined_bloom));

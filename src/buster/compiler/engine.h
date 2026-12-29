@@ -87,6 +87,7 @@
 #define BUSTER_WF_HUGE_PAGE (UINT64_C(1) << 21)
 #define BUSTER_WF_SLAB_BYTES (UINT64_C(256) << 20)
 #define BUSTER_WF_SRC_PAD 256u
+#define BUSTER_WF_CR_DONE UINT32_MAX // cur_cr_end when there is no lone carriage return up to the file's end
 #ifndef BUSTER_WF_TILE_MAX
 #define BUSTER_WF_TILE_MAX 262144u
 #endif
@@ -1763,6 +1764,7 @@ enum WfSymKind
     WF_SYM_ENUM_CONST = 8,
     WF_SYM_TLS = 9,
     WF_SYM_VLA = 10, // an array of variable length (#5560): bits [32:63]=the frame slot that holds its address
+    WF_SYM_LOCAL_ALIGNED = 11, // over-aligned local in a 16-aligned frame (#6098): [32:59]=top>>4, [60:63]=log2(align)
 };
 
 typedef uint64_t WfBind;
@@ -1780,6 +1782,13 @@ static inline WfBind wf_bind_local_stack(int32_t slot, uint32_t type)
 static inline WfBind wf_bind_sym(uint8_t kind, uint32_t type)
 {
     return ((uint64_t)(kind & 0xfu)) | ((uint64_t)(type & BUSTER_WF_TY_MASK) << 8);
+}
+
+static inline WfBind wf_bind_local_aligned(int32_t top, uint32_t align, uint32_t type)
+{
+    return wf_bind_sym(WF_SYM_LOCAL_ALIGNED, type) |
+           (((uint64_t)(((uint32_t)top >> 4) & UINT32_C(0x0fffffff))) << 32) |
+           ((uint64_t)(uint32_t)__builtin_ctz(align) << 60);
 }
 
 // Bit 55 of a function binding reads by bit 32 (needs_full). With bit 32 set it is BUSTER_WF_FUNC_GP_VAR_BIT, which only
@@ -2518,7 +2527,7 @@ struct WfIncFrame
     uint32_t quoted_file_virt_len;
     uint32_t if_depth_base;
     int32_t hdr_idx;
-    uint8_t cr_done;
+    uint32_t cr_end; // its cur_cr_end while another file is read
 };
 
 // A continuation frame (#4961): an include frame with an empty range that stands for a header whose replay is part
@@ -2990,7 +2999,8 @@ struct WfCleanup
     uint16_t bdepth;
     uint16_t last_call; // stack height at the innermost cleanup function in this prefix, or 0
     uint32_t pos;
-    uint32_t end; // of an array of variable length in a `for`'s first clause: past the statement; else 0
+    uint32_t end; // of an array of variable length or cleanup variable in a `for`'s first clause: past the statement; else 0
+    uint8_t align_log2; // nonzero for an indirect over-aligned local (#6098): slot_off is its slack top
 };
 
 // Per-function facts, built by lower_jumps.c. Only the names seen in this body have rows.
@@ -4018,9 +4028,10 @@ struct WfEngine
     uint32_t src_map_limit;
     uint32_t cur_src_start;
     uint32_t cur_src_end;
+    // Below it the current file has no lone '\r' left (#6654): 0 before the first '\r' is met.
+    uint32_t cur_cr_end;
     uint32_t lex_start_count;
     bool lex_stopped_at_dir;
-    bool cur_cr_done; // current source frame has no lone CR left (#6654)
     // A #if/#elif read __COUNTER__ while text before it waited unexpanded (#5317): the read was undone and the lex
     // stops at its '#'. pp_elif_resume: the directive there is an #elif met while skipping, evaluated when lexing resumes.
     bool pp_if_counter_stop;
@@ -4104,6 +4115,7 @@ struct WfEngine
 
     // Deferred static inline function pool (allocated lazily on first static inline; eliminates lowering unused header inlines!)
     void* inl_defs;
+    uint32_t* inl_names; // whose they are: a scan over all of them looks at nothing else
     uint32_t inl_def_count;
     uint32_t inl_def_cap;
     uint32_t* inl_param_ids;
@@ -4138,7 +4150,7 @@ struct WfEngine
     WfVfsEntry* vfs_entries;
     uint16_t* vfs_ht;
     uint32_t vfs_count;
-    uint64_t vfs_cr_done[BUSTER_WF_MAX_VFS_HDRS / 64u];
+    uint64_t vfs_cr_done[BUSTER_WF_MAX_VFS_HDRS / 64u]; // whose text has no lone '\r' at all (#6654)
     uint32_t vfs_used;
     // Header descriptors left open for the kernel to close at exit, and how many may be (wf_hdr_fd_done).
     uint32_t hdr_fd_kept;
@@ -4693,6 +4705,7 @@ struct WfEngine
     const char* cli_undefs[64];
     char sys_inc_buf[8][128];
     uint32_t vec_type_cache[BUSTER_WF_MAX_VEC_TYPES];
+    uint32_t vec_type_key[BUSTER_WF_MAX_VEC_TYPES]; // wf_lanes_key of each
     uint64_t member_l1_dirty[BUSTER_WF_MEMB_L1_SIZE / 64u];
     uint16_t snap_dirty_ids[128];
     // The runs of text without a directive in them that the lexer's last call read (wf_pp_place_of, #6213).

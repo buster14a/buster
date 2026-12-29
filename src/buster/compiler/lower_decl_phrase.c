@@ -586,6 +586,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
         base_inl |= eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u;
     }
     WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
+    eng->inl_names[eng->inl_def_count] = id;
     uint32_t used_slot = 0u;
     if (BUSTER_UNLIKELY(is_void))
     {
