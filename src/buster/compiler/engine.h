@@ -2363,6 +2363,7 @@ struct WfPpStreamArgs
     uint32_t out_cap;
     uint32_t counter; // pp_counter before the stream, given back for running it again
     bool allow_defer;
+    bool eval_if;
 };
 struct WfPpTok
 {
