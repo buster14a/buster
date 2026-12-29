@@ -99,6 +99,9 @@ struct ForeignDriver
     // --no-undefined and -z defs/-z undefs, last of them across spellings: the link's own references must
     // resolve, in -shared too (#5043). Separate from the needed-libraries check above.
     bool no_undefined;
+    // Whether --dynamic-list was given (#6639; distinct from --export-dynamic-symbol/-list, which do not bind
+    // unlisted symbols locally in -shared).
+    bool has_dynamic_list;
     // --dynamic-list's names, in file order across every list given.
     String8* dynamic_list;
     uint32_t dynamic_list_count;
@@ -1701,6 +1704,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             if (valid)
             {
                 valid = foreign_driver_dynamic_list(driver, value, arena);
+                driver->has_dynamic_list = driver->has_dynamic_list || valid;
             }
             else
             {
@@ -2977,9 +2981,10 @@ static const char* foreign_driver_executable_cause_name(ExecutableCause cause)
         "atom too large", "atom alignment", "array entry", "unsupported atom class", "ordered atom placement", "far atom", "atom sizes overflow", "far symbol", "far GOT target without a slot",
         "image too large", "TLS block too large", "section names too large", "unwind atom too large", "unwind atom malformed", "unwind range",
         "entry undefined", "entry not code", "unsupported version", "debug information", "debug symbol", "symbol table", "TLS call", "TLS section",
-        "string table", "bound section", "emit-relocs relocation", "text relocation", "absolute 32-bit relocation", "dynamic relocation", "relocation to address 0", "absolute relocation", "shared-library relocation",
+        "string table", "bound section", "emit-relocs relocation", "emit-relocs relocation fill", "GOT relocation without a GOT in scripted output", "text relocation", "absolute 32-bit relocation", "dynamic relocation", "relocation to address 0", "absolute relocation", "shared-library relocation",
         "absolute 8/16-bit relocation", "refused relocation that no check names",
     };
+    _Static_assert(BUSTER_ARRAY_LENGTH(names) == EXECUTABLE_CAUSE_RELOCATION_UNNAMED + 1, "ExecutableCause names table matches enum");
     return (uint32_t)cause < BUSTER_ARRAY_LENGTH(names) ? names[cause] : "unknown cause";
 }
 
@@ -3662,6 +3667,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .script = driver.script,
             .dynamic_list = driver.dynamic_list,
             .dynamic_list_count = driver.dynamic_list_count,
+            .has_dynamic_list = driver.has_dynamic_list,
             .version_globals = version_globals,
             .version_global_count = version_global_count,
             .version_locals = version_locals,

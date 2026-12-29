@@ -169,6 +169,10 @@ struct ForeignLink
     // Whether the inputs have an R_X86_64_NONE, which makes no fixup but keeps what it refers to under section GC
     // (foreign_gc_link_holds).
     bool has_none;
+    // Deferred copy relocations and canonical PLT exports under --gc-sections (#6627): skipped in
+    // foreign_link_build_for_gc and resolved on surviving fixups inside foreign_gc_link_compact.
+    bool defer_copies;
+    bool has_shared_names;
     // The copy relocations' definitions (foreign_link_copies): every symbol defined at a copy, its aliases among them,
     // each exported at its version; and per copy the one symbol its R_X86_64_COPY names.
     SymbolId* copy_exports;
@@ -215,10 +219,12 @@ struct ForeignLinkOptions
     String8 entry;
     // The caller's linker script, or null: a static executable's alone (the driver refuses it for other kinds).
     const LinkerScript* script;
-    // --dynamic-list's names: exported where the link defines them visibly (a dynamic executable's and a static
-    // PIE's .dynsym; a shared library exports every global definition already).
+    // --dynamic-list's and --export-dynamic-symbol(-list)'s names: exported where the link defines them visibly
+    // (a dynamic executable's and a static PIE's .dynsym); in a shared library (#6639), `has_dynamic_list` binds
+    // all unlisted definitions locally and keeps listed definitions preemptible.
     String8* dynamic_list;
     uint32_t dynamic_list_count;
+    bool has_dynamic_list;
     // -E/--export-dynamic: every global a regular object defines is exported (a dynamic executable's extension
     // points, as PostgreSQL's backend needs, #4973); a shared library exports them already.
     bool export_dynamic;
@@ -1119,6 +1125,57 @@ static uint32_t foreign_link_tls_referrer(const Foreign* foreign, uint32_t name,
     return result;
 }
 
+// Whether every non-discarded plain strong definition of `name` across the selected regular objects is an
+// absolute symbol (SHN_ABS) with the winner's exact value (#6682): GNU ld and lld accept equal absolute
+// definitions and refuse differing values or a mix of absolute and section-defined symbols. Cold: called
+// only when resolution already counted more than one strong definition.
+static __attribute__((cold, noinline)) bool foreign_link_equal_absolutes(const Foreign* foreign, uint32_t name)
+{
+    const ForeignNames* names = &foreign->names;
+    const ForeignWinnerMeta winner = names->winner[name];
+    bool equal = winner.section == BUSTER_FOREIGN_SECTION_ABS;
+    uint32_t count = 0;
+    const uint32_t len = names->length[name];
+    for (uint32_t o = 1; equal && o < foreign->object_count; o += 1)
+    {
+        const ForeignObject* holder = &foreign->objects[o];
+        if (holder->library != 0)
+        {
+            continue;
+        }
+        for (uint32_t s = holder->first_global; equal && s < holder->first_global + holder->global_count; s += 1)
+        {
+            const Elf64_Sym symbol = import_symbol(&holder->symbols, s);
+            if (ELF64_ST_BIND(symbol.st_info) != STB_GLOBAL || symbol.st_shndx == SHN_UNDEF || symbol.st_shndx == SHN_COMMON ||
+                symbol.st_name + len >= holder->symbols.names.length)
+            {
+                continue;
+            }
+            const char* const text = holder->symbols.names.pointer + symbol.st_name;
+            if (text[len] != 0 || (len != 0 && memcmp(text, names->bytes[name], len) != 0))
+            {
+                continue;
+            }
+            if (symbol.st_shndx == SHN_ABS)
+            {
+                equal = symbol.st_value == winner.value;
+                count += 1;
+            }
+            else
+            {
+                uint32_t section = SHN_UNDEF;
+                const bool indexed = import_symbol_section(&holder->symbols, s, &symbol, &section);
+                const bool discarded = indexed && holder->discarded != 0 && section < holder->elf.section_count && holder->discarded[section] != 0;
+                if (!discarded)
+                {
+                    equal = false;
+                }
+            }
+        }
+    }
+    return equal && count >= 2;
+}
+
 // --exclude-libs: whether `object` is a member of an archive the caller excluded (by ALL, by the archive's
 // path or name as given, or by its file name), whose definitions a shared library then hides.
 static bool foreign_link_excluded(const Foreign* foreign, const ForeignLink* output, uint32_t object)
@@ -1239,7 +1296,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         defsym_found = !versioned && defsym->name.length == names->length[name] && memcmp(defsym->name.pointer, names->bytes[name], defsym->name.length) == 0;
         defsym_value = defsym_found ? defsym->value : defsym_value;
     }
-    if (names->definitions[name] > 1 && !output->allow_multiple)
+    if (names->definitions[name] > 1 && !output->allow_multiple && !foreign_link_equal_absolutes(foreign, name))
     {
         result.error = FOREIGN_LINK_ERROR_DUPLICATE;
     }
@@ -3820,7 +3877,7 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
             }
         }
         uint64_t* canonical = 0;
-        if (position_dependent)
+        if (position_dependent && !output->defer_copies)
         {
             // Canonical PLT entries (#4950): an imported function a PC32, PC64, ABS32, ABS32S or ABS64 fixup reaches
             // is exported at its stub, so however the library or the executable refers to it, it binds there too.
@@ -3885,6 +3942,7 @@ struct ForeignLinkBuild
     RuntimeKind kind;
     String8 interpreter;
     bool defer_undefined;
+    bool defer_copies;
     ForeignLinkOptions options;
     // The calling thread's scratch, from foreign_link_build_begin to foreign_link_build_finish: the input order, the
     // __start_ and __stop_ plan and the names the link requires live there.
@@ -3942,6 +4000,7 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     output->version_node_count = build->options.version_node_count;
     output->version_base = build->options.version_base;
     output->allow_multiple = build->options.allow_multiple;
+    output->defer_copies = build->defer_copies;
     output->exclude_libs = build->options.exclude_libs;
     output->exclude_lib_count = build->options.exclude_lib_count;
     output->no_undefined = build->options.no_undefined;
@@ -3997,6 +4056,7 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     {
         result.error = FOREIGN_LINK_ERROR_CAPACITY;
     }
+    output->has_shared_names = build->has_shared_names;
     output->rare = 0;
     output->crt_first = UINT32_MAX;
     output->crt_last = UINT32_MAX;
@@ -5034,6 +5094,78 @@ static ForeignLinkError foreign_link_static_finish(ForeignLink* output, const Fo
     return result;
 }
 
+// Builds a shared library's per-symbol preemptibility bitset for --dynamic-list (#6639) or -Bsymbolic* with
+// --export-dynamic-symbol(-list). With --dynamic-list (or -Bsymbolic + listed names), symbolic mode becomes 4:
+// every defined symbol binds locally except those marked here, without emitting DT_SYMBOLIC/DF_SYMBOLIC.
+static ForeignLinkError foreign_link_shared_dynamic_list(ForeignLink* output, const Foreign* foreign, Arena* arena, ForeignLinkOptions options)
+{
+    ForeignLinkError error = FOREIGN_LINK_ERROR_NONE;
+    if (options.has_dynamic_list || (output->dynamic.symbolic == 3 && options.dynamic_list_count != 0))
+    {
+        output->symbolic = 4;
+        output->dynamic.symbolic = 4;
+    }
+    if (options.dynamic_list_count != 0)
+    {
+        const uint64_t words = (uint64_t)output->link.symbols.count / 64 + 1;
+        uint64_t* bits = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, words);
+        if (bits == 0)
+        {
+            error = FOREIGN_LINK_ERROR_MEMORY;
+        }
+        else
+        {
+            memset(bits, 0, words * sizeof(uint64_t));
+            bool has_wildcards = false;
+            for (uint32_t p = 0; p < options.dynamic_list_count; p += 1)
+            {
+                const String8 pattern = options.dynamic_list[p];
+                const bool wild = memchr(pattern.pointer, '*', pattern.length) != 0 || memchr(pattern.pointer, '?', pattern.length) != 0 ||
+                                  memchr(pattern.pointer, '[', pattern.length) != 0;
+                if (wild)
+                {
+                    has_wildcards = true;
+                }
+                else
+                {
+                    const uint32_t name = foreign_find_name(foreign, (const uint8_t*)pattern.pointer, (uint32_t)pattern.length,
+                                                            link_hash((const uint8_t*)pattern.pointer, pattern.length));
+                    const SymbolId symbol = name != 0 ? output->names[name - 1] : 0;
+                    if (symbol != 0)
+                    {
+                        bits[symbol / 64] |= 1ull << (symbol % 64);
+                    }
+                }
+            }
+            if (has_wildcards)
+            {
+                for (uint32_t n = 0; n < foreign->names.count; n += 1)
+                {
+                    const SymbolId symbol = output->names[n];
+                    if (symbol != 0 && ((bits[symbol / 64] >> (symbol % 64)) & 1) == 0 &&
+                        foreign_link_pattern_listed(options.dynamic_list, options.dynamic_list_count, foreign->names.bytes[n], foreign->names.length[n]))
+                    {
+                        bits[symbol / 64] |= 1ull << (symbol % 64);
+                    }
+                }
+            }
+            for (uint32_t a = 0; a < output->version_alias_count; a += 1)
+            {
+                const SymbolId alias = output->version_aliases[a];
+                const NameId name_id = alias != 0 ? output->link.symbols.name[alias] : 0;
+                if (name_id != 0 && ((bits[alias / 64] >> (alias % 64)) & 1) == 0 &&
+                    foreign_link_pattern_listed(options.dynamic_list, options.dynamic_list_count, output->link.names.bytes[name_id], output->link.names.length[name_id]))
+                {
+                    bits[alias / 64] |= 1ull << (alias % 64);
+                }
+            }
+            output->dynamic.dynamic_list_bits = bits;
+            output->dynamic.dynamic_list_words = words;
+        }
+    }
+    return error;
+}
+
 // A shared library's ExecutableDynamic, as lld's -shared writes one without a version script: its libraries and
 // versions (foreign_link_libraries's), every global, weak and unique definition of default or protected visibility
 // exported, in an atom or absolute, in name order (the writer orders .dynsym's exports by .gnu.hash's buckets), at the
@@ -5109,6 +5241,11 @@ static ForeignLinkError foreign_link_shared_finish(ForeignLink* output, const Fo
         output->dynamic.shared = true;
         foreign_link_version_mark_weak(output);
         error = exports != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+    }
+    if (error == FOREIGN_LINK_ERROR_NONE && !options.relink &&
+        (options.has_dynamic_list || (output->dynamic.symbolic != 0 && options.dynamic_list_count != 0)))
+    {
+        error = foreign_link_shared_dynamic_list(output, foreign, arena, options);
     }
     return error;
 }
@@ -5406,6 +5543,7 @@ static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Fore
         .kind = kind,
         .interpreter = interpreter,
         .defer_undefined = defer_undefined || options.relink,
+        .defer_copies = defer_undefined && !options.relink && runtime_kind_is_dynamic_executable(kind),
         .options = options,
         .prune_orphans = *orphans,
         .start = foreign_now(),
@@ -5570,7 +5708,7 @@ static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Fore
         all_checked = all_checked &&
                       (build.result.error != FOREIGN_LINK_ERROR_NONE || output->link.fixups.count == pre_bounds_fixups ||
                        foreign_link_check_bound_fixups(&output->link, &build.bounds, pre_bounds_fixups, copied));
-        if (build.result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(kind))
+        if (build.result.error == FOREIGN_LINK_ERROR_NONE && !build.defer_copies && runtime_kind_is_dynamic_executable(kind))
         {
             if (all_checked)
             {
@@ -5602,7 +5740,7 @@ static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Fore
             }
             all_checked = post_ok;
         }
-        if (build.result.error == FOREIGN_LINK_ERROR_NONE && !all_checked && link_check(&output->link) != LINK_ERROR_NONE)
+        if (build.result.error == FOREIGN_LINK_ERROR_NONE && !all_checked && !build.defer_copies && link_check(&output->link) != LINK_ERROR_NONE)
         {
             build.result.error = FOREIGN_LINK_ERROR_LINK;
         }
