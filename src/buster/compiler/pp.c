@@ -17686,12 +17686,9 @@ static __attribute__((noinline)) bool wf_pp_fold_paste_flat(
                     {
                         WfPpTok tl = { .kind = prev->kind, .len = prev->len, .flags = 0u, .hs_len = 0u, .data = prev->data, .src_off = 0u, .hs_off = 0u };
                         WfPpTok tr = { .kind = cur.kind, .len = cur.len, .flags = 0u, .hs_len = 0u, .data = cur.data, .src_off = 0u, .hs_off = 0u };
-#if BUSTER_WF_CXX
                         const bool had_failed = eng->failed;
                         const char* const had_reason = eng->fail_reason;
-#endif
                         const WfPpTok tp = wf_pp_paste_pair_cold(eng, &tl, &tr);
-#if BUSTER_WF_CXX
                         if (eng->failed && !had_failed)
                         {
                             // Nothing may ever call the macro that this invalid paste is in. If something does, the general expander refuses it.
@@ -17700,7 +17697,6 @@ static __attribute__((noinline)) bool wf_pp_fold_paste_flat(
                             ok = false;
                             break;
                         }
-#endif
                         pk = tp.kind;
                         pl = tp.len;
                         pd = tp.data;

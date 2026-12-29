@@ -16,10 +16,10 @@ miss). "all" is a whole compile over B's, "pp" the `wf_pp_` functions over B's.
 | 7 | the own name is found while the text is read | 0.867 / 0.541 | 0.940 / 0.737 | 0.956 / 0.742 | 0.967 / 0.771 | 0.979 / 0.819 | 0.982 / 0.853 | 0.981 / 0.905 |
 | 8, 9 | three more faults put right, one of them serious | 0.869 / 0.544 | 0.942 / 0.740 | 0.958 / 0.745 | 0.970 / 0.774 | 0.979 / 0.822 | 0.984 / 0.856 | 0.983 / 0.904 |
 | 10 | the loop ends when the table of names grows | 0.869 / 0.542 | 0.943 / 0.742 | 0.958 / 0.748 | 0.971 / 0.778 | 0.980 / 0.828 | 0.983 / 0.855 | 0.982 / 0.904 |
-| 11 | two more faults of step 4 and step 2 | 0.871 / 0.549 | 0.944 / 0.746 | 0.959 / 0.753 | 0.972 / 0.782 | 0.980 / 0.834 | 0.984 / 0.863 | 0.983 / 0.906 |
+| 11, 12 | three more faults of steps 2 and 4 | 0.871 / 0.549 | 0.944 / 0.747 | 0.959 / 0.752 | 0.972 / 0.782 | 0.980 / 0.834 | 0.984 / 0.863 | 0.982 / 0.905 |
 
-musl, 24 files with a process each: 0.993 / 0.914 after step 10. Its batch is too long for Pin's command line. Steps 8 and 9 add no instructions
-that these counts show, and steps 10 and 11 add 0.1%.
+musl, 24 files with a process each: 0.994 / 0.916 after step 11. Its batch is too long for Pin's command line. Steps 8 and 9 add no instructions
+that these counts show, and steps 10 to 12 add 0.1%.
 
 **The aim is not reached.** It was 0.5 for `wf_pp_` on the Lua batch, radbin, lnk and raddbg, and 0.667 on sqlite3, shell, c-testsuite and
 musl. The Lua batch is close, the others are not. No corpus is slower by the model; c-testsuite executes 0.02% more instructions. Nothing here has been timed on the 9700X.
@@ -143,6 +143,13 @@ of its generator show nothing that B has right. mfuzz writes such families of ma
 `__COUNTER__` in two arguments of one call is counted where the macro's text has the parameters first (clang, gcc). B and this branch did it in the
 order of the arguments, but B was right by chance if another argument was a function-like macro's name alone. Such a call goes to the general
 expander now, so `F(__COUNTER__, __COUNTER__)` with `b a` as its text differs from B, and is as clang's.
+
+### 12. A mistake in a plan that is made ahead
+
+Since step 4 the plan of a macro is made when another one's plan needs it, which may be for nothing: `m` is `D(T(_),)`, `D(x, y)` is `m`, and `T(b)` is
+`@ ## b`. Here `D`'s plan was made while `m`'s was, and its paste of a stray `@` was reported, though the argument is dropped wherever `m` is
+used. The old compiler leaves such a plan now without a word, as it did for C++ already, and the general expander reports the
+paste if it is ever made. One in 100,000 programs showed it, by its exit code.
 
 mfuzz keeps every program that differs now, and three of four batches have only files that B takes (one bad file made a batch fail, and then
 only messages were compared: 95% of them). `classify.py` asks clang about the first token that differs, and `redc.py` makes a batch small

@@ -13,7 +13,8 @@ K=collections.defaultdict(list)
 for d in sorted(os.path.join(sys.argv[3],x) for x in os.listdir(sys.argv[3]) if x.startswith('bad')):
     fs=sorted(f for f in os.listdir(d) if re.match(r'p\d\.c$',f))
     (ra,a),(rb,b)=out(base,fs,d),out(new,fs,d)
-    if ra or rb: K['refused'].append(d); continue
+    if ra!=rb: K['OTHER EXIT CODES: %d and %d'%(ra,rb)].append(d); continue
+    if ra: K['refused by both'].append(d); continue
     c={}; paste=False; slow=False
     for cc in ('clang','gcc'):
         c[cc]=[]

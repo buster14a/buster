@@ -76,12 +76,17 @@ int pp_dyn_paste(void)
 #define PP_JOIN(a, b) PP_JOIN2(a, b)
 #define PP_NUMBER(s) PP_JOIN(pp_number_, PP_NAME_##s)
 #define PP_NAME_two three
+// The plan for PP_DROPS is made ahead for PP_DROPPED's, with an invalid paste in it that nothing ever makes: the argument is dropped.
+#define PP_STRAY(b) @##b
+#define PP_DROPS(x, y) PP_DROPPED
+#define PP_DROPPED PP_DROPS(PP_STRAY(_) "", )
 // Arguments are counted where the text has them first.
 #define PP_MINUS(a, b) b - a
 
 enum
 {
     pp_number_three = 3,
+    PP_DROPPED = 4,
 };
 
 const int pp_spelled[] = {
