@@ -1314,6 +1314,7 @@ static inline __attribute__((always_inline)) void wf_pp_install_macro_hashed(
             eng->macros[mid] = mm;
             wf_pp_sync_mac_fast(eng, mid, &mm);
             eng->macro_pdep[mid] = 0u;
+            eng->macro_flat_dep[mid] = 0u;
             BUSTER_UNUSED(is_new_ident);
             wf_pp_bump_macro_ver(eng, id);
             eng->is_macro_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
@@ -14128,6 +14129,11 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
                                 if (sv.was_macro && mid != 0u)
                                 {
                                     sv.saved = eng->macros[mid];
+                                    sv.def_hash = eng->macro_def_hash[mid];
+                                    if (eng->macro_raw_span != NULL && mid < BUSTER_WF_MAX_MACROS)
+                                    {
+                                        sv.raw_span = eng->macro_raw_span[mid];
+                                    }
                                 }
                                 eng->pp_macro_stack[eng->pp_macro_sp++] = sv;
                             }
@@ -14154,6 +14160,19 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
                                     else if (sv.was_defined && sv.was_macro)
                                     {
                                         wf_pp_install_macro_struct(eng, id, &sv.saved, false);
+                                        const uint32_t rmid = wf_mid_of(eng, id);
+                                        if (rmid != 0u)
+                                        {
+                                            eng->macro_def_hash[rmid] = sv.def_hash;
+                                            if (eng->macro_raw_span != NULL && rmid < BUSTER_WF_MAX_MACROS)
+                                            {
+                                                eng->macro_raw_span[rmid] = sv.raw_span;
+                                                if (sv.raw_span != 0u && rmid > eng->macro_raw_span_max)
+                                                {
+                                                    eng->macro_raw_span_max = rmid;
+                                                }
+                                            }
+                                        }
                                     }
                                     else if (sv.was_defined)
                                     {
@@ -16737,7 +16756,9 @@ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t 
         {
             const uint32_t query = d < BUSTER_WF_MAX_IDENTS ? wf_if_query_cold(wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d]) : UINT32_MAX;
             ok = want_operand && args == 1u && query >= 2u && query != UINT32_MAX && eng->pp_tok_kind[i + 2u] == WF_TOK_PP_PARAM &&
-                 eng->pp_tok_kind[i + 3u] == WF_TOK_RPAREN && !wf_num_digit(last[0]) && !wf_pp_if_name_is_macro(eng, last, last_len) &&
+                 (eng->pp_tok_flags[i + 2u] & (BUSTER_WF_PP_PARAM_STR | BUSTER_WF_PP_PARAM_RAW)) == 0u &&
+                 eng->pp_tok_kind[i + 3u] == WF_TOK_RPAREN && last_len != 0u && !wf_num_digit(last[0]) &&
+                 !wf_pp_if_name_is_macro(eng, last, last_len) &&
                  wf_pp_if_dead_query_ok(eng, wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d], query);
             want_operand = false;
             i += 3u;

@@ -2669,6 +2669,7 @@ static const WfVlRow wf_vl_condition[] = {
     { "#undef __has_feature\n#if 0 && __has_feature(c_static_assert)\n#endif", NULL, false },
     { "#undef __has_include\n#if 0 && __has_include(<stdio.h>)\n#endif", NULL, false },
     { "#define W(x) __has_attribute(x)\n#undef __has_attribute\n#if 0 && W(unused)\n#endif", NULL, false },
+    { "#define M(a) __has_attribute(#a)\n#if 0 && M(noreturn)\n#endif", NULL, false },
     { "#define __has_c_attribute(x) __has_c_attribute(x)\n#if __has_c_attribute(nodiscard)\n#endif", NULL, false },
     { "#define D defined\n#if 0 && D\n#endif", NULL, false },
     { "#define F(x) (x)\n#if 0 && F(defined)\n#endif", NULL, false },

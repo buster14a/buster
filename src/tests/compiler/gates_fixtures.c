@@ -3922,6 +3922,8 @@ static void wf_fx_batch_query_redef(WfFx* fx)
         { "#if __has_c_attribute(nodiscard)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", NULL, "#define __has_c_attribute(x) 1\n#include \"q.h\"\n", false },
         { "#define __has_feature(x) 1\n", "#include \"q.h\"\n#if __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", "#include \"q.h\"\n#if __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", false },
         { "#undef __has_feature\n", "#include \"q.h\"\n#ifdef __has_feature\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", "#include \"q.h\"\n#ifdef __has_feature\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", false },
+        { "#ifdef FOO\nint qv = FOO;\n#endif\n", "#define FOO 1\n#pragma push_macro(\"FOO\")\n#define FOO 2\n#pragma pop_macro(\"FOO\")\n#include \"q.h\"\n", "#define FOO 2\n#include \"q.h\"\n", false },
+        { "#if __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", "#pragma push_macro(\"__has_feature\")\n#define __has_feature(x) 1\n#pragma pop_macro(\"__has_feature\")\n#include \"q.h\"\n", "#define __has_feature(x) 1\n#include \"q.h\"\n", false },
     };
     const uint32_t before = fx->bad;
     char dir[BUSTER_WF_FX_PATH], path[BUSTER_WF_FX_PATH], alone[BUSTER_WF_FX_PATH], object[BUSTER_WF_FX_PATH], object_alone[BUSTER_WF_FX_PATH];
