@@ -299,8 +299,10 @@ most of what they declare is never used. But they spell few phrases: musl's 1,33
 
 - **What it reads:** the first declaration of a name when it is a prototype, a `typedef` of a type name or keywords with
   pointers, an `extern` object or one-dimensional array, or a `static inline` function with parameters, whose body is
-  kept back. `wf_lower_tile` reads everything else, from the declaration's first token: definitions, struct bodies, a
-  second declaration of a name, lists of declarators, `__asm__` names. It also reads everything under the trace census
+  kept back. It also reads the definition of a function whose parameters are plain (`wf_fs_define`), and a structure or
+  union without attributes (`wf_fs_record`), whose members are kept. `wf_lower_tile` reads everything else, from the
+  declaration's first token: a definition with `inline`, which means something else behind other declarations, a second
+  prototype of a name, lists of declarators, `__asm__` names. It also reads everything under the trace census
   and for the optimizing path, which note each declaration there.
 - **The phrase** (`WfPhraseMemo`, `wf_fs_phrase`) is the kinds of the up to eight tokens to the first `(` or the `;`,
   `extern const char * f (`, and what is bound to the first name from there on. That is the type's name, or behind
@@ -331,6 +333,21 @@ most of what they declare is never used. But they spell few phrases: musl's 1,33
   ways, since the trace census sends every declaration to `wf_lower_tile`, and compares each name's binding, type
   extras, symbol and waiting parameters; `wf_test_attr_memo_renumbered` has a warm reset that gives a remembered list's
   identifiers to other names. A new form of declaration belongs in the first one's text.
+
+## Parameters and members are read eight at a time
+
+A parameter list and a record's body are both lists of `type *name` with a separator behind each. How long one is, and how each type is spelled, is hard
+to predict. `wf_items_read` (`compiler/lower_items.c`) reads up to 32 tokens and eight such items at once, without a branch on any of them:
+
+- Masks over the tokens' kinds say what each token would be if its item were a plain one: the first behind the leading `const`s is its type, the last
+  its name, the ones between are stars and qualifiers. A token that is none of these spoils its item's lane.
+- Each lane takes its type's word from the typedef's binding, the tag's record or a table of the keywords, and adds the pointer levels.
+- The reader stops in front of the first item it can't read, and says where that is. The caller reads this one by the general way and goes on behind it,
+  so there is no second set of rules: arrays, bit-fields, function pointers, `aligned` types and unknown names all go there.
+
+Parameter lists (`wf_parse_fn_params_cold`), kept prototypes, the parameters of function pointers, plain function definitions and record bodies
+(`wf_plain_members_warm`) use it. `research/wf0c-next/tools/declfuzz.py` compares two builds over generated declarations and over changed tokens of C
+files: exit codes, messages and objects.
 
 ## Headers on demand (#4961)
 
