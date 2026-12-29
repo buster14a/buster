@@ -26036,11 +26036,39 @@ static uint32_t wf_pp_expand_raw_rec_cold(
     return out_n;
 }
 
-// Reads the text of a macro that is used for the first time, whose name comes in front of a token of kind `next`, and makes its plan.
-// Returns whether the macro has a fast entry then that the loop takes, whose plans are those of version gen_ok: if it said so of another one,
-// the loop would come back for ever.
+// The macro whose name is all that the text of the macro id has, if nobody has read that text yet, or 0. A macro is asked once: from its second
+// use on it has a plan.
+BUSTER_WF_WARM_FE
+static inline uint32_t wf_pp_lone_name(WfEngine* eng, uint32_t id)
+{
+    uint32_t found = 0u;
+    const uint32_t mid = wf_mid_of(eng, id);
+    const WfMacro* const mac = &eng->macros[mid];
+    const uint32_t n = mac->tok_count;
+    if (mid != 0u && mac->mac_kind == WF_MAC_LAZY && mac->cached_own == 0u && n <= 64u)
+    {
+        const uint8_t* const text = eng->src + mac->tok_start;
+        const __m512i v = _mm512_loadu_si512((const void*)text);
+        const uint64_t bytes = ~(uint64_t)_mm512_cmple_epu8_mask(v, _mm512_set1_epi8(' ')) & _bzhi_u64(UINT64_MAX, n);
+        const uint64_t odd = (~(uint64_t)wf_name_mask(v) | (uint64_t)_mm512_movepi8_mask(v)) & bytes;
+        const uint64_t first = _blsi_u64(bytes);
+        const uint32_t at = (uint32_t)_tzcnt_u64(bytes);
+        const uint32_t len = (uint32_t)_mm_popcnt_u64(bytes);
+        // One run of a name's bytes: adding its lowest one carries out of it.
+        if (bytes != 0u && odd == 0u && ((bytes + first) & bytes) == 0u && ((uint64_t)wf_name_start_mask(v) & first) != 0u && len <= 56u)
+        {
+            const uint64_t made = wf_pp_intern_baked_padded(eng, text + at, len);
+            found = (uint8_t)(made >> 32) == WF_TOK_MACRO_IDENT ? (uint32_t)made : 0u;
+            eng->macros[mid].cached_own = found != 0u ? 1u : 0u; // the row can have moved
+        }
+    }
+    return found;
+}
+
+// Reads the text of a macro that has no plan, whose name comes in front of a token of kind `next`, and makes the plan. Returns the fast entry
+// that the macro has then, or 0 if it has none that the loop takes, whose plans are those of version gen_ok.
 BUSTER_WF_PRESERVE_WARM_FE
-static bool wf_pp_first_use(WfEngine* eng, uint32_t id, uint8_t next, uint32_t gen_ok)
+static uint64_t wf_pp_make_entry(WfEngine* eng, uint32_t id, uint8_t next, uint32_t gen_ok)
 {
     const uint32_t mid = wf_mid_of(eng, id);
     WfMacro* const mac = mid != 0u ? wf_pp_get_macro(eng, mid) : NULL;
@@ -26051,7 +26079,53 @@ static bool wf_pp_first_use(WfEngine* eng, uint32_t id, uint8_t next, uint32_t g
     }
     // An entry with a plan may be an old one, if nothing has made a new one here.
     const WfMacFast entry = eng->mac_fast_id[id];
-    return entry.fast_tag - 1u <= 3u || (called && entry.fast_tag >= 5u && entry.aux == gen_ok);
+    uint64_t made = 0u;
+    if (entry.fast_tag - 1u <= 3u || (called && entry.fast_tag >= 5u && entry.aux == gen_ok))
+    {
+        memcpy(&made, &entry, sizeof(made));
+    }
+    return made;
+}
+
+// The fast entry for a macro without one, as wf_pp_make_entry has it, for this use. Most macros of <bits/types.h> are the name of another one, and
+// used once: such a macro gets no plan at first, but borrows the entry of the one that it leads to. That has to be a fixed text, and to need none
+// of the names on the way, which are hidden in it.
+BUSTER_WF_PRESERVE_WARM_FE
+static uint64_t wf_pp_first_use(WfEngine* eng, uint32_t id, uint8_t next, uint32_t gen_ok)
+{
+    uint64_t entry = 0u;
+    uint32_t way[4];
+    uint32_t count = 0u;
+    uint32_t last = id;
+    if (!eng->batch_ident_persist)
+    {
+        for (uint32_t to = wf_pp_lone_name(eng, id); to != 0u; to = count < 4u ? wf_pp_lone_name(eng, to) : 0u)
+        {
+            way[count] = last;
+            count += 1u;
+            last = to;
+        }
+    }
+    if (count != 0u)
+    {
+        memcpy(&entry, &eng->mac_fast_id[last], sizeof(entry));
+        if ((uint8_t)entry >= 5u && (uint32_t)(uint16_t)(entry >> 16) != gen_ok)
+        {
+            entry = wf_pp_plan_renew(eng, last);
+        }
+        if ((uint8_t)entry == 0u)
+        {
+            entry = wf_pp_make_entry(eng, last, 0u, gen_ok);
+        }
+        const uint32_t tag = (uint8_t)entry;
+        const bool fixed = ((0x4eu >> tag) & 1u) != 0u && !wf_pp_id_is_macro_bit(eng, tag == 3u ? (uint32_t)(entry >> 32) : 0u);
+        entry = fixed && wf_pp_plan_active_disjoint(eng, wf_mid_of(eng, last), way, count) ? entry : 0u;
+    }
+    if (entry == 0u)
+    {
+        entry = wf_pp_make_entry(eng, id, next, gen_ok);
+    }
+    return entry;
 }
 
 // Single-pass zero-detach segmented raw -> tile expander (< 3.5 KB hot code, preserve_most callees, zero stack canary).
@@ -26171,6 +26245,11 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
                         {
                             mf64 = wf_pp_plan_renew(eng, mac_id);
                         }
+                        if (BUSTER_UNLIKELY((uint8_t)mf64 == 0u))
+                        {
+                            mf64 = wf_pp_first_use(eng, mac_id, src_k[in_i + 1u], fast_gen_ok);
+                            mac_fast_id = eng->mac_fast_id;
+                        }
                         const uint32_t tag = (uint32_t)(uint8_t)mf64;
                         bool handled = false;
                         if (BUSTER_LIKELY(((0x72u >> tag) & 1u) != 0u))
@@ -26228,11 +26307,6 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
                             }
                         }
 
-                        if (!handled && tag == 0u && wf_pp_first_use(eng, mac_id, src_k[in_i + 1u], fast_gen_ok))
-                        {
-                            handled = true; // it has a fast entry now, and the loop comes back to it
-                            mac_fast_id = eng->mac_fast_id;
-                        }
                         if (!handled)
                         {
                             const uint64_t sr = wf_pp_phase2_slow_stop_cold(eng, eng->macro_of_ident[mac_id], in_i, out_n);

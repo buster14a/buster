@@ -299,6 +299,20 @@ readers of whole parameter lists didn't refuse two parameters with one name, whi
 The merge costs 0.5 to 2.0% of the modelled cycles, where main paid 0.4 to 1.2%. What is over main's in the small processes is mispredictions in functions whose
 instructions are the same; `wf_check_stored_protos` is the largest real part.
 
+### 25. The first use of a macro that is the name of another one
+
+In a file with `<stdio.h>` alone, 30 of the 48 macros that are used for the first time have a text that is only the name of another macro (`__DEV_T_TYPE`), and
+all 30 are used once. In 44 files of the c-testsuite it is 420 of 729, in 12 of Lua 380 of 1,587, in 24 of musl 1 of 367. Such a macro was read, got a plan
+and an entry, and then nobody asked again. Now `wf_pp_first_use` reads the name where the text is and takes the entry of the macro at the end of the way,
+for this use alone (`wf_pp_lone_name`). The macro is marked, and its second use makes the plan. The last macro has to be a fixed text, and its plan may not need a
+name on the way, since `#define X Y` with `#define Y X + 1` gives `X + 1`. A batch keeps plans for its later units, and so doesn't do this.
+
+At 0.235 cycles an instruction, 29 a misprediction and 10.5 an L1I miss, both sides with a layout of their own: `<stdio.h>` alone 0.979, a file of the
+c-testsuite 0.984, one of Lua 0.994, batches and musl level. Taking, reading and planning was 8.7% of the first and is 8.1% of a process that is 2.1% shorter.
+
+`macros/chains.py` makes headers of such macros and files that define them again and call them. Without the check of the names on the way it finds 243 of 8,000
+programs, and `values/pp_order.c` fails.
+
 ## Where the output differs from B's on purpose
 
 clang agrees with the new output in small cases of all but the last. No object of the eight corpora differs.
