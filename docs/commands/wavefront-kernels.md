@@ -75,9 +75,9 @@ add that to `layer.tsv` in the pull request that adds the operation.
 - **`src/samples/compiler/equiv/kernels.c`** has 28 vector operations in both versions, and 15 with a mistake that such a version could
   have. `kernels.tsv` has the verdict of each: 28 proofs, two of them to 3 turns, and 15 differences. Any other verdict
   fails.
-- **The self-test** has 75 pairs of versions, 22 small layers and lists, and one in eight of 14,954 forms of vector instructions against the
-  processor. After a change to `tests/compiler/equiv_vector.c`, test all of them: `--self-test --every-form` takes about a
-  minute more.
+- **The self-test** has 79 pairs of versions, 22 small layers and lists, and one in eight of 14,954 forms of vector instructions against the
+  processor. After a change to `tests/compiler/equiv_vector.c`, test all of them: `--self-test --every-form` takes 39 s
+  on four CPUs, and the self-test alone 24 s.
 - **56 of these forms are never tested,** and the tool leaves them undecided. clang doesn't make these for the engine: 36 expansions from memory,
   10 moves of one lane with a mask, and 9 `vpermilps` with a vector of indices. The last one is AVX10.2's `vmovd` between vector registers.
   `eq_wide_gaps` has the list. The self-test counts them among all forms every time, and fails for any other that it can't test.
