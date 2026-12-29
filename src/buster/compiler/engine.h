@@ -99,6 +99,7 @@
 // The constants that can wait in nested constant expressions, and the bytes of one (WfConst).
 #define BUSTER_WF_CONST_POOL 1024u
 #define BUSTER_WF_CONST_BYTES 48u
+#define BUSTER_WF_CONST_VAL_CAP 16u
 #ifndef BUSTER_WF_MADV_POPULATE_WRITE
 #define BUSTER_WF_MADV_POPULATE_WRITE 23
 #endif
@@ -1101,10 +1102,13 @@ struct WfTypeRow
 _Static_assert(sizeof(WfTypeRow) == 16u, "four rows in a cache line");
 
 // An enum, by its row's number.
+// In place of an enum's integer type while its body hasn't been read. 0 is char's word, which a packed one can have.
+#define BUSTER_WF_ENUM_OPEN UINT32_MAX
+
 typedef struct WfEnumInfo WfEnumInfo;
 struct WfEnumInfo
 {
-    uint32_t word;      // its integer type's, or 0 while its body hasn't been read
+    uint32_t word;      // its integer type's, or BUSTER_WF_ENUM_OPEN
     uint32_t struct_id; // of one that was used before its body, else 0 (#6225)
     uint32_t held_back; // of such a one: how many functions had been held back when its body came
 };
@@ -1117,7 +1121,7 @@ struct WfTypeSlot
     WfTypeRow row;
     WfEnumInfo info;
     uint16_t next;
-    uint16_t pad;
+    uint16_t enum_align; // 1 and the logarithm of what an enum's `aligned` asks for in place of its integer type's alignment, or 0
 };
 _Static_assert(sizeof(WfTypeSlot) == 32u, "two slots in a cache line");
 #define BUSTER_WF_TYPE_HEADS 1024u
@@ -2529,6 +2533,9 @@ struct WfMacroSaved
 {
     uint32_t ident_id;
     bool was_defined;
+    bool was_macro;
+    uint64_t def_hash;
+    uint64_t raw_span;
     WfMacro saved;
 };
 
@@ -4563,6 +4570,18 @@ struct WfEngine
     // The runs of text without a directive in them that the lexer's last call read (wf_pp_place_of, #6213).
     WfLexRun lex_runs[BUSTER_WF_MAX_LEX_RUNS];
     uint32_t lex_run_count;
+    // Tracked non-imm32 constants for -O0 dead-code elimination (#6454). At the tail so no hot field moves.
+    struct
+    {
+        WfVal val;
+        uint32_t mop_end;
+        uint32_t flush_gen;
+        uint32_t scope_gen;
+        uint8_t is_temp_slot;
+        _Alignas(16) uint8_t c_bytes[BUSTER_WF_CONST_BYTES];
+    } const_vals[BUSTER_WF_CONST_VAL_CAP];
+    uint32_t const_scope_gen;
+    uint8_t const_val_count;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
@@ -6971,7 +6990,7 @@ struct WfRecField
     uint16_t code; // its type's
 };
 
-// A type that has a row, and for an enum its integer type's word, 0 if the unit doesn't complete it.
+// A type that has a row, and for an enum its integer type's word, BUSTER_WF_ENUM_OPEN if the unit doesn't complete it.
 typedef struct WfRecType WfRecType;
 struct WfRecType
 {

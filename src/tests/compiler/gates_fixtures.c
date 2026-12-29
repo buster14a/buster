@@ -3978,6 +3978,80 @@ static void wf_fx_batch_compose_ldef(WfFx* fx)
     }
 }
 
+// A recorded header whose condition depends on a built-in query name must not be replayed for a unit that redefines or
+// undefines that query (#6418): alone and behind units with the default state, each unit keeps the same object or refusal.
+static void wf_fx_batch_query_redef(WfFx* fx)
+{
+    static const struct
+    {
+        const char* header;
+        const char* first_unit;
+        const char* unit;
+        bool refused;
+    } rows[] = {
+        { "#if __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", NULL, "#define __has_feature(x) 1\n#include \"q.h\"\n", false },
+        { "#if __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", "#define __has_feature(x) 1\n#include \"q.h\"\n", "#include \"q.h\"\n", false },
+        { "#ifdef __has_feature\n#if __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n#else\nint qv = 33;\n#endif\n", NULL, "#define __has_feature(x) 1\n#include \"q.h\"\n", false },
+        { "#ifdef __has_feature\n#if __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n#else\nint qv = 33;\n#endif\n", NULL, "#undef __has_feature\n#include \"q.h\"\n", false },
+        { "#ifdef __has_feature\n#if __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n#else\nint qv = 33;\n#endif\n", "#undef __has_feature\n#include \"q.h\"\n", "#include \"q.h\"\n", false },
+        { "#if __has_attribute(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", NULL, "#define __has_attribute(x) 1\n#include \"q.h\"\n", false },
+        { "#if __has_builtin(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", NULL, "#define __has_builtin(x) 1\n#include \"q.h\"\n", false },
+        { "#if __has_extension(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", NULL, "#define __has_extension(x) 1\n#include \"q.h\"\n", false },
+        { "#if __has_include(<no/such/hdr_6418.h>)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", NULL, "#define __has_include(x) 1\n#include \"q.h\"\n", false },
+        { "#if 0 && __has_feature(c_static_assert)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", NULL, "#undef __has_feature\n#include \"q.h\"\n", true },
+        { "#if 0 && __has_feature(c_static_assert)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", NULL, "#define __has_feature(x) 1 +\n#include \"q.h\"\n", true },
+        { "#if __has_c_attribute(nodiscard)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", NULL, "#define __has_c_attribute(x) 1\n#include \"q.h\"\n", false },
+        { "#define __has_feature(x) 1\n", "#include \"q.h\"\n#if __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", "#include \"q.h\"\n#if __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", false },
+        { "#undef __has_feature\n", "#include \"q.h\"\n#ifdef __has_feature\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", "#include \"q.h\"\n#ifdef __has_feature\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", false },
+        { "#ifdef FOO\nint qv = FOO;\n#endif\n", "#define FOO 1\n#pragma push_macro(\"FOO\")\n#define FOO 2\n#pragma pop_macro(\"FOO\")\n#include \"q.h\"\n", "#define FOO 2\n#include \"q.h\"\n", false },
+        { "#if __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", "#pragma push_macro(\"__has_feature\")\n#define __has_feature(x) 1\n#pragma pop_macro(\"__has_feature\")\n#include \"q.h\"\n", "#define __has_feature(x) 1\n#include \"q.h\"\n", false },
+        { "#if HAVE && __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", "#define X 1\n#define HAVE defined(X)\n#include \"q.h\"\n", "#define X 1\n#define HAVE defined(X)\n#define __has_feature(x) 1\n#include \"q.h\"\n", false },
+        { "#if HAVE && __has_feature(zzz)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", "#define X 1\n#define HAVE defined(X)\n#define __has_feature(x) 1\n#include \"q.h\"\n", "#define X 1\n#define HAVE defined(X)\n#include \"q.h\"\n", false },
+        { "#if HAVE && defined(__has_feature)\nint qv = 11;\n#else\nint qv = 22;\n#endif\n", "#define X Y\n#define HAVE defined(X)\n#include \"q.h\"\n", "#define X Y\n#define HAVE defined(X)\n#undef __has_feature\n#include \"q.h\"\n", false },
+    };
+    const uint32_t before = fx->bad;
+    char dir[BUSTER_WF_FX_PATH], path[BUSTER_WF_FX_PATH], alone[BUSTER_WF_FX_PATH], object[BUSTER_WF_FX_PATH], object_alone[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, dir, "query_redef");
+    wf_fx_out(fx, alone, "query_redef/alone.log");
+    wf_fx_out(fx, object, "query_redef/last.o");
+    wf_fx_out(fx, object_alone, "query_redef/alone.o");
+    bool ok = wf_mkdir_p(dir);
+    const char* const drivers[2] = { fx->cc, fx->extra };
+    for (uint32_t d = 0u; d < 2u && ok; d += 1u)
+    {
+        for (uint32_t r = 0u; r < BUSTER_WF_FX_COUNT(rows) && ok; r += 1u)
+        {
+            const char* const first = rows[r].first_unit != NULL ? rows[r].first_unit : "#include \"q.h\"\n";
+            wf_fx_out(fx, path, "query_redef/q.h");
+            ok = wf_write_text(path, rows[r].header);
+            for (uint32_t u = 0u; u < 3u && ok; u += 1u)
+            {
+                wf_fx_out(fx, path, "query_redef/first%u.c", u);
+                ok = wf_write_text(path, first);
+            }
+            wf_fx_out(fx, path, "query_redef/last.c");
+            ok = ok && wf_write_text(path, rows[r].unit);
+            const int rc_alone = BUSTER_WF_FX_RUN(dir, alone, drivers[d], "-c", "last.c", "-o", "alone.o");
+            const int rc = BUSTER_WF_FX_RUN(dir, fx->log, drivers[d], "-c", "first0.c", "first1.c", "first2.c", "last.c");
+            const bool as_alone = rows[r].refused ? wf_fx_exited_refusing(rc_alone) && wf_fx_exited_refusing(rc) && !wf_path_exists(object)
+                                                  : rc_alone == 0 && rc == 0 && wf_files_equal(object_alone, object);
+            if (ok && !as_alone)
+            {
+                wf_fx_fail(fx, "batch query_redef (%u, row %u): alone (exit %d) differs from batch (exit %d)", d, r, rc_alone, rc);
+                wf_fx_print_file(alone);
+                wf_fx_print_file(fx->log);
+            }
+            (void)unlink(object);
+            (void)unlink(object_alone);
+        }
+    }
+    wf_fx_need(fx, ok ? 0 : 1, "writing query_redef/");
+    if (!fx->quiet)
+    {
+        printf("batch query_redef: %u failures\n", fx->bad - before);
+    }
+}
+
 static void wf_vl_one_batch(WfFx* fx);
 
 static void wf_fx_batches_run(WfFx* fx)
@@ -4003,6 +4077,7 @@ static void wf_fx_batches_run(WfFx* fx)
         wf_fx_batch_redefined(fx);
         wf_fx_batch_first_text(fx);
         wf_fx_batch_compose_ldef(fx);
+        wf_fx_batch_query_redef(fx);
         wf_fx_batch_huge(fx);
         wf_fx_batch_neighbours(fx);
         wf_fx_batch_bodies(fx);

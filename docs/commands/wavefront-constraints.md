@@ -35,6 +35,7 @@ the typer reads it. A vector beside something else in `?:` is [#5573](https://gi
 `wf_convert_invalid_cold` says whether a value goes to an object, a parameter or a function's result, and both drivers and the typer ask it
 wherever one does. It takes the *words* of the two types, so it accepts what clang and gcc only warn about: lost qualifiers, and pointers to
 integers that differ in their sign. Two pointers need compatible targets or a `void*`, and a pointer takes no integer but the constant 0.
+An enum has its integer type's word, so an `int*` for an `enum E*` passes as well where `enum E` is an `unsigned`, which clang and gcc refuse.
 
 - Most pairs are plainly valid. `wf_types_differ`, two instructions without a branch, finds the others where a store or a `return` is inlined, and
   `wf_convert_may_fail` everywhere else.

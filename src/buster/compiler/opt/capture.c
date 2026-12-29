@@ -2911,6 +2911,13 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
             {
                 const uint32_t rb = wf_opt_find_matching_rbrace(kinds, p + 1u, limit);
                 p = rb < limit ? rb + 1u : limit;
+                if (BUSTER_UNLIKELY(p < limit && kinds[p] == WF_TOK_KW_ATTRIBUTE))
+                {
+                    WfOptDeclAttr own;
+                    memset(&own, 0, sizeof(own));
+                    wf_opt_parse_attrs(eng, &p, limit, &own, NULL);
+                    res.attr.flags |= own.flags & ~(uint32_t)(BUSTER_WF_OPT_ATTR_PACKED | BUSTER_WF_OPT_ATTR_ALIGNED);
+                }
             }
             const WfOptType et = {
                 .kind = WF_OPT_TY_ENUM,
