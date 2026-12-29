@@ -3916,6 +3916,15 @@ static void wf_dr_unit_time_consistent(WfFx* fx)
 // limit and refused one level deeper, with little stack as with much. With 1 MiB the calls and the statement expressions crashed.
 static void wf_dr_nesting(WfFx* fx)
 {
+    // A header that includes itself is found again in three ways, and each has to look at the depth.
+    static const WfDrFile headers[] = {
+        { "nest/in/quoted.h", "extern int q;\n#include \"quoted.h\"\n" },
+        { "nest/in/angled.h", "extern int a;\n#include <angled.h>\n" },
+        { "nest/in/dotted.h", "extern int d;\n#include <./dotted.h>\n" },
+        { "nest/in0.c", "#include <quoted.h>\n" },
+        { "nest/in1.c", "#include <angled.h>\n" },
+        { "nest/in2.c", "#include <dotted.h>\n" },
+    };
     static const struct
     {
         const char* name;
@@ -3952,8 +3961,13 @@ static void wf_dr_nesting(WfFx* fx)
             ok = (fp == NULL || fclose(fp) == 0) && ok;
         }
     }
+    wf_dr_write_files(fx, headers, BUSTER_WF_FX_COUNT(headers));
     if (wf_fx_need(fx, ok ? 0 : 1, "writing nest/"))
     {
+        for (uint32_t i = 0u; i < 3u; i += 1u)
+        {
+            wf_dr_refuse(fx, "include nesting depth exceeded", fx->cc, "nest", "-Iin -c in%u.c -o out.o", i);
+        }
         for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(forms); i += 1u)
         {
             for (uint32_t k = 0u; k < BUSTER_WF_FX_COUNT(stacks); k += 1u)
