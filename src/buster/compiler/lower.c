@@ -11316,99 +11316,95 @@ static WfVal wf_emit_assign_i128_fp_cold(WfEngine* eng, uint8_t kind, WfVal lhs,
     return result;
 }
 
-BUSTER_WF_COLD_OZ
-static bool wf_fold_int_binop_impl(
-    WfEngine* eng, uint8_t tok, WfVal lv, WfVal rv, uint32_t lty, uint32_t rty, uint8_t dst, WfVal* out_v)
+// What two integer constants make: a value, if OK.
+typedef struct WfFolded WfFolded;
+struct WfFolded
 {
-    bool ok = true;
-    const uint32_t l_eff = (lty & 3u) < 2u ? 2u : (lty & 7u);
-    const uint32_t r_eff = (rty & 3u) < 2u ? 2u : (rty & 7u);
-    const bool is_shift = tok == WF_TOK_SHL || tok == WF_TOK_SHR;
-    const uint32_t c_sz = is_shift ? (l_eff & 3u) : (((l_eff | r_eff) & 1u) != 0u ? 3u : 2u);
-    const bool is64 = c_sz == 3u;
-    const bool is_uns = is_shift
-                            ? ((l_eff & BUSTER_WF_TY_UNSIGNED) != 0u)
-                            : (is64 ? (l_eff == 7u || r_eff == 7u) : (((l_eff | r_eff) & BUSTER_WF_TY_UNSIGNED) != 0u));
-    const uint64_t la = wf_imm_to_u64(lv, lty);
-    const uint64_t rb = wf_imm_to_u64(rv, rty);
-    const uint64_t a64 = is64 ? la : (is_uns ? (uint64_t)(uint32_t)la : (uint64_t)(int64_t)(int32_t)la);
-    const uint64_t b64 = is64 ? rb : (is_uns ? (uint64_t)(uint32_t)rb : (uint64_t)(int64_t)(int32_t)rb);
-    const bool is_cmp = (tok >= WF_TOK_EQ && tok <= WF_TOK_GE) || tok == WF_TOK_LAND || tok == WF_TOK_LOR;
-    const uint32_t res_ty = is_cmp ? 2u : wf_ty_scalar(c_sz, is_uns);
-    const uint64_t sh_lim = is64 ? 64u : 32u;
-    const int64_t smin = is64 ? INT64_MIN : (int64_t)INT32_MIN;
-    uint64_t r64 = 0u;
+    WfVal v;
+    uint32_t ok;
+};
+
+// LV op RV for two immediates of the types LTY and RTY, plain integers or `_Bool`, and TOK from `||` to `%`. There is no value for a zero
+// divisor, the smallest number divided by -1 and a shift by the width or more. One that doesn't fit an immediate goes to DST.
+BUSTER_WF_WARM_OZ
+static WfFolded wf_fold_int_binop(WfEngine* eng, uint32_t tok, WfVal lv, WfVal rv, uint32_t lty, uint32_t rty, uint8_t dst)
+{
+    // The types after the integer promotions, by their rank and sign (C17 6.3.1.8): int, unsigned, long and unsigned long are 0 to 3, two bits for
+    // each of the eight codes. The larger is the common type. Bit 1 is a long's, bit 0 an unsigned type's.
+    const uint32_t ranks = 0xd080u;
+    const uint32_t shorter_unsigned = 0x70u; // bit c: code c is an unsigned type of less than 64 bits, whose immediate is zero-extended
+    const uint32_t lc = lty & 7u;
+    const uint32_t rc = rty & 7u;
+    const uint32_t lr = (ranks >> (2u * lc)) & 3u;
+    const uint32_t rr = (ranks >> (2u * rc)) & 3u;
+    const bool is_shift = tok - WF_TOK_SHL < 2u;
+    const uint32_t common = is_shift || lr > rr ? lr : rr;
+    const bool wide = common > 1u;
+    const bool is_unsigned = (common & 1u) != 0u;
+    // The operands as 64 bits of the common type, and a shift's count as it is.
+    const bool a_zero = wide ? ((shorter_unsigned >> lc) & 1u) != 0u : is_unsigned;
+    const bool b_zero = wide || is_shift ? ((shorter_unsigned >> rc) & 1u) != 0u : is_unsigned;
+    const uint64_t a = a_zero ? (uint64_t)(lv >> 32) : (uint64_t)((int64_t)lv >> 32);
+    const uint64_t b = b_zero ? (uint64_t)(rv >> 32) : (uint64_t)((int64_t)rv >> 32);
+    WfFolded result;
+    uint64_t value = 0u;
+    uint32_t type = 2u | (common >> 1) | ((common & 1u) << 2);
+    result.ok = 1u;
     switch (tok)
     {
-        case WF_TOK_PLUS: r64 = a64 + b64; break;
-        case WF_TOK_MINUS: r64 = a64 - b64; break;
-        case WF_TOK_STAR: r64 = a64 * b64; break;
-        case WF_TOK_BITOR: r64 = a64 | b64; break;
-        case WF_TOK_AMP: r64 = a64 & b64; break;
-        case WF_TOK_BITXOR: r64 = a64 ^ b64; break;
+        case WF_TOK_PLUS: value = a + b; break;
+        case WF_TOK_MINUS: value = a - b; break;
+        case WF_TOK_STAR: value = a * b; break;
+        case WF_TOK_BITOR: value = a | b; break;
+        case WF_TOK_AMP: value = a & b; break;
+        case WF_TOK_BITXOR: value = a ^ b; break;
         case WF_TOK_SHL:
-            if (rb < sh_lim)
-            {
-                r64 = a64 << (uint32_t)rb;
-            }
-            else
-            {
-                ok = false;
-            }
-            break;
         case WF_TOK_SHR:
-            if (rb < sh_lim)
-            {
-                const uint32_t sh = (uint32_t)rb;
-                r64 = (is_uns || sh == 0u) ? (a64 >> sh) : ((a64 >> sh) | ((int64_t)a64 < 0 ? (~UINT64_C(0) << (64u - sh)) : 0u));
-            }
-            else
-            {
-                ok = false;
-            }
+            result.ok = (uint32_t)(b < (wide ? 64u : 32u));
+            value = tok == WF_TOK_SHL ? a << (b & 63u) : is_unsigned ? a >> (b & 63u) : (uint64_t)((int64_t)a >> (b & 63u));
             break;
         case WF_TOK_SLASH:
-            if (b64 != 0u && (is_uns || !((int64_t)a64 == smin && (int64_t)b64 == -1)))
-            {
-                r64 = is_uns ? (a64 / b64) : (uint64_t)((int64_t)a64 / (int64_t)b64);
-            }
-            else
-            {
-                ok = false;
-            }
-            break;
         case WF_TOK_PERCENT:
-            if (b64 != 0u && (is_uns || !((int64_t)a64 == smin && (int64_t)b64 == -1)))
+            result.ok = (uint32_t)(b != 0u && (is_unsigned || b != UINT64_MAX || a != (wide ? (uint64_t)INT64_MIN : (uint64_t)(int64_t)INT32_MIN)));
+            if (result.ok != 0u && is_unsigned)
             {
-                r64 = is_uns ? (a64 % b64) : (uint64_t)((int64_t)a64 % (int64_t)b64);
+                value = tok == WF_TOK_SLASH ? a / b : a % b;
             }
-            else
+            else if (result.ok != 0u)
             {
-                ok = false;
+                value = (uint64_t)(tok == WF_TOK_SLASH ? (int64_t)a / (int64_t)b : (int64_t)a % (int64_t)b);
             }
             break;
-        case WF_TOK_EQ: r64 = a64 == b64 ? 1u : 0u; break;
-        case WF_TOK_NE: r64 = a64 != b64 ? 1u : 0u; break;
-        case WF_TOK_LT: r64 = (is_uns ? (a64 < b64) : ((int64_t)a64 < (int64_t)b64)) ? 1u : 0u; break;
-        case WF_TOK_LE: r64 = (is_uns ? (a64 <= b64) : ((int64_t)a64 <= (int64_t)b64)) ? 1u : 0u; break;
-        case WF_TOK_GT: r64 = (is_uns ? (a64 > b64) : ((int64_t)a64 > (int64_t)b64)) ? 1u : 0u; break;
-        case WF_TOK_GE: r64 = (is_uns ? (a64 >= b64) : ((int64_t)a64 >= (int64_t)b64)) ? 1u : 0u; break;
-        case WF_TOK_LAND: r64 = (a64 != 0u && b64 != 0u) ? 1u : 0u; break;
-        case WF_TOK_LOR: r64 = (a64 != 0u || b64 != 0u) ? 1u : 0u; break;
-        default: ok = false; break;
+        case WF_TOK_EQ:
+        case WF_TOK_NE:
+        case WF_TOK_LT:
+        case WF_TOK_LE:
+        case WF_TOK_GT:
+        case WF_TOK_GE:
+        {
+            // Four bits for each operator: whether it holds for less, equal and greater.
+            const uint64_t top = (uint64_t)is_unsigned << 63;
+            const uint32_t order = (int64_t)(a ^ top) < (int64_t)(b ^ top) ? 1u : a == b ? 2u : 4u;
+            value = ((0x643152u >> (4u * (tok - WF_TOK_EQ))) & order) != 0u;
+            type = 2u;
+            break;
+        }
+        case WF_TOK_LAND:
+            value = (uint64_t)(a != 0u && b != 0u);
+            type = 2u;
+            break;
+        case WF_TOK_LOR:
+            value = (uint64_t)((a | b) != 0u);
+            type = 2u;
+            break;
+        default: result.ok = 0u; break;
     }
-    if (ok)
+    result.v = wf_val_pack(0u, BUSTER_WF_VAL_IMM, type, (int32_t)(uint32_t)value);
+    if (BUSTER_UNLIKELY((type & 1u) != 0u && !wf_disp_fits32(value)))
     {
-        if (is_cmp || !is64)
-        {
-            *out_v = wf_val_pack(0u, BUSTER_WF_VAL_IMM, res_ty, (int32_t)(uint32_t)r64);
-        }
-        else
-        {
-            *out_v = wf_pack_or_emit_i64(eng, res_ty, r64, dst);
-        }
+        result.v = wf_pack_or_emit_i64(eng, type, value, dst);
     }
-    return ok;
+    return result;
 }
 
 BUSTER_WF_PRESERVE_COLD_OZ
@@ -11420,7 +11416,9 @@ static bool wf_fold_const_binop_cold(
     const bool r_int = (rty & ~7u) == 0u || wf_ty_is_bool(rty);
     if (l_int && r_int)
     {
-        result = wf_fold_int_binop_impl(eng, kind, lhs, rhs, lty, rty, dst_reg, out_v);
+        const WfFolded folded = wf_fold_int_binop(eng, kind, lhs, rhs, lty, rty, dst_reg);
+        *out_v = folded.ok != 0u ? folded.v : *out_v;
+        result = folded.ok != 0u;
     }
     return result;
 }
@@ -15830,12 +15828,11 @@ static WfVal wf_expr_binop_io_cold(WfEngine* eng)
         done = true;
     }
     // 1. Plain integer (i8..u64) IMM op IMM constant fold (ALU + SHIFT + DIV/MOD + CMP, #5309)
-    else if (wf_val_is_imm(lv) && wf_val_is_imm(rv) && l_plain_int && r_plain_int)
+    else if ((lv & rv & BUSTER_WF_VAL_IMM) != 0u && l_plain_int && r_plain_int)
     {
-        if (wf_fold_int_binop_impl(eng, tok, lv, rv, lv_ty, rv_ty, dst, &result))
-        {
-            done = true;
-        }
+        const WfFolded folded = wf_fold_int_binop(eng, tok, lv, rv, lv_ty, rv_ty, dst);
+        result = folded.v;
+        done = folded.ok != 0u;
     }
     if (!done)
     {
@@ -16950,11 +16947,22 @@ BUSTER_WF_WARM_OZ
 static WfApplied wf_apply_binary_warm(WfEngine* eng, WfVal lv, WfVal rv, uint32_t op_packed, uint32_t target)
 {
     WfApplied result;
-    eng->expr_io[0] = lv;
-    eng->expr_io[1] = (uint64_t)((op_packed >> 9) & 0x3fu) | ((uint64_t)target << 8);
-    eng->expr_io[2] = rv;
-    result.v = wf_expr_binop_io_cold(eng);
-    result.cc = (uint32_t)eng->expr_io[3];
+    const uint32_t tok = (op_packed >> 9) & 0x3fu;
+    WfFolded folded = { 0u, 0u };
+    if ((lv & rv & BUSTER_WF_VAL_IMM) != 0u && ((wf_val_type(lv) | wf_val_type(rv)) & ~7u) == 0u)
+    {
+        folded = wf_fold_int_binop(eng, tok, lv, rv, wf_val_type(lv), wf_val_type(rv), (uint8_t)target);
+    }
+    result.v = folded.v;
+    result.cc = 0u;
+    if (folded.ok == 0u)
+    {
+        eng->expr_io[0] = lv;
+        eng->expr_io[1] = (uint64_t)tok | ((uint64_t)target << 8);
+        eng->expr_io[2] = rv;
+        result.v = wf_expr_binop_io_cold(eng);
+        result.cc = (uint32_t)eng->expr_io[3];
+    }
     return result;
 }
 
