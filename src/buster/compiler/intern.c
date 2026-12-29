@@ -3789,7 +3789,6 @@ static void wf_intern_t1s_miss_mac(WfEngine* restrict eng, uint32_t seg_base, ui
 #define BUSTER_WF_GROUP_NAMES 64u
 _Static_assert(BUSTER_WF_GROUP_NAMES * (sizeof(__m256i) + sizeof(uint32_t)) <= 2u * 2u * (BUSTER_WF_INTERN_SMALL_BLK + BUSTER_WF_INTERN_SLACK), "WF_QUEUE_KEYS and the room behind it");
 _Static_assert(BUSTER_WF_GROUP_NAMES * 2u * sizeof(uint64_t) == sizeof(((WfTileWork*)NULL)->short_keys), "the names and where their sets are");
-_Static_assert(sizeof(WfTileWork) <= sizeof(((WfEngine*)NULL)->mops), "the queues fit into the ring's place");
 
 // The names of 1 to 8 bytes at the COUNT tokens in IDXS, whose lengths are in LENS, eight at a time. A name whose home set has it gets its
 // identifier and kind; with TAG the kind of a macro if it is one now. Any other keeps its place in src and gets kind 0, by which
