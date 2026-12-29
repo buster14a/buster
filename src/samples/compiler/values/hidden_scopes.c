@@ -45,6 +45,23 @@ static int hs_parameter(int hs_narrow, int a)
     return a * 100 + hs_narrow;
 }
 
+// The file's prototype stands behind these, so only the block's own declaration says how they call the function.
+static inline int hs_inline_before(int a)
+{
+    long hs_late(short);
+    return (int)hs_late(a + 65536);
+}
+
+static int hs_queued_before(int a)
+{
+    extern long hs_late(short), (*hs_late_type(void))(short);
+    return (int)hs_late(a + 65536) + (hs_late_type() == hs_late);
+}
+
+typedef short hs_short;
+long hs_late(hs_short a);
+long (*hs_late_type(void))(hs_short);
+
 static inline int hs_inline(struct hs_sixth *a)
 {
     struct hs_local
@@ -108,5 +125,7 @@ int hidden_scopes_values(long *out)
     n = hs_calls(out, n);
     PUT(hs_variable(7));
     PUT(hs_parameter(4, 9));
+    PUT(hs_inline_before(4));
+    PUT(hs_queued_before(5));
     return n;
 }

@@ -29576,7 +29576,9 @@ static uint32_t wf_lower_block_fn_cold(WfEngine* eng, uint32_t p, uint32_t end, 
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t id = item->name_id;
-    const WfBind before = eng->binds[id];
+    const uint16_t waits = eng->fn_proto_idx[id];
+    // One that waits can stand behind the function that is being read, where it isn't visible.
+    const bool is_visible = wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC && (waits == 0u || wf_proto_is_known(eng, waits)) && wf_fn_has_prototype_cold(eng, id);
     const uint32_t lead_req = eng->decl_req_align;
     if (item->is_function)
     {
@@ -29588,7 +29590,7 @@ static uint32_t wf_lower_block_fn_cold(WfEngine* eng, uint32_t p, uint32_t end, 
         wf_fail_cold(eng, BUSTER_WF_BLOCK_STATIC_FN); // C17 6.7.1p7
     }
     wf_check_block_fn_cold(eng, id, item->type.word);
-    if (wf_bind_sym_kind(before) != WF_SYM_FUNC || !wf_fn_has_prototype_cold(eng, id))
+    if (!is_visible)
     {
         const WfBind bind = item->is_function ? wf_bind_block_proto_cold(eng, id, item->type.word, item->fn_lparen, end)
                                               : wf_bind_block_fn_type_cold(eng, id, item->type.word);
@@ -29597,10 +29599,6 @@ static uint32_t wf_lower_block_fn_cold(WfEngine* eng, uint32_t p, uint32_t end, 
     }
     else
     {
-        if (BUSTER_UNLIKELY(wf_proto_is_known(eng, eng->fn_proto_idx[id])))
-        {
-            wf_materialize_fn_proto_cold(eng, id);
-        }
         wf_declare_visible_fn(eng, id, at);
         if (item->is_function)
         {
@@ -36756,8 +36754,6 @@ static WfBind wf_bind_block_end_cold(WfEngine* eng, uint32_t name_id, WfBind pre
 BUSTER_WF_COLD
 static WfBind wf_bind_block_proto_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_type, uint32_t lp, uint32_t limit)
 {
-    // The file's prototype can wait for the same name, hidden or not, and is read into the same room.
-    wf_materialize_fn_proto_cold(eng, name_id);
     const WfTile* const tile = eng->tile;
     const uint32_t rp = wf_find_rparen_depth(tile->kind, tile->paren_depth, lp + 1u, limit, tile->paren_depth[lp]);
     WfBind result = wf_bind_func(ret_type, 0u, false, 0u);
@@ -36851,7 +36847,6 @@ static bool wf_fn_typedef_sig_cold(WfEngine* eng, uint32_t fn_ty, uint32_t* out_
 BUSTER_WF_COLD
 static WfBind wf_bind_block_fn_type_cold(WfEngine* eng, uint32_t name_id, uint32_t fn_ty)
 {
-    wf_materialize_fn_proto_cold(eng, name_id);
     WfBind result = 0u;
     uint32_t ret_type = 0u;
     uint32_t ptys[BUSTER_WF_MAX_PARAMS];

@@ -39,6 +39,16 @@ long hs_narrow(short a, char b)
     return a + b;
 }
 
+long hs_late(short a)
+{
+    return a + 1000L;
+}
+
+long (*hs_late_type(void))(short)
+{
+    return hs_late;
+}
+
 int main(void)
 {
     long values[64];
