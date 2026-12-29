@@ -3649,6 +3649,13 @@ steps.
   lane waits for another more than in a link without pooling, unless an input
   has a symbol for its `.eh_frame` section (an older GNU `as` gives every
   section one): one more pass over the fixups then finds the atoms they reach.
+  Each lane then writes its share's counts, which no other lane reads before the
+  next sync. The GOT's reduction runs beside it and asks whether the image may
+  pass the 32-bit references' reach, so it takes the frames' bytes with every
+  CIE, which the shares had at the last sync. Until
+  [#6628](https://github.com/buster14a/buster/issues/6628) it read the counts
+  being written, and a link within `.eh_frame`'s size of that limit could give
+  different bytes from run to run.
 - **An atom keeps its CIEs** when a symbol names a place in it, or a fixup
   reaches it through its section's symbol, since its offsets then have to stay
   the atom's (the C runtime's `__EH_FRAME_BEGIN__`); in a position-independent
