@@ -1651,6 +1651,381 @@ static void foreign_debug_test_relink_scaling(ForeignTestTally* tally, const cha
     arena_pop_to(arena, mark);
 }
 
+// -r with 65,280 or more sections (#6674): extended section numbering (e_shnum=0 with shdr[0].sh_size,
+// e_shstrndx=SHN_XINDEX with shdr[0].sh_link, and .symtab_shndx with SHN_XINDEX for symbols in sections
+// >= SHN_LORESERVE, keeping SHN_ABS distinct from section 65521). Also covers SHF_GROUP on COMDAT .rela
+// members, chained -r, objcopy/readelf cleanliness, and final linking + execution with buster-ld, GNU ld and lld.
+static void foreign_debug_test_relink_extended_sections(ForeignTestTally* tally, const char* directory, bool cross_check, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    static const char many_asm[] =
+        ".file \"relink_ext.c\"\n"
+        ".altmacro\n"
+        ".macro f n\n"
+        ".section .text.f\\n,\"axG\",@progbits,f\\n,comdat\n"
+        ".weak f\\n\n"
+        "f\\n:\n"
+        "movl $\\n, %eax\n"
+        "ret\n"
+        ".endm\n"
+        ".set i,0\n"
+        ".rept 32800\n"
+        "f %i\n"
+        ".set i,i+1\n"
+        ".endr\n"
+        ".section .text.ext_grp,\"axG\",@progbits,ext_grp_sig,comdat\n"
+        ".globl ext_grp_fn\n"
+        "ext_grp_fn:\n"
+        "call f0\n"
+        "addl $7, %eax\n"
+        "ret\n"
+        ".section .text.ext_local,\"ax\",@progbits\n"
+        "ext_local_helper:\n"
+        "movl $11, %eax\n"
+        "ret\n"
+        ".section .data.ext_local,\"aw\",@progbits\n"
+        "ext_local_val:\n"
+        ".long 19\n"
+        ".section .text.ext_high_caller,\"ax\",@progbits\n"
+        ".globl ext_high_caller\n"
+        "ext_high_caller:\n"
+        "pushq %rbx\n"
+        "xorl %ebx, %ebx\n"
+        "call f32640\n"
+        "addl %eax, %ebx\n"
+        "call f32760\n"
+        "addl %eax, %ebx\n"
+        "call f32799\n"
+        "addl %eax, %ebx\n"
+        "call ext_grp_fn\n"
+        "addl %eax, %ebx\n"
+        "call ext_local_helper\n"
+        "addl %eax, %ebx\n"
+        "addl ext_local_val(%rip), %ebx\n"
+        "movl %ebx, %eax\n"
+        "popq %rbx\n"
+        "ret\n"
+        ".section .data.ext_ptrs,\"aw\",@progbits\n"
+        ".globl ext_ptrs\n"
+        "ext_ptrs:\n"
+        ".quad f0\n"
+        ".quad f32760\n"
+        ".quad ext_grp_fn\n";
+    static const char main_c[] =
+        "#include <stdint.h>\n"
+        "extern int ext_high_caller(void);\n"
+        "extern int (*ext_ptrs[3])(void);\n"
+        "extern char ext_abs[];\n"
+        "void _start(void)\n"
+        "{\n"
+        "    int expected = 32640 + 32760 + 32799 + 7 + 11 + 19;\n"
+        "    int ok = ext_high_caller() == expected && ext_ptrs[0]() == 0 && ext_ptrs[1]() == 32760 && ext_ptrs[2]() == 7 && (uintptr_t)ext_abs == 42;\n"
+        "    int status = ok ? 42 : 1;\n"
+        "    __asm__ volatile(\"syscall\" : : \"a\"(231), \"D\"(status) : \"rcx\", \"r11\", \"memory\");\n"
+        "}\n";
+    ForeignTestPath asm_path;
+    ForeignTestPath main_path;
+    ForeignTestPath obj_path;
+    ForeignTestPath main_obj;
+    ForeignTestPath merged;
+    ForeignTestPath chained;
+    ForeignTestPath copied;
+    ForeignTestPath errors;
+    snprintf(asm_path, sizeof(asm_path), "%s/relink_ext.s", directory);
+    snprintf(main_path, sizeof(main_path), "%s/relink_ext_main.c", directory);
+    snprintf(obj_path, sizeof(obj_path), "%s/relink_ext.o", directory);
+    snprintf(main_obj, sizeof(main_obj), "%s/relink_ext_main.o", directory);
+    snprintf(merged, sizeof(merged), "%s/relink_ext_merged.o", directory);
+    snprintf(chained, sizeof(chained), "%s/relink_ext_chained.o", directory);
+    snprintf(copied, sizeof(copied), "%s/relink_ext_copied.o", directory);
+    snprintf(errors, sizeof(errors), "%s/relink_ext.err", directory);
+    char* compile_asm[] = { (char*)"clang", (char*)"-c", asm_path, (char*)"-o", obj_path, 0 };
+    char* compile_main[] = { (char*)"clang", (char*)"-c", (char*)"-O2", (char*)"-fno-PIC", (char*)"-fno-stack-protector", main_path, (char*)"-o", main_obj, 0 };
+    const bool prepared = foreign_test_write(asm_path, many_asm, strlen(many_asm)) &&
+                          foreign_test_write(main_path, main_c, strlen(main_c)) &&
+                          test_run(compile_asm, "/dev/null", errors) == 0 &&
+                          test_run(compile_main, "/dev/null", errors) == 0;
+    foreign_test_expect(tally, prepared, "compile extended-section relink fixtures", errors);
+    char* relink_first[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-r", (char*)"--defsym", (char*)"ext_abs=42", (char*)"-o", merged, obj_path, 0 };
+    const bool linked_first = prepared && test_run(relink_first, "/dev/null", errors) == 0;
+    foreign_test_expect(tally, linked_first, "-r writes an object with 65,280+ sections", errors);
+    const String8 bytes = linked_first ? foreign_test_read(arena, merged) : (String8){ 0 };
+    ImportElf elf = { 0 };
+    ImportSymbols symbols = { 0 };
+    bool header_ok = bytes.length >= sizeof(Elf64_Ehdr) && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE &&
+                     import_symbols(&elf, &symbols).error == IMPORT_ERROR_NONE && elf.section_count >= 65600;
+    if (header_ok)
+    {
+        Elf64_Ehdr ehdr = { 0 };
+        memcpy(&ehdr, bytes.pointer, sizeof(ehdr));
+        const Elf64_Shdr sh0 = import_section_header(&elf, 0);
+        header_ok = ehdr.e_shnum == 0 && sh0.sh_size == elf.section_count && ehdr.e_shstrndx == SHN_XINDEX &&
+                    sh0.sh_link == elf.section_count - 1 && symbols.extended.length == (uint64_t)symbols.count * sizeof(uint32_t);
+    }
+    foreign_test_expect(tally, header_ok, "-r emits extended section header count, shstrndx and .symtab_shndx", merged);
+    uint32_t high_sym_index = 0;
+    uint32_t abs_sym_index = 0;
+    if (header_ok)
+    {
+        high_sym_index = foreign_debug_test_symbol_named(&symbols, "ext_high_caller");
+        abs_sym_index = foreign_debug_test_symbol_named(&symbols, "ext_abs");
+    }
+    bool sym_ok = high_sym_index != 0 && abs_sym_index != 0;
+    if (sym_ok)
+    {
+        const Elf64_Sym high_sym = import_symbol(&symbols, high_sym_index);
+        const Elf64_Sym abs_sym = import_symbol(&symbols, abs_sym_index);
+        uint32_t high_sec = 0;
+        uint32_t abs_sec = 0;
+        const bool high_resolved = import_symbol_section(&symbols, high_sym_index, &high_sym, &high_sec);
+        const bool abs_resolved = import_symbol_section(&symbols, abs_sym_index, &abs_sym, &abs_sec);
+        sym_ok = high_resolved && high_sym.st_shndx == SHN_XINDEX && high_sec >= SHN_LORESERVE && high_sec < elf.section_count &&
+                 abs_resolved && abs_sym.st_shndx == SHN_ABS && abs_sec == SHN_ABS && abs_sym.st_value == 42;
+    }
+    foreign_test_expect(tally, sym_ok, "extended symbols use SHN_XINDEX while SHN_ABS stays distinct from section 65521", merged);
+    // Chained -r reads our own extended-section output without duplicating .symtab_shndx.
+    char* relink_chain[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-r", (char*)"-o", chained, merged, 0 };
+    const bool linked_chain = header_ok && test_run(relink_chain, "/dev/null", errors) == 0;
+    ImportElf chain_elf = { 0 };
+    const String8 chain_bytes = linked_chain ? foreign_test_read(arena, chained) : (String8){ 0 };
+    const bool chain_ok = chain_bytes.pointer != 0 && import_elf(&chain_elf, chain_bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE &&
+                          chain_elf.section_count == elf.section_count;
+    foreign_test_expect(tally, chain_ok, "chained -r preserves section count on 65,280+ section input", errors);
+    // objcopy and readelf accept the output cleanly with empty stderr.
+    char* copy_cmd[] = { (char*)"objcopy", merged, copied, 0 };
+    const bool copy_ok = header_ok && test_run(copy_cmd, "/dev/null", errors) == 0 && foreign_test_read(arena, errors).length == 0;
+    foreign_test_expect(tally, copy_ok, "objcopy accepts -r output with 65,280+ sections cleanly", errors);
+    char* readelf_cmd[] = { (char*)"readelf", (char*)"-hSgW", merged, 0 };
+    const bool readelf_ok = header_ok && test_run(readelf_cmd, "/dev/null", errors) == 0 && foreign_test_read(arena, errors).length == 0;
+    foreign_test_expect(tally, readelf_ok, "readelf validates -r output with 65,280+ sections without warnings", errors);
+    // Final link and execute with buster-ld (both first and chained -r), plus GNU ld and lld under --cross-check.
+    const uint32_t ways = cross_check ? 4 : 2;
+    for (uint32_t way = 0; chain_ok && way < ways; way += 1)
+    {
+        ForeignTestPath program;
+        snprintf(program, sizeof(program), "%s/relink_ext_prog_%u", directory, way);
+        const char* const input_obj = way == 1 ? chained : merged;
+        char* link_ours[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-static", (char*)"-o", program, main_obj, (char*)input_obj, 0 };
+        char* link_bfd[] = { (char*)"ld.bfd", (char*)"-static", (char*)"-o", program, main_obj, (char*)input_obj, 0 };
+        char* link_lld[] = { (char*)"ld.lld", (char*)"-static", (char*)"-o", program, main_obj, (char*)input_obj, 0 };
+        char** const cmd = way < 2 ? link_ours : way == 2 ? link_bfd : link_lld;
+        const bool linked = test_run(cmd, "/dev/null", errors) == 0;
+        char* run[] = { program, 0 };
+        const int exit_code = linked ? test_run(run, "/dev/null", "/dev/null") : -1;
+        foreign_test_expect(tally, exit_code == 42,
+                            way == 0   ? "link-foreign links and runs 65,280+ section -r output"
+                            : way == 1 ? "link-foreign links and runs chained 65,280+ section -r output"
+                            : way == 2 ? "GNU ld links and runs 65,280+ section -r output"
+                                       : "lld links and runs 65,280+ section -r output",
+                            errors);
+    }
+    arena_pop_to(arena, mark);
+}
+
+// One expected versioned dynamic export in a shared library's .dynsym/.gnu.version/.gnu.version_d.
+typedef struct ForeignDebugVersionExpect ForeignDebugVersionExpect;
+struct ForeignDebugVersionExpect
+{
+    const char* name;
+    const char* version;
+    bool hidden;
+    bool absolute;
+    uint64_t value;
+};
+
+// Whether `bytes` (an ET_DYN shared library) exports `expect->name` at `expect->version` (with hidden bit
+// `expect->hidden`) as SHN_ABS == `expect->value` (when `expect->absolute`) or in a real section (when not), and
+// whether the total count of .dynsym entries matching `expect->name` equals `expected_matches`.
+static bool foreign_debug_test_dynsym_check(String8 bytes, const ForeignDebugVersionExpect* expect, uint32_t expected_matches, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    ImportLibrary library = { 0 };
+    const ExecutableTestImage image = executable_test_image_of(bytes, ET_DYN);
+    const Elf64_Shdr* dynsym = image.valid ? executable_test_section(&image, ".dynsym") : 0;
+    const Elf64_Shdr* dynstr = image.valid ? executable_test_section(&image, ".dynstr") : 0;
+    const Elf64_Shdr* versym = image.valid ? executable_test_section(&image, ".gnu.version") : 0;
+    const bool ready = dynsym != 0 && dynstr != 0 && versym != 0 && dynsym->sh_entsize == sizeof(Elf64_Sym) &&
+                       import_library(&library, bytes, arena).error == IMPORT_ERROR_NONE;
+    const uint64_t count = ready ? dynsym->sh_size / sizeof(Elf64_Sym) : 0;
+    uint32_t matches = 0;
+    bool found = false;
+    const size_t name_len = strlen(expect->name);
+    const size_t ver_len = strlen(expect->version);
+    for (uint64_t i = 1; ready && i < count && i * sizeof(uint16_t) + sizeof(uint16_t) <= versym->sh_size; i += 1)
+    {
+        Elf64_Sym sym;
+        uint16_t ver_raw = 0;
+        memcpy(&sym, bytes.pointer + dynsym->sh_offset + i * sizeof(sym), sizeof(sym));
+        memcpy(&ver_raw, bytes.pointer + versym->sh_offset + i * sizeof(ver_raw), sizeof(ver_raw));
+        if (sym.st_name >= dynstr->sh_size || sym.st_shndx == SHN_UNDEF)
+        {
+            continue;
+        }
+        const char* sym_name = bytes.pointer + dynstr->sh_offset + sym.st_name;
+        if (strlen(sym_name) != name_len || memcmp(sym_name, expect->name, name_len) != 0)
+        {
+            continue;
+        }
+        matches += 1;
+        const bool is_hidden = (ver_raw & 0x8000u) != 0;
+        const uint16_t ver_index = (uint16_t)(ver_raw & 0x7fffu);
+        String8 ver_name = { 0 };
+        for (uint32_t v = 0; v < library.version_count; v += 1)
+        {
+            if (library.versions[v].index == ver_index)
+            {
+                ver_name = library.versions[v].name;
+            }
+        }
+        const bool ver_ok = ver_name.length == ver_len && memcmp(ver_name.pointer, expect->version, ver_len) == 0 && is_hidden == expect->hidden;
+        const bool place_ok = expect->absolute ? (sym.st_shndx == SHN_ABS && sym.st_value == expect->value)
+                                               : (sym.st_shndx != SHN_UNDEF && sym.st_shndx != SHN_ABS && sym.st_value != 0);
+        if (ver_ok && place_ok)
+        {
+            found = true;
+        }
+    }
+    arena_pop_to(arena, mark);
+    return ready && found && matches == expected_matches;
+}
+
+// Regression test for #6674 / #6813: when a plain symbol sits in real section 65521 (0xfff1, via SHN_XINDEX) and a
+// .symver definition of the same base name is SHN_ABS (0xfff1) at the same value (or vice versa, or across default
+// and hidden versions), foreign_link_version_twin and foreign_link_version_alias must keep special and section-backed
+// symbols apart, matching GNU ld and lld across lane counts.
+static void foreign_debug_test_extended_version_twin(ForeignTestTally* tally, const char* directory, bool cross_check, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    static const char coll_asm[] =
+        ".altmacro\n"
+        ".macro mkp n\n"
+        ".section .text.pad\\n,\"ax\",@progbits\n"
+        "pad_\\n: ret\n"
+        ".endm\n"
+        ".set i, 0\n"
+        ".rept 65518\n"
+        "mkp %i\n"
+        ".set i, i+1\n"
+        ".endr\n"
+        ".section .text.hit0,\"ax\",@progbits\n"
+        ".globl hit0\n"
+        ".type hit0, @function\n"
+        "hit0: movl $10, %eax; ret\n"
+        // Reported #6813 case: plain twin_b in real section 65521 (0xfff1) val 0, hidden twin_b@V1 is SHN_ABS val 0.
+        ".globl twin_b\n"
+        ".type twin_b, @function\n"
+        ".set twin_b, hit0\n"
+        ".globl abs_b\n"
+        ".set abs_b, 0\n"
+        ".symver abs_b, twin_b@V1\n"
+        // Reverse: plain twin_a is SHN_ABS val 0, hidden twin_a@V1 in real section 65521 val 0.
+        ".globl twin_a\n"
+        ".set twin_a, 0\n"
+        ".symver hit0, twin_a@V1\n"
+        // Default twin_c@@V2 in real section 65521 val 0, hidden twin_c@V1 is SHN_ABS val 0.
+        ".globl twin_c_fn\n"
+        ".type twin_c_fn, @function\n"
+        ".set twin_c_fn, hit0\n"
+        ".symver twin_c_fn, twin_c@@V2\n"
+        ".globl abs_c\n"
+        ".set abs_c, 0\n"
+        ".symver abs_c, twin_c@V1\n"
+        // Plain + hidden twin_d@V1 in real section 65521 val 0, default twin_d@@V2 is SHN_ABS val 0.
+        ".globl twin_d\n"
+        ".type twin_d, @function\n"
+        ".set twin_d, hit0\n"
+        ".symver twin_d, twin_d@V1\n"
+        ".globl abs_d\n"
+        ".set abs_d, 0\n"
+        ".symver abs_d, twin_d@@V2\n"
+        // Mirror: plain + hidden twin_e@V1 both SHN_ABS val 0, default twin_e@@V2 in real section 65521 val 0.
+        ".globl twin_e\n"
+        ".set twin_e, 0\n"
+        ".symver twin_e, twin_e@V1\n"
+        ".globl twin_e_fn\n"
+        ".type twin_e_fn, @function\n"
+        ".set twin_e_fn, hit0\n"
+        ".symver twin_e_fn, twin_e@@V2\n"
+        // Genuine SHN_ABS twin: plain abs_same and hidden abs_same@V1 both SHN_ABS val 0x1234.
+        ".globl abs_same\n"
+        ".set abs_same, 0x1234\n"
+        ".symver abs_same, abs_same@V1\n";
+    static const char vmap[] =
+        "V1 { global: twin_a; twin_b; twin_c; twin_d; twin_e; abs_same; hit0; };\n"
+        "V2 { global: twin_c; twin_d; twin_e; };\n";
+    static const ForeignDebugVersionExpect expects[] = {
+        { .name = "hit0", .version = "V1", .hidden = false, .absolute = false, .value = 0 },
+        { .name = "twin_b", .version = "V1", .hidden = true, .absolute = true, .value = 0 },
+        { .name = "twin_a", .version = "V1", .hidden = true, .absolute = false, .value = 0 },
+        { .name = "twin_c", .version = "V1", .hidden = true, .absolute = true, .value = 0 },
+        { .name = "twin_c", .version = "V2", .hidden = false, .absolute = false, .value = 0 },
+        { .name = "twin_d", .version = "V1", .hidden = true, .absolute = false, .value = 0 },
+        { .name = "twin_d", .version = "V2", .hidden = false, .absolute = true, .value = 0 },
+        { .name = "twin_e", .version = "V1", .hidden = true, .absolute = true, .value = 0 },
+        { .name = "twin_e", .version = "V2", .hidden = false, .absolute = false, .value = 0 },
+        { .name = "abs_same", .version = "V1", .hidden = true, .absolute = true, .value = 0x1234 },
+    };
+    static const uint32_t expected_counts[] = { 1, 1, 1, 2, 2, 2, 2, 2, 2, 1 };
+    ForeignTestPath asm_path;
+    ForeignTestPath map_path;
+    ForeignTestPath obj_path;
+    ForeignTestPath relink_obj;
+    ForeignTestPath so_l1;
+    ForeignTestPath so_l3;
+    ForeignTestPath so_relink;
+    ForeignTestPath errors;
+    snprintf(asm_path, sizeof(asm_path), "%s/relink_twin.s", directory);
+    snprintf(map_path, sizeof(map_path), "%s/relink_twin.map", directory);
+    snprintf(obj_path, sizeof(obj_path), "%s/relink_twin.o", directory);
+    snprintf(relink_obj, sizeof(relink_obj), "%s/relink_twin_r.o", directory);
+    snprintf(so_l1, sizeof(so_l1), "%s/relink_twin_l1.so", directory);
+    snprintf(so_l3, sizeof(so_l3), "%s/relink_twin_l3.so", directory);
+    snprintf(so_relink, sizeof(so_relink), "%s/relink_twin_r.so", directory);
+    snprintf(errors, sizeof(errors), "%s/relink_twin.err", directory);
+    char* compile_asm[] = { (char*)"clang", (char*)"-c", asm_path, (char*)"-o", obj_path, 0 };
+    const bool prepared = foreign_test_write(asm_path, coll_asm, strlen(coll_asm)) &&
+                          foreign_test_write(map_path, vmap, strlen(vmap)) &&
+                          test_run(compile_asm, "/dev/null", errors) == 0;
+    foreign_test_expect(tally, prepared, "assemble extended section 65521 / SHN_ABS version-twin fixture", errors);
+    char* link_l1[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"--lanes", (char*)"1", (char*)"-shared", (char*)"-soname", (char*)"librelink_twin.so", (char*)"--version-script", map_path, (char*)"-o", so_l1, obj_path, 0 };
+    char* link_l3[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"--lanes", (char*)"3", (char*)"-shared", (char*)"-soname", (char*)"librelink_twin.so", (char*)"--version-script", map_path, (char*)"-o", so_l3, obj_path, 0 };
+    char* relink_cmd[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-r", (char*)"-o", relink_obj, obj_path, 0 };
+    char* link_r[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"--version-script", map_path, (char*)"-o", so_relink, relink_obj, 0 };
+    const bool ok_l1 = prepared && test_run(link_l1, "/dev/null", errors) == 0;
+    const bool ok_l3 = prepared && test_run(link_l3, "/dev/null", errors) == 0;
+    const bool ok_r = prepared && test_run(relink_cmd, "/dev/null", errors) == 0 && test_run(link_r, "/dev/null", errors) == 0;
+    const String8 bytes_l1 = ok_l1 ? foreign_test_read(arena, so_l1) : (String8){ 0 };
+    const String8 bytes_l3 = ok_l3 ? foreign_test_read(arena, so_l3) : (String8){ 0 };
+    const String8 bytes_r = ok_r ? foreign_test_read(arena, so_relink) : (String8){ 0 };
+    foreign_test_expect(tally, ok_l1 && ok_l3 && bytes_l1.length == bytes_l3.length && memcmp(bytes_l1.pointer, bytes_l3.pointer, bytes_l1.length) == 0,
+                        "shared link with section 65521 vs SHN_ABS symvers is identical across lanes 1 and 3", errors);
+    bool all_ours = ok_l1 && ok_r;
+    for (uint32_t e = 0; all_ours && e < BUSTER_ARRAY_LENGTH(expects); e += 1)
+    {
+        all_ours = foreign_debug_test_dynsym_check(bytes_l1, &expects[e], expected_counts[e], arena) &&
+                   foreign_debug_test_dynsym_check(bytes_r, &expects[e], expected_counts[e], arena);
+    }
+    foreign_test_expect(tally, all_ours, "section 65521 and SHN_ABS versioned symbols stay distinct (direct and via -r)", errors);
+    if (cross_check && prepared)
+    {
+        for (uint32_t ref = 0; ref < 2; ref += 1)
+        {
+            ForeignTestPath ref_so;
+            snprintf(ref_so, sizeof(ref_so), "%s/relink_twin_%s.so", directory, ref == 0 ? "bfd" : "lld");
+            char* ref_cmd[] = { (char*)(ref == 0 ? "ld.bfd" : "ld.lld"), (char*)"-shared", (char*)"--version-script", map_path, (char*)"-o", ref_so, obj_path, 0 };
+            const bool ref_linked = test_run(ref_cmd, "/dev/null", errors) == 0;
+            const String8 ref_bytes = ref_linked ? foreign_test_read(arena, ref_so) : (String8){ 0 };
+            bool ref_ok = ref_linked;
+            for (uint32_t e = 0; ref_ok && e < BUSTER_ARRAY_LENGTH(expects); e += 1)
+            {
+                ref_ok = foreign_debug_test_dynsym_check(ref_bytes, &expects[e], expected_counts[e], arena);
+            }
+            foreign_test_expect(tally, ref_ok, ref == 0 ? "GNU ld matches section 65521 vs SHN_ABS versioned exports" : "lld matches section 65521 vs SHN_ABS versioned exports", errors);
+        }
+    }
+    arena_pop_to(arena, mark);
+}
+
 // A zstd-compressed debug section (objcopy's, where binutils has it) that a link now decompresses, and a zlib
 // stream with a byte changed in its middle that a link refuses, naming it.
 static void foreign_debug_test_refusals(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, Arena* arena)
@@ -4058,6 +4433,8 @@ static bool foreign_debug_test(const char* directory, Arena* arena, bool cross_c
         foreign_debug_test_relink_exclude(&tally, directory, arena);
         foreign_debug_test_relink_addrsig(&tally, directory, system, cross_check, arena);
         foreign_debug_test_relink_scaling(&tally, directory, system, cross_check, arena);
+        foreign_debug_test_relink_extended_sections(&tally, directory, cross_check, arena);
+        foreign_debug_test_extended_version_twin(&tally, directory, cross_check, arena);
         foreign_debug_test_sections(&tally, directory, system, cross_check, arena);
         foreign_debug_test_names(&tally, directory, system, cross_check, arena);
         foreign_debug_test_offsets(&tally, directory, system, cross_check, arena);
