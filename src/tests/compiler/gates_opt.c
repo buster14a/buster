@@ -264,6 +264,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "always_inline", 1u, "", 0u },
     { "always_inline_c99", 1u, "", 0u },
     { "always_inline_needed", 1u, "", 0u },
+    { "always_inline_paren", 2u, "", 0u },
     { "always_inline_scope", 3u, "", 0u },
     { "array_literal", 2u, "", 0u },
     { "array_static", 1u, "", 0u },
@@ -887,15 +888,15 @@ static uint32_t wf_opt_listed(const WfGateCfg* cfg, const char* src, const char*
 
 static bool wf_opt_inline_only(const WfGateCfg* cfg)
 {
-    static const char* const fixtures[10] = { "always_inline_c99", "always_inline_needed", "always_inline_scope", "syscalls", "inline_late", "inline", "inline_blocks", "inline_small", "inline_objects",
-                                              "inline_unity" };
+    static const char* const fixtures[11] = { "always_inline_c99", "always_inline_needed", "always_inline_paren", "always_inline_scope", "syscalls", "inline_late", "inline", "inline_blocks", "inline_small",
+                                              "inline_objects", "inline_unity" };
     static char found[BUSTER_WF_OPT_ITEMS][64];
     WfOptPool pool;
     bool ok = wf_opt_pool_open(&pool, cfg, "opt_inline");
-    for (uint32_t f = 0u; f < 10u && ok; f += 1u)
+    for (uint32_t f = 0u; f < 11u && ok; f += 1u)
     {
         char src[PATH_MAX], harness[PATH_MAX], main_o[PATH_MAX + 64], unit_o[PATH_MAX + 64], exe[PATH_MAX + 64], want[PATH_MAX + 64], log[PATH_MAX + 64];
-        const bool late = f >= 4u;
+        const bool late = f >= 5u;
         snprintf(src, sizeof(src), "%s/src/samples/compiler/%s/%s.c", cfg->repo, late ? "opt/exec" : "values", fixtures[f]);
         snprintf(harness, sizeof(harness), "%s/src/samples/compiler/values/%s_main.c", cfg->repo, fixtures[f]);
         snprintf(main_o, sizeof(main_o), "%s/%s.main.o", pool.dir, fixtures[f]);
@@ -908,8 +909,8 @@ static bool wf_opt_inline_only(const WfGateCfg* cfg)
         char* ld[] = { unit_o, late ? "-lm" : main_o, "-lm", "-o", exe, NULL };
         ok = wf_run_proc(cc, pool.dir, NULL, log, log, NULL, 0u, 30u) == 0 && (late || wf_run_proc(cc_main, pool.dir, NULL, log, log, NULL, 0u, 30u) == 0) &&
              wf_link(cfg, ld, true, pool.dir, log, 60u) && wf_opt_run_to(exe, pool.dir, want) == 0;
-        const uint32_t functions = ok && f < 5u ? wf_opt_listed(cfg, src, unit_o, log) : 0u;
-        ok = ok && (functions != 0u || f >= 5u) && pool.count + BUSTER_WF_OPT_INLINE_LEVELS + functions <= BUSTER_WF_OPT_ITEMS;
+        const uint32_t functions = ok && f < 6u ? wf_opt_listed(cfg, src, unit_o, log) : 0u;
+        ok = ok && (functions != 0u || f >= 6u) && pool.count + BUSTER_WF_OPT_INLINE_LEVELS + functions <= BUSTER_WF_OPT_ITEMS;
         for (uint32_t n = 0u; n < BUSTER_WF_OPT_INLINE_LEVELS + functions && ok; n += 1u)
         {
             snprintf(found[pool.count], sizeof(found[0]), "%s %u", fixtures[f], n);
@@ -925,7 +926,7 @@ static bool wf_opt_inline_only(const WfGateCfg* cfg)
     ok = ok && wf_opt_pool_run(&pool, wf_opt_inline_item);
     if (ok)
     {
-        printf("  [self] functions that nothing defines but inline (#6080: 4 programs, one with its definitions behind the calls) and system calls (#6094), at -O1 to -O3, with -fno-inline "
+        printf("  [self] functions that nothing defines but inline (#6080, #6151: 5 programs, one with its definitions behind the calls) and system calls (#6094), at -O1 to -O3, with -fno-inline "
                "and with --bisect-fn after each function, and the inliner's five (#6090) at each level: %u builds link and print what clang's code does PASS\n", pool.count);
     }
     wf_opt_pool_close(&pool);

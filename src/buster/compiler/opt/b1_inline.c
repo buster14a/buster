@@ -68,28 +68,69 @@ static inline uint64_t wf_inl_names(const WfOptUnitStore* s, const WfOptFnDesc* 
     return left < 64u ? _bzhi_u64(names, left) : names;
 }
 
-// Notes which functions of the unit each one calls by their names, and counts these calls. One in an always_inline function counts as often as
-// that function is called. The unit is gone through backwards for that, since what a function calls is mostly defined before it.
+// Records wrapped always_inline calls `(f)(x)`, `(*f)(x)`, `(&f)(x)` whose closing `)` sits at each set bit of WRAPPED
+// right before the call's `(` (#6151).
+BUSTER_WF_COLD_END
+static uint32_t wf_inl_collect_wrapped_cold(
+    const WfB1ModuleCtx* mc, const uint8_t* kinds, const uint32_t* datas, uint32_t i, uint64_t wrapped, uint32_t* calls, uint32_t found)
+{
+    const WfBind* const binds = mc->eng->binds;
+    while (wrapped != 0u)
+    {
+        uint32_t b = i + (uint32_t)_tzcnt_u64(wrapped);
+        wrapped = _blsr_u64(wrapped);
+        while (b > 0u && kinds[b] == WF_TOK_RPAREN)
+        {
+            b -= 1u;
+        }
+        if (kinds[b] == WF_TOK_IDENT)
+        {
+            const uint32_t id = datas[b];
+            const uint32_t callee = id < mc->ident_cap ? mc->ident_to_fn_desc[id] : 0u;
+            if (callee != 0u && (binds[id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u)
+            {
+                calls[found++] = b;
+            }
+        }
+    }
+    return found;
+}
+
+// Variant of wf_inl_note_calls for units that declare an always_inline function: alongside `IDENT (`, also detects
+// `)(` boundaries preceded by `IDENT` or `)` so wrapped calls `(f)(x)`, `(*f)(x)`, `(&f)(x)` lower their callee first (#6151).
 BUSTER_WF_OPT_B1_WARM
-static void wf_inl_note_calls(WfB1ModuleCtx* mc)
+static void wf_inl_note_calls_ai_cold(WfB1ModuleCtx* mc)
 {
     const WfOptUnitStore* const s = &mc->eng->opt->store;
     WfInline* const inl = &mc->inl;
     WfInlFn* const fns = inl->fns;
+    const __m512i v_lp = _mm512_set1_epi8((char)WF_TOK_LPAREN);
+    const __m512i v_rp = _mm512_set1_epi8((char)WF_TOK_RPAREN);
+    const __m512i v_id = _mm512_set1_epi8((char)WF_TOK_IDENT);
+    const __m512i iota = _mm512_load_si512((const void*)wf_iota64);
     for (uint32_t left = s->fn_count; left != 0u; left -= 1u)
     {
         const WfOptFnDesc* const fn = &s->fns[left - 1u];
+        const uint8_t* const kinds = s->tok_kind + fn->tok_off;
         const uint32_t* const datas = s->tok_data + fn->data_off;
         const bool always = (mc->eng->binds[fn->name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;
         const uint32_t times = always && fns[left - 1u].uses > 1u ? fns[left - 1u].uses : 1u;
-        // First where the names are, then, of these, the ones that name a function of the unit.
         uint32_t* const calls = inl->calls + inl->call_used;
         uint32_t found = 0u;
         for (uint32_t i = 0u; i < fn->tok_count; i += 63u)
         {
-            // Of 64 tokens at most 32 are such names, and hardly ever more than 16.
-            const uint64_t names = wf_inl_names(s, fn, i, true);
-            const __m512i at = _mm512_maskz_compress_epi8(names, _mm512_load_si512((const void*)wf_iota64));
+            const uint32_t rem = fn->tok_count - i;
+            const __m512i k = _mm512_loadu_si512((const void*)(kinds + i));
+            uint64_t before = _mm512_cmpeq_epi8_mask(k, v_lp) >> 1;
+            const uint64_t id = _mm512_cmpeq_epi8_mask(k, v_id);
+            const uint64_t rp = _mm512_cmpeq_epi8_mask(k, v_rp);
+            if (rem < 64u)
+            {
+                before = _bzhi_u64(before, rem);
+            }
+            const uint64_t names = id & before;
+            const uint64_t wrapped = rp & before & (((id | rp) << 1) | 1u);
+            const __m512i at = _mm512_maskz_compress_epi8(names, iota);
             const uint32_t here = (uint32_t)_mm_popcnt_u64(names);
             _mm512_storeu_si512((void*)(calls + found), _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(at)), _mm512_set1_epi32((int)i)));
             if (BUSTER_UNLIKELY(here > 16u))
@@ -97,6 +138,10 @@ static void wf_inl_note_calls(WfB1ModuleCtx* mc)
                 _mm512_storeu_si512((void*)(calls + found + 16u), _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(at, 1)), _mm512_set1_epi32((int)i)));
             }
             found += here;
+            if (BUSTER_UNLIKELY(wrapped != 0u))
+            {
+                found = wf_inl_collect_wrapped_cold(mc, kinds, datas, i, wrapped, calls, found);
+            }
         }
         uint32_t count = 0u;
         for (uint32_t c = 0u; c < found; c += 1u)
@@ -114,6 +159,60 @@ static void wf_inl_note_calls(WfB1ModuleCtx* mc)
         fns[left - 1u].calls = inl->call_used;
         fns[left - 1u].call_count = count;
         inl->call_used += count;
+    }
+}
+
+// Notes which functions of the unit each one calls by their names, and counts these calls. One in an always_inline function counts as often as
+// that function is called. The unit is gone through backwards for that, since what a function calls is mostly defined before it.
+BUSTER_WF_OPT_B1_WARM
+static void wf_inl_note_calls(WfB1ModuleCtx* mc)
+{
+    const WfOptUnitStore* const s = &mc->eng->opt->store;
+    if (BUSTER_UNLIKELY(s->always_inline))
+    {
+        wf_inl_note_calls_ai_cold(mc);
+    }
+    else
+    {
+        WfInline* const inl = &mc->inl;
+        WfInlFn* const fns = inl->fns;
+        for (uint32_t left = s->fn_count; left != 0u; left -= 1u)
+        {
+            const WfOptFnDesc* const fn = &s->fns[left - 1u];
+            const uint32_t* const datas = s->tok_data + fn->data_off;
+            // First where the names are, then, of these, the ones that name a function of the unit.
+            uint32_t* const calls = inl->calls + inl->call_used;
+            uint32_t found = 0u;
+            for (uint32_t i = 0u; i < fn->tok_count; i += 63u)
+            {
+                // Of 64 tokens at most 32 are such names, and hardly ever more than 16.
+                const uint64_t names = wf_inl_names(s, fn, i, true);
+                const __m512i at = _mm512_maskz_compress_epi8(names, _mm512_load_si512((const void*)wf_iota64));
+                const uint32_t here = (uint32_t)_mm_popcnt_u64(names);
+                _mm512_storeu_si512((void*)(calls + found), _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(at)), _mm512_set1_epi32((int)i)));
+                if (BUSTER_UNLIKELY(here > 16u))
+                {
+                    _mm512_storeu_si512((void*)(calls + found + 16u), _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(at, 1)), _mm512_set1_epi32((int)i)));
+                }
+                found += here;
+            }
+            uint32_t count = 0u;
+            for (uint32_t c = 0u; c < found; c += 1u)
+            {
+                const uint32_t id = datas[calls[c]];
+                const uint32_t callee = id < mc->ident_cap ? mc->ident_to_fn_desc[id] : 0u;
+                calls[count] = callee - 1u;
+                count += callee != 0u ? 1u : 0u;
+            }
+            for (uint32_t c = 0u; c < count; c += 1u)
+            {
+                const uint32_t uses = fns[calls[c]].uses + 1u;
+                fns[calls[c]].uses = uses < UINT16_MAX ? uses : UINT16_MAX;
+            }
+            fns[left - 1u].calls = inl->call_used;
+            fns[left - 1u].call_count = count;
+            inl->call_used += count;
+        }
     }
 }
 
