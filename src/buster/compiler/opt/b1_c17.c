@@ -284,6 +284,8 @@ struct WfB1dDeclSpec
     bool is_inline;
     bool is_complex;
     bool is_thread_local;
+    bool is_constexpr;
+    bool is_register;
     bool seen;
     bool typed; // a type is among them, or __auto_type
 };
@@ -315,6 +317,8 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
     uint32_t shorts = 0u;
     bool has_explicit_ty = false;
     bool saw_auto = false;
+    bool saw_noreturn = false;
+    uint32_t ce_count = 0u;
 
     while (p < limit)
     {
@@ -360,6 +364,18 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
         {
             ds.is_thread_local = ds.is_thread_local || k == WF_TOK_KW_THREAD_LOCAL;
             saw_auto = saw_auto || k == WF_TOK_KW_AUTO;
+            saw_noreturn = saw_noreturn || k == WF_TOK_KW_NORETURN;
+            if (k == WF_TOK_KW_REGISTER)
+            {
+                if (wf_tok_is_constexpr_kw(k, datas[p]))
+                {
+                    ce_count += 1u;
+                }
+                else
+                {
+                    ds.is_register = true;
+                }
+            }
             ds.seen = true;
             p += 1u;
         }
@@ -587,7 +603,35 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
     const bool sized = saw_char || saw_i128 || (saw_double && long_cnt == 1u && ints + signs + shorts == 0u);
     const bool declares = ds.quals != 0u || ds.is_static || ds.is_extern || ds.is_typedef || ds.is_inline || ds.is_thread_local;
     ds.typed = saw_auto || has_explicit_ty || basic;
-    if (declares && !ds.typed)
+    if (BUSTER_UNLIKELY(ce_count != 0u))
+    {
+        ds.is_constexpr = true;
+        if (ce_count > 1u)
+        {
+            wf_b1_error(eng, "duplicate 'constexpr' storage-class specifier");
+        }
+        else if (ds.is_extern || ds.is_typedef || ds.is_thread_local || ds.is_inline || saw_noreturn)
+        {
+            wf_b1_error(eng, "invalid specifier combination with 'constexpr'");
+        }
+        else if (ds.is_static && ds.is_register)
+        {
+            wf_b1_error(eng, "'static' and 'register' cannot be combined with 'constexpr'");
+        }
+        else if (saw_auto && (has_explicit_ty || basic))
+        {
+            wf_b1_error(eng, "'auto' with explicit type cannot be combined with 'constexpr'");
+        }
+        else if (saw_auto && !has_explicit_ty && !basic)
+        {
+            wf_b1_error(eng, "C23 'auto' type inference is not yet supported (#6763)");
+        }
+        else if (!has_explicit_ty && !basic)
+        {
+            wf_b1_error(eng, "'constexpr' declaration requires a type specifier");
+        }
+    }
+    else if (declares && !ds.typed)
     {
         wf_b1_invalid(eng, "a declaration without a type");
     }
@@ -600,7 +644,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
     {
         wf_b1_error(eng, "a thread-local object in a function needs static or extern");
     }
-    if (saw_auto && !has_explicit_ty && !basic)
+    if (saw_auto && !has_explicit_ty && !basic && ce_count == 0u)
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "__auto_type");
     }
@@ -732,9 +776,20 @@ static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, 
         else if (k == WF_TOK_IDENT)
         {
             const uint32_t id = datas[t];
-            runtime = wf_b1d_is_local_ident(fc->mc, id) ||
-                      (id <= fc->eng->ident_count && !wf_val_is_imm(fc->eng->binds[id]) && !wf_bind_is_enum_const(fc->eng->binds[id]) &&
-                       wf_bind_sym_kind(fc->eng->binds[id]) != WF_SYM_TYPEDEF);
+            uint32_t next_t = t + 1u;
+            WfConst cv;
+            if (BUSTER_UNLIKELY(fc->eng->const_has_constexpr) &&
+                wf_ce_read_constexpr_cold(fc->eng, id, &next_t, e, &cv) && wf_const_known(&cv) &&
+                (cv.kind == WF_CONST_INT || (cv.kind == WF_CONST_FLOAT && (cv.facts & BUSTER_WF_FACT_WRITTEN) != 0u)))
+            {
+                t = next_t - 1u;
+            }
+            else
+            {
+                runtime = wf_b1d_is_local_ident(fc->mc, id) ||
+                          (id <= fc->eng->ident_count && !wf_val_is_imm(fc->eng->binds[id]) && !wf_bind_is_enum_const(fc->eng->binds[id]) &&
+                           wf_bind_sym_kind(fc->eng->binds[id]) != WF_SYM_TYPEDEF);
+            }
         }
     }
     return runtime;
@@ -795,7 +850,7 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
     bool ok = false;
     uint32_t p = *pos_io;
     const WfB1dDeclSpec ds = wf_b1d_parse_decl_spec(fc, kinds, datas, &p, limit);
-    if (BUSTER_UNLIKELY(ds.is_static || ds.is_extern || ds.is_typedef || ds.is_inline || ds.is_thread_local))
+    if (BUSTER_UNLIKELY(ds.is_static || ds.is_extern || ds.is_typedef || ds.is_inline || ds.is_thread_local || ds.is_constexpr))
     {
         wf_b1_invalid(fc->eng, "a type name with a storage class");
     }
@@ -1391,11 +1446,10 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
         {
             wf_b1_refer(fc->mc, id);
         }
-        if (id != 0u && id < mc->ident_cap && !member && (mc->loc_fast[id].aux & BUSTER_WF_B1_LOC_BIND_MASK) != 0u)
+        if (id != 0u && id < mc->ident_cap && !member && (mc->loc_fast[id].aux & BUSTER_WF_B1_LOC_HAS_SYM) != 0u)
         {
             const WfB1LocFast lf = mc->loc_fast[id];
-            const uint32_t sym = (lf.aux & BUSTER_WF_B1_LOC_HAS_SYM) != 0u ? lf.var_id : BUSTER_WF_B1D_LOCAL_SYM - 1u;
-            const WfBind bind = wf_bind_sym(WF_SYM_GLOBAL_DATA, lf.wf_ty) | ((uint64_t)(BUSTER_WF_B1D_LOCAL_SYM | sym) << 32);
+            const WfBind bind = wf_bind_sym(WF_SYM_GLOBAL_DATA, lf.wf_ty) | ((uint64_t)(BUSTER_WF_B1D_LOCAL_SYM | lf.var_id) << 32);
             const uint32_t align = wf_own_align_code_cold(eng, id);
             wf_bind_push(eng, id, bind, wf_ident_code(eng, id));
             wf_note_own_align(eng, align);
@@ -1471,9 +1525,14 @@ static uint32_t wf_b1d_init_str_align(const WfEngine* eng, const uint8_t* kinds,
 BUSTER_WF_COLD
 static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
                                                uint32_t name_id, uint32_t* io_wty, bool has_init,
-                                               uint32_t init_s, uint32_t init_e, uint32_t req_align)
+                                               uint32_t init_s, uint32_t init_e, uint32_t req_align,
+                                               bool is_constexpr, uint32_t* out_ce_slot)
 {
     uint32_t sym_id = BUSTER_WF_IR_SYM_NONE;
+    if (out_ce_slot != NULL)
+    {
+        *out_ce_slot = 0u;
+    }
     uint32_t wty = *io_wty;
     const uint32_t own_align = wf_b1_pow2_align(wf_type_align(fc->eng, wty));
     const uint32_t al = req_align > own_align ? req_align : own_align;
@@ -1507,7 +1566,13 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             const bool listed = kinds[init_s] == WF_TOK_LBRACE || kinds[wf_init_str_pos(eng, init_s, init_e, ety, true)] == WF_TOK_STR;
             if (listed)
             {
-                wty = wf_make_array_type_cold(eng, ety, wf_b1d_unsized_count(fc, kinds, ety, init_s, init_e));
+                const bool empty_list = kinds[init_s] == WF_TOK_LBRACE && init_s + 1u < init_e && kinds[init_s + 1u] == WF_TOK_RBRACE;
+                const uint32_t ucnt = empty_list ? 0u : wf_b1d_unsized_count(fc, kinds, ety, init_s, init_e);
+                if (BUSTER_UNLIKELY(is_constexpr && ucnt == 0u))
+                {
+                    wf_b1_error(eng, "constexpr array cannot have zero length");
+                }
+                wty = wf_make_array_type_cold(eng, ety, ucnt);
             }
             else
             {
@@ -1544,8 +1609,13 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             const uint32_t fix_end = eng->label_data_end;
             const uint32_t names = eng->goto_label_count;
             const uint32_t labels = eng->label_count;
+            const uint32_t first_note = eng->init_note_count;
             const uint8_t pad = eng->fn_pad0;
+            const bool saved_ce = eng->const_init_constexpr;
+            eng->const_init_constexpr = is_constexpr;
+            eng->init_keeps_notes = is_constexpr;
             wf_b1d_eval_static_init(fc, kinds, datas, name_id, wty, init_s, init_e, &st);
+            eng->const_init_constexpr = saved_ce;
             if (eng->label_data_fixup_count != fixups || eng->goto_label_count != names)
             {
                 wf_b1d_label_relocs(fc, fixups, first_reloc, names, labels);
@@ -1558,6 +1628,10 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             const uint32_t count = eng->data_reloc_count - first_reloc;
             WfObjReloc* const relocs = eng->data_relocs + first_reloc; // it may have grown
             sym_id = wf_opt_mod_add_global_unique(fc->mc->mod, sname, slen, WF_IR_SYM_GLOBAL_DATA, al, eng->data_sec + st.off, st.size);
+            if (BUSTER_UNLIKELY(is_constexpr && !eng->failed && sym_id != BUSTER_WF_IR_SYM_NONE && out_ce_slot != NULL))
+            {
+                *out_ce_slot = wf_ce_note_b1_static_constexpr_cold(eng, name_id, wty, sym_id, st.off, st.size, first_reloc, st.first_ro, first_note);
+            }
             st.self = sym_id;
             for (uint32_t ri = 0u; ri < count && sym_id != BUSTER_WF_IR_SYM_NONE && wf_b1_ok(fc); ri += 1u)
             {
@@ -1595,6 +1669,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             // The engine's sections end where they did, with zeros past that.
             memset(eng->data_sec + data_used, 0, eng->data_used - data_used);
             wf_rodata_rewind(eng, rodata_used);
+            wf_init_note_rewind(eng, first_note);
             eng->data_used = data_used;
             eng->data_align = data_align;
             eng->rodata_align = rodata_align;

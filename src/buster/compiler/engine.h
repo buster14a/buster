@@ -614,6 +614,20 @@ static inline bool wf_tok_is_atomic_kw(uint8_t kind, uint32_t data)
     return kind == WF_TOK_KW_AUTO && data == BUSTER_WF_ATOMIC_KW_ID;
 }
 
+// In C23/GNU23, `constexpr` shares WF_TOK_KW_REGISTER's token kind (with its own identifier id > BUSTER_WF_KW_COUNT)
+// so C17 hot paths stay untouched and predefs.h's token numbers do not shift (#6771).
+static inline bool wf_tok_is_constexpr_kw(uint8_t kind, uint32_t data)
+{
+#if BUSTER_WF_CXX
+    BUSTER_UNUSED(kind);
+    BUSTER_UNUSED(data);
+    const bool result = false;
+#else
+    const bool result = kind == WF_TOK_KW_REGISTER && data > BUSTER_WF_KW_COUNT;
+#endif
+    return result;
+}
+
 static inline uint32_t wf_ty_void(void)
 {
     return BUSTER_WF_TY_VOID;
@@ -1950,12 +1964,15 @@ struct WfConstLit
 
 // An object with static storage whose value a constant expression can read: `const` itself, defined with an initializer and not weak
 // there. Its symbol is in const_syms, and its bytes, relocations and union members (init_notes) are where the definition put them.
+#define BUSTER_WF_CONST_OBJ_CONSTEXPR UINT8_C(0x01)
+
 typedef struct WfConstObject WfConstObject;
 struct WfConstObject
 {
     uint32_t word;      // its type's
     uint32_t held_back; // how many functions had been held back by then: those see a declaration without a value
     uint32_t stored;    // the same of the optimizer's
+    uint8_t flags;      // BUSTER_WF_CONST_OBJ_*
 };
 #define BUSTER_WF_MAX_CONST_OBJECTS 65536u
 // Where .data has a pointer of which the relocation doesn't say what it designates: one past an array's end, which has ELEMENTS, or
@@ -1997,6 +2014,10 @@ struct WfConstLocal
     uint16_t undo;         // its entry in the undo log
     uint16_t tag_undo;     // the entries that the tags' log had
     uint8_t state;
+    uint8_t flags;         // BUSTER_WF_CONST_OBJ_*
+#if BUSTER_WF_OPT
+    uint32_t b1_sym;       // B1 module symbol id for a static constexpr local, or UINT32_MAX
+#endif
 };
 #define BUSTER_WF_MAX_CONST_LOCALS 1024u
 #define BUSTER_WF_MAX_CONST_NOT_NULL 1024u
@@ -2940,6 +2961,7 @@ struct WfStreamInit
     bool root_unbounded;
     bool unsized_brace;
     bool known; // an earlier declaration has bound cur_name
+    bool is_constexpr;
     uint8_t sbind;
     uint32_t cur_name;
     uint32_t gty;
@@ -4047,6 +4069,10 @@ struct WfEngine
     bool const_unsure;         // the evaluator of integers met what it doesn't check the type of (wf_const_by_integers_cold)
     bool const_image_open;     // a `const` object of a function is evaluated, whose bytes no section keeps
     bool init_keeps_notes;     // the object being initialized is one whose value can be read, so its notes stay
+    bool const_has_constexpr;  // at least one C23 constexpr object has been defined in this unit
+    bool const_init_constexpr; // evaluating a C23 constexpr object's initializer (strict constantness and representability)
+    bool decl_is_constexpr;    // current declaration specifiers contain C23 `constexpr`
+    bool decl_is_register;     // current declaration specifiers contain `register`
     WfTypeCode code_before; // the code that wf_declare_ty_extra replaced
     WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit
     // The last '#' that wf_hash_starts_line_cold lexed up to: a place outside comments and literals, from which its next

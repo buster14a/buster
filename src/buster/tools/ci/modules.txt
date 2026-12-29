@@ -210,11 +210,11 @@ moves lex          src/buster/compiler/engine.h WfRawBytes
 moves lower        src/buster/compiler/engine.h wf_note_noreturn wf_val_* BUSTER_WF_VAL_* wf_bind_local_* wf_bind_f* wf_bind_is_* wf_bind_sym_kind \
                    wf_bind_enum_* wf_bind_retyped BUSTER_WF_FUNC_* wf_ctrl_* BUSTER_WF_CTRL_* WfStmtExprScope WfOffsetofIndex \
                    BUSTER_WF_OFFSETOF_INDEXES BUSTER_WF_GOTO_LABEL_PLACED WfSwitchCase BUSTER_WF_ATTR_VIS_DEFAULT WfInitNote \
-                   WfInitNotes BUSTER_WF_INIT_NOTE_BLOCK WfConstLit WfConstObject WfConstLeaf WfConstLocal* WfConstTables BUSTER_WF_MAX_CONST_* \
+                   WfInitNotes BUSTER_WF_INIT_NOTE_BLOCK WfConstLit WfConstObject WfConstLeaf WfConstLocal* WfConstTables BUSTER_WF_MAX_CONST_* BUSTER_WF_CONST_OBJ_* \
                    BUSTER_WF_CONST_IMAGE_* BUSTER_WF_CONST_LANE_BYTES WfGlobalLit WfGInit* BUSTER_WF_GINIT_MAX_LEVELS WfFnJob WfLazyProto \
                    BUSTER_WF_INL_VARIADIC BUSTER_WF_INL_PARAMS_LAZY BUSTER_WF_INL_DATA_PACKED BUSTER_WF_INL_C99_ONLY BUSTER_WF_INL_KR_PROMOTED BUSTER_WF_INL_ALWAYS \
                    BUSTER_WF_INL_IN_TILE BUSTER_WF_LAZY_IN_TILE_BIT BUSTER_WF_LAZY_OFF_MASK \
-                   WfDeferredInline wf_decl_vis wf_reset_decl_link_attrs wf_frame_sub wf_tok_is_atomic_kw BUSTER_WF_PROLOG_TRIM_MAX_MOPS BUSTER_WF_REALIGN_BYTES_MAX \
+                   WfDeferredInline wf_decl_vis wf_reset_decl_link_attrs wf_frame_sub wf_tok_is_atomic_kw wf_tok_is_constexpr_kw BUSTER_WF_PROLOG_TRIM_MAX_MOPS BUSTER_WF_REALIGN_BYTES_MAX \
                    BUSTER_WF_STACK_* BUSTER_WF_MAX_ENUM_POOL BUSTER_WF_MAX_QFN*
 moves unit         src/buster/compiler/engine.h BUSTER_WF_INIT_ALREADY_ZERO BUSTER_WF_INIT_SMALL_UNIT BUSTER_WF_INIT_MEDIUM_UNIT \
                    BUSTER_WF_INIT_LARGE_* BUSTER_WF_INIT_UNITY BUSTER_WF_INIT_DIRECT_ELF BUSTER_WF_INIT_BATCH BUSTER_WF_INIT_DENSE_TILE \
@@ -336,6 +336,7 @@ owner type         WfEngine.structs WfEngine.struct_* WfEngine.members WfEngine.
 owner lower        WfEngine.enum_const_*
 owner lower        WfEngine.constants WfEngine.const_lit_count WfEngine.const_object_count WfEngine.const_leaf_count WfEngine.const_local* \
                    WfEngine.const_image_* WfEngine.const_lane_used WfEngine.const_not_null_count WfEngine.const_wanted* WfEngine.const_resolving WfEngine.const_unsure WfEngine.init_keeps_notes \
+                   WfEngine.const_has_constexpr WfEngine.const_init_constexpr \
                    WfConstTables.* WfConstLit.* WfConstObject.* WfConstLeaf.* WfConstLocal.*
 owner lower        WfEngine.stream_init* WfEngine.ginit* WfEngine.init_rep* WfEngine.init_note* WfEngine.init_whole_* WfEngine.init_self_* \
                    WfEngine.inl_* WfEngine.always_inline* WfEngine.lazy_proto* WfEngine.lazy_tok_* WfEngine.lazy_tile_used \

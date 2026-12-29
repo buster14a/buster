@@ -2328,6 +2328,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->const_not_null_count = 0u;
     eng->const_leaf_count = 0u;
     eng->init_keeps_notes = false;
+    eng->const_has_constexpr = false;
+    eng->const_init_constexpr = false;
+    eng->decl_is_constexpr = false;
+    eng->decl_is_register = false;
     eng->const_image_open = false;
     eng->const_resolving = false;
     wf_const_locals_drop(eng);
@@ -2383,6 +2387,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->in_tile_lazy = false;
     eng->has_in_tile_lazy = false;
     eng->multi_tile = false;
+    eng->const_has_constexpr = false;
+    eng->const_init_constexpr = false;
+    eng->decl_is_constexpr = false;
+    eng->decl_is_register = false;
     eng->inl_has_nonstatic = false;
     eng->inl_has_c99 = false;
     eng->vec_type_count = 0u;
@@ -6351,6 +6359,10 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     eng->in_tile_lazy = false;
     eng->has_in_tile_lazy = false;
     eng->multi_tile = false;
+    eng->const_has_constexpr = false;
+    eng->const_init_constexpr = false;
+    eng->decl_is_constexpr = false;
+    eng->decl_is_register = false;
     const uint32_t vc = eng->vfs_count < 1024u ? eng->vfs_count : 1024u;
     const size_t vfs_bw = (size_t)((vc + 63u) >> 6) * sizeof(uint64_t);
     if (vfs_bw != 0u)
@@ -7746,6 +7758,10 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->const_not_null_count = 0u;
     eng->const_leaf_count = 0u;
     eng->init_keeps_notes = false;
+    eng->const_has_constexpr = false;
+    eng->const_init_constexpr = false;
+    eng->decl_is_constexpr = false;
+    eng->decl_is_register = false;
     eng->const_image_open = false;
     eng->const_resolving = false;
     wf_const_locals_drop(eng);
@@ -7804,6 +7820,10 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->in_tile_lazy = false;
     eng->has_in_tile_lazy = false;
     eng->multi_tile = false;
+    eng->const_has_constexpr = false;
+    eng->const_init_constexpr = false;
+    eng->decl_is_constexpr = false;
+    eng->decl_is_register = false;
 
     eng->pp_if_depth = 0u;
     eng->mop_count = 0u;

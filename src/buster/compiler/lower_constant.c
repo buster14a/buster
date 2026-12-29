@@ -19,6 +19,8 @@
 #define BUSTER_WF_CE_SYM_LOCAL UINT32_C(0x50000000)
 // That of the string literals of such an object's initializer, with its number in const_locals.
 #define BUSTER_WF_CE_SYM_STRINGS UINT32_C(0x60000000)
+// B1 static local symbol tag (matches BUSTER_WF_B1D_LOCAL_SYM in opt/b1_c17.c).
+#define BUSTER_WF_CE_SYM_B1_LOCAL UINT32_C(0x20000000)
 // Those above are the base's upper four bits, whatever the others are: B1 has bases of its own (BUSTER_WF_B1D_LOCAL_SYM).
 static inline bool wf_ce_base_is(uint32_t base, uint32_t tag)
 {
@@ -35,10 +37,11 @@ typedef struct WfCeVal WfCeVal;
 struct WfCeVal
 {
     WfConst c;
-    uint32_t name; // of the object or function that it was made from, or 0
-    bool linked;   // the name has linkage
+    uint32_t name;   // of the object or function that it was made from, or 0
+    bool linked;     // the name has linkage
     bool lvalue;
     bool is_fn;
+    bool named_path; // direct identifier or '.' member chain (eligible for C23 constexpr named constant)
 };
 
 // The operators that wait: a binary one's token, or one of these. `prec` orders them, the markers lowest; `dead` says whether the
@@ -281,7 +284,7 @@ static uint32_t wf_ce_find_object(const WfEngine* eng, uint32_t sym)
 }
 
 BUSTER_WF_COLD
-static void wf_note_const_object_cold(WfEngine* eng, uint32_t sym, uint32_t word)
+static void wf_note_const_object_flags_cold(WfEngine* eng, uint32_t sym, uint32_t word, uint8_t flags)
 {
     const uint32_t n = eng->const_object_count;
     const bool in_block = eng->local_scope_depth != 0u; // only the function that has it can name it
@@ -294,9 +297,31 @@ static void wf_note_const_object_cold(WfEngine* eng, uint32_t sym, uint32_t word
 #if BUSTER_WF_OPT
             .stored = in_block ? 0u : wf_opt_stored_functions(eng),
 #endif
+            .flags = flags,
         };
         eng->const_object_count = n + 1u;
+        if ((flags & BUSTER_WF_CONST_OBJ_CONSTEXPR) != 0u)
+        {
+            eng->const_has_constexpr = true;
+        }
     }
+    else if ((flags & BUSTER_WF_CONST_OBJ_CONSTEXPR) != 0u)
+    {
+        wf_fail_cold(eng, "too many constexpr objects in one translation unit");
+    }
+}
+
+BUSTER_WF_COLD
+static void wf_note_const_object_cold(WfEngine* eng, uint32_t sym, uint32_t word)
+{
+    wf_note_const_object_flags_cold(eng, sym, word, 0u);
+}
+
+BUSTER_WF_COLD
+static bool wf_ce_is_constexpr_sym(const WfEngine* eng, uint32_t sym)
+{
+    const uint32_t number = sym != 0u && eng->const_has_constexpr ? wf_ce_find_object(eng, sym) : 0u;
+    return number != 0u && (eng->constants->const_objects[number - 1u].flags & BUSTER_WF_CONST_OBJ_CONSTEXPR) != 0u;
 }
 
 // Whether a constant expression can read an object of type T: `const` itself, and not volatile.
@@ -355,9 +380,10 @@ struct WfCePlace
     uint32_t reloc_count;
     const WfInitNote* notes; // about an object of a function; init_notes has .data's
     uint32_t note_count;
-    uint32_t base; // where the object starts there
-    uint32_t word; // its type's
-    bool in_data;  // where labels wait for their addresses, and init_notes and const_leaves say more
+    uint32_t base;     // where the object starts there
+    uint32_t word;     // its type's
+    bool in_data;      // where labels wait for their addresses, and init_notes and const_leaves say more
+    bool is_constexpr; // declared with C23 `constexpr`
 };
 
 // What a note says that the relocation at OFF in the place AT, of type TYPE, designates instead of what its symbol and offset say.
@@ -441,6 +467,10 @@ static void wf_note_const_local_cold(WfEngine* eng, uint32_t id, WfType t, uint3
             .undo = (uint16_t)undo,
             .tag_undo = eng->tag_undo_count,
             .state = init != 0u && wf_type_has_value(eng, t) ? WF_CONST_LOCAL_WAITS : WF_CONST_LOCAL_NO_VALUE,
+            .flags = 0u,
+#if BUSTER_WF_OPT
+            .b1_sym = UINT32_MAX,
+#endif
         };
         eng->const_local_count += 1u;
         eng->const_locals_wait = true;
@@ -781,8 +811,31 @@ static bool wf_ce_find_value_cold(WfEngine* eng, const WfAddress* a, WfCePlace* 
             at->note_count = local->notes_end - local->notes;
             at->base = local->image;
             at->word = local->word;
+            at->is_constexpr = (local->flags & BUSTER_WF_CONST_OBJ_CONSTEXPR) != 0u;
         }
     }
+#if BUSTER_WF_OPT
+    else if (a->storage == WF_BASE_STATIC && wf_ce_base_is(a->base, BUSTER_WF_CE_SYM_B1_LOCAL))
+    {
+        const uint32_t b1_sym = a->base & ~BUSTER_WF_CE_SYM_B1_LOCAL;
+        for (uint32_t i = eng->const_local_count; i > 0u && !found; i -= 1u)
+        {
+            const WfConstLocal* const local = &t->const_locals[i - 1u];
+            if (local->state == WF_CONST_LOCAL_VALUE && local->b1_sym == b1_sym)
+            {
+                found = true;
+                at->bytes = t->const_images;
+                at->relocs = t->const_image_relocs + local->relocs;
+                at->reloc_count = local->relocs_end - local->relocs;
+                at->notes = t->const_image_notes + local->notes;
+                at->note_count = local->notes_end - local->notes;
+                at->base = local->image;
+                at->word = local->word;
+                at->is_constexpr = (local->flags & BUSTER_WF_CONST_OBJ_CONSTEXPR) != 0u;
+            }
+        }
+    }
+#endif
     else if ((a->storage == WF_BASE_STATIC || a->storage == WF_BASE_WEAK) && wf_ce_base_is(a->base, 0u) && a->base < eng->sym_count)
     {
         // One that a later declaration makes weak keeps the value of its definition.
@@ -792,6 +845,7 @@ static bool wf_ce_find_value_cold(WfEngine* eng, const WfAddress* a, WfCePlace* 
         found = number != 0u && eng->syms[a->base].shndx == BUSTER_WF_SH_DATA && wf_ce_is_defined(eng, &object);
         at->base = eng->syms[a->base].value;
         at->word = object.word;
+        at->is_constexpr = found && (object.flags & BUSTER_WF_CONST_OBJ_CONSTEXPR) != 0u;
     }
     return found;
 }
@@ -1034,7 +1088,7 @@ static WfConst wf_ce_read_scalar_cold(WfEngine* eng, const WfCePlace* at, uint32
 // The value of the lvalue X, of type TYPE, or why it has none. It is one of an object that has a value, by its own path: inside the array,
 // of the type that is stored there, and in the member that a union holds.
 BUSTER_WF_COLD
-static WfConst wf_ce_object_value_cold(WfEngine* eng, const WfConst* x, WfType type)
+static WfConst wf_ce_object_value_cold(WfEngine* eng, const WfConst* x, WfType type, bool* is_constexpr_out)
 {
     const bool in_string = x->address.storage == WF_BASE_STRING;
     const uint32_t ty = x->type.word;
@@ -1042,18 +1096,27 @@ static WfConst wf_ce_object_value_cold(WfEngine* eng, const WfConst* x, WfType t
     WfCePlace at = {
         .bytes = in_string ? wf_ce_strings(eng, x->address.base) : NULL,
     };
+    bool is_ce = false;
     if (wf_const_readable(eng, x) && !x->address.hidden && (in_string || wf_ce_find_value_cold(eng, &x->address, &at)))
     {
-        const bool record = (ty & BUSTER_WF_TY_STRUCT) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u && !wf_ty_is_complex(eng, ty);
-        if (record)
+        is_ce = !in_string && at.is_constexpr;
+        if (!eng->const_init_constexpr || in_string || is_ce)
         {
-            r = *x;
-            r.kind = WF_CONST_BYTES;
+            const bool record = (ty & BUSTER_WF_TY_STRUCT) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u && !wf_ty_is_complex(eng, ty);
+            if (record)
+            {
+                r = *x;
+                r.kind = WF_CONST_BYTES;
+            }
+            else
+            {
+                r = wf_ce_read_scalar_cold(eng, &at, at.base + (uint32_t)x->address.offset, ty, type);
+            }
         }
-        else
-        {
-            r = wf_ce_read_scalar_cold(eng, &at, at.base + (uint32_t)x->address.offset, ty, type);
-        }
+    }
+    if (is_constexpr_out != NULL)
+    {
+        *is_constexpr_out = is_ce;
     }
     return r;
 }
@@ -1066,7 +1129,9 @@ static void wf_ce_load_cold(WfEngine* eng, WfCeVal* x)
     const WfConst c = x->c;
     // The value keeps its type, which can be that of the whole expression.
     const WfType type = wf_type_of_word(wf_ty_strip_atomic(wf_ty_promote_bitfield(c.type.word)));
+    const bool named_path = x->named_path;
     x->lvalue = false;
+    x->named_path = false;
     if (x->is_fn)
     {
         x->c.type = wf_type_of_word(wf_ty_ptr(wf_ty_void(), 0u));
@@ -1077,7 +1142,31 @@ static void wf_ce_load_cold(WfEngine* eng, WfCeVal* x)
     }
     else if (wf_const_known(&c) && c.kind == WF_CONST_ADDRESS)
     {
-        x->c = wf_const_folded(wf_ce_object_value_cold(eng, &c, type));
+        bool is_ce = false;
+        WfConst loaded = wf_ce_object_value_cold(eng, &c, type, &is_ce);
+        if (is_ce && named_path && wf_const_known(&loaded))
+        {
+            if (loaded.kind == WF_CONST_INT)
+            {
+                // C23 6.6p8: a named constexpr integer (or '.' member chain) is an ISO integer constant expression.
+            }
+            else if (loaded.kind == WF_CONST_FLOAT && wf_type_is_real(loaded.type))
+            {
+                if (wf_real_is_finite(wf_type_real_format(loaded.type), loaded.real.re))
+                {
+                    loaded.facts |= BUSTER_WF_FACT_WRITTEN;
+                }
+            }
+            else
+            {
+                loaded = wf_const_folded(loaded);
+            }
+        }
+        else
+        {
+            loaded = wf_const_folded(loaded);
+        }
+        x->c = loaded;
         x->c.name = wf_const_known(&x->c) ? x->c.name : x->name;
         x->linked = false;
         x->is_fn = wf_type_is_pointer(type) && wf_ty_is_fnptr(type.word) && (type.word & 3u) == 3u;
@@ -1255,6 +1344,7 @@ static WfCeVal wf_ce_address_cold(WfEngine* eng, WfCeVal x)
         wf_fail_cold(eng, "the operand of '&' is not an lvalue"); // C17 6.5.3.2p1
     }
     r.lvalue = false;
+    r.named_path = false;
     r.c = wf_const_address_of(eng, x.c, x.is_fn);
     r.c = x.lvalue ? r.c : wf_const_lose(r.c, r.c.type, WF_REASON_NOT_LVALUE);
     return r;
@@ -1266,6 +1356,7 @@ static WfCeVal wf_ce_target_cold(const WfEngine* eng, WfCeVal p, WfConstReason r
 {
     WfCeVal r = p;
     r.lvalue = true;
+    r.named_path = false;
     if (wf_type_is_pointer(p.c.type))
     {
         r.c = wf_const_target(eng, p.c, p.is_fn);
@@ -1287,6 +1378,7 @@ static WfCeVal wf_ce_lane_at_cold(WfEngine* eng, WfCeVal v, WfConst idx)
     const uint32_t count = wf_type_byte_size(eng, ty) / size;
     const bool inside = wf_const_is_integer(&idx) && idx.integer >= 0 && idx.integer < count;
     WfCeVal r = v;
+    r.named_path = false;
     if (v.lvalue && wf_const_known(&v.c) && inside)
     {
         r.c = wf_const_member(v.c, (int64_t)idx.integer * size, wf_type_of_word(lane));
@@ -1315,6 +1407,7 @@ static WfCeVal wf_ce_member_cold(WfEngine* eng, WfCeVal x, bool arrow, uint32_t 
 {
     const WfCeVal obj = arrow ? wf_ce_target_cold(eng, wf_ce_rvalue_cold(eng, x), WF_REASON_ARROW) : x;
     WfCeVal r = obj;
+    r.named_path = !arrow && obj.named_path;
     const uint32_t ty = obj.c.type.word;
     const bool is_struct = (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
     if (is_struct && !obj.is_fn)
@@ -1392,6 +1485,7 @@ static WfCeVal wf_ce_name_cold(WfEngine* eng, WfCe* c, uint32_t id)
                                         (eng->pragma_weak_count != 0u && wf_is_pragma_weak_cold(eng, id)));
         r.lvalue = true;
         r.is_fn = !object;
+        r.named_path = object;
         r.c = wf_const_object(sym_idx, weak ? WF_BASE_WEAK : (r.is_fn ? WF_BASE_FUNCTION : WF_BASE_STATIC), 0, wf_type_of_word(r.is_fn ? 0u : wf_val_type(b)));
         r.name = id;
         r.linked = own == 0u && !weak;
@@ -1406,6 +1500,7 @@ static WfCeVal wf_ce_name_cold(WfEngine* eng, WfCe* c, uint32_t id)
         }
         r.name = id;
         r.lvalue = true;
+        r.named_path = true;
         r.c = wf_const_object(BUSTER_WF_CE_SYM_LOCAL | (entry - (entry != 0u ? 1u : 0u)), WF_BASE_AUTOMATIC, 0, wf_type_of_word(wf_val_type(b)));
         r.c.address.hidden = entry == 0u || !wf_type_has_value(eng, wf_type_make(wf_val_type(b), wf_ident_code(eng, id)));
     }
@@ -1682,6 +1777,10 @@ static void wf_ce_reduce_cold(WfEngine* eng, WfCe* c, WfCeStacks* s)
             wf_ce_check_types_cold(eng, (uint8_t)op.kind, &a.c, &b.c);
         }
         r = wf_ce_value(vector ? wf_ce_vector_op_cold(eng, (uint8_t)op.kind, false, &a.c, &b.c) : wf_const_binary(eng, (uint8_t)op.kind, a.c, b.c));
+        if (eng->const_init_constexpr && op.kind == WF_TOK_COMMA && c->dead == 0u)
+        {
+            r.c = wf_const_unknown(r.c.type, WF_REASON_OPERANDS);
+        }
         r.is_fn = op.kind == WF_TOK_COMMA ? b.is_fn : wf_type_is_pointer(r.c.type) && (a.is_fn || b.is_fn);
         r = wf_ce_from(r, op.kind == WF_TOK_COMMA || a.name == 0u ? &b : &a);
     }
@@ -2751,6 +2850,33 @@ static void wf_ce_store_bytes_cold(WfEngine* eng, uint32_t data_off, uint32_t ty
         {
             wf_fail_cold(eng, "initializer element is not a compile-time constant: a structure with a label's address");
         }
+        else if (eng->init_keeps_notes || eng->const_init_constexpr)
+        {
+            // Preserve active union member notes when copying a constexpr/const aggregate into another one.
+            if (at.in_data && eng->init_notes != NULL)
+            {
+                const uint32_t existing = eng->init_note_count;
+                for (uint32_t i = 0u; i < existing; i += 1u)
+                {
+                    const WfInitNote n = eng->init_notes->at[i];
+                    if (n.fi != 0u && (uint32_t)n.base - from < size)
+                    {
+                        wf_init_note(eng, (int32_t)(data_off + ((uint32_t)n.base - from)), n.sid, n.fi);
+                    }
+                }
+            }
+            else if (!at.in_data)
+            {
+                for (uint32_t i = 0u; i < at.note_count; i += 1u)
+                {
+                    const WfInitNote n = at.notes[i];
+                    if (n.fi != 0u && (uint32_t)n.base - from < size)
+                    {
+                        wf_init_note(eng, (int32_t)(data_off + ((uint32_t)n.base - from)), n.sid, n.fi);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -3013,6 +3139,647 @@ static bool wf_ce_is_integer_cold(WfEngine* eng, WfCe* c, uint32_t ty, WfConst* 
     return taken;
 }
 
+// ---------------------------------------------------------------------------
+// C23 constexpr validation and non-recursive constant lookup (#6771)
+// ---------------------------------------------------------------------------
+
+// Whether T itself (at its own top level, not through a pointer) is _Atomic-qualified.
+static inline bool wf_constexpr_own_atomic(const WfEngine* eng, WfType t)
+{
+    bool atomic = wf_ty_is_atomic(t.word) || wf_ty_is_atomic_pointer(t.word) || wf_ty_is_atomic_record(eng, t.word);
+    if (!atomic && (t.code & BUSTER_WF_TYPE_ROW) != 0u)
+    {
+        const WfTypeRowKind kind = wf_type_kind(eng, t);
+        if (kind == WF_ROW_ATOMIC)
+        {
+            atomic = true;
+        }
+        else if (kind == WF_ROW_QUALIFIED)
+        {
+            const WfType inner = wf_type_row_part(eng, wf_type_row_of(eng, t.code));
+            atomic = wf_type_kind(eng, inner) == WF_ROW_ATOMIC;
+        }
+    }
+    return atomic;
+}
+
+// Checks ISO C23 6.7.2p4-5 type restrictions for a constexpr object iteratively (no recursion):
+// forbids _Atomic, volatile, restrict (at top level or inside arrays/structs/unions, stopping at pointers),
+// variably modified types, void/function types, zero-length arrays, and incomplete types.
+BUSTER_WF_COLD
+static bool wf_constexpr_type_check_cold(WfEngine* eng, WfType t, bool allow_unsized_top)
+{
+    WfType work[64];
+    uint32_t top = 0u;
+    work[top++] = t;
+    bool top_item = true;
+    const char* err = NULL;
+    while (top > 0u && err == NULL && !eng->failed)
+    {
+        WfType cur = work[--top];
+        bool unsized_ok = top_item && allow_unsized_top;
+        top_item = false;
+        while (wf_type_is_array(cur) && err == NULL)
+        {
+            const uint32_t aq = wf_type_own_quals(eng, cur.code);
+            const uint32_t aid = wf_ty_arr_id(cur.word);
+            const uint32_t cnt = aid != 0u && aid <= eng->arr_count ? eng->arr_info[aid].elem_count : 0u;
+            if ((aq & (BUSTER_WF_TYPE_VOLATILE | BUSTER_WF_TYPE_RESTRICT)) != 0u || wf_constexpr_own_atomic(eng, cur))
+            {
+                err = "a constexpr object cannot have volatile, restrict, or _Atomic qualification";
+            }
+            else if (wf_ty_is_vla(eng, cur.word))
+            {
+                err = "a constexpr object cannot have a variably modified type";
+            }
+            else if (!unsized_ok && (!wf_type_array_is_counted(eng, cur) || cnt == 0u || cnt == BUSTER_WF_COUNT_NONE))
+            {
+                err = "a constexpr object cannot have an incomplete or zero-length array type";
+            }
+            else
+            {
+                unsized_ok = false;
+                cur = wf_type_element(eng, cur);
+            }
+        }
+        if (err != NULL)
+        {
+            break;
+        }
+        const uint32_t q = wf_type_own_quals(eng, cur.code);
+        if ((q & (BUSTER_WF_TYPE_VOLATILE | BUSTER_WF_TYPE_RESTRICT)) != 0u)
+        {
+            err = "a constexpr object cannot have volatile or restrict qualification";
+        }
+        else if (wf_constexpr_own_atomic(eng, cur))
+        {
+            err = "a constexpr object cannot have an _Atomic type";
+        }
+        else if ((cur.word & (BUSTER_WF_TY_COMPLEX_ARR | BUSTER_WF_TY_ARRAY)) != 0u && wf_ty_varies_cold(eng, cur.word, false))
+        {
+            err = "a constexpr object cannot have a variably modified type";
+        }
+        else if ((cur.word & BUSTER_WF_TY_PTR_MASK) != 0u)
+        {
+            // Pointer itself passed own-qualifier/atomic/VMT checks; pointee qualifiers are allowed (C23 6.7.2p5).
+        }
+        else if ((cur.word & BUSTER_WF_TY_VOID) != 0u)
+        {
+            err = "a constexpr object cannot have void or function type";
+        }
+        else if ((cur.word & BUSTER_WF_TY_STRUCT) != 0u && !wf_ty_is_complex(eng, cur.word) && !wf_ty_is_vector(eng, cur.word))
+        {
+            const uint32_t sid = (cur.word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+            if (sid != 0u && sid <= eng->struct_count)
+            {
+                wf_ensure_struct_parsed(eng, sid);
+            }
+            if (!wf_type_complete(eng, cur))
+            {
+                err = "a constexpr object cannot have an incomplete struct or union type";
+            }
+            else if (sid != 0u && sid <= eng->struct_count)
+            {
+                for (uint32_t fi = eng->structs[sid].first_field; fi != 0u && err == NULL; fi = eng->struct_fields[fi].next_field)
+                {
+                    const WfStructField f = eng->struct_fields[fi];
+                    const WfTypeCode fcode = (WfTypeCode)(f.bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT);
+                    WfType ft = wf_type_make(wf_ty_strip_bitfield(f.field_type), fcode);
+                    // Flexible array member (last field of a struct): check its element type recursively.
+                    if (f.next_field == 0u && wf_type_is_array(ft) && !wf_type_array_is_counted(eng, ft))
+                    {
+                        const uint32_t fq = wf_type_own_quals(eng, ft.code);
+                        if ((fq & (BUSTER_WF_TYPE_VOLATILE | BUSTER_WF_TYPE_RESTRICT)) != 0u || wf_constexpr_own_atomic(eng, ft))
+                        {
+                            err = "a constexpr object cannot have volatile, restrict, or _Atomic qualification";
+                            break;
+                        }
+                        ft = wf_type_element(eng, ft);
+                    }
+                    if (top < (uint32_t)(sizeof(work) / sizeof(work[0])))
+                    {
+                        work[top++] = ft;
+                    }
+                    else
+                    {
+                        err = "constexpr type nested too deeply";
+                    }
+                }
+            }
+        }
+    }
+    if (err != NULL && !eng->failed)
+    {
+        wf_fail_cold(eng, err);
+    }
+    return err == NULL && !eng->failed;
+}
+
+// Whether real value V of FROM_FMT converts to TO_FMT without value change or signaling-NaN conversion (C23 6.7.11p4).
+static bool wf_constexpr_real_fits(WfRealFormat from_fmt, WfReal v, WfRealFormat to_fmt)
+{
+    bool fits = true;
+    if (from_fmt != to_fmt)
+    {
+        if (wf_real_is_snan(from_fmt, v))
+        {
+            fits = false;
+        }
+        else if (!wf_real_is_nan(from_fmt, v) && wf_real_is_finite(from_fmt, v) && !wf_real_is_zero(from_fmt, v))
+        {
+            const WfReal w = wf_real_convert(from_fmt, to_fmt, v);
+            fits = wf_real_is_finite(to_fmt, w) && wf_real_compare(from_fmt, v, wf_real_convert(to_fmt, from_fmt, w)) == WF_REAL_EQUAL;
+        }
+    }
+    return fits;
+}
+
+// Whether integer constant C converts to floating format TO_FMT without loss of precision or overflow (C23 6.7.11p4).
+static bool wf_constexpr_int_fits_real(const WfConst* c, WfRealFormat to_fmt)
+{
+    const bool src_u = wf_type_int_unsigned(c->type);
+    const WfReal f = wf_real_from_int(to_fmt, c->integer, src_u);
+    __int128 back = 0;
+    return wf_real_is_finite(to_fmt, f) && wf_real_to_int(to_fmt, f, 128u, src_u, &back) && back == c->integer;
+}
+
+// Validates C23 6.7.11p4 constantness and exact value representability for one scalar (or whole-record copy) of a constexpr initializer.
+BUSTER_WF_COLD
+static bool wf_constexpr_check_scalar_cold(WfEngine* eng, uint32_t target_ty, const WfConst* c)
+{
+    const char* err = NULL;
+    const uint32_t plain = wf_ty_strip_atomic(wf_ty_strip_bitfield(target_ty));
+    const bool is_ptr = (plain & BUSTER_WF_TY_PTR_MASK) != 0u && (plain & BUSTER_WF_TY_ARRAY) == 0u;
+    const bool is_complex = wf_ty_is_complex(eng, plain);
+    const bool is_real = wf_type_is_real(wf_type_of_word(plain));
+    const bool is_bool = wf_ty_is_bool(plain);
+    const bool is_int = wf_type_is_int(wf_type_of_word(plain));
+    const bool is_iso_ice = c->kind == WF_CONST_INT && wf_facts_iso(c->facts) == WF_ANSWER_YES && (c->facts & BUSTER_WF_FACT_OVERFLOWED) == 0u;
+
+    if (!wf_const_known(c))
+    {
+        err = "constexpr initializer is not a constant expression";
+    }
+    else if (c->kind == WF_CONST_BYTES)
+    {
+        // Whole struct/union/vector copy: verify target matches and no relocations (non-null pointers) lie inside.
+        WfCePlace at;
+        if (!wf_const_same_target(eng, c->type, wf_type_of_word(plain)) || !wf_ce_find_value_cold(eng, &c->address, &at) || !at.is_constexpr)
+        {
+            err = "constexpr aggregate initializer must be a constexpr object of compatible type";
+        }
+        else
+        {
+            const uint32_t size = wf_type_byte_size(eng, plain);
+            const uint32_t from = at.base + (uint32_t)c->address.offset;
+            for (uint32_t i = 0u; i < at.reloc_count && err == NULL; i += 1u)
+            {
+                if (at.relocs[i].offset - from < size)
+                {
+                    err = "constexpr initializer cannot contain a non-null pointer address";
+                }
+            }
+        }
+    }
+    else if (is_ptr)
+    {
+        if (c->kind == WF_CONST_INT)
+        {
+            if (!is_iso_ice || c->integer != 0)
+            {
+                err = "constexpr pointer initializer must be a null pointer constant";
+            }
+        }
+        else if (c->kind == WF_CONST_ADDRESS)
+        {
+            const bool is_null_val = c->address.storage == WF_BASE_NONE && c->address.offset == 0;
+            const bool compat = c->address.null ||
+                                (wf_type_is_pointer(c->type) &&
+                                 (wf_const_same_target(eng, c->type, wf_type_of_word(plain)) ||
+                                  (wf_ty_is_void_pointer(plain) && !wf_ty_is_fnptr(c->type.word))));
+            if (!is_null_val || !compat)
+            {
+                err = "constexpr pointer initializer must be a null pointer of compatible type";
+            }
+        }
+        else
+        {
+            err = "constexpr pointer initializer must be a null pointer constant";
+        }
+    }
+    else if (is_bool)
+    {
+        if (!is_iso_ice || (c->integer != 0 && c->integer != 1))
+        {
+            err = "constexpr bool initializer is not representable as 0 or 1";
+        }
+    }
+    else if (is_int)
+    {
+        if (!is_iso_ice)
+        {
+            err = "constexpr integer initializer must be an integer constant expression";
+        }
+        else
+        {
+            const uint32_t bits = wf_ty_is_bitfield(target_ty) ? wf_ty_bf_width(target_ty) : wf_type_int_bits(wf_type_of_word(plain));
+            const bool dst_u = wf_ty_is_bitfield(target_ty) ? ((target_ty & BUSTER_WF_TY_UNSIGNED) != 0u) : wf_type_int_unsigned(wf_type_of_word(plain));
+            const bool src_u = wf_type_int_unsigned(c->type);
+            bool fits = true;
+            if (src_u)
+            {
+                const unsigned __int128 u = (unsigned __int128)c->integer;
+                if (dst_u)
+                {
+                    fits = bits >= 128u || u <= (((unsigned __int128)1u << bits) - 1u);
+                }
+                else
+                {
+                    fits = bits > 0u && u <= (((unsigned __int128)1u << (bits - 1u)) - 1u);
+                }
+            }
+            else
+            {
+                if (dst_u)
+                {
+                    fits = c->integer >= 0 && (bits >= 128u || (unsigned __int128)c->integer <= (((unsigned __int128)1u << bits) - 1u));
+                }
+                else if (bits < 128u)
+                {
+                    const __int128 lo = -((__int128)((unsigned __int128)1u << (bits - 1u)));
+                    const __int128 hi = (__int128)(((unsigned __int128)1u << (bits - 1u)) - 1u);
+                    fits = c->integer >= lo && c->integer <= hi;
+                }
+            }
+            if (!fits)
+            {
+                err = "constexpr integer initializer is not representable in the target type";
+            }
+        }
+    }
+    else if (is_real || is_complex)
+    {
+        const WfRealFormat to_fmt = wf_type_real_format(wf_type_real_part(eng, wf_type_of_word(plain)));
+        if (c->kind == WF_CONST_INT)
+        {
+            if (!is_iso_ice || !wf_constexpr_int_fits_real(c, to_fmt))
+            {
+                err = "constexpr floating initializer is not exactly representable in the target type";
+            }
+        }
+        else if (c->kind == WF_CONST_FLOAT)
+        {
+            const bool src_cx = wf_ty_is_complex(eng, c->type.word);
+            const WfRealFormat from_fmt = wf_type_real_format(wf_type_real_part(eng, c->type));
+            const bool re_ok = wf_constexpr_real_fits(from_fmt, c->real.re, to_fmt);
+            const bool im_ok = !src_cx ? true : (is_complex ? wf_constexpr_real_fits(from_fmt, c->real.im, to_fmt) : wf_real_is_zero(from_fmt, c->real.im));
+            if (!re_ok || !im_ok)
+            {
+                err = "constexpr floating initializer is not exactly representable in the target type";
+            }
+        }
+        else
+        {
+            err = "constexpr floating initializer must be an arithmetic constant expression";
+        }
+    }
+    else
+    {
+        err = "unsupported constexpr initializer target type";
+    }
+
+    if (err != NULL && !eng->failed)
+    {
+        wf_fail_cold(eng, err);
+    }
+    return err == NULL && !eng->failed;
+}
+
+// Validates string-literal length and character representability for a constexpr character array (C23 6.7.11p4).
+BUSTER_WF_COLD
+static void wf_constexpr_check_string_cold(
+    WfEngine* eng, uint32_t target_arr_ty, uint32_t str_start, uint32_t limit, const uint8_t* bytes, uint32_t ulen)
+{
+    const uint32_t ety = wf_ty_deref_ext(eng, target_arr_ty);
+    const uint32_t esz = wf_type_byte_size(eng, ety);
+    const uint32_t total = wf_type_byte_size(eng, target_arr_ty);
+    const uint32_t full_blen = wf_adj_str_len_cold(eng, str_start, limit);
+    const uint32_t src_w = wf_str_adj_width(eng, str_start, limit);
+    const bool dst_u = (ety & BUSTER_WF_TY_UNSIGNED) != 0u;
+    const char* err = NULL;
+    if (src_w != esz)
+    {
+        err = "incompatible string literal in constexpr array initializer";
+    }
+    else if (total > 0u && full_blen > total)
+    {
+        err = "constexpr string literal initializer is too long for the target array";
+    }
+    else
+    {
+        uint8_t prefix = 0u;
+        for (uint32_t q = str_start; q < limit && eng->tile->kind[q] == WF_TOK_STR && prefix == 0u; q += 1u)
+        {
+            prefix = wf_str_lit_prefix(eng, eng->tile->data[q]);
+        }
+        const bool src_u = prefix == '8' || prefix == 'u' || prefix == 'U';
+        if (src_u != dst_u)
+        {
+            // On x86-64, narrow char and wchar_t are signed, while u8/char16_t/char32_t are unsigned:
+            // any code unit with its sign bit set is not representable in the opposite signedness.
+            const uint32_t count = esz != 0u ? ulen / esz : 0u;
+            for (uint32_t i = 0u; i < count && err == NULL; i += 1u)
+            {
+                const uint8_t hi = bytes[i * esz + (esz - 1u)];
+                if ((hi & 0x80u) != 0u)
+                {
+                    err = "constexpr string character is not representable in the target array element type";
+                }
+            }
+        }
+    }
+    if (err != NULL && !eng->failed)
+    {
+        wf_fail_cold(eng, err);
+    }
+}
+
+// Non-recursive leaf lookup of a C23 constexpr named constant (identifier or '.' member chain) for
+// wf_eval_const_expr_named_cold, Opt-1 leaf evaluation, and B1 array extent checks (#6771).
+BUSTER_WF_COLD
+static bool wf_ce_read_constexpr_cold(WfEngine* eng, uint32_t id, uint32_t* p_io, uint32_t limit, WfConst* out)
+{
+    bool ok = false;
+    const WfBind b = id <= eng->ident_count ? eng->binds[id] : 0u;
+    if (b != 0u && id != eng->init_self_id)
+    {
+        const uint32_t kind = wf_bind_sym_kind(b);
+        uint32_t cur_ty = wf_val_type(b);
+        WfAddress addr = { 0 };
+        bool have_addr = false;
+        if (kind >= WF_SYM_GLOBAL_DATA && kind <= WF_SYM_GLOBAL_BSS)
+        {
+            const uint32_t own = (uint32_t)(b >> 32);
+            const uint32_t sym_idx = own != 0u ? own : eng->ident_sym_idx[id];
+            if (sym_idx != 0u)
+            {
+                addr = (WfAddress){
+                    .base = sym_idx,
+                    .storage = WF_BASE_STATIC,
+                    .designates = true,
+                    .object = wf_type_of_word(cur_ty),
+                    .elements = 1u,
+                };
+                have_addr = true;
+            }
+        }
+        else if (wf_bind_is_fast(b))
+        {
+            uint32_t entry = eng->undo_count;
+            while (entry > 0u && eng->undo[entry - 1u].ident_id != id)
+            {
+                entry -= 1u;
+            }
+            if (entry != 0u)
+            {
+                addr = (WfAddress){
+                    .base = BUSTER_WF_CE_SYM_LOCAL | (entry - 1u),
+                    .storage = WF_BASE_AUTOMATIC,
+                    .designates = true,
+                    .object = wf_type_of_word(cur_ty),
+                    .elements = 1u,
+                };
+                have_addr = true;
+            }
+        }
+        WfCePlace at;
+        if (have_addr && wf_ce_find_value_cold(eng, &addr, &at) && at.is_constexpr)
+        {
+            uint32_t p = *p_io;
+            const uint8_t* const kinds = eng->tile->kind;
+            const uint32_t* const datas = eng->tile->data;
+            bool hidden = false;
+            bool path_ok = true;
+            while (path_ok && !hidden && p + 1u < limit && kinds[p] == WF_TOK_DOT && kinds[p + 1u] == WF_TOK_IDENT)
+            {
+                const bool is_rec = (cur_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT &&
+                                    !wf_ty_is_complex(eng, cur_ty) && !wf_ty_is_vector(eng, cur_ty);
+                if (!is_rec)
+                {
+                    path_ok = false;
+                }
+                else
+                {
+                    const uint32_t sid = (cur_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+                    uint32_t fi = 0u;
+                    const WfVal mf = wf_member_lookup_fi(eng, sid, datas[p + 1u], &fi);
+                    if (fi == 0u)
+                    {
+                        path_ok = false;
+                    }
+                    else
+                    {
+                        hidden = wf_ce_hides_member_cold(eng, &addr, cur_ty, fi);
+                        addr.offset += (int64_t)wf_val_disp(mf);
+                        cur_ty = wf_val_type(mf);
+                        p += 2u;
+                    }
+                }
+            }
+            if (path_ok && !hidden)
+            {
+                const uint32_t plain = wf_ty_strip_atomic(wf_ty_promote_bitfield(cur_ty));
+                const WfType val_ty = wf_type_of_word(plain);
+                const bool is_int = wf_type_is_int(val_ty);
+                const bool is_real = wf_type_is_real(val_ty);
+                if (is_int || is_real)
+                {
+                    WfConst val = wf_ce_read_scalar_cold(eng, &at, at.base + (uint32_t)addr.offset, cur_ty, val_ty);
+                    if (wf_const_known(&val))
+                    {
+                        if (is_real && wf_real_is_finite(wf_type_real_format(val_ty), val.real.re))
+                        {
+                            val.facts |= BUSTER_WF_FACT_WRITTEN;
+                        }
+                        *out = val;
+                        *p_io = p;
+                        ok = true;
+                    }
+                }
+            }
+        }
+    }
+    return ok;
+}
+
+// Eagerly evaluates and validates a block-scope automatic C23 constexpr object's initializer right at its declaration,
+// capturing its evaluated bytes and union notes into const_images. Failures propagate (unlike lazy ordinary const locals).
+BUSTER_WF_COLD
+static void wf_ce_eval_constexpr_local_cold(WfEngine* eng, uint32_t id, uint32_t word, uint32_t init_s, uint32_t init_e)
+{
+    WfConstLocal* const locals = eng->constants->const_locals;
+    const uint32_t undo = eng->undo_count - 1u;
+    while (eng->const_local_count > 0u && locals[eng->const_local_count - 1u].undo >= undo)
+    {
+        eng->const_local_count -= 1u;
+    }
+    if (eng->const_local_count >= BUSTER_WF_MAX_CONST_LOCALS)
+    {
+        wf_fail_cold(eng, "too many constexpr local objects in one function");
+    }
+    else if (!eng->failed)
+    {
+        WfConstLocal* const local = &locals[eng->const_local_count];
+        *local = (WfConstLocal){
+            .tile = eng->tile,
+            .id = id,
+            .word = word,
+            .init_s = init_s,
+            .init_e = init_e,
+            .strings_at = UINT32_MAX,
+            .undo = (uint16_t)undo,
+            .tag_undo = eng->tag_undo_count,
+            .state = WF_CONST_LOCAL_ACTIVE,
+            .flags = BUSTER_WF_CONST_OBJ_CONSTEXPR,
+#if BUSTER_WF_OPT
+            .b1_sym = UINT32_MAX,
+#endif
+        };
+        const bool in_tls = wf_tls_init_active(eng);
+        if (in_tls)
+        {
+            wf_tls_init_swap_cold(eng);
+        }
+        const WfConstLit marks = {
+            .data_used = eng->data_used,
+            .data_align = eng->data_align,
+            .rodata_used = eng->rodata_used,
+            .relocs = eng->data_reloc_count,
+            .reloc_max = eng->data_reloc_max_off,
+            .labels = eng->label_data_fixup_count,
+        };
+        const uint32_t reloc_from = eng->data_reloc_from;
+        const uint32_t leaves = eng->const_leaf_count;
+        const uint32_t lits = eng->const_lit_count;
+        const uint32_t notes = eng->init_note_count;
+        const uint32_t self = eng->init_self_id;
+        const WfTypeCode code = eng->last_type_code;
+        const bool vm_eval = eng->vm_eval;
+        const bool saved_ce = eng->const_init_constexpr;
+        const uint32_t size = wf_type_byte_size(eng, word);
+        const uint32_t off = wf_obj_offset(eng, eng->data_used, word, 0u, &eng->data_align);
+        bool ok = (uint64_t)off + size <= eng->data_cap;
+        eng->init_self_id = 0u;
+        eng->vm_eval = false;
+        eng->const_init_constexpr = true;
+        if (!ok)
+        {
+            wf_fail_cold(eng, "data section capacity exceeded");
+        }
+        else
+        {
+            uint32_t p = init_s;
+            if (size > 0u)
+            {
+                memset(eng->data_sec + off, 0, size);
+            }
+            eng->data_used = off + size;
+            eng->data_reloc_max_off = 0u;
+            eng->init_keeps_notes = true;
+            eng->const_image_open = true;
+            (void)wf_init_global_mem_cold(eng, off, word, &p, init_e);
+            eng->const_image_open = false;
+            if (!eng->failed && !wf_init_value_ends(eng->tile->kind, p, init_e))
+            {
+                wf_fail_cold(eng, "unexpected token in constexpr initializer");
+            }
+            if (!eng->failed)
+            {
+                if (wf_ce_keep_image_cold(eng, local, off, size, marks.relocs, marks.rodata_used, notes))
+                {
+                    local->state = WF_CONST_LOCAL_VALUE;
+                    eng->const_local_count += 1u;
+                    eng->const_has_constexpr = true;
+                }
+                else
+                {
+                    wf_fail_cold(eng, "constexpr local object exceeds constant image capacity");
+                }
+            }
+        }
+        wf_rodata_rewind(eng, marks.rodata_used);
+        if (eng->data_used > marks.data_used)
+        {
+            memset(eng->data_sec + marks.data_used, 0, eng->data_used - marks.data_used);
+        }
+        eng->data_used = marks.data_used;
+        eng->data_align = marks.data_align;
+        eng->data_reloc_count = marks.relocs;
+        wf_data_reloc_index_cut(eng);
+        eng->data_reloc_max_off = marks.reloc_max;
+        eng->data_reloc_from = reloc_from;
+        eng->label_data_fixup_count = marks.labels;
+        eng->const_leaf_count = leaves;
+        eng->const_lit_count = lits;
+        wf_init_note_rewind(eng, notes);
+        eng->init_self_id = self;
+        eng->vm_eval = vm_eval;
+        eng->last_type_code = code;
+        eng->const_init_constexpr = saved_ce;
+        if (in_tls)
+        {
+            wf_tls_init_swap_cold(eng);
+        }
+    }
+}
+
+#if BUSTER_WF_OPT
+// Snapshots an already-evaluated B1 static constexpr local's image from eng->data_sec + off before B1 rewinds .data.
+// Returns the new const_locals index + 1 (0 on failure); the caller sets its undo entry right after wf_b1_loc_bind.
+BUSTER_WF_COLD
+static uint32_t wf_ce_note_b1_static_constexpr_cold(
+    WfEngine* eng, uint32_t id, uint32_t word, uint32_t b1_sym, uint32_t off, uint32_t size,
+    uint32_t first_reloc, uint32_t first_ro, uint32_t first_note)
+{
+    uint32_t slot_num = 0u;
+    WfConstLocal* const locals = eng->constants->const_locals;
+    while (eng->const_local_count > 0u && locals[eng->const_local_count - 1u].undo >= eng->undo_count)
+    {
+        eng->const_local_count -= 1u;
+    }
+    if (eng->const_local_count >= BUSTER_WF_MAX_CONST_LOCALS)
+    {
+        wf_fail_cold(eng, "too many constexpr local objects in one function");
+    }
+    else if (!eng->failed)
+    {
+        WfConstLocal* const local = &locals[eng->const_local_count];
+        *local = (WfConstLocal){
+            .tile = eng->tile,
+            .id = id,
+            .word = word,
+            .strings_at = UINT32_MAX,
+            .undo = (uint16_t)eng->undo_count,
+            .tag_undo = eng->tag_undo_count,
+            .state = WF_CONST_LOCAL_VALUE,
+            .flags = BUSTER_WF_CONST_OBJ_CONSTEXPR,
+            .b1_sym = b1_sym,
+        };
+        if (wf_ce_keep_image_cold(eng, local, off, size, first_reloc, first_ro, first_note))
+        {
+            eng->const_local_count += 1u;
+            eng->const_has_constexpr = true;
+            slot_num = eng->const_local_count;
+        }
+        else
+        {
+            wf_fail_cold(eng, "constexpr local object exceeds constant image capacity");
+        }
+    }
+    return slot_num;
+}
+#endif
+
 // Evaluates the scalar of a static initializer at *pos_io, of the type target_ty at data_off: one constant expression, whose value is
 // stored, or a relocation. A compound literal in it has to be initialized first: then this reserves its .data, fills `lit_out`, leaves
 // `*pos_io` at its `{` and returns true, and is called again when that has been done (wf_init_global_run_cold). LITS is where those of
@@ -3027,15 +3794,16 @@ static bool wf_eval_global_scalar_cold(
     const uint32_t start = *pos_io;
     const uint32_t lanes = eng->const_lane_used;
     const bool to_pointer = (target_ty & BUSTER_WF_TY_PTR_MASK) != 0u;
+    const bool ce = eng->const_init_constexpr;
     const uint8_t first = start < limit ? kinds[start] : (uint8_t)WF_TOK_EOF;
     WfCe c = {
         .p = start,
         .limit = limit,
         .lits = lits,
-        .ptr_target = to_pointer,
+        .ptr_target = to_pointer && !ce,
     };
     uint32_t end = 0u;
-    const bool may_be_string = to_pointer && (first == WF_TOK_STR || first == WF_TOK_LPAREN || first == WF_TOK_AMP || first == WF_TOK_KW_EXTENSION);
+    const bool may_be_string = to_pointer && !ce && (first == WF_TOK_STR || first == WF_TOK_LPAREN || first == WF_TOK_AMP || first == WF_TOK_KW_EXTENSION);
     const uint32_t string = may_be_string ? wf_ce_lone_string_cold(eng, start, limit, &end) : 0u;
     WfCeVal r = wf_ce_value(wf_const_truth_value(false));
     // `f`, `&x` and `&&label` alone, most of the other addresses in tables, skip the descent.
@@ -3093,7 +3861,7 @@ static bool wf_eval_global_scalar_cold(
         {
             wf_fail_cold(eng, wf_const_reason_text(c.why));
         }
-        else
+        else if (!ce || wf_constexpr_check_scalar_cold(eng, target_ty, &r.c))
         {
             if (wf_ty_is_bool(target_ty))
             {

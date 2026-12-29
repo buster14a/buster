@@ -2207,8 +2207,8 @@ static uint32_t wf_opt_find_matching_rbracket(const uint8_t* kinds, uint32_t p, 
     return p;
 }
 
-// Pure leaf constant integer evaluator (literals, enum constants, basic arithmetic) — zero back-edges into lowerer!
-static int64_t wf_opt_eval_const_leaf(const WfEngine* eng, uint32_t start, uint32_t end)
+// Pure leaf constant integer evaluator (literals, enum constants, constexpr named constants, basic arithmetic) — zero back-edges into lowerer!
+static int64_t wf_opt_eval_const_leaf(WfEngine* eng, uint32_t start, uint32_t end)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
@@ -2259,6 +2259,17 @@ static int64_t wf_opt_eval_const_leaf(const WfEngine* eng, uint32_t start, uint3
             {
                 v = wf_bind_fast_imm_i64(b);
                 has_v = true;
+            }
+            else if (BUSTER_UNLIKELY(eng->const_has_constexpr))
+            {
+                uint32_t next_p = p + 1u;
+                WfConst cv;
+                if (wf_ce_read_constexpr_cold(eng, datas[p], &next_p, end, &cv) && wf_const_known(&cv) && cv.kind == WF_CONST_INT)
+                {
+                    v = (int64_t)cv.integer;
+                    has_v = true;
+                    p = next_p - 1u;
+                }
             }
         }
         else if (k == WF_TOK_KW_SIZEOF && p + 2u < end && kinds[p + 1u] == WF_TOK_LPAREN)
@@ -2698,6 +2709,7 @@ struct WfOptSpecRes
     WfOptDeclAttr attr;
     uint32_t vec_bytes;
     bool is_typedef;
+    bool is_constexpr;
     bool seen;
 };
 
@@ -2928,6 +2940,13 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
         else if (k == WF_TOK_KW_INLINE)
         {
             res.attr.flags |= BUSTER_WF_OPT_ATTR_INLINE;
+            res.seen = true;
+            p += 1u;
+        }
+        else if (wf_tok_is_constexpr_kw(k, datas[p]))
+        {
+            res.is_constexpr = true;
+            res.attr.flags |= BUSTER_WF_OPT_ATTR_STATIC;
             res.seen = true;
             p += 1u;
         }
@@ -4621,6 +4640,31 @@ static uint32_t wf_opt_decl_item_end(const WfTile* tile, uint32_t from, uint32_t
     return item_end;
 }
 
+// Applies C23 constexpr's implicit `const` qualifier to the final declarator type (innermost element for arrays).
+BUSTER_WF_COLD
+static WfOptTypeId wf_opt_qualify_const_cold(WfOptCtx* opt, WfOptTypeId ty)
+{
+    WfOptTypeId result = ty;
+    if (opt != NULL && ty != 0u && ty < opt->type_count)
+    {
+        uint32_t dims[BUSTER_WF_MAX_DIMS];
+        uint32_t nd = 0u;
+        WfOptTypeId cur = ty;
+        while (cur != 0u && cur < opt->type_count && opt->types[cur].kind == WF_OPT_TY_ARRAY && nd < BUSTER_WF_MAX_DIMS)
+        {
+            dims[nd++] = opt->types[cur].aux;
+            cur = opt->types[cur].target;
+        }
+        cur = wf_opt_add_quals(opt, cur, BUSTER_WF_OPT_Q_CONST, 0u, 0u);
+        for (int di = (int)nd - 1; di >= 0; di -= 1)
+        {
+            cur = wf_opt_make_array(opt, cur, dims[di]);
+        }
+        result = cur;
+    }
+    return result;
+}
+
 // Parse and record file-scope declaration(s) (typedef, global variables, or function prototypes) in [decl_start..decl_end).
 static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end)
 {
@@ -4673,6 +4717,10 @@ static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uin
                     {
                         if (name_id != 0u)
                         {
+                            if (BUSTER_UNLIKELY(sp.is_constexpr))
+                            {
+                                fty = wf_opt_qualify_const_cold(opt, fty);
+                            }
                             const uint32_t aidx = wf_opt_record_attr(opt, &sp.attr);
                             wf_opt_set_ident_meta(eng, name_id, fty, sp.attr.flags, aidx);
                         }
@@ -4708,6 +4756,10 @@ static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uin
                     wf_opt_parse_declarator_with_spec(eng, &sp, cur, hdr_end, &dp);
                     if (dp.ok && dp.name_id != 0u)
                     {
+                        if (BUSTER_UNLIKELY(sp.is_constexpr && !dp.is_func))
+                        {
+                            dp.full_ty = wf_opt_qualify_const_cold(opt, dp.full_ty);
+                        }
                         const uint32_t aidx = wf_opt_record_attr(opt, &dp.attr);
                         wf_opt_set_ident_meta(eng, dp.name_id, dp.full_ty, dp.attr.flags, aidx);
                     }

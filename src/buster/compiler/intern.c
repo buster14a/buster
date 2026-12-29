@@ -262,6 +262,10 @@ static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
             {
                 result = WF_TOK_KW_COMPLEX;
             }
+            else if (len == 9u && wf_c_std_effective(eng->pp_c_std) >= WF_C_STD_23 && memcmp(name, "constexpr", 9u) == 0)
+            {
+                result = WF_TOK_KW_REGISTER;
+            }
         }
         else if (len == 8u || len == 6u)
         {

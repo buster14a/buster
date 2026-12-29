@@ -2464,7 +2464,7 @@ static WfB1Null wf_sink_null_constant(WfB1SinkCtx* sink, WfB1Val v, uint32_t p, 
         {
             null = WF_B1_NULL_YES;
         }
-        else if (zero || wf_has_kind(kinds, p, end, WF_TOK_FLOAT)) // `(int)0.0` is a constant, too, but code here
+        else if (zero || eng->const_has_constexpr || wf_has_kind(kinds, p, end, WF_TOK_FLOAT)) // `(int)0.0` is a constant, too, but code here
         {
             if (wf_calls_builtin_cold(eng, p, end))
             {
@@ -5853,7 +5853,15 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
     const uint32_t v_oty = d->opt_ty;
     const uint32_t v_id = d->name_id;
     const uint32_t own_align = wf_align_code(fc->decl_align);
-    if (has_init && (ds->is_typedef || ds->is_extern || d->is_fn_proto || d->is_vla))
+    if (BUSTER_UNLIKELY(ds->is_constexpr && (d->is_fn_proto || wf_ty_is_fn_type(v_wty))))
+    {
+        wf_b1_error(eng, "'constexpr' cannot be applied to a function");
+    }
+    else if (BUSTER_UNLIKELY(ds->is_constexpr && d->is_vla))
+    {
+        wf_b1_error(eng, "a constexpr object cannot have a variably modified type");
+    }
+    else if (has_init && (ds->is_typedef || ds->is_extern || d->is_fn_proto || d->is_vla))
     {
         wf_expect(eng, false, p - 1u);
     }
@@ -5923,9 +5931,21 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
     else if (ds->is_static)
     {
         wf_check_object_type(eng, v_wty, BUSTER_WF_INCOMPLETE_OBJECT);
-        if (d->no_size && !has_init)
+        if (BUSTER_UNLIKELY(ds->is_constexpr && !has_init))
+        {
+            wf_b1_error(eng, "constexpr object declaration requires an initializer");
+        }
+        else if (d->no_size && !has_init)
         {
             wf_fail_cold(eng, BUSTER_WF_INCOMPLETE_OBJECT);
+        }
+        WfType st_type = wf_type_make(v_wty, d->code);
+        uint32_t st_oty = v_oty;
+        if (BUSTER_UNLIKELY(ds->is_constexpr))
+        {
+            st_type = wf_type_qualify(eng, st_type, BUSTER_WF_TYPE_CONST);
+            st_oty = fc->opt != NULL ? wf_opt_qualify_const_cold(fc->opt, st_oty) : st_oty;
+            (void)wf_constexpr_type_check_cold(eng, st_type, d->is_unsized_arr);
         }
         uint32_t init_s = p;
         uint32_t init_e = p;
@@ -5952,18 +5972,32 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
         {
             wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a thread-local table of labels");
         }
-        else
+        else if (!eng->failed)
         {
-            uint32_t final_wty = v_wty;
+            uint32_t final_wty = st_type.word;
+            uint32_t ce_slot = 0u;
             const uint32_t sym = wf_b1d_add_static_local_global(fc, kinds, datas, v_id, &final_wty,
-                                                                has_init, init_s, init_e, req_align);
+                                                                has_init, init_s, init_e, req_align, ds->is_constexpr, &ce_slot);
             if (v_id != 0u && sym != BUSTER_WF_IR_SYM_NONE)
             {
+                WfTypeCode final_code = st_type.code;
+                if (BUSTER_UNLIKELY(ds->is_constexpr && d->is_unsized_arr && (final_wty & BUSTER_WF_TY_ARRAY) != 0u))
+                {
+                    const uint32_t final_cnt = eng->arr_info[wf_ty_arr_id(final_wty)].elem_count;
+                    const WfType done_ty = wf_type_qualify(eng, wf_type_array_of(eng, wf_type_element(eng, st_type), final_cnt), BUSTER_WF_TYPE_CONST);
+                    final_wty = done_ty.word;
+                    final_code = done_ty.code;
+                }
                 if (ds->is_thread_local)
                 {
                     wf_b1_mark_thread_local(fc->mc, sym);
                 }
-                wf_b1_loc_bind(fc, v_id, UINT32_MAX, sym, final_wty, d->code, v_oty, 2u);
+                wf_b1_loc_bind(fc, v_id, UINT32_MAX, sym, final_wty, final_code, st_oty, 2u);
+                if (BUSTER_UNLIKELY(ce_slot != 0u))
+                {
+                    eng->constants->const_locals[ce_slot - 1u].undo = (uint16_t)(eng->undo_count - 1u);
+                    eng->constants->const_locals[ce_slot - 1u].tag_undo = eng->tag_undo_count;
+                }
                 wf_note_own_align(eng, own_align);
             }
         }
@@ -6051,7 +6085,7 @@ static uint32_t wf_sink_local_decl_agg_init_cold(WfB1SinkCtx* sink, uint32_t vid
         }
         WfB1Val iv = (p < body_end && kinds[p] != WF_TOK_RBRACE)
                          ? wf_sink_eval_expr_val(sink, p, 0u, &p)
-                         : wf_b1_make_imm_i(0, v_wty);
+                         : wf_b1_make_imm_i(0, wf_ty_scalar(2u, false));
         if (p < body_end && kinds[p] == WF_TOK_COMMA)
         {
             p += 1u;
@@ -6131,20 +6165,56 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
         }
         else
         {
+            WfTypeCode v_code = d.code;
+            uint32_t v_oty_eff = v_oty;
             if (BUSTER_UNLIKELY(d.is_unsized_arr))
             {
                 if (has_init)
                 {
-                    v_wty = wf_sink_local_decl_unsized_cold(sink, v_wty, p, body_end);
+                    if (BUSTER_UNLIKELY(ds->is_constexpr))
+                    {
+                        const uint32_t ety = wf_ty_deref_ext(eng, v_wty);
+                        const bool empty_list = p < body_end && kinds[p] == WF_TOK_LBRACE && p + 1u < body_end && kinds[p + 1u] == WF_TOK_RBRACE;
+                        const uint32_t ucnt = empty_list ? 0u : wf_b1d_unsized_count(fc, kinds, ety, p, body_end);
+                        if (ucnt == 0u)
+                        {
+                            wf_b1_error(eng, "constexpr array cannot have zero length");
+                        }
+                        else
+                        {
+                            const WfType sized = wf_type_array_of(eng, wf_type_element(eng, wf_type_make(v_wty, v_code)), ucnt);
+                            v_wty = sized.word;
+                            v_code = sized.code;
+                        }
+                    }
+                    else
+                    {
+                        v_wty = wf_sink_local_decl_unsized_cold(sink, v_wty, p, body_end);
+                    }
                 }
-                else if (d.no_size)
+                else if (d.no_size && !ds->is_constexpr)
                 {
                     wf_fail_cold(eng, BUSTER_WF_INCOMPLETE_OBJECT);
                 }
             }
+            if (BUSTER_UNLIKELY(ds->is_constexpr))
+            {
+                const WfType ce_ty = wf_type_qualify(eng, wf_type_make(v_wty, v_code), BUSTER_WF_TYPE_CONST);
+                v_wty = ce_ty.word;
+                v_code = ce_ty.code;
+                v_oty_eff = fc->opt != NULL ? wf_opt_qualify_const_cold(fc->opt, v_oty_eff) : v_oty_eff;
+                if (!has_init)
+                {
+                    wf_b1_error(eng, "constexpr object declaration requires an initializer");
+                }
+                else
+                {
+                    (void)wf_constexpr_type_check_cold(eng, ce_ty, false);
+                }
+            }
             uint16_t mfl = 0u;
             uint32_t alias = 0u;
-            wf_b1_extract_opt_mem_meta(fc->opt, v_oty, &mfl, &alias);
+            wf_b1_extract_opt_mem_meta(fc->opt, v_oty_eff, &mfl, &alias);
             const bool is_arr = (v_wty & BUSTER_WF_TY_ARRAY) != 0u;
             const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, v_wty);
             const bool is_agg = (ir_ty == WF_IR_TY_AGG) || is_arr;
@@ -6172,8 +6242,12 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
             }
             if (BUSTER_LIKELY(v_id != 0u))
             {
-                wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, d.code, v_oty, 0u);
+                wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, v_code, v_oty_eff, 0u);
                 wf_note_own_align(eng, own_code);
+                if (BUSTER_UNLIKELY(ds->is_constexpr && has_init && !eng->failed))
+                {
+                    wf_ce_eval_constexpr_local_cold(eng, v_id, v_wty, p, body_end);
+                }
             }
             if (BUSTER_UNLIKELY(bound != 0u))
             {
@@ -6181,18 +6255,18 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
                 fc->bound_arg[fc->bound_count] = bound;
                 fc->bound_count += 1u;
             }
-            if (has_init)
+            if (has_init && wf_b1_ok(fc))
             {
                 if (BUSTER_UNLIKELY(is_agg || (p < body_end && kinds[p] == WF_TOK_LBRACE)))
                 {
-                    p = wf_sink_local_decl_agg_init_cold(sink, vid, v_wty, v_oty, mfl, p, body_end);
+                    p = wf_sink_local_decl_agg_init_cold(sink, vid, v_wty, v_oty_eff, mfl, p, body_end);
                 }
                 else
                 {
                     const WfB1Val iv = wf_sink_eval_expr_val(sink, p, 0u, &p);
                     if (BUSTER_LIKELY(wf_b1_ok(fc)))
                     {
-                        wf_sink_init_object(fc, WF_B1_V_VAR, vid, v_wty, v_oty, mfl, iv);
+                        wf_sink_init_object(fc, WF_B1_V_VAR, vid, v_wty, v_oty_eff, mfl, iv);
                         wf_opt_ssa_var_declared(fc->ssa, vid);
                     }
                 }
@@ -6227,6 +6301,10 @@ static uint32_t wf_sink_local_decl_slow_cold(WfB1SinkCtx* sink, uint32_t p, uint
     {
         if (p < body_end && kinds[p] == WF_TOK_SEMI)
         {
+            if (BUSTER_UNLIKELY(ds.is_constexpr))
+            {
+                wf_b1_error(eng, "constexpr declaration does not declare anything");
+            }
             p += 1u;
         }
         else
@@ -6890,6 +6968,10 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         eng->cur_fn_name_ty = 0u;
         if (wf_b1_ok(&fc) && !eng->failed && fn->tok_count >= 2u)
         {
+            if (BUSTER_UNLIKELY(eng->const_local_count != 0u))
+            {
+                wf_const_locals_drop(eng);
+            }
             // Tags and enumerators that the body declares end with their block.
             eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
             wf_sink_walk_body(eng, tile, 1u, fn->tok_count - 1u);
@@ -6918,6 +7000,10 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
             wf_tag_pop_to(eng, saved_tag);
         }
         wf_b1_loc_clear_all(&fc);
+        if (BUSTER_UNLIKELY(eng->const_local_count != 0u))
+        {
+            wf_const_locals_drop(eng);
+        }
 
         mc->last_unread = fc.unread;
         uint32_t out_fi = UINT32_MAX;

@@ -211,6 +211,12 @@ static inline bool wf_real_is_nan(WfRealFormat format, WfReal a)
     return wf_real_kind(format, a) == WF_SOFT_NAN;
 }
 
+static inline bool wf_real_is_snan(WfRealFormat format, WfReal a)
+{
+    const WfSoft s = wf_soft_unpack(format, a);
+    return s.kind == WF_SOFT_NAN && (s.high & (BUSTER_WF_SOFT_TOP >> 1)) == 0u;
+}
+
 static inline bool wf_real_is_finite(WfRealFormat format, WfReal a)
 {
     const uint32_t all = (1u << wf_real_layouts[format].exponent_bits) - 1u;
