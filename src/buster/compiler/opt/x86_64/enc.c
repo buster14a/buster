@@ -639,7 +639,8 @@ static __attribute__((noinline)) bool wf_opt_enc_lanes(const WfOptEncJob* job, W
                 const __m128i v0 = _mm_loadu_si128((const __m128i*)(const void*)p);
                 const __m128i v1 = _mm_loadu_si128((const __m128i*)(const void*)(p + (rem4 > 1u ? 1u : 0u)));
                 const __m128i v2 = _mm_loadu_si128((const __m128i*)(const void*)(p + (rem4 > 2u ? 2u : 0u)));
-                z_part = _mm512_inserti32x4(_mm512_inserti32x4(_mm512_castsi128_si512(v0), v1, 1), v2, 2);
+                const __m256i lo256 = _mm256_inserti128_si256(_mm256_zextsi128_si256(v0), v1, 1);
+                z_part = _mm512_inserti64x4(_mm512_castsi256_si512(lo256), _mm256_zextsi128_si256(v2), 1);
                 z_part = _mm512_maskz_mov_epi64((__mmask8)((UINT32_C(1) << (2u * rem4)) - 1u), z_part);
             }
             __m512i tail_prev = zero;
