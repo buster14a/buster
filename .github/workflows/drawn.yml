@@ -504,9 +504,8 @@ jobs:
           "$RUNNER_TEMP/wf_gates" "${gates[@]}" --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
             --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee "$RUNNER_TEMP/wf_gates.log"
 
-      # Not on a pull request. It builds only the AVX2 programs that it uses: the three drivers, with every check of their build, and
-      # wf_equiv. The hosts job's v3-1 to v3-4 and v3-6 build and test all the others for the same candidate (#6507). The versions gate
-      # shows that both versions write the same bytes for each unit that m1's equiv judges, so no AVX2 item proves them again.
+      # Not on a pull request. It builds only the AVX2 programs that it uses: the three drivers, with every check of their build. The
+      # hosts job's v3-1 to v3-4 and v3-6 build and test all the others for the same candidate, but for wf_equiv, which m1 has (#6507).
       - name: Compare Zen 5 and AVX2 objects, messages and C++ output
         if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront' && env.BUSTER_VECTOR_ITEM == 'w1' && github.event_name != 'pull_request'
         run: |
@@ -514,8 +513,6 @@ jobs:
           "$RUNNER_TEMP/wf_gates" --only build,versions --arch v3 --linker clang --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
             --parent-cc /dev/shm/wf_gates/buster-cc --parent-opt /dev/shm/wf_gates/buster-opt \
             --tmp /dev/shm/wf_gates_v3 --keep-tmp --require-qemu 2>&1 | tee "$RUNNER_TEMP/wf_gates_v3.log"
-          clang -std=c17 -O2 -Wall -Wextra -Werror src/tests/compiler/host_diff.c -o "$RUNNER_TEMP/wf_host_diff"
-          "$RUNNER_TEMP/wf_host_diff" --zen5-dir /dev/shm/wf_gates --v3-dir /dev/shm/wf_gates_v3 --inputs "$RUNNER_TEMP/wavefront-inputs" --repo .
           rm -rf /dev/shm/wf_gates /dev/shm/wf_gates_v3
 
       # The sanitizer items (#5467), m1 and t1, on the runs that run the sanitizer rows: each runs its one gate under the
@@ -536,12 +533,14 @@ jobs:
           "$RUNNER_TEMP/sanitizers" probe "$RUNNER_TEMP/sanitizer-probes"
 
       # MemorySanitizer, with origins: the san gate's sweep (--test and every corpus) and the preamble pool's fixtures. The
-      # equiv gate (#6249), the drivers' machine code against clang's, runs here because this item ends first of its row.
+      # equiv gate (#6249), the drivers' machine code against clang's, runs here because this item ends first of its row. With
+      # --other-arch it also builds the AVX2 version's two drivers, which have to write each object that is judged, byte for byte. So
+      # the verdicts are about both versions, and no AVX2 item runs equiv (#6507).
       - name: Run the wavefront gates under MemorySanitizer
         if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'memory'
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/wf_gates" --only msan,equiv --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
+          "$RUNNER_TEMP/wf_gates" --only msan,equiv --arch vector --other-arch v3 --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
             --tmp /dev/shm/wf_gates 2>&1 | tee "$RUNNER_TEMP/wf_gates.log"
 
       # ThreadSanitizer on the two-thread pipeline (--wf-pipe, #5066): SQLite at four tile sizes, Lua's units and RAD's

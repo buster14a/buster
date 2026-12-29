@@ -12,12 +12,12 @@
 //                                                it, and B.c, or A.c again, for AVX2 and as it would run
 //   wf_equiv layer [options] HEADER              the same for each operation of the engine's vector layer, isa.h: whether it does
 //                                                what the AVX-512 instruction of its name does. All must be proved
-//   wf_equiv same [options] FILE.c ...           whether --other-cc and --other-opt, another build's drivers, write the objects of
-//                                                --cc and --opt byte for byte (tests/compiler/equiv_same.c). Nothing is proved
 //   wf_equiv --self-test [options] [FILE.c ...]  the rules, on pairs that are equal and pairs that aren't, and what the tool says
 //                                                that instructions do against this processor, those of the FILEs' code too
 //
 //   --clang P, --cc P, --opt P   the compilers. Without --cc or --opt, that one is left out
+//   --other-cc P, --other-opt P  the same compilers from another build, as the engine's other host version (#6507). Each has to write the
+//                                object that is judged here, byte for byte, so that the verdicts are about both builds
 //   --llvm-objdump P             the decoder
 //   --list F                     more units, one a line: NAME, a tab, the C file, and after another tab its flags, with tabs
 //                                between them if there is one, and else with spaces
@@ -59,8 +59,7 @@
 // those of vectors, tests/compiler/equiv_example.c the inputs that show a difference, tests/compiler/equiv_clang.c what clang says beside
 // its code, tests/compiler/equiv_order.c what the source says about the order of
 // evaluation, tests/compiler/equiv_run.c paths and the comparison, tests/compiler/equiv_layer.c the vector layer's operations and their list,
-// tests/compiler/equiv_same.c the comparison of two builds, tests/compiler/equiv_test.c the self-test and tests/compiler/equiv_cpu.c its
-// processor test. Here are objects (eq_open_object), static data
+// tests/compiler/equiv_test.c the self-test and tests/compiler/equiv_cpu.c its processor test. Here are objects (eq_open_object), static data
 // (eq_same_data), units (eq_compile), and the processes that share the work (eq_run_units).
 #define _GNU_SOURCE
 
@@ -731,7 +730,7 @@ struct EqOptions
 {
     const char* clang;
     const char* ours[2]; // buster-cc and buster-opt, or NULL
-    const char* others[2]; // of `same`: another build's
+    const char* others[2]; // those of another build, whose objects have to be the same, or NULL
     const char* objdump;
     const char* known;
     const char* function;
@@ -753,8 +752,9 @@ struct EqOptions
 
 static const char* eq_compilers[2] = { "cc", "opt" }; // "second" for a pair
 
-// Runs ARGV with its standard output and errors in files, if they are given. Returns whether it exits with 0.
-static bool eq_run_tool(char* const argv[], const char* out, const char* err)
+// Runs ARGV with its standard output and errors in files, if they are given. Returns its exit status, 256 more than the signal that ended
+// it, or -1 if it didn't start.
+static int eq_tool_status(char* const argv[], const char* out, const char* err)
 {
     const pid_t pid = fork();
     if (pid == 0)
@@ -773,7 +773,13 @@ static bool eq_run_tool(char* const argv[], const char* out, const char* err)
     while (pid > 0 && waitpid(pid, &status, 0) < 0 && errno == EINTR)
     {
     }
-    return pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    return pid <= 0 ? -1 : WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? 256 + WTERMSIG(status) : -1;
+}
+
+// The same. Returns whether it exits with 0.
+static bool eq_run_tool(char* const argv[], const char* out, const char* err)
+{
+    return eq_tool_status(argv, out, err) == 0;
 }
 
 // clang's preprocessor with our compilers' values for the macros that a header may ask about the compiler.
@@ -869,6 +875,39 @@ static void eq_first_error(const char* path, char* out, size_t cap)
     free(text);
 }
 
+// Why our compiler gives no object: what it says if it refuses the unit, which is an exit status of 1 and an error. Everything else is no
+// answer about the unit, and says so.
+static void eq_why_no_object(int status, const char* messages, char* out, size_t cap)
+{
+    char first[120];
+    eq_first_error(messages, first, sizeof(first));
+    if (status == 1 && strcmp(first, "no message") != 0)
+    {
+        snprintf(out, cap, "%s", first);
+    }
+    else
+    {
+        snprintf(out, cap, "no refusal, but %s %d: %s", status > 256 ? "signal" : "exit status", status > 256 ? status - 256 : status, first);
+    }
+}
+
+// Where the files at two paths first differ, or -1 if they have the same bytes. A file that can't be read, or is empty, differs from every other.
+static int64_t eq_first_difference(const char* a, const char* b)
+{
+    uint64_t bytes[2] = { 0u, 0u };
+    uint8_t* const file[2] = { (uint8_t*)wf_corpus_read_file(a, &bytes[0]), (uint8_t*)wf_corpus_read_file(b, &bytes[1]) };
+    const uint64_t both = bytes[0] < bytes[1] ? bytes[0] : bytes[1];
+    uint64_t at = 0u;
+    while (file[0] != NULL && file[1] != NULL && at < both && file[0][at] == file[1][at])
+    {
+        at += 1u;
+    }
+    const bool same = file[0] != NULL && file[1] != NULL && both != 0u && bytes[0] == bytes[1] && at == both;
+    free(file[0]);
+    free(file[1]);
+    return same ? -1 : (int64_t)at;
+}
+
 // Writes the IR in the file FROM to the file TO, with calls that tell which bytes are _Bools. Returns whether there are any.
 static bool eq_mark_file(const char* from, const char* to)
 {
@@ -878,78 +917,6 @@ static bool eq_mark_file(const char* from, const char* to)
     const bool written = out != NULL && fclose(out) == 0;
     free(ir);
     return written && count != 0u;
-}
-
-// Writes what clang's preprocessor makes of a unit to TEXT: as our compilers see it if AS_OURS, or else as clang does.
-static bool eq_preprocess(const EqOptions* opt, const EqUnit* u, bool as_ours, char* text, const char* messages)
-{
-    char* argv[BUSTER_EQ_FLAGS + 40u];
-    uint32_t n = 0u;
-    argv[n++] = (char*)opt->clang;
-    for (uint32_t i = 0u; i < (as_ours ? sizeof(eq_macro_flags) / sizeof(eq_macro_flags[0]) : BUSTER_EQ_LANGUAGE_FLAGS); i += 1u)
-    {
-        argv[n++] = (char*)eq_macro_flags[i];
-    }
-    for (uint32_t i = 0u; i < u->flag_count; i += 1u)
-    {
-        argv[n++] = u->flags[i];
-    }
-    argv[n++] = "-E";
-    argv[n++] = "-P"; // so that clang's line table is about this text (tests/compiler/equiv_order.c)
-    argv[n++] = (char*)u->source;
-    argv[n++] = "-o";
-    argv[n++] = text;
-    argv[n] = NULL;
-    return eq_run_tool(argv, NULL, messages);
-}
-
-// Whether clang takes the preprocessed TEXT of a unit. A unit may have GNU C that clang refuses, and something else for clang. Where it refuses
-// the text with our compilers' macros, the unit is what clang's own make of it, for every compiler. `wf_equiv same` asks here too, so that it
-// compares the objects that are judged. It has to be code, since some of GNU C clang only refuses there: a range designator in an array.
-static bool eq_clang_takes(const EqOptions* opt, const EqUnit* u, const char* text, const char* messages)
-{
-    char* argv[BUSTER_EQ_FLAGS + 40u];
-    uint32_t n = 0u;
-    argv[n++] = (char*)opt->clang;
-    argv[n++] = "-std=gnu17";
-    argv[n++] = "-w";
-    argv[n++] = "-O0";
-    argv[n++] = "-x";
-    argv[n++] = "cpp-output";
-    n = eq_add_code_flags(u, argv, n);
-    argv[n++] = "-S";
-    argv[n++] = "-emit-llvm";
-    argv[n++] = "-o";
-    argv[n++] = "/dev/null";
-    argv[n++] = (char*)text;
-    argv[n] = NULL;
-    return eq_run_tool(argv, NULL, messages);
-}
-
-// Compiles a unit with PROGRAM, a buster-cc or, if C is 1, a buster-opt: TEXT, or the C file itself with --own-preprocessor.
-static bool eq_compile_with_ours(const EqOptions* opt, const char* program, uint32_t c, const EqUnit* u, const char* text, char* object, const char* messages)
-{
-    char* argv[BUSTER_EQ_FLAGS + 40u];
-    uint32_t n = 0u;
-    argv[n++] = (char*)program;
-    argv[n++] = "-std=gnu17";
-    argv[n++] = "-w";
-    if (c == 1u)
-    {
-        argv[n++] = "-O2";
-        argv[n++] = "-ffp-contract=off";
-    }
-    n = opt->own ? n : eq_add_code_flags(u, argv, n);
-    for (uint32_t i = 0u; i < u->flag_count && opt->own; i += 1u)
-    {
-        argv[n++] = u->flags[i];
-    }
-    argv[n++] = "-c";
-    argv[n++] = opt->own ? (char*)u->source : (char*)text;
-    argv[n++] = "-o";
-    argv[n++] = object;
-    argv[n] = NULL;
-    return eq_run_tool(argv, NULL, messages);
 }
 
 // Preprocesses a unit and compiles it with clang: the text as our compilers see it if AS_OURS, or else as clang does.
@@ -969,7 +936,22 @@ static bool eq_compile_with_clang(const EqOptions* opt, uint32_t number, const E
     eq_unit_path(opt, number, "marked.ll", marked);
     eq_unit_path(opt, number, "layout", layout);
     eq_unit_path(opt, number, "messages", messages);
-    bool ok = eq_preprocess(opt, u, as_ours, text, messages);
+    argv[n++] = (char*)opt->clang;
+    for (uint32_t i = 0u; i < (as_ours ? sizeof(eq_macro_flags) / sizeof(eq_macro_flags[0]) : BUSTER_EQ_LANGUAGE_FLAGS); i += 1u)
+    {
+        argv[n++] = (char*)eq_macro_flags[i];
+    }
+    for (uint32_t i = 0u; i < u->flag_count; i += 1u)
+    {
+        argv[n++] = u->flags[i];
+    }
+    argv[n++] = "-E";
+    argv[n++] = "-P"; // so that clang's line table is about this text (tests/compiler/equiv_order.c)
+    argv[n++] = (char*)u->source;
+    argv[n++] = "-o";
+    argv[n++] = text;
+    argv[n] = NULL;
+    bool ok = eq_run_tool(argv, NULL, messages);
     // The IR first. Where it loads an _Atomic _Bool, clang makes the object from that IR with the calls that say so.
     char* const seen = ok ? eq_read_text(text) : NULL;
     const bool atomics = seen != NULL && (strstr(seen, "_Atomic") != NULL || strstr(seen, "__atomic_") != NULL);
@@ -1053,10 +1035,71 @@ static void eq_compile_pair(const EqOptions* opt, uint32_t number, const EqUnit*
     }
 }
 
+// Compiles a unit with PROGRAM, a buster-cc or, if C is 1, a buster-opt: its TEXT, or the C file itself with --own-preprocessor. Returns the
+// exit status, or -1 where it is 0 without an object.
+static int eq_compile_with_ours(const EqOptions* opt, const char* program, uint32_t c, const EqUnit* u, char* text, char* object, const char* messages)
+{
+    char* argv[BUSTER_EQ_FLAGS + 40u];
+    uint32_t n = 0u;
+    argv[n++] = (char*)program;
+    argv[n++] = "-std=gnu17";
+    argv[n++] = "-w";
+    if (c == 1u)
+    {
+        argv[n++] = "-O2";
+        argv[n++] = "-ffp-contract=off";
+    }
+    n = opt->own ? n : eq_add_code_flags(u, argv, n);
+    for (uint32_t i = 0u; i < u->flag_count && opt->own; i += 1u)
+    {
+        argv[n++] = u->flags[i];
+    }
+    argv[n++] = "-c";
+    argv[n++] = opt->own ? (char*)u->source : text;
+    argv[n++] = "-o";
+    argv[n++] = object;
+    argv[n] = NULL;
+    const int status = eq_tool_status(argv, NULL, messages);
+    return status == 0 && access(object, R_OK) != 0 ? -1 : status;
+}
+
+// What a unit's text gives with the other build's compiler C, against what this build's gave: OBJECT, or with another STATUS than 0 its
+// MESSAGES. Returns whether both are the same object. Two refusals with one message are no difference, but no object either: WHY stays empty.
+static bool eq_same_as_other(const EqOptions* opt, uint32_t number, const EqUnit* u, uint32_t c, char* text, const char* object, int status, const char* messages, char why[160])
+{
+    char other[PATH_MAX];
+    char says[PATH_MAX];
+    eq_unit_path(opt, number, "other.o", other);
+    eq_unit_path(opt, number, "other.messages", says);
+    const int others = eq_compile_with_ours(opt, opt->others[c], c, u, text, other, says);
+    const int64_t at = status == 0 && others == 0 ? eq_first_difference(object, other) : 0;
+    why[0] = '\0';
+    if (status == 0 && others != 0)
+    {
+        eq_why_no_object(others, says, why, 160u);
+    }
+    else if (status != 0 && others == 0)
+    {
+        snprintf(why, 160u, "it gives an object");
+    }
+    else if (status != 0 && (status != others || status != 1 || eq_first_difference(messages, says) >= 0))
+    {
+        snprintf(why, 160u, "it ends otherwise, or neither refuses the unit: status %d", others);
+    }
+    else if (status == 0 && at >= 0)
+    {
+        snprintf(why, 160u, "its object differs from byte %lld on", (long long)at);
+    }
+    (void)unlink(other);
+    (void)unlink(says);
+    return status == 0 && others == 0 && at < 0;
+}
+
 // Compiles a unit with clang and with our compilers, which all get one text. WHY gets the reason for each compiler that has no
 // object to compare, or for clang in both. Objects and texts are files in the program's directory. Returns whether the text is what clang's own
-// macros make of the file.
-static bool eq_compile(const EqOptions* opt, uint32_t number, const EqUnit* u, char why[2][160])
+// macros make of the file. With another build's compilers, SAME says for which of ours they give the object that is judged, and AGAINST why not.
+// Both may be null without them.
+static bool eq_compile(const EqOptions* opt, uint32_t number, const EqUnit* u, char why[2][160], bool same[2], char against[2][160])
 {
     char text[PATH_MAX];
     char object[PATH_MAX];
@@ -1066,9 +1109,9 @@ static bool eq_compile(const EqOptions* opt, uint32_t number, const EqUnit* u, c
     eq_unit_path(opt, number, "clang.o", object);
     eq_unit_path(opt, number, "layout", layout);
     eq_unit_path(opt, number, "messages", messages);
-    // Our compilers get clang's text, too, unless they read the file. If clang takes ours but makes no object of it, that is the message.
+    // A unit may have GNU C that clang refuses, and something else for clang. Our compilers get that text, too, unless they read the file.
     const bool as_ours = eq_compile_with_clang(opt, number, u, true);
-    const bool ok = as_ours || (!opt->own && !eq_clang_takes(opt, u, text, NULL) && eq_compile_with_clang(opt, number, u, false));
+    const bool ok = as_ours || (!opt->own && eq_compile_with_clang(opt, number, u, false));
     char first[120];
     if (!ok)
     {
@@ -1084,10 +1127,17 @@ static bool eq_compile(const EqOptions* opt, uint32_t number, const EqUnit* u, c
         else if (opt->ours[c] != NULL)
         {
             eq_unit_path(opt, number, eq_compilers[c], object);
-            if (!eq_compile_with_ours(opt, opt->ours[c], c, u, text, object, messages))
+            const int status = eq_compile_with_ours(opt, opt->ours[c], c, u, text, object, messages);
+            if (status != 0)
             {
-                eq_first_error(messages, first, sizeof(first));
-                snprintf(why[c], sizeof(why[c]), "%s", first);
+                eq_why_no_object(status, messages, why[c], sizeof(why[c]));
+            }
+            if (opt->others[c] != NULL)
+            {
+                same[c] = eq_same_as_other(opt, number, u, c, text, object, status, messages, against[c]);
+            }
+            if (status != 0)
+            {
                 (void)unlink(object);
             }
         }
@@ -1218,6 +1268,8 @@ struct EqUnitState
     uint32_t count;   // of clang's functions and objects of data, and 1 for the symbols
     uint32_t outside; // functions that aren't in .text, which are left out
     bool other;       // the text is what clang's own macros make of the file
+    bool same[2];     // the other build's compilers give the objects that are judged
+    char against[2][160]; // or why not
 };
 
 // Runs WORK in OPT's number of processes, each of which takes numbers from S until COUNT.
@@ -1285,7 +1337,7 @@ static void eq_work_compile(void* of, uint32_t batch)
         }
         else
         {
-            s->other = eq_compile(w->opt, unit, &w->units[unit], s->why);
+            s->other = eq_compile(w->opt, unit, &w->units[unit], s->why, s->same, s->against);
         }
         EqObject ob;
         char path[PATH_MAX];
@@ -1718,6 +1770,33 @@ static void eq_report_others(const EqUnit* units, uint32_t unit_count, const EqU
 
 #include "equiv_layer.c"
 
+// Prints for which units the other build's compilers don't give what this build's do, and how many objects are the same. Returns how many
+// aren't, with those that nothing was compared for. A unit without an object here has its reason in the report already.
+static uint32_t eq_report_same(const EqOptions* opt, const EqUnit* units, uint32_t unit_count, const EqUnitState* states)
+{
+    uint32_t wrong = 0u;
+    uint32_t same[2] = { 0u };
+    for (uint32_t u = 0u; u < unit_count; u += 1u)
+    {
+        for (uint32_t c = 0u; c < 2u; c += 1u)
+        {
+            const EqUnitState* const s = &states[u];
+            const bool missing = !s->same[c] && s->against[c][0] == '\0' && s->why[c][0] == '\0';
+            if (opt->others[c] != NULL && (missing || s->against[c][0] != '\0'))
+            {
+                printf("%s\t%s\t-\tother build\t%s\n", units[u].name, eq_compilers[c], missing ? "nothing was compared" : s->against[c]);
+                wrong += 1u;
+            }
+            same[c] += s->same[c] ? 1u : 0u;
+        }
+    }
+    if (opt->others[0] != NULL || opt->others[1] != NULL)
+    {
+        printf("  other build  %5u objects of buster-cc and %u of buster-opt -O2 are the same bytes, %u aren't\n", same[0], same[1], wrong);
+    }
+    return wrong;
+}
+
 // Prints the results and returns whether all is as expected.
 static bool eq_report(const EqOptions* opt, const EqUnit* units, uint32_t unit_count, const EqUnitState* states, const EqResult* results, uint32_t count)
 {
@@ -1765,6 +1844,7 @@ static bool eq_report(const EqOptions* opt, const EqUnit* units, uint32_t unit_c
             }
         }
     }
+    unexpected += eq_report_same(opt, units, unit_count, states);
     unexpected += eq_check_known(opt, known, known_count, units, unit_count, results, count);
     for (uint32_t i = 0u; i < count && opt->layer != NULL; i += 1u)
     {
@@ -1938,7 +2018,6 @@ static int eq_run_layer(EqOptions* opt, EqUnit* u)
     return rc;
 }
 
-#include "equiv_same.c"
 #include "equiv_cpu.c"
 #include "equiv_test.c"
 
@@ -1952,16 +2031,15 @@ int main(int argc, char** argv)
     bool self_test = false;
     const bool layer = argc > 1 && strcmp(argv[1], "layer") == 0;
     const bool pair = layer || (argc > 1 && strcmp(argv[1], "pair") == 0);
-    const bool same = argc > 1 && strcmp(argv[1], "same") == 0;
     bool usage = false;
     bool rest = false;
     opt.jobs = (uint32_t)sysconf(_SC_NPROCESSORS_ONLN);
-    for (int i = pair || same ? 2 : 1; i < argc; i += 1)
+    for (int i = pair ? 2 : 1; i < argc; i += 1)
     {
         const char* const a = argv[i];
         const char** const value = strcmp(a, "--clang") == 0 ? &opt.clang : strcmp(a, "--cc") == 0 ? &opt.ours[0] : strcmp(a, "--opt") == 0 ? &opt.ours[1] : strcmp(a, "--llvm-objdump") == 0 ? &opt.objdump
                                  : strcmp(a, "--known") == 0 ? &opt.known : strcmp(a, "--function") == 0 ? &opt.function
-                                 : same && strcmp(a, "--other-cc") == 0 ? &opt.others[0] : same && strcmp(a, "--other-opt") == 0 ? &opt.others[1]
+                                 : strcmp(a, "--other-cc") == 0 ? &opt.others[0] : strcmp(a, "--other-opt") == 0 ? &opt.others[1]
                                  : strcmp(a, "--first") == 0 ? &opt.flags[0] : strcmp(a, "--second") == 0 ? &opt.flags[1] : NULL;
         const bool more = i + 1 < argc;
         if (rest)
@@ -2062,15 +2140,16 @@ int main(int argc, char** argv)
         opt.turns = layer && opt.turns == 0u ? BUSTER_EQ_LAYER_TURNS : opt.turns;
     }
     int rc = 2;
-    // Two builds are compared for all their objects, so an option that asks for less, or for a verdict, is a mistake.
-    usage = usage || (same && (self_test || opt.own || opt.function != NULL || opt.ours[0] == NULL || opt.ours[1] == NULL || opt.others[0] == NULL || opt.others[1] == NULL));
+    for (uint32_t c = 0u; c < 2u; c += 1u)
+    {
+        usage = usage || (opt.others[c] != NULL && (pair || self_test || opt.ours[c] == NULL)); // there is nothing to compare it with
+    }
     usage = usage || opt.jobs == 0u || (pair && unit_count != 1u) || (!self_test && (unit_count == 0u || (opt.ours[0] == NULL && opt.ours[1] == NULL)));
     if (usage)
     {
-        fprintf(stderr, "usage: wf_equiv [--clang P] [--cc P] [--opt P] [--llvm-objdump P] [--list F] [--known F] [--function N] [--jobs N] [--steps N] [--all] [--times] [--own-preprocessor] FILE.c ... [-- FLAGS]\n"
+        fprintf(stderr, "usage: wf_equiv [--clang P] [--cc P] [--opt P] [--other-cc P] [--other-opt P] [--llvm-objdump P] [--list F] [--known F] [--function N] [--jobs N] [--steps N] [--all] [--times] [--own-preprocessor] FILE.c ... [-- FLAGS]\n"
                         "       wf_equiv pair [--clang P] [--llvm-objdump P] [--first FLAGS] [--second FLAGS] [--function N] [--jobs N] [--steps N] [--turns N] [--all] [--times] A.c [B.c] [-- FLAGS]\n"
                         "       wf_equiv layer [--clang P] [--llvm-objdump P] [--function N] [--jobs N] [--steps N] [--turns N] [--all] [--times] isa.h [-- FLAGS]\n"
-                        "       wf_equiv same [--clang P] --cc P --opt P --other-cc P --other-opt P [--list F] [--known F] [--jobs N] FILE.c ... [-- FLAGS]\n"
                         "       wf_equiv --self-test [--every-form] [--clang P] [--cc P] [--opt P] [--llvm-objdump P] [--list F] [FILE.c ...] [-- FLAGS]\n");
     }
     else
@@ -2084,7 +2163,7 @@ int main(int argc, char** argv)
         else
         {
             const WfScratch scratch = wf_scratch_watch(opt.dir, false);
-            rc = layer ? eq_run_layer(&opt, &units[0]) : (same ? eq_run_same(&opt, units, unit_count) : self_test ? eq_self_test(&opt, units, unit_count) : eq_run_units(&opt, units, unit_count)) ? 0 : 1;
+            rc = layer ? eq_run_layer(&opt, &units[0]) : (self_test ? eq_self_test(&opt, units, unit_count) : eq_run_units(&opt, units, unit_count)) ? 0 : 1;
             (void)wf_scratch_end(scratch, opt.dir);
         }
     }

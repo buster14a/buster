@@ -272,8 +272,8 @@ directory, addresses, padding or uninitialized bytes, hash seeds, or the C rules
   for the same CPU, and its AVX2 version only comes with Host 2. From then on the job uses the default linker, until the
   runner replaces `wf_gates`.
 - **In the queue the AVX2 version passes every gate that the Zen 5 version does:** the fifteen gates (`v3-1`, `v3-2`, `v3-6`, and
-  `calls` on `v3-3`), `msan` (`v3-3`), and `tsan`, `csmith`, `number` and `gen` (`v3-4`). `equiv` runs for Zen 5 alone, since `w1` shows that both versions
-  write [the same objects](ci-wavefront-builds.md#why-equiv-runs-once), byte for byte. On a pull request `w1` checks only the
+  `calls` on `v3-3`), `msan` (`v3-3`), and `tsan`, `csmith`, `number` and `gen` (`v3-4`). `equiv` runs once for both versions, on `m1`, whose
+  drivers have to write [the same objects](ci-wavefront-builds.md#why-equiv-runs-once), byte for byte. On a pull request `w1` checks only the
   vector layer and every use of it, which finds an operation without an AVX2 form. `v3-5` is the compiler's fuzzer. The linker's checks and its fuzzer run for Zen 5 only until Host 2.
 - **An independent probe works out what a program should do on a machine:** run the Zen 5 version, run the AVX2 version,
   or refuse. `src/buster/tools/ci/vector-probe.c` does that for Zen 5 code today. The answer depends on the program and

@@ -2284,7 +2284,7 @@ every pull request and merge-queue candidate that changes code, and on every oth
 `w2` and `w3` draw an AVX-512 runner each as the rows' items do ([the vector row](#the-vector-row)); a pull request therefore draws four
 items, `n1` and `w1` to `w3`, 3 candidates each. Where the test job runs the sanitizer configurations (merge-queue candidates
 and the full scope), `drawn.yml`'s `configurations` input switches the `wavefront` row to `wavefront memory thread`
-(#5467): `w1` to `w3` (the fifteen gates, now with LeakSanitizer enabled in `san`), `m1` (`wf_gates --only msan,equiv`:
+(#5467): `w1` to `w3` (the fifteen gates, now with LeakSanitizer enabled in `san`), `m1` (`wf_gates --only msan,equiv --other-arch v3`:
 MemorySanitizer with origins over `--test`, every corpus and the preamble pool's fixtures; and the plain drivers'
 [machine code against clang's](commands/wavefront-equiv.md), here because `m1`
 ended first of its row, at 150 s, about 120 s before the last one, on 24 December 2026) and `t1` (`wf_gates --only tsan,csmith,number,gen,kernels`:
@@ -2309,9 +2309,9 @@ apply as on the linker sanitizer items. The `w1`, `w2` and `w3` items build `wf_
 ```
 
 On the same AVX-512 runner, w1 also runs `--only build,versions --arch v3 --linker clang` in
-`/dev/shm/wf_gates_v3`, with `--keep-tmp --require-qemu`, except on a pull request. `versions` compares the objects of both
-directories' drivers for every unit that `equiv` judges, and `wf_host_diff` their messages, their C++ output and `-march`'s levels.
-[What it builds, and who builds the rest](ci-wavefront-builds.md) (#6507).
+`/dev/shm/wf_gates_v3`, with `--keep-tmp --require-qemu`, except on a pull request. `versions` compares the drivers in both
+directories with `wf_host_diff`: a sample of their objects, `-march`'s levels, their messages and their C++ output. `m1` compares the objects of every unit
+that `equiv` judges. [What w1 builds, who builds the rest, and why `equiv` runs once](ci-wavefront-builds.md) (#6507).
 
 <a id="queue-only-checks"></a>**What a pull request leaves to the queue.** Three checks run on merge-queue candidates and on every other run, and
 not on pull requests: the AVX2 jobs (`hosts.yml`), `w1`'s comparison of the Zen 5 and AVX2 output, and `w3`'s `calls`.

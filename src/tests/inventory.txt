@@ -379,7 +379,7 @@ compiler/generated
   today    wf_gates gen
 
 compiler/equal-to-clang
-  proves  Both drivers' code does what clang's does for every input, up to three turns of each loop, but for listed differences
+  proves  Both drivers' code does what clang's does for every input, up to three turns of each loop, but for listed differences. With --other-arch, that of both host versions' drivers
   owner   runner
   today   wf_gates equiv
 
@@ -545,7 +545,7 @@ hosts/v3-match
   today    wf_gates versions
 
 hosts/v3-gates
-  proves   Every wavefront gate passes for the AVX2 version without AVX-512 on the runner, but for equiv, whose objects hosts/v3-match compares, and kernels, which tests the same on every host
+  proves   Every wavefront gate passes for the AVX2 version without AVX-512 on the runner, but for equiv, whose run for Zen 5 judges both versions' drivers, and kernels, which tests the same on every host
   owner    runner
   today    hosts.yml v3: Run the AVX2 wavefront gates
 

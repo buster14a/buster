@@ -4523,7 +4523,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront' && env.BUSTER_VECTOR_ITEM == 'w1' && github.event_name != 'pull_request'\n",
         "\n          \"$RUNNER_TEMP/wf_gates\" --only build,versions --arch v3 --linker clang --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n"
         "            --parent-cc /dev/shm/wf_gates/buster-cc --parent-opt /dev/shm/wf_gates/buster-opt \\\n",
-        "\n          \"$RUNNER_TEMP/wf_host_diff\" --zen5-dir /dev/shm/wf_gates --v3-dir /dev/shm/wf_gates_v3 --inputs \"$RUNNER_TEMP/wavefront-inputs\" --repo .\n",
+        "\n            --tmp /dev/shm/wf_gates_v3 --keep-tmp --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates_v3.log\"\n",
         NULL,
     };
     // The sanitizer items (#5467): a sanitizer item's settings name its sanitizer; the fatal policy and its detector's
@@ -4538,7 +4538,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
     };
     static const char* const wavefront_msan[] = {
         "\n        if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'memory'\n",
-        "\n          \"$RUNNER_TEMP/wf_gates\" --only msan,equiv --arch vector --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
+        "\n          \"$RUNNER_TEMP/wf_gates\" --only msan,equiv --arch vector --other-arch v3 --inputs \"$RUNNER_TEMP/wavefront-inputs\" --clang \"$(command -v clang)\" \\\n",
         NULL,
     };
     static const char* const wavefront_tsan[] = {
@@ -4739,7 +4739,6 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen,kernels --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,gen,kernels --arch vector", "the integer code for floating constants run by no item" },
         { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen,kernels --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,kernels --arch vector", "wf_gen's programs run by no item" },
         { 0, "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen,kernels --arch vector", "\"$RUNNER_TEMP/wf_gates\" --only tsan,csmith,number,gen --arch vector", "the checker of the machine code, the kernels and the vector layer tested by no item" },
-        { 0, "--only build,versions --arch v3", "--only build --arch v3", "the AVX2 objects that equiv's proofs are about compared by no item" },
         { 0, "            --parent-cc /dev/shm/wf_gates/buster-cc --parent-opt /dev/shm/wf_gates/buster-opt \\\n", "            --parent-cc /dev/shm/wf_gates_v3/buster-cc --parent-opt /dev/shm/wf_gates_v3/buster-opt \\\n", "the AVX2 drivers compared with themselves" },
         { 0, "env.BUSTER_DRAW_CONFIGURATION == 'thread'\n", "env.BUSTER_DRAW_CONFIGURATION == 'memory'\n", "the TSan gate on the MSan item" },
         { 0, "          \"$RUNNER_TEMP/sanitizers\" audit \"$RUNNER_TEMP/sanitizer-reports\"\n\n      # A failed run keeps", "          true\n\n      # A failed run keeps", "the wavefront sanitizer items without their reports' audit" },
@@ -4759,7 +4758,8 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "            --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n", "            --tmp /dev/shm/wf_gates 2>&1 | tee \"$RUNNER_TEMP/wf_gates.log\"\n", "the hosted wavefront gates skip a missing QEMU's start check" },
         { 0, "          \"$RUNNER_TEMP/wf_host_isa_test\" --repo . --require-avx512\n", "          \"$RUNNER_TEMP/wf_host_isa_test\" --repo .\n", "the drawn AVX-512 vector-layer test without --require-avx512" },
         { 0, "      - name: Check the AVX2 vector layer against AVX-512 instructions\n", "      - name: Check nothing\n", "the AVX2 vector-layer comparison dropped" },
-        { 0, "          \"$RUNNER_TEMP/wf_host_diff\" --zen5-dir /dev/shm/wf_gates --v3-dir /dev/shm/wf_gates_v3 --inputs \"$RUNNER_TEMP/wavefront-inputs\" --repo .\n", "          true\n", "the Zen 5 vs AVX2 output comparison dropped" },
+        { 0, "--only build,versions --arch v3", "--only build --arch v3", "the Zen 5 vs AVX2 output comparison dropped" },
+        { 0, "--arch vector --other-arch v3", "--arch vector", "the AVX2 drivers' machine code judged by no item" },
         { 0, "      - name: Read the wavefront corpora from the offline bundle\n", "      - name: Read nothing\n", "the wavefront gates without their corpora" },
         { 0, "          wavefront-inputs: ${{ inputs.row == 'wavefront' && inputs.wavefront-inputs || '' }}\n", "", "the wavefront row without its offline bundle" },
         { 0, "            /dev/shm/wf_gates\n", "", "a failed wavefront run's reproducers dropped" },
@@ -4823,7 +4823,7 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
 // linked with clang until Host 2 brings buster-ld to v3, and v3-1 also runs wf_host_isa_test's audit, guard pages and
 // AES agreement without requiring AVX-512. The caller adds v3-3 (msan and calls), v3-4 (tsan, csmith, number and gen) and v3-5,
 // the campaign of drawn.yml's fw1, on merge-queue candidates and the full scope, and where it doesn't, v3-6 has calls; they run under the same sanitizer policy, probe and
-// audit. For equiv, drawn.yml's w1 compares the two versions' objects (#6507).
+// audit. equiv is drawn.yml's m1's, for both versions' drivers (#6507).
 #define BUSTER_CHANGES_HOSTS_WORKFLOW ".github/workflows/hosts.yml"
 static bool changes_hosts_policy(Text hosts)
 {

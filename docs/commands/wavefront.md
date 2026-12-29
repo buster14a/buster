@@ -390,7 +390,7 @@ the linker and the order apart.
   ./build/wf_gates --except self,san,calls --arch vector --inputs /tmp/wf-inputs    # CI's w1
   ./build/wf_gates --only build,san --arch vector --inputs /tmp/wf-inputs           # CI's w2
   ./build/wf_gates --only build,self,calls --arch vector --inputs /tmp/wf-inputs    # CI's w3, without calls on a pull request
-  ./build/wf_gates --only msan,equiv --arch vector --inputs /tmp/wf-inputs
+  ./build/wf_gates --only msan,equiv --arch vector --other-arch v3 --inputs /tmp/wf-inputs
   ./build/wf_gates --only tsan,csmith,number,gen,kernels --arch vector --inputs /tmp/wf-inputs
   ```
   CI splits the same default gates alike on AVX2, and runs them [only in the merge queue](../ci.md#queue-only-checks).
@@ -404,7 +404,7 @@ the linker and the order apart.
   ```
   The default (`all`) runs the sixteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
   ([the optimizer guide](wavefront-optimizer.md#differential-runs-wf_opt_diff-5524)), `--only equiv`
-  and `--only versions` ([their guide](wavefront-equiv.md#the-gate)), `--only kernels` ([its guide](wavefront-kernels.md)), `--only number`
+  ([its guide](wavefront-equiv.md)), `--only versions` ([w1's comparison](../ci-wavefront-builds.md)), `--only kernels` ([its guide](wavefront-kernels.md)), `--only number`
   ([the checks guide](wavefront-checks.md#floating-constants-wf_number_test-6274)) and `--only gen`
   ([the checks guide](wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638)) run only when named and build only their own drivers (plus `buster-cc`
   for `tsan`'s single-threaded object oracle):
