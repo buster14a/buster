@@ -1034,3 +1034,29 @@ typeof_bit_field_parens|typeof of a bit-field||struct S { int b : 3; unsigned lo
 sizeof_bit_field_right_1|ok||struct S { int b : 3; unsigned long l : 40; }; unsigned long f(struct S s) { return sizeof(+s.b) + sizeof(s.l + 1) + sizeof(0, s.b); }
 sizeof_bit_field_right_2|ok||struct S { int b : 3; unsigned long l : 40; }; unsigned long f(struct S s) { return sizeof(s.b = 1) + sizeof(s.b++) + sizeof(s.b ? s.b : 1); }
 typeof_bit_field_right|ok||struct S { int b : 3; unsigned long l : 40; }; int f(struct S s) { __typeof__(+s.b) x = 1; __typeof__(s) t = s; return x + t.b; }
+
+sizeof_operand_17|unexpected 'x' after 'int'||int g(int x) { return sizeof(int x); }
+
+sizeof_operand_21|unexpected 'P' after 'P'||struct P { int n; }; int g(void) { return sizeof(struct P P); }
+
+sizeof_operand_25|unexpected 'x' after 'int'||int g(int x) { return _Alignof(int x); }
+
+# `__builtin_types_compatible_p` takes two type names, also where it isn't evaluated
+types_compatible_1|__builtin_types_compatible_p takes the names of two types||typedef int P; int f(int x) { return __builtin_types_compatible_p(P x, int); }
+types_compatible_2|__builtin_types_compatible_p takes the names of two types||int f(int x) { return __builtin_types_compatible_p(int x, int); }
+types_compatible_3|__builtin_types_compatible_p takes the names of two types||int f(int x) { return __builtin_types_compatible_p(int, int x); }
+types_compatible_4|too many arguments to function call||int f(int x) { return __builtin_types_compatible_p(int, int, int); }
+types_compatible_5|too few arguments to function call||int f(int x) { return __builtin_types_compatible_p(int); }
+types_compatible_6|__builtin_types_compatible_p takes the names of two types||int f(int x) { return __builtin_types_compatible_p(int, 3); }
+types_compatible_7|__builtin_types_compatible_p takes the names of two types||int f(int x) { return __builtin_types_compatible_p(x, int); }
+types_compatible_right_1|ok||int f(int x) { return __builtin_types_compatible_p(int * *, int (*)(void)); }
+types_compatible_8|unexpected '3' after 'int'||int f(int x) { return __builtin_types_compatible_p(int 3, int); }
+types_compatible_9|__builtin_types_compatible_p takes the names of two types||int v = __builtin_types_compatible_p(int x, int);
+types_compatible_right_2|ok||int v = __builtin_types_compatible_p(int[], int[3]);
+types_compatible_10|unexpected 'y' after '}'||unsigned long f(int x) { return __builtin_offsetof(struct { int a; } y, a); }
+types_compatible_11|unexpected 'y' after 'T'||struct T { int a; }; unsigned long f(int x) { return __builtin_offsetof(struct T y, a); }
+types_compatible_right_3|ok||int f(int x) { return __builtin_types_compatible_p(__typeof__(x), int); }
+types_compatible_right_4|ok||int f(int x) { return sizeof(char[__builtin_types_compatible_p(__typeof__(x), int) + 1]); }
+types_compatible_right_5|ok||int f(int x) { return __builtin_choose_expr(__builtin_types_compatible_p(__typeof__(x), long), 1, 2); }
+types_compatible_12|__builtin_types_compatible_p takes the names of two types||int f(int x) { return 0 && __builtin_types_compatible_p(x, int); }
+types_compatible_13|__builtin_types_compatible_p takes the names of two types||int f(int x) { return sizeof(__builtin_types_compatible_p(int, x)); }
