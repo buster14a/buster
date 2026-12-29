@@ -718,3 +718,39 @@ atomic_signal_fence_missing_operand|expected an expression after '('||void f(voi
 member_dot_non_ident_rparen|unexpected ')' after '.'||struct S { int a; }; void g(void*); void f(struct S s) { g(&s.); }
 member_dot_non_ident_dot|unexpected '.' after '.'||struct S { int a; }; int f(struct S s) { return s..a; }
 member_arrow_non_ident_rparen|unexpected ')' after '->'||struct S { int a; }; void g(void*); void f(struct S* p) { g(&p->); }
+# GNU block-local labels (__label__, #6779).
+local_label_basic|ok||int f(void) { __label__ done; goto done; done: return 7; }
+local_label_disjoint_blocks|ok||int f(void) { int r = 0; { __label__ here; goto here; r += 1; here: r += 2; } { __label__ here; goto here; r += 4; here: r += 8; } return r; }
+local_label_shadow_nested|ok||int f(int x) { if (x == 0) goto L; { __label__ L; if (x == 1) goto L; { __label__ L; if (x == 2) goto L; L: x += 1; } L: x += 2; } L: return x; }
+local_label_stmt_expr_computed|ok||int f(int s) { return ({ __label__ z, o, d; int r; void* t[2] = { &&z, &&o }; goto *t[s & 1]; z: r = 11; goto d; o: r = 29; goto d; d: r; }); }
+local_label_multi_fn_tu|ok||int f1(int x) { { __label__ a; if (x) goto a; a: x += 1; } a: return x; } int f2(int x) { { __label__ a; if (x) goto a; a: x += 2; } a: return x; }
+local_label_vla_safe_shadow|ok||int f(int n, int k) { if (k) goto L; { int v[n]; v[0] = n; { __label__ L; goto L; L: n = v[0]; } } L: return n; }
+local_label_stmt_expr_safe_shadow|ok||int f(int k) { if (k) goto L; int r = ({ __label__ L; goto L; L: 7; }); L: return k ? 0 : r; }
+local_label_sizeof_stmt_expr|ok||int f(void) { return (int)sizeof(({ __label__ a; int x = 1; goto a; a: x; })); }
+local_label_static_init|ok||int f(int k) { int r = 0; { __label__ L; static void* t1[] = { &&L }; if (k == 0) goto *t1[0]; r += 1; L: r += 10; } { __label__ L; static void* t2[] = { &&L }; if (k == 1) goto *t2[0]; r += 100; L: r += 1000; } return r; }
+local_label_dup_same|duplicate label declaration 'a'||int f(void) { __label__ a, a; return 0; }
+local_label_dup_consecutive|duplicate label declaration 'a'||int f(void) { __label__ a; __label__ a; return 0; }
+local_label_redef_same_block|redefinition of label 'a'||int f(void) { __label__ a; a: ; a: ; return 0; }
+local_label_redef_nested|redefinition of label 'a'||int f(void) { __label__ a; a: ; { a: ; } return 0; }
+local_label_undef_shadow_outer|:4: error: use of undeclared label 'a'||int f(void) {\n    {\n        __label__ a;\n        goto a;\n    }\na:\n    return 0;\n}
+local_label_outer_goto_inner|use of undeclared label 'a'||int f(void) { goto a; { __label__ a; a: ; } return 0; }
+local_label_outer_addr_inner|use of undeclared label 'a'||int f(void) { void* p = &&a; { __label__ a; a: ; } return p != 0; }
+local_label_misplaced_after_stmt|__label__ declarations must appear at the start of a compound statement||int f(void) { int x = 1; __label__ a; return x; }
+local_label_misplaced_after_semi|__label__ declarations must appear at the start of a compound statement||int f(void) { ; __label__ a; return 0; }
+local_label_misplaced_after_label|__label__ declarations must appear at the start of a compound statement||int f(void) { L: __label__ a; return 0; }
+local_label_misplaced_after_ext|__label__ declarations must appear at the start of a compound statement||int f(void) { __extension__ __label__ a; return 0; }
+local_label_misplaced_single_if|__label__ declarations must appear at the start of a compound statement||int f(int c) { if (c) __label__ a; return 0; }
+local_label_misplaced_file_scope|__label__ declarations are only allowed in function bodies||__label__ a; int f(void) { return 0; }
+local_label_misplaced_struct|unexpected '__label__'||struct S { __label__ a; int x; } s;
+local_label_misplaced_expr|expected an expression after 'return'||int f(void) { return __label__; }
+local_label_misplaced_sizeof|__label__ declarations must appear at the start of a compound statement||int f(void) { return (int)sizeof(({ int x = 1; __label__ a; x; })); }
+local_label_empty_decl|expected identifier in __label__ declaration||int f(void) { __label__ ; return 0; }
+local_label_kw_name|expected identifier in __label__ declaration||int f(void) { __label__ int; return 0; }
+local_label_missing_comma|expected ',' or ';' in __label__ declaration||int f(void) { __label__ a b; return 0; }
+local_label_empty_block|__label__ declaration must be followed by a statement||int f(void) { { __label__ a; } return 0; }
+local_label_empty_stmt_expr|__label__ declaration must be followed by a statement||int f(void) { ({ __label__ a; }); return 0; }
+local_label_vla_entry|a jump into the scope of a variably modified declaration||int f(int n) { __label__ a; goto a; int v[n]; a: v[0] = 1; return v[0]; }
+local_label_stmt_expr_entry_fwd|a jump into a statement expression||int f(void) { goto L; (void)({ L: 1; }); return 0; }
+local_label_stmt_expr_entry_bwd|a jump into a statement expression||int f(void) { (void)({ L: 1; }); goto L; return 0; }
+local_label_stmt_expr_entry_local|a jump into a statement expression||int f(void) { __label__ L; goto L; (void)({ L: 1; }); return 0; }
+local_label_stmt_expr_entry_switch|a jump into a statement expression||int f(int n) { switch (n) { (void)({ case 1: 1; }); } return 0; }

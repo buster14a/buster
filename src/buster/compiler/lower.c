@@ -9770,7 +9770,7 @@ static WfStmtKind wf_stmt_kind_cold(const WfEngine* eng, uint32_t p, uint32_t en
     const bool other = k == WF_TOK_SEMI || k == WF_TOK_LBRACE || k == WF_TOK_KW_IF || k == WF_TOK_KW_ELSE || k == WF_TOK_KW_WHILE ||
                        k == WF_TOK_KW_FOR || k == WF_TOK_KW_DO || k == WF_TOK_KW_SWITCH || k == WF_TOK_KW_CASE ||
                        k == WF_TOK_KW_DEFAULT || k == WF_TOK_KW_GOTO || k == WF_TOK_KW_RETURN || k == WF_TOK_KW_BREAK ||
-                       k == WF_TOK_KW_CONTINUE || k == WF_TOK_KW_ASM || k == WF_TOK_KW_STATIC_ASSERT;
+                       k == WF_TOK_KW_CONTINUE || k == WF_TOK_KW_ASM || k == WF_TOK_KW_STATIC_ASSERT || k == WF_TOK_KW_LABEL;
     WfStmtKind result = other ? WF_STMT_NO_VALUE : WF_STMT_EXPRESSION;
     if (!other && wf_can_start_type(eng, k, eng->tile->data[p]))
     {
@@ -12159,6 +12159,142 @@ static uint32_t wf_next_label_cold(const uint8_t* kinds, WfLabelScan* scan)
 
 #include <buster/compiler/lower_jumps.c>
 
+// Rejects any direct goto or enclosing switch case jumping into the statement expression [lbrace, rbrace) (#6779).
+BUSTER_WF_COLD
+static void wf_check_stmt_expr_entry_cold(WfEngine* eng, uint32_t lbrace, uint32_t rbrace)
+{
+    if (eng->jumps.end != 0u && lbrace < rbrace)
+    {
+        const WfJumpFacts* const j = wf_jump_origins_cold(eng);
+        if (j->last != 0u || j->cases)
+        {
+            const WfJumpScope* const scopes = j->cases ? wf_jump_scopes_cold(eng) : NULL;
+            const bool outside = j->first < lbrace || j->last >= rbrace;
+            const uint32_t next = scopes != NULL ? scopes[lbrace].next_case : rbrace;
+            if (outside && wf_jump_enters_cold(eng, lbrace, rbrace))
+            {
+                wf_fail_cold(eng, "a jump into a statement expression");
+            }
+            else if (next < rbrace)
+            {
+                wf_fail_cold(eng, eng->tile->kind[next] == WF_TOK_KW_SWITCH ? "control stack capacity exceeded" :
+                             "a jump into a statement expression");
+            }
+        }
+    }
+}
+
+// Parses one or more consecutive GNU `__label__ a, b;` declarations at the start of a compound statement (#6779).
+// Shared by -O0 (`wf_lower_stmt_other_cold`), B1 (`wf_sink_stmt_other`), and unevaluated `({ ... })` (`wf_stmt_expr_open_cold`).
+BUSTER_WF_PRESERVE_COLD_OZ
+static uint32_t wf_lower_local_label_decl_cold(WfEngine* eng, uint32_t p, uint32_t body_end)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    if (eng->jumps.end != 0u)
+    {
+        wf_jump_local_index_cold(eng);
+    }
+    const bool at_block_start = p > 0u && kinds[p - 1u] == WF_TOK_LBRACE;
+    if (!at_block_start)
+    {
+        wf_fail_cold(eng, "__label__ declarations must appear at the start of a compound statement");
+    }
+    const uint32_t first_p = p;
+    uint32_t seen[64];
+    uint32_t seen_count = 0u;
+    bool ok = at_block_start;
+    while (p < body_end && kinds[p] == WF_TOK_KW_LABEL)
+    {
+        p += 1u;
+        bool need_ident = true;
+        bool got_semi = false;
+        while (p < body_end && !got_semi)
+        {
+            const uint8_t tk = kinds[p];
+            if (need_ident)
+            {
+                if (tk == WF_TOK_IDENT)
+                {
+                    const uint32_t id = datas[p];
+                    bool dup = false;
+                    if (seen_count < 64u)
+                    {
+                        for (uint32_t i = 0u; i < seen_count && !dup; i += 1u)
+                        {
+                            dup = seen[i] == id;
+                        }
+                        seen[seen_count++] = id;
+                    }
+                    else
+                    {
+                        for (uint32_t q = first_p; q < p && !dup; q += 1u)
+                        {
+                            dup = kinds[q] == WF_TOK_IDENT && datas[q] == id;
+                        }
+                    }
+                    if (dup && ok)
+                    {
+                        wf_fail_undeclared_cold(eng, id, "duplicate label declaration");
+                    }
+                    need_ident = false;
+                    p += 1u;
+                }
+                else
+                {
+                    if (ok)
+                    {
+                        wf_fail_cold(eng, "expected identifier in __label__ declaration");
+                        ok = false;
+                    }
+                    if (tk == WF_TOK_SEMI)
+                    {
+                        got_semi = true;
+                        p += 1u;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+            }
+            else if (tk == WF_TOK_COMMA)
+            {
+                need_ident = true;
+                p += 1u;
+            }
+            else if (tk == WF_TOK_SEMI)
+            {
+                got_semi = true;
+                p += 1u;
+            }
+            else
+            {
+                if (ok)
+                {
+                    wf_fail_cold(eng, "expected ',' or ';' in __label__ declaration");
+                    ok = false;
+                }
+                break;
+            }
+        }
+        if (!got_semi && ok)
+        {
+            wf_fail_cold(eng, "expected ';' after __label__ declaration");
+            ok = false;
+        }
+        if (!got_semi)
+        {
+            break;
+        }
+    }
+    if (ok && !eng->failed && (kinds[p] == WF_TOK_RBRACE || kinds[p] == WF_TOK_EOF))
+    {
+        wf_fail_cold(eng, "__label__ declaration must be followed by a statement");
+    }
+    return p;
+}
+
 // The bytes pushed around the statement expression that token t is in, of those being lowered.
 static uint32_t wf_push_bytes_at(const WfEngine* eng, uint32_t t)
 {
@@ -12181,9 +12317,9 @@ static void wf_emit_pop_to_cold(WfEngine* eng, uint32_t depth)
 }
 
 // Before the jump of a goto that may be in a statement expression with values pushed around it. LABEL_ID is the label's name, or
-// 0 for a computed goto, whose target may be any label of the function: they must all be under the same bytes.
+// 0 for a computed goto, whose target may be any reachable label of the function: they must all be under the same bytes.
 BUSTER_WF_COLD
-static void wf_goto_pop_cold(WfEngine* eng, uint32_t label_id)
+static void wf_goto_pop_cold(WfEngine* eng, uint32_t label_id, uint32_t pos)
 {
     const WfStmtExprScope* outermost = eng->stmt_expr;
     while (outermost != NULL && outermost->outer != NULL)
@@ -12199,14 +12335,40 @@ static void wf_goto_pop_cold(WfEngine* eng, uint32_t label_id)
         uint32_t total = j->count;
         if (label_id != 0u)
         {
-            const WfJumpName* const name = wf_jump_name_cold(eng, label_id);
+            const WfJumpName* const name = wf_jump_resolve_cold(eng, label_id, pos);
             total = name->definitions;
             if (total != 0u)
             {
                 labels += name->label;
             }
         }
-        if (total == 1u)
+        if (label_id == 0u && j->local_count != 0u)
+        {
+            uint32_t first_depth = UINT32_MAX;
+            bool mixed = false;
+            for (uint32_t i = 0u; i < j->count && !mixed; i += 1u)
+            {
+                const uint32_t t = j->targets[i].pos;
+                if (wf_jump_target_reachable_cold(eng, t, pos))
+                {
+                    const uint32_t td = t < end ? wf_push_bytes_at(eng, t) : 0u;
+                    if (first_depth == UINT32_MAX)
+                    {
+                        first_depth = td;
+                    }
+                    else if (td != first_depth)
+                    {
+                        mixed = true;
+                    }
+                }
+            }
+            depth = first_depth != UINT32_MAX ? first_depth : 0u;
+            if (mixed && !wf_only_checking(eng))
+            {
+                wf_fail_cold(eng, "a computed goto in a statement expression with values live around it, in a function with labels in and out of it, is not supported");
+            }
+        }
+        else if (total == 1u)
         {
             depth = labels[0].pos < end ? wf_push_bytes_at(eng, labels[0].pos) : 0u;
         }
@@ -14630,6 +14792,7 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
         blk_end += 1u;
     }
     const uint32_t blk_s = lbrace + 1u;
+    wf_check_stmt_expr_entry_cold(eng, lbrace, blk_end);
 
     // Save active control stack and outer volatile regs so `({ ... })` is 100% reentrant inside loops/ifs/expressions!
     WfCtrlFrame saved_ctrl[BUSTER_WF_MAX_CONTROL];
@@ -14782,7 +14945,7 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
 }
 
 BUSTER_WF_PRESERVE_COLD_OZ
-static uint32_t wf_get_goto_label_cold(WfEngine* eng, uint32_t ident_id);
+static uint32_t wf_get_goto_label_cold(WfEngine* eng, uint32_t ident_id, uint32_t pos);
 
 // An operand of the usual arithmetic conversions: an integer or floating scalar (long double arms are in memory).
 static inline bool wf_ty_is_arith(uint32_t t)
@@ -15168,7 +15331,7 @@ static WfVal wf_expr_rare_atom_io_cold(WfEngine* eng)
     {
         res = wf_eval_generic_cold(eng, p, end, sreg_v, outer_live, &np);
     }
-    else if (k >= WF_TOK_KW_BUILTIN_VA_START && k <= WF_TOK_KW_LAST)
+    else if (k >= WF_TOK_KW_BUILTIN_VA_START && k <= WF_TOK_KW_BUILTIN_SIGNBITL)
     {
         res = wf_eval_builtin_expr_cold(eng, p, end, sreg_v, outer_live, &np);
     }
@@ -15212,7 +15375,7 @@ static WfVal wf_expr_rare_atom_io_cold(WfEngine* eng)
     }
     else if (k == WF_TOK_LAND && p + 1u < end && tile->kind[p + 1u] == WF_TOK_IDENT)
     {
-        const uint32_t lbl = wf_get_goto_label_cold(eng, tile->data[p + 1u]);
+        const uint32_t lbl = wf_get_goto_label_cold(eng, tile->data[p + 1u], p + 1u);
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, sreg_v, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl));
         np = p + 2u;
         res = wf_val_pack(sreg_v, 0u, wf_ty_ptr(0u, 0u), 0);
@@ -15222,7 +15385,7 @@ static WfVal wf_expr_rare_atom_io_cold(WfEngine* eng)
         wf_fail_cold(eng, BUSTER_WF_NO_LABEL_NAME);
         res = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
     }
-    else if ((uint32_t)(k - WF_TOK_STR) > WF_TOK_FLOAT - WF_TOK_STR && k < WF_TOK_KW_SIZEOF)
+    else if (k == WF_TOK_KW_LABEL || ((uint32_t)(k - WF_TOK_STR) > WF_TOK_FLOAT - WF_TOK_STR && k < WF_TOK_KW_SIZEOF))
     {
         wf_fail_no_operand_cold(eng, p);
         np = p;
@@ -17173,9 +17336,10 @@ static inline __attribute__((always_inline)) bool wf_is_addr_taken_fast(const Wf
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint32_t wf_goto_label_cold(WfEngine* eng, uint32_t ident_id, WfJumpName* name)
 {
+    const uint32_t row = wf_jump_row_idx(eng, name);
     const uint32_t i = name->cc_slot;
     uint32_t result;
-    if (i < eng->goto_label_count && eng->goto_labels[i].ident_id == ident_id)
+    if (i < eng->goto_label_count && eng->goto_labels[i].jump_slot == row && eng->goto_labels[i].ident_id == ident_id)
     {
         result = eng->goto_labels[i].label_id & ~BUSTER_WF_GOTO_LABEL_PLACED;
     }
@@ -17189,6 +17353,7 @@ static uint32_t wf_goto_label_cold(WfEngine* eng, uint32_t ident_id, WfJumpName*
             eng->goto_labels[eng->goto_label_count++] = (WfGotoLabel){
                 .ident_id = ident_id,
                 .label_id = result,
+                .jump_slot = row,
             };
         }
         else
@@ -17200,21 +17365,22 @@ static uint32_t wf_goto_label_cold(WfEngine* eng, uint32_t ident_id, WfJumpName*
 }
 
 BUSTER_WF_PRESERVE_COLD_OZ
-static uint32_t wf_get_goto_label_cold(WfEngine* eng, uint32_t ident_id)
+static uint32_t wf_get_goto_label_cold(WfEngine* eng, uint32_t ident_id, uint32_t pos)
 {
-    return wf_goto_label_cold(eng, ident_id, wf_jump_name_cold(eng, ident_id));
+    return wf_goto_label_cold(eng, ident_id, wf_jump_resolve_cold(eng, ident_id, pos));
 }
 
 // The label of a labeled statement `name:`, marked placed: a second placement of the name in the function is a
 // redefinition (C17 6.8.1p3), refused, as is a name a goto or `&&` names that no statement places (6.8.6.1p1,
 // wf_check_goto_labels_cold) (#5564).
 BUSTER_WF_PRESERVE_COLD_OZ
-static uint32_t wf_place_goto_label_cold(WfEngine* eng, uint32_t ident_id)
+static uint32_t wf_place_goto_label_cold(WfEngine* eng, uint32_t ident_id, uint32_t pos)
 {
-    WfJumpName* const name = wf_jump_name_cold(eng, ident_id);
+    WfJumpName* const name = wf_jump_resolve_cold(eng, ident_id, pos);
+    const uint32_t row = wf_jump_row_idx(eng, name);
     const uint32_t result = wf_goto_label_cold(eng, ident_id, name);
     const uint32_t i = name->cc_slot;
-    if (i < eng->goto_label_count && eng->goto_labels[i].ident_id == ident_id)
+    if (i < eng->goto_label_count && eng->goto_labels[i].jump_slot == row && eng->goto_labels[i].ident_id == ident_id)
     {
         if ((eng->goto_labels[i].label_id & BUSTER_WF_GOTO_LABEL_PLACED) != 0u)
         {
@@ -19656,6 +19822,14 @@ BUSTER_WF_PRESERVE_TAIL_COLD
 static uint32_t wf_stmt_expr_open_cold(WfEngine* eng, uint32_t p, uint32_t end, uint32_t* out_end)
 {
     const uint8_t* const kinds = eng->tile->kind;
+    if (p > 0u && kinds[p - 1u] == WF_TOK_LBRACE && end < eng->tile->count && kinds[end] == WF_TOK_RBRACE)
+    {
+        wf_check_stmt_expr_entry_cold(eng, p - 1u, end);
+    }
+    if (p < end && kinds[p] == WF_TOK_KW_LABEL)
+    {
+        p = wf_lower_local_label_decl_cold(eng, p, end);
+    }
     uint32_t last_s = end;
     uint32_t last_e = end;
     while (p < end)
@@ -19663,6 +19837,11 @@ static uint32_t wf_stmt_expr_open_cold(WfEngine* eng, uint32_t p, uint32_t end, 
         while (p + 1u < end && kinds[p] == WF_TOK_IDENT && kinds[p + 1u] == WF_TOK_COLON)
         {
             p += 2u;
+        }
+        if (p < end && kinds[p] == WF_TOK_KW_LABEL)
+        {
+            p = wf_lower_local_label_decl_cold(eng, p, end);
+            continue;
         }
         const uint32_t next = wf_stmt_end_cold(kinds, p, end);
         const WfStmtKind kind = wf_stmt_kind_cold(eng, p, next);
@@ -20607,7 +20786,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 fsp = wf_type_frame_push_cold(eng, fstk, fsp, cur_e, cur_e, &object_pfx);
                 continue;
             }
-            else if (prim_call && prim >= WF_TOK_KW_BUILTIN_VA_START && prim <= WF_TOK_KW_LAST)
+            else if (prim_call && prim >= WF_TOK_KW_BUILTIN_VA_START && prim <= WF_TOK_KW_BUILTIN_SIGNBITL)
             {
                 post_start = wf_group_end(kinds, cur_s + 1u, cur_e);
                 x = wf_expr_value(wf_builtin_result_type_cold(eng, cur_s, post_start));
@@ -28669,10 +28848,10 @@ static void wf_cleanup_close_for_cold(WfEngine* eng, uint32_t close)
 // The scopes that are open here are nested. The ones still containing the target form a prefix,
 // even for a jump between siblings at the same brace depth, or one back over a declaration.
 BUSTER_WF_COLD
-static void wf_cleanup_goto_cold(WfEngine* eng, uint32_t label_id)
+static void wf_cleanup_goto_cold(WfEngine* eng, uint32_t label_id, uint32_t pos)
 {
     const WfJumpFacts* const j = wf_jump_labels_cold(eng);
-    const WfJumpName* const name = wf_jump_name_cold(eng, label_id);
+    const WfJumpName* const name = wf_jump_resolve_cold(eng, label_id, pos);
     if (name->definitions != 0u)
     {
         const uint32_t q = j->targets[name->label].pos;
@@ -28699,7 +28878,7 @@ static void wf_cleanup_goto_cold(WfEngine* eng, uint32_t label_id)
 
 // Every possible address must be in the innermost interval. A cleanup function always rules out goto *.
 BUSTER_WF_COLD
-static void wf_cleanup_computed_goto_cold(WfEngine* eng)
+static void wf_cleanup_computed_goto_cold(WfEngine* eng, uint32_t pos)
 {
     const WfCleanup* const c = &eng->cleanups[eng->cleanup_count - 1u];
     if (c->last_call != 0u)
@@ -28712,7 +28891,20 @@ static void wf_cleanup_computed_goto_cold(WfEngine* eng)
         if (j->first_addressed != 0u)
         {
             const uint32_t end = c->end != 0u ? c->end : wf_jump_block_end(eng, c->pos);
-            if (j->first_addressed < c->pos || j->last_addressed >= end)
+            bool leaves = false;
+            if (j->local_count == 0u)
+            {
+                leaves = j->first_addressed < c->pos || j->last_addressed >= end;
+            }
+            else
+            {
+                for (uint32_t i = 0u; i < j->count && !leaves; i += 1u)
+                {
+                    const uint32_t t = j->targets[i].pos;
+                    leaves = (t < c->pos || t >= end) && wf_jump_target_reachable_cold(eng, t, pos);
+                }
+            }
+            if (leaves)
             {
                 wf_fail_cold(eng, "a computed goto that may leave the scope of an array of variable length is not supported");
             }
@@ -30826,6 +31018,12 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                         const uint32_t top_bd = ctrl_sp > 0u ? (uint32_t)ctrl[ctrl_sp - 1u].target_bdepth : 0u;
                         result = ((uint64_t)((ctrl_sp << 8) | top_bd) << 32) | (uint64_t)p;
                     }
+                    else if (k == WF_TOK_KW_LABEL)
+                    {
+                        p = wf_lower_local_label_decl_cold(eng, p, body_end);
+                        const uint32_t top_bd = ctrl_sp > 0u ? (uint32_t)ctrl[ctrl_sp - 1u].target_bdepth : 0u;
+                        result = ((uint64_t)((ctrl_sp << 8) | top_bd) << 32) | (uint64_t)p;
+                    }
                     else
                     {
                         if (k == WF_TOK_PRAGMA_PACK)
@@ -30878,9 +31076,10 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                                             p += 1u;
                                             if (p < body_end && kinds[p] == WF_TOK_STAR)
                                             {
+                                                const uint32_t gpos = p;
                                                 if (BUSTER_UNLIKELY(eng->cleanup_count != 0u))
                                                 {
-                                                    wf_cleanup_computed_goto_cold(eng);
+                                                    wf_cleanup_computed_goto_cold(eng, gpos);
                                                 }
                                                 eng->fn_pad0 |= 2u;
                                                 const uint32_t es = p + 1u;
@@ -30895,7 +31094,7 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                                                     wf_emit_load_lval(eng, tv, WF_REG_RAX);
                                                     if (BUSTER_UNLIKELY(eng->fn_return_jumps))
                                                     {
-                                                        wf_goto_pop_cold(eng, 0u);
+                                                        wf_goto_pop_cold(eng, 0u, gpos);
                                                     }
                                                     static const uint8_t jmp_rax[2] = { 0xFFu, 0xE0u };
                                                     BUSTER_WF_CENSUS_NOTE_IND_JMP(eng);
@@ -30906,15 +31105,16 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                                             }
                                             else if (p < body_end && kinds[p] == WF_TOK_IDENT)
                                             {
+                                                const uint32_t lpos = p++;
                                                 if (BUSTER_UNLIKELY(eng->cleanup_count != 0u))
                                                 {
-                                                    wf_cleanup_goto_cold(eng, datas[p]);
+                                                    wf_cleanup_goto_cold(eng, datas[lpos], lpos);
                                                 }
                                                 if (BUSTER_UNLIKELY(eng->fn_return_jumps))
                                                 {
-                                                    wf_goto_pop_cold(eng, datas[p]);
+                                                    wf_goto_pop_cold(eng, datas[lpos], lpos);
                                                 }
-                                                const uint32_t lbl = wf_get_goto_label_cold(eng, datas[p++]);
+                                                const uint32_t lbl = wf_get_goto_label_cold(eng, datas[lpos], lpos);
                                                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl));
                                             }
                                             if (p < body_end && kinds[p] == WF_TOK_SEMI)
@@ -31128,14 +31328,15 @@ static uint64_t wf_stmt_ctrl_warm(WfEngine* eng, uint32_t p, uint32_t ctrl_sp)
     }
     else if (k == WF_TOK_KW_GOTO && p + 1u < body_end && kinds[p + 1u] == WF_TOK_IDENT)
     {
-        const uint32_t lbl = wf_get_goto_label_cold(eng, datas[p + 1u]);
+        const uint32_t lpos = p + 1u;
+        const uint32_t lbl = wf_get_goto_label_cold(eng, datas[lpos], lpos);
         if (BUSTER_UNLIKELY(eng->cleanup_count != 0u))
         {
-            wf_cleanup_goto_cold(eng, datas[p + 1u]);
+            wf_cleanup_goto_cold(eng, datas[lpos], lpos);
         }
         if (BUSTER_UNLIKELY(eng->fn_return_jumps))
         {
-            wf_goto_pop_cold(eng, datas[p + 1u]);
+            wf_goto_pop_cold(eng, datas[lpos], lpos);
         }
         wf_em_raw(eng, WF_MOP_JMP_REL32 | (2u << 6) | (BUSTER_WF_MOP_FLAG_BRANCH << 20), lbl);
         p += 2u;
@@ -37169,6 +37370,10 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
                             (kinds[p + 1u] == WF_TOK_IDENT || kinds[p + 1u] == WF_TOK_STAR)))
         {
             wf_fail_undeclared_cold(eng, datas[p], "unknown type name");
+        }
+        else if (BUSTER_UNLIKELY(tp < count && kinds[tp] == WF_TOK_KW_LABEL))
+        {
+            wf_fail_cold(eng, "__label__ declarations are only allowed in function bodies");
         }
         p = tp + 1u;
 #if BUSTER_WF_ENABLE_TRACE

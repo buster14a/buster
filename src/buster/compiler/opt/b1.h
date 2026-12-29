@@ -241,7 +241,7 @@ struct WfB1SinkCtx
 static void wf_sink_ensure_open_bb(WfB1SinkCtx* sink);
 static void wf_sink_end_no_return(WfB1SinkCtx* sink);
 static void wf_sink_refuse_cap(WfB1SinkCtx* sink, const char* msg);
-static void wf_sink_handle_label(WfB1SinkCtx* sink, uint32_t id, uint32_t ctrl_st);
+static void wf_sink_handle_label(WfB1SinkCtx* sink, uint32_t id, uint32_t pos, uint32_t ctrl_st);
 static bool wf_sink_is_decl_ident(WfB1SinkCtx* sink, uint32_t id);
 static uint32_t wf_sink_try_fast_assign(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end);
 static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end, bool for_init);

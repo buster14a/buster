@@ -103,7 +103,7 @@ static inline uint32_t wf_sink_token(WfB1SinkCtx* sink, uint32_t p, uint8_t kind
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
-static void wf_sink_handle_label(WfB1SinkCtx* sink, uint32_t id, uint32_t ctrl_st)
+static void wf_sink_handle_label(WfB1SinkCtx* sink, uint32_t id, uint32_t pos, uint32_t ctrl_st)
 {
     WfB1FnCtx* const fc = wf_sink_fc(sink);
     WfEngine* const eng = fc->eng;
@@ -119,7 +119,7 @@ static void wf_sink_handle_label(WfB1SinkCtx* sink, uint32_t id, uint32_t ctrl_s
         }
     }
     wf_b1_label_enters(fc, 0u);
-    WfJumpName* const name = wf_jump_name_cold(eng, id);
+    WfJumpName* const name = wf_jump_resolve_cold(eng, id, pos);
     const uint32_t lbb = wf_b1_label_bb(fc, id, name, false);
     if (wf_b1_ok(fc))
     {
@@ -1540,7 +1540,8 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
         }
         if (p < limit && kinds[p] == WF_TOK_IDENT)
         {
-            const uint32_t lbb = wf_b1_get_label_bb(fc, datas[p++], true);
+            const uint32_t lpos = p++;
+            const uint32_t lbb = wf_b1_get_label_bb(fc, datas[lpos], lpos, true);
             const uint32_t ba = wf_b1_emit_imm(fc, WF_IR_OP_BLOCKADDR, WF_IR_TY_PTR, wf_ir_aux_pack(lbb, 0u));
             out = wf_b1_make_rval(ba, wf_ty_ptr(wf_ty_void(), 0u), 0u);
         }
@@ -1739,6 +1740,10 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             }
         }
     }
+    else if (k == WF_TOK_KW_LABEL)
+    {
+        wf_fail_no_operand_cold(eng, p);
+    }
     else
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "unsupported atom token in B1 sink");
@@ -1775,6 +1780,7 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
         {
             const uint32_t close_rb = wf_b1d_skip_balanced(kinds, p + 1u, limit, WF_TOK_LBRACE, WF_TOK_RBRACE);
             const uint32_t inner_end = close_rb > 0u ? close_rb - 1u : limit;
+            wf_check_stmt_expr_entry_cold(eng, p + 1u, inner_end);
             const uint32_t saved_base = sink->stmt_ctrl_base;
             const uint32_t saved_loc = fc->loc_undo_count;
             const uint32_t saved_bind = eng->undo_count;
@@ -5018,6 +5024,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         p += 1u;
         if (p < body_end && kinds[p] == WF_TOK_STAR)
         {
+            const uint32_t gpos = p;
             ssa->has_goto = true;
             p += 1u;
             const WfB1Val tv = wf_sink_eval_expr_val(sink, p, 0x40u, &p);
@@ -5027,13 +5034,22 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
             }
             if (wf_b1_ok(fc))
             {
-                wf_b1_emit_computed_goto(fc, tv);
+                bool live_outer = false;
+                if (sink->stmt_depth != 0u)
+                {
+                    for (uint32_t lv = 0u; lv < sink->live_depth && !live_outer; lv += 1u)
+                    {
+                        live_outer = sink->vstk_vsp[lv] != 0u;
+                    }
+                }
+                wf_b1_emit_computed_goto(fc, tv, gpos, live_outer);
             }
         }
         else if (p < body_end && kinds[p] == WF_TOK_IDENT)
         {
-            const uint32_t lid = datas[p++];
-            WfJumpName* const name = wf_jump_name_cold(eng, lid);
+            const uint32_t lpos = p++;
+            const uint32_t lid = datas[lpos];
+            WfJumpName* const name = wf_jump_resolve_cold(eng, lid, lpos);
             if (name->placed == eng->jumps.reading)
             {
                 ssa->has_goto = true;
@@ -5053,6 +5069,10 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
     else if (k == WF_TOK_KW_STATIC_ASSERT)
     {
         p = wf_static_assert_cold(eng, p, body_end);
+    }
+    else if (k == WF_TOK_KW_LABEL)
+    {
+        p = wf_lower_local_label_decl_cold(eng, p, body_end);
     }
     else if (k == WF_TOK_KW_ASM)
     {
@@ -6332,7 +6352,7 @@ static void wf_b1_vla_uses(WfEngine* eng, WfJumpFacts* j)
                     }
                     if ((bit & labels) != 0u)
                     {
-                        const uint32_t last = wf_jump_name_cold(eng, datas[t])->last;
+                        const uint32_t last = wf_jump_resolve_cold(eng, datas[t], t)->last;
                         back = last > back ? last : back;
                         jumps |= wf_b1_vla_prefix(i, back) & (-bit ^ bit);
                     }

@@ -479,6 +479,7 @@ struct WfB1ModuleCtx
 
     // Reusable per-function label/undo/dirty slab (allocated once per unit -> 0 allocs in wf_b1_fn_ctx_begin!).
     uint32_t* fn_lbl_ident;
+    uint32_t* fn_lbl_jump_slot;
     uint32_t* fn_lbl_bb;
     uint8_t* fn_lbl_defined;
     uint8_t* fn_lbl_addr_taken;
@@ -627,6 +628,16 @@ struct WfB1LocUndo
     WfB1LocFast prev;
 };
 
+#define BUSTER_WF_B1_MAX_LOCAL_IND 32u
+
+typedef struct WfB1LocalIndBr WfB1LocalIndBr;
+struct WfB1LocalIndBr
+{
+    uint32_t hub_bb;
+    uint32_t ptr_id;
+    uint32_t pos;
+};
+
 typedef struct WfB1FnCtx WfB1FnCtx;
 struct WfB1FnCtx
 {
@@ -647,6 +658,7 @@ struct WfB1FnCtx
 
     // Function-local label table (ordinary goto labels & GNU &&label targets)
     uint32_t* lbl_ident;
+    uint32_t* lbl_jump_slot;
     uint32_t* lbl_bb;
     uint8_t* lbl_defined;
     bool unread;              // some of its tokens were skipped, such as an unevaluated operand: -O0's copy still has to check it
@@ -658,6 +670,9 @@ struct WfB1FnCtx
     uint32_t ind_hub_bb;
     uint32_t ind_target_var;
     bool has_ind_br;
+    bool local_ind_live_expr;
+    uint32_t local_ind_count;
+    WfB1LocalIndBr local_ind[BUSTER_WF_B1_MAX_LOCAL_IND];
 
     // O(1) lexical local undo stack & dirty list (points into mc->loc_* persistent arrays)
     WfB1LocUndo* loc_undo;
@@ -1362,6 +1377,7 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
         mc->fn_worklist = (uint32_t*)wf_opt_ir_arena_alloc(dense_ar, (size_t)fcap * sizeof(uint32_t), 64u);
         mc->fn_desc_queued = (uint8_t*)wf_opt_ir_arena_zalloc(dense_ar, (size_t)fcap, 64u);
         mc->fn_lbl_ident = (uint32_t*)wf_opt_ir_arena_alloc(&mc->map_arena, 1024u * sizeof(uint32_t), 64u);
+        mc->fn_lbl_jump_slot = (uint32_t*)wf_opt_ir_arena_alloc(&mc->map_arena, 1024u * sizeof(uint32_t), 64u);
         mc->fn_lbl_bb = (uint32_t*)wf_opt_ir_arena_alloc(&mc->map_arena, 1024u * sizeof(uint32_t), 64u);
         mc->fn_lbl_defined = (uint8_t*)wf_opt_ir_arena_alloc(&mc->map_arena, 1024u, 64u);
         mc->fn_lbl_addr_taken = (uint8_t*)wf_opt_ir_arena_alloc(&mc->map_arena, 1024u, 64u);
@@ -1375,7 +1391,7 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
             mc->ident_to_fn_desc != NULL && mc->ident_fn_cache != NULL && mc->fn_cache != NULL &&
             mc->fn_worklist != NULL && mc->fn_desc_queued != NULL &&
             mc->data_spans.spans != NULL && mc->bss_spans.spans != NULL && (in_obj || mc->tdata_spans.spans != NULL) && mc->loc_fast != NULL &&
-            mc->fn_lbl_ident != NULL && mc->fn_lbl_bb != NULL && mc->fn_lbl_defined != NULL &&
+            mc->fn_lbl_ident != NULL && mc->fn_lbl_jump_slot != NULL && mc->fn_lbl_bb != NULL && mc->fn_lbl_defined != NULL &&
             mc->fn_lbl_addr_taken != NULL && mc->fn_loc_undo != NULL && mc->fn_loc_dirty != NULL)
         {
             wf_opt_ssa_bind_mod(ssa, mod);
@@ -2221,6 +2237,8 @@ static bool wf_b1_fn_ctx_begin(WfB1FnCtx* fc, WfB1ModuleCtx* mc, const WfOptFnDe
     fc->ind_hub_bb = BUSTER_WF_IR_BB_NONE;
     fc->ind_target_var = UINT32_MAX;
     fc->has_ind_br = false;
+    fc->local_ind_live_expr = false;
+    fc->local_ind_count = 0u;
     fc->loc_undo_count = 0u;
     fc->loc_dirty_count = 0u;
     fc->vec_written_count = 0u;
@@ -2239,6 +2257,7 @@ static bool wf_b1_fn_ctx_begin(WfB1FnCtx* fc, WfB1ModuleCtx* mc, const WfOptFnDe
     {
         fc->lbl_cap = 1024u;
         fc->lbl_ident = mc->fn_lbl_ident;
+        fc->lbl_jump_slot = mc->fn_lbl_jump_slot;
         fc->lbl_bb = mc->fn_lbl_bb;
         fc->lbl_defined = mc->fn_lbl_defined;
         fc->lbl_addr_taken = mc->fn_lbl_addr_taken;
@@ -2521,9 +2540,10 @@ static inline void wf_b1_loc_clear_all(WfB1FnCtx* fc)
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_b1_label_bb(WfB1FnCtx* fc, uint32_t ident_id, WfJumpName* name, bool mark_addr_taken)
 {
+    const uint32_t row = wf_jump_row_idx(fc->eng, name);
     const uint32_t i = name->b1_slot;
     uint32_t bb = BUSTER_WF_IR_BB_NONE;
-    if (i < fc->lbl_count && fc->lbl_ident[i] == ident_id)
+    if (i < fc->lbl_count && fc->lbl_jump_slot[i] == row && fc->lbl_ident[i] == ident_id)
     {
         bb = fc->lbl_bb[i];
         if (mark_addr_taken)
@@ -2550,6 +2570,7 @@ static uint32_t wf_b1_label_bb(WfB1FnCtx* fc, uint32_t ident_id, WfJumpName* nam
                 const uint32_t idx = fc->lbl_count++;
                 name->b1_slot = (uint16_t)idx;
                 fc->lbl_ident[idx] = ident_id;
+                fc->lbl_jump_slot[idx] = row;
                 fc->lbl_bb[idx] = bb;
                 fc->lbl_defined[idx] = 0u;
                 fc->lbl_addr_taken[idx] = mark_addr_taken ? 1u : 0u;
@@ -2563,9 +2584,9 @@ static uint32_t wf_b1_label_bb(WfB1FnCtx* fc, uint32_t ident_id, WfJumpName* nam
     return bb;
 }
 
-static inline uint32_t wf_b1_get_label_bb(WfB1FnCtx* fc, uint32_t ident_id, bool mark_addr_taken)
+static inline uint32_t wf_b1_get_label_bb(WfB1FnCtx* fc, uint32_t ident_id, uint32_t pos, bool mark_addr_taken)
 {
-    return wf_b1_label_bb(fc, ident_id, wf_jump_name_cold(fc->eng, ident_id), mark_addr_taken);
+    return wf_b1_label_bb(fc, ident_id, wf_jump_resolve_cold(fc->eng, ident_id, pos), mark_addr_taken);
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -8007,34 +8028,73 @@ static WfB1Val wf_b1_emit_overflow(WfB1FnCtx* fc, uint8_t tok, WfB1Val a, WfB1Va
 // ---------------------------------------------------------------------------
 
 BUSTER_WF_COLD
-static void wf_b1_emit_computed_goto(WfB1FnCtx* fc, WfB1Val target_val)
+static void wf_b1_emit_computed_goto(WfB1FnCtx* fc, WfB1Val target_val, uint32_t gpos, bool in_live_expr)
 {
     if (wf_b1_ok(fc) && !fc->cur_terminated)
     {
-        if (!fc->has_ind_br)
+        if (fc->eng->jumps.end != 0u)
         {
-            fc->ind_hub_bb = wf_opt_ssa_new_block(fc->ssa);
-            fc->ind_target_var = wf_opt_ssa_decl_local(fc->ssa, WF_IR_TY_PTR, false, false, 8u, 8u);
-            if (fc->ind_hub_bb == BUSTER_WF_IR_BB_NONE || fc->ind_target_var == UINT32_MAX)
+            (void)wf_jump_origins_cold(fc->eng);
+        }
+        if (fc->eng->jumps.local_count != 0u)
+        {
+            if (fc->local_ind_count >= BUSTER_WF_B1_MAX_LOCAL_IND)
             {
-                wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "computed goto hub allocation failed");
+                wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "local computed goto hub capacity exceeded");
             }
             else
             {
-                fc->has_ind_br = true;
+                const uint32_t hub = wf_opt_ssa_new_block(fc->ssa);
+                if (hub == BUSTER_WF_IR_BB_NONE)
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "computed goto hub allocation failed");
+                }
+                else
+                {
+                    wf_opt_ssa_ensure_late_stack(fc->ssa);
+                    uint32_t ptr_id = wf_b1_convert_id(fc, wf_b1_materialize_rval(fc, target_val),
+                                                       target_val.wf_ty, wf_ty_ptr(wf_ty_void(), 0u));
+                    ptr_id = wf_opt_ssa_freeze_clobbered_read(fc->ssa, ptr_id);
+                    if (wf_b1_ok(fc))
+                    {
+                        fc->local_ind_live_expr = fc->local_ind_live_expr || in_live_expr;
+                        fc->local_ind[fc->local_ind_count++] = (WfB1LocalIndBr){
+                            .hub_bb = hub,
+                            .ptr_id = ptr_id,
+                            .pos = gpos,
+                        };
+                        wf_b1_emit_br(fc, hub);
+                    }
+                }
             }
         }
-        if (wf_b1_ok(fc))
+        else
         {
-            const uint32_t ptr_id = wf_b1_convert_id(fc, wf_b1_materialize_rval(fc, target_val),
-                                                     target_val.wf_ty, wf_ty_ptr(wf_ty_void(), 0u));
-            if (!wf_opt_ssa_write_var(fc->ssa, fc->ind_target_var, ptr_id, 0u, 0u))
+            if (!fc->has_ind_br)
             {
-                wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "computed goto target write failed");
+                fc->ind_hub_bb = wf_opt_ssa_new_block(fc->ssa);
+                fc->ind_target_var = wf_opt_ssa_decl_local(fc->ssa, WF_IR_TY_PTR, false, false, 8u, 8u);
+                if (fc->ind_hub_bb == BUSTER_WF_IR_BB_NONE || fc->ind_target_var == UINT32_MAX)
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "computed goto hub allocation failed");
+                }
+                else
+                {
+                    fc->has_ind_br = true;
+                }
             }
-            else
+            if (wf_b1_ok(fc))
             {
-                wf_b1_emit_br(fc, fc->ind_hub_bb);
+                const uint32_t ptr_id = wf_b1_convert_id(fc, wf_b1_materialize_rval(fc, target_val),
+                                                         target_val.wf_ty, wf_ty_ptr(wf_ty_void(), 0u));
+                if (!wf_opt_ssa_write_var(fc->ssa, fc->ind_target_var, ptr_id, 0u, 0u))
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "computed goto target write failed");
+                }
+                else
+                {
+                    wf_b1_emit_br(fc, fc->ind_hub_bb);
+                }
             }
         }
     }
@@ -8114,6 +8174,100 @@ static void wf_b1_emit_return_val(WfB1FnCtx* fc, bool has_val, WfB1Val rv)
 BUSTER_WF_OPT_B1_COLD_OZ
 static void wf_b1_finalize_func_rare_cold(WfB1FnCtx* fc)
 {
+    if (wf_b1_ok(fc) && fc->local_ind_count != 0u)
+    {
+        // Check whether any addressed label is reachable from more than one computed goto site (#6779).
+        // Disjoint local-label sites (e.g. repeated macro statement expressions) emit independent hubs so
+        // values live on the outer expression stack remain strictly dominated and each target has one indirect_br pred.
+        uint64_t seen[16] = { 0 };
+        bool overlap = false;
+        for (uint32_t k = 0u; k < fc->local_ind_count && !overlap; k += 1u)
+        {
+            const uint32_t pos = fc->local_ind[k].pos;
+            for (uint32_t i = 0u; i < fc->lbl_count && !overlap; i += 1u)
+            {
+                if (fc->lbl_addr_taken[i] != 0u && wf_jump_row_reachable_cold(fc->eng, fc->lbl_jump_slot[i], pos))
+                {
+                    const uint64_t bit = UINT64_C(1) << (i & 63u);
+                    overlap = (seen[i >> 6u] & bit) != 0u;
+                    seen[i >> 6u] |= bit;
+                }
+            }
+        }
+        if (overlap && fc->local_ind_live_expr)
+        {
+            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "overlapping computed gotos inside live expressions");
+        }
+        else if (overlap)
+        {
+            fc->ind_hub_bb = wf_opt_ssa_new_block(fc->ssa);
+            fc->ind_target_var = wf_opt_ssa_decl_local(fc->ssa, WF_IR_TY_PTR, false, false, 8u, 8u);
+            if (fc->ind_hub_bb == BUSTER_WF_IR_BB_NONE || fc->ind_target_var == UINT32_MAX)
+            {
+                wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "computed goto hub allocation failed");
+            }
+            else
+            {
+                fc->has_ind_br = true;
+                for (uint32_t k = 0u; k < fc->local_ind_count && wf_b1_ok(fc); k += 1u)
+                {
+                    wf_opt_ssa_set_block(fc->ssa, fc->local_ind[k].hub_bb);
+                    fc->cur_terminated = false;
+                    if (!wf_opt_ssa_write_var(fc->ssa, fc->ind_target_var, fc->local_ind[k].ptr_id, 0u, 0u))
+                    {
+                        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "computed goto target write failed");
+                    }
+                    else
+                    {
+                        wf_b1_emit_br(fc, fc->ind_hub_bb);
+                    }
+                }
+            }
+        }
+        else
+        {
+            for (uint32_t k = 0u; k < fc->local_ind_count && wf_b1_ok(fc); k += 1u)
+            {
+                const WfB1LocalIndBr li = fc->local_ind[k];
+                wf_opt_ssa_set_block(fc->ssa, li.hub_bb);
+                fc->cur_terminated = false;
+                uint32_t n_at = 0u;
+                const uint32_t off = fc->ssa->ind_target_count;
+                for (uint32_t i = 0u; i < fc->lbl_count; i += 1u)
+                {
+                    if (fc->lbl_addr_taken[i] != 0u && wf_jump_row_reachable_cold(fc->eng, fc->lbl_jump_slot[i], li.pos))
+                    {
+                        if (fc->ssa->ind_target_count >= fc->ssa->ind_target_cap)
+                        {
+                            wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "indirect_br target list capacity exceeded");
+                            break;
+                        }
+                        fc->ssa->ind_targets[fc->ssa->ind_target_count++] = (WfOptIndTarget){
+                            .target_bb = fc->lbl_bb[i],
+                            .edge_ord = 0u,
+                        };
+                        n_at += 1u;
+                    }
+                }
+                if (wf_b1_ok(fc))
+                {
+                    if (n_at == 0u)
+                    {
+                        (void)wf_b1_emit_checked(fc, WF_IR_OP_UNREACHABLE, WF_IR_TY_VOID, 0u,
+                                                 BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                                 0u, 0u, 0u);
+                    }
+                    else
+                    {
+                        (void)wf_b1_emit_checked(fc, WF_IR_OP_INDIRECT_BR, WF_IR_TY_VOID, 0u,
+                                                 li.ptr_id, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                                 wf_ir_aux_pack(off, n_at), 0u, 0u);
+                    }
+                    fc->cur_terminated = true;
+                }
+            }
+        }
+    }
     if (wf_b1_ok(fc) && fc->has_ind_br)
     {
         wf_opt_ssa_set_block(fc->ssa, fc->ind_hub_bb);

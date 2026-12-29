@@ -366,25 +366,27 @@ static uint32_t wf_next_case_cold(WfEngine* eng, uint32_t p, uint32_t end)
 
 // An earlier reference has made an entry even when it can't run. Later references include &&name.
 BUSTER_WF_PRESERVE_END_COLD_OZ
-static bool wf_label_named_before_cold(WfEngine* eng, uint32_t id)
+static bool wf_label_named_before_cold(WfEngine* eng, uint32_t id, uint32_t pos)
 {
     bool found = false;
     if (eng->goto_label_count != 0u && eng->jumps.end != 0u)
     {
-        const uint32_t slot = wf_jump_name_cold(eng, id)->cc_slot;
-        found = slot < eng->goto_label_count && eng->goto_labels[slot].ident_id == id;
+        const WfJumpName* const name = wf_jump_resolve_cold(eng, id, pos);
+        const uint32_t slot = name->cc_slot;
+        const uint32_t row = wf_jump_row_idx(eng, name);
+        found = slot < eng->goto_label_count && eng->goto_labels[slot].jump_slot == row && eng->goto_labels[slot].ident_id == id;
     }
     return found;
 }
 
 BUSTER_WF_PRESERVE_END_COLD_OZ
-static bool wf_label_named_behind_cold(WfEngine* eng, uint32_t id, uint32_t at)
+static bool wf_label_named_behind_cold(WfEngine* eng, uint32_t id, uint32_t pos, uint32_t at)
 {
     bool found = false;
     if (at < eng->jumps.end)
     {
         (void)wf_jump_origins_cold(eng);
-        const WfJumpName* const name = wf_jump_name_cold(eng, id);
+        const WfJumpName* const name = wf_jump_resolve_cold(eng, id, pos);
         found = name->last >= at || name->address >= at;
     }
     return found;
@@ -406,11 +408,12 @@ static bool wf_dead_entered_cold(WfEngine* eng, uint32_t s, uint32_t e)
     }
     if (colon < e)
     {
+        (void)wf_jump_origins_cold(eng);
         WfLabelScan scan = { .next = s, .end = e, .start = true };
         scan.block[0] = 1u;
         for (uint32_t l = wf_next_label_cold(kinds, &scan); l < e && !entered; l = wf_next_label_cold(kinds, &scan))
         {
-            entered = wf_label_named_before_cold(eng, tile->data[l]) || wf_label_named_behind_cold(eng, tile->data[l], e);
+            entered = wf_label_named_before_cold(eng, tile->data[l], l) || wf_label_named_behind_cold(eng, tile->data[l], l, e);
         }
     }
     return entered;
@@ -433,7 +436,7 @@ static uint32_t wf_after_jump_cold(WfEngine* eng, uint32_t p, uint32_t ctrl_sp)
         // `goto *to[*p]; { add: ... }` one inside all of them.
         const uint32_t first = p + (kinds[p] == WF_TOK_LBRACE ? 1u : 0u);
         const bool label = kinds[first] == WF_TOK_IDENT && kinds[first + 1u] == WF_TOK_COLON;
-        const bool known = label && wf_label_named_before_cold(eng, tile->data[first]);
+        const bool known = label && wf_label_named_before_cold(eng, tile->data[first], first);
         // A pragma is read by itself: a label or a `case` may stand behind it.
         const uint32_t e = known ? p : empty || kinds[p] == WF_TOK_PRAGMA_PACK ? p + 1u : wf_whole_stmt_end_cold(eng, p, end);
         skips = empty || (!known && !wf_dead_entered_cold(eng, p, e));

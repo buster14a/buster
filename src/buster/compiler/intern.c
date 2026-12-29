@@ -262,6 +262,10 @@ static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
             {
                 result = WF_TOK_KW_COMPLEX;
             }
+            else if (len == 9u && memcmp(name, "__label__", 9u) == 0)
+            {
+                result = WF_TOK_KW_LABEL;
+            }
         }
         else if (len == 8u || len == 6u)
         {

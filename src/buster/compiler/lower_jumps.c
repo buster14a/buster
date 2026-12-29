@@ -35,11 +35,17 @@ static inline void wf_jump_begin(WfEngine* eng, uint32_t start, uint32_t end, bo
         j->start = start;
         j->end = end;
         j->current = false;
+        j->locals_indexed = false;
+        j->local_count = 0u;
+        j->origins = false;
 #if BUSTER_WF_OPT
         j->stored = stored ? eng->tile->kind : NULL;
 #endif
     }
 }
+
+#define BUSTER_WF_MAX_LOCAL_LABELS 1024u
+#define BUSTER_WF_JUMP_LOCAL_BIT UINT32_C(0x80000000)
 
 BUSTER_WF_PRESERVE_END_COLD_OZ
 static WfJumpFacts* wf_jump_facts_cold(WfEngine* eng)
@@ -49,7 +55,9 @@ static WfJumpFacts* wf_jump_facts_cold(WfEngine* eng)
     {
         j->current = true;
         j->reading = 1u;
+        j->locals_indexed = false;
         j->used = 0u;
+        j->local_count = 0u;
         j->back = 0u;
         j->computed = 0u;
         j->first = UINT32_MAX;
@@ -70,9 +78,18 @@ static WfJumpFacts* wf_jump_facts_cold(WfEngine* eng)
     return j;
 }
 
+static inline uint32_t wf_jump_row_idx(const WfEngine* eng, const WfJumpName* name)
+{
+    const WfJumpFacts* const j = &eng->jumps;
+    return j->names != NULL && name >= j->names->rows && name < j->names->rows + j->used
+               ? (uint32_t)(name - j->names->rows)
+               : UINT32_MAX;
+}
+
 // Only the slot numbers are sparse. The full rows of a body sit together, even for identifiers
 // far apart in a large unit. A stale slot either falls outside the current prefix or names a
-// different identifier. At most one row per identifier can be added, and rows never move.
+// different identifier. Block-local label rows set BUSTER_WF_JUMP_LOCAL_BIT in row.id so they
+// never alias a function-scope slot lookup. Rows never move.
 BUSTER_WF_PRESERVE_END_COLD_OZ
 static WfJumpName* wf_jump_name_cold(WfEngine* eng, uint32_t id)
 {
@@ -88,11 +105,23 @@ static WfJumpName* wf_jump_name_cold(WfEngine* eng, uint32_t id)
         uint32_t slot = j->names->slot[id];
         if (slot >= j->used || j->names->rows[slot].id != id)
         {
-            slot = j->used++;
-            j->names->slot[id] = slot;
-            j->names->rows[slot] = (WfJumpName){ .id = id };
+            if (j->used < BUSTER_WF_MAX_IDENTS)
+            {
+                slot = j->used++;
+                j->names->slot[id] = slot;
+                j->names->rows[slot] = (WfJumpName){ .id = id };
+            }
+            else
+            {
+                wf_fail_cold(eng, "jump fact table capacity exceeded");
+                *name = (WfJumpName){ 0 };
+                slot = UINT32_MAX;
+            }
         }
-        name = &j->names->rows[slot];
+        if (slot != UINT32_MAX)
+        {
+            name = &j->names->rows[slot];
+        }
     }
     else
     {
@@ -100,6 +129,258 @@ static WfJumpName* wf_jump_name_cold(WfEngine* eng, uint32_t id)
         *name = (WfJumpName){ 0 };
     }
     return name;
+}
+
+static inline WfJumpName* wf_jump_name_by_slot_cold(WfEngine* eng, uint32_t slot, uint32_t id)
+{
+    WfJumpFacts* const j = wf_jump_facts_cold(eng);
+    return j->names != NULL && slot < j->used ? &j->names->rows[slot] : wf_jump_name_cold(eng, id);
+}
+
+// Indexes every block-head GNU `__label__` declaration in the function body (#6779) with its enclosing
+// compound statement [blk_start, blk_end) and a permanent WfJumpName row. Never runs unless `__label__` appears.
+BUSTER_WF_PRESERVE_END_COLD
+static void wf_jump_local_index_cold(WfEngine* eng)
+{
+    WfJumpFacts* const j = wf_jump_facts_cold(eng);
+    if (!j->locals_indexed)
+    {
+        j->locals_indexed = true;
+        j->local_count = 0u;
+        if (j->names == NULL)
+        {
+            j->names = (WfJumpNames*)wf_slab_alloc(&eng->slab, sizeof(WfJumpNames), 64u);
+        }
+        if (j->locals == NULL)
+        {
+            j->locals = (WfJumpLocal*)wf_slab_alloc(&eng->slab, BUSTER_WF_MAX_LOCAL_LABELS * sizeof(WfJumpLocal), 64u);
+        }
+        const uint8_t* const kinds = eng->tile->kind;
+        const uint32_t* const datas = eng->tile->data;
+        const uint32_t end = j->end;
+        if (j->names == NULL || j->locals == NULL || end > BUSTER_WF_TILE_MAX)
+        {
+            wf_fail_cold(eng, "local label table capacity exceeded");
+        }
+        else if (j->start < end && kinds[j->start] == WF_TOK_LBRACE)
+        {
+            WfLabelScan scan = {
+                .next = j->start,
+                .end = end,
+                .start = true,
+            };
+            uint32_t open_stack[257];
+            uint32_t first_stack[257];
+            open_stack[0] = j->start;
+            first_stack[0] = 0u;
+            bool cap_exceeded = false;
+            while (scan.next < end && !cap_exceeded)
+            {
+                const uint32_t t = scan.next;
+                const uint8_t k = kinds[t];
+                const uint8_t prev = t > 0u ? kinds[t - 1u] : WF_TOK_EOF;
+                const bool colon = t + 1u < end && kinds[t + 1u] == WF_TOK_COLON;
+                const bool at_start = scan.start;
+                const bool in_case = scan.in_case && scan.brace == scan.case_brace && scan.paren == scan.case_paren;
+                scan.start = false;
+                scan.next = t + 1u;
+                if (at_start && colon && (k == WF_TOK_IDENT || k == WF_TOK_KW_DEFAULT))
+                {
+                    scan.start = true;
+                    scan.next = t + 2u;
+                }
+                else if (at_start && k == WF_TOK_KW_CASE)
+                {
+                    scan.in_case = true;
+                    scan.case_brace = scan.brace;
+                    scan.case_paren = scan.paren;
+                    scan.case_question = 0u;
+                }
+                else if (in_case && k == WF_TOK_QUESTION)
+                {
+                    scan.case_question += 1u;
+                }
+                else if (in_case && k == WF_TOK_COLON)
+                {
+                    scan.in_case = scan.case_question > 0u;
+                    scan.start = !scan.in_case;
+                    scan.case_question -= scan.in_case ? 1u : 0u;
+                }
+                else if (k == WF_TOK_LBRACE)
+                {
+                    const bool block = at_start || prev == WF_TOK_LPAREN;
+                    scan.brace += 1u;
+                    if (scan.brace <= 256u)
+                    {
+                        wf_depth_bit_set(scan.block, scan.brace, block);
+                        open_stack[scan.brace] = t;
+                        first_stack[scan.brace] = j->local_count;
+                    }
+                    scan.start = block;
+                    if (block && scan.brace <= 256u)
+                    {
+                        uint32_t q = t + 1u;
+                        while (q < end && kinds[q] == WF_TOK_KW_LABEL && !cap_exceeded)
+                        {
+                            q += 1u;
+                            while (q < end && kinds[q] != WF_TOK_SEMI && kinds[q] != WF_TOK_RBRACE && !cap_exceeded)
+                            {
+                                if (kinds[q] == WF_TOK_IDENT)
+                                {
+                                    const uint32_t id = datas[q];
+                                    const uint32_t blk_first = first_stack[scan.brace];
+                                    bool dup = false;
+                                    for (uint32_t d = blk_first; d < j->local_count; d += 1u)
+                                    {
+                                        dup = dup || j->locals[d].ident_id == id;
+                                    }
+                                    if (!dup)
+                                    {
+                                        if (j->local_count < BUSTER_WF_MAX_LOCAL_LABELS && j->used < BUSTER_WF_MAX_IDENTS)
+                                        {
+                                            const uint32_t row = j->used++;
+                                            j->names->rows[row] = (WfJumpName){ .id = id | BUSTER_WF_JUMP_LOCAL_BIT };
+                                            j->locals[j->local_count++] = (WfJumpLocal){
+                                                .ident_id = id,
+                                                .blk_start = t,
+                                                .blk_end = end,
+                                                .row_idx = row,
+                                            };
+                                        }
+                                        else
+                                        {
+                                            cap_exceeded = true;
+                                        }
+                                    }
+                                    q += 1u;
+                                    if (q < end && kinds[q] == WF_TOK_COMMA)
+                                    {
+                                        q += 1u;
+                                    }
+                                    else
+                                    {
+                                        break;
+                                    }
+                                }
+                                else
+                                {
+                                    break;
+                                }
+                            }
+                            if (q < end && kinds[q] == WF_TOK_SEMI)
+                            {
+                                q += 1u;
+                            }
+                            else
+                            {
+                                break;
+                            }
+                        }
+                        scan.next = q;
+                    }
+                }
+                else if (k == WF_TOK_RBRACE)
+                {
+                    if (scan.brace <= 256u)
+                    {
+                        for (uint32_t d = first_stack[scan.brace];
+                             d < j->local_count && j->locals[d].blk_start == open_stack[scan.brace]; d += 1u)
+                        {
+                            j->locals[d].blk_end = t;
+                        }
+                        scan.start = wf_depth_bit(scan.block, scan.brace);
+                    }
+                    scan.brace -= scan.brace != 0u ? 1u : 0u;
+                }
+                else if (k == WF_TOK_LPAREN)
+                {
+                    scan.paren += 1u;
+                    if (scan.paren <= 256u)
+                    {
+                        wf_depth_bit_set(
+                            scan.header, scan.paren,
+                            prev == WF_TOK_KW_IF || prev == WF_TOK_KW_WHILE || prev == WF_TOK_KW_FOR || prev == WF_TOK_KW_SWITCH);
+                        wf_depth_bit_set(scan.attribute, scan.paren, at_start && prev == WF_TOK_KW_ATTRIBUTE);
+                    }
+                }
+                else if (k == WF_TOK_RPAREN)
+                {
+                    if (scan.paren <= 256u)
+                    {
+                        scan.start = wf_depth_bit(scan.header, scan.paren) || wf_depth_bit(scan.attribute, scan.paren);
+                    }
+                    scan.paren -= scan.paren != 0u ? 1u : 0u;
+                }
+                else
+                {
+                    scan.start = (k == WF_TOK_SEMI && scan.brace <= 256u && wf_depth_bit(scan.block, scan.brace)) ||
+                                 k == WF_TOK_KW_ELSE || k == WF_TOK_KW_DO ||
+                                 (at_start && (k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_PRAGMA_PACK));
+                }
+            }
+            if (cap_exceeded)
+            {
+                wf_fail_cold(eng, "local label table capacity exceeded");
+            }
+        }
+    }
+}
+
+// Resolves label name ID at token position POS to its innermost enclosing `__label__` declaration,
+// or to the function-scope label if no enclosing block declares ID.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static WfJumpName* wf_jump_resolve_cold(WfEngine* eng, uint32_t id, uint32_t pos)
+{
+    WfJumpFacts* const j = wf_jump_facts_cold(eng);
+    WfJumpName* name = NULL;
+    if (BUSTER_UNLIKELY(j->local_count != 0u))
+    {
+        for (uint32_t i = j->local_count; i != 0u && name == NULL; i -= 1u)
+        {
+            const WfJumpLocal* const loc = &j->locals[i - 1u];
+            if (loc->ident_id == id && loc->blk_start < pos && pos < loc->blk_end)
+            {
+                name = &j->names->rows[loc->row_idx];
+            }
+        }
+    }
+    if (name == NULL)
+    {
+        name = wf_jump_name_cold(eng, id);
+    }
+    return name;
+}
+
+// Whether jump-fact row ROW can be reached by a computed goto at GOTO_POS:
+// function-scope rows are always reachable; block-local rows are reachable only if their declaring block encloses GOTO_POS.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static bool wf_jump_row_reachable_cold(const WfEngine* eng, uint32_t row, uint32_t goto_pos)
+{
+    const WfJumpFacts* const j = &eng->jumps;
+    bool reachable = true;
+    if (j->names != NULL && row < j->used && (j->names->rows[row].id & BUSTER_WF_JUMP_LOCAL_BIT) != 0u)
+    {
+        reachable = false;
+        for (uint32_t i = 0u; i < j->local_count && !reachable; i += 1u)
+        {
+            const WfJumpLocal* const loc = &j->locals[i];
+            if (loc->row_idx == row)
+            {
+                reachable = loc->blk_start < goto_pos && goto_pos < loc->blk_end;
+            }
+        }
+    }
+    return reachable;
+}
+
+// Whether a label placed at TARGET_POS can be reached by a computed goto at GOTO_POS: its address must be taken,
+// and if it is a block-local label, its declaring block must enclose GOTO_POS.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static bool wf_jump_target_reachable_cold(WfEngine* eng, uint32_t target_pos, uint32_t goto_pos)
+{
+    const uint32_t id = eng->tile->data[target_pos];
+    const WfJumpName* const name = wf_jump_resolve_cold(eng, id, target_pos);
+    return name->address != 0u && wf_jump_row_reachable_cold(eng, wf_jump_row_idx(eng, name), goto_pos);
 }
 
 // A token in the body is never zero. Record the first and last direct origin of each name, the last possible
@@ -125,14 +406,22 @@ static WfJumpFacts* wf_jump_origins_cold(WfEngine* eng)
                                    _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_DEFAULT));
             j->cases |= cases != 0u;
             uint64_t hits = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_GOTO)) |
-                            _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_LAND));
+                            _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_LAND)) |
+                            _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_LABEL));
             while (hits != 0u)
             {
                 BUSTER_WF_JUMP_COUNT(eng, jump_origins, 1u);
                 const uint32_t at = i + (uint32_t)_tzcnt_u64(hits);
-                if (at + 1u < end && kinds[at + 1u] == WF_TOK_IDENT)
+                if (kinds[at] == WF_TOK_KW_LABEL)
                 {
-                    WfJumpName* const name = wf_jump_name_cold(eng, datas[at + 1u]);
+                    if (!j->locals_indexed)
+                    {
+                        wf_jump_local_index_cold(eng);
+                    }
+                }
+                else if (at + 1u < end && kinds[at + 1u] == WF_TOK_IDENT)
+                {
+                    WfJumpName* const name = wf_jump_resolve_cold(eng, datas[at + 1u], at + 1u);
                     if (kinds[at] == WF_TOK_KW_GOTO)
                     {
                         j->first = j->first == UINT32_MAX ? at : j->first;
@@ -184,7 +473,8 @@ static void wf_jump_duplicates_cold(WfEngine* eng, WfJumpTarget* targets, uint32
     uint32_t tail = n;
     for (uint32_t i = 0u; i < n; i += 1u)
     {
-        WfJumpName* const name = wf_jump_name_cold(eng, datas[targets[i].pos]);
+        const uint32_t t = targets[i].pos;
+        WfJumpName* const name = wf_jump_resolve_cold(eng, datas[t], t);
         if (name->definitions > 1u && name->label < n)
         {
             tail += name->definitions;
@@ -194,7 +484,7 @@ static void wf_jump_duplicates_cold(WfEngine* eng, WfJumpTarget* targets, uint32
     for (uint32_t i = n; i != 0u; i -= 1u)
     {
         const uint32_t t = targets[i - 1u].pos;
-        WfJumpName* const name = wf_jump_name_cold(eng, datas[t]);
+        WfJumpName* const name = wf_jump_resolve_cold(eng, datas[t], t);
         if (name->definitions > 1u)
         {
             name->label -= 1u;
@@ -236,7 +526,7 @@ static WfJumpFacts* wf_jump_labels_cold(WfEngine* eng)
             bool duplicates = false;
             for (uint32_t t = wf_next_label_cold(kinds, &scan); t < end; t = wf_next_label_cold(kinds, &scan))
             {
-                WfJumpName* const name = wf_jump_name_cold(eng, datas[t]);
+                WfJumpName* const name = wf_jump_resolve_cold(eng, datas[t], t);
                 if (name->definitions == 0u)
                 {
                     name->label = n;
@@ -300,7 +590,8 @@ static bool wf_jump_enters_cold(WfEngine* eng, uint32_t pos, uint32_t end)
         const uint32_t* const datas = eng->tile->data;
         for (uint32_t i = 0u; i < n; i += 1u)
         {
-            const WfJumpName* const name = wf_jump_name_cold(eng, datas[targets[i].pos]);
+            const uint32_t t = targets[i].pos;
+            const WfJumpName* const name = wf_jump_resolve_cold(eng, datas[t], t);
             targets[n + i].first = name->first == 0u ? UINT32_MAX : name->first;
             targets[n + i].last = name->last;
         }

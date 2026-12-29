@@ -30,6 +30,9 @@ int sg_cleanup_names(int n);
 int sg_names(int n);
 int sg_cleanup(int n);
 int sg_returns(int n);
+int sg_local_dispatch(int n);
+int sg_local_shadow(int n);
+int sg_local_static_addr(int n);
 
 int sg_data[4] = {3, 1, 4, 1};
 long double sg_long_double = 2;
@@ -97,6 +100,9 @@ int main(void)
         {"sg_names", sg_names},
         {"sg_cleanup", sg_cleanup},
         {"sg_returns", sg_returns},
+        {"sg_local_dispatch", sg_local_dispatch},
+        {"sg_local_shadow", sg_local_shadow},
+        {"sg_local_static_addr", sg_local_static_addr},
     };
     for (unsigned k = 0; k < sizeof(loops) / sizeof(loops[0]); k += 1)
     {

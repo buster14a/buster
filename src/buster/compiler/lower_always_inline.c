@@ -358,7 +358,12 @@ static uint32_t wf_ai_read_kinds(const WfEngine* eng, WfAlwaysInlineFn* f, uint3
         const uint64_t live = _bzhi_u64(~UINT64_C(0), end - i < 64u ? end - i : 64u);
         const __m512i k = _mm512_loadu_si512((const void*)(kinds + i));
         const __m512i c = _mm512_permutex2var_epi8(class_lo, k, class_hi);
+#if BUSTER_WF_CXX
         const uint64_t high = _mm512_mask_cmpgt_epu8_mask(live, k, _mm512_set1_epi8((char)WF_TOK_KW_LAST));
+#else
+        _Static_assert(WF_TOK_KW_LABEL == WF_TOK_KW_LAST, "always_inline refuses __label__ and every token above keywords");
+        const uint64_t high = _mm512_mask_cmpge_epu8_mask(live, k, _mm512_set1_epi8((char)WF_TOK_KW_LABEL));
+#endif
         const uint64_t known = live & ~(uint64_t)_mm512_movepi8_mask(k);
         const uint64_t value_end = _mm512_mask_test_epi8_mask(known, c, _mm512_set1_epi8((char)WF_AIC_VALUE_END));
         const uint64_t amp = _mm512_mask_test_epi8_mask(known, c, _mm512_set1_epi8(WF_AIC_AMP)) & ~((value_end << 1) | value_before);

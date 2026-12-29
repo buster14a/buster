@@ -131,9 +131,9 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             if (BUSTER_UNLIKELY(k1 == WF_TOK_COLON))
             {
 #if BUSTER_WF_WALK_IR
-                wf_sink_handle_label(sink, datas[p], ctrl_st);
+                wf_sink_handle_label(sink, datas[p], p, ctrl_st);
 #else
-                const uint32_t glbl = wf_place_goto_label_cold(eng, datas[p]);
+                const uint32_t glbl = wf_place_goto_label_cold(eng, datas[p], p);
                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)glbl));
 #endif
                 p += 2u;

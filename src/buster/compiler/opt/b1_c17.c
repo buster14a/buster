@@ -1218,7 +1218,8 @@ static void wf_b1d_label_relocs(WfB1FnCtx* fc, uint32_t first, uint32_t first_re
             WfObjReloc* const r = &eng->data_relocs[f.data_reloc_idx];
             if (blocks[j] == UINT32_MAX)
             {
-                blocks[j] = wf_b1_get_label_bb(fc, eng->goto_labels[j].ident_id, true);
+                WfJumpName* const name = wf_jump_name_by_slot_cold(eng, eng->goto_labels[j].jump_slot, eng->goto_labels[j].ident_id);
+                blocks[j] = wf_b1_label_bb(fc, eng->goto_labels[j].ident_id, name, true);
             }
             r->sym_idx = BUSTER_WF_IR_SYM_NONE;
             r->addend = (int32_t)blocks[j];
@@ -1230,7 +1231,8 @@ static void wf_b1d_label_relocs(WfB1FnCtx* fc, uint32_t first, uint32_t first_re
     {
         if (blocks[j] == UINT32_MAX)
         {
-            (void)wf_b1_get_label_bb(fc, eng->goto_labels[j].ident_id, false);
+            WfJumpName* const name = wf_jump_name_by_slot_cold(eng, eng->goto_labels[j].jump_slot, eng->goto_labels[j].ident_id);
+            (void)wf_b1_label_bb(fc, eng->goto_labels[j].ident_id, name, false);
         }
     }
 }

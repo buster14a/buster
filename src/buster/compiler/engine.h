@@ -423,6 +423,8 @@ enum WfTokKind
     WF_TOK_KW_BUILTIN_SIGNBIT = 144,
     WF_TOK_KW_BUILTIN_SIGNBITF = 145,
     WF_TOK_KW_BUILTIN_SIGNBITL = 146,
+    // GNU block-local label declaration keyword (#6779), in the keyword range so preprocessing treats it as an identifier.
+    WF_TOK_KW_LABEL = 147,
 #if BUSTER_WF_CXX
     // C++'s keywords have the kinds of compiler/cxx/token.h, from the same first one on; C's names above mean nothing
     // there.
@@ -441,20 +443,20 @@ enum WfTokKind
     WF_TOK_PP_VA_OPT_OPEN,
     WF_TOK_PP_VA_OPT_CLOSE,
 #else
-    WF_TOK_KW_LAST = 146,
-    WF_TOK_MACRO_IDENT = 147,
-    WF_TOK_PP_PARAM = 148,
-    WF_TOK_PP_PASTE = 149,
-    WF_TOK_PP_STR = 150,
-    WF_TOK_PP_PLACEMARKER = 151,
-    WF_TOK_PP_EMPTY = 152,
-    WF_TOK_PP_NUMBER = 153,
-    WF_TOK_PRAGMA_PACK = 154,
-    WF_TOK_RAW_BYTES = 155,
-    WF_TOK_PRAGMA_OP = 156, // the _Pragma operator, a built-in macro's expansion until wf_pp_pragma_ops_cold (#5303)
-    WF_TOK_STRAY = 157, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450), or the quote of a string its line leaves open (#5894)
-    WF_TOK_PP_VA_OPT_OPEN = 158, // __VA_OPT__ opening marker in a stored macro body (#5599)
-    WF_TOK_PP_VA_OPT_CLOSE = 159, // __VA_OPT__ closing marker in a stored macro body (#5599)
+    WF_TOK_KW_LAST = 147,
+    WF_TOK_MACRO_IDENT = 148,
+    WF_TOK_PP_PARAM = 149,
+    WF_TOK_PP_PASTE = 150,
+    WF_TOK_PP_STR = 151,
+    WF_TOK_PP_PLACEMARKER = 152,
+    WF_TOK_PP_EMPTY = 153,
+    WF_TOK_PP_NUMBER = 154,
+    WF_TOK_PRAGMA_PACK = 155,
+    WF_TOK_RAW_BYTES = 156,
+    WF_TOK_PRAGMA_OP = 157, // the _Pragma operator, a built-in macro's expansion until wf_pp_pragma_ops_cold (#5303)
+    WF_TOK_STRAY = 158, // a stray '@', '`', '\\' or non-ASCII byte carried through macro arguments until it survives or is discarded/stringized (#5450), or the quote of a string its line leaves open (#5894)
+    WF_TOK_PP_VA_OPT_OPEN = 159, // __VA_OPT__ opening marker in a stored macro body (#5599)
+    WF_TOK_PP_VA_OPT_CLOSE = 160, // __VA_OPT__ closing marker in a stored macro body (#5599)
 #endif
     WF_TOK_NUMBER_HEAD = 253, // a pp-number whose later pieces are still tokens, only inside wf_intern_tile (wf_number_tails_cold)
     WF_TOK_HASH = 254,
@@ -2580,6 +2582,7 @@ struct WfGotoLabel
 {
     uint32_t ident_id;
     uint32_t label_id; // with BUSTER_WF_GOTO_LABEL_PLACED once a labeled statement places it
+    uint32_t jump_slot; // row index in eng->jumps.names->rows distinguishing block-local label scopes (#6779)
 };
 #define BUSTER_WF_GOTO_LABEL_PLACED UINT32_C(0x80000000)
 
@@ -2745,6 +2748,16 @@ struct WfJumpExpr
     bool placed;
 };
 
+// A block-head GNU `__label__` declaration's lexical block span and jump-fact row (#6779).
+typedef struct WfJumpLocal WfJumpLocal;
+struct WfJumpLocal
+{
+    uint32_t ident_id;
+    uint32_t blk_start;
+    uint32_t blk_end;
+    uint32_t row_idx;
+};
+
 typedef struct WfJumpFacts WfJumpFacts;
 struct WfJumpFacts
 {
@@ -2752,9 +2765,11 @@ struct WfJumpFacts
     uint32_t end;
     bool current;
     uint8_t reading;
+    bool locals_indexed;
     WfJumpNames* names;
     WfJumpName unavailable;
     uint32_t used;
+    uint32_t local_count;
     uint32_t back;
     uint32_t computed;
     uint32_t first;
@@ -2770,6 +2785,7 @@ struct WfJumpFacts
     uint32_t last_addressed;
     WfJumpTarget* targets;
     WfJumpScope* scopes;
+    WfJumpLocal* locals;
     WfJumpExpr expr;
 #if BUSTER_WF_OPT
     const uint8_t* stored;

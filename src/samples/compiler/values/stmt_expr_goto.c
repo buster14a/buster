@@ -236,3 +236,100 @@ int sg_returns(int n)
     }
     return sum;
 }
+
+// GNU block-local labels (__label__, #6779): statement-expression computed goto, nested shadowing, disjoint blocks,
+// repeated direct-goto macros, and static local label-address tables across sibling blocks.
+int sg_local_dispatch(int n)
+{
+    int sum = 0;
+    for (int i = 0; i < n; i += 1)
+    {
+        sum += sg_id(1) + ({
+            __label__ zero, one, done;
+            int res;
+            void* targets[2] = { &&zero, &&one };
+            goto *targets[i & 1];
+        zero:
+            res = 11;
+            goto done;
+        one:
+            res = 29;
+            goto done;
+        done:
+            res;
+        });
+        sum = sg_turn(sum % 10000);
+    }
+    return sum;
+}
+
+#define SG_LOCAL_STEP(x) ({ \
+    __label__ out; \
+    int v = (x); \
+    if ((v & 1) != 0) goto out; \
+    v += 7; \
+out: \
+    v; \
+})
+
+int sg_local_shadow(int n)
+{
+    int sum = 0;
+    for (int i = 0; i < n; i += 1)
+    {
+        int acc = SG_LOCAL_STEP(i) + SG_LOCAL_STEP(i + 1);
+        if (i % 5 == 0) goto here;
+        {
+            __label__ here;
+            acc += 1;
+            if (i % 5 == 1) goto here;
+            {
+                __label__ here;
+                acc += 10;
+                if (i % 5 == 2) goto here;
+                acc += 100;
+            here:
+                acc += 2;
+            }
+        here:
+            acc += 3;
+        }
+        {
+            __label__ here;
+            goto here;
+            acc += 999;
+        here:
+            acc += 4;
+        }
+    here:
+        sum = sg_turn((sum + acc) % 10000);
+    }
+    return sum;
+}
+
+int sg_local_static_addr(int n)
+{
+    int sum = 0;
+    for (int i = 0; i < n; i += 1)
+    {
+        int acc = 0;
+        {
+            __label__ L;
+            static void* t1[] = { &&L };
+            if ((i & 1) == 0) goto *t1[0];
+            acc += 1;
+        L:
+            acc += 10;
+        }
+        {
+            __label__ L;
+            static void* t2[] = { &&L };
+            if ((i & 2) == 0) goto *t2[0];
+            acc += 100;
+        L:
+            acc += 1000;
+        }
+        sum = sg_turn((sum + acc) % 10000);
+    }
+    return sum;
+}

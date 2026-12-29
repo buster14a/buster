@@ -4235,7 +4235,7 @@ static bool wf_tokens_have_effect_cold(const uint8_t* kinds, uint32_t s, uint32_
         const uint8_t before = p > s ? kinds[p - 1u] : (uint8_t)WF_TOK_EOF;
         result = k == WF_TOK_INC || k == WF_TOK_DEC || (k >= WF_TOK_ASSIGN && k <= WF_TOK_SHR_ASSIGN) ||
                  (k == WF_TOK_LPAREN && (before == WF_TOK_IDENT || before == WF_TOK_RPAREN || before == WF_TOK_RBRACKET ||
-                                         (before >= WF_TOK_KW_BUILTIN_VA_START && before <= WF_TOK_KW_LAST))) ||
+                                         (before >= WF_TOK_KW_BUILTIN_VA_START && before <= WF_TOK_KW_BUILTIN_SIGNBITL))) ||
                  (k == WF_TOK_LBRACE && before == WF_TOK_LPAREN);
     }
     return result;

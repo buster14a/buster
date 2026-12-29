@@ -1441,12 +1441,12 @@ static WfCeVal wf_ce_name_cold(WfEngine* eng, WfCe* c, uint32_t id)
 
 // The address of the label `id`, `&&id`, which only a function has (#5857).
 BUSTER_WF_COLD
-static WfCeVal wf_ce_label_cold(WfEngine* eng, WfCe* c, uint32_t id)
+static WfCeVal wf_ce_label_cold(WfEngine* eng, WfCe* c, uint32_t id, uint32_t pos)
 {
     WfCeVal r = wf_ce_value(wf_const_truth_value(false));
     if (eng->local_scope_depth != 0u)
     {
-        r.c = wf_const_object(wf_get_goto_label_cold(eng, id), WF_BASE_LABEL, 0, wf_type_of_word(wf_ty_ptr(wf_ty_void(), 0u)));
+        r.c = wf_const_object(wf_get_goto_label_cold(eng, id, pos), WF_BASE_LABEL, 0, wf_type_of_word(wf_ty_ptr(wf_ty_void(), 0u)));
     }
     else
     {
@@ -1959,7 +1959,7 @@ static const WfCeBuiltinRow* wf_ce_builtin_at_cold(const WfEngine* eng, uint32_t
     const uint8_t k = eng->tile->kind[p];
     const uint32_t id = eng->tile->data[p];
     const WfCeBuiltinRow* row = NULL;
-    if (k >= WF_TOK_KW_BUILTIN_VA_START && k <= WF_TOK_KW_LAST)
+    if (k >= WF_TOK_KW_BUILTIN_VA_START && k <= WF_TOK_KW_BUILTIN_SIGNBITL)
     {
         row = wf_ce_keyword_builtin(k);
     }
@@ -2206,7 +2206,7 @@ static WfCeVal wf_ce_primary_cold(WfEngine* eng, WfCe* c)
     }
     else if (k == WF_TOK_LAND && p + 1u < c->limit && kinds[p + 1u] == WF_TOK_IDENT)
     {
-        x = wf_ce_label_cold(eng, c, datas[p + 1u]);
+        x = wf_ce_label_cold(eng, c, datas[p + 1u], p + 1u);
         c->p += 2u;
     }
     else if (k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF)
@@ -2222,7 +2222,7 @@ static WfCeVal wf_ce_primary_cold(WfEngine* eng, WfCe* c)
     {
         x = wf_ce_string_cold(eng, c);
     }
-    else if (k >= WF_TOK_KW_BUILTIN_VA_START && k <= WF_TOK_KW_LAST && call)
+    else if (k >= WF_TOK_KW_BUILTIN_VA_START && k <= WF_TOK_KW_BUILTIN_SIGNBITL && call)
     {
         c->p = wf_group_end(kinds, p + 1u, c->limit);
         x = wf_ce_opaque_cold(eng, p, c->p, WF_REASON_CALL);
@@ -3183,7 +3183,7 @@ static bool wf_eval_global_scalar_cold(
     }
     else if (lone && land)
     {
-        r = wf_ce_label_cold(eng, &c, datas[q]);
+        r = wf_ce_label_cold(eng, &c, datas[q], q);
         c.p = q + 1u;
     }
     else if (lone)
