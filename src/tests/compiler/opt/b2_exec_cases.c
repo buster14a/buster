@@ -2350,7 +2350,11 @@ static void b2x_gen_agg_direct(B2xGen* g)
     // 6. Unpack cache, fallback, consecutive-call, 64/65-param cutoff, and RA pref overflow exec controls (#6523).
     b2x_put(g, "fn @h_dir_mk_is(i64, f64) -> agg 16 [auto] {\nbb0:\n"
                "  %%0:i64 = param 0\n  %%1:f64 = param 1\n"
-               "  %%2:agg = agg.make2 %%0, %%1 size 16\n  ret %%2 abi 8\n}\n");
+               "  %%2:agg = agg.make2 %%0, %%1 size 16\n  ret %%2 abi 8\n}\n"
+               "fn @h_dir_mix(agg 16) -> agg 16 [auto] {\nbb0:\n"
+               "  %%0:agg = param 0 size 16 abi 5\n  %%1:i64 = agg.get %%0, 0\n  %%2:i64 = agg.get %%0, 8\n"
+               "  %%3:i64 = iconst 3\n  %%4:i64 = mul %%1, %%3\n  %%5:i64 = sub %%4, %%2\n"
+               "  %%6:i64 = xor %%1, %%2\n  %%7:agg = agg.make2 %%5, %%6 size 16\n  ret %%7 abi 5\n}\n");
     b2x_def(g, B2X_ANY, "agg_unpack_dead_dup_live", "i64, i64, f64", "i64",
             // Call 1: dead intervening rows between call and getters -> unpacks via slow loop.
             "  %3:agg = agg.make2 %0, %1 size 16\n"
@@ -2359,9 +2363,9 @@ static void b2x_gen_agg_direct(B2xGen* g)
             "  %6:i64 = agg.get %4, 0\n"
             "  %7:i64 = xor %0, %1\n"
             "  %8:i64 = agg.get %4, 8\n"
-            // Call 2: duplicate offset getters -> frame fallback.
+            // Call 2: duplicate offset getters -> frame fallback (both input regs affect offset 0 non-commutatively).
             "  %9:agg = agg.make2 %6, %8 size 16\n"
-            "  %10:agg = call @h_dir_swap(%9) abi 16:5, 16:5\n"
+            "  %10:agg = call @h_dir_mix(%9) abi 16:5, 16:5\n"
             "  %11:i64 = agg.get %10, 0\n"
             "  %12:i64 = agg.get %10, 0\n"
             // Call 3: live intervening op between call and getters -> frame fallback, then Call 4 unpacked INT_SSE!
@@ -2373,7 +2377,7 @@ static void b2x_gen_agg_direct(B2xGen* g)
             "  %18:i64 = agg.get %17, 0\n"
             "  %19:f64 = agg.get %17, 8\n"
             "  %20:i64 = bitcast %19\n"
-            "  %21:i64 = add %15, %16\n"
+            "  %21:i64 = sub %15, %16\n"
             "  %22:i64 = xor %21, %18\n"
             "  %23:i64 = add %22, %20\n"
             "  ret %23\n",
@@ -2392,6 +2396,8 @@ static void b2x_gen_agg_direct(B2xGen* g)
             "  ret %8\n",
             BUSTER_B2X_ARGS(""));
     // 64-param (unpacked) and 65-param (frame fallback) callees executed end-to-end against the IR interpreter.
+    // All six GPR argument registers (param 0 parts in rdi/rsi plus scalar params 1..4 in rdx/rcx/r8/r9) fold
+    // non-commutatively into the result so --every-fault observes every argument-register mutation.
     for (uint32_t nparams = 64u; nparams <= 65u; nparams += 1u)
     {
         const uint32_t last = nparams - 1u;
@@ -2411,27 +2417,45 @@ static void b2x_gen_agg_direct(B2xGen* g)
                 "  %%%u:i64 = agg.get %%0, 8\n"
                 "  %%%u:i64 = agg.get %%%u, 0\n"
                 "  %%%u:i64 = agg.get %%%u, 8\n"
-                "  %%%u:i64 = add %%%u, %%%u\n"
+                "  %%%u:i64 = iconst 3\n"
+                "  %%%u:i64 = mul %%%u, %%%u\n"
+                "  %%%u:i64 = sub %%%u, %%%u\n"
+                "  %%%u:i64 = mul %%%u, %%%u\n"
                 "  %%%u:i64 = xor %%%u, %%%u\n"
+                "  %%%u:i64 = mul %%%u, %%%u\n"
                 "  %%%u:i64 = add %%%u, %%%u\n"
+                "  %%%u:i64 = mul %%%u, %%%u\n"
                 "  %%%u:i64 = xor %%%u, %%1\n"
+                "  %%%u:i64 = mul %%%u, %%%u\n"
+                "  %%%u:i64 = sub %%%u, %%2\n"
+                "  %%%u:i64 = mul %%%u, %%%u\n"
+                "  %%%u:i64 = xor %%%u, %%3\n"
+                "  %%%u:i64 = mul %%%u, %%%u\n"
+                "  %%%u:i64 = add %%%u, %%4\n"
                 "  ret %%%u\n}\n",
-                last, last, nparams, nparams + 1u, nparams + 2u, last, nparams + 3u, last, nparams + 4u, nparams,
-                nparams + 1u, nparams + 5u, nparams + 4u, nparams + 2u, nparams + 6u, nparams + 5u, nparams + 3u,
-                nparams + 7u, nparams + 6u, nparams + 7u);
+                last, last, nparams, nparams + 1u, nparams + 2u, last, nparams + 3u, last, nparams + 4u,
+                nparams + 5u, nparams, nparams + 4u, nparams + 6u, nparams + 5u, nparams + 1u,
+                nparams + 7u, nparams + 6u, nparams + 4u, nparams + 8u, nparams + 7u, nparams + 2u,
+                nparams + 9u, nparams + 8u, nparams + 4u, nparams + 10u, nparams + 9u, nparams + 3u,
+                nparams + 11u, nparams + 10u, nparams + 4u, nparams + 12u, nparams + 11u,
+                nparams + 13u, nparams + 12u, nparams + 4u, nparams + 14u, nparams + 13u,
+                nparams + 15u, nparams + 14u, nparams + 4u, nparams + 16u, nparams + 15u,
+                nparams + 17u, nparams + 16u, nparams + 4u, nparams + 18u, nparams + 17u,
+                nparams + 18u);
     }
     b2x_def(g, B2X_FEW, "agg_unpack_param64_65", "i64, i64", "i64",
             "  %2:i64 = iconst 7\n  %3:i64 = add %0, %2\n  %4:i64 = xor %1, %2\n"
+            "  %7:i64 = sub %0, %1\n  %8:i64 = add %3, %4\n"
             "  %5:agg = agg.make2 %0, %1 size 16\n  %6:agg = agg.make2 %3, %4 size 16\n",
             BUSTER_B2X_ARGS(""));
     g->used -= 2u;
-    b2x_put(g, "  %%10:i64 = call @h_dir_p64(%%5");
-    for (uint32_t k = 1u; k < 63u; k += 1u)
+    b2x_put(g, "  %%10:i64 = call @h_dir_p64(%%5, %%3, %%4, %%7, %%8");
+    for (uint32_t k = 5u; k < 63u; k += 1u)
     {
         b2x_put(g, ", %%%u", k & 1u);
     }
-    b2x_put(g, ", %%6) abi 16:5, 16:5\n  %%11:i64 = call @h_dir_p65(%%6");
-    for (uint32_t k = 1u; k < 64u; k += 1u)
+    b2x_put(g, ", %%6) abi 16:5, 16:5\n  %%11:i64 = call @h_dir_p65(%%6, %%4, %%7, %%8, %%3");
+    for (uint32_t k = 5u; k < 64u; k += 1u)
     {
         b2x_put(g, ", %%%u", (k + 1u) & 1u);
     }
