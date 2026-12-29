@@ -964,7 +964,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     const bool compact_aux = is_medium || is_small;
     const uint32_t t1l_size = is_unity ? BUSTER_WF_T1L_UNITY_SIZE : (compact_aux ? 512u : BUSTER_WF_T1L_SIZE);
     const uint32_t l2_sets = compact_aux ? 512u : BUSTER_WF_L2_SETS;
-    const uint32_t memb_shift = compact_aux ? 10u : BUSTER_WF_MEMB_SHIFT;
+    const uint32_t memb_shift = compact_aux ? 10u : BUSTER_WF_MEMB_INITIAL_SHIFT;
     const uint32_t memb_sets = 1u << memb_shift;
     const uint32_t label_cap = compact_aux ? 4096u : BUSTER_WF_LABEL_OFF_CAP;
     const uint64_t t1l_bytes = (uint64_t)t1l_size * sizeof(WfT1LongEntry);
@@ -1192,7 +1192,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->memb_rshift = 32u - memb_shift;
         eng->memb_mask = memb_sets - 1u;
         eng->memb_used = 0u;
-        eng->memb_grow_limit = compact_aux ? (memb_sets * 3u) : UINT32_MAX;
+        eng->memb_grow_limit = memb_sets < BUSTER_WF_MEMB_SETS ? (memb_sets * 3u) : UINT32_MAX;
         eng->label_off_cap = label_cap;
         eng->memb_heap_raw = NULL;
         eng->memb_heap_sz = 0u;

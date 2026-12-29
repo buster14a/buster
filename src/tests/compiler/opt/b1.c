@@ -15,6 +15,7 @@
 #define BUSTER_WF_ENABLE_TRACE 0
 #define BUSTER_WF_OPT 1
 #define BUSTER_WF_IR_SINK 1
+#define BUSTER_WF_OPT_TEST_FIELDS 1
 
 #include <dirent.h>
 #include <limits.h>
@@ -831,9 +832,66 @@ static bool b1_remainder_one(const WfOptModule* mod)
     return ok;
 }
 
+// One more field than the original four-way index held (#6592). Fill a prefix in order and
+// another backwards. Reading the bytes through a copy keeps member accesses from building
+// the index for the designators and checks every store against its offset.
+static bool b1_record_source(char* src, size_t cap)
+{
+    size_t n = (size_t)snprintf(src, cap, "struct R {\n");
+    for (uint32_t i = 0u; i < 32768u && n < cap; i += 2u)
+    {
+        n += (size_t)snprintf(src + n, cap - n, "int f%u, f%u;\n", i, i + 1u);
+    }
+    if (n < cap)
+    {
+        n += (size_t)snprintf(src + n, cap - n, "int tail; };\nint main(void) { struct R r = {\n");
+    }
+    for (uint32_t i = 0u; i < 2048u && n < cap; i += 1u)
+    {
+        const uint32_t field = i < 1024u ? i : 1024u + (2047u - i);
+        n += (size_t)snprintf(src + n, cap - n, ".f%u = %u,\n", field, field + 1u);
+    }
+    if (n < cap)
+    {
+        n += (size_t)snprintf(src + n, cap - n,
+                              ".tail = 17 }; int a[32769];\n"
+                              "if (sizeof r != sizeof a) return 2;\n"
+                              "__builtin_memcpy(a, &r, sizeof a);\n"
+                              "for (int i = 0; i < 32768; ++i) if (a[i] != (i < 2048 ? i + 1 : 0)) return 1;\n"
+                              "return a[32768] != 17; }\n");
+    }
+    return n < cap;
+}
+
+static bool b1_record_fields(void)
+{
+    const WfStructInfo* const si = &b1_eng.structs[b1_eng.struct_count];
+    const bool indexed = (si->overlap_flags & BUSTER_WF_STRUCT_MEMBERS_INDEXED) != 0u;
+    uint32_t typed = 0u;
+    for (uint32_t fi = si->first_field; fi != 0u; fi = b1_eng.struct_fields[fi].next_field)
+    {
+        const uint32_t ty = wf_b1_field_opt_ty(&b1_opt, fi);
+        typed += ty != 0u && ty < b1_opt.type_count && b1_opt.types[ty].kind == WF_OPT_TY_INT;
+    }
+    const bool ok = typed == 32769u && indexed && wf_opt_field_steps == 0u;
+    if (!ok)
+    {
+        fprintf(stderr, "FAIL [record_fields]: %u typed fields, indexed=%d, %llu list advances past mismatches\n",
+                typed, indexed, (unsigned long long)wf_opt_field_steps);
+    }
+    return ok;
+}
+
 static bool b1_run_op_families(bool dump_ir)
 {
+    static char record[1u << 19];
     static const B1OpFamCase cases[] = {
+        {
+            "record_fields",
+            record,
+            0,
+            "",
+        },
         {
             // #5520. A remainder by one is 0 and its first operand still runs: b1_remainder_one looks for what is left. The low bytes
             // of 257 and 2^32 + 1 are one too.
@@ -1696,6 +1754,7 @@ static bool b1_run_op_families(bool dump_ir)
             "struct M { char k, w; short v; };\n"
             "struct H { int n; struct M m[2]; };\n"
             "struct A { int a; struct { int b, c; }; union { int d; char e; }; int f; };\n"
+            "struct B { int a; struct { int b, c; }; unsigned : 3; unsigned d : 5; int e, f; };\n"
             "static int sum(const void *p, int n) { const unsigned char *c = p; int r = 7; for (int i = 0; i < n; i += 1) r = (r * 31 + c[i]) % 65521; return r; }\n"
             "#define SHOW(x) printf(\"%d %d\\n\", (int)sizeof(x), sum(&x, sizeof(x)))\n"
             "int main(void) {\n"
@@ -1705,6 +1764,8 @@ static bool b1_run_op_families(bool dump_ir)
             "    struct M m[] = { [2].w = s, 2, 3, 4 }, n[] = { 1, [3] = 2, 3, [1].w = 4, 5, 6 };\n"
             "    struct H h[] = { 1, 2, 3, 4, 5, 6, 7, 8, { 9 } };\n"
             "    struct A a = { 1, { 2, s }, { 4 }, 5 }, b = { .c = 3, .d = 4, 6 };\n"
+            "    struct B z = { .f = 1, .b = 2, 3, .d = 17, .f = 5 };\n"
+            "    if (z.a || z.b != 2 || z.c != 3 || z.d != 17 || z.e || z.f != 5) return 1;\n"
             "    int cube[][2][2] = { 1, 2, 3, 4, s }, r[] = { [1 ... 3] = s, 4 }, back[] = { 1, 2, 3, [1] = s };\n"
             "    struct P reset[2] = { { 1, 2 }, { 3, 4 }, [0] = { .y = 5 } }, old = { y: 3, x: 4 };\n"
             "    char text[2][4] = { \"ab\", \"cde\" }, over[2] = { 1, 2 };\n"
@@ -1819,7 +1880,8 @@ static bool b1_run_op_families(bool dump_ir)
     WfOptModule mod;
     WfOptSsaBuilder ssa;
     WfOptIrArena vscratch;
-    if (!wf_opt_mod_init(&mod, UINT64_C(32) << 20) ||
+    if (!b1_record_source(record, sizeof(record)) ||
+        !wf_opt_mod_init(&mod, UINT64_C(32) << 20) ||
         !wf_opt_ssa_init(&ssa, UINT64_C(16) << 20) ||
         !wf_opt_ir_arena_init(&vscratch, UINT64_C(8) << 20))
     {
@@ -1834,6 +1896,7 @@ static bool b1_run_op_families(bool dump_ir)
         {
             const B1OpFamCase* const tc = &cases[ci];
             wf_opt_mod_reset(&mod);
+            wf_opt_field_steps = 0u;
             WfB1Stats st;
             memset(&st, 0, sizeof(st));
             if (!b1_compile_and_build_mem(tc->name, tc->src, &mod, &ssa, &st))
@@ -1879,6 +1942,11 @@ static bool b1_run_op_families(bool dump_ir)
                 continue;
             }
             if (strcmp(tc->name, "predicate_values") == 0 && !b1_predicate_values(&mod))
+            {
+                ok = false;
+                continue;
+            }
+            if (strcmp(tc->name, "record_fields") == 0 && !b1_record_fields())
             {
                 ok = false;
                 continue;
@@ -2273,6 +2341,7 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "builtin_relaxed", "int @(int* p) { return __atomic_fetch_add(p, 1, __ATOMIC_RELAXED); }", "atomic.rmw i32 relaxed", NULL },
     { "builtin_exchange", "int @(int* p) { return __atomic_exchange_n(p, 1, __ATOMIC_ACQ_REL); }", "atomic.rmw i32 acq_rel", NULL },
     { "member_of_body_read_twice", "int @(struct T* p) { return p->v + p->w; }", "load i32 volatile, load i32", NULL },
+    { "designate_body_read_twice", "void @(void) { struct T t = { .v = 7 }; }", "store i32 volatile", NULL },
     { "members_again", "int @(struct R* p) { return p->a + p->p + p->a + p->p; }", "load i32 volatile, load i32, load i32 volatile, load i32", NULL },
     { "members_of_object", "int @(void) { return r.a + r.p + r.a + r.p; }", "load i32 volatile, load i32, load i32 volatile, load i32", NULL },
     // A `?:` with a pointer arm points to a type with the qualifiers of both arms' (C17 6.5.15p6, #6148).

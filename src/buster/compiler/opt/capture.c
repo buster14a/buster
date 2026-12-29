@@ -4361,6 +4361,25 @@ static void wf_opt_record_typedef_struct_cold(WfEngine* eng, uint32_t tag_id, ui
     }
 }
 
+#if defined(BUSTER_WF_OPT_TEST_FIELDS)
+static uint64_t wf_opt_field_steps;
+#endif
+
+// The first physical field with this name at or after FI. A missing name here isn't a C diagnostic:
+// the optimizer's declarator reader can miss a member or read it differently from the layout reader.
+static inline uint32_t wf_opt_field_from(const WfEngine* eng, uint32_t fi, uint32_t name)
+{
+    const WfStructField* const fields = eng->struct_fields;
+    while (fi != 0u && fields[fi].field_id != name)
+    {
+#if defined(BUSTER_WF_OPT_TEST_FIELDS)
+        wf_opt_field_steps += 1u;
+#endif
+        fi = fields[fi].next_field;
+    }
+    return fi;
+}
+
 // Capture full WfOptFieldMeta for every field of struct/union `sid` when wf_parse_struct_body_cold finishes.
 static void wf_opt_record_struct_fields_cold(
     WfEngine* eng, uint32_t sid, bool is_union, bool is_packed, uint32_t attr_align,
@@ -4397,7 +4416,10 @@ static void wf_opt_record_struct_fields_cold(
         opt->struct_meta[sid].opt_ty = sty;
         opt->struct_meta[sid].tbaa_class = opt->types[sty].tbaa_class;
 
-        // Parse each `;`-terminated member declaration in [body_start .. body_end) and match to eng->fields[].
+        // Layout appends named fields in declaration order. Follow its links across nested definitions
+        // and skip any members flattened from anonymous records that have no declarator here.
+        const uint32_t first = eng->structs[sid].first_field;
+        uint32_t next = first;
         uint32_t p = body_start;
         while (p < body_end && kinds[p] != WF_TOK_RBRACE)
         {
@@ -4510,19 +4532,21 @@ static void wf_opt_record_struct_fields_cold(
                     wf_opt_parse_declarator_with_spec(eng, &sp, dcur, colon, &dp);
                     if (dp.ok && dp.name_id != 0u)
                     {
-                        for (uint32_t fi = eng->structs[sid].first_field; fi != 0u; fi = eng->struct_fields[fi].next_field)
+                        uint32_t fi = wf_opt_field_from(eng, next, dp.name_id);
+                        if (fi == 0u && next != first)
                         {
-                            if (eng->struct_fields[fi].field_id == dp.name_id && fi < opt->field_meta_cap)
-                            {
-                                wf_opt_touch_field(opt, fi);
-                                opt->field_meta[fi] = (WfOptFieldMeta){
-                                    .opt_ty = dp.full_ty,
-                                    .attr_flags = dp.attr.flags,
-                                    .align = dp.attr.align,
-                                    .pad0 = 0u,
-                                };
-                                break;
-                            }
+                            fi = wf_opt_field_from(eng, first, dp.name_id);
+                        }
+                        if (fi != 0u && fi < opt->field_meta_cap)
+                        {
+                            next = eng->struct_fields[fi].next_field;
+                            wf_opt_touch_field(opt, fi);
+                            opt->field_meta[fi] = (WfOptFieldMeta){
+                                .opt_ty = dp.full_ty,
+                                .attr_flags = dp.attr.flags,
+                                .align = dp.attr.align,
+                                .pad0 = 0u,
+                            };
                         }
                     }
                     dcur = dlim < semi ? dlim + 1u : semi;

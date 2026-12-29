@@ -210,10 +210,13 @@ __asm__(
 #define BUSTER_WF_BLOOM_WORDS 2048u
 #define BUSTER_WF_BLOOM_MASK ((BUSTER_WF_BLOOM_WORDS * 64u) - 1u)
 
-// 64 KB L2-resident direct-mapped struct-member cache (4096 * 16 B) + 512 KB 4-way L2 backing store (32,768 slots).
+// 64 KB direct-mapped member cache and a 4-way index, initially at most 512 KB. In the optimizer
+// a single initializer can name all 65,535 fields. Use the whole page wf_member_grow_cold maps
+// on growth so that even then the index is at most half full.
 #define BUSTER_WF_MEMB_L1_SHIFT 12u
 #define BUSTER_WF_MEMB_L1_SIZE (1u << BUSTER_WF_MEMB_L1_SHIFT)
-#define BUSTER_WF_MEMB_SHIFT 13u
+#define BUSTER_WF_MEMB_INITIAL_SHIFT 13u
+#define BUSTER_WF_MEMB_SHIFT (BUSTER_WF_OPT ? 15u : BUSTER_WF_MEMB_INITIAL_SHIFT)
 #define BUSTER_WF_MEMB_SETS (1u << BUSTER_WF_MEMB_SHIFT)
 #define BUSTER_WF_MEMB_MASK (BUSTER_WF_MEMB_SETS - 1u)
 
@@ -1637,7 +1640,7 @@ struct WfMemberCache
 } __attribute__((aligned(16)));
 _Static_assert(sizeof(WfMemberCache) == 16u, "WfMemberCache must be 16 bytes");
 
-// 512 KB 4-way flat global struct-member cache line (full_key = (sid<<19)|fid is unique; 1 SSE compare!).
+// 4-way flat global struct-member cache line (full_key = (sid<<19)|fid is unique; 1 SSE compare!).
 typedef struct WfMemberSet WfMemberSet;
 struct WfMemberSet
 {
@@ -1647,6 +1650,7 @@ struct WfMemberSet
     uint32_t field_idx[4];
 } __attribute__((aligned(64)));
 _Static_assert(sizeof(WfMemberSet) == 64u, "WfMemberSet must be one 64B cache line");
+_Static_assert(BUSTER_WF_MEMB_SETS * sizeof(WfMemberSet) <= BUSTER_WF_HUGE_PAGE, "the grown member index must fit its page");
 
 // Pre-packed 64-bit binding entry (indexed by ident_id; 8 bytes):
 //   bit 7 == 1 (BUSTER_WF_VAL_FAST_LOCAL): directly usable WfVal (local reg, local stack, or enum imm)!

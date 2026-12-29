@@ -5100,6 +5100,33 @@ static void wf_sink_init_whole(WfEngine* eng, const WfB1InitLevel* lv, uint32_t 
     eng->init_whole_hi = off + size > eng->init_whole_hi ? off + size : eng->init_whole_hi;
 }
 
+// The physical field named by a local designator. In declaration order the positional cursor already
+// names it. Otherwise use the same lazy member index (including its saturation fallback) as -O0.
+static uint32_t wf_sink_init_field(WfEngine* eng, const WfB1InitLevel* lv, uint32_t fid)
+{
+    uint32_t fi = 0u;
+    const uint32_t sid = lv->sid;
+    if (!lv->is_array && sid != 0u && sid <= eng->struct_count && fid != 0u)
+    {
+        const WfStructInfo* const si = &eng->structs[sid];
+        if ((si->overlap_flags & BUSTER_WF_STRUCT_HAS_UNION) != 0u)
+        {
+            // Also set when a second reading of the body appended another copy of its fields.
+            // The index can name the last copy, but initialization needs the first one.
+            fi = wf_opt_field_from(eng, si->first_field, fid);
+        }
+        else if (lv->next != 0u && eng->struct_fields[lv->next].field_id == fid)
+        {
+            fi = lv->next;
+        }
+        else if (si->first_field != 0u)
+        {
+            (void)wf_member_lookup_fi(eng, sid, fid, &fi);
+        }
+    }
+    return fi;
+}
+
 // The designators at *P_IO, into the levels from LV[0] on; returns the last one's level. *RANGE is how many elements the
 // last one names. ENTERED says whether values went into the member that LV[0] fills next.
 static uint32_t wf_sink_init_designators(WfB1FnCtx* fc, WfB1InitLevel* lv, uint32_t cap, bool entered, uint32_t* p_io, uint32_t limit, uint32_t* range)
@@ -5141,12 +5168,8 @@ static uint32_t wf_sink_init_designators(WfB1FnCtx* fc, WfB1InitLevel* lv, uint3
         }
         if (kinds[p] == WF_TOK_DOT || gnu)
         {
-            const uint32_t fid = p + 1u < limit ? datas[gnu ? p : p + 1u] : 0u;
-            uint32_t fi = lv[top].is_array || lv[top].sid == 0u ? 0u : eng->structs[lv[top].sid].first_field;
-            while (fi != 0u && eng->struct_fields[fi].field_id != fid)
-            {
-                fi = eng->struct_fields[fi].next_field;
-            }
+            const uint32_t fid = p + 1u < limit && (gnu || kinds[p + 1u] == WF_TOK_IDENT) ? datas[gnu ? p : p + 1u] : 0u;
+            const uint32_t fi = wf_sink_init_field(eng, &lv[top], fid);
             const bool overlap = fi != 0u && (eng->structs[lv[top].sid].overlap_flags & BUSTER_WF_STRUCT_HAS_UNION) != 0u;
             if (BUSTER_UNLIKELY(overlap) && wf_sink_init_union_switch(eng, &lv[top], fi))
             {
