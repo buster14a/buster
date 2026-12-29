@@ -1269,7 +1269,8 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
     {
         const uint32_t id = kinds[p] == WF_TOK_IDENT ? datas[p] : 0u;
         const bool member = p > init_s && (kinds[p - 1u] == WF_TOK_DOT || kinds[p - 1u] == WF_TOK_ARROW);
-        if (id != 0u && !member && id <= eng->ident_count && !wf_b1d_is_local_ident(mc, id) && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC)
+        if (id != 0u && !member && id <= eng->ident_count && !wf_b1d_is_local_ident(mc, id) && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC &&
+            !(eng->has_overloads && wf_bind_fn_is_overload(eng->binds[id])))
         {
             wf_b1_refer(fc->mc, id);
         }
@@ -1292,9 +1293,40 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
     eng->init_self_off = st->off;
     eng->init_self_local = true;
     const uint32_t own = eng->undo_count;
+    const uint32_t reloc_before = eng->data_reloc_count;
     uint32_t p = init_s;
     const uint32_t written = wf_init_global_mem_cold(eng, st->off, wty, &p, init_e);
     wf_expect(eng, p == init_e, p);
+    if (BUSTER_UNLIKELY(eng->has_overloads && eng->data_reloc_count > reloc_before))
+    {
+        for (uint32_t ri = reloc_before; ri < eng->data_reloc_count; ri += 1u)
+        {
+            const uint32_t sidx = eng->data_relocs[ri].sym_idx;
+            if (sidx != 0u && sidx < eng->sym_count)
+            {
+                if ((eng->syms[sidx].name_off & BUSTER_WF_IDENT_SRC_BIT) != 0u)
+                {
+                    const uint32_t cid = eng->syms[sidx].name_off & ~BUSTER_WF_IDENT_SRC_BIT;
+                    if (cid != 0u && cid < mc->ident_cap && wf_bind_sym_kind(eng->binds[cid]) == WF_SYM_FUNC)
+                    {
+                        wf_b1_refer(fc->mc, cid);
+                    }
+                }
+                else if (fc->opt != NULL)
+                {
+                    for (uint32_t fi = 0u; fi < fc->opt->store.fn_count; fi += 1u)
+                    {
+                        const uint32_t fn_id = fc->opt->store.fns[fi].name_id;
+                        if (fn_id != 0u && fn_id < mc->ident_cap && eng->ident_sym_idx[fn_id] == sidx)
+                        {
+                            wf_b1_refer(fc->mc, fn_id);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
     eng->init_self_id = 0u;
     // A flexible array member's elements lie past the type's size.
     st->size = written > st->size ? written : st->size;
@@ -1847,6 +1879,17 @@ static WfB1Val wf_b1d_eval_ident_fast(WfB1FnCtx* fc, uint32_t id)
         }
         else if (bk == WF_SYM_FUNC)
         {
+            if (BUSTER_UNLIKELY(eng->has_overloads && (wf_bind_fn_is_overload(bv) || wf_ov_is_unavailable_cold(eng, id))))
+            {
+                if (wf_bind_fn_is_overload(bv))
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "overloaded function designator");
+                }
+                else
+                {
+                    wf_fail_ident_cold(eng, id, " is unavailable");
+                }
+            }
             if (BUSTER_UNLIKELY(id >= mc->ident_cap || mc->ident_fn_cache[id] == 0u))
             {
                 wf_b1_refer(mc, id);

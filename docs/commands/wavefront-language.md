@@ -371,7 +371,16 @@ clang's object or stop the compile with a diagnostic naming them:
 - **`mode(QI | HI | SI | DI | TI | byte | word | pointer)`** on a typedef of an integer type gives the integer type of
   that size with the same signedness (`TI` is `__int128`); other modes, `mode` on a non-integer type and `mode` on a
   declaration other than a typedef fail.
-- **Refused:** `ms_abi`, `vectorcall`, `naked`, `overloadable`, `weakref`, `interrupt`, `ms_struct`, `target_clones`,
+- **`overloadable` and `unavailable`** (`lower_overload.c`, #6927): Clang's function overloading in C (needed by
+  hosted `<tgmath.h>`). Functions declared with `overloadable` share a lazy overload set keyed by base name (at file
+  and block scope) and emit Clang's Itanium-mangled symbol names (`_Z`/`_ZL` with base-36 substitutions), while at most
+  one unmarked overload keeps its unmangled name and `__asm__` labels override either. Calls (direct, parenthesized,
+  `&f(...)`, and unevaluated `sizeof`/`__typeof__`/`_Generic`) rank viable candidates by Clang's C conversion tiers
+  (exact, multi-level qualification adjustment, integral/floating/complex promotion, standard conversion, pointer-to-`_Bool`,
+  complex/real, C `void *` to `T *`, `...`, and C-extension qualifier-drop/incompatible pointers) and refuse no match,
+  ambiguity, `unavailable` winners, missing prototypes, mismatched redeclarations, duplicate definitions, and
+  non-function targets. Units without these attributes allocate no overload table and execute no extra hot-path code.
+- **Refused:** `ms_abi`, `vectorcall`, `naked`, `weakref`, `interrupt`, `ms_struct`, `target_clones`,
   `no_caller_saved_registers`, `preserve_most`, `preserve_all`, `preserve_none`, `ext_vector_type` and
   `address_space` fail with `'NAME' attribute is not supported`. `regparm`, `stdcall`, `fastcall` and `thiscall` do
   nothing on x86-64 and stay ignored, as does `scalar_storage_order`, which clang ignores; `transparent_union`
@@ -384,10 +393,9 @@ clang's object or stop the compile with a diagnostic naming them:
   print clang's values linked with `alias_main.c` from either compiler, and a batch of units with and without the same
   aliases, pooled and not, gives each unit's own object; `fn_align.c`, linked with GNU ld and buster-ld, puts every
   function at its alignment with clang's `__alignof__` and results, one `.eh_frame` record each, the same object at
-  eight tile targets, and batches whose units ask for different alignments; 32 refused units fail naming the attribute
-  and leave no object. The value fixtures `attr_cleanup.c` (every way out of a cleanup scope, each return value class)
-  and `attr_init.c` (constructor/destructor priorities, `__start_`/`__stop_` walks, local static and aligned sections,
-  `mode` typedefs, an ifunc) print clang's values at every tile target.
+  eight tile targets, and batches whose units ask for different alignments; `overloadable.c`'s mangled symbols match
+  clang's; 60 refused units fail naming the attribute or overload error and leave no object. The value fixtures
+  `attr_cleanup.c`, `attr_init.c`, `overloadable.c` and `tgmath_ctrl.c` print clang's values at every tile target.
 
 ## GNU C vectors: `vector_size` and what a vector can be an operand of (#5573)
 

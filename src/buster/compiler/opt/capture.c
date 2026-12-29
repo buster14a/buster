@@ -4942,6 +4942,33 @@ static inline bool wf_opt_can_defer_decl(const uint8_t* kinds, uint32_t decl_sta
 BUSTER_WF_COLD
 static bool wf_opt_grow_tok_store_cold(WfOptUnitStore* s, uint64_t need_toks);
 
+// Transfer captured function descriptors and identifier metadata from old_id to new_id when an unmarked function
+// is promoted into an overload set (#6927). Returns true if any captured function belonged to old_id.
+BUSTER_WF_COLD
+static bool wf_opt_rename_fn_cold(WfEngine* eng, uint32_t old_id, uint32_t new_id)
+{
+    bool moved = false;
+    WfOptCtx* const opt = eng->opt;
+    if (opt != NULL)
+    {
+        WfOptUnitStore* const s = &opt->store;
+        for (uint32_t i = 0u; i < s->fn_count; i += 1u)
+        {
+            if (s->fns[i].name_id == old_id)
+            {
+                s->fns[i].name_id = new_id;
+                moved = true;
+            }
+        }
+        if (old_id < opt->ident_meta_cap && new_id < opt->ident_meta_cap)
+        {
+            opt->ident_meta[new_id] = opt->ident_meta[old_id];
+            opt->ident_meta[old_id] = (WfOptIdentMeta){ 0 };
+        }
+    }
+    return moved;
+}
+
 // Record a file-scope declaration in [decl_start..decl_end): on single-tile units (zero-copy in main_tile), defer
 // parsing until first use when a single declarator name is known and no side effects require immediate parsing (#6546).
 // Multi-tile units parse immediately so dead header declarations never copy into or fragment opt->store.
@@ -5405,6 +5432,7 @@ static bool wf_opt_capture_fn_cold(
                 .fenv_access = fenv_access,
                 .pad0 = { 0u, 0u, 0u },
                 .kr_promoted_mask = kr_promoted_mask,
+                .ov_limit = wf_ov_capture_limit(eng),
             };
 
             opt->stats.captured_fns += 1u;
@@ -5597,7 +5625,10 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
     eng->decl_is_weak = (fn->flags & BUSTER_WF_OPT_FN_WEAK) != 0u;
     opt->emitting_fallback = true;
     eng->cur_param_kr_promoted_mask = fn->kr_promoted_mask;
+    const uint32_t saved_ov_lim = eng->ov_visible_limit;
+    eng->ov_visible_limit = fn->ov_limit;
     wf_lower_function(eng, fn->name_id, fn->wf_ret_ty, fn_flags, 0u, fn->tok_count - 1u, true);
+    eng->ov_visible_limit = saved_ov_lim;
     eng->cur_param_kr_promoted_mask = (WfParamMask){ 0 };
     opt->emitting_fallback = false;
     if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)

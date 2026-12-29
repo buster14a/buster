@@ -1109,10 +1109,15 @@ static void wf_ce_load_cold(WfEngine* eng, WfCeVal* x)
     }
 }
 
+static inline bool wf_ce_is_ov(WfCeVal x)
+{
+    return x.c.type.word == BUSTER_WF_TY_OV_SENTINEL && x.is_fn;
+}
+
 BUSTER_WF_COLD
 static WfCeVal wf_ce_rvalue_cold(WfEngine* eng, WfCeVal x)
 {
-    if (x.lvalue)
+    if (x.lvalue && !wf_ce_is_ov(x))
     {
         wf_ce_load_cold(eng, &x);
     }
@@ -1387,14 +1392,65 @@ BUSTER_WF_COLD
 static WfCeVal wf_ce_address_cold(WfEngine* eng, WfCeVal x)
 {
     WfCeVal r = x;
-    if (!x.lvalue && !x.is_fn && wf_checks_on(eng))
+    if (BUSTER_UNLIKELY(wf_ce_is_ov(x)))
     {
-        wf_fail_cold(eng, "the operand of '&' is not an lvalue"); // C17 6.5.3.2p1
+        if (!x.lvalue)
+        {
+            wf_fail_cold(eng, "extra '&' taking address of overloaded function");
+            r = wf_ce_value(wf_const_unknown(wf_type_of_word(wf_ty_void()), WF_REASON_NOT_LVALUE));
+        }
+        else
+        {
+            r.lvalue = false;
+        }
     }
-    r.lvalue = false;
-    r.c = wf_const_address_of(eng, x.c, x.is_fn);
-    r.c = x.lvalue ? r.c : wf_const_lose(r.c, r.c.type, WF_REASON_NOT_LVALUE);
+    else
+    {
+        if (!x.lvalue && !x.is_fn && wf_checks_on(eng))
+        {
+            wf_fail_cold(eng, "the operand of '&' is not an lvalue"); // C17 6.5.3.2p1
+        }
+        r.lvalue = false;
+        r.c = wf_const_address_of(eng, x.c, x.is_fn);
+        r.c = x.lvalue ? r.c : wf_const_lose(r.c, r.c.type, WF_REASON_NOT_LVALUE);
+    }
     return r;
+}
+
+BUSTER_WF_COLD
+static WfCeVal wf_ce_resolve_ov_ex_cold(WfEngine* eng, WfCe* c, WfCeVal x, WfType target_ty, bool is_cast)
+{
+    WfCeVal r = wf_ce_value(wf_const_unknown(wf_type_of_word(wf_ty_void()), WF_REASON_NONE));
+    const uint32_t id = wf_ov_resolve_addr_ex_cold(eng, x.name, target_ty, is_cast);
+    if (id != 0u && !eng->failed)
+    {
+        wf_check_half_float_fn(eng, id);
+        const uint32_t no_symbol = BUSTER_WF_CE_SYM_DEAD | id;
+        uint32_t sym_idx = eng->ident_sym_idx[id];
+        if (sym_idx == 0u)
+        {
+            sym_idx = c->dead == 0u && !c->no_symbols ? wf_intern_undef_sym_cold(eng, id) : no_symbol;
+        }
+        const bool weak = (wf_ident_link(eng, id) & BUSTER_WF_LINK_LOG_WEAK) != 0u ||
+                          (sym_idx != no_symbol && wf_sym_is_weak(eng, sym_idx)) ||
+                          (eng->pragma_weak_count != 0u && wf_is_pragma_weak_cold(eng, id));
+        r.lvalue = true;
+        r.is_fn = true;
+        r.c = wf_const_object(sym_idx, weak ? WF_BASE_WEAK : WF_BASE_FUNCTION, 0, wf_type_of_word(0u));
+        r.name = id;
+        r.linked = !weak;
+        if (!x.lvalue)
+        {
+            r = wf_ce_address_cold(eng, r);
+        }
+    }
+    return r;
+}
+
+BUSTER_WF_COLD
+static WfCeVal wf_ce_resolve_ov_cold(WfEngine* eng, WfCe* c, WfCeVal x, WfType target_ty)
+{
+    return wf_ce_resolve_ov_ex_cold(eng, c, x, target_ty, false);
 }
 
 // `*p`, of an rvalue: an object or function, or not known for REASON where p is no pointer.
@@ -1519,27 +1575,42 @@ static WfCeVal wf_ce_name_cold(WfEngine* eng, WfCe* c, uint32_t id)
     else if (kind == WF_SYM_FUNC || (kind >= WF_SYM_GLOBAL_DATA && kind <= WF_SYM_GLOBAL_BSS) || (kind == WF_SYM_NONE && c->ptr_target))
     {
         const bool object = kind >= WF_SYM_GLOBAL_DATA && kind <= WF_SYM_GLOBAL_BSS;
-        if (kind == WF_SYM_FUNC)
+        if (kind == WF_SYM_FUNC && BUSTER_UNLIKELY(eng->has_overloads && wf_bind_fn_is_overload(b)))
         {
-            wf_check_half_float_fn(eng, id);
+            // Defer overload resolution to target cast / initializer scalar; non-targeted operators refuse it (#6927).
+            r.lvalue = true;
+            r.is_fn = true;
+            r.c = wf_const_unknown(wf_type_of_word(BUSTER_WF_TY_OV_SENTINEL), WF_REASON_NONE);
+            r.name = id;
         }
-        else if (object)
+        else
         {
-            wf_check_half_float(eng, wf_val_type(b));
+            if (kind == WF_SYM_FUNC)
+            {
+                if (BUSTER_UNLIKELY(eng->has_overloads && wf_ov_is_unavailable_cold(eng, id)))
+                {
+                    wf_fail_ident_cold(eng, id, " is unavailable");
+                }
+                wf_check_half_float_fn(eng, id);
+            }
+            else if (object)
+            {
+                wf_check_half_float(eng, wf_val_type(b));
+            }
+            const uint32_t own = object ? (uint32_t)(b >> 32) : 0u; // a static local's
+            uint32_t sym_idx = own != 0u ? own : eng->ident_sym_idx[id];
+            if (sym_idx == 0u)
+            {
+                sym_idx = c->dead == 0u && !c->no_symbols ? wf_intern_undef_sym_cold(eng, id) : no_symbol;
+            }
+            const bool weak = own == 0u && ((wf_ident_link(eng, id) & BUSTER_WF_LINK_LOG_WEAK) != 0u || (sym_idx != no_symbol && wf_sym_is_weak(eng, sym_idx)) ||
+                                            (eng->pragma_weak_count != 0u && wf_is_pragma_weak_cold(eng, id)));
+            r.lvalue = true;
+            r.is_fn = !object;
+            r.c = wf_const_object(sym_idx, weak ? WF_BASE_WEAK : (r.is_fn ? WF_BASE_FUNCTION : WF_BASE_STATIC), 0, wf_type_of_word(r.is_fn ? 0u : wf_val_type(b)));
+            r.name = id;
+            r.linked = own == 0u && !weak;
         }
-        const uint32_t own = object ? (uint32_t)(b >> 32) : 0u; // a static local's
-        uint32_t sym_idx = own != 0u ? own : eng->ident_sym_idx[id];
-        if (sym_idx == 0u)
-        {
-            sym_idx = c->dead == 0u && !c->no_symbols ? wf_intern_undef_sym_cold(eng, id) : no_symbol;
-        }
-        const bool weak = own == 0u && ((wf_ident_link(eng, id) & BUSTER_WF_LINK_LOG_WEAK) != 0u || (sym_idx != no_symbol && wf_sym_is_weak(eng, sym_idx)) ||
-                                        (eng->pragma_weak_count != 0u && wf_is_pragma_weak_cold(eng, id)));
-        r.lvalue = true;
-        r.is_fn = !object;
-        r.c = wf_const_object(sym_idx, weak ? WF_BASE_WEAK : (r.is_fn ? WF_BASE_FUNCTION : WF_BASE_STATIC), 0, wf_type_of_word(r.is_fn ? 0u : wf_val_type(b)));
-        r.name = id;
-        r.linked = own == 0u && !weak;
     }
     else if (wf_bind_is_fast(b) || kind == WF_SYM_LOCAL_ALIGNED)
     {
@@ -1845,9 +1916,21 @@ static void wf_ce_reduce_cold(WfEngine* eng, WfCe* c, WfCeStacks* s)
     if (op.kind == WF_CE_COLON)
     {
         // Both arms are read, for the type of the one that isn't selected counts.
-        const WfCeVal f = wf_ce_rvalue_cold(eng, wf_ce_pop_val_cold(c, s));
-        const WfCeVal t = wf_ce_rvalue_cold(eng, wf_ce_pop_val_cold(c, s));
-        const WfCeVal cond = wf_ce_rvalue_cold(eng, wf_ce_pop_val_cold(c, s));
+        WfCeVal f = wf_ce_rvalue_cold(eng, wf_ce_pop_val_cold(c, s));
+        WfCeVal t = wf_ce_rvalue_cold(eng, wf_ce_pop_val_cold(c, s));
+        WfCeVal cond = wf_ce_rvalue_cold(eng, wf_ce_pop_val_cold(c, s));
+        if (BUSTER_UNLIKELY(wf_ce_is_ov(cond)))
+        {
+            cond = wf_ce_rvalue_cold(eng, wf_ce_resolve_ov_cold(eng, c, cond, (WfType){ 0u, 0u }));
+        }
+        if (BUSTER_UNLIKELY(wf_ce_is_ov(t)))
+        {
+            t = wf_ce_rvalue_cold(eng, wf_ce_resolve_ov_cold(eng, c, t, (WfType){ 0u, 0u }));
+        }
+        if (BUSTER_UNLIKELY(wf_ce_is_ov(f)))
+        {
+            f = wf_ce_rvalue_cold(eng, wf_ce_resolve_ov_cold(eng, c, f, (WfType){ 0u, 0u }));
+        }
         wf_ce_not_null_cold(eng, c, &cond);
         wf_ce_check_truth_cold(eng, &cond.c);
         const WfCeVal taken = (op.arg & BUSTER_WF_CE_TAKEN) != 0u ? t : f;
@@ -1866,8 +1949,16 @@ static void wf_ce_reduce_cold(WfEngine* eng, WfCe* c, WfCeStacks* s)
     }
     else if (op.kind < WF_CE_GROUP)
     {
-        const WfCeVal b = wf_ce_rvalue_cold(eng, wf_ce_pop_val_cold(c, s));
-        const WfCeVal a = wf_ce_rvalue_cold(eng, wf_ce_pop_val_cold(c, s));
+        WfCeVal b = wf_ce_rvalue_cold(eng, wf_ce_pop_val_cold(c, s));
+        WfCeVal a = wf_ce_rvalue_cold(eng, wf_ce_pop_val_cold(c, s));
+        if (BUSTER_UNLIKELY(wf_ce_is_ov(a)))
+        {
+            a = wf_ce_rvalue_cold(eng, wf_ce_resolve_ov_cold(eng, c, a, (WfType){ 0u, 0u }));
+        }
+        if (BUSTER_UNLIKELY(wf_ce_is_ov(b)))
+        {
+            b = wf_ce_rvalue_cold(eng, wf_ce_resolve_ov_cold(eng, c, b, (WfType){ 0u, 0u }));
+        }
         if (op.kind == WF_TOK_LAND || op.kind == WF_TOK_LOR || (op.kind >= WF_TOK_EQ && op.kind <= WF_TOK_GE))
         {
             wf_ce_not_null_cold(eng, c, &a);
@@ -1893,7 +1984,11 @@ static void wf_ce_reduce_cold(WfEngine* eng, WfCe* c, WfCeStacks* s)
     }
     else
     {
-        const WfCeVal x = wf_ce_pop_val_cold(c, s);
+        WfCeVal x = wf_ce_pop_val_cold(c, s);
+        if (BUSTER_UNLIKELY(wf_ce_is_ov(x)) && op.kind != WF_CE_ADDR && op.kind != WF_CE_CAST)
+        {
+            x = wf_ce_resolve_ov_cold(eng, c, x, (WfType){ 0u, 0u });
+        }
         const uint32_t ty = wf_ty_strip_bitfield(x.c.type.word);
         if (op.kind == WF_CE_ADDR)
         {
@@ -1905,7 +2000,12 @@ static void wf_ce_reduce_cold(WfEngine* eng, WfCe* c, WfCeStacks* s)
         }
         else if (op.kind == WF_CE_CAST)
         {
-            const WfCeVal from = wf_ce_rvalue_cold(eng, x);
+            WfCeVal from = wf_ce_rvalue_cold(eng, x);
+            if (BUSTER_UNLIKELY(wf_ce_is_ov(from)))
+            {
+                const uint32_t cast_ty = wf_ty_strip_atomic(op.arg & ~BUSTER_WF_CAST_QUALIFIED_VOID);
+                from = wf_ce_rvalue_cold(eng, wf_ce_resolve_ov_ex_cold(eng, c, from, wf_type_make(cast_ty, 0u), true));
+            }
             r = wf_ce_from(wf_ce_cast_cold(eng, from, op.arg), &from);
             if (wf_ty_is_bool(op.arg))
             {
@@ -3455,6 +3555,10 @@ static bool wf_eval_global_scalar_cold(
     {
         r = wf_ce_rvalue_cold(eng, wf_ce_expr_cold(eng, &c));
     }
+    if (BUSTER_UNLIKELY(wf_ce_is_ov(r)))
+    {
+        r = wf_ce_rvalue_cold(eng, wf_ce_resolve_ov_cold(eng, &c, r, wf_type_make(target_ty, 0u)));
+    }
     if (!c.bad && c.want == 0u && !wf_const_known(&r.c))
     {
         wf_ce_syntax_cold(&c, (WfConstReason)r.c.reason);
@@ -3529,6 +3633,10 @@ static WfConst wf_ce_fold_cold(WfEngine* eng, uint32_t s, uint32_t e)
             .no_symbols = true,
         };
         r = wf_ce_rvalue_cold(eng, wf_ce_expr_cold(eng, &c));
+        if (BUSTER_UNLIKELY(wf_ce_is_ov(r)))
+        {
+            r = wf_ce_rvalue_cold(eng, wf_ce_resolve_ov_cold(eng, &c, r, (WfType){ 0u, 0u }));
+        }
         const WfConst nothing = wf_const_truth_value(false);
         wf_ce_drop_strings_cold(eng, &c, &nothing);
         more = c.want != 0u && !c.bad && !eng->failed;

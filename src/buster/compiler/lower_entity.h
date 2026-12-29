@@ -184,6 +184,7 @@ struct WfFnParamRes
     uint32_t nparams;
     uint32_t p64_mask;
     bool is_variadic;
+    bool has_ellipsis; // explicit `...` (distinct from open `()`, #6927)
     bool has_special;
     bool record_sig;
     bool may_be_names; // set by the caller: the list may be an old-style definition's, `(a, b)`
