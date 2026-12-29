@@ -3293,6 +3293,40 @@ static void wf_dr_trigraphs(WfFx* fx)
     }
 }
 
+// A header of 64 KiB or more is mapped read-only. What is rewritten in a text has to be there, too: a splice with blanks in front of its newline (#5980), one
+// inside a token, and `%:` at a line's start (#5303).
+static void wf_dr_mapped_rewrites(WfFx* fx)
+{
+    static const char* const lines[] = {
+        "#define SUM(a) ((a) + 1 \\  \n + 2)",
+        "int lo\\\nng_name = 3;\n#define SUM(a) ((a) * 2 + long_name)",
+        "%:define SUM(a) ((a) - 1)",
+        "%:define SUM(a) ((a) \\ \t\n * 5) // \\  \n - 7",
+    };
+    char filler[4096];
+    memset(filler, 'x', sizeof(filler) - 1u);
+    filler[sizeof(filler) - 1u] = 0;
+    for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(lines); t += 1u)
+    {
+        wf_dr_fresh(fx, "mapped");
+        FILE* const fp = fopen(wf_dr_at(fx, "mapped/big.h"), "wb");
+        wf_fx_need(fx, fp != NULL ? 0 : 1, "a large header");
+        if (fp != NULL)
+        {
+            for (uint32_t i = 0u; i < 20u; i += 1u)
+            {
+                fprintf(fp, "// %s\n", filler);
+            }
+            fprintf(fp, "%s\n", lines[t]);
+            wf_fx_need(fx, fclose(fp), "a large header");
+        }
+        wf_dr_write(fx, "mapped/u.c", "#include \"big.h\"\nint get(void) { return SUM(20); }\n");
+        wf_dr_same_value(fx, "-w -std=gnu17 mapped/u.c", NULL);
+        // Without memory for it the unit is refused, and nothing is written to the text.
+        wf_dr_refuse(fx, "no memory to rewrite the splices in", fx->extra, "", "--no-text-memory -std=gnu17 -c mapped/u.c -o run/v.o");
+    }
+}
+
 // Lone carriage returns (0x0d not followed by 0x0a) end physical lines in comments, directives, splices, __LINE__,
 // headers, batches, -D, and mapped files, while '\r\n' stays a single line break (#6654).
 static void wf_dr_lone_cr(WfFx* fx)
@@ -4535,6 +4569,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_trigraphs(fx);
         wf_dr_lone_cr(fx);
         wf_dr_long_returns(fx);
+        wf_dr_mapped_rewrites(fx);
         wf_dr_byte_order_marks(fx);
         wf_dr_line_markers(fx);
         wf_dr_include_next(fx);
