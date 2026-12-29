@@ -14,6 +14,7 @@
 #include "../../../string.c"
 #include "../../../sha256.c"
 #include "../../../file.c"
+#include "../../../os_calls.c"
 #include "../../../json.c"
 #include "schema.c"
 #include "arrow.c"

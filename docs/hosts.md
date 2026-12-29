@@ -90,6 +90,10 @@ What isn't offered is refused by name, with exit status 1.
 `os.h` has two forms. The *kernel's form* is an inline system call. The *C library's form* calls glibc's wrapper. It
 exists because MSan, TSan and the static analyzer can't see what the kernel writes.
 
+**The `os_*` functions are in `os_calls.c`, not in the header.** A call costs nothing next to the kernel's work. When the
+header had them, clang inlined 85 of them into one part of the linker, and each build after an edit of it took 35 ms
+longer. The engine's two inline calls stay in `os.h`, and so do the two functions that read the clock without the kernel.
+
 | | The rule |
 | --- | --- |
 | **Results** | An `os_*` function returns what the kernel returns: a value, or an error from -4,095 to -1. `os_failed()` is the one test for that. `os_mmap` returns a number too, which becomes a pointer only after the test: a refused mapping can be -22, and `MAP_FAILED` is just -1 |

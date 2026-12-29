@@ -65,7 +65,7 @@ module sha256      src/buster/sha256.h src/buster/sha256.c
 module json        src/buster/json.h src/buster/json.c
 module isa         src/buster/isa.h
 module cpu         src/buster/cpu.h src/buster/cpu.c
-module os          src/buster/os.h src/buster/os.c
+module os          src/buster/os.h src/buster/os.c src/buster/os_calls.c
 module file        src/buster/file.h src/buster/file.c
 module arena       src/buster/arena.h src/buster/arena_internal.h src/buster/arena_state.c src/buster/arena.c
 module lane        src/buster/lane.h src/buster/lane_internal.h src/buster/lane_state.c src/buster/lane.c

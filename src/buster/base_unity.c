@@ -56,9 +56,11 @@
 #if !defined(BUSTER_UNIT) && !defined(BUSTER_EXECUTABLE_UNIT)
 #pragma clang attribute push(__attribute__((internal_linkage)), apply_to = any(function, variable(is_global)))
 #include "os.c"
+#include "os_calls.c"
 #pragma clang attribute pop
 #elif defined(BUSTER_UNIT) && BUSTER_UNIT == BUSTER_UNIT_DRIVER
 #include "os.c"
+#include "os_calls.c"
 #else
 #include "os.h"
 #endif
