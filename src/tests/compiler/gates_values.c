@@ -251,6 +251,9 @@ struct WfVlUnit
 // member, go behind a union or into anonymous members, or fill GNU ranges (#6113, #6114, #6115, #6120, #6205);
 // init_range_gnu.c, against gcc, has ranges of addresses, labels and values with side effects (#5760).
 // init_outer.c has arrays of 20 or more elements that outer designators come back to in other orders (#6254).
+// init_places.c has what one walk decides for static and automatic objects and for counts (#6202): 40 structures inside one another,
+// braces around anonymous members (#6890), unions that start with unnamed bits, stand in a row or inside another one, and values that replace
+// others; at every tile target too.
 // open_array.c holds arrays of unknown size and flexible array members that name compound literals (#5851): each literal
 // lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
 // open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
@@ -621,6 +624,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "init_again", true },
     { "init_arith", true },
     { "init_outer", true },
+    { "init_places", true },
     { "init_string", true },
     { "init_str_reuse", true },
     { "init_walk", true },
@@ -3374,7 +3378,34 @@ static const WfVlRow wf_vl_literal_init[] = {
     { "int li_ok[2] = (int[]){ 1, 2 }, li_ok2[] = ((int[2]){ 1 }), li_ok3 = 4;\n_Static_assert(sizeof(li_ok2) == 8, \"\");", NULL, true },
 };
 
+#define BUSTER_WF_VL_BEHIND "an array designator behind the array's end, or an empty range of them"
+#define BUSTER_WF_VL_NO_ARRAY "an array designator cannot initialize a type that is not an array"
+// Designators that name nothing in the object, and values that are missing (#6202).
+static const WfVlRow wf_vl_init_places[] = {
+    { "int ip_bad[2] = { [5] = 1 };", BUSTER_WF_VL_BEHIND, false },
+    { "int f(void) { int ip_bad[2] = { [1 ... 2] = 1 }; return ip_bad[0]; }", BUSTER_WF_VL_BEHIND, false },
+    { "int f(void) { return ((int[2][2]){ [1][2] = 1 })[0][0]; }", BUSTER_WF_VL_BEHIND, false },
+    { "int f(void) { static int ip_bad[4] = { [3 ... 1] = 1 }; return ip_bad[0]; }", BUSTER_WF_VL_BEHIND, false },
+    { "int ip_bad[][2] = { 1, 2, { [2] = 3 } };", BUSTER_WF_VL_BEHIND, false },
+    { BUSTER_WF_VL_RECORDS "int f(void) { struct C ip_bad = { .x[4] = 1 }; return (int)ip_bad.x[0]; }", BUSTER_WF_VL_BEHIND, false },
+    { BUSTER_WF_VL_RECORDS "struct A ip_bad = { [0] = 1 };", BUSTER_WF_VL_NO_ARRAY, false },
+    { BUSTER_WF_VL_RECORDS "int f(void) { struct A ip_bad[] = { { [1] = 1 } }; return ip_bad[0].a; }", BUSTER_WF_VL_NO_ARRAY, false },
+    { "typedef int I4 __attribute__((vector_size(16)));\nI4 ip_bad = { [2] = 7 };", BUSTER_WF_VL_NO_ARRAY, false },
+    { "typedef int I4 __attribute__((vector_size(16)));\nint f(void) { I4 ip_bad = { [2] = 7 }; return ip_bad[0]; }", BUSTER_WF_VL_NO_ARRAY, false },
+    { "int ip_bad = { [0] = 1 };", BUSTER_WF_VL_NO_ARRAY, false },
+    { "int ip_bad = { .a = 1 };", "invalid initializer designator", false },
+    { "int ip_bad[2] = { .a = 1 };", "invalid initializer designator", false },
+    { "int ip_bad[] = { , 1 };", "unexpected ',' after '{'", false },
+    { "int f(void) { int ip_bad[2] = { 1,, 2 }; return ip_bad[0]; }", "unexpected ',' after ','", false },
+    { BUSTER_WF_VL_RECORDS "struct A ip_bad = { .a = , 2 };", "unexpected ',' after '='", false },
+    { BUSTER_WF_VL_RECORDS "int f(void) { struct A ip_bad = { .a = }; return ip_bad.a; }", "unexpected '}' after '='", false },
+    { "int ip_bad[2] = { 1 2 };", "unexpected '2' after '1'", false },
+    { "int ip_ok[4] = { [1 ... 1] = 1, [3] = 2 };\nstruct { void* m[2]; int* k; } ip_ok2 = { (void*[2]){ 0 }, (int[2]){ 1 } };\nstruct { _Bool m[2]; } ip_ok3 = { (_Bool[2]){ 0 } };", NULL, true },
+};
+
 static const WfVlGroup wf_vl_groups[] = {
+    { "init_places", BUSTER_WF_VL_ROWS(wf_vl_init_places), .clang = WF_VL_CLANG_AGREES,
+      .pattern = "behind the array's end|a type that is not an array|invalid initializer designator|unexpected" },
     { "literal_init", BUSTER_WF_VL_ROWS(wf_vl_literal_init), .clang = WF_VL_CLANG_AGREES, .pattern = "of its own type|incompatible structure type" },
     { "union_cast", BUSTER_WF_VL_ROWS(wf_vl_union_cast), .clang = WF_VL_CLANG_AGREES, .pattern = "a cast to a union that has no member of the operand's type|incomplete" },
     { "array_literal", BUSTER_WF_VL_ROWS(wf_vl_array_literal), .clang = WF_VL_CLANG_AGREES,

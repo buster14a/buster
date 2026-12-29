@@ -239,9 +239,9 @@ static void wf_init_designators_cold(WfEngine* eng, const WfInitWalk* w, uint32_
             }
             wf_expect(eng, p < limit && kinds[p] == WF_TOK_RBRACKET, p);
             p += p < limit && kinds[p] == WF_TOK_RBRACKET ? 1u : 0u;
-            if ((first < 0 || last < first || (fr->count != 0u && last >= (int64_t)fr->count)) && wf_checks_on(eng))
+            if ((last < first || (fr->count != 0u && last >= (int64_t)fr->count)) && wf_checks_on(eng))
             {
-                wf_fail_cold(eng, "an array designator with a negative index, an empty range or an index behind the array's end");
+                wf_fail_cold(eng, "an array designator behind the array's end, or an empty range of them");
             }
             const uint32_t idx_lo = first >= 0 ? (uint32_t)first : 0u;
             const uint32_t idx_hi = last >= first && last > 0 ? (uint32_t)last : idx_lo;
@@ -736,14 +736,11 @@ static bool wf_init_read_list_cold(WfEngine* eng, WfInitWalk* w, uint32_t* p_io,
             // The count takes an array without a size as it is: counting inside each literal would take twice as long for each level.
             const WfType type = counts ? wf_type_make(word, eng->last_type_code) : wf_literal_type_cold(eng, word, lbrace, limit);
             const uint32_t list_ty = wf_init_literal_ty_cold(eng, type, item->ty);
-            // GNU C reads the literal's list for a whole object only. For an array inside one the literal is its first scalar's value, which
-            // may be a pointer or a _Bool.
+            // For an array inside an object the literal is its first scalar's value in C (6.7.9p20), an address that a pointer or a _Bool may
+            // hold. Where neither is there, GNU C reads the literal's list, as for a whole array.
             uint32_t scalar = 0u;
-            foreign = list_ty == 0u || (array && !item->whole);
-            if (list_ty != 0u && foreign && wf_init_first_scalar_cold(eng, item->ty, &scalar) && (scalar & BUSTER_WF_TY_PTR_MASK) == 0u && !wf_ty_is_bool(scalar) && wf_checks_on(eng))
-            {
-                wf_fail_cold(eng, BUSTER_WF_WRONG_ARRAY_INIT);
-            }
+            const bool address = array && !item->whole && wf_init_first_scalar_cold(eng, item->ty, &scalar) && ((scalar & BUSTER_WF_TY_PTR_MASK) != 0u || wf_ty_is_bool(scalar));
+            foreign = list_ty == 0u || address;
             braced = !foreign;
             item->ty = foreign ? item->ty : list_ty;
             p = foreign ? p : lbrace;
@@ -927,12 +924,13 @@ static bool wf_init_next(WfEngine* eng, WfInitWalk* w, uint32_t* p_io, uint32_t 
     while (!found && !eng->failed && (p < stop_at || w->raw_left != 0u) && (w->fresh || eng->init_frame_top != w->first))
     {
         uint32_t after = p; // the lanes' values
+        bool place = false;
         item->rep.n = 0u;
         item->rep.stale = false;
         item->kind = WF_INIT_VALUE;
         item->stale = false;
         item->named = false;
-        item->whole = w->fresh;
+        item->whole = false;
         item->count = 1u;
         if (w->use == WF_INIT_STATIC && !w->fresh)
         {
@@ -954,14 +952,16 @@ static bool wf_init_next(WfEngine* eng, WfInitWalk* w, uint32_t* p_io, uint32_t 
         else if (BUSTER_UNLIKELY(w->fresh))
         {
             w->fresh = false;
+            item->whole = true;
             item->off = w->base;
             item->ty = w->ty;
-            found = wf_init_read_value(eng, w, &p, limit, item);
+            place = true;
         }
         else
         {
-            found = wf_init_find_place(eng, w, &p, limit, item) && wf_init_read_value(eng, w, &p, limit, item);
+            place = wf_init_find_place(eng, w, &p, limit, item);
         }
+        found = place ? wf_init_read_value(eng, w, &p, limit, item) : found;
     }
     *p_io = p;
     return found;
