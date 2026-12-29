@@ -143,3 +143,33 @@ unsigned multi_memory_operands(unsigned a, unsigned b, unsigned* mem_in, unsigne
             : "cc");
     return r1 ^ local_m ^ *mem_out;
 }
+
+typedef struct MultiVolBox MultiVolBox;
+struct MultiVolBox
+{
+    unsigned v;
+    volatile unsigned w;
+};
+
+unsigned multi_volatile_and_controls(unsigned a, unsigned b, volatile unsigned* vp, unsigned* p)
+{
+    unsigned vr = 0u;
+    unsigned pr = 0u;
+    unsigned mr = 0u;
+    unsigned unused_v = 0u;
+    unsigned unused_p = 0u;
+    volatile unsigned vloc = a;
+    volatile MultiVolBox vbox = { a ^ 0x11111111u, b ^ 0x22222222u };
+    unsigned long addr = 0u;
+
+    __asm__("movl %[m], %[o]; addl %[m], %[o]" : [o] "=&r"(vr) : [m] "m"(*vp) : "cc");
+    __asm__("movl %[m], %[o]; addl %[m], %[o]" : [o] "=&r"(pr) : [m] "m"(*p) : "cc");
+    __asm__("movl %[m], %[o]; addl %[m], %[o]" : [o] "=&r"(mr) : [m] "m"(vbox.v) : "cc");
+    __asm__("movl %[a], %[mo]; movl %[b], %[mo]" : [mo] "=m"(*vp) : [a] "r"(a), [b] "r"(b));
+    __asm__ volatile("movl %[a], %[mo]; movl %[b], %[mo]" : [mo] "=m"(*p) : [a] "r"(a), [b] "r"(b));
+    __asm__("movl %[a], %[mo]; movl %[b], %[mo]" : [mo] "=m"(vloc) : [a] "r"(a), [b] "r"(b));
+    __asm__ volatile("movl %[a], %[o]; subl %[b], %[o]" : [o] "=&r"(unused_v) : [a] "r"(a), [b] "r"(b) : "cc");
+    __asm__("movl %[a], %[o]; subl %[b], %[o]" : [o] "=&r"(unused_p) : [a] "r"(a), [b] "r"(b) : "cc");
+    __asm__("leaq %[m], %[o]" : [o] "=r"(addr) : [m] "m"(*vp));
+    return vr ^ (pr * 3u) ^ (mr * 5u) ^ vloc ^ vbox.w ^ (unsigned)(addr == (unsigned long)(uintptr_t)vp);
+}

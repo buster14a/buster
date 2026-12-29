@@ -3254,6 +3254,8 @@ static const WfVlRow wf_vl_asm_multi_refused[] = {
     { "unsigned f(unsigned a, unsigned b) { unsigned r; __asm__(\"addl %1, %0; subl %2, %0\" : \"=&r\"(r) : \"r\"(a), \"r\"(b) : \"cc\"); return r; }", "addl %1, %0; subl %2, %0", false },
     { "unsigned f(unsigned a, unsigned b) { unsigned r; int c; __asm__(\"movl %2, %0; leal (%0,%3,2), %0\" : \"=&r\"(r), \"=@ccc\"(c) : \"r\"(a), \"r\"(b)); return r + c; }", "movl %2, %0; leal (%0,%3,2), %0", false },
     { "unsigned f(unsigned a, unsigned b) { unsigned r; __asm__(\"movl %1, %0; subl %%ebx, %0\" : \"=&r\"(r) : \"r\"(a), \"r\"(b) : \"cc\"); return r; }", "movl %1, %0; subl %%ebx, %0", false },
+    { "unsigned f(_Atomic unsigned *ap) { unsigned r; __asm__(\"movl %1, %0; addl $1, %0\" : \"=&r\"(r) : \"m\"(*ap) : \"cc\"); return r; }", "movl %1, %0; addl $1, %0", false },
+    { "void f(_Atomic unsigned *ap, unsigned a) { __asm__(\"movl %1, %0; addl $1, %0\" : \"=m\"(*ap) : \"r\"(a) : \"cc\"); }", "movl %1, %0; addl $1, %0", false },
 };
 
 // A register that the whole unit gives a variable (#5901), and labels of file-scope objects without `register`.

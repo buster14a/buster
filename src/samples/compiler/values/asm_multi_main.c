@@ -13,6 +13,7 @@ extern unsigned long multi_modifiers_and_ext(unsigned long a, unsigned long b);
 extern unsigned long multi_shifts_and_flags(unsigned long a, unsigned long b, unsigned char sh);
 extern unsigned long multi_tied_and_live(unsigned long a, unsigned long b, unsigned long c);
 extern unsigned multi_memory_operands(unsigned a, unsigned b, unsigned* mem_in, unsigned* mem_out);
+extern unsigned multi_volatile_and_controls(unsigned a, unsigned b, volatile unsigned* vp, unsigned* p);
 
 int main(void)
 {
@@ -30,8 +31,11 @@ int main(void)
             const unsigned long c = vals[(i + j) % n];
             unsigned mi = (unsigned)(c ^ 0x13579bdfu);
             unsigned mo = 0u;
+            volatile unsigned vo = (unsigned)(a ^ 0x2468ace0u);
+            unsigned po = (unsigned)(b ^ 0x10203040u);
             const unsigned mr = multi_memory_operands((unsigned)a, (unsigned)b, &mi, &mo);
-            printf("%08x %08x %016lx %016lx %016lx %016lx %016lx %08x %08x\n",
+            const unsigned vc = multi_volatile_and_controls((unsigned)a, (unsigned)b, &vo, &po);
+            printf("%08x %08x %016lx %016lx %016lx %016lx %016lx %08x %08x %08x %08x %08x\n",
                    multi_issue_6803((unsigned)a, (unsigned)b),
                    multi_separators_and_imms((unsigned)a, (unsigned)b),
                    multi_64bit_and_ops(a, b, c),
@@ -40,7 +44,10 @@ int main(void)
                    multi_shifts_and_flags(a, b, (unsigned char)(i * 7u + j)),
                    multi_tied_and_live(a, b, c),
                    mr,
-                   mo);
+                   mo,
+                   vc,
+                   (unsigned)vo,
+                   po);
         }
     }
     return 0;

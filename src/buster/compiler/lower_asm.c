@@ -103,6 +103,8 @@ struct WfAsmExtOperand
     bool written;
     bool read_used;
     bool is_flag;
+    bool is_volatile;
+    bool is_atomic;
 };
 
 typedef struct WfAsmExtArg WfAsmExtArg;
@@ -1851,6 +1853,8 @@ static bool wf_asm_ext_parse_cold(WfEngine* eng, const char* tmpl_raw, uint32_t 
             const bool is_fn = x.category == WF_CAT_FUNCTION;
             op->raw_ty = is_fn ? wf_type_value(eng, x.type).word : x.type.word;
             op->is_lval = x.category == WF_CAT_LVALUE;
+            op->is_volatile = (wf_type_own_quals(eng, x.type.code) & BUSTER_WF_TYPE_VOLATILE) != 0u;
+            op->is_atomic = (wf_ty_is_atomic(op->raw_ty) && !wf_ty_is_bitfield(op->raw_ty)) || wf_ty_is_atomic_pointer(op->raw_ty);
             uint32_t ty = wf_ty_unatomic(eng, op->raw_ty);
             if ((ty & BUSTER_WF_TY_ARRAY) != 0u && !ops[i].is_out && op->set != BUSTER_WF_AEXT_SET_MEM)
             {
@@ -1985,6 +1989,11 @@ static bool wf_asm_ext_parse_cold(WfEngine* eng, const char* tmpl_raw, uint32_t 
                 ok = op->has_const && wf_asm_ext_imm_fits_cold(op->set, op->const_val, op->const_ty, 3u, true, false, &dummy);
                 op->kind = WF_AEXT_KIND_IMM;
             }
+        }
+        // Refuse _Atomic memory operands so -O0 and B1 never silently diverge from C11 atomic ordering.
+        if (ok && op->kind == WF_AEXT_KIND_MEM)
+        {
+            ok = !op->is_atomic;
         }
     }
     if (ok)
