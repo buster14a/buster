@@ -170,6 +170,15 @@ __asm__(
 #define BUSTER_WF_UNLIKELY_OZ __attribute__((noinline, section(".text.unlikely.")))
 #define BUSTER_WF_PRESERVE_UNLIKELY __attribute__((noinline, section(".text.unlikely.")))
 #endif
+// A PRESERVE function saves each register that it uses for its caller, which is free where the function nearly never runs and keeps the caller from
+// saving any. One that runs is better without: its caller knows what it changes (-enable-ipra) and has little to keep. The lowering's 160 functions
+// that ran most had 0.6% of sqlite3.c's instructions in such saves and 1.4% of the RAD units'. These are for them, by section.
+#define BUSTER_WF_NOINLINE __attribute__((noinline))
+#define BUSTER_WF_TAIL_COLD __attribute__((noinline, cold, section(".text.wf_cold_tail")))
+#define BUSTER_WF_COLD_END_OZ __attribute__((noinline, cold, minsize, section(".text.wf_cold_end")))
+#define BUSTER_WF_UNLIKELY __attribute__((noinline, section(".text.unlikely.")))
+// For speed: `minsize` cost the walk over an expression 1.8% of the lowering's instructions on sqlite3.c, to save 140 bytes of 3,000.
+#define BUSTER_WF_HOT_BE_FAST __attribute__((noinline, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_WARM __attribute__((noinline, section(".text.wf_warm_be")))
 #define BUSTER_WF_WARM_FE __attribute__((noinline, section(".text.wf_warm_fe")))
 #define BUSTER_WF_COLD __attribute__((noinline, cold))
@@ -3449,6 +3458,7 @@ struct WfEngine
     uint32_t expr_ostk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
     uint32_t expr_cast_tys[BUSTER_WF_CAST_STACK_CAP] __attribute__((aligned(64)));
     uint64_t expr_io[6];
+    uint32_t expr_os; // the next free entry of expr_ostk, for the helpers of the walk that expr_io speaks to
     uint32_t expr_end;
     uint32_t expr_cond_false_lbl;
     const uint8_t* tok_kind;
@@ -5949,7 +5959,8 @@ static bool wf_fn_sig_ext_ensure_cold(WfEngine* eng)
 
 // O(1) half-precision containment kind of type word T (#6028): 0 = none, 1 = _Float16, 2 = __bf16.
 // Propagated at type creation into WfStructInfo.lazy_flags, arr_ht_slots, and WfFnSig.abi_meta so checks never walk types.
-static inline __attribute__((always_inline)) uint32_t wf_ty_hf_kind(const WfEngine* eng, uint32_t t)
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static uint32_t wf_ty_hf_kind_slow_cold(const WfEngine* eng, uint32_t t)
 {
     uint32_t kind = 0u;
     if (wf_ty_is_half_float(t))
@@ -5976,6 +5987,28 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_hf_kind(const WfEngi
         {
             kind = (uint32_t)((eng->structs[sid].lazy_flags & BUSTER_WF_STRUCT_HF_MASK) >> BUSTER_WF_STRUCT_HF_SHIFT);
         }
+    }
+    return kind;
+}
+
+// The bits that a type word has some of if a half-precision type can be in it: the type's own, and those of the types that hold others.
+#define BUSTER_WF_TY_HF_HOLDERS (BUSTER_WF_TY_HALF_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)
+
+// Whether T is a structure, or a pointer to one, whose row says that none of the FLAGS of WfStructInfo.lazy_flags is set. One header with a
+// half-precision typedef, as every SSE2 header is, has each type in the unit asked about, and nearly all that get past the word are these.
+static inline __attribute__((always_inline)) bool wf_ty_is_record_without(const WfEngine* eng, uint32_t t, uint32_t flags)
+{
+    const uint32_t sid = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+    return (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == BUSTER_WF_TY_STRUCT && sid <= eng->struct_count &&
+           (eng->structs[sid].lazy_flags & flags) == 0u;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_hf_kind(const WfEngine* eng, uint32_t t)
+{
+    uint32_t kind = 0u;
+    if ((t & BUSTER_WF_TY_HF_HOLDERS) != 0u && !wf_ty_is_record_without(eng, t, BUSTER_WF_STRUCT_HF_MASK))
+    {
+        kind = wf_ty_hf_kind_slow_cold(eng, t);
     }
     return kind;
 }

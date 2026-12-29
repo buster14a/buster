@@ -16,12 +16,12 @@
 // A type in place takes shifts and masks on its code. Everything about rows is cold: at most 1.3% of a corpus's names have
 // one.
 
-BUSTER_WF_PRESERVE_COLD static uint32_t wf_array_word_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem_sz, uint32_t elem_count, bool is_none);
+BUSTER_WF_COLD_OZ static uint32_t wf_array_word_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem_sz, uint32_t elem_count, bool is_none);
 static inline bool wf_ty_is_vla(const WfEngine* eng, uint32_t t);
 BUSTER_WF_WARM_OZ static uint32_t wf_ty_deref_ext(const WfEngine* eng, uint32_t t);
 static inline __attribute__((always_inline)) uint32_t wf_ty_pointee_word(const WfEngine* eng, uint32_t t);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_atomic_adjust_type_cold(WfEngine* eng, uint32_t ty);
-BUSTER_WF_PRESERVE_COLD static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid);
+BUSTER_WF_COLD_OZ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid);
 BUSTER_WF_WARM_OZ static uint32_t wf_type_byte_size(WfEngine* eng, uint32_t t);
 static inline uint32_t wf_type_align(WfEngine* eng, uint32_t t);
 static inline bool wf_ty_is_vector(const WfEngine* eng, uint32_t ty);
@@ -290,7 +290,7 @@ static uint32_t wf_enum_new_cold(WfEngine* eng)
 
 // The type of an enum: its integer type's word once its body has been read. Until then it is an incomplete type with a
 // struct number of its own, so that a pointer to it says that its target isn't known (#6225).
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static WfType wf_enum_type(WfEngine* eng, uint32_t number)
 {
     WfEnumInfo* const info = &eng->types->slots[number].info;
@@ -342,7 +342,7 @@ static void wf_enum_refresh_names_cold(WfEngine* eng, uint32_t sid, uint32_t wor
 }
 
 // The body of an enum has been read: word is its integer type's.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static WfType wf_enum_complete_cold(WfEngine* eng, uint32_t number, uint32_t word)
 {
     WfEnumInfo* const info = &eng->types->slots[number].info;
@@ -484,7 +484,7 @@ static inline __attribute__((always_inline)) WfTypeCode wf_type_code_target(WfTy
 }
 
 // What `*` designates: the target of a pointer, or an array's element.
-BUSTER_WF_PRESERVE_TAIL_COLD
+BUSTER_WF_TAIL_COLD
 static WfType wf_type_target(WfEngine* eng, WfType t)
 {
     WfType result;
@@ -826,7 +826,7 @@ static WfType wf_type_aligned_to(WfEngine* eng, WfType t, uint32_t align, uint32
 
 // The type of the value that an lvalue of type t has (C17 6.3.2.1p2-4): without qualifiers and `_Atomic`. An array becomes
 // a pointer to its first element, and a function a pointer to it.
-BUSTER_WF_PRESERVE_TAIL_COLD
+BUSTER_WF_TAIL_COLD
 static WfType wf_type_value(WfEngine* eng, WfType t)
 {
     WfType result;
@@ -875,7 +875,7 @@ static uint32_t wf_param_word_row_cold(WfEngine* eng, WfType t)
                                                    : BUSTER_WF_TY_VOID | _pdep_u32(plain.code & BUSTER_WF_TYPE_NUMBER_MASK, ~BUSTER_WF_PARAM_WORD_KIND);
 }
 
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static WfType wf_param_word_of_row_cold(const WfEngine* eng, uint32_t word)
 {
     const uint32_t number = _pext_u32(word, ~BUSTER_WF_PARAM_WORD_KIND) & BUSTER_WF_TYPE_NUMBER_MASK;
@@ -927,7 +927,7 @@ static inline uint32_t wf_complex_elem_ty(const WfEngine* eng, uint32_t ty)
 
 // The vector or complex type that want describes, one struct number for each (#6193). The first 128 of a unit are in
 // vec_type_cache, and the others are found behind the last of those.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static uint32_t wf_type_with_lanes_cold(WfEngine* eng, WfStructInfo want)
 {
     const uint32_t cached = eng->vec_type_count;
@@ -1051,7 +1051,7 @@ static uint32_t wf_rank_size_log2(WfRank rank)
     return rank == WF_RANK_INT128 ? 4u : wf_type_int(rank, false).word & BUSTER_WF_TY_SIZE_MASK;
 }
 
-BUSTER_WF_PRESERVE_TAIL_COLD
+BUSTER_WF_TAIL_COLD
 static WfType wf_type_arithmetic_of_two(WfEngine* eng, WfType a, WfType b)
 {
     WfType result;
@@ -1112,7 +1112,7 @@ static WfType wf_type_arithmetic_of_two(WfEngine* eng, WfType a, WfType b)
 }
 
 // The usual arithmetic conversions (C17 6.3.1.8) of two values of arithmetic types: the type that an operator computes in.
-BUSTER_WF_PRESERVE_TAIL_COLD
+BUSTER_WF_TAIL_COLD
 static WfType wf_type_arithmetic(WfEngine* eng, WfType a, WfType b)
 {
     const bool one = wf_type_is_one(a, b) && wf_type_is_promoted(a);
@@ -1408,7 +1408,7 @@ static WfType wf_type_composite(WfEngine* eng, WfType a, WfType b)
 
 // The type of `c ? a : b` (C17 6.5.15p3-6); false where the operands have none, as a struct and an integer. Two pointers
 // that don't match make a `void *`, and a pointer goes with an integer, as both compilers have it with a warning.
-BUSTER_WF_PRESERVE_TAIL_COLD
+BUSTER_WF_TAIL_COLD
 static bool wf_type_conditional(WfEngine* eng, const WfExprInfo* a, const WfExprInfo* b, WfType* out)
 {
     const WfType ta = wf_type_value(eng, a->type);
@@ -1528,7 +1528,7 @@ struct WfStep
 
 // The step over an object of type target (C17 6.5.6p8). GNU C steps by 1 over `void` and functions, and by 0 over an empty
 // struct. False if target is an incomplete type, which has none.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static bool wf_type_step_over(WfEngine* eng, WfType target, WfStep* out)
 {
     const bool one = (target.word & BUSTER_WF_TY_PTR_MASK) == 0u && (target.word & BUSTER_WF_TY_VOID) != 0u;
