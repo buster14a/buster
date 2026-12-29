@@ -909,18 +909,91 @@ static uint32_t wf_undo_of(const WfEngine* eng, uint32_t id)
     return found;
 }
 
+// Whether the `{` at token U is a type's or an initializer's, and no block's. Behind another `{` it is what that one is, which this doesn't say.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_brace_is_no_scope_cold(const WfTile* tile, uint32_t u)
+{
+    const uint8_t* const kinds = tile->kind;
+    const uint8_t before = u != 0u ? kinds[u - 1u] : (uint8_t)WF_TOK_EOF;
+    uint32_t tag = u; // where a type's keyword stands in front of
+    bool value = before == WF_TOK_ASSIGN || before == WF_TOK_COMMA || before == WF_TOK_RBRACKET;
+    if (before == WF_TOK_RPAREN)
+    {
+        // A type's attribute, the head of a statement or of a function, or a compound literal's type name.
+        const uint32_t head = wf_group_start(kinds, u - 1u);
+        const uint8_t front = head != 0u ? kinds[head - 1u] : (uint8_t)WF_TOK_EOF;
+        const bool body = tile->brace_depth[u] == 1u && tile->paren_depth[u] == 0u;
+        tag = front == WF_TOK_KW_ATTRIBUTE ? head - 1u : u;
+        value = front != WF_TOK_KW_ATTRIBUTE && !wf_tok_controls(front) && !body;
+    }
+    else if (before == WF_TOK_IDENT)
+    {
+        const bool attribute = u > 1u && kinds[u - 2u] == WF_TOK_RPAREN;
+        const uint32_t head = attribute ? wf_group_start(kinds, u - 2u) : 0u;
+        tag = head != 0u && kinds[head - 1u] == WF_TOK_KW_ATTRIBUTE ? head - 1u : u - 1u;
+    }
+    return value || (tag != 0u && wf_tok_is_tag_kw(kinds[tag - 1u]));
+}
+
+// The last `{` in front of token AT that opens brace depth DEPTH, or UINT32_MAX.
+static uint32_t wf_brace_around(const WfTile* tile, uint32_t at, uint32_t depth)
+{
+    const __m512i open = _mm512_set1_epi8((char)WF_TOK_LBRACE);
+    const __m512i level = _mm512_set1_epi8((char)depth);
+    uint32_t found = UINT32_MAX;
+    for (uint32_t end = at; found == UINT32_MAX && end > 0u;)
+    {
+        const uint32_t start = end > 64u ? end - 64u : 0u;
+        const __mmask64 in = (__mmask64)_bzhi_u64(~UINT64_C(0), end - start);
+        const __mmask64 braces = _mm512_mask_cmpeq_epi8_mask(in, _mm512_maskz_loadu_epi8(in, tile->kind + start), open);
+        const uint64_t hit = (uint64_t)_mm512_mask_cmpeq_epi8_mask(braces, _mm512_maskz_loadu_epi8(in, tile->brace_depth + start), level);
+        found = hit != 0u ? start + 63u - (uint32_t)_lzcnt_u64(hit) : UINT32_MAX;
+        end = start;
+    }
+    return found;
+}
+
+// Leaves the braces of types and initializers around token AT, which are no scope: the brace depth of its block, and in *OUTSIDE the outermost
+// of those braces, or AT if there are none.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_block_depth_cold(const WfTile* tile, uint32_t at, uint32_t* outside)
+{
+    const uint8_t* const kinds = tile->kind;
+    uint32_t block = tile->brace_depth[at];
+    uint32_t p = at;
+    *outside = at;
+    for (uint32_t depth = block; depth > 0u; depth -= 1u)
+    {
+        p = wf_brace_around(tile, p, depth);
+        const bool found = p != UINT32_MAX;
+        const bool as_outer = found && p != 0u && kinds[p - 1u] == WF_TOK_LBRACE;
+        if (found && !as_outer && wf_brace_is_no_scope_cold(tile, p))
+        {
+            block = depth - 1u;
+            *outside = p;
+        }
+        else if (!as_outer)
+        {
+            break;
+        }
+    }
+    return block;
+}
+
 // The innermost scope that token at stands in within its block (C17 6.2.1p4): the depth of the block's braces, and in the low half 0 for the
 // block itself, or the keyword of an `if`, `else`, `while`, `switch`, `do` or `for` around it. Such a statement is a block, and so is what it
-// controls without braces (6.8.4p3, 6.8.5p5), which the lowest bit says. The braces of an enum or a struct are no scope. The body's `{`
-// stands for its function's parameters.
+// controls without braces (6.8.4p3, 6.8.5p5), which the lowest bit says. The braces of an enum, a struct or an initializer are no scope. The
+// body's `{` stands for its function's parameters.
 BUSTER_WF_PRESERVE_COLD
 static uint64_t wf_scope_of_token_cold(const WfTile* tile, uint32_t at)
 {
     const uint8_t* const kinds = tile->kind;
-    uint32_t depth = tile->brace_depth[at];
+    const bool brace = kinds[at] == WF_TOK_LBRACE;
+    uint32_t u = at;
+    const uint32_t depth = brace ? tile->brace_depth[at] : wf_block_depth_cold(tile, at, &u);
     uint32_t statement = 0u;
-    bool done = kinds[at] == WF_TOK_LBRACE;
-    for (uint32_t u = at; !done && u > 0u;)
+    bool done = brace;
+    while (!done && u > 0u)
     {
         u -= 1u;
         const uint8_t kind = kinds[u];
@@ -936,9 +1009,7 @@ static uint64_t wf_scope_of_token_cold(const WfTile* tile, uint32_t at)
         }
         else if (kind == WF_TOK_LBRACE)
         {
-            const bool is_type = wf_tok_is_tag_kw(before) || (before == WF_TOK_IDENT && u > 1u && wf_tok_is_tag_kw(kinds[u - 2u]));
-            depth -= is_type ? 1u : 0u;
-            done = !is_type;
+            done = true;
         }
         else if (kind == WF_TOK_LPAREN && wf_tok_controls(before))
         {

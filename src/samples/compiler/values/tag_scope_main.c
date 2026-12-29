@@ -22,6 +22,7 @@ long ts_declared_again(void);
 long ts_union_declared_again(void);
 long ts_enum_tag_shadow(void);
 long ts_nested_definition(void);
+long ts_defined_in_braces(void);
 
 int main(void)
 {
@@ -36,5 +37,6 @@ int main(void)
     printf("again %ld %ld\n", ts_declared_again(), ts_union_declared_again());
     printf("enum %ld\n", ts_enum_tag_shadow());
     printf("nested %ld\n", ts_nested_definition());
+    printf("braces %ld\n", ts_defined_in_braces());
     return 0;
 }

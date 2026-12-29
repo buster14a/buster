@@ -16,13 +16,16 @@
 
 // A tag token's lexical scope for local tag declarations: the block and parenthesis nesting at that token inside a
 // function body or a parameter list, zero at file scope. (The definition's own `{` is after the tag token, so it does not perturb it.)
-// The declarations of an old-style definition's parameters, which are in neither, have one that no list inside them has.
+// The braces of another type or of an initializer around it are no block. The declarations of an old-style definition's parameters, which are
+// in neither, have one that no list inside them has.
 static inline uint32_t wf_tag_scope_at(const WfEngine* eng, uint32_t tok)
 {
     uint32_t result = 0u;
     if (eng->local_scope_depth != 0u && eng->tile != NULL)
     {
-        const uint32_t braces = eng->tile->brace_depth[tok];
+        uint32_t outside = tok;
+        const uint32_t all = eng->tile->brace_depth[tok];
+        const uint32_t braces = all > 1u || (all != 0u && eng->list_scope != 0u) ? wf_block_depth_cold(eng->tile, tok, &outside) : all;
         result = (braces << 8) | eng->tile->paren_depth[tok];
         result = result != 0u ? result : UINT32_C(0xff);
         // A parameter list is one scope (C17 6.2.1p4), whatever parentheses the tag has in it: `int (*a)[sizeof(struct S { int x; })]`.
@@ -7235,11 +7238,7 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
         sid = wf_new_struct_sid(eng);
         if (eng->local_scope_depth != 0u)
         {
-            body_tag_scope = wf_tag_scope_at(eng, decl_tok);
-            if (decl_tok < limit && kinds[decl_tok] == WF_TOK_LBRACE)
-            {
-                body_tag_scope = (body_tag_scope - (1u << 8)) & UINT32_C(0xffff);
-            }
+            body_tag_scope = wf_tag_scope_at(eng, decl_tok - (decl_tok != 0u && decl_tok < limit && kinds[decl_tok] == WF_TOK_LBRACE ? 1u : 0u));
         }
     }
 

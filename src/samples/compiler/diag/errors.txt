@@ -983,3 +983,6 @@ break_stmt_expr_after_switch|'break' statement not in loop or switch statement||
 break_stmt_expr_in_while_cond|'break' statement not in loop or switch statement||int f(void) { while (({ break; 1; })) {} return 0; }
 break_stmt_expr_in_for_step|'break' statement not in loop or switch statement||int f(void) { for (int i = 0; i < 1; ({ break; i++; })) {} return 0; }
 break_stmt_expr_in_ai|'break' statement not in loop or switch statement||static inline __attribute__((always_inline)) int g(void) { return ({ break; 1; }); } int f(void) { int s = 0; for (int i = 0; i < 2; i++) s += g(); return s; }
+tag_twice_in_braces|'T' is defined twice||int f(void) { struct S { int a; int b : sizeof(struct T { char m[3]; }); }; struct T { int c; }; return 0; }
+name_twice_behind_braces|'Q' is declared twice in one scope||int f(void) { int a[] = { sizeof(enum { Q }) }; int Q; return Q; }
+tag_behind_a_statement_expression|an object of incomplete type||int f(int x) { x = (int){ ({ struct T { char m[3]; } t; sizeof t; }) }; struct T t; return sizeof t; }
