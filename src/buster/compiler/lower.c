@@ -2992,38 +2992,8 @@ static inline void wf_names_take_back(WfEngine* eng, WfNames was)
     }
 }
 
-// A type in a builtin's signature.
-typedef enum WfBuiltinType : uint8_t
-{
-    WF_BT_NONE,
-    WF_BT_VOID,
-    WF_BT_BOOL,
-    WF_BT_USHORT,
-    WF_BT_INT,
-    WF_BT_UINT,
-    WF_BT_LONG,
-    WF_BT_ULONG,
-    WF_BT_LLONG,
-    WF_BT_ULLONG,
-    WF_BT_FLOAT,
-    WF_BT_DOUBLE,
-    WF_BT_POINTER, // to void
-    WF_BT_V16QI,   // the vectors: how many lanes, of char, int or long long
-    WF_BT_V4SI,
-    WF_BT_V2DI,
-    WF_BT_V32QI,
-    WF_BT_V4DI,
-    WF_BT_V64QI,
-    WF_BT_CONSTANT, // a parameter: an integer constant expression
-    WF_BT_ANY,      // a parameter without a type: its argument isn't converted
-    WF_BT_TYPED,    // a parameter whose argument isn't evaluated
-    WF_BT_SAME,     // a result: the first argument's type
-    WF_BT_SHUFFLE,  // a result: a lane of the first argument's type for each argument after the second
-    WF_BT_COMPLEX,  // a result: the complex type of the first argument's
-} WfBuiltinType;
-
 // What a builtin takes and gives, for every reader of a call: the typer, -O0's emitter and B1. An argument is converted to its
-// parameter's type as if by assignment (C17 6.5.2.2p7).
+// parameter's type as if by assignment (C17 6.5.2.2p7). WfBuiltinType is shared with intern.c for wf_ce_builtins.
 typedef struct WfBuiltinSig WfBuiltinSig;
 struct WfBuiltinSig
 {

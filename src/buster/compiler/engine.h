@@ -3743,6 +3743,7 @@ struct WfEngine
     uint32_t va_args_ident_id;
     uint32_t defined_ident_id;
     uint32_t has_builtin_id;
+    uint32_t has_constexpr_builtin_id;
     uint32_t has_attribute_id;
     uint32_t has_feature_id;
     uint32_t has_extension_id;
@@ -5410,6 +5411,7 @@ struct WfPredefSnap
     uint32_t va_args_ident_id;
     uint32_t defined_ident_id;
     uint32_t has_builtin_id;
+    uint32_t has_constexpr_builtin_id;
     uint32_t has_attribute_id;
     uint32_t has_feature_id;
     uint32_t has_extension_id;

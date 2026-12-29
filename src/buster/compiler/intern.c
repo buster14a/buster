@@ -2765,6 +2765,7 @@ static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t na
                 {
                     wf_note_snap_id(eng, id);
                     const uint64_t bit = UINT64_C(1) << (id & 63u);
+                    const bool was_def = (eng->is_defined_bits[id >> 6] & bit) != 0u;
                     eng->is_defined_bits[id >> 6] &= ~bit;
                     if (eng->has_macros && ((eng->is_macro_bits[id >> 6] & bit) != 0u))
                     {
@@ -2784,6 +2785,10 @@ static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t na
                             const uint8_t base_k = wf_kw_kind_for_eng(eng, id);
                             wf_caches_install_baked(eng, name, name_len, id, base_k);
                         }
+                    }
+                    else if (was_def)
+                    {
+                        wf_dm_touch(eng, id);
                     }
                 }
             }
@@ -5216,4 +5221,183 @@ static inline const WfLibraryBuiltin* wf_library_builtin_of(const WfEngine* eng,
 {
     const uint32_t len = id != 0u && id <= eng->ident_count ? (uint32_t)eng->ident_str_len[id] : 0u;
     return len != 0u ? wf_library_builtin_find_cold((const char*)wf_ident_ptr(eng, id), len) : NULL;
+}
+
+// A type in a builtin's signature, shared by constant evaluation, lowering and __has_constexpr_builtin.
+typedef enum WfBuiltinType : uint8_t
+{
+    WF_BT_NONE,
+    WF_BT_VOID,
+    WF_BT_BOOL,
+    WF_BT_USHORT,
+    WF_BT_INT,
+    WF_BT_UINT,
+    WF_BT_LONG,
+    WF_BT_ULONG,
+    WF_BT_LLONG,
+    WF_BT_ULLONG,
+    WF_BT_FLOAT,
+    WF_BT_DOUBLE,
+    WF_BT_POINTER, // to void
+    WF_BT_V16QI,   // the vectors: how many lanes, of char, int or long long
+    WF_BT_V4SI,
+    WF_BT_V2DI,
+    WF_BT_V32QI,
+    WF_BT_V4DI,
+    WF_BT_V64QI,
+    WF_BT_CONSTANT, // a parameter: an integer constant expression
+    WF_BT_ANY,      // a parameter without a type: its argument isn't converted
+    WF_BT_TYPED,    // a parameter whose argument isn't evaluated
+    WF_BT_SAME,     // a result: the first argument's type
+    WF_BT_SHUFFLE,  // a result: a lane of the first argument's type for each argument after the second
+    WF_BT_COMPLEX,  // a result: the complex type of the first argument's
+} WfBuiltinType;
+
+// Constant-evaluated builtins: shared metadata for compiler/lower_constant.c and __has_constexpr_builtin (#6860).
+typedef enum WfCeBuiltin : uint8_t
+{
+    WF_CE_BUILTIN_NONE,
+    // These read their operands in a way of their own.
+    WF_CE_BUILTIN_CHOOSE,
+    WF_CE_BUILTIN_TYPES,
+    WF_CE_BUILTIN_CONSTANT_P,
+    WF_CE_BUILTIN_NAN, // a string
+    WF_CE_BUILTIN_INFINITY,
+    // The others take values, converted to a parameter's type.
+    WF_CE_BUILTIN_POPCOUNT,
+    WF_CE_BUILTIN_PARITY,
+    WF_CE_BUILTIN_CLZ,
+    WF_CE_BUILTIN_CTZ,
+    WF_CE_BUILTIN_FFS,
+    WF_CE_BUILTIN_CLRSB,
+    WF_CE_BUILTIN_ABS,
+    WF_CE_BUILTIN_BSWAP,
+    WF_CE_BUILTIN_ROTATE_LEFT,
+    WF_CE_BUILTIN_ROTATE_RIGHT,
+    WF_CE_BUILTIN_EXPECT,
+    WF_CE_BUILTIN_STRLEN,
+    WF_CE_BUILTIN_SIGNBIT,
+    WF_CE_BUILTIN_FABS,
+    WF_CE_BUILTIN_COPYSIGN,
+    WF_CE_BUILTIN_COMPLEX, // of two values of one floating type, whatever that is
+} WfCeBuiltin;
+
+// Capability flags on a constant-evaluated builtin row:
+// - BUSTER_WF_CE_QUERY_CONSTEXPR: Clang function-like constexpr builtin supported in both constant evaluation and
+//   runtime lowering across both drivers (answered 1 by __has_constexpr_builtin). Language special expressions
+//   (__builtin_choose_expr, __builtin_types_compatible_p) and folded-only builtins without runtime lowering
+//   (__builtin_clrsb*, __builtin_nan, __builtin_nanl, __builtin_infl, __builtin_huge_valf/l) omit this bit.
+// - BUSTER_WF_CE_HOSTED_LIB: library-backed __builtin_* function (folded without external symbols in constant
+//   expressions, including under -ffreestanding; bare library names are not in this table).
+#define BUSTER_WF_CE_QUERY_CONSTEXPR UINT8_C(0x01)
+#define BUSTER_WF_CE_HOSTED_LIB UINT8_C(0x02)
+
+typedef struct WfCeBuiltinRow WfCeBuiltinRow;
+struct WfCeBuiltinRow
+{
+    char name[24];   // behind __builtin_, zero-padded
+    uint8_t builtin; // WfCeBuiltin
+    uint8_t param;   // WfBuiltinType, of each operand
+    uint8_t result;  // WfBuiltinType
+    uint8_t args;
+    uint8_t kw;      // WF_TOK_KW_BUILTIN_* or 0 for non-keyword / keyword alias
+    uint8_t flags;   // BUSTER_WF_CE_*
+    uint16_t pad;
+};
+_Static_assert(sizeof(WfCeBuiltinRow) == 32u, "a row is a vector that wf_ce_builtin_find_cold compares");
+
+// Builtins folded by lower_constant.c, unified across identifier and keyword spellings.
+static const WfCeBuiltinRow wf_ce_builtins[] __attribute__((aligned(64))) = {
+    { "choose_expr", WF_CE_BUILTIN_CHOOSE, WF_BT_NONE, WF_BT_NONE, 3u, 0u, 0u, 0u },
+    { "types_compatible_p", WF_CE_BUILTIN_TYPES, WF_BT_NONE, WF_BT_INT, 2u, 0u, 0u, 0u },
+    { "constant_p", WF_CE_BUILTIN_CONSTANT_P, WF_BT_NONE, WF_BT_INT, 1u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "nan", WF_CE_BUILTIN_NAN, WF_BT_NONE, WF_BT_DOUBLE, 1u, 0u, 0u, 0u },
+    { "nanf", WF_CE_BUILTIN_NAN, WF_BT_NONE, WF_BT_FLOAT, 1u, WF_TOK_KW_BUILTIN_NANF, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "nanl", WF_CE_BUILTIN_NAN, WF_BT_NONE, WF_BT_NONE, 1u, 0u, 0u, 0u }, // a result of WF_BT_NONE is a long double here
+    { "inf", WF_CE_BUILTIN_INFINITY, WF_BT_NONE, WF_BT_DOUBLE, 0u, WF_TOK_KW_BUILTIN_INF, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "inff", WF_CE_BUILTIN_INFINITY, WF_BT_NONE, WF_BT_FLOAT, 0u, WF_TOK_KW_BUILTIN_INFF, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "infl", WF_CE_BUILTIN_INFINITY, WF_BT_NONE, WF_BT_NONE, 0u, 0u, 0u, 0u },
+    { "huge_val", WF_CE_BUILTIN_INFINITY, WF_BT_NONE, WF_BT_DOUBLE, 0u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "huge_valf", WF_CE_BUILTIN_INFINITY, WF_BT_NONE, WF_BT_FLOAT, 0u, 0u, 0u, 0u },
+    { "huge_vall", WF_CE_BUILTIN_INFINITY, WF_BT_NONE, WF_BT_NONE, 0u, 0u, 0u, 0u },
+    { "popcount", WF_CE_BUILTIN_POPCOUNT, WF_BT_UINT, WF_BT_INT, 1u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "popcountl", WF_CE_BUILTIN_POPCOUNT, WF_BT_ULONG, WF_BT_INT, 1u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "popcountll", WF_CE_BUILTIN_POPCOUNT, WF_BT_ULLONG, WF_BT_INT, 1u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "parity", WF_CE_BUILTIN_PARITY, WF_BT_UINT, WF_BT_INT, 1u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "parityl", WF_CE_BUILTIN_PARITY, WF_BT_ULONG, WF_BT_INT, 1u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "parityll", WF_CE_BUILTIN_PARITY, WF_BT_ULLONG, WF_BT_INT, 1u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "clz", WF_CE_BUILTIN_CLZ, WF_BT_UINT, WF_BT_INT, 1u, WF_TOK_KW_BUILTIN_CLZ, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "clzl", WF_CE_BUILTIN_CLZ, WF_BT_ULONG, WF_BT_INT, 1u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "clzll", WF_CE_BUILTIN_CLZ, WF_BT_ULLONG, WF_BT_INT, 1u, WF_TOK_KW_BUILTIN_CLZLL, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "ctz", WF_CE_BUILTIN_CTZ, WF_BT_UINT, WF_BT_INT, 1u, WF_TOK_KW_BUILTIN_CTZ, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "ctzl", WF_CE_BUILTIN_CTZ, WF_BT_ULONG, WF_BT_INT, 1u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "ctzll", WF_CE_BUILTIN_CTZ, WF_BT_ULLONG, WF_BT_INT, 1u, WF_TOK_KW_BUILTIN_CTZLL, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "ffs", WF_CE_BUILTIN_FFS, WF_BT_INT, WF_BT_INT, 1u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "ffsl", WF_CE_BUILTIN_FFS, WF_BT_LONG, WF_BT_INT, 1u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "ffsll", WF_CE_BUILTIN_FFS, WF_BT_LONG, WF_BT_INT, 1u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "clrsb", WF_CE_BUILTIN_CLRSB, WF_BT_INT, WF_BT_INT, 1u, 0u, 0u, 0u },
+    { "clrsbl", WF_CE_BUILTIN_CLRSB, WF_BT_LONG, WF_BT_INT, 1u, 0u, 0u, 0u },
+    { "clrsbll", WF_CE_BUILTIN_CLRSB, WF_BT_LONG, WF_BT_INT, 1u, 0u, 0u, 0u },
+    { "abs", WF_CE_BUILTIN_ABS, WF_BT_INT, WF_BT_INT, 1u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR | BUSTER_WF_CE_HOSTED_LIB, 0u },
+    { "labs", WF_CE_BUILTIN_ABS, WF_BT_LONG, WF_BT_LONG, 1u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR | BUSTER_WF_CE_HOSTED_LIB, 0u },
+    { "llabs", WF_CE_BUILTIN_ABS, WF_BT_LLONG, WF_BT_LLONG, 1u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR | BUSTER_WF_CE_HOSTED_LIB, 0u },
+    { "fabs", WF_CE_BUILTIN_FABS, WF_BT_DOUBLE, WF_BT_DOUBLE, 1u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "fabsf", WF_CE_BUILTIN_FABS, WF_BT_FLOAT, WF_BT_FLOAT, 1u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "fabsl", WF_CE_BUILTIN_FABS, WF_BT_NONE, WF_BT_NONE, 1u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR | BUSTER_WF_CE_HOSTED_LIB, 0u },
+    { "copysign", WF_CE_BUILTIN_COPYSIGN, WF_BT_DOUBLE, WF_BT_DOUBLE, 2u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR | BUSTER_WF_CE_HOSTED_LIB, 0u },
+    { "copysignf", WF_CE_BUILTIN_COPYSIGN, WF_BT_FLOAT, WF_BT_FLOAT, 2u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR | BUSTER_WF_CE_HOSTED_LIB, 0u },
+    { "copysignl", WF_CE_BUILTIN_COPYSIGN, WF_BT_NONE, WF_BT_NONE, 2u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR | BUSTER_WF_CE_HOSTED_LIB, 0u },
+    { "complex", WF_CE_BUILTIN_COMPLEX, WF_BT_NONE, WF_BT_NONE, 2u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "rotateleft32", WF_CE_BUILTIN_ROTATE_LEFT, WF_BT_UINT, WF_BT_UINT, 2u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "rotateleft64", WF_CE_BUILTIN_ROTATE_LEFT, WF_BT_ULONG, WF_BT_ULONG, 2u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "rotateright32", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_UINT, WF_BT_UINT, 2u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "rotateright64", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_ULONG, WF_BT_ULONG, 2u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "strlen", WF_CE_BUILTIN_STRLEN, WF_BT_NONE, WF_BT_ULONG, 1u, 0u, BUSTER_WF_CE_QUERY_CONSTEXPR | BUSTER_WF_CE_HOSTED_LIB, 0u },
+    { "expect", WF_CE_BUILTIN_EXPECT, WF_BT_LONG, WF_BT_LONG, 2u, WF_TOK_KW_BUILTIN_EXPECT, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "bswap16", WF_CE_BUILTIN_BSWAP, WF_BT_USHORT, WF_BT_USHORT, 1u, WF_TOK_KW_BUILTIN_BSWAP16, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "bswap32", WF_CE_BUILTIN_BSWAP, WF_BT_UINT, WF_BT_UINT, 1u, WF_TOK_KW_BUILTIN_BSWAP32, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "bswap64", WF_CE_BUILTIN_BSWAP, WF_BT_ULONG, WF_BT_ULONG, 1u, WF_TOK_KW_BUILTIN_BSWAP64, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "signbit", WF_CE_BUILTIN_SIGNBIT, WF_BT_DOUBLE, WF_BT_INT, 1u, WF_TOK_KW_BUILTIN_SIGNBIT, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "signbitf", WF_CE_BUILTIN_SIGNBIT, WF_BT_FLOAT, WF_BT_INT, 1u, WF_TOK_KW_BUILTIN_SIGNBITF, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+    { "signbitl", WF_CE_BUILTIN_SIGNBIT, WF_BT_NONE, WF_BT_INT, 1u, WF_TOK_KW_BUILTIN_SIGNBITL, BUSTER_WF_CE_QUERY_CONSTEXPR, 0u },
+};
+
+// The row of the constant-evaluated builtin that the LEN bytes at NAME name, or NULL.
+BUSTER_WF_PRESERVE_COLD
+static const WfCeBuiltinRow* wf_ce_builtin_find_cold(const char* name, uint32_t len)
+{
+    const WfCeBuiltinRow* result = NULL;
+    if (len > 10u && len < 10u + sizeof(result->name) && memcmp(name, "__builtin_", 10u) == 0)
+    {
+        const __m256i want = _mm256_maskz_loadu_epi8((__mmask32)_bzhi_u32(~0u, len - 10u), name + 10u);
+        for (uint32_t i = 0u; i < (uint32_t)(sizeof(wf_ce_builtins) / sizeof(wf_ce_builtins[0])) && result == NULL; i += 1u)
+        {
+            const __m256i row = _mm256_load_si256((const __m256i*)(const void*)&wf_ce_builtins[i]);
+            result = _mm256_mask_cmpneq_epi8_mask(0xffffffu, row, want) == 0u ? &wf_ce_builtins[i] : NULL;
+        }
+    }
+    return result;
+}
+
+// The constant-evaluated builtin row for keyword token K, or NULL.
+BUSTER_WF_PRESERVE_COLD
+static const WfCeBuiltinRow* wf_ce_keyword_builtin(uint8_t k)
+{
+    const WfCeBuiltinRow* row = NULL;
+    if (k != 0u)
+    {
+        for (uint32_t i = 0u; i < (uint32_t)(sizeof(wf_ce_builtins) / sizeof(wf_ce_builtins[0])) && row == NULL; i += 1u)
+        {
+            row = wf_ce_builtins[i].kw == k ? &wf_ce_builtins[i] : NULL;
+        }
+    }
+    return row;
+}
+
+// Truthful answer to Clang's __has_constexpr_builtin(NAME) for C (#6860), driven from wf_ce_builtins.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_has_constexpr_builtin_cold(const char* name, uint32_t len)
+{
+    const WfCeBuiltinRow* const row = wf_ce_builtin_find_cold(name, len);
+    return row != NULL && (row->flags & BUSTER_WF_CE_QUERY_CONSTEXPR) != 0u;
 }

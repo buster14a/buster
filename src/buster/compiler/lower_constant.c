@@ -1839,123 +1839,8 @@ static void wf_ce_reduce_above_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, uint3
 }
 
 // ---------------------------------------------------------------------------
-// Builtins that fold
+// Builtins that fold (metadata table lives in compiler/intern.c)
 // ---------------------------------------------------------------------------
-
-typedef enum WfCeBuiltin : uint8_t
-{
-    WF_CE_BUILTIN_NONE,
-    // These read their operands in a way of their own.
-    WF_CE_BUILTIN_CHOOSE,
-    WF_CE_BUILTIN_TYPES,
-    WF_CE_BUILTIN_CONSTANT_P,
-    WF_CE_BUILTIN_NAN, // a string
-    WF_CE_BUILTIN_INFINITY,
-    // The others take values, converted to a parameter's type.
-    WF_CE_BUILTIN_POPCOUNT,
-    WF_CE_BUILTIN_PARITY,
-    WF_CE_BUILTIN_CLZ,
-    WF_CE_BUILTIN_CTZ,
-    WF_CE_BUILTIN_FFS,
-    WF_CE_BUILTIN_CLRSB,
-    WF_CE_BUILTIN_ABS,
-    WF_CE_BUILTIN_BSWAP,
-    WF_CE_BUILTIN_ROTATE_LEFT,
-    WF_CE_BUILTIN_ROTATE_RIGHT,
-    WF_CE_BUILTIN_EXPECT,
-    WF_CE_BUILTIN_STRLEN,
-    WF_CE_BUILTIN_SIGNBIT,
-    WF_CE_BUILTIN_FABS,
-    WF_CE_BUILTIN_COPYSIGN,
-    WF_CE_BUILTIN_COMPLEX, // of two values of one floating type, whatever that is
-} WfCeBuiltin;
-
-typedef struct WfCeBuiltinRow WfCeBuiltinRow;
-struct WfCeBuiltinRow
-{
-    char name[20]; // behind __builtin_
-    uint8_t builtin;
-    uint8_t param;  // WfBuiltinType, of each operand
-    uint8_t result; // WfBuiltinType
-    uint8_t args;
-};
-_Static_assert(sizeof(WfCeBuiltinRow) == 24u, "a row without padding");
-
-// What clang folds of the builtins that take numbers, with the types that they have for the lowering too (wf_named_builtins).
-static const WfCeBuiltinRow wf_ce_builtins[] = {
-    { "choose_expr", WF_CE_BUILTIN_CHOOSE, WF_BT_NONE, WF_BT_NONE, 3u },
-    { "types_compatible_p", WF_CE_BUILTIN_TYPES, WF_BT_NONE, WF_BT_INT, 2u },
-    { "constant_p", WF_CE_BUILTIN_CONSTANT_P, WF_BT_NONE, WF_BT_INT, 1u },
-    { "nan", WF_CE_BUILTIN_NAN, WF_BT_NONE, WF_BT_DOUBLE, 1u },
-    { "nanf", WF_CE_BUILTIN_NAN, WF_BT_NONE, WF_BT_FLOAT, 1u },
-    { "nanl", WF_CE_BUILTIN_NAN, WF_BT_NONE, WF_BT_NONE, 1u }, // a result of WF_BT_NONE is a long double here
-    { "infl", WF_CE_BUILTIN_INFINITY, WF_BT_NONE, WF_BT_NONE, 0u },
-    { "huge_val", WF_CE_BUILTIN_INFINITY, WF_BT_NONE, WF_BT_DOUBLE, 0u },
-    { "huge_valf", WF_CE_BUILTIN_INFINITY, WF_BT_NONE, WF_BT_FLOAT, 0u },
-    { "huge_vall", WF_CE_BUILTIN_INFINITY, WF_BT_NONE, WF_BT_NONE, 0u },
-    { "popcount", WF_CE_BUILTIN_POPCOUNT, WF_BT_UINT, WF_BT_INT, 1u },
-    { "popcountl", WF_CE_BUILTIN_POPCOUNT, WF_BT_ULONG, WF_BT_INT, 1u },
-    { "popcountll", WF_CE_BUILTIN_POPCOUNT, WF_BT_ULLONG, WF_BT_INT, 1u },
-    { "parity", WF_CE_BUILTIN_PARITY, WF_BT_UINT, WF_BT_INT, 1u },
-    { "parityl", WF_CE_BUILTIN_PARITY, WF_BT_ULONG, WF_BT_INT, 1u },
-    { "parityll", WF_CE_BUILTIN_PARITY, WF_BT_ULLONG, WF_BT_INT, 1u },
-    { "clzl", WF_CE_BUILTIN_CLZ, WF_BT_ULONG, WF_BT_INT, 1u },
-    { "ctzl", WF_CE_BUILTIN_CTZ, WF_BT_ULONG, WF_BT_INT, 1u },
-    { "ffs", WF_CE_BUILTIN_FFS, WF_BT_INT, WF_BT_INT, 1u },
-    { "ffsl", WF_CE_BUILTIN_FFS, WF_BT_LONG, WF_BT_INT, 1u },
-    { "ffsll", WF_CE_BUILTIN_FFS, WF_BT_LONG, WF_BT_INT, 1u },
-    { "clrsb", WF_CE_BUILTIN_CLRSB, WF_BT_INT, WF_BT_INT, 1u },
-    { "clrsbl", WF_CE_BUILTIN_CLRSB, WF_BT_LONG, WF_BT_INT, 1u },
-    { "clrsbll", WF_CE_BUILTIN_CLRSB, WF_BT_LONG, WF_BT_INT, 1u },
-    { "abs", WF_CE_BUILTIN_ABS, WF_BT_INT, WF_BT_INT, 1u },
-    { "labs", WF_CE_BUILTIN_ABS, WF_BT_LONG, WF_BT_LONG, 1u },
-    { "llabs", WF_CE_BUILTIN_ABS, WF_BT_LLONG, WF_BT_LLONG, 1u },
-    { "fabs", WF_CE_BUILTIN_FABS, WF_BT_DOUBLE, WF_BT_DOUBLE, 1u },
-    { "fabsf", WF_CE_BUILTIN_FABS, WF_BT_FLOAT, WF_BT_FLOAT, 1u },
-    { "fabsl", WF_CE_BUILTIN_FABS, WF_BT_NONE, WF_BT_NONE, 1u },
-    { "copysign", WF_CE_BUILTIN_COPYSIGN, WF_BT_DOUBLE, WF_BT_DOUBLE, 2u },
-    { "copysignf", WF_CE_BUILTIN_COPYSIGN, WF_BT_FLOAT, WF_BT_FLOAT, 2u },
-    { "copysignl", WF_CE_BUILTIN_COPYSIGN, WF_BT_NONE, WF_BT_NONE, 2u },
-    { "complex", WF_CE_BUILTIN_COMPLEX, WF_BT_NONE, WF_BT_NONE, 2u },
-    { "rotateleft32", WF_CE_BUILTIN_ROTATE_LEFT, WF_BT_UINT, WF_BT_UINT, 2u },
-    { "rotateleft64", WF_CE_BUILTIN_ROTATE_LEFT, WF_BT_ULONG, WF_BT_ULONG, 2u },
-    { "rotateright32", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_UINT, WF_BT_UINT, 2u },
-    { "rotateright64", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_ULONG, WF_BT_ULONG, 2u },
-    { "strlen", WF_CE_BUILTIN_STRLEN, WF_BT_NONE, WF_BT_ULONG, 1u },
-};
-
-// The same for those that have a keyword.
-static const WfCeBuiltinRow* wf_ce_keyword_builtin(uint8_t k)
-{
-    static const WfCeBuiltinRow rows[] = {
-        { "clz", WF_CE_BUILTIN_CLZ, WF_BT_UINT, WF_BT_INT, 1u },
-        { "clzll", WF_CE_BUILTIN_CLZ, WF_BT_ULLONG, WF_BT_INT, 1u },
-        { "ctz", WF_CE_BUILTIN_CTZ, WF_BT_UINT, WF_BT_INT, 1u },
-        { "ctzll", WF_CE_BUILTIN_CTZ, WF_BT_ULLONG, WF_BT_INT, 1u },
-        { "expect", WF_CE_BUILTIN_EXPECT, WF_BT_LONG, WF_BT_LONG, 2u },
-        { "bswap16", WF_CE_BUILTIN_BSWAP, WF_BT_USHORT, WF_BT_USHORT, 1u },
-        { "bswap32", WF_CE_BUILTIN_BSWAP, WF_BT_UINT, WF_BT_UINT, 1u },
-        { "bswap64", WF_CE_BUILTIN_BSWAP, WF_BT_ULONG, WF_BT_ULONG, 1u },
-        { "nanf", WF_CE_BUILTIN_NAN, WF_BT_NONE, WF_BT_FLOAT, 1u },
-        { "inf", WF_CE_BUILTIN_INFINITY, WF_BT_NONE, WF_BT_DOUBLE, 0u },
-        { "inff", WF_CE_BUILTIN_INFINITY, WF_BT_NONE, WF_BT_FLOAT, 0u },
-        { "signbit", WF_CE_BUILTIN_SIGNBIT, WF_BT_DOUBLE, WF_BT_INT, 1u },
-        { "signbitf", WF_CE_BUILTIN_SIGNBIT, WF_BT_FLOAT, WF_BT_INT, 1u },
-        { "signbitl", WF_CE_BUILTIN_SIGNBIT, WF_BT_NONE, WF_BT_INT, 1u },
-    };
-    static const uint8_t keywords[] = {
-        WF_TOK_KW_BUILTIN_CLZ, WF_TOK_KW_BUILTIN_CLZLL, WF_TOK_KW_BUILTIN_CTZ, WF_TOK_KW_BUILTIN_CTZLL, WF_TOK_KW_BUILTIN_EXPECT,
-        WF_TOK_KW_BUILTIN_BSWAP16, WF_TOK_KW_BUILTIN_BSWAP32, WF_TOK_KW_BUILTIN_BSWAP64, WF_TOK_KW_BUILTIN_NANF, WF_TOK_KW_BUILTIN_INF,
-        WF_TOK_KW_BUILTIN_INFF, WF_TOK_KW_BUILTIN_SIGNBIT, WF_TOK_KW_BUILTIN_SIGNBITF, WF_TOK_KW_BUILTIN_SIGNBITL,
-    };
-    _Static_assert(sizeof(rows) / sizeof(rows[0]) == sizeof(keywords), "a row for each keyword");
-    const WfCeBuiltinRow* row = NULL;
-    for (uint32_t i = 0u; i < sizeof(keywords) && row == NULL; i += 1u)
-    {
-        row = keywords[i] == k ? &rows[i] : NULL;
-    }
-    return row;
-}
 
 // The row of the builtin that the call at token p is one of, or NULL. A library function that has its declaration from its first use as a
 // builtin (wf_library_builtin_bind_cold), be it by the evaluator of integers just before, is still one.
@@ -1971,14 +1856,7 @@ static const WfCeBuiltinRow* wf_ce_builtin_at_cold(const WfEngine* eng, uint32_t
     }
     else if (k == WF_TOK_IDENT && id != 0u && id <= eng->ident_count && (eng->binds[id] == 0u || wf_library_builtin_of(eng, id) != NULL))
     {
-        const uint32_t len = eng->ident_str_len[id];
-        const char* const name = (const char*)wf_ident_ptr(eng, id);
-        const bool named = len > 10u && len - 10u < sizeof(row->name) && memcmp(name, "__builtin_", 10u) == 0;
-        for (uint32_t i = 0u; i < sizeof(wf_ce_builtins) / sizeof(wf_ce_builtins[0]) && row == NULL && named; i += 1u)
-        {
-            const WfCeBuiltinRow* const each = &wf_ce_builtins[i];
-            row = memcmp(each->name, name + 10u, len - 10u) == 0 && each->name[len - 10u] == '\0' ? each : NULL;
-        }
+        row = wf_ce_builtin_find_cold((const char*)wf_ident_ptr(eng, id), eng->ident_str_len[id]);
     }
     return row;
 }

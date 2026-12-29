@@ -267,6 +267,233 @@ static bool wf_test_name_masks(void)
     return ok;
 }
 
+// Helper to compile a small C string in-process on an already initialized engine after a warm reset.
+static bool wf_test_compile_str(const char* src_text)
+{
+    const size_t n = strlen(src_text);
+    wf_engine_reset_warm(&eng);
+    memcpy(eng.src_arena, src_text, n);
+    memset(eng.src_arena + n, 0, BUSTER_WF_SRC_PAD);
+    eng.src = eng.src_arena;
+    eng.src_len = n;
+    eng.src_mapped_len = 0u;
+    eng.src_arena_used = (uint32_t)(((n + 4095u) & ~(size_t)4095u) + 4096u);
+    wf_init_src_frame_0(&eng, "<has_constexpr_builtin>", n);
+    return wf_compile_memory(&eng, false);
+}
+
+// Verify __has_constexpr_builtin (#6860): shared wf_ce_builtins metadata, positive/negative capability decisions,
+// __has_builtin separation, macro expansion, inactive branches, overrides, malformed inputs and warm-reset isolation.
+static bool wf_test_has_constexpr_builtin(void)
+{
+    bool ok = true;
+    uint32_t pos_rows = 0u;
+    uint32_t neg_rows = 0u;
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(wf_ce_builtins) / sizeof(wf_ce_builtins[0])) && ok; i += 1u)
+    {
+        const WfCeBuiltinRow* const row = &wf_ce_builtins[i];
+        char full[40];
+        const int fl = snprintf(full, sizeof(full), "__builtin_%s", row->name);
+        const bool expected = (row->flags & BUSTER_WF_CE_QUERY_CONSTEXPR) != 0u;
+        const WfCeBuiltinRow* const found = fl > 0 ? wf_ce_builtin_find_cold(full, (uint32_t)fl) : NULL;
+        const bool query = fl > 0 && wf_has_constexpr_builtin_cold(full, (uint32_t)fl);
+        const bool kw_ok = row->kw == 0u || wf_ce_keyword_builtin(row->kw) == row;
+        ok = found == row && query == expected && kw_ok;
+        pos_rows += expected ? 1u : 0u;
+        neg_rows += expected ? 0u : 1u;
+    }
+    static const char* const must_be_zero[] = {
+        "__builtin_alloca",
+        "__builtin_add_overflow",
+        "__builtin_sub_overflow",
+        "__builtin_mul_overflow",
+        "__builtin_unreachable",
+        "__builtin_trap",
+        "__builtin_offsetof",
+        "__builtin_choose_expr",
+        "__builtin_types_compatible_p",
+        "__builtin_clrsb",
+        "__builtin_clrsbl",
+        "__builtin_clrsbll",
+        "__builtin_nan",
+        "__builtin_nanl",
+        "__builtin_infl",
+        "__builtin_huge_valf",
+        "__builtin_huge_vall",
+        "__builtin_floor",
+        "__builtin_ceil",
+        "__builtin_sqrt",
+        "__builtin_strcmp",
+        "__builtin_memcpy",
+        "__builtin_memcmp",
+        "__builtin_strchr",
+        "__builtin_ia32_tzcnt_u32",
+        "__builtin_ia32_bzhi_si",
+        "__builtin_arm_rbit",
+        "__sync_synchronize",
+        "strlen",
+        "abs",
+        "fabs",
+        "buster_unknown_builtin",
+        "__builtin_buster_unknown_very_long_name_exceeding_row_buffer",
+    };
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(must_be_zero) / sizeof(must_be_zero[0])) && ok; i += 1u)
+    {
+        ok = !wf_has_constexpr_builtin_cold(must_be_zero[i], (uint32_t)strlen(must_be_zero[i]));
+    }
+    ok = ok && pos_rows == 42u && neg_rows == 10u;
+    if (ok && wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
+    {
+        static const char main_case[] =
+            "#ifndef __has_constexpr_builtin\n"
+            "#error missing_operator\n"
+            "#endif\n"
+            "#if !defined(__has_constexpr_builtin)\n"
+            "#error not_defined\n"
+            "#endif\n"
+            "#if !__has_constexpr_builtin(__builtin_clz) || !__has_constexpr_builtin(__builtin_clzl) || !__has_constexpr_builtin(__builtin_clzll)\n"
+            "#error missing_clz\n"
+            "#endif\n"
+            "#if !__has_constexpr_builtin(__builtin_ctz) || !__has_constexpr_builtin(__builtin_ctzl) || !__has_constexpr_builtin(__builtin_ctzll)\n"
+            "#error missing_ctz\n"
+            "#endif\n"
+            "#if !__has_constexpr_builtin(__builtin_popcount) || !__has_constexpr_builtin(__builtin_popcountl) || !__has_constexpr_builtin(__builtin_popcountll)\n"
+            "#error missing_popcount\n"
+            "#endif\n"
+            "#if !__has_constexpr_builtin(__builtin_parity) || !__has_constexpr_builtin(__builtin_parityl) || !__has_constexpr_builtin(__builtin_parityll)\n"
+            "#error missing_parity\n"
+            "#endif\n"
+            "#if !__has_constexpr_builtin(__builtin_ffs) || !__has_constexpr_builtin(__builtin_ffsl) || !__has_constexpr_builtin(__builtin_ffsll)\n"
+            "#error missing_ffs\n"
+            "#endif\n"
+            "#if !__has_constexpr_builtin(__builtin_abs) || !__has_constexpr_builtin(__builtin_labs) || !__has_constexpr_builtin(__builtin_llabs)\n"
+            "#error missing_abs\n"
+            "#endif\n"
+            "#if !__has_constexpr_builtin(__builtin_bswap16) || !__has_constexpr_builtin(__builtin_bswap32) || !__has_constexpr_builtin(__builtin_bswap64)\n"
+            "#error missing_bswap\n"
+            "#endif\n"
+            "#if !__has_constexpr_builtin(__builtin_rotateleft32) || !__has_constexpr_builtin(__builtin_rotateleft64)\n"
+            "#error missing_rotl\n"
+            "#endif\n"
+            "#if !__has_constexpr_builtin(__builtin_rotateright32) || !__has_constexpr_builtin(__builtin_rotateright64)\n"
+            "#error missing_rotr\n"
+            "#endif\n"
+            "#if !__has_constexpr_builtin(__builtin_expect) || !__has_constexpr_builtin(__builtin_constant_p) || !__has_constexpr_builtin(__builtin_strlen)\n"
+            "#error missing_misc\n"
+            "#endif\n"
+            "#if !__has_constexpr_builtin(__builtin_fabs) || !__has_constexpr_builtin(__builtin_fabsf) || !__has_constexpr_builtin(__builtin_fabsl)\n"
+            "#error missing_fabs\n"
+            "#endif\n"
+            "#if !__has_constexpr_builtin(__builtin_copysign) || !__has_constexpr_builtin(__builtin_copysignf) || !__has_constexpr_builtin(__builtin_copysignl)\n"
+            "#error missing_copysign\n"
+            "#endif\n"
+            "#if !__has_constexpr_builtin(__builtin_signbit) || !__has_constexpr_builtin(__builtin_signbitf) || !__has_constexpr_builtin(__builtin_signbitl)\n"
+            "#error missing_signbit\n"
+            "#endif\n"
+            "#if !__has_constexpr_builtin(__builtin_inf) || !__has_constexpr_builtin(__builtin_inff) || !__has_constexpr_builtin(__builtin_huge_val) || !__has_constexpr_builtin(__builtin_nanf) || !__has_constexpr_builtin(__builtin_complex)\n"
+            "#error missing_fp\n"
+            "#endif\n"
+            "#if __has_constexpr_builtin(__builtin_alloca) || __has_constexpr_builtin(__builtin_add_overflow) || __has_constexpr_builtin(__builtin_strcmp) || __has_constexpr_builtin(__builtin_floor) || __has_constexpr_builtin(__builtin_offsetof)\n"
+            "#error unexpected_non_ce\n"
+            "#endif\n"
+            "#if __has_constexpr_builtin(__builtin_choose_expr) || __has_constexpr_builtin(__builtin_types_compatible_p) || __has_constexpr_builtin(__builtin_clrsb) || __has_constexpr_builtin(__builtin_nan) || __has_constexpr_builtin(__builtin_infl) || __has_constexpr_builtin(__builtin_huge_valf)\n"
+            "#error unexpected_excluded\n"
+            "#endif\n"
+            "#if __has_constexpr_builtin(__builtin_ia32_tzcnt_u32) || __has_constexpr_builtin(__builtin_arm_rbit) || __has_constexpr_builtin(strlen) || __has_constexpr_builtin(buster_unknown_builtin)\n"
+            "#error unexpected_other\n"
+            "#endif\n"
+            "#if !__has_builtin(__builtin_add_overflow) || !__has_builtin(__builtin_offsetof) || !__has_builtin(__builtin_floor) || !__has_builtin(__builtin_strcmp)\n"
+            "#error broken_has_builtin\n"
+            "#endif\n"
+            "#define B __builtin_clz\n"
+            "#define M(x) __has_constexpr_builtin(x)\n"
+            "#define P(a, b) a##b\n"
+            "#define OP __has_constexpr_builtin\n"
+            "#if __has_constexpr_builtin(B) || !M(B) || !M(P(__builtin_, clz)) || !OP(__builtin_clz)\n"
+            "#error macro_expansion_mismatch\n"
+            "#endif\n"
+            "#if 0\n"
+            "#if __has_constexpr_builtin(1)\n"
+            "#endif\n"
+            "#endif\n"
+            "#if (0 && __has_constexpr_builtin(__builtin_clz)) || !(1 || __has_constexpr_builtin(__builtin_clz))\n"
+            "#error short_circuit_mismatch\n"
+            "#endif\n"
+            "#pragma push_macro(\"__has_constexpr_builtin\")\n"
+            "#undef __has_constexpr_builtin\n"
+            "#ifdef __has_constexpr_builtin\n"
+            "#error undef_failed\n"
+            "#endif\n"
+            "#if __has_constexpr_builtin\n"
+            "#error undef_bare_nonzero\n"
+            "#endif\n"
+            "#pragma pop_macro(\"__has_constexpr_builtin\")\n"
+            "#if !defined(__has_constexpr_builtin) || !__has_constexpr_builtin(__builtin_clz)\n"
+            "#error pop_macro_restore_failed\n"
+            "#endif\n"
+            "_Static_assert(__builtin_clz(8u) == 28, \"clz\");\n"
+            "_Static_assert(__builtin_ctz(8u) == 3, \"ctz\");\n"
+            "_Static_assert(__builtin_popcount(0x55u) == 4, \"popcount\");\n"
+            "_Static_assert(__builtin_bswap32(0x12345678u) == 0x78563412u, \"bswap32\");\n"
+            "_Static_assert(__builtin_strlen(\"buster\") == 6, \"strlen\");\n"
+            "_Static_assert(__builtin_signbit(-1.0) == 1, \"signbit\");\n"
+            "static double g_d = __builtin_copysign(__builtin_fabs(-2.5), -1.0);\n"
+            "static float g_f = __builtin_inff();\n"
+            "static _Complex double g_c = __builtin_complex(1.0, 2.0);\n"
+            "int wf_ce_ok(void) { return (int)g_d + (g_f > 0.0f) + (int)__real__ g_c; }\n";
+        static const char undef_case[] =
+            "#undef __has_constexpr_builtin\n"
+            "#if defined(__has_constexpr_builtin) || __has_constexpr_builtin\n"
+            "#error expected_undef\n"
+            "#endif\n"
+            "int wf_ce_undef(void) { return 0; }\n";
+        static const char override_case[] =
+            "#define __has_constexpr_builtin(x) 7\n"
+            "#if __has_constexpr_builtin(__builtin_alloca) != 7 || __has_constexpr_builtin(__builtin_clz) != 7\n"
+            "#error expected_override\n"
+            "#endif\n"
+            "int wf_ce_override(void) { return 0; }\n";
+        static const char restore_case[] =
+            "#if !defined(__has_constexpr_builtin) || !__has_constexpr_builtin(__builtin_clz) || __has_constexpr_builtin(__builtin_alloca)\n"
+            "#error warm_reset_leaked\n"
+            "#endif\n"
+            "int wf_ce_restore(void) { return 0; }\n";
+        static const char* const must_fail[] = {
+            "#if __has_constexpr_builtin\n#endif\nint f(void){return 0;}\n",
+            "#if __has_constexpr_builtin()\n#endif\nint f(void){return 0;}\n",
+            "#if __has_constexpr_builtin(1)\n#endif\nint f(void){return 0;}\n",
+            "#if __has_constexpr_builtin(\"__builtin_clz\")\n#endif\nint f(void){return 0;}\n",
+            "#if __has_constexpr_builtin(a b)\n#endif\nint f(void){return 0;}\n",
+            "#if __has_constexpr_builtin(a, b)\n#endif\nint f(void){return 0;}\n",
+            "#if __has_constexpr_builtin(a::b)\n#endif\nint f(void){return 0;}\n",
+            "#if __has_constexpr_builtin(__builtin_clz\n#endif\nint f(void){return 0;}\n",
+            "#if 0 && __has_constexpr_builtin(1)\n#endif\nint f(void){return 0;}\n",
+            "#undef __has_constexpr_builtin\n#if __has_constexpr_builtin(__builtin_clz)\n#endif\nint f(void){return 0;}\n",
+        };
+        ok = wf_test_compile_str(main_case) && wf_test_compile_str(undef_case) && wf_test_compile_str(restore_case) &&
+             wf_test_compile_str(override_case) && wf_test_compile_str(restore_case);
+        for (uint32_t i = 0u; i < (uint32_t)(sizeof(must_fail) / sizeof(must_fail[0])) && ok; i += 1u)
+        {
+            ok = !wf_test_compile_str(must_fail[i]);
+        }
+        wf_engine_destroy(&eng);
+    }
+    else
+    {
+        ok = false;
+    }
+    if (ok)
+    {
+        printf("wf_test_has_constexpr_builtin: PASS (pos=%u neg=%u)\n", pos_rows, neg_rows);
+    }
+    else
+    {
+        fprintf(stderr, "FAIL: wf_test_has_constexpr_builtin (pos=%u neg=%u, reason=%s)\n", pos_rows, neg_rows,
+                eng.fail_reason != NULL ? eng.fail_reason : "none");
+    }
+    return ok;
+}
+
 // Verify that the #line cache keeps its logical line wide and unclamped, so forward saturation followed by a
 // backward lookup gives the same answer as a fresh lookup, and that saved include-point state restores the wide
 // anchor (#5527).
@@ -3625,7 +3852,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_name_masks() || !wf_test_pool_label() || !wf_test_line_cache_order())
+                                            if (!wf_test_name_masks() || !wf_test_pool_label() || !wf_test_line_cache_order() || !wf_test_has_constexpr_builtin())
                                             {
                                                 result = 1;
                                                 done = true;
@@ -4329,6 +4556,7 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
                     fprintf(fp, "#define BUSTER_WF_BAKED_VA_ARGS_ID %uu\n", eng.va_args_ident_id);
                     fprintf(fp, "#define BUSTER_WF_BAKED_DEFINED_ID %uu\n", eng.defined_ident_id);
                     fprintf(fp, "#define BUSTER_WF_BAKED_HAS_BUILTIN_ID %uu\n", eng.has_builtin_id);
+                    fprintf(fp, "#define BUSTER_WF_BAKED_HAS_CONSTEXPR_BUILTIN_ID %uu\n", eng.has_constexpr_builtin_id);
                     fprintf(fp, "#define BUSTER_WF_BAKED_HAS_ATTRIBUTE_ID %uu\n", eng.has_attribute_id);
                     fprintf(fp, "#define BUSTER_WF_BAKED_HAS_FEATURE_ID %uu\n", eng.has_feature_id);
                     fprintf(fp, "#define BUSTER_WF_BAKED_HAS_EXTENSION_ID %uu\n", eng.has_extension_id);

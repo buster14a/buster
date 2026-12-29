@@ -915,6 +915,7 @@ static void wf_restore_baked_scalars(WfEngine* eng)
     eng->va_args_ident_id = BUSTER_WF_BAKED_VA_ARGS_ID;
     eng->defined_ident_id = BUSTER_WF_BAKED_DEFINED_ID;
     eng->has_builtin_id = BUSTER_WF_BAKED_HAS_BUILTIN_ID;
+    eng->has_constexpr_builtin_id = BUSTER_WF_BAKED_HAS_CONSTEXPR_BUILTIN_ID;
     eng->has_attribute_id = BUSTER_WF_BAKED_HAS_ATTRIBUTE_ID;
     eng->has_feature_id = BUSTER_WF_BAKED_HAS_FEATURE_ID;
     eng->has_extension_id = BUSTER_WF_BAKED_HAS_EXTENSION_ID;
@@ -1973,6 +1974,7 @@ static void wf_predef_snap_capture_cold(WfEngine* eng, uint64_t cfg_hash)
                 snap->va_args_ident_id = eng->va_args_ident_id;
                 snap->defined_ident_id = eng->defined_ident_id;
                 snap->has_builtin_id = eng->has_builtin_id;
+                snap->has_constexpr_builtin_id = eng->has_constexpr_builtin_id;
                 snap->has_attribute_id = eng->has_attribute_id;
                 snap->has_feature_id = eng->has_feature_id;
                 snap->has_extension_id = eng->has_extension_id;
@@ -2747,6 +2749,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->va_args_ident_id = snap->va_args_ident_id;
         eng->defined_ident_id = snap->defined_ident_id;
         eng->has_builtin_id = snap->has_builtin_id;
+        eng->has_constexpr_builtin_id = snap->has_constexpr_builtin_id;
         eng->has_attribute_id = snap->has_attribute_id;
         eng->has_feature_id = snap->has_feature_id;
         eng->has_extension_id = snap->has_extension_id;
@@ -2791,6 +2794,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->pp_macro_gen = 1u;
         eng->pp_base_seeded = false;
         eng->pp_predefs_seeded = false;
+        eng->has_constexpr_builtin_id = 0u;
         eng->line_ident_id = 0u;
         eng->file_ident_id = 0u;
         eng->counter_ident_id = 0u;

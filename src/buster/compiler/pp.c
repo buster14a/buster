@@ -1200,6 +1200,7 @@ static void wf_pp_undef_id(WfEngine* eng, uint32_t id)
         }
         wf_note_snap_id(eng, id);
         const uint64_t bit = UINT64_C(1) << (id & 63u);
+        const bool was_def = (eng->is_defined_bits[id >> 6] & bit) != 0u;
         eng->is_defined_bits[id >> 6] &= ~bit;
         if ((eng->is_macro_bits[id >> 6] & bit) != 0u)
         {
@@ -1215,6 +1216,10 @@ static void wf_pp_undef_id(WfEngine* eng, uint32_t id)
             eng->macro_of_ident[id] = 0u;
             wf_pp_bump_macro_ver(eng, id);
             wf_pp_update_ident_caches(eng, id, wf_pp_base_kind_for_eng(eng, id));
+        }
+        else if (was_def)
+        {
+            wf_dm_touch(eng, id);
         }
     }
 }
@@ -13871,7 +13876,20 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
                                     eng->pp_macro_sp -= 1u;
                                     if (sv.was_defined)
                                     {
-                                        wf_pp_install_macro_struct(eng, id, &sv.saved, false);
+                                        if (sv.saved.ident_id != 0u)
+                                        {
+                                            wf_pp_install_macro_struct(eng, id, &sv.saved, false);
+                                        }
+                                        else
+                                        {
+                                            wf_pp_undef_id(eng, id);
+                                            const uint8_t* const qn = wf_ident_ptr(eng, id);
+                                            const uint32_t ql = (uint32_t)eng->ident_str_len[id];
+                                            const uint32_t qh = ql <= 24u ? wf_hash_24_u32(qn, ql) : wf_hash_long(qn, ql);
+                                            eng->is_defined_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
+                                            eng->defined_bloom[wf_bloom_word(qh)] |= wf_bloom_mask(qh);
+                                            eng->has_defines = true;
+                                        }
                                     }
                                     else
                                     {
@@ -14167,14 +14185,18 @@ static inline bool wf_pp_if_name(uint8_t k)
 
 #if !BUSTER_WF_CXX
 // Whether toks[start, end) are an operand of the query qid: a header's name for __has_include and __has_include_next, or a macro
-// that may give one (#6208), and for the others a name, or two of them with `::` between.
+// that may give one (#6208), a single identifier for __has_constexpr_builtin (#6860), and for the others a name, or two of them with `::` between.
 BUSTER_WF_COLD_END
 static bool wf_pp_if_query_operand(const WfEngine* eng, uint32_t qid, const WfPpTok* toks, uint32_t start, uint32_t end)
 {
     const uint32_t n = end - start;
     const uint8_t k = n != 0u ? toks[start].kind : (uint8_t)WF_TOK_EOF;
     bool ok = false;
-    if (qid != eng->has_include_id && qid != eng->has_include_next_id)
+    if (qid == eng->has_constexpr_builtin_id && qid != 0u)
+    {
+        ok = n == 1u && wf_pp_if_name(k);
+    }
+    else if (qid != eng->has_include_id && qid != eng->has_include_next_id)
     {
         ok = wf_pp_if_name(k) && (n == 1u || (n == 4u && toks[start + 1u].kind == WF_TOK_COLON && toks[start + 2u].kind == WF_TOK_COLON && wf_pp_if_name(toks[start + 3u].kind)));
     }
@@ -14300,7 +14322,11 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
             sbuf[sl] = '\0';
             const char* s = (const char*)sbuf;
 
-            if (qid == eng->has_builtin_id)
+            if (qid == eng->has_constexpr_builtin_id && qid != 0u)
+            {
+                result = wf_has_constexpr_builtin_cold(s, sl) ? 1 : 0;
+            }
+            else if (qid == eng->has_builtin_id)
             {
                 result = (strcmp(s, "__builtin_expect") == 0 || strcmp(s, "__builtin_offsetof") == 0 ||
                           strcmp(s, "__builtin_clz") == 0 || strcmp(s, "__builtin_clzll") == 0 ||
@@ -14367,6 +14393,26 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
     return result;
 }
 
+// Whether id is one of the engine's built-in feature-query operator names.
+static inline bool wf_pp_is_builtin_query_id(const WfEngine* eng, uint32_t id)
+{
+    return id != 0u && (id == eng->has_builtin_id || id == eng->has_constexpr_builtin_id ||
+                        id == eng->has_attribute_id || id == eng->has_feature_id ||
+                        id == eng->has_extension_id || id == eng->has_include_id ||
+                        id == eng->has_include_next_id);
+}
+
+// Whether id is currently active as a built-in query operator (still defined and not shadowed by a user macro).
+static inline bool wf_pp_is_active_query_id(const WfEngine* eng, uint32_t id)
+{
+#if BUSTER_WF_CXX
+    const bool query = wf_pp_is_builtin_query_id(eng, id) || cxx_is_query(eng, id);
+#else
+    const bool query = wf_pp_is_builtin_query_id(eng, id);
+#endif
+    return query && wf_pp_id_is_defined(eng, id) && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) == 0u);
+}
+
 // A query of a #if (`__has_include`, `__has_attribute` and the like) whose operand is missing or malformed (#5916). Returns true, so
 // that the caller reads on.
 BUSTER_WF_COLD_END
@@ -14430,18 +14476,34 @@ static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in, 
             i = q;
             continue;
         }
-        if ((k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT) &&
-            (d == eng->has_builtin_id || d == eng->has_attribute_id ||
-             d == eng->has_feature_id || d == eng->has_extension_id ||
-             d == eng->has_include_id || d == eng->has_include_next_id
+        const bool active_query = (k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT) && wf_pp_is_active_query_id(eng, d);
 #if BUSTER_WF_CXX
-             || cxx_is_query(eng, d)
+        const bool unknown_query = false;
 #else
-             || (k == WF_TOK_IDENT && i + 1u < nin && in[i + 1u].kind == WF_TOK_LPAREN && wf_pp_if_unknown_query(eng, d))
+        const bool unknown_query = k == WF_TOK_IDENT && i + 1u < nin && in[i + 1u].kind == WF_TOK_LPAREN && !wf_pp_id_is_defined(eng, d) && wf_pp_if_unknown_query(eng, d);
 #endif
-             ) &&
+        if ((active_query || unknown_query) &&
             (BUSTER_LIKELY(i + 1u < nin && in[i + 1u].kind == WF_TOK_LPAREN) || wf_pp_if_query_fail_cold(eng)))
         {
+            if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+            {
+                if (active_query)
+                {
+                    wf_hdr_rec_dep_id_cold(eng, d, 2u, 0u);
+                    if (eng->hdr_rec_active && d < BUSTER_WF_MAX_IDENTS)
+                    {
+                        uint32_t* const note = wf_hdr_rec_note(eng->hdr_pool, eng->hdr_rec, d);
+                        if ((*note & BUSTER_WF_HDR_NOTE_PLAIN) == 0u && !wf_hdr_rec_plain_cold(eng, eng->hdr_rec, d, note))
+                        {
+                            wf_hdr_rec_abort_cold(eng);
+                        }
+                    }
+                }
+                else
+                {
+                    wf_hdr_rec_dep_id_cold(eng, d, 0u, 0u);
+                }
+            }
             uint32_t q = i + 2u;
             uint32_t dp = 1u;
             const uint32_t as = q;
@@ -14678,13 +14740,9 @@ static inline __attribute__((always_inline)) const WfPpTok* wf_pp_eval_if_lex(Wf
         if (k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT)
         {
             const uint32_t d = raw[i].data;
-            if (d == eng->defined_ident_id || d == eng->has_builtin_id || d == eng->has_attribute_id ||
-                d == eng->has_feature_id || d == eng->has_extension_id ||
-                d == eng->has_include_id || d == eng->has_include_next_id
-#if BUSTER_WF_CXX
-                || cxx_is_query(eng, d)
-#else
-                || (!has_q && k == WF_TOK_IDENT && i + 1u < nr && raw[i + 1u].kind == WF_TOK_LPAREN && wf_pp_if_unknown_query(eng, d))
+            if (d == eng->defined_ident_id || wf_pp_is_active_query_id(eng, d)
+#if !BUSTER_WF_CXX
+                || (!has_q && k == WF_TOK_IDENT && i + 1u < nr && raw[i + 1u].kind == WF_TOK_LPAREN && !wf_pp_id_is_defined(eng, d) && wf_pp_if_unknown_query(eng, d))
 #endif
                 )
             {
@@ -15749,8 +15807,7 @@ static bool wf_ifx_expand(WfIfx* x, const WfIfxTok* toks, uint32_t n, WfIfxTok* 
                 hash = t.u.s.len <= 24u ? wf_hash_24_u32(name, t.u.s.len) : wf_hash_long(name, t.u.s.len);
             }
         }
-        ok = id == 0u || (id != eng->has_builtin_id && id != eng->has_attribute_id && id != eng->has_feature_id &&
-                          id != eng->has_extension_id && id != eng->has_include_id && id != eng->has_include_next_id &&
+        ok = id == 0u || (!wf_pp_is_builtin_query_id(eng, id) &&
 #if BUSTER_WF_CXX
                           !cxx_is_query(eng, id) &&
 #endif
@@ -16207,7 +16264,16 @@ static void wf_pp_if_note_name_cold(WfEngine* eng, const uint8_t* name, uint32_t
     }
     else if (eng->hdr_rec_active)
     {
-        wf_hdr_rec_dep_cold(eng, name, len, hash, id != 0u && wf_pp_id_is_defined(eng, id) ? 2u : 0u, 0u);
+        const bool def = id != 0u && wf_pp_id_is_defined(eng, id);
+        wf_hdr_rec_dep_cold(eng, name, len, hash, def ? 2u : 0u, 0u);
+        if (def && eng->hdr_rec_active && id < BUSTER_WF_MAX_IDENTS)
+        {
+            uint32_t* const note = wf_hdr_rec_note(eng->hdr_pool, eng->hdr_rec, id);
+            if ((*note & BUSTER_WF_HDR_NOTE_PLAIN) == 0u && !wf_hdr_rec_plain_cold(eng, eng->hdr_rec, id, note))
+            {
+                wf_hdr_rec_abort_cold(eng);
+            }
+        }
     }
 }
 
@@ -16278,6 +16344,16 @@ static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t 
 {
     const uint32_t id = wf_pp_if_lookup(eng, name, len);
     return id < BUSTER_WF_MAX_IDENTS && ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u;
+}
+
+// Whether query (from wf_if_query_cold) is active as a built-in query rather than overridden by a macro or undefined.
+BUSTER_WF_END_OZ
+static bool wf_pp_if_query_is_active(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t query)
+{
+    const uint32_t id = wf_pp_if_lookup(eng, name, len);
+    const bool macro = id < BUSTER_WF_MAX_IDENTS && ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u;
+    const bool defined = query >= BUSTER_WF_IF_QUERIES || wf_pp_id_is_defined(eng, id);
+    return !macro && defined;
 }
 
 // Whether the function-like macro name takes args arguments and its body is operands and operators in turn, its parentheses closed,
@@ -16351,7 +16427,7 @@ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t 
             const uint32_t query = d < BUSTER_WF_MAX_IDENTS ? wf_if_query_cold(wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d]) : UINT32_MAX;
             ok = want_operand && args == 1u && query >= 2u && query != UINT32_MAX && eng->pp_tok_kind[i + 2u] == WF_TOK_PP_PARAM &&
                  eng->pp_tok_kind[i + 3u] == WF_TOK_RPAREN && !wf_num_digit(last[0]) && !wf_pp_if_name_is_macro(eng, last, last_len) &&
-                 !wf_pp_if_name_is_macro(eng, wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d]);
+                 wf_pp_if_query_is_active(eng, wf_ident_ptr(eng, d), (uint32_t)eng->ident_str_len[d], query);
             want_operand = false;
             i += 3u;
         }
@@ -16440,9 +16516,7 @@ static inline __attribute__((always_inline)) bool wf_ifx_order(
 
 static inline __attribute__((always_inline)) bool wf_ifx_plain_name(const WfEngine* eng, uint32_t id)
 {
-    return id != 0u && id < BUSTER_WF_MAX_IDENTS && id != eng->defined_ident_id &&
-           id != eng->has_builtin_id && id != eng->has_attribute_id && id != eng->has_feature_id &&
-           id != eng->has_extension_id && id != eng->has_include_id && id != eng->has_include_next_id;
+    return id != 0u && id < BUSTER_WF_MAX_IDENTS && id != eng->defined_ident_id && !wf_pp_is_builtin_query_id(eng, id);
 }
 
 // Match the scalar cases of wf_ifx_expand, including integer-valued lazy
@@ -26448,6 +26522,16 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
         wf_pp_define_cstr_line_cold(eng, common_predefs[i]);
     }
     wf_pp_seed_dynamic_cold(eng, "__VERSION__", BUSTER_WF_DYNAMIC_VERSION);
+    // Clang's __has_constexpr_builtin query operator (#6860), interned after __auto_type's fixed id and marked defined without making it a macro.
+    eng->has_constexpr_builtin_id = wf_pp_intern_raw(eng, (const uint8_t*)"__has_constexpr_builtin", 23u);
+    if (eng->has_constexpr_builtin_id != 0u && eng->has_constexpr_builtin_id < BUSTER_WF_MAX_IDENTS)
+    {
+        const uint32_t qid = eng->has_constexpr_builtin_id;
+        eng->is_defined_bits[qid >> 6] |= UINT64_C(1) << (qid & 63u);
+        const uint32_t qh = wf_hash_24_u32(wf_ident_ptr(eng, qid), 23u);
+        eng->defined_bloom[wf_bloom_word(qh)] |= wf_bloom_mask(qh);
+        eng->has_defines = true;
+    }
     wf_pp_materialize_all_lazy_cold(eng);
 #endif
 }

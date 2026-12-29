@@ -1609,6 +1609,7 @@ BUSTER_WF_WARM_FE static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* 
 BUSTER_WF_END_OZ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t args, const uint8_t* last, uint32_t last_len);
 BUSTER_WF_END_OZ static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_t len, bool argument);
 BUSTER_WF_END_OZ static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t len);
+BUSTER_WF_END_OZ static bool wf_pp_if_query_is_active(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t query);
 BUSTER_WF_WARM_FE static uint64_t wf_pp_handle_include_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_next);
 BUSTER_WF_WARM_FE static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next);
 BUSTER_WF_WARM_FE static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next);
@@ -4823,7 +4824,7 @@ static bool wf_if_parse_val(WfEngine* eng, const uint8_t* s, uint32_t* io_i, uin
 // C, and this engine doesn't: `defined` says no, but a line that asks it first goes on to name the query, as in
 // `defined(__has_c_attribute) && __has_c_attribute(nodiscard)`, and clang's own headers ask `__building_module(...)` behind
 // `__has_feature(modules) &&`. The answer is 0.
-#define BUSTER_WF_IF_QUERIES 6u
+#define BUSTER_WF_IF_QUERIES 7u
 typedef struct WfIfQuery WfIfQuery;
 struct WfIfQuery
 {
@@ -4838,12 +4839,12 @@ static const WfIfQuery wf_if_query_names[] = {
     BUSTER_WF_IF_QUERY("__has_extension"),
     BUSTER_WF_IF_QUERY("__has_attribute"),
     BUSTER_WF_IF_QUERY("__has_builtin"),
+    BUSTER_WF_IF_QUERY("__has_constexpr_builtin"),
     BUSTER_WF_IF_QUERY("__has_c_attribute"),
     BUSTER_WF_IF_QUERY("__has_cpp_attribute"),
     BUSTER_WF_IF_QUERY("__has_embed"),
     BUSTER_WF_IF_QUERY("__has_warning"),
     BUSTER_WF_IF_QUERY("__has_declspec_attribute"),
-    BUSTER_WF_IF_QUERY("__has_constexpr_builtin"),
     BUSTER_WF_IF_QUERY("__is_identifier"),
     BUSTER_WF_IF_QUERY("__building_module"),
     BUSTER_WF_IF_QUERY("__is_target_arch"),
@@ -4878,7 +4879,7 @@ static uint32_t wf_if_dead_query_cold(WfEngine* eng, const uint8_t* s, uint32_t 
     const uint32_t query = wf_if_query_cold(s + i, end - i);
     uint32_t p = wf_if_skip_ws(s, end, n);
     bool ok = query != UINT32_MAX && !(eng->dep_track && query < 2u) && p < n && s[p] == '(' &&
-              !wf_pp_if_name_is_macro(eng, s + i, end - i);
+              wf_pp_if_query_is_active(eng, s + i, end - i, query);
     p = ok ? wf_if_skip_ws(s, p + 1u, n) : n;
     const uint32_t operand = p;
     if (ok && query < 2u)
