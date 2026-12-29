@@ -1752,32 +1752,6 @@ static void wf_engine_destroy(WfEngine* eng)
 }
 
 BUSTER_WF_COLD
-static uint64_t wf_predef_cfg_print(const WfEngine* eng)
-{
-    const uint8_t c_std = wf_c_std_effective(eng->pp_c_std);
-    uint64_t h = (uint64_t)eng->cli_define_count | ((uint64_t)eng->cli_undef_count << 16) |
-                 ((uint64_t)eng->pp_strict_ansi << 32) | ((uint64_t)c_std << 33);
-#if BUSTER_WF_OPT
-    if (eng->opt != NULL && eng->opt->cfg.opt_active)
-    {
-        h = (h ^ (uint64_t)eng->opt->cfg.opt_level ^ ((uint64_t)eng->opt->cfg.fast_math << 8) ^
-             ((uint64_t)eng->opt->cfg.no_math_errno << 9)) *
-            UINT64_C(0x9e3779b97f4a7c15);
-        h = (h ^ eng->opt->cfg.isa_mask) * UINT64_C(0x9e3779b97f4a7c15);
-    }
-#endif
-    for (uint32_t i = 0u; i < eng->cli_define_count; i += 1u)
-    {
-        h = (h ^ (uint64_t)(uintptr_t)eng->cli_defines[i]) * UINT64_C(0x9e3779b97f4a7c15);
-    }
-    for (uint32_t i = 0u; i < eng->cli_undef_count; i += 1u)
-    {
-        h = (h ^ (uint64_t)(uintptr_t)eng->cli_undefs[i]) * UINT64_C(0x9e3779b97f4a7c15);
-    }
-    return h | UINT64_C(1);
-}
-
-BUSTER_WF_COLD
 static uint64_t wf_predef_cfg_hash_cold(const WfEngine* eng)
 {
     const uint8_t c_std = wf_c_std_effective(eng->pp_c_std);
@@ -1791,31 +1765,36 @@ static uint64_t wf_predef_cfg_hash_cold(const WfEngine* eng)
         h = (h ^ eng->opt->cfg.isa_mask) * UINT64_C(0x100000001b3);
     }
 #endif
-    h = (h ^ (uint64_t)eng->cli_define_count) * UINT64_C(0x100000001b3);
-    for (uint32_t i = 0u; i < eng->cli_define_count; i += 1u)
+    const uint32_t dcnt = eng->cli_define_count;
+    const uint32_t ucnt = eng->cli_undef_count;
+    if (BUSTER_UNLIKELY((dcnt | ucnt) != 0u))
     {
-        const char* const s = eng->cli_defines[i];
-        if (s != NULL)
+        h = (h ^ (uint64_t)dcnt) * UINT64_C(0x100000001b3);
+        for (uint32_t i = 0u; i < dcnt; i += 1u)
         {
-            for (const uint8_t* p = (const uint8_t*)s; *p != 0u; p += 1u)
+            const char* const s = eng->cli_defines[i];
+            if (s != NULL)
             {
-                h = (h ^ (uint64_t)*p) * UINT64_C(0x100000001b3);
+                for (const uint8_t* p = (const uint8_t*)s; *p != 0u; p += 1u)
+                {
+                    h = (h ^ (uint64_t)*p) * UINT64_C(0x100000001b3);
+                }
             }
+            h = (h ^ UINT64_C(0xfe)) * UINT64_C(0x100000001b3);
         }
-        h = (h ^ UINT64_C(0xfe)) * UINT64_C(0x100000001b3);
-    }
-    h = (h ^ (uint64_t)eng->cli_undef_count) * UINT64_C(0x100000001b3);
-    for (uint32_t i = 0u; i < eng->cli_undef_count; i += 1u)
-    {
-        const char* const s = eng->cli_undefs[i];
-        if (s != NULL)
+        h = (h ^ (uint64_t)ucnt) * UINT64_C(0x100000001b3);
+        for (uint32_t i = 0u; i < ucnt; i += 1u)
         {
-            for (const uint8_t* p = (const uint8_t*)s; *p != 0u; p += 1u)
+            const char* const s = eng->cli_undefs[i];
+            if (s != NULL)
             {
-                h = (h ^ (uint64_t)*p) * UINT64_C(0x100000001b3);
+                for (const uint8_t* p = (const uint8_t*)s; *p != 0u; p += 1u)
+                {
+                    h = (h ^ (uint64_t)*p) * UINT64_C(0x100000001b3);
+                }
             }
+            h = (h ^ UINT64_C(0xfd)) * UINT64_C(0x100000001b3);
         }
-        h = (h ^ UINT64_C(0xfd)) * UINT64_C(0x100000001b3);
     }
     return h;
 }
@@ -1844,7 +1823,6 @@ static void wf_predef_snap_capture_cold(WfEngine* eng, uint64_t cfg_hash)
             if (!done)
             {
                 snap->cfg_hash = cfg_hash;
-                snap->cfg_print = wf_predef_cfg_print(eng);
                 snap->ident_count = eng->ident_count;
                 snap->str_pool_used = eng->str_pool_used;
                 snap->macro_count = eng->macro_count;
@@ -2010,7 +1988,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
             wf_hdr_rec_clear_tables_cold(&eng->hdr_pool->rec_stack[eng->hdr_pool->rec_depth]);
         }
     }
-    const WfPredefSnap* const snap = eng->predef_snap;
+    WfPredefSnap* const snap = eng->predef_snap;
     const bool use_snap = snap != NULL && snap->valid && snap->cfg_hash == wf_predef_cfg_hash_cold(eng);
     const bool persist_idents = eng->batch_mode && eng->batch_ident_persist && use_snap &&
                                 eng->ident_count < 196608u && eng->str_pool_used < (5u << 20) &&
@@ -2688,6 +2666,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     }
     else
     {
+        if (snap != NULL)
+        {
+            snap->valid = false;
+        }
         eng->snap_arenas_ptr = NULL;
         eng->snap_mac_hwm = 0u;
         eng->snap_id_hwm = 0u;
@@ -3897,7 +3879,6 @@ static void wf_prepare_unit_cold(WfEngine* eng)
         }
     }
     if (BUSTER_UNLIKELY(eng->pp_predefs_seeded && eng->predef_snap != NULL && eng->predef_snap->valid &&
-                        eng->predef_snap->cfg_print != wf_predef_cfg_print(eng) &&
                         eng->predef_snap->cfg_hash != wf_predef_cfg_hash_cold(eng)))
     {
         eng->predef_snap->valid = false;
@@ -5935,26 +5916,17 @@ static uint64_t wf_pre_config_hash(const WfEngine* eng)
     return h;
 }
 
-// A cheap stand-in for the configuration: drivers set their option strings once, so the counts, flags and string
-// addresses change exactly when wf_pre_config_hash would need recomputing.
+// Preamble-pool configuration fingerprint: hashes edition, strictness and CLI -D/-U by content via
+// wf_predef_cfg_hash_cold (skipping string walks when no -D/-U are set), and include directories by count/kinds/pointers.
 BUSTER_WF_COLD
 static uint64_t wf_pre_config_print(const WfEngine* eng)
 {
-    uint64_t h = (uint64_t)eng->inc_dir_count | ((uint64_t)eng->cli_define_count << 16) | ((uint64_t)eng->cli_undef_count << 32) |
-                 ((uint64_t)eng->pp_strict_ansi << 48) | ((uint64_t)eng->pp_nostdinc << 49) |
-                 ((uint64_t)wf_c_std_effective(eng->pp_c_std) << 50);
+    uint64_t h = wf_predef_cfg_hash_cold(eng) ^ ((uint64_t)eng->inc_dir_count << 16) ^
+                 ((uint64_t)eng->pp_nostdinc << 49);
     h = (h ^ ((uint64_t)eng->inc_quote_count | ((uint64_t)eng->inc_isystem_count << 16) | ((uint64_t)eng->inc_after_count << 32))) * UINT64_C(0x9e3779b97f4a7c15);
     for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
     {
         h = (h ^ (uint64_t)(uintptr_t)eng->inc_dirs[d]) * UINT64_C(0x9e3779b97f4a7c15);
-    }
-    for (uint32_t d = 0u; d < eng->cli_define_count; d += 1u)
-    {
-        h = (h ^ (uint64_t)(uintptr_t)eng->cli_defines[d]) * UINT64_C(0x9e3779b97f4a7c15);
-    }
-    for (uint32_t d = 0u; d < eng->cli_undef_count; d += 1u)
-    {
-        h = (h ^ (uint64_t)(uintptr_t)eng->cli_undefs[d]) * UINT64_C(0x9e3779b97f4a7c15);
     }
     return h | 1u;
 }

@@ -5217,7 +5217,6 @@ struct WfPredefSnap
     bool has_macros;
     bool has_defines;
     uint64_t cfg_hash;
-    uint64_t cfg_print;
     uint32_t ident_count;
     uint32_t str_pool_used;
     uint32_t macro_count;

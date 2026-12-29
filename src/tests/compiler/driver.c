@@ -2521,6 +2521,246 @@ static bool wf_test_c_std_isolation(void)
     return ok;
 }
 
+// Cache soundness when callers mutate -D / -U string buffers in place at identical pointer addresses (#6740 review):
+// verifies preamble pool (wf_compile_unit_pooled + deferred_warm_reset), post-reset predef_snap invalidation,
+// lazy macro bodies, hosted/freestanding flips, and zero-CLI-define fast-path edition/strictness switches.
+static bool wf_test_predef_reuse_same_ptr(void)
+{
+    bool ok = false;
+    char dir[] = "/tmp/wf_predef_ptr_XXXXXX";
+    if (mkdtemp(dir) != NULL)
+    {
+        char hdr_path[PATH_MAX];
+        char unit_path[PATH_MAX];
+        snprintf(hdr_path, sizeof(hdr_path), "%s/shared.h", dir);
+        snprintf(unit_path, sizeof(unit_path), "%s/unit.c", dir);
+        static const char hdr_src[] =
+            "enum { WF_P_HDR_TRI_SZ = (int)sizeof(\"\?\?=\") };\n"
+            "#ifdef WF_MUT_VAL\n"
+            "#if WF_MUT_VAL == 1\n"
+            "#define WF_P_HDR_BRANCH 1\n"
+            "#elif WF_MUT_VAL == 2\n"
+            "#define WF_P_HDR_BRANCH 2\n"
+            "#elif WF_MUT_VAL == 7\n"
+            "#define WF_P_HDR_BRANCH 3\n"
+            "#else\n"
+            "#define WF_P_HDR_BRANCH 4\n"
+            "#endif\n"
+            "#else\n"
+            "#define WF_P_HDR_BRANCH 0\n"
+            "#endif\n"
+            "#ifdef __STDC_HOSTED__\n"
+            "#define WF_P_HOSTED __STDC_HOSTED__\n"
+            "#else\n"
+            "#define WF_P_HOSTED 9\n"
+            "#endif\n"
+            "#ifdef __STRICT_ANSI__\n"
+            "#define WF_P_STRICT 1\n"
+            "#else\n"
+            "#define WF_P_STRICT 0\n"
+            "#endif\n"
+            "#ifdef __STDC_VERSION__\n"
+            "#if __STDC_VERSION__ == 202311L\n"
+            "#define WF_P_VER 2\n"
+            "#else\n"
+            "#define WF_P_VER 1\n"
+            "#endif\n"
+            "#else\n"
+            "#define WF_P_VER 0\n"
+            "#endif\n";
+        static const char unit_src[] =
+            "#include \"shared.h\"\n"
+            "#ifdef WF_MUT_VAL\n"
+            "#define WF_P_VAL WF_MUT_VAL\n"
+            "#else\n"
+            "#define WF_P_VAL 0\n"
+            "#endif\n"
+            "enum {\n"
+            "    WF_P_CODE = WF_P_VER * 1000000 + WF_P_STRICT * 100000 + WF_P_HOSTED * 10000 +\n"
+            "                WF_P_HDR_TRI_SZ * 1000 + WF_P_HDR_BRANCH * 100 + WF_P_VAL\n"
+            "};\n"
+            "int wf_p_fn(void) { return WF_P_CODE; }\n";
+        FILE* const hf = fopen(hdr_path, "wb");
+        FILE* const uf = fopen(unit_path, "wb");
+        const bool wrote = hf != NULL && uf != NULL &&
+                           fwrite(hdr_src, 1u, sizeof(hdr_src) - 1u, hf) == sizeof(hdr_src) - 1u &&
+                           fwrite(unit_src, 1u, sizeof(unit_src) - 1u, uf) == sizeof(unit_src) - 1u;
+        if (hf != NULL)
+        {
+            fclose(hf);
+        }
+        if (uf != NULL)
+        {
+            fclose(uf);
+        }
+        if (wrote && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
+        {
+            // Fixed storage addresses reused across every translation: only the bytes inside change.
+            char def_buf[64];
+            char undef_buf[64];
+            eng.batch_mode = true;
+            eng.inc_dirs[0] = dir;
+            eng.inc_dir_count = 1u;
+            eng.cli_defines[0] = def_buf;
+            eng.cli_undefs[0] = undef_buf;
+
+            typedef struct WfPtrStep WfPtrStep;
+            struct WfPtrStep
+            {
+                const char* label;
+                uint8_t c_std;
+                bool strict;
+                const char* def_text;   // NULL => cli_define_count = 0
+                const char* undef_text; // NULL => cli_undef_count = 0
+                bool pooled;
+                bool reset_before_mutate;
+                bool check_pool_hit;
+                int want;
+            };
+            // Code = ver*1e6 + strict*1e5 + hosted*1e4 + hdr_tri*1e3 + hdr_branch*100 + val.
+            static const WfPtrStep steps[] = {
+                // 1) Warm up the preamble pool with def_buf="WF_MUT_VAL=1", undef_buf="WF_NOOP_AAA".
+                { "pool_seed_1", WF_C_STD_17, true, "WF_MUT_VAL=1", "WF_NOOP_AAA", true, false, false, 1112101 },
+                { "pool_capture_1", WF_C_STD_17, true, "WF_MUT_VAL=1", "WF_NOOP_AAA", true, false, false, 1112101 },
+                { "pool_hit_1", WF_C_STD_17, true, "WF_MUT_VAL=1", "WF_NOOP_AAA", true, false, true, 1112101 },
+                // Mutate ONLY 1 char in def_buf at the identical pointer address while preamble pool is hot.
+                { "pool_def_mut", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_NOOP_AAA", true, false, false, 1112202 },
+                // Re-warm preamble pool with WF_MUT_VAL=2, then mutate undef_buf in place to undef WF_MUT_VAL.
+                { "pool_capture_2", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_NOOP_AAA", true, false, false, 1112202 },
+                { "pool_hit_2", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_NOOP_AAA", true, false, true, 1112202 },
+                { "pool_undef_mut", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_MUT_VAL", true, false, false, 1112000 },
+                // Re-warm preamble pool again, then switch edition C17 -> C23 while pool is hot.
+                { "pool_capture_3", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_MUT_VAL", true, false, false, 1112000 },
+                { "pool_hit_3", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_MUT_VAL", true, false, true, 1112000 },
+                { "pool_c23_switch", WF_C_STD_23, true, "WF_MUT_VAL=2", "WF_MUT_VAL", true, false, false, 2114000 },
+                // 2) Post-wf_engine_reset_warm in-place mutations (predef_snap restored BEFORE bytes change).
+                { "snap_seed", WF_C_STD_17, true, "WF_MUT_VAL=1", "WF_NOOP_AAA", false, false, false, 1112101 },
+                { "snap_post_reset_def", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_NOOP_AAA", false, true, false, 1112202 },
+                { "snap_post_reset_lazy", WF_C_STD_17, true, "WF_MUT_VAL=3+4", "WF_NOOP_AAA", false, true, false, 1112307 },
+                { "snap_post_reset_undef", WF_C_STD_17, true, "WF_MUT_VAL=3+4", "WF_MUT_VAL", false, true, false, 1112000 },
+                // Hosted/freestanding flips via identical pointer storage.
+                { "hosted_0_seed", WF_C_STD_23, true, "__STDC_HOSTED__=0", "WF_NOOP_AAA", false, false, false, 2104000 },
+                { "hosted_1_same_ptr", WF_C_STD_23, true, "__STDC_HOSTED__=1", "WF_NOOP_AAA", false, true, false, 2114000 },
+                { "hosted_undef_same_ptr", WF_C_STD_23, true, "__STDC_HOSTED__=1", "__STDC_HOSTED__", false, true, false, 2194000 },
+                // 3) Zero-CLI-define/undefine fast path across edition and strictness switches.
+                { "zero_cli_c17", WF_C_STD_17, true, NULL, NULL, false, false, false, 1112000 },
+                { "zero_cli_c23", WF_C_STD_23, true, NULL, NULL, false, true, false, 2114000 },
+                { "zero_cli_c90", WF_C_STD_90, true, NULL, NULL, false, true, false, 112000 },
+                { "zero_cli_gnu17", WF_C_STD_17, false, NULL, NULL, false, true, false, 1014000 },
+            };
+            ok = true;
+            uint32_t prev_captured = 0u;
+            uint32_t prev_restored = 0u;
+            uint32_t prev_sticky = 0u;
+            for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
+            {
+                const WfPtrStep* const st = &steps[s];
+                if (s != 0u && st->reset_before_mutate)
+                {
+                    wf_engine_reset_warm(&eng);
+                    if (!eng.pp_predefs_seeded || eng.predef_snap == NULL || !eng.predef_snap->valid)
+                    {
+                        fprintf(stderr, "FAIL: wf_test_predef_reuse_same_ptr step %s expected restored predef_snap before mutation\n", st->label);
+                        ok = false;
+                    }
+                }
+                if (ok)
+                {
+                    eng.pp_c_std = st->c_std;
+                    eng.pp_strict_ansi = st->strict;
+                    if (st->def_text != NULL)
+                    {
+                        snprintf(def_buf, sizeof(def_buf), "%s", st->def_text);
+                        eng.cli_define_count = 1u;
+                    }
+                    else
+                    {
+                        eng.cli_define_count = 0u;
+                    }
+                    if (st->undef_text != NULL)
+                    {
+                        snprintf(undef_buf, sizeof(undef_buf), "%s", st->undef_text);
+                        eng.cli_undef_count = 1u;
+                    }
+                    else
+                    {
+                        eng.cli_undef_count = 0u;
+                    }
+                    // Verify pointer addresses stay strictly identical whenever -D / -U are active.
+                    if ((eng.cli_define_count != 0u && eng.cli_defines[0] != def_buf) ||
+                        (eng.cli_undef_count != 0u && eng.cli_undefs[0] != undef_buf))
+                    {
+                        fprintf(stderr, "FAIL: wf_test_predef_reuse_same_ptr step %s pointer changed\n", st->label);
+                        ok = false;
+                    }
+                }
+                if (ok)
+                {
+                    if (s != 0u && !st->reset_before_mutate)
+                    {
+                        if (st->pooled && wf_pre_pool_active(&eng))
+                        {
+                            eng.deferred_warm_reset = true;
+                        }
+                        else
+                        {
+                            wf_engine_reset_warm(&eng);
+                        }
+                    }
+                    const bool built = st->pooled
+                                           ? wf_compile_unit_pooled(&eng, unit_path, false)
+                                           : (wf_read_source_into_slab(&eng, unit_path) && wf_compile_memory(&eng, false));
+                    int got = -1;
+                    if (built)
+                    {
+                        for (uint32_t id = 1u; id <= eng.ident_count; id += 1u)
+                        {
+                            if (eng.ident_str_len[id] == 9u && memcmp(wf_ident_ptr(&eng, id), "WF_P_CODE", 9u) == 0)
+                            {
+                                got = (int)wf_val_disp(eng.binds[id]);
+                                break;
+                            }
+                        }
+                    }
+                    if (!built || got != st->want)
+                    {
+                        fprintf(stderr, "FAIL: wf_test_predef_reuse_same_ptr step %u (%s): built=%d got=%d want=%d reason=%s\n",
+                                s, st->label, (int)built, got, st->want,
+                                eng.fail_reason != NULL ? eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                    else if (st->check_pool_hit)
+                    {
+                        const uint32_t cur_captured = eng.pre_pool != NULL ? eng.pre_pool->captured : 0u;
+                        const uint32_t cur_restored = eng.pre_pool != NULL ? eng.pre_pool->restored : 0u;
+                        const uint32_t cur_sticky = eng.pre_pool != NULL ? eng.pre_pool->sticky_hits : 0u;
+                        if (eng.pre_pool == NULL || cur_captured <= prev_captured || cur_restored <= prev_restored ||
+                            cur_sticky <= prev_sticky)
+                        {
+                            fprintf(stderr, "FAIL: wf_test_predef_reuse_same_ptr step %s expected sticky preamble hit (captured=%u/%u restored=%u/%u sticky=%u/%u)\n",
+                                    st->label, cur_captured, prev_captured, cur_restored, prev_restored, cur_sticky, prev_sticky);
+                            ok = false;
+                        }
+                        prev_captured = cur_captured;
+                        prev_restored = cur_restored;
+                        prev_sticky = cur_sticky;
+                    }
+                }
+            }
+            if (ok)
+            {
+                printf("wf_test_predef_reuse_same_ptr: PASS (%u in-place -D/-U and zero-CLI cache steps)\n",
+                       (unsigned)(sizeof(steps) / sizeof(steps[0])));
+            }
+            wf_engine_destroy(&eng);
+        }
+        (void)unlink(hdr_path);
+        (void)unlink(unit_path);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
 // A medium unit's compact 32 KiB str_pool must not enter pipe mode if promotion to the 8 MiB pipe pool fails; the
 // pipe path must refuse and leave the compact pool valid for the serial fallback (#5349 review).
 static bool wf_test_medium_pipe_promotion_guard(void)
@@ -3452,7 +3692,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_c_std_isolation())
+                                            if (!wf_test_c_std_isolation() || !wf_test_predef_reuse_same_ptr())
                                             {
                                                 result = 1;
                                                 done = true;
