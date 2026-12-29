@@ -3642,7 +3642,6 @@ struct WfEngine
     uint32_t expr_ol_top;
     uint32_t expr_ol_stk[32];
     uint32_t call_leaf_top;
-    uint64_t fn_at_bloom;
     const uint32_t* cur_param_ids;
     const uint32_t* cur_param_types;
     uint32_t fn_body_end;
@@ -4448,7 +4447,7 @@ struct WfEngine
     uint32_t dm_edge;   // the edge that hdr_replay_var stands for, + 1 (demand.c)
     uint32_t dm_fill; // the tile's tokens before the ones that are being lexed
     struct WfDemand* dm;
-    uint32_t addr_taken_ids[64];
+    uint32_t addr_taken_ids[64 + 16] __attribute__((aligned(64))); // whole rows of 16 are written, the last one with names too many
     WfSwitchFrame switch_stack[16];
     // Static-initializer string-literal storage reuse pool (#6591).
     WfRoStrPool ro_str;

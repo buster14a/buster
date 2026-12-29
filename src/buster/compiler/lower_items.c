@@ -12,6 +12,8 @@
 // wf_items_read is the reader, for wf_plain_members_warm and, by wf_params_take, for the lists of functions' parameters.
 
 #define BUSTER_WF_ITEMS 8u
+// The room that wf_params_take needs behind the parameters that a list has already.
+#define BUSTER_WF_ITEMS_ROOM 16u
 
 typedef uint32_t WfLanes __attribute__((ext_vector_type(8)));
 typedef uint64_t WfWideLanes __attribute__((ext_vector_type(8)));
@@ -50,6 +52,13 @@ static const uint8_t wf_item_places[64] __attribute__((aligned(64))) = {
 static inline __attribute__((always_inline)) WfLanes wf_lanes_pick(WfLanes which, WfLanes yes, WfLanes no)
 {
     return (which & yes) | (~which & no);
+}
+
+// With eight zeros behind them. A cast that leaves those open has clang load them from behind the lanes.
+static inline __attribute__((always_inline)) __m512i wf_lanes_wide(WfLanes lanes)
+{
+    const WfLanes none = { 0u };
+    return (__m512i)__builtin_shufflevector(lanes, none, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
 }
 
 // The lanes that are not zero.
@@ -263,14 +272,31 @@ static inline bool wf_result_is_special(const WfEngine* eng, uint32_t ty)
            (BUSTER_UNLIKELY(eng->has_half_float_typedef) && wf_ty_hf_kind(eng, ty) != 0u);
 }
 
-// Adds the items' parameters to the list, which has room for BUSTER_WF_ITEMS more: the lanes behind the last item are written too, and the next
-// batch or nothing reads them.
+// wf_param_words for the items, which wf_items_read has given here: their words come from the registers that it left them in.
+static inline __attribute__((always_inline)) void wf_items_words(WfEngine* eng, const WfItems* items, uint32_t words[BUSTER_WF_ITEMS])
+{
+    const WfLanes type = items->type;
+    const WfLanes name = items->name;
+    const WfLanes word = (type & BUSTER_WF_PARAM_WORD_TY_MASK) | (name & BUSTER_WF_PARAM_WORD_KEPT) | ((name << BUSTER_WF_PARAM_WORD_SHIFT) & BUSTER_WF_PARAM_WORD_MOVED);
+    _mm256_storeu_si256((__m256i*)(void*)words, (__m256i)word);
+    // Few parameters have a row: one at a time.
+    const uint32_t in = _bzhi_u32((1u << BUSTER_WF_ITEMS) - 1u, items->count);
+    for (uint32_t left = wf_lanes_nonzero(name & (BUSTER_WF_TYPE_ROW << BUSTER_WF_PARAM_CODE_SHIFT)) & in; BUSTER_UNLIKELY(left != 0u); left &= left - 1u)
+    {
+        const uint32_t at = _tzcnt_u32(left);
+        words[at] = wf_param_word_row_cold(eng, wf_type_make(type[at], name[at] >> BUSTER_WF_PARAM_CODE_SHIFT));
+    }
+}
+
+// Adds the items' parameters to the list, which has room for BUSTER_WF_ITEMS_ROOM more: the lanes behind the last item are written too, and the
+// next batch or nothing reads them. Sixteen are written at once, as wf_param_words loads them: a load of more than one store wrote waits until
+// all of it is in the cache.
 static inline __attribute__((always_inline)) void wf_params_take(const WfEngine* eng, const WfItems* items, WfFnParamRes* list)
 {
     const uint32_t before = list->nparams;
     const WfLanes type = items->type;
-    _mm256_storeu_si256((__m256i*)(void*)(list->dst_pids + before), (__m256i)items->name);
-    _mm256_storeu_si256((__m256i*)(void*)(list->dst_ptys + before), (__m256i)type);
+    _mm512_storeu_si512((void*)(list->dst_pids + before), wf_lanes_wide(items->name));
+    _mm512_storeu_si512((void*)(list->dst_ptys + before), wf_lanes_wide(type));
     const uint32_t read = _bzhi_u32((1u << BUSTER_WF_ITEMS) - 1u, items->count);
     const WfLanes no_pointer = (WfLanes)((type & BUSTER_WF_TY_PTR_MASK) == 0u);
     const WfLanes wide = (WfLanes)((type & 3u) == 3u);

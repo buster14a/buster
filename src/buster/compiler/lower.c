@@ -18224,61 +18224,23 @@ static inline __attribute__((always_inline)) void wf_ctrl_push(WfCtrlFrame* fr, 
     fr->target_bdepth = bd;
 }
 
-// Branchless AVX-512 vpcmpeqd address-taken lookup (#5486 / M#14, MSan/ASan-safe masked loads).
-BUSTER_WF_UNLIKELY_OZ
-static bool wf_is_addr_taken_slow_cold(const uint32_t* at_ids, uint32_t nat, uint32_t id)
+// Where the name id stands in a list of 64.
+static inline __attribute__((always_inline)) uint64_t wf_addr_name_places(const uint32_t* names, uint32_t id)
 {
-    bool result;
-    if (BUSTER_UNLIKELY(nat > 64u))
-    {
-        result = true;
-    }
-    else
-    {
-        const __m512i vid = _mm512_set1_epi32((int)id);
-        const uint64_t full = nat == 64u ? ~UINT64_C(0) : ((UINT64_C(1) << nat) - 1u);
-        const __mmask16 m0 = (__mmask16)(full & 0xffffu);
-        __mmask16 hit = _mm512_mask_cmpeq_epi32_mask(m0, _mm512_maskz_loadu_epi32(m0, (const void*)at_ids), vid);
-        if (BUSTER_UNLIKELY(nat > 16u))
-        {
-            const __mmask16 m1 = (__mmask16)((full >> 16) & 0xffffu);
-            const __mmask16 m2 = (__mmask16)((full >> 32) & 0xffffu);
-            const __mmask16 m3 = (__mmask16)((full >> 48) & 0xffffu);
-            hit |= _mm512_mask_cmpeq_epi32_mask(m1, _mm512_maskz_loadu_epi32(m1, (const void*)(at_ids + 16)), vid);
-            hit |= _mm512_mask_cmpeq_epi32_mask(m2, _mm512_maskz_loadu_epi32(m2, (const void*)(at_ids + 32)), vid);
-            hit |= _mm512_mask_cmpeq_epi32_mask(m3, _mm512_maskz_loadu_epi32(m3, (const void*)(at_ids + 48)), vid);
-        }
-        result = hit != 0u;
-    }
-    return result;
-}
-
-static inline __attribute__((always_inline)) bool wf_is_addr_taken(const uint32_t* at_ids, uint32_t nat, uint32_t id)
-{
-    bool result;
-    if (BUSTER_LIKELY(nat == 0u))
-    {
-        result = false;
-    }
-    else
-    {
-        result = wf_is_addr_taken_slow_cold(at_ids, nat, id);
-    }
-    return result;
+    const __m512i name = _mm512_set1_epi32((int)id);
+    const uint64_t low = (uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)names), name) |
+                         ((uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)(names + 16u)), name) << 16);
+    const uint64_t high = (uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)(names + 32u)), name) |
+                          ((uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)(names + 48u)), name) << 16);
+    return low | (high << 32);
 }
 
 static inline __attribute__((always_inline)) bool wf_is_addr_taken_fast(const WfEngine* eng, uint32_t id)
 {
     // All 64 that the table holds, without asking how many there are or whether this can be one: which names have their address taken is hard to
     // predict. More of them, and each counts as one.
-    const uint32_t* const ids = eng->addr_taken_ids;
     const uint32_t nat = eng->fn_nat;
-    const __m512i name = _mm512_set1_epi32((int)id);
-    const uint64_t low = (uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)ids), name) |
-                         ((uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)(ids + 16u)), name) << 16);
-    const uint64_t high = (uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)(ids + 32u)), name) |
-                          ((uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512((const void*)(ids + 48u)), name) << 16);
-    return (_bzhi_u64(low | (high << 32), nat) | (uint64_t)(nat > 64u)) != 0u;
+    return (_bzhi_u64(wf_addr_name_places(eng->addr_taken_ids, id), nat) | (uint64_t)(nat > 64u)) != 0u;
 }
 
 BUSTER_WF_COLD_OZ
@@ -30600,17 +30562,22 @@ static uint32_t wf_addr_name_cold(const WfTile* tile, uint32_t q, uint32_t body_
     return name;
 }
 
-// The list of names is full: keeps each once, and returns their number.
+// The list of 64 names is full: keeps each once, and returns their number. Each name's first place among the 64 is the lowest of its places.
 BUSTER_WF_COLD_OZ
-static uint32_t wf_addr_names_once_cold(uint32_t* names, uint32_t count)
+static uint32_t wf_addr_names_once_cold(uint32_t* names)
 {
-    uint32_t kept = 0u;
-    for (uint32_t i = 0u; i < count; i += 1u)
+    uint64_t firsts = 0u;
+    for (uint32_t i = 0u; i < 64u; i += 1u)
     {
-        const uint32_t name = names[i];
-        const bool there = wf_is_addr_taken(names, kept, name);
-        names[kept] = name;
-        kept += there ? 0u : 1u;
+        const uint64_t places = wf_addr_name_places(names, names[i]);
+        firsts |= places & (0u - places);
+    }
+    uint32_t kept = 0u;
+    for (uint32_t row = 0u; row < 64u; row += 16u)
+    {
+        const __mmask16 first = (__mmask16)(firsts >> row);
+        _mm512_storeu_si512((void*)(names + kept), _mm512_maskz_compress_epi32(first, _mm512_loadu_si512((const void*)(names + row))));
+        kept += _mm_popcnt_u32((uint32_t)first);
     }
     return kept;
 }
@@ -30626,7 +30593,7 @@ static void wf_scan_addr_names_warm(WfEngine* eng, uint32_t s, uint32_t stop, ui
     uint32_t* const names = eng->addr_taken_ids;
     uint32_t places[64u + 32u];
     uint32_t count = 0u;
-    uint64_t bloom = 0u;
+    __m512i row = _mm512_setzero_si512(); // the sixteen names that count is among
     bool all = false;
     uint32_t i = s;
     while (i < stop && !all)
@@ -30650,15 +30617,17 @@ static void wf_scan_addr_names_warm(WfEngine* eng, uint32_t s, uint32_t stop, ui
             const uint32_t name = BUSTER_LIKELY(kinds[q] == WF_TOK_IDENT) ? datas[q] : wf_addr_name_cold(tile, q, body_end);
             if (BUSTER_UNLIKELY(count == 64u))
             {
-                count = wf_addr_names_once_cold(names, count);
+                count = wf_addr_names_once_cold(names);
+                row = _mm512_loadu_si512((const void*)(names + (count & ~15u)));
             }
-            all = name == UINT32_MAX || (count == 64u && name != 0u && !wf_is_addr_taken(names, count, name));
-            names[count & 63u] = count < 64u ? name : names[0];
+            all = name == UINT32_MAX || (count == 64u && name != 0u && wf_addr_name_places(names, name) == 0u);
+            // Whole rows, since they are loaded as such at once: a load over several smaller stores waits until they are in the cache. A name
+            // too many goes behind the 64.
+            row = _mm512_mask_mov_epi32(row, (__mmask16)(1u << (count & 15u)), _mm512_set1_epi32((int)name));
+            _mm512_storeu_si512((void*)(names + (count & ~15u)), row);
             count += (uint32_t)(name != 0u && count < 64u);
-            bloom |= (uint64_t)(name != 0u) << (name & 63u);
         }
     }
-    eng->fn_at_bloom = all ? UINT64_MAX : bloom;
     eng->fn_nat = all ? 255u : (uint8_t)count;
 }
 
@@ -30677,7 +30646,6 @@ static void wf_scan_addr_taken(WfEngine* eng, uint32_t body_start, uint32_t body
         any |= wf_addr_word(kinds, i, half) | wf_addr_word(kinds, half, next);
         i = next;
     }
-    eng->fn_at_bloom = 0u;
     eng->fn_nat = 0u;
     if (any != 0u)
     {
@@ -36501,7 +36469,7 @@ static uint32_t wf_parse_fn_params_cold(
     {
         WfItems items;
         items.count = 0u;
-        if (BUSTER_LIKELY(io->nparams + BUSTER_WF_ITEMS <= BUSTER_WF_MAX_PARAMS && p < count))
+        if (BUSTER_LIKELY(io->nparams + BUSTER_WF_ITEMS_ROOM <= BUSTER_WF_MAX_PARAMS && p < count))
         {
             wf_items_read(eng, kinds + p, tile->data + p, count - p, false, WF_TOK_COMMA, WF_TOK_RPAREN, &items);
             wf_check_items(eng, p, count, WF_DECL_MODE_PROTOTYPE_PARAM, &items);
@@ -36708,7 +36676,7 @@ static uint32_t wf_parse_fnptr_type_cold(
         if (BUSTER_LIKELY(none || items.next == len + 1u))
         {
             uint32_t words[BUSTER_WF_ITEMS];
-            wf_param_words(eng, words, (const uint32_t*)(const void*)&items.type, (const uint32_t*)(const void*)&items.name, items.count);
+            wf_items_words(eng, &items, words);
             result = wf_ty_fnptr_from_params_cold(eng, ret_ty, words, items.count, false, len == 0u);
         }
         else
@@ -36820,8 +36788,8 @@ static inline __attribute__((always_inline)) bool wf_materialize_plain_proto_col
     }
     if (plain)
     {
-        uint32_t pids[BUSTER_WF_ITEMS];
-        uint32_t ptys[BUSTER_WF_ITEMS];
+        uint32_t pids[BUSTER_WF_ITEMS_ROOM];
+        uint32_t ptys[BUSTER_WF_ITEMS_ROOM];
         const bool special = wf_result_is_special(eng, lp->ret_type);
         WfFnParamRes list = {
             .dst_pids = pids,
