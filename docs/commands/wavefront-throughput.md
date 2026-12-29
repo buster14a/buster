@@ -62,8 +62,8 @@ text and what has outgrown its first place, in the order in which they are neede
 | `sqlite3.c` | 5 + 167 | 3 + 89 |
 | `shell.c` | 4 + 146 | 3 + 52 |
 | `radbin_main.c` | 9 + 312 | 9 + 145 |
-| `lnk.c` | 10 + 380 | 9 + 211 |
-| `raddbg_main.c` | 17 + 569 | 17 + 390 |
+| `lnk.c` | 10 + 380 | 9 + 142 |
+| `raddbg_main.c` | 17 + 569 | 17 + 366 |
 | batch of c-testsuite, 220 files | 6 + 240 | 4 + 166 |
 | batch of Lua, 33 files | 6 + 297 | 5 + 237 |
 | batch of musl, 1,336 files | 6 + 1,031 | 8 + 541 |
