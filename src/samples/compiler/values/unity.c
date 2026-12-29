@@ -39,6 +39,14 @@ static inline double un_mixed(double a, int b, double c)
     return a + c * b;
 }
 
+// _Atomic and auto share a token kind. The parameter needs its original token data.
+typedef _Atomic(int) UnAtomic;
+
+static inline int un_atomic(_Atomic(int)* a, int b)
+{
+    return (*a += b) + _Generic(a, UnAtomic*: 11, default: 3000);
+}
+
 static inline __attribute__((always_inline)) uint64_t un_wide(uint64_t a, int b)
 {
     return a + (uint64_t)b * 0x100000005ULL;
@@ -57,6 +65,7 @@ uint64_t un_check_inline(int x)
 {
     int (*volatile exact)(int) = un_exact;
     double (*volatile mix)(double, int, double) = un_mixed;
-    const int low = un_before(x) + 3 * exact(x) + 7 * un_after(x) + un_high(x);
+    UnAtomic a = 37;
+    const int low = un_before(x) + 3 * exact(x) + 7 * un_after(x) + un_high(x) + un_atomic(&a, x);
     return un_wide((uint64_t)low, x) + (uint64_t)(100.0 + mix(0.5, x, 2.5) + un_mixed(4.0, x, 0.25));
 }
