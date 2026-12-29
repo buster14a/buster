@@ -1065,7 +1065,7 @@ struct WfTypeSlot
     WfTypeRow row;
     WfEnumInfo info;
     uint16_t next;
-    uint16_t pad;
+    uint16_t enum_align; // 1 and the logarithm of what an enum's `aligned` asks for in place of its integer type's alignment, or 0
 };
 _Static_assert(sizeof(WfTypeSlot) == 32u, "two slots in a cache line");
 #define BUSTER_WF_TYPE_HEADS 1024u

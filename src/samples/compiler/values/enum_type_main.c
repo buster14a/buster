@@ -17,7 +17,7 @@ int main(void)
 {
     long sizes[8];
     long signed_checks[8];
-    long checks[20];
+    long checks[24];
     long long values[16];
     unsigned long long uvalues[16];
     const long ns = et_sizes(sizes);

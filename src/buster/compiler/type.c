@@ -285,11 +285,14 @@ static uint32_t wf_enum_new_cold(WfEngine* eng)
     };
     const uint32_t number = wf_type_row_add_cold(eng, &row);
     eng->types->slots[number].info = (WfEnumInfo){ .word = BUSTER_WF_ENUM_OPEN };
+    eng->types->slots[number].enum_align = 0u;
     return number;
 }
 
+BUSTER_WF_PRESERVE_COLD static WfType wf_type_aligned_to(WfEngine* eng, WfType t, uint32_t align, uint32_t word);
+
 // The type of an enum: its integer type's word once its body has been read. Until then it is an incomplete type with a
-// struct number of its own, so that a pointer to it says that its target isn't known (#6225).
+// struct number of its own, so that a pointer to it says that its target isn't known (#6225). One with `aligned` is a variant, as a typedef's is.
 BUSTER_WF_PRESERVE_COLD
 static WfType wf_enum_type(WfEngine* eng, uint32_t number)
 {
@@ -307,7 +310,9 @@ static WfType wf_enum_type(WfEngine* eng, uint32_t number)
     }
     const uint32_t incomplete = BUSTER_WF_TY_STRUCT | (info->struct_id << BUSTER_WF_TY_ID_SHIFT);
     const uint32_t word = info->struct_id != 0u ? wf_enum_word_cold(eng, number) : info->word;
-    return wf_type_make(word != BUSTER_WF_ENUM_OPEN ? word : incomplete, number != 0u ? BUSTER_WF_TYPE_ROW | number : 0u);
+    const WfType type = wf_type_make(word != BUSTER_WF_ENUM_OPEN ? word : incomplete, number != 0u ? BUSTER_WF_TYPE_ROW | number : 0u);
+    const uint32_t align = eng->types->slots[number].enum_align;
+    return BUSTER_UNLIKELY(align != 0u) && word != BUSTER_WF_ENUM_OPEN ? wf_type_aligned_to(eng, type, 1u << (align - 1u), word) : type;
 }
 
 // Gives the names whose type is the enum with struct number sid, which its body completes now, the word of its integer

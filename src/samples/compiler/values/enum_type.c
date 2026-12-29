@@ -302,6 +302,29 @@ struct EtPacked
     enum EtP32 wide;
 };
 
+// `aligned` is the enum's, too, larger or smaller than its integer type's, and so every later use has it.
+enum EtWide { ET_WIDE } __attribute__((aligned(32))) et_wide_first;
+enum __attribute__((packed, aligned(8))) EtBoth { ET_BOTH = -3 };
+enum EtLess { ET_LESS = 70000 } __attribute__((aligned(2)));
+enum EtWide et_wide_later;
+struct EtAligned
+{
+    char a;
+    enum EtWide b;
+    char c;
+    enum EtBoth d;
+    char e;
+    enum EtLess f;
+};
+
+// One that is used before its body, and packed by that.
+enum EtLate;
+enum EtLate* et_late_pointer;
+extern enum EtLate et_late_object;
+int et_late_size(void);
+enum EtLate { ET_LATE = -1, ET_LATE_MOST = 100 } __attribute__((packed));
+enum EtLate et_late_object = ET_LATE;
+
 static enum EtN8 et_packed_table[5] = { ET_NM128, ET_N127, -1, 0, ET_N127 };
 static struct EtPacked et_packed_object = { 1, ET_P255, ET_P65535, 2, ET_IN, 3, -7, ET_FRONT, ET_P65536 };
 
@@ -351,5 +374,23 @@ long et_packed(long* out)
     out[14] = _Generic((enum EtP8)0, unsigned char: 1, default: 2) + 10 * _Generic((enum EtP16)0, unsigned short: 1, default: 2);
     out[15] = et_no_tag + 1000l * local[2];
     out[16] = _Generic((enum EtN8)0, char: 1, signed char: 2, default: 3) + 10 * _Generic((enum EtN16*)0, short*: 1, default: 2);
-    return 17;
+    out[17] = (long)(_Alignof(enum EtWide) + 100 * _Alignof(enum EtBoth) + 1000 * _Alignof(enum EtLess) + 10000 * sizeof(enum EtBoth));
+    out[18] = (long)(sizeof(struct EtAligned) + 1000 * __builtin_offsetof(struct EtAligned, d) + 100000 * __builtin_offsetof(struct EtAligned, f));
+    enum EtWide wide = ET_WIDE;
+    enum EtWide* volatile places[3] = { &wide, &et_wide_first, &et_wide_later };
+    out[19] = (long)(((unsigned long)places[0] | (unsigned long)places[1] | (unsigned long)places[2]) % 32);
+    et_late_pointer = &et_late_object;
+    out[20] = (long)(10 * sizeof(*et_late_pointer) + 100 * et_late_size()) + *et_late_pointer;
+    {
+        // Another enum of the same name in a block, and the outer one again behind it.
+        enum EtP8 { ET_P0 = -5, ET_INNER = 40000 } __attribute__((packed));
+        out[21] = (long)sizeof(enum EtP8) * 1000 + ET_P0;
+    }
+    out[21] += (long)sizeof(enum EtP8) * 100000 + ET_P0;
+    return 22;
+}
+
+int et_late_size(void)
+{
+    return (int)sizeof(enum EtLate);
 }

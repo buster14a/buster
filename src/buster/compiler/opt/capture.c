@@ -3311,7 +3311,7 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
             memset(&own, 0, sizeof(own));
             if (BUSTER_UNLIKELY(p < limit && kinds[p] == WF_TOK_KW_ATTRIBUTE))
             {
-                wf_opt_parse_attrs(eng, &p, limit, &own, NULL); // the type's, whose size wf_parse_enum_body_cold knows
+                wf_opt_parse_attrs(eng, &p, limit, &own, NULL); // `packed` and `aligned` are the type's, whose word and code have them
             }
             if (p < limit && kinds[p] == WF_TOK_IDENT)
             {
@@ -3325,8 +3325,7 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
                 {
                     memset(&own, 0, sizeof(own));
                     wf_opt_parse_attrs(eng, &p, limit, &own, NULL);
-                    res.attr.flags |= own.flags & ~(uint32_t)BUSTER_WF_OPT_ATTR_PACKED;
-                    res.attr.align = own.align > res.attr.align ? own.align : res.attr.align;
+                    res.attr.flags |= own.flags & ~(uint32_t)(BUSTER_WF_OPT_ATTR_PACKED | BUSTER_WF_OPT_ATTR_ALIGNED);
                 }
             }
             const WfOptType et = {
