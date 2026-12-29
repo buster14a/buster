@@ -383,7 +383,7 @@ owner lower        WfEngine.stream_init* WfEngine.ginit* WfEngine.init_rep* WfEn
 
 # The optimizer's state: the options belong to `opt_state` itself, which the command line sets and everybody reads.
 owner capture      WfOptCtx.* WfOptUnitStore.* WfOptFnDesc.*
-owner b1           WfOptCtx.b1_sink WfOptUnitStore.tok_tail_dirty
+owner b1           WfOptCtx.b1_sink
 owner codegen      WfOptCtx.checking
 owner opt_state    WfOptCtx.cfg
 
