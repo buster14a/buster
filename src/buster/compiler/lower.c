@@ -2864,7 +2864,6 @@ static inline uint32_t wf_ov_cand_count(const WfEngine* eng);
 BUSTER_WF_COLD static bool wf_ov_is_unavailable_cold(const WfEngine* eng, uint32_t id);
 BUSTER_WF_COLD static void wf_note_unavailable_cold(WfEngine* eng, uint32_t id);
 BUSTER_WF_COLD static uint32_t wf_ov_resolve_direct_call_cold(WfEngine* eng, uint32_t base_id, uint32_t lparen, uint32_t limit);
-BUSTER_WF_COLD static bool wf_ov_call_is_picked_cold(const WfEngine* eng, uint32_t lparen);
 BUSTER_WF_COLD static uint32_t wf_ov_resolve_addr_ex_cold(WfEngine* eng, uint32_t base_id, WfType target_ty, bool is_cast);
 BUSTER_WF_COLD static uint32_t wf_ov_resolve_addr_cold(WfEngine* eng, uint32_t base_id, WfType target_ty);
 BUSTER_WF_COLD static uint32_t wf_ov_paren_call_lparen_cold(const WfEngine* eng, uint32_t tok_i, uint32_t limit);
@@ -21471,7 +21470,7 @@ static WfExprInfo wf_expr_null_constant_cold(WfEngine* eng, uint32_t dst, WfExpr
 // [first, end): *X_IO is then its result. The count of the arguments is checked here (C17 6.5.2.2p2), and with a prototype each of them is
 // typed in the next frame, for its conversion. Returns whether that frame is there.
 BUSTER_WF_PRESERVE_COLD_OZ
-static bool wf_type_call_open_cold(WfEngine* eng, WfTypeFrame* frames, uint32_t top, uint32_t name, uint32_t first, uint32_t end, WfExprInfo* x_io)
+static bool wf_type_call_open_cold(WfEngine* eng, WfTypeFrame* frames, uint32_t top, uint32_t name, uint32_t first, uint32_t end, bool picked, WfExprInfo* x_io)
 {
     const uint8_t* const kinds = eng->tile->kind;
     WfCallee callee = {
@@ -21513,9 +21512,8 @@ static bool wf_type_call_open_cold(WfEngine* eng, WfTypeFrame* frames, uint32_t 
         callee.sig = &eng->fn_sigs[sig];
         callee.count = callee.sig->nparams;
     }
-    // Calls that lie deep in one another aren't typed inside, which only their checks need, and neither are those of an overloaded function, whose
-    // arguments picked it.
-    const bool picked = BUSTER_UNLIKELY(eng->has_overloads) && wf_ov_call_is_picked_cold(eng, first - 1u);
+    // Calls that lie deep in one another aren't typed inside, which only their checks need. PICKED: neither is one of an overloaded function, whose
+    // arguments have been typed to pick it and convert to its parameters.
     const bool opens = args != 0u && callee.count != 0u && top + 1u < BUSTER_WF_TYPE_FRAMES / 2u && !eng->failed && !picked;
     if (opens)
     {
@@ -21651,6 +21649,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
         wf_check_strs_cold(eng, fs, fe);
     }
 
+    uint32_t picked = UINT32_MAX; // the `(` of the last call here whose overloaded function its arguments have picked
     WfTypeFrame fstk[BUSTER_WF_TYPE_FRAMES];
     uint32_t fsp = 0u;
     uint32_t cur_s = fs;
@@ -22309,6 +22308,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                         if (resolved != 0u)
                         {
                             cid = resolved;
+                            picked = post_start;
                         }
                     }
                     wf_check_half_float_fn(eng, cid);
@@ -22328,6 +22328,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                             if (resolved != 0u)
                             {
                                 cid = resolved;
+                                picked = call_lp;
                             }
                         }
                         else if (!wf_bind_fn_is_overload(eng->binds[id]))
@@ -22584,7 +22585,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                     const uint32_t args_s = q + 1u;
                     q = wf_group_end(kinds, q, pe);
                     fstk[top].post_s = q;
-                    in_call = wf_type_call_open_cold(eng, fstk, top, fstk[top].called, args_s, q - 1u, &x);
+                    in_call = wf_type_call_open_cold(eng, fstk, top, fstk[top].called, args_s, q - 1u, picked == args_s - 1u, &x);
                     fstk[top].called = 0u;
                     cur_s = args_s;
                     cur_e = in_call ? fstk[top + 1u].rhs_s - 1u : args_s;
