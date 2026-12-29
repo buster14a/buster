@@ -29,8 +29,19 @@ GIVES(long double, __builtin_powl(1, 1));
 GIVES(double, __builtin_frexp(1, 0));
 GIVES(long, __builtin_lround(1));
 GIVES(long long, __builtin_llroundf(1));
+GIVES(double, __builtin_roundeven(1));
+GIVES(float, __builtin_roundevenf(1.0));
+GIVES(long double, __builtin_roundevenl(1));
 GIVES(int, __builtin_ilogb(1));
 _Static_assert(_Generic(__builtin_abort(), int: 0, default: 1), "a call without a value");
+
+// C23 nearest-even rounding, including negative zero at -0.5.
+void lb_round_even(double x, float* f, double* d, long double* l)
+{
+    *f = __builtin_roundevenf(x);
+    *d = __builtin_roundeven(x);
+    *l = __builtin_roundevenl(x);
+}
 
 // Each argument gets its parameter's type.
 int lb_print(signed char c, float f, unsigned short u)
