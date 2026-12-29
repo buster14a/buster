@@ -5515,12 +5515,16 @@ static inline void wf_apply_pragma_pack(WfEngine* eng, uint32_t code)
     {
         wf_lower_pragma_weak_cold(eng, code & ~BUSTER_WF_PRAGMA_WEAK_BIT);
     }
-#if BUSTER_WF_OPT
     else if (BUSTER_UNLIKELY((code & BUSTER_WF_PRAGMA_OPT_STDC_BIT) != 0u))
     {
+        if ((code & 3u) == BUSTER_WF_OPT_STDC_FENV_ACCESS)
+        {
+            eng->pragma_fenv_access = (((code >> 2) & 3u) == BUSTER_WF_OPT_STDC_VAL_ON) ? 1u : 0u;
+        }
+#if BUSTER_WF_OPT
         wf_opt_apply_pragma_stdc_cold(eng, code);
-    }
 #endif
+    }
     else if (op == 1u)
     {
         if (BUSTER_LIKELY(eng->pragma_pack_sp < 16u))
@@ -5623,7 +5627,7 @@ static bool wf_fn_names_before_cold(const WfTile* tile, uint32_t id, uint32_t bo
 // more than once, so in datas, the body's or a copy of it, a pragma's token is left with just the packing from it on. The body
 // needs the packing from before this call.
 BUSTER_WF_COLD
-static void wf_take_body_pragmas_cold(WfEngine* eng, uint32_t* datas, uint32_t body_start, uint32_t count)
+static void wf_take_body_pragmas_cold(WfEngine* eng, uint32_t* datas, uint32_t body_start, uint32_t count, uint8_t* fenv_access)
 {
     const uint8_t* const kinds = eng->tile->kind + body_start;
     for (uint32_t i = 0u; i < count; i += 1u)
@@ -5633,14 +5637,15 @@ static void wf_take_body_pragmas_cold(WfEngine* eng, uint32_t* datas, uint32_t b
             const uint32_t code = datas[i];
             const bool vis = (code & BUSTER_WF_PRAGMA_VIS_BIT) != 0u;
             const bool weak = !vis && (code & BUSTER_WF_PRAGMA_WEAK_BIT) != 0u;
-#if BUSTER_WF_OPT
             const bool stdc = !vis && !weak && (code & BUSTER_WF_PRAGMA_OPT_STDC_BIT) != 0u;
-#else
-            const bool stdc = false;
-#endif
             if (weak && wf_fn_names_before_cold(eng->tile, code & ~BUSTER_WF_PRAGMA_WEAK_BIT, body_start, body_start + i))
             {
                 wf_fail_cold(eng, "#pragma weak after a declaration of its name is not supported");
+            }
+            if (stdc && fenv_access != NULL && (code & 3u) == BUSTER_WF_OPT_STDC_FENV_ACCESS &&
+                ((code >> 2) & 3u) == BUSTER_WF_OPT_STDC_VAL_ON)
+            {
+                *fenv_access = 1u;
             }
             if (!stdc)
             {
@@ -34925,9 +34930,10 @@ static bool wf_defer_static_inline_store_cold(
                 }
                 eng->inl_param_used += nparams;
                 const uint8_t body_pack = eng->pragma_pack;
+                uint8_t body_fenv = eng->pragma_fenv_access;
                 if (BUSTER_UNLIKELY(eng->tile->body_pragmas))
                 {
-                    wf_take_body_pragmas_cold(eng, eng->tile->data + body_start, body_start, tok_count);
+                    wf_take_body_pragmas_cold(eng, eng->tile->data + body_start, body_start, tok_count, &body_fenv);
                 }
                 uint32_t doff = 0u;
                 uint32_t toff;
@@ -34956,7 +34962,7 @@ static bool wf_defer_static_inline_store_cold(
                     .tok_count = tok_count,
                     .inl_flags = inl_flags,
                     .emitted = false,
-                    .pad = 0u,
+                    .fenv_access = body_fenv,
                     .pack = body_pack,
                     .tags_known = eng->tags_known != 0u ? eng->tags_known : wf_tags_known(eng), // of a queued function, those of its place
                 };
@@ -35181,9 +35187,10 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                                      (use_in_tile || wf_inl_store_fits(eng, tok_count))))
                 {
                     const uint8_t body_pack = eng->pragma_pack;
+                    uint8_t body_fenv = eng->pragma_fenv_access;
                     if (BUSTER_UNLIKELY(tile->body_pragmas))
                     {
-                        wf_take_body_pragmas_cold(eng, tile->data + body_start, body_start, tok_count);
+                        wf_take_body_pragmas_cold(eng, tile->data + body_start, body_start, tok_count, &body_fenv);
                     }
                     const uint32_t di = eng->inl_def_count;
                     uint32_t off;
@@ -35219,7 +35226,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                         .tok_count = tok_count,
                         .inl_flags = inl_flags,
                         .emitted = false,
-                        .pad = 0u,
+                        .fenv_access = body_fenv,
                         .pack = body_pack,
                         .tags_known = wf_tags_known(eng),
                     };
@@ -36885,11 +36892,15 @@ BUSTER_WF_COLD
 static void wf_flush_pragma_fn_cold(WfEngine* eng, uint32_t body_start, uint32_t count)
 {
     const uint8_t body_pack = eng->pragma_pack;
-    wf_take_body_pragmas_cold(eng, eng->tile->data + body_start, body_start, count);
+    uint8_t body_fenv = eng->pragma_fenv_access;
+    const uint8_t next_fenv = body_fenv;
+    wf_take_body_pragmas_cold(eng, eng->tile->data + body_start, body_start, count, &body_fenv);
     const uint8_t next_pack = eng->pragma_pack;
     eng->pragma_pack = body_pack;
+    eng->pragma_fenv_access = body_fenv;
     wf_flush_queued_fns(eng);
     eng->pragma_pack = next_pack;
+    eng->pragma_fenv_access = next_fenv;
 }
 
 BUSTER_WF_COLD_OZ
@@ -39280,7 +39291,9 @@ static void wf_emit_one_deferred_inline_cold(
         }
         eng->decl_is_weak = false;
         const uint8_t unit_pack = eng->pragma_pack;
+        const uint8_t unit_fenv = eng->pragma_fenv_access;
         eng->pragma_pack = d->pack;
+        eng->pragma_fenv_access = d->fenv_access;
         if (BUSTER_UNLIKELY(eng->fn_align_count != 0u))
         {
             wf_place_aligned_fn_cold(eng, d->name_id);
@@ -39292,6 +39305,7 @@ static void wf_emit_one_deferred_inline_cold(
         wf_lower_function(eng, d->name_id, d->ret_ty, fn_flags, bpos, bpos + d->tok_count - 1u, false);
         eng->cur_param_kr_promoted_mask = (WfParamMask){ 0 };
         eng->pragma_pack = unit_pack;
+        eng->pragma_fenv_access = unit_fenv;
         eng->fn_is_variadic = false;
     }
 }

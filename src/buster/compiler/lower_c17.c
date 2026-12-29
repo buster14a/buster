@@ -887,6 +887,7 @@ static void wf_emit_fp_cmp_cold(WfEngine* eng, uint8_t tok_op, bool is_f64, uint
     wf_emit_xmm_mov_gp_cold(eng, true, is_f64, 0u, lhs_gp);
     wf_emit_xmm_mov_gp_cold(eng, true, is_f64, 1u, rhs_gp);
     const bool swap = (tok_op == WF_TOK_LT || tok_op == WF_TOK_LE);
+    const bool sig = eng->pragma_fenv_access != 0u && tok_op >= WF_TOK_LT && tok_op <= WF_TOK_GE;
     uint8_t b[32];
     uint32_t n = 0u;
     if (is_f64)
@@ -894,8 +895,8 @@ static void wf_emit_fp_cmp_cold(WfEngine* eng, uint8_t tok_op, bool is_f64, uint
         b[n++] = 0x66u;
     }
     b[n++] = 0x0Fu;
-    b[n++] = 0x2Eu;
-    b[n++] = swap ? 0xC8u : 0xC1u; // ucomisd/ss xmm1,xmm0 or xmm0,xmm1
+    b[n++] = sig ? 0x2Fu : 0x2Eu;
+    b[n++] = swap ? 0xC8u : 0xC1u; // (u)comisd/ss xmm1,xmm0 or xmm0,xmm1
     const uint8_t rex_d = (uint8_t)(0x40u | ((dst_gp >> 3) & 1u));
     const uint8_t rm_d = (uint8_t)(0xC0u | (dst_gp & 7u));
     if (tok_op == WF_TOK_GT || tok_op == WF_TOK_LT)
@@ -2949,9 +2950,10 @@ static WfVal wf_emit_x87_binop_cold(WfEngine* eng, uint8_t tok_op, WfVal lhs, Wf
     if (tok_op == WF_TOK_EQ || tok_op == WF_TOK_NE || tok_op == WF_TOK_LT || tok_op == WF_TOK_LE || tok_op == WF_TOK_GT || tok_op == WF_TOK_GE)
     {
         const bool swap = (tok_op == WF_TOK_LT || tok_op == WF_TOK_LE);
+        const bool sig = eng->pragma_fenv_access != 0u && tok_op >= WF_TOK_LT && tok_op <= WF_TOK_GE;
         wf_emit_x87_mem_cold(eng, 0xDBu, 5u, swap ? lbase : rbase, swap ? wf_val_disp(lhs) : wf_val_disp(rhs));
         wf_emit_x87_mem_cold(eng, 0xDBu, 5u, swap ? rbase : lbase, swap ? wf_val_disp(rhs) : wf_val_disp(lhs));
-        static const uint8_t cmp_pop[4] = { 0xDFu, 0xE9u, 0xDDu, 0xD8u }; // fucomip st(0), st(1); fstp st(0)
+        const uint8_t cmp_pop[4] = { 0xDFu, sig ? 0xF1u : 0xE9u, 0xDDu, 0xD8u }; // (u)fcomip st(0), st(1); fstp st(0)
         wf_emit_raw_cold(eng, cmp_pop, 4u);
         uint8_t b[16];
         uint32_t n = 0u;

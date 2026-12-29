@@ -487,3 +487,10 @@ Part of [the wavefront guide](wavefront.md).
   bailouts, and qword/dword/word/byte-packed local `char[N] = "..."` across lengths `0..65` (exact fit without
   NUL, truncated, padded, embedded NUL overrides, high-bit bytes, braced and 2D arrays). Verified against clang,
   at every tile target from 16 to 80, and under ASan+UBSan in `san`.
+- `fenv_compare.c` ([#6796](https://github.com/buster14a/buster/issues/6796)): relational floating-point comparisons
+  (`<`, `<=`, `>`, `>=`) with NaN under `#pragma STDC FENV_ACCESS ON` raise `FE_INVALID` (`comiss`/`comisd`/
+  `fcomip`), while `==`, `!=`, truth conversions and `FENV_ACCESS OFF`/`DEFAULT` stay quiet (`ucomiss`/`ucomisd`/
+  `fucomip`), across `float`, `double`, `long double`, branches, `?:`, `!`, unused comparisons, barrier-separated
+  branches, folded constants, mixed file/body/nested `ON`/`OFF`/`DEFAULT` orders (per-function conservative rule:
+  `ON` at entry or anywhere in a function keeps `ON` for that function without leaking past it), and deferred
+  `static inline` / `always_inline`. Verified against clang and at every tile target from 16 to 80.
