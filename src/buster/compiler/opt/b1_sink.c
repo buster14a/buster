@@ -441,13 +441,33 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
     uint32_t n = 0u;
     uint32_t n_stored = 0u;
     const uint32_t lparen = *p_io;
+    const bool is_ew = which == WF_BUILTIN_ELEMENTWISE_MIN || which == WF_BUILTIN_ELEMENTWISE_MAX;
+    uint32_t ew_ty = 0u;
+    if (is_ew && wf_b1_ok(fc))
+    {
+        const uint32_t end = wf_b1d_skip_balanced(kinds, lparen, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
+        const uint32_t inner_e = end > lparen + 1u ? end - 1u : lparen + 1u;
+        const uint32_t argc = wf_count_args_cold(kinds, lparen + 1u, inner_e);
+        const bool before = eng->failed;
+        wf_builtin_check_count_cold(eng, &row->sig, argc);
+        if (!eng->failed && argc == 2u)
+        {
+            const uint32_t comma = wf_find_comma(kinds, lparen + 1u, inner_e);
+            WfType res_type = wf_type_of_word(0u);
+            if (wf_elementwise_minmax_types_at_cold(eng, lparen + 1u, comma, comma + 1u, inner_e, &res_type))
+            {
+                ew_ty = wf_ty_strip_bitfield(res_type.word);
+            }
+        }
+        wf_b1_error_holds(eng, before);
+    }
     uint32_t p = lparen;
     bool more = true;
     WfB1LiveFrame* const saved_head = sink->live_head;
     WfB1LiveFrame lf_args = { saved_head, args, &n_stored, 0u, NULL };
     sink->live_head = &lf_args;
     sink->live_depth += 1u;
-    while (more && p + 1u < limit && (n != 0u || kinds[p + 1u] != WF_TOK_RPAREN) && wf_b1_ok(fc))
+    while (more && p + 1u < limit && (n != 0u || kinds[p + 1u] != WF_TOK_RPAREN) && wf_b1_ok(fc) && !eng->failed)
     {
         const uint8_t param = params[n < 4u ? n : 3u];
         if (param == WF_BT_TYPED)
@@ -473,7 +493,23 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
         else
         {
             last = p + 1u;
-            const WfB1Val v = wf_sink_eval_expr_val(sink, p + 1u, 0u, &p);
+            WfB1Val v = wf_sink_eval_expr_val(sink, p + 1u, 0u, &p);
+            if (is_ew && n == 0u && ew_ty != 0u && wf_b1_ok(fc))
+            {
+                if (wf_ty_is_vector(eng, ew_ty))
+                {
+                    v = wf_type_byte_size(eng, ew_ty) == 16u
+                            ? wf_b1_make_rval(wf_b1_materialize_rval(fc, v), ew_ty, 0u)
+                            : wf_b1_vec_snapshot(fc, v, ew_ty);
+                }
+                else
+                {
+                    const bool ew_uns = wf_b1_wfty_is_unsigned(ew_ty);
+                    const uint32_t ew_bytes = wf_type_byte_size(eng, ew_ty);
+                    const uint32_t cmp_wty = ew_bytes < 4u ? wf_ty_scalar(2u, ew_uns) : ew_ty;
+                    v = wf_b1_make_rval(wf_b1_materialize_as(fc, v, cmp_wty), cmp_wty, 0u);
+                }
+            }
             if (n < 4u)
             {
                 args[n] = v;
@@ -490,9 +526,12 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
         wf_overflow_check_object_at_cold(eng, last, p);
     }
     const uint32_t behind = wf_b1d_skip_balanced(kinds, *p_io, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
-    fc->unread = fc->unread || (n == 0u ? p + 2u : p + 1u) != behind;
+    fc->unread = fc->unread || (!eng->failed && (n == 0u ? p + 2u : p + 1u) != behind);
     *p_io = behind;
-    wf_builtin_check_count_cold(eng, &row->sig, n);
+    if (!is_ew)
+    {
+        wf_builtin_check_count_cold(eng, &row->sig, n);
+    }
 
     // The words among the arguments, as their parameters' types. wf_b1_vec_builtin converts one that goes with vectors.
     uint32_t words[4] = { BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
@@ -606,6 +645,34 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             }
             break;
             case WF_BUILTIN_NONDETERMINISTIC: *out = wf_b1_refuse_type(fc, typed) ? *out : wf_b1_vec_any(fc, typed); break;
+            case WF_BUILTIN_ELEMENTWISE_MIN:
+            case WF_BUILTIN_ELEMENTWISE_MAX:
+            {
+                const bool is_max = which == WF_BUILTIN_ELEMENTWISE_MAX;
+                if (wf_ty_is_vector(eng, ew_ty))
+                {
+                    *out = wf_b1_vec_minmax(fc, ew_ty, is_max, args[0], args[1]);
+                }
+                else
+                {
+                    const bool ew_uns = wf_b1_wfty_is_unsigned(ew_ty);
+                    const uint32_t ew_bytes = wf_type_byte_size(eng, ew_ty);
+                    const uint32_t cmp_wty = ew_bytes < 4u ? wf_ty_scalar(2u, ew_uns) : ew_ty;
+                    const uint8_t cmp_ir = ew_bytes <= 4u ? WF_IR_TY_I32 : ew_bytes == 8u ? WF_IR_TY_I64 : WF_IR_TY_I128;
+                    const uint32_t a = wf_b1_materialize_as(fc, args[0], cmp_wty);
+                    const uint32_t b = wf_b1_materialize_as(fc, args[1], cmp_wty);
+                    const uint8_t pred = is_max ? (ew_uns ? WF_IR_ICMP_UGT : WF_IR_ICMP_SGT)
+                                                : (ew_uns ? WF_IR_ICMP_ULT : WF_IR_ICMP_SLT);
+                    const uint32_t cond = wf_b1_emit_icmp(fc, pred, a, b);
+                    uint32_t sel = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, cmp_ir, 0u, cond, a, b, 0u, 0u, 0u);
+                    if (ew_bytes < 4u)
+                    {
+                        sel = wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, ew_bytes == 1u ? WF_IR_TY_I8 : WF_IR_TY_I16, sel);
+                    }
+                    *out = wf_b1_make_rval(sel, ew_ty, 0u);
+                }
+            }
+            break;
             case WF_BUILTIN_XGETBV:
             {
                 const uint32_t block = wf_opt_ssa_emit_stack(fc->ssa, 8u, 8u);

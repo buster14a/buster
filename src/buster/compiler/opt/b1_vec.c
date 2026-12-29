@@ -1445,6 +1445,90 @@ static bool wf_b1_vec_ident_is_written(WfB1FnCtx* fc, uint32_t ident_id)
     return found;
 }
 
+// Copies a non-16-byte vector operand into a fresh temporary slot so later argument evaluation cannot alias it.
+BUSTER_WF_COLD
+static WfB1Val wf_b1_vec_snapshot(WfB1FnCtx* fc, WfB1Val v, uint32_t wty)
+{
+    const WfB1VecTy t = wf_b1_vec_ty(fc, wty);
+    WfB1Val res = wf_b1_v_none();
+    if (wf_b1_ok(fc))
+    {
+        const WfB1VecSrc src = wf_b1_vec_src(fc, &t, v);
+        const uint32_t ptr = wf_b1_vec_open(fc, &t);
+        const uint32_t n = t.size < 16u ? t.size : 16u;
+        uint32_t r = BUSTER_WF_IR_VAL_NONE;
+        for (uint32_t off = 0u; off < t.size && wf_b1_ok(fc); off += n)
+        {
+            r = wf_b1_vec_piece(fc, &src, off, n);
+            if (ptr != BUSTER_WF_IR_VAL_NONE)
+            {
+                wf_b1_vec_store(fc, ptr, off, n, r);
+            }
+        }
+        res = wf_b1_vec_close(ptr, r, t.wty);
+    }
+    return res;
+}
+
+// Elementwise integer vector min or max: uses a single hardware vector op when the target ISA supports it,
+// otherwise baseline SSE2 greater-than mask + pxor/pand/pxor blend (and i128 icmp+select for 16-byte lanes).
+BUSTER_WF_COLD
+static WfB1Val wf_b1_vec_minmax(WfB1FnCtx* fc, uint32_t wty, bool is_max, WfB1Val lhs, WfB1Val rhs)
+{
+    const WfB1VecTy t = wf_b1_vec_ty(fc, wty);
+    WfB1Val res = wf_b1_v_none();
+    if (wf_b1_ok(fc))
+    {
+        const WfB1VecSrc a = wf_b1_vec_src(fc, &t, lhs);
+        const WfB1VecSrc b = wf_b1_vec_src(fc, &t, rhs);
+        const uint32_t ptr = wf_b1_vec_open(fc, &t);
+        const uint32_t n = t.size < 16u ? t.size : 16u;
+        uint32_t vec_op = WF_VEC_COUNT;
+        if (t.lane < 16u)
+        {
+            const uint32_t base = is_max ? (t.is_unsigned ? WF_VEC_MAXU8 : WF_VEC_MAXI8)
+                                         : (t.is_unsigned ? WF_VEC_MINU8 : WF_VEC_MINI8);
+            vec_op = base + wf_b1_vec_log2(&t);
+        }
+        const uint64_t isa = fc->mc->mod->isa;
+        const uint64_t evex_need = (t.lane <= 2u ? BUSTER_WF_ISA_AVX512BW : BUSTER_WF_ISA_AVX512F) | BUSTER_WF_ISA_AVX512VL;
+        const bool has_hw = vec_op < WF_VEC_COUNT && ((t.lane <= 4u && (isa & BUSTER_WF_ISA_AVX) != 0u) || (isa & evex_need) == evex_need);
+        const uint8_t pred128 = is_max ? (t.is_unsigned ? WF_IR_ICMP_UGT : WF_IR_ICMP_SGT)
+                                       : (t.is_unsigned ? WF_IR_ICMP_ULT : WF_IR_ICMP_SLT);
+        uint32_t r = BUSTER_WF_IR_VAL_NONE;
+        for (uint32_t off = 0u; off < t.size && wf_b1_ok(fc); off += n)
+        {
+            const uint32_t x = wf_b1_vec_piece(fc, &a, off, n);
+            const uint32_t y = wf_b1_vec_piece(fc, &b, off, n);
+            if (t.lane == 16u)
+            {
+                const uint32_t xi = wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, WF_IR_TY_I128, x);
+                const uint32_t yi = wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, WF_IR_TY_I128, y);
+                const uint32_t cond = wf_b1_emit_icmp(fc, pred128, xi, yi);
+                const uint32_t sel = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, WF_IR_TY_I128, 0u, cond, xi, yi, 0u, 0u, 0u);
+                r = wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, WF_IR_TY_V128, sel);
+            }
+            else if (has_hw)
+            {
+                r = wf_b1_vec2(fc, vec_op, x, y);
+            }
+            else
+            {
+                const uint32_t mask = wf_b1_vec_greater(fc, &t, x, y);
+                const uint32_t diff = wf_b1_vec2(fc, WF_VEC_PXOR, x, y);
+                const uint32_t picked = wf_b1_vec2(fc, WF_VEC_PAND, diff, mask);
+                r = wf_b1_vec2(fc, WF_VEC_PXOR, picked, is_max ? y : x);
+            }
+            if (ptr != BUSTER_WF_IR_VAL_NONE)
+            {
+                wf_b1_vec_store(fc, ptr, off, n, r);
+            }
+        }
+        res = wf_b1_vec_close(ptr, r, t.wty);
+    }
+    return res;
+}
+
 // The alignment of the object of variable IDENT_ID, whose type WTY or declaration asks for AL, more than 16. A vector's needs no more than
 // a temporary's where the program doesn't take its address: aligning it takes five instructions at run time.
 BUSTER_WF_COLD

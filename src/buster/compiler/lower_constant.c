@@ -1862,6 +1862,8 @@ typedef enum WfCeBuiltin : uint8_t
     WF_CE_BUILTIN_FABS,
     WF_CE_BUILTIN_COPYSIGN,
     WF_CE_BUILTIN_COMPLEX, // of two values of one floating type, whatever that is
+    WF_CE_BUILTIN_ELEMENTWISE_MIN,
+    WF_CE_BUILTIN_ELEMENTWISE_MAX,
 } WfCeBuiltin;
 
 typedef struct WfCeBuiltinRow WfCeBuiltinRow;
@@ -1911,6 +1913,8 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "copysignf", WF_CE_BUILTIN_COPYSIGN, WF_BT_FLOAT, WF_BT_FLOAT, 2u },
     { "copysignl", WF_CE_BUILTIN_COPYSIGN, WF_BT_NONE, WF_BT_NONE, 2u },
     { "complex", WF_CE_BUILTIN_COMPLEX, WF_BT_NONE, WF_BT_NONE, 2u },
+    { "elementwise_min", WF_CE_BUILTIN_ELEMENTWISE_MIN, WF_BT_ANY, WF_BT_ELEMENTWISE, 2u },
+    { "elementwise_max", WF_CE_BUILTIN_ELEMENTWISE_MAX, WF_BT_ANY, WF_BT_ELEMENTWISE, 2u },
     { "rotateleft32", WF_CE_BUILTIN_ROTATE_LEFT, WF_BT_UINT, WF_BT_UINT, 2u },
     { "rotateleft64", WF_CE_BUILTIN_ROTATE_LEFT, WF_BT_ULONG, WF_BT_ULONG, 2u },
     { "rotateright32", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_UINT, WF_BT_UINT, 2u },
@@ -2026,6 +2030,51 @@ static WfConst wf_ce_complex_cold(WfEngine* eng, const WfConst* re, const WfCons
             r = wf_const_real(re->real.re, type, false);
             r.real.im = im->real.re;
         }
+    }
+    return r;
+}
+
+// __builtin_elementwise_min/max on two constant integer scalars or supported integer vectors.
+BUSTER_WF_COLD
+static WfConst wf_ce_elementwise_minmax_cold(
+    WfEngine* eng, bool is_max, uint32_t s0, uint32_t e0, uint32_t s1, uint32_t e1, WfConst a, WfConst b)
+{
+    WfType res_type = wf_type_of_word(wf_ty_scalar(2u, false));
+    const bool valid = wf_elementwise_minmax_types_at_cold(eng, s0, e0, s1, e1, &res_type);
+    const uint8_t facts = wf_facts_both(a.facts, b.facts);
+    WfConst r = wf_const_lose(wf_const_known(&a) ? b : a, res_type, WF_REASON_OPERANDS);
+    if (valid && wf_ty_is_vector(eng, res_type.word))
+    {
+        if (wf_const_known(&a) && wf_const_known(&b) && a.kind == WF_CONST_BYTES && b.kind == WF_CONST_BYTES)
+        {
+            const uint32_t lane = wf_vec_elem_ty(eng, res_type.word);
+            const uint32_t lsz = wf_type_byte_size(eng, lane);
+            const uint32_t bytes = wf_type_byte_size(eng, res_type.word);
+            const bool is_uns = (lane & BUSTER_WF_TY_UNSIGNED) != 0u;
+            uint8_t* lanes = NULL;
+            WfConst value = wf_ce_lanes_cold(eng, res_type.word, &lanes);
+            value.type = res_type;
+            bool ok = lanes != NULL;
+            for (uint32_t i = 0u; i < bytes / lsz && ok; i += 1u)
+            {
+                const WfConst la = wf_ce_lane_cold(eng, &a, lane, i);
+                const WfConst lb = wf_ce_lane_cold(eng, &b, lane, i);
+                ok = wf_const_is_integer(&la) && wf_const_is_integer(&lb);
+                if (ok)
+                {
+                    const bool pick_a = is_max ? !wf_int_less(la.integer, lb.integer, is_uns)
+                                               : wf_int_less(la.integer, lb.integer, is_uns);
+                    wf_ce_put_lane(eng, lanes, lane, i, pick_a ? &la : &lb);
+                }
+            }
+            r = ok ? value : r;
+        }
+    }
+    else if (valid && wf_const_is_integer(&a) && wf_const_is_integer(&b))
+    {
+        const bool is_uns = wf_type_int_unsigned(res_type);
+        const bool pick_a = is_max ? !wf_int_less(a.integer, b.integer, is_uns) : wf_int_less(a.integer, b.integer, is_uns);
+        r = wf_const_builtin(pick_a ? a.integer : b.integer, res_type, facts);
     }
     return r;
 }
@@ -2388,7 +2437,9 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
         {
             wf_fail_cold(eng, "floating point classification requires argument of floating point type");
         }
-        x = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        const bool plain_arg = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX ||
+                               row->builtin == WF_CE_BUILTIN_ELEMENTWISE_MIN || row->builtin == WF_CE_BUILTIN_ELEMENTWISE_MAX;
+        x = plain_arg ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
         frame.args += 1u;
         if (frame.args < row->args)
         {
@@ -2404,7 +2455,17 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
         else
         {
             const WfConst first = row->args == 2u ? wf_ce_pop_val_cold(c, s).c : x.c;
-            wf_ce_push_val_cold(c, s, wf_ce_value(wf_ce_apply_cold(eng, row, first, x.c)));
+            if (row->builtin == WF_CE_BUILTIN_ELEMENTWISE_MIN || row->builtin == WF_CE_BUILTIN_ELEMENTWISE_MAX)
+            {
+                const uint32_t end = frame.next - 1u;
+                const uint32_t comma = wf_find_comma(kinds, start + 2u, end);
+                const bool is_max = row->builtin == WF_CE_BUILTIN_ELEMENTWISE_MAX;
+                wf_ce_push_val_cold(c, s, wf_ce_value(wf_ce_elementwise_minmax_cold(eng, is_max, start + 2u, comma, comma + 1u, end, first, x.c)));
+            }
+            else
+            {
+                wf_ce_push_val_cold(c, s, wf_ce_value(wf_ce_apply_cold(eng, row, first, x.c)));
+            }
         }
     }
 }
@@ -3475,7 +3536,7 @@ BUSTER_WF_COLD
 static bool wf_folded_builtin_type_cold(WfEngine* eng, uint32_t p, WfType* out)
 {
     const WfCeBuiltinRow* const row = wf_ce_builtin_at_cold(eng, p);
-    const bool found = row != NULL && row->builtin != WF_CE_BUILTIN_CHOOSE;
+    const bool found = row != NULL && row->builtin != WF_CE_BUILTIN_CHOOSE && row->result != WF_BT_ELEMENTWISE;
     *out = found ? wf_ce_builtin_type(eng, row->result) : *out;
     return found;
 }

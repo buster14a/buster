@@ -2677,7 +2677,8 @@ typedef enum WfBuiltinType : uint8_t
     WF_BT_TYPED,    // a parameter whose argument isn't evaluated
     WF_BT_SAME,     // a result: the first argument's type
     WF_BT_SHUFFLE,  // a result: a lane of the first argument's type for each argument after the second
-    WF_BT_COMPLEX,  // a result: the complex type of the first argument's
+    WF_BT_COMPLEX,     // a result: the complex type of the first argument's
+    WF_BT_ELEMENTWISE, // a result: the first argument's unqualified integer or integer-vector type
 } WfBuiltinType;
 
 // What a builtin takes and gives, for every reader of a call: the typer, -O0's emitter and B1. An argument is converted to its
@@ -2724,6 +2725,8 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_ROTATERIGHT64,
     WF_BUILTIN_SHUFFLEVECTOR,
     WF_BUILTIN_NONDETERMINISTIC,
+    WF_BUILTIN_ELEMENTWISE_MIN,
+    WF_BUILTIN_ELEMENTWISE_MAX,
     WF_BUILTIN_XGETBV,
     WF_BUILTIN_FFS,
     WF_BUILTIN_FFSL,
@@ -2799,6 +2802,8 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     [WF_BUILTIN_ROTATERIGHT64] = { "rotateright64", { WF_BT_ULONG, 2u, 2u, { WF_BT_ULONG, WF_BT_ULONG } }, 0u },
     [WF_BUILTIN_SHUFFLEVECTOR] = { "shufflevector", { WF_BT_SHUFFLE, 3u, BUSTER_WF_BUILTIN_MANY, { WF_BT_ANY, WF_BT_ANY, WF_BT_CONSTANT, WF_BT_CONSTANT } }, 0u },
     [WF_BUILTIN_NONDETERMINISTIC] = { "nondeterministic_value", { WF_BT_SAME, 1u, 1u, { WF_BT_TYPED } }, 0u },
+    [WF_BUILTIN_ELEMENTWISE_MIN] = { "elementwise_min", { WF_BT_ELEMENTWISE, 2u, 2u, { WF_BT_ANY, WF_BT_ANY } }, 0u },
+    [WF_BUILTIN_ELEMENTWISE_MAX] = { "elementwise_max", { WF_BT_ELEMENTWISE, 2u, 2u, { WF_BT_ANY, WF_BT_ANY } }, 0u },
     [WF_BUILTIN_XGETBV] = { "ia32_xgetbv", { WF_BT_ULLONG, 1u, 1u, { WF_BT_UINT } }, 0u },
     [WF_BUILTIN_FFS] = { "ffs", { WF_BT_INT, 1u, 1u, { WF_BT_INT } }, 0u },
     [WF_BUILTIN_FFSL] = { "ffsl", { WF_BT_INT, 1u, 1u, { WF_BT_LONG } }, 0u },
@@ -8138,6 +8143,99 @@ static void wf_builtin_check_vector_cold(WfEngine* eng, uint8_t type, uint32_t t
         wf_fail_cold(eng, "a builtin's argument is no vector of its parameter's size");
     }
 }
+
+typedef enum WfElementwiseKind : uint8_t
+{
+    WF_EW_INVALID,
+    WF_EW_FLOAT,
+    WF_EW_INT,
+} WfElementwiseKind;
+
+// Classifies a converted value type T for __builtin_elementwise_min/max: integer scalars (excluding _Bool and enum)
+// and supported integer vectors (1..64 bytes, 1..16-byte integer lanes) are accepted; floating-point types are
+// distinguished so they fail with an explicit unsupported diagnostic.
+BUSTER_WF_PRESERVE_COLD
+static WfElementwiseKind wf_elementwise_minmax_kind_cold(WfEngine* eng, WfType t)
+{
+    WfElementwiseKind kind = WF_EW_INVALID;
+    const WfType c = wf_type_canonical(eng, wf_type_value(eng, t));
+    const uint32_t w = wf_ty_strip_bitfield(c.word);
+    if (wf_ty_is_vector(eng, w))
+    {
+        const uint32_t ety = wf_vec_elem_ty(eng, w);
+        const uint32_t vsz = wf_type_byte_size(eng, w);
+        const uint32_t esz = wf_type_byte_size(eng, ety);
+        const bool flt_lane = (ety & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_FLOAT;
+        const bool int_lane = !flt_lane && !wf_ty_is_bool(ety) &&
+                              (ety & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == 0u;
+        const bool shape_ok = vsz >= 1u && vsz <= 64u && (vsz & (vsz - 1u)) == 0u &&
+                              esz >= 1u && esz <= 16u && (esz & (esz - 1u)) == 0u && esz <= vsz;
+        if (flt_lane)
+        {
+            kind = WF_EW_FLOAT;
+        }
+        else if (int_lane && shape_ok)
+        {
+            kind = WF_EW_INT;
+        }
+    }
+    else if (wf_type_kind(eng, c) != WF_ROW_ENUM)
+    {
+        const bool flt = (w & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_FLOAT;
+        const bool int_ok = !flt && !wf_ty_is_bool(w) &&
+                            (w & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == 0u;
+        if (flt)
+        {
+            kind = WF_EW_FLOAT;
+        }
+        else if (int_ok)
+        {
+            kind = WF_EW_INT;
+        }
+    }
+    return kind;
+}
+
+BUSTER_WF_PRESERVE_COLD
+static bool wf_elementwise_minmax_check_arg_cold(WfEngine* eng, WfType t)
+{
+    const WfElementwiseKind kind = wf_elementwise_minmax_kind_cold(eng, t);
+    if (kind != WF_EW_INT && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, kind == WF_EW_FLOAT ? "floating-point __builtin_elementwise_min/max is not supported"
+                                              : "__builtin_elementwise_min/max requires integer or integer vector arguments");
+    }
+    return kind == WF_EW_INT;
+}
+
+// Validates both arguments of __builtin_elementwise_min/max with no implicit promotions or mixed types.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_elementwise_minmax_check_pair_cold(WfEngine* eng, WfType a, WfType b, WfType* out)
+{
+    const WfType va = wf_type_value(eng, a);
+    const WfType vb = wf_type_value(eng, b);
+    bool ok = wf_elementwise_minmax_check_arg_cold(eng, va);
+    if (ok)
+    {
+        const WfElementwiseKind kb = wf_elementwise_minmax_kind_cold(eng, vb);
+        const WfType ca = wf_type_canonical(eng, va);
+        const WfType cb = wf_type_canonical(eng, vb);
+        ok = kb == WF_EW_INT && wf_type_same(eng, ca, cb);
+        if (!ok && wf_checks_on(eng))
+        {
+            wf_fail_cold(eng, kb == WF_EW_FLOAT ? "floating-point __builtin_elementwise_min/max is not supported"
+                                                : "arguments to __builtin_elementwise_min/max must have the same integer or integer vector type");
+        }
+    }
+    if (out != NULL)
+    {
+        *out = va;
+    }
+    return ok;
+}
+
+BUSTER_WF_PRESERVE_COLD static bool wf_elementwise_minmax_types_at_cold(
+    WfEngine* eng, uint32_t s0, uint32_t e0, uint32_t s1, uint32_t e1, WfType* out);
 
 // Vector arithmetic lanes wider than 64 bits (__int128, long double and __float128) are not supported.
 static inline bool wf_vec_elem_is_wide(WfEngine* eng, uint32_t ety)
@@ -19482,7 +19580,7 @@ static WfType wf_builtin_call_type_cold(WfEngine* eng, const WfBuiltinSig* sig, 
             wf_fail_cold(eng, BUSTER_WF_COMPLEX_ERROR);
         }
     }
-    else if (sig->result != WF_BT_SAME)
+    else if (sig->result != WF_BT_SAME && sig->result != WF_BT_ELEMENTWISE)
     {
         result = wf_builtin_type_cold(eng, sig->result);
     }
@@ -19492,9 +19590,10 @@ static WfType wf_builtin_call_type_cold(WfEngine* eng, const WfBuiltinSig* sig, 
 // Checks argument K of a builtin's call, which nothing evaluates, as the emitters check one that they convert: it has the TYPE, and
 // the call's first one FIRST.
 BUSTER_WF_PRESERVE_TAIL_COLD
-static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, uint32_t k, WfType type, uint32_t first)
+static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, uint32_t k, WfType type, WfType first)
 {
     const uint32_t ty = type.word;
+    const uint32_t first_word = first.word;
     const uint8_t param = sig->params[k < 4u ? k : 3u];
     if (wf_builtin_type_is_vector(param))
     {
@@ -19508,7 +19607,7 @@ static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, ui
     {
         (void)wf_cast_invalid_cold(eng, ty, wf_builtin_type_cold(eng, param).word);
     }
-    else if (sig->result == WF_BT_SHUFFLE && k < 2u && !wf_shuffle_takes(eng, first, ty) && wf_checks_on(eng))
+    else if (sig->result == WF_BT_SHUFFLE && k < 2u && !wf_shuffle_takes(eng, first_word, ty) && wf_checks_on(eng))
     {
         wf_fail_cold(eng, BUSTER_WF_SHUFFLE_ERROR);
     }
@@ -19524,10 +19623,37 @@ static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, ui
             wf_overflow_check_object_cold(eng, type);
         }
     }
-    else if (sig->result == WF_BT_COMPLEX && k != 0u && ty != first && wf_checks_on(eng))
+    else if (sig->result == WF_BT_COMPLEX && k != 0u && ty != first_word && wf_checks_on(eng))
     {
         wf_fail_cold(eng, BUSTER_WF_COMPLEX_ERROR);
     }
+    else if (sig->result == WF_BT_ELEMENTWISE && k < 2u)
+    {
+        if (k == 0u)
+        {
+            (void)wf_elementwise_minmax_check_arg_cold(eng, type);
+        }
+        else
+        {
+            (void)wf_elementwise_minmax_check_pair_cold(eng, first, type, NULL);
+        }
+    }
+}
+
+// Infers and validates both argument types of __builtin_elementwise_min/max without leaving temporary bindings behind.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_elementwise_minmax_types_at_cold(WfEngine* eng, uint32_t s0, uint32_t e0, uint32_t s1, uint32_t e1, WfType* out)
+{
+    const uint32_t binds = eng->undo_count;
+    const uint32_t tags = eng->tag_undo_count;
+    const WfType a = wf_infer_value_type_cold(eng, s0, e0);
+    const WfType b = !eng->failed ? wf_infer_value_type_cold(eng, s1, e1) : a;
+    wf_bind_pop_to(eng, binds);
+    if (tags < eng->tag_undo_count)
+    {
+        wf_tag_pop_to(eng, tags);
+    }
+    return !eng->failed && wf_elementwise_minmax_check_pair_cold(eng, a, b, out);
 }
 
 // Checks the constant arguments [p, end) of a builtin's call, whose first argument has type FIRST.
@@ -20807,7 +20933,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 WfTypeFrame* const call = &fstk[top];
                 x = wf_expr_value(wf_expr_convert(eng, x).type);
                 call->lhs = call->arg == 0u ? x : call->lhs;
-                wf_builtin_check_arg_cold(eng, call->sig, call->arg, x.type, call->lhs.type.word);
+                wf_builtin_check_arg_cold(eng, call->sig, call->arg, x.type, call->lhs.type);
                 call->arg += 1u;
                 if (call->sig->params[call->arg < 4u ? call->arg : 3u] == WF_BT_CONSTANT)
                 {
