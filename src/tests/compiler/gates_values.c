@@ -4360,6 +4360,20 @@ static void wf_vl_deferred_worklist(WfFx* fx)
     wf_dr_write(fx, "du_a.c", "/* unity part a */\n");
     wf_dr_write(fx, "du_b.c", "/* unity part b */\n");
     wf_dr_write(fx, "du_c.c", "/* unity part c */\n");
+    // Completing a type behind an unused definition cannot make its parameter legal.
+    wf_dr_write(fx, "dw_open.c",
+                "#include \"du_a.c\"\n#include \"du_b.c\"\n#include \"du_c.c\"\n"
+                "typedef struct Open Open; typedef unsigned Count; static Count dw_take(Open);\n"
+                "static Count dw_take(Open v) { return 7; } struct Open { Count n; };\n");
+    wf_vl_clang(fx, "incomplete deferred parameter", wf_dr_at(fx, "dw_open.c"), "-std=c17", false);
+    wf_vl_refuse(fx, "incomplete deferred parameter", wf_dr_at(fx, "dw_open.c"), "-std=c17", NULL,
+                 "parameter of incomplete type", NULL, 0u);
+    wf_dr_write(fx, "dw_result.c",
+                "#include \"du_a.c\"\n#include \"du_b.c\"\n#include \"du_c.c\"\n"
+                "typedef struct Open Open; typedef unsigned Count; static Open dw_make(Count);\n"
+                "static Open dw_make(Count n) { return *(Open*)0; } struct Open { Count n; };\n");
+    wf_vl_clang(fx, "incomplete deferred result", wf_dr_at(fx, "dw_result.c"), "-std=c17", false);
+    wf_vl_refuse(fx, "incomplete deferred result", wf_dr_at(fx, "dw_result.c"), "-std=c17", NULL, "incomplete type", NULL, 0u);
     wf_dr_write(fx, "dw_main.c", "#include <stdio.h>\nint dw_run(int seed);\nint dw_ext_lbl(int x) { return x * 17 - 3; }\n"
                                  "int main(void) { printf(\"%d %d\\n\", dw_run(1), dw_run(-4)); return 0; }\n");
     // Both the short span and the longer packed body must preserve _Atomic, which shares a kind with auto.

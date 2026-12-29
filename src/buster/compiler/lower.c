@@ -3967,15 +3967,21 @@ static inline __attribute__((always_inline)) WfType wf_composite_array(WfEngine*
 #define BUSTER_WF_INCOMPLETE_PARAM "a function's definition has a parameter of incomplete type"
 #define BUSTER_WF_INCOMPLETE_RESULT "a function's definition returns an incomplete type"
 
-// The parameters and the result of a definition have complete types, but for a result of void (C17 6.7.6.3p4, 6.9.1p3).
+// A definition's adjusted parameter types must be complete (C17 6.7.6.3p4).
+static inline void wf_check_definition_params(WfEngine* eng, const uint32_t* types, uint32_t nparams)
+{
+    for (uint32_t i = 0u; i < nparams; i += 1u)
+    {
+        wf_check_object_type(eng, types[i], BUSTER_WF_INCOMPLETE_PARAM);
+    }
+}
+
+// So must its result, unless void (C17 6.9.1p3).
 BUSTER_WF_PRESERVE_COLD
 static void wf_check_definition_cold(WfEngine* eng, uint32_t ret_ty, uint32_t nparams)
 {
     wf_check_complete_cold(eng, ret_ty, BUSTER_WF_INCOMPLETE_RESULT);
-    for (uint32_t i = 0u; i < nparams; i += 1u)
-    {
-        wf_check_object_type(eng, eng->cur_param_types[i], BUSTER_WF_INCOMPLETE_PARAM);
-    }
+    wf_check_definition_params(eng, eng->cur_param_types, nparams);
 }
 
 // The entry of object NAME_ID in late_objects, or late_object_count.
@@ -35915,6 +35921,12 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         const uint32_t body_end = wf_next_bit_long(tile->rbrace_b0_mask, p + 1u, count);
                         p = body_end < count ? body_end + 1u : count;
                         const uint32_t fn_flags = vm_list | (nparams << 2) | (has_special_param ? 2u : 0u) | (decl_flags & 1u);
+                        // A unity unit can finish without ever lowering a static function. Check
+                        // its list here, before a later declaration can complete a type (#6506).
+                        if (eng->lazy_static_fns && (decl_flags & 1u) != 0u && has_special_param)
+                        {
+                            wf_check_definition_params(eng, dst_ptys, nparams);
+                        }
                         const bool decl_gnu_inline = fn_gnu_inline || eng->decl_is_gnu_inline;
                         const bool c99_inline_only_decl =
                             !eng->emitting_deferred && !kr_definition && (decl_flags & 4u) != 0u &&
