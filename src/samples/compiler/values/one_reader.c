@@ -177,7 +177,8 @@ static long *shapes(long *out)
 // Sizes whose value or operators the expression around them could take for its own, and a pointer that is atomic.
 static int atomic_size(void)
 {
-    int (*_Atomic p)[(int){ 3 }];
+    int array[3] = { 0 };
+    int (*_Atomic p)[(int){ 3 }] = &array; // sizeof evaluates *p
     return (int)sizeof *p;
 }
 
