@@ -2148,6 +2148,13 @@ instrumented.
 TSan also kills a child that starts a thread after a fork from a process of
 several threads, so under it `test-lanes`' child forked from a session's lane 0
 (#905) runs a group of one.
+TSan doesn't see an access wider than 16 bytes, which its pass leaves without a
+call, and the rows build at `-O3`, where a loop's loads are often 32 or 64. So a
+passing row doesn't show that vectorized code has no race: it passed for as long
+as #6628's was there, which an `-O1` build reports on every link with two lanes
+or more. For a change to what the lanes share, also run its tests in a build with
+`BUSTER_SANITIZER=thread BUSTER_SANITIZER_OPTIMIZATION=1`; explicit AVX-512
+accesses stay unseen at any level.
 
 Every command runs in every row. The TSan and MSan rows' exception, the
 checking comparison of the compiler's own `main.c` and its `-c` compiles, which
