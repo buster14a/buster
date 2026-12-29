@@ -791,10 +791,19 @@ static bool wf_ce_find_value_cold(WfEngine* eng, const WfAddress* a, WfCePlace* 
         // One that a later declaration makes weak keeps the value of its definition.
         const uint32_t number = wf_ce_find_object(eng, a->base);
         const WfConstObject object = number != 0u ? t->const_objects[number - 1u] : (WfConstObject){ 0 };
-        wf_ce_place_in_data(eng, at);
-        found = number != 0u && eng->syms[a->base].shndx == BUSTER_WF_SH_DATA && wf_ce_is_defined(eng, &object);
-        at->base = eng->syms[a->base].value;
-        at->word = object.word;
+        const uint16_t sh = eng->syms[a->base].shndx;
+        if (sh == BUSTER_WF_SH_BSS)
+        {
+            found = number != 0u && wf_ce_is_defined(eng, &object);
+            at->word = object.word;
+        }
+        else
+        {
+            wf_ce_place_in_data(eng, at);
+            found = number != 0u && sh == BUSTER_WF_SH_DATA && wf_ce_is_defined(eng, &object);
+            at->base = eng->syms[a->base].value;
+            at->word = object.word;
+        }
     }
     return found;
 }
@@ -1001,7 +1010,8 @@ static WfConst wf_ce_read_scalar_cold(WfEngine* eng, const WfCePlace* at, uint32
     const bool is_complex = wf_ty_is_complex(eng, ty);
     const WfType part = wf_type_real_part(eng, wf_type_of_word(ty));
     const uint32_t size = wf_ty_is_bitfield(ty) ? wf_ty_bf_size(ty) : wf_type_byte_size(eng, ty);
-    const uint8_t* const bytes = at->bytes + off;
+    static const uint8_t wf_ce_zeros[64];
+    const uint8_t* const bytes = at->bytes != NULL ? at->bytes + off : wf_ce_zeros;
     bool other = false;
     const WfObjReloc* const reloc = wf_ce_find_reloc_cold(eng, at, off, size, &other);
     WfConst r = wf_const_unknown(type, WF_REASON_OBJECT);
@@ -2830,7 +2840,14 @@ static void wf_ce_store_bytes_cold(WfEngine* eng, uint32_t data_off, uint32_t ty
     {
         const uint32_t from = at.base + (uint32_t)c->address.offset;
         bool label = false;
-        memmove(eng->data_sec + data_off, at.bytes + from, size);
+        if (at.bytes != NULL)
+        {
+            memmove(eng->data_sec + data_off, at.bytes + from, size);
+        }
+        else
+        {
+            memset(eng->data_sec + data_off, 0, size);
+        }
         for (uint32_t i = 0u; i < at.reloc_count && !eng->failed; i += 1u)
         {
             // Not from at.relocs: that table can move when it grows.
@@ -2945,6 +2962,18 @@ static void wf_begin_global_lit_cold(WfEngine* eng, WfType type, uint32_t lbrace
             .reloc_max = eng->data_reloc_max_off,
             .labels = eng->label_data_fixup_count,
         };
+        const uint32_t lal = wf_obj_align(eng, ty, 0u);
+        if (eng->stream_init.active && lal > eng->stream_init.lit_align)
+        {
+            eng->stream_init.lit_align = lal;
+        }
+        for (uint32_t li = 0u; eng->ginit != NULL && li < eng->ginit_top; li += 1u)
+        {
+            if (lal > eng->ginit[li].lit_align)
+            {
+                eng->ginit[li].lit_align = lal;
+            }
+        }
         note->off = wf_obj_offset(eng, eng->data_used, ty, 0u, &eng->data_align);
         *lit = (WfGlobalLit){
             .aoff = note->off,
