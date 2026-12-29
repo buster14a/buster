@@ -27801,6 +27801,8 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
         wf_pp_define_cstr_line_cold(eng, common_predefs[i]);
     }
     wf_pp_seed_dynamic_cold(eng, "__VERSION__", BUSTER_WF_DYNAMIC_VERSION);
+    // Clang's <limits.h> uses the width of _Bool for BOOL_WIDTH in C23 (#6884). Keep the earlier baked ids.
+    wf_pp_define_cstr_line_cold(eng, "__BOOL_WIDTH__ 1");
     wf_pp_materialize_all_lazy_cold(eng);
 #endif
 }
