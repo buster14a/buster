@@ -936,15 +936,12 @@ static inline bool wf_b1_is_void(uint32_t wty)
     return (wty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID;
 }
 
-// The parameters of function ID, whose prototype may still be stored as tokens. A bound in it such as `a[n]` doesn't make this
-// function's own types variable.
+// The parameters of function ID, whose prototype may still be stored as tokens.
 static inline void wf_b1_materialize_proto(WfEngine* eng, uint32_t id)
 {
     if (BUSTER_UNLIKELY(eng->fn_proto_idx[id] != 0u && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC))
     {
-        const bool saved_vm = eng->vm_types;
         wf_materialize_fn_proto_cold(eng, id);
-        eng->vm_types = saved_vm;
     }
 }
 
