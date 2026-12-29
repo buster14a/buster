@@ -5,7 +5,8 @@ what is out of date, and compiles, archives and links on its own threads. [#6702
 tracks the work.
 
 **Status.** Nothing is built yet. [Step 0](#step-0-the-experiment) has been measured: one process is 13 times as fast as Ninja for
-musl, but 19% slower than eight processes with fixed shares. So the owner decides about steps 4 to 8. The owner has accepted
+musl, but 19% slower than eight processes with fixed shares. The work stays a design for now, until the compiler is more mature.
+[What step 4 can make faster](#what-step-4-can-make-faster) is noted for then. The owner has accepted
 [what a lane may remember](#what-a-lane-may-remember) and [the guard and the locks](#children-their-guard-and-one-build-at-a-time).
 The review of this document has cleared [what an interruption may cost](#what-an-interruption-may-cost). Steps 3 to 5 wait for the
 owner's decision on it.
@@ -44,7 +45,7 @@ The owner's, of December 28, 2026:
 | [The guard and the locks](#children-their-guard-and-one-build-at-a-time) | Accepted |
 | [Step 0](#step-0-the-experiment) | The candidate with depfiles and a new engine for each new directory decides. Other variants are only measured |
 | [Interruptions](#what-an-interruption-may-cost) | Not decided. The review of this document has cleared the design |
-| [Step 0's result](#the-result) | Not decided: one process is slower than eight, so steps 4 to 8 wait |
+| [Step 0's result](#the-result) | Design only for now. The compiler will be much more mature later, so [the optimizations](#what-step-4-can-make-faster) are notes for step 4, not work to start |
 
 ## One file, several names
 
@@ -430,8 +431,8 @@ Measured on December 28, 2026, in three holds of the 9700X
 - **In a rebuild it's level** with the processes for musl, 9.6 against 9.7 ms.
 - **The rule on new directories costs 1.8 ms.** Lanes start anew 48 times instead of 8. A fresh start that only forgets what
   depends on files brings that down to 0.6 ms. It would have to pass criterion A first.
-- **The rest** is mostly the start of threads and engines, 1.8 ms until every lane has its first unit, and uneven ends, 0.8 ms.
-  Nobody has tried to shorten these.
+- **The rest** is mostly the start of threads and engines, uneven ends and depfiles. Nobody has tried to shorten these.
+  [What step 4 can make faster](#what-step-4-can-make-faster) has the numbers.
 - **It's right:** the same objects in every run. Stock Ninja then finds nothing to do and lists the same dependencies.
 - **What isn't in its time:** reading `build.ninja`, the archive and the guard.
 
@@ -471,6 +472,46 @@ and in a rebuild:
   and `ninja -t deps` lists the same dependencies.
 - **If it's competitive but over the budget,** the budget is restated before step 4. If it's slower than 3, the owner decides.
 
+### What step 4 can make faster
+
+These are notes for step 4, not work to start now. In step 0 a lane spent its 11.7 ms for musl on these, besides compiling. The
+times overlap, so they can't be added up.
+
+| Where | ms | What the design can do about it | What it must not break |
+| --- | ---: | --- | --- |
+| 40 fresh starts for new directories | 1.8 | A start that forgets only what depends on files | Criterion A |
+| Until every lane has its first unit | 1.8 | Start the lanes' engines while the first lane reads `build.ninja` | A build with nothing to do stays as fast as Ninja's |
+| Depfiles: writing, reading, removing, recording | 0.8 | Record several units in one write | The order of [the evidence](#the-evidence) |
+| Between the first lane's end and the last one's | 0.8 | Take single units at the end, the largest first | |
+
+- **The cheaper fresh start** gives 10.5 instead of 11.7 ms. The engine closes its descriptors and forgets listings, header text,
+  recorded headers and first includes. It keeps its memory and what depends on options alone, such as predefined macros. One
+  function has to name everything that depends on files, so that a new cache can't be forgotten there. Until the random runs of
+  criterion A show that such an engine can't be told from a new one, a new one it is. After a failed unit it's always a new one.
+- **The start:** an engine's memory and tables don't depend on options, so a lane can prepare them before anybody knows what to
+  compile. Then it waits for its first unit only as long as the reading takes. If the reading finds nothing to do, that work is
+  lost. So step 6's timing of a build without changes decides when the lanes may start.
+- **Depfiles:** the rule stays that [no file operation is skipped](#ninjas-behaviour). A lane can write its records for its next
+  few units together, as it does for the list of unfinished outputs. After a kill, those units run again. The eight processes
+  only write their depfiles, so a part of the 0.8 ms isn't a loss against them but a job that they don't do.
+- **The end:** in step 0 a lane took work from another one only as long as four units were left there.
+
+**Not measured yet, so measure first:**
+
+- **What the lanes do twice.** Each engine reads and records the same headers for itself. Eight lanes against one, in
+  instructions, show how much that is. Sharing it is the only point here that could make one process clearly faster than eight,
+  and the hardest, because an engine's numbers for names are its own.
+- **More lanes than cores.** The 9700X runs two threads on a core. Both sides would have to be measured with them.
+
+**What stays, whatever is optimized:** [an engine's memory](#lanes-and-links) isn't given back while lanes run, its tables are
+written before they are read, and the table of descriptors is large before the first lane starts. Huge pages made it slower,
+14.7 ms.
+
+**Before step 4 starts, step 0 is measured again,** with the compiler as it is then. Its numbers belong to `main` at `d343670e`,
+and a faster or larger compiler moves all of them. The record has the scripts. `make_probe.py` changes lines of the engine by
+their text, so it will have to be adapted. **Proposed as the gate:** no slower than eight processes of the same compiler, in
+place of the 6.9 and 7.5 ms.
+
 ## The steps
 
 | Step | Needs | Delivers | Done when |
@@ -479,7 +520,7 @@ and in a rebuild:
 | **1** One `buster` file ([#6704](https://github.com/buster14a/buster/issues/6704)) | [#6660](https://github.com/buster14a/buster/pull/6660), agreed with [#6269](https://github.com/buster14a/buster/issues/6269) | The start object, the names, the way out | The engines' code is the same by [`same-code`](commands/same-code.md), all timings stay within 1%, a message from each engine returns to its own compile |
 | **2** CMake's compiler ([#6705](https://github.com/buster14a/buster/issues/6705)) | 1 | `buster-cc` links, `buster-ar`, `buster.cmake` | CMake 3.25, 3.28 and 4.4.3 with stock Ninja configure, build and run a C project. Archives have `llvm-ar`'s bytes |
 | **3** The Ninja reader | 1, and the owner's OK for [interruptions](#what-an-interruption-may-cost) | Graph, logs, the guard, the locks, the `-t` tools. Every command is a process | **C**, and **F** and **G** for processes |
-| **4** Compiles inside | 3, and the owner's decision on [step 0's result](#the-result) | `wf_engine_configure`, the lanes, the numbers | **A to G** for compiles, step 0's gate |
+| **4** Compiles inside | 3, a more mature compiler, and [step 0 measured again](#what-step-4-can-make-faster) with it | `wf_engine_configure`, the lanes, the numbers | **A to G** for compiles, and the gate that is set then |
 | **5** Archives and links inside | 2, 4 | One link at a time | **A to G**. `strace -f` shows no second process for a C project without commands of its own. The whole budget against the real baseline |
 | **6** Edits and many programs | 5 | Timings of no change, one file and one header. Several links at once if they pay | Never slower than Ninja. Links at once: the same files and messages as one by one, TSan |
 | **7** The optimizer inside | 4 | Its two globals, `wf_opt_cg` and `sink_ctx`, move into the lane | **B, E and G** for `-O1` and up |

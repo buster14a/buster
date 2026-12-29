@@ -2992,11 +2992,16 @@ static uint32_t wf_b1_emit_store(WfB1FnCtx* fc, uint16_t flags, uint32_t ptr, ui
     return id;
 }
 
+static BUSTER_WF_OPT_B1_COLD_OZ uint32_t wf_b1_emit_iconst128_pair_cold(WfB1FnCtx* fc, uint64_t lo_val, uint64_t hi_val)
+{
+    const uint32_t lo = wf_b1_emit_imm(fc, WF_IR_OP_ICONST, WF_IR_TY_I64, lo_val);
+    const uint32_t hi = wf_b1_emit_imm(fc, WF_IR_OP_ICONST, WF_IR_TY_I64, hi_val);
+    return wf_b1_emit_op2(fc, WF_IR_OP_I128_MAKE, WF_IR_TY_I128, lo, hi);
+}
+
 static BUSTER_WF_OPT_B1_COLD_OZ uint32_t wf_b1_emit_iconst128_cold(WfB1FnCtx* fc, uint64_t val)
 {
-    const uint32_t lo = wf_b1_emit_imm(fc, WF_IR_OP_ICONST, WF_IR_TY_I64, val);
-    const uint32_t hi = wf_b1_emit_imm(fc, WF_IR_OP_ICONST, WF_IR_TY_I64, 0u);
-    return wf_b1_emit_op2(fc, WF_IR_OP_I128_MAKE, WF_IR_TY_I128, lo, hi);
+    return wf_b1_emit_iconst128_pair_cold(fc, val, 0u);
 }
 
 static inline uint32_t wf_b1_emit_iconst(WfB1FnCtx* fc, uint8_t ir_ty, uint64_t val)

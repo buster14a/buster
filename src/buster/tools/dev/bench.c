@@ -4772,6 +4772,12 @@ int main(int argc, char** argv)
             done = true;
             break;
         }
+        else if (strcmp(argv[i], "--line") == 0 && i == 1)
+        {
+            result = wfl_main(argc - 2, argv + 2);
+            done = true;
+            break;
+        }
         else if (strcmp(argv[i], "--sweep") == 0 && i == 1)
         {
             result = wfs_main(argv[0], argc - 2, argv + 2);

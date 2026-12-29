@@ -95,6 +95,7 @@ move what a fixture or a function does into its own comment.
 | `wf_pptok` | `src/tests/compiler/pptok.c` | Preprocessing tokens in every place a macro can put them, against clang's and gcc's frozen answers ([the preprocessor guide](wavefront-preprocessor.md#preprocessing-tokens-by-macro-place-5895)); run by `wf_gates`' `self` gate |
 | `wf_sema` | `src/tests/compiler/sema.c`, `tests/compiler/sema_cells.c` | C's types and constant expressions, each form in each place, against clang's and gcc's frozen answers ([the checks guide](wavefront-checks.md#types-and-constant-expressions-wf_sema-4961)); run by `wf_gates`' `self` gate for both drivers |
 | `wf_fuzz` | `src/tests/compiler/fuzz.c` | In-process Wavefront C17 libFuzzer target (one reused engine, ASan+UBSan+fuzzer, label check, no disk I/O; CI's `fw1` item) |
+| `wf_tokfuzz` | `src/tests/compiler/tokfuzz.c` | Token-mutation differential fuzzer comparing `buster-cc` and `buster-opt -O2` verdicts, diagnostics and crashes (#6325, [the checks guide](wavefront-checks.md#token-mutation-fuzzer-wf_tokfuzz-6325)); run by `wf_gates`' `tokfuzz` gate |
 | `wf_bench` | `src/buster/tools/dev/bench.c` | Measurement-hygiene and paired (`--pair`) fresh-process benchmark harness (CPU pinning, SMT-sibling busy check, `perf stat -j` validation); `--sweep` is the whole 1% gate on the 9700X ([timing](wavefront-timing.md#timing-and-code-placement-wf_bench-wf_padc)) |
 | `wf_opt_bench` | `src/buster/tools/dev/opt_bench.c` | Optimizing-path M0 harness (#5521, #5520): builds & checksum-verifies `array_loops`, Track-2 (`T1`–`T5` plain + legality + guard-page probes + AVX-512 ceilings), Lua 5.4.8 (33u x 3 link orders x 5 scripts), and `speedtest1`; runs CPU-pinned paired benchmarks with Wilcoxon signed-rank & bootstrap 95% CI stats and parses `wf_bench --pair --raw` A/A noise controls |
 | `wf_memtrace` | `src/buster/tools/dev/memtrace.c` | Data-movement tracer (#5687): builds the stage-marked driver (`src/buster/tools/dev/memtrace_cc.c`) and the Intel Pin tool (`src/buster/tools/dev/memtrace_pin.cpp`), traces one compile and reports bytes loaded and stored per source byte by stage and by named buffer ([the timing guide](wavefront-timing.md#data-movement-by-stage-and-buffer-wf_memtrace-5687)) |
@@ -374,7 +375,7 @@ the linker and the order apart.
   ./build/wf_gates
   ```
   Optional filters: `--only GATE[,GATE...]` of `build`, `self`, `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`,
-  `libraries`, `skip`, `objcheck`, `opt`, `san`, `cxx`, `calls` (or `all`), `--except GATE[,GATE...]`, `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--libraries`, `--rad`,
+  `libraries`, `skip`, `tokfuzz`, `objcheck`, `opt`, `san`, `cxx`, `calls` (or `all`), `--except GATE[,GATE...]`, `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--libraries`, `--rad`,
   `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--parent-cc PATH` with `--parent-opt PATH`,
   `--require-qemu`, `--tmp`, `--keep-tmp`. An unknown option or gate name fails (#5466).
 
@@ -382,24 +383,26 @@ the linker and the order apart.
   `timeout` ends it. When a gate fails, the logs and the files made since that gate began stay there, and the
   run's last lines name it. `--keep-tmp` keeps everything; a directory given by `--tmp` is removed only after a pass.
 
-  <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1`, `w2`,
+  <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1` to `w3`,
   `m1` and `t1` items, [CI guide](../ci.md#wavefront-gates-on-hosted-runners)):
   ```sh
   clang -O2 src/buster/tools/ci/fetch-pinned.c -o build/fetch-pinned && build/fetch-pinned wavefront /tmp/wf-inputs
   ./build/wf_gates --arch vector --inputs /tmp/wf-inputs
-  ./build/wf_gates --except opt,san,calls --arch vector --inputs /tmp/wf-inputs     # CI's w1
-  ./build/wf_gates --only build,opt,san,calls --arch vector --inputs /tmp/wf-inputs # CI's w2, without calls on a pull request
+  ./build/wf_gates --except self,san,calls --arch vector --inputs /tmp/wf-inputs    # CI's w1
+  ./build/wf_gates --only build,san --arch vector --inputs /tmp/wf-inputs           # CI's w2
+  ./build/wf_gates --only build,self,calls --arch vector --inputs /tmp/wf-inputs    # CI's w3, without calls on a pull request
   ./build/wf_gates --only msan,equiv --arch vector --inputs /tmp/wf-inputs
   ./build/wf_gates --only tsan,csmith,number,gen --arch vector --inputs /tmp/wf-inputs
   ```
-  CI splits the same default gates differently on AVX2, and runs them [only in the merge queue](../ci.md#queue-only-checks).
-  Run them yourself before you queue a change to `isa.h` or to code that is chosen by the host's CPU. Both items use the
+  CI splits the same default gates alike on AVX2, and runs them [only in the merge queue](../ci.md#queue-only-checks).
+  Run them yourself before you queue a change to `isa.h` or to code that is chosen by the host's CPU. All items use the
   same inputs.
   ```sh
-  ./build/wf_gates --except opt,san,cxx --arch v3 --linker clang --inputs /tmp/wf-inputs     # CI's v3-1
-  ./build/wf_gates --only build,opt,san,cxx --arch v3 --linker clang --inputs /tmp/wf-inputs # CI's v3-2
+  ./build/wf_gates --except self,san,calls --arch v3 --linker clang --inputs /tmp/wf-inputs  # CI's v3-1
+  ./build/wf_gates --only build,san --arch v3 --linker clang --inputs /tmp/wf-inputs         # CI's v3-2
+  ./build/wf_gates --only build,self,calls --arch v3 --linker clang --inputs /tmp/wf-inputs  # CI's v3-6
   ```
-  The default (`all`) runs the fifteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
+  The default (`all`) runs the sixteen gates; `--only msan`, `--only tsan` (#5467), `--only csmith`
   ([the optimizer guide](wavefront-optimizer.md#differential-runs-wf_opt_diff-5524)), `--only equiv`
   ([its guide](wavefront-equiv.md)), `--only number`
   ([the checks guide](wavefront-checks.md#floating-constants-wf_number_test-6274)) and `--only gen`
