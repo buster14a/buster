@@ -6379,7 +6379,13 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
     eng->decl_is_transparent = false;
     wf_expect(eng, tid != 0u || has_body, p);
     uint32_t body_tag_scope = 0u;
-    if (tid != 0u)
+    const uint32_t meant = has_body ? 0u : wf_tag_record_sid(eng->tag_struct_id[tid], top_is_union);
+    if (BUSTER_LIKELY(meant != 0u) && (p >= limit || kinds[p] != WF_TOK_SEMI))
+    {
+        // Nearly all of them: `struct S *p` where S is visible.
+        sid = meant;
+    }
+    else if (tid != 0u)
     {
         uint32_t existing = eng->tag_struct_id[tid];
 #if BUSTER_WF_OPT
