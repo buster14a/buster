@@ -223,7 +223,7 @@ hooks compiler     opt_state cxx_state optimizer cxx
 # The compiler's definitions that stand in another module's file today. A line goes when they have moved.
 # What stands in the shared header today and belongs to one module. What WfEngine holds by value has to stay in front of it, with
 # fields that belong to their owner.
-moves type         src/buster/compiler/engine.h wf_ty_* BUSTER_WF_TY_* wf_type_* wf_tags_known wf_si_is_lazy WfRank BUSTER_WF_RANK_MARKED BUSTER_WF_LONG_IS_MARKED \
+moves type         src/buster/compiler/engine.h wf_field_* wf_ty_* BUSTER_WF_TY_* wf_type_* wf_tags_known wf_si_is_lazy WfRank BUSTER_WF_RANK_MARKED BUSTER_WF_LONG_IS_MARKED \
                    BUSTER_WF_LAST_PLAIN_KW wf_param_* BUSTER_WF_PARAM_* wf_count_* BUSTER_WF_COUNT_NONE BUSTER_WF_FN_TYPE_MARK BUSTER_WF_VLA_UNKNOWN \
                    BUSTER_WF_FN_VM_LIST_SHIFT WfStructField WfLazyStruct BUSTER_WF_STRUCT_* BUSTER_WF_SIG_* BUSTER_WF_FN_SIG_EXT_CAP \
                    wf_fn_sig_* WfMemberCache WfMemberSet BUSTER_WF_MEMB_SHIFT BUSTER_WF_MEMB_SETS BUSTER_WF_MEMB_MASK wf_checked_size \
@@ -248,7 +248,7 @@ moves pp           src/buster/compiler/engine.h wf_hdr_* wf_ino_hash wf_vfs_* wf
                    WfBatchParsedMac WfBatchTmpl BUSTER_WF_BATCH_LARGE
 moves lex          src/buster/compiler/engine.h WfRawBytes
 moves lower        src/buster/compiler/engine.h wf_note_noreturn wf_protos_known wf_proto_is_known wf_set_tag_struct_id wf_val_* BUSTER_WF_VAL_* wf_bind_local_* wf_bind_f* wf_bind_is_* wf_bind_sym_kind \
-                   wf_bind_enum_* wf_bind_retyped BUSTER_WF_FUNC_* wf_ctrl_* BUSTER_WF_CTRL_* WfStmtExprScope WfOffsetofIndex \
+                   wf_bind_enum_* wf_bind_retyped wf_reset_dead_code wf_fn_vec_ret_mask WfInitStack BUSTER_WF_INIT_FRAMES BUSTER_WF_FUNC_* wf_ctrl_* BUSTER_WF_CTRL_* WfStmtExprScope WfOffsetofIndex \
                    BUSTER_WF_OFFSETOF_INDEXES BUSTER_WF_GOTO_LABEL_PLACED WfSwitchCase BUSTER_WF_ATTR_VIS_DEFAULT WfInitNote \
                    WfInitNotes BUSTER_WF_INIT_NOTE_BLOCK WfConstLit WfConstObject WfConstLeaf WfConstLocal* WfConstTables BUSTER_WF_MAX_CONST_* \
                    BUSTER_WF_CONST_IMAGE_* BUSTER_WF_CONST_LANE_BYTES WfGlobalLit WfGInit* BUSTER_WF_GINIT_MAX_LEVELS WfFnJob WfLazyProto \
@@ -426,6 +426,8 @@ hook   engine     cxx_state  type       CxxUnit buster-cxx
 because the optimizer's options also decide what the preprocessor defines and how -O0's code uses the CPU
 hook   pp         opt_state  field      WfOptCfg.opt_active buster-opt wf_opt_b1_test
 hook   pp         opt_state  field      WfOptCtx.cfg buster-opt wf_opt_b1_test
+hook   lower      opt_isa    macro      BUSTER_WF_ISA_AVX buster-opt wf_opt_b1_test
+hook   lower      opt_isa    macro      BUSTER_WF_ISA_AVX512F buster-opt wf_opt_b1_test
 hook   lower      opt_isa    macro      BUSTER_WF_ISA_POPCNT buster-opt wf_opt_b1_test
 hook   lower      opt_isa    macro      BUSTER_WF_ISA_SSE4_1 buster-opt wf_opt_b1_test
 hook   lower      opt_state  field      WfOptCfg.isa_mask buster-opt wf_opt_b1_test
@@ -498,6 +500,7 @@ hook   lower      capture    field      WfOptFnDesc.tok_count buster-opt wf_opt_
 hook   lower      capture    field      WfOptFnDesc.tok_off buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.wf_fn_flags buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.wf_ret_ty buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptUnitStore.always_inline buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptUnitStore.fn_count buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptUnitStore.fns buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptUnitStore.param_ids buster-opt wf_opt_b1_test
@@ -546,6 +549,7 @@ hook   lower      b1         field      WfB1SinkCtx.fc_ptr buster-opt wf_opt_b1_
 hook   lower      b1         field      WfB1SinkCtx.loc_fast buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.pre_vtop buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.refused_ptr buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1SinkCtx.ctrl_sp buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.stmt_ctrl_base buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.vstk buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.vstk_sb buster-opt wf_opt_b1_test
