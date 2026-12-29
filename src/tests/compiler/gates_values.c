@@ -181,7 +181,7 @@ struct WfVlUnit
 // late_type.c has objects at file scope whose type is complete only after them, and arrays that a second declaration gives a
 // size or that never get one (#6154).
 // enum_type.c checks GCC/clang enumeration type selection and enumerator values outside int, 64-bit values included
-// (#5602).
+// (#5602), and `packed` enums (#6691).
 // expr_depth.c (#5437) nests conditional operators, GNU ?:, && and ||, assignments and unary operators 63 deep and
 // casts 15 deep, as deep as the expression evaluator's stacks hold, and is checked at every tile target too;
 // one more of each, and the 968- and 2000-term ?: chains that once hung the compile, must fail within 10 seconds with
@@ -430,6 +430,7 @@ struct WfVlUnit
 // from al or ax, direct, variadic and through pointers, in registers and on the stack. Each file is built by wavefront,
 // clang -O0 and -O2 and gcc -O0 and -O2, and all 25 pairings, linked with clang's narrow_call_main.c, must print the
 // same values; both files are checked at every tile target too.
+// Packed enums (#6691) and a struct of them cross in both directions as well.
 // vector_cast.c covers casts between a vector and an integer of its size (#6038), in both directions and with every
 // kind of operand, static objects included, and `+`, `-`, unary `-`, scalar broadcasts and subscripts of __int128, long
 // double and __float128 lanes. extra/vector_incdec.c, compiled by wavefront and by gcc, checks `++` and `--` on vectors,

@@ -5276,9 +5276,38 @@ static inline void wf_before_tag_body(WfEngine* eng)
     }
 }
 
-// C enumeration type selection matching GCC/clang: all values nonnegative gives unsigned int, or unsigned long past
-// UINT_MAX; a negative value gives int, or long when the range needs 64 bits. Enumerator constants are int while all
-// fit int, else that enumeration type. Local enumerators and tags shadow outer ones through the undo log.
+// The attributes at *P, in front of an enum's tag or behind its `}`: whether they pack it, and the alignment that they ask for. Both are the type's, and
+// not those of what the declaration declares.
+BUSTER_WF_COLD
+static void wf_enum_attrs_cold(WfEngine* eng, uint32_t* p, uint32_t limit, bool* packed, uint32_t* align)
+{
+    const bool saved_packed = eng->decl_is_packed;
+    const uint32_t saved_align = eng->decl_req_align;
+    eng->decl_is_packed = false;
+    eng->decl_req_align = 0u;
+    wf_skip_attr_cold(eng, p, limit, NULL);
+    *packed = *packed || eng->decl_is_packed;
+    *align = eng->decl_req_align > *align ? eng->decl_req_align : *align;
+    eng->decl_is_packed = saved_packed;
+    eng->decl_req_align = saved_align;
+}
+
+// The integer type that holds the values MIN to MAX of an enum's constants, as GCC and clang choose it: unsigned int or int, or a long where those
+// are too narrow. `packed` takes the smallest type there is.
+BUSTER_WF_COLD
+static uint32_t wf_enum_type_for_cold(__int128 min, __int128 max, bool packed)
+{
+    const bool negative = min < 0;
+    uint32_t size = packed ? 0u : 2u;
+    while (size < 3u && (negative ? min < -((__int128)1 << ((8u << size) - 1u)) || max >= (__int128)1 << ((8u << size) - 1u) : max >= (__int128)1 << (8u << size)))
+    {
+        size += 1u;
+    }
+    return wf_ty_scalar(size, !negative);
+}
+
+// Enumerator constants are int while all fit int, else that enumeration type (wf_enum_type_for_cold). Local enumerators and tags shadow outer ones
+// through the undo log.
 BUSTER_WF_COLD
 static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit)
 {
@@ -5287,20 +5316,11 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
     uint32_t p = *pos_io;
     uint32_t tag_id = 0u;
     uint32_t tag_tok = UINT32_MAX;
+    bool packed = false;
+    uint32_t align = 0u;
     if (BUSTER_UNLIKELY(p < limit && wf_is_attr_tok(kinds[p])))
     {
-        // They are the type's, not the declaration's.
-        const uint32_t saved_req = eng->decl_req_align;
-        const bool saved_packed = eng->decl_is_packed;
-        eng->decl_is_packed = false;
-        wf_skip_attr_cold(eng, &p, limit, NULL);
-        const uint32_t body = p + (p < limit && kinds[p] == WF_TOK_IDENT ? 1u : 0u);
-        if (eng->decl_is_packed && body < limit && kinds[body] == WF_TOK_LBRACE) // clang and gcc ignore it in front of a tag alone
-        {
-            wf_fail_cold(eng, "the packed attribute of an enum is not supported");
-        }
-        eng->decl_req_align = saved_req;
-        eng->decl_is_packed = saved_packed;
+        wf_enum_attrs_cold(eng, &p, limit, &packed, &align);
     }
     if (p < limit && kinds[p] == WF_TOK_IDENT)
     {
@@ -5314,7 +5334,6 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
     {
         const bool local = eng->local_scope_depth != 0u;
         wf_before_tag_body(eng);
-        uint32_t enum_ty;
         // The enum's number: that of an earlier declaration without a body, in this scope, or a new one.
         uint32_t number = 0u;
         if (tag_id != 0u)
@@ -5322,7 +5341,7 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
             const uint32_t scope = wf_tag_scope_at(eng, tag_tok);
             const uint32_t existing = wf_tag_enum_number(eng->tag_struct_id[tag_id]);
             const bool in_scope = !local || wf_tag_is_here(eng, tag_id, tag_tok, scope);
-            const bool same = existing != 0u && eng->types->slots[existing].info.word == 0u && in_scope;
+            const bool same = existing != 0u && eng->types->slots[existing].info.word == BUSTER_WF_ENUM_OPEN && in_scope;
             wf_meet_tag(eng, tag_id, tag_tok, BUSTER_WF_TAG_ENUM_BIT, in_scope, true);
             number = same ? existing : wf_enum_new_cold(eng);
             if (!same && local)
@@ -5440,25 +5459,18 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
             min_val = 0;
             max_val = 0;
         }
-        if (min_val >= 0)
+        if (BUSTER_UNLIKELY(p < limit && wf_is_attr_tok(kinds[p])))
         {
-            enum_ty = max_val <= (__int128)UINT32_MAX ? wf_ty_scalar(2u, true) : wf_ty_scalar(3u, true);
+            wf_enum_attrs_cold(eng, &p, limit, &packed, &align);
         }
-        else if (max_val > (__int128)INT64_MAX)
+        if (min_val < 0 && max_val > (__int128)INT64_MAX)
         {
             wf_fail_cold(eng, "enumeration mixes negative and above-LONG_MAX enumerator values");
-            enum_ty = wf_ty_scalar(3u, false);
         }
-        else if (min_val >= (__int128)INT32_MIN && max_val <= (__int128)INT32_MAX)
-        {
-            enum_ty = wf_ty_scalar(2u, false);
-        }
-        else
-        {
-            enum_ty = wf_ty_scalar(3u, false);
-        }
+        const uint32_t enum_ty = wf_enum_type_for_cold(min_val, max_val, packed);
         const bool all_fit_int = min_val >= (__int128)INT32_MIN && max_val <= (__int128)INT32_MAX;
         const uint32_t const_ty = all_fit_int ? wf_ty_scalar(2u, false) : enum_ty;
+        eng->types->slots[number].enum_align = (uint16_t)(align != 0u ? 1u + (uint32_t)__builtin_ctz(align) : 0u);
         result = wf_enum_complete_cold(eng, number, enum_ty);
         // wf_enum_provisional_bind made every constant an int already when all values fit int.
         uint32_t q = all_fit_int ? enum_end : enum_start;
