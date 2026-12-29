@@ -2377,6 +2377,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->vm_eval = false;
     eng->vm_effects = false;
     eng->vm_params = false;
+    eng->decl_is_auto_infer = false;
+    eng->auto_infer_depth = 0u;
     eng->inl_param_used = 0u;
     eng->inl_tok_used = 0u;
     eng->inl_data_used = 0u;
@@ -2426,8 +2428,6 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->eh_pending_count = 0u;
     eng->fn_local_align = 0u;
     eng->decl_is_tls = false;
-    eng->decl_is_auto_infer = false;
-    eng->auto_infer_depth = 0u;
     eng->stream_init.active = false;
     eng->sym_count = 1u;
     eng->local_sym_count = 0u;
@@ -7837,6 +7837,8 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->vm_eval = false;
     eng->vm_effects = false;
     eng->vm_params = false;
+    eng->decl_is_auto_infer = false;
+    eng->auto_infer_depth = 0u;
     eng->undo_count = 0u;
     eng->tag_undo_count = 0u;
     eng->local_scope_depth = 0u;
@@ -8438,6 +8440,8 @@ static bool wf_compile_unit_pooled_ex(WfEngine* eng, const char* path, bool time
                         eng->lex_in_raw_init = false;
                         eng->lex_raw_need_comma = false;
                         eng->emitting_deferred = false;
+                        eng->decl_is_auto_infer = false;
+                        eng->auto_infer_depth = 0u;
                         wf_reset_dead_code(eng);
                         eng->failed = false;
                         eng->fail_stays = false;

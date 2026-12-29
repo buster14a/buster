@@ -7388,7 +7388,7 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                 ty = deduced.word;
                 code = deduced.code;
                 have_base = true;
-                eng->decl_is_auto_infer = true;
+                eng->decl_is_auto_infer = !eng->failed;
             }
         }
 
@@ -18584,7 +18584,11 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
     bool is_static = false;
     bool is_extern = false;
     bool is_typedef = false;
-    if (wf_parse_type_spec(eng, &dp, end, &base_ty, &is_static, &is_extern, &is_typedef) && !eng->failed)
+    const bool saved_auto = eng->decl_is_auto_infer;
+    eng->decl_is_auto_infer = false;
+    const bool parsed = wf_parse_type_spec(eng, &dp, end, &base_ty, &is_static, &is_extern, &is_typedef);
+    eng->decl_is_auto_infer = saved_auto;
+    if (parsed && !eng->failed)
     {
         const WfTypeCode base_ex = eng->last_type_code;
         while (dp < end)
@@ -28397,7 +28401,7 @@ static uint32_t wf_array_literal_init_cold(WfEngine* eng, uint32_t p, uint32_t l
 
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint32_t wf_lower_local_decl_loop_cold(
-    WfEngine* eng, uint32_t p, uint8_t decl_bd, uint32_t base_ty, WfTypeCode base_ex, bool is_static, bool is_extern, bool is_tls)
+    WfEngine* eng, uint32_t p, uint8_t decl_bd, uint32_t base_ty, WfTypeCode base_ex, bool is_static, bool is_extern, bool is_tls, bool is_auto_infer)
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
@@ -28416,8 +28420,6 @@ static uint32_t wf_lower_local_decl_loop_cold(
     // `cleanup(fn)` before the declarators applies to each; after one, to that one (#5572). So do the attributes that concern a symbol.
     const uint32_t lead_cleanup = eng->decl_cleanup_fn;
     const uint8_t lead_link = eng->decl_link_attrs;
-    const bool is_auto_infer = eng->decl_is_auto_infer;
-    eng->decl_is_auto_infer = false;
     const uint32_t first_p = p;
     while (p < stmt_semi)
     {
@@ -29151,6 +29153,8 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
     eng->vm_live = 0u;
     eng->vm_eval = true;
     const bool has_type = wf_parse_type_spec(eng, &dp, body_end, &base_ty, &is_static, &is_extern, &is_typedef);
+    const bool is_auto_infer = eng->decl_is_auto_infer;
+    eng->decl_is_auto_infer = false;
     eng->vm_eval = false;
     if (has_type && BUSTER_UNLIKELY(eng->failed))
     {
@@ -29160,7 +29164,6 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
         {
             stmt_semi = wf_next_bit(tile->semi_mask, stmt_semi + 1u, body_end);
         }
-        eng->decl_is_auto_infer = false;
         result = stmt_semi < body_end ? stmt_semi + 1u : body_end;
     }
     else if (has_type)
@@ -29275,7 +29278,7 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
         }
         else
         {
-            result = wf_lower_local_decl_loop_cold(eng, p, decl_bd, base_ty, base_ex, is_static, is_extern, is_tls);
+            result = wf_lower_local_decl_loop_cold(eng, p, decl_bd, base_ty, base_ex, is_static, is_extern, is_tls, is_auto_infer);
         }
     }
     else
@@ -30993,7 +30996,7 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
                 {
                     eng->decl_req_align = 0u;
                     eng->decl_link_attrs = 0u;
-                    result = wf_lower_local_decl_loop_cold(eng, p, decl_bd, base_ty, saved_base_ex, false, false, false);
+                    result = wf_lower_local_decl_loop_cold(eng, p, decl_bd, base_ty, saved_base_ex, false, false, false, false);
                 }
                 break;
             }
@@ -32469,8 +32472,7 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
     const bool is_static = (flags & 1u) != 0u;
     const bool is_extern = (flags & 2u) != 0u;
     const bool is_tls = (flags & 16u) != 0u;
-    const bool is_auto_infer = eng->decl_is_auto_infer;
-    eng->decl_is_auto_infer = false;
+    const bool is_auto_infer = (flags & 32u) != 0u;
     const WfTypeCode spec_ex = eng->last_type_code;
     // An `alias` among the specifiers applies to every declarator, one after a declarator to that one (#5855).
     const uint32_t spec_alias = eng->decl_alias_target_id;
@@ -34581,6 +34583,7 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
             eng->decl_is_gnu_inline = false;
             eng->decl_keep_fn = false;
             eng->decl_is_tls = false;
+            eng->decl_is_auto_infer = false;
             eng->decl_vec_size = 0u;
             eng->decl_attr_align = 0u;
             eng->decl_req_align = 0u;
@@ -34588,7 +34591,9 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
             wf_reset_decl_link_attrs(eng);
             uint32_t pt_spec = 0u;
             bool pt_st = false, pt_ex = false, pt_td = false;
-            if (!wf_parse_type_spec(eng, &p, count, &pt_spec, &pt_st, &pt_ex, &pt_td) || pt_td || pt_ex || eng->decl_is_tls)
+            const bool pt_parsed = wf_parse_type_spec(eng, &p, count, &pt_spec, &pt_st, &pt_ex, &pt_td);
+            eng->decl_is_auto_infer = false;
+            if (!pt_parsed || pt_td || pt_ex || eng->decl_is_tls)
             {
                 result = 0u;
             }
@@ -36593,11 +36598,13 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
         wf_bind_half_float_cold(eng, datas[tp]))
     {
         tp = p;
+        eng->decl_is_auto_infer = false;
         has_type = wf_parse_type_spec(eng, &tp, count, &pt_spec, &pt_st, &pt_ex, &pt_td);
     }
+    const bool pt_auto = eng->decl_is_auto_infer;
+    eng->decl_is_auto_infer = false;
     if (BUSTER_UNLIKELY(eng->failed))
     {
-        eng->decl_is_auto_infer = false;
         p = wf_next_bit(tile->semi_mask, tp, count);
         if (p < count)
         {
@@ -36800,7 +36807,7 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
                     io->base_ty = pt_ty;
                     io->spec_ty = pt_spec;
                     io->decl_flags = (pt_st ? 1u : 0u) | (pt_ex ? 2u : 0u) | wf_decl_inline_flag(eng, pt_st, pt_inl) |
-                                     ((pt_gnu_inl || eng->decl_is_gnu_inline) ? 8u : 0u) | (pt_tls ? 16u : 0u);
+                                     ((pt_gnu_inl || eng->decl_is_gnu_inline) ? 8u : 0u) | (pt_tls ? 16u : 0u) | (pt_auto ? 32u : 0u);
                     io->name_id = nid;
                     proceed = true;
                 }
