@@ -1711,6 +1711,16 @@ static void wf_ke_vec(WfEmit* e, WfOptPhysMop m)
     {
         wf_ke_refuse(e, "a vector operation that does not write over its first operand");
     }
+    else if (wf_ir_vec_shapes[what] == WF_VEC_SHAPE_SHIFT && (m.flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u)
+    {
+        // SSE2 immediate vector shifts: 66 0F 71/72/73 with /6 (psll), /2 (psrl), /4 (psra) and imm8.
+        _Static_assert(WF_VEC_PSLLW < WF_VEC_PSLLQ && WF_VEC_PSLLQ < WF_VEC_PSRLW && WF_VEC_PSRLQ < WF_VEC_PSRAW,
+                       "vector shift enum order matches /6, /2, /4 extension selection");
+        const uint8_t op = (uint8_t)(0x71u + ((uint32_t)__builtin_ctz(wf_ir_vec_lanes[what]) - 1u));
+        const uint8_t ext = what <= WF_VEC_PSLLQ ? 6u : what <= WF_VEC_PSRLQ ? 2u : 4u;
+        wf_ke_sse_map(e, 0x66u, 0u, op, (uint8_t)(BUSTER_WF_B2_XMM_BASE + ext), m.dst_reg, false,
+                      (int32_t)wf_ir_vec_imm((uint32_t)m.imm32));
+    }
     else
     {
         wf_ke_sse_map(e, prefix, map, (uint8_t)sse, m.dst_reg, m.src1_reg, false, imm);
