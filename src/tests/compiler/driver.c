@@ -2761,6 +2761,133 @@ static bool wf_test_predef_reuse_same_ptr(void)
     return ok;
 }
 
+// Cross-mode warm-reset and persistent-batch isolation for C23 typeof / typeof_unqual (#6765).
+static bool wf_test_c23_typeof_isolation(void)
+{
+    bool ok = false;
+    char dir[] = "/tmp/wf_typeof_iso_XXXXXX";
+    if (mkdtemp(dir) != NULL)
+    {
+        char unit_c23[PATH_MAX];
+        char unit_iso[PATH_MAX];
+        char unit_gnu[PATH_MAX];
+        snprintf(unit_c23, sizeof(unit_c23), "%s/c23.c", dir);
+        snprintf(unit_iso, sizeof(unit_iso), "%s/iso.c", dir);
+        snprintf(unit_gnu, sizeof(unit_gnu), "%s/gnu.c", dir);
+        static const char src_c23[] =
+            "#define typeof_unqual(x) long\n"
+            "#undef typeof_unqual\n"
+            "int wf_ty_c23(void)\n"
+            "{\n"
+            "    const int seed = 4;\n"
+            "    typeof_unqual(seed) v = seed;\n"
+            "    typeof(seed + 1L) w = 5L;\n"
+            "    v = 9;\n"
+            "    return v == 9 && sizeof(w) == sizeof(long) && _Generic((typeof_unqual(seed)*)0, int*: 1, default: 0);\n"
+            "}\n"
+            "enum { WF_TY_CODE = _Generic((typeof_unqual(const int)*)0, int*: 23, default: 0) };\n";
+        static const char src_iso[] =
+            "int wf_ty_iso(void)\n"
+            "{\n"
+            "    int typeof = 3;\n"
+            "    int typeof_unqual = 4;\n"
+            "    __typeof_unqual__(const int) u = 1;\n"
+            "    return typeof + typeof_unqual + u;\n"
+            "}\n"
+            "enum { WF_TY_CODE = _Generic((__typeof_unqual__(const int)*)0, int*: 17, default: 0) };\n";
+        static const char src_gnu[] =
+            "int wf_ty_gnu(void)\n"
+            "{\n"
+            "    typeof(1) typeof_unqual = 11;\n"
+            "    __typeof_unqual(const int) u = 2;\n"
+            "    return typeof_unqual + u;\n"
+            "}\n"
+            "enum { WF_TY_CODE = _Generic((__typeof_unqual(const int)*)0, int*: 18, default: 0) };\n";
+        FILE* const f0 = fopen(unit_c23, "wb");
+        FILE* const f1 = fopen(unit_iso, "wb");
+        FILE* const f2 = fopen(unit_gnu, "wb");
+        const bool wrote = f0 != NULL && f1 != NULL && f2 != NULL &&
+                           fwrite(src_c23, 1u, sizeof(src_c23) - 1u, f0) == sizeof(src_c23) - 1u &&
+                           fwrite(src_iso, 1u, sizeof(src_iso) - 1u, f1) == sizeof(src_iso) - 1u &&
+                           fwrite(src_gnu, 1u, sizeof(src_gnu) - 1u, f2) == sizeof(src_gnu) - 1u;
+        if (f0 != NULL)
+        {
+            fclose(f0);
+        }
+        if (f1 != NULL)
+        {
+            fclose(f1);
+        }
+        if (f2 != NULL)
+        {
+            fclose(f2);
+        }
+        if (wrote && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
+        {
+            typedef struct WfTypeofStep WfTypeofStep;
+            struct WfTypeofStep
+            {
+                uint8_t c_std;
+                bool strict;
+                const char* path;
+                int want;
+            };
+            const WfTypeofStep steps[] = {
+                { WF_C_STD_17, true, unit_iso, 17 },
+                { WF_C_STD_17, false, unit_gnu, 18 },
+                { WF_C_STD_23, true, unit_c23, 23 },
+                { WF_C_STD_23, true, unit_c23, 23 },
+                { WF_C_STD_23, false, unit_c23, 23 },
+                { WF_C_STD_17, true, unit_iso, 17 },
+                { WF_C_STD_17, false, unit_gnu, 18 },
+                { WF_C_STD_23, true, unit_c23, 23 },
+            };
+            eng.batch_mode = true;
+            ok = true;
+            for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
+            {
+                if (s != 0u)
+                {
+                    wf_engine_reset_warm(&eng);
+                }
+                eng.pp_c_std = steps[s].c_std;
+                eng.pp_strict_ansi = steps[s].strict;
+                const bool built = wf_read_source_into_slab(&eng, steps[s].path) && wf_compile_memory(&eng, false);
+                int got = -1;
+                if (built)
+                {
+                    for (uint32_t id = 1u; id <= eng.ident_count; id += 1u)
+                    {
+                        if (eng.ident_str_len[id] == 10u && memcmp(wf_ident_ptr(&eng, id), "WF_TY_CODE", 10u) == 0)
+                        {
+                            got = (int)wf_val_disp(eng.binds[id]);
+                            break;
+                        }
+                    }
+                }
+                if (!built || got != steps[s].want)
+                {
+                    fprintf(stderr, "FAIL: wf_test_c23_typeof_isolation step %u: built=%d got=%d want=%d reason=%s\n",
+                            s, (int)built, got, steps[s].want,
+                            eng.fail_reason != NULL ? eng.fail_reason : "(none)");
+                    ok = false;
+                }
+            }
+            if (ok)
+            {
+                printf("wf_test_c23_typeof_isolation: PASS (%u cross-mode and batch steps)\n",
+                       (unsigned)(sizeof(steps) / sizeof(steps[0])));
+            }
+            wf_engine_destroy(&eng);
+        }
+        (void)unlink(unit_c23);
+        (void)unlink(unit_iso);
+        (void)unlink(unit_gnu);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
 // A medium unit's compact 32 KiB str_pool must not enter pipe mode if promotion to the 8 MiB pipe pool fails; the
 // pipe path must refuse and leave the compact pool valid for the serial fallback (#5349 review).
 static bool wf_test_medium_pipe_promotion_guard(void)
@@ -3692,7 +3819,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_c_std_isolation() || !wf_test_predef_reuse_same_ptr())
+                                            if (!wf_test_c_std_isolation() || !wf_test_predef_reuse_same_ptr() || !wf_test_c23_typeof_isolation())
                                             {
                                                 result = 1;
                                                 done = true;

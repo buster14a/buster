@@ -2870,6 +2870,128 @@ static inline __attribute__((always_inline)) WfOptTypeId wf_opt_fast_base_spec(
     return bty;
 }
 
+// Strip top-level qualifiers and _Atomic from a WfOptTypeId for C23 typeof_unqual (6.7.2.5p4).
+// For array types, recursively strips const/volatile/restrict from elements while keeping _Atomic.
+BUSTER_WF_COLD
+static WfOptTypeId wf_opt_strip_top_quals_cold(WfOptCtx* opt, WfOptTypeId tid)
+{
+    WfOptTypeId result = tid;
+    if (opt != NULL && tid != 0u && tid < opt->type_count)
+    {
+        uint32_t counts[16];
+        uint32_t depth = 0u;
+        WfOptTypeId cur = tid;
+        while (depth < 16u && cur != 0u && cur < opt->type_count && opt->types[cur].kind == WF_OPT_TY_ARRAY)
+        {
+            counts[depth++] = opt->types[cur].aux;
+            cur = opt->types[cur].target;
+        }
+        if (cur != 0u && cur < opt->type_count)
+        {
+            const uint8_t strip = depth != 0u ? (uint8_t)(BUSTER_WF_OPT_Q_CONST | BUSTER_WF_OPT_Q_VOLATILE | BUSTER_WF_OPT_Q_RESTRICT)
+                                              : (uint8_t)(BUSTER_WF_OPT_Q_CONST | BUSTER_WF_OPT_Q_VOLATILE | BUSTER_WF_OPT_Q_RESTRICT | BUSTER_WF_OPT_Q_ATOMIC);
+            WfOptType nt = opt->types[cur];
+            const uint8_t nq = (uint8_t)(nt.quals & ~strip);
+            if (nq != nt.quals)
+            {
+                nt.quals = nq;
+                nt.ptr_cache = 0u;
+                nt.const_cache = 0u;
+                cur = wf_opt_intern_type(opt, nt);
+                while (depth > 0u)
+                {
+                    depth -= 1u;
+                    cur = wf_opt_make_array(opt, cur, counts[depth]);
+                }
+                result = cur;
+            }
+        }
+    }
+    return result;
+}
+
+// Convert a full engine WfType (word + code) into a WfOptTypeId preserving per-level qualifiers, _Atomic, arrays and pointers.
+BUSTER_WF_COLD
+static WfOptTypeId wf_opt_type_from_full_type_cold(WfEngine* eng, WfOptCtx* opt, WfType t)
+{
+    WfOptTypeId result = 0u;
+    if (opt != NULL)
+    {
+        uint32_t counts[16];
+        uint8_t quals[16];
+        uint32_t depth = 0u;
+        bool more = true;
+        while (more && depth < 16u)
+        {
+            const bool is_arr = wf_type_is_array(t);
+            const WfTypeCode own = is_arr ? 0u : wf_type_own_quals(eng, t.code);
+            const WfType canon = wf_type_canonical(eng, t);
+            const bool is_atom = !is_arr && (wf_type_kind(eng, canon) == WF_ROW_ATOMIC || wf_ty_unatomic(eng, canon.word) != canon.word);
+            quals[depth] = (uint8_t)(((own & BUSTER_WF_TYPE_CONST) != 0u ? BUSTER_WF_OPT_Q_CONST : 0u) |
+                                     ((own & BUSTER_WF_TYPE_VOLATILE) != 0u ? BUSTER_WF_OPT_Q_VOLATILE : 0u) |
+                                     ((own & BUSTER_WF_TYPE_RESTRICT) != 0u ? BUSTER_WF_OPT_Q_RESTRICT : 0u) |
+                                     (is_atom ? BUSTER_WF_OPT_Q_ATOMIC : 0u));
+            const WfType unwrapped = is_atom ? wf_type_unqual_cold(eng, t) : t;
+            const bool is_ptr = !is_arr && wf_type_is_pointer(unwrapped);
+            if (is_arr)
+            {
+                const uint32_t cnt = eng->arr_info[wf_ty_arr_id(t.word)].elem_count;
+                counts[depth] = wf_count_varies(cnt) ? 0u : cnt;
+                t = wf_type_element(eng, t);
+                depth += 1u;
+            }
+            else if (is_ptr && !wf_ty_is_fnptr(unwrapped.word))
+            {
+                counts[depth] = UINT32_MAX;
+                t = wf_type_target(eng, unwrapped);
+                depth += 1u;
+            }
+            else
+            {
+                t = unwrapped;
+                more = false;
+            }
+        }
+        const uint8_t leaf_q = depth < 16u ? quals[depth] : 0u;
+        const bool is_marked = (t.code & BUSTER_WF_TYPE_ROW) == 0u && (t.code & BUSTER_WF_TYPE_MARK) != 0u;
+        WfOptTypeId base = 0u;
+        if (wf_ty_is_fn_type(t.word) || wf_ty_is_fnptr(t.word))
+        {
+            base = wf_opt_type_from_wftype(eng, opt, wf_ty_unatomic(eng, t.word));
+        }
+        else if (is_marked && (t.word & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_FLOAT)) == 0u)
+        {
+            const uint32_t sz = t.word & BUSTER_WF_TY_SIZE_MASK;
+            const bool uns = (t.word & BUSTER_WF_TY_UNSIGNED) != 0u;
+            if (sz == 0u && !uns)
+            {
+                base = wf_opt_make_prim(opt, WF_OPT_TY_SCHAR, 0u, 0u, 0u);
+            }
+            else if (sz == 3u)
+            {
+                base = wf_opt_make_prim(opt, uns ? WF_OPT_TY_ULLONG : WF_OPT_TY_LLONG, 0u, 0u, 0u);
+            }
+            else
+            {
+                base = wf_opt_type_from_wftype(eng, opt, wf_ty_unatomic(eng, t.word));
+            }
+        }
+        else
+        {
+            base = wf_opt_type_from_wftype(eng, opt, wf_ty_unatomic(eng, t.word));
+        }
+        base = wf_opt_add_quals(opt, base, leaf_q, 0u, 0u);
+        while (depth > 0u)
+        {
+            depth -= 1u;
+            base = counts[depth] != UINT32_MAX ? wf_opt_make_array(opt, base, counts[depth])
+                                               : wf_opt_make_ptr(opt, base, quals[depth], 0u, 0u);
+        }
+        result = base;
+    }
+    return result;
+}
+
 // Slow C17 specifier parser (attributes, typedef, _Atomic, enum/struct definitions, typeof, long/short combos).
 BUSTER_WF_COLD
 static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit)
@@ -3360,6 +3482,8 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
         }
         else if (k == WF_TOK_KW_TYPEOF)
         {
+            const uint32_t kw_pos = p;
+            const bool is_unqual = wf_tok_is_typeof_unqual(eng, datas[p]);
             res.seen = true;
             p += 1u;
             if (p < limit && kinds[p] == WF_TOK_LPAREN)
@@ -3369,6 +3493,16 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
                     opt->ident_meta[datas[p + 1u]].opt_ty != 0u)
                 {
                     explicit_base = opt->ident_meta[datas[p + 1u]].opt_ty;
+                    if (is_unqual)
+                    {
+                        explicit_base = wf_opt_strip_top_quals_cold(opt, explicit_base);
+                    }
+                }
+                else if (rp < limit && !wf_has_kind(kinds, p + 1u, rp, WF_TOK_LBRACE))
+                {
+                    uint32_t tp = kw_pos;
+                    const WfType named = wf_parse_typeof_cold(eng, &tp, limit);
+                    explicit_base = wf_opt_type_from_full_type_cold(eng, opt, named);
                 }
                 else
                 {

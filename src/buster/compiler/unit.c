@@ -1847,6 +1847,9 @@ static void wf_predef_snap_capture_cold(WfEngine* eng, uint64_t cfg_hash)
                 snap->date_ident_id = eng->date_ident_id;
                 snap->time_ident_id = eng->time_ident_id;
                 snap->base_file_ident_id = eng->base_file_ident_id;
+#if !BUSTER_WF_CXX
+                memcpy(snap->typeof_mac_ids, eng->typeof_mac_ids, sizeof(eng->typeof_mac_ids));
+#endif
                 snap->has_macros = eng->has_macros;
                 snap->has_defines = eng->has_defines;
 
@@ -2655,6 +2658,9 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->date_ident_id = snap->date_ident_id;
         eng->time_ident_id = snap->time_ident_id;
         eng->base_file_ident_id = snap->base_file_ident_id;
+#if !BUSTER_WF_CXX
+        memcpy(eng->typeof_mac_ids, snap->typeof_mac_ids, sizeof(eng->typeof_mac_ids));
+#endif
         eng->has_macros = snap->has_macros;
         eng->has_defines = snap->has_defines;
         eng->struct_count = 1u;
@@ -2673,6 +2679,9 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->snap_arenas_ptr = NULL;
         eng->snap_mac_hwm = 0u;
         eng->snap_id_hwm = 0u;
+#if !BUSTER_WF_CXX
+        memset(eng->typeof_mac_ids, 0, sizeof(eng->typeof_mac_ids));
+#endif
         eng->snap_mac_dirty = true;
         eng->snap_dirty_id_cnt = 0u;
         eng->snap_dirty_mid_cnt = 0u;
@@ -6256,6 +6265,9 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->decl_is_packed = eng->decl_is_packed;
     out->inl_has_nonstatic = eng->inl_has_nonstatic;
     out->inl_has_c99 = eng->inl_has_c99;
+#if !BUSTER_WF_CXX
+    memcpy(out->typeof_mac_ids, eng->typeof_mac_ids, sizeof(eng->typeof_mac_ids));
+#endif
     const uint32_t hcc = eng->hdr_cache_count;
     const WfHdrCacheEntry* const hc = eng->hdr_cache;
     for (uint32_t ci = 0u; ci < hcc; ci += 1u)
@@ -6348,6 +6360,9 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     eng->decl_is_packed = sc->decl_is_packed;
     eng->inl_has_nonstatic = sc->inl_has_nonstatic;
     eng->inl_has_c99 = sc->inl_has_c99;
+#if !BUSTER_WF_CXX
+    memcpy(eng->typeof_mac_ids, sc->typeof_mac_ids, sizeof(eng->typeof_mac_ids));
+#endif
     eng->in_tile_lazy = false;
     eng->has_in_tile_lazy = false;
     eng->multi_tile = false;

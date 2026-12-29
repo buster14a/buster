@@ -1787,6 +1787,10 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                 if (wf_b1d_parse_type_name(fc, kinds, datas, &tp, rp > 0u ? rp - 1u : rp, &wty, &oty))
                 {
                     wf_expect(fc->eng, tp + 1u == rp, tp);
+                    if (BUSTER_UNLIKELY(!is_alignof && wf_ty_is_vla(fc->eng, wty)))
+                    {
+                        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "sizeof a variable length array");
+                    }
                     sz = is_alignof ? wf_type_align(fc->eng, wty) : wf_type_byte_size(fc->eng, wty);
                     resolved = true;
                 }

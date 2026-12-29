@@ -2120,6 +2120,105 @@ static bool test_opt1_predef_reuse_same_ptr(void)
     return ok;
 }
 
+// Opt-1 file-scope metadata & cross-mode isolation for C23 typeof and typeof_unqual (#6765).
+static bool test_opt1_c23_typeof(void)
+{
+    bool ok = false;
+    static const char src_c23[] =
+        "const volatile int g_cv = 1;\n"
+        "_Atomic int g_at = 2;\n"
+        "const int * const g_cpc = 0;\n"
+        "const int g_ca[3] = { 1, 2, 3 };\n"
+        "const _Atomic int g_caa[3] = { 1, 2, 3 };\n"
+        "typeof_unqual(g_cv) u_cv = 3;\n"
+        "typeof_unqual(g_at) u_at = 4;\n"
+        "typeof_unqual(g_cpc) u_cpc = 0;\n"
+        "typeof_unqual(g_ca) u_ca = { 1, 2, 3 };\n"
+        "typeof_unqual(g_caa) u_caa = { 1, 2, 3 };\n"
+        "typeof(g_cv + 1L) u_wide = 5L;\n"
+        "typeof_unqual(const volatile long) u_cvl = 6L;\n"
+        "int f(void)\n"
+        "{\n"
+        "    const int seed = 4;\n"
+        "    typeof_unqual(seed) value = seed;\n"
+        "    typeof(seed + 1L) wide = 5L;\n"
+        "    value = 9;\n"
+        "    return value == 9 && sizeof(wide) == sizeof(long);\n"
+        "}\n";
+    wf_engine_destroy(&t_eng);
+    memset(&t_eng, 0, sizeof(t_eng));
+    memset(&t_opt, 0, sizeof(t_opt));
+    WfOptCfg cfg = wf_opt_test_default_cfg();
+    if (wf_engine_init_ex(&t_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH) &&
+        wf_opt_init_cold(&t_eng, &t_opt, &cfg))
+    {
+        t_eng.pp_c_std = WF_C_STD_23;
+        t_eng.pp_strict_ansi = true;
+        if (wf_load_source_buf_into_slab(&t_eng, "opt_typeof_c23.c", (const uint8_t*)src_c23, (uint64_t)(sizeof(src_c23) - 1u)) &&
+            wf_compile_memory(&t_eng, false))
+        {
+            const uint32_t id_cv = wf_opt_test_find_ident(&t_eng, "u_cv");
+            const uint32_t id_at = wf_opt_test_find_ident(&t_eng, "u_at");
+            const uint32_t id_cpc = wf_opt_test_find_ident(&t_eng, "u_cpc");
+            const uint32_t id_ca = wf_opt_test_find_ident(&t_eng, "u_ca");
+            const uint32_t id_caa = wf_opt_test_find_ident(&t_eng, "u_caa");
+            const uint32_t id_wide = wf_opt_test_find_ident(&t_eng, "u_wide");
+            const uint32_t id_cvl = wf_opt_test_find_ident(&t_eng, "u_cvl");
+            const WfOptTypeId t_cv = id_cv != 0u ? t_opt.ident_meta[id_cv].opt_ty : 0u;
+            const WfOptTypeId t_at = id_at != 0u ? t_opt.ident_meta[id_at].opt_ty : 0u;
+            const WfOptTypeId t_cpc = id_cpc != 0u ? t_opt.ident_meta[id_cpc].opt_ty : 0u;
+            const WfOptTypeId t_ca = id_ca != 0u ? t_opt.ident_meta[id_ca].opt_ty : 0u;
+            const WfOptTypeId t_caa = id_caa != 0u ? t_opt.ident_meta[id_caa].opt_ty : 0u;
+            const WfOptTypeId t_wide = id_wide != 0u ? t_opt.ident_meta[id_wide].opt_ty : 0u;
+            const WfOptTypeId t_cvl = id_cvl != 0u ? t_opt.ident_meta[id_cvl].opt_ty : 0u;
+            const bool cv_ok = t_cv != 0u && t_opt.types[t_cv].kind == WF_OPT_TY_INT && t_opt.types[t_cv].quals == 0u;
+            const bool at_ok = t_at != 0u && t_opt.types[t_at].kind == WF_OPT_TY_INT && t_opt.types[t_at].quals == 0u;
+            const bool cpc_ok = t_cpc != 0u && t_opt.types[t_cpc].kind == WF_OPT_TY_POINTER && t_opt.types[t_cpc].quals == 0u &&
+                                t_opt.types[t_cpc].target != 0u &&
+                                (t_opt.types[t_opt.types[t_cpc].target].quals & BUSTER_WF_OPT_Q_CONST) != 0u;
+            const bool ca_ok = t_ca != 0u && t_opt.types[t_ca].kind == WF_OPT_TY_ARRAY && t_opt.types[t_ca].aux == 3u &&
+                               t_opt.types[t_ca].target != 0u && t_opt.types[t_opt.types[t_ca].target].quals == 0u;
+            const bool caa_ok = t_caa != 0u && t_opt.types[t_caa].kind == WF_OPT_TY_ARRAY && t_opt.types[t_caa].aux == 3u &&
+                                t_opt.types[t_caa].target != 0u &&
+                                t_opt.types[t_opt.types[t_caa].target].quals == BUSTER_WF_OPT_Q_ATOMIC;
+            const bool wide_ok = t_wide != 0u && t_opt.types[t_wide].kind == WF_OPT_TY_LONG;
+            const bool cvl_ok = t_cvl != 0u && t_opt.types[t_cvl].kind == WF_OPT_TY_LONG && t_opt.types[t_cvl].quals == 0u;
+            ok = cv_ok && at_ok && cpc_ok && ca_ok && caa_ok && wide_ok && cvl_ok && t_opt.store.fn_count == 1u;
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL [opt1_c23_typeof]: cv=%d at=%d cpc=%d ca=%d caa=%d wide=%d cvl=%d fns=%u\n",
+                        (int)cv_ok, (int)at_ok, (int)cpc_ok, (int)ca_ok, (int)caa_ok, (int)wide_ok, (int)cvl_ok,
+                        t_opt.store.fn_count);
+            }
+            else
+            {
+                // Verify mode switch back to strict ISO C17 keeps typeof and typeof_unqual ordinary identifiers.
+                static const char src_c17[] = "int g(void) { int typeof = 3; int typeof_unqual = 4; return typeof + typeof_unqual; }\n";
+                wf_engine_reset_warm(&t_eng);
+                t_eng.pp_c_std = WF_C_STD_17;
+                t_eng.pp_strict_ansi = true;
+                if (!wf_load_source_buf_into_slab(&t_eng, "opt_typeof_c17.c", (const uint8_t*)src_c17, (uint64_t)(sizeof(src_c17) - 1u)) ||
+                    !wf_compile_memory(&t_eng, false) || t_opt.store.fn_count != 1u)
+                {
+                    fprintf(stderr, "FAIL [opt1_c23_typeof]: strict C17 fallback failed (%s)\n",
+                            t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+                    ok = false;
+                }
+            }
+        }
+        else
+        {
+            fprintf(stderr, "FAIL [opt1_c23_typeof]: compile failed (%s)\n",
+                    t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+        }
+    }
+    if (ok)
+    {
+        printf("  [opt1_c23_typeof] PASS (file-scope typeof/typeof_unqual opt_ty & C23/C17 isolation)\n");
+    }
+    return ok;
+}
+
 static bool wf_opt1_test_run(void)
 {
     printf("=== Wavefront Opt-1 (#5522) Unit & Negative Tests ===\n");
@@ -2139,10 +2238,11 @@ static bool wf_opt1_test_run(void)
     ok = test_opt1_prologue_check() && ok;
     ok = test_opt1_c_std_isolation() && ok;
     ok = test_opt1_predef_reuse_same_ptr() && ok;
+    ok = test_opt1_c23_typeof() && ok;
     wf_engine_destroy(&t_eng);
     if (ok)
     {
-        printf("=== Wavefront Opt-1 (#5522): ALL 15 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront Opt-1 (#5522): ALL 16 TEST GROUPS PASS ===\n");
     }
     else
     {

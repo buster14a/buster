@@ -235,7 +235,8 @@ static inline uint8_t wf_kw_kind_for_id(uint32_t id)
     return result;
 }
 
-// `asm` and `typeof` are GNU's alternate spellings only in GNU modes; strict ISO C17 keeps them ordinary identifiers.
+// `asm` is GNU's alternate spelling only in GNU modes; `typeof` is recognized in GNU modes and C23 (#6765),
+// `typeof_unqual` in C23 modes, and `__typeof`/`__typeof__`/`__typeof_unqual`/`__typeof_unqual__` in every mode.
 // The two IEEE binary128 spellings are reserved GCC/Clang type names, GNU's __complex__/__complex are alternate
 // spellings of `_Complex` in every mode, and GNU's __real__/__imag__ (or the short __real/__imag spellings) are
 // operator keywords in every mode; giving them a keyword token kind lets every type parser diagnose the former
@@ -275,15 +276,27 @@ static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
             {
                 result = WF_TOK_KW_IMAG;
             }
-            else if (len == 6u && memcmp(name, "typeof", 6u) == 0 && !eng->pp_strict_ansi)
+            else if (len == 6u && (!eng->pp_strict_ansi || wf_c23_typeof_enabled(eng)) && memcmp(name, "typeof", 6u) == 0)
             {
                 result = WF_TOK_KW_TYPEOF;
             }
         }
+        else if (len == 13u && wf_c23_typeof_enabled(eng) && memcmp(wf_ident_ptr(eng, id), "typeof_unqual", 13u) == 0)
+        {
+            result = WF_TOK_KW_TYPEOF;
+        }
+        else if (len == 15u && memcmp(wf_ident_ptr(eng, id), "__typeof_unqual", 15u) == 0)
+        {
+            result = WF_TOK_KW_TYPEOF;
+        }
         else if (len == 17u || len == 18u)
         {
             const uint8_t* const name = wf_ident_ptr(eng, id);
-            if (memcmp(name, "__builtin_signbit", 17u) == 0)
+            if (len == 17u && memcmp(name, "__typeof_unqual__", 17u) == 0)
+            {
+                result = WF_TOK_KW_TYPEOF;
+            }
+            else if (memcmp(name, "__builtin_signbit", 17u) == 0)
             {
                 if (len == 17u)
                 {
@@ -2372,7 +2385,7 @@ static inline __attribute__((always_inline)) uint32_t wf_define_intern_impl(
                 eng->ident_count = new_id;
                 eng->ident_str_len[new_id] = (uint16_t)nlen;
                 WfT1Entry* const dst = &setp->w[ins_w];
-                const uint64_t tk = tag_now ? (uint64_t)WF_TOK_MACRO_IDENT : (uint64_t)WF_TOK_IDENT;
+                const uint64_t tk = tag_now ? (uint64_t)WF_TOK_MACRO_IDENT : (uint64_t)wf_kw_kind_for_eng(eng, new_id);
                 const uint64_t dk = (uint64_t)new_id | (tk << 32) | ((uint64_t)nlen << 40) | gen_hi;
                 _mm256_store_si256((__m256i*)dst, _mm256_insert_epi64(vk, (long long)dk, 3));
                 eng->t1_used += 1u;
@@ -2532,6 +2545,12 @@ static inline __attribute__((always_inline)) void wf_def_commit_macro(
         eng->is_macro_bits[id >> 6] |= id_bit;
         eng->is_defined_bits[id >> 6] |= id_bit;
         eng->defined_bloom[wf_bloom_word(hash)] |= wf_bloom_mask(hash);
+#if !BUSTER_WF_CXX
+        if (BUSTER_UNLIKELY(id > BUSTER_WF_KW_COUNT && wf_kw_kind_for_eng(eng, id) == WF_TOK_KW_TYPEOF))
+        {
+            wf_note_typeof_mac_id_cold(eng, id);
+        }
+#endif
     }
 }
 

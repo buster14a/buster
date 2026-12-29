@@ -139,8 +139,7 @@ where it is called, and one count of arguments.
 - **Refused:** too many or too few arguments, an operand that can't convert, a vector of another size, two different vectors in a
   shuffle, and a lane that neither has. A pointer for an integer parameter is accepted, as in any call.
 
-**`typeof`** is `__typeof__` in the GNU modes, which are the default, and an ordinary identifier with `-std=c17`, as `asm` is
-(`wf_kw_kind_for_eng`).
+**`typeof` and `typeof_unqual`** (#6765): `typeof` is recognized in all GNU modes (the default) and ISO C23/GNU23, while staying an ordinary identifier in strict ISO modes prior to C23; `typeof_unqual` is recognized in ISO C23 and GNU23 and stays an ordinary identifier in all earlier ISO and GNU modes; the reserved spellings `__typeof`, `__typeof__`, `__typeof_unqual` and `__typeof_unqual__` are recognized in every mode (`wf_kw_kind_for_eng`). Both honor expression and type-name operands (`wf_parse_typeof_cold`), refuse bit-fields and invalid specifier combinations, and preserve non-evaluation for non-VM operands and unevaluated VM contexts. `typeof_unqual` strips top-level `const`/`volatile`/`restrict` (recursively from array element types) and top-level `_Atomic` on non-array types while retaining nested qualifiers and alignment attributes (`wf_type_unqual_cold`, matching Clang 23). Evaluated variably modified expression operands with side effects remain refused by name pending #6227.
 
 ## GNU `__auto_type` (#5576)
 

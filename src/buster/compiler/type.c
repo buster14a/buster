@@ -450,6 +450,45 @@ static WfType wf_type_plain(WfEngine* eng, WfType t)
     return result;
 }
 
+BUSTER_WF_PRESERVE_COLD static WfType wf_type_aligned_to(WfEngine* eng, WfType t, uint32_t align, uint32_t word);
+
+// The unqualified, non-atomic version of t for C23 typeof_unqual (6.7.2.5p4): strips top-level const,
+// volatile, restrict (recursively from array element types per 6.7.3p10) and, for non-array types,
+// top-level _Atomic. Nested qualifiers (pointee qualifiers, element _Atomic, member qualifiers) and
+// typedef alignment attributes are preserved (matching Clang 23).
+BUSTER_WF_PRESERVE_COLD
+static WfType wf_type_unqual_cold(WfEngine* eng, WfType t)
+{
+    WfType result = wf_type_plain(eng, t);
+    if (!wf_type_is_array(result))
+    {
+        const bool aligned = wf_type_kind(eng, result) == WF_ROW_ALIGNED;
+        const uint32_t align = aligned ? wf_type_row_of(eng, result.code)->number : 0u;
+        const WfType base = aligned ? wf_type_row_part(eng, wf_type_row_of(eng, result.code)) : result;
+        WfType unatomic = base;
+        bool stripped_atomic = false;
+        if (wf_type_kind(eng, base) == WF_ROW_ATOMIC)
+        {
+            unatomic = wf_type_row_part(eng, wf_type_row_of(eng, base.code));
+            stripped_atomic = true;
+        }
+        else
+        {
+            const uint32_t uword = wf_ty_unatomic(eng, base.word);
+            if (uword != base.word)
+            {
+                unatomic = wf_type_make(uword, base.code);
+                stripped_atomic = true;
+            }
+        }
+        if (stripped_atomic)
+        {
+            result = aligned ? wf_type_aligned_to(eng, unatomic, align, unatomic.word) : unatomic;
+        }
+    }
+    return result;
+}
+
 // The plain type of a variant, and its unqualified one: what tells whether two types are the same.
 static WfType wf_type_canonical(WfEngine* eng, WfType t)
 {

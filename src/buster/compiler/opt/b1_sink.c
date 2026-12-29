@@ -1824,6 +1824,10 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
         if (wf_b1d_parse_type_name(fc, kinds, datas, &q, limit, &tw, &to) &&
             q < limit && kinds[q] == WF_TOK_RPAREN)
         {
+            if (BUSTER_UNLIKELY(wf_ty_varies_cold(eng, tw, false)))
+            {
+                wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a variably modified cast or compound literal");
+            }
             q += 1u;
             if (q < limit && kinds[q] == WF_TOK_LBRACE)
             {
@@ -6098,6 +6102,10 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
             break;
         }
         uint32_t v_wty = d.wf_ty;
+        if (BUSTER_UNLIKELY(!d.is_vla && wf_ty_varies_cold(eng, v_wty, false)))
+        {
+            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a variably modified declaration");
+        }
         if (BUSTER_UNLIKELY(d.name_id == 0u))
         {
             wf_b1_invalid(eng, "a declarator without a name");

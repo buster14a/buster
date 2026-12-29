@@ -1087,6 +1087,12 @@ static inline __attribute__((always_inline)) void wf_pp_install_macro_hashed(
             eng->is_macro_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
             eng->is_defined_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
             eng->defined_bloom[wf_bloom_word(hash)] |= wf_bloom_mask(hash);
+#if !BUSTER_WF_CXX
+            if (BUSTER_UNLIKELY(id > BUSTER_WF_KW_COUNT && wf_kw_kind_for_eng(eng, id) == WF_TOK_KW_TYPEOF))
+            {
+                wf_note_typeof_mac_id_cold(eng, id);
+            }
+#endif
             eng->has_macros = true;
             eng->has_defines = true;
             const bool has_line = ((mm.flags & BUSTER_WF_MAC_HAS_LINE) != 0u) ||
@@ -4722,6 +4728,12 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
         eng->is_macro_bits[id >> 6] |= id_bit;
         eng->is_defined_bits[id >> 6] |= id_bit;
         eng->defined_bloom[wf_bloom_word(h)] |= wf_bloom_mask(h);
+#if !BUSTER_WF_CXX
+        if (BUSTER_UNLIKELY(id > BUSTER_WF_KW_COUNT && wf_kw_kind_for_eng(eng, id) == WF_TOK_KW_TYPEOF))
+        {
+            wf_note_typeof_mac_id_cold(eng, id);
+        }
+#endif
         has_def = true;
         any_def = true;
         if (BUSTER_UNLIKELY(!fast_id || me->batch_id == 0u))
@@ -7704,7 +7716,8 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
 #else
                 const uint64_t kw1_mask = (UINT64_C(1) << (BUSTER_WF_KW_COUNT - 63u)) - 1u;
                 const bool kw_mac = (((mac_bits[0] & ~UINT64_C(1)) | (mac_bits[1] & kw1_mask)) != 0u) ||
-                                    (((mac_bits[BUSTER_WF_ASM_KW_ID >> 6] >> (BUSTER_WF_ASM_KW_ID & 63u)) & 1u) != 0u);
+                                    (((mac_bits[BUSTER_WF_ASM_KW_ID >> 6] >> (BUSTER_WF_ASM_KW_ID & 63u)) & 1u) != 0u) ||
+                                    wf_pp_typeof_kw_is_macro(eng, mac_bits);
 #endif
                 const uint32_t inv_soff = fr->inv_src_off;
                 const uint32_t body_i_start = fr->cur_body_i;
@@ -25732,7 +25745,8 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
 #else
         const uint64_t kw1_mask = (UINT64_C(1) << (BUSTER_WF_KW_COUNT - 63u)) - 1u;
         const bool kw_mac = (((eng->is_macro_bits[0] & ~UINT64_C(1)) | (eng->is_macro_bits[1] & kw1_mask)) != 0u) ||
-                            (((eng->is_macro_bits[BUSTER_WF_ASM_KW_ID >> 6] >> (BUSTER_WF_ASM_KW_ID & 63u)) & 1u) != 0u);
+                            (((eng->is_macro_bits[BUSTER_WF_ASM_KW_ID >> 6] >> (BUSTER_WF_ASM_KW_ID & 63u)) & 1u) != 0u) ||
+                            wf_pp_typeof_kw_is_macro(eng, eng->is_macro_bits);
 #endif
         WfSoaCtx ctx;
         ctx.eng = eng;

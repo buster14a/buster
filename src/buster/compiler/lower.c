@@ -6465,6 +6465,7 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
 
     bool seen = false, is_unsigned = false, is_void = false, is_bool = false, is_float = false, is_double = false, is_i128 = false, have_base = false;
     bool is_explicit_signed = false;
+    bool saw_typeof = false;
     uint32_t quals = 0u; // wf_type_qualify's
     uint32_t long_count = 0u;
     uint32_t bases = 0u; // `void`, `char`, `int`, a tag, ...: a type has one at most
@@ -6640,6 +6641,7 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
         {
             bases += 1u;
             seen = true;
+            saw_typeof = true;
             const WfType named = wf_parse_typeof_cold(eng, &p, limit);
             ty = named.word;
             code = named.code;
@@ -6692,6 +6694,10 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
         }
     }
     wf_expect(eng, bases <= 1u, p);
+    if (BUSTER_UNLIKELY(saw_typeof && (is_unsigned || is_explicit_signed || is_complex || long_count != 0u || size_log2 != 2u)))
+    {
+        wf_fail_cold(eng, "cannot combine 'typeof' with another type specifier");
+    }
 
     if (seen)
     {
@@ -7063,6 +7069,7 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
         bool seen = false, is_unsigned = false, is_explicit_signed = false, is_static = false, is_extern = false, is_typedef = false;
         bool is_void = false, is_bool = false, is_float = false, is_double = false, is_i128 = false, have_base = false, is_complex = false;
         bool saw_auto = false;
+        bool saw_typeof = false;
         uint32_t quals = 0u; // wf_type_qualify's
         uint32_t long_count = 0u, size_log2 = 2u, ty = wf_ty_scalar(2u, false);
         uint32_t bases = 0u; // `void`, `char`, `int`, a tag, ...: a type has one at most
@@ -7256,6 +7263,7 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                 {
                     bases += 1u;
                     seen = true;
+                    saw_typeof = true;
                     const WfType named = wf_parse_typeof_cold(eng, &p, limit);
                     ty = named.word;
                     code = named.code;
@@ -7308,6 +7316,10 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
             break;
         }
         wf_expect(eng, bases <= 1u, p);
+        if (BUSTER_UNLIKELY(saw_typeof && (is_unsigned || is_explicit_signed || is_complex || long_count != 0u || size_log2 != 2u)))
+        {
+            wf_fail_cold(eng, "cannot combine 'typeof' with another type specifier");
+        }
 
         if (BUSTER_UNLIKELY(saw_auto && out_static != NULL && wf_c_std_effective(eng->pp_c_std) >= WF_C_STD_23))
         {
@@ -9788,7 +9800,7 @@ static WfVal wf_emit_vla_sizeof_cold(WfEngine* eng, uint32_t p, uint32_t end, ui
     uint32_t name_ty = 0u;
     const bool type_name = kinds[s] == WF_TOK_LPAREN && wf_can_start_type(eng, kinds[s + 1u], eng->tile->data[s + 1u]) &&
                            wf_parse_type_name_cold(eng, s + 1u, end, &name_ty) == end;
-    if (type_name && wf_ty_varies_cold(eng, ty, true))
+    if (type_name && (wf_ty_varies_cold(eng, ty, true) || wf_tokens_have_effect_cold(kinds, s, end)))
     {
         const uint32_t saved_live = eng->vm_live;
         eng->vm_live = live;

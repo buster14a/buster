@@ -1399,6 +1399,388 @@ static void wf_dr_long_definitions(WfFx* fx)
     free(text);
 }
 
+// C23 typeof and typeof_unqual conformance, GNU spellings, mode isolation, qualifiers, atomics,
+// bit-fields, non-evaluation, variably modified types and diagnostics (#6765).
+static void wf_dr_c23_typeof_both(WfFx* fx, const char* opt_driver, const char* arguments, const char* expected, bool strict_opt)
+{
+    char opt_arguments[384];
+    wf_dr_same_value(fx, arguments, expected);
+    const char* const want = expected != NULL ? expected : wf_dr_value(fx, fx->cc, arguments);
+    snprintf(opt_arguments, sizeof(opt_arguments), "%s %s",
+             strict_opt ? "-O2 --opt-strict --opt-verify" : "-O2", arguments);
+    const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+    if (strcmp(want, got) != 0)
+    {
+        wf_fx_fail(fx, "buster-opt %s: value %s, want %s", opt_arguments, got, want);
+    }
+}
+
+static void wf_dr_c23_typeof(WfFx* fx)
+{
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    wf_dr_mkdir(fx, "c23_typeof");
+    wf_dr_mkdir(fx, "c23_typeof/out");
+    static const WfDrFile files[] = {
+        { "c23_typeof/rep.c",
+          "int get(void)\n"
+          "{\n"
+          "    const int seed = 4;\n"
+          "    typeof_unqual(seed) value = seed;\n"
+          "    typeof(seed + 1L) wide = 5L;\n"
+          "    value = 9;\n"
+          "    return value == 9 && sizeof(wide) == sizeof(long);\n"
+          "}\n" },
+        { "c23_typeof/quals.c",
+          "struct S { int x; const int y; };\n"
+          "enum E { E0 = 1, E1 = 2 };\n"
+          "static int fn_add(int a) { return a + 10; }\n"
+          "const int g_seed = 4;\n"
+          "typeof(g_seed) g_const = 4;\n"
+          "typeof_unqual(g_seed) g_mut = 4;\n"
+          "typeof(g_seed + 1L) g_wide = 5L;\n"
+          "extern const int g_inc[];\n"
+          "typeof_unqual(g_inc) g_mut_arr = { 1, 2 };\n"
+          "const int g_inc[2] = { 3, 4 };\n"
+          "struct Bf { const unsigned u : 5; int s : 3; };\n"
+          "typedef int A3[3];\n"
+          "typedef int __attribute__((aligned(16))) A16;\n"
+          "int get(void)\n"
+          "{\n"
+          "    const int c = 1;\n"
+          "    volatile int v = 2;\n"
+          "    const volatile long cvl = 3L;\n"
+          "    _Atomic int a = 4;\n"
+          "    const _Atomic int ca = 5;\n"
+          "    const int *p1 = &c;\n"
+          "    int x = 6;\n"
+          "    int * const p2 = &x;\n"
+          "    const int * const p3 = &c;\n"
+          "    int * restrict p4 = &x;\n"
+          "    const int * restrict p5 = &c;\n"
+          "    _Atomic(int *) ap1 = &x;\n"
+          "    _Atomic(const int *) const ap2 = &c;\n"
+          "    _Atomic int * const ap3 = &a;\n"
+          "    const int a1[3] = { 1, 2, 3 };\n"
+          "    const int a2[2][3] = { { 1, 2, 3 }, { 4, 5, 6 } };\n"
+          "    const int * const a3[3] = { &c, &c, &c };\n"
+          "    const _Atomic int aa[3] = { 1, 2, 3 };\n"
+          "    const int (* const pa)[3] = &a1;\n"
+          "    const A3 ta = { 7, 8, 9 };\n"
+          "    const struct S cs = { 1, 2 };\n"
+          "    const enum E ce = E1;\n"
+          "    const A16 a16 = 11;\n"
+          "    register int regv = 12;\n"
+          "    struct Bf bf = { 3u, -2 };\n"
+          "    typeof_unqual(c) u_c = 10; u_c = 20;\n"
+          "    typeof_unqual(v) u_v = 11; u_v = 21;\n"
+          "    typeof_unqual(a) u_a = 12; u_a = 22;\n"
+          "    typeof_unqual(ca) u_ca = 13; u_ca = 23;\n"
+          "    typeof_unqual(a1) u_a1 = { 1, 2, 3 }; u_a1[0] = 30;\n"
+          "    typeof_unqual(a2) u_a2 = { { 1, 2, 3 }, { 4, 5, 6 } }; u_a2[1][2] = 31;\n"
+          "    typeof_unqual(cs) u_cs = { 1, 2 }; u_cs.x = 32;\n"
+          "    typeof(regv) from_reg = regv; int *preg = &from_reg;\n"
+          "    typeof(fn_add) *pf1 = fn_add;\n"
+          "    typeof_unqual(fn_add) *pf2 = fn_add;\n"
+          "    typeof_unqual(int(int)) *pf3 = fn_add;\n"
+          "    typeof(1, c) comma_v = 1; comma_v = 2;\n"
+          "    typeof((0, bf.u)) bf_comma = 2u;\n"
+          "    typeof(bf.s + 0) bf_prom = -1;\n"
+          "    typeof(bf.s = 1) bf_asgn = 3;\n"
+          "    const typeof_unqual(c) re_const = 4;\n"
+          "    _Atomic typeof_unqual(c) re_atom = 5;\n"
+          "    typeof_unqual(typeof(const int * const)) nested_p = &c;\n"
+          "    nested_p = &g_const;\n"
+          "    g_mut = 9;\n"
+          "    g_mut_arr[0] = 8;\n"
+          "    int sum = 0;\n"
+          "    sum += _Generic((typeof(c)*)0, const int*: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(c)*)0, int*: 1, default: 0);\n"
+          "    sum += _Generic((typeof(v)*)0, volatile int*: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(v)*)0, int*: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(cvl)*)0, long*: 1, default: 0);\n"
+          "    sum += _Generic((typeof(a)*)0, _Atomic int*: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(a)*)0, int*: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(ca)*)0, int*: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(p1)*)0, const int**: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(p2)*)0, int**: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(p3)*)0, const int**: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(p4)*)0, int**: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(p5)*)0, const int**: 1, default: 0);\n"
+          "    sum += _Generic((typeof(p2)*)0, int* const*: 1, default: 0);\n"
+          "    sum += _Generic((typeof(p4)*)0, int* restrict*: 1, default: 0);\n"
+          "    sum += _Generic((typeof(ap1)*)0, _Atomic(int*)*: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(ap1)*)0, int**: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(ap2)*)0, const int**: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(ap3)*)0, _Atomic int**: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(a1)*)0, int(*)[3]: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(a2)*)0, int(*)[2][3]: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(a3)*)0, const int*(*)[3]: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(aa)*)0, _Atomic int(*)[3]: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(pa)*)0, const int(**)[3]: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(ta)*)0, int(*)[3]: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(cs)*)0, struct S*: 1, default: 0);\n"
+          "    sum += _Generic((typeof(ce)*)0, const enum E*: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(ce)*)0, enum E*: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(const void)*)0, void*: 1, default: 0);\n"
+          "    sum += _Generic((typeof(\"abc\")*)0, char(*)[4]: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(\"abc\")*)0, char(*)[4]: 1, default: 0);\n"
+          "    sum += _Generic((typeof((const int){1})*)0, const int*: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual((const int){1})*)0, int*: 1, default: 0);\n"
+          "    sum += _Generic((typeof(comma_v)*)0, int*: 1, default: 0);\n"
+          "    sum += _Generic((typeof(re_const)*)0, const int*: 1, default: 0);\n"
+          "    sum += _Generic((typeof(re_atom)*)0, _Atomic int*: 1, default: 0);\n"
+          "    sum += _Generic((typeof(nested_p)*)0, const int**: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(const signed char)*)0, signed char*: 1, default: 0);\n"
+          "    sum += _Generic((typeof_unqual(const long long)*)0, long long*: 1, default: 0);\n"
+          "    sum += (_Alignof(typeof(a16)) == 16 && _Alignof(typeof_unqual(a16)) == 16);\n"
+          "    sum += (sizeof(g_wide) == sizeof(long) && g_mut == 9 && g_mut_arr[0] == 8);\n"
+          "    int ov = 0;\n"
+          "    sum += (!__builtin_add_overflow(u_c, u_a, &ov) && ov == 42);\n"
+          "    sum += (!__builtin_add_overflow(1, 2, &u_v) && u_v == 3);\n"
+          "    sum += (u_ca == 23 && u_a1[0] == 30 && u_a2[1][2] == 31 && u_cs.x == 32);\n"
+          "    sum += (*preg == 12 && pf1(1) + pf2(2) + pf3(3) == 36);\n"
+          "    sum += (bf_comma == 2u && bf_prom == -1 && bf_asgn == 3 && *nested_p == 4);\n"
+          "    return sum;\n"
+          "}\n" },
+        { "c23_typeof/atomic_rec.c",
+          "struct S3 { char a; char b; char c; };\n"
+          "int get(void)\n"
+          "{\n"
+          "    _Atomic struct S3 as;\n"
+          "    typeof_unqual(as) us = { 1, 2, 3 };\n"
+          "    typeof_unqual(const _Atomic struct S3) us2 = { 4, 5, 6 };\n"
+          "    int ok = _Generic((typeof_unqual(as)*)0, struct S3*: 1, default: 0);\n"
+          "    ok += _Generic((typeof(as)*)0, _Atomic struct S3*: 1, default: 0);\n"
+          "    ok += (sizeof(typeof_unqual(as)) == sizeof(struct S3));\n"
+          "    ok += (sizeof(typeof(as)) == sizeof(_Atomic struct S3));\n"
+          "    ok += (us.a + us.b + us.c + us2.a + us2.b + us2.c == 21);\n"
+          "    return ok;\n"
+          "}\n" },
+        { "c23_typeof/non_eval_vm.c",
+          "static int g_calls = 0;\n"
+          "static int bump(void) { g_calls += 1; return 0; }\n"
+          "static int sz(void) { g_calls += 1; return 3; }\n"
+          "static int helper_vm(int n)\n"
+          "{\n"
+          "    int a[2][n];\n"
+          "    const int ca[n];\n"
+          "    int score = 0;\n"
+          "    g_calls = 0;\n"
+          "    typeof(bump()) nv1 = 1;\n"
+          "    typeof_unqual(bump()) nv2 = 2;\n"
+          "    score += (g_calls == 0 && nv1 + nv2 == 3);\n"
+          "    g_calls = 0;\n"
+          "    unsigned long s1 = sizeof(typeof(a[bump()]) *);\n"
+          "    unsigned long s2 = sizeof(typeof_unqual(a[bump()]) *);\n"
+          "    unsigned long s3 = sizeof(typeof(int[sz()]) *);\n"
+          "    unsigned long a1 = _Alignof(typeof(a[bump()]) *);\n"
+          "    unsigned long a2 = _Alignof(typeof(a[bump()]));\n"
+          "    void proto_fn(typeof(a[bump()]) *);\n"
+          "    score += (g_calls == 0 && s1 == sizeof(void*) && s2 == sizeof(void*) && s3 == sizeof(void*) && a1 == _Alignof(void*) && a2 == _Alignof(int));\n"
+          "    g_calls = 0;\n"
+          "    typeof(int[sz()]) *q = 0;\n"
+          "    score += (g_calls == 1 && sizeof(*q) == 3u * sizeof(int));\n"
+          "    g_calls = 0;\n"
+          "    unsigned long s4 = sizeof(typeof(int[sz()]));\n"
+          "    score += (g_calls == 1 && s4 == 3u * sizeof(int));\n"
+          "    typeof(a[0]) b;\n"
+          "    b[0] = 7;\n"
+          "    typeof_unqual(ca) uca;\n"
+          "    uca[0] = 11;\n"
+          "    score += (sizeof(b) == (unsigned long)n * sizeof(int) && sizeof(uca) == (unsigned long)n * sizeof(int) && b[0] + uca[0] == 18);\n"
+          "    return score;\n"
+          "}\n"
+          "int get(void) { return helper_vm(4); }\n" },
+        { "c23_typeof/pp_and_macros.c",
+          "#if typeof\n"
+          "#error typeof nonzero in #if\n"
+          "#endif\n"
+          "#if typeof_unqual\n"
+          "#error typeof_unqual nonzero in #if\n"
+          "#endif\n"
+          "#if defined(typeof) || defined(typeof_unqual)\n"
+          "#error typeof predefined\n"
+          "#endif\n"
+          "#if (typeof + 1) != 1 || (typeof_unqual + 1) != 1\n"
+          "#error typeof arithmetic in #if\n"
+          "#endif\n"
+          "#define STR1(x) #x\n"
+          "#define STR(x) STR1(x)\n"
+          "#define PASTE(a, b) a##b\n"
+          "#define WRAP_U(x) typeof_unqual(x)\n"
+          "#define WRAP_T(x) typeof(x)\n"
+          "int get(void)\n"
+          "{\n"
+          "    const int seed = 5;\n"
+          "    const char *s1 = STR(typeof);\n"
+          "    const char *s2 = STR(typeof_unqual);\n"
+          "    PASTE(typeof, _unqual)(seed) pasted = 6;\n"
+          "    pasted = 7;\n"
+          "    int ok = (s1[0] == 't' && s1[5] == 'f' && s1[6] == 0);\n"
+          "    ok += (s2[0] == 't' && s2[6] == '_' && s2[12] == 'l' && s2[13] == 0);\n"
+          "    ok += _Generic((typeof(pasted)*)0, int*: 1, default: 0);\n"
+          "#define typeof_unqual(x) long\n"
+          "    WRAP_U(seed) m1 = 1L;\n"
+          "    ok += (sizeof(m1) == sizeof(long));\n"
+          "#undef typeof_unqual\n"
+          "    WRAP_U(seed) m2 = 2;\n"
+          "    m2 = 3;\n"
+          "    ok += _Generic((typeof(m2)*)0, int*: 1, default: 0);\n"
+          "#define typeof(x) long\n"
+          "    WRAP_T(seed) m3 = 4L;\n"
+          "    ok += (sizeof(m3) == sizeof(long));\n"
+          "#undef typeof\n"
+          "    WRAP_T(seed) m4 = 5;\n"
+          "    ok += _Generic((typeof(m4)*)0, const int*: 1, default: 0);\n"
+          "    return ok;\n"
+          "}\n" },
+        { "c23_typeof/gnu_reserved.c",
+          "int get(void)\n"
+          "{\n"
+          "    const int c = 3;\n"
+          "    __typeof(c + 1L) w1 = 4L;\n"
+          "    __typeof__(c + 1L) w2 = 5L;\n"
+          "    __typeof_unqual(c) u1 = 6;\n"
+          "    __typeof_unqual__(c) u2 = 7;\n"
+          "    u1 = 8;\n"
+          "    u2 = 9;\n"
+          "    return (int)(sizeof(w1) + sizeof(w2) + (unsigned long)(u1 + u2));\n"
+          "}\n" },
+        { "c23_typeof/ident_iso_pre.c",
+          "int get(void)\n"
+          "{\n"
+          "    int typeof = 3;\n"
+          "    int typeof_unqual = 4;\n"
+          "    return typeof + typeof_unqual;\n"
+          "}\n" },
+        { "c23_typeof/ident_gnu_pre.c",
+          "int get(void)\n"
+          "{\n"
+          "    typeof(1) typeof_unqual = 11;\n"
+          "    return typeof_unqual;\n"
+          "}\n" },
+        { "c23_typeof/bad_ident_typeof.c", "int f(void) { int typeof = 1; return typeof; }\n" },
+        { "c23_typeof/bad_ident_unqual.c", "int f(void) { int typeof_unqual = 1; return typeof_unqual; }\n" },
+        { "c23_typeof/bad_unqual_pre.c", "int f(void) { typeof_unqual(1) x = 1; return x; }\n" },
+        { "c23_typeof/bad_typeof_pre.c", "int f(void) { typeof(1) x = 1; return x; }\n" },
+        { "c23_typeof/bad_empty.c", "int f(void) { typeof() x = 1; return x; }\n" },
+        { "c23_typeof/bad_empty_u.c", "int f(void) { typeof_unqual() x = 1; return x; }\n" },
+        { "c23_typeof/bad_no_lparen.c", "int f(void) { typeof 1 x = 1; return x; }\n" },
+        { "c23_typeof/bad_no_rparen.c", "int f(void) { typeof(int x = 1; return x; }\n" },
+        { "c23_typeof/bad_storage.c", "int f(void) { typeof(static int) x = 1; return x; }\n" },
+        { "c23_typeof/bad_const_storage.c", "int f(void) { typeof(const static int) x = 1; return x; }\n" },
+        { "c23_typeof/bad_const_only.c", "int f(void) { typeof(const) x = 1; return x; }\n" },
+        { "c23_typeof/bad_comma_type.c", "int f(void) { typeof(int, int) x = 1; return x; }\n" },
+        { "c23_typeof/bad_named_type.c", "int f(void) { typeof(int a) x = 1; return x; }\n" },
+        { "c23_typeof/bad_combine_long.c", "int f(void) { typeof(int) long x = 1; return x; }\n" },
+        { "c23_typeof/bad_combine_uns.c", "int f(void) { unsigned typeof(int) x = 1; return x; }\n" },
+        { "c23_typeof/bad_combine_twice.c", "int f(void) { typeof(int) typeof(int) x = 1; return x; }\n" },
+        { "c23_typeof/bad_combine_cx.c", "int f(void) { _Complex typeof(double) x = 1.0; return (int)__real__ x; }\n" },
+        { "c23_typeof/bad_bf.c", "struct B { const unsigned u : 5; }; int f(void) { struct B b = { 1u }; typeof(b.u) x = 1u; return (int)x; }\n" },
+        { "c23_typeof/bad_bf_u.c", "struct B { const unsigned u : 5; }; int f(void) { struct B b = { 1u }; typeof_unqual(b.u) x = 1u; return (int)x; }\n" },
+        { "c23_typeof/bad_bf_paren.c", "struct B { int s : 3; }; int f(void) { struct B b = { 1 }; typeof((b.s)) x = 1; return x; }\n" },
+        { "c23_typeof/bad_const_ov.c", "int f(void) { const int c = 1; typeof(c) r = 0; return __builtin_add_overflow(1, 2, &r); }\n" },
+        { "c23_typeof/bad_atomic_ov.c", "int f(void) { _Atomic int a = 1; typeof(a) r = 0; return __builtin_add_overflow(1, 2, &r); }\n" },
+        { "c23_typeof/bad_vm_decl.c", "int f(int n) { int i = 0; int a[2][n]; typeof(a[i++]) b; return (int)sizeof(b) + i; }\n" },
+        { "c23_typeof/bad_vm_sizeof.c", "int f(int n) { int i = 0; int a[2][n]; return (int)sizeof(typeof(a[i++])) + i; }\n" },
+    };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+
+    static const char* const c23_modes[] = { "-std=c23", "-std=c2x", "-std=iso9899:2024", "-std=gnu23", "-std=gnu2x" };
+    char arguments[256];
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(c23_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s c23_typeof/rep.c", c23_modes[m]);
+        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "1", true);
+        snprintf(arguments, sizeof(arguments), "%s c23_typeof/quals.c", c23_modes[m]);
+        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "46", true);
+        snprintf(arguments, sizeof(arguments), "%s c23_typeof/atomic_rec.c", c23_modes[m]);
+        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "5", false);
+        snprintf(arguments, sizeof(arguments), "%s c23_typeof/non_eval_vm.c", c23_modes[m]);
+        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "5", false);
+        snprintf(arguments, sizeof(arguments), "%s c23_typeof/pp_and_macros.c", c23_modes[m]);
+        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "7", true);
+    }
+
+    static const char* const all_modes[] = {
+        "-ansi", "-std=c90", "-std=gnu90", "-std=iso9899:199409",
+        "-std=c99", "-std=gnu99", "-std=c11", "-std=gnu11",
+        "-std=c17", "-std=gnu17", "-std=c23", "-std=gnu23",
+    };
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(all_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s c23_typeof/gnu_reserved.c", all_modes[m]);
+        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "33", true);
+    }
+
+    static const char* const iso_pre_modes[] = { "-ansi", "-std=c90", "-std=iso9899:199409", "-std=c99", "-std=c11", "-std=c17" };
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(iso_pre_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s c23_typeof/ident_iso_pre.c", iso_pre_modes[m]);
+        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "7", true);
+    }
+
+    static const char* const gnu_pre_modes[] = { "-std=gnu90", "-std=gnu99", "-std=gnu11", "-std=gnu17" };
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(gnu_pre_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s c23_typeof/ident_gnu_pre.c", gnu_pre_modes[m]);
+        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "11", true);
+    }
+
+    // Invalid controls (compile-only, never executed): verify refusal and zero .o output across both drivers.
+    typedef struct WfTypeofNeg WfTypeofNeg;
+    struct WfTypeofNeg
+    {
+        const char* mode;
+        const char* file;
+        const char* want_err;
+    };
+    static const WfTypeofNeg negs[] = {
+        { "-std=c23", "c23_typeof/bad_ident_typeof.c", "error" },
+        { "-std=gnu23", "c23_typeof/bad_ident_typeof.c", "error" },
+        { "-std=gnu17", "c23_typeof/bad_ident_typeof.c", "error" },
+        { "-std=c23", "c23_typeof/bad_ident_unqual.c", "error" },
+        { "-std=gnu23", "c23_typeof/bad_ident_unqual.c", "error" },
+        { "-std=c17", "c23_typeof/bad_unqual_pre.c", "error" },
+        { "-std=gnu17", "c23_typeof/bad_unqual_pre.c", "error" },
+        { "-std=c17", "c23_typeof/bad_typeof_pre.c", "error" },
+        { "-std=c23", "c23_typeof/bad_empty.c", "expected type name or expression inside typeof" },
+        { "-std=c23", "c23_typeof/bad_empty_u.c", "expected type name or expression inside typeof" },
+        { "-std=c23", "c23_typeof/bad_no_lparen.c", "error" },
+        { "-std=c23", "c23_typeof/bad_no_rparen.c", "a '(' is never closed" },
+        { "-std=c23", "c23_typeof/bad_storage.c", "invalid storage class or function specifier in typeof" },
+        { "-std=c23", "c23_typeof/bad_const_storage.c", "invalid storage class or function specifier in typeof" },
+        { "-std=c23", "c23_typeof/bad_const_only.c", "missing type specifier in typeof" },
+        { "-std=c23", "c23_typeof/bad_comma_type.c", "invalid type name in typeof" },
+        { "-std=c23", "c23_typeof/bad_named_type.c", "invalid type name in typeof" },
+        { "-std=c23", "c23_typeof/bad_combine_long.c", "error" },
+        { "-std=c23", "c23_typeof/bad_combine_uns.c", "error" },
+        { "-std=c23", "c23_typeof/bad_combine_twice.c", "error" },
+        { "-std=c23", "c23_typeof/bad_combine_cx.c", "error" },
+        { "-std=c23", "c23_typeof/bad_bf.c", "invalid application of 'typeof' to a bit-field" },
+        { "-std=c23", "c23_typeof/bad_bf_u.c", "invalid application of 'typeof' to a bit-field" },
+        { "-std=c23", "c23_typeof/bad_bf_paren.c", "invalid application of 'typeof' to a bit-field" },
+        { "-std=c23", "c23_typeof/bad_const_ov.c", "error" },
+        { "-std=c23", "c23_typeof/bad_atomic_ov.c", "error" },
+        // Evaluated VM expression operands with side effects remain explicitly refused pending #6227.
+        { "-std=c23", "c23_typeof/bad_vm_decl.c", "typeof of a variably modified expression with a side effect is not supported" },
+        { "-std=c23", "c23_typeof/bad_vm_sizeof.c", "typeof of a variably modified expression with a side effect is not supported" },
+    };
+    const char* const drivers[3] = { fx->cc, opt_driver, opt_driver };
+    static const char* const dflags[3] = { "", "-O2", "-O2 --opt-strict --opt-verify" };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(negs); i += 1u)
+    {
+        for (uint32_t d = 0u; d < 3u; d += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "c23_typeof/out/bad.o"));
+            wf_dr_refuse(fx, negs[i].want_err, drivers[d], "", "%s %s -c %s -o c23_typeof/out/bad.o",
+                         dflags[d], negs[i].mode, negs[i].file);
+            wf_dr_need_absent(fx, negs[i].file, "c23_typeof/out/bad.o");
+        }
+    }
+}
+
 static void wf_dr_options(WfFx* fx)
 {
     if (wf_dr_start(fx))
@@ -1414,6 +1796,7 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_own_source_unknown(fx);
         wf_dr_accepted(fx);
         wf_dr_long_definitions(fx);
+        wf_dr_c23_typeof(fx);
         wf_dr_literal_operands(fx);
         wf_dr_host_tier(fx);
         wf_dr_bench_front(fx);

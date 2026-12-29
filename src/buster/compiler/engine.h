@@ -3541,6 +3541,9 @@ struct WfEngine
     const void* snap_arenas_ptr;
     uint32_t pp_dep_capture_mids[64];
     uint32_t pp_dep_capture_cnt;
+#if !BUSTER_WF_CXX
+    uint32_t typeof_mac_ids[4];
+#endif
     uint8_t pp_dep_capture_on;
     WfPpTok* pp_work_in;
     WfPpTok* pp_work_out;
@@ -5271,6 +5274,9 @@ struct WfPredefSnap
     uint32_t nz_bind_ids[64];
     WfBind nz_bind_vals[64];
     uint16_t f64_ld_hi[BUSTER_WF_PSNAP_MAX_LITS];
+#if !BUSTER_WF_CXX
+    uint32_t typeof_mac_ids[4];
+#endif
 };
 
 // Persistent dependency-tracked pre-tokenized header replay cache (Phase E2b; lazily mmap'd on multi-TU batches!).
@@ -5878,6 +5884,9 @@ struct WfPreScalars
     bool inl_has_c99;
     uint64_t hdr_vfs_seen[16];
     uint64_t hdr_vfs_po[16];
+#if !BUSTER_WF_CXX
+    uint32_t typeof_mac_ids[4];
+#endif
 };
 
 typedef struct WfPreUndoBind WfPreUndoBind;
@@ -6526,6 +6535,73 @@ static inline __attribute__((always_inline)) const uint8_t* wf_ident_ptr(const W
     const uint8_t* const base = (off & BUSTER_WF_IDENT_SRC_BIT) != 0u ? eng->src : eng->str_pool;
     return base + (off & ~BUSTER_WF_IDENT_SRC_BIT);
 }
+
+static inline bool wf_c23_typeof_enabled(const WfEngine* eng)
+{
+    return wf_c_std_effective(eng->pp_c_std) >= WF_C_STD_23;
+}
+
+#if !BUSTER_WF_CXX
+// Whether the WF_TOK_KW_TYPEOF token with identifier id is a typeof_unqual spelling (#6765).
+static inline bool wf_tok_is_typeof_unqual(const WfEngine* eng, uint32_t id)
+{
+    bool result = false;
+    if (id > BUSTER_WF_KW_COUNT && id <= eng->ident_count)
+    {
+        const uint32_t len = eng->ident_str_len[id];
+        if (len == 13u || len == 15u || len == 17u)
+        {
+            const uint8_t* const name = wf_ident_ptr(eng, id);
+            result = (len == 13u && memcmp(name, "typeof_unqual", 13u) == 0) ||
+                     (len == 15u && memcmp(name, "__typeof_unqual", 15u) == 0) ||
+                     (len == 17u && memcmp(name, "__typeof_unqual__", 17u) == 0);
+        }
+    }
+    return result;
+}
+
+// Records a non-baked typeof-family keyword id when defined as a macro so macro-body rescanning expands it (#6765).
+BUSTER_WF_PRESERVE_COLD
+static void wf_note_typeof_mac_id_cold(WfEngine* eng, uint32_t id)
+{
+    for (uint32_t i = 0u; i < 4u; i += 1u)
+    {
+        if (eng->typeof_mac_ids[i] == id)
+        {
+            break;
+        }
+        if (eng->typeof_mac_ids[i] == 0u)
+        {
+            eng->typeof_mac_ids[i] = id;
+            break;
+        }
+    }
+}
+
+static inline bool wf_pp_typeof_kw_is_macro(const WfEngine* eng, const uint64_t* mac_bits)
+{
+    bool result = false;
+    if (BUSTER_UNLIKELY(eng->typeof_mac_ids[0] != 0u))
+    {
+        for (uint32_t i = 0u; i < 4u && eng->typeof_mac_ids[i] != 0u; i += 1u)
+        {
+            const uint32_t id = eng->typeof_mac_ids[i];
+            if (id < BUSTER_WF_MAX_IDENTS && (((mac_bits[id >> 6] >> (id & 63u)) & 1u) != 0u))
+            {
+                result = true;
+            }
+        }
+    }
+    return result;
+}
+#else
+static inline bool wf_tok_is_typeof_unqual(const WfEngine* eng, uint32_t id)
+{
+    BUSTER_UNUSED(eng);
+    BUSTER_UNUSED(id);
+    return false;
+}
+#endif
 
 // wf_fail_named_cold for identifier `id`, whose text has no terminator of its own.
 BUSTER_WF_PRESERVE_COLD
