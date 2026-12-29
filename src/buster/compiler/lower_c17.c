@@ -9134,7 +9134,7 @@ static WfVal wf_eval_atomic_rmw_cold(WfEngine* eng, uint8_t kw, uint32_t arg_s, 
             else if (kw == WF_TOK_KW_ATOMIC_CMPXCHG_N && nargs >= 3u)
             {
                 ok_ty = wf_atomic_check_aux_ptr_cold(eng, args_s[1], args_e[1], base_plain,
-                                                     "incompatible expected pointer type for atomic compare-exchange", NULL) &&
+                                                     "atomic compare-exchange expected pointer has incompatible pointee type", NULL) &&
                         wf_atomic_expr_assign_compat_cold(eng, args_s[2], args_e[2], base_plain, "incompatible value type for atomic builtin");
                 for (uint32_t ai = 3u; ai < nargs && ok_ty; ai += 1u)
                 {

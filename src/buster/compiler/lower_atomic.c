@@ -3141,7 +3141,7 @@ static void wf_c11_atomic_check_uneval_cold(WfEngine* eng, const WfC11AtomicBuil
             if (kind == WF_C11_CMPXCHG_STRONG || kind == WF_C11_CMPXCHG_WEAK)
             {
                 if (wf_atomic_check_aux_ptr_cold(eng, args_s[1], args_e[1], plain_target,
-                                                 "incompatible expected pointer type for atomic compare-exchange", NULL))
+                                                 "atomic compare-exchange expected pointer has incompatible pointee type", NULL))
                 {
                     (void)wf_atomic_expr_assign_compat_cold(eng, args_s[2], args_e[2], plain_target,
                                                             "incompatible value type for atomic builtin");
@@ -3151,7 +3151,7 @@ static void wf_c11_atomic_check_uneval_cold(WfEngine* eng, const WfC11AtomicBuil
             else if (kind != WF_C11_LOAD)
             {
                 const WfType want = is_ptr_step ? wf_type_of_word(wf_ty_scalar(3u, false)) : plain_target;
-                const char* const msg = is_ptr_step ? "atomic pointer fetch operand must have an arithmetic type"
+                const char* const msg = is_ptr_step ? "atomic pointer fetch delta requires an arithmetic type"
                                                     : "incompatible value type for atomic builtin";
                 (void)wf_atomic_expr_assign_compat_cold(eng, args_s[1], args_e[1], want, msg);
                 mo_start = 2u;
@@ -3336,7 +3336,7 @@ static WfVal wf_eval_c11_memory_cold(WfEngine* eng, WfC11AtomicKind kind, int32_
         int32_t sslot = 0;
         int32_t fslot = 0;
         if (wf_atomic_check_aux_ptr_cold(eng, args_s[1], args_e[1], plain_target,
-                                         "incompatible expected pointer type for atomic compare-exchange", NULL))
+                                         "atomic compare-exchange expected pointer has incompatible pointee type", NULL))
         {
             const WfVal ev = wf_lower_expr_slice_ex(eng, args_s[1], args_e[1], WF_REG_RAX, arg_live);
             if (!eng->failed)
@@ -3485,7 +3485,7 @@ static WfVal wf_eval_c11_memory_cold(WfEngine* eng, WfC11AtomicKind kind, int32_
         const bool is_ptr_step = wf_ty_is_atomic_pointer(atomic_ty) && (kind == WF_C11_FETCH_ADD || kind == WF_C11_FETCH_SUB);
         const uint32_t op_ty = is_ptr_step ? wf_ty_scalar(3u, false) : plain_ty;
         const WfType want = is_ptr_step ? wf_type_of_word(op_ty) : plain_target;
-        const char* const vmsg = is_ptr_step ? "atomic pointer fetch operand must have an arithmetic type"
+        const char* const vmsg = is_ptr_step ? "atomic pointer fetch delta requires an arithmetic type"
                                              : "incompatible value type for atomic builtin";
         int32_t vslot = 0;
         int32_t mslot = 0;
@@ -3857,7 +3857,7 @@ static WfVal wf_eval_c11_atomic_cold(WfEngine* eng, const WfC11AtomicBuiltin* cb
                 int32_t eslot = 0;
                 int32_t dslot = 0;
                 if (wf_atomic_check_aux_ptr_cold(eng, args_s[1], args_e[1], plain_target,
-                                                 "incompatible expected pointer type for atomic compare-exchange", NULL))
+                                                 "atomic compare-exchange expected pointer has incompatible pointee type", NULL))
                 {
                     const WfVal ev = wf_lower_expr_slice_ex(eng, args_s[1], args_e[1], WF_REG_RAX, arg_live);
                     if (!eng->failed)
@@ -3960,7 +3960,7 @@ static WfVal wf_eval_c11_atomic_cold(WfEngine* eng, const WfC11AtomicBuiltin* cb
                 const bool is_ptr_step = wf_ty_is_atomic_pointer(atomic_ty) && (kind == WF_C11_FETCH_ADD || kind == WF_C11_FETCH_SUB);
                 const uint32_t op_ty = is_ptr_step ? wf_ty_scalar(3u, false) : plain_ty;
                 const WfType want = is_ptr_step ? wf_type_of_word(op_ty) : plain_target;
-                const char* const vmsg = is_ptr_step ? "atomic pointer fetch operand must have an arithmetic type"
+                const char* const vmsg = is_ptr_step ? "atomic pointer fetch delta requires an arithmetic type"
                                                      : "incompatible value type for atomic builtin";
                 int32_t vslot = 0;
                 if (wf_atomic_expr_assign_compat_cold(eng, args_s[1], args_e[1], want, vmsg))
