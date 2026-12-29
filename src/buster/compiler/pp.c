@@ -20954,37 +20954,6 @@ static __attribute__((noinline)) bool wf_pp_collect_args_long(
                                    _mm512_mask_cmple_epu8_mask(rm, vk, _mm512_set1_epi8((char)WF_TOK_KW_LAST));
             m_id |= (uint64_t)m_kw;
         }
-        if (dp == 1u && m_rp != 0u)
-        {
-            const uint32_t rp_off = (uint32_t)__builtin_ctzll(m_rp);
-            const uint64_t before_rp = (UINT64_C(1) << rp_off) - 1u;
-            if (BUSTER_LIKELY(((m_lp | m_id) & before_rp) == 0u))
-            {
-                uint64_t cb = m_cm & before_rp;
-                while (cb != 0u)
-                {
-                    if (is_var && argc >= fixed_params)
-                    {
-                        break;
-                    }
-                    const uint32_t co = (uint32_t)__builtin_ctzll(cb);
-                    cb &= cb - 1u;
-                    const uint32_t pos = ai + co;
-                    if (argc < 16u)
-                    {
-                        arg_e[argc] = pos;
-                    }
-                    argc += 1u;
-                    if (argc < 16u)
-                    {
-                        arg_s[argc] = pos + 1u;
-                    }
-                }
-                ai += rp_off;
-                closed = true;
-                break;
-            }
-        }
         uint64_t m_ev = m_lp | m_rp | m_cm | m_id;
         while (m_ev != 0u)
         {
@@ -22882,138 +22851,6 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
     return res_next;
 }
 
-// Collect all top-level comma-separated positional arguments of a variadic cm=3 call (up to 16 args).
-BUSTER_WF_COLD
-static __attribute__((noinline)) bool wf_pp_collect_va_args_soa(
-    WfEngine* eng, const uint8_t* src_k, const uint32_t* src_d, uint32_t start_i, uint32_t src_end,
-    bool src_is_body, bool kw_mac,
-    uint32_t* arg_s, uint32_t* arg_e, uint16_t* out_arg_mac_mask, uint32_t* out_total_argc, uint32_t* out_rparen_i)
-{
-    const __m512i vlp = _mm512_set1_epi8((char)WF_TOK_LPAREN);
-    const __m512i vrp = _mm512_set1_epi8((char)WF_TOK_RPAREN);
-    const __m512i vcm = _mm512_set1_epi8((char)WF_TOK_COMMA);
-    const __m512i vsc = _mm512_set1_epi8((char)(src_is_body ? WF_TOK_IDENT : WF_TOK_MACRO_IDENT));
-
-    uint32_t ai = start_i;
-    uint32_t argc = 0u;
-    uint32_t dp = 1u;
-    uint16_t mac_mask = 0u;
-    bool closed = false;
-    arg_s[0] = ai;
-
-    while (ai < src_end)
-    {
-        const uint32_t rem = src_end - ai;
-        const __mmask64 rm = rem >= 64u ? ~(__mmask64)0 : ((UINT64_C(1) << rem) - 1u);
-        const __m512i vk = _mm512_loadu_si512((const void*)(src_k + ai));
-        const uint64_t m_rp = (uint64_t)_mm512_mask_cmpeq_epi8_mask(rm, vk, vrp);
-        const uint64_t m_lp = (uint64_t)_mm512_mask_cmpeq_epi8_mask(rm, vk, vlp);
-        const uint64_t m_cm = (uint64_t)_mm512_mask_cmpeq_epi8_mask(rm, vk, vcm);
-        uint64_t m_id = (uint64_t)_mm512_mask_cmpeq_epi8_mask(rm, vk, vsc);
-        if (BUSTER_UNLIKELY(src_is_body && kw_mac))
-        {
-            const __mmask64 m_kw = _mm512_mask_cmpge_epu8_mask(rm, vk, _mm512_set1_epi8((char)WF_TOK_KW_FIRST)) &
-                                   _mm512_mask_cmple_epu8_mask(rm, vk, _mm512_set1_epi8((char)WF_TOK_KW_LAST));
-            m_id |= (uint64_t)m_kw;
-        }
-        if (dp == 1u && m_rp != 0u)
-        {
-            const uint32_t rp_off = (uint32_t)__builtin_ctzll(m_rp);
-            const uint64_t before_rp = (UINT64_C(1) << rp_off) - 1u;
-            if (BUSTER_LIKELY(((m_lp | m_id) & before_rp) == 0u))
-            {
-                uint64_t cb = m_cm & before_rp;
-                while (cb != 0u)
-                {
-                    const uint32_t co = (uint32_t)__builtin_ctzll(cb);
-                    cb &= cb - 1u;
-                    const uint32_t pos = ai + co;
-                    if (argc < 16u)
-                    {
-                        arg_e[argc] = pos;
-                    }
-                    argc += 1u;
-                    if (argc < 16u)
-                    {
-                        arg_s[argc] = pos + 1u;
-                    }
-                }
-                ai += rp_off;
-                closed = true;
-                break;
-            }
-        }
-        uint64_t m_ev = m_lp | m_rp | m_cm | m_id;
-        while (m_ev != 0u)
-        {
-            const uint32_t eo = (uint32_t)__builtin_ctzll(m_ev);
-            m_ev &= m_ev - 1u;
-            const uint32_t pos = ai + eo;
-            const uint64_t bit = UINT64_C(1) << eo;
-            if ((m_lp & bit) != 0u)
-            {
-                dp += 1u;
-            }
-            else if ((m_rp & bit) != 0u)
-            {
-                dp -= 1u;
-                if (dp == 0u)
-                {
-                    ai = pos;
-                    closed = true;
-                    break;
-                }
-            }
-            else if ((m_cm & bit) != 0u)
-            {
-                if (dp == 1u)
-                {
-                    if (argc < 16u)
-                    {
-                        arg_e[argc] = pos;
-                    }
-                    argc += 1u;
-                    if (argc < 16u)
-                    {
-                        arg_s[argc] = pos + 1u;
-                    }
-                }
-            }
-            else if (!src_is_body || wf_pp_id_is_macro_bit(eng, src_d[pos]))
-            {
-                if (argc < 16u)
-                {
-                    mac_mask |= (uint16_t)(1u << argc);
-                }
-            }
-        }
-        if (closed)
-        {
-            break;
-        }
-        ai += (rem < 64u ? rem : 64u);
-    }
-
-    bool ok = false;
-    if (!closed)
-    {
-        *out_rparen_i = UINT32_MAX;
-        *out_total_argc = 0u;
-    }
-    else
-    {
-        if (argc < 16u)
-        {
-            arg_e[argc] = ai;
-        }
-        *out_arg_mac_mask = mac_mask;
-        *out_total_argc = argc + 1u;
-        *out_rparen_i = ai;
-        ok = (argc < 16u);
-    }
-    return ok;
-}
-
 // Arity-specialized variadic cm=3 template lookup, batch-cache/compile, and argument preparation (va_argc = 1..8).
 // Pure non-recursive leaf with respect to the macro execution SCC; caller invokes wf_pp_exec_tmpl_slow_cold.
 BUSTER_WF_COLD
@@ -23033,10 +22870,16 @@ static __attribute__((noinline)) bool wf_pp_prepare_va_spec_cold(
 
     if (mac->param_count >= 1u && mac->param_count <= 16u && !wf_pp_mac_has_va_paste(eng, mac))
     {
-        if (!wf_pp_collect_va_args_soa(eng, src_k, src_d, in_i + 2u, src_end, src_is_body, ctx->kw_mac,
-                                       arg_s, arg_e, &arg_mac_mask, &total_argc, &rparen_i))
+        // Every comma divides, so no number of parameters fits; the last argument ends at the `)`.
+        (void)wf_pp_collect_args_soa(eng, src_k, src_d, in_i + 2u, src_end, src_is_body, ctx->kw_mac, UINT32_MAX, false, arg_s, arg_e, &arg_mac_mask, &rparen_i);
+        while (total_argc < 16u && arg_e[total_argc] != rparen_i && rparen_i != UINT32_MAX)
         {
-            if (rparen_i == UINT32_MAX && ctx->active_cnt == 0u && !ctx->p2->is_eof)
+            total_argc += 1u;
+        }
+        total_argc += 1u;
+        if (rparen_i == UINT32_MAX)
+        {
+            if (ctx->active_cnt == 0u && !ctx->p2->is_eof)
             {
                 ctx->need_defer = true;
             }
