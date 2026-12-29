@@ -45,7 +45,8 @@ Part of [the wavefront guide](wavefront.md).
   must give the same object, since the call's end can lie in a later tile.
 - `pp_order.c` checks what a macro call reads of its arguments, and when: a `__LINE__` in an argument, behind an alias or where its macro
   is used first, a `__COUNTER__` in several arguments, strings beside `##` (`L ## #x`), a `)` in an argument that an inner call drops,
-  and a macro that a call's own text names where its plan was made outside of that call.
+  a macro that a call's own text names where its plan was made outside of that call, and macros that are the name of another one, used for the
+  first time and again.
 - `pp_runs.c` ([#5717](https://github.com/buster14a/buster/issues/5717)) checks function-like names before directives,
   at the end of a header and across ordinary whitespace, including aliases, calls and pasted names. It also checks
   nested lookups across define, undef and pop, and a pasted `__COUNTER__` that selects another expansion before

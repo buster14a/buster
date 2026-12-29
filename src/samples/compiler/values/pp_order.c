@@ -94,3 +94,25 @@ int pp_order_inside(void)
     int inside = pp_o_open(3, pp_o_twice);
     return alone * 10000 + inside;
 }
+
+// Macros that are the name of another one, each used for the first time and then again: the names on the way are hidden in what they lead to.
+int pp_order_names(int pp_n_a, int pp_n_c)
+{
+#define pp_n_a pp_n_b
+#define pp_n_b pp_n_a + 1
+#define pp_n_c PP_N_D
+#define PP_N_D PP_N_E
+#define PP_N_E pp_n_c * 10
+#define PP_N_CALL PP_N_MADE
+#define PP_N_MADE(x) (x + 1000)
+    int first = pp_n_a;
+    int second = pp_n_a;
+    int far = pp_n_c;
+    int call = PP_N_CALL (far);
+#undef pp_n_b
+#define pp_n_b pp_n_a + 5
+    return first * 100000 + second * 1000 + pp_n_a + PP_N_CALL(pp_n_c) + call;
+#undef pp_n_a
+#undef pp_n_b
+#undef pp_n_c
+}
