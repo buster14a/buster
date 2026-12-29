@@ -5712,6 +5712,8 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "kr_declarator_callee",
                                 "kr_declarator_caller",
                                 "lazy_member",
+                                "limits",
+                                "limits_held",
                                 "line_marker",
                                 "line_sat",
                                 "literal_init",

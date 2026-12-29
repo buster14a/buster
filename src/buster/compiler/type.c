@@ -703,7 +703,7 @@ static inline uint32_t wf_count_of_dim(uint32_t dim)
 }
 
 // How many array dimensions in a row a declarator may have. Every reader keeps them in an array of this size.
-#define BUSTER_WF_MAX_DIMS 8u
+#define BUSTER_WF_MAX_DIMS 16u // C17 5.2.4.1 asks for 12
 
 // Adds dim to the nd dimensions of a declarator that dims has, and returns how many there are then. One too many is refused: a type
 // without it would be too small (#6078).
@@ -716,7 +716,7 @@ static uint32_t wf_dim_add(WfEngine* eng, uint32_t* dims, uint32_t nd, uint32_t 
     }
     else
     {
-        wf_fail_cold(eng, "a declarator with more than eight array dimensions in a row is not supported");
+        wf_fail_cold(eng, "a declarator with more than sixteen array dimensions in a row is not supported");
     }
     return nd;
 }

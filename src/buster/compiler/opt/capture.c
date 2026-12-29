@@ -3677,7 +3677,7 @@ static WfOptTypeId wf_opt_parse_inner_params(WfEngine* eng, uint32_t lo, uint32_
 {
     WfOptCtx* const opt = eng->opt;
     const uint8_t* const kinds = eng->tile->kind;
-    WfOptTypeId tys[32];
+    WfOptTypeId tys[BUSTER_WF_MAX_PARAMS];
     uint32_t count = 0u;
     bool is_variadic = false;
     const bool is_void = lo + 1u == hi && kinds[lo] == WF_TOK_KW_VOID;
@@ -3729,7 +3729,7 @@ static WfOptTypeId wf_opt_parse_inner_params(WfEngine* eng, uint32_t lo, uint32_
             {
                 ty = wf_opt_make_ptr(opt, wf_opt_make_func(opt, ty, NULL, 0u, false, true), 0u, 0u, 0u);
             }
-            if (count < 32u)
+            if (count < BUSTER_WF_MAX_PARAMS)
             {
                 tys[count] = ty;
                 count += 1u;
@@ -3750,7 +3750,7 @@ static WfOptTypeId wf_opt_param_declarator(WfEngine* eng, uint32_t lo, uint32_t 
     typedef struct WfOptParamLayer WfOptParamLayer;
     struct WfOptParamLayer
     {
-        uint8_t stars[4];
+        uint8_t stars[16];
         uint32_t star_count;
         uint32_t suffix;
         uint32_t end;
@@ -3771,7 +3771,7 @@ static WfOptTypeId wf_opt_param_declarator(WfEngine* eng, uint32_t lo, uint32_t 
         {
             at += 1u;
             const uint8_t quals = wf_opt_parse_ptr_quals(eng, &at, end);
-            if (layer->star_count < 4u)
+            if (layer->star_count < sizeof(layer->stars))
             {
                 layer->stars[layer->star_count] = quals;
                 layer->star_count += 1u;
@@ -4084,7 +4084,7 @@ static void wf_opt_parse_declarator_slow_cold(
     struct WfOptLayer
     {
         uint32_t ptr_count;
-        uint8_t ptr_quals[8];
+        uint8_t ptr_quals[16];
         uint32_t suffix_start;
         uint32_t suffix_end;
     };
@@ -4133,7 +4133,7 @@ static void wf_opt_parse_declarator_slow_cold(
                     }
                     q += 1u;
                 }
-                if (ly->ptr_count < 8u)
+                if (ly->ptr_count < sizeof(ly->ptr_quals))
                 {
                     ly->ptr_quals[ly->ptr_count++] = pq;
                 }
@@ -4821,7 +4821,7 @@ static bool wf_opt_capture_fn_cold(
     const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
     bool is_weak, uint32_t decl_flags, bool keep_fn, uint32_t body_start, uint32_t body_end,
     bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len,
-    bool c99_inline_only, bool kr_definition, uint64_t kr_promoted_mask)
+    bool c99_inline_only, bool kr_definition, WfParamMask kr_promoted_mask)
 {
     bool ok = false;
     WfOptCtx* const opt = eng->opt;
@@ -5205,7 +5205,7 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
     opt->emitting_fallback = true;
     eng->cur_param_kr_promoted_mask = fn->kr_promoted_mask;
     wf_lower_function(eng, fn->name_id, fn->wf_ret_ty, fn_flags, 0u, fn->tok_count - 1u, true);
-    eng->cur_param_kr_promoted_mask = 0u;
+    eng->cur_param_kr_promoted_mask = (WfParamMask){ 0 };
     opt->emitting_fallback = false;
     if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)
     {
