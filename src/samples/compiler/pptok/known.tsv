@@ -3,7 +3,6 @@
 // in another way. A new wrong cell needs a fix, or an issue here.
 // #5564: a C17 constraint that is not checked.
 #5564	++=	live-operator,live-operator-body	1
-#5564	&&&	live-operator,live-operator-body	1
 // #5915: universal character names and UTF-8 in identifiers.
 #5915	\xc3\xa9	name,name-body,if,if-argument,if-body,if-elif,if-parentheses,if-and,if-or,if-or-body,if-choice,if-defined,if-defined-bare	refused
 #5915	\\u00e9	name,name-body,if,if-argument,if-body,if-elif,if-parentheses,if-and,if-or,if-or-body,if-choice,if-defined,if-defined-bare	refused
