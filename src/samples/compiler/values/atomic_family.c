@@ -86,6 +86,62 @@ typedef struct
     uint32_t hi;
 } AfS8;
 
+typedef struct __attribute__((aligned(4)))
+{
+    uint16_t lo;
+    uint16_t hi;
+} AfS4A;
+
+typedef struct __attribute__((aligned(8)))
+{
+    uint32_t lo;
+    uint32_t hi;
+} AfS8A;
+
+typedef struct
+{
+    char c[8];
+} AfC8;
+
+typedef AfC8 AfC8A __attribute__((aligned(8)));
+
+typedef struct __attribute__((packed))
+{
+    char pad;
+    int32_t x;
+    uint64_t y;
+} AfPackedMem;
+
+typedef int16_t af_s16_1 __attribute__((aligned(1)));
+typedef int32_t af_s32_1 __attribute__((aligned(1)));
+typedef uint32_t af_u32_1 __attribute__((aligned(1)));
+typedef uint32_t af_u32_2 __attribute__((aligned(2)));
+typedef uint64_t af_u64_4 __attribute__((aligned(4)));
+typedef unsigned __int128 af_u128_8 __attribute__((aligned(8)));
+typedef int* af_p64_1 __attribute__((aligned(1)));
+
+extern AfC8 af_ext_c8;
+extern AfC8A af_ext_c8a;
+extern AfS4 af_ext_s4;
+extern AfS4A af_ext_s4a;
+extern AfS8 af_ext_s8;
+extern AfS8A af_ext_s8a;
+extern af_u32_1 af_ext_u32_1;
+extern af_u32_2 af_ext_u32_2;
+extern af_u64_4 af_ext_u64_4;
+
+_Static_assert(!__atomic_always_lock_free(8, &af_ext_c8), "under-aligned C8 is not always lock free");
+_Static_assert(__atomic_always_lock_free(8, &af_ext_c8a), "8B-aligned C8A is always lock free");
+_Static_assert(!__atomic_always_lock_free(4, &af_ext_s4), "2B-aligned 4B struct is not always lock free");
+_Static_assert(__atomic_always_lock_free(4, &af_ext_s4a), "4B-aligned 4B struct is always lock free");
+_Static_assert(!__atomic_always_lock_free(8, &af_ext_s8), "4B-aligned 8B struct is not always lock free");
+_Static_assert(__atomic_always_lock_free(8, &af_ext_s8a), "8B-aligned 8B struct is always lock free");
+_Static_assert(!__atomic_always_lock_free(4, &af_ext_u32_1), "align-1 int typedef is not always lock free");
+_Static_assert(!__atomic_always_lock_free(4, &af_ext_u32_2), "align-2 int typedef is not always lock free");
+_Static_assert(!__atomic_always_lock_free(8, &af_ext_u64_4), "align-4 long typedef is not always lock free");
+_Static_assert(!__atomic_always_lock_free(0, (void*)1), "size 0 with non-null void* matches clang");
+_Static_assert(__atomic_always_lock_free(1, (void*)1), "size 1 with non-null void* is always lock free");
+
 static int af_side_count = 0;
 
 static int af_mo(int m)
@@ -416,4 +472,135 @@ void af_mt_s24_cas_inc(AfS24* target, int iters)
             }
         }
     }
+}
+
+// Under-aligned generic objects (struct C8, packed structs), aligned C8A, cross-aligned pairs,
+// and under-aligned value-builtin typedefs at genuinely unaligned odd addresses (#5565).
+uint64_t af_underaligned_all(void)
+{
+    uint64_t h = 0u;
+    unsigned char buf[128];
+    for (int i = 0; i < 128; i += 1)
+    {
+        buf[i] = (unsigned char)(i * 7 + 3);
+    }
+
+    // Generic ops on under-aligned AfC8 (size 8, align 1) at odd offset.
+    AfC8* c8p = (AfC8*)(buf + 1);
+    AfC8 c8v = { { 11, 22, 33, 44, 55, 66, 77, 88 } };
+    AfC8 c8r = { { 0 } };
+    AfC8 c8e = { { 1, 2, 3, 4, 5, 6, 7, 8 } };
+    AfC8 c8d = { { 91, 92, 93, 94, 95, 96, 97, 98 } };
+    __atomic_store(c8p, &c8v, __ATOMIC_RELEASE);
+    __atomic_load(c8p, &c8r, __ATOMIC_ACQUIRE);
+    _Bool ok_c8f = __atomic_compare_exchange(c8p, &c8e, &c8d, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+    _Bool ok_c8s = __atomic_compare_exchange(c8p, &c8e, &c8d, 1, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+    __atomic_exchange(c8p, &c8v, &c8r, __ATOMIC_SEQ_CST);
+    for (int i = 0; i < 8; i += 1)
+    {
+        h = (h * 131u) ^ (unsigned char)c8r.c[i] ^ ((unsigned char)c8p->c[i] << 8);
+    }
+    h ^= ((uint64_t)ok_c8f << 1) | ((uint64_t)ok_c8s << 2);
+
+    // Aligned AfC8A (size 8, align 8) + cross-aligned with AfC8 (align 1).
+    AfC8A c8a = { { 10, 20, 30, 40, 50, 60, 70, 80 } };
+    AfC8A c8a_v = { { 21, 22, 23, 24, 25, 26, 27, 28 } };
+    AfC8A c8a_r = { { 0 } };
+    __atomic_exchange(&c8a, &c8a_v, &c8a_r, __ATOMIC_SEQ_CST);
+    __atomic_load(&c8a, c8p, __ATOMIC_ACQUIRE);   // inline atomic on C8A, align-1 store to C8
+    __atomic_store(&c8a, c8p, __ATOMIC_RELEASE);  // align-1 load from C8, inline atomic on C8A
+    _Bool ok_cross = __atomic_compare_exchange(&c8a, c8p, &c8a_r, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+    for (int i = 0; i < 8; i += 1)
+    {
+        h = (h * 131u) ^ (unsigned char)c8a.c[i] ^ ((unsigned char)c8p->c[i] << 4);
+    }
+    h ^= ((uint64_t)ok_cross << 3);
+
+    // Under-aligned 2B signed typedef at odd offset (buf + 17).
+    af_s16_1* p16 = (af_s16_1*)(buf + 17);
+    __atomic_store_n(p16, (int16_t)-1000, __ATOMIC_SEQ_CST);
+    int16_t l16 = __atomic_load_n(p16, __ATOMIC_ACQUIRE);
+    int16_t x16 = __atomic_exchange_n(p16, (int16_t)0x1234, __ATOMIC_ACQ_REL);
+    int16_t fa16 = __atomic_fetch_add(p16, (int16_t)10, __ATOMIC_SEQ_CST);
+    int16_t af16 = __atomic_sub_fetch(p16, (int16_t)4, __ATOMIC_SEQ_CST);
+    int16_t nf16 = __atomic_nand_fetch(p16, (int16_t)0x0f0f, __ATOMIC_SEQ_CST);
+    int16_t exp16 = 0;
+    _Bool cx16f = __atomic_compare_exchange_n(p16, &exp16, (int16_t)77, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+    _Bool cx16s = __atomic_compare_exchange_n(p16, &exp16, (int16_t)77, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+    h ^= (uint64_t)(uint16_t)l16 ^ ((uint64_t)(uint16_t)x16 << 16) ^ ((uint64_t)(uint16_t)fa16 << 32) ^
+         ((uint64_t)(uint16_t)af16 << 48) ^ (uint64_t)(uint16_t)nf16 ^ ((uint64_t)cx16f << 4) ^ ((uint64_t)cx16s << 5) ^
+         ((uint64_t)(uint16_t)__atomic_load_n(p16, __ATOMIC_RELAXED) << 6);
+
+    // Under-aligned 4B typedef (align 1 at buf + 25, align 2 at buf + 34).
+    af_u32_1* p32 = (af_u32_1*)(buf + 25);
+    __atomic_store_n(p32, 0x12345678u, __ATOMIC_RELEASE);
+    uint32_t l32 = __atomic_load_n(p32, __ATOMIC_ACQUIRE);
+    uint32_t a32 = __atomic_add_fetch(p32, 0x100u, __ATOMIC_SEQ_CST);
+    uint32_t o32 = __atomic_fetch_or(p32, 0xf0000000u, __ATOMIC_SEQ_CST);
+    uint32_t n32 = __atomic_and_fetch(p32, 0xffff00ffu, __ATOMIC_SEQ_CST);
+    uint32_t fn32 = __atomic_fetch_nand(p32, 0x00ff00ffu, __ATOMIC_SEQ_CST);
+    uint32_t xr32 = __atomic_xor_fetch(p32, 0x55aa55aau, __ATOMIC_SEQ_CST);
+    uint32_t e32 = xr32;
+    _Bool cx32 = __atomic_compare_exchange_n(p32, &e32, 0xdeadbeefu, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+    // Unused results on under-aligned RMWs.
+    __atomic_fetch_add(p32, 1u, __ATOMIC_RELAXED);
+    __atomic_or_fetch(p32, 2u, __ATOMIC_RELAXED);
+    af_u32_2* p32_2 = (af_u32_2*)(buf + 34);
+    __atomic_store_n(p32_2, 0xabcdef01u, __ATOMIC_SEQ_CST);
+    uint32_t l32_2 = __atomic_exchange_n(p32_2, 0x10203040u, __ATOMIC_SEQ_CST);
+    h = (h * 31u) ^ l32 ^ a32 ^ o32 ^ n32 ^ fn32 ^ xr32 ^ ((uint64_t)cx32 << 7) ^ __atomic_load_n(p32, __ATOMIC_RELAXED) ^
+        l32_2 ^ __atomic_load_n(p32_2, __ATOMIC_RELAXED);
+
+    // Under-aligned 8B typedef (align 4 at buf + 44) and pointer typedef (align 1 at buf + 53).
+    af_u64_4* p64 = (af_u64_4*)(buf + 44);
+    __atomic_store_n(p64, UINT64_C(0x0102030405060708), __ATOMIC_SEQ_CST);
+    uint64_t r64 = __atomic_fetch_sub(p64, UINT64_C(0x0001000200030004), __ATOMIC_SEQ_CST);
+    uint64_t s64 = __atomic_or_fetch(p64, UINT64_C(0x8000000000000001), __ATOMIC_SEQ_CST);
+    h = (h * 31u) ^ r64 ^ s64 ^ __atomic_load_n(p64, __ATOMIC_ACQUIRE);
+
+    int arr[4] = { 10, 20, 30, 40 };
+    af_p64_1* pp = (af_p64_1*)(buf + 53);
+    __atomic_store_n(pp, arr, __ATOMIC_SEQ_CST);
+    int* oldp = __atomic_fetch_add(pp, (intptr_t)(2 * sizeof(int)), __ATOMIC_SEQ_CST);
+    int* newp = __atomic_load_n(pp, __ATOMIC_ACQUIRE);
+    h = (h * 31u) ^ (uint64_t)(newp - oldp) ^ (uint64_t)*newp;
+
+    // Under-aligned 16B __int128 typedef at 8-byte aligned (NOT 16-byte aligned!) address (buf + 72).
+    af_u128_8* p128 = (af_u128_8*)(buf + (((uintptr_t)buf & 15u) == 0u ? 72u : 64u));
+    unsigned __int128 v128 = ((unsigned __int128)UINT64_C(0x1122334455667788) << 64) | UINT64_C(0x99aabbccddeeff01);
+    unsigned __int128 d128 = ((unsigned __int128)UINT64_C(0x0102030405060708) << 64) | UINT64_C(0x090a0b0c0d0e0f10);
+    __atomic_store_n(p128, v128, __ATOMIC_SEQ_CST);
+    unsigned __int128 l128 = __atomic_load_n(p128, __ATOMIC_ACQUIRE);
+    unsigned __int128 a128 = __atomic_fetch_add(p128, d128, __ATOMIC_SEQ_CST);
+    unsigned __int128 x128 = __atomic_xor_fetch(p128, v128, __ATOMIC_SEQ_CST);
+    unsigned __int128 e128 = 0u;
+    _Bool cx128f = __atomic_compare_exchange_n(p128, &e128, d128, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+    _Bool cx128s = __atomic_compare_exchange_n(p128, &e128, d128, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+    unsigned __int128 fin128 = __atomic_exchange_n(p128, v128, __ATOMIC_SEQ_CST);
+    h ^= (uint64_t)l128 ^ (uint64_t)(l128 >> 64) ^ (uint64_t)a128 ^ (uint64_t)(a128 >> 64) ^
+         (uint64_t)x128 ^ (uint64_t)(x128 >> 64) ^ (uint64_t)fin128 ^ (uint64_t)(fin128 >> 64) ^
+         ((uint64_t)cx128f << 8) ^ ((uint64_t)cx128s << 9);
+
+    // Packed struct direct member address (&pm.x, &pm.y).
+    AfPackedMem pm = { 1, 100, UINT64_C(0x1000000020000000) };
+    int32_t pm_old = __atomic_fetch_add(&pm.x, 50, __ATOMIC_SEQ_CST);
+    uint64_t pm_y = __atomic_or_fetch(&pm.y, UINT64_C(0x55), __ATOMIC_SEQ_CST);
+    h = (h * 31u) ^ (uint64_t)(uint32_t)pm_old ^ (uint64_t)(uint32_t)__atomic_load_n(&pm.x, __ATOMIC_ACQUIRE) ^ pm_y;
+
+    // Volatile and _Atomic trailing arguments across all named builtins (#6750).
+    volatile int vmo = __ATOMIC_SEQ_CST;
+    volatile _Bool vwk = 0;
+    _Atomic int amo = __ATOMIC_ACQUIRE;
+    AfS4A va4 = { 10u, 20u }, vb4 = { 30u, 40u }, vc4 = { 0u, 0u };
+    __atomic_load(&va4, &vc4, vmo);
+    __atomic_store(&va4, &vb4, amo);
+    __atomic_exchange(&va4, &vc4, &vb4, vmo);
+    _Bool ok_v4 = __atomic_compare_exchange(&va4, &vc4, &vb4, vwk, vmo, amo);
+    __atomic_thread_fence(vmo);
+    __atomic_signal_fence(amo);
+    unsigned char flg = 0u;
+    _Bool ft = __atomic_test_and_set(&flg, vmo);
+    __atomic_clear(&flg, amo);
+    h ^= ((uint64_t)ok_v4 << 10) ^ ((uint64_t)ft << 11) ^ ((uint64_t)flg << 12) ^ va4.lo ^ vb4.hi;
+    return h;
 }

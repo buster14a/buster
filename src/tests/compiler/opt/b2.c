@@ -1829,7 +1829,9 @@ static bool b2_reaches(const char* access, bool folds, int32_t by, uint32_t save
         ok = !memory || (!wrapped && (m.disp >= INT32_MIN / 2 || (frame == near && m.disp == want)));
     }
     ok = ok && far != 0u;
-    WfOptB2VerifyErr err = { 0 };
+    WfOptB2VerifyErr err = {
+        .ok = true,
+    };
     const bool opened = b2 != NULL && wf_opt_ir_arena_init(&s.scratch, UINT64_C(16) << 20);
     const bool accepted = opened && b2x_accepted(&s, s.mod.func_count - 1u, &err);
     if (!ok || !accepted)
@@ -1883,6 +1885,670 @@ static bool b2_run_far_places(bool quiet)
     else if (!quiet)
     {
         printf("[SELF-TEST B2-SoA] PASS: %u accesses 2^31 bytes from a local, from rbp only where it reaches\n", count);
+    }
+    return ok;
+}
+
+// Rewrites every frame displacement in OUT belonging to one of the N allocas in OLD_OFF to NEW_OFF
+// (keeping interior addends intact, including COPY's frame-source displacement in aux).
+static void b2_remap_frame_ops(const WfOptB2FuncOut* out, const uint32_t* old_off, const uint32_t* new_off,
+                               const uint32_t* sizes, uint32_t n)
+{
+    for (uint32_t i = 0u; i < out->vmop_count; i += 1u)
+    {
+        WfOptMop* const m = &out->vmops[i];
+        if ((m->flags & BUSTER_WF_VMOP_F_MEM_FRAME) != 0u)
+        {
+            for (uint32_t k = 0u; k < n; k += 1u)
+            {
+                const int64_t delta = (int64_t)m->disp + (int64_t)old_off[k];
+                if (delta >= 0 && delta < (int64_t)sizes[k])
+                {
+                    m->disp = (int32_t)(delta - (int64_t)new_off[k]);
+                    break;
+                }
+            }
+        }
+        if (m->op == WF_MOP2_COPY && wf_b2_copy_frame_bytes(m->cc_scale) != 0u)
+        {
+            const int32_t src_d = (int32_t)m->aux;
+            for (uint32_t k = 0u; k < n; k += 1u)
+            {
+                const int64_t delta = (int64_t)src_d + (int64_t)old_off[k];
+                if (delta >= 0 && delta < (int64_t)sizes[k])
+                {
+                    m->aux = (uint32_t)(int32_t)(delta - (int64_t)new_off[k]);
+                    break;
+                }
+            }
+        }
+    }
+    for (uint32_t pass = 0u; pass < 2u; pass += 1u)
+    {
+        WfOptPhysMop* const ops = pass == 0u ? out->pmops : out->edge_mops;
+        const uint32_t cnt = pass == 0u ? out->pmop_count : out->edge_mop_count;
+        for (uint32_t i = 0u; i < cnt; i += 1u)
+        {
+            WfOptPhysMop* const pm = &ops[i];
+            if ((pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u && pm->op != WF_MOP2_SPILL_STORE && pm->op != WF_MOP2_RELOAD_LOAD &&
+                (pm->flags & BUSTER_WF_PMOP_F_FOLDED_SPILL) == 0u)
+            {
+                for (uint32_t k = 0u; k < n; k += 1u)
+                {
+                    const int64_t delta = (int64_t)pm->disp + (int64_t)old_off[k];
+                    if (delta >= 0 && delta < (int64_t)sizes[k])
+                    {
+                        pm->disp = (int32_t)(delta - (int64_t)new_off[k]);
+                        break;
+                    }
+                }
+            }
+            if (pm->op == WF_MOP2_COPY && wf_b2_copy_frame_bytes(pm->cc_scale) != 0u)
+            {
+                const int32_t src_d = pm->imm32;
+                for (uint32_t k = 0u; k < n; k += 1u)
+                {
+                    const int64_t delta = (int64_t)src_d + (int64_t)old_off[k];
+                    if (delta >= 0 && delta < (int64_t)sizes[k])
+                    {
+                        pm->imm32 = (int32_t)(delta - (int64_t)new_off[k]);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Verifies OUT against MATCH and RA independently, expecting WANT_OK and (when false) MSG_SUB in err.msg.
+static bool b2_check_frame_verdict(WfOptIrArena* scratch, const WfOptFunc* fn, const WfOptB2FuncOut* out,
+                                   bool want_ok, const char* msg_sub, bool check_ra, const char* label,
+                                   char* why, size_t room)
+{
+    WfOptB2VerifyErr em = {
+        .ok = true,
+    };
+    WfOptB2VerifyErr er = {
+        .ok = true,
+    };
+    const bool m_ok = wf_b2_verify_match(scratch, fn, 0u, out, &em);
+    const bool r_ok = !check_ra || wf_b2_verify_ra(scratch, fn, 0u, out, &er);
+    bool ok = (m_ok == want_ok) && (!check_ra || r_ok == want_ok);
+    if (ok && !want_ok && msg_sub != NULL)
+    {
+        ok = strstr(em.msg, msg_sub) != NULL && (!check_ra || strstr(er.msg, msg_sub) != NULL);
+    }
+    if (!ok)
+    {
+        snprintf(why, room, "%s: match=%d (%s), ra=%d (%s), wanted ok=%d sub='%s'", label, m_ok ? 1 : 0, em.msg,
+                 r_ok ? 1 : 0, er.msg, want_ok ? 1 : 0, msg_sub != NULL ? msg_sub : "");
+    }
+    return ok;
+}
+
+// Compiles single-function IR with optional UNSHARED_SLOTS, runs full verification, and checks live static alloca
+// offsets against WANT_OFF (when non-NULL) and WANT_BYTES (when nonzero).
+static bool b2_frame_case(const char* label, const char* ir, size_t ir_len, bool unshared_slots,
+                          const uint32_t* want_off, uint32_t want_n, uint32_t want_bytes, char* why, size_t room)
+{
+    B2xSuite s;
+    memset(&s, 0, sizeof(s));
+    char pwhy[256] = "out of memory";
+    bool ok = wf_opt_mod_init(&s.mod, UINT64_C(16) << 20) && wf_opt_ir_arena_init(&s.scratch, UINT64_C(16) << 20) &&
+              wf_opt_parse_ir(ir, ir_len, &s.mod, pwhy, sizeof(pwhy)) && wf_opt_verify_module(&s.scratch, &s.mod).ok;
+    if (ok)
+    {
+        s.code.soa_ok = wf_b2_soa_build_from_mod(&s.mod, &s.code.soa, UINT64_C(32) << 20);
+        s.code.work_ok = s.code.soa_ok && wf_b2_work_init(&s.code.work, UINT64_C(32) << 20);
+        s.code.work.syms = s.mod.syms;
+        s.code.work.unshared_slots = unshared_slots;
+        ok = s.code.work_ok;
+    }
+    WfOptB2FuncOut out;
+    memset(&out, 0, sizeof(out));
+    if (ok)
+    {
+        ok = wf_b2_soa_run_func(&s.code.work, &s.code.soa.funcs[0], 0u, WF_B2_K_ALL, true, &out);
+    }
+    WfOptB2VerifyErr err = {
+        .ok = true,
+    };
+    if (ok)
+    {
+        const WfOptFunc* const fn = &s.mod.funcs[0];
+        ok = wf_b2_verify_live_dce(&s.scratch, fn, 0u, &out, &err) &&
+             wf_b2_verify_match(&s.scratch, fn, 0u, &out, &err) &&
+             wf_b2_verify_ra(&s.scratch, fn, 0u, &out, &err);
+        if (!ok)
+        {
+            snprintf(why, room, "%s: verifier rejected (%s): %s", label, err.stage, err.msg);
+        }
+        else if (want_bytes != 0u && out.static_alloca_bytes != want_bytes)
+        {
+            snprintf(why, room, "%s: static_alloca_bytes=%u expected %u", label, out.static_alloca_bytes, want_bytes);
+            ok = false;
+        }
+        else if (want_off != NULL)
+        {
+            uint32_t seen = 0u;
+            for (uint32_t i = 0u; i < fn->inst_count && ok; i += 1u)
+            {
+                if (fn->insts[i].op == WF_IR_OP_ALLOCA && fn->insts[i].op0 == BUSTER_WF_IR_VAL_NONE &&
+                    wf_b2_bit_get(out.live_bits, i))
+                {
+                    if (seen < want_n && out.alloca_off[i] != want_off[seen])
+                    {
+                        snprintf(why, room, "%s: alloca #%u (row %u) off=%u expected %u", label, seen, i,
+                                 out.alloca_off[i], want_off[seen]);
+                        ok = false;
+                    }
+                    seen += 1u;
+                }
+            }
+            if (ok && seen < want_n)
+            {
+                snprintf(why, room, "%s: saw only %u live static allocas, expected at least %u", label, seen, want_n);
+                ok = false;
+            }
+        }
+    }
+    else
+    {
+        snprintf(why, room, "%s: setup/parse/B2 failed: %s", label, pwhy);
+    }
+    b2x_free(&s.code);
+    wf_opt_ir_arena_destroy(&s.scratch);
+    wf_opt_mod_destroy(&s.mod);
+    return ok;
+}
+
+// Tests #6314 bounded static-local ranking (thresholds, density/ties, zero-size, >128B, 256-row window,
+// growth rejection, gap preservation, skip conditions) and proves b2_verify.c checks the published frame map
+// independently (accepts a legal alternate layout; refuses overlap, rounded-tail overlap, misalignment,
+// out-of-range, NULL map, synthetic-object collision, and operand mismatches even when MOPs match the bad map).
+static bool b2_run_frame_placement(bool quiet)
+{
+    char why[512] = "";
+    bool ok = true;
+
+    // 1. Small count (< 6 live static rows, > 80 B): stays strictly in IR order.
+    {
+        static const char ir[] =
+            "fn @small_cnt(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:ptr = alloca size 160 align 16\n  %2:ptr = alloca size 8 align 8\n  %3:ptr = alloca size 8 align 8\n"
+            "  %4:ptr = alloca size 8 align 8\n  %5:ptr = alloca size 8 align 8\n"
+            "  store %1, %0 align 8 alias 0\n  store %2, %0 align 8 alias 0\n  store %3, %0 align 8 alias 0\n"
+            "  store %4, %0 align 8 alias 0\n  store %5, %0 align 8 alias 0\n"
+            "  %6:i64 = load %5 align 8 alias 0\n  %7:i64 = load %5 align 8 alias 0\n  %8:i64 = load %5 align 8 alias 0\n"
+            "  %9:i64 = load %1 align 8 alias 0\n  %10:i64 = add %6, %7\n  %11:i64 = add %10, %8\n  %12:i64 = xor %11, %9\n"
+            "  ret %12\n}\n";
+        static const uint32_t want[] = {
+            160u,
+            168u,
+            176u,
+            184u,
+            192u,
+        };
+        ok = ok && b2_frame_case("small_cnt", ir, sizeof(ir) - 1u, false, want, 5u, 192u, why, sizeof(why));
+    }
+
+    // 2. Small frame (== 80 B, >= 6 live static rows): stays strictly in IR order.
+    {
+        static const char ir[] =
+            "fn @small_bytes(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:ptr = alloca size 8 align 8\n  %2:ptr = alloca size 8 align 8\n  %3:ptr = alloca size 8 align 8\n"
+            "  %4:ptr = alloca size 8 align 8\n  %5:ptr = alloca size 8 align 8\n  %6:ptr = alloca size 8 align 8\n"
+            "  %7:ptr = alloca size 8 align 8\n  %8:ptr = alloca size 8 align 8\n  %9:ptr = alloca size 8 align 8\n"
+            "  %10:ptr = alloca size 8 align 8\n"
+            "  store %1, %0 align 8 alias 0\n  store %2, %0 align 8 alias 0\n  store %3, %0 align 8 alias 0\n"
+            "  store %4, %0 align 8 alias 0\n  store %5, %0 align 8 alias 0\n  store %6, %0 align 8 alias 0\n"
+            "  store %7, %0 align 8 alias 0\n  store %8, %0 align 8 alias 0\n  store %9, %0 align 8 alias 0\n"
+            "  store %10, %0 align 8 alias 0\n"
+            "  %11:i64 = load %10 align 8 alias 0\n  %12:i64 = load %10 align 8 alias 0\n  %13:i64 = load %10 align 8 alias 0\n"
+            "  %14:i64 = add %11, %12\n  %15:i64 = add %14, %13\n  ret %15\n}\n";
+        static const uint32_t want[] = {
+            8u,
+            16u,
+            24u,
+            32u,
+            40u,
+            48u,
+            56u,
+            64u,
+            72u,
+            80u,
+        };
+        ok = ok && b2_frame_case("small_bytes", ir, sizeof(ir) - 1u, false, want, 10u, 80u, why, sizeof(why));
+    }
+
+    // 3. Eligible frame: 160B cold local first, then zero-size, tie pair, hot 8B, hot 16B, oversized 129B.
+    // Uses: a0(160B)=1(score 0), a1(0B->8B)=2(512), a2(8B)=2(512, loses tie to a1), a3(16B)=5(640),
+    // a4(8B)=4(1024), a5(129B)=10(u=17->score 0).
+    // Winner order: a4(8), a3(16->32), a1(8->40), a2(8->48); rest in IR order: a0(160->208), a5(129->344).
+    // Original order: a0(160), a1(168), a2(176), a3(192), a4(200), a5(336). Wait: align a0=16, a3=16, a5=8 ->
+    // orig: a0=160, a1=168, a2=176, a3=192, a4=200, a5=336 (old_prefix_end=336).
+    // If a3 has align=8: orig a0=160, a1=168, a2=176, a3=192, a4=200, a5=336; new a4=8, a3=24, a1=32, a2=40, a0=208, a5=344 > 336!
+    // Use align 8 on a0..a5 -> orig: 160, 168, 176, 192, 200, 336; new: a4=8, a3=24, a1=32, a2=40, a0=200, a5=336 (fits exactly!).
+    {
+        static const char ir[] =
+            "fn @rank_rules(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:ptr = alloca size 160 align 8\n"
+            "  %2:ptr = alloca size 0 align 8\n"
+            "  %3:ptr = alloca size 8 align 8\n"
+            "  %4:ptr = alloca size 16 align 8\n"
+            "  %5:ptr = alloca size 8 align 8\n"
+            "  %6:ptr = alloca size 129 align 8\n"
+            "  store %1, %0 align 8 alias 0\n"
+            "  %7:i64 = ptrtoint %2\n  %8:i64 = ptrtoint %2\n"
+            "  store %3, %0 align 8 alias 0\n  %9:i64 = load %3 align 8 alias 0\n"
+            "  store %4, %0 align 8 alias 0\n  %10:i64 = load %4 align 8 alias 0\n  %11:i64 = load %4 align 8 alias 0\n"
+            "  %12:i64 = load %4 align 8 alias 0\n  %13:i64 = load %4 align 8 alias 0\n"
+            "  store %5, %0 align 8 alias 0\n  %14:i64 = load %5 align 8 alias 0\n  %15:i64 = load %5 align 8 alias 0\n"
+            "  %16:i64 = load %5 align 8 alias 0\n"
+            "  store %6, %0 align 8 alias 0\n  %17:i64 = load %6 align 8 alias 0\n  %18:i64 = load %6 align 8 alias 0\n"
+            "  %19:i64 = load %6 align 8 alias 0\n  %20:i64 = load %6 align 8 alias 0\n  %21:i64 = load %6 align 8 alias 0\n"
+            "  %22:i64 = add %7, %8\n  %23:i64 = add %22, %9\n  %24:i64 = add %23, %10\n  %25:i64 = add %24, %11\n"
+            "  %26:i64 = add %25, %12\n  %27:i64 = add %26, %13\n  %28:i64 = add %27, %14\n  %29:i64 = add %28, %15\n"
+            "  %30:i64 = add %29, %16\n  %31:i64 = add %30, %17\n  %32:i64 = add %31, %18\n  %33:i64 = add %32, %19\n"
+            "  %34:i64 = add %33, %20\n  %35:i64 = add %34, %21\n  ret %35\n}\n";
+        // a4(u=1, uses=4, 1024)->8; a3(u=2, uses=5, 640)->24; a1(u=1, uses=2, 512)->32; a2(u=1, uses=2, 512)->40;
+        // remaining: a0(160)->200; a5(129->136)->336.
+        static const uint32_t want[] = {
+            200u,
+            32u,
+            40u,
+            24u,
+            8u,
+            336u,
+        };
+        ok = ok && b2_frame_case("rank_rules", ir, sizeof(ir) - 1u, false, want, 6u, 336u, why, sizeof(why));
+    }
+
+    // 4. Growth rejection (align 16 padding pushes cursor > old_prefix_end -> original order kept).
+    {
+        static const char ir[] =
+            "fn @growth_reject(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:ptr = alloca size 16 align 16\n  %2:ptr = alloca size 8 align 8\n  %3:ptr = alloca size 8 align 8\n"
+            "  %4:ptr = alloca size 16 align 16\n  %5:ptr = alloca size 16 align 16\n  %6:ptr = alloca size 64 align 16\n"
+            "  %7:ptr = alloca size 160 align 16\n"
+            "  store %1, %0 align 8 alias 0\n  %10:i64 = load %1 align 8 alias 0\n  %11:i64 = load %1 align 8 alias 0\n"
+            "  %12:i64 = load %1 align 8 alias 0\n  %13:i64 = load %1 align 8 alias 0\n"
+            "  store %2, %0 align 8 alias 0\n  %14:i64 = load %2 align 8 alias 0\n  %15:i64 = load %2 align 8 alias 0\n"
+            "  %16:i64 = load %2 align 8 alias 0\n  %17:i64 = load %2 align 8 alias 0\n  %18:i64 = load %2 align 8 alias 0\n"
+            "  store %3, %0 align 8 alias 0\n"
+            "  store %4, %0 align 8 alias 0\n  %19:i64 = load %4 align 8 alias 0\n  %20:i64 = load %4 align 8 alias 0\n"
+            "  %21:i64 = load %4 align 8 alias 0\n  %22:i64 = load %4 align 8 alias 0\n"
+            "  store %5, %0 align 8 alias 0\n  %23:i64 = load %5 align 8 alias 0\n  %24:i64 = load %5 align 8 alias 0\n"
+            "  %25:i64 = load %5 align 8 alias 0\n  %26:i64 = load %5 align 8 alias 0\n"
+            "  store %6, %0 align 8 alias 0\n  %27:i64 = load %6 align 8 alias 0\n  %28:i64 = load %6 align 8 alias 0\n"
+            "  %29:i64 = load %6 align 8 alias 0\n  %30:i64 = load %6 align 8 alias 0\n  %31:i64 = load %6 align 8 alias 0\n"
+            "  %32:i64 = load %6 align 8 alias 0\n  %33:i64 = load %6 align 8 alias 0\n  %34:i64 = load %6 align 8 alias 0\n"
+            "  %35:i64 = load %6 align 8 alias 0\n"
+            "  store %7, %0 align 8 alias 0\n"
+            "  %40:i64 = add %10, %11\n  %41:i64 = add %40, %12\n  %42:i64 = add %41, %13\n  %43:i64 = add %42, %14\n"
+            "  %44:i64 = add %43, %15\n  %45:i64 = add %44, %16\n  %46:i64 = add %45, %17\n  %47:i64 = add %46, %18\n"
+            "  %48:i64 = add %47, %19\n  %49:i64 = add %48, %20\n  %50:i64 = add %49, %21\n  %51:i64 = add %50, %22\n"
+            "  %52:i64 = add %51, %23\n  %53:i64 = add %52, %24\n  %54:i64 = add %53, %25\n  %55:i64 = add %54, %26\n"
+            "  %56:i64 = add %55, %27\n  %57:i64 = add %56, %28\n  %58:i64 = add %57, %29\n  %59:i64 = add %58, %30\n"
+            "  %60:i64 = add %59, %31\n  %61:i64 = add %60, %32\n  %62:i64 = add %61, %33\n  %63:i64 = add %62, %34\n"
+            "  %64:i64 = add %63, %35\n  ret %64\n}\n";
+        static const uint32_t want[] = {
+            16u,
+            24u,
+            32u,
+            48u,
+            64u,
+            128u,
+            288u,
+        };
+        ok = ok && b2_frame_case("growth_reject", ir, sizeof(ir) - 1u, false, want, 7u, 288u, why, sizeof(why));
+    }
+
+    // 5. Gap preservation: reordered static locals pack tighter (288 < 304), old static_alloca_bytes (304) stays intact.
+    {
+        static const char ir[] =
+            "fn @gap_keep(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:ptr = alloca size 8 align 8\n  %2:ptr = alloca size 16 align 16\n  %3:ptr = alloca size 8 align 8\n"
+            "  %4:ptr = alloca size 16 align 16\n  %5:ptr = alloca size 16 align 16\n  %6:ptr = alloca size 64 align 16\n"
+            "  %7:ptr = alloca size 160 align 16\n"
+            "  store %1, %0 align 8 alias 0\n  %10:i64 = load %1 align 8 alias 0\n  %11:i64 = load %1 align 8 alias 0\n"
+            "  store %2, %0 align 8 alias 0\n"
+            "  store %3, %0 align 8 alias 0\n  %12:i64 = load %3 align 8 alias 0\n  %13:i64 = load %3 align 8 alias 0\n"
+            "  store %4, %0 align 8 alias 0\n  store %5, %0 align 8 alias 0\n  store %6, %0 align 8 alias 0\n"
+            "  store %7, %0 align 8 alias 0\n"
+            "  %14:i64 = add %10, %11\n  %15:i64 = add %14, %12\n  %16:i64 = add %15, %13\n  ret %16\n}\n";
+        // orig: 8, 32, 40, 64, 80, 144, 304. Winners: a1(768)->8, a3(768)->16, a2(128)->32, a4(128)->48, a5(128)->64, a6(32)->128.
+        // Rest: a7(160)->288 <= 304, so static_alloca_bytes stays 304!
+        static const uint32_t want[] = {
+            8u,
+            32u,
+            16u,
+            48u,
+            64u,
+            128u,
+            288u,
+        };
+        ok = ok && b2_frame_case("gap_keep", ir, sizeof(ir) - 1u, false, want, 7u, 304u, why, sizeof(why));
+    }
+
+    // 6. Skip conditions: unshared_slots (setjmp), dynamic alloca, over-aligned raw IR (>16B), indirect_br.
+    {
+        static const char ir_base[] =
+            "fn @skip_unshared(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:ptr = alloca size 160 align 16\n  %2:ptr = alloca size 8 align 8\n  %3:ptr = alloca size 8 align 8\n"
+            "  %4:ptr = alloca size 8 align 8\n  %5:ptr = alloca size 8 align 8\n  %6:ptr = alloca size 8 align 8\n"
+            "  store %1, %0 align 8 alias 0\n  store %2, %0 align 8 alias 0\n  store %3, %0 align 8 alias 0\n"
+            "  store %4, %0 align 8 alias 0\n  store %5, %0 align 8 alias 0\n  store %6, %0 align 8 alias 0\n"
+            "  %7:i64 = load %6 align 8 alias 0\n  %8:i64 = load %6 align 8 alias 0\n  %9:i64 = add %7, %8\n  ret %9\n}\n";
+        static const uint32_t orig6[] = {
+            160u,
+            168u,
+            176u,
+            184u,
+            192u,
+            200u,
+        };
+        ok = ok && b2_frame_case("skip_unshared", ir_base, sizeof(ir_base) - 1u, true, orig6, 6u, 200u, why, sizeof(why));
+
+        static const char ir_dyn[] =
+            "fn @skip_dyn(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n  %1:i64 = iconst 32\n  %2:ptr = alloca dyn %1 size 0 align 16\n"
+            "  %3:ptr = alloca size 160 align 16\n  %4:ptr = alloca size 8 align 8\n  %5:ptr = alloca size 8 align 8\n"
+            "  %6:ptr = alloca size 8 align 8\n  %7:ptr = alloca size 8 align 8\n  %8:ptr = alloca size 8 align 8\n"
+            "  store %2, %0 align 8 alias 0\n  store %3, %0 align 8 alias 0\n  store %4, %0 align 8 alias 0\n"
+            "  store %5, %0 align 8 alias 0\n  store %6, %0 align 8 alias 0\n  store %7, %0 align 8 alias 0\n"
+            "  store %8, %0 align 8 alias 0\n  %9:i64 = load %8 align 8 alias 0\n  %10:i64 = load %8 align 8 alias 0\n"
+            "  %11:i64 = add %9, %10\n  ret %11\n}\n";
+        ok = ok && b2_frame_case("skip_dyn", ir_dyn, sizeof(ir_dyn) - 1u, false, orig6, 6u, 200u, why, sizeof(why));
+
+        static const char ir_align[] =
+            "fn @skip_align(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:ptr = alloca size 160 align 32\n  %2:ptr = alloca size 8 align 8\n  %3:ptr = alloca size 8 align 8\n"
+            "  %4:ptr = alloca size 8 align 8\n  %5:ptr = alloca size 8 align 8\n  %6:ptr = alloca size 8 align 8\n"
+            "  store %1, %0 align 8 alias 0\n  store %2, %0 align 8 alias 0\n  store %3, %0 align 8 alias 0\n"
+            "  store %4, %0 align 8 alias 0\n  store %5, %0 align 8 alias 0\n  store %6, %0 align 8 alias 0\n"
+            "  %7:i64 = load %6 align 8 alias 0\n  %8:i64 = load %6 align 8 alias 0\n  %9:i64 = add %7, %8\n  ret %9\n}\n";
+        ok = ok && b2_frame_case("skip_align", ir_align, sizeof(ir_align) - 1u, false, orig6, 6u, 200u, why, sizeof(why));
+
+        static const char ir_ibr[] =
+            "fn @skip_ibr(i64, i1) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n  %1:i1 = param 1\n"
+            "  %2:ptr = alloca size 160 align 16\n  %3:ptr = alloca size 8 align 8\n  %4:ptr = alloca size 8 align 8\n"
+            "  %5:ptr = alloca size 8 align 8\n  %6:ptr = alloca size 8 align 8\n  %7:ptr = alloca size 8 align 8\n"
+            "  store %2, %0 align 8 alias 0\n  store %3, %0 align 8 alias 0\n  store %4, %0 align 8 alias 0\n"
+            "  store %5, %0 align 8 alias 0\n  store %6, %0 align 8 alias 0\n  store %7, %0 align 8 alias 0\n"
+            "  %8:i64 = load %7 align 8 alias 0\n  %9:i64 = load %7 align 8 alias 0\n  %10:i64 = add %8, %9\n"
+            "  %11:ptr = blockaddr bb1\n  %12:ptr = blockaddr bb2\n  %13:ptr = select %1, %11, %12\n"
+            "  indirect_br %13 [bb1, bb2]\nbb1:\n  ret %10\nbb2:\n  ret %0\n}\n";
+        ok = ok && b2_frame_case("skip_ibr", ir_ibr, sizeof(ir_ibr) - 1u, false, orig6, 6u, 200u, why, sizeof(why));
+    }
+
+    // 7. 256-row window: 270 live static allocas. Row 0 is 160B cold, row 255 is hot (inside window),
+    // rows 256..269 are even hotter (outside window) and must keep their exact original depths.
+    if (ok)
+    {
+        char* const buf = (char*)malloc(65536u);
+        uint32_t want[270];
+        if (buf == NULL)
+        {
+            snprintf(why, sizeof(why), "window_256: OOM");
+            ok = false;
+        }
+        else
+        {
+            int pos = snprintf(buf, 65536u, "fn @win270(i64) -> i64 [auto] {\nbb0:\n  %%0:i64 = param 0\n");
+            for (uint32_t i = 0u; i < 270u; i += 1u)
+            {
+                pos += snprintf(buf + pos, 65536u - (size_t)pos, "  %%%u:ptr = alloca size %u align 8\n", 1u + i,
+                                i == 0u ? 160u : 8u);
+            }
+            for (uint32_t i = 0u; i < 270u; i += 1u)
+            {
+                pos += snprintf(buf + pos, 65536u - (size_t)pos, "  store %%%u, %%0 align 8 alias 0\n", 1u + i);
+            }
+            // Give row 255 (inst 256) 4 extra loads, and row 256 (inst 257) 8 extra loads.
+            uint32_t acc = 0u;
+            uint32_t next_id = 600u;
+            for (uint32_t r = 0u; r < 4u; r += 1u)
+            {
+                pos += snprintf(buf + pos, 65536u - (size_t)pos, "  %%%u:i64 = load %%256 align 8 alias 0\n  %%%u:i64 = add %%%u, %%%u\n",
+                                next_id, next_id + 1u, acc, next_id);
+                acc = next_id + 1u;
+                next_id += 2u;
+            }
+            for (uint32_t r = 0u; r < 8u; r += 1u)
+            {
+                pos += snprintf(buf + pos, 65536u - (size_t)pos, "  %%%u:i64 = load %%257 align 8 alias 0\n  %%%u:i64 = add %%%u, %%%u\n",
+                                next_id, next_id + 1u, acc, next_id);
+                acc = next_id + 1u;
+                next_id += 2u;
+            }
+            pos += snprintf(buf + pos, 65536u - (size_t)pos, "  ret %%%u\n}\n", acc);
+            // Winner 0: row 255 (8B, uses=5 -> depth 8). Next 15 winners (rows 1..15, uses=1, tie by IR order -> depths 16..128).
+            // Remaining in window: row 0 (160B -> 288), rows 16..254 (8B each -> 296..2200).
+            // Rows 256..269 keep original depths: 2208..2312!
+            want[0] = 288u;
+            for (uint32_t i = 1u; i <= 15u; i += 1u)
+            {
+                want[i] = (i + 1u) * 8u;
+            }
+            for (uint32_t i = 16u; i <= 254u; i += 1u)
+            {
+                want[i] = 288u + (i - 15u) * 8u;
+            }
+            want[255] = 8u;
+            for (uint32_t i = 256u; i < 270u; i += 1u)
+            {
+                want[i] = 160u + i * 8u;
+            }
+            ok = b2_frame_case("window_256", buf, (size_t)pos, false, want, 270u, 160u + 269u * 8u, why, sizeof(why));
+            free(buf);
+        }
+    }
+
+    // 8. Independent checker proof: legal alternate layout accepted; planted wrong placements refused by their own rules
+    // EVEN WHEN every MOP is rewritten to match the planted map.
+    if (ok)
+    {
+        static const char ir[] =
+            "fn @check_map(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:ptr = alloca size 16 align 16\n"
+            "  %2:ptr = alloca size 9 align 8\n"
+            "  %3:ptr = alloca size 8 align 8\n"
+            "  %4:ptr = alloca size 160 align 16\n"
+            "  store %1, %0 align 8 alias 0\n"
+            "  store %2, %0 align 8 alias 0\n"
+            "  store %3, %0 align 8 alias 0\n"
+            "  %5:i64 = iconst 8\n  %6:ptr = ptradd %4, %5\n  store %6, %0 align 8 alias 0\n"
+            "  memcpy %3, %6, %5\n"
+            "  %7:agg = agg.load %1 size 16 align 8 alias 0\n"
+            "  store %2, %0 align 8 alias 0\n"
+            "  agg.store %4, %7 size 16 align 8 alias 0\n"
+            "  %8:i64 = load %3 align 8 alias 0\n  %9:i64 = load %2 align 8 alias 0\n"
+            "  %10:i64 = add %8, %9\n  ret %10\n}\n";
+        B2xSuite s;
+        memset(&s, 0, sizeof(s));
+        char pwhy[256] = "out of memory";
+        ok = wf_opt_mod_init(&s.mod, UINT64_C(16) << 20) && wf_opt_ir_arena_init(&s.scratch, UINT64_C(16) << 20) &&
+             wf_opt_parse_ir(ir, sizeof(ir) - 1u, &s.mod, pwhy, sizeof(pwhy)) &&
+             wf_opt_verify_module(&s.scratch, &s.mod).ok && b2x_compile(&s.code, &s.mod);
+        if (!ok)
+        {
+            snprintf(why, sizeof(why), "check_map setup failed: %s", pwhy);
+        }
+        else
+        {
+            const WfOptFunc* const fn = &s.mod.funcs[0];
+            WfOptB2FuncOut* const base = &s.code.outs[0];
+            // Original static allocas: row 1 (16B a16 -> 16), row 2 (9B a8 -> 32), row 3 (8B a8 -> 40), row 4 (160B a16 -> 208).
+            // Plus 16B synthetic agg.load copy at 224 (static_alloca_bytes == 224).
+            const uint32_t rows[4] = {
+                1u,
+                2u,
+                3u,
+                4u,
+            };
+            const uint32_t sizes[4] = {
+                16u,
+                9u,
+                8u,
+                160u,
+            };
+            const uint32_t orig_off[4] = {
+                base->alloca_off[1],
+                base->alloca_off[2],
+                base->alloca_off[3],
+                base->alloca_off[4],
+            };
+            // Save pristine vmops/pmops/edge_mops/alloca_off to restore between mutations.
+            WfOptMop* const vm_bak = (WfOptMop*)malloc((size_t)base->vmop_count * sizeof(WfOptMop));
+            WfOptPhysMop* const pm_bak = (WfOptPhysMop*)malloc((size_t)base->pmop_count * sizeof(WfOptPhysMop));
+            WfOptPhysMop* const em_bak =
+                base->edge_mop_count != 0u ? (WfOptPhysMop*)malloc((size_t)base->edge_mop_count * sizeof(WfOptPhysMop)) : NULL;
+            uint32_t* const off_bak = (uint32_t*)malloc((size_t)fn->inst_count * sizeof(uint32_t));
+            const uint32_t bytes_bak = base->static_alloca_bytes;
+            ok = vm_bak != NULL && pm_bak != NULL && off_bak != NULL && (base->edge_mop_count == 0u || em_bak != NULL);
+            if (ok)
+            {
+                memcpy(vm_bak, base->vmops, (size_t)base->vmop_count * sizeof(WfOptMop));
+                memcpy(pm_bak, base->pmops, (size_t)base->pmop_count * sizeof(WfOptPhysMop));
+                if (em_bak != NULL)
+                {
+                    memcpy(em_bak, base->edge_mops, (size_t)base->edge_mop_count * sizeof(WfOptPhysMop));
+                }
+                memcpy(off_bak, base->alloca_off, (size_t)fn->inst_count * sizeof(uint32_t));
+
+                // 8a. Legal alternate layout (not IR order, not ranked): a3@8, a2@24(9B->[8,24)), a1@48(16B->[32,48)), a4@208(160B->[48,208)).
+                const struct
+                {
+                    const char* name;
+                    uint32_t off[4];
+                    bool want_ok;
+                    bool check_ra;
+                    const char* msg;
+                } maps[] = {
+                    { "legal_alt", { 48u, 24u, 8u, 208u }, true, true, NULL },
+                    { "direct_overlap", { 16u, 32u, 16u, 208u }, false, true, "static allocas overlap in frame" },
+                    // Rounded-tail overlap: a2 is 9B (rounded 16B) at 24 -> [8,24), a3 is 8B at 16 -> [8,16).
+                    { "rounded_tail_overlap", { 48u, 24u, 16u, 208u }, false, true, "static allocas overlap in frame" },
+                    { "misaligned_8", { 16u, 32u, 44u, 208u }, false, true, "static alloca misaligned in frame" },
+                    { "misaligned_16", { 24u, 40u, 48u, 208u }, false, true, "static alloca misaligned in frame" },
+                    { "crosses_rbp", { 8u, 32u, 40u, 208u }, false, true, "static alloca outside frame" },
+                    { "zero_depth", { 16u, 32u, 0u, 208u }, false, true, "static alloca outside frame" },
+                    { "past_frame", { 16u, 32u, 40u, bytes_bak + 16u }, false, true, "static alloca outside frame" },
+                    // Invades synthetic agg.load copy at [208, 224) (still <= static_alloca_bytes == 224, non-overlapping with other statics).
+                    { "hits_synthetic", { 16u, 32u, 224u, 208u }, false, false, "selected operations do not compute their IR row" },
+                };
+                for (uint32_t t = 0u; t < sizeof(maps) / sizeof(maps[0]) && ok; t += 1u)
+                {
+                    memcpy(base->vmops, vm_bak, (size_t)base->vmop_count * sizeof(WfOptMop));
+                    memcpy(base->pmops, pm_bak, (size_t)base->pmop_count * sizeof(WfOptPhysMop));
+                    if (em_bak != NULL)
+                    {
+                        memcpy(base->edge_mops, em_bak, (size_t)base->edge_mop_count * sizeof(WfOptPhysMop));
+                    }
+                    memcpy(base->alloca_off, off_bak, (size_t)fn->inst_count * sizeof(uint32_t));
+                    for (uint32_t k = 0u; k < 4u; k += 1u)
+                    {
+                        base->alloca_off[rows[k]] = maps[t].off[k];
+                    }
+                    b2_remap_frame_ops(base, orig_off, maps[t].off, sizes, 4u);
+                    ok = b2_check_frame_verdict(&s.scratch, fn, base, maps[t].want_ok, maps[t].msg, maps[t].check_ra,
+                                                maps[t].name, why, sizeof(why));
+                }
+                // Restore pristine state and test NULL map, unaligned static_alloca_bytes, and mismatched COPY src aux.
+                memcpy(base->vmops, vm_bak, (size_t)base->vmop_count * sizeof(WfOptMop));
+                memcpy(base->pmops, pm_bak, (size_t)base->pmop_count * sizeof(WfOptPhysMop));
+                if (em_bak != NULL)
+                {
+                    memcpy(base->edge_mops, em_bak, (size_t)base->edge_mop_count * sizeof(WfOptPhysMop));
+                }
+                memcpy(base->alloca_off, off_bak, (size_t)fn->inst_count * sizeof(uint32_t));
+                if (ok)
+                {
+                    uint32_t* const saved_map = base->alloca_off;
+                    base->alloca_off = NULL;
+                    ok = b2_check_frame_verdict(&s.scratch, fn, base, false, "missing static alloca frame map", true,
+                                                "null_map", why, sizeof(why));
+                    base->alloca_off = saved_map;
+                }
+                if (ok)
+                {
+                    base->static_alloca_bytes = bytes_bak + 4u;
+                    ok = b2_check_frame_verdict(&s.scratch, fn, base, false, "static_alloca_bytes is not 8-byte aligned", true,
+                                                "unaligned_static_bytes", why, sizeof(why));
+                    base->static_alloca_bytes = bytes_bak;
+                }
+                if (ok)
+                {
+                    bool found_copy = false;
+                    for (uint32_t i = 0u; i < base->vmop_count && !found_copy; i += 1u)
+                    {
+                        if (base->vmops[i].op == WF_MOP2_COPY && wf_b2_copy_frame_bytes(base->vmops[i].cc_scale) != 0u)
+                        {
+                            found_copy = true;
+                            base->vmops[i].aux += 8u;
+                            ok = b2_check_frame_verdict(&s.scratch, fn, base, false, NULL, false, "copy_src_mismatch", why,
+                                                        sizeof(why));
+                            base->vmops[i].aux -= 8u;
+                        }
+                    }
+                    ok = ok && found_copy;
+                }
+            }
+            free(vm_bak);
+            free(pm_bak);
+            free(em_bak);
+            free(off_bak);
+        }
+        b2x_free(&s.code);
+        wf_opt_ir_arena_destroy(&s.scratch);
+        wf_opt_mod_destroy(&s.mod);
+    }
+
+    // 9. Raw 32-byte alignment fault in checker (48 is 16-aligned but not 32-aligned).
+    if (ok)
+    {
+        static const char ir32[] =
+            "fn @align32(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n  %1:ptr = alloca size 32 align 32\n  %2:ptr = alloca size 32 align 32\n"
+            "  store %1, %0 align 8 alias 0\n  store %2, %0 align 8 alias 0\n  %3:i64 = load %2 align 8 alias 0\n  ret %3\n}\n";
+        B2xSuite s;
+        memset(&s, 0, sizeof(s));
+        char pwhy[256] = "out of memory";
+        ok = wf_opt_mod_init(&s.mod, UINT64_C(16) << 20) && wf_opt_ir_arena_init(&s.scratch, UINT64_C(16) << 20) &&
+             wf_opt_parse_ir(ir32, sizeof(ir32) - 1u, &s.mod, pwhy, sizeof(pwhy)) && b2x_compile(&s.code, &s.mod);
+        if (ok)
+        {
+            WfOptB2FuncOut* const out = &s.code.outs[0];
+            const uint32_t old_o[1] = { out->alloca_off[2] };
+            const uint32_t new_o[1] = { 48u };
+            const uint32_t sz[1] = { 32u };
+            out->alloca_off[2] = 48u;
+            b2_remap_frame_ops(out, old_o, new_o, sz, 1u);
+            ok = b2_check_frame_verdict(&s.scratch, &s.mod.funcs[0], out, false, "static alloca misaligned in frame", true,
+                                        "misaligned_32", why, sizeof(why));
+        }
+        b2x_free(&s.code);
+        wf_opt_ir_arena_destroy(&s.scratch);
+        wf_opt_mod_destroy(&s.mod);
+    }
+
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [frame placement]: %s\n", why);
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: frame placement ranking (thresholds, density, ties, 256-window, growth, gap, skips) and independent checker (alt layout accepted, 12 planted faults refused)\n");
     }
     return ok;
 }
@@ -2618,6 +3284,151 @@ static bool b2_run_vec_shift_imm(bool quiet)
 // Rotate selection (#6246): constant rotates at every width (|, ^, +, both directions, C-promoted 8/16-bit trunc,
 // BMI2 rorx vs baseline rol/ror, operand with other uses), variable rotates (masked and unmasked), and non-rotates
 // that must stay shifts.
+// Floating-point operations marked .fenv under #pragma STDC FENV_ACCESS ON are live roots and barriers in B2 even when
+// their results are discarded, emit SIDE_EFFECT vmops, are not folded into cond_br, and are enforced by b2_verify (#6581).
+static bool b2_run_fenv_roots(bool quiet)
+{
+    static const char ir[] =
+        "fn @dead_fdiv_fenv(f64, f64) -> i32 [auto] {\nbb0:\n"
+        "  %0:f64 = param 0\n  %1:f64 = param 1\n  %2:f64 = fdiv.fenv %0, %1\n  %3:i32 = iconst 0\n  ret %3\n}\n"
+        "fn @dead_fdiv_keep_src(f64, f64) -> f64 [auto] {\nbb0:\n"
+        "  %0:f64 = param 0\n  %1:f64 = param 1\n  %2:f64 = fdiv.fenv %0, %1\n  ret %0\n}\n"
+        "fn @dead_fdiv_pure(f64, f64) -> i32 [auto] {\nbb0:\n"
+        "  %0:f64 = param 0\n  %1:f64 = param 1\n  %2:f64 = fdiv %0, %1\n  %3:i32 = iconst 0\n  ret %3\n}\n"
+        "fn @dead_fp_all_fenv(f64, f32, i64) -> i32 [auto] {\nbb0:\n"
+        "  %0:f64 = param 0\n  %1:f32 = param 1\n  %2:i64 = param 2\n"
+        "  %3:f64 = fadd.fenv %0, %0\n"
+        "  %4:f64 = fsub.fenv %0, %0\n"
+        "  %5:f64 = fmul.fenv %0, %0\n"
+        "  %6:f64 = fdiv.fenv %0, %0\n"
+        "  %7:f64 = fma.fenv %0, %0, %0\n"
+        "  %8:f64 = fneg.fenv %0\n"
+        "  %9:f32 = fptrunc.fenv %0\n"
+        "  %10:f64 = fpext.fenv %1\n"
+        "  %11:f64 = sitofp.fenv %2\n"
+        "  %12:i64 = fptosi.fenv %0\n"
+        "  %13:i1 = fcmp.fenv olt %0, %0\n"
+        "  %14:f80 = fpext.fenv %0\n"
+        "  %15:f80 = fdiv.fenv %14, %14\n"
+        "  %16:i32 = iconst 1\n"
+        "  ret %16\n}\n"
+        "fn @cond_br_fcmp_fenv(f64, f64) -> i32 [auto] {\nbb0:\n"
+        "  %0:f64 = param 0\n  %1:f64 = param 1\n  %2:i1 = fcmp.fenv olt %0, %1\n  cond_br %2, bb1, bb2\n"
+        "bb1:\n  %3:i32 = iconst 1\n  ret %3\n"
+        "bb2:\n  %4:i32 = iconst 2\n  ret %4\n}\n"
+        "fn @bar_load_fenv(ptr, ptr) -> f64 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:ptr = param 1\n"
+        "  %2:f64 = load %0 align 8 alias 0\n"
+        "  %3:f64 = fdiv.fenv %2, %2\n"
+        "  %4:f64 = load %1 align 8 alias 0\n"
+        "  %5:f64 = fadd.fenv %2, %4\n"
+        "  ret %5\n}\n";
+    char why[256] = "out of memory";
+    WfOptModule mod;
+    WfOptSoAModule soa;
+    WfOptIrArena scratch;
+    WfOptB2Work work;
+    memset(&mod, 0, sizeof(mod));
+    memset(&soa, 0, sizeof(soa));
+    memset(&scratch, 0, sizeof(scratch));
+    memset(&work, 0, sizeof(work));
+    bool ok = wf_opt_mod_init(&mod, UINT64_C(8) << 20) && wf_opt_ir_arena_init(&scratch, UINT64_C(16) << 20) &&
+              wf_b2_work_init(&work, UINT64_C(16) << 20) &&
+              wf_opt_parse_ir(ir, sizeof(ir) - 1u, &mod, why, sizeof(why)) &&
+              wf_opt_verify_module(&scratch, &mod).ok &&
+              wf_b2_soa_build_from_mod(&mod, &soa, UINT64_C(8) << 20) && mod.func_count == 6u;
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [fenv_roots]: setup failed: %s\n", why);
+    }
+    for (uint32_t fi = 0u; fi < 6u && ok; fi += 1u)
+    {
+        WfOptB2FuncOut out;
+        WfOptB2VerifyErr err;
+        memset(&out, 0, sizeof(out));
+        memset(&err, 0, sizeof(err));
+        err.ok = true;
+        work.syms = mod.syms;
+        ok = wf_b2_soa_run_func(&work, &soa.funcs[fi], fi, WF_B2_K_ALL, true, &out) &&
+             wf_b2_verify_live_dce(&scratch, &mod.funcs[fi], fi, &out, &err) &&
+             wf_b2_verify_match(&scratch, &mod.funcs[fi], fi, &out, &err) &&
+             wf_b2_verify_ra(&scratch, &mod.funcs[fi], fi, &out, &err) && err.ok;
+        if (!ok)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [fenv_roots]: fn %u verify failed: %s\n", fi, err.ok ? "b2" : err.msg);
+        }
+        else if (fi == 0u || fi == 1u)
+        {
+            const bool live = wf_b2_bit_get(out.live_bits, 2u);
+            bool saw_div = false;
+            for (uint32_t m = 0u; m < out.vmop_count; m += 1u)
+            {
+                if (out.vmops[m].ir_id == 2u && out.vmops[m].op == WF_MOP2_FDIV_RR &&
+                    (out.vmops[m].flags & BUSTER_WF_VMOP_F_SIDE_EFFECT) != 0u)
+                {
+                    saw_div = true;
+                }
+            }
+            if (!live || !saw_div)
+            {
+                fprintf(stderr, "SELF-TEST FAIL [fenv_roots]: fn %u dropped fdiv.fenv (live=%u saw_div=%u)\n",
+                        fi, (unsigned)live, (unsigned)saw_div);
+                ok = false;
+            }
+            if (ok && fi == 0u)
+            {
+                // Negative check: verifier must reject dropping a .fenv root from live_bits.
+                out.live_bits[0] &= ~(UINT64_C(1) << 2u);
+                WfOptB2VerifyErr nerr;
+                memset(&nerr, 0, sizeof(nerr));
+                nerr.ok = true;
+                if (wf_b2_verify_live_dce(&scratch, &mod.funcs[fi], fi, &out, &nerr) && nerr.ok)
+                {
+                    fprintf(stderr, "SELF-TEST FAIL [fenv_roots]: verifier failed to reject dropped fdiv.fenv\n");
+                    ok = false;
+                }
+                out.live_bits[0] |= (UINT64_C(1) << 2u);
+            }
+        }
+        else if (fi == 2u)
+        {
+            if (wf_b2_bit_get(out.live_bits, 2u))
+            {
+                fprintf(stderr, "SELF-TEST FAIL [fenv_roots]: dead pure fdiv without .fenv stayed live\n");
+                ok = false;
+            }
+        }
+        else if (fi == 3u)
+        {
+            for (uint32_t r = 3u; r <= 15u && ok; r += 1u)
+            {
+                if (!wf_b2_bit_get(out.live_bits, r))
+                {
+                    fprintf(stderr, "SELF-TEST FAIL [fenv_roots]: dead_fp_all_fenv dropped row %u\n", r);
+                    ok = false;
+                }
+            }
+        }
+        else if (fi == 4u)
+        {
+            if (out.folded_away[2] != 0u || !wf_b2_bit_get(out.live_bits, 2u))
+            {
+                fprintf(stderr, "SELF-TEST FAIL [fenv_roots]: cond_br illegally folded fcmp.fenv\n");
+                ok = false;
+            }
+        }
+    }
+    wf_b2_work_destroy(&work);
+    wf_b2_soa_destroy(&soa);
+    wf_opt_ir_arena_destroy(&scratch);
+    wf_opt_mod_destroy(&mod);
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: .fenv FP roots stay live, ordered, side-effecting and verified (#6581)\n");
+    }
+    return ok;
+}
+
 static bool b2_run_rotates(bool quiet)
 {
     static const char ir[] =
@@ -2982,9 +3793,9 @@ int main(int argc, char** argv)
         rc = (b2_run_columns(quiet) && b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_static_labels(quiet) &&
               b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) &&
               b2_run_register_numbers(quiet) && b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) &&
-              b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_far_places(quiet) && b2_run_operand_symbols(quiet) &&
+              b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_far_places(quiet) && b2_run_frame_placement(quiet) && b2_run_operand_symbols(quiet) &&
               b2_run_emit_needs(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
-              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_vec_shift_imm(quiet) && b2_run_rotates(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet)) ? 0 : 1;
+              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_vec_shift_imm(quiet) && b2_run_fenv_roots(quiet) && b2_run_rotates(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {
