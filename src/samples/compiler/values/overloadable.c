@@ -336,23 +336,3 @@ int ov_test_nest_bin18(void)
 {
     return OV_B18(ov_nest2(2));
 }
-
-// Overloads in different sections and unmarked sectioned function joined later (#5792 / #6965).
-__attribute__((overloadable, section(".text.ov_s1")))
-int ov_sec_fn(int x) { return x + 10; }
-__attribute__((overloadable, section(".text.ov_s2")))
-int ov_sec_fn(double x) { return (int)x + 20; }
-int ov_sec_fn(long x) __attribute__((overloadable, section(".text.ov_s3"))) { return (int)x + 30; }
-
-__attribute__((section(".text.ov_unm_s1")))
-int ov_sec_unm(int x) { return x + 100; }
-static __attribute__((always_inline)) int ov_sec_ai_before(double x) { return ov_sec_unm(x); }
-__attribute__((section(".text.ov_unm_s2")))
-int ov_sec_unm(double x) __attribute__((overloadable)) { return (int)x + 200; }
-static __attribute__((always_inline)) int ov_sec_ai_after(int x, double y) { return ov_sec_unm(x) + ov_sec_unm(y); }
-
-int ov_test_sections(void)
-{
-    return ov_sec_fn(1) + ov_sec_fn(2.0) + ov_sec_fn(3L) +
-           ov_sec_unm(4) + ov_sec_unm(5.0) + ov_sec_ai_before(6.5) + ov_sec_ai_after(7, 8.0);
-}

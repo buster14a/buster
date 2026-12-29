@@ -1631,6 +1631,27 @@ static void wf_fx_priority_batch(WfFx* fx)
     }
 }
 
+// overloadable.c's mangled symbols and custom sections (#6927, #5792) equal clang's, and the program linked with
+// overloadable_main.c prints clang's values. LEVEL is "" or the optimizer's.
+static void wf_fx_overloadable(WfFx* fx, const char* level)
+{
+    char src[BUSTER_WF_FX_PATH], main_c[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], main_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, clang_o, "ov_clang.o");
+    wf_fx_out(fx, main_o, "ov_main.o");
+    wf_fx_out(fx, wf_o, "ov_wf.o");
+    wf_fx_in(fx, src, "attributes/overloadable.c");
+    wf_fx_in(fx, main_c, "attributes/overloadable_main.c");
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-w", "-c", src, "-o", clang_o), "clang's overloadable.c") &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", "-w", src, "-o", wf_o, level[0] != '\0' ? level : NULL), "overloadable.c") &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-c", main_c, "-o", main_o), "overloadable_main.c"))
+    {
+        const WfFxView view = level[0] != '\0' ? WF_FX_SYMBOLS : WF_FX_KINDS;
+        wf_fx_same_view(fx, "overloadable.c", clang_o, wf_o, view, "overloadable symbols");
+        wf_fx_same_view(fx, "overloadable.c", clang_o, wf_o, WF_FX_SECTIONS, "overloadable sections");
+        wf_fx_same_program(fx, "overloadable.c", main_o, clang_o, wf_o);
+    }
+}
+
 // linkage.c's weak, visibility and ifunc symbols equal clang's, and the program linked -no-pie with linkage_main.c (which
 // overrides the weak definitions) prints clang's values. LEVEL is "" or the optimizer's.
 static void wf_fx_linkage(WfFx* fx, const char* level)
@@ -1726,13 +1747,7 @@ static void wf_fx_attributes(WfFx* fx)
     wf_fx_align_batch(fx);
     wf_fx_fn_section(fx);
     wf_fx_priority_batch(fx);
-    wf_fx_in(fx, src, "attributes/overloadable.c");
-    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-w", "-c", src, "-o", clang_o), "clang's overloadable.c") &&
-        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", "-w", src, "-o", wf_o), "overloadable.c"))
-    {
-        wf_fx_same_view(fx, "overloadable.c", clang_o, wf_o, WF_FX_KINDS, "overloadable symbols");
-        wf_fx_same_view(fx, "overloadable.c", clang_o, wf_o, WF_FX_SECTIONS, "overloadable sections");
-    }
+    wf_fx_overloadable(fx, "");
     static const char* const words[9] = { "attribute", "alias", "ifunc", "weak", "cleanup", "overloadable", "overloaded", "matching", "unavailable" };
     wf_fx_refused(fx, "", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), words, 9u);
     printf("attribute fixtures: %u failures (linkage.c, sections.c, alias.c, fn_align.c and overloadable.c against clang%s, %u refused units)\n", fx->bad,
@@ -4247,7 +4262,8 @@ static int wf_fx_main(int argc, char** argv)
                 if (fx.extra[0] == '-')
                 {
                     wf_fx_linkage(&fx, fx.extra);
-                    printf("attribute fixtures: %u failures (linkage.c against clang)\n", fx.bad);
+                    wf_fx_overloadable(&fx, fx.extra);
+                    printf("attribute fixtures: %u failures (linkage.c and overloadable.c against clang)\n", fx.bad);
                 }
                 else
                 {

@@ -94,7 +94,7 @@ int ov_sec(long x) __attribute__((overloadable, section(".text.as_ov3"))) { retu
 
 __attribute__((section(".text.as_ov_unm")))
 int ov_sec_unm(int x) { return x + 100; }
-static __attribute__((always_inline)) int ov_sec_ai_before(int x) { return ov_sec_unm(x); }
+static __attribute__((always_inline)) int ov_sec_ai_before(double x) { return ov_sec_unm(x); }
 __attribute__((section(".text.as_ov_join")))
 int ov_sec_unm(double x) __attribute__((overloadable)) { return (int)x + 200; }
 static __attribute__((always_inline)) int ov_sec_ai_after(int x, double y) { return ov_sec_unm(x) + ov_sec_unm(y); }
@@ -103,5 +103,5 @@ int ov_use_mix(int a, double b, long c)
 {
     return ov_mix(a) + ov_mix(b) + ov_mix(c) + ov_first(a) + ov_first(b) +
            ov_sec(a) + ov_sec(b) + ov_sec(c) +
-           ov_sec_unm(a) + ov_sec_unm(b) + ov_sec_ai_before(a) + ov_sec_ai_after(a, b);
+           ov_sec_unm(a) + ov_sec_unm(b) + ov_sec_ai_before(b) + ov_sec_ai_after(a, b);
 }

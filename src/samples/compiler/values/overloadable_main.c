@@ -16,7 +16,6 @@ int ov_test_global_ptrs(void);
 int ov_test_block_scope(void);
 int ov_test_nest_100(void);
 int ov_test_nest_bin18(void);
-int ov_test_sections(void);
 
 int main(void)
 {
@@ -30,6 +29,5 @@ int main(void)
     printf("gptrs %d\n", ov_test_global_ptrs());
     printf("block %d\n", ov_test_block_scope());
     printf("nest %d %d\n", ov_test_nest_100(), ov_test_nest_bin18());
-    printf("sec %d\n", ov_test_sections());
     return 0;
 }
