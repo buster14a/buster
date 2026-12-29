@@ -576,6 +576,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "directive_name", true },
     { "directive_text", true },
     { "edge_borrow", false },
+    { "elementwise_minmax", true },
     { "elide", true },
     { "elvis_wide", false },
     { "empty_asm", true },
@@ -3301,6 +3302,71 @@ static const WfVlRow wf_vl_literal_init[] = {
     { "int li_ok[2] = (int[]){ 1, 2 }, li_ok2[] = ((int[2]){ 1 }), li_ok3 = 4;\n_Static_assert(sizeof(li_ok2) == 8, \"\");", NULL, true },
 };
 
+// Integer __builtin_elementwise_min/max (#6854): no implicit promotions, no mixed types or lane shapes,
+// no _Bool/enum/pointer/struct/complex/void, exact 2-argument call required.
+#define BUSTER_WF_VL_EW_TYPES                                                                                               \
+    "typedef char EwC16 __attribute__((vector_size(16)));\n"                                                                \
+    "typedef signed char EwSC16 __attribute__((vector_size(16)));\n"                                                        \
+    "typedef unsigned char EwUC16 __attribute__((vector_size(16)));\n"                                                      \
+    "typedef short EwS8 __attribute__((vector_size(16)));\n"                                                                \
+    "typedef unsigned short EwUS8 __attribute__((vector_size(16)));\n"                                                      \
+    "typedef short EwS4 __attribute__((vector_size(8)));\n"                                                                 \
+    "typedef long EwL2 __attribute__((vector_size(16)));\n"                                                                 \
+    "typedef long long EwLL2 __attribute__((vector_size(16)));\n"                                                           \
+    "typedef float EwF4 __attribute__((vector_size(16)));\n"                                                                \
+    "typedef double EwD2 __attribute__((vector_size(16)));\n"                                                               \
+    "typedef long long EwLL8 __attribute__((vector_size(64)));\n"                                                           \
+    "enum EwE { EW_A = 1 };\n"                                                                                              \
+    "struct EwS { int x; };\n"                                                                                              \
+    "struct EwBf { short s5 : 5; unsigned u5 : 5; _Bool b1 : 1; enum EwE e3 : 3; };\n"
+
+static const WfVlRow wf_vl_elementwise_minmax[] = {
+    { "int f(char a, signed char b) { return __builtin_elementwise_min(a, b); }", NULL, false },
+    { "int f(short a, int b) { return __builtin_elementwise_min(a, b); }", NULL, false },
+    { "int f(int a, unsigned b) { return __builtin_elementwise_max(a, b); }", NULL, false },
+    { "long f(long a, long long b) { return __builtin_elementwise_min(a, b); }", NULL, false },
+    { "int f(struct EwBf s, int b) { return __builtin_elementwise_min(s.s5, b); }", NULL, false },
+    { "int f(_Bool a, _Bool b) { return __builtin_elementwise_min(a, b); }", NULL, false },
+    { "int f(struct EwBf s) { return __builtin_elementwise_min(s.b1, s.b1); }", NULL, false },
+    { "int f(enum EwE a, enum EwE b) { return __builtin_elementwise_min(a, b); }", NULL, false },
+    { "int f(enum EwE a, int b) { return __builtin_elementwise_min(a, b); }", NULL, false },
+    { "int f(struct EwBf s) { return __builtin_elementwise_min(s.e3, s.e3); }", NULL, false },
+    { "int* f(int* a, int* b) { return __builtin_elementwise_min(a, b); }", NULL, false },
+    { "struct EwS f(struct EwS a, struct EwS b) { return __builtin_elementwise_min(a, b); }", NULL, false },
+    { "_Complex double f(_Complex double a, _Complex double b) { return __builtin_elementwise_min(a, b); }", NULL, false },
+    { "void f(void) { __builtin_elementwise_min((void)0, (void)0); }", NULL, false },
+    { "EwC16 f(EwC16 a, EwSC16 b) { return __builtin_elementwise_min(a, b); }", NULL, false },
+    { "EwL2 f(EwL2 a, EwLL2 b) { return __builtin_elementwise_max(a, b); }", NULL, false },
+    { "EwS8 f(EwS8 a, EwUS8 b) { return __builtin_elementwise_min(a, b); }", NULL, false },
+    { "EwS8 f(EwS8 a, EwUC16 b) { return __builtin_elementwise_min(a, b); }", NULL, false },
+    { "EwS8 f(EwS8 a, EwS4 b) { return __builtin_elementwise_min(a, b); }", NULL, false },
+    { "EwS8 f(EwS8 a, short b) { return __builtin_elementwise_min(a, b); }", NULL, false },
+    { "int f(void) { return __builtin_elementwise_min(); }", NULL, false },
+    { "int f(int a) { return __builtin_elementwise_min(a); }", NULL, false },
+    { "int f(int a, int b, int c) { return __builtin_elementwise_max(a, b, c); }", NULL, false },
+    { "void* f(void) { return (void*)&__builtin_elementwise_min; }", NULL, false },
+    { "void* f(void) { return (void*)__builtin_elementwise_max; }", NULL, false },
+    { "int f(void) { return 1 ? 0 : __builtin_elementwise_min(1, 2L); }", NULL, false },
+    { "int f(void) { return (int)sizeof(__builtin_elementwise_min(1, 2L)); }", NULL, false },
+    { "_Static_assert(__builtin_elementwise_min(1L, 2LL) == 1, \"x\");", NULL, false },
+    { "_Static_assert((1 ? 1 : __builtin_elementwise_min(1, 2L)), \"x\");", NULL, false },
+    { "static int* p = &__builtin_elementwise_min(1, 2);", NULL, false },
+    { "static double g = __builtin_elementwise_min(1.0, 2.0);", NULL, false },
+};
+
+// Floating-point overloads and >64-byte widths are tracked separately (#6854) and must be explicitly refused.
+static const WfVlRow wf_vl_elementwise_minmax_unsupported[] = {
+    { "float f(float a, float b) { return __builtin_elementwise_min(a, b); }", "floating-point __builtin_elementwise_min/max is not supported", false },
+    { "double f(double a, double b) { return __builtin_elementwise_max(a, b); }", "floating-point __builtin_elementwise_min/max is not supported", false },
+    { "long double f(long double a, long double b) { return __builtin_elementwise_min(a, b); }", "floating-point __builtin_elementwise_min/max is not supported", false },
+    { "EwF4 f(EwF4 a, EwF4 b) { return __builtin_elementwise_min(a, b); }", "floating-point __builtin_elementwise_min/max is not supported", false },
+    { "EwD2 f(EwD2 a, EwD2 b) { return __builtin_elementwise_max(a, b); }", "floating-point __builtin_elementwise_min/max is not supported", false },
+    { "int f(float a, float b) { return (int)sizeof(__builtin_elementwise_min(a, b)); }", "floating-point __builtin_elementwise_min/max is not supported", false },
+    { "int f(void) { return 1 ? 0 : (int)__builtin_elementwise_min(1.0, 2.0); }", "floating-point __builtin_elementwise_min/max is not supported", false },
+    { "int f(EwLL8 a, EwLL8 b) { return (int)sizeof(__builtin_elementwise_min(__builtin_shufflevector(a, b, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15), __builtin_shufflevector(a, b, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15))); }",
+      "__builtin_elementwise_min/max requires integer or integer vector arguments", false },
+};
+
 static const WfVlGroup wf_vl_groups[] = {
     { "literal_init", BUSTER_WF_VL_ROWS(wf_vl_literal_init), .clang = WF_VL_CLANG_AGREES, .pattern = "of its own type|incompatible structure type" },
     { "union_cast", BUSTER_WF_VL_ROWS(wf_vl_union_cast), .clang = WF_VL_CLANG_AGREES, .pattern = "a cast to a union that has no member of the operand's type|incomplete" },
@@ -3325,6 +3391,8 @@ static const WfVlGroup wf_vl_groups[] = {
     { "vector_cast, static arithmetic", BUSTER_WF_VL_ROWS(wf_vl_vector_static), .clang = WF_VL_CLANG_ACCEPTS, .defines = "vc_value:D" },
     { "vector_div", BUSTER_WF_VL_ROWS(wf_vl_vector), .clang = WF_VL_CLANG_ACCEPTS },
     { "vector_div, invalid", BUSTER_WF_VL_ROWS(wf_vl_vector_invalid), .clang = WF_VL_CLANG_UNASKED },
+    { "elementwise_minmax", BUSTER_WF_VL_ROWS(wf_vl_elementwise_minmax), .prefix = BUSTER_WF_VL_EW_TYPES },
+    { "elementwise_minmax, unsupported", BUSTER_WF_VL_ROWS(wf_vl_elementwise_minmax_unsupported), .clang = WF_VL_CLANG_ACCEPTS, .prefix = BUSTER_WF_VL_EW_TYPES },
     // Atomic compound assignment computes in an integer of at most 64 bits, float or double: a long double or
     // wider-than-64-bit operand is refused instead of silently running through the other emitters. C has no `%=` for a
     // floating operand.
