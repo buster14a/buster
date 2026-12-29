@@ -1050,7 +1050,7 @@ static inline __attribute__((always_inline)) void wf_pp_install_macro_hashed(
         {
             if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
             {
-                (void)wf_grow_macro_tables_cold(eng, eng->macro_count + 2u);
+                (void)wf_grow_cold(eng, WF_TABLE_MACRO, eng->macro_count + 2u);
             }
             if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
             {
@@ -1276,7 +1276,7 @@ static bool wf_pp_save_plan_deps_cold(
             ok = true;
         }
         else if (eng->pp_plan_dep_used + dep_cnt > eng->pp_plan_dep_cap &&
-                 !wf_grow_pp_plan_deps_cold(eng, eng->pp_plan_dep_used + dep_cnt))
+                 !wf_grow_cold(eng, WF_TABLE_PP_PLAN_DEP, eng->pp_plan_dep_used + dep_cnt))
         {
             eng->macro_pdep[mid] = UINT32_MAX;
         }
@@ -2940,7 +2940,7 @@ static void wf_dm_define_now_cold(WfEngine* eng, uint32_t eff)
     const uint32_t id = me->id;
     if (eng->macro_count + eng->dm->waits + 2u >= eng->macro_cap)
     {
-        (void)wf_grow_macro_tables_cold(eng, eng->macro_count + eng->dm->waits + 3u);
+        (void)wf_grow_cold(eng, WF_TABLE_MACRO, eng->macro_count + eng->dm->waits + 3u);
     }
     if (me->eff_kind == 0u)
     {
@@ -7133,7 +7133,7 @@ static bool wf_pp_batch_pmac_lookup_cold(WfEngine* eng, uint32_t mid, uint32_t i
                 const uint32_t nt = pm->tok_count;
                 if (BUSTER_UNLIKELY(nt > 0u && eng->pp_tok_used + nt > eng->pp_tok_cap))
                 {
-                    (void)wf_grow_pp_toks_cold(eng, eng->pp_tok_used + nt);
+                    (void)wf_grow_cold(eng, WF_TABLE_PP_TOK, eng->pp_tok_used + nt);
                 }
                 if (nt == 0u || eng->pp_tok_used + nt <= eng->pp_tok_cap)
                 {
@@ -7687,7 +7687,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
         const uint32_t body_bytes = wlen - body_p;
         if (BUSTER_UNLIKELY(eng->pp_tok_used + body_bytes + 64u > eng->pp_tok_cap))
         {
-            (void)wf_grow_pp_toks_cold(eng, eng->pp_tok_used + body_bytes + 64u);
+            (void)wf_grow_cold(eng, WF_TABLE_PP_TOK, eng->pp_tok_used + body_bytes + 64u);
         }
         // Fused single-pass direct-to-SoA replacement-list lexer + parameter binder!
         uint8_t* const tk = eng->pp_tok_kind;
@@ -17980,7 +17980,7 @@ static __attribute__((noinline)) uint32_t wf_pp_save_va_deps_cold(
             slot = 0u;
         }
         else if (eng->pp_plan_dep_used + dep_cnt <= eng->pp_plan_dep_cap ||
-                 wf_grow_pp_plan_deps_cold(eng, eng->pp_plan_dep_used + dep_cnt))
+                 wf_grow_cold(eng, WF_TABLE_PP_PLAN_DEP, eng->pp_plan_dep_used + dep_cnt))
         {
             const uint32_t start = eng->pp_plan_dep_used;
             WfPlanDep* const dst = eng->pp_plan_deps + start;
@@ -19787,7 +19787,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                 {
                     if (eng->pp_tok_used + n > eng->pp_tok_cap)
                     {
-                        (void)wf_grow_pp_toks_cold(eng, eng->pp_tok_used + n);
+                        (void)wf_grow_cold(eng, WF_TABLE_PP_TOK, eng->pp_tok_used + n);
                     }
                     if (eng->pp_tok_used + n > eng->pp_tok_cap)
                     {
@@ -19857,9 +19857,9 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_complex_cold(
                             }
                         }
                     }
-                    else if ((eng->pp_tmpl_used >= eng->pp_tmpl_cap && !wf_grow_pp_tmpls_cold(eng)) ||
+                    else if ((eng->pp_tmpl_used >= eng->pp_tmpl_cap && !wf_grow_cold(eng, WF_TABLE_PP_TMPL, eng->pp_tmpl_used + 1u)) ||
                              (BUSTER_UNLIKELY(va_out != NULL) && eng->pp_tmpl_used >= 0xfffeu) ||
-                             (eng->pp_bc_used + bc_need > eng->pp_bc_cap && !wf_grow_pp_bc_cold(eng, eng->pp_bc_used + bc_need)))
+                             (eng->pp_bc_used + bc_need > eng->pp_bc_cap && !wf_grow_cold(eng, WF_TABLE_PP_BC, eng->pp_bc_used + bc_need)))
                     {
                         if (BUSTER_UNLIKELY(va_out != NULL))
                         {
@@ -20227,15 +20227,15 @@ static bool wf_pp_batch_tmpl_lookup_cold(WfEngine* eng, uint32_t mid, WfMacro* m
                     const uint32_t nf64 = bt->f64_cnt;
                     if (BUSTER_UNLIKELY(eng->pp_tok_used + lit_len + 32u > eng->pp_tok_cap))
                     {
-                        (void)wf_grow_pp_toks_cold(eng, eng->pp_tok_used + lit_len + 32u);
+                        (void)wf_grow_cold(eng, WF_TABLE_PP_TOK, eng->pp_tok_used + lit_len + 32u);
                     }
                     if (BUSTER_UNLIKELY(cm == 7u && eng->pp_tmpl_used >= eng->pp_tmpl_cap))
                     {
-                        (void)wf_grow_pp_tmpls_cold(eng);
+                        (void)wf_grow_cold(eng, WF_TABLE_PP_TMPL, eng->pp_tmpl_used + 1u);
                     }
                     if (BUSTER_UNLIKELY(cm == 7u && eng->pp_bc_used + bc_len > eng->pp_bc_cap))
                     {
-                        (void)wf_grow_pp_bc_cold(eng, eng->pp_bc_used + bc_len);
+                        (void)wf_grow_cold(eng, WF_TABLE_PP_BC, eng->pp_bc_used + bc_len);
                     }
                     const bool space_ok = (eng->pp_tok_used + lit_len + 32u <= eng->pp_tok_cap) &&
                                           (eng->i64_count + ni64 < BUSTER_WF_MAX_I64_POOL) &&
@@ -20632,15 +20632,15 @@ static bool wf_pp_batch_va_lookup_cold(
                         const uint32_t nf64 = bt->f64_cnt;
                         if (BUSTER_UNLIKELY(eng->pp_tok_used + lit_len + 32u > eng->pp_tok_cap))
                         {
-                            (void)wf_grow_pp_toks_cold(eng, eng->pp_tok_used + lit_len + 32u);
+                            (void)wf_grow_cold(eng, WF_TABLE_PP_TOK, eng->pp_tok_used + lit_len + 32u);
                         }
                         if (BUSTER_UNLIKELY(eng->pp_tmpl_used >= eng->pp_tmpl_cap))
                         {
-                            (void)wf_grow_pp_tmpls_cold(eng);
+                            (void)wf_grow_cold(eng, WF_TABLE_PP_TMPL, eng->pp_tmpl_used + 1u);
                         }
                         if (BUSTER_UNLIKELY(eng->pp_bc_used + bc_len > eng->pp_bc_cap))
                         {
-                            (void)wf_grow_pp_bc_cold(eng, eng->pp_bc_used + bc_len);
+                            (void)wf_grow_cold(eng, WF_TABLE_PP_BC, eng->pp_bc_used + bc_len);
                         }
                         const bool space_ok = (eng->pp_tok_used + lit_len + 32u <= eng->pp_tok_cap) &&
                                               (eng->i64_count + ni64 < BUSTER_WF_MAX_I64_POOL) &&
@@ -21176,7 +21176,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
             {
                 if (eng->pp_tok_used + fn > eng->pp_tok_cap)
                 {
-                    (void)wf_grow_pp_toks_cold(eng, eng->pp_tok_used + fn);
+                    (void)wf_grow_cold(eng, WF_TABLE_PP_TOK, eng->pp_tok_used + fn);
                 }
                 if (eng->pp_tok_used + fn > eng->pp_tok_cap)
                 {
@@ -21260,8 +21260,8 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
                         }
                         done = true;
                     }
-                    else if ((eng->pp_tmpl_used < eng->pp_tmpl_cap || wf_grow_pp_tmpls_cold(eng)) &&
-                             (eng->pp_bc_used + fn + 8u <= eng->pp_bc_cap || wf_grow_pp_bc_cold(eng, eng->pp_bc_used + fn + 8u)))
+                    else if ((eng->pp_tmpl_used < eng->pp_tmpl_cap || wf_grow_cold(eng, WF_TABLE_PP_TMPL, eng->pp_tmpl_used + 1u)) &&
+                             (eng->pp_bc_used + fn + 8u <= eng->pp_bc_cap || wf_grow_cold(eng, WF_TABLE_PP_BC, eng->pp_bc_used + fn + 8u)))
                     {
                         const uint32_t bc_off = eng->pp_bc_used;
                         uint32_t bw = bc_off;
@@ -23672,7 +23672,7 @@ static __attribute__((noinline)) bool wf_pp_prepare_va_spec_cold(
                         dir_idx = mac->param_start;
                         have_dir = true;
                     }
-                    else if (eng->pp_tmpl_used + 3u <= eng->pp_tmpl_cap || wf_grow_pp_tmpls_cold(eng))
+                    else if (eng->pp_tmpl_used + 3u <= eng->pp_tmpl_cap || wf_grow_cold(eng, WF_TABLE_PP_TMPL, eng->pp_tmpl_used + 3u))
                     {
                         if (eng->pp_tmpl_used + 3u <= eng->pp_tmpl_cap)
                         {

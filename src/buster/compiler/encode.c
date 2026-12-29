@@ -584,7 +584,7 @@ static uint32_t wf_encode_flush_sib_cold(
             if ((fl & BUSTER_WF_MOP_FLAG_LABEL) != 0u)
             {
                 if (BUSTER_UNLIKELY(imm >= eng->label_off_cap &&
-                                    (imm >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_label_off_cold(eng))))
+                                    (imm >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_cold(eng, WF_TABLE_LABEL_OFF, BUSTER_WF_LABEL_OFF_CAP))))
                 {
                     wf_fail_cold(eng, "label capacity exceeded");
                 }
@@ -716,7 +716,7 @@ static void wf_append_tls_relocs_cold(WfEngine* eng)
         bool cap_ok = true;
         while (cap_ok && eng->reloc_count + n > eng->reloc_cap)
         {
-            cap_ok = wf_grow_relocs_cold(eng);
+            cap_ok = wf_grow_cold(eng, WF_TABLE_RELOC, eng->reloc_count + 1u);
         }
         if (cap_ok)
         {
@@ -842,7 +842,7 @@ static void wf_encode_flush(WfEngine* eng)
         uint32_t pc = eng->patch_count;
         uint32_t rc = eng->reloc_count;
         if (BUSTER_UNLIKELY(eng->label_count > eng->label_off_cap &&
-                            (eng->label_off_cap >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_label_off_cold(eng))))
+                            (eng->label_off_cap >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_cold(eng, WF_TABLE_LABEL_OFF, BUSTER_WF_LABEL_OFF_CAP))))
         {
             wf_fail_cold(eng, "label capacity exceeded");
             eng->mop_count = 0u;
@@ -1122,7 +1122,7 @@ static void wf_encode_flush(WfEngine* eng)
                 if (BUSTER_UNLIKELY(pc >= patch_cap))
                 {
                     eng->patch_count = pc;
-                    if (wf_grow_patches_cold(eng))
+                    if (wf_grow_cold(eng, WF_TABLE_PATCH, eng->patch_count + 1u))
                     {
                         patches = eng->patches;
                         patch_cap = eng->patch_cap;
@@ -1170,7 +1170,7 @@ static void wf_encode_flush(WfEngine* eng)
                     if (BUSTER_UNLIKELY(rc >= reloc_cap))
                     {
                         eng->reloc_count = rc;
-                        if (wf_grow_relocs_cold(eng))
+                        if (wf_grow_cold(eng, WF_TABLE_RELOC, eng->reloc_count + 1u))
                         {
                             relocs = eng->relocs;
                             reloc_cap = eng->reloc_cap;
@@ -1330,7 +1330,7 @@ static void wf_emit_raw_reloc_cold(WfEngine* eng, const uint8_t* bytes, uint32_t
         {
             wf_encode_flush(eng);
         }
-        if (BUSTER_UNLIKELY(eng->label_off_cap < BUSTER_WF_LABEL_OFF_CAP && !wf_grow_label_off_cold(eng)))
+        if (BUSTER_UNLIKELY(eng->label_off_cap < BUSTER_WF_LABEL_OFF_CAP && !wf_grow_cold(eng, WF_TABLE_LABEL_OFF, BUSTER_WF_LABEL_OFF_CAP)))
         {
             wf_fail_cold(eng, "label capacity exceeded");
         }
@@ -1385,7 +1385,7 @@ static void wf_emit_raw_reloc_cold(WfEngine* eng, const uint8_t* bytes, uint32_t
         }
         if (BUSTER_UNLIKELY(eng->reloc_count >= eng->reloc_cap))
         {
-            (void)wf_grow_relocs_cold(eng);
+            (void)wf_grow_cold(eng, WF_TABLE_RELOC, eng->reloc_count + 1u);
         }
         if (BUSTER_LIKELY((uint64_t)eng->text_used + (uint64_t)n + 64u <= (uint64_t)eng->text_cap && eng->reloc_count < eng->reloc_cap))
         {
@@ -1618,7 +1618,7 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
     wf_encode_flush(eng);
     if (BUSTER_UNLIKELY(eng->label_count > BUSTER_WF_MAX_LABELS ||
                         (eng->label_count > eng->label_off_cap &&
-                         (eng->label_off_cap >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_label_off_cold(eng)))))
+                         (eng->label_off_cap >= BUSTER_WF_LABEL_OFF_CAP || !wf_grow_cold(eng, WF_TABLE_LABEL_OFF, BUSTER_WF_LABEL_OFF_CAP)))))
     {
         wf_fail_cold(eng, "label capacity exceeded");
     }
@@ -1752,7 +1752,7 @@ static inline __attribute__((always_inline)) uint32_t wf_add_sym_id(WfEngine* en
     uint32_t idx = 0u;
     if (BUSTER_UNLIKELY(eng->sym_count >= eng->sym_cap))
     {
-        (void)wf_grow_syms_cold(eng);
+        (void)wf_grow_cold(eng, WF_TABLE_SYM, eng->sym_count + 1u);
     }
     if (BUSTER_LIKELY(eng->sym_count < eng->sym_cap))
     {
@@ -1927,7 +1927,7 @@ static uint32_t wf_add_data_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_
     {
         if (BUSTER_UNLIKELY(eng->data_reloc_count >= eng->data_reloc_cap))
         {
-            (void)wf_grow_data_relocs_cold(eng);
+            (void)wf_grow_cold(eng, WF_TABLE_DATA_RELOC, eng->data_reloc_count + 1u);
         }
         if (BUSTER_LIKELY(eng->data_reloc_count < eng->data_reloc_cap))
         {

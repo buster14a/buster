@@ -3965,7 +3965,7 @@ static uint32_t wf_pool_label_cold(WfEngine* eng, const uint8_t* name, uint32_t 
     {
         if (BUSTER_UNLIKELY(eng->str_pool_used + len + 1u > eng->str_pool_cap))
         {
-            (void)wf_grow_str_pool_cold(eng, eng->str_pool_used + len + 1u);
+            (void)wf_grow_cold(eng, WF_TABLE_STR_POOL, eng->str_pool_used + len + 1u);
         }
         if (BUSTER_LIKELY(eng->str_pool_used + len + 1u <= eng->str_pool_cap))
         {
@@ -4605,7 +4605,7 @@ static uint32_t wf_register_fn_sig_cold(WfEngine* eng, const uint32_t* param_typ
         {
             if (BUSTER_UNLIKELY(eng->fn_sig_count + 1u >= eng->fn_sig_cap))
             {
-                (void)wf_grow_fn_sigs_cold(eng);
+                (void)wf_grow_cold(eng, WF_TABLE_FN_SIG, eng->fn_sig_count + 1u);
             }
             if (BUSTER_UNLIKELY(eng->fn_sig_count + 1u >= eng->fn_sig_cap))
             {
@@ -4754,7 +4754,7 @@ static uint32_t wf_ty_fnptr_from_params_cold(
             {
                 if (BUSTER_UNLIKELY(eng->fn_sig_count + 1u >= eng->fn_sig_cap))
                 {
-                    (void)wf_grow_fn_sigs_cold(eng);
+                    (void)wf_grow_cold(eng, WF_TABLE_FN_SIG, eng->fn_sig_count + 1u);
                 }
                 if (BUSTER_UNLIKELY(eng->fn_sig_count + 1u >= eng->fn_sig_cap))
                 {

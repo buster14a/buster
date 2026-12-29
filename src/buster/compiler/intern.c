@@ -799,11 +799,11 @@ static WfT1Entry* wf_t1_intern_24_entry_cold(WfEngine* restrict eng, uint32_t le
                     const uint32_t new_id = eng->ident_count + 1u;
                     if (BUSTER_UNLIKELY(new_id >= eng->ident_cap))
                     {
-                        (void)wf_grow_ident_tables_cold(eng);
+                        (void)wf_grow_cold(eng, WF_TABLE_IDENT, eng->ident_count + 1u);
                     }
                     if (BUSTER_UNLIKELY(eng->str_pool_used + len + 64u > eng->str_pool_cap))
                     {
-                        (void)wf_grow_str_pool_cold(eng, eng->str_pool_used + len + 64u);
+                        (void)wf_grow_cold(eng, WF_TABLE_STR_POOL, eng->str_pool_used + len + 64u);
                     }
                     if (BUSTER_UNLIKELY(new_id >= eng->ident_cap || eng->str_pool_used + len + 64u > eng->str_pool_cap))
                     {
@@ -1102,11 +1102,11 @@ static uint64_t wf_t1s_intern_8_cold(WfEngine* restrict eng, uint32_t len, uint6
                     const uint32_t new_id = eng->ident_count + 1u;
                     if (BUSTER_UNLIKELY(new_id >= eng->ident_cap))
                     {
-                        (void)wf_grow_ident_tables_cold(eng);
+                        (void)wf_grow_cold(eng, WF_TABLE_IDENT, eng->ident_count + 1u);
                     }
                     if (BUSTER_UNLIKELY(eng->str_pool_used + len + 64u > eng->str_pool_cap))
                     {
-                        (void)wf_grow_str_pool_cold(eng, eng->str_pool_used + len + 64u);
+                        (void)wf_grow_cold(eng, WF_TABLE_STR_POOL, eng->str_pool_used + len + 64u);
                     }
                     if (BUSTER_UNLIKELY(new_id >= eng->ident_cap || eng->str_pool_used + len + 64u > eng->str_pool_cap))
                     {
@@ -1425,14 +1425,14 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
                                          p_src_off < (uintptr_t)BUSTER_WF_IDENT_SRC_BIT);
                     if (BUSTER_UNLIKELY(new_id >= eng->ident_cap))
                     {
-                        if (wf_grow_ident_tables_cold(eng))
+                        if (wf_grow_cold(eng, WF_TABLE_IDENT, eng->ident_count + 1u))
                         {
                             str_off = eng->ident_str_off;
                         }
                     }
                     if (BUSTER_UNLIKELY(!zc_src && eng->str_pool_used + len + 64u > eng->str_pool_cap))
                     {
-                        if (wf_grow_str_pool_cold(eng, eng->str_pool_used + len + 64u))
+                        if (wf_grow_cold(eng, WF_TABLE_STR_POOL, eng->str_pool_used + len + 64u))
                         {
                             pool = eng->str_pool;
                         }
@@ -2371,7 +2371,7 @@ static inline __attribute__((always_inline)) void wf_def_commit_macro(
     {
         if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
         {
-            (void)wf_grow_macro_tables_cold(eng, eng->macro_count + 2u);
+            (void)wf_grow_cold(eng, WF_TABLE_MACRO, eng->macro_count + 2u);
         }
         if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
         {
@@ -2954,11 +2954,11 @@ static inline __attribute__((always_inline)) void wf_intern_t1s_miss_body(
             const bool zc_src = (!eng->batch_mode && !eng->batch_ident_persist && src_off < BUSTER_WF_IDENT_SRC_BIT);
             if (BUSTER_UNLIKELY(new_id >= eng->ident_cap))
             {
-                (void)wf_grow_ident_tables_cold(eng);
+                (void)wf_grow_cold(eng, WF_TABLE_IDENT, eng->ident_count + 1u);
             }
             if (BUSTER_UNLIKELY(!zc_src && eng->str_pool_used + l + 64u > eng->str_pool_cap))
             {
-                (void)wf_grow_str_pool_cold(eng, eng->str_pool_used + l + 64u);
+                (void)wf_grow_cold(eng, WF_TABLE_STR_POOL, eng->str_pool_used + l + 64u);
             }
             if (BUSTER_UNLIKELY(new_id >= eng->ident_cap || (!zc_src && eng->str_pool_used + l + 64u > eng->str_pool_cap)))
             {
@@ -3246,11 +3246,11 @@ static void wf_intern_resolve_t1_mask_cold(
                 const bool zc_src = (!eng->batch_mode && !eng->batch_ident_persist && src_off < BUSTER_WF_IDENT_SRC_BIT);
                 if (BUSTER_UNLIKELY(new_id >= eng->ident_cap))
                 {
-                    (void)wf_grow_ident_tables_cold(eng);
+                    (void)wf_grow_cold(eng, WF_TABLE_IDENT, eng->ident_count + 1u);
                 }
                 if (BUSTER_UNLIKELY(!zc_src && eng->str_pool_used + l + 64u > eng->str_pool_cap))
                 {
-                    (void)wf_grow_str_pool_cold(eng, eng->str_pool_used + l + 64u);
+                    (void)wf_grow_cold(eng, WF_TABLE_STR_POOL, eng->str_pool_used + l + 64u);
                 }
                 if (BUSTER_UNLIKELY(new_id >= eng->ident_cap || (!zc_src && eng->str_pool_used + l + 64u > eng->str_pool_cap)))
                 {

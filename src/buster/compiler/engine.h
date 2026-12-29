@@ -3821,6 +3821,7 @@ struct WfEngine
     uint8_t* lazy_tok_k;
     uint32_t* lazy_tok_d;
     WfTile* lazy_tile;
+    uint8_t* tile_raw; // the memory of tile's second data buffer
     WfBind* lazy_saved_locals;
     uint16_t* arr_ht;
     uint16_t* arr_ht_slots; // by an array's number: its place in arr_ht, and BUSTER_WF_ARRAY_NONE
