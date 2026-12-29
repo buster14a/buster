@@ -784,7 +784,7 @@ static uint32_t wf_b1d_add_dim(WfEngine* eng, uint32_t* dims, uint32_t nd, bool 
     }
     else
     {
-        wf_b1_invalid(eng, "a declarator with more than eight array dimensions in a row is not supported");
+        wf_b1_invalid(eng, "a declarator with more than sixteen array dimensions in a row is not supported");
     }
     return nd;
 }
@@ -939,7 +939,7 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
     {
         uint32_t under = item.ty;
         uint32_t depth = 0u;
-        while ((under & BUSTER_WF_TY_ARRAY) != 0u && depth < 8u)
+        while ((under & BUSTER_WF_TY_ARRAY) != 0u)
         {
             under = wf_ty_deref_ext(fc->eng, under);
             depth += 1u;
@@ -1541,6 +1541,8 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
         {
             memset(eng->rodata + eng->rodata_used, 0, st.first_ro - eng->rodata_used);
             eng->rodata_used = st.first_ro;
+            const uint32_t saved_ro_min = eng->ro_str.min_off;
+            eng->ro_str.min_off = st.first_ro;
             const uint32_t fixups = eng->label_data_fixup_count;
             const uint32_t fix_end = eng->label_data_end;
             const uint32_t names = eng->goto_label_count;
@@ -1597,6 +1599,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             memset(eng->data_sec + data_used, 0, eng->data_used - data_used);
             wf_rodata_rewind(eng, rodata_used);
             eng->data_used = data_used;
+            eng->ro_str.min_off = saved_ro_min;
             eng->data_align = data_align;
             eng->rodata_align = rodata_align;
             eng->data_reloc_count = first_reloc;

@@ -2487,6 +2487,134 @@ static bool b2_run_write_blocks(bool quiet)
     return right;
 }
 
+// Vector shifts by constants (fconst and vec.un from.int of iconst) fold to SSE2 immediate shifts without wrapping counts above 255 (#6150).
+static bool b2_run_vec_shift_imm(bool quiet)
+{
+    static const char ir[] =
+        "fn @shl_w(v128) -> v128 [auto] {\nbb0:\n"
+        "  %0:v128 = param 0\n  %1:v128 = fconst 0x5 0x0\n  %2:v128 = vec.bin psllw %0, %1 imm 0\n  ret %2\n}\n"
+        "fn @shl_d(v128) -> v128 [auto] {\nbb0:\n"
+        "  %0:v128 = param 0\n  %1:v128 = fconst 0x3 0x0\n  %2:v128 = vec.bin pslld %0, %1 imm 0\n  ret %2\n}\n"
+        "fn @shl_q(v128) -> v128 [auto] {\nbb0:\n"
+        "  %0:v128 = param 0\n  %1:v128 = fconst 0xb 0x0\n  %2:v128 = vec.bin psllq %0, %1 imm 0\n  ret %2\n}\n"
+        "fn @shr_w(v128) -> v128 [auto] {\nbb0:\n"
+        "  %0:v128 = param 0\n  %1:v128 = fconst 0x7 0x0\n  %2:v128 = vec.bin psrlw %0, %1 imm 0\n  ret %2\n}\n"
+        "fn @shr_d(v128) -> v128 [auto] {\nbb0:\n"
+        "  %0:v128 = param 0\n  %1:v128 = fconst 0xf 0x0\n  %2:v128 = vec.bin psrld %0, %1 imm 0\n  ret %2\n}\n"
+        "fn @shr_q(v128) -> v128 [auto] {\nbb0:\n"
+        "  %0:v128 = param 0\n  %1:v128 = fconst 0x3f 0x0\n  %2:v128 = vec.bin psrlq %0, %1 imm 0\n  ret %2\n}\n"
+        "fn @sar_w(v128) -> v128 [auto] {\nbb0:\n"
+        "  %0:v128 = param 0\n  %1:v128 = fconst 0x10 0x0\n  %2:v128 = vec.bin psraw %0, %1 imm 0\n  ret %2\n}\n"
+        "fn @sar_d(v128) -> v128 [auto] {\nbb0:\n"
+        "  %0:v128 = param 0\n  %1:v128 = fconst 0x20 0x0\n  %2:v128 = vec.bin psrad %0, %1 imm 0\n  ret %2\n}\n"
+        "fn @clamp_256(v128) -> v128 [auto] {\nbb0:\n"
+        "  %0:v128 = param 0\n  %1:v128 = fconst 0x100 0x0\n  %2:v128 = vec.bin pslld %0, %1 imm 0\n  ret %2\n}\n"
+        "fn @clamp_hi32(v128) -> v128 [auto] {\nbb0:\n"
+        "  %0:v128 = param 0\n  %1:v128 = fconst 0x100000003 0x0\n  %2:v128 = vec.bin psrad %0, %1 imm 0\n  ret %2\n}\n"
+        "fn @ignore_hi64(v128) -> v128 [auto] {\nbb0:\n"
+        "  %0:v128 = param 0\n  %1:v128 = fconst 0x5 0xdeadbeefcafebabe\n  %2:v128 = vec.bin psllq %0, %1 imm 0\n  ret %2\n}\n"
+        "fn @zero_cnt(v128) -> v128 [auto] {\nbb0:\n"
+        "  %0:v128 = param 0\n  %1:v128 = fconst 0x0 0x0\n  %2:v128 = vec.bin psrld %0, %1 imm 0\n  ret %2\n}\n"
+        "fn @from_i32(v128) -> v128 [auto] {\nbb0:\n"
+        "  %0:v128 = param 0\n  %1:i32 = iconst 7\n  %2:v128 = vec.un from.int %1 imm 0\n  %3:v128 = vec.bin psllq %0, %2 imm 0\n  ret %3\n}\n"
+        "fn @from_i32_neg(v128) -> v128 [auto] {\nbb0:\n"
+        "  %0:v128 = param 0\n  %1:i32 = iconst 0xffffffff\n  %2:v128 = vec.un from.int %1 imm 0\n  %3:v128 = vec.bin psrlq %0, %2 imm 0\n  ret %3\n}\n"
+        "fn @from_i64_hi(v128) -> v128 [auto] {\nbb0:\n"
+        "  %0:v128 = param 0\n  %1:i64 = iconst 0x100000003\n  %2:v128 = vec.un from.int %1 imm 0\n  %3:v128 = vec.bin psllw %0, %2 imm 0\n  ret %3\n}\n"
+        "fn @shared_const(v128) -> v128 [auto] {\nbb0:\n"
+        "  %0:v128 = param 0\n  %1:v128 = fconst 0x3 0x0\n  %2:v128 = vec.bin pslld %0, %1 imm 0\n  %3:v128 = vec.bin paddd %2, %1 imm 0\n  ret %3\n}\n"
+        "fn @var_shift(v128, v128) -> v128 [auto] {\nbb0:\n"
+        "  %0:v128 = param 0\n  %1:v128 = param 1\n  %2:v128 = vec.bin pslld %0, %1 imm 0\n  ret %2\n}\n";
+    static const uint32_t want_imm[17] = { 5u, 3u, 11u, 7u, 15u, 63u, 16u, 32u, 255u, 255u, 5u, 0u, 7u, 255u, 255u, 3u, 0u };
+    char why[256] = "out of memory";
+    WfOptModule mod;
+    WfOptSoAModule soa;
+    WfOptIrArena scratch;
+    WfOptB2Work work;
+    memset(&mod, 0, sizeof(mod));
+    memset(&soa, 0, sizeof(soa));
+    memset(&scratch, 0, sizeof(scratch));
+    memset(&work, 0, sizeof(work));
+    WfOptVerifyResult vr = { 0 };
+    vr.ok = true;
+    bool ok = wf_opt_mod_init(&mod, UINT64_C(8) << 20) && wf_opt_ir_arena_init(&scratch, UINT64_C(8) << 20) &&
+              wf_b2_work_init(&work, UINT64_C(8) << 20) &&
+              wf_opt_parse_ir(ir, sizeof(ir) - 1u, &mod, why, sizeof(why)) && mod.func_count == 17u;
+    if (ok)
+    {
+        vr = wf_opt_verify_module(&scratch, &mod);
+        ok = vr.ok && wf_b2_soa_build_from_mod(&mod, &soa, UINT64_C(8) << 20);
+    }
+    const char* bad = ok ? NULL : (!vr.ok ? vr.msg : why);
+    for (uint32_t fi = 0u; ok && fi < mod.func_count; fi += 1u)
+    {
+        WfOptB2FuncOut out;
+        memset(&out, 0, sizeof(out));
+        WfOptB2VerifyErr err;
+        memset(&err, 0, sizeof(err));
+        err.ok = true;
+        ok = wf_b2_soa_run_func(&work, &soa.funcs[fi], fi, WF_B2_K_ALL, true, &out) &&
+             wf_b2_verify_live_dce(&scratch, &mod.funcs[fi], fi, &out, &err) &&
+             wf_b2_verify_match(&scratch, &mod.funcs[fi], fi, &out, &err) &&
+             wf_b2_verify_ra(&scratch, &mod.funcs[fi], fi, &out, &err);
+        if (!ok)
+        {
+            bad = err.ok ? "B2 failed on vector shift case" : err.msg;
+            break;
+        }
+        uint32_t shift_cnt = 0u;
+        uint32_t fconst_cnt = 0u;
+        uint32_t iconst_cnt = 0u;
+        uint32_t from_int_cnt = 0u;
+        WfOptPhysMop sh = { 0 };
+        for (uint32_t k = 0u; k < out.pmop_count; k += 1u)
+        {
+            const WfOptPhysMop pm = out.pmops[k];
+            if (pm.op == WF_MOP2_VEC && wf_ir_vec_shapes[wf_ir_vec_what((uint32_t)pm.imm32)] == WF_VEC_SHAPE_SHIFT)
+            {
+                sh = pm;
+                shift_cnt += 1u;
+            }
+            fconst_cnt += pm.op == WF_MOP2_MOV_FCONST ? 1u : 0u;
+            iconst_cnt += pm.op == WF_MOP2_MOV_RI32 || pm.op == WF_MOP2_MOV_RI64 ? 1u : 0u;
+            from_int_cnt += pm.op == WF_MOP2_VEC && wf_ir_vec_what((uint32_t)pm.imm32) == WF_VEC_FROM_INT ? 1u : 0u;
+        }
+        const bool is_imm = (sh.flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u;
+        const bool want_fold = fi < 16u;
+        if (shift_cnt != 1u)
+        {
+            ok = false;
+            bad = "expected one vector shift pmop";
+        }
+        else if (want_fold)
+        {
+            const bool want_fconst = fi == 15u;
+            ok = is_imm && sh.src1_reg == BUSTER_WF_B2_REG_NONE && sh.dst_reg == sh.src0_reg &&
+                 wf_ir_vec_imm((uint32_t)sh.imm32) == want_imm[fi] && fconst_cnt == (want_fconst ? 1u : 0u) &&
+                 iconst_cnt == 0u && from_int_cnt == 0u;
+            bad = ok ? NULL : "constant vector shift did not select immediate form with expected count";
+        }
+        else
+        {
+            ok = !is_imm && sh.src1_reg != BUSTER_WF_B2_REG_NONE;
+            bad = ok ? NULL : "variable vector shift was folded to immediate form";
+        }
+    }
+    wf_b2_work_destroy(&work);
+    wf_b2_soa_destroy(&soa);
+    wf_opt_ir_arena_destroy(&scratch);
+    wf_opt_mod_destroy(&mod);
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [vec_shift_imm]: %s\n", bad != NULL ? bad : "failed");
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: constant vector shifts fold to immediate forms and saturate counts above 255\n");
+    }
+    return ok;
+}
+
 // Rotate selection (#6246): constant rotates at every width (|, ^, +, both directions, C-promoted 8/16-bit trunc,
 // BMI2 rorx vs baseline rol/ror, operand with other uses), variable rotates (masked and unmasked), and non-rotates
 // that must stay shifts.
@@ -2856,7 +2984,7 @@ int main(int argc, char** argv)
               b2_run_register_numbers(quiet) && b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) &&
               b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_far_places(quiet) && b2_run_operand_symbols(quiet) &&
               b2_run_emit_needs(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
-              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_rotates(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet)) ? 0 : 1;
+              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_vec_shift_imm(quiet) && b2_run_rotates(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {

@@ -798,6 +798,7 @@ _Static_assert(sizeof(WfOptInstAux) == 16u, "WfOptInstAux cold row must be 16 by
 // SYSCALL is the instruction of that name. Its call_args are the call's number and then up to six arguments, all i64, and its value is what
 // the kernel leaves in rax. The kernel may read and write any memory.
 #define BUSTER_WF_IR_SYSCALL_ARGS 7u
+#define BUSTER_WF_IR_MAX_ARGS 128u // of a call, and parameters of a function: the engine's BUSTER_WF_MAX_PARAMS (b1.h)
 
 // WfOptInstAux.meta of CALL and CALL_IND: the callee is variadic, or has no prototype that says it is not, so System V
 // x86-64 wants the number of vector registers used in al.
