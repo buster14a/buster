@@ -169,7 +169,6 @@ BUSTER_WF_COLD
 static void cxx_dynamic_macro(WfEngine* eng, uint32_t kind, WfPpTok* out)
 {
     const WfIncFrame* const frame = &eng->inc_stack[eng->inc_depth];
-    eng->pp_dyn_unit_bound = true; // a header that uses one can't be replayed
     if (kind == BUSTER_CXX_DYNAMIC_INCLUDE_LEVEL)
     {
         out->kind = WF_TOK_INT;

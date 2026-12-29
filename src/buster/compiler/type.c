@@ -58,15 +58,6 @@ static void wf_type_rows_drop(WfEngine* eng, uint32_t keep)
     eng->type_row_count = keep < eng->type_row_count ? keep : eng->type_row_count;
 }
 
-// Fills the hash again from the rows of a restored preamble.
-static void wf_type_rows_index(WfEngine* eng)
-{
-    for (uint32_t n = 1u; n <= eng->type_row_count; n += 1u)
-    {
-        wf_type_row_link(eng, n);
-    }
-}
-
 // Appends a row and returns its number, or 0 with the unit failed.
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_type_row_add_cold(WfEngine* eng, const WfTypeRow* row)
@@ -376,11 +367,6 @@ static WfType wf_enum_complete_cold(WfEngine* eng, uint32_t number, uint32_t wor
 {
     WfEnumInfo* const info = &eng->types->slots[number].info;
     const uint32_t sid = info->struct_id;
-    if (BUSTER_UNLIKELY(number <= eng->pre_hwm_type_row))
-    {
-        // The preamble's enum, which the next unit has to find without a body: that unit restores the whole preamble.
-        eng->pre_mut_mask |= BUSTER_WF_PMUT_ENUMS | BUSTER_WF_PMUT_STRUCTS | BUSTER_WF_PMUT_LAZY_PROTOS;
-    }
     if (BUSTER_UNLIKELY(sid != 0u))
     {
         // The queued bodies stand before this one. One that is held back or read by the optimizer finds out by the clock.

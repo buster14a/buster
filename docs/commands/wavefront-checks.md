@@ -281,7 +281,7 @@ Not covered: `_Float16`, which buster doesn't have, types whose `typedef` change
 `wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]`, from the repository's root, runs one suite of
 `src/samples/compiler` alone: `pragma`, `cond`, `attributes` (EXTRA: a `buster-ld`, or a level for `linkage.c` alone), `diag` (EXTRA: the pairs'
 report),
-`required`, `pptok`, `sema` (EXTRA: the driver's level), `values`, `errors`, `names`, `references` or `tables` (EXTRA: a `buster-opt`), `target`, `outside` (EXTRA: the driver's level), or `preamble`, `options` or `driver`
+`required`, `pptok`, `sema` (EXTRA: the driver's level), `values`, `errors`, `names`, `references` or `tables` (EXTRA: a `buster-opt`), `target`, `outside` (EXTRA: the driver's level), or `batch`, `options` or `driver`
 (EXTRA: a `buster-wf`). They are in C, in `src/tests/compiler/gates_fixtures.c`, `tests/compiler/gates_errors.c`, `tests/compiler/gates_tables.c` and `tests/compiler/gates_driver.c` ([#5992](https://github.com/buster14a/buster/issues/5992)); the `self` gate starts
 each as a process of its own. A suite reads symbols and sections from the ELF files itself, takes a crash or a timeout as a
 failure, never as a refusal, and goes on
@@ -296,8 +296,8 @@ after a failed step, so that one run reports every failure. A one-line unit is a
 - **Lines** ([#6105](https://github.com/buster14a/buster/issues/6105)): 1,100 and 12,000 places whose line is needed, in four spellings and in as
   many functions. A tile has room for one at each of its tokens.
 - **`used`** ([#6580](https://github.com/buster14a/buster/issues/6580)): 16 to 5,000 `used` functions that are held back, marked where they are
-  defined or apart from it, beside 1,024 that nothing asks for and that would need a function from elsewhere. `preamble` has such marks
-  in a header that a batch restores.
+  defined or apart from it, beside 1,024 that nothing asks for and that would need a function from elsewhere. `batch` has such marks
+  in a header that a batch records.
 - **Moved objects** ([#6587](https://github.com/buster14a/buster/issues/6587)): objects that get their value or their size in a later declaration
   leave no room behind in `.bss` or `.tbss`. `wf_close_bss_gaps_cold` moves the others down before the optimizer's code refers to
   constants by their place. Forty more units have 60 objects each, of any size and alignment, with aliases, whose declarations

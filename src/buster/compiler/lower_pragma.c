@@ -151,7 +151,6 @@ static bool wf_place_pragmas_cold(WfEngine* eng)
     WfTile* const tile = eng->tile;
     uint8_t* const kinds = tile->kind;
     uint32_t* const datas = tile->data;
-    uint8_t* const lens = tile->tok_len;
     const uint32_t count = tile->count;
     const bool inside = eng->stream_init.active;
     WfPlaceScan scan = {
@@ -185,7 +184,6 @@ static bool wf_place_pragmas_cold(WfEngine* eng)
         {
             kinds[w] = WF_TOK_PRAGMA_PACK;
             datas[w] = BUSTER_WF_PRAGMA_ALLOW_BIT | wanted;
-            lens[w] = 0u;
             w += 1u;
             in_force = wanted;
         }
@@ -200,10 +198,8 @@ static bool wf_place_pragmas_cold(WfEngine* eng)
                 {
                     memmove(kinds + place + 1u, kinds + place, w - place);
                     memmove(datas + place + 1u, datas + place, (size_t)(w - place) * sizeof(datas[0]));
-                    memmove(lens + place + 1u, lens + place, w - place);
                     kinds[place] = WF_TOK_PRAGMA_PACK;
                     datas[place] = BUSTER_WF_PRAGMA_ALLOW_BIT | in_force;
-                    lens[place] = 0u;
                     place += 1u;
                     w += 1u;
                     held -= 1u;
@@ -217,7 +213,6 @@ static bool wf_place_pragmas_cold(WfEngine* eng)
             moved = moved || held != 0u;
             kinds[w] = k;
             datas[w] = data;
-            lens[w] = lens[i];
             w += 1u;
             if (k != WF_TOK_PRAGMA_PACK)
             {
@@ -234,7 +229,6 @@ static bool wf_place_pragmas_cold(WfEngine* eng)
     {
         kinds[w] = WF_TOK_PRAGMA_PACK;
         datas[w] = BUSTER_WF_PRAGMA_ALLOW_BIT | wanted;
-        lens[w] = 0u;
         w += 1u;
     }
     return moved;
