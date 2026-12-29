@@ -867,7 +867,7 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
                 if (sized)
                 {
                     uint32_t ep = p;
-                    count = wf_eval_const_expr_cold(fc->eng, p, limit, &ep);
+                    count = wf_const_count_cold(fc->eng, p, limit, WF_CONTEXT_BLOCK_EXTENT, &ep);
                     p = ep;
                 }
                 if (p < limit && kinds[p] == WF_TOK_RBRACKET)
@@ -1092,7 +1092,7 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
                 else
                 {
                     uint32_t ep = es;
-                    const int64_t count = wf_eval_const_expr_cold(fc->eng, es, ee, &ep);
+                    const int64_t count = wf_const_count_cold(fc->eng, es, ee, WF_CONTEXT_BLOCK_EXTENT, &ep);
                     wf_expect(fc->eng, ep == ee, ep);
                     nd = wf_b1d_add_dim(fc->eng, dims, nd, true, count);
                 }
