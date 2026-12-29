@@ -821,6 +821,7 @@ static inline __attribute__((always_inline)) bool wf_inl_row_value_core(const Wf
         known = kx && ky && !ay && (!ax || ((x & BUSTER_WF_INL_PLACE) != 0u && wf_inl_place_fits(x, (int64_t)y)));
         v = !known ? 0u : ax ? wf_inl_place_at(x, (int64_t)y) : x + y;
         av = ax;
+        *partly = !known && ky && !ay;
     }
     else if (in.op == WF_IR_OP_ICMP)
     {
@@ -3351,8 +3352,10 @@ static inline __attribute__((always_inline)) uint32_t wf_inl_copy_row_core(WfB1F
         const uint32_t z = wf_inl_value_core(fc, b, in.op2, spec);
         const bool binary = in.op >= WF_IR_OP_ADD && in.op <= WF_IR_OP_ASHR;
         const bool unary = in.op == WF_IR_OP_NEG || in.op == WF_IR_OP_NOT || (in.op >= WF_IR_OP_TRUNC && in.op <= WF_IR_OP_SEXT);
+        uint64_t ptr_off = 0u;
         id = (in.flags & BUSTER_WF_IR_F_IMPLICIT_HELPER) == 0u && (binary || unary) ? wf_b1_emit_int(fc, in.op, in.ty, in.flags, x, y)
              : in.op == WF_IR_OP_ICMP ? wf_b1_emit_icmp(fc, (uint8_t)ax.imm_u64, x, y)
+             : (in.op == WF_IR_OP_PTRADD && wf_b1_const_int(ssa, y, &ptr_off)) ? wf_b1_emit_ptradd_const(fc, x, (int64_t)ptr_off)
              : (!spec && BUSTER_UNLIKELY(in.op == WF_IR_OP_AGG_GET)) ? wf_b1_emit_agg_get(fc, in.ty, x, wf_ir_aux_lo(ax.imm_u64))
                                       : wf_b1_emit_checked(fc, in.op, in.ty, in.flags, x, y, z, ax.imm_u64, ax.alias_id, ax.meta);
     }

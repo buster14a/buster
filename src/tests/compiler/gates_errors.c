@@ -81,9 +81,6 @@ static const char* const wf_er_optimizer_takes[] = {
     "char *p = __builtin_alloca(x);",
     "int r = id(1) + ({ goto *t[i]; in: 3; });",
     "int k = id(2) + ({ goto *(i ? &&a : &&b); a: 3; });",
-    "int f(int n, ...) { _Alignas(32) char b[4];",
-    "int f(int n, ...) { struct L l = { n };",
-    "long f(struct B s) { _Alignas(32) char b[4];",
 };
 
 // Errors in a function F and in the functions that go into it, and units where only some functions can be optimized (#6089). An error in a

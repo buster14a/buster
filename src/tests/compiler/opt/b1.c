@@ -831,9 +831,165 @@ static bool b1_remainder_one(const WfOptModule* mod)
     return ok;
 }
 
+// Chained constant offsets in C fold into a single constant PTRADD in B1 (#6958).
+static bool b1_chained_addr_and_rot2(const WfOptModule* mod)
+{
+    static const struct
+    {
+        const char* name;
+        uint64_t want_disp;
+    } checks[] = {
+        { "member", 280u },
+        { "sum", 280u },
+        { "nested", 288u },
+        { "global_read", 280u },
+        { "add_member", 280u },
+    };
+    bool ok = true;
+    for (uint32_t c = 0u; c < sizeof(checks) / sizeof(checks[0]) && ok; c += 1u)
+    {
+        uint32_t fi = 0u;
+        if (!b1_find_func_by_name(mod, checks[c].name, &fi))
+        {
+            fprintf(stderr, "FAIL [op_families/chained_addr_and_rot2]: missing %s\n", checks[c].name);
+            ok = false;
+        }
+        else
+        {
+            const WfOptFunc* const fn = &mod->funcs[fi];
+            uint32_t ptradds = 0u;
+            bool saw_disp = false;
+            for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+            {
+                const WfOptInst* const in = &fn->insts[i];
+                if (in->op == WF_IR_OP_PTRADD)
+                {
+                    ptradds += 1u;
+                    if (in->op1 < fn->inst_count && fn->insts[in->op1].op == WF_IR_OP_ICONST &&
+                        fn->aux[in->op1].imm_u64 == checks[c].want_disp)
+                    {
+                        saw_disp = true;
+                    }
+                }
+            }
+            if (ptradds != 1u || !saw_disp)
+            {
+                fprintf(stderr,
+                        "FAIL [op_families/chained_addr_and_rot2]: %s had %u ptradds (saw disp %llu = %u)\n",
+                        checks[c].name, ptradds, (unsigned long long)checks[c].want_disp, (unsigned)saw_disp);
+                ok = false;
+            }
+        }
+    }
+    return ok;
+}
+
 static bool b1_run_op_families(bool dump_ir)
 {
     static const B1OpFamCase cases[] = {
+        {
+            // #6958. Chained constant member/element offsets fold in B1 (respecting variable rebinds across and
+            // within blocks), and repeated loads in C rotation idioms preserve exact evaluation and barrier rules.
+            "chained_addr_and_rot2",
+            "struct S { unsigned t1, t2, W[64], A[8]; };\n"
+            "struct N { unsigned pad[2]; struct S s; };\n"
+            "struct S g;\n"
+            "__attribute__((noinline)) unsigned member(struct S *s) { return s->A[4]; }\n"
+            "__attribute__((noinline)) unsigned sum(struct S *s) { return *(s->A + 4); }\n"
+            "__attribute__((noinline)) unsigned nested(struct N *n) { return n->s.A[4]; }\n"
+            "__attribute__((noinline)) unsigned global_read(void) { return g.A[4]; }\n"
+            "__attribute__((noinline)) void add_member(struct S *s, unsigned v) { s->A[4] += v; }\n"
+            "__attribute__((noinline)) void init_s(struct S *s, unsigned seed)\n"
+            "{\n"
+            "    s->t1 = seed + 1u;\n"
+            "    s->t2 = seed + 2u;\n"
+            "    for (unsigned i = 0u; i < 64u; i += 1u) { s->W[i] = seed * 33u + i * 17u + 3u; }\n"
+            "    for (unsigned i = 0u; i < 8u; i += 1u) { s->A[i] = seed * 100u + i * 13u + 7u; }\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned local_read(unsigned seed)\n"
+            "{\n"
+            "    struct S l;\n"
+            "    init_s(&l, seed);\n"
+            "    return l.A[4];\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned cancel_off(struct S *s)\n"
+            "{\n"
+            "    unsigned *p = s->A + 4;\n"
+            "    return p[-4] + ((s->A + 4) - 4)[0];\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rebind_same_bb(struct S *s, struct S *other)\n"
+            "{\n"
+            "    unsigned *p = s->A;\n"
+            "    s = other;\n"
+            "    return s->t1 + p[4];\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rebind_xbb(struct S *s, struct S *other, int c)\n"
+            "{\n"
+            "    unsigned *p = s->A;\n"
+            "    if (c) { s = other; }\n"
+            "    return s->t1 + p[4];\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rot2_mem(struct S *s)\n"
+            "{\n"
+            "    return (s->A[4] >> 6) | (s->A[4] << 26);\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rot2_idx(struct S *s, int i)\n"
+            "{\n"
+            "    return (s->W[(i - 15) & 15] >> 7) | (s->W[(i - 15) & 15] << 25);\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned short rot2_u16(unsigned short *p)\n"
+            "{\n"
+            "    return (unsigned short)((p[2] << 5) | (p[2] >> 11));\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rot2_vol(volatile unsigned *p)\n"
+            "{\n"
+            "    return (p[0] >> 6) | (p[0] << 26);\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rot2_store_mid(unsigned *a, unsigned y)\n"
+            "{\n"
+            "    unsigned hi = a[4] >> 6;\n"
+            "    a[4] = y;\n"
+            "    return hi | (a[4] << 26);\n"
+            "}\n"
+            "int main(void)\n"
+            "{\n"
+            "    struct N n;\n"
+            "    struct S b;\n"
+            "    init_s(&n.s, 10u);\n"
+            "    init_s(&b, 20u);\n"
+            "    init_s(&g, 30u);\n"
+            "    unsigned want_a = 10u * 100u + 4u * 13u + 7u;\n"
+            "    unsigned want_g = 30u * 100u + 4u * 13u + 7u;\n"
+            "    unsigned want_l = 40u * 100u + 4u * 13u + 7u;\n"
+            "    int failed = 0;\n"
+            "    failed |= (member(&n.s) != want_a) << 0;\n"
+            "    failed |= (sum(&n.s) != want_a) << 1;\n"
+            "    failed |= (nested(&n) != want_a) << 2;\n"
+            "    failed |= (global_read() != want_g) << 3;\n"
+            "    failed |= (local_read(40u) != want_l) << 4;\n"
+            "    failed |= (cancel_off(&n.s) != 2u * (10u * 100u + 7u)) << 5;\n"
+            "    failed |= (rebind_same_bb(&n.s, &b) != 21u + want_a) << 6;\n"
+            "    failed |= (rebind_xbb(&n.s, &b, 1) != 21u + want_a) << 7;\n"
+            "    failed |= (rebind_xbb(&n.s, &b, 0) != 11u + want_a) << 8;\n"
+            "    add_member(&n.s, 0x12345600u);\n"
+            "    unsigned cur = want_a + 0x12345600u;\n"
+            "    failed |= (member(&n.s) != cur) << 9;\n"
+            "    failed |= (rot2_mem(&n.s) != ((cur >> 6) | (cur << 26))) << 10;\n"
+            "    unsigned wv = n.s.W[(19 - 15) & 15];\n"
+            "    failed |= (rot2_idx(&n.s, 19) != ((wv >> 7) | (wv << 25))) << 11;\n"
+            "    unsigned short sbuf[4] = { 1u, 2u, 0xA53Cu, 4u };\n"
+            "    unsigned short srot = (unsigned short)((0xA53Cu << 5) | (0xA53Cu >> 11));\n"
+            "    failed |= (rot2_u16(sbuf) != srot) << 12;\n"
+            "    volatile unsigned vx = 0xCAFEBABEu;\n"
+            "    failed |= (rot2_vol(&vx) != ((0xCAFEBABEu >> 6) | (0xCAFEBABEu << 26))) << 13;\n"
+            "    unsigned abuf[8] = { 0u, 0u, 0u, 0u, 0x80000041u, 0u, 0u, 0u };\n"
+            "    unsigned want_mid = (0x80000041u >> 6) | (0x00000015u << 26);\n"
+            "    failed |= (rot2_store_mid(abuf, 0x00000015u) != want_mid) << 14;\n"
+            "    return failed;\n"
+            "}\n",
+            0,
+            "",
+        },
         {
             // #5520. A remainder by one is 0 and its first operand still runs: b1_remainder_one looks for what is left. The low bytes
             // of 257 and 2^32 + 1 are one too.
@@ -1889,6 +2045,11 @@ static bool b1_run_op_families(bool dump_ir)
                 continue;
             }
             if (strcmp(tc->name, "remainder_one") == 0 && !b1_remainder_one(&mod))
+            {
+                ok = false;
+                continue;
+            }
+            if (strcmp(tc->name, "chained_addr_and_rot2") == 0 && !b1_chained_addr_and_rot2(&mod))
             {
                 ok = false;
                 continue;
