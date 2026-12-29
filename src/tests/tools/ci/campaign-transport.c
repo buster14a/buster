@@ -703,10 +703,10 @@ static void save_idle(const char* name, const char* purpose, const char* const s
 
 static void expect_matrices(const char* name, const char* measured, const char* idle)
 {
-    const char* const matrices[2][2] = { { "matrix", measured }, { "idle", idle } };
+    const char* const matrices[2][3] = { { "matrix", measured, "name" }, { "idle", idle, "idle_name" } };
     for (size_t i = 0; i < 2; i += 1)
     {
-        char* names = cap("value=$(sed -n 's/^%s=//p' \"$GITHUB_OUTPUT\"); test -z \"$value\" || jq -r '[.include[] | .block + \" \" + .name] | join(\",\")' <<EOF\n$value\nEOF\n", matrices[i][0]);
+        char* names = cap("value=$(sed -n 's/^%s=//p' \"$GITHUB_OUTPUT\"); test -z \"$value\" || jq -r '[.include[] | .block + \" \" + .%s] | join(\",\")' <<EOF\n$value\nEOF\n", matrices[i][0], matrices[i][2]);
         if (strcmp(names, matrices[i][1]) != 0)
         {
             fail_fixture("%s: the %s blocks are '%s'", name, matrices[i][0], names);

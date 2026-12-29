@@ -3052,6 +3052,25 @@ static Text changes_campaign_job(Text workflow, const char* name)
     return result;
 }
 
+// Whether each job's `name:` line is another one. The nightly's reader, which also reads each candidate's run in the merge queue, takes no run in
+// which two jobs have one name, and two skipped jobs have it by the same line (#6964 fell out of the queue over that).
+static bool changes_job_names_differ(Text workflow)
+{
+    TextList names = { 0 };
+    bool differ = true;
+    size_t offset = 0;
+    Text line;
+    while (text_next_line(workflow, &offset, &line))
+    {
+        if (text_starts_with(line, "    name: "))
+        {
+            differ = differ && !list_contains(&names, line);
+            list_append(&names, line);
+        }
+    }
+    return differ && names.count != 0;
+}
+
 static bool changes_campaign_policy(Text workflow, Text inventory)
 {
     const Text prepare = changes_campaign_job(workflow, "benchmark-prepare");
@@ -3075,7 +3094,8 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     valid = valid && strstr(execution, "    needs: [changes, evidence, benchmark-prepare]\n") != NULL;
     valid = valid && strstr(execution, "    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' && needs.benchmark-prepare.outputs.matrix != '' }}\n") != NULL;
     // A skipped matrix job has its unexpanded name, which mustn't begin as a block's does: the nightly takes such a job for one that failed.
-    valid = valid && strstr(execution, "    name: ${{ matrix.name }}\n") != NULL && strstr(idle, "    name: ${{ matrix.name }}\n") != NULL;
+    valid = valid && strstr(execution, "    name: ${{ matrix.name }}\n") != NULL && strstr(idle, "    name: ${{ matrix.idle_name }}\n") != NULL;
+    valid = valid && changes_job_names_differ(workflow);
     // A block with nothing to measure: sealed by the preparation, handed on by a hosted job, and required by the collector as any other.
     valid = valid && strstr(preparation, "      matrix: ${{ steps.campaign_save.outputs.matrix }}\n      idle: ${{ steps.campaign_save.outputs.idle }}\n") != NULL;
     valid = valid && strstr(preparation, "        if: steps.campaign_save.outputs.idle != ''\n") != NULL;
@@ -3248,7 +3268,9 @@ static void changes_test_campaign_policy(ChangesTest* test, Text workflow, const
         { "    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' && needs.benchmark-prepare.outputs.matrix != '' }}\n", "    if: always()\n" },
         { "    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' && needs.benchmark-prepare.outputs.idle != '' }}\n", "    if: always()\n" },
         { "    name: ${{ matrix.name }}\n    needs: [changes", "    name: Native measurement block (${{ matrix.block }})\n    needs: [changes" },
-        { "    name: ${{ matrix.name }}\n    needs: [benchmark-prepare]\n", "    name: Native measurement block (${{ matrix.block }})\n    needs: [benchmark-prepare]\n" },
+        { "    name: ${{ matrix.idle_name }}\n    needs: [benchmark-prepare]\n", "    name: Native measurement block (${{ matrix.block }})\n    needs: [benchmark-prepare]\n" },
+        { "    name: ${{ matrix.idle_name }}\n    needs: [benchmark-prepare]\n", "    name: ${{ matrix.name }}\n    needs: [benchmark-prepare]\n" },
+        { "    name: Native tests and benchmarks on Benchpress (Ryzen 7 9700X)\n", "    name: ${{ matrix.name }}\n" },
         { "          BUSTER_CAMPAIGN_CASE_c020: ${{ env.MEASURE == 'all' || contains(env.MEASURE, ',import,') }}\n", "" },
         { "          BUSTER_CAMPAIGN_CASE_c030: ${{ env.MEASURE == 'all' || contains(env.MEASURE, ',wavefront,') }}\n", "          BUSTER_CAMPAIGN_CASE_c030: ${{ contains(env.MEASURE, ',wavefront,') }}\n" },
         { "matrix.block == 'object' && (needs.changes.outputs.foreign != 'false') }}\n", "matrix.block == 'object' && (env.MEASURE == 'all') }}\n" },

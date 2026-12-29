@@ -1212,7 +1212,8 @@ jobs:
 
   benchmark-blocks:
     # `Native measurement block (BLOCK)`. GitHub doesn't fill in the name of a skipped matrix job, and the nightly takes any job whose name begins
-    # like a block's for one, so the whole name comes from the matrix: a skipped one is called `matrix.name`.
+    # like a block's for one, so the whole name comes from the matrix: a skipped one is called `matrix.name`. The jobs of a run need different
+    # names there, so idle-blocks, which is skipped beside this one in every run without the 9700X, has its own key.
     name: ${{ matrix.name }}
     needs: [changes, evidence, benchmark-prepare]
     if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' && needs.benchmark-prepare.outputs.matrix != '' }}
@@ -1483,7 +1484,7 @@ jobs:
   idle-blocks:
     # The blocks of a backlog's run that have nothing to measure: the preparation has sealed them, and these jobs hand its evidence to the collector as
     # the block's own job would. Each had waited for the 9700X before, for minutes on a busy night, to find nothing to do.
-    name: ${{ matrix.name }}
+    name: ${{ matrix.idle_name }}
     needs: [benchmark-prepare]
     if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' && needs.benchmark-prepare.outputs.idle != '' }}
     runs-on: ubuntu-26.04

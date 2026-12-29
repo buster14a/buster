@@ -2119,17 +2119,19 @@ static void save_campaign(size_t extra, char** arguments)
         exit(1);
     }
     export_environment();
-    // Each block is in one of the two matrices. An empty one is an empty output, on which the workflow leaves its job out.
+    // Each block is in one of the two matrices. An empty one is an empty output, on which the workflow leaves its job out. The key of the name
+    // is the name of a job that is left out, so each has its own.
     char* idle = seal_idle_blocks();
-    static const char* const matrices[] = { "matrix", "idle" };
+    static const char* const matrices[2][2] = { { "matrix", "name" }, { "idle", "idle_name" } };
     for (size_t i = 0; i < 2; i += 1)
     {
         const char* matrix_program =
             "[.blocks[] | select((.id as $id | $idle | index($id) != null) == ($which == \"idle\")) | "
-            "{block:.id,name:(\"Native measurement block (\" + .id + \")\"),seconds,minutes:((.seconds/60|ceil)+2+$lock_wait_minutes)}] | "
+            "{block:.id,($name):(\"Native measurement block (\" + .id + \")\"),seconds,minutes:((.seconds/60|ceil)+2+$lock_wait_minutes)}] | "
             "if length == 0 then \"\" else ({include:.} | tojson) end";
         char* matrix_args[] = {
-            "jq", "-r", "--argjson", "lock_wait_minutes", "10", "--argjson", "idle", idle, "--arg", "which", (char*)matrices[i],
+            "jq", "-r", "--argjson", "lock_wait_minutes", "10", "--argjson", "idle", idle, "--arg", "which", (char*)matrices[i][0],
+            "--arg", "name", (char*)matrices[i][1],
             (char*)matrix_program, contract_path, NULL
         };
         int matrix_status = 1;
@@ -2138,7 +2140,7 @@ static void save_campaign(size_t extra, char** arguments)
         {
             exit(1);
         }
-        output_value(matrices[i], matrix);
+        output_value(matrices[i][0], matrix);
         free(matrix);
     }
     free(idle);
