@@ -1421,8 +1421,8 @@ typedef uint64_t WfVal;
 // The log of the direct calls that -O0 has read (WfEngine.call_log, wf_calls_check_warm): the reader of a call leaves the values of its first arguments, as
 // they were read, its function's binding and the number of arguments there, and compares nothing.
 #define BUSTER_WF_CALLS 512u
-#define BUSTER_WF_CALLS_MANY 64u  // behind a function that has left as many, the calls are checked
-#define BUSTER_WF_CALLS_FULL 128u // in the middle of one they are from here on, before another call is read
+#define BUSTER_WF_CALLS_MANY 128u // behind a function that has left as many, the calls are checked
+#define BUSTER_WF_CALLS_FULL 256u // in the middle of one they are from here on, before another call is read
 #define BUSTER_WF_CALL_CHECKED 1u // the binding of a call that has been checked, which no function has
 _Static_assert(BUSTER_WF_CALLS_FULL + 256u <= BUSTER_WF_CALLS, "parentheses, and so calls, nest 255 deep at most");
 typedef struct WfCallLog WfCallLog;
