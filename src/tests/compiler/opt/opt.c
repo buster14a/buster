@@ -2382,6 +2382,7 @@ static bool test_opt1_c23_typeof(void)
         "typeof(g_cv + 1L) u_wide = 5L;\n"
         "typeof_unqual(const volatile long) u_cvl = 6L;\n"
         "typeof_unqual(const long long) u_ll = 7LL;\n"
+        "typeof(volatile long long) u_vll = 10LL;\n"
         "typeof_unqual(const unsigned long long) u_ull = 8ULL;\n"
         "typeof_unqual(const signed char) u_sc = -1;\n"
         "typeof(int (*)(int, long)) u_fp = add_fn;\n"
@@ -2420,6 +2421,7 @@ static bool test_opt1_c23_typeof(void)
             const uint32_t id_wide = wf_opt_test_find_ident(&t_eng, "u_wide");
             const uint32_t id_cvl = wf_opt_test_find_ident(&t_eng, "u_cvl");
             const uint32_t id_ll = wf_opt_test_find_ident(&t_eng, "u_ll");
+            const uint32_t id_vll = wf_opt_test_find_ident(&t_eng, "u_vll");
             const uint32_t id_ull = wf_opt_test_find_ident(&t_eng, "u_ull");
             const uint32_t id_sc = wf_opt_test_find_ident(&t_eng, "u_sc");
             const uint32_t id_fp = wf_opt_test_find_ident(&t_eng, "u_fp");
@@ -2438,6 +2440,7 @@ static bool test_opt1_c23_typeof(void)
             const WfOptTypeId t_wide = id_wide != 0u ? t_opt.ident_meta[id_wide].opt_ty : 0u;
             const WfOptTypeId t_cvl = id_cvl != 0u ? t_opt.ident_meta[id_cvl].opt_ty : 0u;
             const WfOptTypeId t_ll = id_ll != 0u ? t_opt.ident_meta[id_ll].opt_ty : 0u;
+            const WfOptTypeId t_vll = id_vll != 0u ? t_opt.ident_meta[id_vll].opt_ty : 0u;
             const WfOptTypeId t_ull = id_ull != 0u ? t_opt.ident_meta[id_ull].opt_ty : 0u;
             const WfOptTypeId t_sc = id_sc != 0u ? t_opt.ident_meta[id_sc].opt_ty : 0u;
             const WfOptTypeId t_fp = id_fp != 0u ? t_opt.ident_meta[id_fp].opt_ty : 0u;
@@ -2472,6 +2475,8 @@ static bool test_opt1_c23_typeof(void)
             const bool wide_ok = t_wide != 0u && t_opt.types[t_wide].kind == WF_OPT_TY_LONG;
             const bool cvl_ok = t_cvl != 0u && t_opt.types[t_cvl].kind == WF_OPT_TY_LONG && t_opt.types[t_cvl].quals == 0u;
             const bool ll_ok = t_ll != 0u && t_opt.types[t_ll].kind == WF_OPT_TY_LLONG && t_opt.types[t_ll].quals == 0u &&
+                               t_vll != 0u && t_opt.types[t_vll].kind == WF_OPT_TY_LLONG &&
+                               (t_opt.types[t_vll].quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u &&
                                t_ull != 0u && t_opt.types[t_ull].kind == WF_OPT_TY_ULLONG && t_opt.types[t_ull].quals == 0u &&
                                t_sc != 0u && t_opt.types[t_sc].kind == WF_OPT_TY_SCHAR && t_opt.types[t_sc].quals == 0u;
             const bool fp_ok = t_fp != 0u && t_opt.types[t_fp].kind == WF_OPT_TY_POINTER &&

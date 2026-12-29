@@ -1493,6 +1493,8 @@ static void wf_dr_c23_typeof(WfFx* fx)
           "    typeof(((int){ 2 })) paren_clit = 5;\n"
           "    typeof(struct { _Alignas(16) int m; }) al_mem = { 6 };\n"
           "    typeof_unqual(const long long) u_ll = 7LL;\n"
+          "    typeof(volatile long long) v_ll = 9LL;\n"
+          "    typeof_unqual(v_ll) uv_ll = v_ll; uv_ll += 1LL;\n"
           "    typeof(signed char) s_ch = -3;\n"
           "    const typeof_unqual(c) re_const = 4;\n"
           "    _Atomic typeof_unqual(c) re_atom = 5;\n"
@@ -1552,8 +1554,10 @@ static void wf_dr_c23_typeof(WfFx* fx)
           "    sum += _Generic((typeof(u_va)*)0, int(*)[3]: 1, default: 0);\n"
           "    sum += _Generic((typeof(re_atom2)*)0, _Atomic int*: 1, default: 0);\n"
           "    sum += _Generic((typeof(u_ll)*)0, long long*: 1, default: 0);\n"
+          "    sum += _Generic((typeof(v_ll)*)0, volatile long long*: 1, default: 0);\n"
+          "    sum += _Generic((typeof(uv_ll)*)0, long long*: 1, default: 0);\n"
           "    sum += _Generic((typeof(s_ch)*)0, signed char*: 1, default: 0);\n"
-          "    sum += (u_va[1] == 33 && paren_cast + paren_clit == 9 && _Alignof(al_mem) == 16 && al_mem.m == 6 && u_ll == 7LL && s_ch == -3);\n"
+          "    sum += (u_va[1] == 33 && paren_cast + paren_clit == 9 && _Alignof(al_mem) == 16 && al_mem.m == 6 && u_ll == 7LL && uv_ll == 10LL && s_ch == -3);\n"
           "    return sum;\n"
           "}\n" },
         { "c23_typeof/atomic_rec.c",
@@ -1609,7 +1613,60 @@ static void wf_dr_c23_typeof(WfFx* fx)
           "    score += (sizeof(b) == (unsigned long)n * sizeof(int) && sizeof(uca) == (unsigned long)n * sizeof(int) && b[0] + uca[0] == 18);\n"
           "    return score;\n"
           "}\n"
-          "int get(void) { return helper_vm(4); }\n" },
+          "static int vm_no_vla_sizeof_cast(int n)\n"
+          "{\n"
+          "    int i = 0;\n"
+          "    int s = (int)sizeof(*(typeof(int[n + i++]) *)0);\n"
+          "    return s == n * (int)sizeof(int) && i == 1;\n"
+          "}\n"
+          "static int vm_no_vla_sizeof_type(int n)\n"
+          "{\n"
+          "    int i = 0;\n"
+          "    int s = (int)sizeof(typeof(int[n + i++]));\n"
+          "    return s == n * (int)sizeof(int) && i == 1;\n"
+          "}\n"
+          "static int vm_no_vla_atomic_cast(int n)\n"
+          "{\n"
+          "    int i = 0;\n"
+          "    void *p = (void *)(_Atomic(typeof(int[n + i++]) *))0;\n"
+          "    return i == 1 && p == 0;\n"
+          "}\n"
+          "static int vm_no_vla_va_arg(int n, ...)\n"
+          "{\n"
+          "    __builtin_va_list ap;\n"
+          "    __builtin_va_start(ap, n);\n"
+          "    int i = 0;\n"
+          "    void *p = __builtin_va_arg(ap, typeof(int[n + i++]) *);\n"
+          "    __builtin_va_end(ap);\n"
+          "    return i == 1 && p == 0;\n"
+          "}\n"
+          "static int vm_no_vla_va_arg_noneval(int n, ...)\n"
+          "{\n"
+          "    __builtin_va_list ap;\n"
+          "    __builtin_va_start(ap, n);\n"
+          "    g_calls = 0;\n"
+          "    void *p = __builtin_va_arg(ap, typeof(bump()) *);\n"
+          "    __builtin_va_end(ap);\n"
+          "    return g_calls == 0 && p == 0;\n"
+          "}\n"
+          "static int vm_no_vla_agg_init(int n)\n"
+          "{\n"
+          "    int i = 0;\n"
+          "    typeof(int[n]) *arr[2][1] = { (typeof(int[n + i++]) *[1]){ 0 }, { 0 } };\n"
+          "    return i == 1 && arr[0][0] == 0;\n"
+          "}\n"
+          "static int vm_no_vla_agg_noneval(void)\n"
+          "{\n"
+          "    g_calls = 0;\n"
+          "    int *arr[2][1] = { (typeof(bump()) *[1]){ 0 }, { 0 } };\n"
+          "    return g_calls == 0 && arr[0][0] == 0;\n"
+          "}\n"
+          "int get(void)\n"
+          "{\n"
+          "    return helper_vm(4) + vm_no_vla_sizeof_cast(4) + vm_no_vla_sizeof_type(4) +\n"
+          "           vm_no_vla_atomic_cast(4) + vm_no_vla_va_arg(4, (void *)0) +\n"
+          "           vm_no_vla_va_arg_noneval(4, (void *)0) + vm_no_vla_agg_init(4) + vm_no_vla_agg_noneval();\n"
+          "}\n" },
         { "c23_typeof/pp_and_macros.c",
           "#if typeof\n"
           "#error typeof nonzero in #if\n"
@@ -1705,6 +1762,12 @@ static void wf_dr_c23_typeof(WfFx* fx)
         { "c23_typeof/bad_vm_cast.c", "int f(int n) { int i = 0; int a[2][n]; void *p = (typeof(a[i++]) *)0; return i + (p != 0); }\n" },
         { "c23_typeof/bad_vm_clit.c", "int f(int n) { int i = 0; int a[2][n]; void *p = (typeof(a[i++]) *){ 0 }; return i + (p != 0); }\n" },
         { "c23_typeof/bad_vm_sizeof_cast.c", "int f(int n) { int i = 0; int a[2][n]; return (int)sizeof(*(typeof(a[i++]) *)0) + i; }\n" },
+        { "c23_typeof/bad_vm_atomic_cast.c", "int f(int n) { int i = 0; int a[2][n]; void *p = (void *)(_Atomic(typeof(a[i++]) *))0; return i + (p != 0); }\n" },
+        { "c23_typeof/bad_vm_atomic_clit.c", "int f(int n) { int i = 0; int a[2][n]; void *p = (void *)(_Atomic(typeof(a[i++]) *)){ 0 }; return i + (p != 0); }\n" },
+        { "c23_typeof/bad_vm_atomic_ptr_cast.c", "int f(int n) { int i = 0; int a[2][n]; void *p = (_Atomic(typeof(a[i++]) *) *)0; return i + (p != 0); }\n" },
+        { "c23_typeof/bad_vm_va_arg.c", "int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); int i = 0; int a[2][n]; void *p = __builtin_va_arg(ap, typeof(a[i++]) *); __builtin_va_end(ap); return i + (p != 0); }\n" },
+        { "c23_typeof/bad_vm_agg_init.c", "int f(int n) { int i = 0; int a[2][n]; typeof(a[0]) *arr[2][1] = { (typeof(a[i++]) *[1]){ 0 }, { 0 } }; return i + (arr[0][0] != 0); }\n" },
+        { "c23_typeof/bad_vm_static_agg_init.c", "int f(int n) { int i = 0; int a[2][n]; static typeof(a[0]) *arr[2][1] = { (typeof(a[i++]) *[1]){ 0 }, { 0 } }; return i + (arr[0][0] != 0); }\n" },
         { "c23_typeof/bad_combine_atomic_l.c", "int f(void) { _Atomic(int) typeof(double) x = 1; return x; }\n" },
         { "c23_typeof/bad_combine_atomic_r.c", "int f(void) { typeof(double) _Atomic(int) x = 1; return x; }\n" },
         { "c23_typeof/bad_combine_atomic_g.c", "_Atomic(int) typeof(double) g = 1;\n" },
@@ -1726,11 +1789,11 @@ static void wf_dr_c23_typeof(WfFx* fx)
         snprintf(arguments, sizeof(arguments), "%s c23_typeof/rep.c", c23_modes[m]);
         wf_dr_c23_typeof_both(fx, opt_driver, arguments, "1", true);
         snprintf(arguments, sizeof(arguments), "%s c23_typeof/quals.c", c23_modes[m]);
-        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "51", true);
+        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "53", true);
         snprintf(arguments, sizeof(arguments), "%s c23_typeof/atomic_rec.c", c23_modes[m]);
         wf_dr_c23_typeof_both(fx, opt_driver, arguments, "5", false);
         snprintf(arguments, sizeof(arguments), "%s c23_typeof/non_eval_vm.c", c23_modes[m]);
-        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "6", false);
+        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "13", false);
         snprintf(arguments, sizeof(arguments), "%s c23_typeof/pp_and_macros.c", c23_modes[m]);
         wf_dr_c23_typeof_both(fx, opt_driver, arguments, "7", true);
     }
@@ -1804,6 +1867,18 @@ static void wf_dr_c23_typeof(WfFx* fx)
         { "-std=gnu23", "c23_typeof/bad_vm_clit.c", "typeof of a variably modified expression with a side effect is not supported" },
         { "-std=c23", "c23_typeof/bad_vm_sizeof_cast.c", "typeof of a variably modified expression with a side effect is not supported" },
         { "-std=gnu23", "c23_typeof/bad_vm_sizeof_cast.c", "typeof of a variably modified expression with a side effect is not supported" },
+        { "-std=c23", "c23_typeof/bad_vm_atomic_cast.c", "typeof of a variably modified expression with a side effect is not supported" },
+        { "-std=gnu23", "c23_typeof/bad_vm_atomic_cast.c", "typeof of a variably modified expression with a side effect is not supported" },
+        { "-std=c23", "c23_typeof/bad_vm_atomic_clit.c", "typeof of a variably modified expression with a side effect is not supported" },
+        { "-std=gnu23", "c23_typeof/bad_vm_atomic_clit.c", "typeof of a variably modified expression with a side effect is not supported" },
+        { "-std=c23", "c23_typeof/bad_vm_atomic_ptr_cast.c", "typeof of a variably modified expression with a side effect is not supported" },
+        { "-std=gnu23", "c23_typeof/bad_vm_atomic_ptr_cast.c", "typeof of a variably modified expression with a side effect is not supported" },
+        { "-std=c23", "c23_typeof/bad_vm_va_arg.c", "typeof of a variably modified expression with a side effect is not supported" },
+        { "-std=gnu23", "c23_typeof/bad_vm_va_arg.c", "typeof of a variably modified expression with a side effect is not supported" },
+        { "-std=c23", "c23_typeof/bad_vm_agg_init.c", "typeof of a variably modified expression with a side effect is not supported" },
+        { "-std=gnu23", "c23_typeof/bad_vm_agg_init.c", "typeof of a variably modified expression with a side effect is not supported" },
+        { "-std=c23", "c23_typeof/bad_vm_static_agg_init.c", "error" },
+        { "-std=gnu23", "c23_typeof/bad_vm_static_agg_init.c", "error" },
         { "-std=c23", "c23_typeof/bad_combine_atomic_l.c", "error" },
         { "-std=gnu23", "c23_typeof/bad_combine_atomic_l.c", "error" },
         { "-std=c23", "c23_typeof/bad_combine_atomic_r.c", "error" },

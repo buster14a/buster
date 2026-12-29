@@ -3920,8 +3920,6 @@ static inline WfHdrSeg wf_hdr_seg_bounds(const WfHdrReplayPool* pool, const WfHd
     };
 }
 
-// Lazily pre-bake a header segment's macros into contiguous memcpy-ready arrays + deduplicated bitset/bloom masks + contiguous ID runs (#5272).
-BUSTER_WF_COLD
 #if !BUSTER_WF_CXX
 static inline bool wf_pp_name_is_nonbaked_typeof(const uint8_t* nm, uint32_t nl)
 {
@@ -3937,6 +3935,8 @@ static inline bool wf_pp_name_is_nonbaked_typeof(const uint8_t* nm, uint32_t nl)
 }
 #endif
 
+// Lazily pre-bake a header segment's macros into contiguous memcpy-ready arrays + deduplicated bitset/bloom masks + contiguous ID runs (#5272).
+BUSTER_WF_COLD
 static uint16_t wf_hdr_bake_mac_seg_cold(
     WfHdrReplayPool* pool, const WfHdrMacEff* macs, uint32_t mi, uint32_t nmac, uint32_t epoch)
 {

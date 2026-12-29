@@ -14463,8 +14463,19 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                                             {
                                                 if (kw == WF_TOK_KW_BUILTIN_VA_ARG)
                                                 {
-                                                    const WfVal ap = wf_lower_expr_slice_ex(eng, arg_s, comma, dst_reg, outer_live);
                                                     const uint32_t arg_ty = wf_builtin_result_type_cold(eng, arg_s - 2u, end_p + 1u).word;
+                                                    const bool saved_eval = eng->vm_eval;
+                                                    if (BUSTER_UNLIKELY(!saved_eval && wf_ty_varies_cold(eng, arg_ty, false) && comma < end_p &&
+                                                                        wf_tokens_have_effect_cold(eng->tile->kind, comma + 1u, end_p)))
+                                                    {
+                                                        const uint32_t saved_live = eng->vm_live;
+                                                        eng->vm_live = outer_live;
+                                                        eng->vm_eval = true;
+                                                        (void)wf_builtin_result_type_cold(eng, arg_s - 2u, end_p + 1u);
+                                                        eng->vm_eval = saved_eval;
+                                                        eng->vm_live = saved_live;
+                                                    }
+                                                    const WfVal ap = wf_lower_expr_slice_ex(eng, arg_s, comma, dst_reg, outer_live);
                                                     wf_check_va_list_cold(eng, wf_val_type(ap));
                                                     wf_check_object_type(eng, arg_ty, BUSTER_WF_INCOMPLETE_ARGUMENT);
                                                     result = wf_emit_va_arg_cold(eng, ap, arg_ty, dst_reg);
@@ -23398,6 +23409,25 @@ static inline void wf_init_end_local_frame(WfEngine* eng, const WfInitFrame* fr)
     }
 }
 
+// Re-parses a matched compound literal's variably modified type with vm_eval=true when it carries side effects (#6765).
+BUSTER_WF_COLD
+static void wf_eval_compound_lit_vm_cold(WfEngine* eng, uint32_t p, uint32_t cl_lbrace, uint32_t limit, uint32_t cl_ty)
+{
+    if (BUSTER_UNLIKELY(!eng->vm_eval && wf_ty_varies_cold(eng, cl_ty, false) && wf_tokens_have_effect_cold(eng->tile->kind, p, cl_lbrace)))
+    {
+        const uint32_t saved_live = eng->vm_live;
+        const bool saved_eval = eng->vm_eval;
+        uint32_t dummy_lb = 0u;
+        uint8_t dummy_op = 0u;
+        uint32_t dummy_ty = 0u;
+        eng->vm_live = 0u;
+        eng->vm_eval = true;
+        (void)wf_match_compound_lit_cold(eng, p, limit, &dummy_lb, &dummy_op, &dummy_ty);
+        eng->vm_eval = saved_eval;
+        eng->vm_live = saved_live;
+    }
+}
+
 // Unified iterative C17 local initializer (nested braces, brace elision, chained designators, strings, bitfields, FP, _Bool, struct copy).
 // Both callers (wf_expr_compound_lit_cold and local decl lowering) pre-zero the entire stack slot via wf_emit_zero_slot_cold.
 BUSTER_WF_PRESERVE_COLD
@@ -23900,6 +23930,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                                 const uint32_t list_ty = wf_init_literal_ty_cold(eng, wf_literal_type_cold(eng, cl_ty, cl_lbrace, limit), target_ty);
                                 if (list_ty != 0u)
                                 {
+                                    wf_eval_compound_lit_vm_cold(eng, p, cl_lbrace, limit, cl_ty);
                                     WfInitFrame cfr = wf_make_init_frame_cold(eng, target_off, list_ty, true);
                                     cfr.trailing_rparen = cl_outer_p;
                                     cfr.rep = wf_init_rep_keep(eng, &rep, cfr.relocs, cfr.notes);
@@ -24909,6 +24940,11 @@ static uint32_t wf_init_global_mem_cold(WfEngine* eng, uint32_t data_off, uint32
             // A complex object converts the value of a literal of any other arithmetic type, as of another expression.
             if (is_literal && (list_ty != 0u || !wf_ty_is_complex(eng, ty)))
             {
+                if (BUSTER_UNLIKELY(list_ty != 0u && wf_ty_varies_cold(eng, cl_ty, false) &&
+                                    wf_tokens_have_effect_cold(eng->tile->kind, p, cl_lbrace)))
+                {
+                    wf_fail_cold(eng, "a variably modified compound literal in a static initializer is not supported");
+                }
                 if (list_ty == 0u && wf_checks_on(eng))
                 {
                     wf_fail_cold(eng, is_arr ? BUSTER_WF_WRONG_ARRAY_INIT : BUSTER_WF_WRONG_RECORD);
@@ -28519,6 +28555,10 @@ static uint32_t wf_init_global_step_cold(
             }
             if (BUSTER_UNLIKELY(list_ty != 0u))
             {
+                if (BUSTER_UNLIKELY(wf_ty_varies_cold(eng, cl_ty, false) && wf_tokens_have_effect_cold(eng->tile->kind, p, cl_lbrace)))
+                {
+                    wf_fail_cold(eng, "a variably modified compound literal in a static initializer is not supported");
+                }
                 const uint32_t tsz = wf_push_init_frame_inline(eng, &st[sp], (int32_t)target_off, list_ty, true);
                 if (BUSTER_UNLIKELY(stale))
                 {

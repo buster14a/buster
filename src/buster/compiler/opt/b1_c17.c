@@ -260,7 +260,7 @@ static uint32_t wf_b1d_volatile_opt_type(WfB1FnCtx* fc, WfType t)
     uint32_t type = 0u;
     if (opt != NULL && is_volatile && !wf_ty_is_fn_type(t.word))
     {
-        type = wf_opt_type_from_wftype(eng, opt, wf_ty_strip_atomic(t.word));
+        type = wf_opt_type_from_full_type_cold(eng, opt, wf_type_unqual_cold(eng, t));
         type = wf_opt_add_quals(opt, type, quals[depth], BUSTER_WF_OPT_TF_MAY_ALIAS, 0u);
         while (depth > 0u)
         {
@@ -1909,6 +1909,10 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                 }
                 (void)wf_unary_invalid_cold(fc->eng, WF_TOK_STAR, wty);
                 const WfType target = wf_type_target(fc->eng, wf_type_make(wty, wf_ident_code(fc->eng, id)));
+                if (BUSTER_UNLIKELY(!is_alignof && wf_ty_is_vla(fc->eng, target.word)))
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "sizeof a variable length array");
+                }
                 sz = is_alignof ? wf_type_alignment(fc->eng, target) : wf_type_byte_size(fc->eng, target.word);
                 if (BUSTER_UNLIKELY(wf_ty_may_be_incomplete(target.word, sz)))
                 {
@@ -1922,6 +1926,11 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                 const uint32_t saved_tag_u = fc->eng->tag_undo_count;
                 uint32_t dummy_next = s;
                 sz = wf_eval_sizeof_size_cold(fc->eng, s > 0u ? (s - 1u) : s, fc->eng->tile->count, is_alignof, &dummy_next);
+                if (BUSTER_UNLIKELY(fc->eng->sizeof_vla != 0u))
+                {
+                    fc->eng->sizeof_vla = 0u;
+                    wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "sizeof a variable length array");
+                }
                 wf_bind_pop_to(fc->eng, saved_u);
                 if (BUSTER_UNLIKELY(saved_tag_u < fc->eng->tag_undo_count))
                 {

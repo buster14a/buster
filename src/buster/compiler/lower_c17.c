@@ -4138,8 +4138,22 @@ static bool wf_ty_varies_cold(const WfEngine* eng, uint32_t t, bool unknown)
 {
     bool result = false;
     bool more = true;
-    while (more && !result)
+    uint32_t steps = 0u;
+    while (more && !result && steps < 32u)
     {
+        steps += 1u;
+        t = wf_ty_unatomic(eng, t);
+        if ((t & BUSTER_WF_TY_STRUCT) != 0u && (t & BUSTER_WF_TY_VOID) == 0u && eng->stand_in_count != 0u)
+        {
+            const uint32_t sid = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+            if (sid != 0u && sid <= eng->struct_count &&
+                (eng->structs[sid].overlap_flags & BUSTER_WF_STRUCT_IS_POINTER) != 0u &&
+                eng->structs[sid].vec_elem_ty != t)
+            {
+                t = eng->structs[sid].vec_elem_ty;
+                continue;
+            }
+        }
         const uint32_t id = (t & BUSTER_WF_TY_STRUCT) == 0u && (t & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_COMPLEX_ARR)) != 0u
                                 ? (t & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT
                                 : 0u;

@@ -1509,6 +1509,10 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             wf_expect(eng, is_type || kinds[q] == WF_TOK_RPAREN, q);
             if (is_type)
             {
+                if (BUSTER_UNLIKELY(wf_ty_is_vla(eng, tw)))
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "sizeof a variable length array");
+                }
                 sz = wf_type_byte_size(eng, tw);
                 if (wf_ty_may_be_incomplete(tw, sz))
                 {
@@ -1607,6 +1611,10 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             if (!named || p >= limit || kinds[p] != WF_TOK_RPAREN)
             {
                 wf_b1_error(eng, BUSTER_WF_VA_ARG_TYPE_ERROR);
+            }
+            if (BUSTER_UNLIKELY(wf_ty_varies_cold(eng, vw, false)))
+            {
+                wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a variably modified type");
             }
             if (p < limit && kinds[p] == WF_TOK_RPAREN)
             {
