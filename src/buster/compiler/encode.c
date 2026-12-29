@@ -884,17 +884,16 @@ static void wf_encode_flush(WfEngine* eng)
                 const __m128i raw_len16 = _mm512_cvtepi32_epi8(_mm512_and_si512(_mm512_srli_epi32(v_lo, 16), _mm512_set1_epi32(7)));
                 __m128i len_b16 = _mm_mask_mov_epi8(_mm_and_si128(lwfmt_b16, _mm_set1_epi8(0x0f)), km_raw, raw_len16);
 
-                // Direct target-bit-position extraction (dlo is already at bits [10:8] -> zero shift for PUSHPOP!).
-                const __m512i v_dlo_sh8 = _mm512_and_si512(v_lo, _mm512_set1_epi32(7 << 8));
-                const __m512i v_dlo_sh16 = _mm512_slli_epi32(v_dlo_sh8, 8);
-                const __m512i v_dlo_sh19 = _mm512_slli_epi32(v_dlo_sh8, 11);
-                const __m512i v_slo_sh16 = _mm512_and_si512(_mm512_slli_epi32(v_lo, 4), _mm512_set1_epi32(7 << 16));
-                const __m512i v_slo_sh19 = _mm512_slli_epi32(v_slo_sh16, 3);
-                const __m512i v_dhi = _mm512_and_si512(_mm512_srli_epi32(v_lo, 11), _mm512_set1_epi32(1));
-                const __m512i v_shi = _mm512_and_si512(_mm512_srli_epi32(v_lo, 15), _mm512_set1_epi32(1));
-                const __m512i v_dhi_sh2 = _mm512_slli_epi32(v_dhi, 2);
-                const __m512i v_shi_sh2 = _mm512_slli_epi32(v_shi, 2);
-
+                // A register contributes to both the REX and ModRM bytes. Choose
+                // operand roles first, then place all four pieces with two permutes.
+                const __m512i rm_slots = _mm512_setr_epi32(
+                    0x00000, 0x10000, 0x20000, 0x30000, 0x40000, 0x50000, 0x60000, 0x70000,
+                    0x00001, 0x10001, 0x20001, 0x30001, 0x40001, 0x50001, 0x60001, 0x70001);
+                const __m512i reg_slots = _mm512_setr_epi32(
+                    0x000000, 0x080000, 0x100000, 0x180000, 0x200000, 0x280000, 0x300000, 0x380000,
+                    0x000004, 0x080004, 0x100004, 0x180004, 0x200004, 0x280004, 0x300004, 0x380004);
+                const __m512i d_idx = _mm512_srli_epi32(v_lo, 8);
+                const __m512i s_idx = _mm512_srli_epi32(v_lo, 12);
                 // Every REX.W=1 op has sz=3 (bit 6 = 1); every REX.W=0 op using v_rex_w has sz=2 (bit 6 = 0).
                 const __m512i v_rex_w = _mm512_ternarylogic_epi32(v_rex_base, _mm512_srli_epi32(v_lo, 3), _mm512_set1_epi32(8), 0xF8);
 
@@ -929,53 +928,34 @@ static void wf_encode_flush(WfEngine* eng)
                 const __m512i v_op0_sh8 = _mm512_slli_epi32(v_op0, 8);
                 const __m512i v_op1_sh16 = _mm512_slli_epi32(v_op1, 16);
 
-                const __m512i v_rex_sd = _mm512_ternarylogic_epi32(v_rex_w, v_shi_sh2, v_dhi, 0xFE);
-                const __m512i v_rex_ds = _mm512_ternarylogic_epi32(v_rex_w, v_dhi_sh2, v_shi, 0xFE);
-
-                // Every non-rare opcode with len >= 5 uses v_imm >> 8 (CTRL rel32 ops have km_zero_imm=1 -> v_imm=0!).
+                const __mmask16 km_mem = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8(WF_FMT_MEM_DS << 4));
+                const __mmask16 km_ext = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8(WF_FMT_0F_DS << 4));
+                const __mmask16 km_imm = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8(WF_FMT_IMM32 << 4));
+                const __mmask16 km_dup = _kor_mask16(_mm_movepi8_mask(flags_b16), km_mov0);
+                const __mmask16 biased = _mm_movepi8_mask(lwfmt_b16);
+                const __mmask16 reverse = km_mem | km_ext | biased;
+                const __m512i rm = _mm512_mask_blend_epi32(reverse, d_idx, s_idx);
+                const __m512i r = _mm512_maskz_mov_epi32((__mmask16)~km_imm | km_dup,
+                                                        _mm512_mask_blend_epi32(reverse | km_dup, s_idx, d_idx));
+                const __m512i rm_bits = _mm512_permutexvar_epi32(rm, rm_slots);
+                const __m512i reg_bits = _mm512_permutexvar_epi32(r, reg_slots);
+                const __m512i prefix = _mm512_mask_mov_epi32(v_rex_w, km_mov0, v_rex_base);
+                const __m512i rr = _mm512_ternarylogic_epi32(prefix, rm_bits, reg_bits, 0xfe);
+                const __m512i form = _mm512_ternarylogic_epi32(rr, v_op0_sh8, v_op1_sh16, 0xfe);
+                __m512i out_lo = _mm512_or_si512(form, v_imm_sh24);
                 __m512i out_hi = _mm512_srli_epi32(v_imm, 8);
+                const __m512i mod = _mm512_and_si512(form, _mm512_set1_epi32(0xffff00));
+                const __m512i head = _mm512_ternarylogic_epi32(_mm512_set1_epi32(0x0f00), rr, _mm512_set1_epi32(255), 0xf8);
+                out_lo = _mm512_mask_or_epi32(out_lo, km_ext, head, _mm512_slli_epi32(mod, 8));
+                out_hi = _mm512_mask_mov_epi32(out_hi, km_ext, v_imm);
 
-                // Format 0: RR_SD (len 3; wf_enc_op1[RR_SD] = 0xC0 -> zero v_c0_sh16!) + NOP/LABEL (len 0)
-                const __m512i modrm_sd_sh16 = _mm512_ternarylogic_epi32(v_op1_sh16, v_slo_sh19, v_dlo_sh16, 0xFE);
-                __m512i out_lo = _mm512_ternarylogic_epi32(v_rex_sd, v_op0_sh8, modrm_sd_sh16, 0xFE);
-
-                // Format 1: IMM32 + UNARY + IMUL_RI + compact MOV_RI32 0 -> XOR (masked-OR blend, zero vmovdqa32!)
-                {
-                    const __m512i v_rex_d = _mm512_or_si512(_mm512_mask_mov_epi32(v_rex_w, km_mov0, v_rex_base), v_dhi);
-                    const __mmask16 km_f1 = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8((char)(WF_FMT_IMM32 << 4)));
-                    const __m512i f1_a = _mm512_ternarylogic_epi32(v_rex_d, v_op0_sh8, v_op1_sh16, 0xFE);
-                    const __m512i f1_b = _mm512_or_si512(v_dlo_sh16, v_imm_sh24);
-                    out_lo = _mm512_mask_or_epi32(out_lo, km_f1, f1_a, f1_b);
-                    const __mmask16 km_dup_d = _kor_mask16(_mm_movepi8_mask(flags_b16), km_mov0);
-                    out_lo = _mm512_mask_or_epi32(out_lo, km_dup_d, out_lo, _mm512_or_si512(v_dhi_sh2, v_dlo_sh19));
-                }
-
-                // Format 2: MEM_DS (len 7->3/4 via narrowed v_op1_sh16) + MOVSXD_RR (len 3) -> masked-OR blend!
-                const __mmask16 km_f3 = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8((char)(WF_FMT_MEM_DS << 4)));
-                const __m512i modrm_ds_sh16 = _mm512_ternarylogic_epi32(v_op1_sh16, v_dlo_sh19, v_slo_sh16, 0xFE);
-                const __m512i f3_a = _mm512_ternarylogic_epi32(v_rex_ds, v_op0_sh8, modrm_ds_sh16, 0xFE);
-                out_lo = _mm512_mask_or_epi32(out_lo, km_f3, f3_a, v_imm_sh24);
-
-                // Format 3: Branch-free CTRL (RET, LEAVE_RET, JMP_REL32, CALL_REL32, JCC_REL32) -> fused v_aux via VPTERNLOGD!
-                const __mmask16 km_ctrl = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8((char)(WF_FMT_CTRL << 4)));
-                const __m512i f_ctrl_hi = _mm512_slli_epi32(
-                    _mm512_ternarylogic_epi32(v_op1, _mm512_srli_epi32(v_lo, 16), _mm512_set1_epi32(15), 0xF8), 8);
-                out_lo = _mm512_mask_or_epi32(out_lo, km_ctrl, v_op0, f_ctrl_hi);
-
-                // Format 4: Branch-free PUSH_R / POP_R (kept 2B so flushed-prologue patch_off = fn_start+8+2*ep_used_callee holds!)
-                const __mmask16 km_pp = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8((char)(WF_FMT_PUSHPOP << 4)));
-                const __m512i pp_a = _mm512_ternarylogic_epi32(v_rex_base, v_dhi, v_dlo_sh8, 0xFE);
-                out_lo = _mm512_mask_or_epi32(out_lo, km_pp, v_op0_sh8, pp_a);
-
-                // Format 5: Branch-free 0F_DS (LOAD_DISP8/16, IMUL_RR, MOVZX/MOVSX) -> eliminates #1 rare_bits branch mispredict!
-                const __mmask16 km_f4 = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8((char)(WF_FMT_0F_DS << 4)));
-                const __m512i f4_lo = _mm512_ternarylogic_epi32(
-                    _mm512_or_si512(v_rex_ds, _mm512_set1_epi32(0x0F << 8)),
-                    _mm512_slli_epi32(v_op0, 16),
-                    _mm512_slli_epi32(modrm_ds_sh16, 8),
-                    0xFE);
-                out_lo = _mm512_mask_mov_epi32(out_lo, km_f4, f4_lo);
-                out_hi = _mm512_mask_mov_epi32(out_hi, km_f4, v_imm);
+                const __mmask16 km_ctrl = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8(WF_FMT_CTRL << 4));
+                const __m512i ctrl = _mm512_ternarylogic_epi32(v_op1, _mm512_srli_epi32(v_lo, 16), _mm512_set1_epi32(15), 0xf8);
+                out_lo = _mm512_mask_or_epi32(out_lo, km_ctrl, v_op0, _mm512_slli_epi32(ctrl, 8));
+                const __mmask16 km_pp = _mm_cmpeq_epi8_mask(fmt_b16, _mm_set1_epi8(WF_FMT_PUSHPOP << 4));
+                const __m512i push = _mm512_setr_epi32(0x40, 0x140, 0x240, 0x340, 0x440, 0x540, 0x640, 0x740,
+                                                        0x41, 0x141, 0x241, 0x341, 0x441, 0x541, 0x641, 0x741);
+                out_lo = _mm512_mask_or_epi32(out_lo, km_pp, v_op0_sh8, _mm512_permutexvar_epi32(d_idx, push));
 
                 // Single-bit VPMOVMSKB guard for rare formats + single-vptestmb bare REX 0x40 omission off byte 0 of out_lo!
                 // keep_mask_b16 aligns bit 5 (NO_DROP_REX), bit 2 (STORE_DISP8 dst 4..7), and bit 6 (MOVZX8/SX8 src 4..7).
@@ -991,88 +971,77 @@ static void wf_encode_flush(WfEngine* eng)
                 const uint64_t km0 = (uint64_t)_mm_cvtsi128_si64(mask16);
                 const uint64_t km1 = (uint64_t)_mm_extract_epi64(mask16, 1);
 
-                if (BUSTER_UNLIKELY(rare_bits != 0u))
+                // The index byte and both copies of a SETcc destination are permutations
+                // of 16 register numbers. Materialize their byte positions in one lookup.
+                const __m128i op_b16 = _mm_and_si128(raw_b16, _mm_set1_epi8(0x3f));
+                const __mmask16 km_lea = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_LEA_SIB));
+                const __mmask16 km_setcc = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_SETCC));
+                const __m512i lea_table = _mm512_setr_epi32(
+                    (int)0x00448d48u, (int)0x08448d48u, (int)0x10448d48u, (int)0x18448d48u,
+                    (int)0x20448d48u, (int)0x28448d48u, (int)0x30448d48u, (int)0x38448d48u,
+                    (int)0x00448d4au, (int)0x08448d4au, (int)0x10448d4au, (int)0x18448d4au,
+                    (int)0x20448d4au, (int)0x28448d4au, (int)0x30448d4au, (int)0x38448d4au);
+                const __m512i set_table = _mm512_setr_epi32(
+                    (int)0xc0b60f40u, (int)0xc9b60f40u, (int)0xd2b60f40u, (int)0xdbb60f40u,
+                    (int)0xe4b60f40u, (int)0xedb60f40u, (int)0xf6b60f40u, (int)0xffb60f40u,
+                    (int)0xc0b60f45u, (int)0xc9b60f45u, (int)0xd2b60f45u, (int)0xdbb60f45u,
+                    (int)0xe4b60f45u, (int)0xedb60f45u, (int)0xf6b60f45u, (int)0xffb60f45u);
+                const __m512i index = _mm512_permutexvar_epi32(_mm512_srli_epi32(v_lo, 16), lea_table);
+                const __m512i base = _mm512_ternarylogic_epi32(reg_bits, rm_bits, _mm512_set1_epi32(1), 0xf8);
+                const __m512i scale = _mm512_and_si512(_mm512_slli_epi32(v_lo, 24), _mm512_set1_epi32((int)0xc0000000u));
+                const __m512i addressing = _mm512_ternarylogic_epi32(base, scale, _mm512_slli_epi32(_mm512_and_si512(rm_bits, _mm512_set1_epi32(0x70000)), 8), 0xfe);
+                out_lo = _mm512_mask_or_epi32(out_lo, km_lea, index, addressing);
+                out_hi = _mm512_mask_mov_epi32(out_hi, km_lea, _mm512_setzero_si512());
+                const __m512i cc = _mm512_and_si512(v_lo, _mm512_set1_epi32(15 << 16));
+                const __m512i dd = _mm512_permutexvar_epi32(_mm512_srli_epi32(v_lo, 8), set_table);
+                const __m512i setmod = _mm512_permutexvar_epi32(d_idx, _mm512_setr_epi32(
+                    0x00000000, 0x01000000, 0x02000000, 0x03000000, 0x04000000, 0x05000000, 0x06000000, 0x07000000,
+                    0x00000001, 0x01000001, 0x02000001, 0x03000001, 0x04000001, 0x05000001, 0x06000001, 0x07000001));
+                const __m512i cc_rex = _mm512_or_si512(cc, setmod);
+                out_lo = _mm512_mask_or_epi32(out_lo, km_setcc, cc_rex, _mm512_set1_epi32((int)0xc0900f40u));
+                out_hi = _mm512_mask_mov_epi32(out_hi, km_setcc, dd);
+                const __mmask16 km_rare = (__mmask16)rare_bits & ~(km_lea | km_setcc);
+                if (BUSTER_UNLIKELY(km_rare != 0u))
                 {
-                    const __m128i op_b16 = _mm_and_si128(_mm512_cvtepi32_epi8(v_lo), _mm_set1_epi8(0x3f));
-                    const __m512i v_slo = _mm512_srli_epi32(v_slo_sh16, 16);
+                    const __m512i v_slo = _mm512_and_si512(s_idx, _mm512_set1_epi32(7));
+                    const __m512i v_shi = _mm512_and_si512(rm_bits, _mm512_set1_epi32(1));
                     const __m512i v_aux = _mm512_and_si512(_mm512_srli_epi32(v_lo, 16), _mm512_set1_epi32(15));
-                    const __mmask16 km_lea = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_LEA_SIB));
+                    const __mmask16 km_s16 = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_STORE_DISP16));
+                    out_lo = _mm512_mask_or_epi32(out_lo, km_s16, _mm512_slli_epi32(form, 8), _mm512_set1_epi32(0x66));
+                    out_hi = _mm512_mask_mov_epi32(out_hi, km_s16, v_imm);
+
+                    const __mmask16 km_ami8 = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_ADD_MI8));
+                    const __m512i a_rex = _mm512_or_si512(v_rex_w, v_shi);
+                    const __m512i a_mrm = _mm512_or_si512(_mm512_set1_epi32(0x80), v_slo);
+                    const __m512i a_imm8 = _mm512_and_si512(
+                        _mm512_sub_epi32(_mm512_xor_si512(v_aux, _mm512_set1_epi32(8)), _mm512_set1_epi32(8)),
+                        _mm512_set1_epi32(0xff));
+                    const __m512i a_lo = _mm512_ternarylogic_epi32(
+                        _mm512_or_si512(a_rex, _mm512_set1_epi32(0x83 << 8)),
+                        _mm512_slli_epi32(a_mrm, 16), v_imm_sh24, 0xFE);
+                    const __m512i a_hi = _mm512_or_si512(out_hi, _mm512_slli_epi32(a_imm8, 24));
+                    out_lo = _mm512_mask_mov_epi32(out_lo, km_ami8, a_lo);
+                    out_hi = _mm512_mask_mov_epi32(out_hi, km_ami8, a_hi);
+
+                    const __mmask16 km_div = km_rare & ~(km_s16 | km_ami8);
+                    if (BUSTER_UNLIKELY(km_div != 0))
                     {
-                        const __m512i v_sz_sh6 = _mm512_and_si512(v_lo, _mm512_set1_epi32(0xc0));
-                        const __m512i v_ilo = _mm512_and_si512(v_aux, _mm512_set1_epi32(7));
-                        const __m512i v_ihi = _mm512_srli_epi32(v_aux, 3);
-                        const __m512i l_rex = _mm512_or_si512(
-                            _mm512_set1_epi32(0x48),
-                            _mm512_ternarylogic_epi32(v_dhi_sh2, _mm512_slli_epi32(v_ihi, 1), v_shi, 0xFE));
-                        const __m512i l_mrm_sh16 = _mm512_or_si512(_mm512_set1_epi32(0x44 << 16), v_dlo_sh19);
-                        const __m512i l_sib = _mm512_ternarylogic_epi32(v_sz_sh6, _mm512_slli_epi32(v_ilo, 3), v_slo, 0xFE);
-                        const __m512i l_lo = _mm512_ternarylogic_epi32(
-                            _mm512_or_si512(l_rex, _mm512_set1_epi32(0x8D << 8)), l_mrm_sh16, _mm512_slli_epi32(l_sib, 24), 0xFE);
-                        out_lo = _mm512_mask_mov_epi32(out_lo, km_lea, l_lo);
-                        out_hi = _mm512_mask_mov_epi32(out_hi, km_lea, _mm512_setzero_si512());
-                    }
+                        const __mmask16 km_idiv = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_CDQ_IDIV));
+                        const __m512i d_lo = _mm512_or_si512(
+                            v_rex_w,
+                            _mm512_or_si512(_mm512_set1_epi32(0x99 << 8),
+                                            _mm512_or_si512(_mm512_slli_epi32(_mm512_or_si512(v_rex_w, v_shi), 16), _mm512_set1_epi32((int)(0xF7u << 24)))));
+                        const __m512i d_hi = _mm512_or_si512(_mm512_set1_epi32(0xF8), v_slo);
+                        out_lo = _mm512_mask_mov_epi32(out_lo, km_idiv, d_lo);
+                        out_hi = _mm512_mask_mov_epi32(out_hi, km_idiv, d_hi);
 
-                    const __mmask16 km_rare = (__mmask16)rare_bits & ~km_lea;
-                    if (BUSTER_UNLIKELY(km_rare != 0))
-                    {
-                        const __mmask16 km_s16 = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_STORE_DISP16));
-                        const __m512i f5_lo = _mm512_ternarylogic_epi32(
-                            _mm512_set1_epi32(0x66 | (0x89 << 16)),
-                            _mm512_slli_epi32(v_rex_ds, 8),
-                            _mm512_slli_epi32(modrm_ds_sh16, 8),
-                            0xFE);
-                        out_lo = _mm512_mask_mov_epi32(out_lo, km_s16, f5_lo);
-                        out_hi = _mm512_mask_mov_epi32(out_hi, km_s16, v_imm);
-
-                        const __mmask16 km_ami8 = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_ADD_MI8));
-                        const __m512i a_rex = _mm512_or_si512(v_rex_w, v_shi);
-                        const __m512i a_mrm = _mm512_or_si512(_mm512_set1_epi32(0x80), v_slo);
-                        const __m512i a_imm8 = _mm512_and_si512(
-                            _mm512_sub_epi32(_mm512_xor_si512(v_aux, _mm512_set1_epi32(8)), _mm512_set1_epi32(8)),
-                            _mm512_set1_epi32(0xff));
-                        const __m512i a_lo = _mm512_ternarylogic_epi32(
-                            _mm512_or_si512(a_rex, _mm512_set1_epi32(0x83 << 8)),
-                            _mm512_slli_epi32(a_mrm, 16), v_imm_sh24, 0xFE);
-                        const __m512i a_hi = _mm512_or_si512(out_hi, _mm512_slli_epi32(a_imm8, 24));
-                        out_lo = _mm512_mask_mov_epi32(out_lo, km_ami8, a_lo);
-                        out_hi = _mm512_mask_mov_epi32(out_hi, km_ami8, a_hi);
-
-                        const __mmask16 km_setcc = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_SETCC));
-                        const __m512i v_dlo = _mm512_srli_epi32(v_dlo_sh8, 8);
-                        const __m512i v_0f = _mm512_set1_epi32(0x0F << 8);
-                        const __m512i s_lo = _mm512_ternarylogic_epi32(
-                            _mm512_ternarylogic_epi32(v_rex_base, v_dhi, v_0f, 0xFE),
-                            _mm512_slli_epi32(_mm512_or_si512(_mm512_set1_epi32(0x90), v_aux), 16),
-                            _mm512_slli_epi32(_mm512_or_si512(_mm512_set1_epi32(0xC0), v_dlo), 24),
-                            0xFE);
-                        const __m512i rex_dd = _mm512_ternarylogic_epi32(v_rex_base, v_dhi_sh2, v_dhi, 0xFE);
-                        const __m512i mrm_dd_sh24 = _mm512_slli_epi32(_mm512_ternarylogic_epi32(_mm512_set1_epi32(0xC0 << 16), v_dlo_sh19, v_dlo_sh16, 0xFE), 8);
-                        const __m512i s_hi = _mm512_or_si512(
-                            _mm512_or_si512(rex_dd, _mm512_set1_epi32((0x0F << 8) | (0xB6 << 16))),
-                            mrm_dd_sh24);
-                        out_lo = _mm512_mask_mov_epi32(out_lo, km_setcc, s_lo);
-                        out_hi = _mm512_mask_mov_epi32(out_hi, km_setcc, s_hi);
-
-                        const __mmask16 km_div = km_rare & ~(km_s16 | km_ami8 | km_setcc);
-                        if (BUSTER_UNLIKELY(km_div != 0))
-                        {
-                            const __mmask16 km_idiv = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_CDQ_IDIV));
-                            const __m512i d_lo = _mm512_or_si512(
-                                v_rex_w,
-                                _mm512_or_si512(_mm512_set1_epi32(0x99 << 8),
-                                                _mm512_or_si512(_mm512_slli_epi32(_mm512_or_si512(v_rex_w, v_shi), 16), _mm512_set1_epi32((int)(0xF7u << 24)))));
-                            const __m512i d_hi = _mm512_or_si512(_mm512_set1_epi32(0xF8), v_slo);
-                            out_lo = _mm512_mask_mov_epi32(out_lo, km_idiv, d_lo);
-                            out_hi = _mm512_mask_mov_epi32(out_hi, km_idiv, d_hi);
-
-                            const __mmask16 km_udiv = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_XOR_DIV));
-                            const __m512i u_lo = _mm512_or_si512(
-                                _mm512_set1_epi32(0xD231),
-                                _mm512_or_si512(_mm512_slli_epi32(_mm512_or_si512(v_rex_w, v_shi), 16), _mm512_set1_epi32((int)(0xF7u << 24))));
-                            const __m512i u_hi = _mm512_or_si512(_mm512_set1_epi32(0xF0), v_slo);
-                            out_lo = _mm512_mask_mov_epi32(out_lo, km_udiv, u_lo);
-                            out_hi = _mm512_mask_mov_epi32(out_hi, km_udiv, u_hi);
-                        }
+                        const __mmask16 km_udiv = _mm_cmpeq_epi8_mask(op_b16, _mm_set1_epi8(WF_MOP_XOR_DIV));
+                        const __m512i u_lo = _mm512_or_si512(
+                            _mm512_set1_epi32(0xD231),
+                            _mm512_or_si512(_mm512_slli_epi32(_mm512_or_si512(v_rex_w, v_shi), 16), _mm512_set1_epi32((int)(0xF7u << 24))));
+                        const __m512i u_hi = _mm512_or_si512(_mm512_set1_epi32(0xF0), v_slo);
+                        out_lo = _mm512_mask_mov_epi32(out_lo, km_udiv, u_lo);
+                        out_hi = _mm512_mask_mov_epi32(out_hi, km_udiv, u_hi);
                     }
                 }
 
@@ -1100,7 +1069,7 @@ static void wf_encode_flush(WfEngine* eng)
                 _mm512_storeu_si512((void*)dst, p0);
                 _mm512_storeu_si512((void*)(dst + n0), p1);
 
-                // 100% branch-free AVX-512 side-record recording (labels, branch patches, relocs) via 4-step XMM byte prefix sum!
+                // Calculate all byte positions once for labels, branch patches and relocations.
                 const __m128i ps1 = _mm_add_epi8(len_b16, _mm_slli_si128(len_b16, 1));
                 const __m128i ps2 = _mm_add_epi8(ps1, _mm_slli_si128(ps1, 2));
                 const __m128i ps3 = _mm_add_epi8(ps2, _mm_slli_si128(ps2, 4));
@@ -1108,35 +1077,35 @@ static void wf_encode_flush(WfEngine* eng)
                 const __m128i exc_b16 = _mm_slli_si128(inc_b16, 1);
                 const __m512i v_off = _mm512_add_epi32(_mm512_set1_epi32((int)text_pos), _mm512_cvtepu8_epi32(exc_b16));
 
-                // 1. Labels: branch-free 0..4-label VPCOMPRESSD + dummy trash slot at label_off[label_off_cap]!
+                // 1. Label offsets, four without a branch: a lane without a label writes the slot behind the last one.
                 const __mmask16 km_lbl_raw = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_LABEL << 20));
                 const __mmask16 km_lbl = _mm512_mask_cmplt_epu32_mask(km_lbl_raw, v_imm_raw, v_dummy_lbl);
                 if (BUSTER_UNLIKELY(km_lbl != km_lbl_raw))
                 {
                     wf_fail_cold(eng, "label capacity exceeded");
                 }
-                const __m512i c_lid = _mm512_mask_compress_epi32(v_dummy_lbl, km_lbl, v_imm_raw);
-                const __m512i c_loff = _mm512_maskz_compress_epi32(km_lbl, v_off);
-                const __m128i lid_x = _mm512_castsi512_si128(c_lid);
-                const __m128i loff_x = _mm512_castsi512_si128(c_loff);
-                const uint64_t lid01 = (uint64_t)_mm_cvtsi128_si64(lid_x);
-                const uint64_t loff01 = (uint64_t)_mm_cvtsi128_si64(loff_x);
-                const uint64_t lid23 = (uint64_t)_mm_extract_epi64(lid_x, 1);
-                const uint64_t loff23 = (uint64_t)_mm_extract_epi64(loff_x, 1);
+                const __m512i lids = _mm512_mask_compress_epi32(v_dummy_lbl, km_lbl, v_imm_raw);
+                const __m512i loffs = _mm512_maskz_compress_epi32(km_lbl, v_off);
+                const __m128i lid4 = _mm512_castsi512_si128(lids);
+                const __m128i loff4 = _mm512_castsi512_si128(loffs);
+                const uint64_t lid01 = (uint64_t)_mm_cvtsi128_si64(lid4);
+                const uint64_t lid23 = (uint64_t)_mm_extract_epi64(lid4, 1);
+                const uint64_t loff01 = (uint64_t)_mm_cvtsi128_si64(loff4);
+                const uint64_t loff23 = (uint64_t)_mm_extract_epi64(loff4, 1);
                 label_off[(uint32_t)lid01] = (uint32_t)loff01;
-                label_off[(uint32_t)(lid01 >> 32)] = (uint32_t)(loff01 >> 32);
+                label_off[lid01 >> 32] = (uint32_t)(loff01 >> 32);
                 label_off[(uint32_t)lid23] = (uint32_t)loff23;
-                label_off[(uint32_t)(lid23 >> 32)] = (uint32_t)(loff23 >> 32);
+                label_off[lid23 >> 32] = (uint32_t)(loff23 >> 32);
                 const uint32_t n_lbl = (uint32_t)__builtin_popcount((uint32_t)km_lbl);
                 if (BUSTER_UNLIKELY(n_lbl > 4u))
                 {
-                    uint32_t lids[16] __attribute__((aligned(64)));
-                    uint32_t loffs[16] __attribute__((aligned(64)));
-                    _mm512_store_si512((void*)lids, c_lid);
-                    _mm512_store_si512((void*)loffs, c_loff);
+                    uint32_t ids[16];
+                    uint32_t offs[16];
+                    _mm512_storeu_si512((void*)ids, lids);
+                    _mm512_storeu_si512((void*)offs, loffs);
                     for (uint32_t li = 4u; li < n_lbl; li += 1u)
                     {
-                        label_off[lids[li]] = loffs[li];
+                        label_off[ids[li]] = offs[li];
                     }
                 }
 
@@ -1165,47 +1134,39 @@ static void wf_encode_flush(WfEngine* eng)
                     }
                 }
 
-                // 3. Relocs: branch-free 0/1 reloc fast path using inc_b16 - 4 (tracks variable lengths across REX drop!).
-                uint32_t sp_rel = (uint32_t)_mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_RELOC << 20));
+                // 3. Transpose the active relocation lanes into records in source order.
+                // Both the original and the grown allocation have 16 spare records.
                 {
-                    const uint32_t lane0 = (uint32_t)__builtin_ctz(sp_rel | (1u << 16)) & 15u;
-                    const uint64_t mop0 = eng->mops[b + lane0];
-                    const uint32_t lo0 = (uint32_t)mop0;
-                    const uint32_t imm0 = (uint32_t)(mop0 >> 32);
-                    const uint32_t op0 = lo0 & 0x3fu;
-                    const uint32_t end0 = text_pos + (uint32_t)(uint8_t)_mm_cvtsi128_si32(_mm_shuffle_epi8(inc_b16, _mm_cvtsi32_si128((int)lane0)));
-                    const bool c0 = (op0 == WF_MOP_CALL_REL32);
-                    const bool r0 = (op0 == WF_MOP_LEA_RIP && ((lo0 >> 16) & 15u) != 0u);
-                    relocs[rc] = (WfObjReloc){
-                        .offset = end0 - 4u,
-                        .sym_idx = r0 ? (UINT32_C(0x80000000) | BUSTER_WF_SH_RODATA) : imm0,
-                        .addend = r0 ? ((int32_t)imm0 - 4) : -4,
-                        .type = c0 ? R_X86_64_PLT32 : R_X86_64_PC32,
-                    };
-                    rc += (uint32_t)(sp_rel != 0u);
-                    uint32_t sp1 = sp_rel & (sp_rel - 1u);
-                    if (BUSTER_UNLIKELY(sp1 != 0u))
+                    _Static_assert(sizeof(WfObjReloc) == 16u, "four words per relocation");
+                    const __mmask16 rel = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_RELOC << 20));
+                    const uint32_t count = (uint32_t)__builtin_popcount((uint32_t)rel);
+                    const __m512i off = _mm512_maskz_compress_epi32(rel, v_br_off);
+                    const __m512i info = _mm512_maskz_compress_epi32(rel, v_lo);
+                    const __m512i data = _mm512_maskz_compress_epi32(rel, v_imm_raw);
+                    const __m512i op = _mm512_and_si512(info, _mm512_set1_epi32(63));
+                    const __mmask16 call = _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(WF_MOP_CALL_REL32));
+                    const __mmask16 aux = _mm512_test_epi32_mask(info, _mm512_set1_epi32(15 << 16));
+                    const __mmask16 ro = _mm512_mask_cmpeq_epi32_mask(aux, op, _mm512_set1_epi32(WF_MOP_LEA_RIP));
+                    const __m512i sym = _mm512_mask_set1_epi32(data, ro, (int)(UINT32_C(0x80000000) | BUSTER_WF_SH_RODATA));
+                    const __m512i add = _mm512_sub_epi32(_mm512_maskz_mov_epi32(ro, data), _mm512_set1_epi32(4));
+                    const __m512i type = _mm512_mask_set1_epi32(_mm512_set1_epi32(R_X86_64_PC32), call, R_X86_64_PLT32);
+                    const __m512i index0 = _mm512_setr_epi64(0, 8, 1, 9, 2, 10, 3, 11);
+                    const __m512i index1 = _mm512_setr_epi64(4, 12, 5, 13, 6, 14, 7, 15);
+                    const __m512i a = _mm512_permutex2var_epi32(off, v_ilo, sym);
+                    const __m512i b0 = _mm512_permutex2var_epi32(add, v_ilo, type);
+                    _mm512_storeu_si512(relocs + rc, _mm512_permutex2var_epi64(a, index0, b0));
+                    if (BUSTER_UNLIKELY(count > 4u))
                     {
-                        while (sp1 != 0u)
+                        _mm512_storeu_si512(relocs + rc + 4u, _mm512_permutex2var_epi64(a, index1, b0));
+                        if (BUSTER_UNLIKELY(count > 8u))
                         {
-                            const uint32_t l2 = (uint32_t)__builtin_ctz(sp1);
-                            sp1 &= sp1 - 1u;
-                            const uint64_t mop2 = eng->mops[b + l2];
-                            const uint32_t lo2 = (uint32_t)mop2;
-                            const uint32_t imm2 = (uint32_t)(mop2 >> 32);
-                            const uint32_t op2 = lo2 & 0x3fu;
-                            const uint32_t end2 = text_pos + (uint32_t)(uint8_t)_mm_cvtsi128_si32(_mm_shuffle_epi8(inc_b16, _mm_cvtsi32_si128((int)l2)));
-                            const bool c2 = (op2 == WF_MOP_CALL_REL32);
-                            const bool r2 = (op2 == WF_MOP_LEA_RIP && ((lo2 >> 16) & 15u) != 0u);
-                            relocs[rc] = (WfObjReloc){
-                                .offset = end2 - 4u,
-                                .sym_idx = r2 ? (UINT32_C(0x80000000) | BUSTER_WF_SH_RODATA) : imm2,
-                                .addend = r2 ? ((int32_t)imm2 - 4) : -4,
-                                .type = c2 ? R_X86_64_PLT32 : R_X86_64_PC32,
-                            };
-                            rc += 1u;
+                            const __m512i c = _mm512_permutex2var_epi32(off, v_ihi, sym);
+                            const __m512i d = _mm512_permutex2var_epi32(add, v_ihi, type);
+                            _mm512_storeu_si512(relocs + rc + 8u, _mm512_permutex2var_epi64(c, index0, d));
+                            _mm512_storeu_si512(relocs + rc + 12u, _mm512_permutex2var_epi64(c, index1, d));
                         }
                     }
+                    rc += count;
                     if (BUSTER_UNLIKELY(rc >= reloc_cap))
                     {
                         eng->reloc_count = rc;
