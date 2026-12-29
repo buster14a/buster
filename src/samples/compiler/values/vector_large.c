@@ -38,6 +38,9 @@
         return out;                                                                        \
     }
 
+// The highest count of a shift, which is undefined from the lane's width on.
+#define VL_TOP(type) ((type)(8 * sizeof(type) - 1))
+
 #define VL_INTEGER(name, type, bytes)                                                                     \
     VL_COMMON(name, type, bytes)                                                                          \
     unsigned char* name##_integer(const name* x, const name* y, const name* z, int s, unsigned char* out) \
@@ -49,10 +52,10 @@
         VL_STORE(a | b);                                                                                  \
         VL_STORE(a ^ b);                                                                                  \
         VL_STORE(~a);                                                                                     \
-        VL_STORE((a & 15) << n);                                                                          \
-        VL_STORE(a >> n);                                                                                 \
-        VL_STORE((a & 15) << s);                                                                          \
-        VL_STORE(a >> s);                                                                                 \
+        VL_STORE((a & 15) << (n & VL_TOP(type)));                                                         \
+        VL_STORE(a >> (n & VL_TOP(type)));                                                                \
+        VL_STORE((a & 15) << (s & (int)VL_TOP(type)));                                                    \
+        VL_STORE(a >> (s & (int)VL_TOP(type)));                                                           \
         VL_STORE(a >> 1);                                                                                 \
         a /= n;                                                                                           \
         a |= b;                                                                                           \
