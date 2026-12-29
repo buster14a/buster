@@ -931,7 +931,7 @@ src/buster/compiler/lower.c	def:wf_decl_type_specifier_cold	walk=head
 src/buster/compiler/lower.c	def:wf_defer_static_inline_store_cold	mem=bridge walk=bridge decl=head
 src/buster/compiler/lower.c	def:wf_direct_call_body	walk=bridge low=head
 src/buster/compiler/lower.c	def:wf_discard_cold	low=head
-src/buster/compiler/lower.c	def:wf_em_store_if	low=head
+src/buster/compiler/lower.c	def:wf_em_store_if	decl=head
 src/buster/compiler/lower.c	def:wf_emit_assign_agg_cold	walk=head
 src/buster/compiler/lower.c	def:wf_emit_assign_fp_cold	low=head
 src/buster/compiler/lower.c	def:wf_emit_assign_op	walk=bridge low=head
@@ -1254,7 +1254,7 @@ src/buster/compiler/lower_items.c	struct:WfItems	decl=head
 src/buster/compiler/lower_items.c	typedef:WfItems	decl=head
 src/buster/compiler/lower_jumps.c	def:wf_jump_name_cold	walk=head
 src/buster/compiler/lower_walk_body.c	def:wf_is_simple_assignment	walk=head
-src/buster/compiler/lower_walk_body.c	def:wf_sink_walk_body	lay=head
+src/buster/compiler/lower_walk_body.c	def:wf_sink_walk_body	walk=bridge lay=head
 src/buster/compiler/lower_walk_body.c	pp:#endif@def:wf_is_simple_assignment	walk=head
 src/buster/compiler/lower_walk_body.c	pp:#if !BUSTER_WF_WALK_IR@def:wf_is_simple_assignment	walk=head
 src/buster/compiler/lower_walk_expr.c	def:wf_sink_walk_expr	walk=bridge lay=head
