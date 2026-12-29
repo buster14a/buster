@@ -2593,10 +2593,10 @@ static bool wf_test_decl_phrase_parity(void)
         "inline int h9(int); int h9(int a) { return a + h3(\"a\", 1); } int h10(int); inline int h10(int a) { return a; } static void h11(void) {}\n"
         "double h12(double a, float b) { return a + b; } int h13(char a, short b, int c, long d, int e, int f, int g, int h) { return a + h; }\n"
         "const tb* h14(const tb* a, ta** b) { return a; } int h15(int a[3], int b(int)) { return b(a[0]); } int h16() { return 0; }\n"
-        "struct r1 { int a; char* b; }; struct r2; struct r2 { struct r1 a; ta* b; struct r2* c; }; union r3 { int a; float b; };\n"
-        "typedef struct r4 r4; struct r4 { r4* a; int b[3]; }; typedef struct { int a; } r5; typedef struct r6 { r5 a; const tb* b; } r6;\n"
-        "typedef union r7 { long a; double b; } r7; struct r8 { unsigned a : 3; int : 0; int b; }; struct r9 { struct { int a; }; int b, *c; } o10;\n"
-        "struct r1 h17(struct r1 a, r7 b) { a.a += (int)b.a; return a; } r5 h18(r5* a) { return *a; } int h19(r6* a) { return a->a.a + o10.a; }\n";
+        "struct rec1 { int a; char* b; }; struct rec2; struct rec2 { struct rec1 a; ta* b; struct rec2* c; }; union rec3 { int a; float b; };\n"
+        "typedef struct rec4 rec4; struct rec4 { rec4* a; int b[3]; }; typedef struct { int a; } rec5; typedef struct rec6 { rec5 a; const tb* b; } rec6;\n"
+        "typedef union rec7 { long a; double b; } rec7; struct rec8 { unsigned a : 3; int : 0; int b; }; struct rec9 { struct { int a; }; int b, *c; } o10;\n"
+        "struct rec1 h17(struct rec1 a, rec7 b) { a.a += (int)b.a; return a; } rec5 h18(rec5* a) { return *a; } int h19(rec6* a) { return a->a.a + o10.a; }\n";
     static const uint32_t targets[] = { 0u, 16u, 37u, 80u };
     static WfTestNames ordinary;
     static WfTestNames by_phrase;
