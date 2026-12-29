@@ -6246,7 +6246,11 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->cond_ran_mask = eng->cond_ran_mask;
     out->pragma_pack = eng->pragma_pack;
     out->pragma_pack_sp = eng->pragma_pack_sp;
-    memcpy(out->pragma_pack_stk, eng->pragma_pack_stk, sizeof(out->pragma_pack_stk));
+    if (eng->pragma_pack_sp != 0u)
+    {
+        memcpy(out->pragma_pack_stk, eng->pragma_pack_stk, eng->pragma_pack_sp);
+        memcpy(out->pragma_pack_lbl, eng->pragma_pack_lbl, (size_t)eng->pragma_pack_sp * sizeof(uint32_t));
+    }
     out->pragma_visibility = eng->pragma_visibility;
     out->pragma_visibility_sp = eng->pragma_visibility_sp;
     memcpy(out->pragma_visibility_stk, eng->pragma_visibility_stk, sizeof(out->pragma_visibility_stk));
@@ -6336,6 +6340,7 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     if (sc->pragma_pack_sp != 0u)
     {
         memcpy(eng->pragma_pack_stk, sc->pragma_pack_stk, sizeof(eng->pragma_pack_stk));
+        memcpy(eng->pragma_pack_lbl, sc->pragma_pack_lbl, sizeof(eng->pragma_pack_lbl));
     }
     eng->pragma_visibility = sc->pragma_visibility;
     eng->pragma_visibility_sp = sc->pragma_visibility_sp;
@@ -7791,6 +7796,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     if (hwm->pragma_pack_sp != 0u)
     {
         memcpy(eng->pragma_pack_stk, hwm->pragma_pack_stk, sizeof(eng->pragma_pack_stk));
+        memcpy(eng->pragma_pack_lbl, hwm->pragma_pack_lbl, sizeof(eng->pragma_pack_lbl));
     }
     eng->pragma_visibility = hwm->pragma_visibility;
     eng->pragma_visibility_sp = hwm->pragma_visibility_sp;

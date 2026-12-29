@@ -2395,6 +2395,18 @@ static const WfFxBatch wf_fx_batches[] = {
         .unit_count = 6u,
         .units = { "d1.c", "d2.c", "d3.c", "d4.c", "d5.c", "d6.c" },
     },
+    // Labelled `#pragma pack` frames captured in preambles and popped across include boundaries (#6809): restores both
+    // saved alignments and labels through full and sticky preamble resets, and never replays an unguarded pop header as a no-op.
+    {
+        .name = "pack",
+        .no_pool = true,
+        .reverse = true,
+        .both_drivers = true,
+        .restores = true,
+        .object_text = "pack right",
+        .unit_count = 6u,
+        .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c" },
+    },
 };
 
 // Trivial partial-prefix admission filter (#5216): a tiny Lua-like 1-header prefix (<=15 macros, 0 binds, 0 structs) followed by

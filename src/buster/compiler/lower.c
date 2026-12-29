@@ -5119,8 +5119,6 @@ static inline __attribute__((always_inline)) void wf_note_decl_link(WfEngine* en
 
 static inline void wf_apply_pragma_pack(WfEngine* eng, uint32_t code)
 {
-    const uint32_t op = code >> 16;
-    const uint32_t val = code & 0xffffu;
     if (BUSTER_UNLIKELY((code & BUSTER_WF_PRAGMA_VIS_BIT) != 0u))
     {
         wf_apply_pragma_visibility_cold(eng, code);
@@ -5135,39 +5133,60 @@ static inline void wf_apply_pragma_pack(WfEngine* eng, uint32_t code)
         wf_opt_apply_pragma_stdc_cold(eng, code);
     }
 #endif
-    else if (op == 1u)
-    {
-        if (BUSTER_LIKELY(eng->pragma_pack_sp < 16u))
-        {
-            eng->pragma_pack_stk[eng->pragma_pack_sp++] = eng->pragma_pack;
-        }
-        else
-        {
-            wf_fail_cold(eng, "pragma pack stack overflow");
-        }
-        if (val != 0xffffu)
-        {
-            eng->pragma_pack = (uint8_t)val;
-        }
-    }
-    else if (op == 2u)
-    {
-        if (eng->pragma_pack_sp > 0u)
-        {
-            eng->pragma_pack = eng->pragma_pack_stk[--eng->pragma_pack_sp];
-        }
-        else
-        {
-            eng->pragma_pack = 0u;
-        }
-        if (val != 0xffffu && val != 0u)
-        {
-            eng->pragma_pack = (uint8_t)val;
-        }
-    }
     else
     {
-        eng->pragma_pack = (uint8_t)val;
+        const uint32_t op = (code >> BUSTER_WF_PRAGMA_PACK_OP_SHIFT) & BUSTER_WF_PRAGMA_PACK_OP_MASK;
+        const uint32_t lbl = (code >> BUSTER_WF_PRAGMA_PACK_LBL_SHIFT) & BUSTER_WF_PRAGMA_PACK_LBL_MASK;
+        const uint32_t val = code & BUSTER_WF_PRAGMA_PACK_VAL_MASK;
+        if (op == BUSTER_WF_PRAGMA_PACK_PUSH)
+        {
+            if (BUSTER_LIKELY(eng->pragma_pack_sp < 16u))
+            {
+                const uint32_t slot = eng->pragma_pack_sp++;
+                eng->pragma_pack_stk[slot] = eng->pragma_pack;
+                eng->pragma_pack_lbl[slot] = lbl;
+            }
+            else
+            {
+                wf_fail_cold(eng, "pragma pack stack overflow");
+            }
+            if (val != BUSTER_WF_PRAGMA_PACK_NO_VAL)
+            {
+                eng->pragma_pack = (uint8_t)val;
+            }
+        }
+        else if (op == BUSTER_WF_PRAGMA_PACK_POP)
+        {
+            const uint32_t sp = eng->pragma_pack_sp;
+            if (sp != 0u)
+            {
+                if (lbl != 0u)
+                {
+                    const __mmask16 live = (__mmask16)((1u << sp) - 1u);
+                    const __m512i cur = _mm512_maskz_loadu_epi32(live, eng->pragma_pack_lbl);
+                    const __mmask16 hit = _mm512_mask_cmpeq_epi32_mask(live, cur, _mm512_set1_epi32((int)lbl));
+                    if (hit != 0u)
+                    {
+                        const uint32_t top = 31u - (uint32_t)__builtin_clz((uint32_t)hit);
+                        eng->pragma_pack_sp = (uint8_t)top;
+                        eng->pragma_pack = eng->pragma_pack_stk[top];
+                    }
+                }
+                else
+                {
+                    eng->pragma_pack_sp = (uint8_t)(sp - 1u);
+                    eng->pragma_pack = eng->pragma_pack_stk[sp - 1u];
+                }
+            }
+            if (val != BUSTER_WF_PRAGMA_PACK_NO_VAL)
+            {
+                eng->pragma_pack = (uint8_t)val;
+            }
+        }
+        else
+        {
+            eng->pragma_pack = (uint8_t)val;
+        }
     }
 }
 
