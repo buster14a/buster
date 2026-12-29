@@ -321,26 +321,33 @@ typedef enum ExecutableSection
     EXECUTABLE_SECTION_RELR_DYN,
     EXECUTABLE_SECTION_RELA_IPLT,
     EXECUTABLE_SECTION_RODATA,
+    EXECUTABLE_SECTION_RODATA_NAMED,
     EXECUTABLE_SECTION_EH_FRAME_HDR,
     EXECUTABLE_SECTION_EH_FRAME,
     EXECUTABLE_SECTION_BEFORE_TEXT,
     EXECUTABLE_SECTION_TEXT,
+    EXECUTABLE_SECTION_TEXT_NAMED,
     EXECUTABLE_SECTION_AFTER_TEXT,
     EXECUTABLE_SECTION_INIT,
     EXECUTABLE_SECTION_FINI,
     EXECUTABLE_SECTION_PLT_GOT,
     EXECUTABLE_SECTION_TDATA,
+    EXECUTABLE_SECTION_TDATA_NAMED,
     EXECUTABLE_SECTION_TBSS,
+    EXECUTABLE_SECTION_TBSS_NAMED,
     EXECUTABLE_SECTION_PREINIT_ARRAY,
     EXECUTABLE_SECTION_INIT_ARRAY,
     EXECUTABLE_SECTION_FINI_ARRAY,
     EXECUTABLE_SECTION_DATA_RELRO,
+    EXECUTABLE_SECTION_DATA_RELRO_NAMED,
     EXECUTABLE_SECTION_DYNAMIC,
     EXECUTABLE_SECTION_GOT,
     EXECUTABLE_SECTION_BEFORE_DATA,
     EXECUTABLE_SECTION_DATA,
+    EXECUTABLE_SECTION_DATA_NAMED,
     EXECUTABLE_SECTION_AFTER_DATA,
     EXECUTABLE_SECTION_BSS,
+    EXECUTABLE_SECTION_BSS_NAMED,
     EXECUTABLE_SECTION_AFTER_BSS,
     EXECUTABLE_SECTION_DEBUG_INFO,
     EXECUTABLE_SECTION_DEBUG_ABBREV,
@@ -2155,27 +2162,34 @@ static const char* const executable_section_names[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_RELR_DYN] = ".relr.dyn",
     [EXECUTABLE_SECTION_RELA_IPLT] = ".rela.iplt",
     [EXECUTABLE_SECTION_RODATA] = ".rodata",
+    [EXECUTABLE_SECTION_RODATA_NAMED] = "",
     [EXECUTABLE_SECTION_EH_FRAME_HDR] = ".eh_frame_hdr",
     [EXECUTABLE_SECTION_EH_FRAME] = ".eh_frame",
-    // Placeholders: no header names an insertion point, whose runs have their own (executable_section_is_point).
+    // Placeholders: no header names an insertion point or a named-run container, whose runs have their own.
     [EXECUTABLE_SECTION_BEFORE_TEXT] = "",
     [EXECUTABLE_SECTION_TEXT] = ".text",
+    [EXECUTABLE_SECTION_TEXT_NAMED] = "",
     [EXECUTABLE_SECTION_AFTER_TEXT] = "",
     [EXECUTABLE_SECTION_INIT] = ".init",
     [EXECUTABLE_SECTION_FINI] = ".fini",
     [EXECUTABLE_SECTION_PLT_GOT] = ".plt.got",
     [EXECUTABLE_SECTION_TDATA] = ".tdata",
+    [EXECUTABLE_SECTION_TDATA_NAMED] = "",
     [EXECUTABLE_SECTION_TBSS] = ".tbss",
+    [EXECUTABLE_SECTION_TBSS_NAMED] = "",
     [EXECUTABLE_SECTION_PREINIT_ARRAY] = ".preinit_array",
     [EXECUTABLE_SECTION_INIT_ARRAY] = ".init_array",
     [EXECUTABLE_SECTION_FINI_ARRAY] = ".fini_array",
     [EXECUTABLE_SECTION_DATA_RELRO] = ".data.rel.ro",
+    [EXECUTABLE_SECTION_DATA_RELRO_NAMED] = "",
     [EXECUTABLE_SECTION_DYNAMIC] = ".dynamic",
     [EXECUTABLE_SECTION_GOT] = ".got",
     [EXECUTABLE_SECTION_BEFORE_DATA] = "",
     [EXECUTABLE_SECTION_DATA] = ".data",
+    [EXECUTABLE_SECTION_DATA_NAMED] = "",
     [EXECUTABLE_SECTION_AFTER_DATA] = "",
     [EXECUTABLE_SECTION_BSS] = ".bss",
+    [EXECUTABLE_SECTION_BSS_NAMED] = "",
     [EXECUTABLE_SECTION_AFTER_BSS] = "",
     [EXECUTABLE_SECTION_DEBUG_INFO] = ".debug_info",
     [EXECUTABLE_SECTION_DEBUG_ABBREV] = ".debug_abbrev",
@@ -2233,11 +2247,9 @@ static const char* const executable_section_names[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_RELA_DEBUG_GNU_PUBTYPES] = ".rela.debug_gnu_pubtypes",
 };
 
-// .shstrtab's bytes: room for every section's name with its NUL (the 94 names of executable_section_names with
-// --emit-relocs' slots, .iplt shorter than .plt.got which it replaces, which test-executable checks), and which
-// executable_lay_out refuses a layout past. A note section's name is its input section's, which the rest holds: a
-// link's notes are mostly of one or two alignments, whose names then have more than 300 bytes.
-#define BUSTER_EXECUTABLE_SHSTRTAB_BYTES 2048
+// .shstrtab's bytes: room for every fixed section's name, note sections', identifier-named runs' and
+// --emit-relocs' per-run .rela names with their NULs, which executable_lay_out refuses a layout past.
+#define BUSTER_EXECUTABLE_SHSTRTAB_BYTES 8192
 
 // .eh_frame_hdr's first 12 bytes: version 1; the encodings of .eh_frame's address (pc-relative sdata4), of the count
 // (udata4) and of the table's entries (datarel sdata4: from the header's start); .eh_frame's address and the count.

@@ -11453,6 +11453,474 @@ static void foreign_driver_test_tls_dialects(ForeignTestTally* tally, const char
     }
 }
 
+// Checks that every SHF_ALLOC section header in `bytes` is disjoint, precedes all non-alloc sections, and stands in
+// ascending address (and file-offset) order, and that --emit-relocs SHT_RELA sections match their target sections.
+static bool foreign_driver_test_alloc_ordered(String8 bytes, uint16_t elf_type)
+{
+    const ExecutableTestImage image = executable_test_image_of(bytes, elf_type);
+    bool ok = image.valid;
+    uint64_t prev_end = 0;
+    uint64_t prev_off = 0;
+    bool seen_nonalloc = false;
+    const Elf64_Shdr* symtab = executable_test_section(&image, ".symtab");
+    const uint32_t symtab_ndx = symtab != 0 ? (uint32_t)(symtab - image.section_headers) : 0;
+    const uint64_t sym_count = symtab != 0 ? symtab->sh_size / sizeof(Elf64_Sym) : 0;
+    for (uint32_t i = 1; ok && i < image.header->e_shnum; i += 1)
+    {
+        const Elf64_Shdr* s = &image.section_headers[i];
+        const bool alloc = (s->sh_flags & SHF_ALLOC) != 0;
+        const bool tls = (s->sh_flags & SHF_TLS) != 0;
+        const bool nobits = s->sh_type == SHT_NOBITS;
+        if (alloc)
+        {
+            ok = !seen_nonalloc;
+            if (!(tls && nobits))
+            {
+                ok = ok && s->sh_addr >= prev_end;
+                prev_end = s->sh_addr + s->sh_size;
+                if (!nobits)
+                {
+                    ok = ok && s->sh_offset >= prev_off && s->sh_offset <= bytes.length && s->sh_size <= bytes.length - s->sh_offset;
+                    prev_off = s->sh_offset + s->sh_size;
+                }
+            }
+        }
+        else
+        {
+            seen_nonalloc = true;
+            if (s->sh_type == SHT_RELA && (s->sh_flags & SHF_INFO_LINK) != 0)
+            {
+                ok = symtab != 0 && s->sh_link == symtab_ndx && s->sh_info != 0 && s->sh_info < image.header->e_shnum &&
+                     s->sh_offset <= bytes.length && s->sh_size <= bytes.length - s->sh_offset && s->sh_size % sizeof(Elf64_Rela) == 0;
+                const Elf64_Shdr* target = ok ? &image.section_headers[s->sh_info] : 0;
+                const uint64_t count = s->sh_size / sizeof(Elf64_Rela);
+                uint64_t previous = 0;
+                for (uint64_t r = 0; ok && r < count; r += 1)
+                {
+                    Elf64_Rela entry;
+                    memcpy(&entry, bytes.pointer + s->sh_offset + r * sizeof(entry), sizeof(entry));
+                    const uint64_t base = (target->sh_flags & SHF_ALLOC) != 0 ? target->sh_addr : 0;
+                    ok = (r == 0 || entry.r_offset > previous) && ELF64_R_SYM(entry.r_info) < sym_count &&
+                         ELF64_R_TYPE(entry.r_info) != R_X86_64_NONE && entry.r_offset >= base && entry.r_offset - base < target->sh_size;
+                    previous = entry.r_offset;
+                }
+            }
+        }
+    }
+    return ok;
+}
+
+// Runs GNU strip, strip -g, and objcopy on `input_path`, expecting exit 0 and empty stderr (no lma-adjusted warnings),
+// and when `run_binary` is true executes each transformed binary expecting exit code `expected_exit`.
+static void foreign_driver_test_strip_tools(ForeignTestTally* tally, const char* directory, const char* input_path, const char* label, bool run_binary,
+                                            int expected_exit, Arena* arena)
+{
+    static const char* const suffixes[] = { "strip", "strip_g", "objcopy" };
+    for (uint32_t t = 0; t < BUSTER_ARRAY_LENGTH(suffixes); t += 1)
+    {
+        ForeignTestPath transformed;
+        ForeignTestPath tool_out;
+        ForeignTestPath tool_err;
+        ForeignTestPath run_out;
+        ForeignTestPath run_err;
+        snprintf(transformed, sizeof(transformed), "%s/fdriver_%s.%s", directory, label, suffixes[t]);
+        snprintf(tool_out, sizeof(tool_out), "%s.out", transformed);
+        snprintf(tool_err, sizeof(tool_err), "%s.err", transformed);
+        snprintf(run_out, sizeof(run_out), "%s.run.out", transformed);
+        snprintf(run_err, sizeof(run_err), "%s.run.err", transformed);
+        char* strip_args[] = { (char*)"strip", (char*)"-o", transformed, (char*)input_path, 0 };
+        char* stripg_args[] = { (char*)"strip", (char*)"-g", (char*)"-o", transformed, (char*)input_path, 0 };
+        char* objcopy_args[] = { (char*)"objcopy", (char*)input_path, transformed, 0 };
+        char** argv = t == 0 ? strip_args : t == 1 ? stripg_args : objcopy_args;
+        const int rc = test_run(argv, tool_out, tool_err);
+        const String8 stderr_bytes = foreign_test_read(arena, tool_err);
+        char detail[128];
+        snprintf(detail, sizeof(detail), "%s (%s)", label, suffixes[t]);
+        foreign_test_expect(tally, rc == 0 && stderr_bytes.length == 0, "GNU strip/objcopy succeeds without lma warnings", detail);
+        if (rc == 0 && run_binary)
+        {
+            char* run_args[] = { transformed, 0 };
+            const int exit_code = test_run(run_args, run_out, run_err);
+            foreign_test_expect(tally, exit_code == expected_exit, "stripped/copied executable runs with expected status", detail);
+        }
+    }
+}
+
+// #6760: allocated non-dot sections (like glibc's rodata.cst32) and __start_/__stop_ sets across RO/RW/BSS/CODE/RELRO
+// must have disjoint, address-ordered section headers, right symbol st_shndx, valid --emit-relocs, and survive GNU
+// strip, strip -g, and objcopy without lma adjustments or runtime crashes (including static glibc C and C++ with EH).
+static void foreign_driver_test_disjoint_sections(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, const ForeignTestSystem* system)
+{
+    const uint64_t saved = arena->length;
+    Runtime static_runtime = { 0 };
+    const bool have_static = system->found && runtime_discover(&static_runtime, RUNTIME_KIND_STATIC) == RUNTIME_ERROR_NONE;
+    foreign_test_expect(tally, have_static, "find static runtime for #6760 strip/objcopy test", 0);
+    if (have_static)
+    {
+        ForeignTestPath startup[RUNTIME_OBJECTS];
+        for (uint32_t i = 0; i < RUNTIME_OBJECTS; i += 1)
+        {
+            snprintf(startup[i], sizeof(startup[i]), "%.*s", (int)static_runtime.object_paths[i].length, static_runtime.object_paths[i].pointer);
+        }
+        // 1. Static glibc C program (links libc.a's rodata.cst32) and static glibc C++ program throwing an exception.
+        static const char c_text[] =
+            "#include <stdio.h>\n"
+            "int main(void) { char buf[64]; return snprintf(buf, sizeof(buf), \"%s-%d\", \"ok-c\", 42) == 7 ? 42 : 1; }\n";
+        static const char cpp_text[] =
+            "#include <cstdio>\n"
+            "#include <stdexcept>\n"
+            "int main() { try { throw std::runtime_error(\"boom\"); } catch (const std::exception& e) { char buf[64]; return std::snprintf(buf, sizeof(buf), \"%s\", e.what()) == 4 && buf[0] == 'b' ? 42 : 1; } return 2; }\n";
+        ForeignTestPath c_src;
+        ForeignTestPath c_obj;
+        ForeignTestPath cpp_src;
+        ForeignTestPath cpp_obj;
+        ForeignTestPath cpp_out;
+        ForeignTestPath cpp_err;
+        snprintf(c_src, sizeof(c_src), "%s/fdriver_6760_c.c", directory);
+        snprintf(c_obj, sizeof(c_obj), "%s/fdriver_6760_c.o", directory);
+        snprintf(cpp_src, sizeof(cpp_src), "%s/fdriver_6760_cpp.cpp", directory);
+        snprintf(cpp_obj, sizeof(cpp_obj), "%s/fdriver_6760_cpp.o", directory);
+        snprintf(cpp_out, sizeof(cpp_out), "%s/fdriver_6760_cpp.compile.out", directory);
+        snprintf(cpp_err, sizeof(cpp_err), "%s/fdriver_6760_cpp.compile.err", directory);
+        static const char* const c_flags[] = { "-O2" };
+        const bool c_made = foreign_driver_test_compile_c(tally, "compile #6760 static C fixture", c_src, c_obj, c_text, c_flags, 1);
+        char* gxx[] = { (char*)"g++", (char*)"-c", (char*)"-O2", cpp_src, (char*)"-o", cpp_obj, 0 };
+        const bool cpp_made = foreign_test_write(cpp_src, cpp_text, sizeof(cpp_text) - 1) && test_run(gxx, cpp_out, cpp_err) == 0;
+        foreign_test_expect(tally, cpp_made, "compile #6760 static C++ EH fixture", cpp_err);
+        for (uint32_t kind = 0; kind < 2; kind += 1)
+        {
+            if ((kind == 0 && !c_made) || (kind == 1 && !cpp_made))
+            {
+                continue;
+            }
+            const char* const label = kind == 0 ? "static_glibc_c_6760" : "static_glibc_cpp_6760";
+            char* args[32];
+            uint32_t n = 0;
+            args[n++] = (char*)"-static";
+            for (uint32_t i = 0; i < RUNTIME_OBJECT_END; i += 1)
+            {
+                args[n++] = startup[i];
+            }
+            args[n++] = kind == 0 ? c_obj : cpp_obj;
+            args[n++] = (char*)system->directories[0];
+            args[n++] = (char*)system->directories[1];
+            if (kind == 1)
+            {
+                args[n++] = (char*)"-lstdc++";
+                args[n++] = (char*)"-lm";
+            }
+            args[n++] = (char*)"--start-group";
+            args[n++] = (char*)"-lgcc";
+            args[n++] = (char*)"-lgcc_eh";
+            args[n++] = (char*)"-lc";
+            args[n++] = (char*)"--end-group";
+            for (uint32_t i = RUNTIME_OBJECT_END; i < RUNTIME_OBJECTS; i += 1)
+            {
+                args[n++] = startup[i];
+            }
+            const String8 bytes = foreign_driver_test_invoke(tally, directory, label, "-o", args, n, true, 42, arena);
+            foreign_test_expect(tally, foreign_driver_test_alloc_ordered(bytes, ET_EXEC),
+                                "static glibc binary has disjoint, address-ordered allocated sections", label);
+            const ExecutableTestImage static_img = executable_test_image_of(bytes, ET_EXEC);
+            foreign_test_expect(tally, static_img.valid && executable_test_section(&static_img, "rodata.cst32") != 0,
+                                "static glibc binary retains disjoint rodata.cst32 section", label);
+            ForeignTestPath bin_path;
+            snprintf(bin_path, sizeof(bin_path), "%s/fdriver_%s", directory, label);
+            if (bytes.pointer != 0)
+            {
+                foreign_driver_test_strip_tools(tally, directory, bin_path, label, true, 42, arena);
+            }
+        }
+        runtime_release(&static_runtime);
+    }
+    // 2. __start_/__stop_ sets in RO, RW, BSS, CODE (with .data.rel.ro alongside and RELRO in -T script) across
+    // -static, -pie, -shared, --emit-relocs (1 and 3 lanes), and -T script.
+    static const char sets_asm[] =
+        ".section .text,\"ax\",@progbits\n"
+        ".globl _start\n"
+        ".type _start,@function\n"
+        "_start:\n"
+        "lea __start_s_ro(%rip),%rax\n"
+        "lea __stop_s_ro(%rip),%rcx\n"
+        "sub %rax,%rcx\n"
+        "cmp $8,%rcx\n"
+        "jne 1f\n"
+        "lea __start_s_rw(%rip),%rax\n"
+        "lea __stop_s_rw(%rip),%rcx\n"
+        "sub %rax,%rcx\n"
+        "cmp $8,%rcx\n"
+        "jne 1f\n"
+        "lea __start_s_bss(%rip),%rax\n"
+        "lea __stop_s_bss(%rip),%rcx\n"
+        "sub %rax,%rcx\n"
+        "cmp $16,%rcx\n"
+        "jne 1f\n"
+        "lea __start_s_code(%rip),%rax\n"
+        "lea __stop_s_code(%rip),%rcx\n"
+        "cmp %rax,%rcx\n"
+        "jbe 1f\n"
+        "call s_code_fn\n"
+        "mov %eax,%edi\n"
+        "mov $60,%eax\n"
+        "syscall\n"
+        "1: mov $1,%edi\n"
+        "mov $60,%eax\n"
+        "syscall\n"
+        ".type local_helper,@function\n"
+        "local_helper: mov $42,%eax\nret\n"
+        ".section .rodata,\"a\",@progbits\n"
+        "plain_ro: .quad 1\n"
+        ".section s_ro,\"a\",@progbits\n"
+        ".globl s_ro_sym\n"
+        "s_ro_sym: .quad 11\n"
+        ".section .data.rel.ro,\"aw\",@progbits\n"
+        "plain_relro: .quad local_helper\n"
+        ".section .data,\"aw\",@progbits\n"
+        "plain_rw: .quad 2\n"
+        ".section s_rw,\"aw\",@progbits\n"
+        ".globl s_rw_sym\n"
+        "s_rw_sym: .quad local_helper\n"
+        ".section s_bss,\"aw\",@nobits\n"
+        ".globl s_bss_sym\n"
+        "s_bss_sym: .zero 16\n"
+        ".section s_code,\"ax\",@progbits\n"
+        ".globl s_code_fn\n"
+        ".type s_code_fn,@function\n"
+        "s_code_fn: call local_helper\nret\n"
+        ".section .note.GNU-stack,\"\",@progbits\n";
+    ForeignTestPath sets_src;
+    ForeignTestPath sets_obj;
+    snprintf(sets_src, sizeof(sets_src), "%s/fdriver_6760_sets.S", directory);
+    snprintf(sets_obj, sizeof(sets_obj), "%s/fdriver_6760_sets.o", directory);
+    const bool sets_made = foreign_driver_test_compile_c(tally, "compile #6760 sets fixture", sets_src, sets_obj, sets_asm, 0, 0);
+    if (sets_made)
+    {
+        static const struct
+        {
+            const char* name;
+            const char* mode;
+            bool emit_relocs;
+            bool dynamic;
+            bool shared;
+            const char* lanes;
+        } cases[] = {
+            { "sets_static_6760", "-static", false, false, false, "1" },
+            { "sets_static_emit1_6760", "-static", true, false, false, "1" },
+            { "sets_static_emit3_6760", "-static", true, false, false, "3" },
+            { "sets_pie_emit1_6760", "-pie", true, true, false, "1" },
+            { "sets_pie_emit3_6760", "-pie", true, true, false, "3" },
+            { "sets_shared_emit1_6760", "-shared", true, true, true, "1" },
+            { "sets_shared_emit3_6760", "-shared", true, true, true, "3" },
+        };
+        String8 static_emit_ref = { 0 };
+        String8 pie_emit_ref = { 0 };
+        String8 shared_emit_ref = { 0 };
+        static const char* const check_sections[] = { "s_ro", "s_rw", "s_bss", "s_code" };
+        static const char* const check_defs[] = { "s_ro_sym", "s_rw_sym", "s_bss_sym", "s_code_fn" };
+        for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+        {
+            char* args[16];
+            uint32_t n = 0;
+            args[n++] = (char*)cases[c].mode;
+            if (!cases[c].shared)
+            {
+                args[n++] = (char*)"-e";
+                args[n++] = (char*)"_start";
+            }
+            if (cases[c].dynamic && !cases[c].shared)
+            {
+                args[n++] = (char*)"-dynamic-linker";
+                args[n++] = interpreter.pointer;
+            }
+            if (cases[c].emit_relocs)
+            {
+                args[n++] = (char*)"--emit-relocs";
+            }
+            args[n++] = (char*)"--lanes";
+            args[n++] = (char*)cases[c].lanes;
+            args[n++] = sets_obj;
+            String8 bytes = { 0 };
+            if (cases[c].shared)
+            {
+                ForeignTestPath out_bin;
+                ForeignTestPath out_log;
+                ForeignTestPath err_log;
+                snprintf(out_bin, sizeof(out_bin), "%s/fdriver_%s", directory, cases[c].name);
+                snprintf(out_log, sizeof(out_log), "%s/fdriver_%s.out", directory, cases[c].name);
+                snprintf(err_log, sizeof(err_log), "%s/fdriver_%s.err", directory, cases[c].name);
+                char* cmd[24];
+                cmd[0] = (char*)"/proc/self/exe";
+                cmd[1] = (char*)"link-foreign";
+                cmd[2] = (char*)"-o";
+                cmd[3] = out_bin;
+                memcpy(cmd + 4, args, n * sizeof(char*));
+                cmd[4 + n] = 0;
+                const int rc = test_run(cmd, out_log, err_log);
+                foreign_test_expect(tally, rc == 0, "driver links shared sets fixture", cases[c].name);
+                bytes = rc == 0 ? foreign_test_read(arena, out_bin) : (String8){ 0 };
+            }
+            else
+            {
+                bytes = foreign_driver_test_invoke(tally, directory, cases[c].name, "-o", args, n, true, 42, arena);
+            }
+            const uint16_t etype = cases[c].dynamic ? ET_DYN : ET_EXEC;
+            foreign_test_expect(tally, foreign_driver_test_alloc_ordered(bytes, etype),
+                                "sets output has disjoint, address-ordered allocated sections and valid relas", cases[c].name);
+            const ForeignDriverSymbolsTable table = foreign_driver_symbols_table(bytes);
+            const ExecutableTestImage image = executable_test_image_of(bytes, etype);
+            for (uint32_t s = 0; table.valid && image.valid && s < BUSTER_ARRAY_LENGTH(check_sections); s += 1)
+            {
+                Elf64_Shdr hdr;
+                const uint32_t ndx = foreign_driver_symbols_section(&table.image, check_sections[s], &hdr);
+                Elf64_Sym def = { 0 };
+                Elf64_Sym start = { 0 };
+                Elf64_Sym stop = { 0 };
+                char start_name[32];
+                char stop_name[32];
+                snprintf(start_name, sizeof(start_name), "__start_%s", check_sections[s]);
+                snprintf(stop_name, sizeof(stop_name), "__stop_%s", check_sections[s]);
+                const bool sym_ok = ndx != 0 && foreign_driver_symbols_find(&table, check_defs[s], &def) == 1 && def.st_shndx == ndx &&
+                                    foreign_driver_symbols_find(&table, start_name, &start) == 1 && start.st_shndx == ndx &&
+                                    foreign_driver_symbols_find(&table, stop_name, &stop) == 1 && stop.st_shndx == ndx;
+                foreign_test_expect(tally, sym_ok, "defined and __start_/__stop_ symbols keep the named section st_shndx", cases[c].name);
+                if (cases[c].shared)
+                {
+                    Elf64_Sym d_def = { 0 };
+                    Elf64_Sym d_start = { 0 };
+                    Elf64_Sym d_stop = { 0 };
+                    const bool dyn_ok = ndx != 0 &&
+                                        executable_test_find_sym(&image, bytes, ".dynsym", check_defs[s], &d_def) && d_def.st_shndx == ndx &&
+                                        executable_test_find_sym(&image, bytes, ".dynsym", start_name, &d_start) && d_start.st_shndx == ndx &&
+                                        executable_test_find_sym(&image, bytes, ".dynsym", stop_name, &d_stop) && d_stop.st_shndx == ndx;
+                    foreign_test_expect(tally, dyn_ok, "shared library .dynsym keeps the named section st_shndx", cases[c].name);
+                }
+            }
+            if (cases[c].emit_relocs && image.valid)
+            {
+                const Elf64_Shdr* rela_rw = executable_test_section(&image, ".relas_rw");
+                const Elf64_Shdr* s_rw = executable_test_section(&image, "s_rw");
+                const Elf64_Shdr* rela_code = executable_test_section(&image, ".relas_code");
+                const Elf64_Shdr* s_code = executable_test_section(&image, "s_code");
+                foreign_test_expect(tally, rela_rw != 0 && s_rw != 0 && rela_rw->sh_info == (uint32_t)(s_rw - image.section_headers) &&
+                                               rela_code != 0 && s_code != 0 && rela_code->sh_info == (uint32_t)(s_code - image.section_headers),
+                                    "--emit-relocs writes .relas_rw and .relas_code targeting their own sections", cases[c].name);
+            }
+            if (c == 1)
+            {
+                static_emit_ref = bytes;
+            }
+            else if (c == 2)
+            {
+                foreign_test_expect(tally, foreign_driver_test_same(static_emit_ref, bytes), "static --emit-relocs matches across 1 and 3 lanes", cases[c].name);
+            }
+            else if (c == 3)
+            {
+                pie_emit_ref = bytes;
+            }
+            else if (c == 4)
+            {
+                foreign_test_expect(tally, foreign_driver_test_same(pie_emit_ref, bytes), "pie --emit-relocs matches across 1 and 3 lanes", cases[c].name);
+            }
+            else if (c == 5)
+            {
+                shared_emit_ref = bytes;
+            }
+            else if (c == 6)
+            {
+                foreign_test_expect(tally, foreign_driver_test_same(shared_emit_ref, bytes), "shared --emit-relocs matches across 1 and 3 lanes", cases[c].name);
+            }
+            if (strcmp(cases[c].lanes, "1") == 0 && bytes.pointer != 0)
+            {
+                ForeignTestPath bin_path;
+                snprintf(bin_path, sizeof(bin_path), "%s/fdriver_%s", directory, cases[c].name);
+                foreign_driver_test_strip_tools(tally, directory, bin_path, cases[c].name, !cases[c].shared, 42, arena);
+            }
+        }
+        // 3. Full -T linker script with explicit s_ro/s_code/s_rw + orphan s_bss and .data.rel.ro.
+        ForeignTestPath script_path;
+        snprintf(script_path, sizeof(script_path), "%s/fdriver_6760_sets.ld", directory);
+        static const char script_text[] =
+            "ENTRY(_start)\n"
+            "SECTIONS {\n"
+            "  . = 0x400000 + SIZEOF_HEADERS;\n"
+            "  .text : { *(.text*) }\n"
+            "  s_code : { *(s_code) }\n"
+            "  .rodata : { *(.rodata*) }\n"
+            "  s_ro : { *(s_ro) }\n"
+            "  . = ALIGN(0x1000);\n"
+            "  .data.rel.ro : { *(.data.rel.ro*) }\n"
+            "  .data : { *(.data*) }\n"
+            "  s_rw : { *(s_rw) }\n"
+            "  .bss : { *(.bss*) }\n"
+            "}\n";
+        if (foreign_test_write(script_path, script_text, sizeof(script_text) - 1))
+        {
+            char* script_args[] = { (char*)"-static", (char*)"-T", script_path, sets_obj };
+            const String8 sbytes = foreign_driver_test_invoke(tally, directory, "sets_script_6760", "-o", script_args, BUSTER_ARRAY_LENGTH(script_args), true, 42, arena);
+            foreign_test_expect(tally, foreign_driver_test_alloc_ordered(sbytes, ET_EXEC),
+                                "scripted link has disjoint, address-ordered allocated sections", "sets_script_6760");
+            const ForeignDriverSymbolsTable stable = foreign_driver_symbols_table(sbytes);
+            for (uint32_t s = 0; stable.valid && s < BUSTER_ARRAY_LENGTH(check_sections); s += 1)
+            {
+                Elf64_Shdr hdr;
+                const uint32_t ndx = foreign_driver_symbols_section(&stable.image, check_sections[s], &hdr);
+                Elf64_Sym def = { 0 };
+                Elf64_Sym start = { 0 };
+                Elf64_Sym stop = { 0 };
+                char start_name[32];
+                char stop_name[32];
+                snprintf(start_name, sizeof(start_name), "__start_%s", check_sections[s]);
+                snprintf(stop_name, sizeof(stop_name), "__stop_%s", check_sections[s]);
+                const bool sym_ok = ndx != 0 && foreign_driver_symbols_find(&stable, check_defs[s], &def) == 1 && def.st_shndx == ndx &&
+                                    foreign_driver_symbols_find(&stable, start_name, &start) == 1 && start.st_shndx == ndx &&
+                                    foreign_driver_symbols_find(&stable, stop_name, &stop) == 1 && stop.st_shndx == ndx;
+                foreign_test_expect(tally, sym_ok, "scripted defined and __start_/__stop_ symbols keep the named section st_shndx", "sets_script_6760");
+            }
+            if (sbytes.pointer != 0)
+            {
+                ForeignTestPath bin_path;
+                snprintf(bin_path, sizeof(bin_path), "%s/fdriver_sets_script_6760", directory);
+                foreign_driver_test_strip_tools(tally, directory, bin_path, "sets_script_6760", true, 42, arena);
+            }
+        }
+        // 4. INSERT script placing a C-identifier __start_/__stop_ section (s_rw) after .data.
+        ForeignTestPath ins_path;
+        snprintf(ins_path, sizeof(ins_path), "%s/fdriver_6760_ins.ld", directory);
+        static const char ins_text[] = "SECTIONS { s_rw : { *(s_rw) } } INSERT AFTER .data;\n";
+        if (foreign_test_write(ins_path, ins_text, sizeof(ins_text) - 1))
+        {
+            char* ins_args[] = { (char*)"-static", (char*)"-e", (char*)"_start", (char*)"-T", ins_path, sets_obj };
+            const String8 ibytes = foreign_driver_test_invoke(tally, directory, "sets_insert_6760", "-o", ins_args, BUSTER_ARRAY_LENGTH(ins_args), true, 42, arena);
+            foreign_test_expect(tally, foreign_driver_test_alloc_ordered(ibytes, ET_EXEC),
+                                "INSERT-scripted link has disjoint, address-ordered allocated sections", "sets_insert_6760");
+            const ForeignDriverSymbolsTable itable = foreign_driver_symbols_table(ibytes);
+            for (uint32_t s = 0; itable.valid && s < BUSTER_ARRAY_LENGTH(check_sections); s += 1)
+            {
+                Elf64_Shdr hdr;
+                const uint32_t ndx = foreign_driver_symbols_section(&itable.image, check_sections[s], &hdr);
+                Elf64_Sym def = { 0 };
+                Elf64_Sym start = { 0 };
+                Elf64_Sym stop = { 0 };
+                char start_name[32];
+                char stop_name[32];
+                snprintf(start_name, sizeof(start_name), "__start_%s", check_sections[s]);
+                snprintf(stop_name, sizeof(stop_name), "__stop_%s", check_sections[s]);
+                const bool sym_ok = ndx != 0 && foreign_driver_symbols_find(&itable, check_defs[s], &def) == 1 && def.st_shndx == ndx &&
+                                    foreign_driver_symbols_find(&itable, start_name, &start) == 1 && start.st_shndx == ndx &&
+                                    foreign_driver_symbols_find(&itable, stop_name, &stop) == 1 && stop.st_shndx == ndx;
+                foreign_test_expect(tally, sym_ok, "INSERT-scripted defined and __start_/__stop_ symbols keep st_shndx", "sets_insert_6760");
+            }
+            if (ibytes.pointer != 0)
+            {
+                ForeignTestPath bin_path;
+                snprintf(bin_path, sizeof(bin_path), "%s/fdriver_sets_insert_6760", directory);
+                foreign_driver_test_strip_tools(tally, directory, bin_path, "sets_insert_6760", true, 42, arena);
+            }
+        }
+    }
+    arena_pop_to(arena, saved);
+}
+
 static void foreign_driver_test_regressions(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, const ForeignTestSystem* system)
 {
     const uint64_t saved = arena->length;
@@ -11496,6 +11964,7 @@ static void foreign_driver_test_regressions(ForeignTestTally* tally, const char*
         foreign_driver_test_sysroot_needed(tally, directory, arena);
     }
     foreign_driver_test_script_bounds(tally, directory, arena);
+    foreign_driver_test_disjoint_sections(tally, directory, arena, interpreter, system);
     arena_pop_to(arena, saved);
 }
 
