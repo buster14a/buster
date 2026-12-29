@@ -1319,11 +1319,16 @@ static uint32_t executable_named_slot(uint8_t class)
     return result;
 }
 
-// For a container section (an insertion point or a class's named-run range, which emits no header of its own because
-// its runs emit their own headers in place), its bucket index; otherwise BUSTER_EXECUTABLE_BUCKETS.
+// For a container section (an alignment note bucket, an insertion point, or a class's named-run range, which emits no
+// header of its own because its runs emit their own headers in place), its bucket index; otherwise
+// BUSTER_EXECUTABLE_BUCKETS.
 static uint32_t executable_section_container_bucket(uint32_t section)
 {
     uint32_t result = BUSTER_EXECUTABLE_BUCKETS;
+    if (section >= EXECUTABLE_SECTION_NOTE && section < EXECUTABLE_SECTION_DYNSYM)
+    {
+        result = BUSTER_EXECUTABLE_NOTE_BUCKETS + (section - EXECUTABLE_SECTION_NOTE);
+    }
     for (uint32_t point = 0; result == BUSTER_EXECUTABLE_BUCKETS && point < EXECUTABLE_INSERT_COUNT; point += 1)
     {
         result = section == executable_point_sections[point] ? BUSTER_EXECUTABLE_INSERT_BUCKETS + point : result;
@@ -2034,9 +2039,11 @@ struct ExecutableSectionGroup
     uint8_t alignment;
     // The layout bucket holding this group's atoms (executable_bound_sections).
     uint8_t bucket;
-    // An identifier-named section's run (#5069, #6760): gets its own disjoint section header at its container's
-    // address-ordered place.
+    // An identifier-named section's run (#5069, #6760) or an allocated note section's run (#5920): gets its own
+    // disjoint section header at its container's address-ordered place.
     bool named_run;
+    // An allocated note section's run (#5920), in its alignment's note bucket and PT_NOTE segment.
+    bool note_run;
     // A link-order run (#5049), not a note section's: symbol is 0 for both, so this tells them apart.
     bool ordered_run;
     // A non-alloc section's run (#5199, executable_atom_is_nonalloc): in BUSTER_EXECUTABLE_NONALLOC_BUCKET, after the
@@ -2811,8 +2818,9 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
         }
     }
     // .shstrtab: a NUL, then the names of every emitted section in header order and its own, each with its NUL.
-    // Container sections (insertion points and named-run buckets) emit no header of their own; their runs' headers
-    // are interleaved right at the container's position so every SHF_ALLOC section is disjoint and in address order.
+    // Container sections (alignment note buckets, insertion points, and named-run buckets) emit no header of their
+    // own; their runs' headers are interleaved right at the container's position so every SHF_ALLOC section is
+    // disjoint and in address order.
     layout->shstrtab_size = 1 + sizeof(".shstrtab");
     layout->section_header_count = 2;
     layout->has_notes = false;
@@ -2841,6 +2849,11 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
         const uint32_t container_bucket = executable_section_container_bucket(section);
         if (container_bucket < BUSTER_EXECUTABLE_BUCKETS)
         {
+            if (section >= EXECUTABLE_SECTION_NOTE && section < EXECUTABLE_SECTION_DYNSYM && layout->sections[section].size != 0)
+            {
+                layout->has_notes = true;
+                layout->runs_apart = true;
+            }
             for (uint32_t g = 0; bound_sections != 0 && layout->sections[section].size != 0 && g < bound_sections->count; g += 1)
             {
                 const ExecutableSectionGroup* group = &bound_sections->groups[g];
@@ -2858,10 +2871,6 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
         else
         {
             const bool present = layout->sections[section].size != 0;
-            if (present && section >= EXECUTABLE_SECTION_NOTE && section < EXECUTABLE_SECTION_DYNSYM)
-            {
-                layout->has_notes = true;
-            }
             layout->section_index[section] = present ? layout->section_header_count - 1 : 0;
             layout->section_header_count += present ? 1 : 0;
             layout->shstrtab_size += present ? executable_section_label(layout, section).length + 1 : 0;
@@ -2914,11 +2923,16 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     return text_fits && image_fits && tls_fits && names_fit;
 }
 
-// Whether image offset `address` falls in a non-alloc run, an insertion point, or an allocated named-run container,
-// whose symbols' section header index comes from the run itself (executable_run_section).
+// Whether image offset `address` falls in a non-alloc run, a note bucket, an insertion point, or an allocated
+// named-run container, whose symbols' section header index comes from the run itself (executable_run_section).
 static bool executable_run_is_apart(const ExecutableLayout* layout, uint64_t address)
 {
     bool result = address >= layout->nonalloc_address && address - layout->nonalloc_address < layout->nonalloc_size;
+    for (uint32_t section = EXECUTABLE_SECTION_NOTE; layout->has_notes && section < EXECUTABLE_SECTION_DYNSYM; section += 1)
+    {
+        const ExecutableSectionLayout* notes = &layout->sections[section];
+        result = result || (notes->size != 0 && address >= notes->address && address - notes->address <= notes->size);
+    }
     for (uint32_t point = 0; point < EXECUTABLE_INSERT_COUNT; point += 1)
     {
         // Its end too, where an atom of no bytes or a __stop_ symbol may sit.
@@ -2933,10 +2947,10 @@ static bool executable_run_is_apart(const ExecutableLayout* layout, uint64_t add
     return result;
 }
 
-// The section header index of the non-alloc run (#5199), inserted section (#5848), or allocated named run (#6760)
-// that holds `atom`, by its id, since a run's atoms follow one another (an address at a run's end may be the next
-// section's); and in `start` what its symbols' values are less: a non-alloc run's first address, 0 for an allocated
-// section. SHN_UNDEF for an atom of none of these.
+// The section header index of the non-alloc run (#5199), note section (#5920), inserted section (#5848), or allocated
+// named run (#6760) that holds `atom`, by its id, since a run's atoms follow one another (an address at a run's end may
+// be the next section's); and in `start` what its symbols' values are less: a non-alloc run's first address, 0 for an
+// allocated section. SHN_UNDEF for an atom of none of these.
 static __attribute__((noinline)) uint16_t executable_run_section(const ExecutableLayout* layout, const LinkAtoms* atoms, AtomId atom, uint64_t* start)
 {
     uint16_t result = SHN_UNDEF;
@@ -5205,9 +5219,14 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                 {
                     sections->inserted_note_log2[inserted_slot] = group.alignment;
                 }
-                if (note < BUSTER_EXECUTABLE_ALIGNMENTS && shared->note_names[note].length == 0)
+                if (note < BUSTER_EXECUTABLE_ALIGNMENTS)
                 {
-                    shared->note_names[note] = sections->names[g];
+                    sections->groups[g].note_run = true;
+                    sections->groups[g].named_run = true;
+                    if (shared->note_names[note].length == 0)
+                    {
+                        shared->note_names[note] = sections->names[g];
+                    }
                 }
             }
             for (AtomId atom = 1; atom < atoms->count; atom += 1)
@@ -13020,7 +13039,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
             for (uint32_t g = 0; g < group_count; g += 1)
             {
                 const ExecutableSectionGroup* group = &shared->bound_sections.groups[g];
-                const bool apart = group->nonalloc || group->inserted || group->bucket >= BUSTER_EXECUTABLE_NAMED_BUCKETS;
+                const bool apart = group->nonalloc || group->inserted || group->note_run || group->bucket >= BUSTER_EXECUTABLE_NAMED_BUCKETS;
                 if (group->named_run && apart && group->extent != 0 && group->first != 0)
                 {
                     for (AtomId member = group->first; member <= group->last; member += 1)
