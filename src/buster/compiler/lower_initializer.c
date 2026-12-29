@@ -18,6 +18,7 @@ static WfInitWalk wf_init_begin_cold(WfEngine* eng, WfInitUse use, int32_t base,
         .base = base,
         .use = (uint8_t)use,
         .fresh = true,
+        .left_at = BUSTER_WF_INIT_NOTHING_LEFT,
     };
 }
 

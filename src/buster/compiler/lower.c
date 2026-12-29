@@ -34389,6 +34389,7 @@ static uint32_t wf_stream_init_continue_cold(WfEngine* eng, uint32_t p, bool is_
             if (lv != NULL)
             {
                 lv->walk = si->walk;
+                lv->walk.left_at = BUSTER_WF_INIT_NOTHING_LEFT; // this tile's tokens have the numbers of the last one's
                 lv->state = WF_GINIT_ITEMS;
                 // The initializer may name the object, by its symbol: where it lies isn't known yet (#6178).
                 eng->init_self_id = si->cur_name;
