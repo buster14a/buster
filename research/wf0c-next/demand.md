@@ -53,7 +53,12 @@ with the same contexts for 45%.
 In the strict modes a macro that is there already was compared with each segment's text for it. One that waits has the only text that the index knows, unless there are two (`texts_of`).
 musl -0.5% of the batch. `macros/redefbatch.py` makes batches of files with such headers: 12,566 are refused or compiled as alone, and with a planted fault 26 are not.
 
+**Plain items by masks.** 75% of Lua's items, 87% of c-testsuite's and 83% of musl's are a prototype, an `extern` object or a typedef of 64 tokens or less with one type. For these a
+few masks over one vector of kinds show the end, the name and the attributes (`wf_dm_plain_item`); the others are read token by token as before. Of the batch: Lua -0.58%, c-testsuite
+-0.83%, musl -0.55%. Both versions read 32,757 items alike, end, names, attributes and all, in the three batches and in 780 headers of the system. `macros/itemfuzz.py` makes headers of
+random declarations: 7,733 batches give each file's object as it is alone, and with a planted fault 375 of 1,095 don't. A wrong name doesn't show there, since a unit that fails is compiled again in full.
+
 ## What is left
 
-The index and the recordings: 7.3% of Lua's batch, 6.8% of c-testsuite's and 4.4% of musl's. The index alone costs 790 cycles an item in Lua and 700 in musl, for 20 and 14
-tokens. A short way for the plain shapes, prototypes and `extern` objects, looks like the best next step.
+Recording, 2.8% of Lua's batch, 3.6% of c-testsuite's and 1.5% of musl's, and the rest of the index: relating a segment to those that declare what it mentions, and
+the names that an item mentions, which are gathered twice.
