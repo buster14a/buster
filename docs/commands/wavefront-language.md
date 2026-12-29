@@ -390,7 +390,7 @@ clang's object or stop the compile with a diagnostic naming them:
   aliases, pooled and not, gives each unit's own object; `fn_align.c`, linked with GNU ld and buster-ld, puts every
   function at its alignment with clang's `__alignof__` and results, one `.eh_frame` record each, the same object at
   eight tile targets, and batches whose units ask for different alignments; `overloadable.c`'s mangled symbols match
-  clang's; 46 refused units fail naming the attribute or overload error and leave no object. The value fixtures
+  clang's; 60 refused units fail naming the attribute or overload error and leave no object. The value fixtures
   `attr_cleanup.c`, `attr_init.c`, `overloadable.c` and `tgmath_ctrl.c` print clang's values at every tile target.
 
 ## Record layout (#6117, #6118, #6119)

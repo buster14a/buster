@@ -5360,7 +5360,7 @@ static bool wf_opt_capture_fn_cold(
                 .fenv_access = fenv_access,
                 .pad0 = { 0u, 0u, 0u },
                 .kr_promoted_mask = kr_promoted_mask,
-                .ov_limit = wf_ov_cand_count(eng),
+                .ov_limit = wf_ov_capture_limit(eng),
             };
 
             opt->stats.captured_fns += 1u;

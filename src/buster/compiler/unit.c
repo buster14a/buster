@@ -4773,6 +4773,10 @@ static bool wf_compile_memory_pipe_cold(
                     eng->f64_count = s->f64_count;
                     eng->main_ident_id = s->main_ident_id;
                     eng->ident_count = s->ident_count;
+                    if (BUSTER_UNLIKELY(eng->has_overloads && eng->ident_count >= eng->ov_synth_top))
+                    {
+                        wf_fail_cold(eng, "identifier table capacity exceeded");
+                    }
                     if (s->failed)
                     {
                         eng->failed = true;
@@ -4863,6 +4867,10 @@ static bool wf_compile_memory_pipe_cold(
                     eng->f64_count = s->f64_count;
                     eng->main_ident_id = s->main_ident_id;
                     eng->ident_count = s->ident_count;
+                    if (BUSTER_UNLIKELY(eng->has_overloads && eng->ident_count >= eng->ov_synth_top))
+                    {
+                        wf_fail_cold(eng, "identifier table capacity exceeded");
+                    }
                     if (s->failed)
                     {
                         eng->failed = true;

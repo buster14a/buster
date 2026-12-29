@@ -606,7 +606,7 @@ static void wf_ai_load_as(WfEngine* eng, WfVal v, uint32_t ty, uint8_t reg)
 {
     const uint32_t vty = wf_val_type(v);
     if (wf_ty_is_float(ty) || wf_ty_is_float(vty) || wf_ty_is_ldouble(vty) || wf_ty_is_bool(ty) || wf_ty_is_i128(vty) ||
-        (wf_ty_size_log2(ty) == 3u && wf_ty_size_log2(vty) < 3u) ||
+        (wf_ty_size_log2(ty) == 3u && wf_ty_size_log2(vty) < 3u) || wf_val_is_ov(v) ||
         (vty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
     {
         v = wf_emit_cast_cold(eng, v, ty, reg);
@@ -1010,8 +1010,10 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->late_clock = kept_back ? f->def + 1u : 0u;
     const uint32_t saved_known = eng->tags_known;
     const uint32_t saved_protos = eng->protos_known;
+    const uint32_t saved_ov_lim = eng->ov_visible_limit;
     eng->tags_known = d->tags_known;
     eng->protos_known = d->protos_known;
+    eng->ov_visible_limit = d->ov_limit;
     wf_ai_hide_caller(eng, f);
     if (BUSTER_UNLIKELY(eng->redeclared_count != 0u) && kept_back)
     {
@@ -1116,6 +1118,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->late_clock = saved_clock;
     eng->tags_known = saved_known;
     eng->protos_known = saved_protos;
+    eng->ov_visible_limit = saved_ov_lim;
     eng->fn_at_bloom = saved_bloom;
     eng->fn_nat = saved_nat;
     wf_slice_cursor(eng, saved_used);

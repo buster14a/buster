@@ -60,7 +60,6 @@ struct WfOverloadTable
     uint32_t unavail_ids[BUSTER_WF_MAX_UNAVAIL];
     uint32_t anon_sids[256];
     uint32_t anon_sid_count;
-    WfType addr_target;
 };
 
 typedef struct WfOvMangleBuf WfOvMangleBuf;
@@ -141,7 +140,6 @@ static void wf_overload_reset_cold(WfEngine* eng)
         t->dirty_count = 0u;
         t->anon_seq = 0u;
         t->anon_sid_count = 0u;
-        t->addr_target = (WfType){ 0u, 0u };
     }
     eng->ov_synth_top = BUSTER_WF_MAX_IDENTS;
     eng->ov_visible_limit = 0u;
@@ -185,19 +183,11 @@ static inline uint32_t wf_ov_cand_count(const WfEngine* eng)
     return (eng->has_overloads && eng->overloads != NULL) ? eng->overloads->cand_count : 0u;
 }
 
-BUSTER_WF_COLD
-static WfType wf_ov_addr_target_get_cold(const WfEngine* eng)
+// Encoded visibility limit stored on deferred/Opt functions: 0 = unrestricted (live parse),
+// k + 1 = candidates with order <= k are visible (so 1 = 0 overloadable candidates visible, only promoted unmarked decls with order 0).
+static inline uint32_t wf_ov_capture_limit(const WfEngine* eng)
 {
-    return (eng->has_overloads && eng->overloads != NULL) ? eng->overloads->addr_target : (WfType){ 0u, 0u };
-}
-
-BUSTER_WF_COLD
-static void wf_ov_addr_target_set_cold(WfEngine* eng, WfType target)
-{
-    if (eng->has_overloads && eng->overloads != NULL)
-    {
-        eng->overloads->addr_target = target;
-    }
+    return wf_ov_cand_count(eng) + 1u;
 }
 
 BUSTER_WF_COLD
@@ -841,7 +831,16 @@ static WfOvIcs wf_ov_classify_arg_cold(WfEngine* eng, WfType arg_t, uint8_t arg_
         uint8_t qbits = 0u;
         if (wf_ov_check_qual_conv_cold(eng, a, p, &qbits))
         {
-            r = (WfOvIcs){ .rank = BUSTER_WF_ICS_EXACT, .sub = 1u, .qual_bits = qbits, .is_ptr_conv = true };
+            if (arg_npc == 2u && wf_type_canonical(eng, wf_type_target(eng, p)).word == wf_ty_void())
+            {
+                // (void*)0 -> qualified void*: Clang ranks null-pointer conversion to qualified void*
+                // below non-void object pointers (sub 0) and above pointer-to-_Bool (sub 2).
+                r = (WfOvIcs){ .rank = BUSTER_WF_ICS_CONV, .sub = 1u, .qual_bits = 0u, .is_ptr_conv = false };
+            }
+            else
+            {
+                r = (WfOvIcs){ .rank = BUSTER_WF_ICS_EXACT, .sub = 1u, .qual_bits = qbits, .is_ptr_conv = true };
+            }
         }
         else
         {
@@ -909,7 +908,7 @@ static WfOvIcs wf_ov_classify_arg_cold(WfEngine* eng, WfType arg_t, uint8_t arg_
     {
         if (wf_ty_is_bool(pw))
         {
-            r = (WfOvIcs){ .rank = BUSTER_WF_ICS_CONV, .sub = 1u, .qual_bits = 0u, .is_ptr_conv = false };
+            r = (WfOvIcs){ .rank = BUSTER_WF_ICS_CONV, .sub = 2u, .qual_bits = 0u, .is_ptr_conv = false };
         }
     }
     else if (wf_type_is_pointer(p))
@@ -1013,32 +1012,77 @@ static int wf_ov_compare_ics(WfOvIcs a, WfOvIcs b)
 }
 
 // Whether candidate a (with ICS array ia) is strictly better than candidate b (with ICS array ib) over nargs.
-static bool wf_ov_cand_better(const WfOvIcs* ia, const WfOvIcs* ib, uint32_t nargs)
+// Any candidate without a C-extension bad pointer conversion strictly beats one that needs one (Clang SemaOverload).
+static bool wf_ov_cand_better(const WfOvIcs* ia, bool a_bad, const WfOvIcs* ib, bool b_bad, uint32_t nargs)
 {
-    bool any_better = false;
-    bool any_worse = false;
-    for (uint32_t i = 0u; i < nargs && !any_worse; i += 1u)
+    bool better = false;
+    if (a_bad != b_bad)
     {
-        const int c = wf_ov_compare_ics(ia[i], ib[i]);
-        if (c < 0)
-        {
-            any_better = true;
-        }
-        else if (c > 0)
-        {
-            any_worse = true;
-        }
+        better = !a_bad;
     }
-    return any_better && !any_worse;
+    else
+    {
+        bool any_better = false;
+        bool any_worse = false;
+        for (uint32_t i = 0u; i < nargs && !any_worse; i += 1u)
+        {
+            const int c = wf_ov_compare_ics(ia[i], ib[i]);
+            if (c < 0)
+            {
+                any_better = true;
+            }
+            else if (c > 0)
+            {
+                any_worse = true;
+            }
+        }
+        better = any_better && !any_worse;
+    }
+    return better;
 }
 
-// Check whether candidate C is visible under eng->ov_visible_limit.
+// Check whether candidate C is visible under eng->ov_visible_limit (0 = live unrestricted; L > 0 means order < L).
 static inline bool wf_ov_cand_visible(const WfEngine* eng, const WfOvSet* set, const WfOvCand* c)
 {
-    return set->scope_depth > 0u || eng->ov_visible_limit == 0u || c->order <= eng->ov_visible_limit;
+    return set->scope_depth > 0u || eng->ov_visible_limit == 0u || c->order < eng->ov_visible_limit;
+}
+
+// Classify all nargs arguments against candidate C into out_ics[0..nargs). Returns true iff C is viable.
+BUSTER_WF_COLD
+static bool wf_ov_eval_cand_ics_cold(
+    WfEngine* eng, const WfOverloadTable* t, const WfOvCand* c,
+    const WfType* arg_types, const uint8_t* arg_npcs, uint32_t nargs,
+    WfOvIcs* out_ics, bool* out_bad, bool* out_incompat)
+{
+    bool ok = c->is_variadic ? (nargs >= (uint32_t)c->nparams) : (nargs == (uint32_t)c->nparams);
+    bool has_bad = false;
+    bool incompat = false;
+    for (uint32_t a = 0u; a < nargs && ok; a += 1u)
+    {
+        WfOvIcs one;
+        if (a < (uint32_t)c->nparams)
+        {
+            one = wf_ov_classify_arg_cold(eng, arg_types[a], arg_npcs[a], t->params[c->param_off + a]);
+            if (one.rank == BUSTER_WF_ICS_INVALID)
+            {
+                ok = false;
+            }
+            has_bad = has_bad || one.rank == BUSTER_WF_ICS_C_BAD;
+            incompat = incompat || one.incompat_ptr;
+        }
+        else
+        {
+            one = (WfOvIcs){ .rank = BUSTER_WF_ICS_ELLIPSIS, .sub = 0u, .qual_bits = 0u, .is_ptr_conv = false, .incompat_ptr = false };
+        }
+        out_ics[a] = one;
+    }
+    *out_bad = has_bad;
+    *out_incompat = incompat;
+    return ok;
 }
 
 // Resolve a call `base_id(args)` with argument types and null-pointer-constant flags.
+// Two-pass scan over the full candidate list with no fixed candidate cap and all nargs compared.
 // Returns the winning cand_id, or 0 after calling wf_fail_cold / wf_fail_ident_cold.
 BUSTER_WF_COLD
 static uint32_t wf_ov_resolve_with_types_cold(
@@ -1061,102 +1105,69 @@ static uint32_t wf_ov_resolve_with_types_cold(
     {
         WfOverloadTable* const t = eng->overloads;
         const WfOvSet* const set = &t->sets[set_idx];
-        uint32_t viable[64];
-        WfOvIcs ics[64][32];
-        uint32_t vcount = 0u;
-        const uint32_t cmp_n = nargs <= 32u ? nargs : 32u;
+        const uint32_t cmp_n = nargs <= BUSTER_WF_MAX_PARAMS ? nargs : BUSTER_WF_MAX_PARAMS;
+        WfOvIcs best_ics[BUSTER_WF_MAX_PARAMS];
+        WfOvIcs cur_ics[BUSTER_WF_MAX_PARAMS];
+        uint32_t best_ci = 0u;
+        bool best_bad = false;
+        bool best_incompat = false;
 
+        // Pass 1: find a candidate that is not beaten by any later viable candidate.
         for (uint32_t ci = set->first_cand; ci != 0u; ci = t->cands[ci].next)
         {
             const WfOvCand* const c = &t->cands[ci];
-            if (!wf_ov_cand_visible(eng, set, c))
+            bool cur_bad = false;
+            bool cur_incompat = false;
+            if (wf_ov_cand_visible(eng, set, c) &&
+                wf_ov_eval_cand_ics_cold(eng, t, c, arg_types, arg_npcs, cmp_n, cur_ics, &cur_bad, &cur_incompat))
             {
-                continue;
-            }
-            const bool arity_ok = c->is_variadic ? (nargs >= (uint32_t)c->nparams) : (nargs == (uint32_t)c->nparams);
-            if (!arity_ok)
-            {
-                continue;
-            }
-            bool ok = true;
-            WfOvIcs cur[32];
-            for (uint32_t a = 0u; a < nargs && ok; a += 1u)
-            {
-                WfOvIcs one;
-                if (a < (uint32_t)c->nparams)
+                if (best_ci == 0u || wf_ov_cand_better(cur_ics, cur_bad, best_ics, best_bad, cmp_n))
                 {
-                    one = wf_ov_classify_arg_cold(eng, arg_types[a], arg_npcs[a], t->params[c->param_off + a]);
-                    if (one.rank == BUSTER_WF_ICS_INVALID)
+                    best_ci = ci;
+                    best_bad = cur_bad;
+                    best_incompat = cur_incompat;
+                    if (cmp_n != 0u)
                     {
-                        ok = false;
+                        memcpy(best_ics, cur_ics, (size_t)cmp_n * sizeof(WfOvIcs));
                     }
                 }
-                else
-                {
-                    one = (WfOvIcs){ .rank = BUSTER_WF_ICS_ELLIPSIS, .sub = 0u, .qual_bits = 0u, .is_ptr_conv = false };
-                }
-                if (a < 32u)
-                {
-                    cur[a] = one;
-                }
-            }
-            if (ok && vcount < 64u)
-            {
-                viable[vcount] = ci;
-                for (uint32_t a = 0u; a < cmp_n; a += 1u)
-                {
-                    ics[vcount][a] = cur[a];
-                }
-                vcount += 1u;
             }
         }
 
-        if (vcount == 0u)
+        if (best_ci == 0u)
         {
             wf_fail_ident_cold(eng, base_id, ": no matching function for call");
         }
         else
         {
-            uint32_t best = 0u;
-            for (uint32_t i = 1u; i < vcount; i += 1u)
-            {
-                if (wf_ov_cand_better(ics[i], ics[best], cmp_n))
-                {
-                    best = i;
-                }
-            }
+            // Pass 2: verify best_ci is strictly better than every other viable candidate.
             bool ambig = false;
-            for (uint32_t i = 0u; i < vcount && !ambig; i += 1u)
+            for (uint32_t ci = set->first_cand; ci != 0u && !ambig; ci = t->cands[ci].next)
             {
-                if (i != best && !wf_ov_cand_better(ics[best], ics[i], cmp_n))
+                const WfOvCand* const c = &t->cands[ci];
+                bool cur_bad = false;
+                bool ignored_incompat = false;
+                if (ci != best_ci && wf_ov_cand_visible(eng, set, c) &&
+                    wf_ov_eval_cand_ics_cold(eng, t, c, arg_types, arg_npcs, cmp_n, cur_ics, &cur_bad, &ignored_incompat))
                 {
-                    ambig = true;
+                    ambig = !wf_ov_cand_better(best_ics, best_bad, cur_ics, cur_bad, cmp_n);
                 }
             }
             if (ambig)
             {
                 wf_fail_ident_cold(eng, base_id, ": call to overloaded function is ambiguous");
             }
+            else if (best_incompat)
+            {
+                wf_fail_ident_cold(eng, base_id, ": incompatible pointer type for call to overloaded function");
+            }
+            else if (t->cands[best_ci].is_unavailable)
+            {
+                wf_fail_ident_cold(eng, base_id, " is unavailable");
+            }
             else
             {
-                bool has_incompat = false;
-                for (uint32_t a = 0u; a < cmp_n && !has_incompat; a += 1u)
-                {
-                    has_incompat = ics[best][a].incompat_ptr;
-                }
-                const WfOvCand* const bc = &t->cands[viable[best]];
-                if (has_incompat)
-                {
-                    wf_fail_ident_cold(eng, base_id, ": incompatible pointer type for call to overloaded function");
-                }
-                else if (bc->is_unavailable)
-                {
-                    wf_fail_ident_cold(eng, base_id, " is unavailable");
-                }
-                else
-                {
-                    winner = bc->cand_id;
-                }
+                winner = t->cands[best_ci].cand_id;
             }
         }
     }
@@ -1204,6 +1215,10 @@ static uint32_t wf_ov_resolve_direct_call_cold(WfEngine* eng, uint32_t base_id, 
             {
                 npc = wf_type_is_pointer(xi.type) ? 2u : 1u;
             }
+            else if (wf_ov_is_integer_or_enum(eng, xi.type) && wf_const_is_null_cold(eng, as, ae))
+            {
+                npc = 1u;
+            }
             arg_npcs[a] = npc;
         }
         if (!eng->failed)
@@ -1215,9 +1230,10 @@ static uint32_t wf_ov_resolve_direct_call_cold(WfEngine* eng, uint32_t base_id, 
 }
 
 // Resolve taking the address of an overloaded function `base_id` against a target function-pointer type.
-// If target_ty.word == 0, succeeds only when there is exactly one visible candidate (not unavailable).
+// If target_ty.word == 0 (or non-fnptr / _Atomic), succeeds only when there is exactly one visible candidate.
+// When is_cast is true, an explicit cast to an unrelated function-pointer type also falls back to a sole visible candidate.
 BUSTER_WF_COLD
-static uint32_t wf_ov_resolve_addr_cold(WfEngine* eng, uint32_t base_id, WfType target_ty)
+static uint32_t wf_ov_resolve_addr_ex_cold(WfEngine* eng, uint32_t base_id, WfType target_ty, bool is_cast)
 {
     uint32_t winner = 0u;
     const uint32_t set_idx = wf_ov_set_of(eng, base_id);
@@ -1237,7 +1253,8 @@ static uint32_t wf_ov_resolve_addr_cold(WfEngine* eng, uint32_t base_id, WfType 
         WfOverloadTable* const t = eng->overloads;
         const WfOvSet* const set = &t->sets[set_idx];
         const WfType ct = wf_type_canonical(eng, target_ty);
-        const bool has_fnptr = ct.word != 0u && wf_type_is_pointer(ct) && wf_ty_is_fn_type(wf_type_target(eng, ct).word);
+        const bool has_fnptr = target_ty.word != 0u && !wf_ov_type_is_atomic(eng, target_ty) &&
+                               wf_type_is_pointer(ct) && wf_ty_is_fn_type(wf_type_target(eng, ct).word);
         if (!has_fnptr)
         {
             uint32_t count = 0u;
@@ -1277,8 +1294,11 @@ static uint32_t wf_ov_resolve_addr_cold(WfEngine* eng, uint32_t base_id, WfType 
             const uint32_t tnp = sig != NULL ? sig->nparams : 0u;
             const bool tvar = sig != NULL && wf_fn_sig_is_variadic(sig);
             const WfType tret = wf_type_plain(eng, wf_type_result(eng, fnt));
+            const bool word_only_ret = fnt.code == 0u;
             uint32_t match_ci = 0u;
             uint32_t matches = 0u;
+            uint32_t visible_cnt = 0u;
+            uint32_t single_vis = 0u;
             for (uint32_t ci = set->first_cand; ci != 0u; ci = t->cands[ci].next)
             {
                 const WfOvCand* const c = &t->cands[ci];
@@ -1286,7 +1306,11 @@ static uint32_t wf_ov_resolve_addr_cold(WfEngine* eng, uint32_t base_id, WfType 
                 {
                     continue;
                 }
-                bool ok = wf_type_compatible(eng, wf_type_plain(eng, c->ret_type), tret);
+                single_vis = ci;
+                visible_cnt += 1u;
+                const WfType cret = wf_type_plain(eng, c->ret_type);
+                bool ok = word_only_ret ? wf_type_compatible(eng, wf_type_of_word(cret.word), tret)
+                                        : wf_type_compatible(eng, cret, tret);
                 if (ok && !target_open)
                 {
                     ok = (uint32_t)c->nparams == tnp && c->is_variadic == tvar;
@@ -1301,6 +1325,11 @@ static uint32_t wf_ov_resolve_addr_cold(WfEngine* eng, uint32_t base_id, WfType 
                     match_ci = ci;
                     matches += 1u;
                 }
+            }
+            if (matches == 0u && is_cast && visible_cnt == 1u)
+            {
+                match_ci = single_vis;
+                matches = 1u;
             }
             if (matches == 1u)
             {
@@ -1326,8 +1355,44 @@ static uint32_t wf_ov_resolve_addr_cold(WfEngine* eng, uint32_t base_id, WfType 
     return winner;
 }
 
-// ---------------------------------------------------------------------------
-// Overload registration, promotion of prior unmarked decl, and scope pop
+BUSTER_WF_COLD
+static uint32_t wf_ov_resolve_addr_cold(WfEngine* eng, uint32_t base_id, WfType target_ty)
+{
+    return wf_ov_resolve_addr_ex_cold(eng, base_id, target_ty, false);
+}
+
+// Resolve an overloaded function designator against target_ty and emit `LEA` into dst_reg.
+BUSTER_WF_COLD
+static WfVal wf_ov_emit_addr_ex_cold(WfEngine* eng, uint32_t base_id, WfType target_ty, uint8_t dst_reg, bool is_cast)
+{
+    uint32_t fn_id = wf_ov_resolve_addr_ex_cold(eng, base_id, target_ty, is_cast);
+    WfVal result;
+    if (fn_id != 0u && !eng->failed)
+    {
+        const WfBind b = eng->binds[fn_id];
+        wf_check_half_float_fn(eng, fn_id);
+        uint32_t sym_idx = eng->ident_sym_idx[fn_id];
+        if (sym_idx == 0u)
+        {
+            sym_idx = wf_add_sym_id(eng, fn_id, SHN_UNDEF, 0u, 0u, STB_GLOBAL, STT_NOTYPE);
+            wf_set_ident_sym_idx(eng, fn_id, sym_idx);
+        }
+        eng->outside_fns += eng->syms[sym_idx].shndx == SHN_UNDEF ? 1u : 0u;
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, dst_reg, 0u, 0u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)sym_idx));
+        result = wf_val_pack(dst_reg, 0u, wf_ty_fnptr_fn_bind_cold(eng, fn_id, b), 0);
+    }
+    else
+    {
+        result = wf_val_pack(dst_reg, 0u, wf_ty_ptr(wf_ty_void(), 0u), 0);
+    }
+    return result;
+}
+
+BUSTER_WF_COLD
+static WfVal wf_ov_emit_addr_cold(WfEngine* eng, uint32_t base_id, WfType target_ty, uint8_t dst_reg)
+{
+    return wf_ov_emit_addr_ex_cold(eng, base_id, target_ty, dst_reg, false);
+}
 // ---------------------------------------------------------------------------
 
 // Whether [p, end) contains a trailing __attribute__((overloadable/unavailable)) at top paren depth.
@@ -1478,9 +1543,21 @@ static void wf_ov_promote_existing_cold(WfEngine* eng, uint32_t base_id, uint32_
             }
             t->param_used = poff + np;
 
-            // Transfer binding, symbol, deferred inline, queued fn, fn_align, and opt store ownership to cand0_id.
+            // Transfer binding, symbol, linkage/visibility, target(...), deferred inline, queued fn, fn_align, and opt store ownership to cand0_id.
+            const uint32_t old_link = wf_ident_link(eng, base_id);
+            const uint8_t old_tb = wf_fn_target_of(eng, base_id);
             wf_set_bind(eng, cand0_id, old_b);
-            wf_set_ty_extra(eng, cand0_id, old_ex);
+            wf_set_ty_extra(eng, cand0_id, old_ex & BUSTER_WF_TYPE_CODE_MASK);
+            if (old_link != 0u)
+            {
+                wf_note_ident_link(eng, cand0_id, old_link);
+            }
+            wf_set_ty_extra_full(eng, base_id, 0u);
+            if (old_tb != 0u)
+            {
+                wf_note_fn_target_cold(eng, cand0_id, old_tb);
+                eng->fn_target_bits[base_id] = 0u;
+            }
             if (old_sym != 0u)
             {
                 wf_set_ident_sym_idx(eng, cand0_id, old_sym);
@@ -1528,7 +1605,7 @@ static void wf_ov_promote_existing_cold(WfEngine* eng, uint32_t base_id, uint32_
             t->cands[ci] = (WfOvCand){
                 .next = 0u,
                 .cand_id = cand0_id,
-                .order = ci,
+                .order = 0u,
                 .ret_type = wf_type_make(wf_val_type(old_b), old_ex & BUSTER_WF_TYPE_CODE_MASK),
                 .param_off = poff,
                 .nparams = (uint16_t)np,
@@ -1745,8 +1822,9 @@ static uint32_t wf_register_overload_cold(
     return cand_id;
 }
 
-// Whether tok_i is an overloaded function name wrapped only in balanced parens / unary `&` / `*`
-// directly followed by a call `(`, e.g. `(f)(args)`, `(&f)(args)`, `(*f)(args)`.
+// Whether tok_i is an overloaded function name wrapped only in balanced parens and at most one unary `&`
+// directly followed by a call `(`, e.g. `(f)(args)`, `(&f)(args)`, `(&(f))(args)`.
+// `(*f)(args)` is rejected by clang and therefore returns 0 here.
 // Returns the index of the call's `(`, or 0 if tok_i is not in callee position.
 BUSTER_WF_COLD
 static uint32_t wf_ov_paren_call_lparen_cold(const WfEngine* eng, uint32_t tok_i, uint32_t limit)
@@ -1755,11 +1833,13 @@ static uint32_t wf_ov_paren_call_lparen_cold(const WfEngine* eng, uint32_t tok_i
     const uint8_t* const kinds = eng->tile->kind;
     uint32_t lo = tok_i;
     uint32_t hi = tok_i + 1u;
+    bool saw_amp = false;
     for (;;)
     {
-        while (lo > 0u && (kinds[lo - 1u] == WF_TOK_AMP || kinds[lo - 1u] == WF_TOK_STAR))
+        if (!saw_amp && lo > 0u && kinds[lo - 1u] == WF_TOK_AMP)
         {
             lo -= 1u;
+            saw_amp = true;
         }
         if (lo > 0u && hi < limit && kinds[lo - 1u] == WF_TOK_LPAREN && kinds[hi] == WF_TOK_RPAREN)
         {
