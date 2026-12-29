@@ -363,7 +363,7 @@ static uint64_t wf_spec_rare_cold(WfEngine* eng, uint32_t words, uint32_t twice,
     {
         fail = "type specifier missing (implicit int is not supported in C99 and later)";
     }
-    else if (is_complex && mix == WF_SPEC_NAMED)
+    else if (is_complex && mix == WF_SPEC_NAMED && !wf_ty_is_half_float(type.word)) // which has its own message below
     {
         fail = BUSTER_WF_COMPLEX_ONLY; // `_Complex T` and `T _Complex` are no types, whatever T is
     }
