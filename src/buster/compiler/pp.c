@@ -15949,8 +15949,11 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
                           strcmp(s, "__builtin_sub_overflow") == 0 || strcmp(s, "__builtin_mul_overflow") == 0 ||
                           strcmp(s, "__builtin_bswap16") == 0 || strcmp(s, "__builtin_bswap32") == 0 ||
                           strcmp(s, "__builtin_bswap64") == 0 || strcmp(s, "__builtin_inff") == 0 ||
-                          strcmp(s, "__builtin_inf") == 0 || strcmp(s, "__builtin_nanf") == 0 ||
-                          strcmp(s, "__builtin_huge_val") == 0 || strcmp(s, "__builtin_floor") == 0 ||
+                          strcmp(s, "__builtin_inf") == 0 || strcmp(s, "__builtin_infl") == 0 ||
+                          strcmp(s, "__builtin_nanf") == 0 || strcmp(s, "__builtin_nan") == 0 ||
+                          strcmp(s, "__builtin_nanl") == 0 || strcmp(s, "__builtin_huge_val") == 0 ||
+                          strcmp(s, "__builtin_huge_valf") == 0 || strcmp(s, "__builtin_huge_vall") == 0 ||
+                          strcmp(s, "__builtin_floor") == 0 ||
                           strcmp(s, "__builtin_ceil") == 0 || strcmp(s, "__sync_synchronize") == 0 ||
                           strcmp(s, "__builtin_fabs") == 0 || strcmp(s, "__builtin_fabsf") == 0 || wf_library_builtin_find_cold(s, sl) != NULL)
                              ? 1

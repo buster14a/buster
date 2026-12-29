@@ -2524,6 +2524,7 @@ BUSTER_WF_COLD static void wf_init_global_clear_cold(WfEngine* eng, uint32_t off
 static void wf_init_note_forget_rep_cold(WfEngine* eng, const WfInitFrame* st, uint32_t sp, int32_t off, uint32_t size, const WfInitRep* rep);
 BUSTER_WF_COLD static void wf_init_note(WfEngine* eng, int32_t base, uint32_t sid, uint32_t fi);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t* dst, uint32_t dst_cap);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_adj_str_len_cold(WfEngine* eng, uint32_t p, uint32_t limit);
 BUSTER_WF_PRESERVE_COLD static void wf_emit_packed_str_bytes_cold(WfEngine* eng, int32_t dst_off, const uint8_t* src, uint32_t ncpy, bool slot_known_zero);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_wide_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t dst);
 static bool wf_str_adj_is_char32(const WfEngine* eng, uint32_t p, uint32_t end);
@@ -2556,6 +2557,11 @@ BUSTER_WF_COLD static WfConst wf_const_read_cold(WfEngine* eng, uint32_t p, uint
 static bool wf_const_suits(const WfConst* c, WfConstContext context);
 BUSTER_WF_COLD static bool wf_const_is_null_cold(WfEngine* eng, uint32_t s, uint32_t e);
 BUSTER_WF_COLD static bool wf_folded_builtin_type_cold(WfEngine* eng, uint32_t p, WfType* out);
+BUSTER_WF_PRESERVE_END_COLD_OZ static bool wf_nan_tag_parse_cold(WfEngine* eng, WfRealFormat format, uint32_t p, uint32_t limit, WfReal* out, bool* out_wide_bad);
+BUSTER_WF_PRESERVE_END_COLD_OZ static bool wf_nan_arg_type_invalid_cold(WfEngine* eng, uint32_t ty, bool is_null_const);
+BUSTER_WF_PRESERVE_END_COLD_OZ static WfVal wf_emit_ldouble_bytes_cold(WfEngine* eng, uint64_t lo, uint16_t hi, uint8_t scratch_reg);
+BUSTER_WF_PRESERVE_END_COLD_OZ static uint32_t wf_nan_runtime_sym_cold(WfEngine* eng, WfRealFormat format);
+BUSTER_WF_PRESERVE_END_COLD_OZ static WfVal wf_emit_nan_builtin_cold(WfEngine* eng, WfRealFormat format, uint32_t arg_s, uint32_t arg_e, uint8_t dst_reg, uint32_t outer_live);
 BUSTER_WF_COLD static bool wf_choose_pick_cold(WfEngine* eng, uint32_t lparen, uint32_t rparen, uint32_t* out_s, uint32_t* out_e);
 BUSTER_WF_COLD static int64_t wf_const_count_cold(WfEngine* eng, uint32_t p, uint32_t limit, WfConstContext context, uint32_t* out_next);
 static void wf_rodata_rewind(WfEngine* eng, uint32_t to);
@@ -2665,6 +2671,7 @@ typedef enum WfBuiltinType : uint8_t
     WF_BT_ULLONG,
     WF_BT_FLOAT,
     WF_BT_DOUBLE,
+    WF_BT_LDOUBLE,
     WF_BT_POINTER, // to void
     WF_BT_V16QI,   // the vectors: how many lanes, of char, int or long long
     WF_BT_V4SI,
@@ -2675,6 +2682,7 @@ typedef enum WfBuiltinType : uint8_t
     WF_BT_CONSTANT, // a parameter: an integer constant expression
     WF_BT_ANY,      // a parameter without a type: its argument isn't converted
     WF_BT_TYPED,    // a parameter whose argument isn't evaluated
+    WF_BT_CSTR,     // a parameter: const char *, for __builtin_nan*
     WF_BT_SAME,     // a result: the first argument's type
     WF_BT_SHUFFLE,  // a result: a lane of the first argument's type for each argument after the second
     WF_BT_COMPLEX,  // a result: the complex type of the first argument's
@@ -2717,6 +2725,11 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_ALLOCA,
     WF_BUILTIN_FABS,
     WF_BUILTIN_FABSF,
+    WF_BUILTIN_NAN,
+    WF_BUILTIN_NANL,
+    WF_BUILTIN_INFL,
+    WF_BUILTIN_HUGE_VALF,
+    WF_BUILTIN_HUGE_VALL,
     WF_BUILTIN_COMPLEX,
     WF_BUILTIN_ROTATELEFT32,
     WF_BUILTIN_ROTATELEFT64,
@@ -2792,6 +2805,11 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     // Without a call, as clang and gcc have them: glibc's are in libm, which a program that only takes a magnitude may not link.
     [WF_BUILTIN_FABS] = { "fabs", { WF_BT_DOUBLE, 1u, 1u, { WF_BT_DOUBLE } }, 0u },
     [WF_BUILTIN_FABSF] = { "fabsf", { WF_BT_FLOAT, 1u, 1u, { WF_BT_FLOAT } }, 0u },
+    [WF_BUILTIN_NAN] = { "nan", { WF_BT_DOUBLE, 1u, 1u, { WF_BT_CSTR } }, 0u },
+    [WF_BUILTIN_NANL] = { "nanl", { WF_BT_LDOUBLE, 1u, 1u, { WF_BT_CSTR } }, 0u },
+    [WF_BUILTIN_INFL] = { "infl", { WF_BT_LDOUBLE, 0u, 0u, { WF_BT_NONE } }, 0u },
+    [WF_BUILTIN_HUGE_VALF] = { "huge_valf", { WF_BT_FLOAT, 0u, 0u, { WF_BT_NONE } }, 0u },
+    [WF_BUILTIN_HUGE_VALL] = { "huge_vall", { WF_BT_LDOUBLE, 0u, 0u, { WF_BT_NONE } }, 0u },
     [WF_BUILTIN_COMPLEX] = { "complex", { WF_BT_COMPLEX, 2u, 2u, { WF_BT_ANY, WF_BT_ANY } }, 0u },
     [WF_BUILTIN_ROTATELEFT32] = { "rotateleft32", { WF_BT_UINT, 2u, 2u, { WF_BT_UINT, WF_BT_UINT } }, 0u },
     [WF_BUILTIN_ROTATELEFT64] = { "rotateleft64", { WF_BT_ULONG, 2u, 2u, { WF_BT_ULONG, WF_BT_ULONG } }, 0u },
@@ -2843,9 +2861,9 @@ static const WfBuiltinSig wf_keyword_builtins[WF_TOK_KW_BUILTIN_SIGNBITL - WF_TO
     BUSTER_WF_BUILTIN_KEYWORD(BUILTIN_CLZ) = { WF_BT_INT, 1u, 1u, { WF_BT_UINT } },
     BUSTER_WF_BUILTIN_KEYWORD(BUILTIN_CTZ) = { WF_BT_INT, 1u, 1u, { WF_BT_UINT } },
     BUSTER_WF_BUILTIN_KEYWORD(BUILTIN_CTZLL) = { WF_BT_INT, 1u, 1u, { WF_BT_ULLONG } },
-    BUSTER_WF_BUILTIN_KEYWORD(BUILTIN_INFF) = { WF_BT_FLOAT, 0u, BUSTER_WF_BUILTIN_MANY, { WF_BT_ANY } },
-    BUSTER_WF_BUILTIN_KEYWORD(BUILTIN_INF) = { WF_BT_DOUBLE, 0u, BUSTER_WF_BUILTIN_MANY, { WF_BT_ANY } },
-    BUSTER_WF_BUILTIN_KEYWORD(BUILTIN_NANF) = { WF_BT_FLOAT, 0u, BUSTER_WF_BUILTIN_MANY, { WF_BT_ANY } },
+    BUSTER_WF_BUILTIN_KEYWORD(BUILTIN_INFF) = { WF_BT_FLOAT, 0u, 0u, { WF_BT_NONE } },
+    BUSTER_WF_BUILTIN_KEYWORD(BUILTIN_INF) = { WF_BT_DOUBLE, 0u, 0u, { WF_BT_NONE } },
+    BUSTER_WF_BUILTIN_KEYWORD(BUILTIN_NANF) = { WF_BT_FLOAT, 1u, 1u, { WF_BT_CSTR } },
     BUSTER_WF_BUILTIN_KEYWORD(BUILTIN_EXPECT) = { WF_BT_LONG, 2u, 2u, { WF_BT_LONG, WF_BT_LONG } },
     BUSTER_WF_BUILTIN_KEYWORD(BUILTIN_BSWAP16) = { WF_BT_USHORT, 1u, 1u, { WF_BT_USHORT } },
     BUSTER_WF_BUILTIN_KEYWORD(BUILTIN_BSWAP32) = { WF_BT_UINT, 1u, 1u, { WF_BT_UINT } },
@@ -3016,7 +3034,9 @@ static WfType wf_builtin_type_cold(WfEngine* eng, uint8_t type)
             case WF_BT_ULLONG: result = wf_type_int(WF_RANK_LONG_LONG, true); break;
             case WF_BT_FLOAT: result = wf_type_make(wf_ty_float(false), 0u); break;
             case WF_BT_DOUBLE: result = wf_type_make(wf_ty_float(true), 0u); break;
+            case WF_BT_LDOUBLE: result = wf_type_make(wf_ty_ldouble(), 0u); break;
             case WF_BT_POINTER: result = wf_type_make(wf_ty_ptr(wf_ty_void(), 0u), 0u); break;
+            case WF_BT_CSTR: result = wf_type_pointer_to(eng, wf_type_qualify(eng, wf_type_int(WF_RANK_CHAR, false), BUSTER_WF_TYPE_CONST)); break;
             default: wf_fail_untyped_cold(eng, "the type of a builtin that is not evaluated is not known"); break;
         }
     }
@@ -14066,6 +14086,294 @@ static void wf_check_va_list_cold(WfEngine* eng, uint32_t ty)
     }
 }
 
+// Parses a compile-time quiet NaN tag string in [p, limit) (optionally parenthesized, adjacent narrow/u8 literals)
+// into *out as the quiet NaN of FORMAT with its payload masked to (digits - 2) bits, matching clang and gcc (#6782).
+// Returns true if [p, limit) is a foldable narrow string literal whose contents are a valid tag (empty, decimal,
+// octal, or 0x/0X hex with at least one digit, wrapping modulo 2^64). Sets *out_wide_bad if it is a wide literal.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static bool wf_nan_tag_parse_cold(WfEngine* eng, WfRealFormat format, uint32_t p, uint32_t limit, WfReal* out, bool* out_wide_bad)
+{
+    bool ok = false;
+    bool wide_bad = false;
+    uint32_t str_s = 0u;
+    uint32_t str_e = 0u;
+    const uint32_t group_end = p < limit ? wf_str_group_end_cold(eng->tile->kind, p, limit, &str_s, &str_e) : 0u;
+    if (group_end == limit)
+    {
+        wf_str_adj_check_cold(eng, str_s, str_e);
+        const uint32_t width = wf_str_adj_width(eng, str_s, str_e);
+        if (width > 1u)
+        {
+            wide_bad = true;
+        }
+        else if (!eng->failed)
+        {
+            uint8_t tmp[256];
+            const uint32_t total = wf_adj_str_len_cold(eng, str_s, str_e);
+            const uint8_t* text = NULL;
+            uint32_t len = 0u;
+            bool used_rodata = false;
+            uint32_t next = str_s;
+            if (total <= (uint32_t)sizeof(tmp))
+            {
+                len = wf_unescape_adj_str_cold(eng, &next, str_e, tmp, total);
+                text = tmp;
+            }
+            else if (total <= eng->rodata_cap - eng->rodata_used)
+            {
+                uint8_t* const buf = eng->rodata + eng->rodata_used;
+                len = wf_unescape_adj_str_cold(eng, &next, str_e, buf, total);
+                text = buf;
+                used_rodata = true;
+            }
+            if (text != NULL && !eng->failed)
+            {
+                const bool hex = len >= 2u && text[0] == '0' && (text[1] | 0x20u) == 'x';
+                const uint32_t base = hex ? 16u : (len >= 1u && text[0] == '0' ? 8u : 10u);
+                uint64_t payload = 0u;
+                bool valid = !hex || len > 2u;
+                for (uint32_t i = hex ? 2u : 0u; i < len && valid; i += 1u)
+                {
+                    const uint32_t c = text[i];
+                    const uint32_t digit = c - '0' <= 9u ? c - '0' : ((c | 0x20u) - 'a' <= 5u ? (c | 0x20u) - 'a' + 10u : 99u);
+                    valid = digit < base;
+                    payload = payload * base + digit;
+                }
+                if (valid)
+                {
+                    const uint32_t digits = wf_real_layouts[format].digits;
+                    const unsigned __int128 quiet = wf_real_bits(format, wf_real_constant(format, WF_SOFT_NAN, false));
+                    *out = wf_real_from_bits(format, quiet | _bzhi_u64(payload, digits - 2u));
+                    ok = true;
+                }
+            }
+            if (used_rodata)
+            {
+                memset(eng->rodata + eng->rodata_used, 0, len);
+            }
+        }
+    }
+    if (out_wide_bad != NULL)
+    {
+        *out_wide_bad = wide_bad;
+    }
+    return ok;
+}
+
+// Whether TY (with IS_NULL_CONST for a null pointer constant) cannot convert to `const char *`, the parameter
+// of __builtin_nan/__builtin_nanf/__builtin_nanl (C17 6.5.2.2p7, #6782). Accepts pointers/arrays of any
+// character type (`char`, `signed char`, `unsigned char`), `void *`, and null pointer constants; refuses
+// incompatible pointers (`int *`, wide strings, `char **`, function pointers), non-null integers, floats,
+// structs, vectors, and `void`.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static bool wf_nan_arg_type_invalid_cold(WfEngine* eng, uint32_t ty, bool is_null_const)
+{
+    bool invalid = false;
+    if (wf_checks_on(eng))
+    {
+        const uint32_t raw = wf_ty_strip_bitfield(ty) & ~BUSTER_WF_TY_ATOMIC;
+        if (wf_ty_is_vector(eng, raw))
+        {
+            wf_fail_cold(eng, BUSTER_WF_VEC_CAST_ERROR);
+            invalid = true;
+        }
+        else if (!is_null_const)
+        {
+            const uint32_t decayed = (raw & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_decay_array(eng, raw) : raw;
+            const bool is_arr_ptr = (raw & BUSTER_WF_TY_ARRAY) != 0u && (decayed & BUSTER_WF_TY_PTR_MASK) == 0u;
+            const uint32_t ptr_depth = (decayed & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT;
+            if (is_arr_ptr || wf_ty_is_fn_type(decayed) || wf_ty_is_fnptr(decayed))
+            {
+                wf_fail_cold(eng, "incompatible pointer type passing argument to '__builtin_nan'");
+                invalid = true;
+            }
+            else if (ptr_depth == 0u)
+            {
+                if (!wf_cast_invalid_cold(eng, decayed, wf_ty_ptr(wf_ty_scalar(0u, false), 0u)))
+                {
+                    wf_fail_cold(eng, "incompatible integer to pointer conversion passing argument to '__builtin_nan'");
+                }
+                invalid = true;
+            }
+            else if (ptr_depth == 1u)
+            {
+                if (!wf_ty_is_void_pointer(decayed))
+                {
+                    const uint32_t pt = wf_ty_strip_bitfield(wf_ty_deref_ext(eng, decayed));
+                    const bool is_char = !wf_ty_is_bool_pointee(decayed) &&
+                                         (pt == wf_ty_scalar(0u, false) || pt == wf_ty_scalar(0u, true));
+                    if (!is_char)
+                    {
+                        wf_fail_cold(eng, "incompatible pointer type passing argument to '__builtin_nan'");
+                        invalid = true;
+                    }
+                }
+            }
+            else
+            {
+                wf_fail_cold(eng, "incompatible pointer type passing argument to '__builtin_nan'");
+                invalid = true;
+            }
+        }
+    }
+    return invalid;
+}
+
+// Emits a 16-byte aligned 80-bit x87 long double constant (LO, HI) in .rodata and loads its address into SCRATCH_REG.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static WfVal wf_emit_ldouble_bytes_cold(WfEngine* eng, uint64_t lo, uint16_t hi, uint8_t scratch_reg)
+{
+    const uint32_t old_used = eng->rodata_used;
+    const uint32_t roff = (old_used + 15u) & ~15u;
+    if (BUSTER_UNLIKELY(roff + 16u > eng->rodata_cap))
+    {
+        wf_fail_cold(eng, "rodata buffer capacity exceeded");
+    }
+    else
+    {
+        uint8_t* const dst = eng->rodata + roff;
+        if (roff != old_used)
+        {
+            memset(eng->rodata + old_used, 0, roff - old_used);
+        }
+        memset(dst, 0, 16u);
+        memcpy(dst, &lo, 8u);
+        memcpy(dst + 8u, &hi, 2u);
+        eng->rodata_used = roff + 16u;
+        eng->rodata_align = eng->rodata_align < 16u ? 16u : eng->rodata_align;
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, scratch_reg, 0u, 1u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)roff));
+    }
+    return wf_val_pack(scratch_reg, BUSTER_WF_VAL_LVAL, wf_ty_ldouble(), 0);
+}
+
+// Returns the ELF symbol index for the runtime library function corresponding to FORMAT ("nanf", "nan", or "nanl"),
+// using a pooled "__builtin_nan*" string with name_off = label + 10 so wf_join_library_symbols_cold merges it with
+// any declared function of that name without touching ident_sym_idx or calling wf_intern_one (--wf-pipe safe, #6782).
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static uint32_t wf_nan_runtime_sym_cold(WfEngine* eng, WfRealFormat format)
+{
+    static const char* const names[3] = { "__builtin_nanf", "__builtin_nan", "__builtin_nanl" };
+    const uint32_t fi = format == WF_REAL_F32 ? 0u : format == WF_REAL_F64 ? 1u : 2u;
+    const char* const full = names[fi];
+    const uint32_t full_len = (uint32_t)strlen(full);
+    const char* const short_name = full + 10u;
+    const uint32_t short_len = full_len - 10u;
+    uint32_t sym_idx = 0u;
+    for (uint32_t si = 1u; si < eng->sym_count && sym_idx == 0u; si += 1u)
+    {
+        if (wf_sym_is_builtin_use_cold(eng, &eng->syms[si]))
+        {
+            const char* const existing = (const char*)eng->str_pool + eng->syms[si].name_off;
+            if (strlen(existing) == short_len && memcmp(existing, short_name, short_len) == 0)
+            {
+                sym_idx = si;
+            }
+        }
+    }
+    if (sym_idx == 0u)
+    {
+        const uint32_t label = wf_pool_label_cold(eng, (const uint8_t*)full, full_len);
+        if (label != 0u)
+        {
+            sym_idx = wf_add_sym_id(eng, 0u, SHN_UNDEF, 0u, 0u, STB_GLOBAL, STT_NOTYPE);
+            if (sym_idx != 0u)
+            {
+                eng->syms[sym_idx].name_off = label + 10u;
+            }
+        }
+    }
+    return sym_idx;
+}
+
+// Lowers __builtin_nanf / __builtin_nan / __builtin_nanl in ordinary -O0 expressions (#6782).
+// Constant narrow string tags fold directly to quiet NaN bits without emitting a call or .rodata string;
+// valid runtime or non-foldable `const char *` arguments lower to a SysV call to nanf/nan/nanl.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static WfVal wf_emit_nan_builtin_cold(
+    WfEngine* eng, WfRealFormat format, uint32_t arg_s, uint32_t arg_e, uint8_t dst_reg, uint32_t outer_live)
+{
+    const uint32_t rty = format == WF_REAL_F32 ? wf_ty_float(false) : format == WF_REAL_F64 ? wf_ty_float(true) : wf_ty_ldouble();
+    WfVal result = wf_val_pack(dst_reg, 0u, rty, 0);
+    WfReal folded = wf_real_zero();
+    bool wide_bad = false;
+    if (!eng->failed)
+    {
+        if (wf_nan_tag_parse_cold(eng, format, arg_s, arg_e, &folded, &wide_bad))
+        {
+            if (format == WF_REAL_F32)
+            {
+                const uint32_t bits = (uint32_t)wf_real_bits(WF_REAL_F32, folded);
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, dst_reg, 0u, 0u, 0u, (int32_t)bits));
+            }
+            else if (format == WF_REAL_F64)
+            {
+                const uint64_t bits = (uint64_t)wf_real_bits(WF_REAL_F64, folded);
+                wf_emit_movabs_i64_cold(eng, dst_reg, bits);
+            }
+            else
+            {
+                const unsigned __int128 bits = wf_real_bits(WF_REAL_F80, folded);
+                result = wf_emit_ldouble_bytes_cold(eng, (uint64_t)bits, (uint16_t)(bits >> 64u), dst_reg);
+            }
+        }
+        else if (wide_bad)
+        {
+            if (wf_checks_on(eng))
+            {
+                wf_fail_cold(eng, "incompatible pointer type passing argument to '__builtin_nan'");
+            }
+        }
+        else if (!eng->failed)
+        {
+            const uint32_t live_regs = outer_live & 0xffffu;
+            const uint32_t save_mask = format == WF_REAL_F80 ? live_regs : (live_regs & ~(UINT32_C(1) << dst_reg));
+            if (save_mask != 0u)
+            {
+                wf_call_save_regs_cold(eng, save_mask);
+            }
+            const WfVal av = wf_lower_expr_slice_ex(eng, arg_s, arg_e, WF_REG_RDI, 0u);
+            if (!eng->failed)
+            {
+                const uint32_t aty = wf_ty_strip_bitfield(wf_val_type(av));
+                const bool is_int = (aty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID)) == 0u &&
+                                    !wf_ty_is_vector(eng, aty);
+                const bool is_null = is_int && wf_const_is_null_cold(eng, arg_s, arg_e);
+                if (!wf_nan_arg_type_invalid_cold(eng, aty, is_null))
+                {
+                    if (BUSTER_UNLIKELY(eng->mop_count >= (BUSTER_WF_MOP_RING_CAP - 128u)))
+                    {
+                        wf_flush_mops_cold(eng);
+                    }
+                    wf_emit_load_lval(eng, wf_emit_cast_cold(eng, av, wf_ty_ptr(wf_ty_scalar(0u, false), 0u), WF_REG_RDI), WF_REG_RDI);
+                    const uint32_t sym_idx = wf_nan_runtime_sym_cold(eng, format);
+                    if (!eng->failed && sym_idx != 0u)
+                    {
+                        wf_em_raw(eng, WF_MOP_CALL_REL32 | (3u << 6) | (BUSTER_WF_MOP_FLAG_RELOC << 20), sym_idx);
+                        BUSTER_WF_CENSUS_NOTE_CALL(eng, false);
+                        if (format == WF_REAL_F80)
+                        {
+                            eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
+                            (void)wf_frame_sub(eng, 16u);
+                            const int32_t ret_slot = eng->fn_next_slot;
+                            wf_call_full_ret_x87_cold(eng, ret_slot);
+                            result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, rty, ret_slot);
+                        }
+                        else
+                        {
+                            wf_emit_xmm_mov_gp_cold(eng, false, format == WF_REAL_F64, 0u, dst_reg);
+                        }
+                    }
+                }
+            }
+            if (save_mask != 0u)
+            {
+                wf_call_restore_regs_cold(eng, save_mask);
+            }
+        }
+    }
+    return result;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint8_t dst_reg, uint32_t outer_live, uint32_t* out_next)
 {
@@ -14077,7 +14385,8 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
     uint32_t end_p = p;
     uint32_t arg_s = p;
     uint8_t pd = 0u;
-    if (p < limit && kinds[p] == WF_TOK_LPAREN)
+    const bool has_lparen = p < limit && kinds[p] == WF_TOK_LPAREN;
+    if (has_lparen)
     {
         pd = pdepths[p];
         arg_s = p + 1u;
@@ -14088,7 +14397,11 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
     {
         *out_next = p;
     }
-    if (arg_s != end_p)
+    if (!has_lparen && (kw == WF_TOK_KW_BUILTIN_INFF || kw == WF_TOK_KW_BUILTIN_INF || kw == WF_TOK_KW_BUILTIN_NANF))
+    {
+        wf_fail_cold(eng, "a builtin without its arguments");
+    }
+    else if (arg_s != end_p || kw == WF_TOK_KW_BUILTIN_NANF)
     {
         // A call without arguments has a better message below.
         wf_builtin_check_count_cold(eng, wf_keyword_builtin(kw), wf_count_args_cold(kinds, arg_s, end_p));
@@ -14115,11 +14428,18 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
             }
         }
     }
-    else if (kw == WF_TOK_KW_BUILTIN_INFF || kw == WF_TOK_KW_BUILTIN_NANF)
+    else if (kw == WF_TOK_KW_BUILTIN_INFF)
     {
-        const int32_t bits = (kw == WF_TOK_KW_BUILTIN_INFF) ? (int32_t)UINT32_C(0x7f800000) : (int32_t)UINT32_C(0x7fc00000);
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, dst_reg, 0u, 0u, 0u, bits));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, dst_reg, 0u, 0u, 0u, (int32_t)UINT32_C(0x7f800000)));
         result = wf_val_pack(dst_reg, 0u, wf_ty_float(false), 0);
+    }
+    else if (kw == WF_TOK_KW_BUILTIN_NANF)
+    {
+        if (has_lparen && arg_s < end_p && kinds[end_p - 1u] == WF_TOK_COMMA)
+        {
+            wf_expect(eng, false, end_p);
+        }
+        result = wf_emit_nan_builtin_cold(eng, WF_REAL_F32, arg_s, end_p, dst_reg, outer_live);
     }
     else
     {
@@ -19323,6 +19643,8 @@ typedef struct
     const WfBuiltinSig* sig; // a builtin's call: argument ARG of ARGS is typed next, and [rhs_s, rhs_e) are the ones behind it
     uint32_t arg;
     uint32_t args;
+    uint32_t arg_s;
+    uint32_t arg_e;
     WfTypePfx pfx;
 } WfTypeFrame;
 
@@ -19492,13 +19814,17 @@ static WfType wf_builtin_call_type_cold(WfEngine* eng, const WfBuiltinSig* sig, 
 // Checks argument K of a builtin's call, which nothing evaluates, as the emitters check one that they convert: it has the TYPE, and
 // the call's first one FIRST.
 BUSTER_WF_PRESERVE_TAIL_COLD
-static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, uint32_t k, WfType type, uint32_t first)
+static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, uint32_t k, WfType type, uint32_t first, bool is_null_const)
 {
     const uint32_t ty = type.word;
     const uint8_t param = sig->params[k < 4u ? k : 3u];
     if (wf_builtin_type_is_vector(param))
     {
         wf_builtin_check_vector_cold(eng, param, ty);
+    }
+    else if (param == WF_BT_CSTR)
+    {
+        (void)wf_nan_arg_type_invalid_cold(eng, ty, is_null_const);
     }
     else if (param >= WF_BT_BOOL && param <= WF_BT_POINTER && wf_ty_is_vector(eng, ty))
     {
@@ -19999,7 +20325,8 @@ static inline const WfBuiltinSig* wf_builtin_sig_at(const WfEngine* eng, uint32_
     const WfBuiltinSig* sig = NULL;
     if (k >= WF_TOK_KW_BUILTIN_VA_START && k <= WF_TOK_KW_BUILTIN_SIGNBITL)
     {
-        sig = wf_keyword_builtin(k)->least != 0u ? wf_keyword_builtin(k) : NULL;
+        const WfBuiltinSig* const ks = wf_keyword_builtin(k);
+        sig = ks->result != WF_BT_NONE && ks->most != BUSTER_WF_BUILTIN_MANY ? ks : NULL;
     }
     else if (k == WF_TOK_IDENT && BUSTER_UNLIKELY(eng->binds[id] == 0u))
     {
@@ -20547,6 +20874,8 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                     fstk[fsp].args = args;
                     cur_e = wf_find_comma(kinds, cur_s + 2u, close - 1u);
                     cur_s += 2u;
+                    fstk[fsp].arg_s = cur_s;
+                    fstk[fsp].arg_e = cur_e;
                     fstk[fsp].rhs_s = cur_e + 1u;
                     fstk[fsp].rhs_e = close - 1u;
                     fsp += 1u;
@@ -20805,9 +21134,16 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
             if (fstk[top].bin_op == BUSTER_WF_TYPE_ARGS)
             {
                 WfTypeFrame* const call = &fstk[top];
-                x = wf_expr_value(wf_expr_convert(eng, x).type);
+                const WfExprInfo conv = wf_expr_convert(eng, x);
+                const uint32_t cty = conv.type.word;
+                const uint8_t cparam = call->sig->params[call->arg < 4u ? call->arg : 3u];
+                const bool is_int = (cty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID)) == 0u &&
+                                    !wf_ty_is_vector(eng, cty);
+                const bool is_null = (conv.flags & BUSTER_WF_EXPR_NULL_POINTER) != 0u ||
+                                     (cparam == WF_BT_CSTR && is_int && wf_const_is_null_cold(eng, call->arg_s, call->arg_e));
+                x = wf_expr_value(conv.type);
                 call->lhs = call->arg == 0u ? x : call->lhs;
-                wf_builtin_check_arg_cold(eng, call->sig, call->arg, x.type, call->lhs.type.word);
+                wf_builtin_check_arg_cold(eng, call->sig, call->arg, x.type, call->lhs.type.word, is_null);
                 call->arg += 1u;
                 if (call->sig->params[call->arg < 4u ? call->arg : 3u] == WF_BT_CONSTANT)
                 {
@@ -20818,6 +21154,8 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 {
                     cur_s = call->rhs_s;
                     cur_e = wf_find_comma(kinds, cur_s, call->rhs_e);
+                    call->arg_s = cur_s;
+                    call->arg_e = cur_e;
                     call->rhs_s = cur_e + 1u;
                     break;
                 }

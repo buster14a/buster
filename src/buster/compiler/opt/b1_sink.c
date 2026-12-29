@@ -421,6 +421,72 @@ static uint32_t wf_sink_unevaluated_type(WfB1SinkCtx* sink, uint32_t s, uint32_t
     return ty;
 }
 
+// Lowers __builtin_nanf / __builtin_nan / __builtin_nanl in B1 (#6782).
+// Constant narrow string tags fold directly to quiet NaN constants; valid runtime or non-foldable
+// `const char *` arguments emit a direct IR call to nanf/nan/nanl.
+BUSTER_WF_OPT_B1_COLD_OZ
+static WfB1Val wf_sink_eval_nan_cold(WfB1SinkCtx* sink, WfRealFormat format, uint32_t arg_s, uint32_t arg_e)
+{
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    WfEngine* const eng = fc->eng;
+    const uint32_t rty = format == WF_REAL_F32 ? wf_ty_float(false) : format == WF_REAL_F64 ? wf_ty_float(true) : wf_ty_ldouble();
+    WfB1Val out = wf_b1_make_imm_i(0, rty);
+    if (wf_b1_ok(fc) && !eng->failed)
+    {
+        WfReal folded = wf_real_zero();
+        bool wide_bad = false;
+        if (wf_nan_tag_parse_cold(eng, format, arg_s, arg_e, &folded, &wide_bad))
+        {
+            if (format == WF_REAL_F80)
+            {
+                const unsigned __int128 bits = wf_real_bits(WF_REAL_F80, folded);
+                const uint32_t id = wf_b1_emit_fconst_bytes(fc, (uint64_t)bits, (uint64_t)(bits >> 64u));
+                out = wf_b1_make_rval(id, rty, 0u);
+            }
+            else
+            {
+                const uint64_t bits = (uint64_t)wf_real_bits(format, folded);
+                out = wf_b1_make_imm_f(bits, rty);
+            }
+        }
+        else if (wide_bad)
+        {
+            wf_b1_invalid(eng, "incompatible pointer type passing argument to '__builtin_nan'");
+        }
+        else if (!eng->failed)
+        {
+            uint32_t end_p = arg_s;
+            sink->live_depth += 1u;
+            const WfB1Val raw = wf_sink_eval_expr_val(sink, arg_s, 0u, &end_p);
+            sink->live_depth -= 1u;
+            fc->unread = fc->unread || end_p != arg_e;
+            if (wf_b1_ok(fc) && !eng->failed)
+            {
+                const uint32_t aty = wf_b1_v_kind(raw) == WF_B1_V_FN_SYM ? wf_b1_fn_ptr_type(fc, raw) : wf_ty_strip_bitfield(raw.wf_ty);
+                const bool is_int = (aty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID)) == 0u &&
+                                    !wf_ty_is_vector(eng, aty);
+                const bool is_null = is_int && wf_const_is_null_cold(eng, arg_s, arg_e);
+                if (!wf_nan_arg_type_invalid_cold(eng, aty, is_null))
+                {
+                    static const char* const lib_names[3] = { "nanf", "nan", "nanl" };
+                    const uint32_t cstr_ty = wf_ty_ptr(wf_ty_scalar(0u, false), 0u);
+                    const uint8_t ret_ir = format == WF_REAL_F32 ? WF_IR_TY_F32 : format == WF_REAL_F64 ? WF_IR_TY_F64 : WF_IR_TY_F80;
+                    const char* const fnm = lib_names[format == WF_REAL_F32 ? 0u : format == WF_REAL_F64 ? 1u : 2u];
+                    const uint32_t sym = wf_b1_library_sym(fc->mc, fnm, ret_ir);
+                    const WfB1Val cal = wf_b1_v_make_fn_sym(sym, 0u, rty, 0u);
+                    const WfB1Val arg = wf_b1_make_rval(wf_b1_materialize_as(fc, raw, cstr_ty), cstr_ty, 0u);
+                    out = wf_b1_emit_call(fc, cal, &arg, 1u);
+                }
+                else
+                {
+                    eng->b1_error = WF_B1_ERROR_STANDS;
+                }
+            }
+        }
+    }
+    return out;
+}
+
 // The call of the builtin ROW, which has no keyword, with its parenthesis at *P_IO, which goes behind it, and OUT gets its value. The
 // ones that name an instruction ask for it, whatever the target has.
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -437,6 +503,8 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
     const uint32_t cap = (uint32_t)(sizeof(picks) / sizeof(picks[0]));
     uint32_t typed = 0u; // the type of an argument that isn't evaluated
     uint32_t last = 0u;  // where the last argument that is evaluated starts
+    uint32_t cstr_s = 0u;
+    uint32_t cstr_e = 0u;
     int64_t imm = 0;
     uint32_t n = 0u;
     uint32_t n_stored = 0u;
@@ -456,6 +524,16 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             typed = which == WF_BUILTIN_NONDETERMINISTIC ? wf_sink_unevaluated_type(sink, p + 1u, end) : typed;
             // -O0's copy of the reader finds the errors in it, but for a name's, which the typer finds.
             fc->unread = fc->unread || p + 2u != end || which != WF_BUILTIN_NONDETERMINISTIC;
+            p = end;
+        }
+        else if (param == WF_BT_CSTR)
+        {
+            const uint32_t end = wf_sink_arg_end(kinds, p + 1u, limit);
+            if (n == 0u)
+            {
+                cstr_s = p + 1u;
+                cstr_e = end;
+            }
             p = end;
         }
         else if (param == WF_BT_CONSTANT)
@@ -571,6 +649,13 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
                 *out = wf_b1_make_rval(wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, wide ? WF_IR_TY_F64 : WF_IR_TY_F32, v), rty, 0u);
             }
             break;
+            case WF_BUILTIN_NAN: *out = wf_sink_eval_nan_cold(sink, WF_REAL_F64, cstr_s, cstr_e); break;
+            case WF_BUILTIN_NANL: *out = wf_sink_eval_nan_cold(sink, WF_REAL_F80, cstr_s, cstr_e); break;
+            case WF_BUILTIN_INFL:
+            case WF_BUILTIN_HUGE_VALL:
+                *out = wf_b1_make_rval(wf_b1_emit_fconst_bytes(fc, UINT64_C(0x8000000000000000), UINT64_C(0x7FFF)), rty, 0u);
+                break;
+            case WF_BUILTIN_HUGE_VALF: *out = wf_b1_make_imm_f(UINT64_C(0x7F800000), rty); break;
             case WF_BUILTIN_ALLOCA:
             {
                 const uint32_t none = BUSTER_WF_IR_VAL_NONE;
@@ -1552,22 +1637,34 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
     else if (k == WF_TOK_KW_BUILTIN_INFF || k == WF_TOK_KW_BUILTIN_INF || k == WF_TOK_KW_BUILTIN_NANF)
     {
         p += 1u;
-        if (p < limit && kinds[p] == WF_TOK_LPAREN)
+        if (p >= limit || kinds[p] != WF_TOK_LPAREN)
         {
-            fc->unread = fc->unread || kinds[p + 1u] != WF_TOK_RPAREN;
-            p = wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
-        }
-        if (k == WF_TOK_KW_BUILTIN_INF)
-        {
-            out = wf_b1_make_imm_f(UINT64_C(0x7FF0000000000000), wf_ty_float(true));
-        }
-        else if (k == WF_TOK_KW_BUILTIN_INFF)
-        {
-            out = wf_b1_make_imm_f(UINT64_C(0x7F800000), wf_ty_float(false));
+            wf_b1_error(eng, "a builtin without its arguments");
         }
         else
         {
-            out = wf_b1_make_imm_f(UINT64_C(0x7FC00000), wf_ty_float(false));
+            const uint32_t arg_s = p + 1u;
+            const uint32_t behind = wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
+            const bool closed = behind > arg_s && kinds[behind - 1u] == WF_TOK_RPAREN;
+            const uint32_t arg_e = closed ? behind - 1u : behind;
+            fc->unread = fc->unread || !closed || (arg_s < arg_e && kinds[arg_e - 1u] == WF_TOK_COMMA);
+            wf_builtin_check_count_cold(eng, wf_keyword_builtin(k), wf_count_args_cold(kinds, arg_s, arg_e));
+            p = behind;
+            if (!eng->failed)
+            {
+                if (k == WF_TOK_KW_BUILTIN_INF)
+                {
+                    out = wf_b1_make_imm_f(UINT64_C(0x7FF0000000000000), wf_ty_float(true));
+                }
+                else if (k == WF_TOK_KW_BUILTIN_INFF)
+                {
+                    out = wf_b1_make_imm_f(UINT64_C(0x7F800000), wf_ty_float(false));
+                }
+                else
+                {
+                    out = wf_sink_eval_nan_cold(sink, WF_REAL_F32, arg_s, arg_e);
+                }
+            }
         }
     }
     else if (k == WF_TOK_KW_SYNC_SYNCHRONIZE)

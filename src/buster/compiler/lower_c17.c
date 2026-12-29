@@ -7922,6 +7922,27 @@ static bool wf_eval_named_builtin_cold(
             *out_val = wf_val_pack(dst_reg, 0u, rty, 0);
         }
         break;
+        case WF_BUILTIN_NAN:
+        case WF_BUILTIN_NANL:
+        {
+            if (nargs == 1u && ae[0] < rparen)
+            {
+                wf_expect(eng, false, rparen);
+            }
+            *out_val = wf_emit_nan_builtin_cold(eng, which == WF_BUILTIN_NAN ? WF_REAL_F64 : WF_REAL_F80, as[0], ae[0], dst_reg, outer_live);
+        }
+        break;
+        case WF_BUILTIN_INFL:
+        case WF_BUILTIN_HUGE_VALL:
+            *out_val = !eng->failed ? wf_emit_ldouble_bytes_cold(eng, UINT64_C(0x8000000000000000), UINT16_C(0x7FFF), dst_reg)
+                                    : wf_val_pack(dst_reg, 0u, rty, 0);
+            break;
+        case WF_BUILTIN_HUGE_VALF:
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, dst_reg, 0u, 0u, 0u, (int32_t)UINT32_C(0x7F800000)));
+            *out_val = wf_val_pack(dst_reg, 0u, rty, 0);
+        }
+        break;
         case WF_BUILTIN_COMPLEX: *out_val = wf_eval_builtin_complex_cold(eng, lparen, rparen, dst_reg, outer_live); break;
         case WF_BUILTIN_ROTATELEFT32:
         case WF_BUILTIN_ROTATELEFT64:

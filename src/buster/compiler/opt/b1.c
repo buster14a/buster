@@ -1808,14 +1808,15 @@ static uint32_t wf_b1_library_sym(WfB1ModuleCtx* mc, const char* name, uint8_t r
     {
         at += 1u;
     }
-    const bool is_atomic = name[0] == '_' && memcmp(name, "__atomic_", 9u) == 0;
+    const bool is_special = (name[0] == '_' && memcmp(name, "__atomic_", 9u) == 0) ||
+                            (name[0] == 'n' && (strcmp(name, "nan") == 0 || strcmp(name, "nanf") == 0 || strcmp(name, "nanl") == 0));
     const uint32_t sym = at < mc->library_count
                              ? mc->library_syms[at]
-                             : (is_atomic ? wf_opt_mod_add_sym_unique(mc->mod, name, (uint32_t)strlen(name), WF_IR_SYM_FUNC_EXTERN, ret)
-                                          : wf_b1_add_library_fn(mc->mod, name, ret));
+                             : (is_special ? wf_opt_mod_add_sym_unique(mc->mod, name, (uint32_t)strlen(name), WF_IR_SYM_FUNC_EXTERN, ret)
+                                           : wf_b1_add_library_fn(mc->mod, name, ret));
     if (at == mc->library_count && sym != BUSTER_WF_IR_SYM_NONE)
     {
-        if (is_atomic)
+        if (is_special)
         {
             mc->mod->syms[sym].flags |= BUSTER_WF_IR_SYM_LIBRARY;
         }

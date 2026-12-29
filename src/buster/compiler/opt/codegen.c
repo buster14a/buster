@@ -314,6 +314,21 @@ static void wf_opt_forget_function_cold(uint32_t id)
 static uint32_t wf_opt_codegen_named(WfEngine* eng, const char* name, uint32_t len, bool is_library)
 {
     uint32_t sym = is_library ? wf_atomic_symbol_named_cold(eng, name, len) : 0u;
+    if (sym == 0u && is_library && name[0] == 'n')
+    {
+        if (len == 3u && memcmp(name, "nan", 3u) == 0)
+        {
+            sym = wf_nan_runtime_sym_cold(eng, WF_REAL_F64);
+        }
+        else if (len == 4u && memcmp(name, "nanf", 4u) == 0)
+        {
+            sym = wf_nan_runtime_sym_cold(eng, WF_REAL_F32);
+        }
+        else if (len == 4u && memcmp(name, "nanl", 4u) == 0)
+        {
+            sym = wf_nan_runtime_sym_cold(eng, WF_REAL_F80);
+        }
+    }
     if (sym == 0u)
     {
         const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)name, len);

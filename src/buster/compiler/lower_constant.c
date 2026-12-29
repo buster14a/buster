@@ -1882,11 +1882,11 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "constant_p", WF_CE_BUILTIN_CONSTANT_P, WF_BT_NONE, WF_BT_INT, 1u },
     { "nan", WF_CE_BUILTIN_NAN, WF_BT_NONE, WF_BT_DOUBLE, 1u },
     { "nanf", WF_CE_BUILTIN_NAN, WF_BT_NONE, WF_BT_FLOAT, 1u },
-    { "nanl", WF_CE_BUILTIN_NAN, WF_BT_NONE, WF_BT_NONE, 1u }, // a result of WF_BT_NONE is a long double here
-    { "infl", WF_CE_BUILTIN_INFINITY, WF_BT_NONE, WF_BT_NONE, 0u },
+    { "nanl", WF_CE_BUILTIN_NAN, WF_BT_NONE, WF_BT_LDOUBLE, 1u },
+    { "infl", WF_CE_BUILTIN_INFINITY, WF_BT_NONE, WF_BT_LDOUBLE, 0u },
     { "huge_val", WF_CE_BUILTIN_INFINITY, WF_BT_NONE, WF_BT_DOUBLE, 0u },
     { "huge_valf", WF_CE_BUILTIN_INFINITY, WF_BT_NONE, WF_BT_FLOAT, 0u },
-    { "huge_vall", WF_CE_BUILTIN_INFINITY, WF_BT_NONE, WF_BT_NONE, 0u },
+    { "huge_vall", WF_CE_BUILTIN_INFINITY, WF_BT_NONE, WF_BT_LDOUBLE, 0u },
     { "popcount", WF_CE_BUILTIN_POPCOUNT, WF_BT_UINT, WF_BT_INT, 1u },
     { "popcountl", WF_CE_BUILTIN_POPCOUNT, WF_BT_ULONG, WF_BT_INT, 1u },
     { "popcountll", WF_CE_BUILTIN_POPCOUNT, WF_BT_ULLONG, WF_BT_INT, 1u },
@@ -2094,26 +2094,34 @@ static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfCons
 BUSTER_WF_COLD
 static WfConst wf_ce_nan_cold(WfEngine* eng, WfType type, uint32_t p, uint32_t limit)
 {
-    const uint32_t str_e = wf_kind_run_end(eng->tile->kind, p, limit, WF_TOK_STR);
-    uint8_t text[64];
-    uint32_t next = p;
-    const uint32_t len = str_e > p && str_e == limit ? wf_unescape_adj_str_cold(eng, &next, str_e, text, (uint32_t)sizeof(text)) : (uint32_t)sizeof(text);
-    const bool hex = len < sizeof(text) && len > 1u && text[0] == '0' && (text[1] | 0x20u) == 'x';
-    const uint32_t base = hex ? 16u : (len < sizeof(text) && len > 0u && text[0] == '0' ? 8u : 10u);
-    uint64_t payload = 0u;
-    bool valid = len < sizeof(text);
-    for (uint32_t i = hex ? 2u : 0u; i < len && valid; i += 1u)
-    {
-        const uint32_t c = text[i];
-        const uint32_t digit = c - '0' <= 9u ? c - '0' : ((c | 0x20u) - 'a' <= 5u ? (c | 0x20u) - 'a' + 10u : 99u);
-        valid = digit < base;
-        payload = payload * base + digit;
-    }
     const WfRealFormat format = wf_type_real_format(type);
-    const uint32_t digits = wf_real_layouts[format].digits;
-    const unsigned __int128 quiet = wf_real_bits(format, wf_real_constant(format, WF_SOFT_NAN, false));
-    WfConst r = wf_const_real(wf_real_from_bits(format, quiet | _bzhi_u64(payload, digits - 2u)), type, false);
-    return valid ? r : wf_const_lose(r, type, WF_REASON_OPERANDS);
+    WfReal real = wf_real_zero();
+    bool wide_bad = false;
+    WfConst r = wf_const_unknown(type, WF_REASON_OPERANDS);
+    if (wf_nan_tag_parse_cold(eng, format, p, limit, &real, &wide_bad))
+    {
+        r = wf_const_real(real, type, false);
+    }
+    else if (wide_bad)
+    {
+        if (wf_checks_on(eng))
+        {
+            wf_fail_cold(eng, "incompatible pointer type passing argument to '__builtin_nan'");
+        }
+    }
+    else if (!eng->failed && p < limit)
+    {
+        const bool saved_eval = eng->vm_eval;
+        eng->vm_eval = false;
+        const WfExprInfo info = wf_infer_expr_type_cold(eng, p, limit, NULL);
+        eng->vm_eval = saved_eval;
+        const uint32_t aty = info.type.word;
+        const bool is_int = (aty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID)) == 0u &&
+                            !wf_ty_is_vector(eng, aty);
+        const bool is_null = (info.flags & BUSTER_WF_EXPR_NULL_POINTER) != 0u || (is_int && wf_const_is_null_cold(eng, p, limit));
+        (void)wf_nan_arg_type_invalid_cold(eng, aty, is_null);
+    }
+    return r;
 }
 
 // The type name [p, end); false if something else stands there.

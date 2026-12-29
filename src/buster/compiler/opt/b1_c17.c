@@ -1843,6 +1843,11 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                     }
                     if (b == 0u)
                     {
+                        wf_check_unknown_builtin_cold(fc->eng, id);
+                        b = fc->eng->binds[id];
+                    }
+                    if (b == 0u)
+                    {
                         wf_fail_undeclared_cold(fc->eng, id, "use of undeclared identifier");
                     }
                     wty = wf_val_type(b);
@@ -1875,6 +1880,11 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                     if (BUSTER_UNLIKELY(b == 0u && wf_func_name_is_ident(fc->eng, id)))
                     {
                         b = wf_func_name_lookup_cold(fc->eng, id);
+                    }
+                    if (b == 0u)
+                    {
+                        wf_check_unknown_builtin_cold(fc->eng, id);
+                        b = fc->eng->binds[id];
                     }
                     if (b == 0u)
                     {
