@@ -231,7 +231,7 @@ static int wf_cc_main(int argc, char** argv)
                             memset(wf_opt_prebuf + 8192u, 0, BUSTER_WF_SRC_PAD);
                             if (single_sz < 1048576u && wf_opt_scan_unit_hint(wf_opt_prebuf, 8192u) == 2u)
                             {
-                                init_flags |= BUSTER_WF_INIT_UNITY;
+                                init_flags |= wf_unit_unity_flags(wf_opt_prebuf, 8192u);
                             }
                             if ((init_flags & BUSTER_WF_INIT_UNITY) == 0u)
                             {
@@ -249,7 +249,7 @@ static int wf_cc_main(int argc, char** argv)
                     const uint32_t hint = wf_opt_scan_unit_hint(wf_opt_prebuf, single_sz);
                     if (hint == 2u)
                     {
-                        init_flags |= BUSTER_WF_INIT_UNITY;
+                        init_flags |= wf_unit_unity_flags(wf_opt_prebuf, single_sz);
                     }
                     else if (cli->include_count == 0u && hint == 0u)
                     {
@@ -258,10 +258,6 @@ static int wf_cc_main(int argc, char** argv)
                     else
                     {
                         init_flags |= BUSTER_WF_INIT_MEDIUM_UNIT;
-                        if (single_sz >= 16384u)
-                        {
-                            init_flags |= BUSTER_WF_INIT_DENSE_TILE;
-                        }
                     }
                 }
             }

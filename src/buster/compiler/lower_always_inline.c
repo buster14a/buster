@@ -13,7 +13,7 @@
 
 // These functions run once an expansion, hundreds of times in a unit that has any, and never in most units: away from the
 // hot text, but optimized for speed, which `cold` isn't.
-#define BUSTER_WF_AI_TEXT __attribute__((noinline, section(".text.unlikely.")))
+#define BUSTER_WF_AI_TEXT __attribute__((noinline BUSTER_WF_PLACED(".text.unlikely.")))
 
 #define BUSTER_WF_AI_MAX_FNS 4095u
 #define BUSTER_WF_AI_MAX_PARAMS 16384u
@@ -524,10 +524,9 @@ static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bo
             const uint32_t saved_undo = eng->undo_count;
             const uint32_t saved_tag_undo = eng->tag_undo_count;
             const uint16_t saved_scope = eng->local_scope_depth;
-            WfBind* const saved_locals = eng->lazy_saved_locals;
             if (saved_undo != 0u || saved_tag_undo != 0u)
             {
-                wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
+                wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo);
             }
             eng->local_scope_depth = 0u;
 #if BUSTER_WF_OPT
@@ -544,7 +543,7 @@ static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bo
             eng->local_scope_depth = saved_scope;
             if (saved_undo != 0u || saved_tag_undo != 0u)
             {
-                wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
+                wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo);
             }
         }
     }
@@ -773,15 +772,48 @@ BUSTER_WF_PRESERVE_COLD
 static void wf_ai_names_at(WfEngine* eng, uint32_t from, uint32_t to)
 {
     // 0 is behind everything. What was changed between the two is taken back from the last change on, or made again from the first on.
+    // redeclared[] is append-only in held_back order, so binary search bounds [first, last) in O(log N + K) (#6584).
     const uint32_t start = from != 0u ? from : UINT32_MAX;
-    const uint32_t low = start < to ? start : to;
-    const uint32_t high = start < to ? to : start;
-    const uint32_t n = eng->redeclared_count;
-    for (uint32_t i = 0u; i < n; i += 1u)
+    if (to != start)
     {
-        const WfRedeclared* const e = &eng->types->redeclared[to < start ? n - 1u - i : i];
-        if (e->held_back >= low && e->held_back < high)
+        const uint32_t low = start < to ? start : to;
+        const uint32_t high = start < to ? to : start;
+        const WfRedeclared* const log = eng->types->redeclared;
+        const uint32_t n = eng->redeclared_count;
+        uint32_t first = 0u;
+        uint32_t hi = n;
+        while (first < hi)
         {
+            const uint32_t mid = first + ((hi - first) >> 1);
+            if (log[mid].held_back < low)
+            {
+                first = mid + 1u;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+        uint32_t last = high == UINT32_MAX ? n : first;
+        if (high != UINT32_MAX)
+        {
+            hi = n;
+            while (last < hi)
+            {
+                const uint32_t mid = last + ((hi - last) >> 1);
+                if (log[mid].held_back < high)
+                {
+                    last = mid + 1u;
+                }
+                else
+                {
+                    hi = mid;
+                }
+            }
+        }
+        for (uint32_t i = first; i < last; i += 1u)
+        {
+            const WfRedeclared* const e = &log[to < start ? (last - 1u - (i - first)) : i];
             wf_ai_bind(eng, e->id, to < start ? e->before : e->after, to < start ? e->before_code : e->after_code);
             wf_note_own_align(eng, to < start ? e->before_align : e->after_align);
         }

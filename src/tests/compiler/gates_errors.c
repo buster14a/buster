@@ -78,7 +78,6 @@ static const WfErFunction wf_er_functions[] = {
 static const char* const wf_er_optimizer_takes[] = {
     "int ar_late(void) __attribute__((aligned(256)))",
     "int ar_self(void) __attribute__((aligned(256)))",
-    "int f(int x) { return __builtin_constant_p(x); }",
     "char *p = __builtin_alloca(x);",
     "void f(void) { __atomic_thread_fence(5); }",
     "void f(void) { __atomic_signal_fence(5); }",

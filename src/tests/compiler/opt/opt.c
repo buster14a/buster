@@ -1253,11 +1253,11 @@ static bool test_opt1_cli_predefs_and_fallback(void)
     // while -O0's builtins stay accepted.
     {
         const char* const unknown_builtin_cases[2] = {
-            "int f(int x) { return __builtin_constant_p(x); }\n",
+            "int f(void) { return (int)__builtin_readcyclecounter(); }\n",
             "int f(void) { return __builtin_reduce_add(0); }\n",
         };
         const char* const unknown_builtin_names[2] = {
-            "__builtin_constant_p",
+            "__builtin_readcyclecounter",
             "__builtin_reduce_add",
         };
         const WfOptCfg bcfg = wf_opt_test_default_cfg();
@@ -1589,12 +1589,13 @@ static bool test_opt1_decl_item_end(void)
         SIZE = 2 * BUSTER_WF_TILE_PAD + MOST + 64,
     };
     static WfTile tile;
+    static WfTileBacking masks;
     static uint8_t kinds[SIZE];
     bool ok = true;
     uint32_t runs = 0u;
     tile.kind = kinds;
-    tile.semi_mask = tile.backing.semis;
-    tile.top_end_mask = tile.backing.ends;
+    tile.semi_mask = masks.semis;
+    tile.top_end_mask = masks.ends;
     for (uint32_t c = 0u; c < sizeof(cases) / sizeof(cases[0]); c += 1u)
     {
         const uint32_t n = (uint32_t)strlen(cases[c].tokens);

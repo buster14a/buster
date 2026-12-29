@@ -24,9 +24,8 @@ FIFOs and `-o -` fall back to the slab path (which passes large `.rodata`, `.dat
 contiguous ELF image.
 
 Header text that lies in 4 KiB pages is mapped ahead of its reads, 64 KiB at a time (`MADV_POPULATE_WRITE`,
-`wf_vfs_arena_alloc_cold`); a page that faults inside the kernel's copy costs about four times as much. That is the
-text of a unit the driver took to have no include, text past a medium unit's shared huge page (below), and a batch's
-text past its ELF scratch. Before that shared page, when every such unit's header text lay in 4 KiB pages, mapping
+`wf_vfs_arena_alloc_cold`); a page that faults inside the kernel's copy costs about four times as much. That is
+text past the first 2 MiB of a file with headers (below, 16 KiB at a time) and a batch's text past its ELF scratch. Before that shared page, when every such unit's header text lay in 4 KiB pages, mapping
 ahead took 2.7%, 2.3% and 1.8% off Lua's `lstrlib.c`, `lapi.c` and `lvm.c` alone on the 9700X, 1.2% off
 c-testsuite's 220 units one process each and 1.1% off Lua's 33-unit batch
 ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-4961-lazy-static-2026-12-16)).
@@ -38,26 +37,48 @@ compresses identifier and keyword positions, and copies unmodified spans in bulk
 The call parser filters separators by both parenthesis and brace depth and compresses the
 argument boundaries in one vector for calls with fewer than 64 interior tokens.
 
-The static driver shares the first 2 MiB of header storage with the hot tables for medium
-units. A `MEDIUM_UNIT` compile starts its identifier, macro, string-pool,
-preprocessing-token, symbol, relocation, branch-patch, struct, struct-field,
-function-signature, lazy-prototype and lazy-token tables compact in that already-zeroed
-shared huge page (`ident_cap` 2,048, `macro_cap` 1,024, `str_pool_cap` 32 KiB,
-`pp_tok_cap` 4,096, `sym_cap` 512, `reloc_cap` 1,024, `patch_cap` 1,024, `struct_cap` 256,
-`struct_field_cap` 512, `fn_sig_cap` 256, `lazy_proto_cap` 512 and `lazy_tok_cap` 4,096);
-any overflow grows through the existing `wf_grow_*_cold` path in the 4 KiB slab, and those
-tables no longer appear in the first-page `process_madvise` list, which drops from 62 ranges
-to 33. From 16 KiB of input it also requests a huge page for the token tile. In a batch
-the first header page holds the identifier cache, predefined macro snapshot and start of
-the ELF buffer. Header allocation skips that buffer, and the mapping grows to preserve
-header capacity. These layouts work with ordinary pages when huge pages are unavailable.
+The engine's tables, how large each starts for an input and where it lies are in one place,
+[`compiler/tables.c`](../../src/buster/compiler/tables.c): `BUSTER_WF_TABLES` and `BUSTER_WF_COLUMNS` describe them, and `BUSTER_WF_CAPS`
+has a column for each `WfPlan`. `wf_plan_of` chooses the plan: one for a file without an `#include` and one for a file with headers, both
+for files of less than 64 KiB, two for large files, two for unity units (one for those of 56 files or more), one for a batch, and one for the
+rest. `wf_grow_cold` in
+[`compiler/memory.c`](../../src/buster/compiler/memory.c) makes any table larger, and `wf_tile_grow_cold` the tile, also in the middle of
+an expansion: what a macro makes goes into the spill buffer only once the tile is as long as in every other unit.
 
-A unit that a process compiles alone touches fewer pages where two stages use one place at different times (#4961). The depths of
-braces and parentheses stand where the lengths and the raw kinds of the tokens were, and the structure's masks where the interner had
-its queues (`WfTile`, `WfTileBacking`). A small unit keeps its raw tokens behind the text of its headers (`WfRawWindow`) and goes on in the
-tile's own arrays when those are full (`wf_raw_full_cold`). A function body that was held back is read in the lazy tile's first page
-if it has up to 512 tokens. With the last two, 56 of musl's files, each in a process of its own, take 2.6% fewer cycles on the 9700X,
-ten of c-testsuite's 0.7% fewer and five of Lua's as many as before.
+A process that `buster-cc` starts for one file of the first two plans maps nothing. A page of 4 KiB costs about 2,100 cycles by a fault and
+1,750 with `MADV_POPULATE_WRITE` on the 9700X, and a huge page about 90,000, as much as 43 small ones (#4961). So the first 2 MiB of
+`WfStaticFront` hold all that such a unit writes to, side by side: the compile's stack, the main file's text, the tables, then the headers'
+text and what has outgrown its first place, in the order in which they are needed, and the engine. With headers they are one huge page:
+
+| Small pages a process, with an empty environment | before | now |
+|---|---:|---:|
+| c-testsuite, 157 files without an `#include` | 74.3 | 30.2 |
+| c-testsuite, 63 files with headers | 35.8 | 5.0 |
+| musl, 1,336 files | 34.6 | 5.1 |
+| Lua, 33 files | 114.1 | 9.1 |
+
+What keeps it that way:
+
+- **The engine's fields stand by how much of them a unit writes** (the comments in `WfEngine`). A new small field goes to the small ones,
+  never behind an array. The engine lies across the end of the 2 MiB, with the arrays that few units need outside.
+- **A table starts as large as nine in ten such files need,** and grows by half. Its columns move, so an address into one may not be kept
+  across anything that can add to the table; an entry's number stays valid.
+- **What two stages need at different times has one place:** the depths of braces and parentheses that of the tokens' lengths and raw kinds,
+  the interner's queues and `wf_build_elf`'s lists that of the micro-ops, a finished object that of the tile, `.rodata` the page into which
+  the first page of the file was read.
+- **What is rarely large starts small on the stack,** as the macro expander's buffers, and starts again where there is room for everything.
+- **What doesn't fit goes on behind the engine,** and after 160 KiB there in huge pages (`wf_front_past_cold`).
+
+The same engine compiles the text again to find the place of an error (`wf_diag_compile`), so nothing here may assume that a process
+compiles one text once. `buster-opt` and the in-memory driver use the first two plans too, with a mapping in place of the static front.
+
+The other plans have the same order in huge pages: the stack, the engine and the hash tables of names in the front's first 2 MiB, then one
+region at the start of the header area with every other table, the tile and the raw tokens, and the headers' text behind it in the same huge
+page. A batch has the first 128 KiB of each object at that page's end, which header text skips. The tables start with a little more than large
+units of that kind use, and grow into the memory of the header text, except in a batch, which keeps what grew for its next files elsewhere. A
+table that grows past 1 MiB gets room for 8 MiB at once: what it doesn't touch costs nothing in huge pages, and each copy takes new ones.
+With `--wf-pipe` every table and the tile have their full size before the two threads start, and only the front end's thread takes memory
+there. These layouts work with ordinary pages when huge pages are unavailable.
 
 On the 9700X, cold paired `wf_bench --pair` after-itself ratios for head against base read
 0.986 on `<stdio.h>` + `main`, 0.970 on a 16.5 KiB included unit and 0.964 on a 49.5 KiB
@@ -309,6 +330,10 @@ walk are in `compiler/pp.c`). Of musl's 294,066 header declarations in 1,336 uni
     of 131,072). Then the numbers and all recordings go. A unit that fails behind that mark is compiled again with the table to itself.
   - The tables grow, so a header with 66,000 names, or with 300 `#include` lines, is recorded like any other, and so is one at any depth of
     includes.
+  - A header inside a declaration, behind a `{`, a comma, a `=` or a `(`, is recorded at its second reading, since most of those are the
+    table of one unit. musl's `iconv.c` has 130,000 tokens in such headers, more than half of what all of musl's leave.
+  - The recorder notes names by their words of 64 (`WfHdrSegWord`): it gathers the names of a stretch of tokens, then their words, and only
+    then looks at what the segment noted before. So few branches depend on a name.
   - A header is read as text each time where it uses `#pragma weak`, `push_macro`, `pop_macro`, `#line` or, outside a definition,
     `__COUNTER__`, `__DATE__`, `__TIME__` or `__BASE_FILE__`. The recording of one with `__FILE__` holds for the path that it was found by.
 - **Macros wait in every unit.** A segment's definitions set the bits that say which identifiers are macros, so that is always exact. A
@@ -318,23 +343,40 @@ walk are in `compiler/pp.c`). Of musl's 294,066 header declarations in 1,336 uni
   a tile is lowered, `wf_dm_fill_cold` follows the names among its tokens, those that the items mention in turn, and puts the items where
   the header had them. The lowering sees the same tokens as before without the declarations that nothing names, so the objects are the
   same bytes. A unit that goes on into another tile takes its headers whole.
+  - A segment is split at the `;` and the `}` that stand outside all brackets. `wf_dm_marks_cold` finds the depth of every bracket and the
+    tokens that matter to the split, 64 tokens at a time, so the splitter goes from mark to mark and never through a body.
   - A definition, an assertion, a pragma, or an attribute like `used` or `section` acts without being named: such an item always comes,
     and those around it wait.
-  - A segment comes in full where one of its declarations ends outside it, where an attribute names another declaration by a string
-    (`alias`, `ifunc`, `weakref`), or where a type name that it starts from isn't known. The last is all that the compiler could still
-    find wrong with a declaration that an earlier unit read and nothing names.
+  - A segment comes in full where one of its declarations ends outside it, or where an attribute names another declaration by a string
+    (`alias`, `ifunc`, `weakref`).
+- **Contexts.** A declaration that was right in one unit can be wrong in the next one, although the header's text is the same:
+  `extern int a[N];` without `N`, `extern T b[2];` where `T` is a struct that nothing completes. So items wait only where each name that
+  they use, wherever they use it, means what it meant when they were compiled.
+  - The index knows which segments declare a name that a segment mentions. In a unit a segment's context is a hash of the segment and of
+    the contexts of those that it uses among the active ones before it. A later segment that declares a name which an earlier one mentions
+    (it completes a struct, say) changes the context of that one and of all that use it, for the segments that follow.
+  - The first unit that has a segment in a new context compiles all its items. If that unit compiles, they may wait there from then on.
+    The header's first reading as text counts, too.
+  - The unit's own text before a header is split into items as well. A segment that uses a name which it declares, or that uses such a
+    segment, always comes whole in that unit. Where the splitter can't tell what the text declares, all that follow do.
+  - The relations are a matrix of bits and the active segments a set, so a context is an AND of a few 64-byte rows.
 - **The walk** runs a header's recording like a small program: test a segment's needs, set its macros' bits, mark it active, go into an
   `#include` or skip one whose guard is defined. A conditional header (musl's `alltypes.h`) is one mask operation. A step that can't be
   taken hands over to the ordinary include code at that line. With `-MD` the ordinary code does each step, for the files' list.
 - **Kept includes.** The state after one of the unit's own `#include` lines depends only on the state before it, which a hash over its
-  own macro lines and headers numbers. The second walk from one state is kept as one merged effect (`WfDmEdge`).
+  own macro lines and headers numbers. A second walk from one state in which everything may wait is kept as one merged effect
+  (`WfDmEdge`), with the contexts behind it.
+- **In one huge page** stand the recordings, the index and the recorders of a batch (`wf_hdr_pool_ensure_cold`; two for a large one). The row
+  of an identifier (`WfHdrIdent`, 40 bytes) has all that a walk or the index asks about it. Each table starts small. A full
+  one moves into a larger place behind the others (`BUSTER_WF_DM_FITS`, `wf_hr_ensure_arr`), so an address into one may not be kept
+  across anything that can add to it.
 - **In full.** A unit that fails is compiled again with every declaration, so its messages are those of a unit alone. So is one where the
   lowering calls a function that no token names (`memcpy` for a structure's copy) and a header gives it a visibility or an assembler
   name. `buster-opt` above `-O0`, the C++ front end and a unit from a pipe always take every declaration.
 - **Flags** of `buster-cc`, `buster-opt` and `buster-wf`: `--no-demand` takes every declaration, and `--demand-stats` prints counts.
 - **The batch's templates and parsed bodies** (`wf_pp_batch_*`) hold only what later units can read: text in the VFS arena, and constants
   with their offsets there ([#6326](https://github.com/buster14a/buster/issues/6326)). A plan that names the unit's own text is made
-  again.
+  again. Their tokens are packed and unpacked 16 at a time.
 - **`buster-wf --check-batch [--demand-stats] FLAGS -c UNITS`** compiles the units in one process with headers in full and on demand, a
   second time, with every other unit in full, backwards and shuffled, and compares each unit's objects. After a change to recordings, to
   the index or to what a unit resets, run it over the corpora as well.
@@ -347,6 +389,7 @@ walk are in `compiler/pp.c`). Of musl's 294,066 header declarations in 1,336 uni
   - `waiting`: what each kind of declaration is asked for by: a macro's body, `##`, an alias's string, a builtin's library function, a
     test with `#ifdef`; and the same header inside a structure, in a function and under another macro;
   - `refused`: a unit that must be refused behind valid ones, in the words that it is refused with alone;
+  - `contexts`: declarations that are right in the units before and wrong in the last one, which doesn't name them;
   - `huge`: headers beyond the first size of each of a recording's tables, and `nested`: 40 headers, each inside the one before;
   - `full`: a unit that leaves no room in its tile for what it names of its header, between small ones;
   - `large`: 260 units, for which the tables start larger, from two directories with a header of one name. The later of two objects with

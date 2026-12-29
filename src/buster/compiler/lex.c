@@ -1597,13 +1597,19 @@ static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint3
 #define BUSTER_WF_DEF_KIND_FULL 3u
 #define BUSTER_WF_DEF_BATCH_MAX 8u
 static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint8_t val_kind, uint32_t val_data);
-static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_t name_len);
 static void wf_register_define_lazy(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint32_t tok_start, uint32_t tok_count);
+static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_t name_len);
 BUSTER_WF_WARM_FE static uint64_t wf_define_streak_batch(WfEngine* restrict eng, uint64_t pos0, uint64_t hp0);
+BUSTER_WF_WARM_FE static uint64_t wf_late_define(WfEngine* restrict eng, uint64_t pos, uint64_t hp);
 static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t name_len);
 BUSTER_WF_WARM_FE static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t name_len, uint64_t after_name, uint64_t line_end);
+BUSTER_WF_PRESERVE_END_COLD static void wf_pp_check_redef_fast_cold(WfEngine* eng, uint32_t mid, uint32_t dkind, uint32_t va, uint32_t vb);
+BUSTER_WF_PRESERVE_END_COLD static void wf_pp_check_redef_raw_cold(WfEngine* eng, uint32_t mid, uint64_t after_name, uint32_t raw_len);
 BUSTER_WF_WARM_FE static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end);
 BUSTER_WF_WARM_FE static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, uint32_t len, uint32_t* io_i, uint32_t n, int64_t* out_val);
+#if !BUSTER_WF_CXX
+BUSTER_WF_COLD static bool wf_pp_if_query_value_cold(WfEngine* eng, const uint8_t* s, uint32_t at, uint32_t n, uint32_t* end, int64_t* out);
+#endif
 BUSTER_WF_END_OZ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t args, const uint8_t* last, uint32_t last_len);
 BUSTER_WF_END_OZ static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_t len, bool argument);
 BUSTER_WF_END_OZ static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t len);
@@ -3338,6 +3344,37 @@ static inline uint32_t wf_skip_prefix(const uint8_t* name)
     return pair[name[0]] & ((pair[name[1]] >> 3u) | 4u);
 }
 
+// The directives of a conditional group, each at the number that a product gives its word.
+enum
+{
+    WF_DIR_ELSE,
+    WF_DIR_IF = 3,
+    WF_DIR_IFNDEF,
+    WF_DIR_IFDEF,
+    WF_DIR_ELIF,
+    WF_DIR_ENDIF,
+    WF_DIR_OTHER,
+};
+
+// Which one the word at NAME is.
+static inline __attribute__((always_inline)) uint32_t wf_dir_word(const uint8_t* name)
+{
+    static const uint64_t words[8] __attribute__((aligned(64))) = {
+        [WF_DIR_ELSE] = UINT64_C(0x65736c65),
+        [WF_DIR_IF] = UINT64_C(0x6669),
+        [WF_DIR_IFNDEF] = UINT64_C(0x6665646e6669),
+        [WF_DIR_IFDEF] = UINT64_C(0x6665646669),
+        [WF_DIR_ELIF] = UINT64_C(0x66696c65),
+        [WF_DIR_ENDIF] = UINT64_C(0x6669646e65),
+    };
+    uint64_t word = 0u;
+    memcpy(&word, name, sizeof(word));
+    const uint32_t len = (uint32_t)_tzcnt_u64(~(uint64_t)wf_name_mask(_mm512_loadu_si512((const void*)name)));
+    word = _bzhi_u64(word, len * 8u);
+    const uint32_t number = (uint32_t)((word * UINT64_C(0x389c1ccfafef1ac1)) >> 61);
+    return words[number] == word && word != 0u ? number : (uint32_t)WF_DIR_OTHER;
+}
+
 BUSTER_WF_WARM_FE
 // mode 1: the group's #if or #elif was false, so an #elif or #else at its level may take an arm. Otherwise the taken arm
 // ended at an #else or #elif, named by its third byte ('s' or 'i'), and the skip runs to the group's #endif (#5294).
@@ -3368,9 +3405,11 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
         .first = src[pos - 1u] == '\n',
     };
     bool done = false;
+    __mmask64 stars = 0u; // whether there is any '*' since lex.settled
     while (pos < len && !done)
     {
         const __m512i v = _mm512_loadu_si512((const void*)(src + pos));
+        stars = _kor_mask64(stars, _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('*')));
         const __m512i lookup = _mm512_broadcast_i32x4(_mm_setr_epi8(1, 0, 0, '#', 0, '%', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
         const uint64_t markers = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_shuffle_epi8(lookup, v));
         const uint64_t base = pos;
@@ -3410,7 +3449,7 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
                 continue;
             }
             const bool plain = prefix != 4u && src[hpos - 1u] == '\n' && !wf_newline_maybe_escaped(src, hpos) && lex.settled <= hpos;
-            if (BUSTER_UNLIKELY(!plain || wf_skip_maybe_in_comment(src, lex.settled, hpos)))
+            if (BUSTER_UNLIKELY(!plain || (stars != 0u && wf_skip_maybe_in_comment(src, lex.settled, hpos))))
             {
                 q = wf_skip_hash_name_cold(eng, src, len, hpos, q, &lex);
                 if (BUSTER_UNLIKELY(eng->failed))
@@ -3433,81 +3472,97 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
             lex.pos = hpos;
             lex.settled = hpos;
             lex.first = false;
-            uint16_t d2 = 0u;
-            if (q + 1u < len)
+            stars = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('*'));
+            const uint32_t word = wf_dir_word(src + q);
+            if (word >= WF_DIR_IF && word <= WF_DIR_IFDEF)
             {
-                memcpy(&d2, src + q, 2u);
-            }
-            if (d2 == (uint16_t)('e' | ('n' << 8)) && q + 5u <= len && memcmp(src + q + 2u, "dif", 3u) == 0 && !wf_ident_char_lut[src[q + 5u]])
-            {
-                if (nest > 0u)
+                nest += 1u;
+                if (__builtin_expect(nest < 64u, 1))
                 {
-                    nest -= 1u;
+                    eng->pp_skip_else &= ~(UINT64_C(1) << nest);
                 }
                 else
                 {
-                    pos = (BUSTER_LIKELY(q + 5u < len && src[q + 5u] == '\n')) ? (q + 6u) : wf_skip_dir_line_end_fast(eng, q + 5u, len);
-                    if (BUSTER_UNLIKELY(eng->inc_depth > 0u && allow_elif_else &&
-                                         eng->pp_if_depth <= eng->inc_stack[eng->inc_depth].if_depth_base))
-                    {
-                        wf_hdr_guard_note_cold(eng, pos, false, false);
-                    }
-                    done = true;
+                    (void)wf_skip_else_deep_cold(eng, nest, 0u);
                 }
             }
-            else if (d2 == (uint16_t)('i' | ('f' << 8)))
+            else if (BUSTER_UNLIKELY(word == WF_DIR_OTHER))
             {
-                if (!wf_ident_char_lut[src[q + 2u]] ||
-                    (q + 5u <= len && memcmp(src + q + 2u, "def", 3u) == 0 && !wf_ident_char_lut[src[q + 5u]]) ||
-                    (q + 6u <= len && memcmp(src + q + 2u, "ndef", 4u) == 0 && !wf_ident_char_lut[src[q + 6u]]))
-                {
-                    nest += 1u;
-                    if (__builtin_expect(nest < 64u, 1))
-                    {
-                        eng->pp_skip_else &= ~(UINT64_C(1) << nest);
-                    }
-                    else
-                    {
-                        (void)wf_skip_else_deep_cold(eng, nest, 0u);
-                    }
-                }
-                else if (wf_splice_skip_name_cold(eng, q, hpos))
+                if (wf_splice_skip_name_cold(eng, q, hpos))
                 {
                     pos = hpos;
                     lex.first = true;
                     break;
                 }
             }
-            else if (d2 == (uint16_t)('e' | ('l' << 8)) && (nest != 0u || !allow_elif_else) && q + 4u <= len &&
-                     (memcmp(src + q + 2u, "se", 2u) == 0 || memcmp(src + q + 2u, "if", 2u) == 0) && !wf_ident_char_lut[src[q + 4u]])
+            else if (nest != 0u || !allow_elif_else)
             {
-                // An #else or #elif that the skip passes over: none may follow its group's #else (#5294).
-                const bool is_else = src[q + 2u] == 's';
-                bool seen;
-                if (__builtin_expect(nest < 64u, 1))
+                if (word == WF_DIR_ENDIF)
                 {
-                    const uint64_t bit = UINT64_C(1) << nest;
-                    seen = (eng->pp_skip_else & bit) != 0u;
-                    eng->pp_skip_else |= is_else ? bit : 0u;
+                    done = nest == 0u;
+                    nest -= done ? 0u : 1u;
+                    pos = done ? wf_skip_dir_line_end_fast(eng, q + 5u, len) : pos;
                 }
                 else
                 {
-                    seen = wf_skip_else_deep_cold(eng, nest, is_else ? 2u : 1u);
-                }
-                if (__builtin_expect(seen, 0))
-                {
-                    wf_cond_misplaced_cold(eng, is_else ? BUSTER_WF_COND_ELSE : BUSTER_WF_COND_ELIF, true);
+                    // An #else or #elif that the skip passes over: none may follow its group's #else (#5294).
+                    const bool is_else = word == WF_DIR_ELSE;
+                    bool seen;
+                    if (__builtin_expect(nest < 64u, 1))
+                    {
+                        const uint64_t bit = UINT64_C(1) << nest;
+                        seen = (eng->pp_skip_else & bit) != 0u;
+                        eng->pp_skip_else |= is_else ? bit : 0u;
+                    }
+                    else
+                    {
+                        seen = wf_skip_else_deep_cold(eng, nest, is_else ? 2u : 1u);
+                    }
+                    if (__builtin_expect(seen, 0))
+                    {
+                        wf_cond_misplaced_cold(eng, is_else ? BUSTER_WF_COND_ELSE : BUSTER_WF_COND_ELIF, true);
+                    }
                 }
             }
-            else if (nest == 0u && allow_elif_else && d2 == (uint16_t)('e' | ('l' << 8)))
+            else if (word == WF_DIR_ELIF)
             {
-                if (q + 4u <= len && memcmp(src + q + 2u, "se", 2u) == 0 && !wf_ident_char_lut[src[q + 4u]])
+                uint64_t el_end = len;
+                const bool cond_ok = wf_warp_eval_elif_cold(eng, q, len, &el_end);
+                pos = el_end;
+                if (BUSTER_UNLIKELY(eng->pp_if_counter_stop))
                 {
-                    if (BUSTER_UNLIKELY(eng->inc_depth > 0u &&
-                                         eng->pp_if_depth <= eng->inc_stack[eng->inc_depth].if_depth_base))
-                    {
-                        wf_hdr_guard_note_cold(eng, 0u, true, false);
-                    }
+                    // It read __COUNTER__ while text waits (#5317): stop the lex at its '#' and evaluate it there
+                    // once the text is expanded (wf_lex_resume_elif_cold).
+                    eng->pp_if_counter_stop = false;
+                    eng->pp_elif_resume = true;
+                    eng->lex_stopped_at_dir = true;
+                    pos = hpos;
+                    done = true;
+                }
+                else if (cond_ok)
+                {
+                    done = true;
+                }
+                else
+                {
+                    lex.pos = pos;
+                    lex.settled = pos;
+                    lex.first = true;
+                    stars = 0u;
+                    break;
+                }
+            }
+            else
+            {
+                // The group ends, or its #else is taken.
+                const bool is_else = word == WF_DIR_ELSE;
+                pos = wf_skip_dir_line_end_fast(eng, q + (is_else ? 4u : 5u), len);
+                if (BUSTER_UNLIKELY(eng->inc_depth > 0u && eng->pp_if_depth <= eng->inc_stack[eng->inc_depth].if_depth_base))
+                {
+                    wf_hdr_guard_note_cold(eng, is_else ? 0u : pos, is_else, false);
+                }
+                if (is_else)
+                {
                     if (eng->pp_if_depth < 64u)
                     {
                         eng->pp_if_stack[eng->pp_if_depth++] = 2u;
@@ -3517,48 +3572,8 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, u
                         wf_fail_cold(eng, "preprocessor #if nesting depth exceeded");
                     }
                     wf_census_dir(eng, WF_CDIR_ELSE);
-                    pos = (BUSTER_LIKELY(q + 4u < len && src[q + 4u] == '\n')) ? (q + 5u) : wf_skip_dir_line_end_fast(eng, q + 4u, len);
-                    done = true;
                 }
-                else if (q + 4u <= len && memcmp(src + q + 2u, "if", 2u) == 0 && !wf_ident_char_lut[src[q + 4u]])
-                {
-                    uint64_t el_end = len;
-                    const bool cond_ok = wf_warp_eval_elif_cold(eng, q, len, &el_end);
-                    pos = el_end;
-                    if (BUSTER_UNLIKELY(eng->pp_if_counter_stop))
-                    {
-                        // It read __COUNTER__ while text waits (#5317): stop the lex at its '#' and evaluate it there
-                        // once the text is expanded (wf_lex_resume_elif_cold).
-                        eng->pp_if_counter_stop = false;
-                        eng->pp_elif_resume = true;
-                        eng->lex_stopped_at_dir = true;
-                        pos = hpos;
-                        done = true;
-                    }
-                    else if (cond_ok)
-                    {
-                        done = true;
-                    }
-                    else
-                    {
-                        lex.pos = pos;
-                        lex.settled = pos;
-                        lex.first = true;
-                        break;
-                    }
-                }
-                else if (wf_splice_skip_name_cold(eng, q, hpos))
-                {
-                    pos = hpos;
-                    lex.first = true;
-                    break;
-                }
-            }
-            else if (wf_splice_skip_name_cold(eng, q, hpos))
-            {
-                pos = hpos;
-                lex.first = true;
-                break;
+                done = true;
             }
         }
     }
@@ -3660,55 +3675,6 @@ static uint64_t wf_pp_name_over_cold(const uint8_t* src, uint64_t p, uint64_t ne
     return p;
 }
 
-// Checks the parameters of a function-like #define, whose '(' is at src[p - 1] (#6340). wf_pp_params_check takes the
-// plain lists; the comments, splices, `...`, `$` and long lists come here with everything that is wrong.
-BUSTER_WF_PRESERVE_COLD
-static void wf_pp_params_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
-{
-    const uint8_t* const src = eng->src;
-    const char* error = NULL;
-    bool unclosed = false;
-    bool open = true;
-    bool first = true;
-    while (open)
-    {
-        p = wf_skip_hash_gap_cold(src, p, next, &unclosed);
-        bool ellipsis = false;
-        const bool named = wf_pp_name_starts_cold(src, p, next);
-        if (named)
-        {
-            p = wf_skip_hash_gap_cold(src, wf_pp_name_over_cold(src, p, next), next, &unclosed);
-        }
-        if (p < next && src[p] == '.')
-        {
-            const uint64_t second = wf_spl_skip(src, p + 1u, next);
-            const uint64_t third = wf_spl_skip(src, second + 1u, next);
-            ellipsis = third < next && src[second] == '.' && src[third] == '.';
-            p = ellipsis ? wf_skip_hash_gap_cold(src, third + 1u, next, &unclosed) : p;
-        }
-        const uint8_t c = p < next ? src[p] : 0u;
-        if (wf_pp_line_ends(src, p, next))
-        {
-            error = "missing ')' in macro parameter list";
-        }
-        else if (!named && !ellipsis && !(first && c == ')'))
-        {
-            error = "invalid token in macro parameter list";
-        }
-        else if (c != ')' && (ellipsis || c != ','))
-        {
-            error = ellipsis ? "missing ')' in macro parameter list" : "expected comma in macro parameter list";
-        }
-        open = error == NULL && c == ',';
-        first = false;
-        p += 1u;
-    }
-    if (error != NULL)
-    {
-        wf_fail_cold(eng, error);
-    }
-}
-
 // Whether the names at a[p, p_end) and b[q, q_end) are the same without their splices.
 BUSTER_WF_PRESERVE_END_COLD
 static bool wf_pp_name_same_cold(const uint8_t* a, uint64_t p, uint64_t p_end, const uint8_t* b, uint64_t q, uint64_t q_end)
@@ -3719,6 +3685,105 @@ static bool wf_pp_name_same_cold(const uint8_t* a, uint64_t p, uint64_t p_end, c
         q = wf_spl_skip(b, q + 1u, q_end);
     }
     return p >= p_end && q >= q_end;
+}
+
+// Checks the parameters of a function-like #define, whose '(' is at src[p - 1] (#6340, #6618). wf_pp_params_check takes
+// the plain lists without duplicate candidates; comments, splices, `...`, `$`, duplicate names and long lists come here.
+BUSTER_WF_PRESERVE_COLD
+static void wf_pp_params_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
+{
+    static const uint8_t va_args[] = "__VA_ARGS__";
+    const uint8_t* const src = eng->src;
+    const uint64_t list_start = p;
+    const char* error = NULL;
+    bool unclosed = false;
+    bool open = true;
+    bool first = true;
+    uint64_t starts[64];
+    uint64_t ends[64];
+    uint32_t np = 0u;
+    while (open)
+    {
+        p = wf_skip_hash_gap_cold(src, p, next, &unclosed);
+        bool ellipsis = false;
+        const bool named = wf_pp_name_starts_cold(src, p, next);
+        if (named)
+        {
+            const uint64_t ps = p;
+            const uint64_t pe = wf_pp_name_over_cold(src, p, next);
+            if (wf_pp_name_same_cold(src, ps, pe, va_args, 0u, sizeof(va_args) - 1u))
+            {
+                error = "__VA_ARGS__ can only appear in the expansion of a C99 variadic macro";
+            }
+            for (uint32_t j = 0u; error == NULL && j < np; j += 1u)
+            {
+                if (wf_pp_name_same_cold(src, starts[j], ends[j], src, ps, pe))
+                {
+                    error = "duplicate macro parameter name";
+                }
+            }
+            if (error == NULL && np == 64u)
+            {
+                // Rescan earlier parameters past the stack cache so >64 parameters still catch duplicates.
+                bool u2 = false;
+                uint64_t rp = wf_skip_hash_gap_cold(src, list_start, ps, &u2);
+                while (error == NULL && rp < ps)
+                {
+                    if (wf_pp_name_starts_cold(src, rp, ps))
+                    {
+                        const uint64_t re = wf_pp_name_over_cold(src, rp, ps);
+                        if (wf_pp_name_same_cold(src, rp, re, src, ps, pe))
+                        {
+                            error = "duplicate macro parameter name";
+                        }
+                        rp = re;
+                    }
+                    else
+                    {
+                        rp += 1u;
+                    }
+                    rp = wf_skip_hash_gap_cold(src, rp, ps, &u2);
+                }
+            }
+            if (np < 64u)
+            {
+                starts[np] = ps;
+                ends[np] = pe;
+                np += 1u;
+            }
+            p = wf_skip_hash_gap_cold(src, pe, next, &unclosed);
+        }
+        if (error == NULL && p < next && src[p] == '.')
+        {
+            const uint64_t second = wf_spl_skip(src, p + 1u, next);
+            const uint64_t third = wf_spl_skip(src, second + 1u, next);
+            ellipsis = third < next && src[second] == '.' && src[third] == '.';
+            p = ellipsis ? wf_skip_hash_gap_cold(src, third + 1u, next, &unclosed) : p;
+        }
+        const uint8_t c = p < next ? src[p] : 0u;
+        if (error == NULL)
+        {
+            if (wf_pp_line_ends(src, p, next))
+            {
+                error = "missing ')' in macro parameter list";
+            }
+            else if (!named && !ellipsis && !(first && c == ')'))
+            {
+                error = "invalid token in macro parameter list";
+            }
+            else if (c != ')' && (ellipsis || c != ','))
+            {
+                error = ellipsis ? "missing ')' in macro parameter list" : "expected comma in macro parameter list";
+            }
+        }
+        open = error == NULL && c == ',';
+        first = false;
+        p += 1u;
+    }
+    if (error != NULL)
+    {
+        wf_fail_cold(eng, error);
+    }
 }
 
 // Whether a '#' may stand before src[name] in the body of the function-like macro whose parameters start at src[list] (#5921): a
@@ -3853,6 +3918,238 @@ static void wf_pp_hashes_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
     {
         wf_fail_cold(eng, error);
     }
+}
+
+// Refuses __VA_ARGS__ outside the replacement list of a C99 variadic (`...`) macro (C17 6.10.3p5, #6618).
+// Called only when the macro's text has a "__" candidate (so 98% of #defines never enter this function).
+BUSTER_WF_PRESERVE_END_COLD
+static void wf_pp_va_args_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
+{
+    static const uint8_t va_args[] = "__VA_ARGS__";
+    const uint8_t* const src = eng->src;
+    bool unclosed = false;
+    bool has_c99_va = false;
+    if (p < next && src[p] == '(')
+    {
+        p = wf_skip_hash_gap_cold(src, p + 1u, next, &unclosed);
+        bool named = false;
+        while (p < next && src[p] != ')')
+        {
+            if (wf_pp_name_starts_cold(src, p, next))
+            {
+                const uint64_t pe = wf_pp_name_over_cold(src, p, next);
+                if (wf_pp_name_same_cold(src, p, pe, va_args, 0u, sizeof(va_args) - 1u))
+                {
+                    wf_fail_cold(eng, "__VA_ARGS__ can only appear in the expansion of a C99 variadic macro");
+                }
+                named = true;
+                p = pe;
+            }
+            else if (src[p] == '.')
+            {
+                if (!named)
+                {
+                    has_c99_va = true;
+                }
+                named = true;
+                p += 1u;
+            }
+            else
+            {
+                named = false;
+                p += 1u;
+            }
+            p = wf_skip_hash_gap_cold(src, p, next, &unclosed);
+        }
+        p = p < next ? p + 1u : next;
+    }
+    if (!has_c99_va && !eng->failed)
+    {
+        p = wf_skip_hash_gap_cold(src, p, next, &unclosed);
+        while (!eng->failed && !wf_pp_line_ends(src, p, next))
+        {
+            const uint8_t c = src[p];
+            const uint64_t second = wf_spl_skip(src, p + 1u, next);
+            const uint8_t c1 = second < next ? src[second] : 0u;
+            if (c == '"' || c == '\'')
+            {
+                p = wf_spl_literal(src, p, next).end;
+            }
+            else if ((uint8_t)(c - '0') <= 9u || (c == '.' && (uint8_t)(c1 - '0') <= 9u))
+            {
+                p = wf_pp_number_over_cold(src, p, next);
+            }
+            else if (wf_pp_name_starts_cold(src, p, next))
+            {
+                const uint64_t pe = wf_pp_name_over_cold(src, p, next);
+                if (wf_pp_name_same_cold(src, p, pe, va_args, 0u, sizeof(va_args) - 1u))
+                {
+                    wf_fail_cold(eng, "__VA_ARGS__ can only appear in the expansion of a C99 variadic macro");
+                }
+                p = pe;
+            }
+            else
+            {
+                p = second;
+            }
+            p = wf_skip_hash_gap_cold(src, p, next, &unclosed);
+        }
+    }
+}
+
+// One past the preprocessing token starting at src[p] (past any internal splices), for macro redefinition comparison (#6618).
+BUSTER_WF_PRESERVE_END_COLD
+static uint64_t wf_pp_redef_tok_over_cold(const uint8_t* src, uint64_t p, uint64_t next)
+{
+    uint64_t end = next;
+    const uint8_t c0 = src[p];
+    const uint64_t p1 = wf_spl_skip(src, p + 1u, next);
+    const uint8_t c1 = p1 < next ? src[p1] : 0u;
+    if (c0 == '"' || c0 == '\'')
+    {
+        end = wf_spl_literal(src, p, next).end;
+    }
+    else if ((uint8_t)(c0 - '0') <= 9u || (c0 == '.' && (uint8_t)(c1 - '0') <= 9u))
+    {
+        end = wf_pp_number_over_cold(src, p, next);
+    }
+    else if (wf_pp_name_starts_cold(src, p, next))
+    {
+        end = wf_pp_name_over_cold(src, p, next);
+    }
+    else
+    {
+        const uint64_t p2 = p1 < next ? wf_spl_skip(src, p1 + 1u, next) : next;
+        const uint8_t c2 = p2 < next ? src[p2] : 0u;
+        const uint64_t p3 = p2 < next ? wf_spl_skip(src, p2 + 1u, next) : next;
+        const uint8_t c3 = p3 < next ? src[p3] : 0u;
+        if (c0 == '%' && c1 == ':' && c2 == '%' && c3 == ':')
+        {
+            end = wf_spl_skip(src, p3 + 1u, next);
+        }
+        else if ((c0 == '.' && c1 == '.' && c2 == '.') ||
+                 (c0 == '<' && c1 == '<' && c2 == '=') ||
+                 (c0 == '>' && c1 == '>' && c2 == '='))
+        {
+            end = wf_spl_skip(src, p2 + 1u, next);
+        }
+#if BUSTER_WF_CXX
+        else if ((c0 == '<' && c1 == '=' && c2 == '>') ||
+                 (c0 == '-' && c1 == '>' && c2 == '*'))
+        {
+            end = wf_spl_skip(src, p2 + 1u, next);
+        }
+#endif
+        else if ((c0 == '-' && (c1 == '>' || c1 == '-' || c1 == '=')) ||
+                 (c0 == '+' && (c1 == '+' || c1 == '=')) ||
+                 (c0 == '<' && (c1 == '<' || c1 == '=' || c1 == ':' || c1 == '%')) ||
+                 (c0 == '>' && (c1 == '>' || c1 == '=')) ||
+                 (c0 == '=' && c1 == '=') ||
+                 (c0 == '!' && c1 == '=') ||
+                 (c0 == '&' && (c1 == '&' || c1 == '=')) ||
+                 (c0 == '|' && (c1 == '|' || c1 == '=')) ||
+                 (c0 == '*' && c1 == '=') ||
+                 (c0 == '/' && c1 == '=') ||
+                 (c0 == '%' && (c1 == '=' || c1 == '>' || c1 == ':')) ||
+                 (c0 == '^' && c1 == '=') ||
+                 (c0 == '#' && c1 == '#') ||
+                 (c0 == ':' && c1 == '>')
+#if BUSTER_WF_CXX
+                 || (c0 == ':' && c1 == ':') || (c0 == '.' && c1 == '*')
+#endif
+                 )
+        {
+            end = p2;
+        }
+        else
+        {
+            end = p1;
+        }
+    }
+    return end;
+}
+
+// Whether two raw macro definitions (starting immediately after the macro name) are identical per C17 6.10.3p2 (#6618):
+// same object/function kind, identical parameter spelling/variadicness, and identical replacement-list tokens and
+// internal whitespace separation (leading/trailing whitespace and splice boundaries ignored). Zero allocation.
+BUSTER_WF_PRESERVE_END_COLD
+static bool wf_pp_redef_raw_same_cold(const uint8_t* a, uint64_t alen, const uint8_t* b, uint64_t blen)
+{
+    bool same = true;
+    const bool a_func = alen > 0u && a[0] == '(';
+    const bool b_func = blen > 0u && b[0] == '(';
+    uint64_t pa = 0u;
+    uint64_t pb = 0u;
+    bool ua = false;
+    bool ub = false;
+    if (a_func != b_func)
+    {
+        same = false;
+    }
+    else if (a_func)
+    {
+        pa = wf_skip_hash_gap_cold(a, 1u, alen, &ua);
+        pb = wf_skip_hash_gap_cold(b, 1u, blen, &ub);
+        bool in_params = true;
+        while (same && in_params)
+        {
+            const bool ea = pa >= alen || a[pa] == ')';
+            const bool eb = pb >= blen || b[pb] == ')';
+            if (ea || eb)
+            {
+                same = ea && eb;
+                pa = pa < alen ? pa + 1u : alen;
+                pb = pb < blen ? pb + 1u : blen;
+                in_params = false;
+            }
+            else if (wf_pp_name_starts_cold(a, pa, alen) && wf_pp_name_starts_cold(b, pb, blen))
+            {
+                const uint64_t pae = wf_pp_name_over_cold(a, pa, alen);
+                const uint64_t pbe = wf_pp_name_over_cold(b, pb, blen);
+                same = wf_pp_name_same_cold(a, pa, pae, b, pb, pbe);
+                pa = wf_skip_hash_gap_cold(a, pae, alen, &ua);
+                pb = wf_skip_hash_gap_cold(b, pbe, blen, &ub);
+            }
+            else if (a[pa] == b[pb] && (a[pa] == ',' || a[pa] == '.'))
+            {
+                pa = wf_skip_hash_gap_cold(a, pa + 1u, alen, &ua);
+                pb = wf_skip_hash_gap_cold(b, pb + 1u, blen, &ub);
+            }
+            else
+            {
+                same = false;
+            }
+        }
+    }
+    bool first_tok = true;
+    while (same)
+    {
+        const uint64_t sa = wf_spl_skip(a, pa, alen);
+        const uint64_t sb = wf_spl_skip(b, pb, blen);
+        pa = wf_skip_hash_gap_cold(a, sa, alen, &ua);
+        pb = wf_skip_hash_gap_cold(b, sb, blen, &ub);
+        const bool gap_a = pa > sa;
+        const bool gap_b = pb > sb;
+        const bool enda = wf_pp_line_ends(a, pa, alen);
+        const bool endb = wf_pp_line_ends(b, pb, blen);
+        if (enda || endb)
+        {
+            same = enda && endb;
+            break;
+        }
+        if (!first_tok && gap_a != gap_b)
+        {
+            same = false;
+            break;
+        }
+        const uint64_t tae = wf_pp_redef_tok_over_cold(a, pa, alen);
+        const uint64_t tbe = wf_pp_redef_tok_over_cold(b, pb, blen);
+        same = wf_pp_name_same_cold(a, pa, tae, b, pb, tbe);
+        pa = tae;
+        pb = tbe;
+        first_tok = false;
+    }
+    return same;
 }
 
 // An active line whose directive name is none C17 6.10 defines, nor one of the GNU directives clang accepts and this
@@ -4758,12 +5055,275 @@ static uint32_t wf_if_dead_end(WfEngine* eng, const uint8_t* s, uint32_t i, uint
     return ok ? i : n + 1u;
 }
 
+#if !BUSTER_WF_CXX
+static inline bool wf_if_is_blank(uint8_t c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+#define BUSTER_WF_IF_SHORT 320u
+// A condition's words and operator characters without its blanks: a word is 'a', and at[] has the low eight bits of where each stands.
+// Zeros end it.
+typedef struct WfIfWords
+{
+    uint8_t text[BUSTER_WF_IF_SHORT + 64u + 8u];
+    uint8_t at[BUSTER_WF_IF_SHORT + 64u];
+    uint32_t far; // the first that stands behind byte 255
+} WfIfWords;
+
+static inline __attribute__((always_inline)) uint32_t wf_if_at(const WfIfWords* w, uint32_t p)
+{
+    return w->at[p] + (p >= w->far ? 256u : 0u);
+}
+
+// Packs the n bytes at s, at most 64 or, if WIDE, BUSTER_WF_IF_SHORT. False for a splice that joins what stands beside it, and for a comment
+// that isn't the line's end.
+static inline __attribute__((always_inline)) bool wf_if_pack(const uint8_t* s, uint32_t n, bool wide, WfIfWords* to)
+{
+    static const uint8_t iota[64] __attribute__((aligned(64))) = {
+        0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+        32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+    };
+    const __m512i blanks = _mm512_broadcast_i32x4(_mm_setr_epi8(' ', 0, 0, 0, 0, 0, 0, 0, 0, '\t', '\n', 0, 0, '\r', 0, 0));
+    const uint32_t blocks = wide ? (n + 63u) / 64u : 1u;
+    uint32_t count = 0u;
+    uint64_t before = 0u; // whether the byte before this block belongs to a word
+    bool ok = true;
+    bool done = false;
+    to->far = UINT32_MAX;
+    for (uint32_t b = 0u; b < blocks && !done; b += 1u)
+    {
+        to->far = wide && b == 4u ? count : to->far;
+        const __m512i v = _mm512_loadu_si512((const void*)(s + (size_t)b * 64u));
+        uint64_t line = _bzhi_u64(UINT64_MAX, n - b * 64u < 64u ? n - b * 64u : 64u);
+        uint64_t blank = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_shuffle_epi8(blanks, v));
+        const uint64_t slash = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/')) & line;
+        if (BUSTER_UNLIKELY(slash != 0u))
+        {
+            // One comment, from the first slash to the line's end.
+            const uint32_t from = b * 64u + (uint32_t)_tzcnt_u64(slash);
+            uint32_t end = n;
+            while (end > from && wf_if_is_blank(s[end - 1u]))
+            {
+                end -= 1u;
+            }
+            uint32_t close = from + 2u;
+            while (close + 1u < end && !(s[close] == '*' && s[close + 1u] == '/'))
+            {
+                close += 1u;
+            }
+            ok = s[from + 1u] == '*' && close + 2u == end;
+            line = _bzhi_u64(line, from - b * 64u);
+            done = true;
+        }
+        if (wide)
+        {
+            uint64_t splices = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\')) & line;
+            blank |= splices;
+            for (; splices != 0u; splices = _blsr_u64(splices))
+            {
+                const uint32_t at = b * 64u + (uint32_t)_tzcnt_u64(splices);
+                const uint32_t next = at + 1u + (s[at + 1u] == '\r');
+                ok = ok && s[next] == '\n' && next < n && ((at != 0u && wf_if_is_blank(s[at - 1u])) || wf_if_is_blank(s[next + 1u]));
+            }
+        }
+        const uint64_t word = (uint64_t)wf_name_mask(v) & line;
+        const uint64_t keep = (word & ~((word << 1) | before)) | (line & ~word & ~blank);
+        const __m512i packed = _mm512_maskz_compress_epi8((__mmask64)keep, _mm512_mask_mov_epi8(v, (__mmask64)word, _mm512_set1_epi8('a')));
+        const __m512i places = _mm512_add_epi8(_mm512_load_si512((const void*)iota), _mm512_set1_epi8((char)(b * 64u)));
+        _mm512_storeu_si512((void*)(to->text + count), packed);
+        _mm512_storeu_si512((void*)(to->at + count), _mm512_maskz_compress_epi8((__mmask64)keep, places));
+        count += (uint32_t)__builtin_popcountll(keep);
+        before = word >> 63;
+    }
+    memset(to->text + count, 0, 8u);
+    return ok;
+}
+
+// The value of the operand that starts at text[*io_p], a word: a number, a name or a call. COUNTS is whether the value matters. For
+// another only its form is looked at, which is what wf_if_dead_end asks for.
+static inline __attribute__((always_inline)) bool wf_if_operand(WfEngine* eng, const uint8_t* s, uint32_t n, const WfIfWords* w, uint32_t* io_p, bool counts, int64_t* out)
+{
+    uint32_t p = *io_p;
+    const uint32_t at = wf_if_at(w, p);
+    uint32_t end = wf_name_end_padded(s, at, n);
+    const uint32_t len = end - at;
+    bool ok = w->text[p] == 'a';
+    *io_p = p + 1u;
+    if (ok && (uint8_t)(s[at] - '0') <= 9u)
+    {
+        end = at;
+        *out = s[at] - '0';
+        ok = len == 1u || (wf_if_parse_atom_val(eng, s, &end, n, out) && end == at + len);
+    }
+    else if (ok && w->text[p + 1u] != '(')
+    {
+        ok = !(len == 7u && memcmp(s + at, "defined", 7u) == 0) && (wf_try_get_macro_int_exact(eng, s + at, len, out) || wf_pp_if_name_value(eng, s, at, len, &end, n, out));
+    }
+    else if (ok)
+    {
+        // A call.
+        if (counts)
+        {
+            ok = (wf_pp_if_name_value(eng, s, at, len, &end, n, out) && end > at + len) || wf_pp_if_query_value_cold(eng, s, at, n, &end, out);
+        }
+        else
+        {
+            end = wf_if_dead_call_end(eng, s, at, at + len, wf_if_at(w, p + 1u), n);
+            ok = end != 0u;
+            *out = 0;
+        }
+        while (ok && w->text[p] != 0u && wf_if_at(w, p) < end)
+        {
+            p += 1u;
+        }
+        *io_p = p;
+    }
+    return ok;
+}
+
+// Evaluates a #if's condition, the n bytes at s: operands with ! before them, comparisons of two of them or of a sum of two with a third,
+// && and ||, groups in parentheses, and one ?:. An operand is `defined X`, `defined(X)`, a name, a number or a call. Nearly all conditions
+// of our corpora's headers have no more than that. The words and operators are packed to one string first. False if the condition has
+// anything else, or is wrong.
+BUSTER_WF_WARM_FE
+static bool wf_if_short(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_true)
+{
+    WfIfWords w;
+    bool ok = n <= 64u ? wf_if_pack(s, n, false, &w) : wf_if_pack(s, n, true, &w);
+    const uint8_t* const text = w.text;
+    uint32_t p = 0u;
+    uint32_t depth = 0u; // the open parentheses; the next four have a bit for each, and bit 0 for the whole
+    uint32_t any = 0u;   // an operand of || so far is true
+    uint32_t all = 1u;   // every operand of && so far is true
+    uint32_t inverted = 0u;
+    uint32_t idle = 0u; // the value doesn't matter
+    uint32_t choice = 0u; // 1 behind a '?', 2 behind its ':'
+    bool chosen = false;
+    bool left = false;
+    bool more = ok;
+    while (more)
+    {
+        uint32_t negated = 0u;
+        const uint32_t first = p;
+        while (text[p] == '!')
+        {
+            negated ^= 1u;
+            p += 1u;
+        }
+        const bool bare = p == first; // `!a - b` is (!a) - b, and `!!a == b` is (!!a) == b
+        const bool counts = ((((all & ~any) & ~idle) >> depth) & 1u) != 0u;
+        const uint32_t open = text[p] == '(' ? 1u : 0u;
+        const uint8_t third = text[p + 2u];
+        const bool sum = open != 0u && text[p + 1u] == 'a' && (third == '+' || third == '-') && text[p + 3u] == 'a' && text[p + 4u] == ')';
+        if (open != 0u && !sum)
+        {
+            depth += 1u;
+            p += 1u;
+            ok = depth < 32u;
+            any &= ~(1u << (depth & 31u));
+            all |= 1u << (depth & 31u);
+            inverted = (inverted & ~(1u << (depth & 31u))) | negated << (depth & 31u);
+            idle = (idle & ~(1u << (depth & 31u))) | (uint32_t)!counts << (depth & 31u);
+            more = ok;
+        }
+        else
+        {
+            p += open;
+            const uint32_t at = wf_if_at(&w, p);
+            uint64_t key = 0u;
+            memcpy(&key, s + at, sizeof(key));
+            bool truth = false;
+            if (text[p] == 'a' && _bzhi_u64(key, 56u) == UINT64_C(0x64656e69666564) && wf_ident_char_lut[key >> 56] == 0u)
+            {
+                const uint32_t inner = text[p + 1u] == '(' ? 1u : 0u;
+                const uint32_t name = wf_if_at(&w, p + 1u + inner);
+                const uint32_t len = wf_name_end_padded(s, name, n) - name;
+                ok = !sum && text[p + 1u + inner] == 'a' && (inner == 0u || text[p + 3u] == ')') && (uint8_t)(s[name] - '0') > 9u;
+                truth = ok && counts && wf_is_macro_defined_src(eng, s + name, len);
+                p += 2u + 2u * inner;
+            }
+            else
+            {
+                int64_t value = 0;
+                ok = wf_if_operand(eng, s, n, &w, &p, counts, &value);
+                if (ok && (text[p] == '+' || text[p] == '-'))
+                {
+                    ok = open != 0u || bare;
+                    const bool minus = text[p] == '-';
+                    int64_t other = 0;
+                    p += 1u;
+                    ok = ok && wf_if_operand(eng, s, n, &w, &p, counts, &other);
+                    value = minus ? value - other : value + other;
+                }
+                ok = ok && (open == 0u || text[p] == ')');
+                p += open;
+                const uint8_t c = text[p];
+                truth = value != 0;
+                if (ok && (c == '=' || c == '!' || c == '<' || c == '>'))
+                {
+                    const bool equal = text[p + 1u] == '=' && w.at[p + 1u] == w.at[p] + 1u;
+                    p += equal ? 2u : 1u;
+                    const bool minus = text[p] == '-';
+                    p += minus;
+                    int64_t right = 0;
+                    ok = bare && (equal || c == '<' || c == '>') && wf_if_operand(eng, s, n, &w, &p, counts, &right);
+                    right = minus ? -right : right;
+                    truth = c == '=' ? value == right : (c == '!' ? value != right : (c == '<' ? (value < right || (equal && value == right)) : (value > right || (equal && value == right))));
+                }
+            }
+            all &= ~((uint32_t)(truth == (negated != 0u)) << depth);
+            while (ok && text[p] == ')')
+            {
+                const uint32_t group = (((any | all) ^ inverted) >> depth) & 1u;
+                ok = depth != 0u;
+                depth -= ok ? 1u : 0u;
+                all &= ~((group ^ 1u) << depth);
+                p += 1u;
+            }
+            const uint8_t c = text[p];
+            more = ok && c != 0u;
+            if (more)
+            {
+                const bool twice = text[p + 1u] == c && w.at[p + 1u] == w.at[p] + 1u;
+                if (twice && (c == '&' || c == '|'))
+                {
+                    const uint32_t bit = 1u << depth;
+                    any |= c == '|' ? all & bit : 0u;
+                    all |= c == '|' ? bit : 0u;
+                    p += 2u;
+                }
+                else if (depth == 0u && c == (choice == 0u ? '?' : ':') && choice < 2u)
+                {
+                    const bool value = ((any | all) & 1u) != 0u;
+                    chosen = choice == 0u ? value : chosen;
+                    left = value;
+                    idle = (uint32_t)(choice == 0u ? !chosen : chosen);
+                    choice += 1u;
+                    any = 0u;
+                    all = 1u;
+                    p += 1u;
+                }
+                else
+                {
+                    ok = false;
+                    more = false;
+                }
+            }
+        }
+    }
+    const bool value = ((any | all) & 1u) != 0u;
+    *out_true = choice == 2u && chosen ? left : value;
+    return ok && depth == 0u && choice != 1u;
+}
+#endif
+
 // Compact flat non-recursive #if/#elif evaluator: handles inline comments, splices,
 // nested (...) groups (depth <= 8), mixed &&/|| precedence, !, defined(X), (X+-N) cmp INT. What doesn't count has to be well
 // formed too (wf_if_dead_end, #5916). It refuses any line that it can't read to its end: wf_pp_eval_if_cold evaluates it, or says
 // what is wrong with it.
 BUSTER_WF_WARM_FE
-static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_true)
+static bool wf_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_true)
 {
     struct
     {
@@ -4792,6 +5352,7 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
             ok = i < n;
 
             bool neg = false;
+            bool bare = true; // no '!' stands before the operand: `!a - b` is (!a) - b, and `!!a == b` is (!!a) == b
             bool parens_val = false;
             int64_t parens_lhs = 0;
             bool prefix = ok;
@@ -4800,12 +5361,13 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
                 if (s[i] == '!')
                 {
                     neg = !neg;
+                    bare = false;
                     i = wf_if_skip_ws(s, i + 1u, n);
                 }
                 else if (s[i] == '(')
                 {
                     const uint32_t inner = wf_if_skip_ws(s, i + 1u, n);
-                    if (!neg && inner < n && wf_ident_char_lut[s[inner]] != 0u &&
+                    if (bare && inner < n && wf_ident_char_lut[s[inner]] != 0u &&
                         !(inner + 7u <= n && memcmp(s + inner, "defined", 7u) == 0 && (inner + 7u == n || !wf_ident_char_lut[s[inner + 7u]])))
                     {
                         // Cheaply check if ')' is followed by a comparison operator before calling wf_if_parse_val (no double lookup!).
@@ -4844,6 +5406,7 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
                         stk[sp].has_atom = false;
                         stk[sp].neg = neg;
                         neg = false;
+                        bare = true;
                         i = inner;
                     }
                 }
@@ -4887,7 +5450,7 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
                 int64_t lhs = parens_lhs;
                 if (!parens_val)
                 {
-                    ok = wf_if_parse_val(eng, s, &i, n, &lhs);
+                    ok = bare ? wf_if_parse_val(eng, s, &i, n, &lhs) : wf_if_parse_atom_val(eng, s, &i, n, &lhs);
                     if (ok)
                     {
                         i = wf_if_skip_ws(s, i, n);
@@ -4943,7 +5506,7 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
                 }
                 if (ok && cmp_op != 0u)
                 {
-                    ok = !neg;
+                    ok = bare;
                     if (ok)
                     {
                         i = wf_if_skip_ws(s, i, n);
@@ -5090,6 +5653,18 @@ static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, boo
         }
     }
     return result;
+}
+
+// The value of a #if's or an #elif's condition, the n bytes at s, if one of the two readers above takes it. A header that is being recorded
+// notes the names that the longer one looks up.
+BUSTER_WF_WARM_FE
+static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_true)
+{
+    bool ok = false;
+#if !BUSTER_WF_CXX
+    ok = BUSTER_LIKELY(n <= BUSTER_WF_IF_SHORT && !eng->hdr_rec_active) && wf_if_short(eng, s, n, out_true);
+#endif
+    return ok || wf_if_flat(eng, s, n, out_true);
 }
 
 #if BUSTER_WF_ENABLE_TRACE
@@ -5431,7 +6006,8 @@ static inline __attribute__((always_inline)) bool wf_classify_define_le64(
         {
             const uint32_t vlen = (uint32_t)_tzcnt_u64(stop >> vp_off);
             if (wf_tail_mask_ws_or_cmt(line, v, m_ws, m_sl, vp_off + vlen, nl_off) &&
-                (vlen != 8u || memcmp(line + vp_off, "__LINE__", 8u) != 0))
+                (vlen != 8u || memcmp(line + vp_off, "__LINE__", 8u) != 0) &&
+                (vlen != 11u || memcmp(line + vp_off, "__VA_ARGS__", 11u) != 0))
             {
                 *out_kind = BUSTER_WF_DEF_KIND_LAZY;
                 *out_a = (uint32_t)(q + nlen);
@@ -5441,6 +6017,99 @@ static inline __attribute__((always_inline)) bool wf_classify_define_le64(
         }
     }
     return ok;
+}
+
+// Registers a #define of a plain number whose line has more than 64 bytes, as a comment behind the number makes it. v holds the 64
+// bytes from the name on and stop the places in them that no name goes over. Returns whether it did. *next is the place behind the
+// line if it was looked for, and else 0.
+static inline __attribute__((always_inline)) bool wf_define_long_int(
+    WfEngine* eng, uint64_t q, uint32_t nlen, __m512i v, uint64_t stop, uint64_t len, uint64_t* next)
+{
+    const uint8_t* const src = eng->src;
+    bool done = false;
+    if (src[q + nlen] == ' ' || src[q + nlen] == '\t')
+    {
+        const uint64_t m_ws = (uint64_t)(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' ')) |
+                                         _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\t')) |
+                                         _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r')));
+        const uint32_t vp_off = nlen + (uint32_t)_tzcnt_u64((~m_ws) >> nlen);
+        if (vp_off < 62u && (uint8_t)(src[q + vp_off] - '0') <= 9u)
+        {
+            const uint32_t vlen = (uint32_t)_tzcnt_u64(stop >> vp_off);
+            if (vp_off + vlen < 64u)
+            {
+                bool tail_ok = false;
+                *next = wf_warp_directive_line_tail(eng, q + vp_off + vlen, len, &tail_ok);
+                if (tail_ok)
+                {
+                    const uint8_t* const vp = src + q + vp_off;
+                    uint32_t val = 0u;
+                    bool fast_ok = false;
+                    if (vlen == 1u)
+                    {
+                        val = (uint32_t)(vp[0] - '0');
+                        fast_ok = true;
+                    }
+                    else if (vlen == 2u && vp[0] != '0' && (uint8_t)(vp[1] - '0') <= 9u)
+                    {
+                        val = (uint32_t)(vp[0] - '0') * 10u + (uint32_t)(vp[1] - '0');
+                        fast_ok = true;
+                    }
+                    else if (vlen >= 3u)
+                    {
+                        fast_ok = wf_parse_int_3p_fast(vp, vlen, &val);
+                    }
+                    // A leading-zero literal keeps its spelling in the lazy body (#5448).
+                    if (fast_ok && (vlen == 1u || vp[0] != '0'))
+                    {
+                        wf_register_define(eng, src + q, nlen, WF_TOK_INT, val);
+                        done = true;
+                    }
+                }
+            }
+        }
+    }
+    return done;
+}
+
+// The first byte from pos on that is no blank and no newline, or len.
+static inline __attribute__((always_inline)) uint64_t wf_dir_skip_blank(const uint8_t* src, uint64_t pos, uint64_t len)
+{
+    const __m512i blanks = _mm512_broadcast_i32x4(_mm_setr_epi8(' ', 0, 0, 0, 0, 0, 0, 0, 0, '\t', '\n', 0, 0, '\r', 0, 0));
+    bool more = pos < len;
+    while (more)
+    {
+        const __m512i v = _mm512_loadu_si512((const void*)(src + pos));
+        const uint64_t text = ~(uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_shuffle_epi8(blanks, v));
+        pos += (uint64_t)_tzcnt_u64(text);
+        more = text == 0u && pos < len;
+    }
+    return pos < len ? pos : len;
+}
+
+// The place behind the block comment whose text starts at pos, or 0 if it isn't closed.
+static inline __attribute__((always_inline)) uint64_t wf_dir_comment_end(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len)
+{
+    const __m512i vslash = _mm512_set1_epi8('/');
+    uint64_t result = 0u;
+    uint64_t p = pos;
+    while (result == 0u && p < len)
+    {
+        const __mmask64 star = wf_star_or_newline(_mm512_loadu_si512((const void*)(src + p)));
+        const uint64_t close = (uint64_t)_mm512_mask_cmpeq_epi8_mask(star, _mm512_loadu_si512((const void*)(src + p + 1u)), vslash);
+        if (close != 0u)
+        {
+            const uint64_t slash = p + (uint64_t)_tzcnt_u64(close) + 1u;
+            // A line of the comment that starts with a slash: a splice may cut a `*/` there (#5969).
+            result = BUSTER_LIKELY(src[slash - 1u] == '*') ? slash + 1u : wf_comment_spliced_close_cold(eng, pos, slash);
+            p = slash + 1u;
+        }
+        else
+        {
+            p += 64u;
+        }
+    }
+    return result <= len ? result : 0u;
 }
 
 BUSTER_WF_PRESERVE_WARM_FE
@@ -5555,8 +6224,15 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                         else
                         {
                             // #5490 M3b: fused 8-wide batched #define streak (fixes #5271 batch_ident_persist bypass).
-                            bool batched = false;
-                            if (BUSTER_UNLIKELY(def_streak >= 3u))
+                            const uint64_t late = eng->late_on ? wf_late_define(eng, pos, hp) : pos;
+                            bool batched = late != pos;
+                            if (batched)
+                            {
+                                pos = late;
+                                stop_lex = eng->failed;
+                                handled = true;
+                            }
+                            else if (BUSTER_UNLIKELY(def_streak >= 3u) && !eng->late_on)
                             {
 #if BUSTER_WF_ENABLE_TRACE
                                 if (eng->census == NULL)
@@ -5635,54 +6311,14 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                                     if (!handled)
                                     {
                                         uint64_t next = 0u;
-                                        bool have_next = false;
-                                        if (src[q + nlen] == ' ' || src[q + nlen] == '\t')
+                                        handled = wf_define_long_int(eng, q, nlen, v, stop, len, &next);
+                                        if (handled)
                                         {
-                                            const uint64_t m_ws = (uint64_t)(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' ')) |
-                                                                             _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\t')) |
-                                                                             _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r')));
-                                            const uint32_t vp_off = nlen + (uint32_t)_tzcnt_u64((~m_ws) >> nlen);
-                                            if (vp_off < 62u && (uint8_t)(src[q + vp_off] - '0') <= 9u)
-                                            {
-                                                const uint32_t vlen = (uint32_t)_tzcnt_u64(stop >> vp_off);
-                                                if (vp_off + vlen < 64u)
-                                                {
-                                                    bool tail_ok = false;
-                                                    next = wf_warp_directive_line_tail(eng, q + vp_off + vlen, len, &tail_ok);
-                                                    have_next = true;
-                                                    if (tail_ok)
-                                                    {
-                                                        const uint8_t* const vp = src + q + vp_off;
-                                                        uint32_t val = 0u;
-                                                        bool fast_ok = false;
-                                                        if (vlen == 1u)
-                                                        {
-                                                            val = (uint32_t)(vp[0] - '0');
-                                                            fast_ok = true;
-                                                        }
-                                                        else if (vlen == 2u && vp[0] != '0' && (uint8_t)(vp[1] - '0') <= 9u)
-                                                        {
-                                                            val = (uint32_t)(vp[0] - '0') * 10u + (uint32_t)(vp[1] - '0');
-                                                            fast_ok = true;
-                                                        }
-                                                        else if (vlen >= 3u)
-                                                        {
-                                                            fast_ok = wf_parse_int_3p_fast(vp, vlen, &val);
-                                                        }
-                                                        // A leading-zero literal keeps its spelling in the lazy body (#5448).
-                                                        if (fast_ok && (vlen == 1u || vp[0] != '0'))
-                                                        {
-                                                            wf_register_define(eng, src + q, nlen, WF_TOK_INT, val);
-                                                            pos = next;
-                                                            handled = true;
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                            pos = next;
                                         }
-                                        if (!handled)
+                                        else
                                         {
-                                            if (!have_next)
+                                            if (next == 0u)
                                             {
                                                 next = wf_warp_directive_line(eng, q + nlen, len);
                                             }
@@ -5925,6 +6561,14 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
         else
         {
             running = false;
+        }
+        // Comments between directives: the lexer would only come back here.
+        while (!running && !stop_lex && pos < clen && src[pos] == '/' && src[pos + 1u] == '*')
+        {
+            const uint64_t end = wf_dir_comment_end(eng, src, pos + 2u, clen);
+            pos = end != 0u ? wf_dir_skip_blank(src, end, clen) : pos;
+            running = pos < clen && src[pos] == '#';
+            stop_lex = end == 0u; // the lexer says that it isn't closed
         }
         def_streak = next_def_streak;
     }
@@ -7941,15 +8585,30 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
         const bool short_step = probe && (__builtin_popcountll(hex) >= 7 || __builtin_popcountll(decimal) >= 10);
         const uint32_t step = short_step ? 32u : 4096u;
         probe = !short_step;
-        const uint32_t step_lim = (count + step < limit) ? (count + step) : limit;
-        if (BUSTER_UNLIKELY(step_lim > BUSTER_WF_RAW_WINDOW && tile->raw_window != NULL && tile->kind == tile->alt_kind))
+        uint32_t step_lim = (count + step < limit) ? (count + step) : limit;
+        if (BUSTER_UNLIKELY(step_lim > tile->cap || step_lim > tile->raw_cap))
         {
-            wf_raw_full_cold(tile, count);
+            step_lim = wf_tile_lex_room_cold(eng, count, step_lim);
         }
         count = wf_lex_tile_core(eng, count, step_lim, &saw_char);
-        if (eng->lex_stopped_at_dir || eng->failed || eng->lex_pos >= (uint64_t)eng->cur_src_end)
+        if (eng->lex_stopped_at_dir || eng->failed)
         {
             break;
+        }
+        if (eng->lex_pos >= (uint64_t)eng->cur_src_end)
+        {
+            // Where a header ends and no token waits, the text that includes it goes on. A batch records and replays headers, so there
+            // each ends in the unit's loop.
+            const bool goes_on = count == start_count && !BUSTER_WF_CXX && eng->hdr_pool == NULL && eng->inc_depth > 0u;
+            if (goes_on)
+            {
+                (void)wf_pp_pop_include_cold(eng);
+            }
+            if (!goes_on || eng->failed)
+            {
+                break;
+            }
+            continue;
         }
         if (BUSTER_UNLIKELY(count >= limit || eng->lex_pos == round_pos))
         {

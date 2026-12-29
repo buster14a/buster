@@ -73,7 +73,7 @@ static WfJumpFacts* wf_jump_facts_cold(WfEngine* eng)
 // Only the slot numbers are sparse. The full rows of a body sit together, even for identifiers
 // far apart in a large unit. A stale slot either falls outside the current prefix or names a
 // different identifier. At most one row per identifier can be added, and rows never move.
-BUSTER_WF_PRESERVE_END_COLD_OZ
+BUSTER_WF_COLD_END_OZ
 static WfJumpName* wf_jump_name_cold(WfEngine* eng, uint32_t id)
 {
     BUSTER_WF_JUMP_COUNT(eng, jump_names, 1u);

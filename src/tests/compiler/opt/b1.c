@@ -3561,6 +3561,146 @@ static bool b1_run_fp_int_fenv(void)
     return ok;
 }
 
+// Streaming/codegen modules (all == false) leave file-scope globals in WfEngine's output object instead of copying
+// their bytes and relocations into the IR module, while standalone IR builds (all == true) still copy everything (#6596).
+static bool b1_run_in_place_globals(void)
+{
+    static const char* const src =
+        "static unsigned char big[65536] = { 1, 2, 3 };\n"
+        "int* anon_p = &(int){ 9 };\n"
+        "static const char* const ro_ptr = \"hello world\";\n"
+        "static const char ro[] = \"world\";\n"
+        "static const int rtab[4] = { 10, 20, 30, 40 };\n"
+        "static int zero_arr[128];\n"
+        "static int regular_x = 13;\n"
+        "static _Thread_local int tls_x = 42;\n"
+        "static _Thread_local int* tls_p = &regular_x;\n"
+        "int f(int i) {\n"
+        "    static const void* const refs[3] = { ro, big + 1, zero_arr + 2 };\n"
+        "    const unsigned char* const bp = (const unsigned char*)refs[1];\n"
+        "    const char* const rp = (const char*)refs[0];\n"
+        "    const int* const zp = (const int*)refs[2];\n"
+        "    return (int)big[i] + *anon_p + (int)rp[0] + (int)ro_ptr[0] + rtab[i & 3] + *bp + *zp + tls_x + *tls_p;\n"
+        "}\n"
+        "int main(void) {\n"
+        "    zero_arr[2] = 7;\n"
+        "    const int v = f(0);\n"
+        "    return v == (1 + 9 + 'w' + 'h' + 10 + 2 + 7 + 42 + 13) ? 0 : 1;\n"
+        "}\n";
+    bool ok = true;
+    WfOptModule full_mod;
+    WfOptModule in_place_mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena scratch;
+    memset(&full_mod, 0, sizeof(full_mod));
+    memset(&in_place_mod, 0, sizeof(in_place_mod));
+    memset(&ssa, 0, sizeof(ssa));
+    memset(&scratch, 0, sizeof(scratch));
+    if (!wf_opt_mod_init(&full_mod, UINT64_C(16) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(8) << 20) ||
+        !wf_opt_ir_arena_init(&scratch, UINT64_C(8) << 20))
+    {
+        fprintf(stderr, "FAIL [in_place_globals]: arena init failed\n");
+        ok = false;
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        if (!b1_compile_and_build_mem("in_place_globals", src, &full_mod, &ssa, &st) || st.refused_fns != 0u ||
+            !wf_opt_verify_module(&scratch, &full_mod).ok)
+        {
+            fprintf(stderr, "FAIL [in_place_globals]: standalone build/verify failed\n");
+            ok = false;
+        }
+        else
+        {
+            WfOptInterpResult r;
+            memset(&r, 0, sizeof(r));
+            if (full_mod.data_used < 65536u || full_mod.reloc_count == 0u ||
+                !b1_run_interp_main(&full_mod, "in_place_globals", &r) || r.exit_code != 0)
+            {
+                fprintf(stderr, "FAIL [in_place_globals]: standalone IR data=%u relocs=%u exit=%d\n",
+                        full_mod.data_used, full_mod.reloc_count, r.exit_code);
+                ok = false;
+            }
+            wf_opt_interp_result_destroy(&r);
+        }
+
+        if (ok)
+        {
+            WfB1ModuleCtx mc;
+            memset(&mc, 0, sizeof(mc));
+            if (!wf_opt_mod_init_for_engine(&in_place_mod, &b1_eng, UINT64_C(16) << 20, false) ||
+                !wf_b1_mod_ctx_init(&mc, &b1_eng, &in_place_mod, &ssa) || !wf_b1_import_unit_globals(&mc))
+            {
+                fprintf(stderr, "FAIL [in_place_globals]: in-place import failed\n");
+                ok = false;
+            }
+            else
+            {
+                if (in_place_mod.data_used != 0u || in_place_mod.reloc_count != 0u ||
+                    mc.sym_data_anon != BUSTER_WF_IR_SYM_NONE || mc.sym_bss_anon != BUSTER_WF_IR_SYM_NONE)
+                {
+                    fprintf(stderr, "FAIL [in_place_globals]: copied globals into IR (data_used=%u relocs=%u data_anon=%u bss_anon=%u)\n",
+                            in_place_mod.data_used, in_place_mod.reloc_count, mc.sym_data_anon, mc.sym_bss_anon);
+                    ok = false;
+                }
+                if (mc.sym_rodata == BUSTER_WF_IR_SYM_NONE || in_place_mod.syms[mc.sym_rodata].data_off != UINT32_MAX ||
+                    mc.data_spans.count == 0u || mc.bss_spans.count == 0u)
+                {
+                    fprintf(stderr, "FAIL [in_place_globals]: missing rodata/span metadata (sym_rodata=%u data_spans=%u bss_spans=%u)\n",
+                            mc.sym_rodata, mc.data_spans.count, mc.bss_spans.count);
+                    ok = false;
+                }
+                for (uint32_t si = 0u; si < in_place_mod.sym_count && ok; si += 1u)
+                {
+                    const WfOptSymbol* const s = &in_place_mod.syms[si];
+                    if (s->data_off != UINT32_MAX || s->reloc_count != 0u)
+                    {
+                        fprintf(stderr, "FAIL [in_place_globals]: imported sym %u has data_off=%u reloc_count=%u\n",
+                                si, s->data_off, s->reloc_count);
+                        ok = false;
+                    }
+                }
+                if (ok && wf_inl_begin(&mc) && mc.inl.fns != NULL)
+                {
+                    for (uint32_t fi = 0u; fi < b1_eng.opt->store.fn_count; fi += 1u)
+                    {
+                        wf_b1_enqueue_fn_desc(&mc, fi);
+                    }
+                    while (mc.fn_work_head < mc.fn_work_tail)
+                    {
+                        const uint32_t fi = mc.fn_worklist[mc.fn_work_head++];
+                        wf_inl_prepare(&mc, fi, wf_inl_read_only, &mc);
+                    }
+                    if (mc.stats.refused_fns != 0u || !wf_opt_verify_module(&scratch, &in_place_mod).ok ||
+                        in_place_mod.data_used == 0u || in_place_mod.data_used >= 1024u || in_place_mod.reloc_count != 3u)
+                    {
+                        fprintf(stderr, "FAIL [in_place_globals]: lowered in-place module refused=%u data=%u relocs=%u\n",
+                                mc.stats.refused_fns, in_place_mod.data_used, in_place_mod.reloc_count);
+                        ok = false;
+                    }
+                }
+                else if (ok)
+                {
+                    fprintf(stderr, "FAIL [in_place_globals]: wf_inl_begin failed\n");
+                    ok = false;
+                }
+                wf_b1_mod_ctx_destroy(&mc);
+            }
+            wf_opt_mod_destroy(&in_place_mod);
+        }
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&full_mod);
+    }
+    if (ok)
+    {
+        printf("[in_place_globals] PASS: streaming mode skips global/reloc copies while static locals still resolve (#6596)\n");
+    }
+    return ok;
+}
+
 static bool b1_run_span_sort(void)
 {
     bool ok = b1_run_span_sort_unit();
@@ -3760,6 +3900,131 @@ static bool b1_run_scan_effects(void)
     if (room)
     {
         wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+static bool b1_run_scope_addr_scan(void)
+{
+    const size_t tile_sz = (sizeof(WfTileMemory) + 63u) & ~(size_t)63u;
+    const size_t eng_sz = (sizeof(WfEngine) + 63u) & ~(size_t)63u;
+    WfTileMemory* const memory = (WfTileMemory*)aligned_alloc(64u, tile_sz);
+    bool ok = memory != NULL;
+    if (ok)
+    {
+        memset(memory, 0, sizeof(WfTileMemory));
+        WfTile* const tile = wf_tile_of(memory);
+        tile->kind = tile->kind_buf0;
+        tile->data = tile->base_data;
+        tile->brace_depth = tile->tok_len_buf0;
+        WfEngine* const eng = (WfEngine*)aligned_alloc(64u, eng_sz);
+        ok = eng != NULL;
+        if (ok)
+        {
+            memset(eng, 0, sizeof(WfEngine));
+            eng->tile = tile;
+            WfOptFnDesc fd;
+            memset(&fd, 0, sizeof(fd));
+            WfB1FnCtx fc;
+            memset(&fc, 0, sizeof(fc));
+            fc.eng = eng;
+            fc.fn_desc = &fd;
+            const uint32_t target_id = 42u;
+
+            // 1. Clean nested scope (d=2, ends at tok 30), &x only outside at tok 40 -> false.
+            fd.tok_count = 64u;
+            memset(tile->brace_depth, 1, 64u);
+            memset(tile->brace_depth + 4u, 2, 26u);
+            memset(tile->kind, WF_TOK_SEMI, 64u);
+            memset(tile->data, 0, 64u * sizeof(uint32_t));
+            tile->kind[40] = WF_TOK_AMP;
+            tile->kind[41] = WF_TOK_IDENT;
+            tile->data[41] = target_id;
+            const bool c1 = !wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 64u);
+
+            // 2. Outer local (d=2) addressed inside a deeper nested block (bd=3) -> true.
+            memset(tile->brace_depth + 12u, 3, 10u);
+            tile->kind[16] = WF_TOK_AMP;
+            tile->kind[17] = WF_TOK_IDENT;
+            tile->data[17] = target_id;
+            const bool c2 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 64u);
+
+            // 3. Bounded scan overflow (!found_end past max_scan=1024): &x at tok 1100 -> true.
+            fd.tok_count = 1200u;
+            memset(tile->brace_depth, 2, 1200u);
+            tile->brace_depth[1150] = 1u;
+            memset(tile->kind, WF_TOK_SEMI, 1200u);
+            memset(tile->data, 0, 1200u * sizeof(uint32_t));
+            tile->kind[1100] = WF_TOK_AMP;
+            tile->kind[1101] = WF_TOK_IDENT;
+            tile->data[1101] = target_id;
+            const bool c3 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 1200u);
+
+            // 4. Brace-depth wraparound hazard (bd hits 250 then wraps to 0 < d before &x) -> true.
+            fd.tok_count = 128u;
+            memset(tile->brace_depth, 2, 128u);
+            tile->brace_depth[20] = 250u;
+            tile->brace_depth[21] = 0u;
+            memset(tile->kind, WF_TOK_SEMI, 128u);
+            memset(tile->data, 0, 128u * sizeof(uint32_t));
+            tile->kind[30] = WF_TOK_AMP;
+            tile->kind[31] = WF_TOK_IDENT;
+            tile->data[31] = target_id;
+            const bool c4 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 128u);
+
+            // 5. Declaration itself at brace_depth >= 250 -> true.
+            tile->brace_depth[5] = 250u;
+            tile->brace_depth[20] = 250u;
+            tile->kind[30] = WF_TOK_SEMI;
+            const bool c5 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 128u);
+
+            // 6. Big function (tok_count=3000 > 2048, max_scan=256): deeper &x inside 256 -> true,
+            //    scope ending past 256 (!found_end) -> true, short clean scope ending at 80 -> false.
+            fd.tok_count = 3000u;
+            memset(tile->brace_depth, 2, 400u);
+            tile->brace_depth[320] = 1u;
+            memset(tile->brace_depth + 100u, 3, 120u);
+            memset(tile->kind, WF_TOK_SEMI, 400u);
+            memset(tile->data, 0, 400u * sizeof(uint32_t));
+            tile->kind[200] = WF_TOK_AMP;
+            tile->kind[201] = WF_TOK_IDENT;
+            tile->data[201] = target_id;
+            const bool c6a = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 400u);
+            tile->kind[200] = WF_TOK_SEMI;
+            const bool c6b = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 400u);
+            tile->brace_depth[80] = 1u;
+            const bool c6c = !wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 400u);
+
+            // 7. &__extension__ x and &_Generic(0, int: x) inside nested scope -> true.
+            fd.tok_count = 64u;
+            memset(tile->brace_depth, 1, 64u);
+            memset(tile->brace_depth + 4u, 2, 26u);
+            memset(tile->kind, WF_TOK_SEMI, 64u);
+            memset(tile->data, 0, 64u * sizeof(uint32_t));
+            tile->kind[10] = WF_TOK_AMP;
+            tile->kind[11] = WF_TOK_KW_EXTENSION;
+            tile->kind[12] = WF_TOK_IDENT;
+            tile->data[12] = target_id;
+            const bool c7 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 64u);
+
+            tile->kind[11] = WF_TOK_KW_GENERIC;
+            tile->kind[12] = WF_TOK_LPAREN;
+            tile->data[12] = 0u;
+            const bool c8 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 64u);
+
+            ok = c1 && c2 && c3 && c4 && c5 && c6a && c6b && c6c && c7 && c8;
+            if (ok)
+            {
+                printf("[scope_addr_scan] PASS (10/10 nested, bounded-scan, wraparound, big-fn, __extension__ and _Generic controls)\n");
+            }
+            else
+            {
+                fprintf(stderr, "FAIL [scope_addr_scan]: c1=%d c2=%d c3=%d c4=%d c5=%d c6a=%d c6b=%d c6c=%d c7=%d c8=%d\n",
+                        c1, c2, c3, c4, c5, c6a, c6b, c6c, c7, c8);
+            }
+            free(eng);
+        }
+        free(memory);
     }
     return ok;
 }
@@ -4878,6 +5143,10 @@ int main(int argc, char** argv)
         {
             all_ok = false;
         }
+        if (!b1_run_scope_addr_scan())
+        {
+            all_ok = false;
+        }
         if (!b1_run_span_sort())
         {
             all_ok = false;
@@ -4887,6 +5156,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_fp_int_fenv())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_in_place_globals())
         {
             all_ok = false;
         }
