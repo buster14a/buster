@@ -317,7 +317,8 @@ static uint32_t wf_ai_name_flags(WfEngine* eng, WfAlwaysInline* st, const WfAlwa
     }
     else if (b == 0u && len > 10u && memcmp(name, "__builtin_", 10u) == 0)
     {
-        const bool refuses = len >= 16u && memcmp(name + 10u, "alloca", 6u) == 0;
+        const bool refuses = (len >= 16u && memcmp(name + 10u, "alloca", 6u) == 0) ||
+                             (len == 22u && memcmp(name + 10u, "c23_va_start", 12u) == 0);
         result = refuses ? WF_AI_REFUSE : wf_library_builtin_of(eng, id) != NULL ? WF_AI_REACHES : 0u;
     }
     else if ((b == 0u && wf_func_name_is_ident(eng, id)) || (len == 6u && memcmp(name, "alloca", 6u) == 0))

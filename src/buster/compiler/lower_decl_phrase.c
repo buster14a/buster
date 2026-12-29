@@ -599,7 +599,10 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_param_tokens(const W
     const __m256i params = _mm256_loadu_si256((const __m256i*)(const void*)(kinds + ps));
     const uint32_t odd = (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_LBRACE)) |
                          (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_STR));
-    return _bzhi_u32(odd, np) == 0u ? np : 64u;
+    const bool bad_head = np > 0u && (kinds[ps] == WF_TOK_DOT || kinds[ps] == WF_TOK_COMMA ||
+                                      (np < 32u && kinds[ps + np - 1u] == WF_TOK_COMMA) ||
+                                      (np > 1u && kinds[ps] == WF_TOK_KW_VOID && kinds[ps + 1u] == WF_TOK_COMMA));
+    return (_bzhi_u32(odd, np) == 0u && !bad_head) ? np : 64u;
 }
 
 // Binds id, whose phrase f ends at q, to an `extern` object of f's type or an array of it. Returns the token after the

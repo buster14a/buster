@@ -4867,13 +4867,12 @@ static uint32_t wf_ty_fnptr_sig_cold(WfEngine* eng, uint32_t ret_ty, uint32_t si
     return result;
 }
 
-// Whether the function with binding b was declared without a prototype. A declaration `int f();` of file scope has a variadic
-// signature with no parameters, which C17's grammar doesn't let a prototype have.
+// Whether the function with binding b was declared without a prototype. Any unprototyped declaration `T f();` or K&R
+// definition binds BUSTER_WF_FUNC_OPEN_SIG, distinct from C23 `int f(...)` (real WfFnSig with BUSTER_WF_SIG_META_VARIADIC).
 static bool wf_bind_fn_is_open(const WfEngine* eng, WfBind b)
 {
-    const uint32_t sig = wf_bind_fn_call_sig(b);
-    return sig == BUSTER_WF_FUNC_OPEN_SIG ||
-           (sig != 0u && sig <= eng->fn_sig_count && eng->fn_sigs[sig].nparams == 0u && wf_fn_sig_is_variadic(&eng->fn_sigs[sig]));
+    (void)eng;
+    return wf_bind_fn_call_sig(b) == BUSTER_WF_FUNC_OPEN_SIG;
 }
 
 // Whether the function id has a prototype. The composite type of its declarations has the one that any of them gives (C17
@@ -8001,6 +8000,43 @@ static bool wf_eval_named_builtin_cold(
             BUSTER_WF_CODE(0x62u, 0xF1u, 0x7Fu, 0x49u, 0x6Fu, 0x00u);
         }
         break;
+        case WF_BUILTIN_C23_VA_START:
+        {
+            if (BUSTER_UNLIKELY(!eng->fn_is_variadic && wf_checks_on(eng)))
+            {
+                wf_fail_cold(eng, "va_start used in function with fixed args");
+            }
+            if (BUSTER_UNLIKELY(nargs == 0u || as[0] >= ae[0]))
+            {
+                wf_fail_no_operand_cold(eng, lparen + 1u);
+            }
+            else if (BUSTER_UNLIKELY(ae[0] < rparen && (nargs < 2u || as[1] >= ae[1])))
+            {
+                wf_fail_no_operand_cold(eng, ae[0] + 1u);
+            }
+            else
+            {
+                const WfVal ap = wf_lower_expr_slice_ex(eng, as[0], ae[0], dst_reg, outer_live);
+                wf_check_va_list_cold(eng, wf_val_type(ap));
+                if (nargs >= 2u && !eng->failed)
+                {
+                    if (BUSTER_UNLIKELY(kinds[as[1]] != WF_TOK_KW_EXTENSION &&
+                                        wf_can_start_type(eng, kinds[as[1]], eng->tile->data[as[1]])))
+                    {
+                        wf_fail_no_operand_cold(eng, as[1]);
+                    }
+                    else
+                    {
+                        (void)wf_unevaluated_arg_type_cold(eng, as[1], ae[1], outer_live);
+                    }
+                }
+                if (!eng->failed)
+                {
+                    wf_emit_va_start_cold(eng, ap);
+                }
+            }
+        }
+        break;
         case WF_BUILTIN_COUNT: known = false; break;
     }
 #undef BUSTER_WF_CODE
@@ -8626,7 +8662,7 @@ static WfVal wf_emit_call_full_cold(
         const uint8_t* const kinds = tile->kind;
         const uint32_t* const datas = tile->data;
         const WfBind* const binds = eng->binds;
-        const bool known_nonvar_gp = (sig == NULL && !is_indirect && wf_bind_sym_kind(fb) == WF_SYM_FUNC);
+        const bool known_nonvar_gp = (sig == NULL && sig_idx != BUSTER_WF_FUNC_OPEN_SIG && !is_indirect && wf_bind_sym_kind(fb) == WF_SYM_FUNC);
         uint32_t n_gp = use_sret ? 1u : 0u;
         uint32_t n_fp = 0u;
         uint32_t stack_qwords = 0u;
@@ -8720,9 +8756,9 @@ static WfVal wf_emit_call_full_cold(
             uint32_t* arg_n_fp = &n_fp;
 #if BUSTER_WF_OPT
             // A variadic function's unnamed argument never goes in a ymm or zmm register: no vector register is left for it.
-            // An old-style function's signature is variadic too, but has no parameters.
+            // Open (unprototyped) signatures do not set BUSTER_WF_SIG_META_VARIADIC.
             uint32_t no_fp_left = 8u;
-            if (is_st && !has_param_ty && sig != NULL && sig->nparams != 0u && wf_fn_sig_is_variadic(sig) && wf_sysv_is_wide(wf_sysv_struct_class(eng, aty)))
+            if (is_st && !has_param_ty && sig != NULL && wf_fn_sig_is_variadic(sig) && wf_sysv_is_wide(wf_sysv_struct_class(eng, aty)))
             {
                 arg_n_fp = &no_fp_left;
             }

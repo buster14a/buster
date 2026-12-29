@@ -15540,7 +15540,9 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
                           strcmp(s, "__builtin_inf") == 0 || strcmp(s, "__builtin_nanf") == 0 ||
                           strcmp(s, "__builtin_huge_val") == 0 || strcmp(s, "__builtin_floor") == 0 ||
                           strcmp(s, "__builtin_ceil") == 0 || strcmp(s, "__sync_synchronize") == 0 ||
-                          strcmp(s, "__builtin_fabs") == 0 || strcmp(s, "__builtin_fabsf") == 0 || wf_library_builtin_find_cold(s, sl) != NULL)
+                          strcmp(s, "__builtin_fabs") == 0 || strcmp(s, "__builtin_fabsf") == 0 ||
+                          (wf_c_std_effective(eng->pp_c_std) >= WF_C_STD_23 && strcmp(s, "__builtin_c23_va_start") == 0) ||
+                          wf_library_builtin_find_cold(s, sl) != NULL)
                              ? 1
                              : 0;
             }

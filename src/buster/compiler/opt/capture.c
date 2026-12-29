@@ -5140,7 +5140,11 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
             const bool pb_is_fn = (wf_bind_sym_kind(pb) == WF_SYM_FUNC);
             const uint64_t pb_linkage = pb_is_fn ? (pb & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u;
             wf_set_fn_proto_idx(eng, fn->name_id, 0u);
-            if (BUSTER_UNLIKELY(pr.has_special || pr.record_sig || pr.is_variadic))
+            if (BUSTER_UNLIKELY(pr.is_open))
+            {
+                wf_bind_func_open_cold(eng, fn->name_id, fn->wf_ret_ty, pb_linkage);
+            }
+            else if (BUSTER_UNLIKELY(pr.has_special || pr.record_sig || pr.is_variadic))
             {
                 wf_bind_func_sig_cold(eng, fn->name_id, fn->wf_ret_ty, eng->param_types_ext, eng->param_ids_ext, pr.nparams,
                                       pr.is_variadic, pb_linkage);

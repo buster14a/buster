@@ -2761,6 +2761,137 @@ static bool wf_test_predef_reuse_same_ptr(void)
     return ok;
 }
 
+// Cross-mode warm-reset isolation for <stdarg.h>, ellipsis-only functions and __builtin_c23_va_start (#6768).
+static bool wf_test_c23_va_start_isolation(void)
+{
+    bool ok = false;
+    char dir[] = "/tmp/wf_c23_va_XXXXXX";
+    if (mkdtemp(dir) != NULL)
+    {
+        char ok_path[256];
+        char bad_path[256];
+        char proto_path[256];
+        snprintf(ok_path, sizeof(ok_path), "%s/ok.c", dir);
+        snprintf(bad_path, sizeof(bad_path), "%s/bad.c", dir);
+        snprintf(proto_path, sizeof(proto_path), "%s/proto.c", dir);
+        FILE* const f0 = fopen(ok_path, "wb");
+        FILE* const f1 = fopen(bad_path, "wb");
+        FILE* const f2 = fopen(proto_path, "wb");
+        bool wrote = false;
+        if (f0 != NULL && f1 != NULL && f2 != NULL)
+        {
+            static const char ok_src[] =
+                "#include <stdarg.h>\n"
+                "#if __has_builtin(__builtin_c23_va_start)\n"
+                "enum { WF_VA_HB = 1 };\n"
+                "#else\n"
+                "enum { WF_VA_HB = 0 };\n"
+                "#endif\n"
+                "#if __STDC_VERSION__ >= 202311L\n"
+                "int first(...) { va_list ap; va_start(ap); int x = va_arg(ap, int); va_end(ap); return x; }\n"
+                "#else\n"
+                "int first(int a, ...) { va_list ap; va_start(ap, a); int x = va_arg(ap, int); va_end(ap); return a + x; }\n"
+                "#endif\n";
+            static const char bad_src[] =
+                "#include <stdarg.h>\n"
+                "int first(...) { va_list ap; va_start(ap); int x = va_arg(ap, int); va_end(ap); return x; }\n";
+            static const char proto_src[] = "int first(...);\n";
+            wrote = fwrite(ok_src, 1u, sizeof(ok_src) - 1u, f0) == sizeof(ok_src) - 1u &&
+                    fwrite(bad_src, 1u, sizeof(bad_src) - 1u, f1) == sizeof(bad_src) - 1u &&
+                    fwrite(proto_src, 1u, sizeof(proto_src) - 1u, f2) == sizeof(proto_src) - 1u;
+        }
+        if (f0 != NULL)
+        {
+            fclose(f0);
+        }
+        if (f1 != NULL)
+        {
+            fclose(f1);
+        }
+        if (f2 != NULL)
+        {
+            fclose(f2);
+        }
+        if (wrote && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
+        {
+            eng.batch_mode = true;
+            typedef struct VaIsoStep VaIsoStep;
+            struct VaIsoStep
+            {
+                uint8_t c_std;
+                bool strict;
+                const char* path;
+                bool expect_ok;
+                const char* want_err;
+                int want_hb;
+            };
+            const VaIsoStep steps[] = {
+                { WF_C_STD_23, true, ok_path, true, NULL, 1 },
+                { WF_C_STD_17, true, bad_path, false, "too few arguments provided to function-like macro invocation", 0 },
+                { WF_C_STD_17, true, proto_path, false, "ISO C requires a named parameter before '...'", 0 },
+                { WF_C_STD_17, true, ok_path, true, NULL, 0 },
+                { WF_C_STD_17, false, proto_path, false, "ISO C requires a named parameter before '...'", 0 },
+                { WF_C_STD_23, false, bad_path, true, NULL, 1 },
+                { WF_C_STD_23, true, ok_path, true, NULL, 1 },
+            };
+            ok = true;
+            for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
+            {
+                eng.pp_c_std = steps[s].c_std;
+                eng.pp_strict_ansi = steps[s].strict;
+                if (s != 0u)
+                {
+                    wf_engine_reset_warm(&eng);
+                }
+                const bool built = wf_read_source_into_slab(&eng, steps[s].path) && wf_compile_memory(&eng, false);
+                if (built != steps[s].expect_ok)
+                {
+                    fprintf(stderr, "FAIL: wf_test_c23_va_start_isolation step %u (std=%u strict=%d): built=%d expect=%d reason=%s\n",
+                            s, (unsigned)steps[s].c_std, (int)steps[s].strict, (int)built, (int)steps[s].expect_ok,
+                            eng.fail_reason != NULL ? eng.fail_reason : "(none)");
+                    ok = false;
+                }
+                else if (steps[s].want_err != NULL &&
+                         (eng.fail_reason == NULL || strstr(eng.fail_reason, steps[s].want_err) == NULL))
+                {
+                    fprintf(stderr, "FAIL: wf_test_c23_va_start_isolation step %u: want '%s', got '%s'\n",
+                            s, steps[s].want_err, eng.fail_reason != NULL ? eng.fail_reason : "(none)");
+                    ok = false;
+                }
+                else if (steps[s].expect_ok && steps[s].path == ok_path)
+                {
+                    int got = -1;
+                    for (uint32_t id = 1u; id <= eng.ident_count; id += 1u)
+                    {
+                        if (eng.ident_str_len[id] == 8u && memcmp(wf_ident_ptr(&eng, id), "WF_VA_HB", 8u) == 0)
+                        {
+                            got = (int)wf_val_disp(eng.binds[id]);
+                            break;
+                        }
+                    }
+                    if (got != steps[s].want_hb)
+                    {
+                        fprintf(stderr, "FAIL: wf_test_c23_va_start_isolation step %u (std=%u): WF_VA_HB=%d want=%d\n",
+                                s, (unsigned)steps[s].c_std, got, steps[s].want_hb);
+                        ok = false;
+                    }
+                }
+            }
+            if (ok)
+            {
+                printf("wf_test_c23_va_start_isolation: PASS (%u cross-mode <stdarg.h> isolation steps)\n",
+                       (unsigned)(sizeof(steps) / sizeof(steps[0])));
+            }
+            wf_engine_destroy(&eng);
+        }
+        (void)unlink(ok_path);
+        (void)unlink(bad_path);
+        (void)unlink(proto_path);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
 // A medium unit's compact 32 KiB str_pool must not enter pipe mode if promotion to the 8 MiB pipe pool fails; the
 // pipe path must refuse and leave the compact pool valid for the serial fallback (#5349 review).
 static bool wf_test_medium_pipe_promotion_guard(void)
@@ -3692,7 +3823,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_c_std_isolation() || !wf_test_predef_reuse_same_ptr())
+                                            if (!wf_test_c_std_isolation() || !wf_test_predef_reuse_same_ptr() || !wf_test_c23_va_start_isolation())
                                             {
                                                 result = 1;
                                                 done = true;

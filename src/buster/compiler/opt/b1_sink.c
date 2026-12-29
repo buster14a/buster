@@ -452,9 +452,24 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
         if (param == WF_BT_TYPED)
         {
             const uint32_t end = wf_sink_arg_end(kinds, p + 1u, limit);
-            typed = which == WF_BUILTIN_NONDETERMINISTIC ? wf_sink_unevaluated_type(sink, p + 1u, end) : typed;
+            if (which == WF_BUILTIN_NONDETERMINISTIC)
+            {
+                typed = wf_sink_unevaluated_type(sink, p + 1u, end);
+            }
+            else if (which == WF_BUILTIN_C23_VA_START)
+            {
+                if (BUSTER_UNLIKELY(p + 1u >= end ||
+                                    (kinds[p + 1u] != WF_TOK_KW_EXTENSION && wf_can_start_type(eng, kinds[p + 1u], eng->tok_data[p + 1u]))))
+                {
+                    wf_b1_invalid(eng, "expected an expression");
+                }
+                else
+                {
+                    (void)wf_sink_unevaluated_type(sink, p + 1u, end);
+                }
+            }
             // -O0's copy of the reader finds the errors in it, but for a name's, which the typer finds.
-            fc->unread = fc->unread || p + 2u != end || which != WF_BUILTIN_NONDETERMINISTIC;
+            fc->unread = fc->unread || p + 2u != end || (which != WF_BUILTIN_NONDETERMINISTIC && which != WF_BUILTIN_C23_VA_START);
             p = end;
         }
         else if (param == WF_BT_CONSTANT)
@@ -643,6 +658,21 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             case WF_BUILTIN_VPERMI2VARQI512: what = WF_B1_VB_PERMUTE; break;
             case WF_BUILTIN_SELECTB_512: what = WF_B1_VB_BLEND; break;
             case WF_BUILTIN_LOADDQUQI512_MASK: what = WF_B1_VB_LOAD; break;
+            case WF_BUILTIN_C23_VA_START:
+            {
+                if (BUSTER_UNLIKELY(!fc->is_variadic))
+                {
+                    wf_b1_invalid(eng, "va_start used in function with fixed args");
+                }
+                else if (n > 0u)
+                {
+                    wf_check_va_list_cold(eng, args[0].wf_ty);
+                    const uint32_t a0 = wf_b1_materialize_rval(fc, args[0]);
+                    (void)wf_b1_emit_checked(fc, WF_IR_OP_VA_START, WF_IR_TY_VOID, 0u, a0,
+                                             BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
+                }
+            }
+            break;
             case WF_BUILTIN_COUNT: break;
         }
     }
@@ -1630,20 +1660,37 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             WfB1LiveFrame lf_bargs = { saved_head, args, &nargs, 0u, NULL };
             sink->live_head = &lf_bargs;
             sink->live_depth += 1u;
-            while (p < limit && kinds[p] != WF_TOK_RPAREN && wf_b1_ok(fc))
+            bool more_args = true;
+            while (more_args && p < limit && (nargs != 0u || kinds[p] != WF_TOK_RPAREN) && wf_b1_ok(fc))
             {
-                const WfB1Val av = wf_sink_eval_expr_val(sink, p, 0u, &p);
-                if (nargs < 8u)
+                if (k == WF_TOK_KW_BUILTIN_VA_START && nargs >= 1u)
                 {
-                    args[nargs++] = av;
-                }
-                if (p < limit && kinds[p] == WF_TOK_COMMA)
-                {
-                    p += 1u;
+                    const uint32_t end = wf_sink_arg_end(kinds, p, limit);
+                    if (BUSTER_UNLIKELY(p >= end ||
+                                        (kinds[p] != WF_TOK_KW_EXTENSION && wf_can_start_type(eng, kinds[p], datas[p]))))
+                    {
+                        wf_b1_invalid(eng, "expected an expression");
+                    }
+                    else
+                    {
+                        (void)wf_sink_unevaluated_type(sink, p, end);
+                    }
+                    fc->unread = fc->unread || p + 1u != end;
+                    nargs += 1u;
+                    p = end;
                 }
                 else
                 {
-                    break;
+                    const WfB1Val av = wf_sink_eval_expr_val(sink, p, 0u, &p);
+                    if (nargs < 8u)
+                    {
+                        args[nargs++] = av;
+                    }
+                }
+                more_args = p < limit && kinds[p] == WF_TOK_COMMA;
+                if (more_args)
+                {
+                    p += 1u;
                 }
             }
             sink->live_depth -= 1u;
@@ -1673,6 +1720,10 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             }
             else if (k == WF_TOK_KW_BUILTIN_VA_START || k == WF_TOK_KW_BUILTIN_VA_END || k == WF_TOK_KW_BUILTIN_VA_COPY)
             {
+                if (k == WF_TOK_KW_BUILTIN_VA_START && BUSTER_UNLIKELY(!fc->is_variadic))
+                {
+                    wf_b1_invalid(eng, "va_start used in function with fixed args");
+                }
                 if (k == WF_TOK_KW_BUILTIN_VA_COPY && nargs < 2u)
                 {
                     wf_b1_invalid(eng, "va_copy without its second argument");
@@ -6675,6 +6726,8 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         ssa->late_objects = taken.objects < BUSTER_WF_INL_OBJECTS ? taken.objects : BUSTER_WF_INL_OBJECTS;
         ssa->dedup_reads = true;
         fc.is_variadic = is_variadic;
+        const bool saved_fn_is_variadic = eng->fn_is_variadic;
+        eng->fn_is_variadic = is_variadic;
         const uint32_t saved_undo = eng->undo_count;
         const uint32_t bb0 = wf_opt_ssa_new_block(ssa);
         wf_opt_ssa_set_block(ssa, bb0);
@@ -6909,6 +6962,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         eng->cur_fn_name_id = saved_fn_name_id;
         eng->cur_fn_name_sym = saved_fn_name_sym;
         eng->cur_fn_name_ty = saved_fn_name_ty;
+        eng->fn_is_variadic = saved_fn_is_variadic;
         eng->opt->b1_sink = NULL;
         eng->b1_refused = NULL;
         eng->pragma_pack = saved_pack;

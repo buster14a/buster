@@ -5504,6 +5504,7 @@ struct WfB1IndSig
     uint32_t ret_opt_ty;
     uint32_t fixed_params;
     bool is_variadic;
+    bool is_open;
     bool fnptr_void_opt;
 };
 
@@ -5518,6 +5519,7 @@ static WfB1IndSig wf_b1_call_ind_sig_cold(WfB1FnCtx* fc, WfB1Val callee)
         .ret_opt_ty = 0u,
         .fixed_params = 0u,
         .is_variadic = false,
+        .is_open = false,
         .fnptr_void_opt = false,
     };
     if (wf_ty_is_fnptr(callee.wf_ty))
@@ -5526,10 +5528,12 @@ static WfB1IndSig wf_b1_call_ind_sig_cold(WfB1FnCtx* fc, WfB1Val callee)
         uint32_t desc_ret = 0u;
         if (wf_ty_fnptr_desc_get(fc->eng, callee.wf_ty, &desc_ret))
         {
-            const uint32_t sidx = fc->eng->arr_info[wf_ty_fnptr_desc_id(callee.wf_ty)].elem_stride;
+            const uint32_t did = wf_ty_fnptr_desc_id(callee.wf_ty);
+            const uint32_t sidx = fc->eng->arr_info[did].elem_stride;
             sig.wf_sig = sidx != 0u && sidx <= fc->eng->fn_sig_count ? &fc->eng->fn_sigs[sidx] : NULL;
             sig.fixed_params = sig.wf_sig != NULL ? sig.wf_sig->nparams : 0u;
             sig.is_variadic = sig.wf_sig != NULL && wf_fn_sig_is_variadic(sig.wf_sig);
+            sig.is_open = fc->eng->arr_info[did].total_bytes == BUSTER_WF_FN_NO_PROTOTYPE;
         }
     }
     const uint32_t c_oty = wf_b1_v_opt_ty(callee);
@@ -5625,8 +5629,8 @@ static uint32_t wf_b1_call_abi_describe_cold(WfB1FnCtx* fc, uint8_t ret_irty, ui
     {
         if (wf_opt_ssa_val_ty(fc->ssa, mat_args[i]) == WF_IR_TY_AGG)
         {
-            // An old-style function counts as variadic, but has no fixed parameters.
-            const bool unnamed = is_variadic && fixed_params != 0u && i >= fixed_params;
+            // Open (unprototyped) functions leave is_variadic false; C23 `f(...)` has fixed_params == 0 and is_variadic true.
+            const bool unnamed = is_variadic && i >= fixed_params;
             wf_b1_abi_describe(fc, passed[i], unnamed ? WF_B1_ABI_UNNAMED : WF_B1_ABI_ARGUMENT, &described);
         }
     }
@@ -5692,6 +5696,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
         const uint32_t* plain_words = NULL; // the parameters of a compact signature (wf_bind_func_plain_sig), which has no WfFnSig
         const WfOptFnSig* opt_sig = NULL;
         bool is_variadic = false;
+        bool is_open = false;
         bool fnptr_void_opt = false;
         uint32_t fixed_params = 0u;
 
@@ -5724,7 +5729,11 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                         plain_words = fc->eng->fn_sig_ext_words + wf_bind_fn_plain_off(fb);
                         fixed_params = wf_bind_fn_plain_nparams(fb);
                     }
-                    if (BUSTER_UNLIKELY(nargs < fixed_params || (nargs != fixed_params && !is_variadic)))
+                    else if (sidx == BUSTER_WF_FUNC_OPEN_SIG)
+                    {
+                        is_open = true;
+                    }
+                    if (BUSTER_UNLIKELY(!is_open && (nargs < fixed_params || (nargs != fixed_params && !is_variadic))))
                     {
                         wf_call_count_check_cold(fc->eng, fb, nargs);
                     }
@@ -5759,6 +5768,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
             opt_sig = sig.opt_sig;
             fixed_params = sig.fixed_params;
             is_variadic = sig.is_variadic;
+            is_open = sig.is_open;
             fnptr_void_opt = sig.fnptr_void_opt;
         }
 
@@ -5861,7 +5871,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
             {
                 ssa->call_arg_count = arg_off + nargs;
                 const uint8_t ret_irty = wf_b1_ir_ty_from_wfty(fc->eng, ret_wty);
-                const bool prototyped = (has_sig_types || opt_sig != NULL) && !(opt_sig != NULL && opt_sig->is_kr != 0u);
+                const bool prototyped = !is_open && (has_sig_types || opt_sig != NULL) && !(opt_sig != NULL && opt_sig->is_kr != 0u);
                 const uint32_t described = BUSTER_UNLIKELY(ret_irty == WF_IR_TY_AGG || any_agg)
                                                ? wf_b1_call_abi_describe_cold(fc, ret_irty, ret_wty, passed, dst_args, nargs,
                                                                               is_variadic, fixed_params)

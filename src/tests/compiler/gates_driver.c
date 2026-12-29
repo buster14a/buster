@@ -1046,6 +1046,606 @@ static void wf_dr_c23_auto_guard(WfFx* fx, const char* opt_driver)
     }
 }
 
+// C23/GNU23 ellipsis-only variadic functions and va_start / __builtin_c23_va_start (#6768).
+static void wf_dr_c23_va_start_interop(WfFx* fx, const char* opt_driver)
+{
+    const bool has_gcc_c23 = wf_dr_run(fx, "gcc", "", "-std=c23 -pedantic-errors -c va_c23/interop_callee.c -o run/va_gcc_probe.o") == 0;
+    const char* const comps[4] = { fx->cc, opt_driver, fx->clang, has_gcc_c23 ? "gcc" : NULL };
+    static const char* const tags[4] = { "cc", "opt", "clang", "gcc" };
+    static const char* const flags[4] = { "-std=c23", "-O2 --opt-strict --opt-verify -std=c23", "-std=c23 -pedantic-errors", "-std=c23 -pedantic-errors" };
+    const uint32_t ncomp = has_gcc_c23 ? 4u : 3u;
+    bool built_callee[4] = { false, false, false, false };
+    bool built_caller[4] = { false, false, false, false };
+    for (uint32_t i = 0u; i < ncomp; i += 1u)
+    {
+        built_callee[i] = wf_dr_need(fx, tags[i], comps[i], "", "%s -c va_c23/interop_callee.c -o run/va_callee_%s.o", flags[i], tags[i]);
+        built_caller[i] = wf_dr_need(fx, tags[i], comps[i], "", "%s -c va_c23/interop_caller.c -o run/va_caller_%s.o", flags[i], tags[i]);
+    }
+    // Cross-link Wavefront callees with Clang/GCC callers and Clang/GCC callees with Wavefront callers.
+    static const uint32_t pairs[][2] = {
+        { 0u, 0u }, { 1u, 1u }, { 0u, 2u }, { 2u, 0u }, { 1u, 2u }, { 2u, 1u },
+        { 0u, 3u }, { 3u, 0u }, { 1u, 3u }, { 3u, 1u },
+    };
+    for (uint32_t pi = 0u; pi < BUSTER_WF_FX_COUNT(pairs); pi += 1u)
+    {
+        const uint32_t ce = pairs[pi][0];
+        const uint32_t cr = pairs[pi][1];
+        if (ce < ncomp && cr < ncomp && built_callee[ce] && built_caller[cr])
+        {
+            char bin[64];
+            snprintf(bin, sizeof(bin), "run/va_mix_%s_%s", tags[ce], tags[cr]);
+            if (wf_dr_need(fx, bin, fx->clang, "", "main.o run/va_callee_%s.o run/va_caller_%s.o -o %s", tags[ce], tags[cr], bin))
+            {
+                char none[1] = "";
+                const char* const out = wf_dr_at(fx, "%s.txt", bin);
+                const int rc = wf_dr_exec(fx, wf_dr_at(fx, "%s", bin), "", NULL, out, none);
+                char got[64] = "";
+                FILE* const fp = rc == 0 ? fopen(out, "r") : NULL;
+                if (fp == NULL || fscanf(fp, "%63s", got) != 1 || strcmp(got, "1") != 0)
+                {
+                    wf_fx_fail(fx, "va_c23 interop callee=%s caller=%s: exit %d got '%s', want '1'", tags[ce], tags[cr], rc, got);
+                }
+                if (fp != NULL)
+                {
+                    fclose(fp);
+                }
+            }
+        }
+    }
+}
+
+static void wf_dr_c23_va_start(WfFx* fx, const char* opt_driver)
+{
+    static const WfDrFile files[] = {
+        { "va_c23/basic.c",
+          "#include <stdarg.h>\n"
+          "static int side = 0;\n"
+          "static int bump(void) { side += 1; return side; }\n"
+          "int first(...)\n"
+          "{\n"
+          "    va_list ap;\n"
+          "    va_start(ap);\n"
+          "    int x = va_arg(ap, int);\n"
+          "    va_end(ap);\n"
+          "    return x;\n"
+          "}\n"
+          "static int first_dual(...)\n"
+          "{\n"
+          "    va_list ap;\n"
+          "    va_start(ap, 0);\n"
+          "    int x = va_arg(ap, int);\n"
+          "    va_end(ap);\n"
+          "    return x;\n"
+          "}\n"
+          "static int first_builtin(...)\n"
+          "{\n"
+          "    __builtin_va_list ap;\n"
+          "    __builtin_c23_va_start(ap);\n"
+          "    int a = __builtin_va_arg(ap, int);\n"
+          "    __builtin_va_end(ap);\n"
+          "    __builtin_c23_va_start(ap, 1 + 2);\n"
+          "    int b = __builtin_va_arg(ap, int);\n"
+          "    __builtin_va_end(ap);\n"
+          "    return a * 10 + b;\n"
+          "}\n"
+          "static int zero_args_ok(...)\n"
+          "{\n"
+          "    va_list ap;\n"
+          "    va_start(ap);\n"
+          "    va_end(ap);\n"
+          "    return 19;\n"
+          "}\n"
+          "static int one_named(int a, ...)\n"
+          "{\n"
+          "    va_list ap, cp;\n"
+          "    va_start(ap);\n"
+          "    va_copy(cp, ap);\n"
+          "    int x = va_arg(ap, int);\n"
+          "    int y = va_arg(cp, int);\n"
+          "    va_end(cp);\n"
+          "    va_end(ap);\n"
+          "    va_start(ap, a);\n"
+          "    int z = va_arg(ap, int);\n"
+          "    va_end(ap);\n"
+          "    __builtin_va_start(ap, a);\n"
+          "    int w = __builtin_va_arg(ap, int);\n"
+          "    __builtin_va_end(ap);\n"
+          "    return a + x + y + z + w;\n"
+          "}\n"
+          "static int unnamed_named(int, ...)\n"
+          "{\n"
+          "    va_list ap;\n"
+          "    va_start(ap);\n"
+          "    int x = va_arg(ap, int);\n"
+          "    va_end(ap);\n"
+          "    return x;\n"
+          "}\n"
+          "static int multi_named(int a, double b, long c, ...)\n"
+          "{\n"
+          "    va_list ap;\n"
+          "    va_start(ap, bump());\n"
+          "    int x = va_arg(ap, int);\n"
+          "    double d = va_arg(ap, double);\n"
+          "    va_end(ap);\n"
+          "    va_start(ap, a);\n"
+          "    int x2 = va_arg(ap, int);\n"
+          "    va_end(ap);\n"
+          "    return a + (int)b + (int)c + x + (int)d + x2;\n"
+          "}\n"
+          "static inline int inl_first(...)\n"
+          "{\n"
+          "    va_list ap;\n"
+          "    va_start(ap);\n"
+          "    int x = va_arg(ap, int);\n"
+          "    va_end(ap);\n"
+          "    return x + 3;\n"
+          "}\n"
+          "static int vsum(int n, va_list ap)\n"
+          "{\n"
+          "    int s = 0;\n"
+          "    for (int i = 0; i < n; i += 1)\n"
+          "    {\n"
+          "        s += va_arg(ap, int);\n"
+          "    }\n"
+          "    return s;\n"
+          "}\n"
+          "static int sum_ellipsis(...)\n"
+          "{\n"
+          "    va_list ap;\n"
+          "    va_start(ap);\n"
+          "    int n = va_arg(ap, int);\n"
+          "    int r = vsum(n, ap);\n"
+          "    va_end(ap);\n"
+          "    return r;\n"
+          "}\n"
+          "static inline __attribute__((always_inline)) int ai_first(...)\n"
+          "{\n"
+          "    va_list ap;\n"
+          "    va_start(ap, sizeof(int));\n"
+          "    int x = va_arg(ap, int);\n"
+          "    va_end(ap);\n"
+          "    return x + 4;\n"
+          "}\n"
+          "static int nested_inner(...)\n"
+          "{\n"
+          "    va_list ap;\n"
+          "    va_start(ap);\n"
+          "    double d = va_arg(ap, double);\n"
+          "    int x = va_arg(ap, int);\n"
+          "    va_end(ap);\n"
+          "    return (int)d + x;\n"
+          "}\n"
+          "static int nested_outer(...)\n"
+          "{\n"
+          "    va_list ap;\n"
+          "    int g = _Generic((va_start(ap), 0), int: 7, default: 0);\n"
+          "    int g2 = _Generic((__builtin_c23_va_start(ap, (int){1}), 0), int: 11, default: 0);\n"
+          "    va_start(ap, (int){1});\n"
+          "    int x = va_arg(ap, int);\n"
+          "    int mid = nested_inner(5.0, x + 1);\n"
+          "    double y = va_arg(ap, double);\n"
+          "    va_end(ap);\n"
+          "    return g + g2 + x + mid + (int)y;\n"
+          "}\n"
+          "typedef int EllipsisFn(...);\n"
+          "EllipsisFn first;\n"
+          "int get(void)\n"
+          "{\n"
+          "    int (*fp)(...) = first;\n"
+          "    int (*zfp)(...) = zero_args_ok;\n"
+          "    int g_kind = _Generic(&first, int (*)(void): 1, int (*)(...): 2, default: 3);\n"
+          "    int r = first(7) + first_dual(8) + first_builtin(4) + zero_args_ok() + zfp() + one_named(1, 2) +\n"
+          "            unnamed_named(99, 13) + multi_named(2, 3.0, 4L, 5, 6.0) + inl_first(10) + ai_first(6) +\n"
+          "            sum_ellipsis(3, 10, 20, 30) + nested_outer(4, 9.0) + fp(5) + g_kind;\n"
+          "    return side == 0 ? r : -side;\n"
+          "}\n" },
+        { "va_c23/abi.c",
+          "#include <stdarg.h>\n"
+          "__extension__ typedef __int128 wf_i128;\n"
+          "struct SInt { long a; };\n"
+          "struct SInt2 { long a; long b; };\n"
+          "struct SIntSse { long a; double b; };\n"
+          "struct SMix { double a; long b; };\n"
+          "struct SBig { long v[4]; };\n"
+          "struct SDbl2 { double a; double b; };\n"
+          "struct SAlign16 { _Alignas(16) long a; long b; };\n"
+          "static long gp_all(...)\n"
+          "{\n"
+          "    va_list ap, cp;\n"
+          "    va_start(ap);\n"
+          "    long s = 0;\n"
+          "    for (int i = 0; i < 4; i += 1)\n"
+          "    {\n"
+          "        s += va_arg(ap, long) * (i + 1);\n"
+          "    }\n"
+          "    va_copy(cp, ap);\n"
+          "    for (int i = 4; i < 10; i += 1)\n"
+          "    {\n"
+          "        long a = va_arg(ap, long);\n"
+          "        long b = va_arg(cp, long);\n"
+          "        if (a != b) { va_end(cp); va_end(ap); return -1; }\n"
+          "        s += a * (i + 1);\n"
+          "    }\n"
+          "    va_end(cp);\n"
+          "    va_end(ap);\n"
+          "    return s;\n"
+          "}\n"
+          "static long fp_all(...)\n"
+          "{\n"
+          "    va_list ap, cp;\n"
+          "    va_start(ap);\n"
+          "    double s = 0.0;\n"
+          "    for (int i = 0; i < 6; i += 1)\n"
+          "    {\n"
+          "        s += va_arg(ap, double) * (double)(i + 1);\n"
+          "    }\n"
+          "    va_copy(cp, ap);\n"
+          "    for (int i = 6; i < 10; i += 1)\n"
+          "    {\n"
+          "        double a = va_arg(ap, double);\n"
+          "        double b = va_arg(cp, double);\n"
+          "        if (a != b) { va_end(cp); va_end(ap); return -2; }\n"
+          "        s += a * (double)(i + 1);\n"
+          "    }\n"
+          "    va_end(cp);\n"
+          "    va_end(ap);\n"
+          "    return (long)s;\n"
+          "}\n"
+          "static long mixed_ovf(...)\n"
+          "{\n"
+          "    va_list ap;\n"
+          "    va_start(ap);\n"
+          "    long s = 0;\n"
+          "    for (int i = 0; i < 7; i += 1) { s += va_arg(ap, long); }\n"
+          "    long double ld = va_arg(ap, long double);\n"
+          "    long after_ld = va_arg(ap, long);\n"
+          "    wf_i128 q = va_arg(ap, wf_i128);\n"
+          "    struct SAlign16 al = va_arg(ap, struct SAlign16);\n"
+          "    double d = va_arg(ap, double);\n"
+          "    va_end(ap);\n"
+          "    return s + (long)ld + after_ld + (long)(q >> 64) + (long)q + al.a + al.b + (long)d;\n"
+          "}\n"
+          "static struct SBig make_big(...)\n"
+          "{\n"
+          "    va_list ap;\n"
+          "    va_start(ap);\n"
+          "    struct SBig r;\n"
+          "    for (int i = 0; i < 4; i += 1) { r.v[i] = va_arg(ap, long); }\n"
+          "    va_end(ap);\n"
+          "    return r;\n"
+          "}\n"
+          "static long structs_var(...)\n"
+          "{\n"
+          "    va_list ap;\n"
+          "    va_start(ap);\n"
+          "    struct SInt s1 = va_arg(ap, struct SInt);\n"
+          "    struct SInt2 s2 = va_arg(ap, struct SInt2);\n"
+          "    struct SIntSse s3 = va_arg(ap, struct SIntSse);\n"
+          "    struct SMix s4 = va_arg(ap, struct SMix);\n"
+          "    struct SBig s5 = va_arg(ap, struct SBig);\n"
+          "    va_end(ap);\n"
+          "    return s1.a + s2.a + s2.b + s3.a + (long)s3.b + (long)s4.a + s4.b + s5.v[0] + s5.v[3];\n"
+          "}\n"
+          "static long named7_gp(long a1, long a2, long a3, long a4, long a5, long a6, long a7, ...)\n"
+          "{\n"
+          "    va_list ap;\n"
+          "    va_start(ap);\n"
+          "    long double ld = va_arg(ap, long double);\n"
+          "    long x = va_arg(ap, long);\n"
+          "    wf_i128 q = va_arg(ap, wf_i128);\n"
+          "    va_end(ap);\n"
+          "    return a1 + a2 + a3 + a4 + a5 + a6 + a7 + (long)ld + x + (long)q;\n"
+          "}\n"
+          "static long named9_fp(double d1, double d2, double d3, double d4, double d5, double d6, double d7, double d8, double d9, ...)\n"
+          "{\n"
+          "    va_list ap;\n"
+          "    va_start(ap);\n"
+          "    double d10 = va_arg(ap, double);\n"
+          "    long k = va_arg(ap, long);\n"
+          "    long double ld = va_arg(ap, long double);\n"
+          "    va_end(ap);\n"
+          "    return (long)(d1 + d2 + d3 + d4 + d5 + d6 + d7 + d8 + d9 + d10) + k + (long)ld;\n"
+          "}\n"
+          "static long promo_and_boundary(...)\n"
+          "{\n"
+          "    va_list ap;\n"
+          "    va_start(ap);\n"
+          "    int a = va_arg(ap, int);\n"
+          "    int b = va_arg(ap, int);\n"
+          "    int c = va_arg(ap, int);\n"
+          "    int d = va_arg(ap, int);\n"
+          "    int e = va_arg(ap, int);\n"
+          "    struct SInt2 sp = va_arg(ap, struct SInt2);\n"
+          "    long r9_val = va_arg(ap, long);\n"
+          "    double ds = 0.0;\n"
+          "    for (int i = 0; i < 7; i += 1) { ds += va_arg(ap, double); }\n"
+          "    struct SDbl2 dp = va_arg(ap, struct SDbl2);\n"
+          "    double xmm7_val = va_arg(ap, double);\n"
+          "    va_end(ap);\n"
+          "    return (long)(a + b + c + d + e) + sp.a * 10L + sp.b * 100L + r9_val * 1000L +\n"
+          "           (long)ds + (long)dp.a * 10L + (long)dp.b * 100L + (long)xmm7_val * 1000L;\n"
+          "}\n"
+          "int get(void)\n"
+          "{\n"
+          "    long (*fp_f)(...) = fp_all;\n"
+          "    float f1 = 1.0f;\n"
+          "    float f2 = 2.0f;\n"
+          "    signed char sc = -5;\n"
+          "    unsigned short us = 300;\n"
+          "    _Bool bl = 1;\n"
+          "    struct SAlign16 al = { 11L, 13L };\n"
+          "    wf_i128 q = ((wf_i128)2 << 64) | 17;\n"
+          "    struct SBig b = make_big(10L, 20L, 30L, 40L);\n"
+          "    struct SInt s1 = { 3L };\n"
+          "    struct SInt2 s2 = { 4L, 5L };\n"
+          "    struct SIntSse s3 = { 6L, 7.0 };\n"
+          "    struct SMix s4 = { 8.0, 9L };\n"
+          "    struct SDbl2 d2 = { 3.0, 4.0 };\n"
+          "    long r = gp_all(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L) +\n"
+          "             fp_f(f1, f2, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0) +\n"
+          "             mixed_ovf(1L, 2L, 3L, 4L, 5L, 6L, 7L, 12.0L, 15L, q, al, 5.0) +\n"
+          "             b.v[0] + b.v[1] + b.v[2] + b.v[3] +\n"
+          "             structs_var(s1, s2, s3, s4, b) +\n"
+          "             named7_gp(1L, 2L, 3L, 4L, 5L, 6L, 7L, 14.0L, 16L, (wf_i128)18) +\n"
+          "             named9_fp(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 21L, 22.0L) +\n"
+          "             promo_and_boundary(sc, (signed char)(sc - 1), us, bl, 2, s2, 6L, f1, f2, 3.0, 4.0, 5.0, 6.0, 7.0, d2, 8.0);\n"
+          "    return (int)r;\n"
+          "}\n" },
+        { "va_c23/has_builtin.c",
+          "#include <stdarg.h>\n"
+          "#if __has_builtin(__builtin_c23_va_start)\n"
+          "int get(void) { return 1; }\n"
+          "#else\n"
+          "int get(void) { return 0; }\n"
+          "#endif\n" },
+        { "va_c23/pre_c23_ok.c",
+          "#include <stdarg.h>\n"
+          "double open_dbl();\n"
+          "static int sum_n(int n, ...)\n"
+          "{\n"
+          "    va_list ap;\n"
+          "    va_start(ap, n);\n"
+          "    int s = 0;\n"
+          "    for (int i = 0; i < n; i += 1) { s += va_arg(ap, int); }\n"
+          "    va_end(ap);\n"
+          "    return s;\n"
+          "}\n"
+          "int get(void)\n"
+          "{\n"
+          "    float f = 1.5f;\n"
+          "    return sum_n(3, 4, 5, 6) + (int)open_dbl(f);\n"
+          "}\n"
+          "double open_dbl(double x) { return x * 2.0; }\n" },
+        { "va_c23/interop_callee.c",
+          "#include <stdarg.h>\n"
+          "__extension__ typedef __int128 wf_i128;\n"
+          "struct IBig { long v[4]; };\n"
+          "struct IAl16 { _Alignas(16) long a; long b; };\n"
+          "long ix_gp_fp(...)\n"
+          "{\n"
+          "    va_list ap, cp;\n"
+          "    va_start(ap);\n"
+          "    long s = 0;\n"
+          "    for (int i = 0; i < 8; i += 1) { s += va_arg(ap, long) * (i + 1); }\n"
+          "    va_copy(cp, ap);\n"
+          "    double ds = 0.0;\n"
+          "    for (int i = 0; i < 10; i += 1)\n"
+          "    {\n"
+          "        double a = va_arg(ap, double);\n"
+          "        double b = va_arg(cp, double);\n"
+          "        if (a != b) { va_end(cp); va_end(ap); return -10; }\n"
+          "        ds += a;\n"
+          "    }\n"
+          "    long double ld = va_arg(ap, long double);\n"
+          "    struct IAl16 al = va_arg(ap, struct IAl16);\n"
+          "    va_end(cp);\n"
+          "    va_end(ap);\n"
+          "    return s + (long)ds + (long)ld + al.a + al.b;\n"
+          "}\n"
+          "struct IBig ix_sret(...)\n"
+          "{\n"
+          "    va_list ap;\n"
+          "    va_start(ap);\n"
+          "    struct IBig r;\n"
+          "    for (int i = 0; i < 4; i += 1) { r.v[i] = va_arg(ap, long); }\n"
+          "    va_end(ap);\n"
+          "    return r;\n"
+          "}\n"
+          "long ix_named7(long a1, long a2, long a3, long a4, long a5, long a6, long a7, ...)\n"
+          "{\n"
+          "    va_list ap;\n"
+          "    va_start(ap);\n"
+          "    long double ld = va_arg(ap, long double);\n"
+          "    wf_i128 q = va_arg(ap, wf_i128);\n"
+          "    double d = va_arg(ap, double);\n"
+          "    va_end(ap);\n"
+          "    return a1 + a2 + a3 + a4 + a5 + a6 + a7 + (long)ld + (long)(q >> 64) + (long)q + (long)d;\n"
+          "}\n"
+          "long ix_named9_fp(double d1, double d2, double d3, double d4, double d5, double d6, double d7, double d8, double d9, ...)\n"
+          "{\n"
+          "    va_list ap;\n"
+          "    va_start(ap, d9);\n"
+          "    double d10 = va_arg(ap, double);\n"
+          "    long k = va_arg(ap, long);\n"
+          "    va_end(ap);\n"
+          "    return (long)(d1 + d2 + d3 + d4 + d5 + d6 + d7 + d8 + d9 + d10) + k;\n"
+          "}\n" },
+        { "va_c23/interop_caller.c",
+          "__extension__ typedef __int128 wf_i128;\n"
+          "struct IBig { long v[4]; };\n"
+          "struct IAl16 { _Alignas(16) long a; long b; };\n"
+          "long ix_gp_fp(...);\n"
+          "struct IBig ix_sret(...);\n"
+          "long ix_named7(long, long, long, long, long, long, long, ...);\n"
+          "long ix_named9_fp(double, double, double, double, double, double, double, double, double, ...);\n"
+          "int get(void)\n"
+          "{\n"
+          "    long (*fp)(...) = ix_gp_fp;\n"
+          "    float f1 = 1.0f;\n"
+          "    struct IAl16 al = { 7L, 9L };\n"
+          "    long r1 = fp(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, f1, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0L, al);\n"
+          "    struct IBig b = ix_sret(3L, 5L, 7L, 11L);\n"
+          "    wf_i128 q = ((wf_i128)4 << 64) | 13;\n"
+          "    long r2 = ix_named7(1L, 2L, 3L, 4L, 5L, 6L, 7L, 12.0L, q, 6.0);\n"
+          "    long r3 = ix_named9_fp(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 17L);\n"
+          "    int ok = r1 == (204L + 55L + 11L + 16L) && (b.v[0] + b.v[1] + b.v[2] + b.v[3]) == 26L &&\n"
+          "             r2 == (28L + 12L + 4L + 13L + 6L) && r3 == (55L + 17L);\n"
+          "    return ok ? 1 : 0;\n"
+          "}\n" },
+        // Negative controls (compile-only, never executed).
+        { "va_c23/bad_decl.c", "int f(...);\n" },
+        { "va_c23/bad_decl_phrase.c", "int a(int x);\nint f(...);\n" },
+        { "va_c23/bad_def.c", "int f(...) { return 0; }\n" },
+        { "va_c23/bad_fnptr.c", "int (*fp)(...);\n" },
+        { "va_c23/bad_typedef.c", "typedef int F(...);\n" },
+        { "va_c23/bad_macro_1arg.c", "#include <stdarg.h>\nint f(int a, ...) { va_list ap; va_start(ap); return a; }\n" },
+        { "va_c23/bad_c23_builtin.c", "int f(int a, ...) { __builtin_va_list ap; __builtin_c23_va_start(ap); return a; }\n" },
+        { "va_c23/bad_va_builtin_1arg.c", "int f(int a, ...) { __builtin_va_list ap; __builtin_va_start(ap); return a; }\n" },
+        { "va_c23/bad_0args.c", "#include <stdarg.h>\nint f(...) { va_start(); return 0; }\n" },
+        { "va_c23/bad_0args_builtin.c", "int f(...) { __builtin_c23_va_start(); return 0; }\n" },
+        { "va_c23/bad_3args.c", "#include <stdarg.h>\nint f(int a, ...) { va_list ap; va_start(ap, a, 2); return a; }\n" },
+        { "va_c23/bad_3args_builtin.c", "int f(int a, ...) { __builtin_va_list ap; __builtin_c23_va_start(ap, a, 2); return a; }\n" },
+        { "va_c23/bad_empty_arg2.c", "#include <stdarg.h>\nint f(int a, ...) { va_list ap; va_start(ap, ); return a; }\n" },
+        { "va_c23/bad_undecl_arg2.c", "#include <stdarg.h>\nint f(int a, ...) { va_list ap; va_start(ap, nope); return a; }\n" },
+        { "va_c23/bad_type_arg2.c", "#include <stdarg.h>\nint f(int a, ...) { va_list ap; va_start(ap, int); return a; }\n" },
+        { "va_c23/bad_ap_type.c", "#include <stdarg.h>\nint f(...) { int x = 0; va_start(x); return x; }\n" },
+        { "va_c23/bad_fixed_c23.c", "#include <stdarg.h>\nint f(int a) { va_list ap; va_start(ap); return a; }\n" },
+        { "va_c23/bad_fixed_va.c", "int f(int a) { __builtin_va_list ap; __builtin_va_start(ap, a); return a; }\n" },
+        { "va_c23/bad_lead_comma.c", "int f(, ...);\n" },
+        { "va_c23/bad_void_ellipsis.c", "int f(void, ...);\n" },
+        { "va_c23/bad_mid_ellipsis.c", "int f(..., int a);\n" },
+        { "va_c23/bad_after_ellipsis.c", "typedef int I;\nint f(... I);\n" },
+        { "va_c23/bad_trail_comma.c", "int f(int a, ..., );\n" },
+        { "va_c23/bad_few_call.c", "int f(int a, ...);\nint g(void) { return f(); }\n" },
+    };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+
+    static const char* const c23_modes[] = { "-std=c23", "-std=gnu23" };
+    static const char* const valid_units[] = { "va_c23/basic.c", "va_c23/abi.c" };
+    char args[256];
+    char opt_args[320];
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(c23_modes); m += 1u)
+    {
+        for (uint32_t u = 0u; u < BUSTER_WF_FX_COUNT(valid_units); u += 1u)
+        {
+            snprintf(args, sizeof(args), "%s %s", c23_modes[m], valid_units[u]);
+            wf_dr_same_value(fx, args, NULL);
+            const char* const want = wf_dr_value(fx, fx->cc, args);
+            snprintf(opt_args, sizeof(opt_args), "-O2 --opt-strict --opt-verify %s", args);
+            const char* const got = wf_dr_value(fx, opt_driver, opt_args);
+            if (strcmp(want, got) != 0)
+            {
+                wf_fx_fail(fx, "buster-opt %s: value %s, buster-cc's %s", opt_args, got, want);
+            }
+        }
+        snprintf(args, sizeof(args), "%s -ffreestanding va_c23/basic.c", c23_modes[m]);
+        wf_dr_same_value(fx, args, NULL);
+        const char* const fs_want = wf_dr_value(fx, fx->cc, args);
+        snprintf(opt_args, sizeof(opt_args), "-O2 --opt-strict --opt-verify %s", args);
+        const char* const fs_got = wf_dr_value(fx, opt_driver, opt_args);
+        if (strcmp(fs_want, fs_got) != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: freestanding value %s, buster-cc's %s", opt_args, fs_got, fs_want);
+        }
+        snprintf(args, sizeof(args), "%s va_c23/has_builtin.c", c23_modes[m]);
+        wf_dr_same_value(fx, args, "1");
+        snprintf(opt_args, sizeof(opt_args), "-O2 --opt-strict --opt-verify %s", args);
+        if (strcmp(wf_dr_value(fx, opt_driver, opt_args), "1") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: __has_builtin(__builtin_c23_va_start) != 1", opt_args);
+        }
+    }
+
+    static const char* const pre_modes[] = { "-std=c17", "-std=gnu17", "-std=c11", "-std=c99", "-std=c90" };
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(pre_modes); m += 1u)
+    {
+        snprintf(args, sizeof(args), "%s va_c23/has_builtin.c", pre_modes[m]);
+        wf_dr_same_value(fx, args, "0");
+        snprintf(opt_args, sizeof(opt_args), "-O2 --opt-strict --opt-verify %s", args);
+        if (strcmp(wf_dr_value(fx, opt_driver, opt_args), "0") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: __has_builtin(__builtin_c23_va_start) != 0", opt_args);
+        }
+        if (m < 4u)
+        {
+            snprintf(args, sizeof(args), "%s va_c23/pre_c23_ok.c", pre_modes[m]);
+            wf_dr_same_value(fx, args, "18");
+            snprintf(opt_args, sizeof(opt_args), "-O2 --opt-strict --opt-verify %s", args);
+            if (strcmp(wf_dr_value(fx, opt_driver, opt_args), "18") != 0)
+            {
+                wf_fx_fail(fx, "buster-opt %s: pre_c23_ok != 18", opt_args);
+            }
+        }
+    }
+
+    wf_dr_c23_va_start_interop(fx, opt_driver);
+
+    // Invalid pre-C23 controls: compile-only refusal across all drivers, zero partial .o/.d outputs.
+    const char* const drivers[4] = { fx->cc, fx->extra, opt_driver, opt_driver };
+    static const char* const dflags[4] = { "", "", "-O2", "-O2 --opt-strict --opt-verify" };
+    static const char* const pre_refused[][2] = {
+        { "va_c23/bad_decl.c", "ISO C requires a named parameter before '...'" },
+        { "va_c23/bad_decl_phrase.c", "ISO C requires a named parameter before '...'" },
+        { "va_c23/bad_def.c", "ISO C requires a named parameter before '...'" },
+        { "va_c23/bad_fnptr.c", "ISO C requires a named parameter before '...'" },
+        { "va_c23/bad_typedef.c", "ISO C requires a named parameter before '...'" },
+        { "va_c23/bad_macro_1arg.c", "too few arguments provided to function-like macro invocation" },
+        { "va_c23/bad_c23_builtin.c", "unknown builtin '__builtin_c23_va_start'" },
+        { "va_c23/bad_va_builtin_1arg.c", "too few arguments to function call" },
+    };
+    static const char* const pre_check_modes[] = { "-std=c17", "-std=gnu17", "-std=c99", "-std=c90" };
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(pre_check_modes); m += 1u)
+    {
+        for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(pre_refused); c += 1u)
+        {
+            for (uint32_t d = 0u; d < 4u; d += 1u)
+            {
+                (void)unlink(wf_dr_at(fx, "run/va_bad.o"));
+                (void)unlink(wf_dr_at(fx, "run/va_bad.d"));
+                wf_dr_refuse(fx, pre_refused[c][1], drivers[d], "", "%s %s -MD -MF run/va_bad.d -c %s -o run/va_bad.o",
+                             dflags[d], pre_check_modes[m], pre_refused[c][0]);
+                wf_dr_need_absent(fx, "refused pre-C23 va_start object", "run/va_bad.o");
+                wf_dr_need_absent(fx, "refused pre-C23 va_start depfile", "run/va_bad.d");
+            }
+        }
+    }
+
+    // Invalid C23/GNU23 controls: compile-only refusal across all drivers, zero partial .o/.d outputs.
+    static const char* const c23_refused[][2] = {
+        { "va_c23/bad_0args.c", "too few arguments to function call" },
+        { "va_c23/bad_0args_builtin.c", "too few arguments to function call" },
+        { "va_c23/bad_3args.c", "too many arguments to function call" },
+        { "va_c23/bad_3args_builtin.c", "too many arguments to function call" },
+        { "va_c23/bad_empty_arg2.c", "" },
+        { "va_c23/bad_undecl_arg2.c", "use of undeclared identifier" },
+        { "va_c23/bad_type_arg2.c", "" },
+        { "va_c23/bad_ap_type.c", "isn't a va_list" },
+        { "va_c23/bad_fixed_c23.c", "va_start used in function with fixed args" },
+        { "va_c23/bad_fixed_va.c", "va_start used in function with fixed args" },
+        { "va_c23/bad_lead_comma.c", "" },
+        { "va_c23/bad_void_ellipsis.c", "parameter has type void" },
+        { "va_c23/bad_mid_ellipsis.c", "unexpected ',' after '.'" },
+        { "va_c23/bad_after_ellipsis.c", "'...' does not end a function's parameter list" },
+        { "va_c23/bad_trail_comma.c", "unexpected ',' after '.'" },
+        { "va_c23/bad_few_call.c", "too few arguments to function call" },
+    };
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(c23_modes); m += 1u)
+    {
+        for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(c23_refused); c += 1u)
+        {
+            for (uint32_t d = 0u; d < 4u; d += 1u)
+            {
+                (void)unlink(wf_dr_at(fx, "run/va_bad.o"));
+                (void)unlink(wf_dr_at(fx, "run/va_bad.d"));
+                wf_dr_refuse(fx, c23_refused[c][1], drivers[d], "", "%s %s -MD -MF run/va_bad.d -c %s -o run/va_bad.o",
+                             dflags[d], c23_modes[m], c23_refused[c][0]);
+                wf_dr_need_absent(fx, "refused C23 va_start object", "run/va_bad.o");
+                wf_dr_need_absent(fx, "refused C23 va_start depfile", "run/va_bad.d");
+            }
+        }
+    }
+}
+
 static void wf_dr_accepted(WfFx* fx)
 {
     // The object is byte-identical.
@@ -1199,6 +1799,7 @@ static void wf_dr_accepted(WfFx* fx)
         }
     }
     wf_dr_c23_auto_guard(fx, opt_driver);
+    wf_dr_c23_va_start(fx, opt_driver);
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(searches); i += 1u)
     {
         wf_dr_same_value(fx, searches[i], NULL);

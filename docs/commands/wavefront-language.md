@@ -22,7 +22,7 @@ words to tell whether two types match.
   type word with the code in bits that no adjusted parameter's type has, or its row's number. A parameter's own qualifiers are left
   out (C17 6.7.6.3p15). Read a parameter's type with `wf_fn_sig_param_type` or `wf_param_word_type`. The result's qualifiers are in
   the code of the function's name or pointer, without its own (p5: `const int f(void)` returns `int`; gcc agrees, clang keeps the
-  `const`). `int f()` has the signature number `BUSTER_WF_FUNC_OPEN_SIG`, or is variadic without parameters.
+  `const`). `int f()` has the signature number `BUSTER_WF_FUNC_OPEN_SIG`, separate from C23 `int f(...)` (a real `WfFnSig` with `BUSTER_WF_SIG_META_VARIADIC`, #6768).
 - **Enums before their bodies** (#6225): `enum E;` and a pointer to `enum E` are GNU C. Until the body, the word has a struct number
   marked `BUSTER_WF_STRUCT_IS_ENUM`, and everything that needs a complete type refuses it. `wf_ty_fresh` gives the integer word from
   then on. A new way to read a type out of a name, a member or a signature has to call it.
@@ -135,7 +135,7 @@ where it is called, and one count of arguments.
 - **`__builtin_constant_p`** has no type for the typer: its value decides whether a cast of it is a null pointer constant
   ([#6123](https://github.com/buster14a/buster/issues/6123)).
 - **`va_start`, `va_arg`, `va_end` and `va_copy`** take a `va_list`, or the pointer that a parameter of that type is. Any other operand is an
-  error, and so is a second operand of `va_arg` that isn't a type name alone (`wf_check_va_list_cold`, [#5637](https://github.com/buster14a/buster/issues/5637)).
+  error, and so is a second operand of `va_arg` that isn't a type name alone (`wf_check_va_list_cold`, [#5637](https://github.com/buster14a/buster/issues/5637)). Under C23 and GNU23 (`-std=c23`/`-std=gnu23`), ellipsis-only prototypes and definitions (`int f(...)`) and `__builtin_c23_va_start(ap[, expr])` (used by `<stdarg.h>`'s `va_start(...)`, with an unevaluated optional second argument and `__has_builtin(__builtin_c23_va_start) == 1`) are enabled, while pre-C23 editions continue to require a named parameter before `...` and refuse `__builtin_c23_va_start` ([#6768](https://github.com/buster14a/buster/issues/6768)).
 - **Refused:** too many or too few arguments, an operand that can't convert, a vector of another size, two different vectors in a
   shuffle, and a lane that neither has. A pointer for an integer parameter is accepted, as in any call.
 

@@ -2120,6 +2120,144 @@ static bool test_opt1_predef_reuse_same_ptr(void)
     return ok;
 }
 
+static bool test_opt1_c23_va_start_isolation(void)
+{
+    bool ok = false;
+    char dir[] = "/tmp/wf_opt_c23_va_XXXXXX";
+    if (mkdtemp(dir) != NULL)
+    {
+        char ok_path[256];
+        char bad_path[256];
+        char proto_path[256];
+        snprintf(ok_path, sizeof(ok_path), "%s/ok.c", dir);
+        snprintf(bad_path, sizeof(bad_path), "%s/bad.c", dir);
+        snprintf(proto_path, sizeof(proto_path), "%s/proto.c", dir);
+        FILE* const f0 = fopen(ok_path, "wb");
+        FILE* const f1 = fopen(bad_path, "wb");
+        FILE* const f2 = fopen(proto_path, "wb");
+        bool wrote = false;
+        if (f0 != NULL && f1 != NULL && f2 != NULL)
+        {
+            static const char ok_src[] =
+                "#include <stdarg.h>\n"
+                "#if __has_builtin(__builtin_c23_va_start)\n"
+                "enum { OPT_VA_HB = 1 };\n"
+                "#else\n"
+                "enum { OPT_VA_HB = 0 };\n"
+                "#endif\n"
+                "#if __STDC_VERSION__ >= 202311L\n"
+                "int first(...) { va_list ap; va_start(ap); int x = va_arg(ap, int); va_end(ap); return x; }\n"
+                "#else\n"
+                "int first(int a, ...) { va_list ap; va_start(ap, a); int x = va_arg(ap, int); va_end(ap); return a + x; }\n"
+                "#endif\n";
+            static const char bad_src[] =
+                "#include <stdarg.h>\n"
+                "int first(...) { va_list ap; va_start(ap); int x = va_arg(ap, int); va_end(ap); return x; }\n";
+            static const char proto_src[] = "int first(...);\n";
+            wrote = fwrite(ok_src, 1u, sizeof(ok_src) - 1u, f0) == sizeof(ok_src) - 1u &&
+                    fwrite(bad_src, 1u, sizeof(bad_src) - 1u, f1) == sizeof(bad_src) - 1u &&
+                    fwrite(proto_src, 1u, sizeof(proto_src) - 1u, f2) == sizeof(proto_src) - 1u;
+        }
+        if (f0 != NULL)
+        {
+            fclose(f0);
+        }
+        if (f1 != NULL)
+        {
+            fclose(f1);
+        }
+        if (f2 != NULL)
+        {
+            fclose(f2);
+        }
+        if (wrote)
+        {
+            wf_engine_destroy(&t_eng);
+            memset(&t_eng, 0, sizeof(t_eng));
+            memset(&t_opt, 0, sizeof(t_opt));
+            WfOptCfg cfg = wf_opt_test_default_cfg();
+            if (wf_engine_init_ex(&t_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH) &&
+                wf_opt_init_cold(&t_eng, &t_opt, &cfg))
+            {
+                t_eng.batch_mode = true;
+                t_eng.pre_pool_off = true;
+                typedef struct OptVaStep OptVaStep;
+                struct OptVaStep
+                {
+                    uint8_t c_std;
+                    bool strict;
+                    const char* path;
+                    bool expect_ok;
+                    const char* want_err;
+                    int want_hb;
+                };
+                const OptVaStep steps[] = {
+                    { WF_C_STD_23, true, ok_path, true, NULL, 1 },
+                    { WF_C_STD_17, true, bad_path, false, "too few arguments provided to function-like macro invocation", 0 },
+                    { WF_C_STD_17, true, proto_path, false, "ISO C requires a named parameter before '...'", 0 },
+                    { WF_C_STD_17, true, ok_path, true, NULL, 0 },
+                    { WF_C_STD_17, false, proto_path, false, "ISO C requires a named parameter before '...'", 0 },
+                    { WF_C_STD_23, false, bad_path, true, NULL, 1 },
+                };
+                ok = true;
+                for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
+                {
+                    t_eng.pp_c_std = steps[s].c_std;
+                    t_eng.pp_strict_ansi = steps[s].strict;
+                    if (s != 0u)
+                    {
+                        wf_engine_reset_warm(&t_eng);
+                    }
+                    const bool built = wf_read_source_into_slab(&t_eng, steps[s].path) && wf_compile_memory(&t_eng, false);
+                    if (built != steps[s].expect_ok)
+                    {
+                        fprintf(stderr, "FAIL [opt1_c23_va_start_isolation step %u (std=%u strict=%d)]: built=%d expect=%d reason=%s\n",
+                                s, (unsigned)steps[s].c_std, (int)steps[s].strict, (int)built, (int)steps[s].expect_ok,
+                                t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                    else if (steps[s].want_err != NULL &&
+                             (t_eng.fail_reason == NULL || strstr(t_eng.fail_reason, steps[s].want_err) == NULL))
+                    {
+                        fprintf(stderr, "FAIL [opt1_c23_va_start_isolation step %u]: want '%s', got '%s'\n",
+                                s, steps[s].want_err, t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                    else if (steps[s].expect_ok)
+                    {
+                        if (t_opt.store.fn_count != 1u || (t_opt.store.fns[0].flags & BUSTER_WF_OPT_FN_VARIADIC) == 0u)
+                        {
+                            fprintf(stderr, "FAIL [opt1_c23_va_start_isolation step %u (std=%u)]: fn_count=%u flags=0x%x\n",
+                                    s, (unsigned)steps[s].c_std, t_opt.store.fn_count, (unsigned)t_opt.store.fns[0].flags);
+                            ok = false;
+                        }
+                        if (steps[s].path == ok_path)
+                        {
+                            const uint32_t eid = wf_opt_test_find_ident(&t_eng, "OPT_VA_HB");
+                            const int got = eid != 0u ? (int)wf_val_disp(t_eng.binds[eid]) : -1;
+                            if (got != steps[s].want_hb)
+                            {
+                                fprintf(stderr, "FAIL [opt1_c23_va_start_isolation step %u (std=%u)]: OPT_VA_HB=%d want=%d\n",
+                                        s, (unsigned)steps[s].c_std, got, steps[s].want_hb);
+                                ok = false;
+                            }
+                        }
+                    }
+                }
+            }
+            if (ok)
+            {
+                printf("  [opt1_c23_va_start_isolation] PASS (6 cross-mode <stdarg.h> isolation steps under -O2)\n");
+            }
+        }
+        (void)unlink(ok_path);
+        (void)unlink(bad_path);
+        (void)unlink(proto_path);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
 static bool wf_opt1_test_run(void)
 {
     printf("=== Wavefront Opt-1 (#5522) Unit & Negative Tests ===\n");
@@ -2139,10 +2277,11 @@ static bool wf_opt1_test_run(void)
     ok = test_opt1_prologue_check() && ok;
     ok = test_opt1_c_std_isolation() && ok;
     ok = test_opt1_predef_reuse_same_ptr() && ok;
+    ok = test_opt1_c23_va_start_isolation() && ok;
     wf_engine_destroy(&t_eng);
     if (ok)
     {
-        printf("=== Wavefront Opt-1 (#5522): ALL 15 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront Opt-1 (#5522): ALL 16 TEST GROUPS PASS ===\n");
     }
     else
     {
