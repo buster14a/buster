@@ -1862,6 +1862,7 @@ typedef enum WfCeBuiltin : uint8_t
     WF_CE_BUILTIN_FABS,
     WF_CE_BUILTIN_COPYSIGN,
     WF_CE_BUILTIN_COMPLEX, // of two values of one floating type, whatever that is
+    WF_CE_BUILTIN_PAVG,    // __builtin_ia32_pavgb128 / __builtin_ia32_pavgw128
 } WfCeBuiltin;
 
 typedef struct WfCeBuiltinRow WfCeBuiltinRow;
@@ -1916,6 +1917,8 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "rotateright32", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_UINT, WF_BT_UINT, 2u },
     { "rotateright64", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_ULONG, WF_BT_ULONG, 2u },
     { "strlen", WF_CE_BUILTIN_STRLEN, WF_BT_NONE, WF_BT_ULONG, 1u },
+    { "ia32_pavgb128", WF_CE_BUILTIN_PAVG, WF_BT_V16QU, WF_BT_V16QU, 2u },
+    { "ia32_pavgw128", WF_CE_BUILTIN_PAVG, WF_BT_V8HU, WF_BT_V8HU, 2u },
 };
 
 // The same for those that have a keyword.
@@ -2030,6 +2033,38 @@ static WfConst wf_ce_complex_cold(WfEngine* eng, const WfConst* re, const WfCons
     return r;
 }
 
+// __builtin_ia32_pavgb128 and __builtin_ia32_pavgw128: lane-wise unsigned ceiling average (a + b + 1) >> 1 in a wider
+// intermediate so maxima (255 + 255 + 1 -> 255, 65535 + 65535 + 1 -> 65535) never lose the carry.
+BUSTER_WF_COLD
+static WfConst wf_ce_pavg_cold(WfEngine* eng, uint8_t vec_type, const WfConst* a, const WfConst* b)
+{
+    const WfSseAvgSpec* const spec = wf_sse_avg_spec_from_vec_type(vec_type);
+    const WfType type = wf_builtin_type_cold(eng, spec->vec_type);
+    const uint32_t lane = eng->structs[(type.word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].vec_elem_ty;
+    const uint32_t count = 16u / spec->lane_bytes;
+    WfConst r = wf_const_lose(wf_const_known(a) ? *b : *a, type, WF_REASON_OPERANDS);
+    if (wf_const_known(a) && wf_const_known(b) && a->kind == WF_CONST_BYTES && b->kind == WF_CONST_BYTES)
+    {
+        uint8_t* lanes = NULL;
+        const WfConst value = wf_ce_lanes_cold(eng, type.word, &lanes);
+        bool ok = lanes != NULL;
+        for (uint32_t i = 0u; i < count && ok; i += 1u)
+        {
+            const WfConst x = wf_ce_lane_cold(eng, a, lane, i);
+            const WfConst y = wf_ce_lane_cold(eng, b, lane, i);
+            ok = wf_const_is_integer(&x) && wf_const_is_integer(&y);
+            if (ok)
+            {
+                const uint32_t avg = ((uint32_t)x.integer + (uint32_t)y.integer + 1u) >> 1;
+                const WfConst z = wf_const_integer((__int128)avg, wf_type_of_word(lane));
+                wf_ce_put_lane(eng, lanes, lane, i, &z);
+            }
+        }
+        r = ok ? value : r;
+    }
+    return r;
+}
+
 // The value of a builtin for the operands a and b, which have their parameters' types; b is a again where there is one.
 BUSTER_WF_COLD
 static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfConst a, WfConst b)
@@ -2044,6 +2079,10 @@ static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfCons
     else if (row->builtin == WF_CE_BUILTIN_COMPLEX)
     {
         r = wf_ce_complex_cold(eng, &a, &b);
+    }
+    else if (row->builtin == WF_CE_BUILTIN_PAVG)
+    {
+        r = wf_ce_pavg_cold(eng, row->result, &a, &b);
     }
     else if (row->builtin == WF_CE_BUILTIN_SIGNBIT)
     {
@@ -2388,7 +2427,13 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
         {
             wf_fail_cold(eng, "floating point classification requires argument of floating point type");
         }
-        x = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        else if (wf_builtin_type_is_vector(row->param))
+        {
+            wf_builtin_check_vector_cold(eng, row->param, wf_ty_strip_bitfield(x.c.type.word));
+        }
+        const bool skip_cast = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX ||
+                               (wf_builtin_type_is_vector(row->param) && !wf_builtin_is_vector_cold(eng, row->param, wf_ty_strip_bitfield(x.c.type.word)));
+        x = skip_cast ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
         frame.args += 1u;
         if (frame.args < row->args)
         {
@@ -2840,7 +2885,8 @@ static void wf_ce_store_bytes_cold(WfEngine* eng, uint32_t data_off, uint32_t ty
 {
     const uint32_t size = wf_type_byte_size(eng, ty);
     WfCePlace at;
-    if (!wf_const_same_target(eng, c->type, wf_type_of_word(ty)) || !wf_ce_find_value_cold(eng, &c->address, &at))
+    const bool lax_vec = wf_ty_is_vector(eng, ty) && wf_ty_is_vector(eng, c->type.word) && wf_type_byte_size(eng, c->type.word) == size;
+    if ((!wf_const_same_target(eng, c->type, wf_type_of_word(ty)) && !lax_vec) || !wf_ce_find_value_cold(eng, &c->address, &at))
     {
         wf_fail_cold(eng, wf_ty_is_vector(eng, ty) || wf_ty_is_vector(eng, c->type.word) ? BUSTER_WF_VEC_CAST_ERROR : "an initializer of an incompatible structure type");
     }

@@ -3569,6 +3569,10 @@ static VecTestLane wf_test_vec_lane(const char* name, uint32_t imm, uint32_t lan
     {
         r.v = a.v + b.v;
     }
+    else if (strncmp(name, "pavg", 4u) == 0)
+    {
+        r.v = (a.v + b.v + 1u) >> 1;
+    }
     else if (strncmp(name, "psub", 4u) == 0)
     {
         r.v = a.v - b.v;
@@ -4298,14 +4302,15 @@ static bool test_vector_text(void)
             row += 1u;
         }
     }
-    for (uint32_t c = 0u; c < 3u * (WF_VEC_HALF + 1u) && used != 0u; c += 1u)
+    for (uint32_t c = 0u; c < 3u * WF_VEC_COUNT && used != 0u; c += 1u)
     {
         const uint32_t what = c / 3u;
         const uint32_t w = c % 3u;
         const uint8_t shape = wf_ir_vec_shapes[what];
         const uint32_t lane = wf_ir_vec_lanes[what];
+        const bool baseline = what <= WF_VEC_HALF || what > WF_VEC_QUARTER;
         const bool half = shape == WF_VEC_SHAPE_HALF;
-        const bool there = w == 0u || (wf_vi_of_vec[what] != WF_VI_NONE && !(half && w == 2u));
+        const bool there = baseline && (w == 0u || (wf_vi_of_vec[what] != WF_VI_NONE && !(half && w == 2u)));
         const char* const type = what == WF_VEC_TO_INT || what == WF_VEC_PMOVMSKB ? "i32" : what == WF_VEC_TO_FP ? "f32" : vectors[w];
         const char* const scalar = what == WF_VEC_SPLATSS ? "%12" : what == WF_VEC_SPLATSD || what == WF_VEC_FROM_FP ? "%3" : lane == 1u ? "%9" : lane == 2u ? "%10" : lane == 4u ? "%11" : "%0";
         const bool one = shape == WF_VEC_SHAPE_FROM || shape == WF_VEC_SHAPE_SPLAT;
@@ -4317,7 +4322,7 @@ static bool test_vector_text(void)
             row += 1u;
         }
     }
-    for (uint32_t c = 0u; c < 3u * (WF_VEC_COUNT - WF_VEC_SHLW) && used != 0u; c += 1u)
+    for (uint32_t c = 0u; c < 3u * (WF_VEC_QUARTER + 1u - WF_VEC_SHLW) && used != 0u; c += 1u)
     {
         const WfTestArith t = wf_test_arith_of(WF_VEC_SHLW + c / 3u);
         uint32_t from = 0u;
@@ -4424,24 +4429,25 @@ static bool test_vector_targets(uint32_t* accepted)
         BUSTER_WF_ISA_MASK_ZNVER5,
     };
     bool ok = true;
-    for (uint32_t c = 0u; c < 3u * WF_VEC_SHLW; c += 1u)
+    for (uint32_t c = 0u; c < 3u * WF_VEC_COUNT; c += 1u)
     {
         const uint32_t what = c / 3u;
         const uint32_t width = 16u << (c % 3u);
         const char* const name = wf_ir_vec_names[what];
         const uint8_t ty = width == 16u ? WF_IR_TY_V128 : width == 32u ? WF_IR_TY_V256 : WF_IR_TY_V512;
         const uint8_t from = what != WF_VEC_HALF ? ty : width == 16u ? WF_IR_TY_V256 : WF_IR_TY_V512;
-        const bool old = what <= WF_VEC_SHA256MSG2;
-        const bool there = !(old && width > 16u && wf_vi_of_vec[what] == WF_VI_NONE) && !(what == WF_VEC_HALF && width == 64u);
+        const bool wide_arith = what >= WF_VEC_SHLW && what <= WF_VEC_QUARTER;
+        const bool old = what <= WF_VEC_SHA256MSG2 || what > WF_VEC_QUARTER;
+        const bool there = !wide_arith && !(old && width > 16u && wf_vi_of_vec[what] == WF_VI_NONE) && !(what == WF_VEC_HALF && width == 64u);
         // An instruction on vectors of integers takes AVX for 16 bytes and AVX2 for 32, one on floating point AVX. Repeating an element takes
         // AVX2, and AVX for one half too. Then there is AVX-512: F, and BW for bytes and words, and DQ for a product of 64 bits.
         const bool real = name[0] == 'a' || name[0] == 'm' || name[0] == 'd' || strncmp(name, "sub", 3u) == 0;
         // Comparisons, blends and lanes from a mask are AVX-512's, the last DQ's from 32 bits on. What works on masks alone is where masks are.
-        const bool masks = what > WF_VEC_HALF;
+        const bool masks = what > WF_VEC_HALF && what < WF_VEC_SHLW;
         const bool alone = strncmp(name, "mask.", 5u) == 0 && strncmp(name, "mask.lanes", 10u) != 0;
         const bool from_bits = what >= WF_VEC_LANESB && what <= WF_VEC_LANESQ;
         const bool packs = strncmp(name, "compress", 8u) == 0 || strncmp(name, "expand", 6u) == 0;
-        const bool memory = what > WF_VEC_KALL && !packs;
+        const bool memory = what > WF_VEC_KALL && what < WF_VEC_SHLW && !packs;
         const bool narrow = (masks ? wf_ir_vec_lanes[what] : wf_test_vec_lane_bytes(name)) < 4u && what != WF_VEC_HALF;
         const bool only512 = what == WF_VEC_PMULLQ || what == WF_VEC_PSRAQI || masks;
         const uint64_t avx2 = (width == 16u && strncmp(name, "splat", 5u) != 0 && what != WF_VEC_HALF) || real ? BUSTER_WF_ISA_AVX : BUSTER_WF_ISA_AVX2;
@@ -4472,12 +4478,13 @@ static bool test_vector_operations(void)
     bool ok = true;
     uint32_t checked = 0u;
     uint64_t seed = UINT64_C(0x9E3779B97F4A7C15);
-    for (uint32_t c = 0u; c < 3u * (WF_VEC_HALF + 1u); c += 1u)
+    for (uint32_t c = 0u; c < 3u * WF_VEC_COUNT; c += 1u)
     {
         const uint32_t what = c / 3u;
         const uint32_t width = 16u << (c % 3u);
         const uint8_t shape = wf_ir_vec_shapes[what];
-        const bool there = width == 16u || (wf_vi_of_vec[what] != WF_VI_NONE && !(shape == WF_VEC_SHAPE_HALF && width == 64u));
+        const bool baseline = what <= WF_VEC_HALF || what > WF_VEC_QUARTER;
+        const bool there = baseline && (width == 16u || (wf_vi_of_vec[what] != WF_VI_NONE && !(shape == WF_VEC_SHAPE_HALF && width == 64u)));
         const bool runs = there && (strncmp(wf_ir_vec_names[what], "sha", 3u) != 0 || sha);
         for (uint32_t n = 0u; n < 4000u && ok && runs; n += 1u)
         {

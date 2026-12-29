@@ -2666,7 +2666,9 @@ typedef enum WfBuiltinType : uint8_t
     WF_BT_FLOAT,
     WF_BT_DOUBLE,
     WF_BT_POINTER, // to void
-    WF_BT_V16QI,   // the vectors: how many lanes, of char, int or long long
+    WF_BT_V16QI,   // the vectors: how many lanes, of char, short, int or long long
+    WF_BT_V16QU,
+    WF_BT_V8HU,
     WF_BT_V4SI,
     WF_BT_V2DI,
     WF_BT_V32QI,
@@ -2755,8 +2757,36 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_VPERMI2VARQI512,
     WF_BUILTIN_SELECTB_512,
     WF_BUILTIN_LOADDQUQI512_MASK,
+    WF_BUILTIN_PAVGB128,
+    WF_BUILTIN_PAVGW128,
     WF_BUILTIN_COUNT,
 } WfNamedBuiltin;
+
+// Width, result vector type and SSE2 opcode shared by __builtin_ia32_pavgb128 and __builtin_ia32_pavgw128
+// across -O0 emission, constant evaluation and B1 lowering: 16-byte unsigned vectors of 1- or 2-byte lanes.
+typedef struct WfSseAvgSpec WfSseAvgSpec;
+struct WfSseAvgSpec
+{
+    uint8_t builtin;
+    uint8_t vec_type;
+    uint8_t lane_bytes;
+    uint8_t sse_opcode;
+};
+
+static const WfSseAvgSpec wf_sse_avg_specs[2] = {
+    { WF_BUILTIN_PAVGB128, WF_BT_V16QU, 1u, 0xE0u },
+    { WF_BUILTIN_PAVGW128, WF_BT_V8HU, 2u, 0xE3u },
+};
+
+static inline const WfSseAvgSpec* wf_sse_avg_spec_from_builtin(WfNamedBuiltin which)
+{
+    return &wf_sse_avg_specs[which == WF_BUILTIN_PAVGW128 ? 1u : 0u];
+}
+
+static inline const WfSseAvgSpec* wf_sse_avg_spec_from_vec_type(uint8_t vec_type)
+{
+    return &wf_sse_avg_specs[vec_type == WF_BT_V8HU ? 1u : 0u];
+}
 
 typedef struct WfNamedBuiltinRow WfNamedBuiltinRow;
 struct WfNamedBuiltinRow
@@ -2830,6 +2860,8 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     [WF_BUILTIN_VPERMI2VARQI512] = { "ia32_vpermi2varqi512", { WF_BT_V64QI, 3u, 3u, { WF_BT_V64QI, WF_BT_V64QI, WF_BT_V64QI } }, 0u },
     [WF_BUILTIN_SELECTB_512] = { "ia32_selectb_512", { WF_BT_V64QI, 3u, 3u, { WF_BT_ULLONG, WF_BT_V64QI, WF_BT_V64QI } }, 0u },
     [WF_BUILTIN_LOADDQUQI512_MASK] = { "ia32_loaddquqi512_mask", { WF_BT_V64QI, 3u, 3u, { WF_BT_POINTER, WF_BT_V64QI, WF_BT_ULLONG } }, 0u },
+    [WF_BUILTIN_PAVGB128] = { "ia32_pavgb128", { WF_BT_V16QU, 2u, 2u, { WF_BT_V16QU, WF_BT_V16QU } }, 0u },
+    [WF_BUILTIN_PAVGW128] = { "ia32_pavgw128", { WF_BT_V8HU, 2u, 2u, { WF_BT_V8HU, WF_BT_V8HU } }, 0u },
 };
 
 // The ones that have a keyword. __builtin_va_arg names its result's type, and the atomic ones without a row take theirs from an object.
@@ -2989,6 +3021,27 @@ static inline bool wf_builtin_type_is_vector(uint8_t type)
     return type >= WF_BT_V16QI && type <= WF_BT_V64QI;
 }
 
+typedef struct WfBuiltinVecDesc WfBuiltinVecDesc;
+struct WfBuiltinVecDesc
+{
+    uint8_t bytes;
+    uint8_t rank;
+    bool is_unsigned;
+};
+
+static const WfBuiltinVecDesc wf_builtin_vec_descs[] = {
+    [WF_BT_V16QI - WF_BT_V16QI] = { 16u, WF_RANK_CHAR, false },
+    [WF_BT_V16QU - WF_BT_V16QI] = { 16u, WF_RANK_CHAR, true },
+    [WF_BT_V8HU - WF_BT_V16QI] = { 16u, WF_RANK_SHORT, true },
+    [WF_BT_V4SI - WF_BT_V16QI] = { 16u, WF_RANK_INT, false },
+    [WF_BT_V2DI - WF_BT_V16QI] = { 16u, WF_RANK_LONG_LONG, false },
+    [WF_BT_V32QI - WF_BT_V16QI] = { 32u, WF_RANK_CHAR, false },
+    [WF_BT_V4DI - WF_BT_V16QI] = { 32u, WF_RANK_LONG_LONG, false },
+    [WF_BT_V64QI - WF_BT_V16QI] = { 64u, WF_RANK_CHAR, false },
+};
+_Static_assert(sizeof(wf_builtin_vec_descs) / sizeof(wf_builtin_vec_descs[0]) == WF_BT_V64QI - WF_BT_V16QI + 1u,
+               "every builtin vector type has a descriptor");
+
 // The type that TYPE names.
 BUSTER_WF_PRESERVE_COLD
 static WfType wf_builtin_type_cold(WfEngine* eng, uint8_t type)
@@ -2996,9 +3049,9 @@ static WfType wf_builtin_type_cold(WfEngine* eng, uint8_t type)
     WfType result = wf_type_int(WF_RANK_INT, false);
     if (wf_builtin_type_is_vector(type))
     {
-        const uint32_t size = type <= WF_BT_V2DI ? 16u : type <= WF_BT_V4DI ? 32u : 64u;
-        const WfType lane = wf_type_int(type == WF_BT_V4SI ? WF_RANK_INT : type == WF_BT_V2DI || type == WF_BT_V4DI ? WF_RANK_LONG_LONG : WF_RANK_CHAR, false);
-        result = wf_type_make(wf_make_vector_type_cold(eng, lane.word, size, size), lane.code);
+        const WfBuiltinVecDesc desc = wf_builtin_vec_descs[type - WF_BT_V16QI];
+        const WfType lane = wf_type_int((WfRank)desc.rank, desc.is_unsigned);
+        result = wf_type_make(wf_make_vector_type_cold(eng, lane.word, desc.bytes, desc.bytes), lane.code);
     }
     else
     {

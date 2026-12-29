@@ -3461,6 +3461,98 @@ static bool b1_run_const_table_init(void)
 
 // Unsigned 64-bit FP<->int conversions must select a safe subtrahend/addend before FSUB/FADD so small exact
 // inputs do not execute out-of-range arithmetic and spuriously raise FE_INEXACT under FENV_ACCESS ON (#6579).
+// __builtin_ia32_pavgb128 and __builtin_ia32_pavgw128 lower directly to vec.bin pavgb/pavgw with zero refusals and
+// compute unsigned ceiling averages (a + b + 1) >> 1 without carry loss on maxima (#6862).
+static bool b1_run_sse_avg(void)
+{
+    static const char* const src =
+        "typedef unsigned char V16u __attribute__((__vector_size__(16)));\n"
+        "typedef unsigned short V8u __attribute__((__vector_size__(16)));\n"
+        "V16u avg_b(V16u a, V16u b) { return __builtin_ia32_pavgb128(a, b); }\n"
+        "V8u avg_w(V8u a, V8u b) { return __builtin_ia32_pavgw128(a, b); }\n"
+        "int main(void) {\n"
+        "    V16u a = { 0, 0, 1, 2, 127, 128, 254, 255, 255, 17, 200, 201, 250, 100, 1, 255 };\n"
+        "    V16u b = { 0, 1, 0, 3, 128, 128, 255, 254, 255, 18, 200, 202, 255, 255, 254, 0 };\n"
+        "    V16u rb = avg_b(a, b);\n"
+        "    int bad = 0;\n"
+        "    for (int i = 0; i < 16; i += 1) {\n"
+        "        unsigned int want = ((unsigned int)a[i] + (unsigned int)b[i] + 1u) >> 1;\n"
+        "        bad += (unsigned int)rb[i] != want ? 1 : 0;\n"
+        "    }\n"
+        "    V8u wa = { 0, 0, 1, 32767, 32768, 65534, 65535, 65535 };\n"
+        "    V8u wb = { 0, 1, 0, 32768, 32768, 65535, 65534, 65535 };\n"
+        "    V8u rw = avg_w(wa, wb);\n"
+        "    for (int i = 0; i < 8; i += 1) {\n"
+        "        unsigned int want = ((unsigned int)wa[i] + (unsigned int)wb[i] + 1u) >> 1;\n"
+        "        bad += (unsigned int)rw[i] != want ? 1 : 0;\n"
+        "    }\n"
+        "    return bad;\n"
+        "}\n";
+    bool ok = true;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena scratch;
+    memset(&mod, 0, sizeof(mod));
+    memset(&ssa, 0, sizeof(ssa));
+    memset(&scratch, 0, sizeof(scratch));
+    if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) ||
+        !wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [sse_avg]: arena init failed\n");
+        ok = false;
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        if (!b1_compile_and_build_mem("sse_avg", src, &mod, &ssa, &st) || st.refused_fns != 0u ||
+            !wf_opt_verify_module(&scratch, &mod).ok)
+        {
+            fprintf(stderr, "FAIL [sse_avg]: build/verify failed (refused=%u)\n", st.refused_fns);
+            ok = false;
+        }
+        else
+        {
+            bool saw_pavgb = false;
+            bool saw_pavgw = false;
+            for (uint32_t fi = 0u; fi < mod.func_count; fi += 1u)
+            {
+                const WfOptFunc* const fn = &mod.funcs[fi];
+                for (uint32_t k = 0u; k < fn->inst_count; k += 1u)
+                {
+                    if (fn->insts[k].op == WF_IR_OP_VEC_BIN)
+                    {
+                        const uint32_t what = wf_ir_vec_what(wf_ir_aux_lo(fn->aux[k].imm_u64));
+                        saw_pavgb = saw_pavgb || what == WF_VEC_PAVGB;
+                        saw_pavgw = saw_pavgw || what == WF_VEC_PAVGW;
+                    }
+                }
+            }
+            if (!saw_pavgb || !saw_pavgw)
+            {
+                fprintf(stderr, "FAIL [sse_avg]: expected vec.bin pavgb and pavgw in IR (b=%u w=%u)\n", saw_pavgb ? 1u : 0u, saw_pavgw ? 1u : 0u);
+                ok = false;
+            }
+            WfOptInterpResult r;
+            memset(&r, 0, sizeof(r));
+            if (ok && (!b1_run_interp_main(&mod, "sse_avg", &r) || r.exit_code != 0))
+            {
+                fprintf(stderr, "FAIL [sse_avg]: interp exit=%d (want 0)\n", r.exit_code);
+                ok = false;
+            }
+            wf_opt_interp_result_destroy(&r);
+        }
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    if (ok)
+    {
+        printf("[sse_avg] PASS: __builtin_ia32_pavgb128/pavgw128 lower to vec.bin pavgb/pavgw (#6862)\n");
+    }
+    return ok;
+}
+
 static bool b1_run_fp_int_fenv(void)
 {
     static const char* const src =
@@ -5161,6 +5253,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_const_table_init())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_sse_avg())
         {
             all_ok = false;
         }

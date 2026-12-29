@@ -8058,6 +8058,13 @@ static bool wf_eval_named_builtin_cold(
             BUSTER_WF_CODE(0x62u, 0xF1u, 0x7Fu, 0x49u, 0x6Fu, 0x00u);
         }
         break;
+        case WF_BUILTIN_PAVGB128:
+        case WF_BUILTIN_PAVGW128:
+        {
+            const WfSseAvgSpec* const spec = wf_sse_avg_spec_from_builtin(which);
+            BUSTER_WF_CODE(0x66u, 0x0Fu, spec->sse_opcode, 0xC1u);
+        }
+        break;
         case WF_BUILTIN_COUNT: known = false; break;
     }
 #undef BUSTER_WF_CODE

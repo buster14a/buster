@@ -651,6 +651,10 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             case WF_BUILTIN_VPERMI2VARQI512: what = WF_B1_VB_PERMUTE; break;
             case WF_BUILTIN_SELECTB_512: what = WF_B1_VB_BLEND; break;
             case WF_BUILTIN_LOADDQUQI512_MASK: what = WF_B1_VB_LOAD; break;
+            case WF_BUILTIN_PAVGB128:
+            case WF_BUILTIN_PAVGW128:
+                insn = wf_sse_avg_spec_from_builtin(which)->lane_bytes == 1u ? WF_VEC_PAVGB : WF_VEC_PAVGW;
+                break;
             case WF_BUILTIN_COUNT: break;
         }
     }

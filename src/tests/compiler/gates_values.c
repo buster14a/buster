@@ -701,6 +701,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "splice_token", true },
     { "splice_token_crlf", true },
     { "splice_token_blank", true },
+    { "sse_avg", true },
     { "static_int128", false },
     { "static_linkage", true },
     { "static_lit", true },
@@ -1410,6 +1411,42 @@ static const WfVlRow wf_vl_vector_invalid[] = {
     { "typedef long double V1ld __attribute__((vector_size(16)));\nV1ld vd_bin(V1ld a, int s) { return a << s; }", "vector shift of this element type is not supported", false },
     { "typedef __float128 V1q __attribute__((vector_size(16)));\nV1q vd_bin(V1q a, int s) { return a << s; }", "vector shift of this element type is not supported", false },
     { "typedef float V4f __attribute__((vector_size(16)));\nV4f vd_rem(V4f a, V4f b) { return a % b; }", "vector remainder of floating-point element type is not supported", false },
+};
+
+// Diagnostics and static-constant boundaries for __builtin_ia32_pavgb128 and __builtin_ia32_pavgw128 (#6862).
+#define BUSTER_WF_VL_SSE_AVG_DECLS \
+    "typedef unsigned char V16u __attribute__((vector_size(16)));\n" \
+    "typedef unsigned short V8u __attribute__((vector_size(16)));\n" \
+    "typedef unsigned char V8b __attribute__((vector_size(8)));\n" \
+    "typedef unsigned char V32b __attribute__((vector_size(32)));\n" \
+    "typedef struct { unsigned char b[16]; } SaS16;\n"
+static const WfVlRow wf_vl_sse_avg[] = {
+    { BUSTER_WF_VL_SSE_AVG_DECLS "V16u sa_bad(void) { return __builtin_ia32_pavgb128(); }", "too few arguments", false },
+    { BUSTER_WF_VL_SSE_AVG_DECLS "V16u sa_bad(V16u a) { return __builtin_ia32_pavgb128(a); }", "too few arguments", false },
+    { BUSTER_WF_VL_SSE_AVG_DECLS "V16u sa_bad(V16u a, V16u b) { return __builtin_ia32_pavgb128(a, b, a); }", "too many arguments", false },
+    { BUSTER_WF_VL_SSE_AVG_DECLS "V8u sa_bad(void) { return __builtin_ia32_pavgw128(); }", "too few arguments", false },
+    { BUSTER_WF_VL_SSE_AVG_DECLS "V8u sa_bad(V8u a) { return __builtin_ia32_pavgw128(a); }", "too few arguments", false },
+    { BUSTER_WF_VL_SSE_AVG_DECLS "V8u sa_bad(V8u a, V8u b) { return __builtin_ia32_pavgw128(a, b, a); }", "too many arguments", false },
+    { BUSTER_WF_VL_SSE_AVG_DECLS "V16u sa_bad(int a, V16u b) { return __builtin_ia32_pavgb128(a, b); }", "no vector of its parameter's size", false },
+    { BUSTER_WF_VL_SSE_AVG_DECLS "V16u sa_bad(V16u a, __int128 b) { return __builtin_ia32_pavgb128(a, b); }", "no vector of its parameter's size", false },
+    { BUSTER_WF_VL_SSE_AVG_DECLS "V16u sa_bad(V8b a, V8b b) { return __builtin_ia32_pavgb128(a, b); }", "no vector of its parameter's size", false },
+    { BUSTER_WF_VL_SSE_AVG_DECLS "V16u sa_bad(V32b a, V32b b) { return __builtin_ia32_pavgb128(a, b); }", "no vector of its parameter's size", false },
+    { BUSTER_WF_VL_SSE_AVG_DECLS "V16u sa_bad(SaS16 a, SaS16 b) { return __builtin_ia32_pavgb128(a, b); }", "no vector of its parameter's size", false },
+    { BUSTER_WF_VL_SSE_AVG_DECLS "V8u sa_bad(int a, V8u b) { return __builtin_ia32_pavgw128(a, b); }", "no vector of its parameter's size", false },
+    { BUSTER_WF_VL_SSE_AVG_DECLS "V8u sa_bad(V8u a, __int128 b) { return __builtin_ia32_pavgw128(a, b); }", "no vector of its parameter's size", false },
+    { BUSTER_WF_VL_SSE_AVG_DECLS "V8u sa_bad(V8b a, V8b b) { return __builtin_ia32_pavgw128(a, b); }", "no vector of its parameter's size", false },
+    { BUSTER_WF_VL_SSE_AVG_DECLS "V8u sa_bad(V32b a, V32b b) { return __builtin_ia32_pavgw128(a, b); }", "no vector of its parameter's size", false },
+    { BUSTER_WF_VL_SSE_AVG_DECLS "int sa_bad = (int)sizeof(__builtin_ia32_pavgb128(1, 2));", "no vector of its parameter's size", false },
+    { BUSTER_WF_VL_SSE_AVG_DECLS "int sa_bad = (int)sizeof(__builtin_ia32_pavgw128((V8b){ 1 }, (V8b){ 2 }));", "no vector of its parameter's size", false },
+    { BUSTER_WF_VL_SSE_AVG_DECLS "const V16u sa_bad = __builtin_ia32_pavgb128(1, 2);", "no vector of its parameter's size", false },
+    { BUSTER_WF_VL_SSE_AVG_DECLS "const V16u sa_bad = __builtin_ia32_pavgb128((__int128)1, (__int128)2);", "no vector of its parameter's size", false },
+    { BUSTER_WF_VL_SSE_AVG_DECLS "const V8u sa_bad = __builtin_ia32_pavgw128((V8b){ 1 }, (V8b){ 2 });", "no vector of its parameter's size", false },
+    { BUSTER_WF_VL_SSE_AVG_DECLS "int sa_bad = __builtin_constant_p(__builtin_ia32_pavgb128(1, 2));", "no vector of its parameter's size", false },
+    { BUSTER_WF_VL_SSE_AVG_DECLS "int sa_bad = __builtin_ia32_pavgb128((V16u){ 255 }, (V16u){ 255 })[0];", "not a compile-time constant", false },
+    { "#include <emmintrin.h>\nconst __m128i sa_bad = _mm_avg_epu8((__m128i){ 1, 2 }, (__m128i){ 3, 4 });", "not a compile-time constant", false },
+    { "#include <emmintrin.h>\nconst __m128i sa_bad = _mm_avg_epu16((__m128i){ 1, 2 }, (__m128i){ 3, 4 });", "not a compile-time constant", false },
+    { "#include <emmintrin.h>\nconst __m128i sa_ok = __builtin_ia32_pavgb128((__m128i){ 1, 2 }, (__m128i){ 3, 4 });", NULL, true },
+    { "#include <emmintrin.h>\nconst __m128i sa_ok = __builtin_ia32_pavgw128((__m128i){ 1, 2 }, (__m128i){ 3, 4 });", NULL, true },
 };
 
 // Casts that keep no vector's bits (#6038): another size, a pointer, a floating type, _Bool and a structure.
@@ -3326,6 +3363,7 @@ static const WfVlGroup wf_vl_groups[] = {
     { "vector_cast, static arithmetic", BUSTER_WF_VL_ROWS(wf_vl_vector_static), .clang = WF_VL_CLANG_ACCEPTS, .defines = "vc_value:D" },
     { "vector_div", BUSTER_WF_VL_ROWS(wf_vl_vector), .clang = WF_VL_CLANG_ACCEPTS },
     { "vector_div, invalid", BUSTER_WF_VL_ROWS(wf_vl_vector_invalid), .clang = WF_VL_CLANG_UNASKED },
+    { "sse_avg", BUSTER_WF_VL_ROWS(wf_vl_sse_avg), .clang = WF_VL_CLANG_AGREES },
     // Atomic compound assignment computes in an integer of at most 64 bits, float or double: a long double or
     // wider-than-64-bit operand is refused instead of silently running through the other emitters. C has no `%=` for a
     // floating operand.
@@ -5654,6 +5692,66 @@ static void wf_vl_saved_registers(WfFx* fx)
     wf_fx_free(&dis);
 }
 
+// Instruction emission and target gating for __builtin_ia32_pavgb128 / __builtin_ia32_pavgw128 (#6862).
+static void wf_vl_sse_avg_code(WfFx* fx)
+{
+    static const char* const targets[4] = {
+        "",
+        "-march=x86-64-v2",
+        "-march=x86-64-v3",
+        "-march=x86-64-v4",
+    };
+    const char* const src = BUSTER_WF_VL_SOURCE(fx, "sse_avg.c");
+    WfFxLines dis = wf_vl_disassemble(fx, BUSTER_WF_VL_SHARED("sse_avg-wf.o"), false);
+    for (uint32_t i = 0u; i < dis.count; i += 1u)
+    {
+        if (strstr(dis.line[i], "(bad)") != NULL)
+        {
+            wf_fx_fail(fx, "sse_avg -O0: a bad instruction: %s", dis.line[i]);
+        }
+    }
+    wf_vl_need_code(fx, &dis, "sa_mm_epu8", "[[:space:]]pavgb[[:space:]]+%xmm", true);
+    wf_vl_need_code(fx, &dis, "sa_builtin_b", "[[:space:]]pavgb[[:space:]]+%xmm", true);
+    wf_vl_need_code(fx, &dis, "sa_mm_epu16", "[[:space:]]pavgw[[:space:]]+%xmm", true);
+    wf_vl_need_code(fx, &dis, "sa_builtin_w", "[[:space:]]pavgw[[:space:]]+%xmm", true);
+    wf_fx_free(&dis);
+
+    for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(targets); t += 1u)
+    {
+        char obj_name[32];
+        char label[64];
+        snprintf(obj_name, sizeof(obj_name), "sse_avg_opt_%u.o", t);
+        snprintf(label, sizeof(label), "sse_avg opt %s", targets[t][0] != '\0' ? targets[t] : "baseline");
+        wf_dr_remove(fx, obj_name);
+        if (wf_dr_need(fx, label, fx->cc, "", "--wf-opt -std=gnu17 -O2 --opt-strict --opt-list --opt-verify %s -c %s -o %s", targets[t], src, obj_name))
+        {
+            if (wf_file_has(fx->log, "takes -O0's code"))
+            {
+                wf_fx_fail(fx, "%s: unexpected -O0 fallback", label);
+            }
+            dis = wf_vl_disassemble(fx, wf_dr_at(fx, "%s", obj_name), false);
+            for (uint32_t i = 0u; i < dis.count; i += 1u)
+            {
+                if (strstr(dis.line[i], "(bad)") != NULL)
+                {
+                    wf_fx_fail(fx, "%s: a bad instruction: %s", label, dis.line[i]);
+                }
+            }
+            wf_vl_need_code(fx, &dis, "sa_mm_epu8", "[[:space:]]pavgb[[:space:]]+%xmm", true);
+            wf_vl_need_code(fx, &dis, "sa_builtin_b", "[[:space:]]pavgb[[:space:]]+%xmm", true);
+            wf_vl_need_code(fx, &dis, "sa_mm_epu16", "[[:space:]]pavgw[[:space:]]+%xmm", true);
+            wf_vl_need_code(fx, &dis, "sa_builtin_w", "[[:space:]]pavgw[[:space:]]+%xmm", true);
+            wf_fx_free(&dis);
+        }
+    }
+    wf_dr_remove(fx, "no_sse2_cc.o");
+    wf_dr_refuse(fx, "unsupported option '-mno-sse2'", fx->cc, "", "-std=gnu17 -mno-sse2 -c %s -o no_sse2_cc.o", src);
+    wf_dr_need_absent(fx, "sse_avg -mno-sse2 buster-cc", "no_sse2_cc.o");
+    wf_dr_remove(fx, "no_sse2_opt.o");
+    wf_dr_refuse(fx, "unsupported option '-mno-sse2'", fx->cc, "", "--wf-opt -std=gnu17 -O2 -mno-sse2 -c %s -o no_sse2_opt.o", src);
+    wf_dr_need_absent(fx, "sse_avg -mno-sse2 buster-opt", "no_sse2_opt.o");
+}
+
 static void wf_vl_instructions(WfFx* fx)
 {
     static const char* const in_register[8] = {
@@ -6138,6 +6236,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_relocations,
     wf_vl_label_differences,
     wf_vl_saved_registers,
+    wf_vl_sse_avg_code,
     wf_vl_instructions,
     wf_vl_returned_bytes,
 };
