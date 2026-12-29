@@ -59,6 +59,7 @@ enum
     WF_CE_IMAG = 0x117u,
     WF_CE_CAST = 0x118u, // to arg's type
     WF_CE_STEP = 0x119u, // `++` or `--`
+    WF_CE_UNION_CAST = 0x11au, // GNU cast to union arg, member index in extra (#6699)
 };
 
 typedef struct WfCeOp WfCeOp;
@@ -66,6 +67,7 @@ struct WfCeOp
 {
     uint32_t kind;
     uint32_t arg;
+    uint32_t extra;
     uint8_t prec;
     uint8_t dead;
 };
@@ -204,6 +206,7 @@ static void wf_ce_push_op_cold(WfCe* c, WfCeStacks* s, uint32_t kind, uint32_t a
         s->ops[s->osp] = (WfCeOp){
             .kind = kind,
             .arg = arg,
+            .extra = 0u,
             .prec = (uint8_t)prec,
             .dead = dead ? 1u : 0u,
         };
@@ -355,6 +358,7 @@ struct WfCePlace
     uint32_t reloc_count;
     const WfInitNote* notes; // about an object of a function; init_notes has .data's
     uint32_t note_count;
+    uint32_t note_from; // first entry in init_notes that can lie in this object
     uint32_t base; // where the object starts there
     uint32_t word; // its type's
     bool in_data;  // where labels wait for their addresses, and init_notes and const_leaves say more
@@ -770,6 +774,7 @@ static bool wf_ce_find_value_cold(WfEngine* eng, const WfAddress* a, WfCePlace* 
             const uint64_t inside = (uint64_t)a->offset - lit->off;
             found = lit->after != 0u && inside < wf_type_byte_size(eng, lit->ty) && readable && plain;
             at->word = lit->ty;
+            at->note_from = lit->notes;
         }
     }
     else if (a->storage == WF_BASE_AUTOMATIC && wf_ce_base_is(a->base, BUSTER_WF_CE_SYM_LOCAL))
@@ -1261,6 +1266,107 @@ static WfCeVal wf_ce_cast_cold(WfEngine* eng, WfCeVal x, uint32_t kept)
     return r;
 }
 
+BUSTER_WF_COLD static void wf_ce_store_cold(WfEngine* eng, uint32_t data_off, uint32_t ty, const WfConst* c);
+BUSTER_WF_COLD static void wf_ce_not_null_cold(WfEngine* eng, const WfCe* c, const WfCeVal* x);
+
+// GNU cast `(union U)x` in a constant expression (#6699): materializes the union's bytes and relocations in a
+// temporary .data slot (reclaimed by wf_ce_drop_literals_cold once copied or read), with its active member noted.
+BUSTER_WF_COLD
+static WfCeVal wf_ce_union_cast_cold(WfEngine* eng, const WfCe* c, WfCeVal x, uint32_t ty, uint32_t fi)
+{
+    WfCeVal r = wf_ce_value(wf_const_lose(x.c, wf_type_of_word(ty), WF_REASON_CAST));
+    if (fi == 0u)
+    {
+        if (!eng->failed)
+        {
+            r = wf_ce_value(wf_const_cast_word(eng, x.c, ty));
+        }
+    }
+    else if (c->dead != 0u)
+    {
+        // Unevaluated: type is known, no storage needed.
+    }
+    else if (!wf_const_known(&x.c))
+    {
+        r = wf_ce_value(wf_const_lose(x.c, wf_type_of_word(ty), WF_REASON_NONE));
+    }
+    else
+    {
+        const uint32_t size = wf_type_byte_size(eng, ty);
+        const bool in_tls = wf_tls_init_active(eng);
+        if (BUSTER_UNLIKELY(in_tls))
+        {
+            wf_tls_init_swap_cold(eng);
+        }
+        uint32_t floor = eng->data_used;
+        if (!in_tls)
+        {
+            const uint32_t skip = eng->stream_init.active && eng->stream_init.apart ? 1u : 0u;
+            for (uint32_t li = skip; li < eng->ginit_top; li += 1u)
+            {
+                const WfInitWalk* const lw = &eng->init_stack->levels[li].walk;
+                const uint32_t end = (uint32_t)lw->base + lw->end;
+                floor = end > floor ? end : floor;
+            }
+        }
+        if (eng->const_lit_count < BUSTER_WF_MAX_CONST_LITS)
+        {
+            WfConstLit* const note = &eng->constants->const_lits[eng->const_lit_count];
+            *note = (WfConstLit){
+                .lbrace = 0u,
+                .ty = ty,
+                .code = 0u,
+                .data_used = eng->data_used,
+                .data_align = eng->data_align,
+                .rodata_used = eng->rodata_used,
+                .relocs = eng->data_reloc_count,
+                .reloc_max = eng->data_reloc_max_off,
+                .labels = eng->label_data_fixup_count,
+                .notes = eng->init_note_count,
+            };
+            note->off = wf_obj_offset(eng, floor, ty, 0u, &eng->data_align);
+            note->after = 1u;
+            if ((uint64_t)note->off + size > eng->data_cap)
+            {
+                wf_fail_cold(eng, "data section capacity exceeded");
+            }
+            else
+            {
+                if (size > 0u)
+                {
+                    memset(eng->data_sec + note->off, 0, size);
+                }
+                eng->data_used = note->off + size;
+                eng->const_lit_count += 1u;
+                const uint32_t outer_reloc_max = eng->data_reloc_max_off;
+                eng->data_reloc_max_off = 0u;
+                const uint32_t member_ty = eng->struct_fields[fi].field_type;
+                if (wf_ty_is_bool(member_ty))
+                {
+                    wf_ce_not_null_cold(eng, c, &x);
+                }
+                wf_ce_store_cold(eng, note->off, member_ty, &x.c);
+                wf_init_note(eng, (int32_t)note->off, (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT, fi);
+                eng->data_reloc_max_off = outer_reloc_max;
+                if (!eng->failed)
+                {
+                    r = wf_ce_value(wf_const_object(BUSTER_WF_CE_SYM_DATA, WF_BASE_STATIC, (int64_t)note->off, wf_type_of_word(ty)));
+                    r.c.kind = WF_CONST_BYTES;
+                }
+            }
+        }
+        else
+        {
+            wf_fail_cold(eng, "too many compound literals in a constant expression");
+        }
+        if (BUSTER_UNLIKELY(in_tls))
+        {
+            wf_tls_init_swap_cold(eng);
+        }
+    }
+    return r;
+}
+
 // `&x`: the address of an lvalue, a pointer to its type (to a function, a void pointer: GNU C steps it by bytes).
 BUSTER_WF_COLD
 static WfCeVal wf_ce_address_cold(WfEngine* eng, WfCeVal x)
@@ -1420,7 +1526,7 @@ static WfCeVal wf_ce_name_cold(WfEngine* eng, WfCe* c, uint32_t id)
         r.name = id;
         r.linked = own == 0u && !weak;
     }
-    else if (wf_bind_is_fast(b))
+    else if (wf_bind_is_fast(b) || kind == WF_SYM_LOCAL_ALIGNED)
     {
         // An object of the function. Its entry in the undo log tells it from an outer one of the same name.
         uint32_t entry = eng->undo_count;
@@ -1569,7 +1675,8 @@ static WfCeVal wf_ce_string_cold(WfEngine* eng, WfCe* c)
 BUSTER_WF_COLD
 static void wf_ce_drop_strings_cold(WfEngine* eng, const WfCe* c, const WfConst* r)
 {
-    const bool kept = !c->bad && c->want == 0u && wf_const_known(r) && r->kind == WF_CONST_ADDRESS && r->address.storage == WF_BASE_STRING;
+    const bool kept = !c->bad && c->want == 0u && wf_const_known(r) &&
+                      ((r->kind == WF_CONST_ADDRESS && r->address.storage == WF_BASE_STRING) || r->kind == WF_CONST_BYTES);
     if (c->str_e != 0u && c->str_e == eng->rodata_used && !c->str_keep && !kept && !eng->failed)
     {
         wf_rodata_rewind(eng, c->str_s);
@@ -1785,6 +1892,11 @@ static void wf_ce_reduce_cold(WfEngine* eng, WfCe* c, WfCeStacks* s)
             {
                 wf_ce_not_null_cold(eng, c, &from);
             }
+        }
+        else if (op.kind == WF_CE_UNION_CAST)
+        {
+            const WfCeVal from = wf_ce_rvalue_cold(eng, x);
+            r = wf_ce_from(wf_ce_union_cast_cold(eng, c, from, op.arg, op.extra), &from);
         }
         else if (op.kind == WF_CE_STEP)
         {
@@ -2609,7 +2721,20 @@ static void wf_ce_operand_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, uint8_t k,
         {
             wf_check_half_float(eng, named.word);
             c->p = next;
-            wf_ce_push_op_cold(c, s, WF_CE_CAST, wf_const_cast_kept(eng, named), BUSTER_WF_CE_PREC_UNARY, false);
+            if (wf_cast_to_union_cold(eng, named.word))
+            {
+                const uint32_t op_end = wf_cast_operand_end_cold(eng, next, c->limit);
+                const uint32_t fi = op_end > next ? wf_union_cast_member_cold(eng, named.word, wf_infer_expr_type_cold(eng, next, op_end, NULL).type) : 0u;
+                wf_ce_push_op_cold(c, s, WF_CE_UNION_CAST, wf_ty_strip_atomic(named.word), BUSTER_WF_CE_PREC_UNARY, false);
+                if (s->osp > 0u)
+                {
+                    s->ops[s->osp - 1u].extra = fi;
+                }
+            }
+            else
+            {
+                wf_ce_push_op_cold(c, s, WF_CE_CAST, wf_const_cast_kept(eng, named), BUSTER_WF_CE_PREC_UNARY, false);
+            }
         }
     }
     else if (k == WF_TOK_LPAREN && more && kinds[c->p + 1u] == WF_TOK_LBRACE)
@@ -2925,6 +3050,32 @@ static void wf_ce_store_bytes_cold(WfEngine* eng, uint32_t data_off, uint32_t ty
                 wf_ce_add_reloc_cold(eng, data_off + (r.offset - from), r.sym_idx, r.addend);
             }
         }
+        if (!wf_tls_init_active(eng))
+        {
+            if (at.in_data && eng->init_notes != NULL && from != data_off)
+            {
+                const uint32_t ncount = eng->init_note_count;
+                for (uint32_t i = at.note_from; i < ncount; i += 1u)
+                {
+                    const WfInitNote note = eng->init_notes->at[i];
+                    if ((uint32_t)(note.base - (int32_t)from) < size)
+                    {
+                        wf_init_note(eng, (int32_t)data_off + (note.base - (int32_t)from), note.sid, note.fi);
+                    }
+                }
+            }
+            else if (!at.in_data && at.notes != NULL)
+            {
+                for (uint32_t i = 0u; i < at.note_count; i += 1u)
+                {
+                    const WfInitNote note = at.notes[i];
+                    if ((uint32_t)(note.base - (int32_t)from) < size)
+                    {
+                        wf_init_note(eng, (int32_t)data_off + (note.base - (int32_t)from), note.sid, note.fi);
+                    }
+                }
+            }
+        }
         for (uint32_t i = 0u; i < eng->label_data_fixup_count && at.in_data; i += 1u)
         {
             label = label || (!eng->label_data_fixups[i].is_tls && eng->label_data_fixups[i].data_off - from < size);
@@ -3023,6 +3174,7 @@ static void wf_begin_global_lit_cold(WfEngine* eng, WfType type, uint32_t lbrace
             .relocs = eng->data_reloc_count,
             .reloc_max = eng->data_reloc_max_off,
             .labels = eng->label_data_fixup_count,
+            .notes = eng->init_note_count,
         };
         const uint32_t own_al = (type.code & BUSTER_WF_TYPE_ROW) != 0u ? wf_type_alignment(eng, type) : 0u;
         const uint32_t lal = wf_obj_align(eng, ty, own_al);
@@ -3080,9 +3232,9 @@ static void wf_end_global_lit_cold(WfEngine* eng, const WfGlobalLit* lit, uint32
 }
 
 // Takes back the literals of an expression, const_lits from FIRST on, whose value C was only read from them: nothing points to one. C has
-// been stored already, and what that added to the relocations from STORED on stays.
+// been stored already, and what that added to the relocations from STORED on and to init_notes from NOTES_STORED on stays.
 BUSTER_WF_COLD
-static void wf_ce_drop_literals_cold(WfEngine* eng, uint32_t first, const WfConst* c, uint32_t stored)
+static void wf_ce_drop_literals_cold(WfEngine* eng, uint32_t first, const WfConst* c, uint32_t stored, uint32_t notes_stored)
 {
     const bool address = c->kind == WF_CONST_ADDRESS;
     const bool kept = address && c->address.base == BUSTER_WF_CE_SYM_DATA && c->address.storage == WF_BASE_STATIC;
@@ -3096,15 +3248,33 @@ static void wf_ce_drop_literals_cold(WfEngine* eng, uint32_t first, const WfCons
         }
         const uint32_t end = eng->data_reloc_count;
         bool names_literal = c->kind == WF_CONST_BYTES; // unless none of a structure's pointers does
+        bool names_rodata = address && c->address.storage == WF_BASE_STRING;
         for (uint32_t i = in_tls ? end : stored; i < end && c->kind == WF_CONST_BYTES; i += 1u)
         {
             names_literal = i == stored ? false : names_literal;
-            names_literal = names_literal || eng->data_relocs[i].sym_idx == BUSTER_WF_CE_SYM_DATA || eng->data_relocs[i].sym_idx == BUSTER_WF_CE_SYM_RODATA;
+            names_literal = names_literal || eng->data_relocs[i].sym_idx == BUSTER_WF_CE_SYM_DATA ||
+                            (note.lbrace != 0u && eng->data_relocs[i].sym_idx == BUSTER_WF_CE_SYM_RODATA);
+            names_rodata = names_rodata || eng->data_relocs[i].sym_idx == BUSTER_WF_CE_SYM_RODATA;
         }
         names_literal = names_literal && (in_tls || stored < end);
         if (!names_literal)
         {
-            memset(eng->data_sec + note.data_used, 0, eng->data_used - note.data_used);
+            if (eng->data_used > note.off)
+            {
+                memset(eng->data_sec + note.off, 0, eng->data_used - note.off);
+            }
+            if (eng->init_notes != NULL && eng->init_note_count > note.notes)
+            {
+                const uint32_t nend = eng->init_note_count;
+                const uint32_t keep_from = notes_stored >= note.notes ? notes_stored : note.notes;
+                wf_init_note_rewind(eng, note.notes);
+                for (uint32_t i = keep_from; i < nend && !eng->failed; i += 1u)
+                {
+                    // Each goes to a place in front of the one that it is read from, or to that one.
+                    const WfInitNote kept = eng->init_notes->at[i];
+                    wf_init_note(eng, kept.base, kept.sid, kept.fi);
+                }
+            }
             eng->data_used = note.data_used;
             eng->data_align = note.data_align;
             eng->data_reloc_count = note.relocs;
@@ -3121,7 +3291,7 @@ static void wf_ce_drop_literals_cold(WfEngine* eng, uint32_t first, const WfCons
                 const WfObjReloc r = eng->data_relocs[i];
                 (void)wf_add_data_reloc_cold(eng, r.offset, r.sym_idx, r.addend, r.type);
             }
-            if (!(address && c->address.storage == WF_BASE_STRING))
+            if (!names_rodata)
             {
                 wf_rodata_rewind(eng, note.rodata_used);
             }
@@ -3299,8 +3469,9 @@ static bool wf_eval_global_scalar_cold(
                 wf_ce_not_null_cold(eng, &c, &r);
             }
             const uint32_t stored = eng->data_reloc_count;
+            const uint32_t notes_stored = eng->init_note_count;
             wf_ce_store_cold(eng, data_off, target_ty, &r.c);
-            wf_ce_drop_literals_cold(eng, lits, &r.c, stored);
+            wf_ce_drop_literals_cold(eng, lits, &r.c, stored, notes_stored);
         }
         eng->const_lit_count = lits;
         *pos_io = c.p > start ? c.p : start + 1u;
@@ -3363,7 +3534,7 @@ static WfConst wf_ce_fold_cold(WfEngine* eng, uint32_t s, uint32_t e)
         r.c = wf_const_unknown(r.c.type, (WfConstReason)c.why);
     }
     const WfConst number = wf_const_truth_value(false);
-    wf_ce_drop_literals_cold(eng, lits, &number, eng->data_reloc_count);
+    wf_ce_drop_literals_cold(eng, lits, &number, eng->data_reloc_count, eng->init_note_count);
     wf_init_note_rewind(eng, notes);
     eng->const_lane_used = lanes;
     return r.c;
