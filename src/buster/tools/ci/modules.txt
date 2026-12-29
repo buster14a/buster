@@ -188,7 +188,7 @@ hooks compiler     opt_state cxx_state optimizer cxx
 # fields that belong to their owner.
 moves type         src/buster/compiler/engine.h wf_ty_* BUSTER_WF_TY_* wf_type_* WfRank BUSTER_WF_RANK_MARKED BUSTER_WF_LONG_IS_MARKED \
                    BUSTER_WF_LAST_PLAIN_KW wf_param_* BUSTER_WF_PARAM_* wf_count_* BUSTER_WF_COUNT_NONE BUSTER_WF_FN_TYPE_MARK BUSTER_WF_VLA_UNKNOWN \
-                   BUSTER_WF_FN_VM_LIST_SHIFT WfStructField WfLazyStruct BUSTER_WF_STRUCT_* BUSTER_WF_SIG_* BUSTER_WF_FN_SIG_EXT_CAP \
+                   BUSTER_WF_FN_VM_LIST_SHIFT WfStructField WfLazyStruct wf_si_is_lazy BUSTER_WF_STRUCT_* BUSTER_WF_SIG_* BUSTER_WF_FN_SIG_EXT_CAP \
                    wf_fn_sig_* WfMemberCache WfMemberSet BUSTER_WF_MEMB_SHIFT BUSTER_WF_MEMB_SETS BUSTER_WF_MEMB_MASK wf_checked_size \
                    wf_array_dim BUSTER_WF_OBJ_LIMIT wf_pre_undo_fn_sig_cold wf_pre_undo_struct_cold wf_pre_undo_memb_cold
 moves numeral      src/buster/compiler/engine.h wf_f64_literal_* WfFloatLitKind BUSTER_WF_MAX_I64_POOL BUSTER_WF_MAX_F64_POOL
