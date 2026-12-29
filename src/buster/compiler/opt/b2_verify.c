@@ -117,9 +117,12 @@ static bool wf_b2v_is_volatile_read(const WfOptInst* ins)
 static bool wf_b2v_is_barrier(const WfOptInst* ins)
 {
     const uint8_t op = ins->op;
+    const bool fenv_fp =
+        (ins->flags & BUSTER_WF_IR_F_FP_FENV) != 0u && (wf_ir_op_traits[op] & WF_IR_TR_FP_FLAGS) != 0u;
     return op == WF_IR_OP_STORE || op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE || op == WF_IR_OP_MEMSET ||
            op == WF_IR_OP_AGG_STORE || (op >= WF_IR_OP_ATOMIC_LOAD && op <= WF_IR_OP_FENCE) ||
-           (op >= WF_IR_OP_CALL && op <= WF_IR_OP_VA_END) || op == WF_IR_OP_X86_SYS || op == WF_IR_OP_VEC_STORE || op == WF_IR_OP_VEC_SCATTER || wf_b2v_is_volatile_read(ins);
+           (op >= WF_IR_OP_CALL && op <= WF_IR_OP_VA_END) || op == WF_IR_OP_X86_SYS || op == WF_IR_OP_VEC_STORE ||
+           op == WF_IR_OP_VEC_SCATTER || wf_b2v_is_volatile_read(ins) || fenv_fp;
 }
 
 // A row that runs whether or not its value is used.

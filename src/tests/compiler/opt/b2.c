@@ -3944,6 +3944,151 @@ static bool b2_run_agg_overlap_checker(bool quiet)
 // Rotate selection (#6246): constant rotates at every width (|, ^, +, both directions, C-promoted 8/16-bit trunc,
 // BMI2 rorx vs baseline rol/ror, operand with other uses), variable rotates (masked and unmasked), and non-rotates
 // that must stay shifts.
+// Floating-point operations marked .fenv under #pragma STDC FENV_ACCESS ON are live roots and barriers in B2 even when
+// their results are discarded, emit SIDE_EFFECT vmops, are not folded into cond_br, and are enforced by b2_verify (#6581).
+static bool b2_run_fenv_roots(bool quiet)
+{
+    static const char ir[] =
+        "fn @dead_fdiv_fenv(f64, f64) -> i32 [auto] {\nbb0:\n"
+        "  %0:f64 = param 0\n  %1:f64 = param 1\n  %2:f64 = fdiv.fenv %0, %1\n  %3:i32 = iconst 0\n  ret %3\n}\n"
+        "fn @dead_fdiv_keep_src(f64, f64) -> f64 [auto] {\nbb0:\n"
+        "  %0:f64 = param 0\n  %1:f64 = param 1\n  %2:f64 = fdiv.fenv %0, %1\n  ret %0\n}\n"
+        "fn @dead_fdiv_pure(f64, f64) -> i32 [auto] {\nbb0:\n"
+        "  %0:f64 = param 0\n  %1:f64 = param 1\n  %2:f64 = fdiv %0, %1\n  %3:i32 = iconst 0\n  ret %3\n}\n"
+        "fn @dead_fp_all_fenv(f64, f32, i64) -> i32 [auto] {\nbb0:\n"
+        "  %0:f64 = param 0\n  %1:f32 = param 1\n  %2:i64 = param 2\n"
+        "  %3:f64 = fadd.fenv %0, %0\n"
+        "  %4:f64 = fsub.fenv %0, %0\n"
+        "  %5:f64 = fmul.fenv %0, %0\n"
+        "  %6:f64 = fdiv.fenv %0, %0\n"
+        "  %7:f64 = fma.fenv %0, %0, %0\n"
+        "  %8:f64 = fneg.fenv %0\n"
+        "  %9:f32 = fptrunc.fenv %0\n"
+        "  %10:f64 = fpext.fenv %1\n"
+        "  %11:f64 = sitofp.fenv %2\n"
+        "  %12:i64 = fptosi.fenv %0\n"
+        "  %13:i1 = fcmp.fenv olt %0, %0\n"
+        "  %14:f80 = fpext.fenv %0\n"
+        "  %15:f80 = fdiv.fenv %14, %14\n"
+        "  %16:i32 = iconst 1\n"
+        "  ret %16\n}\n"
+        "fn @cond_br_fcmp_fenv(f64, f64) -> i32 [auto] {\nbb0:\n"
+        "  %0:f64 = param 0\n  %1:f64 = param 1\n  %2:i1 = fcmp.fenv olt %0, %1\n  cond_br %2, bb1, bb2\n"
+        "bb1:\n  %3:i32 = iconst 1\n  ret %3\n"
+        "bb2:\n  %4:i32 = iconst 2\n  ret %4\n}\n"
+        "fn @bar_load_fenv(ptr, ptr) -> f64 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:ptr = param 1\n"
+        "  %2:f64 = load %0 align 8 alias 0\n"
+        "  %3:f64 = fdiv.fenv %2, %2\n"
+        "  %4:f64 = load %1 align 8 alias 0\n"
+        "  %5:f64 = fadd.fenv %2, %4\n"
+        "  ret %5\n}\n";
+    char why[256] = "out of memory";
+    WfOptModule mod;
+    WfOptSoAModule soa;
+    WfOptIrArena scratch;
+    WfOptB2Work work;
+    memset(&mod, 0, sizeof(mod));
+    memset(&soa, 0, sizeof(soa));
+    memset(&scratch, 0, sizeof(scratch));
+    memset(&work, 0, sizeof(work));
+    bool ok = wf_opt_mod_init(&mod, UINT64_C(8) << 20) && wf_opt_ir_arena_init(&scratch, UINT64_C(16) << 20) &&
+              wf_b2_work_init(&work, UINT64_C(16) << 20) &&
+              wf_opt_parse_ir(ir, sizeof(ir) - 1u, &mod, why, sizeof(why)) &&
+              wf_opt_verify_module(&scratch, &mod).ok &&
+              wf_b2_soa_build_from_mod(&mod, &soa, UINT64_C(8) << 20) && mod.func_count == 6u;
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [fenv_roots]: setup failed: %s\n", why);
+    }
+    for (uint32_t fi = 0u; fi < 6u && ok; fi += 1u)
+    {
+        WfOptB2FuncOut out;
+        WfOptB2VerifyErr err;
+        memset(&out, 0, sizeof(out));
+        memset(&err, 0, sizeof(err));
+        err.ok = true;
+        work.syms = mod.syms;
+        ok = wf_b2_soa_run_func(&work, &soa.funcs[fi], fi, WF_B2_K_ALL, true, &out) &&
+             wf_b2_verify_live_dce(&scratch, &mod.funcs[fi], fi, &out, &err) &&
+             wf_b2_verify_match(&scratch, &mod.funcs[fi], fi, &out, &err) &&
+             wf_b2_verify_ra(&scratch, &mod.funcs[fi], fi, &out, &err) && err.ok;
+        if (!ok)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [fenv_roots]: fn %u verify failed: %s\n", fi, err.ok ? "b2" : err.msg);
+        }
+        else if (fi == 0u || fi == 1u)
+        {
+            const bool live = wf_b2_bit_get(out.live_bits, 2u);
+            bool saw_div = false;
+            for (uint32_t m = 0u; m < out.vmop_count; m += 1u)
+            {
+                if (out.vmops[m].ir_id == 2u && out.vmops[m].op == WF_MOP2_FDIV_RR &&
+                    (out.vmops[m].flags & BUSTER_WF_VMOP_F_SIDE_EFFECT) != 0u)
+                {
+                    saw_div = true;
+                }
+            }
+            if (!live || !saw_div)
+            {
+                fprintf(stderr, "SELF-TEST FAIL [fenv_roots]: fn %u dropped fdiv.fenv (live=%u saw_div=%u)\n",
+                        fi, (unsigned)live, (unsigned)saw_div);
+                ok = false;
+            }
+            if (ok && fi == 0u)
+            {
+                // Negative check: verifier must reject dropping a .fenv root from live_bits.
+                out.live_bits[0] &= ~(UINT64_C(1) << 2u);
+                WfOptB2VerifyErr nerr;
+                memset(&nerr, 0, sizeof(nerr));
+                nerr.ok = true;
+                if (wf_b2_verify_live_dce(&scratch, &mod.funcs[fi], fi, &out, &nerr) && nerr.ok)
+                {
+                    fprintf(stderr, "SELF-TEST FAIL [fenv_roots]: verifier failed to reject dropped fdiv.fenv\n");
+                    ok = false;
+                }
+                out.live_bits[0] |= (UINT64_C(1) << 2u);
+            }
+        }
+        else if (fi == 2u)
+        {
+            if (wf_b2_bit_get(out.live_bits, 2u))
+            {
+                fprintf(stderr, "SELF-TEST FAIL [fenv_roots]: dead pure fdiv without .fenv stayed live\n");
+                ok = false;
+            }
+        }
+        else if (fi == 3u)
+        {
+            for (uint32_t r = 3u; r <= 15u && ok; r += 1u)
+            {
+                if (!wf_b2_bit_get(out.live_bits, r))
+                {
+                    fprintf(stderr, "SELF-TEST FAIL [fenv_roots]: dead_fp_all_fenv dropped row %u\n", r);
+                    ok = false;
+                }
+            }
+        }
+        else if (fi == 4u)
+        {
+            if (out.folded_away[2] != 0u || !wf_b2_bit_get(out.live_bits, 2u))
+            {
+                fprintf(stderr, "SELF-TEST FAIL [fenv_roots]: cond_br illegally folded fcmp.fenv\n");
+                ok = false;
+            }
+        }
+    }
+    wf_b2_work_destroy(&work);
+    wf_b2_soa_destroy(&soa);
+    wf_opt_ir_arena_destroy(&scratch);
+    wf_opt_mod_destroy(&mod);
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: .fenv FP roots stay live, ordered, side-effecting and verified (#6581)\n");
+    }
+    return ok;
+}
+
 static bool b2_run_rotates(bool quiet)
 {
     static const char ir[] =
@@ -4310,8 +4455,8 @@ int main(int argc, char** argv)
               b2_run_register_numbers(quiet) && b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) &&
               b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_far_places(quiet) && b2_run_frame_placement(quiet) && b2_run_operand_symbols(quiet) &&
               b2_run_emit_needs(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
-              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_vec_shift_imm(quiet) && b2_run_rotates(quiet) &&
-              b2_run_unused_results(quiet) && b2_run_short_stores(quiet) &&
+              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_vec_shift_imm(quiet) &&
+              b2_run_fenv_roots(quiet) && b2_run_rotates(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet) &&
               b2_run_agg_overlap_diff(quiet) && b2_run_agg_overlap_checker(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
