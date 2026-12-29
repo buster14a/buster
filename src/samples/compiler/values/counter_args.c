@@ -73,6 +73,72 @@ int ca_r27[] = { CA_DUP(CA_TWO(CA_MC, __COUNTER__), CA_MC) };
 int ca_r28[] = { CA_TWO(CA_DUP(CA_MC, CA_MC), CA_MC) };
 int ca_r29[] = { CA_DUP(CA_VA(CA_MC), CA_MC) };
 
+// Parameters discarded directly vs through an inner macro (#6634): direct discards do not expand
+// __COUNTER__; outer uses forwarded to a discarding inner macro prescan their argument first.
+#define CA_ONE_DROP(p) 1
+#define CA_USE(x) CA_ONE_DROP(x)
+#define CA_USE2(x) CA_USE(x)
+#define CA_SINK(a, b) b
+#define CA_FWD(a, b) CA_SINK(a, b)
+#define CA_AGAIN(a, b) CA_FWD(a, b)
+#define CA_EMPTY(...)
+#define CA_EMPTY1(a)
+#define CA_REPLACE(x) CA_EMPTY(x)
+#define CA_REPLACE1(x) CA_EMPTY1(x)
+#define CA_VAR_DIRECT(...) 42
+#define CA_VAR_ONE(...) CA_ONE_DROP(__VA_ARGS__)
+#define CA_VAR_SINK(a, ...) CA_SINK(__VA_ARGS__, 9)
+#define CA_CONST_WRAP(a) CA_ONE_DROP(0)
+#define CA_STR_DROP(x) CA_ONE_DROP(#x)
+#define CA_OUTER_STR(y) CA_STR_DROP(y)
+#define CA_PASTE_USE(x) (CA_ONE_DROP(x) + x##_var)
+#define CA_EMPTY_OBJ
+#define CA_DIRECT_EMPTY(x) CA_EMPTY_OBJ
+#define CA_BAD(a) __COUNTER__
+#define CA_BAD_ALIAS CA_BAD
+#define CA_GIVE_BAD() CA_BAD
+#define CA_ARGS (1)
+#define CA_XL_ITEM(a, b) CA_FWD(a, b) +
+#define CA_XL_DROP \
+    CA_XL_ITEM(__COUNTER__, 1) CA_XL_ITEM(2, 3) CA_XL_ITEM(4, 5) CA_XL_ITEM(6, 7) \
+    CA_XL_ITEM(8, 9) CA_XL_ITEM(10, 11) CA_XL_ITEM(12, 13) CA_XL_ITEM(14, 15) \
+    CA_XL_ITEM(CA_MF(), 16) 0
+enum { __COUNTER___var = 7 };
+
+// Direct discard controls (must not advance __COUNTER__).
+int ca_r30[] = { CA_SINK(__COUNTER__, 9), __COUNTER__ };
+int ca_r31[] = { CA_ONE_DROP(__COUNTER__), __COUNTER__ };
+int ca_r32[] = { CA_EMPTY(__COUNTER__) 9, CA_VAR_DIRECT(__COUNTER__), CA_CONST_WRAP(__COUNTER__), CA_STR_DROP(__COUNTER__), CA_DIRECT_EMPTY(__COUNTER__) 3, __COUNTER__ };
+
+// Indirect and forwarded discards (must advance __COUNTER__ once each).
+int ca_r33[] = { CA_USE(__COUNTER__), __COUNTER__ };
+int ca_r34[] = { CA_USE2(__COUNTER__), __COUNTER__ };
+int ca_r35[] = { CA_FWD(__COUNTER__, 9), __COUNTER__ };
+int ca_r36[] = { CA_AGAIN(__COUNTER__, 9), __COUNTER__ };
+int ca_r37[] = { CA_FWD(CA_MF(), 9), __COUNTER__ };
+int ca_r38[] = { CA_FWD(CA_ID(__COUNTER__), 9), __COUNTER__ };
+int ca_r39[] = { CA_REPLACE(__COUNTER__) 9, CA_REPLACE1(__COUNTER__) 8, __COUNTER__ };
+int ca_r40[] = { CA_FWD(CA_MC, 9), CA_FWD(CA_MC2, 9), CA_OUTER_STR(__COUNTER__), __COUNTER__ };
+int ca_r41[] = { CA_USE(CA_CAT(__COUN, TER__)), CA_USE(CA_BAD CA_ARGS), CA_USE(CA_BAD_ALIAS(1)), CA_USE(CA_GIVE_BAD()(1)), __COUNTER__ };
+int ca_r42[] = { CA_VAR_ONE(__COUNTER__), CA_VAR_SINK(1, __COUNTER__), CA_PASTE_USE(__COUNTER__), __COUNTER__ };
+int ca_r43[] = { CA_USE(CA_EMPTY1(__COUNTER__)), CA_USE(CA_BAD CA_EMPTY_OBJ (1)), CA_XL_DROP, __COUNTER__ };
+
+// First unmatched-parenthesis macro in this unit (#6634): a dropped argument with `1)(2` must
+// prescan and divide the inner discarding call even while pp_has_split_parens starts false.
+#define CA_LIST 1)(2
+#define CA_LIST2 1) + (2
+#define CA_DROP(a) 5 -
+#define CA_DROP5(a) 5
+#define CA_SHOW(x) (CA_DROP(x) - 1)
+#define CA_BOTH(x) (CA_DROP5(x) + x)
+#define CA_LP (
+#define CA_RP )
+#define CA_L2() CA_LIST
+#define CA_SHOW_E1(x) (5 - CA_REPLACE1(x) - 1)
+#define CA_SHOW_EV(x) (5 - CA_REPLACE(x) - 1)
+int ca_r44[] = { CA_SHOW(CA_LIST), CA_SHOW(1 CA_RP CA_LP 2), CA_SHOW(CA_L2()), CA_BOTH(CA_LIST2) };
+int ca_r45[] = { CA_SHOW_E1(CA_LIST), CA_SHOW_EV(CA_LIST), CA_DROP(CA_LIST) 1, CA_STR_DROP(CA_LIST) };
+
 #define CA_ROW(r) { r, (int)(sizeof(r) / sizeof(r[0])) }
 
 const struct ca_row
@@ -85,6 +151,9 @@ const struct ca_row
     CA_ROW(ca_r12), CA_ROW(ca_r13), CA_ROW(ca_r14), CA_ROW(ca_r15), CA_ROW(ca_r16), CA_ROW(ca_r17),
     CA_ROW(ca_r18), CA_ROW(ca_r19), CA_ROW(ca_r20), CA_ROW(ca_r21), CA_ROW(ca_r22), CA_ROW(ca_r23),
     CA_ROW(ca_r24), CA_ROW(ca_r25), CA_ROW(ca_r26), CA_ROW(ca_r27), CA_ROW(ca_r28), CA_ROW(ca_r29),
+    CA_ROW(ca_r30), CA_ROW(ca_r31), CA_ROW(ca_r32), CA_ROW(ca_r33), CA_ROW(ca_r34), CA_ROW(ca_r35),
+    CA_ROW(ca_r36), CA_ROW(ca_r37), CA_ROW(ca_r38), CA_ROW(ca_r39), CA_ROW(ca_r40), CA_ROW(ca_r41),
+    CA_ROW(ca_r42), CA_ROW(ca_r43), CA_ROW(ca_r44), CA_ROW(ca_r45),
 };
 const int ca_row_count = (int)(sizeof(ca_rows) / sizeof(ca_rows[0]));
 

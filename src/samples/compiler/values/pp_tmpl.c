@@ -846,6 +846,18 @@ enum
 #define PP_R_LEAVES(x) PP_H_SUB
 #define PP_R_CALLS PP_R_ID(PP_H_SUB)
 #define PP_R_LEAVES_TOO PP_H_SUB
+// Dropped arguments whose macros have unmatched parentheses or harmless Lua-style expressions (#6634).
+#define PP_D_LIST 1)(2
+#define PP_D_DROP(a) 5 -
+#define PP_D_SHOW(x) (PP_D_DROP(x) - 1)
+#define PP_D_DROP5(a) 5
+#define PP_D_LIST2 1) + (2
+#define PP_D_BOTH(x) (PP_D_DROP5(x) + x)
+#define PP_D_ASSERT(c) 0
+#define PP_D_CHECK_EXP(c, e) (PP_D_ASSERT(c) + (e))
+#define PP_D_TAG(o) ((o) & 0x0f)
+#define PP_D_IS_INT(o) (PP_D_TAG(o) == 3)
+#define PP_D_IVAL(o) PP_D_CHECK_EXP(PP_D_IS_INT(o), ((o) >> 4))
 
 const int pp_rescanned[] = {
     PP_R_WRAP(PP_R_PAIR),
@@ -866,6 +878,10 @@ const int pp_rescanned[] = {
     PP_R_ID(PP_R_CALLS PP_R_ARGS),
     PP_R_ID(PP_R_LEAVES_TOO PP_R_ARGS),
     PP_R_ID(PP_R_ID(PP_R_CALLS) PP_R_ARGS),
+    PP_D_SHOW(PP_D_LIST),
+    PP_D_SHOW(3),
+    PP_D_BOTH(PP_D_LIST2),
+    PP_D_IVAL(0x53) + PP_D_CHECK_EXP(PP_D_IS_INT(0x53), PP_D_IVAL(0x33)),
 };
 const unsigned pp_rescanned_count = sizeof(pp_rescanned) / sizeof(pp_rescanned[0]);
 

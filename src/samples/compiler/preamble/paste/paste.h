@@ -26,4 +26,13 @@ enum { prprprprprprprprprprprprprprprp_1 = 6, _1 = 7 };
 #define HAND(p) TWICE(p)
 #define SPLIT 3) + (4
 #define FIXED() TWICE(SPLIT)
+// Dropped arguments whose cached plans are shared across batch units (#6634).
+#define DROP_INNER(a) 5 -
+#define DROP_SHOW(x) (DROP_INNER(x) - 1)
+#define DROP_LIST 1)(2
+#define DROP_ONE(p) 1
+#define DROP_USE(x) DROP_ONE(x)
+#define DROP_SINK(a, b) b
+#define DROP_FWD(a, b) DROP_SINK(a, b)
+#define DROP_SAFE(x) ((x) + 1)
 #endif

@@ -405,8 +405,11 @@ the call. That one works step by step and is right in all of these cases.
   `exp_pmask`, since a comma in its replacement decides which argument is which.
 - **What replaces a parameter** may have a comma outside of parentheses (`wf_pp_toks_divide_args`). It may also have a parenthesis whose
   partner is elsewhere (`1)(`), but only if the unit has a macro with such a body. `wf_pp_parens_split` sees that as each used macro's body
-  is read, and until then nothing else looks for it (`pp_has_split_parens`). A dropped replacement isn't looked at,
-  so its parentheses don't count and it takes no `__COUNTER__` ([#6634](https://github.com/buster14a/buster/issues/6634)).
+  is read, and until then nothing else looks for it (`pp_has_split_parens`). Parameters that appear non-raw and non-stringized in a macro's
+  body yet are dropped by a flattened inner call (`wf_pp_tmpl_drop_pmask`, [#6634](https://github.com/buster14a/buster/issues/6634)) stay out of
+  `cm=5` and check macro tokens in the dropped argument (`wf_pp_args_safe_to_drop_cold`): pure balanced comma-free plans cache
+  `BUSTER_WF_CF_SAFE_DROP` so harmless invocations skip prescanning them, while dynamic macros such as `__COUNTER__`, unmatched
+  parentheses, pastes and active-macro conflicts leave the plan to the general expander.
 - **A name that becomes a call** only with the next tokens: behind an alias (`#define A G`, then `A(M)`), G has to get `M` as it is
   written, so `wf_pp_flat_go_on_cold` keeps the pass from replacing it. Where a parameter, a paste or a macro may supply the `(`, there
   is no plan, or it ends (`wf_pp_plan_may_open`). In an argument that is replaced, `wf_pp_expand_range_soa` asks this behind each macro

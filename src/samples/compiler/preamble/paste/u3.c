@@ -6,3 +6,4 @@ int start_3(void) { return START(1) + STARTS(1); }
 int hand_3 = HAND(3);
 _Static_assert(HAND(3) == 6, "one argument");
 _Static_assert(LONG(p, q) == value_1 && LONG(p, r) == 6 && LONG(, ) == 7 && NOTHING(, ) == 5, "a long chain, and an empty one");
+_Static_assert(DROP_SHOW(DROP_LIST) == 2 && DROP_USE(__COUNTER__) == 1 && DROP_FWD(__COUNTER__, 9) == 9 && __COUNTER__ == 2, "dropped args after SPLIT");
