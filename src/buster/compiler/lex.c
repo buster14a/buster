@@ -1562,6 +1562,11 @@ static inline bool wf_newline_escaped(const uint8_t* src, uint64_t floor, uint64
     return newline && p > floor && src[p - 1u] == '\\';
 }
 
+#if BUSTER_WF_ENABLE_TRACE
+// Test hook: with --no-text-memory a text with trigraphs, or one whose splices have to move, isn't made writable, so a mapped one stays read-only.
+static bool wf_test_no_text_memory;
+#endif
+
 // Lets the current file's text be rewritten in place from `at` on. A big file is mapped read-only, a header (wf_pp_load_header_cold) as well as
 // the unit itself, and only the pages written get a copy (MAP_PRIVATE). False if there is no memory for that: the compile has failed then, and the
 // text has to stay as it is.
