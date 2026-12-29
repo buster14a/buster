@@ -370,6 +370,8 @@ struct WfVlUnit
 // index, pointer and element; at every tile target too.
 // assign_operand.c uses assignments, compound assignments, ++ and -- on double, float, _Bool and narrow objects as operands
 // (#5751), with every arithmetic right side and up to three operands waiting to their left; at every tile target too.
+// list_commas.c has commas in the parentheses and subscripts, and between the `?` and `:`, of elements, arguments and declarators (#6717, #6727);
+// at every tile target too.
 // loop_return.c returns from loops without braces that end their function (#6715); at every tile target too.
 // comma_inside.c has commas and colons in the braces and brackets of a _Generic's associations and of arguments; at every tile target too.
 // init_again.c runs initializer lists again with a goto, which read what their objects have from the last time (#6323); at every tile target too.
@@ -633,6 +635,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "line_marker", true },
     { "literal_init", true },
     { "lit_prefix", true },
+    { "list_commas", true },
     { "literals", false },
     { "local_init", true },
     { "local_sizeof", true },
@@ -1929,6 +1932,9 @@ static const WfVlRow wf_vl_contexts[] = {
     { "int a[(!__builtin_constant_p(n) ? 5 : n) + 100];", "not an integer constant expression", false },
     { "int f(int x) { const int a = __builtin_constant_p(x); static int s = a; return s; }", "it reads an object 'a'", false },
     { "__typeof__(int (*)[n]) a;", "a variably modified type at file scope", false },
+    { "int a[2], b[n];", "not a constant in an integer constant expression: 'n'", false },
+    { "int a, (*b)[n];", "not a constant in an integer constant expression: 'n'", false },
+    { "typedef int A[2], B[n];", "not a constant in an integer constant expression: 'n'", false },
     { "int* p = (int[n]){ 1 };", "a compound literal of variable length", false },
     { "int a = __builtin_choose_expr(n, 1, 2);", "the first operand of __builtin_choose_expr is not an integer constant expression", false },
     { "int f(int x) { return __builtin_choose_expr(x, 1, 2); }", "the first operand of __builtin_choose_expr is not an integer constant expression", false },
@@ -3790,6 +3796,40 @@ static void wf_vl_accepted(WfFx* fx)
     wf_vl_compiles(fx, "complex_dormant.c", NULL, "complex.o");
     wf_vl_compiles(fx, "complex_boundary.c", NULL, "complex.o");
     wf_vl_clang(fx, "complex_boundary.c", BUSTER_WF_VL_SOURCE(fx, "extra/complex_boundary.c"), "-std=gnu17", true);
+}
+
+// A NAME.c with a NAME_main.c is a unit, and without its line in wf_vl_units nothing would run it. asm_ident.c is `objcheck`'s.
+static void wf_vl_listed(WfFx* fx)
+{
+    uint32_t units = 0u;
+    DIR* const dir = opendir(BUSTER_WF_VL_SOURCE(fx, "."));
+    for (const struct dirent* entry = dir != NULL ? readdir(dir) : NULL; entry != NULL; entry = readdir(dir))
+    {
+        const size_t length = strlen(entry->d_name);
+        const bool harness = length > 7u && strcmp(entry->d_name + length - 7u, "_main.c") == 0;
+        const int stem = harness ? (int)length - 7 : 0;
+        if (harness && access(BUSTER_WF_VL_SOURCE(fx, "%.*s.c", stem, entry->d_name), R_OK) == 0 && strncmp(entry->d_name, "asm_ident_", 10u) != 0)
+        {
+            bool listed = false;
+            for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_units) && !listed; i += 1u)
+            {
+                listed = strlen(wf_vl_units[i].name) == (size_t)stem && memcmp(wf_vl_units[i].name, entry->d_name, (size_t)stem) == 0;
+            }
+            units += 1u;
+            if (!listed)
+            {
+                wf_fx_fail(fx, "%.*s.c has no line in wf_vl_units, so nothing runs it", stem, entry->d_name);
+            }
+        }
+    }
+    if (dir != NULL)
+    {
+        closedir(dir);
+    }
+    if (units == 0u)
+    {
+        wf_fx_fail(fx, "no unit with a NAME_main.c in the fixtures' directory");
+    }
 }
 
 // By language mode: explicit `int` prototype and K&R definitions are valid controls of the implicit ones (#5584). GNU old-style
@@ -6266,6 +6306,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_long_double_header,
     wf_vl_hashes,
     wf_vl_accepted,
+    wf_vl_listed,
     wf_vl_harnesses,
     wf_vl_raw_bytes,
     wf_vl_relocations,
