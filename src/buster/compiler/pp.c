@@ -21973,7 +21973,8 @@ static __attribute__((noinline)) void wf_pp_plan_paste(WfPpPlan* p, uint32_t fir
                 uint32_t rd = 0u;
                 p->ok = wf_pp_paste_pair_fast(eng, with, p->len[left], p->data[left], kind, p->len[from], p->data[from], &rk, &rl, &rd) &&
                         rk != WF_TOK_OTHER && rk != WF_TOK_PP_EMPTY && rk != WF_TOK_PP_NUMBER && rk != WF_TOK_PP_PLACEMARKER;
-                p->kind[left] = rk;
+                // A macro's name is a name like others while the chain goes on. In a plan the other kind is __LINE__ and its like.
+                p->kind[left] = rk == WF_TOK_MACRO_IDENT ? wf_pp_base_kind_for_eng(eng, rd) : rk;
                 p->len[left] = rl;
                 p->data[left] = rd;
                 made = true;
