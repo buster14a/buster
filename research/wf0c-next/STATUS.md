@@ -179,6 +179,14 @@ A process that only exits takes 18.3 us, about 100,000 cycles.
   and 0.3 to 2.1% slower on the 9700X in every row (`h21`). The jump waits for a chain of a permute, a test, mask moves, two counts and a product. Predicting better doesn't pay if each remaining miss is found 20 cycles later.
 - **The skip's look back for comments without branches** (`sk1`, `sk2`: 64 or 128 bytes in front of a `#` at once): 2.2% fewer mispredictions in Lua files, 2.1% more instructions. Modelled -0.5% on Lua files, 0 on shell.c, +0.9% on musl files, whose
   skipped text has hardly any comments. **Its levels counted without branches** (`sk3`): -0.15%, +0.15%, -0.16%.
+- **Each function at the start of a cache line** (`315faf01`, `h31`): 6 to 10% fewer L1I misses in the model, expected 1.2 to 2.2% in every row, 0.998 on average on the 9700X. So an L1I miss of the model is worth 3 to 4 cycles, not 10.5.
+- **Functions compiled for size by their profile** (88 or 150 with more L1I misses than instructions, by `-forceattrs-csv-path`): `minsize` +0.4 to 0.7%, `optsize` level. Other inline thresholds, `-O2`, no tail duplication, aligned loops: level or worse;
+  `-fno-unroll-loops` -0.16% in the model. `preserve_none` on one function at a time (`ccs.py`): only `wf_eval_expr` gains, 0.05 to 0.15% of the instructions.
+- **One question for the start of an operand** (replayed on branch traces, `replay/operand.cpp`): one jump by the token and the next one saves 7,100 mispredictions of 469,000 on sqlite3, 5,700 on lnk, 11,800 on raddbg; with what stands behind the operand in the
+  class, too, 9,700, 7,600 and 14,400. That is what the token stream says, however early its class is made.
+- **Asking which statement it is behind its expression** (replay): 2,400 fewer on sqlite3, 1,600 more on lnk, since the walk over the expression then doesn't know it. An edited trace has to have the same branches on each path: with a branch
+  that only one kind takes left in, the replay had said 24,000.
+- **`else` as one more target of the statement's jump**: 1,600 fewer mispredictions and 280,000 more instructions on sqlite3. **Half floats asked for only in types that may hold one**: -0.2% instructions, +0.7% mispredictions on the RAD units.
 - **Statements that asserts leave** (bound only): sqlite3.c without its 7,039 `((void)(0));` costs 1.4% fewer mispredictions, 0.8% fewer modelled cycles. Dropping them in the expansion would lose errors in structures and at file scope.
 - **Unused bodies of system headers as text** (bound only, `bodies.py` with `ONLY=^/usr/`): 5,119 bodies with 694 KB are 3.0% of radbin's user cycles, 2.2% of lnk's, before the scan for their ends, which costs about half of that.
 - **`codex/6506-typed-tables` at `637764a6`**: raddbg -4.3% modelled user cycles against its base, of which the table readers are 2.4% and the rest overlaps with the declarations here; radbin -1.3%, lnk -0.6%, sqlite3 -0.35%. Left to its session: 1,700 lines

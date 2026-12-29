@@ -1,0 +1,2 @@
+#include "tage.h"
+int main(int c,char**v){ hinit(); FILE*f=fopen(v[1],"rb"); uint32_t lo=strtoul(v[2],0,16),hi=strtoul(v[3],0,16); static uint32_t b[1<<20]; size_t n; struct R{uint64_t n,t,m;}; std::map<uint32_t,R> M; while((n=fread(b,4,1<<20,f))) for(size_t i=0;i<n;i+=2){ uint32_t pc=b[i]&0x7fffffff; bool x=b[i]>>31? ind(pc,b[i+1]) : cond(b[i],b[i+1]>>31); if(pc>=lo&&pc<hi){ R&r=M[pc]; r.n++; r.t+=b[i]>>31?0:b[i+1]>>31; r.m+=x; } } for(auto&k:M) printf("%x %lu %lu %lu\n",k.first,k.second.n,k.second.t,k.second.m); }

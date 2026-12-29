@@ -1580,22 +1580,14 @@ static void wf_label_data_resolve_cold(WfEngine* eng)
 BUSTER_WF_COLD_END
 static void wf_eh_note_event_cold(WfEngine* eng, uint32_t text_off, uint8_t kind, uint8_t reg, uint8_t src_reg)
 {
-    if (eng->eh_event_count >= eng->eh_event_cap)
+    WfEhEvent* const events = (WfEhEvent*)wf_grow_rare_cold(eng, eng->eh_events, &eng->eh_event_cap, eng->eh_event_count + 1u, 256u, (uint32_t)sizeof(WfEhEvent));
+    if (events == NULL)
     {
-        const uint32_t next_cap = eng->eh_event_cap != 0u ? eng->eh_event_cap * 2u : 256u;
-        WfEhEvent* const grown = (WfEhEvent*)realloc(eng->eh_events, (size_t)next_cap * sizeof(WfEhEvent));
-        if (grown == NULL)
-        {
-            wf_fail_cold(eng, "out of memory for .eh_frame events");
-        }
-        else
-        {
-            eng->eh_events = grown;
-            eng->eh_event_cap = next_cap;
-        }
+        wf_fail_cold(eng, "out of memory for .eh_frame events");
     }
-    if (!eng->failed)
+    else
     {
+        eng->eh_events = events;
         eng->eh_events[eng->eh_event_count] = (WfEhEvent){
             .text_off = text_off,
             .kind = kind,
@@ -1613,26 +1605,14 @@ static void wf_eh_append_events(WfEngine* eng, const WfEhEvent* evs, uint32_t co
 {
     if (count != 0u && !eng->failed)
     {
-        if (BUSTER_UNLIKELY(eng->eh_event_count + count > eng->eh_event_cap))
+        WfEhEvent* const events = (WfEhEvent*)wf_grow_rare_cold(eng, eng->eh_events, &eng->eh_event_cap, eng->eh_event_count + count, 256u, (uint32_t)sizeof(WfEhEvent));
+        if (events == NULL)
         {
-            uint32_t next_cap = eng->eh_event_cap != 0u ? eng->eh_event_cap : 256u;
-            while (next_cap < eng->eh_event_count + count)
-            {
-                next_cap *= 2u;
-            }
-            WfEhEvent* const grown = (WfEhEvent*)realloc(eng->eh_events, (size_t)next_cap * sizeof(WfEhEvent));
-            if (grown == NULL)
-            {
-                wf_fail_cold(eng, "out of memory for .eh_frame events");
-            }
-            else
-            {
-                eng->eh_events = grown;
-                eng->eh_event_cap = next_cap;
-            }
+            wf_fail_cold(eng, "out of memory for .eh_frame events");
         }
-        if (!eng->failed)
+        else
         {
+            eng->eh_events = events;
             memcpy(eng->eh_events + eng->eh_event_count, evs, (size_t)count * sizeof(WfEhEvent));
             eng->eh_event_count += count;
         }
@@ -1643,22 +1623,14 @@ static void wf_eh_append_events(WfEngine* eng, const WfEhEvent* evs, uint32_t co
 BUSTER_WF_COLD_END
 static void wf_eh_note_pending_cold(WfEngine* eng, uint32_t label_id, uint8_t kind, uint8_t reg, uint8_t src_reg)
 {
-    if (eng->eh_pending_count >= eng->eh_pending_cap)
+    WfEhPending* const pending = (WfEhPending*)wf_grow_rare_cold(eng, eng->eh_pending, &eng->eh_pending_cap, eng->eh_pending_count + 1u, 16u, (uint32_t)sizeof(WfEhPending));
+    if (pending == NULL)
     {
-        const uint32_t next_cap = eng->eh_pending_cap != 0u ? eng->eh_pending_cap * 2u : 16u;
-        WfEhPending* const grown = (WfEhPending*)realloc(eng->eh_pending, (size_t)next_cap * sizeof(WfEhPending));
-        if (grown == NULL)
-        {
-            wf_fail_cold(eng, "out of memory for pending .eh_frame events");
-        }
-        else
-        {
-            eng->eh_pending = grown;
-            eng->eh_pending_cap = next_cap;
-        }
+        wf_fail_cold(eng, "out of memory for pending .eh_frame events");
     }
-    if (!eng->failed)
+    else
     {
+        eng->eh_pending = pending;
         eng->eh_pending[eng->eh_pending_count] = (WfEhPending){
             .label_id = label_id,
             .kind = kind,
