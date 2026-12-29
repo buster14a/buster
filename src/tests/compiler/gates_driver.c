@@ -1481,22 +1481,50 @@ static void wf_dr_pedantic(WfFx* fx)
                      "-O2 --opt-strict -std=c17 -pedantic-errors -c fb_valid.c -o fb_vs.o");
     }
 
-    // 5. Preamble reuse with deferred inline warnings and clean system headers.
-    if (wf_dr_need(fx, "ped/pre deferred inline", fx->cc, "ped/pre", "-std=c17 -pedantic --preamble-stats -c p1.c p2.c p3.c"))
+    // 5. Batch header replay with deferred inline warnings, clean system headers, and unmentioned header declarations (#6826).
     {
-        const uint32_t n = wf_dr_count_in_file(fx->log, "ph.h:2: warning: invalid application of 'sizeof' to a void type");
-        if (n != 2u || !wf_file_has(fx->log, "restored=2"))
+        static const WfDrFile unused_files[] = {
+            { "ped/pre/unused_decl.h",
+              "#ifndef PED_UNUSED_DECL_H\n"
+              "#define PED_UNUSED_DECL_H\n"
+              "typedef int ped_unused_arr[sizeof(void)];\n"
+              "enum { PED_UNUSED_E = (int)sizeof(void) };\n"
+              "#endif\n" },
+            { "ped/pre/un_sys.c", "#include <unused_decl.h>\nint un_sys(void) { return 1; }\n" },
+            { "ped/pre/un_usr1.c", "#include \"unused_decl.h\"\nint un_usr1(void) { return 2; }\n" },
+            { "ped/pre/un_usr2.c", "#include \"unused_decl.h\"\nint un_usr2(void) { return 3; }\n" },
+        };
+        wf_dr_write_files(fx, unused_files, BUSTER_WF_FX_COUNT(unused_files));
+        for (uint32_t di = 0u; di < ndrv; di += 1u)
         {
-            wf_fx_fail(fx, "ped/pre: expected 2 warnings and restored=2, got %u", n);
-            wf_fx_print_file(fx->log);
-        }
-    }
-    if (wf_dr_need(fx, "ped/presys -isystem preamble", fx->cc, "ped/presys", "-std=c17 -pedantic -isystem sys --preamble-stats -c s1.c s2.c s3.c"))
-    {
-        if (wf_dr_count_in_file(fx->log, rule_msg) != 0u || !wf_file_has(fx->log, "restored=2"))
-        {
-            wf_fx_fail(fx, "ped/presys: expected 0 warnings and restored=2");
-            wf_fx_print_file(fx->log);
+            if (wf_dr_need(fx, "ped/pre deferred inline", drivers[di], "ped/pre", "%s -std=c17 -pedantic -c p1.c p2.c p3.c", extra_flags[di]))
+            {
+                const uint32_t n = wf_dr_count_in_file(fx->log, "ph.h:2: warning: invalid application of 'sizeof' to a void type");
+                if (n != 2u)
+                {
+                    wf_fx_fail(fx, "%s ped/pre: expected 2 warnings, got %u", wf_dr_name(drivers[di]), n);
+                    wf_fx_print_file(fx->log);
+                }
+            }
+            if (wf_dr_need(fx, "ped/presys -isystem replay", drivers[di], "ped/presys", "%s -std=c17 -pedantic -isystem sys -c s1.c s2.c s3.c",
+                           extra_flags[di]))
+            {
+                if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+                {
+                    wf_fx_fail(fx, "%s ped/presys: expected 0 warnings", wf_dr_name(drivers[di]));
+                    wf_fx_print_file(fx->log);
+                }
+            }
+            if (wf_dr_need(fx, "ped/pre unused decls across replay", drivers[di], "ped/pre",
+                           "%s -std=c17 -pedantic -isystem . -c un_sys.c un_usr1.c un_usr2.c un_sys.c", extra_flags[di]))
+            {
+                const uint32_t n = wf_dr_count_in_file(fx->log, rule_msg);
+                if (n != 4u)
+                {
+                    wf_fx_fail(fx, "%s ped/pre unused decls: expected 4 warnings, got %u", wf_dr_name(drivers[di]), n);
+                    wf_fx_print_file(fx->log);
+                }
+            }
         }
     }
 
