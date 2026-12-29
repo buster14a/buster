@@ -6580,41 +6580,6 @@ static inline void wf_copy_small_16(uint8_t* restrict dst, const uint8_t* restri
     }
 }
 
-// Inline fixed-width byte copy for 9..128 B non-overlapping spans (exact [0, len) bounds, zero memmove calls).
-static inline void wf_copy_small_9_128(uint8_t* restrict dst, const uint8_t* restrict src, uint32_t len)
-{
-    if (len >= 64u)
-    {
-        const __m512i lo = _mm512_loadu_si512((const void*)src);
-        const __m512i hi = _mm512_loadu_si512((const void*)(src + len - 64u));
-        _mm512_storeu_si512((void*)dst, lo);
-        _mm512_storeu_si512((void*)(dst + len - 64u), hi);
-    }
-    else if (len >= 32u)
-    {
-        const __m256i lo = _mm256_loadu_si256((const __m256i*)src);
-        const __m256i hi = _mm256_loadu_si256((const __m256i*)(src + len - 32u));
-        _mm256_storeu_si256((__m256i*)dst, lo);
-        _mm256_storeu_si256((__m256i*)(dst + len - 32u), hi);
-    }
-    else if (len >= 16u)
-    {
-        const __m128i lo = _mm_loadu_si128((const __m128i*)src);
-        const __m128i hi = _mm_loadu_si128((const __m128i*)(src + len - 16u));
-        _mm_storeu_si128((__m128i*)dst, lo);
-        _mm_storeu_si128((__m128i*)(dst + len - 16u), hi);
-    }
-    else
-    {
-        uint64_t lo;
-        uint64_t hi;
-        memcpy(&lo, src, 8u);
-        memcpy(&hi, src + len - 8u, 8u);
-        memcpy(dst, &lo, 8u);
-        memcpy(dst + len - 8u, &hi, 8u);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // M0 Instrumentation: Per-Stage Non-Multiplexed Perf, Census, and .wfr Recorder
 // ---------------------------------------------------------------------------
