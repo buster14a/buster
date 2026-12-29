@@ -1543,7 +1543,7 @@ static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
 {
     static EqRun run;
     EqUnit u = { .name = "pairs" };
-    char why[2][160];
+    EqUnitState s = { 0 };
     char ours[PATH_MAX];
     char object[PATH_MAX];
     eq_unit_path(opt, 0u, "c", u.source);
@@ -1557,10 +1557,10 @@ static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
               eq_run_tool(argv, NULL, NULL);
     if (ok)
     {
-        (void)eq_compile(&alone, 0u, &u, why);
+        eq_compile(&alone, 0u, &u, &s);
         eq_list_units(opt, 0u, 1u);
     }
-    const char* const wrong = !ok ? "the pairs don't compile" : why[0][0] != '\0' ? why[0] : eq_load_unit(opt, l, 0u, 0u);
+    const char* const wrong = !ok ? "the pairs don't compile" : s.why[0][0] != '\0' ? s.why[0] : eq_load_unit(opt, l, 0u, 0u);
     if (wrong != NULL)
     {
         printf("wf_equiv: %s\n", wrong);
@@ -2047,8 +2047,8 @@ static bool eq_test_processor(const EqOptions* opt, const EqLoaded* pairs, const
     eq_cpu_test_object(&t, &pairs->ours);
     for (uint32_t u = 0u; u < unit_count; u += 1u)
     {
-        char why[2][160];
-        (void)eq_compile(opt, u + 1u, &units[u], why);
+        EqUnitState s = { 0 };
+        eq_compile(opt, u + 1u, &units[u], &s);
         eq_list_units(opt, u + 1u, 1u);
         for (uint32_t k = 0u; k < 3u; k += 1u)
         {
@@ -2164,7 +2164,79 @@ static bool eq_is_fine(const EqOptions* opt, const EqUnit* units, const EqResult
     return pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
-// Whether each fault fails the run: one in the results, or a file of a unit that can't be read.
+// Another build's compiler that is a script, behind a line that names clang as $CC, or null for none, and this build's, or null for clang itself. The object
+// is the last argument. EXPECTED is whether the run may pass with the list.
+typedef struct EqOtherCase EqOtherCase;
+struct EqOtherCase
+{
+    const char* what;
+    const char* ours;
+    const char* other;
+    const char* list;
+    bool expected;
+};
+
+#define BUSTER_EQ_OTHER_MAKES "\"$CC\" \"$@\" || exit 1\nfor o; do :; done\n"
+#define BUSTER_EQ_OTHER_REFUSES "echo 'x.c:1: error: a planted refusal' >&2\nexit 1\n"
+#define BUSTER_EQ_OTHER_FAILS "echo 'out of memory' >&2\nexit 1\n" // which is no refusal
+#define BUSTER_EQ_OTHER_CRASHES "echo 'x.c:1: error: a planted refusal' >&2\nkill -SEGV $$\n"
+#define BUSTER_EQ_OTHER_LISTED "g/u\tcc\t-\trefused\tplanted\n"
+static const EqOtherCase eq_other_cases[] = {
+    { "with the same object", NULL, BUSTER_EQ_OTHER_MAKES, "# none\n", true },
+    { "with a changed byte", NULL, BUSTER_EQ_OTHER_MAKES "printf x | dd of=\"$o\" bs=1 seek=8 conv=notrunc 2>/dev/null\n", "# none\n", false },
+    { "with a byte more", NULL, BUSTER_EQ_OTHER_MAKES "printf x >> \"$o\"\n", "# none\n", false },
+    { "with a byte less", NULL, BUSTER_EQ_OTHER_MAKES "truncate -s -1 \"$o\"\n", "# none\n", false },
+    { "that refuses the unit", NULL, BUSTER_EQ_OTHER_REFUSES, "# none\n", false },
+    { "that leaves no object", NULL, "exit 0\n", "# none\n", false },
+    { "that crashes", NULL, BUSTER_EQ_OTHER_CRASHES, "# none\n", false },
+    { "that takes what this one refuses", BUSTER_EQ_OTHER_REFUSES, BUSTER_EQ_OTHER_MAKES, BUSTER_EQ_OTHER_LISTED, false },
+    { "that refuses it, too, as is known", BUSTER_EQ_OTHER_REFUSES, BUSTER_EQ_OTHER_REFUSES, BUSTER_EQ_OTHER_LISTED, true },
+    { "that refuses it, too, which isn't known", BUSTER_EQ_OTHER_REFUSES, BUSTER_EQ_OTHER_REFUSES, "# none\n", false },
+    { "that refuses it with another message", BUSTER_EQ_OTHER_REFUSES, "echo 'x.c:1: error: another' >&2\nexit 1\n", BUSTER_EQ_OTHER_LISTED, false },
+    { "that crashes as this one does", BUSTER_EQ_OTHER_CRASHES, BUSTER_EQ_OTHER_CRASHES, BUSTER_EQ_OTHER_LISTED, false },
+    { "that fails without an error", NULL, BUSTER_EQ_OTHER_FAILS, "# none\n", false },
+    { "that fails without an error, as this one does", BUSTER_EQ_OTHER_FAILS, BUSTER_EQ_OTHER_FAILS, BUSTER_EQ_OTHER_LISTED, false },
+    { "that isn't there, while this one fails without an error", BUSTER_EQ_OTHER_FAILS, NULL, BUSTER_EQ_OTHER_LISTED, false },
+    { "that isn't there, while this one crashes", BUSTER_EQ_OTHER_CRASHES, NULL, BUSTER_EQ_OTHER_LISTED, false },
+    { "that isn't there, while this one refuses it, as is known", BUSTER_EQ_OTHER_REFUSES, NULL, BUSTER_EQ_OTHER_LISTED, true },
+    { "that leaves no object, as this one", "exit 0\n", "exit 0\n", BUSTER_EQ_OTHER_LISTED, false },
+};
+
+static bool eq_write_script(const char* path, const char* clang, const char* body)
+{
+    char text[2048];
+    snprintf(text, sizeof(text), "#!/bin/sh\nCC='%s'\n%s", clang, body);
+    return eq_write_file(path, text) && chmod(path, 0700) == 0;
+}
+
+// Whether a run with another build's compiler passes where it may, and only there. Counts the faults and those that fail the run.
+static bool eq_test_others(const EqOptions* opt, const EqUnit* unit, uint32_t* planted, uint32_t* caught)
+{
+    char list[PATH_MAX];
+    char script[2][PATH_MAX];
+    bool ok = true;
+    snprintf(list, sizeof(list), "%s/known", opt->dir);
+    snprintf(script[0], sizeof(script[0]), "%s/ours", opt->dir);
+    snprintf(script[1], sizeof(script[1]), "%s/other", opt->dir);
+    for (uint32_t i = 0u; i < sizeof(eq_other_cases) / sizeof(eq_other_cases[0]); i += 1u)
+    {
+        const EqOtherCase* const c = &eq_other_cases[i];
+        EqOptions o = { .clang = opt->clang, .ours = { c->ours != NULL ? script[0] : opt->clang, NULL }, .others = { c->other != NULL ? script[1] : NULL, NULL }, .objdump = opt->objdump, .jobs = 1u, .known = list };
+        snprintf(o.dir, sizeof(o.dir), "%s", opt->dir);
+        const bool written = eq_write_file(list, c->list) && (c->ours == NULL || eq_write_script(script[0], opt->clang, c->ours)) && (c->other == NULL || eq_write_script(script[1], opt->clang, c->other));
+        const bool right = written && eq_is_fine(&o, unit, NULL, 0u) == c->expected;
+        ok = ok && right;
+        *planted += c->expected ? 0u : 1u;
+        *caught += right && !c->expected ? 1u : 0u;
+        if (!right)
+        {
+            printf("wf_equiv: a run %s with another build %s\n", c->expected ? "fails" : "passes", c->what);
+        }
+    }
+    return ok;
+}
+
+// Whether each fault fails the run: one in the results, a file of a unit that can't be read, or another build's compiler that does something else.
 static bool eq_test_reports(const EqOptions* opt)
 {
     static const char* const names[5] = { "a_1", "a_2", "b", "c", "d" };
@@ -2213,6 +2285,7 @@ static bool eq_test_reports(const EqOptions* opt)
             printf("wf_equiv: a run %s%s\n", spoils[i] != NULL ? "passes without the file " : "fails with all its files", spoils[i] != NULL ? spoils[i] : "");
         }
     }
+    ok = eq_test_others(opt, &unit, &planted, &caught) && ok;
     printf("  reports    %u of %u planted faults fail the run\n", caught, planted);
     return ok;
 }

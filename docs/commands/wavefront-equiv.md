@@ -98,8 +98,8 @@ clang -std=c17 -O2 -march=x86-64-v3 -maes -Isrc -fno-strict-aliasing -Wall -Wext
 
 `wf_gates --only equiv` compares both compilers with clang on the `objcheck` gate's [corpora](wavefront-checks.md#the-corpora) and
 fixtures, but for two of the RAD Debugger's programs.
-Of 20,000 functions, 79% are proved for `buster-cc` and 7% more to 3 turns; 11% are undecided. It takes 29 s on the 9700X and
-127 s in a 4-CPU container, and runs in the merge queue and in full runs, on the item `m1`. What it may find is in
+Of 20,000 functions, 79% are proved for `buster-cc` and 7% more to 3 turns; 11% are undecided. It takes
+117 s in a 4-CPU container, with both versions' drivers, and runs in the merge queue and in full runs, on the item `m1`. What it may find is in
 `src/samples/compiler/equiv/known.tsv`: each difference and `order` with its reason, the units that clang refuses, and how
 many functions of each group must be proved for every input (`at least`) and to 3 turns (`at least to 3 turns`), where one
 that our object leaves out counts as proved. Anything else fails: a line that no longer happens, too, and an object or a
@@ -112,7 +112,7 @@ clang's that can't be read (`unreadable`). When it fails:
   shows why (RAD's paths start in its `build/`):
 
   ```sh
-  grep -P '^lua/lcode\t' TMP/equiv.1.tsv > one.tsv
+  grep -P '^lua/lcode\t' TMP/equiv.tsv > one.tsv
   TMP/wf_equiv --cc TMP/buster-cc --list one.tsv --function stringK
   ```
 
@@ -124,6 +124,10 @@ clang's that can't be read (`unreadable`). When it fails:
   with the one before the change. Lower the number only with a reason in the pull request.
 
 A budget of steps, not of time, ends a function (`--steps`), so every machine gives the same verdicts.
+
+**Both host versions** are judged at once with `--other-arch v3`, as on `m1` ([#6507](https://github.com/buster14a/buster/issues/6507)). The gate then also builds the AVX2 version's
+`buster-cc` and `buster-opt`, and `wf_equiv` runs them (`--other-cc`, `--other-opt`) on each text that it compiles. Each has to write the object that is judged, byte for byte, or
+refuse the unit with the same message. A refusal is an exit status of 1 and an error; anything else is `failed`, which no line of `known.tsv` can expect. A line `UNIT, compiler, -, other build` says what differs: compile the unit with both, and look at the first function whose code isn't the same.
 
 ## The self-test
 
