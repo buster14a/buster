@@ -352,23 +352,23 @@ static int wf_cc_main(int argc, char** argv)
     for (int i = 1; i < argc; i += 1)
     {
         const char* const a = argv[i];
-        if (strcmp(a, "--tile-target") == 0 && i + 1 < argc)
+        if (wf_cli_is(a, "--tile-target") && i + 1 < argc)
         {
             run.tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
         }
-        else if (strcmp(a, "--wf-pipe") == 0)
+        else if (wf_cli_is(a, "--wf-pipe"))
         {
             run.pipe_mode = true;
         }
-        else if (strcmp(a, "--no-demand") == 0)
+        else if (wf_cli_is(a, "--no-demand"))
         {
             run.demand = false;
         }
-        else if (strcmp(a, "--demand-stats") == 0)
+        else if (wf_cli_is(a, "--demand-stats"))
         {
             run.demand_stats = true;
         }
-        else if ((strcmp(a, "--lanes") == 0 || strcmp(a, "--lane-cpus") == 0) && i + 1 < argc)
+        else if ((wf_cli_is(a, "--lanes") || wf_cli_is(a, "--lane-cpus")) && i + 1 < argc)
         {
             i += 1;
         }

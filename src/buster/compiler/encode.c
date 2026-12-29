@@ -2538,7 +2538,6 @@ static inline uint64_t wf_sec_align(uint32_t asked)
 #define BUSTER_WF_EH_CIE_SIZE 24u
 #define BUSTER_WF_EH_FDE_SLACK 64u
 
-static const char wf_eh_shstrtab_tail[] __attribute__((section(".rodata.wf_eh"))) = ".eh_frame\0.rela.eh_frame\0";
 static const char wf_eh_bad_prologue[] __attribute__((section(".rodata.wf_eh"))) =
     "function prologue does not match .eh_frame CFI";
 static const char wf_eh_bad_count[] __attribute__((section(".rodata.wf_eh"))) = ".eh_frame record count changed";
@@ -3314,8 +3313,7 @@ static bool wf_eh_frame_write(WfEngine* eng, uint8_t* dst, Elf64_Rela* relas, ui
     return ok;
 }
 
-// Layout state for the optional unwind sections. Kept on the stack through the symbol-table scatter so the
-// existing writer's register allocation is unchanged by these extra sections.
+// Where the optional unwind sections stand.
 typedef struct WfEhLayout WfEhLayout;
 struct WfEhLayout
 {
@@ -4906,6 +4904,95 @@ struct WfElfScratch
     WfExtraLayout extra;
 };
 
+// The names of the sections. An object without the last ones has a shorter table: it ends where the first of those starts.
+#define BUSTER_WF_ELF_NAMES "\0.text\0.rodata\0.data\0.bss\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.comment\0.note.GNU-stack\0.rela.data\0.tdata\0.tbss\0.eh_frame\0.rela.eh_frame"
+#define BUSTER_WF_ELF_NAMES_PLAIN 88u // without .rela.data and all behind it
+#define BUSTER_WF_ELF_NAMES_DREL 99u  // without .tdata and all behind it
+#define BUSTER_WF_ELF_NAMES_TLS 112u  // without .eh_frame and .rela.eh_frame
+#define BUSTER_WF_ELF_NAMES_ALL 137u
+_Static_assert(sizeof(BUSTER_WF_ELF_NAMES) == BUSTER_WF_ELF_NAMES_ALL, "with the zero at the end");
+
+// The first BUSTER_WF_SH_COUNT sections are in every object; these follow them where an object has them.
+enum WfElfSection
+{
+    WF_ELF_DREL = BUSTER_WF_SH_COUNT,
+    WF_ELF_TDATA,
+    WF_ELF_TBSS,
+    WF_ELF_EH_FRAME,
+    WF_ELF_EH_RELA,
+    WF_ELF_TREL,
+    WF_ELF_SECTIONS,
+};
+
+// The words of a section's header, a byte each: what is the same in all objects. Its place and size are not, nor the
+// alignment that objects ask for.
+#define BUSTER_WF_ELF_SECTION(name, type, flags, link, info, align, entry) { (name), (type), (flags), 0, 0, 0, 0, 0, 0, 0, (link), (info), (align), 0, (entry), 0 }
+#define BUSTER_WF_ELF_RELA(name, of) BUSTER_WF_ELF_SECTION((name), SHT_RELA, SHF_INFO_LINK, BUSTER_WF_SH_SYMTAB, (of), 8, sizeof(Elf64_Rela))
+
+// The parts of an object that are the same in all of them. wf_build_elf widens them into the object and then stores the
+// few fields that differ: a small unit runs that code once and so pays it by the cache line, as it does these tables.
+typedef struct WfElfParts WfElfParts;
+struct WfElfParts
+{
+    Elf64_Ehdr header;
+    uint8_t sections[WF_ELF_SECTIONS][16];
+    char comment[32];
+    uint8_t first_syms[2][32]; // the null symbol and the four sections', a byte for each half word, and the unit's first one's place
+    char names[192];
+};
+
+static const WfElfParts wf_elf_parts __attribute__((aligned(64))) = {
+    .header = {
+        .e_ident = { ELFMAG0, ELFMAG1, ELFMAG2, ELFMAG3, ELFCLASS64, ELFDATA2LSB, EV_CURRENT, ELFOSABI_NONE },
+        .e_type = ET_REL,
+        .e_machine = EM_X86_64,
+        .e_version = EV_CURRENT,
+        .e_ehsize = sizeof(Elf64_Ehdr),
+        .e_shentsize = sizeof(Elf64_Shdr),
+        .e_shstrndx = BUSTER_WF_SH_SHSTRTAB,
+    },
+    .sections = {
+        [BUSTER_WF_SH_TEXT] = BUSTER_WF_ELF_SECTION(1, SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 0, 0, 0, 0),
+        [BUSTER_WF_SH_RODATA] = BUSTER_WF_ELF_SECTION(7, SHT_PROGBITS, SHF_ALLOC, 0, 0, 0, 0),
+        [BUSTER_WF_SH_DATA] = BUSTER_WF_ELF_SECTION(15, SHT_PROGBITS, SHF_WRITE | SHF_ALLOC, 0, 0, 0, 0),
+        [BUSTER_WF_SH_BSS] = BUSTER_WF_ELF_SECTION(21, SHT_NOBITS, SHF_WRITE | SHF_ALLOC, 0, 0, 0, 0),
+        [BUSTER_WF_SH_RELA] = BUSTER_WF_ELF_RELA(26, BUSTER_WF_SH_TEXT),
+        [BUSTER_WF_SH_SYMTAB] = BUSTER_WF_ELF_SECTION(37, SHT_SYMTAB, 0, BUSTER_WF_SH_STRTAB, 0, 8, sizeof(Elf64_Sym)),
+        [BUSTER_WF_SH_STRTAB] = BUSTER_WF_ELF_SECTION(45, SHT_STRTAB, 0, 0, 0, 1, 0),
+        [BUSTER_WF_SH_SHSTRTAB] = BUSTER_WF_ELF_SECTION(53, SHT_STRTAB, 0, 0, 0, 1, 0),
+        [BUSTER_WF_SH_COMMENT] = BUSTER_WF_ELF_SECTION(63, SHT_PROGBITS, SHF_MERGE | SHF_STRINGS, 0, 0, 1, 1),
+        [BUSTER_WF_SH_GNUSTACK] = BUSTER_WF_ELF_SECTION(72, SHT_PROGBITS, 0, 0, 0, 1, 0),
+        [WF_ELF_DREL] = BUSTER_WF_ELF_RELA(BUSTER_WF_ELF_NAMES_PLAIN, BUSTER_WF_SH_DATA),
+        [WF_ELF_TDATA] = BUSTER_WF_ELF_SECTION(BUSTER_WF_ELF_NAMES_DREL, SHT_PROGBITS, 0, 0, 0, 0, 0),
+        [WF_ELF_TBSS] = BUSTER_WF_ELF_SECTION(106, SHT_NOBITS, 0, 0, 0, 0, 0),
+        [WF_ELF_EH_FRAME] = BUSTER_WF_ELF_SECTION(BUSTER_WF_ELF_NAMES_TLS, 0, SHF_ALLOC, 0, 0, 8, 0),
+        [WF_ELF_EH_RELA] = BUSTER_WF_ELF_RELA(122, 0),
+        [WF_ELF_TREL] = BUSTER_WF_ELF_RELA(0, 0),
+    },
+    .comment = "buster wavefront",
+    .first_syms = {
+        { [14] = ELF64_ST_INFO(STB_LOCAL, STT_SECTION), [15] = BUSTER_WF_SH_TEXT, [26] = ELF64_ST_INFO(STB_LOCAL, STT_SECTION), [27] = BUSTER_WF_SH_RODATA },
+        { [6] = ELF64_ST_INFO(STB_LOCAL, STT_SECTION), [7] = BUSTER_WF_SH_DATA, [18] = ELF64_ST_INFO(STB_LOCAL, STT_SECTION), [19] = BUSTER_WF_SH_BSS },
+    },
+    .names = BUSTER_WF_ELF_NAMES,
+};
+
+// Writes a section's header, and returns it for the fields that only some sections have.
+static inline Elf64_Shdr* wf_elf_section(Elf64_Shdr* at, uint32_t kind, uint32_t offset, uint32_t size)
+{
+    _Static_assert(sizeof(Elf64_Shdr) == 64u && sizeof(Elf64_Ehdr) == 64u, "a header is a vector");
+    _mm512_storeu_si512((void*)at, _mm512_cvtepu8_epi32(_mm_load_si128((const __m128i*)(const void*)wf_elf_parts.sections[kind])));
+    at->sh_offset = offset;
+    at->sh_size = size;
+    return at;
+}
+
+// Zeros between two sections, at most 15 bytes. What stands behind them may be written already.
+static inline void wf_elf_zeros(uint8_t* out, uint32_t from, uint32_t to)
+{
+    _mm_mask_storeu_epi8(out + from, (__mmask16)_bzhi_u32(0xffffu, to - from), _mm_setzero_si128());
+}
+
 // Out of line, as it was before wf_apply_pragma_weak_cold's test made it small enough to inline into its callers.
 static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
 {
@@ -4928,10 +5015,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ELF_WRITE);
         eng->stats.total_text_bytes = eng->text_used;
 
-        static const char shstrtab[] =
-            "\0.text\0.rodata\0.data\0.bss\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.comment\0.note.GNU-stack\0.rela.data\0.tdata\0.tbss\0";
         static const char tdata_rela_name[] = ".rela.tdata";
-        static const char comment[] = "buster wavefront";
 
         // Materialize ELF symbol aliases (`__attribute__((weak, alias("target")))`) against final target symbol values/sizes.
         // An object with an STT_GNU_IFUNC symbol says ELFOSABI_GNU, as LLVM's does (#5572).
@@ -5029,7 +5113,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         {
             wf_eh_mark_aliases(eng);
         }
-        volatile WfEhLayout eh_layout;
+        WfEhLayout eh_layout;
         eh_layout.frame_off = 0u;
         eh_layout.frame_size = 0u;
         eh_layout.fdes = 0u;
@@ -5091,12 +5175,12 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         const uint32_t symtab_off = (extra_off + extra_size + 7u) & ~7u;
         const uint32_t symtab_size = total_syms * (uint32_t)sizeof(Elf64_Sym);
         const uint32_t strtab_off = symtab_off + symtab_size;
-        const uint32_t shstrtab_base_size = (eh_layout.fdes != 0u)
-            ? ((uint32_t)sizeof(shstrtab) - 1u + (uint32_t)sizeof(wf_eh_shstrtab_tail) - 1u)
-            : ((has_tdata || has_tbss) ? ((uint32_t)sizeof(shstrtab) - 1u) : (has_drel ? 99u : 88u));
+        const uint32_t names_data = has_drel ? BUSTER_WF_ELF_NAMES_DREL : BUSTER_WF_ELF_NAMES_PLAIN;
+        const uint32_t names_tls = has_tdata || has_tbss ? BUSTER_WF_ELF_NAMES_TLS : names_data;
+        const uint32_t shstrtab_base_size = eh_layout.fdes != 0u ? BUSTER_WF_ELF_NAMES_ALL : names_tls;
         const uint32_t shstrtab_std_size = shstrtab_base_size + (has_trel ? (uint32_t)sizeof(tdata_rela_name) : 0u);
         const uint32_t shstrtab_size = shstrtab_std_size + (xl != NULL ? xl->names_size : 0u);
-        const uint32_t comment_size = (uint32_t)sizeof(comment);
+        const uint32_t comment_size = 17u;
         const uint32_t tail_reserve = shstrtab_size + comment_size + 8u + sh_count * (uint32_t)sizeof(Elf64_Shdr);
 
         if (wf_elf_is_small(eng))
@@ -5118,23 +5202,11 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         if (ok)
         {
             uint8_t* const out = eng->elf_out;
-            memset(out, 0, 64u);
+            const __m512i zeros = _mm512_setzero_si512();
+            _mm512_storeu_si512((void*)out, _mm512_load_si512((const void*)&wf_elf_parts.header));
             Elf64_Ehdr* const eh = (Elf64_Ehdr*)out;
-            eh->e_ident[EI_MAG0] = ELFMAG0;
-            eh->e_ident[EI_MAG1] = ELFMAG1;
-            eh->e_ident[EI_MAG2] = ELFMAG2;
-            eh->e_ident[EI_MAG3] = ELFMAG3;
-            eh->e_ident[EI_CLASS] = ELFCLASS64;
-            eh->e_ident[EI_DATA] = ELFDATA2LSB;
-            eh->e_ident[EI_VERSION] = EV_CURRENT;
             eh->e_ident[EI_OSABI] = osabi;
-            eh->e_type = ET_REL;
-            eh->e_machine = EM_X86_64;
-            eh->e_version = EV_CURRENT;
-            eh->e_ehsize = sizeof(Elf64_Ehdr);
-            eh->e_shentsize = sizeof(Elf64_Shdr);
             eh->e_shnum = (uint16_t)sh_count;
-            eh->e_shstrndx = BUSTER_WF_SH_SHSTRTAB;
 
             if (BUSTER_UNLIKELY(xl != NULL))
             {
@@ -5144,44 +5216,31 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             {
                 memcpy(out + text_off, eng->text, eng->text_used);
             }
-            if (rodata_off > text_off + eng->text_used)
-            {
-                memset(out + text_off + eng->text_used, 0, rodata_off - (text_off + eng->text_used));
-            }
+            wf_elf_zeros(out, text_off + eng->text_used, rodata_off);
             if (eng->rodata_used != 0u && !direct_rodata)
             {
                 memcpy(out + rodata_off, eng->rodata, eng->rodata_used);
             }
-            if (data_off > rodata_off + eng->rodata_used)
-            {
-                memset(out + rodata_off + eng->rodata_used, 0, data_off - (rodata_off + eng->rodata_used));
-            }
+            wf_elf_zeros(out, rodata_off + eng->rodata_used, data_off);
             eng->elf_data_off = (!mapped && eng->elf_direct_data && eng->data_used >= BUSTER_WF_DIRECT_SECTION_MIN) ? data_off : 0u;
             if (eng->elf_data_off == 0u && eng->data_used != 0u)
             {
                 memcpy(out + data_off, eng->data_sec, eng->data_used);
             }
-            if (tdata_off > data_off + eng->data_used)
-            {
-                memset(out + data_off + eng->data_used, 0, tdata_off - (data_off + eng->data_used));
-            }
+            wf_elf_zeros(out, data_off + eng->data_used, tdata_off);
             if (eng->tdata_used != 0u && !direct_tdata)
             {
                 memcpy(out + tdata_off, eng->tdata, eng->tdata_used);
             }
-            if (rela_off > tdata_off + eng->tdata_used)
-            {
-                memset(out + tdata_off + eng->tdata_used, 0, rela_off - (tdata_off + eng->tdata_used));
-            }
+            wf_elf_zeros(out, tdata_off + eng->tdata_used, rela_off);
             if (eh_layout.fdes != 0u)
             {
                 ok = wf_eh_frame_write(eng, out + eh_layout.frame_off, (Elf64_Rela*)(out + eh_layout.rela_off),
                                        eh_layout.frame_size, eh_layout.fdes);
-                if (eh_layout.rela_off > eh_layout.frame_off + eh_layout.frame_size)
-                {
-                    memset(out + eh_layout.frame_off + eh_layout.frame_size, 0,
-                           eh_layout.rela_off - (eh_layout.frame_off + eh_layout.frame_size));
-                }
+                // Zeros up to the relocations, which are there already: BUSTER_WF_EH_FDE_SLACK bytes and at most 7 more.
+                _Static_assert(BUSTER_WF_EH_FDE_SLACK == 64u, "a vector");
+                _mm512_storeu_si512((void*)(out + eh_layout.frame_off + eh_layout.frame_size), zeros);
+                _mm_storel_epi64((__m128i*)(void*)(out + eh_layout.rela_off - 8u), _mm_setzero_si128());
             }
 
             // Single-pass .symtab scatter + compact .strtab emission + remap population (all STB_LOCAL precede STB_GLOBAL!).
@@ -5189,17 +5248,10 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             Elf64_Sym* const esyms = (Elf64_Sym*)(out + symtab_off);
             uint8_t* const strtab_dst = out + strtab_off;
             const uint32_t strtab_max = eng->elf_out_cap - strtab_off - tail_reserve;
+            _mm512_storeu_si512((void*)esyms, _mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i*)(const void*)wf_elf_parts.first_syms[0])));
+            _mm512_storeu_si512((void*)((uint8_t*)esyms + 64u), _mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i*)(const void*)wf_elf_parts.first_syms[1])));
             strtab_dst[0] = 0;
             uint32_t strtab_w = 1u;
-            memset(esyms, 0, 5u * sizeof(Elf64_Sym));
-            esyms[1].st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION);
-            esyms[1].st_shndx = BUSTER_WF_SH_TEXT;
-            esyms[2].st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION);
-            esyms[2].st_shndx = BUSTER_WF_SH_RODATA;
-            esyms[3].st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION);
-            esyms[3].st_shndx = BUSTER_WF_SH_DATA;
-            esyms[4].st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION);
-            esyms[4].st_shndx = BUSTER_WF_SH_BSS;
             remap[0] = 0u;
             uint32_t lpos = 5u;
             uint32_t gpos = local_count;
@@ -5249,9 +5301,10 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                         const uint32_t nl = sl + 1u;
                         if (BUSTER_LIKELY(strtab_w + nl <= strtab_max))
                         {
-                            if (BUSTER_UNLIKELY(strtab_off + strtab_w + nl > map_lim))
+                            // A short name is stored as a vector, the zero behind it included; what stands behind that comes later.
+                            if (BUSTER_UNLIKELY(strtab_off + strtab_w + nl + 64u > map_lim))
                             {
-                                if (!wf_elf_map_ensure_cold(eng, strtab_off + strtab_w + nl, 32768u))
+                                if (!wf_elf_map_ensure_cold(eng, strtab_off + strtab_w + nl + 64u, 32768u))
                                 {
                                     ok = false;
                                     break;
@@ -5259,8 +5312,15 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                                 map_lim = eng->elf_map_pop_end < eng->elf_map_file_size ? eng->elf_map_pop_end : eng->elf_map_file_size;
                             }
                             st_name = strtab_w;
-                            memcpy(strtab_dst + strtab_w, nm, sl);
-                            strtab_dst[strtab_w + sl] = 0;
+                            if (BUSTER_LIKELY(sl < 64u))
+                            {
+                                _mm512_storeu_si512((void*)(strtab_dst + strtab_w), _mm512_maskz_loadu_epi8(_cvtu64_mask64(_bzhi_u64(~UINT64_C(0), sl)), nm));
+                            }
+                            else
+                            {
+                                memcpy(strtab_dst + strtab_w, nm, sl);
+                                strtab_dst[strtab_w + sl] = 0;
+                            }
                             strtab_w += nl;
                         }
                         else
@@ -5308,59 +5368,57 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
                     if (BUSTER_UNLIKELY(has_trel))
                     {
                         wf_write_relas(eng, eng->init_other.relocs, ntrel, (Elf64_Rela*)(out + tdata_rela_off));
-                        memcpy(out + shstrtab_off + shstrtab_base_size, tdata_rela_name, sizeof(tdata_rela_name));
                     }
 
-                    if (eh_layout.fdes != 0u)
+                    // The headers behind the names and the comment cover what these vectors have too much.
+                    for (uint32_t i = 0u; i < sizeof(wf_elf_parts.names); i += 64u)
                     {
-                        const uint32_t shstrtab_base = (uint32_t)sizeof(shstrtab) - 1u;
-                        memcpy(out + shstrtab_off, shstrtab, shstrtab_base);
-                        memcpy(out + shstrtab_off + shstrtab_base, wf_eh_shstrtab_tail,
-                               (size_t)((uint32_t)sizeof(wf_eh_shstrtab_tail) - 1u));
-                    }
-                    else
-                    {
-                        memcpy(out + shstrtab_off, shstrtab, shstrtab_base_size);
-                    }
-                    memcpy(out + comment_off, comment, comment_size);
-                    if (shdr_off > comment_off + comment_size)
-                    {
-                        memset(out + comment_off + comment_size, 0, shdr_off - (comment_off + comment_size));
-                    }
-
-                    Elf64_Shdr* const sh = (Elf64_Shdr*)(out + shdr_off);
-                    memset(sh, 0, sh_count * sizeof(Elf64_Shdr));
-
-                    sh[BUSTER_WF_SH_TEXT] = (Elf64_Shdr){ .sh_name = 1, .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC | SHF_EXECINSTR, .sh_offset = text_off, .sh_size = eng->text_used, .sh_addralign = wf_sec_align(eng->text_align) };
-                    sh[BUSTER_WF_SH_RODATA] = (Elf64_Shdr){ .sh_name = 7, .sh_type = SHT_PROGBITS, .sh_flags = SHF_ALLOC, .sh_offset = rodata_off, .sh_size = eng->rodata_used, .sh_addralign = wf_sec_align(eng->rodata_align) };
-                    sh[BUSTER_WF_SH_DATA] = (Elf64_Shdr){ .sh_name = 15, .sh_type = SHT_PROGBITS, .sh_flags = SHF_WRITE | SHF_ALLOC, .sh_offset = data_off, .sh_size = eng->data_used, .sh_addralign = wf_sec_align(eng->data_align) };
-                    sh[BUSTER_WF_SH_BSS] = (Elf64_Shdr){ .sh_name = 21, .sh_type = SHT_NOBITS, .sh_flags = SHF_WRITE | SHF_ALLOC, .sh_offset = data_off + eng->data_used, .sh_size = eng->bss_used, .sh_addralign = wf_sec_align(eng->bss_align) };
-                    sh[BUSTER_WF_SH_RELA] = (Elf64_Shdr){ .sh_name = 26, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = rela_off, .sh_size = rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = BUSTER_WF_SH_TEXT, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
-                    sh[BUSTER_WF_SH_SYMTAB] = (Elf64_Shdr){ .sh_name = 37, .sh_type = SHT_SYMTAB, .sh_offset = symtab_off, .sh_size = symtab_size, .sh_link = BUSTER_WF_SH_STRTAB, .sh_info = local_count, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Sym) };
-                    sh[BUSTER_WF_SH_STRTAB] = (Elf64_Shdr){ .sh_name = 45, .sh_type = SHT_STRTAB, .sh_offset = strtab_off, .sh_size = strtab_size, .sh_addralign = 1 };
-                    sh[BUSTER_WF_SH_SHSTRTAB] = (Elf64_Shdr){ .sh_name = 53, .sh_type = SHT_STRTAB, .sh_offset = shstrtab_off, .sh_size = shstrtab_size, .sh_addralign = 1 };
-                    sh[BUSTER_WF_SH_COMMENT] = (Elf64_Shdr){ .sh_name = 63, .sh_type = SHT_PROGBITS, .sh_flags = SHF_MERGE | SHF_STRINGS, .sh_offset = comment_off, .sh_size = comment_size, .sh_addralign = 1, .sh_entsize = 1 };
-                    sh[BUSTER_WF_SH_GNUSTACK] = (Elf64_Shdr){ .sh_name = 72, .sh_type = SHT_PROGBITS, .sh_offset = shdr_off, .sh_size = 0, .sh_addralign = 1 };
-                    if (has_drel)
-                    {
-                        sh[sh_drel] = (Elf64_Shdr){ .sh_name = 88, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = data_rela_off, .sh_size = data_rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = BUSTER_WF_SH_DATA, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
-                    }
-                    if (has_tdata)
-                    {
-                        sh[sh_tdata] = (Elf64_Shdr){ .sh_name = 99, .sh_type = SHT_PROGBITS, .sh_flags = SHF_WRITE | SHF_ALLOC | SHF_TLS, .sh_offset = tdata_off, .sh_size = eng->tdata_used, .sh_addralign = wf_sec_align(eng->tdata_align) };
-                    }
-                    if (has_tbss)
-                    {
-                        sh[sh_tbss] = (Elf64_Shdr){ .sh_name = 106, .sh_type = SHT_NOBITS, .sh_flags = SHF_WRITE | SHF_ALLOC | SHF_TLS, .sh_offset = tdata_off + eng->tdata_used, .sh_size = eng->tbss_used, .sh_addralign = wf_sec_align(eng->tbss_align) };
-                    }
-                    if (eh_layout.fdes != 0u)
-                    {
-                        sh[eh_layout.sh_frame] = (Elf64_Shdr){ .sh_name = 112, .sh_type = SHT_X86_64_UNWIND, .sh_flags = SHF_ALLOC, .sh_offset = eh_layout.frame_off, .sh_size = eh_layout.frame_size, .sh_addralign = 8 };
-                        sh[eh_layout.sh_rela] = (Elf64_Shdr){ .sh_name = 122, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = eh_layout.rela_off, .sh_size = eh_layout.rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = eh_layout.sh_frame, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
+                        _mm512_storeu_si512((void*)(out + shstrtab_off + i), _mm512_loadu_si512((const void*)(wf_elf_parts.names + i)));
                     }
                     if (BUSTER_UNLIKELY(has_trel))
                     {
-                        sh[sh_trel] = (Elf64_Shdr){ .sh_name = shstrtab_base_size, .sh_type = SHT_RELA, .sh_flags = SHF_INFO_LINK, .sh_offset = tdata_rela_off, .sh_size = tdata_rela_size, .sh_link = BUSTER_WF_SH_SYMTAB, .sh_info = sh_tdata, .sh_addralign = 8, .sh_entsize = sizeof(Elf64_Rela) };
+                        memcpy(out + shstrtab_off + shstrtab_base_size, tdata_rela_name, sizeof(tdata_rela_name));
+                    }
+                    _mm256_storeu_si256((__m256i*)(void*)(out + comment_off), _mm256_loadu_si256((const __m256i*)(const void*)wf_elf_parts.comment));
+
+                    Elf64_Shdr* const sh = (Elf64_Shdr*)(out + shdr_off);
+                    _mm512_storeu_si512((void*)sh, zeros);
+                    wf_elf_section(sh + BUSTER_WF_SH_TEXT, BUSTER_WF_SH_TEXT, text_off, eng->text_used)->sh_addralign = wf_sec_align(eng->text_align);
+                    wf_elf_section(sh + BUSTER_WF_SH_RODATA, BUSTER_WF_SH_RODATA, rodata_off, eng->rodata_used)->sh_addralign = wf_sec_align(eng->rodata_align);
+                    wf_elf_section(sh + BUSTER_WF_SH_DATA, BUSTER_WF_SH_DATA, data_off, eng->data_used)->sh_addralign = wf_sec_align(eng->data_align);
+                    wf_elf_section(sh + BUSTER_WF_SH_BSS, BUSTER_WF_SH_BSS, data_off + eng->data_used, eng->bss_used)->sh_addralign = wf_sec_align(eng->bss_align);
+                    wf_elf_section(sh + BUSTER_WF_SH_RELA, BUSTER_WF_SH_RELA, rela_off, rela_size);
+                    wf_elf_section(sh + BUSTER_WF_SH_SYMTAB, BUSTER_WF_SH_SYMTAB, symtab_off, symtab_size)->sh_info = local_count;
+                    wf_elf_section(sh + BUSTER_WF_SH_STRTAB, BUSTER_WF_SH_STRTAB, strtab_off, strtab_size);
+                    wf_elf_section(sh + BUSTER_WF_SH_SHSTRTAB, BUSTER_WF_SH_SHSTRTAB, shstrtab_off, shstrtab_size);
+                    wf_elf_section(sh + BUSTER_WF_SH_COMMENT, BUSTER_WF_SH_COMMENT, comment_off, comment_size);
+                    wf_elf_section(sh + BUSTER_WF_SH_GNUSTACK, BUSTER_WF_SH_GNUSTACK, shdr_off, 0u);
+                    if (has_drel)
+                    {
+                        wf_elf_section(sh + sh_drel, WF_ELF_DREL, data_rela_off, data_rela_size);
+                    }
+                    if (has_tdata)
+                    {
+                        Elf64_Shdr* const tdata = wf_elf_section(sh + sh_tdata, WF_ELF_TDATA, tdata_off, eng->tdata_used);
+                        tdata->sh_flags = SHF_WRITE | SHF_ALLOC | SHF_TLS;
+                        tdata->sh_addralign = wf_sec_align(eng->tdata_align);
+                    }
+                    if (has_tbss)
+                    {
+                        Elf64_Shdr* const tbss = wf_elf_section(sh + sh_tbss, WF_ELF_TBSS, tdata_off + eng->tdata_used, eng->tbss_used);
+                        tbss->sh_flags = SHF_WRITE | SHF_ALLOC | SHF_TLS;
+                        tbss->sh_addralign = wf_sec_align(eng->tbss_align);
+                    }
+                    if (eh_layout.fdes != 0u)
+                    {
+                        wf_elf_section(sh + eh_layout.sh_frame, WF_ELF_EH_FRAME, eh_layout.frame_off, eh_layout.frame_size)->sh_type = SHT_X86_64_UNWIND;
+                        wf_elf_section(sh + eh_layout.sh_rela, WF_ELF_EH_RELA, eh_layout.rela_off, eh_layout.rela_size)->sh_info = eh_layout.sh_frame;
+                    }
+                    if (BUSTER_UNLIKELY(has_trel))
+                    {
+                        Elf64_Shdr* const trel = wf_elf_section(sh + sh_trel, WF_ELF_TREL, tdata_rela_off, tdata_rela_size);
+                        trel->sh_name = shstrtab_base_size;
+                        trel->sh_info = sh_tdata;
                     }
                     if (BUSTER_UNLIKELY(xl != NULL))
                     {
