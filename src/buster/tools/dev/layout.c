@@ -5,7 +5,7 @@
 //
 //   wf_layout [--clang DIR] [--inputs DIR] [--output FILE] [--order FILE] [--keep DIR]
 //
-// Run it from the root of the tree. It takes two and a half minutes on four cores, any CPU that runs buster-cc, and only programs of the pinned toolchain:
+// Run it from the root of the tree. It takes about a minute, any CPU that runs buster-cc, and only programs of the pinned toolchain:
 //
 //   1. clang compiles app/cc.c with drivers.flags' own flags to assembly, without the counts that the last run left.
 //   2. Each basic block of the assembly gets a counter. The code that adds one to it changes no flag and no register, so it can stand
@@ -16,17 +16,12 @@
 //   5. The counts are written as a text sample profile: function, line below the function's first, discriminator, count.
 //   6. The functions that ran and the constants that their blocks name are ordered: first what most small processes use, so that a
 //      small compile touches few parts of the file, and then the rest, hottest first.
-//   7. clang compiles with the new counts, and the driver runs again, now with code before each block that writes down its number.
-//      So the tool knows which code runs after which, and moves functions about while a model of the L1I and of the page faults
-//      says that the training inputs take less time.
 //
 // The functions are in the order of their names and the counts have two digits, so that a new file differs from the last one only
 // where the code or its behaviour does.
 #define _GNU_SOURCE
 #include <fcntl.h>
-#include <pthread.h>
 #include <signal.h>
-#include <smmintrin.h>
 #include <sys/personality.h>
 #include <sys/ptrace.h>
 
@@ -39,18 +34,6 @@
 #define BUSTER_LAYOUT_SCALE 1e8 // what a run's counts add up to
 #define BUSTER_LAYOUT_COVERED 0.99 // of all counts are in the functions that the file has
 #define BUSTER_LAYOUT_ARGUMENTS 4096u
-#define BUSTER_LAYOUT_TRACE "buster_layout_trace"
-#define BUSTER_LAYOUT_TRACED (64u << 20) // blocks of a run that the driver has room for: SQLite's are 11 million
-#define BUSTER_LAYOUT_NO_FUNCTION UINT32_MAX
-#define BUSTER_LAYOUT_NEAR 256u // places that are taken to stay in the L1I, which has 512 lines
-
-// What goes in front of each block.
-typedef enum LayoutMark
-{
-    LAYOUT_COUNTER, // one is added to its counter
-    LAYOUT_NUMBER,  // its number goes behind the last one's
-    LAYOUT_LABEL,   // nothing that runs
-} LayoutMark;
 
 typedef struct LayoutText LayoutText;
 struct LayoutText
@@ -79,12 +62,6 @@ struct LayoutSymbol
     double entry;  // how often a function was entered
     uint32_t last; // the last process that used it
     bool placed;   // in the code or the constants of the file
-    bool code;
-    uint32_t home;  // the first symbol of its section, which the linker moves as a whole. An alias has none
-    char* section;  // of the first symbol, its line in the assembly
-    uint32_t align; // of that section, a power of two
-    uint64_t address;
-    uint64_t size;
 };
 
 // What the assembly says beside the blocks' places: the symbols, sorted by name, and for each block those that its code names.
@@ -132,19 +109,18 @@ struct LayoutRun
     uint32_t first;
     uint32_t step;
     double weight; // of its processes in the order of the image
-    double cycles; // of a process on the 9700X, in the kernel too: what the order costs is compared with that
 };
 
 // The RAD Debugger's three programs aren't among them: they show what the layout is worth on code that it wasn't made from.
 static const LayoutRun layout_runs[] = {
     // Files without headers use the fewest functions, and faults are most of their time.
-    { WF_CORPUS_CTEST220, 3u, 5u, 2.0, 0.51e6 },
-    { WF_CORPUS_MUSL1336, 3u, 10u, 1.0, 0.9e6 },
-    { WF_CORPUS_LUA33, 0u, 2u, 1.0, 3.4e6 },
-    { WF_CORPUS_CTEST220, 0u, 0u, 0.0, 13.2e6 },
-    { WF_CORPUS_LUA33, 0u, 0u, 0.0, 29.8e6 },
-    { WF_CORPUS_SHELL, 0u, 0u, 0.0, 17e6 },
-    { WF_CORPUS_SQLITE3, 0u, 0u, 0.0, 47e6 },
+    { WF_CORPUS_CTEST220, 3u, 5u, 2.0 },
+    { WF_CORPUS_MUSL1336, 3u, 30u, 1.0 },
+    { WF_CORPUS_LUA33, 0u, 2u, 1.0 },
+    { WF_CORPUS_CTEST220, 0u, 0u, 0.0 },
+    { WF_CORPUS_LUA33, 0u, 0u, 0.0 },
+    { WF_CORPUS_SHELL, 0u, 0u, 0.0 },
+    { WF_CORPUS_SQLITE3, 0u, 0u, 0.0 },
 };
 
 __attribute__((noreturn, format(printf, 1, 2))) static void layout_die(const char* format, ...)
@@ -169,17 +145,6 @@ static void* layout_grow(void* items, size_t* capacity, size_t count, size_t siz
         {
             layout_die("out of memory");
         }
-    }
-    return result;
-}
-
-// Room for COUNT items, all of them zero.
-static void* layout_new(size_t count, size_t size)
-{
-    void* const result = calloc(count + 1u, size);
-    if (result == NULL)
-    {
-        layout_die("out of memory");
     }
     return result;
 }
@@ -281,7 +246,7 @@ static void layout_symbols(LayoutListing* listing, const LayoutText* text)
         {
             const char* const name = at + sizeof(start) - 1u;
             listing->symbols = layout_grow(listing->symbols, &listing->symbol_capacity, listing->symbol_count, sizeof(*listing->symbols));
-            listing->symbols[listing->symbol_count] = (LayoutSymbol){ .name = strndup(name, strcspn(name, ",\n")), .home = BUSTER_LAYOUT_NO_FUNCTION };
+            listing->symbols[listing->symbol_count] = (LayoutSymbol){ .name = strndup(name, strcspn(name, ",\n")) };
             listing->symbol_count += 1u;
         }
     }
@@ -307,26 +272,8 @@ static void layout_note(LayoutListing* listing, const char* line, size_t length)
     }
 }
 
-// The first symbol of the section that the line at SECTION begins or goes on with: SYMBOL, if it has none yet.
-static uint32_t layout_section(LayoutListing* listing, const char* section, uint32_t symbol)
-{
-    const size_t length = strcspn(section, "\n");
-    uint32_t home = symbol;
-    for (uint32_t i = 0u; i < listing->symbol_count && home == symbol; i += 1u)
-    {
-        const char* const other = listing->symbols[i].section;
-        home = other != NULL && strncmp(other, section, length) == 0 && other[length] == '\0' ? i : home;
-    }
-    if (home == symbol)
-    {
-        listing->symbols[symbol].section = strndup(section, length);
-    }
-    return home;
-}
-
-// Copies assembly with MARK in front of each block that the compiler marks: "# %bb.N:", or ".LBBF_N:" if something jumps there.
-// Where only the order of the code counts, a call ends a block too: what is behind it runs after another function's code.
-static LayoutListing layout_mark_blocks(const char* from, const char* to, LayoutMark mark)
+// Copies assembly with a counter in front of each block that the compiler marks: "# %bb.N:", or ".LBBF_N:" if something jumps there.
+static LayoutListing layout_count_blocks(const char* from, const char* to)
 {
     LayoutText text = layout_read(from);
     LayoutListing listing = { 0 };
@@ -338,9 +285,6 @@ static LayoutListing layout_mark_blocks(const char* from, const char* to, Layout
         layout_die("can't write %s", to);
     }
     uint32_t blocks = 0u;
-    uint32_t home = 0u;
-    uint32_t align = 0u;
-    const char* section = ""; // one that has begun and has no symbol yet
     bool open = false;
     // By its length: the assembly's comments can have zero bytes.
     const char* const last = text.data + text.size;
@@ -358,35 +302,12 @@ static LayoutListing layout_mark_blocks(const char* from, const char* to, Layout
         fwrite(line, 1u, length, out);
         fputc('\n', out);
         const LayoutSymbol* const label = line[0] != '\t' && line[0] != '.' && line[0] != '#' ? layout_find(&listing, line, strcspn(line, ":\n")) : NULL;
-        if (label != NULL)
-        {
-            function = (uint32_t)(label - listing.symbols);
-            home = section != NULL ? layout_section(&listing, section, function) : home;
-            section = NULL;
-            listing.symbols[function].home = home;
-            listing.symbols[home].align = align > listing.symbols[home].align ? align : listing.symbols[home].align;
-        }
-        else if (layout_begins(line, "\t.section\t"))
-        {
-            section = line;
-            align = 0u;
-        }
-        else if (layout_begins(line, "\t.p2align\t") || layout_begins(line, "\t.prefalign\t"))
-        {
-            const uint32_t least = (uint32_t)strtoul(line + 2 + strcspn(line + 1, "\t"), NULL, 10);
-            align = least > align ? least : align;
-            listing.symbols[home].align = section == NULL && align > listing.symbols[home].align ? align : listing.symbols[home].align;
-        }
+        function = label != NULL ? (uint32_t)(label - listing.symbols) : function;
         if (open && line[0] == '\t' && line[1] != '.')
         {
             layout_note(&listing, line, length);
         }
-        const bool call = open && mark != LAYOUT_COUNTER && layout_begins(line, "\tcall");
-        if (call)
-        {
-            fprintf(out, ".Lbuster_layout_end%u:\n", blocks - 1u);
-        }
-        if (block || call)
+        if (block)
         {
             size_t capacity = listing.first_capacity;
             listing.first = layout_grow(listing.first, &capacity, blocks, sizeof(*listing.first));
@@ -396,29 +317,14 @@ static LayoutListing layout_mark_blocks(const char* from, const char* to, Layout
             listing.first[blocks] = listing.name_count;
             listing.owners[blocks] = function;
             listing.entries[blocks] = layout_begins(line, "# %bb.0:");
-            // Neither changes a flag or a register, so they can stand anywhere.
-            if (mark == LAYOUT_COUNTER)
-            {
-                fprintf(out,
-                    "\tmovq\t%%rax, buster_layout_rax(%%rip)\n"
-                    "\tmovq\t" BUSTER_LAYOUT_COUNTERS "+%u(%%rip), %%rax\n"
-                    "\tleaq\t1(%%rax), %%rax\n"
-                    "\tmovq\t%%rax, " BUSTER_LAYOUT_COUNTERS "+%u(%%rip)\n"
-                    "\tmovq\tbuster_layout_rax(%%rip), %%rax\n",
-                    8u * blocks, 8u * blocks);
-            }
-            else if (mark == LAYOUT_NUMBER)
-            {
-                fprintf(out,
-                    "\tmovq\t%%rax, buster_layout_rax(%%rip)\n"
-                    "\tmovq\t" BUSTER_LAYOUT_TRACE "(%%rip), %%rax\n"
-                    "\tleaq\t4(%%rax), %%rax\n"
-                    "\tmovq\t%%rax, " BUSTER_LAYOUT_TRACE "(%%rip)\n"
-                    "\tmovl\t$%u, " BUSTER_LAYOUT_TRACE "+4(%%rax)\n"
-                    "\tmovq\tbuster_layout_rax(%%rip), %%rax\n",
-                    blocks);
-            }
-            fprintf(out, ".Lbuster_layout_start%u:\n", blocks);
+            fprintf(out,
+                "\tmovq\t%%rax, buster_layout_rax(%%rip)\n"
+                "\tmovq\t" BUSTER_LAYOUT_COUNTERS "+%u(%%rip), %%rax\n"
+                "\tleaq\t1(%%rax), %%rax\n"
+                "\tmovq\t%%rax, " BUSTER_LAYOUT_COUNTERS "+%u(%%rip)\n"
+                "\tmovq\tbuster_layout_rax(%%rip), %%rax\n"
+                ".Lbuster_layout_start%u:\n",
+                8u * blocks, 8u * blocks, blocks);
             blocks += 1u;
             open = true;
         }
@@ -429,16 +335,7 @@ static LayoutListing layout_mark_blocks(const char* from, const char* to, Layout
     {
         fprintf(out, "\t.quad\t.Lbuster_layout_start%u, .Lbuster_layout_end%u\n", i, i);
     }
-    fprintf(out, "\t.section\tbuster_layout_data,\"aw\",@nobits\n\t.p2align\t3\nbuster_layout_rax:\n\t.zero\t8\n");
-    if (mark == LAYOUT_COUNTER)
-    {
-        fprintf(out, "\t.globl\t" BUSTER_LAYOUT_COUNTERS "\n" BUSTER_LAYOUT_COUNTERS ":\n\t.zero\t%u\n", 8u * blocks);
-    }
-    else if (mark == LAYOUT_NUMBER)
-    {
-        // The bytes that the numbers take, then the numbers.
-        fprintf(out, "\t.globl\t" BUSTER_LAYOUT_TRACE "\n" BUSTER_LAYOUT_TRACE ":\n\t.zero\t%zu\n", 8u + 4u * (size_t)BUSTER_LAYOUT_TRACED);
-    }
+    fprintf(out, "\t.section\tbuster_layout_data,\"aw\",@nobits\n\t.p2align\t3\nbuster_layout_rax:\n\t.zero\t8\n\t.globl\t" BUSTER_LAYOUT_COUNTERS "\n" BUSTER_LAYOUT_COUNTERS ":\n\t.zero\t%u\n", 8u * blocks);
     if (ferror(out) != 0 || fclose(out) != 0 || open || blocks == 0u)
     {
         layout_die("can't add counters to %s", from);
@@ -471,17 +368,12 @@ static void layout_placed(LayoutListing* listing, const char* names)
         char kind = 0;
         char name[512];
         line += *line == '\n' ? 1 : 0;
-        unsigned long address = 0u;
-        unsigned long size = 0u;
-        if ((sscanf(line, "%lx %lx %c %511s", &address, &size, &kind, name) == 4 || sscanf(line, "%lx %c %511s", &address, &kind, name) == 3) && strchr("TtRr", kind) != NULL)
+        if (sscanf(line, "%*x %c %511s", &kind, name) == 2 && strchr("TtRr", kind) != NULL)
         {
             LayoutSymbol* const symbol = layout_find(listing, name, strlen(name));
             if (symbol != NULL)
             {
                 symbol->placed = true;
-                symbol->address = address;
-                symbol->size = size;
-                symbol->code = strchr("Tt", kind) != NULL;
             }
         }
     }
@@ -507,43 +399,31 @@ static void layout_peek(pid_t child, uint64_t address, void* to, size_t size)
     close(file);
 }
 
-// Runs the driver up to its exit, where its memory still is, and returns it.
-static pid_t layout_leaving(char* const* argv, const char* directory)
-{
-    int status = 0;
-    const pid_t child = layout_start(argv, directory, NULL, NULL, true);
-    bool leaving = false;
-    bool ended = waitpid(child, &status, 0) != child || !WIFSTOPPED(status) || ptrace(PTRACE_SETOPTIONS, child, NULL, PTRACE_O_TRACEEXIT | PTRACE_O_EXITKILL) != 0;
-    while (!ended && !leaving)
-    {
-        const long signal = WSTOPSIG(status) != SIGTRAP ? WSTOPSIG(status) : 0;
-        ended = ptrace(PTRACE_CONT, child, NULL, signal) != 0 || waitpid(child, &status, 0) != child || !WIFSTOPPED(status);
-        leaving = !ended && status >> 8 == (SIGTRAP | (PTRACE_EVENT_EXIT << 8));
-    }
-    if (!leaving)
-    {
-        layout_die("the marked driver failed on %s", argv[1]);
-    }
-    return child;
-}
-
-static void layout_left(pid_t child, const char* argument)
-{
-    int status = 0;
-    if (ptrace(PTRACE_CONT, child, NULL, 0) != 0 || waitpid(child, &status, 0) != child || status != 0)
-    {
-        layout_die("the marked driver failed on %s", argument);
-    }
-}
-
 // Runs the driver and adds its counts, scaled to the same sum as every other run's, to the blocks'.
 // SHARE is what a small process adds to the symbols that it uses.
 static void layout_train(char* const* argv, const char* directory, uint64_t counters, LayoutListing* listing, LayoutBlock* blocks, uint64_t* counts, uint32_t process, double share)
 {
     const uint32_t count = listing->blocks;
-    const pid_t child = layout_leaving(argv, directory);
-    layout_peek(child, counters, counts, count * sizeof(*counts));
-    layout_left(child, argv[1]);
+    int status = 0;
+    const pid_t child = layout_start(argv, directory, NULL, NULL, true);
+    bool seen = false;
+    bool ended = waitpid(child, &status, 0) != child || !WIFSTOPPED(status) || ptrace(PTRACE_SETOPTIONS, child, NULL, PTRACE_O_TRACEEXIT | PTRACE_O_EXITKILL) != 0;
+    while (!ended)
+    {
+        const int signal = WSTOPSIG(status);
+        const bool leaving = status >> 8 == (SIGTRAP | (PTRACE_EVENT_EXIT << 8));
+        if (leaving)
+        {
+            layout_peek(child, counters, counts, count * sizeof(*counts));
+            seen = true;
+        }
+        const long pass = leaving || signal == SIGTRAP ? 0 : signal;
+        ended = ptrace(PTRACE_CONT, child, NULL, pass) != 0 || waitpid(child, &status, 0) != child || !WIFSTOPPED(status);
+    }
+    if (!seen || status != 0)
+    {
+        layout_die("the driver with counters failed on %s", argv[1]);
+    }
     double sum = 0.0;
     for (uint32_t i = 0u; i < count; i += 1u)
     {
@@ -565,109 +445,7 @@ static void layout_train(char* const* argv, const char* directory, uint64_t coun
     }
 }
 
-// Trying an order on all that ran would take 50 ms, so what ran is dealt out in parts: a stretch of so many pieces to each in turn.
-#define BUSTER_LAYOUT_PARTS 320u
-#define BUSTER_LAYOUT_STRETCH 2048u
-
-// The byte AT of a function's section, for the code around it that ran. One without a function ends a process.
-typedef struct LayoutPiece LayoutPiece;
-struct LayoutPiece
-{
-    uint32_t function;
-    uint32_t at;
-};
-
-typedef struct LayoutPieces LayoutPieces;
-struct LayoutPieces
-{
-    LayoutPiece* items;
-    size_t count;
-    size_t capacity;
-};
-
-// What the search knows of a training input.
-typedef struct LayoutRow LayoutRow;
-struct LayoutRow
-{
-    LayoutPieces ran[BUSTER_LAYOUT_PARTS];
-    LayoutPieces uses; // the first and the last byte that each process runs of a function
-    size_t all;        // how much ran
-    uint32_t processes;
-};
-
-static void layout_piece(LayoutPieces* pieces, LayoutPiece piece)
-{
-    pieces->items = layout_grow(pieces->items, &pieces->capacity, pieces->count, sizeof(*pieces->items));
-    pieces->items[pieces->count] = piece;
-    pieces->count += 1u;
-}
-
-// Adds a process to ROW. What was among the last places hits in nearly any order and is left out. A place is 16 bytes, or one byte of a function that
-// may begin anywhere, and not a line: what else is in a line hangs on where the function lies.
-static void layout_trace(char* const* argv, const char* directory, uint64_t address, const LayoutListing* listing, const LayoutBlock* blocks, LayoutRow* row)
-{
-    static uint32_t numbers[BUSTER_LAYOUT_TRACED];
-    uint64_t bytes = 0u;
-    uint32_t places[BUSTER_LAYOUT_NEAR] = { 0 }; // the last ones, latest first
-    uint32_t* const low = layout_new(listing->symbol_count, sizeof(*low)); // what runs of a function
-    uint32_t* const high = layout_new(listing->symbol_count, sizeof(*high));
-    const pid_t child = layout_leaving(argv, directory);
-    layout_peek(child, address, &bytes, sizeof(bytes));
-    if (bytes > sizeof(numbers))
-    {
-        layout_die("%s runs too many blocks", argv[1]);
-    }
-    layout_peek(child, address + sizeof(bytes), numbers, bytes);
-    layout_left(child, argv[1]);
-    memset(low, 0xff, listing->symbol_count * sizeof(*low));
-    for (size_t i = 0u; i < bytes / sizeof(numbers[0]); i += 1u)
-    {
-        const LayoutBlock* const block = &blocks[numbers[i]];
-        const uint32_t function = listing->symbols[listing->owners[numbers[i]]].home;
-        const uint32_t home = (uint32_t)listing->symbols[function].address;
-        const uint32_t start = (uint32_t)block->start;
-        const uint32_t end = (uint32_t)block->end;
-        // One byte in 64, and the last, are in all lines of the block, wherever it lies.
-        for (uint32_t part = start; part < end; part = part + 64u < end || part + 1u == end ? part + 64u : end - 1u)
-        {
-            const uint32_t place = home + (listing->symbols[function].align >= 4u ? part & ~15u : part);
-            uint32_t at = 0u;
-            while (at < BUSTER_LAYOUT_NEAR && places[at] != place)
-            {
-                at += 1u;
-            }
-            if (at == BUSTER_LAYOUT_NEAR)
-            {
-                layout_piece(&row->ran[row->all / BUSTER_LAYOUT_STRETCH % BUSTER_LAYOUT_PARTS], (LayoutPiece){ .function = function, .at = part });
-                row->all += 1u;
-                at -= 1u;
-            }
-            memmove(places + 1, places, at * sizeof(places[0]));
-            places[0] = place;
-        }
-        if (start != end)
-        {
-            low[function] = start < low[function] ? start : low[function];
-            high[function] = end - 1u > high[function] ? end - 1u : high[function];
-        }
-    }
-    for (uint32_t i = 0u; i < listing->symbol_count; i += 1u)
-    {
-        if (low[i] != UINT32_MAX)
-        {
-            layout_piece(&row->uses, (LayoutPiece){ .function = i, .at = low[i] });
-            layout_piece(&row->uses, (LayoutPiece){ .function = i, .at = high[i] });
-        }
-    }
-    free(low);
-    free(high);
-    layout_piece(&row->ran[row->all / BUSTER_LAYOUT_STRETCH % BUSTER_LAYOUT_PARTS], (LayoutPiece){ .function = BUSTER_LAYOUT_NO_FUNCTION });
-    layout_piece(&row->uses, (LayoutPiece){ .function = BUSTER_LAYOUT_NO_FUNCTION });
-    row->processes += 1u;
-}
-
-// Runs the driver on all inputs. It counts at ADDRESS, or if there are ROWS it writes its blocks' numbers there.
-static uint32_t layout_train_all(const char* driver, const char* inputs, const char* scratch, uint64_t address, LayoutListing* listing, LayoutBlock* blocks, LayoutRow* rows)
+static uint32_t layout_train_all(const char* driver, const char* inputs, const char* scratch, uint64_t counters, LayoutListing* listing, LayoutBlock* blocks)
 {
     const WfCorporaRoots roots = {
         .corpus = wf_corpora_text("%s/corpus", inputs),
@@ -702,19 +480,12 @@ static uint32_t layout_train_all(const char* driver, const char* inputs, const c
             {
                 argv[used] = NULL;
                 // A small one runs twice, the second time over the object that the first one wrote.
-                const uint32_t times = run->step != 0u && rows == NULL ? 2u : 1u;
+                const uint32_t times = run->step != 0u ? 2u : 1u;
                 const double share = run->step != 0u ? 0.5 * run->weight / (double)((corpus.units.count - run->first + step - 1u) / step) : 0.0;
                 for (uint32_t time = 0u; time < times; time += 1u)
                 {
                     processes += 1u;
-                    if (rows != NULL)
-                    {
-                        layout_trace(argv, scratch, address, listing, blocks, &rows[r]);
-                    }
-                    else
-                    {
-                        layout_train(argv, scratch, address, listing, blocks, counts, processes, share);
-                    }
+                    layout_train(argv, scratch, counters, listing, blocks, counts, processes, share);
                 }
                 used = fixed;
             }
@@ -1082,488 +853,37 @@ static int layout_by_use(const void* left, const void* right)
     return small != 0 ? small : heat != 0 ? heat : strcmp(a->name, b->name);
 }
 
-// The order of the functions
-// --------------------------
-// The first order has the functions that most small processes use, then what only larger inputs use, hottest first. It doesn't say which functions
-// take each other's place in the L1I, whose misses are 15 to 19% of the user cycles of a large unit on the 9700X. So the search tries the order on
-// what the training inputs ran, and moves functions about while that costs less.
-
-#define BUSTER_LAYOUT_MISS 10.5 // cycles of an L1I miss on the 9700X
-#define BUSTER_LAYOUT_WINDOW 2500.0 // cycles of the first use of 64 KiB of the image, which the kernel maps with one fault
-#define BUSTER_LAYOUT_ROWS (sizeof(layout_runs) / sizeof(layout_runs[0]))
-// The search is the same on every machine: its steps are counted and not timed, and no thread decides anything. After so many steps it goes on with
-// other parts of what ran, so it doesn't stay with an order that is only the best one for some, and it tries more and more of them: pieces of each input.
-#define BUSTER_LAYOUT_STEPS 20000u
-#define BUSTER_LAYOUT_STEPS_A_PART 500u
-#define BUSTER_LAYOUT_LEAST 20000u
-#define BUSTER_LAYOUT_MOST 300000u
-#define BUSTER_LAYOUT_TRIES 16u // orders that a step tries at once, of which it takes the best one if that is better than the last step's
-#define BUSTER_LAYOUT_THREADS 16u
-#define BUSTER_LAYOUT_NO_ORDER 1e6 // the cost of one that was given up
-#define BUSTER_LAYOUT_SLACK 1.002 // how much more an order may have paid on the way
-
-typedef struct LayoutFunction LayoutFunction;
-struct LayoutFunction
+// Writes the names of the functions and constants in the order of the image: those that most small processes use first, then what only larger
+// inputs use, hottest first. tools/dev/pad.c's padding is in front of all.
+static void layout_order(const LayoutListing* listing, const char* path)
 {
-    uint32_t size; // of its section, in bytes, as the alignment
-    uint32_t align;
-};
-
-typedef struct LayoutSearch LayoutSearch;
-struct LayoutSearch
-{
-    LayoutRow rows[BUSTER_LAYOUT_ROWS];
-    double misses[BUSTER_LAYOUT_ROWS]; // the cost of a miss and of a window in each row, as shares of its time
-    double windows[BUSTER_LAYOUT_ROWS];
-    uint64_t most[BUSTER_LAYOUT_ROWS]; // windows that an order may use
-    LayoutFunction* functions;         // by their first place
-    uint32_t count;
-    uint32_t part; // the first one that is tried now
-    size_t pieces; // how many of each row are
-};
-
-// Moves the way AT of a set to its front.
-static const uint8_t layout_front[9][16] __attribute__((aligned(16))) = {
-    { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 },
-    { 2, 3, 0, 1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 },
-    { 4, 5, 0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 },
-    { 6, 7, 0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15 },
-    { 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15 },
-    { 10, 11, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15 },
-    { 12, 13, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15 },
-    { 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 },
-    { 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 },
-};
-
-// The misses of the L1I, 64 sets of eight lines, for the functions at PLACES.
-__attribute__((target("sse4.1"))) static uint64_t layout_misses(const LayoutPieces* ran, const uint32_t* places)
-{
-    __m128i sets[64];
-    uint64_t misses = 0u;
-    memset(sets, 0, sizeof(sets));
-    for (size_t i = 0u; i < ran->count; i += 1u)
-    {
-        const LayoutPiece piece = ran->items[i];
-        if (piece.function == BUSTER_LAYOUT_NO_FUNCTION)
-        {
-            memset(sets, 0, sizeof(sets));
-        }
-        else
-        {
-            const uint32_t line = (places[piece.function] + piece.at) >> 6;
-            const __m128i tag = _mm_set1_epi16((short)(line + 1u));
-            const __m128i set = _mm_load_si128(&sets[line & 63u]);
-            const uint32_t at = (uint32_t)__builtin_ctz((uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi16(set, tag)) | 0x10000u) / 2u;
-            misses += at / 8u;
-            _mm_store_si128(&sets[line & 63u], _mm_blend_epi16(_mm_shuffle_epi8(set, _mm_load_si128((const __m128i*)(const void*)layout_front[at])), tag, 1));
-        }
-    }
-    return misses;
-}
-
-// The parts of 64 KiB that the processes use, added up.
-static uint64_t layout_windows(const LayoutPieces* uses, const uint32_t* places)
-{
-    uint64_t windows = 0u;
-    uint64_t used = 0u;
-    for (size_t i = 0u; i < uses->count; i += 1u)
-    {
-        const LayoutPiece use = uses->items[i];
-        if (use.function == BUSTER_LAYOUT_NO_FUNCTION)
-        {
-            windows += (uint64_t)__builtin_popcountll(used);
-            used = 0u;
-        }
-        else
-        {
-            used |= UINT64_C(1) << (((places[use.function] + use.at) >> 16) & 63u);
-        }
-    }
-    return windows;
-}
-
-// What the training inputs pay for ORDER, in shares of their time, and in PAID up to each of them. PLACES is room for it. If there is a LEAST, what
-// another order paid, one that has paid more than that when an input is through is given up, as most are, and so is one that uses too many windows.
-static double layout_cost(const LayoutSearch* search, const uint16_t* order, uint32_t* places, const double* least, double* paid)
-{
-    double cost = 0.0;
-    uint32_t at = 0u;
-    for (uint32_t i = 0u; i < search->count; i += 1u)
-    {
-        const LayoutFunction* const function = &search->functions[order[i]];
-        at = (at + function->align - 1u) & ~(function->align - 1u);
-        places[order[i]] = at;
-        at += function->size;
-    }
-    for (uint32_t r = 0u; r < BUSTER_LAYOUT_ROWS && cost != BUSTER_LAYOUT_NO_ORDER; r += 1u)
-    {
-        const uint64_t windows = layout_windows(&search->rows[r].uses, places);
-        uint64_t misses = 0u;
-        size_t tried = 0u;
-        for (uint32_t i = 0u; i < BUSTER_LAYOUT_PARTS && tried < search->pieces; i += 1u)
-        {
-            const LayoutPieces* const ran = &search->rows[r].ran[(search->part + i) % BUSTER_LAYOUT_PARTS];
-            misses += layout_misses(ran, places);
-            tried += ran->count;
-        }
-        cost += search->windows[r] * (double)windows + search->misses[r] * (double)misses / (double)tried;
-        paid[r] = cost;
-        cost = least != NULL && (windows > search->most[r] || cost > least[r] * BUSTER_LAYOUT_SLACK) ? BUSTER_LAYOUT_NO_ORDER : cost;
-    }
-    return cost;
-}
-
-// The orders of a step, and what they cost.
-typedef struct LayoutStep LayoutStep;
-struct LayoutStep
-{
-    const LayoutSearch* search;
-    uint16_t* orders[BUSTER_LAYOUT_TRIES];
-    double costs[BUSTER_LAYOUT_TRIES];
-    double paid[BUSTER_LAYOUT_TRIES][BUSTER_LAYOUT_ROWS];
-    double least[BUSTER_LAYOUT_ROWS]; // what the last step's order costs
-    _Atomic uint32_t next;
-    pthread_barrier_t begin;
-    pthread_barrier_t end;
-    bool last;
-};
-
-static void layout_try(LayoutStep* step, uint32_t* places)
-{
-    for (uint32_t i = step->next++; i < BUSTER_LAYOUT_TRIES; i = step->next++)
-    {
-        step->costs[i] = layout_cost(step->search, step->orders[i], places, step->least, step->paid[i]);
-    }
-}
-
-static void* layout_worker(void* argument)
-{
-    LayoutStep* const step = argument;
-    uint32_t* const places = layout_new(step->search->count, sizeof(*places));
-    pthread_barrier_wait(&step->begin);
-    while (!step->last)
-    {
-        layout_try(step, places);
-        pthread_barrier_wait(&step->end);
-        pthread_barrier_wait(&step->begin);
-    }
-    free(places);
-    return NULL;
-}
-
-static uint32_t layout_random(uint64_t* state, uint32_t below)
-{
-    *state ^= *state << 13;
-    *state ^= *state >> 7;
-    *state ^= *state << 17;
-    return (uint32_t)((*state >> 32) * below >> 32);
-}
-
-// Writes ORDER to TO with a change. Up to four functions move by at most six places, which leaves those beyond where they were, or anywhere. Or a
-// function changes places with one of about its size, which moves nothing between them. Every other time it begins at one that ran, in RAN.
-static void layout_move(const LayoutSearch* search, const uint16_t* order, uint16_t* to, const uint16_t* ran, uint32_t ran_count, uint64_t* random)
-{
-    const uint32_t kind = layout_random(random, 16u);
-    const uint32_t run = kind < 4u ? 1u : 1u + layout_random(random, 4u);
-    const uint32_t end = search->count - run;
-    uint32_t from = layout_random(random, end);
-    if (layout_random(random, 2u) == 0u)
-    {
-        const uint16_t function = ran[layout_random(random, ran_count)];
-        from = 0u;
-        while (from < end && order[from] != function)
-        {
-            from += 1u;
-        }
-    }
-    memcpy(to, order, search->count * sizeof(*to));
-    if (kind < 4u)
-    {
-        const int64_t size = search->functions[order[from]].size;
-        uint32_t with = from;
-        int64_t least = INT64_MAX;
-        for (uint32_t i = 0u; i < 16u; i += 1u)
-        {
-            const uint32_t at = layout_random(random, search->count);
-            const int64_t more = llabs((int64_t)search->functions[order[at]].size - size);
-            with = at != from && more < least ? at : with;
-            least = at != from && more < least ? more : least;
-        }
-        to[from] = order[with];
-        to[with] = order[from];
-    }
-    else
-    {
-        const uint32_t reach = kind < 14u ? 6u : search->count;
-        const uint32_t low = from > reach ? from - reach : 0u;
-        const uint32_t high = from + reach < end ? from + reach : end;
-        const uint32_t at = low + layout_random(random, high - low + 1u);
-        if (at < from)
-        {
-            memmove(to + at + run, order + at, (from - at) * sizeof(*to));
-        }
-        else
-        {
-            memmove(to + from, order + from + run, (at - from) * sizeof(*to));
-        }
-        memcpy(to + at, order + from, run * sizeof(*to));
-    }
-}
-
-// Finds a better order than ORDER and leaves it there.
-static void layout_find_order(LayoutSearch* search, uint16_t* order)
-{
-    LayoutStep step = { .search = search };
-    pthread_t threads[BUSTER_LAYOUT_THREADS];
-    const long processors = sysconf(_SC_NPROCESSORS_ONLN);
-    const uint32_t helpers = (processors < (long)BUSTER_LAYOUT_THREADS ? (uint32_t)processors : BUSTER_LAYOUT_THREADS) - 1u;
-    uint32_t* const places = layout_new(search->count, sizeof(*places));
-    uint64_t random = UINT64_C(0x9e3779b97f4a7c15);
-    // How often a function stands here says how much of it is tried.
-    size_t ran_count = 0u;
-    for (uint32_t r = 0u; r < BUSTER_LAYOUT_ROWS; r += 1u)
-    {
-        ran_count += search->rows[r].all;
-    }
-    uint16_t* const ran = layout_new(ran_count, sizeof(*ran));
-    ran_count = 0u;
-    for (uint32_t r = 0u; r < BUSTER_LAYOUT_ROWS; r += 1u)
-    {
-        for (uint32_t part = 0u; part < BUSTER_LAYOUT_PARTS; part += 1u)
-        {
-            const LayoutPieces* const pieces = &search->rows[r].ran[part];
-            for (size_t i = 0u; i < pieces->count; i += 1u)
-            {
-                ran[ran_count] = (uint16_t)pieces->items[i].function;
-                ran_count += pieces->items[i].function != BUSTER_LAYOUT_NO_FUNCTION ? 1u : 0u;
-            }
-        }
-    }
-    for (uint32_t i = 0u; i < BUSTER_LAYOUT_TRIES; i += 1u)
-    {
-        step.orders[i] = layout_new(search->count, sizeof(*order));
-    }
-    search->pieces = SIZE_MAX;
-    double cost = layout_cost(search, order, places, NULL, step.least);
-    for (uint32_t r = 0u; r < BUSTER_LAYOUT_ROWS; r += 1u)
-    {
-        search->most[r] = layout_windows(&search->rows[r].uses, places);
-    }
-    const double first = cost;
-    if (pthread_barrier_init(&step.begin, NULL, helpers + 1u) != 0 || pthread_barrier_init(&step.end, NULL, helpers + 1u) != 0)
-    {
-        layout_die("no barrier");
-    }
-    for (uint32_t i = 0u; i < helpers; i += 1u)
-    {
-        if (pthread_create(&threads[i], NULL, layout_worker, &step) != 0)
-        {
-            layout_die("no thread");
-        }
-    }
-    for (uint32_t s = 0u; s < BUSTER_LAYOUT_STEPS; s += 1u)
-    {
-        if (s % BUSTER_LAYOUT_STEPS_A_PART == 0u)
-        {
-            search->part = layout_random(&random, BUSTER_LAYOUT_PARTS);
-            search->pieces = BUSTER_LAYOUT_LEAST + (size_t)s * s * BUSTER_LAYOUT_MOST / ((size_t)BUSTER_LAYOUT_STEPS * BUSTER_LAYOUT_STEPS);
-            cost = layout_cost(search, order, places, NULL, step.least);
-        }
-        for (uint32_t i = 0u; i < BUSTER_LAYOUT_TRIES; i += 1u)
-        {
-            layout_move(search, order, step.orders[i], ran, (uint32_t)ran_count, &random);
-        }
-        step.next = 0u;
-        pthread_barrier_wait(&step.begin);
-        layout_try(&step, places);
-        pthread_barrier_wait(&step.end);
-        uint32_t best = 0u;
-        for (uint32_t i = 1u; i < BUSTER_LAYOUT_TRIES; i += 1u)
-        {
-            best = step.costs[i] < step.costs[best] ? i : best;
-        }
-        if (step.costs[best] < cost)
-        {
-            cost = step.costs[best];
-            memcpy(order, step.orders[best], search->count * sizeof(*order));
-            memcpy(step.least, step.paid[best], sizeof(step.least));
-        }
-    }
-    step.last = true;
-    pthread_barrier_wait(&step.begin);
-    for (uint32_t i = 0u; i < helpers; i += 1u)
-    {
-        pthread_join(threads[i], NULL);
-    }
-    for (uint32_t i = 0u; i < BUSTER_LAYOUT_TRIES; i += 1u)
-    {
-        free(step.orders[i]);
-    }
-    search->pieces = SIZE_MAX;
-    cost = layout_cost(search, order, places, NULL, step.least);
-    free(ran);
-    free(places);
-    printf("the order of %u functions costs %.3f of the first one\n", search->count, cost / first);
-}
-
-// The symbols that were used, those that most small processes use first, then what only larger inputs use, hottest first.
-static LayoutSymbol* layout_used(const LayoutListing* listing, size_t* count)
-{
-    LayoutSymbol* const used = layout_new(listing->symbol_count, sizeof(*used));
-    *count = 0u;
-    for (size_t i = 0u; i < listing->symbol_count; i += 1u)
-    {
-        if (listing->symbols[i].placed && listing->symbols[i].heat > 0.0)
-        {
-            used[*count] = listing->symbols[i];
-            *count += 1u;
-        }
-    }
-    qsort(used, *count, sizeof(*used), layout_by_use);
-    return used;
-}
-
-// Searches for the order of the functions among the COUNT symbols that were USED. ROWS has what ran, by the symbols of LISTING.
-// Then the functions stand first, those that only were named by others behind those that ran.
-static void layout_functions(LayoutSymbol* used, size_t count, const LayoutListing* listing, const LayoutRow* rows)
-{
-    LayoutSearch search = { .functions = layout_new(count, sizeof(LayoutFunction)) };
-    uint32_t* const numbers = layout_new(listing->symbol_count, sizeof(*numbers)); // by symbol
-    uint32_t* const sizes = layout_new(listing->symbol_count, sizeof(*sizes));
-    uint16_t* const order = layout_new(count, sizeof(*order));
-    LayoutSymbol* const sorted = layout_new(count, sizeof(*sorted));
-    memset(numbers, 0xff, listing->symbol_count * sizeof(*numbers));
-    for (size_t i = 0u; i < listing->symbol_count; i += 1u)
-    {
-        const LayoutSymbol* const symbol = &listing->symbols[i];
-        if (symbol->code && symbol->home != BUSTER_LAYOUT_NO_FUNCTION)
-        {
-            const uint32_t end = (uint32_t)(symbol->address + symbol->size - listing->symbols[symbol->home].address);
-            sizes[symbol->home] = end > sizes[symbol->home] ? end : sizes[symbol->home];
-        }
-    }
-    // A function whose section stands already isn't another one.
-    for (size_t i = 0u; i < count && search.count < UINT16_MAX; i += 1u)
-    {
-        const LayoutSymbol* const symbol = used[i].code ? layout_find(listing, used[i].name, strlen(used[i].name)) : NULL;
-        if (symbol != NULL && symbol->home != BUSTER_LAYOUT_NO_FUNCTION && numbers[symbol->home] == BUSTER_LAYOUT_NO_FUNCTION)
-        {
-            // One that is smaller than the 16 bytes that clang prefers begins at the least power of two that it fits in.
-            uint32_t align = 1u << listing->symbols[symbol->home].align;
-            while (align <= 16u && align / 2u >= sizes[symbol->home])
-            {
-                align /= 2u;
-            }
-            numbers[symbol->home] = search.count;
-            search.functions[search.count] = (LayoutFunction){ .size = sizes[symbol->home], .align = align };
-            sorted[search.count] = used[i];
-            order[search.count] = (uint16_t)search.count;
-            search.count += 1u;
-            used[i].heat = -1.0;
-        }
-    }
-    for (uint32_t r = 0u; r < BUSTER_LAYOUT_ROWS; r += 1u)
-    {
-        search.rows[r].all = rows[r].all;
-        for (uint32_t part = 0u; part <= BUSTER_LAYOUT_PARTS; part += 1u)
-        {
-            const LayoutPieces* const from = part < BUSTER_LAYOUT_PARTS ? &rows[r].ran[part] : &rows[r].uses;
-            LayoutPieces* const to = part < BUSTER_LAYOUT_PARTS ? &search.rows[r].ran[part] : &search.rows[r].uses;
-            for (size_t i = 0u; i < from->count; i += 1u)
-            {
-                LayoutPiece piece = from->items[i];
-                const bool ends = piece.function == BUSTER_LAYOUT_NO_FUNCTION;
-                piece.function = ends ? piece.function : numbers[piece.function];
-                if (ends || piece.function != BUSTER_LAYOUT_NO_FUNCTION)
-                {
-                    layout_piece(to, piece);
-                }
-            }
-        }
-        const double time = layout_runs[r].cycles * rows[r].processes;
-        search.misses[r] = BUSTER_LAYOUT_MISS / time * (double)rows[r].all;
-        // For a large input the windows are nothing.
-        search.windows[r] = layout_runs[r].step != 0u ? BUSTER_LAYOUT_WINDOW / time : 0.0;
-    }
-    layout_find_order(&search, order);
-    size_t at = search.count;
-    for (uint32_t pass = 0u; pass < 2u; pass += 1u)
-    {
-        for (size_t i = 0u; i < count; i += 1u)
-        {
-            if (used[i].heat >= 0.0 && used[i].code == (pass == 0u))
-            {
-                sorted[at] = used[i];
-                at += 1u;
-            }
-        }
-    }
-    for (uint32_t i = 0u; i < search.count; i += 1u)
-    {
-        used[i] = sorted[order[i]];
-    }
-    memcpy(used + search.count, sorted + search.count, (count - search.count) * sizeof(*used));
-}
-
-// Writes the names in the order of the image. tools/dev/pad.c's padding is in front of all.
-static void layout_order(const LayoutSymbol* used, size_t count, const char* path)
-{
+    LayoutSymbol* const order = malloc((listing->symbol_count + 1u) * sizeof(*order));
     FILE* const out = fopen(path, "w");
-    if (out == NULL)
+    if (order == NULL || out == NULL)
     {
         layout_die("can't write %s", path);
     }
+    memcpy(order, listing->symbols, listing->symbol_count * sizeof(*order));
+    qsort(order, listing->symbol_count, sizeof(*order), layout_by_use);
     fputs("wf_text_pad\n", out);
-    for (size_t i = 0u; i < count; i += 1u)
+    for (size_t i = 0u; i < listing->symbol_count && order[i].heat > 0.0; i += 1u)
     {
-        fprintf(out, "%s\n", used[i].name);
+        if (order[i].placed)
+        {
+            fprintf(out, "%s\n", order[i].name);
+        }
     }
     if (ferror(out) != 0 || fclose(out) != 0)
     {
         layout_die("can't write %s", path);
     }
+    free(order);
 }
 
 // The program NAME of the toolchain in DIRECTORY, or with none PATH's.
 static char* layout_tool(const char* directory, const char* name)
 {
     return directory != NULL ? wf_corpora_text("%s/%s", directory, name) : wf_corpora_text("%s", name);
-}
-
-// Links the marked assembly FROM as TO with the flags at LINK behind the first four, and notes in LISTING where its symbols are. Returns the names.
-static char* layout_link(char** link, const char* from, const char* to, const char* tools, const char* names, LayoutListing* listing)
-{
-    link[1] = (char*)from;
-    link[3] = (char*)to;
-    layout_run(link, NULL, NULL);
-    layout_run((char*[]){ layout_tool(tools, "llvm-nm"), "--print-size", (char*)to, NULL }, NULL, names);
-    const LayoutText symbols = layout_read(names);
-    layout_placed(listing, symbols.data);
-    return symbols.data;
-}
-
-// Reads where DRIVER has its COUNT blocks. The table is in the file, but its place in memory is what the symbol tells: a process that stopped at its
-// first instruction has it.
-static LayoutBlock* layout_blocks(const char* driver, const char* names, uint32_t count)
-{
-    LayoutBlock* const blocks = calloc(count, sizeof(*blocks));
-    uint64_t* const table = malloc(2u * count * sizeof(*table));
-    int status = 0;
-    const pid_t child = layout_start((char*[]){ (char*)driver, NULL }, NULL, NULL, NULL, true);
-    if (blocks == NULL || table == NULL || waitpid(child, &status, 0) != child || !WIFSTOPPED(status))
-    {
-        layout_die("can't trace the driver");
-    }
-    layout_peek(child, layout_symbol(names, BUSTER_LAYOUT_BLOCKS), table, 2u * count * sizeof(*table));
-    kill(child, SIGKILL);
-    waitpid(child, &status, 0);
-    for (uint32_t i = 0u; i < count; i += 1u)
-    {
-        blocks[i].start = table[2u * i];
-        blocks[i].end = table[2u * i + 1u];
-    }
-    free(table);
-    return blocks;
 }
 
 int main(int argc, char** argv)
@@ -1643,10 +963,8 @@ int main(int argc, char** argv)
     }
     char* const rest[] = { "-fverbose-asm", "-Isrc", "-S", "src/buster/app/cc.c", "-o", plain, NULL };
     memcpy(compile + used, rest, sizeof(rest));
-    used += (uint32_t)(sizeof(rest) / sizeof(rest[0])) - 1u;
-    char** const more = compile + used;
     layout_run(compile, NULL, NULL);
-    LayoutListing listing = layout_mark_blocks(plain, counted, LAYOUT_COUNTER);
+    LayoutListing listing = layout_count_blocks(plain, counted);
     const uint32_t count = listing.blocks;
     char* link[64] = { clang, counted, "-o", driver };
     used = 4u;
@@ -1658,9 +976,33 @@ int main(int argc, char** argv)
             used += 1u;
         }
     }
-    char* symbols = layout_link(link, counted, driver, tools, names, &listing);
-    LayoutBlock* const blocks = layout_blocks(driver, symbols, count);
-    const uint32_t processes = layout_train_all(driver, corpora, scratch, layout_symbol(symbols, BUSTER_LAYOUT_COUNTERS), &listing, blocks, NULL);
+    layout_run(link, NULL, NULL);
+
+    layout_run((char*[]){ layout_tool(tools, "llvm-nm"), driver, NULL }, NULL, names);
+    const LayoutText symbols = layout_read(names);
+    layout_placed(&listing, symbols.data);
+    LayoutBlock* const blocks = calloc(count, sizeof(*blocks));
+    uint64_t* const table = malloc(2u * count * sizeof(*table));
+    if (blocks == NULL || table == NULL)
+    {
+        layout_die("out of memory");
+    }
+    // The table is in the file, but its place in memory is what the symbol tells: a process that stopped at its first instruction has it.
+    int status = 0;
+    const pid_t first = layout_start((char*[]){ driver, NULL }, NULL, NULL, NULL, true);
+    if (waitpid(first, &status, 0) != first || !WIFSTOPPED(status))
+    {
+        layout_die("can't trace the driver");
+    }
+    layout_peek(first, layout_symbol(symbols.data, BUSTER_LAYOUT_BLOCKS), table, 2u * count * sizeof(*table));
+    kill(first, SIGKILL);
+    waitpid(first, &status, 0);
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        blocks[i].start = table[2u * i];
+        blocks[i].end = table[2u * i + 1u];
+    }
+    const uint32_t processes = layout_train_all(driver, corpora, scratch, layout_symbol(symbols.data, BUSTER_LAYOUT_COUNTERS), &listing, blocks);
     qsort(blocks, count, sizeof(*blocks), layout_by_address);
 
     size_t found = 0u;
@@ -1680,28 +1022,7 @@ int main(int argc, char** argv)
     {
         layout_die("can't write %s", output);
     }
-
-    // The same code with these counts, once with labels to see where its blocks lie, and once to write down which of them run.
-    size_t used_count = 0u;
-    LayoutSymbol* const used_symbols = layout_used(&listing, &used_count);
-    LayoutRow rows[BUSTER_LAYOUT_ROWS] = { 0 };
-    more[0] = (char*)"-mllvm";
-    more[1] = wf_corpora_text("-fs-profile-file=%s", output);
-    layout_run(compile, NULL, NULL);
-    LayoutListing labels = layout_mark_blocks(plain, counted, LAYOUT_LABEL);
-    symbols = layout_link(link, counted, driver, tools, names, &labels);
-    LayoutBlock* const placed = layout_blocks(driver, symbols, labels.blocks);
-    for (uint32_t i = 0u; i < labels.blocks; i += 1u)
-    {
-        const uint64_t home = labels.symbols[labels.symbols[labels.owners[i]].home].address;
-        placed[i].start -= home;
-        placed[i].end -= home;
-    }
-    LayoutListing numbered = layout_mark_blocks(plain, counted, LAYOUT_NUMBER);
-    symbols = layout_link(link, counted, driver, tools, names, &numbered);
-    (void)layout_train_all(driver, corpora, scratch, layout_symbol(symbols, BUSTER_LAYOUT_TRACE), &labels, placed, rows);
-    layout_functions(used_symbols, used_count, &labels, rows);
-    layout_order(used_symbols, used_count, order);
+    layout_order(&listing, order);
     printf("%s: %zu counts of %u blocks in %u runs\n", output, places.count, count, processes);
     if (keep == NULL)
     {

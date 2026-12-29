@@ -374,34 +374,22 @@ build without it: only the order of the blocks and the branches between them dif
 function, a line counted from the function's first, a discriminator, which tells blocks on one line apart, and a count. It
 has the functions with 99% of the counts.
 
-`src/buster/app/cc.order` names the functions and constants in the order that lld gives them. A process maps its
-image in parts of 64 KiB, a page fault each, and a file of c-testsuite needs about 130 functions, which used to lie in all
-twenty parts of the code. `BUSTER_WF_ORDERED` leaves every function in a section of its own for that; the drivers that aren't
-ordered keep the sections that `src/buster/compiler/engine.h` names. The constants stand in the order of their use: first what most small processes use, then
-what only larger inputs use, hottest first. For the functions that is where a search starts, as it doesn't say which of them
-take each other's place in the L1I. The search tries an order on the code that the training inputs ran, in a model of the L1I
-(32 KiB, 64 sets of 8 lines), and takes the time that the order costs: 10.5 cycles a miss, and 2,500 cycles for each part of
-64 KiB that a small process uses, both as shares of the input's own time. 20,000 times it tries 16 changed orders and takes
-the best one if it costs less and the small processes use no more parts of the image than with the first order. A change moves
-one to four functions, mostly by at most six places, or lets two of about the same size change places. Steps are counted and
-not timed, and threads only share the 16, so the order is the same on every machine.
-
-`src/buster/app/cc.ld` and the other link options save the faults of the data segments.
+`src/buster/app/cc.order` names the functions and constants in the order that lld gives them: first what most small processes
+use, then what only larger inputs use, hottest first. A process maps its image in parts of 64 KiB, a page fault each, and a
+file of c-testsuite needs about 130 functions, which used to lie in all twenty parts of the code. `BUSTER_WF_ORDERED` leaves
+every function in a section of its own for that; the drivers that aren't ordered keep the sections that
+`src/buster/compiler/engine.h` names. `src/buster/app/cc.ld` and the other link options save the faults of the data segments.
 
 ```sh
 clang -O2 -Wall -Wextra -Werror src/buster/tools/dev/layout.c -o build/wf_layout
 build/fetch-pinned wavefront build/wavefront-inputs   # once; src/buster/tools/ci/fetch-pinned.c
-build/wf_layout                                       # writes both files, in two and a half minutes on four cores
+build/wf_layout                                       # writes both files, in half a minute
 ```
 
 - It needs the pinned toolchain on `PATH` (or `--clang DIR`) and a CPU that runs `buster-cc`; no Pin, no counters of the
-  CPU. It counts with code of its own in front of each block, and reads the counts out of the process as it exits. The order of
-  the blocks that run, which the search needs, is written down in the same way.
+  CPU. It counts with code of its own in front of each block, and reads the counts out of the process as it exits.
 - It trains on c-testsuite, musl, Lua and SQLite's two files. The RAD Debugger's programs are left out, to show what the
   layout is worth on other code. Two runs on one tree and one directory of inputs write the same files.
-- **The order fits the functions' sizes to the byte.** One hot function that grows by 16 bytes moves all that are behind it, and
-  in the model that cost half of what the search had gained. So make the files with the clang that builds the driver (another
-  build of the same version gave 18 functions other sizes), and again after each change to hot code whose speed matters.
 - **Old files lose their worth, and do no harm.** Lines that have moved within their function find no count or a neighbour's,
   and a name that is gone is skipped. In a cloud container the counts alone gave 1.6% when new, 1.2% after 5 hours of `main`'s
   merges, 0.6% after 14 hours to three days and 0.3% after five days. Names last longer. Make the files again when the
