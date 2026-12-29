@@ -401,10 +401,9 @@ did not recognise and treat a lookup that missed as a usable value, so most inva
 object. These now stop the compile with exit 1, a message and no object:
 
 - **Static assertions** (`wf_static_assert_cold`, C17 6.7.10): `_Static_assert` and `<assert.h>`'s `static_assert`
-  at file scope, in a struct or union body and in a block. The condition goes through `wf_eval_const_expr_cold`; a
-  zero condition fails with `static assertion failed: MESSAGE` (the message's pieces joined as spelled, no quotes),
-  and so does a non-constant name, which evaluates to zero. A condition the evaluator does not consume up to the `,`
-  fails as not an integer constant expression; a false condition with a floating operand fails as unsupported. The
+  at file scope, in a struct or union body and in a block. The condition goes through `wf_const_int_cold`; a
+  zero condition fails with `static assertion failed: MESSAGE` (the message's pieces joined as spelled, no quotes).
+  A condition that isn't constant fails as not an integer constant expression. The
   message may be left out, as clang allows. A failing assertion in a `static inline` function that is never emitted
   is not seen, since its body is not lowered.
 - **Undeclared names** (`wf_fail_undeclared_cold`): an identifier or a called function with no binding and no symbol
@@ -462,8 +461,8 @@ placements read 0.999 to 1.003 on SQLite and 0.999 to 1.005 on `lvm.c`.
 The `;` check exposed #5794: a cast to a pointer to a function returning a function pointer (SQLite's `unixDlSym`)
 was not parsed, and the assignment stored an uninitialized register (`main`'s compiler segfaulted at `.load`).
 `wf_gates`' SQLite gate now builds its `cli14` shell with loadable extensions on, loads a clang-built extension that
-registers `wf_answer()` and calls it, comparing the output with clang's build. `wf_parse_abstract_declarator_cold` takes
-nested declarators, which `wf_parse_decl_item_cold` reads level by level, without recursion (#6041).
+registers `wf_answer()` and calls it, comparing the output with clang's build. `wf_parse_decl_item_cold` reads nested
+declarators level by level, without recursion (#6041).
 
 Not yet diagnosed: duplicate locals and conflicting file-scope redeclarations, negative array sizes, assignment to a
 `const` object or to an rvalue, `sizeof(void)` and `sizeof` of a bit-field, assignment of void values, and argument counts of
