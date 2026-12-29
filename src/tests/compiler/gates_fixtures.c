@@ -3573,6 +3573,85 @@ static void wf_fx_preamble_dense_pool(WfFx* fx)
     }
 }
 
+// Strict ISO (-std=c17) preamble replay must keep exact macro spelling for materialized function-like and numeric macros (#6618).
+static void wf_fx_preamble_strict_redef(WfFx* fx)
+{
+    const uint32_t before = fx->bad;
+    char root[BUSTER_WF_FX_PATH], hdr[BUSTER_WF_FX_PATH], u1[BUSTER_WF_FX_PATH], u1b[BUSTER_WF_FX_PATH], u2[BUSTER_WF_FX_PATH];
+    char bad_fn[BUSTER_WF_FX_PATH], bad_hex[BUSTER_WF_FX_PATH], out_ok[BUSTER_WF_FX_PATH], out_bad[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, root, "strict_redef");
+    wf_fx_out(fx, out_ok, "strict_redef/ok");
+    wf_fx_out(fx, out_bad, "strict_redef/bad");
+    wf_mkdir_p(root);
+    wf_mkdir_p(out_ok);
+    wf_mkdir_p(out_bad);
+    wf_fx_out(fx, hdr, "strict_redef/p_strict.h");
+    wf_fx_out(fx, u1, "strict_redef/u1.c");
+    wf_fx_out(fx, u1b, "strict_redef/u1b.c");
+    wf_fx_out(fx, u2, "strict_redef/u2.c");
+    wf_fx_out(fx, bad_fn, "strict_redef/bad_fn.c");
+    wf_fx_out(fx, bad_hex, "strict_redef/bad_hex.c");
+    const bool ok =
+        wf_write_text(hdr,
+                      "#define P_FN(a, b) ((a) + (b))\n"
+                      "#define P_HEX 0x10L\n"
+                      "#define P_DEC 16L\n"
+                      "static int p_strict_use(void) { return P_FN(1, 2) + (int)P_HEX + (int)P_DEC; }\n") &&
+        wf_write_text(u1,
+                      "#include \"p_strict.h\"\n"
+                      "int sr_u1(void) { return p_strict_use(); }\n") &&
+        wf_write_text(u1b,
+                      "#include \"p_strict.h\"\n"
+                      "int sr_u1b(void) { return p_strict_use(); }\n") &&
+        wf_write_text(u2,
+                      "#include \"p_strict.h\"\n"
+                      "#define P_FN( a , b ) ((a) + (b)) /* same */\n"
+                      "#define P_HEX   0x10L\n"
+                      "#define P_DEC   16L\n"
+                      "int sr_u2(void) { return p_strict_use() + P_FN(3, 4); }\n") &&
+        wf_write_text(bad_fn,
+                      "#include \"p_strict.h\"\n"
+                      "#define P_FN(x, y) ((x) + (y))\n"
+                      "int sr_bad_fn(void) { return p_strict_use(); }\n") &&
+        wf_write_text(bad_hex,
+                      "#include \"p_strict.h\"\n"
+                      "#define P_HEX 0020L\n"
+                      "int sr_bad_hex(void) { return p_strict_use(); }\n");
+    if (!ok)
+    {
+        wf_fx_fail(fx, "strict_redef: cannot write fixture files");
+    }
+    else
+    {
+        const char* const drivers[2] = { fx->cc, fx->extra };
+        for (uint32_t d = 0u; d < 2u; d += 1u)
+        {
+            const int rc_ok = BUSTER_WF_FX_RUN(out_ok, fx->log, drivers[d], "-std=c17", "-I..", "-c", u1, u1b, u2);
+            if (rc_ok != 0)
+            {
+                wf_fx_fail(fx, "strict_redef (%u): identical redef after preamble replay failed (exit %d)", d, rc_ok);
+                wf_fx_print_file(fx->log);
+            }
+            const int rc_fn = BUSTER_WF_FX_RUN(out_bad, fx->log, drivers[d], "-std=c17", "-I..", "-c", u1, u1b, bad_fn);
+            if (rc_fn != 1 || !wf_file_has(fx->log, "macro redefined"))
+            {
+                wf_fx_fail(fx, "strict_redef (%u): differing function-like param redef after preamble replay not refused (exit %d)", d, rc_fn);
+                wf_fx_print_file(fx->log);
+            }
+            const int rc_hex = BUSTER_WF_FX_RUN(out_bad, fx->log, drivers[d], "-std=c17", "-I..", "-c", u1, u1b, bad_hex);
+            if (rc_hex != 1 || !wf_file_has(fx->log, "macro redefined"))
+            {
+                wf_fx_fail(fx, "strict_redef (%u): 0020L redef of 0x10L after preamble replay not refused (exit %d)", d, rc_hex);
+                wf_fx_print_file(fx->log);
+            }
+        }
+    }
+    if (!fx->quiet)
+    {
+        printf("preamble strict_redef: %u failures\n", fx->bad - before);
+    }
+}
+
 // Pooled batches in three orders against plain ones, with the pool's counts asserted after the first, by buster-wf; then
 // each unit compiled alone against the production driver's batches.
 static void wf_fx_preamble(WfFx* fx)
@@ -3617,6 +3696,7 @@ static void wf_fx_preamble(WfFx* fx)
         wf_fx_preamble_stray(fx);
         wf_fx_preamble_bucket(fx);
         wf_fx_preamble_dense_pool(fx);
+        wf_fx_preamble_strict_redef(fx);
     }
     printf("preamble fixtures: %u failures\n", fx->bad);
 }

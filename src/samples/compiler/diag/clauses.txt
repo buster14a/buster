@@ -267,6 +267,7 @@
 6.10.3p2|macro_redefined_param|macro redefined|#define A(x) x\n#define A(y) y\nint a;|#define A(x) x\n#define A( x ) x\nint a;
 6.10.3p2|macro_redefined_ws|macro redefined|#define A 1 + 2\n#define A 1+2\nint a;|#define A 1 + 2\n#define A 1/*c*/+/*d*/2\nint a;
 6.10.3p2|macro_redefined_used|macro redefined|#define A(x) x\nint b = A(1);\n#define A(y) y\nint a;|#define A(x) x + 1\nint b = A(1);\n#define A( x ) x /*c*/ + 1\nint a;
+6.10.3p2|macro_redefined_hex_oct|macro redefined|#define A 0x10L\n#define A 0020L\nint a;|#define A 0x10L\n#define A 0x10L\nint a;
 6.10.3p2|macro_redefined_kind|macro redefined|#define A(x) x\n#define A x\nint a;|#define A(x) x\n#undef A\n#define A x\nint a;
 6.10.3p4|macro_too_few|too few arguments provided to function-like macro invocation|#define A(x, y) x + y\nint a = A(1);|#define A(x, y) x + y\nint a = A(1, 2);
 6.10.3p4|macro_too_many|too many arguments provided to function-like macro invocation|#define A(x) x\nint a = A(1, 2);|#define A(x) x\nint a = A((1 + 2));

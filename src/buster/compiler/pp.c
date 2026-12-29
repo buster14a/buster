@@ -9298,14 +9298,6 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
     BUSTER_UNUSED(allow_work_in);
     WfMacro* const slot = &eng->macros[mid];
     const uint32_t id = slot->ident_id;
-    const uint64_t def_hash = (eng->batch_ident_persist && eng->hdr_pool != NULL && mid < BUSTER_WF_MAX_MACROS)
-                                  ? eng->macro_def_hash[mid]
-                                  : 0u;
-    bool aborted = false;
-    if (def_hash != 0u && wf_pp_batch_pmac_lookup_cold(eng, mid, id, def_hash))
-    {
-        aborted = true;
-    }
     const uint64_t after_name = (uint64_t)slot->tok_start;
     const uint64_t raw_len = (uint64_t)slot->tok_count;
     if (BUSTER_UNLIKELY(eng->pp_strict_ansi) && mid < BUSTER_WF_MAX_MACROS && eng->macro_raw_span != NULL && eng->macro_raw_span[mid] == 0u)
@@ -9315,6 +9307,14 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
         {
             eng->macro_raw_span_max = mid;
         }
+    }
+    const uint64_t def_hash = (eng->batch_ident_persist && eng->hdr_pool != NULL && mid < BUSTER_WF_MAX_MACROS)
+                                  ? eng->macro_def_hash[mid]
+                                  : 0u;
+    bool aborted = false;
+    if (def_hash != 0u && wf_pp_batch_pmac_lookup_cold(eng, mid, id, def_hash))
+    {
+        aborted = true;
     }
     const uint64_t line_end = after_name + raw_len;
     const uint8_t* const src = eng->src;
@@ -10492,12 +10492,15 @@ static void wf_pp_hashes_check(WfEngine* eng, uint64_t p, uint64_t next)
     }
 }
 
-// Compares two materialized preprocessing tokens for identical macro redefinition (#6618).
+// Compares two materialized preprocessing tokens by exact spelling for identical macro redefinition (#6618).
 BUSTER_WF_PRESERVE_END_COLD
-static bool wf_pp_redef_tok_same_cold(const WfEngine* eng, uint8_t k1, uint32_t d1, uint8_t l1,
-                                      uint8_t k2, uint32_t d2, uint8_t l2, const uint8_t* new_base)
+static bool wf_pp_redef_tok_same_cold(WfEngine* eng, uint8_t k1, uint32_t d1, uint8_t l1,
+                                      const WfPpTok* t2, uint32_t base_off, const uint8_t* ptr, const uint8_t* new_base)
 {
     bool same = false;
+    const uint8_t k2 = t2->kind;
+    const uint32_t d2 = t2->data;
+    const uint8_t l2 = t2->len;
     const bool id1 = k1 == WF_TOK_IDENT || k1 == WF_TOK_MACRO_IDENT;
     const bool id2 = k2 == WF_TOK_IDENT || k2 == WF_TOK_MACRO_IDENT;
     if (id1 && id2)
@@ -10508,21 +10511,54 @@ static bool wf_pp_redef_tok_same_cold(const WfEngine* eng, uint8_t k1, uint32_t 
     {
         same = false;
     }
-    else if (k1 == WF_TOK_INT64)
+    else if (k1 == WF_TOK_INT64 || k1 == WF_TOK_FLOAT)
     {
-        same = d1 < eng->i64_count && d2 < eng->i64_count &&
-               eng->i64_pool[d1] == eng->i64_pool[d2] &&
-               eng->i64_type[d1] == eng->i64_type[d2] &&
-               eng->i64_is_ll[d1] == eng->i64_is_ll[d2] &&
-               l1 == l2;
-    }
-    else if (k1 == WF_TOK_FLOAT)
-    {
-        same = d1 < eng->f64_count && d2 < eng->f64_count &&
-               eng->f64_pool[d1] == eng->f64_pool[d2] &&
-               eng->f64_kind[d1] == eng->f64_kind[d2] &&
-               eng->f64_ld_hi[d1] == eng->f64_ld_hi[d2] &&
-               l1 == l2;
+        uint8_t old_buf[128];
+        uint32_t old_len = 0u;
+        bool have_old = false;
+        uint32_t lit_off = 0u;
+        if (k1 == WF_TOK_INT64 && d1 < eng->i64_count)
+        {
+            if (wf_lit_src_get(eng, eng->i64_src, d1, &lit_off))
+            {
+                old_len = wf_pp_lit_src_spell_cold(eng, lit_off, old_buf, (uint32_t)sizeof(old_buf));
+                have_old = old_len > 0u && old_len < (uint32_t)sizeof(old_buf);
+            }
+            else
+            {
+                const uint64_t v = eng->i64_pool[d1];
+                const uint32_t ty = eng->i64_type[d1];
+                const bool uns = (ty & BUSTER_WF_TY_UNSIGNED) != 0u;
+                const bool is64 = (ty & 3u) == 3u;
+                const bool is_ll = is64 && eng->i64_is_ll[d1] != 0u;
+                const int w = snprintf((char*)old_buf, sizeof(old_buf), "%llu%s%s", (unsigned long long)v, uns ? "U" : "",
+                                       is_ll ? "LL" : (is64 ? "L" : ""));
+                old_len = w > 0 ? (uint32_t)w : 0u;
+                have_old = w > 0 && old_len < (uint32_t)sizeof(old_buf);
+            }
+        }
+        else if (k1 == WF_TOK_FLOAT && d1 < eng->f64_count && wf_lit_src_get(eng, eng->f64_src, d1, &lit_off))
+        {
+            old_len = wf_pp_lit_src_spell_cold(eng, lit_off, old_buf, (uint32_t)sizeof(old_buf));
+            have_old = old_len > 0u && old_len < (uint32_t)sizeof(old_buf);
+        }
+        if (have_old)
+        {
+            uint32_t new_off = 0u;
+            if (new_base == NULL &&
+                ((k2 == WF_TOK_INT64 && d2 < eng->i64_count && wf_lit_src_get(eng, eng->i64_src, d2, &new_off)) ||
+                 (k2 == WF_TOK_FLOAT && d2 < eng->f64_count && wf_lit_src_get(eng, eng->f64_src, d2, &new_off))))
+            {
+                uint8_t new_buf[128];
+                const uint32_t new_len = wf_pp_lit_src_spell_cold(eng, new_off, new_buf, (uint32_t)sizeof(new_buf));
+                same = new_len == old_len && memcmp(old_buf, new_buf, old_len) == 0;
+            }
+            else if (t2->src_off >= base_off)
+            {
+                const uint8_t* const p2 = ptr + (t2->src_off - base_off);
+                same = l2 == old_len && memcmp(old_buf, p2, old_len) == 0;
+            }
+        }
     }
     else if (k1 == WF_TOK_STR || k1 == WF_TOK_CHAR || k1 == WF_TOK_SPELL || k1 == WF_TOK_OTHER)
     {
@@ -10575,7 +10611,7 @@ static bool wf_pp_redef_parsed_same_cold(WfEngine* eng, const WfMacro* old_m, co
                 if (nn == 1u)
                 {
                     same = wf_pp_redef_tok_same_cold(eng, old_m->single_kind, old_m->single_data, old_m->single_len,
-                                                     ntoks[0].kind, ntoks[0].data, ntoks[0].len, new_base);
+                                                     &ntoks[0], base_off, ptr, new_base);
                 }
             }
             else if (nn == old_m->tok_count && nn < 64u)
@@ -10591,7 +10627,7 @@ static bool wf_pp_redef_parsed_same_cold(WfEngine* eng, const WfMacro* old_m, co
                     else
                     {
                         same = wf_pp_redef_tok_same_cold(eng, eng->pp_tok_kind[oi], eng->pp_tok_data[oi], eng->pp_tok_len[oi],
-                                                         ntoks[i].kind, ntoks[i].data, ntoks[i].len, new_base);
+                                                         &ntoks[i], base_off, ptr, new_base);
                     }
                 }
             }

@@ -5444,6 +5444,7 @@ enum
     WF_PT_MACRO_FLAT_DEP,
     WF_PT_MACRO_IDENT_ID,
     WF_PT_MACRO_PDEP,
+    WF_PT_MACRO_RAW_SPAN,
     WF_PT_PP_TOK_KIND,
     WF_PT_PP_TOK_LEN,
     WF_PT_PP_TOK_FLAGS,
@@ -5518,6 +5519,7 @@ static uint8_t* wf_pre_table_base(WfEngine* eng, uint32_t tab)
         case WF_PT_MACRO_FLAT_DEP: base = (uint8_t*)eng->macro_flat_dep; break;
         case WF_PT_MACRO_IDENT_ID: base = (uint8_t*)eng->macro_ident_id; break;
         case WF_PT_MACRO_PDEP: base = (uint8_t*)eng->macro_pdep; break;
+        case WF_PT_MACRO_RAW_SPAN: base = (uint8_t*)eng->macro_raw_span; break;
         case WF_PT_PP_TOK_KIND: base = eng->pp_tok_kind; break;
         case WF_PT_PP_TOK_LEN: base = eng->pp_tok_len; break;
         case WF_PT_PP_TOK_FLAGS: base = eng->pp_tok_flags; break;
@@ -6296,12 +6298,6 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
 BUSTER_WF_COLD
 static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
 {
-    if (eng->macro_raw_span_max != 0u)
-    {
-        const uint32_t rclear = eng->macro_raw_span_max < BUSTER_WF_MAX_MACROS ? eng->macro_raw_span_max : (BUSTER_WF_MAX_MACROS - 1u);
-        memset(eng->macro_raw_span, 0, (size_t)(rclear + 1u) * sizeof(uint64_t));
-        eng->macro_raw_span_max = 0u;
-    }
     eng->macro_count = sc->macro_count;
     eng->pp_tok_used = sc->pp_tok_used;
     eng->pp_param_used = sc->pp_param_used;
@@ -6504,6 +6500,11 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
         ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_MACRO_FLAT_DEP, 0u, eng->macro_flat_dep, nm * 4u);
         ok = ok && wf_pre_put_tail(pool, WF_PT_MACRO_IDENT_ID, (const uint8_t*)eng->macro_ident_id, pm * 4u, nm * 4u);
         ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_MACRO_PDEP, 0u, eng->macro_pdep, nm * 4u);
+        if (BUSTER_UNLIKELY(eng->pp_strict_ansi && eng->macro_raw_span_max != 0u))
+        {
+            const uint32_t rnm = eng->macro_raw_span_max + 1u < nm ? (eng->macro_raw_span_max + 1u) : nm;
+            ok = ok && wf_pre_put(pool, WF_PRE_K_TABLE, WF_PT_MACRO_RAW_SPAN, 0u, eng->macro_raw_span, rnm * 8u);
+        }
         ok = ok && wf_pre_put_tail(pool, WF_PT_PP_TOK_KIND, eng->pp_tok_kind, ps->pp_tok_used, eng->pp_tok_used);
         ok = ok && wf_pre_put_tail(pool, WF_PT_PP_TOK_LEN, eng->pp_tok_len, ps->pp_tok_used, eng->pp_tok_used);
         ok = ok && wf_pre_put_tail(pool, WF_PT_PP_TOK_FLAGS, eng->pp_tok_flags, ps->pp_tok_used, eng->pp_tok_used);
@@ -6963,8 +6964,14 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
         }
         if (pre_mac_clean)
         {
-            skip_mask |= (UINT64_C(1) << WF_PT_MACRO_FLAT_DEP) | (UINT64_C(1) << WF_PT_MACRO_PDEP);
+            skip_mask |= (UINT64_C(1) << WF_PT_MACRO_FLAT_DEP) | (UINT64_C(1) << WF_PT_MACRO_PDEP) | (UINT64_C(1) << WF_PT_MACRO_RAW_SPAN);
         }
+    }
+    if (!pre_mac_clean && eng->macro_raw_span_max != 0u)
+    {
+        const uint32_t rclear = eng->macro_raw_span_max < BUSTER_WF_MAX_MACROS ? eng->macro_raw_span_max : (BUSTER_WF_MAX_MACROS - 1u);
+        memset(eng->macro_raw_span, 0, (size_t)(rclear + 1u) * sizeof(uint64_t));
+        eng->macro_raw_span_max = 0u;
     }
     const bool hdr_cache_clean = same_ent && (pmut & BUSTER_WF_PMUT_HDR_CACHE) == 0u;
     const uint8_t* p = pool->store + ent->snap_off;
@@ -7026,6 +7033,14 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
                     if (dst_base != NULL)
                     {
                         memcpy(dst_base + r->arg, pay, r->len);
+                        if (BUSTER_UNLIKELY(tab == WF_PT_MACRO_RAW_SPAN && r->len >= 8u))
+                        {
+                            const uint32_t rend = (r->arg + r->len) / 8u - 1u;
+                            if (rend > eng->macro_raw_span_max)
+                            {
+                                eng->macro_raw_span_max = rend;
+                            }
+                        }
                         if (BUSTER_UNLIKELY(tab == WF_PT_MAC_FAST && pm != 0u))
                         {
                             const uint32_t m0 = r->arg / (uint32_t)sizeof(WfMacFast);
