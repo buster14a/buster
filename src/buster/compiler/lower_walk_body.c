@@ -46,6 +46,19 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
     return result;
 }
 
+#if !BUSTER_WF_WALK_IR
+// Whether the statement whose first token, a name, KINDS points to is `x = y;` or `x = 1;`. One question: each of the four tokens alone is a coin toss,
+// and all together are rare.
+static inline __attribute__((always_inline)) bool wf_is_simple_assignment(const uint8_t* kinds)
+{
+    _Static_assert(WF_TOK_IDENT == 1u && WF_TOK_INT == 2u, "what is left of the value's kind is 1 or 2");
+    uint32_t four = 0u;
+    memcpy(&four, kinds, sizeof(four));
+    four ^= (uint32_t)WF_TOK_IDENT | ((uint32_t)WF_TOK_ASSIGN << 8) | ((uint32_t)WF_TOK_SEMI << 24);
+    return ((four << 16) | (four >> 16)) - 1u <= 1u;
+}
+#endif
+
 #if BUSTER_WF_WALK_IR
 #define BUSTER_WF_WALK_STMT_EXPR() wf_sink_stmt_expr(eng, sink, kinds, p, p)
 // A statement that can be reached gets a block where the one before it ended in a jump.
