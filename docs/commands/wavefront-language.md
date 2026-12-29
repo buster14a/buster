@@ -431,7 +431,13 @@ or in front of a later one of a list, it belongs to that declarator alone and ap
 - **Sizes above 16 bytes** are objects in memory for both emitters, which compute them in pieces of 16. They are passed and returned in
   memory above 64 bytes, as clang does.
 
-`vector_places.c` and `vector_large.c` are the value fixtures, and the groups `vector_places` in `gates_values.c` the refusals.
+**The value fixtures.** Each prints sizes, alignments or a hash of the lanes against clang; the groups `vector_places` in `gates_values.c`
+have the refusals.
+
+- `vector_places.c`: `vector_size` in every place of a declaration and of a type name, at file scope and in blocks, and the scalars that
+  may stand beside a vector.
+- `vector_large.c`: vectors of 128, 256 and 4,096 bytes in every operator, in calls, and as aligned objects and members.
+- `complex_to_scalar.c`: complex values where 14 real types stand without a cast, in initializers, assignments and arguments.
 
 ## Record layout (#6117, #6118, #6119)
 
@@ -440,7 +446,7 @@ or in front of a later one of a list, it belongs to that declarator alone and ap
 - **Members** (`wf_place_member_cold`): `packed` on the record or the member drops the alignment of the member's type, an aligned
   typedef's included; the member's own `_Alignas` or `aligned` raises it again; `#pragma pack(N)` caps the result. It is the same for
   scalars, for a struct or union defined inside the record and for an anonymous one.
-- **A declarator in parentheses, or with an attribute in front of it or behind its `*`** (`wf_parse_odd_member_cold`, #5573): the
+- **A declarator in parentheses, or with an attribute in front of it or behind its `*`** (`wf_parse_member_cold`, #5573): the
   attribute counts for that member alone, as in `int a, __attribute__((aligned(16))) b, c;`. The usual declarators don't get there.
 - **Bit-fields** (`wf_place_bitfield_cold`): one that would cross its type's storage unit starts the next, unless it is packed or any
   `#pragma pack` is in force. A packed one has alignment 1, but under `#pragma pack(N)` its type's, at most N. An unnamed one
