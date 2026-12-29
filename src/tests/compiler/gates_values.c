@@ -170,6 +170,11 @@ struct WfVlUnit
 // later stringize, GNU named variadic parameters, #if and compile-time expressions, and a discarded `__COUNTER__`
 // taking no value; it is checked at every tile target too. Its malformed forms (missing '(' or ')', nesting, '##' at
 // either end, '#' before a non-parameter) are refused with clang's diagnostics.
+// va_comma_raw.c checks GNU `, ## __VA_ARGS__` and named `, ## args` raw substitution and rescan hide sets (#6980):
+// omitted, explicitly empty, expands-to-empty, one, several and long (15/17/65-token) variable arguments, zero/one/two/15/16
+// fixed parameters, self and mutual recursion, `#__VA_ARGS__` and `__VA_OPT__` beside it, compiled `BUSTER_WF_BC_VA_COMMA`
+// fast plans for logging macros, `__COUNTER__` rollback, keyword macros, call-forming tail hazards, `#if`, and header
+// re-inclusion; checked at every tile target and under `-std=c17`.
 // const_fold.c does integer arithmetic on constants beside the same on values read from memory, at the edges of every width
 // and sign, and operations that a constant leaves without effect (#5829); at every tile target too.
 // local_sizeof.c takes sizeof and _Alignof of locals in constant expressions: array bounds, enumerators, case labels,
@@ -255,6 +260,7 @@ struct WfVlUnit
 // init_range_gnu.c, against gcc, has ranges of addresses, labels and values with side effects (#5760).
 // init_none.c has members `[0]`, whose values are dropped, and flexible ones (#6495).
 // init_outer.c has arrays of 20 or more elements that outer designators come back to in other orders (#6254).
+// later_types.c has structures and prototypes, its own and a header's, whose sizes ask for a type that a later declaration completes (#6490).
 // init_places.c has what one walk decides for static and automatic objects and for counts (#6202): 40 structures inside one another,
 // braces around anonymous members (#6890), unions that start with unnamed bits, stand in a row or inside another one (#6912), the parts of
 // complex numbers (#6913), and values that replace others; at every tile target too.
@@ -561,6 +567,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "one_reader", true },
     { "own_align", true },
     { "builtin_types", true },
+    { "later_types", true },
     { "library_builtins", true },
     { "brace_depth", true },
     { "enum_scope", true },
@@ -784,6 +791,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "unity", true },
     { "unity_grow", false },
     { "va_opt", true },
+    { "va_comma_raw", true },
     { "value_type", true },
     { "vector_arith", true },
     { "vector_cast", true },
@@ -1223,9 +1231,11 @@ static const WfVlRow wf_vl_no_parameters[] = {
 
 // A function with 1,792 tags uses a struct whose list has 112 more and needs another such struct, and so on. The names of each are hidden while
 // the next one is read (wf_hide_scopes): the last chain that has room, and one more.
+// Prototypes without an array wait for that, and the bodies of the unit's own structures don't (wf_is_own_text_cold).
 static const WfVlRow wf_vl_hidden_scopes[] = {
-    { "Z(1, 0) Z(2, 1) Z(3, 2) Z(4, 3) Z(5, 4) Z(6, 5) Z(7, 6) Z(8, 7) Z(9, 8) Z(10, 9) Z(11, 10) Z(12, 11) Z(13, 12) Z(14, 13) Z(15, 14) Z(16, 15) Z(17, 16) Z(18, 17) Z(19, 18) Z(20, 19)\nint f(void) { TAGS return sizeof(struct Z20); }", NULL, true },
-    { "Z(1, 0) Z(2, 1) Z(3, 2) Z(4, 3) Z(5, 4) Z(6, 5) Z(7, 6) Z(8, 7) Z(9, 8) Z(10, 9) Z(11, 10) Z(12, 11) Z(13, 12) Z(14, 13) Z(15, 14) Z(16, 15) Z(17, 16) Z(18, 17) Z(19, 18) Z(20, 19) Z(21, 20)\nint f(void) { TAGS return sizeof(struct Z21); }", NULL, false },
+    { "Z(1, 0) Z(2, 1) Z(3, 2) Z(4, 3) Z(5, 4) Z(6, 5) Z(7, 6) Z(8, 7) Z(9, 8) Z(10, 9) Z(11, 10) Z(12, 11) Z(13, 12) Z(14, 13) Z(15, 14) Z(16, 15) Z(17, 16) Z(18, 17) Z(19, 18) Z(20, 19) Z(21, 20)\nint f(void) { TAGS return sizeof(struct Z21); }", NULL, true },
+    { "Y(1, 0) Y(2, 1) Y(3, 2) Y(4, 3) Y(5, 4) Y(6, 5) Y(7, 6) Y(8, 7) Y(9, 8) Y(10, 9) Y(11, 10) Y(12, 11) Y(13, 12) Y(14, 13) Y(15, 14) Y(16, 15) Y(17, 16) Y(18, 17) Y(19, 18) Y(20, 19)\nint f(void) { TAGS return sizeof(__typeof__(Y20) *); }", NULL, true },
+    { "Y(1, 0) Y(2, 1) Y(3, 2) Y(4, 3) Y(5, 4) Y(6, 5) Y(7, 6) Y(8, 7) Y(9, 8) Y(10, 9) Y(11, 10) Y(12, 11) Y(13, 12) Y(14, 13) Y(15, 14) Y(16, 15) Y(17, 16) Y(18, 17) Y(19, 18) Y(20, 19) Y(21, 20) Y(22, 21) Y(23, 22) Y(24, 23) Y(25, 24) Y(26, 25) Y(27, 26) Y(28, 27) Y(29, 28) Y(30, 29) Y(31, 30) Y(32, 31) Y(33, 32) Y(34, 33) Y(35, 34) Y(36, 35) Y(37, 36) Y(38, 37) Y(39, 38) Y(40, 39) Y(41, 40)\nstruct S { int (*f)(__typeof__(Y41) *); };\nint f(void) { TAGS return sizeof(__typeof__(Y41) *); }", NULL, false },
 };
 
 // The most subscripts that vary in one __builtin_offsetof, whose value offsetof_index.c checks, and one more.
@@ -3840,8 +3850,8 @@ static const WfVlGroup wf_vl_groups[] = {
     { "const object", BUSTER_WF_VL_ROWS(wf_vl_const_object), .clang = WF_VL_CLANG_ACCEPTS, .prefix = "const int k = 3;\n", .defines = "k:D" },
     { "no parameters", BUSTER_WF_VL_ROWS(wf_vl_no_parameters), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "'f' is declared again with another type" },
     { "hidden scopes", BUSTER_WF_VL_ROWS(wf_vl_hidden_scopes), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "too many names are hidden by declarations that need each other", .prefix = "#define P4(x) struct a##x##0 *, struct a##x##1 *, struct a##x##2 *, struct a##x##3 *\n#define P16(x) P4(x##0), P4(x##1), P4(x##2), P4(x##3)\n"
-                 "#define Z(n, m) struct Z##n { int (*f)(P16(a), P16(b), P16(c), P16(d), P16(e), P16(g), P16(h), char (*)[sizeof(struct Z##m)]); int k[n]; };\n#define T4(x) struct t##x##0 { char c; }; struct t##x##1 { char c; }; struct t##x##2 { char c; }; struct t##x##3 { char c; };\n"
-                 "#define T16(x) T4(x##0) T4(x##1) T4(x##2) T4(x##3)\n#define T64(x) T16(x##0) T16(x##1) T16(x##2) T16(x##3)\n#define T256(x) T64(x##0) T64(x##1) T64(x##2) T64(x##3)\n#define TAGS T256(a) T256(b) T256(c) T256(d) T256(e) T256(f) T256(g)\nstruct Z0 { int k; };\n" },
+                 "#define Z(n, m) struct Z##n { int (*f)(P16(a), P16(b), P16(c), P16(d), P16(e), P16(g), P16(h), __typeof__(((struct Z##m *)0)->k) *); int k[n]; };\n#define Y(n, m) int Y##n(P16(a), P16(b), P16(c), P16(d), P16(e), P16(g), P16(h), __typeof__(Y##m) *);\n#define T4(x) struct t##x##0 { char c; }; struct t##x##1 { char c; }; struct t##x##2 { char c; }; struct t##x##3 { char c; };\n"
+                 "#define T16(x) T4(x##0) T4(x##1) T4(x##2) T4(x##3)\n#define T64(x) T16(x##0) T16(x##1) T16(x##2) T16(x##3)\n#define T256(x) T64(x##0) T64(x##1) T64(x##2) T64(x##3)\n#define TAGS T256(a) T256(b) T256(c) T256(d) T256(e) T256(f) T256(g)\nstruct Z0 { int k; };\nint Y0(int);\n" },
     { "offsetof indexes", BUSTER_WF_VL_ROWS(wf_vl_offsetof_indexes), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "more than eight subscripts", .prefix = "typedef struct { struct { char c; int m[3][3]; } s[2][2][2][2][2][2][2]; } T;\n", .defines = "f:T" },
     // An integer constant with more waiting operands or operators than the evaluator keeps (#6079): the last that fits, and one more.
     { "deep constant", BUSTER_WF_VL_ROWS(wf_vl_deep_constant), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "constant expression nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\n#define NOT_4(x) !!!!x\n#define NOT_16(x) NOT_4(NOT_4(NOT_4(NOT_4(x))))\n#define NOT_64(x) NOT_16(NOT_16(NOT_16(NOT_16(x))))\n"
@@ -4291,6 +4301,8 @@ static void wf_vl_differentials(WfFx* fx)
     // GNU modes still accept `asm` barriers and renames.
     wf_vl_differential(fx, "asm_ident", BUSTER_WF_VL_SOURCE(fx, "asm_ident.c"), BUSTER_WF_VL_SOURCE(fx, "asm_ident_main.c"), "-std=c17", "-pthread", NULL);
     wf_vl_differential(fx, "gnu_asm, GNU mode", BUSTER_WF_VL_SOURCE(fx, "gnu_asm.c"), BUSTER_WF_VL_SOURCE(fx, "gnu_asm_main.c"), "-std=gnu17", "-pthread", NULL);
+    // Strict C17 vs GNU comma elision and raw `, ## __VA_ARGS__` substitution (#6980).
+    wf_vl_differential(fx, "va_comma_raw, -std=c17", BUSTER_WF_VL_SOURCE(fx, "va_comma_raw.c"), BUSTER_WF_VL_SOURCE(fx, "va_comma_raw_main.c"), "-std=c17", "-pthread", NULL);
     // A plain constant holding one byte that is not UTF-8 is that byte as a signed char (#5451), on the lexer's 3-byte path and
     // off it, in case labels, static initializers and #if. The unit is written here, since the byte is not UTF-8.
     wf_dr_write(fx, "char_raw.c", wf_vl_char_raw);
@@ -4810,7 +4822,9 @@ static void wf_vl_depths(WfFx* fx)
     }
     // 60 structs, whose bodies are parsed when their sizes are needed, each inside the one before it from a dimension nested
     // 60 deep: 23 MB of stack, three times the usual limit (#5443). With no more to be had, the engine says so.
-    fp = wf_vl_open_deep(fx);
+    // They stand in a header: those of the unit's own file are read one after another (#6490), in any stack.
+    fp = fopen(wf_dr_at(fx, "deep.h"), "wb");
+    wf_fx_need(fx, fp != NULL ? 0 : 1, "writing deep.h");
     if (fp != NULL)
     {
         fputs("struct S0 { char x[4]; };\n", fp);
@@ -4822,8 +4836,8 @@ static void wf_vl_depths(WfFx* fx)
             wf_vl_repeat(fp, "]; })", 60u);
             fputs("]; };\n", fp);
         }
-        fputs("_Static_assert(sizeof(struct S59) == 4, \"\");\n", fp);
         fclose(fp);
+        wf_dr_write(fx, "deep.c", "#include \"deep.h\"\n_Static_assert(sizeof(struct S59) == 4, \"\");\n");
         wf_vl_clang(fx, "a chain of 60 structs", wf_dr_at(fx, "deep.c"), NULL, true);
         // Each limit, in KB, soft alone and hard too.
         static const char* const limits[3] = { "2048", "4096", "8192" };
@@ -4836,6 +4850,7 @@ static void wf_vl_depths(WfFx* fx)
             snprintf(label, sizeof(label), "a chain of 60 structs in %s KB of stack is refused with its diagnostic", limits[i]);
             wf_fx_need(fx, wf_fx_exited_refusing(refused) ? said : 1, label);
         }
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, "/bin/sh", "-c", "ulimit -s \"$0\" && exec \"$@\"", "2048", fx->cc, "-c", "-w", "-xc", wf_dr_at(fx, "deep.h"), "-o", wf_dr_at(fx, "deep.o")), "a chain of 60 structs of the unit's own in 2048 KB of stack");
     }
     // A function-like macro's '#' must name a parameter (C17 6.10.3.2).
     wf_dr_write(fx, "hash.c", "#define BAD(x) x # 1\nint f(void) { return BAD(1); }\n");
