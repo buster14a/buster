@@ -82,6 +82,11 @@ concurrency:
   group: buster-fast-9700x-${{ github.event.pull_request.number || (github.event_name == 'merge_group' && format('queue-{0}', github.run_id)) || (github.event_name == 'workflow_dispatch' && format('campaign-{0}', github.run_id)) || (github.event_name == 'schedule' && 'schedule') || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # A fetch of git's that stalls ends after 10 s, and actions/checkout fetches again (docs/ci.md, "Stalled checkouts").
+  GIT_HTTP_LOW_SPEED_LIMIT: '200000'
+  GIT_HTTP_LOW_SPEED_TIME: '10'
+
 jobs:
   # Whether a pull request changes anything but documentation (`docs/**` and `*.md`, docs/performance aside), on a
   # GitHub-hosted runner so that it doesn't wait for the 9700X: the files the merge changes against its base. The selector must pass before tests or benchmarks run. And whether it changes the harnesses of the baselines, the linkers'
