@@ -218,7 +218,7 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
       `long double` whose exponent alone is wrong. That wide slots are aligned is read from the code.
     - A mistake that a caller and its callee share, such as which registers an aggregate is returned in, doesn't show
       here. `samples/compiler/opt/exec/abi.c` finds those, with another compiler on the other side.
-  - **Programs:** all 27 op-families match, and 219 of c-testsuite's 220; `00144.c` is stopped by the IR interpreter. An
+  - **Programs:** all op-families match, as do 219 of c-testsuite's 220. The IR interpreter stops at `00144.c`. An
     operation that names a thread-local object reads this thread's, and the interpreter has one thread.
   - `wf_gates`' `opt` gate runs all of these at once, with `--dump` on `sqlite3.c`, and `san` runs `--exec --inputs 40` under
     ASan+UBSan. With fewer inputs than usual only every fourth function has a twin beside wide values, [with
@@ -526,16 +526,15 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   `-v4`:
   each operator on values at the ends of a lane's range, lists, subscripts, casts, choices, calls, and more vectors than there
   are registers. The value fixtures `vector_*.c` have the operators on values in range.
-- A function whose IR needs more room than its tokens suggest.
+- A function that outgrows its IR estimate. Packed lists (#6593) give identical objects across spacing and batch modes.
 - Units that fill the tables above (`wf_gates --fixture tables BUSTER_WF_CC CLANG BUSTER_WF_OPT`, 4 s): programs against clang's, 1,012 to 1,043
   addresses, 616 to 647 strings, 65,535 functions and one more, 70,535 that nothing calls, a unit before and after clang's preprocessor, and one without memory. The
   numbers just around each table's size are in `wf_opt_test --ir`. The `rad` gate has `lnk.c` after clang's preprocessor. The `san` gate's driver is
   built with `BUSTER_WF_OPT_SMALL_TABLES=1`: each table starts with one element, and is poisoned where it was once it has moved. It compiles
   c-testsuite, SQLite and Lua, and `samples/compiler/opt/exec/tables.c`, and `symbols.c` from the usual sizes, with each growth refused in turn
   (`BUSTER_WF_OPT_FAIL_GROWTH`).
-- Every fixture of `samples/compiler/values` against clang. `wf_opt_fallbacks` lists the fixtures with functions that fall
-  back
-  and how many each has, so a change either way is a change of that table.
+- Every `samples/compiler/values` fixture against clang. `wf_opt_fallbacks` lists the expected fallback counts. Any change
+  in either direction fails the gate.
 - `samples/compiler/opt/exec/late_refusal.c`: functions refused in the last step, before and after functions that
   aren't,
   give the object that `--bisect-fn` gives when it keeps them from being optimized. Their `always_inline` calls are expanded
