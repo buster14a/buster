@@ -364,8 +364,8 @@ static uint64_t eq_library_number(uint32_t name, const uint64_t v[4])
         case EQ_N_USI_TF: wide = eq_from_f128((__float128)(uint32_t)v[0]); break;
         case EQ_N_UDI_TF: wide = eq_from_f128((__float128)v[0]); break;
         case EQ_N_UTI_TF: wide = eq_from_f128((__float128)a); break;
-        case EQ_N_TF_SI: wide = qa < (__float128)0x1p31 && qa >= -(__float128)0x1p31 ? (uint32_t)(int32_t)qa : 0u; break;
-        case EQ_N_TF_DI: wide = qa < (__float128)0x1p63 && qa >= -(__float128)0x1p63 ? (uint64_t)(int64_t)qa : 0u; break;
+        case EQ_N_TF_SI: wide = qa < (__float128)0x1p31 && qa > -(__float128)0x1p31 - (__float128)1.0 ? (uint32_t)(int32_t)qa : 0u; break;
+        case EQ_N_TF_DI: wide = qa < (__float128)0x1p63 && qa > -(__float128)0x1p63 - (__float128)1.0 ? (uint64_t)(int64_t)qa : 0u; break;
         case EQ_N_TF_TI: wide = qa < (__float128)high && qa >= -(__float128)high ? (unsigned __int128)(__int128)qa : 0u; break;
         case EQ_N_TF_USI: wide = qa < (__float128)0x1p32 && qa > -(__float128)1.0 ? (uint32_t)qa : 0u; break;
         case EQ_N_TF_UDI: wide = qa < (__float128)0x1p64 && qa > -(__float128)1.0 ? (uint64_t)qa : 0u; break;
