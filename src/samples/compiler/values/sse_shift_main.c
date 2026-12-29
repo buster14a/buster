@@ -48,6 +48,17 @@ int main(void)
     print_v4("init_nested", ss_init_nested);
     print_m128("init_m128i", ss_init_m128i);
     print_v4("init_const_var", ss_init_const_var);
+    print_v4("init_vec_arith", ss_init_vec_arith);
+    print_v4("init_vec_xor", ss_init_vec_xor);
+    print_v4("init_v4sf", ss_init_v4sf);
+    print_v4("init_v4sf_arith", ss_init_v4sf_arith);
+    print_v4("init_v2df", ss_init_v2df);
+    print_v4("init_v16qi", ss_init_v16qi);
+    print_v4("init_v4su", ss_init_v4su);
+    print_v4("init_i128", ss_init_i128);
+    print_v4("init_post_arith", ss_init_post_arith);
+    print_v4("init_const_field", ss_init_const_field);
+    print_v4("init_const_union", ss_init_const_union);
     print_v4("local_static", ss_local_static());
 
     const SsV4si inputs[3] = {

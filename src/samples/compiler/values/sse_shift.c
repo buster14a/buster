@@ -82,6 +82,27 @@ const SsV4si ss_init_sra_neg1 = __builtin_ia32_psradi128((SsV4si){ 0x12345678, (
 const SsV4si ss_init_nested = __builtin_ia32_psradi128(__builtin_ia32_pslldi128((SsV4si){ 0x01234567, (int)0x89abcdefu, -17, 42 }, 4), 2);
 const __m128i ss_init_m128i = (__m128i)__builtin_ia32_pslldi128((__m128i){ 0x0000000300000001LL, (long long)0x800000017fffffffULL }, 1);
 const SsV4si ss_init_const_var = __builtin_ia32_psrldi128(ss_const_base, 3.9);
+const SsV4si ss_init_vec_arith = __builtin_ia32_pslldi128((SsV4si){ 1, -2, 0x10000000, 7 } + (SsV4si){ 3, -4, 0x20000000, -9 }, 2);
+const SsV4si ss_init_vec_xor = __builtin_ia32_psradi128((SsV4si){ (int)0x80000000u, 0x40000000, -1, 0 } ^ (SsV4si){ 1, 2, 4, 8 }, 1);
+const SsV4si ss_init_v4sf = __builtin_ia32_psrldi128((SsV4sf){ 1.5f, -2.25f, 0.0f, 1024.5f }, 4);
+const SsV4si ss_init_v4sf_arith = __builtin_ia32_psrldi128((SsV4sf){ 1.0f, -2.0f, 3.0f, 4.0f } + (SsV4sf){ 0.5f, -0.25f, 0.75f, 0.125f }, 1);
+const SsV4si ss_init_v2df = __builtin_ia32_psradi128((SsV2df){ -3.5, 42.125 }, 3);
+const SsV4si ss_init_v16qi = __builtin_ia32_pslldi128((SsV16qi){ 1, 2, 3, -128, 5, 6, 7, 8, -1, -2, -3, -4, 9, 10, 11, 127 }, 2);
+const SsV4si ss_init_v4su = __builtin_ia32_psrldi128((SsV4su){ 0xf0000001u, 0x00ff00ffu, 0x80000000u, 0x12345678u }, 5);
+__extension__ typedef unsigned __int128 SsU128;
+const SsV4si ss_init_i128 = __builtin_ia32_pslldi128((SsV4si)(((SsU128)0x0123456789abcdefULL << 64) | 0xfedcba9876543210ULL), 1);
+const SsV4si ss_init_post_arith = __builtin_ia32_pslldi128((SsV4si){ 1, 2, 3, 4 }, 3) + (SsV4si){ 10, 20, 30, 40 };
+static const struct
+{
+    SsV4si v;
+} ss_const_box = { { -8, 16, -32, 64 } };
+const SsV4si ss_init_const_field = __builtin_ia32_psradi128(ss_const_box.v, 2);
+static const union
+{
+    int a;
+    SsV4si v;
+} ss_const_union = { .v = { 1, -2, 3, -4 } };
+const SsV4si ss_init_const_union = __builtin_ia32_psradi128(ss_const_union.v, 1);
 
 SsV4si ss_local_static(void)
 {

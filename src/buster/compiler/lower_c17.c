@@ -7728,7 +7728,7 @@ static bool wf_eval_named_builtin_cold(
         else if (params[k] != WF_BT_NONE)
         {
             const uint8_t reg = words && k == 1u ? WF_REG_RCX : WF_REG_RAX;
-            if (which >= WF_BUILTIN_PSLLDI128 && which <= WF_BUILTIN_PSRADI128 && k == 1u)
+            if (wf_builtin_is_sse_dword_shift(which) && k == 1u)
             {
                 const WfVal v = wf_lower_expr_slice_ex(eng, as[k], ae[k], reg, outer_live);
                 if (!eng->failed && !wf_builtin_shift_count_invalid_cold(eng, wf_val_type(v)))

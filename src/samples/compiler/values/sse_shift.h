@@ -51,6 +51,17 @@ extern const SsV4si ss_init_sra_neg1;
 extern const SsV4si ss_init_nested;
 extern const __m128i ss_init_m128i;
 extern const SsV4si ss_init_const_var;
+extern const SsV4si ss_init_vec_arith;
+extern const SsV4si ss_init_vec_xor;
+extern const SsV4si ss_init_v4sf;
+extern const SsV4si ss_init_v4sf_arith;
+extern const SsV4si ss_init_v2df;
+extern const SsV4si ss_init_v16qi;
+extern const SsV4si ss_init_v4su;
+extern const SsV4si ss_init_i128;
+extern const SsV4si ss_init_post_arith;
+extern const SsV4si ss_init_const_field;
+extern const SsV4si ss_init_const_union;
 
 extern SsV4si ss_local_static(void);
 extern SsV4si ss_builtin_sll(SsV4si a, int c);

@@ -2023,38 +2023,40 @@ static WfConst wf_ce_complex_cold(WfEngine* eng, const WfConst* re, const WfCons
     return r;
 }
 
-// SSE2 scalar-count packed 32-bit shift in static initializers (#6787): matches Clang's constant folder, with unsigned 32-bit
-// count semantics (counts >= 32 or negative yield zero for logical shifts and sign-bit fill for arithmetic right shift).
+// SSE2 scalar-count packed 32-bit shift in static initializers (#6787): reads and validates all four 32-bit lanes
+// through wf_ce_lane_cold before allocating output lanes, preserving unknown reasons for non-integer or relocated lanes.
 BUSTER_WF_COLD
 static WfConst wf_ce_sse_shift_d_cold(WfEngine* eng, uint8_t builtin, const WfConst* a, const WfConst* b, WfType type)
 {
     WfConst r = wf_const_lose(wf_const_known(a) ? *b : *a, type, WF_REASON_OPERANDS);
-    WfCePlace at = { 0 };
-    if (wf_const_known(a) && a->kind == WF_CONST_BYTES && wf_const_is_integer(b) && wf_ce_find_value_cold(eng, &a->address, &at))
+    if (wf_const_known(a) && a->kind == WF_CONST_BYTES && wf_const_is_integer(b))
     {
-        const uint32_t from = at.base + (uint32_t)a->address.offset;
-        bool reloc = false;
-        for (uint32_t i = 0u; i < at.reloc_count && !reloc; i += 1u)
+        const uint32_t lane_ty = wf_ty_scalar(2u, false);
+        uint32_t vals[4] = { 0u, 0u, 0u, 0u };
+        bool ok = true;
+        for (uint32_t i = 0u; i < 4u && ok; i += 1u)
         {
-            const bool own = at.in_data && !wf_tls_init_active(eng);
-            const WfObjReloc rec = own ? eng->data_relocs[i] : at.relocs[i];
-            reloc = rec.offset - from < 16u;
+            const WfConst lane = wf_ce_lane_cold(eng, a, lane_ty, i);
+            if (wf_const_is_integer(&lane))
+            {
+                vals[i] = (uint32_t)(int32_t)lane.integer;
+            }
+            else
+            {
+                r = wf_const_lose(lane, type, WF_REASON_OPERANDS);
+                ok = false;
+            }
         }
-        for (uint32_t i = 0u; i < eng->label_data_fixup_count && at.in_data && !reloc; i += 1u)
+        if (ok)
         {
-            reloc = !eng->label_data_fixups[i].is_tls && eng->label_data_fixups[i].data_off - from < 16u;
-        }
-        uint8_t* lanes = NULL;
-        if (!reloc)
-        {
+            uint8_t* lanes = NULL;
             const WfConst out = wf_ce_lanes_cold(eng, type.word, &lanes);
             if (lanes != NULL)
             {
                 const uint32_t cnt = (uint32_t)(int32_t)b->integer;
                 for (uint32_t i = 0u; i < 4u; i += 1u)
                 {
-                    uint32_t u = 0u;
-                    memcpy(&u, at.bytes + from + i * 4u, 4u);
+                    const uint32_t u = vals[i];
                     uint32_t shifted = 0u;
                     if (builtin == WF_CE_BUILTIN_PSLLDI128)
                     {
@@ -2069,10 +2071,11 @@ static WfConst wf_ce_sse_shift_d_cold(WfEngine* eng, uint8_t builtin, const WfCo
                         const uint32_t sign = (u & UINT32_C(0x80000000)) != 0u ? UINT32_MAX : 0u;
                         shifted = cnt == 0u ? u : cnt < 32u ? (u >> cnt) | (sign << (32u - cnt)) : sign;
                     }
-                    memcpy(lanes + i * 4u, &shifted, 4u);
+                    const WfConst v = wf_const_integer((int32_t)shifted, wf_type_of_word(lane_ty));
+                    wf_ce_put_lane(eng, lanes, lane_ty, i, &v);
                 }
-                r = out;
             }
+            r = out;
         }
     }
     return r;

@@ -2802,6 +2802,17 @@ static const WfNamedBuiltinRow* wf_named_builtin_find_cold(const WfEngine* eng, 
     return result;
 }
 
+static inline bool wf_builtin_is_sse_dword_shift(WfNamedBuiltin which)
+{
+    return which >= WF_BUILTIN_PSLLDI128 && which <= WF_BUILTIN_PSRADI128;
+}
+
+static inline bool wf_sig_is_sse_dword_shift(const WfBuiltinSig* sig)
+{
+    return sig == &wf_named_builtins[WF_BUILTIN_PSLLDI128].sig || sig == &wf_named_builtins[WF_BUILTIN_PSRLDI128].sig ||
+           sig == &wf_named_builtins[WF_BUILTIN_PSRADI128].sig;
+}
+
 BUSTER_WF_COLD
 static void wf_bind_func_sig_cold(
     WfEngine* eng, uint32_t name_id, uint32_t ret_type, const uint32_t* param_types, const uint32_t* param_idents, uint32_t nparams,
@@ -3503,13 +3514,14 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
             if (k == WF_TOK_IDENT)
             {
                 const uint32_t id = datas[p++];
-                const bool known_builtin = eng->binds[id] == 0u && wf_named_builtin_find_cold(eng, id) != NULL;
-                if (!known_builtin)
+                const WfNamedBuiltinRow* const row = eng->binds[id] == 0u ? wf_named_builtin_find_cold(eng, id) : NULL;
+                const bool sse_dword_shift = row != NULL && wf_builtin_is_sse_dword_shift((WfNamedBuiltin)(row - wf_named_builtins));
+                if (!sse_dword_shift)
                 {
                     wf_check_unknown_builtin_cold(eng, id);
                 }
                 const WfBind b = eng->binds[id];
-                if (known_builtin)
+                if (sse_dword_shift)
                 {
                     top = wf_const_unknown(wf_type_of_word(wf_ty_void()), WF_REASON_CALL);
                     eng->const_unsure = true;
@@ -19245,7 +19257,7 @@ static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, ui
     {
         wf_fail_cold(eng, BUSTER_WF_VEC_CAST_ERROR);
     }
-    else if (k == 1u && param == WF_BT_INT && wf_builtin_type_is_vector(sig->params[0]) && wf_builtin_shift_count_invalid_cold(eng, ty))
+    else if (k == 1u && wf_sig_is_sse_dword_shift(sig) && wf_builtin_shift_count_invalid_cold(eng, ty))
     {
         // Diagnosed by wf_builtin_shift_count_invalid_cold.
     }
