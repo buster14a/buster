@@ -129,7 +129,8 @@ module pp          src/buster/compiler/pp.c src/buster/compiler/demand.c
 module lex         src/buster/compiler/lex.c
 module constant    src/buster/compiler/constant.c
 module lower       src/buster/compiler/lower.c src/buster/compiler/lower_jumps.c src/buster/compiler/lower_c17.c \
-                   src/buster/compiler/lower_constant.c src/buster/compiler/lower_always_inline.c src/buster/compiler/lower_decl_phrase.c \
+                   src/buster/compiler/lower_constant.c src/buster/compiler/lower_always_inline.c src/buster/compiler/lower_items.c \
+                   src/buster/compiler/lower_decl_phrase.c \
                    src/buster/compiler/lower_token_pairs.c src/buster/compiler/lower_dead_code.c src/buster/compiler/lower_atomic.c \
                    src/buster/compiler/lower_walk_expr.c src/buster/compiler/lower_walk_body.c
 module unit        src/buster/compiler/unit.c src/buster/compiler/tables.c

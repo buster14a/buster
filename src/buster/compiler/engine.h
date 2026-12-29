@@ -6171,20 +6171,6 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_hf_kind(const WfEngi
     return kind;
 }
 
-// The bits of WfStructInfo.lazy_flags for structure SID, which holds a half-precision type of this kind, or none.
-static inline uint8_t wf_struct_half_float_flags(WfEngine* eng, uint32_t sid, uint32_t kind)
-{
-    if (kind != 0u)
-    {
-        const uint32_t span = eng->half_float_span;
-        const uint32_t first = span != 0u && eng->half_float_first < sid ? eng->half_float_first : sid;
-        const uint32_t end = span != 0u && eng->half_float_first + span > sid + 1u ? eng->half_float_first + span : sid + 1u;
-        eng->half_float_first = first;
-        eng->half_float_span = end - first;
-    }
-    return (uint8_t)(kind << BUSTER_WF_STRUCT_HF_SHIFT);
-}
-
 BUSTER_WF_COLD
 static uint32_t wf_fn_sig_hf_kind_cold(const WfEngine* eng, const WfFnSig* sig)
 {

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # declfuzz.py BASE NEW COUNT SEED [mut FILE...]: C programs full of declarations, right and wrong ones, one file each: exit codes, messages and objects of
-# two builds. With mut it changes a few tokens of the files instead. A difference is kept in OUT (/dev/shm/declfuzz/diff) and named
+# two builds. With mut it changes a few tokens of the files instead. A difference is kept in OUT (/dev/shm/declfuzz/diff) and named.
+# BASE - asks a sanitizer build NEW alone whether it reports anything or ends in another way than 0 and 1
 import random,re,subprocess,sys,os,concurrent.futures as cf,collections
 D='/dev/shm/declfuzz'; OUT=D+'/diff'; os.makedirs(OUT,exist_ok=True)
 BASIC=['int','unsigned','unsigned int','char','signed char','unsigned char','short','unsigned short','long','unsigned long','long long','unsigned long long','float','double','_Bool','long double','__int128','unsigned __int128','long long int','int long unsigned','short int','const int','int const','volatile int','const char','_Float16','__fp16x','_Complex double','_Atomic int','_Atomic(long)','void']
@@ -225,7 +226,7 @@ def run(b,c,o):
     try: ob=open(o,'rb').read()
     except OSError: ob=None
     return rc,er,ob
-EX=[]
+EX=[x for x in open(os.environ['FLAGS']).read().split('\0') if x] if os.environ.get('FLAGS') else [] # FLAGS: a file of the options, a NUL behind each, as in args/lua33.flags
 def one(a):
     i,seed,b,n,files=a; r=random.Random(seed*1000003+i)
     if files:
@@ -233,13 +234,13 @@ def one(a):
     else:
         g=G(r); src=g.program()
         if r.random()<.35: src=mutate(r,src,r.choice([1,1,2]))
-    c='%s/%d.c'%(D,os.getpid()); open(c,'w',encoding='latin-1').write(src); oa='%s/%d.a.o'%(D,os.getpid()); x=run(b,c,oa); y=run(n,c,'%s/%d.b.o'%(D,os.getpid()))
+    c='%s/%d.c'%(D,os.getpid()); open(c,'w',encoding='latin-1').write(src); oa='%s/%d.a.o'%(D,os.getpid()); y=run(n,c,'%s/%d.b.o'%(D,os.getpid())); bad=y[0] not in (0,1) or b'runtime error' in y[1] or b'Sanitizer' in y[1]; x=run(b,c,oa) if b!='-' else ('-',) if bad else y
     if x!=y:
-        k='%s/%d_%d.c'%(OUT,seed,i); os.replace(c,k); return i,(x[0],y[0],'message' if x[1]!=y[1] else 'object' if x[2]!=y[2] else 'exit',k)
+        k='%s/%d_%d.c'%(OUT,seed,i); os.replace(c,k); return i,(x[0],y[0],'sanitizer' if b=='-' else 'message' if x[1]!=y[1] else 'object' if x[2]!=y[2] else 'exit',k)
     return i,('ok' if x[0]==0 else 'refused' if x[0]>0 else 'crash of both',)
 if __name__=='__main__':
     b,n,count,seed=sys.argv[1:5]; files=sys.argv[6:] if len(sys.argv)>5 and sys.argv[5]=='mut' else []; C=collections.Counter(); W=collections.Counter()
-    b,n=[('/root/wf0c/bin/%s/buster-cc'%x if '/' not in x else x) for x in (b,n)]
+    b,n=[('/root/wf0c/bin/%s/buster-cc'%x if '/' not in x and x!='-' else x) for x in (b,n)]
     with cf.ProcessPoolExecutor(int(os.environ.get('JOBS','4'))) as ex:
         for i,v in ex.map(one,[(i,int(seed),b,n,files) for i in range(int(count))],chunksize=64):
             if len(v)>1:
