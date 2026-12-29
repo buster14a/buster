@@ -17,7 +17,6 @@
 #define BUSTER_WF_AGAIN_VARIES " is declared again as a type of variable size"
 #define BUSTER_WF_AGAIN_PARAM " is the name of two parameters"
 #define BUSTER_WF_NO_PARAM " is declared between a function's identifier list and its body, but is not in the list"
-#define BUSTER_WF_BLOCK_STATIC " is a function that a block declares static"
 #define BUSTER_WF_BLOCK_VARIES " has linkage and a type of variable size"
 
 // With the token of an enumerator in wf_declare_local: its scope is the one around the enum's braces.
@@ -30,7 +29,7 @@ BUSTER_WF_PRESERVE_COLD static void wf_enter_list_names_cold(WfEngine* eng, uint
 BUSTER_WF_PRESERVE_COLD static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p);
 BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_later(const WfEngine* eng, uint32_t id, uint32_t val);
 BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_here_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t scope);
-BUSTER_WF_PRESERVE_COLD static void wf_check_block_fn_cold(WfEngine* eng, uint32_t id, uint32_t result, bool is_static);
+BUSTER_WF_PRESERVE_COLD static void wf_check_block_fn_cold(WfEngine* eng, uint32_t id, uint32_t result);
 BUSTER_WF_PRESERVE_COLD static void wf_hide_list_tags_cold(WfEngine* eng, uint32_t fn);
 BUSTER_WF_PRESERVE_COLD static void wf_forget_names_cold(WfEngine* eng, uint32_t mark, uint32_t tag_mark);
 BUSTER_WF_PRESERVE_COLD static void wf_meet_tag_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t kind, bool is_known, bool defines);
@@ -160,6 +159,8 @@ struct WfFnParamRes
     bool record_sig;
     bool may_be_names; // set by the caller: the list may be an old-style definition's, `(a, b)`
     bool has_names;    // and it is one
+    bool computes;     // a size in it is computed on the function's entry (wf_vm_list_cold)
+    WfWalk walk;       // set by the caller: whether this is that entry
     // Whether wf_parse_fn_param_slow_cold read one of its parameters: only that one declares names or finds a size to compute. Then the
     // undo logs' ends in front of the list.
     bool is_slow;

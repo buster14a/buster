@@ -461,8 +461,8 @@ placements read 0.999 to 1.003 on SQLite and 0.999 to 1.005 on `lvm.c`.
 The `;` check exposed #5794: a cast to a pointer to a function returning a function pointer (SQLite's `unixDlSym`)
 was not parsed, and the assignment stored an uninitialized register (`main`'s compiler segfaulted at `.load`).
 `wf_gates`' SQLite gate now builds its `cli14` shell with loadable extensions on, loads a clang-built extension that
-registers `wf_answer()` and calls it, comparing the output with clang's build. `wf_parse_abstract_declarator_cold` takes
-nested declarators, which `wf_parse_decl_item_cold` reads level by level, without recursion (#6041).
+registers `wf_answer()` and calls it, comparing the output with clang's build. `wf_parse_decl_item_cold` reads nested
+declarators level by level, without recursion (#6041).
 
 Not yet diagnosed: negative array sizes, assignment to a
 `const` object or to an rvalue, `sizeof(void)` and `sizeof` of a bit-field, assignment of void values, and argument counts of

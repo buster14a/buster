@@ -156,6 +156,9 @@ struct WfVlUnit
 // fn_declarators.c declares objects, members, locals, parameters and functions with a function inside another declarator,
 // `short (*(*p)(int))[5]` (#6041, #5960), and through `__typeof__` of a function (#6042), calls through each and asks for its
 // type; at every tile target too.
+// one_reader.c (#6202) has what one reader of declarators gets right in every place: functions declared through a typedef anywhere in
+// a list (#5784), sizes in type names that are computed once (#6223), `__typeof__` of an expression whose type has a variable size
+// (#6227) and 63 parentheses around a name; at every tile target too.
 // fnptr_result.c calls functions that return a pointer to a function returning void, however they are reached (#5829); at
 // every tile target too.
 // high_fn_arg.c passes a function above 4 GiB to every kind of parameter that is a pointer to a function (#5524); the
@@ -371,6 +374,8 @@ struct WfVlUnit
 // index, pointer and element; at every tile target too.
 // assign_operand.c uses assignments, compound assignments, ++ and -- on double, float, _Bool and narrow objects as operands
 // (#5751), with every arithmetic right side and up to three operands waiting to their left; at every tile target too.
+// list_commas.c has commas in the parentheses and subscripts, and between the `?` and `:`, of elements, arguments and declarators (#6717, #6727);
+// at every tile target too.
 // loop_return.c returns from loops without braces that end their function (#6715); at every tile target too.
 // comma_inside.c has commas and colons in the braces and brackets of a _Generic's associations and of arguments; at every tile target too.
 // init_again.c runs initializer lists again with a goto, which read what their objects have from the last time (#6323); at every tile target too.
@@ -535,6 +540,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "builtins", false },
     { "builtin_convert", true },
     { "overflow", true },
+    { "one_reader", true },
     { "own_align", true },
     { "builtin_types", true },
     { "library_builtins", true },
@@ -580,6 +586,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "directive_name", true },
     { "directive_text", true },
     { "edge_borrow", false },
+    { "fenv_compare", true },
     { "elide", true },
     { "elvis_wide", false },
     { "empty_asm", true },
@@ -633,6 +640,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "line_marker", true },
     { "literal_init", true },
     { "lit_prefix", true },
+    { "list_commas", true },
     { "literals", false },
     { "local_init", true },
     { "local_sizeof", true },
@@ -1244,7 +1252,6 @@ static const WfVlRow wf_vl_variable_array[] = {
 // GNU C's and C23's uses of them that the engine leaves out. C17 has none of these.
 static const WfVlRow wf_vl_variable_limit[] = {
     { "void f(int n) { static void* t[] = { &&x }; { int a[n]; a[0] = 1; goto *t[0]; } x:; }", "computed goto that may leave", false },
-    { "void f(int n) { int a[n][n]; __typeof__(a[n++]) b; b[0] = 1; }", "typeof of a variably modified expression", false },
     { "void f(int n) { int a[n] = {}; }", "cannot be initialized", false },
     { "void g(char**); void f(int n) { __attribute__((cleanup(g))) char* p = 0; char a[n]; a[0] = 0; }", NULL, true },
 };
@@ -1331,6 +1338,47 @@ static const WfVlRow wf_vl_paren_str[] = {
     { "void f(void) { (void)(float[]){\"ab\"}; }", NULL, false },
     { "void f(void) { (void)(char[4]){L\"ab\"}; }", NULL, false },
     { "void f(void) { for (int a[4] = \"ab\"; a[0];) a[0] = 0; }", NULL, false },
+    // Behind `__extension__`, `_Generic`, and `__builtin_choose_expr` (#6722).
+    { "int a[4] = __extension__ \"ab\";", NULL, false },
+    { "int a[4] = _Generic(0, int: \"ab\");", NULL, false },
+    { "int a[4] = __builtin_choose_expr(1, \"ab\", 0);", NULL, false },
+    { "int a[4] = { _Generic(0, int: \"ab\") };", NULL, false },
+    { "char a[8] = _Generic(0, int: L\"ab\", double: \"cd\");", NULL, false },
+    { "char a[8] = __builtin_choose_expr(1, L\"ab\", \"cd\");", NULL, false },
+    { "void f(void) { int a[4] = __extension__ \"ab\"; }", NULL, false },
+    { "void f(void) { int a[4] = _Generic(0, int: \"ab\"); }", NULL, false },
+    { "void f(void) { int a[4] = __builtin_choose_expr(1, \"ab\", 0); }", NULL, false },
+    { "void f(void) { char a[4] = { _Generic(0, int: L\"ab\") }; }", NULL, false },
+    { "void f(void) { struct { int s[4]; } x = { _Generic(0, int: \"ab\") }; }", NULL, false },
+    { "void f(void) { struct { int s[4]; } x = { __builtin_choose_expr(1, \"ab\", 0) }; }", NULL, false },
+};
+
+// Non-literal or malformed `__extension__`, `_Generic`, and `__builtin_choose_expr` array initializers (#6722).
+static const WfVlRow wf_vl_wrapped_str[] = {
+    { "char a[8] = _Generic(0, double: \"ab\");", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
+    { "char a[8] = __builtin_choose_expr(1.5, \"ab\", \"cd\");", "the first operand of __builtin_choose_expr is not an integer constant expression", false },
+    { "char a[8] = __builtin_choose_expr(1, \"ab\", undeclared_6722);", "use of undeclared identifier 'undeclared_6722'", false },
+    { "char a[8] = __builtin_choose_expr(1, \"ab\");", "__builtin_choose_expr takes a condition and two expressions", false },
+    { "char a[8] = __extension__ (char*)\"ab\";", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
+    { "char a[8] = _Generic(0, int: \"ab\" + 0);", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
+    { "char a[8] = (__extension__ \"ab\")[1];", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
+    { "void f(int x) { char a[8] = __builtin_choose_expr(x, \"ab\", \"cd\"); }", "the first operand of __builtin_choose_expr is not an integer constant expression", false },
+    { "void f(void) { char a[8] = __builtin_choose_expr(1, \"ab\", undeclared_6722); }", "use of undeclared identifier 'undeclared_6722'", false },
+    { "void f(int x) { char a[8] = __builtin_choose_expr(1, \"ab\", __builtin_choose_expr(x, \"c\", \"d\")); }", "the first operand of __builtin_choose_expr is not an integer constant expression", false },
+    { "struct S { int x; } s; char a[8] = __builtin_choose_expr(1, \"abc\", (int)s);", "a struct or union value cannot be converted to a scalar type", false },
+    { "struct S { int x; } s; void f(void) { char a[8] = __builtin_choose_expr(1, \"abc\", (int)s); }", "a struct or union value cannot be converted to a scalar type", false },
+    { "struct S { int x; } s; struct I { char c[8]; }; struct O { struct I in; int y; }; void f(void) { struct O o = { __builtin_choose_expr(1, \"abc\", (int)s), 1 }; }", "a struct or union value cannot be converted to a scalar type", false },
+    { "struct S { int x; } s; char a[8] = __builtin_choose_expr(1, \"abc\", (double)s);", "a struct or union value cannot be converted to a scalar type", false },
+    { "struct S { int x; } s; char a[8] = __builtin_choose_expr(1, \"abc\", (void*)s);", "a struct or union value cannot be converted to a scalar type", false },
+    { "struct S { int x; } s; char a[8] = __builtin_choose_expr(1, \"abc\", (_Complex double)s);", "a struct or union value cannot be converted to a scalar type", false },
+    { "_Complex double z; char a[8] = __builtin_choose_expr(1, \"abc\", (void*)z);", "a floating value and a pointer cannot be converted to each other", false },
+    { "void* p; char a[8] = __builtin_choose_expr(1, \"abc\", (_Complex double)p);", "a floating value and a pointer cannot be converted to each other", false },
+    { "typedef int V __attribute__((vector_size(16))); V v; char a[8] = __builtin_choose_expr(1, \"abc\", (int)v);", "a vector converts only to and from a vector or an integer of its size", false },
+    { "struct S { int x; } s; int f(void) { return (int)sizeof((int)s); }", "a struct or union value cannot be converted to a scalar type", false },
+    { "struct S { int x; } s; char a[8] = __builtin_choose_expr(1, \"abc\", __builtin_choose_expr(1, 0, (int)s));", "a struct or union value cannot be converted to a scalar type", false },
+    { "struct S { int x; } s; void f(void) { char a[8] = __builtin_choose_expr(1, \"abc\", ({ (int)s; })); }", "a struct or union value cannot be converted to a scalar type", false },
+    { "void f(void) { char a[8] = ({ \"abc\"; }); }", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
+    { "char a[8] = __builtin_choose_expr(0 ? 1, 0 : 1, \"abc\", undeclared_6722);", "use of undeclared identifier 'undeclared_6722'", false },
 };
 
 static const WfVlRow wf_vl_builtins[] = {
@@ -1897,6 +1945,9 @@ static const WfVlRow wf_vl_contexts[] = {
     { "int a[(!__builtin_constant_p(n) ? 5 : n) + 100];", "not an integer constant expression", false },
     { "int f(int x) { const int a = __builtin_constant_p(x); static int s = a; return s; }", "it reads an object 'a'", false },
     { "__typeof__(int (*)[n]) a;", "a variably modified type at file scope", false },
+    { "int a[2], b[n];", "not a constant in an integer constant expression: 'n'", false },
+    { "int a, (*b)[n];", "not a constant in an integer constant expression: 'n'", false },
+    { "typedef int A[2], B[n];", "not a constant in an integer constant expression: 'n'", false },
     { "int* p = (int[n]){ 1 };", "a compound literal of variable length", false },
     { "int a = __builtin_choose_expr(n, 1, 2);", "the first operand of __builtin_choose_expr is not an integer constant expression", false },
     { "int f(int x) { return __builtin_choose_expr(x, 1, 2); }", "the first operand of __builtin_choose_expr is not an integer constant expression", false },
@@ -3050,13 +3101,13 @@ static const WfVlRow wf_vl_prototype[] = {
     { "int f(int k = 3) { return k; }", "malformed parameter declaration", false },
     { "int f(int 3) { return 1; }", "unexpected '3' after 'int'", false },
     { "int f(int k; int j) { return k; }", "malformed parameter declaration", false },
-    { "int f(int (g[3])(int), int k) { return k; }", "malformed parameter declaration", false },
+    { "int f(int (g[3])(int), int k) { return k; }", "an array of functions", false },
     { "int f(int g(int)(int), int k) { return k; }", "malformed parameter declaration", false },
-    { "int f(int g(int)[3], int k) { return k; }", "malformed parameter declaration", false },
-    { "int f(int (g(int))[3], int k) { return k; }", "malformed parameter declaration", false },
-    { "int f(F g[3], int k) { return k; }", "malformed parameter declaration", false },
-    { "int f(F g(int), int k) { return k; }", "malformed parameter declaration", false },
-    { "int f(A g(int), int k) { return k; }", "malformed parameter declaration", false },
+    { "int f(int g(int)[3], int k) { return k; }", "a function that returns an array or a function", false },
+    { "int f(int (g(int))[3], int k) { return k; }", "a function that returns an array or a function", false },
+    { "int f(F g[3], int k) { return k; }", "an array of functions", false },
+    { "int f(F g(int), int k) { return k; }", "a function that returns an array or a function", false },
+    { "int f(A g(int), int k) { return k; }", "a function that returns an array or a function", false },
     { "int f(int g(int (*)(int 3)), int k) { return k; }", "unexpected '3' after 'int'", false },
     { "int f(int g[3, int k) { return k; }", "array parameter has no closing ']'", false },
     { "int f(unknown *p, int k) { return k; }", "parameter has no known type", false },
@@ -3127,8 +3178,7 @@ static const WfVlRow wf_vl_align_invalid[] = {
     { "int g __attribute__((aligned(24))) = 1;", "requested alignment is not a power of 2", false },
 };
 
-// A declarator has sixteen array dimensions in a row, and one that wf_parse_decl_item_cold reads whole up to eight levels of them (#6041).
-// A ninth was dropped, and the type's size with it, by each reader that a declaration has a shorter way through (#6078).
+// A declarator has sixteen array dimensions in a row (#6078), and up to 63 parentheses inside one another (#6202).
 static const WfVlRow wf_vl_declarator[] = {
     { "int (*(*p)(void))[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; _Static_assert(sizeof *p() == 24, \"\");", NULL, true },
     { "int (*(*p)(void))[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3];", "more than sixteen array dimensions", false },
@@ -3173,8 +3223,10 @@ static const WfVlRow wf_vl_declarator[] = {
     { "int f(int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]) { return sizeof *a; }", "more than sixteen array dimensions", false },
     { "int f(int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]); int g(void) { return f(0); }", NULL, true },
     { "int f(int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]); int g(void) { return f(0); }", "more than sixteen array dimensions", false },
-    { "int (*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void);", NULL, true },
-    { "int (*(*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void))(void);", "unexpected '('", false },
+    { "int (*(*(*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void))(void))(void);", NULL, true },
+    // 63 parentheses inside one another (C17 5.2.4.1), and one more.
+    { "#define P7(x) (((((((x)))))))\n#define P63(x) P7(P7(P7(P7(P7(P7(P7(P7(P7(x)))))))))\nint P63(x); int f(int P63(y)) { int P63(z) = y; return z + (int)sizeof(int (*P7(P7([2])))[3]); }", NULL, true },
+    { "#define P7(x) (((((((x)))))))\n#define P63(x) P7(P7(P7(P7(P7(P7(P7(P7(P7(x)))))))))\nint (P63(x));", "more than 63 parentheses", false },
     // Up to sixteen stars in a row have qualifiers (#6077).
     { "struct S { int (*************** const x)[2]; } s; _Static_assert(_Generic(&s.x, int (*************** const *)[2]: 1, default: 0), \"\");", NULL, true },
     { "struct S { int (**************** const x)[2]; } s; _Static_assert(_Generic(&s.x, int (****************)[2]: 0, int (*****************)[2]: 0, default: 1), \"\");", NULL, true },
@@ -3344,6 +3396,7 @@ static const WfVlGroup wf_vl_groups[] = {
     // A string literal, in parentheses (#5892) or bare (#5977), that doesn't fit the array's element type: outside braces,
     // and in braces where its address doesn't fit the element.
     { "paren_str", BUSTER_WF_VL_ROWS(wf_vl_paren_str), .pattern = "array initialized from a string literal of another element type" },
+    { "wrapped_str", BUSTER_WF_VL_ROWS(wf_vl_wrapped_str), .clang = WF_VL_CLANG_AGREES },
     // Unknown ordinary __builtin_* names (#5565) instead of an undefined call. Supported builtins stay accepted (builtins.c,
     // prefetch.c), and so do extra/unknown_builtin_ok.c's.
     { "unknown_builtin", BUSTER_WF_VL_ROWS(wf_vl_builtins), .clang = WF_VL_CLANG_UNASKED, .pattern = "unknown builtin" },
@@ -3731,11 +3784,28 @@ static void wf_vl_accepted(WfFx* fx)
     wf_vl_compiles(fx, "predefines_absent.c", NULL, "predefines.o");
     // An unused macro body, skipped group, stringized name or explicitly declared user function named __builtin_* (#5565).
     wf_vl_compiles(fx, "unknown_builtin_ok.c", NULL, "unknown.o");
-    // A string literal in parentheses initializes a character array as the bare literal does (#5892): the same object, so the
-    // same section bytes, offsets and symbol sizes.
-    if (wf_vl_compiles(fx, "paren_str_same.c", "-DP(s)=(s)", "paren.o") && wf_vl_compiles(fx, "paren_str_same.c", "-DP(s)=s", "bare.o"))
+    // A string literal in parentheses (#5892) or behind `__extension__`, `_Generic`, or `__builtin_choose_expr` (#6722)
+    // initializes a character array as the bare literal does: the same object, so the same section bytes, offsets and symbol sizes.
+    if (wf_vl_compiles(fx, "paren_str_same.c", "-DP(s)=s", "bare.o"))
     {
-        wf_vl_same_object(fx, "paren_str: parentheses around a string literal initializer", wf_dr_at(fx, "bare.o"), wf_dr_at(fx, "paren.o"));
+        static const struct
+        {
+            const char* flag;
+            const char* obj;
+            const char* label;
+        } same_wraps[4] = {
+            { "-DP(s)=(s)", "paren.o", "paren_str: parentheses around a string literal initializer" },
+            { "-DP(s)=__extension__ s", "ext.o", "paren_str: __extension__ before a string literal initializer" },
+            { "-DP(s)=_Generic(0, int: s)", "gen.o", "paren_str: _Generic around a string literal initializer" },
+            { "-DP(s)=__builtin_choose_expr(1, s, 0)", "choose.o", "paren_str: __builtin_choose_expr around a string literal initializer" },
+        };
+        for (uint32_t i = 0u; i < 4u; i += 1u)
+        {
+            if (wf_vl_compiles(fx, "paren_str_same.c", same_wraps[i].flag, same_wraps[i].obj))
+            {
+                wf_vl_same_object(fx, same_wraps[i].label, wf_dr_at(fx, "bare.o"), wf_dr_at(fx, "%s", same_wraps[i].obj));
+            }
+        }
     }
     // __STDC_NO_COMPLEX__ stays undefined and <complex.h> compiles; dormant macro bodies, skipped groups, stringized and
     // unused macro arguments stay accepted (#5562); complex.c checks the values.
@@ -3743,6 +3813,40 @@ static void wf_vl_accepted(WfFx* fx)
     wf_vl_compiles(fx, "complex_dormant.c", NULL, "complex.o");
     wf_vl_compiles(fx, "complex_boundary.c", NULL, "complex.o");
     wf_vl_clang(fx, "complex_boundary.c", BUSTER_WF_VL_SOURCE(fx, "extra/complex_boundary.c"), "-std=gnu17", true);
+}
+
+// A NAME.c with a NAME_main.c is a unit, and without its line in wf_vl_units nothing would run it. asm_ident.c is `objcheck`'s.
+static void wf_vl_listed(WfFx* fx)
+{
+    uint32_t units = 0u;
+    DIR* const dir = opendir(BUSTER_WF_VL_SOURCE(fx, "."));
+    for (const struct dirent* entry = dir != NULL ? readdir(dir) : NULL; entry != NULL; entry = readdir(dir))
+    {
+        const size_t length = strlen(entry->d_name);
+        const bool harness = length > 7u && strcmp(entry->d_name + length - 7u, "_main.c") == 0;
+        const int stem = harness ? (int)length - 7 : 0;
+        if (harness && access(BUSTER_WF_VL_SOURCE(fx, "%.*s.c", stem, entry->d_name), R_OK) == 0 && strncmp(entry->d_name, "asm_ident_", 10u) != 0)
+        {
+            bool listed = false;
+            for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(wf_vl_units) && !listed; i += 1u)
+            {
+                listed = strlen(wf_vl_units[i].name) == (size_t)stem && memcmp(wf_vl_units[i].name, entry->d_name, (size_t)stem) == 0;
+            }
+            units += 1u;
+            if (!listed)
+            {
+                wf_fx_fail(fx, "%.*s.c has no line in wf_vl_units, so nothing runs it", stem, entry->d_name);
+            }
+        }
+    }
+    if (dir != NULL)
+    {
+        closedir(dir);
+    }
+    if (units == 0u)
+    {
+        wf_fx_fail(fx, "no unit with a NAME_main.c in the fixtures' directory");
+    }
 }
 
 // By language mode: explicit `int` prototype and K&R definitions are valid controls of the implicit ones (#5584). GNU old-style
@@ -6091,7 +6195,7 @@ static const WfVlFeature wf_vl_features[] = {
     { "__PRAGMA_REDEFINE_EXTNAME", "#pragma redefine_extname other puts\nint other(const char *);\nint main(void) { return other(\"renamed\") < 0; }", NULL, false, "#pragma redefine_extname is not supported" },
     { "__GCC_ASM_FLAG_OUTPUTS__", "int main(int c, char **v) { int z; __asm__(\"testl %1, %1\" : \"=@ccz\"(z) : \"r\"(c)); return printf(\"%d\\n\", z) < 0; }", NULL, false, "'testl %1, %1' unsupported inline assembly" },
     { "__GCC_HAVE_DWARF2_CFI_ASM", "int main(void) { __asm__(\".cfi_remember_state\\n.cfi_restore_state\"); return printf(\"cfi\\n\") < 0; }", NULL, false, ".cfi_restore_state' unsupported inline assembly" },
-    { "__SEG_FS", "int main(void) { return printf(\"%d\\n\", *(void *__seg_fs *)0 != 0) < 0; }", NULL, false, "expected an expression after '('" },
+    { "__SEG_FS", "int main(void) { return printf(\"%d\\n\", *(void *__seg_fs *)0 != 0) < 0; }", NULL, false, "unexpected '__seg_fs' after '*'" },
     { "__SEG_GS", "static int get(int __seg_gs *p) { return *p; }\nint main(int c, char **v) { return printf(\"%d\\n\", c > 9 ? get(0) : 1) < 0; }", NULL, false, "malformed parameter declaration" },
     { "__STDC_EMBED_FOUND__", "static const unsigned char a[] = {\n#embed \"macro.c\" limit(1)\n};\nint main(void) { return printf(\"%d\\n\", a[0]) < 0; }", NULL, false, "invalid preprocessing directive '#embed'" },
 };
@@ -6219,6 +6323,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_long_double_header,
     wf_vl_hashes,
     wf_vl_accepted,
+    wf_vl_listed,
     wf_vl_harnesses,
     wf_vl_raw_bytes,
     wf_vl_relocations,

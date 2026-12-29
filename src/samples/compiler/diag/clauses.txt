@@ -207,7 +207,7 @@
 6.7.6.3p15|old_style_ninth_missing|'f' is declared again with another type|int f(a, b, c, d, e, g, h, i, j) int a, b, c, d, e, g, h, i, j; { return j; } int f(int, int, int, int, int, int, int, int);|int f(int, int, int, int, int, int, int, int, int); int f(a, b, c, d, e, g, h, i, j) int a, b, c, d, e, g, h, i, j; { return j; }
 6.7.6.3p15|prototype_then_eighth_parameter|'f' is declared again with another type|int f(int, int, int, int, int, int, int, double); int f(a, b, c, d, e, g, h, i) int a, b, c, d, e, g, h, i; { return i; }|int f(int, int, int, int, int, int, int, double); int f(a, b, c, d, e, g, h, i) int a, b, c, d, e, g, h; double i; { return a; }
 6.7.1p3|thread_local_once|'x' is thread-local in one declaration and not in another|extern _Thread_local int x; int x;|extern _Thread_local int x; _Thread_local int x;
-6.7.1p7|static_function_in_a_block|'g' is a function that a block declares static|int f(void) { static int g(void); return 0; }|static int g(void) { return 0; } int f(void) { int g(void); return g(); }
+6.7.1p7|static_function_in_a_block|a function declared in a block cannot be static|int f(void) { static int g(void); return 0; }|static int g(void) { return 0; } int f(void) { int g(void); return g(); }
 6.7.2.3p1|struct_twice|'S' is defined twice|struct S { int a; }; struct S { int a; };|struct S; struct S { int a; }; struct S;
 6.7.2.3p1|struct_in_a_struct_twice|'S' is defined twice|struct S { int a; }; struct R { struct S { int a; } s; };|struct S { int a; }; struct R { struct S s; };
 6.7.2.3p1|struct_in_a_list_and_its_body|'S' is defined twice|int f(struct S { int a; } *p) { struct S { int a; } s = { 1 }; return s.a; }|int f(struct S *p) { struct S { int a; } s = { 1 }; p = &s; return p->a; }
@@ -224,7 +224,7 @@
 6.7.6p1|parameter_comma|unexpected ')' after ','|int f(int a, );|int f(int a, int b);
 6.7.6p1|ellipsis_not_last|unexpected ',' after '.'|int f(int a, ..., int b);|int f(int a, int b, ...);
 6.7.6.2p1|array_double|not an integer constant expression|int a[2.0];|int a[2];
-6.7.6.2p1|array_of_functions|unexpected '(' after ']'|int a[2](void);|int (*a[2])(void);
+6.7.6.2p1|array_of_functions|an array of functions|int a[2](void);|int (*a[2])(void);
 6.7.6.2p1|array_of_incomplete|an array of elements of incomplete type|struct s; struct s a[2];|struct s; struct s *a[2];
 6.7.6.2p1|array_of_void|an array of elements of incomplete type|void a[2];|void *a[2];
 6.7.6.2p1|array_static_outside|unexpected 'static' after '['|int a[static 2];|int f(int a[static 2]);

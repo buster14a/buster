@@ -598,7 +598,6 @@ BUSTER_WF_WARM_FE static uint32_t wf_parse_fn_params_cold(WfEngine* eng, uint32_
 BUSTER_WF_PRESERVE_COLD
 static void wf_read_kept_list_cold(WfEngine* eng, uint32_t fn, uint32_t p, uint32_t limit, uint32_t result, WfFnParamRes* out)
 {
-    eng->vm_params = false;
     eng->list_declares = false;
     (void)wf_parse_fn_params_cold(eng, p, limit, result, out);
     if (eng->list_declares)
@@ -1008,15 +1007,11 @@ static void wf_declare_local_again_cold(WfEngine* eng, uint32_t id, WfBind bind,
     }
 }
 
-// A block declares the function id, whose result has the type word RESULT (C17 6.7.1p7, 6.7.6.2p2).
+// A block declares the function id, whose result has the type word RESULT, which can't vary (C17 6.7.6.2p2).
 BUSTER_WF_PRESERVE_COLD
-static void wf_check_block_fn_cold(WfEngine* eng, uint32_t id, uint32_t result, bool is_static)
+static void wf_check_block_fn_cold(WfEngine* eng, uint32_t id, uint32_t result)
 {
-    if (is_static)
-    {
-        wf_refuse_again_cold(eng, id, BUSTER_WF_BLOCK_STATIC);
-    }
-    else if (wf_ty_varies_cold(eng, result, false))
+    if (wf_ty_varies_cold(eng, result, false))
     {
         wf_refuse_again_cold(eng, id, BUSTER_WF_BLOCK_VARIES);
     }
@@ -1081,8 +1076,7 @@ static void wf_enter_params_cold(WfEngine* eng, uint32_t p, uint32_t limit, cons
 {
     const WfTile* const tile = eng->tile;
     uint32_t depth = 0u;
-    // The entry of a function reads its list again, with its parameters bound (wf_enter_vm_params_cold).
-    bool in_param = !eng->vm_eval && count != 0u;
+    bool in_param = count != 0u;
     for (uint32_t t = p; in_param && t < limit; t += 1u)
     {
         const uint8_t kind = tile->kind[t];
