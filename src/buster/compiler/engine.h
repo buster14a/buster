@@ -4763,19 +4763,25 @@ static inline WfType wf_param_word_full(const WfEngine* eng, uint32_t word)
                                                         : wf_type_make(word & BUSTER_WF_PARAM_WORD_TY_MASK, ident >> BUSTER_WF_PARAM_CODE_SHIFT);
 }
 
-// Writes the words of the n parameters with types tys and identifier words idents (wf_param_pack).
-static inline void wf_param_words(WfEngine* eng, uint32_t* words, const uint32_t* tys, const uint32_t* idents, uint32_t n)
+// Sixteen parameters whose types need no rows.
+static inline __m512i wf_param_words_in_place(__m512i ty, __m512i ident)
 {
     const __m512i ty_mask = _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_TY_MASK);
     const __m512i kept = _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_KEPT);
     const __m512i moved = _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_MOVED);
+    const __m512i above = _mm512_and_si512(_mm512_slli_epi32(ident, BUSTER_WF_PARAM_WORD_SHIFT), moved);
+    return _mm512_or_si512(_mm512_and_si512(ty, ty_mask), _mm512_ternarylogic_epi32(above, ident, kept, 0xf8));
+}
+
+// Writes the words of the n parameters with types tys and identifier words idents (wf_param_pack).
+static inline void wf_param_words(WfEngine* eng, uint32_t* words, const uint32_t* tys, const uint32_t* idents, uint32_t n)
+{
     for (uint32_t i = 0u; i < n; i += 16u)
     {
         const __mmask16 in = (__mmask16)_bzhi_u32(0xffffu, n - i < 16u ? n - i : 16u);
         const __m512i ty = _mm512_maskz_loadu_epi32(in, tys + i);
         const __m512i ident = _mm512_maskz_loadu_epi32(in, idents + i);
-        const __m512i above = _mm512_and_si512(_mm512_slli_epi32(ident, BUSTER_WF_PARAM_WORD_SHIFT), moved);
-        const __m512i word = _mm512_or_si512(_mm512_and_si512(ty, ty_mask), _mm512_ternarylogic_epi32(above, ident, kept, 0xf8));
+        const __m512i word = wf_param_words_in_place(ty, ident);
         _mm512_mask_storeu_epi32(words + i, in, word);
         // Few parameters have a row: one at a time.
         for (uint32_t left = _mm512_movepi32_mask(ident); BUSTER_UNLIKELY(left != 0u); left &= left - 1u)
