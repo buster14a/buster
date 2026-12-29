@@ -127,11 +127,13 @@ BUSTER_WF_WARM_FE static void wf_check_stored_protos(WfEngine* eng);
 static bool wf_proto_names_repeat_warm(const uint8_t* kinds, const uint32_t* datas, uint32_t count);
 
 // Whether two parameters of a prototype that would stay unread may have one name, by the count tokens of its list: true for more than 32.
-// Every prototype in a header passes here, so what is asked first is whether any identifier stands in the list twice, a type's included.
+// Every prototype in a header passes here, so what is asked first is whether any identifier stands in the list twice, but for those that a
+// parameter begins with, which are types: `size_t, size_t`.
 static inline __attribute__((always_inline)) bool wf_proto_names_repeat(const uint8_t* kinds, const uint32_t* datas, uint32_t count)
 {
     const __m256i k = _mm256_loadu_si256((const __m256i*)(const void*)kinds);
-    const uint32_t idents = _bzhi_u32(_mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8((char)WF_TOK_IDENT)), count);
+    const uint32_t commas = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8((char)WF_TOK_COMMA));
+    const uint32_t idents = _bzhi_u32(_mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8((char)WF_TOK_IDENT)), count) & ~((commas << 1) | 1u);
     const __mmask16 low = (__mmask16)idents;
     __m512i ids = _mm512_maskz_loadu_epi32(low, datas);
     bool many = false;
