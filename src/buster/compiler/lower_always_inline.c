@@ -752,13 +752,13 @@ static void wf_ai_hide_caller(WfEngine* eng, const WfAlwaysInlineFn* f)
             }
             if (!seen)
             {
-                wf_tag_bind_local(eng, tid, eng->tag_undo[t].prev, 0u);
+                wf_tag_bind_local(eng, tid, eng->tag_undo[t].prev, 0u, 0u);
             }
         }
     }
     else if (eng->tag_undo_count != 0u)
     {
-        wf_tag_bind_local(eng, 0u, 0u, 0u); // of no name
+        wf_tag_bind_local(eng, 0u, 0u, 0u, 0u); // of no name
     }
 }
 
@@ -1016,8 +1016,11 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     }
     if (BUSTER_UNLIKELY(eng->list_names_kept != 0u))
     {
-        wf_enter_list_names_cold(eng, d->name_id);
+        wf_enter_list_names_cold(eng, d->name_id, UINT32_MAX);
     }
+    // The body's own names stand in a tile of their own.
+    const uint32_t saved_undo_base = eng->undo_base;
+    eng->undo_base = eng->undo_count;
     st->active[st->depth] = fi;
     st->call_tokens = st->depth == 0u ? d->tok_count : st->call_tokens + d->tok_count;
     st->fn_tokens = st->fn_name == eng->cur_fn_name_id ? st->fn_tokens + d->tok_count : d->tok_count;
@@ -1080,6 +1083,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         eng->binds[u.ident_id] = u.prev;
         (void)wf_swap_local_ex(eng, u.ident_id, u.prev_code);
     }
+    eng->undo_base = saved_undo_base;
     if (saved_tag_undo < eng->tag_undo_count)
     {
         wf_tag_pop_to(eng, saved_tag_undo);

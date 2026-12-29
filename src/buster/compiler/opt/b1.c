@@ -677,6 +677,7 @@ struct WfB1FnCtx
     uint32_t* loc_dirty;
     uint32_t loc_dirty_count;
     uint32_t loc_dirty_cap;
+    uint32_t decl_at; // the token of the declaration that binds a name, as wf_declare_local has it
 
     // The names whose subscript the function assigns to or takes the address of (wf_b1_vec_ident_is_written), once looked for.
     uint32_t vec_written[16];
@@ -2495,6 +2496,7 @@ static bool wf_b1_fn_ctx_begin(WfB1FnCtx* fc, WfB1ModuleCtx* mc, const WfOptFnDe
     fc->vec_scanned = false;
     fc->decl_align = 0u;
     fc->bound_count = 0u;
+    fc->decl_at = 0u; // the body's `{`, for the parameters
     fc->split_fields_used = 0u;
     fc->cur_terminated = false;
     fc->no_return_at = UINT32_MAX;
@@ -2561,6 +2563,17 @@ static inline __attribute__((always_inline)) bool wf_b1_refuse_type(WfB1FnCtx* f
     return binary128 || complex || atomic;
 }
 
+// The name id has a meaning already where fc->decl_at declares it. The words of an error are those of -O0's copy, which reads the function
+// again.
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_b1_declare_again_cold(WfB1FnCtx* fc, uint32_t id, WfBind bind, WfTypeCode code)
+{
+    if (wf_undo_of(fc->eng, id) != UINT32_MAX)
+    {
+        wf_declare_local_again_cold(fc->eng, id, bind, code, fc->decl_at);
+    }
+}
+
 // Declares a name in the function: a local variable, or a typedef, whose var_id and sym_id are UINT32_MAX and whose flags
 // have BUSTER_WF_B1_LOC_TYPEDEF. The engine's own evaluators and parsers, which constant expressions, typeof and local types
 // go through, find it in binds as bind; wf_bind_pop_to takes it back where wf_b1_loc_pop_to does.
@@ -2615,7 +2628,12 @@ static void wf_b1_loc_push(WfB1FnCtx* fc, uint32_t ident_id, WfBind bind, WfType
         {
             wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "too many locals");
         }
+        if (BUSTER_UNLIKELY(mc->eng->binds[ident_id] != 0u))
+        {
+            wf_b1_declare_again_cold(fc, ident_id, bind, code);
+        }
         wf_bind_push(mc->eng, ident_id, bind, code);
+        mc->eng->undo_at[mc->eng->undo_count - 1u] = fc->decl_at + 1u;
         const bool has_var = var_id != UINT32_MAX;
         const bool has_sym = sym_id != UINT32_MAX;
         uint32_t fl = ((uint32_t)flags & (BUSTER_WF_B1_LOC_VLA | BUSTER_WF_B1_LOC_STATIC | BUSTER_WF_B1_LOC_TYPEDEF)) |
@@ -2660,14 +2678,15 @@ static void wf_b1_loc_bind_local(WfB1FnCtx* fc, uint32_t ident_id, uint32_t var_
                       (wf_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != BUSTER_WF_TY_STRUCT &&
                       !wf_ty_is_float128(wf_ty) &&
                       fc->loc_undo_count < fc->loc_undo_cap && fc->loc_dirty_count < fc->loc_dirty_cap &&
-                      eng->undo_count < BUSTER_WF_MAX_UNDO && trace_ok))
+                      eng->undo_count < BUSTER_WF_MAX_UNDO && eng->binds[ident_id] == 0u && trace_ok))
     {
         const uint32_t uc = eng->undo_count;
         WfUndo* const eu = &eng->undo[uc];
         eu->ident_id = ident_id;
         eu->prev_next_callee = eng->fn_next_callee;
-        eu->prev = eng->binds[ident_id];
+        eu->prev = 0u;
         eu->prev_code = wf_swap_local_ex(eng, ident_id, code);
+        eng->undo_at[uc] = fc->decl_at + 1u;
         eng->undo_count = uc + 1u;
         eng->binds[ident_id] = wf_bind_local_stack(0, wf_ty);
 

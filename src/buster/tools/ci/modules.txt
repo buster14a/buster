@@ -541,6 +541,8 @@ hook   lower      b1         macro      BUSTER_WF_B1_LOC_TYPEDEF buster-opt wf_o
 because the walk has a binary operator with both of its operands, and in buster-opt B1 makes the operation
 hook   lower      b1         function   wf_b1_emit_assign buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_b1_emit_binop buster-opt wf_opt_b1_test
+because an enumerator that hides a variable leaves the function to -O0, which lower's reader of enums says to B1
+hook   lower      b1         function   wf_b1_declare_enumerator_cold buster-opt wf_opt_b1_test
 because -O0's lowering also runs for its checks alone, and B1 knows builtins that it doesn't
 hook   lower      codegen    field      WfOptCtx.checking buster-opt wf_opt_b1_test
 because a call that doesn't return ends B1's block, and only the walk knows where its statement ends

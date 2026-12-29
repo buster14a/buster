@@ -471,6 +471,7 @@ static uint32_t wf_ce_bind_aside_cold(WfEngine* eng, uint32_t undo, uint32_t tag
         aside[i - 1u] = e;
         aside[i - 1u].prev = eng->binds[e.ident_id];
         aside[i - 1u].prev_code = wf_swap_local_ex(eng, e.ident_id, e.prev_code);
+        eng->constants->const_aside_at[i - 1u] = eng->undo_at[undo + i - 1u];
         eng->binds[e.ident_id] = e.prev;
     }
     for (uint32_t i = tag_names; i > 0u; i -= 1u)
@@ -500,6 +501,7 @@ static void wf_ce_bind_again_cold(WfEngine* eng, uint32_t aside_count)
         e.prev_code = wf_swap_local_ex(eng, e.ident_id, e.prev_code);
         eng->binds[e.ident_id] = now;
         eng->undo[eng->undo_count + i] = e;
+        eng->undo_at[eng->undo_count + i] = eng->constants->const_aside_at[i];
     }
     for (uint32_t i = 0u; i < tag_names; i += 1u)
     {

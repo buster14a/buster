@@ -720,6 +720,8 @@ static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, 
     bool runtime = false;
     const uint32_t mark = fc->eng->undo_count;
     const uint32_t tag_mark = fc->eng->tag_undo_count;
+    // The declarator is read for its types elsewhere, so what the extent defines is in no scope here. A parameter's is its list's.
+    const uint16_t outer = wf_enter_list_scope(fc->eng, s);
     for (uint32_t t = s; t < e && !runtime; t += 1u)
     {
         const uint8_t k = kinds[t];
@@ -752,9 +754,9 @@ static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, 
                        wf_bind_sym_kind(fc->eng->binds[id]) != WF_SYM_TYPEDEF);
         }
     }
+    fc->eng->list_scope = outer;
     if (BUSTER_UNLIKELY(fc->eng->undo_count != mark || fc->eng->tag_undo_count != tag_mark))
     {
-        // The declarator is read for its types elsewhere, and what a parameter's extent defines is its list's.
         wf_forget_names_cold(fc->eng, mark, tag_mark);
     }
     return runtime;
