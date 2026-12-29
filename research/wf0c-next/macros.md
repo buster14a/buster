@@ -17,13 +17,13 @@ miss). "all" is a whole compile over B's, "pp" the `wf_pp_` functions over B's.
 | 8, 9 | three more faults put right, one of them serious | 0.869 / 0.544 | 0.942 / 0.740 | 0.958 / 0.745 | 0.970 / 0.774 | 0.979 / 0.822 | 0.984 / 0.856 | 0.983 / 0.904 |
 | 10 | the loop ends when the table of names grows | 0.869 / 0.542 | 0.943 / 0.742 | 0.958 / 0.748 | 0.971 / 0.778 | 0.980 / 0.828 | 0.983 / 0.855 | 0.982 / 0.904 |
 | 11, 12 | three more faults of steps 2 and 4 | 0.872 / 0.551 | 0.944 / 0.748 | 0.960 / 0.754 | 0.972 / 0.783 | 0.980 / 0.836 | 0.985 / 0.863 | 0.983 / 0.907 |
-| 13 | a crash of step 3, and three looks behind a plan's end | 0.870 / 0.551 | 0.942 / 0.746 | - | 0.970 / 0.780 | 0.978 / 0.833 | - | - |
+| 13 | a crash of step 3, and three looks behind a plan's end | 0.870 / 0.550 | 0.943 / 0.747 | 0.957 / 0.751 | 0.970 / 0.780 | 0.979 / 0.832 | 0.982 / 0.862 | 0.982 / 0.907 |
 
-musl, 24 files with a process each: 0.994 / 0.916 after step 11. Its batch is too long for Pin's command line. Steps 8 and 9 add no instructions
+musl, 24 files with a process each: 0.992 / 0.916 after step 13. Its batch is too long for Pin's command line. Steps 8 and 9 add no instructions
 that these counts show, and steps 10 to 13 add 0.1%.
 
 **The aim is not reached.** It was 0.5 for `wf_pp_` on the Lua batch, radbin, lnk and raddbg, and 0.667 on sqlite3, shell, c-testsuite and
-musl. The Lua batch is close, the others are not. No corpus is slower by the model; c-testsuite executes 0.02% more instructions. Nothing here has been timed on the 9700X.
+musl. The Lua batch is close, the others are not. No corpus is slower by the model; c-testsuite executes 0.03% more instructions. Nothing here has been timed on the 9700X.
 
 What is left of `wf_pp_`, in points of B's: the loop itself (3 in Lua, 8 in radbin, 12 in raddbg, 23 in sqlite3), nearly one misprediction for
 each macro that it stops at; reading texts (5 to 8); plain calls (3 to 10); making plans (10 in Lua, 9 in radbin); and 6 to 15 for includes, `#if` and
@@ -160,17 +160,21 @@ takes the program. The old compiler's mask of all special tokens was taken for t
 One of 200,000 programs crashed. `macros/sanitize.sh` finds such things every time: it runs the generator on drivers with AddressSanitizer and
 MemorySanitizer, and both find the known faults of steps 3 and 4 at once. MemorySanitizer showed three places where a vector's look at the token behind
 the next one went past the plan's end. What stood there could refuse a plan or send it a slower way, never with other tokens. Then
-58,000 programs were clean with the one and 49,000 with the other.
+the generator's programs were clean with both.
 
 mfuzz keeps every program that differs now, and three of four batches have only files that B takes (one bad file made a batch fail, and then
 only messages were compared: 95% of them). `classify.py` asks clang about the first token that differs, and `redc.py` makes a batch small
 while clang agrees with B. `whole.py` is the strictest: it compares the whole token streams with clang's and gcc's.
 
-On step 9, 100,000 new programs (80,000 files and 20,000 batches of six) were compared with B; 931 differ. In 319 this build has the whole token
-stream right and B has not; in 7 both are right (clang and gcc don't agree); in 11 neither is, or the compilers' output can't be read back; in none B
-alone is right. The other 594 have no right answer: both builds refuse 256, with the same exit code, and 338 have an invalid `##`. A token that only B has as
-clang does was found behind an invalid `##` alone. The same went for the 868 of 100,000 that differed on step 8 with step 9's fix. 65% of the files and 41% of the
-batches are refused by both builds, so their messages are compared, and their tokens up to the mistake.
+On step 13, 100,000 new programs (80,000 files and 20,000 batches of six) were compared with B; 719 differ, all with B's exit code. In 168 this
+build has the whole token stream right and B has not; in 242 both are right (mostly B leaves out a place in a batch, or clang and gcc don't agree); in 8
+neither is, or the compilers' output can't be read back; in none B alone is right. The other 301 have no right answer: both builds refuse 144, and 157
+have an invalid `##`. A third of the files and a quarter of the batches are refused by both, so their messages are compared, and their tokens up
+to the mistake. 40,000 more programs are clean with AddressSanitizer and with MemorySanitizer.
+
+All groups of `wf_gates` pass on step 13, and `msan`. So do 9,999 of 10,000 units of `wf_cxx_check --generate`; the other one is wrong in B, too.
+`check-call-graph` fails, as it does on B, for the cycle of `wf_hdr_cont_advance_cold`, which has two functions of `demand.c` in it now. Step 14 adds
+the recursion of `wf_pp_plan_make` to its list, with its bound.
 
 ## Where the output differs from B's on purpose
 
