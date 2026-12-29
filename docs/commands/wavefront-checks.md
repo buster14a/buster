@@ -672,7 +672,7 @@ control: exit 0 with a fresh object and depfile.
   pair goes. The `diag` suite has Clang (`-std=c17 -pedantic-errors`) and `buster-cc -std=c17` refuse the invalid unit and compile the valid
   one. `buster-cc` must say MESSAGE and leave no object. The `errors` suite asks the same of `buster-opt -O2`. A violation that `main` accepts
   has no pair: the issues under [#5564](https://github.com/buster14a/buster/issues/5564) add theirs.
-- **Count:** the suite prints `diagnostics: 369 C17 pairs`, the six and those by clause, and fails below issue #5636's target of 200. The
+- **Count:** the suite prints `diagnostics: 381 C17 pairs`, the six and those by clause, and fails below issue #5636's target of 200. The
   units of `wf_fx_diagnostics` (`gates_fixtures.c`) and `tokens-bad.txt` are required too, but don't count: some need GNU extensions, such as
   case ranges, and several test one rule.
   GNU-profile checks, optional warnings and invalid programs without a diagnostic obligation stay outside that count.
