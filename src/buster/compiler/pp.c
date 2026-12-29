@@ -418,6 +418,31 @@ static void wf_spell_decode_batch(WfEngine* eng, uint32_t* datas, const uint32_t
     }
 }
 
+static inline bool wf_pp_ident_is_u8(const WfEngine* eng, uint32_t id)
+{
+    return id != 0u && id < BUSTER_WF_MAX_IDENTS && eng->ident_str_len[id] == 2u &&
+           memcmp(wf_ident_ptr(eng, id), "u8", 2u) == 0;
+}
+
+// Refuses a pre-C23 `u8'...'` character constant that survived preprocessing as two juxtaposed tokens
+// (`u8` then a WF_TOK_SPELL character constant) before WF_TOK_SPELL is decoded to WF_TOK_INT (#6769).
+BUSTER_WF_COLD
+static void wf_pp_fail_u8_char_spell_cold(WfEngine* eng, uint32_t base, uint64_t mask)
+{
+    const uint32_t* const datas = eng->tile->data;
+    while (mask != 0u && !eng->failed)
+    {
+        const uint32_t p = base + (uint32_t)_tzcnt_u64(mask);
+        mask &= mask - 1u;
+        const uint32_t off = datas[p];
+        if (wf_pp_ident_is_u8(eng, datas[p - 1u]) && off < eng->src_arena_cap &&
+            eng->src[off] == '\'' && wf_char_has_u8_prefix(eng->src, (uint64_t)off))
+        {
+            wf_fail_cold(eng, "a u8 character constant needs C23");
+        }
+    }
+}
+
 // Puts a WF_TOK_SPELL token back to WF_TOK_INT with its decoded value before lowering (#5448). The tile's source
 // text has left L2 by now and a literal's bytes are read a second time: the walk gathers the literals' offsets and
 // token positions and decodes them in batches, so that their loads overlap and no literal costs a call (#5704).
@@ -433,14 +458,22 @@ static void wf_restore_spelled_ints_range(WfEngine* eng, uint32_t start, uint32_
     // A batch's last eight may run past its count: every entry names source bytes from the start.
     memset(offs, 0, sizeof(offs));
     const __m512i vspell = _mm512_set1_epi8((char)WF_TOK_SPELL);
+    const __m512i vident = _mm512_set1_epi8((char)WF_TOK_IDENT);
     const __m512i iota = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     for (uint32_t i = start; i < end; i += 64u)
     {
         const uint32_t rem = end - i;
         const uint64_t valid = rem >= 64u ? ~UINT64_C(0) : ((UINT64_C(1) << rem) - 1u);
-        const uint64_t all = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + i)), vspell) & valid;
+        const __m512i vk = _mm512_loadu_si512((const void*)(kinds + i));
+        const uint64_t all = (uint64_t)_mm512_cmpeq_epi8_mask(vk, vspell) & valid;
         if (all != 0u)
         {
+            const uint64_t id_here = (uint64_t)_mm512_cmpeq_epi8_mask(vk, vident);
+            const uint64_t prev_id = (id_here << 1) | (uint64_t)(i > 0u && kinds[i - 1u] == WF_TOK_IDENT);
+            if (BUSTER_UNLIKELY((all & prev_id) != 0u) && !wf_char_u8_enabled(eng))
+            {
+                wf_pp_fail_u8_char_spell_cold(eng, i, all & prev_id);
+            }
             _mm512_mask_storeu_epi8((void*)(kinds + i), all, _mm512_set1_epi8((char)WF_TOK_INT));
             uint64_t m = all;
             do
@@ -5475,6 +5508,32 @@ static uint32_t wf_pp_lit_src_keep_cold(WfEngine* eng, const uint8_t* text, uint
     return result;
 }
 
+// Like wf_pp_lit_src_keep_cold for a character constant at buf[pos]: in pre-C23, if `u8` stood immediately
+// before an unprefixed quote in buf (for instance in a spliced macro body), keep those two prefix bytes
+// in front of any arena copy so a surviving juxtaposed `u8'...'` still gets its character diagnostic (#6769).
+BUSTER_WF_COLD
+static uint32_t wf_pp_lit_src_keep_char_cold(WfEngine* eng, const uint8_t* buf, uint32_t pos, uint32_t n, uint32_t src_off)
+{
+    uint32_t result;
+    if (!wf_char_u8_enabled(eng) && buf[pos] == '\'' && wf_char_has_u8_prefix(buf, (uint64_t)pos))
+    {
+        result = wf_lit_src_at(eng, buf + pos, src_off, n);
+        if (result == UINT32_MAX || !wf_char_has_u8_prefix(eng->src, (uint64_t)result))
+        {
+            result = wf_src_arena_copy_literal_cold(eng, buf + pos, n, 2u);
+            if (eng->failed)
+            {
+                result = UINT32_MAX;
+            }
+        }
+    }
+    else
+    {
+        result = wf_pp_lit_src_keep_cold(eng, buf + pos, n, src_off);
+    }
+    return result;
+}
+
 // The character constant whose quote is at buf[qpos], as token *t of a directive's or an argument's text, where t holds
 // all but its kind, length and data; returns the offset past its closing quote. Its prefix starts at buf[start], and
 // src_off is where it may be spelled in eng->src (#5448); one that clang refuses is copied there if it is not (#5895).
@@ -5486,7 +5545,9 @@ static uint32_t wf_pp_char_tok_cold(WfEngine* eng, const uint8_t* buf, uint32_t 
 #if BUSTER_WF_CXX
     const uint32_t off = wf_pp_lit_src_keep_cold(eng, buf + start, n, src_off);
 #else
-    const uint32_t off = (cc.ty != 0u || (int32_t)cc.value < 0) ? wf_pp_lit_src_keep_cold(eng, buf + start, n, src_off) : wf_lit_src_at(eng, buf + start, src_off, n);
+    const uint32_t off = (cc.ty != 0u || (int32_t)cc.value < 0)
+                             ? wf_pp_lit_src_keep_char_cold(eng, buf, start, n, src_off)
+                             : wf_lit_src_at(eng, buf + start, src_off, n);
 #endif
     t->kind = WF_TOK_INT;
     t->len = (uint8_t)(cc.end - qpos);
@@ -5499,10 +5560,10 @@ static uint32_t wf_pp_char_tok_cold(WfEngine* eng, const uint8_t* buf, uint32_t 
 // entry (#5448).
 BUSTER_WF_COLD
 static uint32_t wf_pp_macro_char_tok_cold(WfEngine* eng, WfCharConst cc, uint8_t* out_kind,
-                                          const uint8_t* text, uint32_t n, uint32_t src_off)
+                                          const uint8_t* buf, uint32_t pos, uint32_t n, uint32_t src_off)
 {
     uint32_t result;
-    const uint32_t off = wf_pp_lit_src_keep_cold(eng, text, n, src_off);
+    const uint32_t off = wf_pp_lit_src_keep_char_cold(eng, buf, pos, n, src_off);
     if (!BUSTER_WF_CXX && cc.ty != 0u && cc.ty != BUSTER_WF_CHAR_BAD)
     {
         *out_kind = WF_TOK_INT64;
@@ -6207,7 +6268,7 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
             else
             {
                 // Keep the source spelling so `#if` macro pasting (e.g. `u8 ## 'A'`) sees `'A'`, not `65` (#6769).
-                const uint32_t soff = wf_pp_lit_src_keep_cold(eng, buf + p, (uint32_t)(endq - p), cur_off);
+                const uint32_t soff = wf_pp_lit_src_keep_char_cold(eng, buf, p, (uint32_t)(endq - p), cur_off);
                 if (soff != UINT32_MAX)
                 {
                     out[n - 1u].kind = WF_TOK_SPELL;
@@ -9795,7 +9856,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                         const WfCharConst cc = wf_char_const_cold(eng, bp, (uint64_t)qpos, (uint64_t)body_bytes, true);
                         uint8_t ck = WF_TOK_INT;
                         const uint32_t clen = (uint32_t)(cc.end - p);
-                        const uint32_t cd = wf_pp_macro_char_tok_cold(eng, cc, &ck, bp + p, clen, cur_off);
+                        const uint32_t cd = wf_pp_macro_char_tok_cold(eng, cc, &ck, bp, p, clen, cur_off);
                         tk[tw] = ck;
                         tl[tw] = (uint8_t)(clen < 255u ? clen : 255u);
                         tfl[tw] = fl;
@@ -10158,7 +10219,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 const WfCharConst cc = { .end = endq, .value = cval, .ty = 0u };
                 uint8_t ck = WF_TOK_INT;
                 const uint32_t clen = (uint32_t)(endq - p);
-                const uint32_t cd = wf_pp_macro_char_tok_cold(eng, cc, &ck, bp + p, clen, cur_off);
+                const uint32_t cd = wf_pp_macro_char_tok_cold(eng, cc, &ck, bp, p, clen, cur_off);
                 tk[tw] = ck;
                 tl[tw] = (uint8_t)(clen < 255u ? clen : 255u);
                 tfl[tw] = fl;

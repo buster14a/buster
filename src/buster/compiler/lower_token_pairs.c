@@ -581,6 +581,25 @@ static bool wf_pair_loose_cold(const WfTile* tile, uint32_t p)
 
 BUSTER_WF_COLD static void wf_fail_pp_numbers_range_cold(WfEngine* eng, uint32_t start, uint32_t end);
 
+// Refuses a pre-C23 juxtaposed `u8'...'` whose character constant became WF_TOK_INT64 (e.g. `u8'\xff'`)
+// before reporting a generic unexpected-token error (#6769).
+BUSTER_WF_COLD
+static void wf_fail_pre_c23_u8_pair_cold(WfEngine* eng, uint32_t p)
+{
+    const WfTile* const tile = eng->tile;
+    uint32_t off = 0u;
+    if (!eng->failed && !wf_char_u8_enabled(eng) &&
+        tile->kind[p] == WF_TOK_IDENT && tile->kind[p + 1u] == WF_TOK_INT64 &&
+        wf_pp_ident_is_u8(eng, tile->data[p]) &&
+        tile->data[p + 1u] < eng->i64_count &&
+        wf_lit_src_get(eng, eng->i64_src, tile->data[p + 1u], &off) &&
+        off < eng->src_arena_cap && eng->src[off] == '\'' &&
+        wf_char_has_u8_prefix(eng->src, (uint64_t)off))
+    {
+        wf_fail_cold(eng, "a u8 character constant needs C23");
+    }
+}
+
 // Reports the first broken pair of the tile's count tokens, if any is broken, and empties the tile so that nothing
 // lowers it.
 BUSTER_WF_COLD
@@ -604,6 +623,7 @@ static void wf_pair_fail_cold(WfEngine* eng, uint32_t count)
                 found = true;
                 // `1e+;` is a malformed number before it is a broken pair.
                 wf_fail_pp_numbers_range_cold(eng, 0u, p + 1u);
+                wf_fail_pre_c23_u8_pair_cold(eng, p);
                 wf_fail_unexpected_cold(eng, p + 1u);
             }
         }

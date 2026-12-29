@@ -6328,6 +6328,15 @@ typedef struct
 // cold path, so a kept constant costs the others no test.
 #define BUSTER_WF_CHAR_BAD_VALUE UINT32_C(0x80000000)
 
+// Whether `u8` stands as a standalone prefix immediately before the quote at src[pos]
+// (not part of a longer identifier or pp-number like `foo_u8'a'` or `5e+u8'b'`).
+static bool wf_char_has_u8_prefix(const uint8_t* src, uint64_t pos)
+{
+    return pos >= 2u && src[pos - 1u] == '8' && src[pos - 2u] == 'u' &&
+           (pos < 3u || wf_ident_char_lut[src[pos - 3u]] == 0u) &&
+           !(pos >= 3u && (src[pos - 3u] == '.' || wf_num_is_sign(src[pos - 3u])) && wf_num_covers_cold(src, pos - 2u));
+}
+
 // The encoding prefix ending just before the quote at src[pos]: 'L', 'u', 'U', '8' for u8 (when enabled), or 0.
 // The lexer drops the prefix token, so it is read back from the source, where it ends an identifier only when nothing
 // joins it on the left and no pp-number covers it (`5e+u8'b'`, `1.L'a'`).
@@ -6340,9 +6349,7 @@ static uint8_t wf_char_src_prefix(const WfEngine* eng, const uint8_t* src, uint6
     {
         result = c1;
     }
-    else if (wf_char_u8_enabled(eng) && c1 == '8' && pos >= 2u && src[pos - 2u] == 'u' &&
-             (pos < 3u || wf_ident_char_lut[src[pos - 3u]] == 0u) &&
-             !(pos >= 3u && (src[pos - 3u] == '.' || wf_num_is_sign(src[pos - 3u])) && wf_num_covers_cold(src, pos - 2u)))
+    else if (wf_char_u8_enabled(eng) && wf_char_has_u8_prefix(src, pos))
     {
         result = '8';
     }
