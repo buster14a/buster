@@ -408,38 +408,42 @@ white space (C17 5.1.1.2, 6.10p2). `T((mov r0, #1))` has none, and `int t = 2; #
 
 ## Calls written out in a macro's plan (#6207)
 
-A macro's plan (`wf_pp_compile_tmpl_complex_cold`) has the calls in the macro's body written out: `#define F(x) G(x, 1)` becomes G's
+A macro's plan (`wf_pp_plan_make`) has the calls in the macro's body written out: `#define F(x) G(x, 1)` becomes G's
 body with `x` in it. C replaces step by step instead. First the parameters are replaced and the pastes made, then the result is
 read again, and G's arguments have their own macros replaced before G's body is around them (C17 6.10.3.1p1, 6.10.3.4p1). The plan
 may only be used where both give the same tokens. Otherwise it isn't made, or it ends when it runs and the general expander takes
 the call. That one works step by step and is right in all of these cases.
 
-- **A pasted name in an argument**, `G(NAME_ ## x)`, is only known when the plan runs. `wf_flat_mark_arg_pastes` marks where such a paste
+- **A pasted name in an argument**, `G(NAME_ ## x)`, is only known when the plan runs. `wf_pp_plan_mark_pastes` marks where such a paste
   begins and ends (`BUSTER_WF_PP_PASTE_OPENS`, `_CLOSES`). `wf_pp_exec_paste_bc_cold` ends the plan if the marked part names a macro, and
   goes on if it doesn't. A call costs more only if it needs to: in the eight corpora no call leaves its plan for this. In glibc's
   `<math.h>` the marked part is the second operand of another paste (`__DECL_SIMD_ ## sin ## f`), so `wf_pp_paste_groups` makes it on its
   own and then joins it to the front.
-- **An argument that the inner macro drops** leaves nothing to check when the plan runs. With a marked paste in it there is only a plan if
-  the same paste stands in another place of it, where it is checked (`wf_flat_has_dropped_cold`). The RAD Debugger's `DumpSubset` is one:
-  without its plan each of 22 calls took about 66,000 instructions more. A parameter in a variadic macro's arguments stays in
-  `exp_pmask`, since a comma in its replacement decides which argument is which.
+- **An argument that the inner macro drops** leaves nothing to check when the plan runs. With a paste in it there is no plan. A parameter in a call's
+  arguments stays in `exp_pmask`, since a comma in its replacement decides which argument is which.
 - **What replaces a parameter** may have a comma outside of parentheses (`wf_pp_toks_divide_args`). It may also have a parenthesis whose
   partner is elsewhere (`1)(`), but only if the unit has a macro with such a body. `wf_pp_parens_split` sees that as each used macro's body
   is read, and until then nothing else looks for it (`pp_has_split_parens`). A dropped replacement isn't looked at,
   so its parentheses don't count and it takes no `__COUNTER__` ([#6634](https://github.com/buster14a/buster/issues/6634)).
-- **A name that becomes a call** only with the next tokens: behind an alias (`#define A G`, then `A(M)`), G has to get `M` as it is
-  written, so `wf_pp_flat_go_on_cold` keeps the pass from replacing it. Where a parameter, a paste or a macro may supply the `(`, there
-  is no plan, or it ends (`wf_pp_plan_may_open`). In an argument that is replaced, `wf_pp_expand_range_soa` asks this behind each macro
-  (`wf_pp_call_may_go_on`): `F(G(1) T)` is a call if G leaves a macro's name and T is `(1, 2)`.
-- **What is hidden:** the names of the macros written out around a paste follow its operands in the bytecode
-  (`BUSTER_WF_BC_PASTE_HIDES`), and stay hidden while the pasted name's macro is replaced. A plan with such names isn't taken over into
-  another macro's (`wf_pp_tmpl_hides_names`), since its tokens don't show them. A call's hide set is the one that its name and its `)`
+- **A name that becomes a call** when an argument, a paste or the number of the arguments has brought it (`F` in MD5's `ROUND(F, a, b, c)`, or musl's
+  `__syscall3`): the plan's tokens are a text then, which is read again with these names as its macros (`wf_pp_plan_again`). An alias (`#define A G`, then
+  `A(M)`) is called as the macro that it names. Where a parameter or a macro may supply the `(`, there is no plan, or it ends (`wf_pp_plan_may_open`).
+  In an argument that is replaced, `wf_pp_expand_range_soa` asks this behind each macro (`wf_pp_call_may_go_on`): `F(G(1) T)` is a call if G leaves a
+  macro's name and T is `(1, 2)`.
+- **What is hidden:** a macro's own name in what it became has the flag `BUSTER_WF_PP_NO_EXPAND` in the plans of others (`wf_pp_plan_settle`). A name that
+  is read again may stand in what several macros became, so its plan must not have read one of the names that came before (`wf_pp_plan_meets_cold`). A `##`
+  that stays in the plan has the macros around it as a list (`BUSTER_WF_PP_PLAN_HIDES`), which follows its operands in the bytecode
+  (`BUSTER_WF_BC_PASTE_HIDES`), and they stay hidden while the pasted name's macro is replaced. A plan that has read the name of the macro that uses it is
+  made once more for that macro alone, without replacing the name (`wf_pp_plan_here_cold`). A call's hide set is the one that its name and its `)`
   share, as in the general expander. clang and gcc hide a macro for a shorter time
   ([#6635](https://github.com/buster14a/buster/issues/6635)).
+- **`...`** is one parameter while a text passes it on whole. A text that gives it to a call which takes it apart has a plan for each number of arguments that
+  it is called with, up to eight (`wf_pp_prepare_va_spec_cold`), and so has a variadic macro that a text calls.
+- **A long object-like macro** in a text, one whose plan has more than 128 tokens, is run when the plan runs (`BUSTER_WF_BC_CALL_OBJ`).
 - **An empty parameter** at the edge of a longer argument of `##` (`BUSTER_WF_PP_PARAM_EDGE`) ends the plan: the paste takes the token beside it.
 - **In a batch** later units take a plan's bytecode as it is, with the marks and the hidden names, whose numbers last as long as the
   plans do. `pp_has_split_parens` stays set for as long, so it needs no place in the plan.
-- **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, the end of `values/macro_nest.c`, the batches of `batch/paste`, which the
+- **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, `values/pp_read_again.c`, the end of `values/macro_nest.c`, the batches of `batch/paste`, which the
   sanitizer gates run too, and the families of macros in `wf_cxx_check --generate` ([guide](cxx.md#checks)), which compares the tokens
   with clang's.
 
