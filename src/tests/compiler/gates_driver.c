@@ -1046,6 +1046,314 @@ static void wf_dr_c23_auto_guard(WfFx* fx, const char* opt_driver)
     }
 }
 
+// C23/GNU23 constexpr object semantics, constant contexts, internal linkage, qualifiers and diagnostics (#6771).
+static void wf_dr_c23_constexpr(WfFx* fx, const char* opt_driver)
+{
+    static const WfDrFile files[] = {
+        // 1. Representative #6771 control.
+        { "ce23/repro.c",
+          "constexpr int limit = 5;\n"
+          "static int values[limit];\n"
+          "int get(void) { return sizeof(values) == 5 * sizeof(int) ? 42 : 1; }\n" },
+        // 2. Qualifiers (_Generic on scalar, pointer-itself, array, struct, and block-scope constexpr) and redeclaration.
+        { "ce23/qual_link.c",
+          "constexpr int gx = 10;\n"
+          "extern const int gx;\n"
+          "constexpr int gx2 = 5;\n"
+          "static const int gx2;\n"
+          "static constexpr int sy = 7;\n"
+          "constexpr int *gp = 0;\n"
+          "constexpr int ga[2] = { 9, 11 };\n"
+          "struct Pair { int x; int y; };\n"
+          "constexpr struct Pair pr = { 3, 4 };\n"
+          "int get(void) {\n"
+          "    constexpr int lx = 1;\n"
+          "    constexpr int *lp = 0;\n"
+          "    int q = 0;\n"
+          "    q += _Generic(&gx, const int *: 1, default: 0);\n"
+          "    q += _Generic(&gx2, const int *: 1, default: 0);\n"
+          "    q += _Generic(&gp, int * const *: 1, const int * const *: 0, default: 0);\n"
+          "    q += _Generic(&ga, const int (*)[2]: 1, default: 0);\n"
+          "    q += _Generic(&pr, const struct Pair *: 1, default: 0);\n"
+          "    q += _Generic(&lx, const int *: 1, default: 0);\n"
+          "    q += _Generic(&lp, int * const *: 1, default: 0);\n"
+          "    return q == 7 ? (gx + gx2 + sy + ga[0] + ga[1]) : q;\n"
+          "}\n" },
+        // 3. Two-TU internal linkage check: both TUs define file-scope `constexpr int shared` with distinct values.
+        { "ce23/link_tu1.c",
+          "constexpr int shared = 19;\n"
+          "int ce_tu2(void);\n"
+          "int get(void) { return shared + ce_tu2(); }\n" },
+        { "ce23/link_tu2.c",
+          "constexpr int shared = 23;\n"
+          "int ce_tu2(void) { return shared; }\n" },
+        // 4. Scalar/aggregate/member/union/bitfield/float/bool/pointer/string/shadowing/contexts.
+        { "ce23/full.c",
+          "constexpr int limit = 5;\n"
+          "constexpr int bytes = (int)sizeof(int[limit]);\n"
+          "struct Inner { int k; short m; };\n"
+          "struct Outer { struct Inner in; int bf : 5; unsigned ubf : 3; int arr[limit]; };\n"
+          "constexpr struct Outer o = { { 10, -2 }, -8, 7, { [0] = 1, [limit - 1] = 9 } };\n"
+          "constexpr struct Outer o2 = o;\n"
+          "_Static_assert(o.in.k == 10 && o.in.m == -2 && o.bf == -8 && o.ubf == 7, \"\");\n"
+          "_Static_assert(o2.in.k == 10 && o2.ubf == 7 && bytes == 20, \"\");\n"
+          "union U { int a; long b; };\n"
+          "constexpr union U u1 = { .b = 15 };\n"
+          "constexpr union U u2 = u1;\n"
+          "constexpr union U u3 = {};\n"
+          "_Static_assert(u1.b == 15 && u2.b == 15 && u3.a == 0, \"\");\n"
+          "constexpr int empty_i = {};\n"
+          "constexpr int trailing_i = { 7, };\n"
+          "constexpr struct Inner nested_empty = { {}, {} };\n"
+          "_Static_assert(empty_i == 0 && trailing_i == 7 && nested_empty.k == 0 && nested_empty.m == 0, \"\");\n"
+          "constexpr _Bool b0 = 0;\n"
+          "constexpr _Bool b1 = 1;\n"
+          "constexpr _Bool bc = (_Bool)5;\n"
+          "constexpr float f1 = 16777216;\n"
+          "constexpr float f2 = 0.5;\n"
+          "constexpr double d1 = 9007199254740992LL;\n"
+          "constexpr double d2 = 0.1f;\n"
+          "constexpr long double ld1 = 0.5;\n"
+          "constexpr double d_from_ld = ld1;\n"
+          "constexpr int z = 0;\n"
+          "constexpr int *p0 = z;\n"
+          "constexpr int *p1 = (void *)0;\n"
+          "constexpr int *p2 = (int *)0;\n"
+          "constexpr int *p3 = p2;\n"
+          "constexpr void *vp = p2;\n"
+          "constexpr const void *cvp = (const void *)0;\n"
+          "constexpr volatile int *volp = 0;\n"
+          "constexpr _Atomic int *atp = 0;\n"
+          "constexpr char s1[3] = \"abc\";\n"
+          "constexpr char s2[] = \"hello\";\n"
+          "constexpr unsigned char s3[] = \"abc\";\n"
+          "constexpr signed char s4[] = \"\\xff\";\n"
+          "struct Flex { int n; int a[]; };\n"
+          "constexpr struct Flex fl = { 4 };\n"
+          "constexpr int off_last = (int)__builtin_offsetof(struct Outer, arr[limit - 1]);\n"
+          "static inline int helper_before(void) { int a[limit]; return (int)sizeof(a); }\n"
+          "int fn_shadow(void) {\n"
+          "    constexpr int limit = 9;\n"
+          "    int a[limit];\n"
+          "    int inner_sz = 0;\n"
+          "    { constexpr int limit = 2; int b[limit]; inner_sz = (int)sizeof(b); }\n"
+          "    int after_inner[limit];\n"
+          "    return (int)sizeof(a) + inner_sz + (int)sizeof(after_inner);\n"
+          "}\n"
+          "constexpr int late_val = 7;\n"
+          "int get(void) {\n"
+          "    constexpr int lim = 5;\n"
+          "    int local_arr[lim];\n"
+          "    static int static_arr[lim];\n"
+          "    static constexpr int sc = 6;\n"
+          "    static const int *sp = &sc;\n"
+          "    static int from_auto = lim + 1;\n"
+          "    static int from_static = sc + 1;\n"
+          "    const int *ap = &lim;\n"
+          "    register constexpr int rv = 3;\n"
+          "    enum E { EA = lim + late_val, EB = sc };\n"
+          "    struct B { int x : lim; };\n"
+          "    _Static_assert(EA == 12 && EB == 6 && rv == 3, \"\");\n"
+          "    int sw = 0;\n"
+          "    switch (lim) { case lim: sw = 1; break; default: sw = 0; break; }\n"
+          "    int ls = 0;\n"
+          "    for (constexpr int n = 3; ls < n; ls += 1) {}\n"
+          "    int sls = 0;\n"
+          "    for (static constexpr int sn = 2; sls < sn; sls += 1) {}\n"
+          "    int dummy = 1;\n"
+          "    int *np = 0 ? &dummy : (void *)z;\n"
+          "    constexpr int eb = {};\n"
+          "    constexpr double ed = {};\n"
+          "    struct B1 { int b : 1; };\n"
+          "    constexpr struct B1 sb1 = { 0u };\n"
+          "    constexpr int a2[] = { 1, 2 };\n"
+          "    constexpr struct Inner bi = { 4, 1 };\n"
+          "    int bi_arr[bi.k];\n"
+          "    int ok = (sizeof(local_arr) == 20 && sizeof(static_arr) == 20 && sizeof(bi_arr) == 16) &&\n"
+          "             (*sp == 6 && *ap == 5 && from_auto == 6 && from_static == 7 && sizeof(struct B) == 4 && sb1.b == 0) &&\n"
+          "             (sw == 1 && ls == 3 && sls == 2 && np == 0 && eb == 0 && ed == 0.0 && a2[1] == 2) &&\n"
+          "             (helper_before() == 20 && fn_shadow() == 80 && off_last > 0) &&\n"
+          "             (b0 == 0 && b1 == 1 && bc == 1 && f1 == 16777216.0f && f2 == 0.5f) &&\n"
+          "             (d1 == 9007199254740992.0 && (float)d2 == 0.1f && d_from_ld == 0.5) &&\n"
+          "             (p0 == 0 && p1 == 0 && p2 == 0 && p3 == 0 && vp == 0 && cvp == 0 && volp == 0 && atp == 0) &&\n"
+          "             (sizeof(s1) == 3 && s1[2] == 'c' && sizeof(s2) == 6 && sizeof(s3) == 4 && s4[0] == -1 && fl.n == 4);\n"
+          "    return ok ? 42 : 1;\n"
+          "}\n" },
+        // 5. C23 6.6p8 named floating constant cast in ICE (GCC 16 & ISO C23; verified across all buster drivers).
+        { "ce23/float_cast_ice.c",
+          "constexpr double d = 3.5;\n"
+          "constexpr int iv = (int)d;\n"
+          "_Static_assert((int)d == 3 && iv == 3, \"\");\n"
+          "int get(void) { int a[(int)d]; return (int)sizeof(a) + iv; }\n" },
+        // 6. C17/GNU17 preserve `constexpr` as an ordinary identifier.
+        { "ce23/c17_ident.c",
+          "int constexpr = 40;\n"
+          "int get(void) { int x = constexpr; return x + 2; }\n" },
+        // Negative diagnostic controls (C23 & GNU23).
+        { "ce23/neg_missing_init_file.c", "constexpr int x;\n" },
+        { "ce23/neg_missing_init_blk.c", "void f(void) { constexpr int x; }\n" },
+        { "ce23/neg_empty_file.c", "constexpr int;\n" },
+        { "ce23/neg_empty_blk.c", "void f(void) { constexpr int; }\n" },
+        { "ce23/neg_missing_type.c", "constexpr x = 5;\n" },
+        { "ce23/neg_dup.c", "constexpr constexpr int x = 5;\n" },
+        { "ce23/neg_extern.c", "extern constexpr int x = 5;\n" },
+        { "ce23/neg_typedef.c", "typedef constexpr int T;\n" },
+        { "ce23/neg_tls.c", "_Thread_local constexpr int x = 5;\n" },
+        { "ce23/neg_inline.c", "inline constexpr int x = 5;\n" },
+        { "ce23/neg_reg_file.c", "register constexpr int x = 5;\n" },
+        { "ce23/neg_static_reg_blk.c", "void f(void) { static register constexpr int x = 5; }\n" },
+        { "ce23/neg_auto_int.c", "void f(void) { auto constexpr int x = 5; }\n" },
+        { "ce23/neg_auto_infer.c", "auto constexpr x = 5;\n" },
+        { "ce23/neg_fn.c", "constexpr int f(void) { return 0; }\n" },
+        { "ce23/neg_param.c", "int f(constexpr int x) { return x; }\n" },
+        { "ce23/neg_member.c", "struct S { constexpr int x; };\n" },
+        { "ce23/neg_sizeof.c", "int f(void) { return (int)sizeof(constexpr int); }\n" },
+        { "ce23/neg_volatile_obj.c", "constexpr volatile int x = 5;\n" },
+        { "ce23/neg_volatile_mem.c", "struct S { volatile int x; }; constexpr struct S s = { 1 };\n" },
+        { "ce23/neg_restrict_ptr.c", "constexpr int * restrict p = 0;\n" },
+        { "ce23/neg_atomic_obj.c", "constexpr _Atomic int x = 5;\n" },
+        { "ce23/neg_atomic_ptr.c", "constexpr _Atomic(int *) p = 0;\n" },
+        { "ce23/neg_vla.c", "void f(int n) { constexpr int a[n] = {}; }\n" },
+        { "ce23/neg_weak.c", "constexpr int x __attribute__((weak)) = 5;\n" },
+        { "ce23/neg_redecl_after_static.c", "static const int x; constexpr int x = 5;\n" },
+        { "ce23/neg_redecl_incompat.c", "constexpr int x = 5; extern int x;\n" },
+        { "ce23/neg_redecl_nonstatic.c", "constexpr int x = 5; const int x;\n" },
+        { "ce23/neg_from_const.c", "const int k = 5; constexpr int x = k;\n" },
+        { "ce23/neg_from_const_blk.c", "void f(void) { const int k = 5; constexpr int x = k; }\n" },
+        { "ce23/neg_from_const_struct.c", "struct S { int a; }; const struct S s1 = { 1 }; constexpr struct S s2 = s1;\n" },
+        { "ce23/neg_from_runtime.c", "void f(int r) { constexpr int x = r; }\n" },
+        { "ce23/neg_self_file.c", "constexpr int x = x;\n" },
+        { "ce23/neg_self_blk.c", "constexpr int x = 5; void f(void) { constexpr int x = x; }\n" },
+        { "ce23/neg_self_static_blk.c", "constexpr int x = 5; void f(void) { static constexpr int x = x; }\n" },
+        { "ce23/neg_auto_addr_static.c", "void f(void) { constexpr int x = 5; static const int *p = &x; (void)p; }\n" },
+        { "ce23/neg_int_ovf.c", "constexpr signed char c = 200;\n" },
+        { "ce23/neg_uint_neg.c", "constexpr unsigned char c = -1;\n" },
+        { "ce23/neg_int_from_float.c", "constexpr int x = 1.0;\n" },
+        { "ce23/neg_int_from_float_expr.c", "constexpr double d = 1.5; constexpr int x = (int)(d + 1.5);\n" },
+        { "ce23/neg_bool_2.c", "constexpr _Bool b = 2;\n" },
+        { "ce23/neg_bool_float.c", "constexpr _Bool b = 0.0;\n" },
+        { "ce23/neg_bf_ovf.c", "struct B { int a : 4; }; constexpr struct B b = { 8 };\n" },
+        { "ce23/neg_enum_ovf.c", "enum E { E0 = 0, E1 = 1 }; constexpr enum E e = 5000000000LL;\n" },
+        { "ce23/neg_float_int_inexact.c", "constexpr float f = 16777217;\n" },
+        { "ce23/neg_float_dbl_inexact.c", "constexpr float f = 0.1;\n" },
+        { "ce23/neg_ptr_addr.c", "int g; constexpr int *p = &g;\n" },
+        { "ce23/neg_ptr_str.c", "constexpr const char *p = \"abc\";\n" },
+        { "ce23/neg_ptr_nonzero.c", "constexpr int *p = (int *)16;\n" },
+        { "ce23/neg_ptr_wrong.c", "constexpr int *p = (char *)0;\n" },
+        { "ce23/neg_ptr_cvoid.c", "constexpr int *p = (const void *)0;\n" },
+        { "ce23/neg_str_long.c", "constexpr char s[2] = \"abc\";\n" },
+        { "ce23/neg_str_uchar.c", "constexpr unsigned char s[] = \"\\xff\";\n" },
+        { "ce23/neg_excess_scalar.c", "constexpr int x = { 1, 2 };\n" },
+        { "ce23/neg_excess_arr.c", "constexpr int a[2] = { 1, 2, 3 };\n" },
+        { "ce23/neg_empty_unsized_file.c", "constexpr int a[] = {};\n" },
+        { "ce23/neg_empty_unsized_blk.c", "void f(void) { constexpr int a[] = {}; }\n" },
+        { "ce23/neg_union_inactive.c", "union U { int a; long b; }; constexpr union U u = { .a = 7 }; _Static_assert(u.b == 7, \"\");\n" },
+        { "ce23/neg_union_empty_second.c", "union U { int a; long b; }; constexpr union U u = {}; _Static_assert(u.b == 0, \"\");\n" },
+        { "ce23/neg_arr_elem_ice.c", "constexpr int a[2] = { 1, 2 }; _Static_assert(a[1] == 2, \"\");\n" },
+        { "ce23/neg_const_ice.c", "constexpr int ce = 5; const int k = 5; static int bad[k];\n" },
+        { "ce23/neg_comma_float.c", "constexpr double x = (1, 1.0);\n" },
+    };
+    static const char* const c23_modes[] = { "-std=c23", "-std=gnu23" };
+    static const char* const c17_modes[] = { "-std=c17", "-std=gnu17" };
+    static const char* const pos_files[] = { "ce23/repro.c", "ce23/qual_link.c", "ce23/full.c" };
+    static const char* const neg_files[] = {
+        "ce23/neg_missing_init_file.c", "ce23/neg_missing_init_blk.c", "ce23/neg_empty_file.c", "ce23/neg_empty_blk.c",
+        "ce23/neg_missing_type.c", "ce23/neg_dup.c", "ce23/neg_extern.c", "ce23/neg_typedef.c", "ce23/neg_tls.c",
+        "ce23/neg_inline.c", "ce23/neg_reg_file.c", "ce23/neg_static_reg_blk.c", "ce23/neg_auto_int.c",
+        "ce23/neg_auto_infer.c", "ce23/neg_fn.c", "ce23/neg_param.c", "ce23/neg_member.c", "ce23/neg_sizeof.c",
+        "ce23/neg_volatile_obj.c", "ce23/neg_volatile_mem.c", "ce23/neg_restrict_ptr.c", "ce23/neg_atomic_obj.c",
+        "ce23/neg_atomic_ptr.c", "ce23/neg_vla.c", "ce23/neg_weak.c", "ce23/neg_redecl_after_static.c",
+        "ce23/neg_redecl_incompat.c", "ce23/neg_redecl_nonstatic.c", "ce23/neg_from_const.c", "ce23/neg_from_const_blk.c",
+        "ce23/neg_from_const_struct.c", "ce23/neg_from_runtime.c", "ce23/neg_self_file.c", "ce23/neg_self_blk.c",
+        "ce23/neg_self_static_blk.c", "ce23/neg_auto_addr_static.c", "ce23/neg_int_ovf.c", "ce23/neg_uint_neg.c",
+        "ce23/neg_int_from_float.c", "ce23/neg_int_from_float_expr.c", "ce23/neg_bool_2.c", "ce23/neg_bool_float.c",
+        "ce23/neg_bf_ovf.c", "ce23/neg_enum_ovf.c", "ce23/neg_float_int_inexact.c", "ce23/neg_float_dbl_inexact.c",
+        "ce23/neg_ptr_addr.c", "ce23/neg_ptr_str.c", "ce23/neg_ptr_nonzero.c", "ce23/neg_ptr_wrong.c",
+        "ce23/neg_ptr_cvoid.c", "ce23/neg_str_long.c", "ce23/neg_str_uchar.c", "ce23/neg_excess_scalar.c",
+        "ce23/neg_excess_arr.c", "ce23/neg_empty_unsized_file.c", "ce23/neg_empty_unsized_blk.c",
+        "ce23/neg_union_inactive.c", "ce23/neg_union_empty_second.c", "ce23/neg_arr_elem_ice.c", "ce23/neg_const_ice.c",
+        "ce23/neg_comma_float.c",
+    };
+    const char* const drivers[4] = { fx->cc, fx->extra, opt_driver, opt_driver };
+    static const char* const driver_flags[4] = { "", "", "-O2 --opt-verify", "-O2 --opt-list --opt-strict --opt-verify" };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+
+    char arguments[256];
+    char opt_arguments[320];
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(c23_modes); m += 1u)
+    {
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(pos_files); i += 1u)
+        {
+            snprintf(arguments, sizeof(arguments), "%s %s", c23_modes[m], pos_files[i]);
+            wf_dr_same_value(fx, arguments, "42");
+            snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-list --opt-strict --opt-verify %s", arguments);
+            const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+            if (strcmp(got, "42") != 0)
+            {
+                wf_fx_fail(fx, "buster-opt %s: value %s, want 42", opt_arguments, got);
+            }
+        }
+        // Named floating constant cast in ICE across buster-cc, buster-wf, and buster-opt.
+        snprintf(arguments, sizeof(arguments), "%s ce23/float_cast_ice.c", c23_modes[m]);
+        const char* const fc_cc = wf_dr_value(fx, fx->cc, arguments);
+        const char* const fc_wf = wf_dr_value(fx, fx->extra, arguments);
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-list --opt-strict --opt-verify %s", arguments);
+        const char* const fc_opt = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(fc_cc, "15") != 0 || strcmp(fc_wf, "15") != 0 || strcmp(fc_opt, "15") != 0)
+        {
+            wf_fx_fail(fx, "ce23/float_cast_ice %s: cc=%s wf=%s opt=%s, want 15", c23_modes[m], fc_cc, fc_wf, fc_opt);
+        }
+        // Two-TU internal linkage link-and-run test for both buster-cc and buster-opt.
+        for (uint32_t d = 0u; d < 2u; d += 1u)
+        {
+            const char* const drv = d == 0u ? fx->cc : opt_driver;
+            const char* const dfl = d == 0u ? "" : "-O2 --opt-list --opt-strict --opt-verify";
+            wf_dr_need(fx, "constexpr tu1", drv, "", "%s %s -c ce23/link_tu1.c -o run/ce_tu1.o", dfl, c23_modes[m]);
+            wf_dr_need(fx, "constexpr tu2", drv, "", "%s %s -c ce23/link_tu2.c -o run/ce_tu2.o", dfl, c23_modes[m]);
+            if (wf_dr_need(fx, "constexpr two-tu link", fx->clang, "", "main.o run/ce_tu1.o run/ce_tu2.o -o run/ce_link"))
+            {
+                char none[1] = "";
+                const char* const out = wf_dr_at(fx, "run/ce_link.txt");
+                const int rc = wf_dr_exec(fx, wf_dr_at(fx, "run/ce_link"), "", NULL, out, none);
+                if (rc != 0 || !wf_file_has(out, "42"))
+                {
+                    wf_fx_fail(fx, "constexpr two-tu (%s %s): expected 42 (rc=%d)", wf_dr_name(drv), c23_modes[m], rc);
+                }
+            }
+        }
+        // Negative controls: every case must fail cleanly with zero partial .o / .d outputs.
+        for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(neg_files); c += 1u)
+        {
+            const bool check_dep = c == 0u || c == 13u || c == 28u;
+            const char* const want_msg = c == 13u ? "C23 'auto' type inference is not yet supported (#6763)" : "error:";
+            for (uint32_t d = 0u; d < 4u; d += 1u)
+            {
+                (void)unlink(wf_dr_at(fx, "run/ce_neg.o"));
+                (void)unlink(wf_dr_at(fx, "run/ce_neg.d"));
+                wf_dr_refuse(fx, want_msg, drivers[d], "", "%s %s %s -c %s -o run/ce_neg.o",
+                             driver_flags[d], c23_modes[m], check_dep ? "-MD -MF run/ce_neg.d" : "", neg_files[c]);
+                wf_dr_need_absent(fx, "refused C23 constexpr object", "run/ce_neg.o");
+                if (check_dep)
+                {
+                    wf_dr_need_absent(fx, "refused C23 constexpr depfile", "run/ce_neg.d");
+                }
+            }
+        }
+    }
+    // Pre-C23 modes keep `constexpr` as an ordinary identifier across all drivers.
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(c17_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s ce23/c17_ident.c", c17_modes[m]);
+        wf_dr_same_value(fx, arguments, "42");
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-list --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(got, "42") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 42", opt_arguments, got);
+        }
+    }
+}
+
 static void wf_dr_accepted(WfFx* fx)
 {
     // The object is byte-identical.
@@ -1199,6 +1507,7 @@ static void wf_dr_accepted(WfFx* fx)
         }
     }
     wf_dr_c23_auto_guard(fx, opt_driver);
+    wf_dr_c23_constexpr(fx, opt_driver);
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(searches); i += 1u)
     {
         wf_dr_same_value(fx, searches[i], NULL);

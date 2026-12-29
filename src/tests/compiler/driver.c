@@ -2761,6 +2761,197 @@ static bool wf_test_predef_reuse_same_ptr(void)
     return ok;
 }
 
+// C23 constexpr semantics and C17/C23 warm-reset isolation in one reused WfEngine (#6771):
+// verifies C17 identifier preservation, C23 internal linkage (STB_LOCAL), constant-expression evaluation through
+// named objects and members, clean failure recovery (const_init_constexpr/const_has_constexpr reset), and round-trip
+// C23 -> C17 -> GNU23 resets without stale keyword or const-object state.
+static bool wf_test_c23_constexpr(void)
+{
+    bool ok = false;
+    char dir[] = "/tmp/wf_c23_ce_XXXXXX";
+    if (mkdtemp(dir) != NULL)
+    {
+        char unit_path[PATH_MAX];
+        snprintf(unit_path, sizeof(unit_path), "%s/unit.c", dir);
+        WfEngine eng;
+        if (wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
+        {
+            eng.batch_mode = true;
+            eng.batch_ident_persist = true;
+            typedef struct WfCeStep WfCeStep;
+            struct WfCeStep
+            {
+                const char* label;
+                uint8_t c_std;
+                bool strict;
+                bool want_ok;
+                bool want_has_ce;
+                const char* check_sym;
+                int want_enum;
+                const char* src;
+            };
+            static const WfCeStep steps[] = {
+                {
+                    "c17_ident_before",
+                    WF_C_STD_17,
+                    true,
+                    true,
+                    false,
+                    NULL,
+                    4,
+                    "int constexpr = 40;\n"
+                    "enum { WF_CE_OUT = (int)sizeof(constexpr) };\n"
+                    "int f(void) { return constexpr + 2; }\n",
+                },
+                {
+                    "c23_basic_and_local_bind",
+                    WF_C_STD_23,
+                    true,
+                    true,
+                    true,
+                    "limit",
+                    20,
+                    "constexpr int limit = 5;\n"
+                    "static int values[limit];\n"
+                    "enum { WF_CE_OUT = (int)sizeof(values) };\n"
+                    "int f(void) { return values[0] + limit; }\n",
+                },
+                {
+                    "c17_ident_after_c23",
+                    WF_C_STD_17,
+                    true,
+                    true,
+                    false,
+                    NULL,
+                    4,
+                    "int constexpr = 7;\n"
+                    "enum { WF_CE_OUT = (int)sizeof(constexpr) };\n"
+                    "int f(void) { return constexpr; }\n",
+                },
+                {
+                    "gnu23_struct_member",
+                    WF_C_STD_23,
+                    false,
+                    true,
+                    true,
+                    "cfg",
+                    24,
+                    "struct Cfg { int n; };\n"
+                    "constexpr struct Cfg cfg = { 6 };\n"
+                    "enum { WF_CE_OUT = (int)sizeof(int[cfg.n]) };\n"
+                    "int f(void) { return cfg.n; }\n",
+                },
+                {
+                    "c23_fail_from_const",
+                    WF_C_STD_23,
+                    true,
+                    false,
+                    false,
+                    NULL,
+                    0,
+                    "const int k = 5;\n"
+                    "constexpr int bad = k;\n",
+                },
+                {
+                    "c23_recover_after_fail",
+                    WF_C_STD_23,
+                    true,
+                    true,
+                    true,
+                    "ok_ce",
+                    7,
+                    "constexpr int ok_ce = 3;\n"
+                    "enum { WF_CE_OUT = ok_ce + 4 };\n"
+                    "int f(void) { return ok_ce; }\n",
+                },
+            };
+            ok = true;
+            for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
+            {
+                const WfCeStep* const st = &steps[s];
+                FILE* const uf = fopen(unit_path, "wb");
+                const size_t slen = strlen(st->src);
+                const bool wrote = uf != NULL && fwrite(st->src, 1u, slen, uf) == slen;
+                if (uf != NULL)
+                {
+                    fclose(uf);
+                }
+                if (!wrote)
+                {
+                    fprintf(stderr, "FAIL: wf_test_c23_constexpr step %s write failed\n", st->label);
+                    ok = false;
+                }
+                else
+                {
+                    eng.pp_c_std = st->c_std;
+                    eng.pp_strict_ansi = st->strict;
+                    if (s != 0u)
+                    {
+                        wf_engine_reset_warm(&eng);
+                    }
+                    const bool built = wf_read_source_into_slab(&eng, unit_path) && wf_compile_memory(&eng, false);
+                    if (built != st->want_ok)
+                    {
+                        fprintf(stderr, "FAIL: wf_test_c23_constexpr step %s built=%d want=%d reason=%s\n",
+                                st->label, (int)built, (int)st->want_ok,
+                                eng.fail_reason != NULL ? eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                    else if (eng.const_init_constexpr)
+                    {
+                        fprintf(stderr, "FAIL: wf_test_c23_constexpr step %s leaked const_init_constexpr\n", st->label);
+                        ok = false;
+                    }
+                    else if (st->want_ok)
+                    {
+                        uint32_t eid = 0u;
+                        uint32_t sid_id = 0u;
+                        for (uint32_t id = 1u; id <= eng.ident_count; id += 1u)
+                        {
+                            const uint32_t len = eng.ident_str_len[id];
+                            const uint8_t* const ptr = wf_ident_ptr(&eng, id);
+                            if (len == 9u && memcmp(ptr, "WF_CE_OUT", 9u) == 0)
+                            {
+                                eid = id;
+                            }
+                            if (st->check_sym != NULL && len == strlen(st->check_sym) && memcmp(ptr, st->check_sym, len) == 0)
+                            {
+                                sid_id = id;
+                            }
+                        }
+                        const int got = eid != 0u ? (int)wf_val_disp(eng.binds[eid]) : -1;
+                        if (got != st->want_enum || eng.const_has_constexpr != st->want_has_ce)
+                        {
+                            fprintf(stderr, "FAIL: wf_test_c23_constexpr step %s got=%d want=%d has_ce=%d want_ce=%d\n",
+                                    st->label, got, st->want_enum, (int)eng.const_has_constexpr, (int)st->want_has_ce);
+                            ok = false;
+                        }
+                        else if (st->check_sym != NULL)
+                        {
+                            const uint32_t sym_idx = sid_id != 0u ? eng.ident_sym_idx[sid_id] : 0u;
+                            if (sym_idx == 0u || eng.syms[sym_idx].bind != STB_LOCAL)
+                            {
+                                fprintf(stderr, "FAIL: wf_test_c23_constexpr step %s sym %s bind=%u want STB_LOCAL\n",
+                                        st->label, st->check_sym, sym_idx != 0u ? (unsigned)eng.syms[sym_idx].bind : 99u);
+                                ok = false;
+                            }
+                        }
+                    }
+                }
+            }
+            if (ok)
+            {
+                printf("wf_test_c23_constexpr: PASS (%u C23/C17 constexpr warm-reset steps)\n",
+                       (unsigned)(sizeof(steps) / sizeof(steps[0])));
+            }
+            wf_engine_destroy(&eng);
+        }
+        (void)unlink(unit_path);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
 // A medium unit's compact 32 KiB str_pool must not enter pipe mode if promotion to the 8 MiB pipe pool fails; the
 // pipe path must refuse and leave the compact pool valid for the serial fallback (#5349 review).
 static bool wf_test_medium_pipe_promotion_guard(void)
@@ -3692,7 +3883,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_c_std_isolation() || !wf_test_predef_reuse_same_ptr())
+                                            if (!wf_test_c_std_isolation() || !wf_test_predef_reuse_same_ptr() || !wf_test_c23_constexpr())
                                             {
                                                 result = 1;
                                                 done = true;

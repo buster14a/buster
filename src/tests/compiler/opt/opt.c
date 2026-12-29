@@ -2120,6 +2120,135 @@ static bool test_opt1_predef_reuse_same_ptr(void)
     return ok;
 }
 
+// ---------------------------------------------------------------------------
+// Test 16: C23 constexpr Opt-1 side tables, qualification & C17 warm-reset isolation (#6771)
+// ---------------------------------------------------------------------------
+static bool test_opt1_c23_constexpr(void)
+{
+    bool ok = false;
+    char dir[] = "/tmp/wf_opt_ce_XXXXXX";
+    if (mkdtemp(dir) != NULL)
+    {
+        char unit_path[PATH_MAX];
+        snprintf(unit_path, sizeof(unit_path), "%s/unit.c", dir);
+        static const char c23_src[] =
+            "constexpr int limit = 5;\n"
+            "constexpr int *ptr = 0;\n"
+            "constexpr int arr[2] = { 1, 2 };\n"
+            "struct Cfg { int n; };\n"
+            "constexpr struct Cfg cfg = { 4 };\n"
+            "static int values[limit];\n"
+            "int f(int p[static cfg.n]) { return p[0] + values[0] + arr[0] + (ptr == 0); }\n";
+        static const char c17_src[] =
+            "int constexpr = 11;\n"
+            "int g(void) { return constexpr; }\n";
+        static const char c23_src2[] =
+            "constexpr int k = 3;\n"
+            "int h(void) { int a[k]; return (int)sizeof(a); }\n";
+        WfOptCfg cfg = { 0 };
+        cfg.opt_active = true;
+        cfg.opt_level = WF_OPT_O2;
+        cfg.force_capture = true;
+        t_eng.opt = &t_opt;
+        t_opt.cfg = cfg;
+        t_eng.cli_define_count = 0u;
+        t_eng.cli_undef_count = 0u;
+        t_eng.pp_c_std = WF_C_STD_23;
+        t_eng.pp_strict_ansi = true;
+        wf_engine_reset_warm(&t_eng);
+
+        FILE* fp = fopen(unit_path, "wb");
+        bool wrote = fp != NULL && fwrite(c23_src, 1u, sizeof(c23_src) - 1u, fp) == sizeof(c23_src) - 1u;
+        if (fp != NULL)
+        {
+            fclose(fp);
+        }
+        if (wrote && wf_read_source_into_slab(&t_eng, unit_path) && wf_compile_memory(&t_eng, false))
+        {
+            const uint32_t id_limit = wf_opt_test_find_ident(&t_eng, "limit");
+            const uint32_t id_ptr = wf_opt_test_find_ident(&t_eng, "ptr");
+            const uint32_t id_arr = wf_opt_test_find_ident(&t_eng, "arr");
+            const uint32_t id_values = wf_opt_test_find_ident(&t_eng, "values");
+            const uint32_t id_f = wf_opt_test_find_ident(&t_eng, "f");
+            const WfOptIdentMeta* const m_limit = id_limit != 0u && id_limit < t_opt.ident_meta_cap ? &t_opt.ident_meta[id_limit] : NULL;
+            const WfOptIdentMeta* const m_ptr = id_ptr != 0u && id_ptr < t_opt.ident_meta_cap ? &t_opt.ident_meta[id_ptr] : NULL;
+            const WfOptIdentMeta* const m_arr = id_arr != 0u && id_arr < t_opt.ident_meta_cap ? &t_opt.ident_meta[id_arr] : NULL;
+            const WfOptIdentMeta* const m_values = id_values != 0u && id_values < t_opt.ident_meta_cap ? &t_opt.ident_meta[id_values] : NULL;
+            const WfOptIdentMeta* const m_f = id_f != 0u && id_f < t_opt.ident_meta_cap ? &t_opt.ident_meta[id_f] : NULL;
+            const bool limit_ok = m_limit != NULL && (m_limit->attr_flags & BUSTER_WF_OPT_ATTR_STATIC) != 0u &&
+                                  m_limit->opt_ty != 0u && (t_opt.types[m_limit->opt_ty].quals & BUSTER_WF_OPT_Q_CONST) != 0u;
+            const bool ptr_ok = m_ptr != NULL && (m_ptr->attr_flags & BUSTER_WF_OPT_ATTR_STATIC) != 0u &&
+                                m_ptr->opt_ty != 0u && t_opt.types[m_ptr->opt_ty].kind == WF_OPT_TY_POINTER &&
+                                (t_opt.types[m_ptr->opt_ty].quals & BUSTER_WF_OPT_Q_CONST) != 0u &&
+                                (t_opt.types[t_opt.types[m_ptr->opt_ty].target].quals & BUSTER_WF_OPT_Q_CONST) == 0u;
+            const bool arr_ok = m_arr != NULL && (m_arr->attr_flags & BUSTER_WF_OPT_ATTR_STATIC) != 0u &&
+                                m_arr->opt_ty != 0u && t_opt.types[m_arr->opt_ty].kind == WF_OPT_TY_ARRAY &&
+                                t_opt.types[m_arr->opt_ty].aux == 2u &&
+                                (t_opt.types[t_opt.types[m_arr->opt_ty].target].quals & BUSTER_WF_OPT_Q_CONST) != 0u;
+            const bool values_ok = m_values != NULL && m_values->opt_ty != 0u &&
+                                   t_opt.types[m_values->opt_ty].kind == WF_OPT_TY_ARRAY &&
+                                   t_opt.types[m_values->opt_ty].aux == 5u;
+            bool param_ok = false;
+            if (m_f != NULL && t_opt.store.fn_count == 1u && t_opt.store.fns[0].nparams == 1u)
+            {
+                const WfOptTypeId pty = t_opt.store.param_opt_tys[t_opt.store.fns[0].param_off + 0u];
+                param_ok = pty != 0u && t_opt.types[pty].kind == WF_OPT_TY_POINTER &&
+                           wf_opt_proven_extent(&t_opt, pty) == 4u;
+            }
+            if (!limit_ok || !ptr_ok || !arr_ok || !values_ok || !param_ok)
+            {
+                fprintf(stderr, "FAIL [opt1_c23_constexpr]: limit=%d ptr=%d arr=%d values=%d param=%d\n",
+                        (int)limit_ok, (int)ptr_ok, (int)arr_ok, (int)values_ok, (int)param_ok);
+            }
+            else
+            {
+                // Warm-reset switch C23 -> C17 -> C23 in Opt-1 capture mode.
+                fp = fopen(unit_path, "wb");
+                wrote = fp != NULL && fwrite(c17_src, 1u, sizeof(c17_src) - 1u, fp) == sizeof(c17_src) - 1u;
+                if (fp != NULL)
+                {
+                    fclose(fp);
+                }
+                t_eng.pp_c_std = WF_C_STD_17;
+                t_eng.pp_strict_ansi = true;
+                wf_engine_reset_warm(&t_eng);
+                const bool c17_ok = wrote && wf_read_source_into_slab(&t_eng, unit_path) && wf_compile_memory(&t_eng, false) &&
+                                    !t_eng.const_has_constexpr && t_opt.store.fn_count == 1u;
+
+                fp = fopen(unit_path, "wb");
+                wrote = fp != NULL && fwrite(c23_src2, 1u, sizeof(c23_src2) - 1u, fp) == sizeof(c23_src2) - 1u;
+                if (fp != NULL)
+                {
+                    fclose(fp);
+                }
+                t_eng.pp_c_std = WF_C_STD_23;
+                t_eng.pp_strict_ansi = true;
+                wf_engine_reset_warm(&t_eng);
+                const bool c23_ok2 = c17_ok && wrote && wf_read_source_into_slab(&t_eng, unit_path) && wf_compile_memory(&t_eng, false) &&
+                                     t_eng.const_has_constexpr && t_opt.store.fn_count == 1u;
+                if (!c23_ok2)
+                {
+                    fprintf(stderr, "FAIL [opt1_c23_constexpr]: warm-reset roundtrip c17=%d c23=%d reason=%s\n",
+                            (int)c17_ok, (int)c23_ok2, t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+                }
+                else
+                {
+                    ok = true;
+                    printf("  [opt1_c23_constexpr] PASS (side-table quals/linkage/bounds + C23->C17->C23 reset)\n");
+                }
+            }
+        }
+        else
+        {
+            fprintf(stderr, "FAIL [opt1_c23_constexpr]: initial compile failed (%s)\n",
+                    t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+        }
+        (void)unlink(unit_path);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
 static bool wf_opt1_test_run(void)
 {
     printf("=== Wavefront Opt-1 (#5522) Unit & Negative Tests ===\n");
@@ -2139,10 +2268,11 @@ static bool wf_opt1_test_run(void)
     ok = test_opt1_prologue_check() && ok;
     ok = test_opt1_c_std_isolation() && ok;
     ok = test_opt1_predef_reuse_same_ptr() && ok;
+    ok = test_opt1_c23_constexpr() && ok;
     wf_engine_destroy(&t_eng);
     if (ok)
     {
-        printf("=== Wavefront Opt-1 (#5522): ALL 15 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront Opt-1 (#5522): ALL 16 TEST GROUPS PASS ===\n");
     }
     else
     {
