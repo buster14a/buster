@@ -247,14 +247,9 @@ static bool wf_static_front_open_cold(WfStaticFront* front, WfFrontBelow* below,
     uintptr_t end = (uintptr_t)(below + 1);
     __asm__("" : "+r"(end)); // two objects are never next to each other for the compiler
     const bool together = end == (uintptr_t)front;
-    if (together)
+    if (together && (init_flags & BUSTER_WF_INIT_MEDIUM_UNIT) != 0u)
     {
-        const bool headers = (init_flags & BUSTER_WF_INIT_MEDIUM_UNIT) != 0u;
-        if (headers)
-        {
-            (void)madvise(front->stack, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
-        }
-        front->eng.src_arena = headers ? front->low : below->src_head;
+        (void)madvise(front->stack, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
     }
     return together;
 }
@@ -293,9 +288,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     {
         // The offsets start with the main file's text, which has room for more behind it, and go on with the tables.
         WfStaticFront* const f = wf_static_front_of(eng);
-        const uint32_t text = eng->src_arena == f->low ? BUSTER_WF_FRONT_TEXT_ROOM(eng->src_len) : 0u;
-        eng->vfs_base = (uint32_t)(f->low + text - eng->src_arena);
-        eng->src_head_end = text != 0u ? text : (uint32_t)sizeof(((WfFrontBelow*)0)->src_head);
+        const bool own_text = plan != WF_PLAN_SMALL;
+        eng->src_arena = own_text ? f->low : f->stack - sizeof(WfFrontBelow);
+        eng->vfs_base = (uint32_t)(f->low - eng->src_arena) + (own_text ? BUSTER_WF_FRONT_TEXT_ROOM(eng->src_len) : 0u);
         eng->src_arena_cap = (uint64_t)((uint8_t*)&f->reserve - eng->src_arena);
         eng->vfs_hole_start = wf_front_offset(eng, &f->eng);
         eng->vfs_hole_end = wf_front_offset(eng, f->rest);
@@ -378,7 +373,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                     .base = f->slab,
                     .size = BUSTER_WF_FRONT_SLAB_BYTES,
                 };
-                eng->rodata = eng->src_arena == f->low ? f->stack - sizeof(WfFrontBelow) : eng->rodata;
+                eng->rodata = plan == WF_PLAN_SMALL ? eng->rodata : f->stack - sizeof(WfFrontBelow);
             }
         }
         else
@@ -449,6 +444,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                 // again, for its errors.
                 eng->bind_dirty_ids = (uint32_t*)((uintptr_t)&eng->dirty_sink - 4097u * sizeof(uint32_t));
                 eng->ty_extra_dirty_ids = eng->bind_dirty_ids;
+                // Only a second look needs the snapshot (wf_engine_reset_warm), and a look at whether it is valid costs a page.
                 eng->predef_snap = NULL;
             }
         }
@@ -471,6 +467,10 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         }
         eng->tile->alt_data = eng->tile->buf1_data;
         eng->main_tile = eng->tile;
+        if (alone)
+        {
+            wf_tile_set_spill(eng);
+        }
         eng->lazy_tile->kind = eng->lazy_tile->slices->kind;
         eng->lazy_tile->brace_depth = eng->lazy_tile->slices->brace;
         eng->lazy_tile->paren_depth = eng->lazy_tile->slices->paren;
@@ -962,6 +962,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     if (eng->hdr_pool != NULL)
     {
         eng->hdr_pool->rec_depth = 0u;
+    }
+    if (eng->static_front)
+    {
+        eng->predef_snap = (WfPredefSnap*)(void*)wf_static_front_of(eng)->reserve.predef_snap;
     }
     const WfPredefSnap* const snap = eng->predef_snap;
     const bool use_snap = snap != NULL && snap->valid && snap->cfg_hash == wf_predef_cfg_hash_cold(eng);
@@ -1494,7 +1498,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->inc_stack[0].virt_file_len = eng->inc_stack[0].file_path_len;
     eng->inc_stack[0].quoted_file_len = 0u;
     {
-        const uint32_t base_keep = eng->src_mapped_len != 0u ? (uint32_t)(eng->src_mapped_len + 4096u) : 4096u;
+        const uint32_t base_keep = eng->src_mapped_len != 0u ? (uint32_t)(eng->src_mapped_len + 4096u) : (eng->static_front ? 0u : 4096u);
         const uint32_t path_keep = eng->inc_stack[0].file_path_off + eng->inc_stack[0].file_path_len + 16u;
         eng->src_arena_used = path_keep > base_keep ? path_keep : base_keep;
     }
@@ -1940,6 +1944,8 @@ static bool wf_load_source_buf_into_slab(WfEngine* eng, const char* path, const 
     {
         wf_unmap_source(eng);
         const uint64_t map_len = (sz + 4095u) & ~UINT64_C(4095);
+        eng->src_head_end = eng->static_front ? eng->vfs_base : eng->src_head_end;
+        eng->src_piece = 0u;
         if ((eng->static_front ? sz + BUSTER_WF_FRONT_TEXT_BEHIND : map_len + 8192u) <= (uint64_t)eng->src_head_end)
         {
             // On 4 KiB pages the copy faults on each: two pages or more are mapped in one call first, as the header
@@ -1959,6 +1965,14 @@ static bool wf_load_source_buf_into_slab(WfEngine* eng, const char* path, const 
             // The file's name comes right behind the text, mostly in its last page.
             eng->src_arena_used = (uint32_t)sz + 2u * BUSTER_WF_SRC_PAD;
             wf_init_src_frame_0(eng, path, sz);
+            if (eng->static_front && eng->src_arena == wf_static_front_of(eng)->stack - sizeof(WfFrontBelow))
+            {
+                // A unit without headers makes its object right behind them.
+                eng->src_head_end = (eng->src_arena_used + 16u + 63u) & ~63u;
+                eng->elf_window = eng->src_arena + eng->src_head_end;
+                eng->elf_window_cap = (uint32_t)sizeof(((WfFrontBelow*)0)->first) - eng->src_head_end;
+                wf_elf_start(eng);
+            }
             ok = true;
         }
     }
@@ -3832,7 +3846,8 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             {
                 // What an expansion had no room for only because the tile is still small joins it whole, as if it had been large: which
                 // tokens are lowered together decides which error comes first.
-                const uint32_t cap = eng->pp_deferred_macro || eng->tile->cap < BUSTER_WF_TILE_FULL ? defer_cap : cur_target;
+                const uint32_t whole = eng->tile->cap < BUSTER_WF_TILE_FULL ? BUSTER_WF_TILE_FULL : cur_target;
+                const uint32_t cap = eng->pp_deferred_macro ? defer_cap : whole;
                 if (fill >= cap)
                 {
                     break;

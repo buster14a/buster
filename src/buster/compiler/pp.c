@@ -28,15 +28,24 @@ BUSTER_WF_WARM_FE
 static uint32_t wf_src_arena_alloc_cold(WfEngine* eng, uint32_t bytes)
 {
     uint32_t result;
-    const uint32_t off = (eng->src_arena_used + 7u) & ~7u;
+    uint32_t off = (eng->src_arena_used + 7u) & ~7u;
+    if (eng->static_front && (uint64_t)off + (uint64_t)bytes + 256u > (uint64_t)eng->src_head_end && bytes < UINT32_MAX / 2u)
+    {
+        // The front has room for the main file's text alone. What it needs more goes on farther up, still in one piece at a time and in
+        // ascending order, so that src_arena_used stays the end of all that has text.
+        const uint32_t more = bytes < BUSTER_WF_FRONT_TEXT_STEP - 256u ? BUSTER_WF_FRONT_TEXT_STEP : bytes + 256u;
+        const bool spare = eng->src_spare != 0u && eng->src_piece == 0u && more == BUSTER_WF_FRONT_TEXT_STEP;
+        const uint32_t at = spare ? eng->src_spare : wf_vfs_arena_alloc_cold(eng, more, 8u);
+        eng->src_spare = eng->src_spare == 0u && more == BUSTER_WF_FRONT_TEXT_STEP ? at : eng->src_spare;
+        off = at != 0u ? at : off;
+        eng->src_piece = at != 0u ? at : eng->src_piece;
+        eng->src_head_end = at != 0u ? at + more : eng->src_head_end;
+    }
     if ((uint64_t)off + (uint64_t)bytes + 256u > (uint64_t)eng->src_head_end)
     {
-        result = eng->static_front ? wf_vfs_arena_alloc_cold(eng, bytes, 8u) : 0u;
-        if (result == 0u)
-        {
-            eng->failed = true;
-            eng->fail_reason = "source arena exhausted";
-        }
+        result = 0u;
+        eng->failed = true;
+        eng->fail_reason = "source arena exhausted";
     }
     else
     {
@@ -489,7 +498,8 @@ static bool wf_static_front_map_spill_cold(WfEngine* eng)
     bool mapped = false;
     const uint64_t spill_len = (UINT64_C(192) << 20) + BUSTER_WF_HUGE_PAGE;
     WfStaticFront* const front = wf_static_front_of(eng);
-    for (uint32_t hole = (uint32_t)BUSTER_WF_HUGE_PAGE; !mapped && hole <= 8u << 20; hole += (uint32_t)BUSTER_WF_HUGE_PAGE)
+    // The heap can have the place, up to 32 MiB behind the program.
+    for (uint32_t hole = (uint32_t)BUSTER_WF_HUGE_PAGE; !mapped && hole <= 128u << 20; hole *= 2u)
     {
         uint8_t* const spill_addr = (uint8_t*)(front + 1) + hole;
         void* const sp = mmap(spill_addr, spill_len, PROT_READ | PROT_WRITE,
@@ -499,7 +509,7 @@ static bool wf_static_front_map_spill_cold(WfEngine* eng)
             (void)madvise(spill_addr, spill_len, MADV_NOHUGEPAGE);
             eng->src_arena_raw = spill_addr;
             eng->src_arena_map_sz = spill_len;
-            eng->vfs_hole_start = wf_front_offset(eng, &front->reserve);
+            eng->vfs_hole_start = eng->src_map_limit - eng->vfs_base; // below the headers that are mapped there
             eng->vfs_hole_end = wf_front_offset(eng, spill_addr);
             eng->src_arena_cap = (uint64_t)eng->vfs_base + eng->vfs_hole_end + spill_len;
             eng->src_map_limit = (uint32_t)eng->src_arena_cap;

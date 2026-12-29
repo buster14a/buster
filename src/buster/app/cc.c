@@ -39,11 +39,11 @@ void* __wrap___deregister_frame_info(const void* begin)
     BUSTER_UNUSED(begin);
     return NULL;
 }
-// The first read of a file, whose text stays here if it has no headers.
-static uint8_t* const wf_cc_prebuf = wf_cc_below.src_head;
+// The first read of a file.
+static uint8_t* const wf_cc_prebuf = wf_cc_below.first;
 #define BUSTER_WF_CC_FIRST_READ 4096u
 #define BUSTER_WF_CC_SMALL_FILE 65536u // smaller files are read before the engine is set up
-_Static_assert(sizeof(wf_cc_below.src_head) >= BUSTER_WF_CC_SMALL_FILE + 8192u &&
+_Static_assert(sizeof(wf_cc_below.first) >= BUSTER_WF_CC_SMALL_FILE + BUSTER_WF_SRC_PAD &&
                    BUSTER_WF_FRONT_TEXT_BYTES >= BUSTER_WF_FRONT_TEXT_ROOM(BUSTER_WF_CC_SMALL_FILE - 1u), "each has room for one");
 
 // Whether TEXT may have an #include, looked for 64 bytes at a time.
@@ -263,8 +263,8 @@ static __attribute__((noinline)) int wf_cc_compile(const void* argument)
     return result;
 }
 
-// Opens the front for the single file, whose first HAVE bytes are in wf_cc_prebuf, if it isn't open. One that has headers goes on in the
-// front, which is a huge page then.
+// Opens the front for the single file, whose first HAVE bytes are in wf_cc_prebuf, if it isn't open. If the file has headers, it is a huge
+// page, and the text moves there.
 static void wf_cc_open_front(WfCcRun* run, uint32_t plan, uint64_t have)
 {
     if (run->has_front && (run->init_flags & BUSTER_WF_INIT_STATIC_FRONT) == 0u)
@@ -276,7 +276,7 @@ static void wf_cc_open_front(WfCcRun* run, uint32_t plan, uint64_t have)
             if (plan == BUSTER_WF_INIT_MEDIUM_UNIT)
             {
                 memcpy(wf_cc_front.low, wf_cc_prebuf, have);
-                memset(wf_cc_prebuf, 0, have); // for .rodata
+                memset(wf_cc_prebuf, 0, have); // .rodata gets its place
                 run->text = wf_cc_front.low;
             }
         }

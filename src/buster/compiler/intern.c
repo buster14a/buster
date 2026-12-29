@@ -1431,7 +1431,7 @@ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, 
                                                    : eng->src_len;
                     const uintptr_t p_src_off = eng->src != NULL ? ((uintptr_t)p - (uintptr_t)eng->src) : (uintptr_t)UINT64_MAX;
                     const bool zc_src = (!eng->batch_mode && !eng->batch_ident_persist &&
-                                         p_src_off < (uintptr_t)src_bound && (uint64_t)p_src_off + len <= src_bound &&
+                                         p_src_off >= (uintptr_t)eng->src_piece && p_src_off < (uintptr_t)src_bound && (uint64_t)p_src_off + len <= src_bound &&
                                          p_src_off < (uintptr_t)BUSTER_WF_IDENT_SRC_BIT);
                     if (BUSTER_UNLIKELY(new_id >= eng->ident_cap))
                     {

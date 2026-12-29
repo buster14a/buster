@@ -24,9 +24,8 @@ FIFOs and `-o -` fall back to the slab path (which passes large `.rodata`, `.dat
 contiguous ELF image.
 
 Header text that lies in 4 KiB pages is mapped ahead of its reads, 64 KiB at a time (`MADV_POPULATE_WRITE`,
-`wf_vfs_arena_alloc_cold`); a page that faults inside the kernel's copy costs about four times as much. That is the
-text of a unit the driver took to have no include, text past a medium unit's shared huge page (below), and a batch's
-text past its ELF scratch. Before that shared page, when every such unit's header text lay in 4 KiB pages, mapping
+`wf_vfs_arena_alloc_cold`); a page that faults inside the kernel's copy costs about four times as much. That is
+text past the first 2 MiB of a file with headers (below, 16 KiB at a time) and a batch's text past its ELF scratch. Before that shared page, when every such unit's header text lay in 4 KiB pages, mapping
 ahead took 2.7%, 2.3% and 1.8% off Lua's `lstrlib.c`, `lapi.c` and `lvm.c` alone on the 9700X, 1.2% off
 c-testsuite's 220 units one process each and 1.1% off Lua's 33-unit batch
 ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-4961-lazy-static-2026-12-16)).
@@ -38,26 +37,41 @@ compresses identifier and keyword positions, and copies unmodified spans in bulk
 The call parser filters separators by both parenthesis and brace depth and compresses the
 argument boundaries in one vector for calls with fewer than 64 interior tokens.
 
-The static driver shares the first 2 MiB of header storage with the hot tables for medium
-units. A `MEDIUM_UNIT` compile starts its identifier, macro, string-pool,
-preprocessing-token, symbol, relocation, branch-patch, struct, struct-field,
-function-signature, lazy-prototype and lazy-token tables compact in that already-zeroed
-shared huge page (`ident_cap` 2,048, `macro_cap` 1,024, `str_pool_cap` 32 KiB,
-`pp_tok_cap` 4,096, `sym_cap` 512, `reloc_cap` 1,024, `patch_cap` 1,024, `struct_cap` 256,
-`struct_field_cap` 512, `fn_sig_cap` 256, `lazy_proto_cap` 512 and `lazy_tok_cap` 4,096);
-any overflow grows through the existing `wf_grow_*_cold` path in the 4 KiB slab, and those
-tables no longer appear in the first-page `process_madvise` list, which drops from 62 ranges
-to 33. From 16 KiB of input it also requests a huge page for the token tile. In a batch
-the first header page holds the identifier cache, predefined macro snapshot and start of
-the ELF buffer. Header allocation skips that buffer, and the mapping grows to preserve
-header capacity. These layouts work with ordinary pages when huge pages are unavailable.
+The engine's tables, how large each starts for an input, where it lies and how it grows are in one place,
+[`compiler/memory.c`](../../src/buster/compiler/memory.c): `BUSTER_WF_TABLES` and `BUSTER_WF_COLUMNS` describe them, `BUSTER_WF_CAPS`
+has a column for each `WfPlan`, and `wf_grow_cold` makes any of them larger. `wf_plan_of` chooses the plan: one for a file without an
+`#include`, one for a file with headers, both for files of less than 64 KiB, and those of a table without its own plan, of a large file, of
+a unity unit and of a batch.
 
-A unit that a process compiles alone touches fewer pages where two stages use one place at different times (#4961). The depths of
-braces and parentheses stand where the lengths and the raw kinds of the tokens were, and the structure's masks where the interner had
-its queues (`WfTile`, `WfTileBacking`). A small unit keeps its raw tokens behind the text of its headers (`WfRawWindow`) and goes on in the
-tile's own arrays when those are full (`wf_raw_full_cold`). A function body that was held back is read in the lazy tile's first page
-if it has up to 512 tokens. With the last two, 56 of musl's files, each in a process of its own, take 2.6% fewer cycles on the 9700X,
-ten of c-testsuite's 0.7% fewer and five of Lua's as many as before.
+A process that `buster-cc` starts for one file of the first two plans maps nothing. A page of 4 KiB costs about 2,100 cycles by a fault and
+1,750 with `MADV_POPULATE_WRITE` on the 9700X, and a huge page about 90,000, as much as 43 small ones (#4961). So the first 2 MiB of
+`WfStaticFront` hold all that such a unit writes to, side by side: the compile's stack, the main file's text, the tables, then the headers'
+text and what has outgrown its first place, in the order in which they are needed, and the engine. With headers they are one huge page:
+
+| Small pages a process, with an empty environment | before | now |
+|---|---:|---:|
+| c-testsuite, 157 files without an `#include` | 74.3 | 30.2 |
+| c-testsuite, 63 files with headers | 35.8 | 5.0 |
+| musl, 1,336 files | 34.6 | 5.1 |
+| Lua, 33 files | 114.1 | 12.0 |
+
+What keeps it that way:
+
+- **The engine's fields stand by how much of them a unit writes** (the comments in `WfEngine`). A new small field goes to the small ones,
+  never behind an array. The engine lies across the end of the 2 MiB, with the arrays that few units need outside.
+- **A table starts as large as nine in ten such files need,** and grows by half. Its columns move, so an address into one may not be kept
+  across anything that can add to the table; an entry's number stays valid.
+- **What two stages need at different times has one place:** the depths of braces and parentheses that of the tokens' lengths and raw kinds,
+  the interner's queues and `wf_build_elf`'s lists that of the micro-ops, a finished object that of the tile, `.rodata` the page into which
+  the first page of the file was read.
+- **What is rarely large starts small on the stack,** as the macro expander's buffers, and starts again where there is room for everything.
+- **What doesn't fit goes on behind the engine,** and after 160 KiB there in huge pages (`wf_front_past_cold`).
+
+The same engine compiles the text again to find the place of an error (`wf_diag_compile`), so nothing here may assume that a process
+compiles one text once. `buster-opt` and the in-memory driver use the first two plans too, with a mapping in place of the static front.
+
+In a batch the first header page holds the identifier cache, predefined macro snapshot and start of the ELF buffer. Header allocation skips
+that buffer, and the mapping grows to preserve header capacity. These layouts work with ordinary pages when huge pages are unavailable.
 
 On the 9700X, cold paired `wf_bench --pair` after-itself ratios for head against base read
 0.986 on `<stdio.h>` + `main`, 0.970 on a 16.5 KiB included unit and 0.964 on a 49.5 KiB
