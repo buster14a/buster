@@ -507,10 +507,17 @@ Part of [the wavefront guide](wavefront.md).
 - `sync_builtins.c` ([#5565](https://github.com/buster14a/buster/issues/5565)): all 16 legacy GNU `__sync_*`
   builtins (`fetch_and_{add,sub,or,and,xor,nand}`, `{add,sub,or,and,xor,nand}_and_fetch`,
   `{bool,val}_compare_and_swap`, `lock_test_and_set`, `lock_release`) plus `__sync_synchronize` across 1, 2, 4
-  and 8-byte signed/unsigned integers, `_Bool` and pointers (unscaled raw-byte pointer step, CAS, test-and-set,
-  release), operand conversions (`float`/`double` to integer, `unsigned char` to `_Bool`, cross-width),
+  and 8-byte signed/unsigned integers, `_Bool` and pointers, operand conversions,
   unevaluated optional trailing fence-list arguments, used and unused results, live values across calls,
   `__has_builtin`, `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_{1,2,4,8}`, `sizeof`/`_Generic` typing, and 4-thread
   barrier-synchronized contention (including a `lock_test_and_set`/`lock_release` spinlock); 16-byte `__int128`
   `__sync_*` under `-mcx16` (`cmpxchg16b`, no libatomic calls) and baseline refusal are checked in `wf_opt_sync16`
   and `wf_vl_features`.
+- `stdatomic_c11.c` ([#5565](https://github.com/buster14a/buster/issues/5565)): `#include <stdatomic.h>` and all 15
+  `__c11_atomic_*` builtins (`init`, `load`, `store`, `exchange`, `compare_exchange_{strong,weak}`,
+  `fetch_{add,sub,or,xor,and,nand}`, `thread_fence`, `signal_fence`, `is_lock_free`) across 1 to 16-byte
+  signed/unsigned integers, `float`/`double`, `_Bool`, `_Atomic(T*)` scaled pointer arithmetic, `atomic_flag`,
+  under-aligned packed `_Atomic` objects and under-aligned `expected` pointers via libatomic, exact-once argument
+  evaluation, unevaluated `sizeof`/`_Generic`, `_Atomic` structs/long double, and 4-thread contention;
+  `wf_opt_c11_atomic_vol_and_align` verifies volatile memory-order loads and libatomic calls for packed objects on both
+  drivers.

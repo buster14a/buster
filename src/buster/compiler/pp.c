@@ -16015,7 +16015,8 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
                           strcmp(s, "__builtin_huge_val") == 0 || strcmp(s, "__builtin_floor") == 0 ||
                           strcmp(s, "__builtin_ceil") == 0 || wf_sync_has_builtin_cold(s, sl) ||
                           strcmp(s, "__builtin_fabs") == 0 || strcmp(s, "__builtin_fabsf") == 0 ||
-                          wf_library_builtin_find_cold(s, sl) != NULL || wf_atomic_has_builtin_cold(s, sl))
+                          wf_library_builtin_find_cold(s, sl) != NULL || wf_atomic_has_builtin_cold(s, sl) ||
+                          wf_c11_atomic_find_cold(s, sl) != NULL)
                              ? 1
                              : 0;
             }
@@ -27841,8 +27842,25 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
     // IEEE binary128 is supported through libgcc's soft-float routines (#5600), as gcc and clang define it; defined
     // after __auto_type's fixed identifier id.
     wf_pp_define_cstr_line_cold(eng, "__SIZEOF_FLOAT128__ 16");
-    // C17 6.10.8.3: <stdatomic.h> needs the __c11_atomic builtins, which are refused until #5565 lowers them.
-    wf_pp_define_cstr_line_cold(eng, "__STDC_NO_ATOMICS__ 1");
+    // C17 6.10.8.3 & <stdatomic.h>: both drivers lower the __c11_atomic_* builtins (#5565), so leave
+    // __STDC_NO_ATOMICS__ undefined and define clang's <stdatomic.h> lock-free macros after __auto_type's fixed id.
+    static const char* const c11_atomic_predefs[] = {
+        "__CLANG_ATOMIC_BOOL_LOCK_FREE 2",
+        "__CLANG_ATOMIC_CHAR_LOCK_FREE 2",
+        "__CLANG_ATOMIC_CHAR8_T_LOCK_FREE 2",
+        "__CLANG_ATOMIC_CHAR16_T_LOCK_FREE 2",
+        "__CLANG_ATOMIC_CHAR32_T_LOCK_FREE 2",
+        "__CLANG_ATOMIC_WCHAR_T_LOCK_FREE 2",
+        "__CLANG_ATOMIC_SHORT_LOCK_FREE 2",
+        "__CLANG_ATOMIC_INT_LOCK_FREE 2",
+        "__CLANG_ATOMIC_LONG_LOCK_FREE 2",
+        "__CLANG_ATOMIC_LLONG_LOCK_FREE 2",
+        "__CLANG_ATOMIC_POINTER_LOCK_FREE 2",
+    };
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(c11_atomic_predefs) / sizeof(c11_atomic_predefs[0])); i += 1u)
+    {
+        wf_pp_define_cstr_line_cold(eng, c11_atomic_predefs[i]);
+    }
     // The rest of what gcc and clang both define (#5611); clang's values, since the types of <stdint.h> are clang's.
     static const char* const common_predefs[] = {
         "__CHAR16_TYPE__ unsigned short",

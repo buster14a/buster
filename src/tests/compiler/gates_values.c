@@ -527,6 +527,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "atomic_paths", false },
     { "atomic_rmw", false },
     { "compare_exchange", false },
+    { "stdatomic_c11", true },
     { "auto_type", true },
     { "baseline_isa", true },
     { "bitfield_bounds", true },
@@ -1387,8 +1388,7 @@ static const WfVlRow wf_vl_builtins[] = {
 static const WfVlRow wf_vl_atomic_builtins[] = {
     { "int f(int *p) { return __sync_nonsense(p); }", "'__sync_nonsense'", false },
     { "int f(int *p) { return __atomic_nonsense(p); }", "'__atomic_nonsense'", false },
-    { "int f(_Atomic int *p) { return __c11_atomic_load(p, 5); }", "'__c11_atomic_load'", false },
-    { "void f(_Atomic int *p) { __c11_atomic_init(p, 5); }", "'__c11_atomic_init'", false },
+    { "int f(_Atomic int *p) { return __c11_nonsense(p); }", "'__c11_nonsense'", false },
     { "int g; int f(void) { return sizeof(__sync_nonsense(&g)); }", "'__sync_nonsense'", false },
     { "#if 0\nint g = __sync_nonsense(1);\n#endif\n#define S(x) #x\nconst char *s = S(__sync_nonsense(1));", NULL, true },
     { "int __sync_nonsense(int); int f(int x) { return __sync_nonsense(x); }", NULL, true },
@@ -1506,6 +1506,37 @@ static const WfVlRow wf_vl_atomic_operands[] = {
     { "int f(int *p) { return (int)sizeof(__sync_fetch_and_add(p)); }", "too few arguments to function call", false },
     { "int f(int *p) { __typeof__(__sync_bool_compare_and_swap(p, 1, 2)) b = 1; return (int)sizeof(__sync_val_compare_and_swap(p, 1, 2)) + _Generic(__sync_bool_compare_and_swap(p, 1, 2), _Bool: 10, default: 0) + (int)b; }", NULL, true },
     { "int f(int *p) { return __sync_fetch_and_add(p, 1) + __sync_nand_and_fetch(p, 3); }", NULL, true },
+};
+
+// C11 __c11_atomic_* operand, const-ness, expected-pointer, arity, constant-expr and unevaluated checks (#5565).
+static const WfVlRow wf_vl_c11_atomic_operands[] = {
+    { "int f(int *p) { return __c11_atomic_load(p, 5); }", "atomic builtin requires a pointer to an _Atomic object", false },
+    { "void f(int *p) { __c11_atomic_init(p, 1); }", "atomic builtin requires a pointer to an _Atomic object", false },
+    { "void f(const _Atomic(int) *p) { __c11_atomic_store(p, 1, 5); }", "atomic builtin requires a pointer to a non-const _Atomic object", false },
+    { "void f(const _Atomic(int) *p) { __c11_atomic_init(p, 1); }", "atomic builtin requires a pointer to a non-const _Atomic object", false },
+    { "int f(const _Atomic(int) *p) { return __c11_atomic_exchange(p, 1, 5); }", "atomic builtin requires a pointer to a non-const _Atomic object", false },
+    { "void f(_Atomic(void*) *p) { (void)__c11_atomic_fetch_add(p, 1, 5); }", "atomic builtin operand type is not supported", false },
+    { "struct Open; void f(_Atomic(struct Open*) *p) { (void)__c11_atomic_fetch_add(p, 1, 5); }", "atomic builtin operand type is not supported", false },
+    { "void f(_Atomic(int*) *p) { (void)__c11_atomic_fetch_or(p, 1, 5); }", "atomic builtin operand type is not supported", false },
+    { "void f(_Atomic(int*) *p, int *q) { (void)__c11_atomic_fetch_add(p, q, 5); }", "atomic pointer fetch operand must have an integer type", false },
+    { "void f(_Atomic(float) *p) { (void)__c11_atomic_fetch_add(p, 1.0f, 5); }", "atomic builtin operand type is not supported", false },
+    { "_Bool f(_Atomic(int) *p, int e) { return __c11_atomic_compare_exchange_strong(p, e, 1, 5, 5); }", "incompatible expected pointer type", false },
+    { "_Bool f(_Atomic(int) *p, double *e) { return __c11_atomic_compare_exchange_strong(p, e, 1, 5, 5); }", "incompatible expected pointer type", false },
+    { "_Bool f(_Atomic(int) *p, _Atomic(int) *e) { return __c11_atomic_compare_exchange_strong(p, e, 1, 5, 5); }", "incompatible expected pointer type", false },
+    { "struct S { int x; }; struct T { int x; }; void f(_Atomic(struct S) *p, struct T d) { __c11_atomic_store(p, d, 5); }", "incompatible value type", false },
+    { "void f(_Atomic(int) *p) { (void)__c11_atomic_load(p); }", "too few arguments", false },
+    { "void f(_Atomic(int) *p) { __c11_atomic_store(p, 1, 5, 0); }", "too many arguments", false },
+    { "void f(void) { __c11_atomic_thread_fence(;); }", "expected an expression", false },
+    { "void f(void) { __c11_atomic_signal_fence(;); }", "expected an expression", false },
+    { "int f(int *p) { return (int)sizeof(__c11_atomic_load(p, 5)); }", "atomic builtin requires a pointer to an _Atomic object", false },
+    { "int f(const _Atomic(int) *p) { return (int)sizeof(__c11_atomic_exchange(p, 1, 5)); }", "atomic builtin requires a pointer to a non-const _Atomic object", false },
+    { "int f(_Atomic(int) *p, double *e) { return (int)sizeof(__c11_atomic_compare_exchange_strong(p, e, 1, 5, 5)); }", "incompatible expected pointer type", false },
+    { "int f(const _Atomic(int) *p) { return __c11_atomic_load(p, 5); }", NULL, true },
+    { "int f(_Atomic(int) *p) { return (int)sizeof(__c11_atomic_load(p, 5)) + (int)sizeof(__c11_atomic_is_lock_free(4)); }", NULL, true },
+    { "_Static_assert(__c11_atomic_is_lock_free(16) == 1, \"no\");", "not an integer constant expression", false },
+    { "enum { E = __c11_atomic_is_lock_free(16) };", "not an integer constant expression", false },
+    { "int g = __c11_atomic_is_lock_free(16);", "not a compile-time constant", false },
+    { "enum { E = __c11_atomic_is_lock_free(8) }; int g = __c11_atomic_is_lock_free(4);", NULL, true },
 };
 
 static const WfVlRow wf_vl_vector[] = {
@@ -3441,6 +3472,7 @@ static const WfVlGroup wf_vl_groups[] = {
     { "unknown_atomic, beside the engine's", BUSTER_WF_VL_ROWS(wf_vl_atomic_functions), .clang = WF_VL_CLANG_UNASKED, .pattern = "unknown builtin", .unoptimized = true },
     { "atomic_builtin_operands", BUSTER_WF_VL_ROWS(wf_vl_atomic_operands), .clang = WF_VL_CLANG_UNASKED,
       .pattern = "atomic builtin (operand type is not supported|operand sizes do not match|requires a pointer to an object|pointer operands have incompatible pointee types)|const-qualified|constant size|pointer operand|__sync builtin on 16-byte operand requires cmpxchg16b|too few arguments to function call|cannot be converted to a scalar type|unknown builtin" },
+    { "c11_atomic_operands", BUSTER_WF_VL_ROWS(wf_vl_c11_atomic_operands), .clang = WF_VL_CLANG_UNASKED },
     // Unsupported vector element types for `/`, `%`, `/=` and `%=`, and wider-lane (`__int128`, long double, `__float128`)
     // shifts and comparisons (including comparison result type inference in `sizeof`). clang accepts the __int128 cases, long
     // double divisions and long double/__float128 comparisons; it rejects floating-point `%` and long double/__float128
@@ -6221,7 +6253,7 @@ static const WfVlFeature wf_vl_features[] = {
     { "__SIZEOF_INT128__", "int main(void) { __int128 x = 1; x <<= 100; return printf(\"%d\\n\", (int)(x >> 99)) < 0; }", NULL, false, NULL },
     { "__SIZEOF_FLOAT128__", "int main(void) { __float128 x = 1.5; x = x * x; return printf(\"%g\\n\", (double)x) < 0; }", NULL, false, NULL },
     { "__SSE2__", "#include <emmintrin.h>\nint main(void) { __m128i x = _mm_set1_epi32(3); return printf(\"%d\\n\", _mm_cvtsi128_si32(_mm_add_epi32(x, x))) < 0; }", NULL, false, NULL },
-    { "__STDC_NO_ATOMICS__", "#include <stdatomic.h>\nint main(void) { atomic_int x = 5; atomic_fetch_add(&x, 2); return printf(\"%d\\n\", atomic_load(&x)) < 0; }", NULL, true, "'__c11_atomic_fetch_add'" },
+    { "__STDC_NO_ATOMICS__", "#include <stdatomic.h>\nint main(void) { atomic_int x = 5; atomic_fetch_add(&x, 2); return printf(\"%d\\n\", atomic_load(&x)) < 0; }", NULL, true, NULL },
     { "__STDC_NO_COMPLEX__", "#include <complex.h>\nint main(void) { double complex z = 1 + 2 * I; z = z * z; return printf(\"%g %g\\n\", creal(z), cimag(z)) < 0; }", NULL, true, NULL },
     { "__STDC_NO_THREADS__", "#include <threads.h>\nstatic int get(void *p) { return *(int *)p; }\nint main(void) { thrd_t t; int a = 7, r = 0; thrd_create(&t, get, &a); thrd_join(t, &r); return printf(\"%d\\n\", r) < 0; }", NULL, true, NULL },
     { "__STDC_NO_VLA__", "int main(int c, char **v) { int a[c + 3]; a[c] = 4; return printf(\"%d %d\\n\", (int)sizeof(a), a[c]) < 0; }", NULL, true, NULL },
