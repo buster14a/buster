@@ -11037,6 +11037,14 @@ static void wf_check_open_arg_cold(WfEngine* eng, uint32_t src)
     }
 }
 
+static inline __attribute__((always_inline)) void wf_check_open_arg(WfEngine* eng, uint32_t src)
+{
+    if (BUSTER_UNLIKELY((src & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID))
+    {
+        wf_check_open_arg_cold(eng, src);
+    }
+}
+
 // The same for an argument and its parameter. A transparent union takes its members, which wf_transparent_member_cold finds.
 BUSTER_WF_PRESERVE_COLD_OZ
 static bool wf_convert_arg_type_invalid_cold(WfEngine* eng, uint32_t dst, uint32_t src, bool zero)
@@ -13160,7 +13168,7 @@ static void wf_emit_call_arg_coerce_cold(WfEngine* eng, WfVal av, uint32_t arg_i
     const uint32_t pty_sig = has_sig_p ? wf_fn_sig_param_type(eng, &eng->fn_sigs[sig_idx], arg_idx) : 0u;
     const bool p_is_64 = (arg_idx < 6u) ? (((p64_mask >> arg_idx) & 1u) != 0u) : (has_sig_p && wf_ty_size_log2(pty_sig) == 3u);
     const bool need_widen = p_is_64 && wf_ty_size_log2(aty) < 3u;
-    wf_check_open_arg_cold(eng, aty);
+    wf_check_open_arg(eng, aty);
     if (BUSTER_UNLIKELY(need_widen || wf_ty_is_float(aty) || wf_ty_is_ldouble(aty) || wf_ty_is_i128(aty) ||
                         ((aty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID)))
     {

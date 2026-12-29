@@ -16,7 +16,7 @@ BUSTER_WF_PRESERVE_TAIL_COLD static uint32_t wf_shuffle_type_cold(WfEngine* eng,
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_slice(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg);
 static inline __attribute__((always_inline)) bool wf_convert_arg_invalid(WfEngine* eng, uint32_t dst, WfVal v);
 static inline void wf_convert_string_arg(WfEngine* eng, uint32_t dst, uint32_t p);
-BUSTER_WF_PRESERVE_COLD static void wf_check_open_arg_cold(WfEngine* eng, uint32_t src);
+static inline __attribute__((always_inline)) void wf_check_open_arg(WfEngine* eng, uint32_t src);
 BUSTER_WF_PRESERVE_COLD_OZ static void wf_call_through_check_cold(WfEngine* eng, uint32_t ty, uint32_t nargs);
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_complex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
 static bool wf_parse_type_spec(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfType* out, bool* out_static, bool* out_extern, bool* out_typedef, WfWalk walk);
@@ -8422,7 +8422,7 @@ static WfVal wf_call_full_cast_arg_cold(
     }
     else
     {
-        wf_check_open_arg_cold(eng, aty);
+        wf_check_open_arg(eng, aty);
     }
     *out_aty = aty;
     return av;
