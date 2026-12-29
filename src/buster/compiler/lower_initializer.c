@@ -501,16 +501,29 @@ static uint32_t wf_init_room_cold(WfEngine* eng, const WfInitWalk* w)
     return room;
 }
 
-// Opens the aggregate of ITEM, whose braces were left out: its own members take the next value and the ones after it.
+// Opens the aggregate of ITEM, whose braces were left out: its own members take the next value and the ones after it. AT tells values apart: the token
+// that this one begins at, or its place in a run of packed bytes.
 BUSTER_WF_COLD
-static void wf_init_elide_cold(WfEngine* eng, const WfInitWalk* w, const WfInitItem* item)
+static void wf_init_elide_cold(WfEngine* eng, WfInitWalk* w, const WfInitItem* item, uint32_t at)
 {
     if (BUSTER_UNLIKELY((item->ty & BUSTER_WF_TY_ARRAY) != 0u && eng->arr_info[wf_ty_arr_id(item->ty)].elem_count == 0u))
     {
         (void)wf_init_open_member_cold(eng, w, item->ty, eng->init_frame_top == w->first + 1u);
     }
+    const uint32_t size = wf_type_byte_size(eng, item->ty);
+    const WfInitFrame* const around = &eng->init_stack->frames[eng->init_frame_top - 1u];
+    if (BUSTER_UNLIKELY(size == 0u) && around->is_array && around->count == 0u)
+    {
+        // As in wf_elided_frame_ok_cold: a member `[0]` takes nothing but a string, and an array without a size has another element behind each. If the
+        // one before has left this value, all of them will.
+        if (w->left_at == at)
+        {
+            wf_fail_cold(eng, "initializer for aggregate with no elements requires explicit braces");
+        }
+        w->left_at = at;
+    }
     WfInitFrame* const fr = wf_init_open_cold(eng, item->off, item->ty, false);
-    wf_init_frame_reopen(fr, wf_type_byte_size(eng, item->ty), item->stale);
+    wf_init_frame_reopen(fr, size, item->stale);
     fr->rep = wf_init_rep_keep(eng, &item->rep, fr->relocs, fr->notes);
     fr->each = fr->rep != 0u && fr->seen_hi != 0u;
     (void)wf_elided_frame_ok_cold(eng, fr);
@@ -554,7 +567,7 @@ static bool wf_init_take_bytes_cold(WfEngine* eng, WfInitWalk* w, WfInitItem* it
         }
         if (aggregate)
         {
-            wf_init_elide_cold(eng, w, item);
+            wf_init_elide_cold(eng, w, item, w->raw_at | 0x80000000u);
         }
     }
     return found;
@@ -821,7 +834,7 @@ static bool wf_init_read_list_cold(WfEngine* eng, WfInitWalk* w, uint32_t* p_io,
         const uint32_t end = array ? 0u : item->whole ? wf_list_value_end_cold(kinds, p, limit) : wf_init_takes_whole(eng, p, limit, item->ty);
         if (end == 0u)
         {
-            wf_init_elide_cold(eng, w, item);
+            wf_init_elide_cold(eng, w, item, p);
         }
         else if (counts)
         {
