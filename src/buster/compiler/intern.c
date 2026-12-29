@@ -3454,19 +3454,17 @@ static inline __attribute__((always_inline)) __m128i wf_medium_keys(const uint8_
 typedef struct WfNewIdents WfNewIdents;
 struct WfNewIdents
 {
-    uint32_t next; // the number of the next one
-    uint32_t used; // places of the table that are taken
+    uint64_t next;  // the entry of the next one: its number, and WF_TOK_IDENT and what else each entry has above that
     uint32_t bytes; // of the pool that are taken
     uint32_t* offs;
     uint16_t* lens;
     uint8_t* pool;
 };
 
-static inline __attribute__((always_inline)) WfNewIdents wf_new_idents_begin(const WfEngine* eng, uint32_t used)
+static inline __attribute__((always_inline)) WfNewIdents wf_new_idents_begin(const WfEngine* eng, uint64_t above)
 {
     return (WfNewIdents){
-        .next = eng->ident_count + 1u,
-        .used = used,
+        .next = ((uint64_t)WF_TOK_IDENT << 32 | above) + eng->ident_count + 1u,
         .bytes = eng->str_pool_used,
         .offs = eng->ident_str_off,
         .lens = eng->ident_str_len,
@@ -3474,20 +3472,25 @@ static inline __attribute__((always_inline)) WfNewIdents wf_new_idents_begin(con
     };
 }
 
-static inline __attribute__((always_inline)) void wf_new_idents_end(WfEngine* restrict eng, const WfNewIdents* restrict to, bool in_src)
+// Returns how many new ones there were.
+static inline __attribute__((always_inline)) uint32_t wf_new_idents_end(WfEngine* restrict eng, const WfNewIdents* restrict to, bool in_src)
 {
-    eng->ident_count = to->next - 1u;
+    const uint32_t count = (uint32_t)to->next - 1u;
+    const uint32_t made = count - eng->ident_count;
+    eng->ident_count = count;
     if (!in_src)
     {
         eng->str_pool_used = to->bytes;
     }
+    return made;
 }
 
 // Writes the next identifier, whose name is the LEN bytes of KEY at src[src_off], and counts it if COUNTED. A process that compiles one file
-// leaves the names in src (IN_SRC); else they go to the pool.
-static inline __attribute__((always_inline)) uint32_t wf_new_idents_put(WfNewIdents* restrict to, __m256i key, uint32_t len, uint32_t src_off, bool counted, bool in_src)
+// leaves the names in src (IN_SRC); else they go to the pool. Returns its entry.
+static inline __attribute__((always_inline)) uint64_t wf_new_idents_put(WfNewIdents* restrict to, __m256i key, uint32_t len, uint32_t src_off, bool counted, bool in_src)
 {
-    const uint32_t id = to->next;
+    const uint64_t entry = to->next;
+    const uint32_t id = (uint32_t)entry;
     if (in_src)
     {
         to->offs[id] = BUSTER_WF_IDENT_SRC_BIT | src_off;
@@ -3499,8 +3502,8 @@ static inline __attribute__((always_inline)) uint32_t wf_new_idents_put(WfNewIde
         to->bytes += counted ? len + 1u : 0u;
     }
     to->lens[id] = (uint16_t)len;
-    to->next = id + counted;
-    return id;
+    to->next = entry + counted;
+    return entry;
 }
 
 // The entry that a predefined name gets when a small process meets it first: identifier BAKED and its kind. The low half is 0 for BAKED 0.
@@ -3522,119 +3525,112 @@ static void wf_intern_t1s_miss_slow(WfEngine* restrict eng, uint32_t seg_base, u
     wf_intern_t1s_miss_body(eng, seg_base, idx, src_off, k, sidx);
 }
 
-// How many names of a list get their keys and hashes at once.
-#define BUSTER_WF_MISS_CHUNK 64u
+// A value that the compiler has to load here: it would rather make a branch of a choice than load both sides.
+static inline __attribute__((always_inline)) uint64_t wf_loaded(uint64_t value)
+{
+    __asm__("" : "+r"(value));
+    return value;
+}
 
-// The COUNT names of 1 to 8 bytes of the tokens in LIST, whose lengths are in LENS. The caller has made room for them. IN_SRC is for a
-// process that compiles one file, WAITS for one whose predefined names or #defines wait for their first use. With TAG a name gets the kind
-// of a macro if it is one now, as a batch of files needs it, whose identifiers last longer than their macros.
-static inline __attribute__((always_inline)) void wf_intern_short_misses(WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict list, const uint8_t* restrict lens, uint32_t count, bool in_src, bool waits, bool tag)
+// The COUNT names of 1 to 8 bytes in the queue of short names. The caller has made room for them. IN_SRC is for a process that compiles one
+// file, WAITS for one whose predefined names or #defines wait for their first use. With TAG a name gets the kind of a macro if it is one now,
+// as a batch of files needs it, whose identifiers last longer than their macros.
+static inline __attribute__((always_inline)) void wf_intern_short_misses(WfEngine* restrict eng, uint32_t seg_base, uint32_t count, bool in_src, bool waits, bool tag)
 {
     WfTile* const restrict tile = eng->tile;
+    WfTileWork* const restrict work = tile->work;
     uint32_t* const restrict datas = tile->data + seg_base;
     uint8_t* const restrict kinds = tile->kind + seg_base;
-    const uint8_t* const restrict src = eng->src;
-    uint64_t* const restrict keys = (uint64_t*)tile->work->intern_m_key;
-    uint64_t* const restrict hashes = keys + BUSTER_WF_MISS_CHUNK + 8u;
-    const __m256i key_bits = _mm256_set1_epi64x((long long)~UINT64_C(0x80));
+    uint64_t* const restrict keys = (uint64_t*)work->intern_m_key;
+    uint64_t* const restrict hashes = keys + 8u;
     uint8_t* sets = (uint8_t*)eng->t1s_sets;
     uint32_t shift = 58u - eng->t1s_shift; // the set's number times 64, with bits below it
-    WfNewIdents to = wf_new_idents_begin(eng, eng->t1s_used);
-    for (uint32_t base = 0u; base < count; base += BUSTER_WF_MISS_CHUNK)
+    WfNewIdents to = wf_new_idents_begin(eng, 0u);
+    uint32_t known = 0u; // predefined names that got their place
+#pragma clang loop vectorize(disable) unroll(disable)
+    for (uint64_t j = 0u; j < count; j += 1u)
     {
-        const uint32_t n = count - base < BUSTER_WF_MISS_CHUNK ? count - base : BUSTER_WF_MISS_CHUNK;
-#pragma clang loop vectorize(disable) unroll(disable)
-        for (uint32_t j = 0u; j < n; j += 8u)
+        const uint64_t q = j & 7u;
+        if (q == 0u)
         {
-            _mm512_store_si512((void*)(hashes + j), wf_short_keys(src, datas, list + base + j, lens + base + j, keys + j));
+            _mm512_store_si512((void*)hashes, wf_short_keys(eng->src, datas, work->intern_id8_idxs + j, work->intern_id8_lens + j, keys));
         }
-#pragma clang loop vectorize(disable) unroll(disable)
-        for (uint32_t j = 0u; j < n; j += 1u)
+        const uint32_t idx = work->intern_id8_idxs[j];
+        const uint32_t src_off = datas[idx];
+        const uint64_t place_bits = hashes[q] >> shift;
+        WfT1Set8* const set = (WfT1Set8*)(sets + (place_bits & ~UINT64_C(63)));
+        // The four keys of the set twice, against the name and against 0: the first bit that is set, 0 to 3, is the name's place, or it is
+        // the first free one's, 4 to 7. A set with the name of a macro that needs its line (0x80) goes the slow way.
+        const __m512i twice = _mm512_broadcast_i64x4(_mm256_load_si256((const __m256i*)set->k));
+        const uint32_t places = _cvtmask8_u32(_mm512_cmpeq_epi64_mask(twice, _mm512_maskz_set1_epi64(0x0f, (long long)keys[q])));
+        bool rare = (places == 0u) | (_mm512_test_epi64_mask(twice, _mm512_set1_epi64(0x80)) != 0u);
+        const uint32_t place = _tzcnt_u32(places);
+        const bool is_new = (place & 4u) != 0u;
+        uint32_t baked = 0u;
+        if (waits)
         {
-            const uint32_t idx = list[base + j];
-            const uint32_t len = lens[base + j];
-            const uint32_t src_off = datas[idx];
-            const uint64_t k = keys[j];
-            const uint64_t place_bits = hashes[j] >> shift;
-            WfT1Set8* const set = (WfT1Set8*)(sets + (place_bits & ~UINT64_C(63)));
-            const __m256i held_keys = _mm256_load_si256((const __m256i*)set->k);
-            const uint32_t held = _cvtmask8_u32(_mm256_testn_epi64_mask(_mm256_xor_si256(held_keys, _mm256_set1_epi64x((long long)k)), key_bits));
-            const uint32_t places = held | _cvtmask8_u32(_mm256_testn_epi64_mask(held_keys, held_keys));
-            const bool is_new = held == 0u;
-            bool rare = places == 0u;
-            uint32_t baked = 0u;
+            const uint32_t hash = (uint32_t)(hashes[q] >> 32);
+            baked = wf_baked_short(eng, hash, keys[q], work->intern_id8_lens[j]);
+            rare |= is_new & (((eng->late_live != 0u) & wf_bloom_has(eng, hash)) | ((baked != 0u) & ((baked == eng->line_ident_id) | eng->pp_has_line_macros)));
+        }
+        if (BUSTER_UNLIKELY(rare))
+        {
+            eng->t1s_used += wf_new_idents_end(eng, &to, in_src) + known;
+            known = 0u;
+            wf_intern_t1s_miss_slow(eng, seg_base, idx, src_off, keys[q], (uint32_t)(place_bits >> 6));
+            sets = (uint8_t*)eng->t1s_sets;
+            shift = 58u - eng->t1s_shift;
+            to = wf_new_idents_begin(eng, 0u);
+        }
+        else
+        {
+            const uint64_t k = keys[q];
+            const uint64_t old = wf_loaded(set->dk[place & 3u]);
+            uint64_t fresh = wf_new_idents_put(&to, _mm256_zextsi128_si256(_mm_cvtsi64_si128((long long)k)), work->intern_id8_lens[j], src_off, is_new & (baked == 0u), in_src);
             if (waits)
             {
-                const uint32_t hash = (uint32_t)(hashes[j] >> 32);
-                baked = wf_baked_short(eng, hash, k, len);
-                rare |= is_new & (((eng->late_live != 0u) & wf_bloom_has(eng, hash)) | ((baked != 0u) & ((baked == eng->line_ident_id) | eng->pp_has_line_macros)));
+                known += is_new & (baked != 0u);
+                const uint64_t entry_of_baked = wf_loaded(wf_baked_entry(eng, baked));
+                fresh = __builtin_unpredictable(baked != 0u) ? entry_of_baked : fresh;
             }
-            if (BUSTER_UNLIKELY(rare))
+            const uint64_t entry = __builtin_unpredictable(is_new) ? fresh : old;
+            set->k[place & 3u] = k;
+            set->dk[place & 3u] = entry;
+            datas[idx] = (uint32_t)entry;
+            kinds[idx] = (uint8_t)(entry >> 32);
+            if (!in_src)
             {
-                wf_new_idents_end(eng, &to, in_src);
-                eng->t1s_used = to.used;
-                wf_intern_t1s_miss_slow(eng, seg_base, idx, src_off, k, (uint32_t)(place_bits >> 6));
-                sets = (uint8_t*)eng->t1s_sets;
-                shift = 58u - eng->t1s_shift;
-                to = wf_new_idents_begin(eng, eng->t1s_used);
-            }
-            else
-            {
-                const uint32_t place = _tzcnt_u32(places);
-                const uint32_t id = wf_new_idents_put(&to, _mm256_zextsi128_si256(_mm_cvtsi64_si128((long long)k)), len, src_off, is_new & (baked == 0u), in_src);
-                to.used += is_new;
-                const uint64_t old_key = set->k[place];
-                const uint64_t old = set->dk[place];
-                uint64_t fresh = (uint64_t)id | ((uint64_t)WF_TOK_IDENT << 32);
-                if (waits)
-                {
-                    const uint64_t known = wf_baked_entry(eng, baked);
-                    fresh = __builtin_unpredictable(baked != 0u) ? known : fresh;
-                }
-                const uint64_t entry = __builtin_unpredictable(is_new) ? fresh : old;
-                set->k[place] = old_key | k;
-                set->dk[place] = entry;
-                datas[idx] = (uint32_t)entry;
-                kinds[idx] = (uint8_t)(entry >> 32);
-                if (!in_src)
-                {
-                    // The list of the sets in use, for the next unit's reset: 2049 stands for one that is full.
-                    const uint32_t noted = eng->t1s_dirty_count;
-                    eng->t1s_dirty_sets[noted < 2047u ? noted : 2047u] = (uint16_t)(place_bits >> 6);
-                    const uint32_t now = noted + (is_new & (place == 0u));
-                    eng->t1s_dirty_count = now <= 2047u ? now : 2049u;
-                }
-                if (BUSTER_UNLIKELY((old_key & UINT64_C(0x80)) != 0u))
-                {
-                    wf_tile_record_dyn_line_cold(eng, seg_base + idx, src_off);
-                }
-            }
-            if (tag)
-            {
-                kinds[idx] = wf_batch_tag_macro_kind(eng->is_macro_bits, datas[idx], kinds[idx]);
+                // The list of the sets in use, for the next unit's reset: 2049 stands for one that is full.
+                const uint32_t noted = eng->t1s_dirty_count;
+                eng->t1s_dirty_sets[noted < 2047u ? noted : 2047u] = (uint16_t)(place_bits >> 6);
+                const uint32_t now = noted + (place == 4u);
+                eng->t1s_dirty_count = now <= 2047u ? now : 2049u;
             }
         }
+        if (tag)
+        {
+            kinds[idx] = wf_batch_tag_macro_kind(eng->is_macro_bits, datas[idx], kinds[idx]);
+        }
     }
-    wf_new_idents_end(eng, &to, in_src);
-    eng->t1s_used = to.used;
+    eng->t1s_used += wf_new_idents_end(eng, &to, in_src) + known;
 }
 
 BUSTER_WF_WARM_FE
-static void wf_intern_t1s_miss_ctx(WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict list, const uint8_t* restrict lens, uint32_t count)
+static void wf_intern_t1s_miss_ctx(WfEngine* restrict eng, uint32_t seg_base, uint32_t count)
 {
-    wf_intern_short_misses(eng, seg_base, list, lens, count, true, false, false);
+    wf_intern_short_misses(eng, seg_base, count, true, false, false);
 }
 
 BUSTER_WF_WARM_FE
-static void wf_intern_t1s_miss_small(WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict list, const uint8_t* restrict lens, uint32_t count)
+static void wf_intern_t1s_miss_small(WfEngine* restrict eng, uint32_t seg_base, uint32_t count)
 {
-    wf_intern_short_misses(eng, seg_base, list, lens, count, true, true, false);
+    wf_intern_short_misses(eng, seg_base, count, true, true, false);
 }
 
 BUSTER_WF_WARM_FE
-static void wf_intern_t1s_miss_mac(WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict list, const uint8_t* restrict lens, uint32_t count, bool tag)
+static void wf_intern_t1s_miss_mac(WfEngine* restrict eng, uint32_t seg_base, uint32_t count, bool tag)
 {
-    wf_intern_short_misses(eng, seg_base, list, lens, count, false, false, tag);
+    wf_intern_short_misses(eng, seg_base, count, false, false, tag);
 }
 
 // The names of 1 to 8 bytes at the COUNT tokens in IDXS, whose lengths are in LENS, eight at a time. A name whose home set has it gets its
@@ -3854,110 +3850,104 @@ static void wf_intern_t1m_miss_slow(WfEngine* restrict eng, uint32_t seg_base, u
     }
 }
 
-// The same for the names of 9 to 24 bytes.
-static inline __attribute__((always_inline)) void wf_intern_medium_misses(WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict list, const uint8_t* restrict lens, uint32_t count, bool in_src, bool waits, bool tag)
+// The same for the names of 9 to 24 bytes in the queue of medium names.
+static inline __attribute__((always_inline)) void wf_intern_medium_misses(WfEngine* restrict eng, uint32_t seg_base, uint32_t count, bool in_src, bool waits, bool tag)
 {
     WfTile* const restrict tile = eng->tile;
+    WfTileWork* const restrict work = tile->work;
     uint32_t* const restrict datas = tile->data + seg_base;
     uint8_t* const restrict kinds = tile->kind + seg_base;
-    const uint8_t* const restrict src = eng->src;
-    __m256i* const restrict keys = tile->work->intern_m_key;
-    uint32_t* const restrict hashes = (uint32_t*)(keys + BUSTER_WF_MISS_CHUNK + 4u);
+    uint32_t* const restrict hashes = (uint32_t*)(work->intern_m_key + 4);
     const uint64_t gen = (uint64_t)eng->t1_gen << 48;
     const __m512i in_use = _mm512_broadcast_i64x4(_mm256_setr_epi64x(0, 0, 0, (long long)gen));
     const __m512i key_gen = _mm512_broadcast_i64x4(_mm256_setr_epi64x(-1, -1, -1, (long long)UINT64_C(0x7fff000000000000)));
     WfT1Set* sets = eng->t1_sets;
     uint32_t mask = eng->t1_mask;
-    WfNewIdents to = wf_new_idents_begin(eng, eng->t1_used);
-    for (uint32_t base = 0u; base < count; base += BUSTER_WF_MISS_CHUNK)
+    WfNewIdents to = wf_new_idents_begin(eng, gen);
+    uint32_t known = 0u; // predefined names that got their place
+#pragma clang loop vectorize(disable) unroll(disable)
+    for (uint64_t j = 0u; j < count; j += 1u)
     {
-        const uint32_t n = count - base < BUSTER_WF_MISS_CHUNK ? count - base : BUSTER_WF_MISS_CHUNK;
-#pragma clang loop vectorize(disable) unroll(disable)
-        for (uint32_t j = 0u; j < n; j += 4u)
+        const uint64_t q = j & 3u;
+        if (q == 0u)
         {
-            _mm_store_si128((__m128i*)(hashes + j), wf_medium_keys(src, datas, list + base + j, lens + base + j, (__m512i*)(keys + j)));
+            _mm_store_si128((__m128i*)hashes, wf_medium_keys(eng->src, datas, work->intern_id24_idxs + j, work->intern_id24_lens + j, (__m512i*)work->intern_m_key));
         }
-#pragma clang loop vectorize(disable) unroll(disable)
-        for (uint32_t j = 0u; j < n; j += 1u)
+        const uint32_t idx = work->intern_id24_idxs[j];
+        const uint32_t src_off = datas[idx];
+        const uint32_t hash = hashes[q];
+        const __m256i key = _mm256_load_si256(work->intern_m_key + q);
+        WfT1Set* const set = sets + (hash & mask);
+        // Of each entry four bits: three parts of the name and that it is in use. An entry has the name if they are all set, for which the
+        // addition carries the first three into the last, and it is free if the last is not. The first of these bits, 3 or 7, is the place.
+        const __m512i differ = _mm512_ternarylogic_epi64(_mm512_load_si512((const void*)set), _mm512_broadcast_i64x4(key), in_use, 0x96);
+        const uint32_t same = _cvtmask8_u32(_mm512_testn_epi64_mask(differ, key_gen));
+        const uint32_t held = ((same & 0x77u) + 0x11u) & same;
+        const uint32_t places = (held | ~same) & 0x88u;
+        const uint32_t place = _tzcnt_u32(places);
+        const bool is_new = ((held >> (place & 31u)) & 1u) == 0u;
+        bool rare = places == 0u;
+        uint32_t baked = 0u;
+        if (waits)
         {
-            const uint32_t idx = list[base + j];
-            const uint32_t len = lens[base + j];
-            const uint32_t src_off = datas[idx];
-            const uint32_t hash = hashes[j];
-            WfT1Set* const set = sets + (hash & mask);
-            // Of each entry four bits: three parts of the name and that it is in use. An entry has the name if they are all set, for which the
-            // addition carries the first three into the last, and it is free if the last is not. The first of these bits, 3 or 7, is the place.
-            const __m512i differ = _mm512_ternarylogic_epi64(_mm512_load_si512((const void*)set), _mm512_broadcast_i64x4(_mm256_load_si256(keys + j)), in_use, 0x96);
-            const uint32_t same = _cvtmask8_u32(_mm512_testn_epi64_mask(differ, key_gen));
-            const uint32_t held = ((same & 0x77u) + 0x11u) & same;
-            const uint32_t places = (held | ~same) & 0x88u;
-            const uint32_t place = _tzcnt_u32(places);
-            const bool is_new = ((held >> (place & 31u)) & 1u) == 0u;
-            bool rare = places == 0u;
-            uint32_t baked = 0u;
+            baked = wf_baked_medium(eng, hash, key, work->intern_id24_lens[j]);
+            rare |= is_new & (((eng->late_live != 0u) & wf_bloom_has(eng, hash | 0x80000000u)) | ((baked != 0u) & eng->pp_has_line_macros));
+        }
+        if (BUSTER_UNLIKELY(rare))
+        {
+            eng->t1_used += wf_new_idents_end(eng, &to, in_src) + known;
+            known = 0u;
+            wf_intern_t1m_miss_slow(eng, seg_base, idx, src_off);
+            sets = eng->t1_sets;
+            mask = eng->t1_mask;
+            to = wf_new_idents_begin(eng, gen);
+        }
+        else
+        {
+            __m256i* const slot = (__m256i*)((uint8_t*)set + (size_t)place * 8u - 24u);
+            uint64_t old;
+            memcpy(&old, (const uint8_t*)slot + 24u, sizeof(old));
+            old = wf_loaded(old);
+            uint64_t fresh = wf_new_idents_put(&to, key, work->intern_id24_lens[j], src_off, is_new & (baked == 0u), in_src);
             if (waits)
             {
-                baked = wf_baked_medium(eng, hash, _mm256_load_si256(keys + j), len);
-                rare |= is_new & (((eng->late_live != 0u) & wf_bloom_has(eng, hash | 0x80000000u)) | ((baked != 0u) & eng->pp_has_line_macros));
+                known += is_new & (baked != 0u);
+                const uint64_t entry_of_baked = wf_loaded(wf_baked_entry(eng, baked) | gen);
+                fresh = __builtin_unpredictable(baked != 0u) ? entry_of_baked : fresh;
             }
-            if (BUSTER_UNLIKELY(rare))
+            const uint64_t entry = __builtin_unpredictable(is_new) ? fresh : old;
+            _mm256_store_si256(slot, _mm256_blend_epi32(key, _mm256_set1_epi64x((long long)entry), 0xc0));
+            datas[idx] = (uint32_t)entry;
+            kinds[idx] = (uint8_t)(entry >> 32);
+            if (BUSTER_UNLIKELY((int64_t)entry < 0))
             {
-                wf_new_idents_end(eng, &to, in_src);
-                eng->t1_used = to.used;
-                wf_intern_t1m_miss_slow(eng, seg_base, idx, src_off);
-                sets = eng->t1_sets;
-                mask = eng->t1_mask;
-                to = wf_new_idents_begin(eng, eng->t1_used);
-            }
-            else
-            {
-                const __m256i key = _mm256_load_si256(keys + j);
-                __m256i* const slot = (__m256i*)((uint8_t*)set + (size_t)place * 8u - 24u);
-                const uint32_t id = wf_new_idents_put(&to, key, len, src_off, is_new & (baked == 0u), in_src);
-                to.used += is_new;
-                uint64_t old;
-                memcpy(&old, (const uint8_t*)slot + 24u, sizeof(old));
-                uint64_t fresh = (uint64_t)id | ((uint64_t)WF_TOK_IDENT << 32) | gen;
-                if (waits)
-                {
-                    const uint64_t known = wf_baked_entry(eng, baked) | gen;
-                    fresh = __builtin_unpredictable(baked != 0u) ? known : fresh;
-                }
-                const uint64_t entry = __builtin_unpredictable(is_new) ? fresh : old;
-                _mm256_store_si256(slot, _mm256_blend_epi32(key, _mm256_set1_epi64x((long long)entry), 0xc0));
-                datas[idx] = (uint32_t)entry;
-                kinds[idx] = (uint8_t)(entry >> 32);
-                if (BUSTER_UNLIKELY((int64_t)entry < 0))
-                {
-                    wf_tile_record_dyn_line_cold(eng, seg_base + idx, src_off);
-                }
-            }
-            if (tag)
-            {
-                kinds[idx] = wf_batch_tag_macro_kind(eng->is_macro_bits, datas[idx], kinds[idx]);
+                wf_tile_record_dyn_line_cold(eng, seg_base + idx, src_off);
             }
         }
+        if (tag)
+        {
+            kinds[idx] = wf_batch_tag_macro_kind(eng->is_macro_bits, datas[idx], kinds[idx]);
+        }
     }
-    wf_new_idents_end(eng, &to, in_src);
-    eng->t1_used = to.used;
+    eng->t1_used += wf_new_idents_end(eng, &to, in_src) + known;
 }
 
 BUSTER_WF_WARM_FE
-static void wf_intern_resolve_t1_mask_cold(WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict list, const uint8_t* restrict lens, uint32_t count)
+static void wf_intern_resolve_t1_mask_cold(WfEngine* restrict eng, uint32_t seg_base, uint32_t count)
 {
-    wf_intern_medium_misses(eng, seg_base, list, lens, count, true, false, false);
+    wf_intern_medium_misses(eng, seg_base, count, true, false, false);
 }
 
 BUSTER_WF_WARM_FE
-static void wf_intern_t1m_miss_small(WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict list, const uint8_t* restrict lens, uint32_t count)
+static void wf_intern_t1m_miss_small(WfEngine* restrict eng, uint32_t seg_base, uint32_t count)
 {
-    wf_intern_medium_misses(eng, seg_base, list, lens, count, true, true, false);
+    wf_intern_medium_misses(eng, seg_base, count, true, true, false);
 }
 
 BUSTER_WF_WARM_FE
-static void wf_intern_t1m_miss_mac(WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict list, const uint8_t* restrict lens, uint32_t count, bool tag)
+static void wf_intern_t1m_miss_mac(WfEngine* restrict eng, uint32_t seg_base, uint32_t count, bool tag)
 {
-    wf_intern_medium_misses(eng, seg_base, list, lens, count, false, false, tag);
+    wf_intern_medium_misses(eng, seg_base, count, false, false, tag);
 }
 
 // The names of a list one by one, where a table has to grow or a batch is not as wf_intern_missed has it.
@@ -4049,15 +4039,15 @@ static __attribute__((noinline)) void wf_intern_missed(WfEngine* restrict eng, u
         }
         else if (!in_src)
         {
-            wf_intern_t1s_miss_mac(eng, seg_base, shorts, short_lens, n8, tag);
+            wf_intern_t1s_miss_mac(eng, seg_base, n8, tag);
         }
         else if (waits)
         {
-            wf_intern_t1s_miss_small(eng, seg_base, shorts, short_lens, n8);
+            wf_intern_t1s_miss_small(eng, seg_base, n8);
         }
         else
         {
-            wf_intern_t1s_miss_ctx(eng, seg_base, shorts, short_lens, n8);
+            wf_intern_t1s_miss_ctx(eng, seg_base, n8);
         }
     }
     if (n24 != 0u && !eng->failed)
@@ -4070,15 +4060,15 @@ static __attribute__((noinline)) void wf_intern_missed(WfEngine* restrict eng, u
         }
         else if (!in_src)
         {
-            wf_intern_t1m_miss_mac(eng, seg_base, mediums, medium_lens, n24, tag);
+            wf_intern_t1m_miss_mac(eng, seg_base, n24, tag);
         }
         else if (waits)
         {
-            wf_intern_t1m_miss_small(eng, seg_base, mediums, medium_lens, n24);
+            wf_intern_t1m_miss_small(eng, seg_base, n24);
         }
         else
         {
-            wf_intern_resolve_t1_mask_cold(eng, seg_base, mediums, medium_lens, n24);
+            wf_intern_resolve_t1_mask_cold(eng, seg_base, n24);
         }
     }
 }
