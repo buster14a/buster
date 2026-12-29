@@ -64,6 +64,7 @@ struct RelinkMerged
     uint64_t cursor;
     bool has_atoms;
     bool has_inputs;
+    bool has_group_rela;
     uint64_t rela_count;
     // A kept COMDAT group section (.group): its ImportGroup, whose members' merged sections it names.
     const ImportGroup* group;
@@ -371,8 +372,8 @@ static void relink_place_all(RelinkState* state)
                 }
                 continue;
             }
-            if (header.sh_type == SHT_NULL || header.sh_type == SHT_SYMTAB || header.sh_type == SHT_STRTAB || header.sh_type == SHT_RELA ||
-                import_type_is_unread_relocations(header.sh_type) || header.sh_type == BUSTER_IMPORT_SHT_LLVM_ADDRSIG ||
+            if (header.sh_type == SHT_NULL || header.sh_type == SHT_SYMTAB || header.sh_type == SHT_SYMTAB_SHNDX || header.sh_type == SHT_STRTAB ||
+                header.sh_type == SHT_RELA || import_type_is_unread_relocations(header.sh_type) || header.sh_type == BUSTER_IMPORT_SHT_LLVM_ADDRSIG ||
                 header.sh_type == BUSTER_IMPORT_SHT_LLVM_CALL_GRAPH_PROFILE || (input->discarded != 0 && input->discarded[section] != 0))
             {
                 continue;
@@ -536,14 +537,22 @@ static void relink_place_all(RelinkState* state)
             const uint32_t member = group_input->group_sections[group_section->group->first + at];
             // A rela member names its target's generated rela section, which follows the target's own header.
             const Elf64_Shdr member_header = import_section_header(&group_input->elf, member);
-            const uint32_t base_member = member_header.sh_type == SHT_RELA || member_header.sh_type == SHT_REL ? member_header.sh_info : member;
+            const bool rela_member = member_header.sh_type == SHT_RELA || member_header.sh_type == SHT_REL;
+            const uint32_t base_member = rela_member ? member_header.sh_info : member;
             const uint32_t target = base_member < state->foreign->objects[group_section->group_object].elf.section_count
                                         ? state->section_merged[slot_base + base_member]
                                         : UINT32_MAX;
             state->failed = state->failed || ((target == UINT32_MAX));
             if (target != UINT32_MAX)
             {
-                state->merged[target].flags |= SHF_GROUP;
+                if (rela_member)
+                {
+                    state->merged[target].has_group_rela = true;
+                }
+                else
+                {
+                    state->merged[target].flags |= SHF_GROUP;
+                }
             }
         }
     }
@@ -898,15 +907,18 @@ static void relink_symtab_layout(RelinkState* state, RelinkSymtab* layout)
 }
 
 // One output symbol's value and section index from its link symbol (`header_index` maps merged sections to
-// their section-header indices in the final list).
-static void relink_symbol_place(const RelinkState* state, const uint32_t* header_index, SymbolId symbol, uint32_t* shndx, uint64_t* value)
+// their section-header indices in the final list). Returns true when `*shndx` is a real section index (as
+// opposed to special `SHN_ABS` or `SHN_UNDEF`, which must not be encoded via `SHN_XINDEX`).
+static bool relink_symbol_place(const RelinkState* state, const uint32_t* header_index, SymbolId symbol, uint32_t* shndx, uint64_t* value)
 {
     const Link* link = state->link;
     const AtomId atom = link->symbols.atom[symbol];
+    bool is_section = false;
     if (atom != 0 && state->atom_merged[atom] != UINT32_MAX)
     {
         *shndx = header_index[state->atom_merged[atom]];
         *value = state->atom_offset[atom] + link->symbols.value[symbol];
+        is_section = true;
     }
     else if (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
     {
@@ -918,6 +930,24 @@ static void relink_symbol_place(const RelinkState* state, const uint32_t* header
         *shndx = SHN_UNDEF;
         *value = 0;
     }
+    return is_section;
+}
+
+// Encodes a symbol's section index into `Elf64_Sym.st_shndx`, writing the full 32-bit index to
+// `symtab_shndx[sym_at]` when `is_section` and `shndx >= SHN_LORESERVE` (#6674). Special indices (`SHN_UNDEF`,
+// `SHN_ABS`) pass `is_section = false` so `SHN_ABS` (0xfff1) is never mistaken for section 65521.
+static uint16_t relink_encode_shndx(uint32_t shndx, bool is_section, uint32_t* symtab_shndx, uint32_t sym_at)
+{
+    uint16_t encoded = (uint16_t)shndx;
+    if (is_section && shndx >= SHN_LORESERVE)
+    {
+        encoded = SHN_XINDEX;
+        if (symtab_shndx != 0)
+        {
+            symtab_shndx[sym_at] = shndx;
+        }
+    }
+    return encoded;
 }
 
 // The merged relocations of one merged section, as counts first (the caller then fills): from the placed
@@ -1081,11 +1111,17 @@ static void relink_fill_relas(RelinkState* state, const RelinkSymtab* symtab_lay
                         index = state->atom_merged[atom] + 1;
                         addend += (int64_t)(state->atom_offset[atom] + link->symbols.value[link_symbol]);
                     }
-                    else if (symbol.st_shndx != SHN_UNDEF && symbol.st_shndx < input->elf.section_count &&
-                             state->section_merged[slot_base + symbol.st_shndx] != UINT32_MAX)
+                    else
                     {
-                        index = state->section_merged[slot_base + symbol.st_shndx] + 1;
-                        addend += (int64_t)(state->section_offset[slot_base + symbol.st_shndx] + symbol.st_value);
+                        uint32_t sym_section = 0;
+                        const bool indexed = import_symbol_section(&input->symbols, (uint32_t)input_symbol, &symbol, &sym_section) &&
+                                             (sym_section < SHN_LORESERVE || symbol.st_shndx == SHN_XINDEX);
+                        if (indexed && sym_section != SHN_UNDEF && sym_section < input->elf.section_count &&
+                            state->section_merged[slot_base + sym_section] != UINT32_MAX)
+                        {
+                            index = state->section_merged[slot_base + sym_section] + 1;
+                            addend += (int64_t)(state->section_offset[slot_base + sym_section] + symbol.st_value);
+                        }
                     }
                 }
                 else if (link_symbol != 0)
@@ -1134,43 +1170,52 @@ static void relink_fill_relas(RelinkState* state, const RelinkSymtab* symtab_lay
 }
 
 // One kept symbol's entry, its name appended to the string table at `*name_at`.
-static void relink_write_local(const RelinkState* state, const uint32_t* header_index, SymbolId symbol, Elf64_Sym* entry, uint8_t* strings, uint64_t* name_at)
+static void relink_write_local(const RelinkState* state, const uint32_t* header_index, SymbolId symbol, Elf64_Sym* entry, uint32_t* symtab_shndx,
+                               uint32_t sym_at, uint8_t* strings, uint64_t* name_at)
 {
     const Link* link = state->link;
     const String8 name = { .pointer = (char*)link->names.bytes[link->symbols.name[symbol]], .length = link->names.length[link->symbols.name[symbol]] };
     memcpy(strings + *name_at, name.pointer, name.length);
     uint32_t shndx = SHN_UNDEF;
     uint64_t value = 0;
-    relink_symbol_place(state, header_index, symbol, &shndx, &value);
+    const bool is_section = relink_symbol_place(state, header_index, symbol, &shndx, &value);
     *entry = (Elf64_Sym){
         .st_name = (uint32_t)*name_at,
         .st_info = (uint8_t)(link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_INFO),
         .st_other = (uint8_t)(link->symbols.flags[symbol] >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT),
-        .st_shndx = (uint16_t)shndx,
+        .st_shndx = relink_encode_shndx(shndx, is_section, symtab_shndx, sym_at),
         .st_value = value,
         .st_size = link->symbols.size[symbol],
     };
     *name_at += name.length + 1;
 }
 
-// The output .symtab and .strtab bytes in the layout's order (relink_symtab_layout), `header_index` giving each
-// merged section's header index. FILE symbols take their input's first FILE symbol's name, basenamed.
-static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, const uint32_t* header_index, Elf64_Sym** symtab_out, uint8_t** strtab_out)
+// The output .symtab, optional .symtab_shndx, and .strtab bytes in the layout's order (relink_symtab_layout),
+// `header_index` giving each merged section's header index. FILE symbols take their input's first FILE symbol's
+// name, basenamed.
+static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, const uint32_t* header_index, bool need_shndx,
+                                Elf64_Sym** symtab_out, uint32_t** symtab_shndx_out, uint8_t** strtab_out)
 {
     const Link* link = state->link;
     Elf64_Sym* const symbols = BUSTER_ARENA_PUSH_ARRAY(state->arena, Elf64_Sym, layout->count);
+    uint32_t* const symtab_shndx = need_shndx ? BUSTER_ARENA_PUSH_ARRAY(state->arena, uint32_t, layout->count) : 0;
     uint8_t* const strings = BUSTER_ARENA_PUSH_ARRAY(state->arena, uint8_t, layout->strtab_size);
-    state->failed = state->failed || ((symbols == 0 || strings == 0));
+    state->failed = state->failed || ((symbols == 0 || strings == 0 || (need_shndx && symtab_shndx == 0)));
     if (!state->failed)
     {
         memset(symbols, 0, sizeof(Elf64_Sym) * layout->count);
+        if (symtab_shndx != 0)
+        {
+            memset(symtab_shndx, 0, sizeof(uint32_t) * layout->count);
+        }
         memset(strings, 0, layout->strtab_size);
-        uint64_t at = 1;
+        uint32_t at = 1;
         for (uint32_t merged = 0; merged < state->merged_count; merged += 1)
         {
-            symbols[at++] = (Elf64_Sym){
+            const uint32_t sym_at = at++;
+            symbols[sym_at] = (Elf64_Sym){
                 .st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION),
-                .st_shndx = (uint16_t)header_index[merged],
+                .st_shndx = relink_encode_shndx(header_index[merged], true, symtab_shndx, sym_at),
             };
         }
         uint64_t name_at = 1;
@@ -1186,11 +1231,12 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
             const char* in_name = in_symbol.st_name < input->symbols.names.length ? input->symbols.names.pointer + in_symbol.st_name : "";
             const uint64_t length = strlen(in_name);
             memcpy(strings + name_at, in_name, length);
-            symbols[layout->signature_index[merged]] = (Elf64_Sym){
+            const uint32_t sig_at = layout->signature_index[merged];
+            symbols[sig_at] = (Elf64_Sym){
                 .st_name = (uint32_t)name_at,
                 .st_info = in_symbol.st_info,
                 .st_other = in_symbol.st_other,
-                .st_shndx = (uint16_t)header_index[merged],
+                .st_shndx = relink_encode_shndx(header_index[merged], true, symtab_shndx, sig_at),
                 .st_value = in_symbol.st_value,
                 .st_size = in_symbol.st_size,
             };
@@ -1237,7 +1283,8 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
                 }
                 else if (walked != 0 && sym_index[walked] == local_at)
                 {
-                    relink_write_local(state, header_index, walked, &symbols[local_at++], strings, &name_at);
+                    const uint32_t sym_at = local_at++;
+                    relink_write_local(state, header_index, walked, &symbols[sym_at], symtab_shndx, sym_at, strings, &name_at);
                 }
             }
         }
@@ -1245,7 +1292,8 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
         {
             if (sym_index[symbol_id] != 0 && sym_index[symbol_id] == local_at && local_at < layout->first_global)
             {
-                relink_write_local(state, header_index, symbol_id, &symbols[local_at++], strings, &name_at);
+                const uint32_t sym_at = local_at++;
+                relink_write_local(state, header_index, symbol_id, &symbols[sym_at], symtab_shndx, sym_at, strings, &name_at);
             }
         }
         state->failed = state->failed || local_at != layout->first_global;
@@ -1263,13 +1311,14 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
             memcpy(strings + name_at, name.pointer, name.length);
             uint32_t shndx = SHN_UNDEF;
             uint64_t value = 0;
-            relink_symbol_place(state, header_index, symbol_id, &shndx, &value);
-            symbols[sym_index[symbol_id]] = (Elf64_Sym){
+            const bool is_section = relink_symbol_place(state, header_index, symbol_id, &shndx, &value);
+            const uint32_t sym_at = sym_index[symbol_id];
+            symbols[sym_at] = (Elf64_Sym){
                 .st_name = (uint32_t)name_at,
                 .st_info = (uint8_t)(link->symbols.flags[symbol_id] & BUSTER_LINK_SYMBOL_INFO),
                 // The GOT symbol is UND with default visibility in a relocatable, as GNU ld and lld write it.
                 .st_other = got_symbol ? 0 : (uint8_t)(link->symbols.flags[symbol_id] >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT),
-                .st_shndx = (uint16_t)shndx,
+                .st_shndx = relink_encode_shndx(shndx, is_section, symtab_shndx, sym_at),
                 .st_value = value,
                 .st_size = link->symbols.size[symbol_id],
             };
@@ -1287,11 +1336,13 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
             const AtomId atom = indexed && section < imported->section_count ? imported->section_atoms[section] : 0;
             const bool placed = atom != 0 && state->atom_merged[atom] != UINT32_MAX;
             memcpy(strings + name_at, name.pointer, name.length);
-            symbols[layout->first_global + e] = (Elf64_Sym){
+            const uint32_t extra_at = layout->first_global + e;
+            const uint32_t extra_shndx = placed ? header_index[state->atom_merged[atom]] : defined.st_shndx == SHN_ABS ? SHN_ABS : SHN_UNDEF;
+            symbols[extra_at] = (Elf64_Sym){
                 .st_name = (uint32_t)name_at,
                 .st_info = defined.st_info,
                 .st_other = defined.st_other,
-                .st_shndx = placed ? (uint16_t)header_index[state->atom_merged[atom]] : defined.st_shndx == SHN_ABS ? SHN_ABS : SHN_UNDEF,
+                .st_shndx = relink_encode_shndx(extra_shndx, placed, symtab_shndx, extra_at),
                 .st_value = defined.st_value + (placed ? state->atom_offset[atom] : 0),
                 .st_size = defined.st_size,
             };
@@ -1300,6 +1351,7 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
         state->failed = state->failed || ((name_at != layout->strtab_size));
     }
     *symtab_out = symbols;
+    *symtab_shndx_out = symtab_shndx;
     *strtab_out = strings;
 }
 
@@ -1383,8 +1435,15 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
                 }
             }
         }
-        header_count += 3;
     }
+    const bool need_shndx = !state.failed && state.merged_count != 0 && header_index[state.merged_count - 1] >= SHN_LORESERVE;
+    if (!state.failed)
+    {
+        header_count += need_shndx ? 4 : 3;
+    }
+    const uint32_t symtab_index = !state.failed ? header_count - (need_shndx ? 4 : 3) : 0;
+    const uint32_t strtab_index = !state.failed ? header_count - 2 : 0;
+    const uint32_t shstrtab_index = !state.failed ? header_count - 1 : 0;
     if (!state.failed)
     {
         for (uint32_t merged = 0; !state.failed && merged < state.merged_count; merged += 1)
@@ -1442,13 +1501,15 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
         relink_fill_relas(&state, &symtab_layout, rela_buffers);
     }
     Elf64_Sym* symtab = 0;
+    uint32_t* symtab_shndx = 0;
     uint8_t* strtab = 0;
     if (!state.failed)
     {
-        relink_build_symtab(&state, &symtab_layout, header_index, &symtab, &strtab);
+        relink_build_symtab(&state, &symtab_layout, header_index, need_shndx, &symtab, &symtab_shndx, &strtab);
     }
     // .shstrtab over the final list's names.
     uint8_t* shstrtab = 0;
+    uint64_t shstrtab_size = 0;
     uint32_t* const name_offsets = !state.failed ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, header_count) : 0;
     if (!state.failed)
     {
@@ -1461,7 +1522,8 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
                 size += 5 + state.merged[merged].name.length + 1;
             }
         }
-        size += sizeof(".symtab") + sizeof(".strtab") + sizeof(".shstrtab");
+        size += sizeof(".symtab") + (need_shndx ? sizeof(".symtab_shndx") : 0) + sizeof(".strtab") + sizeof(".shstrtab");
+        shstrtab_size = size;
         shstrtab = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, size);
         state.failed = state.failed || ((shstrtab == 0 || name_offsets == 0));
         if (!state.failed)
@@ -1486,13 +1548,19 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
             name_offsets[header_at++] = (uint32_t)at;
             memcpy(shstrtab + at, ".symtab", sizeof(".symtab"));
             at += sizeof(".symtab");
+            if (need_shndx)
+            {
+                name_offsets[header_at++] = (uint32_t)at;
+                memcpy(shstrtab + at, ".symtab_shndx", sizeof(".symtab_shndx"));
+                at += sizeof(".symtab_shndx");
+            }
             name_offsets[header_at++] = (uint32_t)at;
             memcpy(shstrtab + at, ".strtab", sizeof(".strtab"));
             at += sizeof(".strtab");
             name_offsets[header_at] = (uint32_t)at;
             memcpy(shstrtab + at, ".shstrtab", sizeof(".shstrtab"));
             at += sizeof(".shstrtab");
-            state.failed = state.failed || ((at != size));
+            state.failed = state.failed || ((at != size || header_at != shstrtab_index));
         }
     }
     if (!state.failed)
@@ -1537,7 +1605,7 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
                         .sh_flags = section->flags,
                         .sh_offset = cursor,
                         .sh_size = section->size,
-                        .sh_link = section->group != 0 ? header_count - 3 : 0,
+                        .sh_link = section->group != 0 ? symtab_index : 0,
                         .sh_info = section->group != 0 ? section->group_signature : 0,
                         .sh_addralign = alignment,
                         .sh_entsize = section->entsize,
@@ -1561,10 +1629,10 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
                         headers[header_at] = (Elf64_Shdr){
                             .sh_name = name_offsets[header_at],
                             .sh_type = SHT_RELA,
-                            .sh_flags = SHF_INFO_LINK,
+                            .sh_flags = SHF_INFO_LINK | (section->has_group_rela ? SHF_GROUP : 0),
                             .sh_offset = cursor,
                             .sh_size = section->rela_count * sizeof(Elf64_Rela),
-                            .sh_link = header_count - 3,
+                            .sh_link = symtab_index,
                             .sh_info = header_index[merged],
                             .sh_addralign = 8,
                             .sh_entsize = sizeof(Elf64_Rela),
@@ -1574,24 +1642,50 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
                         cursor += section->rela_count * sizeof(Elf64_Rela);
                     }
                 }
-                const uint64_t table_alignment[3] = { 8, 1, 1 };
-                const uint8_t* const table_bytes[3] = { (const uint8_t*)symtab, strtab, shstrtab };
-                const uint64_t table_sizes[3] = { (uint64_t)symtab_layout.count * sizeof(Elf64_Sym), symtab_layout.strtab_size, 0 };
-                uint64_t shstrtab_size = 1;
-                for (uint32_t merged = 0; merged < state.merged_count; merged += 1)
-                {
-                    shstrtab_size += state.merged[merged].name.length + 1;
-                    if (state.merged[merged].rela_count != 0)
-                    {
-                        shstrtab_size += 5 + state.merged[merged].name.length + 1;
-                    }
-                }
-                shstrtab_size += sizeof(".symtab") + sizeof(".strtab") + sizeof(".shstrtab");
-                const uint64_t sizes[3] = { table_sizes[0], table_sizes[1], shstrtab_size };
-                const uint32_t types[3] = { SHT_SYMTAB, SHT_STRTAB, SHT_STRTAB };
-                const char* const table_names[3] = { ".symtab", ".strtab", ".shstrtab" };
-                BUSTER_UNUSED(table_names);
-                for (uint32_t table = 0; !state.failed && table < 3; table += 1)
+                const uint32_t table_count = need_shndx ? 4 : 3;
+                const uint64_t table_alignment[4] = {
+                    8,
+                    need_shndx ? 4 : 1,
+                    1,
+                    1,
+                };
+                const uint8_t* const table_bytes[4] = {
+                    (const uint8_t*)symtab,
+                    need_shndx ? (const uint8_t*)symtab_shndx : strtab,
+                    need_shndx ? strtab : shstrtab,
+                    shstrtab,
+                };
+                const uint64_t sizes[4] = {
+                    (uint64_t)symtab_layout.count * sizeof(Elf64_Sym),
+                    need_shndx ? (uint64_t)symtab_layout.count * sizeof(uint32_t) : symtab_layout.strtab_size,
+                    need_shndx ? symtab_layout.strtab_size : shstrtab_size,
+                    shstrtab_size,
+                };
+                const uint32_t types[4] = {
+                    SHT_SYMTAB,
+                    need_shndx ? SHT_SYMTAB_SHNDX : SHT_STRTAB,
+                    SHT_STRTAB,
+                    SHT_STRTAB,
+                };
+                const uint32_t links[4] = {
+                    strtab_index,
+                    need_shndx ? symtab_index : 0,
+                    0,
+                    0,
+                };
+                const uint32_t infos[4] = {
+                    symtab_layout.first_global,
+                    0,
+                    0,
+                    0,
+                };
+                const uint64_t entsizes[4] = {
+                    sizeof(Elf64_Sym),
+                    need_shndx ? sizeof(uint32_t) : 0,
+                    0,
+                    0,
+                };
+                for (uint32_t table = 0; !state.failed && table < table_count; table += 1)
                 {
                     const uint64_t aligned = relink_align_up(cursor, table_alignment[table]);
                     while (!state.failed && cursor < aligned)
@@ -1606,15 +1700,17 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
                         .sh_type = types[table],
                         .sh_offset = cursor,
                         .sh_size = sizes[table],
-                        .sh_link = table == 0 ? header_count - 2 : 0,
-                        .sh_info = table == 0 ? symtab_layout.first_global : 0,
+                        .sh_link = links[table],
+                        .sh_info = infos[table],
                         .sh_addralign = table_alignment[table],
-                        .sh_entsize = table == 0 ? sizeof(Elf64_Sym) : 0,
+                        .sh_entsize = entsizes[table],
                     };
                     header_at += 1;
                     state.failed = state.failed || ((fwrite(table_bytes[table], 1, sizes[table], file) != sizes[table]));
                     cursor += sizes[table];
                 }
+                headers[0].sh_size = header_count >= SHN_LORESERVE ? header_count : 0;
+                headers[0].sh_link = shstrtab_index >= SHN_LORESERVE ? shstrtab_index : 0;
                 const uint64_t shoff = relink_align_up(cursor, 8);
                 while (!state.failed && cursor < shoff)
                 {
@@ -1637,8 +1733,8 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
                     ehdr.e_version = EV_CURRENT;
                     ehdr.e_ehsize = sizeof(Elf64_Ehdr);
                     ehdr.e_shentsize = sizeof(Elf64_Shdr);
-                    ehdr.e_shnum = (uint16_t)header_count;
-                    ehdr.e_shstrndx = (uint16_t)(header_count - 1);
+                    ehdr.e_shnum = header_count >= SHN_LORESERVE ? 0 : (uint16_t)header_count;
+                    ehdr.e_shstrndx = shstrtab_index >= SHN_LORESERVE ? SHN_XINDEX : (uint16_t)shstrtab_index;
                     ehdr.e_shoff = shoff;
                     state.failed = fseek(file, 0, SEEK_SET) != 0 || fwrite(&ehdr, 1, sizeof(ehdr), file) != sizeof(ehdr);
                 }
