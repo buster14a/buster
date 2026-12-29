@@ -57,10 +57,12 @@ static WfIntOutcome wf_int_shift(bool left, __int128 a, __int128 b, uint32_t bit
 // overflow, a division by zero, a shift by less than 0 or more than 62 or of a negative number.
 static inline bool wf_int_signed64(uint8_t op, int64_t a, int64_t b, int64_t* out)
 {
-    int64_t value = 0;
-    bool ok = true;
     const bool divides = b != 0 && !(b == -1 && a == INT64_MIN);
     const bool shifts = b >= 0 && b < 63 && a >= 0;
+    const bool grows = shifts && a <= (INT64_MAX >> b);
+    const bool divided = op == WF_TOK_SLASH || op == WF_TOK_PERCENT;
+    int64_t value = 0;
+    bool over = divided ? !divides : (op == WF_TOK_SHL ? !grows : op == WF_TOK_SHR && !shifts);
     switch (op)
     {
         case WF_TOK_BITOR: value = a | b; break;
@@ -72,17 +74,17 @@ static inline bool wf_int_signed64(uint8_t op, int64_t a, int64_t b, int64_t* ou
         case WF_TOK_LE: value = a <= b; break;
         case WF_TOK_GT: value = a > b; break;
         case WF_TOK_GE: value = a >= b; break;
-        case WF_TOK_SHL: ok = shifts && a <= (INT64_MAX >> b); value = ok ? a << b : 0; break;
-        case WF_TOK_SHR: ok = shifts; value = ok ? a >> b : 0; break;
-        case WF_TOK_PLUS: ok = !__builtin_add_overflow(a, b, &value); break;
-        case WF_TOK_MINUS: ok = !__builtin_sub_overflow(a, b, &value); break;
-        case WF_TOK_STAR: ok = !__builtin_mul_overflow(a, b, &value); break;
-        case WF_TOK_SLASH: ok = divides; value = ok ? a / b : 0; break;
-        case WF_TOK_PERCENT: ok = divides; value = ok ? a % b : 0; break;
-        default: ok = false; break;
+        case WF_TOK_SHL: value = grows ? a << b : 0; break;
+        case WF_TOK_SHR: value = shifts ? a >> b : 0; break;
+        case WF_TOK_PLUS: over = __builtin_add_overflow(a, b, &value); break;
+        case WF_TOK_MINUS: over = __builtin_sub_overflow(a, b, &value); break;
+        case WF_TOK_STAR: over = __builtin_mul_overflow(a, b, &value); break;
+        case WF_TOK_SLASH: value = divides ? a / b : 0; break;
+        case WF_TOK_PERCENT: value = divides ? a % b : 0; break;
+        default: over = true; break;
     }
     *out = value;
-    return ok;
+    return !over;
 }
 
 // The operator OP, a token from `|` to `%`, on two values of one integer type; a shift's count has a type of its own, of which

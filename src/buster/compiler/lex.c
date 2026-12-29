@@ -5481,33 +5481,29 @@ struct WfIfPending
 // The binary operator at text[p], and how many characters it has. WF_TOK_EOF for anything else, such as `+=` or `->`.
 static inline __attribute__((always_inline)) uint8_t wf_if_binary(const WfIfWords* w, uint32_t p, uint32_t* size)
 {
+    // What a character is alone, twice in a row, and with a '=' behind it.
+    static const uint8_t operators[128][3] __attribute__((aligned(64))) = {
+        ['!'] = { WF_TOK_EOF, WF_TOK_EOF, WF_TOK_NE },
+        ['%'] = { WF_TOK_PERCENT, WF_TOK_EOF, WF_TOK_EOF },
+        ['&'] = { WF_TOK_AMP, WF_TOK_LAND, WF_TOK_EOF },
+        ['*'] = { WF_TOK_STAR, WF_TOK_EOF, WF_TOK_EOF },
+        ['+'] = { WF_TOK_PLUS, WF_TOK_EOF, WF_TOK_EOF },
+        ['-'] = { WF_TOK_MINUS, WF_TOK_EOF, WF_TOK_EOF },
+        ['/'] = { WF_TOK_SLASH, WF_TOK_EOF, WF_TOK_EOF },
+        ['<'] = { WF_TOK_LT, WF_TOK_SHL, WF_TOK_LE },
+        ['='] = { WF_TOK_EOF, WF_TOK_EQ, WF_TOK_EOF },
+        ['>'] = { WF_TOK_GT, WF_TOK_SHR, WF_TOK_GE },
+        ['^'] = { WF_TOK_BITXOR, WF_TOK_EOF, WF_TOK_EOF },
+        ['|'] = { WF_TOK_BITOR, WF_TOK_LOR, WF_TOK_EOF },
+    };
     const uint8_t c = w->text[p];
     const uint8_t next = wf_if_at(w, p + 1u) == wf_if_at(w, p) + 1u ? w->text[p + 1u] : (uint8_t)0u;
     const uint8_t third = next != 0u && wf_if_at(w, p + 2u) == wf_if_at(w, p) + 2u ? w->text[p + 2u] : (uint8_t)0u;
-    const bool twice = next == c;
-    const bool equal = next == '=';
-    uint32_t one = WF_TOK_EOF; // the character alone, twice, and with a '=' behind it
-    uint32_t two = WF_TOK_EOF;
-    uint32_t with = WF_TOK_EOF;
-    switch (c)
-    {
-        case '|': one = WF_TOK_BITOR; two = WF_TOK_LOR; break;
-        case '&': one = WF_TOK_AMP; two = WF_TOK_LAND; break;
-        case '<': one = next != ':' && next != '%' ? WF_TOK_LT : WF_TOK_EOF; two = WF_TOK_SHL; with = WF_TOK_LE; break;
-        case '>': one = WF_TOK_GT; two = WF_TOK_SHR; with = WF_TOK_GE; break;
-        case '=': two = WF_TOK_EQ; with = WF_TOK_EQ; break;
-        case '!': with = WF_TOK_NE; break;
-        case '^': one = WF_TOK_BITXOR; break;
-        case '+': one = WF_TOK_PLUS; break;
-        case '-': one = next != '>' ? WF_TOK_MINUS : WF_TOK_EOF; break;
-        case '*': one = WF_TOK_STAR; break;
-        case '/': one = WF_TOK_SLASH; break;
-        case '%': one = next != ':' && next != '>' ? WF_TOK_PERCENT : WF_TOK_EOF; break;
-        default: break;
-    }
-    const uint32_t token = twice ? two : (equal ? with : one);
-    *size = twice || equal ? 2u : 1u;
-    return (uint8_t)((twice && third == '=') || (equal && third == '>') ? WF_TOK_EOF : token);
+    const uint32_t form = next == c ? 1u : (next == '=' ? 2u : 0u);
+    // `<<=`, `<=>`, `->` and the digraphs `<:`, `<%`, `%:` and `%>` are tokens of their own.
+    const bool longer = form != 0u ? third == (form == 1u ? '=' : '>') : (c == '<' && (next == ':' || next == '%')) || (c == '%' && (next == ':' || next == '>')) || (c == '-' && next == '>');
+    *size = form != 0u ? 2u : 1u;
+    return c < 128u && !longer ? operators[c][form] : (uint8_t)WF_TOK_EOF;
 }
 
 // Gives the value of a pending operator whose right side is *value. False for what the general evaluator has to say something about.
