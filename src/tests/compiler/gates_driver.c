@@ -1410,14 +1410,23 @@ static void wf_dr_c23_auto(WfFx* fx)
           "static int t_tern_f(int n) { int k = 0; auto p = 0 ? (int (*)[++k + n])0 : (int (*)[n])0; (void)p; return k; }\n"
           "static int t_tern_t(int n) { int k = 0; auto p = 1 ? (int (*)[n])0 : (int (*)[++k + n])0; (void)p; return k; }\n"
           "static int t_extent(int n) { int buf[8]; int k = 0; auto p = (int (*)[++k + n])buf; int sz = (int)sizeof(*p); return k * 100 + sz; }\n"
-          "static int t_tern_extent(int n) { int buf[8]; int k = 0; auto p = 0 ? (int (*)[++k + n])buf : (int (*)[n])buf; int sz = (int)sizeof(*p); return k * 100 + sz; }\n"
           "static int t_vla2d(int n) { int a[n][n + 1]; auto p = a; return (int)sizeof(*p); }\n"
           "int get(void)\n"
           "{\n"
           "    return (t_cast(3) != 1) | ((t_land(3) != 0) << 1) | ((t_lor(3) != 0) << 2) |\n"
           "           ((t_tern_f(3) != 0) << 3) | ((t_tern_t(3) != 0) << 4) |\n"
-          "           ((t_extent(3) != 116) << 5) | ((t_tern_extent(3) != 12) << 6) | ((t_vla2d(3) != 16) << 7);\n"
+          "           ((t_extent(3) != 116) << 5) | ((t_vla2d(3) != 16) << 6);\n"
           "}\n" },
+        { "auto_vla_tern_extent.c",
+          "static int t_tern_extent(int n)\n"
+          "{\n"
+          "    int buf[8];\n"
+          "    int k = 0;\n"
+          "    auto p = 0 ? (int (*)[++k + n])buf : (int (*)[n])buf;\n"
+          "    int sz = (int)sizeof(*p);\n"
+          "    return k * 100 + sz;\n"
+          "}\n"
+          "int get(void) { return t_tern_extent(3) != 12; }\n" },
         { "auto_vla_gnu23.c",
           "static int t_stmt_vla(int n)\n"
           "{\n"
@@ -1746,6 +1755,13 @@ static void wf_dr_c23_auto(WfFx* fx)
     if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-verify -std=c23 auto_vla_eval.c"), "0") != 0)
     {
         wf_fx_fail(fx, "buster-opt -O2 --opt-verify -std=c23 auto_vla_eval.c failed");
+    }
+    // Clang 23.1.4 crashes in EmitAutoVarInit on constant-0 ternary VM-pointer auto + sizeof(*p); verify all Buster drivers (GCC 16 agrees: 0).
+    if (strcmp(wf_dr_value(fx, fx->cc, "-std=c23 auto_vla_tern_extent.c"), "0") != 0 ||
+        strcmp(wf_dr_value(fx, fx->extra, "-std=c23 auto_vla_tern_extent.c"), "0") != 0 ||
+        strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-verify -std=c23 auto_vla_tern_extent.c"), "0") != 0)
+    {
+        wf_fx_fail(fx, "auto_vla_tern_extent.c failed in buster-cc/buster-wf/buster-opt");
     }
     wf_dr_same_value(fx, "-w -std=gnu23 auto_vla_gnu23.c", "0");
     if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-verify -std=gnu23 auto_vla_gnu23.c"), "0") != 0)

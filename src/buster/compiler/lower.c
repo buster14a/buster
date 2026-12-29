@@ -20937,8 +20937,7 @@ static WfType wf_deduce_c23_auto_cold(
                                     wf_fail_cold(eng, "cannot deduce 'auto' from an initializer of type 'void'");
                                 }
                                 else if ((quals & BUSTER_WF_TYPE_RESTRICT) != 0u &&
-                                         (!wf_type_is_pointer(type) ||
-                                          (wf_ty_is_fnptr(type.word) && (type.word & BUSTER_WF_TY_PTR_MASK) == (1u << BUSTER_WF_TY_PTR_SHIFT))))
+                                         (!wf_type_is_pointer(type) || wf_ty_is_fn_type(wf_type_target(eng, type).word)))
                                 {
                                     wf_fail_cold(eng, wf_type_is_pointer(type)
                                                           ? "invalid use of 'restrict' with function pointer 'auto' type"

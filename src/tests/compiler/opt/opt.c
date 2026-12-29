@@ -2153,6 +2153,7 @@ static bool test_opt1_c23_auto(void)
             "auto (g_cp) = &g_ci;\n"
             "auto g_vp = &g_vi;\n"
             "auto g_vfn = void_target;\n"
+            "auto g_vfn_pp = &g_vfn;\n"
             "auto g_vmatp = g_vmat;\n"
             "auto g_vpp = &g_vptr;\n"
             "_Atomic auto g_ap = &g_plain;\n"
@@ -2170,6 +2171,7 @@ static bool test_opt1_c23_auto(void)
             const uint32_t id_cp = wf_opt_test_find_ident(&t_eng, "g_cp");
             const uint32_t id_vp = wf_opt_test_find_ident(&t_eng, "g_vp");
             const uint32_t id_vfn = wf_opt_test_find_ident(&t_eng, "g_vfn");
+            const uint32_t id_vfn_pp = wf_opt_test_find_ident(&t_eng, "g_vfn_pp");
             const uint32_t id_vmatp = wf_opt_test_find_ident(&t_eng, "g_vmatp");
             const uint32_t id_vpp = wf_opt_test_find_ident(&t_eng, "g_vpp");
             const uint32_t id_ap = wf_opt_test_find_ident(&t_eng, "g_ap");
@@ -2182,12 +2184,16 @@ static bool test_opt1_c23_auto(void)
             const WfOptType* const tcp = id_cp != 0u && t_opt.ident_meta[id_cp].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_cp].opt_ty] : NULL;
             const WfOptType* const tvp = id_vp != 0u && t_opt.ident_meta[id_vp].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_vp].opt_ty] : NULL;
             const WfOptType* const tvfn = id_vfn != 0u && t_opt.ident_meta[id_vfn].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_vfn].opt_ty] : NULL;
+            const WfOptType* const tvfn_pp = id_vfn_pp != 0u && t_opt.ident_meta[id_vfn_pp].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_vfn_pp].opt_ty] : NULL;
             const WfOptType* const tvmatp = id_vmatp != 0u && t_opt.ident_meta[id_vmatp].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_vmatp].opt_ty] : NULL;
             const WfOptType* const tvpp = id_vpp != 0u && t_opt.ident_meta[id_vpp].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_vpp].opt_ty] : NULL;
             const WfOptType* const tap = id_ap != 0u && t_opt.ident_meta[id_ap].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_ap].opt_ty] : NULL;
             const WfOptType* const tllp = id_llp != 0u && t_opt.ident_meta[id_llp].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_llp].opt_ty] : NULL;
             const WfOptType* const tullp = id_ullp != 0u && t_opt.ident_meta[id_ullp].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_ullp].opt_ty] : NULL;
             const WfOptType* const tscp = id_scp != 0u && t_opt.ident_meta[id_scp].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_scp].opt_ty] : NULL;
+            const bool vfn_pp_ok = tvfn_pp != NULL && tvfn_pp->kind == WF_OPT_TY_POINTER && tvfn_pp->target != 0u &&
+                                   t_opt.types[tvfn_pp->target].kind == WF_OPT_TY_FUNC &&
+                                   (t_opt.types[tvfn_pp->target].flags & BUSTER_WF_OPT_TF_RETURNS_VOID) != 0u;
             const bool vmat_ok = tvmatp != NULL && tvmatp->kind == WF_OPT_TY_POINTER && tvmatp->target != 0u &&
                                  t_opt.types[tvmatp->target].kind == WF_OPT_TY_ARRAY &&
                                  t_opt.types[tvmatp->target].aux == 3u && t_opt.types[tvmatp->target].target != 0u &&
@@ -2215,7 +2221,7 @@ static bool test_opt1_c23_auto(void)
                 (t_opt.types[tvp->target].quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u &&
                 tvfn != NULL && tvfn->kind == WF_OPT_TY_FUNC &&
                 (tvfn->flags & BUSTER_WF_OPT_TF_RETURNS_VOID) != 0u &&
-                vmat_ok && vpp_ok && ap_ok && tbaa_ptr_ok;
+                vfn_pp_ok && vmat_ok && vpp_ok && ap_ok && tbaa_ptr_ok;
             // Warm-reset into C17 must reject bare `auto`, then warm-reset back to C23 must succeed cleanly.
             wf_engine_reset_warm(&t_eng);
             t_eng.pp_c_std = WF_C_STD_17;

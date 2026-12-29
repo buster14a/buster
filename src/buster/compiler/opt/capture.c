@@ -4668,7 +4668,7 @@ static WfOptTypeId wf_opt_type_from_c23_auto_cold(WfEngine* eng, WfOptCtx* opt, 
                 t.word = wf_ty_unatomic(eng, t.word);
             }
         }
-        const bool direct_fnptr = wf_ty_is_fnptr(t.word) && (t.word & BUSTER_WF_TY_PTR_MASK) == (1u << BUSTER_WF_TY_PTR_SHIFT);
+        const bool direct_fnptr = wf_ty_is_fnptr(t.word) && (t.word & BUSTER_WF_TY_SIZE_MASK) == 3u;
         const uint32_t elem_count = array ? eng->arr_info[wf_ty_arr_id(t.word)].elem_count : UINT32_MAX;
         counts[depth] = array && wf_count_varies(elem_count) ? 0u : elem_count;
         more = (array || (!direct_fnptr && wf_type_is_pointer(t))) && depth + 1u < most;
@@ -4680,7 +4680,7 @@ static WfOptTypeId wf_opt_type_from_c23_auto_cold(WfEngine* eng, WfOptCtx* opt, 
     }
 
     WfOptTypeId fty = 0u;
-    const bool leaf_fnptr = wf_ty_is_fnptr(t.word) && (t.word & BUSTER_WF_TY_PTR_MASK) == (1u << BUSTER_WF_TY_PTR_SHIFT);
+    const bool leaf_fnptr = wf_ty_is_fnptr(t.word) && (t.word & BUSTER_WF_TY_SIZE_MASK) == 3u;
     const uint32_t fdid = leaf_fnptr ? wf_ty_fnptr_desc_id(t.word) : 0u;
     if (fdid != 0u && fdid <= eng->arr_count &&
         eng->arr_info[fdid].elem_count == BUSTER_WF_FN_TYPE_MARK &&
