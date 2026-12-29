@@ -1980,6 +1980,71 @@ static void wf_fx_checker(WfFx* fx, const char* what, const char* const* argv)
     }
 }
 
+// System headers (-isystem, built-in system dirs, and headers included from them) do not trigger strict ISO
+// macro-redefinition errors (matching clang), while the same header through -I is refused (#6618).
+static void wf_fx_diag_sys_redef(WfFx* fx)
+{
+    const uint32_t before = fx->bad;
+    char root[BUSTER_WF_FX_PATH], inc_dir[BUSTER_WF_FX_PATH], hdr[BUSTER_WF_FX_PATH], sub[BUSTER_WF_FX_PATH];
+    char unit[BUSTER_WF_FX_PATH], stdint_u[BUSTER_WF_FX_PATH], obj[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, root, "sys_redef");
+    wf_fx_out(fx, inc_dir, "sys_redef/inc");
+    wf_mkdir_p(root);
+    wf_mkdir_p(inc_dir);
+    wf_fx_out(fx, hdr, "sys_redef/inc/redef_hdr.h");
+    wf_fx_out(fx, sub, "sys_redef/inc/redef_sub.h");
+    wf_fx_out(fx, unit, "sys_redef/use.c");
+    wf_fx_out(fx, stdint_u, "sys_redef/use_stdint.c");
+    wf_fx_out(fx, obj, "sys_redef/out.o");
+    const bool ok =
+        wf_write_text(sub, "#define SYS_SUB 2\n") &&
+        wf_write_text(hdr,
+                      "#define __INT64_C(c)  c ## L\n"
+                      "#define SYS_M 2\n"
+                      "#include \"redef_sub.h\"\n") &&
+        wf_write_text(unit,
+                      "#define SYS_M 1\n"
+                      "#define SYS_SUB 1\n"
+                      "#include <redef_hdr.h>\n"
+                      "long use_sys(void) { return __INT64_C(42) + SYS_M + SYS_SUB; }\n") &&
+        wf_write_text(stdint_u,
+                      "#include <stdint.h>\n"
+                      "int64_t use_i64(void) { return INT64_C(7); }\n");
+    if (!ok)
+    {
+        wf_fx_fail(fx, "sys_redef: cannot write fixture files");
+    }
+    else
+    {
+        const int rc_sys = BUSTER_WF_FX_RUN(root, fx->log, fx->cc, "-std=c17", "-isystem", inc_dir, "-c", unit, "-o", obj);
+        if (rc_sys != 0)
+        {
+            wf_fx_fail(fx, "sys_redef: -isystem header redefinition failed (exit %d)", rc_sys);
+            wf_fx_print_file(fx->log);
+        }
+        const int rc_usr = BUSTER_WF_FX_RUN(root, fx->log, fx->cc, "-std=c17", "-I", inc_dir, "-c", unit, "-o", obj);
+        if (rc_usr != 1 || !wf_file_has(fx->log, "macro redefined"))
+        {
+            wf_fx_fail(fx, "sys_redef: -I header redefinition not refused (exit %d)", rc_usr);
+            wf_fx_print_file(fx->log);
+        }
+        static const char* const stds[] = { "-std=c99", "-std=c11", "-std=c17", "-std=c18" };
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(stds); i += 1u)
+        {
+            const int rc_si = BUSTER_WF_FX_RUN(root, fx->log, fx->cc, stds[i], "-c", stdint_u, "-o", obj);
+            if (rc_si != 0)
+            {
+                wf_fx_fail(fx, "sys_redef: <stdint.h> failed under %s (exit %d)", stds[i], rc_si);
+                wf_fx_print_file(fx->log);
+            }
+        }
+    }
+    if (!fx->quiet)
+    {
+        printf("sys_redef: %u failures (-isystem vs -I, <stdint.h> in c99/c11/c17/c18)\n", fx->bad - before);
+    }
+}
+
 // C17 diagnostic pairs (#5636): each shard directory holds a manifest.tsv and units, one -bad unit with one constraint
 // violation and one minimally changed -ok control per id; check_pairs.c compiles each unit alone, compile-only, with
 // clang -std=c17 -pedantic-errors and with buster-cc -std=c17, and judges the diagnostic, the driver's refusal or compile
@@ -2009,6 +2074,7 @@ static void wf_fx_diag(WfFx* fx)
         wf_fx_fail(fx, "diagnostics: %u C17 pairs, and there must be %u", pairs, BUSTER_WF_FX_PAIRS_MIN);
     }
     wf_fx_tokens(fx);
+    wf_fx_diag_sys_redef(fx);
 }
 
 // ---------------------------------------------------------------------------
@@ -3613,6 +3679,289 @@ static void wf_fx_preamble_dense_pool(WfFx* fx)
     }
 }
 
+// Strict ISO (-std=c17) preamble replay and header-segment replay must keep exact macro spelling, reject colliding
+// non-system redefinitions, and exempt system headers (#6618).
+static void wf_fx_preamble_strict_redef(WfFx* fx)
+{
+    const uint32_t before = fx->bad;
+    char root[BUSTER_WF_FX_PATH], sys_dir[BUSTER_WF_FX_PATH], hdr[BUSTER_WF_FX_PATH], hr_hdr[BUSTER_WF_FX_PATH];
+    char sys_hdr[BUSTER_WF_FX_PATH], wrap_hdr[BUSTER_WF_FX_PATH];
+    char u1[BUSTER_WF_FX_PATH], u1b[BUSTER_WF_FX_PATH], u2[BUSTER_WF_FX_PATH];
+    char bad_fn[BUSTER_WF_FX_PATH], bad_hex[BUSTER_WF_FX_PATH];
+    char hr_u1[BUSTER_WF_FX_PATH], hr_ok[BUSTER_WF_FX_PATH], hr_bad_int[BUSTER_WF_FX_PATH];
+    char hr_bad_hex[BUSTER_WF_FX_PATH], hr_bad_fn[BUSTER_WF_FX_PATH];
+    char sys_u1[BUSTER_WF_FX_PATH], sys_u2[BUSTER_WF_FX_PATH];
+    char wrap_u1[BUSTER_WF_FX_PATH], wrap_ok[BUSTER_WF_FX_PATH], wrap_bad[BUSTER_WF_FX_PATH];
+    char comp_h0[BUSTER_WF_FX_PATH], comp_h1[BUSTER_WF_FX_PATH];
+    char comp_usr[BUSTER_WF_FX_PATH], comp_sys_ok[BUSTER_WF_FX_PATH], comp_usr_bad[BUSTER_WF_FX_PATH];
+    char sub_redef[BUSTER_WF_FX_PATH], sub_wrap[BUSTER_WF_FX_PATH];
+    char single_sys_rep[BUSTER_WF_FX_PATH], rev_sys[BUSTER_WF_FX_PATH], rev_usr_bad[BUSTER_WF_FX_PATH];
+    char out_ok[BUSTER_WF_FX_PATH], out_bad[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, root, "strict_redef");
+    wf_fx_out(fx, sys_dir, "strict_redef/sys");
+    wf_fx_out(fx, out_ok, "strict_redef/ok");
+    wf_fx_out(fx, out_bad, "strict_redef/bad");
+    wf_mkdir_p(root);
+    wf_mkdir_p(sys_dir);
+    wf_mkdir_p(out_ok);
+    wf_mkdir_p(out_bad);
+    wf_fx_out(fx, hdr, "strict_redef/p_strict.h");
+    wf_fx_out(fx, hr_hdr, "strict_redef/hr_strict.h");
+    wf_fx_out(fx, sys_hdr, "strict_redef/sys/sys_redef.h");
+    wf_fx_out(fx, wrap_hdr, "strict_redef/wrap_sys.h");
+    wf_fx_out(fx, u1, "strict_redef/u1.c");
+    wf_fx_out(fx, u1b, "strict_redef/u1b.c");
+    wf_fx_out(fx, u2, "strict_redef/u2.c");
+    wf_fx_out(fx, bad_fn, "strict_redef/bad_fn.c");
+    wf_fx_out(fx, bad_hex, "strict_redef/bad_hex.c");
+    wf_fx_out(fx, hr_u1, "strict_redef/hr_u1.c");
+    wf_fx_out(fx, hr_ok, "strict_redef/hr_ok.c");
+    wf_fx_out(fx, hr_bad_int, "strict_redef/hr_bad_int.c");
+    wf_fx_out(fx, hr_bad_hex, "strict_redef/hr_bad_hex.c");
+    wf_fx_out(fx, hr_bad_fn, "strict_redef/hr_bad_fn.c");
+    wf_fx_out(fx, sys_u1, "strict_redef/sys_u1.c");
+    wf_fx_out(fx, sys_u2, "strict_redef/sys_u2.c");
+    wf_fx_out(fx, wrap_u1, "strict_redef/wrap_u1.c");
+    wf_fx_out(fx, wrap_ok, "strict_redef/wrap_ok.c");
+    wf_fx_out(fx, wrap_bad, "strict_redef/wrap_bad.c");
+    wf_fx_out(fx, comp_h0, "strict_redef/sys/comp_h0.h");
+    wf_fx_out(fx, comp_h1, "strict_redef/sys/comp_h1.h");
+    wf_fx_out(fx, comp_usr, "strict_redef/comp_usr.c");
+    wf_fx_out(fx, comp_sys_ok, "strict_redef/comp_sys_ok.c");
+    wf_fx_out(fx, comp_usr_bad, "strict_redef/comp_usr_bad.c");
+    wf_fx_out(fx, sub_redef, "strict_redef/sys/sub_redef.h");
+    wf_fx_out(fx, sub_wrap, "strict_redef/sys/sub_wrap.h");
+    wf_fx_out(fx, single_sys_rep, "strict_redef/single_sys_rep.c");
+    wf_fx_out(fx, rev_sys, "strict_redef/rev_sys.c");
+    wf_fx_out(fx, rev_usr_bad, "strict_redef/rev_usr_bad.c");
+    const bool ok =
+        wf_write_text(hdr,
+                      "#define P_FN(a, b) ((a) + (b))\n"
+                      "#define P_HEX 0x10L\n"
+                      "#define P_DEC 16L\n"
+                      "enum { P_STRICT_E = P_FN(1, 2) + (int)P_HEX + (int)P_DEC };\n"
+                      "static inline int p_strict_use(void) { return P_STRICT_E + P_FN(1, 2) + (int)P_HEX + (int)P_DEC; }\n") &&
+        wf_write_text(hr_hdr,
+                      "#define HR_INT 1\n"
+                      "#define HR_HEX 0x10L\n"
+                      "#define HR_FN(a, b) ((a) + (b))\n"
+                      "static int hr_strict_use(void) { return HR_INT + (int)HR_HEX + HR_FN(1, 2); }\n") &&
+        wf_write_text(sys_hdr,
+                      "#define __INT64_C(c)  c ## L\n"
+                      "#define SYS_M 2\n") &&
+        wf_write_text(wrap_hdr,
+                      "#include <sys_redef.h>\n"
+                      "#define WRAP_U 1\n"
+                      "static long wrap_use(void) { return __INT64_C(1) + SYS_M + WRAP_U; }\n") &&
+        wf_write_text(u1,
+                      "#include \"p_strict.h\"\n"
+                      "int sr_u1(void) { return p_strict_use(); }\n") &&
+        wf_write_text(u1b,
+                      "#include \"p_strict.h\"\n"
+                      "int sr_u1b(void) { return p_strict_use(); }\n") &&
+        wf_write_text(u2,
+                      "#include \"p_strict.h\"\n"
+                      "int sr_sep_ok;\n"
+                      "#define P_FN( a , b ) ((a) + (b)) /* same */\n"
+                      "#define P_HEX   0x10L\n"
+                      "#define P_DEC   16L\n"
+                      "int sr_u2(void) { return p_strict_use() + P_FN(3, 4); }\n") &&
+        wf_write_text(bad_fn,
+                      "#include \"p_strict.h\"\n"
+                      "int sr_sep_fn;\n"
+                      "#define P_FN(x, y) ((x) + (y))\n"
+                      "int sr_bad_fn(void) { return p_strict_use(); }\n") &&
+        wf_write_text(bad_hex,
+                      "#include \"p_strict.h\"\n"
+                      "int sr_sep_hex;\n"
+                      "#define P_HEX 0020L\n"
+                      "int sr_bad_hex(void) { return p_strict_use(); }\n") &&
+        wf_write_text(hr_u1,
+                      "#include \"hr_strict.h\"\n"
+                      "int hr_f1(void) { return hr_strict_use(); }\n") &&
+        wf_write_text(hr_ok,
+                      "#define HR_INT 1\n"
+                      "#define HR_HEX 0x10L\n"
+                      "#define HR_FN( a , b ) ((a) + (b))\n"
+                      "#include \"hr_strict.h\"\n"
+                      "int hr_f2(void) { return hr_strict_use(); }\n") &&
+        wf_write_text(hr_bad_int,
+                      "#define HR_INT 2\n"
+                      "#include \"hr_strict.h\"\n"
+                      "int hr_f3(void) { return hr_strict_use(); }\n") &&
+        wf_write_text(hr_bad_hex,
+                      "#define HR_HEX 0020L\n"
+                      "#include \"hr_strict.h\"\n"
+                      "int hr_f4(void) { return hr_strict_use(); }\n") &&
+        wf_write_text(hr_bad_fn,
+                      "#define HR_FN(x, y) ((x) + (y))\n"
+                      "#include \"hr_strict.h\"\n"
+                      "int hr_f5(void) { return hr_strict_use(); }\n") &&
+        wf_write_text(sys_u1,
+                      "#include <sys_redef.h>\n"
+                      "long hs_f1(void) { return __INT64_C(1) + SYS_M; }\n") &&
+        wf_write_text(sys_u2,
+                      "#define SYS_M 1\n"
+                      "#include <sys_redef.h>\n"
+                      "long hs_f2(void) { return __INT64_C(1) + SYS_M; }\n") &&
+        wf_write_text(wrap_u1,
+                      "#include \"wrap_sys.h\"\n"
+                      "long hw_f1(void) { return wrap_use(); }\n") &&
+        wf_write_text(wrap_ok,
+                      "#define WRAP_U 1\n"
+                      "#include \"wrap_sys.h\"\n"
+                      "long hw_f2(void) { return wrap_use(); }\n") &&
+        wf_write_text(wrap_bad,
+                      "#define WRAP_U 2\n"
+                      "#include \"wrap_sys.h\"\n"
+                      "long hw_f3(void) { return wrap_use(); }\n") &&
+        wf_write_text(comp_h0,
+                      "#ifndef G_COMP0\n"
+                      "#define G_COMP0\n"
+                      "#define F_COMP(b)\n"
+                      "extern int e_comp0;\n"
+                      "#endif\n") &&
+        wf_write_text(comp_h1,
+                      "#include \"comp_h0.h\"\n"
+                      "extern int e_comp1;\n") &&
+        wf_write_text(comp_usr,
+                      "#include \"sys/comp_h1.h\"\n"
+                      "int cu(void) { return 0; }\n") &&
+        wf_write_text(comp_sys_ok,
+                      "#define F_COMP(b) 1\n"
+                      "#include <comp_h1.h>\n"
+                      "int cs(void) { return 0; }\n") &&
+        wf_write_text(comp_usr_bad,
+                      "#define F_COMP(b) 1\n"
+                      "#include \"sys/comp_h1.h\"\n"
+                      "int cb(void) { return 0; }\n") &&
+        wf_write_text(sub_redef,
+                      "#define SR_M 1\n"
+                      "#define SR_M 2\n"
+                      "extern int e_sr;\n") &&
+        wf_write_text(sub_wrap,
+                      "#include \"./sub_redef.h\"\n") &&
+        wf_write_text(single_sys_rep,
+                      "#include <sub_wrap.h>\n"
+                      "#include <sub_redef.h>\n"
+                      "#include <sub_redef.h>\n"
+                      "int ssr(void) { return SR_M; }\n") &&
+        wf_write_text(rev_sys,
+                      "#include <sub_redef.h>\n"
+                      "int rs(void) { return SR_M; }\n") &&
+        wf_write_text(rev_usr_bad,
+                      "#include \"sys/sub_redef.h\"\n"
+                      "int ru(void) { return SR_M; }\n");
+    if (!ok)
+    {
+        wf_fx_fail(fx, "strict_redef: cannot write fixture files");
+    }
+    else
+    {
+        const char* const drivers[2] = { fx->cc, fx->extra };
+        for (uint32_t d = 0u; d < 2u; d += 1u)
+        {
+            // 1. Preamble replay: verify preamble restore actually fires (restored >= 1), then check redefs after restore.
+            const int rc_ok = BUSTER_WF_FX_RUN(out_ok, fx->log, drivers[d], "-std=c17", "--preamble-stats", "-I..", "-c", u1, u1b, u2);
+            if (rc_ok != 0 || !wf_file_has(fx->log, "restored=") || wf_file_has(fx->log, "restored=0 "))
+            {
+                wf_fx_fail(fx, "strict_redef (%u): identical redef after preamble replay failed or did not restore (exit %d)", d, rc_ok);
+                wf_fx_print_file(fx->log);
+            }
+            const int rc_fn = BUSTER_WF_FX_RUN(out_bad, fx->log, drivers[d], "-std=c17", "-I..", "-c", u1, u1b, bad_fn);
+            if (rc_fn != 1 || !wf_file_has(fx->log, "macro redefined"))
+            {
+                wf_fx_fail(fx, "strict_redef (%u): differing function-like param redef after preamble replay not refused (exit %d)", d, rc_fn);
+                wf_fx_print_file(fx->log);
+            }
+            const int rc_hex = BUSTER_WF_FX_RUN(out_bad, fx->log, drivers[d], "-std=c17", "-I..", "-c", u1, u1b, bad_hex);
+            if (rc_hex != 1 || !wf_file_has(fx->log, "macro redefined"))
+            {
+                wf_fx_fail(fx, "strict_redef (%u): 0020L redef of 0x10L after preamble replay not refused (exit %d)", d, rc_hex);
+                wf_fx_print_file(fx->log);
+            }
+
+            // 2. Header-segment replay (--no-preamble-pool forces HdrPool replay on unit 2 with incoming #define before #include).
+            const int rc_hr_ok = BUSTER_WF_FX_RUN(out_ok, fx->log, drivers[d], "-std=c17", "--no-preamble-pool", "-I..", "-c", hr_u1, hr_ok);
+            if (rc_hr_ok != 0)
+            {
+                wf_fx_fail(fx, "strict_redef (%u): identical incoming #define before header replay failed (exit %d)", d, rc_hr_ok);
+                wf_fx_print_file(fx->log);
+            }
+            const int rc_hr_int = BUSTER_WF_FX_RUN(out_bad, fx->log, drivers[d], "-std=c17", "--no-preamble-pool", "-I..", "-c", hr_u1, hr_bad_int);
+            if (rc_hr_int != 1 || !wf_file_has(fx->log, "macro redefined"))
+            {
+                wf_fx_fail(fx, "strict_redef (%u): differing int incoming #define before header replay not refused (exit %d)", d, rc_hr_int);
+                wf_fx_print_file(fx->log);
+            }
+            const int rc_hr_hex = BUSTER_WF_FX_RUN(out_bad, fx->log, drivers[d], "-std=c17", "--no-preamble-pool", "-I..", "-c", hr_u1, hr_bad_hex);
+            if (rc_hr_hex != 1 || !wf_file_has(fx->log, "macro redefined"))
+            {
+                wf_fx_fail(fx, "strict_redef (%u): differing hex incoming #define before header replay not refused (exit %d)", d, rc_hr_hex);
+                wf_fx_print_file(fx->log);
+            }
+            const int rc_hr_fn = BUSTER_WF_FX_RUN(out_bad, fx->log, drivers[d], "-std=c17", "--no-preamble-pool", "-I..", "-c", hr_u1, hr_bad_fn);
+            if (rc_hr_fn != 1 || !wf_file_has(fx->log, "macro redefined"))
+            {
+                wf_fx_fail(fx, "strict_redef (%u): differing fn incoming #define before header replay not refused (exit %d)", d, rc_hr_fn);
+                wf_fx_print_file(fx->log);
+            }
+
+            // 3. System header replay and user header wrapping a system header under header-segment replay.
+            const int rc_sys_ok = BUSTER_WF_FX_RUN(out_ok, fx->log, drivers[d], "-std=c17", "--no-preamble-pool", "-isystem", sys_dir, "-c", sys_u1, sys_u2);
+            if (rc_sys_ok != 0)
+            {
+                wf_fx_fail(fx, "strict_redef (%u): -isystem header replay with colliding macro failed (exit %d)", d, rc_sys_ok);
+                wf_fx_print_file(fx->log);
+            }
+            const int rc_wrap_ok = BUSTER_WF_FX_RUN(out_ok, fx->log, drivers[d], "-std=c17", "--no-preamble-pool", "-I..", "-isystem", sys_dir, "-c", wrap_u1, wrap_ok);
+            if (rc_wrap_ok != 0)
+            {
+                wf_fx_fail(fx, "strict_redef (%u): user header wrapping -isystem header failed on identical user macro (exit %d)", d, rc_wrap_ok);
+                wf_fx_print_file(fx->log);
+            }
+            const int rc_wrap_bad = BUSTER_WF_FX_RUN(out_bad, fx->log, drivers[d], "-std=c17", "--no-preamble-pool", "-I..", "-isystem", sys_dir, "-c", wrap_u1, wrap_bad);
+            if (rc_wrap_bad != 1 || !wf_file_has(fx->log, "macro redefined"))
+            {
+                wf_fx_fail(fx, "strict_redef (%u): user header wrapping -isystem header did not refuse differing user macro (exit %d)", d, rc_wrap_bad);
+                wf_fx_print_file(fx->log);
+            }
+
+            // 4. Shared header reached as user then system (compositional continuation) and system then user (#6618).
+            const int rc_comp_ok = BUSTER_WF_FX_RUN(out_ok, fx->log, drivers[d], "-std=c17", "-isystem", sys_dir, "-c", comp_usr, comp_sys_ok);
+            if (rc_comp_ok != 0)
+            {
+                wf_fx_fail(fx, "strict_redef (%u): system header behind user recording of same compositional header failed (exit %d)", d, rc_comp_ok);
+                wf_fx_print_file(fx->log);
+            }
+            const int rc_comp_bad = BUSTER_WF_FX_RUN(out_bad, fx->log, drivers[d], "-std=c17", "-isystem", sys_dir, "-c", comp_sys_ok, comp_usr_bad);
+            if (rc_comp_bad != 1 || !wf_file_has(fx->log, "macro redefined"))
+            {
+                wf_fx_fail(fx, "strict_redef (%u): user header behind system recording of same compositional header not refused (exit %d)", d, rc_comp_bad);
+                wf_fx_print_file(fx->log);
+            }
+
+            // 5. System header with internal redefinition included via "./sub.h" then <sub.h> twice in one unit, and reverse user replay.
+            const int rc_srep = BUSTER_WF_FX_RUN(out_ok, fx->log, drivers[d], "-std=c17", "-isystem", sys_dir, "-c", single_sys_rep);
+            if (rc_srep != 0)
+            {
+                wf_fx_fail(fx, "strict_redef (%u): repeated angled system include after relative include failed (exit %d)", d, rc_srep);
+                wf_fx_print_file(fx->log);
+            }
+            const int rc_rev_bad = BUSTER_WF_FX_RUN(out_bad, fx->log, drivers[d], "-std=c17", "-isystem", sys_dir, "-c", rev_sys, rev_usr_bad);
+            if (rc_rev_bad != 1 || !wf_file_has(fx->log, "macro redefined"))
+            {
+                wf_fx_fail(fx, "strict_redef (%u): user include behind system recording of internally redefining header not refused (exit %d)", d, rc_rev_bad);
+                wf_fx_print_file(fx->log);
+            }
+        }
+    }
+    if (!fx->quiet)
+    {
+        printf("preamble strict_redef: %u failures\n", fx->bad - before);
+    }
+}
+
 // Pooled batches in three orders against plain ones, with the pool's counts asserted after the first, by buster-wf; then
 // each unit compiled alone against the production driver's batches.
 static void wf_fx_preamble(WfFx* fx)
@@ -3657,6 +4006,7 @@ static void wf_fx_preamble(WfFx* fx)
         wf_fx_preamble_stray(fx);
         wf_fx_preamble_bucket(fx);
         wf_fx_preamble_dense_pool(fx);
+        wf_fx_preamble_strict_redef(fx);
     }
     printf("preamble fixtures: %u failures\n", fx->bad);
 }
