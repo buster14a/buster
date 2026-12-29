@@ -20678,6 +20678,8 @@ static uint32_t wf_expr_split_cold(WfEngine* eng, uint32_t cur_s, uint32_t cur_e
     uint32_t brackets = 0u;
     uint32_t arms = 0u; // the open `?`s
     uint64_t behind_value = 0u;
+    uint64_t behind_close = 0u;
+    uint32_t last_open = cur_s; // the last `(` outside the others
     for (uint32_t at = cur_s; at < cur_e; at += 64u)
     {
         const uint64_t in = _bzhi_u64(~UINT64_C(0), cur_e - at < 64u ? cur_e - at : 64u);
@@ -20689,8 +20691,8 @@ static uint32_t wf_expr_split_cold(WfEngine* eng, uint32_t cur_s, uint32_t cur_e
         const uint64_t steps = wf_split_is(k, WF_TOK_INC) | wf_split_is(k, WF_TOK_DEC);
         const uint64_t ends = closing | wf_split_is(k, WF_TOK_RBRACKET) | wf_split_is(k, WF_TOK_RBRACE) |
                               (uint64_t)_mm512_cmple_epu8_mask(k, _mm512_set1_epi8((char)WF_TOK_FLOAT));
-        const uint64_t stepped = steps & ~((((ends << 1) | behind_value) & steps) + steps);
-        const uint64_t values = ends | stepped;
+        const uint64_t values = ends | (steps & ~((((ends << 1) | behind_value) & steps) + steps));
+        const uint64_t closes = closing | (steps & ~((((closing << 1) | behind_close) & steps) + steps));
         uint64_t inner = 0u;
         for (uint64_t left = outside & (wf_split_is(k, WF_TOK_LBRACKET) | wf_split_is(k, WF_TOK_RBRACKET) | wf_split_is(k, WF_TOK_QUESTION) | wf_split_is(k, WF_TOK_COLON)),
                       from = brackets + arms != 0u ? ~UINT64_C(0) : 0u;
@@ -20717,8 +20719,29 @@ static uint32_t wf_expr_split_cold(WfEngine* eng, uint32_t cur_s, uint32_t cur_e
         const __m512i order = _mm512_sub_epi8(_mm512_permutexvar_epi8(k, _mm512_load_si512(wf_split_order)), _mm512_set1_epi8(1));
         const uint64_t is_operator = (uint64_t)_mm512_cmplt_epu8_mask(k, _mm512_set1_epi8(64)) &
                                      ~wf_split_is(order, BUSTER_WF_SPLIT_NONE);
-        uint64_t operators = outside & ~inner & is_operator & ((values << 1) | behind_value) & (at == cur_s ? ~UINT64_C(1) : ~UINT64_C(0));
-        while (operators != 0u)
+        const uint64_t asked = outside & ~inner & (at == cur_s ? ~UINT64_C(1) : ~UINT64_C(0));
+        uint64_t operators = asked & is_operator & ((values << 1) | behind_value);
+        // Behind a cast an operator is a unary one. Each token behind a `)` is asked for, also one that is no operator: reading a type's name makes
+        // code for `(int (*)[f()])`, as often as it is read.
+        const uint64_t opens = wf_split_is(k, WF_TOK_LPAREN) &
+                               (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(tile->paren_depth + at)), _mm512_set1_epi8((char)(parens + 1u)));
+        const uint64_t brackets_here = closing | wf_split_is(k, WF_TOK_LBRACKET) | wf_split_is(k, WF_TOK_RBRACKET) | wf_split_is(k, WF_TOK_RBRACE);
+        for (uint64_t left = asked & ~brackets_here & ((closes << 1) | behind_close); left != 0u; left &= left - 1u)
+        {
+            const uint64_t bit = left & (0u - left);
+            const uint64_t opened = opens & (bit - 1u);
+            const uint32_t open = opened != 0u ? at + 63u - (uint32_t)_lzcnt_u64(opened) : last_open;
+            if (BUSTER_UNLIKELY(wf_can_start_type(eng, kinds[open + 1u], tile->data[open + 1u])))
+            {
+                uint32_t before = at + (uint32_t)_tzcnt_u64(left) - 1u;
+                while (kinds[before] != WF_TOK_RPAREN)
+                {
+                    before -= 1u;
+                }
+                operators &= ~(wf_expr_is_cast_close(eng, cur_s, before, kinds) ? bit : 0u);
+            }
+        }
+        if (operators != 0u)
         {
             const __m512i orders = _mm512_mask_mov_epi8(_mm512_set1_epi8((char)BUSTER_WF_SPLIT_NONE), (__mmask64)operators, order);
             const __m256i half = _mm256_min_epu8(_mm512_castsi512_si256(orders), _mm512_extracti64x4_epi64(orders, 1));
@@ -20727,25 +20750,13 @@ static uint32_t wf_expr_split_cold(WfEngine* eng, uint32_t cur_s, uint32_t cur_e
             const uint64_t same = operators & wf_split_is(order, (uint8_t)loosest);
             const bool to_right = loosest == 1u || loosest == 2u; // assignments and `?`
             const uint32_t place = at + (uint32_t)(to_right ? _tzcnt_u64(same) : 63u - _lzcnt_u64(same));
-            // Behind a cast an operator is a unary one.
-            uint32_t before = place - 1u;
-            while (before > cur_s && (kinds[before] == WF_TOK_INC || kinds[before] == WF_TOK_DEC))
-            {
-                before -= 1u;
-            }
-            if (BUSTER_UNLIKELY(kinds[before] == WF_TOK_RPAREN && wf_expr_is_cast_close(eng, cur_s, before, kinds)))
-            {
-                operators &= ~(UINT64_C(1) << (place - at));
-            }
-            else
-            {
-                const bool looser = loosest < best_order || (loosest == best_order && !to_right);
-                best = looser ? place : best;
-                best_order = looser ? loosest : best_order;
-                operators = 0u;
-            }
+            const bool looser = loosest < best_order || (loosest == best_order && !to_right);
+            best = looser ? place : best;
+            best_order = looser ? loosest : best_order;
         }
         behind_value = values >> 63;
+        behind_close = closes >> 63;
+        last_open = opens != 0u ? at + 63u - (uint32_t)_lzcnt_u64(opens) : last_open;
     }
     *out_order = best_order;
     return best;
