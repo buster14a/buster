@@ -1479,21 +1479,45 @@ static void eq_step_shift(EqRun* run, EqState* s, const EqInsn* in)
     {
         const bool twice = in->op == EQ_X_SHLD || in->op == EQ_X_SHRD;
         const bool left = in->op == EQ_X_ROL || in->op == EQ_X_SHLD;
-        const uint32_t n = twice ? (uint32_t)by : (uint32_t)by % width;
-        if (!eq_is_const(q, count) || (twice && (in->count != 3u || n > width)))
+        if (eq_is_const(q, count))
+        {
+            const uint32_t n = twice ? (uint32_t)by : (uint32_t)by % width;
+            if (twice && (in->count != 3u || n > width))
+            {
+                eq_undecided(s, "a rotation by a variable");
+            }
+            else if (n != 0u)
+            {
+                const EqTerm other = twice ? eq_value(run, s, in, &in->v[1], width) : x;
+                const EqTerm r = left ? eq_cat(q, eq_ext(q, x, 0u, width - n), eq_ext(q, other, width - n, n)) : eq_cat(q, eq_ext(q, other, 0u, n), eq_ext(q, x, n, width - n));
+                eq_put(run, s, in, to, r);
+                eq_clear_flags(s);
+            }
+            else
+            {
+                eq_put(run, s, in, to, x);
+                if (by != 0u)
+                {
+                    eq_clear_flags(s);
+                }
+            }
+        }
+        else if (twice && (in->count != 3u || (width < 32u && eq_known(&s->path, eq_test(q, EQ_IS_BELOW, count, eq_const(q, width, 8u))) != 1u)))
         {
             eq_undecided(s, "a rotation by a variable");
         }
-        else if (n != 0u)
-        {
-            const EqTerm other = twice ? eq_value(run, s, in, &in->v[1], width) : x;
-            const EqTerm r = left ? eq_cat(q, eq_ext(q, x, 0u, width - n), eq_ext(q, other, width - n, n)) : eq_cat(q, eq_ext(q, other, 0u, n), eq_ext(q, x, n, width - n));
-            eq_put(run, s, in, to, r);
-            eq_clear_flags(s);
-        }
         else
         {
-            eq_put(run, s, in, to, x);
+            const EqTerm mask = eq_const(q, width - 1u, 8u);
+            const EqTerm n = width < 32u ? eq_logic(q, EQ_AND, count, mask) : count;
+            const EqTerm back = eq_logic(q, EQ_AND, eq_sub(q, eq_const(q, 0u, 8u), n), mask);
+            const EqTerm other = twice ? eq_value(run, s, in, &in->v[1], width) : x;
+            const EqTerm hi = eq_shift(q, left ? EQ_SHL : EQ_SHR, x, n);
+            const EqTerm lo = eq_shift(q, left ? EQ_SHR : EQ_SHL, other, back);
+            const EqTerm combined = eq_logic(q, EQ_OR, hi, lo);
+            const EqTerm r = twice ? eq_choose(q, eq_test(q, EQ_IS_EQUAL, n, eq_const(q, 0u, 8u)), x, combined) : combined;
+            eq_put(run, s, in, to, r);
+            eq_clear_flags(s);
         }
     }
     else if (eq_is_const(q, count) && by == 0u)
@@ -1527,6 +1551,7 @@ static void eq_step_shift(EqRun* run, EqState* s, const EqInsn* in)
 static void eq_mark_control(Eq* q, EqBit f);
 static EqTerm eq_from_bits(Eq* q, const EqBit* bits, uint32_t width);
 static EqTerm eq_count_ones(Eq* q, EqTerm x);
+static EqTerm eq_shift_lane_by_term(Eq* q, uint8_t op, EqTerm x, EqTerm count);
 
 // The place of X's lowest bit that is 1, or how many zeros are above its highest one, bit by bit. 0 if X is 0.
 static EqTerm eq_first_one(Eq* q, EqTerm x, bool leading, uint32_t digits)
@@ -1828,6 +1853,10 @@ static void eq_step_vector(EqRun* run, EqState* s, const EqInsn* in)
         const uint32_t per = width <= 64u ? 64u / width : 1u;
         const EqTerm zero = width <= 64u ? eq_const(q, 0u, width) : 0u;
         const EqTerm ones = width <= 64u ? eq_const(q, UINT64_MAX, width) : 0u;
+        const bool shift = in->op == EQ_X_PSLL || in->op == EQ_X_PSRL || in->op == EQ_X_PSRA;
+        const EqTerm shift_count = shift ? (in->v[0].kind == 'i' ? eq_const(q, imm & 0xFFu, 64u) : b[0]) : 0u;
+        const EqBit shift_over = shift && width <= 64u ? eq_test(q, EQ_IS_BELOW, eq_const(q, width - 1u, 64u), shift_count) : BUSTER_EQ_FALSE;
+        const EqTerm shift_low = shift && width <= 64u ? eq_logic(q, EQ_AND, eq_ext(q, shift_count, 0u, 8u), eq_const(q, width == 64u ? 63u : 31u, 8u)) : 0u;
         for (uint32_t i = 0u; i < count; i += 1u)
         {
             const EqTerm x = eq_lane(q, a, i, width);
@@ -1848,17 +1877,15 @@ static void eq_step_vector(EqRun* run, EqState* s, const EqInsn* in)
                 case EQ_X_SHUFP: v = eq_lane(q, i < per ? a : b, width == 32u ? pick : (uint32_t)(imm >> i) & 1u, width); break;
                 case EQ_X_UNPCKL: v = eq_lane(q, (i & 1u) == 0u ? a : b, i / 2u, width); break;
                 case EQ_X_UNPCKH: v = eq_lane(q, (i & 1u) == 0u ? a : b, per + i / 2u, width); break;
-                case EQ_X_PSLL:
-                case EQ_X_PSRL: v = imm >= width ? zero : eq_shift(q, in->op == EQ_X_PSLL ? EQ_SHL : EQ_SHR, x, eq_const(q, imm, 8u)); break;
-                case EQ_X_PSRA: v = eq_shift(q, EQ_SAR, x, eq_const(q, imm >= width ? width - 1u : imm, 8u)); break;
+                case EQ_X_PSLL: v = q->lanes ? eq_shift_lane_by_term(q, EQ_SHL, x, shift_count) : eq_choose(q, shift_over, zero, eq_shift(q, EQ_SHL, x, shift_low)); break;
+                case EQ_X_PSRL: v = q->lanes ? eq_shift_lane_by_term(q, EQ_SHR, x, shift_count) : eq_choose(q, shift_over, zero, eq_shift(q, EQ_SHR, x, shift_low)); break;
+                case EQ_X_PSRA: v = q->lanes ? eq_shift_lane_by_term(q, EQ_SAR, x, shift_count) : eq_choose(q, shift_over, eq_shift(q, EQ_SAR, x, eq_const(q, width - 1u, 8u)), eq_shift(q, EQ_SAR, x, shift_low)); break;
                 default: break;
             }
             lanes[i] = v;
         }
         const bool by_lanes = in->op == EQ_X_PADD || in->op == EQ_X_PSUB || in->op == EQ_X_PMULL || in->op == EQ_X_PMULUDQ || in->op == EQ_X_PCMPEQ || in->op == EQ_X_PCMPGT || in->op == EQ_X_PSHUFD || in->op == EQ_X_PSHUFLW ||
                               in->op == EQ_X_PSHUFHW || in->op == EQ_X_SHUFP || in->op == EQ_X_UNPCKL || in->op == EQ_X_UNPCKH || in->op == EQ_X_PSLL || in->op == EQ_X_PSRL || in->op == EQ_X_PSRA;
-        const bool shift = in->op == EQ_X_PSLL || in->op == EQ_X_PSRL || in->op == EQ_X_PSRA;
-        eq_undecided(s, shift && in->v[0].kind != 'i' ? "a vector shift by a variable" : NULL);
         if (by_lanes)
         {
             eq_from_lanes(q, out, lanes, width);

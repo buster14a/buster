@@ -32,6 +32,7 @@
 
 // After every system header: its macros carry glibc's names.
 #include <buster/os.h>
+#include <buster/compiler/parameters.h>
 #include <buster/compiler/type_target.h>
 
 // The floating literal pool stores the ten bytes of a long double literal: the significand in f64_pool and the sign and
@@ -255,9 +256,8 @@ __asm__(
 #define BUSTER_WF_MAX_UNDO 2048u
 #define BUSTER_WF_MAX_TAG_UNDO 2048u
 #define BUSTER_WF_MAX_CONTROL 512u
-#define BUSTER_WF_MAX_PARAMS 64u
 #define BUSTER_WF_MAX_QFN 512u
-#define BUSTER_WF_MAX_QFN_PARAMS 2112u
+#define BUSTER_WF_MAX_QFN_PARAMS (2048u + BUSTER_WF_MAX_PARAMS)
 
 // One byte per f64_pool entry: a double, a float, or an 80-bit long double (whose sign and exponent are in f64_ld_hi).
 enum WfFloatLitKind
@@ -2143,10 +2143,11 @@ enum WfMacroKind
 #else
 #define BUSTER_WF_MAX_HDR_CACHE 1024u
 #define BUSTER_WF_HDR_HT_SIZE 2048u
-#define BUSTER_WF_PP_MAX_PARAMS 64u
+#define BUSTER_WF_PP_MAX_PARAMS 128u // C17 5.2.4.1 asks for 127
 #define BUSTER_WF_PP_HS_CAP 131072u
 #define BUSTER_WF_PP_WORK_CAP 524288u
 #endif
+_Static_assert((BUSTER_WF_PP_MAX_PARAMS & (BUSTER_WF_PP_MAX_PARAMS - 1u)) == 0u && BUSTER_WF_PP_MAX_PARAMS % 64u == 0u, "a frame masks a parameter's number, and has a bit for each");
 _Static_assert(BUSTER_WF_HDR_HT_SIZE == 2u * BUSTER_WF_MAX_HDR_CACHE, "the header tables stay at most half full");
 #define BUSTER_WF_MAX_DEP_EXTRA 4096u
 #define BUSTER_WF_DEP_SEEN_SLOTS 8192u
@@ -2844,8 +2845,9 @@ static inline int32_t wf_count_slot(uint32_t count)
 #define BUSTER_WF_MAX_FN_SIGS 16384u
 #define BUSTER_WF_SIG_INLINE_PARAMS 8u
 _Static_assert(BUSTER_WF_MAX_FN_SIGS < 0x8000u, "plain function signature marker must exceed every fn_sigs index");
-_Static_assert(BUSTER_WF_MAX_PARAMS >= 1u && BUSTER_WF_MAX_PARAMS <= 64u,
-               "plain function signatures store nparams - 1 in six bits");
+#define BUSTER_WF_PLAIN_SIG_MAX_PARAMS 64u // its binding has six bits for them; a longer list has a signature
+_Static_assert(BUSTER_WF_MAX_PARAMS % 64u == 0u && BUSTER_WF_MAX_PARAMS < 256u,
+               "WfParamMask has whole words, and a signature, a function's flags and a call's leaves have a byte for the count");
 #define BUSTER_WF_FN_SIG_EXT_CAP 65536u
 // Frames of the macro expander: one per macro invocation whose arguments are being prescanned, so the depth of
 // nested invocations in arguments (#5378). The first are on the stack; deeper nesting runs the expansion again on an
@@ -3093,7 +3095,7 @@ struct WfFnJob
     uint8_t is_variadic;
     uint8_t is_weak;
     uint32_t keep; // `used`, `constructor` or `destructor`: lowered where it stands in a unity unit too
-    uint64_t kr_promoted_mask; // an old-style definition's float parameters that arrive as double, and _Bool ones that arrive as int
+    WfParamMask kr_promoted_mask; // an old-style definition's float parameters that arrive as double, and _Bool ones that arrive as int
 };
 
 #define BUSTER_WF_ATTR_MEMOS 32u
@@ -3242,6 +3244,59 @@ struct WfDeadMark
     int32_t fn_next_slot;
     uint32_t fn_local_align;
     uint8_t fn_peak_callee;
+};
+
+// Static-initializer string-literal storage reuse pool (#6591): deduplicates identical decoded string literals
+// (same element width, full byte length including embedded NULs and terminator, and decoded bytes) in .rodata.
+// Small units (< 64 literals and < 2 KiB .rodata) stay in deferred mode (append-only raw_off/raw_lw log, zero
+// hashing/probing/slab faults) and lazily backfill into the slab Swiss table upon reaching the threshold.
+#define BUSTER_WF_RO_STR_DEFER 64u
+#define BUSTER_WF_RO_STR_ACTIVATE_BYTES 2048u
+#define BUSTER_WF_RO_STR_SLAB_CAP 4096u
+#define BUSTER_WF_RO_STR_SLAB_ENTS 3072u
+#define BUSTER_WF_RO_STR_SLAB_BYTES (BUSTER_WF_RO_STR_SLAB_CAP + BUSTER_WF_RO_STR_SLAB_CAP * sizeof(uint16_t) + BUSTER_WF_RO_STR_SLAB_ENTS * sizeof(WfRoStrEntry))
+#define BUSTER_WF_RO_STR_MAX_HT_CAP (UINT32_C(1) << 22)
+#define BUSTER_WF_RO_STR_SRC_SLOTS 16u
+
+typedef struct WfRoStrEntry WfRoStrEntry;
+struct WfRoStrEntry
+{
+    uint32_t ro_off;
+    uint32_t len_width; // (total_len << 2) | (width >> 1): width 1=>0, 2=>1, 4=>2
+    uint32_t ht_pos;
+};
+
+typedef struct WfRoStrSrcSlot WfRoStrSrcSlot;
+struct WfRoStrSrcSlot
+{
+    uint32_t gen;
+    uint32_t src_off;
+    uint32_t ro_off;
+    uint32_t len_width;
+};
+
+typedef struct WfRoStrPool WfRoStrPool;
+struct WfRoStrPool
+{
+    uint32_t gen;
+    uint32_t count;
+    uint32_t ent_cap;
+    uint32_t ht_cap;
+    uint32_t ht_used;
+    uint32_t ht_tomb;
+    uint32_t min_off;
+    bool use_ht;
+    bool ht_mapped;
+    uint8_t pad[2];
+    uint8_t* slab_ctrl;
+    WfRoStrEntry* entries;
+    uint8_t* ht_ctrl;
+    uint16_t* ht_slot16;
+    uint32_t* ht_slot32;
+    size_t map_bytes;
+    uint32_t raw_off[BUSTER_WF_RO_STR_DEFER];
+    uint32_t raw_lw[BUSTER_WF_RO_STR_DEFER];
+    WfRoStrSrcSlot src_cache[BUSTER_WF_RO_STR_SRC_SLOTS];
 };
 
 // WfEngine.in_doubt: a name isn't enough to tell an input from an output. It is called like one or is no ordinary path, or it was
@@ -3889,7 +3944,7 @@ struct WfEngine
     // #5614) or returns a function pointer: a flush of queued functions cannot clobber it.
     uint32_t def_param_ids[BUSTER_WF_MAX_PARAMS];
     uint32_t def_param_types[BUSTER_WF_MAX_PARAMS];
-    uint64_t cur_param_kr_promoted_mask;
+    WfParamMask cur_param_kr_promoted_mask;
     // Objects that were declared before their type was complete, arrays without a size, and what asks for an alignment above 16.
     WfLateObject late_objects[BUSTER_WF_MAX_LATE_OBJECTS];
     uint32_t late_object_count;
@@ -4120,6 +4175,8 @@ struct WfEngine
     uint32_t vfs_base;
     bool static_front;
     WfJumpFacts jumps;
+    // Static-initializer string-literal storage reuse pool (#6591). At the tail so no hot field moves.
+    WfRoStrPool ro_str;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
@@ -4249,7 +4306,7 @@ static bool wf_opt_capture_fn_cold(
     const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
     bool is_weak, uint32_t decl_flags, bool keep_fn, uint32_t body_start, uint32_t body_end,
     bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len,
-    bool c99_inline_only, bool kr_definition, uint64_t kr_promoted_mask);
+    bool c99_inline_only, bool kr_definition, WfParamMask kr_promoted_mask);
 #endif
 
 // Records that pool entry id of arr (eng->i64_src or eng->f64_src) is spelled at eng->src[off] (#5448).
@@ -6976,8 +7033,8 @@ struct WfCensus
 #define BUSTER_WF_REC_MAGIC UINT32_C(0x31524657) // "WFR1"
 // A reader takes the version it was written for and refuses any other: the records are the structures below as they stand.
 // Change it with any of them. Version 4 (#6202) has the types that have rows in a section of their own, and the code of
-// each symbol's, member's and parameter's type.
-#define BUSTER_WF_REC_VERSION 4u
+// each symbol's, member's and parameter's type. Version 5 has room for 128 parameters in a function.
+#define BUSTER_WF_REC_VERSION 5u
 
 typedef struct WfRecFileHeader WfRecFileHeader;
 struct WfRecFileHeader

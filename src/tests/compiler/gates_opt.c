@@ -265,6 +265,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "always_inline_needed", 1u, "", 0u },
     { "always_inline_scope", 3u, "", 0u },
     { "array_literal", 2u, "", 0u },
+    { "array_static", 1u, "", 0u },
     { "asm_atomics", 1u, "", 0u },
     { "atomic_128", 0u, "cmpxchg16b 1", 1u },
     { "atomic_objects", 590u, "", 0u },
@@ -293,6 +294,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "elide", 1u, "", 0u },
     { "elvis_wide", 180u, "", 0u },
     { "empty_asm", 3u, "", 0u },
+    { "empty_init", 1u, "", 0u },
     { "expr_types", 1u, "", 0u },
     { "float128", 63u, "", 0u },
     { "fn_declarators", 1u, "", 0u },
@@ -300,6 +302,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "gnu_asm", 9u, "", 0u },
     { "index_first", 1u, "", 0u },
     { "init_outer", 2u, "", 0u },
+    { "init_str_reuse", 1u, "", 0u }, // sr_check_c2_images_and_rollbacks reads const local objects
     { "init_walk", 61u, "", 0u },
     { "kr_call", 2u, "", 0u },
     { "label_diff", 11u, "", 0u },

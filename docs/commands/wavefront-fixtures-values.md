@@ -228,6 +228,11 @@ Part of [the wavefront guide](wavefront.md).
 - `array_literal.c` ([#6192](https://github.com/buster14a/buster/issues/6192)): an array in a function takes a compound literal of its type, in
   GNU C. The literal's list makes the array itself (`wf_array_literal_init_cold`). Any other expression is an error. clang also refuses
   a literal with side effects, which the engine evaluates once. `buster-opt` leaves these functions to `-O0`'s code.
+- `array_static.c` ([#6388](https://github.com/buster14a/buster/issues/6388)): the same for static arrays, whose type gets the literal's
+  size. An array with an earlier declaration keeps that one's size (`extern int s[4]; int s[] = { 1, 2 };`), and a `_Complex` element without
+  braces is one value when the elements are counted.
+- `empty_init.c` ([#6388](https://github.com/buster14a/buster/issues/6388)): `{}` for a scalar inside an object is 0, also when the element
+  had a value (`{ 1, 2, 3, [1] = {} }`). For a bit-field, `{{}}` is still refused.
 - `literal_init.c` ([#6664](https://github.com/buster14a/buster/issues/6664)): the same for whole static objects of every kind. The literal's own
   type says how its list is read (`wf_init_literal_ty_cold`), in both walks and for members, too. An open array has the
   literal's size, and a vector the bits of a literal of another vector type. An array literal of another type is the address of its
@@ -264,6 +269,13 @@ Part of [the wavefront guide](wavefront.md).
   - **Without braces**, a union takes one value or one member's: `wf_init_field_after_cold` steps every walk behind it,
     also when it starts with a bit-field or holds an anonymous struct.
   - `buster-opt` refuses a function where a designator changes a union's member, or may, so it gets `-O0`'s code.
+- `limits.c` ([#5607](https://github.com/buster14a/buster/issues/5607)): C17 5.2.4.1's limits. 127 parameters of ten types, among them
+  structs in registers and in memory, `long double` and `__int128`, go from our code to clang's and back, through a prototype, a
+  pointer, an old-style definition and `...`. The last digit of a parameter's number says its type, so a wrong value names its place. A
+  macro has 127 parameters, a struct 63 definitions inside one another, and declarators have 12 pointers, 12 levels of
+  pointers, arrays and functions, and 12 dimensions, whose elements say how the array is aligned in a struct. `limits_held.c` is a
+  unity unit with twelve such functions, one behind the other and held back until they are named: each has to get its own list and
+  its own promoted parameters.
 - `wide.c` (#5310): constant byte offsets at and past the signed 32-bit limit, from a literal subscript
   (pointer, stack array, global array, a pointer held in a frame slot or a global), pointer `+`/`-` a
   constant, `+=`/`-=`, and a member offset after a subscript. The final displacement is computed at full
