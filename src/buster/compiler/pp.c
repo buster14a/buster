@@ -1660,7 +1660,8 @@ BUSTER_WF_COLD
 static void* wf_hr_alloc_cold(WfHdrReplayPool* pool, uint64_t bytes, uint64_t align)
 {
     void* result = NULL;
-    const uint64_t off = (pool->arena_used + align - 1u) & ~(align - 1u);
+    uint64_t off = (pool->arena_used + align - 1u) & ~(align - 1u);
+    off = off < pool->rows_end && off + bytes > pool->rows_at ? pool->rows_end : off;
     if (off + bytes <= pool->arena_cap)
     {
         pool->arena_used = off + bytes;
@@ -1683,7 +1684,7 @@ static bool wf_hr_grow_arr_cold(
         }
         else
         {
-            uint32_t ncap = cur != 0u ? cur * 2u : 256u;
+            uint32_t ncap = cur != 0u ? cur * 2u : need;
             while (ncap < need && ncap < max_cap)
             {
                 ncap *= 2u;
@@ -1805,31 +1806,40 @@ static WfHdrReplayPool* wf_hdr_pool_ensure_cold(WfEngine* eng)
         }
         else
         {
+            // The recordings, their index and the recorders stand side by side in one huge page, or two for a large batch: a page of
+            // 4 KiB costs about 2,100 cycles by a fault and a huge page 90,000 on the 9700X (#4961). The tables start as large as the
+            // corpora's batches need, and what outgrows its place goes behind the rows of identifiers, which lie across the end.
+            const bool lg = eng->batch_large;
+            const uint64_t huge = lg ? 2u * BUSTER_WF_HUGE_PAGE : BUSTER_WF_HUGE_PAGE;
             const uintptr_t aligned = ((uintptr_t)p + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
             (void)madvise(p, map_sz, MADV_NOHUGEPAGE);
-            (void)madvise((void*)aligned, BUSTER_WF_HUGE_PAGE * 2u, MADV_HUGEPAGE);
+            (void)madvise((void*)aligned, huge, MADV_HUGEPAGE);
             WfHdrReplayPool* const pool = (WfHdrReplayPool*)aligned;
             pool->map_raw = p;
             pool->map_sz = map_sz;
             pool->arena_used = ((uint64_t)sizeof(WfHdrReplayPool) + 63u) & ~UINT64_C(63);
             pool->arena_cap = arena_cap;
-            const bool lg = eng->batch_large;
-            pool->cond_cap = 4u;
+            pool->rows_at = huge - (lg ? BUSTER_WF_HR_ROWS_LARGE : BUSTER_WF_HR_ROWS) * sizeof(WfHdrIdent);
+            pool->rows_end = (pool->rows_at + (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(WfHdrIdent) + 63u) & ~UINT64_C(63);
+            pool->idents = (WfHdrIdent*)(void*)((uint8_t*)pool + pool->rows_at);
+            pool->var_cap = 512u;
+            pool->cond_cap = 1u;
             pool->tok_cap = lg ? 131072u : 32768u;
-            pool->mac_cap = lg ? 10240u : 4096u;
-            pool->need_cap = 4096u;
-            pool->exact_cap = 2048u;
-            pool->plain_cap = 8192u;
+            pool->mac_cap = lg ? 12288u : 3072u;
+            pool->need_cap = 1024u;
+            pool->exact_cap = 1024u;
+            pool->plain_cap = lg ? 2048u : 1024u;
             pool->hdr_cap = 512u;
-            pool->i64_cap = 512u;
-            pool->f64_cap = 256u;
+            pool->i64_cap = 256u;
+            pool->f64_cap = 64u;
             pool->ip_cap = 512u;
             pool->pmac_cap = 1024u;
-            pool->pmac_tok_cap = lg ? 8192u : 16384u;
+            pool->pmac_tok_cap = lg ? 8192u : 10240u;
             pool->tmpl_cap = 1024u;
-            pool->tmpl_tok_cap = lg ? 16384u : 24576u;
-            pool->tmpl_bc_cap = 4096u;
-            pool->tmpl_dep_cap = lg ? 4096u : 8192u;
+            pool->tmpl_tok_cap = lg ? 8192u : 24576u;
+            pool->tmpl_bc_cap = 3072u;
+            pool->tmpl_dep_cap = lg ? 2048u : 5120u;
+            pool->vars = (WfHdrVariant*)wf_hr_alloc_cold(pool, (uint64_t)pool->var_cap * sizeof(WfHdrVariant), 64u);
             pool->conds = (WfCondHeader*)wf_hr_alloc_cold(pool, (uint64_t)pool->cond_cap * sizeof(WfCondHeader), 64u);
             pool->tok_kind = (uint8_t*)wf_hr_alloc_cold(pool, (uint64_t)pool->tok_cap * sizeof(uint8_t), 64u);
             pool->tok_data = (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)pool->tok_cap * sizeof(uint32_t), 64u);
@@ -1848,7 +1858,6 @@ static WfHdrReplayPool* wf_hdr_pool_ensure_cold(WfEngine* eng)
             pool->tmpl_bc = (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)pool->tmpl_bc_cap * sizeof(uint32_t), 64u);
             pool->tmpl_deps = (WfBatchDep*)wf_hr_alloc_cold(pool, (uint64_t)pool->tmpl_dep_cap * sizeof(WfBatchDep), 64u);
             pool->rec_stack = (WfHdrRecorder*)wf_hr_alloc_cold(pool, (uint64_t)BUSTER_WF_HR_REC_STACK * sizeof(WfHdrRecorder), 64u);
-            pool->notes = (uint32_t*)wf_hr_alloc_cold(pool, (uint64_t)BUSTER_WF_MAX_IDENTS * sizeof(uint32_t), 64u);
             eng->hdr_pool = pool;
             result = pool;
         }
@@ -1920,7 +1929,7 @@ static void wf_hdr_rec_abort_cold(WfEngine* eng)
 // What the recording's segment noted of identifier id.
 static inline uint32_t* wf_hdr_rec_note(WfHdrReplayPool* pool, const WfHdrRecorder* rec, uint32_t id)
 {
-    uint32_t* const note = &pool->notes[id];
+    uint32_t* const note = &pool->idents[id].note;
     *note = *note >> BUSTER_WF_HDR_NOTE_BITS == rec->seg_no ? *note : rec->seg_no << BUSTER_WF_HDR_NOTE_BITS;
     return note;
 }
@@ -2517,7 +2526,7 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
         const bool ok_commit = !rec->aborted && !eng->failed &&
                                eng->pp_if_depth == rec->if_depth_base &&
                                !eng->pp_deferred_macro && eng->pp_spill_head == eng->pp_spill_tail &&
-                               pool->var_count < BUSTER_WF_HR_MAX_VARS &&
+                               wf_hr_ensure_arr(pool, (void**)&pool->vars, &pool->var_cap, pool->var_count, pool->var_count + 1u, BUSTER_WF_HR_MAX_VARS, sizeof(WfHdrVariant)) &&
                                (pool->used.tok + rec->n.tok <= pool->tok_cap || wf_hr_grow_toks_cold(pool, pool->used.tok + rec->n.tok)) &&
                                wf_hr_ensure_arr(pool, (void**)&pool->macs, &pool->mac_cap, pool->used.mac, pool->used.mac + rec->n.mac, BUSTER_WF_HR_MAX_MAC_EFFS, sizeof(WfHdrMacEff)) &&
                                wf_hr_ensure_arr(pool, (void**)&pool->needs, &pool->need_cap, pool->used.need, pool->used.need + rec->n.need, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfHdrNeed)) &&
@@ -12619,9 +12628,10 @@ static inline uint32_t wf_dm_step(WfEngine* eng, const WfHdrIncPoint* ip, uint32
     {
         const uint32_t vidx = (uint32_t)ip->cached_vidx_plus1 - 1u;
         const WfVfsEntry* const ve = &eng->vfs_entries[vidx];
-        WfDmHdr* const h = &dm->hdrs[vidx];
+        const bool room = BUSTER_WF_DM_FITS(dm, hdrs, vidx + 1u);
+        WfDmHdr* const h = &dm->hdrs[room ? vidx : 0u];
         *out_vidx = vidx;
-        if (BUSTER_UNLIKELY(!h->ready))
+        if (BUSTER_UNLIKELY(!h->ready) && room)
         {
             const uint32_t base = wf_vfs_base_vidx(ve);
             if (!ve->guard_checked && !eng->vfs_entries[base].guard_checked)
@@ -12638,7 +12648,11 @@ static inline uint32_t wf_dm_step(WfEngine* eng, const WfHdrIncPoint* ip, uint32
                 slot = (slot + 1u) & (BUSTER_WF_HR_INO_HT - 1u);
             }
         }
-        if (h->guard != 0u && ((eng->is_defined_bits[h->guard >> 6] >> (h->guard & 63u)) & 1u) != 0u)
+        if (BUSTER_UNLIKELY(!room))
+        {
+            step = WF_DM_STUCK;
+        }
+        else if (h->guard != 0u && ((eng->is_defined_bits[h->guard >> 6] >> (h->guard & 63u)) & 1u) != 0u)
         {
             step = WF_DM_SKIP;
         }

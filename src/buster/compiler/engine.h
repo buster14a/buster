@@ -5439,11 +5439,14 @@ struct WfPredefSnap
 #define BUSTER_WF_HR_IP_IF_SNAP 8u
 // What a recorder has room for at first. Its arrays grow in the pool's arena, up to a million tokens, as the headers of a graphics or
 // a platform interface need.
-#define BUSTER_WF_HR_REC_TOKS 24576u
-#define BUSTER_WF_HR_REC_NEEDS 512u
-#define BUSTER_WF_HR_REC_MACS 4096u
-#define BUSTER_WF_HR_REC_LITS 512u
+#define BUSTER_WF_HR_REC_TOKS 2048u
+#define BUSTER_WF_HR_REC_NEEDS 64u
+#define BUSTER_WF_HR_REC_MACS 128u
+#define BUSTER_WF_HR_REC_LITS 16u
 #define BUSTER_WF_HR_REC_MAX_TOKS (1u << 20)
+// The rows of identifiers inside the huge pages, for a batch and a large one.
+#define BUSTER_WF_HR_ROWS 8192u
+#define BUSTER_WF_HR_ROWS_LARGE 16384u
 
 // Batch-persistent parsed macro, compiled template, and pre-baked header macro replay pool capacities.
 #define BUSTER_WF_HR_PMAC_HT 4096u
@@ -5741,6 +5744,25 @@ struct WfBatchTmpl
 };
 
 #define BUSTER_WF_BATCH_LARGE 256u
+// What the recordings and their index (demand.c) know of an identifier, by its number.
+typedef struct WfHdrIdent WfHdrIdent;
+struct WfHdrIdent
+{
+    uint32_t head;      // the items that declare it: an entry in the index's refs or, with the top bit, the only item
+    uint32_t seen;      // the unit that followed the name
+    uint32_t in_item;   // the last run over identifiers that met it (WfDemand.mark)
+    uint32_t told;      // told_no when the segment that is being related declared the tag, and one more when it defined the name
+    uint32_t mentioned; // the segments that mention it, a list in the index's mentioners
+    uint32_t own;       // twice the unit whose own text declares it, and one more when that doesn't only mention a tag
+    uint32_t mac_eff;   // of a macro that waits its definition, in the pool's macs
+    uint32_t mac_seg;   // the segment that defined it first, + 1; the top bit: another gives it another text
+    uint32_t note;      // a recording's segment and what it noted (BUSTER_WF_HDR_NOTE_*)
+    uint8_t tag_kinds;  // as a tag: 1 a struct's, 2 a union's, 4 an enum's
+    uint8_t attr;       // as an attribute: 1 harmless, 2 it keeps a declaration from waiting, 3 visibility, 4 the whole segment
+    uint16_t pad;
+};
+_Static_assert(sizeof(WfHdrIdent) == 40u, "a batch's rows of identifiers fill the end of its first huge pages");
+
 typedef struct WfHdrReplayPool WfHdrReplayPool;
 struct WfHdrReplayPool
 {
@@ -5765,6 +5787,9 @@ struct WfHdrReplayPool
     uint32_t dep_file_used;
     uint64_t arena_used;
     uint64_t arena_cap;
+    uint64_t rows_at;  // where the identifiers' rows start in the arena: what doesn't fit before them goes on behind rows_end
+    uint64_t rows_end;
+    uint32_t var_cap;
     uint32_t cond_cap;
     uint32_t tok_cap;
     uint32_t mac_cap;
@@ -5790,7 +5815,7 @@ struct WfHdrReplayPool
     WfHdrNeed* needs;
     WfBatchDep* exact;
     WfBakedBit* plain;
-    uint32_t* notes; // by identifier: a segment's number and what it noted (BUSTER_WF_HDR_NOTE_*)
+    WfHdrIdent* idents; // BUSTER_WF_MAX_IDENTS rows, across the end of the huge pages
     uint32_t seg_no; // of the last segment that a recording started
     WfHdrGuardEff* hdrs;
     WfHdrI64Lit* i64s;
@@ -5805,8 +5830,8 @@ struct WfHdrReplayPool
     uint32_t* var_dep_file_start;
     uint32_t* var_dep_file_count;
     WfDepExtra* dep_files;
+    WfHdrVariant* vars;
     WfHdrInoSlot ino_ht[BUSTER_WF_HR_INO_HT];
-    WfHdrVariant vars[BUSTER_WF_HR_MAX_VARS];
     uint16_t pmac_ht[BUSTER_WF_HR_PMAC_HT];
     uint16_t tmpl_ht[BUSTER_WF_HR_TMPL_HT];
     WfHdrI64Lit tmpl_i64s[BUSTER_WF_HR_MAX_TMPL_I64S];

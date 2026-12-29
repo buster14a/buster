@@ -735,6 +735,7 @@ static void wf_engine_destroy(WfEngine* eng)
     {
         (void)munmap(eng->hdr_pool->map_raw, eng->hdr_pool->map_sz);
         eng->hdr_pool = NULL;
+        eng->dm = NULL; // its state lies there
     }
     if (eng->pp_exp_frames != NULL)
     {
