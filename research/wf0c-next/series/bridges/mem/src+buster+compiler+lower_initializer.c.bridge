@@ -1,0 +1,23 @@
+@@@@ def:wf_init_begin_cold
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// The initializer of an object (C17 6.7.9): one walk, wf_init_next, finds where each value goes, and static objects, automatic ones and the
+// count of an unsized array's elements do their part with it (docs/c-types-and-constants.md, "Where an initializer's values go").
+
+// ---------------------------------------------------------------------------
+// The walk
+// ---------------------------------------------------------------------------
+
+// Starts a walk for the object of type TY at BASE. Its frames go on top of those of a walk that is in progress.
+BUSTER_WF_COLD
+static WfInitWalk wf_init_begin_cold(WfEngine* eng, WfInitUse use, int32_t base, uint32_t ty)
+{
+    return (WfInitWalk){
+        .first = eng->init_frame_top,
+        .reps = eng->init_rep_count,
+        .ty = ty,
+        .base = base,
+        .use = (uint8_t)use,
+        .fresh = true,
+    };
+}

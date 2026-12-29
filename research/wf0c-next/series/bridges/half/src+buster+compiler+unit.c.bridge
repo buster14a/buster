@@ -560,6 +560,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->carry_paren = 0u;
     eng->failed = false;
     eng->fail_stays = false;
+    eng->fail_limit = false;
     eng->fail_reason = NULL;
     eng->saw_stray = false;
     eng->lex_hash_pos = 0u;

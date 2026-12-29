@@ -393,6 +393,7 @@ src/buster/compiler/engine.h	define:BUSTER_WF_HR_TMPL_HT	mac=gone
 src/buster/compiler/engine.h	define:BUSTER_WF_IF_CALLS	cond=head
 src/buster/compiler/engine.h	define:BUSTER_WF_INIT_BATCH_LARGE	mem=head
 src/buster/compiler/engine.h	define:BUSTER_WF_INIT_DENSE_TILE	mem=gone
+src/buster/compiler/engine.h	define:BUSTER_WF_INIT_NOTHING_LEFT	low=head
 src/buster/compiler/engine.h	define:BUSTER_WF_INIT_UNITY_LARGE	mem=head
 src/buster/compiler/engine.h	define:BUSTER_WF_INTERN_ACC	name=gone
 src/buster/compiler/engine.h	define:BUSTER_WF_INTERN_SLACK	name=head
@@ -743,6 +744,7 @@ src/buster/compiler/engine.h	typedef:WfHdrReplayPool	bat=head
 src/buster/compiler/engine.h	typedef:WfHdrSegWord	bat=head
 src/buster/compiler/engine.h	typedef:WfHdrWordAt	bat=head
 src/buster/compiler/engine.h	typedef:WfIfCall	cond=head
+src/buster/compiler/engine.h	typedef:WfInitWalk	low=head
 src/buster/compiler/engine.h	typedef:WfLateDef	late=head
 src/buster/compiler/engine.h	typedef:WfMemoryMap	mem=head
 src/buster/compiler/engine.h	typedef:WfPpKept	mac=head
@@ -1232,6 +1234,7 @@ src/buster/compiler/lower.c	def:wf_parse_type_name_cold	walk=head
 src/buster/compiler/lower.c	def:wf_plain_members_warm	decl=head
 src/buster/compiler/lower.c	def:wf_postfix_eval_idx_expr_cold	walk=head
 src/buster/compiler/lower.c	def:wf_ptr_stride_warm	walk=gone
+src/buster/compiler/lower.c	def:wf_read_body_here_cold	decl=head
 src/buster/compiler/lower.c	def:wf_record_param_aligns_cold	io=head
 src/buster/compiler/lower.c	def:wf_scan_addr_names_warm	low=bridge decl=head
 src/buster/compiler/lower.c	def:wf_scan_addr_taken	low=bridge decl=head
@@ -1247,6 +1250,7 @@ src/buster/compiler/lower.c	def:wf_stmt_expr_declare_cold	decl=head
 src/buster/compiler/lower.c	def:wf_stmt_local_decl_impl_warm	decl=head
 src/buster/compiler/lower.c	def:wf_stmt_local_struct_alloc_cold	low=head
 src/buster/compiler/lower.c	def:wf_stmt_local_struct_init_cold	walk=head
+src/buster/compiler/lower.c	def:wf_stream_init_continue_cold	low=head
 src/buster/compiler/lower.c	def:wf_struct_frame	decl=head
 src/buster/compiler/lower.c	def:wf_structure_core	mem=head
 src/buster/compiler/lower.c	def:wf_subscript_invalid_cold	walk=head
@@ -1388,7 +1392,7 @@ src/buster/compiler/lower_entity.c	def:wf_undo_of	decl=head
 src/buster/compiler/lower_entity.h	def:wf_queue_goes_first	decl=head
 src/buster/compiler/lower_entity.h	def:wf_undo_from	decl=head
 src/buster/compiler/lower_initializer.c	def:wf_ginit_push_cold	mem=head
-src/buster/compiler/lower_initializer.c	def:wf_init_begin_cold	mem=head
+src/buster/compiler/lower_initializer.c	def:wf_init_begin_cold	mem=bridge low=head
 src/buster/compiler/lower_initializer.c	def:wf_init_elide_cold	low=head
 src/buster/compiler/lower_initializer.c	def:wf_init_global_mem_cold	low=head
 src/buster/compiler/lower_initializer.c	def:wf_init_global_run_cold	low=head
@@ -1659,7 +1663,7 @@ src/buster/compiler/pp.c	def:wf_pp_exec_mac_soa	mem=bridge mac=head
 src/buster/compiler/pp.c	def:wf_pp_exec_mac_soa_to	mac=head
 src/buster/compiler/pp.c	def:wf_pp_exec_paste_bc_cold	mem=bridge mac=head
 src/buster/compiler/pp.c	def:wf_pp_exec_tmpl_slow_cold	mem=bridge mac=head
-src/buster/compiler/pp.c	def:wf_pp_exec_xlist1_cold	mem=head
+src/buster/compiler/pp.c	def:wf_pp_exec_xlist1_cold	mem=bridge mac=head
 src/buster/compiler/pp.c	def:wf_pp_exp_matches	mac=gone
 src/buster/compiler/pp.c	def:wf_pp_expand_range_soa	mem=head
 src/buster/compiler/pp.c	def:wf_pp_expand_raw_rec_cold	mem=head
@@ -1779,6 +1783,7 @@ src/buster/compiler/pp.c	def:wf_pp_read_body	text=head
 src/buster/compiler/pp.c	def:wf_pp_replay_flat_deps_cold	mac=head
 src/buster/compiler/pp.c	def:wf_pp_resolve_include_cold	inc=head
 src/buster/compiler/pp.c	def:wf_pp_resolve_inv_soff	mac=head
+src/buster/compiler/pp.c	def:wf_pp_resolve_single_func_alias_cold	mac=head
 src/buster/compiler/pp.c	def:wf_pp_save_flat_deps_cold	mac=gone
 src/buster/compiler/pp.c	def:wf_pp_save_plan_deps_cold	mem=bridge mac=gone
 src/buster/compiler/pp.c	def:wf_pp_save_va_deps_cold	mem=bridge mac=gone
@@ -2274,12 +2279,13 @@ src/tests/compiler/gates_driver.c	def:wf_dr_error_places	line=head
 src/tests/compiler/gates_driver.c	def:wf_dr_gaps	low=head
 src/tests/compiler/gates_driver.c	def:wf_dr_large_headers	mem=head
 src/tests/compiler/gates_driver.c	def:wf_dr_long_returns	cr=head
+src/tests/compiler/gates_driver.c	def:wf_dr_long_rows	low=head
 src/tests/compiler/gates_driver.c	def:wf_dr_looks_after_a_mistake	mac=head
 src/tests/compiler/gates_driver.c	def:wf_dr_many_inlines	mem=head
 src/tests/compiler/gates_driver.c	def:wf_dr_mapped_rewrites	cr=head
 src/tests/compiler/gates_driver.c	def:wf_dr_named_tags	bat=head
 src/tests/compiler/gates_driver.c	def:wf_dr_nesting	fix=bridge mem=head
-src/tests/compiler/gates_driver.c	def:wf_dr_options	bat=head
+src/tests/compiler/gates_driver.c	def:wf_dr_options	bat=bridge low=head
 src/tests/compiler/gates_driver.c	def:wf_dr_pipe_names	name=head
 src/tests/compiler/gates_driver.c	def:wf_dr_same_headers	inc=head
 src/tests/compiler/gates_driver.c	def:wf_dr_trigraphs	cr=head

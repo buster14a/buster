@@ -1520,7 +1520,9 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                         }
                                     }
                                 }
-                                if (BUSTER_LIKELY(!has_brace_or_str))
+                                // One with an array is read at once, for what C refuses there (#6494).
+                                const bool reads = is_proto_semi && wf_list_is_read_here_cold(eng, ps, plen) && wf_list_is_supported_cold(eng, ps, count, base_ty);
+                                if (BUSTER_LIKELY(!has_brace_or_str && !reads))
                                 {
                                     if (!is_proto_semi)
                                     {
@@ -1729,9 +1731,16 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             {
                                 vm_list = wf_vm_list_cold(eng, list_s);
                             }
-                            if (eng->list_declares && kinds[item_end != 0u ? item_end : p] == WF_TOK_LBRACE)
+                            if (kinds[item_end != 0u ? item_end : p] == WF_TOK_LBRACE)
                             {
-                                wf_keep_list_names_cold(eng, name_id);
+                                if (pr.has_star && wf_checks_on(eng))
+                                {
+                                    wf_fail_cold(eng, "'[*]' in a function definition"); // C17 6.7.6.2p4
+                                }
+                                if (eng->list_declares)
+                                {
+                                    wf_keep_list_names_cold(eng, name_id);
+                                }
                             }
                         }
                         p64_mask = pr.p64_mask;
@@ -1787,6 +1796,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             has_special_param = kr_sp;
                             record_sig = kr_rs;
                             kr_definition = true;
+                            if (BUSTER_UNLIKELY(!names_alone && nparams != 0u))
+                            {
+                                wf_fail_cold(eng, "parameters with types have no declarations behind their list");
+                            }
                             wf_expect(eng, p < count && kinds[p] == WF_TOK_LBRACE, p);
                         }
                         if (BUSTER_UNLIKELY(trailing_asm_on_def && (kinds[p] == WF_TOK_LBRACE || kr_definition)))
@@ -1797,6 +1810,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     if (BUSTER_UNLIKELY(names_alone && (kinds[p] == WF_TOK_SEMI || kinds[p] == WF_TOK_COMMA)))
                     {
                         wf_fail_cold(eng, BUSTER_WF_NAMES_ALONE); // behind an attribute or an assembler name
+                    }
+                    else if (BUSTER_UNLIKELY(names_alone && !kr_definition))
+                    {
+                        wf_fail_undeclared_cold(eng, dst_pids[0] & BUSTER_WF_PARAM_ID_MASK, BUSTER_WF_NO_PARAM_TYPE_ERROR); // `f(x) {`
                     }
                     const bool is_ov_fn = BUSTER_UNLIKELY(may_be_ov && ((eng->decl_link_attrs & BUSTER_WF_LINK_OVERLOADABLE) != 0u ||
                                                                         (eng->has_overloads && wf_ov_set_of(eng, orig_name_id) != 0u)));
@@ -2366,6 +2383,9 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                 if (use_in_tile || eng->lazy_tok_used + blen <= eng->lazy_tok_cap)
                 {
                     bool defer_ok = true;
+                    uint64_t asks = 0u; // for a type that a later declaration can complete: `char c[_Generic(&a, int (*)[5]: 1, default: 2)];` (#6490)
+                    const __m512i v_generic = _mm512_set1_epi8((char)WF_TOK_KW_GENERIC);
+                    const __m512i v_typeof = _mm512_set1_epi8((char)WF_TOK_KW_TYPEOF);
                     const __m512i v_enum = _mm512_set1_epi8((char)WF_TOK_KW_ENUM);
                     const __m512i v_ppack = _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK);
                     const __m512i v_str = _mm512_set1_epi8((char)WF_TOK_STR);
@@ -2386,6 +2406,7 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                             defer_ok = false;
                             break;
                         }
+                        asks |= (uint64_t)(_mm512_mask_cmpeq_epi8_mask(rm, vk, v_generic) | _mm512_mask_cmpeq_epi8_mask(rm, vk, v_typeof));
                         uint64_t lbm = (uint64_t)_mm512_mask_cmpeq_epi8_mask(rm, vk, v_lb);
                         while (lbm != 0u)
                         {
@@ -2404,7 +2425,14 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                         }
                         si += 64u;
                     }
-                    if (defer_ok)
+                    if (defer_ok && (asks != 0u || wf_is_own_text_cold(eng, p)))
+                    {
+                        const uint32_t behind = wf_read_body_here_cold(eng, sid, tid, p + 1u, limit, top_is_union, top_packed, attr_align, body_tag_scope);
+                        done = behind != 0u;
+                        *pos_io = done ? behind : *pos_io;
+                        result = sid;
+                    }
+                    if (defer_ok && !done)
                     {
                         uint32_t q = body_end + 1u;
                         uint32_t post_align = 0u;

@@ -46,3 +46,27 @@ static void wf_dr_driver(WfFx* fx)
     }
     printf("driver fixtures: %u failures\n", fx->bad);
 }
+@@@@ def:wf_dr_options
+
+static void wf_dr_options(WfFx* fx)
+{
+    if (wf_dr_start(fx))
+    {
+        wf_dr_rejected(fx);
+        wf_dr_own_source(fx);
+        wf_dr_own_source_mapped(fx);
+        wf_dr_own_source_batches(fx);
+        wf_dr_waiting_macros(fx);
+        wf_dr_own_source_later(fx);
+        wf_dr_own_source_looks(fx);
+        wf_dr_own_source_missed(fx);
+        wf_dr_own_source_pipe(fx);
+        wf_dr_own_source_unknown(fx);
+        wf_dr_accepted(fx);
+        wf_dr_long_definitions(fx);
+        wf_dr_literal_operands(fx);
+        wf_dr_host_tier(fx);
+        wf_dr_bench_front(fx);
+    }
+    printf("option fixtures: %u failures\n", fx->bad);
+}

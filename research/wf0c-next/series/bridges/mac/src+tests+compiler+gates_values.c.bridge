@@ -233,6 +233,7 @@
 // init_range_gnu.c, against gcc, has ranges of addresses, labels and values with side effects (#5760).
 // init_none.c has members `[0]`, whose values are dropped, and flexible ones (#6495).
 // init_outer.c has arrays of 20 or more elements that outer designators come back to in other orders (#6254).
+// later_types.c has structures and prototypes, its own and a header's, whose sizes ask for a type that a later declaration completes (#6490).
 // init_places.c has what one walk decides for static and automatic objects and for counts (#6202): 40 structures inside one another,
 // braces around anonymous members (#6890), unions that start with unnamed bits, stand in a row or inside another one (#6912), the parts of
 // complex numbers (#6913), and values that replace others; at every tile target too.
@@ -539,6 +540,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "one_reader", true },
     { "own_align", true },
     { "builtin_types", true },
+    { "later_types", true },
     { "library_builtins", true },
     { "brace_depth", true },
     { "enum_scope", true },

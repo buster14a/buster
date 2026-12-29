@@ -3593,6 +3593,167 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
 
     return res_next;
 }
+@@@@ def:wf_pp_exec_xlist1_cold
+
+// Outlined Direct-SoA 1-param streaming for large non-paste WF_MAC_FUNC X-lists (CV_Reg_X64_XList(X), UI_InitStacks(state), etc.).
+BUSTER_WF_WARM_FE
+static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
+    WfSoaCtx* ctx, const WfMacro* mac,
+    const uint8_t* src_k, const uint32_t* src_d, uint32_t in_i, uint32_t src_end, bool src_is_body,
+    uint8_t* out_k, uint32_t* out_d, uint32_t* io_out_n, uint32_t out_cap,
+    uint32_t* out_next_i, bool* out_need_defer)
+{
+    WfEngine* const eng = ctx->eng;
+    bool ret = false;
+    uint32_t arg_s[16];
+    uint32_t arg_e[16];
+    uint16_t arg_mac_mask = 0u;
+    uint32_t rparen_i = 0u;
+    if (!wf_pp_collect_args_soa(eng, src_k, src_d, in_i + 2u, src_end, src_is_body, ctx->kw_mac,
+                                1u, false, arg_s, arg_e, &arg_mac_mask, &rparen_i))
+    {
+        if (rparen_i == UINT32_MAX && ctx->active_cnt == 0u && !ctx->p2->is_eof)
+        {
+            *out_need_defer = true;
+        }
+    }
+    else
+    {
+        uint8_t ak0 = 0u;
+        uint32_t ad0 = 0u;
+        bool have_single = false;
+        const uint32_t saved_depth = ctx->scr_depth;
+        if ((arg_mac_mask & 1u) == 0u)
+        {
+            if (arg_e[0] - arg_s[0] == 1u)
+            {
+                ak0 = src_k[arg_s[0]];
+                ad0 = src_d[arg_s[0]];
+                if (ak0 == WF_TOK_MACRO_IDENT)
+                {
+                    ak0 = wf_pp_base_kind_for_eng(eng, ad0);
+                }
+                have_single = true;
+            }
+        }
+        else if (arg_e[0] - arg_s[0] == 1u)
+        {
+            uint8_t rk = src_k[arg_s[0]];
+            uint32_t rd = src_d[arg_s[0]];
+            if (rk == WF_TOK_MACRO_IDENT)
+            {
+                rk = wf_pp_base_kind_for_eng(eng, rd);
+            }
+            if (wf_pp_tok_is_active_func(eng, rk, rd))
+            {
+                ak0 = rk;
+                ad0 = rd;
+                have_single = true;
+            }
+            else if (ctx->scr_depth + 1u < 16u)
+            {
+                uint8_t* const tkb = wf_soa_buffers(ctx);
+                uint32_t* const tdb = (uint32_t*)(tkb + 16384u);
+                ctx->scr_depth += 1u;
+                uint32_t ee = 0u;
+                if (wf_pp_expand_range_soa(ctx, src_k, src_d, arg_s[0], arg_e[0], src_is_body, tkb, tdb, &ee, 16320u) && ee == 1u)
+                {
+                    ak0 = tkb[0];
+                    ad0 = tdb[0];
+                    if (ak0 == WF_TOK_MACRO_IDENT)
+                    {
+                        ak0 = wf_pp_base_kind_for_eng(eng, ad0);
+                    }
+                    have_single = true;
+                }
+                ctx->scr_depth = saved_depth;
+            }
+        }
+
+        if (have_single)
+        {
+            uint8_t* const pk_buf = wf_soa_buffers(ctx);
+            uint32_t* const pd_buf = (uint32_t*)(pk_buf + 16384u);
+            ctx->scr_depth += 1u;
+            const uint32_t bn = mac->tok_count;
+            const uint8_t* const bks = eng->pp_tok_kind + mac->tok_start;
+            const uint8_t* const bfls = eng->pp_tok_flags + mac->tok_start;
+            const uint32_t* const bds = eng->pp_tok_data + mac->tok_start;
+            const __m512i vpar = _mm512_set1_epi8((char)WF_TOK_PP_PARAM);
+            const __m512i vstr = _mm512_set1_epi8((char)BUSTER_WF_PP_PARAM_STR);
+            const __m512i vak = _mm512_set1_epi8((char)ak0);
+            const __m512i vad = _mm512_set1_epi32((int)ad0);
+            uint32_t bi = 0u;
+            bool sub_ok = true;
+            while (bi + 64u <= bn)
+            {
+                const __m512i vk = _mm512_loadu_si512((const void*)(bks + bi));
+                const __mmask64 pm = _mm512_cmpeq_epi8_mask(vk, vpar);
+                if (pm != 0u && _mm512_mask_test_epi8_mask(pm, _mm512_loadu_si512((const void*)(bfls + bi)), vstr) != 0u)
+                {
+                    sub_ok = false;
+                    break;
+                }
+                _mm512_storeu_si512((void*)(pk_buf + bi), _mm512_mask_blend_epi8(pm, vk, vak));
+                const uint64_t pm64 = (uint64_t)pm;
+                _mm512_storeu_si512((void*)(pd_buf + bi), _mm512_mask_blend_epi32((__mmask16)pm64, _mm512_loadu_si512((const void*)(bds + bi)), vad));
+                _mm512_storeu_si512((void*)(pd_buf + bi + 16u), _mm512_mask_blend_epi32((__mmask16)(pm64 >> 16), _mm512_loadu_si512((const void*)(bds + bi + 16u)), vad));
+                _mm512_storeu_si512((void*)(pd_buf + bi + 32u), _mm512_mask_blend_epi32((__mmask16)(pm64 >> 32), _mm512_loadu_si512((const void*)(bds + bi + 32u)), vad));
+                _mm512_storeu_si512((void*)(pd_buf + bi + 48u), _mm512_mask_blend_epi32((__mmask16)(pm64 >> 48), _mm512_loadu_si512((const void*)(bds + bi + 48u)), vad));
+                bi += 64u;
+            }
+            for (; sub_ok && bi < bn; bi += 1u)
+            {
+                const bool is_p = (bks[bi] == WF_TOK_PP_PARAM);
+                if (is_p && (bfls[bi] & BUSTER_WF_PP_PARAM_STR) != 0u)
+                {
+                    sub_ok = false;
+                    break;
+                }
+                pk_buf[bi] = is_p ? ak0 : bks[bi];
+                pd_buf[bi] = is_p ? ad0 : bds[bi];
+            }
+            if (!sub_ok)
+            {
+                ctx->scr_depth = saved_depth;
+            }
+            else
+            {
+                const uint32_t on0 = *io_out_n;
+                uint32_t on = on0;
+                const uint64_t prev_bloom = ctx->active_bloom;
+                ctx->active_ids[ctx->active_cnt++] = mac->ident_id;
+                ctx->active_bloom = prev_bloom | (UINT64_C(1) << (mac->ident_id & 63u));
+                bool xok = wf_pp_expand_xlist_soa_cold(ctx, pk_buf, pd_buf, 0u, bn, out_k, out_d, &on, out_cap);
+                ctx->active_cnt -= 1u;
+                ctx->active_bloom = prev_bloom;
+                ctx->scr_depth = saved_depth;
+                if (xok && on > on0 && rparen_i + 1u < src_end && src_k[rparen_i + 1u] == WF_TOK_LPAREN)
+                {
+                    if (wf_pp_tok_is_active_func(eng, out_k[on - 1u], out_d[on - 1u]))
+                    {
+                        xok = false;
+                    }
+                }
+                if (!xok)
+                {
+                    *io_out_n = on0;
+                }
+                else
+                {
+                    if (ctx->active_cnt == 0u)
+                    {
+                        wf_census_mac_stop(eng, WF_CMAC_FUNC_D2_FLAT8, on - on0);
+                    }
+                    *io_out_n = on;
+                    *out_next_i = rparen_i + 1u;
+                    ret = true;
+                }
+            }
+        }
+    }
+    return ret;
+}
 @@@@ def:wf_pp_expand_raw_to_tile
 
 // Single-pass zero-detach segmented raw -> tile expander (< 3.5 KB hot code, preserve_most callees, zero stack canary).
