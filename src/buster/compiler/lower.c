@@ -3238,14 +3238,8 @@ static inline bool wf_is_named_builtin(const WfEngine* eng, uint32_t p, WfNamedB
 BUSTER_WF_PRESERVE_COLD
 static bool wf_is_known_ident_builtin_cold(const WfEngine* eng, uint32_t id)
 {
-    bool known = wf_named_builtin_find_cold(eng, id) != NULL;
-    if (!known && id != 0u && id <= eng->ident_count)
-    {
-        const uint32_t len = (uint32_t)eng->ident_str_len[id];
-        const uint8_t* const name = wf_ident_ptr(eng, id);
-        known = len == 21u && (memcmp(name, "__atomic_thread_fence", 21u) == 0 || memcmp(name, "__atomic_signal_fence", 21u) == 0);
-    }
-    return known;
+    return wf_named_builtin_find_cold(eng, id) != NULL || wf_atomic_builtin_of(eng, id) != NULL ||
+           wf_sync_builtin_of(eng, id) != NULL || wf_c11_atomic_of(eng, id) != NULL;
 }
 
 BUSTER_WF_COLD
@@ -4099,6 +4093,8 @@ static inline bool wf_const_is_integer(const WfConst* c)
     return wf_const_known(c) && c->kind == WF_CONST_INT;
 }
 
+BUSTER_WF_PRESERVE_COLD static WfConst wf_eval_always_lock_free_const_cold(WfEngine* eng, uint32_t from, uint32_t end);
+
 // Iterative constant integer expression evaluator (enums, case labels, array sizes, global initializers). Its operands may be
 // floating or addresses of numbers, as in `(int)(1.5 * 2)`: wf_const_binary and its like compute each in its own type. A
 // name that isn't declared leaves no value wherever it stands, since C doesn't allow it in an unevaluated operand either
@@ -4175,7 +4171,46 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
             if (k == WF_TOK_IDENT)
             {
                 const uint32_t id = datas[p++];
-                wf_check_unknown_builtin_cold(eng, id);
+                bool is_known_call = false;
+                if (p < limit && kinds[p] == WF_TOK_LPAREN && eng->binds[id] == 0u)
+                {
+                    const WfAtomicBuiltin* const ab = wf_atomic_builtin_of(eng, id);
+                    if (ab != NULL && ab->kind == WF_AB_ALWAYS_LOCK_FREE)
+                    {
+                        const uint32_t close = wf_group_end(kinds, p, limit);
+                        top = wf_eval_always_lock_free_const_cold(eng, p + 1u, close > p + 1u ? close - 1u : p + 1u);
+                        p = close;
+                        got_atom = true;
+                        break;
+                    }
+                    const WfC11AtomicBuiltin* const c11_b = wf_c11_atomic_of(eng, id);
+                    if (c11_b != NULL && c11_b->kind == WF_C11_IS_LOCK_FREE)
+                    {
+                        const uint32_t close = wf_group_end(kinds, p, limit);
+                        const uint32_t arg_s = p + 1u;
+                        const uint32_t arg_e = close > arg_s ? close - 1u : arg_s;
+                        const uint32_t comma = wf_find_comma(kinds, arg_s, arg_e);
+                        uint32_t anext = arg_s;
+                        const WfConst av = arg_s < arg_e && comma == arg_e
+                                               ? wf_eval_const_expr_typed_cold(eng, arg_s, arg_e, &anext)
+                                               : wf_const_unknown(wf_type_int(WF_RANK_INT, false), WF_REASON_SYNTAX);
+                        if (anext == arg_e && wf_const_is_integer(&av) && wf_facts_accepted(av.facts) == WF_ANSWER_YES &&
+                            wf_c11_is_lock_free_size((uint64_t)av.integer))
+                        {
+                            top = wf_const_builtin(1, wf_type_of_word(wf_ty_bool()), av.facts);
+                            p = close;
+                            got_atom = true;
+                            break;
+                        }
+                        eng->const_unsure = true;
+                        break;
+                    }
+                    is_known_call = ab != NULL || wf_sync_builtin_of(eng, id) != NULL || c11_b != NULL;
+                }
+                if (!is_known_call)
+                {
+                    wf_check_unknown_builtin_cold(eng, id);
+                }
                 const WfBind b = eng->binds[id];
                 if (BUSTER_UNLIKELY(wf_bind_is_enum_const(b)))
                 {
@@ -8759,11 +8794,85 @@ static uint32_t wf_sizeof_type_cold(WfEngine* eng, WfType t, uint32_t sz, bool i
     return sz;
 }
 
+// Unified operation kind for under-aligned __atomic_* value builtins lowered via libatomic (#5565).
+typedef enum WfAtomicValOp
+{
+    WF_AV_LOAD,
+    WF_AV_STORE,
+    WF_AV_XCHG,
+    WF_AV_CMPXCHG,
+    WF_AV_ADD_FETCH,
+    WF_AV_SUB_FETCH,
+    WF_AV_AND_FETCH,
+    WF_AV_OR_FETCH,
+    WF_AV_XOR_FETCH,
+    WF_AV_NAND_FETCH,
+    WF_AV_FETCH_ADD,
+    WF_AV_FETCH_SUB,
+    WF_AV_FETCH_AND,
+    WF_AV_FETCH_OR,
+    WF_AV_FETCH_XOR,
+    WF_AV_FETCH_NAND,
+} WfAtomicValOp;
+
+typedef struct WfAtomicPtrInfo WfAtomicPtrInfo;
+struct WfAtomicPtrInfo
+{
+    WfType ptr_type;
+    WfType target;
+    uint32_t align;
+    bool inferred;
+    bool is_const;
+    bool is_volatile;
+    bool is_atomic;
+    bool is_void_ptr;
+    bool is_null;
+};
+
+static inline bool wf_atomic_is_deep_ptr(const WfEngine* eng, uint32_t ty);
+static inline uint32_t wf_atomic_kw_arity(uint8_t kw);
+BUSTER_WF_PRESERVE_COLD static void wf_atomic_scan_args_cold(
+    const uint8_t* kinds, uint32_t args_s, uint32_t args_e, uint32_t* out_s, uint32_t* out_e, uint32_t cap, uint32_t* out_nargs, bool* out_empty);
+BUSTER_WF_PRESERVE_COLD static bool wf_atomic_kw_scan_args_cold(
+    WfEngine* eng, uint8_t kw, uint32_t arg_s, uint32_t end_p, uint32_t* as, uint32_t* ae, uint32_t* out_nargs);
+BUSTER_WF_PRESERVE_COLD static void wf_atomic_kw_check_uneval_cold(WfEngine* eng, uint8_t kw, uint32_t arg_s, uint32_t end_p);
 BUSTER_WF_PRESERVE_COLD static bool wf_atomic_builtin_check_cold(WfEngine* eng, uint8_t kw, uint32_t raw_pty, uint32_t* out_val_ty);
+BUSTER_WF_PRESERVE_COLD static WfAtomicPtrInfo wf_atomic_expr_pointee_info_cold(WfEngine* eng, uint32_t ptr_s, uint32_t ptr_e, uint32_t fallback_ty);
+BUSTER_WF_PRESERVE_COLD static bool wf_atomic_require_ptr_info_cold(WfEngine* eng, WfAtomicPtrInfo info);
+BUSTER_WF_PRESERVE_COLD static bool wf_atomic_reject_const_cold(WfEngine* eng, bool is_const);
+BUSTER_WF_PRESERVE_COLD static WfType wf_atomic_strip_pointee_cold(WfEngine* eng, WfType t);
+BUSTER_WF_PRESERVE_COLD static bool wf_atomic_assign_compat_cold(WfEngine* eng, WfType src, WfType dst, bool src_is_null, const char* msg);
+BUSTER_WF_PRESERVE_COLD static bool wf_atomic_expr_assign_compat_cold(WfEngine* eng, uint32_t s, uint32_t e, WfType dst, const char* msg);
+BUSTER_WF_PRESERVE_COLD static bool wf_atomic_check_aux_ptr_cold(
+    WfEngine* eng, uint32_t s, uint32_t e, WfType base_plain_target, const char* msg, WfAtomicPtrInfo* out_info);
+BUSTER_WF_PRESERVE_COLD static bool wf_atomic_is_lock_free_ptr_valid_cold(WfEngine* eng, uint32_t ptr_s, uint32_t ptr_e);
+BUSTER_WF_PRESERVE_COLD static bool wf_sync_builtin_check_cold(WfEngine* eng, WfSyncBuiltinKind kind, uint32_t raw_pty, uint32_t* out_val_ty);
+BUSTER_WF_PRESERVE_COLD static void wf_sync_check_uneval_cold(WfEngine* eng, const WfSyncBuiltin* sb, uint32_t args_s, uint32_t args_e);
+BUSTER_WF_PRESERVE_COLD static bool wf_c11_atomic_check_cold(WfEngine* eng, WfC11AtomicKind kind, uint32_t raw_pty,
+                                                             uint32_t* out_atomic_ty, uint32_t* out_plain_ty);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_eval_atomic_builtin_16_cold(WfEngine* eng, uint8_t kw, int32_t pslot, uint32_t val_ty,
-                                                                    const uint32_t* args_s, const uint32_t* args_e, uint32_t nargs);
+                                                                    const uint32_t* args_s, const uint32_t* args_e, uint32_t nargs, uint32_t arg_live);
+BUSTER_WF_PRESERVE_COLD static WfVal wf_eval_atomic_unaligned_cold(
+    WfEngine* eng, WfAtomicValOp op, int32_t pslot, uint32_t val_ty, WfType base_plain,
+    const uint32_t* args_s, const uint32_t* args_e, uint32_t nargs, uint8_t dst_reg, uint32_t arg_live);
+BUSTER_WF_PRESERVE_COLD static bool wf_atomic_any_ptr_check_cold(WfEngine* eng, uint32_t raw_pty, bool allow_fn);
+BUSTER_WF_PRESERVE_COLD static bool wf_atomic_bitrmw_check_cold(WfEngine* eng, uint32_t raw_pty, uint32_t* out_val_ty);
+BUSTER_WF_PRESERVE_COLD static bool wf_atomic_generic_check_cold(WfEngine* eng, uint32_t raw_pty, uint32_t* out_val_ty, uint32_t* out_size);
+BUSTER_WF_PRESERVE_COLD static void wf_atomic_check_uneval_cold(WfEngine* eng, const WfAtomicBuiltin* ab, uint32_t args_s, uint32_t args_e);
+BUSTER_WF_PRESERVE_COLD static void wf_c11_atomic_check_uneval_cold(WfEngine* eng, const WfC11AtomicBuiltin* cb, uint32_t lparen_pos, uint32_t rparen_pos);
+BUSTER_WF_PRESERVE_COLD static bool wf_atomic_always_lock_free_ptr_cold(WfEngine* eng, int64_t size, uint32_t ptr_s, uint32_t ptr_e, bool check_ptr);
+BUSTER_WF_PRESERVE_COLD static WfVal wf_eval_atomic_bitrmw_16_cold(WfEngine* eng, WfAtomicBuiltinKind ab, int32_t pslot, uint32_t val_ty,
+                                                                   const uint32_t* args_s, const uint32_t* args_e, uint32_t nargs, uint32_t arg_live);
+BUSTER_WF_PRESERVE_COLD static void wf_atomic_call_generic_cold(WfEngine* eng, WfAtomicBuiltinKind ab, uint32_t size, const int32_t* slots, uint8_t dst_reg);
+BUSTER_WF_PRESERVE_COLD static void wf_atomic_call_is_lock_free_cold(WfEngine* eng, int32_t sz_slot, int32_t p_slot, uint8_t dst_reg);
+BUSTER_WF_PRESERVE_COLD static bool wf_eval_named_atomic_cold(
+    WfEngine* eng, const WfAtomicBuiltin* ab, uint32_t lparen, uint32_t rparen, uint8_t dst_reg, uint32_t outer_live, WfVal* out_val);
 BUSTER_WF_PRESERVE_COLD static bool wf_arg_needs_eval_cold(const WfEngine* eng, uint32_t start, uint32_t end);
 BUSTER_WF_PRESERVE_COLD static void wf_eval_atomic_arg_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32_t dst_ty, uint8_t dst_reg, uint32_t outer_live);
+BUSTER_WF_PRESERVE_COLD static WfVal wf_eval_sync_builtin_cold(WfEngine* eng, const WfSyncBuiltin* sb, uint32_t lparen_pos,
+                                                               uint32_t rparen_pos, uint8_t dst_reg, uint32_t outer_live);
+BUSTER_WF_PRESERVE_COLD static WfVal wf_eval_c11_atomic_cold(WfEngine* eng, const WfC11AtomicBuiltin* cb, uint32_t lparen_pos,
+                                                             uint32_t rparen_pos, uint8_t dst_reg, uint32_t outer_live);
 
 #include <buster/compiler/lower_c17.c>
 
@@ -10085,6 +10194,7 @@ static void wf_emit_atomic_store_cold(WfEngine* eng, WfVal lhs, uint32_t lty, ui
 // A cast to void on the cast stack: this bit, which no type word has, with its operand's first token (#6230).
 #define BUSTER_WF_CAST_VOID UINT32_C(0x80000000)
 
+static inline __attribute__((always_inline)) void wf_bind_pop_to(WfEngine* eng, uint32_t mark);
 #include <buster/compiler/lower_atomic.c>
 
 BUSTER_WF_PRESERVE_COLD_OZ
@@ -14596,7 +14706,8 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
     uint32_t end_p = p;
     uint32_t arg_s = p;
     uint8_t pd = 0u;
-    if (p < limit && kinds[p] == WF_TOK_LPAREN)
+    const bool has_lparen = p < limit && kinds[p] == WF_TOK_LPAREN;
+    if (has_lparen)
     {
         pd = pdepths[p];
         arg_s = p + 1u;
@@ -14661,8 +14772,13 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
             {
                 if (kw == WF_TOK_KW_SYNC_SYNCHRONIZE)
                 {
-                    const uint8_t mfence[3] = { 0x0fu, 0xaeu, 0xf0u };
-                    wf_emit_raw_cold(eng, mfence, 3u);
+                    uint32_t as[6] = { 0u };
+                    uint32_t ae[6] = { 0u };
+                    if (!has_lparen || wf_atomic_kw_scan_args_cold(eng, kw, arg_s, end_p, as, ae, NULL))
+                    {
+                        const uint8_t mfence[3] = { 0x0fu, 0xaeu, 0xf0u };
+                        wf_emit_raw_cold(eng, mfence, 3u);
+                    }
                     result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
                 }
                 else
@@ -14671,35 +14787,64 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
 
                     if (kw == WF_TOK_KW_ATOMIC_LOAD_N)
                     {
-                        const uint32_t arg_live = outer_live & ~BUSTER_WF_LIVE_PLACE;
-                        const WfVal pv = wf_lower_expr_slice_ex(eng, arg_s, comma, dst_reg, arg_live);
-                        uint32_t val_ty = 0u;
-                        if (!eng->failed && wf_atomic_builtin_check_cold(eng, kw, wf_ty_strip_bitfield(wf_val_type(pv)), &val_ty))
+                        uint32_t as[6] = { 0u };
+                        uint32_t ae[6] = { 0u };
+                        uint32_t nargs = 0u;
+                        if (has_lparen && wf_atomic_kw_scan_args_cold(eng, kw, arg_s, end_p, as, ae, &nargs))
                         {
-                            wf_emit_load_lval(eng, pv, dst_reg);
-                            if (wf_ty_is_i128(val_ty))
+                            const uint32_t arg_live = outer_live & ~BUSTER_WF_LIVE_PLACE;
+                            const WfVal pv = wf_lower_expr_slice_ex(eng, as[0], ae[0], dst_reg, arg_live);
+                            uint32_t val_ty = 0u;
+                            if (!eng->failed && wf_atomic_builtin_check_cold(eng, kw, wf_ty_strip_bitfield(wf_val_type(pv)), &val_ty))
                             {
-                                eng->fn_next_slot -= 8;
-                                const int32_t pslot = eng->fn_next_slot;
-                                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, dst_reg, WF_REG_RBP, 0u, 0u, pslot));
-                                const uint32_t args_s[2] = { arg_s, comma + 1u };
-                                const uint32_t args_e[2] = { comma, end_p };
-                                result = wf_eval_atomic_builtin_16_cold(eng, kw, pslot, val_ty, args_s, args_e, comma < end_p ? 2u : 1u);
+                                const WfAtomicPtrInfo pinfo = wf_atomic_expr_pointee_info_cold(eng, as[0], ae[0], val_ty);
+                                const uint32_t obj_size = wf_type_byte_size(eng, val_ty);
+                                const uint32_t obj_align = pinfo.align;
+                                const bool mo_ok = wf_atomic_expr_assign_compat_cold(eng, as[1], ae[1], wf_type_int(WF_RANK_INT, false),
+                                                                                     "incompatible memory order type for atomic builtin");
+                                if (wf_atomic_require_ptr_info_cold(eng, pinfo) && mo_ok)
+                                {
+                                    wf_emit_load_lval(eng, pv, dst_reg);
+                                    if (obj_align < obj_size)
+                                    {
+                                        eng->fn_next_slot -= 8;
+                                        const int32_t pslot = eng->fn_next_slot;
+                                        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, dst_reg, WF_REG_RBP, 0u, 0u, pslot));
+                                        result = wf_eval_atomic_unaligned_cold(
+                                            eng, WF_AV_LOAD, pslot, val_ty, wf_atomic_strip_pointee_cold(eng, pinfo.target), as, ae,
+                                            nargs, dst_reg, arg_live);
+                                    }
+                                    else if (wf_ty_is_i128(val_ty))
+                                    {
+                                        eng->fn_next_slot -= 8;
+                                        const int32_t pslot = eng->fn_next_slot;
+                                        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, dst_reg, WF_REG_RBP, 0u, 0u, pslot));
+                                        result = wf_eval_atomic_builtin_16_cold(eng, kw, pslot, val_ty, as, ae, nargs, arg_live);
+                                    }
+                                    else
+                                    {
+                                        if (wf_arg_needs_eval_cold(eng, as[1], ae[1]))
+                                        {
+                                            eng->fn_next_slot -= 8;
+                                            const int32_t pslot = eng->fn_next_slot;
+                                            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, dst_reg, WF_REG_RBP, 0u, 0u, pslot));
+                                            wf_eval_atomic_arg_cold(eng, as[1], ae[1], wf_ty_scalar(2u, false), dst_reg, arg_live);
+                                            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, dst_reg, WF_REG_RBP, 0u, 0u, pslot));
+                                        }
+                                        uint32_t lsz = 2u;
+                                        const uint32_t lop = wf_load_op_for_type(val_ty, &lsz);
+                                        wf_emit_mop_fast(eng, wf_mop_pack(lop, lsz, dst_reg, dst_reg, 0u, 0u, 0));
+                                        result = wf_val_pack(dst_reg, 0u, val_ty, 0);
+                                    }
+                                }
+                                else
+                                {
+                                    result = wf_val_pack(dst_reg, 0u, wf_ty_scalar(2u, false), 0);
+                                }
                             }
                             else
                             {
-                                if (comma < end_p && wf_arg_needs_eval_cold(eng, comma + 1u, end_p))
-                                {
-                                    eng->fn_next_slot -= 8;
-                                    const int32_t pslot = eng->fn_next_slot;
-                                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, dst_reg, WF_REG_RBP, 0u, 0u, pslot));
-                                    wf_eval_atomic_arg_cold(eng, comma + 1u, end_p, wf_ty_scalar(2u, false), dst_reg, arg_live);
-                                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, dst_reg, WF_REG_RBP, 0u, 0u, pslot));
-                                }
-                                uint32_t lsz = 2u;
-                                const uint32_t lop = wf_load_op_for_type(val_ty, &lsz);
-                                wf_emit_mop_fast(eng, wf_mop_pack(lop, lsz, dst_reg, dst_reg, 0u, 0u, 0));
-                                result = wf_val_pack(dst_reg, 0u, val_ty, 0);
+                                result = wf_val_pack(dst_reg, 0u, wf_ty_scalar(2u, false), 0);
                             }
                         }
                         else
@@ -14711,54 +14856,72 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                     {
                         if (kw == WF_TOK_KW_ATOMIC_STORE_N)
                         {
-                            const uint32_t arg_live = outer_live & ~BUSTER_WF_LIVE_PLACE;
-                            const uint32_t comma2 = comma < end_p ? wf_find_comma(kinds, comma + 1u, end_p) : end_p;
-                            const WfVal pv = wf_lower_expr_slice_ex(eng, arg_s, comma, dst_reg, arg_live);
-                            uint32_t val_ty = 0u;
-                            if (!eng->failed && wf_atomic_builtin_check_cold(eng, kw, wf_ty_strip_bitfield(wf_val_type(pv)), &val_ty))
+                            uint32_t as[6] = { 0u };
+                            uint32_t ae[6] = { 0u };
+                            uint32_t nargs = 0u;
+                            if (has_lparen && wf_atomic_kw_scan_args_cold(eng, kw, arg_s, end_p, as, ae, &nargs))
                             {
-                                wf_emit_load_lval(eng, pv, dst_reg);
-                                eng->fn_next_slot -= 8;
-                                const int32_t pslot = eng->fn_next_slot;
-                                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, dst_reg, WF_REG_RBP, 0u, 0u, pslot));
-                                if (wf_ty_is_i128(val_ty))
+                                const uint32_t arg_live = outer_live & ~BUSTER_WF_LIVE_PLACE;
+                                const WfVal pv = wf_lower_expr_slice_ex(eng, as[0], ae[0], dst_reg, arg_live);
+                                uint32_t val_ty = 0u;
+                                if (!eng->failed && wf_atomic_builtin_check_cold(eng, kw, wf_ty_strip_bitfield(wf_val_type(pv)), &val_ty))
                                 {
-                                    const uint32_t args_s[3] = { arg_s, comma + 1u, comma2 + 1u };
-                                    const uint32_t args_e[3] = { comma, comma2, end_p };
-                                    const uint32_t nargs = comma >= end_p ? 1u : (comma2 >= end_p ? 2u : 3u);
-                                    (void)wf_eval_atomic_builtin_16_cold(eng, kw, pslot, val_ty, args_s, args_e, nargs);
-                                }
-                                else
-                                {
-                                    WfVal vv = wf_lower_expr_slice_ex(eng, comma < end_p ? comma + 1u : end_p, comma2, dst_reg, arg_live);
-                                    if (wf_val_type(vv) != val_ty)
+                                    const WfAtomicPtrInfo pinfo = wf_atomic_expr_pointee_info_cold(eng, as[0], ae[0], val_ty);
+                                    const uint32_t obj_size = wf_type_byte_size(eng, val_ty);
+                                    const uint32_t obj_align = pinfo.align;
+                                    const WfType base_plain = wf_atomic_strip_pointee_cold(eng, pinfo.target);
+                                    const bool ptr_ok = wf_atomic_require_ptr_info_cold(eng, pinfo) && !wf_atomic_reject_const_cold(eng, pinfo.is_const);
+                                    const bool val_ok = ptr_ok && wf_atomic_expr_assign_compat_cold(eng, as[1], ae[1], base_plain,
+                                                                                                    "incompatible value type for atomic builtin");
+                                    const bool mo_ok = val_ok && wf_atomic_expr_assign_compat_cold(eng, as[2], ae[2], wf_type_int(WF_RANK_INT, false),
+                                                                                                   "incompatible memory order type for atomic builtin");
+                                    if (mo_ok)
                                     {
-                                        vv = wf_emit_cast_cold(eng, vv, val_ty, dst_reg);
-                                    }
-                                    wf_emit_load_lval(eng, vv, dst_reg);
-                                    // Every store of x86 is a release. Only for seq_cst must no later load pass it: xchg, as clang and gcc
-                                    // write (#6301). An order that isn't known counts as that.
-                                    int64_t order = __ATOMIC_SEQ_CST;
-                                    const bool order_eval = comma2 < end_p && wf_arg_needs_eval_cold(eng, comma2 + 1u, end_p);
-                                    if (order_eval)
-                                    {
+                                        wf_emit_load_lval(eng, pv, dst_reg);
                                         eng->fn_next_slot -= 8;
-                                        const int32_t vslot = eng->fn_next_slot;
-                                        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, dst_reg, WF_REG_RBP, 0u, 0u, vslot));
-                                        wf_eval_atomic_arg_cold(eng, comma2 + 1u, end_p, wf_ty_scalar(2u, false), dst_reg, arg_live);
-                                        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, dst_reg, WF_REG_RBP, 0u, 0u, vslot));
-                                    }
-                                    const bool known = !order_eval && comma2 < end_p && wf_try_const_expr_cold(eng, comma2 + 1u, end_p, &order);
-                                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, pslot));
-                                    uint32_t ssz = 2u;
-                                    const uint32_t sop = wf_store_op_for_type(val_ty, &ssz);
-                                    if (known && (order == __ATOMIC_RELAXED || order == __ATOMIC_RELEASE))
-                                    {
-                                        wf_emit_mop_fast(eng, wf_mop_pack(sop, ssz, dst_reg, WF_REG_R11, 0u, 0u, 0));
-                                    }
-                                    else
-                                    {
-                                        wf_emit_lock_mem_reg_cold(eng, WF_REG_R11, dst_reg, wf_ty_size_log2(val_ty), WF_ATOMIC_XCHG);
+                                        const int32_t pslot = eng->fn_next_slot;
+                                        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, dst_reg, WF_REG_RBP, 0u, 0u, pslot));
+                                        if (obj_align < obj_size)
+                                        {
+                                            (void)wf_eval_atomic_unaligned_cold(eng, WF_AV_STORE, pslot, val_ty, base_plain, as, ae, nargs, dst_reg, arg_live);
+                                        }
+                                        else if (wf_ty_is_i128(val_ty))
+                                        {
+                                            (void)wf_eval_atomic_builtin_16_cold(eng, kw, pslot, val_ty, as, ae, nargs, arg_live);
+                                        }
+                                        else
+                                        {
+                                            WfVal vv = wf_lower_expr_slice_ex(eng, as[1], ae[1], dst_reg, arg_live);
+                                            if (wf_val_type(vv) != val_ty)
+                                            {
+                                                vv = wf_emit_cast_cold(eng, vv, val_ty, dst_reg);
+                                            }
+                                            wf_emit_load_lval(eng, vv, dst_reg);
+                                            // Every store of x86 is a release. Only for seq_cst must no later load pass it: xchg, as clang and gcc
+                                            // write (#6301). An order that isn't known counts as that.
+                                            int64_t order = __ATOMIC_SEQ_CST;
+                                            const bool order_eval = wf_arg_needs_eval_cold(eng, as[2], ae[2]);
+                                            if (order_eval)
+                                            {
+                                                eng->fn_next_slot -= 8;
+                                                const int32_t vslot = eng->fn_next_slot;
+                                                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, dst_reg, WF_REG_RBP, 0u, 0u, vslot));
+                                                wf_eval_atomic_arg_cold(eng, as[2], ae[2], wf_ty_scalar(2u, false), dst_reg, arg_live);
+                                                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, dst_reg, WF_REG_RBP, 0u, 0u, vslot));
+                                            }
+                                            const bool known = !order_eval && wf_try_const_expr_cold(eng, as[2], ae[2], &order);
+                                            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, pslot));
+                                            uint32_t ssz = 2u;
+                                            const uint32_t sop = wf_store_op_for_type(val_ty, &ssz);
+                                            if (known && (order == __ATOMIC_RELAXED || order == __ATOMIC_RELEASE))
+                                            {
+                                                wf_emit_mop_fast(eng, wf_mop_pack(sop, ssz, dst_reg, WF_REG_R11, 0u, 0u, 0));
+                                            }
+                                            else
+                                            {
+                                                wf_emit_lock_mem_reg_cold(eng, WF_REG_R11, dst_reg, wf_ty_size_log2(val_ty), WF_ATOMIC_XCHG);
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -14768,7 +14931,7 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
                         {
                             if (kw >= WF_TOK_KW_ATOMIC_EXCHANGE_N && kw <= WF_TOK_KW_ATOMIC_FETCH_XOR)
                             {
-                                result = wf_eval_atomic_rmw_cold(eng, kw, arg_s, end_p, dst_reg, outer_live);
+                                result = wf_eval_atomic_rmw_cold(eng, kw, arg_s, end_p, has_lparen, dst_reg, outer_live);
                             }
                             else
                             {
@@ -21066,11 +21229,85 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
             {
                 // `__atomic_load_n(p, ...)` and the like have the value of what p points to.
                 const uint32_t close = wf_group_end(kinds, cur_s + 1u, cur_e);
-                fsp = wf_type_frame_push_cold(eng, fstk, fsp, close, cur_e, &pfx);
-                cur_e = wf_find_comma(kinds, cur_s + 2u, close - 1u);
-                cur_s += 2u;
-                fsp = wf_type_frame_push_cold(eng, fstk, fsp, cur_e, cur_e, &object_pfx);
-                continue;
+                if (wf_checks_on(eng) && !eng->failed && close > cur_s + 1u)
+                {
+                    wf_atomic_kw_check_uneval_cold(eng, prim, cur_s + 2u, close - 1u);
+                }
+                if (!eng->failed && close > cur_s + 2u)
+                {
+                    fsp = wf_type_frame_push_cold(eng, fstk, fsp, close, cur_e, &pfx);
+                    cur_e = wf_find_comma(kinds, cur_s + 2u, close - 1u);
+                    cur_s += 2u;
+                    fsp = wf_type_frame_push_cold(eng, fstk, fsp, cur_e, cur_e, &object_pfx);
+                    continue;
+                }
+                post_start = close;
+                x = wf_expr_value(int_type);
+            }
+            else if (prim_call && prim == WF_TOK_IDENT && eng->binds[datas[cur_s]] == 0u && wf_atomic_builtin_of(eng, datas[cur_s]) != NULL)
+            {
+                const WfAtomicBuiltin* const ab = wf_atomic_builtin_of(eng, datas[cur_s]);
+                const uint32_t close = wf_group_end(kinds, cur_s + 1u, cur_e);
+                if (wf_checks_on(eng) && !eng->failed && close > cur_s + 1u)
+                {
+                    wf_atomic_check_uneval_cold(eng, ab, cur_s + 2u, close - 1u);
+                }
+                if (ab->ret == WF_AB_RET_OBJECT)
+                {
+                    fsp = wf_type_frame_push_cold(eng, fstk, fsp, close, cur_e, &pfx);
+                    cur_e = wf_find_comma(kinds, cur_s + 2u, close - 1u);
+                    cur_s += 2u;
+                    fsp = wf_type_frame_push_cold(eng, fstk, fsp, cur_e, cur_e, &object_pfx);
+                    continue;
+                }
+                post_start = close;
+                x = wf_expr_value(ab->ret == WF_AB_RET_BOOL ? wf_type_int(WF_RANK_BOOL, false) : wf_type_make(wf_ty_void(), 0u));
+            }
+            else if (prim_call && prim == WF_TOK_IDENT && eng->binds[datas[cur_s]] == 0u && wf_sync_builtin_of(eng, datas[cur_s]) != NULL)
+            {
+                const WfSyncBuiltin* const sb = wf_sync_builtin_of(eng, datas[cur_s]);
+                const uint32_t close = wf_group_end(kinds, cur_s + 1u, cur_e);
+                const uint32_t nargs = close > cur_s + 1u ? wf_count_args_cold(kinds, cur_s + 2u, close - 1u) : 0u;
+                if (wf_checks_on(eng) && !eng->failed && close > cur_s + 1u)
+                {
+                    wf_sync_check_uneval_cold(eng, sb, cur_s + 2u, close - 1u);
+                }
+                if (sb->ret == WF_AB_RET_OBJECT && nargs > 0u)
+                {
+                    fsp = wf_type_frame_push_cold(eng, fstk, fsp, close, cur_e, &pfx);
+                    cur_e = wf_find_comma(kinds, cur_s + 2u, close - 1u);
+                    cur_s += 2u;
+                    fsp = wf_type_frame_push_cold(eng, fstk, fsp, cur_e, cur_e, &object_pfx);
+                    continue;
+                }
+                post_start = close;
+                x = wf_expr_value(sb->ret == WF_AB_RET_BOOL ? wf_type_int(WF_RANK_BOOL, false) : wf_type_make(wf_ty_void(), 0u));
+            }
+            else if (prim_call && prim == WF_TOK_IDENT && eng->binds[datas[cur_s]] == 0u && wf_c11_atomic_of(eng, datas[cur_s]) != NULL)
+            {
+                const WfC11AtomicBuiltin* const cb = wf_c11_atomic_of(eng, datas[cur_s]);
+                const uint32_t close = wf_group_end(kinds, cur_s + 1u, cur_e);
+                wf_c11_atomic_check_uneval_cold(eng, cb, cur_s + 1u, close - 1u);
+                if (!eng->failed && cb->ret == WF_AB_RET_OBJECT)
+                {
+                    fsp = wf_type_frame_push_cold(eng, fstk, fsp, close, cur_e, &pfx);
+                    cur_e = wf_find_comma(kinds, cur_s + 2u, close - 1u);
+                    cur_s += 2u;
+                    fsp = wf_type_frame_push_cold(eng, fstk, fsp, cur_e, cur_e, &object_pfx);
+                    continue;
+                }
+                post_start = close;
+                x = wf_expr_value(cb->ret == WF_AB_RET_BOOL ? wf_type_int(WF_RANK_BOOL, false) : wf_type_make(wf_ty_void(), 0u));
+            }
+            else if (prim_call && (prim == WF_TOK_KW_ATOMIC_STORE_N || prim == WF_TOK_KW_ATOMIC_CMPXCHG_N || prim == WF_TOK_KW_SYNC_SYNCHRONIZE))
+            {
+                const uint32_t close = wf_group_end(kinds, cur_s + 1u, cur_e);
+                if (wf_checks_on(eng) && !eng->failed && close > cur_s + 1u)
+                {
+                    wf_atomic_kw_check_uneval_cold(eng, prim, cur_s + 2u, close - 1u);
+                }
+                post_start = close;
+                x = wf_expr_value(prim == WF_TOK_KW_ATOMIC_CMPXCHG_N ? wf_type_int(WF_RANK_BOOL, false) : wf_type_make(wf_ty_void(), 0u));
             }
             else if (prim_call && prim >= WF_TOK_KW_BUILTIN_VA_START && prim <= WF_TOK_KW_LAST)
             {

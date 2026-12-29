@@ -5218,3 +5218,271 @@ static inline const WfLibraryBuiltin* wf_library_builtin_of(const WfEngine* eng,
     const uint32_t len = id != 0u && id <= eng->ident_count ? (uint32_t)eng->ident_str_len[id] : 0u;
     return len != 0u ? wf_library_builtin_find_cold((const char*)wf_ident_ptr(eng, id), len) : NULL;
 }
+
+// GNU __atomic_* builtins without dedicated keyword tokens (#5565). One aligned table drives __has_builtin,
+// type inference, constant folding, -O0 lowering, and B1.
+typedef enum WfAtomicBuiltinKind : uint8_t
+{
+    WF_AB_AND_FETCH,
+    WF_AB_OR_FETCH,
+    WF_AB_XOR_FETCH,
+    WF_AB_NAND_FETCH,
+    WF_AB_FETCH_NAND,
+    WF_AB_LOAD,
+    WF_AB_STORE,
+    WF_AB_EXCHANGE,
+    WF_AB_COMPARE_EXCHANGE,
+    WF_AB_THREAD_FENCE,
+    WF_AB_SIGNAL_FENCE,
+    WF_AB_TEST_AND_SET,
+    WF_AB_CLEAR,
+    WF_AB_ALWAYS_LOCK_FREE,
+    WF_AB_IS_LOCK_FREE,
+    WF_AB_COUNT,
+} WfAtomicBuiltinKind;
+
+typedef enum WfAtomicRet : uint8_t
+{
+    WF_AB_RET_VOID,
+    WF_AB_RET_BOOL,
+    WF_AB_RET_OBJECT,
+} WfAtomicRet;
+
+typedef struct WfAtomicBuiltin WfAtomicBuiltin;
+struct WfAtomicBuiltin
+{
+    char name[24]; // suffix after "__atomic_", zero-padded
+    uint8_t kind;  // WfAtomicBuiltinKind
+    uint8_t ret;   // WfAtomicRet
+    uint8_t least;
+    uint8_t most;
+    uint8_t pad[4];
+};
+_Static_assert(sizeof(WfAtomicBuiltin) == 32u, "a row is a vector that wf_atomic_builtin_find_cold compares");
+
+static const WfAtomicBuiltin wf_atomic_builtins[WF_AB_COUNT] __attribute__((aligned(64))) = {
+    [WF_AB_AND_FETCH] = { "and_fetch", WF_AB_AND_FETCH, WF_AB_RET_OBJECT, 3u, 3u, { 0u } },
+    [WF_AB_OR_FETCH] = { "or_fetch", WF_AB_OR_FETCH, WF_AB_RET_OBJECT, 3u, 3u, { 0u } },
+    [WF_AB_XOR_FETCH] = { "xor_fetch", WF_AB_XOR_FETCH, WF_AB_RET_OBJECT, 3u, 3u, { 0u } },
+    [WF_AB_NAND_FETCH] = { "nand_fetch", WF_AB_NAND_FETCH, WF_AB_RET_OBJECT, 3u, 3u, { 0u } },
+    [WF_AB_FETCH_NAND] = { "fetch_nand", WF_AB_FETCH_NAND, WF_AB_RET_OBJECT, 3u, 3u, { 0u } },
+    [WF_AB_LOAD] = { "load", WF_AB_LOAD, WF_AB_RET_VOID, 3u, 3u, { 0u } },
+    [WF_AB_STORE] = { "store", WF_AB_STORE, WF_AB_RET_VOID, 3u, 3u, { 0u } },
+    [WF_AB_EXCHANGE] = { "exchange", WF_AB_EXCHANGE, WF_AB_RET_VOID, 4u, 4u, { 0u } },
+    [WF_AB_COMPARE_EXCHANGE] = { "compare_exchange", WF_AB_COMPARE_EXCHANGE, WF_AB_RET_BOOL, 6u, 6u, { 0u } },
+    [WF_AB_THREAD_FENCE] = { "thread_fence", WF_AB_THREAD_FENCE, WF_AB_RET_VOID, 1u, 1u, { 0u } },
+    [WF_AB_SIGNAL_FENCE] = { "signal_fence", WF_AB_SIGNAL_FENCE, WF_AB_RET_VOID, 1u, 1u, { 0u } },
+    [WF_AB_TEST_AND_SET] = { "test_and_set", WF_AB_TEST_AND_SET, WF_AB_RET_BOOL, 2u, 2u, { 0u } },
+    [WF_AB_CLEAR] = { "clear", WF_AB_CLEAR, WF_AB_RET_VOID, 2u, 2u, { 0u } },
+    [WF_AB_ALWAYS_LOCK_FREE] = { "always_lock_free", WF_AB_ALWAYS_LOCK_FREE, WF_AB_RET_BOOL, 2u, 2u, { 0u } },
+    [WF_AB_IS_LOCK_FREE] = { "is_lock_free", WF_AB_IS_LOCK_FREE, WF_AB_RET_BOOL, 2u, 2u, { 0u } },
+};
+
+// The row of the named __atomic_* builtin that the LEN bytes at NAME spell, or NULL.
+BUSTER_WF_PRESERVE_COLD
+static const WfAtomicBuiltin* wf_atomic_builtin_find_cold(const char* name, uint32_t len)
+{
+    const WfAtomicBuiltin* result = NULL;
+    if (len > 9u && len < 9u + sizeof(result->name) && memcmp(name, "__atomic_", 9u) == 0)
+    {
+        const __m256i want = _mm256_maskz_loadu_epi8((__mmask32)_bzhi_u32(~0u, len - 9u), name + 9u);
+        for (uint32_t i = 0u; i < WF_AB_COUNT && result == NULL; i += 1u)
+        {
+            const __m256i row = _mm256_load_si256((const __m256i*)(const void*)&wf_atomic_builtins[i]);
+            result = _mm256_mask_cmpneq_epi8_mask(0xffffffu, row, want) == 0u ? &wf_atomic_builtins[i] : NULL;
+        }
+    }
+    return result;
+}
+
+static inline const WfAtomicBuiltin* wf_atomic_builtin_of(const WfEngine* eng, uint32_t id)
+{
+    const uint32_t len = id != 0u && id <= eng->ident_count ? (uint32_t)eng->ident_str_len[id] : 0u;
+    return len != 0u ? wf_atomic_builtin_find_cold((const char*)wf_ident_ptr(eng, id), len) : NULL;
+}
+
+// Whether NAME[0..len) is any supported __atomic_* builtin (named or keyword), for __has_builtin.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_atomic_has_builtin_cold(const char* name, uint32_t len)
+{
+    static const char kw_names[11][32] __attribute__((aligned(64))) = {
+        "load_n", "store_n", "exchange_n", "compare_exchange_n",
+        "add_fetch", "sub_fetch", "fetch_add", "fetch_sub", "fetch_or", "fetch_and", "fetch_xor",
+    };
+    bool found = wf_atomic_builtin_find_cold(name, len) != NULL;
+    if (!found && len > 9u && len < 9u + 24u && memcmp(name, "__atomic_", 9u) == 0)
+    {
+        const __m256i want = _mm256_maskz_loadu_epi8((__mmask32)_bzhi_u32(~0u, len - 9u), name + 9u);
+        for (uint32_t i = 0u; i < 11u && !found; i += 1u)
+        {
+            const __m256i row = _mm256_load_si256((const __m256i*)(const void*)kw_names[i]);
+            found = _mm256_mask_cmpneq_epi8_mask(0xffffffu, row, want) == 0u;
+        }
+    }
+    return found;
+}
+
+typedef enum WfSyncBuiltinKind
+{
+    WF_SYNC_FETCH_AND_ADD,
+    WF_SYNC_FETCH_AND_SUB,
+    WF_SYNC_FETCH_AND_OR,
+    WF_SYNC_FETCH_AND_AND,
+    WF_SYNC_FETCH_AND_XOR,
+    WF_SYNC_FETCH_AND_NAND,
+    WF_SYNC_ADD_AND_FETCH,
+    WF_SYNC_SUB_AND_FETCH,
+    WF_SYNC_OR_AND_FETCH,
+    WF_SYNC_AND_AND_FETCH,
+    WF_SYNC_XOR_AND_FETCH,
+    WF_SYNC_NAND_AND_FETCH,
+    WF_SYNC_BOOL_CAS,
+    WF_SYNC_VAL_CAS,
+    WF_SYNC_LOCK_TEST_AND_SET,
+    WF_SYNC_LOCK_RELEASE,
+} WfSyncBuiltinKind;
+
+typedef struct WfSyncBuiltin WfSyncBuiltin;
+struct __attribute__((aligned(32))) WfSyncBuiltin
+{
+    char name[24];
+    uint8_t kind;
+    uint8_t ret;   // WfAtomicRet
+    uint8_t least;
+    uint8_t pad[5];
+};
+_Static_assert(sizeof(WfSyncBuiltin) == 32u, "a row is one 256-bit vector for wf_sync_builtin_find_cold");
+
+// The legacy __sync_* builtins other than the keyword __sync_synchronize (#5565), keyed by the suffix behind "__sync_".
+static const WfSyncBuiltin wf_sync_builtins[] = {
+    { "fetch_and_add", WF_SYNC_FETCH_AND_ADD, WF_AB_RET_OBJECT, 2u, { 0u } },
+    { "fetch_and_sub", WF_SYNC_FETCH_AND_SUB, WF_AB_RET_OBJECT, 2u, { 0u } },
+    { "fetch_and_or", WF_SYNC_FETCH_AND_OR, WF_AB_RET_OBJECT, 2u, { 0u } },
+    { "fetch_and_and", WF_SYNC_FETCH_AND_AND, WF_AB_RET_OBJECT, 2u, { 0u } },
+    { "fetch_and_xor", WF_SYNC_FETCH_AND_XOR, WF_AB_RET_OBJECT, 2u, { 0u } },
+    { "fetch_and_nand", WF_SYNC_FETCH_AND_NAND, WF_AB_RET_OBJECT, 2u, { 0u } },
+    { "add_and_fetch", WF_SYNC_ADD_AND_FETCH, WF_AB_RET_OBJECT, 2u, { 0u } },
+    { "sub_and_fetch", WF_SYNC_SUB_AND_FETCH, WF_AB_RET_OBJECT, 2u, { 0u } },
+    { "or_and_fetch", WF_SYNC_OR_AND_FETCH, WF_AB_RET_OBJECT, 2u, { 0u } },
+    { "and_and_fetch", WF_SYNC_AND_AND_FETCH, WF_AB_RET_OBJECT, 2u, { 0u } },
+    { "xor_and_fetch", WF_SYNC_XOR_AND_FETCH, WF_AB_RET_OBJECT, 2u, { 0u } },
+    { "nand_and_fetch", WF_SYNC_NAND_AND_FETCH, WF_AB_RET_OBJECT, 2u, { 0u } },
+    { "bool_compare_and_swap", WF_SYNC_BOOL_CAS, WF_AB_RET_BOOL, 3u, { 0u } },
+    { "val_compare_and_swap", WF_SYNC_VAL_CAS, WF_AB_RET_OBJECT, 3u, { 0u } },
+    { "lock_test_and_set", WF_SYNC_LOCK_TEST_AND_SET, WF_AB_RET_OBJECT, 2u, { 0u } },
+    { "lock_release", WF_SYNC_LOCK_RELEASE, WF_AB_RET_VOID, 1u, { 0u } },
+};
+
+// The row of the __sync_* builtin that the LEN bytes at NAME name, or NULL.
+BUSTER_WF_PRESERVE_COLD
+static const WfSyncBuiltin* wf_sync_builtin_find_cold(const char* name, uint32_t len)
+{
+    const WfSyncBuiltin* result = NULL;
+    if (len > 7u && len < 7u + sizeof(result->name) && memcmp(name, "__sync_", 7u) == 0)
+    {
+        const uint32_t slen = len - 7u;
+        const __m256i want = _mm256_maskz_loadu_epi8((__mmask32)_bzhi_u32(~0u, slen), name + 7u);
+        const __mmask32 key_mask = (__mmask32)0x00FFFFFFu;
+        for (uint32_t i = 0u; i < sizeof(wf_sync_builtins) / sizeof(wf_sync_builtins[0]) && result == NULL; i += 1u)
+        {
+            const __m256i row = _mm256_load_si256((const __m256i*)(const void*)wf_sync_builtins[i].name);
+            result = _mm256_mask_cmpneq_epi8_mask(key_mask, row, want) == 0u ? &wf_sync_builtins[i] : NULL;
+        }
+    }
+    return result;
+}
+
+// The same for identifier ID.
+static inline const WfSyncBuiltin* wf_sync_builtin_of(const WfEngine* eng, uint32_t id)
+{
+    const uint32_t len = id != 0u && id <= eng->ident_count ? (uint32_t)eng->ident_str_len[id] : 0u;
+    return len != 0u ? wf_sync_builtin_find_cold((const char*)wf_ident_ptr(eng, id), len) : NULL;
+}
+
+// Whether NAME[0..len) is any supported __sync_* builtin (for __has_builtin).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_sync_has_builtin_cold(const char* name, uint32_t len)
+{
+    return (len == 18u && memcmp(name, "__sync_synchronize", 18u) == 0) || wf_sync_builtin_find_cold(name, len) != NULL;
+}
+
+typedef enum WfC11AtomicKind
+{
+    WF_C11_INIT,
+    WF_C11_LOAD,
+    WF_C11_STORE,
+    WF_C11_EXCHANGE,
+    WF_C11_CMPXCHG_STRONG,
+    WF_C11_CMPXCHG_WEAK,
+    WF_C11_FETCH_ADD,
+    WF_C11_FETCH_SUB,
+    WF_C11_FETCH_OR,
+    WF_C11_FETCH_XOR,
+    WF_C11_FETCH_AND,
+    WF_C11_FETCH_NAND,
+    WF_C11_THREAD_FENCE,
+    WF_C11_SIGNAL_FENCE,
+    WF_C11_IS_LOCK_FREE,
+} WfC11AtomicKind;
+
+typedef struct WfC11AtomicBuiltin WfC11AtomicBuiltin;
+struct __attribute__((aligned(32))) WfC11AtomicBuiltin
+{
+    char name[24];
+    uint8_t kind;
+    uint8_t ret;
+    uint8_t nargs;
+    uint8_t pad[5];
+};
+_Static_assert(sizeof(WfC11AtomicBuiltin) == 32u, "a row is one 256-bit vector for wf_c11_atomic_find_cold");
+
+// The 15 C11 __c11_atomic_* builtins backing <stdatomic.h> (#5565), keyed by the suffix behind "__c11_atomic_".
+static const WfC11AtomicBuiltin wf_c11_atomic_builtins[] = {
+    { "init", WF_C11_INIT, WF_AB_RET_VOID, 2u, { 0u } },
+    { "load", WF_C11_LOAD, WF_AB_RET_OBJECT, 2u, { 0u } },
+    { "store", WF_C11_STORE, WF_AB_RET_VOID, 3u, { 0u } },
+    { "exchange", WF_C11_EXCHANGE, WF_AB_RET_OBJECT, 3u, { 0u } },
+    { "compare_exchange_strong", WF_C11_CMPXCHG_STRONG, WF_AB_RET_BOOL, 5u, { 0u } },
+    { "compare_exchange_weak", WF_C11_CMPXCHG_WEAK, WF_AB_RET_BOOL, 5u, { 0u } },
+    { "fetch_add", WF_C11_FETCH_ADD, WF_AB_RET_OBJECT, 3u, { 0u } },
+    { "fetch_sub", WF_C11_FETCH_SUB, WF_AB_RET_OBJECT, 3u, { 0u } },
+    { "fetch_or", WF_C11_FETCH_OR, WF_AB_RET_OBJECT, 3u, { 0u } },
+    { "fetch_xor", WF_C11_FETCH_XOR, WF_AB_RET_OBJECT, 3u, { 0u } },
+    { "fetch_and", WF_C11_FETCH_AND, WF_AB_RET_OBJECT, 3u, { 0u } },
+    { "fetch_nand", WF_C11_FETCH_NAND, WF_AB_RET_OBJECT, 3u, { 0u } },
+    { "thread_fence", WF_C11_THREAD_FENCE, WF_AB_RET_VOID, 1u, { 0u } },
+    { "signal_fence", WF_C11_SIGNAL_FENCE, WF_AB_RET_VOID, 1u, { 0u } },
+    { "is_lock_free", WF_C11_IS_LOCK_FREE, WF_AB_RET_BOOL, 1u, { 0u } },
+};
+
+// The row of the __c11_atomic_* builtin that the LEN bytes at NAME name, or NULL.
+BUSTER_WF_PRESERVE_COLD
+static const WfC11AtomicBuiltin* wf_c11_atomic_find_cold(const char* name, uint32_t len)
+{
+    const WfC11AtomicBuiltin* result = NULL;
+    if (len > 13u && len < 13u + sizeof(result->name) && memcmp(name, "__c11_atomic_", 13u) == 0)
+    {
+        const uint32_t slen = len - 13u;
+        const __m256i want = _mm256_maskz_loadu_epi8((__mmask32)_bzhi_u32(~0u, slen), name + 13u);
+        const __mmask32 key_mask = (__mmask32)0x00FFFFFFu;
+        for (uint32_t i = 0u; i < sizeof(wf_c11_atomic_builtins) / sizeof(wf_c11_atomic_builtins[0]) && result == NULL; i += 1u)
+        {
+            const __m256i row = _mm256_load_si256((const __m256i*)(const void*)wf_c11_atomic_builtins[i].name);
+            result = _mm256_mask_cmpneq_epi8_mask(key_mask, row, want) == 0u ? &wf_c11_atomic_builtins[i] : NULL;
+        }
+    }
+    return result;
+}
+
+// The same for identifier ID.
+static inline const WfC11AtomicBuiltin* wf_c11_atomic_of(const WfEngine* eng, uint32_t id)
+{
+    const uint32_t len = id != 0u && id <= eng->ident_count ? (uint32_t)eng->ident_str_len[id] : 0u;
+    return len != 0u ? wf_c11_atomic_find_cold((const char*)wf_ident_ptr(eng, id), len) : NULL;
+}
+
+// Sizes always lock-free on baseline x86-64 (constant-folded by __c11_atomic_is_lock_free as clang does).
+static inline bool wf_c11_is_lock_free_size(uint64_t sz)
+{
+    return sz == 0u || sz == 1u || sz == 2u || sz == 4u || sz == 8u;
+}
