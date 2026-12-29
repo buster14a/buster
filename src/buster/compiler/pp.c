@@ -6302,7 +6302,20 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
         const uint8_t k = t->kind;
         if (k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT || k == WF_TOK_PP_NUMBER || (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST))
         {
-            const uint32_t id = t->data;
+            uint32_t id = t->data;
+#if !BUSTER_WF_CXX
+            if (id == 0u && k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST)
+            {
+                for (uint32_t j = 1u; j <= BUSTER_WF_KW_COUNT; j += 1u)
+                {
+                    if (wf_kw_tok_kind[j] == k)
+                    {
+                        id = j;
+                        break;
+                    }
+                }
+            }
+#endif
             if (id != 0u && id < BUSTER_WF_MAX_IDENTS)
             {
                 const uint32_t sl = (uint32_t)eng->ident_str_len[id];
@@ -16034,14 +16047,15 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_stacks(WfEngi
             }
             if (osp < cap)
             {
-                ops[osp++] = (uint16_t)((2u << 8) | WF_TOK_QUESTION);
+                // Push `?` at precedence 0, like `(`, so `,` (prec 1) in its middle arm cannot pop it (#6636).
+                ops[osp++] = (uint16_t)WF_TOK_QUESTION;
             }
             want_val = true;
             continue;
         }
         if (k == WF_TOK_COLON)
         {
-            while (osp > 0u && ((ops[osp - 1u] >> 8) > 2u || (ops[osp - 1u] & 0xffu) == WF_TOK_COLON))
+            while (osp > 0u && (ops[osp - 1u] & 0xffu) != WF_TOK_QUESTION && ops[osp - 1u] != 0u)
             {
                 wf_pp_eval_apply_cold(vs, &vsp, (uint8_t)(ops[--osp] & 0xffu));
             }

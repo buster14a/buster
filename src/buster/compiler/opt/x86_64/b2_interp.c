@@ -3358,9 +3358,9 @@ static void wf_b2i_step(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
 // 11. Runs
 // ---------------------------------------------------------------------------
 
-// The frame layout B2 documents (compiler/opt/b2_verify.c): each live static alloca in row order, at least 8 bytes and
-// 8-byte aligned, below the ones before it, then the copies of aggregates, and the spill slots below them all. And where
-// each function's parameters are, from the classes that its PARAM rows have.
+// The frame layout B2 publishes (compiler/opt/b2_verify.c): each live static alloca at its given depth below rbp,
+// logical allocations kept in row order to match the IR interpreter, then the copies of aggregates and spill slots
+// below them all. And where each function's parameters are, from the classes that its PARAM rows have.
 static void wf_b2i_layout(WfB2iMachine* m)
 {
     const WfOptModule* const mod = m->st.mod;
@@ -3369,24 +3369,25 @@ static void wf_b2i_layout(WfB2iMachine* m)
     {
         const WfOptFunc* const fn = &mod->funcs[fi];
         WfB2iFunc* const f = &m->funcs[fi];
-        uint64_t frame = 0u;
+        uint32_t max_off = 0u;
         f->alloca_first = used;
         for (uint32_t i = 0u; i < fn->inst_count && m->outs[fi].pmops != NULL; i += 1u)
         {
             if (fn->insts[i].op == WF_IR_OP_ALLOCA && fn->insts[i].op0 == BUSTER_WF_IR_VAL_NONE)
             {
                 const uint32_t size = wf_ir_aux_lo(fn->aux[i].imm_u64);
-                const uint32_t align = wf_ir_aux_hi(fn->aux[i].imm_u64);
-                const uint64_t a = align < 8u ? 8u : align;
                 const bool live = ((m->outs[fi].live_bits[i >> 6] >> (i & 63u)) & 1u) != 0u;
-                frame = live ? (frame + (size == 0u ? 8u : size) + a - 1u) & ~(a - 1u) : frame;
+                const uint32_t off = live && m->outs[fi].alloca_off != NULL ? m->outs[fi].alloca_off[i] : 0u;
+                max_off = off > max_off ? off : max_off;
                 f->stray_alloca = f->stray_alloca || i >= fn->blocks[0].inst_off + fn->blocks[0].inst_count;
-                m->allocas[used] = (WfB2iAlloca){ .row = i, .off = live ? (uint32_t)frame : 0u, .size = size };
+                m->allocas[used].row = i;
+                m->allocas[used].off = off;
+                m->allocas[used].size = size;
                 used += 1u;
             }
         }
         f->alloca_count = used - f->alloca_first;
-        f->spill_top = (uint32_t)frame;
+        f->spill_top = max_off;
         WfB2iAbi at = { .gprs = (fn->flags & BUSTER_WF_IR_FN_RETURNS_IN_MEMORY) != 0u ? 1u : 0u };
         for (uint32_t k = 0u; k < fn->param_count; k += 1u)
         {
