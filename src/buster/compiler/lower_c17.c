@@ -7694,31 +7694,115 @@ static void wf_overflow_check_object_at_cold(WfEngine* eng, uint32_t s, uint32_t
     }
 }
 
-// __builtin_add_overflow and its like, with the arguments [as, ae): the exact result, which 128 bits hold, is stored as the third one's
-// type, and rax is whether that changed it. A product of two unsigned 64-bit numbers can look negative there, but never as if it
-// were extended from 64 bits.
+// Whether TY is not a valid arithmetic operand for a fixed-signature typed overflow builtin (#6898), after its error.
 BUSTER_WF_PRESERVE_COLD
-static void wf_emit_overflow_cold(WfEngine* eng, uint8_t op, const uint32_t* as, const uint32_t* ae, uint32_t outer_live)
+static bool wf_overflow_typed_operand_invalid_cold(WfEngine* eng, uint32_t ty)
+{
+    const uint32_t plain = wf_ty_unatomic(eng, wf_ty_strip_bitfield(ty));
+    const bool is_cx = (plain & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT && wf_ty_is_complex(eng, plain);
+    const bool invalid = (plain & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) != 0u || wf_ty_is_fn_type(plain) ||
+                         ((plain & BUSTER_WF_TY_STRUCT) != 0u && !is_cx);
+    if (invalid && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "a typed overflow builtin's operands must have arithmetic type");
+    }
+    return invalid;
+}
+
+// Refuses a fixed-signature typed overflow builtin's third argument ARG (tokens [s, e)) unless it converts to EXPECTED *
+// without discarding pointee qualifiers or mixing incompatible pointee types (#6898).
+BUSTER_WF_PRESERVE_COLD
+static void wf_overflow_check_typed_ptr_cold(WfEngine* eng, WfExprInfo arg, uint32_t s, uint32_t e, WfType expected)
+{
+    const WfType pointer = arg.type;
+    const bool points = (pointer.word & BUSTER_WF_TY_PTR_MASK) != 0u;
+    const bool is_null = !points && ((arg.flags & BUSTER_WF_EXPR_NULL_POINTER) != 0u || (wf_type_is_int(pointer) && s < e && wf_const_is_null_cold(eng, s, e)));
+    if (points)
+    {
+        const WfType object = wf_type_target(eng, pointer);
+        const bool ok_type = wf_type_compatible(eng, object, expected) || wf_type_compatible(eng, object, wf_type_make(wf_ty_void(), 0u));
+        if (!ok_type && wf_checks_on(eng))
+        {
+            const bool bad_qual = wf_ty_is_atomic(object.word) || wf_type_kind(eng, wf_type_plain(eng, object)) == WF_ROW_ATOMIC ||
+                                  (wf_type_own_quals(eng, object.code) & (BUSTER_WF_TYPE_CONST | BUSTER_WF_TYPE_VOLATILE)) != 0u;
+            wf_fail_cold(eng, bad_qual ? "a typed overflow builtin's third argument discards qualifiers or points to an _Atomic object"
+                                       : "a typed overflow builtin's third argument has an incompatible pointer type");
+        }
+    }
+    else if (!is_null && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "a typed overflow builtin's third argument must be a pointer to the result type");
+    }
+}
+
+// The same for the third argument [s, e) whose value code was already emitted: the typer reads it again without emitting code.
+BUSTER_WF_PRESERVE_COLD
+static void wf_overflow_check_typed_ptr_at_cold(WfEngine* eng, uint32_t s, uint32_t e, WfType expected)
+{
+    if (!eng->failed)
+    {
+        const WfExprInfo raw = wf_infer_expr_type_cold(eng, s, e, NULL);
+        const WfExprInfo arg = {
+            .type = wf_type_value(eng, raw.type),
+            .flags = raw.flags & BUSTER_WF_EXPR_NULL_POINTER,
+        };
+        wf_overflow_check_typed_ptr_cold(eng, arg, s, e, expected);
+    }
+}
+
+// __builtin_add_overflow and its like, and the 18 fixed-signature typed overflow builtins (formal.word != 0): the exact
+// result, which 128 bits hold, is stored as the target type, and rax is whether that changed it. A product of two
+// unsigned 64-bit numbers can look negative there, but never as if it were extended from 64 bits.
+BUSTER_WF_PRESERVE_COLD
+static void wf_emit_overflow_cold(WfEngine* eng, uint8_t op, WfType formal, const uint32_t* as, const uint32_t* ae, uint32_t outer_live)
 {
     const uint32_t wide = wf_ty_i128(false);
+    const bool typed = formal.word != 0u;
     WfVal operands[2];
     uint32_t tys[2];
     for (uint32_t k = 0u; k < 2u; k += 1u)
     {
         const WfVal v = wf_lower_expr_slice_ex(eng, as[k], ae[k], WF_REG_RAX, outer_live);
-        tys[k] = wf_ty_strip_bitfield(wf_val_type(v));
+        const uint32_t raw_ty = wf_ty_strip_bitfield(wf_val_type(v));
         operands[k] = v;
-        if (!eng->failed && !wf_ty_is_i128(tys[k]) && (tys[k] & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID)) == 0u)
+        if (typed)
         {
-            operands[k] = wf_emit_i128_cast_cold(eng, v, wide, WF_REG_RAX);
+            tys[k] = formal.word;
+            if (!eng->failed && !wf_overflow_typed_operand_invalid_cold(eng, raw_ty))
+            {
+                const WfVal conv = wf_emit_cast_cold(eng, v, formal.word, WF_REG_RAX);
+                operands[k] = wf_emit_i128_cast_cold(eng, conv, wide, WF_REG_RAX);
+            }
+        }
+        else
+        {
+            tys[k] = raw_ty;
+            if (!eng->failed && !wf_ty_is_i128(tys[k]) && (tys[k] & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID)) == 0u)
+            {
+                operands[k] = wf_emit_i128_cast_cold(eng, v, wide, WF_REG_RAX);
+            }
         }
     }
-    const WfVal pointer = wf_lower_expr_slice_ex(eng, as[2], ae[2], WF_REG_RAX, outer_live);
+    WfVal pointer = wf_lower_expr_slice_ex(eng, as[2], ae[2], WF_REG_RAX, outer_live);
     const uint32_t pty = wf_val_type(pointer);
-    const uint32_t to = (pty & BUSTER_WF_TY_PTR_MASK) != 0u ? wf_ty_strip_bitfield(wf_ty_deref_ext(eng, pty)) : 0u;
-    if (!eng->failed && !wf_overflow_invalid_cold(eng, tys[0], tys[1], pty, to))
+    const uint32_t to = typed ? formal.word : ((pty & BUSTER_WF_TY_PTR_MASK) != 0u ? wf_ty_strip_bitfield(wf_ty_deref_ext(eng, pty)) : 0u);
+    bool valid = false;
+    if (typed)
+    {
+        wf_overflow_check_typed_ptr_at_cold(eng, as[2], ae[2], formal);
+        valid = !eng->failed;
+        if (valid && (pty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == 0u)
+        {
+            pointer = wf_emit_cast_cold(eng, pointer, wf_ty_pointer_to(eng, to), WF_REG_RAX);
+        }
+    }
+    else if (!eng->failed && !wf_overflow_invalid_cold(eng, tys[0], tys[1], pty, to))
     {
         wf_overflow_check_object_at_cold(eng, as[2], ae[2]);
+        valid = !eng->failed;
+    }
+    if (valid)
+    {
         wf_emit_load_lval(eng, pointer, WF_REG_RAX);
         eng->fn_next_slot -= 8;
         const int32_t pslot = eng->fn_next_slot;
@@ -7878,8 +7962,27 @@ static bool wf_eval_named_builtin_cold(
         case WF_BUILTIN_ADD_OVERFLOW:
         case WF_BUILTIN_SUB_OVERFLOW:
         case WF_BUILTIN_MUL_OVERFLOW:
+        case WF_BUILTIN_SADD_OVERFLOW:
+        case WF_BUILTIN_SADDL_OVERFLOW:
+        case WF_BUILTIN_SADDLL_OVERFLOW:
+        case WF_BUILTIN_UADD_OVERFLOW:
+        case WF_BUILTIN_UADDL_OVERFLOW:
+        case WF_BUILTIN_UADDLL_OVERFLOW:
+        case WF_BUILTIN_SSUB_OVERFLOW:
+        case WF_BUILTIN_SSUBL_OVERFLOW:
+        case WF_BUILTIN_SSUBLL_OVERFLOW:
+        case WF_BUILTIN_USUB_OVERFLOW:
+        case WF_BUILTIN_USUBL_OVERFLOW:
+        case WF_BUILTIN_USUBLL_OVERFLOW:
+        case WF_BUILTIN_SMUL_OVERFLOW:
+        case WF_BUILTIN_SMULL_OVERFLOW:
+        case WF_BUILTIN_SMULLL_OVERFLOW:
+        case WF_BUILTIN_UMUL_OVERFLOW:
+        case WF_BUILTIN_UMULL_OVERFLOW:
+        case WF_BUILTIN_UMULLL_OVERFLOW:
         {
-            wf_emit_overflow_cold(eng, which == WF_BUILTIN_ADD_OVERFLOW ? WF_TOK_PLUS : which == WF_BUILTIN_SUB_OVERFLOW ? WF_TOK_MINUS : WF_TOK_STAR, as, ae, outer_live);
+            const WfType formal = wf_builtin_is_typed_overflow(which) ? wf_builtin_type_cold(eng, params[0]) : (WfType){ 0 };
+            wf_emit_overflow_cold(eng, wf_overflow_builtin_op(which), formal, as, ae, outer_live);
             in_rax = true;
         }
         break;

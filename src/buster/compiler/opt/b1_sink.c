@@ -477,6 +477,15 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
     {
         wf_overflow_check_object_at_cold(eng, last, p);
     }
+    else if (wf_builtin_is_typed_overflow(which) && n == 3u && wf_b1_ok(fc))
+    {
+        for (uint32_t k = 0u; k < 2u && !eng->failed; k += 1u)
+        {
+            const uint32_t aty = wf_b1_v_kind(args[k]) == WF_B1_V_FN_SYM ? wf_b1_fn_ptr_type(fc, args[k]) : args[k].wf_ty;
+            (void)wf_overflow_typed_operand_invalid_cold(eng, aty);
+        }
+        wf_overflow_check_typed_ptr_at_cold(eng, last, p, wf_builtin_type_cold(eng, params[0]));
+    }
     const uint32_t behind = wf_b1d_skip_balanced(kinds, *p_io, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
     fc->unread = fc->unread || (n == 0u ? p + 2u : p + 1u) != behind;
     *p_io = behind;
@@ -485,7 +494,7 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
     // The words among the arguments, as their parameters' types. wf_b1_vec_builtin converts one that goes with vectors.
     uint32_t words[4] = { BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
     const bool vectors = wf_builtin_type_is_vector(params[0]) || wf_builtin_type_is_vector(params[1]);
-    for (uint32_t k = 0u; k < n_stored && wf_b1_ok(fc); k += 1u)
+    for (uint32_t k = 0u; k < n_stored && wf_b1_ok(fc) && !eng->failed; k += 1u)
     {
         const uint32_t arg_ty = wf_ty_strip_bitfield(args[k].wf_ty);
         if (wf_builtin_type_is_vector(params[k]))
@@ -525,6 +534,33 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             case WF_BUILTIN_ADD_OVERFLOW: *out = wf_b1_emit_overflow(fc, WF_TOK_PLUS, args[0], args[1], args[2]); break;
             case WF_BUILTIN_SUB_OVERFLOW: *out = wf_b1_emit_overflow(fc, WF_TOK_MINUS, args[0], args[1], args[2]); break;
             case WF_BUILTIN_MUL_OVERFLOW: *out = wf_b1_emit_overflow(fc, WF_TOK_STAR, args[0], args[1], args[2]); break;
+            case WF_BUILTIN_SADD_OVERFLOW:
+            case WF_BUILTIN_SADDL_OVERFLOW:
+            case WF_BUILTIN_SADDLL_OVERFLOW:
+            case WF_BUILTIN_UADD_OVERFLOW:
+            case WF_BUILTIN_UADDL_OVERFLOW:
+            case WF_BUILTIN_UADDLL_OVERFLOW:
+            case WF_BUILTIN_SSUB_OVERFLOW:
+            case WF_BUILTIN_SSUBL_OVERFLOW:
+            case WF_BUILTIN_SSUBLL_OVERFLOW:
+            case WF_BUILTIN_USUB_OVERFLOW:
+            case WF_BUILTIN_USUBL_OVERFLOW:
+            case WF_BUILTIN_USUBLL_OVERFLOW:
+            case WF_BUILTIN_SMUL_OVERFLOW:
+            case WF_BUILTIN_SMULL_OVERFLOW:
+            case WF_BUILTIN_SMULLL_OVERFLOW:
+            case WF_BUILTIN_UMUL_OVERFLOW:
+            case WF_BUILTIN_UMULL_OVERFLOW:
+            case WF_BUILTIN_UMULLL_OVERFLOW:
+            {
+                const uint32_t formal_ty = wf_builtin_type_cold(eng, params[0]).word;
+                const uint32_t ptr_ty = wf_ty_pointer_to(eng, formal_ty);
+                const WfB1Val lhs = wf_b1_make_rval(words[0], formal_ty, 0u);
+                const WfB1Val rhs = wf_b1_make_rval(words[1], formal_ty, 0u);
+                const WfB1Val ptr = wf_b1_make_rval(wf_b1_materialize_as(fc, args[2], ptr_ty), ptr_ty, 0u);
+                *out = wf_b1_emit_overflow(fc, wf_overflow_builtin_op(which), lhs, rhs, ptr);
+            }
+            break;
             case WF_BUILTIN_UNREACHABLE: fc->no_return_at = fc->ssa->draft_count; break;
             case WF_BUILTIN_TRAP:
             {

@@ -15918,6 +15918,23 @@ static uint32_t wf_pp_replace_header_operand_cold(WfEngine* eng, uint32_t qid, c
     return n;
 }
 
+#if !BUSTER_WF_CXX
+// Whether s[0..sl) is one of the 18 fixed-signature signed/unsigned add/sub/mul overflow builtins (#6898).
+BUSTER_WF_COLD
+static bool wf_pp_is_typed_overflow_builtin(const char* s, uint32_t sl)
+{
+    bool ok = false;
+    if (sl >= 23u && sl <= 25u && memcmp(s, "__builtin_", 10u) == 0 && (s[10] == 's' || s[10] == 'u') &&
+        memcmp(s + sl - 9u, "_overflow", 9u) == 0)
+    {
+        const bool op = memcmp(s + 11u, "add", 3u) == 0 || memcmp(s + 11u, "sub", 3u) == 0 || memcmp(s + 11u, "mul", 3u) == 0;
+        const bool width = sl == 23u || (s[14] == 'l' && (sl == 24u || s[15] == 'l'));
+        ok = op && width;
+    }
+    return ok;
+}
+#endif
+
 BUSTER_WF_WARM_FE
 static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPpTok* toks, uint32_t start, uint32_t end)
 {
@@ -16014,7 +16031,8 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
                           strcmp(s, "__builtin_inf") == 0 || strcmp(s, "__builtin_nanf") == 0 ||
                           strcmp(s, "__builtin_huge_val") == 0 || strcmp(s, "__builtin_floor") == 0 ||
                           strcmp(s, "__builtin_ceil") == 0 || strcmp(s, "__sync_synchronize") == 0 ||
-                          strcmp(s, "__builtin_fabs") == 0 || strcmp(s, "__builtin_fabsf") == 0 || wf_library_builtin_find_cold(s, sl) != NULL)
+                          strcmp(s, "__builtin_fabs") == 0 || strcmp(s, "__builtin_fabsf") == 0 ||
+                          wf_pp_is_typed_overflow_builtin(s, sl) || wf_library_builtin_find_cold(s, sl) != NULL)
                              ? 1
                              : 0;
             }
