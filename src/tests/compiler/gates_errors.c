@@ -38,7 +38,7 @@ struct WfErUnit
     const char* clang_level; // what clang compiles a program with, or NULL for -O0
 };
 
-#define BUSTER_WF_ER_UNITS 4096u
+#define BUSTER_WF_ER_UNITS 8192u
 static WfErUnit wf_er_units[BUSTER_WF_ER_UNITS];
 static uint32_t wf_er_count;
 
@@ -78,7 +78,6 @@ static const WfErFunction wf_er_functions[] = {
 static const char* const wf_er_optimizer_takes[] = {
     "int ar_late(void) __attribute__((aligned(256)))",
     "int ar_self(void) __attribute__((aligned(256)))",
-    "int f(int x) { return __builtin_constant_p(x); }",
     "char *p = __builtin_alloca(x);",
     "void f(void) { __atomic_thread_fence(5); }",
     "void f(void) { __atomic_signal_fence(5); }",

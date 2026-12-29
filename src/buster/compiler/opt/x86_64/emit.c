@@ -16,6 +16,12 @@
 #define BUSTER_WF_EMIT_RSP BUSTER_WF_B2_GPR_RSP
 #define BUSTER_WF_EMIT_RBP BUSTER_WF_B2_GPR_RBP
 
+#if defined(__clang__) && defined(__x86_64__) && defined(__ELF__)
+#define BUSTER_WF_EMIT_PROMO_COLD __attribute__((noinline, cold, aligned(16), section(".wf_opt_agg")))
+#else
+#define BUSTER_WF_EMIT_PROMO_COLD __attribute__((noinline, cold))
+#endif
+
 // Ops one expansion may add, at most, besides a switch's.
 #define BUSTER_WF_EMIT_EXPANSION 96u
 
@@ -23,9 +29,9 @@
 typedef struct WfEmitPlaces WfEmitPlaces;
 struct WfEmitPlaces
 {
-    uint8_t reg[64][2];
-    uint8_t cls[64];
-    int32_t stack[64];
+    uint8_t reg[BUSTER_WF_IR_MAX_ARGS][2];
+    uint8_t cls[BUSTER_WF_IR_MAX_ARGS];
+    int32_t stack[BUSTER_WF_IR_MAX_ARGS];
     uint32_t gprs;
     uint32_t xmms;
     int32_t end; // the first argument past the named ones
@@ -986,6 +992,37 @@ static void wf_ke_result(WfEmit* e, WfOptPhysMop m)
     }
 }
 
+// A contiguous run of 1-2 register-mode WF_MOP2_RESULT ops right after a call: spill stores first, then parallel register copies.
+static BUSTER_WF_EMIT_PROMO_COLD uint32_t wf_ke_results(WfEmit* e, const WfOptPhysMop* m, uint32_t i, uint32_t count)
+{
+    WfEmitCopies c;
+    wf_ke_copies_init(&c);
+    uint32_t end = i;
+    while (end < count && m[end].op == WF_MOP2_RESULT &&
+           ((m[end].flags & BUSTER_WF_PMOP_F_MEM_FRAME) == 0u || (m[end].flags & BUSTER_WF_PMOP_F_HAS_MEM) != 0u))
+    {
+        const WfOptPhysMop r = m[end];
+        if (r.dst_reg == BUSTER_WF_EMIT_NONE)
+        {
+            const WfEmitAt to = wf_ke_slot(e, r.disp);
+            wf_ke_store(e, r.width, r.cc_scale, to.base, to.disp);
+        }
+        else
+        {
+            const uint8_t dst = r.dst_reg & (BUSTER_WF_B2_PHYS_REG_COUNT - 1u);
+            c.from[dst] = r.cc_scale;
+            if (BUSTER_UNLIKELY(r.width > 16u))
+            {
+                c.kind[dst] = WF_KE_COPY_WIDE;
+                c.width[dst] = r.width;
+            }
+        }
+        end += 1u;
+    }
+    wf_ke_copies(e, &c);
+    return end;
+}
+
 static void wf_ke_places(WfEmit* e)
 {
     const WfOptFunc* const fn = e->fn;
@@ -1046,10 +1083,9 @@ static int32_t wf_ke_param_at(const WfEmit* e, const WfEmitPlaces* p, uint32_t k
     return p->cls[k] == WF_IR_ABI_EMPTY ? -(int32_t)e->scratch : p->stack[k];
 }
 
-// The parameters, the ops up to COUNT of the first block, from where System V passes them to where B2 wants them. What
-// goes to memory goes first; then the registers trade places; then the rest is read from the stack. The addresses of the
-// aggregates' copies among them are made last.
-static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const WfEmitPlaces* p)
+// Cold entry-block parameter emission when one or more aggregate parameters are unpacked directly from registers/stack parts.
+static BUSTER_WF_EMIT_PROMO_COLD void wf_ke_params_parts_cold(WfEmit* e, const WfOptPhysMop* m, uint32_t count,
+                                                              const WfEmitPlaces* p)
 {
     WfEmitCopies c;
     wf_ke_copies_init(&c);
@@ -1057,7 +1093,9 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
     {
         const uint32_t k = (uint32_t)m[i].imm32;
         const int32_t slot = m[i].disp - e->bias;
-        const bool in_reg = k < 64u && (p->reg[k][0] != BUSTER_WF_EMIT_NONE || p->reg[k][1] != BUSTER_WF_EMIT_NONE);
+        const bool part_mode = m[i].cc_scale != 0u;
+        const uint32_t part = part_mode ? (uint32_t)(m[i].cc_scale - 1u) : 0u;
+        const bool in_reg = k < BUSTER_WF_IR_MAX_ARGS && (p->reg[k][0] != BUSTER_WF_EMIT_NONE || p->reg[k][1] != BUSTER_WF_EMIT_NONE);
         if (m[i].op == WF_MOP2_LEA_FRAME && i + 1u < count && m[i + 1u].op == WF_MOP2_SPILL_STORE)
         {
             wf_ke_lea(e, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, slot);
@@ -1067,13 +1105,12 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
         {
             // An address that stays in a register: below.
         }
-        else if (k >= e->fn->param_count || k >= 64u)
+        else if (k >= e->fn->param_count || k >= BUSTER_WF_IR_MAX_ARGS || part >= 2u)
         {
             wf_ke_refuse(e, "a parameter has no type");
         }
-        else if (m[i].width == 16u && in_reg && p->cls[k] == WF_IR_ABI_INT_INT)
+        else if (!part_mode && m[i].width == 16u && in_reg && p->cls[k] == WF_IR_ABI_INT_INT)
         {
-            // An __int128 becomes one vector register, or fills its slot.
             const bool to_reg = m[i].dst_reg != BUSTER_WF_EMIT_NONE;
             const int32_t at = to_reg ? -(int32_t)(e->pairs - 16u * k) : slot;
             wf_ke_store(e, 8u, p->reg[k][0], BUSTER_WF_EMIT_RBP, at);
@@ -1082,48 +1119,52 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
         else if (m[i].dst_reg != BUSTER_WF_EMIT_NONE)
         {
             const uint8_t dst = m[i].dst_reg & (BUSTER_WF_B2_PHYS_REG_COUNT - 1u);
-            c.from[dst] = in_reg ? p->reg[k][0] : BUSTER_WF_EMIT_NONE;
+            c.from[dst] = in_reg ? p->reg[k][part] : BUSTER_WF_EMIT_NONE;
             if (BUSTER_UNLIKELY(m[i].width > 16u))
             {
                 c.kind[dst] = WF_KE_COPY_WIDE;
                 c.width[dst] = m[i].width;
             }
         }
+        else if (in_reg && part_mode)
+        {
+            const WfEmitAt to = wf_ke_slot(e, m[i].disp);
+            wf_ke_store(e, m[i].width, p->reg[k][part], to.base, to.disp);
+        }
         else if (in_reg)
         {
             const bool agg = (m[i].flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0u;
-            for (uint32_t part = 0u; part < 2u; part += 1u)
+            for (uint32_t pt = 0u; pt < 2u; pt += 1u)
             {
-                if (p->reg[k][part] != BUSTER_WF_EMIT_NONE)
+                if (p->reg[k][pt] != BUSTER_WF_EMIT_NONE)
                 {
                     const uint8_t width = agg ? wf_ir_abi_part_bytes(p->cls[k]) : m[i].width;
                     const WfEmitAt to = wf_ke_slot(e, m[i].disp);
-                    wf_ke_store(e, width, p->reg[k][part], to.base, to.disp + 8 * (int32_t)part);
+                    wf_ke_store(e, width, p->reg[k][pt], to.base, to.disp + 8 * (int32_t)pt);
                 }
             }
         }
-        else if ((m[i].flags & BUSTER_WF_PMOP_F_HAS_MEM) != 0u && e->mod->param_tys[e->fn->param_off + k] == WF_IR_TY_AGG)
+        else if (!part_mode && (m[i].flags & BUSTER_WF_PMOP_F_HAS_MEM) != 0u && e->mod->param_tys[e->fn->param_off + k] == WF_IR_TY_AGG)
         {
-            // Its address goes to a slot. rax passes nothing, and no parameter is in its register yet.
             wf_ke_lea(e, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, wf_ke_param_at(e, p, k));
             wf_ke_store(e, 8u, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, slot);
         }
         else if (p->cls[k] != WF_IR_ABI_EMPTY)
         {
-            const bool agg = (m[i].flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0u;
+            const bool agg = !part_mode && (m[i].flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0u;
             if (m[i].width > 16u)
             {
-                // Whole, or the first load from the slot would wait for eight small stores.
                 const WfEmitAt to = wf_ke_slot(e, m[i].disp);
-                wf_ke_load(e, m[i].width, e->free_vector, BUSTER_WF_EMIT_RBP, p->stack[k]);
+                wf_ke_load(e, m[i].width, e->free_vector, BUSTER_WF_EMIT_RBP, p->stack[k] + 8 * (int32_t)part);
                 wf_ke_store(e, m[i].width, e->free_vector, to.base, to.disp);
                 continue;
             }
             const uint32_t words = agg ? wf_ir_abi_copy_bytes(p->cls[k]) / 8u : m[i].width == 16u ? 2u : 1u;
             const uint32_t size = agg ? wf_ir_aux_hi(e->fn->aux[e->fn->blocks[0].inst_off + k].imm_u64) : 8u * words;
+            const int32_t base_off = p->stack[k] + 8 * (int32_t)part;
             for (uint32_t w = 0u; w < words && 8u * w < size; w += 1u)
             {
-                wf_ke_load(e, 8u, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, p->stack[k] + 8 * (int32_t)w);
+                wf_ke_load(e, 8u, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, base_off + 8 * (int32_t)w);
                 wf_ke_store(e, 8u, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, slot + 8 * (int32_t)w);
             }
         }
@@ -1133,6 +1174,8 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
     {
         const uint32_t k = (uint32_t)m[i].imm32;
         const uint8_t dst = m[i].dst_reg;
+        const bool part_mode = m[i].cc_scale != 0u;
+        const uint32_t part = part_mode ? (uint32_t)(m[i].cc_scale - 1u) : 0u;
         if (m[i].op == WF_MOP2_LEA_FRAME && !(i + 1u < count && m[i + 1u].op == WF_MOP2_SPILL_STORE))
         {
             wf_ke_lea(e, dst, BUSTER_WF_EMIT_RBP, m[i].disp - e->bias);
@@ -1144,18 +1187,136 @@ static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const
         else if (dst != BUSTER_WF_EMIT_NONE && p->reg[k][0] == BUSTER_WF_EMIT_NONE && p->reg[k][1] == BUSTER_WF_EMIT_NONE)
         {
             const bool agg = e->mod->param_tys[e->fn->param_off + k] == WF_IR_TY_AGG;
-            if (agg)
+            if (agg && !part_mode)
             {
                 wf_ke_lea(e, dst, BUSTER_WF_EMIT_RBP, wf_ke_param_at(e, p, k));
             }
             else
             {
-                wf_ke_load(e, m[i].width, dst, BUSTER_WF_EMIT_RBP, p->stack[k]);
+                wf_ke_load(e, m[i].width, dst, BUSTER_WF_EMIT_RBP, p->stack[k] + 8 * (int32_t)part);
             }
         }
-        else if (dst != BUSTER_WF_EMIT_NONE && m[i].width == 16u && p->cls[k] == WF_IR_ABI_INT_INT)
+        else if (!part_mode && dst != BUSTER_WF_EMIT_NONE && m[i].width == 16u && p->cls[k] == WF_IR_ABI_INT_INT)
         {
             wf_ke_load(e, 16u, dst, BUSTER_WF_EMIT_RBP, -(int32_t)(e->pairs - 16u * k));
+        }
+    }
+}
+
+static void wf_ke_params(WfEmit* e, const WfOptPhysMop* m, uint32_t count, const WfEmitPlaces* p)
+{
+    if (BUSTER_UNLIKELY(e->b2->has_unpacked_param))
+    {
+        wf_ke_params_parts_cold(e, m, count, p);
+    }
+    else
+    {
+        WfEmitCopies c;
+        wf_ke_copies_init(&c);
+        for (uint32_t i = 0u; i < count && e->refused == NULL; i += 1u)
+        {
+            const uint32_t k = (uint32_t)m[i].imm32;
+            const int32_t slot = m[i].disp - e->bias;
+            const bool in_reg = k < BUSTER_WF_IR_MAX_ARGS && (p->reg[k][0] != BUSTER_WF_EMIT_NONE || p->reg[k][1] != BUSTER_WF_EMIT_NONE);
+            if (m[i].op == WF_MOP2_LEA_FRAME && i + 1u < count && m[i + 1u].op == WF_MOP2_SPILL_STORE)
+            {
+                wf_ke_lea(e, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, slot);
+                wf_ke_store(e, 8u, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, m[i + 1u].disp - e->bias);
+            }
+            else if (m[i].op != WF_MOP2_PARAM_IN)
+            {
+                // An address that stays in a register: below.
+            }
+            else if (k >= e->fn->param_count || k >= BUSTER_WF_IR_MAX_ARGS)
+            {
+                wf_ke_refuse(e, "a parameter has no type");
+            }
+            else if (m[i].width == 16u && in_reg && p->cls[k] == WF_IR_ABI_INT_INT)
+            {
+                // An __int128 becomes one vector register, or fills its slot.
+                const bool to_reg = m[i].dst_reg != BUSTER_WF_EMIT_NONE;
+                const int32_t at = to_reg ? -(int32_t)(e->pairs - 16u * k) : slot;
+                wf_ke_store(e, 8u, p->reg[k][0], BUSTER_WF_EMIT_RBP, at);
+                wf_ke_store(e, 8u, p->reg[k][1], BUSTER_WF_EMIT_RBP, at + 8);
+            }
+            else if (m[i].dst_reg != BUSTER_WF_EMIT_NONE)
+            {
+                const uint8_t dst = m[i].dst_reg & (BUSTER_WF_B2_PHYS_REG_COUNT - 1u);
+                c.from[dst] = in_reg ? p->reg[k][0] : BUSTER_WF_EMIT_NONE;
+                if (BUSTER_UNLIKELY(m[i].width > 16u))
+                {
+                    c.kind[dst] = WF_KE_COPY_WIDE;
+                    c.width[dst] = m[i].width;
+                }
+            }
+            else if (in_reg)
+            {
+                const bool agg = (m[i].flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0u;
+                for (uint32_t part = 0u; part < 2u; part += 1u)
+                {
+                    if (p->reg[k][part] != BUSTER_WF_EMIT_NONE)
+                    {
+                        const uint8_t width = agg ? wf_ir_abi_part_bytes(p->cls[k]) : m[i].width;
+                        const WfEmitAt to = wf_ke_slot(e, m[i].disp);
+                        wf_ke_store(e, width, p->reg[k][part], to.base, to.disp + 8 * (int32_t)part);
+                    }
+                }
+            }
+            else if ((m[i].flags & BUSTER_WF_PMOP_F_HAS_MEM) != 0u && e->mod->param_tys[e->fn->param_off + k] == WF_IR_TY_AGG)
+            {
+                // Its address goes to a slot. rax passes nothing, and no parameter is in its register yet.
+                wf_ke_lea(e, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, wf_ke_param_at(e, p, k));
+                wf_ke_store(e, 8u, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, slot);
+            }
+            else if (p->cls[k] != WF_IR_ABI_EMPTY)
+            {
+                const bool agg = (m[i].flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0u;
+                if (m[i].width > 16u)
+                {
+                    // Whole, or the first load from the slot would wait for eight small stores.
+                    const WfEmitAt to = wf_ke_slot(e, m[i].disp);
+                    wf_ke_load(e, m[i].width, e->free_vector, BUSTER_WF_EMIT_RBP, p->stack[k]);
+                    wf_ke_store(e, m[i].width, e->free_vector, to.base, to.disp);
+                    continue;
+                }
+                const uint32_t words = agg ? wf_ir_abi_copy_bytes(p->cls[k]) / 8u : m[i].width == 16u ? 2u : 1u;
+                const uint32_t size = agg ? wf_ir_aux_hi(e->fn->aux[e->fn->blocks[0].inst_off + k].imm_u64) : 8u * words;
+                for (uint32_t w = 0u; w < words && 8u * w < size; w += 1u)
+                {
+                    wf_ke_load(e, 8u, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, p->stack[k] + 8 * (int32_t)w);
+                    wf_ke_store(e, 8u, BUSTER_WF_EMIT_RAX, BUSTER_WF_EMIT_RBP, slot + 8 * (int32_t)w);
+                }
+            }
+        }
+        wf_ke_copies(e, &c);
+        for (uint32_t i = 0u; i < count && e->refused == NULL; i += 1u)
+        {
+            const uint32_t k = (uint32_t)m[i].imm32;
+            const uint8_t dst = m[i].dst_reg;
+            if (m[i].op == WF_MOP2_LEA_FRAME && !(i + 1u < count && m[i + 1u].op == WF_MOP2_SPILL_STORE))
+            {
+                wf_ke_lea(e, dst, BUSTER_WF_EMIT_RBP, m[i].disp - e->bias);
+            }
+            else if (m[i].op != WF_MOP2_PARAM_IN)
+            {
+                // It went to its slot above.
+            }
+            else if (dst != BUSTER_WF_EMIT_NONE && p->reg[k][0] == BUSTER_WF_EMIT_NONE && p->reg[k][1] == BUSTER_WF_EMIT_NONE)
+            {
+                const bool agg = e->mod->param_tys[e->fn->param_off + k] == WF_IR_TY_AGG;
+                if (agg)
+                {
+                    wf_ke_lea(e, dst, BUSTER_WF_EMIT_RBP, wf_ke_param_at(e, p, k));
+                }
+                else
+                {
+                    wf_ke_load(e, m[i].width, dst, BUSTER_WF_EMIT_RBP, p->stack[k]);
+                }
+            }
+            else if (dst != BUSTER_WF_EMIT_NONE && m[i].width == 16u && p->cls[k] == WF_IR_ABI_INT_INT)
+            {
+                wf_ke_load(e, 16u, dst, BUSTER_WF_EMIT_RBP, -(int32_t)(e->pairs - 16u * k));
+            }
         }
     }
 }
@@ -1229,7 +1390,7 @@ static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
     }
     else if (cls != WF_IR_ABI_NONE)
     {
-        if (value != BUSTER_WF_EMIT_NONE && cls == WF_IR_ABI_X87)
+        if (value != BUSTER_WF_EMIT_NONE && cls == WF_IR_ABI_X87 && (m.flags & BUSTER_WF_PMOP_F_HAS_IMM) == 0u)
         {
             wf_ke_load(e, 16u, BUSTER_WF_B2_XMM_BASE, value, 0);
             wf_ke_store(e, 16u, BUSTER_WF_B2_XMM_BASE, BUSTER_WF_EMIT_RBP, at);
@@ -1237,17 +1398,37 @@ static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
         }
         else if (value != BUSTER_WF_EMIT_NONE)
         {
+            const bool regs = (m.flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u;
+            const uint8_t pb = wf_ir_abi_part_bytes(cls);
             WfEmitCopies c;
             wf_ke_copies_init(&c);
+            uint32_t si = 0u;
             for (uint32_t part = 0u; part < 2u; part += 1u)
             {
                 const uint8_t reg = wf_ke_result_reg(cls, part);
                 if (reg != BUSTER_WF_EMIT_NONE)
                 {
-                    c.from[reg] = value;
-                    c.kind[reg] = WF_KE_COPY_LOAD;
-                    c.width[reg] = wf_ir_abi_part_bytes(cls);
-                    c.at[reg] = 8 * (int32_t)part;
+                    if (regs)
+                    {
+                        const uint8_t src = si == 0u ? value : m.src1_reg;
+                        if (src != BUSTER_WF_EMIT_NONE)
+                        {
+                            c.from[reg] = src;
+                            if (BUSTER_UNLIKELY(pb > 16u))
+                            {
+                                c.kind[reg] = WF_KE_COPY_WIDE;
+                                c.width[reg] = pb;
+                            }
+                            si += 1u;
+                        }
+                    }
+                    else
+                    {
+                        c.from[reg] = value;
+                        c.kind[reg] = WF_KE_COPY_LOAD;
+                        c.width[reg] = pb;
+                        c.at[reg] = 8 * (int32_t)part;
+                    }
                 }
             }
             wf_ke_copies(e, &c);
@@ -1710,6 +1891,16 @@ static void wf_ke_vec(WfEmit* e, WfOptPhysMop m)
     else if (m.dst_reg != m.src0_reg)
     {
         wf_ke_refuse(e, "a vector operation that does not write over its first operand");
+    }
+    else if (wf_ir_vec_shapes[what] == WF_VEC_SHAPE_SHIFT && (m.flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u)
+    {
+        // SSE2 immediate vector shifts: 66 0F 71/72/73 with /6 (psll), /2 (psrl), /4 (psra) and imm8.
+        _Static_assert(WF_VEC_PSLLW < WF_VEC_PSLLQ && WF_VEC_PSLLQ < WF_VEC_PSRLW && WF_VEC_PSRLQ < WF_VEC_PSRAW,
+                       "vector shift enum order matches /6, /2, /4 extension selection");
+        const uint8_t op = (uint8_t)(0x71u + ((uint32_t)__builtin_ctz(wf_ir_vec_lanes[what]) - 1u));
+        const uint8_t ext = what <= WF_VEC_PSLLQ ? 6u : what <= WF_VEC_PSRLQ ? 2u : 4u;
+        wf_ke_sse_map(e, 0x66u, 0u, op, (uint8_t)(BUSTER_WF_B2_XMM_BASE + ext), m.dst_reg, false,
+                      (int32_t)wf_ir_vec_imm((uint32_t)m.imm32));
     }
     else
     {
@@ -3149,7 +3340,14 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
             wf_ke_raw(e, 0xF0AE0Fu, 3u);
             break;
         case WF_MOP2_RESULT:
-            wf_ke_result(e, m);
+            if (BUSTER_LIKELY((m.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u && (m.flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0u))
+            {
+                wf_ke_result(e, m);
+            }
+            else
+            {
+                next = wf_ke_results(e, ops, i, count);
+            }
             break;
         case WF_MOP2_WIDE:
             wf_ke_wide(e, m);
@@ -3612,7 +3810,10 @@ static bool wf_ke_wide_ops(WfEmit* e, const WfOptPhysMop* m, uint32_t count)
         {
             const WfOptPhysMop* const w = &m[i + (uint32_t)__builtin_ctz(todo) / 4u];
             const bool to_slot = w->op == WF_MOP2_PARAM_IN && w->dst_reg == BUSTER_WF_EMIT_NONE;
-            const uint8_t to = w->op == WF_MOP2_ARG_MOV ? w->cc_scale & 31u : to_slot ? e->free_vector : w->dst_reg;
+            const uint8_t to = w->op == WF_MOP2_ARG_MOV                                       ? w->cc_scale & 31u
+                               : w->op == WF_MOP2_RESULT && w->dst_reg == BUSTER_WF_EMIT_NONE ? w->cc_scale
+                               : to_slot                                                      ? e->free_vector
+                                                                                              : w->dst_reg;
             e->dirty = e->dirty || (to >= BUSTER_WF_B2_XMM_BASE && to < BUSTER_WF_B2_XMM_BASE + 16u);
             e->stack_align = w->op == WF_MOP2_STK_ARG && w->width > e->stack_align ? w->width : e->stack_align;
         }
@@ -3726,7 +3927,7 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
     e.check_each = b2->wide_bytes != 0u || b2->has_masks;
     e.free_vector = (wf_ir_type_isa(WF_IR_TY_V512) & ~fn->isa) == 0u ? BUSTER_WF_B2_XMM_HIGH_BASE : BUSTER_WF_B2_XMM_BASE + 15u;
     e.callee_mask = b2->callee_saved_mask;
-    e.refused = fn->param_count > 64u ? "more than 64 parameters"
+    e.refused = fn->param_count > BUSTER_WF_IR_MAX_ARGS ? "too many parameters"
                 : b2->has_overaligned_local ? "a local aligned to more than 16 bytes" : NULL;
     // What the buffers must hold: every op, the expansions, the edges' moves twice (inline and in a stub never both, but
     // a duplicate edge may count for two), and the switches' searches and tables.
