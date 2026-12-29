@@ -468,9 +468,12 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
                 .may_be_names = true,
             };
             const uint32_t saved_known = eng->tags_known;
+            const uint32_t saved_protos = eng->protos_known;
             eng->tags_known = d->tags_known;
+            eng->protos_known = d->protos_known;
             wf_read_kept_list_cold(eng, d->name_id, base, rp + 2u, ret, &pr);
             eng->tags_known = saved_known;
+            eng->protos_known = saved_protos;
             eng->tile = saved_tile;
             f->nparams = (uint16_t)pr.nparams;
             // The sizes in its parameter list are computed at a call's entry (#5560).
@@ -1002,7 +1005,9 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
 #endif
     eng->late_clock = kept_back ? f->def + 1u : 0u;
     const uint32_t saved_known = eng->tags_known;
+    const uint32_t saved_protos = eng->protos_known;
     eng->tags_known = d->tags_known;
+    eng->protos_known = d->protos_known;
     wf_ai_hide_caller(eng, f);
     // Its names have by now the types that the outermost body gives them, however deep this one is.
     st->clock = st->depth == 0u ? saved_clock : st->clock;
@@ -1097,6 +1102,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
 #endif
     eng->late_clock = saved_clock;
     eng->tags_known = saved_known;
+    eng->protos_known = saved_protos;
     eng->fn_at_bloom = saved_bloom;
     eng->fn_nat = saved_nat;
     wf_slice_cursor(eng, saved_used);
