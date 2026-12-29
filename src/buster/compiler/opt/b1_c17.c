@@ -1779,14 +1779,8 @@ static void wf_b1d_select_generic_branch_cold(WfB1FnCtx* fc, const uint8_t* kind
         const uint32_t rp = wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
         end_p = rp;
         const uint32_t glim = rp > 0u ? rp - 1u : rp;
-        uint32_t q = p + 1u;
-        const uint32_t ctrl_s = q;
-        while (q < glim && kinds[q] != WF_TOK_COMMA)
-        {
-            const uint8_t k = kinds[q];
-            const uint8_t close = k == WF_TOK_LPAREN ? WF_TOK_RPAREN : k == WF_TOK_LBRACKET ? WF_TOK_RBRACKET : k == WF_TOK_LBRACE ? WF_TOK_RBRACE : 0u;
-            q = close != 0u ? wf_b1d_skip_balanced(kinds, q, glim, k, close) : q + 1u;
-        }
+        const uint32_t ctrl_s = p + 1u;
+        uint32_t q = wf_find_comma(kinds, ctrl_s, glim);
         const uint32_t ctrl_e = q;
         const uint32_t saved_u = eng->undo_count;
         const uint32_t saved_tag_u = eng->tag_undo_count;

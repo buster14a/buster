@@ -99,6 +99,9 @@ Part of [the wavefront guide](wavefront.md).
   relocations to it plus the scaled index ([#5860](https://github.com/buster14a/buster/issues/5860)). `"XY"[1]`
   folds to the element's value; a pointer
   initializer that is one literal alone skips the reader.
+- `list_commas.c` ([#6717](https://github.com/buster14a/buster/issues/6717), [#6727](https://github.com/buster14a/buster/issues/6727)):
+  commas that belong to an element, an argument or a declarator's initializer: those in parentheses, which array literals without a size counted,
+  and those in a subscript and between a `?` and its `:`.
 - `const_contexts.c` ([#6202](https://github.com/buster14a/buster/issues/6202), slice C3): what an initializer may read, in each
   [place that wants an integer constant expression](../c-types-and-constants.md#contexts): enumerators, widths, extents,
   designators, labels, assertions, alignments and null pointer constants, with calls and assignments that aren't evaluated. An
