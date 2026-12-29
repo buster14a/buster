@@ -1800,7 +1800,7 @@ BUSTER_WF_WARM_FE static void wf_pp_define_full_cold(WfEngine* eng, uint64_t nam
 BUSTER_WF_PRESERVE_END_COLD static void wf_pp_check_redef_fast_cold(WfEngine* eng, uint32_t mid, uint32_t dkind, uint32_t va, uint32_t vb);
 BUSTER_WF_PRESERVE_END_COLD static void wf_pp_check_redef_raw_cold(WfEngine* eng, uint32_t mid, uint64_t after_name, uint32_t raw_len);
 BUSTER_WF_WARM_FE static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end);
-BUSTER_WF_WARM_FE static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, uint32_t len, uint32_t* io_i, uint32_t n, int64_t* out_val);
+BUSTER_WF_WARM_FE static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, uint32_t len, uint32_t* io_i, int64_t* out_val);
 BUSTER_WF_WARM_FE static bool wf_pp_if_call(WfEngine* eng, const uint8_t* s, uint32_t at, uint32_t len, uint32_t open, uint32_t n, bool counts, uint32_t* end, int64_t* out);
 BUSTER_WF_END_OZ static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t args, const uint8_t* last, uint32_t last_len);
 BUSTER_WF_END_OZ static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_t len);
@@ -4991,12 +4991,6 @@ static uint32_t wf_if_skip_cmt_cold(const uint8_t* s, uint32_t i, uint32_t n)
     return result;
 }
 
-// The #if evaluator's scans go 64 bytes at a time: the source is padded past its end, and a mask stops at n.
-static inline uint64_t wf_if_lim64(uint32_t c, uint32_t n)
-{
-    return (n - c >= 64u) ? ~UINT64_C(0) : _bzhi_u64(~UINT64_C(0), n - c);
-}
-
 // The first byte at or after i (before n) that is not a space or a tab, or n.
 static inline uint32_t wf_if_ws_run_end(const uint8_t* s, uint32_t i, uint32_t n)
 {
@@ -5136,7 +5130,7 @@ static bool wf_if_parse_atom_val(WfEngine* eng, const uint8_t* s, uint32_t* io_i
         else
         {
             // `1 + defined` has a value for no name (C17 6.10.1p1).
-            result = !(len == 7u && memcmp(s + ns, "defined", 7u) == 0) && wf_pp_if_name_value(eng, s, ns, len, io_i, n, out_val);
+            result = !(len == 7u && memcmp(s + ns, "defined", 7u) == 0) && wf_pp_if_name_value(eng, s, ns, len, io_i, out_val);
         }
     }
     return result;
@@ -5424,7 +5418,7 @@ static inline __attribute__((always_inline)) bool wf_if_operand(WfEngine* eng, c
     }
     else if (ok && w->text[p + 1u] != '(')
     {
-        ok = !(len == 7u && memcmp(s + at, "defined", 7u) == 0) && (wf_try_get_macro_int_exact(eng, s + at, len, out) || wf_pp_if_name_value(eng, s, at, len, &end, n, out));
+        ok = !(len == 7u && memcmp(s + at, "defined", 7u) == 0) && (wf_try_get_macro_int_exact(eng, s + at, len, out) || wf_pp_if_name_value(eng, s, at, len, &end, out));
     }
     else if (ok)
     {

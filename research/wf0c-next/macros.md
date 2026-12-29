@@ -386,3 +386,39 @@ one line in `app/cc.c`, and compares each file of a batch with that file alone. 
 A second build looks at every file of a batch twice, by one line in `wf_compile_unit`, not only at those that need it. The objects of 1,589 files (lua33, ctest220, musl1336) are main's
 with it, and 2,500 batches of errbatch.py and 1,500 of zerofuzz.py are right. In 1,500 of replayfuzz.py only 8 files differ from main's, alone, by a `__LINE__` that `f1313c6d` put right.
 `zerofuzz.py` has static objects whose values turn out to be zero, against clang's bytes, and against the same file behind another one in a batch.
+
+### 23. One planner
+
+Main's plan compiler (`wf_pp_compile_tmpl_complex_cold`, 1,440 lines, and 34 helpers) was still asked where `wf_pp_plan_make` gave up: for 489 of 25,200 plans over the eight corpora, and for
+each number of arguments of a macro that passes its `...` on (1,787 times). Without it and nothing in its place radbin had 7.2% more instructions, raddbg 8.6%, Lua's batch 2.8% and musl by
+file 3.7%: a use without a plan is expanded token by token. Six rules in the planner took its place:
+
+| rule | who needs it |
+|---|---|
+| the text is written out with `...` as that many parameters, in macro 0's name (`wf_pp_plan_here_cold`), also for a variadic macro in a text | musl's `__syscall`, lnk |
+| a text may call a parameter, and an argument may, if nothing that is replaced divides the arguments | Lua's `op_arith` |
+| the macro's own name may stand in front of a `(`: it stays | musl's `__syscall3` |
+| an alias of a function-like macro is called as that one | Lua's `setobj2t` |
+| what the text becomes is read again, with the names that a `##` or an argument brought as its macros (`wf_pp_plan_again`) | MD5 in radbin and lnk, musl's `__syscall ## 3` |
+| an object-like macro whose plan is long is run with the plan, also in a call's argument | raddbg's `rd_regs_lit_init_top` |
+
+Plans have room for 1,024 tokens now (512 before), and dependencies are listed once if there would be more than 254.
+
+Faults on the way, all of them found by `cutfuzz.py` and `mfuzz.c` and none by the corpora: a name that is read again had lost what hides it (three kinds), a macro that is run with the plan didn't
+know what is hidden there (only a macro with a plan of its own may be run now), a hidden name at a plan's end was called by the `(` behind it, and mistakes in the text of a macro
+in a call that never ends weren't reported. `values/pp_read_again.c` has the cases, but for the
+second one, which only the token printer shows. In 340,000 programs of mfuzz 74 that a compile refuses in any case name another mistake than before;
+the ones that were made small have a call that never ends and a second mistake. In 25 other programs the tokens differ, and the new ones are clang's: `f(, )##x` with an empty `x` left a
+`##` in main. Three programs in 60,000 batches with an invalid paste (`)##x`), which clang refuses, are refused or taken otherwise than by main.
+
+Price with layouts of their own (instructions, before to after): shell +0.05%, sqlite3 -0.08%, radbin -0.30%, lnk -0.30%, raddbg -0.05%, Lua's batch -0.29%, ctest220's -0.45%; by file Lua 0.00%,
+ctest220 -0.08%, musl +1.38%. A musl file with a system call takes about 11,000 instructions more for the plans of `__syscall`, which are made for one use.
+
+Rejected:
+
+| what | lines | price | why |
+|---|---|---|---|
+| object-like X-lists through `wf_pp_expand_range_soa` instead of `wf_pp_expand_xlist_soa_cold` | 463 | radbin +1.4%, lnk +0.8%, raddbg +0.4% | the special form looks up the called macro once for the whole list |
+| function-like X-lists (`wf_pp_exec_xlist1_cold`) left to the general expander | 159 | radbin +7% | |
+| the template loop in `wf_pp_exec_mac_soa` left to `wf_pp_exec_tmpl_slow_cold` | 94 | Lua +0.10%, ctest220 +0.11% | just over the limit |
+| no plan at a variadic macro's first use for a number of arguments | - | musl by file +0.3% | the general expander costs more than the plan for such a use |
