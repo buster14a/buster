@@ -2,7 +2,7 @@
 // instructions ago, and the last store that did so doesn't cover the whole load. Such a load waits until the stores are in the cache.
 //   pin -t stlf.so -window 160 -o OUT -- PROGRAM ARGS
 // OUT has one line a load: its address, how often it ran, how often it had to wait, and the address of the store it last waited for.
-// A model: it knows no cycles. tools/stlf.py compares its sums with the 9700X's counter.
+// A model: it knows no cycles, and a fixed window makes it count some loads up to eight times too often (tools/stlf.py).
 #include "pin.H"
 #include <cstdio>
 #include <string>

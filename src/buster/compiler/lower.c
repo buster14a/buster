@@ -21294,7 +21294,9 @@ static uint32_t wf_expr_split_cold(WfEngine* eng, uint32_t cur_s, uint32_t cur_e
         const uint64_t values = ends | (steps & ~((((ends << 1) | behind_value) & steps) + steps));
         const uint64_t closes = closing | (steps & ~((((closing << 1) | behind_close) & steps) + steps));
         uint64_t inner = 0u;
-        for (uint64_t left = outside & (wf_split_is(k, WF_TOK_LBRACKET) | wf_split_is(k, WF_TOK_RBRACKET) | wf_split_is(k, WF_TOK_QUESTION) | wf_split_is(k, WF_TOK_COLON)),
+        // Brackets inside of parentheses count, too: behind one that isn't closed no operator is found.
+        const uint64_t squares = wf_split_is(k, WF_TOK_LBRACKET) | wf_split_is(k, WF_TOK_RBRACKET);
+        for (uint64_t left = in & (squares | (outside & (wf_split_is(k, WF_TOK_QUESTION) | wf_split_is(k, WF_TOK_COLON)))),
                       from = brackets + arms != 0u ? ~UINT64_C(0) : 0u;
              BUSTER_UNLIKELY((left | from) != 0u);)
         {
@@ -33495,7 +33497,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->expr_end = body_end;
     eng->fn_ret_type = ret_type;
     eng->fn_epilogue_label = epilogue_label;
-    eng->fn_return_jumps = fn_id == eng->main_ident_id; // its implicit `return 0`
+    eng->fn_return_jumps = wf_ident_is_main(eng, fn_id); // its implicit `return 0`
     eng->fn_used_callee = (uint8_t)used_callee;
     eng->fn_peak_callee = eng->fn_next_callee;
     if (BUSTER_UNLIKELY(has_special_params) && BUSTER_UNLIKELY(flags_nparams >> BUSTER_WF_FN_VM_LIST_SHIFT != 0u))
@@ -33591,7 +33593,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
         }
     }
 
-    if (BUSTER_UNLIKELY(fn_id == eng->main_ident_id))
+    if (BUSTER_UNLIKELY(wf_ident_is_main(eng, fn_id)))
     {
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
     }

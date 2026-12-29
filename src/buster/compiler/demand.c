@@ -374,7 +374,10 @@ struct WfDemand
 #define BUSTER_WF_X(type, name, few, many, most) enum { WF_DM_MOST_##name = (most) };
 BUSTER_WF_DM_TABLES(BUSTER_WF_X)
 #undef BUSTER_WF_X
-enum { WF_DM_MOST_segs = 65535 };
+enum
+{
+    WF_DM_MOST_segs = 65535,
+};
 
 // Moves a table of cap entries to where it has room for need of them, and for twice as many as before. False: it can't have so many.
 BUSTER_WF_COLD
@@ -2111,9 +2114,9 @@ static bool wf_dm_marks_cold(WfDemand* dm, const uint8_t* k, uint32_t n, bool* p
         d = _mm512_add_epi8(d, _mm512_bslli_epi128(d, 4));
         d = _mm512_add_epi8(d, _mm512_bslli_epi128(d, 8));
         __m512i lanes = _mm512_shuffle_epi8(d, lane_end);
-        lanes = _mm512_add_epi8(lanes, _mm512_maskz_shuffle_i64x2(0xfcu, lanes, lanes, 0x90));
-        lanes = _mm512_add_epi8(lanes, _mm512_maskz_shuffle_i64x2(0xf0u, lanes, lanes, 0x40));
-        d = _mm512_add_epi8(_mm512_add_epi8(d, _mm512_maskz_shuffle_i64x2(0xfcu, lanes, lanes, 0x90)), _mm512_set1_epi8((char)depth));
+        lanes = _mm512_add_epi8(lanes, _mm512_maskz_mov_epi64(0xfcu, _mm512_shuffle_i64x2(lanes, lanes, 0x90)));
+        lanes = _mm512_add_epi8(lanes, _mm512_maskz_mov_epi64(0xf0u, _mm512_shuffle_i64x2(lanes, lanes, 0x40)));
+        d = _mm512_add_epi8(_mm512_add_epi8(d, _mm512_maskz_mov_epi64(0xfcu, _mm512_shuffle_i64x2(lanes, lanes, 0x90))), _mm512_set1_epi8((char)depth));
         const uint64_t zero = (uint64_t)_mm512_testn_epi8_mask(d, d);
         const uint64_t level = zero | (opens & (uint64_t)_mm512_cmpeq_epi8_mask(d, _mm512_set1_epi8(1)));
         const uint64_t others = (uint64_t)(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_SEMI)) | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_ASSIGN))) |

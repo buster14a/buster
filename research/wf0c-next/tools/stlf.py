@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 # stlf.py BUILD CORPUS [N]: the loads of a batch that wait for more than one store (pin/stlf.cpp), by function and line, and the line of the store; needs BUILDg with line numbers and the same code.
+# A model, good for finding places and not for their price: against the 9700X it was 0.8 for const_push_value_cold and 1.1 for emit_raw_cold in raddbg, but 8 for
+# call_load_args_warm in sqlite3, whose stores have mostly left the queue by then. It doesn't see masked and compressing stores. Ask the counter before building.
 # A second build in OTHER=NAME gives the difference by function. WINDOW is how many instructions a store needs to reach the cache
 import sys,os,subprocess,collections,bisect,json
 sys.dont_write_bytecode=True; W=os.environ['WF0C']; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import spmu
