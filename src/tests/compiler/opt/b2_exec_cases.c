@@ -827,6 +827,106 @@ static void b2x_gen_memory(B2xGen* g)
     b2x_def(g, B2X_INDEX, "alloca_index", "ptr, i64, i64", "i64",
             "  %3:ptr = alloca size 128 align 16\n  %4:i64 = iconst 64\n  %5:ptr = ptradd %3, %4\n  %6:i64 = iconst 3\n  %7:i64 = shl %1, %6\n  %8:ptr = ptradd %5, %7\n"
             "  store %8, %2 align 8 alias 0\n  %9:i64 = load %8 align 8 alias 0\n  ret %9\n", BUSTER_B2X_ARGS(""));
+    // Chained constant-offset addressing and two-load rotations (#6958).
+    b2x_def(g, B2X_MEMORY, "chained_load_2hop", "ptr", "i32",
+            "  %1:i64 = iconst 48\n  %2:ptr = ptradd %0, %1\n  %3:i64 = iconst 16\n  %4:ptr = ptradd %2, %3\n"
+            "  %5:i32 = load %4 align 1 alias 0\n  ret %5\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "chained_load_3hop", "ptr", "i32",
+            "  %1:i64 = iconst 8\n  %2:ptr = ptradd %0, %1\n  %3:i64 = iconst 48\n  %4:ptr = ptradd %2, %3\n"
+            "  %5:i64 = iconst 16\n  %6:ptr = ptradd %4, %5\n  %7:i32 = load %6 align 1 alias 0\n  ret %7\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "chained_store_2hop", "ptr, i32", "void",
+            "  %2:i64 = iconst 48\n  %3:ptr = ptradd %0, %2\n  %4:i64 = iconst 16\n  %5:ptr = ptradd %3, %4\n"
+            "  store %5, %1 align 1 alias 0\n  ret\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "chained_global_2hop", "i32", "i32",
+            "  %1:ptr = symaddr @buf\n  %2:i64 = iconst 200\n  %3:ptr = ptradd %1, %2\n  %4:i64 = iconst 16\n"
+            "  %5:ptr = ptradd %3, %4\n  %6:i32 = load %5 align 1 alias 0\n  %7:i32 = xor %6, %0\n  ret %7\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "chained_frame_2hop", "i32", "i32",
+            "  %1:ptr = alloca size 96 align 16\n  %2:i64 = iconst 64\n  %3:ptr = ptradd %1, %2\n  %4:i64 = iconst 16\n"
+            "  %5:ptr = ptradd %3, %4\n  store %5, %0 align 4 alias 0\n  %6:ptr = ptradd %1, %2\n"
+            "  %7:ptr = ptradd %6, %4\n  %8:i32 = load %7 align 4 alias 0\n  ret %8\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_INDEX, "chained_idx_member", "ptr, i64", "i32",
+            "  %2:i64 = iconst 7\n  %3:i64 = and %1, %2\n  %4:i64 = iconst 2\n  %5:i64 = shl %3, %4\n"
+            "  %6:i64 = iconst 12\n  %7:ptr = ptradd %0, %6\n  %8:ptr = ptradd %7, %5\n"
+            "  %9:i32 = load %8 align 1 alias 0\n  ret %9\n", BUSTER_B2X_ARGS(""));
+    g->isa = ", x86-64-v4";
+    b2x_def(g, B2X_ANY, "chained_vec_global", "i32", "i32",
+            "  %1:ptr = symaddr @buf\n  %2:i64 = iconst 64\n  %3:ptr = ptradd %1, %2\n  %4:i64 = iconst 16\n"
+            "  %5:ptr = ptradd %3, %4\n  %6:k8 = iconst 15\n  %7:v128 = vec.load load.d %5, %6 imm 0\n"
+            "  %8:ptr = symaddr @out\n  %9:i64 = iconst 8\n  %10:ptr = ptradd %8, %9\n  %11:ptr = ptradd %10, %9\n"
+            "  vec.store store.d %11, %7, %6 imm 0\n  %12:ptr = symaddr @out\n  %13:i64 = iconst 16\n"
+            "  %14:ptr = ptradd %12, %13\n  %15:i32 = load %14 align 1 alias 0\n  %16:i32 = xor %15, %0\n  ret %16\n",
+            BUSTER_B2X_ARGS(""));
+    g->isa = NULL;
+    b2x_def(g, B2X_MEMORY, "rot2_bare_i32", "ptr", "i32",
+            "  %1:i32 = load %0 align 1 alias 0\n  %2:i32 = iconst 6\n  %3:i32 = lshr %1, %2\n"
+            "  %4:i32 = load %0 align 1 alias 0\n  %5:i32 = iconst 26\n  %6:i32 = shl %4, %5\n"
+            "  %7:i32 = or %3, %6\n  ret %7\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "rot2_bare_i64", "ptr", "i64",
+            "  %1:i64 = load %0 align 1 alias 0\n  %2:i64 = iconst 13\n  %3:i64 = shl %1, %2\n"
+            "  %4:i64 = load %0 align 1 alias 0\n  %5:i64 = iconst 51\n  %6:i64 = lshr %4, %5\n"
+            "  %7:i64 = or %6, %3\n  ret %7\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "rot2_chained_i32", "ptr", "i32",
+            "  %1:i64 = iconst 48\n  %2:ptr = ptradd %0, %1\n  %3:i64 = iconst 16\n  %4:ptr = ptradd %2, %3\n"
+            "  %5:i32 = load %4 align 1 alias 0\n  %6:i32 = iconst 6\n  %7:i32 = lshr %5, %6\n"
+            "  %8:i64 = iconst 48\n  %9:ptr = ptradd %0, %8\n  %10:i64 = iconst 16\n  %11:ptr = ptradd %9, %10\n"
+            "  %12:i32 = load %11 align 1 alias 0\n  %13:i32 = iconst 26\n  %14:i32 = shl %12, %13\n"
+            "  %15:i32 = or %7, %14\n  ret %15\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "rot2_global_i32", "i32", "i32",
+            "  %1:ptr = symaddr @buf\n  %2:i64 = iconst 200\n  %3:ptr = ptradd %1, %2\n  %4:i64 = iconst 16\n"
+            "  %5:ptr = ptradd %3, %4\n  %6:i32 = load %5 align 1 alias 0\n  %7:i32 = iconst 6\n  %8:i32 = lshr %6, %7\n"
+            "  %9:ptr = symaddr @buf\n  %10:i64 = iconst 216\n  %11:ptr = ptradd %9, %10\n"
+            "  %12:i32 = load %11 align 1 alias 0\n  %13:i32 = iconst 26\n  %14:i32 = shl %12, %13\n"
+            "  %15:i32 = or %8, %14\n  %16:i32 = xor %15, %0\n  ret %16\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "rot2_frame_i32", "i32", "i32",
+            "  %1:ptr = alloca size 64 align 16\n  %2:i64 = iconst 16\n  %3:ptr = ptradd %1, %2\n"
+            "  store %3, %0 align 4 alias 0\n  %4:ptr = ptradd %1, %2\n  %5:i32 = load %4 align 4 alias 0\n"
+            "  %6:i32 = iconst 11\n  %7:i32 = lshr %5, %6\n  %8:i64 = iconst 12\n  %9:ptr = ptradd %1, %8\n"
+            "  %10:i64 = iconst 4\n  %11:ptr = ptradd %9, %10\n  %12:i32 = load %11 align 4 alias 0\n"
+            "  %13:i32 = iconst 21\n  %14:i32 = shl %12, %13\n  %15:i32 = or %7, %14\n  ret %15\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_INDEX, "rot2_indexed_i32", "ptr, i32", "i32",
+            "  %2:i32 = iconst 15\n  %3:i32 = sub %1, %2\n  %4:i32 = and %3, %2\n  %5:i64 = sext %4\n"
+            "  %6:i64 = iconst 2\n  %7:i64 = shl %5, %6\n  %8:i64 = iconst 8\n  %9:ptr = ptradd %0, %8\n"
+            "  %10:ptr = ptradd %9, %7\n  %11:i32 = load %10 align 1 alias 0\n  %12:i32 = iconst 7\n"
+            "  %13:i32 = lshr %11, %12\n  %14:i32 = iconst 15\n  %15:i32 = sub %1, %14\n  %16:i32 = and %15, %14\n"
+            "  %17:i64 = sext %16\n  %18:i64 = iconst 2\n  %19:i64 = shl %17, %18\n  %20:i64 = iconst 8\n"
+            "  %21:ptr = ptradd %0, %20\n  %22:ptr = ptradd %21, %19\n  %23:i32 = load %22 align 1 alias 0\n"
+            "  %24:i32 = iconst 25\n  %25:i32 = shl %23, %24\n  %26:i32 = or %13, %25\n  ret %26\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "rot2_narrow_i16", "ptr", "i16",
+            "  %1:i64 = iconst 8\n  %2:ptr = ptradd %0, %1\n  %3:i16 = load %2 align 1 alias 0\n"
+            "  %4:i32 = zext %3\n  %5:i32 = iconst 5\n  %6:i32 = shl %4, %5\n"
+            "  %7:i64 = iconst 8\n  %8:ptr = ptradd %0, %7\n  %9:i16 = load %8 align 1 alias 0\n"
+            "  %10:i32 = zext %9\n  %11:i32 = iconst 11\n  %12:i32 = ashr %10, %11\n"
+            "  %13:i32 = or %6, %12\n  %14:i16 = trunc %13\n  ret %14\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "rot2_narrow_i8", "ptr", "i8",
+            "  %1:i8 = load %0 align 1 alias 0\n  %2:i32 = zext %1\n  %3:i32 = iconst 3\n  %4:i32 = shl %2, %3\n"
+            "  %5:i8 = load %0 align 1 alias 0\n  %6:i32 = zext %5\n  %7:i32 = iconst 5\n  %8:i32 = lshr %6, %7\n"
+            "  %9:i32 = xor %4, %8\n  %10:i8 = trunc %9\n  ret %10\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "rot2_var_i32", "ptr, i32", "i32",
+            "  %2:i32 = iconst 31\n  %3:i32 = and %1, %2\n  %4:i32 = neg %1\n  %5:i32 = and %4, %2\n"
+            "  %6:i32 = load %0 align 1 alias 0\n  %7:i32 = shl %6, %3\n"
+            "  %8:i32 = load %0 align 1 alias 0\n  %9:i32 = lshr %8, %5\n  %10:i32 = or %7, %9\n  ret %10\n",
+            BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "rot2_live_first_i32", "ptr", "i32",
+            "  %1:i32 = load %0 align 1 alias 0\n  %2:i32 = iconst 6\n  %3:i32 = lshr %1, %2\n"
+            "  %4:i32 = load %0 align 1 alias 0\n  %5:i32 = iconst 26\n  %6:i32 = shl %4, %5\n"
+            "  %7:i32 = or %3, %6\n  %8:i32 = add %7, %1\n  ret %8\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "rot2_store_after_i32", "ptr, i32", "i32",
+            "  %2:i32 = load %0 align 1 alias 0\n  %3:i32 = load %0 align 1 alias 0\n  store %0, %1 align 1 alias 0\n"
+            "  %4:i32 = iconst 6\n  %5:i32 = lshr %2, %4\n  %6:i32 = iconst 26\n  %7:i32 = shl %3, %6\n"
+            "  %8:i32 = or %5, %7\n  ret %8\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "rot2_neg_store_between_i32", "ptr, i32", "i32",
+            "  %2:i32 = load %0 align 1 alias 0\n  %3:i32 = iconst 6\n  %4:i32 = lshr %2, %3\n"
+            "  store %0, %1 align 1 alias 0\n  %5:i32 = load %0 align 1 alias 0\n  %6:i32 = iconst 26\n"
+            "  %7:i32 = shl %5, %6\n  %8:i32 = or %4, %7\n  ret %8\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "rot2_neg_volatile_i32", "ptr", "i32",
+            "  %1:i32 = load.volatile %0 align 1 alias 0\n  %2:i32 = iconst 6\n  %3:i32 = lshr %1, %2\n"
+            "  %4:i32 = load.volatile %0 align 1 alias 0\n  %5:i32 = iconst 26\n  %6:i32 = shl %4, %5\n"
+            "  %7:i32 = or %3, %6\n  ret %7\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "rot2_neg_diff_off_i32", "ptr", "i32",
+            "  %1:i64 = iconst 16\n  %2:ptr = ptradd %0, %1\n  %3:i32 = load %2 align 1 alias 0\n"
+            "  %4:i32 = iconst 6\n  %5:i32 = lshr %3, %4\n  %6:i64 = iconst 20\n  %7:ptr = ptradd %0, %6\n"
+            "  %8:i32 = load %7 align 1 alias 0\n  %9:i32 = iconst 26\n  %10:i32 = shl %8, %9\n"
+            "  %11:i32 = or %5, %10\n  ret %11\n", BUSTER_B2X_ARGS(""));
     b2x_def(g, B2X_ANY, "alloca_dynamic_call", "i64, i8, i16, i32, i1", "i64",
             "  %5:i64 = iconst 48\n  %6:ptr = alloca dyn %5 size 0 align 16\n  %7:i64 = iconst 8\n  %8:ptr = ptradd %6, %7\n  %9:i64 = not %0\n  %10:i64 = iconst 40\n  %11:ptr = ptradd %6, %10\n"
             "  store %6, %0 align 8 alias 0\n  store %8, %9 align 8 alias 0\n  store %11, %0 align 8 alias 0\n  %12:i16 = call @h_stack(%0, %9, %0, %9, %0, %9, %1, %2, %3, %4, %9)\n"
