@@ -4012,18 +4012,38 @@ static void wf_intern_t1m_miss_slow(WfEngine* restrict eng, uint32_t seg_base, u
     }
 }
 
-// How the two places of a home set and the two of the next one change when a name comes to the front that is at, or for want of it goes to,
-// place 0 to 3. The first eight numbers make the home set anew, of its own eight words (0 to 7) and the entry's four (8 to 11). The last four
-// are what goes to the place itself: the entry, or for a place in the next set the entry that has to leave the home set.
-static const uint64_t wf_t1_to_front[4][16] __attribute__((aligned(64))) = {
-    { 8, 9, 10, 11, 4, 5, 6, 7, 8, 9, 10, 11 },
-    { 0, 1, 2, 3, 8, 9, 10, 11, 8, 9, 10, 11 },
-    { 8, 9, 10, 11, 0, 1, 2, 3, 4, 5, 6, 7 },
-    { 8, 9, 10, 11, 0, 1, 2, 3, 4, 5, 6, 7 },
-};
+// Finds or makes the name KEY of 9 to 24 bytes, at src[src_off], whose home set is full of others, in a process that compiles one file. It
+// comes to the front of its home set, as names are used again soon after, and what stood there last takes its place in a set behind. The
+// tables have room. Returns its entry.
+BUSTER_WF_WARM_FE
+static __attribute__((noinline)) uint64_t wf_intern_medium_far(WfEngine* restrict eng, __m256i key, uint32_t hash, uint32_t len, uint32_t src_off)
+{
+    WfT1Entry* const home = eng->t1_sets[hash & eng->t1_mask].w;
+    uint32_t at = hash + 1u;
+    WfT1Place place = wf_t1_home_place(eng, key, at);
+    while (BUSTER_UNLIKELY(!place.found))
+    {
+        at += 1u;
+        place = wf_t1_home_place(eng, key, at);
+    }
+    const uint32_t id = eng->ident_count + 1u;
+    const __m256i old = _mm256_load_si256((const __m256i*)place.entry);
+    const uint64_t dk = (uint64_t)id | ((uint64_t)WF_TOK_IDENT << 32) | ((uint64_t)eng->t1_gen << 48);
+    const __m256i fresh = _mm256_blend_epi32(key, _mm256_set1_epi64x((long long)dk), 0xc0);
+    const __m256i entry = _mm256_mask_mov_epi64(old, (__mmask8)(0u - place.is_new), fresh);
+    eng->ident_str_off[id] = BUSTER_WF_IDENT_SRC_BIT | src_off;
+    eng->ident_str_len[id] = (uint16_t)len;
+    eng->ident_count += place.is_new;
+    eng->t1_used += place.is_new;
+    const __m256i first = _mm256_load_si256((const __m256i*)home);
+    const __m256i second = _mm256_load_si256((const __m256i*)(home + 1));
+    _mm256_store_si256((__m256i*)place.entry, second);
+    _mm256_store_si256((__m256i*)(home + 1), first);
+    _mm256_store_si256((__m256i*)home, entry);
+    return (uint64_t)_mm256_extract_epi64(entry, 3);
+}
 
-// The same for the names of 9 to 24 bytes in the queue of medium names. In a large unit many home sets are full, so there the next set is
-// looked at, too, and what is found or goes there comes to the front of its home set.
+// The same for the names of 9 to 24 bytes in the queue of medium names.
 static inline __attribute__((always_inline)) void wf_intern_medium_misses(WfEngine* restrict eng, uint32_t seg_base, uint32_t count, bool in_src, bool waits, bool tag)
 {
     WfTile* const restrict tile = eng->tile;
@@ -4064,23 +4084,13 @@ static inline __attribute__((always_inline)) void wf_intern_medium_misses(WfEngi
         WfT1Set* const set = sets + (hash & mask);
         // Of each entry four bits: three parts of the name and that it is in use. An entry has the name if they are all set, for which the
         // addition carries the first three into the last, and it is free if the last is not. The first of these bits, 3 or 7, is the place.
-        const __m512i home = _mm512_load_si512((const void*)set);
-        const __mmask8 same_home = _mm512_testn_epi64_mask(_mm512_ternarylogic_epi64(home, _mm512_broadcast_i64x4(key), in_use, 0x96), key_gen);
-        uint32_t same = _cvtmask8_u32(same_home);
-        bool rare = false;
-        if (!waits)
-        {
-            const bool last = (hash & mask) == mask;
-            const WfT1Set* const next = last ? set : set + 1;
-            const __mmask8 same_next = _mm512_testn_epi64_mask(_mm512_ternarylogic_epi64(_mm512_load_si512((const void*)next), _mm512_broadcast_i64x4(key), in_use, 0x96), key_gen);
-            same = _cvtmask16_u32(_mm512_kunpackb(same_next, same_home));
-            rare = last;
-        }
-        const uint32_t held = ((same & 0x7777u) + 0x1111u) & same;
-        const uint32_t places = (held | ~same) & (waits ? 0x88u : 0x8888u);
+        const __m512i differ = _mm512_ternarylogic_epi64(_mm512_load_si512((const void*)set), _mm512_broadcast_i64x4(key), in_use, 0x96);
+        const uint32_t same = _cvtmask8_u32(_mm512_testn_epi64_mask(differ, key_gen));
+        const uint32_t held = ((same & 0x77u) + 0x11u) & same;
+        const uint32_t places = (held | ~same) & 0x88u;
         const uint32_t place = _tzcnt_u32(places);
         const bool is_new = ((held >> (place & 31u)) & 1u) == 0u;
-        rare |= places == 0u;
+        bool rare = places == 0u;
         uint64_t baked = 0u;
         if (waits)
         {
@@ -4096,9 +4106,22 @@ static inline __attribute__((always_inline)) void wf_intern_medium_misses(WfEngi
         {
             eng->t1_used += wf_new_idents_end(eng, &to, in_src) + known;
             known = 0u;
-            wf_intern_t1m_miss_slow(eng, seg_base, idx, src_off);
-            sets = eng->t1_sets;
-            mask = eng->t1_mask;
+            if (in_src && !waits)
+            {
+                const uint64_t entry = wf_intern_medium_far(eng, key, hash, lens[j], src_off);
+                datas[idx] = (uint32_t)entry;
+                kinds[idx] = (uint8_t)(entry >> 32);
+                if (BUSTER_UNLIKELY((int64_t)entry < 0))
+                {
+                    wf_tile_record_dyn_line_cold(eng, seg_base + idx, src_off);
+                }
+            }
+            else
+            {
+                wf_intern_t1m_miss_slow(eng, seg_base, idx, src_off);
+                sets = eng->t1_sets;
+                mask = eng->t1_mask;
+            }
             to = wf_new_idents_begin(eng, gen);
         }
         else
@@ -4114,18 +4137,7 @@ static inline __attribute__((always_inline)) void wf_intern_medium_misses(WfEngi
                 fresh = __builtin_unpredictable(baked != 0u) ? baked | gen : fresh;
             }
             const uint64_t entry = __builtin_unpredictable(is_new) ? fresh : old;
-            const __m256i whole = _mm256_blend_epi32(key, _mm256_set1_epi64x((long long)entry), 0xc0);
-            if (waits)
-            {
-                _mm256_store_si256(slot, whole);
-            }
-            else
-            {
-                const uint64_t* const moves = wf_t1_to_front[place >> 2];
-                const __m512i to_place = _mm512_permutex2var_epi64(home, _mm512_load_si512((const void*)(moves + 8)), _mm512_castsi256_si512(whole));
-                _mm256_store_si256(slot, _mm512_castsi512_si256(to_place));
-                _mm512_store_si512((void*)set, _mm512_permutex2var_epi64(home, _mm512_load_si512((const void*)moves), _mm512_castsi256_si512(whole)));
-            }
+            _mm256_store_si256(slot, _mm256_blend_epi32(key, _mm256_set1_epi64x((long long)entry), 0xc0));
             datas[idx] = (uint32_t)entry;
             kinds[idx] = (uint8_t)(entry >> 32);
             if (BUSTER_UNLIKELY((int64_t)entry < 0))
@@ -4395,6 +4407,11 @@ static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t
         misses += miss;
     }
     eng->stats.l1_hits += (nm - misses);
+#pragma clang loop vectorize(disable) unroll(disable)
+    for (uint32_t q = 0u; q < misses; q += 1u)
+    {
+        __builtin_prefetch(eng->l2_idents + (hashes[missed[q]] & eng->l2_mask), 1, 3);
+    }
 #pragma clang loop vectorize(disable) unroll(disable)
     for (uint32_t q = 0u; q < misses; q += 1u)
     {
