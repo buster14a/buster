@@ -643,38 +643,44 @@ static uint32_t wf_fs_extern_object(WfEngine* eng, const WfPhraseMemo* f, uint32
     return next;
 }
 
-// A short definition owns one span from the first parameter through the closing brace. Its saved
-// kinds precede 16-bit values for every parameter name, keyword and literal
-// and the body's usual packed payloads. Reject a wide value before committing either part. The
-// largest store ends within 16 + 32 words of the start, inside wf_inl_store_fits' 64-word pad.
+// One span from the first parameter through the closing brace. Save up to 64 kinds
+// and 32 values in two vector stores, within wf_inl_store_fits' 64-word pad.
+// If the values need more space, leave both parts to their ordinary writers.
 static inline bool wf_fs_store_span(WfEngine* eng, uint32_t ps, uint32_t span, uint32_t np, uint32_t* tok_off, uint32_t* data_off)
 {
     const uint8_t* const k = eng->tile->kind + ps;
     const uint32_t* const d = eng->tile->data + ps;
     const __m512i vk = _mm512_loadu_si512(k);
-    const uint64_t payload = _bzhi_u64(wf_inl_payload_mask(vk), span) | wf_inl_list_mask(vk, np);
-    const __m512i v0 = _mm512_maskz_compress_epi32((__mmask16)payload, _mm512_loadu_si512(d));
-    const __m512i v1 = _mm512_maskz_compress_epi32((__mmask16)(payload >> 16), _mm512_loadu_si512(d + 16u));
-    const __m512i v2 = _mm512_maskz_compress_epi32((__mmask16)(payload >> 32), _mm512_loadu_si512(d + 32u));
-    const __m512i v3 = _mm512_maskz_compress_epi32((__mmask16)(payload >> 48), _mm512_loadu_si512(d + 48u));
+    const uint64_t payload = wf_inl_span_mask(vk, span);
+    const uint32_t count = (uint32_t)__builtin_popcountll(payload);
+    const __m512i order = _mm512_load_si512(wf_iota64);
+    const __m512i which = _mm512_maskz_compress_epi8(payload, order);
+    const __m512i v0 = _mm512_maskz_loadu_epi32((__mmask16)payload, d);
+    const __m512i v1 = _mm512_maskz_loadu_epi32((__mmask16)(payload >> 16), d + 16u);
+    const __m512i v2 = _mm512_maskz_loadu_epi32((__mmask16)(payload >> 32), d + 32u);
+    const __m512i v3 = _mm512_maskz_loadu_epi32((__mmask16)(payload >> 48), d + 48u);
     const __m512i bits = _mm512_or_si512(_mm512_or_si512(v0, v1), _mm512_or_si512(v2, v3));
-    const bool fits = _mm512_test_epi32_mask(bits, _mm512_set1_epi32(-65536)) == 0u;
+    const bool fits = count <= 32u && _mm512_test_epi32_mask(bits, _mm512_set1_epi32(-65536)) == 0u;
     if (fits)
     {
         const uint32_t start = eng->inl_data_used;
         const uint32_t at = start + ((span + 3u) >> 2);
-        const uint32_t n1 = (uint32_t)__builtin_popcount((uint16_t)payload);
-        const uint32_t n2 = (uint32_t)__builtin_popcount((uint32_t)payload);
-        const uint32_t n3 = (uint32_t)__builtin_popcountll(payload & UINT64_C(0xffffffffffff));
         uint8_t* const values = (uint8_t*)(eng->inl_data + at);
         _mm512_storeu_si512(eng->inl_data + start, vk);
-        _mm256_storeu_si256((void*)values, _mm512_cvtepi32_epi16(v0));
-        _mm256_storeu_si256((void*)(values + 2u * n1), _mm512_cvtepi32_epi16(v1));
-        _mm256_storeu_si256((void*)(values + 2u * n2), _mm512_cvtepi32_epi16(v2));
-        _mm256_storeu_si256((void*)(values + 2u * n3), _mm512_cvtepi32_epi16(v3));
+        // Take bytes 0,1 of each dword into two vectors of 16-bit values.
+        const __m512i low = _mm512_and_si512(order, _mm512_set1_epi8((char)0xfe));
+        const __m512i pack = _mm512_add_epi8(low, order);
+        const __m512i a = _mm512_permutex2var_epi8(v0, pack, v1);
+        const __m512i b = _mm512_permutex2var_epi8(v2, pack, v3);
+        // The compressed token numbers are word indices across a and b. Word
+        // i needs the two byte indices 2*i and 2*i+1 in little-endian order.
+        const __m512i word = _mm512_cvtepu8_epi16(_mm512_castsi512_si256(which));
+        const __m512i base = _mm512_add_epi16(_mm512_slli_epi16(word, 9), _mm512_slli_epi16(word, 1));
+        const __m512i pick = _mm512_add_epi16(base, _mm512_set1_epi16(256));
+        _mm512_storeu_si512(values, _mm512_permutex2var_epi8(a, pick, b));
         *tok_off = start * 4u + np + 1u;
         *data_off = at;
-        eng->inl_data_used = at + (((uint32_t)__builtin_popcountll(payload) + 1u) >> 1);
+        eng->inl_data_used = at + ((count + 1u) >> 1);
     }
     return fits;
 }
@@ -946,7 +952,7 @@ static inline bool wf_fs_checked_list(const WfEngine* eng, uint32_t* slots, uint
         const __mmask16 m = (__mmask16)_bzhi_u32(65535u, n);
         const __m256i prev = _mm256_loadu_si256((const void*)(eng->tile->kind + p));
         const uint32_t kd = _mm256_mask_cmpneq_epi8_mask(m, _mm256_loadu_si256((const void*)k), prev);
-        const __mmask16 payload = (__mmask16)wf_inl_list_mask(_mm512_loadu_si512(k), n);
+        const __mmask16 payload = (__mmask16)wf_inl_span_mask(_mm512_loadu_si512(k), n);
         const uint32_t dd = _mm512_mask_cmpneq_epi32_mask(payload, _mm512_loadu_si512(d), _mm512_loadu_si512(eng->tile->data + p));
         ok = (kd | dd) == 0u;
     }

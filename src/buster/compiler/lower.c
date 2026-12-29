@@ -6242,8 +6242,8 @@ static inline uint64_t wf_inl_payload_mask(__m512i kinds)
            _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(WF_TOK_KW_AUTO));
 }
 
-// Only punctuation can lose its spelling in a parameter list.
-static inline uint64_t wf_inl_list_mask(__m512i kinds, uint32_t n)
+// A short span uses the same rule for its list and body. Only punctuation can lose its spelling.
+static inline uint64_t wf_inl_span_mask(__m512i kinds, uint32_t n)
 {
     const __m512i rel = _mm512_sub_epi8(kinds, _mm512_set1_epi8(WF_TOK_LPAREN));
     return _bzhi_u64(_mm512_cmpge_epu8_mask(rel, _mm512_set1_epi8(WF_TOK_KW_BASE - WF_TOK_LPAREN)), n);
@@ -6257,12 +6257,12 @@ static void wf_read_inline_span(const WfEngine* eng, const WfDeferredInline* d, 
     const uint32_t n = params ? d->nparams : d->tok_count;
     const uint8_t* const body = (const uint8_t*)eng->inl_data + d->tok_off;
     const __m512i list = _mm512_loadu_si512(body - d->nparams - 1u);
-    const uint64_t names = wf_inl_list_mask(list, d->nparams);
+    const uint64_t names = wf_inl_span_mask(list, d->nparams);
     const uint32_t rank = params ? 0u : (uint32_t)__builtin_popcountll(names);
     const uint8_t* src = (const uint8_t*)(eng->inl_data + d->data_off) + 2u * rank;
     const __m512i kinds = params ? list : _mm512_loadu_si512(body);
     const uint64_t live = _bzhi_u64(~UINT64_C(0), n);
-    uint64_t mask = params ? names : wf_inl_payload_mask(kinds) & live;
+    uint64_t mask = params ? names : wf_inl_span_mask(kinds, n);
     _mm512_mask_storeu_epi8(k, live, kinds);
     for (uint32_t t = 0u; t < n; t += 16u)
     {

@@ -24,6 +24,13 @@ static inline int un_exact(int x)
     return x UN_TWENTY_SEVEN + 65535;
 }
 
+// Like un_exact this has 64 tokens, but 33 carry values. The last x
+// would be lost if the writer tried to keep them all in one vector.
+static inline unsigned long un_many(const unsigned long x)
+{
+    return x UN_TWENTY_SEVEN;
+}
+
 static inline int un_after(int x)
 {
     return +x UN_TWENTY_SEVEN + 2;
@@ -47,6 +54,12 @@ static inline int un_atomic(_Atomic(int)* a, int b)
     return (*a += b) + _Generic(a, UnAtomic*: 11, default: 3000);
 }
 
+static inline int un_local(int x)
+{
+    _Atomic int value = x;
+    return _Generic(&value, UnAtomic*: 7, default: 5000) + value;
+}
+
 static inline __attribute__((always_inline)) uint64_t un_wide(uint64_t a, int b)
 {
     return a + (uint64_t)b * 0x100000005ULL;
@@ -67,5 +80,6 @@ uint64_t un_check_inline(int x)
     double (*volatile mix)(double, int, double) = un_mixed;
     UnAtomic a = 37;
     const int low = un_before(x) + 3 * exact(x) + 7 * un_after(x) + un_high(x) + un_atomic(&a, x);
-    return un_wide((uint64_t)low, x) + (uint64_t)(100.0 + mix(0.5, x, 2.5) + un_mixed(4.0, x, 0.25));
+    return un_wide((uint64_t)low, x) + un_many((unsigned)x) + (unsigned)un_local(x) +
+           (uint64_t)(100.0 + mix(0.5, x, 2.5) + un_mixed(4.0, x, 0.25));
 }
