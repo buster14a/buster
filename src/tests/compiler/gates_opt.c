@@ -268,6 +268,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "array_static", 1u, "", 0u },
     { "asm_atomics", 1u, "", 0u },
     { "atomic_128", 0u, "cmpxchg16b 1", 1u },
+    { "atomic_builtin_args", 0u, "cmpxchg16b 6", 6u },
     { "atomic_objects", 590u, "", 0u },
     { "atomic_paths", 72u, "", 0u },
     { "atomic_rmw", 4u, "", 0u },
@@ -1459,6 +1460,57 @@ static bool wf_opt_atomic16_calls(const WfGateCfg* cfg)
                     d == 0u ? "buster-cc" : "buster-opt -O2 --opt-strict", syms[seen]);
             wf_print_file_tail(log, 2048u);
             ok = false;
+        }
+    }
+    return ok;
+}
+
+// Volatile memory-order and weak arguments in __atomic_* builtins must emit their loads on both drivers (#6675).
+static bool wf_opt_atomic_vol_args(const WfGateCfg* cfg)
+{
+    static const char* const src_text =
+        "volatile int vmo = 0;\n"
+        "volatile unsigned char vwk = 0;\n"
+        "int f_load(int* p) { return __atomic_load_n(p, vmo); }\n"
+        "void f_store(int* p, int v) { __atomic_store_n(p, v, vmo); }\n"
+        "int f_rmw(int* p, int v) { return __atomic_fetch_add(p, v, vmo); }\n"
+        "_Bool f_cas(int* p, int* e, int d) { return __atomic_compare_exchange_n(p, e, d, vwk, vmo, vmo); }\n"
+        "__attribute__((target(\"cx16\"))) _Bool f_cas16(__int128* p, __int128* e, __int128 d) { return __atomic_compare_exchange_n(p, e, d, vwk, vmo, vmo); }\n"
+        "__int128 f_load16(__int128* p) { return __atomic_load_n(p, vmo); }\n"
+        "void f_store16(__int128* p, __int128 v) { __atomic_store_n(p, v, vmo); }\n"
+        "__int128 f_rmw16(__int128* p, __int128 v) { return __atomic_fetch_add(p, v, vmo); }\n";
+    char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX], cmd[PATH_MAX + 64], line[256];
+    snprintf(src, sizeof(src), "%s/opt_atomic_vol.c", cfg->tmp_dir);
+    bool ok = wf_write_text(src, src_text);
+    for (uint32_t d = 0u; d < 2u && ok; d += 1u)
+    {
+        const bool is_opt = d != 0u;
+        snprintf(obj, sizeof(obj), "%s/opt_atomic_vol_%s.o", cfg->tmp_dir, is_opt ? "opt" : "cc");
+        snprintf(log, sizeof(log), "%s/opt_atomic_vol_%s.log", cfg->tmp_dir, is_opt ? "opt" : "cc");
+        char* av_cc[] = { (char*)cfg->wf_cc_bin, "-c", src, "-o", obj, NULL };
+        char* av_opt[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "-c", src, "-o", obj, NULL };
+        uint32_t mo_hits = 0u;
+        uint32_t wk_hits = 0u;
+        if (wf_run_proc(is_opt ? av_opt : av_cc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0)
+        {
+            snprintf(cmd, sizeof(cmd), "objdump -dr '%s'", obj);
+            FILE* const fp = popen(cmd, "r");
+            while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+            {
+                mo_hits += strstr(line, "R_X86_64_") != NULL && strstr(line, "vmo") != NULL ? 1u : 0u;
+                wk_hits += strstr(line, "R_X86_64_") != NULL && strstr(line, "vwk") != NULL ? 1u : 0u;
+            }
+            ok = fp != NULL && pclose(fp) == 0 && mo_hits == 10u && wk_hits == 2u;
+        }
+        else
+        {
+            ok = false;
+        }
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: %s dropped volatile memory-order/weak loads (vmo=%u/10, vwk=%u/2):\n",
+                    is_opt ? "buster-opt -O2" : "buster-cc", mo_hits, wk_hits);
+            wf_print_file_tail(log, 2048u);
         }
     }
     return ok;
@@ -3401,7 +3453,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool tail = wf_opt_tail(cfg);
     const bool arena_reuse = wf_opt_arena_reuse(cfg, cfg->wf_opt_cc_bin, "self", NULL, 0u, true);
     const bool isa = wf_opt_isa_control(cfg);
-    const bool unseen = wf_opt_unseen(cfg) && wf_opt_atomic16_calls(cfg);
+    const bool unseen = wf_opt_unseen(cfg) && wf_opt_atomic16_calls(cfg) && wf_opt_atomic_vol_args(cfg);
     const bool dead_locals = wf_opt_dead_locals(cfg);
     const bool atomic = wf_opt_atomic(cfg);
     const bool thread_pointer = wf_opt_thread_pointer(cfg);
