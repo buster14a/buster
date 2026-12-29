@@ -98,6 +98,7 @@ Part of [the wavefront guide](wavefront.md).
   wrappers, queries, static initializers and ABI.
 - `sse_shift_q.c` ([#6832](https://github.com/buster14a/buster/issues/6832)): SSE2 scalar-count qword shifts, wrappers,
   queries, 64-bit boundaries, static initializers and ABI.
+- `sse_shift_w.c` ([#6846](https://github.com/buster14a/buster/issues/6846)): SSE2 word shifts.
 - `two_phase.c`: two-phase tile lowering (`bdepth==0` `FILE_SCOPE` sweep then continuous `FUNC_BODY`
   sweep), C17 ordering flush guards (`#pragma pack`, forward struct completion, K&R prototypes, globals
   and weak functions), lazy `static inline` deferral (unused, direct, transitive, address-taken and

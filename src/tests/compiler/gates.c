@@ -5996,6 +5996,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "splice_token",
                                 "sse_shift",
                                 "sse_shift_q",
+                                "sse_shift_w",
                                 "static_linkage",
                                 "str_subscript",
                                 "stream_self",

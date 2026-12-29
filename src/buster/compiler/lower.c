@@ -2638,7 +2638,8 @@ typedef enum WfBuiltinType : uint8_t
     WF_BT_FLOAT,
     WF_BT_DOUBLE,
     WF_BT_POINTER, // to void
-    WF_BT_V16QI,   // the vectors: how many lanes, of char, int or long long
+    WF_BT_V16QI,   // the vectors: how many lanes, of char, short, int or long long
+    WF_BT_V8HI,
     WF_BT_V4SI,
     WF_BT_V2DI,
     WF_BT_V32QI,
@@ -2711,6 +2712,9 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_PALIGNR128,
     WF_BUILTIN_PSHUFB128,
     WF_BUILTIN_PMULUDQ128,
+    WF_BUILTIN_PSLLWI128,
+    WF_BUILTIN_PSRLWI128,
+    WF_BUILTIN_PSRAWI128,
     WF_BUILTIN_PSLLDI128,
     WF_BUILTIN_PSRLDI128,
     WF_BUILTIN_PSRADI128,
@@ -2787,6 +2791,9 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     [WF_BUILTIN_PALIGNR128] = { "ia32_palignr128", { WF_BT_V16QI, 3u, 3u, { WF_BT_V16QI, WF_BT_V16QI, WF_BT_CONSTANT } }, 0u },
     [WF_BUILTIN_PSHUFB128] = { "ia32_pshufb128", { WF_BT_V16QI, 2u, 2u, { WF_BT_V16QI, WF_BT_V16QI } }, 0u },
     [WF_BUILTIN_PMULUDQ128] = { "ia32_pmuludq128", { WF_BT_V2DI, 2u, 2u, { WF_BT_V4SI, WF_BT_V4SI } }, 0u },
+    [WF_BUILTIN_PSLLWI128] = { "ia32_psllwi128", { WF_BT_V8HI, 2u, 2u, { WF_BT_V8HI, WF_BT_INT } }, 0u },
+    [WF_BUILTIN_PSRLWI128] = { "ia32_psrlwi128", { WF_BT_V8HI, 2u, 2u, { WF_BT_V8HI, WF_BT_INT } }, 0u },
+    [WF_BUILTIN_PSRAWI128] = { "ia32_psrawi128", { WF_BT_V8HI, 2u, 2u, { WF_BT_V8HI, WF_BT_INT } }, 0u },
     [WF_BUILTIN_PSLLDI128] = { "ia32_pslldi128", { WF_BT_V4SI, 2u, 2u, { WF_BT_V4SI, WF_BT_INT } }, 0u },
     [WF_BUILTIN_PSRLDI128] = { "ia32_psrldi128", { WF_BT_V4SI, 2u, 2u, { WF_BT_V4SI, WF_BT_INT } }, 0u },
     [WF_BUILTIN_PSRADI128] = { "ia32_psradi128", { WF_BT_V4SI, 2u, 2u, { WF_BT_V4SI, WF_BT_INT } }, 0u },
@@ -2861,14 +2868,15 @@ static const WfNamedBuiltinRow* wf_named_builtin_find_cold(const WfEngine* eng, 
 
 static inline bool wf_builtin_is_sse_shift(WfNamedBuiltin which)
 {
-    return which >= WF_BUILTIN_PSLLDI128 && which <= WF_BUILTIN_PSRLQI128;
+    return which >= WF_BUILTIN_PSLLWI128 && which <= WF_BUILTIN_PSRLQI128;
 }
 
 static inline bool wf_sig_is_sse_shift(const WfBuiltinSig* sig)
 {
-    return sig == &wf_named_builtins[WF_BUILTIN_PSLLDI128].sig || sig == &wf_named_builtins[WF_BUILTIN_PSRLDI128].sig ||
-           sig == &wf_named_builtins[WF_BUILTIN_PSRADI128].sig || sig == &wf_named_builtins[WF_BUILTIN_PSLLQI128].sig ||
-           sig == &wf_named_builtins[WF_BUILTIN_PSRLQI128].sig;
+    return sig == &wf_named_builtins[WF_BUILTIN_PSLLWI128].sig || sig == &wf_named_builtins[WF_BUILTIN_PSRLWI128].sig ||
+           sig == &wf_named_builtins[WF_BUILTIN_PSRAWI128].sig || sig == &wf_named_builtins[WF_BUILTIN_PSLLDI128].sig ||
+           sig == &wf_named_builtins[WF_BUILTIN_PSRLDI128].sig || sig == &wf_named_builtins[WF_BUILTIN_PSRADI128].sig ||
+           sig == &wf_named_builtins[WF_BUILTIN_PSLLQI128].sig || sig == &wf_named_builtins[WF_BUILTIN_PSRLQI128].sig;
 }
 
 // Whether identifier ID is a supported non-keyword compiler builtin (#6723).
@@ -2983,7 +2991,11 @@ static WfType wf_builtin_type_cold(WfEngine* eng, uint8_t type)
     if (wf_builtin_type_is_vector(type))
     {
         const uint32_t size = type <= WF_BT_V2DI ? 16u : type <= WF_BT_V4DI ? 32u : 64u;
-        const WfType lane = wf_type_int(type == WF_BT_V4SI ? WF_RANK_INT : type == WF_BT_V2DI || type == WF_BT_V4DI ? WF_RANK_LONG_LONG : WF_RANK_CHAR, false);
+        const WfRank rank = type == WF_BT_V8HI                         ? WF_RANK_SHORT
+                          : type == WF_BT_V4SI                         ? WF_RANK_INT
+                          : type == WF_BT_V2DI || type == WF_BT_V4DI   ? WF_RANK_LONG_LONG
+                                                                       : WF_RANK_CHAR;
+        const WfType lane = wf_type_int(rank, false);
         result = wf_type_make(wf_make_vector_type_cold(eng, lane.word, size, size), lane.code);
     }
     else

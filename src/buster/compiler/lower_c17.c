@@ -7991,14 +7991,20 @@ static bool wf_eval_named_builtin_cold(
         case WF_BUILTIN_PALIGNR128: BUSTER_WF_CODE(0x66u, 0x0Fu, 0x3Au, 0x0Fu, 0xC1u, imm); break;
         case WF_BUILTIN_PSHUFB128: BUSTER_WF_CODE(0x66u, 0x0Fu, 0x38u, 0x00u, 0xC1u); break;
         case WF_BUILTIN_PMULUDQ128: BUSTER_WF_CODE(0x66u, 0x0Fu, 0xF4u, 0xC1u); break;
+        case WF_BUILTIN_PSLLWI128:
+        case WF_BUILTIN_PSRLWI128:
+        case WF_BUILTIN_PSRAWI128:
         case WF_BUILTIN_PSLLDI128:
         case WF_BUILTIN_PSRLDI128:
         case WF_BUILTIN_PSRADI128:
         case WF_BUILTIN_PSLLQI128:
         case WF_BUILTIN_PSRLQI128:
         {
-            // The count's 32 bits are unsigned: one beyond the lane width gives 0 (or sign-fill for psrad).
-            const uint8_t op = which == WF_BUILTIN_PSLLDI128 ? 0xF2u
+            // The count's 32 bits are unsigned: one beyond the lane width gives 0 (or sign-fill for psraw/psrad).
+            const uint8_t op = which == WF_BUILTIN_PSLLWI128 ? 0xF1u
+                             : which == WF_BUILTIN_PSRLWI128 ? 0xD1u
+                             : which == WF_BUILTIN_PSRAWI128 ? 0xE1u
+                             : which == WF_BUILTIN_PSLLDI128 ? 0xF2u
                              : which == WF_BUILTIN_PSRLDI128 ? 0xD2u
                              : which == WF_BUILTIN_PSRADI128 ? 0xE2u
                              : which == WF_BUILTIN_PSLLQI128 ? 0xF3u

@@ -700,6 +700,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "splice_token_blank", true },
     { "sse_shift", true },
     { "sse_shift_q", true },
+    { "sse_shift_w", true },
     { "static_int128", false },
     { "static_linkage", true },
     { "static_lit", true },

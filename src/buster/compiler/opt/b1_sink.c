@@ -642,6 +642,9 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             case WF_BUILTIN_PALIGNR128: insn = WF_VEC_PALIGNR; break;
             case WF_BUILTIN_PSHUFB128: insn = WF_VEC_PSHUFB; break;
             case WF_BUILTIN_PMULUDQ128: insn = WF_VEC_PMULUDQ; break;
+            case WF_BUILTIN_PSLLWI128:
+            case WF_BUILTIN_PSRLWI128:
+            case WF_BUILTIN_PSRAWI128:
             case WF_BUILTIN_PSLLDI128:
             case WF_BUILTIN_PSRLDI128:
             case WF_BUILTIN_PSRADI128:
@@ -649,7 +652,10 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             case WF_BUILTIN_PSRLQI128:
             {
                 what = WF_B1_VB_SHIFT;
-                insn = which == WF_BUILTIN_PSLLDI128 ? WF_VEC_PSLLD
+                insn = which == WF_BUILTIN_PSLLWI128 ? WF_VEC_PSLLW
+                     : which == WF_BUILTIN_PSRLWI128 ? WF_VEC_PSRLW
+                     : which == WF_BUILTIN_PSRAWI128 ? WF_VEC_PSRAW
+                     : which == WF_BUILTIN_PSLLDI128 ? WF_VEC_PSLLD
                      : which == WF_BUILTIN_PSRLDI128 ? WF_VEC_PSRLD
                      : which == WF_BUILTIN_PSRADI128 ? WF_VEC_PSRAD
                      : which == WF_BUILTIN_PSLLQI128 ? WF_VEC_PSLLQ
