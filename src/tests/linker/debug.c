@@ -4343,6 +4343,248 @@ static void foreign_debug_test_merge(ForeignTestTally* tally, Arena* arena)
     arena_pop_to(arena, mark);
 }
 
+// -g3 COMDAT .debug_macro redirection (#6447): references from kept debug sections into a discarded
+// COMDAT group's debug member point to the kept group's member when its name and uncompressed size
+// match (matching GNU ld, instead of writing 0), and fall back to tombstone 0 when sizes differ.
+static void foreign_debug_test_comdat_macros(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, bool cross_check, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    ForeignTestPath errors;
+    snprintf(errors, sizeof(errors), "%s/comdat_macros.err", directory);
+
+    // 1. Hand-assembled COMDAT .debug_macro groups:
+    //    obj1: 4-byte non-COMDAT .debug_macro header (offset 0) + 8-byte COMDAT group `g_macro` (offset 4).
+    //    obj2: 4-byte non-COMDAT .debug_macro referencing its own 8-byte COMDAT `g_macro` -> must resolve to 4!
+    //    obj3: 4-byte non-COMDAT .debug_macro referencing its own 12-byte COMDAT `g_macro` (size mismatch) -> must stay 0!
+    static const char s1[] =
+        ".text\n.globl _start\n_start:\nmov $60, %eax\nxor %edi, %edi\nsyscall\n"
+        ".section .debug_macro,\"\",@progbits\n.long 0x11223344\n"
+        ".section .debug_macro,\"G\",@progbits,g_macro,comdat\n.long 0xaaaaaaaa, 0xbbbbbbbb\n";
+    static const char s2[] =
+        ".section .debug_macro,\"G\",@progbits,g_macro,comdat\n.Lgrp2:\n.long 0xaaaaaaaa, 0xbbbbbbbb\n"
+        ".section .debug_macro,\"\",@progbits\n.long .Lgrp2\n";
+    static const char s3[] =
+        ".section .debug_macro,\"G\",@progbits,g_macro,comdat\n.Lgrp3:\n.long 0x1, 0x2, 0x3\n"
+        ".section .debug_macro,\"\",@progbits\n.long .Lgrp3\n";
+    ForeignTestPath p_s1;
+    ForeignTestPath p_s2;
+    ForeignTestPath p_s3;
+    ForeignTestPath p_o1;
+    ForeignTestPath p_o2;
+    ForeignTestPath p_o3;
+    ForeignTestPath p_out1;
+    ForeignTestPath p_out3;
+    snprintf(p_s1, sizeof(p_s1), "%s/cmacro1.s", directory);
+    snprintf(p_s2, sizeof(p_s2), "%s/cmacro2.s", directory);
+    snprintf(p_s3, sizeof(p_s3), "%s/cmacro3.s", directory);
+    snprintf(p_o1, sizeof(p_o1), "%s/cmacro1.o", directory);
+    snprintf(p_o2, sizeof(p_o2), "%s/cmacro2.o", directory);
+    snprintf(p_o3, sizeof(p_o3), "%s/cmacro3.o", directory);
+    snprintf(p_out1, sizeof(p_out1), "%s/cmacro_out_1", directory);
+    snprintf(p_out3, sizeof(p_out3), "%s/cmacro_out_3", directory);
+    bool asm_ok = foreign_test_write(p_s1, s1, sizeof(s1) - 1) &&
+                  foreign_test_write(p_s2, s2, sizeof(s2) - 1) &&
+                  foreign_test_write(p_s3, s3, sizeof(s3) - 1);
+    if (asm_ok)
+    {
+        char* a1[] = { (char*)BUSTER_TEST_CC, (char*)"-c", p_s1, (char*)"-o", p_o1, 0 };
+        char* a2[] = { (char*)BUSTER_TEST_CC, (char*)"-c", p_s2, (char*)"-o", p_o2, 0 };
+        char* a3[] = { (char*)BUSTER_TEST_CC, (char*)"-c", p_s3, (char*)"-o", p_o3, 0 };
+        asm_ok = test_run(a1, "/dev/null", errors) == 0 && test_run(a2, "/dev/null", errors) == 0 && test_run(a3, "/dev/null", errors) == 0;
+    }
+    foreign_test_expect(tally, asm_ok, "write and assemble the COMDAT .debug_macro fixtures for #6447", errors);
+    if (asm_ok)
+    {
+        char* l1[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-static", (char*)"-pie", (char*)"--lanes=1", p_o1, p_o2, p_o3, (char*)"-o", p_out1, 0 };
+        char* l3[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-static", (char*)"-pie", (char*)"--lanes=3", p_o1, p_o2, p_o3, (char*)"-o", p_out3, 0 };
+        const bool ok1 = test_run(l1, "/dev/null", errors) == 0;
+        const bool ok3 = test_run(l3, "/dev/null", errors) == 0;
+        const String8 b1 = ok1 ? foreign_test_read(arena, p_out1) : (String8){ 0 };
+        const String8 b3 = ok3 ? foreign_test_read(arena, p_out3) : (String8){ 0 };
+        const DynamicTestImage img1 = dynamic_test_image(b1);
+        const DynamicTestImage img3 = dynamic_test_image(b3);
+        const Elf64_Shdr* sh1 = dynamic_test_section(&img1, ".debug_macro");
+        const Elf64_Shdr* sh3 = dynamic_test_section(&img3, ".debug_macro");
+        const String8 m1 = sh1 != 0 && sh1->sh_offset + sh1->sh_size <= b1.length
+                               ? (String8){ .pointer = b1.pointer + sh1->sh_offset, .length = sh1->sh_size }
+                               : (String8){ 0 };
+        const String8 m3 = sh3 != 0 && sh3->sh_offset + sh3->sh_size <= b3.length
+                               ? (String8){ .pointer = b3.pointer + sh3->sh_offset, .length = sh3->sh_size }
+                               : (String8){ 0 };
+        uint32_t w0 = 0;
+        uint32_t w3 = 0;
+        uint32_t w4 = 0;
+        if (m1.length == 20)
+        {
+            memcpy(&w0, m1.pointer + 0, 4);
+            memcpy(&w3, m1.pointer + 12, 4);
+            memcpy(&w4, m1.pointer + 16, 4);
+        }
+        // Expected layout: [0..3] 0x11223344, [4..11] kept COMDAT (8 bytes), [12..15] obj2 ref -> 4, [16..19] obj3 size-mismatch ref -> 0.
+        foreign_test_expect(tally, ok1 && ok3 && m1.length == 20 && m3.length == 20 && memcmp(m1.pointer, m3.pointer, 20) == 0 &&
+                                   w0 == 0x11223344u && w3 == 4u && w4 == 0u,
+                            "COMDAT .debug_macro redirects same-size member to kept offset and keeps 0 on size mismatch", errors);
+    }
+
+    // 2. Real GCC -g3 (and -g3 -gz=zlib) reproducer from #6447: every object's DW_MACRO_import points
+    //    to the kept header macro group (non-zero, matching GNU ld and gdb `included at a.c:1`).
+    static const char h_src[] = "#define ANSWER 42\n";
+    static const char b_src[] = "#include \"h.h\"\nint second(int x) { return x + ANSWER; }\n";
+    static const char a_src[] = "#include \"h.h\"\nint second(int);\nint main(void) { return second(1) - ANSWER; }\n";
+    ForeignTestPath p_h;
+    ForeignTestPath p_b;
+    ForeignTestPath p_a;
+    snprintf(p_h, sizeof(p_h), "%s/h.h", directory);
+    snprintf(p_b, sizeof(p_b), "%s/cmacro_b.c", directory);
+    snprintf(p_a, sizeof(p_a), "%s/cmacro_a.c", directory);
+    bool g3_ready = foreign_test_write(p_h, h_src, sizeof(h_src) - 1) &&
+                    foreign_test_write(p_b, b_src, sizeof(b_src) - 1) &&
+                    foreign_test_write(p_a, a_src, sizeof(a_src) - 1);
+    foreign_test_expect(tally, g3_ready, "write the gcc -g3 sources for #6447", errors);
+    for (uint32_t gz = 0; g3_ready && gz < 2; gz += 1)
+    {
+        ForeignTestPath o_b;
+        ForeignTestPath o_a;
+        ForeignTestPath out_ours;
+        ForeignTestPath out_ours3;
+        snprintf(o_b, sizeof(o_b), "%s/cmacro_b_%u.o", directory, gz);
+        snprintf(o_a, sizeof(o_a), "%s/cmacro_a_%u.o", directory, gz);
+        snprintf(out_ours, sizeof(out_ours), "%s/cmacro_g3_%u_1", directory, gz);
+        snprintf(out_ours3, sizeof(out_ours3), "%s/cmacro_g3_%u_3", directory, gz);
+        char* cb[] = { (char*)"gcc", (char*)"-g3", (char*)(gz != 0 ? "-gz=zlib" : "-gz=none"), (char*)"-c", p_b, (char*)"-o", o_b, 0 };
+        char* ca[] = { (char*)"gcc", (char*)"-g3", (char*)(gz != 0 ? "-gz=zlib" : "-gz=none"), (char*)"-c", p_a, (char*)"-o", o_a, 0 };
+        const bool compiled = test_run(cb, "/dev/null", errors) == 0 && test_run(ca, "/dev/null", errors) == 0;
+        foreign_test_expect(tally, compiled, gz != 0 ? "compile gcc -g3 -gz=zlib fixtures for #6447" : "compile gcc -g3 fixtures for #6447", errors);
+        if (!compiled)
+        {
+            continue;
+        }
+        bool linked1 = false;
+        bool linked3 = false;
+        for (uint32_t pass = 0; pass < 2; pass += 1)
+        {
+            ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1);
+            char** arguments = BUSTER_ARENA_PUSH_ARRAY(arena, char*, BUSTER_FOREIGN_TEST_MAX_ARGUMENTS + 16);
+            if (line != 0 && arguments != 0)
+            {
+                *line = (ForeignTestLine){ 0 };
+                foreign_test_pie_begin(line, system);
+                foreign_test_add(line, o_b, true, true);
+                foreign_test_add(line, o_a, true, true);
+                foreign_test_pie_end(line, system);
+                uint32_t count = 0;
+                arguments[count++] = (char*)"/proc/self/exe";
+                arguments[count++] = (char*)"link-foreign";
+                arguments[count++] = (char*)"-pie";
+                arguments[count++] = (char*)"--dynamic-linker";
+                arguments[count++] = (char*)"/lib64/ld-linux-x86-64.so.2";
+                arguments[count++] = (char*)(pass == 0 ? "--lanes=1" : "--lanes=3");
+                arguments[count++] = (char*)"-o";
+                arguments[count++] = pass == 0 ? out_ours : out_ours3;
+                for (uint32_t i = 0; i < line->our_count; i += 1)
+                {
+                    arguments[count++] = line->ours[i];
+                }
+                arguments[count] = 0;
+                const bool ok = test_run(arguments, "/dev/null", errors) == 0;
+                if (pass == 0)
+                {
+                    linked1 = ok;
+                }
+                else
+                {
+                    linked3 = ok;
+                }
+            }
+        }
+        const String8 bytes1 = linked1 ? foreign_test_read(arena, out_ours) : (String8){ 0 };
+        const String8 bytes3 = linked3 ? foreign_test_read(arena, out_ours3) : (String8){ 0 };
+        const DynamicTestImage gimg1 = dynamic_test_image(bytes1);
+        const DynamicTestImage gimg3 = dynamic_test_image(bytes3);
+        const Elf64_Shdr* gsh1 = dynamic_test_section(&gimg1, ".debug_macro");
+        const Elf64_Shdr* gsh3 = dynamic_test_section(&gimg3, ".debug_macro");
+        const String8 mac1 = gsh1 != 0 && gsh1->sh_offset + gsh1->sh_size <= bytes1.length
+                                 ? (String8){ .pointer = bytes1.pointer + gsh1->sh_offset, .length = gsh1->sh_size }
+                                 : (String8){ 0 };
+        const String8 mac3 = gsh3 != 0 && gsh3->sh_offset + gsh3->sh_size <= bytes3.length
+                                 ? (String8){ .pointer = bytes3.pointer + gsh3->sh_offset, .length = gsh3->sh_size }
+                                 : (String8){ 0 };
+        foreign_test_expect(tally, linked1 && linked3 && mac1.length != 0 && mac1.length == mac3.length &&
+                                   memcmp(mac1.pointer, mac3.pointer, mac1.length) == 0,
+                            gz != 0 ? "gcc -g3 -gz=zlib .debug_macro matches across 1 and 3 lanes" :
+                                      "gcc -g3 .debug_macro matches across 1 and 3 lanes",
+                            errors);
+        // Check with readelf --debug-dump=macro that no DW_MACRO_import points to offset 0, and
+        // (with --cross-check) that gdb reports ANSWER included at cmacro_a.c:1 (not :3).
+        ForeignTestPath dump_path;
+        snprintf(dump_path, sizeof(dump_path), "%s/cmacro_dump_%u.txt", directory, gz);
+        char* readelf_cmd[] = { (char*)"readelf", (char*)"--debug-dump=macro", out_ours, 0 };
+        const bool dumped = linked1 && test_run(readelf_cmd, dump_path, errors) == 0;
+        const String8 dump = dumped ? foreign_test_read(arena, dump_path) : (String8){ 0 };
+        bool imports_ok = dump.pointer != 0 && dump.length != 0;
+        uint32_t import_count = 0;
+        for (uint64_t at = 0; imports_ok && at < dump.length; )
+        {
+            uint64_t end = at;
+            while (end < dump.length && dump.pointer[end] != '\n')
+            {
+                end += 1;
+            }
+            const String8 line = { .pointer = dump.pointer + at, .length = end - at };
+            const char* needle = "DW_MACRO_import - offset : ";
+            const uint64_t nlen = strlen(needle);
+            for (uint64_t p = 0; p + nlen <= line.length; p += 1)
+            {
+                if (memcmp(line.pointer + p, needle, nlen) == 0)
+                {
+                    import_count += 1;
+                    const uint64_t rest = line.length - (p + nlen);
+                    const bool is_zero = rest >= 3 && memcmp(line.pointer + p + nlen, "0x0", 3) == 0 &&
+                                         (rest == 3 || line.pointer[p + nlen + 3] == ' ' || line.pointer[p + nlen + 3] == '\r');
+                    const bool is_bare_zero = rest >= 1 && line.pointer[p + nlen] == '0' &&
+                                              (rest == 1 || line.pointer[p + nlen + 1] == ' ' || line.pointer[p + nlen + 1] == '\r');
+                    imports_ok = imports_ok && !is_zero && !is_bare_zero;
+                    break;
+                }
+            }
+            at = end + 1;
+        }
+        foreign_test_expect(tally, imports_ok && import_count >= 4,
+                            gz != 0 ? "gcc -g3 -gz=zlib DW_MACRO_import offsets are all non-zero" :
+                                      "gcc -g3 DW_MACRO_import offsets are all non-zero",
+                            dump_path);
+        if (cross_check && linked1 && gz == 0)
+        {
+            ForeignTestPath gdb_out;
+            snprintf(gdb_out, sizeof(gdb_out), "%s/cmacro_gdb.txt", directory);
+            char* gdb_cmd[] = {
+                (char*)"gdb",
+                (char*)"-nx",
+                (char*)"-batch",
+                (char*)"-ex",
+                (char*)"set debuginfod enabled off",
+                (char*)"-ex",
+                (char*)"list main",
+                (char*)"-ex",
+                (char*)"info macro ANSWER",
+                out_ours,
+                0,
+            };
+            const bool gdb_ok = test_run(gdb_cmd, gdb_out, "/dev/null") == 0;
+            const String8 gdb_text = gdb_ok ? foreign_test_read(arena, gdb_out) : (String8){ 0 };
+            bool found_inc = false;
+            const char* want = "cmacro_a.c:1";
+            const uint64_t wlen = strlen(want);
+            for (uint64_t p = 0; gdb_text.pointer != 0 && !found_inc && p + wlen <= gdb_text.length; p += 1)
+            {
+                found_inc = memcmp(gdb_text.pointer + p, want, wlen) == 0;
+            }
+            foreign_test_expect(tally, gdb_ok && found_inc, "gdb resolves ANSWER macro in second object at cmacro_a.c:1", gdb_out);
+        }
+    }
+    arena_pop_to(arena, mark);
+}
+
 static bool foreign_debug_test(const char* directory, Arena* arena, bool cross_check, ForeignTestSystem* system)
 {
     ForeignTestTally tally = {
@@ -4379,6 +4621,7 @@ static bool foreign_debug_test(const char* directory, Arena* arena, bool cross_c
         foreign_debug_test_chunks(&tally, directory, system, arena);
         foreign_debug_test_zero_streams(&tally, directory, system, arena);
         foreign_debug_test_kernels(&tally, directory, arena);
+        foreign_debug_test_comdat_macros(&tally, directory, system, cross_check, arena);
     }
     return foreign_test_report(&tally);
 }

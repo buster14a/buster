@@ -1121,6 +1121,57 @@ static uint32_t foreign_link_tls_referrer(const Foreign* foreign, uint32_t name,
     return result;
 }
 
+// Whether every non-discarded plain strong definition of `name` across the selected regular objects is an
+// absolute symbol (SHN_ABS) with the winner's exact value (#6682): GNU ld and lld accept equal absolute
+// definitions and refuse differing values or a mix of absolute and section-defined symbols. Cold: called
+// only when resolution already counted more than one strong definition.
+static __attribute__((cold, noinline)) bool foreign_link_equal_absolutes(const Foreign* foreign, uint32_t name)
+{
+    const ForeignNames* names = &foreign->names;
+    const ForeignWinnerMeta winner = names->winner[name];
+    bool equal = winner.section == BUSTER_FOREIGN_SECTION_ABS;
+    uint32_t count = 0;
+    const uint32_t len = names->length[name];
+    for (uint32_t o = 1; equal && o < foreign->object_count; o += 1)
+    {
+        const ForeignObject* holder = &foreign->objects[o];
+        if (holder->library != 0)
+        {
+            continue;
+        }
+        for (uint32_t s = holder->first_global; equal && s < holder->first_global + holder->global_count; s += 1)
+        {
+            const Elf64_Sym symbol = import_symbol(&holder->symbols, s);
+            if (ELF64_ST_BIND(symbol.st_info) != STB_GLOBAL || symbol.st_shndx == SHN_UNDEF || symbol.st_shndx == SHN_COMMON ||
+                symbol.st_name + len >= holder->symbols.names.length)
+            {
+                continue;
+            }
+            const char* const text = holder->symbols.names.pointer + symbol.st_name;
+            if (text[len] != 0 || (len != 0 && memcmp(text, names->bytes[name], len) != 0))
+            {
+                continue;
+            }
+            if (symbol.st_shndx == SHN_ABS)
+            {
+                equal = symbol.st_value == winner.value;
+                count += 1;
+            }
+            else
+            {
+                uint32_t section = SHN_UNDEF;
+                const bool indexed = import_symbol_section(&holder->symbols, s, &symbol, &section);
+                const bool discarded = indexed && holder->discarded != 0 && section < holder->elf.section_count && holder->discarded[section] != 0;
+                if (!discarded)
+                {
+                    equal = false;
+                }
+            }
+        }
+    }
+    return equal && count >= 2;
+}
+
 // --exclude-libs: whether `object` is a member of an archive the caller excluded (by ALL, by the archive's
 // path or name as given, or by its file name), whose definitions a shared library then hides.
 static bool foreign_link_excluded(const Foreign* foreign, const ForeignLink* output, uint32_t object)
@@ -1241,7 +1292,7 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         defsym_found = !versioned && defsym->name.length == names->length[name] && memcmp(defsym->name.pointer, names->bytes[name], defsym->name.length) == 0;
         defsym_value = defsym_found ? defsym->value : defsym_value;
     }
-    if (names->definitions[name] > 1 && !output->allow_multiple)
+    if (names->definitions[name] > 1 && !output->allow_multiple && !foreign_link_equal_absolutes(foreign, name))
     {
         result.error = FOREIGN_LINK_ERROR_DUPLICATE;
     }
