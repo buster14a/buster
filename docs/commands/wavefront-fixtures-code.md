@@ -211,9 +211,8 @@ Part of [the wavefront guide](wavefront.md).
   that brings a constant to a home's spill slot must not be one that another home of the same block has just got. Also a
   `switch` on a constant, which finds no register free and has no spill slot either.
 - `case_conditional.c` ([#6079](https://github.com/buster14a/buster/issues/6079)): case labels with a `?:` in them. The
-  value's reader decides where the label's `:` is, in both compilers: `wf_eval_const_expr_typed_cold` takes a `:` only
-  for an open `?`. It also reads GNU C's `c ?: b`, and refuses an expression with more than `BUSTER_WF_CONST_STACK`
-  operands or operators waiting.
+  value's reader decides where the label's `:` is, in both compilers: `wf_eval_const_expr_named_cold` takes a `:` only
+  for an open `?`. It also reads GNU C's `c ?: b`.
 - `dead_code.c` ([#6319](https://github.com/buster14a/buster/issues/6319)): code that can't run, before and between code
   that uses the same strings, constants, `__func__`, static and thread-local objects and tables. Both take their places in the
   object when they are first read, so what the first one put there must not be missed when it is taken back. Also values
@@ -462,6 +461,18 @@ Part of [the wavefront guide](wavefront.md).
   by luck, so `expected` is also the object itself: the exchange always succeeds, and a store after it undoes it. In
   `buster-opt` the store has a block of its own (`wf_b1_begin_failed`), so operands, arguments and variables read before
   the exchange, and stepped before it (`a++`), are also used behind that block.
+- `atomic_128.c` ([#6679](https://github.com/buster14a/buster/issues/6679)): 16-byte (`__int128` and `unsigned __int128`) and
+  narrow (1 to 8-byte) GNU `__atomic_*` value builtins (`load_n`, `store_n`, `exchange_n`, `compare_exchange_n`,
+  `fetch_{add,sub,or,and,xor}`, `{add,sub}_fetch`) on both drivers against clang, with signed and unsigned types, conversions of
+  narrower and floating operands, live registers across calls, results used and unused, and barrier-synchronized four-thread
+  contention; `wf_opt_atomic16_calls` verifies the libatomic `*_16` relocations from both drivers, and `atomic_builtin_operands`
+  checks that unsupported operand types are refused before an object is written.
+- `atomic_builtin_args.c` ([#6676](https://github.com/buster14a/buster/issues/6676), [#6675](https://github.com/buster14a/buster/issues/6675)):
+  same-width and cross-width operand conversions (`float`/`double`/`long double` to integer, `unsigned char`/integer/floating/pointer
+  to `_Bool` checking raw stored bytes, bitfields, widths 1 to 8 bytes plus 16-byte `compare_exchange_n`, signed and unsigned,
+  results used and unused) and exact-once evaluation of memory-order and `weak` arguments (direct/indirect calls, increments,
+  commas, statement expressions, `_Atomic` and `volatile` reads, live registers across calls); `wf_opt_atomic_vol_args` checks
+  that both drivers retain volatile loads in `memorder` and `weak`.
 - `atomic_objects.c` ([#5754](https://github.com/buster14a/buster/issues/5754)): pointers, `__int128`, `long double`, `__float128`,
   complex numbers, structs of 1 to 40 bytes and unions behind `_Atomic`, read, stored, stepped and updated through pointers, members,
   elements, calls, `?:` and commas, and initialized from plain ones. The harness prints every byte of the objects, padding
