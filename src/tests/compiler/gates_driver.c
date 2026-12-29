@@ -3861,6 +3861,319 @@ static void wf_dr_dense_front_compat(WfFx* fx)
 // 14. driver: the suite
 // ---------------------------------------------------------------------------
 
+// Clang's __is_identifier(x) keyword-query extension (#6800): defined tests, edition-specific keyword recognition,
+// aliases, macro expansion rules, expression uses, batch header isolation, preserved unavailable feature tests, and
+// malformed-input diagnostics across buster-cc, buster-wf, buster-opt -O2 --opt-strict --opt-verify and clang.
+static void wf_dr_is_identifier(WfFx* fx)
+{
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[4] = { fx->cc, fx->extra, opt_driver, opt_driver };
+    const char* const driver_flags[4] = { "", "", "-O2 --opt-verify", "-O2 --opt-strict --opt-verify" };
+
+    static const WfDrFile files[] = {
+        { "idq/basic.c",
+          "#if !defined(__is_identifier) || !defined __is_identifier\n"
+          "#error \"missing __is_identifier\"\n"
+          "#endif\n"
+          "#ifdef __is_identifier\n"
+          "#ifndef __is_identifier\n"
+          "#error \"ifndef contradiction\"\n"
+          "#endif\n"
+          "#else\n"
+          "#error \"ifdef failed\"\n"
+          "#endif\n"
+          "#define IDQ_W int\n"
+          "#define IDQ_Q __is_identifier\n"
+          "#define IDQ_ID(x) __is_identifier(x)\n"
+          "#define IDQ_OBJ __is_identifier(IDQ_W)\n"
+          "#define IDQ_P(a, b) __is_identifier(a##b)\n"
+          "#define IDQ_P2(a, b) a##b(int)\n"
+          "#define IDQ_DROP(x) 1\n"
+          "#define IDQ_S(x) #x\n"
+          "#define IDQ_XS(x) IDQ_S(x)\n"
+          "#define IDQ_E\n"
+          "#define int 42\n"
+          "#if __is_identifier(int) != 0\n"
+          "#error \"macro-redefined keyword must still be keyword\"\n"
+          "#endif\n"
+          "#undef int\n"
+          "int get(void)\n"
+          "{\n"
+          "    int v = 0;\n"
+          "    v += __is_identifier(ordinary) * 1;\n"
+          "    v += __is_identifier(_Reserved) * 2;\n"
+          "    v += __is_identifier(__reserved) * 4;\n"
+          "    v += __is_identifier($dollar_id) * 8;\n"
+          "    v += __is_identifier(defined) * 16;\n"
+          "    v += __is_identifier(__is_identifier) * 32;\n"
+          "    v += __is_identifier(__has_include) * 64;\n"
+          "    v += __is_identifier(_Pragma) * 128;\n"
+          "    v += __is_identifier(__LINE__) * 256;\n"
+          "    v += __is_identifier(__builtin_clz) * 512;\n"
+          "    v += __is_identifier(__builtin_va_list) * 1024;\n"
+          "    v += __is_identifier(class) * 2048;\n"
+          "    v += __is_identifier(IDQ_W) * 4096;\n"
+          "    v += IDQ_Q(IDQ_W) * 8192;\n"
+          "    v += IDQ_OBJ * 16384;\n"
+          "    v += IDQ_ID(ordinary) * 32768;\n"
+          "    v += IDQ_P(fo, o) * 65536;\n"
+          "    v += IDQ_ID(IDQ_E plain) * 131072;\n"
+          "    if (__is_identifier(int) || __is_identifier(_Bool) || __is_identifier(_Atomic) ||\n"
+          "        __is_identifier(_Generic) || __is_identifier(_Alignas) || __is_identifier(_Alignof) ||\n"
+          "        __is_identifier(_Static_assert) || __is_identifier(_Thread_local) || __is_identifier(_Noreturn) ||\n"
+          "        __is_identifier(_Complex) || __is_identifier(__asm__) || __is_identifier(__asm) ||\n"
+          "        __is_identifier(__const__) || __is_identifier(__const) || __is_identifier(__inline__) ||\n"
+          "        __is_identifier(__inline) || __is_identifier(__restrict__) || __is_identifier(__restrict) ||\n"
+          "        __is_identifier(__signed__) || __is_identifier(__signed) || __is_identifier(__volatile__) ||\n"
+          "        __is_identifier(__volatile) || __is_identifier(__attribute__) || __is_identifier(__attribute) ||\n"
+          "        __is_identifier(__extension__) || __is_identifier(__alignof__) || __is_identifier(__typeof__) ||\n"
+          "        __is_identifier(__typeof) || __is_identifier(__thread) || __is_identifier(__int128) ||\n"
+          "        __is_identifier(__float128) || __is_identifier(__complex__) || __is_identifier(__complex) ||\n"
+          "        __is_identifier(__real__) || __is_identifier(__real) || __is_identifier(__imag__) ||\n"
+          "        __is_identifier(__imag) || __is_identifier(__auto_type) || __is_identifier(__func__) ||\n"
+          "        __is_identifier(__FUNCTION__) || __is_identifier(__PRETTY_FUNCTION__) ||\n"
+          "        __is_identifier(__builtin_va_arg) || __is_identifier(__builtin_offsetof) ||\n"
+          "        __is_identifier(__builtin_choose_expr) || __is_identifier(__builtin_types_compatible_p))\n"
+          "    {\n"
+          "        return -1;\n"
+          "    }\n"
+          "    if (__is_identifier(1) || __is_identifier(1.5) || __is_identifier('a') || __is_identifier(\"a\") ||\n"
+          "        __is_identifier(+) || __is_identifier(;) || __is_identifier([) || __is_identifier(]) ||\n"
+          "        __is_identifier({) || __is_identifier(}) || __is_identifier(...) || __is_identifier(<%) ||\n"
+          "        __is_identifier(#) || __is_identifier(##) || __is_identifier(@) || __is_identifier(0x1e+1) ||\n"
+          "        IDQ_ID(IDQ_W) || IDQ_Q(int) || IDQ_P(in, t) || IDQ_P2(__is_, identifier))\n"
+          "    {\n"
+          "        return -2;\n"
+          "    }\n"
+          "#if !IDQ_DROP(__is_identifier) || !IDQ_DROP(__is_identifier()) || (0 && __is_identifier(foo)) || (0 && __is_identifier(1))\n"
+          "    return -3;\n"
+          "#endif\n"
+          "    const char* s1 = IDQ_S(__is_identifier(int));\n"
+          "    const char* s2 = IDQ_XS(__is_identifier(int));\n"
+          "    int d = __is_identifier\n"
+          "#define IDQ_Z 1\n"
+          "    (plain);\n"
+          "    if (s1[0] != '_' || s2[0] != '0' || s2[1] != '\\0' || d != 1 || IDQ_Z != 1)\n"
+          "    {\n"
+          "        return -4;\n"
+          "    }\n"
+          "    return v;\n"
+          "}\n" },
+        { "idq/edition.c",
+          "int get(void)\n"
+          "{\n"
+          "    int m = 0;\n"
+          "    m |= __is_identifier(inline) << 0;\n"
+          "    m |= __is_identifier(restrict) << 1;\n"
+          "    m |= __is_identifier(asm) << 2;\n"
+          "    m |= __is_identifier(typeof) << 3;\n"
+          "    return m;\n"
+          "}\n" },
+        { "idq/c17_words.c",
+          "int get(void)\n"
+          "{\n"
+          "    return __is_identifier(bool) + __is_identifier(true) + __is_identifier(false) +\n"
+          "           __is_identifier(alignas) + __is_identifier(alignof) + __is_identifier(thread_local) +\n"
+          "           __is_identifier(static_assert) + __is_identifier(nullptr) + __is_identifier(constexpr) +\n"
+          "           __is_identifier(typeof_unqual);\n"
+          "}\n" },
+        { "idq/override.c",
+          "#pragma push_macro(\"__is_identifier\")\n"
+          "#undef __is_identifier\n"
+          "#if defined(__is_identifier)\n"
+          "#error \"should be undefined\"\n"
+          "#endif\n"
+          "#define __is_identifier(x) 7\n"
+          "#if __is_identifier(int) != 7\n"
+          "#error \"user macro should win\"\n"
+          "#endif\n"
+          "#pragma pop_macro(\"__is_identifier\")\n"
+          "#if !defined(__is_identifier) || __is_identifier(int) != 0 || __is_identifier(foo) != 1\n"
+          "#error \"pop_macro should restore built-in\"\n"
+          "#endif\n"
+          "int get(void) { return __is_identifier(plain) * 10 + __is_identifier(int); }\n" },
+        { "idq/unavail.c",
+          "#if defined(__has_c_attribute) || defined(__has_cpp_attribute) || defined(__has_embed) ||\n"
+          "    defined(__has_warning) || defined(__has_declspec_attribute) || defined(__has_constexpr_builtin) ||\n"
+          "    defined(__building_module) || defined(__is_target_arch)\n"
+          "#error \"unavailable query reported defined\"\n"
+          "#endif\n"
+          "#if defined(__has_c_attribute) && __has_c_attribute(nodiscard)\n"
+          "#error \"unavailable query returned true\"\n"
+          "#endif\n"
+          "int get(void) { return 41; }\n" },
+        { "idq/cli_u.c",
+          "#if defined(__is_identifier)\n"
+          "#error \"CLI -U did not undefine __is_identifier\"\n"
+          "#endif\n"
+          "int get(void) { return 17; }\n" },
+        { "idq/cli_d.c",
+          "#if __is_identifier != 42\n"
+          "#error \"CLI -D did not override __is_identifier\"\n"
+          "#endif\n"
+          "int get(void) { return __is_identifier; }\n" },
+        { "idq/q.h",
+          "#ifndef IDQ_Q_H\n"
+          "#define IDQ_Q_H\n"
+          "#if defined(__is_identifier)\n"
+          "#define IDQ_Q_VAL (__is_identifier(plain) * 10 + __is_identifier(int))\n"
+          "#else\n"
+          "#define IDQ_Q_VAL 99\n"
+          "#endif\n"
+          "#endif\n" },
+        { "idq/b1.c", "#undef __is_identifier\n#include \"q.h\"\nint idq_b1(void) { return IDQ_Q_VAL; }\n" },
+        { "idq/b2.c", "#include \"q.h\"\nint idq_b1(void);\nint get(void) { return idq_b1() * 100 + IDQ_Q_VAL; }\n" },
+    };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+
+    // Positive cross-checks against clang across editions.
+    static const char* const basic_modes[] = { "-std=c90", "-std=gnu90", "-std=c99", "-std=c17", "-std=gnu17", "-std=c23", "-std=gnu23" };
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(basic_modes); m += 1u)
+    {
+        char args[128];
+        char oargs[192];
+        snprintf(args, sizeof(args), "%s idq/basic.c", basic_modes[m]);
+        wf_dr_same_value(fx, args, "262143");
+        snprintf(oargs, sizeof(oargs), "-O2 --opt-strict --opt-verify %s", args);
+        const char* const got = wf_dr_value(fx, opt_driver, oargs);
+        if (strcmp(got, "262143") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 262143", oargs, got);
+        }
+    }
+
+    // Edition-specific keyword mask (bit0=inline, bit1=restrict, bit2=asm, bit3=typeof).
+    typedef struct WfIdqEd WfIdqEd;
+    struct WfIdqEd
+    {
+        const char* mode;
+        const char* want;
+        bool check_clang;
+    };
+    static const WfIdqEd editions[] = {
+        { "-std=c90", "15", true },
+        { "-std=iso9899:199409", "15", true },
+        { "-std=gnu90", "2", true },
+        { "-std=c99", "12", true },
+        { "-std=gnu99", "0", true },
+        { "-std=c11", "12", true },
+        { "-std=gnu11", "0", true },
+        { "-std=c17", "12", true },
+        { "-std=gnu17", "0", true },
+        { "-std=gnu23", "0", true },
+    };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(editions); i += 1u)
+    {
+        char args[128];
+        char oargs[192];
+        snprintf(args, sizeof(args), "%s idq/edition.c", editions[i].mode);
+        if (editions[i].check_clang)
+        {
+            wf_dr_same_value(fx, args, editions[i].want);
+        }
+        snprintf(oargs, sizeof(oargs), "-O2 --opt-strict --opt-verify %s", args);
+        const char* const got = wf_dr_value(fx, opt_driver, oargs);
+        if (strcmp(got, editions[i].want) != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want %s", oargs, got, editions[i].want);
+        }
+    }
+
+    // Pre-C23 editions keep the 10 C23 keyword spellings as identifiers (1 each -> 10).
+    static const char* const pre_c23[] = { "-std=c17", "-std=gnu17" };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(pre_c23); i += 1u)
+    {
+        char args[128];
+        char oargs[192];
+        snprintf(args, sizeof(args), "%s idq/c17_words.c", pre_c23[i]);
+        wf_dr_same_value(fx, args, "10");
+        snprintf(oargs, sizeof(oargs), "-O2 --opt-strict --opt-verify %s", args);
+        const char* const got = wf_dr_value(fx, opt_driver, oargs);
+        if (strcmp(got, "10") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 10", oargs, got);
+        }
+    }
+
+    // push_macro/undef/define/pop_macro, CLI -U/-D, and preserved unavailable feature queries.
+    wf_dr_same_value(fx, "-w -std=gnu17 idq/override.c", "10");
+    if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-strict --opt-verify -std=gnu17 idq/override.c"), "10") != 0)
+    {
+        wf_fx_fail(fx, "buster-opt idq/override.c: expected 10");
+    }
+    wf_dr_same_value(fx, "-w -U __is_identifier idq/cli_u.c", "17");
+    if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-strict --opt-verify -U __is_identifier idq/cli_u.c"), "17") != 0)
+    {
+        wf_fx_fail(fx, "buster-opt idq/cli_u.c: expected 17");
+    }
+    wf_dr_same_value(fx, "-w -D __is_identifier=42 idq/cli_d.c", "42");
+    if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-strict --opt-verify -D __is_identifier=42 idq/cli_d.c"), "42") != 0)
+    {
+        wf_fx_fail(fx, "buster-opt idq/cli_d.c: expected 42");
+    }
+    if (strcmp(wf_dr_value(fx, fx->cc, "-std=gnu17 idq/unavail.c"), "41") != 0 ||
+        strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-strict --opt-verify -std=gnu17 idq/unavail.c"), "41") != 0)
+    {
+        wf_fx_fail(fx, "idq/unavail.c: unavailable feature queries changed");
+    }
+
+    // Batch header isolation when one unit #undefs __is_identifier and the next uses it.
+    wf_dr_fresh(fx, "idq/batch");
+    for (uint32_t d = 0u; d < 2u; d += 1u)
+    {
+        const char* const drv = d == 0u ? fx->cc : opt_driver;
+        const char* const fl = d == 0u ? "" : "-O2 --opt-strict --opt-verify";
+        wf_dr_fresh(fx, "idq/batch");
+        wf_dr_need(fx, "idq batch", drv, "idq/batch", "%s -I.. -c ../b1.c ../b2.c", fl);
+        wf_dr_need(fx, "idq batch link", fx->clang, "idq/batch", "-no-pie b1.o b2.o ../../main.o -o run");
+        wf_dr_need(fx, "idq batch run", "./run", "idq/batch", "");
+        if (!wf_file_has(fx->log, "9910"))
+        {
+            wf_fx_fail(fx, "%s idq batch: did not print 9910", wf_dr_name(drv));
+        }
+    }
+
+    // Malformed operands and bare invocations must fail with exit 1 and no object across clang and all Buster drivers.
+    static const struct
+    {
+        const char* name;
+        const char* src;
+    } bad_cases[] = {
+        { "idq/bad_bare.c", "#if __is_identifier\n#endif\nint x;\n" },
+        { "idq/bad_dead_bare.c", "#if 0 && __is_identifier\n#endif\nint x;\n" },
+        { "idq/bad_empty.c", "#if __is_identifier()\n#endif\nint x;\n" },
+        { "idq/bad_dead_empty.c", "#if 0 && __is_identifier()\n#endif\nint x;\n" },
+        { "idq/bad_two.c", "#if __is_identifier(a b)\n#endif\nint x;\n" },
+        { "idq/bad_dead_two.c", "#if 0 && __is_identifier(a b)\n#endif\nint x;\n" },
+        { "idq/bad_comma.c", "#if __is_identifier(a, b)\n#endif\nint x;\n" },
+        { "idq/bad_comma_only.c", "#if __is_identifier(,)\n#endif\nint x;\n" },
+        { "idq/bad_paren.c", "#if __is_identifier((int))\n#endif\nint x;\n" },
+        { "idq/bad_colon2.c", "#if __is_identifier(a::b)\n#endif\nint x;\n" },
+        { "idq/bad_unclosed.c", "#if __is_identifier(a\n#endif\nint x;\n" },
+        { "idq/bad_mac_empty.c", "#define E\n#define ID(x) __is_identifier(x)\n#if ID(E)\n#endif\nint x;\n" },
+        { "idq/bad_mac_two.c", "#define T a b\n#define ID(x) __is_identifier(x)\n#if ID(T)\n#endif\nint x;\n" },
+        { "idq/bad_pass_bare.c", "#define CALL(f, x) f(x)\n#if CALL(__is_identifier, int)\n#endif\nint x;\n" },
+        { "idq/bad_undef_call.c", "#undef __is_identifier\n#if __is_identifier(int)\n#endif\nint x;\n" },
+        { "idq/bad_open_str.c", "#if __is_identifier(\"abc)\n#endif\nint x;\n" },
+        { "idq/bad_out_empty.c", "int x = __is_identifier();\n" },
+        { "idq/bad_out_bare.c", "int __is_identifier = 1;\n" },
+        { "idq/bad_def_two.c", "#if __is_identifier(defined int)\n#endif\nint x;\n" },
+    };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(bad_cases); i += 1u)
+    {
+        wf_dr_write(fx, bad_cases[i].name, bad_cases[i].src);
+        (void)unlink(wf_dr_at(fx, "run/idq_bad.o"));
+        wf_dr_refuse(fx, NULL, fx->clang, "", "-w -std=gnu17 -c %s -o run/idq_bad.o", bad_cases[i].name);
+        for (uint32_t d = 0u; d < 4u; d += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "run/idq_bad.o"));
+            wf_dr_refuse(fx, NULL, drivers[d], "", "%s -std=gnu17 -c %s -o run/idq_bad.o", driver_flags[d], bad_cases[i].name);
+            wf_dr_need_absent(fx, bad_cases[i].name, "run/idq_bad.o");
+        }
+    }
+}
+
 static void wf_dr_driver(WfFx* fx)
 {
     if (wf_dr_start(fx) && wf_fx_build_checker(fx, "src/tests/compiler/manifest_tool.c", wf_dr_at(fx, "manifest_tool")))
@@ -3891,6 +4204,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_manifest_failures(fx);
         wf_dr_make(fx);
         wf_dr_dense_front_compat(fx);
+        wf_dr_is_identifier(fx);
     }
     printf("driver fixtures: %u failures\n", fx->bad);
 }

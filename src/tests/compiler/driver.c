@@ -2761,6 +2761,148 @@ static bool wf_test_predef_reuse_same_ptr(void)
     return ok;
 }
 
+// Warm-reset cross-mode isolation and tile-target sweep for Clang's __is_identifier(x) (#6800).
+static bool wf_test_is_identifier(void)
+{
+    bool ok = false;
+    char tmpl[] = "/tmp/wf_idq_XXXXXX";
+    char* const dir = mkdtemp(tmpl);
+    if (dir == NULL)
+    {
+        fprintf(stderr, "FAIL: wf_test_is_identifier mkdtemp\n");
+    }
+    else
+    {
+        char unit_path[256];
+        char tile_path[256];
+        snprintf(unit_path, sizeof(unit_path), "%s/u.c", dir);
+        snprintf(tile_path, sizeof(tile_path), "%s/t.c", dir);
+        static const char unit_src[] =
+            "#if defined(__is_identifier)\n"
+            "#if __is_identifier == 7\n"
+            "enum { IDQ_CODE = 777 };\n"
+            "#else\n"
+            "enum {\n"
+            "    IDQ_CODE = (__is_identifier(inline) << 0) | (__is_identifier(restrict) << 1) |\n"
+            "               (__is_identifier(asm) << 2) | (__is_identifier(typeof) << 3) |\n"
+            "               (__is_identifier(plain) << 4) | (__is_identifier(int) << 5)\n"
+            "};\n"
+            "#endif\n"
+            "#else\n"
+            "enum { IDQ_CODE = 999 };\n"
+            "#endif\n"
+            "int idq_get(void) { return IDQ_CODE; }\n";
+        static const char tile_src[] =
+            "#define IDQ_W int\n"
+            "#define IDQ_Q __is_identifier\n"
+            "#define IDQ_ID(x) __is_identifier(x)\n"
+            "int idq_tile(void)\n"
+            "{\n"
+            "    int a = __is_identifier(ordinary) + __is_identifier(int) * 10 + __is_identifier(...) * 100;\n"
+            "    int b = __is_identifier(IDQ_W) * 2 + IDQ_ID(IDQ_W) * 4 + IDQ_Q(IDQ_W) * 8;\n"
+            "    int c = __is_identifier\n"
+            "#define IDQ_Z 16\n"
+            "    (plain) * IDQ_Z;\n"
+            "    return a + b + c;\n"
+            "}\n";
+        FILE* fp = fopen(unit_path, "wb");
+        bool wrote = fp != NULL && fwrite(unit_src, 1u, sizeof(unit_src) - 1u, fp) == sizeof(unit_src) - 1u;
+        if (fp != NULL)
+        {
+            wrote = fclose(fp) == 0 && wrote;
+        }
+        fp = wrote ? fopen(tile_path, "wb") : NULL;
+        wrote = fp != NULL && fwrite(tile_src, 1u, sizeof(tile_src) - 1u, fp) == sizeof(tile_src) - 1u;
+        if (fp != NULL)
+        {
+            wrote = fclose(fp) == 0 && wrote;
+        }
+        if (wrote && wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
+        {
+            typedef struct IdqStep IdqStep;
+            struct IdqStep
+            {
+                const char* label;
+                uint8_t c_std;
+                bool strict;
+                const char* def_str;
+                const char* undef_str;
+                int want;
+            };
+            static const IdqStep steps[] = {
+                { "c90", WF_C_STD_90, true, NULL, NULL, 31 },
+                { "gnu90", WF_C_STD_90, false, NULL, NULL, 18 },
+                { "c95", WF_C_STD_95, true, NULL, NULL, 31 },
+                { "c99", WF_C_STD_99, true, NULL, NULL, 28 },
+                { "gnu17", WF_C_STD_17, false, NULL, NULL, 16 },
+                { "c17", WF_C_STD_17, true, NULL, NULL, 28 },
+                { "gnu23", WF_C_STD_23, false, NULL, NULL, 16 },
+                { "undef_cli", WF_C_STD_17, false, NULL, "__is_identifier", 999 },
+                { "redef_cli", WF_C_STD_17, false, "__is_identifier=7", NULL, 777 },
+                { "restore_gnu17", WF_C_STD_17, false, NULL, NULL, 16 },
+            };
+            ok = true;
+            for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
+            {
+                if (s != 0u)
+                {
+                    wf_engine_reset_warm(&eng);
+                }
+                eng.pp_c_std = steps[s].c_std;
+                eng.pp_strict_ansi = steps[s].strict;
+                eng.cli_define_count = steps[s].def_str != NULL ? 1u : 0u;
+                eng.cli_defines[0] = steps[s].def_str;
+                eng.cli_undef_count = steps[s].undef_str != NULL ? 1u : 0u;
+                eng.cli_undefs[0] = steps[s].undef_str;
+                const bool built = wf_read_source_into_slab(&eng, unit_path) && wf_compile_memory(&eng, false);
+                int got = -1;
+                if (built)
+                {
+                    for (uint32_t id = 1u; id <= eng.ident_count; id += 1u)
+                    {
+                        if (eng.ident_str_len[id] == 8u && memcmp(wf_ident_ptr(&eng, id), "IDQ_CODE", 8u) == 0)
+                        {
+                            got = (int)wf_val_disp(eng.binds[id]);
+                            break;
+                        }
+                    }
+                }
+                if (!built || got != steps[s].want)
+                {
+                    fprintf(stderr, "FAIL: wf_test_is_identifier step %u (%s): built=%d got=%d want=%d reason=%s\n",
+                            s, steps[s].label, (int)built, got, steps[s].want,
+                            eng.fail_reason != NULL ? eng.fail_reason : "(none)");
+                    ok = false;
+                }
+            }
+            for (uint32_t tt = 16u; ok && tt <= 80u; tt += 1u)
+            {
+                wf_engine_reset_warm(&eng);
+                eng.pp_c_std = WF_C_STD_17;
+                eng.pp_strict_ansi = false;
+                eng.cli_define_count = 0u;
+                eng.cli_undef_count = 0u;
+                eng.tile_target = tt;
+                if (!wf_read_source_into_slab(&eng, tile_path) || !wf_compile_memory(&eng, false))
+                {
+                    fprintf(stderr, "FAIL: wf_test_is_identifier tile_target=%u: %s\n",
+                            tt, eng.fail_reason != NULL ? eng.fail_reason : "(none)");
+                    ok = false;
+                }
+            }
+            if (ok)
+            {
+                printf("wf_test_is_identifier: PASS (10 mode/override warm-reset steps + tile targets 16..80)\n");
+            }
+            wf_engine_destroy(&eng);
+        }
+        (void)unlink(unit_path);
+        (void)unlink(tile_path);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
 // A medium unit's compact 32 KiB str_pool must not enter pipe mode if promotion to the 8 MiB pipe pool fails; the
 // pipe path must refuse and leave the compact pool valid for the serial fallback (#5349 review).
 static bool wf_test_medium_pipe_promotion_guard(void)
@@ -3692,7 +3834,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_c_std_isolation() || !wf_test_predef_reuse_same_ptr())
+                                            if (!wf_test_c_std_isolation() || !wf_test_predef_reuse_same_ptr() || !wf_test_is_identifier())
                                             {
                                                 result = 1;
                                                 done = true;

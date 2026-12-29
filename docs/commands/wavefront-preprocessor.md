@@ -444,6 +444,15 @@ A `#if` or `#elif` that is evaluated has to be an integer constant expression (C
 - **`defined`** needs a name, and a query its operand. Clang's and gcc's queries that this engine doesn't have
   (`wf_if_query_names`) are 0, since headers ask `defined(__has_c_attribute) && __has_c_attribute(x)` on one line. The name of any
   other macro that isn't defined can't be called, as under clang and gcc.
+- **`__is_identifier(x)`** (#6800) is a built-in dynamic macro (`BUSTER_WF_DYNAMIC_IS_IDENTIFIER`, baked as
+  `BUSTER_WF_BAKED_IS_IDENTIFIER_ID`), so `defined(__is_identifier)` is 1 and `#undef`/`#define`/`push_macro` act on it as in
+  clang. During expansion (`wf_pp_expand_is_identifier_cold`) it consumes `( <single token> )` raw without expanding the direct
+  operand (while wrapper macro arguments prescan as usual), rejects missing `(`, empty/multi-token/comma/nested-paren operands,
+  and evaluates non-name tokens to 0 and names via `wf_pp_is_identifier_id_cold`. That predicate follows `wf_kw_kind_for_eng`
+  (so unenabled C23 spellings remain identifiers until their slices enable them), excludes Buster's internal builtin-function
+  tokens other than `__builtin_va_arg`/`__builtin_offsetof`, applies C90/C95 gating for `inline`/`restrict`, and treats
+  implemented non-keyword-token names (`__auto_type`, `__func__`/`__FUNCTION__`/`__PRETTY_FUNCTION__`, `__builtin_choose_expr`,
+  `__builtin_types_compatible_p`) as keywords.
 - A condition in a skipped group, or an `#elif` behind a group that was taken, isn't read.
 - **Fixtures:** `values/condition_groups.c` and the `values` suite's `condition` rows, the `driver` suite's batches with a shared header, `wf_pptok`'s `if` places and, for C++, `wf_cxx_check`'s conditions, which
   compare the group taken too.

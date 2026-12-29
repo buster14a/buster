@@ -2120,6 +2120,118 @@ static bool test_opt1_predef_reuse_same_ptr(void)
     return ok;
 }
 
+// __is_identifier (#6800) under buster-opt -O2: edition transitions, macro rules, -U/-D overrides, warm-reset isolation.
+static bool test_opt1_is_identifier(void)
+{
+    bool ok = false;
+    char tmpl[] = "/tmp/wf_opt_idq_XXXXXX";
+    char* const dir = mkdtemp(tmpl);
+    if (dir == NULL)
+    {
+        fprintf(stderr, "FAIL [opt1_is_identifier]: mkdtemp\n");
+    }
+    else
+    {
+        char unit_path[256];
+        snprintf(unit_path, sizeof(unit_path), "%s/u.c", dir);
+        static const char unit_src[] =
+            "#define OPT_W int\n"
+            "#define OPT_Q __is_identifier\n"
+            "#define OPT_ID(x) __is_identifier(x)\n"
+            "#if defined(__is_identifier)\n"
+            "#if __is_identifier == 7\n"
+            "enum { OPT_IDQ_CODE = 777 };\n"
+            "#else\n"
+            "enum {\n"
+            "    OPT_IDQ_CODE = (__is_identifier(inline) << 0) | (__is_identifier(restrict) << 1) |\n"
+            "                   (__is_identifier(asm) << 2) | (__is_identifier(typeof) << 3) |\n"
+            "                   (__is_identifier(OPT_W) << 4) | (OPT_ID(OPT_W) << 5) |\n"
+            "                   (OPT_Q(OPT_W) << 6) | (__is_identifier(int) << 7)\n"
+            "};\n"
+            "#endif\n"
+            "#else\n"
+            "enum { OPT_IDQ_CODE = 999 };\n"
+            "#endif\n"
+            "int opt_idq_get(void) { return OPT_IDQ_CODE; }\n";
+        FILE* const fp = fopen(unit_path, "wb");
+        bool wrote = fp != NULL && fwrite(unit_src, 1u, sizeof(unit_src) - 1u, fp) == sizeof(unit_src) - 1u;
+        if (fp != NULL)
+        {
+            wrote = fclose(fp) == 0 && wrote;
+        }
+        if (wrote)
+        {
+            wf_engine_destroy(&t_eng);
+            memset(&t_eng, 0, sizeof(t_eng));
+            memset(&t_opt, 0, sizeof(t_opt));
+            WfOptCfg cfg = wf_opt_test_default_cfg();
+            if (!wf_engine_init_ex(&t_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH) ||
+                !wf_opt_init_cold(&t_eng, &t_opt, &cfg))
+            {
+                fprintf(stderr, "FAIL [opt1_is_identifier]: init\n");
+            }
+            else
+            {
+                t_eng.batch_mode = true;
+                t_eng.pre_pool_off = true;
+                typedef struct OptIdqStep OptIdqStep;
+                struct OptIdqStep
+                {
+                    const char* label;
+                    uint8_t c_std;
+                    bool strict;
+                    const char* def_str;
+                    const char* undef_str;
+                    int want;
+                };
+                static const OptIdqStep steps[] = {
+                    { "opt_c90", WF_C_STD_90, true, NULL, NULL, 95 },
+                    { "opt_gnu90", WF_C_STD_90, false, NULL, NULL, 82 },
+                    { "opt_c95", WF_C_STD_95, true, NULL, NULL, 95 },
+                    { "opt_c99", WF_C_STD_99, true, NULL, NULL, 92 },
+                    { "opt_c17", WF_C_STD_17, true, NULL, NULL, 92 },
+                    { "opt_gnu17", WF_C_STD_17, false, NULL, NULL, 80 },
+                    { "opt_gnu23", WF_C_STD_23, false, NULL, NULL, 80 },
+                    { "opt_undef", WF_C_STD_17, false, NULL, "__is_identifier", 999 },
+                    { "opt_redef", WF_C_STD_17, false, "__is_identifier=7", NULL, 777 },
+                    { "opt_restore_gnu17", WF_C_STD_17, false, NULL, NULL, 80 },
+                };
+                ok = true;
+                for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
+                {
+                    if (s != 0u)
+                    {
+                        wf_engine_reset_warm(&t_eng);
+                    }
+                    t_eng.pp_c_std = steps[s].c_std;
+                    t_eng.pp_strict_ansi = steps[s].strict;
+                    t_eng.cli_define_count = steps[s].def_str != NULL ? 1u : 0u;
+                    t_eng.cli_defines[0] = steps[s].def_str;
+                    t_eng.cli_undef_count = steps[s].undef_str != NULL ? 1u : 0u;
+                    t_eng.cli_undefs[0] = steps[s].undef_str;
+                    const bool built = wf_read_source_into_slab(&t_eng, unit_path) && wf_compile_memory(&t_eng, false);
+                    const uint32_t eid = built ? wf_opt_test_find_ident(&t_eng, "OPT_IDQ_CODE") : 0u;
+                    const int got = eid != 0u ? (int)wf_val_disp(t_eng.binds[eid]) : -1;
+                    if (!built || got != steps[s].want || t_opt.store.fn_count != 1u)
+                    {
+                        fprintf(stderr, "FAIL [opt1_is_identifier %u (%s)]: built=%d got=%d want=%d fns=%u reason=%s\n",
+                                s, steps[s].label, (int)built, got, steps[s].want, t_opt.store.fn_count,
+                                t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                }
+            }
+            if (ok)
+            {
+                printf("  [opt1_is_identifier] PASS (10 edition/override warm-reset steps under -O2)\n");
+            }
+        }
+        (void)unlink(unit_path);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
 static bool wf_opt1_test_run(void)
 {
     printf("=== Wavefront Opt-1 (#5522) Unit & Negative Tests ===\n");
@@ -2139,10 +2251,11 @@ static bool wf_opt1_test_run(void)
     ok = test_opt1_prologue_check() && ok;
     ok = test_opt1_c_std_isolation() && ok;
     ok = test_opt1_predef_reuse_same_ptr() && ok;
+    ok = test_opt1_is_identifier() && ok;
     wf_engine_destroy(&t_eng);
     if (ok)
     {
-        printf("=== Wavefront Opt-1 (#5522): ALL 15 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront Opt-1 (#5522): ALL 16 TEST GROUPS PASS ===\n");
     }
     else
     {
