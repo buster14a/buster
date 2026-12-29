@@ -6610,6 +6610,33 @@ static inline bool wf_b1_points_to_function(uint32_t t)
     return wf_ty_is_fnptr(t) && (t & 3u) == 3u && (t & BUSTER_WF_TY_PTR_MASK) == (UINT32_C(1) << BUSTER_WF_TY_PTR_SHIFT);
 }
 
+// Unary `&` or `*` on a function name: keep `(&f)` lazy for always_inline functions so `(&f)(x)` inlines directly
+// without emitting SYMADDR or forcing an out-of-line copy, clear the mark on `*`, and refuse `&(&f)` (#6151).
+BUSTER_WF_COLD_END
+static WfB1Val wf_b1_fn_sym_unary_cold(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
+{
+    WfB1Val res = rhs;
+    if (tok_op == WF_TOK_STAR)
+    {
+        res.meta &= ~BUSTER_WF_B1_FN_ADDR_TAKEN;
+    }
+    else if ((rhs.meta & BUSTER_WF_B1_FN_ADDR_TAKEN) != 0u)
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "cannot take address of non-lvalue");
+        res = wf_b1_v_none();
+    }
+    else if ((fc->eng->binds[wf_b1_v_fn_ident(rhs)] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u)
+    {
+        res.meta |= BUSTER_WF_B1_FN_ADDR_TAKEN;
+    }
+    else
+    {
+        const uint32_t ptr = wf_b1_addr_of(fc, rhs);
+        res = wf_b1_make_rval(ptr, wf_b1_fn_ptr_type(fc, rhs), wf_b1_address_opt_type(fc, rhs));
+    }
+    return res;
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
 {
@@ -6628,15 +6655,9 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
         }
         else if (tok_op == WF_TOK_AMP)
         {
-            if (rk == WF_B1_V_FN_SYM && (rhs.meta & BUSTER_WF_B1_FN_ADDR_TAKEN) != 0u)
+            if (BUSTER_UNLIKELY(rk == WF_B1_V_FN_SYM))
             {
-                wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "cannot take address of non-lvalue");
-            }
-            else if (rk == WF_B1_V_FN_SYM &&
-                     (fc->eng->binds[wf_b1_v_fn_ident(rhs)] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u)
-            {
-                res = rhs;
-                res.meta |= BUSTER_WF_B1_FN_ADDR_TAKEN;
+                res = wf_b1_fn_sym_unary_cold(fc, WF_TOK_AMP, rhs);
             }
             else
             {
@@ -6652,26 +6673,15 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
                     wf_b1_clear_unaddressed_scalar_cold(fc, rhs);
                 }
                 const uint32_t ptr = wf_b1_addr_of(fc, rhs);
-                uint32_t pty = 0u;
-                if (rk == WF_B1_V_FN_SYM)
-                {
-                    pty = wf_b1_fn_ptr_type(fc, rhs);
-                }
-                else if ((rty & BUSTER_WF_TY_ARRAY) != 0u)
-                {
-                    pty = (rty & ~BUSTER_WF_TY_ARRAY) | BUSTER_WF_TY_COMPLEX_ARR;
-                }
-                else
-                {
-                    pty = wf_ty_pointer_to(fc->eng, rty);
-                }
+                const uint32_t pty = (rty & BUSTER_WF_TY_ARRAY) != 0u
+                                         ? ((rty & ~BUSTER_WF_TY_ARRAY) | BUSTER_WF_TY_COMPLEX_ARR)
+                                         : wf_ty_pointer_to(fc->eng, rty);
                 res = wf_b1_make_rval(ptr, pty, wf_b1_address_opt_type(fc, rhs));
             }
         }
         else if (tok_op == WF_TOK_STAR && rk == WF_B1_V_FN_SYM)
         {
-            res = rhs;
-            res.meta &= ~BUSTER_WF_B1_FN_ADDR_TAKEN;
+            res = wf_b1_fn_sym_unary_cold(fc, WF_TOK_STAR, rhs);
         }
         else if (tok_op == WF_TOK_STAR)
         {
