@@ -654,13 +654,20 @@ static void wf_fx_refused(WfFx* fx, const char* level, const char* const* units,
 // ---------------------------------------------------------------------------
 
 // #pragma weak after a declaration (where clang's result depends on what it had emitted), in a body too, whose parameter or
-// local of the name clang gives it to (#6139), weak NAME = ALIAS, a weak static, _Pragma("weak ...") and
-// _Pragma("GCC visibility ...") in an expression, an unmatched GCC visibility pop, redefine_extname, ms_struct on, clang
-// section and clang attribute.
+// local of the name clang gives it to (#6139), invalid #pragma weak alias = target forms (#6811), a weak static,
+// _Pragma("weak ...") and _Pragma("GCC visibility ...") in an expression, an unmatched GCC visibility pop,
+// redefine_extname, ms_struct on, clang section and clang attribute.
 static const char* const wf_fx_pragma_refused[] = {
     "int pw_x = 3;\n#pragma weak pw_x",
     "int pw_h(void);\n#pragma weak pw_h",
-    "int pw_z = 1;\n#pragma weak pw_alias = pw_z",
+    "extern int pw_u;\n#pragma weak pw_alias = pw_u",
+    "int pw_z = 1;\n#pragma weak pw_z = pw_z",
+    "int pw_z = 1;\nint pw_alias = 2;\n#pragma weak pw_alias = pw_z",
+    "static int pw_alias(void);\nint pw_z(void) { return 1; }\n#pragma weak pw_alias = pw_z",
+    "extern int pw_alias(void);\nint pw_z = 1;\n#pragma weak pw_alias = pw_z",
+    "int pw_z = 1;\n#pragma weak pw_alias =",
+    "int pw_z = 1;\n#pragma weak pw_alias = pw_z extra",
+    "int pw_z = 1;\nint pw_e = 1 _Pragma(\"weak pw_alias = pw_z\") + 2;",
     "#pragma weak pw_s\nstatic int pw_s(void) { return 1; }\nint pw_t(void) { return pw_s(); }",
     "int pw_e = 1 _Pragma(\"weak pw_r\") + 2;",
     "int pw_ve = 1 _Pragma(\"GCC visibility push(hidden)\") + 2;",
@@ -674,6 +681,276 @@ static const char* const wf_fx_pragma_refused[] = {
     "static inline int pw_b(int pw_q) {\n#pragma weak pw_q\nreturn pw_q; }\nint pw_q = 2;",
     "int pw_b(void) { extern int pw_q; int r = pw_q;\n#pragma weak pw_q\nreturn r; }\nint pw_q = 2;",
 };
+
+static bool wf_fx_find_sym(const char* path, const char* want_name, Elf64_Sym* out_sym)
+{
+    bool found = false;
+    struct stat st;
+    const int fd = open(path, O_RDONLY);
+    if (fd >= 0 && fstat(fd, &st) == 0 && (size_t)st.st_size >= sizeof(Elf64_Ehdr))
+    {
+        const size_t size = (size_t)st.st_size;
+        uint8_t* const file = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (file != MAP_FAILED)
+        {
+            Elf64_Ehdr header;
+            memcpy(&header, file, sizeof(header));
+            const bool ok_hdr = memcmp(header.e_ident, ELFMAG, SELFMAG) == 0 && header.e_ident[EI_CLASS] == ELFCLASS64 &&
+                                header.e_shentsize == sizeof(Elf64_Shdr) && header.e_shoff <= size &&
+                                header.e_shnum <= (size - header.e_shoff) / sizeof(Elf64_Shdr);
+            Elf64_Shdr* const sections = ok_hdr ? malloc(header.e_shnum * sizeof(*sections)) : NULL;
+            if (sections != NULL)
+            {
+                memcpy(sections, file + header.e_shoff, header.e_shnum * sizeof(*sections));
+                for (uint32_t s = 0u; s < header.e_shnum && !found; s += 1u)
+                {
+                    const Elf64_Shdr* const sec = &sections[s];
+                    if (sec->sh_type == SHT_SYMTAB && sec->sh_link < header.e_shnum && sec->sh_offset <= size &&
+                        sec->sh_size <= size - sec->sh_offset)
+                    {
+                        for (uint64_t i = 0u; i < sec->sh_size / sizeof(Elf64_Sym) && !found; i += 1u)
+                        {
+                            Elf64_Sym sym;
+                            memcpy(&sym, file + sec->sh_offset + i * sizeof(sym), sizeof(sym));
+                            const char* const name = wf_fx_string(file, size, &sections[sec->sh_link], sym.st_name);
+                            if (name != NULL && strcmp(name, want_name) == 0)
+                            {
+                                *out_sym = sym;
+                                found = true;
+                            }
+                        }
+                    }
+                }
+                free(sections);
+            }
+            munmap(file, size);
+        }
+    }
+    if (fd >= 0)
+    {
+        close(fd);
+    }
+    return found;
+}
+
+static void wf_fx_check_weak_alias_sym(WfFx* fx, const char* label, const char* obj, const char* alias, const char* target,
+                                       uint8_t want_type, uint8_t want_target_bind)
+{
+    Elf64_Sym a = { 0 };
+    Elf64_Sym t = { 0 };
+    if (!wf_fx_find_sym(obj, target, &t))
+    {
+        wf_fx_fail(fx, "%s: missing target symbol %s", label, target);
+    }
+    else if (!wf_fx_find_sym(obj, alias, &a))
+    {
+        wf_fx_fail(fx, "%s: missing weak alias symbol %s", label, alias);
+    }
+    else if (ELF64_ST_BIND(t.st_info) != want_target_bind || ELF64_ST_BIND(a.st_info) != STB_WEAK ||
+             ELF64_ST_VISIBILITY(a.st_other) != STV_DEFAULT || ELF64_ST_TYPE(a.st_info) != want_type ||
+             ELF64_ST_TYPE(t.st_info) != want_type || a.st_shndx == SHN_UNDEF || a.st_shndx != t.st_shndx ||
+             a.st_value != t.st_value || a.st_size != t.st_size)
+    {
+        wf_fx_fail(fx, "%s: weak alias %s does not match target %s ELF metadata", label, alias, target);
+    }
+}
+
+static void wf_fx_check_exe_stdout(WfFx* fx, const char* label, const char* exe, const char* want_out)
+{
+    char got[BUSTER_WF_FX_PATH], want[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, got, "weak_alias_out.txt");
+    wf_fx_out(fx, want, "weak_alias_want.txt");
+    if (wf_fx_need(fx, wf_write_text(want, want_out) ? 0 : 1, label) &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, got, exe), label) && !wf_files_equal(want, got))
+    {
+        wf_fx_fail(fx, "%s: unexpected output (want %s)", label, want_out);
+    }
+}
+
+// #pragma weak alias = target (#6811): checks exact symbol type/section/value/size/binding in -std=gnu17 and
+// -std=c17 -pedantic-errors, separate-TU calls and strong overrides, an independent control where an explicit alias
+// declaration precedes the pragma (where GCC accepts and Clang rejects as ambiguous), and #6826 batch header replay.
+static void wf_fx_pragma_weak_alias(WfFx* fx, const char* level)
+{
+    const char* const def_src =
+        "int f(int x) { return x + 3; }\n"
+        "#pragma weak g = f\n"
+        "int x = 7;\n"
+        "#pragma weak y = x\n";
+    const char* const decl_before_src =
+        "extern int g(int);\n"
+        "extern int y;\n"
+        "int f(int x) { return x + 3; }\n"
+        "#pragma weak g = f\n"
+        "int x = 7;\n"
+        "#pragma weak y = x\n"
+        "int same_tu_use(void) { return g(5) + y * 10 + (g == f) * 100 + (&y == &x) * 200; }\n";
+    const char* const caller_src =
+        "#include <stdio.h>\n"
+        "int f(int);\n"
+        "int g(int);\n"
+        "extern int x;\n"
+        "extern int y;\n"
+        "static int same_fn(int (*a)(int), int (*b)(int)) { int (*volatile pa)(int) = a; int (*volatile pb)(int) = b; return pa == pb; }\n"
+        "static int same_obj(const void* a, const void* b) { const void* volatile pa = a; const void* volatile pb = b; return pa == pb; }\n"
+        "int main(void) { printf(\"%d %d %d %d\\n\", g(5), y, same_fn(g, f), same_obj(&y, &x)); return 0; }\n";
+    const char* const decl_before_main =
+        "#include <stdio.h>\n"
+        "int same_tu_use(void);\n"
+        "int g(int);\n"
+        "extern int y;\n"
+        "int main(void) { printf(\"%d %d %d\\n\", same_tu_use(), g(5), y); return 0; }\n";
+    const char* const override_src =
+        "int g(int x) { return x + 100; }\n"
+        "int y = 99;\n";
+    char def_c[BUSTER_WF_FX_PATH], db_c[BUSTER_WF_FX_PATH], caller_c[BUSTER_WF_FX_PATH], db_main_c[BUSTER_WF_FX_PATH], over_c[BUSTER_WF_FX_PATH];
+    char caller_o[BUSTER_WF_FX_PATH], db_main_o[BUSTER_WF_FX_PATH], over_o[BUSTER_WF_FX_PATH];
+    char clang_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH], exe[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, def_c, "pwa_def.c");
+    wf_fx_out(fx, db_c, "pwa_decl_before.c");
+    wf_fx_out(fx, caller_c, "pwa_caller.c");
+    wf_fx_out(fx, db_main_c, "pwa_db_main.c");
+    wf_fx_out(fx, over_c, "pwa_override.c");
+    wf_fx_out(fx, caller_o, "pwa_caller.o");
+    wf_fx_out(fx, db_main_o, "pwa_db_main.o");
+    wf_fx_out(fx, over_o, "pwa_override.o");
+    wf_fx_out(fx, clang_o, "pwa_clang.o");
+    wf_fx_out(fx, wf_o, "pwa_wf.o");
+    wf_fx_out(fx, exe, "pwa_exe");
+    const bool ok_setup = wf_fx_need(fx, wf_write_text(def_c, def_src) && wf_write_text(db_c, decl_before_src) &&
+                                             wf_write_text(caller_c, caller_src) && wf_write_text(db_main_c, decl_before_main) &&
+                                             wf_write_text(over_c, override_src) ? 0 : 1,
+                                     "writing #pragma weak alias fixtures") &&
+                          wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-c", caller_c, "-o", caller_o), "pwa_caller") &&
+                          wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-c", db_main_c, "-o", db_main_o), "pwa_db_main") &&
+                          wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-c", over_c, "-o", over_o), "pwa_override");
+    if (ok_setup)
+    {
+        for (uint32_t m = 0u; m < 2u; m += 1u)
+        {
+            const char* const std = m == 0u ? "-std=gnu17" : "-std=c17";
+            const char* const ped = m == 0u ? NULL : "-pedantic-errors";
+            const char* const tag = m == 0u ? "pragma weak alias (gnu17)" : "pragma weak alias (c17 -pedantic-errors)";
+            const int rc_cl = ped != NULL ? BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, std, ped, "-c", def_c, "-o", clang_o)
+                                          : BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, std, "-c", def_c, "-o", clang_o);
+            const int rc_wf = ped != NULL ? BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, std, ped, "-c", def_c, "-o", wf_o, level)
+                                          : BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, std, "-c", def_c, "-o", wf_o, level);
+            if (wf_fx_need(fx, rc_cl, tag) && wf_fx_need(fx, rc_wf, tag))
+            {
+                wf_fx_same_view(fx, tag, clang_o, wf_o, WF_FX_SYMBOLS, "symbols");
+                wf_fx_check_weak_alias_sym(fx, tag, wf_o, "g", "f", STT_FUNC, STB_GLOBAL);
+                wf_fx_check_weak_alias_sym(fx, tag, wf_o, "y", "x", STT_OBJECT, STB_GLOBAL);
+                wf_fx_same_program(fx, tag, caller_o, clang_o, wf_o);
+                if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-fuse-ld=bfd", "-no-pie", caller_o, wf_o, "-o", exe), tag))
+                {
+                    wf_fx_check_exe_stdout(fx, tag, exe, "8 7 1 1\n");
+                }
+                if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-fuse-ld=bfd", "-no-pie", caller_o, wf_o, over_o, "-o", exe), tag))
+                {
+                    wf_fx_check_exe_stdout(fx, tag, exe, "105 99 0 0\n");
+                }
+            }
+        }
+        // Independent control: explicit alias declaration before the pragma (GCC accepts, Clang rejects as ambiguous).
+        if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=gnu17", "-c", db_c, "-o", wf_o, level), "pragma weak alias decl-before"))
+        {
+            wf_fx_check_weak_alias_sym(fx, "decl-before", wf_o, "g", "f", STT_FUNC, STB_GLOBAL);
+            wf_fx_check_weak_alias_sym(fx, "decl-before", wf_o, "y", "x", STT_OBJECT, STB_GLOBAL);
+            if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-fuse-ld=bfd", "-no-pie", db_main_o, wf_o, "-o", exe), "decl-before plain"))
+            {
+                wf_fx_check_exe_stdout(fx, "decl-before plain", exe, "378 8 7\n");
+            }
+            if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-fuse-ld=bfd", "-no-pie", db_main_o, wf_o, over_o, "-o", exe), "decl-before override"))
+            {
+                wf_fx_check_exe_stdout(fx, "decl-before override", exe, "1095 105 99\n");
+            }
+        }
+        // #6826 batch header replay & warm reset isolation: lazy static inline header target + header containing #pragma weak.
+        char bdir[BUSTER_WF_FX_PATH], alone_dir[BUSTER_WF_FX_PATH], path[BUSTER_WF_FX_PATH];
+        wf_fx_out(fx, bdir, "pwa_batch");
+        wf_fx_out(fx, alone_dir, "pwa_batch/alone");
+        bool bok = wf_mkdir_p(alone_dir);
+        if (bok)
+        {
+            wf_fx_out(fx, path, "pwa_batch/pw_rec.h");
+            FILE* const fp = fopen(path, "wb");
+            bok = fp != NULL;
+            for (uint32_t i = 0u; i < 200u && bok; i += 1u)
+            {
+                fprintf(fp, "typedef struct pwr_%u { int a, b[%u]; } pwr_%u;\n", i, i + 1u, i);
+            }
+            if (bok)
+            {
+                fputs("static inline int pw_hdr_fn(int v) { return v + 41; }\nextern int pw_hdr_g(int);\n", fp);
+                bok = fclose(fp) == 0;
+            }
+        }
+        wf_fx_out(fx, path, "pwa_batch/pw_inc.h");
+        bok = bok && wf_write_text(path, "int pw_ih_f(int v) { return v + 55; }\n#pragma weak pw_ih_g = pw_ih_f\n");
+        static const char* const bunits[5] = { "u1", "u2", "u3", "u4", "u5" };
+        static const char* const btexts[5] = {
+            "#include \"pw_rec.h\"\nint pw_u1(void) { return 1; }\n",
+            "#include \"pw_rec.h\"\n#pragma weak pw_hdr_g = pw_hdr_fn\n",
+            "#include \"pw_rec.h\"\nint pw_hdr_g(int v) { return v + 2; }\n",
+            "#include \"pw_inc.h\"\nint pw_u4 = 4;\n",
+            "#include \"pw_inc.h\"\nint pw_u5 = 5;\n",
+        };
+        char bsrc[5][32];
+        for (uint32_t u = 0u; u < 5u && bok; u += 1u)
+        {
+            wf_fx_out(fx, path, "pwa_batch/%s.c", bunits[u]);
+            bok = wf_write_text(path, btexts[u]);
+            snprintf(bsrc[u], sizeof(bsrc[u]), "../%s.c", bunits[u]);
+        }
+        if (wf_fx_need(fx, bok ? 0 : 1, "writing pragma weak alias batch"))
+        {
+            bool alone_ok = true;
+            for (uint32_t u = 0u; u < 5u && alone_ok; u += 1u)
+            {
+                char src_one[32], obj_one[64];
+                snprintf(src_one, sizeof(src_one), "%s.c", bunits[u]);
+                snprintf(obj_one, sizeof(obj_one), "alone/%s.o", bunits[u]);
+                alone_ok = wf_fx_need(fx, BUSTER_WF_FX_RUN(bdir, fx->log, fx->cc, "-c", src_one, "-o", obj_one, level), "pwa batch alone");
+            }
+            if (alone_ok)
+            {
+                char u2_o[BUSTER_WF_FX_PATH], u3_o[BUSTER_WF_FX_PATH];
+                wf_fx_out(fx, u2_o, "pwa_batch/alone/u2.o");
+                wf_fx_out(fx, u3_o, "pwa_batch/alone/u3.o");
+                wf_fx_check_weak_alias_sym(fx, "pwa batch u2", u2_o, "pw_hdr_g", "pw_hdr_fn", STT_FUNC, STB_LOCAL);
+                Elf64_Sym u3_sym = { 0 };
+                if (!wf_fx_find_sym(u3_o, "pw_hdr_g", &u3_sym) || ELF64_ST_BIND(u3_sym.st_info) != STB_GLOBAL)
+                {
+                    wf_fx_fail(fx, "pwa batch u3: pw_hdr_g should stay STB_GLOBAL");
+                }
+                for (uint32_t full = 0u; full < 2u; full += 1u)
+                {
+                    char run_dir[BUSTER_WF_FX_PATH];
+                    wf_fx_out(fx, run_dir, "pwa_batch/%s", full == 0u ? "demand" : "nodemand");
+                    if (wf_mkdir_p(run_dir))
+                    {
+                        const int rc = full == 0u
+                                           ? BUSTER_WF_FX_RUN(run_dir, fx->log, fx->cc, "-c", bsrc[0], bsrc[1], bsrc[2], bsrc[3], bsrc[4], level)
+                                           : BUSTER_WF_FX_RUN(run_dir, fx->log, fx->cc, "-c", "--no-demand", bsrc[0], bsrc[1], bsrc[2], bsrc[3], bsrc[4], level);
+                        if (wf_fx_need(fx, rc, full == 0u ? "pwa batch (demand)" : "pwa batch (--no-demand)"))
+                        {
+                            for (uint32_t u = 0u; u < 5u; u += 1u)
+                            {
+                                char a_o[BUSTER_WF_FX_PATH], b_o[BUSTER_WF_FX_PATH];
+                                wf_fx_out(fx, a_o, "pwa_batch/alone/%s.o", bunits[u]);
+                                wf_fx_out(fx, b_o, "pwa_batch/%s/%s.o", full == 0u ? "demand" : "nodemand", bunits[u]);
+                                if (!wf_files_equal(a_o, b_o))
+                                {
+                                    wf_fx_fail(fx, "pwa batch (%s): %s.o differs from alone build", full == 0u ? "demand" : "--no-demand", bunits[u]);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 // body.c twice with weak.c between them, in a batch at several tile targets: each object equals the unit's alone at the default
 // target, so a body's pragmas, those of the inline ones that are kept back included, reach neither the next unit nor take effect
@@ -755,6 +1032,7 @@ static void wf_fx_pragma(WfFx* fx, const char* level)
             }
         }
     }
+    wf_fx_pragma_weak_alias(fx, optimized ? level : NULL);
     wf_fx_pragma_batch(fx, optimized ? level : NULL);
     static const char* const words[2] = { "pragma", "_Pragma" };
     const uint32_t refused = BUSTER_WF_FX_COUNT(wf_fx_pragma_refused);

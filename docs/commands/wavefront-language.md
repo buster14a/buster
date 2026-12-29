@@ -211,14 +211,21 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
 `#pragma` and `_Pragma` either give clang's object or stop the compile with a diagnostic naming the pragma
 (`wf_pp_pragma_object_cold`); pragmas that only affect diagnostics stay ignored.
 
-- **`weak NAME`** leaves a `WF_TOK_PRAGMA_PACK` coded `BUSTER_WF_PRAGMA_WEAK_BIT | id` in the token stream, so lowering
-  takes it in token order wherever it takes a pack, and its declaration dispatch keeps its code. `wf_apply_pragma_pack`
-  sends it to `wf_lower_pragma_weak_cold`. Clang's result for a name it has already seen depends on what it had
-  emitted: a declaration not yet used becomes weak, while a definition or a use stays global. So the name must have no
-  declaration, symbol or asm label yet, or the compile fails. `wf_build_elf` then binds every global symbol of the name
-  `STB_WEAK`, defined or undefined (`wf_apply_pragma_weak_cold`, one test per unit when no pragma was seen); a static
-  one fails, as in clang. `weak NAME = ALIAS` and a `_Pragma("weak ...")`
-  inside an expression fail with a diagnostic. A header with `#pragma weak` isn't recorded.
+- **`weak NAME` and `weak ALIAS = TARGET` (#5303, #6811):** `weak NAME` leaves a `WF_TOK_PRAGMA_PACK` coded
+  `BUSTER_WF_PRAGMA_WEAK_BIT | id` in the token stream, so lowering takes it in token order wherever it takes a pack,
+  and its declaration dispatch keeps its code. `wf_apply_pragma_pack` sends it to `wf_lower_pragma_weak_cold`. Clang's
+  result for a name it has already seen depends on what it had emitted: a declaration not yet used becomes weak, while
+  a definition or a use stays global. So the name must have no declaration, symbol or asm label yet, or the compile
+  fails. `wf_build_elf` then binds every global symbol of the name `STB_WEAK`, defined or undefined
+  (`wf_apply_pragma_weak_cold`, one test per unit when no pragma was seen); a static one fails, as in clang.
+  `weak ALIAS = TARGET` stores `{alias_id, target_id}` in `str_pool`, leaves `BUSTER_WF_PRAGMA_WEAK_BIT |
+  BUSTER_WF_PRAGMA_WEAK_ALIAS_BIT | off` in the token stream, and records a `BUSTER_WF_ALIAS_PRAGMA_WEAK` entry in
+  `sym_aliases` (`wf_lower_pragma_weak_alias_cold`) plus `BUSTER_WF_LINK_LOG_WEAK` without injecting a C declaration
+  into scope; `wf_check_pragma_weak_aliases_cold` and `wf_build_elf` validate static, duplicate, kind and target
+  constraints and emit `STB_WEAK` at the target's section, offset, size and ELF type (without duplicating `.eh_frame`
+  FDEs). A `_Pragma("weak ...")` inside an expression fails with a diagnostic. A header with `#pragma weak` isn't
+  recorded, while `#6826` on-demand header replay demands header declarations and definitions named by
+  `weak ALIAS = TARGET`.
 - <a id="pragmas-in-a-captured-body"></a>**In a function body (#6124, #6139),** a pragma takes effect where it stands in the
   file, as in clang: a `pack`, `visibility` or `weak` holds for the code after the function too, also when the function is
   never emitted. The body itself is lowered later, never or more than once, so `wf_take_body_pragmas_cold` applies its pragmas
