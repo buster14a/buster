@@ -4393,6 +4393,170 @@ static bool b2_run_agg_overlap_checker(bool quiet)
     return ok;
 }
 
+// Aggregate return of UNDEF (fallthrough without return, #6215): accepted when the ABI class is present on the IR return,
+// still refused when the class is missing, and K-Match / K-RA reject planted faults on the fallthrough WF_MOP2_RET.
+static bool b2_run_agg_undef_ret_checker(bool quiet)
+{
+    static const struct
+    {
+        const char* name;
+        const char* ir;
+        const char* missing_cls_ir;
+        int32_t bad_cls;
+    } cases[2] = {
+        {
+            "in_memory",
+            "fn @f(i32) -> agg 24 in_memory [auto] {\nbb0:\n"
+            "  %0:i32 = param 0\n  %1:agg = undef\n  ret %1 abi 2\n}\n",
+            "fn @f(i32) -> agg 24 in_memory [auto] {\nbb0:\n"
+            "  %0:i32 = param 0\n  %1:agg = undef\n  ret %1\n}\n",
+            WF_IR_ABI_INT,
+        },
+        {
+            "in_regs",
+            "fn @f(i32) -> agg 16 [auto] {\nbb0:\n"
+            "  %0:i32 = param 0\n  %1:agg = undef\n  ret %1 abi 9\n}\n",
+            "fn @f(i32) -> agg 16 [auto] {\nbb0:\n"
+            "  %0:i32 = param 0\n  %1:agg = undef\n  ret %1\n}\n",
+            WF_IR_ABI_SSE,
+        },
+    };
+    bool ok = true;
+    for (uint32_t ci = 0u; ci < 2u && ok; ci += 1u)
+    {
+        char why[256] = "";
+        B2xSuite s;
+        WfOptIrArena v_arena;
+        memset(&s, 0, sizeof(s));
+        memset(&v_arena, 0, sizeof(v_arena));
+        const bool built = wf_opt_ir_arena_init(&v_arena, UINT64_C(2) << 20) &&
+                           wf_opt_mod_init(&s.mod, UINT64_C(8) << 20) &&
+                           wf_opt_parse_ir(cases[ci].ir, strlen(cases[ci].ir), &s.mod, why, sizeof(why)) &&
+                           wf_opt_verify_module(&v_arena, &s.mod).ok && b2x_compile(&s.code, &s.mod);
+        if (!built)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [agg_undef_ret] %s: build/B2 failed (%s)\n", cases[ci].name,
+                    why[0] != '\0' ? why : "init/verify/compile");
+            ok = false;
+        }
+        else
+        {
+            const WfOptFunc* const fn = &s.mod.funcs[0];
+            const WfOptB2FuncOut* const real_out = &s.code.outs[0];
+            WfOptB2VerifyErr err;
+            memset(&err, 0, sizeof(err));
+            err.ok = true;
+            const bool real_ok = wf_b2_verify_live_dce(&v_arena, fn, 0u, real_out, &err) &&
+                                 wf_b2_verify_match(&v_arena, fn, 0u, real_out, &err) &&
+                                 wf_b2_verify_ra(&v_arena, fn, 0u, real_out, &err) && err.ok;
+            uint32_t ret_row = UINT32_MAX;
+            uint32_t ret_vmop = UINT32_MAX;
+            uint32_t ret_pmop = UINT32_MAX;
+            for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+            {
+                if (fn->insts[i].op == WF_IR_OP_RET)
+                {
+                    ret_row = i;
+                }
+            }
+            for (uint32_t k = 0u; k < real_out->vmop_count; k += 1u)
+            {
+                if (real_out->vmops[k].ir_id == ret_row && real_out->vmops[k].op == WF_MOP2_RET)
+                {
+                    ret_vmop = k;
+                }
+            }
+            for (uint32_t k = 0u; k < real_out->pmop_count; k += 1u)
+            {
+                if (real_out->pcerts[k].vmop == ret_vmop && real_out->pmops[k].op == WF_MOP2_RET)
+                {
+                    ret_pmop = k;
+                }
+            }
+            if (!real_ok || ret_row == UINT32_MAX || ret_vmop == UINT32_MAX || ret_pmop == UINT32_MAX ||
+                real_out->vmop_count > 32u || real_out->pmop_count > 32u)
+            {
+                fprintf(stderr, "SELF-TEST FAIL [agg_undef_ret] %s: real verify failed (%s)\n", cases[ci].name,
+                        err.msg[0] != '\0' ? err.msg : "missing RET");
+                ok = false;
+            }
+            for (uint32_t fault = 0u; fault < 5u && ok; fault += 1u)
+            {
+                WfOptMop vmops_buf[32];
+                WfOptPhysMop pmops_buf[32];
+                memcpy(vmops_buf, real_out->vmops, (size_t)real_out->vmop_count * sizeof(vmops_buf[0]));
+                memcpy(pmops_buf, real_out->pmops, (size_t)real_out->pmop_count * sizeof(pmops_buf[0]));
+                WfOptB2FuncOut planted = *real_out;
+                planted.vmops = vmops_buf;
+                planted.pmops = pmops_buf;
+                if (fault == 0u)
+                {
+                    vmops_buf[ret_vmop].disp = cases[ci].bad_cls;
+                }
+                else if (fault == 1u)
+                {
+                    vmops_buf[ret_vmop].aux += 8u;
+                }
+                else if (fault == 2u)
+                {
+                    vmops_buf[ret_vmop].v_src0 = 0u;
+                }
+                else if (fault == 3u)
+                {
+                    pmops_buf[ret_pmop].disp = cases[ci].bad_cls;
+                }
+                else
+                {
+                    pmops_buf[ret_pmop].imm32 += 8;
+                }
+                WfOptB2VerifyErr perr;
+                memset(&perr, 0, sizeof(perr));
+                perr.ok = true;
+                wf_opt_ir_arena_reset(&v_arena);
+                const bool accepted = fault < 3u ? (wf_b2_verify_match(&v_arena, fn, 0u, &planted, &perr) && perr.ok)
+                                                 : (wf_b2_verify_ra(&v_arena, fn, 0u, &planted, &perr) && perr.ok);
+                if (accepted || (fault < 2u && perr.item_idx != ret_row) ||
+                    (fault == 2u && perr.item_idx != ret_row && perr.item_idx != ret_vmop))
+                {
+                    fprintf(stderr, "SELF-TEST FAIL [agg_undef_ret] %s fault %u: accepted=%d item=%u (want %u or %u)\n",
+                            cases[ci].name, fault, (int)accepted, perr.item_idx, ret_row, ret_vmop);
+                    ok = false;
+                }
+            }
+        }
+        b2x_free(&s.code);
+        wf_opt_mod_destroy(&s.mod);
+        wf_opt_ir_arena_destroy(&v_arena);
+        if (ok)
+        {
+            // An undescribed aggregate return of UNDEF must still be refused by K-Match.
+            B2xSuite bad;
+            WfOptB2VerifyErr berr;
+            memset(&bad, 0, sizeof(bad));
+            memset(&berr, 0, sizeof(berr));
+            const bool opened = wf_opt_mod_init(&bad.mod, UINT64_C(8) << 20) &&
+                                wf_opt_ir_arena_init(&bad.scratch, UINT64_C(16) << 20) &&
+                                wf_opt_parse_ir(cases[ci].missing_cls_ir, strlen(cases[ci].missing_cls_ir), &bad.mod, why, sizeof(why)) &&
+                                wf_opt_verify_module(&bad.scratch, &bad.mod).ok;
+            const bool accepted = opened && b2x_compile(&bad.code, &bad.mod) && b2x_accepted(&bad, 0u, &berr);
+            if (!opened || accepted)
+            {
+                fprintf(stderr, "SELF-TEST FAIL [agg_undef_ret] %s: undescribed undef return was %s\n",
+                        cases[ci].name, !opened ? "not parsed" : "accepted");
+                ok = false;
+            }
+            b2x_free(&bad.code);
+            wf_opt_ir_arena_destroy(&bad.scratch);
+            wf_opt_mod_destroy(&bad.mod);
+        }
+    }
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: agg_undef_ret_checker (2 cases: valid accepted, missing class and 10 planted faults rejected)\n");
+    }
+    return ok;
+}
+
 // Rotate selection (#6246): constant rotates at every width (|, ^, +, both directions, C-promoted 8/16-bit trunc,
 // BMI2 rorx vs baseline rol/ror, operand with other uses), variable rotates (masked and unmasked), and non-rotates
 // that must stay shifts.
@@ -4909,7 +5073,7 @@ int main(int argc, char** argv)
               b2_run_emit_needs(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
               b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_branch_slots(quiet) && b2_run_home_match(quiet) && b2_run_vec_shift_imm(quiet) &&
               b2_run_fenv_roots(quiet) && b2_run_rotates(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet) &&
-              b2_run_agg_overlap_diff(quiet) && b2_run_agg_overlap_checker(quiet)) ? 0 : 1;
+              b2_run_agg_overlap_diff(quiet) && b2_run_agg_overlap_checker(quiet) && b2_run_agg_undef_ret_checker(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {
