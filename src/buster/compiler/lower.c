@@ -2071,8 +2071,7 @@ static inline uint32_t wf_type_align(WfEngine* eng, uint32_t t)
         if (aid != 0u && aid <= eng->arr_count)
         {
             uint32_t et = eng->arr_info[aid].elem_type;
-            uint32_t guard = 0u;
-            while ((et & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(et) != 0u && guard++ < 8u)
+            while ((et & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(et) != 0u)
             {
                 et = eng->arr_info[wf_ty_arr_id(et)].elem_type;
             }
@@ -5216,7 +5215,7 @@ static void wf_fail_no_type_cold(WfEngine* eng, uint32_t p)
 }
 
 // The deepest nesting of struct bodies in one another.
-#define BUSTER_WF_STRUCT_NEST_MAX 16u
+#define BUSTER_WF_STRUCT_NEST_MAX 64u // the outermost and the 63 in it that C17 5.2.4.1 asks for
 
 typedef struct WfStructFrame WfStructFrame;
 struct WfStructFrame
@@ -12922,6 +12921,10 @@ BUSTER_WF_PRESERVE_COLD_OZ
 static uint32_t wf_emit_call_stack_args_cold(WfEngine* eng, const int32_t* slots, uint32_t na)
 {
     const uint32_t stack_bytes = (((na - 6u) + 1u) & ~1u) * 8u;
+    if (BUSTER_UNLIKELY(eng->mop_count + 2u * na + 64u >= BUSTER_WF_MOP_RING_CAP))
+    {
+        wf_flush_mops_cold(eng); // the last argument left room for fewer
+    }
     wf_em_d(eng, WF_MOP_SUB_RI | (3u << 6), WF_REG_RSP, 0u, (int32_t)stack_bytes);
     for (uint32_t a = 6u; a < na; a += 1u)
     {
@@ -13032,12 +13035,12 @@ static uint32_t wf_eval_call_multi_cold(
     const WfVal* const lvals = eng->call_leaf_vals + lbase;
 
     int32_t slots[BUSTER_WF_MAX_PARAMS];
-    uint64_t slot_mask = 0u;
+    uint32_t slot_mask = 0u; // of the arguments in registers
     if (nl_idx != 0xffu)
     {
         eng->fn_next_slot -= 8;
         slots[nl_idx] = eng->fn_next_slot;
-        slot_mask |= UINT64_C(1) << nl_idx;
+        slot_mask |= UINT32_C(1) << nl_idx;
         wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), wf_arg_regs[nl_idx], WF_REG_RBP, slots[nl_idx]);
     }
 
@@ -13072,7 +13075,7 @@ static uint32_t wf_eval_call_multi_cold(
         {
             eng->fn_next_slot -= 8;
             slots[na] = eng->fn_next_slot;
-            slot_mask |= UINT64_C(1) << na;
+            slot_mask |= na < 6u ? UINT32_C(1) << na : 0u;
             wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), WF_REG_RAX, WF_REG_RBP, slots[na]);
             na += 1u;
         }
@@ -31076,7 +31079,7 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
         {
             if (n_fp < 8u)
             {
-                if (BUSTER_UNLIKELY((eng->cur_param_kr_promoted_mask & (UINT64_C(1) << a)) != 0u))
+                if (BUSTER_UNLIKELY(wf_param_mask_has(&eng->cur_param_kr_promoted_mask, a)))
                 {
                     const uint8_t cvt[4] = { 0xF2u, 0x0Fu, 0x5Au, (uint8_t)(0xC0u | (n_fp << 3) | n_fp) };
                     wf_emit_raw_cold(eng, cvt, 4u);
@@ -31096,7 +31099,7 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
                 n_stack += 1u;
                 if (pid != 0u)
                 {
-                    if (BUSTER_UNLIKELY((eng->cur_param_kr_promoted_mask & (UINT64_C(1) << a)) != 0u))
+                    if (BUSTER_UNLIKELY(wf_param_mask_has(&eng->cur_param_kr_promoted_mask, a)))
                     {
                         // A K&R float parameter passed past the eight SSE registers occupies an 8-byte
                         // stack slot holding the caller's promoted double; convert it to a local float.
@@ -31216,7 +31219,7 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
             const uint8_t in_reg = wf_arg_regs[n_gp++];
             if (pid != 0u)
             {
-                if (BUSTER_UNLIKELY(wf_ty_is_bool(pty) && (eng->cur_param_kr_promoted_mask >> (a & 63u) & 1u) != 0u))
+                if (BUSTER_UNLIKELY(wf_ty_is_bool(pty) && wf_param_mask_has(&eng->cur_param_kr_promoted_mask, a)))
                 {
                     const uint8_t high = in_reg >> 3;
                     const uint8_t low = in_reg & 7u;
@@ -31263,7 +31266,7 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
             n_stack += 1u;
             if (pid != 0u)
             {
-                if (BUSTER_UNLIKELY(wf_ty_is_bool(pty) && (eng->cur_param_kr_promoted_mask >> (a & 63u) & 1u) != 0u))
+                if (BUSTER_UNLIKELY(wf_ty_is_bool(pty) && wf_param_mask_has(&eng->cur_param_kr_promoted_mask, a)))
                 {
                     uint8_t code[14] = { 0x83u, 0xbdu, 0u, 0u, 0u, 0u, 0u, 0x0fu, 0x95u, 0x85u, 0u, 0u, 0u, 0u };
                     memcpy(code + 2u, &in_disp, 4u);
@@ -32803,7 +32806,7 @@ static void wf_bind_func_plain_slow_cold(
     const uint64_t kept_linkage =
         (prev_is_fn ? (prev & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u) | (linkage_bits & BUSTER_WF_FUNC_LINKAGE_MASK);
     bool compact = false;
-    if (BUSTER_LIKELY(nparams != 0u && nparams <= BUSTER_WF_MAX_PARAMS && wf_fn_sig_ext_ensure_cold(eng)))
+    if (BUSTER_LIKELY(nparams != 0u && nparams <= BUSTER_WF_PLAIN_SIG_MAX_PARAMS && wf_fn_sig_ext_ensure_cold(eng)))
     {
         const uint32_t used = eng->fn_sig_ext_used;
         if (used < 0x8000u && nparams <= 0x8000u - used)
@@ -32904,7 +32907,7 @@ static bool wf_bind_func_plain_fast_cold(
     const bool prev_is_fn = (wf_bind_sym_kind(prev) == WF_SYM_FUNC);
     const uint32_t used = eng->fn_sig_ext_used;
     uint32_t* const ext = eng->fn_sig_ext_words;
-    if (BUSTER_LIKELY(ext != NULL && nparams != 0u && nparams <= BUSTER_WF_MAX_PARAMS && used < 0x8000u &&
+    if (BUSTER_LIKELY(ext != NULL && nparams != 0u && nparams <= BUSTER_WF_PLAIN_SIG_MAX_PARAMS && used < 0x8000u &&
                       nparams <= 0x8000u - used && (prev == 0u || eng->last_pre_ent == NULL)))
     {
         wf_param_words(eng, ext + used, param_types, param_idents, nparams);
@@ -33498,7 +33501,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                 if (wf_opt_capture_fn_cold(eng, eng->opt->cur_decl_start, name_id, base_ty,
                                            (ret_special ? 2u : 0u) | (c99_only ? 0u : 1u),
                                            NULL, NULL, 0u, false, false, c99_only ? 4u : 5u, eng->decl_keep_fn, body_start, body_end,
-                                           true, false, 0u, 0u, c99_only, false, 0u))
+                                           true, false, 0u, 0u, c99_only, false, (WfParamMask){ 0 }))
                 {
                     if (BUSTER_UNLIKELY(prev_pidx != 0u))
                     {
@@ -33535,7 +33538,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                     memcpy(eng->lazy_tok_d + off, datas + ps, (size_t)plen * sizeof(uint32_t));
                     if (wf_opt_capture_fn_cold(eng, eng->opt->cur_decl_start, name_id, base_ty, c99_only ? 0u : 1u,
                                                NULL, NULL, 0u, false, false, c99_only ? 4u : 5u, eng->decl_keep_fn, body_start, body_end,
-                                               true, true, off, plen, c99_only, false, 0u))
+                                               true, true, off, plen, c99_only, false, (WfParamMask){ 0 }))
                     {
                         if (!already_final)
                         {
@@ -35151,13 +35154,13 @@ static bool wf_fn_passes_as_cold(WfEngine* eng, uint32_t id, uint32_t a, uint32_
 // Which of the function id's parameters, in an old-style definition, the entry has to convert: a float that the caller passes as double,
 // and a _Bool that it passes as int, where any number but 0 is 1 (C17 6.9.1p10).
 BUSTER_WF_COLD_OZ
-static uint64_t wf_kr_promoted_mask_cold(WfEngine* eng, uint32_t id, const uint32_t* ptys, uint32_t nparams)
+static WfParamMask wf_kr_promoted_mask_cold(WfEngine* eng, uint32_t id, const uint32_t* ptys, uint32_t nparams)
 {
-    uint64_t mask = 0u;
-    for (uint32_t a = 0u; a < nparams && a < 64u; a += 1u)
+    WfParamMask mask = { 0 };
+    for (uint32_t a = 0u; a < nparams; a += 1u)
     {
         const bool converts = (wf_ty_is_float(ptys[a]) && !wf_ty_is_f64(ptys[a])) || wf_ty_is_bool(ptys[a]);
-        mask |= (uint64_t)(converts && !wf_fn_passes_as_cold(eng, id, a, ptys[a])) << a;
+        mask.word[a / 64u] |= (uint64_t)(converts && !wf_fn_passes_as_cold(eng, id, a, ptys[a])) << (a % 64u);
     }
     return mask;
 }
@@ -35208,7 +35211,7 @@ static void wf_flush_queued_fns(WfEngine* eng)
                     wf_defer_static_inline_store_cold(eng, job.name_id, job.ret_ty, job.fn_flags, qpids + job.p_off,
                                                       qptys + job.p_off, job.nparams, job.is_variadic != 0u,
                                                       job.body_start, job.body_end,
-                                                      job.kr_promoted_mask != 0u ? BUSTER_WF_INL_KR_PROMOTED : 0u))
+                                                      (job.kr_promoted_mask.word[0] | job.kr_promoted_mask.word[1]) != 0u ? BUSTER_WF_INL_KR_PROMOTED : 0u))
                 {
                     continue;
                 }
@@ -35244,7 +35247,7 @@ static void wf_flush_queued_fns(WfEngine* eng)
         eng->decl_ctor_prio = saved_ctor;
         eng->decl_dtor_prio = saved_dtor;
         eng->decl_ifunc_id = saved_ifunc;
-        eng->cur_param_kr_promoted_mask = 0u;
+        eng->cur_param_kr_promoted_mask = (WfParamMask){ 0 };
     }
 }
 
@@ -37010,7 +37013,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     {
                         wf_fail_cold(eng, BUSTER_WF_NAMES_ALONE); // behind an attribute or an assembler name
                     }
-                    uint64_t kr_promoted_mask = 0u;
+                    WfParamMask kr_promoted_mask = { 0 };
                     if (BUSTER_UNLIKELY(kr_definition))
                     {
                         kr_promoted_mask = wf_kr_promoted_mask_cold(eng, name_id, dst_ptys, nparams);
@@ -37556,9 +37559,9 @@ static void wf_emit_one_deferred_inline_cold(
         // Only wf_flush_queued_fns defers an old-style definition, a unity unit's plain static one.
         eng->cur_param_kr_promoted_mask = (d->inl_flags & BUSTER_WF_INL_KR_PROMOTED) != 0u
                                            ? wf_kr_promoted_mask_cold(eng, d->name_id, eng->cur_param_types, d->nparams)
-                                           : 0u;
+                                           : (WfParamMask){ 0 };
         wf_lower_function(eng, d->name_id, d->ret_ty, fn_flags, bpos, bpos + d->tok_count - 1u, false);
-        eng->cur_param_kr_promoted_mask = 0u;
+        eng->cur_param_kr_promoted_mask = (WfParamMask){ 0 };
         eng->pragma_pack = unit_pack;
         eng->fn_is_variadic = false;
     }

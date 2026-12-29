@@ -489,6 +489,9 @@ struct WfVlUnit
 // included, at every tile target too. A declaration without a name and an
 // initializer, a braced, void or bit-field initializer, or a pointer declarator is refused with a diagnostic and no
 // object.
+// limits.c (#5607) has C17 5.2.4.1's limits: 127 parameters and arguments of ten types between our code and clang's, in a prototype,
+// an old-style definition and `...`, a macro with 127 parameters, 63 struct definitions inside one another, and 12 pointers, arrays
+// and functions in a declarator. wf_vl_limits has the last sizes that are taken and the first that aren't.
 static const WfVlUnit wf_vl_units[] = {
     { "always_inline", true },
     { "always_inline_c99", true },
@@ -612,6 +615,8 @@ static const WfVlUnit wf_vl_units[] = {
     { "label_diff", true },
     { "late_type", true },
     { "lazy_member", true },
+    { "limits", true },
+    { "limits_held", true },
     { "line", true },
     { "line_marker", true },
     { "literal_init", true },
@@ -2919,52 +2924,52 @@ static const WfVlRow wf_vl_align_invalid[] = {
     { "int g __attribute__((aligned(24))) = 1;", "requested alignment is not a power of 2", false },
 };
 
-// A declarator has eight array dimensions in a row, and one that wf_parse_decl_item_cold reads whole up to eight levels of them (#6041).
+// A declarator has sixteen array dimensions in a row, and one that wf_parse_decl_item_cold reads whole up to eight levels of them (#6041).
 // A ninth was dropped, and the type's size with it, by each reader that a declaration has a shorter way through (#6078).
 static const WfVlRow wf_vl_declarator[] = {
-    { "int (*(*p)(void))[2][1][1][1][1][1][1][3]; _Static_assert(sizeof *p() == 24, \"\");", NULL, true },
-    { "int (*(*p)(void))[2][1][1][1][1][1][1][1][3];", "more than eight array dimensions", false },
-    { "int (*f(void))[2][1][1][1][1][1][1][3] { return 0; } _Static_assert(sizeof *f() == 24, \"\");", NULL, true },
-    { "int (*f(void))[2][1][1][1][1][1][1][1][3] { return 0; }", "more than eight array dimensions", false },
-    { "_Static_assert(sizeof(int[2][1][1][1][1][1][1][3]) == 24, \"\");", NULL, true },
-    { "int s = sizeof(int[2][1][1][1][1][1][1][1][3]);", "more than eight array dimensions", false },
-    { "struct S { int (*(*m)(void))[2][1][1][1][1][1][1][1][3]; }; struct S s; int f(void) { return s.m != 0; }", "more than eight array dimensions", false },
-    { "int f(int (*p)[2][1][1][1][1][1][1][3]) { return sizeof *p; }", NULL, true },
-    { "int f(void) { int (*(*p)(void))[2][1][1][1][1][1][1][1][3] = 0; return p != 0; }", "more than eight array dimensions", false },
-    { "int a[2][1][1][1][1][1][1][3]; _Static_assert(sizeof a == 24, \"\");", NULL, true },
-    { "int a[2][1][1][1][1][1][1][1][3]; _Static_assert(sizeof a == 24, \"\");", "more than eight array dimensions", false },
-    { "int b, a[2][1][1][1][1][1][1][3]; int s = sizeof a;", NULL, true },
-    { "int b, a[2][1][1][1][1][1][1][1][3]; int s = sizeof a;", "more than eight array dimensions", false },
-    { "int a[][1][1][1][1][1][1][3] = { 0 };", NULL, true },
-    { "int a[][1][1][1][1][1][1][1][3] = { 0 };", "more than eight array dimensions", false },
-    { "int (*a)[2][1][1][1][1][1][1][3]; int s = sizeof *a;", NULL, true },
-    { "int (*a)[2][1][1][1][1][1][1][1][3]; int s = sizeof *a;", "more than eight array dimensions", false },
-    { "struct S { int a[2][1][1][1][1][1][1][3]; } s; _Static_assert(sizeof s == 24, \"\");", NULL, true },
-    { "struct S { int a[2][1][1][1][1][1][1][1][3]; } s; _Static_assert(sizeof s == 24, \"\");", "more than eight array dimensions", false },
-    { "struct S { int (*a)[2][1][1][1][1][1][1][3]; } s; int n = sizeof *s.a;", NULL, true },
-    { "struct S { int (*a)[2][1][1][1][1][1][1][1][3]; } s; int n = sizeof *s.a;", "more than eight array dimensions", false },
-    { "struct S { struct { int i; } a[2][1][1][1][1][1][1][3]; } s; int n = sizeof s;", NULL, true },
-    { "struct S { struct { int i; } a[2][1][1][1][1][1][1][1][3]; } s; int n = sizeof s;", "more than eight array dimensions", false },
-    { "typedef int A[2][1][1][1][1][1][1][3]; int s = sizeof(A);", NULL, true },
-    { "typedef int A[2][1][1][1][1][1][1][1][3]; int s = sizeof(A);", "more than eight array dimensions", false },
-    { "typedef int (*A)[2][1][1][1][1][1][1][3]; A a; int s = sizeof *a;", NULL, true },
-    { "typedef int (*A)[2][1][1][1][1][1][1][1][3]; A a; int s = sizeof *a;", "more than eight array dimensions", false },
-    { "int f(void) { int a[2][1][1][1][1][1][1][3]; return sizeof a; }", NULL, true },
-    { "int f(void) { int a[2][1][1][1][1][1][1][1][3]; return sizeof a; }", "more than eight array dimensions", false },
-    { "int f(void) { static int a[2][1][1][1][1][1][1][3]; return sizeof a; }", NULL, true },
-    { "int f(void) { static int a[2][1][1][1][1][1][1][1][3]; return sizeof a; }", "more than eight array dimensions", false },
-    { "int f(void) { extern int a[2][1][1][1][1][1][1][3]; return sizeof a; }", NULL, true },
-    { "int f(void) { extern int a[2][1][1][1][1][1][1][1][3]; return sizeof a; }", "more than eight array dimensions", false },
-    { "int f(void) { int (*a)[2][1][1][1][1][1][1][3] = 0; return sizeof *a; }", NULL, true },
-    { "int f(void) { int (*a)[2][1][1][1][1][1][1][1][3] = 0; return sizeof *a; }", "more than eight array dimensions", false },
-    { "int f(void) { typedef int A[2][1][1][1][1][1][1][3]; return sizeof(A); }", NULL, true },
-    { "int f(void) { typedef int A[2][1][1][1][1][1][1][1][3]; return sizeof(A); }", "more than eight array dimensions", false },
-    { "int f(void) { return sizeof(({ int a[2][1][1][1][1][1][1][3]; a; })[0]); }", NULL, true },
-    { "int f(void) { return sizeof(({ int a[2][1][1][1][1][1][1][1][3]; a; })[0]); }", "more than eight array dimensions", false },
-    { "int f(int a[2][1][1][1][1][1][1][3]) { return sizeof *a; }", NULL, true },
-    { "int f(int a[2][1][1][1][1][1][1][1][3]) { return sizeof *a; }", "more than eight array dimensions", false },
-    { "int f(int a[2][1][1][1][1][1][1][3]); int g(void) { return f(0); }", NULL, true },
-    { "int f(int a[2][1][1][1][1][1][1][1][3]); int g(void) { return f(0); }", "more than eight array dimensions", false },
+    { "int (*(*p)(void))[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; _Static_assert(sizeof *p() == 24, \"\");", NULL, true },
+    { "int (*(*p)(void))[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3];", "more than sixteen array dimensions", false },
+    { "int (*f(void))[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3] { return 0; } _Static_assert(sizeof *f() == 24, \"\");", NULL, true },
+    { "int (*f(void))[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3] { return 0; }", "more than sixteen array dimensions", false },
+    { "_Static_assert(sizeof(int[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]) == 24, \"\");", NULL, true },
+    { "int s = sizeof(int[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]);", "more than sixteen array dimensions", false },
+    { "struct S { int (*(*m)(void))[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; }; struct S s; int f(void) { return s.m != 0; }", "more than sixteen array dimensions", false },
+    { "int f(int (*p)[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]) { return sizeof *p; }", NULL, true },
+    { "int f(void) { int (*(*p)(void))[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3] = 0; return p != 0; }", "more than sixteen array dimensions", false },
+    { "int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; _Static_assert(sizeof a == 24, \"\");", NULL, true },
+    { "int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; _Static_assert(sizeof a == 24, \"\");", "more than sixteen array dimensions", false },
+    { "int b, a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; int s = sizeof a;", NULL, true },
+    { "int b, a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; int s = sizeof a;", "more than sixteen array dimensions", false },
+    { "int a[][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3] = { 0 };", NULL, true },
+    { "int a[][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3] = { 0 };", "more than sixteen array dimensions", false },
+    { "int (*a)[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; int s = sizeof *a;", NULL, true },
+    { "int (*a)[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; int s = sizeof *a;", "more than sixteen array dimensions", false },
+    { "struct S { int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; } s; _Static_assert(sizeof s == 24, \"\");", NULL, true },
+    { "struct S { int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; } s; _Static_assert(sizeof s == 24, \"\");", "more than sixteen array dimensions", false },
+    { "struct S { int (*a)[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; } s; int n = sizeof *s.a;", NULL, true },
+    { "struct S { int (*a)[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; } s; int n = sizeof *s.a;", "more than sixteen array dimensions", false },
+    { "struct S { struct { int i; } a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; } s; int n = sizeof s;", NULL, true },
+    { "struct S { struct { int i; } a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; } s; int n = sizeof s;", "more than sixteen array dimensions", false },
+    { "typedef int A[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; int s = sizeof(A);", NULL, true },
+    { "typedef int A[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; int s = sizeof(A);", "more than sixteen array dimensions", false },
+    { "typedef int (*A)[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; A a; int s = sizeof *a;", NULL, true },
+    { "typedef int (*A)[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; A a; int s = sizeof *a;", "more than sixteen array dimensions", false },
+    { "int f(void) { int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; return sizeof a; }", NULL, true },
+    { "int f(void) { int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; return sizeof a; }", "more than sixteen array dimensions", false },
+    { "int f(void) { static int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; return sizeof a; }", NULL, true },
+    { "int f(void) { static int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; return sizeof a; }", "more than sixteen array dimensions", false },
+    { "int f(void) { extern int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; return sizeof a; }", NULL, true },
+    { "int f(void) { extern int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; return sizeof a; }", "more than sixteen array dimensions", false },
+    { "int f(void) { int (*a)[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3] = 0; return sizeof *a; }", NULL, true },
+    { "int f(void) { int (*a)[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3] = 0; return sizeof *a; }", "more than sixteen array dimensions", false },
+    { "int f(void) { typedef int A[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; return sizeof(A); }", NULL, true },
+    { "int f(void) { typedef int A[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; return sizeof(A); }", "more than sixteen array dimensions", false },
+    { "int f(void) { return sizeof(({ int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; a; })[0]); }", NULL, true },
+    { "int f(void) { return sizeof(({ int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; a; })[0]); }", "more than sixteen array dimensions", false },
+    { "int f(int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]) { return sizeof *a; }", NULL, true },
+    { "int f(int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]) { return sizeof *a; }", "more than sixteen array dimensions", false },
+    { "int f(int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]); int g(void) { return f(0); }", NULL, true },
+    { "int f(int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]); int g(void) { return f(0); }", "more than sixteen array dimensions", false },
     { "int (*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void);", NULL, true },
     { "int (*(*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void))(void);", "unexpected '('", false },
     // Up to sixteen stars in a row have qualifiers (#6077).
@@ -2978,7 +2983,7 @@ static const char wf_vl_char_raw[] = "int cr_raw(int i)\n{\n    int r = 0;\n    
 
 #define BUSTER_WF_VL_ROWS(table) .rows = (table), .count = BUSTER_WF_FX_COUNT(table)
 
-// Layout limits (#5311): an array dimension or an object of 2^31 bytes or more, locals that need a larger frame, and more than eight
+// Layout limits (#5311): an array dimension or an object of 2^31 bytes or more, locals that need a larger frame, and more than sixteen
 // dimensions in a row. The low 32 bits of 4294967300 are 4, and those of three times 1500000000 a small size.
 static const WfVlRow wf_vl_size_limits[] = {
     { "int f(void) { char a[2147483648]; return sizeof a; }", "array dimension reaches 2^31", false },
@@ -2996,8 +3001,34 @@ static const WfVlRow wf_vl_size_limits[] = {
     { "void g(char*); int f(void) { char a[1500000000], b[1500000000], c[1500000000]; g(a); g(b); g(c); return a[0]; }", "local frame reaches 2^31 bytes", false },
     { "int f(void) { static char a[2147483000], b[2147483000], c[2147483000]; return a[0] + b[1] + c[2]; }", ".bss or .tbss passes 2^32 - 16 bytes", false },
     { "void g(char*); int f(void) { char a[2147400000]; g(a); return a[0]; }", NULL, true },
-    { "int f(void) { return sizeof(char[1][1][1][1][1][1][1][1][3]); }", "more than eight array dimensions in a row", false },
-    { "int f(void) { return sizeof(char[1][1][1][1][1][1][1][3]); }", NULL, true },
+    { "int f(void) { return sizeof(char[1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]); }", "more than sixteen array dimensions in a row", false },
+    { "int f(void) { return sizeof(char[1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]); }", NULL, true },
+};
+
+// The engine's own limits, past C17 5.2.4.1's (#5607): 128 parameters, arguments and macro parameters, and 64 struct definitions
+// inside one another, the outermost included. A macro's parameters are read when it is first used.
+#define BUSTER_WF_VL_8(x) x x x x x x x x
+#define BUSTER_WF_VL_64(x) BUSTER_WF_VL_8(BUSTER_WF_VL_8(x))
+#define BUSTER_WF_VL_127(x) BUSTER_WF_VL_64(x) BUSTER_WF_VL_8(x x x x x x x) x x x x x x x
+#define BUSTER_WF_VL_MACRO_16(d) "a" d ",b" d ",c" d ",d" d ",e" d ",f" d ",g" d ",h" d ",i" d ",j" d ",k" d ",l" d ",m" d ",n" d ",o" d ",p" d ","
+#define BUSTER_WF_VL_MACRO_128                                                                                                   \
+    BUSTER_WF_VL_MACRO_16("0") BUSTER_WF_VL_MACRO_16("1") BUSTER_WF_VL_MACRO_16("2") BUSTER_WF_VL_MACRO_16("3")                 \
+    BUSTER_WF_VL_MACRO_16("4") BUSTER_WF_VL_MACRO_16("5") BUSTER_WF_VL_MACRO_16("6") BUSTER_WF_VL_MACRO_16("7")
+#define BUSTER_WF_VL_PARAMS "function parameter count exceeds BUSTER_WF_MAX_PARAMS"
+#define BUSTER_WF_VL_ARGUMENTS "call argument count exceeds BUSTER_WF_MAX_PARAMS"
+static const WfVlRow wf_vl_limits[] = {
+    { "int f(void) { return sizeof(int (*)(" BUSTER_WF_VL_127("int, ") "int)); }", NULL, true },
+    { "int f(void) { return sizeof(int (*)(" BUSTER_WF_VL_127("int, ") "int, int)); }", BUSTER_WF_VL_PARAMS, false },
+    { "int g(" BUSTER_WF_VL_127("double, ") "int, int); int f(void) { return g(" BUSTER_WF_VL_127("0, ") "0, 0); }", BUSTER_WF_VL_PARAMS, false },
+    { "int g(int, ...); int f(void) { return g(" BUSTER_WF_VL_127("0, ") "0); }", NULL, true },
+    { "int g(int, ...); int f(void) { return g(" BUSTER_WF_VL_127("0, ") "0, 0); }", BUSTER_WF_VL_ARGUMENTS, false },
+    { "int g(int, ...); int f(int i) { return g(" BUSTER_WF_VL_127("(i + 1), ") "i, 0.5); }", BUSTER_WF_VL_ARGUMENTS, false },
+    { "int f(int (*g)()) { int a[2] = { 0 }; return g(" BUSTER_WF_VL_127("a[1], ") "0, 0); }", BUSTER_WF_VL_ARGUMENTS, false },
+    { "#define M(" BUSTER_WF_VL_MACRO_16("0") "z) z\nint f(void) { return M(" BUSTER_WF_VL_8("0, 0, ") "1); }", NULL, true },
+    { "#define M(" BUSTER_WF_VL_MACRO_128 "z) z\nint f(void) { return M(" BUSTER_WF_VL_127("0, ") "0, 0); }", "a macro has more than 128 parameters", false },
+    { "#define M(" BUSTER_WF_VL_MACRO_128 "...) 1\nint f(void) { return M(" BUSTER_WF_VL_127("0, ") "0, 0); }", "a macro has more than 128 parameters", false },
+    { "#define M(" BUSTER_WF_VL_MACRO_128 "z...) 1\nint f(void) { return M(" BUSTER_WF_VL_127("0, ") "0, 0); }", "a macro has more than 128 parameters", false },
+    { "struct s { " BUSTER_WF_VL_64("struct { ") "int a; " BUSTER_WF_VL_64("} m; ") "}; int f(void) { return sizeof(struct s); }", "struct nesting depth exceeded", false },
 };
 
 // What clang takes in a function and the engine doesn't.
@@ -3235,6 +3266,7 @@ static const WfVlGroup wf_vl_groups[] = {
     { "old designator", BUSTER_WF_VL_ROWS(wf_vl_old_designator), .clang = WF_VL_CLANG_ACCEPTS,
       .pattern = "use of GNU old-style field designator extension is not allowed in strict mode", .prefix = "struct S { int a; };\n", .standard = "-std=c17", .defines = "f:T" },
     { "size limits", BUSTER_WF_VL_ROWS(wf_vl_size_limits), .clang = WF_VL_CLANG_ACCEPTS, .defines = "f:T" },
+    { "limits", BUSTER_WF_VL_ROWS(wf_vl_limits), .clang = WF_VL_CLANG_ACCEPTS, .standard = "-std=gnu11", .defines = "f:T" },
 #define BUSTER_WF_VL_IMPLICIT_INT(mode) { "implicit int, " mode, BUSTER_WF_VL_ROWS(wf_vl_implicit_int), .pattern = "no return type", .standard = mode }
     // Function definitions without a return type are implicit int, removed in C99: clang 23 refuses them in every language
     // mode these drivers accept, and the engine must refuse them instead of silently dropping the function (#5584). K&R

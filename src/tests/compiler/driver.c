@@ -2291,7 +2291,7 @@ static bool wf_test_record_format(void)
         const uint64_t size = sizeof(head) + (uint64_t)head[3] * sizeof(WfRecFunc) + (uint64_t)head[4] * 32u + (uint64_t)head[5] * sizeof(WfRecStruct) +
                               (uint64_t)head[6] * sizeof(WfRecField) + (uint64_t)head[7] * 8u + (uint64_t)head[8] * 16u + (uint64_t)head[9] * 8u +
                               (uint64_t)head[10] * 8u + (uint64_t)head[12] * sizeof(WfRecType);
-        ok = got > 0 && head[0] == UINT32_C(0x31524657) && head[1] == 4u && head[2] == 1u && head[3] == 0u && head[12] == 3u && (uint64_t)got == size;
+        ok = got > 0 && head[0] == UINT32_C(0x31524657) && head[1] == 5u && head[2] == 1u && head[3] == 0u && head[12] == 3u && (uint64_t)got == size;
         for (uint32_t i = 0u; ok && i < head[12]; i += 1u)
         {
             WfRecType type;
