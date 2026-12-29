@@ -187,6 +187,13 @@ A process that only exits takes 18.3 us, about 100,000 cycles.
 - **Asking which statement it is behind its expression** (replay): 2,400 fewer on sqlite3, 1,600 more on lnk, since the walk over the expression then doesn't know it. An edited trace has to have the same branches on each path: with a branch
   that only one kind takes left in, the replay had said 24,000.
 - **`else` as one more target of the statement's jump**: 1,600 fewer mispredictions and 280,000 more instructions on sqlite3. **Half floats asked for only in types that may hold one**: -0.2% instructions, +0.7% mispredictions on the RAD units.
+- **The question for a postfix operator asked of the token itself** (`->` and `.` first, or a set of six tokens in a register): the same mispredictions (23,500 on sqlite3, the most of the walk), known 4 cycles earlier, but three ways to write
+  it cost the walk 9 to 13 more instructions an operand in spills: +0.3 to 0.5%.
+- **An expression of one token without the walk**: 2,823 of 50,674 calls on sqlite3, 3,496 of 50,278 on lnk.
+- **The names whose address is taken, 16 at once instead of 64**: a branch on their number in each declaration, +0.4 to 2.3 K mispredictions. The places of `&` made ahead for a whole tile cost headers more than bodies save.
+- **`wf_const_val_lookup_cold` with a filter** (1.35 M instructions on raddbg, 0.4% of it): 5,685 look-ups, mostly for `float` values in statements with up to 16 `float` literals, find 900. A Bloom filter by value, an answer from the last micro-op and
+  one from the last eight all came out level, since those values lie in r8 to r10, written by raw bytes or some places back; what is left is the decoding of raw bytes in `wf_const_reg_live_from`. At most 0.15% of one unit.
+- **`(T)offsetof(S, m)` in tables** (375 on raddbg, 0.3% of it): only there. Not built.
 - **Statements that asserts leave** (bound only): sqlite3.c without its 7,039 `((void)(0));` costs 1.4% fewer mispredictions, 0.8% fewer modelled cycles. Dropping them in the expansion would lose errors in structures and at file scope.
 - **Unused bodies of system headers as text** (bound only, `bodies.py` with `ONLY=^/usr/`): 5,119 bodies with 694 KB are 3.0% of radbin's user cycles, 2.2% of lnk's, before the scan for their ends, which costs about half of that.
 - **`codex/6506-typed-tables` at `637764a6`**: raddbg -4.3% modelled user cycles against its base, of which the table readers are 2.4% and the rest overlaps with the declarations here; radbin -1.3%, lnk -0.6%, sqlite3 -0.35%. Left to its session: 1,700 lines
