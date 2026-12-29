@@ -2972,7 +2972,7 @@ static bool b2_run_columns(bool quiet)
     WfOptInst insts[65];
     WfOptInstAux aux[65];
     uint8_t homes[] = { WF_IR_TY_F32, WF_IR_TY_PTR };
-    _Alignas(64) uint8_t bytes[128u * 32u];
+    _Alignas(64) uint8_t bytes[128u * 16u];
     bool ok = true;
     for (uint32_t n = 0u; n <= 65u && ok; n += 1u)
     {
@@ -2999,24 +2999,23 @@ static bool b2_run_columns(bool quiet)
         memset(bytes, 0xa5, sizeof(bytes));
         WfOptIrArena arena = { .base = bytes, .cap = sizeof(bytes), .high_water = sizeof(bytes) };
         WfOptSoAFunc sf;
-        ok = wf_b2_soa_build_func(&arena, &fn, &sf) && sf.base_fn == &fn && sf.block_count == 1u &&
+        ok = wf_b2_soa_build_func(&arena, &fn, &sf) && sf.base_fn == &fn && sf.block_count == 1u && sf.aux == fn.aux &&
              sf.inst_count == n && sf.inst_pad == (n <= 64u ? 64u : 128u) && sf.home_count == nh &&
-             sf.val_count == values && sf.val_pad == pad && arena.used == 32u * pad;
+             sf.val_count == values && sf.val_pad == pad && arena.used == 16u * pad;
         for (uint32_t i = 0u; i < n && ok; i += 1u)
         {
             const WfOptInst row = { sf.op[i], sf.ty[i], sf.flags[i], sf.op0[i], sf.op1[i], sf.op2[i] };
-            const WfOptInstAux extra = { sf.imm_u64[i], sf.alias_id[i], sf.meta[i] };
+            const WfOptInstAux extra = { sf.aux[i].imm_u64, sf.aux[i].alias_id, sf.aux[i].meta };
             ok = memcmp(&row, fn.insts + i, sizeof(row)) == 0 && memcmp(&extra, fn.aux + i, sizeof(extra)) == 0;
         }
         for (uint32_t i = n; i < pad && ok; i += 1u)
         {
             const uint8_t ty = i < n + nh ? homes[i - n] : i < values ? WF_IR_TY_I64 : 0u;
             ok = sf.op[i] == 0u && sf.ty[i] == ty && sf.flags[i] == 0u && sf.op0[i] == BUSTER_WF_IR_VAL_NONE &&
-                 sf.op1[i] == BUSTER_WF_IR_VAL_NONE && sf.op2[i] == BUSTER_WF_IR_VAL_NONE && sf.imm_u64[i] == 0u &&
-                 sf.alias_id[i] == 0u && sf.meta[i] == 0u;
+                 sf.op1[i] == BUSTER_WF_IR_VAL_NONE && sf.op2[i] == BUSTER_WF_IR_VAL_NONE;
         }
         arena.used = 0u;
-        arena.cap = 32u * pad - 1u;
+        arena.cap = 16u * pad - 1u;
         ok = ok && !wf_b2_soa_build_func(&arena, &fn, &sf);
         if (!ok)
         {
@@ -3450,8 +3449,81 @@ static const WfOptMop b2_home_want_next[] = {
     BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 14u, 14u, 14u, 0u),
 };
 
+static const WfOptHomeWrite b2_home_w_single_home[] = { { 0u, 9u } };
+
+static const WfOptMop b2_home_in_s_defcall[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_CALL_REL, BUSTER_WF_VMOP_F_SIDE_EFFECT, 1u, 8u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 1u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_s_defcall[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_CALL_REL, BUSTER_WF_VMOP_F_SIDE_EFFECT, 8u, 8u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 8u, 14u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_s_latecall[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_CALL_REL, BUSTER_WF_VMOP_F_SIDE_EFFECT, 4u, 14u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 4u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_s_latecall[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_CALL_REL, BUSTER_WF_VMOP_F_SIDE_EFFECT, 4u, 14u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 8u, 1u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 4u, 14u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_s_snap[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 1u, 8u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_s_snap[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_MOV_RR, 0u, 12u, 8u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 8u, 1u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 1u, 12u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_s_remap[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 8u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_XOR_RR, 0u, 4u, 5u, 1u, 1u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 4u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_s_remap[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 8u, 8u, 2u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_XOR_RR, 0u, 4u, 5u, 8u, 8u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 4u, 14u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_s_noread[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_XOR_RR, 0u, 4u, 5u, 6u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 4u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_s_noread[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 8u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_XOR_RR, 0u, 4u, 5u, 6u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 4u, 14u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_s_hcopy[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 8u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_s_hcopy[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_MOV_RR, 0u, 12u, 8u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 8u, 9u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 12u, 14u, 14u, 0u),
+};
+
 static const B2HomeCase b2_home_cases[] = {
     { "a read right after the definition", b2_home_w_calls, 1u, 2u, 3u, b2_home_in_next, b2_home_want_next, 4u, { 2u }, 0u },
+    { "single write: defining call reading home and term use", b2_home_w_calls, 1u, 1u, 2u, b2_home_in_s_defcall, b2_home_want_s_defcall, 2u, { 0u }, 0u },
+    { "single write: later call blocks coalescing", b2_home_w_calls, 1u, 2u, 3u, b2_home_in_s_latecall, b2_home_want_s_latecall, 4u, { 2u }, 0u },
+    { "single write: terminator snapshot blocks coalescing", b2_home_w_calls, 1u, 1u, 2u, b2_home_in_s_snap, b2_home_want_s_snap, 4u, { 2u }, 1u },
+    { "single write: commutable tie and suffix remap", b2_home_w_calls, 1u, 2u, 3u, b2_home_in_s_remap, b2_home_want_s_remap, 3u, { 0u }, 0u },
+    { "single write: coalesced with no later reader", b2_home_w_calls, 1u, 2u, 3u, b2_home_in_s_noread, b2_home_want_s_noread, 3u, { 0u }, 0u },
+    { "single write: home-to-home copy with terminator snapshot", b2_home_w_single_home, 1u, 1u, 2u, b2_home_in_s_hcopy, b2_home_want_s_hcopy, 4u, { 2u }, 1u },
     { "ties: commutable, write_over, conflict", b2_home_w_ties, 3u, 3u, 4u, b2_home_in_ties, b2_home_want_ties, 5u, { 0u, 1u, 3u }, 0u },
     { "defining call vs later call", b2_home_w_calls, 2u, 2u, 3u, b2_home_in_calls, b2_home_want_calls, 4u, { 2u, 1u }, 0u },
     { "terminator snapshot and value use", b2_home_w_calls, 2u, 2u, 3u, b2_home_in_snap, b2_home_want_snap, 5u, { 3u, 1u }, 1u },

@@ -320,6 +320,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "literal_init", 1u, "", 0u }, // li_unoptimized
     { "loop_return", 1u, "", 0u }, // a `const` object's value
     { "one_reader", 15u, "", 0u },
+    { "overloadable", 9u, "", 0u },
     { "own_align", 3u, "", 0u },
     { "paren_str", 1u, "", 0u },
     { "pointee_addr", 1u, "", 0u }, // `__real__` of a double
@@ -335,6 +336,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "stmt_expr_value", 1u, "", 0u },
     { "str_address", 1u, "", 0u }, // __auto_type
     { "str_subscript", 1u, "", 0u },
+    { "tgmath_ctrl", 1u, "", 0u },
     { "tls_addr", 1u, "", 0u },
     { "tls_label", 3u, "", 0u },
     { "type_quals", 1u, "", 0u },
