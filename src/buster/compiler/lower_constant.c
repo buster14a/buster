@@ -2183,7 +2183,10 @@ static WfCeVal wf_ce_primary_cold(WfEngine* eng, WfCe* c)
     }
     else if (k == WF_TOK_IDENT && call)
     {
-        wf_check_unknown_builtin_cold(eng, datas[p]);
+        if (!wf_is_known_ident_builtin_cold(eng, datas[p]))
+        {
+            wf_check_unknown_builtin_cold(eng, datas[p]);
+        }
         c->p = wf_group_end(kinds, p + 1u, c->limit);
         x = wf_ce_opaque_cold(eng, p, c->p, WF_REASON_CALL);
     }

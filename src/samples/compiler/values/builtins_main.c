@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Prints every function of builtins.c; the values suite builds this with clang.
+#include <limits.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 int bi_expect(int);
 int bi_clz(unsigned);
@@ -40,6 +43,33 @@ int bi_signbit_long_double(long double);
 int bi_signbit_direct(double, float, long double);
 int bi_signbit_effects(void);
 int bi_signbit_consts(void);
+float bi_powif(float, int);
+double bi_powi(double, int);
+long double bi_powil(long double, int);
+double bi_powi_conv(int, unsigned long, float, double, long double, struct bi_bits);
+int bi_powi_effects(void);
+
+static unsigned bi_f32_bits(float x)
+{
+    unsigned u = 0;
+    memcpy(&u, &x, 4);
+    return u;
+}
+
+static unsigned long long bi_f64_bits(double x)
+{
+    unsigned long long u = 0;
+    memcpy(&u, &x, 8);
+    return u;
+}
+
+static void bi_f80_bits(long double x, unsigned long long* mant, unsigned short* exp)
+{
+    unsigned char raw[16] = { 0 };
+    memcpy(raw, &x, 10);
+    memcpy(mant, raw, 8);
+    memcpy(exp, raw + 8, 2);
+}
 
 int main(void)
 {
@@ -67,5 +97,22 @@ int main(void)
         printf("%.17g %.17g ", bi_floor_of(kind, -70000, 0xfedcba9876543210ul, 2.75f, 5.25L, s), bi_ceil_of(kind, 7, 9, -2.75f, 5.25L, s));
     }
     printf("\n");
+    const double pxs[] = { 0.0, -0.0, 1.0, -1.0, 2.0, -2.0, 0.5, 3.0, -3.0, INFINITY, -INFINITY, NAN };
+    const int pks[] = { 0, 1, -1, 2, -2, 3, -3, INT_MAX, INT_MIN, INT_MIN + 1 };
+    for (int i = 0; i < 12; i++)
+    {
+        for (int j = 0; j < 10; j++)
+        {
+            const float rf = bi_powif((float)pxs[i], pks[j]);
+            const double rd = bi_powi(pxs[i], pks[j]);
+            const long double rl = bi_powil((long double)pxs[i], pks[j]);
+            unsigned long long lm = 0;
+            unsigned short le = 0;
+            bi_f80_bits(rl, &lm, &le);
+            printf("%08x %016llx %04x:%016llx ", bi_f32_bits(rf), bi_f64_bits(rd), (unsigned)le, lm);
+        }
+    }
+    const struct bi_bits pbf = { -3, 2 };
+    printf("\n%016llx %d\n", bi_f64_bits(bi_powi_conv(3, 8ul, 1.5f, -3.9, 2.0L, pbf)), bi_powi_effects());
     return 0;
 }

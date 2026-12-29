@@ -7743,6 +7743,150 @@ static void wf_emit_overflow_cold(WfEngine* eng, uint8_t op, const uint32_t* as,
     }
 }
 
+// The ELF symbol for an engine-generated runtime helper (such as __powisf2/__powidf2/__powixf2), reused across calls in
+// the unit without declaring the identifier to user code or clobbering a static object of the same name (#6897).
+// Pooling "__builtin_" + name lets wf_join_library_symbols_cold merge with any user declaration of the helper.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_runtime_undef_sym_cold(WfEngine* eng, const char* name, uint32_t len)
+{
+    uint32_t sym_idx = 0u;
+    for (uint32_t i = 1u; i < eng->sym_count && sym_idx == 0u; i += 1u)
+    {
+        if (wf_sym_is_builtin_use_cold(eng, &eng->syms[i]))
+        {
+            uint32_t slen = 0u;
+            const char* const sname = wf_sym_name_cold(eng, i, &slen);
+            if (slen == len && memcmp(sname, name, len) == 0)
+            {
+                sym_idx = i;
+            }
+        }
+    }
+    if (sym_idx == 0u && len != 0u && len <= 22u)
+    {
+        uint8_t buf[32];
+        memcpy(buf, "__builtin_", 10u);
+        memcpy(buf + 10u, name, len);
+        const uint32_t label = wf_pool_label_cold(eng, buf, 10u + len);
+        if (label != 0u)
+        {
+            sym_idx = wf_add_sym_id(eng, 0u, SHN_UNDEF, 0u, 0u, STB_GLOBAL, STT_NOTYPE);
+            if (sym_idx != 0u)
+            {
+                eng->syms[sym_idx].name_off = label + 10u;
+            }
+        }
+    }
+    return sym_idx;
+}
+
+// Lowers __builtin_powif(float, int), __builtin_powi(double, int) and __builtin_powil(long double, int) through the
+// System V x86-64 compiler runtime helpers (__powisf2, __powidf2, __powixf2), evaluating each argument once (#6897).
+BUSTER_WF_PRESERVE_COLD
+static WfVal wf_eval_builtin_powi_cold(
+    WfEngine* eng, WfNamedBuiltin which, const uint32_t as[4], const uint32_t ae[4],
+    uint8_t dst_reg, uint32_t outer_live, uint32_t prev_save)
+{
+    const bool is_ld = which == WF_BUILTIN_POWIL;
+    const bool is_f64 = which == WF_BUILTIN_POWI;
+    const uint32_t rty = is_ld ? wf_ty_ldouble() : wf_ty_float(is_f64);
+    WfVal result = wf_val_pack(dst_reg, 0u, rty, 0);
+    if (eng->failed)
+    {
+        if (is_ld)
+        {
+            result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, rty, wf_i128_alloc_temp_cold(eng));
+        }
+    }
+    else
+    {
+        const uint32_t caller_saved = (UINT32_C(1) << WF_REG_RAX) | (UINT32_C(1) << WF_REG_RCX) |
+                                      (UINT32_C(1) << WF_REG_RDX) | (UINT32_C(1) << WF_REG_RSI) |
+                                      (UINT32_C(1) << WF_REG_RDI) | (UINT32_C(1) << WF_REG_R8) |
+                                      (UINT32_C(1) << WF_REG_R9) | (UINT32_C(1) << WF_REG_R10) |
+                                      (UINT32_C(1) << WF_REG_R11);
+        const uint32_t want_save = is_ld ? outer_live : (outer_live & ~(UINT32_C(1) << dst_reg));
+        const uint32_t call_save = want_save & caller_saved & ~prev_save;
+        const uint32_t inner_live = outer_live & ~(prev_save | call_save);
+        if (call_save != 0u)
+        {
+            wf_call_save_regs_cold(eng, call_save);
+        }
+
+        int32_t slot0 = 0;
+        const WfVal v0 = wf_lower_expr_slice_ex(eng, as[0], ae[0], WF_REG_RAX, inner_live);
+        const WfVal c0 = wf_emit_cast_cold(eng, v0, rty, WF_REG_RAX);
+        if (is_ld)
+        {
+            slot0 = wf_i128_alloc_temp_cold(eng);
+            if (!eng->failed)
+            {
+                const uint8_t sbase = wf_val_is_stack(c0) ? WF_REG_RBP : wf_val_reg(c0);
+                wf_emit_x87_mem_cold(eng, 0xDBu, 5u, sbase, wf_val_disp(c0)); // fldt
+                wf_emit_x87_store_ld_cold(eng, slot0);
+            }
+        }
+        else if (!eng->failed)
+        {
+            wf_emit_load_lval(eng, c0, WF_REG_RAX);
+            eng->fn_next_slot -= 8;
+            slot0 = eng->fn_next_slot;
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, is_f64 ? 3u : 2u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot0));
+        }
+
+        int32_t slot1 = 0;
+        if (!eng->failed)
+        {
+            const WfVal v1 = wf_lower_expr_slice_ex(eng, as[1], ae[1], WF_REG_RAX, inner_live);
+            const WfVal c1 = wf_emit_cast_cold(eng, v1, wf_ty_scalar(2u, false), WF_REG_RAX);
+            if (!eng->failed)
+            {
+                wf_emit_load_lval(eng, c1, WF_REG_RAX);
+                eng->fn_next_slot -= 8;
+                slot1 = eng->fn_next_slot;
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 2u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot1));
+            }
+        }
+
+        if (!eng->failed)
+        {
+            if (is_ld)
+            {
+                const int32_t dslot = wf_i128_alloc_temp_cold(eng);
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SUB_RI, 3u, WF_REG_RSP, 0u, 0u, 0u, 16));
+                wf_emit_ldouble_copy_cold(eng, WF_REG_RSP, 0, WF_REG_RBP, slot0);
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 2u, WF_REG_RDI, WF_REG_RBP, 0u, 0u, slot1));
+                const uint32_t sym_idx = wf_runtime_undef_sym_cold(eng, "__powixf2", 9u);
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_CALL_REL32, 3u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)sym_idx));
+                BUSTER_WF_CENSUS_NOTE_CALL(eng, true);
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_ADD_RI, 3u, WF_REG_RSP, 0u, 0u, 0u, 16));
+                wf_emit_x87_store_ld_cold(eng, dslot);
+                result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, rty, dslot);
+            }
+            else
+            {
+                wf_emit_xmm_mem_cold(eng, false, is_f64, 0u, WF_REG_RBP, slot0);
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 2u, WF_REG_RDI, WF_REG_RBP, 0u, 0u, slot1));
+                const uint32_t sym_idx = wf_runtime_undef_sym_cold(eng, is_f64 ? "__powidf2" : "__powisf2", 9u);
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_CALL_REL32, 3u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)sym_idx));
+                BUSTER_WF_CENSUS_NOTE_CALL(eng, true);
+                wf_emit_xmm_mov_gp_cold(eng, false, is_f64, 0u, dst_reg);
+                result = wf_val_pack(dst_reg, 0u, rty, 0);
+            }
+        }
+        else if (is_ld)
+        {
+            result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, rty, slot0);
+        }
+
+        if (call_save != 0u)
+        {
+            wf_call_restore_regs_cold(eng, call_save);
+        }
+    }
+    return result;
+}
+
 // The call of the builtin ROW, which has no keyword, with the arguments [lparen + 1, rparen). Returns false for a builtin that only
 // the optimizing path has.
 BUSTER_WF_PRESERVE_COLD
@@ -7941,6 +8085,9 @@ static bool wf_eval_named_builtin_cold(
             *out_val = wf_val_pack(dst_reg, 0u, rty, 0);
         }
         break;
+        case WF_BUILTIN_POWIF:
+        case WF_BUILTIN_POWI:
+        case WF_BUILTIN_POWIL: *out_val = wf_eval_builtin_powi_cold(eng, which, as, ae, dst_reg, outer_live, save_mask); break;
         case WF_BUILTIN_COMPLEX: *out_val = wf_eval_builtin_complex_cold(eng, lparen, rparen, dst_reg, outer_live); break;
         case WF_BUILTIN_ROTATELEFT32:
         case WF_BUILTIN_ROTATELEFT64:

@@ -255,3 +255,93 @@ int bi_signbit_consts(void)
     return bi_signbit_const_neg + (bi_signbit_const_pos << 1) + (bi_signbit_const_nz << 2) +
            (bi_signbit_const_ld << 3) + (bi_signbit_const_builtin << 4);
 }
+
+// Integer-exponent power builtins (__builtin_powif, __builtin_powi, __builtin_powil, #6897).
+#if !__has_builtin(__builtin_powif) || !__has_builtin(__builtin_powi) || !__has_builtin(__builtin_powil)
+#error "missing __has_builtin for powi builtins"
+#endif
+#if __has_builtin(__builtin_powiq) || __has_builtin(__builtin_powif128)
+#error "unexpected __has_builtin match for unsupported powi spelling"
+#endif
+
+_Static_assert(_Generic(__builtin_powif(1.0, 2L), float: 1, default: 0), "powif result type");
+_Static_assert(_Generic(__builtin_powi(1.0f, 2U), double: 1, default: 0), "powi result type");
+_Static_assert(_Generic(__builtin_powil(1, 2.5), long double: 1, default: 0), "powil result type");
+
+double bi_powi_dead_ce = 1 ? 0.25 : __builtin_powi(2.0, -3);
+
+float bi_powif(float x, int k)
+{
+    volatile float vx = x;
+    volatile int vk = k;
+    return __builtin_powif(vx, vk);
+}
+
+double bi_powi(double x, int k)
+{
+    volatile double vx = x;
+    volatile int vk = k;
+    return __builtin_powi(vx, vk);
+}
+
+long double bi_powil(long double x, int k)
+{
+    volatile long double vx = x;
+    volatile int vk = k;
+    return __builtin_powil(vx, vk);
+}
+
+double bi_powi_conv(int si, unsigned long ul, float f, double d, long double ld, struct bi_bits bf)
+{
+    double r1 = __builtin_powi(si, d);
+    float r2 = __builtin_powif(d, bf.a);
+    long double r3 = __builtin_powil(f, bf.b);
+    double r4 = __builtin_powi(ul, 1);
+    float r5 = __builtin_powif(ld, -3);
+    double r6 = __builtin_powi(__builtin_powif(f, 2), (int)__builtin_powil(2.0L, 2));
+    return r1 + (double)r2 + (double)r3 + r4 + (double)r5 + r6 + bi_powi_dead_ce;
+}
+
+static int bi_powi_effect_count;
+
+static float bi_powi_next_f(float x)
+{
+    bi_powi_effect_count += 1;
+    return x;
+}
+
+static double bi_powi_next_d(double x)
+{
+    bi_powi_effect_count += 1;
+    return x;
+}
+
+static long double bi_powi_next_ld(long double x)
+{
+    bi_powi_effect_count += 1;
+    return x;
+}
+
+static int bi_powi_next_k(int k)
+{
+    bi_powi_effect_count += 1;
+    return k;
+}
+
+int bi_powi_effects(void)
+{
+    bi_powi_effect_count = 0;
+    const unsigned long sz = sizeof(__builtin_powif(bi_powi_next_f(2.0f), bi_powi_next_k(-3))) +
+                             sizeof(__builtin_powi(bi_powi_next_d(2.0), bi_powi_next_k(-3))) +
+                             sizeof(__builtin_powil(bi_powi_next_ld(2.0L), bi_powi_next_k(-3)));
+    const int c0 = bi_powi_effect_count;
+    const float rf = __builtin_powif(bi_powi_next_f(2.0f), bi_powi_next_k(-3));
+    const int c1 = bi_powi_effect_count;
+    const double rd = __builtin_powi(bi_powi_next_d(2.0), bi_powi_next_k(-3));
+    const int c2 = bi_powi_effect_count;
+    const long double rl = __builtin_powil(bi_powi_next_ld(2.0L), bi_powi_next_k(-3));
+    const int c3 = bi_powi_effect_count;
+    const int cp = __builtin_constant_p(__builtin_powi(2.0, 3));
+    return (int)sz + (c0 << 6) + (c1 << 8) + (c2 << 11) + (c3 << 14) +
+           ((rf == 0.125f) << 18) + ((rd == 0.125) << 19) + ((rl == 0.125L) << 20) + (cp << 21);
+}

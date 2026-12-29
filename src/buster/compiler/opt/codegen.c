@@ -314,6 +314,10 @@ static void wf_opt_forget_function_cold(uint32_t id)
 static uint32_t wf_opt_codegen_named(WfEngine* eng, const char* name, uint32_t len, bool is_library)
 {
     uint32_t sym = is_library ? wf_atomic_symbol_named_cold(eng, name, len) : 0u;
+    if (sym == 0u && is_library && len == 9u && memcmp(name, "__powi", 6u) == 0)
+    {
+        sym = wf_runtime_undef_sym_cold(eng, name, len);
+    }
     if (sym == 0u)
     {
         const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)name, len);

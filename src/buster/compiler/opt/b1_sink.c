@@ -409,6 +409,67 @@ static uint32_t wf_sink_unevaluated_type(WfB1SinkCtx* sink, uint32_t s, uint32_t
     return ty;
 }
 
+// Emits a direct typed runtime call (__powisf2, __powidf2 or __powixf2) for __builtin_powi{f,,l} (#6897).
+BUSTER_WF_OPT_B1_COLD_OZ
+static WfB1Val wf_b1_emit_powi_cold(WfB1FnCtx* fc, WfNamedBuiltin which, uint32_t base_id, uint32_t exp_id, uint32_t rty)
+{
+    static const char* const names[3] = {
+        "__powisf2",
+        "__powidf2",
+        "__powixf2",
+    };
+    WfB1Val res = wf_b1_v_none();
+    const uint32_t idx = (uint32_t)(which - WF_BUILTIN_POWIF);
+    const uint8_t ret_ir = idx == 0u ? WF_IR_TY_F32 : (idx == 1u ? WF_IR_TY_F64 : WF_IR_TY_F80);
+    const uint32_t sym = wf_b1_library_sym(fc->mc, names[idx], ret_ir);
+    WfOptSsaBuilder* const ssa = fc->ssa;
+    if (sym == BUSTER_WF_IR_SYM_NONE)
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "no memory for the module's symbols");
+    }
+    else if (ssa->call_arg_count + 2u > ssa->call_arg_cap)
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "SSA call_args capacity exceeded");
+    }
+    else
+    {
+        const uint32_t arg_off = ssa->call_arg_count;
+        const uint32_t cur_bb = ssa->cur_bb;
+        const uint32_t vals[2] = {
+            base_id,
+            exp_id,
+        };
+        for (uint32_t i = 0u; i < 2u; i += 1u)
+        {
+            const uint32_t aid = vals[i];
+            ssa->call_args[arg_off + i] = aid;
+            if (BUSTER_UNLIKELY(ssa->has_expr_bb_switch && (aid & UINT32_C(0xC0000000)) == BUSTER_WF_IR_SSA_READ_TAG))
+            {
+                const uint32_t r = aid & ~BUSTER_WF_IR_SSA_READ_TAG;
+                if (r < ssa->ssa_read_count && ssa->ssa_read_bb[r] != cur_bb)
+                {
+                    ssa->ssa_read_escaped[r] = 1u;
+                    ssa->any_ssa_read_escaped = true;
+                }
+            }
+        }
+        ssa->call_arg_count = arg_off + 2u;
+        ssa->call_site_count += 1u;
+        const uint32_t cid = wf_opt_ssa_emit_fast(
+            ssa, WF_IR_OP_CALL, ret_ir, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+            BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(arg_off, 2u), sym, 0u);
+        if (BUSTER_UNLIKELY(cid == BUSTER_WF_IR_VAL_NONE))
+        {
+            wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "SSA draft instruction capacity exceeded");
+        }
+        else
+        {
+            res = wf_b1_make_rval(cid, rty, 0u);
+        }
+    }
+    return res;
+}
+
 // The call of the builtin ROW, which has no keyword, with its parenthesis at *P_IO, which goes behind it, and OUT gets its value. The
 // ones that name an instruction ask for it, whatever the target has.
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -559,6 +620,9 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
                 *out = wf_b1_make_rval(wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, wide ? WF_IR_TY_F64 : WF_IR_TY_F32, v), rty, 0u);
             }
             break;
+            case WF_BUILTIN_POWIF:
+            case WF_BUILTIN_POWI:
+            case WF_BUILTIN_POWIL: *out = wf_b1_emit_powi_cold(fc, which, words[0], words[1], rty); break;
             case WF_BUILTIN_ALLOCA:
             {
                 const uint32_t none = BUSTER_WF_IR_VAL_NONE;

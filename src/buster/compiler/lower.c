@@ -3005,6 +3005,7 @@ typedef enum WfBuiltinType : uint8_t
     WF_BT_ULLONG,
     WF_BT_FLOAT,
     WF_BT_DOUBLE,
+    WF_BT_LDOUBLE,
     WF_BT_POINTER, // to void
     WF_BT_V16QI,   // the vectors: how many lanes, of char, int or long long
     WF_BT_V4SI,
@@ -3057,6 +3058,9 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_ALLOCA,
     WF_BUILTIN_FABS,
     WF_BUILTIN_FABSF,
+    WF_BUILTIN_POWIF,
+    WF_BUILTIN_POWI,
+    WF_BUILTIN_POWIL,
     WF_BUILTIN_COMPLEX,
     WF_BUILTIN_ROTATELEFT32,
     WF_BUILTIN_ROTATELEFT64,
@@ -3132,6 +3136,9 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     // Without a call, as clang and gcc have them: glibc's are in libm, which a program that only takes a magnitude may not link.
     [WF_BUILTIN_FABS] = { "fabs", { WF_BT_DOUBLE, 1u, 1u, { WF_BT_DOUBLE } }, 0u },
     [WF_BUILTIN_FABSF] = { "fabsf", { WF_BT_FLOAT, 1u, 1u, { WF_BT_FLOAT } }, 0u },
+    [WF_BUILTIN_POWIF] = { "powif", { WF_BT_FLOAT, 2u, 2u, { WF_BT_FLOAT, WF_BT_INT } }, 0u },
+    [WF_BUILTIN_POWI] = { "powi", { WF_BT_DOUBLE, 2u, 2u, { WF_BT_DOUBLE, WF_BT_INT } }, 0u },
+    [WF_BUILTIN_POWIL] = { "powil", { WF_BT_LDOUBLE, 2u, 2u, { WF_BT_LDOUBLE, WF_BT_INT } }, 0u },
     [WF_BUILTIN_COMPLEX] = { "complex", { WF_BT_COMPLEX, 2u, 2u, { WF_BT_ANY, WF_BT_ANY } }, 0u },
     [WF_BUILTIN_ROTATELEFT32] = { "rotateleft32", { WF_BT_UINT, 2u, 2u, { WF_BT_UINT, WF_BT_UINT } }, 0u },
     [WF_BUILTIN_ROTATELEFT64] = { "rotateleft64", { WF_BT_ULONG, 2u, 2u, { WF_BT_ULONG, WF_BT_ULONG } }, 0u },
@@ -3363,6 +3370,7 @@ static WfType wf_builtin_type_cold(WfEngine* eng, uint8_t type)
             case WF_BT_ULLONG: result = wf_type_int(WF_RANK_LONG_LONG, true); break;
             case WF_BT_FLOAT: result = wf_type_make(wf_ty_float(false), 0u); break;
             case WF_BT_DOUBLE: result = wf_type_make(wf_ty_float(true), 0u); break;
+            case WF_BT_LDOUBLE: result = wf_type_make(wf_ty_ldouble(), 0u); break;
             case WF_BT_POINTER: result = wf_type_make(wf_ty_ptr(wf_ty_void(), 0u), 0u); break;
             default: wf_fail_untyped_cold(eng, "the type of a builtin that is not evaluated is not known"); break;
         }
@@ -4173,7 +4181,10 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
             if (k == WF_TOK_IDENT)
             {
                 const uint32_t id = datas[p++];
-                wf_check_unknown_builtin_cold(eng, id);
+                if (p >= limit || kinds[p] != WF_TOK_LPAREN || !wf_is_known_ident_builtin_cold(eng, id))
+                {
+                    wf_check_unknown_builtin_cold(eng, id);
+                }
                 const WfBind b = eng->binds[id];
                 if (BUSTER_UNLIKELY(wf_bind_is_enum_const(b)))
                 {
