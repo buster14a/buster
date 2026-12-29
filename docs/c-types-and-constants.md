@@ -837,7 +837,7 @@ own list comes first, and a long one needs it at the end of a tile.
 | buster-opt's automatic objects, from O2 on | becomes stores in its IR | |
 
 - **The vector lanes for tables stay,** in front of the walk. They take what they can from its innermost frame, and the walk
-  goes on behind that. In the RAD Debugger 12,000 values of static objects are left for the walk.
+  goes on behind that. In the RAD Debugger 9,000 values of static objects are left for the walk.
 - **`.name = value` has a short way through it,** since most values of automatic objects come so: 19,000 of 21,400 in the RAD
   Debugger. It looks the member up and leaves the member behind it for a value that has no designator.
 - **The frames are one stack for all walks,** `BUSTER_WF_INIT_FRAMES` of them, in the mapping that has the levels of static
