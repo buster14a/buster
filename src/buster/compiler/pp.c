@@ -68,6 +68,21 @@ static bool wf_test_no_trigraph_memory;
 #endif
 #endif
 
+// Whether one of the 256 bytes at s is a carriage return without a newline behind it: not 0 then.
+static inline __attribute__((always_inline)) uint64_t wf_lone_returns_256(const uint8_t* s)
+{
+    const __m512i cr = _mm512_set1_epi8('\r');
+    const __m512i lf = _mm512_set1_epi8('\n');
+    __mmask64 lone = 0u;
+#pragma clang loop unroll(full)
+    for (uint32_t i = 0u; i < 256u; i += 64u)
+    {
+        const __mmask64 returns = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(s + i)), cr);
+        lone = _kor_mask64(lone, _mm512_mask_cmpneq_epi8_mask(returns, _mm512_loadu_si512((const void*)(s + i + 1u)), lf));
+    }
+    return (uint64_t)lone;
+}
+
 // Rewrites lone carriage returns ('\r' not followed by '\n') to '\n' in place in the N bytes at S, starting at the
 // 64-byte-aligned offset FIRST where a '\r' was seen (#6654). Restores `\<LF><CR>` as `\<CR><LF>` (matching main and
 // clang inside #define). Leaves '\r\n' intact so CRLF-only files (such as RAD) do zero writes and zero mprotect calls.
@@ -81,6 +96,11 @@ static void wf_normalize_lone_cr_cold(WfEngine* eng, uint8_t* s, uint32_t n, uin
     bool prev_was_cr = false;
     for (uint32_t i = first; i < n; i += 64u)
     {
+        // Most texts that come here end each line with both and have no lone one.
+        while (!prev_was_cr && i + 256u < n && wf_lone_returns_256(s + i) == 0u)
+        {
+            i += 256u;
+        }
         const uint32_t left = n - i;
         const uint64_t valid = left < 64u ? ((UINT64_C(1) << left) - 1u) : UINT64_MAX;
         const __m512i v = _mm512_loadu_si512(s + i);
@@ -927,8 +947,9 @@ static uint32_t wf_pp_count_newlines_cr_cold(const uint8_t* p, uint32_t len)
     return cnt;
 }
 
+// How many lines end in the len bytes at p. A text that wf_on_cr_cold has been through (cr_done) has no carriage return without a newline.
 BUSTER_WF_WARM_FE
-static uint32_t wf_pp_count_newlines_avx512(const uint8_t* p, uint32_t len)
+static uint32_t wf_pp_count_newlines_avx512(const uint8_t* p, uint32_t len, bool cr_done)
 {
     const __m512i vnl = _mm512_set1_epi8('\n');
     const __m512i vcr = _mm512_set1_epi8('\r');
@@ -967,7 +988,7 @@ static uint32_t wf_pp_count_newlines_avx512(const uint8_t* p, uint32_t len)
         cnt += (uint32_t)__builtin_popcountll((uint64_t)_mm512_mask_cmpeq_epi8_mask(km, v, vnl));
         cr_any = _kor_mask64(cr_any, _mm512_mask_cmpeq_epi8_mask(km, v, vcr));
     }
-    if (BUSTER_UNLIKELY(cr_any != 0u))
+    if (BUSTER_UNLIKELY(cr_any != 0u && !cr_done))
     {
         cnt = wf_pp_count_newlines_cr_cold(p, len);
     }
@@ -991,11 +1012,11 @@ static int32_t wf_pp_line_at_off_cold(WfEngine* eng, uint32_t off)
     // clamped, to [1, INT32_MAX].
     if (off >= fr->line_off)
     {
-        fr->line_num += (int64_t)wf_pp_count_newlines_avx512(eng->src + fr->line_off, off - fr->line_off);
+        fr->line_num += (int64_t)wf_pp_count_newlines_avx512(eng->src + fr->line_off, off - fr->line_off, eng->cur_cr_done);
     }
     else
     {
-        fr->line_num -= (int64_t)wf_pp_count_newlines_avx512(eng->src + off, fr->line_off - off);
+        fr->line_num -= (int64_t)wf_pp_count_newlines_avx512(eng->src + off, fr->line_off - off, eng->cur_cr_done);
     }
     fr->line_off = off;
     const int32_t line = fr->line_num > INT32_MAX ? INT32_MAX : (fr->line_num > 0 ? (int32_t)fr->line_num : 1);
@@ -17829,7 +17850,7 @@ BUSTER_WF_COLD
 static bool cxx_on_one_line(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t last, uint32_t start)
 {
     const bool known = cxx_token_has_place(eng, kinds[last], datas[last]) && datas[last] >= start;
-    return known && wf_pp_count_newlines_avx512(eng->src + start, datas[last] - start) == 0u;
+    return known && wf_pp_count_newlines_avx512(eng->src + start, datas[last] - start, eng->cur_cr_done) == 0u;
 }
 
 // Whether the macro call whose name is token i of the tile's n, at `start` in the source, ends on the line on which it
