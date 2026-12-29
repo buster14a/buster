@@ -598,7 +598,8 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_param_tokens(const W
     const uint32_t np = (uint32_t)_tzcnt_u64(closes >> (ps & 7u));
     const __m256i params = _mm256_loadu_si256((const __m256i*)(const void*)(kinds + ps));
     const uint32_t odd = (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_LBRACE)) |
-                         (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_STR));
+                         (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_STR)) |
+                         (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_KW_AUTO));
     return _bzhi_u32(odd, np) == 0u ? np : 64u;
 }
 
