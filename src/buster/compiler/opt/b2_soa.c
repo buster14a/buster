@@ -2779,7 +2779,8 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
         }
         else
         {
-            cur_m = wf_b2_soa_push_m(cur_m, op == WF_IR_OP_ICMP ? WF_MOP2_CMP_RR : WF_MOP2_UCOMIS_RR, cw, 0u,
+            const uint8_t sig = op == WF_IR_OP_FCMP && (pred & BUSTER_WF_IR_FCMP_SIGNAL) != 0u ? 1u : 0u;
+            cur_m = wf_b2_soa_push_m(cur_m, op == WF_IR_OP_ICMP ? WF_MOP2_CMP_RR : WF_MOP2_UCOMIS_RR, cw, sig,
                                      (uint8_t)(se_fl | BUSTER_WF_VMOP_F_SPILL_FOLD), i, ni,
                                      swap ? sf->op1[i] : sf->op0[i], swap ? sf->op0[i] : sf->op1[i], ni, 0, 0u);
         }

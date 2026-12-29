@@ -79,6 +79,8 @@ struct WfFnParamRes
     bool record_sig;
     bool may_be_names; // set by the caller: the list may be an old-style definition's, `(a, b)`
     bool has_names;    // and it is one
+    bool computes;     // a size in it is computed on the function's entry (wf_vm_list_cold)
+    WfWalk walk;       // set by the caller: whether this is that entry
     // Whether wf_parse_fn_param_slow_cold read one of its parameters: only that one declares names or finds a size to compute. Then the
     // undo logs' ends in front of the list.
     bool is_slow;
