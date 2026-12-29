@@ -36,7 +36,9 @@
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
-#include "../dev/performance/core.c"
+#include "../../string.c"
+#include "../../sha256.c"
+#include "../../file.c"
 #pragma GCC diagnostic pop
 
 typedef struct Lines Lines;

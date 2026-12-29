@@ -283,6 +283,7 @@ static void cxx_push_command_text(WfEngine* eng)
     {
         (void)cxx_write_command_text(eng, eng->src_arena + start);
         memset(eng->src_arena + start + length, 0, BUSTER_WF_SRC_PAD);
+        wf_normalize_lone_cr(eng, eng->src_arena + start, length, false);
         cxx_normalise(eng, &start, &length);
     }
     if (!eng->failed)
@@ -303,8 +304,10 @@ static void cxx_push_command_text(WfEngine* eng)
         frame->virt_file_len = (uint32_t)sizeof(name) - 1u;
         frame->if_depth_base = eng->pp_if_depth;
         frame->hdr_idx = -1;
+        frame->cr_done = 1u;
         eng->cur_src_start = start;
         eng->cur_src_end = start + length;
+        eng->cur_cr_done = true;
         eng->lex_pos = start;
     }
 }

@@ -1001,8 +1001,8 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
             d->fnptr_ty = wf_parse_fnptr_type_cold(fc->eng, item.type.word, item.fn_lparen, limit, &next);
             wf_b1_error_holds(fc->eng, before); // that copy doesn't look at the parameters of a function that is known
         }
-        d->is_unsized_arr = wf_type_is_array(item.type) && wf_type_byte_size(fc->eng, item.type.word) == 0u;
-        d->no_size = wf_type_is_array(item.type) && !wf_type_array_is_counted(fc->eng, item.type);
+        d->is_unsized_arr = wf_type_is_array(item.type) && !wf_type_array_is_counted(fc->eng, item.type);
+        d->no_size = d->is_unsized_arr;
         d->ok = true;
         for (uint32_t q = *pos_io; q < end; q += 1u)
         {
@@ -1090,7 +1090,9 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
     }
 
     // A typedef of an array without a size gives this object its initializer's, as in typedef char T[]; T t = "abc";.
-    d.is_unsized_arr = (type.word & BUSTER_WF_TY_ARRAY) != 0u && (p >= limit || kinds[p] != WF_TOK_LBRACKET) && wf_type_byte_size(fc->eng, type.word) == 0u;
+    d.is_unsized_arr = (type.word & BUSTER_WF_TY_ARRAY) != 0u && (p >= limit || kinds[p] != WF_TOK_LBRACKET) &&
+                       !wf_type_array_is_counted(fc->eng, type);
+    d.no_size = d.is_unsized_arr;
     if (p < limit && kinds[p] == WF_TOK_LBRACKET)
     {
         uint32_t dims[BUSTER_WF_MAX_DIMS];
@@ -1418,7 +1420,7 @@ static bool wf_b1d_static_target(WfB1FnCtx* fc, WfB1dStaticInit* st, WfObjReloc 
 // automatic one, which sizeof may name, to none. Leaves the object there, with its relocations after the engine's own.
 BUSTER_WF_COLD
 static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t name_id,
-                                    uint32_t wty, uint32_t init_s, uint32_t init_e, WfB1dStaticInit* st)
+                                    uint32_t wty, uint32_t self_wty, uint32_t init_s, uint32_t init_e, WfB1dStaticInit* st)
 {
     WfEngine* const eng = fc->eng;
     const WfB1ModuleCtx* const mc = fc->mc;
@@ -1442,7 +1444,7 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
         }
     }
     // The object itself, which sizeof may name (#6205), hides an outer one of its name; an address goes by init_self_id.
-    wf_bind_push(eng, name_id, wf_bind_sym(WF_SYM_GLOBAL_DATA, wty), wf_ident_code(eng, name_id));
+    wf_bind_push(eng, name_id, wf_bind_sym(WF_SYM_GLOBAL_DATA, self_wty), wf_ident_code(eng, name_id));
     wf_note_own_align(eng, wf_align_code(fc->decl_align));
     eng->data_used = st->off + st->size + 16u; // so that no compound literal starts right at the object's end
     eng->init_self_id = name_id;
@@ -1485,7 +1487,7 @@ static uint32_t wf_b1d_unsized_count(WfB1FnCtx* fc, const uint8_t* kinds, uint32
     if (braced)
     {
         // A value may be a whole element or its first member's, which its type tells.
-        count = wf_count_unsized_elems_cold(fc->eng, ety, p, end);
+        count = wf_count_of_dim(wf_count_unsized_elems_cold(fc->eng, ety, p, end));
     }
     else if (ws.ok)
     {
@@ -1514,7 +1516,7 @@ static uint32_t wf_b1d_init_str_align(const WfEngine* eng, const uint8_t* kinds,
 
 BUSTER_WF_COLD
 static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
-                                               uint32_t name_id, uint32_t* io_wty, bool has_init,
+                                               uint32_t name_id, uint32_t* io_wty, WfTypeCode* io_code, bool has_init,
                                                uint32_t init_s, uint32_t init_e, uint32_t req_align)
 {
     uint32_t sym_id = BUSTER_WF_IR_SYM_NONE;
@@ -1542,30 +1544,33 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
     else
     {
         WfEngine* const eng = fc->eng;
+        const uint32_t self_wty = wty;
         uint32_t sz = wf_type_byte_size(eng, wty);
-        if (sz == 0u && (wty & BUSTER_WF_TY_ARRAY) != 0u)
+        if ((wty & BUSTER_WF_TY_ARRAY) != 0u && !wf_type_array_is_counted(eng, wf_type_make(wty, 0u)))
         {
             const uint32_t aid = wf_ty_arr_id(wty);
             const uint32_t ety = (aid != 0u && aid <= eng->arr_count) ? eng->arr_info[aid].elem_type : wf_ty_scalar(2u, false);
             const bool listed = kinds[init_s] == WF_TOK_LBRACE || wf_init_str_pos(eng, init_s, init_e, ety, true).ok;
+            WfType declared = wf_type_make(wty, *io_code);
             if (listed)
             {
-                wty = wf_make_array_type_cold(eng, ety, wf_b1d_unsized_count(fc, kinds, ety, init_s, init_e), wf_walk_type());
+                declared = wf_type_array_of(eng, wf_type_element(eng, declared), wf_b1d_unsized_count(fc, kinds, ety, init_s, init_e));
             }
             else
             {
-                WfType declared = wf_type_make(wty, 0u);
                 (void)wf_array_literal_init_cold(eng, init_s, init_e, &declared); // a compound literal's size (#6664)
-                wty = declared.word;
             }
+            wty = declared.word;
             *io_wty = wty;
+            *io_code = declared.code;
             sz = wf_type_byte_size(eng, wty);
             al = wf_b1_pow2_align(wf_obj_align(eng, wty, req_align));
         }
+        const uint32_t raw_sz = sz;
         sz = sz == 0u ? 1u : sz;
         uint32_t zp = init_s;
         uint32_t zero_cnt = 0u;
-        if (wf_try_zero_static_init_cold(eng, kinds, datas, &zp, init_e, wty, sz, false, 0u, &zero_cnt) && zp == init_e)
+        if (wf_try_zero_static_init_cold(eng, kinds, datas, &zp, init_e, wty, raw_sz, false, 0u, &zero_cnt) && zp == init_e)
         {
             sym_id = wf_opt_mod_add_global_unique(fc->mc->mod, sname, slen, WF_IR_SYM_GLOBAL_BSS, al, NULL, sz);
         }
@@ -1599,7 +1604,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
                 const uint32_t names = eng->goto_label_count;
                 const uint32_t labels = eng->label_count;
                 const uint8_t pad = eng->fn_pad0;
-                wf_b1d_eval_static_init(fc, kinds, datas, name_id, wty, init_s, init_e, &st);
+                wf_b1d_eval_static_init(fc, kinds, datas, name_id, wty, self_wty, init_s, init_e, &st);
                 if (eng->label_data_fixup_count != fixups || eng->goto_label_count != names)
                 {
                     wf_b1d_label_relocs(fc, fixups, first_reloc, names, labels);
@@ -1893,8 +1898,9 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                         wf_fail_undeclared_cold(fc->eng, id, "use of undeclared identifier");
                     }
                     wty = wf_val_type(b);
-                    // The type word of `int a[]` is that of `int a[0]`.
-                    if (BUSTER_UNLIKELY((wty & BUSTER_WF_TY_ARRAY) != 0u && wf_opt_changes_later(fc->eng, id) && wf_type_byte_size(fc->eng, wty) == 0u))
+                    // `int a[]` is uncounted, while `int a[0]` is counted (#6716).
+                    if (BUSTER_UNLIKELY((wty & BUSTER_WF_TY_ARRAY) != 0u && wf_opt_changes_later(fc->eng, id) &&
+                                        !wf_type_array_is_counted(fc->eng, wf_type_make(wty, 0u))))
                     {
                         wf_b1_error(fc->eng, "sizeof an array whose size is declared later");
                     }
