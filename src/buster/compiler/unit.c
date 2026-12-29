@@ -1515,6 +1515,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->f64_ld_hi = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint16_t), 64u);
         eng->types = (WfTypeTables*)wf_slab_alloc(s, sizeof(WfTypeTables), 4096u);
         eng->constants = (WfConstTables*)wf_slab_alloc(s, sizeof(WfConstTables), 4096u);
+        eng->ro_str.slab_ctrl = (uint8_t*)wf_slab_alloc(s, BUSTER_WF_RO_STR_SLAB_BYTES, 4096u);
         if (use_dense_huge)
         {
             eng->dense_slab.persistent_end = eng->dense_slab.used;
@@ -1817,6 +1818,20 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->data_reloc_index, BUSTER_WF_DATA_RELOC_WORDS * sizeof(uint32_t));
         eng->data_reloc_index = NULL;
     }
+    if (eng->ro_str.ht_mapped && eng->ro_str.ht_ctrl != NULL)
+    {
+        (void)munmap(eng->ro_str.ht_ctrl, eng->ro_str.map_bytes);
+    }
+    eng->ro_str.ht_ctrl = NULL;
+    eng->ro_str.ht_slot16 = NULL;
+    eng->ro_str.ht_slot32 = NULL;
+    eng->ro_str.entries = NULL;
+    eng->ro_str.slab_ctrl = NULL;
+    eng->ro_str.ht_cap = 0u;
+    eng->ro_str.ent_cap = 0u;
+    eng->ro_str.map_bytes = 0u;
+    eng->ro_str.ht_mapped = false;
+    eng->ro_str.use_ht = false;
     if (eng->ginit != NULL)
     {
         (void)munmap(eng->ginit, (size_t)BUSTER_WF_GINIT_MAX_LEVELS * sizeof(WfGInitLevel));
@@ -2474,6 +2489,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     }
     eng->text_used = 0u;
     eng->rodata_used = 0u;
+    wf_ro_str_reset(eng);
     eng->data_used = 0u;
     eng->bss_used = 0u;
     eng->tdata_used = 0u;

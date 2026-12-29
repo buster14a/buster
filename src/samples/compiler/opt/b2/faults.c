@@ -169,3 +169,23 @@ long pressed_switch(long n, long* q, int w)
     }
     return a + 3 * b + 5 * c + 7 * d + 9 * e + 11 * f + 13 * g + 15 * h + 17 * j + 19 * k + 21 * l + 23 * m + 25 * o + 27 * r + 29 * s + 31 * t;
 }
+
+unsigned long rotates(unsigned int x, unsigned long y, unsigned int n)
+{
+    const unsigned int a = (x << 7) | (x >> 25);
+    const unsigned int b = (a >> 11) ^ (a << 21);
+    const unsigned int c = __builtin_rotateleft32(b, n);
+    const unsigned long d = (y << 13) + (y >> 51);
+    return (unsigned long)c ^ __builtin_rotateright64(d, n);
+}
+
+typedef int v4si __attribute__((vector_size(16)));
+typedef unsigned long long v2du __attribute__((vector_size(16)));
+
+v4si vec_shifts(v4si a, v2du b)
+{
+    v4si l = a << 3;
+    v4si r = a >> 5;
+    v2du q = b >> 7;
+    return l + r + (v4si)q;
+}
