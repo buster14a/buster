@@ -16685,15 +16685,17 @@ static bool executable_script_count_dyn_relas(ExecutableScriptLayout* layout)
                         {
                             if ((aflags & SHF_WRITE) == 0)
                             {
-                                if (!layout->options->notext)
+                                if (layout->options->notext)
+                                {
+                                    layout->dyn_textrel = true;
+                                }
+                                else if (preemptible || tatom != 0 || tsrc == BUSTER_LINK_SOURCE_LINKER)
                                 {
                                     executable_script_fail(layout, EXECUTABLE_ERROR_UNSUPPORTED, target, fixup, atom);
                                     result = false;
                                 }
-                                else
-                                {
-                                    layout->dyn_textrel = true;
-                                }
+                                // A name of the script may turn out to be SHN_ABS, which needs no relocation: this only
+                                // reserves one, and executable_script_dynamic_fill_active decides.
                             }
                             if (result)
                             {

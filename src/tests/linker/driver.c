@@ -14269,6 +14269,11 @@ static void foreign_driver_test_shared_script_relocs_and_exprs(ForeignTestTally*
         "  movl (%rax), %eax\n"
         "  ret\n"
         ".section .note.GNU-stack,\"\",@progbits\n";
+    static const char ro_abs_asm[] =
+        ".hidden f6947r_five\n"
+        ".section .rodata,\"a\"\n"
+        ".quad f6947r_five\n"
+        ".section .note.GNU-stack,\"\",@progbits\n";
     static const char script_explicit[] =
         "SECTIONS {\n"
         "  . = 0x1000;\n"
@@ -14374,7 +14379,7 @@ static void foreign_driver_test_shared_script_relocs_and_exprs(ForeignTestTally*
         "    dlclose(h);\n"
         "    return 42;\n"
         "}\n";
-    ForeignTestPath reloc_src, reloc_obj, preempt_src, preempt_obj, ro_src, ro_obj, lds_exp, lds_orp, so_exp_l1, so_exp_l3, so_orp, so_pre, so_ro_bad, so_ro_ok,
+    ForeignTestPath reloc_src, reloc_obj, preempt_src, preempt_obj, ro_src, ro_obj, ro_abs_src, ro_abs_obj, so_ro_abs, lds_exp, lds_orp, so_exp_l1, so_exp_l3, so_orp, so_pre, so_ro_bad, so_ro_ok,
         vs_lds_path, vs_ver_path, so_vs, runner_src, runner_bin, err_path;
     snprintf(reloc_src, sizeof(reloc_src), "%s/fdriver_6947r.c", directory);
     snprintf(reloc_obj, sizeof(reloc_obj), "%s/fdriver_6947r.o", directory);
@@ -14382,6 +14387,9 @@ static void foreign_driver_test_shared_script_relocs_and_exprs(ForeignTestTally*
     snprintf(preempt_obj, sizeof(preempt_obj), "%s/fdriver_6947r_pre.o", directory);
     snprintf(ro_src, sizeof(ro_src), "%s/fdriver_6947r_ro.S", directory);
     snprintf(ro_obj, sizeof(ro_obj), "%s/fdriver_6947r_ro.o", directory);
+    snprintf(ro_abs_src, sizeof(ro_abs_src), "%s/fdriver_6947r_ro_abs.S", directory);
+    snprintf(ro_abs_obj, sizeof(ro_abs_obj), "%s/fdriver_6947r_ro_abs.o", directory);
+    snprintf(so_ro_abs, sizeof(so_ro_abs), "%s/libf6947r_ro_abs.so", directory);
     snprintf(lds_exp, sizeof(lds_exp), "%s/fdriver_6947r_exp.lds", directory);
     snprintf(lds_orp, sizeof(lds_orp), "%s/fdriver_6947r_orp.lds", directory);
     snprintf(so_exp_l1, sizeof(so_exp_l1), "%s/libf6947r_exp_l1.so", directory);
@@ -14402,6 +14410,7 @@ static void foreign_driver_test_shared_script_relocs_and_exprs(ForeignTestTally*
     const bool ready = foreign_driver_test_compile_c(tally, "compile #6947 reloc fixture", reloc_src, reloc_obj, reloc_c, prot_flags, 3) &&
                        foreign_driver_test_compile_c(tally, "compile #6947 preempt fixture", preempt_src, preempt_obj, preempt_c, pic_flags, 2) &&
                        foreign_driver_test_compile_c(tally, "assemble #6947 ro fixture", ro_src, ro_obj, ro_asm, 0, 0) &&
+                       foreign_driver_test_compile_c(tally, "assemble #6947 absolute ro fixture", ro_abs_src, ro_abs_obj, ro_abs_asm, 0, 0) &&
                        foreign_test_write(lds_exp, script_explicit, sizeof(script_explicit) - 1) &&
                        foreign_test_write(lds_orp, script_orphan, sizeof(script_orphan) - 1) &&
                        foreign_test_write(vs_lds_path, vs_script, sizeof(vs_script) - 1) &&
@@ -14471,6 +14480,12 @@ static void foreign_driver_test_shared_script_relocs_and_exprs(ForeignTestTally*
         const DynamicTestImage iro = dynamic_test_image(bro);
         foreign_test_expect(tally, ro_linked && iro.valid && dynamic_test_tag(&iro, DT_TEXTREL, &tag_val) && dynamic_test_tag(&iro, DT_RELA, &tag_val),
                             "-shared -T -z notext emits DT_TEXTREL and DT_RELA for read-only ABS64 (#6947)", err_path);
+        // A read-only reference to an absolute name of the script needs no relocation, so it isn't refused.
+        char* link_ro_abs[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_orp, ro_abs_obj, (char*)"-o", so_ro_abs, 0 };
+        const bool abs_linked = test_run(link_ro_abs, "/dev/null", err_path) == 0;
+        const DynamicTestImage iabs = dynamic_test_image(abs_linked ? foreign_test_read(arena, so_ro_abs) : (String8){ 0 });
+        foreign_test_expect(tally, abs_linked && iabs.valid && !dynamic_test_tag(&iabs, DT_RELA, &tag_val) && !dynamic_test_tag(&iabs, DT_TEXTREL, &tag_val),
+                            "-shared -T links a read-only ABS64 against an absolute script name without a relocation (#6947)", err_path);
         // Mixed exact/wildcard/global/local --version-script precedence for script-defined symbols.
         char* link_vs[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", vs_lds_path, (char*)"--version-script", vs_ver_path, preempt_obj, (char*)"-o", so_vs, 0 };
         const bool vs_linked = test_run(link_vs, "/dev/null", err_path) == 0;
