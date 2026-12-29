@@ -906,7 +906,8 @@ static uint32_t wf_init_lanes(WfEngine* eng, WfInitWalk* w, uint32_t p, uint32_t
     else if (ok && fr->is_struct && fr->cur_fi != 0u)
     {
         const bool inside = eng->init_frame_top - w->first >= 2u;
-        // A row that is copied to a range's others has to end by itself: the lane would take its frame on to the next row.
+        // The lane goes on into the next rows with this frame, so a row that is copied to a range's others has to end by itself. It enters no
+        // row that a value has reached before (w->end): what waits there for its label or is replaced is the walk's.
         const bool rows = inside && fr->has_brace && fr->rep == 0u && fr->trailing_rparen == 0u && fr[-1].is_array && fr[-1].elem_ty == fr->ty && fr[-1].stride == fr->stride && fr->stride > 0u;
         const bool zeroed = !w->open || (inside && ((uint32_t)fr->base_off - base) + fr->stride <= w->end);
         if (zeroed && (rows || eng->struct_fields[fr->cur_fi].next_field != 0u))
