@@ -217,7 +217,7 @@ static void plan_compile(Plan* plan, uint32_t set, uint32_t form, const char* fi
 {
     char* const object = plan_object(plan, set, form, file);
     Job* const job = jobs_add(&plan->compiles, modules_text("%s alone, with the flags of %s", file, plan->table->alone[set][0]), modules_text("%s.log", object));
-    job_words(job, (char*[]){ (char*)(uintptr_t)plan->clang, "-O2", "-Wall", "-Wextra", "-Werror", "-Wmissing-prototypes", "-Isrc", NULL });
+    job_words(job, (char*[]){ (char*)(uintptr_t)plan->clang, "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-command-line-argument", "-Wmissing-prototypes", "-Isrc", NULL });
     job_words(job, plan->table->alone[set] + 1);
     job_words(job, more);
     job_words(job, plan->flags);
