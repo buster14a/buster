@@ -2814,6 +2814,11 @@ static const WfVlRow wf_vl_old_style[] = {
 };
 
 static const WfVlRow wf_vl_prototype[] = {
+    // Queuing the body must not let a later tag definition complete a parameter.
+    { "typedef struct R R; int f(R); int f(R x) { return 7; } struct R { int n; };", "parameter of incomplete type", false },
+    { "typedef union U U; int f(int n, U x) { return n; } union U { double n; };", "parameter of incomplete type", false },
+    { "typedef struct R R; int f(R); struct R { int n; }; int f(R x) { return x.n; }", NULL, true },
+    { "typedef union U U; int f(int n, U *p) { return p ? n : 0; } union U { double n; };", NULL, true },
     { "int f(int (*g)(int), int k) { return g(k); }", NULL, true },
     { "int f(int g(T), int (k)) { return g(k); }", NULL, true },
     { "int f(T t, T T, int x) { return t + T + x; }", NULL, true },

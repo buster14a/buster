@@ -3999,14 +3999,6 @@ static inline void wf_check_definition_params(WfEngine* eng, const uint32_t* typ
     }
 }
 
-// So must its result, unless void (C17 6.9.1p3).
-BUSTER_WF_PRESERVE_COLD
-static void wf_check_definition_cold(WfEngine* eng, uint32_t ret_ty, uint32_t nparams)
-{
-    wf_check_complete_cold(eng, ret_ty, BUSTER_WF_INCOMPLETE_RESULT);
-    wf_check_definition_params(eng, eng->cur_param_types, nparams);
-}
-
 // The entry of object NAME_ID in late_objects, or late_object_count.
 static uint32_t wf_find_late_object(const WfEngine* eng, uint32_t name_id)
 {
@@ -29302,9 +29294,10 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->tok_data = tile->data;
     const uint32_t body_len = body_end - body_start;
 
-    if (BUSTER_UNLIKELY(has_special_params || (ret_type & BUSTER_WF_TY_STRUCT) != 0u))
+    // Each parameter was checked when its definition's list was read.
+    if (BUSTER_UNLIKELY((ret_type & BUSTER_WF_TY_STRUCT) != 0u))
     {
-        wf_check_definition_cold(eng, ret_type, nparams);
+        wf_check_complete_cold(eng, ret_type, BUSTER_WF_INCOMPLETE_RESULT);
     }
     if (BUSTER_UNLIKELY(body_len > 4096u ||
                          eng->label_count + BUSTER_WF_FN_LABEL_ROOM >= BUSTER_WF_MAX_LABELS ||
@@ -35202,9 +35195,9 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         const uint32_t body_end = wf_next_bit_long(tile->rbrace_b0_mask, p + 1u, count);
                         p = body_end < count ? body_end + 1u : count;
                         const uint32_t fn_flags = vm_list | (nparams << 2) | (has_special_param ? 2u : 0u) | (decl_flags & 1u);
-                        // A unity unit can finish without ever lowering a static function. Check
-                        // its list here, before a later declaration can complete a type (#6506).
-                        if (eng->lazy_static_fns && (decl_flags & 1u) != 0u && has_special_param)
+                        // Even a short-lived queue can outlast a forward declaration.
+                        // A parameter must be complete here, before a later definition of its tag.
+                        if (has_special_param)
                         {
                             wf_check_definition_params(eng, dst_ptys, nparams);
                         }
@@ -35598,6 +35591,7 @@ static void wf_emit_one_deferred_inline_cold(
             };
             eng->vm_params = false;
             (void)wf_parse_fn_params_cold(eng, p_start, p_limit, d->ret_ty, &pr);
+            wf_check_definition_params(eng, pr.dst_ptys, pr.nparams);
             if (eng->fn_proto_idx[d->name_id] != 0u)
             {
                 const WfBind pb = eng->binds[d->name_id];
