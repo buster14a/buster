@@ -378,7 +378,7 @@ static bool wf_table_template(WfEngine* eng, const WfInitFrame* fr, uint32_t p, 
 
 // Preserve the pool's source order and use the exact offset it returns, including
 // for repeated literals. Escapes and longer strings use the constant reader.
-static inline uint32_t wf_table_put_string(WfEngine* eng, uint32_t arg, uint32_t target)
+static inline uint32_t wf_table_put_string(WfEngine* eng, uint32_t arg, uint32_t target, uint32_t index)
 {
     uint32_t off;
     const uint32_t src_off = eng->tile->data[arg];
@@ -393,7 +393,12 @@ static inline uint32_t wf_table_put_string(WfEngine* eng, uint32_t arg, uint32_t
         WfCe c = { .p = arg, .limit = arg + 1u };
         off = wf_ce_put_string_cold(eng, &c, &bytes, NULL);
     }
-    (void)wf_add_data_reloc_cold(eng, target, BUSTER_WF_CE_SYM_RODATA, (int32_t)off, R_X86_64_64);
+    eng->data_relocs[index] = (WfObjReloc){
+        .offset = target,
+        .sym_idx = BUSTER_WF_CE_SYM_RODATA,
+        .addend = (int32_t)off,
+        .type = R_X86_64_64,
+    };
     return bytes;
 }
 
@@ -459,11 +464,6 @@ static bool wf_table_read_row(WfEngine* eng, WfTableTemplate* plan, uint32_t p, 
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const data = eng->tile->data;
     bool ok = true;
-    for (uint32_t j = 0u; j < plan->step; j += 64u)
-    {
-        const uint64_t use = _bzhi_u64(~UINT64_C(0), plan->step - j);
-        ok = ok && _mm512_mask_cmpneq_epi8_mask(use, _mm512_loadu_si512(kinds + p + j), _mm512_loadu_si512(kinds + q + j)) == 0u;
-    }
     for (uint32_t j = 0u; ok && j < plan->count; j += 1u)
     {
         WfTablePart* const part = &plan->parts[j];
@@ -508,18 +508,17 @@ static uint32_t wf_table_group(WfTableTemplate* plan, uint32_t stride)
     return n;
 }
 
-// The first field can itself be a braced pair of a string and a length.
+// Integer columns can precede a literal or an offset. Only the template
+// reader decides whether the tokens belong to the same complete record.
 static inline bool wf_table_may_have_columns(const WfInitFrame* fr, const uint8_t* k)
 {
     bool possible = k[0] == WF_TOK_STR && fr->stride == 8u;
     possible = possible || (k[0] == WF_TOK_LPAREN && k[1] == WF_TOK_LPAREN && fr->stride != 0u && fr->stride <= 8u);
     if (k[0] == WF_TOK_LBRACE && fr->stride != 0u && fr->stride <= 128u)
     {
-        const uint8_t* const start = k + (k[1] == WF_TOK_LBRACE ? 2u : 1u);
-        const uint8_t first = start[0];
-        possible = first == WF_TOK_KW_BUILTIN_OFFSETOF || first == WF_TOK_STR ||
-                   (first == WF_TOK_LPAREN && (start[1] == WF_TOK_STR || start[4] == WF_TOK_STR ||
-                                               start[4] == WF_TOK_LPAREN || start[3] == WF_TOK_KW_BUILTIN_OFFSETOF));
+        const __m128i first = _mm_loadu_si128((const void*)(k + 1u));
+        possible = (_mm_cmpeq_epi8_mask(first, _mm_set1_epi8(WF_TOK_STR)) |
+                    _mm_cmpeq_epi8_mask(first, _mm_set1_epi8(WF_TOK_KW_BUILTIN_OFFSETOF))) != 0u;
     }
     return possible;
 }
@@ -551,11 +550,14 @@ static uint32_t wf_init_columns(WfEngine* eng, WfInitFrame* fr, uint32_t data_of
         const uint32_t group = wf_table_group(&plan, stride);
         const uint32_t shift = (uint32_t)__builtin_ctz(group);
         uint64_t values[8][16] = { { 0u } };
-        while (fresh && fr->idx < room)
+        // Check the kinds of whole rows in one pass, including each comma.
+        // The per-row checks below can still stop at any mismatched operand.
+        uint32_t span = wf_table_span(eng->tile->kind + p, stop - p, plan.step, room - fr->idx, false);
+        while (fresh && span >= 2u)
         {
             uint32_t rows = 0u;
             uint32_t q = next;
-            while (rows < 8u && rows < room - fr->idx && plan.step <= stop - q)
+            while (rows < 8u && rows < span)
             {
                 uint64_t* const words = values[rows >> shift] + 1u + (rows & (group - 1u)) * plan.count;
                 if (!wf_table_read_row(eng, &plan, p, q, words))
@@ -565,7 +567,13 @@ static uint32_t wf_init_columns(WfEngine* eng, WfInitFrame* fr, uint32_t data_of
                 rows += 1u;
                 q += plan.step;
             }
-            if (rows < 2u)
+            // These rows start after all prior writes and the template checks
+            // increasing, disjoint destinations. Reserve the entire run here.
+            // Growth can include the first allocation for thread-local data.
+            uint32_t index = eng->data_reloc_count;
+            const uint32_t relocations = rows * (uint32_t)__builtin_popcount(plan.strings);
+            if (rows < 2u || (relocations > eng->data_reloc_cap - index &&
+                              (!wf_grow_data_relocs_cold(eng) || relocations > eng->data_reloc_cap - index)))
             {
                 break;
             }
@@ -586,7 +594,8 @@ static uint32_t wf_init_columns(WfEngine* eng, WfInitFrame* fr, uint32_t data_of
                     {
                         const uint32_t j = (uint32_t)_tzcnt_u32(fields);
                         const WfTablePart* const part = &plan.parts[j];
-                        const uint32_t len = wf_table_put_string(eng, row + part->arg, pos + r * stride + part->at);
+                        const uint32_t len = wf_table_put_string(eng, row + part->arg, pos + r * stride + part->at, index);
+                        index += 1u;
                         const uint32_t op = row + part->size;
                         const int64_t rhs = part->n == 6u ? (int64_t)(int32_t)eng->tile->data[op + 5u] : 0;
                         const int64_t delta = part->n == 6u && eng->tile->kind[op + 4u] == WF_TOK_MINUS ? -rhs : rhs;
@@ -601,7 +610,19 @@ static uint32_t wf_init_columns(WfEngine* eng, WfInitFrame* fr, uint32_t data_of
                     _mm512_mask_storeu_epi8(eng->data_sec + pos + t, _bzhi_u64(~UINT64_C(0), nr * stride - t), bytes);
                 }
             }
+            // String pooling changes only rodata. Publish all the new entries
+            // together. The relocation index catches up at the next lookup.
+            if (relocations != 0u && !eng->failed)
+            {
+                eng->data_reloc_count = index;
+                const uint32_t last = eng->data_relocs[index - 1u].offset;
+                if (last > eng->data_reloc_max_off)
+                {
+                    eng->data_reloc_max_off = last;
+                }
+            }
             next = q;
+            span -= rows;
             fr->idx += rows;
             *written = start - data_off + rows * stride;
             if (rows < 8u || eng->failed)

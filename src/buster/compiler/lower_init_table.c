@@ -252,10 +252,10 @@ static bool wf_table_fold(const WfEngine* eng, const WfTableRow* row, const uint
     return wf_bind_is_imm(flags);
 }
 
-// A flat row has no designators. Compare the stream with itself one row earlier,
+// For rows without designators compare the stream with itself one row earlier,
 // including the separators. The first different token ends the run. The two
 // loads may reach into the tile padding, so clip the distance to the live span.
-static inline uint32_t wf_table_span(const uint8_t* kinds, uint32_t room, uint32_t step, uint32_t remaining)
+static inline uint32_t wf_table_span(const uint8_t* kinds, uint32_t room, uint32_t step, uint32_t remaining, bool final)
 {
     const uint32_t cap = remaining < 64u ? remaining : 64u;
     const uint32_t bytes = room < cap * step ? room : cap * step;
@@ -273,8 +273,8 @@ static inline uint32_t wf_table_span(const uint8_t* kinds, uint32_t room, uint32
         pos += 64u;
     }
     uint32_t n = (pos < bytes ? pos : bytes) / step;
-    // The last record can have the array's closing brace in place of its comma.
-    if (pos < bytes && pos + 1u == (n + 1u) * step && kinds[pos] == WF_TOK_RBRACE)
+    // Only the flat array reader accepts a closing brace in place of a comma.
+    if (final && pos < bytes && pos + 1u == (n + 1u) * step && kinds[pos] == WF_TOK_RBRACE)
     {
         n += 1u;
     }
@@ -566,7 +566,7 @@ static uint32_t wf_table_array(WfEngine* eng, uint8_t* dst, uint32_t stride, con
         {
             const bool more = kinds[close + 1u] == WF_TOK_COMMA;
             row->step = start + close + 2u;
-            const uint32_t total = more ? wf_table_span(eng->tile->kind + p, stop_at - p, row->step, remaining) : 1u;
+            const uint32_t total = more ? wf_table_span(eng->tile->kind + p, stop_at - p, row->step, remaining, true) : 1u;
             n = wf_table_repeat(eng, row, p, total, dst, stride);
             const uint32_t end = p + n * row->step;
             *next = end - (uint32_t)(n != 0u && eng->tile->kind[end - 1u] == WF_TOK_RBRACE);

@@ -67,6 +67,26 @@ static const ClEntry cl_rows[] = {
     CL_ROW("last", CL_C, 7, 9), [7].mode.tag = CL_LIT("override")
 };
 
+// Two relocations per record, both behind an integer. Grow the thread-local
+// relocation array, then remove and replace entries on both sides of a group.
+typedef struct __attribute__((packed))
+{
+    unsigned short event;
+    ClName name;
+    const char* tag;
+} ClEvent;
+
+#define CL_EVENT(i, s, t) { i, CL_LIT(s), t }
+#define CL_EIGHT                                                                                    \
+    CL_EVENT(3, "a", "label"), CL_EVENT(6, "aa", ""), CL_EVENT(7, "a", "b"), CL_EVENT(9, "a", "a"), \
+    CL_EVENT(1, "b", "b"), CL_EVENT(0, "aa", "c"), CL_EVENT(5, "tab\t", "d"), CL_EVENT(4, "a", "e")
+#define CL_BLOCK CL_EIGHT, CL_EIGHT, CL_EIGHT, CL_EIGHT, CL_EIGHT, CL_EIGHT, CL_EIGHT, CL_EIGHT
+static _Thread_local ClEvent cl_events[] = {
+    CL_BLOCK, CL_BLOCK, CL_EVENT(7, "end", 0), CL_BLOCK, CL_BLOCK, CL_EIGHT, CL_EVENT(2, CL_LONG, "tail"),
+    [7].tag = "previous", [8].name.text = "next", [63].tag = 0, [64].tag = "new", [255].name = CL_LIT("later"),
+    [256].tag = "last", [7].tag = "again", [63].tag = "back"
+};
+
 #define CL_COUNT(a) (sizeof(a) / sizeof((a)[0]))
 static unsigned long long cl_hash(unsigned long long h, const char* s)
 {
@@ -99,6 +119,12 @@ unsigned long long cl_check(void)
         h = cl_hash(h + r->mode.tag.length, r->mode.tag.text);
         h = h * 29u + r->mode.flags;
         h = h * 43u + r->mode.id + r->kind;
+    }
+    for (unsigned i = 0u; i < CL_COUNT(cl_events); i += 1u)
+    {
+        const ClEvent* const e = &cl_events[i];
+        h = cl_hash(h * 31u + e->name.length, e->name.text);
+        h = cl_hash(h * 17u + e->event, e->tag);
     }
     return h;
 }
