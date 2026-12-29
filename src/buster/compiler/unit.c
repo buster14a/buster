@@ -2463,6 +2463,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->cleanup_count = 0u;
     eng->push_bytes = 0u;
     eng->stmt_expr = NULL;
+    eng->lane_checks = 0u; // an expression that isn't a whole statement, as in a `return`, leaves its marks
     eng->cleanup_save_slot = 0;
     eng->cleanup_fn_active = false;
     eng->cleanup_base = 0u;
