@@ -40,6 +40,9 @@ Part of [the wavefront guide](wavefront.md).
   lines hung the driver at 17 of those targets before #5312's fix (below).
 - `pp_grow.c` has 24 macros of 58 new names each, so that the first use of one of them fills the table of names while the
   loop that replaces macros reads it.
+- `pp_open_call.c`: a macro's text opens a call that the tokens behind the macro's use close (`#define F G(` and `F 1)`), with nested
+  parentheses, several arguments, `#`, `##` and `__COUNTER__`, and with a call of what the first one leaves. Every tile target from 16 to 80
+  must give the same object, since the call's end can lie in a later tile.
 - `pp_order.c` checks what a macro call reads of its arguments, and when: a `__LINE__` in an argument, behind an alias or where its macro
   is used first, a `__COUNTER__` in several arguments, strings beside `##` (`L ## #x`), a `)` in an argument that an inner call drops,
   and a macro that a call's own text names where its plan was made outside of that call.

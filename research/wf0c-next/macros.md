@@ -243,10 +243,12 @@ its test repaired, which called a function that another branch had renamed). 138
 right; where one `__LINE__` in a call over several lines differs, clang and gcc do, too. 24,000 programs under ASan with UBSan and under MSan. PCRE2's 31
 units and 495 sizes of the growth sweep. Not timed here.
 
-### Not fixed here
+### 19. A call that a macro's text opens
 
-`#define J K(` and then `J 5 )` is valid C, and B and this build refuse it: what the general expander gets of the line ends at the first token that is no
-macro and no parenthesis.
+`#define J K(` and then `J 5 )` is valid C, and main refuses it: what the general expander got of the line ended at the first token that is no macro and
+no parenthesis. It says now when its tokens end inside a call that they open, and gets them up to the `)` that closes it. `values/pp_open_call.c` has
+the cases. `macros/open-call-for-main.patch.xz` is the same commit on main at `0ec2b18b` (`xzcat FILE | git am`). In a program whose call is never
+closed, which clang refuses, the tokens behind it can differ from main's.
 
 ## Where the output differs from B's on purpose
 

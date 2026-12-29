@@ -3853,6 +3853,7 @@ struct WfEngine
     bool pp_elif_resume;
     bool pp_deferred_macro;
     bool pp_stream_saw_dynamic;
+    bool pp_stream_open; // the last expansion ended in a call that its tokens open and don't close
     bool pp_stream_saw_paste;
     bool pp_stream_few;  // the expansion has the room for few tokens only,
     bool pp_stream_full; // and has filled it

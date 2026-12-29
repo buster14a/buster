@@ -5949,6 +5949,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
         eng->pp_hs_cap = deep ? BUSTER_WF_PP_HS_CAP : 2u * BUSTER_WF_PP_STREAM_FEW;
         wf_pp_hs_reset(eng);
         eng->pp_stream_saw_dynamic = false;
+        eng->pp_stream_open = false;
         eng->pp_stream_saw_paste = false;
 
         uint32_t fp = 0u;
@@ -7063,6 +7064,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             }
                             break;
                         }
+                        eng->pp_stream_open |= fp == 0u;
                         // At EOF: emit macro name literally and restore stack.
                         if (fr->is_prescan)
                         {
@@ -22160,42 +22162,31 @@ static bool wf_pp_phase2_grow_cold(WfEngine* eng, uint32_t need)
     return longer;
 }
 
-// Outlined General Case E (keeps wf_pp_expand_subtile_cold compact in L1I with minimal stack spills!).
+// The end of the tokens that a macro in front of token `end` can take: of the names and the parentheses that follow one another there. It is
+// `count` if a parenthesis isn't closed.
 BUSTER_WF_COLD
-static uint32_t wf_pp_phase2_case_e_cold(
-    WfEngine* eng, WfTile* tile, uint32_t start_count,
-    const uint8_t* kinds, const uint32_t* datas, uint32_t src_base, uint32_t count,
-    uint32_t in_i, bool is_eof, uint32_t half, uint32_t seg_cap, uint32_t saved_cap,
-    WfPpTok* seg_in, WfPpTok* exp_out,
-    uint8_t* out_k, uint32_t* out_d, uint32_t* io_out_n, uint32_t max_tile, bool* io_spilled,
-    uint32_t* io_dl_cursor, uint32_t* io_last_soff, uint32_t* out_defer_stk_cnt)
+static uint32_t wf_pp_segment_end_cold(const uint8_t* kinds, uint32_t end, uint32_t count)
 {
-    uint32_t seg_end = in_i + 1u;
-    for (;;)
+    bool more = end < count;
+    while (more)
     {
-        if (seg_end < count && kinds[seg_end] == WF_TOK_LPAREN)
-        {
-            const uint32_t next_end = wf_pp_skip_balanced_parens(kinds, seg_end, count);
-            if (next_end == UINT32_MAX)
-            {
-                seg_end = count;
-                break;
-            }
-            seg_end = next_end;
-            continue;
-        }
-        if (seg_end < count && kinds[seg_end] == WF_TOK_MACRO_IDENT)
-        {
-            seg_end += 1u;
-            continue;
-        }
-        break;
+        const bool open = kinds[end] == WF_TOK_LPAREN;
+        const uint32_t next = open ? wf_pp_skip_balanced_parens(kinds, end, count) : end + (kinds[end] == WF_TOK_MACRO_IDENT ? 1u : 0u);
+        more = next != end && next < count;
+        end = next < count ? next : count;
     }
-    uint32_t out_n = *io_out_n;
+    return end;
+}
+
+// Expands the tokens [in_i, seg_end), which begin with a macro's name, into exp_out. Returns their number.
+BUSTER_WF_COLD
+static uint32_t wf_pp_segment_expand_cold(
+    WfEngine* eng, const WfTile* tile, const uint8_t* kinds, const uint32_t* datas, uint32_t src_base, uint32_t count,
+    uint32_t in_i, uint32_t seg_end, bool is_eof, uint32_t half, uint32_t seg_cap, uint32_t seg_base_soff,
+    WfPpTok* seg_in, WfPpTok* exp_out, uint32_t* io_dl_cursor, uint32_t* io_last_soff, uint32_t* out_defer, bool* out_truncated)
+{
     uint32_t dl_cursor = *io_dl_cursor;
     uint32_t last_soff = *io_last_soff;
-    const uint32_t seg_base_soff = wf_pp_resolve_inv_soff(eng, tile, start_count, out_k, out_d, out_n,
-                                                          kinds, datas, src_base, in_i, count, &dl_cursor, &last_soff);
     const uint32_t seg_n = seg_end - in_i;
     const uint32_t n_in = seg_n < seg_cap ? seg_n : seg_cap;
 #if BUSTER_WF_CXX
@@ -22260,9 +22251,48 @@ static uint32_t wf_pp_phase2_case_e_cold(
 
     eng->pp_work_cap = half;
     const bool seg_allow_defer = (!is_eof && seg_end == count);
+    const uint32_t n_out = wf_pp_expand_stream_cold(eng, seg_in, n_in, exp_out, seg_cap, seg_allow_defer, out_defer, out_truncated);
+    *io_dl_cursor = dl_cursor;
+    *io_last_soff = last_soff;
+    return n_out;
+}
+
+// Outlined General Case E (keeps wf_pp_expand_subtile_cold compact in L1I with minimal stack spills!).
+BUSTER_WF_COLD
+static uint32_t wf_pp_phase2_case_e_cold(
+    WfEngine* eng, WfTile* tile, uint32_t start_count,
+    const uint8_t* kinds, const uint32_t* datas, uint32_t src_base, uint32_t count,
+    uint32_t in_i, bool is_eof, uint32_t half, uint32_t seg_cap, uint32_t saved_cap,
+    WfPpTok* seg_in, WfPpTok* exp_out,
+    uint8_t* out_k, uint32_t* out_d, uint32_t* io_out_n, uint32_t max_tile, bool* io_spilled,
+    uint32_t* io_dl_cursor, uint32_t* io_last_soff, uint32_t* out_defer_stk_cnt)
+{
+    uint32_t seg_end = wf_pp_segment_end_cold(kinds, in_i + 1u, count);
+    uint32_t out_n = *io_out_n;
+    uint32_t dl_cursor = *io_dl_cursor;
+    uint32_t last_soff = *io_last_soff;
+    const uint32_t seg_base_soff = wf_pp_resolve_inv_soff(eng, tile, start_count, out_k, out_d, out_n,
+                                                          kinds, datas, src_base, in_i, count, &dl_cursor, &last_soff);
+    // A macro's text can open a call that the tokens behind the macro close, as `#define F G(` does in `F 1)`. They are the call's, too.
+    const uint32_t counter = eng->pp_counter;
+    uint32_t n_out = 0u;
     uint32_t seg_defer = 0u;
     bool seg_truncated = false;
-    const uint32_t n_out = wf_pp_expand_stream_cold(eng, seg_in, n_in, exp_out, seg_cap, seg_allow_defer, &seg_defer, &seg_truncated);
+    bool more = true;
+    while (more)
+    {
+        uint32_t cursor = dl_cursor;
+        uint32_t soff = last_soff;
+        eng->pp_counter = counter;
+        n_out = wf_pp_segment_expand_cold(eng, tile, kinds, datas, src_base, count, in_i, seg_end, is_eof, half, seg_cap, seg_base_soff, seg_in, exp_out,
+                                          &cursor, &soff, &seg_defer, &seg_truncated);
+        const bool open = eng->pp_stream_open && !eng->failed && seg_end < count;
+        const uint32_t closed = open ? wf_pp_skip_balanced_parens(kinds, seg_end - 1u, count) : UINT32_MAX;
+        more = open && (closed != UINT32_MAX || !is_eof);
+        seg_end = more ? (closed != UINT32_MAX ? wf_pp_segment_end_cold(kinds, closed, count) : count) : seg_end;
+        dl_cursor = more ? dl_cursor : cursor;
+        last_soff = more ? last_soff : soff;
+    }
     eng->pp_work_cap = saved_cap;
     if (seg_truncated)
     {
