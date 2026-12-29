@@ -614,8 +614,9 @@ static bool wf_diag_path_eq_bytes(const WfEngine* eng, uint32_t a_off, uint32_t 
 }
 
 // Freezes an immutable per-occurrence header source span under -pedantic/-pedantic-errors (#6493).
-// When one physical file is entered again with a different user/system classification or path in the
-// same unit, copies its bytes into a disjoint src_arena slice so late reads keep distinct origins.
+// When one physical file is entered again in the same unit with a conflicting classification or path, or as a
+// repeated active (non-skipped) user inclusion, copies its bytes into a disjoint src_arena slice so late reads
+// and warning deduplication keep distinct occurrences separate while repeated system headers and empty files reuse.
 BUSTER_WF_COLD
 static int32_t wf_diag_register_hdr_span_cold(
     WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t* io_start, uint32_t* io_end,
@@ -651,7 +652,7 @@ static int32_t wf_diag_register_hdr_span_cold(
                                        : wf_diag_path_eq_bytes(eng, sp->path_off, sp->path_len, pbytes, path_len);
             if (sp->src_start == start && sp->src_end == end)
             {
-                if (sp->is_sys == is_sys && same_path)
+                if ((is_sys || len == 0u) && sp->is_sys == is_sys && same_path)
                 {
                     exact_idx = (int32_t)i;
                 }
@@ -664,8 +665,8 @@ static int32_t wf_diag_register_hdr_span_cold(
             {
                 range_conflict = true;
             }
-            if (reuse_idx < 0 && (dev | ino) != 0u && sp->dev == dev && sp->ino == ino &&
-                sp->is_sys == is_sys && (sp->src_end - sp->src_start) == len && same_path)
+            if (is_sys && reuse_idx < 0 && (dev | ino) != 0u && sp->dev == dev && sp->ino == ino &&
+                sp->is_sys && (sp->src_end - sp->src_start) == len && same_path)
             {
                 reuse_idx = (int32_t)i;
             }
@@ -769,7 +770,8 @@ static bool wf_diag_rec_rel_sys_cold(const WfEngine* eng, const WfHdrRecorder* r
     return rel_sys;
 }
 
-// Whether an existing span in this unit already maps [start, end) with a different classification or path.
+// Whether an existing span in this unit already maps [start, end) incompatibly (or as an earlier active
+// occurrence when the new occurrence is a user header that must keep its own diagnostic occurrence identity).
 BUSTER_WF_COLD
 static bool wf_diag_span_conflicts_cold(
     const WfEngine* eng, uint32_t start, uint32_t end, const char* path, uint32_t path_len, bool want_sys)
@@ -783,7 +785,7 @@ static bool wf_diag_span_conflicts_cold(
             const WfDiagSrcSpan* const sp = &sm->spans[i];
             if (start < sp->src_end && sp->src_start < end)
             {
-                const bool same = sp->src_start == start && sp->src_end == end && sp->is_sys == want_sys &&
+                const bool same = want_sys && sp->src_start == start && sp->src_end == end && sp->is_sys &&
                                   wf_diag_path_eq_bytes(eng, sp->path_off, sp->path_len, path, path_len);
                 conflict = !same;
             }
@@ -5231,6 +5233,9 @@ static uint32_t wf_hdr_replay_seg_cold(
                 break;
             }
             const WfVfsEntry* const ve = &eng->vfs_entries[hvi];
+            const bool is_root = he->dev == v->dev && he->ino == v->ino;
+            const uint32_t rdir = is_root ? call_dir_idx : ve->dir_idx;
+            const bool store_ang = ve->req_angled && (!is_root || ve->dir_idx == call_dir_idx);
             const uint32_t nidx = eng->hdr_cache_count++;
             eng->hdr_cache[nidx] = (WfHdrCacheEntry){
                 .dev = ve->dev,
@@ -5239,28 +5244,28 @@ static uint32_t wf_hdr_replay_seg_cold(
                 .src_end = ve->src_end,
                 .path_off = ve->path_off,
                 .path_len = ve->path_len,
-                .req_off = ve->req_angled ? ve->req_off : 0u,
-                .req_hash = ve->req_angled ? ve->req_hash : 0u,
-                .req_len = ve->req_angled ? ve->req_len : 0u,
-                .req_angled = ve->req_angled,
+                .req_off = store_ang ? ve->req_off : 0u,
+                .req_hash = store_ang ? ve->req_hash : 0u,
+                .req_len = store_ang ? ve->req_len : 0u,
+                .req_angled = store_ang,
                 .pragma_once = he->pragma_once != 0u,
                 .guard_checked = false,
                 .vfs_idx = (int16_t)hvi,
-                .dir_idx = ve->dir_idx,
+                .dir_idx = rdir,
                 .guard_id = 0u,
             };
             wf_hdr_ino_put(eng, nidx, ve->dev, ve->ino);
             if (BUSTER_UNLIKELY(eng->dep_track))
             {
-                wf_dep_mark_sys_local_cold(eng, nidx, he->sys != 0u || wf_dep_dir_is_sys(eng, ve->dir_idx));
+                const bool hloc = is_root ? wf_dep_dir_is_sys(eng, call_dir_idx) : (he->sys != 0u || wf_dep_dir_is_sys(eng, ve->dir_idx));
+                wf_dep_mark_sys_local_cold(eng, nidx, hloc);
             }
             else if (BUSTER_UNLIKELY(eng->diag_pedantic != 0u))
             {
-                const bool is_root = he->dev == v->dev && he->ino == v->ino;
                 const bool hloc = is_root ? wf_dep_dir_is_sys(eng, call_dir_idx) : (he->sys != 0u || wf_dep_dir_is_sys(eng, ve->dir_idx));
                 eng->hdr_cache[nidx].dep_sys = hloc || wf_pp_in_system_header_cold(eng);
             }
-            if (ve->req_angled)
+            if (store_ang)
             {
                 wf_hdr_ang_put(eng, nidx, ve->req_hash);
             }
@@ -14296,7 +14301,7 @@ static uint64_t wf_pp_push_fd_cold(
                                 }
                             }
                         }
-                        found_vidx = (int16_t)vhit;
+                        found_vidx = ve->dir_idx == dir_idx ? (int16_t)vhit : -1;
                         reused_vfs = true;
                         wf_hdr_fd_done(eng, fd);
                     }
@@ -15368,8 +15373,8 @@ static uint64_t wf_pp_handle_include_impl_cold(
                             vino = bve->ino;
                             vstart = bve->src_start;
                             vend = bve->src_end;
-                            vpoff = bve->path_off;
-                            vplen = bve->path_len;
+                            vpoff = eng->diag_replay_path_len != 0u ? eng->diag_replay_path_off : bve->path_off;
+                            vplen = eng->diag_replay_path_len != 0u ? eng->diag_replay_path_len : bve->path_len;
                             have_vfs_meta = true;
                         }
                     }

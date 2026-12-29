@@ -6456,7 +6456,7 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
     }
     else if (eng->diag_src != NULL && eng->diag_src->has_mixed)
     {
-        why = "the preamble mixed user and system header views";
+        why = "the preamble had repeated or mixed header views";
     }
     else if ((eng->text_used | eng->rodata_used | eng->data_used | eng->bss_used | eng->tdata_used | eng->tbss_used) != 0u)
     {

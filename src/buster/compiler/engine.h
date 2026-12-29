@@ -6486,7 +6486,7 @@ typedef struct WfDiagMsg WfDiagMsg;
 struct WfDiagMsg
 {
     const char* message;
-    int32_t file_hdr;      // -1 for main input file, >= 0 for eng->hdr_cache[file_hdr]
+    int32_t file_hdr;      // -1 for main input file, >= 0 for eng->diag_src->spans[file_hdr]
     uint32_t report_off;   // eng->src byte offset of reported site
     uint32_t spell_off;    // eng->src byte offset of token spelling (part of dedup identity)
     uint32_t ctx_prev_off; // nearest preceding punctuator src_off (distinguishes repeated macro calls)

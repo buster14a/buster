@@ -2015,6 +2015,273 @@ static void wf_dr_pedantic(WfFx* fx)
                 }
             }
         }
+
+        // 9f. Repeated active user inclusions of an unguarded header emit one warning per occurrence while keeping
+        // same-occurrence dedup (always_inline, fallback), skipped include guards, and system suppression (#6493).
+        static const WfDrFile rep_files[] = {
+            { "ped/rep/common/repeat.h",
+              "static inline unsigned FUNC(void)\n"
+              "{\n"
+              "    return (unsigned)sizeof(void);\n"
+              "}\n" },
+            { "ped/rep/common/repeat_ai.h",
+              "static inline __attribute__((always_inline)) unsigned FUNC(void)\n"
+              "{\n"
+              "    return (unsigned)sizeof(void);\n"
+              "}\n" },
+            { "ped/rep/common/repeat_fb.h",
+              "static inline unsigned FUNC(void)\n"
+              "{\n"
+              "    _Complex double z = 1.0;\n"
+              "    return (unsigned)sizeof(void) + (unsigned)__real__ z;\n"
+              "}\n" },
+            { "ped/rep/common/guarded.h",
+              "#ifndef PED_REP_GUARDED_H\n"
+              "#define PED_REP_GUARDED_H\n"
+              "static inline unsigned guarded_fn(void) { return (unsigned)sizeof(void); }\n"
+              "#endif\n" },
+            { "ped/rep/common/wrap.h",
+              "#define FUNC first\n"
+              "#include \"repeat.h\"\n"
+              "#undef FUNC\n"
+              "#define FUNC second\n"
+              "#include \"repeat.h\"\n"
+              "#undef FUNC\n" },
+            { "ped/rep/both.c",
+              "#define FUNC first\n"
+              "#include \"common/repeat.h\"\n"
+              "#undef FUNC\n"
+              "#define FUNC second\n"
+              "#include \"common/repeat.h\"\n"
+              "unsigned called(void) { return first() + second(); }\n" },
+            { "ped/rep/both2.c",
+              "#define FUNC first\n"
+              "#include \"common/repeat.h\"\n"
+              "#undef FUNC\n"
+              "#define FUNC second\n"
+              "#include \"common/repeat.h\"\n"
+              "unsigned called2(void) { return first() + second(); }\n" },
+            { "ped/rep/only_first.c",
+              "#define FUNC first\n"
+              "#include \"common/repeat.h\"\n"
+              "unsigned only_f(void) { return first(); }\n" },
+            { "ped/rep/only_second.c",
+              "#define FUNC second\n"
+              "#include \"common/repeat.h\"\n"
+              "unsigned only_s(void) { return second(); }\n" },
+            { "ped/rep/sys_usr.c",
+              "#define FUNC first\n"
+              "#include <repeat.h>\n"
+              "#undef FUNC\n"
+              "#define FUNC second\n"
+              "#include \"common/repeat.h\"\n"
+              "unsigned called(void) { return first() + second(); }\n" },
+            { "ped/rep/usr_sys.c",
+              "#define FUNC first\n"
+              "#include \"common/repeat.h\"\n"
+              "#undef FUNC\n"
+              "#define FUNC second\n"
+              "#include <repeat.h>\n"
+              "unsigned called(void) { return first() + second(); }\n" },
+            { "ped/rep/sys_sys.c",
+              "#define FUNC first\n"
+              "#include <repeat.h>\n"
+              "#undef FUNC\n"
+              "#define FUNC second\n"
+              "#include <repeat.h>\n"
+              "unsigned called(void) { return first() + second(); }\n" },
+            { "ped/rep/both_ai.c",
+              "#define FUNC first\n"
+              "#include \"common/repeat_ai.h\"\n"
+              "#undef FUNC\n"
+              "#define FUNC second\n"
+              "#include \"common/repeat_ai.h\"\n"
+              "unsigned called(void) { return first() + first() + second() + second(); }\n" },
+            { "ped/rep/both_fb.c",
+              "#define FUNC first\n"
+              "#include \"common/repeat_fb.h\"\n"
+              "#undef FUNC\n"
+              "#define FUNC second\n"
+              "#include \"common/repeat_fb.h\"\n"
+              "unsigned called(void) { return first() + second(); }\n" },
+            { "ped/rep/guard_rep.c",
+              "#include \"common/guarded.h\"\n"
+              "#include \"common/guarded.h\"\n"
+              "#include \"common/guarded.h\"\n"
+              "unsigned called(void) { return guarded_fn() + guarded_fn(); }\n" },
+            { "ped/rep/wrap1.c",
+              "#include \"common/wrap.h\"\n"
+              "unsigned w1(void) { return first() + second(); }\n" },
+            { "ped/rep/wrap2.c",
+              "#include \"common/wrap.h\"\n"
+              "unsigned w2(void) { return first() + second(); }\n" },
+        };
+        wf_dr_write_files(fx, rep_files, BUSTER_WF_FX_COUNT(rep_files));
+
+        for (uint32_t di = 0u; di < ndrv; di += 1u)
+        {
+            for (uint32_t si = 0u; si < 2u; si += 1u)
+            {
+                // Two user occurrences emit 2 warnings; -pedantic-errors refuses and removes stale outputs.
+                wf_dr_write(fx, "ped/rep/both.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/rep/both.d", "STALE_DEP");
+                if (wf_dr_need(fx, "ped/rep both -pedantic", drivers[di], "ped/rep",
+                               "%s %s -isystem common -MD -MF both.d -pedantic -c both.c -o both.o",
+                               verify_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, "common/repeat.h:3: warning: invalid application of 'sizeof' to a void type");
+                    if (nw != 2u || !wf_dr_is_elf_object(fx, "ped/rep/both.o") || !wf_file_has(wf_dr_at(fx, "ped/rep/both.d"), "both.o:"))
+                    {
+                        wf_fx_fail(fx, "%s %s ped/rep/both.c: expected 2 warnings at common/repeat.h:3 and fresh outputs, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                wf_dr_write(fx, "ped/rep/both.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/rep/both.d", "STALE_DEP");
+                wf_dr_refuse(fx, "common/repeat.h:3: error: invalid application of 'sizeof' to a void type", drivers[di], "ped/rep",
+                             "%s %s -isystem common -MD -MF both.d -pedantic-errors -c both.c -o both.o",
+                             verify_flags[di], stds[si]);
+                wf_dr_need_absent(fx, "ped/rep both stale object", "ped/rep/both.o");
+                wf_dr_need_absent(fx, "ped/rep both stale depfile", "ped/rep/both.d");
+
+                // Replacing either or both user includes with <repeat.h> drops the corresponding warning to 1 / 1 / 0.
+                static const struct
+                {
+                    const char* file;
+                    uint32_t want;
+                } combos[] = {
+                    { "sys_usr.c", 1u },
+                    { "usr_sys.c", 1u },
+                    { "sys_sys.c", 0u },
+                };
+                for (uint32_t ci = 0u; ci < BUSTER_WF_FX_COUNT(combos); ci += 1u)
+                {
+                    if (wf_dr_need(fx, "ped/rep combo -pedantic", drivers[di], "ped/rep",
+                                   "%s %s -isystem common -MD -pedantic -c %s -o combo.o",
+                                   verify_flags[di], stds[si], combos[ci].file))
+                    {
+                        const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                        if (nw != combos[ci].want)
+                        {
+                            wf_fx_fail(fx, "%s %s ped/rep/%s: expected %u warnings, got %u",
+                                       wf_dr_name(drivers[di]), stds[si], combos[ci].file, combos[ci].want, nw);
+                            wf_fx_print_file(fx->log);
+                        }
+                    }
+                }
+                if (wf_dr_need(fx, "ped/rep sys_sys -pedantic-errors", drivers[di], "ped/rep",
+                               "%s %s -isystem common -MD -pedantic-errors -c sys_sys.c -o sys_sys.o",
+                               verify_flags[di], stds[si]))
+                {
+                    if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+                    {
+                        wf_fx_fail(fx, "%s %s ped/rep/sys_sys.c -pedantic-errors: expected 0 diagnostics",
+                                   wf_dr_name(drivers[di]), stds[si]);
+                    }
+                }
+
+                // Same-occurrence dedup stays intact across repeated always_inline calls, optimizer fallback, and guarded includes.
+                if (wf_dr_need(fx, "ped/rep both_ai -pedantic", drivers[di], "ped/rep",
+                               "%s %s -isystem common -MD -pedantic -c both_ai.c -o both_ai.o",
+                               verify_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, "common/repeat_ai.h:3: warning: invalid application of 'sizeof' to a void type");
+                    if (nw != 2u)
+                    {
+                        wf_fx_fail(fx, "%s %s ped/rep/both_ai.c: expected 2 warnings (1 per occurrence), got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/rep both_fb -pedantic", drivers[di], "ped/rep",
+                               "%s %s -isystem common -MD -pedantic -c both_fb.c -o both_fb.o",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, "common/repeat_fb.h:4: warning: invalid application of 'sizeof' to a void type");
+                    if (nw != 2u)
+                    {
+                        wf_fx_fail(fx, "%s %s ped/rep/both_fb.c: expected 2 warnings across fallback, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/rep guard_rep -pedantic", drivers[di], "ped/rep",
+                               "%s %s -isystem common -MD -pedantic -c guard_rep.c -o guard_rep.o",
+                               verify_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, "common/guarded.h:3: warning: invalid application of 'sizeof' to a void type");
+                    if (nw != 1u)
+                    {
+                        wf_fx_fail(fx, "%s %s ped/rep/guard_rep.c: expected 1 warning (skipped guards), got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+
+                // Batch order parity (including pre-recorded variants and compositional wrapper replays).
+                if (wf_dr_need(fx, "ped/rep batch order1", drivers[di], "ped/rep",
+                               "%s %s -isystem common -MD -pedantic -c sys_sys.c both.c sys_usr.c usr_sys.c both2.c",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 6u)
+                    {
+                        wf_fx_fail(fx, "%s %s ped/rep batch order1: expected 6 warnings, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/rep batch order2", drivers[di], "ped/rep",
+                               "%s %s -isystem common -MD -pedantic -c both.c usr_sys.c sys_sys.c both2.c sys_usr.c",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 6u)
+                    {
+                        wf_fx_fail(fx, "%s %s ped/rep batch order2: expected 6 warnings, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/rep batch pre-recorded", drivers[di], "ped/rep",
+                               "%s %s -isystem common -MD -pedantic -c only_first.c only_second.c both.c both2.c",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 6u)
+                    {
+                        wf_fx_fail(fx, "%s %s ped/rep batch pre-recorded: expected 6 warnings, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/rep batch wrapper", drivers[di], "ped/rep",
+                               "%s %s -isystem common -MD -pedantic -c wrap1.c wrap2.c",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 4u)
+                    {
+                        wf_fx_fail(fx, "%s %s ped/rep batch wrapper: expected 4 warnings, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/rep batch no-MD preamble path", drivers[di], "ped/rep",
+                               "%s %s -isystem common -pedantic -c sys_sys.c both.c both2.c usr_sys.c sys_usr.c",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 6u)
+                    {
+                        wf_fx_fail(fx, "%s %s ped/rep batch no-MD: expected 6 warnings, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+            }
+        }
     }
 }
 
