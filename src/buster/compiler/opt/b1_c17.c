@@ -717,6 +717,25 @@ static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, 
                 runtime = kinds[u] == WF_TOK_IDENT && !member && wf_b1d_is_local_ident(fc->mc, datas[u]) &&
                           (fc->mc->loc_fast[datas[u]].aux & BUSTER_WF_B1_LOC_VLA) != 0u;
             }
+            if (!runtime && k == WF_TOK_KW_SIZEOF)
+            {
+                WfEngine* const eng = fc->eng;
+                const WfFailure was = wf_failure_now(eng);
+                const uint32_t saved_u = eng->undo_count;
+                const uint32_t saved_tag = eng->tag_undo_count;
+                const bool saved_vm = eng->vm_types;
+                uint32_t next = t;
+                (void)wf_eval_sizeof_size_cold(eng, t, e, false, &next);
+                runtime = eng->sizeof_vla != 0u;
+                eng->sizeof_vla = 0u;
+                eng->vm_types = saved_vm;
+                wf_bind_pop_to(eng, saved_u);
+                if (BUSTER_UNLIKELY(saved_tag < eng->tag_undo_count))
+                {
+                    wf_tag_pop_to(eng, saved_tag);
+                }
+                wf_failure_take_back(eng, was);
+            }
             t = after - 1u;
         }
         else if (k == WF_TOK_KW_GENERIC && t + 1u < e && kinds[t + 1u] == WF_TOK_LPAREN)
@@ -724,8 +743,10 @@ static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, 
             // Only the association that the type picks counts (C17 6.5.1.1p3), and the evaluator reads the whole
             // selection when that one is constant.
             const uint32_t after = wf_group_end(kinds, t + 1u, e);
+            const bool saved_vm = fc->eng->vm_types;
             uint32_t next = t;
             const WfConst picked = wf_eval_const_expr_typed_cold(fc->eng, t, after, &next);
+            fc->eng->vm_types = saved_vm;
             runtime = next != after || wf_const_is_missing(&picked);
             t = after - 1u;
         }
@@ -891,6 +912,57 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
         *out_oty = oty;
         *pos_io = p;
         ok = true;
+    }
+    return ok;
+}
+
+// Parses an abstract type name in [*POS_IO, LIMIT) for `sizeof(type-name)` via the shared declarator reader,
+// recording runtime variable-length array extents in VLA_OUT instead of refusing them (#6869).
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_b1d_parse_sizeof_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
+                                          uint32_t* pos_io, uint32_t limit, WfType* out_type, WfVlaSizeInfo* vla_out)
+{
+    bool ok = false;
+    WfEngine* const eng = fc->eng;
+    uint32_t p = *pos_io;
+    memset(vla_out, 0, sizeof(*vla_out));
+    const uint32_t saved_align = fc->decl_align;
+    const WfB1dDeclSpec ds = wf_b1d_parse_decl_spec(fc, kinds, datas, &p, limit);
+    fc->decl_align = saved_align;
+    if (BUSTER_UNLIKELY(ds.is_static || ds.is_extern || ds.is_typedef || ds.is_inline || ds.is_thread_local))
+    {
+        wf_b1_invalid(eng, "a type name with a storage class");
+    }
+    if (ds.seen && wf_b1_ok(fc) && !eng->failed)
+    {
+        WfType type = wf_type_make(ds.wf_ty, ds.code);
+        if (p < limit)
+        {
+            WfDeclItem item;
+            memset(&item, 0, sizeof(item));
+            p = wf_parse_decl_item_vla_cold(eng, p, limit, type.word, type.code, WF_DECL_MODE_TYPE_NAME, &item, vla_out);
+            if (item.ok)
+            {
+                type = wf_decl_item_type(eng, &item, limit);
+                ok = true;
+            }
+        }
+        else
+        {
+            if (BUSTER_UNLIKELY(wf_ty_is_vla(eng, type.word)))
+            {
+                vla_out->has_vla = true;
+                vla_out->base_vla = true;
+            }
+            ok = true;
+        }
+        if (ok && BUSTER_UNLIKELY(eng->has_half_float_typedef))
+        {
+            (void)wf_type_byte_size(eng, type.word);
+            wf_check_half_float(eng, type.word);
+        }
+        *out_type = type;
+        *pos_io = p;
     }
     return ok;
 }
@@ -1777,7 +1849,7 @@ static void wf_b1d_check_nesting(WfB1FnCtx* fc, const uint8_t* kinds, uint32_t s
 
 BUSTER_WF_COLD
 static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
-                                        uint32_t s, uint32_t e, bool is_alignof)
+                                        uint32_t kw_p, uint32_t s, uint32_t e, bool is_alignof)
 {
     uint32_t sz = 4u;
     if (s < e)
@@ -1896,11 +1968,15 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                 const uint32_t saved_u = fc->eng->undo_count;
                 const uint32_t saved_tag_u = fc->eng->tag_undo_count;
                 uint32_t dummy_next = s;
-                sz = wf_eval_sizeof_size_cold(fc->eng, s > 0u ? (s - 1u) : s, fc->eng->tile->count, is_alignof, &dummy_next);
+                sz = wf_eval_sizeof_size_cold(fc->eng, kw_p, fc->eng->tile->count, is_alignof, &dummy_next);
                 wf_bind_pop_to(fc->eng, saved_u);
                 if (BUSTER_UNLIKELY(saved_tag_u < fc->eng->tag_undo_count))
                 {
                     wf_tag_pop_to(fc->eng, saved_tag_u);
+                }
+                if (BUSTER_UNLIKELY(!is_alignof && fc->eng->sizeof_vla != 0u))
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "sizeof a variable length array");
                 }
             }
         }

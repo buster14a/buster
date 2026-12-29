@@ -554,7 +554,9 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             case WF_BUILTIN_ASSUME: break;
             case WF_BUILTIN_CONSTANT_P:
             {
+                const bool saved_vm = eng->vm_types;
                 const WfConst c = wf_const_expr_cold(eng, lparen - 1u, behind);
+                eng->vm_types = saved_vm;
                 *out = wf_b1_make_imm_i(wf_const_is_integer(&c) ? (int64_t)c.integer : 0, wf_ty_scalar(2u, false));
             }
             break;
@@ -1417,6 +1419,167 @@ static WfB1Val wf_sink_offsetof_cold(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t
     return result;
 }
 
+// Evaluates `sizeof` or `_Alignof` at *P_IO. For `sizeof(type-name)` whose type is a variable length array,
+// evaluates the required extent expressions once in left-to-right order in B1 IR and produces the `size_t`
+// byte size without allocating storage (#6869).
+BUSTER_WF_OPT_B1_COLD_OZ
+static WfB1Val wf_sink_eval_sizeof_cold(WfB1SinkCtx* sink, uint32_t* p_io)
+{
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    WfEngine* const eng = fc->eng;
+    const uint8_t* const kinds = eng->tok_kind;
+    const uint32_t* const datas = eng->tok_data;
+    const uint32_t limit = sink->body_limit;
+    const uint32_t kw_p = *p_io;
+    const bool is_al = kinds[kw_p] == WF_TOK_KW_ALIGNOF;
+    const uint32_t size_ty = wf_ty_scalar(3u, true);
+    uint32_t p = kw_p + 1u;
+    while (p < limit && kinds[p] == WF_TOK_KW_EXTENSION)
+    {
+        p += 1u;
+    }
+    WfB1Val out = wf_b1_make_imm_i(0, size_ty);
+    bool is_type = false;
+    if (!is_al && p < limit && kinds[p] == WF_TOK_LPAREN)
+    {
+        const uint32_t rp = wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
+        const uint32_t inner_e = rp > p + 1u && kinds[rp - 1u] == WF_TOK_RPAREN ? rp - 1u : rp;
+        if (rp > p + 1u && kinds[rp - 1u] == WF_TOK_RPAREN && !(rp < limit && kinds[rp] == WF_TOK_LBRACE) &&
+            wf_b1d_is_type_start_tok(fc, kinds, datas, p + 1u, inner_e))
+        {
+            const bool saved_vm = eng->vm_types;
+            uint32_t q = p + 1u;
+            WfType named = { 0 };
+            WfVlaSizeInfo vla;
+            memset(&vla, 0, sizeof(vla));
+            wf_b1d_check_nesting(fc, kinds, p, rp);
+            const bool parsed = wf_b1d_parse_sizeof_type_name(fc, kinds, datas, &q, inner_e, &named, &vla);
+            is_type = parsed && q == inner_e;
+            wf_expect(eng, !wf_b1_ok(fc) || eng->failed || is_type, q);
+            if (is_type && wf_b1_ok(fc) && !eng->failed)
+            {
+                p = rp;
+                if (!vla.has_vla)
+                {
+                    uint32_t sz = wf_type_byte_size(eng, named.word);
+                    if (wf_ty_may_be_incomplete(named.word, sz))
+                    {
+                        sz = wf_sizeof_type_cold(eng, named, sz, false);
+                    }
+                    eng->vm_types = saved_vm;
+                    out = wf_b1_make_imm_i((int64_t)sz, size_ty);
+                }
+                else if (vla.base_vla || vla.overflow || vla.dim_count == 0u)
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "sizeof a variable length array");
+                }
+                else
+                {
+                    eng->vm_types = saved_vm;
+                    uint32_t acc_id = BUSTER_WF_IR_VAL_NONE;
+                    uint32_t live_cnt = 0u;
+                    const uint32_t saved_limit = sink->body_limit;
+                    WfB1LiveFrame* const saved_head = sink->live_head;
+                    WfB1LiveFrame lf_acc = {
+                        .prev = saved_head,
+                        .vals = NULL,
+                        .count_ptr = &live_cnt,
+                        .fixed_count = 0u,
+                        .raw_ids = &acc_id,
+                    };
+                    sink->live_head = &lf_acc;
+                    sink->live_depth += 1u;
+                    for (uint32_t di = 0u; di < vla.dim_count && wf_b1_ok(fc) && !eng->failed; di += 1u)
+                    {
+                        const WfVlaDimSpan dim = vla.dims[di];
+                        if (BUSTER_UNLIKELY(fc->cur_terminated))
+                        {
+                            wf_b1_ensure_open_bb(fc);
+                        }
+                        sink->body_limit = dim.e;
+                        uint32_t next = dim.s;
+                        WfB1Val dv = wf_sink_eval_expr_val(sink, dim.s, 0x40u, &next);
+                        if (wf_b1_ok(fc) && !eng->failed)
+                        {
+                            wf_expect(eng, next == dim.e, next);
+                        }
+                        if (wf_b1_ok(fc) && !eng->failed)
+                        {
+                            dv = wf_b1_promote_field(fc, dv);
+                            const uint32_t dty = dv.wf_ty;
+                            const bool not_int =
+                                (dty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_FLOAT)) != 0u ||
+                                wf_ty_is_half_float(dty) || wf_ty_is_fn_type(dty) || wf_b1_v_kind(dv) == WF_B1_V_FN_SYM;
+                            if (BUSTER_UNLIKELY(not_int))
+                            {
+                                wf_b1_invalid(eng, "the size of an array is not an integer");
+                            }
+                            else if (!fc->cur_terminated)
+                            {
+                                const uint32_t raw = wf_b1_materialize_rval(fc, dv);
+                                if (dim.multiplies && wf_b1_ok(fc) && !fc->cur_terminated)
+                                {
+                                    uint32_t d64 = wf_b1_convert_id(fc, raw, dty, size_ty);
+                                    if (acc_id == BUSTER_WF_IR_VAL_NONE)
+                                    {
+                                        acc_id = d64;
+                                        live_cnt = 1u;
+                                    }
+                                    else
+                                    {
+                                        acc_id = wf_b1_emit_op2(fc, WF_IR_OP_MUL, WF_IR_TY_I64, acc_id, d64);
+                                    }
+                                    if (di + 1u < vla.dim_count && acc_id != BUSTER_WF_IR_VAL_NONE)
+                                    {
+                                        acc_id = wf_opt_ssa_freeze_read(fc->ssa, acc_id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    sink->live_depth -= 1u;
+                    sink->live_head = saved_head;
+                    sink->body_limit = saved_limit;
+                    if (wf_b1_ok(fc) && !eng->failed)
+                    {
+                        if (vla.const_factor == 0u || acc_id == BUSTER_WF_IR_VAL_NONE)
+                        {
+                            out = wf_b1_make_imm_i(0, size_ty);
+                        }
+                        else if (vla.const_factor == 1u)
+                        {
+                            out = wf_b1_make_rval(acc_id, size_ty, 0u);
+                        }
+                        else if (!fc->cur_terminated)
+                        {
+                            const uint32_t sc = wf_b1_emit_iconst(fc, WF_IR_TY_I64, vla.const_factor);
+                            acc_id = wf_b1_emit_op2(fc, WF_IR_OP_MUL, WF_IR_TY_I64, acc_id, sc);
+                            out = wf_b1_make_rval(acc_id, size_ty, 0u);
+                        }
+                    }
+                }
+            }
+            else if (eng->failed || !wf_b1_ok(fc))
+            {
+                is_type = true;
+                p = rp;
+            }
+        }
+    }
+    if (!is_type)
+    {
+        // The whole unary expression, `(a)[i]` as much as `(a)` (#5989). An object or a typedef may be aligned to more
+        // than its type: _Alignof takes the engine's evaluator, with the locals bound.
+        const uint32_t after = wf_unary_expr_end_cold(eng, p, limit);
+        wf_b1d_check_nesting(fc, kinds, p, after);
+        const uint32_t sz = wf_b1d_expr_type_sizeof(fc, kinds, datas, kw_p, p, after, is_al);
+        p = after;
+        out = wf_b1_make_imm_i((int64_t)sz, size_ty);
+    }
+    *p_io = p;
+    return out;
+}
+
 // Forward declare the live-value freezer.
 static void wf_sink_freeze_all_live(WfB1SinkCtx* sink, WfOptSsaBuilder* ssa, uint32_t sb, uint32_t vsp);
 
@@ -1494,38 +1657,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
     }
     else if (k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF)
     {
-        const bool is_al = (k == WF_TOK_KW_ALIGNOF);
-        p += 1u;
-        uint32_t sz = 0u;
-        bool is_type = false;
-        if (!is_al && p < limit && kinds[p] == WF_TOK_LPAREN && wf_b1d_is_type_start_tok(fc, kinds, datas, p + 1u, limit))
-        {
-            uint32_t q = p + 1u;
-            uint32_t tw = 0u;
-            uint32_t to = 0u;
-            is_type = wf_b1d_parse_type_name(fc, kinds, datas, &q, limit, &tw, &to) && q < limit &&
-                      kinds[q] == WF_TOK_RPAREN && !(q + 1u < limit && kinds[q + 1u] == WF_TOK_LBRACE);
-            wf_expect(eng, is_type || kinds[q] == WF_TOK_RPAREN, q);
-            if (is_type)
-            {
-                sz = wf_type_byte_size(eng, tw);
-                if (wf_ty_may_be_incomplete(tw, sz))
-                {
-                    sz = wf_sizeof_type_cold(eng, wf_type_make(tw, 0u), sz, false);
-                }
-                p = q + 1u;
-            }
-        }
-        if (!is_type)
-        {
-            // The whole unary expression, `(a)[i]` as much as `(a)` (#5989). An object or a typedef may be aligned to more
-            // than its type: _Alignof takes the engine's evaluator, with the locals bound.
-            const uint32_t after = wf_unary_expr_end_cold(eng, p, limit);
-            wf_b1d_check_nesting(fc, kinds, p, after);
-            sz = wf_b1d_expr_type_sizeof(fc, kinds, datas, p, after, is_al);
-            p = after;
-        }
-        out = wf_b1_make_imm_i((int64_t)sz, wf_ty_scalar(3u, true));
+        out = wf_sink_eval_sizeof_cold(sink, &p);
     }
     else if (k == WF_TOK_KW_GENERIC)
     {

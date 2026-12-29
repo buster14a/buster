@@ -1512,6 +1512,31 @@ BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_parse_decl_item_cold(
     WfEngine* eng, uint32_t p, uint32_t limit, uint32_t base_ty, WfTypeCode base_ex, WfDeclMode mode, WfDeclItem* out);
 
+#if BUSTER_WF_OPT
+typedef struct WfVlaDimSpan WfVlaDimSpan;
+struct WfVlaDimSpan
+{
+    uint32_t s;
+    uint32_t e;
+    bool multiplies;
+};
+
+typedef struct WfVlaSizeInfo WfVlaSizeInfo;
+struct WfVlaSizeInfo
+{
+    uint64_t const_factor;
+    WfVlaDimSpan dims[BUSTER_WF_MAX_DIMS];
+    uint32_t dim_count;
+    bool has_vla;
+    bool base_vla;
+    bool overflow;
+};
+
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_parse_decl_item_vla_cold(
+    WfEngine* eng, uint32_t p, uint32_t limit, uint32_t base_ty, WfTypeCode base_ex, WfDeclMode mode, WfDeclItem* out, WfVlaSizeInfo* vla_out);
+#endif
+
 // An item of a list of declarators, members or enumerators that began at first starts at p: the one before it must have
 // ended at its `,`.
 static inline __attribute__((always_inline)) void wf_expect_item(WfEngine* eng, uint32_t first, uint32_t p)
@@ -9833,7 +9858,13 @@ static uint32_t wf_unary_expr_end_cold(WfEngine* eng, uint32_t p, uint32_t end)
         {
             const uint32_t close = wf_group_end(kinds, q, end);
             uint32_t ty = 0u;
+#if BUSTER_WF_OPT
+            const bool saved_vm = eng->vm_types;
+#endif
             const bool is_type = wf_parse_type_name_cold(eng, q + 1u, close, &ty) == close;
+#if BUSTER_WF_OPT
+            eng->vm_types = saved_vm;
+#endif
             const bool literal = is_type && close < end && kinds[close] == WF_TOK_LBRACE;
             // A cast's operand follows it; a type name that is no cast ends the operand.
             prefix = is_type && !literal && cast_ok;
@@ -9859,6 +9890,9 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
     const bool saved_eval = eng->vm_eval;
+#if BUSTER_WF_OPT
+    const bool saved_vm = eng->vm_types;
+#endif
     uint32_t vla = 0u;
     eng->vm_eval = false;
     p += 1u; // skip sizeof / _Alignof
@@ -9989,6 +10023,12 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
         result = sz;
     }
     eng->vm_eval = saved_eval;
+#if BUSTER_WF_OPT
+    if (vla == 0u)
+    {
+        eng->vm_types = saved_vm;
+    }
+#endif
     eng->sizeof_vla = vla;
     return result;
 }
@@ -32710,6 +32750,10 @@ struct WfDeclLevel
 {
     WfStars stars;
     uint32_t dims[BUSTER_WF_MAX_DIMS];
+#if BUSTER_WF_OPT
+    uint32_t dim_s[BUSTER_WF_MAX_DIMS];
+    uint32_t dim_e[BUSTER_WF_MAX_DIMS];
+#endif
     uint32_t ndims;
     uint32_t fn_lparen;
     uint32_t fn_after;
@@ -32737,9 +32781,15 @@ static bool wf_paren_opens_param_list_cold(WfEngine* eng, uint32_t p, uint32_t l
                          wf_tok_is_atomic_kw(tile->kind[q], tile->data[q]));
 }
 
+#if BUSTER_WF_OPT
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_parse_decl_item_vla_cold(
+    WfEngine* eng, uint32_t p, uint32_t limit, uint32_t base_ty, WfTypeCode base_ex, WfDeclMode mode, WfDeclItem* out, WfVlaSizeInfo* vla_out)
+#else
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_parse_decl_item_cold(
     WfEngine* eng, uint32_t p, uint32_t limit, uint32_t base_ty, WfTypeCode base_ex, WfDeclMode mode, WfDeclItem* out)
+#endif
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
@@ -32823,6 +32873,10 @@ static uint32_t wf_parse_decl_item_cold(
                 {
                     p += 1u;
                     uint32_t d = 0u;
+#if BUSTER_WF_OPT
+                    const uint32_t ds = p;
+                    uint32_t de = p;
+#endif
                     if (param_extents)
                     {
                         d = wf_parse_param_array_extent_cold(eng, &p, limit);
@@ -32832,6 +32886,9 @@ static uint32_t wf_parse_decl_item_cold(
                         if (p < limit && kinds[p] != WF_TOK_RBRACKET)
                         {
                             d = wf_count_of_dim(wf_eval_array_bound_cold(eng, p, limit, &p, true, false, false));
+#if BUSTER_WF_OPT
+                            de = p;
+#endif
                         }
                         wf_expect(eng, p >= limit || kinds[p] == WF_TOK_RBRACKET || eng->local_scope_depth != 0u, p);
                         if (p < limit && kinds[p] == WF_TOK_RBRACKET)
@@ -32839,6 +32896,13 @@ static uint32_t wf_parse_decl_item_cold(
                             p += 1u;
                         }
                     }
+#if BUSTER_WF_OPT
+                    if (lv[L].ndims < BUSTER_WF_MAX_DIMS)
+                    {
+                        lv[L].dim_s[lv[L].ndims] = ds;
+                        lv[L].dim_e[lv[L].ndims] = de;
+                    }
+#endif
                     lv[L].ndims = wf_dim_add(eng, lv[L].dims, lv[L].ndims, d);
                 }
                 else if (kinds[p] == WF_TOK_LPAREN)
@@ -32919,6 +32983,73 @@ static uint32_t wf_parse_decl_item_cold(
         }
         is_function = is_function || fn_pending;
     }
+#if BUSTER_WF_OPT
+    if (vla_out != NULL)
+    {
+        memset(vla_out, 0, sizeof(*vla_out));
+        if (ok && !is_function)
+        {
+            const bool is_vla = wf_ty_is_vla(eng, t.word);
+            uint64_t factor = 1u;
+            bool contributing = true;
+            bool incomplete_dim = false;
+            for (uint32_t step = 0u; step <= max_L; step += 1u)
+            {
+                const uint32_t li = max_L - step;
+                for (uint32_t di = 0u; di < lv[li].ndims; di += 1u)
+                {
+                    const uint32_t d = lv[li].dims[di];
+                    if (wf_count_varies(d))
+                    {
+                        if (vla_out->dim_count < BUSTER_WF_MAX_DIMS)
+                        {
+                            vla_out->dims[vla_out->dim_count] = (WfVlaDimSpan){
+                                .s = lv[li].dim_s[di],
+                                .e = lv[li].dim_e[di],
+                                .multiplies = contributing,
+                            };
+                            vla_out->dim_count += 1u;
+                        }
+                        else
+                        {
+                            vla_out->overflow = true;
+                        }
+                    }
+                    else if (contributing)
+                    {
+                        if (d == 0u)
+                        {
+                            incomplete_dim = true;
+                        }
+                        else
+                        {
+                            const uint64_t c = d == BUSTER_WF_COUNT_NONE ? 0u : (uint64_t)d;
+                            factor *= c;
+                        }
+                    }
+                }
+                if (contributing && lv[li].stars.count != 0u)
+                {
+                    factor *= (uint64_t)BUSTER_WF_TARGET_POINTER_BYTES;
+                    contributing = false;
+                }
+            }
+            if (contributing)
+            {
+                if (wf_ty_is_vla(eng, base_ty))
+                {
+                    vla_out->base_vla = true;
+                }
+                else
+                {
+                    factor *= (uint64_t)wf_type_byte_size(eng, base_ty);
+                }
+            }
+            vla_out->const_factor = factor;
+            vla_out->has_vla = is_vla && !incomplete_dim;
+        }
+    }
+#endif
     out->name_id = name_id;
     out->ty = t.word;
     out->fn_lparen = fn_lparen;
@@ -32929,6 +33060,15 @@ static uint32_t wf_parse_decl_item_cold(
     out->ok = ok;
     return p;
 }
+
+#if BUSTER_WF_OPT
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_parse_decl_item_cold(
+    WfEngine* eng, uint32_t p, uint32_t limit, uint32_t base_ty, WfTypeCode base_ex, WfDeclMode mode, WfDeclItem* out)
+{
+    return wf_parse_decl_item_vla_cold(eng, p, limit, base_ty, base_ex, mode, out, NULL);
+}
+#endif
 
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_lower_global_fn_proto_cold(WfEngine* eng, uint32_t p, uint32_t count, const WfDeclItem* item, uint32_t flags);
 BUSTER_WF_COLD_OZ static void wf_next_declarator(WfEngine* eng);

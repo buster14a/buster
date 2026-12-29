@@ -4402,6 +4402,10 @@ static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_
 {
     wf_check_object_type_cold(eng, elem_ty, "an array of elements of incomplete type");
     const uint32_t elem_sz = wf_type_byte_size(eng, elem_ty);
+    if (BUSTER_UNLIKELY((elem_ty & BUSTER_WF_TY_ARRAY) != 0u && !wf_type_array_is_counted(eng, wf_type_make(elem_ty, 0u)) && wf_checks_on(eng)))
+    {
+        wf_fail_cold(eng, "an array of elements of incomplete type");
+    }
     const bool none = elem_count == BUSTER_WF_COUNT_NONE;
     elem_count = none ? 0u : elem_count;
     if (BUSTER_UNLIKELY(wf_count_varies(elem_count) || (elem_sz == 0u && wf_ty_is_vla(eng, elem_ty))))
@@ -5148,8 +5152,18 @@ static WfType wf_infer_value_type_cold(WfEngine* eng, uint32_t s, uint32_t e)
 // stays so.
 static WfType wf_infer_generic_type_cold(WfEngine* eng, uint32_t s, uint32_t e)
 {
+#if BUSTER_WF_OPT
+    const bool saved_vm = eng->vm_types;
+#endif
     const WfExprInfo x = wf_infer_expr_type_cold(eng, s, e, NULL);
-    return x.category == WF_CAT_VALUE && !wf_type_is_array(x.type) ? wf_type_plain(eng, x.type) : wf_type_value(eng, x.type);
+    const WfType result = x.category == WF_CAT_VALUE && !wf_type_is_array(x.type) ? wf_type_plain(eng, x.type) : wf_type_value(eng, x.type);
+#if BUSTER_WF_OPT
+    if (!wf_ty_varies_cold(eng, result.word, false))
+    {
+        eng->vm_types = saved_vm;
+    }
+#endif
+    return result;
 }
 
 // How many associations of a `_Generic` are compared with the ones behind them. More are only compared with the controlling
