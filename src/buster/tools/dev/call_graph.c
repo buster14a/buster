@@ -125,6 +125,9 @@ static const CallGraphAllowed call_graph_wavefront_allowed[] = {
     // more of the 16 prescan scratch buffers is taken (scr_depth, refused at 16), so it nests 32 turns deep at most;
     // a refusal hands the line to the general expander.
     { .functions = BUSTER_S8_INIT("wf_pp_exec_mac_soa wf_pp_exec_mac_soa_to wf_pp_exec_paste_bc_cold wf_pp_exec_tmpl_slow_cold wf_pp_exec_xlist1_cold wf_pp_expand_range_soa wf_pp_expand_xlist_soa_cold wf_pp_plan_run_calls") },
+    // A name whose #define waits (compiler/intern.c): the interner has the macro put into the tables, which interns that name and those in
+    // the macro's text. While that happens no #define waits (wf_late_take sets late_live to 0), so none of them comes here again.
+    { .functions = BUSTER_S8_INIT("wf_def_commit_macro wf_define_intern_fast wf_define_intern_impl wf_define_long_int wf_hdr_rec_mac_eff_cold wf_intern_l2 wf_intern_l2_slow_cold wf_intern_len_hash wf_late_claim wf_late_claim_key wf_late_claim_named wf_late_take wf_pp_check_redef_buf_cold wf_pp_check_redef_fast_cold wf_pp_check_redef_raw_cold wf_pp_define_full_cold wf_pp_define_known wf_pp_intern_baked wf_pp_intern_baked_k8 wf_pp_intern_baked_padded wf_pp_intern_baked_ymm24 wf_pp_intern_baked_zmm56 wf_pp_intern_raw wf_pp_lex_buffer_cold wf_pp_parse_num_tok_cold wf_pp_redef_parsed_same_cold wf_register_define wf_register_define_ex wf_register_define_lazy wf_register_define_prehashed wf_t1_intern_24_entry_cold wf_t1_intern_24_slow_cold wf_t1s_intern_8_cold wf_t1s_intern_8_slow_cold") },
     // Making a macro's plan (compiler/pp.c): a plan that needs another one makes it first, counted in WfPpPlan.depth and refused at
     // BUSTER_WF_PP_PLAN_DEPTH (12), past which the caller's plan is given up. Within a plan, wf_pp_plan_call and wf_pp_plan_range take
     // turns for calls in arguments, and each turn is inside one more pair of parentheses of a call of at most 64 tokens. 40 macros
@@ -149,6 +152,7 @@ static const CallGraphAllowed call_graph_wavefront_opt_b1_allowed[] = {
     { .functions = BUSTER_S8_INIT("wf_ifx_parse_expr wf_ifx_parse_unary") },
     { .functions = BUSTER_S8_INIT("wf_pp_eval_if_expanded wf_pp_eval_if_regrown_cold") },
     { .functions = BUSTER_S8_INIT("wf_pp_exec_mac_soa wf_pp_exec_mac_soa_to wf_pp_exec_paste_bc_cold wf_pp_exec_tmpl_slow_cold wf_pp_exec_xlist1_cold wf_pp_expand_range_soa wf_pp_expand_xlist_soa_cold wf_pp_plan_run_calls") },
+    { .functions = BUSTER_S8_INIT("wf_def_commit_macro wf_define_intern_fast wf_define_intern_impl wf_define_long_int wf_hdr_rec_mac_eff_cold wf_intern_l2 wf_intern_l2_slow_cold wf_intern_len_hash wf_late_claim wf_late_claim_key wf_late_claim_named wf_late_take wf_pp_check_redef_buf_cold wf_pp_check_redef_fast_cold wf_pp_check_redef_raw_cold wf_pp_define_full_cold wf_pp_define_known wf_pp_intern_baked wf_pp_intern_baked_k8 wf_pp_intern_baked_padded wf_pp_intern_baked_ymm24 wf_pp_intern_baked_zmm56 wf_pp_intern_raw wf_pp_lex_buffer_cold wf_pp_parse_num_tok_cold wf_pp_redef_parsed_same_cold wf_register_define wf_register_define_ex wf_register_define_lazy wf_register_define_prehashed wf_t1_intern_24_entry_cold wf_t1_intern_24_slow_cold wf_t1s_intern_8_cold wf_t1s_intern_8_slow_cold") },
     { .functions = BUSTER_S8_INIT("wf_pp_compile_tmpl_cold wf_pp_plan_call wf_pp_plan_make wf_pp_plan_range wf_pp_plan_ready") },
 };
 
