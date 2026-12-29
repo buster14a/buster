@@ -5468,7 +5468,7 @@ static void wf_sink_const_run_flush(WfB1FnCtx* fc, WfB1ConstRun* r, bool final)
     }
     else
     {
-        const bool worth_copy = (r->stores >= 4u && r->len >= 16u) || (r->stores >= 6u && r->len >= 8u);
+        const bool worth_copy = r->buf != NULL || (r->stores >= 4u && r->len >= 16u) || (r->stores >= 6u && r->len >= 8u);
         if (!worth_copy || (r->buf == NULL && !wf_sink_const_run_promote(fc, r)))
         {
             wf_sink_const_run_ensure_fill(fc, r);
