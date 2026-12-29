@@ -3797,7 +3797,8 @@ static uint64_t wf_sink_close_brace(WfB1SinkCtx* sink, uint32_t p, uint32_t body
         }
         const uint32_t undo_mark = eng->ctrl[csp].undo_mark;
         const uint32_t loc_mark = sink->sctrl[csp].loc_mark;
-        if (fkind != 4u && fkind != 6u)
+        // The body of a `do` has ended, too, so its condition doesn't see what that declares. Only the header of a `for` still counts for its step.
+        if (fkind != 4u)
         {
             wf_b1_loc_pop_to(fc, loc_mark);
             wf_bind_pop_to(eng, undo_mark);
