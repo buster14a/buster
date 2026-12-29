@@ -152,9 +152,13 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
 - **The comparisons' builds: `wf_bench --check-builds DIR [REV]`** (`src/buster/tools/dev/bench_builds.c`) says whether both
   can
   still build an old revision and a new one. They compile each side from its own tree's description, so a change to how the
-  programs are built can break them without anybody noticing. It builds `buster-cc` and `buster-opt` at two pads and
-  `buster-ld` at its four places, of `REV` (`HEAD`) and of each revision that the file names, checks the places and times
-  nothing: 77 s on four CPUs. `comparison-builds.yml` runs it on pull requests that change what the comparisons read. A step
+  programs are built can break them without anybody noticing. It checks `buster-cc` and `buster-opt` at two pads and
+  `buster-ld` at its four places, for `REV` (`HEAD`) and each old revision the file names. It times nothing.
+  When `REV` has `cc.ld`, it checks all eight `buster-cc` pads, including four line offsets for each tracked function and
+  `wf_cc_start`. At each pad it uses `llvm-objcopy` to grow `.text.unlikely.` by 4,080 and 4,160 bytes and
+  `.text.wf_cold_tail`, `.text.wf_cold` and `.text.wf_cold_end` by 4,160 each, one section per relink.
+  Even a whole-page move fails.
+  `comparison-builds.yml` runs it on pull requests that change what the comparisons read. A step
   of [the restructuring](../structure.md) that changes how a revision is built adds the last one before it.
 - **`wf_bench --corpora`** (`src/buster/tools/dev/bench_corpora.c`) runs it once for each of the seven pinned corpora,
   as

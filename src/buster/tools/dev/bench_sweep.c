@@ -599,15 +599,16 @@ static WfsFlags wfs_flags(const char* directory, const char* side, WfsDriver whi
 // The command that builds a driver of a side's tree at a pad, as DIR/SIDE/pPAD/NAME. Two of the functions that C++'s driver spends its
 // time in are marked cold, and stand in front of all that tools/dev/pad.c moves. So its padding goes in front of the
 // cold code.
-static char* wfs_driver(const char* directory, const char* side, WfsDriver which, const WfsFlags* flags, const char* pad, const char* name)
+static char* wfs_driver(const char* directory, const char* side, WfsDriver which, const WfsFlags* flags, const char* pad, const char* name, bool keep_objects)
 {
     const char* const padding = which == WFS_DRIVER_CXX ? wfb_text("printf '.section .text.unlikely,\"ax\",@progbits\\n.space %s, 0xcc\\n' | clang -x assembler -c -", pad)
                                                         : wfb_text("clang -DWF_PAD_BYTES=%s -c $rev_pad", pad);
+    const char* cleanup = keep_objects ? "" : wfb_text(" && rm $o/%s.o $o/%s-pad.o", name, name);
     return wfb_text("cd '%s/src-%s' && " BUSTER_REVISION_PLACES "&& PATH=\"$(cat ../%s.path):$PATH\" && o=../%s/p%s && mkdir -p $o && "
                     "clang $(cat ../%s.host) %s -DBUSTER_WF_HOT_PAD_BYTES=%s -Isrc -c %s -o $o/%s.o && "
                     "%s -o $o/%s-pad.o && "
-                    "clang $o/%s-pad.o $o/%s.o -o $o/%s %s && rm $o/%s.o $o/%s-pad.o",
-                    directory, side, side, side, pad, side, flags->compile, pad, wfs_driver_units[which], name, padding, name, name, name, name, flags->link, name, name);
+                    "clang $o/%s-pad.o $o/%s.o -o $o/%s %s%s",
+                    directory, side, side, side, pad, side, flags->compile, pad, wfs_driver_units[which], name, padding, name, name, name, name, flags->link, cleanup);
 }
 
 // Runs the shell's commands, as many at once as there are CPUs: whether all end well. After a failure no other one starts.
@@ -712,7 +713,7 @@ static int wfs_build(const char* directory, const char* inputs, const char* revi
     char* commands[2u * BUSTER_WFS_PADS];
     for (uint32_t job = 0u; job < 2u * BUSTER_WFS_PADS; job += 1u)
     {
-        commands[job] = wfs_driver(directory, wfs_sides[job % 2u], which, &flags[job % 2u], wfs_pads[job / 2u], "buster-cc");
+        commands[job] = wfs_driver(directory, wfs_sides[job % 2u], which, &flags[job % 2u], wfs_pads[job / 2u], "buster-cc", false);
     }
     wfs_expect(wfs_commands(commands, 2u * BUSTER_WFS_PADS) ? 0 : 1, "building the drivers");
     // A buster-opt without the function that stands for B1's code ends it too.

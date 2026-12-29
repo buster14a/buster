@@ -609,7 +609,7 @@ tools/modules
   today    src/buster/tools/ci/modules.c: --self-test src/tests/tools/ci/modules
 
 tools/comparison-builds
-  proves   The comparisons on the 9700X can build an old revision beside today's, at places that differ
+  proves   The comparisons build old and new revisions at distinct places and cold growth leaves buster-cc's placements fixed
   owner    runner
   today    comparison-builds.yml builds: Build an old and a new revision as the comparisons do
 
