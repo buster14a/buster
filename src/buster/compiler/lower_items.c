@@ -205,7 +205,8 @@ static inline __attribute__((always_inline)) WfLanes wf_items_may_hold_half_floa
 {
     const WfLanes is_struct = (WfLanes)((type & BUSTER_WF_TY_STRUCT) != 0u);
     const WfLanes number = (type & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-    return (type & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) | (~is_struct & type & BUSTER_WF_TY_HALF_FLOAT) | (is_struct & (WfLanes)(number - 1u < eng->half_float_structs));
+    const WfLanes numbered = (WfLanes)((type & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) != 0u) & (type & BUSTER_WF_TY_ID_MASK);
+    return numbered | (~is_struct & type & BUSTER_WF_TY_HALF_FLOAT) | (is_struct & (WfLanes)(number - 1u < eng->half_float_structs));
 }
 
 typedef struct WfFnParamRes WfFnParamRes;

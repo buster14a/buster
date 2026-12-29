@@ -31799,7 +31799,7 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
             }
             const uint8_t after = (q + 1u < body_end) ? kinds[q + 1u] : WF_TOK_EOF;
             // No fast type is an array, a function or half precision itself, and a structure whose members wait to be read is asked about below.
-            const uint32_t sid = (ty & BUSTER_WF_TY_STRUCT) != 0u ? (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT : 0u;
+            const uint32_t sid = ((ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT) & (0u - ((ty / BUSTER_WF_TY_STRUCT) & 1u));
             if (BUSTER_UNLIKELY(sid - 1u < eng->half_float_structs))
             {
                 wf_check_half_float(eng, ty);
@@ -31909,11 +31909,11 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
                     const uint32_t ity = wf_val_type(iv);
                     const bool need_widen = ((uint32_t)(wf_ty_size_log2(ty) == 3u) & (uint32_t)(wf_ty_size_log2(ity) < 3u)) != 0u;
                     const bool is_kept = preg != 0xffu;
+                    uint32_t from_r = dst_r;
                     if (for_init && need_widen && wf_val_is_imm(iv) && ((ity & BUSTER_WF_TY_UNSIGNED) == 0u || wf_val_disp(iv) >= 0) &&
                         !wf_ty_is_float(ty) && !wf_ty_is_float(ity) && !wf_ty_is_bool(ty))
                     {
                         wf_em_d(eng, WF_MOP_MOV_RI32 | (3u << 6), dst_r, 0u, wf_val_disp(iv));
-                        iv = wf_val_pack(dst_r, 0u, ty, 0);
                     }
                     else
                     {
@@ -31933,9 +31933,9 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
                         // A value in a register goes to a slot from there. Any other goes to the name's register or rax first.
                         const bool moves = is_kept | do_widen | !is_reg_src | for_init;
                         wf_load_widen_if(eng, iv, dst_r, do_widen, moves);
-                        iv = moves ? wf_val_pack(dst_r, 0u, ty, 0) : iv;
+                        from_r = moves ? dst_r : wf_val_reg(iv);
                     }
-                    wf_em_store_if(eng, wf_ty_size_log2(ty), wf_val_reg(iv), WF_REG_RBP, slot_off, !is_kept);
+                    wf_em_store_if(eng, wf_ty_size_log2(ty), from_r, WF_REG_RBP, slot_off, !is_kept);
                     if (BUSTER_UNLIKELY(is_kept & ((ty & ~7u) == 0u) & ((ty & 3u) < 2u)))
                     {
                         wf_emit_narrow_warm(eng, ty, preg);
@@ -34590,9 +34590,13 @@ static inline void wf_inl_prefetch_body(const WfEngine* eng, const WfDeferredInl
         {
             const uint8_t* const base = (const uint8_t*)eng->inl_data + d->tok_off;
             const uint32_t lines = (d->tok_count * 3u + 63u) >> 6;
-            for (uint32_t i = 0u; i < lines && i < 12u; i += 1u)
+            // Four at a time: how many a body has is hard to predict.
+            for (uint32_t i = 0u; i < lines && i < 12u; i += 4u)
             {
                 _mm_prefetch((const char*)(base + (i << 6)), _MM_HINT_T0);
+                _mm_prefetch((const char*)(base + (i << 6) + 64u), _MM_HINT_T0);
+                _mm_prefetch((const char*)(base + (i << 6) + 128u), _MM_HINT_T0);
+                _mm_prefetch((const char*)(base + (i << 6) + 192u), _MM_HINT_T0);
             }
         }
         else
@@ -34741,7 +34745,7 @@ static bool wf_defer_static_inline_store_cold(
                 (void)wf_grow_inl_cold(eng, eng->inl_def_count + 1u, grow_toks);
             }
             if (eng->inl_def_count >= eng->inl_def_cap ||
-                eng->inl_param_used + nparams > eng->inl_param_cap ||
+                eng->inl_param_used + nparams + BUSTER_WF_ITEMS > eng->inl_param_cap ||
                 (!use_in_tile && !wf_inl_store_fits(eng, tok_count)))
             {
                 result = false;
@@ -34749,10 +34753,11 @@ static bool wf_defer_static_inline_store_cold(
             else
             {
                 const uint32_t poff = eng->inl_param_used;
-                for (uint32_t a = 0u; a < nparams && a < BUSTER_WF_MAX_PARAMS; a += 1u)
+                // Eight at a time, as few functions have more. Both ends have room for as many behind the last one.
+                for (uint32_t a = 0u; a < nparams; a += BUSTER_WF_ITEMS)
                 {
-                    eng->inl_param_ids[poff + a] = pids[a];
-                    eng->inl_param_types[poff + a] = ptys[a];
+                    _mm256_storeu_si256((__m256i*)(void*)(eng->inl_param_ids + poff + a), _mm256_loadu_si256((const __m256i*)(const void*)(pids + a)));
+                    _mm256_storeu_si256((__m256i*)(void*)(eng->inl_param_types + poff + a), _mm256_loadu_si256((const __m256i*)(const void*)(ptys + a)));
                 }
                 eng->inl_param_used += nparams;
                 const uint8_t body_pack = eng->pragma_pack;
@@ -38758,23 +38763,28 @@ static void wf_emit_one_deferred_inline_cold(
     }
 }
 
-// Looks up tid in the L1D/L2-resident deferred-inline hash table (stores di + 1, 0 = empty). Returns di, or UINT32_MAX.
-static inline __attribute__((always_inline)) uint32_t wf_inl_ht_find(
-    const uint16_t* ht, uint32_t ht_mask, const WfDeferredInline* defs, uint32_t tid)
+// The kept functions by name: a bit for each identifier that is one's, how many such bits stand before each word of them, and the functions in the
+// order of their names. Nothing is probed, so finding one and entering all of them ask no question.
+typedef struct WfKeptIndex WfKeptIndex;
+struct WfKeptIndex
 {
-    uint32_t found = UINT32_MAX;
-    uint32_t slot = _mm_crc32_u32(0u, tid) & ht_mask;
-    while (ht[slot] != 0u)
-    {
-        const uint32_t di = (uint32_t)ht[slot] - 1u;
-        if (defs[di].name_id == tid)
-        {
-            found = di;
-            break;
-        }
-        slot = (slot + 1u) & ht_mask;
-    }
-    return found;
+    uint64_t* names;
+    uint16_t* before;
+    uint16_t* functions;
+    uint32_t words; // of names: an identifier that came later has none
+};
+
+// The place among the functions of the one with name id, if it has one.
+static inline __attribute__((always_inline)) uint32_t wf_kept_rank(const WfKeptIndex* index, uint32_t id)
+{
+    return (uint32_t)index->before[id >> 6] + (uint32_t)_mm_popcnt_u64(_bzhi_u64(index->names[id >> 6], id & 63u));
+}
+
+// The number of the kept function with name id, or UINT32_MAX.
+static inline __attribute__((always_inline)) uint32_t wf_kept_find(const WfKeptIndex* index, uint32_t id)
+{
+    const bool found = (id >> 6) < index->words && ((index->names[id >> 6] >> (id & 63u)) & 1u) != 0u;
+    return found ? index->functions[wf_kept_rank(index, id)] : UINT32_MAX;
 }
 
 // wf_name_dead_fns_cold, with the object as it is before the first of them in KEPT.
@@ -38857,9 +38867,8 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
 #endif
         uint32_t names_pos = eng->redeclared_count;
         uint32_t* const names_cur = names_change ? &names_pos : NULL;
-        // For large deferred pools (e.g. 5,050+ `<immintrin.h>` + static fns), index unique name_ids into a
-        // compact uint16_t hash table inside the dead, pre-populated tile->buf1_data buffer (zero extra page faults,
-        // <= 32 KiB L1D-resident on raddbg) and walk only ready bitset words in exact pass order (#6506).
+        // For large deferred pools (e.g. 5,050+ `<immintrin.h>` + static fns), index the names (WfKeptIndex) inside the dead,
+        // pre-populated tile->buf1_data buffer (no page faults of its own) and walk only ready bitset words in exact pass order (#6506).
         const bool use_buf1 = tile->buf1_data != NULL && saved_data != tile->buf1_data && !eng->pipe_active;
         void* const ht_buf = use_buf1 ? (void*)tile->buf1_data : (void*)eng->pp_work_out;
         const size_t avail = use_buf1 ? ((size_t)BUSTER_WF_TILE_MAX * sizeof(uint32_t))
@@ -38870,63 +38879,55 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
         WfObjMark kept;
         if (use_ht)
         {
-            uint32_t ht_cap = 128u;
-            while (ht_cap < ndefs * 2u && ht_cap < (UINT32_C(1) << 18))
-            {
-                ht_cap <<= 1;
-            }
+            const uint32_t name_words = (eng->ident_count >> 6) + 1u;
             const uint32_t nwords = (ndefs + 63u) >> 6;
-            const size_t ht_bytes = (size_t)ht_cap * sizeof(uint16_t);
+            const size_t names_bytes = (size_t)name_words * (sizeof(uint64_t) + sizeof(uint16_t));
             const size_t bm_bytes = (size_t)nwords * 2u * sizeof(uint64_t);
-            if (ht_cap < ndefs * 2u || ht_bytes + bm_bytes > avail)
+            if (names_bytes + bm_bytes + (size_t)ndefs * sizeof(uint16_t) > avail)
             {
                 need_scalar = true;
             }
             else
             {
-                uint16_t* const ht = (uint16_t*)ht_buf;
-                uint64_t* ready = (uint64_t*)(void*)(ht + ht_cap);
+                uint64_t* ready = (uint64_t*)ht_buf;
                 uint64_t* next_ready = ready + nwords;
-                const uint32_t ht_mask = ht_cap - 1u;
-                memset(ht, 0, ht_bytes);
-                memset(ready, 0, bm_bytes);
-                bool has_ready = false;
+                WfKeptIndex index;
+                index.names = next_ready + nwords;
+                index.before = (uint16_t*)(void*)(index.names + name_words);
+                index.functions = index.before + name_words;
+                index.words = name_words;
+                memset(ready, 0, bm_bytes + (size_t)name_words * sizeof(uint64_t));
                 const uint32_t* const sym_idx = eng->ident_sym_idx;
                 const uint32_t* const asm_off = eng->ident_asm_off;
                 const WfObjSym* const init_syms = eng->syms;
+                uint64_t any_ready = 0u;
+                bool odd = false; // a name that two functions have, or an assembler name
                 for (uint32_t di = 0u; di < ndefs; di += 1u)
                 {
-                    if (defs[di].emitted)
-                    {
-                        continue;
-                    }
+                    // One that has been written already is none that can be found.
+                    const bool open = !defs[di].emitted;
                     const uint32_t id = defs[di].name_id;
-                    if (asm_off[id] != 0u)
-                    {
-                        use_ht = false;
-                        break;
-                    }
-                    uint32_t slot = _mm_crc32_u32(0u, id) & ht_mask;
-                    while (ht[slot] != 0u)
-                    {
-                        if (defs[(uint32_t)ht[slot] - 1u].name_id == id)
-                        {
-                            use_ht = false;
-                            break;
-                        }
-                        slot = (slot + 1u) & ht_mask;
-                    }
-                    if (!use_ht)
-                    {
-                        break;
-                    }
-                    ht[slot] = (uint16_t)(di + 1u);
+                    const uint64_t bit = (uint64_t)open << (id & 63u);
+                    odd = odd | (open & (asm_off[id] != 0u)) | ((index.names[id >> 6] & bit) != 0u);
+                    index.names[id >> 6] |= bit;
                     const uint32_t sid = sym_idx[id];
-                    if (sid != 0u && init_syms[sid].shndx == 0u)
-                    {
-                        ready[di >> 6] |= UINT64_C(1) << (di & 63u);
-                        has_ready = true;
-                    }
+                    const uint64_t named = (uint64_t)(open & (sid != 0u) & (init_syms[sid].shndx == 0u)) << (di & 63u);
+                    ready[di >> 6] |= named;
+                    any_ready |= named;
+                }
+                bool has_ready = any_ready != 0u;
+                use_ht = !odd;
+                uint32_t entered = 0u;
+                for (uint32_t w = 0u; w < name_words; w += 1u)
+                {
+                    index.before[w] = (uint16_t)entered;
+                    entered += (uint32_t)_mm_popcnt_u64(index.names[w]);
+                }
+                for (uint32_t di = 0u; use_ht && di < ndefs; di += 1u)
+                {
+                    // One that has been written takes a place that the next one, or none, has.
+                    const uint32_t at = wf_kept_rank(&index, defs[di].name_id);
+                    index.functions[at] = defs[di].emitted ? index.functions[at] : (uint16_t)di;
                 }
                 if (!use_ht)
                 {
@@ -39021,7 +39022,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                                         }
                                         continue;
                                     }
-                                    const uint32_t di_c = wf_inl_ht_find(ht, ht_mask, defs, noff & ~BUSTER_WF_IDENT_SRC_BIT);
+                                    const uint32_t di_c = wf_kept_find(&index, noff & ~BUSTER_WF_IDENT_SRC_BIT);
                                     if (di_c != UINT32_MAX && !defs[di_c].emitted)
                                     {
                                         if (far_store ? (di_c < di) : (di_c > di))
@@ -39057,7 +39058,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                             for (uint32_t sym = before; sym < eng->sym_count; sym += 1u)
                             {
                                 const uint32_t name = eng->syms[sym].name_off;
-                                const uint32_t di = (name & BUSTER_WF_IDENT_SRC_BIT) != 0u ? wf_inl_ht_find(ht, ht_mask, defs, name & ~BUSTER_WF_IDENT_SRC_BIT) : UINT32_MAX;
+                                const uint32_t di = (name & BUSTER_WF_IDENT_SRC_BIT) != 0u ? wf_kept_find(&index, name & ~BUSTER_WF_IDENT_SRC_BIT) : UINT32_MAX;
                                 need_scalar = need_scalar || di == UINT32_MAX; // it has an assembler name of its own
                                 if (di != UINT32_MAX)
                                 {

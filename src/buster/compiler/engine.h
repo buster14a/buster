@@ -6153,10 +6153,11 @@ static inline __attribute__((always_inline)) bool wf_ty_is_record_without(const 
 // of a unit's own, and a type is asked about without a branch on what it is.
 static inline __attribute__((always_inline)) bool wf_ty_may_hold_half_float(const WfEngine* eng, uint32_t t)
 {
-    const bool is_struct = (t & BUSTER_WF_TY_STRUCT) != 0u;
-    const uint32_t sid = is_struct ? (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT : 0u;
-    const uint32_t others = t & (is_struct ? BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID : BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID | BUSTER_WF_TY_HALF_FLOAT);
-    return (others | (uint32_t)(sid - 1u < eng->half_float_structs)) != 0u;
+    const uint32_t is_struct = 0u - ((t / BUSTER_WF_TY_STRUCT) & 1u);
+    const uint32_t sid = ((t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT) & is_struct;
+    // An array or a function has a number; `void` alone has none.
+    const bool numbered = ((uint32_t)((t & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) != 0u) & (uint32_t)((t & BUSTER_WF_TY_ID_MASK) != 0u)) != 0u;
+    return ((uint32_t)numbered | (t & BUSTER_WF_TY_HALF_FLOAT & ~is_struct) | (uint32_t)(sid - 1u < eng->half_float_structs)) != 0u;
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_hf_kind(const WfEngine* eng, uint32_t t)
