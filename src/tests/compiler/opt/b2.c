@@ -3304,6 +3304,52 @@ static bool b2_run_exec(const WfOptModule* covered, uint32_t inputs, bool every)
     return ok;
 }
 
+// Each of these branches reads a home across a write, so B2 reserves 18 more numbers on top of the 64 homes.
+// Check the first cache line outside the arena even when a later allocation fails and the solver gives up.
+static bool b2_run_branch_slots(bool quiet)
+{
+    char ir[4096];
+    size_t at = (size_t)snprintf(ir, sizeof(ir), "fn @f(i1) -> void [auto] {\n  homes [i1");
+    for (uint32_t h = 1u; h < 64u; h += 1u)
+    {
+        at += (size_t)snprintf(ir + at, sizeof(ir) - at, ", i1");
+    }
+    at += (size_t)snprintf(ir + at, sizeof(ir) - at, "]\nbb0:\n  %%0:i1 = param 0\n  home_write %%h0 = %%0\n  br bb1\n");
+    for (uint32_t b = 1u; b <= 18u; b += 1u)
+    {
+        at += (size_t)snprintf(ir + at, sizeof(ir) - at, "bb%u:\n  home_write %%h0 = %%0\n  cond_br %%h0, bb%u, bb20\n", b, b + 1u);
+    }
+    at += (size_t)snprintf(ir + at, sizeof(ir) - at, "bb19:\n  ret\nbb20:\n  ret\n}\n");
+    B2xSuite s;
+    const WfOptB2FuncOut* const full = b2_mask_compile(&s, ir, at, NULL);
+    bool ok = full != NULL && full->val_count == full->inst_count + 64u + 18u;
+    WfOptIrArena* const work = &s.code.work.arena;
+    const size_t cap = work->cap;
+    bool solved = false;
+    for (size_t limit = 64u; ok && !solved && limit + 64u <= cap; limit += 64u)
+    {
+        WfOptB2FuncOut out;
+        memset(work->base + limit, 0xa5, 64u);
+        work->cap = limit;
+        solved = wf_b2_soa_run_func(&s.code.work, &s.code.soa.funcs[0], 0u, WF_B2_K_LIVE, false, &out);
+        for (size_t i = 0u; i < 64u && ok; i += 1u)
+        {
+            ok = work->base[limit + i] == 0xa5;
+        }
+        if (!ok)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [B2 branch copies] wrote past %zu bytes\n", limit);
+        }
+    }
+    work->cap = cap;
+    b2_mask_close(&s);
+    if (ok && solved && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: 64 homes and 18 branch copies stay inside the arena\n");
+    }
+    return ok && solved;
+}
+
 // Whether each write of a variable gets its block, whatever the order of the blocks' writes and with some between them that no reachable block has.
 static bool b2_run_write_blocks(bool quiet)
 {
@@ -4647,7 +4693,7 @@ int main(int argc, char** argv)
               b2_run_register_numbers(quiet) && b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) &&
               b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_far_places(quiet) && b2_run_frame_placement(quiet) && b2_run_operand_symbols(quiet) &&
               b2_run_emit_needs(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
-              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_vec_shift_imm(quiet) &&
+              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_branch_slots(quiet) && b2_run_vec_shift_imm(quiet) &&
               b2_run_fenv_roots(quiet) && b2_run_rotates(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet) &&
               b2_run_agg_overlap_diff(quiet) && b2_run_agg_overlap_checker(quiet)) ? 0 : 1;
     }
