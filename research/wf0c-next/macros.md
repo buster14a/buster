@@ -14,7 +14,7 @@ miss). "all" is a whole compile over B's, "pp" the `wf_pp_` functions over B's.
 | 5 | arguments by one vector, `NOTMIN(x)` 64 tokens at a time, a batch keeps texts and plans where they are | 0.872 / 0.560 | 0.941 / 0.747 | 0.957 / 0.750 | 0.967 / 0.776 | 0.980 / 0.847 | 0.983 / 0.864 | 0.986 / 0.909 |
 | 6 | a first use goes back to the loop; two faults put right | 0.868 / 0.544 | 0.940 / 0.740 | - | 0.967 / 0.773 | 0.976 / 0.820 | - | - |
 | 7 | the own name is found while the text is read | 0.867 / 0.541 | 0.940 / 0.737 | 0.956 / 0.742 | 0.967 / 0.771 | 0.979 / 0.819 | 0.982 / 0.853 | 0.981 / 0.905 |
-| 8 | two more faults put right, one of them serious | 0.870 / 0.545 | 0.942 / 0.742 | 0.958 / 0.747 | 0.970 / 0.775 | 0.979 / 0.822 | 0.985 / 0.861 | 0.982 / 0.904 |
+| 8, 9 | three more faults put right, one of them serious | 0.870 / 0.545 | 0.942 / 0.742 | 0.958 / 0.747 | 0.970 / 0.775 | 0.979 / 0.822 | 0.985 / 0.861 | 0.982 / 0.904 |
 
 musl, 24 files with a process each: 0.989 / 0.910 after step 7. Its batch is too long for Pin's command line.
 
@@ -103,7 +103,7 @@ the parameter behind it could be its parentheses, as in `CAT(P_, ONE seq)`. The 
 `wf_pp_plan_make` compares each name with the macro's own anyway. `wf_pp_plan_install` read the plan again to find it, and does so only
 if there is a `##` now.
 
-### 8. Two more faults
+### 8 and 9. Three more faults
 
 **Steps 4 to 7 are not to be used without this one.** `#define M(x) #x x` behind two other macros (`G(x)` is `U(x)`, `U(g)` is `M(g)`) lost
 the second `x` or got other tokens for it: `wf_pp_plan_call` noted a string as a place where the argument had been written, and copied from there. All gates
@@ -113,9 +113,12 @@ invalid `##` anywhere, and `mfuzz.c` kept three differing programs of a job only
 The second fault is one of B's in a file alone, but not in a batch: a name behind that of a function-like macro, on a later line, took that macro's line
 for its `__LINE__`. `pp_tmpl` has both cases now.
 
+Step 9: `a## ##b`, which clang refuses and gcc and B take, wrote tokens out of memory that nothing had set, since step 4. `wf_pp_plan_make` leaves two
+`##` in a row to the old compiler.
+
 mfuzz keeps every program that differs now, and three of four batches have only files that B takes (one bad file made a batch fail, and then
 only messages were compared: 95% of them). `classify.py` asks clang about the first token that differs, and `redc.py` makes a batch small
-while clang agrees with B.
+while clang agrees with B. `whole.py` is the strictest: it compares the whole token streams with clang's and gcc's.
 
 ## Where the output differs from B's on purpose
 

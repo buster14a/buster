@@ -1,5 +1,6 @@
-# classify.py BASE NEW OUT...: sorts every program that mfuzz runs saved as different. If both builds take all of its files, each file is
-# expanded by clang -E, too, and the first token that differs in a line is looked up there. If not, the first messages that differ are
+# classify.py BASE NEW DIR...: sorts every program that mfuzz runs saved as different in their directories /dev/shm/mfuzz.PID. If both builds take all of its files, each file is
+# expanded by clang -E, too, and the first token that differs in a line is looked up there, and in gcc's if clang
+# has BASE's (clang counts a name behind a splice to the line in front of it, gcc and BASE don't). If not, the first messages that differ are
 # given. "undecided" are the lines where clang has neither build's token, or both.
 import collections, os, re, subprocess, sys
 base, new = (os.path.realpath(x) for x in sys.argv[1:3])
@@ -20,33 +21,34 @@ def verdict(x, y, lines):
     a, b = b''.join(x[i:i + 1]) in said, b''.join(y[i:i + 1]) in said
     return 'base' if a and not b else 'new' if b and not a else ''
 
-def clang(f, d):
+def expanded(cc, f, d):
     try:
-        r = subprocess.run(['clang', '-w', '-E', '-P', '-ferror-limit=0', f], cwd=d, capture_output=True, timeout=4)
+        r = subprocess.run([cc, '-w', '-E', '-P', f] + (['-ferror-limit=0'] if cc == 'clang' else []), cwd=d, capture_output=True, timeout=4)
     except subprocess.TimeoutExpired:
         return [], b''
     open(d + '/clang.c', 'wb').write(r.stdout)
     return [plain(l) for l in run(new, ['clang.c'], d)[1].split(b'\n')], r.stderr
 
-for out in sys.argv[3:]:
-    for line in open(out):
-        m = re.match(r'DIFFER seed \d+: (\S+)', line)
-        if not m:
-            continue
-        d = m.group(1)
+for run_dir in sys.argv[3:]:
+    for d in sorted(os.path.join(run_dir, x) for x in os.listdir(run_dir) if x.startswith('bad')):
         files = sorted(f for f in os.listdir(d) if re.match(r'p\d\.c$', f))
         a, b = run(base, files, d), run(new, files, d)
         if a[0] == 0 and b[0] == 0:
             ours = theirs = neither = places = 0
-            lines, paste = [], False
+            lines, others, paste, splices = [], None, False, 0
             for f in files:
-                c, errors = clang(f, d)
+                c, errors = expanded('clang', f, d)
                 lines += c
                 paste |= b'pasting formed' in errors
             for x, y in zip(a[1].split(b'\n'), b[1].split(b'\n')):
                 if x == y:
                     continue
                 who = verdict(plain(x), plain(y), lines)
+                if who == 'base':
+                    others = others if others is not None else sum((expanded('gcc', f, d)[0] for f in files), [])
+                    if verdict(plain(x), plain(y), others) == 'new':
+                        who = 'gcc'
+                        splices += 1
                 places += plain(x) == plain(y)
                 ours += who == 'new'
                 theirs += who == 'base'
@@ -55,6 +57,8 @@ for out in sys.argv[3:]:
                 k = 'BASE IS AS CLANG'
             elif neither:
                 k = 'undecided' + (', with an invalid ##' if paste else '')
+            elif splices:
+                k = 'the new build is as gcc, BASE as clang'
             elif ours:
                 k = 'the new build is as clang'
             elif places:

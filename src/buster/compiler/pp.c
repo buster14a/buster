@@ -20931,6 +20931,7 @@ static __attribute__((noinline)) bool wf_pp_plan_make(WfEngine* eng, uint32_t mi
             macros &= ~(joined | behind);
             any |= (joins & (((joined & ~params) << 1) & ((behind & ~params) >> 1))) | (joins & (UINT64_C(1) | UINT64_C(1) << 63)) | (strings & (joined | behind)) |
                    (_mm_popcnt_u64(joins) > 24 ? joins : 0u);
+            odd |= joins & (joins << 1 | carry); // a `##` that is the operand of another one
             carry = joins >> 63;
         }
         p.macros[block / 64u] = macros;
