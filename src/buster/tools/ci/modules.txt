@@ -322,7 +322,7 @@ owner lower        WfAttrMemo.* WfCleanup.* WfCtrlFrame.* WfGotoLabel.* WfInitFr
 owner lex          WfEngine.raw_byte* WfEngine.lex_in_raw_init WfEngine.lex_raw_need_comma WfEngine.lex_hash_pos WfEngine.pp_skip_else \
                    WfEngine.pp_skip_deep
 owner lower        WfEngine.expr_* WfEngine.call_leaf_* WfEngine.addr_taken_ids WfEngine.cur_param_* WfEngine.cur_fn_name_* WfEngine.fn_next_* \
-                   WfEngine.fn_used_callee WfEngine.fn_nat WfEngine.fn_pad0 WfEngine.fn_at_bloom WfEngine.fn_body_end WfEngine.fn_ret_type \
+                   WfEngine.fn_used_callee WfEngine.fn_nat WfEngine.fn_pad0 WfEngine.fn_body_end WfEngine.fn_ret_type \
                    WfEngine.fn_epilogue_label WfEngine.fn_is_variadic WfEngine.fn_return_jumps WfEngine.fn_n_* WfEngine.fn_nparams \
                    WfEngine.fn_peak_callee WfEngine.fn_va_* WfEngine.fn_sret_* WfEngine.fn_local_align WfEngine.fn_param_align WfEngine.param_* \
                    WfEngine.def_param_* WfEngine.qfn* WfEngine.push_bytes WfEngine.local_scope_depth WfEngine.stmt_expr WfEngine.carry_*
