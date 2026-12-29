@@ -1,0 +1,609 @@
+@@@@ file
+# The modules of buster, and what each may use of the others (docs/modules.md). `modules check` holds the source against it.
+#
+#   flags NAME FLAG...            a set of flags, which a program names as @NAME. The standard is the one that the builds use, clang's default: under
+#                                 C23, glibc 2.43 makes macros of four functions that buster-cc defines itself
+#   program NAME FILE FLAG...     what is parsed: together the programs compile every file below
+#   like NAME OLD...              the program NAME is new in this table and may have the circles and hooks that OLD had in the one
+#                                 before: it has another name now, or is a variant
+#   area NAME [apart AREA...]     the areas in their order. An area may use those before it, but for the ones it is apart from
+#   module NAME FILE...           the modules of the area above, in their order. A module may use those before it
+#   alone NAME FLAG...            the flags of an area's programs. Each module that has a test compiles alone with each of these sets
+#   test MODULE FILE [FLAG...]    its test, which is linked with nothing but what the module may use. A further line is the same test of the module as
+#                                 those flags make it. If one module of an area has a test, all with code need one
+#   outside FILE...               files that these rules leave out: tests, and what stands in for the C library
+#   switch NAME...                macros that the build defines for a program. Today its entry file does
+#   moves MODULE FILE NAME...     definitions in FILE that shall stand in one of MODULE's files; a * stands for any characters
+#   owner MODULE STRUCT.FIELD...  fields that belong to another module than their structure
+#   hooks AREA TO...              the only areas that hooks may lead to from AREA. From an area without this line none may lead
+#   circle USER OWNER KIND NAME PROGRAM...   a use against the order inside an area, in these programs
+#   hook USER OWNER KIND NAME PROGRAM...     the same between two areas
+#   because TEXT                  why the circles and hooks right behind it are there. Each has a reason
+#
+# Of the lines `moves` and `owner` the last one that fits a name counts. A module's own file needs no line for what it keeps.
+
+flags zen5 -std=gnu17 -Isrc -O3 -fno-strict-aliasing -march=x86-64-v4 -maes -mgfni -mvaes -mavx512vbmi -mavx512vbmi2 \
+    -mavx512vpopcntdq -mavx512bitalg -mavx512vnni
+
+program buster-cc         src/buster/app/cc.c              @zen5
+program buster-opt        src/buster/app/opt.c          @zen5
+program buster-cxx        src/buster/app/cxx.c             @zen5
+program buster-ld            src/buster/app/ld.c      @zen5 -fwrapv -funsigned-char
+program buster-ldc           src/buster/app/ldc.c -Isrc -Os -ffreestanding
+program buster-wf            src/tests/compiler/driver.c          @zen5
+# These have the modules that no shipped program has.
+program dco                  src/buster/tools/ci/dco.c                      -std=c17 -Isrc -O2
+program wf_opt_b1_test       src/tests/compiler/opt/b1.c     @zen5
+program wf_opt_b2_test       src/tests/compiler/opt/b2.c     @zen5
+program wf_opt_enc_test      src/tests/compiler/opt/x86_64/enc.c    @zen5
+
+switch BUSTER_WF_ENABLE_TRACE BUSTER_WF_OPT BUSTER_WF_IR_SINK BUSTER_WF_OPT_CODEGEN BUSTER_WF_CXX BUSTER_WF_NO_BAKED_PREDEFS BUSTER_WF_CC_TOOL
+switch BUSTER_LINKER_ENTRY BUSTER_LD_DAEMON BUSTER_FOREIGN_ARENA_BYTES
+switch _GNU_SOURCE
+
+alone linker -fwrapv -funsigned-char -fno-strict-aliasing
+alone engine -fno-strict-aliasing -fsigned-char -ffp-contract=off
+
+outside src/buster/base_unity.c
+outside src/buster/app/cc_start.c
+outside src/buster/tools/ci/dco.c src/tests/compiler/driver.c src/tests/compiler/mops.c src/tests/compiler/opt/corpus.h src/tests/compiler/opt/b1.c \
+        src/tests/compiler/opt/b2.c src/tests/compiler/opt/b2_exec.c src/tests/compiler/opt/b2_exec_cases.c \
+        src/tests/compiler/opt/b2_exec_loops.c src/tests/compiler/opt/b2_exec_wide.c src/tests/compiler/opt/b2_exec_vec.c \
+        src/tests/compiler/opt/b2_exec_mask.c src/tests/compiler/opt/b2_exec_mem.c src/tests/compiler/opt/b2_native_as.c src/tests/compiler/opt/b2_exec_homes.c src/tests/compiler/opt/b2_faults.c src/tests/compiler/opt/b2_graphs.c \
+        src/tests/compiler/opt/b2_exec_calls.c src/tests/compiler/opt/b2_prices.c \
+        src/tests/compiler/opt/b2_native.c src/tests/compiler/opt/finalize.c src/tests/compiler/opt/x86_64/enc.c \
+        src/tests/compiler/opt/x86_64/enc_vec_cases.c src/tests/compiler/opt/objsem.c src/tests/compiler/opt/b2_exec_arith.c \
+        src/tests/compiler/opt/vec_division.c
+
+# ---------------------------------------------------------------------------------------------------------------------
+area base
+module base        src/buster/base.h
+module string      src/buster/string.h src/buster/string.c
+module sha256      src/buster/sha256.h src/buster/sha256.c
+module json        src/buster/json.h src/buster/json.c
+module isa         src/buster/isa.h
+module cpu         src/buster/cpu.h src/buster/cpu.c
+module os          src/buster/os.h src/buster/os.c
+module file        src/buster/file.h src/buster/file.c
+module arena       src/buster/arena.h src/buster/arena_internal.h src/buster/arena_state.c src/buster/arena.c
+module lane        src/buster/lane.h src/buster/lane_internal.h src/buster/lane_state.c src/buster/lane.c
+module exit_helper src/buster/exit_helper.h src/buster/exit_helper_internal.h src/buster/exit_helper.c
+
+# isa.h refuses a CPU without AVX-512, and has a test of its own, wf_host_isa_test (src/tests/isa.c).
+test string      src/tests/string.c
+test sha256      src/tests/sha256.c
+test json        src/tests/json.c
+test cpu         src/tests/cpu.c
+test os          src/tests/os.c
+test os          src/tests/os.c -DBUSTER_WF_LIBC_SYSCALLS=1
+test file        src/tests/file.c
+test arena       src/tests/arena.c
+test lane        src/tests/lane.c
+test exit_helper src/tests/exit_helper.c
+
+# ---------------------------------------------------------------------------------------------------------------------
+area linker
+module inflate     src/buster/linker/inflate.h src/buster/linker/inflate.c
+module zstd        src/buster/linker/zstd.c
+module link        src/buster/linker/link.c src/buster/linker/link_x86.h
+module import      src/buster/linker/import.c
+module runtime     src/buster/linker/runtime.c src/buster/linker/runtime_paths.h
+module script      src/buster/linker/script.c
+module response    src/buster/linker/response.c
+module write       src/buster/linker/write.c src/buster/linker/write_impl.c
+module options     src/buster/linker/options.c
+module order       src/buster/linker/order.c
+module resolve     src/buster/linker/resolve.c
+module unwind      src/buster/linker/unwind.c
+module converted
+module debug       src/buster/linker/debug.c src/buster/linker/debug_strings.c
+module convert     src/buster/linker/convert.c src/buster/linker/convert_lanes.c src/buster/linker/convert_unwind.c
+module literals    src/buster/linker/literals.c src/buster/linker/literals_constants.c
+module gc          src/buster/linker/gc.c src/buster/linker/gc_link.c
+module icf         src/buster/linker/icf.c
+module place       src/buster/linker/place.c
+module relink      src/buster/linker/relink.c
+module driver      src/buster/linker/driver.c
+module wire        src/buster/linker/wire.h
+module daemon      src/buster/linker/daemon.c src/buster/linker/daemon_merged.c
+
+moves resolve      src/buster/linker/order.c foreign_name_order
+moves resolve      src/buster/linker/driver.c foreign_driver_map_object
+moves icf          src/buster/linker/gc_link.c foreign_gc_link_compact foreign_gc_link
+moves converted    src/buster/linker/convert.c ForeignLink ForeignLinkError ForeignLinkResult ForeignLinkPhase ForeignLinkBounds ForeignLinkBound ForeignVersionNode
+moves converted    src/buster/linker/convert_unwind.c ForeignLinkUnwind
+
+# ---------------------------------------------------------------------------------------------------------------------
+# What the engine and opt/state.h, which is read without it too, both need.
+area compiler_base apart linker
+module parameters  src/buster/compiler/parameters.h
+
+# ---------------------------------------------------------------------------------------------------------------------
+# What the engine has of the optimizer and of C++. It comes before the engine, but belongs to them: each use is on the list.
+area opt_state apart linker
+module opt_isa     src/buster/compiler/opt/x86_64/isa.h
+module opt_state   src/buster/compiler/opt/state.h
+
+area cxx_state apart linker opt_state
+module cxx_token   src/buster/compiler/cxx/token.h
+module cxx_words   src/buster/compiler/cxx/words.h
+module cxx_state   src/buster/compiler/cxx/state.h
+
+# ---------------------------------------------------------------------------------------------------------------------
+area compiler apart linker opt_state cxx_state
+module number      src/buster/compiler/number.h src/buster/compiler/number.c
+module engine      src/buster/compiler/engine.h src/buster/compiler/os_names.h src/buster/compiler/memory.c
+module integer     src/buster/compiler/integer.c
+module type        src/buster/compiler/type_target.h src/buster/compiler/type.c
+module predefs     src/buster/compiler/predefs.h
+module numeral
+module scan
+module intern      src/buster/compiler/intern.c
+module object
+module encode      src/buster/compiler/encode.c
+module pp          src/buster/compiler/pp.c src/buster/compiler/demand.c
+module lex         src/buster/compiler/lex.c
+module constant    src/buster/compiler/constant.c
+module lower       src/buster/compiler/lower.c src/buster/compiler/lower_jumps.c src/buster/compiler/lower_c17.c \
+                   src/buster/compiler/lower_constant.c src/buster/compiler/lower_always_inline.c src/buster/compiler/lower_decl_phrase.c \
+                   src/buster/compiler/lower_token_pairs.c src/buster/compiler/lower_dead_code.c src/buster/compiler/lower_atomic.c \
+                   src/buster/compiler/lower_walk_expr.c src/buster/compiler/lower_walk_body.c src/buster/compiler/lower_entity.h \
+                   src/buster/compiler/lower_entity.c
+module unit        src/buster/compiler/unit.c src/buster/compiler/tables.c
+module trace
+
+# ---------------------------------------------------------------------------------------------------------------------
+area optimizer apart linker cxx_state
+module ir          src/buster/compiler/opt/ir.h src/buster/compiler/opt/ir.c \
+                   src/buster/compiler/opt/ir_text.c
+module mop         src/buster/compiler/opt/x86_64/mop.h src/buster/compiler/opt/x86_64/mop_vec.h
+module verify      src/buster/compiler/opt/verify.c
+module interp      src/buster/compiler/opt/interp.c
+module recognize   src/buster/compiler/opt/recognize_t1.c src/buster/compiler/opt/recognize_t3.c
+# B2's checker and the interpreter of its operations stand in front of what they judge, so they can't use it (#5834).
+module b2_verify   src/buster/compiler/opt/b2_verify.c
+module b2_interp   src/buster/compiler/opt/x86_64/b2_interp.c
+module capture     src/buster/compiler/opt/capture.c
+module b1          src/buster/compiler/opt/b1.h src/buster/compiler/opt/b1.c \
+                   src/buster/compiler/opt/b1_vec.c src/buster/compiler/opt/b1_c17.c \
+                   src/buster/compiler/opt/b1_sink.c src/buster/compiler/opt/b1_inline.c \
+                   src/buster/compiler/opt/b1_tail.c src/buster/compiler/opt/promote.c src/buster/compiler/opt/ops.c
+module b2          src/buster/compiler/opt/b2.h src/buster/compiler/opt/b2_order.c \
+                   src/buster/compiler/opt/b2_score.c src/buster/compiler/opt/b2_edge.c \
+                   src/buster/compiler/opt/b2_soa.c
+module enc         src/buster/compiler/opt/x86_64/enc.h src/buster/compiler/opt/x86_64/enc.c
+module emit        src/buster/compiler/opt/x86_64/emit.h src/buster/compiler/opt/x86_64/emit.c
+module period      src/buster/compiler/opt/period.c
+module codegen     src/buster/compiler/opt/codegen.c
+module opt
+
+moves codegen      src/buster/compiler/opt/capture.c WfOptCodegen wf_opt_cg wf_opt_codegen_*
+moves opt          src/buster/compiler/opt/capture.c wf_opt_finish_unit_cold wf_opt_lower_captured_fallback_fn wf_opt_record_fallback_refs \
+                   wf_opt_destroy_cold wf_opt_list_functions_cold wf_opt_report_stats_cold
+
+# ---------------------------------------------------------------------------------------------------------------------
+area cxx apart linker opt_state optimizer
+module cxx_text    src/buster/compiler/cxx/text.c src/buster/compiler/cxx/text_macros.c src/buster/compiler/cxx/text_facts.h src/buster/compiler/cxx/text_library.h
+module cxx_names   src/buster/compiler/cxx/names.c
+module cxx_tape    src/buster/compiler/cxx/tape.c
+module cxx_index   src/buster/compiler/cxx/index.c
+module cxx_print   src/buster/compiler/cxx/print.c
+
+# ---------------------------------------------------------------------------------------------------------------------
+area app
+module cli         src/buster/compiler/cli.c src/buster/compiler/cli_diagnostic.c src/buster/compiler/cli_manifest.c
+module opt_cli     src/buster/compiler/opt/cli_objrecord.h src/buster/compiler/opt/cli.c src/buster/compiler/opt/cli_record.c
+module entry       src/buster/app/cc.c src/buster/app/opt.c src/buster/app/cxx.c src/buster/app/ld.c src/buster/app/ldc.c
+
+# No other area may have hooks, and the base never.
+hooks compiler     opt_state cxx_state optimizer cxx
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The compiler's definitions that stand in another module's file today. A line goes when they have moved.
+# What stands in the shared header today and belongs to one module. What WfEngine holds by value has to stay in front of it, with
+# fields that belong to their owner.
+moves type         src/buster/compiler/engine.h wf_ty_* BUSTER_WF_TY_* wf_type_* wf_tags_known wf_si_is_lazy WfRank BUSTER_WF_RANK_MARKED BUSTER_WF_LONG_IS_MARKED \
+                   BUSTER_WF_LAST_PLAIN_KW wf_param_* BUSTER_WF_PARAM_* wf_count_* BUSTER_WF_COUNT_NONE BUSTER_WF_FN_TYPE_MARK BUSTER_WF_VLA_UNKNOWN \
+                   BUSTER_WF_FN_VM_LIST_SHIFT WfStructField WfLazyStruct BUSTER_WF_STRUCT_* BUSTER_WF_SIG_* BUSTER_WF_FN_SIG_EXT_CAP \
+                   wf_fn_sig_* WfMemberCache WfMemberSet BUSTER_WF_MEMB_SHIFT BUSTER_WF_MEMB_SETS BUSTER_WF_MEMB_MASK wf_checked_size \
+                   wf_array_dim BUSTER_WF_OBJ_LIMIT
+moves numeral      src/buster/compiler/engine.h wf_f64_literal_* WfFloatLitKind BUSTER_WF_MAX_I64_POOL BUSTER_WF_MAX_F64_POOL
+moves scan         src/buster/compiler/engine.h wf_lit_src_* wf_source_bom_len wf_tok_is_stray wf_is_control_stray wf_stray_reason
+moves intern       src/buster/compiler/engine.h WfSymKind wf_bind_sym WfT1* BUSTER_WF_T1* WfL2Set BUSTER_WF_L2_* \
+                   BUSTER_WF_KW_COUNT BUSTER_WF_*_KW_ID BUSTER_WF_IDENT_SRC_BIT BUSTER_WF_IDENT_LINK_BIT BUSTER_WF_LINK_LOG_* wf_ident_* wf_tag_* \
+                   BUSTER_WF_TAG_* wf_set_ty_extra wf_declare_ty_extra wf_note_ident_vis wf_note_ident_link wf_align_code wf_object_align_code wf_set_object_align_code wf_tok_is_atomic_kw wf_pp_mac_fast_id_clear_slot wf_set_bind* wf_update_bind_quiet wf_set_ident_sym_idx wf_set_asm_off \
+                   wf_set_fn_proto_idx wf_set_ty_extra_full wf_fail_ident_cold
+moves object       src/buster/compiler/engine.h WfObjReloc BUSTER_WF_SYM_* wf_sym_* BUSTER_WF_ALIAS_* BUSTER_WF_INIT_PRIO_NONE \
+                   BUSTER_WF_MMAP_* BUSTER_WF_TMPFS_MAGIC BUSTER_WF_DATA_* BUSTER_WF_MAX_SYMS BUSTER_WF_MAX_RELOCS BUSTER_WF_MAX_DATA_RELOCS \
+                   BUSTER_WF_SECTION_LIMIT wf_section_end
+moves encode       src/buster/compiler/engine.h WfReg WfCond WfMopOp BUSTER_WF_MOP_FLAG_* BUSTER_WF_MOP_FLUSH_AT BUSTER_WF_MOP_MID_FLUSH_AT \
+                   wf_mop_pack WfBranchPatch BUSTER_WF_RAW_RELOC_LBL_BASE BUSTER_WF_LABEL_OFF_CAP BUSTER_WF_MAX_LABELS BUSTER_WF_MAX_PATCHES \
+                   BUSTER_WF_FN_LABEL_ROOM
+moves pp           src/buster/compiler/engine.h wf_hdr_* wf_ino_hash wf_vfs_* wf_pp_bump_macro_ver wf_pp_set_mac_fast wf_pp_sync_mac_fast* \
+                   wf_note_snap_* wf_note_mac_* WfPpTok WfFlatTok WfCurDirBloom WfVfsEntry \
+                   BUSTER_WF_VFS_* BUSTER_WF_CUR_DIR_* BUSTER_WF_CF_* WfPpTmpl WfPlanDep BUSTER_WF_TMPL_* BUSTER_WF_BC_* wf_bc_make \
+                   WfHdrCacheEntry WfHdrEnds WfHdrIncPoint WfHdrNeed WfHdrMacEff WfHdrGuardEff WfHdrI64Lit WfHdrF64Lit WfHdrVariant WfHdrInoSlot \
+                   WfHdrRecorder WfHdrReplayPool BUSTER_WF_HR_* BUSTER_WF_HDR_NOTE_* WfCondItem WfCondGuard WfCondHeader WfBatchTok WfBatchDep \
+                   WfBatchParsedMac WfBatchTmpl BUSTER_WF_BATCH_LARGE
+moves lex          src/buster/compiler/engine.h WfRawBytes
+moves lower        src/buster/compiler/engine.h wf_note_noreturn wf_set_tag_struct_id wf_val_* BUSTER_WF_VAL_* wf_bind_local_* wf_bind_f* wf_bind_is_* wf_bind_sym_kind \
+                   wf_bind_enum_* wf_bind_retyped BUSTER_WF_FUNC_* wf_ctrl_* BUSTER_WF_CTRL_* WfStmtExprScope WfOffsetofIndex \
+                   BUSTER_WF_OFFSETOF_INDEXES BUSTER_WF_GOTO_LABEL_PLACED WfSwitchCase BUSTER_WF_ATTR_VIS_DEFAULT WfInitNote \
+                   WfInitNotes BUSTER_WF_INIT_NOTE_BLOCK WfConstLit WfConstObject WfConstLeaf WfConstLocal* WfConstTables BUSTER_WF_MAX_CONST_* \
+                   BUSTER_WF_CONST_IMAGE_* BUSTER_WF_CONST_LANE_BYTES WfGlobalLit WfGInit* BUSTER_WF_GINIT_MAX_LEVELS WfFnJob WfLazyProto \
+                   BUSTER_WF_INL_VARIADIC BUSTER_WF_INL_PARAMS_LAZY BUSTER_WF_INL_DATA_PACKED BUSTER_WF_INL_C99_ONLY BUSTER_WF_INL_KR_PROMOTED BUSTER_WF_INL_ALWAYS \
+                   BUSTER_WF_INL_IN_TILE BUSTER_WF_LAZY_IN_TILE_BIT BUSTER_WF_LAZY_OFF_MASK \
+                   WfDeferredInline wf_decl_vis wf_reset_decl_link_attrs wf_frame_sub BUSTER_WF_PROLOG_TRIM_MAX_MOPS BUSTER_WF_REALIGN_BYTES_MAX \
+                   BUSTER_WF_STACK_* BUSTER_WF_MAX_ENUM_POOL BUSTER_WF_MAX_QFN*
+moves unit         src/buster/compiler/engine.h BUSTER_WF_INIT_ALREADY_ZERO BUSTER_WF_INIT_SMALL_UNIT BUSTER_WF_INIT_MEDIUM_UNIT \
+                   BUSTER_WF_INIT_LARGE_* BUSTER_WF_INIT_UNITY BUSTER_WF_INIT_DIRECT_ELF BUSTER_WF_INIT_BATCH \
+                   wf_fail_adopt_cold
+moves trace        src/buster/compiler/engine.h WfRecFileHeader WfRecSym WfRecStruct WfRecField WfRecFunc WfRecTok WfRecEvent WfCfgEv WfCfgEvKind \
+                   BUSTER_WF_REC_*
+# What WfEngine holds by value, and sizes in it, though patterns above fit them.
+moves engine       src/buster/compiler/engine.h WfType BUSTER_WF_LINK_LOG_CAP BUSTER_WF_SIG_INLINE_PARAMS \
+                   BUSTER_WF_SIG_PLAN_MAX_PARAMS BUSTER_WF_CTRL_STEP_BITS
+
+moves numeral      src/buster/compiler/lex.c wf_parse_int_* wf_parse_short_double wf_parse_float_* wf_imaginary_suffix wf_pp_number_is_imaginary \
+                   wf_f128_lit_put_cold wf_float_suffix_is_f128 wf_num_* WfNum* wf_diagnose_numeric_cold wf_hex_lut BUSTER_WF_FLOAT_SPELLING_MAX
+moves scan         src/buster/compiler/lex.c wf_char3_mid_lut wf_iota64 wf_ident_char_lut wf_nl_tail_lut wf_newline_maybe_escaped \
+                   wf_newline_escaped wf_after_splices wf_lex_to_hash_cold wf_skip_hash_after_splice_cold wf_skip_hash_class wf_skip_hash_line_start \
+                   wf_spl_cls wf_spl_len wf_spl_has_blank wf_spl_skip wf_spl_skip_back wf_spl_literal wf_star_or_newline wf_comment_spliced_star_cold \
+                   wf_escaped_mask_fast wf_pp_skip_ws wf_skip_events wf_pp_tail_is_ws_or_comment wf_if_ws_run_end wf_name_end_padded \
+                   wf_pp_line_ends wf_pp_name_starts_cold wf_skip_hash_gap_cold \
+                   wf_line_has_unclosed_bc* wf_tile_word_end wf_is_word_byte wf_tail_mask_* wf_skip_htab_simd16 \
+                   wf_name_bound wf_name_mask wf_name_start_mask wf_newline_before_backslash \
+                   wf_num_is_lazy_non_int_slow wf_num_end wf_num_covers_cold wf_num_head_cold wf_classify_define_le64 \
+                   wf_scan_string* wf_punct_tok_len wf_char_* wf_scan_char* wf_ucn_error BUSTER_WF_NO_HEX_DIGITS WfSkipLine WfSplLiteral WfCharConst \
+                   BUSTER_WF_SKIP_LINE_AT BUSTER_WF_DEF_* BUSTER_WF_SPL_* BUSTER_WF_CHAR_*
+moves type         src/buster/compiler/constant.c wf_type_*
+moves number       src/buster/compiler/constant.c wf_real_*
+moves type         src/buster/compiler/lower.c wf_type_pointee_size wf_type_pointee_size_rare wf_type_byte_size wf_type_align \
+                   wf_atomic_adjust_type_cold wf_new_struct_sid wf_check_object_type_cold wf_ty_is_incomplete wf_ty_is_vector
+moves engine       src/buster/compiler/lower.c wf_checks_on
+moves type         src/buster/compiler/lower_c17.c wf_ty_deref_ext wf_ty_pointee_word wf_ty_fnptr_desc_get wf_ty_fnptr_from_params_cold wf_array_word_cold wf_fnptr_* \
+                   wf_fn_sig_same wf_ty_is_vla
+# An enum's body gives its names and prototypes their type and lets go of queued functions, which only lower has.
+moves lower        src/buster/compiler/type.c wf_enum_complete_cold wf_enum_refresh_names_cold
+moves scan         src/buster/compiler/lower.c wf_utf8_put wf_unescape_str_cold wf_unescape_wide_cold BUSTER_WF_ESC_*
+moves intern       src/buster/compiler/lex.c wf_parse_int_slow_ext
+moves pp           src/buster/compiler/unit.c wf_materialize_baked_pp_cold
+moves pp           src/buster/compiler/intern.c wf_id_needs_dyn_line wf_lookup_ident_bloom_hit* wf_is_macro_defined* wf_try_get_macro_int_exact \
+                   wf_define_* wf_def_* wf_register_define* wf_unregister_define
+moves pp           src/buster/compiler/lex.c wf_hdr_guard_note_cold wf_pp_params_check_cold \
+                   wf_pp_redef_raw_same_cold wf_pp_va_args_check_cold wf_pp_redef_tok_over_cold wf_pp_hashes_check_cold wf_pp_name_over_cold wf_pp_name_same_cold \
+                   wf_pp_names_param_cold wf_pp_number_over_cold WfIfQuery wf_if_query_* BUSTER_WF_IF_QUER*
+moves object       src/buster/compiler/encode.c wf_elf_* wf_add_sym_id wf_data_reloc_* wf_add_data_reloc_cold wf_clear_data_reloc_cold \
+                   WfSameFile wf_is_file_* wf_file_id wf_is_input_cold \
+                   wf_append_tls_relocs_cold wf_label_data_ahead wf_label_data_drop_cold wf_label_data_add_cold wf_fold_local_text_relocs \
+                   wf_apply_*_weak_cold wf_eh_* WfEh* wf_extra_* WfExtra* wf_write_relas wf_object_alias_target_cold \
+                   wf_check_fn_aligns_cold wf_fn_align_of_cold wf_outside_addresses_cold wf_settle_null_tests wf_find_unnamed_symbols \
+                   wf_mark_named_syms wf_bind_weak_label* wf_sym_name_cold wf_ident_elf_name_cold wf_merge_vis wf_sym_is_object_cold wf_sym_is_builtin_use_cold \
+                   wf_move_relocs_cold wf_sym_name_hash_cold wf_mark_sym_refs_cold wf_fail_sym_name_cold wf_remap_sym_cold wf_sym_is_named_local_cold \
+                   wf_sym_is_tentative wf_find_alias_target_sym_cold wf_sym_is_tls wf_join_tentatives_to_def_cold wf_join_sym_bucket_cold wf_join_asm_symbols_cold \
+                   wf_build_elf BUSTER_WF_SH_* BUSTER_WF_DIRECT_SECTION_MIN \
+                   BUSTER_WF_EH_* BUSTER_WF_EXTRA_* BUSTER_WF_MAX_EXTRA_SECS wf_name_has_prefix wf_sec_align
+moves type         src/buster/compiler/unit.c wf_ensure_struct_cap
+moves cxx_text     src/buster/compiler/cxx/state.h WfEngine cxx_*
+moves engine       src/buster/compiler/pp.c WfPpExpFrame
+moves engine       src/buster/compiler/lower_always_inline.c WfAlwaysInline WfAlwaysInlineFn BUSTER_WF_AI_MAX_*
+moves unit         src/buster/compiler/intern.c wf_seed_keywords
+moves encode       src/buster/compiler/engine.h wf_fn_fixup
+moves object       src/buster/compiler/encode.c wf_symbol_names_bytes WfElfScratch
+moves type         src/buster/compiler/lower_c17.c wf_array_has_room
+moves engine       src/buster/compiler/engine.h BUSTER_WF_VFS_BASE BUSTER_WF_VFS_POPULATE_STEP
+moves numeral      src/buster/compiler/unit.c wf_literal_* wf_grow_literals_cold
+moves trace        src/buster/compiler/unit.c wf_census_* wf_rec_* wf_cfg_* WfCfg* wf_perf_switch_cold
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Who is responsible for which fields of the engine: the module that makes a table grow, and else the one that a value is
+# about. What no line names belongs to `engine`: the source, the tile, the failure, the driver's options and the counters.
+owner numeral      WfEngine.i64_* WfEngine.f64_* WfEngine.f128_lit_*
+owner intern       WfEngine.t1_* WfEngine.t1s_* WfEngine.t1l_* WfEngine.l2_* WfEngine.id_lazy_mode WfEngine.intern_block WfEngine.ident_* \
+                   WfEngine.str_pool* WfEngine.asm_str_top
+owner intern       WfEngine.binds WfEngine.macro_of_ident WfEngine.mac_fast_id WfEngine.is_macro_bits WfEngine.has_macros WfEngine.tag_struct_id \
+                   WfEngine.fn_proto_idx WfEngine.sym_dirty_* WfEngine.bind_dirty_* WfEngine.tag_dirty_* WfEngine.ty_extra_dirty_* \
+                   WfEngine.asm_dirty_*
+owner object       WfEngine.has_asm_renames WfEngine.text WfEngine.text_used WfEngine.text_cap WfEngine.text_align WfEngine.rodata* WfEngine.data_sec WfEngine.data_used \
+                   WfEngine.data_cap WfEngine.data_align WfEngine.bss_* WfEngine.tdata* WfEngine.tbss* WfEngine.elf_* WfEngine.syms WfEngine.sym_remap \
+                   WfEngine.sym_count WfEngine.sym_cap WfEngine.local_sym_count WfEngine.relocs WfEngine.reloc_* WfEngine.data_reloc* \
+                   WfEngine.tls_reloc* WfEngine.sym_alias* WfEngine.init_fn* WfEngine.sec_obj* WfEngine.init_other WfEngine.pragma_weak* \
+                   WfEngine.attr_weak_count WfEngine.fn_align_* WfEngine.realign_fn_count WfEngine.label_data_*
+owner encode       WfEngine.mops WfEngine.mop_count WfEngine.label_off WfEngine.label_count WfEngine.patches WfEngine.patch_* WfEngine.fn_fixups \
+                   WfEngine.fn_fixup_count WfEngine.flush_gen WfEngine.raw_reloc*
+owner pp           WfEngine.macros WfEngine.macro_count WfEngine.macro_cap WfEngine.macro_flat_dep WfEngine.macro_ident_id WfEngine.macro_pdep \
+                   WfEngine.macro_def_hash WfEngine.mac_fast WfEngine.has_defines WfEngine.is_defined_bits WfEngine.defined_bloom
+owner pp           WfEngine.line_ident_id WfEngine.file_ident_id WfEngine.counter_ident_id WfEngine.date_ident_id WfEngine.time_ident_id \
+                   WfEngine.base_file_ident_id WfEngine.va_args_ident_id WfEngine.defined_ident_id WfEngine.has_*_id
+owner pp           WfEngine.pp_if_* WfEngine.pp_elif_resume WfEngine.pp_deferred_* WfEngine.pp_stream_* WfEngine.pp_counter WfEngine.pp_macro_* \
+                   WfEngine.pp_sys_dirs_inited WfEngine.pp_base_seeded WfEngine.pp_predefs_seeded WfEngine.pp_tok_* WfEngine.pp_param_* \
+                   WfEngine.pp_hs_* WfEngine.pp_flat_* WfEngine.pp_dep_* WfEngine.pp_work_* WfEngine.pp_spill* WfEngine.pp_plan_* WfEngine.pp_tmpl* \
+                   WfEngine.pp_bc* WfEngine.pp_p2_state WfEngine.pp_has_line_macros WfEngine.pp_has_split_parens WfEngine.pp_pragma_pending \
+                   WfEngine.pp_exp_frames
+owner pp           WfEngine.inc_depth WfEngine.inc_stack WfEngine.inc_cont WfEngine.inc_dir_fds WfEngine.inc_dir_misses WfEngine.inc_dir_has_bloom \
+                   WfEngine.inc_dir_empty WfEngine.inc_dir_bloom WfEngine.inc_sys_start WfEngine.sys_inc_buf WfEngine.hdr_cache* WfEngine.hdr_rec* \
+                   WfEngine.hdr_replay_var WfEngine.hdr_pool WfEngine.hdr_fd_* WfEngine.hdr_ino_* WfEngine.hdr_ang_* WfEngine.hdr_vfs_* WfEngine.vfs_* \
+                   WfEngine.dep_extra* WfEngine.dep_seen_* WfDepBuf.* WfEngine.cond_* \
+                   WfEngine.dm WfEngine.dm_* WfEngine.cur_dir_* WfEngine.lex_start_count WfEngine.lex_stopped_at_dir WfEngine.saw_stray
+# The memory of the headers' text, which the tables grow into as well.
+owner engine       WfEngine.vfs_base WfEngine.vfs_floor WfEngine.vfs_used WfEngine.vfs_hole_* WfEngine.vfs_populate*
+# The structures that WfEngine holds by value.
+owner type         WfStructInfo.* WfArrayInfo.* WfFnSig.*
+owner intern       WfMacFast.*
+owner object       WfObjSym.*
+owner object       WfInitFn.* WfInitSection.* WfLabelDataFixup.* WfSecObj.* WfSymAlias.*
+owner encode       WfFnSymFixup.* WfRawReloc.*
+owner pp           WfDepExtra.* WfHdrCont.* WfIncFrame.* WfMacroSaved.* WfPhase2State.* WfPpStreamArgs.*
+owner lower        WfAttrMemo.* WfCleanup.* WfCtrlFrame.* WfGotoLabel.* WfInitFrame.* WfInitRep.* WfPhraseMemo.* WfStreamInit.* WfSwitchFrame.* \
+                   WfTagUndo.* WfUndo.* WfJumpFacts.* WfJumpName.* WfJumpTarget.* WfJumpScope.* WfJumpExpr.*
+owner lex          WfEngine.raw_byte* WfEngine.lex_in_raw_init WfEngine.lex_raw_need_comma WfEngine.lex_hash_pos WfEngine.pp_skip_else \
+                   WfEngine.pp_skip_deep
+owner lower        WfEngine.expr_* WfEngine.call_leaf_* WfEngine.addr_taken_ids WfEngine.cur_param_* WfEngine.cur_fn_name_* WfEngine.fn_next_* \
+                   WfEngine.fn_used_callee WfEngine.fn_nat WfEngine.fn_pad0 WfEngine.fn_at_bloom WfEngine.fn_body_end WfEngine.fn_ret_type \
+                   WfEngine.fn_epilogue_label WfEngine.fn_is_variadic WfEngine.fn_return_jumps WfEngine.fn_n_* WfEngine.fn_nparams \
+                   WfEngine.fn_peak_callee WfEngine.fn_va_* WfEngine.fn_sret_* WfEngine.fn_local_align WfEngine.fn_param_align WfEngine.param_* \
+                   WfEngine.def_param_* WfEngine.qfn* WfEngine.push_bytes WfEngine.local_scope_depth WfEngine.stmt_expr WfEngine.carry_*
+owner lower        WfEngine.jumps WfEngine.goto_* WfEngine.switch_* WfEngine.ctrl WfEngine.ctrl_* WfEngine.undo WfEngine.undo_count \
+                   WfEngine.tag_undo* WfEngine.cleanup* WfEngine.vm_* WfEngine.sizeof_vla
+owner lower        WfEngine.decl_* WfEngine.emitting_deferred WfEngine.keep_fn_* WfEngine.unity_checked \
+                   WfEngine.pragma_pack* WfEngine.pragma_visibility* WfEngine.attr_memo* WfEngine.tail_memos \
+                   WfEngine.phrase_memos
+owner type         WfEngine.structs WfEngine.struct_* WfEngine.members WfEngine.member_l1* WfEngine.memb_dirty* WfEngine.arr_* WfEngine.fn_sig* \
+                   WfEngine.vec_type_* WfEngine.va_list_type WfEngine.lazy_structs
+owner lower        WfEngine.enum_const_*
+owner lower        WfEngine.constants WfEngine.const_lit_count WfEngine.const_object_count WfEngine.const_leaf_count WfEngine.const_local* \
+                   WfEngine.const_image_* WfEngine.const_lane_used WfEngine.const_not_null_count WfEngine.const_wanted* WfEngine.const_resolving WfEngine.const_unsure WfEngine.init_keeps_notes \
+                   WfConstTables.* WfConstLit.* WfConstObject.* WfConstLeaf.* WfConstLocal.*
+owner lower        WfEngine.stream_init* WfEngine.ginit* WfEngine.init_rep* WfEngine.init_note* WfEngine.init_whole_* WfEngine.init_self_* \
+                   WfEngine.inl_* WfEngine.always_inline* WfEngine.lazy_proto* WfEngine.lazy_tok_* WfEngine.lazy_tile_used \
+                   WfEngine.hidden_* WfHiddenScopes.*
+
+# The optimizer's state: the options belong to `opt_state` itself, which the command line sets and everybody reads.
+owner capture      WfOptCtx.* WfOptUnitStore.* WfOptFnDesc.*
+owner b1           WfOptCtx.b1_sink WfOptUnitStore.tok_tail_dirty
+owner codegen      WfOptCtx.checking
+owner opt_state    WfOptCtx.cfg
+
+# C++'s state. `cxx_state` itself has the options.
+owner cxx_text     CxxUnit.dialect CxxUnit.first_query CxxUnit.kind_of_word CxxUnit.run* CxxRun.*
+owner cxx_names    CxxUnit.spans CxxSpan.* CxxUnit.decl* CxxUnit.bucket*
+owner cxx_tape     CxxUnit.tape CxxUnit.open* CxxTape.*
+owner cxx_index    CxxUnit.index_refused* CxxUnit.scope* CxxUnit.use*
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Circles: uses against the order inside an area. The list may only get shorter: the check compares it with its parent's.
+because the daemon keeps the inputs of earlier links mapped, and the reader asks it for one
+circle resolve    daemon     function   daemon_cache_map buster-ld
+because a structure's body is read when somebody first needs its size, and lower has the reader
+circle type       lower      inline     wf_ensure_struct_parsed buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+because the tables of words keep whether a word is __LINE__ or a macro with it
+circle intern     pp         inline     wf_id_needs_dyn_line buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+because the last code has to be out before the object is written
+circle object     encode     function   wf_flush_and_patch_tile buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+because codegen keeps what a call needs to know of a function, which goes when its name gets another meaning
+circle capture    codegen    function   wf_opt_forget_function_cold buster-opt
+because buster-wf records what the engine does, in the place where it happens
+circle engine     trace      function   wf_census_note_ind_jmp_cold buster-wf
+circle engine     trace      function   wf_census_note_switch_table_cold buster-wf
+circle engine     trace      function   wf_perf_switch_cold buster-wf
+circle engine     trace      function   wf_rec_event_cold buster-wf
+circle encode     trace      function   wf_census_drain_mops_cold buster-wf
+circle lower      trace      function   wf_census_bind_local_cold buster-wf
+circle lower      trace      function   wf_census_call_args_cold buster-wf
+circle lower      trace      function   wf_census_drain_mops_cold buster-wf
+circle lower      trace      function   wf_census_func_scan_cold buster-wf
+circle lower      trace      function   wf_rec_event_cold buster-wf
+circle lower      trace      function   wf_rec_func_begin_cold buster-wf
+circle lower      trace      function   wf_rec_func_end_cold buster-wf
+circle unit       trace      function   wf_rec_unit_finalize_cold buster-wf
+
+# Hooks: where the compiler calls the optimizer or C++, or knows their state, in the programs that have them. A new one needs a
+# reason that the parent's table doesn't have, and leads where `hooks` allows it.
+because the engine holds the unit's state of the optimizer and of C++
+hook   engine     opt_state  type       WfOptCtx buster-opt wf_opt_b1_test
+hook   engine     cxx_state  type       CxxUnit buster-cxx
+because the optimizer's options also decide what the preprocessor defines and how -O0's code uses the CPU
+hook   pp         opt_state  field      WfOptCfg.opt_active buster-opt wf_opt_b1_test
+hook   pp         opt_state  field      WfOptCtx.cfg buster-opt wf_opt_b1_test
+hook   lower      opt_isa    macro      BUSTER_WF_ISA_POPCNT buster-opt wf_opt_b1_test
+hook   lower      opt_isa    macro      BUSTER_WF_ISA_SSE4_1 buster-opt wf_opt_b1_test
+hook   lower      opt_state  field      WfOptCfg.isa_mask buster-opt wf_opt_b1_test
+hook   lower      opt_state  field      WfOptCtx.cfg buster-opt wf_opt_b1_test
+hook   unit       opt_state  field      WfOptCfg.fast_math buster-opt wf_opt_b1_test
+hook   unit       opt_state  field      WfOptCfg.isa_mask buster-opt wf_opt_b1_test
+hook   unit       opt_state  field      WfOptCfg.no_math_errno buster-opt wf_opt_b1_test
+hook   unit       opt_state  field      WfOptCfg.opt_active buster-opt wf_opt_b1_test
+hook   unit       opt_state  field      WfOptCfg.opt_level buster-opt wf_opt_b1_test
+hook   unit       opt_state  field      WfOptCtx.cfg buster-opt wf_opt_b1_test
+because a unit that the optimizer reads has all of its headers' declarations
+hook   unit       capture    function   wf_opt_captures buster-opt wf_opt_b1_test
+because the optimizer begins and ends with the unit
+hook   unit       capture    function   wf_opt_begin_unit_cold buster-opt wf_opt_b1_test
+hook   unit       capture    function   wf_opt_reset_unit_cold buster-opt wf_opt_b1_test
+hook   unit       capture    inline     wf_opt_should_capture buster-opt wf_opt_b1_test
+hook   unit       opt        function   wf_opt_destroy_cold buster-opt wf_opt_b1_test
+hook   unit       opt        function   wf_opt_finish_unit_cold buster-opt wf_opt_b1_test
+because the optimizer defines macros of its own, and a pragma STDC goes into the captured tokens
+hook   pp         capture    function   wf_opt_pragma_stdc_code_cold buster-opt wf_opt_b1_test
+hook   pp         capture    function   wf_opt_seed_predefs_cold buster-opt wf_opt_b1_test
+because the optimizer reads a function after what follows it, and a structure whose body comes there isn't complete in it
+hook   type       capture    inline     wf_opt_struct_is_late buster-opt wf_opt_b1_test
+because a name can get another meaning after a function that uses it has been captured
+hook   intern     capture    inline     wf_opt_bind_changes buster-opt wf_opt_b1_test
+hook   intern     capture    inline     wf_opt_name_changes buster-opt wf_opt_b1_test
+hook   intern     capture    inline     wf_opt_proto_changes buster-opt wf_opt_b1_test
+hook   lower      capture    inline     wf_opt_bind_changes buster-opt wf_opt_b1_test
+hook   lower      capture    inline     wf_opt_changes_later buster-opt wf_opt_b1_test
+hook   lower      capture    inline     wf_opt_name_changes buster-opt wf_opt_b1_test
+hook   lower      capture    inline     wf_opt_reading_function buster-opt wf_opt_b1_test
+hook   lower      capture    inline     wf_opt_stored_functions buster-opt wf_opt_b1_test
+because lower captures each function's tokens, names and types as it reads them
+hook   lower      opt_state  type       WfOptFnDesc buster-opt wf_opt_b1_test
+hook   lower      opt_state  type       WfOptUnitStore buster-opt wf_opt_b1_test
+hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_C99_INLINE buster-opt wf_opt_b1_test
+hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_DEFERRED_INLINE buster-opt wf_opt_b1_test
+hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_OLD_STYLE buster-opt wf_opt_b1_test
+hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_PARAMS_LAZY buster-opt wf_opt_b1_test
+hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_VARIADIC buster-opt wf_opt_b1_test
+hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_WEAK buster-opt wf_opt_b1_test
+hook   lower      opt_state  macro      BUSTER_WF_OPT_NAMES_END buster-opt wf_opt_b1_test
+hook   lower      opt_state  macro      BUSTER_WF_PRAGMA_OPT_STDC_BIT buster-opt wf_opt_b1_test
+hook   lower      capture    function   wf_opt_apply_pragma_stdc_cold buster-opt wf_opt_b1_test
+hook   lower      capture    function   wf_opt_capture_fn_cold buster-opt wf_opt_b1_test
+hook   lower      capture    function   wf_opt_keeps_sig buster-opt wf_opt_b1_test
+hook   lower      capture    function   wf_opt_later_tag_cold buster-opt wf_opt_b1_test
+hook   lower      capture    function   wf_opt_names_for buster-opt wf_opt_b1_test
+hook   lower      capture    function   wf_opt_names_in_body buster-opt wf_opt_b1_test
+hook   lower      capture    function   wf_opt_own_names buster-opt wf_opt_b1_test
+hook   lower      capture    function   wf_opt_parse_atomic_wf_ty_cold buster-opt wf_opt_b1_test
+hook   lower      capture    function   wf_opt_record_file_decl_cold buster-opt wf_opt_b1_test
+hook   lower      capture    function   wf_opt_record_struct_fields_cold buster-opt wf_opt_b1_test
+hook   lower      capture    function   wf_opt_record_typedef_struct_cold buster-opt wf_opt_b1_test
+hook   lower      capture    function   wf_opt_store_names buster-opt wf_opt_b1_test
+hook   lower      capture    function   wf_opt_wide_class_cold buster-opt wf_opt_b1_test
+hook   lower      capture    inline     wf_opt_is_atomic_tok buster-opt wf_opt_b1_test
+hook   lower      capture    inline     wf_opt_should_capture buster-opt wf_opt_b1_test
+hook   lower      capture    inline     wf_opt_struct_completes buster-opt wf_opt_b1_test
+hook   lower      capture    inline     wf_opt_struct_is_late buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptCtx.b1_lacks buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptCtx.cur_decl_start buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptCtx.id_atomic buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptCtx.store buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptFnDesc.data_off buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptFnDesc.flags buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptFnDesc.name_id buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptFnDesc.nparams buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptFnDesc.param_off buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptFnDesc.pragma_pack buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptFnDesc.tok_count buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptFnDesc.tok_off buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptFnDesc.wf_fn_flags buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptFnDesc.wf_ret_ty buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptUnitStore.fn_count buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptUnitStore.fns buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptUnitStore.param_ids buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptUnitStore.param_wf_tys buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptUnitStore.tok_data buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptUnitStore.tok_kind buster-opt wf_opt_b1_test
+because the walk over expressions and statements is one text, and in buster-opt it also makes B1's functions
+hook   lower      b1         inline     wf_sink_stmt_value buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_b1_emit_member buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_b1_store_to_lval buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_sink_close_brace buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_sink_close_single buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_sink_ensure_open_bb buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_sink_eval_direct_call buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_sink_eval_ident buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_sink_eval_lparen_type buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_sink_eval_postfix_slow buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_sink_eval_rare_atom buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_sink_eval_unary_or_cast buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_sink_handle_label buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_sink_handle_return buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_sink_is_decl_ident buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_sink_local_decl buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_sink_push_block_ctrl buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_sink_refuse_cap buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_sink_sc_push buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_sink_sc_reduce buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_sink_start_if_while buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_sink_stmt_other buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_sink_try_fast_assign buster-opt wf_opt_b1_test
+hook   lower      b1         type       WfB1FnCtx buster-opt wf_opt_b1_test
+hook   lower      b1         type       WfB1LocFast buster-opt wf_opt_b1_test
+hook   lower      b1         type       WfB1SinkCtx buster-opt wf_opt_b1_test
+hook   lower      b1         type       WfB1Val buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1LocFast.aux buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1LocFast.meta_fast buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1LocFast.var_id buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1LocFast.wf_ty buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1SinkCtx.cast_oty buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1SinkCtx.cast_top buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1SinkCtx.cast_wty buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1SinkCtx.cur_term_ptr buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1SinkCtx.expr_depth buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1SinkCtx.expr_next_p buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1SinkCtx.fc_ptr buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1SinkCtx.loc_fast buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1SinkCtx.pre_vtop buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1SinkCtx.refused_ptr buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1SinkCtx.stmt_ctrl_base buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1SinkCtx.stmt_depth buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1SinkCtx.stmt_last_val buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1SinkCtx.vstk buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1SinkCtx.vstk_sb buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1SinkCtx.vstk_vsp buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1Val.meta buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfOptCtx.b1_sink buster-opt wf_opt_b1_test
+hook   lower      b1         enumerator WF_B1_V_IMM_I buster-opt wf_opt_b1_test
+hook   lower      b1         enumerator WF_B1_V_NONE buster-opt wf_opt_b1_test
+hook   lower      b1         macro      BUSTER_WF_B1_LOC_ANY_MASK buster-opt wf_opt_b1_test
+hook   lower      b1         macro      BUSTER_WF_B1_LOC_BIND_MASK buster-opt wf_opt_b1_test
+hook   lower      b1         macro      BUSTER_WF_B1_LOC_TYPEDEF buster-opt wf_opt_b1_test
+because the walk has a binary operator with both of its operands, and in buster-opt B1 makes the operation
+hook   lower      b1         function   wf_b1_emit_assign buster-opt wf_opt_b1_test
+hook   lower      b1         function   wf_b1_emit_binop buster-opt wf_opt_b1_test
+because -O0's lowering also runs for its checks alone, and B1 knows builtins that it doesn't
+hook   lower      codegen    field      WfOptCtx.checking buster-opt wf_opt_b1_test
+because a call that doesn't return ends B1's block, and only the walk knows where its statement ends
+hook   lower      b1         function   wf_sink_end_no_return buster-opt wf_opt_b1_test
+because code that can't run still names functions that are held back, whose errors count
+hook   lower      codegen    function   wf_opt_note_reference_cold buster-opt
+because C's and C++'s tokens are numbered in one list
+hook   engine     cxx_token  enumerator CXX_TOK_KW_LAST buster-cxx
+hook   pp         cxx_token  enumerator CXX_TOK_FALSE buster-cxx
+hook   pp         cxx_token  enumerator CXX_TOK_TRUE buster-cxx
+because C++ has suffixes of literals, a prefix and a digraph that C doesn't have
+hook   scan       cxx_token  enumerator CXX_DIALECT_17 buster-cxx
+hook   scan       cxx_text   function   cxx_literal_suffix buster-cxx
+hook   scan       cxx_text   field      CxxUnit.dialect buster-cxx
+hook   pp         cxx_text   function   cxx_literal_suffix buster-cxx
+hook   pp         cxx_text   inline     cxx_lt_stands_alone buster-cxx
+hook   lex        cxx_text   inline     cxx_lt_stands_alone buster-cxx
+because C++'s keywords have the first numbers of all names
+hook   intern     cxx_words  macro      BUSTER_CXX_WORD_COUNT buster-cxx
+hook   intern     cxx_text   field      CxxUnit.kind_of_word buster-cxx
+hook   unit       cxx_text   function   cxx_seed_words buster-cxx
+because the tape takes a tile's tokens in runs, each with its place in the text
+hook   intern     cxx_state  type       CxxRun buster-cxx
+hook   intern     cxx_text   field      CxxRun.token buster-cxx
+hook   intern     cxx_text   field      CxxUnit.run_count buster-cxx
+hook   intern     cxx_text   field      CxxUnit.runs buster-cxx
+hook   pp         cxx_text   field      CxxRun.place buster-cxx
+hook   pp         cxx_text   field      CxxRun.token buster-cxx
+hook   pp         cxx_text   field      CxxUnit.run_count buster-cxx
+hook   pp         cxx_text   field      CxxUnit.runs buster-cxx
+hook   lex        cxx_state  type       CxxRun buster-cxx
+hook   lex        cxx_state  macro      BUSTER_CXX_MAX_RUNS buster-cxx
+hook   lex        cxx_text   field      CxxRun.place buster-cxx
+hook   lex        cxx_text   field      CxxRun.token buster-cxx
+hook   lex        cxx_text   field      CxxUnit.run_count buster-cxx
+hook   lex        cxx_text   field      CxxUnit.runs buster-cxx
+because raw strings and digit separators are rewritten in the text, before C's stages read it
+hook   pp         cxx_text   function   cxx_normalise buster-cxx
+hook   pp         cxx_text   function   cxx_number_restore buster-cxx
+hook   pp         cxx_text   function   cxx_pasted_text buster-cxx
+hook   pp         cxx_text   function   cxx_spell_for_string buster-cxx
+hook   unit       cxx_text   function   cxx_normalise buster-cxx
+because C++'s conditions have words, numbers and queries of their own, and its macros and directories are clang's and \
+    libstdc++'s
+hook   pp         cxx_state  field      CxxUnit.no_library_dirs buster-cxx
+hook   pp         cxx_state  macro      BUSTER_CXX_DYNAMIC_FILE_NAME buster-cxx
+hook   pp         cxx_state  macro      BUSTER_CXX_DYNAMIC_INCLUDE_LEVEL buster-cxx
+hook   pp         cxx_state  macro      BUSTER_CXX_DYNAMIC_TIMESTAMP buster-cxx
+hook   pp         cxx_state  macro      BUSTER_CXX_IF_WORD_BYTES buster-cxx
+hook   pp         cxx_text   function   cxx_answer buster-cxx
+hook   pp         cxx_text   function   cxx_dynamic_macro buster-cxx
+hook   pp         cxx_text   function   cxx_if_line_value buster-cxx
+hook   pp         cxx_text   function   cxx_if_number buster-cxx
+hook   pp         cxx_text   function   cxx_library_dirs buster-cxx
+hook   pp         cxx_text   function   cxx_seed_queries buster-cxx
+hook   pp         cxx_text   function   cxx_text_if_word buster-cxx
+hook   pp         cxx_text   inline     cxx_if_kind buster-cxx
+hook   pp         cxx_text   inline     cxx_is_if_word buster-cxx
+hook   pp         cxx_text   inline     cxx_is_query buster-cxx
+hook   pp         cxx_text   inline     cxx_word_is_macro buster-cxx
+hook   unit       cxx_text   function   cxx_push_command_text buster-cxx
+because C++ keeps the tokens of the whole unit, which it takes tile by tile
+hook   unit       cxx_tape   function   cxx_end_tape buster-cxx
+hook   unit       cxx_tape   function   cxx_take_tile buster-cxx

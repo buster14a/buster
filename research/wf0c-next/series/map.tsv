@@ -71,7 +71,7 @@ src/buster/compiler/demand.c	decl:wf_pp_undef_id	bat=head
 src/buster/compiler/demand.c	def:wf_dm_activate_cold	bat=head
 src/buster/compiler/demand.c	def:wf_dm_activate_open	bat=head
 src/buster/compiler/demand.c	def:wf_dm_add_word_cold	bat=gone
-src/buster/compiler/demand.c	def:wf_dm_apply_macs	mac=bridge bat=head
+src/buster/compiler/demand.c	def:wf_dm_apply_macs	bat=head
 src/buster/compiler/demand.c	def:wf_dm_apply_macs_cold	mem=bridge mac=bridge bat=head
 src/buster/compiler/demand.c	def:wf_dm_as_text	bat=head
 src/buster/compiler/demand.c	def:wf_dm_attribute_cold	bat=head
@@ -318,12 +318,12 @@ src/buster/compiler/engine.h	def:wf_tile_point	mem=head
 src/buster/compiler/engine.h	def:wf_ty_hf_kind	half=head
 src/buster/compiler/engine.h	def:wf_ty_hf_kind_slow_cold	half=head
 src/buster/compiler/engine.h	def:wf_ty_is_record_without	half=head
-src/buster/compiler/engine.h	def:wf_ty_may_hold_half_float	decl=head
+src/buster/compiler/engine.h	def:wf_ty_may_hold_half_float	half=head
 src/buster/compiler/engine.h	def:wf_ty_ptr_slow_cold	walk=head
 src/buster/compiler/engine.h	def:wf_vfs_ino_find	mem=head
 src/buster/compiler/engine.h	def:wf_vfs_ino_put	mem=head
 src/buster/compiler/engine.h	define:BUSTER_WF_COLD_END	lay=head
-src/buster/compiler/engine.h	define:BUSTER_WF_COLD_END_OZ	walk=head
+src/buster/compiler/engine.h	define:BUSTER_WF_COLD_END_OZ	walk=bridge lay=head
 src/buster/compiler/engine.h	define:BUSTER_WF_COLD_OZ	low=head
 src/buster/compiler/engine.h	define:BUSTER_WF_DIR_BYTES_A_MISS	inc=head
 src/buster/compiler/engine.h	define:BUSTER_WF_END	lay=head
@@ -333,7 +333,7 @@ src/buster/compiler/engine.h	define:BUSTER_WF_FRONT_POPULATE_STEP	mem=head
 src/buster/compiler/engine.h	define:BUSTER_WF_HDR_NOTE_PLAIN	bat=gone
 src/buster/compiler/engine.h	define:BUSTER_WF_HEAD_DATA_BYTES	mem=gone
 src/buster/compiler/engine.h	define:BUSTER_WF_HOT_BE	lay=head
-src/buster/compiler/engine.h	define:BUSTER_WF_HOT_BE_FAST	walk=head
+src/buster/compiler/engine.h	define:BUSTER_WF_HOT_BE_FAST	walk=bridge lay=head
 src/buster/compiler/engine.h	define:BUSTER_WF_HOT_BE_HEAD	lay=head
 src/buster/compiler/engine.h	define:BUSTER_WF_HOT_BE_PM	lay=head
 src/buster/compiler/engine.h	define:BUSTER_WF_HOT_BE_PM#2	lay=head
@@ -400,12 +400,12 @@ src/buster/compiler/engine.h	define:BUSTER_WF_RAW_SPACE	mem=head
 src/buster/compiler/engine.h	define:BUSTER_WF_RAW_WINDOW	mem=head
 src/buster/compiler/engine.h	define:BUSTER_WF_SLICE_ROOM	mem=head
 src/buster/compiler/engine.h	define:BUSTER_WF_SLICE_WINDOW	mem=head
-src/buster/compiler/engine.h	define:BUSTER_WF_TAIL_COLD	walk=head
+src/buster/compiler/engine.h	define:BUSTER_WF_TAIL_COLD	walk=bridge lay=head
 src/buster/compiler/engine.h	define:BUSTER_WF_TILE_FULL	mem=head
 src/buster/compiler/engine.h	define:BUSTER_WF_TILE_SLACK	mem=head
 src/buster/compiler/engine.h	define:BUSTER_WF_TYPEOF_KW_ID	name=head
 src/buster/compiler/engine.h	define:BUSTER_WF_TY_HF_HOLDERS	half=head
-src/buster/compiler/engine.h	define:BUSTER_WF_UNLIKELY	walk=head
+src/buster/compiler/engine.h	define:BUSTER_WF_UNLIKELY	walk=bridge lay=head
 src/buster/compiler/engine.h	define:BUSTER_WF_UNLIKELY_OZ	lay=head
 src/buster/compiler/engine.h	define:BUSTER_WF_UNLIKELY_OZ#2	lay=head
 src/buster/compiler/engine.h	define:BUSTER_WF_WARM	lay=head
@@ -597,41 +597,16 @@ src/buster/compiler/engine.h	struct:WfEngine.vfs_ht_mask	mem=head
 src/buster/compiler/engine.h	struct:WfEngine.work_slab	mem=gone
 src/buster/compiler/engine.h	struct:WfHdrIdent	bat=head
 src/buster/compiler/engine.h	struct:WfHdrInoSlot	bat=head
-src/buster/compiler/engine.h	struct:WfHdrReplayPool	mac=head
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.arena_cap	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.arena_used	bat=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.close	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.cond_cap	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.cond_count	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.conds	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.dep_file_cap	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.dep_file_used	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.dep_files	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.exact	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.exact_cap	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.f64_cap	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.f64_used	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.f64s	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.hdr_cap	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.hdr_used	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.hdrs	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.i64_cap	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.i64_used	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.i64s	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.ino_ht	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.ip_cap	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.ip_used	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.ips	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.mac_cap	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.macs	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.map_raw	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.map_sz	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.need_cap	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.needs	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.notes	bat=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.open	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.plain	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.plain_cap	mac=gone
+src/buster/compiler/engine.h	struct:WfHdrReplayPool.arena_used	bat=head
+src/buster/compiler/engine.h	struct:WfHdrReplayPool.behind_used	bat=head
+src/buster/compiler/engine.h	struct:WfHdrReplayPool.idents	bat=head
+src/buster/compiler/engine.h	struct:WfHdrReplayPool.kept	mac=head
+src/buster/compiler/engine.h	struct:WfHdrReplayPool.kept_cap	mac=head
+src/buster/compiler/engine.h	struct:WfHdrReplayPool.kept_count	mac=head
+src/buster/compiler/engine.h	struct:WfHdrReplayPool.kept_defs	mac=head
+src/buster/compiler/engine.h	struct:WfHdrReplayPool.kept_defs_cap	mac=head
+src/buster/compiler/engine.h	struct:WfHdrReplayPool.kept_defs_used	mac=head
+src/buster/compiler/engine.h	struct:WfHdrReplayPool.notes	mac=bridge bat=gone
 src/buster/compiler/engine.h	struct:WfHdrReplayPool.pmac_cap	mac=gone
 src/buster/compiler/engine.h	struct:WfHdrReplayPool.pmac_count	mac=gone
 src/buster/compiler/engine.h	struct:WfHdrReplayPool.pmac_ht	mac=gone
@@ -639,9 +614,9 @@ src/buster/compiler/engine.h	struct:WfHdrReplayPool.pmac_tok_cap	mac=gone
 src/buster/compiler/engine.h	struct:WfHdrReplayPool.pmac_tok_used	mac=gone
 src/buster/compiler/engine.h	struct:WfHdrReplayPool.pmac_toks	mac=gone
 src/buster/compiler/engine.h	struct:WfHdrReplayPool.pmacs	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.rec_depth	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.rec_stack	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.seg_no	mac=gone
+src/buster/compiler/engine.h	struct:WfHdrReplayPool.rows_at	bat=head
+src/buster/compiler/engine.h	struct:WfHdrReplayPool.seg_run	bat=head
+src/buster/compiler/engine.h	struct:WfHdrReplayPool.seg_words	bat=head
 src/buster/compiler/engine.h	struct:WfHdrReplayPool.tmpl_bc	mac=gone
 src/buster/compiler/engine.h	struct:WfHdrReplayPool.tmpl_bc_cap	mac=gone
 src/buster/compiler/engine.h	struct:WfHdrReplayPool.tmpl_bc_used	mac=gone
@@ -661,14 +636,8 @@ src/buster/compiler/engine.h	struct:WfHdrReplayPool.tmpl_tok_cap	mac=gone
 src/buster/compiler/engine.h	struct:WfHdrReplayPool.tmpl_tok_used	mac=gone
 src/buster/compiler/engine.h	struct:WfHdrReplayPool.tmpl_toks	mac=gone
 src/buster/compiler/engine.h	struct:WfHdrReplayPool.tmpls	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.tok_cap	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.tok_data	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.tok_kind	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.used	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.var_count	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.var_dep_file_count	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.var_dep_file_start	mac=gone
-src/buster/compiler/engine.h	struct:WfHdrReplayPool.vars	bat=gone
+src/buster/compiler/engine.h	struct:WfHdrReplayPool.var_cap	bat=head
+src/buster/compiler/engine.h	struct:WfHdrReplayPool.vars	bat=head
 src/buster/compiler/engine.h	struct:WfHdrSegWord	bat=head
 src/buster/compiler/engine.h	struct:WfHdrWordAt	bat=head
 src/buster/compiler/engine.h	struct:WfLateDef	late=head
@@ -678,66 +647,6 @@ src/buster/compiler/engine.h	struct:WfPhase2State	mem=head
 src/buster/compiler/engine.h	struct:WfPpKept	mac=head
 src/buster/compiler/engine.h	struct:WfPpTmpl	mac=head
 src/buster/compiler/engine.h	struct:WfPredefSnap	name=head
-src/buster/compiler/engine.h	struct:WfPredefSnap.arr1	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.base_file_ident_id	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.binds	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.cfg_hash	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.close	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.counter_ident_id	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.date_ident_id	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.defined_bloom	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.defined_ident_id	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.f64_count	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.f64_kind	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.f64_ld_hi	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.f64_pool	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.file_ident_id	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.has_attribute_id	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.has_builtin_id	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.has_defines	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.has_extension_id	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.has_feature_id	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.has_include_id	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.has_include_next_id	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.has_macros	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.i64_count	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.i64_is_ll	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.i64_pool	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.i64_type	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.id_ht	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.ident_count	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.ident_str_len	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.ident_str_off	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.is_defined_bits	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.is_macro_bits	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.line_ident_id	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.mac_fast	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.mac_fast_id	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.macro_count	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.macro_def_hash	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.macro_ident_id	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.macro_of_ident	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.macros	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.main_ident_id	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.nz_bind_cnt	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.nz_bind_ids	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.nz_bind_vals	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.open	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.pp_macro_gen	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.pp_param_ids	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.pp_param_used	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.pp_tok_data	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.pp_tok_flags	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.pp_tok_kind	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.pp_tok_len	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.pp_tok_used	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.str_pool	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.str_pool_used	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.struct1	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.time_ident_id	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.va_args_ident_id	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.va_list_type	name=gone
-src/buster/compiler/engine.h	struct:WfPredefSnap.valid	name=gone
 src/buster/compiler/engine.h	struct:WfRawWindow	mem=gone
 src/buster/compiler/engine.h	struct:WfStaticFront	mem=gone
 src/buster/compiler/engine.h	struct:WfTile	mem=head
@@ -780,7 +689,7 @@ src/buster/compiler/intern.c	def:wf_baked_medium_places	name=head
 src/buster/compiler/intern.c	def:wf_baked_short	name=head
 src/buster/compiler/intern.c	def:wf_baked_short_places	name=bridge late=head
 src/buster/compiler/intern.c	def:wf_bloom_has	late=head
-src/buster/compiler/intern.c	def:wf_bloom_masks	name=gone late=head
+src/buster/compiler/intern.c	def:wf_bloom_masks	late=head
 src/buster/compiler/intern.c	def:wf_def_commit_macro	mem=bridge mac=head
 src/buster/compiler/intern.c	def:wf_define_absent_medium	name=gone
 src/buster/compiler/intern.c	def:wf_define_intern_impl	name=bridge late=head
@@ -1055,7 +964,7 @@ src/buster/compiler/lower.c	def:wf_emit_zero_slot_cold	walk=head
 src/buster/compiler/lower.c	def:wf_enum_new_pool_bind	mem=head
 src/buster/compiler/lower.c	def:wf_eval_atomic_arg_cold	low=head
 src/buster/compiler/lower.c	def:wf_eval_builtin_arg_cold	low=head
-src/buster/compiler/lower.c	def:wf_eval_builtin_expr_cold	walk=bridge low=head
+src/buster/compiler/lower.c	def:wf_eval_builtin_expr_cold	walk=head
 src/buster/compiler/lower.c	def:wf_eval_call_1nl_pm	low=head
 src/buster/compiler/lower.c	def:wf_eval_call_multi_cold	low=head
 src/buster/compiler/lower.c	def:wf_eval_call_reg_warm	low=head
@@ -1170,13 +1079,13 @@ src/buster/compiler/lower.c	def:wf_operand_class_cold	walk=head
 src/buster/compiler/lower.c	def:wf_params_fit_registers	decl=head
 src/buster/compiler/lower.c	def:wf_parse_fast_type_warm	low=head
 src/buster/compiler/lower.c	def:wf_parse_fn_param_slow_cold	decl=head
-src/buster/compiler/lower.c	def:wf_parse_fn_params_cold	half=bridge decl=head
+src/buster/compiler/lower.c	def:wf_parse_fn_params_cold	decl=head
 src/buster/compiler/lower.c	def:wf_parse_fnptr_type_cold	walk=bridge decl=head
 src/buster/compiler/lower.c	def:wf_parse_spelled_type_warm	low=head
-src/buster/compiler/lower.c	def:wf_parse_struct_body_cold	low=bridge decl=head
+src/buster/compiler/lower.c	def:wf_parse_struct_body_cold	decl=head
 src/buster/compiler/lower.c	def:wf_parse_struct_spec_cold	mem=bridge decl=head
 src/buster/compiler/lower.c	def:wf_parse_type_name_cold	walk=head
-src/buster/compiler/lower.c	def:wf_plain_members_warm	low=bridge decl=head
+src/buster/compiler/lower.c	def:wf_plain_members_warm	decl=head
 src/buster/compiler/lower.c	def:wf_postfix_eval_idx_expr_cold	walk=head
 src/buster/compiler/lower.c	def:wf_ptr_stride_warm	walk=gone
 src/buster/compiler/lower.c	def:wf_scan_addr_names_warm	low=bridge decl=head
@@ -1399,7 +1308,7 @@ src/buster/compiler/memory.c	struct:WfMemoryMap	mem=head
 src/buster/compiler/memory.c	struct:WfTable	mem=head
 src/buster/compiler/memory.c	typedef:WfColumn	mem=head
 src/buster/compiler/memory.c	typedef:WfTable	mem=head
-src/buster/compiler/memory.c	typedef:WfTableId	mem=bridge late=head
+src/buster/compiler/memory.c	typedef:WfTableId	mem=bridge mac=bridge late=head
 src/buster/compiler/opt/b1.c	def:wf_b1_asm_ident_may_be_weak_cold	mem=head
 src/buster/compiler/opt/b1.c	def:wf_b1_asm_weak_refresh_cold	mem=head
 src/buster/compiler/opt/b1.c	def:wf_b1_emit_member	mem=head
@@ -1456,14 +1365,14 @@ src/buster/compiler/pp.c	def:wf_ifx_expand	late=head
 src/buster/compiler/pp.c	def:wf_ifx_join	late=head
 src/buster/compiler/pp.c	def:wf_lone_returns_256	cr=head
 src/buster/compiler/pp.c	def:wf_normalize_lone_cr_cold	cr=head
-src/buster/compiler/pp.c	def:wf_pp_batch_pmac_lookup_cold	mem=bridge mac=bridge bat=gone
-src/buster/compiler/pp.c	def:wf_pp_batch_pmac_store_cold	bat=gone
+src/buster/compiler/pp.c	def:wf_pp_batch_pmac_lookup_cold	mem=bridge mac=gone
+src/buster/compiler/pp.c	def:wf_pp_batch_pmac_store_cold	mac=gone
 src/buster/compiler/pp.c	def:wf_pp_batch_tmpl_lits_cold	mac=gone
-src/buster/compiler/pp.c	def:wf_pp_batch_tmpl_lookup_cold	mem=bridge mac=bridge bat=gone
-src/buster/compiler/pp.c	def:wf_pp_batch_tmpl_store_cold	bat=gone
-src/buster/compiler/pp.c	def:wf_pp_batch_toks_last_cold	bat=gone
-src/buster/compiler/pp.c	def:wf_pp_batch_va_lookup_cold	mem=bridge mac=bridge bat=gone
-src/buster/compiler/pp.c	def:wf_pp_batch_va_store_cold	bat=gone
+src/buster/compiler/pp.c	def:wf_pp_batch_tmpl_lookup_cold	mem=bridge mac=gone
+src/buster/compiler/pp.c	def:wf_pp_batch_tmpl_store_cold	mac=gone
+src/buster/compiler/pp.c	def:wf_pp_batch_toks_last_cold	mac=gone
+src/buster/compiler/pp.c	def:wf_pp_batch_va_lookup_cold	mem=bridge mac=gone
+src/buster/compiler/pp.c	def:wf_pp_batch_va_store_cold	mac=gone
 src/buster/compiler/pp.c	def:wf_pp_body_add_param	mac=head
 src/buster/compiler/pp.c	def:wf_pp_body_event	mac=head
 src/buster/compiler/pp.c	def:wf_pp_body_failed	mac=head
@@ -1536,9 +1445,9 @@ src/buster/compiler/pp.c	def:wf_pp_init_sys_dirs_cold	inc=head
 src/buster/compiler/pp.c	def:wf_pp_install_macro_hashed	mem=bridge mac=head
 src/buster/compiler/pp.c	def:wf_pp_is_uncalled	mac=head
 src/buster/compiler/pp.c	def:wf_pp_keep_defs	mac=head
-src/buster/compiler/pp.c	def:wf_pp_keep_macro	mac=head
-src/buster/compiler/pp.c	def:wf_pp_keep_plan	mac=head
-src/buster/compiler/pp.c	def:wf_pp_kept_of	mac=head
+src/buster/compiler/pp.c	def:wf_pp_keep_macro	mac=bridge bat=head
+src/buster/compiler/pp.c	def:wf_pp_keep_plan	mac=bridge bat=head
+src/buster/compiler/pp.c	def:wf_pp_kept_of	mac=bridge bat=head
 src/buster/compiler/pp.c	def:wf_pp_line_at_off_cold	cr=head
 src/buster/compiler/pp.c	def:wf_pp_lit_spelled_at	mac=gone
 src/buster/compiler/pp.c	def:wf_pp_load_header_cold	inc=head
@@ -1709,18 +1618,18 @@ src/buster/compiler/tables.c	def:wf_plan_tile_tokens	mem=head
 src/buster/compiler/tables.c	def:wf_promote_all_for_pipe_cold	mem=head
 src/buster/compiler/tables.c	def:wf_region_bytes	mem=head
 src/buster/compiler/tables.c	def:wf_static_front_of	mem=head
-src/buster/compiler/tables.c	define:BUSTER_WF_CAPS	mem=bridge late=head
-src/buster/compiler/tables.c	define:BUSTER_WF_COLUMNS	mem=bridge late=head
+src/buster/compiler/tables.c	define:BUSTER_WF_CAPS	mem=bridge mac=bridge late=head
+src/buster/compiler/tables.c	define:BUSTER_WF_COLUMNS	mem=bridge mac=bridge late=head
 src/buster/compiler/tables.c	define:BUSTER_WF_COLUMN_COUNT	mem=head
 src/buster/compiler/tables.c	define:BUSTER_WF_ENGINE_HOT_BYTES	mem=head
 src/buster/compiler/tables.c	define:BUSTER_WF_FIXED_TABLES	mem=bridge late=head
-src/buster/compiler/tables.c	define:BUSTER_WF_FRONT_COLUMNS	mem=bridge late=head
+src/buster/compiler/tables.c	define:BUSTER_WF_FRONT_COLUMNS	mem=bridge mac=bridge late=head
 src/buster/compiler/tables.c	define:BUSTER_WF_FRONT_COLUMN_COUNT	mem=head
 src/buster/compiler/tables.c	define:BUSTER_WF_MAX_SWITCH_CASES	mem=head
-src/buster/compiler/tables.c	define:BUSTER_WF_RESERVE_COLUMNS	mem=bridge late=head
+src/buster/compiler/tables.c	define:BUSTER_WF_RESERVE_COLUMNS	mem=bridge mac=head
 src/buster/compiler/tables.c	define:BUSTER_WF_RESERVE_COLUMN_COUNT	mem=head
 src/buster/compiler/tables.c	define:BUSTER_WF_RODATA_BYTES	mem=head
-src/buster/compiler/tables.c	define:BUSTER_WF_TABLES	mem=bridge late=head
+src/buster/compiler/tables.c	define:BUSTER_WF_TABLES	mem=bridge mac=head
 src/buster/compiler/tables.c	define:BUSTER_WF_X	mem=head
 src/buster/compiler/tables.c	define:BUSTER_WF_X#2	mem=head
 src/buster/compiler/tables.c	define:BUSTER_WF_X#3	mem=head
@@ -1749,7 +1658,7 @@ src/buster/compiler/type.c	decl:wf_materialize_struct_cold	walk=head
 src/buster/compiler/type.c	def:wf_enum_complete_cold	walk=head
 src/buster/compiler/type.c	def:wf_enum_type	walk=head
 src/buster/compiler/type.c	def:wf_param_word_of_row_cold	walk=head
-src/buster/compiler/type.c	def:wf_struct_half_float_flags	decl=head
+src/buster/compiler/type.c	def:wf_struct_half_float_flags	half=head
 src/buster/compiler/type.c	def:wf_ty_atomic_pointer_cold	half=head
 src/buster/compiler/type.c	def:wf_ty_deep_pointer_cold	half=head
 src/buster/compiler/type.c	def:wf_type_arithmetic	walk=head
@@ -1767,7 +1676,7 @@ src/buster/compiler/unit.c	def:wf_batch_init_flags	mem=head
 src/buster/compiler/unit.c	def:wf_compile_memory	mem=bridge bat=head
 src/buster/compiler/unit.c	def:wf_compile_memory_pipe_cold	mem=bridge name=head
 src/buster/compiler/unit.c	def:wf_engine_destroy	mem=bridge bat=head
-src/buster/compiler/unit.c	def:wf_engine_init_ex	mem=bridge mac=head
+src/buster/compiler/unit.c	def:wf_engine_init_ex	mem=bridge name=bridge late=head
 src/buster/compiler/unit.c	def:wf_engine_reset_warm	mem=bridge name=bridge mac=bridge bat=bridge half=head
 src/buster/compiler/unit.c	def:wf_ensure_struct_cap	mem=head
 src/buster/compiler/unit.c	def:wf_grow_alloc_cold	mem=gone
@@ -1779,7 +1688,7 @@ src/buster/compiler/unit.c	def:wf_grow_label_off_cold	mem=gone
 src/buster/compiler/unit.c	def:wf_grow_lazy_protos_cold	mem=gone
 src/buster/compiler/unit.c	def:wf_grow_lazy_toks_cold	mem=gone
 src/buster/compiler/unit.c	def:wf_grow_literals_cold	mem=head
-src/buster/compiler/unit.c	def:wf_grow_macro_tables_cold	mem=gone mac=gone
+src/buster/compiler/unit.c	def:wf_grow_macro_tables_cold	mem=gone
 src/buster/compiler/unit.c	def:wf_grow_patches_cold	mem=gone
 src/buster/compiler/unit.c	def:wf_grow_pp_bc_cold	mem=gone
 src/buster/compiler/unit.c	def:wf_grow_pp_plan_deps_cold	mem=gone
@@ -1833,9 +1742,9 @@ src/buster/compiler/unit.c	struct:WfLiteralPrefix	mem=gone
 src/buster/compiler/unit.c	struct:WfPipe	mem=head
 src/buster/compiler/unit.c	struct:WfPipeSlot	name=head
 src/buster/compiler/unit.c	typedef:WfLiteralPrefix	mem=gone
-src/buster/isa.h	def:buster_isa_kadd_mask8	name=head
-src/buster/isa.h	def:buster_isa_kand_mask8	name=head
-src/buster/isa.h	def:buster_isa_mm256_mask_compress_epi64	name=head
+src/buster/isa.h	def:buster_isa_kadd_mask8	isa=head
+src/buster/isa.h	def:buster_isa_kand_mask8	isa=head
+src/buster/isa.h	def:buster_isa_mm256_mask_compress_epi64	isa=head
 src/buster/isa.h	def:buster_isa_mm256_mask_mov_epi32	isa=head
 src/buster/isa.h	def:buster_isa_mm256_mask_mov_epi64	isa=head
 src/buster/isa.h	def:buster_isa_mm256_mask_storeu_epi32	isa=head
@@ -1843,16 +1752,16 @@ src/buster/isa.h	def:buster_isa_mm256_mask_test_epi64_mask	isa=head
 src/buster/isa.h	def:buster_isa_mm256_maskz_and_epi64	isa=head
 src/buster/isa.h	def:buster_isa_mm256_test_epi64_mask	isa=head
 src/buster/isa.h	def:buster_isa_mm256_testn_epi64_mask	isa=head
-src/buster/isa.h	def:buster_isa_mm512_mask_compress_epi64	name=head
+src/buster/isa.h	def:buster_isa_mm512_mask_compress_epi64	isa=head
 src/buster/isa.h	def:buster_isa_mm512_mask_set1_epi8	isa=head
 src/buster/isa.h	def:buster_isa_mm512_min_epu64	isa=head
 src/buster/isa.h	def:buster_isa_mm512_reduce_or_epi32	isa=head
 src/buster/isa.h	def:buster_isa_mm512_rol_epi64	isa=head
 src/buster/isa.h	def:buster_isa_mm_cmple_epu8_mask	isa=head
 src/buster/isa.h	def:buster_isa_mm_maskz_compress_epi32	isa=head
-src/buster/isa.h	define:_kadd_mask8	name=head
-src/buster/isa.h	define:_kand_mask8	name=head
-src/buster/isa.h	define:_mm256_mask_compress_epi64	name=head
+src/buster/isa.h	define:_kadd_mask8	isa=head
+src/buster/isa.h	define:_kand_mask8	isa=head
+src/buster/isa.h	define:_mm256_mask_compress_epi64	isa=head
 src/buster/isa.h	define:_mm256_mask_mov_epi32	isa=head
 src/buster/isa.h	define:_mm256_mask_mov_epi64	isa=head
 src/buster/isa.h	define:_mm256_mask_storeu_epi32	isa=head
@@ -1860,7 +1769,7 @@ src/buster/isa.h	define:_mm256_mask_test_epi64_mask	isa=head
 src/buster/isa.h	define:_mm256_maskz_and_epi64	isa=head
 src/buster/isa.h	define:_mm256_test_epi64_mask	isa=head
 src/buster/isa.h	define:_mm256_testn_epi64_mask	isa=head
-src/buster/isa.h	define:_mm512_mask_compress_epi64	name=head
+src/buster/isa.h	define:_mm512_mask_compress_epi64	isa=head
 src/buster/isa.h	define:_mm512_mask_set1_epi8	isa=head
 src/buster/isa.h	define:_mm512_min_epu64	isa=head
 src/buster/isa.h	define:_mm512_reduce_or_epi32	isa=head
@@ -1870,9 +1779,9 @@ src/buster/isa.h	define:_mm_maskz_compress_epi32	isa=head
 src/buster/isa.h	pp:#else@define:_mm512_reduce_or_epi32	isa=head
 src/buster/isa.h	pp:#else@define:_mm512_reduce_or_epi64	isa=gone
 src/buster/isa.h	undef:_cvtu32_mask8	isa=head
-src/buster/isa.h	undef:_kadd_mask8	name=head
-src/buster/isa.h	undef:_kand_mask8	name=head
-src/buster/isa.h	undef:_mm256_mask_compress_epi64	name=head
+src/buster/isa.h	undef:_kadd_mask8	isa=head
+src/buster/isa.h	undef:_kand_mask8	isa=head
+src/buster/isa.h	undef:_mm256_mask_compress_epi64	isa=head
 src/buster/isa.h	undef:_mm256_mask_mov_epi32	isa=head
 src/buster/isa.h	undef:_mm256_mask_mov_epi64	isa=head
 src/buster/isa.h	undef:_mm256_mask_storeu_epi32	isa=head
@@ -1880,7 +1789,7 @@ src/buster/isa.h	undef:_mm256_mask_test_epi64_mask	isa=head
 src/buster/isa.h	undef:_mm256_maskz_and_epi64	isa=head
 src/buster/isa.h	undef:_mm256_test_epi64_mask	isa=head
 src/buster/isa.h	undef:_mm256_testn_epi64_mask	isa=head
-src/buster/isa.h	undef:_mm512_mask_compress_epi64	name=head
+src/buster/isa.h	undef:_mm512_mask_compress_epi64	isa=head
 src/buster/isa.h	undef:_mm512_mask_set1_epi8	isa=head
 src/buster/isa.h	undef:_mm512_min_epu64	isa=head
 src/buster/isa.h	undef:_mm512_reduce_or_epi32	isa=head
@@ -1889,7 +1798,7 @@ src/buster/isa.h	undef:_mm_cmple_epu8_mask	isa=head
 src/buster/isa.h	undef:_mm_maskz_compress_epi32	isa=head
 src/buster/os.c	data:wf_libc_late	mem=head
 src/buster/tools/ci/changes.c	data:changes_benchmarks	lay=head
-src/buster/tools/ci/modules.txt	file	decl=head
+src/buster/tools/ci/modules.txt	file	mem=bridge name=bridge decl=head
 src/buster/tools/ci/same-code.c	def:same_revisions	lay=head
 src/buster/tools/ci/wavefront-build.c	def:build_wf_layout	lay=head
 src/buster/tools/ci/wavefront-build.c	def:main	lay=head
@@ -1963,7 +1872,7 @@ src/samples/compiler/batch/words/w2.c	file	name=head
 src/samples/compiler/batch/words/w3.c	file	name=head
 src/samples/compiler/batch/words/w4.c	file	name=head
 src/samples/compiler/diag/clauses.txt	file	mac=head
-src/samples/compiler/equiv/layer.tsv	file	isa=bridge name=head
+src/samples/compiler/equiv/layer.tsv	file	isa=head
 src/samples/compiler/values/pp_grow.c	file	mac=head
 src/samples/compiler/values/pp_grow_main.c	file	mac=head
 src/samples/compiler/values/pp_order.c	file	mac=head
@@ -1999,8 +1908,8 @@ src/tests/compiler/mops.c	def:wf_mop_replay	mem=head
 src/tests/compiler/opt/b1.c	def:b1_run_scope_addr_scan	mem=head
 src/tests/compiler/opt/opt.c	def:test_opt1_addr_taken_5278	low=head
 src/tests/compiler/opt/opt.c	def:test_opt1_decl_item_end	mem=head
-src/tests/isa.c	data:wf_isa_entries_ref	isa=bridge name=head
-src/tests/isa.c	def:wf_isa_fn__mm256_mask_compress_epi64	name=head
+src/tests/isa.c	data:wf_isa_entries_ref	isa=head
+src/tests/isa.c	def:wf_isa_fn__mm256_mask_compress_epi64	isa=head
 src/tests/isa.c	def:wf_isa_fn__mm256_mask_mov_epi32	isa=head
 src/tests/isa.c	def:wf_isa_fn__mm256_mask_mov_epi64	isa=head
 src/tests/isa.c	def:wf_isa_fn__mm256_mask_storeu_epi32	isa=head
@@ -2015,6 +1924,6 @@ src/tests/isa.c	macro:BUSTER_ISA_DEF_C256(_mm256_test_epi64_mask)	isa=head
 src/tests/isa.c	macro:BUSTER_ISA_DEF_C256(_mm256_testn_epi64_mask)	isa=head
 src/tests/isa.c	macro:BUSTER_ISA_DEF_KC256(_mm256_mask_test_epi64_mask, __mmask8)	isa=head
 src/tests/isa.c	macro:BUSTER_ISA_DEF_KU512(_mm512_maskz_mov_epi8, __mmask64)	isa=head
-src/tests/isa.c	macro:BUSTER_ISA_DEF_M2(_kadd_mask8, __mmask8)	name=head
-src/tests/isa.c	macro:BUSTER_ISA_DEF_M2(_kand_mask8, __mmask8)	name=head
-src/tests/isa.c	macro:BUSTER_ISA_DEF_VKU512(_mm512_mask_compress_epi64, __mmask8)	name=head
+src/tests/isa.c	macro:BUSTER_ISA_DEF_M2(_kadd_mask8, __mmask8)	isa=head
+src/tests/isa.c	macro:BUSTER_ISA_DEF_M2(_kand_mask8, __mmask8)	isa=head
+src/tests/isa.c	macro:BUSTER_ISA_DEF_VKU512(_mm512_mask_compress_epi64, __mmask8)	isa=head

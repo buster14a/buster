@@ -1,0 +1,3 @@
+@@@@ struct:WfHdrReplayPool.notes
+    uint32_t* notes; // by identifier: a segment's number and what it noted (BUSTER_WF_HDR_NOTE_*)
+    uint16_t* kept_of; // by identifier: its macro in kept, from 1 on

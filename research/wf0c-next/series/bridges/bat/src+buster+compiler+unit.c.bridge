@@ -197,19 +197,13 @@ static void wf_engine_reset_warm(WfEngine* eng)
             memset(eng->mac_fast, 0, (size_t)(eng->macro_count + 1u) * sizeof(WfMacFast));
             memset(eng->mac_fast_id, 0, (size_t)nclear * sizeof(WfMacFast));
             memset(eng->macro_pdep, 0, (size_t)(eng->macro_count + 1u) * sizeof(uint32_t));
-<<<<<<< /tmp/tmpwwfl6vpd
             if (eng->macro_raw_span_max != 0u)
             {
                 const uint32_t rclear = eng->macro_raw_span_max < BUSTER_WF_MAX_MACROS ? eng->macro_raw_span_max : (BUSTER_WF_MAX_MACROS - 1u);
                 memset(eng->macro_raw_span, 0, (size_t)(rclear + 1u) * sizeof(uint64_t));
                 eng->macro_raw_span_max = 0u;
             }
-            if (eng->pp_plan_dep_used != 0u)
-||||||| /tmp/tmpywzt0uwe
-            if (eng->pp_plan_dep_used != 0u)
-=======
             if (eng->pp_plans_noted)
->>>>>>> /tmp/tmppi4b6vvd
             {
                 memset(eng->pp_plan_dep_bits, 0, bit_words);
             }

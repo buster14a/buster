@@ -1,0 +1,9 @@
+@@@@ define:BUSTER_WF_COLD_END_OZ
+#define BUSTER_WF_COLD_END_OZ __attribute__((noinline, cold, minsize, section(".text.wf_cold_end")))
+@@@@ define:BUSTER_WF_HOT_BE_FAST
+// For speed: `minsize` cost the walk over an expression 1.8% of the lowering's instructions on sqlite3.c, to save 140 bytes of 3,000.
+#define BUSTER_WF_HOT_BE_FAST __attribute__((noinline, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
+@@@@ define:BUSTER_WF_TAIL_COLD
+#define BUSTER_WF_TAIL_COLD __attribute__((noinline, cold, section(".text.wf_cold_tail")))
+@@@@ define:BUSTER_WF_UNLIKELY
+#define BUSTER_WF_UNLIKELY __attribute__((noinline, section(".text.unlikely.")))

@@ -4,6 +4,7 @@ import re
 
 COND = re.compile(r'pp:#(if|ifdef|ifndef|else|elif|endif)\b')
 NAME = re.compile(r'([A-Za-z_]\w*)\s*\(')
+SPLIT = {'struct:WfEngine', 'struct:WfHdrReplayPool', 'struct:WfDemand'} # taken member by member, since many commits change them
 SKIP = {'__attribute__', '_Alignas', '__asm__', '_Static_assert', 'alignas', 'typeof', 'void', '_Pragma', 'aligned', 'section', 'cold', 'noinline',
         'always_inline', 'BUSTER_WF_SECTION', 'target'}
 
@@ -130,7 +131,7 @@ def cut(text):
         close()
     out = []
     for i, (k, t) in enumerate(regions):
-        if k.startswith('struct:') and t.count('\n') > 60:
+        if k in SPLIT:
             out += fields(k, t)
         else:
             out.append((k, t))
