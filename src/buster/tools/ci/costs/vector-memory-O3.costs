@@ -23,6 +23,7 @@
 #: revision 0cc53604010064e95b5df971c12d75c0e7f570a0 4
 #: revision d7e486682acda2082ef9de247137c8afe10ea0fe 4
 #: cpu 32 0.89 AMD EPYC 9V45 96-Core Processor
+#: unmeasured Check the base's modules, each alone [3 CPUs]
 #: unmeasured Test buster-ld's clients with and without its daemon
 #: unmeasured Test the checker of linked programs [2 CPUs]
 #: unmeasured Link the compiler and buster-ld with buster's own linker and run their checks [8 CPUs]
@@ -54,6 +55,7 @@
 2.3 Test zstd decompression of debug sections against the reference encoder's frames
 4.2 Test the import path
 0.9 Test compiler-owned resource failure boundaries
+12.6 Check the base's modules, each alone [3 CPUs]
 133.8 Test buster-ld's daemon against fresh links [2 CPUs]
 4.2 Test buster-ld's clients with and without its daemon
 8.4 Test the checker of linked programs [2 CPUs]
