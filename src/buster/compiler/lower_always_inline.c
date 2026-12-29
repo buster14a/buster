@@ -455,11 +455,15 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
         {
             const uint32_t base = wf_lazy_prepare_tile_slice_cold(eng, d->param_off, list);
             WfTile* const lt = eng->lazy_tile;
+            const uint32_t saved_lcount = lt->count;
             const uint32_t rp = base + list;
             lt->kind[rp] = WF_TOK_RPAREN;
+            lt->data[rp] = 0u;
             lt->paren_depth[rp] = 0u;
             lt->rparen_mask[rp >> 6] |= UINT64_C(1) << (rp & 63u);
             lt->kind[rp + 1u] = WF_TOK_LBRACE;
+            lt->data[rp + 1u] = 0u;
+            lt->count = rp + 2u;
             eng->tile = lt;
             WfFnParamRes pr = {
                 .dst_pids = st->param_ids + st->param_used,
@@ -473,12 +477,13 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
             eng->tags_known = d->tags_known;
             eng->diag_decl_extension = false;
             eng->diag_fn_extension = (d->fn_flags & BUSTER_WF_FN_EXTENSION_BIT) != 0u;
-            eng->diag_fn_floor = base;
+            eng->diag_fn_floor = base + 1u;
             wf_read_kept_list_cold(eng, d->name_id, base, rp + 2u, ret, &pr);
             eng->tags_known = saved_known;
             eng->diag_decl_extension = saved_decl_ext;
             eng->diag_fn_extension = saved_fn_ext;
             eng->diag_fn_floor = saved_fn_floor;
+            lt->count = saved_lcount;
             eng->tile = saved_tile;
             f->nparams = (uint16_t)pr.nparams;
             // The sizes in its parameter list are computed at a call's entry (#5560).
@@ -988,6 +993,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const uint64_t saved_bloom = eng->fn_at_bloom;
     const uint8_t saved_nat = (uint8_t)eng->fn_nat;
     const uint32_t saved_used = eng->lazy_tile_used;
+    const uint32_t saved_lcount = eng->lazy_tile->count;
     const uint32_t saved_end = eng->expr_end;
     const uint32_t saved_body_end = eng->fn_body_end;
     const uint32_t saved_req = eng->decl_req_align;
@@ -1037,6 +1043,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     st->tag_expansions += (f->flags & WF_AI_NEW_TAGS) != 0u ? 1u : 0u;
     const uint32_t base = wf_ai_place_body(eng, d);
     const uint32_t end = base + d->tok_count - 1u;
+    eng->lazy_tile->count = end + 1u;
     eng->tile = eng->lazy_tile;
     eng->tok_kind = eng->tile->kind;
     eng->tok_data = eng->tile->data;
@@ -1109,6 +1116,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->tags_known = saved_known;
     eng->fn_at_bloom = saved_bloom;
     eng->fn_nat = saved_nat;
+    eng->lazy_tile->count = saved_lcount;
     eng->lazy_tile_used = saved_used;
     eng->expr_end = saved_end;
     eng->fn_body_end = saved_body_end;

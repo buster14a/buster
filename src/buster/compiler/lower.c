@@ -6654,6 +6654,7 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
         WfTile* const prev_tile = eng->tile;
         const uint8_t prev_pack = eng->pragma_pack;
         const uint32_t prev_lused = eng->lazy_tile_used;
+        const uint32_t prev_lcount = eng->lazy_tile->count;
         const bool prev_decl_packed = eng->decl_is_packed;
         const bool prev_decl_transparent = eng->decl_is_transparent;
         const bool prev_decl_ext = eng->diag_decl_extension;
@@ -6663,6 +6664,7 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
         const uint32_t base = wf_lazy_prepare_tile_slice_cold(eng, ls.tok_off, ls.tok_len);
         if (!eng->failed)
         {
+            eng->lazy_tile->count = base + ls.tok_len;
             eng->tile = eng->lazy_tile;
 #if BUSTER_WF_OPT
             if (eng->opt != NULL)
@@ -6675,7 +6677,7 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
             eng->local_scope_depth = 0u;
             eng->diag_decl_extension = false;
             eng->diag_fn_extension = (ls.tok_off & BUSTER_WF_LAZY_EXTENSION_BIT) != 0u;
-            eng->diag_fn_floor = base;
+            eng->diag_fn_floor = base + 1u;
             uint32_t p = base;
             wf_parse_struct_body_cold(eng, sid, &p, base + ls.tok_len, ls.is_union, ls.is_packed, ls.attr_align, ls.post_align, 0u);
         }
@@ -6687,6 +6689,7 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
         eng->decl_is_transparent = prev_decl_transparent;
         eng->pragma_pack = prev_pack;
         eng->tile = prev_tile;
+        eng->lazy_tile->count = prev_lcount;
         eng->lazy_tile_used = prev_lused;
 
         eng->local_scope_depth = prev_local_scope;
@@ -8655,16 +8658,9 @@ static bool wf_diag_is_decl_prefix_tok(const WfEngine* eng, uint8_t k, uint32_t 
 static inline uint32_t wf_diag_tile_count(const WfEngine* eng)
 {
     uint32_t count = eng->tile->count;
-    if (eng->tile == eng->lazy_tile)
+    if (eng->tile == eng->lazy_tile && count == 0u)
     {
-        if (eng->fn_body_end + 1u > count && eng->fn_body_end < eng->lazy_tile_used)
-        {
-            count = eng->fn_body_end + 1u;
-        }
-        else if (eng->lazy_tile_used > count)
-        {
-            count = eng->lazy_tile_used;
-        }
+        count = eng->lazy_tile_used;
     }
     return count;
 }
@@ -8704,7 +8700,7 @@ static bool wf_diag_has_extension_cold(const WfEngine* eng, uint32_t tok)
                 }
                 else if (!crossed_semi && i + 1u < count && wf_diag_is_decl_prefix_tok(eng, kinds[i + 1u], datas[i + 1u]))
                 {
-                    const bool at_start = i == 0u || kinds[i - 1u] == WF_TOK_SEMI || kinds[i - 1u] == WF_TOK_LBRACE ||
+                    const bool at_start = i == floor || kinds[i - 1u] == WF_TOK_SEMI || kinds[i - 1u] == WF_TOK_LBRACE ||
                                           kinds[i - 1u] == WF_TOK_RBRACE ||
                                           wf_diag_is_decl_prefix_tok(eng, kinds[i - 1u], datas[i - 1u]);
                     suppressed = at_start;
@@ -8824,9 +8820,11 @@ static void wf_diag_locate_cold(const WfEngine* eng, uint32_t tok, WfDiagLoc* ou
                 break;
             }
         }
+        const uint32_t slice_lo = eng->tile == eng->lazy_tile && eng->diag_fn_floor != 0u ? eng->diag_fn_floor - 1u : 0u;
         if (spell_tok == UINT32_MAX)
         {
-            const uint32_t back_lo = tok > 16u ? tok - 16u : 0u;
+            const uint32_t raw_back = tok > 16u ? tok - 16u : 0u;
+            const uint32_t back_lo = raw_back > slice_lo ? raw_back : slice_lo;
             for (uint32_t q = tok; q > back_lo; q -= 1u)
             {
                 if (wf_diag_tok_src_off_cold(eng, kinds[q - 1u], datas[q - 1u], &spell_off))
@@ -8849,7 +8847,8 @@ static void wf_diag_locate_cold(const WfEngine* eng, uint32_t tok, WfDiagLoc* ou
         uint32_t prev_off = UINT32_MAX;
         uint32_t prev_start = 0u;
         bool prev_sys = false;
-        const uint32_t prev_lo = tok > 64u ? tok - 64u : 0u;
+        const uint32_t raw_prev = tok > 64u ? tok - 64u : 0u;
+        const uint32_t prev_lo = raw_prev > slice_lo ? raw_prev : slice_lo;
         for (uint32_t q = tok; q > prev_lo; q -= 1u)
         {
             uint32_t cand_off = 0u;
@@ -36593,6 +36592,8 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, u
     WfTile* const caller = eng->tile;
     WfTile* const lt = eng->lazy_tile;
     const uint32_t saved_used = eng->lazy_tile_used;
+    const uint32_t saved_lcount = lt->count;
+    const uint32_t saved_fn_floor = eng->diag_fn_floor;
     // The list ends at the `)` that its `(` had, and old-style declarations at the body's `{`.
     const bool old_style = eng->lazy_tok_k[list] == WF_TOK_LBRACE;
     const uint32_t len = wf_vm_list_length_cold(eng, list);
@@ -36602,12 +36603,16 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, u
     if (!eng->failed)
     {
         lt->kind[rp] = old_style ? WF_TOK_LBRACE : WF_TOK_RPAREN;
+        lt->data[rp] = 0u;
         lt->paren_depth[rp] = 0u;
         lt->rparen_mask[rp >> 6] |= old_style ? 0u : UINT64_C(1) << (rp & 63u);
         lt->kind[rp + 1u] = WF_TOK_LBRACE;
+        lt->data[rp + 1u] = 0u;
+        lt->count = rp + 2u;
         eng->tile = lt;
         eng->tok_kind = lt->kind;
         eng->tok_data = lt->data;
+        eng->diag_fn_floor = base + 1u;
         WfFnParamRes pr = {
             .dst_pids = ids,
             .dst_ptys = tys,
@@ -36650,6 +36655,8 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, u
         eng->tok_kind = caller->kind;
         eng->tok_data = caller->data;
     }
+    eng->diag_fn_floor = saved_fn_floor;
+    lt->count = saved_lcount;
     eng->lazy_tile_used = saved_used;
 }
 
@@ -36898,15 +36905,19 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
         {
             WfTile* const prev_tile = eng->tile;
             const uint32_t prev_lused = eng->lazy_tile_used;
+            const uint32_t prev_lcount = eng->lazy_tile->count;
             const uint32_t base = wf_lazy_prepare_tile_slice_cold(eng, lp.tok_off, lp.tok_len);
             if (!eng->failed)
             {
                 WfTile* const lt = eng->lazy_tile;
                 const uint32_t rp_pos = base + lp.tok_len;
                 lt->kind[rp_pos] = WF_TOK_RPAREN;
+                lt->data[rp_pos] = 0u;
                 lt->paren_depth[rp_pos] = 0u;
                 lt->rparen_mask[rp_pos >> 6] |= UINT64_C(1) << (rp_pos & 63u);
                 lt->kind[rp_pos + 1u] = WF_TOK_SEMI;
+                lt->data[rp_pos + 1u] = 0u;
+                lt->count = rp_pos + 2u;
                 eng->tile = lt;
 #if BUSTER_WF_OPT
                 if (eng->opt != NULL)
@@ -36919,13 +36930,14 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
                 const uint32_t prev_fn_floor = eng->diag_fn_floor;
                 eng->diag_decl_extension = false;
                 eng->diag_fn_extension = (lp.tok_off & BUSTER_WF_LAZY_EXTENSION_BIT) != 0u;
-                eng->diag_fn_floor = base;
+                eng->diag_fn_floor = base + 1u;
                 (void)wf_parse_fn_params_cold(eng, base, rp_pos + 2u, lp.ret_type, &pr);
                 eng->diag_decl_extension = prev_decl_ext;
                 eng->diag_fn_extension = prev_fn_ext;
                 eng->diag_fn_floor = prev_fn_floor;
             }
             eng->tile = prev_tile;
+            eng->lazy_tile->count = prev_lcount;
             eng->lazy_tile_used = prev_lused;
         }
         eng->fail_stays = eng->fail_stays || (eng->failed && !was_failed);
