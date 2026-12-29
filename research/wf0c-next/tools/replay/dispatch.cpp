@@ -19,7 +19,7 @@ int main(int argc,char**v){ hinit(); FILE*f=fopen(v[1],"rb"); fseek(f,0,2); size
   // mode 2
   bool simple=false; size_t e=j;
   if(k==0){ // colon, typedef
-    bool colon=PC(e)==0x4a1d6a&&TK(e); e++; bool ty=!colon&&PC(e)==0x4a1d8d&&TK(e); if(!colon)e++; if(colon)k=10; else if(ty)k=5+4+1+1; }
+    bool colon=PC(e)==0x4a1d6a&&TK(e); e++; bool ty=!colon&&PC(e)==0x4a1d8d&&TK(e); if(!colon)e++; if(colon)k=10; else if(ty)k=5+4+1+1;  if(k==0&&PC(e)==0x4a1da9&&!TK(e)) e++; }
   else if(k==4){ bool asr=PC(e)==0x4a238f&&TK(e); e++; if(asr)k=9; }
   K[k>11?11:k]++;
   bool common=k==0||k==2||k==3||k==4; uint64_t b=dm; 
@@ -32,7 +32,7 @@ int main(int argc,char**v){ hinit(); FILE*f=fopen(v[1],"rb"); fseek(f,0,2); size
     c(0x700030,k==1); if(k!=1){ c(0x700034,k==9); if(k!=9){ c(0x700038,k==5||k==11); if(k!=5&&k!=11){ c(0x70003c,k==6); if(k!=6) c(0x700040,k==7);} } } }
   p_a+=dm-b;
   if(common){ pend=k; if(k==3){ // its own look at what is returned
-      while(PC(e)>=lo&&PC(e)<hi&&PC(e)!=0x4a1ef9&&PC(e)!=0x4a1fb2) e++; }
+      while(PC(e)>=lo&&PC(e)<hi&&PC(e)!=0x4a1ef9&&PC(e)!=0x4a1fb2) e++;  if(PC(e)==0x4a1ef9||PC(e)==0x4a1fb2){ static const uint32_t q[]={0x4a5f62,0x4a5fac,0x4a5fc8,0x4a5ff2,0x4a6023,0x4a6037,0x4a6044,0x4a604b}; if(PC(e)==0x4a1ef9) for(int z=0;z<8;z++) miss+=cond(q[z],z==7); } }
     if(k==2){ e++; } }
   i=e; }
  printf("mode %d: %.1fK mispredicted; statements %.1fK, dispatch %.1fK (start %.1fK, behind %.1fK)\n",mode,miss/1e3,st/1e3,dm/1e3,p_a/1e3,p_b/1e3); if(mode){for(int k=0;k<12;k++)printf(" %d:%.1f",k,K[k]/1e3);puts("");} }

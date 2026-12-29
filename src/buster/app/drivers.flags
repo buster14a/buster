@@ -19,12 +19,10 @@
 #   turns it off.
 #   cc.order: the order of the functions and constants, for lld. -DBUSTER_WF_ORDERED drops the sections that the engine puts
 #   functions in by hand. cc.ld, norelro, and the segments on 64 KiB save faults in every process.
-#   -falign-functions=64: a function's end is what runs least of it, so a line that it shares with the next one's start is half wasted. Each function at
-#   the start of a line saves 9% of the L1I misses for 58 KB of file. The same for blocks behind a jump costs more than it saves.
 # The -mllvm options are hidden LLVM options: re-time them when the pinned clang changes (docs/commands/wavefront.md).
 buster-wf compile -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie
 buster-wf link -no-pie -lm
-buster-cc compile -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -gline-tables-only -fdebug-info-for-profiling -mllvm -enable-npm-pgo-inline-deferral=false -mllvm -enable-fs-discriminator -mllvm -profile-isfs -mllvm -disable-ra-fsprofile-loader -mllvm -fs-profile-file=src/buster/app/cc.layout -DBUSTER_WF_ORDERED=1 -ffunction-sections -fdata-sections -falign-functions=64
+buster-cc compile -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -gline-tables-only -fdebug-info-for-profiling -mllvm -enable-npm-pgo-inline-deferral=false -mllvm -enable-fs-discriminator -mllvm -profile-isfs -mllvm -disable-ra-fsprofile-loader -mllvm -fs-profile-file=src/buster/app/cc.layout -DBUSTER_WF_ORDERED=1 -ffunction-sections -fdata-sections
 buster-cc link -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Wl,--strip-debug -fuse-ld=lld -Wl,--symbol-ordering-file=src/buster/app/cc.order -Wl,--no-warn-symbol-ordering -Wl,-T,src/buster/app/cc.ld -Wl,-z,norelro -Wl,-z,separate-code -Wl,-z,max-page-size=65536 -Wl,--image-base=0x400000
 buster-opt compile -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -fno-pie
 buster-opt link -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start
